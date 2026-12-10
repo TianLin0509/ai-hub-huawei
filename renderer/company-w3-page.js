@@ -283,6 +283,9 @@ function createCompanyW3Page({ document, window, ipcRenderer, closeOtherPanels =
   }
   async function startData() {
     if (!page || page.hidden) return;
+    // 打开门户页时按需确认一次 w3 登录（不放进 30 秒轮询；Cookie 未过期不开浏览器，主进程另有冷却与出错退避）。
+    void ipcRenderer.invoke('w3-login:ensure', { page: 'w3' }).catch(() => {});
+    try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 30000);
     try { status = await call('ensure-fresh'); render(); } catch (error) { showMessage?.('门户状态读取失败：' + error.message); }
   }

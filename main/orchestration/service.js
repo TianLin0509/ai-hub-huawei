@@ -59,7 +59,7 @@ function createOrchestrationService(deps) {
   const idleSince = new Map();          // `${stepId}:${memberId}` → 首次看到「回合已结束仍未交付」的时间
   const IDLE_GRACE_MS = 90000;
   const reconcileTimers = new Map();
-  let bridge = null, timer = null, frozen = false;
+  let bridge = null, bridgeStart = null, timer = null, frozen = false, started = false;
   // 构造时就定好：start() 之前创建/恢复的编排员会话也拿到正确的工具地址。
   const endpointFile = path.join(getHubDataDir(), 'orchestration', 'bridge-endpoint.json');
   const lastEmitted = new Map();
@@ -197,6 +197,7 @@ function createOrchestrationService(deps) {
   function launchOptions(kind, sessionId = randomUUID()) {
     const base = String(kind || '').replace(/-resume$/, '');
     ensureConnection(sessionId);
+    syncRuntime({ ensureBridge: true });
     if (!MEMBER_KINDS.includes(base)) return { id: sessionId, purpose: PURPOSE };
     const entry = mcpEntry(sessionId);
     if (base === 'codex') return { id: sessionId, purpose: PURPOSE, mcpProfile: 'lean', codexMcpEntries: [entry] };
@@ -230,6 +231,7 @@ function createOrchestrationService(deps) {
     recovered.add(meetingId);
     ensureConnections(meetingId);
     persist(meetingId, ledger);
+    syncRuntime({ ensureBridge: true });
     return meeting(meetingId);
   }
 
@@ -348,6 +350,7 @@ function createOrchestrationService(deps) {
   }
   function onDeliveryStatus(meetingId) {
     if (!enabled(meeting(meetingId))) return;
+    syncRuntime();
     clearTimeout(reconcileTimers.get(meetingId));
     const t = setTimeout(() => { reconcileTimers.delete(meetingId); try { reconcile(meetingId); } catch (error) { logger.warn?.('[orchestration] reconcile failed:', error.message); } }, 250);
     t.unref?.();
@@ -357,6 +360,7 @@ function createOrchestrationService(deps) {
   function onAnswersChanged(meetingId, orch) {
     const ledger = ledgerFor(meetingId);
     if (!ledger || !orch?.state?.messages) return;
+    syncRuntime();
     let changed = false;
     const roster = members(meetingId);
     ledger.answerReceipts ||= {};
@@ -448,10 +452,13 @@ function createOrchestrationService(deps) {
   }
   function tickAll() {
     if (frozen) return;
+    let activeCount = 0;
     for (const m of meetingManager.getAllMeetings()) {
       if (!enabled(m) || ['closed','dormant'].includes(m.status)) continue;
+      activeCount += 1;
       try { tickMeeting(m.id); } catch (error) { logger.warn?.('[orchestration] tick failed:', m.id, error.message); }
     }
+    if (!activeCount && timer) { clearInterval(timer); timer = null; }
   }
 
   // ---- 工具 ----
@@ -778,6 +785,7 @@ function createOrchestrationService(deps) {
       default: throw new Error('未知操作');
     }
     persist(meetingId, ledger);
+    syncRuntime({ ensureBridge: ledger.status !== 'ended' });
     setImmediate(() => deliver(meetingId));
     return viewFor(meetingId, ledger);
   }
@@ -787,6 +795,7 @@ function createOrchestrationService(deps) {
     const ledger = ledgerFor(meetingId);
     if (!ledger) return null;
     ensureConnections(meetingId);
+    syncRuntime({ ensureBridge: true });
     lastUserAt.set(meetingId, now());
     Ledger.noteUserMessage(ledger);
     if(!direct.length){
@@ -821,24 +830,56 @@ function createOrchestrationService(deps) {
   }
 
   // ---- 生命周期 ----
+  function hasActiveOrchestration() {
+    try {
+      return (meetingManager.getAllMeetings?.() || []).some(m => enabled(m) && !['closed', 'dormant'].includes(m.status));
+    } catch { return false; }
+  }
+  function ensureBridgeStarted() {
+    if (!started) return Promise.resolve(null);
+    if (bridge) return Promise.resolve(bridge);
+    if (bridgeStart) return bridgeStart;
+    bridgeStart = (async () => {
+      const instance = new AssistantBridge(request => invokeTool(request), { identityHeader: 'x-hub-orchestrator-session',
+        resolveIdentity: authorization => [...credentials].find(([, token]) => authorization === 'Bearer ' + token)?.[0] || null });
+      await instance.start();
+      if (!started) { instance.close(); return null; }
+      bridge = instance;
+      fs.mkdirSync(path.dirname(endpointFile), { recursive: true });
+      const tmp = `${endpointFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ url: bridge.url }), { mode: 0o600 });
+      fs.renameSync(tmp, endpointFile);
+      for (const sid of credentials.keys()) ensureConnection(sid);
+      return bridge;
+    })().catch(error => {
+      logger.warn?.('[orchestration] bridge start failed:', error.message);
+      throw error;
+    }).finally(() => { bridgeStart = null; });
+    return bridgeStart;
+  }
+  function syncRuntime({ ensureBridge = false } = {}) {
+    if (!started) return;
+    const active = hasActiveOrchestration();
+    if (active || ensureBridge) void ensureBridgeStarted().catch(() => {});
+    if (active && !frozen) {
+      if (!timer) { timer = setInterval(tickAll, TICK_MS); timer.unref?.(); }
+    } else if ((!active || frozen) && timer) {
+      clearInterval(timer); timer = null;
+    }
+  }
   async function start() {
+    started = true;
     sessionManager.off?.('session-model-wait', onModelWait); sessionManager.on?.('session-model-wait', onModelWait);
-    bridge = new AssistantBridge(request => invokeTool(request), { identityHeader: 'x-hub-orchestrator-session',
-      resolveIdentity: authorization => [...credentials].find(([, token]) => authorization === 'Bearer ' + token)?.[0] || null });
-    await bridge.start();
-    fs.mkdirSync(path.dirname(endpointFile), { recursive: true });
-    const tmp = `${endpointFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ url: bridge.url }), { mode: 0o600 });
-    fs.renameSync(tmp, endpointFile);
-    for (const sid of credentials.keys()) ensureConnection(sid);
-    timer = setInterval(tickAll, TICK_MS);
-    timer.unref?.();
+    if (hasActiveOrchestration() || credentials.size > 0) {
+      await ensureBridgeStarted();
+    }
+    syncRuntime();
     return { endpointFile };
   }
-  function stop() { clearInterval(timer); timer = null; bridge?.close(); bridge = null; sessionManager.off?.('session-model-wait', onModelWait); }
+  function stop() { started = false; clearInterval(timer); timer = null; bridge?.close(); bridge = null; bridgeStart = null; sessionManager.off?.('session-model-wait', onModelWait); }
   // 关机排空期间不再唤醒编排员、不再分配任务；关机取消时恢复。
-  function freeze() { frozen = true; }
-  function unfreeze() { frozen = false; }
+  function freeze() { frozen = true; clearInterval(timer); timer = null; }
+  function unfreeze() { frozen = false; syncRuntime(); }
 
   return {
     start, stop, freeze, unfreeze, enabled, launchOptions, resumeOptions, onMeetingCreated, onDeliveryStatus, onAnswersChanged,

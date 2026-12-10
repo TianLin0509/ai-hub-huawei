@@ -1,7 +1,7 @@
 'use strict';
 // Kimi Code 卡片化（2026-12-08）真实界面端到端：隔离 Hub（隐藏窗口）+ 全新数据目录 + 真实 kimi（AI_HUB_KIMI_PATH）+ 本机模拟模型，鼠标键盘操作。
-//   启动中心点 Kimi Code → 新建（默认进卡片、每步确认档）→ 发消息要求改文件 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
-//   → 让它慢慢数、点停止 → 输入框下方权限换成「完全放开」→ 「⋯」打开真实终端（kimi --session 同一会话）→ 收回到卡片（同一会话）
+//   启动中心点 Kimi Code → 新建（默认进卡片、编辑前确认档）→ 发消息要求改文件 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
+//   → 让它慢慢数、点停止 → 输入框下方权限换成「完全放行」→ 「⋯」打开真实终端（kimi --session 同一会话）→ 收回到卡片（同一会话）
 //   → 关掉 Hub 重开 → 恢复 → 追问上一条命令，回答记得上文。每一步 1440×900 截图。
 // 用法：HUB_E2E_KIMI_BIN=<kimi.exe 2.x> node tests/e2e-kimi-cdp.js
 //   截图与报告写到 HUB_E2E_ARTIFACT_DIR（默认系统临时目录 kimi-e2e-shots）。模拟模型不是真实大模型；kimi 是真实程序。
@@ -18,7 +18,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
 const report = { checks: [], shots: [], mockRequests: 0, fixture: '隔离 Hub（隐藏窗口）+ 真实 kimi 程序 + 本机模拟模型（OpenAI 兼容，走设置里的自有接口）' };
 const check = text => { report.checks.push(text); console.log('✔ ' + text); };
 
-// 本机模拟模型：用户要求「echo X 并写进文件」就调 Bash 写文件（每步确认档下要确认）；工具结果回来就复述；
+// 本机模拟模型：用户要求「echo X 并写进文件」就调 Bash 写文件（编辑前确认档下要确认）；工具结果回来就复述；
 // 「慢慢数」每 400 ms 吐一个数（给停止用）；「上一条」从历史里找最近一条 echo 命令。kimi 会在原话后追加 <system-reminder>，按真正的原话判断。
 function startMockModel() {
   const text = m => typeof m.content === 'string' ? m.content : Array.isArray(m.content) ? m.content.map(c => c.text || '').join('') : '';
@@ -37,7 +37,7 @@ function startMockModel() {
       else if (/上一条/.test(text(user))) message = { content: (msgs.filter(said).map(text).join('\n').match(/echo [\w-]+/g) || ['不记得']).at(-1) };
       else if (/慢慢数/.test(text(user))) slow = true;
       else if (/用写文件工具/.test(text(user))) {
-        // 「自动改文件」档：调 kimi 的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
+        // 「自动编辑」档：调 kimi 的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
         const write = (body.tools || []).find(t => /^write(_?file)?$/i.test(t.function?.name || t.name));
         const props = Object.keys(write?.function?.parameters?.properties || {});
         const name = (text(user).match(/([\w-]+\.txt)/) || [, 'kimi-ui-edit.txt'])[1];
@@ -171,16 +171,16 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     await s.shot('05-停止后');
     check('点停止：这一轮停下，状态 ' + stopState);
 
-    // ---- 自动改文件档：写文件不弹确认，文件真的写出来 ----
+    // ---- 自动编辑档：写文件不弹确认，文件真的写出来 ----
     const ae = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'acceptEdits' }).then(r => JSON.stringify(r))`);
-    assert.equal(JSON.parse(ae).ok, true, '换到自动改文件：' + ae);
+    assert.equal(JSON.parse(ae).ok, true, '换到自动编辑：' + ae);
     await sendPrompt(s, id, '请用写文件工具写 kimi-ui-edit.txt');
-    await s.until(`/kimi-ui-edit\.txt/.test(${cardText(id)}.slice(-600)) && /命令输出是/.test(${cardText(id)}.slice(-600))`, '自动改文件档写完', 60000);
+    await s.until(`/kimi-ui-edit\.txt/.test(${cardText(id)}.slice(-600)) && /命令输出是/.test(${cardText(id)}.slice(-600))`, '自动编辑档写完', 60000);
     await s.until(idleJs(id), '这一轮结束', 30000);
     assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许)$/.test(b.textContent.trim())))`), false, '写文件没有弹确认');
     assert.ok(fs.readdirSync(project, { recursive: true }).some(f => /kimi-ui-edit.txt$/.test(f)), '文件写出来了（会话工作目录里）');
-    await s.shot('05b-自动改文件档写文件');
-    check('卡片里换到「自动改文件」：' + ae + '；写文件工具直接执行、没有弹确认，文件已写出');
+    await s.shot('05b-自动编辑档写文件');
+    check('卡片里换到「自动编辑」：' + ae + '；写文件工具直接执行、没有弹确认，文件已写出');
 
     // ---- 卡片里当场换权限档 ----
     const sw = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'bypassPermissions' }).then(r => JSON.stringify(r))`);
@@ -188,11 +188,11 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     assert.equal(swr.ok, true, '换档：' + sw);
     await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions'`, '权限档写回会话', 10000);
     await sendPrompt(s, id, '请运行 echo kimi-ui-bypass 并写进文件，然后告诉我输出。');
-    await s.until(`/kimi-ui-bypass/.test(${cardText(id)}) && /命令输出是：[\\s\\S]*kimi-ui-bypass/.test(${cardText(id)})`, '完全放开下直接执行', 60000);
-    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许)$/.test(b.textContent.trim())))`), false, '完全放开后不再弹确认');
+    await s.until(`/kimi-ui-bypass/.test(${cardText(id)}) && /命令输出是：[\\s\\S]*kimi-ui-bypass/.test(${cardText(id)})`, '完全放行下直接执行', 60000);
+    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许)$/.test(b.textContent.trim())))`), false, '完全放行后不再弹确认');
     await s.until(idleJs(id), '这一轮结束', 30000);
     await s.shot('06-换档后直接执行');
-    check('卡片里当场换到「完全放开」：' + sw + '；再改文件不再弹确认');
+    check('卡片里当场换到「完全放行」：' + sw + '；再改文件不再弹确认');
 
     // ---- 卡片 → 真实终端 → 卡片 ----
     const sid = JSON.parse(await s.cdp.eval(metaJs(id))).acpSid;

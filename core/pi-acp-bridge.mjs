@@ -83,7 +83,7 @@ let model = null, thinking = null, thinkingLevels = [], models = [];
 const modelId = m => m ? `${m.provider}/${m.id}` : '';
 
 function modes() {
-  return { currentModeId: mode, availableModes: [{ id: 'build', name: '执行', description: '按 Hub 权限档执行' }, { id: 'plan', name: '只讨论不改', description: '改文件、运行命令一律拒绝' }] };
+  return { currentModeId: mode, availableModes: [{ id: 'build', name: '执行', description: '按 Hub 权限档执行' }, { id: 'plan', name: '只读', description: '改文件、运行命令一律拒绝' }] };
 }
 function configOptions() {
   const opts = [];

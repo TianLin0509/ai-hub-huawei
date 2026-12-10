@@ -107,24 +107,6 @@
 #meeting-create-modal .mcm-f2 .mcm-member-caption strong { display: none; }
 #meeting-create-modal .mcm-f2 .mcm-members-missing:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); font-size: 12.5px; }
 
-/* 成员设置弹层：同一张卡里的下拉，浮在卡下方 */
-#meeting-create-modal .mcm-f2-pop {
-  position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: 380px; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
-  border: 1px solid var(--border-mid); border-radius: 12px; background: var(--surface-card); box-shadow: 0 12px 32px rgba(var(--rgb-shadow), .22);
-}
-#meeting-create-modal .mcm-f2 .mcm-slot.pop-left .mcm-f2-pop { left: auto; right: 0; }
-#meeting-create-modal .mcm-f2-pop[hidden] { display: none; }
-#meeting-create-modal .mcm-f2-pop .mcm-slot-head { display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0; }
-#meeting-create-modal .mcm-f2-pop .mcm-avatar { width: 24px; height: 24px; padding: 0; }
-#meeting-create-modal .mcm-f2-pop .mcm-slot-fields { display: flex; flex-direction: column; gap: 8px; }
-#meeting-create-modal .mcm-f2-pop .mcm-slot-fields label { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--fg-muted); font-size: 12.5px; }
-#meeting-create-modal .mcm-f2-pop .mcm-slot-fields select { width: 100%; height: 34px; border: 1px solid var(--border-mid); border-radius: 8px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
-#meeting-create-modal .mcm-f2-pop .mcm-check { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-default); }
-#meeting-create-modal .mcm-f2-pop .mcm-slot-foot { display: flex; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border-subtle, var(--border-mid)); }
-#meeting-create-modal .mcm-f2-pop .mcm-detail-btn, #meeting-create-modal .mcm-f2-pop-remove { height: 30px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-default); font-size: 12.5px; cursor: pointer; }
-#meeting-create-modal .mcm-f2-pop-remove:hover { border-color: var(--status-danger, #d14343); color: var(--status-danger, #d14343); }
-#meeting-create-modal .mcm-f2-pop-done { margin-left: auto; }
-
 /* 分段控件（群聊模式、工作文件夹），与 F1 的 .lcc-seg 同款 */
 #meeting-create-modal .mcm-f2-seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-overlay); }
 #meeting-create-modal .mcm-f2-seg button { min-height: 30px; padding: 3px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; white-space: nowrap; cursor: pointer; }
@@ -190,3 +172,61 @@
 /* 开群进行中：配置区锁住并变淡（说明行写明原因），进度和「放到后台」照常可点 */
 #meeting-create-modal .mcm-f2.busy :is(.mcm-f2-kinds, .mcm-f2-tpls, .mcm-f2-cards, #mcm-f2-mode, #mcm-f2-lead-wrap, #mcm-scene-row, .mcm-f2-dir, .mcm-f2-topic-cell, .mcm-f2-reset) { opacity: .55; pointer-events: none; }
 #meeting-create-modal .mcm-f2.busy .mcm-f2-left { cursor: progress; }
+
+/* 群成员配置弹窗（12-09 终版「小号新建会话」，renderer/group-member-dialog.js）：
+   外层带 .lc-f1，行、分段按钮、MCP 档位、左栏行直接用新建会话 F1 的样式；这里只补弹窗外框和成员专属的几样。 */
+#group-member-dialog { position: fixed; inset: 0; z-index: 2600; display: grid; place-items: center; background: rgba(var(--rgb-shadow, 15, 23, 42), .32); }
+#group-member-dialog[hidden] { display: none; }
+#group-member-dialog, #group-member-dialog :is(button, input, select, textarea, small, strong, b) { font-family: var(--hw-font); }
+#group-member-dialog .gmd-dialog {
+  width: min(960px, 94vw); height: min(640px, 90vh); display: grid; grid-template-columns: 256px minmax(0, 1fr); overflow: hidden;
+  border: 1px solid var(--border-mid); border-radius: 16px; background: var(--surface-card); color: var(--fg-default); box-shadow: 0 24px 64px rgba(var(--rgb-shadow, 15, 23, 42), .32);
+}
+#group-member-dialog .gmd-left { min-height: 0; display: flex; flex-direction: column; padding: 14px 10px 12px; border-right: 1px solid var(--border-mid); background: var(--surface-canvas); }
+#group-member-dialog .gmd-kinds { flex: 1 1 auto; min-height: 0; overflow: hidden auto; }
+#group-member-dialog .gmd-kinds .new-session-option.gmd-missing { opacity: .55; }
+#group-member-dialog .gmd-kinds .new-session-option.gmd-missing:hover { opacity: .8; }
+#group-member-dialog .gmd-left-foot { margin: 8px 8px 0; color: var(--fg-muted); font-size: 12px; line-height: 1.5; }
+#group-member-dialog .gmd-right { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 16px 22px 16px; }
+#group-member-dialog .gmd-head { display: flex; align-items: center; gap: 10px; padding-bottom: 14px; }
+#group-member-dialog .gmd-no { color: var(--fg-strong); font-size: 18px; font-weight: 650; }
+#group-member-dialog .gmd-logo { width: 32px; height: 32px; border-radius: 8px; }
+#group-member-dialog .gmd-title { min-width: 0; display: flex; flex-direction: column; line-height: 1.3; margin-right: auto; }
+#group-member-dialog .gmd-title strong { color: var(--fg-strong); font-size: 17px; font-weight: 650; }
+#group-member-dialog .gmd-title small { color: var(--fg-muted); font-size: 12px; }
+#group-member-dialog .gmd-nav { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; cursor: pointer; }
+#group-member-dialog .gmd-nav:hover:not(:disabled) { background: var(--surface-hover); }
+#group-member-dialog .gmd-nav:disabled { color: var(--fg-faint, var(--fg-muted)); opacity: .5; cursor: default; }
+#group-member-dialog .gmd-close { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 1px solid var(--border-mid); border-radius: 50%; background: transparent; color: var(--fg-muted); font-size: 16px; cursor: pointer; }
+#group-member-dialog .gmd-close:hover { color: var(--fg-strong); background: var(--surface-hover); }
+/* 主区可滚、底栏固定：常见 1440×900 不出滚动条；字段多或系统缩放大时内容区滚动，「完成」始终看得见。 */
+#group-member-dialog .gmd-scroll { flex: 1 1 auto; min-height: 0; overflow: hidden auto; padding-right: 2px; }
+#group-member-dialog .gmd-foot { flex: 0 0 auto; }
+#group-member-dialog .gmd-rows { flex: 0 0 auto; display: flex; flex-direction: column; gap: 12px; }
+#group-member-dialog .lc-f1-row { grid-template-columns: 84px minmax(0, 1fr); }
+#group-member-dialog .lc-f1-row[data-gmd-row="mcp"], #group-member-dialog .lc-f1-row[data-gmd-row="perm"] { align-items: start; }
+#group-member-dialog .lc-f1-row[data-gmd-row="mcp"] .lc-f1-lbl, #group-member-dialog .lc-f1-row[data-gmd-row="perm"] .lc-f1-lbl { padding-top: 8px; }
+#group-member-dialog .gmd-select { width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 10px; background: var(--surface-card); color: var(--fg-strong); font-size: 14px; }
+#group-member-dialog .gmd-select:focus-visible { outline: 2px solid color-mix(in srgb, var(--brand) 45%, transparent); outline-offset: 1px; }
+#group-member-dialog .gmd-more .gmd-select { min-height: 32px; width: auto; min-width: 260px; max-width: 100%; font-size: 13px; }
+#group-member-dialog .gmd-dir { width: 100%; cursor: default; }
+#group-member-dialog .gmd-dir:hover { border-color: var(--border-mid); }
+#group-member-dialog .gmd-muted { color: var(--fg-muted); font-size: 13px; }
+#group-member-dialog .gmd-note { flex: 1 1 100%; color: var(--fg-muted); font-size: 12px; line-height: 1.5; }
+#group-member-dialog .gmd-note.bad { color: var(--status-danger, #d14343); }
+#group-member-dialog .gmd-check { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-default); font-size: 13px; cursor: pointer; }
+#group-member-dialog .gmd-mcp { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 8px; padding: 6px; border-radius: 10px; background: var(--surface-canvas); }
+#group-member-dialog .gmd-mcp .lc-f1-mcp-item { grid-template-columns: 18px 52px minmax(0, 1fr); padding: 6px 8px; }
+#group-member-dialog .gmd-mcp .lc-f1-mcp-item small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#group-member-dialog .gmd-loading { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; color: var(--fg-muted); font-size: 12px; }
+#group-member-dialog .gmd-bar { position: relative; width: 120px; height: 4px; overflow: hidden; border-radius: 2px; background: var(--surface-overlay); }
+#group-member-dialog .gmd-bar::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 40%; border-radius: 2px; background: var(--brand); animation: gmd-slide 1.2s ease-in-out infinite; }
+@keyframes gmd-slide { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+#group-member-dialog .gmd-more { margin-top: 12px; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; background: var(--surface-canvas); }
+#group-member-dialog .gmd-more[hidden] { display: none; }
+#group-member-dialog .gmd-foot { margin-top: auto; display: flex; align-items: center; gap: 10px; padding-top: 12px; }
+#group-member-dialog .gmd-more-btn { height: 30px; padding: 0 8px; border: 0; background: transparent; color: var(--fg-muted); font-size: 13px; cursor: pointer; }
+#group-member-dialog .gmd-more-btn:hover { color: var(--fg-strong); }
+#group-member-dialog .gmd-foot .gmd-remove:hover { border-color: var(--status-danger, #d14343); color: var(--status-danger, #d14343); }
+#group-member-dialog .gmd-status { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#group-member-dialog .gmd-done { min-width: 120px; height: 40px; font-size: 15px; }

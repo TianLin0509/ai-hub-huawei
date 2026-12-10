@@ -1,12 +1,12 @@
 'use strict';
-// 启动中心「权限模式」端到端（2026-11-20，11-26 改为「设为默认 + 本次覆盖」、新用户默认每步确认）：
+// 启动中心「权限模式」端到端（2026-11-20，11-26 改为「设为默认 + 本次覆盖」、新用户默认编辑前确认）：
 // 全新数据目录、隔离 Hub、无头 CDP、替身 Claude / Codex / CodeAgent CLI（tests/fixtures/）。
-//   1. 全新用户打开启动中心 → Claude 默认「每步确认」，五档全列、auto 灰掉；1440 宽下启动中心不出纵向滚动；
-//   2. 选「完全放开」先弹一次风险确认 → 点「设为默认」→ 再把这次改成「每步确认」（本次覆盖）建会话
+//   1. 全新用户打开启动中心 → Claude 默认「编辑前确认」，五档全列、auto 灰掉；1440 宽下启动中心不出纵向滚动；
+//   2. 选「完全放行」先弹一次风险确认 → 点「设为默认」→ 再把这次改成「编辑前确认」（本次覆盖）建会话
 //      → CLI 收到 --permission-mode default → 跑工具时停在确认框，Hub 显示等待输入；在终端里回 1 继续；
-//   3. 重开启动中心沿用上次建会话用的档（2026-12-02 起建成即记住）；再选完全放开不再弹确认；
+//   3. 重开启动中心沿用上次建会话用的档（2026-12-02 起建成即记住）；再选完全放行不再弹确认；
 //   4. 休眠后从侧栏点开恢复、以及整个 Hub 重启后恢复，CLI 仍按 default 启动；
-//   5. Codex 默认每步确认建会话；CodeAgent 启动中心可选「只讨论不改」（开发机上没有真 CodeAgent，启动参数由单测核对）。
+//   5. Codex 默认编辑前确认建会话；CodeAgent 启动中心可选「只读」（开发机上没有真 CodeAgent，启动参数由单测核对）。
 // 不连任何 AI 服务。用法：node tests/e2e-permission-mode-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/permission-mode-gui）
 const fs = require('fs');
 const os = require('os');
@@ -111,19 +111,19 @@ async function main() {
     await launch('perm-mode');
     await until('[...document.querySelectorAll(".community-provider")].some(e => e.dataset.provider === "claude" && e.dataset.installed === "1") ', 'Claude detected');
 
-    // 1. 全新用户：默认每步确认（不默认完全放开）；五档全列、auto 灰掉；1440 宽不出纵向滚动
+    // 1. 全新用户：默认编辑前确认（不默认完全放行）；五档全列、auto 灰掉；1440 宽不出纵向滚动
     await openLauncher();
-    assert.equal(await cdp.eval(selected), 'default', '新用户默认每步确认');
+    assert.equal(await cdp.eval(selected), 'default', '新用户默认编辑前确认');
     const options = await cdp.eval('[...document.getElementById("new-session-permission").options].map(o => o.value + (o.disabled ? "-" : ""))');
     assert.deepEqual(options, ['default', 'acceptEdits', 'plan', 'auto-', 'bypassPermissions'], 'Claude 4 档可选，auto 灰掉');
-    assert.match(await cdp.eval('document.getElementById("new-session-permission").options[0].textContent'), /每步确认（默认）/);
+    assert.match(await cdp.eval('document.getElementById("new-session-permission").options[0].textContent'), /编辑前确认（默认）/);
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-reset").hidden'), true);
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-setdefault").hidden'), true);
     report.permissionBlockHeight = await cdp.eval(`(()=>{const f=document.getElementById('new-session-permission-field').getBoundingClientRect(),n=document.getElementById('new-session-permission-note').getBoundingClientRect();return Math.round(Math.max(f.bottom,n.bottom)-f.top);})()`);
     const scrollers = await cdp.eval(`(()=>{const m=document.getElementById('new-session-menu');return [m,...m.querySelectorAll('*')].filter(e=>{const s=getComputedStyle(e);return /(auto|scroll)/.test(s.overflowY)&&e.scrollHeight>e.clientHeight+2&&e.getBoundingClientRect().height>0;}).map(e=>(e.id||e.className)+':'+e.scrollHeight+'/'+e.clientHeight);})()`);
     report.launchCenterScrollers = scrollers;
     await shot('01-launch-fresh-default');
-    report.checks.push(`全新用户：Claude 默认「每步确认」、4 档可选、auto 灰掉；1440×900 下有纵向滚动的区域：${scrollers.length ? scrollers.join(', ') : '无'}`);
+    report.checks.push(`全新用户：Claude 默认「编辑前确认」、4 档可选、auto 灰掉；1440×900 下有纵向滚动的区域：${scrollers.length ? scrollers.join(', ') : '无'}`);
 
     // CodeAgent / Codex / DSH 的显示（本机没装也能看界面）
     const kinds = await cdp.eval('[...document.querySelectorAll(".new-session-option[data-kind]")].filter(b => b.getBoundingClientRect().width > 0).map(b => b.dataset.kind)');
@@ -138,11 +138,11 @@ async function main() {
       if (kind === 'codex' && !view.sectionHidden) { assert.equal(view.disabled, false); assert.deepEqual(view.options.map(o => o.split('=')[0]), ['default', 'acceptEdits-', 'plan-', 'auto-', 'bypassPermissions']); assert.equal(view.value, 'default'); }
       if (kind === 'pi' && !view.sectionHidden) { assert.equal(view.disabled, true); assert.equal(view.value, 'bypassPermissions'); }
     }
-    report.checks.push('CodeAgent 五档含「自动判断」、默认每步确认；Codex 可选每步确认 / 完全放开、其余灰掉；pi 只能完全放开并灰显（配置区可见时）');
+    report.checks.push('CodeAgent 五档含「自动判断」、默认编辑前确认；Codex 可选编辑前确认 / 完全放行、其余灰掉；pi 只能完全放行并灰显（配置区可见时）');
     await click('.new-session-option[data-kind="claude"]');
     await until('!document.getElementById("new-session-permission-field").hidden', 'back to Claude');
 
-    // 2. 选「完全放开」：第一次弹风险确认；先点取消不变，再选并确认；点「设为默认」；再把这次改回「每步确认」（本次覆盖）
+    // 2. 选「完全放行」：第一次弹风险确认；先点取消不变，再选并确认；点「设为默认」；再把这次改回「编辑前确认」（本次覆盖）
     report.pickedWith = await pickPermission('bypassPermissions');
     await until('!!document.querySelector("dialog[open] .hub-button-primary")', 'bypass confirm dialog');
     report.bypassDialog = await cdp.eval('document.querySelector("dialog[open]").innerText');
@@ -164,9 +164,9 @@ async function main() {
     await pickPermission('default');
     await until(`${selected} === "default"`, 'default picked as override');
     assert.equal(await cdp.eval('!!document.querySelector("dialog[open]")'), false, '改保守档不弹确认');
-    assert.match(await cdp.eval('document.getElementById("new-session-permission-desc").textContent'), /本次改为：每步确认/);
+    assert.match(await cdp.eval('document.getElementById("new-session-permission-desc").textContent'), /本次改为：编辑前确认/);
     await shot('02c-launch-override-default');
-    report.checks.push('第一次选「完全放开」弹风险确认（取消不变、确认后记住）；「设为默认」写入默认；再选「每步确认」显示「本次改为」');
+    report.checks.push('第一次选「完全放行」弹风险确认（取消不变、确认后记住）；「设为默认」写入默认；再选「编辑前确认」显示「本次改为」');
     // 公司版全新用户默认选公司模型卡，替身 CLI 用不了公司反代：改用「沿用本机 CLI 配置」。
     if (await cdp.eval(`!!document.querySelector('[data-model-card="own"]')?.getBoundingClientRect().width`)) await click('[data-model-card="own"]');
     await click('#new-session-submit');
@@ -176,7 +176,7 @@ async function main() {
     await waitFor(() => /SessionStart exit=0/.test(traceText()), 'CLI started');
     assert.deepEqual(modeLines(), ['permission-mode: default'], 'CLI 收到 --permission-mode default');
     assert.equal(await cdp.eval(`sessions.get(${q}).permissionMode`), 'default');
-    report.checks.push('点「每步确认」建会话：CLI 启动参数 --permission-mode default，会话元数据记下 permissionMode=default');
+    report.checks.push('点「编辑前确认」建会话：CLI 启动参数 --permission-mode default，会话元数据记下 permissionMode=default');
 
     const composer = `.floating-input-bar[data-session-id="${id}"]`;
     await until(`document.querySelector(${JSON.stringify(composer + ' .floating-input-box')})`, 'composer ready');
@@ -195,9 +195,9 @@ async function main() {
     await until(`document.querySelector(${JSON.stringify(composer)})?.innerText.includes("完成")`, 'turn completed');
     report.checks.push('跑工具时 CLI 停在确认框（终端显示 Do you want to proceed?），Hub 状态为等待输入；在终端回 1 后继续并完成');
 
-    // 3. 重开启动中心：沿用上次建会话用的「每步确认」（2026-12-02 起建成即记住）；第二次选完全放开不再弹确认
+    // 3. 重开启动中心：沿用上次建会话用的「编辑前确认」（2026-12-02 起建成即记住）；第二次选完全放行不再弹确认
     await openLauncher();
-    assert.equal(await cdp.eval(selected), 'default', '沿用上次建会话用的每步确认');
+    assert.equal(await cdp.eval(selected), 'default', '沿用上次建会话用的编辑前确认');
     assert.equal(await cdp.eval('(JSON.parse(localStorage.getItem("hub.launch.lastPermissionMode.v1") || "{}")).claude || null'), null, '上次用的就是产品默认档，不留记录');
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-reset").hidden'), true, '等于产品默认时不显示恢复默认');
     await shot('04-launch-shows-last-used');
@@ -206,7 +206,7 @@ async function main() {
     assert.equal(await cdp.eval('!!document.querySelector("dialog[open]")'), false, '确认过一次不再弹');
     await shot('05-launch-reset');
     await click('#new-session-cancel');
-    report.checks.push('重开启动中心沿用上次建会话用的「每步确认」；再选完全放开不再弹确认；取消不落盘');
+    report.checks.push('重开启动中心沿用上次建会话用的「编辑前确认」；再选完全放行不再弹确认；取消不落盘');
 
     // 4a. 休眠 → 侧栏点开恢复
     const suspended = await cdp.eval(`ipcRenderer.invoke('suspend-session', { sessionId: ${q} })`);
@@ -235,7 +235,7 @@ async function main() {
     report.checks.push('整个 Hub 退出再启动后恢复该会话：CLI 仍带 --permission-mode default');
     report.modeLines = modeLines();
 
-    // 5. Codex（二期）：选「每步确认」建会话 → CLI 不带旁路参数、用只读沙箱 + 按需批准；休眠恢复后仍是
+    // 5. Codex（二期）：选「编辑前确认」建会话 → CLI 不带旁路参数、用只读沙箱 + 按需批准；休眠恢复后仍是
     const codexTrace = path.join(home, 'fake-codex-trace.log');
     const codexArgs = () => { try { return fs.readFileSync(codexTrace, 'utf8').split(/\r?\n/).filter(line => line.startsWith('codex-args:') && !/^codex-args: (app-server|exec|login|mcp)\b/.test(line)); } catch { return []; } };
     await openLauncher();
@@ -260,9 +260,9 @@ async function main() {
     report.codexSavedPermission = saved.permissionMode;
     assert.equal(saved.permissionMode, 'default', '会话文件里记下了 Codex 的权限模式');
     await shot('08-codex-session');
-    report.checks.push('Codex 默认「每步确认」建会话：CLI 不带旁路参数，approval_policy=on-request、sandbox_mode=read-only；会话文件记下 permissionMode=default');
+    report.checks.push('Codex 默认「编辑前确认」建会话：CLI 不带旁路参数，approval_policy=on-request、sandbox_mode=read-only；会话文件记下 permissionMode=default');
 
-    // 5b. CodeAgent：选「只讨论不改」建会话 → 替身 CLI 收到 --permission-mode plan
+    // 5b. CodeAgent：选「只读」建会话 → 替身 CLI 收到 --permission-mode plan
     await openLauncher();
     await click('.new-session-option[data-kind="codeagent"]');
     await until('document.getElementById("new-session-permission").options.length === 5 && !document.getElementById("new-session-permission").disabled', 'CodeAgent permission options');
@@ -274,7 +274,7 @@ async function main() {
     report.codeagentPicked = await cdp.eval('document.getElementById("new-session-permission").value');
     assert.equal(report.codeagentPicked, 'plan');
     await click('#new-session-cancel');
-    report.checks.push('CodeAgent 启动中心可选「只讨论不改」（截图）；CLI 启动参数由单测逐档核对，开发机无真 CLI 未端到端');
+    report.checks.push('CodeAgent 启动中心可选「只读」（截图）；CLI 启动参数由单测逐档核对，开发机无真 CLI 未端到端');
 
     // 6. 五个工具各截一张启动中心：权限模式那一行独占整行（2026-11-20 负责人返工：Codex 6 列网格里说明被挤成一字一行）。
     // DSH 本机没装，点按钮会弹安装说明，这里用 Hub 自己「带工具打开启动中心」的入口直接选中它。

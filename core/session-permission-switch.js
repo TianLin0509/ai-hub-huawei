@@ -60,12 +60,30 @@ function currentMode(session) {
 
 const CODEAGENT_TERMINAL_REASON = 'CodeAgent 终端会话续接后仍按开会话时的权限执行，要换权限请新建会话（卡片方式可以当场切换）。';
 
-// 这个会话走哪条切换路径。nativeClaude / serve：主进程传「引擎连接在不在」，界面不传（按会话字段推断）。
-function routeFor(session, { nativeClaude, serve, acpCard } = {}) {
+// Claude 引擎只在「启动时就带着完全放行，或带着允许放开的参数」的进程里接受当场切到完全放行；
+// 否则回「Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions」
+// （2026-12-10 用户一键反馈，Claude Code 2.1.319）。这类进程切到完全放行改走按新档冷重启（休眠 → 按原会话恢复）。
+function launchAllowsBypass(args) {
+  const list = Array.isArray(args) ? args.map(String) : [];
+  // 同一参数给了多次以最后一次为准；认 --permission-mode=值 的写法（审查 C3 P2-2）。
+  let mode = '';
+  list.forEach((arg, i) => {
+    if (arg === '--permission-mode') mode = list[i + 1] || '';
+    else if (arg.startsWith('--permission-mode=')) mode = arg.slice('--permission-mode='.length);
+  });
+  return mode === 'bypassPermissions' || list.includes('--dangerously-skip-permissions') || list.includes('--allow-dangerously-skip-permissions');
+}
+function engineRefusedBypass(error) { return /dangerously-skip-permissions/i.test(String(error?.message || error || '')); }
+// 运行态没记（旧运行态、还没连上）按不能当场放开处理：重启一定切得成。
+function bypassNeedsRestart(session) { return session?.nativeRuntime?.bypassAvailable !== true; }
+
+// 这个会话走哪条切换路径。nativeClaude / serve：主进程传「引擎连接在不在」，界面不传（按会话字段推断）。mode：要切到的档。
+function routeFor(session, { nativeClaude, serve, acpCard, mode } = {}) {
   const kind = baseKind(session);
   if (!modes.supportsSwitch(kind)) return { route: 'unsupported', reason: '这个工具没有可切换的权限档。' };
   if (session.runtimeBackend === 'claude-stream-json') {
     if (nativeClaude === false) return { route: 'unsupported', reason: 'Claude 引擎连接还没就绪，稍后再试。' };
+    if (mode === 'bypassPermissions' && bypassNeedsRestart(session)) return { route: 'restart' };
     return { route: 'live-claude' };
   }
   if (kind === 'codeagent' && session.codeagentRemote) return { route: 'unsupported', reason: '远程 CodeAgent 会话暂不支持中途换权限档，请新建会话。' };
@@ -104,7 +122,9 @@ function menuFor(session, { isMember = null } = {}) {
     return { id, label: modes.MODES[id].label + (id === 'bypassPermissions' ? '（bypass）' : ''),
       desc: ok ? modes.describe(kind, id) : modes.unsupportedReason(kind, id), supported: ok, current: id === current };
   });
-  const note = route.route === 'live-claude' || route.route === 'live-acp' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
+  const note = route.route === 'live-claude' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
+      + (bypassNeedsRestart(session) ? '切到「完全放行」要按新档重启这个会话，几秒钟，聊天记录接着用。' : '')
+    : route.route === 'live-acp' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
     : route.route === 'live-serve' ? '选了从下一条消息起生效。'
       : route.route === 'restart' ? '终端里的 AI 只认启动参数：选了会按新档重启这个会话，几秒钟，聊天记录接着用。'
         : route.route === 'new-session' ? route.reason + '点下面的档位，可用新权限新建一个会话（同一工作目录、同一账号，原会话保留）。'
@@ -135,7 +155,7 @@ function checkRequest(session, mode, { isMember = null, nativeClaude, serve, acp
   const kind = baseKind(session);
   const value = modes.normalize(kind, mode);
   if (!value) return { ok: false, error: 'unsupported-mode', message: modes.unsupportedReason(kind, mode) || '这个工具没有这一档。' };
-  const route = routeFor(session, { nativeClaude, serve, acpCard });
+  const route = routeFor(session, { nativeClaude, serve, acpCard, mode: value });
   if (route.route === 'unsupported' || route.route === 'new-session') return { ok: false, error: 'unsupported', message: route.reason };
   if (value === currentMode(session)) return { ok: true, unchanged: true, mode: value, route: route.route };
   return { ok: true, mode: value, route: route.route };
@@ -151,8 +171,10 @@ function newSessionOpts(session, mode) {
 }
 
 // 新会话标题加档位后缀（「… · 完全放开」），侧栏里和原会话分得清；原标题已带某一档的后缀就换掉，不叠加。
+// 2026-12-10 档位改名（与启动中心一致）前建的会话，标题里还是旧档名，也按后缀认出来换掉，免得叠成「… · 完全放开 · 只读」。
+const LEGACY_MODE_LABELS = ['完全放开', '自动改文件', '每步确认', '只讨论不改'];
 function titleWithMode(title, mode) {
-  const labels = Object.values(modes.MODES).map(m => m.label);
+  const labels = [...Object.values(modes.MODES).map(m => m.label), ...LEGACY_MODE_LABELS];
   let base = String(title || '').trim();
   for (const label of labels) {
     const suffix = ' · ' + label;
@@ -162,4 +184,4 @@ function titleWithMode(title, mode) {
   return label ? `${base} · ${label}` : base;
 }
 
-module.exports = { CODEAGENT_TERMINAL_REASON, READ_ONLY_MEMBER_LABEL, READ_ONLY_MEMBER_REASON, readOnlyMember, syncReadOnlyFlag, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };
+module.exports = { launchAllowsBypass, engineRefusedBypass, bypassNeedsRestart, CODEAGENT_TERMINAL_REASON, READ_ONLY_MEMBER_LABEL, READ_ONLY_MEMBER_REASON, readOnlyMember, syncReadOnlyFlag, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };

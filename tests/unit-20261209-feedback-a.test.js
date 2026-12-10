@@ -2,7 +2,7 @@
 // 反馈雷达第一轮 A 组（2026-12-09）：
 // #668 WeLink 公共黑板扫码一直「生成中…」——面板按阶段说话、60 秒拿不到码自动收尾、排队中可取消、命令行窗口兜底；
 // 「Failed to parse credentials JSON」按凭据损坏处理；#687 更新包解包 EPERM 自动重试并换目录；
-// 「权限·完全放开」下 CodeAgent 卡片仍发来的授权由 Hub 代答。CLI 原文为合成输出。
+// 「权限·完全放行」下 CodeAgent 卡片仍发来的授权由 Hub 代答。CLI 原文为合成输出。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -151,7 +151,7 @@ test('#687 解包真实目录：旧 new 目录里有文件也能换新目录完�
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('CodeAgent 卡片「完全放开」：CodeAgent 仍发来的工具授权由 Hub 代答允许一次；提问和其他档位照旧交卡片', async () => {
+test('CodeAgent 卡片「完全放行」：CodeAgent 仍发来的工具授权由 Hub 代答允许一次；提问和其他档位照旧交卡片', async () => {
   const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
   const make = permissionMode => {
     const sent = [], applied = [];

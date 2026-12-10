@@ -260,8 +260,8 @@ async function scenarioParallel() {
   const perm = JSON.parse(await s.cdp.eval(`JSON.stringify({ mig: localStorage.getItem('hub.launch.permissionDefaults.v2'), ack: localStorage.getItem('hub.launch.permissionBypassAck.v1'), modes: localStorage.getItem('hub.launch.lastPermissionMode.v1') })`));
   console.log('权限迁移：', JSON.stringify(perm));
   assert.equal(perm.mig, 'fresh', '仍是新用户');
-  assert.equal(perm.ack, null, '没有跳过完全放开的风险确认');
-  assert.equal(perm.modes, null, '没有被补写成完全放开');
+  assert.equal(perm.ack, null, '没有跳过完全放行的风险确认');
+  assert.equal(perm.modes, null, '没有被补写成完全放行');
   await gracefulQuit(s.hub);
   fs.rmSync(dir, { recursive: true, force: true });
 }

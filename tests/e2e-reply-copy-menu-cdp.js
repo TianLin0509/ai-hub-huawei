@@ -163,7 +163,7 @@ async function main() {
   await reset();
   await reveal(card); await hover(card); await click(card + ' .card-copy-caret'); await sleep(150);
   ev.cardMenuItems = await c.eval(`[...document.querySelectorAll(${j(card + ' .card-copy-popover .ta-btn')})].map(b=>b.textContent)`);
-  assert.deepEqual(ev.cardMenuItems, ['复制为图片', '复制为 Markdown', '复制为 HTML']);
+  assert.deepEqual(ev.cardMenuItems, ['复制为图片', '复制为 Markdown', '复制为 HTML', '导出为 Markdown 文件', '导出为 HTML 文件']);
   await click(card + ' [data-action="copy-markdown"]');
   await until(`/已复制|失败/.test(document.querySelector(${j(card + ' .turn-actions .ta-btn[data-action="copy"]')}).textContent)`, 8000);
   ev.cardMarkdown = (await clip()).text;

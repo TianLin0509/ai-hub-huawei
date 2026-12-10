@@ -2710,6 +2710,7 @@ function paintAppToolbarForView(label) {
   const signature = 'view:' + label + (researchVersion ? JSON.stringify(researchVersion) : '');
   if (toolbarCrumbEl.dataset.signature === signature) return;
   toolbarCrumbEl.dataset.signature = signature;
+  require('./crumb-workspace-menu').closeCrumbWorkspaceMenu(); // 标题栏重建前收起工作目录菜单，不留指向旧会话的浮层
   toolbarCrumbEl.replaceChildren();
   const name = document.createElement('span');
   name.className = 'crumb-view-name';
@@ -2739,6 +2740,8 @@ function paintAppToolbarForSession(sessionId, session, cached) {
   // T2 冷杉 v2 · 面包屑：头部只回答「我在哪、看什么、能做什么」。
   // 工作区 › 会话标题 + 6px 状态点，整条 hover 给完整 cwd。
   const crumb = toolbarCrumbEl;
+  // 切会话：先收起上一个会话的工作目录菜单；同一会话重画（频繁）保留菜单，下面 paintCrumbWorkspace 转挂到新按钮。
+  require('./crumb-workspace-menu').closeCrumbWorkspaceMenu({ keepKey: sessionId });
   crumb.replaceChildren();
   crumb.dataset.mode = 'session';
   crumb.title = session.cwd || '';
@@ -4866,6 +4869,20 @@ document.addEventListener('click', async (e) => {
     return;
   }
 
+  if (action === 'export-markdown' || action === 'export-html') {
+    // 只导出这一条回答（2026-12-11）：与「复制为 Markdown / HTML」同口径，保存走整会话导出的同一个对话框，默认放会话工作目录。
+    btn.closest('details.card-copy-menu')?.removeAttribute('open');
+    const replyCopy = require('./reply-copy-menu');
+    const body = card.querySelector('.turn-body');
+    await replyCopy.exportReply(action === 'export-html' ? 'html' : 'md', { el: body,
+      markdown: () => replyCopy.cardMarkdownSource(turn) || require('./markdown-copy').elementToMarkdown(body),
+      save: payload => ipcRenderer.invoke('session-export:save', payload),
+      cwd: sessions.get(getCardSessionId(card))?.cwd || null,
+      shownBtn: card.querySelector('.turn-actions .ta-btn[data-action="copy"]') || btn,
+      notify: (message, level) => showPreviewNotice(message, level) });
+    return;
+  }
+
   if (action === 'multi-select') {
     // 微信式多选：以点中的这张卡片为起点进入，随后整片卡片区的点击都变成勾选。
     if (card.closest('[data-group-member]')) card.closest('[data-group-member]')._memberView?.multiSelect.enter(card.dataset.turnId);
@@ -6102,15 +6119,26 @@ async function switchSessionPermission(sessionId, request) {
   if (keepOpen) _restartKeepOpen.add(sessionId);
   // 分屏右屏的会话：按新档重启时右屏原地保持（显示正在重启，起来后挂回），不当成会话关了清空右屏。
   const current = sessions.get(sessionId);
-  const restarts = !!current && require('../core/session-permission-switch').routeFor(current).route === 'restart';
+  const restarts = !!current && require('../core/session-permission-switch').routeFor(current, { mode: request?.mode }).route === 'restart';
   const held = !keepOpen && restarts && !!sessionSplit?.hold(sessionId, '正在按新权限重启这个会话…');
   let result;
   try { result = await ipcRenderer.invoke('session:set-permission-mode', request); }
   catch (error) { result = { ok: false, message: error?.message || String(error) }; }
   finally { _restartKeepOpen.delete(sessionId); if (held) await sessionSplit.release(sessionId); }
   if (result && result.ok === false) restartInPlaceFailed(sessionId, result.message || '权限没有切换');
+  if (result?.ok && result.terminalClosed) serveTerminalClosedBySwitch(sessionId);
   window.__hubLastPermissionSwitch = { sessionId, at: Date.now(), ...result };
   return result;
+}
+// 切权限档时后端关掉了这个会话的后台终端（Issue #1005「关掉后台终端并切换」）：正看着它的后台视图退回卡片，
+// 不留一块死终端；同时忘掉「已接着的终端」，再点「后台」就按新权限重新接上（复审 P1-1）。
+function serveTerminalClosedBySwitch(sessionId) {
+  if (serveTerminalSession !== sessionId) return;
+  serveTerminalSession = null;
+  terminalWarmup.cancel(sessionId);
+  if (activeSessionId !== sessionId) return;
+  if (sessionSplit?.isBackstage()) { sessionSplit.leaveBackstage(); syncBackstageButton(); rememberBackstageLayoutForSession(sessionId, 'card'); }
+  else if (currentView === 'pty') applyViewMode('card');
 }
 // 报错卡「重启会话」一键修（renderer/hub-error-card.js）走同一条路。
 window.__hubRestartSessionInPlace = restartSessionInPlace;
@@ -6659,6 +6687,18 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   failClose.title = '关闭这条提示（下次失败仍会提示；设置里可整体关闭）';
   failClose.setAttribute('aria-label', '关闭失败提示');
   failClose.hidden = true;
+  // 账号没有 CodeAgent 权限时（core/session-status-summary.js failure.freeModel，2026-12-11）：状态行就地「改用免费模型」。
+  // 点击由 renderer/hub-error-card.js 统一处理（known:use-free-model）：按钮上实时写进度，失败在旁边留一行原因和下一步按钮，
+  // 成功后打开新建会话并选好免费模型。
+  const FAIL_FREE_LABEL = '改用免费模型';
+  const failFree = document.createElement('button');
+  failFree.type = 'button';
+  failFree.className = 'composer-status-action composer-fail-free';
+  failFree.dataset.hubErrAct = 'known:use-free-model';
+  failFree.dataset.freePrefer = 'dsh'; // 免费线外壳按 C5 拍板 DSH 优先（renderer/use-free-model.js preferDsh）
+  failFree.textContent = FAIL_FREE_LABEL;
+  failFree.hidden = true;
+  const failFreeBusy = () => failFree.disabled && failFree.textContent !== FAIL_FREE_LABEL && !/^已改用/.test(failFree.textContent);
   const failDetail = document.createElement('div');
   failDetail.className = 'composer-fail-detail';
   failDetail.hidden = true;
@@ -6691,6 +6731,13 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     statusRow.classList.toggle('has-fail', !!failure);
     failToggle.hidden = !failure;
     failClose.hidden = !failure;
+    failFree.hidden = !(failure && failure.freeModel);
+    // 失败提示没了（× 关掉、新一轮开始）或换了一次新的失败：上一次「改用免费模型」留下的失败原因行收掉，
+    // 按钮回到初始状态（复审 P1-2：原来放在提前 return 之后，关掉提示后原因行会一直留着）。正在接免费模型时不打断。
+    if (!failFreeBusy() && (!failure || failDetailKey !== failure.key)) {
+      statusRow.querySelector(':scope > .hub-free-model-fail')?.remove();
+      failFree.textContent = FAIL_FREE_LABEL; failFree.disabled = false;
+    }
     if (!failure) { collapseFailDetail(); failDetail.replaceChildren(); failDetailKey = ''; return; }
     if (failDetailKey === failure.key && failDetail.childElementCount) return;
     failDetailKey = failure.key;
@@ -6732,7 +6779,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     infoNotesDetail.hidden = !infoNotesDetail.hidden;
     infoNotesBtn.setAttribute('aria-expanded', String(!infoNotesDetail.hidden));
   });
-  statusRow.append(statusDot, statusText, statusDetail, infoNotesBtn, statusAction, failToggle, failClose);
+  statusRow.append(statusDot, statusText, statusDetail, infoNotesBtn, failFree, statusAction, failToggle, failClose);
 
   // 快捷答复只把文本填进输入框并聚焦，**绝不自动发送** —— 替用户按下发送
   // 是这个界面最不该做的事：解析错一次就等于替他答错一次。
@@ -10466,7 +10513,7 @@ function updateActiveMetricsRow() {
   if (row) renderMetricsRow(row, session);
 }
 
-// 面包屑的工作区段：标签 + 归档提示 + 点击打开文件面板（与「文件」按钮同一条逻辑）。
+// 面包屑的工作区段：标签 + 归档提示 + 点击开工作目录小菜单（复制路径 / 资源管理器 / 文件管理）。
 // 归档提示原来挂在 header 的 📁 路径 chip 上，那条 chip T2 删了；不搬过来的话，
 // 独立会话的归档建议又会退回成「进了没人读的 Map」。
 const CRUMB_ARCHIVE_HINT_TITLE = '这个任务还在临时区 · 点击归档到正式项目目录';
@@ -10491,7 +10538,7 @@ function paintCrumbWorkspace(btn, session) {
   if (btn.textContent !== label) btn.textContent = label;
   btn.dataset.root = session.cwd || '';
   btn.disabled = !session.cwd;
-  const idleTitle = session.cwd ? `文件管理 · ${session.cwd}` : '当前会话没有工作目录';
+  const idleTitle = require('./crumb-workspace-menu').workspaceTooltip(session.cwd);
   const controller = window.WorkspaceController;
   const hasHint = !!(controller
     && typeof controller.hasArchiveSuggestion === 'function'
@@ -10502,14 +10549,26 @@ function paintCrumbWorkspace(btn, session) {
   // 之后的重画只更新提示态。按钮随 showTerminal 重建，一个按钮只服务一个会话。
   if (btn._crumbBound) return;
   btn._crumbBound = true;
+  // 点开是「完整路径 / 复制路径 / 在资源管理器中打开 / 文件管理」小菜单（Issue #1008）；有归档提示时点击仍先走归档。
+  const sessionId = session.id;
+  const crumbMenus = require('./crumb-workspace-menu');
+  const menu = crumbMenus.adoptCrumbWorkspaceMenu(sessionId, btn) || crumbMenus.createCrumbWorkspaceMenu({
+    document, window, anchor: btn, key: sessionId,
+    getCwd: () => (sessions.get(sessionId) || session).cwd,
+    isRemote: () => !!(sessions.get(sessionId) || session).codeagentRemote,
+    copy: text => clipboard.writeText(text),
+    reveal: target => ipcRenderer.invoke('open-path', target),
+    openFiles: () => openSessionFilePanel(sessions.get(sessionId) || session),
+    notify: (text, level) => showToast(text, level),
+  });
   const attached = !!(controller
     && typeof controller.attachArchiveHint === 'function'
     && controller.attachArchiveHint(btn, 'session', session.id, {
       hintTitle: CRUMB_ARCHIVE_HINT_TITLE,
       idleTitle,
-      onFallback: () => openSessionFilePanel(session),
+      onFallback: () => menu.toggle(),
     }));
-  if (!attached) btn.addEventListener('click', () => openSessionFilePanel(session));
+  if (!attached) btn.addEventListener('click', () => menu.toggle());
 }
 
 function updateActiveCrumbWorkspace() {
@@ -13998,11 +14057,23 @@ ipcRenderer.on('meeting-updated', (_e, { meeting }) => {
 
 // 调度器在 prompt 真正发出后立刻公布本轮目标。先据此点亮目标成员，避免等到
 // 第一段 streaming 心跳才显示运行中；没被点名的成员同时清掉上一轮残留。
+// 本轮已经答完 / 失败 / 停止的成员（按群 + 轮记）：同一轮后面再收到本轮目标时不把它们重新点亮成运行中。
+const _gcSettledSidsByRun = new Map();
+function _gcRunKey(payload) { return `${payload.meetingId}|${payload.runId || payload.turnNum || ''}`; }
+function _gcMarkSidSettled(payload, sid) {
+  const key = _gcRunKey(payload);
+  if (!_gcSettledSidsByRun.has(key)) {
+    _gcSettledSidsByRun.set(key, new Set());
+    if (_gcSettledSidsByRun.size > 64) _gcSettledSidsByRun.delete(_gcSettledSidsByRun.keys().next().value);
+  }
+  _gcSettledSidsByRun.get(key).add(String(sid));
+}
 ipcRenderer.on('groupchat-turn-targets', (_event, payload = {}) => {
   if (!_acceptSidebarGroupChatEvent(payload, { allowRunReplacement: true })) return;
   const { meetingId, turnNum, sids } = payload;
   if (!meetingId || !Array.isArray(sids)) return;
   const meeting = meetings[meetingId];
+  const settledSids = _gcSettledSidsByRun.get(_gcRunKey(payload)) || new Set();
   const targetSids = new Set(sids.map(String));
   const memberSids = new Set([
     ...((meeting && meeting.subSessions) || []).map(String),
@@ -14010,6 +14081,7 @@ ipcRenderer.on('groupchat-turn-targets', (_event, payload = {}) => {
   ]);
   let dirty = false;
   for (const sid of memberSids) {
+    if (targetSids.has(sid) && settledSids.has(sid)) continue;
     const sub = sessions.get(sid);
     if (sub) dirty = _setGroupChatMemberWorking(sub, targetSids.has(sid), Date.now(), { turnId: turnNum != null ? String(turnNum) : null }) || dirty;
   }
@@ -14054,6 +14126,7 @@ ipcRenderer.on('groupchat-partial-update', (_event, payload = {}) => {
   const sub = sessions.get(sid);
   if (sub) {
     const nextWorking = status === 'streaming' || status === 'thinking' || status === 'soft_alert';
+    if (['completed', 'manual_extracted', 'errored', 'interrupted', 'superseded', 'absent'].includes(status)) _gcMarkSidSettled(payload, sid);
     if (_setGroupChatMemberWorking(sub, nextWorking, Date.now(), { turnId: turnNum != null ? String(turnNum) : null })) scheduleSessionListRender();
   }
   if (status !== 'completed' && status !== 'manual_extracted') return;

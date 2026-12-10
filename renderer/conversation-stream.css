@@ -320,6 +320,8 @@ html[lang="en"] .wait-progress-hint { margin-left: .3em; }
 .card-copy-menu .card-copy-caret { padding: 2px 4px; margin-left: -4px; }
 .card-copy-menu .card-copy-popover { width: auto; min-width: 148px; }
 .card-copy-menu .card-copy-popover .ta-btn { white-space: nowrap; }
+/* 导出这一条为文件（2026-12-11）：和上面的复制项之间隔一条细线 */
+.reply-copy-popover .reply-export-item, .card-copy-popover .ta-export-first { margin-top: 3px; border-top: 1px solid var(--border-subtle); border-top-left-radius: 0; border-top-right-radius: 0; }
 /* 截图时位置盒也不留：图片里第一行右端不出现空白缺口 */
 .hub-image-capture-target .reply-copy-frame > .reply-copy { display: none !important; }
 /* 截图期间隐藏悬停按钮与浮层，图片里只留消息本身 */

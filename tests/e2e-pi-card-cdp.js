@@ -1,7 +1,7 @@
 'use strict';
 // pi 卡片化（2026-12-08）真实界面端到端：隔离 Hub（隐藏窗口）+ 全新数据目录 + 真实 pi（NPM_CONFIG_PREFIX 指向 pi 安装目录）+ 本机模拟模型，鼠标键盘操作。
-//   启动中心点 pi（权限默认「每步确认」）→ 新建（默认进卡片）→ 发消息要跑命令 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
-//   → 让它慢慢数、点停止 → 换到「自动改文件」写文件不弹确认 → 换到「完全放开」→ 「⋯」打开真实终端（pi --session-id 同一会话）、在终端里聊一轮
+//   启动中心点 pi（权限默认「编辑前确认」）→ 新建（默认进卡片）→ 发消息要跑命令 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
+//   → 让它慢慢数、点停止 → 换到「自动编辑」写文件不弹确认 → 换到「完全放行」→ 「⋯」打开真实终端（pi --session-id 同一会话）、在终端里聊一轮
 //   → 收回到卡片（终端里那一轮补进卡片）→ 关掉 Hub 重开 → 恢复 → 追问上一条命令，回答记得上文。每一步 1440×900 截图。
 // 用法：HUB_E2E_PI_ROOT=<装了 @earendil-works/pi-coding-agent 的目录> node tests/e2e-pi-card-cdp.js
 //   pi 自带的 deepseek provider 经隔离的 pi 配置目录（PI_CODING_AGENT_DIR/models.json）指到本机模拟模型；Hub 走「DeepSeek API」线路（钥匙 mock-key）。
@@ -101,7 +101,7 @@ const listFiles = dir => fs.readdirSync(dir, { recursive: true }).map(String);
     assert.match(note, /已就绪/);
     await s.until('!document.getElementById("new-session-permission-field").hidden', '权限模式下拉', 10000);
     const perm = await s.cdp.eval('(e => e.options[e.selectedIndex].textContent)(document.getElementById("new-session-permission"))');
-    assert.match(perm, /每步确认/);
+    assert.match(perm, /编辑前确认/);
     await s.shot('01-启动中心');
     check('启动中心点 pi：' + note.trim() + '；权限模式默认「' + perm + '」');
     const before = q(await s.cdp.eval('[...sessions.keys()]'));
@@ -136,27 +136,27 @@ const listFiles = dir => fs.readdirSync(dir, { recursive: true }).map(String);
     await s.shot('05-停止后');
     check('点停止：这一轮停下，状态 ' + stopState);
 
-    // ---- 自动改文件：写文件不弹确认，文件真的写出来 ----
+    // ---- 自动编辑：写文件不弹确认，文件真的写出来 ----
     const ae = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'acceptEdits' }).then(r => JSON.stringify(r))`);
-    assert.equal(JSON.parse(ae).ok, true, '换到自动改文件：' + ae);
+    assert.equal(JSON.parse(ae).ok, true, '换到自动编辑：' + ae);
     await sendPrompt(s, id, '请 写文件 pi-ui-edit.txt');
-    await s.until(`/Successfully wrote/.test(${cardText(id)}.slice(-600))`, '自动改文件档写完', 60000);
+    await s.until(`/Successfully wrote/.test(${cardText(id)}.slice(-600))`, '自动编辑档写完', 60000);
     await s.until(idleJs(id), '这一轮结束', 30000);
     assert.equal(await s.cdp.eval(`!!${allowBtn}`), false, '写文件没有弹确认');
     assert.ok(listFiles(project).some(f => /pi-ui-edit\.txt$/.test(f)), '文件写出来了（会话工作目录里）');
-    await s.shot('06-自动改文件档写文件');
-    check('卡片里当场换到「自动改文件」：' + ae + '；写文件直接执行、没有弹确认，文件已写出');
+    await s.shot('06-自动编辑档写文件');
+    check('卡片里当场换到「自动编辑」：' + ae + '；写文件直接执行、没有弹确认，文件已写出');
 
-    // ---- 完全放开 ----
+    // ---- 完全放行 ----
     const sw = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'bypassPermissions' }).then(r => JSON.stringify(r))`);
     assert.equal(JSON.parse(sw).ok, true, '换档：' + sw);
     await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions'`, '权限档写回会话', 10000);
     await sendPrompt(s, id, '请运行 echo pi-ui-bypass');
-    await s.until(`/命令输出是：\\s*pi-ui-bypass/.test(${cardText(id)})`, '完全放开下直接执行', 60000);
-    assert.equal(await s.cdp.eval(`!!${allowBtn}`), false, '完全放开后不再弹确认');
+    await s.until(`/命令输出是：\\s*pi-ui-bypass/.test(${cardText(id)})`, '完全放行下直接执行', 60000);
+    assert.equal(await s.cdp.eval(`!!${allowBtn}`), false, '完全放行后不再弹确认');
     await s.until(idleJs(id), '这一轮结束', 30000);
     await s.shot('07-换档后直接执行');
-    check('卡片里当场换到「完全放开」：' + sw + '；运行命令不再弹确认');
+    check('卡片里当场换到「完全放行」：' + sw + '；运行命令不再弹确认');
 
     // ---- 卡片 → 真实终端（聊一轮）→ 卡片 ----
     const sid = JSON.parse(await s.cdp.eval(metaJs(id))).acpSid;
@@ -187,7 +187,7 @@ const listFiles = dir => fs.readdirSync(dir, { recursive: true }).map(String);
     await sendPrompt(s, id, '请运行 echo pi-ui-term', { terminal: true });
     await s.until(`${screenJs}.then(t => /命令输出是：\\s*pi-ui-term/.test(t))`, '终端里回答', 90000);
     await s.shot('09-终端里聊一轮');
-    check('在真实终端里聊一轮（完全放开档，终端里不问）：回答出现在终端');
+    check('在真实终端里聊一轮（完全放行档，终端里不问）：回答出现在终端');
     t = Date.now();
     await s.cdp.eval(`window.__piTake = null; ipcRenderer.invoke('channel:takeover', { sessionId: ${q(id)}, to: 'structured' }).then(r => { window.__piTake = JSON.stringify(r); }, e => { window.__piTake = 'error: ' + e.message; }); true`);
     await s.until('window.__piTake !== null', '交接结果（structured）', 120000);

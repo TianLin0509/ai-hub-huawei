@@ -106,7 +106,9 @@ async function main() {
     const settingsPath = path.join(home, '.claude', 'settings.json');
     await until(`(()=>{try{return /session-hub-hook\\.(ps1|cmd)/.test(require('fs').readFileSync(${JSON.stringify(settingsPath)},'utf8'));}catch{return false;}})()`, 'hooks deployed to the fake home');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    const stopCommand = settings.hooks.Stop[0].hooks[0].command;
+    // 2026-12-11 起转发类事件的命令开头先判断会话号、没有就 exit 0（core/hook-runner.js）；下面核对与改写成 ask-gate 都看去掉这段后的调用本身。
+    const stopCommand = settings.hooks.Stop[0].hooks[0].command
+      .replace(/^\[ -n "\$CLAUDE_HUB_SESSION_ID" \] \|\| exit 0; /, '').replace(/^if \(-not \$env:CLAUDE_HUB_SESSION_ID\) \{ exit 0 \}; /, '');
     const scriptsDir = path.join(home, '.claude', 'scripts');
     // Hook runner: the Hub's own Electron via session-hub-hook.cmd (Git Bash present, safe path), otherwise PowerShell.
     // CLAUDE_HUB_HOOK_RUNNER=powershell runs this script as the PowerShell regression.

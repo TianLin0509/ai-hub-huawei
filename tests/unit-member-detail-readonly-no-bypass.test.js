@@ -1,5 +1,5 @@
 'use strict';
-// 负责人 #1269（绿区真机）：讨论群只读成员的「详细配置」写着「只读（讨论群）」，同一处却还列着「完全放开」等权限档，
+// 负责人 #1269（绿区真机）：讨论群只读成员的「详细配置」写着「只读（讨论群）」，同一处却还列着「完全放行」等权限档，
 // 看着像已放开。只读时只显示只读和「允许改文件」的开关；可写时才列真实权限档。
 // 用真实 createMemberDetailModal 渲染（选项来自真实 WorkspaceController.memberLaunchFields），看弹窗里实际画出的内容。
 const test = require('node:test');
@@ -142,11 +142,11 @@ for (const [name, spec, lockPermission] of [
   ['回落终端的只读成员', { detail: { codeagentRunMode: 'pty' }, sessionLine: { memberReadOnly: true, codeagentRunMode: 'pty' } }, 'terminal'],
   ['小队 / 工作流讨论群（按自动流程锁权限）', { sessionLine: { discussionGroup: true, memberReadOnly: true } }, true],
 ]) {
-  test(`#1269 只读成员的详细配置（${name}）：只显示只读和「允许改文件」开关，不出现完全放开 / Bypass`, async () => {
+  test(`#1269 只读成员的详细配置（${name}）：只显示只读和「允许改文件」开关，不出现完全放行 / Bypass`, async () => {
     const html = await renderDetail(spec, { lockPermission });
     const block = permissionBlock(html);
     assert.match(block, /只读（讨论群）/);
-    assert.doesNotMatch(html, /完全放开|Bypass/i, '整个弹窗里都不出现完全放开 / Bypass');
+    assert.doesNotMatch(html, /完全放行|Bypass/i, '整个弹窗里都不出现完全放行 / Bypass');
     assert.equal((block.match(/<option /g) || []).length, 1, '下拉里只有「只读」一项');
     assert.match(html, /data-key="memberWritable"(?![^>]*checked)/, '「允许改文件」开关在、没勾');
     assert.match(html, /在讨论群里允许改文件与运行命令/);
@@ -157,7 +157,7 @@ test('#1269 讨论群里已放开可写的成员：照旧列出真实权限档',
   const html = await renderDetail({ sessionLine: { discussionGroup: true }, detail: { memberWritable: true } });
   const block = permissionBlock(html);
   assert.match(block, /可写（讨论群里已单独放开）/);
-  assert.match(block, /完全放开/);
+  assert.match(block, /完全放行/);
   assert.ok((block.match(/<option /g) || []).length > 1);
   assert.match(html, /data-key="memberWritable"[^>]*checked/);
 });

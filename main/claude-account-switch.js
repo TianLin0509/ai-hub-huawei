@@ -55,11 +55,41 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
   // may still hold the old account's quota, so its status-line readings are
   // never credited to the new account.
   const preSwitchNative = new Map();
-  let timer;
+  let timer = null;
+  let started = false;
+  const onSessionUpdated = () => { if (!timer) syncTimer(); };
   const fileFor = session => path.join(session.claudeRuntimeHome, '.hub-switch.json');
   const managed = session => session?.claudeRuntimeHome
     && /^claude(?:-resume)?$/.test(session.kind) && session.agentRuntime === 'pty';
   const eligible = session => managed(session) && session.claudeAutoSwitch === true;
+  function hasManagedSession() {
+    try { return (sessionManager.getAllSessions?.() || []).some(managed); } catch { return false; }
+  }
+  function needsTimer() {
+    return !!prefreshEnabled() || hasManagedSession();
+  }
+  function syncTimer() {
+    if (!started) return;
+    if (!needsTimer()) {
+      if (timer) { clearInterval(timer); timer = null; }
+      return;
+    }
+    if (timer) return;
+    timer = setInterval(() => {
+      if (!needsTimer()) { clearInterval(timer); timer = null; return; }
+      if (prefreshEnabled()) void Promise.resolve().then(() => broker.prefresh?.(profiles())).catch(() => {});
+      for (const session of sessionManager.getAllSessions()) {
+        if (!managed(session) || pending.has(session.id)) continue;
+        // 后台续期没成只挂一条状态；登录刷新未确认会自动复核，等待期间不挂。续期成功就撤掉这里挂过的旧提示，换号流程挂的不动。
+        void refresh(session).then(() => {
+          if (sessionManager.getSession(session.id)?.claudeSwitchStatus?.source === 'refresh') sessionManager.updateSessionMeta(session.id, { claudeSwitchStatus: null });
+        }, error => {
+          if (error?.code !== 'CLAUDE_REFRESH_UNCONFIRMED') publish(session.id, 'attention', error.message, { source: 'refresh' });
+        });
+      }
+    }, 30_000);
+    timer.unref?.();
+  }
   function publish(id, status, message, details = {}) {
     sessionManager.updateSessionMeta(id, { claudeSwitchStatus: { status, message, at: now(), ...details } });
   }
@@ -118,6 +148,7 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
   async function beforeSend(id, options = {}) {
     const session = sessionManager.getSession(id);
     if (!managed(session)) return;
+    syncTimer();
     if (!options.claudeAccountContinuation && !manualRequests.has(id)) manualEpoch.set(id, (manualEpoch.get(id) || 0) + 1);
     if (pending.has(id)) await pending.get(id);
     const live = sessionManager.getSession(id);
@@ -184,6 +215,7 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
   function setAutoSwitch(id, enabled) {
     const session = sessionManager.getSession(id);
     if (!managed(session)) return { ok: false, message: '此会话不能开启自动换号' };
+    syncTimer();
     const updated = sessionManager.updateSessionMeta(id, { claudeAutoSwitch: enabled === true });
     if (updated) saveSession(updated);
     return { ok: true, enabled: enabled === true };
@@ -489,6 +521,7 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
       event = { ...event, turnId: hookTurnKey(event) };
       const session = sessionManager.getSession(event.sessionId);
       if (managed(session) && session.ccSessionId === event.nativeSessionId) {
+        syncTimer();
         deferredFailures.delete(event.sessionId);
         const saved = readJson(fileFor(session), true);
         const ownContinuation = saved?.phase === 'sending' && String(event.prompt || '').includes(CONTINUE_AFTER_SWITCH);
@@ -517,24 +550,19 @@ function createClaudeAccountSwitch({ sessionManager, broker, profiles, scopeFor,
       publish(id, 'completed', '当前账号任务已完成，上下文继续保留');
     },
     start() {
-      if (timer) return;
-      timer = setInterval(() => {
-        if (prefreshEnabled()) void Promise.resolve().then(() => broker.prefresh?.(profiles())).catch(() => {});
-        for (const session of sessionManager.getAllSessions()) {
-          if (!managed(session) || pending.has(session.id)) continue;
-          // 后台续期没成只挂一条状态；登录刷新未确认会自动复核，等待期间不挂。续期成功就撤掉这里挂过的旧提示，换号流程挂的不动。
-          void refresh(session).then(() => {
-            if (sessionManager.getSession(session.id)?.claudeSwitchStatus?.source === 'refresh') sessionManager.updateSessionMeta(session.id, { claudeSwitchStatus: null });
-          }, error => {
-            if (error?.code !== 'CLAUDE_REFRESH_UNCONFIRMED') publish(session.id, 'attention', error.message, { source: 'refresh' });
-          });
-        }
-      }, 30_000);
-      timer.unref?.();
+      started = true;
+      sessionManager.off?.('session-updated', onSessionUpdated);
+      sessionManager.on?.('session-updated', onSessionUpdated);
+      syncTimer();
     },
-    stop() { clearInterval(timer); timer = null; },
+    stop() {
+      started = false;
+      sessionManager.off?.('session-updated', onSessionUpdated);
+      clearInterval(timer); timer = null;
+    },
+    syncTimer,
     isSwitching(id) { return relaunching.has(id); },
-    forget(id) { manualEpoch.set(id, (manualEpoch.get(id) || 0) + 1); restored.delete(id); observedTurns.delete(id); activeTurns.delete(id); manualRequests.delete(id); admissions.delete(id); deferredFailures.delete(id); preSwitchNative.delete(id); },
+    forget(id) { manualEpoch.set(id, (manualEpoch.get(id) || 0) + 1); restored.delete(id); observedTurns.delete(id); activeTurns.delete(id); manualRequests.delete(id); admissions.delete(id); deferredFailures.delete(id); preSwitchNative.delete(id); syncTimer(); },
   };
 }
 

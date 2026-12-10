@@ -14,7 +14,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
   // 提醒卡、今天栏挑入会链接用的公司域名，和 open-meeting 校验用同一个取法。
   require('../../core/company-assistant/meeting-link').configureDomain(() => meetingDomain(service));
   const handlers = {
-    status: () => service.status(),
+    // page：助理页自己读状态时带上，记「最后打开助理页」；侧栏、头像页等其他地方读状态不算（7 天未打开时后台 WeLink 取数降到 30 分钟）。
+    status: request => { if (request?.page === true) service.notePageOpen?.(); return service.status(); },
     refresh: async () => { const r = service.manualRefresh ? await service.manualRefresh() : (await service.refresh({ force: true, priority: 'user', trigger: 'manual' }), {});
       return { ...service.status(), refreshJoined: !!r.joined, refreshSince: r.since || null }; },
     'brief-now': async () => { await service.generateBrief({ force: true }); return service.status(); },

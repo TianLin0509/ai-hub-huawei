@@ -40,9 +40,14 @@ function registerMemoryReleaseIpc(ipcMain, deps = {}) {
     appVersion: deps.appVersion,
     describeSessions: () => getSessionManager()?.describeSessionsForMemory?.({ now: now() }) || [],
     suspendSession: suspendOwnSession,
+    ...(deps.now ? { now: deps.now } : {}),
+    ...(deps.isAlive ? { isAlive: deps.isAlive } : {}),
   });
   if (!deps.exchange) {
-    exchange.start();
+    // 单实例时不写 manifest、不挂 10s/2s 定时器；仅当已存在其他存活实例，或后续出现第二实例 / 点击「释放内存」发现多实例时才启动。
+    if (!exchange.checkPeerInstances() && deps.watchPeers !== false) {
+      exchange.watchForPeers();
+    }
     deps.app?.on?.('will-quit', () => exchange.stop());
   }
 
@@ -64,9 +69,15 @@ function registerMemoryReleaseIpc(ipcMain, deps = {}) {
       snapshot, aliveHubs: alive, deadHubs: dead, selfPid: processRef.pid,
       liveSessionPids: liveSessionsKnown ? sessionManager.listLivePtyPids() : [], liveSessionsKnown, now: now(),
     });
-    // 自己这一份用实时数据，不等 10 秒一次的落盘。
-    exchange.writeManifest();
+    const otherAlive = alive.some(item => item.pid !== processRef.pid);
     const manifests = exchange.readManifests();
+    const hasPeerManifest = [...manifests.keys()].some(pid => pid !== processRef.pid);
+    if (otherAlive || hasPeerManifest || exchange.isStarted?.()) {
+      exchange.start?.();
+      // 多实例时立刻刷新自己的清单文件，不等 10 秒一次的落盘。
+      exchange.writeManifest();
+    }
+    // 自己这一份用实时数据，单实例下零写盘也能给出完整释放清单。
     manifests.set(processRef.pid, exchange.snapshot());
     return buildMemoryReleasePlan({
       snapshot, reclaimReport, manifests, selfPid: processRef.pid, now: now(),

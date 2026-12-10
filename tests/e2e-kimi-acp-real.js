@@ -48,7 +48,7 @@ function startMock() {
       else if (/上一条/.test(text(lastUser))) message = { content: (msgs.filter(said).map(text).join('\n').match(/echo [\w-]+/g) || ['不记得']).at(-1) };
       else if (/慢慢数/.test(text(lastUser))) { slow = true; message = { content: '' }; }
       else if (/用写文件工具/.test(text(lastUser))) {
-        // 「自动改文件」档的实测：调 kimi 自己的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
+        // 「自动编辑」档的实测：调 kimi 自己的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
         const write = (body.tools || []).find(t => /^write(_?file)?$/i.test(t.function?.name || t.name));
         const props = Object.keys(write?.function?.parameters?.properties || {});
         seen.writeTool = { name: write?.function?.name || null, props };
@@ -60,7 +60,7 @@ function startMock() {
           arguments: JSON.stringify({ [pathKey]: abs || path.join(process.env.KIMI_E2E_WORK || '.', name), [contentKey]: 'kimi-edit-ok\n' }) } }] };
       }
       else {
-        // 「写进文件」：会改文件的命令（每步确认档下 kimi 要先问）；否则只读的 echo（kimi 认为安全，不问）。
+        // 「写进文件」：会改文件的命令（编辑前确认档下 kimi 要先问）；否则只读的 echo（kimi 认为安全，不问）。
         const m = text(lastUser).match(/echo ([\w-]+)/);
         const command = m && (/写进文件/.test(text(lastUser)) ? `echo ${m[1]} > ${m[1]}.txt && cat ${m[1]}.txt` : 'echo ' + m[1]);
         message = m ? { tool_calls: [{ id: 'call_' + seen.requests, type: 'function', function: { name: shell, arguments: JSON.stringify({ command }) } }] } : { content: '模拟回复' };
@@ -186,7 +186,7 @@ if (require.main === module) (async () => {
     let opened = await open(options); session = opened.s;
     summary.steps.start = { seconds: opened.seconds, threadId: session.threadId, mode: session.configOptions?.find(o => o.category === 'mode')?.currentValue, pid: session.pid };
     note('已连接', JSON.stringify(summary.steps.start));
-    // 1) 一轮对话 + 一次权限确认（每步确认档：kimi 运行命令前要问，卡片上点「允许一次」）。
+    // 1) 一轮对话 + 一次权限确认（编辑前确认档：kimi 运行命令前要问，卡片上点「允许一次」）。
     summary.steps.turn1 = await runTurn(session, '请运行 echo kimi-hub-ok 并写进文件，然后告诉我输出。');
     // 2) 停止：让它慢慢数，2 秒后点停止。
     const stopT = Date.now();
@@ -198,7 +198,7 @@ if (require.main === module) (async () => {
     const afterStop = lastTurn(session);
     summary.steps.stop = { interrupt: interrupted, status: afterStop.turn.status, partial: afterStop.reply.slice(0, 80), seconds: (Date.now() - stopT) / 1000 };
     note('停止', JSON.stringify(summary.steps.stop));
-    // 3a) 卡片里当场换到「自动改文件」：kimi 的写文件工具（kind=edit）由 Hub 自动允许；会改东西的命令仍要确认。
+    // 3a) 卡片里当场换到「自动编辑」：kimi 的写文件工具（kind=edit）由 Hub 自动允许；会改东西的命令仍要确认。
     const toEdits = await session.setPermissionMode('acceptEdits');
     summary.steps.acceptEdits = { switch: toEdits };
     summary.steps.acceptEditsWrite = await runTurn(session, '请用写文件工具写 kimi-edit-ok.txt', { approve: false });
@@ -206,7 +206,7 @@ if (require.main === module) (async () => {
     summary.steps.acceptEditsWrite.toolKinds = [...session.history.values()].at(-1)?.items?.filter(i => i.type === 'acpTool').map(i => i.kind) || [];
     summary.steps.acceptEditsCmd = await runTurn(session, '请运行 echo kimi-accept-cmd 并写进文件，然后告诉我输出。');
     if (mock) summary.writeTool = mock.seen.writeTool || null;
-    // 3) 卡片里当场换权限档：→ 完全放开，再跑一条会改文件的命令应不再弹确认。
+    // 3) 卡片里当场换权限档：→ 完全放行，再跑一条会改文件的命令应不再弹确认。
     const switched = await session.setPermissionMode('bypassPermissions');
     summary.steps.switch = { ...switched, mode: session.configOptions?.find(o => o.category === 'mode')?.currentValue };
     note('换档', JSON.stringify(summary.steps.switch));

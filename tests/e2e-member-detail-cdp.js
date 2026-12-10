@@ -75,57 +75,68 @@ async function main() {
     await until('!!window.WorkspaceController && !!window.openMeetingCreateModal && !!window.WorkspaceController.memberLaunchFields', 'renderer ready');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
-    // 1. 新建 › 群聊：每张成员卡右下角有「详细配置」。
+    // 1. 新建 › 群聊：点成员卡弹出终版成员配置（左栏选 AI，右栏模型 / 文件夹 / 运行方式 / 权限 / 插件工具，账号等在「更多设置」）。
+    //    原「详细配置」二级已并进这个弹窗（B11，12-10）。
+    const dlgOpen = `(()=>{const d=document.getElementById('group-member-dialog');return !!d&&!d.hidden})()`;
+    const dlgClosed = `(()=>{const d=document.getElementById('group-member-dialog');return !d||d.hidden})()`;
+    const escKey = async () => {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    };
+    const openMember = async i => { await click(`${slot(i)} .mcm-f2-card`); await until(dlgOpen, 'member dialog', 5000); await until(`!document.querySelector('#group-member-dialog .gmd-loading')`, 'models loaded', 30000).catch(() => {}); };
+    // 权限一项：分段按钮或下拉（选项多且长时）。
+    const permissionValue = () => cdp.eval(`(() => {const c=document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"]');if(!c)return null;
+      return c.tagName==='SELECT'?c.value:(c.querySelector('[aria-checked="true"]')||{}).dataset?.gmdValue??null})()`);
+    const setPermission = async value => {
+      const isSelect = await cdp.eval(`document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"]').tagName==='SELECT'`);
+      if (isSelect) await choose('#group-member-dialog [data-gmd-key="permissionMode"]', value);
+      else await click(`#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value="${value}"]`);
+    };
     await click('#btn-new');
     await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', 'launch center');
-    await click('[data-launch-intent="group"]');
-    await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length >= 1`, 'group panel');
-    await until(`!document.querySelector('${slot(0)} .mcm-model-select [data-model-placeholder][disabled]')`, 'member models loaded', 40000).catch(() => {});
+    // 启动中心 F1 首次打开要重排一次：稍等再点页签，点早了会落在重排前的节点上。
+    await sleep(1000);
+    await click('.lc-f1-tabs [data-launch-intent="group"], [data-launch-intent="group"]');
+    await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length >= 1`, 'group panel', 40000);
+    await sleep(1500);
+    await openMember(0);
     if (await cdp.eval(`document.querySelector('${slot(0)}').dataset.kind === 'claude'`)) {
-      check('Claude 成员的 MCP 默认如实显示 Full（主进程实际按 full 启动）', await cdp.eval(`document.querySelector('${slot(0)} .mcm-mcp-select').value === 'full'`));
+      check('Claude 成员的 MCP 默认如实显示 Full（主进程实际按 full 启动）', await cdp.eval(`document.querySelector('#group-member-dialog [data-gmd-key="mcpProfile"] [aria-checked="true"]')?.dataset.gmdValue === 'full'`));
     }
-    check('每张成员卡都有「详细配置」按钮', await cdp.eval(`[...document.querySelectorAll('#meeting-create-modal .mcm-slot')].every(e => e.querySelector('.mcm-detail-btn'))`));
-    check('「详细配置」在卡片右下角', await cdp.eval(`(() => {const card=document.querySelector('${slot(0)}').getBoundingClientRect();const b=document.querySelector('${slot(0)} .mcm-detail-btn').getBoundingClientRect();
-      return card.right - b.right < 24 && card.bottom - b.bottom < 24;})()`));
+    check('成员卡点开是左右栏成员配置（不再有「详细配置」二级）', await cdp.eval(`!document.querySelector('#meeting-create-modal .mcm-detail-btn') && !!document.querySelector('#group-member-dialog .gmd-left .new-session-option.selected')`));
     await shot('20261206-member-detail-01-cards-1440');
 
-    // 2. 点开：点击即有反馈，弹窗出现、按页签分组。
-    await click(`${slot(0)} .mcm-detail-btn`);
-    await until(`!document.getElementById('member-detail-modal')?.hidden`, 'detail dialog shown', 5000);
-    await until(`!!document.querySelector('#member-detail-modal .mdm-body [data-key]')`, 'detail fields', 10000);
-    const tabs = await cdp.eval(`[...document.querySelectorAll('#member-detail-modal .mdm-tab')].map(t=>t.dataset.tab)`);
-    report.tabs = tabs;
+    // 2. 右栏与「更多设置」展开后，弹窗里都不出现纵向滚动。
     const kind = await cdp.eval(`document.querySelector('${slot(0)}').dataset.kind`);
     report.kind = kind;
-    for (const [n, tab] of (tabs.length ? tabs : ['model']).entries()) {
-      if (tabs.length) await click(`#member-detail-modal .mdm-tab[data-tab="${tab}"]`);
+    for (const [n, more] of [false, true].entries()) {
+      if (more && await cdp.eval(`!document.querySelector('#group-member-dialog .gmd-more-btn').hidden`)) await click('#group-member-dialog .gmd-more-btn');
       await sleep(150);
-      const fit = await cdp.eval(`(() => {const d=document.querySelector('#member-detail-modal .mdm-dialog');const b=d.querySelector('.mdm-body');
-        return {dialog: d.getBoundingClientRect().height, viewport: innerHeight, bodyScroll: b.scrollHeight - b.clientHeight,
-          fields: [...b.querySelectorAll('.mdm-panel:not([hidden]) .mdm-field')].map(f => f.dataset.field)};})()`);
-      report[`fit_${tab}`] = fit;
-      check(`页签「${tab}」弹窗里没有纵向滚动`, fit.bodyScroll <= 1 && fit.dialog <= fit.viewport);
-      await shot(`20261206-member-detail-02-${n + 1}-${tab}-1440`);
+      const fit = await cdp.eval(`(() => {const d=document.querySelector('#group-member-dialog .gmd-dialog');const r=d.querySelector('.gmd-right');
+        return {dialog: d.getBoundingClientRect().height, viewport: innerHeight, bodyScroll: r.scrollHeight - r.clientHeight,
+          fields: [...d.querySelectorAll('[data-gmd-row]')].map(f => f.dataset.gmdRow)};})()`);
+      report[`fit_${more ? 'more' : 'main'}`] = fit;
+      check(`${more ? '更多设置展开' : '右栏'}时弹窗里没有纵向滚动`, fit.bodyScroll <= 1 && fit.dialog <= fit.viewport);
+      await shot(`20261206-member-detail-02-${n + 1}-${more ? 'more' : 'main'}-1440`);
     }
 
-    // 3. 选一项权限模式（有这一项的 AI），保存：成员卡显示「已改 1 项」，再打开读回同一个值。
-    const hasPermission = await cdp.eval(`!!document.querySelector('#member-detail-modal [data-key="permissionMode"]')`);
+    // 3. 选一项权限模式（有这一项的 AI）：改完自动写回，成员卡显示「已改 1 项」，再打开读回同一个值。
+    const hasPermission = await cdp.eval(`!!document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value]:not(:disabled), #group-member-dialog select[data-gmd-key="permissionMode"]:not(:disabled)')`);
     if (hasPermission) {
-      const pick = await cdp.eval(`[...document.querySelector('#member-detail-modal [data-key="permissionMode"]').options].find(o => o.value && !o.disabled && o.value !== 'bypassPermissions')?.value || ''`);
+      const pick = await cdp.eval(`(() => {const c=document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"]');
+        const list=c.tagName==='SELECT'?[...c.options].map(o=>({v:o.value,d:o.disabled})):[...c.querySelectorAll('[data-gmd-value]')].map(b=>({v:b.dataset.gmdValue,d:b.disabled}));
+        return (list.find(o=>o.v&&!o.d&&o.v!=='bypassPermissions')||{}).v||''})()`);
       if (pick) {
-        if (tabs.includes('run')) await click('#member-detail-modal .mdm-tab[data-tab="run"]');
-        await choose('#member-detail-modal [data-key="permissionMode"]', pick);
+        await setPermission(pick);
         await shot('20261206-member-detail-03-picked-1440');
-        await click('#member-detail-modal .mdm-save');
-        await until(`document.getElementById('member-detail-modal').hidden`, 'dialog closed');
-        check('保存后成员卡显示「已改 1 项」', await cdp.eval(`/已改 1 项|1 changed/.test(document.querySelector('${slot(0)} .mcm-detail-btn').textContent)`));
-        await click(`${slot(0)} .mcm-detail-btn`);
-        await until(`!!document.querySelector('#member-detail-modal [data-key="permissionMode"]')`, 'reopen');
-        check('再次打开读回刚才的选择', await cdp.eval(`document.querySelector('#member-detail-modal [data-key="permissionMode"]').value === ${JSON.stringify(pick)}`));
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        await until(`document.getElementById('member-detail-modal').hidden`, 'esc closes detail');
-        check('Esc 只关详细配置，建群弹窗还在', await cdp.eval(`document.getElementById('meeting-create-modal').style.display !== 'none'`));
+        await escKey();
+        await until(dlgClosed, 'dialog closed');
+        check('改完自动保存：成员卡显示「已改 1 项」', await cdp.eval(`/已改 1 项|1 changed/.test(document.querySelector('${slot(0)} .mcm-f2-tags').textContent)`));
+        await openMember(0);
+        check('再次打开读回刚才的选择', (await permissionValue()) === pick);
+        await escKey();
+        await until(dlgClosed, 'esc closes member dialog');
+        check('Esc 只关成员配置，建群页还在', await cdp.eval(`document.getElementById('meeting-create-modal').style.display !== 'none'`));
       }
       report.permissionPicked = pick;
     }
@@ -137,14 +148,18 @@ async function main() {
     await shot('20261206-member-detail-05-answer-source-1440');
 
     // 5. 建群（成员用夹具 CLI，不发模型请求）→ 群里成员 1 的「⚙ 详细配置」→ 改权限模式 → 保存 → 立即重启 → 新配置生效。
-    //    先把上面在成员 1 上选的权限档清掉，让建群时成员按默认（完全放开）启动，重启后才看得出变化。
-    await click(`${slot(0)} .mcm-detail-btn`);
-    await until(`!!document.querySelector('#member-detail-modal [data-key="permissionMode"]')`, 'reopen to clear');
-    if (await cdp.eval(`!!document.querySelector('#member-detail-modal .mdm-tab[data-tab="run"]')`)) await click('#member-detail-modal .mdm-tab[data-tab="run"]');
-    await choose('#member-detail-modal [data-key="permissionMode"]', '');
-    await click('#member-detail-modal .mdm-save');
-    await until(`document.getElementById('member-detail-modal').hidden`, 'cleared');
-    for (const i of [0, 1]) if (await cdp.eval(`!!document.querySelector('${slot(i)} .mcm-model-select option[value=""]')`)) await choose(`${slot(i)} .mcm-model-select`, '');
+    //    先把上面在成员 1 上选的权限档清掉，让建群时成员按默认（完全放行）启动，重启后才看得出变化。
+    await openMember(0);
+    if (await cdp.eval(`!!document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"]')`) && (await permissionValue()) !== '') await setPermission('');
+    await escKey();
+    await until(dlgClosed, 'cleared');
+    for (const i of [0, 1]) {
+      if (!(await cdp.eval(`!!document.querySelector('${slot(i)}')`))) continue;
+      await openMember(i);
+      if (await cdp.eval(`!!document.querySelector('#group-member-dialog .gmd-model option[value=""]')`)) await choose('#group-member-dialog .gmd-model', '');
+      await escKey();
+      await until(dlgClosed, 'model cleared');
+    }
     const kind0 = await cdp.eval(`document.querySelector('${slot(0)}').dataset.kind`);
     const before0 = traceLines(kind0).length;
     await click('#meeting-create-modal .mcm-create');

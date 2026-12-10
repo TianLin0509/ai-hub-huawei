@@ -94,7 +94,7 @@ class FleetService {
     this.hotAt = 0; this.wideAt = 0; this.timerAt = 0;
     this.wideConvs = null; this.wideOrder = null; this.widePinned = 0; this.widePinAt = -1;
     this.widePending = []; this.wideDead = new Map(); this.wideFails = new Map();
-    this.targetSnapshot = null; this.targetFetch = null; this.targetFetchAt = -Infinity;
+    this.targetSnapshot = null; this.targetFetch = null; this.targetFetchAt = -Infinity; this.targetFetchError = '';
     this.nameResolveJob = null; this.nameCooldown = new Map();
     this.archiveNamesMemo = null; this.nameMapMemo = null;
     this.readFails = 0; this.readBackoffUntil = 0; this.readError = ''; this.lastError = '';
@@ -105,7 +105,12 @@ class FleetService {
     const auth = this.assistant()?.auth?.status?.(), owner = this.owner();
     const signature = JSON.stringify([owner, auth?.state, auth?.login?.ok, auth?.error || '']);
     if (signature === this.authSignature) return;
-    this.authSignature = signature; this.changed();
+    this.authSignature = signature;
+    if (!this.closed) {
+      if (this.hasPersistedAvatars()) { this.started = true; this.armTimer(); }
+      else this.idleStop();
+    }
+    this.changed();
   }
   checkIdentity({ force = false } = {}) {
     if (this.authCheck) return this.authCheck;
@@ -180,10 +185,37 @@ class FleetService {
     return { welink: { ok: !!owner && login.ok, state: welinkState, cliMissing: !!login.cliMissing, detail: login.reason || (!owner ? checking ? '正在确认 WeLink 登录身份' : '未能确认 WeLink 登录，请扫码登录' : '') },
       agent, groupsCount: owned ? (snap?.conversations || []).filter(c => c.group).length : 0, checkedAt: auth?.lastCheckAt || (Number.isFinite(this.authCheckAt) ? this.authCheckAt : 0) };
   }
-  // 30 秒巡检（2026-11-23 开销优化）：一个分身都没有时巡检自己停下，不再每 30 秒读一遍配置；
-  // 新建分身（任何写回 fleet.json 的操作）时由 saveFleet 重新拉起。没有分身本来就不列最近会话、不读群。
-  start() { this.closed = false; this.started = true; this.armTimer(); }
-  armTimer() { if (this.d.noTimer || this.timer || !this.started) return; this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
+  // 检查当前账号（或启动时尚未拿到登录态时的磁盘目录）是否存在已配置的分身，避免无分身时启动 30 秒空轮询。
+  hasPersistedAvatars() {
+    const owner = this.owner();
+    if (owner) {
+      const saved = this.legacy.read(owner, 'fleet.json', null);
+      if (saved) return Array.isArray(saved.avatars) && saved.avatars.length > 0;
+      const old = this.legacy.read(owner, 'settings.json', null);
+      return !!(old && old.enabled);
+    }
+    try {
+      const root = this.legacy.root;
+      if (!root || !fs.existsSync(root)) return false;
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(root, entry.name);
+        try {
+          const saved = JSON.parse(fs.readFileSync(path.join(dir, 'fleet.json'), 'utf8'));
+          if (Array.isArray(saved?.avatars) && saved.avatars.length > 0) return true;
+          continue;
+        } catch { /* 无 fleet.json，看旧替身配置 */ }
+        try {
+          const old = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+          if (old && old.enabled) return true;
+        } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    return false;
+  }
+  // 30 秒巡检（按需拉起）：没有分身时不挂定时器；新建分身（saveFleet）或切到已有分身的账号时再拉起，删完最后一个分身立即停下。
+  start() { this.closed = false; this.started = true; if (this.hasPersistedAvatars()) this.armTimer(); }
+  armTimer() { if (this.d.noTimer || this.timer || !this.started || this.closed) return; this.timer = setInterval(() => this.timerTick(), TICK_MS); this.timer.unref?.(); }
   // 定时巡检受低开销模式管（2026-11-25 R40b）：开着时 30 秒一拍放慢到 2 分钟（盯指定群、看最近会话同比放慢）；
   // 用户在页面上的操作（新建、改配置、重新检查登录）照旧立即跑一拍。
   timerTick() {
@@ -251,7 +283,15 @@ class FleetService {
     const saved = this.legacy.read(owner, 'fleet.json', null);
     return saved ? { version: 1, paused: false, avatars: [], ...saved } : this.migrate(owner);
   }
-  saveFleet(owner, fleet) { this.legacy.write(owner, 'fleet.json', fleet); this.saves = (this.saves || 0) + 1; if (fleet?.avatars?.length) this.armTimer(); }
+  saveFleet(owner, fleet) {
+    this.legacy.write(owner, 'fleet.json', fleet);
+    this.saves = (this.saves || 0) + 1;
+    if (fleet?.avatars?.length) {
+      if (!this.closed) { this.started = true; this.armTimer(); }
+    } else {
+      this.idleStop();
+    }
+  }
   // memo：巡检里同步处理各分身的那一段（不跨 await）同一个分身的状态只读一次盘（2026-11-25 R40b）。原来查「这件事在不在别的分身手上」
   // 时每条候选都把其他分身的 state.json 各读一遍（N 个分身 O(N²) 次读盘 + 解析）；写回时同步更新这份。
   state(owner, id) {
@@ -565,7 +605,8 @@ class FleetService {
     if (this.ticking) return; this.ticking = true;
     let owner, epoch;
     try {
-      owner = this.owner(); epoch = this.accountEpoch; this.ticking = true; if (!owner) return;
+      owner = this.owner(); epoch = this.accountEpoch; this.ticking = true;
+      if (!owner) { if (!this.hasPersistedAvatars()) this.idleStop(); return; }
       let fleet = this.fleet(owner); if (!fleet.avatars.length) { this.idleStop(); return; }
       // 从 closeIdle 之前开始数写盘：收空闲会话时写的事项状态也要通知页面（R40b 审查）。
       const savesBefore = this.saves || 0, errorBefore = this.readError;
@@ -1283,7 +1324,7 @@ class FleetService {
   }
   sessionOf(avatarId) { const owner = this.need(), id = this.state(owner, avatarId).session?.id; return { ok: true, sessionId: id && this.sessions.alive(id) ? id : '' }; }
 
-  targets({ refresh = false } = {}) {
+  targets({ refresh = false, force = false } = {}) {
     // 群/人名单来自助理的 WeLink 消息快照（2026-11-20：群友截图「还没读到群，请稍等」一直不变）。
     // 读不到时说清是哪一种：没登录 WeLink、助理还没取到会话、还是取数出错；界面据此提示并自动重试。
     // R34（2026-11-24 WeLink 反馈「展示不了群和人，过一会儿出来了」）：当天快照要等助理整轮 WeLink 取数跑完才落盘，
@@ -1295,15 +1336,28 @@ class FleetService {
     // 当天快照也要是这个账号的：同一天切了号、旧号快照还在时，不能把旧号的名单当成新号的写进缓存。
     const hasRows = snap => !!snap && (!snap.login?.uid || snap.login.uid === owner) && Array.isArray(snap.conversations) && snap.conversations.length > 0;
     const missingSnapshot = !hasRows(snap0);
-    if (!hasRows(snap0) && this.targetSnapshot?.login.uid === owner) snap0 = this.targetSnapshot;
-    if (refresh && missingSnapshot && this.login().ok && this.assistant()?.welink) return this.fetchTargets(owner).then(() => this.targets());
+    const fresh = this.targetSnapshot?.login.uid === owner && Array.isArray(this.targetSnapshot.conversations) ? this.targetSnapshot : null;
+    if (!hasRows(snap0) && fresh) snap0 = fresh;
+    // 用户点「重新读取」（force）时，即使已有当天快照，现查的会话比快照新就合并进来：新查到的排前面，快照里其余的保留。
+    else if (fresh && fresh !== snap0 && fresh.conversations.length && (fresh.at || 0) > (snap0.at || 0)) {
+      const ids = new Set(fresh.conversations.map(c => c && c.id));
+      snap0 = { ...snap0, at: fresh.at, conversations: [...fresh.conversations, ...snap0.conversations.filter(c => !ids.has(c && c.id))] };
+    }
+    // 用户点「重新读取」时，WeLink 掉登录或现查失败要如实带回 refreshError（复审 P1）：有当天快照时下面会照常返回名单，
+    // 不带这个字段界面就会把失败写成「已重新读取」。
+    const withRefreshError = (r, err) => (err && r && typeof r === 'object' ? { ...r, refreshError: err } : r);
+    if (refresh && force && !this.login().ok) return withRefreshError(this.targets(), `${this.login().reason || 'WeLink 未登录'}（到左侧「助理」页重新登录）`);
+    if (refresh && force && !this.assistant()?.welink) return withRefreshError(this.targets(), '公司助理还没准备好，稍后再点重新读取');
+    if (refresh && (missingSnapshot || force) && this.login().ok && this.assistant()?.welink) return this.fetchTargets(owner).then(err => (force ? withRefreshError(this.targets(), err) : this.targets()));
     if (!hasRows(snap0)) {
       const login = this.login();
       const reasonKind = !login.ok ? 'login' : this.readError ? 'error' : 'waiting';
       const reason = reasonKind === 'login' ? `${login.reason}（到左侧「助理」页重新登录）`
         : reasonKind === 'error' ? `读 WeLink 消息出错：${this.readError}` : '助理还没取到 WeLink 会话列表，分身会直接读取，点重试可重新获取';
       const cached = this.cachedTargets(owner, hasRows);
-      if (cached) return { ok: true, ready: true, stale: true, at: cached.at, groups: cached.groups, people: cached.people, suggested: F.suggestTargets(cached.groups, { limit: SUGGEST_POOL }), reason, reasonKind };
+      if (cached) return { ok: true, ready: true, stale: true, at: cached.at, groups: this.withSyncedGroups(owner, cached.groups), people: cached.people, suggested: F.suggestTargets(cached.groups, { limit: SUGGEST_POOL }), reason, reasonKind };
+      const synced = this.withSyncedGroups(owner, []);
+      if (synced.length) return { ok: true, ready: true, stale: true, at: 0, groups: synced, people: [], suggested: [], reason, reasonKind };
       return { ok: true, groups: [], people: [], ready: false, reason, reasonKind };
     }
     const { groups, people } = this.targetRows(owner, snap0);
@@ -1312,11 +1366,29 @@ class FleetService {
       const old = this.legacy.read(owner, 'targets-cache.json', null);
       if (!old || old.at !== at) this.legacy.write(owner, 'targets-cache.json', { at, groups, people });
     } catch { /* 缓存写不了只影响下次的首屏 */ }
-    return { ok: true, ready: true, at, groups, people, suggested: F.suggestTargets(groups, { limit: SUGGEST_POOL }) };
+    return { ok: true, ready: true, at, groups: this.withSyncedGroups(owner, groups), people, suggested: F.suggestTargets(groups, { limit: SUGGEST_POOL }) };
+  }
+  // 选群名单补上本机已同步过、但最近没消息的群（2026-12-11 用户群反馈「新建分身搜群名搜不到，是要我发过消息才行吗」）：
+  // 当天快照只有 WeLink「最近会话」里的前 50 个，不活跃的群不在里面，搜不到。长期档案（助理每天归档）记着同步过的每个群，
+  // 这里按群号去重后排在最近的群后面，标 synced，不参与「替你先选」和「最近的 N 个群」计数。只读本机索引，不调 WeLink。
+  withSyncedGroups(owner, groups) {
+    let convs = null;
+    try { convs = this.assistant()?.archive?.loadIndex?.(owner)?.convs || null; } catch { convs = null; }
+    if (!convs) return groups;
+    const seen = new Set(groups.map(g => g && g.id)), extra = [];
+    // 最近有消息的排前面（档案记的最新消息时间，没有就按最后一次在会话列表里看到的时间）。
+    const last = m => Number(m?.newestAt || m?.lastSeen || 0) || 0;
+    for (const [id, meta] of Object.entries(convs).sort((a, b) => last(b[1]) - last(a[1]))) {
+      if (!meta || !meta.group || !id || id === '0' || seen.has(id)) continue;
+      seen.add(id);
+      extra.push({ id, name: String(meta.name || '').trim() || id, type: 'group', count: 0, atMe: 0, title: '', leader: false, synced: true });
+    }
+    return extra.length ? [...groups, ...extra] : groups;
   }
   fetchTargets(owner) {
     if (this.targetFetch) return this.targetFetch;
-    if (this.now() - (this.targetFetchAt ?? -Infinity) < 5000) return Promise.resolve();
+    // 返回本次现查的失败原因（成功为空串）；5 秒节流内直接给上一次的结果，不再查。
+    if (this.now() - (this.targetFetchAt ?? -Infinity) < 5000) return Promise.resolve(this.targetFetchError || '');
     const epoch = this.accountEpoch; this.targetFetchAt = this.now();
     const pending = Promise.resolve().then(async () => {
       const r = await this.assistant().welink(['im', 'query-recent-conversation', '--count', String(WIDE_LIST)], { priority: 'user', timeoutMs: 20000,
@@ -1326,7 +1398,8 @@ class FleetService {
       checkReadResult(r, raw, D.conversationRecords(raw), 'im query-recent-conversation');
       this.targetSnapshot = { at: this.now(), login: { ok: true, uid: owner }, conversations: D.conversations(raw), messages: {} };
       this.readSucceeded();
-    }).catch(e => { if (this.current(owner, epoch)) this.recordFailure(e, 'welink'); })
+      this.targetFetchError = ''; return '';
+    }).catch(e => { this.targetFetchError = this.current(owner, epoch) ? `读 WeLink 消息出错：${this.recordFailure(e, 'welink').headline}` : '登录账号已改变，已停止旧查询'; return this.targetFetchError; })
       .finally(() => { if (this.targetFetch === pending) this.targetFetch = null; });
     this.targetFetch = pending; return pending;
   }
@@ -1384,7 +1457,7 @@ class FleetService {
     if (!owner) return { ok: true, available: false, reason: preflight.welink.state === 'checking' ? '正在确认 WeLink 登录' : preflight.welink.detail || '还没确认 WeLink 登录，请先在助理页登录', beta: true,
       preflight, health: this.health({ avatars: [], paused: false }, { ok: false }), stages: this.stages.map(s => ({ ...s })), inProgress: [], activeFailure: loginFailure || this.activeFailure, statusVersion: this.statusVersion };
     const fleet = this.fleet(owner), snap = this.snapshot(), login = this.login(), items = [], roster = this.legacy.roster(owner);
-    if (fleet.avatars.length) this.armTimer();   // 换了登录账号、新账号下有分身：打开页面时巡检恢复
+    if (fleet.avatars.length && !this.closed) { this.started = true; this.armTimer(); }   // 换了登录账号、新账号下有分身：打开页面时巡检恢复
     const names = this.nameMap(owner, snap, fleet);
     const statesByAvatar = new Map(fleet.avatars.map(av => [av.id, this.state(owner, av.id)]));
     const dupPairs = [...names.entries()];

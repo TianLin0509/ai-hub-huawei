@@ -23,7 +23,6 @@ const DEFAULT_SLOTS = [
 // Claude + Codex are the durable default pair. DeepSeek is an explicit third
 // member rather than a cost/latency-bearing default in every room.
 const DEFAULT_GROUP_MEMBERS = DEFAULT_SLOTS.slice(0, 2).map(x => ({ ...x }));
-const SLOT_NAMES = ['一号位', '二号位', '三号位'];
 // 新群统一通用；可选场景只提示成员按需读文件，不改变会话启动配置。
 const PROJECT_LIBRARY = require('../core/distribution').featureEnabled('projectLibrary');
 const PLAIN_COPY = !require('../core/distribution').featureEnabled('launchEffort');
@@ -75,7 +74,6 @@ const GROUP_TEMPLATES = [
   { id: 'lead3', icon: '👑', name: '队长带 2 人干活', mode: 'lead', kinds: ['claude', 'codex', 'codex'] },
 ];
 let _groupMode = 'talk';
-let _openPop = -1;
 let _createRunning = false;
 let _createSteps = null;
 // 后台开群失败：重新打开群聊页时把原因和停在哪一步再显示一次。
@@ -89,7 +87,7 @@ const _modeWritable = mode => mode === 'dev' || mode === 'lead';
 function _modelLabel(opts, selected, kind) {
   const list = Array.isArray(opts) ? opts : [];
   if (!list.length) return _modelsGaveUp || !/^codeagent/.test(String(kind)) ? '沿用 CLI 当前模型' : '正在读取模型…';
-  // 与 _modelOptions 同一口径：选中的不在清单里就落到第一项。
+  // 选中的不在清单里就落到第一项（与建群时实际用的模型一致）。
   const hit = list.find(option => option.id === selected) || list[0];
   return hit.label || hit.id || '沿用 CLI 当前模型';
 }
@@ -253,34 +251,8 @@ function _aiLogo(kind) {
 
 // opts 用成员调参算出的清单（和启动中心同一份）：公司版 Claude Code / Codex 多一项空值的「沿用本机 CLI 配置」，
 // modelOptionsFor 的清单里没有它。
-// 清单还没读到时不留空白下拉：先给一个禁用的「正在读取模型…」；重试用尽仍读不到，改成可选的「沿用 CLI 当前模型」（值为空，即不指定模型）。
+// 清单还没读到时卡面写「正在读取模型…」；重试用尽仍读不到，改写「沿用 CLI 当前模型」（不指定模型）。
 let _modelsGaveUp = false;
-function _modelOptions(opts, selected, kind = '', selectedGatewayId = '') {
-  if (!opts || !opts.length) {
-    // 只有 CodeAgent 的清单要向账号现读；其他 AI 没有清单时直接沿用 CLI 当前模型，不显示「正在读取」。
-    return _modelsGaveUp || !/^codeagent/.test(String(kind))
-      ? '<option value="" data-model-placeholder="1" selected>沿用 CLI 当前模型</option>'
-      : '<option value="" data-model-placeholder="1" disabled selected>正在读取模型…</option>';
-  }
-  // #117 后启动中心清单会带同名不同供应商的两条线路；这里选项值只有模型名、建群也不带线路，同名非网关项只留第一条（与以前一样），免得两项选了落到同一条。
-  opts = opts.filter((option, index) => option.route === 'gateway' || opts.findIndex(other => other.route !== 'gateway' && other.id === option.id) === index);
-  const chosen = opts.some(option => option.id === selected) ? selected : opts[0]?.id;
-  // 多个 API 源（R2）：同名模型可能出现在不同源，选项上记着源 id（默认源也记），选中项按「模型名 + 源」对上，读成员设置时按实际选中的那一项取。
-  const sameSource = option => !selectedGatewayId || (option.gatewayId || '') === selectedGatewayId;
-  const exact = opts.find(option => option.id === chosen && sameSource(option)) || opts.find(option => option.id === chosen);
-  return opts.map(option => {
-    const pick = option === exact;
-    const source = option.route === 'gateway' && option.gatewayId ? ` data-gateway-id="${_escapeHtml(option.gatewayId)}"` : '';
-    return `<option value="${_escapeHtml(option.id)}"${source}${pick ? ' selected' : ''}>${_escapeHtml(option.label || option.id)}</option>`;
-  }).join('');
-}
-
-function _selectOptions(entries, selected) {
-  return (entries || []).map(([value, label]) =>
-    `<option value="${_escapeHtml(value)}"${value === selected ? ' selected' : ''}>${_escapeHtml(label)}</option>`
-  ).join('');
-}
-
 function _deepseekRouteFor(spec) {
   return deepseekProfile.normalizeRoute(spec && spec.deepseekRoute)
     || window.WorkspaceController.deepseekRouteState?.().route
@@ -325,27 +297,6 @@ function _memberDetailModal() {
     host: () => (_modalEl && _modalEl.isConnected && _modalEl.style.display !== 'none' ? _modalEl : document.body) });
   return _memberDetail;
 }
-async function _openSlotDetail(i, button) {
-  _syncGroupSlotsFromDom();
-  const spec = _groupSlots[i];
-  if (!spec) return;
-  const label = _memberLabel(spec.kind);
-  const result = await _memberDetailModal().open({
-    // 勾了「由负责人编排」：成员由自动流程驱动，权限按完全放开（与主进程同一口径），这里就锁住不给选。
-    kind: spec.kind, spec, mode: 'create', lockPermission: !!_orchestrationPayload(),
-    title: `详细配置 · 成员 ${i + 1} · ${label}`,
-    onLoading: loading => { if (button && button.isConnected) { button.disabled = loading; button.textContent = loading ? '正在读取…' : _detailButtonText(spec); } },
-  });
-  if (!result || !_groupSlots[i] || _groupSlots[i].kind !== spec.kind) { _renderSlots(); return; }
-  _membersEdited = true;
-  _groupSlots[i] = _normalizeSlotSpec(result);
-  _renderSlots();
-}
-function _detailButtonText(spec) {
-  const count = require('./member-detail-modal').detailCount(spec);
-  return count ? `详细配置 · 已改 ${count} 项` : '详细配置';
-}
-
 // 本机能不能用这种 AI：CodeAgent 看安装检测；Claude Code / Codex / DSH 看启动中心卡片上的安装结论（data-installed）。
 function _kindAvailable(kind) {
   if (kind === 'codeagent') return require('./codeagent-preference').detectedInstalled();
@@ -463,51 +414,28 @@ function _retryCodeAgentModels(load, left = 6) {
     if (!ok) { _retryCodeAgentModels(load, left - 1); return; }
     _refillEmptyModelSelects();
     // 读到了清单但某个成员仍没有可选模型（该 AI 不提供清单）：直接落到「沿用 CLI 当前模型」，不留永远的「正在读取」。
-    if (_modalEl && _modalEl.querySelector('.mcm-model-select [data-model-placeholder][disabled]')) { _modelsGaveUp = true; _refillEmptyModelSelects(); }
+    if (_groupSlots.some(spec => !(window.WorkspaceController.resolveSessionTuning(spec.kind, spec.model, spec)?.modelOptions || []).length)) { _modelsGaveUp = true; _refillEmptyModelSelects(); }
   }, 5000);
 }
-// 只在有下拉还空着时重画：先从界面读回用户已选的成员和 AI，再按新清单重画。
+// 模型清单读到（或放弃）后重画成员卡上的模型名；成员配置弹窗开着时一并刷新。
 function _refillEmptyModelSelects() {
-  if (!_modalEl || ![..._modalEl.querySelectorAll('.mcm-model-select')].some(select => !select.options.length || select.querySelector('[data-model-placeholder]'))) return;
+  if (!_modalEl) return;
   if (_restoredMembers && !_membersEdited) _groupSlots = _cloneSlots(_restoredMembers);
   else _syncGroupSlotsFromDom({ strict: false });
   _renderSlots();
+  if (_memberDialog && _memberDialog.isOpen()) _memberDialog.refresh();
 }
 
 function _slotHtml(i, spec, isGroup) {
   const def = _normalizeSlotSpec(spec || DEFAULT_SLOTS[i] || DEFAULT_SLOTS[0]);
   const tuning = window.WorkspaceController.resolveSessionTuning(def.kind, def.model, def);
-  const providerKinds = isGroup ? GROUP_MEMBER_KINDS : Array.from(MODEL_KINDS);
-  const aiOptions = providerKinds.filter(k => !HIDDEN_CREATE_KINDS.has(k)).map(k =>
-    `<option value="${_escapeHtml(k)}"${k === def.kind ? ' selected' : ''}>${_escapeHtml(_memberLabel(k))}</option>`
-  ).join('');
   const avatarSrc = _aiLogo(def.kind);
   const avatarAlt = _memberLabel(def.kind);
   const orchLead = isGroup && _orchestrationOn && i === 0;
-  const label = !isGroup ? `Slot ${i + 1} · ${SLOT_NAMES[i]}`
-    : orchLead ? '成员 1 · 负责人'
-    : _orchestrationOn ? `成员 ${i + 1} · 工作成员` : `成员 ${i + 1}`;
   const removeBtn = isGroup && i >= 1
-    ? `<button type="button" class="mcm-remove-member" data-remove-member="${i}" title="移除此成员">×</button>`
+    ? `<button type="button" class="mcm-remove-member" data-remove-member="${i}" title="移出群聊">×</button>`
     : '';
-  const effortField = tuning.effortVisible ? `
-      <label class="mcm-tuning-field"><span class="mcm-slot-field-name">思考强度</span>
-        <select class="mcm-effort-select">${_selectOptions(tuning.effortOptions, tuning.effort)}</select>
-      </label>` : '';
-  const mcpField = tuning.showMcp ? `
-      <label class="mcm-tuning-field"><span class="mcm-slot-field-name">MCP 加载</span>
-        <select class="mcm-mcp-select">${_selectOptions(tuning.mcpOptions, tuning.mcpProfile)}</select>
-      </label>` : '';
-  const fastField = tuning.showFast ? `
-      <label class="mcm-tuning-field mcm-fast-field">
-        <span class="mcm-slot-field-name">快速模式</span>
-        <span class="mcm-check"><input class="mcm-fast-checkbox" type="checkbox"${tuning.fastMode ? ' checked' : ''}> 启用 Claude Fast</span>
-      </label>` : '';
-  const codexTierField = tuning.showCodexTier ? `
-      <label class="mcm-tuning-field"><span class="mcm-slot-field-name">速度通道</span>
-        <select class="mcm-codex-tier-select">${_selectOptions(tuning.codexTierOptions, tuning.codexSpeedTier)}</select>
-      </label>` : '';
-  // 成员卡（终版 F2）：卡面只显示编号、AI、模型和标签；点开是同一张卡的设置弹层（下拉都还在这张卡里，读取逻辑不变）。
+  // 成员卡（终版 F2）：卡面只显示编号、AI、模型和标签；点开是「小号新建会话」成员配置弹窗（renderer/group-member-dialog.js）。
   const modelLabel = _modelLabel(tuning.modelOptions, def.model, def.kind);
   const tags = [];
   if (orchLead) tags.push('<span class="mcm-f2-tag lead">队长</span>');
@@ -515,79 +443,26 @@ function _slotHtml(i, spec, isGroup) {
     ? '<span class="mcm-f2-tag">只读</span>' : '<span class="mcm-f2-tag rw">可写</span>');
   const changed = require('./member-detail-modal').detailCount(def);
   if (changed) tags.push(`<span class="mcm-f2-tag">已改 ${changed} 项</span>`);
-  const open = _openPop === i;
+  const open = !!(_memberDialog && _memberDialog.index() === i);
   return `
     <div class="mcm-slot${isGroup ? ' mcm-group-member' : ''}${orchLead ? ' mcm-orch-lead' : ''}${open ? ' open' : ''}" data-slot="${i}" data-kind="${_escapeHtml(def.kind)}">
-      <button type="button" class="mcm-f2-card" data-mcm-card="${i}" aria-expanded="${open ? 'true' : 'false'}" title="点开改 AI、模型和设置">
+      <button type="button" class="mcm-f2-card" data-mcm-card="${i}" aria-haspopup="dialog" aria-expanded="${open ? 'true' : 'false'}" title="点开配置这位成员：AI、模型、运行方式、权限、插件工具">
         <span class="mcm-f2-card-top"><span class="mcm-f2-no">${GROUP_NO[i] || i + 1}</span><img class="mcm-f2-logo" src="${_escapeHtml(avatarSrc)}" alt=""><strong>${_escapeHtml(avatarAlt)}</strong></span>
         <span class="mcm-f2-model">${_escapeHtml(modelLabel)}</span>
         <span class="mcm-f2-tags">${tags.join('')}</span>
       </button>
       ${removeBtn}
-      <div class="mcm-f2-pop"${open ? '' : ' hidden'} role="dialog" aria-label="${_escapeHtml(`${label} · ${avatarAlt}`)}">
-      <div class="mcm-slot-head">
-        <img class="mcm-avatar" src="${_escapeHtml(avatarSrc)}" alt="${_escapeHtml(avatarAlt)}">
-        <div><div class="mcm-slot-label">${_escapeHtml(label)}</div><strong>${_escapeHtml(avatarAlt)}</strong></div>
-      </div>
-      <div class="mcm-slot-fields">
-        <label${(aiOptions.match(/<option/g) || []).length <= 1 ? ' style="display:none"' : ''}><span class="mcm-slot-field-name">AI</span><select class="mcm-ai-select">${aiOptions}</select></label>
-        ${def.kind === 'deepseek-claude' ? _deepseekRouteHtml(def.deepseekRoute) : ''}
-        <label><span class="mcm-slot-field-name">模型</span><select class="mcm-model-select">${_modelOptions(tuning.modelOptions, def.model, def.kind, def.companyGatewayId)}</select></label>
-        ${effortField}
-        ${mcpField}
-        ${fastField}
-        ${codexTierField}
-      </div>
-      <div class="mcm-slot-foot"><button type="button" class="mcm-detail-btn" data-member-detail="${i}" title="与新建会话一样的完整选项：权限模式、运行方式、账号等">${_escapeHtml(_detailButtonText(def))}</button>${i >= 1 ? `<button type="button" class="mcm-f2-pop-remove" data-remove-member="${i}">移出群聊</button>` : ''}<button type="button" class="mcm-f2-btn primary mcm-f2-pop-done" data-mcm-pop-done="${i}">完成</button></div>
-      </div>
     </div>
   `;
 }
 
-// 「DeepSeek 接入」与新建会话面板同一套：Token Plan 套餐（默认）/ DeepSeek 官方 API，都跑 Claude Code。
-// 缺 Key 的一条置灰并写原因；选中的那条缺 Key 时创建会被拦下，不静默换线。
-function _deepseekRouteHtml(route) {
-  const status = id => window.WorkspaceController.deepseekRouteStatus?.(id) || { available: true, reason: '' };
-  const options = deepseekProfile.ROUTE_IDS.map(id => {
-    const st = status(id);
-    const label = deepseekProfile.ROUTES[id].label + (st.available ? (id === deepseekProfile.DEFAULT_ROUTE ? ' · 默认' : '') : ' · 不可用');
-    return `<option value="${_escapeHtml(id)}"${id === route ? ' selected' : ''}${st.available ? '' : ' disabled'} title="${_escapeHtml(st.reason || '')}">${_escapeHtml(label)}</option>`;
-  }).join('');
-  const current = status(route);
-  const note = current.available ? '' : `<small class="mcm-deepseek-route-note" role="status">${_escapeHtml(deepseekProfile.ROUTES[route].label + '不可用：' + current.reason)}</small>`;
-  return `<label><span class="mcm-slot-field-name">DeepSeek 接入</span><select class="mcm-deepseek-route">${options}</select>${note}</label>`;
-}
-
+// 成员规格以 _groupSlots 为准（成员配置弹窗改完即写回）；el 保留参数位置，旧调用不用改。
 function _readSlotSpec(el, i, { strict = true } = {}) {
-  const aiSelect = el && el.querySelector('.mcm-ai-select');
-  const modelSelect = el && el.querySelector('.mcm-model-select');
-  if (!aiSelect || !aiSelect.value) {
+  const spec = _groupSlots[i];
+  if (!spec || !spec.kind) {
     if (strict) throw new Error(`成员 ${i + 1} 未选择 AI`);
-    return _groupSlots[i] ? _normalizeSlotSpec(_groupSlots[i]) : null;
+    return null;
   }
-  const gatewayId = modelSelect?.selectedOptions?.[0]?.dataset?.gatewayId || '';
-  const spec = {
-    kind: aiSelect.value,
-    model: modelSelect ? modelSelect.value : '',
-    ...(gatewayId ? { companyGatewayId: gatewayId } : {}),
-    ...(aiSelect.value === 'deepseek-claude'
-      ? { deepseekRoute: el.querySelector('.mcm-deepseek-route')?.value || _groupSlots[i]?.deepseekRoute } : {}),
-    ...(aiSelect.value === 'deepseek-acp' && _groupSlots[i]?.kind === 'deepseek-acp' && _groupSlots[i]?.deepseekRoute ? { deepseekRoute: _groupSlots[i].deepseekRoute } : {}),
-    ...(aiSelect.value === 'codeagent' && _groupSlots[i]?.kind === 'codeagent'
-      ? { ...(typeof _groupSlots[i].codeagentModelPick === 'boolean' ? { codeagentModelPick: _groupSlots[i].codeagentModelPick } : {}),
-        ...require('../core/codeagent-model-choice').routeFields(_groupSlots[i]) } : {}),
-    followDefault: _groupSlots[i]?.followDefault ?? !_groupSlots[i]?.model,
-    ...(_groupSlots[i]?.detail ? { detail: _groupSlots[i].detail } : {}),
-    ...(_groupSlots[i]?.mcpProfileExplicit ? { mcpProfileExplicit: true } : {}),
-  };
-  const effort = el.querySelector('.mcm-effort-select');
-  const mcp = el.querySelector('.mcm-mcp-select');
-  const fast = el.querySelector('.mcm-fast-checkbox');
-  const codexTier = el.querySelector('.mcm-codex-tier-select');
-  if (effort) spec.effort = effort.value;
-  if (mcp) spec.mcpProfile = mcp.value;
-  if (fast) spec.fastMode = !!fast.checked;
-  if (codexTier) spec.codexSpeedTier = codexTier.value;
   return _normalizeSlotSpec(spec);
 }
 
@@ -621,65 +496,18 @@ function _renderSlots() {
   if (!wrap) return;
   const specs = _isGroupChat ? _groupSlots : DEFAULT_SLOTS;
   wrap.innerHTML = specs.map((spec, i) => _slotHtml(i, spec, _isGroupChat)).join('');
-  wrap.querySelectorAll('.mcm-slot').forEach(slotEl => {
-    slotEl.querySelector('.mcm-ai-select').addEventListener('change', () => {
-      const i = Number(slotEl.getAttribute('data-slot'));
-      const selected = slotEl.querySelector('.mcm-ai-select').value;
-      const kind = selected;
-      _groupSlots[i] = _normalizeSlotSpec({ kind });
-      _renderSlots();
-    });
-    slotEl.querySelector('.mcm-model-select').addEventListener('change', () => {
-      _groupSlots[Number(slotEl.dataset.slot)].followDefault = false;
-      _syncGroupSlotsFromDom();
-      // Codex 的 effort / Fast 选项跟模型目录走，切模型后要重新生成这一张卡。
-      _renderSlots();
-    });
-    slotEl.querySelector('.mcm-deepseek-route')?.addEventListener('change', event => {
-      const i = Number(slotEl.getAttribute('data-slot'));
-      _syncGroupSlotsFromDom();
-      if (_groupSlots[i]) _groupSlots[i].deepseekRoute = event.target.value;
-      void window.WorkspaceController.saveDeepseekRoute?.(event.target.value);
-      _renderSlots();
-    });
-    // 用户亲手改了 MCP：这一档算显式选择（Claude 的 None 由此才真正生效）。
-    slotEl.querySelector('.mcm-mcp-select')?.addEventListener('change', () => {
-      const i = Number(slotEl.dataset.slot);
-      if (_groupSlots[i]) _groupSlots[i].mcpProfileExplicit = true;
-    }, true);
-    slotEl.querySelectorAll('.mcm-effort-select, .mcm-mcp-select, .mcm-fast-checkbox, .mcm-codex-tier-select')
-      .forEach(control => control.addEventListener('change', () => _syncGroupSlotsFromDom()));
-  });
-  wrap.querySelectorAll('[data-member-detail]').forEach(btn => {
-    btn.addEventListener('click', () => { void _openSlotDetail(Number(btn.dataset.memberDetail), btn); });
-  });
   wrap.querySelectorAll('[data-remove-member]').forEach(btn => {
     btn.addEventListener('click', () => {
-      _syncGroupSlotsFromDom();
-      const idx = parseInt(btn.getAttribute('data-remove-member'), 10);
-      if (Number.isInteger(idx) && idx >= 0 && idx < _groupSlots.length) {
-        _groupSlots.splice(idx, 1);
-        _openPop = -1;
-        _renderSlots();
-      }
+      if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
+      _removeMember(parseInt(btn.getAttribute('data-remove-member'), 10));
     });
   });
   wrap.querySelectorAll('[data-mcm-card]').forEach(card => {
     card.addEventListener('click', () => {
-      const i = Number(card.dataset.mcmCard);
-      _syncGroupSlotsFromDom();
-      _openPop = _openPop === i ? -1 : i;
-      _renderSlots();
-      if (_openPop === i) wrap.querySelector(`.mcm-slot[data-slot="${i}"] .mcm-f2-pop select`)?.focus({ preventScroll: true });
+      if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
+      _openMemberDialog(Number(card.dataset.mcmCard));
     });
   });
-  wrap.querySelectorAll('[data-mcm-pop-done]').forEach(btn => {
-    btn.addEventListener('click', () => { _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); });
-  });
-  // 弹层靠右的卡（第 3 列起）向左展开，免得出界。
-  const pop = _openPop >= 0 ? wrap.querySelector(`.mcm-slot[data-slot="${_openPop}"]`) : null;
-  const box = wrap.parentElement;
-  if (pop && box && box.clientWidth) pop.classList.toggle('pop-left', pop.offsetLeft + 380 > box.clientWidth);
   const addBtn = _modalEl.querySelector('#mcm-add-member');
   if (addBtn && _isGroupChat) {
     const nextKind = _nextGroupMemberKind();
@@ -689,6 +517,64 @@ function _renderSlots() {
   }
   _paintF2();
 }
+
+function _removeMember(idx) {
+  if (_createRunning) return;
+  if (!Number.isInteger(idx) || idx < 1 || idx >= _groupSlots.length) return;
+  _membersEdited = true;
+  _groupSlots.splice(idx, 1);
+  _renderSlots();
+}
+
+// 成员配置弹窗（12-09 终版「小号新建会话」）：左栏选 AI，右栏模型、文件夹、运行方式、权限、插件工具；改完自动写回成员卡。
+let _memberDialog = null;
+function _memberDialogApi() {
+  if (_memberDialog) return _memberDialog;
+  _memberDialog = require('./group-member-dialog').createGroupMemberDialog({
+    document,
+    controller: window.WorkspaceController,
+    adapter: {
+      // 挂在群聊页自己的节点里（与成员「详细配置」同一做法）：启动中心在最上层，挂到 body 会被它盖住。
+      host: () => (_modalEl && _modalEl.isConnected ? _modalEl : document.body),
+      max: GROUP_MAX,
+      slots: () => _groupSlots,
+      kinds: () => _groupKinds(),
+      available: kind => _kindAvailable(kind),
+      label: kind => _memberLabel(kind),
+      sub: kind => KIND_SUB[kind] || '',
+      logo: kind => _aiLogo(kind),
+      leadIndex: () => (_groupMode === 'lead' ? 0 : -1),
+      writableMode: () => _modeWritable(_groupMode),
+      // 由负责人编排的群：成员按完全放开运行，权限锁住（与原「详细配置」同一口径）。
+      lockPermission: () => !!_orchestrationPayload(),
+      folder: () => ({ label: _dirLabel(), path: _meetingWorkspaceMode === 'existing' && _meetingWorkspace ? _meetingWorkspace.path : '' }),
+      setSlot: (i, spec, { kindChanged = false } = {}) => {
+        if (_createRunning || !_groupSlots[i]) return;
+        _membersEdited = true;
+        _groupSlots[i] = _normalizeSlotSpec(kindChanged ? { kind: spec.kind } : spec);
+        _renderSlots();
+      },
+      duplicate: i => {
+        if (_createRunning || !_groupSlots[i] || _groupSlots.length >= GROUP_MAX) return -1;
+        _membersEdited = true;
+        _groupSlots.splice(i + 1, 0, _cloneSlots([_groupSlots[i]])[0]);
+        _renderSlots();
+        return i + 1;
+      },
+      remove: i => _removeMember(i),
+      install: kind => { _memberDialog.close(); _installKind(kind); },
+      onClose: () => _renderSlots(),
+    },
+  });
+  return _memberDialog;
+}
+function _openMemberDialog(i) {
+  if (!_groupSlots[i]) return;
+  _memberDialogApi().open(i);
+  _renderSlots();
+}
+function _memberDialogOpen() { return !!(_memberDialog && _memberDialog.isOpen()); }
+function _closeMemberDialog() { if (_memberDialogOpen()) _memberDialog.close(); }
 
 // ── F2：左栏、模式、模板、摘要、按上次开群、进度 ─────────────────────────────
 function _groupKinds() {
@@ -711,7 +597,6 @@ function _addMemberOfKind(kind) {
   if (_groupSlots.length >= GROUP_MAX) { _toast(`最多 ${GROUP_MAX} 位成员`); return; }
   _membersEdited = true;
   _groupSlots.push(_normalizeSlotSpec({ kind }));
-  _openPop = -1;
   _renderSlots();
   const card = _modalEl.querySelector(`.mcm-slot[data-slot="${_groupSlots.length - 1}"]`);
   if (card && card.classList && typeof card.classList.add === 'function') { card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 900); }
@@ -803,7 +688,7 @@ function _applyTemplate(id) {
     return next;
   });
   _membersEdited = true;
-  _openPop = -1;
+  _closeMemberDialog();
   // 先切模式（它会按界面读回成员），再换成模板成员。
   _setGroupMode(t.mode === 'lead' && !LEAD_MODE ? 'talk' : t.mode, { quiet: true });
   _groupSlots = kinds.map(kind => _normalizeSlotSpec({ kind }));
@@ -902,7 +787,7 @@ async function _quickCreate({ fromShortcut = false } = {}) {
       _note('上次用到的 AI 现在有的没装或不可用，没有开群；请在左栏重新选成员');
       return;
     }
-    _openPop = -1;
+    _closeMemberDialog();
     const mode = _lastMode(last);
     _setGroupMode(mode, { quiet: true });
     _restoredMembers = members;
@@ -933,7 +818,7 @@ async function _quickCreate({ fromShortcut = false } = {}) {
 function _resetRecommended() {
   if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
   _membersEdited = true;
-  _openPop = -1;
+  _closeMemberDialog();
   _restoredMembers = null;
   _setGroupMode('talk', { quiet: true });
   _groupSlots = _cloneSlots(_defaultGroupMembers());
@@ -1159,7 +1044,7 @@ function _bindEvents() {
     if (_createRunning) { event.target.value = '0'; return; }
     _syncGroupSlotsFromDom();
     const i = Number(event.target.value);
-    if (i > 0 && _groupSlots[i]) { _membersEdited = true; _groupSlots.unshift(_groupSlots.splice(i, 1)[0]); _openPop = -1; _renderSlots(); }
+    if (i > 0 && _groupSlots[i]) { _membersEdited = true; _groupSlots.unshift(_groupSlots.splice(i, 1)[0]); _closeMemberDialog(); _renderSlots(); }
   });
   _modalEl.querySelector('#mcm-f2-quick-go').addEventListener('click', () => { void _quickCreate(); });
   _modalEl.querySelector('#mcm-f2-reset').addEventListener('click', _resetRecommended);
@@ -1172,30 +1057,17 @@ function _bindEvents() {
   _modalEl.querySelector('#mcm-title-input').addEventListener('input', () => _paintSummary());
   // Enter 开群（话题框里 Shift+Enter 换行）；下拉、按钮、弹层里的 Enter 照常。
   _modalEl.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && _openPop >= 0) { event.preventDefault(); event.stopPropagation(); _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); return; }
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
     const target = event.target;
-    if (target.closest && target.closest('.mcm-f2-pop, .mcm-project-library, select, button, details, #member-detail-modal, .launch-select-popover')) return;
-    if (_memberDetailOpen()) return;
+    if (target.closest && target.closest('#group-member-dialog, .mcm-project-library, select, button, details, #member-detail-modal, .launch-select-popover')) return;
+    if (_memberDetailOpen() || _memberDialogOpen()) return;
     if (target.tagName === 'TEXTAREA' && target.id !== 'mcm-f2-topic') return;
     event.preventDefault();
     event.stopPropagation();
     void _onCreate();
   });
-  // 点成员卡和弹层以外的地方：收起弹层。
-  _modalEl.addEventListener('mousedown', event => {
-    if (_openPop < 0 || (event.target.closest && event.target.closest('.mcm-slot.open, [data-mcm-card], .launch-select-popover, #member-detail-modal'))) return;
-    _syncGroupSlotsFromDom();
-    _openPop = -1;
-    _renderSlots();
-  });
-  document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || _openPop < 0 || !_modalEl || _modalEl.style.display === 'none' || !_modalEl.getClientRects().length || _memberDetailOpen()) return;
-    event.preventDefault(); event.stopPropagation();
-    _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots();
-  }, true);
   if (typeof window.addEventListener === 'function') window.addEventListener('launch-center:intent', event => {
-    if (event?.detail?.intent !== 'group' && _openPop >= 0) { _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); }
+    if (event?.detail?.intent !== 'group') _closeMemberDialog();
   });
   window.LaunchTabQuick = Object.assign(window.LaunchTabQuick || {}, { group: () => _quickCreate({ fromShortcut: true }) });
   _modalEl.querySelectorAll('[data-mcm-workspace-mode]').forEach(button => {
@@ -1244,7 +1116,7 @@ async function _onCreate() {
   _creating = true;
   _createRunning = true;
   _backgrounded = false;
-  _openPop = -1;
+  _closeMemberDialog();
   createBtn.disabled = true;
   createBtn.setAttribute('aria-busy', 'true');
   // 点下去立刻有变化：按钮变「正在开群…」，下方出分步进度。
@@ -1476,7 +1348,7 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
   _clearError();
   const last = _lastGroup.recall(_storage());
   _orchestrationOn = false;
-  _openPop = -1;
+  _closeMemberDialog();
   _createSteps = null;
   _paintProgress();
   _groupMode = last?.groupMode === 'dev' ? 'dev' : (last?.groupMode === 'lead' || last?.orchestration) && LEAD_MODE ? 'lead' : 'talk';
@@ -1534,7 +1406,7 @@ function _bindEsc() {
   _escListener = null;
   if (!_presentation.embedded) {
     _escListener = (e) => {
-      if (e.key === 'Escape' && _modalEl.style.display !== 'none' && _openPop < 0 && !_memberDetailOpen()) closeMeetingCreateModal();
+      if (e.key === 'Escape' && _modalEl.style.display !== 'none' && !_memberDialogOpen() && !_memberDetailOpen()) closeMeetingCreateModal();
     };
     document.addEventListener('keydown', _escListener);
   }
@@ -1565,6 +1437,8 @@ function _restoreWorkspace(saved) {
 
 function closeMeetingCreateModal() {
   _memberDetail?.close();
+  // 成员配置弹窗也一起关：否则它挂在窗口上的 Esc 监听和读取计时会留下来，吞掉下一次 Esc。
+  _closeMemberDialog();
   ++_membersLoad;
   ++_workspaceRestore;
   if (_modalEl) _modalEl.style.display = 'none';

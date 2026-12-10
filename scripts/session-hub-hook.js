@@ -51,6 +51,7 @@ async function askGate() {
     || 'This session is dispatched automatically and nobody can answer questions: continue with the most reasonable assumptions and state them in the answer.');
 }
 
+// 改这条正则时同步更新 core/hook-runner.js 的 UPLOAD_PREFILTER（bash 预筛必须是它的超集，否则会漏判）。
 const UPLOAD_RE = /(?:^|[\s"'(])(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b|-X\s*["']?(?:POST|PUT|PATCH)|--request\s*["']?(?:POST|PUT|PATCH)|-Method\s+["']?(?:Post|Put|Patch)|-Body\b|-InFile\b|-Form\b|Upload(?:File|String|Data|Values)(?:Async)?\b|requests\.(?:post|put|patch)\b|\.(?:post|put|patch)\s*\(|method\s*[:=]\s*["']?(?:POST|PUT|PATCH)|urlopen\([^)]*data|\b(?:scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)(?:\.exe)?\s|git\s+push|WebSocket|Send-MailMessage/i;
 const HOST_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{8,10}\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi;
 const OUR_HASHES = new Set([

@@ -43,6 +43,7 @@ function registerHarnessLocatorIpc(ipcMain, { locator = locatorApi.get(), send =
   ipcMain.handle('harness:peek-all', wrap(() => locator.peekAll()));
   ipcMain.handle('harness:locate', wrap(r => locator.locate(checkedId(r), { fresh: r.fresh === true, reason: 'open' })));
   ipcMain.handle('harness:locate-all', wrap(r => locator.locateAll({ fresh: r.fresh === true, reason: 'open' })));
+  ipcMain.handle('harness:settings-open', wrap(() => locator.recheckOnSettingsOpen()));
   ipcMain.handle('harness:pick-path', wrap(r => pick(checkedId(r))));
   ipcMain.handle('harness:set-path', wrap(r => locator.setManualPath(checkedId(r), String(r.path || ''))));
   ipcMain.handle('harness:clear-path', wrap(r => locator.clearManualPath(checkedId(r))));

@@ -490,7 +490,7 @@ test('HUB-H「⋯」菜单：三家各自的打开说明；CodeAgent 条目带�
   const ca = at('codeagent')[0];
   assert.match(ca.desc, /约 10 秒/);
   assert.equal(ca.info, CODEAGENT_PERMISSION_INFO);
-  assert.match(ca.info, /终端自身的权限档（完全放开）/);
+  assert.match(ca.info, /终端自身的权限档（完全放行）/);
   assert.match(at('deepseek-acp')[0].desc, /约 6 秒/);
   assert.deepEqual(at('codeagent', { channel: 'pty-attached' }).map(i => [i.to, i.label]), [['structured', '收起真实终端']]);
   assert.equal(at('codeagent', { channel: 'pty-attached' })[0].info, CODEAGENT_PERMISSION_INFO);

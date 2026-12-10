@@ -788,7 +788,7 @@ test('agy P1-3：多个宿主同时冷启动写 settings.yaml —— 内容相�
 });
 
 // ── Codex 复审（m12）四条 ───────────────────────────────────────────────
-test('m12-2 未绑定原地改建带上原会话的全部启动配置：「每步确认」回落后仍是「每步确认」', async () => {
+test('m12-2 未绑定原地改建带上原会话的全部启动配置：「编辑前确认」回落后仍是「编辑前确认」', async () => {
   const { handleCardRunFallback, unboundLaunchOpts } = require('../core/dsh-card-fallback');
   const scope = 'f'.repeat(24);
   const { sm, log, restart } = fallbackManager({ meetingId: 'm1', groupChatMember: true, cardRunMode: 'card', cardScope: scope, permissionMode: 'default' });
@@ -1029,7 +1029,7 @@ test('负责人 B（DSH）：还没绑定的 DSH 卡片群成员「立即重启�
   assert.deepEqual([opts.id, opts.cardRunMode, opts.cardScope, opts.permissionMode, opts.groupChatMember], ['D2', 'card', scope, 'default', true]);
 });
 
-test('负责人 B（D-P1-3）：改权限档后重启换到按新档启动的宿主进程，对话目录不变；两个方向都生效，完全放开的池名与以前相同', () => {
+test('负责人 B（D-P1-3）：改权限档后重启换到按新档启动的宿主进程，对话目录不变；两个方向都生效，完全放行的池名与以前相同', () => {
   const { hostPermissionKey, acquireDshCardHost, shutdownDshCardHosts } = require('../core/dsh-card-host');
   assert.equal(hostPermissionKey('bypassPermissions'), '');
   assert.equal(hostPermissionKey(undefined), '');
@@ -1038,8 +1038,8 @@ test('负责人 B（D-P1-3）：改权限档后重启换到按新档启动的宿
   const strict = acquireDshCardHost(scope + hostPermissionKey('default'));
   const open = acquireDshCardHost(scope + hostPermissionKey('bypassPermissions'));
   const strictAgain = acquireDshCardHost(scope + hostPermissionKey('default'));
-  assert.notEqual(strict, open, '每步确认 → 完全放开：换到另一个进程（带新权限档启动）');
-  assert.equal(strictAgain, strict, '完全放开 → 每步确认：回到每步确认的进程');
+  assert.notEqual(strict, open, '编辑前确认 → 完全放行：换到另一个进程（带新权限档启动）');
+  assert.equal(strictAgain, strict, '完全放行 → 编辑前确认：回到编辑前确认的进程');
   shutdownDshCardHosts();
   const smSrc = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   const fn = smSrc.slice(smSrc.indexOf('function createDshCardDriver'), smSrc.indexOf('function applyClaudeSessionEnv'));
@@ -1305,7 +1305,7 @@ test('m12-r3-2 改了模型后立即重启：当前模型连同钉选字段整�
   assert.deepEqual([merged.model, merged.fixedModel, merged.codeagentUserModel, merged.modelPinSource, merged.cwd], ['m2', 'm2', undefined, 'user', 'C:/w']);
 });
 
-test('m12-r3-3 独立 CodeAgent 改成「每步确认」后自动 serve 回落 → 终端仍是「每步确认」', async () => {
+test('m12-r3-3 独立 CodeAgent 改成「编辑前确认」后自动 serve 回落 → 终端仍是「编辑前确认」', async () => {
   const { manager, created } = realSm();
   manager.sessions.set('C12', { info: { id: 'C12', kind: 'codeagent', cwd: 'C:/w', title: '单会话', runtimeBackend: 'acp', acpCapabilities: {}, codeagentRunMode: 'serve',
     permissionMode: 'default', status: 'idle' }, pty: { pid: 12, kill() {} }, pendingTimers: [],

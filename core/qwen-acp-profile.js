@@ -307,7 +307,7 @@ function terminalLaunch(opts, config = {}, dataDir, baseEnv = process.env) {
   if (rawSid && !SID.test(rawSid)) throw new Error('这个 Qwen Code 会话的记录编号已损坏，没法接着聊；请新建一个 Qwen Code 会话');
   const sid = rawSid || randomUUID();
   const approvalMode = perm.mode === 'acceptEdits' ? 'default' : perm.terminalMode;
-  const notice = perm.mode === 'acceptEdits' ? 'Qwen Code 的真实终端在不受信目录里不允许「自动改文件」，这次终端按「每步确认」跑；回到卡片后仍是自动改文件。' : '';
+  const notice = perm.mode === 'acceptEdits' ? 'Qwen Code 的真实终端在不受信目录里不允许「自动编辑」，这次终端按「编辑前确认」跑；回到卡片后仍是自动编辑。' : '';
   const args = [runtime.entryPath, '--approval-mode', approvalMode, '--model', launch.modelId, ...(rawSid ? ['--resume', sid] : ['--session-id', sid])];
   return { node: runtime.node, entryPath: runtime.entryPath, args, sid, fresh: !rawSid, env: routeEnv(baseEnv, launch), notice,
     model: launch.model, modelId: launch.modelId, permissionMode: perm.mode, approvalMode, profileId: launch.profileId, home: launch.home };

@@ -226,8 +226,6 @@
 .sidebar-quota-provider[data-state='loading'] .sidebar-quota-name { color: var(--brand); }
 .sidebar-quota-provider[data-state='error'] .sidebar-quota-name { color: var(--status-warning); text-decoration: underline dotted; }
 .sidebar-quota-name { flex: none; font-weight: 600; }
-.sidebar-quota-provider[data-provider='tokenPlan'] { border-top: 1px solid var(--border-subtle); }
-.sidebar-quota-provider[data-provider='tokenPlan'][data-freshness='stale'] .sidebar-quota-value::after { content: ' ·旧'; color: var(--fg-muted); font-size: 9px; }
 .sidebar-quota-metrics { display: flex; gap: 9px; flex: 1; min-width: 0; }
 .sidebar-quota-metric { flex: 1; min-width: 0; color: var(--status-success); }
 .sidebar-quota-reading { display: flex; align-items: baseline; justify-content: space-between; gap: 3px; white-space: nowrap; }

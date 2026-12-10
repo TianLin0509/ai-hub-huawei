@@ -30,6 +30,15 @@ import { createGatewayProvider, NATIVE_MESSAGES } from './gateway-provider.mjs';
 import { completeWithRetry } from './upstream-retry.mjs';
 // 公司模型目录（和 CodeAgent 同一个目录接口，按账号拉）：CommonJS，Hub 主进程也用同一份解析与匹配规则。
 const modelCatalog = createRequire(import.meta.url)('./model-catalog.cjs');
+// 安装版从 app.asar.unpacked 起这个文件，core/*.js 留在 app.asar 里：先试本目录旁边，再试 asar 内（同 gateway-provider.mjs）。
+function hubModule(name) {
+  const here = fileURLToPath(import.meta.url);
+  let lastError;
+  for (const file of [here, here.replace(/app\.asar\.unpacked([\\/])/, 'app.asar$1')]) {
+    try { return createRequire(file)(name); } catch (error) { if (error?.code !== 'MODULE_NOT_FOUND') throw error; lastError = error; }
+  }
+  throw lastError;
+}
 const { listenWithPortFallback } = createRequire(import.meta.url)('./port-fallback.cjs');
 
 export const VERSION = 'company-model-proxy 1.0';
@@ -39,6 +48,14 @@ const PIN_SUFFIX = /^(.+?)__pin_([a-z0-9]{6,16}|personal)$/;
 // API 网关会话（部门 API key）：会话标识末尾带 "__gw"，请求转给网关，不经 CodeAgent 账号（gateway-provider.mjs）。
 // 多个命名 API 源（R2）：默认源仍是 "__gw"（老会话、老测试不变），其他源是 "__gw_<源 id>"（id 只含 [a-z0-9_]）。
 const GATEWAY_SUFFIX = '__gw';
+// 读图转述的会话标识（Hub feature-runtime 用 feature-<功能 id>）。
+// 只认 feature-vision（Hub 读图转述）和 feature-vision-probe（scripts/probe-vision-models.mjs 实测探针）。
+export const VISION_TAG = /^feature-vision(?:$|-probe$)/;
+// 看图模型（CodeAgent 自己的 vlModel 位用的就是这类，账号目录里未必列出）：只给读图转述会话放行目录外的这类模型。
+// 名字带 VL 的向量、重排、生图、语音模型（qwen3-vl-embedding-8b 等）不放行：非对话类别与网关目录同一套规则（api-gateway-catalog nonChatKind）。
+const VISION_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}(?:-VL|-vl|VL-[A-Za-z0-9._-]+|-Vision|-vision)(?:-[A-Za-z0-9._]+)*$/;
+const { nonChatKind } = hubModule('../api-gateway-catalog.js');
+export const VISION_MODEL = { test: name => VISION_NAME.test(String(name || '')) && !nonChatKind(name) };
 const GATEWAY_SOURCE_SUFFIX = /^(.+?)__gw_([a-z0-9_]{1,24})$/;
 export const DEFAULT_GATEWAY_ID = 'default';
 
@@ -480,6 +497,12 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   afterUpstream(upstreamReady);
   // 客户端给的模型名 → 上游模型名（规则见 model-catalog.cjs resolveModel）。
   const resolveCompanyModel = name => {
+    const store = als.getStore();
+    // 只在 OpenAI 兼容对话出口（读图转述走的就是它）放行，Claude / Codex 协议出口不放。
+    if (store && store.path === '/v1/chat/completions' && VISION_TAG.test(store.sessionTag || '') && VISION_MODEL.test(String(name || '')) && !catalog.models.some(m => m.id === name)) {
+      store.visionModel = String(name);
+      return store.visionModel;
+    }
     try {
       const hit = modelCatalog.resolveModel(name, catalog.models);
       if (hit.how === 'retired-upgrade') log(`model ${String(name).slice(0, 80)} not in catalog any more; using newer ${hit.id}`);
@@ -490,7 +513,13 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       throw Object.assign(new Error(error.message + '。如果 CodeAgent 里刚出现这个模型，等 1 分钟再试'), { code: 'unsupported_protocol', status: 422 });
     }
   };
-  const catalogModelMap = () => Object.fromEntries(catalog.models.map(m => [m.id, m.id]));
+  const catalogModelMap = () => {
+    const map = Object.fromEntries(catalog.models.map(m => [m.id, m.id]));
+    // 读图转述请求的目录外看图模型（resolveCompanyModel 已按会话标识核过）：只在这次请求的上下文里加进映射。
+    const want = als.getStore()?.visionModel;
+    if (want && VISION_MODEL.test(want)) map[want] = want;
+    return map;
+  };
   const thinkingModel = id => modelCatalog.capabilities(id).thinking;
 
   const makeProvider = (account, { sessionTag, kind, onCredentialFailure }) => {
@@ -636,7 +665,8 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
-  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow() });
+  const claude = createClaudeAdapter(common), codex = createCodexAdapter(common), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(),
+    keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({
     convertRequest(body) {
@@ -743,6 +773,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         const body = await readJson(req);
         return json(res, 200, { input_tokens: Math.ceil(JSON.stringify({ s: body.system, m: body.messages, t: body.tools }).length / 3) });
       }
+      tag.path = path; // 目录外看图模型只在 /v1/chat/completions 放行（resolveCompanyModel）
       return await als.run(tag, async () => {
         if (req.method === 'POST' && path === '/v1/messages' && String(req.headers['content-type'] || '').startsWith('application/json')) {
           // Non-streaming Claude calls: the shared transport is stream-only, so stream upstream and collect here.

@@ -107,13 +107,13 @@ test('切换结束时同一会话所有选择框一起刷新：重启后新挂�
   const pending = first.apply('acceptEdits');
   // 终端按新档重启：输入栏重建（或右屏挂回），新挂一个选择框，旧的拆掉。
   const second = mountChip(session, async () => ({ ok: true }));
-  assert.match(second.element.textContent, /切换中/);
+  assert.match(second.element.textContent, /切换中|正在重启以切换/);
   first.dispose();
   session.permissionMode = 'acceptEdits';
   await new Promise(r => setImmediate(r));
   finish({ ok: true, mode: 'acceptEdits', route: 'restart' });
   await pending;
-  assert.doesNotMatch(second.element.textContent, /切换中/);
+  assert.doesNotMatch(second.element.textContent, /切换中|正在重启以切换/);
   assert.equal(second.element.dataset.mode, 'acceptEdits');
   const other = mountChip({ id: 'perm-y', kind: 'claude', permissionMode: 'plan' }, async () => ({ ok: true }));
   assert.equal(other.element.dataset.mode, 'plan', '别的会话不受影响');

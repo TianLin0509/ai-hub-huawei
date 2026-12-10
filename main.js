@@ -180,7 +180,6 @@ const {
   shouldPreferCodexLiveUsage,
 } = require('./main/usage/codex-app-server-usage.js');
 const { readKimiAccountUsage } = require('./main/usage/kimi-account-usage.js');
-const { createTokenPlanUsageService } = require('./main/usage/token-plan-usage.js');
 const { readDeepSeekAccountBalance } = require('./main/usage/deepseek-account-balance.js');
 const {
   didClaudeSnapshotAdvance,
@@ -2004,7 +2003,8 @@ function createWindow() {
         onPetted: () => { try { profileController?.notePet(); } catch { /* 个人页没启动 */ } },
         isAssistantBusy: () => {
           for (const s of sessionManager.sessions.values()) {
-            if (s && s.agentTurnActive && HUB_PET_ASSISTANT_PURPOSES.has(s.info && s.info.purpose)) return true;
+            // 已退出、关闭中、出错收尾的助理会话不算在忙（Issue #1019 复审 P1-1）。
+            if (s && HUB_PET_ASSISTANT_PURPOSES.has(s.info && s.info.purpose) && require('./core/hub-pet/state').sessionWorking(s)) return true;
           }
           return false;
         },
@@ -2049,9 +2049,8 @@ function createWindow() {
             }
             // CodeAgent Lite 等卡片会话没有终端钩子（agentTurnActive 恒为假）：在途回合按会话对象自己报的算在跑，
             // 与低开销模式同一口径；否则用这类会话时桌宠不敲键盘、也不亮转圈灯。
-            let liteBusy = false;
-            try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch { liteBusy = false; }
-            if (s.agentTurnActive || liteBusy) {
+            // 进程已退出、关闭或休眠中、出错收尾的会话，回合标记可能没被钩子收掉：不再算在跑（Issue #1019，core/hub-pet/state.js sessionWorking）。
+            if (require('./core/hub-pet/state').sessionWorking(s)) {
               running += 1;
               if (sessions.length < 30) sessions.push({ id: String(id), title });
             }
@@ -2448,6 +2447,8 @@ sessionManager.onSessionSuspended = (sessionId, meetingId, session, exitInfo) =>
 // routes to Codex; transcriptKind keeps pre-migration Claude sessions resumable.
 function registerSessionForTap(session) {
   sessionUsageService.bind(session);
+  if (session?.meetingId) syncDevChatHistoryTimer();
+  claudeAccountSwitch.syncTimer?.();
   if (['codex-app-server','acp','claude-stream-json'].includes(session?.runtimeBackend)) return;
   if (!session || !session.id) return;
   // 返回值：登记没成时为 { ok: false, step: 'tap', message }，新建流程据此给一行提示（main/session-tap-register.js）。
@@ -2626,8 +2627,10 @@ registerMeetingIpc(ipcMain, {
 // =====================================================================
 // Group Chat Mode dispatch
 // =====================================================================
+let answerFileMonitor = null;
 groupChatDispatcher = createGroupChatDispatcher({
   prepareTurnTargets: (meeting, args) => tierMemberWakeInstance().prepareTurn(meeting, args),
+  onAnswerFileRegistered: id => answerFileMonitor?.reconcile?.(id),
   // 终端会话「等你确认」的主进程记账（钩子 PermissionRequest / 提问类工具），群聊据此把这一轮落到「等你处理」。
   getPtyInputWaiting: sid => hubPetPtyWait.get(sid),
   clearPtyInputWaiting: sid => hubPetPtyWait.clear(sid),
@@ -2797,6 +2800,7 @@ try {
 let progressCards = null;
 try {
   progressCards = require('./main/progress-card-service.js').createProgressCardService({
+    dataDir: getHubDataDir(),
     getSessions: () => sessionManager.getAllSessions(), sendToRenderer, logger: console,
     summarize: require('./main/progress-card-service.js').haikuSummarizer({ runtime: require('./core/interface-first').loadRuntime }),
     // 只供端到端测试压低时限（真等 40 分钟不现实）；不设时用默认值。
@@ -2853,7 +2857,11 @@ function watchDevChatHistory(session, sourcePath) {
       .catch(error=>console.error('[dev-chat-history] watch failed:',error));
   }
 }
-transcriptTap.on('session-bound',event=>watchDevChatHistory(sessionManager.getSession(event.hubSessionId),event.transcriptPath || event.rolloutPath));
+transcriptTap.on('session-bound',event=>{
+  const session = sessionManager.getSession(event.hubSessionId);
+  if (session?.meetingId) syncDevChatHistoryTimer();
+  watchDevChatHistory(session,event.transcriptPath || event.rolloutPath);
+});
 const collectGroupConversation=require('./core/group-conversation-history').createGroupConversationCollector();
 const nativeGroupContent = createContentUpdateBatcher();
 function collectNativeGroupItemsNow(event) {
@@ -2875,6 +2883,7 @@ function collectNativeGroupItems(event) {
   const sid=event.sessionId || event.id;
   const session=sessionManager.getSession(sid);
   if(!session?.meetingId || isSessionViewer(session))return;
+  syncDevChatHistoryTimer();
   const runtime=session.nativeRuntime;
   if(event.type || ['completed','failed','interrupted','idle'].includes(runtime?.state)) {
     nativeGroupContent.flush(sid);
@@ -2885,10 +2894,19 @@ sessionManager.on('codex-content-updated', collectNativeGroupItems);
 sessionManager.on('codex-session-updated', collectNativeGroupItems);
 sessionManager.on('native-agent-item', collectNativeGroupItems);
 sessionManager.on('native-agent-lifecycle', collectNativeGroupItems);
-const devChatHistoryTimer=setInterval(()=>{
+let devChatHistoryTimer = null;
+function hasLiveMeetingSession() {
+  for (const { info: session } of sessionManager.sessions.values()) {
+    if (session?.meetingId && !isSessionViewer(session)) return true;
+  }
+  return false;
+}
+function runDevChatHistoryTick() {
+  let found = false;
   for(const {info:session} of sessionManager.sessions.values()) {
     if (!session.meetingId) continue;
     if (isSessionViewer(session)) continue;
+    found = true;
     const native=(sessionManager.getNativeSession?.(session.id) || sessionManager.getNativeCodex?.(session.id));
     const meeting=session.meetingId && meetingManager.getMeeting(session.meetingId);
     if(native && meeting?.groupChat) {
@@ -2899,8 +2917,25 @@ const devChatHistoryTimer=setInterval(()=>{
       } catch(error) { console.error('[conversation-history] native item persistence failed:',error); }
     } else watchDevChatHistory(session);
   }
-},5000);
-devChatHistoryTimer.unref?.();
+  if (!found && devChatHistoryTimer) {
+    clearInterval(devChatHistoryTimer);
+    devChatHistoryTimer = null;
+  }
+}
+function syncDevChatHistoryTimer() {
+  if (hasLiveMeetingSession()) {
+    if (!devChatHistoryTimer) {
+      devChatHistoryTimer = setInterval(runDevChatHistoryTick, 5000);
+      devChatHistoryTimer.unref?.();
+    }
+  } else if (devChatHistoryTimer) {
+    clearInterval(devChatHistoryTimer);
+    devChatHistoryTimer = null;
+  }
+}
+sessionManager.on('session-updated', info => { if (info?.meetingId) syncDevChatHistoryTimer(); });
+sessionManager.on('native-groupchat-bound', () => syncDevChatHistoryTimer());
+syncDevChatHistoryTimer();
 
 transcriptTap.on('progress-update', event => {
   try {
@@ -2970,7 +3005,7 @@ registerAutoSuspendIpc(ipcMain, {
 const xresearchBridge = null;
 
 // Group chat cards come from members' Markdown answer files (2026-09-30).
-const answerFileMonitor = require('./main/groupchat/answer-file-monitor').createAnswerFileMonitor({
+answerFileMonitor = require('./main/groupchat/answer-file-monitor').createAnswerFileMonitor({
   getHubDataDir, meetingManager, sendToRenderer, logger: console,
   onChanged: (id, orch) => global.__orchestrationService?.onAnswersChanged(id, orch),
   getOrchestrator: id => groupchat.getOrchestrator(getHubDataDir(), id),
@@ -3307,7 +3342,7 @@ const promptOperations = registerPromptSubmitIpc(ipcMain, {
       if(!assistantService)throw new Error('拍图助理服务尚未就绪，消息未发送');
       return assistantService.photo.ensureSession().then(()=>assistantService.photo.preparePrompt(request));
     }
-    if (session?.purpose !== 'hub-assistant') return request;
+    if (session?.purpose !== 'hub-assistant') return require('./main/vision-bridge-prompt').prepare(request, session, sendToRenderer, { alive: () => !!sessionManager.getSession(request.sessionId) });
     if (!assistantService) throw new Error('助理服务尚未就绪，消息未发送');
     if (session.id !== request.sessionId || !assistantService.isAssistantSession(session.id)) throw new Error('请求不是固定助理会话，消息未发送');
     return assistantService.preparePrompt(request);
@@ -3647,16 +3682,13 @@ async function applyOptionalFeature(id, on) {
     } else if (id === 'forum' && companyForumService) {
       optionalFeatures.set('forum', on);
       if (on) companyForumService.start(); else companyForumService.close();
-      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'attendance' && companyAttendanceService) {
       optionalFeatures.set('attendance', on);
       if (on) companyAttendanceService.start(); else companyAttendanceService.close();
-      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'w3' && companyW3Service) {
       optionalFeatures.set('w3', on);
       // 刚开启就取一次，用户不用等到下一个时刻才看到内容。
       if (on) { companyW3Service.start(); void companyW3Service.sync({ reason: 'enable' }).catch(() => {}); } else companyW3Service.close();
-      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'rooms' && companyAssistantService?.rooms) {
       const rooms = companyAssistantService.rooms;
       if (!on) { const why = rooms.offBlocker(); if (why) throw new Error(why); }
@@ -3667,7 +3699,6 @@ async function applyOptionalFeature(id, on) {
         catch (error) { rooms.setEnabled(true); rooms.start(); throw new Error('会议室组件没能结束，开关保持开启：' + error.message); }
         optionalFeatures.set('rooms', false);
       }
-      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'tray' && trayController) {
       optionalFeatures.set('tray', on);
       trayController.sync();
@@ -3675,7 +3706,6 @@ async function applyOptionalFeature(id, on) {
       optionalFeatures.set('multiOpen', on);
     } else if (id === 'oneboxWrite' && oneboxMcp) {
       optionalFeatures.set('oneboxWrite', on);
-      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'community' && communityServiceRef) {
       // 关掉立即停发并关闭团队直连端口；打开后首次心跳仍随机等 2–6 分钟。
       optionalFeatures.set('community', on);
@@ -3806,8 +3836,8 @@ try {
   toolDiscovery = handlers.createHubToolDiscovery({ dataDir: getHubDataDir(), onChanged: tool => sendToRenderer('tool-discovery:changed', { tool }) });
   handlers.registerToolDiscoveryIpc(ipcMain, toolDiscovery);
 } catch (error) { console.error('[tool-discovery] 自动发现未启动：', error.message); }
-// 定位中心（2026-11-20，HUB-H 第一期）：各 CLI 唯一的查找入口。启动时先给上次的结论（peek），1.5 秒后在后台逐个试跑；
-// 每 2 分钟只看路径在不在、每 10 分钟重读版本；结论变了推 harness:changed。CodeAgent 手动选的路径两边同步。
+// 定位中心（2026-11-20，HUB-H 第一期）：各 CLI 唯一的查找入口。启动时先给上次的结论（peek），1.5 秒后在后台首检一次；
+// 取消后台定时 recheck/poll，改为打开设置页、建会话失败、CLI 指纹变化或安装完成时按需查；结论变了推 harness:changed。CodeAgent 手动选的路径两边同步。
 try {
   const harness = require('./core/harness-locator');
   const KIND = { dsh: 'deepseek-acp', antigravity: 'gemini' };
@@ -4057,7 +4087,8 @@ try {
       listBackends: () => avatarIpc.listAvatarBackends({ dataDir: getHubDataDir(), sessionManager }),
       onChanged: () => sendToRenderer('avatar:changed', {}),
     });
-    avatarService.start();
+    // 没有分身时不启动 30 秒巡检定时器；用户首次新建分身时由 saveFleet 自动拉起。
+    if (avatarService.hasPersistedAvatars()) avatarService.start();
     const earlierAvatarPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => (request?.opts?.purpose === 'avatar-agent' ? {} : earlierAvatarPlan ? earlierAvatarPlan(request) : null));
   }
@@ -4084,6 +4115,8 @@ try {
       dataDir: getHubDataDir(), proxy: companyProxyService,
       readEndpoint: () => companyModelProxy.readEndpoint(getHubDataDir()),
       listModels: () => companyModelProxy.companyModels(getHubDataDir()),
+      // 免费模型 / API 源（C12）：没 CodeAgent 模型权限时员工助手改走它
+      gatewaySource: wanted => require('./core/weclaw-link').pickGatewaySource(getHubDataDir(), wanted),
       onChanged: () => sendToRenderer('weclaw:changed', {}),
       openPath: file => require('electron').shell.openPath(file),
       openExternal: url => require('electron').shell.openExternal(url),
@@ -4131,7 +4164,8 @@ try {
       w3Paused: () => w3LoginCenter?.isPaused(),
       // 就地登录 + 登上后自动继续（2026-12-08）：w3 登录中心在用且没登录时，帖子的登录按钮改走 w3 登录小窗。
       // 退出 w3 登录（暂停）时也走这里，由 loginAndContinue 直接说明「已退出」，不误报成 xGate 没开（审查 m6 P1-3）。
-      w3NeedLogin: () => { try { const c = w3LoginCenter; return !!(c && (c.isPaused() || (c.enabled() && c.status().state !== 'ok'))); } catch { return false; } },
+      // 「未知」（重启后还没确认过）不算没登录：先照常重读，真停在登录页时由登录中心复核出结论，不直接弹登录小窗（复审 P1-3）。
+      w3NeedLogin: () => { try { const c = w3LoginCenter; return !!(c && (c.isPaused() || (c.enabled() && !['ok', 'unknown'].includes(c.status().state)))); } catch { return false; } },
       w3LoginThen: (feature, fn) => w3LoginCenter.loginAndContinue(feature, fn),
       noTimer: process.env.CLAUDE_HUB_FORUM_TIMER === '0',
       browser: companyForumBrowser,
@@ -4222,17 +4256,6 @@ try {
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
       testHooks: w3TestHooks,
       portalUrl: () => w3PortalUrl(),
-      // 2026-12-10（包3#4）：没有任何用 w3 的后台/可选功能（门户待办、帖子、考勤、会议室、OneBox 写入、网关免费 key 自动签到）开着时不排后台复核定时器；
-      // 交互按需功能（w3_reader / onebox 只读 / 内源提交与关注 / 胶囊点开检查）不受影响。
-      hasActiveConsumer: () => {
-        if (optionalFeatures.get('w3') || optionalFeatures.get('forum') || optionalFeatures.get('attendance')
-          || optionalFeatures.get('rooms') || optionalFeatures.get('oneboxWrite')) return true;
-        try {
-          if (require('./core/token-free-source').hasFreeSourceOnDisk(w3DataDir)
-            && require('./main/ascend-daily-checkin').shouldStart(w3DataDir)) return true;
-        } catch { /* 读不到就不算 */ }
-        return false;
-      },
       // 面板内源行：待补记数与是否正在补记（只读记账器诊断，不改口径）。
       openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
       // 默认浏览器回传登录（2026-12-09）：只允许打开本次的本机回调地址——http、localhost.<当前门户的公司域>、1024–65535 端口、
@@ -4588,7 +4611,6 @@ try {
   tokenPlanFallback = require('./main/token-plan-fallback-controller').createTokenPlanFallbackController({
     sessionManager, getConfig: getHubConfig, dataDir: getHubDataDir(),
     restartSession: (id, overrides, options) => sessionOperations.restartSession(id, overrides, options),
-    readUsage: () => refreshTokenPlanUsage(true),
     // DeepSeek on Claude Code 是 PTY 会话，改道 / 等待提示经这里推到界面。
     notify: (sessionId, message, noticeKind) => sendToRenderer('session-notice', { sessionId, message, level: 'warning', noticeKind }),
   });
@@ -5847,21 +5869,6 @@ async function refreshDeepSeekAccountBalanceLive() {
   return payload;
 }
 
-const tokenPlanUsage = createTokenPlanUsageService({
-  configDir: isIsolatedHub() ? path.join(getHubDataDir(), 'bailian') : undefined,
-  backgroundIntervalMs: Number(process.env.HUB_TOKEN_PLAN_POLL_MS) || 60_000,
-});
-
-async function refreshTokenPlanUsage(force = false) {
-  try {
-    const snapshot = await tokenPlanUsage.refresh(force);
-    // 读到 100% 就记下「已用完」，之后新开或发送的套餐会话直接走 DeepSeek API。
-    tokenPlanFallback?.observeUsage(snapshot);
-    return snapshot;
-  }
-  finally { sendToRenderer('agent-usage', { tokenPlan: tokenPlanUsage.snapshot() }); }
-}
-
 function loadUsageCacheForCurrentConfig() {
   // Source selection checks expiry; display retains the last account-scoped
   // observation with its real age, including across reset/refresh gaps.
@@ -5871,8 +5878,9 @@ function loadUsageCacheForCurrentConfig() {
     {dataDir:getHubDataDir(),sessionsRoot:scope.sessionsRoot});
   // Legacy singleton Antigravity cache has no account identity; never relabel it.
   delete safe.antigravity;
-  return { ...safe,
-    claude: claudeCache(), tokenPlan: tokenPlanUsage.snapshot() };
+  // 忽略老用户缓存中可能残留的已移除百炼 Token Plan 用量字段。
+  delete safe.tokenPlan;
+  return { ...safe, claude: claudeCache() };
 }
 
 try {
@@ -5950,7 +5958,6 @@ registerUsageIpc(ipcMain, {
   getCodexUsageScopeKey: () => currentCodexUsageScope().scopeKey,
   refreshCodexAccountUsage: () => refreshCodexUsageIfDue(true),
   refreshDeepSeekAccountBalance: refreshDeepSeekAccountBalanceLive,
-  refreshTokenPlanUsage: () => refreshTokenPlanUsage(true),
   refreshAntigravityUsage: () => refreshAntigravityUsage(true),
   refreshKimiAccountUsage: refreshKimiAccountUsageLive,
   scanAgentSessions,
@@ -6006,7 +6013,7 @@ function getAscendCheckin() {
   try {
     ascendCheckinRef = require('./main/ascend-daily-checkin').createAscendCheckin({
       dataDir: getHubDataDir(), logger: console,
-      onChange: () => { try { tokenChannelsIpc?.changed(); } catch { /* 窗口不在 */ } try { w3LoginCenter?.refreshSilentSchedule?.(); } catch { /* 未启用 */ } },
+      onChange: () => { try { tokenChannelsIpc?.changed(); } catch { /* 窗口不在 */ } },
     });
   } catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
   return ascendCheckinRef;
@@ -6045,7 +6052,7 @@ sessionManager.on('codex-session-updated',session=>{
   const failure=session.nativeActionError || session.nativeRuntime?.reason || session.cliRuntime?.reason;
   if (failure) void launchAuth.recover(session.kind,{...session,model:session.currentModel?.id},failure);
 });
-require('./main/ipc/account-center-handlers').registerAccountCenterIpc(ipcMain,accountCenter);
+require('./main/ipc/account-center-handlers').registerAccountCenterIpc(ipcMain, accountCenter);
 const tokenUsage = new (require('./core/token-usage/service').TokenUsageService)({ dataDir: getHubDataDir(), homeDir: accountCenterHome,
   codeAgentDir: () => { try { return require('./core/codeagent-config').resolveCodeAgentConfig({ ...process.env, USERPROFILE: accountCenterHome, HOME: accountCenterHome }).configDir; } catch { return ''; } },
   publish: state => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('token-usage-changed', state); } });
@@ -6313,11 +6320,14 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
               const sessions = [];
               if (sessionManager && sessionManager.sessions) {
                 const nowMs = Date.now();
-                for (const [, s] of sessionManager.sessions) {
-                  if (!s || s.exited) continue;
-                  let liteBusy = false;
-                  try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch { liteBusy = false; }
-                  const active = !!(s.agentTurnActive || liteBusy);
+                const petState = require('./core/hub-pet/state');
+                for (const [sid, s] of sessionManager.sessions) {
+                  // 进程已退出、关闭或休眠中、出错收尾的会话不算在干活，也不留余温（Issue #1019：桌宠一直显示干活中）。
+                  if (petState.sessionGone(s)) continue;
+                  // 停在权限审批或提问上的会话是在等你，不是在干活（与桌宠「等你」灯同一口径，复审 P1-1）。
+                  let needsInput = false;
+                  try { needsInput = sessionNeedsUserInput(s.info || {}) === true || (!!s.agentTurnActive && !!hubPetPtyWait.get(sid)); } catch { needsInput = false; }
+                  const active = petState.sessionWorking(s, { needsInput });
                   const lastAt = Number(s.lastActivityAt || s.updatedAt || s.info?.updatedAt || 0);
                   const recent = !active && lastAt > 0 && (nowMs - lastAt) < 3 * 60 * 1000;
                   if (!active && !recent) continue;
@@ -6883,7 +6893,7 @@ function refreshKimiUsageIfDue(force = false) {
 
 // 订阅额度条或多账号页开着时才需要后台刷新各家订阅额度（2026-11-25 开销修复）：公司版两者都关，
 // 以前这些每 5 秒的刷新照样在跑。上下文环、模型名等会话状态（scanAgentSessions 的逐会话部分）不受影响；
-// DeepSeek 余额（首页低余额提醒）和 Token Plan 用量（用完自动改走 DeepSeek API）是功能本身要的，照旧刷新。
+// DeepSeek 余额（首页低余额提醒）照旧刷新。
 const CLAUDE_QUOTA_HINT_REFRESH_MS = 5 * 60_000;
 let _claudeQuotaHintInterval = null;
 function subscriptionUsageShown() {
@@ -6910,7 +6920,6 @@ function startAgentScanner() {
     refreshKimiUsageIfDue(true);
   }
   refreshDeepSeekBalanceIfDue(true);
-  void refreshTokenPlanUsage().catch(() => {});
   _agentScanInterval = setInterval(() => {
     void run();
     if (usageShown) {
@@ -6920,8 +6929,6 @@ function startAgentScanner() {
       refreshKimiUsageIfDue(false);
     }
     refreshDeepSeekBalanceIfDue(false);
-    // The service publishes errors in its snapshot and bounds read-only polling.
-    void refreshTokenPlanUsage().catch(() => {});
   }, 5000);
   // 额度条和多账号页都关着（公司版）时，首页「Claude 5h 配额接近耗尽」提醒仍要有数：保留每 5 分钟一次的低频后台刷新，
   // 加上窗口获焦时的刷新（browser-window-focus）。单次只读一份用量，开销很小，低开销模式下也保留这一档。
@@ -7331,7 +7338,7 @@ async function runFinalShutdownCleanup() {
       });
     }
   });
-  capture('dev-chat-history', () => { clearInterval(devChatHistoryTimer); nativeGroupContent.dispose(); nativeItemNotifications.dispose(); devChatHistory.dispose(); });
+  capture('dev-chat-history', () => { clearInterval(devChatHistoryTimer); devChatHistoryTimer = null; nativeGroupContent.dispose(); nativeItemNotifications.dispose(); devChatHistory.dispose(); });
   capture('session-token-usage', () => sessionUsageService.dispose());
   capture('token-usage', () => tokenUsage.dispose());
   capture('transcript-tap', () => transcriptTap.dispose());

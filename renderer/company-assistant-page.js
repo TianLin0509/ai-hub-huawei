@@ -722,7 +722,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     jobEl.dataset.tone = cs.tone;
     page.querySelectorAll('[data-ca="refresh"]').forEach(b => { b.disabled = !!data.refreshing; });
   }
-  async function load() { data = await call('status'); render(); }
+  async function load() { data = await call('status', { page: !!page && !page.hidden && document.visibilityState === 'visible' }); render(); } // 助理页在屏幕上可见时告诉后台「在用」（最小化/收托盘不算，7 天没打开则后台取数降到 30 分钟）
 
   async function send(text) {
     const q = String(text || '').trim();

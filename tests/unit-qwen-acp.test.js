@@ -104,22 +104,22 @@ test('用户级设置里残留的放行规则、yolo 每次启动都被去掉', 
   assert.equal(after.ui.theme, 'x', 'qwen 自己存的界面偏好保留');
 }));
 
-test('卡片四档：Hub 代答方式；只讨论不改兜底拒绝执行；收紧档位按原会话重启、放宽不重启', () => withNode(() => {
+test('卡片四档：Hub 代答方式；只读兜底拒绝执行；收紧档位按原会话重启、放宽不重启', () => withNode(() => {
   const dir = tmp();
   const env = { PATH: '', AI_HUB_QWEN_PATH: fakeQwen(dir) };
   const o = profile.buildQwenAcpOptions('qwen', { id: 'hub-3', cwd: dir, permissionMode: 'bypassPermissions' }, OWN, path.join(dir, 'data'), env);
   assert.equal(o.permissionPolicy, 'bypass');
   assert.equal(o.defaultMode, 'default', '卡片里 qwen 一直以 default 跑，由 Hub 按档代答');
-  assert.deepEqual(o.planAllowKinds, ['read', 'search', 'think'], '只讨论不改：只放行只读类别');
+  assert.deepEqual(o.planAllowKinds, ['read', 'search', 'think'], '只读：只放行只读类别');
   assert.equal(o.acceptEditsNeedsPaths, true);
   const sys = () => JSON.parse(fs.readFileSync(o.launch.env.QWEN_CODE_SYSTEM_SETTINGS_PATH, 'utf8'));
   assert.equal(sys().tools, undefined);
-  assert.equal(o.prepareMode('acceptEdits'), 'restart', '完全放开 → 自动改文件：收紧，重启清掉进程里的放行');
+  assert.equal(o.prepareMode('acceptEdits'), 'restart', '完全放行 → 自动编辑：收紧，重启清掉进程里的放行');
   assert.equal(o.prepareMode('bypassPermissions'), null, '放宽不用重启');
   assert.equal(o.prepareMode('default'), 'restart');
   assert.equal(o.prepareMode('plan'), 'restart');
-  assert.ok(sys().tools.exclude.includes('enter_worktree') && sys().tools.exclude.includes('web_fetch'), '只讨论不改：系统级设置禁用会改东西的工具');
-  assert.equal(o.prepareMode('default'), 'restart', '离开只讨论不改：禁用的工具变了，要重启');
+  assert.ok(sys().tools.exclude.includes('enter_worktree') && sys().tools.exclude.includes('web_fetch'), '只读：系统级设置禁用会改东西的工具');
+  assert.equal(o.prepareMode('default'), 'restart', '离开只读：禁用的工具变了，要重启');
   assert.equal(sys().tools, undefined);
   // 换档前整份重写：会话期间被写进用户级设置的放行规则、hooks、mcpServers 被清掉。
   const sf = path.join(o.launch.env.QWEN_HOME, 'settings.json');
@@ -128,7 +128,7 @@ test('卡片四档：Hub 代答方式；只讨论不改兜底拒绝执行；收�
   const after = JSON.parse(fs.readFileSync(sf, 'utf8'));
   assert.equal(after.permissions, undefined); assert.equal(after.hooks, undefined); assert.equal(after.mcpServers, undefined);
   assert.equal(profile.buildQwenAcpOptions('qwen', { id: 'hub-3', cwd: dir, autonomous: true, permissionMode: 'plan' }, OWN, path.join(dir, 'data'), env).permissionPolicy, 'bypass',
-    '组队、群聊等后台会话按完全放开');
+    '组队、群聊等后台会话按完全放行');
 }));
 
 test('没有线路、存的线路不可用、编号损坏、没装 qwen：说清原因，不悄悄换', () => withNode(() => {
@@ -141,7 +141,7 @@ test('没有线路、存的线路不可用、编号损坏、没装 qwen：说清
   assert.equal(profile.diagnoseQwen({ PATH: '', AI_HUB_QWEN_PATH: path.join(dir, 'nope.js') }).state, 'none');
 }));
 
-test('终端启动：新开预定编号（--session-id）、接回 --resume；完全放开信任工作目录才给 yolo，自动改文件按每步确认并提示', () => withNode(() => {
+test('终端启动：新开预定编号（--session-id）、接回 --resume；完全放行信任工作目录才给 yolo，自动编辑按编辑前确认并提示', () => withNode(() => {
   const dir = tmp();
   const cli = fakeQwen(dir);
   const env = { PATH: '', AI_HUB_QWEN_PATH: cli };
@@ -149,14 +149,14 @@ test('终端启动：新开预定编号（--session-id）、接回 --resume；�
   const fresh = profile.terminalLaunch({ id: 't1', cwd: dir, permissionMode: 'default' }, OWN, data, env);
   assert.ok(profile.SID.test(fresh.sid));
   assert.deepEqual(fresh.args, [cli, '--approval-mode', 'default', '--model', 'qwen3-coder', '--session-id', fresh.sid]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(fresh.env.QWEN_CODE_TRUSTED_FOLDERS_PATH, 'utf8')), { [path.resolve(dir)]: 'DO_NOT_TRUST' }, '每步确认：工作目录不受信');
+  assert.deepEqual(JSON.parse(fs.readFileSync(fresh.env.QWEN_CODE_TRUSTED_FOLDERS_PATH, 'utf8')), { [path.resolve(dir)]: 'DO_NOT_TRUST' }, '编辑前确认：工作目录不受信');
   const sid = '15b956e7-3d9b-4fcb-9e81-97a4a0d688cc';
   const yolo = profile.terminalLaunch({ id: 't1', cwd: dir, permissionMode: 'bypassPermissions', acpSid: sid }, OWN, data, env);
   assert.deepEqual(yolo.args.slice(1), ['--approval-mode', 'yolo', '--model', 'qwen3-coder', '--resume', sid]);
   assert.deepEqual(JSON.parse(fs.readFileSync(yolo.env.QWEN_CODE_TRUSTED_FOLDERS_PATH, 'utf8')), { [path.resolve(dir)]: 'TRUST_FOLDER' });
   const edits = profile.terminalLaunch({ id: 't1', cwd: dir, permissionMode: 'acceptEdits', acpSid: sid }, OWN, data, env);
   assert.equal(edits.approvalMode, 'default');
-  assert.match(edits.notice, /每步确认/);
+  assert.match(edits.notice, /编辑前确认/);
   assert.deepEqual(JSON.parse(fs.readFileSync(edits.env.QWEN_CODE_TRUSTED_FOLDERS_PATH, 'utf8')), { [path.resolve(dir)]: 'DO_NOT_TRUST' }, '收紧后改回不信任');
   const plan = profile.terminalLaunch({ id: 't1', cwd: dir, permissionMode: 'plan', acpSid: sid }, OWN, data, env);
   assert.equal(plan.approvalMode, 'plan');

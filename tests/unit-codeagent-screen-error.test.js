@@ -268,7 +268,7 @@ test('群聊实际回答卡片同时呈现原因和目录按钮，保留已有�
     escapeHtml: text => String(text ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
     _renderMarkdown: text => text, _activeMeetingCwd: () => '',
     _gcFailReasonLabel: () => '', _renderGroupAvatar: () => '', _formatGroupChatTime: () => '',
-    _gcCardBusyMap: () => new Map(), _gcCardBusyKey: () => '', _gcColdStart: () => null,
+    _gcCardBusyMap: () => new Map(), _gcCardBusyKey: () => '', _gcColdStart: () => null, _gcCliStartingText: () => '',
     OrchUI: { defaultMinimized: () => false, roleBadge: () => '', peek: () => '' },
   });
   for (const content of ['', '已有的部分回答']) {

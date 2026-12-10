@@ -188,12 +188,16 @@ function registerSessionIpc(ipcMain, deps) {
     autoStartBackoff.succeeded(kind);
     return result;
   };
+  const notifyLocatorCreateFailed = (kind) => {
+    try { void require('../../core/harness-locator').onSessionCreateFailed(kind).catch(() => {}); } catch {}
+  };
   const createSession = (arg, source = 'user') => {
     const started = Date.now();
     try { return createSessionChecked(arg, source, started); }
     catch (error) {
       const kind = (typeof arg === 'string' ? arg : arg?.kind) || 'powershell';
       recordLaunchTiming({ kind, source, checksMs: Date.now() - started, ok: false, ...launchFailureFields(error) });
+      notifyLocatorCreateFailed(kind);
       throw error;
     }
   };
@@ -233,9 +237,13 @@ function registerSessionIpc(ipcMain, deps) {
       let checked = started;
       return ensureLaunchAuth(kind,opts).then(()=>require('../../core/codeagent-capabilities').prepareForKind(kind)).then(()=>{ checked = Date.now(); return createResolvedSession(kind,opts); })
         .then(session => { if (source === 'user') autoStartBackoff.succeeded(kind); recordLaunchTiming({kind, source, checksMs:checked-started, createMs:Date.now()-checked, ok:true, sessionId:session?.id || null}); return session; },
-          error => { recordLaunchTiming({kind, source, checksMs:Date.now()-started, ok:false, ...launchFailureFields(error)}); throw error; });
+          error => { recordLaunchTiming({kind, source, checksMs:Date.now()-started, ok:false, ...launchFailureFields(error)}); notifyLocatorCreateFailed(kind); throw error; });
     }
-    return createResolvedSession(kind, opts);
+    const resolved = createResolvedSession(kind, opts);
+    if (resolved && typeof resolved.then === 'function') {
+      return resolved.catch(error => { notifyLocatorCreateFailed(kind); throw error; });
+    }
+    return resolved;
   };
   // 失败行一定带原因：没有错误码的普通 Error 也记下第一行原文（截 200 字）；SQLite 错误另记 errcode，
   // 才分得清是锁忙（5）、损坏（11）还是别的。2026-11-11 的 24 次失败只记了 code:null，事后查不到原因。
@@ -2413,7 +2421,7 @@ function registerSessionIpc(ipcMain, deps) {
     const session = sessionManager.getSession(sessionId);
     if (!session) return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠，唤醒后再切' };
     if (permissionSwitching.has(sessionId)) return { ok: false, error: 'busy', message: '上一次切换还没结束，请稍候' };
-    const plan = require('../../core/session-permission-switch').checkRequest(session, request.mode, {
+    let plan = require('../../core/session-permission-switch').checkRequest(session, request.mode, {
       isMember: s => require('../../core/workspace-guard').isMember(s, sessionId),
       nativeClaude: session.runtimeBackend === 'claude-stream-json' ? !!sessionManager.getNativeClaude?.(sessionId) : undefined,
       serve: session.codeagentRunMode === 'serve' || session.acpProfileId === 'codeagent-serve' ? !!sessionManager.getNativeSession?.(sessionId)?.setPermissionMode : undefined,
@@ -2435,12 +2443,20 @@ function registerSessionIpc(ipcMain, deps) {
     };
     try {
       if (plan.route === 'live-claude') {
-        const result = await sessionManager.getNativeClaude(sessionId).setPermissionMode(plan.mode);
-        const applied = result?.permissionMode || plan.mode;
-        // 记进会话信息：休眠恢复、重启后按切换后的档启动，不退回启动时的档。
-        saved(applied);
-        if (applied !== plan.mode) return { ok: false, error: 'engine-mismatch', message: `引擎回报的权限档是「${applied}」，没切到所选的档`, mode: applied };
-        return { ok: true, mode: applied, route: plan.route, appliesOn: 'now' };
+        let result = null;
+        try { result = await sessionManager.getNativeClaude(sessionId).setPermissionMode(plan.mode); }
+        catch (error) {
+          // 引擎说这个进程启动时没带放开参数、不能当场切到完全放行（运行态记错时）：改走下面按新档冷重启。
+          if (plan.mode !== 'bypassPermissions' || !require('../../core/session-permission-switch').engineRefusedBypass(error)) throw error;
+          plan = { ...plan, route: 'restart' };
+        }
+        if (plan.route === 'live-claude') {
+          const applied = result?.permissionMode || plan.mode;
+          // 记进会话信息：休眠恢复、重启后按切换后的档启动，不退回启动时的档。
+          saved(applied);
+          if (applied !== plan.mode) return { ok: false, error: 'engine-mismatch', message: `引擎回报的权限档是「${applied}」，没切到所选的档`, mode: applied };
+          return { ok: true, mode: applied, route: plan.route, appliesOn: 'now' };
+        }
       }
       // ACP 卡片一族：CLI 确认会话模式后才算切成，当场生效。
       if (plan.route === 'live-acp') {
@@ -2449,11 +2465,13 @@ function registerSessionIpc(ipcMain, deps) {
         return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'now' };
       }
       if (plan.route === 'live-serve') {
-        const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode);
+        // closeTerminal：用户点了「关掉后台终端并切换」（Issue #1005），只关这个会话自己的后台终端。
+        const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode, { closeTerminal: request.closeTerminal === true });
         saved(result.permissionMode);
-        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'next-turn' };
+        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'next-turn', ...(result.terminalClosed ? { terminalClosed: true } : {}) };
       }
       // 终端会话：按新档冷重启，恢复后核对新进程真的带着新档。
+      const previousMode = require('../../core/session-permission-switch').currentMode(session);
       const fresh = await restartSession(sessionId, { permissionMode: plan.mode }, { reason: 'permission-switch' });
       if (!fresh || fresh.ok === false) return { ok: false, error: fresh?.error || 'restart-failed', message: fresh?.message || '会话重启失败，权限档没有改' };
       const current = sessionManager.getSession(sessionId);
@@ -2470,6 +2488,18 @@ function registerSessionIpc(ipcMain, deps) {
       // 新进程画出界面不等于能接收输入（续接加载、启动提示框都可能挡着）：等到与首句发送同一套就绪判定成立才报成功，
       // 期间输入框的权限芯片一直显示「切换中…」，用户不会在 CLI 没准备好时把第一句话发进去被吞掉（绿区 r3 实测）。
       // 就绪等待有三个出口：就绪；新进程退出了（例如在终端提示上选了退出）——当场报，不空等；总时长兜底（部分后端的启动等待自身不限时）。
+      // Claude 卡片（结构化）：没有可交互的终端，「后台」只是只读日志。没切成时说清真实原因、记录和下次启动都退回原档，
+      // 选择框给「重试」「保持原档」（审查 C3 P1-1）；连上后以引擎回报的档为准，不符就报没切成（审查 C3 P1-2）。
+      const card = current?.runtimeBackend === 'claude-stream-json';
+      const labelOf = mode => require('../../core/permission-modes').MODES[mode]?.label || mode;
+      // 回滚必须让活引擎的实际档 = 告诉用户的档：下次启动参数一律改成 actual；
+      // abort 时把在途握手或档位不符的进程当场结束，下一句话按 actual 重连（审查 C3 r2 P1-1）。
+      const cardFail = (error, why, actual = previousMode, { abort = true } = {}) => {
+        saved(actual);
+        sessionManager.getNativeClaude?.(sessionId)?.keepLaunchPermissionMode?.(actual, { abort });
+        return { ok: false, error, mode: actual, route: plan.route, retry: { mode: plan.mode, previous: actual },
+          message: `没切到「${labelOf(plan.mode)}」：会话已重启，但${why}。会话保持「${labelOf(actual)}」，聊天记录还在；可以点「重试」再切一次` };
+      };
       let stopWatch = false;
       const exited = new Promise(resolve => {
         const tick = () => {
@@ -2484,9 +2514,28 @@ function registerSessionIpc(ipcMain, deps) {
       const cap = new Promise(resolve => { capTimer = setTimeout(() => resolve('timeout'), permissionRestartReadyMs + 1000); capTimer.unref?.(); });
       let outcome = 'timeout';
       try {
-        const value = await Promise.race([Promise.resolve(permissionRestartReady(sessionId, current.kind, permissionRestartReadyMs)).catch(() => false), exited, cap]);
-        outcome = value === true ? 'ready' : value === 'exited' ? 'exited' : 'timeout';
+        const value = await Promise.race([Promise.resolve(permissionRestartReady(sessionId, current.kind, permissionRestartReadyMs))
+          .catch(error => ({ failed: error?.message || String(error) })), exited, cap]);
+        outcome = value === true ? 'ready' : value === 'exited' ? 'exited' : value?.failed ? value : 'timeout';
       } finally { stopWatch = true; clearTimeout(capTimer); }
+      if (card && outcome !== 'ready') {
+        const reason = outcome?.failed || sessionManager.getSession(sessionId)?.nativeRuntime?.reason || '';
+        if (outcome?.failed) return cardFail('engine-start-failed', `Claude 引擎没起来（${reason}）`);
+        if (outcome === 'exited') return cardFail('exited', 'Claude 引擎又退出了');
+        return cardFail('not-ready', `Claude 引擎 ${Math.round(permissionRestartReadyMs / 1000)} 秒内没连上${reason ? `（${reason}）` : ''}`);
+      }
+      if (card) {
+        const engine = sessionManager.getSession(sessionId)?.nativeRuntime || {};
+        const actual = engine.permissionMode || '';
+        if ((actual && actual !== plan.mode) || (plan.mode === 'bypassPermissions' && engine.bypassAvailable !== true)) {
+          // 引擎确实跑在一个非放开的档上：如实保持那个档，进程不用动；
+          // 报的是完全放行却没有放开标志、或没报档：按原档结束这个进程，不留半放开。
+          const keepLive = !!actual && actual !== plan.mode && actual !== 'bypassPermissions';
+          const kept = keepLive ? actual : previousMode;
+          return cardFail('engine-mismatch', `Claude 引擎回报的权限是「${labelOf(actual || '未知')}」，没按所选的档启动`, kept, { abort: !keepLive });
+        }
+      }
+      if (outcome?.failed) outcome = 'timeout';
       if (outcome === 'exited') {
         return { ok: false, error: 'exited', mode: plan.mode, route: plan.route,
           message: '会话按新档重启后，AI 进程又退出了（可能在终端里的提示上选了退出）：点会话里的「唤醒」重新打开；要换档请唤醒后再切' };
@@ -2499,7 +2548,7 @@ function registerSessionIpc(ipcMain, deps) {
       sessionManager.setGroupChatReady?.(sessionId, true);
       return { ok: true, mode: plan.mode, route: plan.route, appliesOn: 'now' };
     } catch (error) {
-      return { ok: false, error: 'switch-failed', message: error?.message || String(error) };
+      return { ok: false, error: error?.code === 'terminal-open' ? 'terminal-open' : 'switch-failed', message: error?.message || String(error) };
     } finally { permissionSwitching.delete(sessionId); }
   });
 
@@ -2561,7 +2610,14 @@ function registerSessionIpc(ipcMain, deps) {
     }
     const nativeCodex = sessionManager.getNativeSession?.(sessionId) || sessionManager.getNativeCodex?.(sessionId);
     // 带「启动配置待生效」的重启（成员详细配置保存过改动）同样冷重启，按当前配置恢复，之后清掉标记。
-    const channelCold = !!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true);
+    // 按新档重启前再核一次守卫（入口已拦，这里是排队 / 授权之后按最新会话信息兜底，审查 C3 P2-1）。
+    if (options.reason === 'permission-switch') {
+      const guard = require('../../core/session-permission-switch').guardReason(old, { isMember: s => require('../../core/workspace-guard').isMember(s, sessionId) });
+      if (guard) return { ok: false, error: 'guarded', message: guard };
+    }
+    // Claude 卡片切到完全放行（引擎只认启动参数，core/session-permission-switch.js launchAllowsBypass）同样按新档冷重启。
+    const channelCold = (!!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true))
+      || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json');
     // PTY 跑的 Codex 与 Claude 一样按原生会话 id 恢复；只有 App Server 会话在这里重连。
     if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
       return { ok: false, error: 'restart-overrides-unsupported', message: '原生后端会话不支持按新模型重启' };

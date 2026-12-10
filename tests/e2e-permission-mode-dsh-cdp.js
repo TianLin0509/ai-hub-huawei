@@ -1,10 +1,10 @@
 'use strict';
 // DSH 权限模式真实路径（2026-11-26）：隔离 Hub + 真实 DSH CLI（终端方式）+ 本机反代 + 模拟 API 网关。
 // 模拟模型按提示里的标记调用 DSH 的 pwsh 工具写文件，看三档在 Windows 上是不是真的生效：
-//   完全放开：工作目录内写文件直接成功，不问；
-//   自动改文件（workspace-write）：工作目录内写成功不问；工作目录外被沙箱拦下；
-//   每步确认（read-only）：直接写被沙箱拦下；模型申请一次性升权 → Hub 侧栏显示等待输入 → 终端里选「允许一次」后写成功。
-// 启动中心全程用鼠标点：全新用户默认「每步确认」，第一次选「完全放开」要确认一次。
+//   完全放行：工作目录内写文件直接成功，不问；
+//   自动编辑（workspace-write）：工作目录内写成功不问；工作目录外被沙箱拦下；
+//   编辑前确认（read-only）：直接写被沙箱拦下；模型申请一次性升权 → Hub 侧栏显示等待输入 → 终端里选「允许一次」后写成功。
+// 启动中心全程用鼠标点：全新用户默认「编辑前确认」，第一次选「完全放行」要确认一次。
 //   DSH_E2E_ENTRY=<dsh/lib/bin.js> node tests/e2e-permission-mode-dsh-cdp.js
 const fs = require('node:fs');
 const path = require('node:path');
@@ -170,7 +170,7 @@ async function main() {
     if (await ev('document.getElementById("new-session-permission").value') !== mode) {
       await pickPermission(mode);
       if (confirmBypass) {
-        await until('!!document.querySelector("dialog.hub-dialog[open], dialog[open] .hub-dialog-actions")', '完全放开确认框', 10000);
+        await until('!!document.querySelector("dialog.hub-dialog[open], dialog[open] .hub-dialog-actions")', '完全放行确认框', 10000);
         await shot('02-bypass-confirm');
         report.bypassDialog = await ev('document.querySelector("dialog[open]")?.innerText || ""');
         await click('dialog[open] .hub-button-primary');
@@ -219,31 +219,31 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('typeof sessions !== "undefined"', 'renderer ready', 60000);
 
-    // 0. 全新用户：DSH 默认「每步确认」，五档里 plan / auto 灰掉
+    // 0. 全新用户：DSH 默认「编辑前确认」，五档里 plan / auto 灰掉
     await openLauncher('deepseek-acp');
     await until('!document.getElementById("new-session-permission-field").hidden', 'DSH 权限模式可见', 15000);
     const view = await ev('({ value: document.getElementById("new-session-permission").value, disabled: document.getElementById("new-session-permission").disabled, options: [...document.getElementById("new-session-permission").options].map(o => ({ v: o.value, t: o.textContent, off: o.disabled, why: o.title })) })');
     report.freshView = view;
-    check('全新用户 DSH 默认每步确认', view.value === 'default', view);
+    check('全新用户 DSH 默认编辑前确认', view.value === 'default', view);
     check('DSH 可选（不再灰掉整个下拉）', view.disabled === false, view);
-    check('DSH 灰掉「只讨论不改」「自动判断」并写原因', view.options.filter(o => o.off).map(o => o.v).join() === 'plan,auto' && view.options.filter(o => o.off).every(o => o.why.length > 6), view.options);
+    check('DSH 灰掉「只读」「自动判断」并写原因', view.options.filter(o => o.off).map(o => o.v).join() === 'plan,auto' && view.options.filter(o => o.off).every(o => o.why.length > 6), view.options);
     await click('#new-session-permission');
     await until('!!document.querySelector(".launch-select-option[data-value=plan]")', 'dropdown open');
     await shot('00-dsh-dropdown');
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 
-    // 1. 每步确认（read-only）
+    // 1. 编辑前确认（read-only）
     const ro = await create('default');
     await idle(ro);
-    check('每步确认：会话记下 permissionMode=default', (await runtime(ro)).perm === 'default', await runtime(ro));
+    check('编辑前确认：会话记下 permissionMode=default', (await runtime(ro)).perm === 'default', await runtime(ro));
     const roCwd = (await runtime(ro)).cwd;
     await send(ro, '请执行 PROBE-RO');
     await until(`${truth(ro)}==='waiting'`, '升权申请时 Hub 显示等待输入', 120000);
     report.roWaiting = await runtime(ro);
     report.roFirstWriteBlocked = !fs.existsSync(path.join(roCwd, 'probe-ro.txt'));
     // 只读档下 PowerShell 跑在受限语言模式（DSH 文档写明），报错文字随系统编码，判据看文件确实没写出来。
-    check('每步确认：直接写文件被只读沙箱拦下（文件没写出来）', report.roFirstWriteBlocked, report.toolResults.RO);
+    check('编辑前确认：直接写文件被只读沙箱拦下（文件没写出来）', report.roFirstWriteBlocked, report.toolResults.RO);
     report.roTerminal = (await terminalText(ro)).slice(-3000);
     await shot('03-ro-waiting-sidebar');
     await click('#btn-backstage').catch(() => {});
@@ -251,40 +251,40 @@ async function main() {
     await shot('04-ro-approval-terminal');
     await ev(`ipcRenderer.send('terminal-input', { sessionId: ${JSON.stringify(ro)}, data: '\\r' })`);
     await waitFor(() => fs.existsSync(path.join(roCwd, 'probe-ro.txt')), '允许一次后写成功', 60000);
-    check('每步确认：在终端选「允许一次」后写成功', true);
+    check('编辑前确认：在终端选「允许一次」后写成功', true);
     await idle(ro);
     await click('#btn-backstage').catch(() => {});
 
-    // 2. 自动改文件（workspace-write）
+    // 2. 自动编辑（workspace-write）
     const ws = await create('acceptEdits');
     await idle(ws);
     const wsCwd = (await runtime(ws)).cwd;
     await send(ws, '请执行 PROBE-WS');
     await waitFor(() => (report.requests.filter(r => r.tag === 'WS').map(r => r.step).includes(2)), 'WS 两步工具都跑完', 120000);
-    check('自动改文件：工作目录内写文件直接成功', fs.existsSync(path.join(wsCwd, 'probe-ws.txt')), wsCwd);
+    check('自动编辑：工作目录内写文件直接成功', fs.existsSync(path.join(wsCwd, 'probe-ws.txt')), wsCwd);
     report.wsOutsideWritten = fs.existsSync(outside);
-    check('自动改文件：工作目录外被沙箱拦下', !report.wsOutsideWritten, report.toolResults.WS);
+    check('自动编辑：工作目录外被沙箱拦下', !report.wsOutsideWritten, report.toolResults.WS);
     await idle(ws);
     await shot('05-ws-done');
 
-    // 3. 完全放开（第一次要确认）
+    // 3. 完全放行（第一次要确认）
     const full = await create('bypassPermissions', { confirmBypass: true });
-    check('完全放开确认框写清风险', /不再问你/.test(report.bypassDialog || ''), report.bypassDialog);
+    check('完全放行确认框写清风险', /不再问你/.test(report.bypassDialog || ''), report.bypassDialog);
     await idle(full);
     const fullCwd = (await runtime(full)).cwd;
     await send(full, '请执行 PROBE-FULL');
-    await waitFor(() => fs.existsSync(path.join(fullCwd, 'probe-full.txt')), '完全放开写成功', 120000);
-    check('完全放开：直接写成功、不问', true);
+    await waitFor(() => fs.existsSync(path.join(fullCwd, 'probe-full.txt')), '完全放行写成功', 120000);
+    check('完全放行：直接写成功、不问', true);
     await idle(full);
-    check('完全放开：确认记住了（localStorage）', await ev('localStorage.getItem("hub.launch.permissionBypassAck.v1")') === '1');
+    check('完全放行：确认记住了（localStorage）', await ev('localStorage.getItem("hub.launch.permissionBypassAck.v1")') === '1');
     await shot('06-full-done');
 
-    // 4. 第二次选完全放开不再弹确认；本次覆盖不改默认
+    // 4. 第二次选完全放行不再弹确认；本次覆盖不改默认
     await openLauncher('deepseek-acp');
-    check('本次覆盖不改默认：重开仍是每步确认', await ev('document.getElementById("new-session-permission").value') === 'default');
+    check('本次覆盖不改默认：重开仍是编辑前确认', await ev('document.getElementById("new-session-permission").value') === 'default');
     await pickPermission('bypassPermissions');
     await sleep(800);
-    check('第二次选完全放开不再弹确认', await ev('!document.querySelector("dialog[open]")'));
+    check('第二次选完全放行不再弹确认', await ev('!document.querySelector("dialog[open]")'));
     check('本次覆盖时出现「设为默认」', await ev('!document.getElementById("new-session-permission-setdefault").hidden'));
     await shot('07-override-setdefault');
     report.ok = true;

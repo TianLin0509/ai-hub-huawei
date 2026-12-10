@@ -362,9 +362,12 @@ test('P1-2 群聊成员：默认源也带源 id，同名模型按「模型 + 源
   const options = cards.modelOptions('claude', provider, null, { codeagentInstalled: true });
   assert.deepEqual(options.filter(o => o.route === 'gateway').map(o => o.gatewayId), ['default', 'src_1234abcd']);
   assert.deepEqual(cards.memberSaveRequests([{ kind: 'claude', model: 'same', companyGatewayId: 'default' }], { claude: provider }), []);
-  const modal = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'meeting-create-modal.js'), 'utf8');
-  assert.match(modal, /option\.route === 'gateway' && option\.gatewayId \? ` data-gateway-id=/);
-  assert.match(modal, /option\.id === chosen && sameSource\(option\)/);
+  // B11：建群成员的模型下拉在成员配置弹窗里，取值是网关卡编号（gw@<源>:<模型>），写回时由 applyFieldValues 点名源（与详细配置同一份代码）。
+  const dialog = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'group-member-dialog.js'), 'utf8');
+  assert.match(dialog, /detailModal\.applyFieldValues\(spec\(\), state\.fields, values\)/);
+  const picked = require('../renderer/member-detail-modal').applyFieldValues({ kind: 'claude', model: 'same' },
+    [{ key: 'model', scope: 'spec', type: 'select', value: 'gw:same' }], { model: 'gw@src_1234abcd:same' });
+  assert.deepEqual([picked.model, picked.companyGatewayId], ['same', 'src_1234abcd']);
   const wc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
   assert.doesNotMatch(wc, /selection\.companyGatewayId !== 'default'/);
 });

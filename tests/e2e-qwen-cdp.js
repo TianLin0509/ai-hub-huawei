@@ -1,7 +1,7 @@
 'use strict';
 // Qwen Code 卡片化（2026-12-08）真实界面端到端：隔离 Hub（隐藏窗口）+ 全新数据目录 + 真实 qwen（AI_HUB_QWEN_PATH）+ 本机模拟模型，鼠标键盘操作。
-//   启动中心点 Qwen Code → 新建（默认进卡片、每步确认档）→ 发消息要求改文件 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
-//   → 让它慢慢数、点停止 → 自动改文件 / 完全放开当场换档 → 「⋯」打开真实终端（qwen --resume 同一会话）→ 收回到卡片（同一会话）
+//   启动中心点 Qwen Code → 新建（默认进卡片、编辑前确认档）→ 发消息要求改文件 → 卡片上出现「要你确认」→ 点「允许」→ 卡片里有工具和回答
+//   → 让它慢慢数、点停止 → 自动编辑 / 完全放行当场换档 → 「⋯」打开真实终端（qwen --resume 同一会话）→ 收回到卡片（同一会话）
 //   → 关掉 Hub 重开 → 恢复 → 追问上一条命令，回答记得上文。每一步 1440×900 截图。
 // 用法：HUB_E2E_QWEN_PATH=<@qwen-code/qwen-code 的 cli.js> node tests/e2e-qwen-cdp.js
 //   截图与报告写到 HUB_E2E_ARTIFACT_DIR（默认系统临时目录 qwen-e2e-shots）。模拟模型不是真实大模型；qwen 是真实程序。
@@ -19,7 +19,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
 const report = { checks: [], shots: [], mockRequests: 0, fixture: '隔离 Hub（隐藏窗口）+ 真实 qwen 程序 + 本机模拟模型（OpenAI 兼容，走设置里的自有接口）' };
 const check = text => { report.checks.push(text); console.log('✔ ' + text); };
 
-// 本机模拟模型：用户要求「echo X 并写进文件」就调 Bash 写文件（每步确认档下要确认）；工具结果回来就复述；
+// 本机模拟模型：用户要求「echo X 并写进文件」就调 Bash 写文件（编辑前确认档下要确认）；工具结果回来就复述；
 // 「慢慢数」每 400 ms 吐一个数（给停止用）；「上一条」从历史里找最近一条 echo 命令。qwen 会在原话前面放 <system-reminder>（技能清单），按真正的原话判断。
 function startMockModel() {
   const parts = m => typeof m.content === 'string' ? [m.content] : Array.isArray(m.content) ? m.content.map(c => c.text || '') : [];
@@ -40,7 +40,7 @@ function startMockModel() {
       else if (/上一条/.test(text(user))) message = { content: (msgs.filter(said).map(text).join('\n').match(/echo [\w-]+/g) || ['不记得']).at(-1) };
       else if (/慢慢数/.test(text(user))) slow = true;
       else if (/用写文件工具/.test(text(user))) {
-        // 「自动改文件」档：调 qwen 的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
+        // 「自动编辑」档：调 qwen 的写文件工具（ACP 里 kind=edit），参数名按它报的工具说明取。
         const write = (body.tools || []).find(t => /^write(_?file)?$/i.test(t.function?.name || t.name));
         const props = Object.keys(write?.function?.parameters?.properties || {});
         const name = (text(user).match(/([\w-]+\.txt)/) || [, 'qwen-ui-edit.txt'])[1];
@@ -174,16 +174,16 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     await s.shot('05-停止后');
     check('点停止：这一轮停下，状态 ' + stopState);
 
-    // ---- 自动改文件档：写文件不弹确认，文件真的写出来 ----
+    // ---- 自动编辑档：写文件不弹确认，文件真的写出来 ----
     const ae = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'acceptEdits' }).then(r => JSON.stringify(r))`);
-    assert.equal(JSON.parse(ae).ok, true, '换到自动改文件：' + ae);
+    assert.equal(JSON.parse(ae).ok, true, '换到自动编辑：' + ae);
     await sendPrompt(s, id, '请用写文件工具写 qwen-ui-edit.txt');
-    await s.until(`/qwen-ui-edit\.txt/.test(${cardText(id)}.slice(-600)) && /命令输出是/.test(${cardText(id)}.slice(-600))`, '自动改文件档写完', 60000);
+    await s.until(`/qwen-ui-edit\.txt/.test(${cardText(id)}.slice(-600)) && /命令输出是/.test(${cardText(id)}.slice(-600))`, '自动编辑档写完', 60000);
     await s.until(idleJs(id), '这一轮结束', 30000);
     assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '写文件没有弹确认');
     assert.ok(fs.readdirSync(project, { recursive: true }).some(f => /qwen-ui-edit.txt$/.test(f)), '文件写出来了（会话工作目录里）');
-    await s.shot('05b-自动改文件档写文件');
-    check('卡片里换到「自动改文件」：' + ae + '；写文件工具直接执行、没有弹确认，文件已写出');
+    await s.shot('05b-自动编辑档写文件');
+    check('卡片里换到「自动编辑」：' + ae + '；写文件工具直接执行、没有弹确认，文件已写出');
 
     // ---- 卡片里当场换权限档 ----
     const sw = await s.cdp.eval(`ipcRenderer.invoke('session:set-permission-mode', { sessionId: ${q(id)}, mode: 'bypassPermissions' }).then(r => JSON.stringify(r))`);
@@ -191,11 +191,11 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     assert.equal(swr.ok, true, '换档：' + sw);
     await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions'`, '权限档写回会话', 10000);
     await sendPrompt(s, id, '请运行 echo qwen-ui-bypass 并写进文件，然后告诉我输出。');
-    await s.until(`/qwen-ui-bypass/.test(${cardText(id)}) && /命令输出是：[\\s\\S]*qwen-ui-bypass/.test(${cardText(id)})`, '完全放开下直接执行', 60000);
-    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '完全放开后不再弹确认');
+    await s.until(`/qwen-ui-bypass/.test(${cardText(id)}) && /命令输出是：[\\s\\S]*qwen-ui-bypass/.test(${cardText(id)})`, '完全放行下直接执行', 60000);
+    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '完全放行后不再弹确认');
     await s.until(idleJs(id), '这一轮结束', 30000);
     await s.shot('06-换档后直接执行');
-    check('卡片里当场换到「完全放开」：' + sw + '；再改文件不再弹确认');
+    check('卡片里当场换到「完全放行」：' + sw + '；再改文件不再弹确认');
 
     // ---- 卡片 → 真实终端 → 卡片 ----
     const sid = JSON.parse(await s.cdp.eval(metaJs(id))).acpSid;
@@ -210,7 +210,7 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     await s.shot('07-真实终端');
     assert.equal(ptyMeta.acpSid, sid, '终端接的是同一个会话');
     assert.match(screen, /qwen-ui-ok|qwen-ui-bypass/i, '终端里是同一个会话（画面有上文）：' + screen.slice(-300));
-    assert.match(screen, /YOLO/i, '完全放开档的终端是 YOLO 模式：' + screen.slice(-300));
+    assert.match(screen, /YOLO/i, '完全放行档的终端是 YOLO 模式：' + screen.slice(-300));
     check(`「⋯」打开真实终端 ${((Date.now() - t) / 1000).toFixed(1)} 秒：${toPty}；终端里 qwen --resume 接回同一会话（画面有上文、状态栏是 YOLO）`);
     // 在真实终端里聊一轮（像用户在终端里打字）：卡片区按 qwen 自己的记录显示这一轮；收回卡片后这一轮还在。
     for (const ch of '请运行 echo qwen-ui-term 并写进文件') { await s.cdp.eval(`ipcRenderer.send('terminal-input', { sessionId: ${q(id)}, data: ${q(ch)} }); true`); await sleep(25); }
@@ -222,11 +222,11 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     while (Date.now() < until2) { ptyTranscript = JSON.parse(await s.cdp.eval(termTurn)); if (ptyTranscript.texts.some(x => /命令输出是[\s\S]*qwen-ui-term/.test(x))) break; await sleep(1000); }
     assert.equal(ptyTranscript.error, null, '终端侧读记录不报错');
     assert.ok(ptyTranscript.texts.some(x => /命令输出是[\s\S]*qwen-ui-term/.test(x)), '终端里聊的一轮在记录里：' + JSON.stringify(ptyTranscript).slice(-400));
-    assert.ok(fs.readdirSync(project, { recursive: true }).some(f => /qwen-ui-term\.txt$/.test(f)), '终端里命令真的执行了（完全放开档不问）');
+    assert.ok(fs.readdirSync(project, { recursive: true }).some(f => /qwen-ui-term\.txt$/.test(f)), '终端里命令真的执行了（完全放行档不问）');
     await sleep(1500);
     await s.shot('07b-终端里聊一轮');
     check('在真实终端里打字聊一轮：命令直接执行（YOLO），卡片区读 qwen 自己的记录能看到这一轮（' + ptyTranscript.texts.length + ' 张卡）');
-    // 终端里收紧到「每步确认」：按原会话重启 qwen（同一编号、仍在终端），状态栏变成请求授权，工作目录不再受信。
+    // 终端里收紧到「编辑前确认」：按原会话重启 qwen（同一编号、仍在终端），状态栏变成请求授权，工作目录不再受信。
     // 用输入框下方的「权限」菜单点（真实操作路径：重启期间画面原地保持）。
     const chip = `.floating-input-bar[data-session-id="${id}"] .composer-permission`;
     await s.click(chip);
@@ -244,19 +244,19 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     const until3 = Date.now() + 60000;
     while (Date.now() < until3) { procs = [].concat(qwenProcs()); if (procs.length === 1 && /--approval-mode.+default/.test(procs[0].cmd)) break; await sleep(1000); }
     const tightMeta = JSON.parse(await s.cdp.eval(metaJs(id)));
-    await s.shot('07c-终端里收紧到每步确认');
+    await s.shot('07c-终端里收紧到编辑前确认');
     assert.equal(tightMeta.acpSid, sid, '收紧后还是同一个会话');
     assert.equal(procs.length, 1, '这个会话只有一个 qwen 进程：' + JSON.stringify(procs));
-    assert.match(procs[0].cmd, /--approval-mode['"]?\s+['"]?default['"]?\s+.*--resume['"]?\s+['"]?/, '新进程按每步确认、接回原会话：' + procs[0].cmd);
+    assert.match(procs[0].cmd, /--approval-mode['"]?\s+['"]?default['"]?\s+.*--resume['"]?\s+['"]?/, '新进程按编辑前确认、接回原会话：' + procs[0].cmd);
     assert.doesNotMatch(procs[0].cmd, /yolo/);
-    check('终端里用权限菜单换到「每步确认」：' + tight + '；qwen 按原会话重启（编号不变、仍在终端、画面停在本会话），按进程核实只剩 1 个 qwen 进程（PID ' + procs[0].pid + '），命令行 --approval-mode default --resume 同一编号');
+    check('终端里用权限菜单换到「编辑前确认」：' + tight + '；qwen 按原会话重启（编号不变、仍在终端、画面停在本会话），按进程核实只剩 1 个 qwen 进程（PID ' + procs[0].pid + '），命令行 --approval-mode default --resume 同一编号');
     assert.equal(await s.cdp.eval(`!!document.querySelector('.floating-input-bar[data-session-id="${id}"]')`), true, '重启后画面停在这个会话上');
     await s.click(chip);
     await s.until(`!!document.querySelector('.composer-permission-popover [data-mode="bypassPermissions"]')`, '权限菜单', 10000);
     await s.click('.composer-permission-popover [data-mode="bypassPermissions"]');
-    await s.until(`!!document.querySelector('.composer-permission-popover [data-go="bypassPermissions"]')`, '完全放开的确认', 10000);
+    await s.until(`!!document.querySelector('.composer-permission-popover [data-go="bypassPermissions"]')`, '完全放行的确认', 10000);
     await s.click('.composer-permission-popover [data-go="bypassPermissions"]');
-    await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions' && sessions.get(${q(id)})?.status !== 'dormant'`, '换回完全放开', 90000);
+    await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions' && sessions.get(${q(id)})?.status !== 'dormant'`, '换回完全放行', 90000);
     await sleep(3000);
     t = Date.now();
     await s.cdp.eval(`window.__qwenTake = null; ipcRenderer.invoke('channel:takeover', { sessionId: ${q(id)}, to: 'structured' }).then(r => { window.__qwenTake = JSON.stringify(r); }, e => { window.__qwenTake = 'error: ' + e.message; }); true`);

@@ -537,7 +537,8 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       const claimUi = require('./api-gateway-claim');
       button.parentElement?.querySelector?.('.hub-free-model-fail')?.remove();
       let r;
-      freeModelRun = free.useFreeModel({ ipcRenderer, where, claimAvailable: claimUi.claimAvailable(), onStep: say });
+      // data-free-prefer="dsh"（CodeAgent 会话无权限的入口）：外壳按 C5 拍板 DSH 优先，不写死装 Claude Code。
+      freeModelRun = free.useFreeModel({ ipcRenderer, where, claimAvailable: claimUi.claimAvailable(), onStep: say, preferDsh: button.dataset.freePrefer === 'dsh' });
       try { r = await freeModelRun; } finally { freeModelRun = null; }
       if (!r.ok) {
         if (r.code === 'no-claim' && typeof win?.__companyApiOpen === 'function') { closeOverlays(); await win.__companyApiOpen('claude'); return done(label, 0); }
@@ -555,7 +556,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
         return settled('已改用免费模型，可以提问了');
       }
       if (!inLaunch) {
-        const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor, submitToo: false });
+        const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor, submitToo: false, ...(r.kind ? { kind: r.kind } : {}) });
         toast(next.reason);
         return settled(next.reason);
       }

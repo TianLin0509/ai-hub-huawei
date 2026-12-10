@@ -66,6 +66,8 @@ const companyEdition = () => { try { return require('./company-api-config').isCo
 // 主进程注入：反代状态（模型卡状态点用）与「用前拉起反代」。没注入时（单测、旧调用方）状态按「选中后自动启动」显示。
 let runtime = { proxyStatus: null, ensureProxy: null };
 function setRuntime(next = {}) { runtime = { ...runtime, ...next }; }
+// 公司模型反代当前状态（不拉起、不等）：{ state: 'running' | 'not-ready' | ... } 或 null。
+function proxyStatus() { try { return runtime.proxyStatus ? runtime.proxyStatus() : null; } catch { return null; } }
 // 默认链用（没给功能显式选过时）：只跟启动中心为这个工具存下的线路走——那里选的是部门 key / 公司模型，就经本机反代用它；
 // 选的是自有接口或沿用本机 CLI 配置，返回 null，照旧用 CLI 自己的配置（Codex 审查 P2：不能凭存着 key 就盖掉原来能用的线路）。
 // 启动中心为这个工具存下的线路（2026-11-27 起含自有接口 / 自有 API 账号）；「沿用本机 CLI 配置」返回 null。
@@ -651,5 +653,5 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
   return { ok: true, model: choice.model, firstMs: now() - started, already: !!listed };
 }
 module.exports = { setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
-  assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
+  assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, proxyStatus, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
   bumpBackends, backendsVersion: backendsVersionNow };

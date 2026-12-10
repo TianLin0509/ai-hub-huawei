@@ -98,10 +98,10 @@ async function run() {
     check('权限菜单五档全列、当前档打勾；CodeAgent 终端写明「换权限要新建会话」及原因', menu && menu.items.length === 5 && menu.items.some(i => i.on)
       && /续接后仍按开会话时的权限执行/.test(menu.note || ''), menu);
     await shot('2-permission-menu', { x: 0, y: 0, width: 1440, height: 900, scale: 1 });
-    // CodeAgent 终端点「完全放开」：确认「用新权限新建会话」，带风险提示。
+    // CodeAgent 终端点「完全放行」：确认「用新权限新建会话」，带风险提示。
     await click('#terminal-panel .composer-permission-popover .cs-item[data-mode="bypassPermissions"]');
     const confirm = await c.eval(`document.querySelector('#terminal-panel .composer-permission-popover .cs-confirm')?.innerText||''`);
-    check('点档位先确认「用新权限新建会话」，完全放开带风险提示', /新建会话/.test(confirm) && /完全放开/.test(confirm) && /不再问你/.test(confirm), confirm.slice(0, 160));
+    check('点档位先确认「用新权限新建会话」，完全放行带风险提示', /新建会话/.test(confirm) && /完全放行/.test(confirm) && /不再问你/.test(confirm), confirm.slice(0, 160));
     await shot('3-new-session-confirm', { x: 0, y: 0, width: 1440, height: 900, scale: 1 });
     const before = await c.eval(`[...sessions.keys()]`);
     await click('#terminal-panel .composer-permission-popover [data-new]');

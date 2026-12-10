@@ -114,6 +114,14 @@ function hookRunner(env = process.env, options = {}) {
 //   - 路径没有空白、但含 ( ) , ;：直接写法、call 写法、^ 转义在真实 Codex 里都启动失败（实测），这种目录由
 //     core/codex-hook-integration.js 整条退回原来的 powershell 写法（= 不受影响，实测直接写法可用）。
 // 两种写法退出码都原样交回。
+//
+// 2026-12-11 免起进程（HUB-H CodeAgent 提速，公司真机实测每个 hook 冷起 Electron 约 0.26–0.36 秒）：bash / PowerShell 两种写法在
+// 外壳里先用内建判断，用不上时直接 exit 0，不起 .cmd 与 Electron：
+//   - 转发类事件（除 ask-gate、upload-guard 外）：没有 CLAUDE_HUB_SESSION_ID 就退出——脚本自己也是这样立即退出的
+//   - ask-gate：AI_HUB_NO_CHOICE 不是 1 就退出（脚本 askGate 同样不读 stdin 直接返回）；
+//   - upload-guard：只 bash 写法加「超集预筛」，见 UPLOAD_PREFILTER；PowerShell 写法不预筛、每条都判。
+// 命令仍以「<事件>」或「<事件>; exit $LASTEXITCODE」结尾，hookEventOf 照样认出是哪条：老配置里的旧写法被 Hub 核对时按事件名
+// 认出并原地换成新写法（core/claude-hook-integration.js），别人的钩子不含 session-hub-hook 不受影响。
 function hookCommand(runner, scriptPath, arg) {
   if (runner && runner.name === 'electron' && runner.shell === 'cmd') {
     const p = String(scriptPath);
@@ -122,12 +130,41 @@ function hookCommand(runner, scriptPath, arg) {
   if (runner && runner.name === 'electron') {
     if (runner.shell === 'powershell') {
       const p = String(scriptPath).replace(/\\\\/g, '\\').replace(/'/g, "''");
-      return `& '${p}' ${arg}; exit $LASTEXITCODE`;
+      const call = `& '${p}' ${arg}; exit $LASTEXITCODE`;
+      if (arg === 'upload-guard') return call;
+      if (arg === 'ask-gate') return `if ($env:AI_HUB_NO_CHOICE -ne '1') { exit 0 }; ${call}`;
+      return `if (-not $env:CLAUDE_HUB_SESSION_ID) { exit 0 }; ${call}`;
     }
-    return `"${scriptPath}" ${arg}`;
+    const call = `"${scriptPath}" ${arg}`;
+    if (arg === 'upload-guard') {
+      // 预筛只读 stdin 一次（bash 内建 read），要判定时原样交给 .cmd；全程不起外部进程。
+      // read 在读到 EOF 时返回 1：加 || :，用户经 BASH_ENV 开了 set -e 时也不会在判定前退出（审查 P2-1）。
+      return `LC_ALL=C; IFS= read -r -d '' p || :; q=\${p#*'"tool_input"'}; shopt -s nocasematch; re='${UPLOAD_PREFILTER}'; `
+        + `[[ $q =~ $re || $p =~ webfetch ]] || exit 0; printf '%s' "$p" | ${call}`;
+    }
+    if (arg === 'ask-gate') return `[ "$AI_HUB_NO_CHOICE" = 1 ] || exit 0; ${call}`;
+    return `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; ${call}`;
   }
   return `${runner.prefix} "${scriptPath}" ${arg}`;
 }
+
+// upload-guard 的 bash 预筛（2026-12-11）：必须是 scripts/session-hub-hook.js 里 UPLOAD_RE 的严格超集——宁可多交给脚本判定，绝不漏判。
+// 脚本判的是 JSON.stringify(tool_input)，预筛看的是 CLI 送来的原始载荷里 "tool_input" 之后的部分，两者都是 JSON 文本，差别只在
+// 编码：原始载荷可能把非 ASCII 字符、< > & ' 写成 \uXXXX，把控制字符写成长形式 \u00XX（JSON.stringify 用 \n \t 这类短形式）。所以：
+//   - UPLOAD_RE 每个分支都含下面某个字样（大小写不敏感，与 /i 一样只折叠 ASCII）；
+//   - 分支要求的「前面是空白、引号、括号或非单词字符」放宽成「不是字母数字（或下划线、连字符）」或「前面是一个 \uXXXX 转义」，
+//     「后面是空白」放宽成「后面不是单词字符」（\uXXXX 以反斜杠开头、Unicode 空白在 C 区域是 ≥0x80 的字节，都算）；
+//   - 载荷里出现长形式的控制字符转义 \u000x / \u001x 一律交给判定（短形式与长形式拼出的字样不同，例如 \ncat 与 \u000acat）。
+// 反斜杠写成方括号 [\]：Git Bash 的正则库编译不了 \\（实测返回 2、整条判不出来）；方括号里的反斜杠在 POSIX 与 JS 里都是字面量。
+// 前提：CLI 不把 ASCII 字母、数字、点、连字符写成 \u 转义（各主流 JSON 编码器都不会）。不含单引号（放在 bash 单引号里）。
+const ESC = '[\\\\]u[0-9a-fA-F]{4}'; // 一个 \uXXXX 转义（正则文本是「[两个反斜杠]u…」，方括号里重复的反斜杠仍只匹配一个反斜杠）
+const UPLOAD_PREFILTER = [
+  `(^|[^a-zA-Z0-9_-]|${ESC})(-[dft]|--(data|form|json))`, // -d -F -T --data* --form* --json（--upload-file 见 upload）
+  `(^|[^a-zA-Z0-9_]|${ESC})(scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)[^a-zA-Z0-9_]`,
+  `(-x|-request)([^a-zA-Z0-9_]|${ESC})*p(ost|ut|atch)`, // -X POST、-XPUT、--request 'PATCH'
+  '-body', '-infile', '-form', 'upload', 'method', 'urlopen', '[.]p(ost|ut|atch)', 'push', 'websocket', 'mailmessage',
+  '[\\\\]u00[01][0-9a-fA-F]',
+].join('|');
 
 // hook 命令对应的事件名（判断「是不是 Hub 同一条 hook、只是换了写法」用）：去掉 PowerShell 写法末尾交回退出码的那一段。
 function hookEventOf(command) {
@@ -170,4 +207,4 @@ function writeHookLauncher(scriptsDir, { electronPath = process.execPath, fsModu
   return true;
 }
 
-module.exports = { RUNNERS, hookRunnerName, hookRunner, hookShell, hookCommand, hookEventOf, hookLauncherContent, writeHookLauncher, launcherSafePath, hookDirSafe, electronRunnerUsable };
+module.exports = { RUNNERS, UPLOAD_PREFILTER, hookRunnerName, hookRunner, hookShell, hookCommand, hookEventOf, hookLauncherContent, writeHookLauncher, launcherSafePath, hookDirSafe, electronRunnerUsable };

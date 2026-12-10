@@ -90,6 +90,33 @@ const LIVE_STATUS_LABELS = Object.freeze({
   stretch: { label: '伸懒腰' }, recharge: { label: '短暂休整', img: 'recharge' }, offwork: { label: '准备下班' }, idle: { label: '空闲' },
 });
 
+// 桌宠看到的实时状态（2026-12-11 Issue #1019「一直显示干活中，明明没有会话在跑」）。
+// 自动识别里有两类「干活」不是真在干活：人在电脑前、没认出前台软件时的兜底「working」（source=active），
+// 以及会话最近 3 分钟动过的余温（source=recent，会话其实已答完、被关掉或崩了）。桌宠只认真信号：
+// 手动选的、前台软件认出来的、助理在跑的、会话此刻真在跑的（source=session）照常；余温和兜底一律不算。
+// 不算时整个状态对桌宠不可见（不敲键盘、不冒「干活中」）；广场上分享的状态不受影响。没带来源的（旧数据、调试覆盖）按原样。
+function petLiveView(live) {
+  if (!live || !live.status) return null;
+  if (live.manual || !LIVE_WORK_STATUSES.includes(live.status)) return live;
+  if (live.source === 'active' || live.source === 'recent') return null;
+  return live;
+}
+
+// 会话条目已经不在干活了（复审 P1-1）：进程已确认退出（confirmedExit）、正在关闭或休眠（closeRequestedAt / suspendRequestedAt / suspending），
+// 或状态是退出、出错、休眠、关闭。这时回合标记（agentTurnActive）可能没被收尾钩子收掉，不能再算在跑。
+function sessionGone(s) {
+  if (!s) return true;
+  if (s.exited || s.confirmedExit || s.closeRequestedAt || s.suspendRequestedAt) return true;
+  return /^(exited|error|dormant|closed|suspending)$/.test(String((s.info && s.info.status) || ''));
+}
+// 桌宠、助理忙碌、社区实时状态共用的「这个会话此刻真在跑」：没走、不在等用户确认，且回合在途（终端钩子或卡片会话自报）。
+function sessionWorking(s, { needsInput = false } = {}) {
+  if (sessionGone(s) || needsInput) return false;
+  let liteBusy = false;
+  try { liteBusy = typeof s.pty?.turnInFlight === 'function' && s.pty.turnInFlight() === true; } catch (_) { liteBusy = false; }
+  return !!(s.agentTurnActive || liteBusy);
+}
+
 // ctx：{ now, fullscreen, speaking, speakingTone, speakingKind, assistantBusy, sessionsBusy, workActive, liveSleep, idleSec, quotaLow, pettedAt, habits }
 // sessionsBusy（2026-11-09）：有会话正在跑时桌宠陪着敲键盘，看一眼就知道活还没干完。
 function decidePose(ctx = {}) {
@@ -544,6 +571,9 @@ module.exports = {
   chatterFor,
   decidePose,
   ownerAway,
+  petLiveView,
+  sessionGone,
+  sessionWorking,
   dotTone,
   finishedSessions,
   isNight,

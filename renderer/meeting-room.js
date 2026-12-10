@@ -1571,7 +1571,7 @@ if (typeof document !== 'undefined') (function () {
       soft_alert: '等待中…',
       awaiting_binding: '已开工 · 等待绑定记录',
       awaiting_final_text: '待确认 · 正在核对本轮答案',
-      recovering: partial?.reason === 'native_record_checking' ? '正在核对后台记录' : '正在恢复本轮',
+      recovering: partial?.reason === 'native_record_checking' ? '正在核对后台记录' : partial?.reason === 'cli_starting' ? '等终端就绪' : '正在恢复本轮',
       send_stuck: '⚠ 输入卡顿，请点 📤 发送',
       errored: '错误',
       submission_unknown: '待核对',
@@ -2000,7 +2000,7 @@ if (typeof document !== 'undefined') (function () {
     const unknown = status === 'errored' && failure?.code === 'submission_unknown';
     return {
       status,
-      label: unknown ? '待核对' : _turnStatusLabel(status),
+      label: unknown ? '待核对' : status === 'recovering' && partial?.reason === 'cli_starting' ? '等终端就绪' : _turnStatusLabel(status),
       unknown,
       selected: selectedSet.has(slot.slotIndex),
       text: (partial && partial.text) || (lastTurn && lastTurn.by && lastTurn.by[slot.sid]) || '',
@@ -2552,6 +2552,22 @@ if (typeof document !== 'undefined') (function () {
     return startup;
   }
 
+  // 发送前在等成员终端就绪（attempt 状态 recovering / cli_starting）：卡片写「已用 N 秒」，起点用主进程记下的开始等待时刻
+  //   （局部补丁、整面重画、切群回来都读同一个起点，不会倒跳），这段时间每 5 秒重画一次。
+  let _gcCliStartingTimer = null;
+  function _gcCliStartingText(message, name) {
+    if (!(message.status === 'recovering' && message.statusReason === 'cli_starting')) return '';
+    if (!_gcCliStartingTimer) {
+      _gcCliStartingTimer = setTimeout(() => {
+        _gcCliStartingTimer = null;
+        try { _renderActivePanelFromCache(); } catch { /* 只影响计时显示 */ }
+      }, 5000);
+      _gcCliStartingTimer.unref?.();
+    }
+    const since = Number(message.waitingReadySince) || 0;
+    return AnswerCardState.cliStartingText(name, since > 0 ? Date.now() - since : 0);
+  }
+
   function _renderAnswerCard(message, meeting, memberBySid, opts = {}) {
     // 回答卡片还没有内容、但这一轮已报错：直接写出报错摘要（如模型不存在、额度用尽），旁观时能看懂为什么没交。
     function _gcAnswerFailureText(message) {
@@ -2575,7 +2591,8 @@ if (typeof document !== 'undefined') (function () {
     const stopping = session?.nativeRuntime?.cancellation?.status === 'pending' || _gcMeetingStopping(meeting);
     const busyText = _gcCardBusyMap().get(_gcCardBusyKey(meeting?.id, message.sid, message.turnNum))?.text || '';
     const startup = _gcColdStart(session, message.sid);
-    const p = AnswerCardState.plan({ message, opts: stopping || busyText || startup ? { ...opts, ...(stopping ? { stopping } : {}), ...(busyText ? { busyText } : {}), ...(startup ? { startup } : {}) } : opts, state: _gcPanelState[meeting?.id], failureText, modelRevoked: !!session?.modelConfirmationRequired, trustedRepoRequired });
+    const cliStartingText = _gcCliStartingText(message, slot?.displayLabel || slot?.label || message.speaker || '成员');
+    const p = AnswerCardState.plan({ message, opts: stopping || busyText || startup || cliStartingText ? { ...opts, ...(stopping ? { stopping } : {}), ...(busyText ? { busyText } : {}), ...(startup ? { startup } : {}), ...(cliStartingText ? { cliStartingText } : {}) } : opts, state: _gcPanelState[meeting?.id], failureText, modelRevoked: !!session?.modelConfirmationRequired, trustedRepoRequired });
     const badge = !answer ? '' : answer.readError ? '待确认 · 读取失败' : answer.state === 'draft' ? '草稿' : answer.outcome === 'rework' ? '需返工' : answer.outcome === 'blocked' ? '阻塞' : '';
     const activity = p.running ? require('./conversation-message-view').renderSequenceActivity(message.displayMessages, escapeHtml) : '';
     const failureBanner = failureText && p.body === 'text'
@@ -2589,7 +2606,9 @@ if (typeof document !== 'undefined') (function () {
       : `<div class="mr-gc-md mr-gc-empty-placeholder">${escapeHtml({
         stuck: 'Prompt 已进入 CLI 输入框，但尚未检测到 Agent 开工。Hub 已自动补按 Enter；仍未恢复时可点「再次发送」。',
         failure: p.failureText || failureText,
-        waiting: message.approvalPending ? '等待你批准工具操作。' : '需要审批或回答问题，请打开该成员的会话处理。',
+        waiting: message.approvalPending ? '等待你批准工具操作。'
+          : message.statusReason === 'model_confirmation_pending' ? AnswerCardState.failureReasonLabel('model_confirmation_pending')
+          : '需要审批或回答问题，请打开该成员的会话处理。',
         emptyNative: '本轮已完成，成员没有输出正文。',
         dispatched: '已发出，等待成员开始。',
       }[p.body] || '还没交')}</div>`);
@@ -2683,7 +2702,8 @@ if (typeof document !== 'undefined') (function () {
         : nativeSession?.runtimeBackend === 'codex-app-server' && nativeRuntime.submission?.id === message.attemptId
           && nativeRuntime.submission?.turnId === nativeRuntime.turnId);
     const failureStatusText = failureCode === 'submission_unknown' ? (nativeResultReady ? '原生已完成 · 待同步' : '本条提交待核对')
-      : failureCode.startsWith('card-fallback-') || failureCode === 'send_not_sent' || failureCode === 'cli_choice_pending' ? '未发出'
+      : failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout'].includes(failureCode) ? '未发出'
+      : failureCode === 'submission_not_received' ? '没收到'
       : failureCode === 'quota_exceeded' ? '额度中断'
       : failureCode === 'rate_limited' ? '限流中断'
         : failureCode === 'network_interrupted' ? '网络中断'
@@ -2706,10 +2726,10 @@ if (typeof document !== 'undefined') (function () {
       : cancelling ? '正在停止'
       : status === 'awaiting_binding' ? '已开工 · 等绑定'
       : status === 'awaiting_final_text' ? '待确认'
-      : status === 'recovering' ? (failureCode === 'native_record_checking' ? '正在核对后台记录' : '恢复中')
+      : status === 'recovering' ? (failureCode === 'native_record_checking' ? '正在核对后台记录' : failureCode === 'cli_starting' ? '等终端就绪' : '恢复中')
       : status === 'queued' ? '排队中'
       : status === 'accepted' ? '已收到 · 等待执行'
-      : status === 'waiting' ? '等待你的回复'
+      : status === 'waiting' ? (message.statusReason === 'model_confirmation_pending' ? '在等你确认模型' : '等待你的回复')
       : isPending ? '正在发言'
       : status === 'handed_off' ? '文件已交接'
       : status === 'superseded' ? '被新提问覆盖'
@@ -2763,7 +2783,8 @@ if (typeof document !== 'undefined') (function () {
       const waitingText = cancelling ? '正在停止，等待原生 Harness 确认'
         : status === 'queued' ? '本条消息已排队，前一条任务结束后才会发送。'
         : status === 'accepted' ? '引擎已收到本条消息，正在等待执行。'
-        : status === 'waiting' ? '需要审批或回答问题，请打开该会话处理。'
+        : status === 'waiting' ? (message.statusReason === 'model_confirmation_pending'
+          ? AnswerCardState.failureReasonLabel('model_confirmation_pending') : '需要审批或回答问题，请打开该会话处理。')
         : status === 'awaiting_binding'
         ? 'Agent 已开始工作，正在等待 transcript/rollout 完成绑定；不会自动重复发送 Prompt。'
         : status === 'awaiting_final_text'
@@ -2940,6 +2961,7 @@ if (typeof document !== 'undefined') (function () {
         status,
         sendStatus: partial && partial.sendStatus ? partial.sendStatus : '',
         statusReason: partial && partial.reason ? partial.reason : '',
+        waitingReadySince: partial && partial.waitingReadySince || null,
         failure: partial && partial.failure ? partial.failure : null,
         approvalPending: partial?.approvalPending,
         directAnswer: partial?.directAnswer,
@@ -3412,9 +3434,11 @@ if (typeof document !== 'undefined') (function () {
       status,
       sendStatus: partial.sendStatus || '',
       statusReason: partial.reason || '',
+      waitingReadySince: partial.waitingReadySince || null,
       failure: partial.failure,
       approvalPending: partial.approvalPending,
       directAnswer: partial.directAnswer,
+      attemptId: partial.attemptId || null,
     }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial.sendStatus });
     const scroll = _captureGroupChatScroll(panel, meeting);
     const replacement=document.createElement('div');
@@ -5647,7 +5671,9 @@ if (typeof document !== 'undefined') (function () {
       status: uiStatus,
       attemptId: attemptId || previous.attemptId,
       providerTurnId: providerTurnId || previous.providerTurnId,
-      reason: (failure && failure.code) || reason || previous.reason,
+      // 主进程传 reason: null 是在清原因（例如终端就绪、已发出），不能回落成上一次的原因。
+      reason: (failure && failure.code) || (reason !== undefined ? reason : previous.reason),
+      waitingReadySince: payload.waitingReadySince !== undefined ? payload.waitingReadySince : previous.waitingReadySince,
       failure: failure || previous.failure,
       approvalPending: payload.approvalPending === true,
       settledAt,
@@ -7852,7 +7878,12 @@ if (typeof document !== 'undefined') (function () {
             sessions.set(result.session.id, result.session);
           }
           meetingData[meetingId] = result.meeting;
-          if (activeMeetingId !== meetingId) return;
+          // 「正在添加成员…」加好就换掉（#97：以前成功后不清，提示一直挂着，像还在加）。切走了的群直接清掉。
+          if (activeMeetingId !== meetingId) {
+            if (/正在添加成员/.test(_gcSoftBanner.get(meetingId)?.html || '')) _setGcSoftBanner(meetingId, null);
+            return;
+          }
+          _showGcEscapeNotice(`已添加${result.session?.title ? '：' + result.session.title : '新成员'}`, 'warn', { autoDismiss: true });
           renderHeader(result.meeting);
           renderTerminals(result.meeting);
           renderToolbar(result.meeting);
@@ -7860,7 +7891,10 @@ if (typeof document !== 'undefined') (function () {
           await refreshGroupChatPanel(result.meeting);
         } catch (err) {
           console.error('[groupchat] add member failed:', err);
-          _showGcEscapeNotice('添加成员失败：' + (err && err.message ? err.message : String(err)), 'error');
+          const failText = '添加成员失败：' + (err && err.message ? err.message : String(err));
+          if (activeMeetingId === meetingId) _showGcEscapeNotice(failText, 'error');
+          // 用户已切到别的群：报错挂回原群（换掉那条「正在添加成员…」），不弹到当前群（复审 a73433f11 P2-1）。
+          else _setGcSoftBanner(meetingId, { kind: 'notice', cls: 'urgent', html: `<div class="mr-gc-soft-alert-msg"><strong>操作失败</strong> <span class="mr-gc-soft-alert-hint">${escapeHtml(failText)}</span></div><button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>` });
         }
       });
       menu.appendChild(item);

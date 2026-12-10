@@ -17,6 +17,8 @@ const { getSessionRuntimeTruth } = require('../core/session-runtime-truth');
 const { skillCommandText } = require('../core/synthetic-user-filter');
 
 const POLL_MS = 15000;
+const IDLE_POLL_MS = 60000;
+const SETTINGS_FILE = 'progress-card-settings.json';
 const CHUNK_BYTES = 1024 * 1024;          // 每次轮询每个会话最多读这么多新记录，长记录分几轮读完
 const TICK_BUDGET = 4 * 1024 * 1024;      // 每轮所有会话合计最多读这么多，避免同步读卡住主进程
 const FIRST_READ_TAIL = 2 * 1024 * 1024; // 第一次见到一份记录只从末尾这么多开始读：在维护的卡最近一定写过（2026-12-04 由 16 MB 降到 2 MB：每次启动首读少扫 14 MB，16 轮缩到 2 轮）
@@ -187,12 +189,110 @@ function tidyGhost(text) {
   return line.replace(/^(白话解读|一句话|总结)[:：]\s*/, '').slice(0, 120);
 }
 
+function defaultIsCompany() {
+  try { return require('../core/company-api-config').isCompany() === true; } catch { return false; }
+}
+function defaultHasHistory(dataDir) {
+  try { return require('../core/optional-features').hasHubHistory(dataDir); } catch { return true; }
+}
+function defaultCompanyProgressConfigured(dataDir) {
+  try {
+    const routes = require('../core/codeagent-assistant-route');
+    return !!(routes.featurePreference(dataDir, 'progress') || routes.featureMode(dataDir, 'progress'));
+  } catch { return false; }
+}
+
+function loadGhostwriteSettings({
+  dataDir = null,
+  fsImpl = fs,
+  explicit = undefined,
+  isCompany = defaultIsCompany,
+  hasHistory = defaultHasHistory,
+  companyConfigured = defaultCompanyProgressConfigured,
+} = {}) {
+  if (typeof explicit === 'boolean') return { enabled: explicit, everTriggered: false, file: null };
+  if (!dataDir) return { enabled: true, everTriggered: false, file: null };
+  const file = path.join(dataDir, SETTINGS_FILE);
+  try {
+    const raw = JSON.parse(fsImpl.readFileSync(file, 'utf8'));
+    if (raw && typeof raw.ghostwriteEnabled === 'boolean') {
+      return { enabled: raw.ghostwriteEnabled, everTriggered: raw.ghostwriteEverTriggered === true, file };
+    }
+  } catch { /* 首次运行此版本：按新装/升级规则初始化 */ }
+  let used = false;
+  try {
+    used = !!hasHistory(dataDir) || fsImpl.existsSync(path.join(dataDir, 'optional-features.json'));
+  } catch { used = true; }
+  // 新装默认关；老用户升级：公司版未显式配置过进展卡后端则从未触发过（关），非公司版历史无可靠触发痕迹按规则保持原样（开）。
+  const enabled = !used ? false : (isCompany() ? !!companyConfigured(dataDir) : true);
+  const state = { enabled, everTriggered: false, file };
+  try {
+    fsImpl.mkdirSync(dataDir, { recursive: true });
+    const tmp = file + '.' + process.pid + '.tmp';
+    fsImpl.writeFileSync(tmp, JSON.stringify({ version: 1, ghostwriteEnabled: state.enabled, ghostwriteEverTriggered: false }, null, 2) + '\n', 'utf8');
+    fsImpl.renameSync(tmp, file);
+  } catch { /* 保存失败不拦主流程 */ }
+  return state;
+}
+
 function createProgressCardService({
   getSessions, sendToRenderer = () => {}, summarize = haikuSummarizer(), now = () => Date.now(),
-  pollMs = POLL_MS, staleMs = STALE_MS, ghostCooldownMs = GHOST_COOLDOWN_MS, fsImpl = fs, logger = console,
+  pollMs = POLL_MS, idlePollMs = undefined, staleMs = STALE_MS, ghostCooldownMs = GHOST_COOLDOWN_MS,
+  fsImpl = fs, logger = console, dataDir = null, ghostwriteEnabled: explicitGhostwrite = undefined,
+  isCompany = defaultIsCompany, hasHistory = defaultHasHistory, companyConfigured = defaultCompanyProgressConfigured,
 } = {}) {
   const tracked = new Map();   // sessionId → { transcriptPath, offset, cards:Set, cardPath, mtimeMs, text, parsed, ghost, ghostAt }
-  let timer = null, busy = false, ghostRunning = false, lastSent = '';
+  const effectiveIdlePollMs = Number.isFinite(idlePollMs) && idlePollMs > 0
+    ? idlePollMs
+    : (pollMs < POLL_MS ? pollMs : IDLE_POLL_MS);
+  const ghostState = loadGhostwriteSettings({
+    dataDir, fsImpl, explicit: explicitGhostwrite, isCompany, hasHistory, companyConfigured,
+  });
+  let ghostwriteEnabled = ghostState.enabled;
+  let ghostwriteEverTriggered = ghostState.everTriggered;
+  let viewOpen = false;
+  let timer = null, timerMs = 0, busy = false, ghostRunning = false, lastSent = '';
+  function saveGhostSettings() {
+    if (!ghostState.file) return;
+    try {
+      fsImpl.mkdirSync(path.dirname(ghostState.file), { recursive: true });
+      const tmp = ghostState.file + '.' + process.pid + '.tmp';
+      fsImpl.writeFileSync(tmp, JSON.stringify({
+        version: 1,
+        ghostwriteEnabled,
+        ghostwriteEverTriggered,
+      }, null, 2) + '\n', 'utf8');
+      fsImpl.renameSync(tmp, ghostState.file);
+    } catch { /* ignore */ }
+  }
+  function isGhostwriteEnabled() { return ghostwriteEnabled; }
+  function setGhostwriteEnabled(enabled) {
+    const next = !!enabled;
+    if (next !== ghostwriteEnabled) {
+      ghostwriteEnabled = next;
+      saveGhostSettings();
+      publish(true);
+    }
+    return ghostwriteEnabled;
+  }
+  function activePollMs() { return viewOpen ? pollMs : effectiveIdlePollMs; }
+  function armTimer() {
+    const nextMs = activePollMs();
+    if (timer && timerMs === nextMs) return;
+    if (timer) clearInterval(timer);
+    timerMs = nextMs;
+    timer = setInterval(() => void tick(), nextMs);
+    timer.unref?.();
+  }
+  function isViewOpen() { return viewOpen; }
+  function setViewOpen(open) {
+    const next = !!open;
+    if (next === viewOpen) return viewOpen;
+    viewOpen = next;
+    if (timer) armTimer();
+    if (viewOpen) void tick();
+    return viewOpen;
+  }
   // 「在跑」以界面上的判断为准：Claude / Codex 走终端时运行状态由渲染进程按 CLI 钩子算出（会话列表的绿圈），
   // 主进程的会话信息里没有。渲染进程每几秒报一次正在跑的会话；超过 30 秒没报才退回主进程自己的判断。
   let runningReport = null, runningReportAt = 0;
@@ -262,6 +362,7 @@ function createProgressCardService({
   }
 
   function needsGhost(entry, t) {
+    if (!ghostwriteEnabled) return false;
     if (!entry || !entry.running || ghostRunning || !summarize) return false;
     if (!(entry.stale || !entry.plain)) return false;
     if (t.ghost && t.ghost.forMtime === t.mtimeMs) return false;                 // 这一版卡已经代写过
@@ -284,7 +385,11 @@ function createProgressCardService({
       } catch {}
       const line = tidyGhost(await summarize(GHOST_PROMPT(t.text, recentDialogue(tail))));
       // 代写期间会话可能已关闭、换了记录或卡被更新：只有还是同一张卡的同一版才采用。
-      if (line && tracked.get(sessionId) === t && t.mtimeMs === forMtime) { t.ghost = { line, at: now(), forMtime }; publish(true); }
+      if (line && tracked.get(sessionId) === t && t.mtimeMs === forMtime) {
+        t.ghost = { line, at: now(), forMtime };
+        if (!ghostwriteEverTriggered) { ghostwriteEverTriggered = true; saveGhostSettings(); }
+        publish(true);
+      }
       else logger.info?.(`[progress-card] 代写结果未采用：${sessionId}（会话已关闭或卡已更新）`);
     } catch (e) {
       logger.warn?.('[progress-card] 代写失败：', e && e.message);
@@ -301,10 +406,10 @@ function createProgressCardService({
 
   function publish(force = false) {
     const cards = snapshot();
-    const key = JSON.stringify(cards.map(c => [c.sessionId, c.cardPath, c.mtimeMs, c.group, c.stale, c.running, c.title, c.ghost && c.ghost.at, c.decisionAnsweredAt]));
+    const key = JSON.stringify([ghostwriteEnabled, cards.map(c => [c.sessionId, c.cardPath, c.mtimeMs, c.group, c.stale, c.running, c.title, c.ghost && c.ghost.at, c.decisionAnsweredAt])]);
     if (!force && key === lastSent) return cards;
     lastSent = key;
-    sendToRenderer('progress-cards:changed', { cards, at: now() });
+    sendToRenderer('progress-cards:changed', { cards, at: now(), ghostwriteEnabled });
     return cards;
   }
 
@@ -348,14 +453,24 @@ function createProgressCardService({
     } finally { busy = false; }
   }
 
-  function start() { if (!timer) { void tick(); timer = setInterval(() => void tick(), pollMs); timer.unref?.(); } }
-  function stop() { if (timer) clearInterval(timer); timer = null; }
+  function start() { if (!timer) { void tick(); armTimer(); } }
+  function stop() { if (timer) clearInterval(timer); timer = null; timerMs = 0; }
   function registerIpc(ipcMain) {
-    ipcMain.handle('progress-cards:get', () => ({ ok: true, cards: snapshot(), at: now() }));
+    ipcMain.handle('progress-cards:get', () => ({ ok: true, cards: snapshot(), at: now(), ghostwriteEnabled }));
+    ipcMain.handle('progress-cards:set-ghostwrite', (_e, enabled) => ({ ok: true, ghostwriteEnabled: setGhostwriteEnabled(!!enabled) }));
     ipcMain.on('progress-cards:running', (_e, ids) => setRunning(ids));
+    ipcMain.on('progress-cards:view-open', (_e, open) => setViewOpen(!!open));
   }
   // isRunning 也给「在跑一览」用（2026-11-20）：同一套「在跑」判断，侧栏、进展页和一览不打架。
-  return { start, stop, tick, snapshot, registerIpc, setRunning, isRunning, _tracked: tracked };
+  return {
+    start, stop, tick, snapshot, registerIpc, setRunning, isRunning,
+    setViewOpen, isViewOpen, isGhostwriteEnabled, setGhostwriteEnabled,
+    _tracked: tracked, _activePollMs: activePollMs,
+  };
 }
 
-module.exports = { createProgressCardService, writtenCardPaths, cardsInOwnDirectory, humanMessageTimes, recentDialogue, tidyGhost, haikuSummarizer, GHOST_PROMPT };
+module.exports = {
+  createProgressCardService, writtenCardPaths, cardsInOwnDirectory, humanMessageTimes,
+  recentDialogue, tidyGhost, haikuSummarizer, GHOST_PROMPT,
+  POLL_MS, IDLE_POLL_MS, SETTINGS_FILE, loadGhostwriteSettings,
+};

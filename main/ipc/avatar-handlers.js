@@ -71,7 +71,8 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
   const id = r => String(r?.avatarId || ''), item = r => String(r?.itemId || '');
   const handlers = {
     status: (s, r) => s.status({ autoCheck: r?.autoCheck === true }),
-    targets: s => s.targets({ refresh: true }),
+    // force：用户在选群处点「重新读取」，已有当天快照也现查一次 WeLink 最近会话（5 秒内只查一次）。
+    targets: (s, r) => s.targets({ refresh: true, force: r?.force === true }),
     create: (s, r) => s.create(r || {}),
     update: (s, r) => s.update(id(r), r?.patch || {}),
     // 免确认自动回复：打开必须带 ack（页面上勾了风险确认），关闭随时生效。

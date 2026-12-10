@@ -10,7 +10,7 @@ const {SessionOpenOwnership}=require('../../core/session-open-ownership');
 const {renameWithRetrySync}=require('../../core/claude-project-trust');
 const terminal=r=>['done','cancelled'].includes(r?.status);
 function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDispatcher,ensureMemberReady,getMembers=()=>[],getAttemptEvidence=()=>null,sendToRenderer=()=>{},onStatus=()=>{},logger=console}) {
-  const owners=new Map(),busy=new Set(),watching=new Set(),actions=new Set(),retiring=new Map(),activeDispatches=new Set(),gates=new Map();let timer=null,events=null,suspended=false,ownership=null;
+  const owners=new Map(),busy=new Set(),watching=new Set(),actions=new Set(),retiring=new Map(),activeDispatches=new Set(),gates=new Map();let timer=null,events=null,suspended=false,watchAllowed=false,ownership=null;
   async function action(id,fn){if(actions.has(id))throw new Error('正在处理本群的工作流操作，请稍后查看');actions.add(id);try{return await fn();}finally{actions.delete(id);}}
   const meeting=id=>meetingManager.getMeeting(id);
   const base=id=>D.directory(getHubDataDir(),id);
@@ -156,7 +156,7 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     if(suspended || busy.has(id) || !owners.has(id))return;
     busy.add(id);let expectedRun;
     try {
-      let r=read(id);if(!r || terminal(r))return;
+      let r=read(id);if(!r || terminal(r)){watching.delete(id);syncWatch();return;}
       expectedRun=r.id;
       if(!D.enabled(meeting(id)) || !meeting(id).serialWorkflow.enabled || meeting(id).status==='dormant'){r.status='paused';r.error='群聊已关闭、休眠或配置改变，核对交付后再接续';save(id,r);return;}
       const step=r.steps.at(-1);let changed=false;
@@ -184,7 +184,7 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
         const unbounded = meeting(id)?.orchestration?.enabled === true;
         const stage=r.stages[step.index],rework=Object.values(step.deliveries).some(d=>d.outcome==='rework');
         let next=stage.after==='review'?(rework?Math.max(0,step.index-1):null):stage.after==='end'?null:step.index+1;
-        if(next===null || next>=r.stages.length){r.status='done';r.error='';save(id,r);getDispatcher().handoffMeetingTurn?.(id);return;}
+        if(next===null || next>=r.stages.length){r.status='done';r.error='';save(id,r);watching.delete(id);syncWatch();getDispatcher().handoffMeetingTurn?.(id);return;}
         // A build is tested by the Hub before a reviewer sees it.
         if(r.kind==='file' && stage.phase==='build' && r.stages[next]?.after==='review'){
           const decision=gateStep(id,r,step);
@@ -203,13 +203,13 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     }catch(error){logger.error('[delivery] advance:',error);try{const r=read(id);if(r && r.id===expectedRun && !terminal(r)){r.status='paused';r.error=error.message;save(id,r);}}catch(saveError){logger.error('[delivery] could not persist failure:',saveError);sendToRenderer('delivery:changed',{meetingId:id,status:'paused',paused:true,error:saveError.message,label:'工作流记录保存失败'});}}
     finally{busy.delete(id);}
   }
-  function release(id){const lease=owners.get(id);if(!lease)return;ownership.release(lease);owners.delete(id);watching.delete(id);retiring.delete(id);}
-  function retire(id){if(!D.enabled(meeting(id)))return null;const before=read(id);const wasRunning=before?.status==='running';if(before?.status!=='paused')stop(id);retiring.set(id,[...(meeting(id).subSessions || [])]);return {wasRunning,revision:read(id)?.controlRevision || 0};}
+  function release(id){const lease=owners.get(id);if(!lease)return;ownership.release(lease);owners.delete(id);watching.delete(id);retiring.delete(id);syncWatch();}
+  function retire(id){if(!D.enabled(meeting(id)))return null;const before=read(id);const wasRunning=before?.status==='running';if(before?.status!=='paused')stop(id);retiring.set(id,[...(meeting(id).subSessions || [])]);syncWatch();return {wasRunning,revision:read(id)?.controlRevision || 0};}
   // 群聊 ✕ 没关成（负责人 #1099 P0-1）：撤掉退役标记；retire 时在跑、之后没人再动过（版本号没变）的任务，恢复成运行并接着推进。
   function unretire(id,token){
-    retiring.delete(id);if(!D.enabled(meeting(id)))return false;own(id);
-    const r=read(id);if(!r || terminal(r)){return false;}
-    watching.add(id);
+    retiring.delete(id);if(!D.enabled(meeting(id))){syncWatch();return false;}own(id);
+    const r=read(id);if(!r || terminal(r)){syncWatch();return false;}
+    watching.add(id);syncWatch();
     if(token?.wasRunning && r.status==='paused' && (r.controlRevision || 0)===token.revision){r.status='running';r.error='';save(id,r);void advance(id);return true;}
     return false;
   }
@@ -218,6 +218,7 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
       try{release(mid);}catch(error){logger.error('[delivery] release after writer shutdown:',error);}
     }}
     if(id){if(watching.has(id))void advance(id);return;}for(const mid of watching)void advance(mid);
+    syncWatch();
   }
   async function start(id,goal,recipientSids) {
     if(!D.enabled(meeting(id)) || !meeting(id).serialWorkflow.enabled)throw new Error('文件交付工作流未启用');
@@ -231,13 +232,14 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
       stages:JSON.parse(JSON.stringify(cfg.deliveryStages)),steps:[],status:'running',budgetStart:0,createdAt:Date.now(),error:''};
     r.steps.push(D.newStep(r,0));D.prepare(base(id),r,r.steps[0]);
     const dir=path.join(base(id),r.id);fs.writeFileSync(path.join(dir,'任务约定.md'),`# 本次目标\n\n${r.goal}\n\n项目：${r.workspace || '待核实'}\n\n${r.stages.map((s,i)=>`## ${i+1}. ${s.name}\n成员：${s.members.join('、')}；接续：${s.after}\n\n${s.prompt}`).join('\n\n')}`,'utf8');
-    save(id,r);setArmed(id,false);selectStep(id,r.steps[0]);watching.add(id);await advance(id);return status(id);
+    save(id,r);setArmed(id,false);selectStep(id,r.steps[0]);watching.add(id);syncWatch();await advance(id);return status(id);
   }
   function stop(id,{interrupt=false}={}){if(!D.enabled(meeting(id)))return false;own(id);const r=read(id);if(r && !terminal(r)){r.controlRevision=(r.controlRevision || 0)+1;r.status='paused';r.error='用户已暂停，晚到交付只记录，不自动接续';save(id,r);}if(interrupt)getDispatcher().interruptMeetingTurn?.(id,{reason:'user_interrupt',targetSids:meeting(id).subSessions});return true;}
-  function cancel(id){own(id);for(const g of gates.values())if(g.meetingId===id)g.controller.abort();const r=read(id);if(r && !terminal(r)){r.controlRevision=(r.controlRevision || 0)+1;r.status='cancelled';r.error='';save(id,r);}getDispatcher().interruptMeetingTurn?.(id,{reason:'user_interrupt',targetSids:meeting(id).subSessions});return status(id);}
+  function cancel(id){own(id);for(const g of gates.values())if(g.meetingId===id)g.controller.abort();const r=read(id);if(r && !terminal(r)){r.controlRevision=(r.controlRevision || 0)+1;r.status='cancelled';r.error='';save(id,r);}watching.delete(id);syncWatch();getDispatcher().interruptMeetingTurn?.(id,{reason:'user_interrupt',targetSids:meeting(id).subSessions});return status(id);}
   async function resume(id) {
     if(busy.has(id))throw new Error('正在准备派工，请稍后核对');
-    own(id);retiring.delete(id);watching.add(id);let r=read(id);if(!r || terminal(r))throw new Error('没有待继续的任务');
+    own(id);retiring.delete(id);let r=read(id);if(!r || terminal(r)){syncWatch();throw new Error('没有待继续的任务');}
+    watching.add(id);syncWatch();
     // First collect late files under pause. Never replay before reconciling.
     const expectedRun=r.id,revision=r.controlRevision || 0;
     r.status='paused';save(id,r);
@@ -304,9 +306,16 @@ function createDeliveryEngine({meetingManager,sessionManager,getHubDataDir,getDi
     for(const [name,fn] of Object.entries({'delivery:status':id=>status(id),'delivery:start':(id,a)=>start(id,a.userInput,a.recipientSids),'delivery:resume':id=>resume(id),'delivery:continue':(id,a)=>continueWork(id,a.userInput),'delivery:cancel':id=>cancel(id),'delivery:skip':(id,a)=>skip(id,a.memberId),'delivery:arm':id=>setArmed(id,true),'delivery:disarm':id=>setArmed(id,false),'delivery:stop':id=>({ok:stop(id,{interrupt:true})})}))
       ipcMain.handle(name,async(_e,a={})=>{try{return {ok:true,...await (['delivery:start','delivery:resume','delivery:continue','delivery:skip'].includes(name)?action(a.meetingId,()=>fn(a.meetingId,a)):fn(a.meetingId,a))};}catch(error){return {ok:false,error:error.message};}});
   }
-  function startWatching(){suspended=false;if(timer)return;events=require('../../core/task-directory-events').subscribeTaskDirectory(getHubDataDir(),id=>tick(id),logger);timer=setInterval(()=>tick(),2000);timer.unref?.();}
+  function syncWatch(){
+    if(!watchAllowed || suspended || (!watching.size && !retiring.size)){
+      clearInterval(timer);timer=null;events?.dispose();events=null;return;
+    }
+    if(!events)events=require('../../core/task-directory-events').subscribeTaskDirectory(getHubDataDir(),id=>tick(id),logger);
+    if(!timer){timer=setInterval(()=>tick(),2000);timer.unref?.();}
+  }
+  function startWatching(){suspended=false;watchAllowed=true;syncWatch();}
   function freeze(){suspended=true;clearInterval(timer);timer=null;events?.dispose();events=null;}
-  function dispose(){freeze();for(const g of gates.values())g.controller.abort();gates.clear();for(const id of owners.keys()){try{release(id);}catch(e){logger.error('[delivery] release owner:',e);}}owners.clear();watching.clear();retiring.clear();ownership?.close();ownership=null;}
+  function dispose(){watchAllowed=false;freeze();for(const g of gates.values())g.controller.abort();gates.clear();for(const id of owners.keys()){try{release(id);}catch(e){logger.error('[delivery] release owner:',e);}}owners.clear();watching.clear();retiring.clear();ownership?.close();ownership=null;}
   return {setArmed,skip:(id,memberId,opts)=>action(id,()=>skip(id,memberId,opts)),start:(id,goal)=>action(id,()=>start(id,goal)),status,stop,cancel,retire,unretire,resume:id=>action(id,()=>resume(id)),continueWork:(id,text)=>action(id,()=>continueWork(id,text)),tick,registerIpc,startWatching,freeze,dispose,handles:id=>D.enabled(meeting(id)),isBusy:id=>{const r=read(id);return !!r && !terminal(r);}};
 }
 module.exports={createDeliveryEngine};

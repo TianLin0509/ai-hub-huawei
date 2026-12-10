@@ -1,6 +1,6 @@
 'use strict';
 
-const NAMES = { claude: 'Claude', codex: 'Codex', deepseek: 'DeepSeek', tokenPlan: 'Token Plan', antigravity: 'Antigravity' };
+const NAMES = { claude: 'Claude', codex: 'Codex', deepseek: 'DeepSeek', antigravity: 'Antigravity' };
 // User decision 2026-10-25: the footer shows only the Gemini models' weekly window; other
 // model groups and the 5h window stay in the hover details.
 function antigravityMetrics(data) {
@@ -37,17 +37,16 @@ function createSidebarAccountUsage({ document, root, refresh, formatAge, formatB
   const codexRow = el('div', 'sidebar-quota-codex', pair);
   const entries = {};
   function createEntry(provider, key, profileId = '') {
-    const row = el('button', 'sidebar-quota-provider', provider === 'claude' ? claudeRow : provider === 'codex' ? codexRow : ['tokenPlan', 'antigravity'].includes(provider) ? quota : pair);
+    const row = el('button', 'sidebar-quota-provider', provider === 'claude' ? claudeRow : provider === 'codex' ? codexRow : provider === 'antigravity' ? quota : pair);
     row.type = 'button';
     row.dataset.provider = provider;
     row.dataset.profileId = profileId;
-    const icon = el('span', 'sidebar-quota-icon ' + (provider === 'tokenPlan' ? 'token-plan-icon' : 'ai-logo logo-' + (provider === 'antigravity' ? 'gemini' : provider)), row,
-      provider === 'tokenPlan' ? 'T' : '');
+    const icon = el('span', 'sidebar-quota-icon ai-logo logo-' + (provider === 'antigravity' ? 'gemini' : provider), row, '');
     icon.setAttribute('aria-hidden', 'true');
     el('span', 'sidebar-quota-name', row, NAMES[provider]);
     const account = el('span', 'sidebar-quota-account', row);
     const metrics = el('span', 'sidebar-quota-metrics', row);
-    const windows = provider === 'antigravity' ? ['gemini'] : ['claude','codex'].includes(provider) ? ['5h', '7d'] : provider === 'tokenPlan' ? ['7d'] : ['balance'];
+    const windows = provider === 'antigravity' ? ['gemini'] : ['claude','codex'].includes(provider) ? ['5h', '7d'] : ['balance'];
     const cells = {};
     function addCell(window, label) {
       const cell = el('span', 'sidebar-quota-metric', metrics); cell.dataset.window = window;
@@ -94,15 +93,11 @@ function createSidebarAccountUsage({ document, root, refresh, formatAge, formatB
         account.textContent = ['claude','codex','antigravity'].includes(provider) ? String(index + 1) : '';
         if (account.dataset) account.dataset.no = account.textContent;
         const state = profileId ? { error: data.error, inFlight: data.inFlight } : states[provider] || {};
-        row.dataset.freshness = provider === 'tokenPlan' && data.lastSeen
-          ? (now - data.lastSeen > 600000 || state.error ? 'stale' : 'fresh') : state.error ? 'stale' : freshness(data.lastSeen);
+        row.dataset.freshness = state.error ? 'stale' : freshness(data.lastSeen);
         const age = formatAge(data.lastSeen);
-        const tokenReset = provider === 'tokenPlan' && (data.usage7d || data.usage30d)?.resetsAt;
-        const resetTip = tokenReset && Number.isFinite(new Date(tokenReset).getTime())
-          ? '重置：' + new Date(tokenReset).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) + ' 北京时间' : '';
         const status = state.inFlight ? '刷新中…' : state.error ? '刷新失败：' + state.error
           : state.result ? state.result.fresh ? '已取得新数据' : '未取得新数据，保留旧值' : '';
-        row.title = [NAMES[provider], data.profileLabel, data.apiKey ? 'API 登录，无订阅额度' : '', age, status, resetTip].filter(Boolean).join(' · ');
+        row.title = [NAMES[provider], data.profileLabel, data.apiKey ? 'API 登录，无订阅额度' : '', age, status].filter(Boolean).join(' · ');
         row.title = '点击刷新 · ' + row.title;
         if (provider === 'antigravity') {
           const details = (data.groups || []).flatMap(g => ['usage5h','usage7d'].filter(k => g[k]).map(k => `${g.label} ${k === 'usage5h' ? '5小时' : '周'}剩余 ${Math.round(remainingPercent(g[k]))}% · 重置 ${g[k].resetsAt ? new Date(g[k].resetsAt).toLocaleString() : '未知'}`));
@@ -121,18 +116,14 @@ function createSidebarAccountUsage({ document, root, refresh, formatAge, formatB
               + ' · 点击刷新 ' + NAMES[provider] + (status ? ' · ' + status : '');
             if (provider === 'antigravity') cell.cell.title += '\n' + row.title;
           } else {
-            // Token Plan 单格自适应：服务端给周窗口就用周，改给月窗口就跟随月。
             const observation = provider === 'antigravity' ? agyMetrics[window]?.usage
-              : provider === 'tokenPlan' ? (data.usage7d || data.usage30d || null)
               // 5h 窗口不可能在 5 小时以后才重置；旧版本把 Codex 周窗口误记成 5h 的缓存在这里丢掉。
               : provider === 'codex' && window === '5h' && new Date(data.usage5h?.resetsAt).getTime() > now + 5.5 * 3600_000 ? null
               : data['usage' + window];
-            const windowLabel = provider === 'antigravity' ? agyMetrics[window]?.label || '7d' : provider === 'tokenPlan'
-              ? (data.usage7d ? '7d' : data.usage30d ? '30d' : window) : window;
+            const windowLabel = provider === 'antigravity' ? agyMetrics[window]?.label || '7d' : window;
             cell.cell.dataset.period = windowLabel;
             const pct = remainingPercent(observation);
-            cell.value.textContent = pct === null ? (provider === 'tokenPlan' && data.needsLogin ? '需登录' : '—')
-              : (provider === 'tokenPlan' ? pct.toFixed(2) : Math.round(pct)) + '%';
+            cell.value.textContent = pct === null ? '—' : Math.round(pct) + '%';
             cell.fill.style.width = (pct ?? 0) + '%';
             // Codex 订阅没有 5 小时窗口，服务端不给数据时整格隐藏，省出底栏空间。
             cell.cell.hidden = provider === 'codex' && window === '5h' && !observation;

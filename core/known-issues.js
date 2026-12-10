@@ -106,6 +106,15 @@ const KNOWN_ISSUES = [
   // 「约 N 秒后 CodeAgent 就退出了（退出码 1），未生成签名日志」；反馈 11e4dff3 等 3 人 5 条）：多半是账号本身用不了，
   // 签名探测里 CodeAgent 说没有可用模型（signerInitFailureMessage CLI_MODEL_REJECTED）、或读模型清单时 serve 给的是空清单
   // （main/ipc/session-handlers.js 经 codeagent-model-probe describeEmptyModels）：多半是账号没开通内置模型权限，
+  // CodeAgent 会话里一问就被拒：账号没有 CodeAgent 模型权限，或部门管控了外部模型（core/codeagent-screen-error.js 公司版提示
+  // NO_ACCESS_LINE / POLICY_LINE；2026-12-11 WeLink 5 人反馈「每次都提示申请 CodeAgent 权限」）。主按钮就地改用免费模型，申请权限只作补充。
+  // 只认 Hub 自己写的这两句开头（公开版不写这两句，自然不命中）。
+  { id: 'codeagent-session-no-access', areas: ['codeagent', 'session', 'hub-alert', 'notice'],
+    test: /^(你的账号暂无 CodeAgent 权限|部门不让 CodeAgent 用外部模型（公司侧的模型管控）)，可先用免费模型/m,
+    title: m => `${m[1]}，可先用免费模型`,
+    fix: '点「改用免费模型」：Hub 接上免费模型（没领过就用 w3 一键领），打开新建会话并选好免费模型，点「创建会话」就能接着用。要用 CodeAgent 自己的模型，再找本部门负责人申请权限。',
+    action: USE_FREE,
+    more: [{ label: '打开自有 API', act: 'known:open-company-api' }] },
   { id: 'codeagent-no-model', areas: ['company-proxy', 'session-create', 'codeagent', 'model-service', 'hub-alert', 'notice'],
     test: /CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/,
     title: 'CodeAgent 账号没有可用模型',

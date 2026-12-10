@@ -13,10 +13,10 @@
 const DEFAULT_MODE = 'bypassPermissions';
 
 const MODES = Object.freeze({
-  bypassPermissions: { label: '完全放开', desc: 'AI 直接执行命令、改删文件，不再问你，速度最快。' },
-  acceptEdits: { label: '自动改文件', desc: '改文件直接做；运行命令前先问你。' },
-  default: { label: '每步确认', desc: '改文件、运行命令前都先问你。' },
-  plan: { label: '只讨论不改', desc: '计划模式：只读代码、出方案，不改文件、不执行命令。' },
+  bypassPermissions: { label: '完全放行', desc: 'AI 直接执行命令、改删文件，不再问你，速度最快。' },
+  acceptEdits: { label: '自动编辑', desc: '改文件直接做；运行命令前先问你。' },
+  default: { label: '编辑前确认', desc: '改文件、运行命令前都先问你。' },
+  plan: { label: '只读', desc: '计划模式：只读代码、出方案，不改文件、不执行命令。' },
   auto: { label: '自动判断', desc: '由公司安全分类器自动批准或拒绝，危险操作会被拦下。' },
 });
 
@@ -53,12 +53,12 @@ const REASONS = Object.freeze({
   claude: Object.freeze({ auto: 'Claude Code 的自动判断每步要多调一次分类器、另外计费，Hub 不开放。' }),
   codex: Object.freeze({
     acceptEdits: 'Codex 在 Windows 上没有「只放开改文件」的工作区沙箱，做不到改文件不问、命令要问。',
-    plan: 'Codex 没有只讨论不改的启动参数。',
+    plan: 'Codex 没有「只读」档的启动参数。',
     auto: '自动判断是 CodeAgent 的公司安全分类器，Codex 没有。',
   }),
   codeagent: Object.freeze({}),
   'deepseek-acp': Object.freeze({
-    plan: 'DSH 的计划模式启动时进不去：会话里输入 /plan 或按 Shift+Tab 切到「只讨论不改」。',
+    plan: 'DSH 的计划模式启动时进不去：会话里输入 /plan 或按 Shift+Tab 切到「只读」。',
     auto: 'DSH 的自动审查还只是实验功能，终端版没有；自动判断是 CodeAgent 的公司安全分类器。',
   }),
   pi: Object.freeze({ auto: '自动判断是 CodeAgent 的公司安全分类器，pi 没有。' }),
@@ -73,7 +73,7 @@ const LIVE_SWITCH = Object.freeze({
   kimi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   pi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   qwen: '卡片方式的会话可以在输入框下方的「权限」里当场换档（收紧时按原会话重启几秒，聊天记录接着用）；终端里按 Shift+Tab 轮换，Hub 恢复或重启这个会话时回到选的档。',
-  'deepseek-acp': '已开的会话不受影响：以保守档启动的终端会话可点进终端按 Shift+Tab 在「每步确认 / 自动改文件 / 只讨论不改」间轮换（不用重启）；完全放开启动的会话和卡片方式要新建会话才能换档。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
+  'deepseek-acp': '已开的会话不受影响：以保守档启动的终端会话可点进终端按 Shift+Tab 在「编辑前确认 / 自动编辑 / 只读」间轮换（不用重启）；完全放行启动的会话和卡片方式要新建会话才能换档。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
 });
 
 function baseKind(kind) { return String(kind || '').replace(/-resume$/, ''); }
@@ -103,7 +103,7 @@ const DESC_BY_KIND = Object.freeze({
   kimi: Object.freeze({ acceptEdits: '改文件直接做；运行命令前先问你（真实终端里由 Kimi 判断：常规命令直接跑，敏感操作才问）。' }),
   codex: Object.freeze({ default: '要改文件、运行命令时先问你（只读沙箱 + 按需批准）；批准的那一步按本机权限执行。' }),
   'deepseek-acp': Object.freeze({
-    acceptEdits: '工作目录内改文件、跑命令直接做（命令在沙箱里跑）；要动工作目录以外时先问你。DSH 要给工作目录和临时目录加权限标记：若报「grant failed」（部分 D 盘目录不允许），请改用「每步确认」。',
+    acceptEdits: '工作目录内改文件、跑命令直接做（命令在沙箱里跑）；要动工作目录以外时先问你。DSH 要给工作目录和临时目录加权限标记：若报「grant failed」（部分 D 盘目录不允许），请改用「编辑前确认」。',
     default: '只读沙箱：看代码不问；要改文件、跑会改东西的命令时先问你「允许一次 / 拒绝」。',
   }),
 });
@@ -115,7 +115,7 @@ function unsupportedReason(kind, mode) {
   const table = Object.hasOwn(REASONS, baseKind(kind)) ? REASONS[baseKind(kind)] : null;
   const own = table && Object.hasOwn(table, mode) ? table[mode] : '';
   if (own) return own;
-  if (!supportsSwitch(kind)) return `这个工具${UNSUPPORTED_NOTE}权限模式，始终完全放开。`;
+  if (!supportsSwitch(kind)) return `这个工具${UNSUPPORTED_NOTE}权限模式，始终完全放行。`;
   return mode === 'auto' ? GENERIC_AUTO : '这个工具没有这一档。';
 }
 

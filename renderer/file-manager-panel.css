@@ -576,3 +576,7 @@
   .fm-disclosure { transition: none; }
   .fm-node.fm-flash { animation: none; background: rgba(var(--rgb-success), .12); }
 }
+
+/* 标题栏工作目录小菜单（Issue #1008）：顶上一行完整路径，可选中、长路径折行 */
+.crumb-workspace-path { padding: 2px 8px 6px; color: var(--text-primary); font-size: 12px; line-height: 1.5; word-break: break-all; user-select: text; }
+.crumb-workspace-err { padding: 2px 8px 4px; color: var(--mark-red); font-size: 11.5px; line-height: 1.5; word-break: break-all; }

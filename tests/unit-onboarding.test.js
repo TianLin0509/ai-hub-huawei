@@ -356,7 +356,7 @@ test('精简准备结束：走免费模型（key 线）且模型就绪 → 启�
   assert.equal(ob.LAST_KIND_KEY, require('../renderer/codeagent-preference').LAST_KIND_KEY);
 });
 
-test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类型前先做权限迁移，全新用户仍是 fresh、不被补成完全放开', () => {
+test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类型前先做权限迁移，全新用户仍是 fresh、不被补成完全放行', () => {
   const ob = require('../renderer/onboarding');
   const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
   const plan = ['key', 'tool'];

@@ -177,12 +177,12 @@ test('审查 2b：软压缩的 notify 真把 noticeKind 带出去', async () => 
   assert.match(body, /const notice = \(sessionId, message, level = 'info', noticeKind\) => \{\s*try \{ notify\?\.\(sessionId, message, level, noticeKind\); \} catch \{\}/);
 });
 
-test('审查 3：「只讨论不改」等权限模式没生效的提示显式 blocking（不被「版本」字样静默）', () => {
+test('审查 3：「只读」等权限模式没生效的提示显式 blocking（不被「版本」字样静默）', () => {
   const sm = src('core/session-manager.js');
   const hits = sm.match(/persistent: true, noticeKind: 'blocking',\s*message: codeAgentPermissionDroppedMessage\(/g) || [];
   assert.equal(hits.length, 2, '首次启动与重启两处');
   const { g } = gate();
-  const text = '本机 CodeAgent 版本较旧，不认启动参数 --permission-mode，所选「只讨论不改」没有生效，会话按 CodeAgent 自己的设置运行。';
+  const text = '本机 CodeAgent 版本较旧，不认启动参数 --permission-mode，所选「只读」没有生效，会话按 CodeAgent 自己的设置运行。';
   assert.equal(g.decide({ level: 'warning', message: text }).show, false, '不带标记会被静默——所以必须显式标');
   assert.equal(g.decide({ level: 'warning', message: text, noticeKind: 'blocking' }).show, true);
 });

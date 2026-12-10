@@ -52,6 +52,8 @@ function initialStatus(persisted = {}) {
     lastConfirmedAt: Number(p.lastConfirmedAt) || 0,
     xgate: XGATE.includes(p.xgate) && (p.xgate !== 'on' || p.xgateVerified === true) ? p.xgate : 'unknown',
     xgateAt: Number(p.xgateAt) || 0,
+    // 门户/单点 Cookie 最早过期时刻（毫秒，只是时间，不含凭据；按需确认据此免开 Edge，2026-12-10）。
+    ssoExpiresAt: p.paused !== true && Number.isFinite(Number(p.ssoExpiresAt)) && Number(p.ssoExpiresAt) > 0 ? Number(p.ssoExpiresAt) : 0,
     reason: p.paused === true ? 'signed-out' : '',
     busySince: 0,
   };
@@ -60,7 +62,7 @@ function initialStatus(persisted = {}) {
 // 只把可以落盘的字段挑出来（没有任何凭据）。
 function persistable(s) {
   return { paused: !!s.paused, logoutIncomplete: !!s.logoutIncomplete, lastConfirmedAt: s.lastConfirmedAt || 0,
-    xgate: s.xgate, xgateAt: s.xgateAt || 0, xgateVerified: s.xgate === 'on' };
+    xgate: s.xgate, xgateAt: s.xgateAt || 0, xgateVerified: s.xgate === 'on', ssoExpiresAt: s.ssoExpiresAt || 0 };
 }
 
 // 状态机：返回新对象，不改入参。非法动作原样返回。
@@ -77,7 +79,7 @@ function reduce(s, a) {
     case 'result': {
       const next = { ...s, busySince: 0, reason: a.reason || '', freeMB: a.freeMB, retryAction: a.retryAction };
       if (a.outcome === 'ok') { next.state = 'ok'; next.lastConfirmedAt = a.at || Date.now(); next.reason = ''; }
-      else if (a.outcome === 'need-login') { next.state = 'need-login'; if (!next.reason) next.reason = s.lastConfirmedAt ? 'expired' : 'not-logged-in'; }
+      else if (a.outcome === 'need-login') { next.state = 'need-login'; next.ssoExpiresAt = 0; if (!next.reason) next.reason = s.lastConfirmedAt ? 'expired' : 'not-logged-in'; }
       else { next.state = 'error'; if (!next.reason) next.reason = 'edge-failed'; }
       // 出错时沿用的旧结论不算新证据，不刷新时间（3 小时复查按它算，2026-12-08）。
       // xgateKept：沿用已确认的「免密开着」（这次没新证据也没反证，2026-12-09），时间仍记最后一次真确认的时刻。
@@ -85,7 +87,7 @@ function reduce(s, a) {
       return next;
     }
     case 'logout':
-      return { ...s, state: 'need-login', paused: true, logoutIncomplete: true, reason: 'signed-out', freeMB: undefined, retryAction: undefined, busySince: 0, lastConfirmedAt: 0 };
+      return { ...s, state: 'need-login', paused: true, logoutIncomplete: true, reason: 'signed-out', freeMB: undefined, retryAction: undefined, busySince: 0, lastConfirmedAt: 0, ssoExpiresAt: 0 };
     case 'resume':
       return s.paused ? { ...s, paused: false, reason: s.reason === 'signed-out' ? '' : s.reason } : s;
     default:

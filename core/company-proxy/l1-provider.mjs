@@ -14,6 +14,13 @@ const headerText = value => typeof value === 'string' && value.length > 0 && val
 const publicErrors=new WeakSet();
 function error(code,status=502) { const result=new Error(code);result.name='PersonalL1ProviderError';result.code=code;result.status=status;Object.freeze(result);publicErrors.add(result);return result; }
 function check(condition,code='L1_CONFIGURATION_INVALID',status=500) { if (!condition) throw error(code,status); }
+// 用户消息带内联图片（只来自 Hub 的读图转述，adapters.mjs chatText）：只收文字段和 data:image 段两种形状，其余照旧拒收。
+const IMAGE_DATA_URL=/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+function imageParts(content) {
+  return Array.isArray(content)&&content.length>0&&content.length<=32&&content.some(p=>p?.type==='image_url')&&content.every(p=>
+    (object(p)&&p.type==='text'&&typeof p.text==='string'&&Object.keys(p).length===2)
+    ||(object(p)&&p.type==='image_url'&&Object.keys(p).length===2&&object(p.image_url)&&Object.keys(p.image_url).length===1&&typeof p.image_url.url==='string'&&IMAGE_DATA_URL.test(p.image_url.url)));
+}
 function fields(value,allowed,code) { check(object(value)&&Object.keys(value).every(key=>allowed.includes(key)),code,422); }
 function discardResponse(value,notify) {
   try { Promise.resolve(value?.body?.cancel()).catch(()=>notify('L1_RESPONSE_CLEANUP_FAILED')); }
@@ -55,7 +62,7 @@ function requestBody(body,modelMap,experimentalNativeThinking,experimentalCodexC
   for(const message of body.messages){
     fields(message,['role','content','tool_calls','tool_call_id','name','reasoning_content'],'L1_MESSAGE_FIELD_UNVERIFIED');
     check(['system','user','assistant','tool'].includes(message.role),'L1_MESSAGE_ROLE_UNVERIFIED',422);
-    check(typeof message.content==='string'||(message.role==='assistant'&&message.content==null&&Array.isArray(message.tool_calls)), 'L1_MESSAGE_CONTENT_UNVERIFIED',422);
+    check(typeof message.content==='string'||(message.role==='assistant'&&message.content==null&&Array.isArray(message.tool_calls))||(message.role==='user'&&imageParts(message.content)), 'L1_MESSAGE_CONTENT_UNVERIFIED',422);
     // Q2 r7: historical assistant reasoning is a plain string alongside tool_calls.
     if(own(message,'reasoning_content'))check(message.role==='assistant'&&typeof message.reasoning_content==='string','L1_REASONING_REPLAY_INVALID',422);
     if(own(message,'name'))check(typeof message.name==='string','L1_MESSAGE_INVALID',422);

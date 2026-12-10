@@ -50,6 +50,12 @@
 .wcx-btn:focus-visible{outline:2px solid var(--b);outline-offset:1px}
 .wcx-err{padding:8px 12px;border-radius:8px;background:var(--rs);color:var(--r);font-size:12.5px}
 .wcx-note{margin:0;color:var(--t2);font-size:12.5px}
+/* C12：右卡「当前线路」一行；第 3 步下面「改用免费模型」的进度和失败（原因 + 下一步按钮） */
+.wcx-route{margin:0;font-size:12.5px;color:var(--hw-text-1);line-height:1.5}
+.wcx-route[data-route="gateway"]{color:var(--g)}
+.wcx-free{margin-top:4px;font-size:12.5px;color:var(--t2);line-height:1.5}
+.wcx-free.wcx-err{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:6px 10px;color:var(--r)}
+.wcx-free.wcx-err button{flex:none}
 :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation > #btn-weclaw > .btn-label{font-size:10.5px;letter-spacing:-.4px;text-overflow:clip}
 
 /* Hint shown on forum/attendance pages when the old route is stuck on login and the assistant app is installed. */

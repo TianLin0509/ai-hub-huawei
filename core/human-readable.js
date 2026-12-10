@@ -237,7 +237,7 @@ const FIELD_LABELS = {
 };
 const VALUE_LABELS = {
   'on-request': '需要时问你', 'on-failure': '失败时问你', never: '从不问', untrusted: '除安全命令外都问',
-  'workspace-write': '只能写工作目录', 'read-only': '只读', 'danger-full-access': '完全放开',
+  'workspace-write': '只能写工作目录', 'read-only': '只读', 'danger-full-access': '完全放行',
   ready: '就绪', idle: '空闲', failed: '失败', running: '运行中', completed: '完成', connected: '已连接', disconnected: '未连接',
   low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高', true: '是', false: '否',
 };

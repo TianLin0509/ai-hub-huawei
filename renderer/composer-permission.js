@@ -38,6 +38,9 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
 
   let pendingBypass = false;
   let pendingNew = null; // 「用新权限新建会话」等确认的档位
+  let pendingFail = null; // Claude 卡片按新档重启没切成：{ mode, previous, message }，给「重试」「保持原档」
+  let disposed = false; // 输入栏重建、切会话后拆掉的选择框：迟到的回包不再展开确认框（复审 P2-1）
+  let pendingTerminal = null; // Issue #1005：后台终端开着，等用户点「关掉后台终端并切换」的 { mode, message }
   const sid = () => getSession()?.id || sessionId;
   const busyNow = () => inflight.get(sid()) || null;
   const memberCheck = typeof isMember === 'function' ? s => isMember(s?.id || sessionId) : null;
@@ -50,7 +53,7 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     if (!show) { if (!menu.hidden) close(); return; }
     const info = sw.menuFor(session, { isMember: memberCheck });
     const busy = busyNow();
-    const text = busy ? `权限 · ${busy.newSession ? '新建中…' : '切换中…'}` : `权限 · ${info.currentLabel}`;
+    const text = busy ? `权限 · ${busy.newSession ? '新建中…' : busy.restart ? '正在重启以切换…' : '切换中…'}` : `权限 · ${info.currentLabel}`;
     if (chip.dataset.rawLabel !== text) { chip.dataset.rawLabel = text; chip.textContent = text; }
     chip.dataset.mode = info.current;
     chip.dataset.route = info.route;
@@ -58,10 +61,25 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     chip.setAttribute('aria-label', '权限：' + info.currentLabel);
     chip.title = busy ? `正在${busy.newSession ? '用' : '切到'}「${busy.label}」${busy.newSession ? '新建会话' : ''}…`
       : info.enabled ? `当前权限：${info.currentLabel}。点开切换` : `当前权限：${info.currentLabel}。${info.reason}`;
-    if (!menu.hidden && !pendingBypass && !pendingNew) paint(info);
+    if (!menu.hidden && !pendingBypass && !pendingNew && !pendingFail && !pendingTerminal) paint(info);
   }
 
   function paint(info = sw.menuFor(getSession(), { isMember: memberCheck })) {
+    if (pendingTerminal) {
+      const label = modes.MODES[pendingTerminal.mode]?.label || pendingTerminal.mode;
+      menu.innerHTML = `<div class="cs-confirm"><div class="cs-title">切到「${esc(label)}」要先关掉后台终端</div>`
+        + `<p>${esc(pendingTerminal.message)}</p><p>只关这个会话自己的后台终端，聊天记录不受影响；之后再点「后台」会按新权限重新打开。</p>`
+        + `<div class="cs-actions"><button type="button" class="cs-cancel">取消</button><button type="button" class="cs-go" data-close-terminal="${esc(pendingTerminal.mode)}">关掉后台终端并切换</button></div></div>`;
+      return;
+    }
+    if (pendingFail) {
+      const label = modes.MODES[pendingFail.mode]?.label || pendingFail.mode;
+      const keep = modes.MODES[pendingFail.previous]?.label || pendingFail.previous;
+      menu.innerHTML = `<div class="cs-confirm"><div class="cs-title">没切到「${esc(label)}」</div><p>${esc(pendingFail.message)}</p>`
+        + `<div class="cs-actions"><button type="button" class="cs-cancel" data-keep="1">保持原档（${esc(keep)}）</button>`
+        + `<button type="button" class="cs-go" data-go="${esc(pendingFail.mode)}" data-retry="1">重试</button></div></div>`;
+      return;
+    }
     if (pendingNew) {
       const label = modes.MODES[pendingNew]?.label || pendingNew;
       const risk = pendingNew === 'bypassPermissions' ? `<p>${esc(modes.BYPASS_RISK)}</p>` : '';
@@ -71,7 +89,7 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
       return;
     }
     if (pendingBypass) {
-      menu.innerHTML = `<div class="cs-confirm"><div class="cs-title">切到「完全放开（bypass）」</div><p>${esc(modes.BYPASS_RISK)}</p>`
+      menu.innerHTML = `<div class="cs-confirm"><div class="cs-title">切到「完全放行（bypass）」</div><p>${esc(modes.BYPASS_RISK)}</p>`
         + '<div class="cs-actions"><button type="button" class="cs-cancel">取消</button><button type="button" class="cs-go" data-go="bypassPermissions">仍然切换</button></div></div>';
       return;
     }
@@ -85,12 +103,12 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
         + `<span class="cs-desc">${esc(o.desc)}</span></span></button>`;
     }).join('');
     const busy = busyNow();
-    const note = busy ? `正在${busy.newSession ? '用' : '切到'}「${esc(busy.label)}」${busy.newSession ? '新建会话' : ''}，已用 ${Math.max(0, Math.round((Date.now() - busy.startedAt) / 1000))} 秒…`
+    const note = busy ? `正在${busy.newSession ? '用' : busy.restart ? '重启以切到' : '切到'}「${esc(busy.label)}」${busy.newSession ? '新建会话' : ''}，已用 ${Math.max(0, Math.round((Date.now() - busy.startedAt) / 1000))} 秒…`
       : esc(newHere ? info.note : info.newSession ? info.reason : info.note);
     menu.innerHTML = head + items + `<div class="cs-note">${note}</div>`;
   }
 
-  function close() { menu.hidden = true; pendingBypass = false; pendingNew = null; chip.setAttribute('aria-expanded', 'false'); }
+  function close() { menu.hidden = true; pendingBypass = false; pendingNew = null; pendingFail = null; pendingTerminal = null; chip.setAttribute('aria-expanded', 'false'); }
 
   async function runBusy(entry, work) {
     const key = sid();
@@ -109,16 +127,33 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     }
   }
 
-  async function apply(mode) {
+  // closeTerminal：用户点了「关掉后台终端并切换」（Issue #1005），后端先关这个会话的后台终端再切。
+  async function apply(mode, { closeTerminal = false } = {}) {
     const session = getSession();
     const label = modes.MODES[mode]?.label || mode;
-    const result = await runBusy({ mode, label }, () => (invokeSwitch || (request => ipcRenderer.invoke('session:set-permission-mode', request)))({ sessionId: session?.id || sessionId, mode }));
+    // 要按新档重启的（终端会话、Claude 卡片切到完全放行）：按钮显示「正在重启以切换…」，几秒钟。
+    const restart = !!session && sw.routeFor(session, { mode }).route === 'restart';
+    const request = { sessionId: session?.id || sessionId, mode, ...(closeTerminal ? { closeTerminal: true } : {}) };
+    const result = await runBusy({ mode, label, restart }, () => (invokeSwitch || (req => ipcRenderer.invoke('session:set-permission-mode', req)))(request));
     if (result?.ok) {
       const when = result.unchanged ? '本来就是这一档' : result.appliesOn === 'next-turn' ? '从下一条消息起生效' : result.route === 'restart' ? '会话已按新档重启，聊天记录接着用' : '已生效';
-      notify(`权限已切到「${label}」：${when}`, 'success');
-    } else if (result?.error === 'not-ready' || result?.error === 'exited') {
+      notify(`${result.terminalClosed ? '已关掉后台终端，' : ''}权限已切到「${label}」：${when}`, 'success');
+    } else if (result?.error === 'terminal-open' && !closeTerminal && !disposed) {
+      // 后台终端开着：就地在选择框里给一键「关掉后台终端并切换」，不只丢一句让用户自己去找终端在哪。
+      pendingTerminal = { mode, message: result.message || '这个会话的后台终端正开着' };
+      paint();
+      menu.hidden = false;
+      chip.setAttribute('aria-expanded', 'true');
+    } else if (!result?.retry && (result?.error === 'not-ready' || result?.error === 'exited')) {
       // 已按新档重启、只是 CLI 还没准备好接收输入：档已经换了，提示去终端看一眼，不说「没有切换」。
       notify(result.message, 'warning');
+    } else if (result?.retry) {
+      // Claude 卡片按新档重启没切成：原因写在选择框里，就地给「重试」「保持原档」（审查 C3 P1-1）。
+      notify('权限没有切换：' + (result.message || '后端没有确认'), 'error');
+      pendingFail = { mode: result.retry.mode || mode, previous: result.retry.previous, message: result.message || '' };
+      paint();
+      menu.hidden = false;
+      chip.setAttribute('aria-expanded', 'true');
     } else {
       notify('权限没有切换：' + (result?.timeout ? '切换超时，' : '') + (result?.message || '后端没有确认'), 'error');
     }
@@ -136,14 +171,18 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
   chip.addEventListener('click', event => {
     event.preventDefault();
     if (!menu.hidden) { close(); return; }
-    pendingBypass = false; pendingNew = null;
+    pendingBypass = false; pendingNew = null; pendingFail = null; pendingTerminal = null;
     paint();
     menu.hidden = false;
     chip.setAttribute('aria-expanded', 'true');
   });
   menu.addEventListener('click', event => {
-    if (event.target.closest('.cs-cancel')) { pendingBypass = false; pendingNew = null; paint(); return; }
+    if (event.target.closest('[data-keep]')) { close(); return; }
+    if (event.target.closest('.cs-cancel')) { pendingBypass = false; pendingNew = null; pendingTerminal = null; paint(); return; }
+    if (event.target.closest('[data-retry]')) { const mode = pendingFail?.mode; pendingFail = null; if (mode && !busyNow()) void apply(mode); return; }
     if (busyNow()) return;
+    const closeGo = event.target.closest('[data-close-terminal]');
+    if (closeGo) { const mode = closeGo.getAttribute('data-close-terminal'); pendingTerminal = null; void apply(mode, { closeTerminal: true }); return; }
     const info = sw.menuFor(getSession(), { isMember: memberCheck });
     const create = event.target.closest('[data-new]');
     if (create) {
@@ -178,7 +217,7 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     update,
     apply,
     createWith,
-    dispose() { mounted.delete(entry); doc.removeEventListener('pointerdown', outside, true); composer.removeEventListener('keydown', key); },
+    dispose() { disposed = true; mounted.delete(entry); doc.removeEventListener('pointerdown', outside, true); composer.removeEventListener('keydown', key); },
   };
 }
 

@@ -1173,7 +1173,14 @@ class CodeAgentServeClient extends EventEmitter {
         if (this.pending && !this.pending.staleTail) {
           this.pending.sawBusy = true;
           if (p.error?.name === 'MessageAbortedError' || p.result === 'aborted') this.pending.cancelled = true;
-          else this.pending.error = p.error?.message || p.error?.name || 'CodeAgent 执行出错';
+          else {
+            const raw = p.error?.message || p.error?.name || 'CodeAgent 执行出错';
+            // 卡片模式（默认）同样认出「账号没有 CodeAgent 权限 / 部门管控外部模型」，公司版改写成结论 + 原话，
+            // 状态行与卡片据此给「改用免费模型」（复审 P0-1；读屏路径见 core/codeagent-screen-error.js）。
+            let described = null;
+            try { described = require('./codeagent-screen-error').describeNoAccessError(raw, { name: p.error?.name || 'SessionRequestError' }); } catch { described = null; }
+            this.pending.error = described || raw;
+          }
         }
         break;
       case 'message.updated': this.onMessage(p.info); break;

@@ -1366,3 +1366,60 @@ test('启动时沿用上次存盘的结论：文件没动、1 小时内试跑过
   await third.locate('kimi', { fresh: true, reason: 'open' });
   assert.ok(sb.calls.length > before, '用户主动打开检测时照样真跑');
 });
+
+test('包4#3 关闭态：start() 不挂定时 recheck/poll setInterval，首检完成后 0 常驻定时器', async t => {
+  const sb = sandbox(t);
+  sb.native(path.join(sb.home, '.local', 'bin', 'kimi.exe'), '0.27.0');
+  const origSetInterval = global.setInterval;
+  let intervalCalls = 0;
+  global.setInterval = (...args) => { intervalCalls += 1; return origSetInterval(...args); };
+  t.after(() => { global.setInterval = origSetInterval; });
+
+  const loc = sb.locator();
+  t.after(() => loc.stop());
+  loc.start({ startupDelayMs: 5 });
+  assert.equal(intervalCalls, 0, 'start() 不得注册任何 setInterval');
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(loc.timers.length, 0, '启动首检完成后 0 定时器残留');
+});
+
+test('包4#3 事件触发：打开设置页、建会话失败、CLI 指纹变化均按需重查', async t => {
+  const sb = sandbox(t);
+  const exe = sb.native(path.join(sb.home, '.local', 'bin', 'claude.exe'), '2.1.322 (Claude Code)');
+  let clock = Date.now();
+  const loc = sb.locator({ now: () => clock, enabled: id => id === 'claude' || id === 'kimi' });
+  const probesFor = file => sb.calls.filter(c => c.command.toLowerCase() === file.toLowerCase()).length;
+
+  // 1) 首次定位 ok
+  assert.equal((await loc.locate('claude', { fresh: true })).verdict, 'ok');
+  const baseProbes = probesFor(exe);
+  assert.ok(baseProbes >= 1);
+
+  // 2) 未变化时打开设置页：已 ok 的 CLI 不白跑 --version；未找到的 kimi 会检查
+  clock += 10_000;
+  await loc.recheckOnSettingsOpen();
+  assert.equal(probesFor(exe), baseProbes, '文件未变时开设置页不重跑 claude --version');
+
+  // 3) 后装 kimi，打开设置页立刻发现
+  const kimiExe = sb.native(path.join(sb.home, '.local', 'bin', 'kimi.exe'), '0.29.0');
+  clock += 10_000;
+  await loc.recheckOnSettingsOpen();
+  assert.equal(loc.peek('kimi').verdict, 'ok', '后装 CLI 开设置页即可查出');
+  assert.ok(probesFor(kimiExe) >= 1);
+
+  // 4) CLI 原地升级（指纹变了）：即使在 2 分钟缓存 TTL 内，locate({ fresh: false }) 也立即重查
+  const later = new Date(Date.now() + 120_000);
+  fs.utimesSync(exe, later, later);
+  assert.equal(loc.hasFingerprintChanged('claude'), true);
+  clock += 5_000;
+  await loc.locate('claude', { fresh: false });
+  assert.equal(probesFor(exe), baseProbes + 1, '指纹变化在缓存 TTL 内也触发重查');
+
+  // 5) 建会话失败触发对应 CLI 重查，且 15s 冷却防连刷
+  clock += 20_000;
+  await loc.onSessionCreateFailed('claude');
+  assert.equal(probesFor(exe), baseProbes + 2, '建会话失败重查对应 CLI');
+  clock += 3_000;
+  await loc.onSessionCreateFailed('claude');
+  assert.equal(probesFor(exe), baseProbes + 2, '冷却期内连续失败不重复刷子进程');
+});

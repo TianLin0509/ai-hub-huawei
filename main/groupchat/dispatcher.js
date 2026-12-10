@@ -45,6 +45,10 @@ const HARD_TIMEOUT_ACTIVE_GRACE_MS = 150 * 1000;
 const HARD_TIMEOUT_ACTIVE_EXTEND_MS = 180 * 1000;
 const HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS = 8 * 60 * 1000;
 const ACP_STREAM_INTERVAL_MS = 120;
+// 终端成员「提交没被接收」的结论时限（负责人 #1363 A，2026-12-10 定 3 分钟）：正文贴进终端、回车也补按过，
+// 3 分钟仍没有任何开工证据（开工钩子、会话记录里的这条、转录里的本轮），就判这条「没送达」，卡片落终态。
+// 不自动重发（没有证据不等于没收到，交给用户核对终端后点「重发」）。
+const SUBMIT_NOT_RECEIVED_MS = 3 * 60 * 1000;
 // CodeAgent 卡片成员点了停止：等 serve 确认停下再结算（真机 SF1：没等确认就结算，旧轮还在续写，下一条和它并发、串轮）。
 // 等待上限 = 会话的停止确认期限（AcpSession cancelTimeoutMs，默认 15 秒）再加这点余量；到期按「没收到确认」收尾。
 const ACP_CARD_STOP_GRACE_MS = 3000;
@@ -88,6 +92,10 @@ function createGroupChatDispatcher(deps) {
     // sid → { at, text, tool } | null。群聊这一轮据此落到「等你处理」（负责人 #1106/#1124 S15）。
     getPtyInputWaiting = null,
     clearPtyInputWaiting = null,
+    submitNotReceivedMs = SUBMIT_NOT_RECEIVED_MS,
+    // 到点后「还在干活」最多再顺延多久（默认 8 分钟；单测缩短）。
+    activeMaxExtraMs = HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS,
+    onAnswerFileRegistered = null,
   } = deps;
 
   groupChatWatcher.init({
@@ -228,7 +236,7 @@ function createGroupChatDispatcher(deps) {
         if (!meeting.groupChat || !meeting.subSessions?.includes(event.hubSessionId)) continue;
         const orch = orchestratorFor(meeting.id);
         const attempt = orch.getAttempt(event.clientSubmissionId);
-        if (!(attempt?.failure?.code === 'submission_unknown' || attempt?.failure?.restartInterrupted)
+        if (!(['submission_unknown', 'response_timeout'].includes(attempt?.failure?.code) || attempt?.failure?.restartInterrupted)
             || attempt.nativeOnly !== true || !attempt.turnNum) continue;
         const retry = pendingMemberRetries.get(memberRetryKey(meeting.id, attempt.sid, attempt.turnNum));
         const entry = retry?.originalAttemptId === attempt.attemptId ? retry.originalAnswer : orch.answerFileFor(attempt.turnNum, attempt.sid);
@@ -271,6 +279,7 @@ function createGroupChatDispatcher(deps) {
       ...entry, writer: direct ? 'hub' : 'member', nativeAnswerRule: includeRule, runId,
       attemptId: ownedAnswer ? attemptId : undefined,
     });
+    try { onAnswerFileRegistered?.(meetingId); } catch {}
     const body = note ? `${prompt}\n\n<ai-hub-rules ref="groupchat-delivery">\n${note}\n</ai-hub-rules>` : prompt;
     if (!orch.setAttemptPrompt(turnNum, sid, attemptId, body)) return null;
     orch.updateAttempt(attemptId, { nativeOnly }, 'attempt_delivery_channel');
@@ -347,6 +356,8 @@ function createGroupChatDispatcher(deps) {
       reason: attempt.reason || null,
       failure: attempt.failure || null,
       approvalPending: attempt.approvalPending === true,
+      // 终端冷启动开始等待的时刻：卡片按它算「已用 N 秒」，局部补丁、整面重画和切群回来读到的是同一个起点。
+      waitingReadySince: Number(attempt.waitingReadySince) || null,
       updatedAt: attempt.updatedAt || Date.now(),
       revision,
       ...extra,
@@ -681,6 +692,8 @@ function createGroupChatDispatcher(deps) {
           orch.patchTurnResult(turnNum, patchedSid, {
             text, status: finalStatus, attemptId, runId, providerTurnId,
             failure, signalSource, finality,
+            // 迟到的回答补回来，说明这一轮它确实收到了：推进已读游标，下一轮不再重灌这一轮（复审 a73433f11 P1-2）。
+            ...(['completed', 'manual_extracted'].includes(finalStatus) ? { promptDelivered: true } : {}),
           });
           if (attemptId) publishAttempt(meetingId, orch, orch.getAttempt(attemptId), { patched: true });
           emitGroupChat('groupchat-turn-patched', {
@@ -757,7 +770,7 @@ function createGroupChatDispatcher(deps) {
 
     let hardTimeout = null;
     if (!disableHardTimeout && !native) {
-      const maxHardTimeoutMs = hardTimeoutMs + HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS;
+      const maxHardTimeoutMs = hardTimeoutMs + activeMaxExtraMs;
       const armHardTimeout = (delayMs) => {
         hardTimeout = setTimeout(async () => {
           if (watcher.isSettled()) return;
@@ -800,9 +813,17 @@ function createGroupChatDispatcher(deps) {
             }
           }
           const elapsed = Date.now() - startTs;
+          // 停在审批 / 提问上：在等人处理，允许顺延时继续等，不按超时强杀（复审 a73433f11 P1-1）；
+          // 无人值守的步（allowActiveExtend:false，串行工作流、投委会内部幕）照旧按步超时（复审 2c68f850a 新 P1-1）。
+          if (allowActiveExtend && (ptyInputWaiting || ptyInputWait(sid, promptSubmitSinceTs))) {
+            warn(`[group-chat] hard timeout reached for ${label}(${sid.slice(0, 8)}) but it is waiting for the user; extending ${Math.round(HARD_TIMEOUT_ACTIVE_EXTEND_MS / 1000)}s`);
+            armHardTimeout(HARD_TIMEOUT_ACTIVE_EXTEND_MS);
+            return;
+          }
           const lastActivity = sessionManager.getGroupChatLastActivity(sid);
           const recentlyActive = lastActivity > startTs && (Date.now() - lastActivity) <= HARD_TIMEOUT_ACTIVE_GRACE_MS;
-          if (allowActiveExtend && recentlyActive && elapsed < maxHardTimeoutMs) {
+          // CLI 报告这一轮还在跑（长命令几分钟不刷屏）按「活跃」算，但和刷屏一样有总上限：漏掉 Stop 钩子时它会一直是 true。
+          if (allowActiveExtend && (recentlyActive || sessionManager.isAgentTurnActive?.(sid)) && elapsed < maxHardTimeoutMs) {
             const nextDelay = Math.min(HARD_TIMEOUT_ACTIVE_EXTEND_MS, maxHardTimeoutMs - elapsed);
             warn(`[group-chat] hard timeout reached for ${label}(${sid.slice(0, 8)}) but PTY was active ${Math.round((Date.now() - lastActivity) / 1000)}s ago; extending ${Math.round(nextDelay / 1000)}s`);
             armHardTimeout(nextDelay);
@@ -858,6 +879,7 @@ function createGroupChatDispatcher(deps) {
 
     let codexAutoExtractTimer = null;
     let codexPromptSubmitTimer = null;
+    let submitNotReceivedTimer = null;
     let codexPromptSubmitRetries = 0;
     let onCodexPromptSubmitted = null;
     let onAgentTurnStartedForExtract = null;
@@ -1059,6 +1081,52 @@ function createGroupChatDispatcher(deps) {
           }
         };
         armCodexPromptSubmitCheck(CODEX_PROMPT_SUBMIT_VERIFY_MS);
+        // 群聊回合不带 turnTimeoutMs 时硬超时不生效：没有这一条，提交没被接收的卡片会永远停在「思考中」（#69 实测）。
+        const fileFlow = DevFile.enabled(meetingManager.getMeeting(meetingId)) || require('../../core/delivery-workflow').enabled(meetingManager.getMeeting(meetingId));
+        // 判据必须保守（复审 a73433f11 P0-1）：只要有任何开工迹象就不判——回执、开工钩子、会话记录里有这条、
+        // 在跑（isAgentTurnActive）、停在审批 / 提问上、卡片已有流式正文、回答文件已有内容、终端屏幕显示正在运行、
+        // 转录里有本轮正文。会话记录读不到 / 没绑定不算「没收到」的证据。
+        // 只有屏幕明确显示正文还在输入框里（input_pending / 折叠的粘贴块），才判「没收到」；看不清就继续等，不下结论。
+        const startedEvidence = () => watcher.isSettled() || codexPromptSubmitted || agentTurnStartedAt || opts.submissionAcknowledged
+          || !!sessionManager.isAgentTurnActive?.(sid) || ptyInputWaiting || !!ptyInputWait(sid, sincePromptTs);
+        const outputEvidence = () => {
+          try {
+            const streamed = groupChatWatcher.extractStreamingText(sid, waitKind);
+            if (String(streamed?.text || '').trim() || (streamed?.blocks || []).length) return true;
+          } catch { /* 读不到不算证据 */ }
+          try { if (entry && String(GroupAnswers.read(entry)?.text || '').trim()) return true; } catch { /* 同上 */ }
+          return false;
+        };
+        let notReceivedChecks = 0;
+        const checkNotReceived = async () => {
+          notReceivedChecks += 1;
+          if (startedEvidence() || outputEvidence()) return;
+          try { if (await transcriptTap.hasCodexUserMessageSince?.(sid, sincePromptTs)) return; }
+          catch (error) { warn('[group-chat] not-received transcript probe failed:', error && error.message); }
+          try {
+            const latest = await transcriptTap.extractLatestTurn?.(sid, sincePromptTs, { providerTurnId: attempt?.providerTurnId, prompt: opts.prompt });
+            if (latest?.aligned || String(latest?.text || '').trim()) return;
+          } catch (error) { warn('[group-chat] not-received turn probe failed:', error && error.message); }
+          if (startedEvidence() || outputEvidence()) return;
+          let screen = { state: 'unknown' };
+          try { screen = groupChatWatcher.inspectPromptSubmissionState?.({ sid, kind: waitKind, promptHeader: promptHeaderForRetry(opts.prompt) }) || screen; }
+          catch (error) { warn('[group-chat] not-received screen probe failed:', error && error.message); }
+          if (screen.state === 'running_clear') return;
+          if (!['input_pending', 'possible_input_pending'].includes(screen.state)) {
+            // 看不清（unknown / 输入框空着）：不下结论，过一会再看；最多看到 16 分钟。
+            if (Number(submitNotReceivedMs) * (notReceivedChecks + 1) <= CODEX_PROMPT_SUBMIT_WAIT_MAX_MS) {
+              submitNotReceivedTimer = setTimeout(checkNotReceived, Math.min(Number(submitNotReceivedMs), 60 * 1000));
+              submitNotReceivedTimer.unref?.();
+            }
+            return;
+          }
+          warn(`[group-chat] ${label}(${sid.slice(0, 8)}) prompt still in the input box after ${Math.round(Number(submitNotReceivedMs) / 1000)}s (${screen.evidence || screen.state}); marking not received`);
+          watcher.markErrored('submission_not_received', { promptDelivered: false });
+        };
+        if (!fileFlow && Number(submitNotReceivedMs) > 0) {
+          submitNotReceivedTimer = setTimeout(checkNotReceived, Number(submitNotReceivedMs));
+          submitNotReceivedTimer.unref?.();
+        }
       }
     }
 
@@ -1073,10 +1141,12 @@ function createGroupChatDispatcher(deps) {
       }
       clearTimeout(nativeStreamTimer);
       clearTimeout(nativeRecoveryTimer);
+      clearTimeout(nativeLegTimer);
       if (hardTimeout) clearTimeout(hardTimeout);
       clearInterval(hostShellHeartbeat);
       if (codexAutoExtractTimer) clearInterval(codexAutoExtractTimer);
       if (codexPromptSubmitTimer) clearTimeout(codexPromptSubmitTimer);
+      if (submitNotReceivedTimer) clearTimeout(submitNotReceivedTimer);
       if (onCodexPromptSubmitted && transcriptTap && typeof transcriptTap.removeListener === 'function') {
         try { transcriptTap.removeListener('prompt-submitted', onCodexPromptSubmitted); }
         catch (error) { warn('[group-chat] prompt-submitted listener cleanup failed:', error && error.message); }
@@ -1095,7 +1165,7 @@ function createGroupChatDispatcher(deps) {
     let nativeItemsListener = null;
     let nativeBindingListener = null;
     let nativeConnectionListener = null, nativeFallbackListener = null;
-    let nativeStreamTimer = null, nativeRecoveryTimer = null;
+    let nativeStreamTimer = null, nativeRecoveryTimer = null, nativeLegTimer = null;
     const waiting = watcher.wait();
     if (!native && opts.wasQueued && attempt?.nativeOnly) {
       const bound = boundTurnId();
@@ -1235,7 +1305,7 @@ function createGroupChatDispatcher(deps) {
       };
       nativeStateListener = () => { void replay(); };
       nativeItemsListener = () => {
-        if (!acpCard) return publishNativeProgress(true);
+        if (!acpCard) { lastNativeActivityAt = Date.now(); return publishNativeProgress(true); }
         if (native.active?.id === opts.attemptId) lastNativeActivityAt = Date.now();
         if (!nativeStreamTimer) nativeStreamTimer = setTimeout(() => {
           nativeStreamTimer = null;
@@ -1255,6 +1325,40 @@ function createGroupChatDispatcher(deps) {
           void replay();
         }
       };
+      // 每一棒的上限也管原生成员（负责人 #1411：公司默认是 CodeAgent 卡片，#69 的用户很可能就在卡片上）。
+      // 到点时：在等人处理（审批 / 提问）且允许顺延就继续等；最近还在出内容也顺延，但有总上限；否则落「等待回答超时」，
+      // 小队据此交回负责人或停下。和终端成员一样不替用户打断它这一轮。
+      if (!disableHardTimeout) {
+        const maxNativeMs = hardTimeoutMs + activeMaxExtraMs;
+        const armNativeLeg = delay => {
+          nativeLegTimer = setTimeout(() => {
+            if (watcher.isSettled()) return;
+            const elapsed = Date.now() - startTs;
+            // 还在排队、没发出去：先撤出队列再落「排队未发出」，免得前一轮结束后把已超时的这一棒偷偷发出去执行（三审 10399a2f0 P1-1）。
+            if (watcher.isQueuedNative?.()) {
+              watcher.withdrawUnsent?.();
+              watcher.markErrored('queued_not_sent', { promptDelivered: false });
+              return;
+            }
+            const ownsActive = native.active?.id === opts.attemptId;
+            if (allowActiveExtend && (readAttempt()?.status === 'waiting' || (ownsActive && native.runtime?.state === 'waiting'))) { armNativeLeg(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
+            // 出内容、走会话记录跟进（liteActivity）、连接正常且这一轮还在跑（静默的慢工具）：都算活跃，有界顺延（三审 10399a2f0 P1-2）。
+            const lastEventAt = Math.max(ownsActive ? Number(native.client?.pending?.lastEventAt) || 0 : 0,
+              ownsActive ? Number(native.liteActivity?.eventAt) || 0 : 0, lastNativeActivityAt);
+            const recentEvent = lastEventAt > startTs && Date.now() - lastEventAt <= HARD_TIMEOUT_ACTIVE_GRACE_MS;
+            const nativeRunning = ownsActive && native.runtime?.connection === 'connected' && native.runtime?.state === 'running';
+            if (allowActiveExtend && (recentEvent || nativeRunning) && elapsed < maxNativeMs) {
+              armNativeLeg(Math.min(HARD_TIMEOUT_ACTIVE_EXTEND_MS, maxNativeMs - elapsed));
+              return;
+            }
+            warn(`[group-chat] native answer timed out after ${Math.round(elapsed / 60000)}min for ${label}(${sid.slice(0, 8)})`);
+            // 原生成员的硬超时在适配层会被改记成「要核对原生记录」；这里是每一棒的上限，按「等待回答超时」落终态，小队据此交回或停下。
+            watcher.markErrored('response_timeout', { signalSource: 'hard_timeout' });
+          }, delay);
+          nativeLegTimer.unref?.();
+        };
+        armNativeLeg(hardTimeoutMs);
+      }
       native.on('state',nativeStateListener);
       native.on('items',nativeItemsListener);
       native.on('group-recovery', nativeConnectionListener);
@@ -2037,6 +2141,8 @@ function createGroupChatDispatcher(deps) {
     _memberRetry,
     shouldDispatch,
     onSubmission,
+    // 成员在等用户确认模型（core/group-chat-watcher.js ensureModelBeforeSubmission）：小队据此在进度条上点名（#1363 C）。
+    onModelWait,
     // 小队模式：同一轮里每位成员各收各的任务（memberId → 文本）；没给的成员仍收 userInput。
     perMemberInput,
   } = {}) {
@@ -2403,6 +2509,95 @@ function createGroupChatDispatcher(deps) {
       }
 
       const sentTargets = [];
+      // 每位成员一发送成功就地启动自己的监听，谁也不等谁。此前要等所有人都发完才开始收回答，
+      //   一位成员终端冷启动（最长等 60 秒）时，早答完的成员也陪着等。
+      //   成员和它的监听成对存放：结算时按对取，某位成员建监听出错也不会让后面的成员错位。
+      const watched = [];
+      // 本轮目标只推两次：发送前推一次全体（冷启动的成员也算在忙），发送阶段结束后若有人没发出再收窄一次。
+      //   不在每位成员发出时都推：renderer 收到会把名单里的成员重新点亮，已答完的成员会被翻回「运行中」。
+      const sendFailedTargets = new Set();
+      const emitTurnTargets = (current) => {
+        // 本轮已被回退撤掉、或已被停止：不再推目标，免得撤掉的旧轮把界面上的当前轮换回自己。
+        if (silent || orch.isRetiredRun(runId) || interruptedSinceStart()) return;
+        try {
+          emitGroupChat('groupchat-turn-targets', {
+            meetingId,
+            turnNum,
+            runId,
+            sids: current.map(t => t.sid),
+            attemptIdsBySid: Object.fromEntries(current.map(t => [t.sid, t.attemptId || null])),
+          });
+        } catch (error) {
+          warn('[groupchat] turn target delivery failed:', error && error.message);
+        }
+      };
+      // 内部编排式调用可传 turnTimeoutMs：卡住的成员到点强制 skip，
+      // 不阻塞整轮（防 paste-trapped 无限等待）。普通群聊保持无硬超时。
+      // waitTurnComplete 同步注册进 activeWatchers，发送阶段结束后的「send 期间被中断 / 被抢占」补结算对早启动的监听同样生效。
+      const startWatch = (t) => {
+        let watching;
+        // waitTurnComplete 建监听这一段是同步的，出错时按这位成员的回答失败结算，不打断别人。
+        try { watching = waitTurnComplete(t.sid, t.label, {
+          meetingId, mode: 'group', turnNum, kind: t.kind, prompt: t.prompt, promptSubmitSinceTs: t.promptSubmitSinceTs,
+          promptSubmittedAt: t.promptSubmittedAt,
+          runId,
+          attemptId: t.attemptId,
+          attempt: t.attempt,
+          providerTurnId: t.providerTurnId,
+          submissionAcknowledged: t.submissionAcknowledged,
+          wasQueued: t.wasQueued,
+          keepCardTurn: !workflowRun && usesRoomQueue(meeting),
+          memberId: t.member && t.member.memberId,
+          speaker: t.label,
+          disableHardTimeout: !(Number(turnTimeoutMs) > 0),
+          hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
+          allowActiveExtend,
+          silent,
+          onPartial: silent ? null : (partial) => {
+            // 抢占结算的 superseded 是内部信号，不推 partial-update：此刻新一轮已乐观清空
+            //   partialBy，推过去会让被抢占的卡片闪一下「已被覆盖」再跳回思考中。旧轮的
+            //   superseded 已随 turn-complete 持久化进 state.turns，历史回看可见。
+            if (partial.status === 'superseded') return;
+            emitGroupChat('groupchat-partial-update', {
+              meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group',
+              sid: partial.sid, label: partial.label,
+              status: partial.status,
+              text: partial.text,
+              blocks: partial.blocks,
+              displayMessages: partial.displayMessages,
+              source: partial.source,
+              thinkSec: partial.thinkSec, tokens: partial.tokens,
+              cleanBufLen: partial.cleanBufLen,
+              // errored settle 也走 onPartial：带上失败原因，让气泡占位文案能解释"为什么失败"
+              reason: partial.reason,
+              failure: partial.failure || null,
+              approvalPending: partial.approvalPending === true,
+              directAnswer: partial.directAnswer === true,
+              providerTurnId: partial.providerTurnId || t.providerTurnId || null,
+            });
+          },
+        }); } catch (error) { watching = Promise.reject(error); }
+        const watch = Promise.resolve(watching).finally(() => reservations.get(t.sid)?.release());
+        // 第 2 段才挂 allSettled；先挂空处理，免得别人还在发送时它先失败被当成未处理的拒绝。
+        watch.catch(() => {});
+        sentTargets.push(t);
+        watched.push({ target: t, watch });
+        // 发送阶段里被停止 / 被下一问抢占时，这位成员的监听才刚建好：当场补结算，
+        //   不等别的成员（可能还在等终端就绪）发完。
+        if (silent) return true;
+        if (interruptedSinceStart()) {
+          try { interruptMeetingTurn(meetingId, { reason: 'user_interrupt_during_send', attemptIds: new Set(t.attemptId ? [t.attemptId] : bindingIds) }); }
+          catch (e) { warn('[groupchat] late interrupt settle threw:', e && e.message); }
+          return false;
+        }
+        if (_dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq) {
+          try { supersedeActiveWatchersForMeeting(meetingId, meetingHandoffSeq.get(interruptKey) === meetingDispatchSeq.get(interruptKey)); }
+          catch (e) { warn('[groupchat] late preempt supersede threw:', e && e.message); }
+          return false;
+        }
+        return true;
+      };
+      emitTurnTargets(targets);
       const sendFailures = [];
       await Promise.all(targets.map(async (t) => {
         try {
@@ -2417,6 +2612,7 @@ function createGroupChatDispatcher(deps) {
             if (!silent) publishAttempt(meetingId, orch, submitting);
           }
           clearPtyWait(t.sid);
+          let sendSettled = false;
           const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
             ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
@@ -2424,8 +2620,23 @@ function createGroupChatDispatcher(deps) {
             shouldSubmit:()=>!interruptedSinceStart() && (!shouldDispatch || shouldDispatch()) && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
             submissionSignal: _memberRetry?.abort.signal,
             // Claude 成员上一轮后台退出、正在等控制器换代重连（core/group-chat-watcher.js）：卡片写「正在恢复 Claude 后台…」。
+            onModelConfirmationWait: () => {
+              if (t.attemptId) {
+                const a = orch.updateAttempt(t.attemptId, { status: 'waiting', reason: 'model_confirmation_pending' }, 'model_confirmation_pending');
+                if (!silent) publishAttempt(meetingId, orch, a);
+              }
+              try { onModelWait?.({ memberId: t.member?.memberId, sid: t.sid, label: t.label }); } catch { /* 只是展示 */ }
+            },
             onClaudeRecovering: () => { if (!t.attemptId) return; const a = orch.updateAttempt(t.attemptId, { status: 'recovering', reason: 'claude_backend_recovering' }, 'native_disconnected'); if (!silent) publishAttempt(meetingId, orch, a); },
-          });
+            // 终端还没出输入框（冷启动）：卡片写「正在等 <成员> 的终端就绪，出现输入框后自动发出（已用 N 秒）」；就绪发出后回到发送中。
+            onWaitingReady: ({ startedAt } = {}) => {
+              // 发送已经结束、本轮已停或已被回退撤掉：迟到的提示不再改卡片。
+              if (sendSettled || !t.attemptId || interruptedSinceStart() || orch.isRetiredRun(runId)) return;
+              t.waitingReady = true;
+              const a = orch.updateAttempt(t.attemptId, { status: 'recovering', reason: 'cli_starting', waitingReadySince: Number(startedAt) || Date.now() }, 'attempt_waiting_cli_ready');
+              if (!silent) publishAttempt(meetingId, orch, a);
+            },
+          }).finally(() => { sendSettled = true; });
           // DSH 终端原会话读不出来、已换新会话（core/dsh-cli-session.js replaceMissingResume，负责人 #904 F2）：在本轮写一条说明。
           const replacedNative = sessionManager.getNativeSession?.(t.sid);
           if (!silent && replacedNative?.resumeReplaced && !replacedNative.resumeReplaced.announced) {
@@ -2502,13 +2713,19 @@ function createGroupChatDispatcher(deps) {
             t.submissionAcknowledged = !!(sendResult && sendResult.acknowledgementSource);
             t.providerTurnId = providerTurnId;
             t.attempt = t.attemptId ? orch.getAttempt(t.attemptId) : t.attempt;
+            // 等过终端就绪：发出后清掉等待起点；送达回执没把状态改走（仍是「恢复中」）时回到发送中。
+            if (t.waitingReady && t.attemptId) {
+              const stillWaiting = t.attempt && t.attempt.status === 'recovering';
+              t.attempt = orch.updateAttempt(t.attemptId, { waitingReadySince: null,
+                ...(stillWaiting ? { status: 'submitting', reason: null } : {}) }, 'attempt_cli_ready') || t.attempt;
+            }
             if (t.attempt && !silent) publishAttempt(meetingId, orch, t.attempt);
-            sentTargets.push(t);
+            const live = startWatch(t);
             const submitAcknowledged = !!(sendResult && sendResult.acknowledgementSource);
             // A semantic or strong-current-screen acknowledgement proves the
             // paste was submitted. Continuing to scan historical paste markers
             // after that produced false `send-stuck` banners during real work.
-            if (!silent && !isAcp && (!submitAcknowledged || sendStatus === 'stuck')) {
+            if (live && !silent && !isAcp && (!submitAcknowledged || sendStatus === 'stuck')) {
               startPasteTrappedMonitor(t.sid, t.kind, meetingId, {
                 turnNum, runId, attemptId: t.attemptId,
               });
@@ -2538,6 +2755,7 @@ function createGroupChatDispatcher(deps) {
               }) }),
               sourcePrompt: t.prompt,
             }, t);
+            sendFailedTargets.add(t);
             sendFailures.push(failed);
             if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
             persistImmediateOutcome(failed);
@@ -2568,6 +2786,7 @@ function createGroupChatDispatcher(deps) {
               ...(e?.memberSuspended === true ? { action: 'resume_then_retry' } : {}) } }),
             sourcePrompt: t.prompt,
           }, t);
+          sendFailedTargets.add(t);
           sendFailures.push(failed);
           if (t.attemptId) orch.settleAttempt(t.attemptId, failed);
           persistImmediateOutcome(failed);
@@ -2619,66 +2838,10 @@ function createGroupChatDispatcher(deps) {
       // 2026-07-21 maintainer [修思考中口径]：把本轮真正发出 prompt 的 sid 列表告诉 renderer——
       //   此前 renderer 用"勾选成员"乐观猜测（triggerGroupChat 的 _gcActiveSids），
       //   @ 点名/部分勾选时没收到提问的 AI 也显示"思考中"。
-      if (!silent) {
-        try {
-          emitGroupChat('groupchat-turn-targets', {
-            meetingId,
-            turnNum,
-            runId,
-            sids: sentTargets.map(t => t.sid),
-            attemptIdsBySid: Object.fromEntries(sentTargets.map(t => [t.sid, t.attemptId || null])),
-          });
-        } catch (error) {
-          warn('[groupchat] turn target delivery failed:', error && error.message);
-        }
-      }
+      // 发送前已按全体推过一次；有人没发出时收窄到真正发出的成员。
+      if (sendFailedTargets.size > 0) emitTurnTargets(sentTargets);
 
-      // 内部编排式调用可传 turnTimeoutMs：卡住的成员到点强制 skip，
-      // 不阻塞整轮（防 paste-trapped 无限等待）。普通群聊保持无硬超时。
-      // 注意：下面的 .map 是同步的，所有 watcher 在 await 之前就已注册进 activeWatchers，
-      //   所以「send 期间被中断」可以在这里补一次结算（见 interruptedSinceStart）。
-      const settledPromise = Promise.allSettled(sentTargets.map(t =>
-        waitTurnComplete(t.sid, t.label, {
-          meetingId, mode: 'group', turnNum, kind: t.kind, prompt: t.prompt, promptSubmitSinceTs: t.promptSubmitSinceTs,
-          promptSubmittedAt: t.promptSubmittedAt,
-          runId,
-          attemptId: t.attemptId,
-          attempt: t.attempt,
-          providerTurnId: t.providerTurnId,
-          submissionAcknowledged: t.submissionAcknowledged,
-          wasQueued: t.wasQueued,
-          keepCardTurn: !workflowRun && usesRoomQueue(meeting),
-          memberId: t.member && t.member.memberId,
-          speaker: t.label,
-          disableHardTimeout: !(Number(turnTimeoutMs) > 0),
-          hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
-          allowActiveExtend,
-          silent,
-          onPartial: silent ? null : (partial) => {
-            // 抢占结算的 superseded 是内部信号，不推 partial-update：此刻新一轮已乐观清空
-            //   partialBy，推过去会让被抢占的卡片闪一下「已被覆盖」再跳回思考中。旧轮的
-            //   superseded 已随 turn-complete 持久化进 state.turns，历史回看可见。
-            if (partial.status === 'superseded') return;
-            emitGroupChat('groupchat-partial-update', {
-              meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group',
-              sid: partial.sid, label: partial.label,
-              status: partial.status,
-              text: partial.text,
-              blocks: partial.blocks,
-              displayMessages: partial.displayMessages,
-              source: partial.source,
-              thinkSec: partial.thinkSec, tokens: partial.tokens,
-              cleanBufLen: partial.cleanBufLen,
-              // errored settle 也走 onPartial：带上失败原因，让气泡占位文案能解释"为什么失败"
-              reason: partial.reason,
-              failure: partial.failure || null,
-              approvalPending: partial.approvalPending === true,
-              directAnswer: partial.directAnswer === true,
-              providerTurnId: partial.providerTurnId || t.providerTurnId || null,
-            });
-          },
-        }).finally(() => reservations.get(t.sid)?.release())
-      ));
+      const settledPromise = Promise.allSettled(watched.map(w => w.watch));
 
       // send 期间被中断：watcher 刚同步注册完，立刻补一次结算，否则本轮会开始
       //   等一个已经被用户叫停的回答，卡片永久停在"思考中"。
@@ -2697,19 +2860,22 @@ function createGroupChatDispatcher(deps) {
       if (_memberRetry?.recovered) return;
 
       const results = settled.map((s, i) => s.status === 'fulfilled' ? s.value : {
-        sid: sentTargets[i].sid,
-        label: sentTargets[i].label,
+        sid: watched[i].target.sid,
+        label: watched[i].target.label,
         status: 'errored',
         text: '',
         reason: s.reason?.message || 'Promise rejected',
-      }).map((r, i) => ({
-        ...r,
-        deliveredIdx: sentTargets[i] && sentTargets[i].deliveredIdx,
-        deliveredSeq: sentTargets[i] && sentTargets[i].deliveredSeq,
-        runId: r.runId || runId,
-        attemptId: r.attemptId || (sentTargets[i] && sentTargets[i].attemptId),
-        providerTurnId: r.providerTurnId || (sentTargets[i] && sentTargets[i].providerTurnId) || null,
-      })).concat(absentMembers, sendFailures);
+      }).map((r, i) => {
+        const target = watched[i].target;
+        return {
+          ...r,
+          deliveredIdx: target.deliveredIdx,
+          deliveredSeq: target.deliveredSeq,
+          runId: r.runId || runId,
+          attemptId: r.attemptId || target.attemptId,
+          providerTurnId: r.providerTurnId || target.providerTurnId || null,
+        };
+      }).concat(absentMembers, sendFailures);
       const memberBySid = {};
       for (const m of members) memberBySid[m.sid] = m;
       if (silent) {

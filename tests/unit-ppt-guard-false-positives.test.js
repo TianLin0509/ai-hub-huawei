@@ -139,7 +139,7 @@ test('预筛：普通 python / node 命令不起 PowerShell；文件头或同目
   assert.deepEqual(wrong, [], 'bash');
   // PowerShell 外壳不预筛（负责人 #897）：预筛写法被另一种外壳执行会语法出错、以 2 锁死工具，所以只给 bash 写预筛。
   assert.match(wg.settingsOverlay('claude', {}, { cwd: D, env: { CLAUDE_HUB_HOOK_SHELL: 'powershell' } }).hooks.PreToolUse[0].hooks[0].command, /^powershell -NoProfile .* pptall(; exit \$LASTEXITCODE)?$/);
-  assert.match(wg.settingsOverlay('claude', {}, { cwd: D, env: { CLAUDE_HUB_HOOK_SHELL: 'bash' } }).hooks.PreToolUse[0].hooks[0].command, /^IFS= read/);
+  assert.match(wg.settingsOverlay('claude', {}, { cwd: D, env: { CLAUDE_HUB_HOOK_SHELL: 'bash' } }).hooks.PreToolUse[0].hooks[0].command, /^LC_ALL=C; IFS= read/);
 });
 
 test('复审 r4：守卫自己的脚本与测试放行；start / Start-Process / ii 打开大稿子放行', win, () => {

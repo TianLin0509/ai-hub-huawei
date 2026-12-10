@@ -133,7 +133,7 @@ function bindClaudeNativeSession(manager, id, driver) {
     // An unstarted dev-group seat spawns its engine on first dispatch, not here.
     if (driver.runtime.connection === 'unstarted' && !driver.sharedRuntime) return;
     driver.start().catch(error => {
-      if (!current()) return;
+      if (!current() || error?.code === 'CLAUDE_SUPERSEDED') return; // 被权限回滚摘掉的握手，运行态已由回滚落好
       driver.update({ state: 'failed', connection: 'disconnected', reason: error.message });
       driver.emit('action-error', error.message);
     });

@@ -1506,8 +1506,8 @@
     const override = supported && mode !== userDefault;
     const grey = options.filter(option => !option.supported);
     const hint = [
-      !supported ? `这个工具${permissionModes.UNSUPPORTED_NOTE}权限模式，始终完全放开：${permissionModes.BYPASS_RISK}`
-        : bypass ? `完全放开：${permissionModes.BYPASS_RISK}`
+      !supported ? `这个工具${permissionModes.UNSUPPORTED_NOTE}权限模式，始终完全放行：${permissionModes.BYPASS_RISK}`
+        : bypass ? `完全放行：${permissionModes.BYPASS_RISK}`
         : permissionModes.describe(selectedKind, mode) + (mode === 'default' || mode === 'acceptEdits' ? ' 需要确认时会话显示「等待输入」，点进终端选择即可。' : ''),
       override ? `这次启动用「${permissionModes.MODES[mode].label}」，创建后下次也默认用它（原来是「${permissionModes.MODES[userDefault].label}」）。` : '',
       supported ? permissionModes.liveSwitchNote(selectedKind) : '',
@@ -3465,8 +3465,8 @@
         // 选「完全放开」：第一次清楚提示风险、确认一次，记住后不再弹（老用户升级时已记为确认过）。
         if (value === permissionModes.DEFAULT_MODE && !lastPermission.bypassAcknowledged(localStorage)) {
           paint();
-          const ok = await require('./ui-feedback').confirmHubAction(`${permissionModes.BYPASS_RISK}\n\n确认后这台电脑上不再提示；随时可以改回「每步确认」。`,
-            { document, title: '改成「完全放开」？', acceptLabel: '我知道风险，改成完全放开', danger: true });
+          const ok = await require('./ui-feedback').confirmHubAction(`${permissionModes.BYPASS_RISK}\n\n确认后这台电脑上不再提示；随时可以改回「编辑前确认」。`,
+            { document, title: '改成「完全放行」？', acceptLabel: '我知道风险，改成完全放行', danger: true });
           if (!ok || kind !== selectedKind) { paint(); return; }
           lastPermission.acknowledgeBypass(localStorage);
         }
@@ -3603,7 +3603,7 @@
     if (kind === 'codex') {
       add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式', disabled: true,
         options: [{ value: '', label: `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}` }], value: '',
-        hint: 'Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放开运行。' });
+        hint: 'Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放行运行。' });
     } else if (permissionModes.supportsSwitch(kind)) {
       const chosen = permissionModes.normalize(kind, detail.permissionMode) || '';
       // 讨论群的 CodeAgent 卡片成员实际只读（或已被用户单独放开可写）：默认项按实际写，不写「完全放开」（负责人 #1036）。
@@ -3633,7 +3633,7 @@
           ? '卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；普通群聊里只读，不改文件、不跑命令。要按权限档确认，把运行方式改成终端模式。'
           : chosen && chosen !== permissionModes.DEFAULT_MODE
             ? permissionModes.describe(kind, chosen) + ' 需要确认时成员停在「等待输入」：卡片方式在群聊卡片上点「去批准」，终端方式要打开该成员的后台终端选择。'
-            : `群聊成员默认完全放开：${permissionModes.BYPASS_RISK}` });
+            : `群聊成员默认完全放行：${permissionModes.BYPASS_RISK}` });
     }
     // 讨论群的 CodeAgent 卡片成员：常驻的「可写」开关（命令行、编辑工具被禁时不弹横幅，这里是固定入口；保存时走 meeting-member:set-writable，复核 d6be230b3 P1-3）。
     if (kind === 'codeagent' && ((codeagentCardRun && selection.sessionLine?.discussionGroup === true) || selection.sessionLine?.memberReadOnly === true || detail.memberWritable === true)) {

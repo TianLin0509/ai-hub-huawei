@@ -21,7 +21,7 @@ function fakeRuntime() {
 }
 const baseEnv = extra => ({ PATH: path.dirname(process.execPath), SystemRoot: process.env.SystemRoot || 'C:\\Windows', ...extra });
 
-test('关卡判定：完全放开全放行；工作目录里的读直接做；每步确认问改文件和命令；自动改文件只放工作目录里的写；只讨论不改拒改文件和命令；卡片一律交给 Hub', async () => {
+test('关卡判定：完全放行全放行；工作目录里的读直接做；编辑前确认问改文件和命令；自动编辑只放工作目录里的写；只讨论不改拒改文件和命令；卡片一律交给 Hub', async () => {
   const { decide, toolKind } = await gate();
   const cwd = tmp();
   const outside = path.join(path.dirname(cwd), 'elsewhere.txt');
@@ -49,7 +49,7 @@ test('关卡判定：完全放开全放行；工作目录里的读直接做；�
     ['plan', 'mcp_anything', {}, 'deny'],
     ['default', 'powershell', { command: 'ls' }, 'ask'],
     ['card', 'read', { path: 'a.txt' }, 'allow'],
-    // .env 类存钥匙的文件读也先问（卡片交 Hub，只讨论不改也问）；样例文件不算。
+    // .env 类存钥匙的文件读也先问（卡片交 Hub，只读也问）；样例文件不算。
     ['default', 'read', { path: '.env' }, 'ask'],
     ['default', 'read', { path: 'sub/.env.local' }, 'ask'],
     ['plan', 'read', { path: '.env' }, 'ask'],
@@ -59,7 +59,7 @@ test('关卡判定：完全放开全放行；工作目录里的读直接做；�
     ['bypassPermissions', 'read', { path: '.env' }, 'allow'],
     ['card', 'write', { path: 'a.txt' }, 'ask'],
     ['card', 'bash', { command: 'echo hi' }, 'ask'],
-    // 不认得的档（比如被改坏的环境变量）按每步确认，不按完全放开。
+    // 不认得的档（比如被改坏的环境变量）按编辑前确认，不按完全放行。
     ['yolo', 'bash', { command: 'echo hi' }, 'ask'],
     [undefined, 'write', { path: 'a.txt' }, 'ask'],
   ];
@@ -89,7 +89,7 @@ async function runGate(mode, { answer = '允许一次', hasUI = true, token = ''
   }
 }
 
-test('关卡运行：终端里弹「Hub 权限确认」、点允许放行并冻结参数（后加载的扩展改不了）；点拒绝拦下；没有界面一律拒绝；完全放开不挂钩子', async () => {
+test('关卡运行：终端里弹「Hub 权限确认」、点允许放行并冻结参数（后加载的扩展改不了）；点拒绝拦下；没有界面一律拒绝；完全放行不挂钩子', async () => {
   const allow = await runGate('default');
   const ok = await allow.call('bash', { command: 'echo hi' });
   assert.equal(ok.result, undefined);
@@ -106,7 +106,7 @@ test('关卡运行：终端里弹「Hub 权限确认」、点允许放行并冻�
   assert.equal(headless.asked.length, 0);
   const plan = await runGate('plan');
   const planned = await plan.call('bash', { command: 'ls' });
-  assert.equal(planned.result.block, true); assert.match(planned.result.reason, /只讨论不改/);
+  assert.equal(planned.result.block, true); assert.match(planned.result.reason, /只读/);
   assert.equal(plan.asked.length, 0);
   const free = await runGate('bypassPermissions');
   assert.equal(free.handlers.length, 0);
@@ -120,7 +120,7 @@ test('关卡运行（卡片）：标题带关卡记号与工具信息（桥据�
   assert.ok(title.startsWith('AI_HUB_PI_GATE '));
   const info = JSON.parse(title.slice('AI_HUB_PI_GATE '.length));
   assert.equal(info.t, 'tok-1'); assert.equal(info.kind, 'edit'); assert.equal(info.toolCallId, 'c1');
-  assert.equal(info.paths[0], path.resolve(os.tmpdir(), 'sub/a.txt'), '路径给绝对路径，Hub 的自动改文件按它判断在不在工作目录');
+  assert.equal(info.paths[0], path.resolve(os.tmpdir(), 'sub/a.txt'), '路径给绝对路径，Hub 的自动编辑按它判断在不在工作目录');
   assert.deepEqual(card.asked[0].options, ['allow', 'reject']);
   const rejected = await runGate('card', { token: 'tok-1', answer: options => options[1] });
   assert.equal((await rejected.call('bash', { command: 'ls' })).result.block, true);
@@ -131,13 +131,13 @@ test('启动参数：终端与卡片都加载权限关卡；用户环境里的 A
   const env = baseEnv({ NPM_CONFIG_PREFIX: fakeRuntime(), AI_HUB_PI_PERMISSION: 'bypassPermissions', AI_HUB_PI_GATE_TOKEN: 'forged', ai_hub_pi_rpc: '{"command":"evil"}' });
   const config = { deepseekApiKey: 'sk-config' };
   const term = pi.buildPiCliOptions('pi', { id: 'h1', cwd: 'D:\\w', permissionMode: 'default', acpSid: '01abc-def' }, config, tmp(), env);
-  assert.equal(term.launch.env.AI_HUB_PI_PERMISSION, 'default', '用户环境里的完全放开不能盖过会话的档');
+  assert.equal(term.launch.env.AI_HUB_PI_PERMISSION, 'default', '用户环境里的完全放行不能盖过会话的档');
   assert.equal(term.launch.env.AI_HUB_PI_GATE_TOKEN, undefined);
   assert.equal(term.launch.env.ai_hub_pi_rpc, undefined);
   assert.equal(term.permissionMode, 'default');
   assert.match(term.launch.args[4], /pi-hub-gate\.mjs$/);
   assert.deepEqual(term.launch.args.slice(-2), ['--session-id', '01abc-def']);
-  // 自动运行（组队、群聊）与没选过档的老会话：完全放开。
+  // 自动运行（组队、群聊）与没选过档的老会话：完全放行。
   assert.equal(pi.buildPiCliOptions('pi', { id: 'h2', cwd: 'D:\\w', permissionMode: 'default', autonomous: true }, config, tmp(), env).launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions');
   assert.equal(pi.buildPiCliOptions('pi', { id: 'h3', cwd: 'D:\\w' }, config, tmp(), env).launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions');
   assert.equal(pi.buildPiCliOptions('pi', { id: 'h4', cwd: 'D:\\w', permissionMode: 'auto' }, config, tmp(), env).launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions', '不认得的档不进命令行');
@@ -284,7 +284,7 @@ test('桥：initialize / session/new / prompt 流式更新 / 关卡确认转成 
     assert.ok(updates.some(u => u.sessionUpdate === 'tool_call_update' && u.toolCallId === 'call1' && u.status === 'completed'));
     assert.ok(updates.some(u => u.sessionUpdate === 'usage_update' && u.used === 42 && u.size === 1000));
     assert.ok(updates.some(u => u.sessionUpdate === 'available_commands_update'));
-    // 只讨论不改：桥里先拒改文件（不打扰 Hub）。
+    // 只读：桥里先拒改文件（不打扰 Hub）。
     assert.deepEqual((await b.request('session/set_mode', { sessionId: 'new-sid-1', modeId: 'plan' })).result, {});
     b.send({ id: 100, method: 'session/prompt', params: { sessionId: 'new-sid-1', prompt: [{ type: 'text', text: 'please write' }] } });
     const planned = await b.wait(m => m.id === 100);
@@ -363,7 +363,7 @@ test('审查 P1 返工：路径按 pi 自己的规则解析（~ @ file:// /c/ �
   if (linked) assert.equal(decide('default', 'read', { path: 'safe.txt' }, cwd), 'ask', '链接到 .env');
   fs.symlinkSync(outsideDir, path.join(cwd, 'junc-out'), 'junction');
   assert.equal(decide('acceptEdits', 'write', { path: '@junc-out/pwn.txt' }, cwd), 'ask', '@ + 目录链接逃逸');
-  // 改 .env：自动改文件档也要问；卡片不给路径，Hub 交卡片确认
+  // 改 .env：自动编辑档也要问；卡片不给路径，Hub 交卡片确认
   assert.equal(decide('acceptEdits', 'write', { path: '.env' }, cwd), 'ask');
   assert.equal(decide('acceptEdits', 'edit', { path: '@.env' }, cwd), 'ask');
   assert.equal(inspectPaths('write', { path: '.env' }, cwd).secret, true);

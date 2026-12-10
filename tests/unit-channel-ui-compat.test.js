@@ -153,7 +153,7 @@ test('页面骨架：设置字段在「高级」页签、说明进 ⓘ；「⋯�
   const html = read('renderer/index.html');
   assert.match(html, /id="cfg-structured-primary-field"/);
   for (const kind of ['claude', 'codeagent', 'dsh', 'codex', 'opencode', 'kimi', 'pi', 'qwen']) assert.match(html, new RegExp(`id="cfg-structured-primary-${kind}"`));
-  assert.match(html, /Claude Code、DSH、Codex、opencode、Kimi Code、pi、Qwen Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
+  assert.match(html, /Claude Code、DSH、Codex、opencode、Kimi Code、pi、Qwen Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放行）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接/);
   assert.match(html, /data-backstage-action="force-pty" hidden/);
   assert.match(html, /data-backstage-action="terminal-alt" hidden/);
   assert.match(html, /href="styles\/channel-status\.css"/);

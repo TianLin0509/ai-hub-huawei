@@ -233,8 +233,8 @@ function allowRulesError(found, midway = false) {
   const list = found.map(f => f.file + '：' + f.pattern).join('；');
   const files = [...new Set(found.map(f => f.file))].join('、'), patterns = [...new Set(found.map(f => f.pattern))].join('、');
   return Object.assign(new Error(midway
-    ? 'Kimi Code 配置里有放行规则（' + list + '），卡片的权限档管不住它，这次没有切换，仍保持「完全放开」。请删掉 ' + files + ' 里的 ' + patterns + ' 后再切。'
-    : 'Kimi Code 配置里有放行规则（' + list + '），卡片的权限档管不住它。请删掉这几条规则，或在启动中心选「完全放开」，或改用 Hub 模型线路。'), { code: 'KIMI_ALLOW_RULES' });
+    ? 'Kimi Code 配置里有放行规则（' + list + '），卡片的权限档管不住它，这次没有切换，仍保持「完全放行」。请删掉 ' + files + ' 里的 ' + patterns + ' 后再切。'
+    : 'Kimi Code 配置里有放行规则（' + list + '），卡片的权限档管不住它。请删掉这几条规则，或在启动中心选「完全放行」，或改用 Hub 模型线路。'), { code: 'KIMI_ALLOW_RULES' });
 }
 // config.toml：这条线路的全部模型都写上（卡片里可以换模型）；钥匙只写变量名；最后是这个会话这一档的权限规则。
 function kimiConfigToml(route, modelId, rules = '') {

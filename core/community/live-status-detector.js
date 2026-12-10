@@ -129,7 +129,8 @@ function detectLiveStatus({
 
   const recentList = Array.isArray(sessions) ? sessions.filter(s => s && s.recent) : [];
   if (recentList.length && idle < 180) {
-    return classifySession(recentList[0]);
+    // 来源记成 recent：会话这一刻没在跑，只是 3 分钟内动过（广场照样显示，桌宠不当作在干活，Issue #1019）。
+    return { ...classifySession(recentList[0]), source: 'recent' };
   }
 
   if (idle >= 180) {
@@ -230,8 +231,12 @@ function createForegroundAppWatch({ platform = process.platform, spawnFn = spawn
 function sanitizeDetectedStatus(raw) {
   const s = typeof raw === 'string' ? raw : (raw && typeof raw.status === 'string' ? raw.status : '');
   const reason = raw && typeof raw === 'object' && typeof raw.reason === 'string' ? raw.reason : '';
-  return { status: LIVE_STATUSES.includes(s) ? s : '', reason };
+  const source = raw && typeof raw === 'object' && LIVE_SOURCES.has(raw.source) ? raw.source : '';
+  return { status: LIVE_STATUSES.includes(s) ? s : '', reason, ...(source ? { source } : {}) };
 }
+
+// 识别来源（2026-12-11 Issue #1019）：桌宠据此区分「真有活在跑」（前台软件、会话在跑）和「人在电脑前」的兜底判断。
+const LIVE_SOURCES = new Set(['meeting', 'focus', 'idle', 'app', 'session', 'recent', 'assistant', 'time', 'active']);
 
 // 驻留防抖平滑器（2026-12-09 广场 v2.1）：
 // 会议 / 专注 / 静置打盹立刻生效；日常应用切换需连续稳定 confirmSamples 次采样才切换，避免切去瞥一眼消息就来回跳动。
@@ -277,5 +282,6 @@ module.exports = {
   createStatusSmoother,
   createForegroundAppWatch,
   sanitizeDetectedStatus,
+  LIVE_SOURCES,
   buildForegroundProcScript,
 };

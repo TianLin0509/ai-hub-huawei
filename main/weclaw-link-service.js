@@ -3,6 +3,8 @@
 // 「员工助手 Beta」页的主进程一侧（2026-11-26）：一键把 HUB-H 公司模型接进员工助手、断开、自动维护。
 // 接入后：HUB-H 公司模型代理常驻（main.js 的 isEnabled 读 weclaw-link.json）；每分钟看一次员工助手，
 // 员工助手刚打开、HUB-H 重启后端口或钥匙变了、模型清单变了，就自动重写那一条模型配置，用户不用再点。
+// 线路（2026-12-10，C12）：有 CodeAgent 模型权限的照旧走公司模型；没权限（签名初始化报「没有可用的模型」等）且已有免费 key 的，
+// 由同一个每分钟同步自动改走免费模型（反代的 API 网关会话），记下后不再来回切；用户在页面上点过就按用户的。
 const link = require('../core/weclaw-link');
 
 const SYNC_MS = 60 * 1000;
@@ -113,8 +115,8 @@ class WeclawLinkService {
     findInstall = () => link.findInstall({ dataDir }), locateInstall = opts => link.locateInstall({ dataDir, ...(opts || {}) }), log = console,
     openPath = async () => '不支持', openExternal = async () => {}, readVersion = exe => link.readInstalledVersion({ exe }), findInstaller = () => link.findDownloadedInstaller(),
     verifySignature = verifySameSigner, runInstaller = runSilentInstaller, stage = stageInstaller, probe = link.probeModel, relaunchDelayMs = 3000, resetVersionCache = () => link.resetFileVersionCache(),
-    timers = { setTimeout, clearTimeout, setInterval, clearInterval } }) {
-    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs, resetVersionCache, timers });
+    timers = { setTimeout, clearTimeout, setInterval, clearInterval }, gatewaySource = () => null }) {
+    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs, resetVersionCache, timers, gatewaySource });
     this.upgrading = null; this.lastUpgrade = null; this.lastTest = null; this.testing = false; this.upgradeDone = null;
     // 测试用：AI_HUB_WECLAW_BASE 指向假的员工助手本机服务（tests/e2e-weclaw-page-cdp.js）。
     this.base = process.env.AI_HUB_WECLAW_BASE || '';
@@ -165,9 +167,17 @@ class WeclawLinkService {
     return this.base;
   }
 
-  async proxyEndpoint({ wait = false } = {}) {
+  // wait：用前先把代理拉起来。走免费模型（API 网关）只确认本机代理在跑（ensureRunning，同 main.js feature-agent-choice 的 gateway）；
+  // 走公司模型才等 CodeAgent 上游就绪（ensureReady，可能重做签名初始化、等 20–90 秒）。gateway 不传时按当前线路判断。
+  async proxyEndpoint({ wait = false, gateway } = {}) {
     let status = this.proxy.status();
-    if (wait) status = await this.proxy.ensureReady();
+    if (wait) {
+      const viaGateway = typeof gateway === 'boolean' ? gateway : this.route(this.endpointOf(status)).kind === 'gateway';
+      status = viaGateway && this.proxy.ensureRunning ? await this.proxy.ensureRunning() : await this.proxy.ensureReady();
+    }
+    return this.endpointOf(status);
+  }
+  endpointOf(status) {
     const endpoint = this.readEndpoint() || {};
     // 代理没在跑时 endpoint.json 里的端口只是「下次想用的」，不能拿去写员工助手的配置。
     const live = status?.state === 'running' || status?.state === 'not-ready';
@@ -184,8 +194,24 @@ class WeclawLinkService {
   }
   patchState(patch) { const next = { ...link.readState(this.dataDir), ...patch }; link.writeState(this.dataDir, next); return next; }
 
-  expectedProvider(proxy, allowPool) {
-    return link.buildProvider({ port: proxy.port, key: proxy.key, models: this.listModels(), allowPool })[link.PROVIDER_ID];
+  // 这次走哪条线路（见文件头）。persist=true 时，自动判定的「改走免费模型」记进 weclaw-link.json，之后不因上游时好时坏来回切。
+  route(proxy, state = link.readState(this.dataDir), { persist = false } = {}) {
+    const source = id => { try { return this.gatewaySource(id) || null; } catch { return null; } };
+    // gateway：这次要用的源（指定了就只认它）；available：页面「改用免费模型」会切到的源（没指定时的首选，免费源优先）。
+    const gateway = source(state.gatewayId);
+    const available = state.gatewayId ? source('') : gateway;
+    const picked = link.pickRoute(state, proxy, gateway);
+    if (picked.auto && persist) {
+      this.patchState({ route: 'gateway', routeBy: 'auto', gatewayId: gateway.id });
+      this.log.info?.(`[weclaw-link] CodeAgent 没有模型权限，员工助手改走免费模型（API 源 ${gateway.id}）`);
+    }
+    return { ...picked, gateway: picked.kind === 'gateway' ? gateway : null, available };
+  }
+  routeModels(route) {
+    return route.kind === 'gateway' ? route.gateway.models : this.listModels();
+  }
+  expectedProvider(proxy, allowPool, route = { kind: 'codeagent' }) {
+    return link.buildProvider({ port: proxy.port, key: proxy.key, models: this.routeModels(route), allowPool, gatewayId: route.kind === 'gateway' ? route.gatewayId : '' })[link.PROVIDER_ID];
   }
 
   // 给页面看的状态：只给「对不对得上」的结论，不把钥匙送到页面。
@@ -198,21 +224,29 @@ class WeclawLinkService {
     const install = this.findInstall();
     const base = await this.locate();
     const proxy = await this.proxyEndpoint();
+    const route = this.route(proxy, state);
     let linked = { present: false, port: 0, models: [] }, current = true, preview = { mine: [], others: [] }, online = { healthy: false, loggedIn: false };
     if (base) {
       try {
         const all = await link.readModels(this.fetchImpl, base);
         linked = link.describeLinked({ providers: all.mine ? [all.mine] : [] });
         preview = { mine: all.mineNames, others: all.others };
-        if (all.mine && proxy.port > 0 && proxy.key) current = link.matchesExpected(all.mine, this.expectedProvider(proxy, state.allowPool));
+        if (all.mine && proxy.port > 0 && proxy.key) current = link.matchesExpected(all.mine, this.expectedProvider(proxy, state.allowPool, route));
       } catch (error) { this.lastError = error.message; }
       online = await link.readHealth(this.fetchImpl, base);
     }
     const installed = install ? await Promise.resolve(this.readVersion(install)).catch(() => '') : '';
     const pkg = this.findInstaller();
     const latest = pkg?.version || '';
-    const models = this.listModels().map(m => ({ id: m.id, label: m.label || m.id }));
-    return { ok: true, available: true, installed: !!install, running: !!base, online, enabled: state.enabled, allowPool: state.allowPool,
+    const models = this.routeModels(route).map(m => ({ id: m.id, label: m.label || m.id }));
+    const free = route.available;
+    // 给页面的线路：当前走哪条、谁定的、公司模型是不是因为没权限用不了、有没有现成的免费模型可切。
+    const name = g => (g ? (g.free ? '免费模型' : (g.label || 'API 网关')) : '');
+    const notReady = proxy.state === 'not-ready';
+    const routeView = { kind: route.kind, by: state.routeBy || '', gatewayLabel: name(route.gateway), gatewayLost: !!route.lost,
+      noPermission: notReady && link.noPermission(proxy.message), codeagentMissing: notReady && link.codeagentMissing(proxy.message),
+      gatewayAvailable: !!free, gatewayFree: !!free?.free, availableLabel: name(free) };
+    return { ok: true, available: true, installed: !!install, running: !!base, online, enabled: state.enabled, allowPool: state.allowPool, route: routeView,
       version: { installed, latest, upgradeAvailable: link.isNewerVersion(latest, installed) },
       upgrading: !!this.upgrading, lastUpgrade: this.lastUpgrade, lastTest: this.lastTest, testing: !!this.testing,
       pendingRemove: state.pendingRemove, linked, preview, proxy: { port: proxy.port, state: proxy.state, message: proxy.message }, models,
@@ -276,14 +310,15 @@ class WeclawLinkService {
     if (!state.enabled) throw new Error('先完成第 3 步「接入 HUB-H」');
     const proxy = await this.proxyEndpoint({ wait: true });
     if (!(proxy.port > 0) || !proxy.key) throw new Error(proxy.message || 'HUB-H 公司模型代理没有启动');
-    const list = this.listModels();
-    const model = (list.find(m => /glm-5\.3/i.test(m.id)) || list[0])?.id;
-    if (!model) throw new Error('还没有可用的公司模型');
+    const route = this.route(proxy, link.readState(this.dataDir));
+    const list = this.routeModels(route);
+    const model = route.kind === 'gateway' ? route.gateway.defaultModel : (list.find(m => /glm-5\.3/i.test(m.id)) || list[0])?.id;
+    if (!model) throw new Error(route.kind === 'gateway' ? '免费模型的模型表是空的' : '还没有可用的公司模型');
     this.testing = true; this.onChanged();
     try {
-      const r = await this.probe({ fetchImpl: this.fetchImpl, port: proxy.port, key: link.apiKey(proxy.key, state.allowPool), model });
+      const r = await this.probe({ fetchImpl: this.fetchImpl, port: proxy.port, key: link.apiKey(proxy.key, state.allowPool, route.kind === 'gateway' ? route.gatewayId : ''), model });
       const label = list.find(m => m.id === model)?.label || model;
-      this.lastTest = { ...r, label, at: Date.now(), port: proxy.port };
+      this.lastTest = { ...r, label, at: Date.now(), port: proxy.port, route: route.kind };
       return { ok: true, ...this.lastTest };
     } finally { this.testing = false; this.onChanged(); }
   }
@@ -294,14 +329,15 @@ class WeclawLinkService {
     if (!(proxy.port > 0) || !proxy.key) throw new Error(proxy.message || 'HUB-H 公司模型代理没有启动，请确认已登录 CodeAgent 账号');
     const base = await this.locate();
     if (!base) return { ok: true, applied: false, reason: 'not-running' };
+    if (!link.readState(this.dataDir).enabled) return { ok: true, applied: false, reason: 'disabled' };
+    const route = this.route(proxy, link.readState(this.dataDir), { persist: true });
     const state = link.readState(this.dataDir);
-    if (!state.enabled) return { ok: true, applied: false, reason: 'disabled' };
-    const provider = this.expectedProvider(proxy, state.allowPool);
+    const provider = this.expectedProvider(proxy, state.allowPool, route);
     const result = await link.applyProvider(this.fetchImpl, base, { [link.PROVIDER_ID]: provider });
     if (result && result.ok === false) throw new Error(result.error || '员工助手没有接受这份配置');
     this.patchState({ port: proxy.port, appliedAt: Date.now(), models: Object.keys(provider.models) });
     this.lastError = '';
-    return { ok: true, applied: true, pendingReload: !!result?.pendingReload };
+    return { ok: true, applied: true, pendingReload: !!result?.pendingReload, route: route.kind };
   }
 
   // 删掉员工助手里的这一条；本来就没有也算删掉。只在 exclusive 里调用。
@@ -349,6 +385,27 @@ class WeclawLinkService {
     });
   }
 
+  // 页面上点「改用免费模型继续」/「切回公司模型」：记下用户的选择（之后不再自动改），接入并立刻重写员工助手里的那一条。
+  // 要改走免费模型却还没有 key 时返回 code 'no-key'，页面先领 key（renderer/use-free-model.js）再来。
+  setRoute({ route, gatewayId = '' } = {}) {
+    return this.exclusive(async () => {
+      if (!['codeagent', 'gateway'].includes(route)) return { ok: false, error: '不认识的线路' };
+      let gateway = null;
+      if (route === 'gateway') {
+        gateway = this.gatewaySource(gatewayId) || null;
+        if (!gateway) return { ok: false, code: 'no-key', error: '还没有免费模型 key' };
+      }
+      const id = gateway ? gateway.id : '';
+      this.patchState({ route, routeBy: 'user', gatewayId: id, enabled: true, pendingRemove: false });
+      this.syncTimer();
+      await this.proxy.syncWithConfig?.();
+      // 网关线路只确认本机代理在跑；公司模型线路等上游就绪（proxyEndpoint 按记下的线路判断）
+      try { return { ...(await this.apply({ wait: true })), ...(gateway ? { free: !!gateway.free, label: gateway.label || '' } : {}) }; }
+      catch (error) { this.lastError = error.message; throw error; }
+      finally { this.onChanged(); }
+    });
+  }
+
   // 每分钟：已接入时，员工助手里没有这一条、或地址/钥匙/模型清单对不上，就重写；断开后还没删掉的，员工助手一打开就补删。
   sync() {
     if (this.syncing) return this.syncing;
@@ -367,7 +424,8 @@ class WeclawLinkService {
       }
       const proxy = await this.proxyEndpoint();
       if (!(proxy.port > 0) || !proxy.key) return { ok: true, skipped: 'proxy-not-ready' };
-      if (link.matchesExpected(await link.readProvider(this.fetchImpl, base), this.expectedProvider(proxy, state.allowPool))) return { ok: true, fresh: true };
+      const route = this.route(proxy, state);
+      if (!route.auto && link.matchesExpected(await link.readProvider(this.fetchImpl, base), this.expectedProvider(proxy, state.allowPool, route))) return { ok: true, fresh: true };
       const result = await this.apply({ wait: false });
       this.log.info?.(`[weclaw-link] 已更新员工助手里的 HUB-H 配置（端口 ${proxy.port}）`);
       this.onChanged();

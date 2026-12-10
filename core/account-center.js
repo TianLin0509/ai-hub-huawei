@@ -62,7 +62,6 @@ class AccountCenter {
       native('kimi','Kimi Code','kimi',this.env.KIMI_CODE_HOME || path.join(this.homeDir,'.kimi-code'),['Kimi 会话']),
       ...['deepseek','doubao','kimi','qwen','gemini','chatgpt'].map(p=>({id:'web-'+p,name:({deepseek:'DeepSeek',doubao:'豆包',kimi:'Kimi',qwen:'千问',gemini:'Gemini',chatgpt:'ChatGPT'})[p]+' · 网页',type:'web',provider:p,uses:['专用网页登录'],action:'login',managedBrowser:true,phoneLogin:['deepseek','doubao'].includes(p)})),
       ...['claude','codex','deepseek'].map(p=>({id:'api-'+p,name:({claude:'Claude 中转',codex:'Codex API',deepseek:'DeepSeek API'})[p],type:'api',provider:p,uses:[p+' API 会话'],action:'configure',configProvider:p,configured:!!c[p+'ApiKey']})),
-      {id:'token-plan',name:'百炼 · Token Plan',type:'service',provider:'token-plan',uses:['Token Plan 用量'],action:'login'},
       {id:'feishu',name:'飞书 CLI · 用户授权',type:'service',provider:'feishu',uses:['飞书用户授权 / 通知身份检查'],action:'login'},
       {id:'server-monitor',name:'服务器监控授权',type:'service',provider:'server',uses:['工作台服务器监控'],action:'configure',configProvider:'server',configured:!!c.operations?.aliyunMonitor?.bearerToken},
     ];

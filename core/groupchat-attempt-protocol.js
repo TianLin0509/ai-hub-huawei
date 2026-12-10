@@ -157,6 +157,18 @@ function classifyProviderFailure(input = {}) {
       patterns: [/^queued_removed$/i],
     },
     {
+      // 终端没接收提交（main/groupchat/dispatcher.js SUBMIT_NOT_RECEIVED_MS）：先打开 CLI 核对，再重发；不自动重发。
+      code: 'submission_not_received', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '没收到这条（终端没接收提交）',
+      patterns: [/^submission_not_received$/i],
+    },
+    {
+      // 成员在等用户确认模型，超过时限这条就不发了（core/group-chat-watcher.js ensureModelBeforeSubmission）。
+      code: 'model_confirmation_timeout', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '在等你确认模型，这条没有发出',
+      patterns: [/^model_confirmation_timeout$/i],
+    },
+    {
       code: 'queued_not_sent', category: 'runtime', retryable: true, autoRetry: false,
       action: 'retry', summary: '排队中的消息没有发出去',
       patterns: [/^queued_not_sent$/i],
@@ -266,6 +278,10 @@ function classifyProviderFailure(input = {}) {
   ];
 
   // 终端在等人选择（core/group-chat-watcher.js、codeagent-model-picker.js 抛 cli-choice-pending）：这条没发出，按代码认，不按文字猜。
+  if (input.code === 'model_confirmation_timeout' && input.fromAssistantText !== true) {
+    return { code: 'model_confirmation_timeout', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '在等你确认模型，这条没有发出', detail: compactRaw(raw, 300) };
+  }
   if (input.code === 'cli-choice-pending' && input.fromAssistantText !== true) {
     return { code: 'cli_choice_pending', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '终端里有一个选择框在等人处理，这条没有发出', detail: compactRaw(raw, 300) };

@@ -37,6 +37,7 @@ const FEATURES = [
   { id: 'pptFind', label: 'PPT 找页', settingId: 'ppt', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'pptMake', label: 'PPT 做页', settingId: 'pptMake', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'teamFocus', label: '团队关注分析', settingId: null, modes: ['interface', 'card', 'pty'], priority: 'normal' },
+  { id: 'vision', label: '读图转述', settingId: null, modes: ['interface'], noFallback: true, priority: 'interactive', timeoutMs: 90000 },
 ];
 const DEFAULT_TIMEOUT = { caption: 6000, interactive: 90000, normal: 120000, batch: 120000 };
 

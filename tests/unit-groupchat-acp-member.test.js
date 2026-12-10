@@ -1013,7 +1013,9 @@ test('建 watcher 前已落盘的排队绑定在驱动离开后仍显示结果�
   const { attemptId } = f.events.find(e => e.channel === 'groupchat-send-ack');
   f.tap.emit('submission-bound', { signalSource: 'acp', hubSessionId: f.sid, clientSubmissionId: attemptId, turnId: 'now-bound' });
   assert.equal(f.orch().getAttempt(attemptId).providerTurnId, 'now-bound');
+  // 成员一发出就开始收回答（群聊冷启动并行）：监听在驱动离开前已建好，驱动离开时它发出改走终端的事件，监听据此收尾。
   f.manager.getNativeSession = () => null;
+  f.native.emit('serve-fallback', { pendingPrompts: [] });
   releasePeer({ ok: false, reason: 'fixture' });
   const result = (await task).results.find(row => row.sid === f.sid);
   assert.equal(result.failure.code, 'submission_unknown');

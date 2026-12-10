@@ -155,9 +155,9 @@ async function run() {
     const member = team.members[0];
     evidence.memberRow = { memberId: member.memberId, status: member.status, kind: member.kind, model: member.model, error: member.error };
     ok(`批准后建出 ${LABEL} 成员`, member.status === 'active' && member.kind === KIND && !member.account, member);
-    // 渲染端登记的会话信息：成员不走卡片共用进程，权限档沿用后台会话的缺省（完全放开），不会每步停下等人点。
+    // 渲染端登记的会话信息：成员不走卡片共用进程，权限档沿用后台会话的缺省（完全放行），不会每步停下等人点。
     evidence.memberSession = await wait(() => cdp.eval(`(()=>{const s=typeof sessions!=='undefined'&&sessions.get(${JSON.stringify(member.sid)});return s?{kind:s.kind,hubTeamMember:!!s.hubTeamMember,cardRunMode:s.cardRunMode||null,permissionMode:s.permissionMode||null}:null})()`), 'member session info', 30000);
-    ok('成员独立进程（不走卡片），权限不是每步确认', evidence.memberSession.cardRunMode !== 'card' && !['default', 'plan'].includes(evidence.memberSession.permissionMode), evidence.memberSession);
+    ok('成员独立进程（不走卡片），权限不是编辑前确认', evidence.memberSession.cardRunMode !== 'card' && !['default', 'plan'].includes(evidence.memberSession.permissionMode), evidence.memberSession);
     await shot('02-member-in-sidebar');
     await wait(async () => { const t = (await invoke('team:list')).result[0]; return t.messages.some(m => m.from === 'lead' && m.to === member.memberId && m.state === 'sent'); }, 'kickoff submitted', 240000);
     ok('开工任务已提交给成员', true);

@@ -35,9 +35,6 @@
   display:inline-block; flex:0 0 12px; width:12px; height:12px;
   border-radius:3px; opacity:.85; margin-right:0;
 }
-#hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .token-plan-icon {
-  text-align:center; font:600 9px/12px var(--font-sans); color:var(--brand); background:var(--brand-tint);
-}
 #hub-system-footer :is(#rail-usage,#rail-codeagent-quota) .sidebar-quota-name {
   font-size:11px; line-height:16px; font-weight:500; color:var(--fg-muted);
 }

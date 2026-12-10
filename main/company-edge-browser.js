@@ -1,4 +1,5 @@
 'use strict';
+const CENTER_OK = Symbol('centerOk'); // 只给登录中心看的取数成功标记（见 withPage）
 // 起因：Hub 自己的浏览器窗口是全新的浏览器资料，公司的安全终端免密登录在里面常常不生效，同事要反复手动登录；
 // 而把 Edge 默认用户的登录状态（Local State + Cookies + Preferences）复制到临时目录后，经公司统一登录入口进站，
 // 三个站点（门户首页、稼先、心声）都能自动登录并跳回（考勤从 2026-11-07 起就这么取，见 company-attendance-edge.js）。
@@ -81,7 +82,12 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
     const { getCenter, canFallback, pausedResult, BUSY_EDGE_WAIT_MS } = require('./w3-login-route');
     const center = getCenter();
     if (!center) return withOwnPage(api, fn);
-    const r = await center.withPage({ feature: 'edge-page' }, page => onCenterPage(page, api, fn));
+    // 登录中心只认结果里的 ok 来判断「取数成功、该确认登录」（复审 P1-3）：这里补上，返回给调用方前再去掉，不改原结果形状。
+    const r = await center.withPage({ feature: 'edge-page' }, async page => {
+      const x = await onCenterPage(page, api, fn);
+      return x && typeof x === 'object' && !('ok' in x) ? { ...x, ok: !x.needsLogin, [CENTER_OK]: true } : x;
+    });
+    if (r && r[CENTER_OK]) { delete r.ok; delete r[CENTER_OK]; }
     const closed = canFallback(r, { readOnly: true }) && (r.busy || await center.closeIdle() !== false);
     if (r?.paused || pausedResult(center)) return { finalUrl: '', textLength: 0, text: '', links: [], sections: [], needsLogin: true, paused: true, json: [], via: 'edge' };
     if (closed) {

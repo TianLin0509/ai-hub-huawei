@@ -7,7 +7,7 @@
 //   - 持久资料的默认上下文只用来「登录 / 确认 w3」；各功能页面一律在同一浏览器新建的临时上下文里打开，
 //     只在内存里把单点 Cookie 搬进去，用完销毁——内源等站点写进 localStorage 的令牌不会落到磁盘（设计审 Codex P0）；
 //   - Edge 只按需启动（全局 edge 名额同时 1 个），用完先正常关闭（会话 Cookie 才会存盘）再兜底强杀；不常驻；
-//   - 后台静默确认只更新状态、不转圈、不弹窗；用户点「登录 w3」才起可见的 Edge 小窗；
+//   - 不定时巡检（2026-12-10）：只在打开相关页面或功能取数时按需确认，Cookie 未过期不开 Edge；后台确认只更新状态、不转圈、不弹窗；用户点「登录 w3」才起可见的 Edge 小窗；
 //   - 不向渲染进程、插件、Agent 暴露在资料里执行脚本或取令牌的能力：IPC 只有状态与登录、退出类动作。
 const fs = require('fs');
 const path = require('path');
@@ -28,7 +28,6 @@ const BROWSER_SOFT_MS = 60000;
 const BROWSER_ADVANCE_MS = 90000;
 const EXTEND_MS = 2 * 60000;
 const EXTEND_MAX = 2; // 「继续等」最多点 2 次：新手链最长 3 + 2×2 = 7 分钟（复审 r1 P1-1）
-const FIRST_CHECK_MS = 25000;
 const SILENT_EVERY_MS = 60 * 60000;
 const LOW_MEMORY_RETRY_MS = 60000;
 const PANEL_CHECK_COOLDOWN_MS = 60000;
@@ -102,7 +101,6 @@ function createW3LoginCenter({
   launchBrowser = null, probeXgate = null, lifecycle = null, browserHolds = defaultBrowserHolds,
   now = Date.now, timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
-  hasActiveConsumer = () => true,
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
   openExternal = null, browserLogin = null, edgePrecheck = null,
   newbieBudgetMs = NEWBIE_BUDGET_MS, browserSoftMs = BROWSER_SOFT_MS, browserAdvanceMs = BROWSER_ADVANCE_MS, extendMs = EXTEND_MS,
@@ -153,7 +151,7 @@ function createW3LoginCenter({
   if (status.paused) signOut.abort();
   let loginJob = null;        // 进行中的登录：{ promise, abort }
   let checkAbort = null;      // 进行中的确认（登录时抢占它）
-  let silentTimers = [];
+  let lastDemandCheckAt = -Infinity; // 按需确认（ensureFresh）真起 Edge 的时刻，60 秒内不重复起
   let lowMemoryRetry = null;
   let lastPanelCheckAt = 0;
   let lastErrorAt = -Infinity;
@@ -162,7 +160,7 @@ function createW3LoginCenter({
   // 主进程内存态 SSO Cookie 快照（2026-12-10 包3#3 返工）：只在已有 Edge 打开且确认登录后顺手采一次，
   let cachedSsoCookies = [];
 
-  function rememberSsoCookies(all) {
+  function rememberSsoCookies(all, { confirmed = false } = {}) {
     if (stopping || status.paused || !enabled()) return;
     let pUrl = '';
     try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
@@ -187,6 +185,25 @@ function createW3LoginCenter({
       });
     }
     if (next.length) cachedSsoCookies = next;
+    if (confirmed) noteSsoExpiry(next);
+  }
+  // 包3#4 第二版：记下单点认证 Cookie 的最早过期时刻（毫秒，只是时间、不含任何凭据），落进状态文件；
+  // 按需确认时据此判断「登录还没过期」就不开 Edge。只在门户账号接口确认登上之后记（复审 P0-1）。
+  // 只认单点认证 Cookie（与浏览器回传白名单同一张表：hwsso_login 等 7 个），不认 lang 这类页面自己写的持久 Cookie；
+  // 缺 hwsso_login、或任一认证 Cookie 是会话 Cookie（真机实测全是会话型）时记 0 = 读不到过期时间，按原规则真查。
+  function noteSsoExpiry(list) {
+    let auth = null;
+    try { auth = require('../core/w3-login/local-callback').ACCEPT; } catch { auth = null; }
+    const authList = auth ? list.filter(c => Object.prototype.hasOwnProperty.call(auth, c.name)) : [];
+    let min = 0;
+    if (authList.some(c => c.name === 'hwsso_login') && authList.every(c => c.expires > 0)) {
+      for (const c of authList) if (!min || c.expires < min) min = c.expires;
+    }
+    const at = min ? Math.round(min * 1000) : 0;
+    if (at !== (status.ssoExpiresAt || 0)) {
+      status = { ...status, ssoExpiresAt: at };
+      try { P.writeJsonAtomic(files.state, W.persistable(status)); } catch { /* 下次再存 */ }
+    }
   }
 
   async function captureSsoCookies(ctx) {
@@ -194,7 +211,7 @@ function createW3LoginCenter({
     try {
       const res = await ctx.conn.send('Storage.getCookies', {}, 3000);
       const all = res?.result?.cookies || [];
-      if (all.length) rememberSsoCookies(all);
+      if (all.length) rememberSsoCookies(all, { confirmed: true });
     } catch { /* 顺手采样失败不影响登录确认 */ }
   }
 
@@ -256,7 +273,7 @@ function createW3LoginCenter({
     return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless)),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
-  function setStatus(next) {
+  function setStatus(next, { restored = false } = {}) {
     const prev = status;
     status = next;
     try { P.writeJsonAtomic(files.state, W.persistable(status)); } catch { /* 下次再存 */ }
@@ -264,7 +281,8 @@ function createW3LoginCenter({
     const pub = publicStatus();
     try { sendToRenderer('w3-login:state', pub); } catch { /* 窗口未就绪 */ }
     bus.emit('state', pub);
-    if (prev.state !== 'ok' && next.state === 'ok') { try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } bus.emit('login-ok', pub); }
+    // restored：重启后凭 Cookie 过期时间恢复的已登录不是「刚登上」，不发 login-ok（免得触发补记等联动在空闲时开 Edge）。
+    if (prev.state !== 'ok' && next.state === 'ok') { try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } if (!restored) bus.emit('login-ok', pub); }
   }
   const apply = action => {
     const at = now();
@@ -617,6 +635,7 @@ function createW3LoginCenter({
   async function judgeXgate(result) {
     let port = 'unknown';
     try { port = await probe(); } catch { port = 'unknown'; }
+    if (port === 'running' || port === 'absent') lastPort = port; // 按需确认据此判断端口是否由不通变通（复审 P1-4）
     const obs = { outcome: result.outcome, manualInput: result.manualInput, xgateOk: result.xgateOk, xgateBlocked: result.xgateBlocked, xgatePort: port };
     const xgate = W.xgateVerdict(obs, status.xgate);
     const kept = W.xgateKept(obs, status.xgate);
@@ -659,13 +678,11 @@ function createW3LoginCenter({
   }
   // force：用户点的检查、功能报未登录后的复核撞上名额排队（2026-12-09 审查 P1/P2-1）——这类复核不该因关了「后台静默确认」就丢掉，
   // 1 分钟后补查一次（reason=retry，再撞上就按静默开关走，不无限重排）。
-  function hasConsumer() {
-    try { return typeof hasActiveConsumer === 'function' ? hasActiveConsumer() !== false : true; } catch { return true; }
-  }
+  // 包3#4 第二版：后台不再定时复核，后台类确认撞上低内存/名额就作罢，等下次真用到 w3 时再确认（不为它排定时器）。
   function deferLowMemoryCheck({ force = false } = {}) {
     if (status.bgChecking) setStatus({ ...status, bgChecking: false });
-    if (lowMemoryRetry || status.paused || !enabled() || (!force && (settings.silentCheck === false || !hasConsumer()))) return;
-    lowMemoryRetry = timers.setTimeout(() => { lowMemoryRetry = null; if (!force) { silentTick(true); return; } let quietRoom = false; try { quietRoom = !!roomQuiet?.(); } catch { /* 判断不了就照常 */ } if (!quietRoom) check({ reason: 'retry' }).catch(() => {}); }, LOW_MEMORY_RETRY_MS);
+    if (lowMemoryRetry || status.paused || !enabled() || !force) return;
+    lowMemoryRetry = timers.setTimeout(() => { lowMemoryRetry = null; let quietRoom = false; try { quietRoom = !!roomQuiet?.(); } catch { /* 判断不了就照常 */ } if (!quietRoom) check({ reason: 'retry' }).catch(() => {}); }, LOW_MEMORY_RETRY_MS);
     lowMemoryRetry?.unref?.();
   }
   function clearLowMemoryRetry() {
@@ -676,6 +693,7 @@ function createW3LoginCenter({
   // ---------- 对外动作 ----------
   // reason：user（用户点「检查」，胶囊转圈）、panel（打开面板自检，60 秒冷却）、silent（后台，不转圈）、feature（功能报未登录后复核，不转圈）。
   function check({ reason = 'user' } = {}) {
+    lastCheckRan = false;
     if (!enabled() || logoutJob || loginJob || status.paused || status.state === 'logging-in') return Promise.resolve(publicStatus());
     if (reason === 'user') forgetEdgeMiss();
     const quiet = reason === 'silent' || reason === 'feature' || reason === 'panel' || reason === 'retry';
@@ -683,7 +701,7 @@ function createW3LoginCenter({
     if (!quiet && status.state !== 'checking') apply({ type: 'start', kind: 'check' });
     const memoryError = memoryErrorForOpen(false);
     if (memoryError) {
-      if (quiet) deferLowMemoryCheck();
+      if (quiet) deferLowMemoryCheck({ force: reason === 'feature' });
       else showLowMemory(memoryError, 'check');
       return Promise.resolve(publicStatus());
     }
@@ -701,6 +719,7 @@ function createW3LoginCenter({
         const ctx = await openEdge({ visible: false, signal: ac.signal, waitMs: FEATURE_LOCK_WAIT_MS });
         const r = await visitPortal(ctx, { budgetMs: 45000, anyTab: false, signal: ac.signal });
         if (r.aborted || ac.signal.aborted) { settleAborted(); return publicStatus(); }
+        lastCheckRan = true;
         if (r.outcome === 'ok') await captureSsoCookies(ctx);
         const { xgate, kept: xgateKept } = await judgeXgate(r);
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
@@ -713,7 +732,7 @@ function createW3LoginCenter({
         if (ac.signal.aborted || e.code === 'ABORT_ERR') { settleAborted(); return publicStatus(); }
         log(`check failed ${e.code || ''}`);
         if (e.code === 'CHILD_LOW_MEMORY') {
-          if (quiet) deferLowMemoryCheck();
+          if (quiet) deferLowMemoryCheck({ force: reason === 'feature' });
           else showLowMemory(e, 'check');
           return publicStatus();
         }
@@ -726,6 +745,7 @@ function createW3LoginCenter({
           return publicStatus();
         }
         const why = errorReason(e);
+        lastCheckRan = true; // 真去起过 Edge（起不来也算一次），按需确认据此退避
         // 后台复核起不来 Edge（本机没找到 Edge）：说明不了登没登上，保留原结论只记日志，不在右上角反复报错（2026-12-10 用户反馈）；
         // 用户自己点「检查」「登录」时才报出来，并给下一步。
         // 只收起后台标记，不动 state：别把排队中的用户检查（转圈中）翻成「已登录」（复审 r1 P1 竞态）。
@@ -1173,7 +1193,6 @@ function createW3LoginCenter({
   function setSilent(on) {
     settings = { ...settings, silentCheck: !!on };
     saveSettings();
-    scheduleSilent();
     setStatus(status);
     return publicStatus();
   }
@@ -1181,52 +1200,71 @@ function createW3LoginCenter({
   function setEnabled(on) {
     settings = { ...settings, enabled: !!on };
     saveSettings();
-    scheduleSilent();
+    if (!on) clearLowMemoryRetry();
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
     if (!on) { cachedSsoCookies = []; exclusive(() => closeEdge()); }
     setStatus(status);
     return publicStatus();
   }
 
-  // 静默确认：首查启动后 25 秒，之后每 60 分钟；任一功能刚确认成功则顺延；
-  // 已判未登录且「没有 xGate」时只探 18080，探到由不通变通才做一次真检查（Antigravity §12 补充）。
-  // 「没打开免密」不走这条捷径（2026-12-08）：那时 18080 本来就通，用户之后在 xGate 里打开免密，端口不会由不通变通，
-  // 只探端口就永远不再真查，胶囊一直停在未登录；所以距上次得出这个结论满 3 小时就真查一次（不每小时起 Edge）。
+  // 按需确认（包3#4 第二版，2026-12-10）：不再定时（原来启动 25 秒首查、之后每 60 分钟起一次无头 Edge）。
+  // 只在用户打开 w3 相关页面（胶囊面板、门户待办、考勤）或功能取数成功后需要确认时调用；按下面顺序能不开 Edge 就不开：
+  //   ① 门户/单点 Cookie 读得到过期时间且还没过期 → 直接认为登录有效（重启后的「未知」也据此恢复为已登录，不刷新确认时刻）；
+  //   ② 1 小时内刚确认过已登录 → 不重查；
+  //   ③ 已判未登录且「没有 xGate」时只探 18080，端口由不通变通才真查；「没打开免密」满 3 小时才真查；
+  //   ④ 其余才起一次无头 Edge 真查，60 秒内不重复起。
+  // 「用到 w3 时自动确认」开关（settings.silentCheck）关掉时，这里一律不查，面板打开时由胶囊走原来的 panel 检查。
   let lastPort = '';
   const OFF_RECHECK_MS = 3 * 3600000;
-  let started = false;
-  function silentTick(retry = false) {
-    if (status.paused || !enabled() || settings.silentCheck === false || !hasConsumer()) return;
-    try { if (roomQuiet?.()) { log('silent check skipped (room booking window)'); return; } } catch { /* 判断不了就照常 */ }
-    if (!retry && status.state === 'ok' && now() - status.lastConfirmedAt < SILENT_EVERY_MS - 60000) return;
-    if (!retry && status.state === 'need-login' && status.xgate === 'no-xgate') {
-      Promise.resolve(probe()).then(port => { const was = lastPort; lastPort = port; if (was === 'absent' && port === 'running') check({ reason: 'silent' }).catch(() => {}); }).catch(() => {});
-      return;
-    }
-    if (!retry && status.state === 'need-login' && status.xgate === 'off' && now() - (status.xgateAt || 0) < OFF_RECHECK_MS - 5 * 60000) return;
-    check({ reason: 'silent' }).catch(() => {});
+  const SSO_EXPIRY_MARGIN_MS = 5 * 60000;
+  // 凭 Cookie 免查最多信任 4 小时（与胶囊「可能快失效」、无 Edge 保留已登录同一口径），防异常超长 Cookie 长期假绿（复审 P0-1）。
+  const COOKIE_TRUST_MAX_MS = NO_EDGE_STALE_MS;
+  // 按需确认出错退避（复审 P0-2）：真查完仍没结论（出错、没找到 Edge、仍未知）时 5 → 15 → 60 分钟，确认出结论即清零。
+  const DEMAND_BACKOFF_MS = [5 * 60000, 15 * 60000, 60 * 60000];
+  let demandFails = 0, demandBackoffUntil = 0;
+  let lastCheckRan = false;
+  function cookieFresh() {
+    const at = Number(status.ssoExpiresAt) || 0;
+    const t = now(), confirmed = Number(status.lastConfirmedAt) || 0;
+    // 时钟回拨（现在早于上次确认）或超出信任上限：不凭 Cookie 免查。
+    if (!at || !confirmed || t < confirmed || t - confirmed >= COOKIE_TRUST_MAX_MS) return false;
+    return at - SSO_EXPIRY_MARGIN_MS > t;
   }
-  function scheduleSilent() {
-    clearLowMemoryRetry();
-    for (const t of silentTimers) { timers.clearTimeout(t); timers.clearInterval(t); }
-    silentTimers = [];
-    if (!enabled() || settings.silentCheck === false || !hasConsumer()) return;
-    const first = timers.setTimeout(silentTick, FIRST_CHECK_MS);
-    const every = timers.setInterval(silentTick, SILENT_EVERY_MS);
-    first.unref?.(); every.unref?.();
-    silentTimers = [first, every];
+  // 零成本恢复：重启后状态是「未知」，Cookie 仍有效时直接恢复成已登录（不起 Edge、不排定时器、不发 login-ok）。
+  function promoteFromCookie() {
+    if (status.paused || !enabled() || status.state !== 'unknown' || !cookieFresh()) return false;
+    log('state restored from cookie expiry (no edge)');
+    setStatus({ ...status, state: 'ok', reason: '' }, { restored: true });
+    return true;
   }
-  // 2026-12-10（包3#4）：用 w3 的功能开关变化时同步后台复核排程——全部关闭时清零定时器，有功能打开时按需排上（已排的不重置）。
-  function refreshSilentSchedule() {
-    if (!started) return false;
-    if (!enabled() || settings.silentCheck === false || !hasConsumer()) {
-      clearLowMemoryRetry();
-      for (const t of silentTimers) { timers.clearTimeout(t); timers.clearInterval(t); }
-      silentTimers = [];
-      return false;
+  function ensureFresh({ reason = 'demand' } = {}) {
+    const done = () => Promise.resolve(publicStatus());
+    if (status.paused || !enabled() || settings.silentCheck === false || loginJob || logoutJob) return done();
+    if (['checking', 'logging-in'].includes(status.state) || status.bgChecking) return done();
+    if (promoteFromCookie()) return done();
+    const t = now(), confirmed = Number(status.lastConfirmedAt) || 0;
+    if (status.state === 'ok' && (cookieFresh() || (t >= confirmed && t - confirmed < SILENT_EVERY_MS - 60000))) return done();
+    try { if (roomQuiet?.()) { log('demand check skipped (room booking window)'); return done(); } } catch { /* 判断不了就照常 */ }
+    if (t - lastDemandCheckAt < PANEL_CHECK_COOLDOWN_MS && t >= lastDemandCheckAt) return done();
+    if (status.state === 'need-login' && status.xgate === 'no-xgate') {
+      // 只探端口（不开 Edge）；端口由不通变通才真查（之前没探过也算不通，复审 P1-4）。
+      return Promise.resolve(probe()).then(port => {
+        const was = lastPort; lastPort = port;
+        if (was !== 'running' && port === 'running') { lastDemandCheckAt = now(); return check({ reason: 'silent' }); }
+        return publicStatus();
+      }).catch(() => publicStatus());
     }
-    if (!silentTimers.length) scheduleSilent();
-    return silentTimers.length > 0;
+    if (status.state === 'need-login' && status.xgate === 'off' && t - (status.xgateAt || 0) < OFF_RECHECK_MS - 5 * 60000) return done();
+    // 功能刚取数成功说明 Edge 好用，不受出错退避限制；其余按需确认在退避期内不起 Edge。
+    if (reason !== 'feature-ok' && t < demandBackoffUntil) return done();
+    lastDemandCheckAt = t;
+    log(`demand check (${String(reason).slice(0, 20)})`);
+    return check({ reason: 'silent' }).then(res => {
+      if (!lastCheckRan) { lastDemandCheckAt = -Infinity; return res; } // 没真查（排队、低内存）：不占 60 秒冷却
+      if (['ok', 'need-login'].includes(status.state)) { demandFails = 0; demandBackoffUntil = 0; }
+      else { demandBackoffUntil = now() + DEMAND_BACKOFF_MS[Math.min(demandFails, DEMAND_BACKOFF_MS.length - 1)]; demandFails += 1; }
+      return res;
+    });
   }
 
   // 功能报「w3 未登录」：胶囊闪一下，并（没暂停时）在后台复核一次，免得把功能自己的问题误当成 w3 失效。
@@ -1234,6 +1272,11 @@ function createW3LoginCenter({
     log(`feature needs login (${String(feature).slice(0, 20)})`);
     try { sendToRenderer('w3-login:attention', { feature }); } catch { /* 窗口未就绪 */ }
     if (!status.paused && status.state === 'ok') return check({ reason: 'feature' });
+    // 不定时巡检后，重启后常停在「未知」：功能报未登录时也复核一次（1 分钟内最多一次，复审 P1-5）。
+    if (!status.paused && enabled() && ['unknown', 'error'].includes(status.state) && now() - lastFeatureCheckAt >= PANEL_CHECK_COOLDOWN_MS) {
+      lastFeatureCheckAt = now();
+      return check({ reason: 'feature' });
+    }
     if (!recoveryTimer && enabled() && !status.paused && settings.silentCheck !== false && status.state === 'need-login'
       && now() - lastRecoveryAt >= PANEL_CHECK_COOLDOWN_MS) {
       lastRecoveryAt = now();
@@ -1353,7 +1396,7 @@ function createW3LoginCenter({
       // 功能成功不顺延登录有效期、也不直接改成已登录：有效期只认门户账号接口（负责人决定 ⑤）。没在已登录态时排一次后台确认。
       if (stopping || status.paused) return r;
       if (r?.ok && !r?.uncertain) {
-        if (status.state !== 'ok' && !['logging-in', 'checking'].includes(status.state)) timers.setTimeout(() => { check({ reason: 'silent' }).catch(() => {}); }, 0);
+        if (status.state !== 'ok' && !['logging-in', 'checking'].includes(status.state)) timers.setTimeout(() => { ensureFresh({ reason: 'feature-ok' }).catch(() => {}); }, 0);
       } else if (r?.needsLogin && !['logging-in', 'checking'].includes(status.state)) {
         // 单个功能停在登录页不等于 w3 失效（2026-12-09，280 用户报「登录 1 分钟后变已过期」：帖子的稼先在外部合作域，
         // 临时页只带门户主域的单点 Cookie，必然停在登录页，以前直接把登录中心打成 expired）。
@@ -1377,15 +1420,13 @@ function createW3LoginCenter({
   function setRoomBridge(bridge) { writeRoomFlag = bridge?.write || null; roomAck = bridge?.ack || null; roomQuiet = bridge?.quiet || null; try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } }
 
   function start() {
-    started = true;
-    scheduleSilent();
+    promoteFromCookie();
     if (status.paused && status.logoutIncomplete) void logout();
     return publicStatus();
   }
   // Hub 退出链里调用：先正常关 Edge（会话 Cookie 落盘），再交给原来的强杀兜底。
   function stop() {
     if (stopJob) return stopJob;
-    started = false;
     stopping = true;
     cachedSsoCookies = [];
     stopSignal.abort('stop');
@@ -1393,8 +1434,6 @@ function createW3LoginCenter({
     if (recoveryTimer) timers.clearTimeout(recoveryTimer);
     clearLowMemoryRetry();
     unregisterIdleClose?.();
-    for (const t of silentTimers) { timers.clearTimeout(t); timers.clearInterval(t); }
-    silentTimers = [];
     cancel();
     if (checkAbort) checkAbort.abort('stop');
     stopJob = exclusive(() => closeEdge());
@@ -1404,6 +1443,7 @@ function createW3LoginCenter({
   function registerIpc(ipcMain) {
     ipcMain.handle('w3-login:status', () => publicStatus());
     ipcMain.handle('w3-login:check', (_e, req) => check({ reason: req?.reason === 'panel' ? 'panel' : 'user' }));
+    ipcMain.handle('w3-login:ensure', (_e, req) => ensureFresh({ reason: typeof req?.page === 'string' ? req.page.slice(0, 20) : 'page' }));
     ipcMain.handle('w3-login:login', (_e, req) => login({ source: req?.source === 'onboarding' ? 'onboarding' : 'pill', startStep: typeof req?.startStep === 'string' ? req.startStep : '' }));
     ipcMain.handle('w3-login:advance', () => advance());
     ipcMain.handle('w3-login:extend', () => extendWait());
@@ -1417,7 +1457,7 @@ function createW3LoginCenter({
   }
 
   return {
-    status: publicStatus, check, login, loginAndContinue, cancel, advance, extendWait, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, refreshSilentSchedule, registerIpc,
+    status: publicStatus, check, login, loginAndContinue, cancel, advance, extendWait, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, ensureFresh, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
     peekSsoCookiesForHost,
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
@@ -1426,4 +1466,4 @@ function createW3LoginCenter({
   };
 }
 
-module.exports = { createW3LoginCenter, LOGIN_MAX_MS, SILENT_EVERY_MS, FIRST_CHECK_MS, SAMPLE_JS, PROMO_JS, ACCOUNT_PATH };
+module.exports = { createW3LoginCenter, LOGIN_MAX_MS, SILENT_EVERY_MS, SAMPLE_JS, PROMO_JS, ACCOUNT_PATH };

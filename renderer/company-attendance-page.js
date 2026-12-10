@@ -689,6 +689,8 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   async function startData() {
     if (!page || page.hidden) return;
+    // 打开考勤页时按需确认 w3 登录（不定时巡检，Cookie 未过期不开浏览器）。
+    void ipcRenderer.invoke('w3-login:ensure', { page: 'attendance' }).catch(() => {});
     try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 30000);
     try { status = await call('ensure-today'); render(); } catch (error) { showMessage?.('考勤状态读取失败：' + error.message); }

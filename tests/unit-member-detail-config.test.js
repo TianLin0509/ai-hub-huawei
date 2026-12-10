@@ -4,7 +4,7 @@
 // - 不配置时成员创建参数与改版前逐字段一致；
 // - 弹窗选项（WorkspaceController.memberLaunchFields）与启动中心对每种 AI 给出的选项一致（逐种比对）；
 // - 弹窗读写往返不丢字段；已有成员改规格、立即重启带上新配置；
-// - 群聊成员的权限模式：显式选了才生效，没选保持完全放开。
+// - 群聊成员的权限模式：显式选了才生效，没选保持完全放行。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -131,7 +131,7 @@ test('existing member: only changed fields are written; restart carries them plu
   await handles['meeting-member:update-spec'](null, { meetingId: 'm1', index: 0, changed: ['model'], spec: { kind: 'claude', model: 'sonnet', detail: { permissionMode: 'acceptEdits' } } });
   await handles['meeting-member:restart'](null, { meetingId: 'm1', index: 0, changed: ['model'] });
   assert.equal(restarts[1][1].model, 'sonnet');
-  // 清空详细配置：权限显式回到完全放开、目录限制显式关掉，不沿用会话记录里的旧档。
+  // 清空详细配置：权限显式回到完全放行、目录限制显式关掉，不沿用会话记录里的旧档。
   await handles['meeting-member:update-spec'](null, { meetingId: 'm1', index: 0, changed: [], spec: { kind: 'claude' } });
   assert.equal('detail' in meeting.slotSpecs[0], false);
   assert.deepEqual(metaPatches.at(-1), ['s1', { permissionMode: 'bypassPermissions', workspaceGuard: false, launchConfigPending: true }]);
@@ -206,7 +206,7 @@ test('restart in a squad room does not add groupChatMember; Codex member permiss
       restartSession: async (...args) => { calls.push(args); return { ok: true }; } });
     await handles['meeting-member:restart'](null, { meetingId: 'sq', index: 0 });
     assert.equal(calls[0][1]?.groupChatMember, undefined);
-    // Codex：权限档不收、不写回默认值（本期按完全放开运行，不显示成已生效）。
+    // Codex：权限档不收、不写回默认值（本期按完全放行运行，不显示成已生效）。
     const codex = await handles['meeting-member:update-spec'](null, { meetingId: 'sq', index: 1, changed: [], spec: { kind: 'codex', detail: { permissionMode: 'default' } } });
     assert.equal(codex.spec.detail, undefined);
     assert.equal('permissionMode' in handlers.restartOverridesForSlot({ kind: 'codex' }), false);
@@ -405,7 +405,11 @@ test('create dialog sends detail and answer source only when chosen', () => {
   assert.match(src, /const detail = writableAll && spec\.kind === 'codeagent' \? \{ \.\.\.\(spec\.detail \|\| \{\}\), memberWritable: true \} : spec\.detail;/);
   assert.match(src, /\.\.\.\(detail \? \{ detail \} : \{\}\)/);
   assert.match(src, /#mcm-answer-source'\)\?\.value === 'file' \? \{ answerSource: 'file' \} : \{\}/);
-  assert.match(src, /class="mcm-detail-btn" data-member-detail=/);
+  // B11（12-10）：建群时点成员卡弹出终版「小号新建会话」成员配置弹窗，选项与写回用详细配置同一份代码。
+  assert.match(src, /require\('\.\/group-member-dialog'\)\.createGroupMemberDialog/);
+  const dialog = fs.readFileSync(path.join(ROOT, 'renderer/group-member-dialog.js'), 'utf8');
+  assert.match(dialog, /wc\(\)\.memberLaunchFields\(/);
+  assert.match(dialog, /detailModal\.applyFieldValues\(/);
   // 弹窗不复用启动中心的 DOM（new-session-*）。
   const modal = fs.readFileSync(path.join(ROOT, 'renderer/member-detail-modal.js'), 'utf8');
   assert.equal(/new-session-/.test(modal), false);
@@ -936,7 +940,9 @@ test('P1-5 a bound CodeAgent terminal member keeps its permission (restart canno
 
 test('P2-3 orchestration ticked at create time and squad rooms lock the permission tier in the dialog', async () => {
   const modal = fs.readFileSync(path.join(ROOT, 'renderer/meeting-create-modal.js'), 'utf8');
-  assert.match(modal, /mode: 'create', lockPermission: !!_orchestrationPayload\(\)/);
+  assert.match(modal, /lockPermission: \(\) => !!_orchestrationPayload\(\)/);
+  const dialog = fs.readFileSync(path.join(ROOT, 'renderer/group-member-dialog.js'), 'utf8');
+  assert.match(dialog, /lockFields\(result\.fields, \{ mode: 'create', lockPermission: !!adapter\.lockPermission\?\.\(\) \}\)/);
   const dataDir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'edit-info-squad-'));
   try {
     fs.mkdirSync(path.join(dataDir, 'squad'), { recursive: true });
@@ -1090,7 +1096,7 @@ test('#684 ③ member run mode stopped (memberRunMode=pty) greys out the group D
   assert.notEqual(running.disabled, true);
 });
 
-// ── 负责人 #1036：讨论群里成员只读，界面却显示「完全放开 / Bypass Permissions」，被拦时用户不知道为什么、怎么办 ──
+// ── 负责人 #1036：讨论群里成员只读，界面却显示「完全放行 / Bypass Permissions」，被拦时用户不知道为什么、怎么办 ──
 // 用真实的会议创建分支（createMeetingSubAdder）、真实的 IPC（meeting-member:set-writable）和真实的成员守卫（createMemberGuard）。
 test('#1036 讨论群只读成员：被拦时拒绝原因写清、界面收到提示并有「让这位成员可写」按钮；点了以后守卫当场放行，重启这位成员、会话只读标记撤掉', async () => {
   const os = require('node:os');
@@ -1170,7 +1176,7 @@ test('#1036 讨论群只读成员：被拦时拒绝原因写清、界面收到�
   } finally { hubConfig.getConfig = realGet; fs.rmSync(dataDir, { recursive: true, force: true }); }
 });
 
-test('#1036 只读成员的权限显示和实际一致：权限条写「只读（讨论群）」、详细配置的默认项也写只读，不再写「完全放开」', async () => {
+test('#1036 只读成员的权限显示和实际一致：权限条写「只读（讨论群）」、详细配置的默认项也写只读，不再写「完全放行」', async () => {
   const sw = require('../core/session-permission-switch');
   const member = { id: 'g1', kind: 'codeagent', meetingId: 'ro1', memberReadOnly: true, codeagentRunMode: 'serve' };
   const info = sw.menuFor(member);
@@ -1185,7 +1191,7 @@ test('#1036 只读成员的权限显示和实际一致：权限条写「只读�
     const field = spec => wc.memberLaunchFields('codeagent', spec).fields.find(f => f.key === 'permissionMode');
     const ro = field({ kind: 'codeagent', sessionLine: { memberReadOnly: true } });
     assert.equal(ro.options[0].label, '只读（讨论群）');
-    assert.doesNotMatch(ro.options[0].label + ro.hint, /完全放开|Bypass/i);
+    assert.doesNotMatch(ro.options[0].label + ro.hint, /完全放行|Bypass/i);
     assert.match(ro.hint, /在讨论群里允许改文件与运行命令/);
     assert.doesNotMatch(ro.hint, /<成员名>/);
     assert.doesNotMatch(ro.hint, /卡片上点/);

@@ -31,7 +31,7 @@ test('各后端走哪条路：Claude 结构化当场切、CodeAgent 卡片下一
   assert.equal(sw.routeFor(serveCard, { serve: false }).route, 'unsupported');
 });
 
-test('只认这个工具支持的档：Claude 不开放自动判断、Codex 只有每步确认 / 完全放开', () => {
+test('只认这个工具支持的档：Claude 不开放自动判断、Codex 只有编辑前确认 / 完全放行', () => {
   assert.equal(sw.checkRequest(claudeCard, 'auto').ok, false);
   assert.equal(sw.checkRequest(codexPty, 'acceptEdits').ok, false);
   assert.equal(sw.checkRequest(codexPty, 'bypassPermissions').ok, true);
@@ -70,11 +70,11 @@ test('菜单：五档全列、当前档打勾、不支持的灰掉；bypass 标�
   assert.equal(menu.options.length, 5);
   assert.deepEqual(menu.options.filter(o => o.supported).map(o => o.id), ['default', 'bypassPermissions']);
   assert.equal(menu.options.find(o => o.current).id, 'default');
-  assert.match(menu.options.find(o => o.id === 'bypassPermissions').label, /完全放开（bypass）/);
+  assert.match(menu.options.find(o => o.id === 'bypassPermissions').label, /完全放行（bypass）/);
   assert.match(menu.note, /重启/);
   assert.equal(sw.currentMode(claudeCard), 'default');
   assert.equal(sw.currentMode({ kind: 'claude', runtimeBackend: 'claude-stream-json', permissionMode: 'default', nativeRuntime: { permissionMode: 'plan' } }), 'plan', '结构化以引擎回报为准');
-  assert.equal(sw.currentMode({ kind: 'claude' }), 'bypassPermissions', '没记过 = 主进程缺省完全放开');
+  assert.equal(sw.currentMode({ kind: 'claude' }), 'bypassPermissions', '没记过 = 主进程缺省完全放行');
 });
 
 // ---- 主进程 IPC：实际下发 ----
@@ -195,4 +195,11 @@ test('输入框挂了权限选择框，紧挨模型选择框；选择框只在�
   const chip = fs.readFileSync(path.join(__dirname, '../renderer/composer-permission.js'), 'utf8');
   assert.match(chip, /session:set-permission-mode/);
   assert.match(chip, /切换中…/);
+});
+
+test('档位改名（12-10）：老会话标题里的旧档名后缀也认得出来并换成新名，不叠加', () => {
+  assert.equal(sw.titleWithMode('重构登录页 · 完全放开', 'plan'), '重构登录页 · 只读');
+  assert.equal(sw.titleWithMode('重构登录页 · 只讨论不改', 'bypassPermissions'), '重构登录页 · 完全放行');
+  assert.equal(sw.titleWithMode('重构登录页 · 每步确认', 'acceptEdits'), '重构登录页 · 自动编辑');
+  assert.equal(sw.titleWithMode('重构登录页 · 自动改文件', 'default'), '重构登录页 · 编辑前确认');
 });

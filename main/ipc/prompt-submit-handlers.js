@@ -165,6 +165,9 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     const plan = require('../../core/session-permission-switch').checkRequest(session, request.mode, {
       isMember: s => require('../../core/workspace-guard').isMember(s, request.sessionId), nativeClaude: true });
     if (!plan.ok) return { ok: false, error: plan.message };
+    if (plan.unchanged) return { ok: true, result: { permissionMode: plan.mode } };
+    // 启动时没带完全放行的进程，引擎不认当场切到完全放行：要按新档重启，那条路在输入框「权限」选择框里。
+    if (plan.route === 'restart') return { ok: false, error: '切到「完全放行」要按新档重启这个会话：请点输入框下方的「权限」选择框切换（几秒钟，聊天记录接着用）' };
     try {
       const result = await native.setPermissionMode(plan.mode);
       const updated = sessionManager.updateSessionMeta?.(request.sessionId, { permissionMode: result?.permissionMode || plan.mode });

@@ -5,9 +5,8 @@
 //          → 用这条命令加 --version 试跑（runner.js）→ 五种结论（verdict.js）→ 选一个（choose）。
 // 缓存与刷新：
 //   peek          同步只读缓存（重启后读 state.json 里上次的结论），启动 1 秒内给界面；
-//   locate        2 分钟内复用缓存，fresh 时重查；同一 CLI 同时只查一次；
-//   2 分钟轮询    只 stat 选中的路径、按已知 PATH 看有没有新出现的，不起进程；选中的路径没了就重查（自愈）；
-//   10 分钟复查   重新试跑读版本；
+//   locate        2 分钟内复用缓存（CLI 或 Node 指纹变了立即失效重查），fresh 时重查；同一 CLI 同时只查一次；
+//   事件驱动复查   取消定时 recheck/poll；改为启动时查一次、打开设置页、建会话失败、CLI 文件指纹变化或安装完成时重查。
 //   装完          调用方 locate(id, { fresh: true, reason: 'install' })。
 // 结论变了就回调 onChange 的监听者（主进程转发成 harness:changed）。
 const fsDefault = require('node:fs');
@@ -51,6 +50,20 @@ function pathExts(env, platform) {
   return [...new Set(list.filter(e => ['.com', '.exe', '.bat', '.cmd'].includes(e)).concat(['.exe', '.cmd', '.bat']))].concat(['.ps1']);
 }
 
+// 会话种类映射到定位中心 CLI id（建会话失败时只重查对应的 CLI）。
+function locatorIdsForSessionKind(kind) {
+  const k = String(kind || '').trim().toLowerCase().replace(/-resume$/, '');
+  if (!k || k === 'powershell' || k === 'cmd' || k === 'bash') return [];
+  if (k === 'claude' || k.startsWith('claude-') || k === 'deepseek' || k === 'deepseek-claude' || k === 'qwen' || k === 'glm') return ['claude'];
+  if (k === 'codex' || k.startsWith('codex-') || k === 'chatgpt') return ['codex'];
+  if (k === 'codeagent' || k.startsWith('codeagent-')) return ['codeagent'];
+  if (k === 'deepseek-acp' || k === 'dsh' || k.startsWith('dsh-')) return ['dsh'];
+  if (k === 'pi' || k.startsWith('pi-')) return ['pi'];
+  if (k === 'kimi' || k.startsWith('kimi-')) return ['kimi'];
+  if (k === 'gemini' || k.startsWith('gemini-') || k === 'antigravity' || k === 'agy') return ['antigravity', 'gemini'];
+  return [];
+}
+
 class HarnessLocator {
   constructor(options = {}) {
     this.env = options.env || process.env;
@@ -83,6 +96,10 @@ class HarnessLocator {
     this.nodeVersions = new Map();
     this.state = { manual: {}, nodePins: {}, results: {} };
     this.timers = [];
+    this.started = false;
+    this.failRecheckAt = new Map();
+    this.settingsRecheckInflight = null;
+    this.lastSettingsRecheckAt = -Infinity;
     this.loadState();
   }
 
@@ -326,6 +343,20 @@ class HarnessLocator {
     const form = cand.form || {};
     return [cand.path, form.script || form.exe || form.file || cand.path].map(f => this.fileSig(f)).join(';');
   }
+  // 检查已缓存的选中 CLI 及其运行时 Node 是否被删或原地升级（文件大小/修改时刻变化）。
+  hasFingerprintChanged(id) {
+    const r = this.cache.get(id);
+    if (!r || !r.chosen) return false;
+    if (!isFile(this.fs, r.chosen.path)) return true;
+    if (r.chosen.fileSig) {
+      const current = [r.chosen.path, r.chosen.entry || r.chosen.path].map(f => this.fileSig(f)).join(';');
+      if (current !== r.chosen.fileSig) return true;
+    }
+    if (r.chosen.runtime && r.chosen.runtime.node && r.chosen.nodeSig) {
+      if (this.fileSig(r.chosen.runtime.node) !== r.chosen.nodeSig) return true;
+    }
+    return false;
+  }
   reusable(cand, prev) {
     if (!prev || !Array.isArray(prev.candidates)) return null;
     const old = prev.candidates.find(c => c && c.path === cand.path && REUSABLE_VERDICTS.has(c.verdict) && c.fileSig && c.verifiedAt);
@@ -405,10 +436,13 @@ class HarnessLocator {
   async locate(id, { fresh = false, reason = 'open', manualOverride } = {}) {
     const spec = specOf(id);
     const cached = this.cache.get(id);
-    if (!fresh && manualOverride === undefined && cached && !cached.fromDisk && this.now() - cached.checkedAt < CACHE_TTL_MS) return cached;
+    const fpChanged = manualOverride === undefined && this.hasFingerprintChanged(id);
+    if (!fresh && !fpChanged && manualOverride === undefined && cached && !cached.fromDisk && this.now() - cached.checkedAt < CACHE_TTL_MS) return cached;
     if (manualOverride === undefined && this.inflight.has(id)) return this.inflight.get(id);
-    if (manualOverride !== undefined) return this.locateNow(spec, { fresh, reason, manualOverride });
-    const job = this.locateNow(spec, { fresh, reason }).then(r => this.commit(id, r));
+    const effectiveFresh = fresh || fpChanged;
+    const effectiveReason = fpChanged && !fresh ? 'fingerprint' : reason;
+    if (manualOverride !== undefined) return this.locateNow(spec, { fresh: effectiveFresh, reason: effectiveReason, manualOverride });
+    const job = this.locateNow(spec, { fresh: effectiveFresh, reason: effectiveReason }).then(r => this.commit(id, r));
     this.inflight.set(id, job);
     job.finally(() => this.inflight.delete(id)).catch(() => {});
     return job;
@@ -531,7 +565,12 @@ class HarnessLocator {
     if (launch.pending) out.pending = true; // 没有够新的 Node：node 是那份太旧的，只供诊断显示，不能拿去启动
     return out;
   }
-  launchSpec(id, opts = {}) { return this.launchFor(id, this.quick(id, opts), opts); }
+  launchSpec(id, opts = {}) {
+    if (this.sameEnv(opts.env) && this.hasFingerprintChanged(id) && !this.inflight.has(id)) {
+      void this.refresh(id, 'fingerprint').catch(() => {});
+    }
+    return this.launchFor(id, this.quick(id, opts), opts);
+  }
 
   // ---------- 手动路径 ----------
   async setManualPath(id, file) {
@@ -605,31 +644,33 @@ class HarnessLocator {
     return sanitize ? sanitizeText(text, { env: this.env }) : text;
   }
 
-  // ---------- 刷新节奏 ----------
-  // 轮询、复查按到点判断（2026-11-25 R40b）：低开销模式开着时放慢 4 倍（轮询 8 分钟、复查 40 分钟），模式切换后下一拍就按新节奏；
-  // 上一轮还没跑完时这一拍跳过，不叠加。
+  // ---------- 刷新节奏（按需触发，无常驻定时 recheck）----------
+  // 启动后仅做一次延后首检（复用磁盘未过期且指纹未变的结论，不反复起 --version）；
+  // 运行期间不再挂 2 分钟 / 10 分钟定时轮询，改为打开设置页、建会话失败、CLI 指纹变化或安装完成时按需查。
   start({ startupDelayMs = 1500 } = {}) {
-    if (this.timers.length) return this;
-    const t = (fn, ms, repeat) => { const h = repeat ? setInterval(fn, ms) : setTimeout(fn, ms); h.unref && h.unref(); this.timers.push(h); };
-    t(() => { void this.locateAll({ fresh: true, reason: 'startup' }).catch(() => {}); }, startupDelayMs, false);
-    const last = { poll: this.now(), recheck: this.now() }, running = { poll: false, recheck: false };
-    const every = (name, base, fn) => () => {
-      if (running[name] || this.now() - last[name] < slowed(base) - 1000) return;
-      last[name] = this.now(); running[name] = true;
-      Promise.resolve().then(fn).catch(() => {}).finally(() => { running[name] = false; });
-    };
-    t(every('poll', POLL_MS, () => this.poll()), POLL_MS, true);
-    t(every('recheck', VERSION_RECHECK_MS, () => this.recheckAll()), VERSION_RECHECK_MS, true);
+    if (this.started || this.timers.length) return this;
+    this.started = true;
+    const h = setTimeout(() => {
+      this.timers = this.timers.filter(x => x !== h);
+      void this.locateAll({ fresh: true, reason: 'startup' }).catch(() => {});
+    }, startupDelayMs);
+    h.unref && h.unref();
+    this.timers.push(h);
     return this;
   }
-  stop() { for (const h of this.timers) { clearTimeout(h); clearInterval(h); } this.timers = []; }
-  // 便宜轮询：只看文件在不在（不起进程）。选中的没了 → 重查（自愈）；没找到的 → 按已知 PATH 看看有没有新冒出来的。
+  stop() {
+    for (const h of this.timers) { clearTimeout(h); clearInterval(h); }
+    this.timers = [];
+    this.started = false;
+  }
+  // 按需自检：只看文件在不在、指纹是否变化、hub-managed 是否换目录，以及没找到的 CLI 是否新出现在 PATH 上。
   async poll() {
     const jobs = [];
     for (const s of this.specs) {
       const r = this.cache.get(s.id);
       if (!r || !this.enabled(s.id)) continue;
       if (r.chosen && !isFile(this.fs, r.chosen.path)) { jobs.push(this.refresh(s.id, 'poll')); continue; }
+      if (r.chosen && this.hasFingerprintChanged(s.id)) { jobs.push(this.refresh(s.id, 'fingerprint')); continue; }
       // 选中的是 Hub 装的、而 Hub 装的那份已换了位置（如顺带补装的 node 装到了新根）：重查（审查 P1-3）。
       if (r.chosen && r.chosen.source === 'hub-managed') {
         const hub = this.discover(s, this.ctx(s)).candidates.find(c => c.source === 'hub-managed');
@@ -642,8 +683,44 @@ class HarnessLocator {
     }
     await Promise.all(jobs);
   }
+  // 打开设置页时按需复查：检查文件指纹变化、缺失/异常 CLI 及新出现的 CLI，正常且未变的不白跑 --version。
+  recheckOnSettingsOpen({ cooldownMs = 5000 } = {}) {
+    if (this.settingsRecheckInflight) return this.settingsRecheckInflight;
+    if (this.now() - this.lastSettingsRecheckAt < cooldownMs) return Promise.resolve(this.peekAll());
+    this.lastSettingsRecheckAt = this.now();
+    this.settingsRecheckInflight = (async () => {
+      const jobs = [];
+      for (const s of this.specs) {
+        if (!this.enabled(s.id)) continue;
+        const r = this.cache.get(s.id);
+        if (!r || r.verdict !== 'ok') { jobs.push(this.refresh(s.id, 'settings')); continue; }
+        if (this.hasFingerprintChanged(s.id)) { jobs.push(this.refresh(s.id, 'fingerprint')); continue; }
+        if (r.chosen && r.chosen.source === 'hub-managed') {
+          const hub = this.discover(s, this.ctx(s)).candidates.find(c => c.source === 'hub-managed');
+          if (hub && keyOf(hub.path, this.platform, this.fs) !== keyOf(r.chosen.path, this.platform, this.fs)) {
+            jobs.push(this.refresh(s.id, 'settings'));
+          }
+        }
+      }
+      await Promise.all(jobs);
+      return this.peekAll();
+    })().finally(() => { this.settingsRecheckInflight = null; });
+    return this.settingsRecheckInflight;
+  }
+  // 建会话失败时只重查该会话对应的 CLI，带冷却避免连续失败刷子进程。
+  async onSessionCreateFailed(kind, { cooldownMs = 15000 } = {}) {
+    const ids = locatorIdsForSessionKind(kind).filter(id => this.enabled(id));
+    const jobs = [];
+    for (const id of ids) {
+      const last = this.failRecheckAt.get(id);
+      if (last !== undefined && this.now() - last < cooldownMs) continue;
+      this.failRecheckAt.set(id, this.now());
+      jobs.push(this.refresh(id, 'session-failed').catch(() => null));
+    }
+    return Promise.all(jobs);
+  }
   async recheckAll() { await Promise.all(this.specs.filter(s => this.enabled(s.id)).map(s => this.refresh(s.id, 'poll'))); }
-  // 查完写进缓存并广播（IPC、安装完成、轮询都走这里）。
+  // 查完写进缓存并广播（IPC、安装完成、事件复查都走这里）。
   refresh(id, reason = 'open') { return this.locate(id, { fresh: true, reason }); }
 }
 
@@ -653,4 +730,4 @@ function unpackedPath(file) {
   return String(file).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
 }
 
-module.exports = { HarnessLocator, CACHE_TTL_MS, POLL_MS, VERSION_RECHECK_MS, pathExts, unpackedPath };
+module.exports = { HarnessLocator, CACHE_TTL_MS, POLL_MS, VERSION_RECHECK_MS, pathExts, unpackedPath, locatorIdsForSessionKind };

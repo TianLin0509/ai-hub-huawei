@@ -574,6 +574,12 @@
 .composer-fail-btn:focus-visible { color: var(--fg-default, inherit); outline: none; }
 .composer-status:not(:has(.composer-status-action:not([hidden]))) .composer-fail-toggle { margin-left: auto; }
 .composer-fail-close { font-size: 13px; }
+/* No CodeAgent permission (2026-12-11): one-click "use free model" sits right after the sentence; a failure reason line stays inline. */
+.composer-status .composer-fail-free { margin-left: 4px; font-weight: 600; }
+.composer-status .composer-fail-free:disabled { cursor: default; color: var(--fg-muted); }
+.composer-status > .hub-free-model-fail { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--status-warning); }
+.composer-status > .hub-free-model-fail .hub-free-model-why { overflow: hidden; text-overflow: ellipsis; }
+.composer-status > .hub-free-model-fail .hub-err-btn { padding: 0 6px; font-size: 11px; line-height: 16px; }
 .composer-fail-detail {
   position: absolute;
   left: 12px;

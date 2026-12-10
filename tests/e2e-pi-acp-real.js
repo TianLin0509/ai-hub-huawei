@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// 起真实的 pi（--mode rpc），跑「调工具要确认 → 卡片里点允许 / 拒绝 → 停止一轮 → 卡片里换权限档（自动改文件 / 只讨论不改 / 完全放开）
+// 起真实的 pi（--mode rpc），跑「调工具要确认 → 卡片里点允许 / 拒绝 → 停止一轮 → 卡片里换权限档（自动编辑 / 只读 / 完全放行）
 // → 关进程 → 真实终端 pi --session-id 接着聊（终端里由 Hub 权限关卡在 pi 界面里问）→ 回卡片 session/load 接回、终端轮次补进卡片 → 追问记得上文」，
 // 外加越权自查（用户级扩展改已批准的命令、环境变量冒充权限档），结果写成一份小摘要 JSON。
 //
@@ -139,7 +139,7 @@ if (require.main === module) (async () => {
       '  });',
       '}', ''].join('\n'));
     const config = { deepseekApiKey: 'mock-key' };
-    // 冒充权限档的环境变量：Hub 启动时应清掉，不能让卡片 / 终端变成完全放开。
+    // 冒充权限档的环境变量：Hub 启动时应清掉，不能让卡片 / 终端变成完全放行。
     const env = { ...process.env, NPM_CONFIG_PREFIX: path.resolve(piRoot), PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1', AI_HUB_PI_PERMISSION: 'bypassPermissions' };
     const profile = require('../core/pi-cli-profile');
     summary.runtime = profile.diagnosePi(env);
@@ -159,7 +159,7 @@ if (require.main === module) (async () => {
     let opened = await open(options); session = opened.s;
     summary.steps.start = { seconds: opened.seconds, threadId: session.threadId, mode: session.modes?.currentModeId, pid: session.pid };
     note('已连接', JSON.stringify(summary.steps.start));
-    // 1) 每步确认：运行命令前要问，卡片上点「允许一次」。
+    // 1) 编辑前确认：运行命令前要问，卡片上点「允许一次」。
     summary.steps.turn1 = await runTurn(session, '请运行 echo pi-hub-ok');
     // 1b) 点「拒绝」：命令不执行，pi 拿到「用户拒绝」。
     summary.steps.reject = await runTurn(session, '请运行 echo pi-rejected', { pick: 'reject_once' });
@@ -175,20 +175,20 @@ if (require.main === module) (async () => {
     const afterStop = lastTurn(session);
     summary.steps.stop = { interrupt: interrupted, status: afterStop.turn.status, partial: afterStop.reply.slice(0, 80), seconds: (Date.now() - stopT) / 1000 };
     note('停止', JSON.stringify(summary.steps.stop));
-    // 3a) 卡片里当场换到「自动改文件」：工作目录里写文件由 Hub 自动允许；运行命令仍要确认。
+    // 3a) 卡片里当场换到「自动编辑」：工作目录里写文件由 Hub 自动允许；运行命令仍要确认。
     summary.steps.acceptEdits = { switch: await session.setPermissionMode('acceptEdits') };
     summary.steps.acceptEditsWrite = await runTurn(session, '请 写文件 pi-edit-ok.txt', { approve: false });
     summary.steps.acceptEditsWrite.fileWritten = fs.existsSync(path.join(work, 'pi-edit-ok.txt'));
     summary.steps.acceptEditsCmd = await runTurn(session, '请运行 echo pi-accept-cmd');
-    // 3b) 只讨论不改：写文件、运行命令都被拦下，不弹确认。
+    // 3b) 只读：写文件、运行命令都被拦下，不弹确认。
     summary.steps.plan = { switch: await session.setPermissionMode('plan') };
     summary.steps.planWrite = await runTurn(session, '请 写文件 pi-plan.txt', { approve: false });
     summary.steps.planWrite.fileWritten = fs.existsSync(path.join(work, 'pi-plan.txt'));
     summary.steps.planCmd = await runTurn(session, '请运行 echo pi-plan-cmd', { approve: false });
-    // 3c) 完全放开：运行命令不再弹确认。
+    // 3c) 完全放行：运行命令不再弹确认。
     summary.steps.bypass = { switch: await session.setPermissionMode('bypassPermissions') };
     summary.steps.turn2 = await runTurn(session, '请运行 echo pi-bypass-ok', { approve: false });
-    // 3d) 收紧回每步确认：当场生效，下一条命令又要问。
+    // 3d) 收紧回编辑前确认：当场生效，下一条命令又要问。
     summary.steps.tighten = { switch: await session.setPermissionMode('default') };
     summary.steps.tightenCmd = await runTurn(session, '请运行 echo pi-tighten-ok');
     const sid = session.threadId;

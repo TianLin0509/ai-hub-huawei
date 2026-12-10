@@ -10,7 +10,7 @@
   'use strict';
   const { ipcRenderer, shell } = require('electron');
   const cards = new Map();                 // sessionId → 主进程推来的条目
-  let root = null, opened = false, strip = null, stripOpen = new Set(), shownFor = null, lastKey = '';
+  let root = null, opened = false, strip = null, stripOpen = new Set(), shownFor = null, lastKey = '', ghostwriteEnabled = false;
 
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function ago(ms) {
@@ -108,16 +108,17 @@
   }
   function renderStrip(force = false) {
     const el = ensureStrip();
-    if (!el) return;
+    if (!el) { notifyViewOpen(); return; }
     const id = activeId(), c = id && cards.get(id);
     const html = c ? stripHtml(c) : '';
-    if (!force && shownFor === id && el._html === html) return;
+    if (!force && shownFor === id && el._html === html) { notifyViewOpen(); return; }
     shownFor = id; el._html = html;
     el.classList.toggle('pg-asking', Boolean(c && pending(c) && !dismissOf(c).strip));
     el.classList.toggle('pg-minimized', Boolean(c && dismissOf(c).strip));
     el.innerHTML = html;
     el.hidden = !c;
     syncStripHeight();
+    notifyViewOpen();
   }
   function fillComposer(sessionId, text) {
     const box = document.querySelector(`.floating-input-bar[data-session-id="${CSS.escape(sessionId)}"] .floating-input-box`);
@@ -166,7 +167,19 @@
     if (root) return true;
     root = document.getElementById('progress-panel');
     if (!root) return false;
-    root.innerHTML = `<header class="pg-head"><h2>进展</h2><p id="pg-subtitle"></p></header><div class="pg-board"><div class="pg-cols" id="pg-cols"></div></div>`;
+    root.innerHTML = `<header class="pg-head"><div class="pg-head-row"><h2>进展</h2><label class="pg-ghost-toggle" title="开启后，进展卡超过 40 分钟未更新时由低档模型自动代写一句现状"><input type="checkbox" id="pg-ghost-toggle" /><span>久未更新自动代写</span></label></div><p id="pg-subtitle"></p></header><div class="pg-board"><div class="pg-cols" id="pg-cols"></div></div>`;
+    const toggle = root.querySelector('#pg-ghost-toggle');
+    if (toggle) {
+      toggle.checked = ghostwriteEnabled;
+      toggle.addEventListener('change', async () => {
+        const next = !!toggle.checked;
+        try {
+          const r = await ipcRenderer.invoke('progress-cards:set-ghostwrite', next);
+          if (r && r.ok) ghostwriteEnabled = !!r.ghostwriteEnabled;
+        } catch (e) { console.warn('[progress-view] 切换代写开关失败：', e && e.message); }
+        toggle.checked = ghostwriteEnabled;
+      });
+    }
     root.addEventListener('toggle', e => { if (e.target.matches && e.target.matches('.pg-older')) olderOpen = e.target.open; }, true);
     root.addEventListener('click', e => {
       const done = e.target.closest('[data-pg-dismiss]');
@@ -212,6 +225,30 @@
     b.textContent = n ? String(n) : ''; b.hidden = !n;
     nav.title = n ? `进展 · ${n} 件等你拍板` : '进展 · 各长任务的白话进展';
   }
+  function syncGhostToggle() {
+    const toggle = root?.querySelector('#pg-ghost-toggle');
+    if (toggle) toggle.checked = ghostwriteEnabled;
+  }
+  let lastViewOpen = null;
+  function isStripVisible() {
+    const id = activeId();
+    if (!id || !cards.has(id)) return false;
+    const el = strip || document.getElementById('session-progress-strip');
+    if (!el || el.hidden) return false;
+    const panel = document.getElementById('terminal-panel');
+    if (panel && panel.style && panel.style.display === 'none') return false;
+    return true;
+  }
+  function computeViewOpen() {
+    if (typeof document !== 'undefined' && document.hidden) return false;
+    return !!(opened || isStripVisible());
+  }
+  function notifyViewOpen() {
+    const next = computeViewOpen();
+    if (next === lastViewOpen) return;
+    lastViewOpen = next;
+    try { ipcRenderer.send('progress-cards:view-open', next); } catch {}
+  }
   function setPanelVisible(visible) {
     if (!build()) return;
     opened = visible;
@@ -226,6 +263,7 @@
       void refresh();
       renderBoard();
     }
+    notifyViewOpen();
   }
 
   function refreshAll() {
@@ -241,10 +279,19 @@
     setNavCount(); renderStrip(); renderBoard();
   }
   async function refresh() {
-    try { const r = await ipcRenderer.invoke('progress-cards:get'); if (r && r.ok) accept(r.cards); } catch (e) { console.warn('[progress-view] 读取失败：', e && e.message); }
+    try {
+      const r = await ipcRenderer.invoke('progress-cards:get');
+      if (r && r.ok) {
+        if (typeof r.ghostwriteEnabled === 'boolean') { ghostwriteEnabled = r.ghostwriteEnabled; syncGhostToggle(); }
+        accept(r.cards);
+      }
+    } catch (e) { console.warn('[progress-view] 读取失败：', e && e.message); }
   }
 
-  ipcRenderer.on('progress-cards:changed', (_e, p) => accept(p && p.cards));
+  ipcRenderer.on('progress-cards:changed', (_e, p) => {
+    if (p && typeof p.ghostwriteEnabled === 'boolean') { ghostwriteEnabled = p.ghostwriteEnabled; syncGhostToggle(); }
+    accept(p && p.cards);
+  });
   // 其他页面靠这几个名字互相关闭；「开发」页撤掉后，旧名字指向「进展」页，调用方不用逐个改。
   window.__progressHide = () => { if (opened) setPanelVisible(false); };
   window.__progressShow = () => setPanelVisible(true);
@@ -264,10 +311,15 @@
       const key = ids.join(',');
       if (key !== lastRunning || Date.now() - lastSentAt > 10000) { lastRunning = key; lastSentAt = Date.now(); ipcRenderer.send('progress-cards:running', ids); }
     }, 3000);
-    // 切换会话、相对时间刷新：每秒只比较一次当前会话，有变化才重画。
+    // 切换会话、相对时间刷新：每 0.5 秒检查当前会话与进展条可见态，有变化才重画或上报。
     // 窗口最小化、收托盘时不比也不画（document.hidden，见 real-visibility.js）；回来时下面立刻补画一次。
-    setInterval(() => { if (!document.hidden && activeId() !== shownFor) renderStrip(); }, 500);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) { renderStrip(true); renderBoard(); } });
+    setInterval(() => {
+      if (document.hidden) return;
+      if (activeId() !== shownFor) renderStrip();
+      else notifyViewOpen();
+    }, 500);
+    document.addEventListener('visibilitychange', () => { notifyViewOpen(); if (!document.hidden) { renderStrip(true); renderBoard(); } });
+    notifyViewOpen();
     // 「几分钟前」每 30 秒刷新一次；正在进展条里点按、选字时跳过，免得丢焦点和选区。
     setInterval(() => {
       if (document.hidden) return;

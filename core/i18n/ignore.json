@@ -1,6 +1,7 @@
 {
   "note": "不需要翻译的界面源码中文（给 AI 的提示词、按中文原文匹配的规则、用户数据示例等）。键是抽取出的原文，值写原因。",
   "texts": {
+    "回答": "frame：reply-copy-menu.js 单条导出的默认文件名和 HTML 文档标题（回答第一句取不到时用），属于导出文件本身，不随界面语言变",
     "对话": "frame：session-export.js 导出 Markdown 文件里的默认标题，属于导出文档正文，不随界面语言变",
     "导出时间：{0} · 共 {1} 轮问答 · 只含问答文字，不含工具调用过程": "frame：session-export.js 导出 Markdown 文件的正文说明行，属于导出文档正文",
     "## 我": "frame：session-export.js 导出 Markdown 文件里的发言人小标题，属于导出文档正文",

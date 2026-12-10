@@ -502,7 +502,8 @@ class AcpSession extends EventEmitter {
     if(options.imagesPlanned)return options;
     const A=require('./acp-attachments');
     const plan=A.planImages(options.attachments || A.imagePaths(text),this.currentModel,this.capabilities);
-    return {...options,attachments:plan.attach,imageNote:plan.note || options.imageNote || '',imagesPlanned:true};
+    const bridged=!plan.attach.length && require('./vision-bridge').bridgedNote(text);
+    return {...options,attachments:plan.attach,imageNote:bridged || plan.note || options.imageNote || '',imagesPlanned:true};
   }
   async send(text, options = {}) {
     const cancelSeq = this.startCancelSeq || 0;

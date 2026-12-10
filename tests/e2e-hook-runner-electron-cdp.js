@@ -36,7 +36,7 @@ async function main() {
     const settings = JSON.parse(fs.readFileSync(path.join(personal, 'settings.json'), 'utf8'));
     const commands = Object.values(settings.hooks || {}).flat().flatMap(g => g.hooks || []).map(h => h.command).filter(cmd => cmd.includes('session-hub-hook'));
     result.sampleCommand = commands[0];
-    assert.ok(commands.length > 0 && commands.every(cmd => /^".*session-hub-hook\.cmd" [a-z-]+$/.test(cmd)), 'Hub 的 hook 命令都指向 .cmd 入口：' + j(commands.slice(0, 3)));
+    assert.ok(commands.length > 0 && commands.every(cmd => /(?:^|; |\| )".*session-hub-hook\.cmd" [a-z-]+$/.test(cmd)), 'Hub 的 hook 命令都指向 .cmd 入口：' + j(commands.slice(0, 3)));
     for (const f of ['session-hub-hook.cmd', 'session-hub-hook.js', 'session-hub-hook.ps1']) assert.ok(fs.existsSync(path.join(personal, 'scripts', f)), f + ' 已部署');
     const launcher = fs.readFileSync(path.join(personal, 'scripts', 'session-hub-hook.cmd'), 'utf8');
     assert.match(launcher, /ELECTRON_RUN_AS_NODE=1/, '入口里写了当前 Electron 路径');

@@ -60,10 +60,10 @@ test('启动中心「更多选项」摘要：只列显示着的次要项，取�
     'new-session-company-account-field': field('账号', '自动挑号（0 个可用号）'),
     'new-session-mcp-field': field('MCP 工具', 'None · 不加载工具'),
     'new-session-fast-field': field('快速模式', '', true),
-    'new-session-permission-field': field('权限模式', '每步确认'),
+    'new-session-permission-field': field('权限模式', '编辑前确认'),
   };
   const doc = { getElementById: id => fields[id] || null };
-  assert.equal(summaryText(doc), '账号 自动挑号 · MCP 工具 None · 权限模式 每步确认');
+  assert.equal(summaryText(doc), '账号 自动挑号 · MCP 工具 None · 权限模式 编辑前确认');
 });
 
 test('页面接线：样式表在最后加载，两个脚本都挂上，跳转入口先切页签', () => {

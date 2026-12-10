@@ -32,7 +32,6 @@
   "更快出字，但交互式会话可能不落记录；卡片收不到回复时可关掉。": "Replies start faster, but interactive sessions may not save a transcript; turn it off if the card gets no reply.",
   "群聊默认 · {0}": "Group default · {0}",
   "需要确认时成员停在「等待输入」：卡片方式在群聊卡片上点「去批准」，终端方式要打开该成员的后台终端选择。": "When approval is needed the member waits for input: in card mode click Approve on the group card; in terminal mode open the member's backstage terminal and choose there.",
-  "群聊成员默认完全放开：{0}": "Group members run fully open by default: {0}",
   "跟随设置（当前：{0}）": "Follow settings (currently: {0})",
   "API 账号": "API account",
   "按「自有 API」里保存的来源": "Use the source saved in Own API",
@@ -47,7 +46,6 @@
   "先打开「详细配置」，选好后再添加 {0}": "Open More settings first, then add {0}",
   "{0} · 详细配置": "{0} · More settings",
   "详细配置打开失败：": "Could not open More settings:",
-  "Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放开运行。": "Permission modes for Codex group members open in the Codex adaptation phase; for now they run fully open.",
   "已保存。这位成员是原生后端会话，原地重启不会换配置，新配置在它下次休眠后恢复时生效。": "Saved. This member runs on a native backend; an in-place restart keeps the old settings. The new settings take effect the next time it wakes from sleep.",
   "已保存。这位成员已休眠，下次恢复时直接用新配置。": "Saved. This member is asleep and will use the new settings when it wakes.",
   "这位成员已休眠，下次恢复时直接用新配置。": "This member is asleep and will use the new settings when it wakes.",
@@ -58,7 +56,6 @@
   "DeepSeek 接入": "DeepSeek route",
   "已保存。改模型要点「立即重启」才生效（对话记录保留）；运行方式和账号只对新加入的成员生效。": "Saved. A model change takes effect only after Restart now (the conversation is kept); run mode and account apply only to newly added members.",
   "要换账号或运行方式，请移除成员后重新添加。": "To change the account or run mode, remove the member and add it again.",
-  "这个群由自动流程驱动、没人盯终端，成员按完全放开运行。": "This group is driven by an automated flow with nobody watching the terminal, so members run fully open.",
   "没有改动，无需重启。": "Nothing changed; no restart needed.",
   "CodeAgent 终端续接旧会话时沿用开会话时的权限，重启换不了。要换权限请移除成员后重新添加。": "A CodeAgent terminal member resumes its old session with the permission it was opened with, so a restart cannot change it. To change the permission, remove the member and add it again.",
   "卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；普通群聊里只读，不改文件、不跑命令。要按权限档确认，把运行方式改成终端模式。": "A card-mode CodeAgent member is answered automatically by the member guard and does not show \"Approve\" by permission tier; in plain group chats it is read-only (no file edits, no commands). To confirm by permission tier, switch the run mode to terminal.",
@@ -74,5 +71,8 @@
   "已设好。": "Done.",
   "等它这一轮说完，点下面的「立即重启」。": "When it finishes this turn, click \"Restart now\" below.",
   "其他配置已保存，但讨论群权限没有设成": "Other settings saved, but the discussion-group permission was not applied",
-  "其他配置已保存。": "Other settings saved."
+  "其他配置已保存。": "Other settings saved.",
+  "群聊成员默认完全放行：{0}": "Group members run fully open by default: {0}",
+  "Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放行运行。": "Permission modes for Codex group members open in the Codex adaptation phase; for now they run fully open.",
+  "这个群由自动流程驱动、没人盯终端，成员按完全放行运行。": "This group is driven by an automated flow with nobody watching the terminal, so members run fully open."
 }

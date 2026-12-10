@@ -35,7 +35,7 @@ test('状态机：退出后暂停自动登录，点登录才恢复；网络错�
   s = S.reduce(s, { type: 'result', outcome: 'error', reason: 'network' });
   assert.deepStrictEqual([s.state, s.reason], ['error', 'network']);
   assert.strictEqual(S.initialStatus({ paused: true }).reason, 'signed-out');
-  assert.deepStrictEqual(Object.keys(S.persistable(s)).sort(), ['lastConfirmedAt', 'logoutIncomplete', 'paused', 'xgate', 'xgateAt', 'xgateVerified']);
+  assert.deepStrictEqual(Object.keys(S.persistable(s)).sort(), ['lastConfirmedAt', 'logoutIncomplete', 'paused', 'ssoExpiresAt', 'xgate', 'xgateAt', 'xgateVerified']);
 });
 
 test('免密判定：只有完成的 xGate 请求且无用户输入才能判开启', () => {

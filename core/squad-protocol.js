@@ -166,7 +166,37 @@ const REASON_TEXT = {
   context_limit: '上下文长度超限',
   trusted_repo_required: '当前目录不在公司可信仓，被风控拦下',
   stuck: '任务可能没送到，没收到它的确认',
+  submission_not_received: '没收到这条（终端没接收提交）',
+  model_confirmation_timeout: '在等你确认模型，这条没有发出',
 };
+
+// 每一棒的上限（负责人 #1363 B）：负责人 20 分钟、成员 30 分钟。
+const LEADER_TURN_TIMEOUT_MS = 20 * 60 * 1000;
+const MEMBER_TURN_TIMEOUT_MS = 30 * 60 * 1000;
+
+// 负责人这一棒没送到它手里（终端没接收、在等你确认模型）：停下的说明点名是谁、写清下一步（#69）。
+function leaderMissText(label, reason) {
+  const code = String(reason || '').trim();
+  if (code === 'submission_not_received') return `负责人 ${label} 没收到这条（终端没接收提交）`;
+  if (code === 'model_confirmation_timeout') return `负责人 ${label} 在等你确认模型，这条没有发出`;
+  return '';
+}
+function leaderMissHint(reason) {
+  return String(reason || '').trim() === 'model_confirmation_timeout'
+    ? '点它卡片上的「打开 CLI」选好模型，再点「重新交给负责人」。'
+    // 不直接重发（复审 a73433f11 P0-1）：正文还在它的输入框里，按回车就发出去了。
+    : '打开负责人的 CLI：需求还在输入框里就按回车发出去；不想要了就点「重启负责人」，重启后回它一句即可继续。';
+}
+
+// 负责人的回答像是在说派活（派给、分工、交给某人、@某人），却没有派工块。
+function claimsDispatch(text) {
+  return /派给|派工|派活|分工|交给\s*@|已经?派|@\S/.test(String(text || ''));
+}
+
+// 负责人第一棒没写派工块：在群里说一声，免得以为已经派出去了（#69）。
+function noDispatchNote(label) {
+  return `负责人 ${label} 这次没有派工（回答里没有【派工·依次】或【派工·同时】块），成员都没有收到任务。需要分工的话，直接回它「请按格式派工」。`;
+}
 // 派发层的原因可能是内部代码（response_timeout 等）或带本地路径的异常原文：
 // 认得的代码换成人话；不认得的代码、带路径的原文一律换成通用说法，不把英文代码和路径露给用户。
 function reasonText(reason) {
@@ -200,7 +230,7 @@ function leaderNeedsRestart(reason) {
 
 // 负责人可能还在跑、或不确定收没收到（超时、粘贴卡住、提交结果不明）：不能直接再发一遍，否则同一棒会双发（R46 审查 P1-2）。
 // The leader may still be running or may have received it (timeout, stuck paste, unknown submission): never resend blindly (R46 review P1-2).
-const LEADER_UNCERTAIN_CODES = new Set(['hard_timeout', 'response_timeout', 'stuck', 'submission_unknown', 'unconfirmed']);
+const LEADER_UNCERTAIN_CODES = new Set(['hard_timeout', 'response_timeout', 'stuck', 'submission_unknown', 'unconfirmed', 'submission_not_received']);
 
 // 负责人这一棒没接住时的接续方式：restart-resend 重启并重发；restart-only 只重启、不重发；resend 直接重发。
 // How to resume a halted leader leg: restart and resend; restart only (no resend); or resend without restart.
@@ -225,6 +255,12 @@ function dispatchNote(task) {
 }
 
 module.exports = {
+  LEADER_TURN_TIMEOUT_MS,
+  MEMBER_TURN_TIMEOUT_MS,
+  leaderMissText,
+  leaderMissHint,
+  noDispatchNote,
+  claimsDispatch,
   DEFAULT_MAX_ROUNDS,
   MAX_TASKS_PER_ROUND,
   normalizeConfig,

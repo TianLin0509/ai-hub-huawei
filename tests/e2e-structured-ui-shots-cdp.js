@@ -85,7 +85,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await until(`!document.getElementById('backstage-menu').hidden`, 'menu open');
     const menu = await c.eval(`(()=>{const it=document.querySelector('#backstage-menu [data-backstage-action="force-pty"]');return{hidden:it.hidden,label:it.querySelector('strong').firstChild.nodeValue,desc:it.querySelector('small').textContent,info:it.querySelector('.backstage-menu-info')?.title||'',alt:getComputedStyle(document.querySelector('#backstage-menu [data-backstage-action="terminal-alt"]')).display,dots:getComputedStyle(document.querySelector('#btn-backstage-menu .backstage-more-dots')).display}})()`);
     result.menu = menu; record();
-    assert.equal(menu.hidden, false); assert.equal(menu.label, '打开真实终端'); assert.match(menu.info, /完全放开/);
+    assert.equal(menu.hidden, false); assert.equal(menu.label, '打开真实终端'); assert.match(menu.info, /完全放行/);
     assert.equal(menu.alt, 'none', '只有一个条目时第二个条目真的藏起来');
 
     await shot('⋯菜单-打开真实终端');

@@ -65,6 +65,19 @@ class MeetingRoomManager {
     this.meetings = new Map();
     // 各模式独立计数,跨模式不共享
     this._counters = { general: 0, research: 0, dev: 0, writing: 0 };
+    this._changeListeners = new Set();
+  }
+
+  onChanged(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._changeListeners.add(listener);
+    return () => this._changeListeners.delete(listener);
+  }
+
+  _emitChanged(event) {
+    for (const listener of this._changeListeners) {
+      try { listener(event); } catch {}
+    }
   }
 
   createMeeting(opts = {}) {
@@ -123,6 +136,7 @@ class MeetingRoomManager {
     // 新建的群聊记录就在内存里，空就是真的空；重启恢复的群聊要等 loadTimelineLazy 读盘后才算已加载（2026-12-03）。
     meeting._timelineLoaded = true;
     this.meetings.set(id, meeting);
+    this._emitChanged({ type: 'created', meetingId: id });
     return { ...publicFields(meeting), slotSpecs: meeting.slotSpecs ? meeting.slotSpecs.slice() : null };
   }
 
@@ -351,6 +365,9 @@ class MeetingRoomManager {
         || 'pinned' in fields || 'bottomed' in fields || 'answerSource' in fields) {
       meetingStore.markDirty(meetingId, m);
     }
+    if ('status' in fields || 'answerSource' in fields || 'serialWorkflow' in fields || 'orchestration' in fields) {
+      this._emitChanged({ type: 'updated', meetingId });
+    }
     return {
       ...publicFields(m),
       subSessions: [...m.subSessions],
@@ -368,6 +385,7 @@ class MeetingRoomManager {
     // otherwise the 5s timer would resurrect the deleted file as a "ghost"
     meetingStore.cancelDirty(meetingId);
     meetingStore.deleteMeetingFile(meetingId);
+    this._emitChanged({ type: 'closed', meetingId });
     return subIds;
   }
 

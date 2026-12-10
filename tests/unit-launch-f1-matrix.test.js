@@ -75,16 +75,16 @@ for (const [name, h] of Object.entries(HARNESS)) {
         assert.equal(modes.normalize(h.kind, option.id), option.id, `${name}/${option.id} 原样通过`);
       }
     }
-    // 新用户默认取最保守的可用档（PowerShell 只有完全放开）。
+    // 新用户默认取最保守的可用档（PowerShell 只有完全放行）。
     assert.ok(h.modes.includes(modes.launchDefault(h.kind)), `${name} 默认档在支持表里`);
-    if (h.modes.includes('default')) assert.equal(modes.launchDefault(h.kind), 'default', `${name} 新用户默认「每步确认」`);
+    if (h.modes.includes('default')) assert.equal(modes.launchDefault(h.kind), 'default', `${name} 新用户默认「编辑前确认」`);
     // 注入式取值一律不认。
     for (const evil of ['default; rm -rf /', '--yolo', '__proto__', 'Plan', '']) assert.equal(modes.normalize(h.kind, evil), null, `${name} 不认 ${JSON.stringify(evil)}`);
   });
 }
 
 // ---------- 2. 权限档 → 每个 harness 的最终 CLI 参数 / 会话模式 ----------
-test('权限→参数 · Claude Code：每档 --permission-mode 原样；不支持的 auto 落回完全放开（不让建会话失败）', t => {
+test('权限→参数 · Claude Code：每档 --permission-mode 原样；不支持的 auto 落回完全放行（不让建会话失败）', t => {
   const { _private } = loadSessionManager();
   const root = tempDataDir(t, 'f1-mx-claude-');
   t.mock.method(require('../core/codeagent-capabilities'), 'readHelp', () => '');
@@ -96,7 +96,7 @@ test('权限→参数 · Claude Code：每档 --permission-mode 原样；不支�
   assert.equal(_private.claudePermissionModeArg({ permissionMode: 'plan' }), ' --permission-mode plan');
 });
 
-test('权限→参数 · Codex：每步确认 = on-request + 只读沙箱、无旁路参数；完全放开 = 旁路参数；不支持的档按完全放开', () => {
+test('权限→参数 · Codex：编辑前确认 = on-request + 只读沙箱、无旁路参数；完全放行 = 旁路参数；不支持的档按完全放行', () => {
   const { _private } = loadSessionManager();
   const arg = mode => _private.buildCodexReasoningConfigArg('high', mode);
   assert.match(arg('default'), /approval_policy="on-request"/);
@@ -105,11 +105,11 @@ test('权限→参数 · Codex：每步确认 = on-request + 只读沙箱、无�
   assert.match(arg('bypassPermissions'), /approval_policy="never"/);
   assert.match(arg('bypassPermissions'), /sandbox_mode="danger-full-access"/);
   assert.match(modes.codexPermissionArgs('bypassPermissions').flag, /--dangerously-bypass-approvals-and-sandbox/);
-  // acceptEdits / plan / auto 在 Codex 上置灰；万一传进来，normalize 先挡成 null，命令行按完全放开（与主进程缺省一致）。
+  // acceptEdits / plan / auto 在 Codex 上置灰；万一传进来，normalize 先挡成 null，命令行按完全放行（与主进程缺省一致）。
   for (const mode of ['acceptEdits', 'plan', 'auto']) assert.equal(modes.normalize('codex', mode), null, mode);
 });
 
-test('权限→参数 · CodeAgent：五档含 auto 原样带上；非法值落回完全放开', t => {
+test('权限→参数 · CodeAgent：五档含 auto 原样带上；非法值落回完全放行', t => {
   const { _private } = loadSessionManager();
   const tmp = tempDataDir(t, 'f1-mx-codeagent-');
   const configDir = path.join(tmp, 'cac');
@@ -123,12 +123,12 @@ test('权限→参数 · CodeAgent：五档含 auto 原样带上；非法值落�
   assert.match(launch({}).cmd, /--disable-update/);
 });
 
-test('权限→参数 · DSH：每档沙箱 + 审批；完全放开单档、保守档的 Shift+Tab 轮换表不含完全放开', () => {
+test('权限→参数 · DSH：每档沙箱 + 审批；完全放行单档、保守档的 Shift+Tab 轮换表不含完全放行', () => {
   const want = { bypassPermissions: ['danger-full-access', 'bypass'], acceptEdits: ['workspace-write', 'ask'], default: ['read-only', 'ask'] };
   for (const [mode, [sandbox, policy]] of Object.entries(want)) {
     const p = modes.dshPermission(mode);
     assert.deepEqual([p.mode, p.sandbox, p.policy], [mode, sandbox, policy], mode);
-    if (mode !== 'bypassPermissions') assert.ok(!p.modes.some(m => m.sandbox === 'danger-full-access'), `${mode} 轮换表不含完全放开`);
+    if (mode !== 'bypassPermissions') assert.ok(!p.modes.some(m => m.sandbox === 'danger-full-access'), `${mode} 轮换表不含完全放行`);
   }
   assert.equal(modes.dshPermission('bypassPermissions').modes.length, 1);
   for (const mode of ['plan', 'auto', 'evil']) assert.equal(modes.dshPermission(mode).mode, 'bypassPermissions', `${mode} 不支持 → 主进程缺省`);
@@ -163,16 +163,16 @@ test('权限→参数 · opencode：permission 配置四档（plan 用 plan 智�
   assert.match(s('acceptEdits'), /"allow"/);
   assert.match(s('default'), /"ask"/);
   assert.notEqual(s('default'), s('acceptEdits'));
-  assert.deepEqual(opencode.permissionConfig('auto'), { permission: 'allow' }, '不支持的 auto 按完全放开（启动中心已置灰）');
+  assert.deepEqual(opencode.permissionConfig('auto'), { permission: 'allow' }, '不支持的 auto 按完全放行（启动中心已置灰）');
 });
 
-test('权限→参数 · pi：Hub 权限关卡按档；自动运行一律完全放开', () => {
+test('权限→参数 · pi：Hub 权限关卡按档；自动运行一律完全放行', () => {
   for (const mode of HARNESS.pi.modes) assert.equal(pi.piPermissionMode({ permissionMode: mode }), mode, mode);
   assert.equal(pi.piPermissionMode({ permissionMode: 'auto' }), 'bypassPermissions');
   assert.equal(pi.piPermissionMode({ permissionMode: 'plan', autonomous: true }), 'bypassPermissions');
 });
 
-test('权限→参数 · Hermes：会话模式三档，plan 不支持落回完全放开', () => {
+test('权限→参数 · Hermes：会话模式三档，plan 不支持落回完全放行', () => {
   const want = { bypassPermissions: 'dont_ask', acceptEdits: 'accept_edits', default: 'default' };
   for (const [mode, id] of Object.entries(want)) assert.equal(hermes.permissionFor(mode).sessionModeId, id, mode);
   assert.equal(hermes.permissionFor('plan').mode, 'bypassPermissions');
@@ -279,7 +279,7 @@ test('运行方式矩阵 · 卡片试点（Claude Code / DSH）只给公司反�
   for (const kind of ['hermes', 'powershell', 'claude', 'codex', 'codeagent']) assert.equal(families.isAcpCliKind(kind), false, kind);
 });
 
-test('运行方式矩阵 · DSH 卡片：不同权限档不共用一个共享进程，完全放开沿用老目录', () => {
+test('运行方式矩阵 · DSH 卡片：不同权限档不共用一个共享进程，完全放行沿用老目录', () => {
   const cfg = { dshBackend: 'proxy', dshUpstream: 'u' };
   const scope = mode => card.dshCardScope(cfg, { model: 'm', permissionMode: mode });
   assert.equal(scope('bypassPermissions'), scope(undefined));

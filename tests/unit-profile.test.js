@@ -8,7 +8,7 @@ const path = require('node:path');
 const R = require('../core/profile/rules');
 const { Profile } = require('../core/profile/service');
 const identity = require('../core/profile/identity');
-const { installProfileTap, readHistory } = require('../main/profile-controller');
+const { installProfileTap, readHistory, readHistoryAsync, createProfileController, SYNC_INTERVAL_MS } = require('../main/profile-controller');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hub-profile-'));
 function make(start = '2026-11-02T10:00:00') {
@@ -279,4 +279,87 @@ test('包3#6 没装 welink-cli 直接停：认人 0 子进程、后续周期不�
   await ctrl2.refreshIdentity();
   assert.equal(missCalls, 1, '收到 WELINK_MISSING 后本轮不再重试');
   ctrl2.stop();
+});
+
+test('包4#5 git 用户名进程内只查一次，且已有助理姓名时跳过 git 查询', t => {
+  identity.resetGitUserNameCache();
+  t.after(() => identity.resetGitUserNameCache());
+
+  let calls = 0;
+  const fakeSpawn = () => { calls += 1; return { status: 0, stdout: 'Demo User\n' }; };
+  assert.equal(identity.gitUserName({ run: fakeSpawn }), 'Demo User');
+  assert.equal(identity.gitUserName({ run: fakeSpawn }), 'Demo User');
+  assert.equal(identity.gitUserName({ run: fakeSpawn }), 'Demo User');
+  assert.equal(calls, 1, 'gitUserName 仅在首次调用时执行一次 spawnSync');
+
+  // 空结果同样缓存，不反复起子进程
+  identity.resetGitUserNameCache();
+  let emptyCalls = 0;
+  const emptySpawn = () => { emptyCalls += 1; return { status: 1, stdout: '' }; };
+  assert.equal(identity.gitUserName({ run: emptySpawn }), '');
+  assert.equal(identity.gitUserName({ run: emptySpawn }), '');
+  assert.equal(emptyCalls, 1);
+
+  // 已有助理姓名时不调 gitName
+  let gitInvoked = 0;
+  const loc = identity.localIdentity({
+    assistantSettings: () => ({ myName: '已有名字' }),
+    gitName: () => { gitInvoked += 1; return 'GitName'; },
+    osName: () => 'pcuser',
+  });
+  assert.equal(loc.name, '已有名字');
+  assert.equal(gitInvoked, 0);
+});
+
+test('包4#5 扫 sessions 改异步且仅开个人页时做；认人与读 Token 账本保持 30 分钟轻量周期', async t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'token-usage-ledger.json'), JSON.stringify({
+    days: { '2026-11-01': [['p', 'm', 'a', 100, 0, 20, 30]] },
+  }));
+  fs.mkdirSync(path.join(dir, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'sessions', 's1.json'), '{}');
+
+  // 1) readHistoryAsync 默认/includeSessions=false 不触碰 sessions 目录，也不调同步 readdirSync/statSync
+  let readdirCalls = 0;
+  const trackedPromises = {
+    readFile: (...a) => fs.promises.readFile(...a),
+    readdir: (...a) => { readdirCalls += 1; return fs.promises.readdir(...a); },
+    stat: (...a) => fs.promises.stat(...a),
+  };
+  const noSess = await readHistoryAsync(dir, d => d.toISOString().slice(0, 10), { includeSessions: false, fsPromises: trackedPromises });
+  assert.equal(readdirCalls, 0);
+  assert.equal(noSess.tokens, 150);
+  assert.deepEqual(noSess.sessionDays, {});
+
+  const withSess = await readHistoryAsync(dir, d => d.toISOString().slice(0, 10), { includeSessions: true, fsPromises: trackedPromises });
+  assert.equal(readdirCalls, 1);
+  assert.equal(Object.values(withSess.sessionDays)[0], 1);
+
+  // 2) createProfileController：认人与读 Token 账本保持 30 分钟轻量周期，后台 syncHistory 不扫 sessions，打开个人页才异步扫并完成 backfill
+  const handlers = {};
+  const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
+  const origSetInterval = global.setInterval;
+  const intervals = [];
+  global.setInterval = (fn, ms, ...rest) => {
+    intervals.push(ms);
+    return origSetInterval(fn, ms, ...rest);
+  };
+  t.after(() => { global.setInterval = origSetInterval; });
+
+  const ctrl = createProfileController({ ipcMain, dataDir: dir, sendToRenderer: () => {} });
+  t.after(() => ctrl.stop());
+  ctrl.start();
+  assert.equal(SYNC_INTERVAL_MS, 30 * 60000);
+  assert.deepEqual(intervals, [SYNC_INTERVAL_MS], '后台轻量同步（仅异步读账本 + 认人）应保持 30 分钟周期');
+
+  // 后台 syncHistory 不扫 sessions，也不提前锁死 backfill
+  await ctrl.syncHistory({ includeSessions: false });
+  assert.equal(ctrl.profile.state.tokens, 150);
+  assert.equal(ctrl.profile.state.backfill, null, '未开个人页前不提前锁死 backfill');
+
+  // 打开个人页：异步扫 sessions 并完成 backfill
+  const res = await handlers['profile:state']({}, {});
+  assert.equal(res.ok, true);
+  assert.ok(ctrl.profile.state.backfill && ctrl.profile.state.backfill.ledger === true, '打开个人页后完成含账本与会话的历史回溯');
 });

@@ -68,7 +68,7 @@ function createAccountAdapters({dataDir,homeDir=os.homedir(),env=process.env,run
    loginEnvBrowser(e,row);
   }
   if(row.provider==='kimi')e.KIMI_CODE_HOME=row.home;
-  if(isolated){e.HOME=homeDir;e.USERPROFILE=homeDir;e.BAILIAN_CONFIG_DIR=path.join(homeDir,'.bailian');}
+  if(isolated){e.HOME=homeDir;e.USERPROFILE=homeDir;}
   // Apply the actual auth namespace last: the isolated-test HOME fallback must
   // never replace the chosen file-store account after its guard was checked.
   if(row.provider==='gemini')return require('./antigravity-config').cliEnv(
@@ -96,7 +96,7 @@ function createAccountAdapters({dataDir,homeDir=os.homedir(),env=process.env,run
  };
  return {imageAccounts,dispose:()=>codexLogin.close(),
  loginConfirmed:row=>{terminal.complete?.(row);onLoginComplete({id:row.id,success:true,message:row.name+' 授权已确认，可返回继续创建会话。'});},
- resumeLogin: row => ['claude','kimi','gemini','token-plan','feishu'].includes(row.provider) && terminal.resume ? terminal.resume(row) : undefined,
+ resumeLogin: row => ['claude','kimi','gemini','feishu'].includes(row.provider) && terminal.resume ? terminal.resume(row) : undefined,
  async open(row){
   external();
   if(row.managedBrowser)return browser.open(row.provider);
@@ -147,11 +147,7 @@ function createAccountAdapters({dataDir,homeDir=os.homedir(),env=process.env,run
    if(r.loginRequired)return {state:'login_required',message:'请用 Google 账号完成 Antigravity 官方登录；旧 Gemini CLI 凭据不能证明这里已登录',source:'agy models'};
    throw Error('Antigravity 状态检查失败，请在官方终端确认登录或网络：'+(r.error||'未知原因'));
   }
-  if(row.provider==='token-plan'){
-   const svc=require('../main/usage/token-plan-usage').createTokenPlanUsageService({env:cliEnv(row),...(isolated?{configDir:path.join(homeDir,'.bailian')}:{})});
-   await svc.refresh(true);return {state:'signed_in',message:'百炼官方用量接口已返回计划数据',source:'百炼 CLI 用量接口'};
-  }
-  if(row.provider==='feishu'){
+   if(row.provider==='feishu'){
    external();const command=getConfig().notifications?.feishuCliPath||require('./completion-notifier').resolveDefaultFeishuCliPath(cleanEnv);
    const value=jsonResult(await runImpl(command,['auth','status','--json'],cleanEnv));const user=value.identities?.user,bot=value.identities?.bot;
    return {state:user?.available===true?'signed_in':user?.available===false?'login_required':'unknown',message:'这是 CLI 用户授权。回答通知使用独立机器人身份：'+(bot?.available===true?'已配置，投递结果以通知测试为准':'未确认，请在原 CLI 配置机器人'),source:'飞书 CLI 本机身份状态'};
@@ -170,7 +166,6 @@ function createAccountAdapters({dataDir,homeDir=os.homedir(),env=process.env,run
   else if(row.provider==='claude'){command=resolveClaudeExe(e);args=claudeArgs(row,['auth','login']);}
   else if(row.provider==='kimi'){command='kimi.exe';args=['login'];}
   else if(row.provider==='gemini'){command=require('./antigravity-config').resolveCommand(e);args=[];require('./antigravity-model-catalog').resetModelCatalogCache();}
-  else if(row.provider==='token-plan'){command='bl';args=['auth','login','--console'];}
   else if(row.provider==='feishu'){external();command=getConfig().notifications?.feishuCliPath||require('./completion-notifier').resolveDefaultFeishuCliPath(e);args=['auth','login'];}
   else throw Error('此连接没有登录入口');
   if(!path.isAbsolute(command)){

@@ -208,7 +208,7 @@ function createTeamService(deps) {
   sessionManager.on?.('session-model-wait', onModelWait);
   sessionManager.on?.('session-submission-handoff', onSubmissionHandoff);
   let lastWatch = 0;
-  let timer = null, loaded = false, frozen = false;
+  let timer = null, loaded = false, frozen = false, started = false;
 
   const dir = () => path.join(getHubDataDir(), 'teams');
   const fileOf = leadSid => path.join(dir(), leadSid + '.json');
@@ -333,6 +333,7 @@ function createTeamService(deps) {
     }
     u.code = error.code || error.message;
     u.nextAt = now() + SAVE_BACKOFF_MS[Math.min(u.attempts, SAVE_BACKOFF_MS.length - 1)];
+    syncTimer();
     return u;
   }
   function persist(team) {
@@ -425,11 +426,13 @@ function createTeamService(deps) {
     catch (error) { team.updatedAt = prev; throw error; }
     unsaved.delete(team.leadSid);
     sendToRenderer('team:changed', { leadSid: team.leadSid, team: publicView(team) });
+    syncTimer();
   }
   function save(team) {
     team.updatedAt = now();
     persist(team);
     sendToRenderer('team:changed', { leadSid: team.leadSid, team: publicView(team) });
+    syncTimer();
   }
 
   function teamOfLead(sid) { load(); return teams.get(sid) || null; }
@@ -2628,16 +2631,58 @@ function createTeamService(deps) {
     }
   }
 
+  function teamNeedsTick(team) {
+    if (!team) return false;
+    if ((team.members || []).some(m => m.status !== 'dismissed' || m.suspendPending)) return true;
+    if ((team.plans || []).some(p => p.status === 'pending' || (p.race && p.status === 'approved' && p.raceState !== 'done'))) return true;
+    if ((team.pendingBriefings || []).length > 0) return true;
+    const keptNoteToDelivered = m => {
+      if (!m.leadNote || m.to === LEAD) return false;
+      const rec = (team.members || []).find(x => x.memberId === m.to);
+      return rec?.status === 'dismissed' && rec.dismissReason === 'delivered';
+    };
+    if ((team.messages || []).some(m => (m.state === 'queued' || m.state === 'sending' || m.state === 'waiting-model') && !keptNoteToDelivered(m))) return true;
+    return false;
+  }
+  function needsTimer() {
+    if (unsaved.size > 0 || sending.size > 0 || scoring.size > 0) return true;
+    for (const team of teams.values()) if (teamNeedsTick(team)) return true;
+    return false;
+  }
+  function syncTimer() {
+    if (!started || stopped) {
+      if (timer) { clearInterval(timer); timer = null; }
+      return;
+    }
+    if (needsTimer()) {
+      if (!timer) { timer = setInterval(tick, TICK_MS); timer.unref?.(); }
+    } else if (timer) {
+      clearInterval(timer); timer = null;
+    }
+  }
   function tick() {
     retryUnsaved().catch(() => {});
-    if (frozen) return;
+    if (frozen) { syncTimer(); return; }
     try { watch(); } catch (error) { logger.warn?.('[team] 心跳巡检失败', error.message); }
     { const stragglerOf = raceStragglerCtx();
       for (const team of teams.values()) { try { checkRaces(team, stragglerOf); } catch (error) { logger.warn?.('[team] 赛马巡检失败', error.message); } } }
     for (const team of teams.values()) flush(team).catch(error => logger.warn?.('[team] 投递失败', error.message));
+    syncTimer();
   }
-  function start() { stopped = false; sessionManager.off?.('session-model-wait', onModelWait); sessionManager.on?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); sessionManager.on?.('session-submission-handoff', onSubmissionHandoff); load(); if (!timer) { timer = setInterval(tick, TICK_MS); timer.unref?.(); } }
-  function stop() { raceAbort.abort(); raceAbort = new AbortController(); clearInterval(timer); timer = null; sessionManager.off?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); finalSave(); }
+  function start() {
+    stopped = false; started = true;
+    sessionManager.off?.('session-model-wait', onModelWait); sessionManager.on?.('session-model-wait', onModelWait);
+    sessionManager.off?.('session-submission-handoff', onSubmissionHandoff); sessionManager.on?.('session-submission-handoff', onSubmissionHandoff);
+    load();
+    syncTimer();
+  }
+  function stop() {
+    started = false;
+    raceAbort.abort(); raceAbort = new AbortController();
+    clearInterval(timer); timer = null;
+    sessionManager.off?.('session-model-wait', onModelWait); sessionManager.off?.('session-submission-handoff', onSubmissionHandoff);
+    finalSave();
+  }
 
   function accounts() {
     const list = listAccounts();

@@ -137,7 +137,6 @@
   "查看后台工作记录（同一份记录，不交接）": "View background work record (same record, no handoff)",
   "回到真实终端（一直开着，切换不等待）": "Back to the real terminal (stays open, switching does not wait)",
   "回到卡片（真实终端保持开着，不打断）": "Back to cards (real terminal stays open, nothing is interrupted)",
-  "卡片里发的话按卡片里选的权限档；在真实终端里发的话按终端自身的权限档（完全放开）。": "Messages sent from cards use the permission level chosen in cards; messages sent in the real terminal use the terminal's own level (fully open).",
   "约 8 秒；/命令、登录等少数场景用。回合进行中会等本轮结束": "About 8 seconds; for /commands, sign-in and a few other cases. Waits for the current turn to end",
   "约 10 秒（第一次约 20 秒）；卡片照常可用，不打断这一轮": "About 10 seconds (about 20 the first time); cards stay usable and this turn is not interrupted",
   "约 6 秒；回合进行中会等本轮结束": "About 6 seconds; waits for the current turn to end",
@@ -153,5 +152,5 @@
   "已登记：这一轮答完会自动打开真实终端": "Noted: the real terminal opens automatically after this turn",
   "可能的原因": "Possible cause",
   "可以先试试": "Try first",
-  "约 6 秒；回合进行中会先停下这一轮再打开": "About 6 seconds; a running turn is stopped first, then the terminal opens"
+  "卡片里发的话按卡片里选的权限档；在真实终端里发的话按终端自身的权限档（完全放行）。": "Messages sent from cards use the permission level chosen in cards; messages sent in the real terminal use the terminal's own level (fully open)."
 }

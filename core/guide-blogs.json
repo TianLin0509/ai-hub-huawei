@@ -23,7 +23,7 @@
     { "ep": "E13", "group": "advanced", "title": "一句话让 AI 带团队：负责人组队", "learn": "让一个 AI 当负责人，招几个 AI 分头干活", "postId": "", "status": "coming", "entries": [] },
     { "ep": "E07", "group": "advanced", "title": "记忆、技能与规则", "learn": "让 AI 记住你的习惯，每次都按你的规矩办", "postId": "2392042cd2e343a9ad64a3ff5e35eea2", "status": "published", "entries": ["#btn-rules"] },
     { "ep": "E06", "group": "advanced", "title": "桌宠：桌面上的小助手", "learn": "打开桌宠，任务做完它来提醒你", "postId": "075424a7719e4753a2d4744bf808837e", "status": "published", "entries": [] },
-    { "ep": "E21", "group": "advanced", "title": "广场、社区与个人页：技能、排行榜、主题", "learn": "装别人的好技能，换主题和头像", "postId": "", "status": "coming", "entries": ["#btn-skill-plaza", "#btn-community", "#btn-profile", "#btn-theme"] },
+    { "ep": "E21", "group": "advanced", "title": "社区与个人页：排行榜、主题", "learn": "看排行榜，换主题和头像", "postId": "", "status": "coming", "entries": ["#btn-community", "#btn-profile", "#btn-theme"] },
     { "ep": "E10", "group": "office", "title": "会议伴侣", "learn": "开会时实时字幕、纪要和待办自动出", "postId": "6b4cc34764fc440db9b7245a77d9dadf", "status": "published", "entries": ["#btn-company-meeting"] },
     { "ep": "E11", "group": "office", "title": "PPT：AI 找页与图片转可编辑", "learn": "一句话从旧稿里找页，把图片变成可编辑页", "postId": "4910917b5dc44502ae0e9032894bb81d", "status": "published", "entries": ["#btn-company-ppt"] },
     { "ep": "E08", "group": "office", "title": "抢会议室", "learn": "设好计划，会议室到点自动帮你抢", "postId": "beabe062c478444b9e148e71ca247e21", "status": "published", "entries": ["#btn-company-rooms"] },

@@ -239,7 +239,7 @@ function loadController(config = {}) {
   finally { Module._load = originalLoad; }
 }
 
-test('P1-2/P1-3/P1-4 显示：权限条下拉不再勾「完全放开」；说明不露占位符、给固定入口；详细配置在休眠、已放开时按实际写，并有常驻「可写」开关', async () => {
+test('P1-2/P1-3/P1-4 显示：权限条下拉不再勾「完全放行」；说明不露占位符、给固定入口；详细配置在休眠、已放开时按实际写，并有常驻「可写」开关', async () => {
   const member = { id: 'g1', kind: 'codeagent', meetingId: 'ro1', memberReadOnly: true, codeagentRunMode: 'serve' };
   const menu = sw.menuFor(member);
   assert.equal(menu.currentLabel, '只读（讨论群）');
@@ -252,7 +252,7 @@ test('P1-2/P1-3/P1-4 显示：权限条下拉不再勾「完全放开」；说�
     const fields = spec => Object.fromEntries(wc.memberLaunchFields('codeagent', spec).fields.map(f => [f.key, f]));
     const dormant = fields({ kind: 'codeagent', sessionLine: { discussionGroup: true } });
     assert.equal(dormant.permissionMode.options[0].label, '只读（讨论群）', '休眠成员读不到会话也按讨论群只读显示');
-    assert.doesNotMatch(dormant.permissionMode.hint, /<[^>]*>|完全放开/);
+    assert.doesNotMatch(dormant.permissionMode.hint, /<[^>]*>|完全放行/);
     assert.equal(dormant.memberWritable?.type, 'check', '常驻「可写」开关');
     assert.equal(dormant.memberWritable.value, false);
     const writable = fields({ kind: 'codeagent', sessionLine: { discussionGroup: true }, detail: { memberWritable: true } });
@@ -260,7 +260,7 @@ test('P1-2/P1-3/P1-4 显示：权限条下拉不再勾「完全放开」；说�
     assert.doesNotMatch(writable.permissionMode.hint, /只读，不改文件/);
     assert.equal(writable.memberWritable.value, true);
     const fresh = fields({ kind: 'codeagent' });
-    assert.doesNotMatch(fresh.permissionMode.options[0].label, /完全放开/, '卡片成员不再写「群聊默认 · 完全放开」');
+    assert.doesNotMatch(fresh.permissionMode.options[0].label, /完全放行/, '卡片成员不再写「群聊默认 · 完全放行」');
     assert.equal(fresh.memberWritable, undefined, '不知道是不是讨论群时不出开关');
   } finally { restore(); }
   // 守卫拒绝文案同样不露占位符、给固定入口。

@@ -387,7 +387,8 @@ function createMeetingSubAdder(deps) {
 
     if (meeting && meeting.groupChat) {
       const addedIndex = updated.subSessions.indexOf(session.id);
-      if (Array.isArray(updated.participants) && addedIndex >= 0) {
+      // 小队开着时只点亮负责人（用户只和负责人说话）：新成员等负责人派活，不推进点亮名单（#97）。
+      if (Array.isArray(updated.participants) && addedIndex >= 0 && !squadEnabled(meetingId)) {
         const validParticipants = updated.participants.filter(index =>
           Number.isInteger(index) && index >= 0 && index < updated.subSessions.length
         );

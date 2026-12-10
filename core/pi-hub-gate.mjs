@@ -27,7 +27,7 @@ const EDIT_TOOLS = new Set(['edit', 'write']);
 const EXEC_TOOLS = new Set(['bash', 'powershell']);
 const ALLOW = '允许一次', REJECT = '拒绝';
 export const GATE_PREFIX = 'AI_HUB_PI_GATE ';
-const PLAN_REASON = '只讨论不改：Hub 拦下了改文件、运行命令或其他会动东西的工具（换权限档后再做）';
+const PLAN_REASON = '只读：Hub 拦下了改文件、运行命令或其他会动东西的工具（换权限档后再做）';
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;   // 和 pi 1.5.2 dist/utils/paths.js 同一张表
 
 export function toolKind(name) {

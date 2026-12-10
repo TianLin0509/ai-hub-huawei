@@ -1423,5 +1423,7 @@
   "收到 {0} 条未读轻问候": "{0} unread greetings",
   "收到轻问候时弹卡片提醒": "Pop up card on incoming greetings",
   "已开启轻问候卡片提醒": "Greeting card popups enabled",
-  "已改为仅侧栏红点提醒轻问候": "Switched greetings to sidebar red dot only"
+  "已改为仅侧栏红点提醒轻问候": "Switched greetings to sidebar red dot only",
+  "久未更新自动代写": "Auto-summarize stale cards",
+  "开启后，进展卡超过 40 分钟未更新时由低档模型自动代写一句现状": "When enabled, uses a lightweight model to draft a one-line status if a progress card is unchanged for 40 minutes"
 }

@@ -1039,8 +1039,7 @@
   "已恢复 {0} 个会话 · {1} 项已续作": "Restored {0} sessions · {1} continued",
   "正在恢复 {0} 个会话 · 已恢复 {1} · 已续作 {2}": "Restoring {0} sessions · {1} restored · {2} continued",
   "同时关注 AI HUB 项目": "Also follow the AI HUB project",
-  "会用你的内源账号关注": "Uses your InnerSource account",
-  "勾选后，提交成功时会用你的内源账号关注 AI HUB 项目，方便收到版本与活动动态；可随时在项目页取消": "When checked, submitting will follow the AI HUB project with your InnerSource account for release and event updates. You can unfollow anytime on the project page.",
+  "会用你的内源账号关注项目": "Follows with your InnerSource account",
   "提交成功后，用你的内源账号关注 AI HUB 项目，方便收到版本与活动动态；可随时在项目页取消": "After submitting, follow the AI HUB project with your InnerSource account to get release and event updates. You can unfollow anytime on the project page.",
   "没准备好：": "Not ready: ",
   "等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「设置 → 自有 API」重新启动模型通道": "Still not ready after 90 seconds: click \"Ask Agent\" to see why, or restart the model channel in Settings → Own API",
@@ -1062,5 +1061,7 @@
   "这台电脑连不上模型接口：常见于接口地址不对，或这台电脑要经代理才能访问这个接口。点「重新测试连接」看具体原因；公司模型稍后重试即可。": "This computer can't reach the model endpoint. Usually the endpoint address is wrong, or this computer needs a proxy to reach it. Click \"Test connection again\" to see the exact cause; for company models, just retry later.",
   "重新测试连接": "Test connection again",
   "清空并重启": "Clear and restart",
-  "重启这个会话：终端换成新的，输入框里的残留一并清掉，对话记录保留": "Restart this session: the terminal is replaced and leftover input is cleared; the conversation history is kept"
+  "重启这个会话：终端换成新的，输入框里的残留一并清掉，对话记录保留": "Restart this session: the terminal is replaced and leftover input is cleared; the conversation history is kept",
+  "点「改用免费模型」：Hub 接上免费模型并打开选好免费模型的新会话。要用 CodeAgent 自己的模型，再找本部门负责人申请权限。": "Click \"Use free model\": Hub connects a free model and opens a new session with it selected. To use CodeAgent's own models, ask your department lead for access.",
+  "，可先用免费模型": ", you can use a free model for now"
 }

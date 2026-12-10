@@ -76,6 +76,16 @@ async function main() {
   }
   const slot = i => `#meeting-create-modal .mcm-slot[data-slot="${i}"]`;
   const slotCount = () => ev(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length`);
+  // 成员配置弹窗（12-09 终版「小号新建会话」）
+  // 页面里的模块路径（拼出来：公开版裁剪检查只认字面 require）
+  const CA_PREF = ['.', 'codeagent-preference'].join('/');
+  const GMD = ['.', 'group-member-dialog'].join('/');
+  const dlgOpen = `(()=>{const d=document.getElementById('group-member-dialog');return !!d&&!d.hidden})()`;
+  const dlgClosed = `(()=>{const d=document.getElementById('group-member-dialog');return !d||d.hidden})()`;
+  const dlgFits = `(()=>{const d=document.querySelector('#group-member-dialog .gmd-dialog'),r=document.querySelector('#group-member-dialog .gmd-right'),k=document.querySelector('#group-member-dialog .gmd-kinds'),b=d.getBoundingClientRect();
+    const s=d.querySelector('.gmd-scroll'),f=d.querySelector('.gmd-done').getBoundingClientRect();
+    return d.scrollHeight<=d.clientHeight+1&&r.scrollHeight<=r.clientHeight+1&&s.scrollHeight<=s.clientHeight+1&&k.scrollHeight<=k.clientHeight+1&&b.bottom<=900&&b.right<=1440&&b.top>=0&&f.bottom<=b.bottom&&f.height>0})()`;
+  const dlgSub = () => ev(`document.querySelector('#group-member-dialog .gmd-sub').textContent`);
   const noScroll = `(()=>{const m=document.getElementById('new-session-menu'),b=document.querySelector('#meeting-create-modal .mcm-f2 .mcm-body'),l=document.querySelector('#meeting-create-modal .mcm-f2-kinds');
     return m.scrollHeight<=m.clientHeight+1&&b.scrollHeight<=b.clientHeight+1&&l.scrollHeight<=l.clientHeight+1&&m.getBoundingClientRect().bottom<=900})()`;
   // 字体：页签和群聊页里的英文、数字和中文落在同一字体栈（computed font-family 相同）。
@@ -120,15 +130,51 @@ async function main() {
     check('左栏行尾显示编号', await ev(`document.querySelector('#mcm-f2-ready [data-mcm-add-kind="${firstKind}"] .mcm-f2-kind-end i')!==null`));
     check('人数计数更新', (await ev(`document.getElementById('mcm-f2-count').textContent`)).startsWith(String(n0 + 1)));
 
-    // 3. 点成员卡：弹层里有 AI、模型等下拉；Esc 收起。
+    // 3. 点成员卡：弹出和新建会话一样的左右栏配置页（左栏选 AI，右栏模型、文件夹、运行方式、权限、插件工具）；Esc 关。
     await click(`${slot(0)} .mcm-f2-card`);
-    await until(`!document.querySelector('${slot(0)} .mcm-f2-pop').hidden`, 'member pop');
-    check('成员卡弹层有模型下拉', await ev(`document.querySelector('${slot(0)} .mcm-f2-pop .mcm-model-select').getBoundingClientRect().height>0`));
-    check('弹层打开仍不滚动', await ev(noScroll));
-    await shot('20261210-launchtabs-群聊-成员弹层-lead');
-    await key('Escape', 'Escape', 27);
-    await until(`document.querySelector('${slot(0)} .mcm-f2-pop').hidden`, 'pop closed');
-    check('Esc 只收起弹层、启动中心还开着', await ev(`document.getElementById('new-session-menu').style.display==='flex'`));
+    await until(dlgOpen, 'member dialog');
+    check('点成员卡弹出左右栏配置页', await ev(`(()=>{const l=document.querySelector('#group-member-dialog .gmd-left').getBoundingClientRect(),r=document.querySelector('#group-member-dialog .gmd-right').getBoundingClientRect();return l.width>180&&r.width>500&&l.right<=r.left+1})()`));
+    check('左栏是新建会话同款 AI 列表', await ev(`(()=>{const b=document.querySelectorAll('#group-member-dialog .lc-f1-kind-list .new-session-option[data-gmd-kind]');return b.length>=1&&!!document.querySelector('#group-member-dialog .new-session-option.selected .lc-f1-row-text strong')})()`));
+    check('右栏有模型、文件夹、运行方式、权限、插件工具', await ev(`['model','dir','run','perm','mcp'].every(k=>{const r=document.querySelector('#group-member-dialog [data-gmd-row="'+k+'"]');return r&&r.getBoundingClientRect().height>0})`));
+    check('标题带编号和第几位', /第 1 位 \/ 共 \d+ 位/.test(await dlgSub()) && (await ev(`document.querySelector('#group-member-dialog .gmd-no').textContent`)) === '①');
+    check('文件夹沿用群的工作文件夹', /沿用群的工作文件夹/.test(await ev(`document.querySelector('#group-member-dialog [data-gmd-row="dir"]').textContent`)));
+    check('弹窗在 1440×900 内、不出现纵向滚动', await ev(dlgFits));
+    await shot('20261210-B11-成员配置-浅色');
+    await click('#group-member-dialog [data-gmd-nav="1"]');
+    check('「下一位」切到成员 2', /第 2 位/.test(await dlgSub()));
+    check('第 2 位起有「移出群聊」', await ev(`!document.querySelector('#group-member-dialog .gmd-remove').hidden`));
+    await shot('20261210-B11-成员配置-浅色-第2位');
+    await click('#group-member-dialog [data-gmd-nav="-1"]');
+    // 3b. CodeAgent 成员（隔离环境没装，测试里把检测结果当成已装）：讨论群只读 +「允许改文件」并在右栏；开发模式按可写。
+    const caOk = await ev(`(()=>{try{const p=require(${JSON.stringify(CA_PREF)});p.__origDetected=p.detectedInstalled;p.detectedInstalled=()=>true;return true}catch(e){return false}})()`);
+    if (caOk) {
+      await ev(`document.querySelector('#group-member-dialog [data-gmd-nav="1"]').click();document.querySelector('#group-member-dialog [data-gmd-nav="-1"]').click();1`);
+      await click('#group-member-dialog [data-gmd-kind="codeagent"]');
+      await until(`document.querySelector('${slot(0)}').dataset.kind==='codeagent'`, 'codeagent member');
+      const perm = () => ev(`document.querySelector('#group-member-dialog [data-gmd-row="perm"]').textContent`);
+      check('讨论群 CodeAgent 成员：权限显示只读，「允许改文件」并在右栏', /只读（讨论群）/.test(await perm()) && /在讨论群里允许改文件与运行命令/.test(await perm()));
+      await click('#group-member-dialog [data-gmd-row="perm"] input[data-gmd-key="memberWritable"]');
+      await until(`/可写/.test(document.querySelector('${slot(0)} .mcm-f2-tags').textContent)`, 'writable tag', 5000);
+      check('勾选后成员卡标签变「可写」', true);
+      await shot('20261210-B11-成员配置-CodeAgent-讨论群');
+      await key('Escape', 'Escape', 27);
+      await until(dlgClosed, 'closed for mode');
+      await click('[data-mcm-mode="dev"]');
+      await click(`${slot(0)} .mcm-f2-card`);
+      await until(dlgOpen, 'dialog in dev');
+      check('开发模式 CodeAgent 成员：跟随群设置（可写）', /跟随群设置（可写）/.test(await perm()) && !/在讨论群里允许改文件/.test(await perm()));
+      await click('#group-member-dialog [data-gmd-kind="claude"]');
+      await until(`document.querySelector('${slot(0)}').dataset.kind==='claude'`, 'back to claude');
+      await key('Escape', 'Escape', 27);
+      await until(dlgClosed, 'closed dev');
+      await click('[data-mcm-mode="talk"]');
+      await ev(`(()=>{const p=require(${JSON.stringify(CA_PREF)});p.detectedInstalled=p.__origDetected;return 1})()`);
+    } else {
+      report.codeagentProbe = 'skipped: codeagent-preference not reachable from page context';
+      await key('Escape', 'Escape', 27);
+    }
+    await until(dlgClosed, 'dialog closed');
+    check('Esc 只关成员配置、启动中心还开着', await ev(`document.getElementById('new-session-menu').style.display==='flex'`));
 
     // 4. 模板 + 群聊模式 + 话题 + 群名：摘要跟着变。
     await click('[data-mcm-template="pair"]');
@@ -139,30 +185,97 @@ async function main() {
     await ev(`(()=>{const t=document.getElementById('mcm-title-input');t.value='F2 实测群';t.dispatchEvent(new Event('input',{bubbles:true}));return 1})()`);
     check('摘要带群名和模式', /讨论群.*群名 F2 实测群/.test(await ev(`document.getElementById('mcm-f2-summary').textContent`)));
 
-    // 4b. 第 4 列成员卡的弹层向左展开，不被右栏截断（审查 P1-3）。
+    // 4b. 第 4 位：更多设置展开后仍一屏；复制一位、移出群聊写回成员卡；「完成」关。
     while ((await slotCount()) < 4) await click(`#mcm-f2-ready [data-mcm-add-kind]`);
     await click(`${slot(3)} .mcm-f2-card`);
-    await until(`!document.querySelector('${slot(3)} .mcm-f2-pop').hidden`, 'pop 4');
-    check('第 4 张卡的弹层完整落在右栏内', await ev(`(()=>{const p=document.querySelector('${slot(3)} .mcm-f2-pop').getBoundingClientRect(),r=document.querySelector('#meeting-create-modal .mcm-f2-right').getBoundingClientRect();return p.right<=r.right+1&&p.left>=r.left-1})()`));
-    await key('Escape', 'Escape', 27);
-    await until(`document.querySelector('${slot(3)} .mcm-f2-pop').hidden`, 'pop 4 closed');
-    check('弹层 Esc 后启动中心仍开着', await ev(`document.getElementById('new-session-menu').style.display==='flex'`));
+    await until(dlgOpen, 'dialog 4');
+    check('第 4 位标题对', /第 4 位 \/ 共 4 位/.test(await dlgSub()));
+    if (await ev(`!document.querySelector('#group-member-dialog .gmd-more-btn').hidden`)) await click('#group-member-dialog .gmd-more-btn');
+    check('更多设置展开后弹窗仍不滚动', await ev(dlgFits));
+    await shot('20261210-B11-成员配置-更多设置');
+    await click('#group-member-dialog .gmd-dup');
+    await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length===5`, 'duplicated');
+    check('复制一位：成员卡多一位、弹窗切到新的一位', /第 5 位 \/ 共 5 位/.test(await dlgSub()));
+    await click('#group-member-dialog .gmd-remove');
+    await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length===4`, 'removed');
+    check('移出群聊：成员卡少一位', true);
+    await click('#group-member-dialog .gmd-done');
+    await until(dlgClosed, 'done closes');
+    check('「完成」关弹窗、启动中心还开着', await ev(`document.getElementById('new-session-menu').style.display==='flex'`));
 
-    // 4b2. 弹层开着切到别的页签：Esc 关得掉启动中心（第二轮 P1-5.3）；成员详细配置开着时 Alt+数字不切页（P1-5.2）。
+    // 4b1. B11 二轮 P1-2：负责人模式下点开成员卡看一眼，不抹掉原来选的权限档。
+    // 这台测试机的版本可能没有负责人模式按钮：直接勾上（隐藏的）「由负责人编排」，同样会锁住成员权限。
+    const setOrch = on => ev(`(()=>{const t=document.getElementById('mcm-orch-toggle');if(!t)return false;t.checked=${on};t.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
+    const ci = await ev(`[...document.querySelectorAll('#meeting-create-modal .mcm-slot')].findIndex(e=>e.dataset.kind==='claude')`);
+    if (ci >= 0 && await ev(`!!document.getElementById('mcm-orch-toggle')`)) {
+      await click(`${slot(ci)} .mcm-f2-card`);
+      await until(dlgOpen, 'dialog for perm');
+      const permPick = await ev(`(()=>{const b=document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value="plan"]:not(:disabled)');if(b){b.click();return 'plan'}return ''})()`);
+      await key('Escape', 'Escape', 27);
+      await until(dlgClosed, 'perm dialog closed');
+      if (permPick) {
+        await setOrch(true);
+        if (!(await ev(`document.getElementById('mcm-orch-toggle').checked`))) {
+          // 本版本没有负责人编排：用同一个弹窗模块、真实的 WorkspaceController、一个锁住权限的成员表直接验证（不经群聊页）。
+          await setOrch(false);
+          const r = await ev(`(()=>{const m=require(${JSON.stringify(GMD)});const slots=[{kind:'claude',detail:{permissionMode:'plan'}}];
+            const d=m.createGroupMemberDialog({document,controller:window.WorkspaceController,adapter:{slots:()=>slots,kinds:()=>['claude'],available:()=>true,label:k=>k,logo:()=>'',
+              folder:()=>({label:'x',path:''}),lockPermission:()=>true,writableMode:()=>true,setSlot:(i,v)=>{slots[i]=v},duplicate:()=>-1,remove:()=>{},host:()=>document.body}});
+            d.open(0);const locked=[...document.querySelectorAll('body > #group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value]')].every(b=>b.disabled);d.close();
+            document.querySelector('body > #group-member-dialog')?.remove();return JSON.stringify({locked,perm:slots[0].detail&&slots[0].detail.permissionMode})})()`);
+          const res = JSON.parse(r);
+          check('负责人编排时权限锁住', res.locked, r);
+          check('负责人模式点开看一眼不抹掉权限档', res.perm === 'plan', r);
+          await click(`${slot(ci)} .mcm-f2-card`);
+          await until(dlgOpen, 'reset perm');
+          await click('#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value=""]');
+          await key('Escape', 'Escape', 27);
+          await until(dlgClosed, 'perm reset2');
+          report.leadPermProbe = 'module-level (no orchestration in this edition)';
+        } else {
+        await click(`${slot(ci)} .mcm-f2-card`);
+        await until(dlgOpen, 'dialog in lead');
+        check('负责人编排时权限锁住', await ev(`[...document.querySelectorAll('#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value], #group-member-dialog select[data-gmd-key="permissionMode"]')].every(b=>b.disabled)`));
+        await key('Escape', 'Escape', 27);
+        await until(dlgClosed, 'lead dialog closed');
+        await setOrch(false);
+        await click(`${slot(ci)} .mcm-f2-card`);
+        await until(dlgOpen, 'dialog back in talk');
+        check('负责人模式点开看一眼不抹掉权限档', (await ev(`document.querySelector('#group-member-dialog [data-gmd-key="permissionMode"] [aria-checked="true"]')?.dataset.gmdValue`)) === 'plan');
+        await click('#group-member-dialog [data-gmd-key="permissionMode"] [data-gmd-value=""]');
+        await key('Escape', 'Escape', 27);
+        await until(dlgClosed, 'perm reset');
+        }
+      }
+      report.leadPermProbe = report.leadPermProbe || permPick || 'no plan option';
+    }
+    // 4b1'. B11 二轮 P1-1：成员配置开着时启动中心被关掉，弹窗一起关，下一次 Esc 不被吞。
     await click(`${slot(0)} .mcm-f2-card`);
-    await until(`!document.querySelector('${slot(0)} .mcm-f2-pop').hidden`, 'pop again');
-    await click(`${slot(0)} [data-member-detail]`);
-    await until(`(()=>{const m=document.getElementById('member-detail-modal');return !!m&&!m.hidden})()`, 'member detail', 15000);
+    await until(dlgOpen, 'dialog before outside close');
+    await ev(`window.LaunchCenter.close();1`);
+    await sleep(300);
+    check('启动中心关掉时成员配置一起关', await ev(dlgClosed));
+    await ev(`window.__escSeen=0;window.addEventListener('keydown',e=>{if(e.key==='Escape')window.__escSeen++},{once:true});1`);
+    await key('Escape', 'Escape', 27);
+    check('之后的 Esc 不被吞', (await ev('window.__escSeen')) === 1);
+    await ev(`window.LaunchCenter.open('group');1`);
+    await until(`window.LaunchCenter.getActiveIntent()==='group' && document.querySelectorAll('#meeting-create-modal .mcm-slot').length>0`, 'reopen group');
+    await sleep(800);
+    while ((await slotCount()) < 4) await click(`#mcm-f2-ready [data-mcm-add-kind]`);
+
+    // 4b2. 成员配置开着时 Alt+数字不切页（P1-5.2）；关掉后切走，Esc 能关启动中心（P1-5.3）。
+    await click(`${slot(0)} .mcm-f2-card`);
+    await until(dlgOpen, 'dialog again');
     await key('3', 'Digit3', 51, 1);
     await sleep(500);
-    check('详细配置开着时 Alt+3 不切页', (await ev('window.LaunchCenter.getActiveIntent()')) === 'group');
-    await ev(`(()=>{const m=document.getElementById('member-detail-modal');const b=m&&[...m.querySelectorAll('button')].find(x=>/取消|关闭|×/.test(x.textContent));if(b)b.click();else if(m)m.hidden=true;return 1})()`);
-    await until(`(()=>{const m=document.getElementById('member-detail-modal');return !m||m.hidden})()`, 'detail closed');
+    check('成员配置开着时 Alt+3 不切页', (await ev('window.LaunchCenter.getActiveIntent()')) === 'group');
+    await click('#group-member-dialog .gmd-close');
+    await until(dlgClosed, 'closed by x');
     await key('1', 'Digit1', 49, 1);
     await until(`window.LaunchCenter.getActiveIntent()==='session'`, 'to session tab');
     await key('Escape', 'Escape', 27);
     await sleep(500);
-    check('群聊弹层开着切走后 Esc 能关启动中心', await ev(`document.getElementById('new-session-menu').style.display!=='flex'`));
+    check('切走后 Esc 能关启动中心', await ev(`document.getElementById('new-session-menu').style.display!=='flex'`));
     await ev(`window.LaunchCenter.open('group');1`);
     await until(`window.LaunchCenter.getActiveIntent()==='group' && document.querySelectorAll('#meeting-create-modal .mcm-slot').length>0`, 'back to group');
     await sleep(800);
@@ -173,6 +286,8 @@ async function main() {
     await click('#meeting-create-modal .mcm-create');
     await until(`!document.getElementById('mcm-f2-bg').hidden`, 'bg button');
     check('开群中配置区锁住', await ev(`document.querySelector('#meeting-create-modal .mcm-f2').classList.contains('busy')`));
+    await ev(`document.querySelector('${slot(0)} .mcm-f2-card').click();1`);
+    check('开群中点成员卡不弹配置', await ev(dlgClosed));
     await click('#mcm-f2-bg');
     await until(`document.getElementById('new-session-menu').style.display!=='flex'`, 'launcher closed');
     await sleep(2500);
@@ -190,21 +305,31 @@ async function main() {
     await sleep(500);
     check('1440×900 一屏不滚动（暗色）', await ev(noScroll));
     await shot('20261210-launchtabs-群聊-暗-lead');
+    await click(`${slot(1)} .mcm-f2-card`);
+    await until(dlgOpen, 'dark dialog');
+    if (await ev(`!document.querySelector('#group-member-dialog .gmd-more-btn').hidden`)) await click('#group-member-dialog .gmd-more-btn');
+    check('暗色成员配置不滚动', await ev(dlgFits));
+    await shot('20261210-B11-成员配置-深色-更多设置');
+    await key('Escape', 'Escape', 27);
+    await until(dlgClosed, 'dark dialog closed');
     await ev(`document.documentElement.dataset.theme='codex';1`);
     await sleep(300);
 
     // 6. 只留一位 Claude Code，带话题开群（Enter）；点下去立刻出进度。
     while ((await slotCount()) > 1) await click(`${slot((await slotCount()) - 1)} .mcm-remove-member`);
     await click(`${slot(0)} .mcm-f2-card`);
-    await until(`!document.querySelector('${slot(0)} .mcm-f2-pop').hidden`, 'pop for claude');
-    await choose(`${slot(0)} .mcm-ai-select`, 'claude');
+    await until(dlgOpen, 'dialog for claude');
+    await click('#group-member-dialog [data-gmd-kind="claude"]');
     await until(`document.querySelector('${slot(0)}').dataset.kind==='claude'`, 'claude member');
+    check('左栏点 Claude Code：成员卡换成 Claude', true);
     if (REAL) {
-      const haiku = await ev(`(()=>{const o=[...document.querySelector('${slot(0)} .mcm-model-select').options].find(o=>/haiku/i.test(o.value+o.textContent));return o?o.value:''})()`);
-      if (haiku) await choose(`${slot(0)} .mcm-model-select`, haiku);
+      await until(`!document.querySelector('#group-member-dialog .gmd-loading')`, 'models loaded', 30000).catch(() => {});
+      const haiku = await ev(`(()=>{const s=document.querySelector('#group-member-dialog .gmd-model');const o=s&&[...s.options].find(o=>/haiku/i.test(o.value+o.textContent));return o?o.value:''})()`);
+      if (haiku) await choose('#group-member-dialog .gmd-model', haiku);
       report.realModel = haiku || '(沿用 CLI 当前模型)';
     }
-    await click(`${slot(0)} [data-mcm-pop-done]`);
+    await click('#group-member-dialog .gmd-done');
+    await until(dlgClosed, 'claude dialog done');
     const topic = '请只回复四个字：收到测试';
     await ev(`(()=>{const t=document.getElementById('mcm-f2-topic');t.value=${JSON.stringify(topic)};t.focus();return 1})()`);
     const before = await ev(`require('electron').ipcRenderer.invoke('get-meetings').then(l=>l.length)`);

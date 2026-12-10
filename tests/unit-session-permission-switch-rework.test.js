@@ -55,10 +55,10 @@ test('只读同事委托（community-crew-task）、Hub 总控（hub-orchestrato
   }
 });
 
-test('只读来访会话照实显示「只讨论不改」（plan），不落回完全放开；全开来访按记录', () => {
+test('只读来访会话照实显示「只读」（plan），不落回完全放行；全开来访按记录', () => {
   assert.equal(sw.currentMode({ kind: 'codeagent', purpose: 'teammate-visitor', visitorAccess: 'readonly' }), 'plan');
   assert.equal(sw.currentMode({ kind: 'codeagent', purpose: 'teammate-visitor' }), 'plan', '取不到档时按只读');
-  assert.equal(sw.menuFor({ kind: 'codeagent', purpose: 'teammate-visitor', visitorAccess: 'readonly' }).currentLabel, '只讨论不改');
+  assert.equal(sw.menuFor({ kind: 'codeagent', purpose: 'teammate-visitor', visitorAccess: 'readonly' }).currentLabel, '只读');
   assert.equal(sw.currentMode({ kind: 'codeagent', purpose: 'teammate-visitor', visitorAccess: 'full', permissionMode: 'acceptEdits' }), 'acceptEdits');
   const manager = fs.readFileSync(path.join(__dirname, '../core/session-manager.js'), 'utf8');
   assert.match(manager, /visitorReadonly\(opts\) \? \{ permissionMode: require\('\.\/teammates\/visitor-guard'\)\.READONLY_PERMISSION \}/, '建会话时落盘 plan');
@@ -182,9 +182,9 @@ test('终端换档重启后 CLI 迟迟没就绪（卡在提示框等）：报 no
   assert.equal(r.ok, false);
   assert.equal(r.error, 'not-ready');
   assert.equal(r.mode, 'bypassPermissions', '档已经换了');
-  assert.match(r.message, /完全放开/);
+  assert.match(r.message, /完全放行/);
   assert.match(r.message, /终端/);
   const chip = fs.readFileSync(path.join(__dirname, '../renderer/composer-permission.js'), 'utf8');
-  assert.ok(chip.includes("} else if (result?.error === 'not-ready' || result?.error === 'exited') {"), '芯片按「已换档、待就绪 / 进程退出」提示，不说没有切换');
+  assert.ok(chip.includes("} else if (!result?.retry && (result?.error === 'not-ready' || result?.error === 'exited')) {"), '终端会话：芯片按「已换档、待就绪 / 进程退出」提示，不说没有切换（Claude 卡片带 retry 走重试面板）');
   assert.ok(chip.includes("notify(result.message, 'warning');"));
 });

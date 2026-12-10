@@ -78,7 +78,7 @@ test('m14 审查 P0-1：只保留正文，状态一律以服务端为准（prepa
   assert.equal(withStatus('submitting').status, 'thinking');
   assert.equal(withStatus('running').status, 'streaming');
   const merged = withStatus('running');
-  assert.deepEqual(Object.keys(merged).sort(), ['approvalPending', 'attemptId', 'failure', 'providerTurnId', 'reason', 'status', 'text'], '除正文外不带本地字段');
+  assert.deepEqual(Object.keys(merged).sort(), ['approvalPending', 'attemptId', 'failure', 'providerTurnId', 'reason', 'status', 'text', 'waitingReadySince'], '除正文外不带本地字段');
 });
 
 test('快照自己带了正文时用快照；服务端已空闲（本轮已落盘）时丢掉本地残留', () => {

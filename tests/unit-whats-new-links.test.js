@@ -76,5 +76,5 @@ test('说明书和功能索引不早于 v5.6.178，带「近期新功能在哪�
     for (const word of ['本版新功能', '定时发送…', '⏰ 定时发送任务', '「汇总忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
   }
   const names = items.map(i => i.name);
-  for (const name of ['广场', '社区 Beta', 'WeLink 公共黑板 Beta']) assert.ok(names.includes(name), name);
+  for (const name of ['社区 Beta', 'WeLink 公共黑板 Beta']) assert.ok(names.includes(name), name);
 });

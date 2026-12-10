@@ -577,7 +577,7 @@ function backstageClickAction(ch, { inBackstage = false } = {}) {
 // 登记了本轮结束后收起时给「不收起了」和「立即收起」。
 // 返回 [{ to, label, desc, info }]，to 交给 openRealTerminalFromMenu（'cancel' 撤掉延后）；info 进条目旁的 ⓘ 悬停说明。
 // CodeAgent 终端里发的话按终端自身的权限档（v2.1 R1：TUI 每回合固定完全放开），卡片里发的按卡片所选档。
-const CODEAGENT_PERMISSION_INFO = '卡片里发的话按卡片里选的权限档；在真实终端里发的话按终端自身的权限档（完全放开）。';
+const CODEAGENT_PERMISSION_INFO = '卡片里发的话按卡片里选的权限档；在真实终端里发的话按终端自身的权限档（完全放行）。';
 const OPEN_DESC = Object.freeze({
   claude: '约 8 秒；/命令、登录等少数场景用。回合进行中会等本轮结束',
   codeagent: '约 10 秒（第一次约 20 秒）；卡片照常可用，不打断这一轮',

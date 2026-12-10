@@ -1,5 +1,5 @@
 'use strict';
-// CodeAgent 终端会话：CLI 续接旧会话时沿用开会话时的权限（绿区 r4 实测：底栏显示 Bypass、实际仍按每步确认执行），
+// CodeAgent 终端会话：CLI 续接旧会话时沿用开会话时的权限（绿区 r4 实测：底栏显示 Bypass、实际仍按编辑前确认执行），
 // 所以不提供中途换档——菜单灰掉写明原因，点档位改为「用新权限新建会话」（同一工作目录、同一账号）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -41,7 +41,7 @@ test('受约束的 CodeAgent 终端（组队成员、来访、PPT）仍是不能
 test('新建会话参数：同一工作目录、同一账号、同一思考强度、守卫随原会话、权限用所选的（只认白名单）', () => {
   assert.deepEqual(sw.newSessionOpts(terminal, 'bypassPermissions'), {
     cwd: 'D:/w/proj', codeagentAccount: 'pool', codeagentPoolAccount: 'pool-a', effort: 'high', codeagentRunMode: 'pty',
-    permissionMode: 'bypassPermissions', title: '终端会话 · 完全放开' });
+    permissionMode: 'bypassPermissions', title: '终端会话 · 完全放行' });
   const personal = sw.newSessionOpts({ kind: 'codeagent', cwd: 'D:/w', workspaceGuard: true }, 'acceptEdits');
   assert.equal(personal.codeagentAccount, 'personal');
   assert.equal(personal.workspaceGuard, true, '原会话开着工作目录限制就带上');
@@ -49,20 +49,20 @@ test('新建会话参数：同一工作目录、同一账号、同一思考强�
   assert.equal(sw.newSessionOpts(terminal, '__proto__'), null);
 });
 
-test('芯片：CodeAgent 终端点档位先确认「用新权限新建会话」，完全放开带风险提示；renderer 建会话并切过去', () => {
+test('芯片：CodeAgent 终端点档位先确认「用新权限新建会话」，完全放行带风险提示；renderer 建会话并切过去', () => {
   const chip = fs.readFileSync(path.join(__dirname, '../renderer/composer-permission.js'), 'utf8');
   assert.ok(chip.includes("if (info.newSession) { if (canNew()) { pendingNew = mode; paint(info); } return; }"));
   assert.ok(chip.includes('用新权限新建会话</button>'));
   assert.ok(chip.includes("const risk = pendingNew === 'bypassPermissions' ? `<p>${esc(modes.BYPASS_RISK)}</p>` : '';"));
-  assert.ok(chip.includes("`权限 · ${busy.newSession ? '新建中…' : '切换中…'}`"), '点下即有反馈');
+  assert.ok(chip.includes("`权限 · ${busy.newSession ? '新建中…' : busy.restart ? '正在重启以切换…' : '切换中…'}`"), '点下即有反馈');
   const renderer = fs.readFileSync(path.join(__dirname, '../renderer/renderer.js'), 'utf8');
   assert.ok(renderer.includes('newSession: mode => newSessionWithPermission(sessionId, mode) });'));
   assert.ok(renderer.includes("const created = await ipcRenderer.invoke('create-session', { kind: String(s.kind || 'codeagent').replace(/-resume$/, ''), opts });"));
 });
 
 test('新会话标题带档位后缀，侧栏分得清；原标题已有档位后缀就替换、不叠加；没有标题不硬加', () => {
-  assert.equal(sw.titleWithMode('重构登录页', 'bypassPermissions'), '重构登录页 · 完全放开');
-  assert.equal(sw.titleWithMode('重构登录页 · 完全放开', 'default'), '重构登录页 · 每步确认');
-  assert.equal(sw.titleWithMode('A · B', 'acceptEdits'), 'A · B · 自动改文件', '不是档位名的「 · 」后缀保留');
+  assert.equal(sw.titleWithMode('重构登录页', 'bypassPermissions'), '重构登录页 · 完全放行');
+  assert.equal(sw.titleWithMode('重构登录页 · 完全放行', 'default'), '重构登录页 · 编辑前确认');
+  assert.equal(sw.titleWithMode('A · B', 'acceptEdits'), 'A · B · 自动编辑', '不是档位名的「 · 」后缀保留');
   assert.equal('title' in sw.newSessionOpts({ kind: 'codeagent', cwd: 'D:/w' }, 'plan'), false, '没有标题时让 Hub 照常按第一句起名');
 });

@@ -9,7 +9,7 @@ const { ensureInstallId } = require('../core/community/install-id');
 const { buildPayload } = require('../core/community/payload');
 const { createCommunityClient } = require('../core/community/client');
 const { cleanNick, LIVE_STATUSES, GREET_KINDS } = require('../core/community/schema');
-const { createStatusSmoother } = require('../core/community/live-status-detector');
+const { createStatusSmoother, LIVE_SOURCES } = require('../core/community/live-status-detector');
 
 const HOST_SUMMARY_GAP_MS = 60 * 1000;
 const SEEN_GREETS_MAX = 200;
@@ -171,7 +171,8 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       const raw = getLiveStatus();
       if (raw && typeof raw === 'object') {
         const s = String(raw.status || '');
-        return { status: LIVE_STATUSES.includes(s) ? s : '', reason: String(raw.reason || '') };
+        const source = LIVE_SOURCES.has(raw.source) ? raw.source : '';
+        return { status: LIVE_STATUSES.includes(s) ? s : '', reason: String(raw.reason || ''), ...(source ? { source } : {}) };
       }
       const s = String(raw || '');
       return { status: LIVE_STATUSES.includes(s) ? s : '', reason: '' };
@@ -469,7 +470,8 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const lp = livePrefs.get();
     const autoInfo = autoLiveInfo();
     const localSt = lp.manualStatus || autoInfo.status;
-    return { status: localSt, manual: !!lp.manualStatus, manualStatus: lp.manualStatus, autoStatus: autoInfo.status, reason: autoInfo.reason, shareStatus: lp.shareStatus };
+    // source：自动识别的来源（桌宠只把前台软件、真在跑的会话当「干活」，见 core/hub-pet/state.js petLiveView）。
+    return { status: localSt, manual: !!lp.manualStatus, manualStatus: lp.manualStatus, autoStatus: autoInfo.status, reason: autoInfo.reason, source: lp.manualStatus ? 'manual' : (autoInfo.source || ''), shareStatus: lp.shareStatus };
   }
   function setManualStatus(status) {
     return handlers['set-live-prefs']({ manualStatus: typeof status === 'string' ? status : '' });
@@ -478,7 +480,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const lp = livePrefs.get();
     const autoInfo = autoLiveInfo({ smooth });
     const mySt = !lp.shareStatus ? '' : (lp.manualStatus || autoInfo.status);
-    const key = `${mySt}|${autoInfo.status}|${autoInfo.reason}|${lp.manualStatus}|${lp.shareStatus}`;
+    const key = `${mySt}|${autoInfo.status}|${autoInfo.reason}|${autoInfo.source || ''}|${lp.manualStatus}|${lp.shareStatus}`;
     if (key !== lastPushedLiveKey) {
       lastPushedLiveKey = key;
       const snapshot = {

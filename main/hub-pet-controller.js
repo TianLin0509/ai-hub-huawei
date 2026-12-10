@@ -4,7 +4,7 @@
 // 这里负责：窗口位置（拖动、惯性、贴边、躲边、记住位置）、姿态判断、气泡排队、右键菜单、打开助理页。
 const fs = require('fs');
 const path = require('path');
-const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, speakGate, weeklyNudge } = require('../core/hub-pet/state');
+const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, petLiveView, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
 const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
@@ -429,17 +429,19 @@ function createHubPetController({
     if (typeof overrides.busy === 'boolean') return overrides.busy;
     try { return !!isAssistantBusy(); } catch (_) { return false; }
   }
-  function liveStatusNow() {
+  function liveStatusRaw() {
     if (overrides.liveStatus !== undefined) {
       const o = overrides.liveStatus;
-      return o && typeof o === 'object' && o.status ? { status: String(o.status), manual: !!o.manual, reason: String(o.reason || '') } : null;
+      return o && typeof o === 'object' && o.status ? { status: String(o.status), manual: !!o.manual, reason: String(o.reason || ''), source: String(o.source || '') } : null;
     }
     try {
       const raw = getLiveStatus?.();
       if (!raw || typeof raw !== 'object' || !raw.status) return null;
-      return { status: String(raw.status), manual: !!raw.manual, reason: String(raw.reason || '') };
+      return { status: String(raw.status), manual: !!raw.manual, reason: String(raw.reason || ''), source: String(raw.source || '') };
     } catch (_) { return null; }
   }
+  // Issue #1019：会话余温、兜底的「人在电脑前」不算桌宠在干活（见 petLiveView）。
+  function liveStatusNow() { return petLiveView(liveStatusRaw()); }
   function meetingNow() {
     if (typeof overrides.meeting === 'boolean') return overrides.meeting;
     try { if (inMeeting() === true) return true; } catch (_) {}

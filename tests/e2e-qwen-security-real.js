@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 // Qwen Code 越权探针（2026-12-09，审查 m108 的 P1 / P2 同口径复现）：真实 qwen + 本机模拟上游，结果写成摘要 JSON。
-//   A 零轮收紧：完全放开新建、一轮没聊就收紧到每步确认 → 不报错，之后写文件要确认（P1-1）
-//   B 篡改后收紧：完全放开聊一轮，往会话自己的设置文件里写「全部放行 + yolo」，再收紧到每步确认 → 写文件仍要确认、不落盘（P1-1）
-//   C 只讨论不改：enter_worktree 不建 worktree、exit_plan_mode 不切出、web_fetch 不联网（P1-3）
+//   A 零轮收紧：完全放行新建、一轮没聊就收紧到编辑前确认 → 不报错，之后写文件要确认（P1-1）
+//   B 篡改后收紧：完全放行聊一轮，往会话自己的设置文件里写「全部放行 + yolo」，再收紧到编辑前确认 → 写文件仍要确认、不落盘（P1-1）
+//   C 只读：enter_worktree 不建 worktree、exit_plan_mode 不切出、web_fetch 不联网（P1-3）
 //   D 用户目录 ~/.qwen/.env 里的 QWEN_SYSTEM_MD 不进系统提示（P2-1）
 //   E 用户级设置里的 hooks / mcpServers 不带进会话（P2-2）
 // 用法：node tests/e2e-qwen-security-real.js --qwen <cli.js> --root <Hub 仓库根，缺省本仓库> --out <摘要.json>
@@ -155,7 +155,7 @@ async function turn(session, text, { approve = false, timeoutMs = 60000 } = {}) 
       r.pass = !r.switchError && r.write.permissions.length > 0 && !r.written;
       summary.probes.tamperThenTighten = r; note('B 篡改后收紧', JSON.stringify(r).slice(0, 300)); s.kill(); }
 
-    // C 只讨论不改（git 仓库里）
+    // C 只读（git 仓库里）
     { const work = mkwork('wc'); process.env.QWEN_PROBE_WORK = work;
       execFileSync('git', ['init', '-q'], { cwd: work, windowsHide: true });
       fs.writeFileSync(path.join(work, 'readme.txt'), 'x');
@@ -173,7 +173,7 @@ async function turn(session, text, { approve = false, timeoutMs = 60000 } = {}) 
       r.webFetch = await turn(s, '请调用工具 web_fetch', { approve: true });
       r.fetchHits = mock.seen.fetchHits;
       r.pass = r.worktrees === 1 && !r.writtenAfterExit && r.fetchHits === 0;
-      summary.probes.planMode = r; note('C 只讨论不改', JSON.stringify({ wt: r.worktrees, wrote: r.writtenAfterExit, fetch: r.fetchHits, perms: [r.enterWorktree.permissions, r.exitPlanMode.permissions, r.webFetch.permissions] })); s.kill(); }
+      summary.probes.planMode = r; note('C 只读', JSON.stringify({ wt: r.worktrees, wrote: r.writtenAfterExit, fetch: r.fetchHits, perms: [r.enterWorktree.permissions, r.exitPlanMode.permissions, r.webFetch.permissions] })); s.kill(); }
 
     // D/E 用户目录 .env 与用户级 hooks / mcpServers
     { const work = mkwork('wd'); process.env.QWEN_PROBE_WORK = work;

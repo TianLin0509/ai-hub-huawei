@@ -45,7 +45,8 @@ function systemCaArgs(flags = process.allowedNodeEnvironmentFlags) {
 }
 
 const NOTICE = {
-  fallback_personal: e => e.reason === 'model'
+  // 读图转述（会话标识 feature-vision…）按名请求目录外的看图模型，号池没有时路由会退到个人号；用户的会话并没换号，读图自己有进度和失败提示，不弹这条。
+  fallback_personal: e => /^feature-vision(?:$|-)/.test(String(e.session || '')) ? '' : e.reason === 'model'
     ? `公司模型：号池里没有对 ${e.model || '这个模型'} 有权限的号（各号能用的模型见「Token」页），这个会话已改用你的个人 CodeAgent 账号。`
     : '公司模型：号池里的号暂时都用不了，这个会话已改用你的个人 CodeAgent 账号。',
   credential_failed: e => e.account === 'personal' ? '公司模型：你自己的 CodeAgent 登录读不出来（可能已过期），请打开 CodeAgent 命令行登录一下，登录后自动恢复。'

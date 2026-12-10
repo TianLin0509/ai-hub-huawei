@@ -14,6 +14,55 @@ const MANIFEST_PREFIX = 'session-manifest-';
 const MANIFEST_FRESH_MS = 35_000;
 const REQUEST_FRESH_MS = 30_000;
 
+function defaultIsAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  try { process.kill(n, 0); return true; }
+  catch (error) { return !!(error && error.code === 'EPERM'); }
+}
+
+function hasOtherActiveInstance(diagnosticsDir, {
+  selfPid = process.pid,
+  now = Date.now(),
+  fsApi = fs,
+  isAlive = defaultIsAlive,
+} = {}) {
+  let entries = [];
+  try { entries = fsApi.readdirSync(diagnosticsDir); } catch { return false; }
+  for (const name of entries) {
+    const manifestMatch = name.match(/^session-manifest-(\d+)\.json$/);
+    if (manifestMatch) {
+      const otherPid = Number(manifestMatch[1]);
+      if (otherPid > 0 && otherPid !== selfPid) {
+        try {
+          const data = JSON.parse(fsApi.readFileSync(path.join(diagnosticsDir, name), 'utf8'));
+          if (Number(data?.pid) === otherPid && now - (Number(data?.writtenAt) || 0) <= MANIFEST_FRESH_MS && isAlive(otherPid)) {
+            return true;
+          }
+        } catch { /* 正好读到写一半 */ }
+      }
+      continue;
+    }
+    const hbMatch = name.match(/^process-lifecycle-(\d+)\.heartbeat\.json$/);
+    if (hbMatch) {
+      const otherPid = Number(hbMatch[1]);
+      if (otherPid > 0 && otherPid !== selfPid) {
+        try {
+          const data = JSON.parse(fsApi.readFileSync(path.join(diagnosticsDir, name), 'utf8'));
+          const beatAt = Number(data?.epochMs) || Date.parse(data?.ts || '') || 0;
+          const exited = data?.cleanExit === true
+            || String(data?.event || '') === 'app-quit'
+            || String(data?.phase || '') === 'quit';
+          if (Number(data?.pid) === otherPid && !exited && beatAt > 0 && now - beatAt <= MANIFEST_FRESH_MS && isAlive(otherPid)) {
+            return true;
+          }
+        } catch { /* 写一半或损坏 */ }
+      }
+    }
+  }
+  return false;
+}
+
 function manifestPath(diagnosticsDir, pid) {
   return path.join(diagnosticsDir, `${MANIFEST_PREFIX}${pid}.json`);
 }
@@ -42,6 +91,7 @@ function createSessionManifestExchange(options = {}) {
   const fsApi = options.fs || fs;
   const pid = Number(options.pid) || process.pid;
   const now = options.now || Date.now;
+  const isAlive = options.isAlive || defaultIsAlive;
   const appVersion = String(options.appVersion || '');
   const describeSessions = options.describeSessions || (() => []);
   const suspendSession = options.suspendSession || (() => ({ ok: false, error: 'unsupported' }));
@@ -52,6 +102,8 @@ function createSessionManifestExchange(options = {}) {
   const resultsDir = path.join(inboxRoot, 'results');
   let manifestTimer = null;
   let inboxTimer = null;
+  let peerWatcher = null;
+  let started = false;
 
   function writeAtomic(file, text) {
     fsApi.mkdirSync(path.dirname(file), { recursive: true });
@@ -149,8 +201,17 @@ function createSessionManifestExchange(options = {}) {
     return { ok: false, error: 'remote-timeout', message: '另一个 Hub 窗口没有响应' };
   }
 
+  function closePeerWatcher() {
+    if (!peerWatcher) return;
+    try { peerWatcher.close(); } catch { /* ignore */ }
+    peerWatcher = null;
+  }
+
   function start() {
+    if (started) return;
+    started = true;
     stopped = false;
+    closePeerWatcher();
     void writeManifestAsync();
     manifestTimer = setInterval(() => void writeManifestAsync(), manifestMs);
     inboxTimer = setInterval(() => void pollInbox(), inboxMs);
@@ -158,14 +219,70 @@ function createSessionManifestExchange(options = {}) {
     inboxTimer.unref?.();
   }
 
+  function checkPeerInstances() {
+    if (started) return true;
+    if (hasOtherActiveInstance(diagnosticsDir, { selfPid: pid, now: now(), fsApi, isAlive })) {
+      start();
+      return true;
+    }
+    return false;
+  }
+
+  // 单实例模式下零定时器、零写盘，仅在 diagnostics 目录已存在时用 fs.watch 监听是否出现第二实例。
+  function watchForPeers() {
+    if (started || peerWatcher) return false;
+    if (checkPeerInstances()) return true;
+    if (typeof fsApi.watch !== 'function') return false;
+    try {
+      if (!fsApi.existsSync(diagnosticsDir)) return false;
+      peerWatcher = fsApi.watch(diagnosticsDir, { persistent: false }, (_eventType, filename) => {
+        if (started || stopped) { closePeerWatcher(); return; }
+        const name = String(filename || '');
+        if (name) {
+          const match = /^(?:process-lifecycle-(\d+)\.heartbeat|session-manifest-(\d+))\.json$/.exec(name);
+          if (!match) return;
+          const otherPid = Number(match[1] || match[2]);
+          if (!otherPid || otherPid === pid) return;
+        }
+        checkPeerInstances();
+      });
+      peerWatcher.on?.('error', () => closePeerWatcher());
+      return true;
+    } catch {
+      closePeerWatcher();
+      return false;
+    }
+  }
+
   function stop() {
+    started = false;
     stopped = true;
+    closePeerWatcher();
     clearInterval(manifestTimer);
     clearInterval(inboxTimer);
+    manifestTimer = null;
+    inboxTimer = null;
     try { fsApi.unlinkSync(manifestPath(diagnosticsDir, pid)); } catch { /* ignore */ }
   }
 
-  return { start, stop, snapshot, writeManifest, processInbox, requestRemoteSuspend, readManifests: () => readManifests(diagnosticsDir, { now: now(), fsApi }) };
+  return {
+    start,
+    stop,
+    isStarted: () => started,
+    checkPeerInstances,
+    watchForPeers,
+    snapshot,
+    writeManifest,
+    processInbox,
+    requestRemoteSuspend,
+    readManifests: () => readManifests(diagnosticsDir, { now: now(), fsApi }),
+  };
 }
 
-module.exports = { createSessionManifestExchange, readManifests, manifestPath, MANIFEST_FRESH_MS };
+module.exports = {
+  createSessionManifestExchange,
+  readManifests,
+  hasOtherActiveInstance,
+  manifestPath,
+  MANIFEST_FRESH_MS,
+};

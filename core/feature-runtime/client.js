@@ -108,7 +108,9 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
       try { text = await res.text(); } catch { /* 忽略 */ }
       let msg = '';
       try { msg = JSON.parse(text)?.error?.message || ''; } catch { msg = ''; }
-      throw Object.assign(new Error(msg || `HTTP ${res.status}`), { status: res.status });
+      // 公司代理会把出字前的 429/5xx 改成 400 交回（transport.mjs clientStatus，防 DSH 叠加重试），原状态码在响应头里：按原码报，限流、上游忙不被当成「模型不行」。
+      const status = Number(res.headers?.get?.('x-company-proxy-status')) || res.status;
+      throw Object.assign(new Error(msg || `HTTP ${status}`), { status });
     }
     const ctype = String(res.headers?.get?.('content-type') || '').toLowerCase();
     // 实际调用的模型：代理响应头最准（代理日志里记的就是它），其次上游流里自报的 model，都没有才用请求时的名字。

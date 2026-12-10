@@ -21,7 +21,8 @@ function persistNativeRuntime(session) {
   // existed.
   const connection = runtime.connection === 'unstarted' ? 'unstarted' : 'disconnected';
   // 停止时撤回放回输入框的原文（returnedToInput）是一次性的界面动作，原文已进草稿：不落盘，免得用户原话留在会话总表里。
-  const { returnedToInput: _returned, ...rest } = runtime;
+  // bypassAvailable 只说明那次进程的启动参数，恢复后要按新进程重算：不落盘（审查 C3 P2-2）。
+  const { returnedToInput: _returned, bypassAvailable: _bypass, ...rest } = runtime;
   return { ...rest, connection, requests: [], waitingFlags: [], recoveryReady: false };
 }
 

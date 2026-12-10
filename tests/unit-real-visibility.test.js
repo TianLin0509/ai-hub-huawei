@@ -94,7 +94,7 @@ test('接线：界面一启动就装上；心跳与出帧停顿仍按原生口�
   assert.match(r, /if \(!document\.hidden\) scheduleSessionListRender\(\)/);
   const css = fs.readFileSync(path.join(root, 'renderer/styles.css'), 'utf8');
   assert.match(css, /body\.hub-window-hidden \*[\s\S]*animation-play-state: paused !important/);
-  assert.match(fs.readFileSync(path.join(root, 'renderer/progress-view.js'), 'utf8'), /!document\.hidden && activeId\(\) !== shownFor/);
+  assert.match(fs.readFileSync(path.join(root, 'renderer/progress-view.js'), 'utf8'), /if \(document\.hidden\) return;\s*if \(activeId\(\) !== shownFor\) renderStrip\(\)/);
   assert.match(fs.readFileSync(path.join(root, 'renderer/subagent-progress-view.js'), 'utf8'), /!document\.hidden && inCardView\(\)/);
   assert.match(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), /alwaysVisible: \(\) => process\.env\.AI_HUB_REAL_VISIBILITY_E2E !== '1' && \(!!mainWindow\.__hubBackgroundE2E \|\| keepIsolatedE2EWindowHidden\(\)\)/);
   const keep = fs.readFileSync(path.join(root, 'core/window-keep-rendering.js'), 'utf8');

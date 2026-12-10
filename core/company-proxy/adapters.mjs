@@ -179,10 +179,21 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
 
 // ---------- DSH (OpenAI Chat Completions passthrough) ----------
 const CHAT_FIELDS=['model','messages','stream','tools','temperature','max_tokens','stop'];
-function chatText(content){
+function chatText(content,keepImages=false){
   if(typeof content==='string'||content===null)return content;
   if(!Array.isArray(content))return '';
+  // 读图转述（Hub 的 vision 功能，会话标识 feature-vision*）才保留图片：其余请求照旧把图片换成占位文字，默认行为不变。
+  if(keepImages&&content.some(chatImageUrl))return content.map(p=>{
+    const url=chatImageUrl(p);
+    return url?{type:'image_url',image_url:{url}}:{type:'text',text:p?.type==='text'&&typeof p.text==='string'?p.text:placeholder(p?.type||'unknown')};
+  });
   return content.map(p=>p?.type==='text'&&typeof p.text==='string'?p.text:placeholder(p?.type||'unknown')).join('\n');
+}
+// 只认 data:image/… 内联图（Hub 自己读本机文件转的），不转发外链地址。
+function chatImageUrl(p){
+  if(p?.type!=='image_url')return '';
+  const url=typeof p.image_url==='string'?p.image_url:p.image_url?.url;
+  return typeof url==='string'&&/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(url)?url:'';
 }
 // chat_template_kwargs（关思考开关，如 {enable_thinking:false}）只在网关会话放行（2026-11-29 会议实时字幕要关思考）：网关透传给 vLLM，
 // 黄区实测 qwen3.8-27b、deepseek-v4.1-flash 关掉后单句 0.5–1.2 秒；公司上游不认这个字段（l1-provider 未核实字段一律 422），公司会话照旧剥掉。
@@ -192,7 +203,7 @@ function templateKwargs(value){
   const out={};for(const [k,v] of Object.entries(value))if(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)&&(typeof v==='boolean'||Number.isFinite(v)||(typeof v==='string'&&v.length<=64)))out[k]=v;
   return Object.keys(out).length?out:undefined;
 }
-export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false}){
+export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false,keepImages=()=>false}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
@@ -203,9 +214,10 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
       const maxTokens=capTokens(clean.max_tokens,maxTokensCap);if(maxTokens)clean.max_tokens=maxTokens;else delete clean.max_tokens;
       const thinkingOn=(object(body.thinking)&&body.thinking.type!=='disabled')||(typeof body.reasoning_effort==='string'&&!object(body.thinking));
       if(thinkingOn){clean.thinking={type:'enabled'};clean.reasoning_effort=upstreamEffort(body.reasoning_effort);}
+      const images=keepImages()===true;
       clean.messages=(Array.isArray(body.messages)?body.messages:[]).filter(object).map(m=>{
         const role=m.role==='developer'?'system':m.role;
-        const out={role,content:chatText(m.content)};
+        const out={role,content:chatText(m.content,images&&role==='user')};
         if(out.content===null&&!(role==='assistant'&&Array.isArray(m.tool_calls)))out.content='';
         if(role==='assistant'&&Array.isArray(m.tool_calls)&&m.tool_calls.length)out.tool_calls=m.tool_calls.map(c=>({id:c.id,type:'function',function:{name:c.function?.name,arguments:typeof c.function?.arguments==='string'?c.function.arguments:JSON.stringify(c.function?.arguments??{})}}));
         else if(out.content===null)out.content='';

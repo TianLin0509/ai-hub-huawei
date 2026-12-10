@@ -71,7 +71,7 @@ test('Antigravity 审查 P1：全选上百个群不被截断；P2：只盯选中
 });
 
 test('页面：范围页「全部」模式也能搜索、批量改不看的群；长名单只列前几个', () => {
-  assert.match(src, /picker\('scope-skip', groups, a\.skip \|\| \[\], 'scope-skip', '搜索群名'\)/);
+  assert.match(src, /picker\('scope-skip', groups, a\.skip \|\| \[\], 'scope-skip', '搜索群名或群号'\)/);
   assert.match(src, /if \(key === 'scope-skip'\)/);
   assert.match(src, /const namesBrief = /);
 });

@@ -60,7 +60,7 @@ test('启动参数：本机服务只听 127.0.0.1、带随机密码、Hub 线路
   assert.equal(JSON.parse(options.launch.env.OPENCODE_CONFIG_CONTENT).permission.bash, 'ask');
   assert.equal(parsed.autoupdate, false);
   assert.equal(options.launch.env.AI_HUB_OPENCODE_DEEPSEEK_KEY, 'sk-secret-123');
-  // 后台会话（autonomous）始终完全放开，免得停在确认框上
+  // 后台会话（autonomous）始终完全放行，免得停在确认框上
   const bg = profile.buildOpencodeCliOptions('opencode', { id: 'hub-2', cwd: dir, permissionMode: 'default', autonomous: true }, {}, dir, env);
   assert.equal(JSON.parse(bg.launch.env.OPENCODE_CONFIG_CONTENT).permission, 'allow');
 });

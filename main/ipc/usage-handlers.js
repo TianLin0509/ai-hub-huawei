@@ -33,7 +33,6 @@ function registerUsageIpc(ipcMain, deps) {
     refreshCodexAccountUsage,
     refreshDeepSeekAccountBalance,
     refreshKimiAccountUsage,
-    refreshTokenPlanUsage,
     refreshAntigravityUsage,
     scanAgentSessions,
     getCodexUsageScopeKey = () => null,
@@ -60,7 +59,7 @@ function registerUsageIpc(ipcMain, deps) {
     const observed = value => value && (value.observedAt || value._ts || value.ts) || 0;
     try {
       const refresh = { claude: refreshClaudeAccountUsage, codex: refreshCodexAccountUsage,
-        deepseek: refreshDeepSeekAccountBalance, tokenPlan: refreshTokenPlanUsage, antigravity: refreshAntigravityUsage }[provider];
+        deepseek: refreshDeepSeekAccountBalance, antigravity: refreshAntigravityUsage }[provider];
       if (typeof refresh !== 'function') throw new Error('刷新服务不可用');
       const raw = await refresh();
       if (scopeChanged()) throw new Error('用量账号已切换，请重新刷新');
@@ -90,7 +89,7 @@ function registerUsageIpc(ipcMain, deps) {
   }
   ipcMain.handle('refresh-usage-now', async (_event, provider) => {
     if (provider !== undefined) {
-      if (!['claude', 'codex', 'deepseek', 'tokenPlan', 'antigravity'].includes(provider)) throw new Error('不支持的刷新提供方');
+      if (!['claude', 'codex', 'deepseek', 'antigravity'].includes(provider)) throw new Error('不支持的刷新提供方');
       const flightKey=provider==='claude' ? provider+':'+loadUsageCacheForCurrentConfig()?.claude?.claudeScope : provider;
       if (!providerFlights.has(flightKey)) {
         const flight = refreshProvider(provider).finally(() => providerFlights.delete(flightKey));
@@ -103,10 +102,6 @@ function registerUsageIpc(ipcMain, deps) {
     if (typeof refreshAntigravityUsage === 'function') {
       const antigravityResult = await refreshProvider('antigravity');
       Object.assign(providerResults, antigravityResult.providerResults);
-    }
-    if (typeof refreshTokenPlanUsage === 'function') {
-      const tokenResult = await refreshProvider('tokenPlan');
-      Object.assign(providerResults, tokenResult.providerResults);
     }
     let refreshedClaudeData = null;
 

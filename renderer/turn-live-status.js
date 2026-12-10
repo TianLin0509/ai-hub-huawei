@@ -360,7 +360,7 @@ function renderPermBoxes(model, esc, options = {}) {
       <div class="turn-perm-line">Claude 拟好了计划，请你审阅</div>
       <div class="turn-perm-plan-body">${body}</div>
       <textarea class="turn-perm-note" rows="2" placeholder="修改意见（点「带意见打回」时发给 Claude，可不填）" aria-label="计划修改意见"${disabled}>${note}</textarea>
-      <div class="turn-perm-acts"><button type="button" class="turn-perm-btn primary" data-action="perm-allow"${disabled} title="退出计划模式开始执行，改文件前仍逐个询问">批准并执行</button><button type="button" class="turn-perm-btn" data-action="perm-allow-edits"${disabled} title="退出计划模式开始执行，本会话内改文件不再询问">批准并自动改文件</button><button type="button" class="turn-perm-btn" data-action="perm-deny"${disabled} title="留在计划模式，把意见发给 Claude 重新规划">带意见打回</button>${error}</div>
+      <div class="turn-perm-acts"><button type="button" class="turn-perm-btn primary" data-action="perm-allow"${disabled} title="退出计划模式开始执行，改文件前仍逐个询问">批准并执行</button><button type="button" class="turn-perm-btn" data-action="perm-allow-edits"${disabled} title="退出计划模式开始执行，本会话内改文件不再询问">批准并自动编辑</button><button type="button" class="turn-perm-btn" data-action="perm-deny"${disabled} title="留在计划模式，把意见发给 Claude 重新规划">带意见打回</button>${error}</div>
     </div>`;
     }
     const [verb, what] = permText(request);

@@ -441,6 +441,8 @@ function createConfigModalController({
     }
     if (!modal) return;
     syncLanguageSelect();
+    // 打开设置页时按需触发定位中心轻复查（取代后台定时 recheck）。
+    try { void ipcRenderer.invoke('harness:settings-open').catch(() => {}); } catch {}
   
     // 加载当前配置；读取失败时禁止保存旧表单。
     configEl('config-save').disabled=true;

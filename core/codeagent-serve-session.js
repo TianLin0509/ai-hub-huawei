@@ -1429,19 +1429,54 @@ class CodeAgentServeSession extends AcpSession {
 
   // 会话中途换权限档（输入框「权限」选择框，2026-12-07）：serve 按每条消息带的 permission_mode 执行（见 codeagent-serve-client.js
   // prompt_async），所以改连接上的值，下一条消息起生效；启动参数一起改，重建连接、接终端时沿用新档。
-  // 后台终端开着时不切：终端里的 CLI 按它启动时的档执行，切了卡片也管不到终端里发的话。
-  async setPermissionMode(mode) {
+  // 后台终端开着时不能带着它切：终端里的 CLI 按它启动时的档执行，切了卡片也管不到终端里发的话。
+  // Issue #1005（2026-12-11）：用户不知道后台终端在哪、怎么关。切回卡片后只在保温、没在跑命令的终端，直接收掉再切（下次点「后台」按新档重开）；
+  // 用户正看着终端或终端里还有命令在跑时，报 terminal-open，界面给一键「关掉后台终端并切换」（closeTerminal: true，只关这个会话自己的终端）。
+  async setPermissionMode(mode, { closeTerminal = false } = {}) {
     const value = require('./permission-modes').normalize('codeagent', mode);
     if (!value) throw new Error('CodeAgent 没有这一档权限');
-    if (this.terminal || this.terminalStarting) throw new Error('后台终端开着时不能换权限档：先关掉后台终端再切');
+    let terminalClosed = await this.releaseTerminalForSwitch(closeTerminal);
     if (!this.client) {
       await this.start();
       // 等连接期间可能接上了后台终端：再核一次。
-      if (this.terminal || this.terminalStarting) throw new Error('后台终端开着时不能换权限档：先关掉后台终端再切');
+      terminalClosed = (await this.releaseTerminalForSwitch(closeTerminal)) || terminalClosed;
     }
     this.options.permissionMode = value;
     if (this.client) this.client.permissionMode = value;
-    return { permissionMode: value, appliesOn: 'next-turn' };
+    return { permissionMode: value, appliesOn: 'next-turn', ...(terminalClosed ? { terminalClosed: true } : {}) };
+  }
+
+  // 换权限档前收掉后台终端（见 setPermissionMode）。保温中且没在跑命令：自动收；否则要用户点过 closeTerminal 才收。
+  // 「在跑命令」与自动收会话同一口径（复审 P1-2）：卡片代输入的斜杠命令（terminalCommandBusy）或终端里发起、共享 serve 正在跑的一轮（backgroundBusy）。
+  async releaseTerminalForSwitch(closeTerminal) {
+    if (!this.terminal && !this.terminalStarting) return false;
+    const busy = !!(this.terminalCommandBusy || this.backgroundBusy());
+    const idleWarm = !!this.terminal && !this.terminalStarting && !!this.terminalTimer && !busy;
+    if (!closeTerminal && !idleWarm) {
+      const running = busy ? '，终端里还有命令在跑，关掉会中断它' : '';
+      throw Object.assign(new Error(`这个会话的后台终端正开着（终端里的 AI 按原来的权限执行${running}）：点「关掉后台终端并切换」一键处理`), { code: 'terminal-open' });
+    }
+    // 终端还在打开：等它开完（或失败）再关，免得关完又接上一个。
+    if (this.terminalStarting) await Promise.resolve(this.terminalStarting).catch(() => null);
+    // 终端里发起的一轮还在共享 serve 里跑：只杀终端进程停不下它，会按旧权限在后台无人可见地接着跑。先请 serve 停下这一轮，停不下就不切。
+    if (busy && !this.active && this.client?.busyWithoutPrompt) {
+      const stopped = await this.abortServeTurn();
+      if (!stopped) throw Object.assign(new Error('终端里的命令没能停下，权限档没有改：请点「后台」在终端里先结束它，再切权限'), { code: 'terminal-abort-failed' });
+    }
+    // 只有真关掉了一个终端才报「已关掉」（启动失败、本来就没开成的不算，复审 P2-1）。
+    const hadTerminal = !!this.terminal;
+    this.closeTerminal();
+    if (this.terminal || this.terminalStarting) throw Object.assign(new Error('后台终端没能关掉，权限档没有改，请再试一次'), { code: 'terminal-close-failed' });
+    return hadTerminal;
+  }
+  // 请共享 serve 停下这个会话正在跑的一轮（不是卡片发起的）；5 秒内服务端接受就算停下。
+  async abortServeTurn() {
+    const client = this.client;
+    if (!client || client.closed || !client.sessionId || typeof client.call !== 'function') return false;
+    try {
+      const res = await client.call('POST', `/api/v2/session/${encodeURIComponent(client.sessionId)}/abort${client.query || ''}`, {}, 5000);
+      return !!res && res.status >= 200 && res.status < 300;
+    } catch { return false; }
   }
 
   // serve 的模型与思考强度都跟着每条消息走（thinking_config）；关掉 effort 开关时照旧明确报「暂不支持」，不假装切换成功。

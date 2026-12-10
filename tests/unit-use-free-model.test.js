@@ -74,7 +74,8 @@ test('助理问答：最后把助理的线路改成网关（带默认模型）',
 test('错误卡接上了这个动作：启动中心里自动重新创建，助理里自动重问', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'hub-error-card.js'), 'utf8');
   assert.ok(src.includes("act === 'known:use-free-model'"));
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'use-free-model.js'), 'utf8'), /openNewSessionModal\(\{ kind: 'claude' \}\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'use-free-model.js'), 'utf8'), /openNewSessionModal\(\{ kind \}\)/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'use-free-model.js'), 'utf8'), /submitToo = true, kind = 'claude' \}/, '默认仍打开 Claude Code');
   assert.match(src, /free\.retryAssistant/);
 });
 

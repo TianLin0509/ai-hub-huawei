@@ -60,24 +60,28 @@ function installProfileTap(ipcMain, { now = () => Date.now() } = {}) {
 }
 
 // 历史用量：Token 账本里有用量的日期 + 每天新建的会话数（按会话文件的创建时间）。
+function parseLedgerInto(out, ledger) {
+  const models = new Map();
+  out.hasLedger = true;
+  for (const [day, rows] of Object.entries(ledger.days || {})) {
+    let sum = 0;
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const n = (Number(row[3]) || 0) + (Number(row[5]) || 0) + (Number(row[6]) || 0);
+      sum += n;
+      const model = String(row[1] || row[0] || '其他').slice(0, 60);
+      if (n > 0) models.set(model, (models.get(model) || 0) + n);
+    }
+    if (sum > 0) { out.activeDays.push(day); out.tokens += sum; out.dayTokens[day] = sum; }
+  }
+  out.models = [...models].map(([name, tokens]) => ({ name, tokens })).sort((a, b) => b.tokens - a.tokens).slice(0, 8);
+}
+
 function readHistory(dataDir, dayKey) {
   // dayTokens：每天的 Token 合计（社区统计取本周合计用，不分工具、不分模型）。
   const out = { activeDays: [], sessionDays: {}, tokens: 0, hasLedger: false, models: [], dayTokens: {} };
-  const models = new Map();
   try {
     const ledger = JSON.parse(fs.readFileSync(path.join(dataDir, 'token-usage-ledger.json'), 'utf8'));
-    out.hasLedger = true;
-    for (const [day, rows] of Object.entries(ledger.days || {})) {
-      let sum = 0;
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const n = (Number(row[3]) || 0) + (Number(row[5]) || 0) + (Number(row[6]) || 0);
-        sum += n;
-        const model = String(row[1] || row[0] || '其他').slice(0, 60);
-        if (n > 0) models.set(model, (models.get(model) || 0) + n);
-      }
-      if (sum > 0) { out.activeDays.push(day); out.tokens += sum; out.dayTokens[day] = sum; }
-    }
-    out.models = [...models].map(([name, tokens]) => ({ name, tokens })).sort((a, b) => b.tokens - a.tokens).slice(0, 8);
+    parseLedgerInto(out, ledger);
   } catch { /* 还没有账本：只按会话文件回溯 */ }
   try {
     const dir = path.join(dataDir, 'sessions');
@@ -90,6 +94,33 @@ function readHistory(dataDir, dayKey) {
   } catch { /* 没有会话目录 */ }
   return out;
 }
+
+// 异步读历史：默认不扫 sessions 目录（仅打开个人页且尚未完成回溯时才异步扫），避免阻塞主进程。
+async function readHistoryAsync(dataDir, dayKey, { includeSessions = true, fsPromises = fs.promises } = {}) {
+  const out = { activeDays: [], sessionDays: {}, tokens: 0, hasLedger: false, models: [], dayTokens: {} };
+  try {
+    const raw = await fsPromises.readFile(path.join(dataDir, 'token-usage-ledger.json'), 'utf8');
+    parseLedgerInto(out, JSON.parse(raw));
+  } catch { /* 还没有账本：按需回溯会话文件 */ }
+  if (includeSessions) {
+    try {
+      const dir = path.join(dataDir, 'sessions');
+      const names = (await fsPromises.readdir(dir)).filter(name => name.endsWith('.json'));
+      const BATCH = 16;
+      for (let i = 0; i < names.length; i += BATCH) {
+        const stats = await Promise.all(names.slice(i, i + BATCH).map(name => fsPromises.stat(path.join(dir, name)).catch(() => null)));
+        for (const stat of stats) {
+          if (!stat) continue;
+          const key = dayKey(new Date(stat.birthtimeMs || stat.mtimeMs));
+          out.sessionDays[key] = (out.sessionDays[key] || 0) + 1;
+        }
+      }
+    } catch { /* 没有会话目录 */ }
+  }
+  return out;
+}
+
+const SYNC_INTERVAL_MS = 30 * 60000;
 
 function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAssistant = () => null, getPet = () => null, codeAccount = () => '', transcriptTap = null, app = null, hasWelinkCli = null, now = () => Date.now() }) {
   const { Profile, dayKey } = require('../core/profile/service');
@@ -128,13 +159,31 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
     if (key === lastOpenDay) return;
     lastOpenDay = key; profile.record('open');
   }
-  function syncHistory() {
-    const history = readHistory(dataDir, dayKey);
-    // 账本要等首次统计才有：没有账本、也没有旧会话时先不结案，下次再试。
+  let historyBusy = null;
+  let historyBusyIncludesSessions = false;
+  async function syncHistory({ includeSessions = false } = {}) {
     const done = profile.state.backfill;
-    if ((!done && (history.hasLedger || Object.keys(history.sessionDays).length)) || (done && !done.ledger && history.hasLedger)) profile.backfill({ ...history, ledger: history.hasLedger });
-    profile.setTokens(history.tokens); models = history.models; dayTokens = history.dayTokens;
-    try { if (getPet()?.isActive?.()) profile.petCompany(); } catch { /* 桌宠没开 */ }
+    const wantSessions = !!(includeSessions && !(done && done.ledger));
+    if (historyBusy) {
+      if (!wantSessions || historyBusyIncludesSessions) return historyBusy;
+      await historyBusy.catch(() => {});
+    }
+    const curDoneBefore = profile.state.backfill;
+    const scanSessions = !!(includeSessions && !(curDoneBefore && curDoneBefore.ledger));
+    historyBusyIncludesSessions = scanSessions;
+    historyBusy = readHistoryAsync(dataDir, dayKey, { includeSessions: scanSessions }).then(history => {
+      // 首次回溯推迟到打开个人页并异步扫完 sessions 目录后再结案，避免未扫 sessions 前提前锁死 backfill；
+      // 已做过 sessions 回溯但账本晚到时，定时读到账本即可补齐。
+      const curDone = profile.state.backfill;
+      if ((!curDone && scanSessions && (history.hasLedger || Object.keys(history.sessionDays).length))
+        || (curDone && !curDone.ledger && history.hasLedger)) {
+        profile.backfill({ ...history, ledger: history.hasLedger });
+      }
+      profile.setTokens(history.tokens); models = history.models; dayTokens = history.dayTokens;
+      try { if (getPet()?.isActive?.()) profile.petCompany(); } catch { /* 桌宠没开 */ }
+      return history;
+    }).finally(() => { historyBusy = null; historyBusyIncludesSessions = false; });
+    return historyBusy;
   }
   // 2026-12-10（包3#6）：零子进程判断本机是否安装了 welink-cli（只扫已配置路径、环境变量、npm 前缀和 PATH，不起 where）。
   function detectWelinkInstalled(assistant) {
@@ -195,8 +244,12 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
     return { models, version: app?.getVersion?.() || '', welink };
   };
   const handlers = {
-    // 打开页面时先和文件对一次：别的 Hub 窗口记的经验也算进来
-    state: () => { profile.save(); return { ok: true, snapshot: profile.snapshot(), brief: brief(), extra: extra() }; },
+    // 打开页面时先和文件对一次，并按需异步回溯 sessions 目录：别的 Hub 窗口记的经验也算进来
+    state: async () => {
+      try { await syncHistory({ includeSessions: true }); } catch (error) { console.error('[profile] 回溯失败：', error.message); }
+      profile.save();
+      return { ok: true, snapshot: profile.snapshot(), brief: brief(), extra: extra() };
+    },
     brief: () => ({ ok: true, brief: brief() }),
     seen: () => { profile.markSeen(); return { ok: true }; },
     'set-nickname': request => { profile.setNickname(request && request.name); return { ok: true, brief: brief() }; },
@@ -207,19 +260,31 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
   }
 
   let timer = null;
+  let startupTimer = null;
   function start() {
     noteOpen();
-    setTimeout(() => { try { syncHistory(); } catch (error) { console.error('[profile] 回溯失败：', error.message); } void refreshIdentity(); pushPet(); }, 4000).unref?.();
-    // 定时只同步历史和身份；「今天用过」只在启动、窗口获得焦点和实际操作时记，Hub 挂在后台不算。
-    timer = setInterval(() => { try { syncHistory(); profile.save(); } catch { /* 下次再试 */ } void refreshIdentity(); }, 30 * 60000); timer.unref?.();
+    startupTimer = setTimeout(() => {
+      startupTimer = null;
+      void syncHistory({ includeSessions: false }).catch(error => { console.error('[profile] 回溯失败：', error.message); });
+      void refreshIdentity();
+      pushPet();
+    }, 4000);
+    startupTimer.unref?.();
+    // 保持每 30 分钟轻量异步读账本（供社区周 Token 与桌宠陪伴计天）并推进认人（认人自身退避由 identity 管）；
+    // git 用户名已进程缓存、sessions 目录扫描仅打开个人页时异步执行，后台定时无同步子进程与全目录 stat。
+    timer = setInterval(() => {
+      void syncHistory({ includeSessions: false }).then(() => { try { profile.save(); } catch { /* 下次再试 */ } }).catch(() => {});
+      void refreshIdentity();
+    }, SYNC_INTERVAL_MS);
+    timer.unref?.();
   }
   return { profile, start, refreshIdentity, syncHistory, brief: () => profile.brief(),
-    // 社区统计用：每天 Token 合计（随 30 分钟一次的历史同步更新，不另读账本）、最近一次亲自使用的时间、当前桌宠形象。
+    // 社区统计用：每天 Token 合计（随历史同步更新，不另读账本）、最近一次亲自使用的时间、当前桌宠形象。
     dayTokens: () => dayTokens, lastUsedAt: () => lastUsedAt, petRole: () => petInfo().role || '',
     // 桌宠被摸了一下。
     notePet: () => profile.record('pet'),
     noteFeature: id => profile.record('feature', { id }),
-    stop: () => { clearInterval(timer); profile.flush(); } };
+    stop: () => { clearTimeout(startupTimer); clearInterval(timer); profile.flush(); } };
 }
 
-module.exports = { installProfileTap, createProfileController, readHistory, TAPS };
+module.exports = { installProfileTap, createProfileController, readHistory, readHistoryAsync, SYNC_INTERVAL_MS, TAPS };

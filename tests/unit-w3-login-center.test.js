@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createW3LoginCenter } = require('../main/w3-login-center');
+const W3 = require('../main/w3-login-center');
 const { reasonText } = require('../core/w3-login/state');
 
 const PORTAL = 'https://portal.example/';
@@ -176,7 +177,7 @@ test('Edge 启动时才检测到内存不足，登录、确认和功能仍得到
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
-test('静默确认遇到低内存安静延后，一分钟只安排一次重试', async () => {
+test('后台类确认遇到低内存安静作罢：不改状态、不排重试定时器（包3#4 第二版：不定时巡检，下次用到 w3 再确认）', async () => {
   let low = false;
   const retryTimers = new Map();
   const timers = { setTimeout(fn, ms) {
@@ -191,23 +192,13 @@ test('静默确认遇到低内存安静延后，一分钟只安排一次重试',
     await h.center.closeIdle();
     const updates = h.sent.length;
     low = true;
-    for (const reason of ['silent', 'feature', 'panel']) {
+    for (const reason of ['silent', 'panel']) {
       const s = await h.center.check({ reason });
       assert.deepStrictEqual([s.state, s.bgChecking], ['ok', false]);
     }
     assert.equal(h.sent.length, updates);
     assert.equal(h.rec.launches.length, 1);
-    assert.equal(retryTimers.size, 1);
-    low = false;
-    const [id, fire] = retryTimers.entries().next().value;
-    retryTimers.delete(id);
-    const confirmed = new Promise(resolve => h.center.on('state', s => {
-      if (s.state === 'ok' && !s.bgChecking) resolve();
-    }));
-    fire();
-    await confirmed;
-    assert.equal(h.rec.launches.length, 2);
-    assert.equal(h.center.status().bgChecking, false);
+    assert.equal(retryTimers.size, 0, '后台类确认不再排 1 分钟重试（功能触发的复核另见复审 P1-5 用例）');
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
@@ -379,22 +370,16 @@ test('免密结论：xGate 没在跑优先判「没有 xGate」；出错沿用�
   assert.strictEqual(W.reduce(base, { type: 'result', outcome: 'need-login', xgate: 'off', at: 9000 }).xgateAt, 9000);
 });
 
-test('判过「没打开免密」后，后台不只探端口：满 3 小时再真查一次，用户后来打开免密能自动恢复', async () => {
+test('判过「没打开免密」后，按需确认不只探端口：满 3 小时再真查一次，用户后来打开免密能自动恢复', async () => {
   let clock = Date.now();
-  const cbs = [];
-  // 只截获静默确认的长定时（首查 25 秒、每 60 分钟）；空闲关闭等短延时照常走真计时器。
-  const timers = { setTimeout: (f, ms) => ms >= 25000 ? (cbs.push(f), { unref() {} }) : setTimeout(f, ms), clearTimeout: t => clearTimeout(t),
-    setInterval: (f, ms) => (cbs.push(f), { unref() {} }), clearInterval() {} };
-  const h = harness({ script: [{ ...LOGIN_PAGE, onSample: () => { clock += 80; } }], xgate: 'running', centerOpts: { now: () => clock, timers } });
+  const h = harness({ script: [{ ...LOGIN_PAGE, onSample: () => { clock += 80; } }], xgate: 'running', centerOpts: { now: () => clock } });
   assert.strictEqual((await h.center.check({ reason: 'user' })).xgate, 'off');
   const launches = () => h.rec.navigations.length; // 每次真查都会打开一次门户（Edge 可能还开着复用）
   const before = launches();
   h.center.start();
-  const tickAll = async () => { for (const f of cbs.splice(0)) f(); await delay(400); };
-  clock += 3600000; await tickAll();
+  clock += 3600000; await h.center.ensureFresh({ reason: 'panel' });
   assert.strictEqual(launches(), before, '1 小时内不重复真查');
-  h.center.start();
-  clock += 2 * 3600000 + 1000; await tickAll();
+  clock += 2 * 3600000 + 1000; await h.center.ensureFresh({ reason: 'panel' });
   assert.ok(launches() > before, '满 3 小时真查一次');
   await h.center.stop(); h.cleanup();
 });
@@ -864,9 +849,11 @@ test('后台浏览器名额排队超时：后台确认保持上次结论，用�
     busyLaunch = true;
     const s = await h.center.check({ reason: 'silent' });
     assert.deepStrictEqual([s.state, s.reason, s.bgChecking], ['ok', '', false], '后台确认没查成：保持已登录');
-    assert.strictEqual(retries.length, 1, '后台确认排 1 分钟重试');
+    assert.strictEqual(retries.length, 0, '后台类确认不排重试（包3#4 第二版不定时巡检）');
     const f = await h.center.check({ reason: 'feature' });
     assert.strictEqual(f.state, 'ok');
+    assert.strictEqual(retries.length, 1, '功能报未登录后的复核撞上排队仍补查一次');
+    await h.center.check({ reason: 'feature' });
     assert.strictEqual(retries.length, 1, '已排着的重试不重复排');
     const u = await h.center.check({ reason: 'user' });
     assert.deepStrictEqual([u.state, u.reason], ['error', 'edge-busy']);
@@ -2032,64 +2019,231 @@ test('没找到 Edge 稳定性复审 P1：注册表兜底只认本机绝对路�
   assert.equal(W.errorDetail({ lastConfirmedAt: 1 }, '含 $& 与 $1 的原因', () => '09:00'), '上次 09:00 已确认登录；这次没能确认：含 $& 与 $1 的原因', '默认替换不解释 $ 序列');
 });
 
-test('包3#4：没有任何用 w3 的功能开着时后台复核 0 定时器，有功能开启时正常排程、全部关掉后清零', async () => {
-  const W3 = require('../main/w3-login-center');
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-optin-'));
+test('包3#4 第二版：启动后 0 个 w3 复核定时器，空闲 1 小时 0 次 Edge', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-optin-'));
   const activeTimers = new Set();
   const created = [];
   const fakeTimers = {
-    setTimeout(fn, ms) {
-      const t = { kind: 'timeout', fn, ms, unref() {} };
-      activeTimers.add(t);
-      created.push(t);
-      return t;
-    },
+    setTimeout(fn, ms) { const t = { kind: 'timeout', fn, ms, unref() {} }; activeTimers.add(t); created.push(t); return t; },
     clearTimeout(t) { activeTimers.delete(t); },
-    setInterval(fn, ms) {
-      const t = { kind: 'interval', fn, ms, unref() {} };
-      activeTimers.add(t);
-      created.push(t);
-      return t;
-    },
+    setInterval(fn, ms) { const t = { kind: 'interval', fn, ms, unref() {} }; activeTimers.add(t); created.push(t); return t; },
     clearInterval(t) { activeTimers.delete(t); },
   };
-  let anyFeatureOn = false;
+  let clock = Date.now();
   let edgeLaunches = 0;
   const center = W3.createW3LoginCenter({
-    dataDir,
-    timers: fakeTimers,
+    dataDir, timers: fakeTimers, now: () => clock,
     logger: { info() {}, warn() {} },
     portalUrl: () => 'https://w3.example.com/',
-    hasActiveConsumer: () => anyFeatureOn,
-    launchBrowser: async () => { edgeLaunches += 1; throw new Error('closed-state must not launch edge'); },
+    launchBrowser: async () => { edgeLaunches += 1; throw new Error('idle must not launch edge'); },
   });
   try {
-    // 1) 全关启动 → 0 定时器、0 Edge
     center.start();
-    assert.strictEqual(activeTimers.size, 0, 'w3 功能全关时应 0 个定时器');
+    assert.strictEqual(activeTimers.size, 0, '启动后 0 个定时器');
     assert.strictEqual(created.length, 0);
-    assert.strictEqual(edgeLaunches, 0);
-
-    // 2) 开启任一 w3 功能并刷新排程 → 排上 25s 首查 + 60m 定时
-    anyFeatureOn = true;
-    assert.strictEqual(center.refreshSilentSchedule(), true);
-    assert.strictEqual(activeTimers.size, 2);
-    assert.ok([...activeTimers].some(t => t.kind === 'timeout' && t.ms === W3.FIRST_CHECK_MS));
-    assert.ok([...activeTimers].some(t => t.kind === 'interval' && t.ms === W3.SILENT_EVERY_MS));
-
-    // 重复开启第二个功能时不重置已有定时器
-    const countBefore = created.length;
-    assert.strictEqual(center.refreshSilentSchedule(), true);
-    assert.strictEqual(created.length, countBefore);
-
-    // 3) 全部 w3 功能关掉 → 定时器立即清零
-    anyFeatureOn = false;
-    assert.strictEqual(center.refreshSilentSchedule(), false);
-    assert.strictEqual(activeTimers.size, 0, '全部 w3 功能关闭后定时器应清零');
+    // 空闲 1 小时：把所有排过的定时回调都跑一遍（应当一个也没有），时钟推进 1 小时
+    clock += 3600000;
+    for (const t of created.splice(0)) t.fn();
+    await delay(50);
+    assert.strictEqual(edgeLaunches, 0, '空闲 1 小时 0 次 Edge');
+    assert.strictEqual(created.length, 0, '空闲期间不新增定时器');
+    // 打开开关（setSilent / setEnabled）也不排定时器
+    center.setSilent(true); center.setEnabled(true);
+    assert.strictEqual(activeTimers.size, 0);
   } finally {
     await center.stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('包3#4 第二版：Cookie 读得到过期时间且未过期——重启后直接恢复已登录、打开页面按需确认不开 Edge；过期或读不到才真查', async () => {
+  let clock = Date.now();
+  const expSec = Math.floor(clock / 1000) + 8 * 3600; // 8 小时后过期
+  const h = harness({
+    script: [{ href: 'https://w3.corp.example/next/', textLen: 400, account: true }],
+    cookies: [{ name: 'hwsso_login', value: 'sso-val', domain: '.corp.example', path: '/', secure: true, httpOnly: true, expires: expSec }],
+    centerOpts: { now: () => clock, portalUrl: () => 'https://w3.corp.example/next/' },
+  });
+  try {
+    const s = await h.center.check({ reason: 'user' });
+    assert.strictEqual(s.state, 'ok');
+    const persisted = JSON.parse(fs.readFileSync(h.center.paths.state, 'utf8'));
+    assert.strictEqual(persisted.ssoExpiresAt, expSec * 1000, '只落过期时刻');
+    assert.ok(!JSON.stringify(persisted).includes('sso-val'), '状态文件不含 Cookie 值');
+    await h.center.stop();
+    // 「重启」：同一数据目录新建登录中心，启动后状态应直接恢复为已登录，且不起 Edge
+    clock += 2 * 3600000;
+    let c2Launches = 0;
+    const c2 = W3.createW3LoginCenter({ dataDir: h.dataDir, now: () => clock, logger: { info() {}, warn() {} },
+      portalUrl: () => 'https://w3.corp.example/next/', launchBrowser: async () => { c2Launches += 1; throw new Error('fresh cookie must not launch edge'); } });
+    try {
+      let loginOk = 0;
+      c2.on('login-ok', () => { loginOk += 1; });
+      c2.start();
+      assert.strictEqual(c2.status().state, 'ok', '重启后凭 Cookie 过期时间恢复已登录');
+      assert.strictEqual(loginOk, 0, '凭 Cookie 恢复不发 login-ok，不触发补记等联动');
+      const e = await c2.ensureFresh({ reason: 'panel' });
+      assert.strictEqual(e.state, 'ok');
+      assert.strictEqual(c2Launches, 0, '未过期不开 Edge（数的是新实例自己的启动次数）');
+    } finally { await c2.stop(); }
+    // 超过 4 小时信任上限（Cookie 本身还剩 1 小时也不再凭它免查）：打开页面按需确认会真查一次，60 秒内不重复起
+    clock += 5 * 3600000;
+    let launches = 0;
+    const c3 = W3.createW3LoginCenter({ dataDir: h.dataDir, now: () => clock, logger: { info() {}, warn() {} },
+      portalUrl: () => 'https://w3.corp.example/next/', launchBrowser: async () => { launches += 1; throw Object.assign(new Error('没有找到 Edge'), { code: 'NO_EDGE' }); } });
+    try {
+      c3.start();
+      assert.strictEqual(c3.status().state, 'unknown', '超过信任上限不凭 Cookie 恢复');
+      await c3.ensureFresh({ reason: 'panel' });
+      assert.strictEqual(launches, 1, '不再可信才真查一次');
+      await c3.ensureFresh({ reason: 'w3' });
+      assert.strictEqual(launches, 1, '60 秒内不重复起 Edge');
+      // 起不来 Edge（出错）后退避：2 分钟、4 分钟后再打开页面都不起；退避 5 分钟满了才再查
+      clock += 120000; await c3.ensureFresh({ reason: 'w3' });
+      clock += 120000; await c3.ensureFresh({ reason: 'w3' });
+      assert.strictEqual(launches, 1, '出错后 5 分钟退避内不起 Edge');
+      clock += 120000; await c3.ensureFresh({ reason: 'w3' });
+      assert.strictEqual(launches, 2, '退避期满再查一次');
+      clock += 6 * 60000; await c3.ensureFresh({ reason: 'w3' });
+      assert.strictEqual(launches, 2, '再次出错退避升到 15 分钟');
+    } finally { await c3.stop(); }
+  } finally { h.cleanup(); }
+});
+
+const AUTH = (name, extra = {}) => ({ name, value: name + '-v', domain: '.corp.example', path: '/', secure: true, httpOnly: true, ...extra });
+const CORP_PAGE = { href: 'https://w3.corp.example/next/', textLen: 400, account: true };
+const CORP_OPTS = clock => ({ now: () => clock(), portalUrl: () => 'https://w3.corp.example/next/' });
+
+test('复审 P0-1：真机混合 Cookie（会话型 hwsso_login 等 + 30 天 lang）——不把 lang 当登录过期时间，记 0 走原确认路径', async () => {
+  let clock = Date.now();
+  const lang = { name: 'lang', value: 'zh', domain: '.corp.example', path: '/', expires: Math.floor(clock / 1000) + 30 * 86400 };
+  const h = harness({ script: [CORP_PAGE], cookies: [AUTH('hwsso_login', { session: true, expires: -1 }), AUTH('hwssot3', { session: true, expires: -1 }), AUTH('login_sid', { session: true, expires: -1 }), lang],
+    centerOpts: CORP_OPTS(() => clock) });
+  try {
+    assert.strictEqual((await h.center.check({ reason: 'user' })).state, 'ok');
+    assert.strictEqual(JSON.parse(fs.readFileSync(h.center.paths.state, 'utf8')).ssoExpiresAt, 0, '认证 Cookie 全是会话型 → 读不到过期时间');
+    await h.center.stop();
+    clock += 30 * 60000;
+    let launches = 0;
+    const c2 = W3.createW3LoginCenter({ dataDir: h.dataDir, logger: { info() {}, warn() {} }, ...CORP_OPTS(() => clock),
+      launchBrowser: async () => { launches += 1; throw Object.assign(new Error('没有找到 Edge'), { code: 'NO_EDGE' }); } });
+    try {
+      c2.start();
+      assert.strictEqual(c2.status().state, 'unknown', '纯会话 Cookie 重启后不凭 Cookie 恢复');
+      await c2.ensureFresh({ reason: 'panel' });
+      assert.strictEqual(launches, 1, '纯会话 Cookie：打开页面走原确认路径真查一次');
+    } finally { await c2.stop(); }
+  } finally { h.cleanup(); }
+});
+
+test('复审 P0-1：持久认证 Cookie 里混一个会话型、或缺 hwsso_login，都记 0；只有非认证 Cookie 持久也记 0', async () => {
+  const exp = Math.floor(Date.now() / 1000) + 8 * 3600;
+  for (const cookies of [
+    [AUTH('hwsso_login', { expires: exp }), AUTH('login_sid', { session: true, expires: -1 })],
+    [AUTH('hwssot3', { expires: exp }), AUTH('login_sid', { expires: exp })],
+    [{ name: 'lang', value: 'zh', domain: '.corp.example', path: '/', expires: exp }],
+  ]) {
+    const h = harness({ script: [CORP_PAGE], cookies, centerOpts: { portalUrl: () => 'https://w3.corp.example/next/' } });
+    try {
+      assert.strictEqual((await h.center.check({ reason: 'user' })).state, 'ok');
+      assert.strictEqual(JSON.parse(fs.readFileSync(h.center.paths.state, 'utf8')).ssoExpiresAt, 0, cookies.map(c => c.name).join(','));
+    } finally { await h.center.stop(); h.cleanup(); }
+  }
+});
+
+test('复审 P0-1：功能临时页（未经门户确认）不改写过期时刻；时钟回拨不凭 Cookie 免查', async () => {
+  let clock = Date.now();
+  const exp = Math.floor(clock / 1000) + 8 * 3600;
+  const h = harness({ script: [CORP_PAGE], cookies: [AUTH('hwsso_login', { expires: exp })], centerOpts: CORP_OPTS(() => clock) });
+  try {
+    await h.center.withPage({ feature: 'x' }, async () => ({ ok: false, needsLogin: true }));
+    const pre = fs.existsSync(h.center.paths.state) ? JSON.parse(fs.readFileSync(h.center.paths.state, 'utf8')) : {};
+    assert.strictEqual(pre.ssoExpiresAt || 0, 0, '验前不写盘');
+    await until(() => h.center.status().state === 'ok' || h.center.status().state === 'need-login');
+    await h.center.check({ reason: 'user' });
+    assert.strictEqual(JSON.parse(fs.readFileSync(h.center.paths.state, 'utf8')).ssoExpiresAt, exp * 1000, '门户确认登上后才写');
+    await h.center.stop();
+    clock -= 24 * 3600000; // 系统时钟回拨 24 小时
+    let launches = 0;
+    const c2 = W3.createW3LoginCenter({ dataDir: h.dataDir, logger: { info() {}, warn() {} }, ...CORP_OPTS(() => clock),
+      launchBrowser: async () => { launches += 1; throw Object.assign(new Error('没有找到 Edge'), { code: 'NO_EDGE' }); } });
+    try {
+      c2.start();
+      assert.strictEqual(c2.status().state, 'unknown', '时钟回拨不凭 Cookie 恢复已登录');
+      await c2.ensureFresh({ reason: 'panel' });
+      assert.strictEqual(launches, 1, '时钟回拨时按需确认真查');
+    } finally { await c2.stop(); }
+  } finally { h.cleanup(); }
+});
+
+test('复审 P1-4：判过「没有 xGate」后用户启动 xGate，打开页面按需确认能恢复真查', async () => {
+  let clock = Date.now();
+  let port = 'absent';
+  const h = harness({ script: [{ ...LOGIN_PAGE, onSample: () => { clock += 80; } }], centerOpts: { now: () => clock, probeXgate: async () => port } });
+  try {
+    const s = await h.center.check({ reason: 'user' });
+    assert.deepStrictEqual([s.state, s.xgate], ['need-login', 'no-xgate']);
+    const before = h.rec.navigations.length;
+    clock += 120000; await h.center.ensureFresh({ reason: 'panel' });
+    assert.strictEqual(h.rec.navigations.length, before, '端口仍不通只探端口不真查');
+    port = 'running';
+    clock += 120000; await h.center.ensureFresh({ reason: 'panel' });
+    assert.ok(h.rec.navigations.length > before, '端口由不通变通 → 真查');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 P1-5：状态「未知」时功能报未登录也复核一次（1 分钟内最多一次）', async () => {
+  let clock = Date.now();
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { now: () => clock } });
+  try {
+    assert.strictEqual(h.center.status().state, 'unknown');
+    await h.center.reportNeedLogin('rooms');
+    assert.strictEqual(h.rec.launches.length, 1, 'unknown 态复核');
+    assert.strictEqual(h.center.status().state, 'ok');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 P1-5：功能报未登录后的复核撞上低内存，仍排 1 分钟补查', async () => {
+  let low = false;
+  const retries = [];
+  const timers = { clearTimeout, setInterval, clearInterval, setTimeout(fn, ms) { if (ms === 60000) { retries.push(fn); return { unref() {} }; } return setTimeout(fn, ms); } };
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { timers, lifecycle: { lowMemoryError: () => low ? lowMemory() : null } } });
+  try {
+    await h.center.check();
+    await h.center.closeIdle();
+    low = true;
+    await h.center.check({ reason: 'feature' });
+    assert.strictEqual(retries.length, 1, 'feature 复核撞低内存仍补查一次');
+    await h.center.check({ reason: 'silent' });
+    assert.strictEqual(retries.length, 1, '后台类不补查');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('复审 P0-2/P1-3：门户页只在打开时按需确认一次（不在 30 秒轮询 load 里）；帖子页打开时也确认', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-w3-page.js'), 'utf8').replace(/\r\n/g, '\n');
+  const body = name => { const i = src.indexOf(`async function ${name}(`); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n  }\n', i)); };
+  assert.ok(!/w3-login:ensure/.test(body('load')), 'load() 不调 ensure');
+  assert.ok(/w3-login:ensure/.test(body('startData')), 'startData() 调一次 ensure');
+  const forum = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-forum-page.js'), 'utf8').replace(/\r\n/g, '\n');
+  const fi = forum.indexOf('async function startData(');
+  assert.ok(/w3-login:ensure/.test(forum.slice(fi, forum.indexOf('\n  }\n', fi))), '帖子页打开时确认');
+});
+
+test('包3#4 第二版：「用到 w3 时自动确认」关掉时按需确认一律不查；退出登录清掉过期时刻', async () => {
+  let clock = Date.now();
+  const h = harness({ script: [PORTAL_PAGE], centerOpts: { now: () => clock } });
+  try {
+    h.center.setSilent(false);
+    const before = h.rec.launches.length;
+    await h.center.ensureFresh({ reason: 'panel' });
+    assert.strictEqual(h.rec.launches.length, before, '开关关掉不查');
+    const W = require('../core/w3-login/state');
+    const s = W.reduce({ ...W.initialStatus({}), state: 'ok', lastConfirmedAt: 1, ssoExpiresAt: 9e15 }, { type: 'logout' });
+    assert.strictEqual(s.ssoExpiresAt, 0);
+    const n = W.reduce({ ...W.initialStatus({}), state: 'ok', lastConfirmedAt: 1, ssoExpiresAt: 9e15 }, { type: 'result', outcome: 'need-login' });
+    assert.strictEqual(n.ssoExpiresAt, 0);
+    assert.strictEqual(W.initialStatus({ paused: true, ssoExpiresAt: 9e15 }).ssoExpiresAt, 0, '已退出时不认旧过期时刻');
+  } finally { await h.center.stop(); h.cleanup(); }
 });
 
 test('包3#3 返工：w3 登录中心确认登录后仅在内存提供同根域 SSO Cookie，拒绝外域且登出立刻清空', async () => {

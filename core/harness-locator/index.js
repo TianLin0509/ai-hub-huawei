@@ -1,7 +1,7 @@
 'use strict';
 // 定位中心的模块 API（接口合同 v1 第 1 节，只在 main 进程用）。主进程启动时 configure({ dataDir }) 建共享实例并 start()；
 // 没 configure 时（脚本、测试、旧函数被单独调用）按需建一个不落盘的实例，行为一样，只是不记手动路径和上次结论。
-const { HarnessLocator } = require('./locator');
+const { HarnessLocator, locatorIdsForSessionKind } = require('./locator');
 const { IDS, SPECS } = require('./specs');
 const { sanitizeText } = require('./sanitize');
 
@@ -57,6 +57,10 @@ module.exports = {
   onChange: listener => get().onChange(listener),
   quick: (id, opts) => get().quick(id, opts),
   quickAll: (id, opts) => get().quickAll(id, opts),
+  hasFingerprintChanged: id => get().hasFingerprintChanged(id),
+  recheckOnSettingsOpen: opts => (!configured || !instance ? Promise.resolve({}) : instance.recheckOnSettingsOpen(opts)),
+  onSessionCreateFailed: (kind, opts) => (!configured || !instance ? Promise.resolve([]) : instance.onSessionCreateFailed(kind, opts)),
+  locatorIdsForSessionKind,
   // 这个 CLI 有没有过结论（本次启动试跑完，或上次存盘的）：没有 = 全新实例刚启动、注册表还没读，「没找到」还不能算数。
   // 只认主进程 configure 过的共享实例；脚本和单测里没有实例时按「有结论」处理，不改变原行为。
   settled: id => !configured || !instance || instance.platform !== 'win32' || instance.cache.has(id),

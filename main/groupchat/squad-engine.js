@@ -15,6 +15,9 @@ function createSquadEngine(deps) {
     getHubDataDir, meetingManager, getDispatcher, getMembers, ensureMemberReady,
     interruptMeetingTurn = () => {}, getOrchestrator = () => null, sendToRenderer = () => {}, logger = console,
     restartSession = null, leaderNeedsRestart = () => true,
+    // 每一棒的上限（负责人 #1363 B，2026-12-10 定）：负责人 20 分钟、成员 30 分钟。到时派发器落「等待回答超时」：
+    // 成员超时按失败交回负责人；负责人超时小队停下并在群里说明。没有上限时，提交没被接收的一棒会永远停在「进行中」（#69）。
+    leaderTurnTimeoutMs = P.LEADER_TURN_TIMEOUT_MS, memberTurnTimeoutMs = P.MEMBER_TURN_TIMEOUT_MS,
   } = deps;
   let frozen = false;
   const runs = new Map();          // meetingId → { token, abort, status, round, maxRounds, steps, note }
@@ -89,6 +92,8 @@ function createSquadEngine(deps) {
     if (!item) return '没有收到回答';
     if (['completed', 'manual_extracted'].includes(item.status || 'completed') && textOf(result, sid, id).trim()) return '';
     if (['completed', 'manual_extracted'].includes(item.status || 'completed')) return '交回的内容是空的';
+    // 没送到它手里的两种（终端没接收、在等你确认模型）按代码认，停下的说明要点名是谁（#1363 A/C）。
+    if (['submission_not_received', 'model_confirmation_timeout'].includes(item.failure?.code)) return item.failure.code;
     return item.reason || item.status || '没有收到回答';
   }
 
@@ -157,6 +162,8 @@ function createSquadEngine(deps) {
       catch (error) { logger.warn?.('[squad] wake leader failed:', error.message); }
       result = await base(id, {
         ...args,
+        turnTimeoutMs: leaderTurnTimeoutMs,
+        ...modelWaitHooks(id, run, () => leader.label),
         recipientSids: undefined,                 // 不走「头像 + 句中 @」路由：提示词里有 @m2 这类示例
         targetMemberIds: [leader.memberId],
         userInput: leaderInput,
@@ -177,6 +184,29 @@ function createSquadEngine(deps) {
   }
 
   const alive = (id, run) => !frozen && runs.get(id) === run && !run.abort;
+  // 「在等你确认模型」（复审 a73433f11 P0-2）：等的时候进度条点名；发出去了就换回原来的说明。
+  function modelWaitHooks(id, run, labelOf) {
+    let saved = null;
+    const waiting = new Map();     // memberId → 显示名：同时派工时各记各的
+    const show = () => {
+      run.note = `${[...waiting.values()].join('、')} 在等你确认模型：点它卡片上的「打开 CLI」选好模型（3 分钟没选这一棒就不发了）`;
+      emit(id);
+    };
+    return {
+      onModelWait: ({ memberId } = {}) => {
+        if (!alive(id, run)) return;
+        if (saved === null) saved = run.note || '';
+        waiting.set(memberId || '', labelOf(memberId));
+        show();
+      },
+      onSubmission: ({ memberId } = {}) => {
+        if (saved === null || !alive(id, run) || !waiting.delete(memberId || '')) return;
+        if (waiting.size) { show(); return; }
+        run.note = saved; saved = null;
+        emit(id);
+      },
+    };
+  }
 
   // 负责人这一棒没接住：停下、就地说明，并留下「接着做」的入口（不自动重试，避免反复重启卡死）。
   // Leader leg failed: stop, explain in place and keep a resume entry (no auto retry, so it cannot loop on restarts).
@@ -188,7 +218,9 @@ function createSquadEngine(deps) {
     run.recover = run.pending ? { mode, ...(P.leaderInputResidual(reason) ? { forceRestart: true } : {}) } : null;
     const why = P.reasonText(reason);
     const where = run.round ? `第 ${run.round}/${run.maxRounds} 轮验收` : '理解需求';
-    run.note = !run.recover
+    const who = P.leaderMissText(run.leaderLabel, reason);
+    run.note = who ? `${who}，小队停在${where}；${P.leaderMissHint(reason)}`
+      : !run.recover
       ? `负责人没有给出回答（${why}），小队已停下。`
       : mode === 'restart-resend' && run.recover.forceRestart
         ? `负责人 ${run.leaderLabel} 的终端输入框里留着上次没发出去的文字、自动没清掉，小队停在${where}；点「重启负责人并继续」会换一个干净的终端接着做（对话记录和已完成的成员结果都保留）。`
@@ -262,10 +294,14 @@ function createSquadEngine(deps) {
         const input = P.resumePrompt(run.pending.input, { restarted: restarted || mode === 'restart-resend' });
         // 第一棒的原文是整段负责人协议，群里只放一行说明，全文只发给负责人；验收棒照常显示交回卡片。
         // The first leg is the full leader protocol: the chat card shows one line, the full text goes to the leader only.
-        const card = run.pending.kind === 'leader' ? `Hub 重发给负责人 @${run.leaderLabel}：会话重启后，把你的需求原样再交给它` : input;
+        // 没重启就别说「会话重启后」（复审 a73433f11 P1-3）。
+        const card = run.pending.kind === 'leader'
+          ? `Hub 重发给负责人 @${run.leaderLabel}：${restarted ? '会话重启后，' : ''}把你的需求原样再交给它` : input;
         result = await getDispatcher().dispatchGroupChatTurn(id, {
           shouldDispatch: () => alive(id, run),
           userInput: card,
+          turnTimeoutMs: leaderTurnTimeoutMs,
+          ...modelWaitHooks(id, run, () => run.leaderLabel),
           perMemberInput: { [leader.memberId]: input },
           targetMemberIds: [leader.memberId],
           appendUserMessage: false,
@@ -338,6 +374,9 @@ function createSquadEngine(deps) {
           ? `已连续派工 ${run.maxRounds} 轮，小队先停下等你；回复负责人即可继续。`
           : (run.round ? '负责人已验收并答复' : '负责人直接答复，没有派工');
         if (run.status === 'limit') note(id, run.turnNum, run.note);
+        // 第一棒就没派工、回答里却像在说派活：群里留一行说明（#69：负责人嘴上说「已派活」、其实没写派工块，以前只在进度条上一行灰字）。
+        // 正常直接回答简单问题时不打扰（复审 a73433f11 P2-2）。
+        else if (!run.round && P.claimsDispatch(textOf(result, leader.sid, id))) note(id, run.turnNum, P.noDispatchNote(run.leaderLabel));
         emit(id);
         return;
       }
@@ -354,6 +393,8 @@ function createSquadEngine(deps) {
         return getDispatcher().dispatchGroupChatTurn(id, {
           shouldDispatch: () => alive(id, run),     // 排队期间点了停止 / Hub 退出：不再发出
           userInput: tasks.map(task => P.dispatchNote(task)).join('\n'),
+          turnTimeoutMs: memberTurnTimeoutMs,
+          ...modelWaitHooks(id, run, memberId => run.steps.find(s => s.memberId === memberId)?.label || memberId),
           perMemberInput: inputs,
           targetMemberIds: tasks.map(task => task.memberId),
           appendUserMessage: false,
@@ -416,6 +457,8 @@ function createSquadEngine(deps) {
       result = await getDispatcher().dispatchGroupChatTurn(id, {
         shouldDispatch: () => alive(id, run),
         userInput: run.pending.input,
+        turnTimeoutMs: leaderTurnTimeoutMs,
+        ...modelWaitHooks(id, run, () => run.leaderLabel),
         targetMemberIds: [leader.memberId],
         appendUserMessage: false,
         dispatchMode: 'squad',

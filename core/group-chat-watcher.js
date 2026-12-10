@@ -463,7 +463,29 @@ async function logStartupBlock(sid, reason, buffer, { dataDir, makeScreen } = {}
   } catch { /* 记录失败不能影响发送结果。 */ } finally { try { screen && screen.dispose(); } catch {} }
 }
 
-async function waitCliReady(sid, kind, maxMs = 60000) {
+// 发送前在等终端就绪（冷启动）：1 秒内就绪不提示（防闪），超过 1 秒告诉调用方一次，卡片写「正在等终端就绪」。
+function noticeWaitingReady(readyPromise, options) {
+  const onWaiting = options && options.onWaitingReady;
+  if (typeof onWaiting !== 'function') return readyPromise;
+  const startedAt = Date.now();
+  const timer = setTimeout(() => {
+    if (sendCancelled(options)) return;
+    try { onWaiting({ startedAt }); } catch (error) { console.warn('[group-chat] onWaitingReady threw:', error && error.message); }
+  }, 1000);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  return Promise.resolve(readyPromise).finally(() => clearTimeout(timer));
+}
+
+// 这条发送已被停止 / 取消（整房停止、派工撤销、群被删或成员被移出、CodeAgent 停止、本次重试被收回）。
+function sendCancelled(options) {
+  if (!options) return false;
+  if (options.codeagentSubmission?.cancelled || options.submissionSignal?.aborted) return true;
+  try { return typeof options.shouldSubmit === 'function' && !options.shouldSubmit(); } catch { return false; }
+}
+const CANCELLED_BEFORE_SEND = Object.freeze({ ok: false, stopped: true, notSent: true, sendStatus: 'stopped', reason: '本条已取消，消息未发出' });
+
+// cancelOptions：等就绪期间这条被停止就立刻返回 false，不空等满 maxMs（调用方再用 sendCancelled 区分是停止还是超时）。
+async function waitCliReady(sid, kind, maxMs = 60000, cancelOptions = null) {
   const { sessionManager, cliReadyDetector } = _deps;
   const native = (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid));
   if (native) {
@@ -483,6 +505,7 @@ async function waitCliReady(sid, kind, maxMs = 60000) {
   const screenReady = readyKind === 'codeagent' ? createCodeAgentScreenReady(sessionManager, sid, cliReadyDetector) : null;
   try {
     while (Date.now() - start < maxMs) {
+      if (sendCancelled(cancelOptions)) return false;
       const buf = sessionManager.getSessionBuffer(sid) || '';
       // Time the CLI has already been silent counts toward the stable window.
       if (cliReadyDetector.isReady(sid, readyKind, buf, { lastOutputAt: sessionManager.getGroupChatLastActivity?.(sid) || 0 })) return true;
@@ -690,6 +713,9 @@ function sendToPtyOnce(sid, prompt, kind, options = {}) {
   return task;
 }
 
+// 群聊 / 小队派给成员的消息在等用户确认模型时的上限（负责人 #1363 C，2026-12-10 定 3 分钟）：
+// 确认入口在成员会话里，用户看群聊时看不到；以前没有上限，这一棒会永远停在「进行中」（#69「模型命令尚未确认」）。
+const GROUP_MODEL_CONFIRM_LIMIT_MS = 3 * 60 * 1000;
 async function ensureModelBeforeSubmission(sid, options, ticket, submission) {
   const manager = _deps.sessionManager;
   // IPC 首发需要明确结束调用；后台群聊/团队派工仍保留原消息等待用户确认。
@@ -708,15 +734,32 @@ async function ensureModelBeforeSubmission(sid, options, ticket, submission) {
       ticket.execution = execution; ticket.sessionId = sid; ticket.cancelModel = () => controller.abort();
       const poll = setInterval(() => { if (!valid()) controller.abort(); }, 250);
       poll.unref?.();
+      // 群聊里的成员：卡片和小队进度条马上写「在等你确认模型」；超过上限这条就不发了，落「未发出」。
+      const groupLimit = options.groupAnswer || options.metadata?.meetingId
+        ? Number(options.modelConfirmLimitMs ?? _deps.modelConfirmLimitMs ?? GROUP_MODEL_CONFIRM_LIMIT_MS) : 0;
+      let limitHit = false;
+      const limitTimer = groupLimit > 0 ? setTimeout(() => { limitHit = true; controller.abort(); }, groupLimit) : null;
+      limitTimer?.unref?.();
+      try { options.onModelConfirmationWait?.(); } catch { /* 只是展示 */ }
       try {
         await awaitCodeAgentSubmission(confirm(sid, error, { clientSubmissionId: options.clientSubmissionId, workflowMessageId: options.workflowMessageId, signal: controller.signal, shouldSubmit: valid }), options);
+        if (limitHit) throw modelConfirmTimeoutError(groupLimit);
         assertCodeAgentSubmission(options);
         if (!valid()) throw Object.assign(new Error('会话或派工已取消，本条消息未发送。'), { stopped: true, notSent: true });
+      } catch (waitError) {
+        if (limitHit) throw modelConfirmTimeoutError(groupLimit);
+        throw waitError;
       } finally {
-        clearInterval(poll); ticket.active = false; ticket.modelPending = false; ticket.cancelModel = null;
+        clearInterval(poll); if (limitTimer) clearTimeout(limitTimer);
+        ticket.active = false; ticket.modelPending = false; ticket.cancelModel = null;
       }
     }
   }
+}
+
+function modelConfirmTimeoutError(limitMs) {
+  return Object.assign(new Error(`等你确认模型超过 ${Math.round(limitMs / 60000)} 分钟，这条没有发出：点「打开 CLI」选好模型，再点「重试」。`),
+    { notSent: true, code: 'model_confirmation_timeout', reason: 'model_confirmation_timeout' });
 }
 
 function cancelPendingModelSubmissions(sid) {
@@ -1076,7 +1119,10 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   let firstPromptUnready = false;
   if (!requireReady && freshlySpawned && !sessionManager.getGroupChatReady(sid)
       && (isClaudeFamily(kind) || isCodexCliKind(kind) || isAntigravityKind(kind)) && _deps.cliReadyDetector) {
-    if (await waitCliReady(sid, kind, Number(_deps.firstPromptReadyMs) || 20000)) sessionManager.setGroupChatReady(sid, true);
+    const firstReady = await noticeWaitingReady(waitCliReady(sid, kind, Number(_deps.firstPromptReadyMs) || 20000, options), options);
+    // 等的时候被停了：不发（就绪了也不再往终端里贴已停止的问题）。
+    if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND };
+    if (firstReady) sessionManager.setGroupChatReady(sid, true);
     else {
       const readyKind = isCodexCliKind(kind) ? 'codex' : isCodeAgentKind(kind) ? 'codeagent' : isAntigravityKind(kind) ? 'gemini' : 'claude';
       // 选择框还挂着时粘贴会被吞掉，回车还会替用户选默认项：宁可不发，也不能替人做选择。
@@ -1092,7 +1138,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
 
   // 冷启动：仅首次或 ready 被重置后（requireReady=false 的调用方整段跳过）
   if (requireReady && !sessionManager.getGroupChatReady(sid)) {
-    const ready = await awaitCodeAgentSubmission(waitCliReady(sid, kind, 60000), options);
+    const ready = await awaitCodeAgentSubmission(noticeWaitingReady(waitCliReady(sid, kind, 60000, options), options), options);
+    if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND };
     // CLI 完全没启动 → prompt 都没写，可以正当放弃
     if (!ready) {
       const buf = sessionManager.getSessionBuffer(sid) || '';

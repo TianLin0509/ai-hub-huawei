@@ -159,10 +159,10 @@ async function main() {
     })()`);
     log('负责人启动配置', picked);
     await sleep(800);
-    // 选「完全放开」会弹风险确认：和真实用户一样点确认。
-    const confirmed = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => /改成完全放开/.test(x.innerText) && x.getBoundingClientRect().width > 0);
+    // 选「完全放行」会弹风险确认：和真实用户一样点确认。
+    const confirmed = await c.eval(`(() => { const b = [...document.querySelectorAll('button')].find(x => /改成完全放行/.test(x.innerText) && x.getBoundingClientRect().width > 0);
       if (!b) return false; b.click(); return true; })()`).catch(() => false);
-    log('完全放开确认', confirmed);
+    log('完全放行确认', confirmed);
     await sleep(800);
     report.leadPermission = await c.eval(`document.getElementById('new-session-permission')?.value || ''`).catch(() => '');
     log('负责人权限档', report.leadPermission);

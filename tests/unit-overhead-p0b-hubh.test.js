@@ -140,7 +140,7 @@ test('会议室：close() 只停 Hub 自己的定时器，不结束抢订组件�
 // ---------- 3. 额度扫描、分身巡检 ----------
 
 const { FleetService } = require('../core/avatar/fleet');
-test('分身：一个分身都没有时 30 秒巡检自己停下；新建分身写回配置时重新拉起', async t => {
+test('分身：一个分身都没有时不挂 30 秒巡检，巡检发现删光后自己停下；新建分身写回配置时重新拉起', async t => {
   let intervals = 0, cleared = 0;
   t.mock.method(global, 'setInterval', () => ({ id: ++intervals, unref() {} }));
   t.mock.method(global, 'clearInterval', () => { cleared++; });
@@ -148,19 +148,24 @@ test('分身：一个分身都没有时 30 秒巡检自己停下；新建分身�
   const writes = [];
   const svc = Object.create(FleetService.prototype);
   Object.assign(svc, { d: {}, timer: null, ticking: false, owner: () => 'm1', fleet: () => ({ avatars, paused: false }),
-    legacy: { write: (o, f, v) => writes.push(v) }, closeIdle: async () => {} });
+    legacy: { write: (o, f, v) => writes.push(v), read: (o, f, dflt) => (f === 'fleet.json' ? { avatars } : dflt) }, closeIdle: async () => {} });
   svc.start();
-  assert.equal(intervals, 1);
-  await svc.tick();
-  assert.equal(svc.timer, null, '没有分身：巡检停下');
-  assert.ok(cleared >= 1);
+  assert.equal(intervals, 0, '没有分身：启动时不挂定时器');
+  assert.equal(svc.timer, null);
   svc.saveFleet('m1', { avatars: [] });
-  assert.equal(intervals, 1, '还是没有分身：不拉起');
+  assert.equal(intervals, 0, '还是没有分身：不拉起');
   avatars = [{ id: 'v1', enabled: true, kind: 'pick', targets: [] }];
   svc.saveFleet('m1', { avatars });
-  assert.equal(intervals, 2, '新建分身：拉起');
+  assert.equal(intervals, 1, '新建分身：拉起');
   svc.saveFleet('m1', { avatars });
-  assert.equal(intervals, 2, '不重复建');
+  assert.equal(intervals, 1, '不重复建');
+  avatars = [];
+  await svc.tick();
+  assert.equal(svc.timer, null, '分身删光：巡检停下');
+  assert.ok(cleared >= 1);
+  avatars = [{ id: 'v1', enabled: true, kind: 'pick', targets: [] }];
+  svc.saveFleet('m1', { avatars });
+  assert.equal(intervals, 2, '再建分身：重新拉起');
   svc.close();
   svc.saveFleet('m1', { avatars });
   assert.equal(intervals, 2, '关闭后不再拉起');

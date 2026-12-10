@@ -25,18 +25,30 @@ function parse(stdout) {
   if (i >= 0) { try { return JSON.parse(s.slice(i)); } catch { /* 不是 JSON */ } }
   return null;
 }
-function gitUserName() {
-  try { const r = spawnSync('git', ['config', '--global', 'user.name'], { encoding: 'utf8', windowsHide: true, timeout: 5000 }); return r.status === 0 ? text(r.stdout, 40) : ''; } catch { return ''; }
+let cachedGitUserName = null;
+function resetGitUserNameCache() { cachedGitUserName = null; }
+function gitUserName({ force = false, run = spawnSync } = {}) {
+  if (!force && cachedGitUserName !== null) return cachedGitUserName;
+  let value = '';
+  try {
+    const r = run('git', ['config', '--global', 'user.name'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    value = r && r.status === 0 ? text(r.stdout, 40) : '';
+  } catch { value = ''; }
+  cachedGitUserName = value;
+  return value;
 }
 const pick = (objs, keys) => { for (const o of objs) if (o && typeof o === 'object') for (const k of keys) { const v = text(typeof o[k] === 'number' ? String(o[k]) : o[k], 200); if (v) return v; } return ''; };
 
-// 本机立刻能拿到的：不联网、不起 welink-cli。
+// 本机立刻能拿到的：不联网、不起 welink-cli。git 用户名在进程内只查一次，已有助理姓名时跳过 git 查询。
 function localIdentity({ assistantSettings = () => ({}), codeAccount = () => '', gitName = gitUserName, osName = () => os.userInfo().username } = {}) {
   const safe = fn => { try { return fn(); } catch { return ''; } };
   const settings = safe(assistantSettings) || {};
-  const workId = text(safe(codeAccount), 40), git = text(safe(gitName), 40), user = text(safe(osName), 40);
-  const name = text(settings.myName, 40) || git || workId || user;
-  return { name, workId: workId || '', email: text(settings.email, 120), dept: '', uid: '', from: text(settings.myName, 40) ? 'assistant' : git ? 'git' : workId ? 'code-account' : 'system' };
+  const assistantName = text(settings.myName, 40);
+  const workId = text(safe(codeAccount), 40);
+  const git = assistantName ? '' : text(safe(gitName), 40);
+  const user = text(safe(osName), 40);
+  const name = assistantName || git || workId || user;
+  return { name, workId: workId || '', email: text(settings.email, 120), dept: '', uid: '', from: assistantName ? 'assistant' : git ? 'git' : workId ? 'code-account' : 'system' };
 }
 
 // 问 WeLink。welink(args) 返回 { stdout }；任何一步失败都退回已有信息，不抛错。
@@ -126,4 +138,4 @@ async function resolveIdentity({ cached, local, welink, now = Date.now(), force 
   return { name: w.name || base.name, englishName: w.englishName, uid: w.uid, workId: w.workId || base.workId, dept: w.dept, deptPath: w.deptPath, title: w.title, email: w.email || base.email, from: 'welink', at: now, triedAt: now, triedFails: 0 };
 }
 
-module.exports = { localIdentity, welinkIdentity, resolveIdentity, parse, retryDelayMs, RETRY_STEPS_MS, RETRY_MS, REFRESH_MS };
+module.exports = { localIdentity, welinkIdentity, resolveIdentity, parse, gitUserName, resetGitUserNameCache, retryDelayMs, RETRY_STEPS_MS, RETRY_MS, REFRESH_MS };

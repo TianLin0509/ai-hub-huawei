@@ -97,13 +97,26 @@ function claudeHooks({ roots, scriptPath, member = false, ppt = false, pptAll = 
   //   - Write/Edit 这类写文件工具只看写入内容本身。其余命令不起 PowerShell（原来每条 python/node 命令要多花约 0.45 秒）。
   // 只有 bash 外壳预筛（负责人 #897 拍板）：PowerShell 外壳不预筛、每条都判——预筛写法万一被另一种外壳执行会语法出错、
   // 以退出码 2 锁死全部工具；没装 Git 的机器每次工具调用多约 0.45 秒，换绝不锁死。
+  // 零子进程（2026-12-11 提速）：Git Bash 每起一个外部程序（grep、head、cygpath、dirname、$(…)、<(…)）约 20–40 ms，原写法跑脚本类命令
+  // 公司真机实测 1.4–2.1 秒/次；下面全程只用 bash 内建，判定语义不变：
+  //   - LC_ALL=C：按字节匹配，不受文件编码影响（nocasematch 仍对 ASCII 生效）；
+  //   - 点到的脚本：按 SCRIPT_FILE 字符类之外的字符把载荷切成段（= grep -o 的分段），每段取「最长的、后面不接单词字符」的 .py/.js… 前缀，
+  //     与 grep -oiE SCRIPT_FILE 逐条一致（一段至多一个匹配：若剩余部分还有，前缀就更长）；
+  //   - cygpath -u + dirname → 反斜杠转 /、并掉重复斜杠（保留开头的 //）、取最后一个 / 之前，没有斜杠时为 .（Git Bash 认 D:/x 形式）；
+  //   - head -c 262144 | grep → read -N 262144（对普通文件是缓冲读，read -n/-d 是逐字节系统调用，256 KB 要 0.4 秒）。
+  //   - read 在 EOF 返回 1：一律加 || :，sn 取值加 :-，用户经 BASH_ENV 开了 set -e / set -u 也不会提前退出（审查 P2-2）；
+  //     bash 变量装不下 NUL 字节、read 会丢掉它：只在含 NUL 的文件上比原来多命中（更保守），原来命中的照样命中。
   const command = prefilter === 'bash'
-    ? `IFS= read -r -d '' p; q=\${p#*'"tool_input"'}; shopt -s nocasematch; re='${PREFILTER}'; run=0; [[ $q =~ $re ]] && run=1; tw='"tool_name" *: *"(${WRITE_TOOLS})"'; `
+    ? `LC_ALL=C; IFS= read -r -d '' p || :; q=\${p#*'"tool_input"'}; shopt -s nocasematch; re='${PREFILTER}'; run=0; [[ $q =~ $re ]] && run=1; tw='"tool_name" *: *"(${WRITE_TOOLS})"'; `
       + `if [ $run = 0 ] && ! [[ $p =~ $tw ]]; then fm='${FILE_MARKS}'; ds=(); mre='(^|[^a-z0-9_])-m([[:space:]]|[a-z_])'; [[ $q =~ $mre ]] && ds+=(.); `
-      + `while IFS= read -r f; do if [ -f "$f" ]; then ds+=("$(dirname -- "$(cygpath -u -- "$f" 2>/dev/null || printf '%s' "$f")")"); head -c 262144 -- "$f" | grep -qiE -- "$fm" && { run=1; break; }; else run=1; break; fi; done < <(printf '%s' "$q" | grep -oiE -- '${SCRIPT_FILE}'); `
+      + `hm(){ local c; IFS= read -r -N 262144 c < "$1" || :; [[ $c =~ $fm ]]; } 2>/dev/null; sf='${SCRIPT_TOKEN_BASH}'; b='\\'; s=/; `
+      + `set -f; IFS=$'${SCRIPT_SEP_BASH}'; tk=($q); unset IFS; set +f; `
+      + `for t in "\${tk[@]}"; do [[ $t =~ $sf ]] || continue; f=\${BASH_REMATCH[1]}; if [ -f "$f" ]; then `
+      + `d=\${f//"$b"/$s}; u=; [[ $d == //* ]] && u=/; while [[ $d == *//* ]]; do d=\${d//$s$s/$s}; done; d=$u$d; [[ $d == */* ]] && d=\${d%/*} || d=.; [[ $d == ./* ]] && d=\${d#./}; [ -n "$d" ] || d=.; e=0; for k in "\${ds[@]}"; do [[ $k == "$d" ]] && e=1; done; [ $e = 1 ] || ds+=("$d"); `
+      + `hm "$f" && { run=1; break; }; else run=1; break; fi; done; `
       // 复审 r4 P1 / r5 P3：被执行的脚本还会 import 同目录（含两层子包）的模块；python -m pkg、-mpkg、-m pkg.sub 跑的是包：这些 .py/.js
-      // 也看文件头，最多 40 个，超了直接转判定。边界：上级目录或 sys.path 里的模块不看；python -c 的内联代码本身就在载荷里，按字样判。
-      + `if [ $run = 0 ] && [ \${#ds[@]} -gt 0 ]; then n=0; for d in "\${ds[@]}"; do for g in "$d"/*.py "$d"/*.js "$d"/*/*.py "$d"/*/*/*.py; do [ -f "$g" ] || continue; n=$((n+1)); if [ $n -gt 40 ]; then run=1; break 2; fi; head -c 262144 -- "$g" | grep -qiE -- "$fm" && { run=1; break 2; }; done; done; fi; fi; `
+      // 也看文件头，最多 40 个，超了直接转判定。目录与文件都去重（2026-12-11 负责人 #7）：-m 加的 . 与脚本所在的 . 只扫一遍，上限按不同文件计。边界：上级目录或 sys.path 里的模块不看；python -c 的内联代码本身就在载荷里，按字样判。
+      + `if [ $run = 0 ] && [ \${#ds[@]} -gt 0 ]; then n=0; declare -A sn; for d in "\${ds[@]}"; do for g in "$d"/*.py "$d"/*.js "$d"/*/*.py "$d"/*/*/*.py; do [ -f "$g" ] || continue; k=\${g#./}; [ -z "\${sn[$k]:-}" ] || continue; sn[$k]=1; n=$((n+1)); if [ $n -gt 40 ]; then run=1; break 2; fi; hm "$g" && { run=1; break 2; }; done; done; fi; fi; `
       + `[ $run = 1 ] || exit 0; printf '%s' "$p" | ${full}`
     // 不预筛时两种外壳都可能执行：PowerShell 外壳里末尾不写 exit $LASTEXITCODE，脚本的退出码 2 会变成 1、拦不住（2026-12-05 实测）；
     // bash 里 $LASTEXITCODE 为空，exit 返回上一条命令的退出码，同样是 2。
@@ -116,7 +129,11 @@ function claudeHooks({ roots, scriptPath, member = false, ppt = false, pptAll = 
 const PREFILTER = 'powerpnt|powerpoint|pnt|point[.]app|presentations|activexobject|win32com|comtypes|comobject|getactiveobject|windowtitle|taskkill|stop-process|spps|pskill|wmic|(^|[^a-z])kill([^a-z]|$)|terminate|closemainwindow|encodedcommand|-e +[a-z0-9+/]{16,}|-(enc|ec)([^a-z]|$)|frombase64|b64decode|decodebytes|atob|(^|[^a-z])iex([^a-z]|$)|invoke-expression|cmd([.]exe)?( +/[a-z](:[a-z0-9]+)?)* +/[ck]|start-process|saps|mshta|[.](vbe|jse)([^a-z0-9]|$)';
 // 命令里点到的脚本文件（预筛读它的文件头）；文件头里出现 FILE_MARKS 的字样才转给 PowerShell 判定。
 const SCRIPT_FILE = '[^ "|&;<>()=*?,]+[.](py|pyw|ps1|psm1|vbs|js|cjs|mjs|bat|cmd|wsf|hta)\\b';
-const FILE_MARKS = 'powerpoint|powerpnt|pnt|point[.]app|presentations|win32com|comtypes|comobject|activexobject|taskkill|stop-process|wmic|encodedcommand|frombase64|b64decode';
+// bash 预筛专用的等价写法（不起 grep）：SCRIPT_SEP_BASH 是 SCRIPT_FILE 字符类排除的字符（外加换行，grep 按行匹配），放进 $'…' 当 IFS 切段；
+// SCRIPT_TOKEN_BASH 在一段里取最长的脚本名前缀，后面要么段尾、要么接非单词字符（= \b；bash 的 ERE 不认 \b）。
+const SCRIPT_SEP_BASH = ' \\n"|&;<>()=*?,';
+const SCRIPT_TOKEN_BASH = '^(.+[.](py|pyw|ps1|psm1|vbs|js|cjs|mjs|bat|cmd|wsf|hta))([^a-z0-9_].*)?$';
+const FILE_MARKS ='powerpoint|powerpnt|pnt|point[.]app|presentations|win32com|comtypes|comobject|activexobject|taskkill|stop-process|wmic|encodedcommand|frombase64|b64decode';
 const WRITE_TOOLS = 'Write|Edit|MultiEdit|NotebookEdit';
 
 function scriptPath() {

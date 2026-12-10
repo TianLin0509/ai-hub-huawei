@@ -63,7 +63,7 @@ test('启动参数：-e 加载观察扩展，Hub 线路给 --provider/--model，
   // 2026-12-08：Hub 权限关卡紧跟观察扩展加载（-e 先于用户级、项目级扩展），终端按会话的档把关。
   assert.equal(args[3], '-e');
   assert.match(args[4], /pi-hub-gate\.mjs$/);
-  assert.equal(out.launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions', '没选过档的老会话按完全放开（和以前的 pi 一样）');
+  assert.equal(out.launch.env.AI_HUB_PI_PERMISSION, 'bypassPermissions', '没选过档的老会话按完全放行（和以前的 pi 一样）');
   assert.deepEqual(args.slice(5), ['--provider', 'deepseek', '--model', 'deepseek-flash', '--thinking', 'low', '--session', sessionFile]);
   assert.equal(out.model, 'deepseek/deepseek-flash');
   assert.equal(out.route, 'deepseek');

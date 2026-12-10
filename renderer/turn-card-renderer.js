@@ -690,7 +690,11 @@ function renderCardActions(turn, context = {}) {
     + '<div class="card-actions-popover card-copy-popover"><button class="ta-btn" data-action="copy-image" title="把这张卡片按界面样式复制成图片">复制为图片</button>'
     // 2026-12-09：补「复制为 Markdown / HTML」（整张卡口径），与每段回复的「复制 ▾」同一份实现（renderer/reply-copy-menu.js）。
     + '<button class="ta-btn" data-action="copy-markdown" title="复制这张卡片的 Markdown 原文">复制为 Markdown</button>'
-    + '<button class="ta-btn" data-action="copy-html" title="带格式复制，贴进聊天软件、邮件、Word 保留加粗、表格和列表">复制为 HTML</button></div></details>'
+    + '<button class="ta-btn" data-action="copy-html" title="带格式复制，贴进聊天软件、邮件、Word 保留加粗、表格和列表">复制为 HTML</button>'
+    // 2026-12-11：只导出这一条回答（选保存位置，默认会话工作目录）。
+    + (user ? '' : '<button class="ta-btn ta-export-first" data-action="export-markdown" title="把这条回答存成 .md 文件">导出为 Markdown 文件</button>'
+      + '<button class="ta-btn" data-action="export-html" title="把这条回答存成能直接用浏览器打开的网页文件">导出为 HTML 文件</button>')
+    + '</div></details>'
     + '<button class="ta-btn ta-quote" data-action="quote" title="引用到输入框：发送时带上来源，让 AI 知道你说的是哪一段" aria-label="引用这条消息">引用</button>'
     + webHandoff;
   const multi = '<button class="ta-btn ta-multi" data-action="multi-select">多选</button>';
@@ -1624,7 +1628,8 @@ listen('click', (e) => {
     return;
   }
   // 每段回复 / 长消息悬停的「复制 ▾」（2026-12-09）：只复制这一段。
-  if (require('./reply-copy-menu').handleClick(e, { copyText: replyCopyText, notify: options.notify, doc, win })) return;
+  if (require('./reply-copy-menu').handleClick(e, { copyText: replyCopyText, notify: options.notify, doc, win,
+    getCwd: host => getSessionContext(host.closest('.turn-card')?.dataset.sessionId)?.cwd || null })) return;
   const messageCopy = e.target.closest('[data-action="conversation-copy"]');
   if(messageCopy) {
     e.preventDefault();e.stopPropagation();

@@ -112,7 +112,11 @@ async function openSettings(meeting, anchor, { setParticipants, onError = () => 
 function runText(run) {
   if (!run) return '等你提问：问题只发给负责人';
   if (run.status === 'leader') return run.note || '负责人正在理解需求';
-  if (run.status === 'members') return `第 ${run.round}/${run.maxRounds} 轮`;
+  // 派工期的特别说明（如「成员 2 在等你确认模型」）要显示出来；默认的「第 N 轮：…派给 X 位成员」不重复（复审 a73433f11 P0-2）。
+  if (run.status === 'members') {
+    const head = `第 ${run.round}/${run.maxRounds} 轮`;
+    return run.note && !run.note.startsWith(head) ? `${head} · ${run.note}` : head;
+  }
   if (run.status === 'handback') return `第 ${run.round}/${run.maxRounds} 轮 · ${run.note || '负责人正在验收'}`;
   return run.note || '';
 }

@@ -39,20 +39,20 @@ test('权限档：四档；终端按版本选参数（2.x 与 0.x 的 auto / yol
   assert.equal(permissionModes.launchDefault('kimi'), 'default');
   const rules = (surface, mode) => [...profile.permissionRules(surface, mode).matchAll(/decision = "(\w+)"\s+scope = "user"\s+pattern = "(\w+)"/g)].map(m => m[1] + ':' + m[2]);
   for (const mode of ['bypassPermissions', 'acceptEdits', 'default']) assert.deepEqual(rules('card', mode), ['ask:Bash', 'ask:Write', 'ask:Edit', 'ask:TaskStop', 'ask:CronCreate', 'ask:CronDelete'], '卡片：kimi 每样都先问，Hub 按档代答');
-  assert.deepEqual(rules('card', 'plan'), ['deny:Bash', 'deny:CronCreate', 'deny:CronDelete', 'deny:TaskStop'], '只讨论不改：禁命令（写文件由 kimi 的 plan 模式只许写计划文件）');
+  assert.deepEqual(rules('card', 'plan'), ['deny:Bash', 'deny:CronCreate', 'deny:CronDelete', 'deny:TaskStop'], '只读：禁命令（写文件由 kimi 的 plan 模式只许写计划文件）');
   assert.deepEqual(rules('terminal', 'default'), ['ask:Bash', 'ask:Write', 'ask:Edit', 'ask:TaskStop', 'ask:CronCreate', 'ask:CronDelete']);
-  assert.deepEqual(rules('terminal', 'acceptEdits'), ['ask:Bash', 'ask:TaskStop', 'ask:CronCreate', 'ask:CronDelete'], '终端自动改文件：只问命令');
+  assert.deepEqual(rules('terminal', 'acceptEdits'), ['ask:Bash', 'ask:TaskStop', 'ask:CronCreate', 'ask:CronDelete'], '终端自动编辑：只问命令');
   assert.deepEqual(rules('terminal', 'bypassPermissions'), []);
   assert.deepEqual(rules('terminal', 'plan'), ['deny:Bash', 'deny:CronCreate', 'deny:CronDelete', 'deny:TaskStop']);
   assert.equal(profile.majorVersion('0.27.0'), 0);
   assert.equal(profile.majorVersion('2.9.1'), 2);
   assert.equal(profile.majorVersion(''), null);
-  assert.equal(profile.permissionFor(undefined).mode, 'bypassPermissions', '后台会话不经启动中心：完全放开');
+  assert.equal(profile.permissionFor(undefined).mode, 'bypassPermissions', '后台会话不经启动中心：完全放行');
   assert.equal(profile.permissionFor('bypassPermissions').policy, 'bypass');
   assert.equal(profile.permissionFor('default').policy, 'ask');
   assert.equal(profile.TERMINAL_FLAGS.bypassPermissions, '--auto');
   assert.equal(profile.LEGACY_TERMINAL_FLAGS.bypassPermissions, '--yolo');
-  assert.equal(profile.terminalFlags(null).default, '', '每步确认不带参数');
+  assert.equal(profile.terminalFlags(null).default, '', '编辑前确认不带参数');
 });
 
 test('卡片中途换权限档：Kimi 卡片当场切，终端按新档重启', () => {
@@ -75,7 +75,7 @@ test('Hub 线路：会话专属 KIMI_CODE_HOME，config.toml 只写钥匙变量�
     assert.deepEqual(opts.launch.args, ['acp']);
     assert.equal(opts.launch.command, env.AI_HUB_KIMI_PATH);
     assert.equal(opts.profileId, 'kimi:tokenplan');
-    assert.equal(opts.permissionPolicy, 'acceptEdits', '自动改文件：Hub 代答改文件类请求');
+    assert.equal(opts.permissionPolicy, 'acceptEdits', '自动编辑：Hub 代答改文件类请求');
     assert.equal(opts.defaultMode, 'default', '卡片里 kimi 一律按每步都问启动，由 Hub 按档代答');
     assert.deepEqual(opts.permissionModes, profile.CARD_MODES);
     assert.equal(opts.permissionMode, 'acceptEdits');
@@ -115,7 +115,7 @@ test('Kimi 自己的登录：不动 KIMI_CODE_HOME；没登记的模型别名不
     assert.equal(opts.profileId, 'kimi:native');
     assert.equal(opts.model, 'kimi-code/k3');
     assert.equal(opts.launch.env.KIMI_CODE_HOME, undefined);
-    assert.equal(opts.permissionPolicy, 'bypass', '没传档：完全放开');
+    assert.equal(opts.permissionPolicy, 'bypass', '没传档：完全放行');
     const unknown = profile.buildKimiAcpOptions('kimi', { id: 'n2', cwd: dir, model: 'kimi-code/zz' }, {}, dir, env);
     assert.equal(unknown.model, undefined, '没登记的别名不点名，用 Kimi 默认模型');
     const resumed = profile.buildKimiAcpOptions('kimi', { id: 'n3', cwd: dir, kimiSid: 'session_0b1c2d3e-aaaa-bbbb' }, {}, dir, env);
@@ -182,7 +182,7 @@ test('回放补轮：Kimi 卡片开 importReplayTurns，终端里聊过的轮次
   assert.equal(turn.items.find(i => i.type === 'acpTool').title, 'Bash');
 });
 
-test('卡片当场换档：通用权限表——完全放开只改 Hub 代答方式，只讨论不改切 kimi 的 plan 模式', async () => {
+test('卡片当场换档：通用权限表——完全放行只改 Hub 代答方式，只读切 kimi 的 plan 模式', async () => {
   const { AcpSession } = require('../core/acp-session');
   const s = new AcpSession({ id: 'h2', kind: 'kimi', cwd: os.tmpdir(), launch: {}, permissionPolicy: 'ask', permissionModes: profile.CARD_MODES });
   s.ready = Promise.resolve();
@@ -200,7 +200,7 @@ test('卡片当场换档：通用权限表——完全放开只改 Hub 代答方
   s.persist = () => {};
   await s.setPermissionMode('plan');
   assert.deepEqual(sent[0], { method: 'session/set_config_option', params: { sessionId: 'session_abcdef12-0000', configId: 'mode', value: 'plan' } });
-  assert.equal(s.options.permissionPolicy, 'plan', '只讨论不改：Hub 侧也兜底拒绝改文件');
+  assert.equal(s.options.permissionPolicy, 'plan', '只读：Hub 侧也兜底拒绝改文件');
 });
 
 test('记录监视：Hub 线路的会话按自己的 KIMI_CODE_HOME 索引找会话（组队、群聊走终端时也能读到回答）', async () => {
@@ -222,7 +222,7 @@ test('记录监视：Hub 线路的会话按自己的 KIMI_CODE_HOME 索引找会
   } finally { tap.dispose?.(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('自动改文件档：权限请求没带工具类别时，按同一工具卡的 kind=edit 自动允许；命令仍交给卡片', async () => {
+test('自动编辑档：权限请求没带工具类别时，按同一工具卡的 kind=edit 自动允许；命令仍交给卡片', async () => {
   const { AcpSession } = require('../core/acp-session');
   const s = new AcpSession({ id: 'h3', kind: 'kimi', cwd: os.tmpdir(), launch: {}, permissionPolicy: 'acceptEdits' });
   s.threadId = 'session_abcdef12-0000';
@@ -242,7 +242,7 @@ test('自动改文件档：权限请求没带工具类别时，按同一工具�
   assert.deepEqual(shown, [2], '命令交给卡片确认');
 });
 
-test('只讨论不改与「始终允许」：Kimi 请求不带类别也按工具卡判成改文件直接拒绝；可切档卡片不提供「始终允许」', async () => {
+test('只读与「始终允许」：Kimi 请求不带类别也按工具卡判成改文件直接拒绝；可切档卡片不提供「始终允许」', async () => {
   const { AcpSession } = require('../core/acp-session');
   const s = new AcpSession({ id: 'h4', kind: 'kimi', cwd: os.tmpdir(), launch: {}, permissionPolicy: 'plan', permissionModes: profile.CARD_MODES });
   s.threadId = 'session_abcdef12-0000';
@@ -263,7 +263,7 @@ test('只讨论不改与「始终允许」：Kimi 请求不带类别也按工具
   assert.ok(!JSON.stringify(shown[0]).includes('allow_always'), '卡片上没有「始终允许」');
 });
 
-test('换档重写权限规则：进出「只讨论不改」要重启（禁命令的规则在 kimi 启动时读）；其他档之间只改 Hub 代答', () => {
+test('换档重写权限规则：进出「只读」要重启（禁命令的规则在 kimi 启动时读）；其他档之间只改 Hub 代答', () => {
   const dir = tmp();
   try {
     const config = { acp: { apiKey: 'tp-secret-key' } };
@@ -300,7 +300,7 @@ test('环境变量：Hub 线路去掉 KIMI_MODEL_* 等会带偏模型的变量�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('Kimi 自己的登录线路：用户配置或项目 local.toml 里放开命令 / 写文件的规则，卡片（非完全放开）不启动并说清是哪个文件', () => {
+test('Kimi 自己的登录线路：用户配置或项目 local.toml 里放开命令 / 写文件的规则，卡片（非完全放行）不启动并说清是哪个文件', () => {
   const dir = tmp();
   try {
     const home = path.join(dir, 'home'); fs.mkdirSync(home);
@@ -316,10 +316,10 @@ test('Kimi 自己的登录线路：用户配置或项目 local.toml 里放开命
     assert.throws(() => build('plan'), e => e.code === 'KIMI_ALLOW_RULES');
     fs.writeFileSync(path.join(work, '.kimi-code', 'local.toml'), ['[[permission.rules]]', 'decision = "allow"', 'scope = "project"', 'pattern = "B*(rm *)"', ''].join('\n'));
     assert.throws(() => build('default'), e => e.code === 'KIMI_ALLOW_RULES', '工具名通配也算');
-    assert.doesNotThrow(() => build('bypassPermissions'), '完全放开本来就不问');
-    // 完全放开启动后中途收紧：复查，查到就不让切
+    assert.doesNotThrow(() => build('bypassPermissions'), '完全放行本来就不问');
+    // 完全放行启动后中途收紧：复查，查到就不让切
     const loose = build('bypassPermissions');
-    assert.throws(() => loose.prepareMode('default'), e => e.code === 'KIMI_ALLOW_RULES' && /仍保持「完全放开」/.test(e.message) && /local\.toml 里的 B\*\(rm \*\)/.test(e.message) && !/启动中心/.test(e.message));
+    assert.throws(() => loose.prepareMode('default'), e => e.code === 'KIMI_ALLOW_RULES' && /仍保持「完全放行」/.test(e.message) && /local\.toml 里的 B\*\(rm \*\)/.test(e.message) && !/启动中心/.test(e.message));
     assert.throws(() => loose.prepareMode('plan'), e => e.code === 'KIMI_ALLOW_RULES');
     assert.equal(loose.prepareMode('bypassPermissions'), null);
     // kimi 也认的旧写法：[permission] allow = [...]、[[permission.allow]]
@@ -340,7 +340,7 @@ test('Kimi 自己的登录线路：用户配置或项目 local.toml 里放开命
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('自动改文件档：工作目录外的路径、没报路径的 Kimi 请求都交卡片确认；只读规划把执行类也拒掉', async () => {
+test('自动编辑档：工作目录外的路径、没报路径的 Kimi 请求都交卡片确认；只读规划把执行类也拒掉', async () => {
   const { AcpSession } = require('../core/acp-session');
   const work = tmp();
   try {
@@ -371,7 +371,7 @@ test('自动改文件档：工作目录外的路径、没报路径的 Kimi 请�
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 });
 
-test('自动改文件档：悬空 junction / 符号链接与 ~ 开头的路径不算工作目录内（审查 Qwen P1-5，通用件）', () => {
+test('自动编辑档：悬空 junction / 符号链接与 ~ 开头的路径不算工作目录内（审查 Qwen P1-5，通用件）', () => {
   const { AcpSession } = require('../core/acp-session');
   const work = tmp(), outside = tmp();
   try {

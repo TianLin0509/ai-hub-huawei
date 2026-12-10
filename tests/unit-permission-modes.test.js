@@ -18,7 +18,7 @@ function loadSessionManager() {
   try { return require('../core/session-manager'); } finally { Module._load = load; }
 }
 
-test('mode table: Claude 4 档、CodeAgent 5 档含 auto、Codex 2 档、DSH 3 档（另见 unit-permission-modes-dsh）、其余只有完全放开', () => {
+test('mode table: Claude 4 档、CodeAgent 5 档含 auto、Codex 2 档、DSH 3 档（另见 unit-permission-modes-dsh）、其余只有完全放行', () => {
   assert.deepEqual(modes.modesFor('claude'), ['bypassPermissions', 'acceptEdits', 'default', 'plan']);
   assert.deepEqual(modes.modesFor('claude-resume'), modes.modesFor('claude'));
   assert.deepEqual(modes.modesFor('codeagent'), ['bypassPermissions', 'acceptEdits', 'default', 'plan', 'auto']);
@@ -36,7 +36,7 @@ test('mode table: Claude 4 档、CodeAgent 5 档含 auto、Codex 2 档、DSH 3 �
   assert.equal(modes.normalize('codeagent', 'auto'), 'auto');
   assert.equal(modes.normalize('claude', 'default; rm -rf /'), null);
   assert.equal(modes.normalize('claude', 'dontAsk'), null);
-  assert.match(modes.optionsFor('claude', { userDefault: 'bypassPermissions' }).find(o => o.id === 'bypassPermissions').label, /完全放开（默认）/);
+  assert.match(modes.optionsFor('claude', { userDefault: 'bypassPermissions' }).find(o => o.id === 'bypassPermissions').label, /完全放行（默认）/);
   assert.match(modes.BYPASS_RISK, /不要只为少点确认而选它/);
 });
 
@@ -85,7 +85,7 @@ test('CodeAgent 启动命令：5 档含 auto；非法值与不传都落回 bypas
   const old = launch({ permissionMode: 'default' });
   assert.doesNotMatch(old.cmd, /--permission-mode/);
   assert.equal(old.permissionModeDropped, 'default');
-  assert.equal(launch({}).permissionModeDropped, undefined, '默认完全放开被去掉不用提示');
+  assert.equal(launch({}).permissionModeDropped, undefined, '默认完全放行被去掉不用提示');
 });
 
 test('原地重拉（relaunchCli）Claude：沿用所选档位；普通会话缺省带 bypass；autonomous 始终 bypass', t => {
@@ -171,9 +171,9 @@ test('回归守护：组队成员、群聊、后台助理建会话都不带 perm
         text = text.slice(0, start) + text.slice(text.indexOf('\n}\n', start) + 3);
       }
     }
-    // 非普通群聊（编排、工作流、小队）的成员：把详细配置里的权限档去掉（仍是完全放开），这一行只做删除。
+    // 非普通群聊（编排、工作流、小队）的成员：把详细配置里的权限档去掉（仍是完全放行），这一行只做删除。
     text = text.replace('if (meeting) { delete sessionOpts.permissionMode; delete sessionOpts.memberPermissionMode; }', '');
-    // 编辑已有成员：非普通群把权限档去掉、重启时写回完全放开（同样只做删除 / 回到 bypass）。
+    // 编辑已有成员：非普通群把权限档去掉、重启时写回完全放行（同样只做删除 / 回到 bypass）。
     text = text.replace('if (!plain) delete detail.permissionMode;', '')
       .replace("else if ('permissionMode' in overrides) overrides.permissionMode = 'bypassPermissions';", '')
       // 已绑定会话的 CodeAgent 终端成员：权限沿用原规格里的值（只回填旧值或删除，不新增）。
@@ -195,7 +195,7 @@ test('回归守护：组队成员、群聊、后台助理建会话都不带 perm
   assert.match(sm, /opts\.autonomous !== true && require\('\.\/permission-modes'\)\.normalize\(kind, opts\.permissionMode\)/);
 });
 
-test('Codex（二期）：完全放开保留旁路参数；每步确认去掉旁路、改为只读沙箱 + 按需批准；新建/分支/恢复/重拉 7 处都走同一开关', () => {
+test('Codex（二期）：完全放行保留旁路参数；编辑前确认去掉旁路、改为只读沙箱 + 按需批准；新建/分支/恢复/重拉 7 处都走同一开关', () => {
   const { _private } = loadSessionManager();
   const bypass = _private.buildCodexReasoningConfigArg('max');
   assert.match(bypass, /approval_policy="never"/);
@@ -215,7 +215,7 @@ test('Codex（二期）：完全放开保留旁路参数；每步确认去掉旁
   assert.match(sm, /opts\.autonomous === true \? null : require\('\.\/permission-modes'\)\.normalize\(kind, opts\.permissionMode\)\) \|\| 'bypassPermissions'/);
 });
 
-test('Codex 原生回退（runtime.agent=native）也按所选权限模式；显式落盘值优先；群聊与 autonomous 仍完全放开', t => {
+test('Codex 原生回退（runtime.agent=native）也按所选权限模式；显式落盘值优先；群聊与 autonomous 仍完全放行', t => {
   const { _private } = loadSessionManager();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perm-native-codex-'));
   const before = process.env.CLAUDE_HUB_DATA_DIR;

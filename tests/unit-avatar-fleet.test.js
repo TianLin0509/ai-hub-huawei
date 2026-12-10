@@ -638,3 +638,71 @@ test('发送回执的长整数编号原样保留，撤回对得上', async () =>
     assert.deepEqual(world.sent[1].args.slice(-2), ['--message-id', '7300000000000000007']);
   } finally { h.cleanup(); }
 });
+
+test('包4#10 关闭态与按需拉起：无分身时 0 定时器（含未登录），建第一个分身拉起，删完立刻停', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-optin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  let loggedIn = false;
+  const assistant = {
+    snapshot: () => (loggedIn ? { at: T0, login: { ok: true, uid: ME }, conversations: [G], messages: {} } : null),
+    settings: () => ({ myName: '测试员' }),
+    auth: { status: () => (loggedIn ? { state: 'online', login: { ok: true, uid: ME } } : { state: 'signed-out', login: { ok: false } }) },
+    archive: { owner: () => (loggedIn ? ME : null), read: () => [], loadIndex: () => ({ names: {} }) },
+    welink: async () => ({ code: 0, stdout: '{}', stderr: '' }),
+  };
+
+  const origSetInterval = global.setInterval;
+  const intervals = [];
+  global.setInterval = (fn, ms, ...rest) => {
+    intervals.push(ms);
+    return origSetInterval(fn, ms, ...rest);
+  };
+  t.after(() => { global.setInterval = origSetInterval; });
+
+  const service = new FleetService({
+    dataDir: dir,
+    getAssistant: () => assistant,
+    now: () => T0,
+    listBackends: () => ({ rows: [{ id: 'auto', usable: true, models: [] }] }),
+  });
+  t.after(() => service.close());
+
+  // 1) 未登录且无分身：hasPersistedAvatars=false，即使调用 start() 也 0 定时器
+  assert.equal(service.hasPersistedAvatars(), false);
+  service.start();
+  assert.equal(service.timer, null);
+  assert.equal(intervals.length, 0);
+
+  // 2) 登录后依然无分身：0 定时器
+  loggedIn = true;
+  service.onAuthChanged();
+  assert.equal(service.hasPersistedAvatars(), false);
+  assert.equal(service.timer, null);
+  assert.equal(intervals.length, 0);
+
+  // 3) 首次新建分身：自动拉起 30s 巡检定时器
+  const created = await service.create(group());
+  const avId = created.createdId;
+  assert.ok(service.timer, '新建分身后自动拉起定时器');
+  assert.equal(intervals.length, 1);
+
+  // 4) 重启模拟（磁盘已有分身，即使尚未登录）：hasPersistedAvatars=true，start() 正常挂定时器
+  loggedIn = false;
+  const restarted = new FleetService({
+    dataDir: dir,
+    getAssistant: () => assistant,
+    now: () => T0,
+    listBackends: () => ({ rows: [{ id: 'auto', usable: true, models: [] }] }),
+  });
+  t.after(() => restarted.close());
+  assert.equal(restarted.hasPersistedAvatars(), true);
+  restarted.start();
+  assert.ok(restarted.timer, '已有持久化分身时启动正常挂起定时器');
+  restarted.close();
+
+  // 5) 删掉最后一个分身：立即撤下定时器
+  loggedIn = true;
+  service.remove(avId);
+  assert.equal(service.timer, null, '删完最后一个分身后立即停止定时器');
+});

@@ -1,6 +1,6 @@
 'use strict';
 // 分屏右屏会话的「权限」选择框（2026-12-07）：隔离 Hub、后台窗口、替身 Claude CLI（终端会话，换档走「按新档重启」）。
-//   1. 两个终端会话 A、B 都用「每步确认」建好；A 在左屏、B 在右屏；
+//   1. 两个终端会话 A、B 都用「编辑前确认」建好；A 在左屏、B 在右屏；
 //   2. 在右屏的权限选择框把 B 切到「自动接受编辑」：右屏仍是 B、选择框显示新档；A 的档不变；
 //   3. 切会话、关掉分屏再打开，右屏选择框显示 B 的真实档（主进程记录）；
 //   4. B 移到主栏再切档：按新档重启后选择框退出「切换中…」。替身 CLI 不写对话记录，卡片区「transcript not found」与本项无关。
@@ -67,7 +67,7 @@ async function main() {
     await pickRight(B);
     await sleep(1500);
     report.observed.beforeSwitch = { left: await chip('left'), right: await chip('right'), A: await backend(A), B: await backend(B) };
-    check('分屏后左右各有一个权限选择框，均为每步确认', report.observed.beforeSwitch.left?.mode === 'default' && report.observed.beforeSwitch.right?.mode === 'default', j(report.observed.beforeSwitch));
+    check('分屏后左右各有一个权限选择框，均为编辑前确认', report.observed.beforeSwitch.left?.mode === 'default' && report.observed.beforeSwitch.right?.mode === 'default', j(report.observed.beforeSwitch));
     await shot('1-split');
 
     await click('.split-secondary .composer-permission', 'right chip');

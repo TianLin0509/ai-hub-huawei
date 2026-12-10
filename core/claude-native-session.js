@@ -302,6 +302,8 @@ class ClaudeNativeSession extends EventEmitter {
       launchArgs.push('--resume', this.options.resumeSessionId);
       if (this.options.fork) launchArgs.push('--fork-session', '--session-id', this.sessionId);
     } else launchArgs.push('--session-id', this.sessionId);
+    // 这次进程能不能当场切到完全放行（引擎只认启动参数，见 core/session-permission-switch.js launchAllowsBypass）。
+    this.launchBypass = require('./session-permission-switch').launchAllowsBypass(launchArgs);
     // 保留 resume / fork 的容错预算；历史体积不能证明初始化的实际耗时或阶段。
     const handshake = resolveHandshakeBudget({
       resumeSessionId: this.options.resumeSessionId,
@@ -367,9 +369,16 @@ class ClaudeNativeSession extends EventEmitter {
         console.log(`[claude-native] initialize completed in ${elapsedMs}ms (${this.sessionId})`);
       }
     } catch (error) {
-      await this.client.close();
-      if (this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
+      await client.close();
+      // 已被 keepLaunchPermissionMode(abort) 摘掉的握手：租约已释放，新连接的租约不归它管。
+      if (this.client === client && this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
+      if (this.client !== client) throw protocolError('Claude startup superseded', 'CLAUDE_SUPERSEDED');
       throw error;
+    }
+    // 握手期间被回滚摘掉（档位不对）：这个进程不许再发布「已连接」，直接结束丢弃。
+    if (this.client !== client) {
+      await client.close().catch(() => undefined);
+      throw protocolError('Claude startup superseded', 'CLAUDE_SUPERSEDED');
     }
     if (this.closed) throw protocolError('Claude session closed during startup', 'CLAUDE_CLOSED');
     for (const activity of this.activities.pending()) this.activities.save(activity);
@@ -378,7 +387,7 @@ class ClaudeNativeSession extends EventEmitter {
     // not. That is the only honest source for the speed chip: the launch
     // overlay is a request, and a subscription or model can refuse it.
     const initialization = this.client.initialization || {};
-    this.update({ connection: 'connected', childPid: this.pid,
+    this.update({ connection: 'connected', childPid: this.pid, bypassAvailable: this.launchBypass === true,
       fastMode: initialization.fast_mode_state === 'on',
       fastModeBlocked: initialization.fast_mode_disabled_reason || null,
       permissionMode: initialization.current_permission_mode || this.runtime.permissionMode || null,
@@ -1521,6 +1530,31 @@ class ClaudeNativeSession extends EventEmitter {
       this.options = { ...this.options, launchArgs: args };
     }
     this.update({ effort: normalized });
+  }
+
+  // 按新档冷重启没切成：把下次启动用的权限档退回 mode（去掉所有权限档写法和放开标志，只留这一个）。
+  // abort：在途握手或已连上的进程档位不对（例如迟到连上的完全放行进程），当场摘掉并结束它，
+  // 运行态落「未连接」，下一句话按 mode 干净重连；过期握手在 _start 里被丢弃（审查 C3 r2 P1-1）。
+  keepLaunchPermissionMode(mode, { abort = false } = {}) {
+    if (!mode) return;
+    const source = (this.options.launchArgs || []).map(String);
+    const args = [];
+    for (let i = 0; i < source.length; i++) {
+      const arg = source[i];
+      if (arg === '--permission-mode') { i++; continue; }
+      if (arg.startsWith('--permission-mode=') || arg === '--dangerously-skip-permissions'
+        || arg === '--allow-dangerously-skip-permissions') continue;
+      args.push(arg);
+    }
+    args.push('--permission-mode', mode);
+    this.options = { ...this.options, launchArgs: args };
+    if (!abort) return;
+    const old = this.client;
+    this.client = null; this.ready = null; this.launchBypass = false;
+    if (this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
+    if (old) Promise.resolve().then(() => old.close()).catch(() => undefined);
+    this.update({ connection: 'disconnected', state: 'idle', permissionMode: mode, bypassAvailable: false,
+      reason: null, childPid: null });
   }
 
   // Codex exposes plan mode as a collaboration mode; Claude's equivalent is the

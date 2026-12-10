@@ -60,7 +60,7 @@ class TokenUsageService {
     this.file = path.join(dataDir, 'token-usage-ledger.json');
     this.runScan = runScan || (opts => this.runWorker(opts));
     this.ledger = this.load();
-    this.running = null; this.stage = ''; this.error = ''; this.timers = []; this.worker = null;
+    this.running = null; this.stage = ''; this.error = ''; this.timers = []; this.worker = null; this.started = false;
   }
   load() {
     try {
@@ -74,11 +74,21 @@ class TokenUsageService {
     fs.writeFileSync(tmp, JSON.stringify(this.ledger));
     fs.renameSync(tmp, this.file);
   }
+  armInterval() {
+    if (!this.started || this.timers.length) return;
+    const interval = setInterval(() => this.tick(), CHECK_MS);
+    interval.unref?.();
+    this.timers.push(interval);
+  }
   start() {
+    this.started = true;
+    // 新装尚未统计过（无账本）：不在启动 3 分钟后自动首扫全盘，推迟到用户首次打开 Token 页触发 token-usage:sync 后再激活定时。
+    if (!this.ledger.syncedAt) return;
+    if (this.timers.length) return;
     this.timers.push(setTimeout(() => this.tick(), START_DELAY_MS), setInterval(() => this.tick(), CHECK_MS));
     for (const t of this.timers) t.unref?.();
   }
-  dispose() { for (const t of this.timers) { clearTimeout(t); clearInterval(t); } this.timers = []; void this.worker?.terminate(); }
+  dispose() { this.started = false; for (const t of this.timers) { clearTimeout(t); clearInterval(t); } this.timers = []; void this.worker?.terminate(); }
   pendingMigrations() { const done = Array.isArray(this.ledger.migrations) ? this.ledger.migrations : []; return MIGRATIONS.filter(m => !done.includes(m)); }
   needsMigration() { return this.pendingMigrations().length > 0; }
   // 迁移没成功时不每 10 分钟重扫 90 天：等下一个统计整点（12:30 / 23:30）再试。
@@ -112,6 +122,7 @@ class TokenUsageService {
     });
   }
   sync(trigger = 'manual') {
+    if (this.started) this.armInterval();
     if (this.running) return this.running;
     const first = !this.ledger.syncedAt;
     const migrate = this.pendingMigrations();

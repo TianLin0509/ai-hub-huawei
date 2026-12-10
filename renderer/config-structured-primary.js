@@ -5,7 +5,7 @@
 
 // 后几家是 ACP 卡片一族（core/acp-cli-families.js），新接一家在这里和 index.html 各加一个勾选。
 const KINDS = Object.freeze(['claude', 'codeagent', 'dsh', 'codex', 'opencode', 'kimi', 'pi', 'qwen']);
-const HINT = 'Claude Code、DSH、Codex、opencode、Kimi Code、pi、Qwen Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放开）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。';
+const HINT = 'Claude Code、DSH、Codex、opencode、Kimi Code、pi、Qwen Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放行）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。';
 
 function boxFor(document, kind) { return document.getElementById(`cfg-structured-primary-${kind}`); }
 

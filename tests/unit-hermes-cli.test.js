@@ -34,7 +34,7 @@ test('权限档映射到 Hermes 的会话模式', () => {
   assert.deepEqual(profile.permissionFor('bypassPermissions'), { mode: 'bypassPermissions', sessionModeId: 'dont_ask', policy: 'bypass' });
   assert.deepEqual(profile.permissionFor('acceptEdits'), { mode: 'acceptEdits', sessionModeId: 'accept_edits', policy: 'ask' });
   assert.deepEqual(profile.permissionFor('default'), { mode: 'default', sessionModeId: 'default', policy: 'ask' });
-  assert.equal(profile.permissionFor('plan').mode, 'bypassPermissions', '不支持的档按主进程缺省（完全放开）');
+  assert.equal(profile.permissionFor('plan').mode, 'bypassPermissions', '不支持的档按主进程缺省（完全放行）');
   assert.equal(profile.permissionFor(undefined).sessionModeId, 'dont_ask');
 });
 
@@ -77,7 +77,7 @@ test('启动参数：每会话一个 HERMES_HOME，config.yaml 只写钥匙变�
   assert.notEqual(profile.buildHermesOptions('hermes', { id: 'hub-2', cwd: dir }, {}, dir, env).home, options.home);
 });
 
-test('完全放开：自动批准并打开 Hermes 的 YOLO；没有 Hub 线路时用 Hermes 自己的配置', () => {
+test('完全放行：自动批准并打开 Hermes 的 YOLO；没有 Hub 线路时用 Hermes 自己的配置', () => {
   const dir = tmp();
   const env = { AI_HUB_HERMES_PYTHON: fakePython(dir), PATH: '', DEEPSEEK_API_KEY: 'sk-1', OPENAI_API_KEY: 'sk-user' };
   const bypass = profile.buildHermesOptions('hermes', { id: 'a', cwd: dir, autonomous: true }, {}, dir, env);

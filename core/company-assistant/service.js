@@ -48,6 +48,8 @@ const TOOLS_VERSION = 8; // 8（2026-12-10）：检测到经典版 Outlook 时�
 const TOOLS_HELLO_GRACE_MS = 90000;
 const PREWARM_TTL_MS = 5 * 60000;
 const SAME_ASK_MS = 3000; // 同一句话短时间内重复进来当成同一问（#161）
+const PAGE_IDLE_MS = 7 * 86400000; // 7 天未打开助理页：WeLink 定时取数降频到 30 分钟（2026-12-11）
+const PAGE_IDLE_REFRESH_MINUTES = 30;
 // 发送入口回报「提交内容和原文只差空白」（content-mismatch）：只信终端提交闭环的回执（终端里的 CLI 会把制表符等换成空格），
 // 原生后端的内容不符不算。这种情况问题已经进了会话。
 function arrivedWithWhitespaceDiff(receipt) {
@@ -1136,17 +1138,54 @@ class CompanyAssistant {
   guided() { return this.settings().answerStyle !== 'classic'; }
 
   // ---- 定时 ----
+  // 助理页打开记录（主进程助理页状态接口带 page 时调）：每小时最多写一次。
+  // 若当前处于 7 天未开的 30 分钟降频档，立即写入恢复 10 分钟档，并在距上次取数已超常规间隔时当场补取一次。
+  notePageOpen() {
+    const now = this.now();
+    if (this.closed || this.paused || !this.settings().enabled) return;
+    const wasIdle = this.pageIdle(now);
+    if (now - (Number(this.state().pageOpenedAt) || 0) >= 3600000) this.saveState({ pageOpenedAt: now });
+    if (wasIdle) this.catchUpAfterPageIdle(now);
+  }
+  // 7 天未打开助理页 → true（WeLink 取数降频到 30 分钟）；无字段（老用户从未记录）首次判定按升级首日起算，写入当前时间并保持 10 分钟。
+  pageIdle(now = this.now(), { initIfMissing = false } = {}) {
+    const at = Number(this.state().pageOpenedAt);
+    if (!Number.isFinite(at) || at <= 0) {
+      if (initIfMissing) this.saveState({ pageOpenedAt: now });
+      return false;
+    }
+    return now - at >= PAGE_IDLE_MS;
+  }
+  refreshGapMs(now = this.now(), s = this.settings(), workday = R.isWorkday(now, s)) {
+    const idle = this.pageIdle(now, { initIfMissing: true });
+    const base = idle ? Math.max(PAGE_IDLE_REFRESH_MINUTES, s.refreshMinutes) : s.refreshMinutes;
+    return (workday ? base : Math.max(120, base)) * 60000;
+  }
+  refreshWindowOpen(now = this.now(), s = this.settings(), workday = R.isWorkday(now, s)) {
+    const local = D.dateParts(now), minute = local.hour * 60 + local.minute;
+    return workday ? minute >= 7 * 60 + 30 && minute < 23 * 60 : minute >= 9 * 60 && minute < 23 * 60;
+  }
+  catchUpAfterPageIdle(now = this.now()) {
+    if (this.closed || this.paused || this.refreshing) return;
+    const s = this.settings();
+    if (!s.enabled) return;
+    const workday = R.isWorkday(now, s);
+    // 仅工作日取数时段（07:30–23:00，与 tick 同一判定）才按需补取，夜间与周末不多取。
+    if (!workday || !this.refreshWindowOpen(now, s, workday)) return;
+    const last = this.snapshot(D.dayKey(now));
+    if (!last || now - (last.at || 0) >= this.refreshGapMs(now, s, workday)) void this.refresh().catch(() => {});
+  }
   async tick() {
     const s = this.settings(), now = this.now(), day = D.dayKey(now), local = D.dateParts(now), minute = local.hour * 60 + local.minute;
-    if (!s.enabled) return;
+    if (!s.enabled || this.paused || this.closed) return;
     await this.auth.check();
     if (!this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
     const workday = R.isWorkday(now, s);
     const last = this.snapshot(day);
     // 2026-11-12：100 天真实数据里 19–21 点每小时发 466–676 条、周六 649 条，原来 21 点停、周末不跑是盲区。
-    // 工作日延到 23:00；周末 9:00–23:00 每 2 小时一轮。
-    const gap = (workday ? s.refreshMinutes : Math.max(120, s.refreshMinutes)) * 60000;
-    const open = workday ? minute >= 7 * 60 + 30 && minute < 23 * 60 : minute >= 9 * 60 && minute < 23 * 60;
+    // 工作日延到 23:00；周末 9:00–23:00 每 2 小时一轮；7 天未打开助理页时工作日降到 30 分钟一轮。
+    const gap = this.refreshGapMs(now, s, workday);
+    const open = this.refreshWindowOpen(now, s, workday);
     if (open && (!last || now - (last.at || 0) >= gap)) await this.refresh().catch(() => {});
     if (!this.deps.noArchive) this.archive.maybeRun();
     const brief = this.brief(day);
@@ -3602,4 +3641,4 @@ class CompanyAssistant {
   }
 }
 
-module.exports = { CompanyAssistant, todayNotices, changedConversationIds, conversationOrderChanges, PURPOSE, TOOLS_VERSION, TOOLS_HELLO_GRACE_MS, PREWARM_TTL_MS, DEFAULT_SETTINGS, BUILTIN_CHIPS, INSTRUCTIONS, DESK_RULES, MEETING_SEARCH_RULE, PHONE_RULES, PPT_RULES, MESSAGE_REFRESH_MAX_MS, MESSAGE_ROTATION_LIMIT, MESSAGE_FULL_CHECK_MS };
+module.exports = { CompanyAssistant, todayNotices, changedConversationIds, conversationOrderChanges, PURPOSE, TOOLS_VERSION, TOOLS_HELLO_GRACE_MS, PREWARM_TTL_MS, PAGE_IDLE_MS, PAGE_IDLE_REFRESH_MINUTES, DEFAULT_SETTINGS, BUILTIN_CHIPS, INSTRUCTIONS, DESK_RULES, MEETING_SEARCH_RULE, PHONE_RULES, PPT_RULES, MESSAGE_REFRESH_MAX_MS, MESSAGE_ROTATION_LIMIT, MESSAGE_FULL_CHECK_MS };

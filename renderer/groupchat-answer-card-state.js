@@ -24,12 +24,16 @@ const failureLabels = {
   native_connection_unknown: '成员连接断开，正在尝试恢复本轮',
   native_record_checking: '正在核对后台记录',
   claude_backend_recovering: '正在恢复 Claude 后台…',
+  cli_starting: '正在等终端就绪，出现输入框后自动发出',
   native_outcome_unconfirmed: '正在核对成员会话里的本轮结果',
   recovery_read_failed: '暂时读不到会话记录，请打开成员会话查看',
   answer_recovered_before_retry: '原回答已找回，已撤销未发出的重试',
   auth_required: '登录或授权已失效，请重新登录后重试',
   cli_choice_pending: '终端里有一个选择框在等人处理，这条没有发出；请点「打开 CLI」在终端里处理完，再点「重试」',
   send_not_sent: '这条没有发出，成员没有收到；可以点「重新发送」',
+  submission_not_received: '没收到这条（终端没接收提交）：先点「打开 CLI」看一眼终端，确认没收到再点「重试」重发',
+  model_confirmation_timeout: '在等你确认模型，这条没有发出：点「打开 CLI」选好模型，再点「重试」',
+  model_confirmation_pending: '在等你确认模型：点「打开 CLI」选好模型（3 分钟没选这条就不发了）',
 };
 const devFailureLabels = {
   quota_exceeded: '额度已用尽', rate_limited: '请求触发限流', network_interrupted: '网络连接中断',
@@ -202,13 +206,19 @@ function coldStartTracker(clock = () => Date.now()) {
   };
 }
 
+// 发送前在等成员终端出输入框（冷启动，主进程最多等 60 秒，超时落「会话还没就绪」终态）：卡片写等谁、已用多久。
+function cliStartingText(name, elapsedMs = 0) {
+  const seconds = Math.floor(Math.max(0, Number(elapsedMs) || 0) / 1000);
+  return `正在等 ${name || '成员'} 的终端就绪，出现输入框后自动发出${seconds >= 1 ? `（已用 ${seconds} 秒）` : ''}`;
+}
+
 // 还在跑、尚无正文时卡片上的一句状态（与逐字收录卡片同一套说法）。
 function waitingText(status, reason) {
   return status === 'queued' ? '本条消息已排队，前一条任务结束后才会发送。'
     : status === 'accepted' ? '引擎已收到本条消息，正在等待执行。'
     : status === 'awaiting_binding' ? 'Agent 已开始工作，正在等待会话记录绑定；不会自动重复发送。'
     : status === 'awaiting_final_text' ? '本轮答案尚待确认，正在核对最终记录。'
-    : status === 'recovering' ? (['native_record_checking', 'claude_backend_recovering'].includes(reason) ? failureLabels[reason] : 'Hub 正在按本轮凭证恢复，不会重复发送。')
+    : status === 'recovering' ? (['native_record_checking', 'claude_backend_recovering', 'cli_starting'].includes(reason) ? failureLabels[reason] : 'Hub 正在按本轮凭证恢复，不会重复发送。')
     : status === 'soft_alert' ? '等待时间较长，仍在运行；可点「打开 CLI」看一眼。'
     : '思考中…';
 }
@@ -227,7 +237,10 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const status = String(opts.status || message.status || '');
   const recordChecking = status === 'recovering' && message.statusReason === 'native_record_checking';
   const claudeRecovering = status === 'recovering' && message.statusReason === 'claude_backend_recovering';
+  // 发送前在等终端就绪：opts.cliStartingText 由渲染层带上成员名和已用秒数，没有就用通用说法。
+  const cliStarting = status === 'recovering' && message.statusReason === 'cli_starting' && !hasText;
   const approval = status === 'waiting' && message.approvalPending === true;
+  const modelWait = status === 'waiting' && message.statusReason === 'model_confirmation_pending';
   const retryQueued = isMemberRetryQueued(state, message);
   const emptyNative = status === 'completed' && (message.answer?.state === 'delivered' || message.directAnswer === true);
   const sendStuck = !trustedRepoRequired && (opts.sendStatus || message.sendStatus) === 'stuck';
@@ -246,7 +259,8 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const hasSid = !!message.sid;
   const failureCode = String((message.failure && message.failure.code) || message.statusReason || '');
   const unknown = failureCode === 'submission_unknown';
-  const fallbackUnsent = failureCode.startsWith('card-fallback-') || failureCode === 'send_not_sent' || failureCode === 'cli_choice_pending';
+  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout'].includes(failureCode);
+  const notReceived = failureCode === 'submission_not_received';
   // 停下的（非重启类）：状态写原因；没有输出时正文写「停止前没有输出内容」；有半截正文时正文前标「未完成」。
   const stoppedHere = status === 'interrupted' && !isRestartInterruption(failureCode);
   const stopReason = stoppedHere ? stopReasonText(message.stopReason) : '';
@@ -262,19 +276,22 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const busyText = String(opts.busyText || '');
   const statusText = busyText ? busyText : retryQueued ? '等该成员空闲后重发' : sendStuck ? '输入未提交'
     : approval ? '等你批准'
+    : modelWait ? '在等你确认模型'
     : recordChecking ? failureLabels.native_record_checking
     : claudeRecovering ? failureLabels.claude_backend_recovering
+    : cliStarting && !stopping ? '等终端就绪'
     : status === 'waiting' ? '等待你的回复'
     : status === 'interrupted' ? (failureCode === 'serve_restart_not_delivered' ? '未送达'
       : isRestartInterruption(failureCode) ? '已中断' : stopReason ? '已停止：' + stopReason : '已停止')
     : unknown ? '结果待核对'
     : fallbackUnsent ? '未发出'
+    : notReceived ? '没收到'
     : stopping ? '正在停止…'
     : startup && status !== 'waiting' ? startup.statusText
     : running ? (hasText ? '正在发言' : '思考中')
     : dispatched ? '等待开始' : '';
   const body = hasText ? 'text' : sendStuck ? 'stuck' : failed || (stoppedHere && failureText) ? 'failure'
-    : status === 'waiting' ? 'waiting' : startup ? 'starting' : running ? 'running' : emptyNative ? 'emptyNative'
+    : status === 'waiting' ? 'waiting' : startup || cliStarting ? 'starting' : running ? 'running' : emptyNative ? 'emptyNative'
     : dispatched ? 'dispatched' : 'missing';
   // 重新发送：成员已停下才给。缺回答不等于没收到任务，所以默认收进「更多」；
   // 本轮明确报错（且不是「提交待核对」）时直接露出「重试」。
@@ -289,7 +306,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     if (sendStuck) exposed.push('submitAgain');
     if (readError) exposed.push('recollect');
     // 没发出去（终端在等人选择、发送时就被拒）：没有可提取的回答，不给「提取」。
-    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
+    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
     // 启动超时：给「重新发送」（主进程此时已按自检限时改回终端或放弃，重发不会和在途的这条撞车）。
     if (startupTimedOut && !retryQueued && !retryFailed && !modelRevoked && !trustedRepoRequired) exposed.push('resend');
     if (retryFailed) exposed.push(message.failure?.action === 'resume_then_retry' ? 'resumeAndRetry' : 'retryFailed');
@@ -303,9 +320,9 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   if (hasSid && hasText && !exposed.includes('openCli')) more.push('openCli');
   if (hasSid && unknown && !retryQueued && !trustedRepoRequired && !running && message.failure?.confirmableRetry) more.push('resend');
   return { hasText, running, sendStuck, status, statusText, body, cursor: running && !sendStuck && !stopping && !startupTimedOut, failureText, partial, busy: !!busyText,
-    startupText: startup && !startupTimedOut ? startup.text : '',
+    startupText: cliStarting ? String(opts.cliStartingText || failureLabels.cli_starting) : startup && !startupTimedOut ? startup.text : '',
     exposed, more, retry: canResend && !retryFailed && !exposed.includes('resend') ? 'resend' : '' };
 }
 
 module.exports = { failureReasonLabel, answerFailureText, isRestartInterruption, stopReasonText, statusBucket, memberRunning, activeDetachedAttempt, isMemberRetryQueued,
-  detachedCardAttempt, detachedCardMessage, waitingText, plan, coldStart, coldStartTracker, COLD_START_LIMIT_MS };
+  detachedCardAttempt, detachedCardMessage, waitingText, cliStartingText, plan, coldStart, coldStartTracker, COLD_START_LIMIT_MS };

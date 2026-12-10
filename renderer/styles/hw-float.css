@@ -111,9 +111,10 @@
   :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { display: flex; }
 }
 :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .terminal-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* 窄窗（<1280）：面包屑只留会话名，目录名让位给右侧会话动作 */
+/* 窄窗（<1280）：Agent 标识让位给右侧会话动作；工作目录名不再藏（Issue #1008 用户找不到会话在哪个目录），只截短、先于会话名缩 */
 @media (max-width: 1279px) {
-  :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb :is(.crumb-workspace, .crumb-sep, .crumb-agent) { display: none; }
+  :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .crumb-agent { display: none; }
+  :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .crumb-workspace { max-width: 96px; flex-shrink: 4; }
 }
 
 /* ---------- 左栏防遮挡（2026-12-06）：
@@ -197,10 +198,11 @@
 
 /* ---------- 宽导航下面包屑不再被挤成 0（2026-12-06 Wave 3b）：
    左侧品牌区平时与「左栏 + 会话栏」对齐，空间不够时先收缩到自身内容宽度，把位置让给会话标题；
-   面包屑保底 140px，窄时先藏工作目录段和分隔符，只留会话名并省略号截断。右侧按钮区不动。 ---------- */
+   面包屑保底 140px，窄时先藏 Agent 标识，工作目录段截到 96px 并先于会话名收缩（Issue #1008：目录名一直看得见）。右侧按钮区不动。 ---------- */
 :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { flex: 0 1 auto; min-width: max-content; }
 :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity > * { flex: none; }
 :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { max-width: none; min-width: 140px; flex: 0 1 auto; }
 @media (max-width: 1439px) {
-  :root[data-hw-shell][data-hw-rail="wide"] body #app-container #app-toolbar #toolbar-crumb :is(.crumb-workspace, .crumb-sep, .crumb-agent) { display: none; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-container #app-toolbar #toolbar-crumb .crumb-agent { display: none; }
+  :root[data-hw-shell][data-hw-rail="wide"] body #app-container #app-toolbar #toolbar-crumb .crumb-workspace { max-width: 96px; flex-shrink: 4; }
 }

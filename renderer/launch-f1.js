@@ -970,7 +970,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   // 启动中心之上还盖着别的对话框（<dialog>）或模态层（成员详细配置、设置、命令面板）：快捷键不在它背后动作。
   const visible = id => { const node = document.getElementById(id); return !!(node && !node.hidden && node.style.display !== 'none' && node.getClientRects().length); };
   const blockingLayerOpen = () => [...document.querySelectorAll('dialog[open]')].some(d => !d.contains(menu))
-    || ['member-detail-modal', 'config-modal', 'hub-cmdk-overlay'].some(visible);
+    || ['member-detail-modal', 'group-member-dialog', 'config-modal', 'hub-cmdk-overlay'].some(visible);
   window.LaunchBlockingLayerOpen = blockingLayerOpen;
   document.addEventListener('keydown', event => {
     // 弹层开着时 Esc 只关弹层（焦点可能已随重画回到 body）。

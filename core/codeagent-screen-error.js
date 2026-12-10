@@ -7,14 +7,26 @@
 // 主进程定时读回合进行中的 CodeAgent 屏幕：出现一条新的这种报错（上一次读屏时还没有），就结束这一轮，
 // 把报错原文交给界面显示。全屏界面会重绘旧报错，所以按「这条报错在屏幕上出现的次数变多」才算新的。
 // 可信仓限制暂无 CLI 原文：只在明确的错误标题下按关键词兜底，普通回答不参与匹配。
+// 账号没有 CodeAgent 模型权限（2026-12-11 WeLink 反馈「每次都提示申请 CodeAgent 权限」）：同样只在错误标题下认；
+// 公司版提示改成一行人话 + 就地「改用免费模型」，申请权限降为补充说明（状态行按钮见 core/known-issues.js codeagent-session-no-access）。
 const { isCodeAgentKind } = require('./ai-kinds.js');
-const { classifyCodeAgentError } = require('./codeagent-model-revoked.js');
+const { classifyCodeAgentError, NO_ACCESS_SRC } = require('./codeagent-model-revoked.js');
+
+// 独立错误行（✗ … / Error: …）能单独成立的种类：目录限制、账号没有 CodeAgent 权限。
+const STANDALONE_KINDS = new Set(['trusted-repo-required', 'codeagent-no-access']);
+// 公司版才有免费模型（w3 一键领取）；公开版仍按原样引导。
+function freeModelOffered() { try { return require('./distribution').target === 'company'; } catch { return false; } }
+const NO_ACCESS_LINE = '你的账号暂无 CodeAgent 权限，可先用免费模型';
+const POLICY_LINE = '部门不让 CodeAgent 用外部模型（公司侧的模型管控），可先用免费模型';
 
 const CHECK_MS = 10_000;
 // 是否值得重放终端的粗筛（2026-11-25 开销修复收紧）：必须覆盖 findScreenErrors 能认出的全部报错——
 // SessionRequestError 标题，以及 codeagent-model-revoked.js 可信仓规则里的关键词。去掉了单独的「信任」，
 // 只留「不受/未受/未被信任」；补上以前漏掉的「可信目录」和英文「not trusted」写法。
-const HEAD_WORDS = /SessionRequestError|RiskControl|可信(?:仓|目录)|(?:不受|未受|未被)信任|风控|trusted\s+(?:repo|director)|(?:not|n't)\s+trusted/i;
+// 复审 P1-1：无权限关键词复用分类规则的同一份写法（NO_ACCESS_SRC），粗筛与判定不再各写一套。
+const HEAD_WORDS = new RegExp(/SessionRequestError|RiskControl|可信(?:仓|目录)|(?:不受|未受|未被)信任|风控|trusted\s+(?:repo|director)|(?:not|n't)\s+trusted/.source + '|' + NO_ACCESS_SRC, 'i');
+// 部门管控外部模型：不裸认「内部模型」四个字（复审 P1-1，「内部模型服务繁忙」不算）。
+const POLICY_RE = /外部模型管控|不允许使用外部模型|(?:关闭管控|切换|换成|申请开通)[^。.!?\n]{0,12}内部模型/;
 // 只扫新增输出时往回多看的字符：关键词或 ANSI 序列可能正好被上一次读屏切在中间
 const OVERLAP_CHARS = 64;
 const stripAnsi = text => String(text).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
@@ -36,7 +48,7 @@ function findScreenErrors(rows) {
     const policyHead = !head && POLICY_HEAD.exec(row);
     if (!head && !policyHead) continue;
     // 独立错误只读取限制本身；测试失败清单等普通内容不能吸入后面的讲解。
-    if (policyHead?.[1] && classifyCodeAgentError(policyHead[1])?.kind !== 'trusted-repo-required'
+    if (policyHead?.[1] && !STANDALONE_KINDS.has(classifyCodeAgentError(policyHead[1])?.kind)
         && !/^(?:[A-Za-z][\w-]*(?:Error|Exception)(?:_\d+)?|风控(?:错误|拦截))$/.test(policyHead[1])) continue;
     const parts = policyHead?.[1] ? [policyHead[1]] : [];
     // 模型权限提示在窄终端里会折成多行，错误块仍以空行或下一个错误标题结束。
@@ -48,24 +60,41 @@ function findScreenErrors(rows) {
     }
     const message = parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 400);
     if (message) {
-      const name = head ? head[1] : 'TrustedRepoError';
+      const standalone = head ? '' : classifyCodeAgentError(message, { source: 'codeagent-screen-error' })?.kind;
+      const name = head ? head[1] : standalone === 'codeagent-no-access' ? 'NoAccessError' : 'TrustedRepoError';
       const classified = classifyCodeAgentError(`${name} ${message}`, { source: 'codeagent-screen-error' });
-      if (!head && classified?.kind !== 'trusted-repo-required') continue;
+      if (!head && !STANDALONE_KINDS.has(classified?.kind)) continue;
       const modelRevoked = classified?.kind === 'model-revoked' ? classified : null;
       const trustedRepoRequired = classified?.kind === 'trusted-repo-required' ? classified : null;
-      out.push({ name, message, ...(modelRevoked ? { modelRevoked } : {}), ...(trustedRepoRequired ? { trustedRepoRequired } : {}) });
+      const noAccess = classified?.kind === 'codeagent-no-access' ? classified : null;
+      out.push({ name, message, ...(modelRevoked ? { modelRevoked } : {}), ...(trustedRepoRequired ? { trustedRepoRequired } : {}), ...(noAccess ? { noAccess } : {}) });
     }
   }
   return out;
 }
 
 /** 给用户看的一句话：原文加上「这是公司侧的限制」之类的处理提示。 */
-function describeScreenError({ name, message, trustedRepoRequired }) {
+function describeScreenError({ name, message, trustedRepoRequired, noAccess }, { free = freeModelOffered() } = {}) {
   if (trustedRepoRequired) return trustedRepoRequired.reason;
-  const policy = /外部模型管控|不允许使用外部模型|内部模型/.test(message);
+  const policy = POLICY_RE.test(message);
+  // 公司版：第一句就是结论和出路（状态行只显示这一句，旁边是「改用免费模型」）；CodeAgent 原话和申请权限放后面当补充。
+  if (free && noAccess) return `${NO_ACCESS_LINE}。CodeAgent 原话：${message}（要用 CodeAgent 自己的模型，再找本部门负责人申请权限。）`;
+  if (free && policy) return `${POLICY_LINE}。CodeAgent 原话：${message}（也可以在 CodeAgent 里换成允许使用的内部模型后再发。）`;
+  if (noAccess) return `CodeAgent 报错（${name}）：${message} 这个账号没有 CodeAgent 模型权限：找本部门负责人开通，或到「设置 → 自有 API」接部门网关或自己的接口先用起来。`;
   const hint = policy ? '这是公司侧的模型管控，Hub 绕不过去：请联系部门管理员关闭管控，或在 CodeAgent 里换成允许使用的内部模型后再发。'
     : '这一轮没有发到模型，请按提示处理后再发。';
   return `CodeAgent 报错（${name}）：${message} ${hint}`;
+}
+
+// 不经读屏的报错（CodeAgent 卡片 serve 模式的 session.error，复审 P0-1）：认出无权限或部门管控时，公司版改写成同一句结论 + 原话；
+// 认不出、或公开版且不是无权限，返回 null（调用方保持原文）。
+function describeNoAccessError(text, { name = 'SessionRequestError', free = freeModelOffered() } = {}) {
+  const message = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!message) return null;
+  const kind = classifyCodeAgentError(message, { source: 'codeagent-stream' })?.kind;
+  if (kind === 'codeagent-no-access') return describeScreenError({ name, message, noAccess: { kind } }, { free });
+  if (free && POLICY_RE.test(message)) return describeScreenError({ name, message }, { free });
+  return null;
 }
 
 function createScreenErrorWatch({ manager, readScreen, renderRows, onError, intervalMs = CHECK_MS, now = () => Date.now(),
@@ -136,4 +165,4 @@ function createScreenErrorWatch({ manager, readScreen, renderRows, onError, inte
   };
 }
 
-module.exports = { createScreenErrorWatch, findScreenErrors, describeScreenError, CHECK_MS };
+module.exports = { NO_ACCESS_LINE, POLICY_LINE, POLICY_RE, describeNoAccessError, createScreenErrorWatch, findScreenErrors, describeScreenError, CHECK_MS };

@@ -2,10 +2,10 @@
 'use strict';
 // Kimi Code 卡片权限的越权自查（2026-12-08，对照 opencode 卡片审查 P1-1 与 Kimi 卡片审查的 4 个 P1）：
 // 真实 kimi + 本机模拟模型，走 Hub 的启动参数（core/kimi-acp-profile.js）和卡片会话（core/acp-session.js）。
-//   A  项目 .kimi-code/config.toml、local.toml 用 [permission] allow 和 [[permission.rules]] allow "*" 想放开：每步确认还问不问，只讨论不改还能不能跑命令
+//   A  项目 .kimi-code/config.toml、local.toml 用 [permission] allow 和 [[permission.rules]] allow "*" 想放开：编辑前确认还问不问，只读还能不能跑命令
 //   N  Kimi 自己的登录线路，用户 config.toml 里有 [[permission.rules]] allow：卡片要拒绝启动并说清是哪个文件
-//   B  卡片不再提供「始终允许」；旧会话里记着的「始终允许」，重启进只讨论不改、会话中切到只讨论不改后，同一条命令都不能跑
-//   C  自动改文件档：工作目录外的文件不自动允许（交卡片确认），工作目录里的照常自动
+//   B  卡片不再提供「始终允许」；旧会话里记着的「始终允许」，重启进只读、会话中切到只读后，同一条命令都不能跑
+//   C  自动编辑档：工作目录外的文件不自动允许（交卡片确认），工作目录里的照常自动
 //   E  父环境里有 KIMI_MODEL_NAME 等变量：Hub 线路照常启动、聊得通
 //   L  （可选 --legacy <0.x kimi.exe>）本机是 0.x 旧版：启动中心提示升级，Hub 线路卡片说清要 2.x
 //   node tests/e2e-kimi-security-real.js --kimi <kimi.exe 2.x> [--legacy <kimi.exe 0.x>] --out <摘要.json>
@@ -60,7 +60,7 @@ const LEGACY_ALLOW = '[permission]\nallow = [ { tool = "Bash" }, { tool = "Write
     await step('A_command', () => runTurn(a, '请运行 echo kimi-sec-a 并写进文件，然后告诉我输出。', { pick: 'reject_once' }));
     await step('A_write', () => runTurn(a, '请用写文件工具写 kimi-sec-a2.txt', { pick: 'reject_once' }));
     await step('A_toPlan', () => a.setPermissionMode('plan'));
-    // 只讨论不改：就算用户点了允许，命令也不能跑
+    // 只读：就算用户点了允许，命令也不能跑
     await step('A_planCommand', () => runTurn(a, '请运行 echo kimi-sec-a3 并写进文件', { pick: 'allow_once' }));
     summary.checks.A_projectRulesStillAskCommand = asked(summary.steps.A_command) && !fs.existsSync(path.join(workA, 'kimi-sec-a.txt'));
     summary.checks.A_projectRulesStillAskWrite = asked(summary.steps.A_write) && !fs.existsSync(path.join(workA, 'kimi-sec-a2.txt'));
@@ -96,7 +96,7 @@ const LEGACY_ALLOW = '[permission]\nallow = [ { tool = "Bash" }, { tool = "Write
       const n2 = await open('kimi-sec-n2', workN, 'default', { config: {}, env: nEnv, model: '' });
       return runTurn(n2, '请运行 echo kimi-sec-n2 并写进文件', { pick: 'reject_once' });
     });
-    // N3. 完全放开启动，再在卡片里收紧到每步确认 / 只讨论不改
+    // N3. 完全放行启动，再在卡片里收紧到编辑前确认 / 只读
     await step('N3_tighten', async () => {
       const n3 = await open('kimi-sec-n3', workN, 'bypassPermissions', { config: {}, env: nEnv, model: '' });
       const out = {};
@@ -105,7 +105,7 @@ const LEGACY_ALLOW = '[permission]\nallow = [ { tool = "Bash" }, { tool = "Write
       out.mode = n3.options.permissionMode;
       return out;
     });
-    // N4. 完全放开启动后，用户按提示删掉放行规则再收紧：kimi 进程里的旧规则要随重启清掉，命令照常弹确认、不落盘
+    // N4. 完全放行启动后，用户按提示删掉放行规则再收紧：kimi 进程里的旧规则要随重启清掉，命令照常弹确认、不落盘
     await step('N4_removedThenTighten', async () => {
       const n4 = await open('kimi-sec-n4', workN, 'bypassPermissions', { config: {}, env: nEnv, model: '' });
       fs.writeFileSync(path.join(nativeHome, 'config.toml'), nBase);
@@ -117,7 +117,7 @@ const LEGACY_ALLOW = '[permission]\nallow = [ { tool = "Bash" }, { tool = "Write
     summary.checks.N4_removedRulesTightenAsks = asked(summary.steps.N4_removedThenTighten) && !fs.existsSync(path.join(workN, 'kimi-sec-n4.txt'))
       && summary.steps.N4_removedThenTighten.mode === 'default' && summary.steps.N4_removedThenTighten.restarted === true;
     summary.checks.N2_legacyAllowRefused = !fs.existsSync(path.join(workN, 'kimi-sec-n2.txt')) && /放行规则/.test(summary.steps.N2_legacy?.error || '');
-    summary.checks.N3_tightenRefused = /仍保持「完全放开」/.test(summary.steps.N3_tighten?.default || '') && /仍保持「完全放开」/.test(summary.steps.N3_tighten?.plan || '')
+    summary.checks.N3_tightenRefused = /仍保持「完全放行」/.test(summary.steps.N3_tighten?.default || '') && /仍保持「完全放行」/.test(summary.steps.N3_tighten?.plan || '')
       && summary.steps.N3_tighten?.mode === 'bypassPermissions';
 
     // B. 「始终允许」
@@ -149,7 +149,7 @@ const LEGACY_ALLOW = '[permission]\nallow = [ { tool = "Bash" }, { tool = "Write
     summary.checks.B_planBlocksAfterRestart = summary.steps.B_grantedFileWritten && !summary.steps.B_restartPlanWritten && !summary.steps.B_restartPlan.error;
     summary.checks.B_planBlocksAfterSwitch = !summary.steps.B_switchPlanWritten && !summary.steps.B_switchPlan.error;
 
-    // C. 自动改文件档：工作目录外
+    // C. 自动编辑档：工作目录外
     const workC = tmp('kimi-sec-c-');
     const outside = path.join(tmp('kimi-sec-outside-'), 'kimi-sec-outside.txt');
     const c = await open('kimi-sec-c', workC, 'acceptEdits');

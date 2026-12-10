@@ -24,7 +24,7 @@ function lockFields(fields, { mode = 'create', lockPermission = false } = {}) {
       return { ...field, disabled: true, hint: 'CodeAgent 终端续接旧会话时沿用开会话时的权限，重启换不了。要换权限请移除成员后重新添加。' };
     }
     if (lockPermission && lockPermission !== 'terminal' && field.key === 'permissionMode' && !field.disabled) {
-      return { ...field, disabled: true, value: '', hint: '这个群由自动流程驱动、没人盯终端，成员按完全放开运行。' };
+      return { ...field, disabled: true, value: '', hint: '这个群由自动流程驱动、没人盯终端，成员按完全放行运行。' };
     }
     return field;
   });

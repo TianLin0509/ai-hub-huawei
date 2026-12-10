@@ -62,6 +62,11 @@ const KINDS = [
   { kind: 'service', test: /\b5\d\d\b|overloaded|upstream|connect(?:ion)?\s*(?:error|refused|reset)|ECONN|ETIMEDOUT|ENOTFOUND|timed?\s*out|socket|network|fetch\s+failed|网关|网络|超时/i,
     title: '模型服务暂时连不上', detail: '通常是服务或公司网络波动，稍等再试。连续出现的话，告诉维护人时带上下面的原始报错。', actions: ['retry', 'model', 'feedback'] },
 ];
+// 账号没有 CodeAgent 权限 / 部门管控外部模型（2026-12-11，复审 P0-1）：卡片模式的报错已被改写成 Hub 的一句结论
+// （core/codeagent-screen-error.js NO_ACCESS_LINE / POLICY_LINE）。这句以句号结尾、不带 API Error 前缀，先于下面的通用过滤单独认。
+const NO_ACCESS_HEAD = /^(你的账号暂无 CodeAgent 权限|部门不让 CodeAgent 用外部模型（公司侧的模型管控）)，可先用免费模型。/;
+const NO_ACCESS_RULE = { kind: 'codeagent-no-access', detail: '点「改用免费模型」：Hub 接上免费模型并打开选好免费模型的新会话。要用 CodeAgent 自己的模型，再找本部门负责人申请权限。',
+  actions: ['free-model', 'company-api'], labels: { 'free-model': '改用免费模型' } };
 const FALLBACK = { kind: 'other', title: '模型服务返回了错误', detail: '可以先重试；还不行就换个模型，或者把原始报错反馈给维护人。', actions: ['retry', 'model', 'feedback'] };
 
 const ACTION_LABELS = { 'restart-resend': '重启会话并重发', 'company-api': '打开自有 API 设置', 'gateway-settings': '打开网关设置', retry: '重试这一条', model: '换个模型', accounts: require('../core/distribution').target === 'company' ? '打开 Token 页' : '打开账号页', compact: '压缩上下文', 'new-session': '开新会话', feedback: '一键反馈', 'ask-hub': '问问 Hub' };
@@ -73,6 +78,8 @@ function classifyError(text) {
   // 真实报错是一行短文字；回答里拿「API Error」开头来解释的，通常很长或是带句号的整句。
   // Hub 自己接在 Codex 报错回合末尾的那段（core/codex-transcript-parser.js 的 CODEX_TURN_ERROR_PREFIX）一定是报错，
   // 公司反代的中文报错以句号结尾（「……这一轮没有完成，请重试。」），不能被下面的句号规则挡掉。
+  const noAccess = NO_ACCESS_HEAD.exec(whole);
+  if (noAccess) return { ...NO_ACCESS_RULE, title: noAccess[1] + '，可先用免费模型' };
   const hubMarked = /^API Error（(?:这一轮没有完成|pi 报错)）: /.test(whole);
   // Hub 标过的报错一定是报错：网关回整页 HTML（504 Gateway Timeout）时去掉标签再看，不因超长不出卡（Issue #197 #535）。
   const compact = hubMarked ? whole.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]{0,400}>/g, ' ').replace(/\s+/g, ' ').trim() : whole;
@@ -104,7 +111,10 @@ function actionsFor(info, session) {
 
 function renderHelp(info, escapeHtml, { askHub = askHubReady(), session = null } = {}) {
   const label = action => (info.labels && info.labels[action]) || ACTION_LABELS[action];
-  const buttons = actionsFor(info, session).map(action => `<button type="button" class="teh-btn" data-teh="${action}">${escapeHtml(label(action))}</button>`).join('')
+  // 「改用免费模型」交给 renderer/hub-error-card.js 统一处理（known:use-free-model，进度、失败原因与重试都在那里）。
+  const buttons = actionsFor(info, session).map(action => action === 'free-model'
+    ? `<button type="button" class="teh-btn primary" data-hub-err-act="known:use-free-model" data-free-prefer="dsh">${escapeHtml(label(action))}</button>`
+    : `<button type="button" class="teh-btn" data-teh="${action}">${escapeHtml(label(action))}</button>`).join('')
     + (askHub ? `<button type="button" class="teh-btn" data-teh="ask-hub" title="照使用说明书马上告诉你这是什么问题、下一步怎么做（不开新会话，只读）">${escapeHtml(ACTION_LABELS['ask-hub'])}</button>` : '');
   // 一律一行：标题 + 按钮；说明不常驻，放进标题后的 ⓘ 悬停（2026-11-24 提示大清理）。隐藏的 .teh-detail 给「问问 Hub」「一键反馈」取文字。
   const info_ = info.detail

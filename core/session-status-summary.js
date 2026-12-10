@@ -552,6 +552,14 @@ function buildComposerStatusModel(session, options = {}) {
   };
 }
 
+// 失败原文是不是「没有 CodeAgent 权限，可先用免费模型」那一类（core/known-issues.js codeagent-session-no-access）。
+function noAccessNotice(message) {
+  if (!message) return null;
+  let known = null;
+  try { known = require('./known-issues').matchKnownIssue({ area: 'codeagent', details: message }); } catch { known = null; }
+  return known && known.id === 'codeagent-session-no-access' && known.action ? known : null;
+}
+
 // 上一轮失败时输入框上方那条细提示。同一会话只有最新一次；用户点 × 关掉、或在设置里关了「显示执行失败提示」就不显示，
 // 但失败本身照常记在侧栏状态和 window-events.log 里。新一轮开始后 truth 不再是 failed，提示自然消失。
 function composerFailureNotice(session, truth, options = {}) {
@@ -565,9 +573,12 @@ function composerFailureNotice(session, truth, options = {}) {
   const at = Number(last && last.at) || Number(truth.completedAt) || Number(truth.observedAt) || 0;
   const key = `${at}:${message}`;
   if (session && session.failNoticeDismissedKey === key) return null;
+  // 账号没有 CodeAgent 权限 / 部门管控外部模型（2026-12-11）：状态行直接写那一句人话，旁边给「改用免费模型」按钮。
+  const noAccess = cliExited ? null : noAccessNotice(message);
   return {
     kind: cliExited ? 'cli-exited' : 'turn-failed',
-    title: cliExited ? 'CLI 已退出，点「重连」继续' : '上一轮执行失败 · 可继续发送',
+    title: cliExited ? 'CLI 已退出，点「重连」继续' : noAccess ? noAccess.title : '上一轮执行失败 · 可继续发送',
+    ...(noAccess ? { freeModel: noAccess.action } : {}),
     at,
     key,
     message,

@@ -1,7 +1,7 @@
 'use strict';
 // opencode 卡片模式（官方 opencode acp，2026-12-08）真实界面端到端：隔离 Hub + 全新数据目录 + 空的用户目录 + 真实 opencode，鼠标键盘操作。
-//   2. 输入框下方「权限」切到「每步确认」（当场生效）→ 要求跑命令 → 卡片里出权限确认 → 点允许 → 工具执行、回答复述输出
-//   3. 权限切到「只读规划」再切回「完全放开」（CLI 确认会话模式）
+//   2. 输入框下方「权限」切到「编辑前确认」（当场生效）→ 要求跑命令 → 卡片里出权限确认 → 点允许 → 工具执行、回答复述输出
+//   3. 权限切到「只读规划」再切回「完全放行」（CLI 确认会话模式）
 //   4. 长回答中点「停止」→ 已中断
 //   5. 「⋯ → 打开真实终端」→ 同一会话在真实终端里接着聊，记得卡片里的上下文 → 「收起真实终端」回卡片，仍记得
 //   6. 关 Hub 重开：休眠会话历史读得出 → 恢复 → 继续对话
@@ -127,7 +127,7 @@ async function pickPermission(s, id, mode) {
     report.checks.push('权限菜单点选第 ' + (attempt + 1) + ' 次被重画吞掉，重点一次');
   }
   if (mode === 'bypassPermissions') {
-    await s.until(`!!document.querySelector(${JSON.stringify(composer(id) + ' .composer-permission-popover [data-go]')})`, '完全放开确认', 5000);
+    await s.until(`!!document.querySelector(${JSON.stringify(composer(id) + ' .composer-permission-popover [data-go]')})`, '完全放行确认', 5000);
     await s.click(composer(id) + ' .composer-permission-popover [data-go]');
   }
   const t0 = Date.now();
@@ -194,19 +194,19 @@ async function main() {
     await s.until(`${cardReady(id)} && ${S(id)}?.channelPrimary === 'structured' && /^ses_/.test(${S(id)}?.acpSid || '')`, '卡片连上并有会话身份', 120000);
     report.timings.createToReadyMs = Date.now() - t0;
     const sid = await s.cdp.eval(`${S(id)}.acpSid`);
-    check(`新建到卡片可用 ${Math.round(report.timings.createToReadyMs / 100) / 10} 秒；结构化主通道 + ACP；opencode 会话 ${sid}；初始权限 ${await s.cdp.eval(`${S(id)}.permissionMode || '（未记，完全放开）'`)}`);
+    check(`新建到卡片可用 ${Math.round(report.timings.createToReadyMs / 100) / 10} 秒；结构化主通道 + ACP；opencode 会话 ${sid}；初始权限 ${await s.cdp.eval(`${S(id)}.permissionMode || '（未记，完全放行）'`)}`);
 
     // 1c. 进程收尾名单：卡片进程的出生时间核实后进 killablePids（审查 P1-3：以前一直停在 unverifiedPids）
     const pidsJs = `ipcRenderer.invoke('channel:get-state', { sessionId: ${JSON.stringify(id)} }).then(r => JSON.stringify(r?.pids || null))`;
     await s.until(`${pidsJs}.then(t => (JSON.parse(t)?.killablePids || []).length > 0)`, '卡片进程进入可结束名单', 15000);
     check('卡片进程已核实身份：' + await s.cdp.eval(pidsJs));
-    // 2. 权限先切「只读规划」再切「每步确认」（都当场生效）→ 跑命令 → 卡片确认
+    // 2. 权限先切「只读规划」再切「编辑前确认」（都当场生效）→ 跑命令 → 卡片确认
     const pidBefore = await s.cdp.eval(`ipcRenderer.invoke('channel:get-state', { sessionId: ${JSON.stringify(id)} }).then(r => JSON.stringify(r?.pids || null))`).catch(() => 'null');
     report.timings.switchPlanMs = await pickPermission(s, id, 'plan');
     check(`权限切到「只读规划」：${report.timings.switchPlanMs} 毫秒当场生效（opencode 确认会话模式 plan）`);
     report.timings.switchDefaultMs = await pickPermission(s, id, 'default');
     const pidAfter = await s.cdp.eval(`ipcRenderer.invoke('channel:get-state', { sessionId: ${JSON.stringify(id)} }).then(r => JSON.stringify(r?.pids || null))`).catch(() => 'null');
-    check(`权限切到「每步确认」：${report.timings.switchDefaultMs} 毫秒当场生效；没有重启进程（进程号 ${pidBefore} → ${pidAfter}，会话 id 仍是 ${await s.cdp.eval(`${S(id)}.acpSid`)}）`);
+    check(`权限切到「编辑前确认」：${report.timings.switchDefaultMs} 毫秒当场生效；没有重启进程（进程号 ${pidBefore} → ${pidAfter}，会话 id 仍是 ${await s.cdp.eval(`${S(id)}.acpSid`)}）`);
     await typeAndSend(s, id, '请运行 echo hello123');
     await s.until(`!!document.querySelector('.codex-native-request button, .native-strip-btn')`, '卡片里出现权限确认', 60000);
     await sleep(500);
@@ -221,9 +221,9 @@ async function main() {
     await s.shot('m101-occ-03-tool-done');
     check('点允许后命令真的执行，卡片显示工具调用和回答「命令输出：hello123」');
 
-    // 3. 切回完全放开
+    // 3. 切回完全放行
     report.timings.switchBypassMs = await pickPermission(s, id, 'bypassPermissions');
-    check(`权限切回「完全放开」：${report.timings.switchBypassMs} 毫秒`);
+    check(`权限切回「完全放行」：${report.timings.switchBypassMs} 毫秒`);
     await s.shot('m101-occ-04-permission-switched');
 
     // 4. 停止

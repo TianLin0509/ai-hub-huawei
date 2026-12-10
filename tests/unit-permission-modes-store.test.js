@@ -1,12 +1,12 @@
 'use strict';
-// 权限模式落盘（2026-11-20 二期自测发现）：会话文件白名单漏了 permissionMode，从会话文件恢复会变回完全放开。
+// 权限模式落盘（2026-11-20 二期自测发现）：会话文件白名单漏了 permissionMode，从会话文件恢复会变回完全放行。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-test('会话文件落盘保留 permissionMode（漏了它，从会话文件恢复会悄悄变回完全放开）', () => {
+test('会话文件落盘保留 permissionMode（漏了它，从会话文件恢复会悄悄变回完全放行）', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perm-store-'));
   const before = process.env.CLAUDE_HUB_DATA_DIR;
   process.env.CLAUDE_HUB_DATA_DIR = dir;

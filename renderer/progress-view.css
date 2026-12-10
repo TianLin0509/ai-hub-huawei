@@ -52,7 +52,9 @@
 /* ① 「进展」页 */
 #progress-panel { display: none; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; padding: 18px 24px 24px;
   background: var(--surface-canvas, #fbfcfd); color: var(--fg-default, #303b4b); }
-.pg-head h2 { margin: 0 0 4px; font-size: 17px; color: var(--fg-strong, #222a36); }
+.pg-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.pg-head h2 { margin: 0; font-size: 17px; color: var(--fg-strong, #222a36); }
+.pg-ghost-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted, #637084); cursor: pointer; user-select: none; }
 .pg-head p { margin: 0 0 16px; font-size: 12.5px; color: var(--fg-muted, #637084); }
 .pg-cols { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .pg-col h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-muted, #637084); }

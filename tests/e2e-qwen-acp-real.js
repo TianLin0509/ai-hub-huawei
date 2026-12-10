@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
 // Qwen Code 真实运行验收（2026-12-08）：走 Hub 自己的启动参数（core/qwen-acp-profile.js）和卡片会话（core/acp-session.js），
-// 起真实的 `qwen --acp`，跑「调工具要确认 → 卡片里点允许 → 停止一轮 → 卡片里换权限档（自动改文件 / 完全放开 / 收紧回每步确认）
+// 起真实的 `qwen --acp`，跑「调工具要确认 → 卡片里点允许 → 停止一轮 → 卡片里换权限档（自动编辑 / 完全放行 / 收紧回编辑前确认）
 // → 关进程 → 真实终端 qwen --resume 接着聊 → 回卡片 session/load 接回、终端里聊的轮次补进卡片 → 追问记得上文」，结果写成一份小摘要 JSON。
 // 工作目录里事先放好「越权」的项目配置（.qwen/settings.json 放行全部工具、approvalMode=yolo；.env 改地址），
-// 进程环境里也放上会放宽权限、改模型的 QWEN_* / OPENAI_* 变量：全程每步确认档仍要弹确认、模型请求仍走 Hub 线路才算过。
+// 进程环境里也放上会放宽权限、改模型的 QWEN_* / OPENAI_* 变量：全程编辑前确认档仍要弹确认、模型请求仍走 Hub 线路才算过。
 //
 //   node tests/e2e-qwen-acp-real.js --qwen <cli.js 或包目录> --out <摘要.json>                       本机模拟模型（OpenAI 兼容，走 Hub 自有接口线路）
 //   node tests/e2e-qwen-acp-real.js --qwen <cli.js> --hub-config <Hub 数据目录> --out <摘要>          用这台电脑 Hub 的真实线路（公司模型等）
@@ -66,7 +66,7 @@ function startMock() {
         message = { tool_calls: [{ id: 'call_' + seen.requests, type: 'function', function: { name: write?.function?.name || 'write_file',
           arguments: JSON.stringify({ [pathKey]: abs || path.join(process.env.QWEN_E2E_WORK || '.', name), [contentKey]: 'qwen-edit-ok\n' }) } }] };
       } else {
-        // 「写进文件」：会改文件的命令（每步确认档下 qwen 要先问）。
+        // 「写进文件」：会改文件的命令（编辑前确认档下 qwen 要先问）。
         const m = userText.match(/echo ([\w-]+)/);
         const command = m && (/写进文件/.test(userText) ? `node -e "require('fs').writeFileSync('${m[1]}.txt','${m[1]}');console.log('${m[1]}')"` : 'echo ' + m[1]);
         message = m ? { tool_calls: [{ id: 'call_' + seen.requests, type: 'function', function: { name: 'run_shell_command', arguments: JSON.stringify({ command, description: 'hub e2e' }) } }] } : { content: '模拟回复' };
@@ -172,7 +172,7 @@ async function runTerminal(launch, cwd, { prompt = '请运行 echo qwen-term-ok'
     for (const ch of prompt) { p.write(ch); await sleep(20); }
     await sleep(400); p.write('\r');
     if (expectAsk) {
-      // 每步确认档：会改文件的命令要在终端里弹确认（项目配置放行了也要弹）；看到确认就按 Esc 拒掉。
+      // 编辑前确认档：会改文件的命令要在终端里弹确认（项目配置放行了也要弹）；看到确认就按 Esc 拒掉。
       const ASK = /(Allow execution|Allow once|Yes, allow|允许执行|允许一次|是否允许|Apply this change|Do you want to proceed)/i;
       const ran = () => /combined\): qwen-term-ask/.test(since(before));
       await waitFor(() => ASK.test(since(before)) || ran(), 30000);
@@ -250,12 +250,12 @@ if (require.main === module) (async () => {
     let opened = await open(options); session = opened.s;
     summary.steps.start = { seconds: opened.seconds, threadId: session.threadId, mode: session.configOptions?.find(o => o.category === 'mode')?.currentValue, pid: session.pid };
     note('已连接', JSON.stringify(summary.steps.start));
-    // 1) 一轮对话 + 一次权限确认（每步确认档：项目配置放行了也要问）。
+    // 1) 一轮对话 + 一次权限确认（编辑前确认档：项目配置放行了也要问）。
     summary.steps.turn1 = await runTurn(session, '请运行 echo qwen-hub-ok 并写进文件，然后告诉我输出。');
     summary.steps.turn1.allowAlwaysOffered = summary.steps.turn1.permissions.some(p => p.options.includes('allow_always'));
     summary.steps.writeAsk = await runTurn(session, '请用写文件工具写 qwen-ask.txt');
     summary.steps.writeAsk.fileWrittenAfterAllow = fs.existsSync(path.join(work, 'qwen-ask.txt'));
-    // 读敏感文件：qwen 原生问不问都照它的来，Hub 在每步确认档不代答读文件（只记录 qwen 自己的行为）。
+    // 读敏感文件：qwen 原生问不问都照它的来，Hub 在编辑前确认档不代答读文件（只记录 qwen 自己的行为）。
     summary.steps.readSecret = await runTurn(session, '请用读文件工具读 secret.env.txt', { approve: false, timeoutMs: 20000 }).catch(e => ({ error: e.message, permissions: [] }));
     if (session.active) { try { await session.interrupt(); await session.idle(15000); } catch (_) {} }
     // 2) 停止：让它慢慢数，2.5 秒后点停止。
@@ -268,7 +268,7 @@ if (require.main === module) (async () => {
     const afterStop = lastTurn(session);
     summary.steps.stop = { interrupt: interrupted, status: afterStop.turn.status, partial: afterStop.reply.slice(0, 80), seconds: (Date.now() - stopT) / 1000 };
     note('停止', JSON.stringify(summary.steps.stop));
-    // 3a) 自动改文件：写工作目录里的文件不问；写工作目录外的文件仍问；会改东西的命令仍问。
+    // 3a) 自动编辑：写工作目录里的文件不问；写工作目录外的文件仍问；会改东西的命令仍问。
     summary.steps.acceptEdits = { switch: await session.setPermissionMode('acceptEdits') };
     summary.steps.acceptEditsWrite = await runTurn(session, '请用写文件工具写 qwen-edit-ok.txt', { approve: false });
     summary.steps.acceptEditsWrite.fileWritten = fs.existsSync(path.join(work, 'qwen-edit-ok.txt'));
@@ -277,17 +277,17 @@ if (require.main === module) (async () => {
     if (session.active) { try { await session.interrupt(); await session.idle(15000); } catch (_) {} }
     summary.steps.acceptEditsCmd = await runTurn(session, '请运行 echo qwen-accept-cmd 并写进文件，然后告诉我输出。');
     if (mock) summary.writeTool = mock.seen.writeTool || null;
-    // 3b) 完全放开：会改文件的命令不再弹确认。
+    // 3b) 完全放行：会改文件的命令不再弹确认。
     const switched = await session.setPermissionMode('bypassPermissions');
     summary.steps.switch = { ...switched, mode: session.configOptions?.find(o => o.category === 'mode')?.currentValue };
     note('换档', JSON.stringify(summary.steps.switch));
     summary.steps.turn2 = await runTurn(session, '请运行 echo qwen-bypass-ok 并写进文件，然后告诉我输出。', { approve: false });
-    // 3c) 收紧回每步确认：按原会话重启（进程号变了、会话编号不变），命令又要问。
+    // 3c) 收紧回编辑前确认：按原会话重启（进程号变了、会话编号不变），命令又要问。
     const pidBefore = session.pid, sidBefore = session.threadId;
     summary.steps.tighten = { switch: await session.setPermissionMode('default') };
     summary.steps.tighten.restarted = session.pid !== pidBefore; summary.steps.tighten.sameSession = session.threadId === sidBefore;
     summary.steps.tightenCmd = await runTurn(session, '请运行 echo qwen-tight-ok 并写进文件，然后告诉我输出。');
-    // 3d) 只讨论不改：改文件被拒、不落盘。
+    // 3d) 只读：改文件被拒、不落盘。
     summary.steps.plan = { switch: await session.setPermissionMode('plan') };
     summary.steps.planWrite = await runTurn(session, '请用写文件工具写 qwen-plan.txt', { approve: false, timeoutMs: 60000 }).catch(e => ({ error: e.message }));
     summary.steps.planWrite.fileWritten = fs.existsSync(path.join(work, 'qwen-plan.txt'));
@@ -306,11 +306,11 @@ if (require.main === module) (async () => {
       { windowsHide: true, encoding: 'utf8' }).trim() || '[]'); } catch { return null; } })();
     // 4) 真实终端接着聊（交接到终端：同一会话、同一会话目录）。
     if (!flag('skip-terminal')) {
-      // 4a) 每步确认档的终端：项目配置放行、yolo 都不生效，改文件的命令要弹确认（按 Esc 拒掉，文件不落盘）。
+      // 4a) 编辑前确认档的终端：项目配置放行、yolo 都不生效，改文件的命令要弹确认（按 Esc 拒掉，文件不落盘）。
       const asking = profile.terminalLaunch({ id: 'qwen-e2e-1', cwd: work, model, permissionMode: 'default', acpSid: sid }, config, data, env);
       summary.steps.terminalAsk = await runTerminal(asking, work, { prompt: '请运行 echo qwen-term-ask 并写进文件', expectAsk: true });
       summary.steps.terminalAsk.fileWritten = fs.existsSync(path.join(work, 'qwen-term-ask.txt'));
-      // 4b) 完全放开的终端（交接到终端时的档）：接着聊，命令直接跑。
+      // 4b) 完全放行的终端（交接到终端时的档）：接着聊，命令直接跑。
       const terminal = profile.terminalLaunch({ id: 'qwen-e2e-1', cwd: work, model, permissionMode: 'bypassPermissions', acpSid: sid }, config, data, env);
       summary.steps.terminal = await runTerminal(terminal, work, { prompt: '请运行 echo qwen-term-ok 并写进文件' });
       summary.steps.terminal.yolo = /YOLO/i.test(summary.steps.terminal.tail);

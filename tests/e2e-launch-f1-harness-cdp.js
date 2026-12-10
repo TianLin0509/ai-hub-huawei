@@ -318,7 +318,7 @@ async function main() {
           }
           if (plan.kind === 'codex') {
             // PowerShell 替身拿到的参数已去掉引号：approval_policy=on-request / sandbox_mode=read-only。
-            if (!/approval_policy="?on-request/.test(joined) || !/sandbox_mode="?read-only/.test(joined) || /--dangerously-bypass/.test(joined)) throw new Error('Codex 每步确认参数不对：' + joined.slice(0, 300));
+            if (!/approval_policy="?on-request/.test(joined) || !/sandbox_mode="?read-only/.test(joined) || /--dangerously-bypass/.test(joined)) throw new Error('Codex 编辑前确认参数不对：' + joined.slice(0, 300));
           }
           if (plan.kind === 'codeagent' && !new RegExp(`--permission-mode ${plan.perm}\\b`).test(joined)) {
             // Hub 探测 CodeAgent --help 在后台做（core/codeagent-capabilities.js readHelp）：冷启动那一次拿不到帮助就按旧版去掉参数，

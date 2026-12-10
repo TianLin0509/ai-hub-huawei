@@ -1562,7 +1562,7 @@ async function caseBackstop() {
     link: r.liteLink?.state || null, watch: r.liteWatch?.phase || null, tool: r.liteWatch?.tool || null } : null; })()`).catch(() => null);
   const backstageShown = () => c.eval(`(() => { const b = document.querySelector('#btn-backstage'); const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
     return b?.getAttribute('aria-pressed') === 'true' && [...document.querySelectorAll('.xterm')].some(vis); })()`).catch(() => false);
-  // 卡片上弹出工具授权就批准（权限档不是完全放开时命令要先批准才会跑）：优先「本会话都允许」，之后几轮不再问。
+  // 卡片上弹出工具授权就批准（权限档不是完全放行时命令要先批准才会跑）：优先「本会话都允许」，之后几轮不再问。
   const approveIfAsked = () => c.eval(`(() => { const all = [...document.querySelectorAll(${j(bar + ' .native-quiet-option, #msg-overlay .codex-native-request button')})].filter(e => e.getBoundingClientRect().width > 0);
     const b = all.find(e => e.dataset.kind === 'allow_always' || /本会话都允许|始终允许/.test(e.innerText)) || all.find(e => e.dataset.kind === 'allow_once' || /^允许/.test(e.innerText.trim()));
     if (!b) return false; b.click(); return true; })()`).catch(() => false);

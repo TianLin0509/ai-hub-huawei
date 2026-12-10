@@ -149,7 +149,7 @@ function registerGroupChatForkIpc(ipcMain, deps) {
       return {
         ok: false,
         error: 'dsh-permission-inherited',
-        message: `「${source.title || 'DSH'}」是以「${require('../../core/permission-modes').MODES[sourcePermission].label}」启动的 DSH 会话，分支进群聊后仍会停在确认上、群聊里没人点就会卡住。请在群聊里直接新增 DSH 成员，或用「完全放开」启动的 DSH 会话加入。`,
+        message: `「${source.title || 'DSH'}」是以「${require('../../core/permission-modes').MODES[sourcePermission].label}」启动的 DSH 会话，分支进群聊后仍会停在确认上、群聊里没人点就会卡住。请在群聊里直接新增 DSH 成员，或用「完全放行」启动的 DSH 会话加入。`,
       };
     }
     if (plan.needsAcpFork) {

@@ -63,7 +63,6 @@
   "{0} · {1} · 依据 {2} · 权威事件": "{0} · {1} · Based on {2} · Authoritative event",
   "未安装": "Not installed",
   "没有 CodeAgent 账号也能用 Claude Code、Codex、DSH，key 只存在本机并用 Windows 账户加密。": "Use Claude Code, Codex and DSH without a CodeAgent account. The key stays local, encrypted with your Windows account.",
-  "完全放开：AI 执行命令、改删文件前不再问你。只在愿意交给 AI 的文件夹里用；公司手册提醒不要只为少点确认而选它。": "Full access: AI runs commands and changes or deletes files without asking. Use only in folders you trust AI to manage; the company guide advises against choosing this just to avoid confirmations.",
   "{0} · {1} · 沿用本机 CLI 配置 · {2}": "{0} · {1} · Use local CLI settings · {2}",
   "房名（可选）": "Room name (optional)",
   "新建一个空文件夹，全员共用": "Create an empty folder for all members",

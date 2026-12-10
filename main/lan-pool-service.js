@@ -8,7 +8,7 @@ class LanPoolService {
     Object.assign(this, { dataDir, proxyService, onChanged, onNotice });
     this.quotaReader = async () => ({ rows: [] }); this.cached = null; this.pending = null; this.error = ''; this.fetchedAt = 0; this.revision = 0;
     // Host health is what the host user sees: sharing must never stop silently.
-    this.hostError = ''; this.hostErrorAt = 0; this.addressChanged = null; this.recoveryPending = false; this.syncing = null; this.noticeShown = ''; this.timer = null;
+    this.hostError = ''; this.hostErrorAt = 0; this.addressChanged = null; this.recoveryPending = false; this.syncing = null; this.noticeShown = ''; this.timer = null; this.watchdogActive = false;
     this.gateway = new LanPoolGateway({ dataDir, getEndpoint: () => require('../core/company-model-proxy').readEndpoint(dataDir),
       getReady: () => proxyService.state === 'running', getSnapshot: async () => pool.quotaSnapshot(await this.quotaReader(), proxyService.lastStatus?.router) });
   }
@@ -76,13 +76,13 @@ class LanPoolService {
     // previous is written together with the client so a crash can never leave a connection without its restore point.
     const current = pool.read(this.dataDir); pool.write(this.dataDir, { ...current, client: { ...client, previous: current.client?.previous || previous || null } });
     this.revision++; this.pending = null;
-    this.cached = { ...snapshot, connection: 'online', revoked: false }; this.fetchedAt = Date.now(); this.error = ''; this.onChanged();
+    this.cached = { ...snapshot, connection: 'online', revoked: false }; this.fetchedAt = Date.now(); this.error = ''; this.syncWatchdog(); this.onChanged();
     return this.settings();
   }
   async disconnect() {
     const current = pool.read(this.dataDir); pool.write(this.dataDir, { ...current, client: null });
     this.revision++; this.pending = null;
-    this.cached = null; this.error = ''; this.onChanged(); return this.settings();
+    this.cached = null; this.error = ''; this.syncWatchdog(); this.onChanged(); return this.settings();
   }
   async configureHost(request) {
     const current = pool.read(this.dataDir);
@@ -92,7 +92,7 @@ class LanPoolService {
       // 手动关掉共享：右上角那条「共享暂停」也一并收掉（只发 dismissKey，不出新提示）。
       if (this.hostError || this.recoveryPending) this.onNotice({ dismissKey: HOST_ERROR_KEY });
       this.hostError = ''; this.addressChanged = null; this.noticeShown = ''; this.recoveryPending = false;
-      await this.gateway.stop(); this.onChanged(); void this.proxyService.syncWithConfig(); return this.settings();
+      await this.gateway.stop(); this.syncWatchdog(); this.onChanged(); void this.proxyService.syncWithConfig(); return this.settings();
     }
     if (request.enabled && current.client?.enabled) throw new Error('请先断开其他主机，再开启本机共享');
     const nextPort = pool.port(request.port ?? current.host?.port ?? pool.DEFAULT_PORT);
@@ -103,8 +103,8 @@ class LanPoolService {
     pool.write(this.dataDir, { ...current, host: { ...current.host, port: nextPort, bindAddress, enabled: !!request.enabled, addressChange: null, addressNoticeTo: null } });
     this.addressChanged = null;
     try { await this.sync(); }
-    catch (error) { pool.write(this.dataDir, current); await this.gateway.stop(); this.hostError = ''; throw error; }
-    this.onChanged(); return this.settings();
+    catch (error) { pool.write(this.dataDir, current); await this.gateway.stop(); this.hostError = ''; this.syncWatchdog(); throw error; }
+    this.syncWatchdog(); this.onChanged(); return this.settings();
   }
   // One sync at a time: startup, the watchdog, resume and the settings switch can all ask at once.
   sync() {
@@ -165,13 +165,27 @@ class LanPoolService {
     }
   }
   // Recover without user action: failed host start, network change, sleep/resume, or a host coming back online.
-  startWatchdog() {
+  // 未开启主机共享也未连接其他主机时不挂 30 秒空定时器，开启/连接后再按需拉起。
+  needsWatchdog() {
+    const settings = pool.read(this.dataDir);
+    return !!(settings.host?.enabled || settings.client?.enabled);
+  }
+  syncWatchdog() {
+    if (!this.watchdogActive || !this.needsWatchdog()) {
+      if (this.timer) { clearInterval(this.timer); this.timer = null; }
+      return;
+    }
     if (this.timer) return;
     this.timer = setInterval(() => void this.tick(), WATCH_MS); this.timer.unref?.();
+  }
+  startWatchdog() {
+    this.watchdogActive = true;
+    this.syncWatchdog();
   }
   async tick() {
     try {
       const settings = pool.read(this.dataDir);
+      if (!settings.host?.enabled && !settings.client?.enabled) { this.syncWatchdog(); return; }
       if (settings.host?.enabled) {
         const bound = this.gateway.server?.listening ? this.gateway.host : '';
         const lost = bound && bound !== '127.0.0.1' && !pool.localAddresses().includes(bound);
@@ -207,6 +221,6 @@ class LanPoolService {
     return { ok: true, enabled: !!host.enabled, health: this.hostHealth(), address: pool.publicSettings(this.dataDir).host.addresses?.[0] || '',
       modelReady: this.proxyService.state === 'running', stats, quota };
   }
-  async stop() { if (this.timer) clearInterval(this.timer); this.timer = null; this.gateway.stats.flush(); await this.gateway.stop(); }
+  async stop() { this.watchdogActive = false; if (this.timer) clearInterval(this.timer); this.timer = null; this.gateway.stats.flush(); await this.gateway.stop(); }
 }
 module.exports = { LanPoolService };

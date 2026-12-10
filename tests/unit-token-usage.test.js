@@ -228,3 +228,50 @@ test('DSH：没有缓存命中（不带 cacheReadTokens）的请求也计入；�
     assert.deepEqual(rows.map(x => x[1]), ['deepseek-v4.1-pro']);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('包4#11 关闭态与回归：新装无账本时 start() 0 定时器 0 首扫，首次打开 Token 页触发 sync 后激活定时；已有账本照旧定时', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-optin-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const origSetTimeout = global.setTimeout;
+  const origSetInterval = global.setInterval;
+  let timeouts = 0, intervals = 0;
+  global.setTimeout = (...a) => { timeouts += 1; return origSetTimeout(...a); };
+  global.setInterval = (...a) => { intervals += 1; return origSetInterval(...a); };
+  t.after(() => { global.setTimeout = origSetTimeout; global.setInterval = origSetInterval; });
+
+  let scans = 0;
+  const fresh = new TokenUsageService({
+    dataDir: dir, homeDir: dir, now: () => NOW,
+    runScan: async () => { scans += 1; return { days: { '2026-12-06': [['codeagent', 'm', 'personal', 10, 0, 0, 5]] }, files: 1, errors: 0 }; },
+    logger: { warn() {} },
+  });
+  t.after(() => fresh.dispose());
+
+  // 1) 新装无账本：start() 不挂定时、不排 3 分钟首扫
+  fresh.start();
+  assert.equal(timeouts, 0, '新装不排 3 分钟首扫 setTimeout');
+  assert.equal(intervals, 0, '新装未打开 Token 页前不挂 10 分钟定时');
+  assert.equal(fresh.timers.length, 0);
+  assert.equal(scans, 0);
+
+  // 2) 用户首次打开 Token 页触发 token-usage:sync：立即首扫并激活 10 分钟定时检查
+  await fresh.sync('manual');
+  assert.equal(scans, 1);
+  assert.equal(intervals, 1, '首扫后激活定时巡检');
+  assert.equal(fresh.timers.length, 1);
+  fresh.dispose();
+
+  // 3) 已有账本（老用户或已首扫）：重启后 start() 照常挂起定时检查
+  timeouts = 0; intervals = 0;
+  const existing = new TokenUsageService({
+    dataDir: dir, homeDir: dir, now: () => NOW,
+    runScan: async () => ({ days: {}, files: 0, errors: 0 }),
+    logger: { warn() {} },
+  });
+  t.after(() => existing.dispose());
+  existing.start();
+  assert.equal(timeouts, 1);
+  assert.equal(intervals, 1);
+  assert.equal(existing.timers.length, 2);
+});

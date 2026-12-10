@@ -38,6 +38,7 @@ function mergeSnapshotPartials(state, prev) {
         attemptId: attempt.attemptId,
         providerTurnId: attempt.providerTurnId || null,
         reason: attempt.reason || attempt.recoveryReason || null,
+        waitingReadySince: Number(attempt.waitingReadySince) || null,
         failure: attempt.failure || null,
         approvalPending: attempt.approvalPending === true,
       };

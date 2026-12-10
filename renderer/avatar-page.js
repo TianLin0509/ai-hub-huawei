@@ -200,24 +200,29 @@ ${data?.reason || ''}`);
   // R34（2026-11-24）：读过的名单先显示（主进程按账号缓存，stale = 当天快照还没出来、显示的是上次的），后台继续刷新；
   // 正在读时写「正在读取…」，超时或出错写原因并给「重试」。
   // targetsSeq：每次读取自增，过期的返回（切页签、点重试后旧请求才回来）直接丢掉，不覆盖新状态。
-  let targetsTimer = null, targetsTries = 0, targetsLoading = false, targetsFailed = '', targetsSeq = 0;
+  // targetsNote：用户点「重新读取」后的一行终态（读到几个群、何时读的或失败原因），显示在搜不到提示旁。
+  let targetsTimer = null, targetsTries = 0, targetsLoading = false, targetsFailed = '', targetsSeq = 0, targetsNote = '';
   const stopTargets = () => { clearTimeout(targetsTimer); targetsTimer = null; targetsSeq++; targetsLoading = false; };
   const TARGETS_TIMEOUT_MS = 20000;
-  async function loadTargets(retry = false) {
+  async function loadTargets(retry = false, { force = false } = {}) {
     clearTimeout(targetsTimer); targetsTimer = null;
     const seq = ++targetsSeq;
     if (!retry) targetsTries = 0;
+    if (force) targetsNote = '';
     targetsLoading = true;
     if (!retry) render();
     let timer = null;
     try {
       const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`读取超时（${TARGETS_TIMEOUT_MS / 1000} 秒没有结果）`)), TARGETS_TIMEOUT_MS); });
-      const next = await Promise.race([call('targets'), timeout]);
+      const next = await Promise.race([call('targets', force ? { force: true } : {}), timeout]);
       if (seq !== targetsSeq) return;
       targets = next; targetsFailed = '';
+      if (force && next?.refreshError) targetsNote = `重新读取没成功：${next.refreshError}；先显示已有的 ${(next?.groups || []).length} 个群`;
+      else if (force) targetsNote = `已重新读取（${hhmm(Date.now())}），共 ${(next?.groups || []).length} 个群${next?.stale && next?.reasonKind && next.reasonKind !== 'waiting' ? `；WeLink 没读成：${next.reason}` : ''}`;
     } catch (e) {
       if (seq !== targetsSeq) return;
       targetsFailed = e.message || '读群列表出错';
+      if (force) targetsNote = `重新读取没成功：${targetsFailed}`;
       targets = { groups: targets?.groups || [], people: targets?.people || [], ready: !!(targets?.groups?.length || targets?.people?.length), stale: !!targets?.groups?.length || !!targets?.people?.length, at: targets?.at || 0, reason: targetsFailed };
     } finally { clearTimeout(timer); if (seq === targetsSeq) targetsLoading = false; }
     if (!page || page.hidden) return;
@@ -536,7 +541,8 @@ ${data?.reason || ''}`);
     const dups = findDuplicateNames([...(a[field] || []), ...(options || [])].filter(x => x && x.type !== 'group').map(x => [x.id, x.name]));
     return `<label class="avx-lb">${title}</label><div class="avx-chips">${a[field].slice(0, 6).map(x => `<span class="avx-pk on"${dupTitleAttr(x.name, x.id, x.type !== 'group' && (x.nameDuplicate || dups.has(x.name)))}>${esc(x.name)}<button class="avx-x" data-av="chip-del" data-f="${field}" data-id="${esc(x.id)}" aria-label="移除">×</button></span>`).join('')}${a[field].length > 6 ? `<span class="avx-m">等 ${a[field].length} 个</span>` : ''}<select class="avx-in sm" data-chg="chip-add" data-f="${field}"><option value="">添加…</option>${options.filter(o => !a[field].some(x => x.id === o.id)).map(o => `<option value="${esc(o.id)}"${dupTitleAttr(o.name, o.id, o.type !== 'group' && (o.nameDuplicate || dups.has(o.name)))}>${esc(o.name)}</option>`).join('')}</select></div>`;
   }
-  const pickRows = st => { const q = st.q.trim().toLowerCase(); return q ? st.rows.filter(x => String(x.name || '').toLowerCase().includes(q) || (x.type === 'user' && String(x.id || '').toLowerCase().includes(q))) : st.rows; };
+  // 群也能按群号搜（与分身页其他选群入口一致）；人只按名字和工号。
+  const pickRows = st => { const q = st.q.trim().toLowerCase(); return q ? st.rows.filter(x => String(x.name || '').toLowerCase().includes(q) || String(x.id || '').toLowerCase().includes(q)) : st.rows; };
   // 群太多时靠搜索找：输入框只改列表那一块，不整页重画（中文输入法拼字时整页重画会打断输入）。
   function pickerBody(key) {
     const st = pickers[key]; if (!st) return '';
@@ -545,12 +551,16 @@ ${data?.reason || ''}`);
     const pg = paginate(rows, st.page, key === 'scope-skip' ? 8 : PICK_SIZE); st.page = pg.at;
     const on = id => st.chosen.some(t => t.id === id);
     const pills = pg.rows.map(x => `<button class="avx-pk ${on(x.id) ? 'on' : ''}" data-av="${st.op}" data-id="${esc(x.id)}" data-n="${esc(x.name)}" data-ty="${x.type}" title="${esc(cellTitle(x.name, x.id, x.type === 'user' && (x.nameDuplicate || dups.has(x.name))))}">${on(x.id) ? '✓ ' : ''}${esc(x.name)}${x.type === 'user' ? '<small>私聊</small>' : ''}${x.atMe ? `<small>@我 ${x.atMe}</small>` : ''}</button>`).join('');
-    const empty = !st.rows.length ? `<span class="avx-m">${esc(noGroupsText())}</span>${!targetsLoading && (targetsFailed || targets?.reason) ? ' <button class="avx-btn s" data-av="targets-retry">重试</button>' : ''}` : `<span class="avx-m">没找到名字里带「${esc(st.q.trim())}」的，换个词试试</span>`;
+    const empty = !st.rows.length ? `<span class="avx-m">${esc(noGroupsText())}</span>${!targetsLoading && (targetsFailed || targets?.reason) ? ' <button class="avx-btn s" data-av="targets-retry">重试</button>' : ''}` : `<span class="avx-m" data-pick-miss>${esc(pickMissText(st.q.trim(), st.rows.some(x => x.type === 'user')))}</span>${targetsLoading ? ' <span class="avx-m" data-pick-loading>正在重新读取…</span>' : ` <button class="avx-btn s" data-av="targets-retry" data-force="1">${targetsNote.startsWith('重新读取没成功') ? '重试' : '重新读取'}</button>${targetsNote ? ` <span class="avx-m" data-pick-note>${esc(targetsNote)}</span>` : ''}`}`;
     const pager = pg.pages > 1 ? `<div class="avx-line mt"><span class="avx-m">${q ? `找到 ${rows.length} 个，` : ''}第 ${pg.at + 1} / ${pg.pages} 页</span><button class="avx-btn s" data-av="pick-page" data-key="${key}" data-d="-1" ${pg.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="pick-page" data-key="${key}" data-d="1" ${pg.at < pg.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : '';
     // 群多时一键批量：只作用于当前搜索出来的这些（跨页），不动搜索之外已选的。
     const hit = rows.filter(x => on(x.id)).length;
     const bulk = rows.length > 1 ? `<div class="avx-line mt"><span class="avx-m">${q ? `搜到的 ${rows.length} 个里` : `共 ${rows.length} 个，`}已选 ${hit} 个</span>${[['all', q ? '全选搜到的' : '全选'], ['none', q ? '取消搜到的' : '取消全选'], ['invert', '反选']].map(([m, n]) => `<button class="avx-btn s" data-av="pick-bulk" data-key="${key}" data-m="${m}">${n}</button>`).join('')}</div>` : '';
     return `${bulk}<div class="avx-chips">${pills || empty}</div>${pager}`;
+  }
+  // 搜不到时说清原因和下一步：名单是本机已同步过的群（最近会话 + 长期档案），不用先在群里发消息，但这个群得先同步到本机。
+  function pickMissText(q, withPeople = false) {
+    return `没找到名字或群号带「${q}」的。这里列的是本机已同步过的${withPeople ? '群和人' : '群'}，不需要你在群里发过消息；该群可能还没同步到本机：群里有新消息后助理会自动同步（通常几分钟），再点「重新读取」；也可以换个关键词。`;
   }
   function picker(key, rows, chosen, op, placeholder = '搜索群名或人名') {
     const st = pickers[key] || (pickers[key] = { q: '', page: 0 });
@@ -566,7 +576,7 @@ ${data?.reason || ''}`);
   const suggestedFor = (skip = []) => (targets?.suggested || []).filter(x => !skip.some(y => y.id === x.id)).slice(0, 3);
   // 「全部」类范围：写清现在实际盯了哪些（最近的群和私聊都在内），给一键改成只盯几个。
   function wideNote(a, groups, people) {
-    const skip = a.skip || [], inG = groups.filter(x => !skip.some(y => y.id === x.id)).length, inP = people.filter(x => !skip.some(y => y.id === x.id)).length;
+    const skip = a.skip || [], inG = groups.filter(x => !x.synced && !skip.some(y => y.id === x.id)).length, inP = people.filter(x => !skip.some(y => y.id === x.id)).length;
     const what = a.kind === 'groups' ? `全部群（最近的 ${inG} 个群都在内）` : a.kind === 'dm' ? `全部私聊（最近的 ${inP} 个私聊都在内）` : `全部会话（最近的 ${inG} 个群、${inP} 个私聊都在内）`;
     const sug = suggestedFor(skip);
     return `<h3>现在盯的是</h3><p>${esc(what)}，新建的群和新联系人也会自动进来${skip.length ? `；不看：${esc(namesBrief(skip))}` : ''}。</p>
@@ -583,7 +593,7 @@ ${data?.reason || ''}`);
       ${a.kind === 'pick' ? `<table class="avx-t mt"><colgroup><col><col style="width:172px"><col style="width:104px"></colgroup><tr><th>目标</th><th>归属</th><th>动作</th></tr>${a.targets.length ? tpage.rows.map(t => `<tr><td title="${esc(cellTitle(t.name, t.id, t.type === 'user' && (t.nameDuplicate || tDups.has(t.name))))}">${esc(t.name)}</td><td title="${esc(a.owners[t.id]?.text)}">${esc(a.owners[t.id]?.text)}</td><td class="vis">${actionSelect(t.action, `data-chg="target-action" data-id="${esc(t.id)}"`)}</td></tr>`).join('') : '<tr><td colspan="3">在右侧勾选群或人</td></tr>'}</table>${tpage.pages > 1 ? `<div class="avx-line mt"><span class="avx-m">第 ${tpage.at + 1} / ${tpage.pages} 页，共 ${a.targets.length} 个</span><button class="avx-btn s" data-av="scope-page" data-d="-1" ${tpage.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="scope-page" data-d="1" ${tpage.at < tpage.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : ''}` : `<div class="avx-line mt"><span class="avx-m">这个范围里的动作</span><div class="w120">${actionSelect(a.action, 'data-chg="action"')}</div></div>`}</div>
       <div class="avx-card"><h3>听谁的</h3><label class="avx-line"><input type="checkbox" data-chg="at" ${a.atOnly ? 'checked' : ''}> 群里只响应 @我</label>${chips(a, 'only', '只听这些人（不选就是所有人）', people)}${chips(a, 'skip', '不看这些群或人', a.kind === 'pick' ? all.filter(x => !a.targets.some(t => t.id === x.id)) : all)}</div>
       <div class="avx-card grow tint scroll"><h3>这样设置后</h3><p>${esc(scopeSummary(a))}</p><p class="avx-m">Beta 阶段不会自动发言。人事、密码、审批类消息只提醒，不交给模型。</p></div></div>
-      <div class="avx-card" data-sc="pk">${a.kind === 'pick' ? `<h3>选要盯的群或人<small>已选 ${a.targets.length} 个，点一下增删</small></h3>${targetsBar()}${picker('scope', all, a.targets, 'scope-target')}` : wideNote(a, groups, people) + `<label class="avx-lb">不看的群（新进的群默认会看）</label>${picker('scope-skip', groups, a.skip || [], 'scope-skip', '搜索群名')}`}</div></div>`;
+      <div class="avx-card" data-sc="pk">${a.kind === 'pick' ? `<h3>选要盯的群或人<small>已选 ${a.targets.length} 个，点一下增删</small></h3>${targetsBar()}${picker('scope', all, a.targets, 'scope-target')}` : wideNote(a, groups, people) + `<label class="avx-lb">不看的群（新进的群默认会看）</label>${picker('scope-skip', groups, a.skip || [], 'scope-skip', '搜索群名或群号')}`}</div></div>`;
   }
   function context(a) {
     const people = targets?.people || [];
@@ -998,8 +1008,8 @@ ${data?.reason || ''}`);
     const seg = watch ? `<div class="avx-seg">${[['pick', '只盯选中的（推荐）'], ['all', '全部会话']].map(([k, n]) => `<button class="${wiz.kind === k ? 'on' : ''}" data-av="wiz-kind" data-k="${k}">${n}</button>`).join('')}</div>`
       : dual ? `<div class="avx-seg">${[['all', '全部，排除几个'], ['pick', '只看选中的群']].map(([k, n]) => `<button class="${wiz.kind === k ? 'on' : ''}" data-av="wiz-kind" data-k="${k}">${n}</button>`).join('')}</div>` : '';
     const seedNote = dual && !watch && wiz.kind === 'pick' ? `<p class="avx-m">只看你选中的群和人${wiz.seedCount ? `（先替你选上了最近 @过你、消息最多的 ${wiz.seedCount} 个群）` : ''}：选中的群里仍只处理 @我 的消息；之后新进的群默认不看。</p>` : watch && wiz.seeded && wiz.seedCount ? `<p class="avx-m">先替你选上了最近 @过你、消息最多的 ${wiz.seedCount} 个群，点一下增删，可以多选。</p>` : watch ? '<p class="avx-m">点一下选中，可以多选；群多就搜名字。</p>' : '';
-    const scopeHtml = need ? `<h3>${watch ? '盯哪几个群或人？' : '它管哪些群或人？'}</h3>${seg}${seedNote}${bar}${chosen}<label class="avx-lb">${wiz.tpl === 'qa' ? '最近的群' : '最近的群和人'}</label>${picker('wiz', wiz.tpl === 'qa' ? groups : [...groups, ...people], wiz.targets, 'wiz-target', wiz.tpl === 'qa' ? '搜索群名' : '搜索群名或人名')}`
-      : `<h3>它会管这些</h3>${seg}<div class="avx-q mt">${watch ? '全部会话。新建的群和新联系人自动包含。' : '所有私聊，以及群里 @我 的消息。之后新进的群也自动包含。'}</div>${bar}<label class="avx-lb">不想让它看的群（可选${wiz.skip.length ? `，已排除 ${wiz.skip.length} 个` : ''}）</label>${picker('wiz-skip', groups, wiz.skip, 'wiz-skip', '搜索群名')}`;
+    const scopeHtml = need ? `<h3>${watch ? '盯哪几个群或人？' : '它管哪些群或人？'}</h3>${seg}${seedNote}${bar}${chosen}<label class="avx-lb">${wiz.tpl === 'qa' ? '已同步的群' : '已同步的群和人'}</label>${picker('wiz', wiz.tpl === 'qa' ? groups : [...groups, ...people], wiz.targets, 'wiz-target', wiz.tpl === 'qa' ? '搜索群名或群号' : '搜索群名、群号或人名')}`
+      : `<h3>它会管这些</h3>${seg}<div class="avx-q mt">${watch ? '全部会话。新建的群和新联系人自动包含。' : '所有私聊，以及群里 @我 的消息。之后新进的群也自动包含。'}</div>${bar}<label class="avx-lb">不想让它看的群（可选${wiz.skip.length ? `，已排除 ${wiz.skip.length} 个` : ''}）</label>${picker('wiz-skip', groups, wiz.skip, 'wiz-skip', '搜索群名或群号')}`;
     return `<div class="avx-ov"><div class="avx-md">${title}<div class="avx-mb"><div class="avx-w2"><div>${scopeHtml}<p class="avx-m mt">${wiz.tpl === 'watch' ? '只提醒，不会替你发任何消息。' : '写好草稿后由你点发送，不会自动发言。'}</p></div>
       <div class="avx-card tint"><h3>已经替你配好</h3><div class="avx-li"><span>名字</span><small>${esc(wiz.name)}</small></div><div class="avx-li"><span>人设</span><small>${wiz.persona ? '你写的' : '从近期发言生成'}</small></div><div class="avx-li"><span>知识</span><small>${wiz.tpl === 'qa' ? '所选群的历史问答' : '最近的对话'}</small></div><div class="avx-li"><span>后端</span><small>${esc(gatewayOn()?.label || rows.find(r => r.id === wiz.account)?.label || '自动选择')}</small></div><button class="avx-btn s mt" data-av="wiz-adv">${wiz.adv ? '收起高级设置' : '高级设置'}</button>
       ${wiz.adv ? `<label class="avx-lb">名字</label><input class="avx-in" maxlength="30" data-wiz="name" value="${esc(wiz.name)}"><label class="avx-lb">前缀（🤖 保留，留空用默认）</label><input class="avx-in" maxlength="20" data-wiz="prefix" value="${esc(wiz.prefix)}"><label class="avx-lb">人设（留空自动生成）</label><textarea class="avx-ta" rows="2" data-wiz="persona">${esc(wiz.persona)}</textarea><label class="avx-lb">账号</label><select class="avx-in" data-chg="wiz-account">${rows.filter(r => r.usable && !r.gateway).map(r => `<option value="${esc(r.id)}" ${wiz.account === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select>` : ''}</div></div></div>
@@ -1061,7 +1071,7 @@ ${data?.reason || ''}`);
     if (op.startsWith('try-')) { await tryAct(op, b); return; }
     if (op === 'item') { itemSel[b.dataset.k] = b.dataset.id; render(); return; }
     if (op.startsWith('fix-') || op.startsWith('retarget-') || op === 'not-me' || op.startsWith('learn-')) { await fixAct(op, b); return; }
-    if (op === 'targets-retry') { void loadTargets(); return; }
+    if (op === 'targets-retry') { void loadTargets(false, { force: b.dataset.force === '1' }); return; }
     if (op === 'new') { startWizard(); return; }
     if (op === 'tpl') { if (wiz) { const keep = wiz; startWizard(b.dataset.t); wiz.account = keep.account; } else startWizard(b.dataset.t); return; }
     if (op === 'wiz-close') { wiz = null; if (!['scope', 'ctx'].includes(tab)) stopTargets(); render(); return; }

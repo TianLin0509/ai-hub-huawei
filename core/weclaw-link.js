@@ -9,6 +9,15 @@ const path = require('node:path');
 
 const PROVIDER_ID = 'myprovider_hubh';
 const PROVIDER_NAME = 'AI HUB-H（CodeAgent 公司模型）';
+// 免费模型线路（2026-12-10，C12）：没有 CodeAgent 模型权限、只领了免费 key 的同事，员工助手改走本机反代的 API 网关会话（Key 带 __gw）。
+const GATEWAY_PROVIDER_NAME = 'AI HUB-H（免费模型 / API 网关）';
+const GATEWAY_CONTEXT = 128000;
+// 网关推理模型（GLM / DeepSeek）思考量大：16K 在黄区夜测 12 次里截断 9 次，与 DSH、Claude 网关线路和反代上限一致取 32K。
+const GATEWAY_OUTPUT = 32768;
+// 签名初始化的其他失败（60 秒超时、CodeAgent 崩溃、没登录或登录过期）只是暂时用不了，不算没权限，不自动切（页面旁边给按钮）。
+const NO_PERMISSION = /CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/;
+// 没装 CodeAgent（新人常见）：同样用不了公司模型，但只在有 w3 领来的免费 key 时自动切。
+const CODEAGENT_MISSING = /公司模型暂时用不了：这台电脑上没找到 CodeAgent/;
 const AGENT_PORTS = [3008, 8003];
 const AGENT_HOSTS = ['localhost', '[::1]', '127.0.0.1'];
 const MODELS_PATH = '/v1/config/opencode/global/models';
@@ -161,8 +170,8 @@ function readState(dataDir) {
     const raw = JSON.parse(fs.readFileSync(statePath(dataDir), 'utf8'));
     return { enabled: raw.enabled === true, allowPool: raw.allowPool === true, port: Number(raw.port) || 0,
       appliedAt: Number(raw.appliedAt) || 0, models: Array.isArray(raw.models) ? raw.models.filter(m => typeof m === 'string') : [],
-      pendingRemove: raw.pendingRemove === true };
-  } catch { return { enabled: false, allowPool: false, port: 0, appliedAt: 0, models: [], pendingRemove: false }; }
+      pendingRemove: raw.pendingRemove === true, ...routeFields(raw) };
+  } catch { return { enabled: false, allowPool: false, port: 0, appliedAt: 0, models: [], pendingRemove: false, route: '', routeBy: '', gatewayId: '' }; }
 }
 function writeState(dataDir, state) {
   fs.mkdirSync(dataDir, { recursive: true });
@@ -171,24 +180,77 @@ function writeState(dataDir, state) {
   fs.renameSync(tmp, file);
 }
 
-function apiKey(masterKey, allowPool) { return `${masterKey}.${SESSION_TAG}${allowPool ? '' : PIN_PERSONAL}`; }
+// 线路：route '' = 自动（有权限走公司模型，没权限且有免费 key 时自动改走免费模型）、'codeagent'、'gateway'；
+// routeBy 'auto' | 'user'（用户点过就不再自动改）；gatewayId 是用哪个 API 源（'default' 或命名源 id）。
+const GATEWAY_ID = /^[a-z0-9_]{1,24}$/;
+function routeFields(raw = {}) {
+  return { route: ['codeagent', 'gateway'].includes(raw.route) ? raw.route : '', routeBy: ['auto', 'user'].includes(raw.routeBy) ? raw.routeBy : '',
+    gatewayId: GATEWAY_ID.test(String(raw.gatewayId || '')) ? String(raw.gatewayId) : '' };
+}
+function noPermission(message) { return NO_PERMISSION.test(String(message || '')); }
+function codeagentMissing(message) { return CODEAGENT_MISSING.test(String(message || '')); }
 
-/** 员工助手配置里的模型表：id → 显示名、上下文、是否推理。 */
-function providerModels(models) {
+/**
+ * 这次该走哪条线路（纯函数，单测用）。state：readState；proxy：{ state, message }；gateway：可用的免费模型 / API 源（null = 没有）。
+ * 返回 { kind: 'codeagent'|'gateway', gatewayId, auto }，auto=true 表示「刚判定没权限、要记下改走免费模型」。
+ */
+function pickRoute(state = {}, proxy = {}, gateway = null) {
+  // 之前选的 API 源被停用或删除：先走公司模型，不悄悄换成别的源；页面提示重新选（lost）。
+  if (state.route === 'gateway') return gateway ? { kind: 'gateway', gatewayId: gateway.id, auto: false } : { kind: 'codeagent', gatewayId: '', auto: false, lost: true };
+  if (state.route === 'codeagent' || state.routeBy === 'user') return { kind: 'codeagent', gatewayId: '', auto: false };
+  // 自动切只用 w3 领来的免费源：只有部门付费 / 自有 API 源时不替用户花那份额度，页面给按钮、写明源名。
+  const cannotUse = proxy?.state === 'not-ready' && (noPermission(proxy.message) || codeagentMissing(proxy.message));
+  if (gateway?.free && cannotUse) return { kind: 'gateway', gatewayId: gateway.id, auto: true };
+  return { kind: 'codeagent', gatewayId: '', auto: false };
+}
+
+function apiKey(masterKey, allowPool, gatewayId = '') {
+  // 网关会话的标识与 core/company-model-proxy.js sessionKey 同一写法：默认源 __gw，命名源 __gw_<id>（反代 server.mjs parseTag）。
+  if (gatewayId) return `${masterKey}.${SESSION_TAG}__gw${gatewayId === 'default' ? '' : '_' + gatewayId}`;
+  return `${masterKey}.${SESSION_TAG}${allowPool ? '' : PIN_PERSONAL}`;
+}
+
+/** 员工助手配置里的模型表：id → 显示名、上下文、是否推理。gateway=true 时上下文缺省 128K、输出 32K（网关目录没有输出上限）。 */
+function providerModels(models, { gateway = false } = {}) {
   const out = {};
   for (const m of models || []) {
     if (!m || !m.id || out[m.id]) continue;
     out[m.id] = { name: `HUB-H · ${m.label || m.id}`, tool_call: true, reasoning: !!m.thinking,
-      limit: { context: m.contextWindow > 0 ? m.contextWindow : 200000, output: m.output > 0 ? m.output : 32768 },
+      limit: { context: m.contextWindow > 0 ? m.contextWindow : (gateway ? GATEWAY_CONTEXT : 200000), output: m.output > 0 ? m.output : (gateway ? GATEWAY_OUTPUT : 32768) },
       modalities: { input: ['text'], output: ['text'] } };
   }
   return out;
 }
-function buildProvider({ port, key, models, allowPool = false }) {
+function buildProvider({ port, key, models, allowPool = false, gatewayId = '' }) {
   if (!(port > 0) || !key) throw new Error('HUB-H 公司模型代理还没准备好');
-  return { [PROVIDER_ID]: { name: PROVIDER_NAME, npm: '@ai-sdk/openai-compatible',
-    options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: apiKey(key, allowPool), modelOrigin: 'internal', timeout: 600000, chunkTimeout: 180000 },
-    models: providerModels(models) } };
+  return { [PROVIDER_ID]: { name: gatewayId ? GATEWAY_PROVIDER_NAME : PROVIDER_NAME, npm: '@ai-sdk/openai-compatible',
+    options: { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: apiKey(key, allowPool, gatewayId), modelOrigin: 'internal', timeout: 600000, chunkTimeout: 180000 },
+    models: providerModels(models, { gateway: !!gatewayId }) } };
+}
+
+/**
+ * 员工助手能用的免费模型 / API 源：已启用、配好 Key、至少有一个对话模型的源。
+ * 指定了 wanted 就只认它（停用或删除了返回 null，不串到别的源）；没指定时 w3 领来的免费源优先，再默认源，再第一个。
+ * 只写对话模型（生图、视频、语音的去掉），上下文按网关目录的值。没有可用源返回 null。
+ */
+function pickGatewaySource(dataDir, wanted = '', { sources = require('./api-sources'), proxyModels = require('./company-model-proxy') } = {}) {
+  let list = [];
+  try { list = sources.enabledSources(dataDir).filter(s => s && s.keySet && !s.anthropicOnly); } catch { return null; }
+  const view = s => {
+    const nonChat = new Set((s.nonChatModels || []).map(x => x && x.id));
+    const ids = (proxyModels.gatewayShownIds(dataDir, s.id) || []).filter(id => id && !nonChat.has(id));
+    if (!ids.length) return null;
+    const context = new Map((proxyModels.gatewayModels(dataDir, s.id) || []).map(m => [m.id, m.input]));
+    return { id: s.id, label: s.label || '', free: s.origin === 'ascend-free', defaultModel: ids.includes(s.model) ? s.model : ids[0],
+      models: ids.map(id => ({ id, label: id, contextWindow: Number(context.get(id)) || GATEWAY_CONTEXT })) };
+  };
+  if (wanted) { const s = list.find(x => x.id === wanted); return s ? view(s) : null; }
+  const rank = s => (s.origin === 'ascend-free' ? 0 : 2) + (s.id === 'default' ? 0 : 1);
+  for (const s of list.map((x, i) => [x, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(p => p[0])) {
+    const v = view(s);
+    if (v) return v;
+  }
+  return null;
 }
 
 async function request(fetchImpl, url, { method = 'GET', body, timeoutMs = 5000 } = {}) {
@@ -436,6 +498,6 @@ async function probeModel({ fetchImpl = fetch, port, key, model, now = () => Dat
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { PROVIDER_ID, PROVIDER_NAME, PIN_PERSONAL, INSTALL_CACHE_FILE, setInstallCacheDir, installCachePath, readCachedInstall, writeCachedInstall, installPaths, findInstall, locateInstall, installCandidates, resetLocated, EXE_NAME, LOCATE_SCRIPT, readState, writeState, statePath,
+module.exports = { PROVIDER_ID, PROVIDER_NAME, GATEWAY_PROVIDER_NAME, PIN_PERSONAL, noPermission, codeagentMissing, pickRoute, pickGatewaySource, routeFields, INSTALL_CACHE_FILE, setInstallCacheDir, installCachePath, readCachedInstall, writeCachedInstall, installPaths, findInstall, locateInstall, installCandidates, resetLocated, EXE_NAME, LOCATE_SCRIPT, readState, writeState, statePath,
   apiKey, providerModels, buildProvider, findAgentBase, describeLinked, readLinked, readProvider, matchesExpected, applyProvider, toggleProvider, removeProvider,
   readModels, readHealth, compareVersions, compareRelease, canonicalVersion, isNewerVersion, readRegistryVersions, upgradeCacheDir, findDownloadedInstaller, readInstalledVersion, readFileVersion, normalizeFileVersion, pickInstalledVersion, resetFileVersionCache, probeModel };

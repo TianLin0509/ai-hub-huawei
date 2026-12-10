@@ -114,6 +114,8 @@ function menuHtml() {
     + `<button type="button" class="reply-copy-item" data-reply-copy="image" title="${escapeAttr(t('把这一段按界面样式复制成图片'))}">${escapeAttr(t('复制为图片'))}</button>`
     + `<button type="button" class="reply-copy-item" data-reply-copy="markdown" title="${escapeAttr(t('复制这一段的 Markdown 原文'))}">${escapeAttr(t('复制为 Markdown'))}</button>`
     + `<button type="button" class="reply-copy-item" data-reply-copy="html" title="${escapeAttr(t('带格式复制，贴进聊天软件、邮件、Word 保留加粗、表格和列表'))}">${escapeAttr(t('复制为 HTML'))}</button>`
+    + `<button type="button" class="reply-copy-item reply-export-item" data-reply-copy="export-md" title="${escapeAttr(t('把这一段存成 .md 文件，选保存位置'))}">${escapeAttr(t('导出为 Markdown 文件'))}</button>`
+    + `<button type="button" class="reply-copy-item" data-reply-copy="export-html" title="${escapeAttr(t('把这一段存成能直接用浏览器打开的网页文件'))}">${escapeAttr(t('导出为 HTML 文件'))}</button>`
     + '</div></details></div></div>';
 }
 
@@ -339,6 +341,60 @@ async function copyAs(format, { el, captureEl, markdown, copyText, shownBtn, not
   }
 }
 
+// ---------- 导出这一条为文件（2026-12-11，用户原话：「只想单独只导出一个答案」） ----------
+// 内容口径与「复制为 Markdown / 复制为 HTML」相同；保存走整会话导出的同一个 IPC（session-export:save：选位置对话框、默认放会话工作目录、原子写入）。
+const pad2 = value => String(value).padStart(2, '0');
+function replyExportFileName(markdown, format, now = new Date()) {
+  const first = String(markdown || '').split('\n').map(line => line.replace(/^[\s#>*\-+`|]+/, '').replace(/[*_`#[\]()|]/g, '').trim()).find(Boolean) || '';
+  const clean = first.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 30).replace(/[. ]+$/, '');
+  const base = !clean || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(clean) ? '回答' : clean;
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+  return `${stamp}-${base}.${format === 'html' ? 'html' : 'md'}`;
+}
+function replyHtmlDocument(bodyHtml, title) {
+  const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title || '回答')}</title></head>`
+    + `<body style="margin:0;background:#f6f7f9;"><main style="max-width:860px;margin:24px auto;padding:20px 28px;background:#fff;border:1px solid #e3e6ea;border-radius:8px;">${bodyHtml}</main></body></html>\n`; // theme-ok 导出给浏览器看的固定浅色
+}
+
+// 进度与结果写在看得见的「复制」按钮上（与复制同一个状态机）：导出中… → 已导出 / 已取消 / 导出失败；成功另给一行带路径的提示。
+async function exportReply(format, { el, markdown, save, cwd = null, shownBtn, notify, now = () => new Date() }) {
+  const st = shownBtn ? buttonState(shownBtn) : null;
+  if (st?.busy) {
+    if (typeof notify === 'function') notify(translate('上一次操作还在进行，请稍候'), 'info');
+    return { ok: false, busy: true };
+  }
+  const done = (label, title = null, ms = 1800) => {
+    if (!st) return;
+    st.busy = false; shownBtn.removeAttribute('aria-busy');
+    showStatus(shownBtn, label, { title, ms });
+  };
+  if (st) { st.busy = true; shownBtn.setAttribute('aria-busy', 'true'); showStatus(shownBtn, '导出中…', { ms: 0 }); }
+  try {
+    const md = String(markdown() || '').trim();
+    if (!md) throw new Error(translate('这段没有可导出的文字'));
+    const html = format === 'html';
+    const name = replyExportFileName(md, format, now());
+    const content = html ? replyHtmlDocument(withFullStreamText(el, () => htmlOf(el)), name.replace(/\.html$/, '')) : md + '\n';
+    if (typeof save !== 'function') throw new Error(translate('这里不支持保存文件'));
+    const saved = await save({ suggestedName: name, cwd, content, format: html ? 'html' : 'md' });
+    if (saved?.canceled) { done('已取消', null, 1200); return { ok: true, canceled: true }; }
+    if (!saved?.ok) throw new Error(saved?.error || translate('文件没有写成功'));
+    done('已导出', saved.filePath);
+    if (typeof notify === 'function') notify(`${translate('已导出到')} ${saved.filePath}`, 'info');
+    return { ok: true, filePath: saved.filePath, content };
+  } catch (error) {
+    const reason = error?.message || String(error);
+    done('导出失败', `${translate('导出失败')}：${reason}`, 2800);
+    if (typeof notify === 'function') notify(`${translate('导出失败')}：${reason}`, 'error');
+    return { ok: false, error: reason };
+  }
+}
+
+function defaultSave(payload) {
+  return require('electron').ipcRenderer.invoke('session-export:save', payload);
+}
+
 // ---------- 下拉开合 ----------
 // 点外面、按 Esc 收起；同一时刻只开一个（卡片头的复制下拉、「更多」菜单与每段的下拉互斥）。
 const MENU_SELECTOR = '.card-actions-menu, .reply-copy-menu';
@@ -360,7 +416,7 @@ function closeMenusForEscape(doc) {
 }
 
 // 事件委托入口：命中组件里的按钮返回 true（调用方据此 stopPropagation）。
-function handleClick(event, { copyText, notify, doc, win }) {
+function handleClick(event, { copyText, notify, doc, win, save = defaultSave, getCwd = null }) {
   const button = event.target?.closest?.('[data-reply-copy]');
   if (!button) return false;
   const host = button.closest('[data-reply-copy-host]');
@@ -369,10 +425,17 @@ function handleClick(event, { copyText, notify, doc, win }) {
   const menu = button.closest('details.reply-copy-menu');
   if (menu) menu.open = false;
   const shownBtn = host.querySelector(':scope > .reply-copy .reply-copy-btn') || button;
+  const kind = button.dataset.replyCopy;
+  if (kind === 'export-md' || kind === 'export-html') {
+    let cwd = null;
+    try { cwd = typeof getCwd === 'function' ? getCwd(host) : null; } catch { cwd = null; }
+    void exportReply(kind === 'export-html' ? 'html' : 'md', { el: contentOf(host), markdown: () => markdownOf(host), save, cwd, shownBtn, notify });
+    return true;
+  }
   void copyAs(button.dataset.replyCopy, { el: contentOf(host), captureEl: host, markdown: () => markdownOf(host),
     copyText, shownBtn, notify, doc: doc || host.ownerDocument, win: win || host.ownerDocument?.defaultView });
   return true;
 }
 
 module.exports = { menuHtml, wrapBody, hostAttrs, rememberSource, sourceFor, sourceKey, contentOf, markdownOf, htmlOf, safeUrl,
-  stripSourceMarks, cardMarkdownSource, withFullStreamText, copyAs, handleClick, showStatus, closeMenusForClick, closeMenusForEscape, _pools: { slotPool, contentPool } };
+  stripSourceMarks, cardMarkdownSource, withFullStreamText, copyAs, exportReply, replyExportFileName, replyHtmlDocument, handleClick, showStatus, closeMenusForClick, closeMenusForEscape, _pools: { slotPool, contentPool } };

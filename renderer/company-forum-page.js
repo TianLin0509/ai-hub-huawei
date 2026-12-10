@@ -293,6 +293,8 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
   }
   async function startData() {
     if (!page || page.hidden) return;
+    // 打开帖子页时按需确认一次 w3 登录（不定时巡检；Cookie 未过期不开浏览器）。
+    void ipcRenderer.invoke('w3-login:ensure', { page: 'forum' }).catch(() => {});
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 15000);
     try { data = await call('ensure-today'); render(); } catch (error) { showMessage?.('帖子状态读取失败：' + error.message); }
   }

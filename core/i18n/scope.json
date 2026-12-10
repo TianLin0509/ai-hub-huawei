@@ -69,6 +69,7 @@
    "renderer/launch-f1-paste.js",
    "renderer/launch-f1-paste-examples.js",
    "renderer/meeting-create-modal.js",
+   "renderer/group-member-dialog.js",
    "renderer/onboarding.js",
    "renderer/hub-layout.js",
    "renderer/home-connect-hint.js",

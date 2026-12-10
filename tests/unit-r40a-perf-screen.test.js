@@ -176,7 +176,7 @@ test('公司版关掉多账号、额度条时不起出口核对与订阅额度�
   assert.match(scanner, /if \(usageShown\) \{\n\s*void claudeAccountRefresh\.tick\(\);\n\s*const codexRefresh/, '5 秒定时里的 Claude / Codex / Kimi 额度刷新受开关管');
   assert.match(scanner, /usageShown && \(!process\.env\.CLAUDE_HUB_HOME_DIR/, 'Antigravity 额度刷新受开关管');
   assert.match(scanner, /\n {4}refreshDeepSeekBalanceIfDue\(false\);/, 'DeepSeek 余额（首页低余额提醒）照旧');
-  assert.match(scanner, /void refreshTokenPlanUsage\(\)/, 'Token Plan 用量（自动改走 DeepSeek API）照旧');
+  assert.doesNotMatch(scanner, /refreshTokenPlanUsage|token-plan-usage/, '百炼 Token Plan 用量轮询已整块删除');
   assert.match(main, /const CLAUDE_QUOTA_HINT_REFRESH_MS = 5 \* 60_000;/, 'Claude 5h 提醒的低频刷新是 5 分钟');
   assert.match(scanner, /if \(!usageShown && !_claudeQuotaHintInterval\) \{\n\s*_claudeQuotaHintInterval = setInterval\(\(\) => \{ void claudeAccountRefresh\.tick\(\); \}, CLAUDE_QUOTA_HINT_REFRESH_MS\);/,
     '公司版保留 Claude 5h 提醒每 5 分钟一次的后台刷新');
