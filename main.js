@@ -4451,6 +4451,8 @@ try {
     // 2026-12-06 对齐上游版本：建会话可选后端（与组队成员同一集合、按公司策略过滤）、自动挂到负责人名下；同队发话走组队消息；关会话与侧栏「关闭」同一动作。
     listBackends: () => require('./main/team/backends').listTeamBackends({ config: getHubConfig(), dataDir: getHubDataDir() }),
     adoptHubChild: args => global.__teamService?.adoptHubChild?.(args) || { ok: false, reason: '组队服务没有启动' },
+    // 负责人树（hub tree、层数按树实时算、接管简报读进展卡）：整个组队服务交给 hub 命令。
+    team: () => global.__teamService || null,
     teamInvoke: (sid, action, args) => { if (!global.__teamService) throw Error('组队服务没有启动'); return global.__teamService.invoke(sid, action, args); },
     closeSession: (id, opts) => sessionManager.closeSessionRecoverably(id, opts),
     supportsRecoverable: s => require('./core/session-capabilities').supportsRecoverableSession(s),

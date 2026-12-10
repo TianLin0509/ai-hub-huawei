@@ -1338,6 +1338,15 @@
   "CodeAgent 30 秒没接下这条消息。常见原因：CodeAgent 还没登录，或公司网络拦住了它连账号服务": "CodeAgent didn't accept this message within 30 seconds. Common causes: CodeAgent isn't signed in yet, or the company network is blocking its account service",
   "重新发送": "Resend",
   "改用 Claude Code 继续": "Continue in Claude Code",
+  "新建负责人统筹所选": "New lead for selected",
+  "挂到负责人下面…": "Attach to a lead…",
+  "新建负责人统筹所选（{0} 个）": "New lead for selected ({0})",
+  "挂到负责人下面…（{0} 个）": "Attach to a lead… ({0})",
+  "子树里 {0} 个会话卡住（额度、出错或长时间没有输出）": "{0} sessions in this subtree are stuck (quota, errors or no output for a long time)",
+  "卡住 {0}": "Stuck {0}",
+  "子树里 {0} 个会话等用户拍板": "{0} sessions in this subtree await your decision",
+  "决策 {0}": "Decide {0}",
+  "（子树）": " (subtree)",
   "群聊 · {0} 名成员": "Group chat · {0} members",
   "群聊：{0} 个成员": "Group chat: {0} members",
   "在等：": "Waiting for: ",
@@ -1386,5 +1395,8 @@
   "待批准": "Pending",
   "已离队": "Left team",
   "共用": "Shared",
-  "等你拍板：": "Your call: "
+  "等你拍板：": "Your call: ",
+  "挂到负责人下面…（{0}）": "Attach to a lead… ({0})",
+  "所选会话不能进负责人树": "The selected sessions can't join a lead tree",
+  "终端、群聊成员、后台任务和助理类会话不进树": "Terminals, group-chat members, background tasks and assistant sessions can't join a lead tree"
 }

@@ -352,9 +352,11 @@ test('shipped instructions match current paths/CLI and contain no workstation or
   assert.match(text, /^---\r?\nname: company-team\r?\ndescription:/);
   assert.match(text, /CLAUDE_HUB_DATA_DIR/);
   assert.match(text, /\.ai-hub-community/);
-  assert.equal(bundled.TEAM_SKILL_VERSION, '0.9.1');
+  assert.equal(bundled.TEAM_SKILL_VERSION, '1.0.1');
   assert.match(text, /hub mate ask --to/);
-  assert.match(text, /v0\.9\.1/);
+  assert.match(text, /v1\.0/);
+  // 三三制多级协作（2026-12-10）：树命令、卡片模式身份、三档消息都写在说明书里。
+  for (const needle of ['hub tree show', 'hub tree attach', 'hub tree new-parent', '--hub-session', '--deliver', '--wake', '--note', '给用户看']) assert.ok(text.includes(needle), needle);
   // R58b：成员可用 Claude Code、Codex；说明书讲清 kind 怎么写、混编配方在哪。
   assert.match(text, /recommendedMix/);
   assert.match(text, /\| `claude` \| Claude Code \|/);
@@ -365,7 +367,7 @@ test('shipped instructions match current paths/CLI and contain no workstation or
   assert.match(text, /cmd \/c rmdir "<目录>\\node_modules"/);
   assert.match(text, /powershell\.exe -NoProfile -NonInteractive/);
   assert.match(text, /HUB_TEAM_PLAN_FILE/);
-  assert.ok(text.indexOf('& $teamCommand status') < text.indexOf('3. 写计划文件'));
+  assert.ok(text.indexOf('& $teamCommand status') > 0 && text.indexOf('& $teamCommand status') < text.indexOf('## 8. 招人'));
   const plans = [...text.matchAll(/```json\r?\n([\s\S]*?)```/g)].map(m => JSON.parse(m[1]));
   const mixed = plans.find(p => p.members?.some(m => /^deepseek/i.test(m.model || '')) && p.members.some(m => /^GLM/i.test(m.model || '')));
   assert.ok(mixed, 'the skill contains a concrete DeepSeek and GLM proposal');

@@ -93,6 +93,10 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
   const ask = info.ask ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
   // 告警是 Hub 自己生成的提示文字（如「上轮未完成：…」），照常翻译。
   const warn = info.warn ? `<div class="s2-warn">${escapeHtml(String(info.warn).slice(0, 160))}</div>` : '';
+  // 多级负责人树：五态 · 细分原因 · 等确认超时 · 一句话现状（一句话是原文，不翻译）。
+  const t = info.tree;
+  const tree = t ? '<div class="s2-tree">' + [t.state, t.detail, t.note].filter(Boolean).map(x => `<span>${escapeHtml(x)}</span>`).join('<span class="s2-dot">·</span>')
+    + (t.line ? `<span class="s2-dot">·</span><span data-i18n-skip>${escapeHtml(String(t.line).slice(0, 120))}</span>` : '') + '</div>' : '';
   // 角色（「成员 m1」「负责人 · 3 名成员」）各占一个节点才能整段命中词典；型号是原文不翻。
   const parts = [
     info.role ? `<span>${escapeHtml(info.role)}</span>${info.roleNote ? `<span>${escapeHtml(info.roleNote)}</span>` : ''}` : '',
@@ -100,7 +104,7 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
     info.when ? `<span>${escapeHtml(info.when)}</span>` : '',
   ].filter(Boolean);
   const meta = parts.length ? '<span class="s2-meta"><span class="s2-dot">·</span>' + parts.join('<span class="s2-dot">·</span>') + '</span>' : '';
-  return `<div class="s2-l2"><div class="s2-pg">${line}</div>${ask}${warn}<div class="s2-mt"><b class="s2-stn" data-s2="${escapeHtml(info.state || 'idle')}">${escapeHtml(stateName(info.state))}</b>${meta}${actionsHtml}</div></div>`;
+  return `<div class="s2-l2"><div class="s2-pg">${line}</div>${ask}${warn}${tree}<div class="s2-mt"><b class="s2-stn" data-s2="${escapeHtml(info.state || 'idle')}">${escapeHtml(stateName(info.state))}</b>${meta}${actionsHtml}</div></div>`;
 }
 
 /**
@@ -391,9 +395,16 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
     notify(`在启动中心建一个 CodeAgent 会话当负责人；建好后自动把所选 ${ids.length} 个会话挂到它下面`, 'info');
   }
   function openMultiMenu(ids, x, y, clear = clearSelection) {
+    // 多级负责人树（renderer/sidebar-tree-ops.js）装上时：新建负责人就地填标题与目标（team:create-parent），另有挂到负责人下、移到顶层。
+    const tree = win?.__sidebarTree;
+    const useTree = !!tree?.openFor && tree.canTree?.(ids);
+    const run = action => () => { clear(); tree.openFor(action, ids, { x, y }); };
     return showMiniMenu(doc, x, y, [
       { group: `已选 ${ids.length} 个会话` },
-      { label: `新建负责人统筹所选（${ids.length}）`, onClick: () => startLeadForSelection(ids) },
+      useTree ? { label: `新建负责人统筹所选（${ids.length}）`, onClick: run('tree-new-parent') }
+        : { label: `新建负责人统筹所选（${ids.length}）`, onClick: () => startLeadForSelection(ids) },
+      ...(useTree ? [{ label: `挂到负责人下面…（${ids.length}）`, onClick: run('tree-attach-to') }] : []),
+      ...(useTree && tree.hasParent?.(ids) ? [{ label: '移到顶层', onClick: run('tree-detach') }] : []),
       { label: '取消多选', onClick: () => clear() },
       { hint: '也可以把所选拖到某个 CodeAgent 会话上，挂到它下面' },
     ]);

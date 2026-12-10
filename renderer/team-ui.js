@@ -31,14 +31,47 @@
   async function refresh() {
     try { const r = await ipcRenderer.invoke('team:list'); if (r && r.ok) accept(r.result); }
     catch (e) { console.warn('[team-ui] 读取失败：', e && e.message); }
+    refreshTree();
+  }
+  // 多级负责人树（2026-12-10）：五态、一句话、细分原因由主进程 team:tree 给。
+  // 只在树有变化（team:changed）或树上某个会话的本地运行状态变了（noteLocalState）时重取，合并去抖；不轮询。
+  // 零怠速：一个组队都没有时不发任何 IPC。
+  const treeNodes = new Map();
+  const localStates = new Map();
+  let treeTimer = null, treeInFlight = false, treeAgain = false, treeSig = '';
+  async function refreshTree() {
+    if (!teams.size) { if (treeNodes.size) { treeNodes.clear(); treeSig = ''; rerender(); } return; }
+    if (treeInFlight) { treeAgain = true; return; }
+    treeInFlight = true;
+    try {
+      const r = await ipcRenderer.invoke('team:tree', {});
+      if (r && r.ok && Array.isArray(r.result)) {
+        const sig = JSON.stringify(r.result.map(n => n && [n.sid, n.parentSid, n.state5, n.detail, n.oneLine, n.waitNote, n.memberId]));
+        treeNodes.clear();
+        for (const n of r.result) if (n && n.sid) treeNodes.set(n.sid, n);
+        if (sig !== treeSig) { treeSig = sig; rerender(); }
+      }
+    } catch (e) { console.warn('[team-ui] 读取负责人树失败：', e && e.message); }
+    finally {
+      treeInFlight = false;
+      if (treeAgain) { treeAgain = false; scheduleTree(); }
+    }
+  }
+  function scheduleTree() {
+    if (typeof setTimeout !== 'function') { refreshTree(); return; }
+    if (treeTimer) clearTimeout(treeTimer);
+    treeTimer = setTimeout(() => { treeTimer = null; refreshTree(); }, 250);
   }
   ipcRenderer.on('team:changed', (_e, p) => {
     if (!p || !p.leadSid) return;
     if (p.team) teams.set(p.leadSid, p.team); else teams.delete(p.leadSid);
+    scheduleTree();
     rerender();
     if (modal && modal.dataset.leadSid === p.leadSid && !pendingPlan(p.leadSid)) closeModal();
   });
 
+  // 移到顶层（detached）或移到别的上级（moved）的旧成员记录只是历史，不再挂在原上级下面。
+  const left = m => !!m && m.status === 'dismissed' && (m.dismissReason === 'detached' || m.dismissReason === 'moved');
   const pendingPlan = leadSid => (teams.get(leadSid)?.plans || []).find(p => p.status === 'pending') || null;
   const sessionExists = (sessionMap, id) => !sessionMap || !sessionMap.get || !!sessionMap.get(id);
   // 侧栏每次重绘对每个会话都问一遍「是不是某个会议的成员」，原来每问一次就把所有会议翻一遍
@@ -61,7 +94,7 @@
     membersOf(leadSid, sessionMap, meetings) {
       const t = teams.get(leadSid);
       if (!t || !canNestTeam(leadSid, sessionMap, meetings)) return [];
-      return t.members.map(m => m.sid).filter(id => id && sessionExists(sessionMap, id));
+      return t.members.filter(m => !left(m)).map(m => m.sid).filter(id => id && sessionExists(sessionMap, id));
     },
     memberIdSet(sessionMap, meetings) {
       const set = new Set();
@@ -69,6 +102,47 @@
       return set;
     },
     isLead: leadSid => teams.has(leadSid),
+    // 主进程 team:tree 的节点 {sid, parentSid, depth, isLead, memberId, state5, rollup, oneLine, detail, …}；不在树上为 null。
+    // 本地组队名册已经不认它（刚移到顶层、刚解散）时不等重取，立刻不再当树上的会话画。
+    treeNode(sid) { const n = treeNodes.get(sid); return n && (teams.has(sid) || this.parentOf(sid)) ? n : null; },
+    hasTree: () => treeNodes.size > 0,
+    treeChildren(sid) { const out = []; for (const n of treeNodes.values()) if (n.parentSid === sid && n.sid !== sid) out.push(n.sid); return out; },
+    refreshTree,
+    // 侧栏每轮渲染报一次树上会话的本地运行状态；某个会话从「在跑」变「空闲」这类变化不会触发 team:changed，
+    // 状态真变了才去抖重取一次树（事件驱动，不轮询）。不在树上的会话直接忽略。
+    noteLocalState(sid, state) {
+      if (!treeNodes.has(sid)) return;
+      const prev = localStates.get(sid);
+      localStates.set(sid, state);
+      if (prev !== undefined && prev !== state) scheduleTree();
+    },
+    // 整棵子树（不含自己），按层序；seen 防坏数据成环。sessionMap 给了就只算还在的会话。
+    descendantsOf(leadSid, sessionMap, meetings) {
+      const out = [], seen = new Set([leadSid]), queue = [leadSid];
+      while (queue.length) {
+        const id = queue.shift();
+        const kids = sessionMap ? this.membersOf(id, sessionMap, meetings) : (teams.get(id)?.members || []).filter(m => !left(m)).map(m => m.sid).filter(Boolean);
+        for (const k of kids) if (!seen.has(k)) { seen.add(k); out.push(k); queue.push(k); }
+      }
+      return out;
+    },
+    // 直属上级（没有就是顶层）。口径同 membersOf：交付后离队休眠的成员仍挂在原上级下，只有移到顶层 / 移走的不算。
+    parentOf(sid) {
+      for (const t of teams.values()) if ((t.members || []).some(m => m.sid === sid && !left(m))) return t.leadSid;
+      return null;
+    },
+    // 从顶层负责人往下的祖先链（不含自己），最多 8 层防环。
+    ancestorsOf(sid) {
+      const out = [];
+      for (let p = this.parentOf(sid); p && out.length < 8 && !out.includes(p) && p !== sid; p = this.parentOf(p)) out.unshift(p);
+      return out;
+    },
+    depthOf(sid) { return this.ancestorsOf(sid).length + 1; },
+    heightOf(sid, seen = new Set()) {
+      if (seen.has(sid)) return 1; seen.add(sid);
+      const kids = (teams.get(sid)?.members || []).filter(m => m.sid && !left(m)).map(m => m.sid);
+      return 1 + Math.max(0, ...kids.map(k => this.heightOf(k, seen)));
+    },
     isCollapsed: leadSid => collapsedTeams.has(leadSid),
     setCollapsed(leadSid, collapsed) {
       if (collapsed) collapsedTeams.add(leadSid); else collapsedTeams.delete(leadSid);
@@ -79,17 +153,25 @@
       for (const t of teams.values()) if (this.membersOf(t.leadSid, sessionMap, meetings).includes(sid)) return t.leadSid;
       return null;
     },
+    // 同一会话在多队有记录（被移动过）时取还在队的那条，编号才对得上现在的上级。
     memberInfo(sid) {
-      for (const t of teams.values()) { const m = t.members.find(x => x.sid === sid); if (m) return m; }
-      return null;
+      let found = null;
+      for (const t of teams.values()) for (const m of t.members || []) {
+        if (!m || m.sid !== sid || left(m)) continue;
+        if (!found || (found.status === 'dismissed' && m.status !== 'dismissed')) found = m;
+      }
+      return found;
     },
     signature(id, sessionMap, meetings) {
       const t = teams.get(id);
-      if (t) return 'L' + t.members.map(m => m.sid + m.status).join(',')
+      const n = treeNodes.get(id);
+      // 树节点的五态、细分与一句话进签名：后端推来新树时侧栏不走「没变化」的捷径。
+      const tree = n ? '|T' + [n.state5, n.detail, n.oneLine, n.waitNote, this.treeChildren(id).join(',')].join('|') : '';
+      const mine = this.memberInfo(id);
+      if (t) return 'L' + (mine ? mine.memberId + mine.status : '') + t.members.map(m => m.sid + m.status + (m.dismissReason || '')).join(',')
         + ':' + this.membersOf(id, sessionMap, meetings).join(',') + (pendingPlan(id) ? ':P' : '')
-        + (this.isCollapsed(id) ? ':C' : ':E');
-      const m = this.memberInfo(id);
-      return m ? 'M' + m.memberId + m.status : '';
+        + (this.isCollapsed(id) ? ':C' : ':E') + tree;
+      return mine ? 'M' + mine.memberId + mine.status + tree : tree;
     },
     // 会话栏 S2：折叠键放行首、标签放标题后，所以分开给。负责人不再写「负责人」字样（粗体 + 折叠键表示），待批准照旧。
     rowTagParts(id, sessionMap, meetings) {
@@ -98,7 +180,8 @@
       const toggle = count ? `<button type="button" class="team-collapse-toggle" data-team-toggle="${esc(id)}" data-sidebar-control="team:${esc(id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? '展开' : '折叠'} ${count} 个团队成员" title="负责人：${collapsed ? '展开' : '折叠'} ${count} 个成员（不影响后台工作）">${collapsed ? '▸' : '▾'}</button>` : '';
       const plan = pendingPlan(id);
       if (plan) return { toggle, tags: `<button type="button" class="team-pending-badge" data-team-approve="${esc(id)}" title="负责人提交了招人计划（${plan.members.length} 人），点开批准或驳回">待批准</button>` };
-      if (count || teams.get(id)?.members.length) return { toggle, tags: '' };
+      // 中层负责人：S2 行里同样带它在上级队里的编号（mN）。
+      if (count || (teams.get(id)?.members || []).some(m => !left(m))) return { toggle, tags: this.memberTagHtml(id) };
       const m = this.memberInfo(id);
       return { toggle: '', tags: m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${m.status === 'dismissed' ? '<span class="team-member-tag dismissed" title="已离队">已离队</span>' : ''}${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '' };
     },
@@ -109,9 +192,15 @@
       const toggle = count ? `<button type="button" class="team-collapse-toggle" data-team-toggle="${esc(id)}" data-sidebar-control="team:${esc(id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? '展开' : '折叠'} ${count} 个团队成员" title="${collapsed ? '展开' : '折叠'} ${count} 个成员（不影响后台工作）">${collapsed ? '▸' : '▾'}</button>` : '';
       const plan = pendingPlan(id);
       if (plan) return `${toggle}<button type="button" class="team-pending-badge" data-team-approve="${esc(id)}" title="负责人提交了招人计划（${plan.members.length} 人），点开批准或驳回">待批准</button>`;
-      if (teams.get(id)?.members.length) return toggle + '<span class="sl-orch-tag" title="负责人：下面挂着它招的成员会话">负责人</span>';
+      // 中层负责人（既是上级队里的成员、又有自己的队）：折叠键后面写它在上级队里的编号，不再写「负责人」（缩进后宽度留给标题，折叠键已表明它下面有人）。
+      const mine = this.memberTagHtml(id);
+      if ((teams.get(id)?.members || []).some(m => !left(m))) return toggle + (mine || '<span class="sl-orch-tag" title="负责人：下面挂着它招的成员会话">负责人</span>');
+      return this.memberTagHtml(id, true);
+    },
+    // 成员编号小标签（m1 / m2…）。
+    memberTagHtml(id, withShared = false) {
       const m = this.memberInfo(id);
-      return m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '';
+      return m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role || '')}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${withShared && m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '';
     },
     openApproval,
   };

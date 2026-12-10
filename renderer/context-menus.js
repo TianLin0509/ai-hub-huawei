@@ -182,6 +182,14 @@ function createSessionContextMenuController({
     const childBtn = contextMenuEl.querySelector('[data-action="create-child"]');
     // 休眠的负责人不给这一项：挂成员要负责人醒着收通知，先点开它叫醒再来。
     if (childBtn) childBtn.style.display = session && !meeting && session.status !== 'dormant' && typeof window !== 'undefined' && window.__teamUi?.isLead?.(sessionId) ? '' : 'none';
+    // 多级负责人树（2026-12-10）：右键三项，所选几个由侧栏多选决定（renderer/sidebar-tree-ops.js）。群聊不进树。
+    const tree = session && !meeting && typeof window !== 'undefined' ? window.__sidebarTree?.menuState?.(sessionId) : null;
+    const treeNew = contextMenuEl.querySelector('[data-action="tree-new-parent"]');
+    const treeAttach = contextMenuEl.querySelector('[data-action="tree-attach-to"]');
+    const treeDetach = contextMenuEl.querySelector('[data-action="tree-detach"]');
+    if (treeNew) { treeNew.style.display = tree?.show ? '' : 'none'; treeNew.textContent = tree?.count > 1 ? `新建负责人统筹所选（${tree.count} 个）` : '新建负责人统筹所选'; }
+    if (treeAttach) { treeAttach.style.display = tree?.show ? '' : 'none'; treeAttach.textContent = tree?.count > 1 ? `挂到负责人下面…（${tree.count} 个）` : '挂到负责人下面…'; }
+    if (treeDetach) treeDetach.style.display = tree?.show && tree.hasParent ? '' : 'none';
     const mateAvatarBtn = contextMenuEl.querySelector('[data-action="mate-avatar"]');
     if (mateAvatarBtn) mateAvatarBtn.style.display = !meeting && canBeMateAvatar(session) ? '' : 'none';
     const joinGroupBtn = contextMenuEl.querySelector('[data-action="join-group"]');
@@ -218,6 +226,10 @@ function createSessionContextMenuController({
 
         if (action === 'create-child') {
           window.LaunchCenter?.openSubSession?.(sid);
+          return;
+        }
+        if (action === 'tree-new-parent' || action === 'tree-attach-to' || action === 'tree-detach') {
+          window.__sidebarTree?.menuAction?.(action, sid, lastContextMenuPoint);
           return;
         }
 

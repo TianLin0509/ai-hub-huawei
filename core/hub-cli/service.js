@@ -14,7 +14,9 @@ const { isBackgroundPurpose } = require('../session-background-purpose');
 const Kinds = require('./kinds');
 const { createCloser } = require('./close');
 
-const DEFAULTS = Object.freeze({ maxDepth: 2, createsPerHour: 8 });
+// maxDepth：负责人树最多几级（顶层 = 1），按树实时算；config hubCli.maxDepth 只能调小。
+const DEFAULTS = Object.freeze({ maxDepth: 3, createsPerHour: 8 });
+const MAX_TREE_LEVELS = 3;
 const HOUR = 3600 * 1000;
 const QUEUE_TTL_MS = 24 * HOUR;
 const WATCH_TTL_MS = 24 * HOUR;
@@ -104,7 +106,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   function limits() {
     const cfg = (() => { try { return getConfig()?.hubCli || {}; } catch { return {}; } })();
     const n = (v, d, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : d;
-    return { maxDepth: n(cfg.maxDepth, DEFAULTS.maxDepth, 1, 5), createsPerHour: n(cfg.createsPerHour, DEFAULTS.createsPerHour, 1, 60), closeBatchMax: n(cfg.closeBatchMax, 5, 1, 20) };
+    return { maxDepth: n(cfg.maxDepth, DEFAULTS.maxDepth, 1, MAX_TREE_LEVELS), createsPerHour: n(cfg.createsPerHour, DEFAULTS.createsPerHour, 1, 60), closeBatchMax: n(cfg.closeBatchMax, 5, 1, 20) };
   }
 
   // ---- 身份 ----
@@ -142,16 +144,30 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   }
 
   // ---- 防繁殖 ----
-  function depthOf(sid) {
+  const teamSvc = () => { try { return deps.team?.() || null; } catch { return null; } };
+  // 树上的级数（顶层 = 1）：在负责人树上按树实时算（挂接、移动、移到顶层后立即生效）；
+  // 离开树的：被移走、移到顶层按树上现位置算；交卷或被请离的按原位置算（不因离队清零）；
+  // hub 刚建、从没挂进树的会话按谱系父的级数 + 1；独立会话是第 1 级。没接组队服务时按谱系出生链算。
+  function depthOf(sid, seen = new Set()) {
+    if (!sid || seen.has(sid) || seen.size > 16) return 1;
+    seen.add(sid);
+    const t = teamSvc();
+    if (typeof t?.treeDepthOf === 'function' && deps.teamOfMember?.(sid)) {
+      try { return Math.max(1, Number(t.treeDepthOf(sid)) || 1); } catch {}
+    }
+    try { const left = t?.leftDepthOf?.(sid); if (Number.isFinite(left)) return Math.max(1, left); } catch {}
+    if (typeof t?.treeDepthOf === 'function' && deps.teamOfLead?.(sid)) {
+      try { return Math.max(1, Number(t.treeDepthOf(sid)) || 1); } catch {}
+    }
     const rec = load().lineage[sid];
-    if (rec && Number.isInteger(rec.depth)) return rec.depth;
-    return deps.teamOfMember?.(sid) ? 1 : 0;
+    if (rec?.parent && rec.parent !== sid) return depthOf(rec.parent, seen) + 1;
+    return deps.teamOfMember?.(sid) ? 2 : 1;
   }
   function recentCreates(sid) { const t = now(); return (load().creates[sid] || []).filter(x => t - x < HOUR); }
   function reserve(sid) {
     const { maxDepth, createsPerHour } = limits();
     const depth = depthOf(sid);
-    if (depth >= maxDepth) throw Error(`防繁殖护栏：经 hub 建出的会话最多到第 ${maxDepth} 层，你这个会话已在第 ${depth} 层，不能再建；需要人手请交给上一层的会话或用户`);
+    if (depth >= maxDepth) throw Error(`防繁殖：你这个会话在负责人树的第 ${depth} 级（顶层是第 1 级），最多 ${maxDepth} 级，不能再建会话；需要人手请向你的上级（hub team send --to lead）或用户说明，由上层来建`);
     const recent = recentCreates(sid);
     if (recent.length >= createsPerHour) {
       const wait = Math.ceil((HOUR - (now() - Math.min(...recent))) / 60000);
@@ -252,7 +268,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       catch (error) { release(sid, at); throw error; }
       if (!created?.id) { release(sid, at); throw Error('Hub 没返回新会话'); }
       const s = load();
-      s.lineage[created.id] = { parent: sid, depth: depth + 1, at: now() };
+      s.lineage[created.id] = { parent: sid, depth: depth + 1, at: now(), task: task.slice(0, 4000) };
       save();
       // 自动挂到负责人名下（调用方是负责人 → 它名下；是成员 → 它的负责人名下；都不是 → 以调用方为负责人）。静默，不发组队说明。
       let adopted = null;
@@ -333,13 +349,18 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     return item;
   }
 
-  const liveTeamOf = sid => deps.teamOfLead?.(sid) || deps.teamOfMember?.(sid)?.team || null;
+  // 多级树里中层同时在两队：先看本队（自己带的成员），再看上级队（上级本人、上级队兄弟）。
   function sameTeamRoute(sid, target) {
-    const mine = liveTeamOf(sid);
-    if (!mine || typeof deps.teamInvoke !== 'function') return null;
-    if (target.id === mine.leadSid) return { to: 'lead', leadSid: mine.leadSid };
-    const m = (mine.members || []).find(x => x.sid === target.id && x.status !== 'dismissed');
-    return m ? { to: m.memberId, leadSid: mine.leadSid } : null;
+    if (typeof deps.teamInvoke !== 'function') return null;
+    const inTeam = t => (t?.members || []).find(x => x.sid === target.id && x.status !== 'dismissed');
+    const own = deps.teamOfLead?.(sid) || null;
+    const mine = inTeam(own);
+    if (mine) return { to: mine.memberId, leadSid: own.leadSid };
+    const up = deps.teamOfMember?.(sid)?.team || null;
+    if (!up) return null;
+    if (target.id === up.leadSid) return { to: 'lead', leadSid: up.leadSid };
+    const peer = inTeam(up);
+    return peer ? { to: peer.memberId, leadSid: up.leadSid, ...(own ? { scope: 'up' } : {}) } : null;
   }
   // 目标是外队的现任在队成员（本身不是负责人）：不越级直发，指给它的现任负责人。
   function foreignMemberLead(target) {
@@ -358,7 +379,15 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   // 谱系：本会话及其经 hub/组队登记的全部上层（含组队负责人链）。
   function ancestry(sid) {
     const chain = new Set(), lineage = load().lineage;
-    for (let cur = sid, i = 0; cur && !chain.has(cur) && i < 32; i++) { chain.add(cur); cur = lineage[cur]?.parent || deps.teamOfMember?.(cur)?.team?.leadSid; }
+    // 树上的现任上级优先（移动、移到顶层后立即生效）；从没进过树的才沿 hub 谱系找。
+    const t = teamSvc();
+    const upOf = cur => {
+      const live = deps.teamOfMember?.(cur)?.team?.leadSid;
+      if (live) return live;
+      if (t?.movedOut?.(cur)) return null;
+      return lineage[cur]?.parent || null;
+    };
+    for (let cur = sid, i = 0; cur && !chain.has(cur) && i < 32; i++) { chain.add(cur); cur = upOf(cur); }
     return chain;
   }
   const cwdOf = (id, fallback) => String(fallback?.cwd || (deps.getSession?.(id) || deps.getSessionMetadata?.(id) || {}).cwd || '');
@@ -386,7 +415,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       if (route) {
         const leadCaller = route.leadSid === sid;
         const noteArgs = mode !== 'note' ? (route.to === 'lead' ? { wake: true } : {}) : route.to === 'lead' ? { wake: false } : leadCaller ? { note: true } : {};
-        const r = await deps.teamInvoke(sid, 'send', { to: route.to, message, ...noteArgs });
+        const r = await deps.teamInvoke(sid, 'send', { to: route.to, message, ...noteArgs, ...(route.scope ? { scope: route.scope } : {}) });
         load().outbox.push({ id: messageId, from: sid, to: target.id, toTitle: target.title, at: now(), state: 'routed-team', teamMessageId: r?.messageId || null });
         save();
         if (args.watch) addWatch(sid, target.id);
@@ -647,13 +676,146 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   const closer = createCloser({ dataDir, now, deps: {
     getSession: id => deps.getSession?.(id), getSessionMetadata: id => deps.getSessionMetadata?.(id),
     teamOfLead: id => deps.teamOfLead?.(id) || null, teamOfMember: id => deps.teamOfMember?.(id) || null,
+    movedOut: id => { try { return !!teamSvc()?.movedOut?.(id); } catch { return false; } },
+    everInTree: id => { try { return !!teamSvc()?.everInTree?.(id); } catch { return false; } },
     teamInvoke: (...a) => deps.teamInvoke(...a), closeSession: deps.closeSession,
     supportsRecoverable: deps.supportsRecoverable, isInternal: s => directory.SPECIAL.has(s?.purpose) || !!s?.meetingId || unattended(s || {}),
     busy: id => { const r = rows().find(x => x.id === id); return r ? busy(r) : !!deps.isAgentTurnActive?.(id); } },
     resolveTarget: ref => resolveTarget(ref, null), lineage: () => load().lineage, outbox: () => load().outbox, limits, gitDirty: deps.gitDirty });
 
+  // ---- hub tree（多级负责人树）----
+  // 挂接 / 移到顶层 / 新建负责人统筹所选 / 看整棵树。实现都在组队服务（main/team/service.js），这里只管身份和权限：
+  // 只能动自己子树里的会话（自己的下级和下级的下级）；成环、超过 3 级由组队服务按树拒绝。
+  const TreeState = require('../team-tree-state');
+  const treeLabel = s => TreeState.LABELS[s] || s;
+  function treeService() {
+    const t = teamSvc();
+    if (typeof t?.attachSessions !== 'function') throw Error('这个 Hub 没有接入负责人树（组队服务未启用）');
+    return t;
+  }
+  function resolveIds(raw) {
+    const out = [], bad = [];
+    for (const ref of String(raw || '').split(/[,，\s]+/).map(x => x.trim()).filter(Boolean).slice(0, 20)) {
+      try { out.push(resolveTarget(ref, null).id); } catch (error) { bad.push({ sid: ref, reason: error.message }); }
+    }
+    return { ids: [...new Set(out)], bad };
+  }
+  const outOfScope = '不在你的子树里（只能动你自己的下级和下级的下级）';
+  // 执行那一刻的权限：按调用方此刻的子树判断，组队服务在真正挂接每个会话前调用。
+  const allowNow = sid => (id, opts = {}) => {
+    try {
+      if (treeService().treeOf().subtree(sid).has(id)) return true;
+      return { ok: false, code: 'scope', reason: opts.forParent ? `上级 ${short8(id)} ${outOfScope}` : outOfScope };
+    } catch { return false; }
+  };
+  function scopeSplit(sid, ids, selfReason) {
+    const mine = treeService().treeOf().subtree(sid), allowed = [], denied = [];
+    for (const id of ids) {
+      if (id === sid) denied.push({ sid: id, reason: selfReason, code: 'self' });
+      else if (mine.has(id)) allowed.push(id);
+      else denied.push({ sid: id, reason: outOfScope, code: 'scope' });
+    }
+    return { mine, allowed, denied };
+  }
+  function treeAttach(sid, args) {
+    const t = treeService();
+    const pRes = resolveIds(args.parent), parent = pRes.ids[0];
+    if (!parent) throw Error(args.parent && pRes.bad[0]?.reason ? pRes.bad[0].reason : '用法：hub tree attach --parent <上级编号> --sessions a,b');
+    const { ids, bad } = resolveIds(args.sessions);
+    if (!ids.length && !bad.length) throw Error('用法：hub tree attach --parent <上级编号> --sessions a,b');
+    const { mine, allowed, denied } = scopeSplit(sid, ids, '不能挪动你自己');
+    if (!mine.has(parent)) throw Error(`上级 ${short8(parent)} ${outOfScope}`);
+    if (!allowed.length) return { ok: false, parentSid: parent, attached: [], moved: [], rejected: bad.concat(denied), warnings: [], woken: [], noted: [], wokenCount: 0, notedCount: 0 };
+    const check = allowNow(sid);
+    const r = t.attachSessions({ parentSid: parent, sids: allowed, by: 'cli', allow: id => (id === sid ? { ok: false, code: 'self', reason: '不能挪动你自己' } : check(id)) });
+    return { ...r, rejected: bad.concat(denied, r.rejected || []) };
+  }
+  function treeDetach(sid, args) {
+    const t = treeService();
+    const dRes = resolveIds(args.id), id = dRes.ids[0];
+    if (!id) throw Error(args.id && dRes.bad[0]?.reason ? dRes.bad[0].reason : '用法：hub tree detach --id <会话编号>');
+    if (id === sid) throw Error('不能把自己移到顶层；请你的上级或用户在侧栏来移');
+    if (!t.treeOf().subtree(sid).has(id)) throw Error(`会话 ${short8(id)} ${outOfScope}`);
+    return t.detachSession({ sid: id });
+  }
+  async function treeNewParent(sid, args) {
+    // 只读成员不能新建负责人（新负责人可写、能再招人），与 session new 同口径。
+    if (deps.teamOfMember?.(sid)?.member?.access === 'read') throw Error('只读成员不能新建负责人；需要人手请向负责人提（hub team send --to lead）');
+    const t = treeService();
+    const goal = String(args.goal || '').trim();
+    if (!String(args.title || '').trim() || !goal) throw Error('用法：hub tree new-parent --title 标题 --goal-file 目标.md（或 --goal "…"）--sessions a,b [--parent 上级]');
+    const { ids, bad } = resolveIds(args.sessions);
+    const { mine, allowed, denied } = scopeSplit(sid, ids, '不能把你自己交给新负责人');
+    if (!allowed.length) throw Error(`没有可统筹的会话：${bad.concat(denied).map(x => `${short8(x.sid)} ${x.reason}`).join('；') || '请写 --sessions'}`);
+    // 新负责人挂在哪：写了 --parent 用它；没写时默认挂在调用方下面（成为你的中层）。
+    const pRes = args.parent ? resolveIds(args.parent) : null;
+    const parentSid = pRes ? pRes.ids[0] : sid;
+    if (args.parent && !parentSid) throw Error(pRes.bad[0]?.reason || `找不到上级「${args.parent}」`);
+    if (!mine.has(parentSid)) throw Error(`上级 ${short8(parentSid)} ${outOfScope}`);
+    // 新建会话算调用方每小时名额（与 session new 同一口径）；层数在组队服务里按树预检。
+    const { createsPerHour } = limits(), recent = recentCreates(sid);
+    if (recent.length >= createsPerHour) throw Error(`防繁殖：每个会话每小时最多建 ${createsPerHour} 个，约 ${Math.ceil((HOUR - (now() - Math.min(...recent))) / 60000)} 分钟后再建`);
+    const at = now();
+    load().creates[sid] = [...recent, at]; save();
+    try {
+      const r = await t.createParent({ title: args.title, goal, sids: allowed, kind: 'codeagent', parentSid, by: 'cli', allow: allowNow(sid), ...(args.cwd ? { cwd: args.cwd } : {}) });
+      if (!r?.ok || !r.sessionId) release(sid, at);
+      else { load().lineage[r.sessionId] = { parent: sid, depth: depthOf(r.sessionId), at: now(), via: 'tree' }; save(); }
+      return { ...r, rejected: bad.concat(denied, r?.rejected || []) };
+    } catch (error) { release(sid, at); throw error; }
+  }
+  function treeShow(sid, args) {
+    const t = treeService();
+    const root = args.id ? resolveIds(args.id).ids[0] : null;
+    if (args.id && !root) throw Error(`找不到会话「${args.id}」`);
+    const nodes = t.teamTree(root ? { rootSid: root } : {});
+    const ago = at => { if (!at) return '无动静'; const m = Math.max(0, Math.floor((now() - at) / 60000)); return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : `${Math.floor(m / 1440)} 天前`; };
+    const badge = n => { const b = TreeState.badgeText(n.rollup); return b ? `［${b}］` : ''; };
+    const base = nodes.length ? Math.min(...nodes.map(n => n.depth)) : 1;
+    const lines = nodes.map(n => `${'  '.repeat(Math.max(0, n.depth - base))}${n.isLead ? '▸' : '·'} [${treeLabel(n.state5)}] ${n.title}（${short8(n.sid)}${n.memberId ? ' ' + n.memberId : ''}）${badge(n)} · ${n.oneLine} · ${ago(n.lastActivityAt)}`);
+    return { ok: true, count: nodes.length, text: lines.join('\n') || '（没有负责人树：还没有会话挂在任何负责人下面）', nodes };
+  }
+  // 接管简报的进展部分（与 hub session read 同源，只读）：进展卡白话块与「当前位置」两段、最近 3 条回复。
+  // 白话块标题现在写「给用户看」，旧卡写「给某某看」的也认（只认「给…看」这一种二级标题）。
+  const FOR_YOU_RE = /^#{2,3}\s*给\S{1,4}看\s*$/;
+  const STATUS_RE = /^#{2,3}\s*当前(位置|步骤|状态)\s*$/;
+  function cardSection(text, re) {
+    const lines = String(text || '').split(/\r?\n/);
+    const i = lines.findIndex(l => re.test(l.trim()));
+    if (i < 0) return '';
+    const out = [];
+    for (const l of lines.slice(i + 1)) { if (/^#{1,3}\s/.test(l.trim())) break; out.push(l); }
+    return out.join('\n').trim();
+  }
+  function briefOf(sid) {
+    const card = (deps.getCards?.() || []).find(c => c.sessionId === sid);
+    let forYou = '', status = '', cardUpdatedAt = null;
+    if (card?.cardPath) {
+      try {
+        const text = fs.readFileSync(card.cardPath, 'utf8');
+        forYou = cardSection(text, FOR_YOU_RE);
+        status = cardSection(text, STATUS_RE);
+        cardUpdatedAt = fs.statSync(card.cardPath).mtimeMs;
+      } catch {}
+    }
+    const finals = (deps.readFinals?.(sid) || []).filter(f => String(f?.text || '').trim()).slice(-3);
+    const toMs = v => { const n = typeof v === 'number' ? v : Date.parse(v); return Number.isFinite(n) && n > 0 ? n : null; };
+    const times = finals.map(f => toMs(f?.timestamp ?? f?.ts ?? f?.at)).filter(Boolean);
+    return {
+      forYou, status, ...(cardUpdatedAt ? { cardUpdatedAt } : {}), ...(card?.plain?.status ? { cardStatus: card.plain.status } : {}),
+      replies: finals.map(f => String(f.text)), ...(times.length ? { lastReplyAt: Math.max(...times) } : {}),
+      task: load().lineage[sid]?.task || '',
+    };
+  }
+  try { teamSvc()?.setBriefer?.(briefOf); } catch (error) { logger.warn?.('[hub-cli] tree briefer', error.message); }
+
   async function invoke(sid, action, args = {}) {
     switch (action) {
+      // 负责人树：hub tree show / attach / detach / new-parent（只动自己子树）。
+      case 'tree-show': caller(sid); return treeShow(sid, args);
+      case 'tree-attach': caller(sid); forwardGuard(sid); return treeAttach(sid, args);
+      case 'tree-detach': caller(sid); forwardGuard(sid); return treeDetach(sid, args);
+      case 'tree-new-parent': caller(sid); forwardGuard(sid); return treeNewParent(sid, args);
       case 'sessions': caller(sid); return sessions(args, sid);
       case 'accounts': caller(sid); return accounts();
       case 'models': caller(sid); return accounts();
@@ -681,7 +843,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       // 撤回只撤自己发出、还在排队的消息（只会让事情变少，正好用来止住误发），close-log 只读自己的审计日志，都不进锁。
       case 'session-close': caller(sid); forwardGuard(sid); return closer.close(sid, args);
       case 'session-close-log': caller(sid); return closer.log({ ...args, by: sid });
-      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / mates / mate-ask / mate-tell / mate-status');
+      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / tree-show / tree-attach / tree-detach / tree-new-parent / mates / mate-ask / mate-tell / mate-status');
     }
   }
   // 防成环（审核第二轮⑦）：由队友回复触发、还没结束的那一回合，不能把内容转给本机别的会话（否则换个会话就能绕过「不能再问队友」）。

@@ -22,7 +22,7 @@ function gitDirtyCount(cwd) {
   } catch { return null; }
 }
 
-// deps：getSession、getSessionMetadata、teamOfLead、teamOfMember、teamInvoke(callerSid, action, args)、closeSession(id, opts)、
+// deps：getSession、getSessionMetadata、teamOfLead、teamOfMember、movedOut(id)、everInTree(id)、teamInvoke(callerSid, action, args)、closeSession(id, opts)、
 // supportsRecoverable(session)、busy(id)、isInternal(session)。
 function createCloser({ dataDir, deps = {}, resolveTarget, lineage = () => ({}), outbox = () => [], limits = () => ({}),
   gitDirty = gitDirtyCount, now = Date.now } = {}) {
@@ -38,10 +38,14 @@ function createCloser({ dataDir, deps = {}, resolveTarget, lineage = () => ({}),
   // 名下：本队成员表里的会话；或自己经 hub session new 建出、双方都还没挂进任何队的会话。
   function ownership(callerSid, id) {
     const mine = deps.teamOfLead?.(callerSid);
-    const member = (mine?.members || []).find(m => m.sid === id && m.status !== 'dismissed') || (mine?.members || []).find(m => m.sid === id);
+    // 已被移走或移到顶层的旧记录不算名下：它现在归别的上级，或已独立。
+    const moved = m => m.dismissReason === 'moved' || m.dismissReason === 'detached';
+    const member = (mine?.members || []).find(m => m.sid === id && m.status !== 'dismissed')
+      || (deps.movedOut?.(id) || (deps.teamOfMember?.(id) && deps.teamOfMember(id).team !== mine) ? null : (mine?.members || []).find(m => m.sid === id && !moved(m)));
     if (member) return { team: mine, member };
     const rec = lineage()[id];
-    if (rec?.parent === callerSid && !deps.teamOfMember?.(callerSid) && !deps.teamOfMember?.(id)) return { lineage: rec };
+    // 谱系只认从没进过树的（在队、被移走、移到顶层、交卷离队过的都以树为准）。
+    if (rec?.parent === callerSid && !deps.teamOfMember?.(callerSid) && !deps.teamOfMember?.(id) && !deps.everInTree?.(id) && !deps.movedOut?.(id)) return { lineage: rec };
     return null;
   }
 

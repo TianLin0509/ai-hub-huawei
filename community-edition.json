@@ -41,9 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "没装 CodeAgent 的电脑打开 Token 页时直接给出安装说明入口"
+    "多级负责人：负责人可以带中层和成员组成三级小队，侧栏显示每人的工作状态"
   ],
-  "version": "5.6.305",
+  "version": "5.6.306",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

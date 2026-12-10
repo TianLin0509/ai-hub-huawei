@@ -28,7 +28,7 @@ function invocation(s) {
   if (team) return { cli: 'hub-team', sub: team[1] || null, flags: flagsOf(team[2]) };
   const hub = /(?:^|[\s"'&(])hub\s+([a-z][a-z-]*)(?:\s+([a-z][a-z-]*))?(.*)$/.exec(s);
   if (hub) {
-    const twoWord = hub[1] === 'session' || hub[1] === 'mate'; // hub session <x> / hub mate <x>
+    const twoWord = hub[1] === 'session' || hub[1] === 'mate' || hub[1] === 'tree'; // hub session <x> / hub mate <x> / hub tree <x>
     return { cli: 'hub', sub: twoWord ? `${hub[1]} ${hub[2] || ''}`.trim() : hub[1], flags: flagsOf((twoWord ? '' : ` ${hub[2] || ''}`) + hub[3]) };
   }
   const bare = /^([a-z]+)(?:\s+(.*))?$/.exec(s.trim());

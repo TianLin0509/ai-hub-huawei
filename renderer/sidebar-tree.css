@@ -1,0 +1,60 @@
+/* —— 多级负责人树（2026-12-10）；由 sidebar-tree-ops.js 自己挂上 —— */
+/* 五态状态点：只给负责人树里的会话画，图标外圈五种配色（工作蓝、等待灰、决策橙、卡住红、完结绿）；悬停文字写五态与细分原因。 */
+:root #session-list .session-item .sl-kind.ai-logo[data-state5]:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5]:not(.sl-group-logos .sl-kind) { border-radius: 50%; outline-offset: 1px; box-shadow: none; }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5='work']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5='work']:not(.sl-group-logos .sl-kind) { outline: 2px solid var(--hw-brand, #3478f6); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hw-brand, #3478f6) 16%, transparent), 0 0 6px color-mix(in srgb, var(--hw-brand, #3478f6) 45%, transparent); }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5='wait']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5='wait']:not(.sl-group-logos .sl-kind) { outline: 1.5px solid var(--hw-text-3); }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5='decision']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5='decision']:not(.sl-group-logos .sl-kind) { outline: 2px solid var(--hw-amber); }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5='stuck']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5='stuck']:not(.sl-group-logos .sl-kind) { outline: 2px solid var(--hw-red, #e5484d); filter: none; opacity: 1; }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5='done']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5='done']:not(.sl-group-logos .sl-kind) { outline: 1.5px solid color-mix(in srgb, var(--hw-green, #2fa36b) 75%, transparent); }
+/* 唤醒中仍用虚线；休眠的会话图标照旧变淡，但外圈颜色保留。 */
+:root #session-list .session-item .sl-kind.ai-logo[data-state5][data-state='start']:not(.sl-group-logos .sl-kind),
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5][data-state='start']:not(.sl-group-logos .sl-kind) { outline-style: dashed; box-shadow: none; }
+:root #session-list .session-item .sl-kind.ai-logo[data-state5][data-state='dorm'],
+:root[data-display-mode] body #session-list .session-item .sl-kind.ai-logo[data-state5][data-state='dorm'] { filter: none; opacity: .55; }
+
+/* 负责人折叠时的角标「卡住 N · 决策 N」。 */
+#session-list .tree-rollup { display: inline-flex; flex: none; gap: 2px; justify-self: end; align-self: center; }
+#session-list .tree-chip { display: inline-block; padding: 0 4px; border-radius: var(--hw-r-xs, 4px); font-size: 11px; line-height: 16px; white-space: nowrap; }
+#session-list .tree-chip.bad { color: var(--hw-red, #c4282d); background: var(--hw-red-soft, #fdecec); }
+#session-list .tree-chip.decision { color: var(--hw-amber); background: var(--hw-amber-soft); }
+/* S2 悬停浮层 / 选中行里的树信息一行。 */
+.s2-tree { display: flex; flex-wrap: wrap; gap: 2px 4px; margin-top: 2px; font-size: 12px; color: var(--hw-text-2, #5b6573); }
+/* 中层负责人：分组再缩进一级。 */
+#session-list .team-group.tree-mid > .sidebar-group-children { margin-left: 10px; }
+
+/* 多选：要压过 hw-mid.css / sidebar-v3.css 的通用行样式（透明底、无阴影），选择器同样带 body #session-sidebar。 */
+#session-list .session-item.tree-picked,
+#session-list .session-item.tree-picked:hover,
+:root body #session-sidebar #session-list .session-item.slim.tree-picked,
+:root body #session-sidebar #session-list .session-item.slim.tree-picked:hover,
+:root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim.tree-picked,
+:root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim.tree-picked:hover { background: var(--hw-brand-soft, #e3ecfc); box-shadow: inset 3px 0 0 var(--hw-brand, #3478f6); }
+/* A 版置顶行把图标换成了图钉；树里的置顶会话保留图标，五态外圈才看得见。 */
+:root[data-sidebar-v3] body #session-list .session-item.slim.is-pinned > .sl-kind[data-state5] { display: inline-block !important; }
+:root[data-sidebar-v3] body #session-list .session-item.slim.is-pinned:has(> .sl-kind[data-state5]) .sl-pin { display: none; }
+
+/* 右键后就地出现的小面板（挂到负责人下面 / 新建负责人）：非模态、不遮罩，Esc 或点别处关闭。 */
+.tree-pop { position: fixed; z-index: 100000; display: block; min-width: 220px; max-width: 300px; max-height: 60vh; overflow: auto; padding: 4px;
+  background: var(--hw-surface, #fff); border: 1px solid var(--hw-line, #e6e8ec); border-radius: 8px; box-shadow: 0 6px 24px rgba(var(--rgb-shadow), .12);
+  font: 12px/1.6 var(--hw-font, 'Microsoft YaHei', sans-serif); color: var(--hw-text-1, #1f2329); }
+.tree-pop .tree-pop-sub { padding: 4px 10px 2px; color: var(--hw-text-3, #8a8f99); font-size: 11px; }
+.tree-pop .tree-pop-empty { padding: 6px 10px; color: var(--hw-text-3, #8a8f99); }
+.tree-pop .tree-pop-error { margin: 4px 10px; color: var(--hw-red, #b42318); font-size: 11.5px; white-space: pre-line; }
+.tree-pop .context-menu-item { display: block; width: 100%; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-pop .context-menu-item:disabled { cursor: wait; opacity: .75; }
+.tree-new-parent { padding: 8px 10px 10px; width: 280px; }
+.tree-new-parent .tree-pop-sub { padding: 0 0 2px; }
+.tree-new-parent .tree-pop-error { margin: 4px 0 0; }
+.tree-new-parent .tree-pop-names { color: var(--hw-text-3, #8a8f99); font-size: 11px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tree-new-parent label { display: block; margin: 4px 0; font-size: 11.5px; color: var(--hw-text-2, #5b6573); }
+.tree-new-parent input { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px 8px; border: 1px solid var(--hw-line-strong, #c9d6f2); border-radius: 6px; font: inherit; color: inherit; background: var(--hw-surface, #fff); }
+.tree-new-parent .tree-pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.tree-new-parent .tree-pop-actions button { padding: 4px 10px; border: 1px solid var(--hw-line, #e6e8ec); border-radius: 6px; background: var(--hw-surface, #fff); font: inherit; cursor: pointer; color: inherit; }
+.tree-new-parent .tree-pop-actions button.primary { background: var(--hw-brand, #3478f6); border-color: var(--hw-brand, #3478f6); color: var(--hw-text-on); }
+.tree-new-parent .tree-pop-actions button:disabled { opacity: .75; cursor: wait; }

@@ -5,6 +5,8 @@ const { footerSessionCounts, sessionCapsuleHtml } = require('./footer-session-co
 // 负责人组队的侧栏标签与批准弹窗（renderer/team-ui.js）随侧栏一起加载：只在真实界面里加载，单测的无 DOM 环境跳过。
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__teamUi) {
   try { require('./team-ui.js'); } catch (error) { console.warn('[team-ui] 未加载：', error && error.message); }
+  // 多级负责人树的多选与右键三项（2026-12-10）。
+  try { require('./sidebar-tree-ops.js'); } catch (error) { console.warn('[sidebar-tree] 未加载：', error && error.message); }
 }
 // 「问一下」抽屉（renderer/ask-aside-ui.js）：CodeAgent 会话顶栏一个按钮，发行版开了 btwAsk 才挂。
 if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__askAsideUi) {
@@ -37,6 +39,8 @@ const { sessionDisplayTitle } = require('../core/session-title-guards.js');
 const {createSessionProjectionCache,createSidebarClassifier,compareSidebarPlacement,sortBySidebarPlacement,sidebarItemClassification,isPinnedToBottom,sidebarItemHasUnread,isSidebarMemberWorking,partitionSidebarSessions,_meetingRuntimeAggregate,buildSidebarView}=require('../core/session-sidebar-state');
 const {sidebarRelativeTime}=require('./sidebar-relative-time');
 const sidebarRadar=require('./sidebar-radar-bar');
+// 多级负责人树的五态（与组队后端同一份 core/team-tree-state.js）：侧栏只做映射与汇总，结构与卡住/决策判据来自主进程 team:tree。
+const { rollup: rollupStates, LABELS: STATE5_LABELS } = require('../core/team-tree-state');
 const sidebarTimeSlot=require('./sidebar-time-slot');
 const { meetingMemberTag } = require('../core/meeting-member-titles');
 const {createSessionViewPublisher}=require('../core/hub-assistant/session-state');
@@ -112,7 +116,9 @@ function sessionFamilies(item, sessionMap) {
   if (!item) return new Set();
   if (!item._isMeeting) {
     const families = new Set([familyOfKind(item.kind)]);
-    const ids = typeof window !== 'undefined' ? window.__teamUi?.membersOf(item.id, sessionMap) || [] : [];
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    // 多级树：中层负责人的成员也算进顶层负责人的家族，按模型筛选时整组不丢。
+    const ids = teamUi ? (teamUi.descendantsOf ? teamUi.descendantsOf(item.id, sessionMap) : teamUi.membersOf(item.id, sessionMap) || []) : [];
     for (const id of ids) {
       const member = sessionMap?.get(id);
       if (member) families.add(familyOfKind(member.kind));
@@ -233,7 +239,7 @@ function createSessionListRenderer(options = {}) {
   let s2Ui = null;
   // 负责人名下的全部成员 id（S2 起成员本身也可以是负责人，最多 3 级；原版只有 1 级）。
   // 渲染缓存、搜索目录、目录「展开更多」保活、时间排序都用它，免得第三级成员改了状态界面不刷新（S2 审查 P1-4）。
-  const TEAM_DEPTH = s2 ? 3 : 1;
+  const TEAM_DEPTH = 3; // 多级负责人树最多 3 级（原版与 S2 相同）
   function teamTreeIds(id, sessionMap, depth = 0, seen = new Set([id])) {
     const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
     if (!teamUi || depth >= TEAM_DEPTH) return [];
@@ -308,7 +314,7 @@ function createSessionListRenderer(options = {}) {
     if (teamUi?.isLead?.(item.id)) {
       group = true;
       const sessionMap = getSessions();
-      for (const id of teamUi.membersOf(item.id, sessionMap, getMeetings()) || []) {
+      for (const id of (teamUi.descendantsOf ? teamUi.descendantsOf(item.id, sessionMap, getMeetings()) : teamUi.membersOf(item.id, sessionMap, getMeetings())) || []) {
         const member = id !== item.id && sessionMap.get(id);
         if (!member) continue;
         const c = classifySession(member, { now, sessionMap });
@@ -1069,11 +1075,13 @@ sessionListEl.addEventListener('keydown', event => {
   }
   function revealSearchItem(id, memberId = null) {
     const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
-    // 一路往上找到顶层负责人（S2 最多 3 级），途经的每一级负责人都要展开。
-    const leadChain = [];
-    for (let cur = memberId || id, lead; leadChain.length < 3 && (lead = teamUi?.leadOf?.(cur, getSessions(), getMeetings())) && !leadChain.includes(lead); cur = lead) leadChain.push(lead);
-    const teamLead = leadChain.length ? leadChain[leadChain.length - 1] : null;
-    const item = collectSidebarItems().find(entry => entry.id === (teamLead || id));
+    const directLead = teamUi?.leadOf?.(memberId || id, getSessions(), getMeetings());
+    // 多级树：命中第 3 层时，顶层入口是根负责人，沿途的中层文件夹一并展开。
+    const chain = directLead && teamUi?.ancestorsOf ? teamUi.ancestorsOf(memberId || id) : [];
+    const tops = collectSidebarItems();
+    // 顶层入口取链上第一个真在顶层列表里的负责人（祖先链断了时也不会静默失败）。
+    const teamLead = directLead ? ([...chain, directLead].find(lead => tops.some(entry => entry.id === lead)) || chain[0] || directLead) : null;
+    const item = tops.find(entry => entry.id === (teamLead || id));
     if (!item) return;
     if (backgroundTasks.isBackgroundPurpose(item.purpose)) {
       // A 版后台任务在「助理」页：先切过去，否则定位到的行是藏着的
@@ -1112,7 +1120,7 @@ sessionListEl.addEventListener('keydown', event => {
       if (modelControl) modelControl.value = modelFilter;
       savePreference('hubSidebarModelFilter', modelFilter);
     }
-    if (teamLead) for (const lead of leadChain) teamUi.setCollapsed(lead, false);
+    if (teamLead) { for (const lead of new Set([...chain, teamLead, directLead])) if (lead && teamUi.isCollapsed?.(lead)) teamUi.setCollapsed(lead, false); }
     else if (member) {
       collapsedDetailsMeetings.delete(id);
       _expandedMeetings.add(id);
@@ -1273,7 +1281,8 @@ sessionListEl.addEventListener('keydown', event => {
   const previous = previousPresentation;
   try {
     const sources = new Set([...sections.failed, ...sections.active, ...sections.today, ...background.items, ...(feature ? feature.items : []), ...(resident ? [resident] : [])]);
-    for (const item of [...sources]) {
+    // 多级树：边遍历边加（Set 迭代会走到新加的项），中层负责人的成员也进签名。
+    for (const item of sources) {
       const ids = item._isMeeting ? item._meeting.subSessions || [] : teamTreeIds(item.id, sessionMap);
       for (const id of ids) if (sessionMap.has(id)) sources.add(sessionMap.get(id));
     }
@@ -1327,13 +1336,45 @@ sessionListEl.addEventListener('keydown', event => {
   const renderTarget = fragment || sessionListEl;
   if (!fragment) sessionListEl.innerHTML = '';
 
+  // 多级负责人树的五态（2026-12-10）：只算 team:tree 里有的会话，每轮渲染每个会话只算一次。
+  // own = 自己；all = 整棵子树（不含自己）各会话的 own；top = 含自己的最要紧一态。
+  // 五态一律以后端 team:tree 的 state5 为准（与 hub tree show 同一口径，不会前后端各说各的）；
+  // 本地运行状态一变就报给 team-ui，由它去抖重取一次树，颜色随之更新（事件驱动，不轮询）。
+  const treeStates = new Map();
+  function treeStateOf(id, guard = new Set()) {
+    if (treeStates.has(id)) return treeStates.get(id);
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    const remote = teamUi?.treeNode?.(id) || null;
+    if (!remote || guard.has(id)) { treeStates.set(id, null); return null; }
+    guard.add(id);
+    const kids = (teamUi.treeChildren?.(id) || []).map(k => treeStateOf(k, guard)).filter(Boolean);
+    const all = kids.flatMap(k => [k.own, ...k.all]);
+    const s = sessionMap.get(id);
+    const base = s ? classify(s).state || 'idle' : 'idle';
+    teamUi.noteLocalState?.(id, base);
+    const own = STATE5_LABELS[remote.state5] ? remote.state5 : 'work';
+    const roll = rollupStates(all);
+    const node = { own, all, remote, roll, top: rollupStates([own, ...all]).top || own };
+    treeStates.set(id, node);
+    return node;
+  }
+  function rollupChipsHtml(roll) {
+    if (!roll) return '';
+    const chips = (roll.stuck ? `<span class="tree-chip bad" title="子树里 ${roll.stuck} 个会话卡住（额度、出错或长时间没有输出）">卡住 ${roll.stuck}</span>` : '')
+      + (roll.decision ? `<span class="tree-chip decision" title="子树里 ${roll.decision} 个会话等用户拍板">决策 ${roll.decision}</span>` : '');
+    return chips ? `<span class="tree-rollup">${chips}</span>` : '';
+  }
   // 单条渲染（会话/会议），供「置顶 recent + 时间组」复用。
   const detailSessionIds = new Set();
   // S2：每行的五态（renderer/sidebar-s2.js stateOf），负责人 / 群聊折起来时行尾要报子树里最要紧的那个。
   s2Info.clear();
   const s2LeadAgg = new Map();
   const S2_MAX_DEPTH = 3;
+  // 树上的会话（team:tree 有节点）一律用后端五态，S2 图形与非 S2 外圈同一口径。
+  const S2_OF_5 = { stuck: 'stuck', decision: 'decide', work: 'work', wait: 'wait', done: 'done' };
   function s2StateFor(x, child) {
+    const t5 = treeStateOf(x.id);
+    if (t5) return S2_OF_5[t5.own] || 'work';
     const truth = getSessionRuntimeTruth(x, { now: renderNow });
     const issue = sessionRuntimeIssue(x, truth);
     const dot = issue ? 'error' : x._resumePending ? 'start' : (child
@@ -1346,11 +1387,13 @@ sessionListEl.addEventListener('keydown', event => {
   function s2Subtree(id, _teamUi, depth = 0) {
     return teamTreeIds(id, sessionMap, depth).map(mid => sessionMap.get(mid)).filter(Boolean);
   }
-  function appendItem(s, child = false, target = renderTarget, teamWrapped = false, depth = 0) {
+  // level：多级树里这一行在第几层（顶层 1、中层 2、成员 3）；0 = 不参与多级树（群聊成员）。
+  // folder：负责人文件夹标题行（{ collapsed }），由分组分支传进来。S2 与原版共用同一套层级（最多 3 级）。
+  function appendItem(s, child = false, target = renderTarget, teamWrapped = false, level = child ? 0 : 1, folder = null) {
+    const depth = level ? level - 1 : 0; // S2 代码沿用的 0 起层号
     // 负责人组队：负责人行和它招的成员放进同一个分组，成员用群聊成员同款缩进子行，点开就是普通会话。
-    // S2 起成员本身是负责人时也照样往下挂（最多 3 级，现状 P2：第三级看不见）。
-    const nestable = !child || (!!s2 && depth < S2_MAX_DEPTH);
-    const teamUi = nestable && !teamWrapped && !s._isMeeting && typeof window !== 'undefined' ? window.__teamUi : null;
+    // 多级树（2026-12-10）：第 2 层的会话自己有成员时（中层负责人）同样是可展开的分组；第 3 层不再展开。
+    const teamUi = (!child || level === 2) && !teamWrapped && !s._isMeeting && typeof window !== 'undefined' ? window.__teamUi : null;
     const teamMembers = teamUi ? teamUi.membersOf(s.id, sessionMap, getMeetings()) : [];
     if (teamMembers.length && s2) {
       const tree = s2Subtree(s.id, teamUi, depth);
@@ -1359,14 +1402,15 @@ sessionListEl.addEventListener('keydown', event => {
       s2LeadAgg.set(s.id, { count: tree.length, worst: s2.worst(states), busy: direct.some(st => st === 'work' || st === 'wake' || st === 'wait' || st === 'decide') });
     }
     if (teamMembers.length) {
+      const collapsed = !!teamUi.isCollapsed?.(s.id);
       const group = doc.createElement('div');
-      group.className = 'sidebar-group team-group' + (teamMembers.includes(getActiveSessionId()) ? ' has-active-member' : '');
+      group.className = 'sidebar-group team-group' + (child ? ' tree-mid' : '') + (collapsed ? ' is-collapsed' : '') + (teamMembers.includes(getActiveSessionId()) ? ' has-active-member' : '');
       group.dataset.sidebarGroup = s.id;
       group.dataset.sidebarRenderKey = 'team:' + s.id;
       group.dataset.sidebarRenderTree = 'true';
       target.appendChild(group);
-      appendItem(s, child, group, true, depth);
-      if (teamUi.isCollapsed?.(s.id)) return;
+      appendItem(s, child, group, true, level, { collapsed });
+      if (collapsed) return;
       const children = doc.createElement('div');
       children.className = 'sidebar-group-children';
       children.dataset.sidebarRenderKey = 'team-members:' + s.id;
@@ -1374,7 +1418,7 @@ sessionListEl.addEventListener('keydown', event => {
       group.appendChild(children);
       for (const id of teamMembers) {
         const member = sessionMap.get(id);
-        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children, false, depth + 1);
+        if (member && (modelFilter === 'all' || sessionFamilies(member, sessionMap).has(modelFilter))) appendItem(member, true, children, false, level + 1);
       }
       return;
     }
@@ -1476,7 +1520,7 @@ sessionListEl.addEventListener('keydown', event => {
       group.appendChild(children);
       for (const id of expanded ? memberIds : [activeMember]) {
         const member = sessionMap.get(id);
-        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children, false, depth + 1);
+        if (member && (modelFilter === 'all' || familyOfKind(member.kind) === modelFilter)) appendItem(member, true, children, false, 0); // 群聊成员不进负责人树（level 0）
       }
       return;
     }
@@ -1567,16 +1611,29 @@ sessionListEl.addEventListener('keydown', event => {
       ? `<span class="rs-stall-badge" title="${escapeHtml(`${s.resumeCandidate.reason || '疑似停住'}。打开「在跑一览」点「续跑」才会发「继续」`)}">疑似停住</span>` : '';
     const welinkHtml = s.welinkLinked === true && !isDormant ? '<span class="wl-linked-badge" title="已连上 WeLink 个人助手：手机可以直接找它，不会被闲置休眠">WeLink</span>' : '';
     const bridgeHtml = bridge && bridge.role === 'restart' ? `<span class="bt-badge" data-state="${escapeHtml(bridge.state)}" data-role="${escapeHtml(bridge.role || '')}" title="${escapeHtml(bridge.sub)}">${escapeHtml(bridge.chip)}</span>` : '';
-    const logoHtml = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, (issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth)), require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride);
+    const baseTip = issue?.label === UNFINISHED_LABEL ? `${issue.label}：${issue.message}` : dormantStateTip || runtimeTruthSummary(runtimeTruth);
+    // 五态（2026-12-10）：只给 team:tree 里的会话画；负责人折叠时显示整棵子树最要紧的一态，并冒出「卡住 N · 决策 N」。
+    // 悬停：先写五态，再写后端细分原因、等你确认超时说明和一句话现状。不在树上的会话保持原样。
+    const tree = s._isMeeting || memberMeeting ? null : treeStateOf(s.id);
+    const folderCollapsed = !!tree && !!(folder?.collapsed ?? (typeof window !== 'undefined' && window.__teamUi?.isCollapsed?.(s.id) && (window.__teamUi?.membersOf?.(s.id, sessionMap, getMeetings()) || []).length));
+    const shown5 = tree ? (folderCollapsed ? tree.top : tree.own) : '';
+    const tip5 = tree ? [STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''),
+      STATUS_LABELS[tree.remote.detail] || baseTip, tree.remote.waitNote, tree.remote.oneLine].filter(Boolean).join(' · ') : baseTip;
+    const rollupHtml = tree && folderCollapsed ? rollupChipsHtml(tree.roll) : '';
+    const kindHtml = _sessionKindHtml(s.kind, modelTxt, isDormant && !isResumePending && !issue ? 'dorm' : dotCls, tip5, require('../core/codeagent-models').iconModelId(s), '', logoAccount, logoOverride);
+    const logoHtml = tree ? kindHtml.replace(' data-state="', ` data-state5="${shown5}" data-state="`) : kindHtml;
     const titleTip = displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '');
+    if (tree) div.dataset.state5 = shown5;
+    if (level) div.dataset.treeLevel = String(level);
     if (s2) {
       // S2 一行：[折叠键][状态图形][标题][m1 / 待批准 / ⚠ 等标签][+N 最要紧][置顶钉][未读条数][后端 logo + 账号角标][时间槽]。
       // 标签放标题后面、不收缩：标题先被省略号截，标签和状态始终看得见（现状 P1）。
       const parts = typeof window !== 'undefined' && typeof window.__teamUi?.rowTagParts === 'function'
         ? window.__teamUi.rowTagParts(s.id, sessionMap, getMeetings()) : { toggle: '', tags: '' };
       const agg = s2LeadAgg.get(s.id) || null;
-      const s2State = s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy });
-      const stateTip = issue ? [issue.label, issue.message].filter(Boolean).join('：')
+      // 树上的会话：图形用后端五态（折叠时取子树最要紧的一态）；其余照 S2 本地归类。
+      const s2State = tree ? (S2_OF_5[shown5] || 'work') : s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy });
+      const stateTip = tree ? tip5 : issue ? [issue.label, issue.message].filter(Boolean).join('：')
         : showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应')
         : dormantStateTip || (progress ? progress.label : '');
       const collapsed = !!agg && !!parts.toggle && !!window.__teamUi?.isCollapsed?.(s.id);
@@ -1586,17 +1643,20 @@ sessionListEl.addEventListener('keydown', event => {
         // 选中行不弹悬停浮层（原地已展开），保留 title 看被截断的全名；其余行由浮层给全文，不挂 title 免得两张卡叠在一起。
         + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(displayTitle) + '"' : '') + '>' + escapeHtml(rowTitle || (memberTag ? KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '成员' : displayTitle)) + '</span>'
         + (tags ? '<span class="s2-tags">' + tags + '</span>' : '')
-        + (collapsed ? s2.aggHtml(agg.count, agg.worst, { escapeHtml }) : '') + pinHtml
+        + (collapsed ? s2.aggHtml(agg.count, tree ? S2_OF_5[tree.top] || agg.worst : agg.worst, { escapeHtml }) + rollupHtml : '') + pinHtml
         + s2.unreadHtml(showUnread ? unreadCount : 0, showUnread, { escapeHtml })
         + logoHtml + (timeSlot || timeHtml(s, 0));
       const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
       const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';
-      const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback, prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || '',
-        role: agg ? `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
+      const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback || (tree ? tree.remote.oneLine || '' : ''), prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || '',
+        role: agg ? (teamMember ? `成员 ${teamMember.memberId} · ` : '') + `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
+        // 悬停浮层：树上的会话补一句五态 · 细分 · 一句话（同非 S2 的图标悬停）。
+        ...(tree ? { tree: { state: STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''), detail: STATUS_LABELS[tree.remote.detail] || '', note: tree.remote.waitNote || '', line: tree.remote.oneLine || '' } } : {}),
         model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '' };
       if (teamMember?.status === 'dismissed' && !agg) info.roleNote = '（已离队）';
       s2Info.set(s.id, info);
       div.className += ' s2-row' + (agg ? ' s2-lead' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '') + (isActive ? ' s2-open' : '');
+      if (tree) div.dataset.state5 = shown5;
       div.dataset.s2State = s2State;
       if (child) div.className += ' child';
       if (layoutV3 && s.pinned && !child) div.className += ' is-pinned';
@@ -1608,14 +1668,17 @@ sessionListEl.addEventListener('keydown', event => {
     } else {
     div.innerHTML = logoHtml
       // 悬停标题显示全名（2026-10-24 用户：会话栏宽度有限，长名字被省略号截断）。
-      + '<span class="sl-title" title="' + escapeHtml(titleTip) + '">' + memberTagHtml + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(rowTitle) + '</span>'
-      + (timeSlot || timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0));
-    const teamTag = typeof window !== 'undefined' ? window.__teamUi?.rowTagHtml(s.id, sessionMap, getMeetings()) : '';
+      + '<span class="sl-title" title="' + escapeHtml(displayTitle + (route ? '\n' + route.text : '') + (progress ? '\n' + progress.tip : '')) + '">' + memberTagHtml + _warningHtml(anyWarning) + (progress ? progress.html : '') + bridgeHtml + stallHtml + welinkHtml + escapeHtml(rowTitle) + '</span>'
+      // 行是「图标 | 标题 | 尾格」三列：有角标时角标占尾格（时间与运行计时在悬停里），不挤成第二行。
+      + (rollupHtml || timeSlot || timeHtml(s, showUnread ? Math.max(1, unreadCount) : 0));
+    // 折叠且挂着角标时去掉「负责人」字样（折叠键已表明下面有人），宽度留给标题。
+    const teamTag = typeof window !== 'undefined' ? String(window.__teamUi?.rowTagHtml(s.id, sessionMap, getMeetings()) || '').replace(rollupHtml ? /<span class="sl-orch-tag"[^>]*>负责人<\/span>/ : /$^/, '') : '';
     if (teamTag) {
       const titleEl = div.querySelector?.('.sl-title');
       if (titleEl) titleEl.insertAdjacentHTML('afterbegin', teamTag); // 放标题前：长标题被省略号截断时标签仍看得见
     }
     if (child) div.className += ' child';
+    if (typeof window !== 'undefined' && window.__sidebarTree?.isPicked?.(s.id)) div.className += ' tree-picked';
     // A 版运行中的计时（原「42m」）2026-12-08 起由右侧时间槽统一画（renderer/sidebar-time-slot.js）。
     if (layoutV3 && s.pinned && !child) {
       div.className += ' is-pinned';
@@ -1761,7 +1824,8 @@ sessionListEl.addEventListener('keydown', event => {
     featurePageIndex = page.page;
     for (const item of page.rows) {
       const title = backgroundTasks.featureTitle(item, { isTeamMember: featureIsMember });
-      appendItem(title === item.title ? item : { ...item, title }, false, bg);
+      // 这一页是平铺列表（成员也各占一行）：不再把负责人展开成分组，否则第 3 层会重复出现、挤破一屏。
+      appendItem(title === item.title ? item : { ...item, title }, false, bg, true);
     }
     if (page.pages > 1) {
       const pager = doc.createElement('div'); pager.className = 'sidebar-feature-pager'; pager.dataset.sidebarRenderKey = 'feature-pager';

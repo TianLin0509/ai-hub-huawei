@@ -231,7 +231,7 @@ test('session close：关名下成员（先离队再可恢复休眠），拒绝�
   assert.match((await h.svc.invoke(r2.sessionId, 'session-close', { ids: r3.sessionId })).results[0].refused, /只有负责人能关闭成员会话/);
 });
 
-test('组队服务 adoptHubChild：负责人建 → 挂它名下；成员建 → 挂到负责人名下；静默不发组队说明；它自己招人时摘下席位', async t => {
+test('组队服务 adoptHubChild：负责人建 → 挂它名下；非 CodeAgent 成员建 → 挂到负责人名下；CodeAgent 成员建 → 它成为中层', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-adopt-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const sessions = new Map(), sent = [];
@@ -246,23 +246,25 @@ test('组队服务 adoptHubChild：负责人建 → 挂它名下；成员建 →
   const a = service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0001', kind: 'claude', title: '核对' });
   assert.deepEqual(a, { ok: true, leadSid: 'lead-0001', memberId: 'm1', final: true });
   const b = service.adoptHubChild({ parentSid: 'kid-0001', sessionId: 'kid-0002', title: '孙会话' });
-  assert.deepEqual([b.leadSid, b.memberId], ['lead-0001', 'm2'], '成员建的挂到它的负责人名下（侧栏只有一层）');
+  assert.deepEqual([b.leadSid, b.memberId, b.fallback], ['lead-0001', 'm2', true], '非 CodeAgent 成员不能当负责人：建的会话挂到它的负责人名下');
   const team = service.teamOfLead('lead-0001');
   assert.deepEqual(team.members.map(m => [m.memberId, m.via, m.manual, m.role]), [['m1', 'hub', true, '负责人用 hub 命令建'], ['m2', 'hub', true, 'm1 用 hub 命令建']]);
   await new Promise(r => setImmediate(r));
-  assert.equal(sent.length, 0, '静默挂：不发组队说明、不叫醒负责人');
+  assert.equal(sent.length, 0, '静默挂：不发组队说明、不叫醒负责人（给负责人的抄送只留言）');
   assert.equal(service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0001' }).already, true);
   assert.equal(service.isHubSeat('kid-0002'), true);
-  service.releaseHubSeat('kid-0002');
-  assert.equal(service.isHubSeat('kid-0002'), false);
-  const m2 = service.teamOfLead('lead-0001').members.find(m => m.memberId === 'm2');
-  assert.deepEqual([m2.status, m2.sid, m2.releasedSid, m2.dismissReason], ['dismissed', null, 'kid-0002', 'became-lead'], '摘下不删记录，编号不复用');
-  // 被选为负责人（手动挂成员）时自动摘下 hub 席位，不再报「是别人团队的成员」。
+  // 多级树：CodeAgent 成员建的会话挂在它自己名下（它成为中层），席位不再摘下。
+  add('kid-0004');
+  const c = service.adoptHubChild({ parentSid: 'kid-0002', sessionId: 'kid-0004', title: '第三级' });
+  assert.deepEqual([c.leadSid, c.memberId], ['kid-0002', 'm1']);
+  assert.equal(service.isHubSeat('kid-0002'), true);
+  assert.equal(service.treeDepthOf('kid-0004'), 3);
+  // 被选为负责人（手动挂成员）：中层照样能带成员，不再报「是别人团队的成员」。
   add('kid-0003');
   service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0003' });
   add('child-x');
   assert.equal(service.attachMember({ leadSid: 'kid-0003', sessionId: 'child-x', task: 't' }).memberId, 'm1');
-  assert.equal(service.isHubSeat('kid-0003'), false);
+  assert.equal(service.isHubSeat('kid-0003'), true);
 });
 
 test('命令行：--note/--wake 二选一、--reason 透传；cancel / close / close-log 参数；help 同步', () => {
@@ -371,17 +373,21 @@ test('审查 m68 P1-4 / AG P1-1：只读成员不能 hub session new；受守卫
 test('组队服务 adoptHubChild 继承 access（守卫按名册判只读 / 可写）', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-adopt-access-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sessions = new Map(), add = id => sessions.set(id, { id, title: id, kind: 'claude', cwd: dir, status: 'idle' });
+  const sessions = new Map(), add = (id, kind = 'claude') => sessions.set(id, { id, title: id, kind, cwd: dir, status: 'idle' });
   const service = createTeamService({ company: true, getHubDataDir: () => dir, getConfig: () => ({}), now: () => 1_800_000_000_000,
     listAccounts: () => ({ rows: [] }), sessionManager: { getSession: id => sessions.get(id) || null, isAgentTurnActive: () => false, updateSessionMeta: () => {} },
     commandPath: () => '', createSession: async () => null, submitPrompt: async () => ({ ok: true }) });
   t.after(() => { service.freeze(); service.stop(); });
-  add('lead-0001'); add('kid-0001'); add('kid-0002');
+  // 负责人只能是 CodeAgent（审查 r1 P1-4①：非 CodeAgent 顶层会话建的会话不再挂成它的下级）。
+  add('lead-0001', 'codeagent'); add('kid-0001'); add('kid-0002'); add('kid-0003');
   service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0001', access: 'write' });
   service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0002', access: 'bogus' });
+  service.adoptHubChild({ parentSid: 'lead-0001', sessionId: 'kid-0003', access: 'read' });
   const ms = service.teamOfLead('lead-0001').members;
   assert.equal(ms[0].access, 'write');
-  assert.equal(ms[1].access, undefined, '只认 read / write');
+  // 审查 r1 P2-2：不认的值按可写落名册（显式写上，移动时不被 inferAccess 误降成只读）。
+  assert.equal(ms[1].access, 'write', '只认 read / write，其余按可写');
+  assert.equal(ms[2].access, 'read');
 });
 
 test('审查 m68 P2-3 / AG P2-2：组队成员 hub session read 只能读本队负责人和本队成员；负责人和不在队的会话不受限', async t => {

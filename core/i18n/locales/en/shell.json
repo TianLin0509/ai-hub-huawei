@@ -688,5 +688,11 @@
   "这是旧版千问会话，中途换不了权限档；请新建一个 Qwen Code 会话。": "This is an older Qwen session and its permission level cannot be changed mid-session; please create a new Qwen Code session.",
   "Qwen Code 的模型线路或钥匙变了，请先休眠这个会话再恢复（按新线路启动）": "Qwen Code's model route or key changed; put this session to sleep and resume it to start on the new route",
   "最近删除": "Recently deleted",
-  "最近删除的群聊：30 天内可以恢复": "Recently deleted group chats: restorable for 30 days"
+  "最近删除的群聊：30 天内可以恢复": "Recently deleted group chats: restorable for 30 days",
+  "新建负责人统筹所选": "New lead for selected",
+  "挂到负责人下面…": "Attach to a lead…",
+  "移到顶层": "Move to top level",
+  "新建一个负责人会话，把所选会话挂到它下面；就地填标题和一句目标（Ctrl / Shift 点会话行可多选）": "Create a lead session and attach the selected sessions under it; fill in a title and a one-line goal here (Ctrl / Shift-click rows to multi-select)",
+  "把所选会话挂到某个负责人下面（最多 3 级）": "Attach the selected sessions under a lead (up to 3 levels)",
+  "把所选会话从上级摘下，回到顶层独立（带着它自己的下级）": "Detach the selected sessions from their lead back to the top level (their own subordinates come along)"
 }

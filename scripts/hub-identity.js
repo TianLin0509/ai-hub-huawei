@@ -38,7 +38,7 @@ function resolveEnv(argv, env = process.env) {
   const rest = [];
   let sid = null;
   // 正文类参数的值（如 --message "--hub-session=x"）原样保留，不当成本参数。
-  const VALUE_OPTS = new Set(['--message', '--task', '--reason', '--title', '--query', '--to', '--id', '--key', '--cwd', '--model', '--account']);
+  const VALUE_OPTS = new Set(['--message', '--task', '--reason', '--title', '--query', '--to', '--id', '--key', '--cwd', '--model', '--account', '--goal', '--goal-file', '--parent', '--sessions']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (i > 0 && VALUE_OPTS.has(argv[i - 1]) && rest[rest.length - 1] === argv[i - 1]) { rest.push(a); continue; }

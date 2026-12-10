@@ -1,5 +1,5 @@
 'use strict';
-// 防繁殖（层数 2、每小时 8 个、失败退名额）、忙时排队与空闲送达、等回复、操作键幂等、送达失败告知发送方。
+// 防繁殖（负责人树最多 3 级、顶层是第 1 级；每小时 8 个、失败退名额）、忙时排队与空闲送达、等回复、操作键幂等、送达失败告知发送方。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -74,7 +74,7 @@ test('session new: CodeAgent only, pool or personal account, model must be one t
   await assert.rejects(h.svc.invoke('lead-0001', 'session-new', { task: 'x', account: 'pool-a', model: 'claude-opus' }), /没有模型「claude-opus」/);
   await assert.rejects(h.svc.invoke('lead-0001', 'session-new', { task: '  ' }), /任务为空/);
   const r = await h.svc.invoke('lead-0001', 'session-new', { task: '写一份报告', model: 'MiniMax-M2.7', title: '报告' });
-  assert.equal(r.ok, true); assert.equal(r.account, 'pool-a'); assert.equal(r.model, 'MiniMax-M2.7'); assert.equal(r.depth, 1); assert.equal(r.taskDelivered, true);
+  assert.equal(r.ok, true); assert.equal(r.account, 'pool-a'); assert.equal(r.model, 'MiniMax-M2.7'); assert.equal(r.depth, 2); assert.equal(r.taskDelivered, true);
   assert.equal(h.created[0].kind, 'codeagent');
   assert.deepEqual([h.created[0].opts.codeagentAccount, h.created[0].opts.codeagentPoolPick, h.created[0].opts.model, h.created[0].opts.codeagentModelPick, h.created[0].opts.openInBackground], ['pool', 'pool-a', 'MiniMax-M2.7', true, true]);
   assert.match(h.sent[0].text, /^【来自会话 负责人（lead-000）】.*不是用户本人/s);
@@ -85,16 +85,16 @@ test('session new: CodeAgent only, pool or personal account, model must be one t
   assert.equal(listed.createdBy, 'lead-000');
 });
 
-test('anti-proliferation: depth 2 (team members start at 1), 8 per hour per caller, failed creates give the slot back', async t => {
+test('anti-proliferation: 3 tree levels (top is level 1, team members level 2), 8 per hour per caller, failed creates give the slot back', async t => {
   const h = harness(t);
   const first = await h.svc.invoke('lead-0001', 'session-new', { task: 'a' });
   const second = await h.svc.invoke(first.sessionId, 'session-new', { task: 'b' });
-  assert.equal(second.depth, 2);
-  await assert.rejects(h.svc.invoke(second.sessionId, 'session-new', { task: 'c' }), /最多到第 2 层/);
+  assert.equal(second.depth, 3);
+  await assert.rejects(h.svc.invoke(second.sessionId, 'session-new', { task: 'c' }), /负责人树的第 3 级（顶层是第 1 级），最多 3 级/);
   h.add('member-0008', { title: '成员' });
   const m = await h.svc.invoke('member-0008', 'session-new', { task: 'd' });
-  assert.equal(m.depth, 2);
-  await assert.rejects(h.svc.invoke(m.sessionId, 'session-new', { task: 'e' }), /最多到第 2 层/);
+  assert.equal(m.depth, 3);
+  await assert.rejects(h.svc.invoke(m.sessionId, 'session-new', { task: 'e' }), /最多 3 级/);
   h.setCreateFail(Error('CodeAgent 没起来'));
   await assert.rejects(h.svc.invoke('worker-0002', 'session-new', { task: 'f' }), /CodeAgent 没起来/);
   h.setCreateFail(null);
@@ -105,9 +105,9 @@ test('anti-proliferation: depth 2 (team members start at 1), 8 per hour per call
 });
 
 test('config hubCli can tighten the limits', async t => {
-  const h = harness(t, { config: { hubCli: { maxDepth: 1, createsPerHour: 1 } } });
+  const h = harness(t, { config: { hubCli: { maxDepth: 2, createsPerHour: 1 } } });
   const a = await h.svc.invoke('lead-0001', 'session-new', { task: 'a' });
-  await assert.rejects(h.svc.invoke(a.sessionId, 'session-new', { task: 'b' }), /最多到第 1 层/);
+  await assert.rejects(h.svc.invoke(a.sessionId, 'session-new', { task: 'b' }), /第 2 级（顶层是第 1 级），最多 2 级/);
   await assert.rejects(h.svc.invoke('lead-0001', 'session-new', { task: 'c' }), /每小时最多建 1 个/);
 });
 

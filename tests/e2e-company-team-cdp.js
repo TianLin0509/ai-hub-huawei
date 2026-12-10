@@ -223,7 +223,11 @@ async function run() {
     const m1 = team.members[0].sid;
     const liveStatus = await command(lead.id, ['status']);
     ok('status 显示成员最近输出分钟数', liveStatus.members.filter(m=>m.memberId!=='lead').every(m=>Number.isFinite(m.runtime?.lastOutputMinAgo) && m.runtime.lastOutputMinAgo>=0));
-    ok('成员不能再招人', /成员不能招人/.test(await command(m1, ['propose', '--plan-file', planFile], true)));
+    // 三三制多级树：CodeAgent 成员可以招人（成为中层，计划同样等用户批准）；这里驳回，不改后续验收的队形。
+    // 非 CodeAgent 成员招人给人话拒绝，公司版成员都是 CodeAgent，由 tests/unit-team-tree-20261210.test.js「成员招人」覆盖。
+    const subPlan = await command(m1, ['propose', '--plan-file', planFile]);
+    ok('CodeAgent 成员可以招人（计划待批准）', subPlan.status === 'pending' && !!subPlan.planId);
+    ok('驳回成员的招人计划', (await invoke('team:decide', { leadSid: m1, planId: subPlan.planId, approve: false })).ok === true);
     ok('成员直连保持负责人审批边界', /负责人先开放/.test(await command(m1, ['send', '--to', 'm2', '--message', 'peer'], true)));
     await command(lead.id, ['send', '--to', 'm1', '--message', '负责人发来的验收消息-m4']);
     await wait(() => nativeReceived(m1, '负责人发来的验收消息-m4'), 'lead to member delivered', 60000);

@@ -59,7 +59,7 @@ test('without a task the member only acknowledges; lead is told the user will br
   assert.match(h.sent.find(s => s.sid === 'lead-0001').text, /m1（临时会话），任务是：用户会在它的会话里直接布置/);
 });
 
-test('guards: CodeAgent only, no self, no double membership, members cannot lead', async t => {
+test('guards: CodeAgent only, no self, no double membership; members may lead within the 3-level tree', async t => {
   const h = harness(t);
   h.add('lead-0001'); h.add('child-0001'); h.add('child-0002'); h.add('shell-0001', { kind: 'powershell' });
   assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'shell-0001' }), /只支持 CodeAgent/);
@@ -67,8 +67,12 @@ test('guards: CodeAgent only, no self, no double membership, members cannot lead
   assert.throws(() => h.service.attachMember({ leadSid: 'gone-0001', sessionId: 'child-0001' }), /负责人会话已不在/);
   h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'child-0001' });
   assert.throws(() => h.service.attachMember({ leadSid: 'lead-0001', sessionId: 'child-0001' }), /已经是某个团队的成员/);
-  assert.throws(() => h.service.attachMember({ leadSid: 'child-0001', sessionId: 'child-0002' }), /别人团队的成员，不能当负责人/);
-  assert.throws(() => h.service.attachMember({ leadSid: 'child-0002', sessionId: 'lead-0001' }), /本身是负责人/);
+  // 多级树：成员可以带成员（成为中层）；成环、超过 3 级拒绝。
+  assert.equal(h.service.attachMember({ leadSid: 'child-0001', sessionId: 'child-0002' }).memberId, 'm1');
+  h.add('child-0003');
+  assert.throws(() => h.service.attachMember({ leadSid: 'child-0002', sessionId: 'child-0003' }), /超过 3 级/);
+  h.add('top-0001');
+  assert.throws(() => h.service.attachMember({ leadSid: 'top-0001', sessionId: 'lead-0001' }), /超过 3 级/);
 });
 
 test('manual members do not count toward team size and plan members still number after them', async t => {
