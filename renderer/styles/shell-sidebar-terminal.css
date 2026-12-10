@@ -1673,7 +1673,7 @@
 .sl-title .sl-pin { font-size: 9px; margin-right: 2px; }
 /* 2026-10-20 CodeAgent 会话的账号字母（个人号与号池号统一，renderer/session-account-badge.js），悬停看代称。 */
 .sl-title .sl-acct { display: inline-block; min-width: 13px; box-sizing: border-box; text-align: center; font-size: 10px; line-height: 13px; padding: 0 2px; margin-right: 4px; border-radius: 3px;
-  color: var(--text-muted, #6c6c72); border: 1px solid currentColor; vertical-align: 1px; font-weight: 600; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+  color: var(--text-muted, #6c6c72); border: 1px solid currentColor; vertical-align: 1px; font-weight: 600; font-family: var(--font-sans, "Segoe UI", "Microsoft YaHei UI", sans-serif); }
 .sl-title .sl-un,
 .child-title .sl-un { color: var(--mark-red); font-weight: 700; font-size: 10px; margin-left: 4px; }
 .session-item.slim.dormant .sl-title { color: var(--text-muted); }

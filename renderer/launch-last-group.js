@@ -5,6 +5,8 @@
 // 模型不在清单里由调用方的 resolveSessionTuning 回落默认；目录不在了由调用方退回默认工作目录。
 const STORAGE_KEY = 'hub.launch.lastGroup.v1';
 const WORKSPACE_MODES = ['default', 'scratch', 'existing'];
+// 群聊模式（终版 F2，2026-12-10）：讨论群 / 开发模式 / 负责人模式。旧记录没有这一项时按负责人开关推断。
+const GROUP_MODES = ['talk', 'dev', 'lead'];
 const MEMBER_FIELDS = ['effort', 'mcpProfile', 'codexSpeedTier', 'deepseekRoute'];
 
 function cleanMember(spec) {
@@ -25,7 +27,7 @@ function cleanWorkspace(value) {
   return { mode, workspace: { path, label: String(value.workspace.label || '') } };
 }
 
-function remember(storage, { members, workspaceMode, workspace, sceneHint, orchestration } = {}) {
+function remember(storage, { members, workspaceMode, workspace, sceneHint, orchestration, groupMode, now = Date.now() } = {}) {
   const list = (Array.isArray(members) ? members : []).map(cleanMember).filter(Boolean);
   if (!list.length) return null;
   const record = {
@@ -33,6 +35,8 @@ function remember(storage, { members, workspaceMode, workspace, sceneHint, orche
     workspace: cleanWorkspace({ mode: workspaceMode, workspace }),
     sceneHint: typeof sceneHint === 'string' ? sceneHint : '',
     orchestration: orchestration === true,
+    groupMode: GROUP_MODES.includes(groupMode) ? groupMode : (orchestration === true ? 'lead' : 'talk'),
+    savedAt: Number(now) || 0,
   };
   try { storage?.setItem(STORAGE_KEY, JSON.stringify(record)); } catch { /* 存不了就下次用默认 */ }
   return record;
@@ -48,6 +52,8 @@ function recall(storage) {
       workspace: cleanWorkspace(raw.workspace),
       sceneHint: typeof raw.sceneHint === 'string' ? raw.sceneHint : '',
       orchestration: raw.orchestration === true,
+      groupMode: GROUP_MODES.includes(raw.groupMode) ? raw.groupMode : (raw.orchestration === true ? 'lead' : 'talk'),
+      savedAt: Number(raw.savedAt) || 0,
     };
   } catch { return null; } // 写坏了当没记过
 }

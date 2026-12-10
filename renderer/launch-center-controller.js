@@ -112,6 +112,12 @@ function createLaunchCenterController({
         setError(`群聊配置加载失败：${error && error.message ? error.message : String(error)}`, 'group');
       }
     }
+    // 「AI 网页」「恢复会话」两页（launch-f3-web.js / launch-f4-resume.js）只在被切到时才读数据，靠这个事件得知。
+    const intentView = document.defaultView;
+    if (intentView && typeof intentView.dispatchEvent === 'function' && typeof intentView.CustomEvent === 'function') {
+      try { intentView.dispatchEvent(new intentView.CustomEvent('launch-center:intent', { detail: { intent: activeIntent } })); }
+      catch (error) { console.warn('[launch-center] 页签事件失败：', error && error.message); }
+    }
     if (focus) {
       const selectedButton = intentButtons.find(button => button.dataset.launchIntent === activeIntent);
       if (selectedButton) selectedButton.focus({ preventScroll: true });

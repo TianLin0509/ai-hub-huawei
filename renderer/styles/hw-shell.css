@@ -279,7 +279,7 @@
    外面一圈淡蓝框、框顶一个「Beta」，入口自己的 Beta 角标隐藏。用内阴影画框，不改按钮尺寸。 */
 #scene-rail { --rail-beta-line: color-mix(in srgb, var(--hw-brand, var(--accent-blue)) 50%, transparent); }
 #scene-rail .rail-beta-label { margin: 6px 4px 0; padding: 1px 0 0; border: 1px solid var(--rail-beta-line); border-bottom: 0; border-radius: 8px 8px 0 0;
-  color: var(--hw-brand, var(--accent-blue)); font: 600 9px/13px "Segoe UI", sans-serif; letter-spacing: .3px; text-align: center; user-select: none; }
+  color: var(--hw-brand, var(--accent-blue)); font: 600 9px/13px var(--font-sans, "Segoe UI", sans-serif); letter-spacing: .3px; text-align: center; user-select: none; }
 :root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member { margin-left: 4px; margin-right: 4px; width: auto;
   box-shadow: inset 1px 0 0 var(--rail-beta-line), inset -1px 0 0 var(--rail-beta-line); border-radius: 0; }
 :root body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member.rail-beta-last {

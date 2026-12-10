@@ -1,0 +1,192 @@
+/* 启动中心「AI 群聊」F2 终版（renderer/meeting-create-modal.js 的 .mcm-f2 布局，2026-12-10）。
+   骨架与「新建会话」F1 一致：左栏 288px 列表 + 右栏内容 + 底栏摘要与主按钮；字体只用 var(--hw-font)，中英文、数字同一套。 */
+
+/* 启动中心 F1 打开时：各页自带的小标题不再显示（右栏自己画标题），页面内容铺满。 */
+.lc-f1 .launch-center-panel > .launch-center-panel-head { display: none; }
+.lc-f1 #launch-center-group-panel { padding: 0; }
+.lc-f1 #launch-center-group-panel .launch-center-error { margin: 0 26px 8px; }
+/* 字体：启动中心四页和页签统一用主题字体栈（英文、数字与中文同一套；12-10 用户反映「AI 群聊」的 AI 和中文不是一种字）。 */
+.new-session-menu.lc-f1, .new-session-menu.lc-f1 :is(button, input, select, textarea, kbd, small, strong, h2) { font-family: var(--hw-font); }
+
+#meeting-create-modal .mcm-f2 { font-family: var(--hw-font); color: var(--fg-default); }
+#meeting-create-modal .mcm-f2 :is(button, input, select, textarea, kbd, code, small, strong) { font-family: var(--hw-font); }
+#meeting-create-modal .mcm-f2 { display: flex; flex-direction: column; min-height: 0; }
+#meeting-create-modal:not(.mcm-embedded) .mcm-f2 { width: min(1240px, 94vw); height: min(812px, 92vh); max-height: none; padding: 0; }
+#meeting-create-modal.mcm-embedded .mcm-f2 .mcm-header { display: none; }
+#meeting-create-modal .mcm-f2-body { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 288px minmax(0, 1fr); overflow: hidden; }
+
+/* 左栏 */
+#meeting-create-modal .mcm-f2-left { min-height: 0; display: flex; flex-direction: column; padding: 12px 10px 10px; border-right: 1px solid var(--border-mid); background: var(--surface-canvas); }
+#meeting-create-modal .mcm-f2-kinds { flex: 1 1 auto; min-height: 0; overflow: hidden auto; }
+#meeting-create-modal .mcm-f2-grp { display: flex; justify-content: space-between; padding: 8px 8px 4px; color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2-grp[hidden], #meeting-create-modal .mcm-f2-list[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-grp b { font-weight: 500; }
+#meeting-create-modal .mcm-f2-list { display: flex; flex-direction: column; gap: 2px; }
+#meeting-create-modal .mcm-f2-kind {
+  width: 100%; min-height: 46px; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 5px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: inherit; text-align: left; cursor: pointer;
+}
+#meeting-create-modal .mcm-f2-kind:hover { background: var(--surface-hover); }
+#meeting-create-modal .mcm-f2-kind.in { background: var(--surface-card); box-shadow: 0 1px 2px rgba(var(--rgb-shadow), .10); }
+#meeting-create-modal .mcm-f2-kind[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+#meeting-create-modal .mcm-f2-logo { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 6px; object-fit: contain; }
+#meeting-create-modal .mcm-f2-kind-text { min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+#meeting-create-modal .mcm-f2-kind-text strong { color: var(--fg-strong); font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-kind-text small { color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-kind-end { display: inline-flex; align-items: center; gap: 3px; }
+#meeting-create-modal .mcm-f2-kind-end i { min-width: 18px; height: 18px; display: inline-grid; place-items: center; padding: 0 3px; border-radius: 999px; background: var(--brand); color: var(--fg-inverse, #fff); font-style: normal; font-size: 11px; font-weight: 650; }
+#meeting-create-modal .mcm-f2-kind-end i.more { background: var(--surface-overlay); color: var(--fg-muted); }
+#meeting-create-modal .mcm-f2-plus { width: 24px; height: 24px; margin-left: 4px; display: inline-grid; place-items: center; border: 1px solid var(--border-mid); border-radius: 50%; background: var(--surface-card); color: var(--brand-text); font-size: 13px; }
+#meeting-create-modal .mcm-f2-kind:hover .mcm-f2-plus { border-color: var(--brand); background: var(--brand); color: var(--fg-inverse, #fff); }
+#meeting-create-modal .mcm-f2-install { padding: 2px 10px; border-radius: 999px; background: var(--brand-tint); color: var(--brand-text); font-size: 12px; font-weight: 650; }
+#meeting-create-modal .mcm-f2-kind:hover .mcm-f2-install { background: var(--brand); color: var(--fg-inverse, #fff); }
+#meeting-create-modal .mcm-f2-unsupported { padding: 10px 8px 4px; color: var(--fg-muted); font-size: 12px; cursor: help; }
+#meeting-create-modal .mcm-f2-unsupported[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-tpls { flex: 0 0 auto; margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--border-mid); }
+#meeting-create-modal .mcm-f2-tpl { width: 100%; min-height: 30px; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; text-align: left; cursor: pointer; }
+#meeting-create-modal .mcm-f2-tpl:hover { background: var(--surface-hover); color: var(--fg-strong); }
+#meeting-create-modal .mcm-f2-tpl small { color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2-tpl-ic { font-size: 13px; text-align: center; }
+
+/* 右栏 */
+#meeting-create-modal .mcm-f2-right { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 18px 26px 0; overflow: hidden; }
+#meeting-create-modal .mcm-f2 .mcm-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 0 2px 8px !important; overflow: visible auto; }
+#meeting-create-modal .mcm-f2 .mcm-team-tip[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-title { display: flex; align-items: center; gap: 12px; }
+#meeting-create-modal .mcm-f2-badge { width: 36px; height: 36px; flex: 0 0 36px; display: grid; place-items: center; border-radius: 9px; background: var(--brand); color: var(--fg-inverse, #fff); font-size: 16px; font-weight: 700; }
+#meeting-create-modal .mcm-f2-title h2 { margin: 0; color: var(--fg-strong); font-size: 21px; font-weight: 700; line-height: 1.2; }
+#meeting-create-modal .mcm-f2-title small { color: var(--fg-muted); font-size: 13px; }
+#meeting-create-modal .mcm-f2-quick { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px 8px 16px; border-radius: 12px; background: var(--brand-tint); }
+#meeting-create-modal .mcm-f2-quick[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-quick strong { color: var(--fg-strong); font-weight: 700; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-quick-desc { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#meeting-create-modal .mcm-f2 kbd { padding: 1px 6px; border: 1px solid var(--border-mid); border-radius: 4px; background: var(--surface-card); color: var(--fg-muted); font-size: 11px; line-height: 1.5; }
+#meeting-create-modal .mcm-f2-btn { height: 32px; padding: 0 14px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-default); font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-btn.primary { border-color: var(--brand); background: var(--brand); color: var(--fg-inverse, #fff); }
+#meeting-create-modal .mcm-f2-btn:disabled { opacity: .6; cursor: default; }
+#meeting-create-modal .mcm-f2-btn[hidden] { display: none; }
+
+#meeting-create-modal .mcm-f2-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: start; gap: 12px; }
+#meeting-create-modal .mcm-f2-lbl { padding-top: 8px; color: var(--fg-muted); font-size: 13px; line-height: 1.3; }
+#meeting-create-modal .mcm-f2-lbl small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--fg-faint, var(--fg-muted)); }
+#meeting-create-modal .mcm-f2-cell { min-width: 0; }
+#meeting-create-modal .mcm-f2-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+#meeting-create-modal .mcm-f2-mode-note { min-height: 0; margin: -6px 0 0 96px; color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2-mode-note:empty { display: none; }
+
+/* 成员卡 */
+#meeting-create-modal .mcm-f2-cards { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+#meeting-create-modal .mcm-f2 .mcm-slots { display: contents; }
+#meeting-create-modal .mcm-f2 .mcm-slot { position: relative; display: block; padding: 0; border: 0; border-radius: 12px; background: transparent; min-width: 0; }
+#meeting-create-modal .mcm-f2-card {
+  width: 100%; min-height: 76px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 9px 28px 9px 12px;
+  border: 1px solid var(--border-mid); border-radius: 12px; background: var(--surface-card); color: inherit; text-align: left; cursor: pointer;
+}
+#meeting-create-modal .mcm-f2-card:hover { border-color: color-mix(in srgb, var(--brand) 55%, var(--border-mid)); }
+#meeting-create-modal .mcm-f2 .mcm-slot.open .mcm-f2-card { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+#meeting-create-modal .mcm-f2 .mcm-slot.flash .mcm-f2-card { animation: mcm-f2-flash .9s ease-out; }
+@keyframes mcm-f2-flash { from { background: var(--brand-tint); } to { background: var(--surface-card); } }
+#meeting-create-modal .mcm-f2-card-top { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+#meeting-create-modal .mcm-f2-card-top strong { color: var(--fg-strong); font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-card .mcm-f2-logo { width: 20px; height: 20px; flex-basis: 20px; }
+#meeting-create-modal .mcm-f2-no { color: var(--fg-muted); font-size: 13px; }
+#meeting-create-modal .mcm-f2-model { max-width: 100%; color: var(--fg-default); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-tags { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; }
+#meeting-create-modal .mcm-f2-tag { padding: 0 6px; border-radius: 4px; background: var(--surface-overlay); color: var(--fg-muted); font-size: 11.5px; line-height: 18px; }
+#meeting-create-modal .mcm-f2-tag.rw { background: color-mix(in srgb, var(--status-warning, #d99a1e) 16%, transparent); color: var(--fg-default); }
+#meeting-create-modal .mcm-f2-tag.lead { background: color-mix(in srgb, var(--status-warning, #d99a1e) 22%, transparent); color: var(--fg-strong); }
+#meeting-create-modal .mcm-f2 .mcm-remove-member { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted); font-size: 15px; cursor: pointer; }
+#meeting-create-modal .mcm-f2 .mcm-remove-member:hover { background: var(--surface-hover); color: var(--status-danger, #d14343); }
+#meeting-create-modal .mcm-f2 .mcm-add-member {
+  min-height: 76px; height: auto; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 1px dashed var(--border-strong, var(--border-mid)); border-radius: 12px; background: transparent; color: var(--fg-muted); font-size: 13px; cursor: pointer;
+}
+#meeting-create-modal .mcm-f2 .mcm-add-member:hover:not(:disabled) { border-color: var(--brand); color: var(--brand-text); }
+#meeting-create-modal .mcm-f2 .mcm-add-member:disabled { opacity: .5; cursor: not-allowed; }
+#meeting-create-modal .mcm-f2 .mcm-member-caption { display: block; margin: 6px 0 0; color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2 .mcm-member-caption strong { display: none; }
+#meeting-create-modal .mcm-f2 .mcm-members-missing:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); font-size: 12.5px; }
+
+/* 成员设置弹层：同一张卡里的下拉，浮在卡下方 */
+#meeting-create-modal .mcm-f2-pop {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: 380px; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+  border: 1px solid var(--border-mid); border-radius: 12px; background: var(--surface-card); box-shadow: 0 12px 32px rgba(var(--rgb-shadow), .22);
+}
+#meeting-create-modal .mcm-f2 .mcm-slot.pop-left .mcm-f2-pop { left: auto; right: 0; }
+#meeting-create-modal .mcm-f2-pop[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-pop .mcm-slot-head { display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0; }
+#meeting-create-modal .mcm-f2-pop .mcm-avatar { width: 24px; height: 24px; padding: 0; }
+#meeting-create-modal .mcm-f2-pop .mcm-slot-fields { display: flex; flex-direction: column; gap: 8px; }
+#meeting-create-modal .mcm-f2-pop .mcm-slot-fields label { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--fg-muted); font-size: 12.5px; }
+#meeting-create-modal .mcm-f2-pop .mcm-slot-fields select { width: 100%; height: 34px; border: 1px solid var(--border-mid); border-radius: 8px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
+#meeting-create-modal .mcm-f2-pop .mcm-check { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-default); }
+#meeting-create-modal .mcm-f2-pop .mcm-slot-foot { display: flex; align-items: center; gap: 8px; padding-top: 4px; border-top: 1px solid var(--border-subtle, var(--border-mid)); }
+#meeting-create-modal .mcm-f2-pop .mcm-detail-btn, #meeting-create-modal .mcm-f2-pop-remove { height: 30px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-default); font-size: 12.5px; cursor: pointer; }
+#meeting-create-modal .mcm-f2-pop-remove:hover { border-color: var(--status-danger, #d14343); color: var(--status-danger, #d14343); }
+#meeting-create-modal .mcm-f2-pop-done { margin-left: auto; }
+
+/* 分段控件（群聊模式、工作文件夹），与 F1 的 .lcc-seg 同款 */
+#meeting-create-modal .mcm-f2-seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-overlay); }
+#meeting-create-modal .mcm-f2-seg button { min-height: 30px; padding: 3px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; white-space: nowrap; cursor: pointer; }
+#meeting-create-modal .mcm-f2-seg button[aria-checked="true"] { background: var(--surface-card); color: var(--fg-strong); font-weight: 650; box-shadow: 0 1px 2px rgba(var(--rgb-shadow), .14); }
+#meeting-create-modal .mcm-f2-seg button:disabled { opacity: .6; cursor: default; }
+#meeting-create-modal .mcm-f2-seg small { margin-left: 4px; color: var(--fg-muted); font-size: 11px; font-weight: 400; }
+#meeting-create-modal .mcm-f2-pill { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 4px 0 12px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-muted); font-size: 13px; }
+#meeting-create-modal .mcm-f2-pill[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-pill select { height: 30px; min-width: 0; padding: 0 8px; border: 0; background: transparent; color: var(--fg-strong); font-size: 13px; }
+#meeting-create-modal .mcm-f2 .mcm-scene { margin: 0; }
+#meeting-create-modal .mcm-f2 .mcm-scene-caption { color: var(--fg-muted); font-size: 13px; }
+#meeting-create-modal .mcm-f2 .mcm-orch-row { display: none !important; }
+
+/* 话题 + 群名 */
+#meeting-create-modal .mcm-f2-topic-cell { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 12px; }
+#meeting-create-modal .mcm-f2-topic { width: 100%; min-height: 84px; max-height: 140px; padding: 10px 14px; border: 1px solid var(--border-mid); border-radius: 10px; background: var(--surface-card); color: var(--fg-strong); font-size: 14px; line-height: 1.5; resize: vertical; }
+#meeting-create-modal .mcm-f2-topic:focus, #meeting-create-modal .mcm-f2 .mcm-title-input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 22%, transparent); }
+#meeting-create-modal .mcm-f2 .mcm-f2-name { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin: 0; }
+#meeting-create-modal .mcm-f2 .mcm-name-label { color: var(--fg-muted); font-size: 12.5px; }
+#meeting-create-modal .mcm-f2 .mcm-title-input { min-height: 36px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 8px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
+#meeting-create-modal .mcm-f2-name small { color: var(--fg-muted); font-size: 12px; }
+
+/* 工作文件夹 */
+#meeting-create-modal .mcm-f2 .mcm-workspace-block { margin: 0; }
+#meeting-create-modal .mcm-f2-dir { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-height: 36px; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choices { display: inline-flex; grid-template-columns: none; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choice { min-height: 30px; display: inline-flex; align-items: center; padding: 3px 14px; border: 0; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choice.selected { background: var(--surface-card); box-shadow: 0 1px 2px rgba(var(--rgb-shadow), .14); }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choice strong { font-size: 13px; font-weight: 500; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choice.selected strong { font-weight: 650; color: var(--fg-strong); }
+#meeting-create-modal .mcm-f2 .mcm-workspace-choice small { display: none; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-existing:not([hidden]) { flex: 1 1 320px; min-width: 0; display: flex; align-items: center; gap: 6px; margin: 0; padding: 0 4px 0 12px; height: 36px; border: 1px solid var(--border-mid); border-radius: 10px; background: var(--surface-card); }
+#meeting-create-modal .mcm-f2 .mcm-workspace-existing code { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-strong); font-size: 13px; background: transparent; }
+#meeting-create-modal .mcm-f2 .mcm-workspace-button { height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: var(--brand-tint); color: var(--brand-text); font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+#meeting-create-modal .mcm-f2-dir-note { color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2-dir-note:empty { display: none; }
+#meeting-create-modal .mcm-f2 .mcm-project-library:not([hidden]) { margin-top: 6px; max-height: 190px; overflow: hidden auto; }
+#meeting-create-modal .mcm-f2 .mcm-advanced { margin: 0 0 0 96px; color: var(--fg-muted); font-size: 12px; }
+#meeting-create-modal .mcm-f2 .mcm-advanced summary { cursor: pointer; }
+
+/* 底栏：恢复推荐 · 摘要 · 主按钮；开群时上方是分步进度 */
+#meeting-create-modal .mcm-f2-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding: 8px 2px 0; color: var(--fg-muted); font-size: 12.5px; }
+#meeting-create-modal .mcm-f2-progress[hidden] { display: none; }
+#meeting-create-modal .mcm-f2-step { display: inline-flex; align-items: center; gap: 6px; }
+#meeting-create-modal .mcm-f2-step i { width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 50%; background: var(--surface-overlay); color: var(--fg-muted); font-style: normal; font-size: 11px; }
+#meeting-create-modal .mcm-f2-step.run { color: var(--fg-strong); }
+#meeting-create-modal .mcm-f2-step.run i { border: 2px solid var(--brand); border-right-color: transparent; background: transparent; animation: mcm-f2-spin .8s linear infinite; }
+#meeting-create-modal .mcm-f2-step.done i { background: var(--status-success, #1f9d55); color: var(--fg-inverse, #fff); }
+#meeting-create-modal .mcm-f2-step.fail { color: var(--status-danger, #d14343); }
+#meeting-create-modal .mcm-f2-step.fail i { background: var(--status-danger, #d14343); color: var(--fg-inverse, #fff); }
+#meeting-create-modal .mcm-f2-step-sep { color: var(--fg-faint, var(--fg-muted)); }
+@keyframes mcm-f2-spin { to { transform: rotate(360deg); } }
+#meeting-create-modal .mcm-f2 .mcm-error { margin: 8px 0 0; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--status-danger, #d14343) 12%, transparent); color: var(--status-danger, #d14343); font-size: 12.5px; }
+#meeting-create-modal .mcm-f2 .mcm-footer { flex: 0 0 auto; display: flex; align-items: center; gap: 14px; min-height: 64px; margin: 0 -26px; padding: 10px 26px 12px !important; border: 0; background: var(--surface-card); }
+#meeting-create-modal .mcm-f2-reset { flex: 0 0 auto; height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-muted); font-size: 13px; cursor: pointer; }
+#meeting-create-modal .mcm-f2-reset:hover { background: var(--surface-hover); color: var(--fg-strong); }
+#meeting-create-modal .mcm-f2-summary { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#meeting-create-modal.mcm-embedded .mcm-f2 .mcm-cancel { display: none; }
+#meeting-create-modal .mcm-f2 .mcm-create { min-width: 120px; height: 44px; padding: 0 26px; border: 0; border-radius: 999px; background: var(--brand); color: var(--fg-inverse, #fff); font-size: 15px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+#meeting-create-modal .mcm-f2 .mcm-create small { padding: 1px 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 4px; font-size: 11px; font-weight: 500; opacity: .8; }
+#meeting-create-modal .mcm-f2 .mcm-create:disabled { opacity: .7; cursor: progress; }
+
+/* 开群进行中：配置区锁住并变淡（说明行写明原因），进度和「放到后台」照常可点 */
+#meeting-create-modal .mcm-f2.busy :is(.mcm-f2-kinds, .mcm-f2-tpls, .mcm-f2-cards, #mcm-f2-mode, #mcm-f2-lead-wrap, #mcm-scene-row, .mcm-f2-dir, .mcm-f2-topic-cell, .mcm-f2-reset) { opacity: .55; pointer-events: none; }
+#meeting-create-modal .mcm-f2.busy .mcm-f2-left { cursor: progress; }

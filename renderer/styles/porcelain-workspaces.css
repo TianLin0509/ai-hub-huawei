@@ -11,7 +11,7 @@ body.writing-open #writing-panel { z-index:890; }
 .hw-head p { margin:0; font-size:13px; color:var(--fg-muted); }
 .hw-button { border:1px solid var(--border-mid); border-radius:8px; background:var(--surface-raised); color:var(--fg-muted); padding:9px 14px; font:13px inherit; cursor:pointer; }
 .hw-tabs { margin:0 32px; border-bottom:1px solid var(--border-subtle); display:flex; gap:28px; flex-shrink:0; }
-.hw-tabs button { border:0; border-bottom:2px solid transparent; background:none; color:var(--fg-muted); padding:12px 0; font:14px "Segoe UI","Microsoft YaHei UI",sans-serif; cursor:pointer; }
+.hw-tabs button { border:0; border-bottom:2px solid transparent; background:none; color:var(--fg-muted); padding:12px 0; font:14px var(--font-sans, "Segoe UI","Microsoft YaHei UI",sans-serif); cursor:pointer; }
 .hw-tabs button[aria-pressed=true] { color:var(--brand); border-color:var(--brand); font-weight:600; }
 .hw-context-tabs { display:flex; gap:8px; padding:18px 32px 0; }
 .hw-context-tabs[hidden] { display:none; }
@@ -114,7 +114,7 @@ body.writing-open #writing-panel { --wr-paper:var(--surface-raised); --wr-paper-
 #writing-panel .wr-btn { min-height:32px; padding:6px 11px; }
 #writing-panel .wr-btn.small { min-height:26px; padding:3px 9px; }
 #writing-panel :is(.wb-questions,.wb-basket,.wb-final,.wb-compose,.wb-col) { border-radius:12px; }
-#writing-panel .wr-paper { font-family:"Segoe UI","Microsoft YaHei UI",sans-serif; font-size:15px; line-height:2; padding:28px 32px; }
+#writing-panel .wr-paper { font-family:var(--font-sans, "Segoe UI","Microsoft YaHei UI",sans-serif); font-size:15px; line-height:2; padding:28px 32px; }
 #writing-panel .wb-col .wr-paper { font-size:14.5px; line-height:1.85; padding:16px 18px; }
 #writing-panel .wr-paper :is(p,ul,ol,h1,h2,h3,h4,blockquote) { max-width:760px; margin-left:auto; margin-right:auto; }
 #writing-panel .wr-paper blockquote { color:var(--fg-muted); border-color:var(--brand); }

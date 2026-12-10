@@ -401,7 +401,9 @@ test('round trip: values chosen in the dialog come back unchanged, untouched hid
 
 test('create dialog sends detail and answer source only when chosen', () => {
   const src = fs.readFileSync(path.join(ROOT, 'renderer/meeting-create-modal.js'), 'utf8');
-  assert.match(src, /\.\.\.\(spec\.detail \? \{ detail: spec\.detail \} : \{\}\)/);
+  // 终版 F2（12-10）：开发模式下给 CodeAgent 成员补上 memberWritable，其余原样带 spec.detail。
+  assert.match(src, /const detail = writableAll && spec\.kind === 'codeagent' \? \{ \.\.\.\(spec\.detail \|\| \{\}\), memberWritable: true \} : spec\.detail;/);
+  assert.match(src, /\.\.\.\(detail \? \{ detail \} : \{\}\)/);
   assert.match(src, /#mcm-answer-source'\)\?\.value === 'file' \? \{ answerSource: 'file' \} : \{\}/);
   assert.match(src, /class="mcm-detail-btn" data-member-detail=/);
   // 弹窗不复用启动中心的 DOM（new-session-*）。

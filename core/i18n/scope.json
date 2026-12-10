@@ -61,9 +61,12 @@
   ],
   "launch": [
    "renderer/launch-f1.js",
+   "renderer/launch-f3-web.js",
+   "renderer/launch-f4-resume.js",
    "renderer/launch-f1-conn.js",
    "renderer/launch-f1-history.js",
    "renderer/launch-f1-paste.js",
+   "renderer/meeting-create-modal.js",
    "renderer/onboarding.js",
    "renderer/hub-layout.js",
    "renderer/home-connect-hint.js",

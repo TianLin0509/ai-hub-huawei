@@ -70,7 +70,7 @@ async function main() {
         APPDATA: path.join(root, 'roaming'), LOCALAPPDATA: path.join(root, 'local'),
         AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces') } });
     ui = await connectFirstPage(hub);
-    await until(() => ui.eval(`typeof window.LaunchCenter==='object' && !!document.querySelector('[data-ws-site="deepseek"]')`), 'web UI ready');
+    await until(() => ui.eval(`typeof window.LaunchCenter==='object' && (!!window.LaunchF3Web || !!document.querySelector('[data-ws-site="deepseek"]'))`), 'web UI ready');
     await invoke('verification-test:window', { resize: true });
     await ui.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   }
@@ -90,7 +90,10 @@ async function main() {
     report.checks.push('actual production port=0 flag reproduced: webdriver true before, false after');
     await launch();
     // First-use path: no web sessions, account configuration, or cookies pre-seeded.
-    await click('#btn-new'); await click('[data-launch-intent="web"]'); await click('[data-ws-site="deepseek"]');
+    await click('#btn-new'); await click('[data-launch-intent="web"]');
+    // 启动中心 F3 终版（launch-f3-web.js）：左栏点网站、再点「打开」；没装 F3 时仍是旧页面的一键打开。
+    if (await ui.eval('!!window.LaunchF3Web')) { await click('[data-f3-site="deepseek"]'); await click('[data-f3-act="open"]'); }
+    else await click('[data-ws-site="deepseek"]');
     await connectSite();
     const observed = await page.eval('window.observed');
     const runtime = JSON.parse(fs.readFileSync(path.join(dataDir, 'verification-runtime.json'), 'utf8'));

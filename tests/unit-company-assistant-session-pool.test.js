@@ -356,7 +356,7 @@ test('默认guided与classic的电脑/手机实际提问都带会议搜索规则
 });
 
 test('工具v6或无版本的旧预开会话退役，新会话挂meeting_search，当前版本继续预热复用', async t => {
-  assert.equal(TOOLS_VERSION, 7, '新增会议检索工具升级为v7');
+  assert.equal(TOOLS_VERSION, 8, '新增会议检索工具升级为v7；本机 Outlook 邮件工具（2026-12-10）升级为v8');
   for (const legacyVersion of [6, undefined]) {
     const f = fixture(t);
     f.a.tools = new HubTools(f.a, {});

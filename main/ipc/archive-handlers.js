@@ -10,14 +10,15 @@ function registerArchiveIpc(ipcMain, deps = {}) {
     : () => ({ sessions: [], meetings: [] });
   const logger = deps.logger || console;
 
-  ipcMain.handle('list-past-sessions', async (_e, { limit = 50, provider = null } = {}) => {
+  // 读不到目录本身返回空列表（扫描器内部已兜住）；真正的异常抛给页面，显示「读取失败 · 重试」，不冒充「没有历史」。
+  ipcMain.handle('list-past-sessions', async (_e, { limit = 50, provider = null, force = false } = {}) => {
     try {
       const safeLimit = Math.max(1, Math.min(500, Number(limit) || 50));
       const safeProvider = ['claude', 'codeagent'].includes(provider) ? provider : null;
-      return await sessionArchive.listRecent(safeLimit, safeProvider ? { provider: safeProvider } : undefined);
+      return await sessionArchive.listRecent(safeLimit, { ...(safeProvider ? { provider: safeProvider } : {}), force: force === true });
     } catch (e) {
       logger.warn('[群聊] list-past-sessions failed:', e.message);
-      return [];
+      throw new Error(`读取历史会话失败：${e.message}`);
     }
   });
 

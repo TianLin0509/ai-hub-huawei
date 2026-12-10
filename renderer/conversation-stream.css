@@ -91,7 +91,7 @@
 }
 .conversation-progress-time {
   grid-column: 1; grid-row: 1; padding-top: 3px;
-  font: 11px/1.6 "Segoe UI", sans-serif; font-variant-numeric: tabular-nums;
+  font: 11px/1.6 var(--font-sans, "Segoe UI", sans-serif); font-variant-numeric: tabular-nums;
   color: var(--conversation-muted); white-space: nowrap;
 }
 .conversation-progress-content { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -125,7 +125,7 @@
 .conversation-progress-expand {
   position: absolute; right: 0; bottom: 4px; z-index: 2; display: none;
   padding: 1px 8px; border: 1px solid var(--border-subtle, rgba(137,154,180,.35)); border-radius: 10px;
-  background: var(--bg-card, #1b232c); color: var(--link, #3478f6); font: 11px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; cursor: pointer;
+  background: var(--bg-card, #1b232c); color: var(--link, #3478f6); font: 11px/1.6 var(--font-sans, "Segoe UI", "Microsoft YaHei", sans-serif); cursor: pointer;
 }
 .conversation-progress-expand .pe-less { display: none; }
 .conversation-progress-row.progress-expanded > .conversation-progress-expand .pe-more { display: none; }

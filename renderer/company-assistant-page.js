@@ -37,8 +37,11 @@ function sourceLabels(sources) {
 // 识别规则放在 renderer/assistant-source-marks.js，和主页的助理会话卡片共用（2026-11-18：主页那边原来直接显示编号原文）。
 function tagSources(html, labelOf = () => '出处') {
   return require('./assistant-source-marks').replaceSourceMarks(html, ids => ids.map(id =>
-    `<button type="button" class="ca-src-tag" data-ca="source:${escHtml(id)}" title="查看出处">${escHtml(labelOf(id) || '出处')}</button>`).join(''));
+    `<button type="button" class="ca-src-tag" data-ca="source:${escHtml(id)}" title="${String(id).startsWith('olm:') ? '在 Outlook 打开原邮件' : '查看出处'}">${escHtml(labelOf(id) || '出处')}</button>`).join(''));
 }
+// 本机 Outlook 邮件界面按需加载（出处卡、草稿按钮、搜全量邮件抽屉）。
+let outlookUiModule = null;
+const outlookUi = () => (outlookUiModule ||= require('./company-assistant-outlook'));
 // 「今天」栏折叠：存 localStorage；从没设过时，窗口窄于 1100px 默认收起。
 const TODAY_FOLD_KEY = 'hub.companyAssistant.todayFolded';
 function todayFolded(storage, width) {
@@ -149,6 +152,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     refresh: svg('<path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4"/>'),
     fold: svg('<path d="m9 6 6 6-6 6"/>'),
     unfold: svg('<path d="m15 6-6 6 6 6"/>'),
+    mail: svg('<rect x="3.5" y="5.5" width="17" height="13" rx="2"/><path d="m4 7 8 6 8-6"/>'),
     alarm: svg('<circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.5M4.5 5 7 3.2M19.5 5 17 3.2"/>'),
   };
   function nav() {
@@ -176,6 +180,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <div class="ca-head-right">
           <span class="ca-head-backstage" data-slot="backstage"></span>
           <button type="button" class="ca-head-btn" data-ca="daily" title="每日固定时间提醒：到点桌宠冒泡 + 桌面通知">${ICON.alarm}<span>每日提醒</span></button>
+          <button type="button" class="ca-head-btn" data-ca="outlook-drawer" data-slot="outlook-btn" hidden title="只读快搜本机 Outlook 的全部历史邮件（含季度归档），不调模型">${ICON.mail}<span>搜全量邮件</span></button>
           <button type="button" class="ca-head-btn" data-ca="open-session" title="在会话里看助理的完整记录">${ICON.history}<span>历史</span></button>
           <button type="button" class="ca-head-btn" data-ca="settings" title="助理设置：简报与提醒 / WeLink 与邮箱 / 手机 / 桌宠" aria-label="助理设置">${ICON.gear}<span>设置</span></button></div>
       </header>
@@ -205,12 +210,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || !page || page.hidden) return;
       const panel = page.querySelector('[data-slot="panel"]');
-      if (['settings', 'source', 'daily'].includes(panel.dataset.kind) && !panel.hidden) closePanel();
+      if (['settings', 'source', 'daily', 'outlook'].includes(panel.dataset.kind) && !panel.hidden) closePanel();
     });
     page.addEventListener('click', event => {
       const panel = page.querySelector('[data-slot="panel"]');
       // 出处浮层：点外面的灰底关闭。
-      if (event.target === panel && ['source', 'daily'].includes(panel.dataset.kind)) { closePanel(); return; }
+      if (event.target === panel && ['source', 'daily', 'outlook'].includes(panel.dataset.kind)) { closePanel(); return; }
       const b = event.target.closest('[data-ca]');
       if (b && !b.disabled) {
         event.preventDefault();
@@ -584,7 +589,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   // ---- 左栏对话（卡片视图样式）----
   function labelFor(item) {
     const own = sourceLabels(item.sources), brief = briefLabelMap();
-    return id => own[id] || brief.get(id) || '出处';
+    return id => own[id] || (String(id).startsWith('olm:') && outlookUi().mailLabelOf(item, id)) || brief.get(id) || '出处';
   }
   function coverageLine(c, id) {
     if (!c) return '';
@@ -610,7 +615,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (c.state === 'done') {
         const { body: text, coverage } = answerCoverage(c);
         const pptLinks = (c.pptResults || []).map(p => `<div class="ca-ppt-reference"><span>${esc(p.name)} · 第 ${esc(p.page)} 页</span><button type="button" class="ca-link" data-ca="ppt-open:${esc(p.id)}">打开到第 ${esc(p.page)} 页</button></div>`).join('');
-        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${coverageLine(coverage, id)}${reminderCard(c)}${runtimeLine(c)}`;
+        answer = `<div class="ca-answer">${tagSources(body(text, false), labelOf)}</div>${pptLinks}${c.mailCards?.length ? outlookUi().mailCardsHtml(c, esc) : ''}${coverageLine(coverage, id)}${reminderCard(c)}${runtimeLine(c)}${data.outlookMail === true ? outlookUi().draftFootHtml(c, esc, true) : ''}`;
         // 先判了没答上、后来会话里补出回答的（core/company-assistant/service.js collectLateAnswers）：注明是后台稍后答完补回的。
         meta = `${c.lateAnswer ? `<span class="ca-late-answer" title="${esc(c.lateAnswer.failedWith ? '先前提示：' + c.lateAnswer.failedWith : '')}">后台稍后答完，已补回</span>` : ''}${c.answeredAt ? `<time>${when(c.answeredAt)}</time>` : ''}${c.answeredAt && (c.startedAt || c.askedAt) ? `<span>用时 ${secondsText(c.answeredAt - (c.startedAt || c.askedAt))}${c.startedAt && c.answeringAt ? `（准备 ${secondsText(c.answeringAt - c.startedAt)} · 回答 ${secondsText(c.answeredAt - c.answeringAt)}）` : ''}</span>` : ''}`;
       } else if (c.state === 'error') {
@@ -664,6 +669,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   function render() {
     if (!page || !data) return;
     page.querySelector('[data-slot="conn"]').innerHTML = status();
+    // 本机 Outlook 邮件（2026-12-10）：只在检测到经典版 Outlook 时显示「搜全量邮件」。
+    const outlookBtn = page.querySelector('[data-slot="outlook-btn"]'); if (outlookBtn) outlookBtn.hidden = data.outlookMail !== true;
     // 跳转后台：助理当前（或最近一问）用的那个会话；还没问过就是灰点，点了就地说明。
     // 没装 CodeAgent 也没接 API：按钮写「需配置」（没有这个能力 ≠ 出故障）。
     const bsSlot = page.querySelector('[data-slot="backstage"]'), bsId = data.session?.id || '', bsSetup = noEngine();
@@ -788,7 +795,17 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const host = document.createElement('div'); host.className = 'cad-host'; panel.append(host);
     require('./company-assistant-daily').mountDailyPanel(host, { call, esc, showMessage, onClose: closePanel });
   }
+  // 「✉️ 搜全量邮件」抽屉（renderer/company-assistant-outlook.js）：盖在助理页右侧，关掉时清空 DOM 与主进程里的结果。
+  let outlookDrawer = null;
+  function openOutlookDrawer() {
+    const panel = page.querySelector('[data-slot="panel"]');
+    panel.dataset.kind = 'outlook'; panel.hidden = false; panel.innerHTML = '';
+    const host = document.createElement('div'); host.className = 'cao-host'; panel.append(host);
+    outlookDrawer = outlookUi().mountOutlookDrawer(host, { call, esc, showMessage, onClose: () => { outlookDrawer = null; closePanel(); },
+      sendToChat: text => { const input = page.querySelector('[data-slot="form"] textarea'); if (input.value.trim()) { input.value += '\n' + text; input.focus(); showMessage?.('输入框里已有内容，已把邮件追加在后面，确认后再发送'); return; } void send(text); } });
+  }
   function closePanel() {
+    if (outlookDrawer) { const d = outlookDrawer; outlookDrawer = null; d.close(); return; }
     const panel = page.querySelector('[data-slot="panel"]'), wasDaily = panel.dataset.kind === 'daily';
     panel.hidden = true; panel.innerHTML = ''; panel.dataset.kind = 'closed';
     // 助理没开时为每日提醒临时揭开的那一层，关掉面板后盖回去（数据没读过，不能露出空页面）。
@@ -878,7 +895,14 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (w3) w3.click(); else showMessage?.('门户页没有开启：到「选项 → 可选功能」打开「门户待办」后再点');
       return;
     }
+    if (verb === 'source' && String(arg).startsWith('olm:')) {
+      const chat = (data.chat || []).find(c => (c.mailCards || []).some(m => m.id === arg));
+      if (!chat) { showMessage?.('这封邮件的出处卡已不在，请重新搜索'); return; }
+      return outlookUi().cardAction('outlook-open', `${chat.id}|${arg}`, button, { chats: data.chat, call, showMessage });
+    }
     if (verb === 'source') return openSource(arg, button.dataset.sourceDay);
+    if (verb === 'outlook-drawer') { openOutlookDrawer(); return; }
+    if (verb === 'outlook-open' || verb === 'outlook-extract' || verb === 'outlook-draft') return outlookUi().cardAction(verb, arg, button, { chats: data.chat, call, showMessage });
     if (verb === 'retry') { await call('retry-chat', { id: arg }); await load(); return; }
     if (verb === 'remind-at' || verb === 'remind-skip') {
       const input = page.querySelector(`[data-remind-at="${CSS.escape(arg)}"]`);

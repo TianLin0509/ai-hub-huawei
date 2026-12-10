@@ -32,6 +32,7 @@ const THINKING = Object.freeze({ pptMake: false });
 
 // 读外部内容的工具：调用后本问进入「已读外部」，之后的动作要用户确认（防材料里夹带的指令借刀执行）。
 const READS_EXTERNAL = new Set(['welink_find', 'welink_inbox', 'welink_history', 'welink_message', 'welink_meetings', 'welink_mail',
+  'outlook_mail_search', 'outlook_mail_read',
   'meeting_search', 'portal_todo', 'read_session', 'running_overview', 'ppt_find', 'ppt_read', 'ppt_library', 'ppt_materials',
   'read_file', 'list_dir', 'search_files',
   // 会话标题、按键后返回的终端画面也是别的会话写的内容（AG 审查）
@@ -48,7 +49,7 @@ const sideEffectOf = (name, args) => (SIDE_EFFECT[name] ? SIDE_EFFECT[name](args
 // welink_inbox 现场取最慢 20–30 秒，给 45 秒；其余 30 秒。
 // PPT 找页的三个工具各自限时（实机：真实大库上一轮 180 秒全耗在工具里）：单个工具超时就把「超时」回喂模型，
 // 让它用已拿到的结果作答，不把整轮拖到超时。
-const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000, ppt_find: 40000, ppt_read: 40000, ppt_library: 40000 });
+const TOOL_TIMEOUT_MS = Object.freeze({ welink_inbox: 45000, ppt_find: 40000, ppt_read: 40000, ppt_library: 40000, outlook_mail_search: 65000, outlook_mail_read: 65000 });
 // 一次最多读 10 页（规则本来就是「读前列至多 10 页」）；多给的截掉并告诉模型。
 const PPT_READ_MAX = 10;
 // 回喂模型的 PPT 内容：检索候选一次给 20 条（只留编号、文件名、页码、得分、命中词和 120 字摘录），
@@ -253,6 +254,8 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
   const names = FEATURE_TOOLS[feature];
   if (!names) throw new Error('这个功能不走工具循环：' + feature);
   const defs = allTools.filter(t => names.includes(t.name));
+  // 本机 Outlook 邮件（2026-12-10）：检测到经典版 Outlook 且用户没关时，电脑/手机助理多 2 个只读邮件工具。
+  if ((feature === 'desk' || feature === 'phone') && hubTools.outlookToolsEnabled?.(feature) === true) defs.push(...require('../outlook-mail/tool-defs').OUTLOOK_TOOLS);
   const tools = defs.map(t => ({
     name: t.name, description: t.description, parameters: t.inputSchema,
     sideEffect: args => sideEffectOf(t.name, args),

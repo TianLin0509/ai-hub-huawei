@@ -3824,7 +3824,18 @@ try {
       const saved = require('./core/session-store').loadSessionFile(id, { strict: true });
       return saved ? { ...saved, id: saved.hubId || id } : null;
     };
+    // 本机 Outlook 全历史邮件只读检索（2026-12-10）：门面只查几条安装路径；检索服务第一次查邮件才加载，不常驻进程。
+    const outlookMailGate = require('./core/outlook-mail/gate').createOutlookMailGate({ dataDir: getHubDataDir(), serviceDeps: {
+      // 首次查邮件的一次授权：用户让 AI 查邮件时才弹，默认按钮为「不允许」，允许后永久生效。
+      confirm: async ({ title, detail }) => {
+        const r = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, { type: 'question', buttons: ['允许', '不允许'], defaultId: 1, cancelId: 1, noLink: true, title: 'AI HUB', message: title, detail });
+        return r.response === 0;
+      },
+      // 只给隔离端到端测试：换上假 Outlook（测试环境没有真实 Outlook）；生产实例和普通启动不会走到这里。
+      ...(HIDDEN_E2E_DATA_DIR_SAFE && process.env.CLAUDE_HUB_OUTLOOK_FAKE === '1' ? { adapter: require('./tests/fixtures/fake-outlook').createFakeOutlook() } : {}) } });
     companyAssistantService = new CompanyAssistant({
+      outlookMailGate: () => outlookMailGate,
+      downloadsDir: () => isIsolatedHub() ? path.join(getHubDataDir(), 'downloads') : app.getPath('downloads'),
       getMeetingAskAside: () => askAsideService,
       runtime: require('./core/interface-first').loadRuntime, // 接口优先的纯文字任务（如待回复复核）用本机公司模型接口
       // 功能运行时（接口 / 工具循环 / 兜底链，core/feature-runtime）：会议理解、简报等接口化功能经它调模型；模块不在时走原路径。
@@ -3950,7 +3961,7 @@ try {
       catch (error) { console.warn('[pet-reminder] powerMonitor 监听没挂上：', error && error.message); }
     }).catch(() => {});
     sessionManager.setExtraMcpProvider(request => companyAssistantService.sessionPlan(request)
-      || companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null));
+      || companyAssistantService.tools.outlookSessionPlan(request, companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null)));
     require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService);
   }
 } catch (error) { console.error('[company-assistant] 公司助理未启动：', error.message); }

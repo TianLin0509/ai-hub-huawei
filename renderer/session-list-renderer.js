@@ -164,6 +164,16 @@ function isCompanyEdition() {
   try { return require('../core/distribution').target === 'company'; } catch { return false; }
 }
 
+// 侧栏显示用的群聊名（2026-12-10 极简）：自动起名会写成「群聊 · xxx」，侧栏里叠放的成员 logo 已说明是群聊，
+// 前缀只占宽度、不带信息，显示时去掉（存档标题不动，悬停仍给全名）。去掉后为空就照原样。
+// 只认「群聊 + 分隔符」这种自动起名格式：「AI 群聊 #1」（新建默认名）、「群聊记录整理」（用户自起）不动；用户改过名的一律不动。
+function sidebarGroupTitle(title, userRenamed = false) {
+  const raw = String(title == null ? '' : title);
+  if (userRenamed) return raw;
+  const bare = raw.replace(/^\s*(?:AI\s*)?群聊\s*[·•:：\-—]\s*/, '');
+  return bare.trim() ? bare : raw;
+}
+
 function createSessionListRenderer(options = {}) {
   const { detailsHtml } = require('./session-details.js');
   const doc = options.document || document;
@@ -260,6 +270,8 @@ function createSessionListRenderer(options = {}) {
   // 会话按「目录」还是按「时间」排（2026-12-08）：二选一，记在本机；时间模式按「1 小时内 / 今天 / 3 天内 / 更早」分段。
   const GROUP_MODE_KEY = 'hubSidebarGroupMode';
   let groupMode = 'folder';
+  // 「⋯」菜单点开时要看的是最新一次渲染的「有没有未读」：工具行节点会被侧栏对账原地复用，监听里的闭包可能是旧一轮的。
+  let s2HasUnread = false;
   try { if (storage.getItem(GROUP_MODE_KEY) === 'time') groupMode = 'time'; } catch {}
   function savePreference(key, value) {
     try { storage.setItem(key, value); }
@@ -476,10 +488,11 @@ function createSessionListRenderer(options = {}) {
   };
   function paintRadarBar(counts) {
     if (!radarBarEl) return;
-    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml,
+    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml, hideZero: !!s2,
       glyph: s2 ? key => (key === 'unread' ? '<i class="s2-dotu" aria-hidden="true"></i>' : s2.glyphHtml({ run: 'work', wait: 'decide', error: 'stuck' }[key], { escapeHtml, small: true })) : null });
     if (radarBarEl.innerHTML !== html) radarBarEl.innerHTML = html;
-    radarBarEl.hidden = false;
+    // S2：全是 0 时整条不占高度（2026-12-10 极简）。
+    radarBarEl.hidden = !html;
   }
   radarBarEl?.addEventListener?.('click', event => {
     const chip = event.target?.closest?.('[data-radar-filter]');
@@ -1487,13 +1500,14 @@ sessionListEl.addEventListener('keydown', event => {
         const memberStates = memberIds.map(id => sessionMap.get(id)).filter(Boolean).map(m => s2StateFor(m, true));
         div.className += ' s2-row s2-lead' + (isActive ? ' s2-open' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '');
         div.dataset.s2State = mState;
-        const mInfo = { state: mState, title: s.title, line: '', warn: warning || '', role: `群聊 · ${memberIds.length} 名成员`, model: '' };
+        const mInfo = { state: mState, title: s.title, line: '', warn: warning || '', role: `${memberIds.length} 名成员`, model: '' };
         s2Info.set(s.id, mInfo);
         div.innerHTML = '<div class="sl-line1">' + s2.caretHtml(toggle)
           + s2.glyphHtml(mState, { tip: slotBase, escapeHtml })
-          + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(s.title) + '"' : '') + '>' + escapeHtml(s.title) + '</span>'
-          + '<span class="s2-tags">' + _warningHtml(warning) + '<span class="s2-gtag" title="' + escapeHtml(`群聊：${memberIds.length} 个成员`) + '">' + '群聊' + '</span>'
-          + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>'
+          + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(s.title) + '"' : '') + '>' + escapeHtml(sidebarGroupTitle(s.title, meeting.userRenamed === true)) + '</span>'
+          // 2026-12-10 极简：不再画「群聊」标签（叠放的成员 logo 已说明是群聊），只留告警和负责人模式标签。
+          + (warning || meeting.orchestration?.enabled === true ? '<span class="s2-tags">' + _warningHtml(warning)
+          + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>' : '')
           + (!expanded && memberIds.length ? s2.aggHtml(memberIds.length, s2.worst(memberStates), { escapeHtml }) : '')
           + s2.unreadHtml(hasUnread ? Math.max(1, unreadMembers.size) : 0, hasUnread, { escapeHtml })
           + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">' + logos + '</span>'
@@ -1503,7 +1517,7 @@ sessionListEl.addEventListener('keydown', event => {
       div.innerHTML = '<div class="sl-line1">'
         + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
         + (logos || `<svg class="sl-kind sl-group-icon" data-state="${dotCls}" role="img" aria-label="群聊" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/></svg>`) + '</span>'
-        + '<span class="sl-title" title="' + escapeHtml(s.title) + '">' + toggle + _warningHtml(warning) + escapeHtml(s.title)
+        + '<span class="sl-title" title="' + escapeHtml(s.title) + '">' + toggle + _warningHtml(warning) + escapeHtml(sidebarGroupTitle(s.title, meeting.userRenamed === true))
         + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>'
         + (slot || timeHtml(s, hasUnread ? Math.max(1, unreadMembers.size) : 0)) + '</div>';
       div.addEventListener('contextmenu', event => {
@@ -1571,7 +1585,7 @@ sessionListEl.addEventListener('keydown', event => {
     // 不在群聊下面（如状态筛选平铺）时写群聊名，免得认不出是哪个群的。完整名仍在悬停里。
     const memberMeeting = s.meetingId ? getMeetings()[s.meetingId] : null;
     const memberTag = memberMeeting ? meetingMemberTag(s, memberMeeting) : null;
-    const rowTitle = memberTag ? (s.userRenamed ? displayTitle : child ? '' : String(memberMeeting.title || '')) : displayTitle;
+    const rowTitle = memberTag ? (s.userRenamed ? displayTitle : child ? '' : sidebarGroupTitle(memberMeeting.title || '', memberMeeting.userRenamed === true)) : displayTitle;
     const memberTagHtml = memberTag ? '<span class="team-member-tag" data-meeting-member="' + escapeHtml(memberTag) + '">' + escapeHtml(memberTag) + '</span>' : '';
     const account = accountBadge(s);
     // 公司版：模型走哪条线路、用的哪个号（renderer/company-route-view.js），例如「GLM · 号 2」。
@@ -1653,7 +1667,7 @@ sessionListEl.addEventListener('keydown', event => {
         // 悬停浮层：树上的会话补一句五态 · 细分 · 一句话（同非 S2 的图标悬停）。
         ...(tree ? { tree: { state: STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''), detail: STATUS_LABELS[tree.remote.detail] || '', note: tree.remote.waitNote || '', line: tree.remote.oneLine || '' } } : {}),
         model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '' };
-      if (teamMember?.status === 'dismissed' && !agg) info.roleNote = '（已离队）';
+      if (teamMember?.status === 'dismissed' && !agg) { info.roleNote = '（已离队）'; div.className += ' s2-gone'; }
       s2Info.set(s.id, info);
       div.className += ' s2-row' + (agg ? ' s2-lead' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '') + (isActive ? ' s2-open' : '');
       if (tree) div.dataset.state5 = shown5;
@@ -1928,14 +1942,20 @@ sessionListEl.addEventListener('keydown', event => {
       const controls = doc.createElement('div'); controls.className = 'sidebar-folder-tools'; controls.dataset.sidebarRenderKey = 'folder-tools';
       const byTime = groupMode === 'time';
       const modeBtn = (mode, label, tip) => '<button type="button" data-sidebar-group-mode="' + mode + '" data-sidebar-control="group-mode:' + mode + '" aria-pressed="' + (groupMode === mode) + '" title="' + tip + '">' + label + '</button>';
-      controls.innerHTML = '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
+      // S2（2026-12-10 极简）：排列方式、详细信息、全部已读、图例收进「⋯」菜单；「一览」只在有会话在跑时露出；
+      // 新建目录图标留在外面（它也是拖放落点：把会话拖上去就建目录并放进去）。
+      if (s2) { controls.className += ' s2-tools'; s2HasUnread = !!markAllSessionsRead && visible.some(item => classify(item).unread); }
+      controls.innerHTML = s2 ? '<span class="sidebar-folder-tools-r">'
+        + (runningCount ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + ' <b>' + runningCount + '</b></button>' : '')
+        + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
+        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
+        + '</span>'
+        : '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
         + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', '按最近活动时间排列：1 小时内 / 今天 / 3 天内 / 更早') + '</span>'
         + '<span class="sidebar-folder-tools-r">'
         + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
-        + (s2 ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + (runningCount ? ' <b>' + runningCount + '</b>' : '') + '</button>'
-          + (markAllSessionsRead && visible.some(item => classify(item).unread) ? '<button type="button" class="s2-link" data-s2-tool="read" data-sidebar-control="s2-read" title="把所有新回复标为已读">全部已读</button>' : '')
-          + '<button type="button" class="s2-link s2-icon-link" data-s2-tool="legend" data-sidebar-control="s2-legend" title="每个图形、颜色代表什么" aria-label="图例">?</button>' : '') + '</span>';
+        + '</span>';
       controls.addEventListener('click', event => {
         const mode = event.target?.closest?.('[data-sidebar-group-mode]')?.dataset.sidebarGroupMode;
         if (mode) {
@@ -1946,6 +1966,22 @@ sessionListEl.addEventListener('keydown', event => {
         else if (event.target?.closest?.('[data-s2-tool="board"]')) doc.getElementById?.('btn-running-overview')?.click();
         else if (event.target?.closest?.('[data-s2-tool="read"]')) markAllSessionsRead?.();
         else if (event.target?.closest?.('[data-s2-tool="legend"]')) { const r = event.target.closest('[data-s2-tool="legend"]').getBoundingClientRect(); s2.showLegend(doc, r.left - 160, r.bottom + 4); }
+        else if (event.target?.closest?.('[data-s2-tool="more"]')) {
+          event.preventDefault(); event.stopPropagation();
+          const r = event.target.closest('[data-s2-tool="more"]').getBoundingClientRect();
+          const setMode = mode => () => { if (mode !== groupMode) { groupMode = mode; savePreference(GROUP_MODE_KEY, mode); renderSessionList(); } };
+          const hasUnread = s2HasUnread;
+          s2.showMiniMenu(doc, r.right - 210, r.bottom + 4, [
+            { group: '排列方式' },
+            { label: '按目录排列', checked: groupMode === 'folder', control: 'group-mode:folder', onClick: setMode('folder') },
+            { label: '按时间排列', checked: groupMode === 'time', control: 'group-mode:time', onClick: setMode('time') },
+            { group: '查看' },
+            { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
+            { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
+            ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
+            { label: '图例', control: 's2-legend', onClick: () => s2.showLegend(doc, r.right - 300, r.bottom + 4) },
+          ]);
+        }
       });
       renderTarget.appendChild(controls);
       drawPinned();
@@ -2277,4 +2313,5 @@ module.exports = {
   agentGroupOf,
   partitionSidebarSessions,
   getSidebarSearchEntries,
+  sidebarGroupTitle,
 };

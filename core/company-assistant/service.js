@@ -43,7 +43,7 @@ const isDirectory = dir => { try { return fs.statSync(dir).isDirectory(); } catc
 const PURPOSE = 'company-assistant';
 const QUERY_DIAGNOSTIC_SEEN = new Set();
 // 助理会话的工具或说明有变化时加 1：旧会话启动时没挂这些工具，下一次提问时换一个新会话（旧会话留在历史里）。
-const TOOLS_VERSION = 7;
+const TOOLS_VERSION = 8; // 8（2026-12-10）：检测到经典版 Outlook 时助理多 2 个只读邮件工具（HUB_OUTLOOK_MAIL），旧预开会话换新
 // 会话工具的接通判定（v3.1.1）：助理会话起来这么久还没收到工具进程的接通信号，就算「未接上」。
 const TOOLS_HELLO_GRACE_MS = 90000;
 const PREWARM_TTL_MS = 5 * 60000;
@@ -80,6 +80,9 @@ const BUILTIN_CHIPS = Object.freeze([
   { action: 'mail-triage', label: '未读邮件分拣', text: '把未读邮件分成三类：要我处理、知会即可、可忽略；各列标题和一句理由。' },
   { action: 'weekly-report', label: '起草周报', text: '根据本周的会议、消息和邮件，起草一份周报（本周进展、问题与风险、下周计划），我来改。' },
 ]);
+// 本机 Outlook 邮件（2026-12-10）：只在检测到经典版 Outlook 时显示。
+const OUTLOOK_CHIP = Object.freeze({ action: 'outlook-history', label: '查历史归档邮件', text: '在本机 Outlook 的全部历史邮件（含归档）里查「」相关的邮件，按时间列出要点，每条附出处。', fill: true, outlook: true });
+const OUTLOOK_RULE = '查几个月到几年前的邮件、季度归档里的邮件、某人以前发过的邮件，用 outlook_mail_search（本机 Outlook 全历史，只读，只按主题和发件人匹配）；读正文和附件清单用 outlook_mail_read（需要下载附件时请提醒用户点出处卡或抽屉里的「提取附件」）。提到这些邮件时在句末附 [olm:…] 出处编号，页面会在回答下方显示邮件出处卡。没有这两个工具时说明本机没有经典版 Outlook 或检索已关闭。';
 // 5.5.11（2026-11-05 用户拍板）：每个问题一个干净的 CodeAgent 会话。规则一字不变放在提问开头（各会话的固定前缀相同，能命中缓存），
 // 当前时间、今天摘要、记忆和最近两轮问答放在规则后面。旧第 6 条（管其他会话）只给手机入口，旧第 8 条（PPT）搬到 PPT 页，
 // 旧第 9 条（抢会议室）移出助理（会议室页已有）；「照抄覆盖行」去掉，查询范围由页面显示。
@@ -2604,12 +2607,15 @@ class CompanyAssistant {
     const sessions = this.sessionsBlock(job.prompt);
     // 内联的会话现状含会话标题和等待文本（别的会话写的），同样算外部内容（发布前审查 2）。
     if (sessions) job.inlinedExternal = true;
-    const parts = [specific, `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, toolloop ? '' : this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, sessions, this.recentHistory(job)].filter(Boolean);
+    const parts = [specific, (toolset === 'desk' || toolset === 'phone') && this.outlookEnabled() ? OUTLOOK_RULE : '', `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, toolloop ? '' : this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, sessions, this.recentHistory(job)].filter(Boolean);
     if (toolloop) return { system: [TL.systemFor(feature, { instructions: this.instructions(toolset), workDir }), general].join('\n\n'), user: [...parts, '---', job.prompt].join('\n\n') };
     return [this.instructions(toolset), general, '---', ...parts, '---', job.prompt].join('\n\n');
   }
   // 「我的工作目录」（2026-11-19，管家 r38d 方案 A）：助理会话的当前目录仍是助理自己的 workspace（data/ 等相对路径照旧），
   // 只在提问里告诉它用户的文件在哪。没手动设时取最近一次新建的普通会话的目录（开箱即用）。
+  // 顶栏「搜全量邮件」和「生成草稿」按经典 Outlook 是否安装（available）展示，关闭检索后入口仍在，方便随时重新打开。
+  outlookAvailable() { try { return this.deps.outlookMailGate?.()?.available?.() === true; } catch { return false; } }
+  outlookEnabled() { try { return this.deps.outlookMailGate?.()?.enabled?.() === true; } catch { return false; } }
   userWorkDir() {
     const manual = this.settings().workDir;
     // 手动选的目录被删了就不再注入（也不退回自动取）：用户明确选过，换成别的目录反而会让助理读错地方。
@@ -2650,6 +2656,7 @@ class CompanyAssistant {
     if (toolset === 'desk' || toolset === 'phone') {
       const workDir = this.workDirLine();
       if (workDir) parts.push(workDir);
+      if (this.outlookEnabled()) parts.push(OUTLOOK_RULE);
       try { this.memory.seedDefaults?.(); } catch { /* 记忆文件写不了不影响回答 */ }
       const style = job.teamOwner ? '' : this.selfStyle();
       if (style) parts.push(style);
@@ -3145,7 +3152,10 @@ class CompanyAssistant {
       // 没调工具、直接用今天摘要答的：引用了出处就显示摘要的范围（数据几点的快照、有没有没取全）。
       const coverage = answer.coverage || (job.digest && Object.keys(sources).length ? job.digest : null);
       const phoneText = job.via === 'phone' && coverage ? `${answer.text}\n\n（查询范围：${coverage.ok ? '' : '⚠ '}${coverage.line}）` : undefined;
-      this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, ...(phoneText ? { phoneText } : {}),
+      // 邮件出处卡（2026-12-10）：只收这一问的会话里查到过、回答里又引用了的本机 Outlook 邮件；检索服务没加载过就是空。
+      let mailCards = [];
+      try { const gate = this.deps.outlookMailGate?.(); if (gate?.loaded?.()) mailCards = gate.service().takeCards(job.sessionId, answer.text); } catch { mailCards = []; }
+      this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, mailCards, ...(phoneText ? { phoneText } : {}),
         answeredAt: this.now(), pptResults: isPpt ? (givenPptResults ? (this.ppt.takeTaskResult?.(job.id), givenPptResults) : this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || []) : [], ...extra });
     } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
     else this.finishBrief(job, final.text, null);
@@ -3565,7 +3575,9 @@ class CompanyAssistant {
     return { ok: true, enabled: s.enabled, now, day, settings: s,
       workDir: this.userWorkDir(),
       dataDirectory: { current: this.dir, default: this.defaultDir, requested: s.dataRoot || this.defaultDir, restartRequired: path.resolve(s.dataRoot || this.defaultDir) !== path.resolve(this.dir), error: this.dataRootError },
-      chips: [...BUILTIN_CHIPS, ...s.chips.map(c => ({ ...c, custom: true }))],
+      chips: [...BUILTIN_CHIPS, ...(this.outlookEnabled() ? [OUTLOOK_CHIP] : []), ...s.chips.map(c => ({ ...c, custom: true }))],
+      outlookMail: this.outlookAvailable(),
+      outlookMailEnabled: this.outlookEnabled(),
       answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth, login: auth.login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
       refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations, scope, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,

@@ -41,8 +41,8 @@ test('行内小部件：图形不带内联 SVG、未读写条数、折叠后报 
   assert.match(s2.unreadHtml(0, true), /s2-nd/);
   assert.equal(s2.unreadHtml(0, false), '');
   const agg = s2.aggHtml(4, 'stuck');
-  assert.match(agg, /\+4/); assert.match(agg, /data-s2="stuck"/);
-  assert.doesNotMatch(s2.aggHtml(2, 'done'), /s2-st/, '只有要紧的状态才画图形');
+  assert.doesNotMatch(agg, /\+4/, '2026-12-10 极简：不再写 +N'); assert.match(agg, /data-s2="stuck"/); assert.match(agg, /4 个成员已收起/);
+  assert.equal(s2.aggHtml(2, 'done'), '', '子树全是常态时什么都不画');
   assert.equal(s2.aggHtml(0, 'stuck'), '');
   assert.equal(s2.caretHtml(''), '');
   assert.match(s2.caretHtml('<button>▾</button>'), /class="s2-car"/);
@@ -57,7 +57,7 @@ test('第二行：进展一句话、等你拍板、代写与「最近」前缀�
   assert.match(s2.detailLineHtml({ state: 'idle', line: 'x', role: '成员 m1', roleNote: '（已离队）' }), /<span>成员 m1<\/span><span>（已离队）<\/span>/);
   assert.match(s2.detailLineHtml({ state: 'idle', line: 'x', ghost: true }), /［代写］/);
   assert.match(s2.detailLineHtml({ state: 'idle', line: '答完了', prefix: '最近：' }), /最近：<\/span><span data-i18n-skip>答完了/);
-  assert.match(s2.detailLineHtml({ state: 'idle', line: '' }), /未写进展卡/);
+  assert.doesNotMatch(s2.detailLineHtml({ state: 'idle', line: '' }), /未写进展卡|s2-pg|s2-stn/, '没进展卡不写那一句，常态不写状态名');
   assert.match(s2.detailLineHtml({ state: 'work', line: 'a' }, { actionsHtml: '<button data-x>' }), /<button data-x>/);
 });
 
@@ -68,6 +68,25 @@ test('计数条：给了图形就排成「图形 名称 数字」，不给保持
   const withGlyph = radar.radarBarHtml(counts, 'error', { glyph: key => `<i data-k="${key}"></i>` });
   assert.match(withGlyph, /<i data-k="run"><\/i><span>在跑<\/span><b>2<\/b>/);
   assert.match(withGlyph, /data-radar-filter="error" data-count="3" aria-pressed="true"/);
+});
+
+test('2026-12-10 极简：计数条 0 不画、全 0 为空；群聊名去掉「群聊 ·」前缀', () => {
+  const html = radar.radarBarHtml({ run: 0, wait: 2, unread: 0, error: 0 }, null, { hideZero: true });
+  assert.doesNotMatch(html, /data-radar-filter="run"/); assert.match(html, /data-radar-filter="wait" data-count="2"/);
+  assert.match(radar.radarBarHtml({ run: 0, wait: 0, unread: 0, error: 0 }, 'run', { hideZero: true }), /data-radar-filter="run"/, '按下的格子即使为 0 也留着，方便点回全部');
+  assert.equal(radar.radarBarHtml({ run: 0, wait: 0, unread: 0, error: 0 }, null, { hideZero: true }), '');
+  const { sidebarGroupTitle } = require('../renderer/session-list-renderer');
+  assert.equal(sidebarGroupTitle('群聊 · 组成评审团队'), '组成评审团队');
+  assert.equal(sidebarGroupTitle('AI 群聊：周会'), '周会');
+  assert.equal(sidebarGroupTitle('群聊'), '群聊', '去掉后为空就照原样');
+  assert.equal(sidebarGroupTitle('无线群聊讨论'), '无线群聊讨论', '只去开头的前缀');
+  assert.equal(sidebarGroupTitle('AI 群聊 #1'), 'AI 群聊 #1', '新建群默认名没有分隔符，不动');
+  assert.equal(sidebarGroupTitle('群聊记录整理'), '群聊记录整理', '用户自起名以「群聊」开头但没有分隔符，不动');
+  assert.equal(sidebarGroupTitle('群聊 · 周会', true), '群聊 · 周会', '用户改过名的一律不动');
+  // 图例不再提「+N」，也不画列表里已不画的空闲、休眠图形
+  const legendSrc = require('node:fs').readFileSync(require.resolve('../renderer/sidebar-s2'), 'utf8');
+  assert.doesNotMatch(legendSrc.match(/const LEGEND_HINT = '[^']*'/)[0], /\+N/);
+  assert.match(legendSrc, /filter\(k => k !== 'idle' && k !== 'dorm'\)/);
 });
 
 // 拖到会话上：只认能当负责人的目标；落下调 sessionDrop.drop；目录拖放照旧。
@@ -304,7 +323,7 @@ test('S2：三级负责人树全部可见，每行带五态与 S2 结构', t => 
 test('S2：折叠的负责人行尾报 +N 与最要紧状态；原版不往下挂第三级', t => {
   const folded = setupTree(t, { collapsed: ['mid'] });
   assert.equal(findRow(folded.listEl, 'leaf'), null);
-  assert.match(findRow(folded.listEl, 'mid').innerHTML, /class="s2-agg"[^>]*>\+1<i class="s2-st s2-st-sm" data-s2="stuck"/);
+  assert.match(findRow(folded.listEl, 'mid').innerHTML, /class="s2-agg"[^>]*><i class="s2-st s2-st-sm" data-s2="stuck"/);
 });
 test('S2：只有第三级成员改了标题和状态，再渲染也会刷新（渲染缓存覆盖 3 级，S2 审查 P1-4）', t => {
   const { listEl, sessions, renderer, window } = setupTree(t);

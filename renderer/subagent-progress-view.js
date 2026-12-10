@@ -22,11 +22,31 @@
     panel.appendChild(line);
     return line;
   }
+  // #927（2026-12-10）：权限确认、选项条浮在输入框上沿，和这一行叠在同一位置且层级更低，会被它挡住。
+  // 等用户要做决定的界面在屏上时先让开，选完再回来（render 每 0.5 秒跑一次）：终端会话的选项条、结构化会话的权限卡，
+  // CodeAgent serve / 结构化 CodeAgent 会话的一行小字授权（renderQuietPermission，类名 native-quiet-request，不带 codex-native-request），
+  // Claude 结构化会话卡片里的批准框（turn-perm，只为待批请求渲染），以及终端会话的快捷答复浮条（composer-quick-replies，
+  // 绝对定位在输入框上沿 100%+8px，与提示条同一高度带）。
+  const DECISION_SELECTOR = [
+    '.pty-attention-controls:not([hidden])',
+    '.codex-native-controls:not([hidden]) .codex-native-request',
+    '.codex-native-controls:not([hidden]) .native-quiet-request',
+    '.turn-perm[data-request-id]',
+    '.composer-quick-replies:not([hidden])',
+  ].join(', ');
+  function decisionVisible() {
+    const panel = document.getElementById('terminal-panel');
+    if (!panel) return false;
+    for (const node of panel.querySelectorAll(DECISION_SELECTOR)) {
+      if (node.getClientRects().length) return true;
+    }
+    return false;
+  }
   function render() {
     const el = ensureLine();
     if (!el) return;
     const id = activeId(), p = id && inCardView() ? latest.get(id) : null;
-    if (!p || !p.text) { el.hidden = true; el._text = ''; return; }
+    if (!p || !p.text || decisionVisible()) { el.hidden = true; el._text = ''; return; }
     if (el._text === p.text && !el.hidden) return;
     el._text = p.text;
     el.classList.toggle('sap-running', p.running > 0);

@@ -146,7 +146,7 @@ body.hub-window-hidden *,
 body.hub-window-hidden *::before,
 body.hub-window-hidden *::after { animation-play-state: paused !important; }
 /* 排队的那条所在会话已删：右下角常驻小卡，带「复制原文」「关闭」，不自动收起（renderer/composer-deferred-send.js） */
-.deferred-lost-notice { position: fixed; right: 16px; bottom: 72px; z-index: 100001; max-width: min(380px, 60vw); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); border-left: 2px solid var(--status-warning); background: var(--surface-raised); color: var(--fg-default); font: 12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; box-shadow: var(--shadow-md); }
+.deferred-lost-notice { position: fixed; right: 16px; bottom: 72px; z-index: 100001; max-width: min(380px, 60vw); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-subtle); border-left: 2px solid var(--status-warning); background: var(--surface-raised); color: var(--fg-default); font: 12px/1.5 var(--font-sans, "Microsoft YaHei", "Segoe UI", sans-serif); box-shadow: var(--shadow-md); }
 .deferred-lost-text { word-break: break-all; }
 .deferred-lost-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
 .deferred-lost-actions button { border: 0; background: none; padding: 0; font: inherit; color: var(--brand-text, #3478f6); cursor: pointer; }

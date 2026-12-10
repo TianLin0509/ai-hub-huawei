@@ -8927,6 +8927,9 @@ const pastSessionModals = createPastSessionModals({
   openSearchPath: (filePath, opts) => openPathInHub(filePath, { ...opts, throwOnError: true }),
 });
 const { openResumeModal, openSearchModal } = pastSessionModals;
+// 启动中心「恢复会话」页 F4 终版（renderer/launch-f4-resume.js，2026-12-10）。
+try { require('./launch-f4-resume.js').installLaunchF4Resume({ document, window, ipcRenderer, pastSessions: pastSessionModals, launchCenter }); }
+catch (error) { console.warn('[launch-center] 恢复会话 F4 未启用：', error && error.message); }
 // One ordinary click opens HTTP(S), file:// and local paths through the same
 // Hub provider used by card view. Relative paths are resolved against the
 // owning session cwd. Previewable files and directories stay inside Hub;
@@ -12058,6 +12061,14 @@ try {
       return false;
     },
     onSessionClosed: splitId => sessionSplit?.closed?.(splitId),
+    openSplit: async id => { if (!sessionSplit) throw new Error('当前窗口没有启用二分屏'); await sessionSplit.setLayout('two'); await sessionSplit.route('web:' + id, 'right'); },
+    // 启动中心「AI 网页」选二分屏时的前置检查：返回不能分屏的人话原因，空串表示可以（2026-12-10 审查 P1-1）。
+    splitBlocker: () => {
+      const where = currentAppToolbarView();
+      if (!activeSessionId || where === '主页') return '二分屏要左边有一个打开着的会话：先进入一个会话再用，或改选「在 Hub 里打开」';
+      if (where) return `现在停在「${where}」页面，二分屏只在会话里可用：先切回一个会话，或改选「在 Hub 里打开」`;
+      return '';
+    },
   });
   try {
     hubWebRoundtableUi = require('./web-roundtable-ui').createWebRoundtableUi({
@@ -12076,6 +12087,9 @@ try {
     });
     window.__webRoundtableHide = () => hubWebRoundtableUi.close();
   } catch (error) { console.warn('[web-roundtable] 网页圆桌未启动：', error.message); }
+  // 启动中心「AI 网页」页 F3 终版（renderer/launch-f3-web.js，2026-12-10）。
+  try { require('./launch-f3-web.js').installLaunchF3Web({ document, window, webUi: hubWebSessionsUi, launchCenter }); }
+  catch (error) { console.warn('[launch-center] AI 网页 F3 未启用：', error && error.message); }
   window.__webSessionHide = () => hubWebSessionsUi.hidePanel();
   window.__webSessionAfterShow = () => refreshAppToolbar();
   window.__webSessionAfterLeave = () => { setShellNavActive('home'); refreshAppToolbar(); };
@@ -14084,6 +14098,7 @@ ipcRenderer.on('meeting-closed', (_e, { meetingId }) => {
   delete meetings[meetingId];
   // 原来直接引用 session-list-renderer 模块里的私有集合，这里每次都抛 ReferenceError，下面的关主区、重绘侧栏都没执行。
   sessionListRenderer.forgetMeeting(meetingId);
+  if (typeof MeetingRoom !== 'undefined') MeetingRoom.forgetMeeting?.(meetingId);
   leaveMeetingView(meetingId);
   renderSessionList();
 });

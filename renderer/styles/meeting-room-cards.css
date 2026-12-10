@@ -893,7 +893,7 @@ body.mr-card-compare-on .mr-ft.compare-selected:hover {
   font: 600 10.5px/1.35 ui-monospace, "SF Mono", Menlo, monospace;
 }
 .mr-ft-tool > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mr-ft-tool > em { color: var(--mark-amber-soft); font: 650 9px/1.2 "Segoe UI", "Microsoft YaHei", sans-serif; white-space: nowrap; }
+.mr-ft-tool > em { color: var(--mark-amber-soft); font: 650 9px/1.2 var(--font-sans, "Segoe UI", "Microsoft YaHei", sans-serif); white-space: nowrap; }
 .mr-ft-tool.activity-completed > em { color: var(--mark-green); }
 .mr-ft-tool.activity-failed > em { color: var(--mark-red); }
 

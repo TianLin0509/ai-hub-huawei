@@ -334,3 +334,32 @@ test('职场氛围打磨与公司内部 Skill 角关键约束校验', () => {
   const petCtrlSrc = fs.readFileSync(path.join(__dirname, '..', 'main', 'hub-pet-controller.js'), 'utf8');
   assert.ok(petCtrlSrc.includes("typeof patch.focus === 'boolean'"), '桌宠控制器应支持广场同步 25 分钟静音专注');
 });
+
+test('2026-12-10 广场克制瘦身与「全员码代码中」三层根治回归校验', () => {
+  const { detectLiveStatus } = require('../core/community/live-status-detector');
+  assert.equal(
+    detectLiveStatus({ foregroundApp: 'WINWORD.EXE', idleSec: 10, sessions: [{ active: true, hasGit: true, title: '重构' }] }).status,
+    'writing',
+    '前台写 Word 时应显示 writing，不能被后台 git 代码会话覆盖成 coding'
+  );
+  assert.equal(
+    detectLiveStatus({ foregroundApp: 'POWERPNT.EXE', idleSec: 10, sessions: [{ active: true, hasGit: true, title: 'fix bug' }] }).status,
+    'ppt',
+    '前台做 PPT 时应显示 ppt，不能被后台会话覆盖成 coding'
+  );
+  assert.equal(
+    detectLiveStatus({ foregroundApp: 'electron.exe', idleSec: 10, sessions: [{ active: true, hasGit: true, title: '整理方案' }] }).status,
+    'writing',
+    '前台在 AI Hub 时按会话语义分流，不再靠 hasGit 一刀切判成 coding'
+  );
+  assert.equal(
+    detectLiveStatus({ foregroundApp: 'electron.exe', idleSec: 10, sessions: [{ active: true, hasGit: true, title: '默认会话' }] }).status,
+    'working',
+    '普通无关键词 git 会话归入 working 而非强制 coding'
+  );
+
+  const sqSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'community-square.js'), 'utf8');
+  assert.ok(!sqSrc.includes('抽展自全站'), '底左不再出现冗长说明书与 64 样本口径');
+  assert.ok(!sqSrc.includes('👥 同行'), '顶栏不再展示令人费解的「同行 64」按钮');
+  assert.ok(sqSrc.includes('💌 收到问候'), '顶栏问候按钮应明确写为「收到问候」');
+});

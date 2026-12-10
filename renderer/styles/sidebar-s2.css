@@ -209,3 +209,20 @@
 .s2-legend-g b { color: var(--hw-text-1); font-weight: 600; margin-right: 4px; }
 .s2-legend .s2-menu-hint { max-width: none; line-height: 1.5; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-header .s2-st { margin-left: 4px; }
+
+/* ---------- 2026-12-10 极简（用户：把空间尽可能留给会话名）----------
+   1. 空闲、休眠是常态，行首不画图形（列宽保留，标题仍上下对齐）；休眠靠灰字与去色 logo 表达。 */
+:root[data-sidebar-s2] #session-list .session-item.s2-row .s2-st:is([data-s2="idle"], [data-s2="dorm"]) { background: transparent; animation: none; }
+/* 2. 离队成员：不用删除线，整行变淡；第二颗「已离队」标签不画（悬停与选中行里仍写「（已离队）」）。 */
+:root[data-sidebar-s2] #session-list .s2-tags .team-member-tag.dismissed { text-decoration: none; }
+:root[data-sidebar-s2] #session-list .s2-tags .team-member-tag.dismissed + .team-member-tag.dismissed { display: none; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-gone :is(.sl-title, .s2-tags, .sl-kind) { opacity: .5; }
+/* 3. 工具行只剩右侧小图标：高 24px。 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-tools.s2-tools { min-height: 24px; justify-content: flex-end; margin: 0; }
+:root[data-sidebar-s2] #session-list .s2-tools .s2-more svg { fill: currentColor; stroke: none; }
+/* 4. 计数条：只画图形 + 数字（名称在悬停里），0 的格子不画，格子靠左紧排。 */
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar[hidden] { display: none; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip { flex: none; padding: 0 8px; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip > span { display: none; }
+/* 5. 菜单里的单选项：当前项右侧打勾。 */
+.s2-menu-item.checked::after { content: '✓'; margin-left: auto; padding-left: 12px; color: var(--hw-brand); font-weight: 600; }

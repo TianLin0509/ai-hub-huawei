@@ -19,7 +19,17 @@ const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 const { claudeProjectRoots } = require('./claude-transcript-locator.js');
 const CACHE_TTL_MS = 30 * 1000;
 
-let _cache = { at: 0, key: null, items: null };
+// 列表结果按「条数 + 来源」分槽缓存（Claude、CodeAgent 各一槽，互不冲掉）；「重新扫描」传 force 跳过。
+const _listCache = new Map();
+// 单个文件的摘要按「路径 + 修改时间 + 大小」缓存：文件没变就不再读（2026-12-10 恢复页审查 P1-2）。
+const _metaCache = new Map();
+const META_CACHE_MAX = 3000;
+// 同时读的文件数上限：太多会占满句柄、把主进程事件循环挤住。
+const SCAN_CONCURRENCY = 8;
+// 超过这个大小的记录只读头尾两段解析，轮数用字节匹配数，不逐行 JSON.parse。
+const BIG_FILE_BYTES = 2 * 1024 * 1024;
+const HEAD_BYTES = 512 * 1024;
+const TAIL_BYTES = 256 * 1024;
 
 // 公司 CodeAgent 的记录目录（<配置目录>/projects）。按它区分一条记录属于哪个提供方。
 function codeAgentProjectsRoot() {
@@ -38,6 +48,8 @@ async function listAllJsonls({ provider = null } = {}) {
   for (const projectsDir of claudeProjectRoots()) {
     const rootProvider = samePath(projectsDir, codeagentRoot) ? 'codeagent' : 'claude';
     if (provider && provider !== rootProvider) continue;
+    // DeepSeek 的记录（~/.claude-deepseek）用 Claude 恢复会开错账号，列 Claude 时直接不读，不占 Claude 的名额。
+    if (provider === 'claude' && /[\\/]\.claude-deepseek[\\/]/i.test(projectsDir + path.sep)) continue;
     let entries;
     try { entries = await fs.promises.readdir(projectsDir); } catch { continue; }
     for (const proj of entries) {
@@ -125,40 +137,120 @@ function scanSessionMetadata(filePath) {
         }
       }
     });
-    stream.on('end', () => resolve(meta));
+    // 等文件句柄真正关掉再返回，并发上限才是真实的同时打开文件数。
+    stream.on('close', () => resolve(meta));
     stream.on('error', () => resolve(meta));
   });
 }
 
-// provider：'codeagent' 只列公司 CodeAgent 的记录，'claude' 只列 Claude 家族，不传就全部（所有项目目录）。
-async function listRecent(limit = 50, { provider = null } = {}) {
-  const key = `${limit}|${provider || ''}`;
-  if (_cache.items && _cache.key === key && Date.now() - _cache.at < CACHE_TTL_MS) {
-    return _cache.items;
+// 大文件轻扫：头部一段解析 cwd / slug / 第一句提问，尾部一段找最后用的模型，轮数按字节匹配 "type":"user" 计数（不解析 JSON）。
+// 和逐行解析的口径一致：每条 type 为 user 的记录算一轮（含工具结果回填）。
+async function scanBigSessionMetadata(filePath, size) {
+  const meta = { cwd: null, firstUserMessage: null, model: null, turnCount: 0, slug: null };
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(HEAD_BYTES, size));
+    await fh.read(head, 0, head.length, 0);
+    const headLines = head.toString('utf-8').split('\n');
+    if (head.length < size) headLines.pop(); // 最后一行可能被截断
+    for (const line of headLines) {
+      if (meta.cwd && meta.slug && meta.firstUserMessage) break;
+      const t = line.trim(); if (!t) continue;
+      let entry; try { entry = JSON.parse(t); } catch { continue; }
+      if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
+      if (!meta.slug && entry.slug) meta.slug = entry.slug;
+      if (!meta.firstUserMessage && entry.type === 'user') meta.firstUserMessage = extractUserText(entry.message);
+    }
+    const tailLen = Math.min(TAIL_BYTES, size);
+    const tail = Buffer.alloc(tailLen);
+    await fh.read(tail, 0, tailLen, size - tailLen);
+    const tailLines = tail.toString('utf-8').split('\n');
+    if (tailLen < size) tailLines.shift();
+    for (let i = tailLines.length - 1; i >= 0 && !meta.model; i--) {
+      const t = tailLines[i].trim();
+      if (!t || t.indexOf('"assistant"') < 0) continue;
+      let entry; try { entry = JSON.parse(t); } catch { continue; }
+      if (entry.type === 'assistant' && entry.message && entry.message.model) meta.model = entry.message.model;
+    }
+  } finally { await fh.close().catch(() => {}); }
+  meta.turnCount = await countPattern(filePath, Buffer.from('"type":"user"'));
+  return meta;
+}
+
+function countPattern(filePath, needle) {
+  return new Promise((resolve) => {
+    let count = 0;
+    let carry = Buffer.alloc(0);
+    const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+    stream.on('data', (chunk) => {
+      const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      let i = 0, after = 0;
+      while ((i = buf.indexOf(needle, i)) >= 0) { count++; i += needle.length; after = i; }
+      // 留下末尾不足一个匹配长度的字节和下一块拼接（不含已计过的匹配，避免重复计数）。
+      carry = Buffer.from(buf.subarray(Math.max(after, buf.length - needle.length + 1)));
+    });
+    stream.on('close', () => resolve(count));
+    stream.on('error', () => resolve(count));
+  });
+}
+
+async function cachedMetadata(f) {
+  const hit = _metaCache.get(f.path);
+  if (hit && hit.mtime === f.mtime && hit.size === f.size) return hit.meta;
+  let meta;
+  try { meta = f.size > BIG_FILE_BYTES ? await scanBigSessionMetadata(f.path, f.size) : await scanSessionMetadata(f.path); }
+  catch { meta = await scanSessionMetadata(f.path); }
+  if (_metaCache.size >= META_CACHE_MAX && !_metaCache.has(f.path)) _metaCache.delete(_metaCache.keys().next().value);
+  _metaCache.set(f.path, { mtime: f.mtime, size: f.size, meta });
+  return meta;
+}
+
+// 同一会话在多个项目桶里留有副本（续接同步、目录回落、归档搬家）时只留一份：修改时间最新的，一样新取大的。
+function dedupeBySession(files) {
+  const best = new Map();
+  for (const f of files) {
+    const key = `${f.provider}:${f.sessionId}`;
+    const cur = best.get(key);
+    if (!cur || f.mtime > cur.mtime || (f.mtime === cur.mtime && f.size > cur.size)) best.set(key, f);
   }
-  const all = await listAllJsonls({ provider });
+  return [...best.values()];
+}
+
+// provider：'codeagent' 只列公司 CodeAgent 的记录，'claude' 只列 Claude 家族，不传就全部（所有项目目录）。
+// force：跳过 30 秒的列表缓存（「重新扫描」）；没变的文件仍复用摘要缓存，变了的才重读。
+async function listRecent(limit = 50, { provider = null, force = false } = {}) {
+  const key = `${limit}|${provider || ''}`;
+  const slot = _listCache.get(key);
+  if (!force && slot && Date.now() - slot.at < CACHE_TTL_MS) return slot.items;
+  const all = dedupeBySession(await listAllJsonls({ provider }));
   all.sort((a, b) => b.mtime - a.mtime);
   const top = all.slice(0, limit);
-  const metas = await Promise.all(top.map(async (f) => {
-    const meta = await scanSessionMetadata(f.path);
-    return {
-      sessionId: f.sessionId,
-      provider: f.provider,
-      path: f.path,
-      mtime: f.mtime,
-      size: f.size,
-      cwd: meta.cwd,
-      slug: meta.slug,
-      firstUserMessage: meta.firstUserMessage,
-      model: meta.model,
-      turnCount: meta.turnCount,
-    };
+  const metas = new Array(top.length);
+  let cursor = 0;
+  await Promise.all(new Array(Math.min(SCAN_CONCURRENCY, top.length)).fill(null).map(async () => {
+    while (cursor < top.length) {
+      const i = cursor++;
+      const f = top[i];
+      const meta = await cachedMetadata(f);
+      metas[i] = {
+        sessionId: f.sessionId,
+        provider: f.provider,
+        path: f.path,
+        mtime: f.mtime,
+        size: f.size,
+        cwd: meta.cwd,
+        slug: meta.slug,
+        firstUserMessage: meta.firstUserMessage,
+        model: meta.model,
+        turnCount: meta.turnCount,
+      };
+    }
   }));
-  _cache = { at: Date.now(), key, items: metas };
+  _listCache.set(key, { at: Date.now(), items: metas });
   return metas;
 }
 
-function invalidateCache() { _cache = { at: 0, key: null, items: null }; }
+function invalidateCache() { _listCache.clear(); _metaCache.clear(); }
 
 // Case-insensitive literal substring search (no regex — avoids injection & bad
 // patterns from user). Per-file match cap keeps runaway sessions from flooding
@@ -250,4 +342,4 @@ async function searchAcross(query, { limit = 50, timeoutMs = 8000, perFileCap = 
   return { hits: out, truncated };
 }
 
-module.exports = { listRecent, scanSessionMetadata, invalidateCache, searchAcross, PROJECTS_DIR };
+module.exports = { listRecent, scanSessionMetadata, scanBigSessionMetadata, dedupeBySession, invalidateCache, searchAcross, PROJECTS_DIR, SCAN_CONCURRENCY, BIG_FILE_BYTES };

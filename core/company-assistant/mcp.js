@@ -70,7 +70,10 @@ const TOOLSETS = {
   brief: ['welink_inbox', 'welink_message', 'welink_meetings'],
 };
 const toolset = process.env.HUB_COMPANY_TOOLSET || '';
-const tools = TOOLSETS[toolset] ? allTools.filter(t => TOOLSETS[toolset].includes(t.name)) : allTools;
+const baseTools = TOOLSETS[toolset] ? allTools.filter(t => TOOLSETS[toolset].includes(t.name)) : allTools;
+// 本机 Outlook 邮件（2026-12-10）：Hub 检测到经典版 Outlook 才设 HUB_OUTLOOK_MAIL=1，只给电脑/手机助理多列 2 个只读邮件工具。
+const tools = process.env.HUB_OUTLOOK_MAIL === '1' && (!toolset || toolset === 'desk' || toolset === 'phone')
+  ? [...baseTools, ...require('../outlook-mail/tool-defs').OUTLOOK_TOOLS] : baseTools;
 
 const NOT_READY = 'Hub 会话工具还没准备好或 Hub 刚重启，请稍后重试；仍不行请在助理页点『重开助理会话』';
 class NotReady extends Error {}

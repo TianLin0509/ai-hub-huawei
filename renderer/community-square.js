@@ -233,9 +233,41 @@ function livePeers(board, crew, { limit = 64, myStatus = '' } = {}) {
       toToken: p.toToken || '',
     });
   }
-  const stRank = s => (ACTIVE_WORK_STATES.has(s) ? 4 : (s === 'meeting' || LIFE_STATES.has(s)) ? 3 : s === 'focus' ? 2 : s === 'idle' ? 1 : 0);
-  rest.sort((a, b) => ((b.status === 'on') - (a.status === 'on')) || (stRank(b.liveStatus) - stRank(a.liveStatus)) || (b.wxp - a.wxp));
-  return [meEntry, ...rest.slice(0, Math.max(0, limit - 1))];
+  // 2026-12-10：不再把 coding 强行堆到前排，改为在线优先 + 按状态轮询交错排布，本厅自然呈现真实多样状态。
+  const onBuckets = new Map();
+  const onNoSt = [];
+  const offPeers = [];
+  for (const p of rest) {
+    if (p.status !== 'on') { offPeers.push(p); continue; }
+    if (!p.liveStatus) { onNoSt.push(p); continue; }
+    if (!onBuckets.has(p.liveStatus)) onBuckets.set(p.liveStatus, []);
+    onBuckets.get(p.liveStatus).push(p);
+  }
+  const byWxp = (a, b) => (b.wxp - a.wxp);
+  for (const arr of onBuckets.values()) arr.sort(byWxp);
+  onNoSt.sort(byWxp);
+  offPeers.sort(byWxp);
+  const ordered = [];
+  const bucketTier = k => (k === 'idle' || k === 'sleep' ? 0 : 1);
+  const bucketArrs = [...onBuckets.entries()]
+    .sort((a, b) => (bucketTier(b[0]) - bucketTier(a[0])) || (b[1][0].wxp - a[1][0].wxp))
+    .map(e => e[1]);
+  let r = 0;
+  while (ordered.length < Math.max(0, limit - 1) && bucketArrs.length) {
+    let hit = false;
+    for (const arr of bucketArrs) {
+      if (r < arr.length) {
+        ordered.push(arr[r]);
+        hit = true;
+        if (ordered.length >= Math.max(0, limit - 1)) break;
+      }
+    }
+    if (!hit) break;
+    r += 1;
+  }
+  for (const p of onNoSt) { if (ordered.length >= Math.max(0, limit - 1)) break; ordered.push(p); }
+  for (const p of offPeers) { if (ordered.length >= Math.max(0, limit - 1)) break; ordered.push(p); }
+  return [meEntry, ...ordered];
 }
 
 // 从同行池里抽取当前厅里的同场同行（始终保留「我」，其余按 batchIndex 轮换，供「换一批」使用）。
@@ -1013,49 +1045,47 @@ function createSquare({
       }
     }
 
-    // 顶左毛玻璃胶囊：全页唯一在线口径，绝不再出现“790在线”与“36位在线”打架
+    // 顶左毛玻璃胶囊：精简为全站唯一在线数，今日活跃与分区收进悬停提示，不堆一整行
     const pulseEl = $('pulse');
     if (pulseEl) {
+      const tipBits = [];
+      if (today > 0) tipBits.push(`今日活跃 ${num(today)} 位`);
+      if (zoneParts.length) tipBits.push(zoneParts.join(' / '));
+      pulseEl.title = tipBits.join(' · ');
       pulseEl.innerHTML = `<span class="sq-live-dot"></span>
         <span class="sq-online-main"><strong>${num(totalOnline || scenePeers.length)}</strong> 位同行在线</span>
-        ${today > 0 ? `<span class="sq-hud-sep">·</span><span class="sq-hud-sub">今日活跃 ${num(today)}</span>` : ''}
-        ${zoneParts.length ? `<span class="sq-hud-sep sq-hide-sm">·</span><span class="sq-hud-sub sq-hide-sm">${esc(zoneParts.join(' / '))}</span>` : ''}
         ${night ? `<span class="sq-night-tag">🌙 夜班亮灯</span>` : ''}`;
     }
 
-    // 顶右悬浮操作组：我的状态切换 + 换一批 + 收到问候 + 同行抽屉 + 隐私
+    // 顶右精简 3 颗按钮：我的状态（内含桌宠静音专注 25 分钟与隐私开关）+ 公司 Skill 角 + 收到问候
     const mySt = effectiveMyStatus();
     const myMeta = STATUS_META[mySt] || null;
     const isAutoFollow = prefs.shareStatus && !prefs.manualStatus;
+    const fMins = focusMinsLeft();
     const myLabel = !prefs.shareStatus
       ? '🔒 隐身中'
-      : myMeta
-        ? `${myMeta.icon} ${myMeta.label}`
-        : '⚡ 状态自动中';
-    const statusTip = isAutoFollow
-      ? `自动跟随工作中${autoReason ? `（${autoReason}）` : ''}，点一下可手动切换`
-      : '点一下切换当前状态，或恢复自动识别';
+      : fMins
+        ? `🎯 静音专注 ${fMins}m`
+        : myMeta
+          ? `${myMeta.icon} ${myMeta.label}`
+          : '⚡ 状态自动中';
+    const statusTip = fMins
+      ? '桌宠已静音专注（不弹普通气泡、不走动），点一下可管理或提前结束'
+      : isAutoFollow
+        ? `自动跟随前台软件${autoReason ? `（${autoReason}）` : ''}，点一下切换状态或隐私`
+        : '点一下切换状态、开启桌宠静音专注或管理隐私';
 
     const actionsEl = $('actions');
-    const fMins = focusMinsLeft();
     if (actionsEl) {
-      actionsEl.innerHTML = `<button class="sq-hud-btn sq-status-btn${statusOpen ? ' on' : ''}${prefs.manualStatus ? ' manual' : ''}${isAutoFollow ? ' auto-on' : ''}" data-sq-act="togglestatus" title="${esc(statusTip)}">
-          ${isAutoFollow ? '<i class="sq-auto-dot" aria-hidden="true"></i>' : ''}<span>${esc(myLabel)}</span><span class="sq-caret">▾</span>
+      actionsEl.innerHTML = `<button class="sq-hud-btn sq-status-btn${statusOpen ? ' on' : ''}${prefs.manualStatus || fMins ? ' manual' : ''}${isAutoFollow && !fMins ? ' auto-on' : ''}" data-sq-act="togglestatus" title="${esc(statusTip)}">
+          ${isAutoFollow && !fMins ? '<i class="sq-auto-dot" aria-hidden="true"></i>' : ''}<span>${esc(myLabel)}</span><span class="sq-caret">▾</span>
         </button>
-        <button class="sq-hud-btn sq-focus-btn${fMins ? ' on' : ''}" data-sq-act="togglefocus" title="${fMins ? '正在静音专注（桌宠同步免打扰），点一下提前结束' : '开启 25 分钟静音专注（同步桌宠番茄钟，自动落座静音区）'}">
-          <span>${fMins ? `🎯 专注 ${fMins}m` : '🎯 专注 25m'}</span>
-        </button>
-        <button class="sq-hud-btn${tipsOpen ? ' on' : ''}" data-sq-act="toggletips" title="公司内部 Skill 角：默认连通 AgentCenter 与员工助手，一键安装高频实用技能">
+        <button class="sq-hud-btn${tipsOpen ? ' on' : ''}" data-sq-act="toggletips" title="公司内部 Skill 角：自动发现员工助手高频办公技能与 AgentCenter 研发套件">
           <span>🧰 Skill 角</span>${skillLoaded && skillItems.length > 0 ? `<span class="sq-sub-num">${num(skillItems.length)}</span>` : ''}
         </button>
-        <button class="sq-hud-btn" data-sq-act="shuffle" title="${batchCount > 1 ? `切换到下一批同场同行（共 ${batchCount} 批）` : '重新整理同场站位'}">↻ 换一批</button>
         <button class="sq-hud-btn${inboxOpen ? ' on' : ''}" data-sq-act="toggleinbox" title="查看今天收到的轻问候">
-          <span>💌 问候</span>${unseenCount > 0 ? `<span class="sq-badge">${num(unseenCount)}</span>` : ''}
-        </button>
-        <button class="sq-hud-btn${drawerOpen ? ' on' : ''}" data-sq-act="toggledrawer" title="展开当前同行列表与状态筛选">
-          <span>👥 同行</span><span class="sq-sub-num">${num(allPeers.length)}</span>
-        </button>
-        <button class="sq-hud-btn sq-icon-btn${prefsOpen ? ' on' : ''}" data-sq-act="toggleprefs" title="状态与问候隐私设置">⚙</button>`;
+          <span>💌 收到问候</span>${unseenCount > 0 ? `<span class="sq-badge">${num(unseenCount)}</span>` : ''}
+        </button>`;
     }
 
     const ztEl = $('zonetags');
@@ -1065,15 +1095,11 @@ function createSquare({
       }
     }
 
-    // 底左：诚实清晰的房间人数说明（解释本厅展示与全站在线的关系）
+    // 底左：仅展示「本厅 X 位」+ 紧贴的「↻ 换一批」，绝不泄漏后台 64 人抽样上限
     const countEl = $('count');
     if (countEl) {
       const shown = scenePeers.length;
-      if (totalOnline > shown) {
-        countEl.textContent = `本厅同场 ${num(shown)} 位 · 抽展自全站 ${num(totalOnline)} 位在线同行`;
-      } else {
-        countEl.textContent = `本厅同场 ${num(shown)} 位`;
-      }
+      countEl.innerHTML = `<span>本厅 ${num(shown)} 位</span><button class="sq-inline-shuffle" data-sq-act="shuffle" title="${batchCount > 1 ? `切换到下一批同场同行（共 ${batchCount} 批）` : '重新整理同场站位'}">↻ 换一批</button>`;
     }
 
     // 底中：单行悬浮状态快筛胶囊（按在线人数取前 6 项 + 当前已选项，保持底部清爽不遮挡草坪）
@@ -1241,10 +1267,17 @@ function createSquare({
           </button>`;
         }).join('');
 
-        statusEl.innerHTML = `<div class="sq-fpop-hd"><span>切换我的实时状态与动作</span><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></div>
+        const fMinsNow = focusMinsLeft();
+        statusEl.innerHTML = `<div class="sq-fpop-hd"><span>我的状态与隐私</span><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></div>
           <div class="sq-st-auto-bar">
             <div class="sq-st-auto-txt">${autoBanner}</div>
             <div class="sq-st-privacy">仅按软件名映射固定状态词，绝不读窗口标题/内容，不记个人工时，随时可关</div>
+          </div>
+          <div class="sq-st-focus-bar">
+            <button class="sq-st-focus-btn${fMinsNow ? ' on' : ''}" data-sq-act="togglefocus">
+              <span>${fMinsNow ? `⏹ 结束桌宠静音专注（剩 ${fMinsNow}m）` : '🎯 桌宠静音专注 25 分钟'}</span>
+              <small>${fMinsNow ? '不弹普通气泡、不走动，到点提醒活动（不影响系统与 WeLink 消息）' : '仅让桌宠静音 25 分钟并落座静音区，到点提醒活动（不拦系统与 WeLink）'}</small>
+            </button>
           </div>
           <div class="sq-st-sec-title">正在干活 · 6 个招牌工作态（自动识别 + 随时切换）</div>
           <div class="sq-st-grid">${makeGrid(WORK_STATUS_CHOICES)}</div>
@@ -1253,6 +1286,10 @@ function createSquare({
           <div class="sq-st-foot">
             <button class="sq-st-reset${!curManual && prefs.shareStatus ? ' on' : ''}" data-sq-setstatus="">✨ 恢复自动识别${autoMeta ? `（当前：${esc(autoMeta.short)}）` : ''}</button>
             <small>手动选择后保持 2 小时，随时可恢复</small>
+            <div class="sq-st-prefs">
+              <label class="sq-pref-inline"><input type="checkbox" data-sq-pref="shareStatus"${prefs.shareStatus ? ' checked' : ''}><span>对外展示我的实时状态</span></label>
+              <label class="sq-pref-inline"><input type="checkbox" data-sq-pref="receiveGreets"${prefs.receiveGreets ? ' checked' : ''}><span>接收同事的轻问候</span></label>
+            </div>
           </div>`;
       }
     }

@@ -188,6 +188,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
   };
   Object.assign(handlers, require('../../core/company-assistant/ppt-ipc').createPptHandlers(service));
   Object.assign(handlers, require('../../core/company-assistant/meeting-ipc').createMeetingHandlers(service));
+  // 本机 Outlook 邮件（2026-12-10）：抽屉快搜、出处卡按钮、生成草稿。处理函数只在点击时加载检索服务。
+  Object.assign(handlers, require('../../core/outlook-mail/ipc').createOutlookHandlers(service));
   for (const [name, handler] of Object.entries(handlers)) {
     ipcMain.handle('company-assistant:' + name, async (event, request = {}) => {
       // 第二个参数是发起的页面（会议采集要记下是哪个页面在录，页面崩溃时把会议收成「已中断」）。

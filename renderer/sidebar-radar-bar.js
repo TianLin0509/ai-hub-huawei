@@ -30,11 +30,13 @@ function radarCounts(items, stateOf) {
 }
 
 // glyph(key)：会话栏 S2 给每格配状态图形（renderer/sidebar-s2.js），有它时排成「图形 名称 数字」。
-function radarBarHtml(counts, active, { escapeHtml, glyph = null } = {}) {
+// hideZero（2026-12-10 极简）：数为 0 且没被按下的格子不画；全是 0 时返回空串，调用方把整条藏起来。
+function radarBarHtml(counts, active, { escapeHtml, glyph = null, hideZero = false } = {}) {
   const esc = typeof escapeHtml === 'function' ? escapeHtml : value => String(value);
   return RADAR_BUCKETS.map(b => {
     const n = Number(counts && counts[b.key]) || 0;
     const on = active === b.key;
+    if (hideZero && !n && !on) return '';
     const tip = on ? `正在只看「${b.label}」，再点一下看全部` : `${b.tip}；点一下只看这 ${n} 个`;
     return `<button type="button" class="sidebar-radar-chip" data-radar-filter="${b.key}" data-count="${n}" aria-pressed="${on}"`
       + ` title="${esc(tip)}">${typeof glyph === 'function' ? `${glyph(b.key) || ''}<span>${esc(b.label)}</span><b>${n}</b>` : `<b>${n}</b><span>${esc(b.label)}</span>`}</button>`;

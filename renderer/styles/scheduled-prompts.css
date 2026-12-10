@@ -53,7 +53,7 @@
 .sched-pager { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 10px; }
 .sched-pager button { padding: 3px 10px; border: 1px solid var(--border-subtle, #e4e4ea); border-radius: 4px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .sched-empty { padding: 40px 0; text-align: center; color: var(--fg-muted, #6b6b75); line-height: 1.8; }
-.sched-notice { position: fixed; right: 16px; bottom: 72px; z-index: 100000; display: flex; align-items: center; gap: 8px; max-width: min(420px, 70vw); padding: 6px 10px; border: 1px solid var(--border-subtle); border-left: 2px solid var(--mark-amber); border-radius: 6px; background: var(--hw-surface, #fff); color: var(--fg); font: 12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; box-shadow: var(--shadow-sm); }
+.sched-notice { position: fixed; right: 16px; bottom: 72px; z-index: 100000; display: flex; align-items: center; gap: 8px; max-width: min(420px, 70vw); padding: 6px 10px; border: 1px solid var(--border-subtle); border-left: 2px solid var(--mark-amber); border-radius: 6px; background: var(--hw-surface, #fff); color: var(--fg); font: 12px/1.5 var(--font-sans, "Microsoft YaHei", "Segoe UI", sans-serif); box-shadow: var(--shadow-sm); }
 .sched-notice.error { border-left-color: var(--mark-red, #a52828); }
 .sched-notice button { flex: none; padding: 0 6px; border: 0; background: none; color: var(--brand, #3478f6); font: inherit; cursor: pointer; }
 .sched-notice button[data-x] { color: var(--fg-muted, #8a8a94); }

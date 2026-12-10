@@ -967,6 +967,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (next) { event.preventDefault(); next.focus(); if (kindInstallState(next) !== 'missing') next.click(); }
     }
   }), true);
+  // 启动中心之上还盖着别的对话框（<dialog>）或模态层（成员详细配置、设置、命令面板）：快捷键不在它背后动作。
+  const visible = id => { const node = document.getElementById(id); return !!(node && !node.hidden && node.style.display !== 'none' && node.getClientRects().length); };
+  const blockingLayerOpen = () => [...document.querySelectorAll('dialog[open]')].some(d => !d.contains(menu))
+    || ['member-detail-modal', 'config-modal', 'hub-cmdk-overlay'].some(visible);
+  window.LaunchBlockingLayerOpen = blockingLayerOpen;
   document.addEventListener('keydown', event => {
     // 弹层开着时 Esc 只关弹层（焦点可能已随重画回到 body）。
     if (event.key === 'Escape' && !state.pop && state.view === 'conn' && menu.style.display !== 'none' && !(event.target.closest && event.target.closest('dialog[open]'))) {
@@ -975,17 +980,24 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (event.key === 'Escape' && state.pop && menu.style.display !== 'none' && !(event.target.closest && event.target.closest('dialog[open]'))) {
       event.preventDefault(); event.stopPropagation(); closePops(); return;
     }
-    // Alt+1～4：启动中心开着时切 Tab（焦点不在面板里也生效）。
+    // Alt+1～4：启动中心开着时切 Tab（焦点不在面板里也生效）；上面盖着别的对话框或模态层时不切。
     if (event.altKey && !event.ctrlKey && !event.shiftKey && menu.style.display !== 'none' && /^Digit[1-4]$|^[1-4]$/.test(event.code || event.key)) {
+      if (blockingLayerOpen()) return;
       const n = Number(String(event.code || event.key).replace('Digit', ''));
       if (n >= 1 && n <= 4) { event.preventDefault(); event.stopPropagation(); launchCenter?.selectIntent?.(['session', 'group', 'web', 'resume'][n - 1]); return; }
     }
     if (event.ctrlKey && event.shiftKey && !event.altKey && (event.key === 'N' || event.key === 'n' || event.code === 'KeyN')) {
       // 别的对话框（设置、安装窗等）开着时不响应，免得在背后建会话（审查 P2）。
-      if ([...document.querySelectorAll('dialog[open]')].some(d => !d.contains(menu))) return;
+      if (blockingLayerOpen()) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
+      // 启动中心停在群聊 / 网页 / 恢复页时，Ctrl+Shift+N 交给那一页的「按上次」（各页在 window.LaunchTabQuick[页名] 登记）。
+      // 首页海报打开的独立群聊弹窗（启动中心没开）也算群聊页，不串到新建会话。
+      const standaloneGroup = menu.style.display === 'none' && visible('meeting-create-modal');
+      const intent = standaloneGroup ? 'group' : menu.style.display !== 'none' ? launchCenter?.getActiveIntent?.() : '';
+      const tabQuick = intent && intent !== 'session' && window.LaunchTabQuick && window.LaunchTabQuick[intent];
+      if (typeof tabQuick === 'function') { void Promise.resolve().then(tabQuick).catch(error => toast(String(error && error.message || error), 'error')); return; }
       void quickStart();
     }
   }, true);

@@ -72,8 +72,14 @@ test('长卡折叠：流式补丁只量被改的那张卡，整面板调用照�
   assert.equal(b._classes.has('gc-journal-long'), true);
   measured.length = 0;
   b.isConnected = false;
+  b._classes.clear();
   journal.enhance(panel, b);
-  assert.deepEqual(measured.sort(), ['a', 'b'], '卡片已被换掉时退回整面板');
+  // 卡片已被换掉时退回整面板；整面板时内容没变的卡用上次量的结果，不再逐张强制排版（#1227）。
+  assert.deepEqual(measured, [], '整面板：内容没变的卡不再量');
+  assert.equal(b._classes.has('gc-journal-long'), true, '退回整面板后两张卡都处理到了（b 按缓存仍是长卡）');
+  a.querySelector('.gc-journal-text').textContent = 'x'.repeat(30);
+  journal.enhance(panel);
+  assert.deepEqual(measured, ['a'], '整面板：内容变了的卡照量');
 });
 
 test('打字状态：按 Enter 发送后立即清掉，成员卡按原节奏刷新', () => {

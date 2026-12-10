@@ -186,34 +186,49 @@ function createPastSessionModals({
       `;
       row.addEventListener('click', async () => {
         closeResumeModal();
-        const reusable = findReusableClaudeSession(
-          typeof getSessions === 'function' ? getSessions().values() : [],
-          it,
-          providerText().kinds,
-        );
-        if (reusable && typeof selectSession === 'function') {
-          await selectSession(reusable.id, { forceScrollBottom: true });
-          return;
-        }
-        if (resumeProvider === 'codeagent') {
-          // 模型：用户在启动中心「设为默认」的 CodeAgent 模型；没设就由 Hub 用默认模型。
-          let model;
-          try { model = ((await ipcRenderer.invoke('get-hub-config')) || {}).defaultModels?.codeagent || undefined; } catch { model = undefined; }
-          await ipcRenderer.invoke('create-session', {
-            kind: 'codeagent',
-            opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined, ...(model ? { model } : {}) },
-          });
-          return;
-        }
-        await ipcRenderer.invoke('create-session', {
-          kind: 'claude-resume',
-          opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined },
-        });
+        await resumePast(it, resumeProvider);
       });
       frag.appendChild(row);
     }
     resumeListEl.innerHTML = '';
     resumeListEl.appendChild(frag);
+  }
+
+  // 启动中心「恢复会话」页（launch-f4-resume.js）与本弹窗共用：找 Hub 里已有的同一会话、读历史列表、接着聊。
+  const kindsOf = provider => (PROVIDERS[provider] || PROVIDERS.claude).kinds;
+  function findHubSession(item, provider = 'claude') {
+    return findReusableClaudeSession(typeof getSessions === 'function' ? getSessions().values() : [], item, kindsOf(provider));
+  }
+  // 读失败时抛错（调用方显示「读取失败 · 重试」）；主进程读不到目录时返回空列表。
+  // force：「重新扫描」时跳过主进程 30 秒列表缓存。
+  async function listPast({ provider = 'claude', limit, force = false } = {}) {
+    const safe = PROVIDERS[provider] ? provider : 'claude';
+    const items = await ipcRenderer.invoke('list-past-sessions', { limit: limit || PROVIDERS[safe].limit, provider: safe, force: force === true });
+    return Array.isArray(items) ? items : [];
+  }
+  // 返回 { jumped: 会话编号 } 或 { created: 新会话 }；建不成时抛错。
+  async function resumePast(it, provider = 'claude') {
+    const reusable = findHubSession(it, provider);
+    if (reusable && typeof selectSession === 'function') {
+      await selectSession(reusable.id, { forceScrollBottom: true });
+      return { jumped: reusable.id };
+    }
+    let created;
+    if (provider === 'codeagent') {
+      // 模型：用户在启动中心「设为默认」的 CodeAgent 模型；没设就由 Hub 用默认模型。
+      let model;
+      try { model = ((await ipcRenderer.invoke('get-hub-config')) || {}).defaultModels?.codeagent || undefined; } catch { model = undefined; }
+      created = await ipcRenderer.invoke('create-session', {
+        kind: 'codeagent',
+        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined, ...(model ? { model } : {}) },
+      });
+    } else {
+      created = await ipcRenderer.invoke('create-session', {
+        kind: 'claude-resume',
+        opts: { resumeCCSessionId: it.sessionId, resumeTranscriptPath: it.path || undefined, cwd: it.cwd || undefined },
+      });
+    }
+    return { created };
   }
 
   function openResumeModal({ provider = 'claude' } = {}) {
@@ -277,6 +292,9 @@ function createPastSessionModals({
   });
 
   return {
+    findHubSession,
+    listPast,
+    resumePast,
     openResumeModal,
     openSearchModal,
     closeResumeModal,

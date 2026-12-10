@@ -89,7 +89,7 @@ function classifySession(info = {}) {
   if (/research|study|调研|查资料|检索|论文|阅读/.test(blob)) {
     return { status: 'research', reason: '正在 AI Hub 调研查资料', source: 'session' };
   }
-  if (info.hasGit || /\bcode\b|\bfix\b|\bbug\b|\btest\b|refactor|代码|调试|开发|重构|实现/.test(blob)) {
+  if (/\bcode\b|\bfix\b|\bbug\b|\btest\b|refactor|代码|调试|开发|重构|实现/.test(blob)) {
     return { status: 'coding', reason: '正在 AI Hub 敲代码', source: 'session' };
   }
   return { status: 'working', reason: '正在 AI Hub 推进任务', source: 'session' };
@@ -116,14 +116,16 @@ function detectLiveStatus({
   if (focusActive) return { status: 'focus', reason: '专注计时进行中', source: 'focus' };
   if (idle >= 600) return { status: 'sleep', reason: '已静置 10 分钟以上', source: 'idle' };
 
+  // 2026-12-10：前台软件优先于后台会话（在 Word/PPT/浏览器/WeLink 时如实显示当前前台工作，不再被后台代码会话一律判成「码代码」；
+  // 只有前台就是 AI Hub 自身或未识别到外部软件时，才回退到 AI Hub 活跃会话状态）。
+  const procHit = classifyProcessName(foregroundApp);
+  if (procHit && idle < 240) return procHit;
+
   const activeList = Array.isArray(sessions) ? sessions.filter(s => s && s.active) : [];
   if (activeList.length) {
     return classifySession(activeList[0]);
   }
   if (assistantBusy) return { status: 'research', reason: '助理正在帮你查资料', source: 'assistant' };
-
-  const procHit = classifyProcessName(foregroundApp);
-  if (procHit && idle < 240) return procHit;
 
   const recentList = Array.isArray(sessions) ? sessions.filter(s => s && s.recent) : [];
   if (recentList.length && idle < 180) {

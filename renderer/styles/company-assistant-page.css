@@ -433,3 +433,48 @@
 .ca-d5-pg+.ca-link{margin-left:6px !important}
 .ca-d5-undoline{flex:none;display:flex;align-items:center;gap:8px;margin:0;padding:6px 10px;border-radius:var(--hw-r-sm);background:var(--hw-brand-soft);font-size:var(--hw-fs-12);color:var(--hw-text-1)}
 .ca-d5-undoline .ca-link{font-size:var(--hw-fs-12)}
+/* 本机 Outlook 邮件（2026-12-10）：回答下的邮件出处卡、生成草稿底栏、「搜全量邮件」右侧抽屉（一屏，翻页不滚动） */
+.ca-mail-cards{display:flex;flex-direction:column;gap:4px;margin:8px 4px 0;padding:6px 8px;border:1px solid var(--hw-line);border-radius:var(--hw-r-md,8px);background:var(--hw-surface-2)}
+.ca-mail-card{display:flex;align-items:center;gap:8px;min-width:0;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
+.ca-mail-store{flex:0 0 auto;color:var(--hw-text-3)}
+.ca-mail-date{flex:0 0 auto;color:var(--hw-text-3);font-variant-numeric:tabular-nums}
+.ca-mail-main{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ca-mail-acts{flex:0 0 auto;display:flex;gap:10px}
+.ca-mail-foot{margin:6px 4px 0;font-size:var(--hw-fs-12)}
+.ca-panel[data-kind="outlook"]{display:flex;justify-content:flex-end;padding:0;background:color-mix(in srgb,var(--hw-text-1) 18%,transparent);overflow:hidden}
+.ca-panel[data-kind="outlook"][hidden]{display:none}
+.cao-host{display:flex;width:min(100%,760px);height:100%}
+.cao-drawer{display:flex;flex-direction:column;width:100%;height:100%;padding:18px 20px 14px;background:var(--hw-surface);box-shadow:var(--hw-e3);overflow:hidden}
+.cao-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:8px}
+.cao-head h3{margin:0 0 4px;font-size:var(--hw-fs-16)}
+.cao-head p{margin:0;font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+.cao-badges{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;font-size:var(--hw-fs-12)}
+.cao-badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;background:var(--hw-surface-2);color:var(--hw-text-2)}
+.cao-badge.warn,.cao-warn{color:var(--hw-amber)}
+.cao-badge.add{background:var(--hw-brand-soft)}
+.cao-mount-confirm{margin-bottom:10px;padding:10px 12px;border:1px solid var(--hw-line);border-radius:var(--hw-r-md,8px);background:var(--hw-surface-2);font-size:var(--hw-fs-12)}
+.cao-mount-head{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
+.cao-mount-list{list-style:none;margin:0 0 8px;padding:0;max-height:132px;overflow:auto;display:flex;flex-direction:column;gap:4px}
+.cao-mount-item{display:flex;align-items:center;gap:6px;min-width:0;cursor:pointer}
+.cao-mount-path{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:Consolas,'Courier New',monospace;color:var(--hw-text-1)}
+.cao-mount-acts{display:flex;gap:8px}
+.cao-muted{color:var(--hw-text-3);font-size:var(--hw-fs-12)}
+.cao-consent{padding:14px 16px;border:1px solid var(--hw-line);border-radius:var(--hw-r-md,8px);background:var(--hw-surface-2)}
+.cao-consent p{margin:6px 0 10px;font-size:var(--hw-fs-13);color:var(--hw-text-2);line-height:1.6}
+.cao-form{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.cao-form .ca-input{width:auto;min-width:0}
+.cao-form input[name="keyword"]{flex:1 1 180px}
+.cao-form input[name="sender"]{flex:0 1 120px}
+.cao-status{margin:4px 0 6px;font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+.cao-status.run{color:var(--hw-brand)}
+.cao-status.err{color:var(--hw-red)}
+.cao-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px}
+.cao-row{display:flex;align-items:center;gap:10px;padding:6px 6px;border-radius:var(--hw-r-sm);font-size:var(--hw-fs-13)}
+.cao-row:hover{background:var(--hw-surface-2)}
+.cao-row-main{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--hw-text-1)}
+.cao-row-acts{flex:0 0 auto;display:flex;gap:10px;font-size:var(--hw-fs-12)}
+.cao-pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:8px;font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+.cao-foot{margin-top:auto;padding-top:8px;font-size:var(--hw-fs-12)}
+.cao-drawer [data-cao-slot="body"]{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.ca-mail-foot .ca-link,.cao-head h3{display:inline-flex;align-items:center;gap:6px}
+.ca-mail-ico{display:inline-block;flex:0 0 auto;width:15px;height:15px;background-color:currentColor;-webkit-mask-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'1.8'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Crect%20x%3D'3.5'%20y%3D'5.5'%20width%3D'17'%20height%3D'13'%20rx%3D'2'%2F%3E%3Cpath%20d%3D'm4%207%208%206%208-6'%2F%3E%3C%2Fsvg%3E");mask-image:url("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2024%2024'%20fill%3D'none'%20stroke%3D'black'%20stroke-width%3D'1.8'%20stroke-linecap%3D'round'%20stroke-linejoin%3D'round'%3E%3Crect%20x%3D'3.5'%20y%3D'5.5'%20width%3D'17'%20height%3D'13'%20rx%3D'2'%2F%3E%3Cpath%20d%3D'm4%207%208%206%208-6'%2F%3E%3C%2Fsvg%3E");-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}

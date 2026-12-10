@@ -13,6 +13,16 @@ const { SPECIAL, short } = directory;
 const KEYS = { enter: '\r', esc: '\x1b', up: '\x1b[A', down: '\x1b[B', tab: '\t', space: ' ', y: 'y', n: 'n',
   1: '1', 2: '2', 3: '3', 4: '4', 5: '5', 6: '6', 7: '7', 8: '8', 9: '9' };
 const TEXT_MAX = 20000;
+const { OUTLOOK_TOOL_NAMES } = require('../outlook-mail/tool-defs');
+const OUTLOOK_TOOLSETS = new Set(['desk', 'phone']);
+// 普通会话（与 core/local-docs/service.js 的 eligibleSession 同口径）：Claude / CodeAgent / Codex / ACP 等；后台用途、会议、自治、访客、远端会话不挂。
+function eligibleNormal(s = {}) {
+  if (!s || s.purpose || s.meetingId || s.autonomous || s.visitorAccess || s.codeagentRemote) return false;
+  const base = String(s.kind || '').replace(/-resume$/, '');
+  if (base === 'claude' || isCodeAgentKind(base)) return true;
+  try { if (require('../acp-profiles').isAcpKind(base)) return true; } catch { /* 无 ACP 外壳 */ }
+  try { return !!require('../ai-kinds').isCodexCliKind?.(base); } catch { return false; }
+}
 const ordinaryCodeAgent = s => !!s && isCodeAgentKind(s.kind) && !s.purpose && !s.meetingId && !s.autonomous
   && !['closed', 'dormant', 'suspending'].includes(s.status);
 
@@ -35,7 +45,53 @@ class HubTools {
   // toolset（5.5.11）：desk / phone / ppt / brief，决定 mcp.js 列出哪些工具；Hub 这边调用时再按同一张表核对一次。
   mcpEntry(sessionId, toolset = '') {
     return { name: 'hub_sessions', command: this.deps.nodeExecutable || process.execPath, args: [path.join(__dirname, 'mcp.js')],
-      env: { ELECTRON_RUN_AS_NODE: '1', HUB_COMPANY_TOOLS_ENDPOINT: this.endpointFile, HUB_COMPANY_ASSISTANT_SESSION_ID: String(sessionId || ''), ...(toolset ? { HUB_COMPANY_TOOLSET: toolset } : {}) } };
+      env: { ELECTRON_RUN_AS_NODE: '1', HUB_COMPANY_TOOLS_ENDPOINT: this.endpointFile, HUB_COMPANY_ASSISTANT_SESSION_ID: String(sessionId || ''), ...(toolset ? { HUB_COMPANY_TOOLSET: toolset } : {}),
+        // 本机 Outlook 邮件（2026-12-10）：检测到经典版 Outlook 且用户没关时，助理（电脑/手机）在同一个工具进程里多列 2 个只读邮件工具，不另起进程。
+        ...(this.outlookToolsEnabled(toolset) ? { HUB_OUTLOOK_MAIL: '1' } : {}) } };
+  }
+  outlookGate() { return this.deps.outlookMailGate?.() || null; }
+  outlookToolsEnabled(toolset = '') { return (!toolset || OUTLOOK_TOOLSETS.has(toolset)) && this.outlookGate()?.enabled?.() === true; }
+  // 普通会话的本机 Outlook 邮件 MCP：只在检测到经典版 Outlook（gate 只查几条安装路径，不起进程）且用户没关时挂；
+  // 前序提供者明确回 {}（不挂任何 MCP）时照办。
+  outlookSessionPlan(request = {}, earlierPlan = null) {
+    const { kind, opts = {}, id } = request;
+    const sid = opts.id || id;
+    if (!sid || !eligibleNormal({ ...opts, kind }) || this.a.sessionPlan({ opts, id })) return earlierPlan;
+    if (earlierPlan && typeof earlierPlan === 'object' && !earlierPlan.mcp && !earlierPlan.env) return earlierPlan;
+    if (this.outlookGate()?.enabled?.() !== true) return earlierPlan;
+    const earlier = earlierPlan?.mcp ? (Array.isArray(earlierPlan.mcp) ? earlierPlan.mcp : [earlierPlan.mcp]) : [];
+    if (earlier.some(e => e?.name === 'outlook_mail')) return earlierPlan;
+    const entry = { name: 'outlook_mail', command: this.deps.nodeExecutable || process.execPath, args: [path.join(__dirname, '..', 'outlook-mail', 'mcp.js')],
+      env: { ELECTRON_RUN_AS_NODE: '1', HUB_COMPANY_TOOLS_ENDPOINT: this.endpointFile, HUB_OUTLOOK_SESSION_ID: String(sid) } };
+    return { ...(earlierPlan || {}), mcp: [...earlier, entry] };
+  }
+  // 邮件工具的调用方：助理（电脑/手机）会话，或 Hub 当前打开的普通会话。手机来源设为 interactive:false，绝不在无人电脑弹阻塞框。
+  outlookCaller(callerSessionId) {
+    if (!callerSessionId) return null;
+    const toolset = this.a.toolsetFor?.(callerSessionId);
+    if (toolset && OUTLOOK_TOOLSETS.has(toolset)) {
+      return { sessionId: callerSessionId, interactive: toolset !== 'phone' };
+    }
+    if (!toolset && callerSessionId === this.a.state().sessionId) {
+      return { sessionId: callerSessionId, interactive: true };
+    }
+    if (toolset) return null;
+    const session = this.deps.getSession?.(callerSessionId);
+    if (!session || (session.id || session.hubId) !== callerSessionId || !eligibleNormal(session) || ['closed', 'dormant', 'suspending'].includes(session.status)) return null;
+    return { sessionId: callerSessionId, interactive: true };
+  }
+  async invokeOutlook(name, args, callerSessionId, signal) {
+    const ctx = this.outlookCaller(callerSessionId);
+    if (!ctx) throw new Error('只有助理会话和 Hub 当前打开的普通会话能查本机 Outlook 邮件');
+    this.noteSeen(callerSessionId, 'call', name);
+    const gate = this.outlookGate();
+    if (!gate?.enabled?.()) throw new Error('本机没有检测到经典版 Outlook，或邮件检索已被关闭');
+    const svc = gate.service();
+    const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+    const callCtx = signal ? { ...ctx, signal } : ctx;
+    if (name === 'outlook_mail_search') return svc.toolSearch(input, callCtx);
+    if (name === 'outlook_mail_read') return svc.toolRead(input, callCtx);
+    throw new Error('未知的邮件工具：' + name);
   }
   petSessionPlan({ kind, opts = {}, id } = {}, earlierPlan = null) {
     if (this.deps.isPetMcpEnabled?.() !== true || !(opts.id || id) || !ordinaryCodeAgent({ ...opts, kind }) || this.a.sessionPlan({ opts, id })) return earlierPlan;
@@ -90,6 +146,7 @@ class HubTools {
       const title = short(session.title || session.name || '未命名会话', 100).replace(/[\u0000-\u001f\u007f]/g, '');
       return this.a.petReminders.execute({ ...args, op: 'add' }, { id: callerSessionId, title });
     }
+    if (OUTLOOK_TOOL_NAMES.includes(name)) return this.invokeOutlook(name, args, callerSessionId, signal);
     if (name === '__hello') { this.noteSeen(callerSessionId, 'hello'); return { ok: true }; }
     // 5.5.11 起每个问题一个会话：认的是 Hub 登记过的助理会话（含预开的那个），并且只放行它那一组里的工具。
     const toolset = callerSessionId ? this.a.toolsetFor?.(callerSessionId) : null;

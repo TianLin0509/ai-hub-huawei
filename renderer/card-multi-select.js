@@ -145,7 +145,8 @@ function createCardMultiSelectController(options = {}) {
     if (copyBtn) copyBtn.disabled = presentSelected === 0;
     if (webBtn) webBtn.disabled = presentSelected === 0;
     if (selectAllBtn) {
-      const allChecked = totalCards > 0 && presentSelected >= totalCards;
+      // 还有没加载出来的卡（群聊长历史）时，勾满当前这些也不算「全选」，按钮保持「全选」（m16 审查 P1-5）。
+      const allChecked = totalCards > 0 && presentSelected >= totalCards && !(typeof options.hasMore === 'function' && options.hasMore());
       selectAllBtn.textContent = allChecked ? '取消全选' : '全选';
       selectAllBtn.dataset.mode = allChecked ? 'clear' : 'all';
       selectAllBtn.disabled = totalCards === 0;
@@ -163,7 +164,7 @@ function createCardMultiSelectController(options = {}) {
    * 全没了，还没有任何提示。所以 selected 只由「用户点击」和「退出多选」改动，
    * 卡片暂时不在 DOM 里只是不计数、不复制，回来了自动重新亮起。
    */
-  function syncDom() {
+  function syncDom(knownCards = null) {
     syncScheduled = false;
     const root = overlay();
     if (!root) return;
@@ -173,7 +174,7 @@ function createCardMultiSelectController(options = {}) {
       return;
     }
     if (root.classList) root.classList.toggle('multi-select-active', active);
-    const cards = cardsInOrder();
+    const cards = knownCards || cardsInOrder();
     let presentSelected = 0;
     for (const card of cards) {
       const turnId = cardId(card);
@@ -263,9 +264,11 @@ function createCardMultiSelectController(options = {}) {
 
   function selectAll() {
     if (!active) return 0;
-    for (const card of cardsInOrder()) selected.add(cardId(card));
+    // 同一份卡片列表用两次：200 轮全选时少扫一遍全部卡（m16 复审 P2-R2）。
+    const cards = cardsInOrder();
+    for (const card of cards) selected.add(cardId(card));
     selected.delete('');
-    syncDom();
+    syncDom(cards);
     return selected.size;
   }
 
@@ -298,6 +301,8 @@ function createCardMultiSelectController(options = {}) {
   // renderer.js 挂在 document 上的 .ta-btn 冒泡处理器。
   function onOverlayClickCapture(event) {
     if (!active) return;
+    // 调用方点名放行的控件（如群聊顶部「加载更早」）照常响应，不被拦成勾选。
+    if (options.passThroughSelector && event.target?.closest?.(options.passThroughSelector)) return;
     if (typeof event.preventDefault === 'function') event.preventDefault();
     if (typeof event.stopPropagation === 'function') event.stopPropagation();
     const target = event.target;

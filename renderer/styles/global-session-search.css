@@ -45,7 +45,7 @@
   --turn-body-fg:#413c52;--turn-bg-user:transparent;--turn-bg-assistant:transparent;--turn-bg:transparent;
   position:fixed;inset:0;width:100vw;height:100vh;z-index:12000;display:flex;color-scheme:light;
   color:var(--text-primary);background:radial-gradient(ellipse at 50% 0,#fcfbff 0,#eeedf4 70%);
-  font-family:Inter,"Segoe UI","Microsoft YaHei",sans-serif;font-size:13px;
+  font-family:var(--font-sans, Inter,"Segoe UI","Microsoft YaHei",sans-serif);font-size:13px;
 }
 .session-search-overlay * {box-sizing:border-box;}
 .session-search-overlay [hidden],.session-search-chip[hidden] {display:none !important;}

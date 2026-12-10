@@ -998,3 +998,16 @@
 }
 .mr-gc-sysnote-time { font-size: 10px; opacity: 0.7; }
 .mr-gc-sysnote-warn { color: var(--warning, #ff9f0a); border-color: currentColor; }
+
+/* #1227 长历史：顶部「加载更早的 X 轮」与定位到旧轮时的闪一下高亮 */
+.mr-gc-messages > .mr-gc-history-more { align-self: center; flex: none; }
+.mr-gc-msg.question-jump-highlight { box-shadow: 0 0 0 2px rgba(var(--rgb-info), 0.55); border-radius: 12px; transition: box-shadow 180ms ease; }
+@media (prefers-reduced-motion: reduce) { .mr-gc-msg.question-jump-highlight { transition: none; } }
+/* #1227 长历史：屏幕外的消息卡跳过排版和绘制（一张长 markdown 卡约 165 个节点，整面重画时每次强制排版都要全量排一遍）。
+   auto 会记住卡片上次真实画出的高度，往回滚时不跳；问题目录跳转已有到位后复核纠偏。
+   最下面几张（最新回答、正在跟随的区域）照常排版，贴底跟随时不因估计高度晃一下。
+   「最下面几张」由整面重画时打的 mr-gc-recent 标记；不用 :nth-last-child 这类结构伪类——往顶部补卡时它会让全部兄弟卡重算样式（200 轮全量展开 18 s 的主因）。 */
+.mr-gc-messages > .mr-gc-msg:not(.pending):not(.mr-gc-recent) { content-visibility: auto; contain-intrinsic-size: auto 360px; }
+/* 刚补到顶部的旧卡：这一帧先按估计高度占位、不排内容，阅读位置摆好后下一帧改回 auto（在屏外就继续跳过）。
+   不这样做，新卡插在可视区内会被整张排版一遍，200 轮全量展开每批多花几十毫秒。 */
+.mr-gc-messages > .mr-gc-msg.mr-gc-fresh { content-visibility: hidden; contain-intrinsic-size: auto 360px; }

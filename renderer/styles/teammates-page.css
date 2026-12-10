@@ -4,10 +4,10 @@
 .teammates-page[hidden]{display:none}
 .teammates-page *{box-sizing:border-box}
 #btn-teammates{position:relative}
-#btn-teammates .tmx-unread{position:absolute;right:4px;bottom:16px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--hw-red);color:var(--hw-text-on);font:600 10px/16px "Segoe UI",sans-serif;font-style:normal;text-align:center}
+#btn-teammates .tmx-unread{position:absolute;right:4px;bottom:16px;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--hw-red);color:var(--hw-text-on);font:600 10px/16px var(--font-sans, "Segoe UI",sans-serif);font-style:normal;text-align:center}
 #btn-teammates .tmx-unread[hidden]{display:none}
 .tmx-root{position:relative;display:flex;flex-direction:column;height:100%;overflow:hidden;--b:var(--hw-brand);--bs:var(--hw-brand-soft);--t2:var(--hw-text-2);--t3:var(--hw-text-3);--ln:var(--hw-line);--sf:var(--hw-surface);--sf2:var(--hw-surface-2);--sf3:var(--hw-surface-3,var(--hw-surface-2))}
-.tmx-beta{padding:0 6px;border-radius:5px;background:var(--bs);color:var(--b);font:600 12px/18px "Segoe UI",sans-serif}
+.tmx-beta{padding:0 6px;border-radius:5px;background:var(--bs);color:var(--b);font:600 12px/18px var(--font-sans, "Segoe UI",sans-serif)}
 .tmx-btn{padding:5px 12px;border:1px solid var(--hw-line-strong,var(--ln));border-radius:7px;background:var(--sf);color:var(--hw-text-1);font:inherit;font-size:13px;line-height:1.5;white-space:nowrap;cursor:pointer}
 .tmx-btn:hover{background:var(--sf2)}
 .tmx-btn.p{background:var(--b);border-color:var(--b);color:var(--hw-text-on)}
@@ -28,7 +28,7 @@
 .tmx-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--hw-line-strong);vertical-align:middle;margin-right:5px}
 .tmx-av .tmx-dot{margin:0}
 .tmx-dot.g{background:var(--hw-green)}
-.tmx-badge{flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--hw-red);color:var(--hw-text-on);font:600 11px/18px "Segoe UI",sans-serif;text-align:center}
+.tmx-badge{flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--hw-red);color:var(--hw-text-on);font:600 11px/18px var(--font-sans, "Segoe UI",sans-serif);text-align:center}
 .tmx-hint{margin:6px 4px;color:var(--t2);font-size:12.5px}
 .tmx-note{margin:6px 0 0;color:var(--t2);font-size:12px}
 .tmx-err{margin:6px 0 0;color:var(--hw-red);font-size:12.5px}

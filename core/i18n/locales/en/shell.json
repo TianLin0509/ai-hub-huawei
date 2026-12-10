@@ -694,5 +694,7 @@
   "移到顶层": "Move to top level",
   "新建一个负责人会话，把所选会话挂到它下面；就地填标题和一句目标（Ctrl / Shift 点会话行可多选）": "Create a lead session and attach the selected sessions under it; fill in a title and a one-line goal here (Ctrl / Shift-click rows to multi-select)",
   "把所选会话挂到某个负责人下面（最多 3 级）": "Attach the selected sessions under a lead (up to 3 levels)",
-  "把所选会话从上级摘下，回到顶层独立（带着它自己的下级）": "Detach the selected sessions from their lead back to the top level (their own subordinates come along)"
+  "把所选会话从上级摘下，回到顶层独立（带着它自己的下级）": "Detach the selected sessions from their lead back to the top level (their own subordinates come along)",
+  "搜全量邮件": "Search all mail",
+  "只读快搜本机 Outlook 的全部历史邮件（含季度归档），不调模型": "Read-only quick search of all local Outlook mail history (including quarterly archives), without calling a model"
 }

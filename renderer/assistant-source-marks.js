@@ -10,8 +10,9 @@
 const unescHtml = v => String(v ?? '').replace(/&(amp|lt|gt|quot|#39);/g, (_, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
 // 正文里的出处编号（或包在行内代码里）。作用在已转义 / 已净化的 HTML 上。
 const SOURCE_MARK_RE = /<code>\[([^\]<>]+)\]<\/code>|\[([^\]<>]+)\]/g;
-const SOURCE_ID = /^(?:msg|meeting|mtg|cal|mail):\S+$/;
-const SOURCE_KINDS = Object.freeze({ msg: '消息', meeting: '会议', mtg: '会议', cal: '日程', mail: '邮件' });
+const SOURCE_ID = /^(?:msg|meeting|mtg|cal|mail|olm):\S+$/;
+// olm:（2026-12-10）= 本机 Outlook 邮件出处，助理页点开直接在 Outlook 打开原邮件。
+const SOURCE_KINDS = Object.freeze({ msg: '消息', meeting: '会议', mtg: '会议', cal: '日程', mail: '邮件', olm: '邮件' });
 const sourceKindLabel = id => SOURCE_KINDS[String(id || '').split(':')[0]] || '记录';
 
 // 找出正文里的出处编号，交给 render(ids) 换成标签；一个方括号里可能并列多个编号。
@@ -29,7 +30,7 @@ function replaceSourceMarks(html, render) {
 function tagSourceMarks(html, escapeHtml) {
   const esc = typeof escapeHtml === 'function' ? escapeHtml : v => String(v ?? '');
   return replaceSourceMarks(html, ids => ids.map(id =>
-    `<button type="button" class="turn-source-tag" data-action="assistant-source" data-source="${esc(id)}" title="查看出处 · ${esc(sourceKindLabel(id))}">出处</button>`).join(''));
+    `<button type="button" class="turn-source-tag" data-action="assistant-source" data-source="${esc(id)}" title="${String(id).startsWith('olm:') ? '在 Outlook 打开原邮件' : `查看出处 · ${esc(sourceKindLabel(id))}`}">出处</button>`).join(''));
 }
 
 // 收工回执：整行只有回执的（正常写法）连行一起去掉，混在句末的只去掉标记本身。

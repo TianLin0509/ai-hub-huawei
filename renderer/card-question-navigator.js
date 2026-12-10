@@ -87,6 +87,8 @@ function createCardQuestionNavigator(options = {}) {
   let toggleState = '';
   // 目录刚新建、群聊还没把消息区滚回原位时，先沿用旧目录的第几问，等第一次滚动（或 600 ms）后再按位置算。
   let heldActive = null, heldTimer = null;
+  let trackTop = 0; // 目录列表滚到哪：滚动事件和本文件自己设位置时记下，销毁时不再读 scrollTop（#1227）
+  track?.addEventListener('scroll', () => { trackTop = track.scrollTop; }, { passive: true });
   let hovered = false, hoverSuppressed = false, reservedExpanded = null;
   let layoutWidth = null, navigationAnchor = null, anchorFrame = null;
   const layout = options.layoutElement || overlay?.parentElement;
@@ -133,7 +135,8 @@ function createCardQuestionNavigator(options = {}) {
       updateActive();
     });
   }
-  function olderNotLoaded() { return !!overlay?.querySelector?.(':scope > .card-history-more'); }
+  // 目录里已经列出了没加载的旧问题（群聊长历史，card 为空的条目）时，总数就是全部，不再加「+」。
+  function olderNotLoaded() { return !entries.some(entry => !entry.card) && !!overlay?.querySelector?.(':scope > .card-history-more'); }
   function directoryKey() { return 'hub.questionDirectoryPinned.v2.' + String(getActiveSessionId() || ''); }
   function storedExpanded() {
     try { return win.localStorage.getItem(preferenceKey) === 'expanded'; }
@@ -289,9 +292,9 @@ function createCardQuestionNavigator(options = {}) {
     if (!track || !button) return;
     const top = button.offsetTop;
     const bottom = top + button.offsetHeight;
-    if (top < track.scrollTop) track.scrollTop = top;
+    if (top < track.scrollTop) track.scrollTop = trackTop = top;
     else if (bottom > track.scrollTop + track.clientHeight) {
-      track.scrollTop = Math.max(0, bottom - track.clientHeight);
+      track.scrollTop = trackTop = Math.max(0, bottom - track.clientHeight);
     }
   }
 
@@ -300,12 +303,14 @@ function createCardQuestionNavigator(options = {}) {
     const overlayRect = overlay.getBoundingClientRect();
     const anchor = overlayRect.top + Math.min(180, overlayRect.height * 0.28);
     const atBottom = overlay.scrollHeight - overlay.scrollTop - overlay.clientHeight < 4;
-    const next = heldActive !== null && heldActive < entries.length ? heldActive : activeQuestionIndexFromTops(
-      entries.map(entry => entry.card.getBoundingClientRect().top),
+    let next = heldActive !== null && heldActive < entries.length ? heldActive : activeQuestionIndexFromTops(
+      entries.map(entry => entry.card ? entry.card.getBoundingClientRect().top : -Infinity),
       anchor,
       atBottom,
     );
     if (next < 0) return next;
+    // 停在已加载的第一问上方（「加载更早」按钮、分隔条那一截）时，高亮夹到已加载的第一问，不落到还没加载的上一问（m16 审查 P2-3）。
+    if (heldActive === null && !entries[next]?.card) { const firstLoaded = entries.findIndex(entry => entry.card); if (firstLoaded >= 0) next = firstLoaded; }
     const changed = activeIndex !== next;
     // 长会话性能（2026-10-30 实测：300 轮滚动时这里占 54% CPU）：只在高亮变化或目录刚重建时改按钮，
     // 每帧都重写全部按钮会让下一帧读位置时整页重算样式。
@@ -363,6 +368,8 @@ function createCardQuestionNavigator(options = {}) {
   function scrollToQuestion(index, { focusMarker = false } = {}) {
     const entry = entries[index];
     if (!entry || !overlay) return false;
+    // 还没加载的旧问题：交给调用方先加载那一轮再定位（加载会整面重画、目录随之重建）。
+    if (!entry.card) { heldActive = null; return typeof entry.reveal === 'function' ? entry.reveal() !== false : false; }
     heldActive = null;
     overlay._cardFollowController?.pause();
     rememberNavigation(entry.card);
@@ -478,13 +485,16 @@ function createCardQuestionNavigator(options = {}) {
     const next = cards.map((card, index) => {
       const raw = customEntries?.[index]?.text ?? questionTextForCard(card);
       const summary = normalizeQuestionSummary(raw);
-      const turn = getTurnById(card.dataset.turnId || '');
+      const turn = card ? getTurnById(card.dataset.turnId || '') : null;
       const timestamp = customEntries?.[index]?.timestamp || turn?.ts || turn?.timestamp;
       const time = timestamp ? require('../core/beijing-time').formatBeijingClock(timestamp) : '';
       const meta = customEntries?.[index]?.meta || time || '用户提问';
       const old = previous[index];
-      if (old && old.summary === summary && old.meta === meta) { old.card = card; return old; }
-      return buildEntry(index, card, summary, meta);
+      const reveal = customEntries?.[index]?.reveal;
+      if (old && old.summary === summary && old.meta === meta) { old.card = card; old.reveal = reveal; return old; }
+      const entry = buildEntry(index, card, summary, meta);
+      entry.reveal = reveal;
+      return entry;
     });
     entries = next;
     if (previous.length !== next.length || next.some((entry, index) => entry !== previous[index])) {
@@ -508,7 +518,7 @@ function createCardQuestionNavigator(options = {}) {
       heldTimer = setTimeout(releaseHeldActive, 600);
     }
     setVisible(true);
-    if (fresh && memory && Number.isFinite(memory.trackTop)) track.scrollTop = memory.trackTop;
+    if (fresh && memory && Number.isFinite(memory.trackTop)) { track.scrollTop = memory.trackTop; trackTop = memory.trackTop; }
     updateActive({ keepMarkerVisible: false });
     return { count: entries.length, activeIndex, visible: true };
   }
@@ -553,7 +563,8 @@ function createCardQuestionNavigator(options = {}) {
   }
 
   function dispose() {
-    if (track && preferenceKey && entries.length) carry(preferenceKey, { trackTop: track.scrollTop });
+    // 用滚动时记下的位置，不在这里读 scrollTop：群聊整面重画前一刻读它会白白强制排版一次旧页面（#1227）。
+    if (track && preferenceKey && entries.length) carry(preferenceKey, { trackTop });
     disposed = true;
     clearTimeout(heldTimer);
     if (instantFrame !== null) cancelRaf(instantFrame);

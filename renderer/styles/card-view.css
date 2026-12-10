@@ -953,7 +953,7 @@
   border: 1px solid rgba(var(--rgb-neutral), .3);
   border-radius: var(--radius-pill);
   color: var(--text-muted);
-  font: 650 9px/1.4 "Segoe UI", "Microsoft YaHei", sans-serif;
+  font: 650 9px/1.4 var(--font-sans, "Segoe UI", "Microsoft YaHei", sans-serif);
   text-align: center;
 }
 .turn-activity-status.running,

@@ -54,6 +54,45 @@ let _presentation = { embedded: false, onCreated: null };
 let _orchestrationOn = false;
 // 负责人靠 MCP 工具指挥成员：Claude 家族用 --mcp-config，Codex 用 config 覆盖。CodeAgent 同 Claude（2026-10-14 公司版加入）。
 const ORCHESTRATOR_KINDS = GROUP_MEMBER_KINDS;
+const LEAD_MODE = ADVANCED_GROUP && ORCHESTRATOR_KINDS.some(require('../core/distribution').kindAllowed);
+
+// ── 启动中心终版 F2（2026-12-10，按 12-09 选定的终版原型）────────────────────
+// 左栏：能进群的 AI（点一下加一位，行尾是它在群里的编号）+ 一键安装 + 模板；右栏：按上次一键开群、成员卡、群聊模式、话题、工作文件夹。
+const GROUP_MAX = 8;
+const GROUP_NO = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
+const KIND_SUB = { codeagent: '公司内网账号', claude: '写代码、长任务', codex: '规格清楚的实现', 'deepseek-acp': 'DeepSeek 终端', qwen: '通义千问终端', glm: '智谱终端', gemini: 'Google 终端' };
+// 群聊模式：讨论群（CodeAgent 成员只读）/ 开发模式（CodeAgent 成员也可写，逐位放开）/ 负责人模式（成员 1 当负责人；只在有编排能力的版本里出现）。
+const GROUP_MODES = {
+  talk: { name: '讨论群', tag: '只读', tip: '成员只发言、互相回应，CodeAgent 成员不改文件。适合方案比较、评审、头脑风暴。' },
+  dev: { name: '开发模式', tag: '可写', tip: '成员可以在工作文件夹里改文件、运行命令，适合几个 AI 一起改代码。建群后可在该成员的「详细配置」里改回只读。' },
+  lead: { name: '负责人模式', tag: '队长统筹', tip: '队长拆任务、分工、审查验收，其余成员干活、可以改文件；你只和队长对话。至少 2 位。' },
+};
+// 模板：没装的 AI 自动换成已装的（先换 CodeAgent，再换第一个能用的）。
+const GROUP_TEMPLATES = [
+  { id: 'review3', icon: '🗳', name: '方案评审 3 人', mode: 'talk', kinds: ['claude', 'codex', 'claude'] },
+  { id: 'pair', icon: '🔍', name: '代码互审 2 人', mode: 'dev', kinds: ['claude', 'codex'] },
+  { id: 'duo', icon: '🤝', name: 'Claude 加 Codex 各一', mode: 'talk', kinds: ['claude', 'codex'] },
+  { id: 'lead3', icon: '👑', name: '队长带 2 人干活', mode: 'lead', kinds: ['claude', 'codex', 'codex'] },
+];
+let _groupMode = 'talk';
+let _openPop = -1;
+let _createRunning = false;
+let _createSteps = null;
+// 后台开群失败：重新打开群聊页时把原因和停在哪一步再显示一次。
+let _lastFailed = null;
+// 话题没能发出也没能放进群聊草稿：重新打开群聊页时写回话题框，不丢。
+let _unsentTopic = '';
+// 群聊模式是否可写：开发模式与负责人模式下 CodeAgent 成员可写（建群时逐位放开）。
+const _modeWritable = mode => mode === 'dev' || mode === 'lead';
+
+// 卡面上的模型名：清单里有就用显示名；清单还没读到时和下拉的占位一致。
+function _modelLabel(opts, selected, kind) {
+  const list = Array.isArray(opts) ? opts : [];
+  if (!list.length) return _modelsGaveUp || !/^codeagent/.test(String(kind)) ? '沿用 CLI 当前模型' : '正在读取模型…';
+  // 与 _modelOptions 同一口径：选中的不在清单里就落到第一项。
+  const hit = list.find(option => option.id === selected) || list[0];
+  return hit.label || hit.id || '沿用 CLI 当前模型';
+}
 
 function _paintWorkspace(workspace) {
   if (workspace) _meetingWorkspace = workspace;
@@ -74,6 +113,7 @@ function _paintWorkspace(workspace) {
     button.setAttribute('aria-checked', selected ? 'true' : 'false');
   });
   _renderProjectLibrary();
+  if (_modalEl.querySelector('.mcm-f2')) _paintSummary();
 }
 
 // ── 项目库下拉 ──────────────────────────────────────────────────────────────
@@ -376,7 +416,7 @@ function _resetMembers() {
   _paintMembersNote();
   const input = _modalEl.querySelector('#mcm-title-input');
   input.value = '';
-  input.placeholder = '例如：帮我拆解这个问题，给出可执行方案';
+  input.placeholder = '最多 40 字';
   // 公司版在检测前会把 CodeAgent 当作已安装；等真实结果再选默认成员。
   // 等待期间的手动选人，以及关掉后重新打开的成员，都不能被旧回调覆盖。
   _membersReady = Promise.all([require('./codeagent-preference').refresh(ipcRenderer), _loadCodeAgentModels()]).then(() => {
@@ -467,9 +507,24 @@ function _slotHtml(i, spec, isGroup) {
       <label class="mcm-tuning-field"><span class="mcm-slot-field-name">速度通道</span>
         <select class="mcm-codex-tier-select">${_selectOptions(tuning.codexTierOptions, tuning.codexSpeedTier)}</select>
       </label>` : '';
+  // 成员卡（终版 F2）：卡面只显示编号、AI、模型和标签；点开是同一张卡的设置弹层（下拉都还在这张卡里，读取逻辑不变）。
+  const modelLabel = _modelLabel(tuning.modelOptions, def.model, def.kind);
+  const tags = [];
+  if (orchLead) tags.push('<span class="mcm-f2-tag lead">队长</span>');
+  if (def.kind === 'codeagent') tags.push(!_modeWritable(_groupMode) && def.detail?.memberWritable !== true
+    ? '<span class="mcm-f2-tag">只读</span>' : '<span class="mcm-f2-tag rw">可写</span>');
+  const changed = require('./member-detail-modal').detailCount(def);
+  if (changed) tags.push(`<span class="mcm-f2-tag">已改 ${changed} 项</span>`);
+  const open = _openPop === i;
   return `
-    <div class="mcm-slot${isGroup ? ' mcm-group-member' : ''}${orchLead ? ' mcm-orch-lead' : ''}" data-slot="${i}" data-kind="${_escapeHtml(def.kind)}">
+    <div class="mcm-slot${isGroup ? ' mcm-group-member' : ''}${orchLead ? ' mcm-orch-lead' : ''}${open ? ' open' : ''}" data-slot="${i}" data-kind="${_escapeHtml(def.kind)}">
+      <button type="button" class="mcm-f2-card" data-mcm-card="${i}" aria-expanded="${open ? 'true' : 'false'}" title="点开改 AI、模型和设置">
+        <span class="mcm-f2-card-top"><span class="mcm-f2-no">${GROUP_NO[i] || i + 1}</span><img class="mcm-f2-logo" src="${_escapeHtml(avatarSrc)}" alt=""><strong>${_escapeHtml(avatarAlt)}</strong></span>
+        <span class="mcm-f2-model">${_escapeHtml(modelLabel)}</span>
+        <span class="mcm-f2-tags">${tags.join('')}</span>
+      </button>
       ${removeBtn}
+      <div class="mcm-f2-pop"${open ? '' : ' hidden'} role="dialog" aria-label="${_escapeHtml(`${label} · ${avatarAlt}`)}">
       <div class="mcm-slot-head">
         <img class="mcm-avatar" src="${_escapeHtml(avatarSrc)}" alt="${_escapeHtml(avatarAlt)}">
         <div><div class="mcm-slot-label">${_escapeHtml(label)}</div><strong>${_escapeHtml(avatarAlt)}</strong></div>
@@ -483,7 +538,8 @@ function _slotHtml(i, spec, isGroup) {
         ${fastField}
         ${codexTierField}
       </div>
-      <div class="mcm-slot-foot"><button type="button" class="mcm-detail-btn" data-member-detail="${i}" title="与新建会话一样的完整选项：权限模式、运行方式、账号等">${_escapeHtml(_detailButtonText(def))}</button></div>
+      <div class="mcm-slot-foot"><button type="button" class="mcm-detail-btn" data-member-detail="${i}" title="与新建会话一样的完整选项：权限模式、运行方式、账号等">${_escapeHtml(_detailButtonText(def))}</button>${i >= 1 ? `<button type="button" class="mcm-f2-pop-remove" data-remove-member="${i}">移出群聊</button>` : ''}<button type="button" class="mcm-f2-btn primary mcm-f2-pop-done" data-mcm-pop-done="${i}">完成</button></div>
+      </div>
     </div>
   `;
 }
@@ -603,17 +659,328 @@ function _renderSlots() {
       const idx = parseInt(btn.getAttribute('data-remove-member'), 10);
       if (Number.isInteger(idx) && idx >= 0 && idx < _groupSlots.length) {
         _groupSlots.splice(idx, 1);
+        _openPop = -1;
         _renderSlots();
       }
     });
   });
+  wrap.querySelectorAll('[data-mcm-card]').forEach(card => {
+    card.addEventListener('click', () => {
+      const i = Number(card.dataset.mcmCard);
+      _syncGroupSlotsFromDom();
+      _openPop = _openPop === i ? -1 : i;
+      _renderSlots();
+      if (_openPop === i) wrap.querySelector(`.mcm-slot[data-slot="${i}"] .mcm-f2-pop select`)?.focus({ preventScroll: true });
+    });
+  });
+  wrap.querySelectorAll('[data-mcm-pop-done]').forEach(btn => {
+    btn.addEventListener('click', () => { _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); });
+  });
+  // 弹层靠右的卡（第 3 列起）向左展开，免得出界。
+  const pop = _openPop >= 0 ? wrap.querySelector(`.mcm-slot[data-slot="${_openPop}"]`) : null;
+  const box = wrap.parentElement;
+  if (pop && box && box.clientWidth) pop.classList.toggle('pop-left', pop.offsetLeft + 380 > box.clientWidth);
   const addBtn = _modalEl.querySelector('#mcm-add-member');
   if (addBtn && _isGroupChat) {
     const nextKind = _nextGroupMemberKind();
-    addBtn.disabled = false;
-    addBtn.textContent = `+ 添加 ${_memberLabel(nextKind)}`;
-    addBtn.title = `添加成员 ${_memberLabel(nextKind)}；同一种 AI 可以多开，人数不设上限`;
+    const full = _groupSlots.length >= GROUP_MAX;
+    addBtn.disabled = full;
+    addBtn.title = full ? `最多 ${GROUP_MAX} 位成员` : `添加一位 ${_memberLabel(nextKind)}；也可以点左栏的 AI 直接加`;
   }
+  _paintF2();
+}
+
+// ── F2：左栏、模式、模板、摘要、按上次开群、进度 ─────────────────────────────
+function _groupKinds() {
+  return GROUP_MEMBER_KINDS.filter(kind => _memberKindAllowed(kind));
+}
+// 没装的换成已装的：先 CodeAgent，再第一个确认能用的；都不知道就原样（交给建群时报错）。
+function _substituteKind(kind) {
+  if (_kindAvailable(kind) !== false) return kind;
+  const kinds = _groupKinds();
+  if (kinds.includes('codeagent') && _kindAvailable('codeagent') !== false) return 'codeagent';
+  return kinds.find(other => _kindAvailable(other) === true) || kinds.find(other => _kindAvailable(other) !== false) || kind;
+}
+function _f2Kinds() {
+  const kinds = _groupKinds();
+  return { ready: kinds.filter(kind => _kindAvailable(kind) !== false), missing: kinds.filter(kind => _kindAvailable(kind) === false) };
+}
+function _addMemberOfKind(kind) {
+  if (!_modalEl || _createRunning) return;
+  _syncGroupSlotsFromDom();
+  if (_groupSlots.length >= GROUP_MAX) { _toast(`最多 ${GROUP_MAX} 位成员`); return; }
+  _membersEdited = true;
+  _groupSlots.push(_normalizeSlotSpec({ kind }));
+  _openPop = -1;
+  _renderSlots();
+  const card = _modalEl.querySelector(`.mcm-slot[data-slot="${_groupSlots.length - 1}"]`);
+  if (card && card.classList && typeof card.classList.add === 'function') { card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 900); }
+}
+function _toast(message, level = 'info') {
+  // 与新建会话页同一个提示条（renderer.js 的 showToast，出在标题栏中间）。
+  const show = typeof window.__hubToast === 'function' ? window.__hubToast : (typeof showToast === 'function' ? showToast : null); // eslint-disable-line no-undef
+  if (show) { try { show(message, level); return; } catch { /* 落到下面 */ } }
+  const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
+  if (note) note.textContent = message;
+}
+// 页内说明行（群聊模式下面那一行）：模式说明、模板换人、开群中不能改等，不用飘在右下角挡住按钮的提示条。
+function _note(message) {
+  const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
+  if (!note) { _toast(message); return; }
+  note.textContent = message;
+  if (note.dataset) note.dataset.custom = '1';
+}
+// 去「新建会话」：嵌入启动中心时切页签；独立弹窗（首页海报打开的）先关掉自己再打开启动中心。
+function _goSessionTab() {
+  if (_presentation.embedded) window.LaunchCenter?.selectIntent?.('session', { focus: false });
+  else { closeMeetingCreateModal(); window.LaunchCenter?.open?.('session'); }
+}
+function _installKind(kind) {
+  // 安装走「新建会话」页同一套一键安装：切过去，点这个 AI 行上的「安装」（没有就点中这一行）。
+  _goSessionTab();
+  const f1Kind = kind === 'deepseek-acp' ? 'deepseek' : kind;
+  setTimeout(() => {
+    const install = document.querySelector(`[data-f1-install="${f1Kind}"]`);
+    const button = install || document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
+    if (button) button.click();
+  }, 0);
+}
+function _paintLeft() {
+  const readyEl = _modalEl.querySelector('#mcm-f2-ready');
+  const missingEl = _modalEl.querySelector('#mcm-f2-missing');
+  if (!readyEl || !missingEl) return;
+  const { ready, missing } = _f2Kinds();
+  const full = _groupSlots.length >= GROUP_MAX;
+  const numbers = kind => _groupSlots.map((slot, i) => (slot.kind === kind ? String(i + 1) : '')).filter(Boolean);
+  const sig = JSON.stringify([ready, missing, _groupSlots.map(s => s.kind), full, _createRunning]);
+  if (readyEl.dataset.sig !== sig) {
+    readyEl.dataset.sig = sig;
+    readyEl.innerHTML = ready.map(kind => {
+      const nos = numbers(kind);
+      return `<button type="button" class="mcm-f2-kind${nos.length ? ' in' : ''}" data-mcm-add-kind="${_escapeHtml(kind)}"${full || _createRunning ? ' aria-disabled="true"' : ''} title="${_escapeHtml(full ? `最多 ${GROUP_MAX} 位成员` : `点一下加一位 ${_memberLabel(kind)}；同一种可以加多位`)}">`
+        + `<img class="mcm-f2-logo" src="${_escapeHtml(_aiLogo(kind))}" alt="">`
+        + `<span class="mcm-f2-kind-text"><strong>${_escapeHtml(_memberLabel(kind))}</strong><small>${_escapeHtml(KIND_SUB[kind] || '')}</small></span>`
+        + `<span class="mcm-f2-kind-end">${nos.slice(0, 3).map(n => `<i>${n}</i>`).join('')}${nos.length > 3 ? `<i class="more">+${nos.length - 3}</i>` : ''}<span class="mcm-f2-plus" aria-hidden="true">＋</span></span>`
+        + '</button>';
+    }).join('');
+    missingEl.innerHTML = missing.map(kind => `<button type="button" class="mcm-f2-kind" data-mcm-install-kind="${_escapeHtml(kind)}" title="到「新建会话」一键安装 ${_escapeHtml(_memberLabel(kind))}">`
+      + `<img class="mcm-f2-logo" src="${_escapeHtml(_aiLogo(kind))}" alt="">`
+      + `<span class="mcm-f2-kind-text"><strong>${_escapeHtml(_memberLabel(kind))}</strong><small>${_escapeHtml(KIND_SUB[kind] || '')}</small></span>`
+      + '<span class="mcm-f2-install">安装</span></button>').join('');
+  }
+  _modalEl.querySelector('#mcm-f2-ready-count').textContent = String(ready.length);
+  _modalEl.querySelector('#mcm-f2-missing-count').textContent = String(missing.length);
+  _modalEl.querySelector('#mcm-f2-missing-head').hidden = !missing.length;
+  missingEl.hidden = !missing.length;
+  // 新建会话里有、群聊不支持的 AI：一行说明，悬停看名单。
+  const unsupported = [...document.querySelectorAll('#launch-center-session-panel .new-session-option[data-kind]')]
+    .filter(button => !button.hidden && button.style.display !== 'none')
+    .map(button => button.dataset.kind)
+    .filter(kind => kind !== 'powershell' && !_groupKinds().includes(kind === 'deepseek' ? 'deepseek-acp' : kind));
+  const unsupportedEl = _modalEl.querySelector('#mcm-f2-unsupported');
+  const names = [...new Set(unsupported)].map(kind => _memberLabel(kind));
+  unsupportedEl.hidden = !names.length;
+  unsupportedEl.textContent = names.length ? `${names[0]} 等 ${names.length} 个暂不支持群聊 ⓘ` : '';
+  unsupportedEl.title = names.length ? `${names.join('、')} 在「新建会话」里单独用；群聊支持 ${_groupKinds().map(_memberLabel).join('、')}` : '';
+}
+function _paintTemplates() {
+  const host = _modalEl.querySelector('#mcm-f2-tpls');
+  if (!host || host.dataset.ready === '1') return;
+  host.dataset.ready = '1';
+  host.innerHTML = '<div class="mcm-f2-grp"><span>模板 · 一键换成整套成员</span></div>'
+    + GROUP_TEMPLATES.filter(t => t.mode !== 'lead' || LEAD_MODE).map(t =>
+      `<button type="button" class="mcm-f2-tpl" data-mcm-template="${t.id}" title="${_escapeHtml(t.kinds.map((k, i) => `${GROUP_NO[i]} ${_memberLabel(k)}`).join('\n'))}">`
+      + `<span class="mcm-f2-tpl-ic" aria-hidden="true">${t.icon}</span><span class="mcm-f2-tpl-name">${_escapeHtml(t.name)}</span><small>${_escapeHtml(GROUP_MODES[t.mode].name)}</small></button>`).join('');
+}
+function _applyTemplate(id) {
+  const t = GROUP_TEMPLATES.find(x => x.id === id);
+  if (!t) return;
+  if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
+  const swapped = [];
+  const kinds = t.kinds.map(kind => {
+    const next = _substituteKind(kind);
+    if (next !== kind) swapped.push(`${_memberLabel(kind)} → ${_memberLabel(next)}`);
+    return next;
+  });
+  _membersEdited = true;
+  _openPop = -1;
+  // 先切模式（它会按界面读回成员），再换成模板成员。
+  _setGroupMode(t.mode === 'lead' && !LEAD_MODE ? 'talk' : t.mode, { quiet: true });
+  _groupSlots = kinds.map(kind => _normalizeSlotSpec({ kind }));
+  _renderSlots();
+  _note(`已套用「${t.name}」${swapped.length ? `；没装的换成了已装的：${[...new Set(swapped)].join('、')}` : ''}`);
+}
+function _setGroupMode(mode, { quiet = false } = {}) {
+  const next = mode === 'lead' && LEAD_MODE ? 'lead' : mode === 'dev' ? 'dev' : 'talk';
+  _syncGroupSlotsFromDom();
+  _groupMode = next;
+  _setOrchestration(next === 'lead');
+  const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
+  if (note && note.dataset && !quiet) delete note.dataset.custom;
+}
+function _paintMode() {
+  const seg = _modalEl.querySelector('#mcm-f2-mode');
+  if (!seg) return;
+  const modes = ['talk', 'dev', ...(LEAD_MODE ? ['lead'] : [])];
+  if (seg.dataset.modes !== modes.join(',')) {
+    seg.dataset.modes = modes.join(',');
+    seg.innerHTML = modes.map(m => `<button type="button" role="radio" data-mcm-mode="${m}" title="${_escapeHtml(GROUP_MODES[m].tip)}">${_escapeHtml(GROUP_MODES[m].name)}<small>${_escapeHtml(GROUP_MODES[m].tag)}</small></button>`).join('');
+  }
+  seg.querySelectorAll('[data-mcm-mode]').forEach(button => {
+    const on = button.dataset.mcmMode === _groupMode;
+    button.setAttribute('aria-checked', on ? 'true' : 'false');
+    button.disabled = _createRunning;
+  });
+  const leadWrap = _modalEl.querySelector('#mcm-f2-lead-wrap');
+  const lead = _modalEl.querySelector('#mcm-f2-lead');
+  leadWrap.hidden = _groupMode !== 'lead';
+  if (_groupMode === 'lead') {
+    lead.innerHTML = _groupSlots.map((slot, i) => `<option value="${i}"${i === 0 ? ' selected' : ''}>${GROUP_NO[i]} ${_escapeHtml(_memberLabel(slot.kind))}</option>`).join('');
+  }
+  // 说明行默认写当前模式的真话；模板换人、开群中等临时说明在下一次切模式前保留。
+  const note = _modalEl.querySelector('#mcm-f2-mode-note');
+  if (note && !(note.dataset && note.dataset.custom)) note.textContent = `${GROUP_MODES[_groupMode].name}：${GROUP_MODES[_groupMode].tip}`;
+}
+function _dirLabel() {
+  if (_meetingWorkspaceMode === 'scratch') return '临时文件夹';
+  if (_meetingWorkspaceMode === 'existing') return _meetingWorkspace?.path ? '已有文件夹' : '已有文件夹（未选）';
+  return '默认文件夹';
+}
+function _paintSummary() {
+  const n = _groupSlots.length;
+  const countEl = _modalEl.querySelector('#mcm-f2-count');
+  if (countEl) countEl.textContent = `${n} / 最多 ${GROUP_MAX} 位`;
+  const title = (_modalEl.querySelector('#mcm-title-input')?.value || '').trim();
+  const summary = _modalEl.querySelector('#mcm-f2-summary');
+  if (summary && !_createRunning) {
+    // 每段一个节点，英文界面逐段翻译。
+    const parts = [`${n} 位`, `${GROUP_MODES[_groupMode].name}（${GROUP_MODES[_groupMode].tag}）`, _dirLabel(), ...(title ? [`群名 ${title}`] : [])];
+    summary.innerHTML = parts.map(part => `<span>${_escapeHtml(part)}</span>`).join(' · ');
+  }
+  const dirNote = _modalEl.querySelector('#mcm-f2-dir-note');
+  if (dirNote) dirNote.textContent = _meetingWorkspaceMode === 'existing' ? '' : _meetingWorkspaceMode === 'scratch' ? '开群时新建一个空文件夹，全员共用' : '开在默认文件夹，各会话的文件互相可见';
+}
+// 「按上次配置一键开群」：有记录才出现，悬停看完整配置。
+function _paintQuick() {
+  const bar = _modalEl.querySelector('#mcm-f2-quick');
+  if (!bar) return;
+  const last = _lastGroup.recall(_storage());
+  const members = last ? _rememberedMembers() : null;
+  bar.hidden = !members;
+  if (!members) return;
+  const mode = _lastMode(last);
+  const dir = last.workspace?.mode === 'existing' ? (last.workspace.workspace?.path || '') : last.workspace?.mode === 'scratch' ? '临时文件夹' : '默认文件夹';
+  const desc = `上次：${members.map(m => _memberLabel(m.kind)).join(' + ')} · ${GROUP_MODES[mode].name} · ${dir}`;
+  bar.querySelector('#mcm-f2-quick-desc').textContent = desc;
+  bar.title = members.map((m, i) => `${GROUP_NO[i]} ${_memberLabel(m.kind)}${m.model ? ` · ${m.model}` : ''}${m.effort ? ` · 思考 ${m.effort}` : ''}`).join('\n')
+    + `\n模式：${GROUP_MODES[mode].name}\n文件夹：${dir}${last.sceneHint ? `\n场景：${last.sceneHint}` : ''}${last.savedAt ? `\n时间：${new Date(last.savedAt).toLocaleString()}` : ''}`;
+  const go = bar.querySelector('#mcm-f2-quick-go');
+  go.disabled = _createRunning;
+}
+// 上次的群聊模式：负责人模式只在有编排能力的版本里认，否则按讨论群。
+function _lastMode(last) {
+  const mode = last && GROUP_MODES[last.groupMode] ? last.groupMode : (last && last.orchestration ? 'lead' : 'talk');
+  return mode === 'lead' && !LEAD_MODE ? 'talk' : mode;
+}
+let _quickBusy = false;
+// 点过「放到后台」：只有这时建好才算后台建群（首页独立弹窗前台建群不弹「已建好」）。
+let _backgrounded = false;
+// 「按上次配置一键开群」：成员、模式、文件夹、场景都按上次；等待期间按钮立刻变「正在准备…」。
+// fromShortcut：Ctrl+Shift+N 不看界面就开，上次是可写的模式时只把配置填好、请用户按 Enter 确认，不免确认开出可写群。
+async function _quickCreate({ fromShortcut = false } = {}) {
+  if (!_modalEl || _createRunning || _quickBusy) return;
+  const last = _lastGroup.recall(_storage());
+  if (!last || !_rememberedMembers()) { _note('还没有上次的群聊配置，开过一次群后可用'); return; }
+  _quickBusy = true;
+  const go = _modalEl.querySelector('#mcm-f2-quick-go');
+  if (go) { go.disabled = true; go.textContent = '正在准备…'; }
+  try {
+    await _membersReady;
+    // 检测完才知道上次用的 AI 还在不在：不在就说明，不悄悄换成默认成员开群。
+    const members = _rememberedMembers();
+    if (!members || members.length < (last.members || []).length) {
+      _note('上次用到的 AI 现在有的没装或不可用，没有开群；请在左栏重新选成员');
+      return;
+    }
+    _openPop = -1;
+    const mode = _lastMode(last);
+    _setGroupMode(mode, { quiet: true });
+    _restoredMembers = members;
+    _membersEdited = false;
+    _groupSlots = _cloneSlots(_restoredMembers);
+    _renderSlots();
+    // 文件夹与场景也按上次；上次的已有文件夹不在了退回默认文件夹（_restoreWorkspace 的规则）。
+    _meetingWorkspaceMode = last.workspace?.mode || 'default';
+    _meetingWorkspace = null;
+    _paintWorkspace();
+    _restoreWorkspace(last.workspace);
+    await Promise.all([_workspaceReady, _sceneReady]);
+    const scene = _modalEl.querySelector('#mcm-scene-hint');
+    if (scene) scene.value = last.sceneHint && [...scene.options].some(o => o.value === last.sceneHint) ? last.sceneHint : '';
+    if (fromShortcut && _modeWritable(mode)) {
+      _note(`已按上次填好（${GROUP_MODES[mode].name}，成员可以改文件），确认无误按 Enter 开群`);
+      _modalEl.querySelector('.mcm-create')?.focus({ preventScroll: true });
+      return;
+    }
+    await _onCreate();
+  } catch (error) {
+    _note(`按上次开群没成：${error && error.message ? error.message : error}`);
+  } finally {
+    _quickBusy = false;
+    if (go) { go.textContent = '一键开群'; go.disabled = _createRunning; }
+  }
+}
+function _resetRecommended() {
+  if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
+  _membersEdited = true;
+  _openPop = -1;
+  _restoredMembers = null;
+  _setGroupMode('talk', { quiet: true });
+  _groupSlots = _cloneSlots(_defaultGroupMembers());
+  _meetingWorkspaceMode = 'default';
+  _meetingWorkspace = null;
+  ++_workspaceRestore;
+  _paintWorkspace();
+  _renderSlots();
+  _note('已恢复推荐配置：成员、群聊模式和文件夹回到默认');
+}
+function _memberDetailOpen() {
+  const overlay = document.getElementById('member-detail-modal');
+  return !!(overlay && !overlay.hidden && overlay.style.display !== 'none');
+}
+function _paintF2() {
+  if (!_modalEl || !_modalEl.querySelector('.mcm-f2')) return;
+  // 只是画界面：哪一块画不出来（如测试替身里没有这块 DOM）不影响建群逻辑。
+  for (const paint of [_paintLeft, _paintTemplates, _paintMode, _paintSummary, _paintQuick]) {
+    try { paint(); } catch (error) { console.warn('[meeting-create] F2 界面刷新失败:', paint.name, error && error.message); }
+  }
+}
+// 开群进度：每一步的状态和已用时间；失败停在出错那一步。
+function _paintProgress() {
+  const host = _modalEl && _modalEl.querySelector('#mcm-f2-progress');
+  if (!host) return;
+  host.hidden = !_createSteps;
+  if (!_createSteps) { host.innerHTML = ''; return; }
+  const waitUi = require('./wait-progress');
+  host.innerHTML = _createSteps.map((step, i) => {
+    const mark = step.state === 'done' ? '✓' : step.state === 'fail' ? '!' : step.state === 'run' ? '' : String(i + 1);
+    const body = step.state === 'run' ? waitUi.waitHtml({ label: step.label, verb: '已用', from: step.at }) : _escapeHtml(step.label);
+    return `<span class="mcm-f2-step ${step.state}"><i>${mark}</i>${body}</span>`;
+  }).join('<span class="mcm-f2-step-sep" aria-hidden="true">›</span>');
+}
+function _step(key, state) {
+  if (!_createSteps) return;
+  for (const step of _createSteps) {
+    if (step.key === key) { step.state = state; if (state === 'run') step.at = Date.now(); }
+    else if (state === 'run' && step.state === 'run') step.state = 'done';
+  }
+  _paintProgress();
+}
+function _paintCreateButton(state) {
+  const btn = _modalEl && _modalEl.querySelector('.mcm-create');
+  if (!btn) return;
+  if (state === 'busy') return;
+  btn.innerHTML = `${state === 'retry' ? '重试开群' : '开群'}<small>Enter</small>`;
 }
 
 function _ensureModal() {
@@ -623,57 +990,101 @@ function _ensureModal() {
   _modalEl.className = 'mcm-overlay';
   _modalEl.style.display = 'none';
   _modalEl.innerHTML = `
-    <div class="mcm-dialog" role="dialog" aria-labelledby="mcm-title-text">
+    <div class="mcm-dialog mcm-f2" role="dialog" aria-labelledby="mcm-title-text">
       <div class="mcm-header">
         <span class="mcm-title" id="mcm-title-text">新建<span id="mcm-mode-label">AI 群聊</span></span>
         <button class="mcm-close" aria-label="关闭">×</button>
       </div>
-      <div class="mcm-body">
-        <p class="mcm-team-tip" id="mcm-team-tip">群聊适合自己挑几个 AI 同场讨论、对比看法。只想把一件事分给几个 AI 做完，更推荐新开一个 CodeAgent 会话、说一句「需要的话组队做」，它会自己当负责人招队友，单个账号也行。</p>
-        <div class="mcm-name-row">
-          <label class="mcm-name-label" for="mcm-title-input">房名（可选）</label>
-          <input id="mcm-title-input" class="mcm-title-input" type="text" maxlength="40"
-                 placeholder="留空则自动编号：AI 群聊 #N" autocomplete="off">
-        </div>
-        <div class="mcm-workspace-block">
-          <span class="mcm-workspace-caption">${PLAIN_COPY ? '工作目录' : 'Workspace'}</span>
-          <div class="mcm-workspace-choices" role="radiogroup" aria-label="选择群聊 workspace 方式">
-            <button type="button" class="mcm-workspace-choice selected" data-mcm-workspace-mode="default" role="radio" aria-checked="true"><strong>默认工作目录</strong><small>${PLAIN_COPY ? '开在默认文件夹，各会话的文件互相可见' : '全员开在工作根，跨会话文件互相可见'}</small></button>
-            <button type="button" class="mcm-workspace-choice" data-mcm-workspace-mode="scratch" role="radio" aria-checked="false"><strong>临时目录</strong><small>${PLAIN_COPY ? '新建一个空文件夹，全员共用' : '随机新建一次性目录，全员共用'}</small></button>
-            <button type="button" class="mcm-workspace-choice" data-mcm-workspace-mode="existing" role="radio" aria-checked="false"><strong>选择已有路径</strong><small>${PLAIN_COPY ? '选择电脑上已有的文件夹' : '可选项目、领域或外部目录'}</small></button>
+      <div class="mcm-f2-body">
+        <aside class="mcm-f2-left" aria-label="能进群的 AI">
+          <div class="mcm-f2-kinds">
+            <div class="mcm-f2-grp"><span>点一下加进群 · 已装好</span><b id="mcm-f2-ready-count"></b></div>
+            <div class="mcm-f2-list" id="mcm-f2-ready" role="group" aria-label="已装好的 AI"></div>
+            <div class="mcm-f2-grp" id="mcm-f2-missing-head" hidden><span>${companyApi.isCompany() ? '一键安装（公司内源）' : '未安装'}</span><b id="mcm-f2-missing-count"></b></div>
+            <div class="mcm-f2-list" id="mcm-f2-missing" role="group" aria-label="还没装的 AI" hidden></div>
+            <div class="mcm-f2-unsupported" id="mcm-f2-unsupported" hidden></div>
           </div>
-          <div class="mcm-workspace-existing" id="mcm-workspace-existing" hidden><code id="mcm-workspace-path">尚未选择</code><button type="button" class="mcm-workspace-button" id="mcm-project-library-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="mcm-project-library" title="已整理过的项目，按最近活跃排序，点一下即选"${PROJECT_LIBRARY ? '' : ' style="display:none"'}>项目库 ▾</button><button type="button" class="mcm-workspace-button" id="mcm-workspace-button">选择文件夹…</button></div>
-          <div class="mcm-project-library" id="mcm-project-library" role="listbox" aria-label="项目库" hidden></div>
-        </div>
-        <div class="mcm-scene" id="mcm-scene-row" hidden>
-          <label class="mcm-scene-caption" for="mcm-scene-hint">场景</label>
-          <select id="mcm-scene-hint" aria-label="群聊场景"><option value="">按话题自动</option></select>
-        </div>
-        <div class="mcm-orch-row" id="mcm-orch-row"${ADVANCED_GROUP && ORCHESTRATOR_KINDS.some(require('../core/distribution').kindAllowed) ? '' : ' style="display:none"'}>
-          <label class="mcm-orch-switch"><input type="checkbox" id="mcm-orch-toggle" role="switch"><span class="mcm-orch-track" aria-hidden="true"></span><strong>负责人</strong></label>
-          <span class="mcm-orch-hint" id="mcm-orch-hint">打开后成员 1 当负责人：你只和它对话，它像懂技术的领导一样拆解任务、给成员分工、审查交付并核实关键证据；具体实现交给成员。目标与停止条件直接用自然语言说明。</span>
-          <div class="mcm-orch-options" id="mcm-orch-options" hidden>
-            <span class="mcm-orch-note">模型由你选择；目标、分工、时间与停止条件直接在群聊中描述。成员有事可随时叫醒负责人；成员之间的交流由负责人安排。</span>
+          <div class="mcm-f2-tpls" id="mcm-f2-tpls" role="group" aria-label="模板"></div>
+        </aside>
+        <section class="mcm-f2-right">
+          <div class="mcm-body">
+            <p class="mcm-team-tip" id="mcm-team-tip" hidden>群聊适合自己挑几个 AI 同场讨论、对比看法。只想把一件事分给几个 AI 做完，更推荐新开一个 CodeAgent 会话、说一句「需要的话组队做」，它会自己当负责人招队友，单个账号也行。</p>
+            <div class="mcm-f2-quick" id="mcm-f2-quick" hidden>
+              <span class="mcm-f2-quick-icon" aria-hidden="true">⚡</span>
+              <strong>按上次配置一键开群</strong>
+              <span class="mcm-f2-quick-desc" id="mcm-f2-quick-desc"></span>
+              <kbd>Ctrl+Shift+N</kbd>
+              <button type="button" class="mcm-f2-btn primary" id="mcm-f2-quick-go">一键开群</button>
+            </div>
+            <div class="mcm-f2-title"><span class="mcm-f2-badge" aria-hidden="true">群</span><div><h2>AI 群聊</h2><small>挑几个 AI 同场讨论，或分工一起改文件。</small></div></div>
+            <div class="mcm-f2-row" data-mcm-row="members">
+              <div class="mcm-f2-lbl">群成员<small id="mcm-f2-count"></small></div>
+              <div class="mcm-f2-cell">
+                <div class="mcm-f2-cards"><div class="mcm-slots"></div><button type="button" class="mcm-add-member" id="mcm-add-member"><span aria-hidden="true">＋</span><span class="mcm-f2-add-text">加成员</span></button></div>
+                <div class="mcm-member-caption"><strong>成员配置</strong><span>点成员卡改 AI、模型和设置；同一种 AI 可以加多位。</span></div>
+                <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span>这台电脑上还没有能用的 AI：CodeAgent、Claude Code、Codex、DSH 都没装，现在开群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能开群。</span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
+              </div>
+            </div>
+            <div class="mcm-f2-row" data-mcm-row="mode">
+              <div class="mcm-f2-lbl">群聊模式</div>
+              <div class="mcm-f2-cell mcm-f2-inline">
+                <div class="mcm-f2-seg" id="mcm-f2-mode" role="radiogroup" aria-label="群聊模式"></div>
+                <label class="mcm-f2-pill" id="mcm-f2-lead-wrap" hidden><span>队长</span><select id="mcm-f2-lead" aria-label="队长"></select></label>
+                <div class="mcm-scene mcm-f2-pill" id="mcm-scene-row" hidden>
+                  <label class="mcm-scene-caption" for="mcm-scene-hint">场景</label>
+                  <select id="mcm-scene-hint" aria-label="群聊场景"><option value="">按话题自动</option></select>
+                </div>
+                <div class="mcm-orch-row" id="mcm-orch-row" hidden>
+                  <label class="mcm-orch-switch"><input type="checkbox" id="mcm-orch-toggle" role="switch"><span class="mcm-orch-track" aria-hidden="true"></span><strong>负责人</strong></label>
+                  <span class="mcm-orch-hint" id="mcm-orch-hint"></span>
+                  <div class="mcm-orch-options" id="mcm-orch-options" hidden><span class="mcm-orch-note">模型由你选择；目标、分工、时间与停止条件直接在群聊中描述。成员有事可随时叫醒负责人；成员之间的交流由负责人安排。</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="mcm-f2-mode-note" id="mcm-f2-mode-note" role="note"></div>
+            <div class="mcm-f2-row" data-mcm-row="topic">
+              <div class="mcm-f2-lbl">话题或任务</div>
+              <div class="mcm-f2-cell mcm-f2-topic-cell">
+                <textarea id="mcm-f2-topic" class="mcm-f2-topic" maxlength="4000" placeholder="可选：写下要大家讨论或一起做的事，开群后自动发到群里；空着也能开群"></textarea>
+                <div class="mcm-name-row mcm-f2-name">
+                  <label class="mcm-name-label" for="mcm-title-input">群名（可选）</label>
+                  <input id="mcm-title-input" class="mcm-title-input" type="text" maxlength="40" placeholder="最多 40 字" autocomplete="off">
+                  <small>不填就自动编号</small>
+                </div>
+              </div>
+            </div>
+            <div class="mcm-f2-row mcm-workspace-block" data-mcm-row="dir">
+              <div class="mcm-f2-lbl mcm-workspace-caption">工作文件夹</div>
+              <div class="mcm-f2-cell">
+                <div class="mcm-f2-dir">
+                  <div class="mcm-workspace-choices mcm-f2-seg" role="radiogroup" aria-label="选择群聊工作文件夹">
+                    <button type="button" class="mcm-workspace-choice selected" data-mcm-workspace-mode="default" role="radio" aria-checked="true" title="开在默认文件夹，各会话的文件互相可见"><strong>默认</strong><small>各会话文件互相可见</small></button>
+                    <button type="button" class="mcm-workspace-choice" data-mcm-workspace-mode="scratch" role="radio" aria-checked="false" title="新建一个空文件夹，全员共用"><strong>临时</strong><small>新建空文件夹</small></button>
+                    <button type="button" class="mcm-workspace-choice" data-mcm-workspace-mode="existing" role="radio" aria-checked="false" title="选择电脑上已有的文件夹"><strong>已有</strong><small>电脑上已有的文件夹</small></button>
+                  </div>
+                  <div class="mcm-workspace-existing" id="mcm-workspace-existing" hidden><code id="mcm-workspace-path">尚未选择</code><button type="button" class="mcm-workspace-button" id="mcm-project-library-button" aria-haspopup="listbox" aria-expanded="false" aria-controls="mcm-project-library" title="已整理过的项目，按最近活跃排序，点一下即选"${PROJECT_LIBRARY ? '' : ' style="display:none"'}>项目库 ▾</button><button type="button" class="mcm-workspace-button" id="mcm-workspace-button">选择文件夹…</button></div>
+                  <span class="mcm-f2-dir-note" id="mcm-f2-dir-note"></span>
+                </div>
+                <div class="mcm-project-library" id="mcm-project-library" role="listbox" aria-label="项目库" hidden></div>
+              </div>
+            </div>
+            <details class="mcm-advanced" id="mcm-advanced">
+              <summary>高级</summary>
+              <label class="mcm-advanced-row"><span>回答来源</span><select id="mcm-answer-source" aria-label="回答来源">
+                <option value="">直接取卡片回答（默认）</option>
+                <option value="file">让成员写回答文件</option>
+              </select><small>卡片方式的成员默认由 Hub 从回答里直接取；出问题时可切回老办法，让成员自己把回答写进文件。</small></label>
+            </details>
           </div>
-        </div>
-        <details class="mcm-advanced" id="mcm-advanced">
-          <summary>高级</summary>
-          <label class="mcm-advanced-row"><span>回答来源</span><select id="mcm-answer-source" aria-label="回答来源">
-            <option value="">直接取卡片回答（默认）</option>
-            <option value="file">让成员写回答文件</option>
-          </select><small>卡片方式的成员默认由 Hub 从回答里直接取；出问题时可切回老办法，让成员自己把回答写进文件。</small></label>
-        </details>
-        <div class="mcm-member-caption">
-          <strong>成员配置</strong>
-          <span>${require('../core/distribution').kindAllowed('deepseek') ? '需要第三视角时再添加 DeepSeek。' : ''}可继续加人，同一种 AI 也能多开。${PLAIN_COPY ? '每位成员可以选不同的模型。' : '每位成员可独立选择模型、思考强度、速度与 MCP。'}</span>
-        </div>
-        <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span>这台电脑上还没有能用的 AI：CodeAgent、Claude Code、Codex、DSH 都没装，现在建群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能建群。</span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
-        <div class="mcm-slots"></div>
-        <button type="button" class="mcm-add-member" id="mcm-add-member">+ 添加成员</button>
-      </div>
-      <div class="mcm-footer">
-        <button class="mcm-cancel">取消</button>
-        <button type="button" class="mcm-create mcm-primary">创建群聊</button>
+          <div class="mcm-f2-progress" id="mcm-f2-progress" role="status" aria-live="polite" hidden></div>
+          <div class="mcm-footer">
+            <button type="button" class="mcm-f2-reset" id="mcm-f2-reset" title="成员、模式和文件夹回到推荐配置">↺ 恢复推荐</button>
+            <span class="mcm-f2-summary" id="mcm-f2-summary"></span>
+            <button class="mcm-cancel">取消</button>
+            <button type="button" class="mcm-f2-btn" id="mcm-f2-bg" hidden title="关掉启动中心，群聊在后台继续创建，建好后自动打开">放到后台</button>
+            <button type="button" class="mcm-create mcm-primary">开群</button>
+          </div>
+        </section>
       </div>
     </div>
   `;
@@ -722,17 +1133,71 @@ function _bindEvents() {
     event.preventDefault();
     void _onCreate();
   });
-  _modalEl.querySelector('#mcm-members-missing-go').addEventListener('click', () => {
-    if (window.LaunchCenter && typeof window.LaunchCenter.selectIntent === 'function') window.LaunchCenter.selectIntent('session');
-    else if (window.LaunchCenter && typeof window.LaunchCenter.open === 'function') window.LaunchCenter.open('session');
-  });
+  _modalEl.querySelector('#mcm-members-missing-go').addEventListener('click', _goSessionTab);
   _modalEl.querySelector('#mcm-add-member').addEventListener('click', () => {
-    _membersEdited = true;
     _syncGroupSlotsFromDom();
-    const nextKind = _nextGroupMemberKind();
-    _groupSlots.push(_normalizeSlotSpec({ kind: nextKind }));
+    _addMemberOfKind(_nextGroupMemberKind());
+  });
+  // ── F2 新增的控件 ──
+  _modalEl.querySelector('.mcm-f2-left').addEventListener('click', event => {
+    const add = event.target.closest('[data-mcm-add-kind]');
+    if (_createRunning) { _note('正在开群，完成前不能改配置'); return; }
+    if (add) { if (add.getAttribute('aria-disabled') !== 'true') _addMemberOfKind(add.dataset.mcmAddKind); else _note(`最多 ${GROUP_MAX} 位成员`); return; }
+    const install = event.target.closest('[data-mcm-install-kind]');
+    if (install) { _installKind(install.dataset.mcmInstallKind); return; }
+    const tpl = event.target.closest('[data-mcm-template]');
+    if (tpl) _applyTemplate(tpl.dataset.mcmTemplate);
+  });
+  _modalEl.querySelector('#mcm-f2-mode').addEventListener('click', event => {
+    const button = event.target.closest('[data-mcm-mode]');
+    if (!button || button.disabled || button.dataset.mcmMode === _groupMode) return;
+    _membersEdited = true;
+    _setGroupMode(button.dataset.mcmMode);
+  });
+  _modalEl.querySelector('#mcm-f2-lead').addEventListener('change', event => {
+    // 队长就是成员 1：选谁当队长就把谁挪到第一位。开群中不改。
+    if (_createRunning) { event.target.value = '0'; return; }
+    _syncGroupSlotsFromDom();
+    const i = Number(event.target.value);
+    if (i > 0 && _groupSlots[i]) { _membersEdited = true; _groupSlots.unshift(_groupSlots.splice(i, 1)[0]); _openPop = -1; _renderSlots(); }
+  });
+  _modalEl.querySelector('#mcm-f2-quick-go').addEventListener('click', () => { void _quickCreate(); });
+  _modalEl.querySelector('#mcm-f2-reset').addEventListener('click', _resetRecommended);
+  _modalEl.querySelector('#mcm-f2-bg').addEventListener('click', () => {
+    _backgrounded = true;
+    _toast('群聊在后台继续创建，建好后自动打开');
+    if (window.LaunchCenter && typeof window.LaunchCenter.close === 'function') window.LaunchCenter.close();
+    else closeMeetingCreateModal();
+  });
+  _modalEl.querySelector('#mcm-title-input').addEventListener('input', () => _paintSummary());
+  // Enter 开群（话题框里 Shift+Enter 换行）；下拉、按钮、弹层里的 Enter 照常。
+  _modalEl.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && _openPop >= 0) { event.preventDefault(); event.stopPropagation(); _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); return; }
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing) return;
+    const target = event.target;
+    if (target.closest && target.closest('.mcm-f2-pop, .mcm-project-library, select, button, details, #member-detail-modal, .launch-select-popover')) return;
+    if (_memberDetailOpen()) return;
+    if (target.tagName === 'TEXTAREA' && target.id !== 'mcm-f2-topic') return;
+    event.preventDefault();
+    event.stopPropagation();
+    void _onCreate();
+  });
+  // 点成员卡和弹层以外的地方：收起弹层。
+  _modalEl.addEventListener('mousedown', event => {
+    if (_openPop < 0 || (event.target.closest && event.target.closest('.mcm-slot.open, [data-mcm-card], .launch-select-popover, #member-detail-modal'))) return;
+    _syncGroupSlotsFromDom();
+    _openPop = -1;
     _renderSlots();
   });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || _openPop < 0 || !_modalEl || _modalEl.style.display === 'none' || !_modalEl.getClientRects().length || _memberDetailOpen()) return;
+    event.preventDefault(); event.stopPropagation();
+    _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots();
+  }, true);
+  if (typeof window.addEventListener === 'function') window.addEventListener('launch-center:intent', event => {
+    if (event?.detail?.intent !== 'group' && _openPop >= 0) { _syncGroupSlotsFromDom(); _openPop = -1; _renderSlots(); }
+  });
+  window.LaunchTabQuick = Object.assign(window.LaunchTabQuick || {}, { group: () => _quickCreate({ fromShortcut: true }) });
   _modalEl.querySelectorAll('[data-mcm-workspace-mode]').forEach(button => {
     button.addEventListener('click', () => {
       const requested = button.getAttribute('data-mcm-workspace-mode');
@@ -777,11 +1242,34 @@ async function _onCreate() {
   const createBtn = _modalEl && _modalEl.querySelector('.mcm-create');
   if (!createBtn) return;
   _creating = true;
+  _createRunning = true;
+  _backgrounded = false;
+  _openPop = -1;
   createBtn.disabled = true;
   createBtn.setAttribute('aria-busy', 'true');
-  createBtn.textContent = '正在准备 workspace...';
+  // 点下去立刻有变化：按钮变「正在开群…」，下方出分步进度。
+  createBtn.textContent = '正在开群…';
   _clearError();
+  const topic = (_modalEl.querySelector('#mcm-f2-topic')?.value || '').trim();
+  _createSteps = [
+    { key: 'check', label: '核对成员和模型', state: 'run', at: Date.now() },
+    { key: 'dir', label: '准备工作文件夹', state: 'wait' },
+    { key: 'members', label: '创建成员会话', state: 'wait' },
+    { key: 'open', label: topic ? '打开群聊并发出话题' : '打开群聊', state: 'wait' },
+  ];
+  _paintProgress();
+  const summary = _modalEl.querySelector('#mcm-f2-summary');
+  if (summary) summary.textContent = '';
+  const bgBtn = _modalEl.querySelector('#mcm-f2-bg');
+  if (bgBtn) bgBtn.hidden = false;
+  let stopTick = () => {};
+  _modalEl.querySelector('.mcm-f2')?.classList?.toggle?.('busy', true);
+  _note('正在开群，完成前不能改配置');
+  _paintF2();
+  let failedStep = 'check';
   try {
+    stopTick = require('./wait-progress').startWaitTicker(() => _modalEl && _modalEl.querySelector('#mcm-f2-progress'),
+      { isActive: () => !!(_modalEl && _modalEl.style.display !== 'none') });
     // 即使用户在模型目录异步返回前立刻点创建，也要先用真实目录重新归一化。
     // 否则 gpt-5.5 可能把 fallback 里的 max 带进 CLI（该模型真实只支持到 xhigh）。
     // 记住的目录、场景还在恢复：等它们落定再读，免得误弹选目录框或把场景记成空。
@@ -792,39 +1280,44 @@ async function _onCreate() {
     _renderSlots();
     // 读取 DOM 也必须在 try 内。历史状态或第三方样式脚本一旦留下残缺 slot / 未选
     // scene，旧代码会在 invoke 之前同步 throw，界面上就像按钮完全没反应。
+    const writableAll = _modeWritable(_groupMode);
     const slots = Array.from(_modalEl.querySelectorAll('.mcm-slot')).map((el, i) => {
       const spec = _readSlotSpec(el, i, { strict: true });
       if (spec.kind === 'deepseek-claude') {
         const st = window.WorkspaceController.deepseekRouteStatus?.(spec.deepseekRoute) || { available: true };
         if (!st.available) throw new Error(`成员 ${i + 1}：${deepseekProfile.ROUTES[spec.deepseekRoute].label}不可用：${st.reason}；请改选另一种接入方式`);
       }
+      // 开发模式：讨论群里本来只读的 CodeAgent 成员逐位放开可写（与成员「详细配置」里的「讨论群权限」同一个开关）。
+      const detail = writableAll && spec.kind === 'codeagent' ? { ...(spec.detail || {}), memberWritable: true } : spec.detail;
       return {
         index: i,
         kind: spec.kind,
         ...window.WorkspaceController.buildSessionTuningOpts(spec.kind, spec.model, spec),
         ...(spec.kind === 'deepseek-claude' ? { deepseekRoute: spec.deepseekRoute } : {}),
         // 详细配置：没改过就不带，成员创建参数与改版前一致。
-        ...(spec.detail ? { detail: spec.detail } : {}),
+        ...(detail ? { detail } : {}),
         ...(spec.mcpProfileExplicit ? { mcpProfileExplicit: true } : {}),
       };
     });
     if (!slots.length) throw new Error('请至少保留一个群聊成员');
+    if (slots.length > GROUP_MAX) throw new Error(`最多 ${GROUP_MAX} 位成员，请先移出几位`);
     const orchestration = _orchestrationPayload();
-    if (orchestration && slots.length < 2) throw new Error('编排群至少需要负责人和一位工作成员；请先选择成员');
+    if (orchestration && slots.length < 2) throw new Error('负责人模式至少需要队长和一位干活的成员；请点左栏的 AI 再加一位');
     const sceneHint = _modalEl.querySelector('#mcm-scene-hint').value;
     const titleInput = _modalEl.querySelector('#mcm-title-input');
     const title = titleInput ? titleInput.value.trim() : '';
 
     // 成员选了 Claude Code / Codex / DSH 的公司模型或自有来源：和启动中心一样先把来源切好。
     await window.WorkspaceController.prepareCompanyMembers(slots);
+    failedStep = 'dir';
+    _step('dir', 'run');
     const workspace = await _syncWorkspace();
-    // 创建时按钮上读秒（2026-11-06 用户：等 CodeAgent 要看到等了多久）。
-    const waitUi = require('./wait-progress');
-    createBtn.innerHTML = waitUi.waitHtml({ label: `正在创建 ${slots.length} 个成员会话`, from: Date.now() });
-    const stopCreateTick = waitUi.startWaitTicker(() => createBtn);
+    failedStep = 'members';
+    _step('members', 'run');
+    if (_createSteps) _createSteps.find(s => s.key === 'members').label = `创建 ${slots.length} 位成员会话`;
+    _paintProgress();
     let meeting;
-    try {
-      meeting = await ipcRenderer.invoke('create-meeting', {
+    meeting = await ipcRenderer.invoke('create-meeting', {
       mode: 'general',
       scene: 'general',
       sceneHint: _sceneHints.some(s => s.id === sceneHint) ? sceneHint : '',
@@ -840,8 +1333,12 @@ async function _onCreate() {
       serialWorkflow: null,
       ...(orchestration ? { orchestration } : {}),
       ...(_modalEl.querySelector('#mcm-answer-source')?.value === 'file' ? { answerSource: 'file' } : {}),
-      });
-    } finally { stopCreateTick(); }
+    });
+    // 是否点过「放到后台」：在这里取，建好后的收尾按它决定关启动中心还是提示。
+    const background = _backgrounded;
+    _backgrounded = false;
+    failedStep = 'open';
+    _step('open', 'run');
     if (!meeting || !meeting.id) throw new Error('create-meeting returned empty meeting');
     try {
       _lastGroup.remember(_storage(), {
@@ -850,24 +1347,75 @@ async function _onCreate() {
         workspace: _meetingWorkspace,
         sceneHint: _sceneHints.some(s => s.id === sceneHint) ? sceneHint : '',
         orchestration: !!orchestration,
+        groupMode: _groupMode,
       });
     } catch (error) { console.warn('[meeting-create] 记住本次选择失败:', error && error.message); }
     const onCreated = _presentation.onCreated;
+    // 放到后台时启动中心已关（onCreated 被清掉）：若用户又打开了启动中心、正停在群聊页，建好后替他关掉，免得群聊被挡在后面。
+    _creating = false;
+    _createRunning = false;
+    _createSteps = null;
+    _lastFailed = null;
     closeMeetingCreateModal();
+    try {
+      if (background) {
+        const menu = document.getElementById('new-session-menu');
+        if (menu && menu.style.display !== 'none' && window.LaunchCenter?.getActiveIntent?.() === 'group') window.LaunchCenter.close();
+        else _toast(`群聊「${meeting.title || '新群聊'}」已建好`);
+      }
+    } catch { /* 只是收尾提示 */ }
     if (typeof onCreated === 'function') {
       try { onCreated(meeting); } catch (error) { console.error('[meeting-create] onCreated failed', error); }
     }
     window.__revealCreatedMeeting?.(meeting.id);
     if (typeof selectMeeting === 'function') selectMeeting(meeting.id);
     else if (typeof window.selectMeeting === 'function') window.selectMeeting(meeting.id);
+    // 话题：群聊打开后按用户在输入框里点发送的同一条路发出去；发不出就留在输入框里并说明。
+    try { _sendTopic(meeting.id, topic); } catch (error) { console.warn('[meeting-create] 话题发送失败:', error && error.message); }
   } catch (e) {
     console.error('[meeting-create-modal] create failed:', e);
-    _showError((e && e.message) ? e.message : String(e));
+    const message = (e && e.message) ? e.message : String(e);
+    _step(failedStep, 'fail');
+    _showError(message);
     _creating = false;
+    _createRunning = false;
     createBtn.disabled = false;
     createBtn.removeAttribute('aria-busy');
-    createBtn.textContent = '创建群聊';
+    _paintCreateButton('retry');
+    if (bgBtn) bgBtn.hidden = true;
+    // 放到后台后失败：面板看不见，先用提示条说一声；下次打开群聊页再把原因和停在哪一步显示出来。
+    if (_backgrounded || !_modalEl || _modalEl.style.display === 'none') {
+      _backgrounded = false;
+      _lastFailed = { message, steps: _createSteps ? _createSteps.map(step => ({ ...step })) : null };
+      _toast(`后台开群没成：${require('./ipc-error-text').cleanIpcError(message)}。打开「AI 群聊」可以重试`, 'error');
+    }
+    _renderSlots();
+  } finally {
+    stopTick();
+    _creating = _createRunning;
+    _modalEl?.querySelector('.mcm-f2')?.classList?.toggle?.('busy', false);
+    const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
+    if (note && note.dataset) delete note.dataset.custom;
+    if (_modalEl) _paintF2();
   }
+}
+
+function _sendTopic(meetingId, topic) {
+  if (!topic) return;
+  const keepInPanel = reason => {
+    // 群聊那边也没存下：话题留给启动中心，下次打开群聊页写回话题框。
+    _unsentTopic = topic;
+    _toast(`群已建好，话题没能自动发出${reason ? `（${reason}）` : ''}；原文留在启动中心「AI 群聊」的话题框里`, 'warn');
+  };
+  let pending;
+  try { pending = window.MeetingRoom && typeof window.MeetingRoom.sendText === 'function' ? window.MeetingRoom.sendText(meetingId, topic) : null; }
+  catch (error) { keepInPanel(error && error.message); return; }
+  if (!pending) { keepInPanel('群聊页还没准备好'); return; }
+  void Promise.resolve(pending).then(result => {
+    if (result && result.ok) { _unsentTopic = ''; return; }
+    if (result && result.drafted) _toast(`群已建好，话题没能自动发出${result.reason ? `（${result.reason}）` : ''}，已放在这个群的输入框里，按发送即可`, 'warn');
+    else keepInPanel(result && result.reason);
+  }).catch(error => keepInPanel(error && error.message ? error.message : String(error)));
 }
 
 function _showError(text) {
@@ -878,7 +1426,8 @@ function _showError(text) {
     const footer = _modalEl.querySelector('.mcm-footer');
     if (footer) footer.before(bar);
   }
-  bar.textContent = `创建失败：${require('./ipc-error-text').cleanIpcError(text)}`;
+  bar.setAttribute('role', 'alert');
+  bar.textContent = `开群失败：${require('./ipc-error-text').cleanIpcError(text)}。改好后点「重试开群」。`;
 }
 
 function _clearError() {
@@ -908,10 +1457,30 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
     embedded: !!embeddedHost,
     onCreated: typeof options.onCreated === 'function' ? options.onCreated : null,
   };
+  // 群聊还在后台创建（点过「放到后台」后又打开）：原样显示进度，不重置、不重复创建。
+  if (_createRunning) { _modalEl.style.display = 'flex'; _paintProgress(); _paintF2(); _bindEsc(); return; }
+  // 上次在后台开群失败：成员、模式、文件夹都还是失败时那一套，原样显示原因和停在哪一步，主按钮是「重试开群」。
+  if (_lastFailed) {
+    const failed = _lastFailed;
+    _lastFailed = null;
+    _modalEl.style.display = 'flex';
+    _createSteps = failed.steps;
+    _paintProgress();
+    _createSteps = null;
+    _showError(failed.message);
+    _paintCreateButton('retry');
+    _paintF2();
+    _bindEsc();
+    return;
+  }
   _clearError();
   const last = _lastGroup.recall(_storage());
   _orchestrationOn = false;
-  _setOrchestration(!!last?.orchestration);
+  _openPop = -1;
+  _createSteps = null;
+  _paintProgress();
+  _groupMode = last?.groupMode === 'dev' ? 'dev' : (last?.groupMode === 'lead' || last?.orchestration) && LEAD_MODE ? 'lead' : 'talk';
+  _setOrchestration(_groupMode === 'lead');
   _resetMembers();
   _sceneReady = _loadSceneHints().catch(() => {});
   _meetingWorkspaceMode = last?.workspace?.mode || 'default';
@@ -927,18 +1496,26 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
 
   const titleInput = _modalEl.querySelector('#mcm-title-input');
   if (titleInput) titleInput.value = '';
+  const topicInput = _modalEl.querySelector('#mcm-f2-topic');
+  if (topicInput) topicInput.value = _unsentTopic || '';
+  _unsentTopic = '';
+  const modeNote = _modalEl.querySelector('#mcm-f2-mode-note');
+  if (modeNote && modeNote.dataset) delete modeNote.dataset.custom;
+  const bgBtn = _modalEl.querySelector('#mcm-f2-bg');
+  if (bgBtn) bgBtn.hidden = true;
   const answerSource = _modalEl.querySelector('#mcm-answer-source');
   if (answerSource) answerSource.value = '';
   const advanced = _modalEl.querySelector('#mcm-advanced');
   if (advanced) advanced.open = false;
   const addBtn = _modalEl.querySelector('#mcm-add-member');
-  if (addBtn) addBtn.style.display = 'inline-flex';
+  if (addBtn) addBtn.style.display = '';
   const createBtn = _modalEl.querySelector('.mcm-create');
   _creating = false;
   createBtn.disabled = false;
   createBtn.removeAttribute('aria-busy');
-  createBtn.textContent = '创建群聊';
+  _paintCreateButton('idle');
   _modalEl.style.display = 'flex';
+  _paintF2();
   // 单会话与群聊共用 codex-cli 的模型目录。目录异步返回后保留用户已选值重绘，
   // 让 gpt-5.6 的 ultra / Fast 与旧模型的较短枚举始终准确。
   void window.WorkspaceController.loadSessionDefaults().then(() => {
@@ -948,11 +1525,16 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
     else _syncGroupSlotsFromDom();
     _renderSlots();
   });
+  _bindEsc();
+}
+
+// 独立弹窗（首页海报打开的）按 Esc 关闭；嵌入启动中心时由启动中心管。
+function _bindEsc() {
   if (_escListener) document.removeEventListener('keydown', _escListener);
   _escListener = null;
   if (!_presentation.embedded) {
     _escListener = (e) => {
-      if (e.key === 'Escape' && _modalEl.style.display !== 'none') closeMeetingCreateModal();
+      if (e.key === 'Escape' && _modalEl.style.display !== 'none' && _openPop < 0 && !_memberDetailOpen()) closeMeetingCreateModal();
     };
     document.addEventListener('keydown', _escListener);
   }

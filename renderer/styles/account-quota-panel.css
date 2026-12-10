@@ -42,7 +42,7 @@ body.preview-immersive-active .account-quota-panel { display: none !important; }
 .cq-columns .cq-wide, .cq-card .cq-wide { grid-column: 3 / 5; }
 .cq-card {
   position: relative; height: 30px; padding: 0 14px; box-sizing: border-box; text-align: left; flex: none; width: 100%;
-  font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; font-variant-numeric: tabular-nums;
+  font-family: var(--font-sans, "Segoe UI", "Microsoft YaHei UI", sans-serif); font-variant-numeric: tabular-nums;
 }
 .cq-rows > .cq-card + .cq-card { border-top: 1px solid color-mix(in srgb, var(--fg-muted) 13%, transparent); }
 .account-quota-panel .cq-card:hover { background: var(--surface-hover); }

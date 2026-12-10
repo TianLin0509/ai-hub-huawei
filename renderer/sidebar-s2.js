@@ -70,12 +70,13 @@ function unreadHtml(count, hasNew, { escapeHtml = defaultEsc } = {}) {
   return hasNew ? '<span class="s2-nd" title="有新回复" aria-label="有新回复"></span>' : '';
 }
 
-// 负责人 / 群聊折叠后行尾的「+N 人 + 最要紧的状态」：不展开也知道子树里有没有卡住的。
+// 负责人 / 群聊折叠后行尾的「最要紧的状态」：不展开也知道子树里有没有卡住的。
+// 2026-12-10 极简：不再写「+N」（折叠键和成员 logo 已说明下面有人，人数在悬停里）；子树全是常态时什么都不画。
 function aggHtml(count, state, { escapeHtml = defaultEsc } = {}) {
-  if (!count) return '';
+  if (!count || !(RANK[state] <= RANK.wait)) return '';
   const def = STATES[state] || STATES.idle;
   const tip = `${count} 个成员已收起；最要紧：${def.name}`;
-  return `<span class="s2-agg" title="${escapeHtml(tip)}">+${count}${RANK[state] <= RANK.wait ? glyphHtml(state, { escapeHtml, small: true }) : ''}</span>`;
+  return `<span class="s2-agg" title="${escapeHtml(tip)}">${glyphHtml(state, { escapeHtml, small: true })}</span>`;
 }
 
 // 只有负责人 / 群聊有折叠键；其余行不放空槽，靠 CSS 给状态图形让出同样宽度（少一个节点，几百行时省重画）。
@@ -89,7 +90,8 @@ function stateName(state) { return (STATES[state] || STATES.idle).name; }
 function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}) {
   if (!info) return '';
   // 进展正文、待拍板的问题、会话名、型号是用户 / AI 的原文，标 data-i18n-skip 不让英文界面去改写；固定前缀照常翻译。
-  const line = info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}${info.prefix ? `<span class="s2-muted">${escapeHtml(info.prefix)}</span>` : ''}<span data-i18n-skip>${escapeHtml(info.line)}</span>` : '<span class="s2-muted">未写进展卡</span>';
+  // 2026-12-10 极简：没有进展卡就不写「未写进展卡」这一行（没有信息量）。
+  const line = info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}${info.prefix ? `<span class="s2-muted">${escapeHtml(info.prefix)}</span>` : ''}<span data-i18n-skip>${escapeHtml(info.line)}</span>` : '';
   const ask = info.ask ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
   // 告警是 Hub 自己生成的提示文字（如「上轮未完成：…」），照常翻译。
   const warn = info.warn ? `<div class="s2-warn">${escapeHtml(String(info.warn).slice(0, 160))}</div>` : '';
@@ -104,7 +106,11 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
     info.when ? `<span>${escapeHtml(info.when)}</span>` : '',
   ].filter(Boolean);
   const meta = parts.length ? '<span class="s2-meta"><span class="s2-dot">·</span>' + parts.join('<span class="s2-dot">·</span>') + '</span>' : '';
-  return `<div class="s2-l2"><div class="s2-pg">${line}</div>${ask}${warn}${tree}<div class="s2-mt"><b class="s2-stn" data-s2="${escapeHtml(info.state || 'idle')}">${escapeHtml(stateName(info.state))}</b>${meta}${actionsHtml}</div></div>`;
+  // 常态（空闲 / 休眠）不写状态名，只有例外状态才值得写出来；元信息前也就不再需要分隔点。
+  const quiet = !info.state || info.state === 'idle' || info.state === 'dorm';
+  const stn = quiet ? '' : `<b class="s2-stn" data-s2="${escapeHtml(info.state)}">${escapeHtml(stateName(info.state))}</b>`;
+  const metaHtml = quiet ? meta.replace('<span class="s2-meta"><span class="s2-dot">·</span>', '<span class="s2-meta">') : meta;
+  return `<div class="s2-l2">${line ? `<div class="s2-pg">${line}</div>` : ''}${ask}${warn}${tree}<div class="s2-mt">${stn}${metaHtml}${actionsHtml}</div></div>`;
 }
 
 /**
@@ -301,7 +307,10 @@ function showMiniMenu(doc, x, y, items) {
   for (const it of items) {
     if (it.group) { const g = doc.createElement('div'); g.className = 's2-menu-grp'; g.textContent = it.group; menu.appendChild(g); continue; }
     if (it.hint) { const h = doc.createElement('div'); h.className = 's2-menu-hint'; h.textContent = it.hint; menu.appendChild(h); continue; }
-    const b = doc.createElement('button'); b.type = 'button'; b.className = 's2-menu-item' + (it.danger ? ' danger' : ''); b.setAttribute('role', 'menuitem');
+    const b = doc.createElement('button'); b.type = 'button'; b.className = 's2-menu-item' + (it.danger ? ' danger' : '') + (it.checked ? ' checked' : '');
+    b.setAttribute('role', it.checked === undefined ? 'menuitem' : 'menuitemradio');
+    if (it.checked !== undefined) b.setAttribute('aria-checked', String(!!it.checked));
+    if (it.control) b.dataset.sidebarControl = it.control;
     b.textContent = it.label;
     b.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(); it.onClick?.(); });
     menu.appendChild(b);
@@ -319,7 +328,7 @@ function showMiniMenu(doc, x, y, items) {
   return { close, el: menu };
 }
 
-const LEGEND_HINT = '标题加粗 + 红色数字 = 有新回复和条数；缩进 = 负责人下的成员，收起后行尾「+N」带最要紧的状态；logo 右下角小字 = 账号；⚠ = 告警；悬停一行 0.3 秒看进展和告警原因，Ctrl+点击多选，拖到 CodeAgent 会话上 = 挂成员。';
+const LEGEND_HINT = '标题加粗 + 红色数字 = 有新回复和条数；缩进 = 负责人下的成员，收起后行尾的小图形 = 成员里最要紧的状态；空闲、休眠不画图形（休眠的标题变灰）；logo 右下角小字 = 账号；⚠ = 告警；悬停一行 0.3 秒看进展和告警原因，Ctrl+点击多选，拖到 CodeAgent 会话上 = 挂成员。';
 // 图例：每个图形代表什么（工具行「图例」）。点别处或 Esc 关。
 function showLegend(doc, x, y) {
   doc.getElementById('sidebar-s2-legend')?.remove();
@@ -327,7 +336,7 @@ function showLegend(doc, x, y) {
   box.className = 's2-menu s2-legend'; box.id = 'sidebar-s2-legend'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '会话栏图例');
   const esc = defaultEsc;
   box.innerHTML = '<div class="s2-menu-grp">状态图形（行首）</div><div class="s2-legend-g">'
-    + Object.keys(STATES).map(k => `${glyphHtml(k)}<span><b>${esc(STATES[k].name)}</b> ${esc(STATES[k].tip)}</span>`).join('')
+    + Object.keys(STATES).filter(k => k !== 'idle' && k !== 'dorm').map(k => `${glyphHtml(k)}<span><b>${esc(STATES[k].name)}</b> ${esc(STATES[k].tip)}</span>`).join('')
     + '</div><div class="s2-menu-hint">' + esc(LEGEND_HINT) + '</div>';
   doc.body.appendChild(box);
   const win = doc.defaultView || globalThis;

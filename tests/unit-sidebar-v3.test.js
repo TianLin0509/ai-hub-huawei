@@ -189,3 +189,26 @@ test('会话 / 助理切换记在本机，默认会话页', () => {
   assert.equal(TAB_KEY, 'hubSidebarTab.v3');
 });
 
+
+test('S2 极简（2026-12-10）：工具行只剩新建目录与「⋯」；「⋯」菜单含排列方式、详细信息、在跑一览、全部已读（按最新一轮）、图例，点「按时间排列」切换并记住', async () => {
+  const sessions = new Map([['w1', waiting('w1', 3)], ['r1', running('r1')], ['d1', base('d1', { unreadCount: 2 })]]);
+  const h = v3(sessions, { sidebarS2: true, markAllSessionsRead() {} });
+  const body = el('body');
+  Object.assign(h.document, { body, defaultView: { innerWidth: 1440, innerHeight: 900, setTimeout() {} }, removeEventListener() {},
+    createElement: tag => Object.assign(el(tag), { querySelector: () => null, remove() {}, offsetWidth: 210, offsetHeight: 200 }) });
+  await h.folders.refresh();
+  const tools = find(h.root, n => n.dataset.sidebarRenderKey === 'folder-tools');
+  assert.match(tools.html, /data-folder-create/, '新建目录图标留在外面（也是拖放落点）');
+  assert.match(tools.html, /data-s2-tool="more"/);
+  assert.doesNotMatch(tools.html, /data-sidebar-group-mode|data-s2-tool="legend"|data-s2-tool="read"/, '排列方式、图例、全部已读收进菜单');
+  const btn = { getBoundingClientRect: () => ({ right: 300, bottom: 40 }) };
+  tools.emit('click', { target: { closest: sel => (sel === '[data-s2-tool="more"]' ? btn : null) }, preventDefault() {}, stopPropagation() {} });
+  const menu = body.children.find(n => n.id === 'sidebar-s2-menu');
+  assert.ok(menu, '点「⋯」弹出菜单');
+  const items = menu.children.filter(n => n.tagName === 'BUTTON');
+  const labels = items.map(n => n.textContent);
+  assert.deepEqual(labels, ['按目录排列', '按时间排列', '详细信息', '在跑一览', '全部已读', '图例']);
+  assert.equal(items[0]['aria-checked'], 'true'); assert.match(items[0].className, /checked/);
+  items[1].emit('click', { preventDefault() {}, stopPropagation() {} });
+  assert.equal(h.storage.get('hubSidebarGroupMode'), 'time', '选「按时间排列」后记在本机');
+});

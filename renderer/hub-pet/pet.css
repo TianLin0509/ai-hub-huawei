@@ -361,7 +361,7 @@ body.dark .ask textarea::placeholder { color: var(--pet-input-placeholder); }
 /* ---------- 等级联动（2026-11-12）：装饰只用 transform / opacity 动，不触发排版 ---------- */
 /* 等级角标：脚边右侧的小标签，随 6 阶进化切换质感铭牌 */
 .lv { position: absolute; z-index: 2; bottom: 9px; left: calc((280px - var(--body)) / 2 + var(--body) * 0.64); height: 18px; padding: 0 7px; box-sizing: border-box; border-radius: 9px;
-  background: var(--pet-level-bg); color: var(--pet-action-fg); font: 700 10.5px/18px "Segoe UI", "Microsoft YaHei UI", sans-serif; letter-spacing: .25px; white-space: nowrap; pointer-events: none;
+  background: var(--pet-level-bg); color: var(--pet-action-fg); font: 700 10.5px/18px var(--font-sans, "Segoe UI", "Microsoft YaHei UI", sans-serif); letter-spacing: .25px; white-space: nowrap; pointer-events: none;
   box-shadow: 0 2px 6px var(--pet-level-shadow), 0 0 0 1.5px var(--pet-paper); }
 .lv[data-evolve="2"] { background: var(--pet-lv2-bg); }
 .lv[data-evolve="3"] { background: var(--pet-lv3-bg); }
@@ -624,7 +624,7 @@ body.peeking .lamp-pop { display: none; }
 body.peeking #dizzy { display: none; }
 /* Ctrl+wheel resize (2026-12-05): a small percentage tag beside the body, fades 1s after the last notch */
 .size-tag { position: absolute; z-index: 4; height: 20px; padding: 0 8px; border-radius: 10px; box-sizing: border-box;
-  background: var(--pet-size-bg); color: var(--pet-action-fg); font: 600 11.5px/20px "Segoe UI", "Microsoft YaHei UI", sans-serif; white-space: nowrap; pointer-events: none;
+  background: var(--pet-size-bg); color: var(--pet-action-fg); font: 600 11.5px/20px var(--font-sans, "Segoe UI", "Microsoft YaHei UI", sans-serif); white-space: nowrap; pointer-events: none;
   opacity: 0; transition: opacity .25s ease; }
 .size-tag.on { opacity: 1; transition-duration: .08s; }
 body.peeking .size-tag { display: none; }

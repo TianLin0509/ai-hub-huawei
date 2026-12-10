@@ -1,9 +1,13 @@
 /* ============ AI HUB-Huawei 公司版 · 唯一设计令牌（定稿 CDCCBCC，2026-11-04） ============ */
 /* 全部页面只用这里的变量；实现时原样拷进 renderer/styles/hw-tokens.css */
 :root{
-  /* 字体：鸿蒙字体优先，回落雅黑；大号数字用 Segoe UI Variable 细体 */
-  --hw-font: "HarmonyOS Sans SC","HarmonyOS Sans","Microsoft YaHei UI","Microsoft YaHei","Segoe UI Variable Text","Segoe UI",sans-serif;
-  --hw-font-num: "HarmonyOS Sans","Segoe UI Variable Display","Segoe UI Variable Text","Segoe UI",sans-serif;
+  /* 字体：鸿蒙字体优先，回落雅黑。2026-12-10 统一（用户反馈：「AI 群聊」里英文和中文落在不同字体上，丑）：
+     中文字体必须排在西文字体前面——这样一串中英混排整串由同一款字体画（鸿蒙黑体、雅黑 UI 都自带配套的西文和数字），
+     不会出现「AI」用 Segoe UI Variable、「群聊」用雅黑的拼接感。数字栈与正文同源：装了鸿蒙 SC 用鸿蒙 SC 的数字，
+     没装时用 Segoe UI（雅黑 UI 的西文就是照它做的，两者笔画一致），不用 Segoe UI Variable（字重和字宽与雅黑对不上）。全局通用变量 --font-sans 在公司外壳下也指向这里（见文件末尾）。
+     不单列只含西文的「HarmonyOS Sans」：只装了它、没装 SC 的机器上会变成英文鸿蒙、中文雅黑，又拼起来了；SC 本身就带西文和数字。 */
+  --hw-font: "HarmonyOS Sans SC","Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;
+  --hw-font-num: "HarmonyOS Sans SC","Segoe UI","Microsoft YaHei UI",sans-serif;
 
   /* 颜色：底与面 */
   --hw-bg: #F1F3F5;            /* 应用底色（鸿蒙浅灰） */
@@ -190,3 +194,11 @@
   --hw-text-2: color-mix(in srgb, var(--fg-muted) 80%, var(--fg-default));
   --hw-text-3: var(--fg-muted);
 }
+
+/* 2026-12-10 全局字体统一：公司外壳下，所有走通用变量 --font-sans 的地方（页面底字、启动中心、页签、弹窗）都用 --hw-font。
+   选择器带 [data-theme] 是为了压过 ui-polish.css 里按主题改写 --font-sans 的那条；用户在设置里选了界面字体时，
+   appearance-settings.js 会在根元素行内同时改 --font-sans 与 --hw-font，行内优先，照旧生效。 */
+:root[data-hw-shell], :root[data-hw-shell][data-theme] { --font-sans: var(--hw-font); }
+/* 按钮、输入框不会自动继承页面字体（浏览器默认给它们 Arial）：启动中心「AI 群聊」「AI 网页」页签就因此英文是 Arial、中文回落雅黑。
+   用 :where 把优先级压到 0：只补「继承」这个默认值，组件自己写了字体（等宽、数字字体）的照旧生效。 */
+:where(:root[data-hw-shell]) :where(button, input, select, textarea, optgroup) { font-family: inherit; }

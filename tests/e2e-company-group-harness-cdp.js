@@ -80,9 +80,13 @@ async function main() {
     await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length === 2`, 'group panel');
     await until(`window.WorkspaceController.resolveSessionTuning('codex').modelOptions.length === 3`, 'company model catalog loaded');
     check('默认成员仍是两位 CodeAgent', await cdp.eval(`[...document.querySelectorAll('#meeting-create-modal .mcm-slot')].every(e => e.dataset.kind === 'codeagent')`));
+    // 终版 F2（12-10）：成员卡点开才有设置弹层，AI 下拉在弹层里。
+    await click(`${slot(0)} .mcm-f2-card`);
+    await until(`!document.querySelector('${slot(0)} .mcm-f2-pop').hidden`, 'member pop');
     check('成员卡的 AI 下拉可见，列出 CodeAgent / Claude Code / Codex / DSH', await cdp.eval(`(() => {const s=document.querySelector('${slot(0)} .mcm-ai-select');
       return s.getBoundingClientRect().height > 0 && [...s.options].map(o=>o.value+'|'+o.textContent).join(',') === 'codeagent|CodeAgent,claude|Claude Code,codex|Codex,deepseek-acp|DSH';})()`));
-    check('「添加成员」默认仍加 CodeAgent', await cdp.eval(`document.getElementById('mcm-add-member').textContent.trim() === '+ 添加 CodeAgent'`));
+    check('「加成员」默认仍加 CodeAgent', await cdp.eval(`/CodeAgent/.test(document.getElementById('mcm-add-member').title)`));
+    await click(`${slot(0)} [data-mcm-pop-done]`);
     await shot('20261112-group-harness-01-default-1440');
 
     // 2. 两位成员都换成 Codex：模型下拉是两个公司模型 + 沿用本机 CLI 配置，全新用户默认公司模型。

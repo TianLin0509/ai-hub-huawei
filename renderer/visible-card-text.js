@@ -48,7 +48,7 @@ function extractVisibleCardText(root) {
     'top:0',
     // The outer card keeps its box while its content skips layout, so reading its
     // width does not force the skipped content to render just to copy text.
-    `width:${Math.max(320, Math.round((root.closest?.('.turn-card') || root).getBoundingClientRect?.().width || 720))}px`,
+    `width:${Math.max(320, Math.round((root.closest?.('.turn-card, .mr-gc-msg') || root).getBoundingClientRect?.().width || 720))}px`,
     'opacity:0',
     'pointer-events:none',
     'white-space:normal',

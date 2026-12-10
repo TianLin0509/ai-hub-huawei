@@ -109,7 +109,7 @@ async function main() {
     await shot('01-新用户-浅色');
 
     // 2. Tab：Alt+2/3/4/1，群聊、网页、恢复照常可用。
-    for (const [digit, intent, sel] of [['2', 'group', '#launch-center-group-host'], ['3', 'web', '#launch-center-web-host'], ['4', 'resume', '.launch-center-resume-list']]) {
+    for (const [digit, intent, sel] of [['2', 'group', '#launch-center-group-host'], ['3', 'web', '#lc-f3-web'], ['4', 'resume', '#lc-f4-resume']]) {
       await key(digit, 'Digit' + digit, 48 + Number(digit), 1);
       await sleep(900);
       check(`Alt+${digit} 切到 ${intent}`, (await ev('window.LaunchCenter.getActiveIntent()')) === intent);

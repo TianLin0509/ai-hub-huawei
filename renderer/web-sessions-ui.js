@@ -37,7 +37,7 @@ function createWebSessionsUi({
   document, window, ipcRenderer,
   beforeShow = () => {}, openLaunchCenter = () => {}, closeLaunchCenter = () => {},
   showToast = () => {}, openRoundtable = null, getRoundtableUi = () => null,
-  routeSplitSelection = null, onSessionClosed = null,
+  routeSplitSelection = null, onSessionClosed = null, openSplit = null, splitBlocker = null,
 }) {
   let data = { items: [], sites: [], identities: { main: '默认' }, shownId: null, dockAvailable: false, dockEnabled: false };
   let panelError = '';
@@ -531,7 +531,11 @@ function createWebSessionsUi({
   listEl?.addEventListener('focusout', event => { const input = event.target.closest?.('.ws-rename'); if (input && editingId) finishRename(input, true); });
 
   // ── 启动中心「AI 网页」页（一步建圆桌群聊 + 停靠界面开关 + 单账号共享登录单独打开官网） ──
+  // 启动中心「AI 网页」页由 launch-f3-web.js 接管时（F1 终版布局），这里不再画旧页面，改为通知订阅者。
+  let launchTakenOver = false;
+  const launchSubscribers = new Set();
   function paintLaunch() {
+    if (launchTakenOver) { for (const fn of launchSubscribers) { try { fn(data); } catch (e) { console.warn('[web-sessions] 启动中心刷新失败：', e.message); } } return; }
     if (!launchHost) return;
     const chosen = ROUNDTABLE_SITES.filter(s => launchPickedSites.has(s));
     if (!chosen.includes(launchCaptainSite)) launchCaptainSite = chosen.includes('deepseek') ? 'deepseek' : (chosen[0] || 'deepseek');
@@ -612,6 +616,47 @@ function createWebSessionsUi({
     } catch (e) { report(e); }
     finally { site.disabled = false; }
   });
+  // 给启动中心「AI 网页」页（launch-f3-web.js）用的动作：失败都抛出带人话原因的错误，由页面就地显示。
+  const launchApi = {
+    takeOver() { launchTakenOver = true; if (launchHost) launchHost.innerHTML = ''; },
+    subscribe(fn) { launchSubscribers.add(fn); return () => launchSubscribers.delete(fn); },
+    state: () => data,
+    refresh: async () => { accept(await call('web-sessions:list')); return data; },
+    // mode：embed 在 Hub 里打开；dock 用系统 Chrome/Edge 停靠（仅可停靠的网站）；split 二分屏右侧打开。
+    // 先打开、成功后再关启动中心：中途失败时页面还在，原因就地显示（审查 P1-1）。
+    async openSite({ site, mode = 'embed' } = {}) {
+      const engine = mode === 'dock' ? 'dock' : 'embed';
+      if (mode === 'split') {
+        if (typeof openSplit !== 'function') throw new Error('当前窗口没有启用二分屏');
+        // 二分屏要「左边有一个正在看的会话」：停在主页、群聊、网页等非会话视图时右屏不会显示，先说清楚，不白建网页。
+        const why = typeof splitBlocker === 'function' ? splitBlocker() : '';
+        if (why) throw new Error(why);
+      }
+      const result = await call('web-sessions:create', { site, identity: 'main', engine });
+      try { accept(await call('web-sessions:list')); } catch { /* 列表稍后由推送刷新 */ }
+      selectWebRange();
+      if (mode === 'split') await openSplit(result.id);
+      else await open(result.id, { bypassSplit: true });
+      closeLaunchCenter();
+      return result;
+    },
+    async openExisting(id) {
+      selectWebRange();
+      await open(id);
+      closeLaunchCenter();
+    },
+    async createRoundtable({ sites, captainSite }) {
+      const rtUi = getRoundtableUi?.();
+      // 先建好再关启动中心：建失败时页面还在，原因就地显示。
+      let r;
+      if (rtUi?.createAndOpen) r = await rtUi.createAndOpen({ sites, captainSite });
+      else { r = await call('web-roundtable:create', { sites, captainSite }); openRoundtable?.({ tableId: r.tableId }); }
+      closeLaunchCenter();
+      try { accept(await call('web-sessions:list')); } catch { /* 列表稍后由推送刷新 */ }
+      return r;
+    },
+    openExternal: url => ipcRenderer.invoke('open-external-url', url),
+  };
   function selectWebRange() { if (rangeButton && rangeButton.getAttribute('aria-pressed') !== 'true') rangeButton.click(); }
 
   // ── 主进程推送 ──
@@ -661,6 +706,7 @@ function createWebSessionsUi({
     activeWebId: () => (!panel.hidden ? shownId : null),
     secondaryWebId: () => secondaryShownId,
     state: () => data,
+    launchApi,
   };
 }
 

@@ -123,7 +123,7 @@ test('群聊整面板重画后新建的目录：接着显示第几问与列表�
   const first = mount({ sid: 'group:c' });
   first.nav.refresh();
   assert.equal(first.count.textContent, '24/24');
-  first.track.scrollTop = 673;
+  first.track.scrollTop = 673; first.track.dispatch('scroll'); // 用户滚动目录列表（真实滚动会发 scroll 事件；销毁时不再读 scrollTop，#1227）
   first.nav.dispose();
   // 重画：消息区是新的，还没滚回原位（scrollTop=0，按位置算会是第 1 问）
   const second = mount({ sid: 'group:c', atBottom: false });

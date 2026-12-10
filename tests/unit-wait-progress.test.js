@@ -43,7 +43,9 @@ test('助理一问的阶段：排队、准备中、正在查；已结束不显�
 
 test('各功能已接上：组队批准、建群、PPT 检索、润色', () => {
   assert.match(read('renderer/team-ui.js'), /正在建 \$\{plan\.members\.length\} 个会话/);
-  assert.match(read('renderer/meeting-create-modal.js'), /finally \{ stopCreateTick\(\); \}/);
+  // 终版 F2（12-10）：开群改为分步进度，进行中那一步读秒，finally 里停表。
+  assert.match(read('renderer/meeting-create-modal.js'), /waitUi\.waitHtml\(\{ label: step\.label, verb: '已用', from: step\.at \}\)/);
+  assert.match(read('renderer/meeting-create-modal.js'), /finally \{\s+stopTick\(\);/);
   assert.match(read('renderer/company-ppt-page.js'), /assistantChatPhase\(r\.chat\)/);
   const polish = read('renderer/prompt-polish.js');
   assert.match(polish, /整理中/); assert.match(polish, /polishWait\(route\)/); assert.match(polish, /clearInterval\(waitTick\)/);

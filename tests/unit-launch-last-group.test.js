@@ -70,7 +70,9 @@ test('群聊面板接线：建成后才记，打开时恢复成员、目录、�
   const rememberAt = src.indexOf('_lastGroup.remember(');
   assert.ok(rememberAt > src.indexOf("throw new Error('create-meeting returned empty meeting')"), '只在拿到群聊后才记');
   assert.match(src, /_cloneSlots\(_restoredMembers \|\| _defaultGroupMembers\(\)\)/);
-  assert.match(src, /_setOrchestration\(!!last\?\.orchestration\)/);
+  // 终版 F2（12-10）：负责人开关并入群聊模式，旧记录只有负责人开关时按它推断出负责人模式。
+  assert.match(src, /last\?\.groupMode === 'lead' \|\| last\?\.orchestration/);
+  assert.match(src, /_setOrchestration\(_groupMode === 'lead'\)/);
   assert.match(src, /_restoreWorkspace\(last\?\.workspace\)/);
   assert.match(src, /select\.value = lastScene/);
 });

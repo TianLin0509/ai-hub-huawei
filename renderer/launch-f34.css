@@ -1,0 +1,141 @@
+/* 启动中心「AI 网页」F3 与「恢复会话」F4 终版（renderer/launch-f3-web.js、launch-f4-resume.js，2026-12-10）。
+   只作用于 F1 终版布局（.new-session-menu.lc-f1）里的两页；沿用 F1 的左右分栏、快速条、标题、状态行、按钮（launch-f1.css 里的 .lc-f1-*）。
+   字体一律 var(--hw-font)，不单独写字体名。 */
+.lc-f1 .lc-f34-panel { position: relative; }
+.lc-f1 .lc-f34-panel > .launch-center-panel-head[hidden],
+.lc-f1 .lc-f34-panel > .launch-center-panel-body[hidden],
+.lc-f1 .lc-f34-panel > .launch-center-panel-footer[hidden] { display: none !important; }
+.lc-f34 { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 288px minmax(0, 1fr); font-family: var(--hw-font); }
+.lc-f34 button, .lc-f34 input, .lc-f34 select, .lc-f34 kbd { font-family: var(--hw-font); }
+
+/* 左栏 */
+.lc-f34-left { gap: 2px; }
+.lc-f34-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+.lc-f34-row {
+  width: 100%; min-height: 48px; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 5px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: inherit; text-align: left; font-size: 13px; cursor: pointer;
+}
+.lc-f34-row:hover { background: var(--surface-hover); }
+.lc-f34-row.selected { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 10%, transparent); box-shadow: 0 0 0 1px var(--brand); }
+.lc-f34-row:focus-visible, .lc-f34-hrow:focus-visible { outline: 2px solid color-mix(in srgb, var(--brand) 45%, transparent); outline-offset: 1px; }
+.lc-f34-row .lc-f1-row-text strong { display: flex; align-items: center; gap: 6px; }
+.lc-f34-logo { width: 24px; height: 24px; flex: 0 0 24px; margin: 0; border-radius: 6px; }
+.lc-f34-logo-text { display: inline-grid; place-items: center; background: var(--brand); color: var(--fg-inverse, #fff); font-size: 12px; font-weight: 700; }
+.lc-f34-logo-brand { font-size: 18px; }
+.lc-f1-title .lc-f34-logo { width: 36px; height: 36px; flex-basis: 36px; border-radius: 9px; }
+.lc-f34-tag { padding: 0 6px; border-radius: 999px; background: var(--brand-tint); color: var(--brand-text); font-size: 11px; font-style: normal; font-weight: 600; line-height: 1.6; }
+.lc-f34-login { display: inline-flex; align-items: center; gap: 5px; color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
+.lc-f34-login[data-login="ok"] { color: var(--status-success, #1f9d55); }
+.lc-f34-login[data-login="bad"] { color: var(--status-danger, #d14343); }
+.lc-f34-login[data-login="run"] { color: var(--brand-text); }
+.lc-f34-count { min-width: 22px; padding: 0 7px; border-radius: 999px; background: var(--surface-overlay); color: var(--fg-muted); font-size: 12px; text-align: center; }
+.lc-f34-row.selected .lc-f34-count { background: var(--brand); color: var(--fg-inverse, #fff); }
+.lc-f34-foot { display: flex; justify-content: space-between; padding: 10px 8px 4px; border-top: 1px solid var(--border-mid); color: var(--fg-muted); font-size: 12px; }
+.lc-f34-tip { margin: 8px 2px 0; padding: 10px 12px; border-radius: 10px; background: var(--surface-card); color: var(--fg-muted); font-size: 12px; line-height: 1.6; }
+
+/* 右栏 */
+/* 常态一屏放得下；异常叠加报错条时最后兜底允许纵向滚动，绝不把底部按钮裁掉（审查 P1-4）。 */
+.lc-f34-right { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 18px 26px 14px; overflow: hidden auto; }
+/* 一行轻提示（快捷键无记录、已在系统浏览器打开等）：浮在右栏底部，不占版面。 */
+.lc-f34-flash { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 2; max-width: calc(100% - 52px); padding: 8px 16px; border-radius: 10px; background: var(--fg-strong); color: var(--surface-card); font-size: 13px; pointer-events: none; }
+.lc-f34-right > .lc-f1-quick[hidden] { display: none; }
+.lc-f34 .lc-f1-quick kbd { font-family: var(--hw-font); }
+.lc-f34 .lc-f1-status b { font-weight: 650; }
+.lc-f34-seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-overlay); flex: 0 0 auto; }
+.lc-f34-seg button { min-height: 28px; padding: 3px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.lc-f34-seg button[aria-checked="true"] { background: var(--surface-card); color: var(--fg-strong); font-weight: 650; box-shadow: 0 1px 2px rgba(var(--rgb-shadow), .14); }
+.lc-f34-seg button:disabled { color: var(--fg-faint, var(--fg-muted)); opacity: .55; cursor: not-allowed; }
+.lc-f34-seg button small { margin-left: 4px; color: var(--fg-muted); font-size: 11px; }
+.lc-f34-mode-row .lc-f1-cell { flex-wrap: nowrap; }
+.lc-f34-hint { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-f34-act { display: flex; align-items: center; gap: 12px; }
+.lc-f34-sum { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-f34-sum b { color: var(--fg-strong); }
+.lc-f34-primary {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 120px; height: 44px; padding: 0 26px; border: 0; border-radius: 999px;
+  background: var(--brand); color: var(--fg-inverse, #fff); font-size: 15px; font-weight: 700; white-space: nowrap; cursor: pointer;
+}
+.lc-f34-primary:hover:not(:disabled) { background: var(--brand-hover, var(--brand)); }
+.lc-f34-primary:disabled { opacity: .55; cursor: default; }
+.lc-f34-primary[aria-busy="true"] { opacity: .85; }
+.lc-f34-primary.small { height: 36px; padding: 0 18px; font-size: 13px; }
+.lc-f34-primary small { margin-left: 6px; padding: 1px 6px; border: 1px solid color-mix(in srgb, currentColor 35%, transparent); border-radius: 4px; font-size: 11px; font-weight: 500; opacity: .8; }
+.lc-f34-busy { font-size: 12px; font-weight: 500; }
+.lc-f34-busy:empty { display: none; }
+.lc-f34-spin { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; border-radius: 50%; animation: lc-f34-spin .8s linear infinite; }
+@keyframes lc-f34-spin { to { transform: rotate(360deg); } }
+.lc-f34-error { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 10px; background: color-mix(in srgb, var(--status-danger, #d14343) 10%, transparent); color: var(--status-danger, #d14343); font-size: 13px; }
+.lc-f34-error[hidden] { display: none; }
+.lc-f34-error span { flex: 1 1 auto; min-width: 0; }
+.lc-f34-error .lc-f1-link { color: inherit; text-decoration: underline; }
+.lc-f34-error-slot:empty { display: none; }
+.lc-f34-error-slot .launch-center-error { margin: 0; }
+
+/* 网页圆桌 */
+.lc-f34-rt { display: flex; flex-direction: column; gap: 11px; padding: 14px 16px; border-radius: 14px; background: var(--surface-canvas); }
+.lc-f34-rt-head { display: flex; align-items: flex-start; gap: 10px; }
+.lc-f34-rt-head h3 { margin: 0; color: var(--fg-strong); font-size: 15px; font-weight: 700; }
+.lc-f34-rt-head small { color: var(--fg-muted); font-size: 12px; }
+.lc-f34-pill { margin-left: auto; padding: 3px 10px; border-radius: 999px; background: var(--surface-card); color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
+.lc-f34-chips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.lc-f34-chip { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-mid); border-radius: 12px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
+.lc-f34-chip:hover { border-color: var(--brand); }
+.lc-f34-chip.on { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 10%, var(--surface-card)); }
+.lc-f34-chip input { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); }
+.lc-f34-chip .lc-f34-logo { width: 22px; height: 22px; flex-basis: 22px; }
+.lc-f34-chip > span:not(.lc-f34-logo) { flex: 1 1 auto; min-width: 0; }
+.lc-f34-chip .lc-f34-logo-text { font-size: 11px; }
+.lc-f34-rt-bar { display: flex; align-items: center; gap: 10px; }
+.lc-f34-cap { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 13px; white-space: nowrap; }
+.lc-f34-cap select, .lc-f34-folder { height: 34px; padding: 0 10px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); color: var(--fg-strong); font-size: 13px; }
+.lc-f34-rt-msg { flex: 1 1 auto; min-width: 0; color: var(--fg-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-f34-rt-msg[data-tone="warn"] { color: var(--status-warning, #b7791f); font-weight: 600; }
+.lc-f34-rt-msg[data-tone="ok"] { color: var(--status-success, #1f9d55); }
+.lc-f34-rt-msg[data-tone="bad"] { color: var(--status-danger, #d14343); font-weight: 600; white-space: normal; }
+.lc-f34-note { margin: auto 0 0; color: var(--fg-muted); font-size: 12px; }
+
+/* 恢复会话：筛选、列表、翻页、摘要 */
+.lc-f34-filters { display: flex; align-items: center; gap: 10px; }
+.lc-f34-search { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 1px solid var(--border-mid); border-radius: 999px; background: var(--surface-card); }
+.lc-f34-search:focus-within { border-color: var(--brand); }
+.lc-f34-search span { font-size: 12px; opacity: .7; }
+.lc-f34-search input { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--fg-strong); font-size: 13px; }
+.lc-f34-folder { max-width: 220px; height: 36px; }
+.lc-f34-rows { display: flex; flex-direction: column; border: 1px solid var(--border-mid); border-radius: 12px; overflow: hidden; background: var(--surface-card); }
+.lc-f34-hrow { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 50px; padding: 6px 14px; border: 0; border-bottom: 1px solid var(--border-subtle, var(--border-mid)); border-left: 3px solid transparent; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.lc-f34-hrow:last-child { border-bottom: 0; }
+.lc-f34-hrow:hover { background: var(--surface-hover); }
+.lc-f34-hrow.selected { border-left-color: var(--brand); background: color-mix(in srgb, var(--brand) 9%, transparent); }
+.lc-f34-hrow.bad { border-left-color: var(--status-danger, #d14343); }
+.lc-f34-hrow .lc-f34-logo { width: 22px; height: 22px; flex-basis: 22px; }
+.lc-f34-hmain { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lc-f34-htitle { min-width: 0; display: flex; align-items: center; gap: 8px; }
+.lc-f34-htitle b { min-width: 0; color: var(--fg-strong); font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-f34-cwd { color: var(--fg-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-f34 mark { padding: 0 1px; border-radius: 3px; background: color-mix(in srgb, var(--status-warning, #d99a1e) 35%, transparent); color: inherit; }
+.lc-f34-hub { flex: none; padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--status-success, #1f9d55) 15%, transparent); color: var(--status-success, #1f9d55); font-size: 11px; font-style: normal; font-weight: 650; }
+.lc-f34-bad { flex: none; padding: 0 6px; border-radius: 6px; background: color-mix(in srgb, var(--status-danger, #d14343) 12%, transparent); color: var(--status-danger, #d14343); font-size: 11px; font-style: normal; font-weight: 650; }
+.lc-f34-chipm { flex: none; padding: 0 7px; border-radius: 6px; background: var(--surface-overlay); color: var(--fg-muted); font-size: 11.5px; white-space: nowrap; }
+.lc-f34-hmeta { display: flex; flex-direction: column; align-items: flex-end; color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
+.lc-f34-hmeta small { font-size: 11px; }
+.lc-f34-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 180px; border: 1px dashed var(--border-mid); border-radius: 12px; color: var(--fg-muted); font-size: 13px; text-align: center; }
+.lc-f34-state.bad { color: var(--status-danger, #d14343); border-color: color-mix(in srgb, var(--status-danger, #d14343) 40%, transparent); }
+.lc-f34-state .lc-f34-spin { color: var(--brand); width: 20px; height: 20px; }
+.lc-f34-dim { color: var(--fg-muted); font-size: 12px; }
+.lc-f34-partial { padding: 6px 12px; border-radius: 10px; background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); color: var(--fg-default); font-size: 12px; }
+.lc-f34-pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--fg-muted); font-size: 12px; }
+.lc-f34-pages { display: flex; align-items: center; gap: 6px; }
+.lc-f34-pg { min-width: 30px; height: 28px; padding: 0 8px; border: 1px solid var(--border-mid); border-radius: 8px; background: var(--surface-card); color: var(--fg-default); font-size: 12px; cursor: pointer; }
+.lc-f34-pg.on { border-color: var(--brand); background: var(--brand); color: var(--fg-inverse, #fff); font-weight: 650; }
+.lc-f34-pg:disabled { opacity: .45; cursor: default; }
+.lc-f34-sum-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-radius: 14px; background: var(--surface-canvas); }
+.lc-f34-sum-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lc-f34-sum-title b { min-width: 0; color: var(--fg-strong); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-f34-sum-meta { display: flex; gap: 16px; color: var(--fg-muted); font-size: 12px; min-width: 0; }
+.lc-f34-sum-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-f34-sum-act { display: flex; align-items: center; gap: 10px; }
+.lc-f34-sum-act .lc-f34-dim { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-f34-cliline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: auto; color: var(--fg-muted); font-size: 12px; }
+.lc-f34-cliline .lc-f1-link { font-size: 12px; color: var(--brand-text); }
+.lc-f34-cli { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; padding: 18px 20px; border-radius: 14px; background: var(--surface-canvas); color: var(--fg-default); font-size: 13px; line-height: 1.6; }
+.lc-f34-cli p { margin: 0; }
