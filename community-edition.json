@@ -41,9 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "启动中心改版：选工具和模型更清楚，创建会话时实时显示进度，可一键设为默认"
+    "没装 CodeAgent 的电脑打开 Token 页时直接给出安装说明入口"
   ],
-  "version": "5.6.304",
+  "version": "5.6.305",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

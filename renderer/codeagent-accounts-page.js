@@ -68,6 +68,11 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
       page.querySelector('.caa-page-head')?.insertAdjacentHTML('afterend', `<div data-ca-install-slot class="tvp-hint" role="status"><span class="tvp-hint-dot" aria-hidden="true"></span><span class="tvp-hint-text">本机 CodeAgent${installedVersion ? ' v' + esc(installedVersion) : ''}${state.installMessage ? ' · ' + esc(state.installMessage) : ''}</span><button type="button" class="tvp-link" data-ca="install-oneclick"${state.installing ? ' disabled' : ''}>${state.installing ? '正在升级…' : '一键升级'}</button></div>`);
     }
+    // 没装 CodeAgent 的新电脑打开 Token 页先落在「概览」：概览顶部也说清楚，并给安装说明与去安装入口（2026-12-10，公开版 CI 回归）。
+    // 免费模型与部门 API 不依赖 CodeAgent，所以只提示、不挡住一键配齐。
+    if (setup.current?.installed === false && state.view === 'overview') {
+      page.querySelector('.caa-main')?.insertAdjacentHTML('afterbegin', `<div data-ca-install-slot class="tvp-hint tkp-ca-missing" role="status"><span class="tvp-hint-dot" aria-hidden="true"></span><span class="tvp-hint-text">未检测到 CodeAgent：号池与 CodeAgent 会话需要先安装；免费模型和部门 API 不受影响。</span><button type="button" class="tvp-link" data-ca="install-guide">查看安装说明</button><button type="button" class="tvp-link" data-tk="nav" data-v="codeagent">去安装</button></div>`);
+    }
     if (Date.now() < locateUntil) locatedRow()?.classList.add('is-located');
     // 号池内网共享卡片（renderer/lan-pool-settings.js）：主机看同事用量，同事看共享号额度。
     if (state.view === 'codeagent') {
@@ -343,6 +348,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   }
   async function go(view) {
     // 切子页时签到提示回落为常规状态行（含余额），不一直盖着（审查 P2-1）。
+    state.viaSetup = false;
     state.view = tokenView().normalizeView(view); state.menu = ''; state.confirmRemove = ''; state.ckNote = '';
     if (state.view === 'overview') state.timeline = false;
     render();
@@ -484,6 +490,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   }
   function close() {
     if (!page) return;
+    if (state.viaSetup) { state.viaSetup = false; if (state.view === 'dept') state.view = 'overview'; }
     page.hidden = true; state.ckNote = ''; state.drawer = false; state.menu = ''; state.confirmRemove = ''; clearTimeout(timer); ++revision;
     subscribeChannels(false);
     clearTimeout(locateTimer); locateId = ''; locateUntil = 0;
@@ -501,7 +508,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   // 程序化入口（启动中心「管理账号…」、环境体检等）直接到 CodeAgent 子页；左栏按钮保留上次看的子页。
   window.__codeagentAccountsOpen = accountId => { state.view = 'codeagent'; return open(accountId); }; window.__codeagentAccountsHide = close;
   // 「连接与安装」并入「部门 API」子页（2026-12-09）：主页提示、引导、会议页的安装入口照旧可用。
-  window.__hubAccountsOpenSetup = () => { state.view = 'dept'; return open(); };
+  // 从别处（主页提示、安装说明等）顺路打开「连接与安装」：只是这一次停在部门 API，关掉后下次点左栏仍回概览（与旧账号页一致）。
+  window.__hubAccountsOpenSetup = () => { state.view = 'dept'; state.viaSetup = true; return open(); };
   // Token 页任意子页：overview / codeagent / dept / free / usage（旧名 accounts / token / setup 也认）。
   // 只读：一键配齐当前进度（真机实测脚本读取；没点开过页面时为 null）。
   window.__tkWizardView = () => (wizardRef ? wizardRef.view() : null);
