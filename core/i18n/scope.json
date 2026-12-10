@@ -30,6 +30,7 @@
    "renderer/edge-resize.js",
    "renderer/memory-pressure-bar.js",
    "renderer/session-list-renderer.js",
+   "renderer/guide-blogs-ui.js",
    "renderer/session-renaming.js",
    "renderer/shell-controller.js",
    "renderer/shortcut-help.js",

@@ -14,10 +14,13 @@ const { createStatusSmoother } = require('../core/community/live-status-detector
 const HOST_SUMMARY_GAP_MS = 60 * 1000;
 const SEEN_GREETS_MAX = 200;
 const MANUAL_STATUS_TTL_MS = 2 * 60 * 60 * 1000;
+const PAGE_CLOSE_GRACE_MS = 5 * 60 * 1000;
 
 function createLivePrefsStore(file, now = Date.now) {
   let state = null;
-  const defaults = () => ({ shareStatus: true, receiveGreets: true, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
+  // 2026-12-10 按需降开销（包3#1/#2）：新装与从未用过社区状态/招呼的升级用户（live-prefs.json 不存在）默认不开启自动状态分享、不弹招呼卡（仅侧栏红点）；
+  // 已存在 live-prefs.json 的老用户沿用其盘上设置（缺少布尔字段时视作旧版默认 true）。
+  const defaults = () => ({ shareStatus: false, receiveGreets: false, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
   function load() {
     if (state) return state;
     try {
@@ -149,7 +152,13 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   getLiveStatus = null,
   onLiveStatusChange = null,
   onGreetNotice = null,
+  fgAppWatch = null,
+  isPetEnabled = () => false,
+  isPetUsingFg = null,
+  pageCloseGraceMs = PAGE_CLOSE_GRACE_MS,
   liveStatusPollMs = 0,
+  borrowCloudDocsAuth = null,
+  cloudDocsTransportOptions = {},
   fetchImpl, logger = console, now = Date.now, sendToRenderer = () => {}, timers = { setTimeout, clearTimeout }, clientOptions = {} } = {}) {
   let iid = '';
   const diag = createDiagCounter(path.join(dataDir, 'community', 'diag-counts.json'), now);
@@ -245,9 +254,19 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const webhookUplink = edition && typeof fetchImpl === 'function'
     ? require('../core/community/webhook-uplink').createWebhookUplink({ stateFile: path.join(dataDir, 'community', 'webhook-uplink.json'), fetchImpl, now, isAllowed: () => !!isEnabled(), logger })
     : null;
-  // 2026-12-01：绿区云文档心跳上行器（下发了 pulseCloudDoc 时优先使用；24h 内存 JWT 缓存，状态只存时间戳与退避到 clouddocs-uplink.json）。
   const cloudDocsTransport = edition
-    ? require('./community-clouddocs-transport').createCloudDocsTransport({ now, logger })
+    ? (() => {
+      const cd = require('./community-clouddocs-transport');
+      return cd.createCloudDocsTransport({
+        now,
+        logger,
+        allowEdge: true,
+        edgeMinIntervalMs: cd.EDGE_DAILY_LIMIT_MS,
+        edgeLimitFile: path.join(dataDir, 'community', 'clouddocs-edge-limit.json'),
+        ...(typeof borrowCloudDocsAuth === 'function' ? { borrowAuth: borrowCloudDocsAuth } : {}),
+        ...(cloudDocsTransportOptions || {}),
+      });
+    })()
     : null;
   const cloudDocUplink = edition && cloudDocsTransport
     ? require('../core/community/clouddocs-uplink').createCloudDocsUplink({
@@ -304,7 +323,11 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     'get-settings': () => settings(),
     'set-enabled': async (req = {}) => {
       await setEnabledFlag(req.enabled === true); client.setEnabled(req.enabled === true);
-      if (req.enabled !== true && hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
+      if (req.enabled !== true) {
+        if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
+        clearPageGrace();
+      }
+      syncLiveWatch();
       return settings();
     },
     // 改昵称：复用「个人」页的昵称；黄区下一次心跳带上，绿区在隔离态按最小间隔（15 分钟）后台加急覆写一次云文档单格。返回 nick＝实际会上报的名字。
@@ -350,6 +373,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     },
     'set-live-prefs': (req = {}) => {
       const next = livePrefs.set(req || {});
+      syncLiveWatch();
       const autoInfo = autoLiveInfo();
       const mySt = currentLiveStatus();
       if (edition && isEnabled() && typeof client.sendStatus === 'function') {
@@ -358,14 +382,94 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       emitLiveStatus({ smooth: false });
       return { ok: true, ...next, myStatus: mySt, autoStatus: autoInfo.status, autoReason: autoInfo.reason };
     },
+    'set-page-open': (req = {}) => {
+      setPageOpen(req && req.open === true);
+      return { ok: true, pageOpen };
+    },
   };
   let statusWatchTimer = null;
   let lastPushedLiveKey = '';
+  let pageOpen = false;
+  let inPageGrace = false;
+  let pageGraceTimer = null;
+  let started = false;
+
+  function petOn() {
+    try { return isPetEnabled() === true; } catch { return false; }
+  }
+  function petNeedsFg() {
+    if (!petOn()) return false;
+    if (typeof isPetUsingFg === 'function') {
+      try { return isPetUsingFg() === true; } catch { return false; }
+    }
+    return true;
+  }
+  function clearPageGrace() {
+    inPageGrace = false;
+    if (pageGraceTimer) { timers.clearTimeout(pageGraceTimer); pageGraceTimer = null; }
+  }
+  // 2026-12-10（包3 返工）：前台程序读取与「对外展示我的实时状态(shareStatus)」解耦——
+  // 桌宠开启且用到前台程序的功能（开会自动静音、跟着干活）开着，或社区页打开/宽限期内即按需启动；
+  // 桌宠关闭且社区页未开时严格 0 常驻 PowerShell。只有对外上报与 15 秒状态计算才看 shareStatus。
+  function wantFgWatch() {
+    if (!started || !edition) return false;
+    if (petNeedsFg()) return true;
+    return !!isEnabled() && (pageOpen || inPageGrace);
+  }
+  function wantStatusWatch() {
+    if (!started || !(liveStatusPollMs > 0) || !edition || !isEnabled()) return false;
+    if (livePrefs.get().shareStatus !== true) return false;
+    return pageOpen || inPageGrace || petOn();
+  }
+  function syncLiveWatch() {
+    if (fgAppWatch) {
+      if (wantFgWatch()) {
+        if (!fgAppWatch.isRunning?.()) fgAppWatch.start();
+      } else if (fgAppWatch.isRunning?.()) {
+        fgAppWatch.stop();
+      }
+    }
+    if (wantStatusWatch()) {
+      if (!statusWatchTimer) scheduleStatusWatch();
+    } else if (statusWatchTimer) {
+      timers.clearTimeout(statusWatchTimer);
+      statusWatchTimer = null;
+    }
+  }
+  function setPageOpen(open) {
+    const next = open === true;
+    if (next) {
+      clearPageGrace();
+      pageOpen = true;
+      syncLiveWatch();
+      if (started && edition && isEnabled() && typeof client.pollInbox === 'function') {
+        void client.pollInbox().catch(() => {});
+      }
+      return;
+    }
+    if (!pageOpen) return;
+    pageOpen = false;
+    if (started && edition && isEnabled() && pageCloseGraceMs > 0) {
+      clearPageGrace();
+      inPageGrace = true;
+      pageGraceTimer = timers.setTimeout(() => {
+        pageGraceTimer = null;
+        inPageGrace = false;
+        syncLiveWatch();
+      }, pageCloseGraceMs);
+      pageGraceTimer?.unref?.();
+    } else {
+      clearPageGrace();
+      syncLiveWatch();
+    }
+  }
+  // 给桌宠本机用（陪干活、开会自动静音、右键状态）：不绑定 shareStatus，即使不对外公开状态也照常生效；
+  // 社区对外上报（payload / sendStatus / 广场 myStatus）由 currentLiveStatus() 单独受 shareStatus 控制。
   function getLiveStatusInfo() {
     const lp = livePrefs.get();
     const autoInfo = autoLiveInfo();
-    const mySt = !lp.shareStatus ? '' : (lp.manualStatus || autoInfo.status);
-    return { status: mySt, manual: !!lp.manualStatus, manualStatus: lp.manualStatus, autoStatus: autoInfo.status, reason: autoInfo.reason, shareStatus: lp.shareStatus };
+    const localSt = lp.manualStatus || autoInfo.status;
+    return { status: localSt, manual: !!lp.manualStatus, manualStatus: lp.manualStatus, autoStatus: autoInfo.status, reason: autoInfo.reason, shareStatus: lp.shareStatus };
   }
   function setManualStatus(status) {
     return handlers['set-live-prefs']({ manualStatus: typeof status === 'string' ? status : '' });
@@ -389,11 +493,14 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     return mySt;
   }
   function scheduleStatusWatch() {
-    if (!(liveStatusPollMs > 0) || !edition || !isEnabled()) return;
+    if (!wantStatusWatch()) return;
     if (statusWatchTimer) timers.clearTimeout(statusWatchTimer);
     statusWatchTimer = timers.setTimeout(() => {
       statusWatchTimer = null;
-      if (!isEnabled()) return;
+      if (!wantStatusWatch()) {
+        syncLiveWatch();
+        return;
+      }
       try {
         const st = emitLiveStatus({ smooth: true });
         client.sendStatus(st);
@@ -408,22 +515,28 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     }
   }
   function start() {
+    started = true;
     if (edition && isEnabled()) {
       client.start();
-      if (liveStatusPollMs > 0) scheduleStatusWatch();
     }
+    syncLiveWatch();
   }
   return {
     start,
     stop: () => {
+      started = false;
+      pageOpen = false;
+      clearPageGrace();
       client.stop();
+      fgAppWatch?.stop?.();
       if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
       if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
     },
+    setPageOpen, syncLiveWatch,
     registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport, getLiveStatusInfo, setManualStatus,
     // 主进程已有事件上 +1（对话结果计数，core/turn-outcome.js）。
     diag,
   };
 }
 
-module.exports = { createCommunityService, formatGreetNotice, _private: { createDiagCounter } };
+module.exports = { createCommunityService, formatGreetNotice, PAGE_CLOSE_GRACE_MS, _private: { createDiagCounter } };

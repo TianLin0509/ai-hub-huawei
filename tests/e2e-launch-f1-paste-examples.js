@@ -117,10 +117,11 @@ async function main() {
     await shot('07-点中环境变量示例-深色');
 
     // 英文界面：示例原文与提示都换成英文，识别结果不变。
-    await ev(`window.__hubI18n.i18n.setLanguage('en');1`);
-    await sleep(500);
+    // 复审 P2-2：先在中文下点中部门通知，展开着切英文，不再点任何按钮，示例原文也要跟着换。
     await click('[data-cn="ex-pick"][data-id="notice"]');
-    await sleep(400);
+    check('切语言前：部门通知示例为中文原文', (await text()).includes('各位好，部门 API 已开通'));
+    await ev(`window.__hubI18n.i18n.setLanguage('en');1`);
+    await sleep(600);
     const t8 = await text();
     check('英文界面：提示、示例原文与识别结果都是英文', t8.includes('See examples') || t8.includes('Hide examples'), t8.slice(0, 200));
     check('英文界面：部门通知示例原文为英文且识别结果一致', t8.includes('Hi all, the department API is ready') && t8.includes('sk-…1234') && t8.includes('glm-4.6'), t8.slice(-400));

@@ -2031,3 +2031,89 @@ test('没找到 Edge 稳定性复审 P1：注册表兜底只认本机绝对路�
   const W = require('../core/w3-login/state');
   assert.equal(W.errorDetail({ lastConfirmedAt: 1 }, '含 $& 与 $1 的原因', () => '09:00'), '上次 09:00 已确认登录；这次没能确认：含 $& 与 $1 的原因', '默认替换不解释 $ 序列');
 });
+
+test('包3#4：没有任何用 w3 的功能开着时后台复核 0 定时器，有功能开启时正常排程、全部关掉后清零', async () => {
+  const W3 = require('../main/w3-login-center');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-optin-'));
+  const activeTimers = new Set();
+  const created = [];
+  const fakeTimers = {
+    setTimeout(fn, ms) {
+      const t = { kind: 'timeout', fn, ms, unref() {} };
+      activeTimers.add(t);
+      created.push(t);
+      return t;
+    },
+    clearTimeout(t) { activeTimers.delete(t); },
+    setInterval(fn, ms) {
+      const t = { kind: 'interval', fn, ms, unref() {} };
+      activeTimers.add(t);
+      created.push(t);
+      return t;
+    },
+    clearInterval(t) { activeTimers.delete(t); },
+  };
+  let anyFeatureOn = false;
+  let edgeLaunches = 0;
+  const center = W3.createW3LoginCenter({
+    dataDir,
+    timers: fakeTimers,
+    logger: { info() {}, warn() {} },
+    portalUrl: () => 'https://w3.example.com/',
+    hasActiveConsumer: () => anyFeatureOn,
+    launchBrowser: async () => { edgeLaunches += 1; throw new Error('closed-state must not launch edge'); },
+  });
+  try {
+    // 1) 全关启动 → 0 定时器、0 Edge
+    center.start();
+    assert.strictEqual(activeTimers.size, 0, 'w3 功能全关时应 0 个定时器');
+    assert.strictEqual(created.length, 0);
+    assert.strictEqual(edgeLaunches, 0);
+
+    // 2) 开启任一 w3 功能并刷新排程 → 排上 25s 首查 + 60m 定时
+    anyFeatureOn = true;
+    assert.strictEqual(center.refreshSilentSchedule(), true);
+    assert.strictEqual(activeTimers.size, 2);
+    assert.ok([...activeTimers].some(t => t.kind === 'timeout' && t.ms === W3.FIRST_CHECK_MS));
+    assert.ok([...activeTimers].some(t => t.kind === 'interval' && t.ms === W3.SILENT_EVERY_MS));
+
+    // 重复开启第二个功能时不重置已有定时器
+    const countBefore = created.length;
+    assert.strictEqual(center.refreshSilentSchedule(), true);
+    assert.strictEqual(created.length, countBefore);
+
+    // 3) 全部 w3 功能关掉 → 定时器立即清零
+    anyFeatureOn = false;
+    assert.strictEqual(center.refreshSilentSchedule(), false);
+    assert.strictEqual(activeTimers.size, 0, '全部 w3 功能关闭后定时器应清零');
+  } finally {
+    await center.stop();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('包3#3 返工：w3 登录中心确认登录后仅在内存提供同根域 SSO Cookie，拒绝外域且登出立刻清空', async () => {
+  const h = harness({
+    script: [{ href: 'https://w3.corp.example/next/', textLen: 400, account: true }],
+    cookies: [
+      { name: 'hwsso_login', value: 'sso-val', domain: '.corp.example', path: '/', secure: true, httpOnly: true },
+      { name: 'other', value: 'ext', domain: '.evil.test', path: '/', secure: true },
+    ],
+    centerOpts: { portalUrl: () => 'https://w3.corp.example/next/' },
+  });
+  try {
+    assert.strictEqual(h.center.peekSsoCookiesForHost('clouddocs.corp.example'), '');
+    await h.center.check({ reason: 'user' });
+    assert.strictEqual(h.center.status().state, 'ok');
+    const borrowed = h.center.peekSsoCookiesForHost('clouddocs.corp.example');
+    assert.ok(borrowed.includes('hwsso_login=sso-val'), '同公司根域可借内存 SSO Cookie');
+    assert.ok(!borrowed.includes('other=ext'));
+    assert.strictEqual(h.center.peekSsoCookiesForHost('evil.test'), '', '外部域名必须拒绝');
+    assert.strictEqual(h.center.peekSsoCookiesForHost('corp.example.evil.com'), '', '伪造后缀域名必须拒绝');
+    await h.center.logout();
+    assert.strictEqual(h.center.peekSsoCookiesForHost('clouddocs.corp.example'), '', '登出后内存 SSO Cookie 必须立即清空');
+  } finally {
+    await h.center.stop();
+    h.cleanup();
+  }
+});

@@ -102,6 +102,7 @@ function createW3LoginCenter({
   launchBrowser = null, probeXgate = null, lifecycle = null, browserHolds = defaultBrowserHolds,
   now = Date.now, timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
+  hasActiveConsumer = () => true,
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
   openExternal = null, browserLogin = null, edgePrecheck = null,
   newbieBudgetMs = NEWBIE_BUDGET_MS, browserSoftMs = BROWSER_SOFT_MS, browserAdvanceMs = BROWSER_ADVANCE_MS, extendMs = EXTEND_MS,
@@ -158,6 +159,64 @@ function createW3LoginCenter({
   let lastErrorAt = -Infinity;
   let recoveryTimer = null, lastRecoveryAt = -Infinity, lastFeatureCheckAt = -Infinity;
   let writeRoomFlag = null, roomAck = null, roomQuiet = null;
+  // 主进程内存态 SSO Cookie 快照（2026-12-10 包3#3 返工）：只在已有 Edge 打开且确认登录后顺手采一次，
+  let cachedSsoCookies = [];
+
+  function rememberSsoCookies(all) {
+    if (stopping || status.paused || !enabled()) return;
+    let pUrl = '';
+    try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
+    const scope = C.scopeForPortal(pUrl);
+    if (!scope || !scope.parent) return;
+    const { params } = C.prepareCookies(all, { portalUrl: pUrl });
+    const next = [];
+    for (const c of params) {
+      if (!c || !c.name || typeof c.value !== 'string') continue;
+      const dom = String(c.domain || '').toLowerCase();
+      let host = '';
+      if (dom) host = dom.replace(/^\./, '');
+      else if (c.url) { try { host = new URL(c.url).hostname.toLowerCase(); } catch { host = ''; } }
+      if (!host) continue;
+      if (host !== scope.parent && !host.endsWith('.' + scope.parent)) continue;
+      next.push({
+        name: c.name,
+        value: c.value,
+        domain: host,
+        hostOnly: !dom.startsWith('.'),
+        expires: Number.isFinite(c.expires) && c.expires > 0 ? c.expires : 0,
+      });
+    }
+    if (next.length) cachedSsoCookies = next;
+  }
+
+  async function captureSsoCookies(ctx) {
+    if (!ctx || !ctx.conn || ctx.conn.closed || ctx.browser?.closed || stopping || status.paused) return;
+    try {
+      const res = await ctx.conn.send('Storage.getCookies', {}, 3000);
+      const all = res?.result?.cookies || [];
+      if (all.length) rememberSsoCookies(all);
+    } catch { /* 顺手采样失败不影响登录确认 */ }
+  }
+
+  function peekSsoCookiesForHost(targetHost) {
+    if (stopping || status.paused || !enabled() || !cachedSsoCookies.length) return '';
+    const h = String(targetHost || '').trim().toLowerCase().replace(/^\./, '');
+    if (!h) return '';
+    let pUrl = '';
+    try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
+    const scope = C.scopeForPortal(pUrl);
+    if (!scope || !scope.parent) return '';
+    if (h !== scope.parent && !h.endsWith('.' + scope.parent)) return '';
+    const tSec = now() / 1000;
+    const byName = new Map();
+    const matched = cachedSsoCookies.filter(c => {
+      if (c.expires && c.expires <= tSec) return false;
+      return c.hostOnly ? h === c.domain : (h === c.domain || h.endsWith('.' + c.domain));
+    });
+    matched.sort((a, b) => Number(a.hostOnly) - Number(b.hostOnly) || a.domain.length - b.domain.length);
+    for (const c of matched) byName.set(c.name, c.value);
+    return [...byName.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+  }
 
   function enabled() {
     if (stopping || env.AI_HUB_W3_CENTER === '0' || pipeBroken) return false;
@@ -600,9 +659,12 @@ function createW3LoginCenter({
   }
   // force：用户点的检查、功能报未登录后的复核撞上名额排队（2026-12-09 审查 P1/P2-1）——这类复核不该因关了「后台静默确认」就丢掉，
   // 1 分钟后补查一次（reason=retry，再撞上就按静默开关走，不无限重排）。
+  function hasConsumer() {
+    try { return typeof hasActiveConsumer === 'function' ? hasActiveConsumer() !== false : true; } catch { return true; }
+  }
   function deferLowMemoryCheck({ force = false } = {}) {
     if (status.bgChecking) setStatus({ ...status, bgChecking: false });
-    if (lowMemoryRetry || status.paused || !enabled() || (!force && settings.silentCheck === false)) return;
+    if (lowMemoryRetry || status.paused || !enabled() || (!force && (settings.silentCheck === false || !hasConsumer()))) return;
     lowMemoryRetry = timers.setTimeout(() => { lowMemoryRetry = null; if (!force) { silentTick(true); return; } let quietRoom = false; try { quietRoom = !!roomQuiet?.(); } catch { /* 判断不了就照常 */ } if (!quietRoom) check({ reason: 'retry' }).catch(() => {}); }, LOW_MEMORY_RETRY_MS);
     lowMemoryRetry?.unref?.();
   }
@@ -639,6 +701,7 @@ function createW3LoginCenter({
         const ctx = await openEdge({ visible: false, signal: ac.signal, waitMs: FEATURE_LOCK_WAIT_MS });
         const r = await visitPortal(ctx, { budgetMs: 45000, anyTab: false, signal: ac.signal });
         if (r.aborted || ac.signal.aborted) { settleAborted(); return publicStatus(); }
+        if (r.outcome === 'ok') await captureSsoCookies(ctx);
         const { xgate, kept: xgateKept } = await judgeXgate(r);
         if (ac.signal.aborted) { settleAborted(); return publicStatus(); }
         if (r.outcome === 'error' && r.reason === 'edge-failed') await closeEdge();
@@ -709,7 +772,9 @@ function createW3LoginCenter({
     const { params } = C.prepareCookies(cookies, { portalUrl: portalUrl() });
     const failed = await C.setCookies((m, p, ms) => untilAbort(signal, () => ctx.conn.send(m, p, ms)), params, undefined);
     log(`browser cookies set=${params.length - failed} failed=${failed}`);
-    return visitPortal(ctx, { budgetMs: 30000, signal, anyTab: false });
+    const r = await visitPortal(ctx, { budgetMs: 30000, signal, anyTab: false });
+    if (r.outcome === 'ok') await captureSsoCookies(ctx);
+    return r;
   }
   // 返回 { done:true }：已出结论（成功、取消、超时）；{ done:false, reason }：交给链的下一步（走不通，或用户点了「改用小窗」）。
   async function loginViaBrowser(domain, signal, advanced = () => false, timeoutMs = loginMaxMs) {
@@ -750,6 +815,7 @@ function createW3LoginCenter({
   async function loginViaXgate(signal) {
     const ctx = await openEdge({ visible: false, signal });
     const r = await visitPortal(ctx, { budgetMs: 25000, signal, anyTab: false });
+    if (r.outcome === 'ok') await captureSsoCookies(ctx);
     const closed = await closeEdge();
     if (r.outcome !== 'ok' || !closed) return { done: false, reason: r.outcome === 'ok' ? 'close-incomplete' : (r.reason || r.outcome) };
     const { xgate, kept: xgateKept } = await judgeXgate(r);
@@ -915,6 +981,7 @@ function createW3LoginCenter({
         if (ac.signal.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
         setStatus({ ...status, reason: '' });
         const r = await visitPortal(ctx, { budgetMs: innerMax, signal: ac.signal, anyTab: true, automaticUntil });
+        if (r.outcome === 'ok') await captureSsoCookies(ctx);
         const { xgate, kept: xgateKept } = r.outcome === 'ok' ? await judgeXgate(r) : {}; // 没登上：不改免密结论，也不刷新它的时间
         const closed = await closeEdge();
         if (stopping || status.paused) return publicStatus();
@@ -1062,6 +1129,7 @@ function createW3LoginCenter({
     cancel();
     if (checkAbort) checkAbort.abort('logout');
     clearLowMemoryRetry();
+    cachedSsoCookies = [];
     apply({ type: 'logout' });
     signOut.abort();
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
@@ -1115,7 +1183,7 @@ function createW3LoginCenter({
     saveSettings();
     scheduleSilent();
     try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ }
-    if (!on) exclusive(() => closeEdge());
+    if (!on) { cachedSsoCookies = []; exclusive(() => closeEdge()); }
     setStatus(status);
     return publicStatus();
   }
@@ -1126,8 +1194,9 @@ function createW3LoginCenter({
   // 只探端口就永远不再真查，胶囊一直停在未登录；所以距上次得出这个结论满 3 小时就真查一次（不每小时起 Edge）。
   let lastPort = '';
   const OFF_RECHECK_MS = 3 * 3600000;
+  let started = false;
   function silentTick(retry = false) {
-    if (status.paused || !enabled() || settings.silentCheck === false) return;
+    if (status.paused || !enabled() || settings.silentCheck === false || !hasConsumer()) return;
     try { if (roomQuiet?.()) { log('silent check skipped (room booking window)'); return; } } catch { /* 判断不了就照常 */ }
     if (!retry && status.state === 'ok' && now() - status.lastConfirmedAt < SILENT_EVERY_MS - 60000) return;
     if (!retry && status.state === 'need-login' && status.xgate === 'no-xgate') {
@@ -1141,11 +1210,23 @@ function createW3LoginCenter({
     clearLowMemoryRetry();
     for (const t of silentTimers) { timers.clearTimeout(t); timers.clearInterval(t); }
     silentTimers = [];
-    if (!enabled() || settings.silentCheck === false) return;
+    if (!enabled() || settings.silentCheck === false || !hasConsumer()) return;
     const first = timers.setTimeout(silentTick, FIRST_CHECK_MS);
     const every = timers.setInterval(silentTick, SILENT_EVERY_MS);
     first.unref?.(); every.unref?.();
     silentTimers = [first, every];
+  }
+  // 2026-12-10（包3#4）：用 w3 的功能开关变化时同步后台复核排程——全部关闭时清零定时器，有功能打开时按需排上（已排的不重置）。
+  function refreshSilentSchedule() {
+    if (!started) return false;
+    if (!enabled() || settings.silentCheck === false || !hasConsumer()) {
+      clearLowMemoryRetry();
+      for (const t of silentTimers) { timers.clearTimeout(t); timers.clearInterval(t); }
+      silentTimers = [];
+      return false;
+    }
+    if (!silentTimers.length) scheduleSilent();
+    return silentTimers.length > 0;
   }
 
   // 功能报「w3 未登录」：胶囊闪一下，并（没暂停时）在后台复核一次，免得把功能自己的问题误当成 w3 失效。
@@ -1224,6 +1305,7 @@ function createW3LoginCenter({
         // 只在内存里搬 Cookie：从持久资料的默认上下文读出，写进临时上下文。
         // 只搬门户和单点白名单里的 Cookie，保留原有作用域、会话属性与分区。
         const all = (await setupSend('Storage.getCookies', {}, 8000))?.result?.cookies || [];
+        rememberSsoCookies(all);
         let pUrl = ''; try { pUrl = portalUrl() || ''; } catch { pUrl = ''; }
         const { params, skipped } = C.prepareCookies(all, { portalUrl: pUrl, filter: cookieFilter });
         const failedCookies = await C.setCookies(setupSend, params, contextId);
@@ -1295,6 +1377,7 @@ function createW3LoginCenter({
   function setRoomBridge(bridge) { writeRoomFlag = bridge?.write || null; roomAck = bridge?.ack || null; roomQuiet = bridge?.quiet || null; try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } }
 
   function start() {
+    started = true;
     scheduleSilent();
     if (status.paused && status.logoutIncomplete) void logout();
     return publicStatus();
@@ -1302,7 +1385,9 @@ function createW3LoginCenter({
   // Hub 退出链里调用：先正常关 Edge（会话 Cookie 落盘），再交给原来的强杀兜底。
   function stop() {
     if (stopJob) return stopJob;
+    started = false;
     stopping = true;
+    cachedSsoCookies = [];
     stopSignal.abort('stop');
     try { writeRoomFlag?.(); } catch { /* 租约仍会过期 */ }
     if (recoveryTimer) timers.clearTimeout(recoveryTimer);
@@ -1332,8 +1417,9 @@ function createW3LoginCenter({
   }
 
   return {
-    status: publicStatus, check, login, loginAndContinue, cancel, advance, extendWait, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, registerIpc,
+    status: publicStatus, check, login, loginAndContinue, cancel, advance, extendWait, logout, setSilent, setEnabled, setAppWindow, reportNeedLogin, withPage, setBrowserLogin, xgatePort: () => Promise.resolve(probe()).catch(() => 'unknown'), setRoomBridge, start, stop, refreshSilentSchedule, registerIpc,
     enabled, isPaused: () => status.paused, signOutSignal: () => signOut.signal, paths: files, testBlockXgate: () => blockXgate, on: (ev, fn) => bus.on(ev, fn), off: (ev, fn) => bus.off(ev, fn),
+    peekSsoCookiesForHost,
     closeIdle: () => loginJob ? Promise.resolve(false) : exclusive(() => closeEdge()), releaseIdle,
     _loginPromise: () => loginJob?.promise || null,
     _scrubStorage: scrubStorage,

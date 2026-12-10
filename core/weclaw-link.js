@@ -13,6 +13,7 @@ const AGENT_PORTS = [3008, 8003];
 const AGENT_HOSTS = ['localhost', '[::1]', '127.0.0.1'];
 const MODELS_PATH = '/v1/config/opencode/global/models';
 const STATE_FILE = 'weclaw-link.json';
+const INSTALL_CACHE_FILE = 'weclaw-install.json';
 // 会话标识：员工助手整体算一个会话；默认固定本人账号，不占号池里同事的账号。
 const SESSION_TAG = 'weclaw';
 const PIN_PERSONAL = '__pin_personal';
@@ -24,11 +25,46 @@ function installPaths(env = process.env) {
   return [...new Set(roots)].map(root => path.join(root, 'UniAssistant', 'WeClaw Desktop.exe'));
 }
 const EXE_NAME = 'WeClaw Desktop.exe';
-// 默认三处之外逐级找到的安装位置（本进程内记住；见 locateInstall）。
+// 默认位置之外逐级找到的安装位置（内存缓存 + 数据目录小 JSON 落盘；见 locateInstall）。
 let located = { file: '', via: '', at: 0 };
-function findInstall({ env = process.env, exists = fs.existsSync } = {}) {
+let defaultDataDir = '';
+function setInstallCacheDir(dir) { defaultDataDir = typeof dir === 'string' ? dir : ''; }
+function installCachePath(dataDir = defaultDataDir) { return dataDir ? path.join(dataDir, INSTALL_CACHE_FILE) : ''; }
+function readCachedInstall(dataDir = defaultDataDir) {
+  const filePath = installCachePath(dataDir);
+  if (!filePath) return { file: '', via: '', at: 0 };
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const file = raw && typeof raw.file === 'string' ? raw.file.trim() : '';
+    const via = raw && typeof raw.via === 'string' ? raw.via.trim() : '';
+    const at = Number(raw && raw.at) || 0;
+    return { file, via, at };
+  } catch { return { file: '', via: '', at: 0 }; }
+}
+function writeCachedInstall(dataDir, entry) {
+  const filePath = installCachePath(dataDir);
+  if (!filePath || !entry || !entry.file) return;
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmp = `${filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ file: String(entry.file), via: String(entry.via || 'registry-or-process'), at: Number(entry.at) || Date.now() }, null, 2));
+    fs.renameSync(tmp, filePath);
+  } catch { /* 落盘失败只影响下次重启前的免扫识别 */ }
+}
+function findInstall({ env = process.env, exists = fs.existsSync, dataDir = defaultDataDir } = {}) {
   const ok = file => { try { return !!file && exists(file); } catch { return false; } };
-  return installPaths(env).find(ok) || (ok(located.file) ? located.file : '');
+  const fixed = installPaths(env).find(ok);
+  if (fixed) return fixed;
+  const isDefaultScope = dataDir === defaultDataDir;
+  if (isDefaultScope && ok(located.file)) return located.file;
+  if (dataDir) {
+    const cached = readCachedInstall(dataDir);
+    if (ok(cached.file)) {
+      if (isDefaultScope) located = { file: cached.file, via: cached.via || 'cache', at: cached.at || 0 };
+      return cached.file;
+    }
+  }
+  return '';
 }
 
 // 安装位置逐级兜底（2026-11-28 反馈：装了员工助手、也接上了，技能广场却说「没找到」）。
@@ -75,29 +111,49 @@ function runLocateScript(execFile = require('node:child_process').execFile) {
 }
 
 /**
- * 找员工助手主程序：默认三处 → 卸载登记 → 协议登记 → 运行中的进程。返回 { file, via }，没找到 file 为空串。
- * 非 Windows 直接只看默认位置。
+ * 找员工助手主程序：默认位置 → 落盘缓存 → 卸载登记 → 协议登记 → 运行中的进程。返回 { file, via }，没找到 file 为空串。
+ *
+ * 非 Windows 直接只看默认位置与落盘缓存。
  */
 let locating = null;
-async function locateInstall({ force = false, env = process.env, exists = fs.existsSync, platform = process.platform, query = runLocateScript, now = Date.now } = {}) {
+async function locateInstall({ force = false, env = process.env, exists = fs.existsSync, platform = process.platform, query = runLocateScript, now = Date.now, dataDir = defaultDataDir } = {}) {
   const ok = file => { try { return !!file && exists(file); } catch { return false; } };
   const fixed = installPaths(env).find(ok);
   if (fixed) return { file: fixed, via: 'default' };
-  if (ok(located.file)) return { file: located.file, via: located.via };
+  const isDefaultScope = dataDir === defaultDataDir;
+  if (isDefaultScope && ok(located.file)) return { file: located.file, via: located.via };
+  if (dataDir) {
+    const cached = readCachedInstall(dataDir);
+    if (ok(cached.file)) {
+      const via = cached.via || 'cache';
+      if (isDefaultScope) located = { file: cached.file, via, at: cached.at || 0 };
+      return { file: cached.file, via };
+    }
+  }
   if (platform !== 'win32') return { file: '', via: '' };
-  if (!force && located.at && now() - located.at < LOCATE_RETRY_MS) return { file: '', via: '' };
+  if (!force && isDefaultScope && located.at && now() - located.at < LOCATE_RETRY_MS) return { file: '', via: '' };
+  const run = () => Promise.resolve().then(() => query()).then(text => {
+    const file = installCandidates(text).find(ok) || '';
+    const entry = { file, via: file ? 'registry-or-process' : '', at: now() };
+    if (file && dataDir) writeCachedInstall(dataDir, entry);
+    if (isDefaultScope) located = entry;
+    return { file: entry.file, via: entry.via };
+  }).catch(() => {
+    if (isDefaultScope) located = { file: '', via: '', at: now() };
+    return { file: '', via: '' };
+  });
+  if (!isDefaultScope) return run();
   if (!locating) {
-    locating = Promise.resolve().then(() => query()).then(text => {
-      const file = installCandidates(text).find(ok) || '';
-      located = { file, via: file ? 'registry-or-process' : '', at: now() };
-      return { file, via: located.via };
-    }).catch(() => { located = { file: '', via: '', at: now() }; return { file: '', via: '' }; })
-      .finally(() => { locating = null; });
+    locating = run().finally(() => { locating = null; });
   }
   return locating;
 }
 /** 测试用：清掉记住的位置。 */
-function resetLocated() { located = { file: '', via: '', at: 0 }; locating = null; }
+function resetLocated({ clearDir = false } = {}) {
+  located = { file: '', via: '', at: 0 };
+  locating = null;
+  if (clearDir) defaultDataDir = '';
+}
 
 function statePath(dataDir) { return path.join(dataDir, STATE_FILE); }
 function readState(dataDir) {
@@ -380,6 +436,6 @@ async function probeModel({ fetchImpl = fetch, port, key, model, now = () => Dat
   } finally { clearTimeout(timer); }
 }
 
-module.exports = { PROVIDER_ID, PROVIDER_NAME, PIN_PERSONAL, installPaths, findInstall, locateInstall, installCandidates, resetLocated, EXE_NAME, LOCATE_SCRIPT, readState, writeState, statePath,
+module.exports = { PROVIDER_ID, PROVIDER_NAME, PIN_PERSONAL, INSTALL_CACHE_FILE, setInstallCacheDir, installCachePath, readCachedInstall, writeCachedInstall, installPaths, findInstall, locateInstall, installCandidates, resetLocated, EXE_NAME, LOCATE_SCRIPT, readState, writeState, statePath,
   apiKey, providerModels, buildProvider, findAgentBase, describeLinked, readLinked, readProvider, matchesExpected, applyProvider, toggleProvider, removeProvider,
   readModels, readHealth, compareVersions, compareRelease, canonicalVersion, isNewerVersion, readRegistryVersions, upgradeCacheDir, findDownloadedInstaller, readInstalledVersion, readFileVersion, normalizeFileVersion, pickInstalledVersion, resetFileVersionCache, probeModel };

@@ -8,10 +8,13 @@
 //      按设备固定 clientId + stateVector clock + 历史链尾 origin 构造零膨胀增量更新 →
 //      连 WebSocket 发送 Auth + MODEL_CHANGE(editable:true) +（冷启动幂等水合）+ 单格更新 →
 //      严格校验服务端 SyncStatus(mt=8) 正向确认（applied===1）→ 轻量读回核对本格确已落盘且未被并发覆写。
+const fs = require('node:fs');
+const path = require('node:path');
 const https = require('node:https');
 const tls = require('node:tls');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const { writeFileAtomic } = require('../core/atomic-write');
 const capture = require('./company-edge-capture');
 const { findEdge } = require('./edge-headless');
 const { cleanPulseCloudDoc } = require('../core/community/pulse-envelope');
@@ -30,6 +33,7 @@ const {
 } = require('../core/community/clouddocs-yjs');
 
 const DEFAULT_TOKEN_TTL_MS = 23 * 60 * 60 * 1000;
+const EDGE_DAILY_LIMIT_MS = 24 * 60 * 60 * 1000;
 const TOKEN_SKEW_MS = 10 * 60 * 1000;
 const FAIL_COOLDOWN_MS = 10 * 60 * 1000;
 const EDGE_TIMEOUT_MS = 35000;
@@ -98,7 +102,7 @@ function buildJwtAcquireScript({ docId, code }) {
   })()`;
 }
 
-function defaultHttpsGet(url, { headers = {}, timeoutMs = HTTP_TIMEOUT_MS, signal = null, maxBytes = MAX_HTTP_BYTES } = {}) {
+function defaultHttpsRequest(url, { method = 'GET', headers = {}, body = null, timeoutMs = HTTP_TIMEOUT_MS, signal = null, maxBytes = MAX_HTTP_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) return reject(Object.assign(new Error('已取消'), { aborted: true }));
     let done = false;
@@ -110,7 +114,9 @@ function defaultHttpsGet(url, { headers = {}, timeoutMs = HTTP_TIMEOUT_MS, signa
       if (err) reject(err);
       else resolve(val);
     };
-    const req = https.request(url, { method: 'GET', headers, ...tlsOptions() }, res => {
+    const payload = body == null ? null : (Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'));
+    const reqHeaders = { ...headers, ...(payload ? { 'Content-Length': payload.length } : {}) };
+    const req = https.request(url, { method, headers: reqHeaders, ...tlsOptions() }, res => {
       const chunks = [];
       let total = 0;
       res.on('data', chunk => {
@@ -122,7 +128,7 @@ function defaultHttpsGet(url, { headers = {}, timeoutMs = HTTP_TIMEOUT_MS, signa
         }
         chunks.push(chunk);
       });
-      res.on('end', () => finish(null, { status: res.statusCode || 0, body: Buffer.concat(chunks).toString('utf8') }));
+      res.on('end', () => finish(null, { status: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks).toString('utf8') }));
       res.on('error', e => finish(e));
     });
     const onAbort = () => {
@@ -136,8 +142,127 @@ function defaultHttpsGet(url, { headers = {}, timeoutMs = HTTP_TIMEOUT_MS, signa
     }, timeoutMs);
     timer.unref?.();
     req.on('error', e => finish(e));
+    if (payload) req.write(payload);
     req.end();
   });
+}
+
+function defaultHttpsGet(url, opts = {}) {
+  return defaultHttpsRequest(url, { ...opts, method: 'GET' });
+}
+
+function parentDomainOf(host) {
+  const parts = String(host || '').toLowerCase().split('.').filter(Boolean);
+  return parts.length >= 3 ? parts.slice(1).join('.') : '';
+}
+
+function parseCookieHeaderMap(cookieHeader) {
+  const map = new Map();
+  for (const part of String(cookieHeader || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (name) map.set(name.toLowerCase(), { name, value });
+  }
+  return map;
+}
+
+function mergeSetCookies(map, headers) {
+  const raw = headers && (headers['set-cookie'] || headers['Set-Cookie']);
+  if (!raw) return;
+  for (const line of Array.isArray(raw) ? raw : [raw]) {
+    const parts = String(line || '').split(';').map(s => s.trim()).filter(Boolean);
+    if (!parts.length) continue;
+    const idx = parts[0].indexOf('=');
+    if (idx <= 0) continue;
+    const name = parts[0].slice(0, idx).trim();
+    const value = parts[0].slice(idx + 1).trim();
+    if (!name) continue;
+    const expired = parts.slice(1).some(a => /^max-age\s*=\s*0\b/i.test(a));
+    if (expired) map.delete(name.toLowerCase());
+    else map.set(name.toLowerCase(), { name, value });
+  }
+}
+
+function formatCookieMap(map) {
+  return [...map.values()].map(x => `${x.name}=${x.value}`).join('; ');
+}
+
+// 借用同进程已有的公司 SSO Cookie 纯 Node HTTPS 换取云文档 24h JWT（零无头 Edge，令牌只在内存）。
+async function exchangeJwtWithCookies(cfg, cookieHeader, {
+  httpsRequest = defaultHttpsRequest,
+  signal = null,
+  timeoutMs = HTTP_TIMEOUT_MS,
+  now = Date.now,
+} = {}) {
+  const cookies = parseCookieHeaderMap(cookieHeader);
+  if (!cookies.size || !cfg || !cfg.host || !cfg.docId) return null;
+  const host = String(cfg.host).toLowerCase();
+  const parent = parentDomainOf(host);
+  const allowedHost = h => {
+    const lh = String(h || '').toLowerCase();
+    return lh === host || (!!parent && (lh === parent || lh.endsWith('.' + parent)));
+  };
+  try {
+    // 1. 带已有 SSO Cookie 访问云文档首页（最多跟 5 跳同根域重定向），收下云文档站点的会话/CSRF Cookie。
+    let curUrl = `https://${host}/`;
+    for (let hop = 0; hop < 5; hop += 1) {
+      if (signal && signal.aborted) return null;
+      const res = await httpsRequest(curUrl, {
+        method: 'GET',
+        headers: { Cookie: formatCookieMap(cookies), Accept: 'text/html,application/json' },
+        timeoutMs,
+        signal,
+        maxBytes: 1024 * 1024,
+      });
+      mergeSetCookies(cookies, res && res.headers);
+      const loc = res && res.headers && (res.headers.location || res.headers.Location);
+      if (res && [301, 302, 303, 307, 308].includes(res.status) && loc) {
+        let nextUrl;
+        try { nextUrl = new URL(String(loc), curUrl); } catch { break; }
+        if (nextUrl.protocol !== 'https:' || !allowedHost(nextUrl.hostname)) return null;
+        curUrl = nextUrl.toString();
+        continue;
+      }
+      break;
+    }
+    if (signal && signal.aborted) return null;
+    const cookieStr = formatCookieMap(cookies);
+    if (!cookieStr) return null;
+    // 2. 查当前用户 uid。
+    const ur = await httpsRequest(`https://${host}/koopage/api/user/detail`, {
+      method: 'GET',
+      headers: { Cookie: cookieStr, Accept: 'application/json' },
+      timeoutMs,
+      signal,
+      maxBytes: 256 * 1024,
+    });
+    if (!ur || ur.status !== 200) return null;
+    mergeSetCookies(cookies, ur.headers);
+    let uj;
+    try { uj = JSON.parse(ur.body); } catch { return null; }
+    const uid = String((uj && (uj.id || uj.userId || (uj.data && (uj.data.id || uj.data.userId)))) || '').trim();
+    if (!uid) return null;
+    if (signal && signal.aborted) return null;
+    // 3. 换 24h 接口 JWT。
+    const jr = await httpsRequest(`https://${host}/koopage/v1/app/api/accesstoken/jwt`, {
+      method: 'POST',
+      headers: { Cookie: formatCookieMap(cookies), 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ document_id: cfg.docId, is_share: true, is_template: false, extraction_code: cfg.code || '', is_published: false }),
+      timeoutMs,
+      signal,
+      maxBytes: 256 * 1024,
+    });
+    if (!jr || jr.status !== 200) return null;
+    let jj;
+    try { jj = JSON.parse(jr.body); } catch { return null; }
+    const token = String((jj && (jj.token || (jj.data && jj.data.token))) || '').trim();
+    if (!token) return null;
+    return { userId: uid, token, expiresAt: parseJwtExpMs(token, now() + DEFAULT_TOKEN_TTL_MS) };
+  } catch {
+    return null;
+  }
 }
 
 function defaultLoadWs() {
@@ -169,6 +294,7 @@ function createCloudDocsTransport({
   },
   findEdgeFn = findEdge,
   httpsGet = defaultHttpsGet,
+  httpsRequest = defaultHttpsRequest,
   WebSocketCtor = null,
   now = Date.now,
   timers = { setTimeout, clearTimeout },
@@ -184,12 +310,53 @@ function createCloudDocsTransport({
   verifySettleMs = VERIFY_SETTLE_MS,
   verifyWrite = true,
   failCooldownMs = FAIL_COOLDOWN_MS,
+  allowEdge = true,
+  edgeMinIntervalMs = 0,
+  edgeLimitFile = '',
+  borrowAuth = null,
 } = {}) {
   const tokenCache = new Map();   // cacheKey -> { userId, token, expiresAt }
   const cooldowns = new Map();    // cacheKey -> untilMs
+  const lastEdgeAt = new Map();   // cacheKey -> 最近一次真正拉起无头 Edge 的时刻（用于 24h 硬限频）
   const authInFlight = new Map(); // cacheKey -> { promise, waiters, ctl }
   const nextClockFloor = new Map(); // `${key}|${clientId}` -> 至少从此 clock 起跳，防重投复用同 (clientId, clock)
   let writes = new AbortController();
+
+  // 2026-12-10（包3#3 第二轮返工）：24 小时 Edge 限频时间戳落盘（只存纯数字 lastEdgeAt，不含任何凭据或文档信息），
+  // 防止重启 Hub 清零内存导致普通用户每次重启又拉起无头 Edge；系统时间回拨超过 1 分钟自动修复不锁死。
+  function loadPersistedEdgeAt() {
+    if (!edgeLimitFile) return 0;
+    try {
+      const raw = JSON.parse(fs.readFileSync(edgeLimitFile, 'utf8'));
+      const v = Number(raw && raw.lastEdgeAt);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch { return 0; }
+  }
+  function savePersistedEdgeAt(at) {
+    if (!edgeLimitFile) return;
+    try {
+      fs.mkdirSync(path.dirname(edgeLimitFile), { recursive: true });
+      writeFileAtomic(fs, edgeLimitFile, JSON.stringify({ lastEdgeAt: at }) + '\n');
+    } catch { /* 存不下时本次运行内仍按内存限频 */ }
+  }
+  let persistedEdgeAt = loadPersistedEdgeAt();
+  function isEdgeRateLimited(key) {
+    if (!(edgeMinIntervalMs > 0)) return false;
+    const t = now();
+    if (persistedEdgeAt > t + 60 * 1000) {
+      persistedEdgeAt = 0;
+      savePersistedEdgeAt(0);
+    }
+    const memAt = lastEdgeAt.get(key) || 0;
+    const prev = Math.max(memAt > t + 60 * 1000 ? 0 : memAt, persistedEdgeAt);
+    return prev > 0 && t - prev < edgeMinIntervalMs;
+  }
+  function recordEdgeLaunch(key) {
+    const at = now();
+    lastEdgeAt.set(key, at);
+    persistedEdgeAt = at;
+    savePersistedEdgeAt(at);
+  }
 
   const keyOf = cfg => `${cfg.host}|${cfg.docId}|${cfg.code || ''}`;
   const cleanCfg = raw => cleanPulseCloudDoc(raw, allowedHost !== undefined ? { allowedHost } : {});
@@ -198,6 +365,10 @@ function createCloudDocsTransport({
     const cfg = cleanCfg(rawCfg);
     if (!cfg) return;
     tokenCache.delete(keyOf(cfg));
+  }
+
+  function resetCooldown() {
+    cooldowns.clear();
   }
 
   function clearCache() {
@@ -209,7 +380,52 @@ function createCloudDocsTransport({
     writes = new AbortController();
   }
 
-  async function acquireAuth(cfg, { signal = null } = {}) {
+  function seedAuth(rawCfg, { userId = '', token = '', expiresAt = 0 } = {}) {
+    const cfg = cleanCfg(rawCfg);
+    if (!cfg || !userId || !token) return false;
+    const exp = Number(expiresAt) > 0 ? Number(expiresAt) : parseJwtExpMs(token, now() + DEFAULT_TOKEN_TTL_MS);
+    tokenCache.set(keyOf(cfg), { userId: String(userId), token: String(token), expiresAt: exp });
+    cooldowns.delete(keyOf(cfg));
+    return true;
+  }
+
+  function peekAuth(rawCfg) {
+    if (w3Paused()) return null;
+    const cfg = cleanCfg(rawCfg);
+    if (!cfg) return null;
+    const cached = tokenCache.get(keyOf(cfg));
+    if (!cached || now() + TOKEN_SKEW_MS >= cached.expiresAt) return null;
+    return { userId: cached.userId, token: cached.token, expiresAt: cached.expiresAt };
+  }
+
+  function hasCachedAuth(rawCfg) {
+    return !!peekAuth(rawCfg);
+  }
+
+  async function tryBorrowAuth(cfg, signal) {
+    if (typeof borrowAuth !== 'function' || w3Paused() || (signal && signal.aborted)) return null;
+    try {
+      const b = await borrowAuth(cfg, { signal });
+      if (!b || w3Paused() || (signal && signal.aborted)) return null;
+      if (b.userId && b.token) {
+        if (seedAuth(cfg, b)) {
+          const hit = tokenCache.get(keyOf(cfg));
+          return hit ? { ok: true, userId: hit.userId, token: hit.token, cached: false, borrowed: true } : null;
+        }
+        return null;
+      }
+      if (typeof b.cookies === 'string' && b.cookies.trim()) {
+        const ex = await exchangeJwtWithCookies(cfg, b.cookies, { httpsRequest, signal, timeoutMs: httpTimeoutMs, now });
+        if (ex && !w3Paused() && !(signal && signal.aborted) && seedAuth(cfg, ex)) {
+          const hit = tokenCache.get(keyOf(cfg));
+          return hit ? { ok: true, userId: hit.userId, token: hit.token, cached: false, borrowed: true } : null;
+        }
+      }
+    } catch { /* 借口令失败时静默回退 */ }
+    return null;
+  }
+
+  async function acquireAuth(cfg, { signal = null, allowEdge: callAllowEdge = allowEdge, skipBorrow = false } = {}) {
     if (w3Paused()) return { ok: false, paused: true, reason: '已退出 w3 登录，自动登录已暂停' };
     if (signal && signal.aborted) return { ok: false, aborted: true, reason: '已取消' };
     const key = keyOf(cfg);
@@ -217,8 +433,15 @@ function createCloudDocsTransport({
     if (cached && now() + TOKEN_SKEW_MS < cached.expiresAt) {
       return { ok: true, userId: cached.userId, token: cached.token, cached: true };
     }
-    const cd = cooldowns.get(key) || 0;
-    if (now() < cd) return { ok: false, reason: 'auth-cooldown' };
+    const canBorrow = !skipBorrow && typeof borrowAuth === 'function';
+    if (!canBorrow && !callAllowEdge) return { ok: false, reason: 'no-token' };
+    if (!canBorrow && isEdgeRateLimited(key)) {
+      return { ok: false, reason: 'no-token', rateLimited: true };
+    }
+    if (!canBorrow) {
+      const cd = cooldowns.get(key) || 0;
+      if (now() < cd) return { ok: false, reason: 'auth-cooldown' };
+    }
 
     let entry = authInFlight.get(key);
     if (!entry) {
@@ -228,10 +451,23 @@ function createCloudDocsTransport({
       authInFlight.set(key, entry);
       entry.promise = Promise.resolve().then(async () => {
         try {
+          if (canBorrow) {
+            const borrowed = await tryBorrowAuth(cfg, innerCtl.signal);
+            if (borrowed) return borrowed;
+            if (innerCtl.signal.aborted) return { ok: false, aborted: true, reason: '已取消' };
+            if (w3Paused()) return { ok: false, paused: true, reason: '已退出 w3 登录，自动登录已暂停' };
+          }
+          if (!callAllowEdge) return { ok: false, reason: 'no-token' };
+          if (isEdgeRateLimited(key)) {
+            return { ok: false, reason: 'no-token', rateLimited: true };
+          }
+          const cd = cooldowns.get(key) || 0;
+          if (now() < cd) return { ok: false, reason: 'auth-cooldown' };
           if (typeof findEdgeFn === 'function' && !findEdgeFn(env)) {
             cooldowns.set(key, now() + failCooldownMs);
             return { ok: false, reason: 'no-edge' };
           }
+          recordEdgeLaunch(key);
           const r = await runInEdge({
             url: `https://${cfg.host}/`,
             readyUrl: new RegExp('^https://' + escapeRegExp(cfg.host) + '/', 'i'),
@@ -256,12 +492,18 @@ function createCloudDocsTransport({
             return { ok: true, userId: v.userId, token: v.token, cached: false };
           }
           cooldowns.set(key, now() + failCooldownMs);
-          const reason = (v && v.error) || (r && r.error) || 'auth-failed';
-          return { ok: false, reason: String(reason).slice(0, 120) };
+          const detail = String((v && v.error) || (r && r.error) || 'auth-failed').slice(0, 120);
+          // 启用 24h 限频时，本周期唯一一次无头 Edge 已失败，标为 no-token 让上层立即可走机器人兜底。
+          return edgeMinIntervalMs > 0
+            ? { ok: false, reason: 'no-token', detail }
+            : { ok: false, reason: detail };
         } catch (e) {
           if (innerCtl.signal.aborted) return { ok: false, aborted: true, reason: '已取消' };
           cooldowns.set(key, now() + failCooldownMs);
-          return { ok: false, reason: String((e && e.message) || e || 'auth-error').slice(0, 120) };
+          const detail = String((e && e.message) || e || 'auth-error').slice(0, 120);
+          return edgeMinIntervalMs > 0
+            ? { ok: false, reason: 'no-token', detail }
+            : { ok: false, reason: detail };
         } finally {
           if (authInFlight.get(key) === entry) authInFlight.delete(key);
         }
@@ -331,17 +573,20 @@ function createCloudDocsTransport({
     }
   }
 
-  async function readSheet(rawCloudDoc, { signal = null } = {}) {
+  async function readSheet(rawCloudDoc, { signal = null, allowEdge: callAllowEdge = allowEdge } = {}) {
     const cfg = cleanCfg(rawCloudDoc);
     if (!cfg) return { ok: false, reason: 'bad-clouddoc-config' };
     if (!cfg.appId) return { ok: false, reason: 'missing-app-id' };
+    let skipBorrow = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const auth = await acquireAuth(cfg, { signal });
+      const auth = await acquireAuth(cfg, { signal, allowEdge: callAllowEdge, skipBorrow });
       if (!auth.ok) return { ok: false, aborted: !!auth.aborted, reason: auth.reason || 'auth-failed' };
       const r = await fetchWorksheetOnce(cfg, auth, { signal });
       if (r.ok || r.aborted) return r;
       if (r.authFailed && attempt === 0) {
         invalidate(cfg);
+        skipBorrow = !!auth.borrowed;
+        if (!callAllowEdge && (skipBorrow || typeof borrowAuth !== 'function')) return { ok: false, reason: 'no-token' };
         continue;
       }
       return r;
@@ -516,7 +761,7 @@ function createCloudDocsTransport({
     });
   }
 
-  async function writePulse(pulse, rawCloudDoc, { signal = null, now: nowFn = now } = {}) {
+  async function writePulse(pulse, rawCloudDoc, { signal = null, now: nowFn = now, allowEdge: callAllowEdge = allowEdge } = {}) {
     signal = signal ? AbortSignal.any([signal, writes.signal]) : writes.signal;
     const cfg = cleanCfg(rawCloudDoc);
     if (!cfg) return { ok: false, reason: 'bad-clouddoc-config' };
@@ -528,14 +773,20 @@ function createCloudDocsTransport({
     const fixedClientId = deriveClientId(pulse.iid);
     const floorKey = `${keyOf(cfg)}|${fixedClientId}`;
 
+    let skipBorrow = false;
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const auth = await acquireAuth(cfg, { signal });
+      const auth = await acquireAuth(cfg, { signal, allowEdge: callAllowEdge, skipBorrow });
       if (!auth.ok) return { ok: false, aborted: !!auth.aborted, reason: auth.reason || 'auth-failed' };
 
       const snap = await fetchWorksheetOnce(cfg, auth, { signal });
       if (!snap.ok) {
         if (snap.aborted) return snap;
-        if (snap.authFailed && attempt === 0) { invalidate(cfg); continue; }
+        if (snap.authFailed && attempt === 0) {
+          invalidate(cfg);
+          skipBorrow = !!auth.borrowed;
+          if (!callAllowEdge && (skipBorrow || typeof borrowAuth !== 'function')) return { ok: false, reason: 'no-token' };
+          continue;
+        }
         return snap;
       }
 
@@ -579,7 +830,12 @@ function createCloudDocsTransport({
       });
       if (!wr.ok) {
         if (wr.aborted) return wr;
-        if (wr.authFailed && attempt === 0) { invalidate(cfg); continue; }
+        if (wr.authFailed && attempt === 0) {
+          invalidate(cfg);
+          skipBorrow = !!auth.borrowed;
+          if (!callAllowEdge && (skipBorrow || typeof borrowAuth !== 'function')) return { ok: false, reason: 'no-token' };
+          continue;
+        }
         return wr;
       }
       if (wr.built && Number.isSafeInteger(wr.built.clock)) {
@@ -608,10 +864,16 @@ function createCloudDocsTransport({
 
   return {
     acquireAuth,
+    seedAuth,
+    peekAuth,
+    hasCachedAuth,
     readSheet,
     writePulse,
     invalidate,
+    resetCooldown,
     clearCache,
+    allowEdge: () => !!allowEdge,
+    edgeMinIntervalMs: () => Number(edgeMinIntervalMs) || 0,
     _cacheSize: () => tokenCache.size,
   };
 }
@@ -619,9 +881,11 @@ function createCloudDocsTransport({
 module.exports = {
   createCloudDocsTransport,
   DEFAULT_TOKEN_TTL_MS,
+  EDGE_DAILY_LIMIT_MS,
   TOKEN_SKEW_MS,
   FAIL_COOLDOWN_MS,
   parseJwtExpMs,
   buildJwtAcquireScript,
+  exchangeJwtWithCookies,
   tlsOptions,
 };

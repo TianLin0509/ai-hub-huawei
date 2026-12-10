@@ -25,7 +25,8 @@ class WeclawFetch {
   constructor(opts = {}) {
     this.fetchImpl = opts.fetchImpl || ((...a) => fetch(...a));
     this.now = opts.now || (() => Date.now());
-    this.installed = opts.installed || (() => !!link.findInstall());
+    this.dataDir = typeof opts.dataDir === 'string' ? opts.dataDir : '';
+    this.installed = opts.installed || (() => !!link.findInstall(this.dataDir ? { dataDir: this.dataDir } : undefined));
     this.bases = opts.bases || (process.env.AI_HUB_WECLAW_BASE ? [String(process.env.AI_HUB_WECLAW_BASE).replace(/\/+$/, '')] : BASES);
     this.healthTimeoutMs = opts.healthTimeoutMs ?? HEALTH_TIMEOUT_MS;
     this.healthCacheMs = opts.healthCacheMs ?? HEALTH_CACHE_MS;
@@ -153,7 +154,11 @@ class WeclawFetch {
 }
 
 let shared = null;
-function sharedWeclawFetch() { return shared || (shared = new WeclawFetch()); }
+function sharedWeclawFetch(opts = {}) {
+  if (!shared) shared = new WeclawFetch(opts);
+  else if (opts && typeof opts.dataDir === 'string' && opts.dataDir && !shared.dataDir) shared.dataDir = opts.dataDir;
+  return shared;
+}
 
 // ---------------------------------------------------------------- 渲染后的 HTML → 论坛抽取用的「抓取结果」
 

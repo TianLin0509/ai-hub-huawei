@@ -588,7 +588,7 @@ function createSquare({
       try { await ipcRenderer.invoke('hub-pet:set-settings', { focus: false }); } catch { /* 静默 */ }
       const r = await invoke('set-live-prefs', { manualStatus: '' });
       if (r && r.ok) {
-        prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+        prefs = { shareStatus: r.shareStatus === true, receiveGreets: r.receiveGreets === true, manualStatus: r.manualStatus || '' };
         if (typeof r.myStatus === 'string') myStatus = r.myStatus;
       }
       syncScene(true);
@@ -600,7 +600,7 @@ function createSquare({
     try { await ipcRenderer.invoke('hub-pet:set-settings', { focus: true }); } catch { /* 静默 */ }
     const r = await invoke('set-live-prefs', { shareStatus: true, manualStatus: 'focus' });
     if (r && r.ok) {
-      prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+      prefs = { shareStatus: r.shareStatus === true, receiveGreets: r.receiveGreets === true, manualStatus: r.manualStatus || '' };
       if (typeof r.myStatus === 'string') myStatus = r.myStatus;
     }
     syncScene(true);
@@ -920,7 +920,7 @@ function createSquare({
     const searchAll = skillCloud.enabled ? '<button class="sq-mini-btn ghost" data-sq-act="skgosearch">搜索全库</button>' : '';
     return head + packHtml + view.items.map(skillCardHtml).join('') + (more || searchAll ? `<div class="sq-sk-more">${more}${searchAll}</div>` : '');
   }
-  let prefs = { shareStatus: true, receiveGreets: true, manualStatus: '' };
+  let prefs = { shareStatus: false, receiveGreets: false, manualStatus: '' };
   let myStatus = '';
   let autoStatus = '';
   let autoReason = '';
@@ -1012,8 +1012,8 @@ function createSquare({
       if (Number.isFinite(Number(res.unseenCount))) unseenCount = Number(res.unseenCount);
       if (res.prefs && typeof res.prefs === 'object') {
         prefs = {
-          shareStatus: res.prefs.shareStatus !== false,
-          receiveGreets: res.prefs.receiveGreets !== false,
+          shareStatus: res.prefs.shareStatus === true,
+          receiveGreets: res.prefs.receiveGreets === true,
           manualStatus: res.prefs.manualStatus || '',
         };
       }
@@ -1288,7 +1288,7 @@ function createSquare({
             <small>手动选择后保持 2 小时，随时可恢复</small>
             <div class="sq-st-prefs">
               <label class="sq-pref-inline"><input type="checkbox" data-sq-pref="shareStatus"${prefs.shareStatus ? ' checked' : ''}><span>对外展示我的实时状态</span></label>
-              <label class="sq-pref-inline"><input type="checkbox" data-sq-pref="receiveGreets"${prefs.receiveGreets ? ' checked' : ''}><span>接收同事的轻问候</span></label>
+              <label class="sq-pref-inline"><input type="checkbox" data-sq-pref="receiveGreets"${prefs.receiveGreets ? ' checked' : ''}><span>收到轻问候时弹卡片提醒</span></label>
             </div>
           </div>`;
       }
@@ -1566,10 +1566,10 @@ function createSquare({
     if (setStBtn) {
       e.stopPropagation();
       const val = setStBtn.dataset.sqSetstatus || '';
-      const patch = val ? { shareStatus: true, manualStatus: val } : { manualStatus: '' };
+      const patch = val ? { shareStatus: true, manualStatus: val } : { shareStatus: true, manualStatus: '' };
       const r = await invoke('set-live-prefs', patch);
       if (r && r.ok) {
-        prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+        prefs = { shareStatus: r.shareStatus === true, receiveGreets: r.receiveGreets === true, manualStatus: r.manualStatus || '' };
         if (typeof r.myStatus === 'string') myStatus = r.myStatus;
         if (typeof r.autoStatus === 'string') autoStatus = r.autoStatus;
         if (typeof r.autoReason === 'string') autoReason = r.autoReason;
@@ -1754,14 +1754,14 @@ function createSquare({
     const val = !!chk.checked;
     const r = await invoke('set-live-prefs', { [key]: val });
     if (r && r.ok) {
-      prefs = { shareStatus: r.shareStatus !== false, receiveGreets: r.receiveGreets !== false, manualStatus: r.manualStatus || '' };
+      prefs = { shareStatus: r.shareStatus === true, receiveGreets: r.receiveGreets === true, manualStatus: r.manualStatus || '' };
       if (typeof r.myStatus === 'string') myStatus = r.myStatus;
       if (typeof r.autoStatus === 'string') autoStatus = r.autoStatus;
       if (typeof r.autoReason === 'string') autoReason = r.autoReason;
       syncScene();
       toast?.(key === 'shareStatus'
         ? (val ? '已开启对外展示你的实时状态' : '已隐藏你的实时状态')
-        : (val ? '已开启接收广场轻问候' : '已关闭接收广场轻问候'));
+        : (val ? '已开启轻问候卡片提醒' : '已改为仅侧栏红点提醒轻问候'));
     }
   });
 
@@ -1861,8 +1861,8 @@ function createSquare({
     const prevSt = effectiveMyStatus();
     if (payload.prefs && typeof payload.prefs === 'object') {
       prefs = {
-        shareStatus: payload.prefs.shareStatus !== false,
-        receiveGreets: payload.prefs.receiveGreets !== false,
+        shareStatus: payload.prefs.shareStatus === true,
+        receiveGreets: payload.prefs.receiveGreets === true,
         manualStatus: payload.prefs.manualStatus || '',
       };
     }

@@ -1853,6 +1853,11 @@ function createGroupChatDispatcher(deps) {
         }
         sessionManager.writeToSession(sid, INTERRUPT_KEY);
         signaled.push(sid);
+        // 终端里按 Esc 打断后往往不发收尾钩子，回合标记会一直留在「在跑」：下一次发送前清残留时，
+        // 两次 Esc 被当成会打断回合而跳过，停止后放回输入框的整段任务就清不掉（#1419，Issue #928）。这里记成中止；
+        // 若 CLI 其实还没停稳，屏幕上的 Running 行仍会拦住清残留的 Esc。
+        try { sessionManager.noteAgentTurnFinished?.(sid, { abortedAt: Date.now(), message: 'groupchat-interrupt' }); }
+        catch (e) { warn('[groupchat] interrupt turn bookkeeping threw:', e && e.message); }
         for (let i = 1; repeat && i < INTERRUPT_KEY_REPEAT; i += 1) {
           const t = setTimeout(() => {
             try { sessionManager.writeToSession(sid, INTERRUPT_KEY); }

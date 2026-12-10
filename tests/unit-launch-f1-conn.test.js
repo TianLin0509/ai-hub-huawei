@@ -43,7 +43,7 @@ function button(act, id) {
   b.closest = () => b;
   return b;
 }
-function setup({ handlers = {}, claimAvailable = true, sources, gateway } = {}) {
+function setup({ handlers = {}, claimAvailable = true, sources, gateway, extra = {} } = {}) {
   // 主进程状态：任何返回里带 gateway 的调用（领取、保存）都更新它，之后的 api-gateway:get 读到新值。
   const cur = { gw: gateway || { keySet: false, baseURL: GW, models: [], model: '' } };
   const base = {
@@ -61,7 +61,7 @@ function setup({ handlers = {}, claimAvailable = true, sources, gateway } = {}) 
   const toasts = [], picked = [], statuses = [], sites = [];
   const claimUi = { ...realClaim, claimAvailable: () => claimAvailable, openSite: () => sites.push(1) };
   const view = createConnView({ document: { activeElement: null, defaultView: {} }, ipcRenderer: ipc, escapeHtml: null,
-    toast: t => toasts.push(t), onPicked: p => picked.push(p), onStatus: s => statuses.push(s), claimUi, defaultBaseURL: DEFAULT_BASE_URL });
+    toast: t => toasts.push(t), onPicked: p => picked.push(p), onStatus: s => statuses.push(s), claimUi, defaultBaseURL: DEFAULT_BASE_URL, ...extra });
   view.mount(host);
   const click = (act, id) => { const b = button(act, id); host.handlers.click({ target: b }); return b; };
   return { ipc, host, view, toasts, picked, statuses, sites, click };
@@ -452,4 +452,24 @@ test('识别不出 Key：说人话 + 重新粘贴 / 看示例，点「看示例�
   t.click('examples');
   assert.match(t.host.innerHTML, /它会识别出：/);
   assert.equal(t.ipc.count('api-gateway:save') + t.ipc.count('api-sources:add'), 0);
+});
+
+test('粘贴示例（复审 P2-2）：展开着切界面语言，示例原文跟着换；切完再打开也是新语言', async () => {
+  let lang = 'zh'; const subs = [];
+  const t = setup({ extra: { uiLang: () => lang, onLangChange: fn => { subs.push(fn); return () => {}; } } });
+  await t.view.open(); await settle();
+  assert.equal(subs.length, 0); // 没点过示例：不挂语言监听
+  t.click('examples');
+  assert.match(t.host.innerHTML, /各位好，部门 API 已开通/);
+  assert.equal(subs.length, 1);
+  lang = 'en'; subs[0]();
+  assert.match(t.host.innerHTML, /Hi all, the department API is ready/);
+  assert.match(t.host.innerHTML, /sk-…1234/);
+  t.view.close(); lang = 'zh';
+  subs[0](); // 关着时不重画
+  assert.match(t.host.innerHTML, /Hi all/);
+  await t.view.open(); await settle();
+  assert.match(t.host.innerHTML, /各位好，部门 API 已开通/);
+  t.click('ex-pick', 'env'); t.click('ex-pick', 'notice');
+  assert.equal(subs.length, 1); // 只挂一次
 });

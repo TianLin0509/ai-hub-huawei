@@ -33,6 +33,8 @@ const { KIND_LABELS, ALL_AI_KINDS } = require('../core/ai-kinds.js');
 const helpAskUi = require('./help-ask-ui.js');
 // 底栏「用户群」入口（r46）：2026-11-28 起统一包（内源只在公司内网分发）也带上，宣传片片尾的一键进群靠它
 const welinkUserGroups = require('./welink-user-groups.js');
+// 底栏「新手指引」（2026-12-10）：在「问问 Hub」左边，弹窗列出稼先上的上手攻略（renderer/guide-blogs-ui.js）。
+const guideBlogsUi = require('./guide-blogs-ui.js');
 // 底栏「分享」（2026-12-09）：在「用户群」右边，一键复制下载链接和用户群二维码（renderer/hub-share.js）
 const hubShareUi = require('./hub-share.js');
 const { sessionDisplayTitle } = require('../core/session-title-guards.js');
@@ -743,7 +745,7 @@ function _sessionWarningText(session) {
     // 底栏「☆ 关注内源」（renderer/footer-openx-follow.js）：只在公司版且没关注过时出现，关注后 2.5 秒收起。
     let followButton = '';
     try { followButton = typeof window !== 'undefined' && window.__hubFooterFollow ? require('./footer-openx-follow.js').buttonHtml(window.__hubFooterFollow.view(), escapeHtml) : ''; } catch { followButton = ''; }
-    const networkInner = `${followButton}${updateButton}${netButton}<span class="strip-sep strip-sep-tools" aria-hidden="true"></span>${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}${hubShareUi.shareButtonHtml()}`;
+    const networkInner = `${followButton}${updateButton}${netButton}<span class="strip-sep strip-sep-tools" aria-hidden="true"></span>${guideBlogsUi.guideButtonHtml()}${helpAskUi.helpAskButtonHtml()}${welinkUserGroups ? welinkUserGroups.userGroupsButtonHtml() : ''}${hubShareUi.shareButtonHtml()}`;
     const networkHtml = `<div class="strip-network">${networkInner}</div>`;
 
     const parts = { resources: resourcesHtml, sessions: sessionsHtml, network: networkInner };

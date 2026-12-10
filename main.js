@@ -1998,8 +1998,9 @@ function createWindow() {
         // 蒸馏自己（2026-11-28）：勾了「应用到桌宠」才有内容；模块不在或出错时当作没应用。
         getSelfLike: () => { try { return require('./main/self-distill-service').forTargetCurrent?.('pet') ?? null; } catch { return null; } },
         // 2026-12-09 实时工作状态联动：桌宠跟随编码/写文档/做 PPT 陪干活、开会软件自动静音、右键菜单与广场双向同步状态。
-        getLiveStatus: () => { try { return communityServiceRef?.getLiveStatusInfo?.() || null; } catch { return null; } },
+        getLiveStatus: () => { try { communityServiceRef?.syncLiveWatch?.(); return communityServiceRef?.getLiveStatusInfo?.() || null; } catch { return null; } },
         setLiveStatus: st => { try { return communityServiceRef?.setManualStatus?.(st); } catch { return null; } },
+        onEnabledChange: () => { try { communityServiceRef?.syncLiveWatch?.(); } catch (_) {} },
         onPetted: () => { try { profileController?.notePet(); } catch { /* 个人页没启动 */ } },
         isAssistantBusy: () => {
           for (const s of sessionManager.sessions.values()) {
@@ -3468,7 +3469,7 @@ console.log(`[low-overhead] 判定=${optionalFeatures.installKind()} 低开销�
 // 关窗口最小化到托盘（2026-11-12）：开关也放「可选功能」，默认关。
 var trayController = null;
 // 社区统计（2026-11-24，main/community-service.js）：发送端与收件机本机的存储，下面建好后填进来。
-var communityServiceRef = null, communityHostRef = null, communityCrewRef = null, communityBoardAbort = () => {};
+var communityServiceRef = null, communityHostRef = null, communityCrewRef = null, communityBoardAbort = () => {}, cloudDocsCollectorTransportRef = null;
 // 对话结果计数（2026-12-09 D2，core/turn-outcome.js）：挂在已有的发出 / 收尾 / 失败事件上 +1，记进社区诊断计数（只有固定词和次数）。
 var turnOutcomeRef = null;
 function turnOutcome() {
@@ -3638,6 +3639,7 @@ async function applyOptionalFeature(id, on) {
     } else if (id === 'pet') {
       if (!hubPetController) throw new Error('这个版本没有桌宠');
       hubPetController.setSettings({ enabled: on });
+      communityServiceRef?.syncLiveWatch?.();
     } else if (id === 'assistant' && companyAssistantService) {
       if (!on && !companyAssistantService.canPause()) throw new Error('有会议正在采集，先在助理页结束会议再关');
       optionalFeatures.set('assistant', on);
@@ -3645,13 +3647,16 @@ async function applyOptionalFeature(id, on) {
     } else if (id === 'forum' && companyForumService) {
       optionalFeatures.set('forum', on);
       if (on) companyForumService.start(); else companyForumService.close();
+      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'attendance' && companyAttendanceService) {
       optionalFeatures.set('attendance', on);
       if (on) companyAttendanceService.start(); else companyAttendanceService.close();
+      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'w3' && companyW3Service) {
       optionalFeatures.set('w3', on);
       // 刚开启就取一次，用户不用等到下一个时刻才看到内容。
       if (on) { companyW3Service.start(); void companyW3Service.sync({ reason: 'enable' }).catch(() => {}); } else companyW3Service.close();
+      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'rooms' && companyAssistantService?.rooms) {
       const rooms = companyAssistantService.rooms;
       if (!on) { const why = rooms.offBlocker(); if (why) throw new Error(why); }
@@ -3662,6 +3667,7 @@ async function applyOptionalFeature(id, on) {
         catch (error) { rooms.setEnabled(true); rooms.start(); throw new Error('会议室组件没能结束，开关保持开启：' + error.message); }
         optionalFeatures.set('rooms', false);
       }
+      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'tray' && trayController) {
       optionalFeatures.set('tray', on);
       trayController.sync();
@@ -3669,10 +3675,12 @@ async function applyOptionalFeature(id, on) {
       optionalFeatures.set('multiOpen', on);
     } else if (id === 'oneboxWrite' && oneboxMcp) {
       optionalFeatures.set('oneboxWrite', on);
+      w3LoginCenter?.refreshSilentSchedule?.();
     } else if (id === 'community' && communityServiceRef) {
       // 关掉立即停发并关闭团队直连端口；打开后首次心跳仍随机等 2–6 分钟。
       optionalFeatures.set('community', on);
       communityServiceRef.client.setEnabled(on);
+      communityServiceRef.syncLiveWatch?.();
       void communityCrewRef?.setEnabled?.(on);
     } else throw new Error('这个版本没有这项功能');
 }
@@ -4067,6 +4075,9 @@ try {
 // 员工助手 Beta（2026-11-26）：一键把 HUB-H 公司模型接进员工助手（WeClaw Desktop），端口变了自动重写配置。只在公司版、Windows 上有。
 let weclawLinkService = null;
 try {
+  if (process.platform === 'win32') {
+    require('./core/weclaw-link').setInstallCacheDir(getHubDataDir());
+  }
   if (getHubConfig().companyCli === true && process.platform === 'win32') {
     const companyModelProxy = require('./core/company-model-proxy');
     weclawLinkService = new (require('./main/weclaw-link-service').WeclawLinkService)({
@@ -4088,7 +4099,7 @@ function companyWeclawFetch(testEnvKey) {
   if (testEnvKey && process.env[testEnvKey] && !process.env.AI_HUB_WECLAW_BASE) return null;
   // 隔离测试（自带数据目录）默认不碰本机真实的员工助手（免得真去代办 WeLink 登录）；要测就显式给 AI_HUB_WECLAW_BASE 指到替身。
   if (process.env.CLAUDE_HUB_DATA_DIR && !process.env.AI_HUB_WECLAW_BASE) return null;
-  try { return require('./core/weclaw-fetch').sharedWeclawFetch(); } catch { return null; }
+  try { return require('./core/weclaw-fetch').sharedWeclawFetch({ dataDir: getHubDataDir() }); } catch { return null; }
 }
 // 公司版「帖子」（原「论坛」，2026-10-18；2026-11-12 加公司发文）：每天同步公司发文、稼先社区、心声社区并附 AI 摘要，数据只留在本机 Hub 数据目录。
 // 只在公司版启用（core/company-forum/gate.js）。取数用 Hub 自己的隐藏浏览器窗口（main/company-forum-browser.js）。
@@ -4211,6 +4222,17 @@ try {
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
       testHooks: w3TestHooks,
       portalUrl: () => w3PortalUrl(),
+      // 2026-12-10（包3#4）：没有任何用 w3 的后台/可选功能（门户待办、帖子、考勤、会议室、OneBox 写入、网关免费 key 自动签到）开着时不排后台复核定时器；
+      // 交互按需功能（w3_reader / onebox 只读 / 内源提交与关注 / 胶囊点开检查）不受影响。
+      hasActiveConsumer: () => {
+        if (optionalFeatures.get('w3') || optionalFeatures.get('forum') || optionalFeatures.get('attendance')
+          || optionalFeatures.get('rooms') || optionalFeatures.get('oneboxWrite')) return true;
+        try {
+          if (require('./core/token-free-source').hasFreeSourceOnDisk(w3DataDir)
+            && require('./main/ascend-daily-checkin').shouldStart(w3DataDir)) return true;
+        } catch { /* 读不到就不算 */ }
+        return false;
+      },
       // 面板内源行：待补记数与是否正在补记（只读记账器诊断，不改口径）。
       openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
       // 默认浏览器回传登录（2026-12-09）：只允许打开本次的本机回调地址——http、localhost.<当前门户的公司域>、1024–65535 端口、
@@ -4224,6 +4246,7 @@ try {
         const rec = appUpdateControllerRef?.openxRecorder;
         if (rec && (rec.diagnostics?.().pendingCount || 0) > 0) { rec.resetEdgeCooldown?.(); void rec.resumePending({ delayMs: 0, acquire: true }); }
       } catch { /* 下一轮定时会再补 */ }
+      try { communityServiceRef?.cloudDocsTransport?.resetCooldown?.(); } catch { /* 社区未启 */ }
     });
     w3LoginCenter.on('logout', () => communityServiceRef?.cloudDocsTransport?.clearCache());
     // 只在签到调度已经建了时（本机有免费 key）才看一眼，不为此加载或新建调度。
@@ -5983,7 +6006,7 @@ function getAscendCheckin() {
   try {
     ascendCheckinRef = require('./main/ascend-daily-checkin').createAscendCheckin({
       dataDir: getHubDataDir(), logger: console,
-      onChange: () => { try { tokenChannelsIpc?.changed(); } catch { /* 窗口不在 */ } },
+      onChange: () => { try { tokenChannelsIpc?.changed(); } catch { /* 窗口不在 */ } try { w3LoginCenter?.refreshSilentSchedule?.(); } catch { /* 未启用 */ } },
     });
   } catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
   return ascendCheckinRef;
@@ -6264,6 +6287,25 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           isEnabled: () => optionalFeatures.get('community'),
           setEnabledFlag: on => applyOptionalFeature('community', on).then(() => broadcastOptionalFeatures()),
           getHost: () => communityHostRef, onHostPaused: paused => communityBoardAbort(!!paused), sendToRenderer,
+          borrowCloudDocsAuth: async cfg => {
+            if (!cfg || !cfg.host) return null;
+            try {
+              const direct = cloudDocsCollectorTransportRef?.peekAuth?.(cfg);
+              if (direct && direct.userId && direct.token) return direct;
+            } catch { /* 继续下一来源 */ }
+            try {
+              const w3Cookies = w3LoginCenter?.peekSsoCookiesForHost?.(cfg.host);
+              if (w3Cookies) return { cookies: w3Cookies };
+            } catch { /* 继续下一来源 */ }
+            try {
+              if (!w3LoginCenter?.isPaused?.()) {
+                const jar = oneboxMcp?.client?._auth?.jar;
+                const obCookies = jar && typeof jar.forHost === 'function' ? jar.forHost(cfg.host) : '';
+                if (obCookies) return { cookies: obCookies };
+              }
+            } catch { /* 借不到走兜底 */ }
+            return null;
+          },
           // 2026-12-09 广场 v2 实时状态识别：结合会议 / 专注 / AI Hub 会话 / 前台应用进程名（绝不读窗口标题或内容），仅产出固定枚举。
           getLiveStatus: () => {
             try {
@@ -6308,17 +6350,20 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           },
           onLiveStatusChange: () => { try { hubPetController?.refreshLiveStatus?.(); } catch { /* 桌宠未就绪 */ } },
           onGreetNotice: notice => { try { require('./core/company-assistant/notice-bus').noticeBus().publish(notice); } catch { /* 通知总线未就绪 */ } },
+          fgAppWatch,
+          isPetEnabled: () => !!hubPetController?.getSettings?.().enabled,
+          // 桌宠开启时自带开会软件自动静音与跟着干活（不依赖 shareStatus）；桌宠关闭时为 false。
+          isPetUsingFg: () => { const s = hubPetController?.getSettings?.(); return !!(s && s.enabled); },
           liveStatusPollMs: isIsolatedHub() ? 0 : 15 * 1000,
           // AI_HUB_COMMUNITY_PULSE_MS 只供隔离 E2E 缩短首次与之后的间隔；正式实例忽略。
           clientOptions: {
             ...(isIsolatedHub() && Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) > 0
               ? { firstDelayMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS), periodMs: Number(process.env.AI_HUB_COMMUNITY_PULSE_MS) } : {}),
-            ...(isIsolatedHub() ? {} : { inboxPollMs: 3 * 60 * 1000 }),
+            ...(isIsolatedHub() ? {} : { inboxPollMs: 30 * 60 * 1000 }),
           } });
         communityServiceRef.registerIpc(ipcMain);
         app.whenReady().then(() => {
           communityServiceRef.start();
-          if (fgAppWatch && (optionalFeatures.get('community') || hubPetController?.getSettings?.().enabled)) fgAppWatch.start();
         }).catch(() => {});
         app.on('will-quit', () => {
           fgAppWatch?.stop();
@@ -6488,9 +6533,9 @@ try {
   skillPlazaService = new (require('./core/skill-plaza/service').SkillPlazaService)({
     dataDir: getHubDataDir(), homeDir: capabilityService.homeDir,
     findInstall: () => (process.env.CLAUDE_HUB_HOME_DIR ? process.env.CLAUDE_HUB_SKILL_PLAZA_WECLAW === '1'
-      : require('./core/weclaw-link').findInstall()),
+      : require('./core/weclaw-link').findInstall({ dataDir: getHubDataDir() })),
     // 默认位置找不到时逐级查卸载登记、协议登记、运行中的进程；隔离测试里不查本机真实登记
-    locateInstall: opts => (process.env.CLAUDE_HUB_HOME_DIR ? Promise.resolve({ file: '' }) : require('./core/weclaw-link').locateInstall(opts)),
+    locateInstall: opts => (process.env.CLAUDE_HUB_HOME_DIR ? Promise.resolve({ file: '' }) : require('./core/weclaw-link').locateInstall({ dataDir: getHubDataDir(), ...(opts || {}) })),
     catalog: refresh => capabilityService.catalog(refresh),
     // 导入、移除改了技能目录：清掉「资源 → 工具」的能力目录缓存（与 codeagent-market 安装后的做法相同）。
     invalidateCatalog: () => { capabilityService.cache = null; capabilityService.catalogGeneration++; },

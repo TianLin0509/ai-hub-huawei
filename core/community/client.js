@@ -18,7 +18,7 @@ const FIRST_MIN_MS = 2 * 60 * 1000;
 const FIRST_SPAN_MS = 4 * 60 * 1000;
 const PERIOD_MS = 60 * 60 * 1000;
 const STATUS_DEBOUNCE_MS = 45 * 1000;
-const INBOX_POLL_MS = 3 * 60 * 1000;
+const INBOX_POLL_MS = 30 * 60 * 1000;
 const JITTER_MS = 5 * 60 * 1000;
 const BOARD_TTL_MS = 10 * 60 * 1000;
 // 磁盘上的旧榜单超过 2 小时就标 stale（在线数可能已经不准）。
@@ -93,7 +93,7 @@ function createCommunityClient({
   const uplinked = () => !!((cloudDocUplink && cloudDocKnown && typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent())
     || (webhookUplink && hooksKnown && typeof webhookUplink.hasSent === 'function' && webhookUplink.hasSent()));
   const cloudDocReady = () => !!(cloudDocUplink && cloudDocKnown
-    && !(typeof cloudDocUplink.status === 'function' && cloudDocUplink.status()?.reason === 'no-edge'));
+    && !(typeof cloudDocUplink.status === 'function' && ['no-edge', 'no-token'].includes(cloudDocUplink.status()?.reason)));
   const uplinkReady = () => !!(cloudDocReady() || (webhookUplink && hooksKnown));
   const safePayload = () => {
     try { const p = typeof buildPayload === 'function' ? buildPayload() : null; return p && typeof p === 'object' ? p : null; } catch { return null; }
@@ -223,7 +223,6 @@ function createCommunityClient({
   }
   // 远程刹车：心跳回复和榜单回复里的 pause:true 一样处理——本次运行内停发、清掉定时器并中止在途请求（审查 P1/P2）。
   // 绿区心跳上行：只在判定隔离、内源通畅时尝试；优先走云文档表格上行，
-  // 若云文档从未成功且连续失败 >=3 次或本机无 Edge，自动回退兼容群机器人；节流与退避在上行器内。不抛错。
   async function uplink(my, payload, { pulseCloudDoc = null, pulseWebhooks = [] } = {}, myDirect = directSeq) {
     if (!stillWanted(my) || myDirect !== directSeq) return null;
     const withPendingGreets = p => (pendingGreets.length ? { ...p, gr: pendingGreets.slice(0, 5) } : p);
@@ -233,9 +232,11 @@ function createCommunityClient({
       try { res = await cloudDocUplink.maybeSend(withPendingGreets(payload), pulseCloudDoc); } catch (e) { res = { sent: false, reason: (e && e.message) || 'error' }; }
       if (res && res.sent) return clearSentGreets(res);
       const st = typeof cloudDocUplink.status === 'function' ? cloudDocUplink.status() : null;
-      const cdSent = typeof cloudDocUplink.hasSent === 'function' && cloudDocUplink.hasSent();
-      const canFallback = !cdSent && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my) && myDirect === directSeq
-        && st && (st.fails >= 3 || st.reason === 'no-edge');
+      const cdSkippedNormal = !!(res && (res.reason === 'not-due' || res.reason === 'aborted' || res.reason === 'disabled'));
+      const cdUnavailableThisRun = !!st && st.ok !== true
+        && (st.reason === 'no-token' || st.reason === 'no-edge' || st.fails >= 3);
+      const canFallback = !cdSkippedNormal && cdUnavailableThisRun
+        && webhookUplink && pulseWebhooks.length > 0 && stillWanted(my) && myDirect === directSeq;
       if (canFallback) {
         try { return clearSentGreets(await webhookUplink.maybeSend(withPendingGreets(payload), pulseWebhooks)); } catch (e) { return { sent: false, reason: (e && e.message) || 'error' }; }
       }

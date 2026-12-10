@@ -45,7 +45,13 @@ test('示例只有假数据：地址只用 example.com，不含部门网关域�
       assert.ok(!text.toLowerCase().includes(GW_HOST.toLowerCase()));
       assert.doesNotMatch(text, PROVIDER_KEY);
       for (const m of text.matchAll(/https?:\/\/([^/\s"']+)/g)) assert.match(m[1], /(^|\.)example\.com$/, `非示例域名：${m[1]}`);
-      for (const k of text.match(/\bsk-[A-Za-z0-9_-]+/g) || []) assert.match(k, /^sk-x+[0-9a-f]{4}$/, `不像占位的 Key：${k}`);
+      for (const k of text.match(/\bsk-[A-Za-z0-9_-]+/g) || []) {
+        assert.match(k, /^sk-x+[0-9a-f]{4}$/, `不像占位的 Key：${k}`);
+        // 复审 P2-1：sk- 后正好 12 位——够识别下限，又低于仓库里密钥识别 / 脱敏规则的 16、20、24 位门槛
+        assert.equal(k.length - 3, 12, `示例 Key 长度：${k}`);
+      }
+      assert.doesNotMatch(text, /\bsk-[A-Za-z0-9_-]{16,}/); // secret-guard 等 ≥16 位规则
+      assert.doesNotMatch(text, /\bsk-[A-Za-z0-9_-]{20,200}\b/); // api-gateway-detect
     }
   }
 });

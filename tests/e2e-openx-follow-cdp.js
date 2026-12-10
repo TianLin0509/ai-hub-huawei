@@ -104,17 +104,22 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.__hubFeedback && !!window.__featureSurvey', 'feedback + survey ready');
 
-    // 1. 一键反馈：默认勾选；关注接口失败不影响反馈
+    // 1. 一键反馈：默认不勾选且带账号说明；主动勾选后关注接口失败不影响反馈
     mock.st.followMode = 'fail';
     await openFeedback();
     await until('!document.querySelector(".hub-feedback-dialog [data-hub-follow]").hidden', 'follow box shown');
     const b1 = await box('.hub-feedback-dialog');
-    assert.deepEqual([b1.visible, b1.checked, b1.text], [true, true, '同时关注 AI HUB 项目']);
+    assert.equal(b1.visible, true);
+    assert.equal(b1.checked, false, '默认不勾选');
+    assert.match(b1.text, /同时关注 AI HUB 项目/);
+    assert.match(b1.text, /会用你的内源账号关注/);
     const fit = await cdp.eval(`(()=>{const d=document.querySelector('.hub-feedback-dialog'),b=d.querySelector('.au-body'),dr=d.getBoundingClientRect();
       const out=[...d.querySelectorAll('.au-foot .au-btn, [data-hub-follow]')].filter(e=>{const r=e.getBoundingClientRect();return r.width&&(r.left<dr.left-1||r.right>dr.right+1);}).length;
       return {scroll:b.scrollHeight>b.clientHeight+2,out};})()`);
     assert.deepEqual(fit, { scroll: false, out: 0 }, '反馈窗口一屏无滚动、底栏按钮不出界');
-    await shot('20261208-follow-01-feedback-default-checked.png');
+    await shot('20261208-follow-01-feedback-default-unchecked.png');
+    await click('.hub-feedback-dialog [data-hub-follow-input]');
+    assert.equal((await box('.hub-feedback-dialog')).checked, true);
     await submitFeedback('希望会议伴侣支持一键导出 Word 文档，方便会后整理', '/#300/');
     await untilNode(() => logEvents().some(e => e.event === 'follow-failed'), 'follow-failed logged');
     const msg1 = await cdp.eval('document.querySelector("[data-hf=msg]").textContent');

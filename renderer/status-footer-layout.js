@@ -67,9 +67,9 @@ function installStatusFooterLayout(doc = globalThis.document) {
     vpn.textContent = 'VPN 流量'; vpn.title = '哪个程序、哪个网站用得最多';
     vpn.addEventListener('click', () => { setOpen(false); win.__hubVpnTraffic?.open?.(); });
     popover.append(vpn);
-    // 最小档把新版提示、「问问 Hub」「用户群」收进这里。
+    // 最小档把新版提示、「新手指引」「问问 Hub」「用户群」收进这里。
     if (footer.dataset.density === 'minimal') {
-      for (const node of footer.querySelectorAll('.strip-network :is(.strip-update,.strip-help-ask,.strip-user-groups,.strip-hub-share)')) {
+      for (const node of footer.querySelectorAll('.strip-network :is(.strip-update,.strip-guide,.strip-help-ask,.strip-user-groups,.strip-hub-share)')) {
         const button = doc.createElement('button'); button.type = 'button';
         button.textContent = node.classList.contains('strip-update') ? node.getAttribute('aria-label') : node.textContent.trim();
         button.addEventListener('click', () => { setOpen(false); node.click(); });

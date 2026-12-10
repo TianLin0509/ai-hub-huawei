@@ -4,7 +4,7 @@
 // 不是公司版（没有公司模型）时 status 返回 missing，页面入口不显示。
 function registerWeclawLinkIpc(ipcMain, getService) {
   const handlers = {
-    status: service => service.status(),
+    status: (service, request) => service.status({ quick: !!(request && request.quick === true) }),
     connect: (service, request) => service.connect({ allowPool: request.allowPool }),
     disconnect: service => service.disconnect(),
     'set-pool': (service, request) => service.setAllowPool(request.allowPool === true),

@@ -98,7 +98,7 @@ function createHubPetController({
   // inMeeting() → 会议页正在录制：这时只亮小圆点，不举卡片（屏幕可能在共享）。
   inMeeting = () => false,
   // 2026-12-09 实时工作状态联动：getLiveStatus() → { status, manual, reason }；setLiveStatus(status) → 同步更新广场手动状态（'' 恢复自动）。
-  getLiveStatus = () => null, setLiveStatus = null,
+  getLiveStatus = () => null, setLiveStatus = null, onEnabledChange = null,
   // r27d：isQuotaLow() → 当前账号额度是否快用完（main.js 按账号用量读数判断，每次轮询都问，切号/重置后自动熄）。
   isQuotaLow = () => false,
   // softGpu() → 本次是否软件渲染：启动时关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上），
@@ -2331,11 +2331,13 @@ function createHubPetController({
     // 出来 6 秒后再自我介绍：先让用户看到它，再开口。
     if (!settings.get().introduced) { introTimer = setTimeout(() => { introTimer = null; if (started && alive()) { introduce(); evaluate(); } }, 6000); introTimer.unref?.(); }
     if (diskWatch) { diskWatch.start(); diskFirst = setTimeout(() => { diskFirst = null; void diskWatch.check().catch(() => {}); }, 60000); diskFirst.unref?.(); }
+    try { onEnabledChange?.(true); } catch (_) {}
     return true;
   }
   function stop() {
     if (!started) return;
     started = false;
+    try { onEnabledChange?.(false); } catch (_) {}
     waitSince.clear();   // 关掉再开：按那时的等待重新计时，不沿用旧的「说过」
     approveStreak.clear();
     for (const timer of approveTimers) clearTimeout(timer);

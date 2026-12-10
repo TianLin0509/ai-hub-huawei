@@ -34,6 +34,7 @@ function setup({ leaderScript, needsRestart = () => true, restartResult = { id: 
         leaderTurn += 1;
         if (step === 'exit') return { sid, status: 'errored', text: '', reason: CLI_EXITED };
         if (step === 'dsh') return { sid, status: 'errored', text: '', reason: 'DSH CLI 未连接' };
+        if (step === 'residual') return { sid, status: 'errored', text: '', reason: '终端输入框未能清空，请到终端确认后再发送' };
         if (step === 'timeout') return { sid, status: 'errored', text: '', reason: 'hard_timeout' };
         if (step === 'stopped') return { sid, status: 'interrupted', text: '' };
         return { sid, status: 'completed', text: step };
@@ -341,4 +342,37 @@ test('R47 审查 P2：群聊「抢救 → 回退上一轮」后，掉线停下�
   assert.match(after.note, /已回退上一轮/);
   assert.throws(() => t.engine.resume('g1'), /没有停下待接着做/);
   assert.equal(t.engine.discardRecovery('g1'), false, '没有可作废的就不动');
+});
+
+// #1372 P1-1（Issue #928）：负责人因为终端输入框里留着清不掉的旧文字而停下——CLI 还活着，但不重启就一直发不进去。
+// 小队条要给「重启负责人并继续」，而且点了就真重启（不能因为 CLI 还活着、按 CLI 状态判断又跳过重启）。
+test('#1372 负责人输入框残留：按钮是「重启负责人并继续」，CLI 还活着也真重启，然后重发同一棒', async () => {
+  const RESIDUAL = '终端输入框未能清空，请到终端确认后再发送';
+  assert.equal(P.leaderInputResidual(RESIDUAL), true);
+  assert.equal(P.leaderRecoverMode(RESIDUAL), 'restart-resend');
+  assert.equal(P.leaderRecoverMode('codeagent-input-residual'), 'restart-resend');
+  const t = setup({ leaderScript: ['residual', '直接答复'], needsRestart: () => false });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: '修登录' }, t.base);
+  const halted = await t.settle();
+  assert.equal(halted.status, 'error');
+  assert.equal(halted.restartLeader, true, '按钮是「重启负责人并继续」');
+  assert.match(halted.note, /输入框里留着上次没发出去的文字[\s\S]*重启负责人并继续/);
+  t.engine.resume('g1');
+  const run = await t.settle(['done', 'limit', 'error']);
+  assert.equal(run.status, 'done');
+  assert.deepEqual(t.restarts, ['s1'], 'CLI 还活着（needsRestart 为 false）也重启了负责人');
+  assert.match(t.calls[1].args.perMemberInput.m1, /会话刚重启[\s\S]*修登录/);
+});
+
+test('#1372 P2-2 首轮还没绑定会话记录、不能安全重启：说清楚要手动删掉输入框里的旧文字再重发', async () => {
+  const t = setup({ leaderScript: ['residual', '直接答复'], restartResult: { ok: false, error: 'native-session-id-missing', message: '当前会话尚未绑定原生会话 ID，不能安全重启' } });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: 'x' }, t.base);
+  await t.settle();
+  t.engine.resume('g1');
+  await sleep(20);
+  const run = await t.settle(['error']);
+  assert.equal(run.recoverable, true, '按钮还在');
+  assert.match(run.note, /还没绑定会话记录[\s\S]*删掉输入框里的旧文字[\s\S]*重新交给负责人/);
 });

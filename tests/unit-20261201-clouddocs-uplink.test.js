@@ -7,7 +7,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const EventEmitter = require('node:events');
 const { createCloudDocsUplink, BACKOFF_MIN_MS, BACKOFF_MAX_MS } = require('../core/community/clouddocs-uplink');
-const { createCloudDocsTransport, parseJwtExpMs } = require('../main/community-clouddocs-transport');
+const { createCloudDocsTransport, EDGE_DAILY_LIMIT_MS, parseJwtExpMs } = require('../main/community-clouddocs-transport');
 const { createCommunityClient } = require('../core/community/client');
 const { parseReceiverJson, readCache, createReceiverAddress } = require('../core/feedback-receiver-address');
 const { writeVarUint, writeVarString, writeVarBytes, decodeHocuspocusFrame, parseSheetState } = require('../core/community/clouddocs-yjs');
@@ -513,6 +513,362 @@ describe('clouddocs-uplink 与 transport', () => {
     const resFb = await clientFb.pulse();
     assert.equal(resFb.uplink.sent, true);
     assert.equal(fallbackWh, 1);
+  });
+
+  it('包3#3：老用户 hasSent=true 不调 seedAuth 时，心跳优先借口令(0 Edge)、借不到24h最多1次Edge、仍无口令退回机器人', async () => {
+    const stateB64 = zlib.gzipSync(makeMinimalSheetBuf()).toString('base64');
+    class OkWs extends EventEmitter {
+      constructor() { super(); setImmediate(() => this.emit('open')); }
+      send(buf) {
+        const f = decodeHocuspocusFrame(buf);
+        const tid = `${DOC_CFG.docId}_${DOC_CFG.sheetId}`;
+        if (f.type === 2) setImmediate(() => this.emit('message', makeServerFrame(tid, 2, 2, 'readonly')));
+        else if (f.type === 0 && f.syncType === 0) setImmediate(() => this.emit('message', makeServerFrame(tid, 0, 1, Buffer.from([1, 2, 3, 4]))));
+        else if (f.type === 0 && f.syncType === 2) setImmediate(() => this.emit('message', makeServerFrame(tid, 8, 1)));
+      }
+      close() {}
+    }
+
+    const makeIsolatedClient = ({ cloudDocUplink, webhookUplink, now }) => createCommunityClient({
+      receiverAddress: {
+        resolve: async () => ({
+          urls: ['http://10.0.0.1:18767'],
+          boardReleaseId: 1,
+          openxReachable: true,
+          pulseWebhooks: ['https://open.example.test/api/werobot/v1/webhook/send?token=abc'],
+          pulseCloudDoc: DOC_CFG,
+        }),
+      },
+      buildPayload: () => PULSE,
+      fetchImpl: async () => { throw Object.assign(new Error('net'), { cause: { code: 'ETIMEDOUT' } }); },
+      readBlackboard: async () => ({ ok: true, board: { at: now(), online: 3, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] } } }),
+      cloudDocUplink,
+      webhookUplink,
+      now,
+      logger: { info() {}, warn() {} },
+    });
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cd-rework-'));
+    try {
+      // 途径①：真实 hasSent=true 老用户（盘上已有 lastSentAt），不调 seedAuth，借内存 SSO Cookie 纯 HTTPS 换票发出心跳，0 次 Edge
+      let t1 = 1764600000000;
+      const sf1 = path.join(tmp, 'u1', 'clouddocs-uplink.json');
+      fs.mkdirSync(path.dirname(sf1), { recursive: true });
+      fs.writeFileSync(sf1, JSON.stringify({ lastSentAt: t1 - 4 * 3600 * 1000, backoffUntil: 0 }));
+      let edge1 = 0, findEdge1 = 0, wh1 = 0;
+      const tr1 = createCloudDocsTransport({
+        allowedHost: HOST,
+        now: () => t1,
+        allowEdge: true,
+        edgeMinIntervalMs: EDGE_DAILY_LIMIT_MS,
+        borrowAuth: async () => ({ cookies: 'hwsso_login=fake-sso' }),
+        httpsRequest: async url => {
+          if (url === `https://${HOST}/`) return { status: 200, headers: { 'set-cookie': ['wapp_cloud_doc_csrf_token=csrf1; Path=/'] }, body: '' };
+          if (url.endsWith('/koopage/api/user/detail')) return { status: 200, headers: {}, body: JSON.stringify({ id: 'u-borrowed' }) };
+          if (url.endsWith('/koopage/v1/app/api/accesstoken/jwt')) {
+            return { status: 200, headers: {}, body: JSON.stringify({ token: makeJwt(Math.floor((t1 + 86400e3) / 1000)) }) };
+          }
+          return { status: 404, headers: {}, body: '' };
+        },
+        findEdgeFn: () => { findEdge1 += 1; return 'msedge.exe'; },
+        runInEdge: async () => { edge1 += 1; return { ok: false, error: 'should-not-launch-edge' }; },
+        httpsGet: async () => ({ status: 200, body: JSON.stringify({ statusCode: 200, data: { state: stateB64 } }) }),
+        WebSocketCtor: OkWs,
+        modelChangeWaitMs: 5,
+        wsPostAckMs: 5,
+        verifyWrite: false,
+        logger: { info() {}, warn() {} },
+      });
+      const up1 = createCloudDocsUplink({
+        stateFile: sf1,
+        allowedHost: HOST,
+        now: () => t1,
+        firstDelayMs: 1000,
+        periodMs: 2 * 3600 * 1000,
+        sendPulse: (p, doc, opts) => tr1.writePulse(p, doc, opts),
+        logger: { info() {}, warn() {} },
+      });
+      assert.equal(up1.hasSent(), true, '老用户从盘上恢复 hasSent=true');
+      const c1 = makeIsolatedClient({
+        cloudDocUplink: up1,
+        webhookUplink: { maybeSend: async () => { wh1 += 1; return { sent: true }; }, abort: () => {}, hasSent: () => wh1 > 0 },
+        now: () => t1,
+      });
+      // 首发未到点（not-due）时不误退回机器人
+      const early = await c1.pulse();
+      assert.equal(early.uplink.reason, 'not-due');
+      assert.equal(wh1, 0);
+      assert.equal(edge1, 0);
+      t1 += 2000;
+      const r1 = await c1.pulse();
+      assert.equal(r1.uplink.sent, true);
+      assert.equal(edge1, 0);
+      assert.equal(findEdge1, 0);
+      assert.equal(wh1, 0);
+      assert.equal(tr1.hasCachedAuth(DOC_CFG), true);
+      assert.equal(tr1.peekAuth(DOC_CFG).userId, 'u-borrowed');
+
+      let t2 = 1764700000000;
+      const sf2 = path.join(tmp, 'u2', 'clouddocs-uplink.json');
+      fs.mkdirSync(path.dirname(sf2), { recursive: true });
+      fs.writeFileSync(sf2, JSON.stringify({ lastSentAt: t2 - 4 * 3600 * 1000, backoffUntil: 0 }));
+      let edge2 = 0, wh2 = 0, failHttp401 = false;
+      const tr2 = createCloudDocsTransport({
+        allowedHost: HOST,
+        now: () => t2,
+        allowEdge: true,
+        edgeMinIntervalMs: EDGE_DAILY_LIMIT_MS,
+        borrowAuth: async () => null,
+        findEdgeFn: () => 'msedge.exe',
+        runInEdge: async () => {
+          edge2 += 1;
+          return { ok: true, value: { ready: true, ok: true, userId: 'u-edge', token: makeJwt(Math.floor((t2 + 86400e3) / 1000)) } };
+        },
+        httpsGet: async () => (failHttp401 ? { status: 401, body: '' } : { status: 200, body: JSON.stringify({ statusCode: 200, data: { state: stateB64 } }) }),
+        WebSocketCtor: OkWs,
+        modelChangeWaitMs: 5,
+        wsPostAckMs: 5,
+        verifyWrite: false,
+        logger: { info() {}, warn() {} },
+      });
+      const up2 = createCloudDocsUplink({
+        stateFile: sf2,
+        allowedHost: HOST,
+        now: () => t2,
+        firstDelayMs: 1000,
+        periodMs: 2 * 3600 * 1000,
+        sendPulse: (p, doc, opts) => tr2.writePulse(p, doc, opts),
+        logger: { info() {}, warn() {} },
+      });
+      assert.equal(up2.hasSent(), true);
+      const c2 = makeIsolatedClient({
+        cloudDocUplink: up2,
+        webhookUplink: { maybeSend: async () => { wh2 += 1; return { sent: true }; }, abort: () => {}, hasSent: () => wh2 > 0 },
+        now: () => t2,
+      });
+      t2 += 2000;
+      const r2a = await c2.pulse();
+      assert.equal(r2a.uplink.sent, true);
+      assert.equal(edge2, 1, '借不到口令时允许起 1 次 Edge 换票');
+      assert.equal(wh2, 0);
+
+      t2 += 3 * 3600 * 1000;
+      failHttp401 = true;
+      const r2b = await c2.pulse();
+      assert.equal(edge2, 1, '24 小时内最多 1 次 Edge，401 也不起第 2 次');
+      assert.equal(r2b.uplink.sent, true, '24h 限频 no-token 时老用户(hasSent=true)也能退回机器人发出心跳');
+      assert.equal(wh2, 1);
+
+      // 推进至满 24 小时之后且服务恢复 200：允许重新起 1 次 Edge 换票（第 2 天）
+      t2 += EDGE_DAILY_LIMIT_MS + 1000;
+      failHttp401 = false;
+      const r2c = await c2.pulse();
+      assert.equal(r2c.uplink.sent, true);
+      assert.equal(edge2, 2);
+
+      let t3 = 1764800000000;
+      const sf3 = path.join(tmp, 'u3', 'clouddocs-uplink.json');
+      fs.mkdirSync(path.dirname(sf3), { recursive: true });
+      fs.writeFileSync(sf3, JSON.stringify({ lastSentAt: t3 - 4 * 3600 * 1000, backoffUntil: 0 }));
+      let edge3 = 0, wh3 = 0;
+      const tr3 = createCloudDocsTransport({
+        allowedHost: HOST,
+        now: () => t3,
+        allowEdge: true,
+        edgeMinIntervalMs: EDGE_DAILY_LIMIT_MS,
+        borrowAuth: async () => null,
+        findEdgeFn: () => 'msedge.exe',
+        runInEdge: async () => { edge3 += 1; return { ok: false, error: 'auth-failed' }; },
+        logger: { info() {}, warn() {} },
+      });
+      const up3 = createCloudDocsUplink({
+        stateFile: sf3,
+        allowedHost: HOST,
+        now: () => t3,
+        firstDelayMs: 1000,
+        periodMs: 2 * 3600 * 1000,
+        sendPulse: (p, doc, opts) => tr3.writePulse(p, doc, opts),
+        logger: { info() {}, warn() {} },
+      });
+      assert.equal(up3.hasSent(), true);
+      const c3 = makeIsolatedClient({
+        cloudDocUplink: up3,
+        webhookUplink: { maybeSend: async () => { wh3 += 1; return { sent: true }; }, abort: () => {}, hasSent: () => wh3 > 0 },
+        now: () => t3,
+      });
+      t3 += 2000;
+      const r3 = await c3.pulse();
+      assert.equal(edge3, 1);
+      assert.equal(r3.uplink.sent, true, '老用户 hasSent=true 在 Edge 失败后立刻退回机器人发出心跳');
+      assert.equal(wh3, 1);
+      // 1 小时后再发心跳（云文档仍在退避且今天 Edge 额度已用完）：不再起 Edge，仍由机器人兜底
+      t3 += 3600 * 1000;
+      const r3b = await c3.pulse();
+      assert.equal(edge3, 1);
+      assert.equal(r3b.uplink.sent, true);
+      assert.equal(wh3, 2);
+
+      // community-service 默认构造的云文档传输层：允许兜底但严格按 24 小时限频；optional-features 说明准确
+      const { createCommunityService } = require('../main/community-service');
+      const svc = createCommunityService({ dataDir: path.join(tmp, 'svc'), edition: 'member', version: '5.6.310', isEnabled: () => true, setEnabledFlag: async () => {} });
+      assert.equal(svc.cloudDocsTransport.allowEdge(), true);
+      assert.equal(svc.cloudDocsTransport.edgeMinIntervalMs(), EDGE_DAILY_LIMIT_MS);
+      svc.stop();
+      const { CATALOG } = require('../core/optional-features');
+      assert.match(CATALOG.community.cost, /24 小时最多起一次无头浏览器/);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('包3#3 第二轮返工：lastEdgeAt 落盘后重启 Hub 24 小时内不再起无头 Edge，满 24h 才允许再起且不存敏感字段', async () => {
+    const stateB64 = zlib.gzipSync(makeMinimalSheetBuf()).toString('base64');
+    class OkWs extends EventEmitter {
+      constructor() { super(); setImmediate(() => this.emit('open')); }
+      send(buf) {
+        const f = decodeHocuspocusFrame(buf);
+        const tid = `${DOC_CFG.docId}_${DOC_CFG.sheetId}`;
+        if (f.type === 2) setImmediate(() => this.emit('message', makeServerFrame(tid, 2, 2, 'readonly')));
+        else if (f.type === 0 && f.syncType === 0) setImmediate(() => this.emit('message', makeServerFrame(tid, 0, 1, Buffer.from([1, 2, 3, 4]))));
+        else if (f.type === 0 && f.syncType === 2) setImmediate(() => this.emit('message', makeServerFrame(tid, 8, 1)));
+      }
+      close() {}
+    }
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-cd-edge-persist-'));
+    try {
+      const edgeLimitFile = path.join(tmp, 'community', 'clouddocs-edge-limit.json');
+      const uplinkFile = path.join(tmp, 'community', 'clouddocs-uplink.json');
+      let t = 1764900000000;
+      fs.mkdirSync(path.dirname(uplinkFile), { recursive: true });
+      fs.writeFileSync(uplinkFile, JSON.stringify({ lastSentAt: t - 4 * 3600 * 1000, backoffUntil: 0 }));
+
+      let edgeCalls = 0;
+      let whCalls = 0;
+      const makeTransport = ({ borrow = async () => null } = {}) => createCloudDocsTransport({
+        allowedHost: HOST,
+        now: () => t,
+        allowEdge: true,
+        edgeMinIntervalMs: EDGE_DAILY_LIMIT_MS,
+        edgeLimitFile,
+        borrowAuth: borrow,
+        findEdgeFn: () => 'msedge.exe',
+        runInEdge: async () => {
+          edgeCalls += 1;
+          return { ok: true, value: { ready: true, ok: true, userId: 'u-edge', token: makeJwt(Math.floor((t + 86400e3) / 1000)) } };
+        },
+        httpsGet: async () => ({ status: 200, body: JSON.stringify({ statusCode: 200, data: { state: stateB64 } }) }),
+        WebSocketCtor: OkWs,
+        modelChangeWaitMs: 5,
+        wsPostAckMs: 5,
+        verifyWrite: false,
+        logger: { info() {}, warn() {} },
+      });
+
+      const trRun1 = makeTransport();
+      const w1 = await trRun1.writePulse(PULSE, DOC_CFG);
+      assert.equal(w1.ok, true);
+      assert.equal(edgeCalls, 1);
+      assert.equal(fs.existsSync(edgeLimitFile), true, '应落盘 clouddocs-edge-limit.json');
+      const diskText = fs.readFileSync(edgeLimitFile, 'utf8');
+      assert.ok(!diskText.includes(DOC_CFG.docId) && !diskText.includes(DOC_CFG.code) && !diskText.includes('eyJ'));
+      assert.equal(JSON.parse(diskText).lastEdgeAt, t);
+
+      // 2) 模拟重启 Hub（2 小时后，新建全新 transport + uplink + client，内存全空、不调 seedAuth）
+      t += 2 * 3600 * 1000;
+      const trRun2 = makeTransport();
+      const upRun2 = createCloudDocsUplink({
+        stateFile: uplinkFile,
+        allowedHost: HOST,
+        now: () => t,
+        firstDelayMs: 1000,
+        periodMs: 2 * 3600 * 1000,
+        sendPulse: (p, doc, opts) => trRun2.writePulse(p, doc, opts),
+        logger: { info() {}, warn() {} },
+      });
+      const clientRun2 = createCommunityClient({
+        receiverAddress: {
+          resolve: async () => ({
+            urls: ['http://10.0.0.1:18767'],
+            boardReleaseId: 1,
+            openxReachable: true,
+            pulseWebhooks: ['https://open.example.test/api/werobot/v1/webhook/send?token=abc'],
+            pulseCloudDoc: DOC_CFG,
+          }),
+        },
+        buildPayload: () => PULSE,
+        fetchImpl: async () => { throw Object.assign(new Error('net'), { cause: { code: 'ETIMEDOUT' } }); },
+        readBlackboard: async () => ({ ok: true, board: { at: t, online: 3, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] } } }),
+        cloudDocUplink: upRun2,
+        webhookUplink: { maybeSend: async () => { whCalls += 1; return { sent: true }; }, abort: () => {}, hasSent: () => whCalls > 0 },
+        now: () => t,
+        logger: { info() {}, warn() {} },
+      });
+      t += 2000;
+      const r2 = await clientRun2.pulse();
+      assert.equal(edgeCalls, 1, '重启 Hub 后 24 小时内绝不再起无头 Edge');
+      assert.equal(r2.uplink.sent, true, '24 小时限频期间退回机器人继续保铁律 8');
+      assert.equal(whCalls, 1);
+
+      const trRun2Borrow = makeTransport({
+        borrow: async () => ({ userId: 'u-b', token: makeJwt(Math.floor((t + 86400e3) / 1000)) }),
+      });
+      assert.equal((await trRun2Borrow.writePulse(PULSE, DOC_CFG)).ok, true);
+      assert.equal(edgeCalls, 1, '限频期内借口令仍 0 Edge 成功');
+
+      // 3) 推进到距首次起 Edge 满 24 小时后重启 → 允许再起 1 次 Edge
+      t += EDGE_DAILY_LIMIT_MS;
+      const trRun3 = makeTransport();
+      const w3 = await trRun3.writePulse(PULSE, DOC_CFG);
+      assert.equal(w3.ok, true);
+      assert.equal(edgeCalls, 2, '满 24 小时后允许再次兜底起 1 次 Edge');
+
+      // 4) community-service 默认把 edgeLimitFile 落盘在 <dataDir>/community/clouddocs-edge-limit.json
+      const { createCommunityService } = require('../main/community-service');
+      const svcDir = path.join(tmp, 'svc');
+      let svcEdges = 0;
+      const svc1 = createCommunityService({
+        dataDir: svcDir,
+        edition: 'member',
+        version: '5.6.310',
+        isEnabled: () => true,
+        setEnabledFlag: async () => {},
+        now: () => t,
+        cloudDocsTransportOptions: {
+          allowedHost: HOST,
+          findEdgeFn: () => 'msedge.exe',
+          runInEdge: async () => { svcEdges += 1; return { ok: false, error: 'auth-failed' }; },
+        },
+      });
+      assert.equal((await svc1.cloudDocsTransport.acquireAuth(DOC_CFG)).reason, 'no-token');
+      assert.equal(svcEdges, 1);
+      svc1.stop();
+      assert.equal(fs.existsSync(path.join(svcDir, 'community', 'clouddocs-edge-limit.json')), true);
+
+      // 模拟重启 community-service：24 小时内不再起 Edge
+      t += 60 * 60 * 1000;
+      const svc2 = createCommunityService({
+        dataDir: svcDir,
+        edition: 'member',
+        version: '5.6.310',
+        isEnabled: () => true,
+        setEnabledFlag: async () => {},
+        now: () => t,
+        cloudDocsTransportOptions: {
+          allowedHost: HOST,
+          findEdgeFn: () => 'msedge.exe',
+          runInEdge: async () => { svcEdges += 1; return { ok: false, error: 'auth-failed' }; },
+        },
+      });
+      const afterRestart = await svc2.cloudDocsTransport.acquireAuth(DOC_CFG);
+      assert.equal(afterRestart.ok, false);
+      assert.equal(afterRestart.reason, 'no-token');
+      assert.equal(afterRestart.rateLimited, true);
+      assert.equal(svcEdges, 1, 'community-service 重启后 24 小时内不再起 Edge');
+      svc2.stop();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('feedback-receiver-address 清洗并持久化缓存 pulseCloudDoc', () => {

@@ -184,11 +184,14 @@ function createSquadEngine(deps) {
     const mode = P.leaderRecoverMode(reason);
     run.status = 'error';
     run.haltedAt = Date.now();
-    run.recover = run.pending ? { mode } : null;
+    // 输入框残留：CLI 还活着也要重启（不然按 CLI 状态判断会跳过重启，又发进同一个塞着旧文字的输入框）。
+    run.recover = run.pending ? { mode, ...(P.leaderInputResidual(reason) ? { forceRestart: true } : {}) } : null;
     const why = P.reasonText(reason);
     const where = run.round ? `第 ${run.round}/${run.maxRounds} 轮验收` : '理解需求';
     run.note = !run.recover
       ? `负责人没有给出回答（${why}），小队已停下。`
+      : mode === 'restart-resend' && run.recover.forceRestart
+        ? `负责人 ${run.leaderLabel} 的终端输入框里留着上次没发出去的文字、自动没清掉，小队停在${where}；点「重启负责人并继续」会换一个干净的终端接着做（对话记录和已完成的成员结果都保留）。`
       : mode === 'restart-resend'
         ? `负责人 ${run.leaderLabel} 的 CLI 掉线了（${why}），小队停在${where}；点「重启负责人并继续」即可接着做，已完成的成员结果都保留。`
         : mode === 'restart-only'
@@ -220,6 +223,7 @@ function createSquadEngine(deps) {
     const leader = meeting && members(meeting).find(m => m.memberId === run.leaderMemberId);
     if (!leader) throw new Error('负责人已不在群里，请重新设置小队负责人');
     const mode = run.recover.mode;
+    const forceRestart = run.recover.forceRestart === true;
     const haltedAt = run.haltedAt || 0;
     run.recover = null;
     run.status = 'leader';
@@ -232,10 +236,12 @@ function createSquadEngine(deps) {
         // restart-only：负责人可能还在跑，一律重启结束它这一轮；restart-resend：按 CLI 真实状态判断，用户已手动重启好的不再重启。
         // restart-only always restarts to end a possibly running turn; restart-resend checks the real CLI state first.
         const needRestart = mode === 'restart-only'
-          || (mode === 'restart-resend' && leader.sid && await leaderNeedsRestart(leader.sid, { haltedAt }));
+          || (mode === 'restart-resend' && leader.sid && (forceRestart || await leaderNeedsRestart(leader.sid, { haltedAt })));
         if (needRestart) {
           if (typeof restartSession !== 'function') throw new Error('Hub 未提供会话重启能力');
           const fresh = await restartSession(leader.sid);
+          // 首轮还没绑定会话记录时不能安全重启（不丢对话，但重启被拒）：输入框残留这种情况说清楚怎么手动处理（#1372 P2-2）。
+          if (fresh?.error === 'native-session-id-missing' && forceRestart) throw new Error('负责人这一轮还没绑定会话记录，不能安全重启；请到负责人的终端里删掉输入框里的旧文字，再点「重新交给负责人」');
           if (!fresh || fresh.ok === false) throw new Error(fresh?.message || '重启没有成功');
           restarted = true;
         }
@@ -270,7 +276,8 @@ function createSquadEngine(deps) {
         logger.warn?.('[squad] resume leader failed:', error.message);
         if (alive(id, run)) {
           run.status = 'error';
-          run.recover = { mode: mode === 'resend' ? 'restart-resend' : mode };
+          // 输入框残留要强制重启的，再点一次照样强制（首轮没绑会话记录、只能手动清的除外）。
+          run.recover = { mode: mode === 'resend' ? 'restart-resend' : mode, ...(forceRestart && !/还没绑定会话记录/.test(error.message) ? { forceRestart: true } : {}) };
           run.haltedAt = Date.now();
           run.note = `重启负责人没有成功（${P.reasonText(error.message)}）；可以再点一次，或打开负责人会话看看。`;
           note(id, run.turnNum, run.note);

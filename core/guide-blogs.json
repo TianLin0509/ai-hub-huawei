@@ -1,0 +1,35 @@
+{
+  "$comment": "新手攻略清单（稼先「AI HUB」号上的上手教学帖）。底栏「新手指引」弹窗和各页角落「使用指南」都只读这一份；补发新帖只改 postId 和 status（coming → published）。entries 是功能入口选择器列表，每个须与 core/help-ask/feature-index.json 里某条功能的 steps[0].click 一致；entries 为空表示只在弹窗里列，不在页面上挂链接。链接只放行 linkTemplate 生成的帖子详情地址；{companyDomain} 运行时换成 core/company-domain.js 的内置公司域名（不在清单里写域名）。",
+  "version": 1,
+  "linkTemplate": "https://jx.{companyDomain}/community/comgroup/postsDetails?postId={postId}&noTop=true&type=freePost",
+  "groups": [
+    { "id": "start", "name": "入门", "hint": "装好、打开、开第一个会话" },
+    { "id": "daily", "name": "日常", "hint": "天天用的小技巧和排障" },
+    { "id": "advanced", "name": "进阶", "hint": "多个 AI 一起干、记忆与技能" },
+    { "id": "office", "name": "办公助手", "hint": "会议、PPT、会议室、考勤、门户" }
+  ],
+  "items": [
+    { "ep": "E00", "group": "start", "title": "零基础两分钟下载与打开", "learn": "不用管理员权限，下载、解压、双击打开 AI HUB", "postId": "f0cda58f2be84b21ae545c8726432bc5", "status": "published", "entries": [] },
+    { "ep": "E01", "group": "start", "title": "走近 AI HUB：装好、打开、认识界面", "learn": "认得左侧导航、会话栏和底栏各是干什么的", "postId": "42a4559efdb4433a8619723656514c7b", "status": "published", "entries": [] },
+    { "ep": "E02", "group": "start", "title": "开启你的第一个会话", "learn": "新建会话、选目录、把第一件事交给 AI", "postId": "a90fcc64688d483eb40a79f37d163dd7", "status": "published", "entries": ["#btn-home"] },
+    { "ep": "E12", "group": "start", "title": "连上你的 AI：登录、部门 key、换模型、看额度", "learn": "三步连上公司模型，知道额度还剩多少", "postId": "", "status": "coming", "entries": ["#btn-rail-accounts"] },
+    { "ep": "E03", "group": "start", "title": "看懂回答、管好文件和目录", "learn": "看懂 AI 的回答卡片，找到它改过的文件", "postId": "afbb8f984daf4d20a102437f39ebbde0", "status": "published", "entries": [] },
+    { "ep": "E04", "group": "daily", "title": "找得回会话", "learn": "搜索、归档、恢复，旧会话一个都不丢", "postId": "1998cb3280f84456b200c5ee14e42dbc", "status": "published", "entries": [] },
+    { "ep": "E09", "group": "daily", "title": "用顺手：输入框与卡片技巧", "learn": "贴图、引用、改写提问，少打字多办事", "postId": "475d1f7788524bf88825271d1a913077", "status": "published", "entries": [] },
+    { "ep": "E14", "group": "daily", "title": "效率小技巧：启动中心、定时发送、问一下、截图", "learn": "到点自动发指令，随手问一句不打断会话", "postId": "", "status": "coming", "entries": ["#options-scheduled-prompts"] },
+    { "ep": "E15", "group": "daily", "title": "遇到问题不慌：问问 Hub、一键反馈、体检与回退", "learn": "出错时自己定位，一键把问题报给维护人", "postId": "", "status": "coming", "entries": ["#options-feedback", "#options-env-check", "#options-versions"] },
+    { "ep": "E16", "group": "daily", "title": "按需打开：可选功能、低开销模式、常用设置", "learn": "只开用得到的功能，电脑不卡、按键顺手", "postId": "", "status": "coming", "entries": ["#options-optional-features"] },
+    { "ep": "E05", "group": "advanced", "title": "多个 AI 一起干", "learn": "建 AI 群聊，让几个 AI 讨论、互相审", "postId": "441f19d08f7e43198087a511dd83c077", "status": "published", "entries": [] },
+    { "ep": "E13", "group": "advanced", "title": "一句话让 AI 带团队：负责人组队", "learn": "让一个 AI 当负责人，招几个 AI 分头干活", "postId": "", "status": "coming", "entries": [] },
+    { "ep": "E07", "group": "advanced", "title": "记忆、技能与规则", "learn": "让 AI 记住你的习惯，每次都按你的规矩办", "postId": "2392042cd2e343a9ad64a3ff5e35eea2", "status": "published", "entries": ["#btn-rules"] },
+    { "ep": "E06", "group": "advanced", "title": "桌宠：桌面上的小助手", "learn": "打开桌宠，任务做完它来提醒你", "postId": "075424a7719e4753a2d4744bf808837e", "status": "published", "entries": [] },
+    { "ep": "E21", "group": "advanced", "title": "广场、社区与个人页：技能、排行榜、主题", "learn": "装别人的好技能，换主题和头像", "postId": "", "status": "coming", "entries": ["#btn-skill-plaza", "#btn-community", "#btn-profile", "#btn-theme"] },
+    { "ep": "E10", "group": "office", "title": "会议伴侣", "learn": "开会时实时字幕、纪要和待办自动出", "postId": "6b4cc34764fc440db9b7245a77d9dadf", "status": "published", "entries": ["#btn-company-meeting"] },
+    { "ep": "E11", "group": "office", "title": "PPT：AI 找页与图片转可编辑", "learn": "一句话从旧稿里找页，把图片变成可编辑页", "postId": "4910917b5dc44502ae0e9032894bb81d", "status": "published", "entries": ["#btn-company-ppt"] },
+    { "ep": "E08", "group": "office", "title": "抢会议室", "learn": "设好计划，会议室到点自动帮你抢", "postId": "beabe062c478444b9e148e71ca247e21", "status": "published", "entries": ["#btn-company-rooms"] },
+    { "ep": "E17", "group": "office", "title": "助理：每天的工作简报与待回复提醒", "learn": "每天一份简报，谁在等你回复一眼看清", "postId": "", "status": "coming", "entries": ["#btn-company-assistant"] },
+    { "ep": "E18", "group": "office", "title": "考勤：打卡记录、加班统计与 80 小时红线", "learn": "看清这个月加了多少班，离红线还差多少", "postId": "", "status": "coming", "entries": ["#btn-company-attendance"] },
+    { "ep": "E19", "group": "office", "title": "门户与帖子：待办申请、公司要闻、热帖", "learn": "待办和要闻不用开网页，在 Hub 里就能看", "postId": "", "status": "coming", "entries": ["#btn-company-w3", "#btn-company-forum"] },
+    { "ep": "E20", "group": "office", "title": "分身与员工助手（Beta）", "learn": "让分身替你盯消息、起草回复，你点了才发", "postId": "", "status": "coming", "entries": ["#btn-avatar", "#btn-weclaw"] }
+  ]
+}

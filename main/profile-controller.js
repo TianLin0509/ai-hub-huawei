@@ -91,12 +91,12 @@ function readHistory(dataDir, dayKey) {
   return out;
 }
 
-function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAssistant = () => null, getPet = () => null, codeAccount = () => '', transcriptTap = null, app = null }) {
+function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAssistant = () => null, getPet = () => null, codeAccount = () => '', transcriptTap = null, app = null, hasWelinkCli = null, now = () => Date.now() }) {
   const { Profile, dayKey } = require('../core/profile/service');
   const identity = require('../core/profile/identity');
   const profile = new Profile({ dataDir });
   tap?.bind(profile);
-  let identityBusy = null, lastOpenDay = '', models = [], dayTokens = {}, lastUsedAt = 0;
+  let identityBusy = null, welinkStopped = false, lastOpenDay = '', models = [], dayTokens = {}, lastUsedAt = 0;
   profile.on('used', () => { lastUsedAt = Date.now(); });
 
   // 入口按钮和页面头像用当前桌宠的形象；没有桌宠的版本用名字里的字。
@@ -136,20 +136,48 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
     profile.setTokens(history.tokens); models = history.models; dayTokens = history.dayTokens;
     try { if (getPet()?.isActive?.()) profile.petCompany(); } catch { /* 桌宠没开 */ }
   }
+  // 2026-12-10（包3#6）：零子进程判断本机是否安装了 welink-cli（只扫已配置路径、环境变量、npm 前缀和 PATH，不起 where）。
+  function detectWelinkInstalled(assistant) {
+    if (typeof hasWelinkCli === 'function') {
+      try { return hasWelinkCli(assistant) === true; } catch { return false; }
+    }
+    if (!assistant || typeof assistant.rawWelink !== 'function') return false;
+    if (typeof assistant.cli !== 'function' && typeof assistant.settings !== 'function') return true;
+    try {
+      const welinkMod = require('../core/company-assistant/welink');
+      let configured = '';
+      try {
+        const st = typeof assistant.settings === 'function' ? assistant.settings() : null;
+        configured = (st && typeof st.cliPath === 'string' && st.cliPath) || (assistant.cliSearch && assistant.cliSearch.path) || '';
+      } catch { configured = ''; }
+      return !!welinkMod.resolveCli({ configured, execFileImpl: () => {} });
+    } catch { return false; }
+  }
   function refreshIdentity({ force = false } = {}) {
     if (identityBusy) return identityBusy;
+    if (welinkStopped && !force && profile.state.identity) return Promise.resolve(profile.state.identity);
     identityBusy = (async () => {
       const assistant = getAssistant();
+      const hasCli = detectWelinkInstalled(assistant);
+      if (!hasCli) welinkStopped = true;
+      else if (force) welinkStopped = false;
       const local = identity.localIdentity({
         assistantSettings: () => JSON.parse(fs.readFileSync(path.join(dataDir, 'company-assistant', 'settings.json'), 'utf8')),
         codeAccount,
       });
-      if (!profile.state.identity) profile.setIdentity({ ...local, at: Date.now() });
+      if (!profile.state.identity) profile.setIdentity({ ...local, at: now() });
+      if (!hasCli) return profile.state.identity;
       const welink = assistant && typeof assistant.rawWelink === 'function' ? args => assistant.rawWelink(args, { timeoutMs: 15000 }) : null;
       // 身份以 WeLink 桌面端当前账号为准（R32）：换了工号，存过的旧身份自动作废。
       let clientAccount = '';
       try { clientAccount = (assistant && typeof assistant.welinkAccounts === 'function' ? assistant.welinkAccounts() : require('../core/company-assistant/welink-account').read({}))?.client?.account || ''; } catch { /* 读不到就不比 */ }
-      const next = await identity.resolveIdentity({ cached: profile.state.identity, local, welink, force, clientAccount });
+      const next = await identity.resolveIdentity({ cached: profile.state.identity, local, welink, now: now(), force, clientAccount });
+      if (next && next.welinkMissing) {
+        welinkStopped = true;
+        const { welinkMissing: _drop, ...clean } = next;
+        profile.setIdentity(clean);
+        return clean;
+      }
       profile.setIdentity(next);
       return next;
     })().catch(error => { console.error('[profile] 认人失败：', error.message); return profile.state.identity; }).finally(() => { identityBusy = null; });

@@ -73,7 +73,8 @@ test('a real draft on row 2 that Ctrl+U does not clear still blocks (no silent p
   const blocked = await guard.check('s1', {});
   assert.equal(blocked.ok, false);
   assert.equal(blocked.code, 'codeagent-input-residual');
-  assert.deepEqual(writes, ['\x15']);
+  // 草稿在第 2 行（两行）：这个替身的会话状态是 running，不按 Esc（#1410，会打断这一轮）；按一组「Ctrl+U + 退格」×（行数 + 1），没进展就停，不再按第二批（#1372，Issue #928）
+  assert.deepEqual(writes, ['\x15\x7f'.repeat(3)]);
 });
 
 test('「仍然发送」skips Ctrl+U and the clear wait for every check in the window, then expires', async () => {

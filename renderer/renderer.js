@@ -1363,7 +1363,7 @@ lowOverheadStore.onChange(state => {
 void lowOverheadStore.refresh();
 diskReleasePanel = require('./disk-release-panel').attachDiskReleasePanel({
   document, escapeHtml,
-  onOpen: () => memoryReleasePanel?.close(),
+  onOpen: () => { memoryReleasePanel?.close(); window.__hubGuide?.close?.(); },
   onComplete: () => { void refreshSystemResourceUsage(true); },
   request: () => ipcRenderer.invoke('get-disk-release-plan'),
   analyzeUsage: () => ipcRenderer.invoke('get-disk-usage-analysis'),
@@ -1378,13 +1378,13 @@ diskReleasePanel = require('./disk-release-panel').attachDiskReleasePanel({
 });
 // 底栏「问问 Hub」（2026-11-19）：照随包的使用说明书答疑，只读一次性问答（renderer/help-ask-ui.js）。
 // window.__hubHelpAsk：报错卡旁的「问问 Hub」按钮靠它带上报错文字打开面板（renderer/hub-error-card.js）；没装上时按钮不出现。
-try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcRenderer }); if (helpAsk) window.__hubHelpAsk = helpAsk; } catch (error) { console.warn('[help-ask] 界面初始化失败：', error.message); }
+try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcRenderer, onOpen: () => window.__hubGuide?.close?.() }); if (helpAsk) window.__hubHelpAsk = helpAsk; } catch (error) { console.warn('[help-ask] 界面初始化失败：', error.message); }
 // 底栏「用户群」弹层（r46；2026-11-28 起统一包也带）
 {
   const userGroups = require('./welink-user-groups.js').attachWelinkUserGroups({
     document, clipboard,
     // 与底栏「分享」卡片互斥（同一位置、同一层级）
-    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubShare?.close?.(); },
+    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubShare?.close?.(); window.__hubGuide?.close?.(); },
   });
   window.__hubUserGroupsPanel = userGroups;
   // 一键入群（r47）：给弹层里没满的群加按钮
@@ -1399,8 +1399,13 @@ try { const helpAsk = require('./help-ask-ui.js').attachHelpAsk({ document, ipcR
 // 底栏「分享」（2026-12-09）：一键复制下载链接 + 用户群二维码，去 WeLink 粘贴。
 try {
   window.__hubShare = require('./hub-share.js').attachHubShare({ document, ipcRenderer,
-    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubUserGroupsPanel?.close?.(); } });
+    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubUserGroupsPanel?.close?.(); window.__hubGuide?.close?.(); } });
 } catch (error) { console.warn('[hub-share] 界面初始化失败：', error.message); }
+// 底栏「新手指引」（2026-12-10）：弹窗列出稼先上的上手攻略，各页标题栏右侧挂小号「使用指南」（renderer/guide-blogs-ui.js）。
+try {
+  window.__hubGuide = require('./guide-blogs-ui.js').attachGuideBlogs({ document, shell,
+    onOpen: () => { diskReleasePanel?.close(); memoryReleasePanel?.close(); window.__hubUserGroupsPanel?.close?.(); window.__hubShare?.close?.(); window.__hubHelpAsk?.close?.(); } });
+} catch (error) { console.warn('[hub-guide] 界面初始化失败：', error.message); }
 // 底栏会话胶囊与新版提示的点击（2026-11-27 底栏 B 版）。胶囊各段随刷新就地改、网络区偶尔整段重写，所以在稳定的 #sidebar-strip 上委托：
 // 「等你 / 未读」复用侧栏「待你看」的跳转（同 Ctrl+J）；「会话 / 运行」打开「在跑一览」；新版提示打开更新窗口。
 // 底栏「☆ 关注内源」（2026-12-09，renderer/footer-openx-follow.js）：公司版没关注过的才出现，启动 8 秒后静默查一次状态。
@@ -12146,7 +12151,7 @@ document.getElementById('btn-team')?.remove();
   });
   window.__weclawHide = () => weclawPage.close();
   weclawButton?.addEventListener('click', () => weclawPage.open());
-  ipcRenderer.invoke('weclaw:status').then(state => {
+  ipcRenderer.invoke('weclaw:status', { quick: true }).then(state => {
     if (!weclawButton) return;
     if (state?.missing) weclawButton.remove(); else { weclawButton.hidden = false; weclawButton.style.display = ''; }
   }).catch(() => weclawButton?.remove());

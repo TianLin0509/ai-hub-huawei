@@ -189,9 +189,13 @@ const LEADER_RESTART_CODES = new Set(['cli_not_ready', 'cli-not-ready', 'cli-exi
 // 终端 CLI 与 DSH / 千问 / pi / CodeAgent serve / 原生连接各自的掉线说法（R46 审查 P1-5）。
 // Disconnect wordings of the terminal CLI and the DSH / Qwen / pi / CodeAgent serve / native drivers (R46 review P1-5).
 const LEADER_DOWN_RE = /CLI 已退出|(?:DSH|pi|千问)\s*(?:CLI\s*)?已退出|退出到系统终端|CLI 没有启动|会话还没就绪|未找到 .{0,20}CLI|未连接|尚未连接|连接已断开|原生连接不可用|(?:CLI|会话)\s*已关闭/;
+// 负责人终端输入框里留着清不掉的旧文字（Issue #928，负责人 #1341/#1372）：CLI 还活着，但不重启就一直发不进去。
+// 小队停止时按 Esc 打断，CodeAgent 把被打断的多行任务放回输入框；重发前自动清不掉时报这一类。重启换一个新终端，输入框必定是空的。
+const LEADER_INPUT_RESIDUAL_RE = /codeagent-input-residual|终端输入框未能清空|终端输入框有未发送内容|尚未确认终端输入已清空/;
+function leaderInputResidual(reason) { return LEADER_INPUT_RESIDUAL_RE.test(String(reason || '')); }
 function leaderNeedsRestart(reason) {
   const raw = String(reason || '').trim();
-  return LEADER_RESTART_CODES.has(raw) || LEADER_DOWN_RE.test(raw);
+  return LEADER_RESTART_CODES.has(raw) || LEADER_DOWN_RE.test(raw) || leaderInputResidual(raw);
 }
 
 // 负责人可能还在跑、或不确定收没收到（超时、粘贴卡住、提交结果不明）：不能直接再发一遍，否则同一棒会双发（R46 审查 P1-2）。
@@ -230,6 +234,7 @@ module.exports = {
   memberPrompt,
   handbackPrompt,
   leaderNeedsRestart,
+  leaderInputResidual,
   leaderRecoverMode,
   resumePrompt,
   dispatchNote,

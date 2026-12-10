@@ -10,7 +10,16 @@ const CODEAGENT_MENU_CLOSE_WAIT_MS = 1000;
 // 选了「Yes, I accept」后 CLI 要再过一会儿才画出输入框。
 const CODEAGENT_BYPASS_ACCEPT_WAIT_MS = 5000;
 const CODEAGENT_INPUT_RESIDUAL = 'codeagent-input-residual';
+const USER_TYPING_MESSAGE = '终端里刚有手动输入，本条消息未发送；处理完再发送';
 const CODEAGENT_CLEAR_CONFIRM_MS = 2000;
+const CODEAGENT_CLEAR_ROUNDS = 5;
+// 每批最多按 20 组「Ctrl+U + 退格」（40 个键）：卡死的 CLI 或认不出的浮层上也只砸进有限的几个键（#1372 P1-3）。
+const CODEAGENT_CLEAR_MAX_PAIRS = 20;
+// 清残留用的两次 Esc（#1381/#1410）：第 1 次后先等这么久，再用这么短的时限快速复检一次，才按第 2 次；
+// 两段加起来不超过约 300ms（停止流程实测 300ms 间隔的两次 Esc 能被 CodeAgent 认成「连按两次」），不和停止流程共用常量。
+const CODEAGENT_CLEAR_ESC_GAP_MS = 100;
+const CODEAGENT_CLEAR_ESC_READ_MS = 200;
+const REWIND_MENU_RE = /^\s*(?:[│┃]\s*)?Rewind to message\b/i;
 const UNRECOGNIZED_LOG_MS = 10 * 60_000;
 const controllers = new WeakMap();
 
@@ -21,6 +30,21 @@ function choiceMenuOpen(lines) {
 
 // Read only the current editor, never transcript/output text above it. The same
 // xterm screen mirror is used by the built-in-command entry point.
+// 草稿在输入区里占几行：从「>」那行数到最后一行有字的行，中间的空行也算（不 trim 掉）。
+// opentui 的输入框是固定高度、下面垫着空行，那些垫行不算；末行空白（光标停在空的下一行）由 clear() 第一批没进展时补按处理（#1372 P1-3）。
+function inputRows(lines) {
+  const at = lines.findLastIndex(line => /^\s*(?:[│┃]\s*)?[─\s]*[❯›>]/.test(line));
+  if (at < 0 || !/^\s*[│┃]/.test(lines[at])) return 1;
+  const submit = require('./pty-prompt-submit');
+  const right = submit.codeAgentBoxRight(lines, at);
+  let rows = 1, i = 1;
+  for (const line of lines.slice(at + 1)) {
+    if (!/^\s*[│┃]/.test(line) || submit.codeAgentBoxEnd(line)) break;
+    i++;
+    if (submit.codeAgentBoxRowText(line, right).trim()) rows = i;
+  }
+  return rows;
+}
 function inputSnapshot(lines) {
   const picker = require('./codeagent-model-picker');
   if (!picker.promptInputAvailable(lines)) return { state: 'unknown', text: '' };
@@ -89,6 +113,7 @@ function createCodeAgentInputGuard(manager, {
     diagnose('input-frame-unrecognized', fields);
   };
   // 「仍然发送」（2026-11-30 热修）：用户在「终端输入框未能清空」提示上点了它，这个会话 15 秒内的下一次发送不再因残留拦下。
+  const userTyped = sid => { try { return !!require('./codeagent-model-picker').userInputSince(sid, now() - 5000); } catch { return false; } };
   const forced = new Map();
   const forceActive = sid => { const until = forced.get(sid); if (until && until.session === sessionKey(sid) && now() < until.at) return true; forced.delete(sid); return false; };
   // SessionManager.getSession returns a fresh public copy on every call. The
@@ -105,26 +130,27 @@ function createCodeAgentInputGuard(manager, {
     return s;
   };
   // sendBlocked marks immediate refusal; retried reads do not decide the eventual send.
-  async function read(sid, timeoutMs = CODEAGENT_INPUT_READ_WAIT_MS, inspectScreen = false, stage = 'inspect', sendBlocked = false) {
+  // given：已经打开的屏幕镜像（两次 Esc 之间复用，不重放整段终端记录，#1419 P2）；用完由调用方关。
+  async function read(sid, timeoutMs = CODEAGENT_INPUT_READ_WAIT_MS, inspectScreen = false, stage = 'inspect', sendBlocked = false, given = null) {
     session(sid);
     let screen, timer, expired = false, reason = 'open-screen-failed';
     try {
       const operation = (async () => {
-        screen = await openScreen(sid); reason = 'screen-read-failed';
-        if (expired) { screen.dispose(); throw new Error('input-read-timeout'); }
+        screen = given || await openScreen(sid); reason = 'screen-read-failed';
+        if (expired) { if (!given) screen.dispose(); throw new Error('input-read-timeout'); }
         const lines = await screen.lines(); reason = 'frame-inspection-failed'; const input = inputSnapshot(lines);
-        return inspectScreen ? { ...input, menu: choiceMenuOpen(lines), modelMenu: require('./codeagent-model-picker').modelDialogVisible(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
+        return inspectScreen ? { ...input, rows: inputRows(lines), menu: choiceMenuOpen(lines), rewind: lines.some(line => REWIND_MENU_RE.test(line)), modelMenu: require('./codeagent-model-picker').modelDialogVisible(lines), bypass: require('./claude-trust-dialog').detectBypassWarningInLines(lines),
           screenState: require('./terminal-runtime-state').classifyTerminalRuntime(session(sid).kind, lines).state } : input;
       })();
       const snapshot = await Promise.race([operation, new Promise((_, reject) => {
-        timer = setTimer(() => { expired = true; screen?.dispose(); reject(new Error('input-read-timeout')); }, Math.max(1, timeoutMs));
+        timer = setTimer(() => { expired = true; if (!given) screen?.dispose(); reject(new Error('input-read-timeout')); }, Math.max(1, timeoutMs));
       })]);
       if (!inspectScreen && snapshot.state === 'unknown') throw new Error('input-frame-unknown');
       return snapshot;
     } catch (error) {
       readFailed(sid, { reason: expired ? 'timeout' : error?.message === 'input-frame-unknown' ? 'frame-unrecognized' : reason, stage, sendBlocked });
       return { state: 'unknown', text: '', readFailed: true };
-    } finally { clearTimer(timer); screen?.dispose(); }
+    } finally { clearTimer(timer); if (!given) screen?.dispose(); }
   }
   // 与 session-manager 启动时一致：权限档为空落到缺省 bypassPermissions。
   const bypassSession = sid => {
@@ -162,17 +188,100 @@ function createCodeAgentInputGuard(manager, {
       input: { token, ...recoveryText(snapshot, last?.session === sessionKey(sid) ? last : null) } };
   }
   async function clear(sid, token) {
-    const snapshot = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, false, 'clear', true), saved = blocked.get(sid);
+    // 带上输入区行数和菜单状态一起读（#1372 P1-3）：行数按屏幕上真实占的行算，有菜单时一个键都不按。
+    const snapshot = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, true, 'clear', true), saved = blocked.get(sid);
     if (snapshot.state === 'empty') { blocked.delete(sid); return { ok: true }; }
-    if (!saved || token !== saved.token || saved.session !== sessionKey(sid) || snapshot.state !== 'nonempty' || snapshot.text !== saved.text) return { ...describe(sid, snapshot), ok: false, message: '终端输入已变化或无法确认，请重新取回' };
-    manager.writeToSession(sid, '\x15');
-    // 高负载时 CLI 重画慢，800ms 偏紧（2026-11-30 热修放宽到 2s）。
-    const deadline = now() + CODEAGENT_CLEAR_CONFIRM_MS;
-    do {
-      await sleep(CODEAGENT_INPUT_POLL_MS);
-      const after = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, false, 'clear-confirm');
-      if (after.state === 'empty') { blocked.delete(sid); return { ok: true }; }
-    } while (now() < deadline);
+    if (!saved || token !== saved.token || saved.session !== sessionKey(sid) || snapshot.state !== 'nonempty' || snapshot.text !== saved.text
+        || snapshot.menu || snapshot.modelMenu || snapshot.bypass) return { ...describe(sid, snapshot), ok: false, message: '终端输入已变化或无法确认，请重新取回' };
+    // 多行草稿要逐行删（负责人 #1341/#1372，Issue #928）：实测 Claude Code（CodeAgent 同源）一次 Ctrl+U 只删光标所在一行；
+    // 删换行在不同编辑框上不一样（Claude Code 行首再按 Ctrl+U，readline 类要退格）。所以每行按一组「Ctrl+U + 退格」：
+    // 两种编辑框都至少删掉一行，多按在空输入框上不起作用。单行没有空行时只按 1 次 Ctrl+U（和原来一样）。
+    // 每批组数 = 输入区屏幕行数 + 1（含空行、末行空白），单批不超过 CODEAGENT_CLEAR_MAX_PAIRS 组，最多 CODEAGENT_CLEAR_ROUNDS 批。
+    // 每批前复检：有菜单、模型菜单、权限警告框，或用户 5 秒内在终端按过键，就停手不按（#1372 P1-2/P1-3）。
+    // 某批之后文字一字没变就算没进展，不再试，落到人话提示（不按长度比：滚动的输入区新露出的行可能更长）。
+    let current = snapshot.text, rows = snapshot.rows || String(current).split('\n').length;
+    // 绿区真机（#1381）：停止后 CodeAgent 放回输入框的是 Hub 发出的整段提示（几十行），光标停在最前面，
+    // Ctrl+U / 退格都是往前删、删不动；CodeAgent 输入框连按两次 Esc 整框清空、与光标位置无关（实测 3 行草稿一次清空）。
+    // 所以多行先按 Esc、隔 300ms 再按 Esc；单行仍先按 1 次 Ctrl+U（和原来一样），没进展再按两次 Esc。
+    // 两次 Esc 后若冒出回退菜单（Rewind to message），按停止流程同样的办法关掉（closeMenu）。都不行才退回成组按键。
+    // CLI 在跑或在等用户确认（权限框、[y/N]）时，Esc 会打断这一轮或拒掉审批（#1410 审查 P0-1）：
+    // 屏幕判断、回合标记、运行状态三个信号任一说在等，一个键都不按；任一说在跑，不按 Esc（只用往前删的键）。
+    let why = '';
+    const runtime = frame => {
+      const truth = getSessionRuntimeTruth(manager.getSession(sid)).state, turn = manager.isAgentTurnActive?.(sid) === true;
+      why = 'screen=' + (frame.screenState || '-') + ' truth=' + (truth || '-') + ' turn=' + turn;
+      if (frame.screenState === 'waiting' || truth === 'waiting') return 'waiting';
+      if (frame.screenState === 'running' || truth === 'running' || turn) return 'running';
+      return 'idle';
+    };
+    const busyStop = () => { diagnose('input-clear-failed', { reason: 'cli-waiting', stage: 'clear', sendBlocked: true });
+      return { ok: false, notSent: true, code: 'codeagent-menu-open', message: '终端里在等你确认，本条消息未发送；处理完再发送' }; };
+    if (runtime(snapshot) === 'waiting') return busyStop();
+    const key = sessionKey(sid);
+    const plan = rows <= 1 && !String(current).includes('\n') ? ['ctrl-u', 'esc'] : ['esc'];
+    let last = null, escAllowed = runtime(snapshot) === 'idle';
+    for (let step = 0; step < plan.length + CODEAGENT_CLEAR_ROUNDS; step++) {
+      const kind = plan[step] || 'pairs';
+      if (step > 0) {
+        let frame = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, true, 'clear-recheck');
+        // 两次 Esc 后只自动关「回退到某条消息」菜单；权限框、选择框、模型菜单一律不按 Esc，停手（#1410 审查 P0-1）
+        if (frame.rewind && frame.menu && !frame.bypass && !frame.modelMenu && last === 'esc' && !userTyped(sid)) {
+          const closed = await closeMenu(sid, frame);
+          if (!closed.ok) return closed;
+          frame = closed.snapshot;
+        }
+        if (frame.state === 'empty' && !frame.menu) { blocked.delete(sid); return { ok: true, rounds: step }; }
+        if (frame.menu || frame.modelMenu || frame.bypass || frame.readFailed || frame.state !== 'nonempty') break;
+        const mode = runtime(frame);
+        if (mode === 'waiting') return busyStop();
+        escAllowed = mode === 'idle';
+        // 成组按键之后文字一字没变才算没进展；Ctrl+U、两次 Esc 没进展照样往下试
+        if (frame.text === current && last === 'pairs') break;
+        current = frame.text; rows = frame.rows || String(current).split('\n').length;
+      }
+      if (kind === 'esc' && !escAllowed) { diagnose('input-clear-esc-skipped', { reason: why, stage: 'clear', sendBlocked: false }); continue; }
+      if (userTyped(sid)) return { ok: false, notSent: true, userTyping: true, message: USER_TYPING_MESSAGE };
+      if (kind === 'esc') {
+        // 先打开屏幕镜像再按第 1 次 Esc：镜像之后跟着终端输出走，两次 Esc 之间只读一下当前画面，
+        // 不再重放整段终端记录（长记录重放超过 200ms 就会读屏失败、白白放弃这条路，#1419 P2）。打不开就不按 Esc。
+        let mirror = null, openTimer;
+        try {
+          mirror = await Promise.race([openScreen(sid), new Promise((_, reject) => {
+            openTimer = setTimer(() => reject(new Error('open-timeout')), CODEAGENT_INPUT_READ_WAIT_MS); })]);
+        } catch { readFailed(sid, { reason: 'open-screen-failed', stage: 'clear-esc-open', sendBlocked: false }); }
+        finally { clearTimer(openTimer); }
+        if (!mirror) continue;
+        try {
+          manager.writeToSession(sid, '\x1b');
+          last = kind;
+          // 两次 Esc 之间复检（#1410 审查 P1-1）：会话换了、用户开始按键、已经空了、开始跑 / 在等确认 / 冒出菜单，都不按第 2 次
+          await sleep(CODEAGENT_CLEAR_ESC_GAP_MS);
+          if (sessionKey(sid) !== key) return { ok: false, notSent: true, message: '会话已变化' };
+          if (userTyped(sid)) return { ok: false, notSent: true, userTyping: true, message: USER_TYPING_MESSAGE };
+          const mid = await read(sid, CODEAGENT_CLEAR_ESC_READ_MS, true, 'clear-esc-mid', false, mirror);
+          if (mid.state === 'empty' && !mid.menu && !mid.readFailed) { blocked.delete(sid); return { ok: true, rounds: step + 1 }; }
+          if (mid.menu || mid.modelMenu || mid.bypass || mid.readFailed || runtime(mid) !== 'idle') {
+            if (runtime(mid) === 'waiting') return busyStop();
+            break;
+          }
+          manager.writeToSession(sid, '\x1b');
+        } finally { try { mirror.dispose(); } catch { /* ignore */ } }
+      } else manager.writeToSession(sid, kind === 'ctrl-u' ? '\x15' : '\x15\x7f'.repeat(Math.min(CODEAGENT_CLEAR_MAX_PAIRS, rows + 1)));
+      last = kind;
+      // 高负载时 CLI 重画慢，800ms 偏紧（2026-11-30 热修放宽到 2s）。
+      const deadline = now() + CODEAGENT_CLEAR_CONFIRM_MS;
+      let after = null;
+      do {
+        await sleep(CODEAGENT_INPUT_POLL_MS);
+        // 两次 Esc 之后连菜单一起看：清空了但冒出菜单时不能算好，交给下一步复检
+        after = await read(sid, CODEAGENT_INPUT_READ_WAIT_MS, kind === 'esc', 'clear-confirm');
+        if (after.menu) break;
+        if (after.state === 'empty') { blocked.delete(sid); return { ok: true, rounds: step + 1 }; }
+      } while (now() < deadline);
+      if (after?.state !== 'nonempty' && kind !== 'esc') break;
+      if (kind === 'pairs' && after.text === current) break;
+    }
+    diagnose('input-clear-failed', { reason: 'residual-after-clear', stage: 'clear', sendBlocked: true });
     return { ok: false, notSent: true, message: '尚未确认终端输入已清空，请到终端确认' };
   }
   return {
@@ -217,9 +326,12 @@ function createCodeAgentInputGuard(manager, {
         diagnose('input-residual-forced', { reason: 'user-force-send', stage: 'check', sendBlocked: false });
         return { ok: true, forced: true };
       }
+      // 用户 5 秒内刚在终端里亲手打过字：那是他正在写的草稿，不替他删（#1372 P1-2），这条先不发。
+      if (userTyped(sid)) return { ok: false, notSent: true, code: CODEAGENT_INPUT_RESIDUAL, error: CODEAGENT_INPUT_RESIDUAL, userTyping: true, message: USER_TYPING_MESSAGE };
       const cleared = await clear(sid, result.input.token);
+      if (!cleared.ok && cleared.code === 'codeagent-menu-open') return cleared;
       if (!cleared.ok) return { ok: false, notSent: true, code: CODEAGENT_INPUT_RESIDUAL, error: CODEAGENT_INPUT_RESIDUAL,
-        message: '终端输入框未能清空，请到终端确认后再发送' };
+        ...(cleared.userTyping ? { userTyping: true, message: USER_TYPING_MESSAGE } : { message: '终端输入框未能清空，请到终端确认后再发送' }) };
       // The history receives only readable editor text, never a guessed original
       // behind a collapsed paste marker. This is an IPC event, not a body log.
       const text = /\[Pasted (?:text|content)\b/i.test(snapshot.text) ? '' : snapshot.text;
@@ -328,5 +440,5 @@ function codeAgentInputGuard(manager) {
   return controllers.get(manager);
 }
 
-module.exports = { codeAgentInputGuard, createCodeAgentInputGuard, inputSnapshot, recoveryText,
+module.exports = { codeAgentInputGuard, createCodeAgentInputGuard, inputSnapshot, inputRows, recoveryText,
   CODEAGENT_STOP_ESC_GAP_MS, CODEAGENT_RECOVER_WAIT_MS, CODEAGENT_INPUT_RESIDUAL };

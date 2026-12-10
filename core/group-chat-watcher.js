@@ -868,6 +868,9 @@ async function codeAgentInputAction(sid, action, options = {}) {
         // Esc bypasses the sender; editing waits until the cancelled writer is
         // settled so Ctrl+U cannot interleave with a pending paste chunk.
         await stoppedTicket?.finished;
+        // 按 Esc 打断后 CodeAgent 往往不发收尾钩子，回合标记会一直留在「在跑」，清残留时两次 Esc 被当成会打断回合而跳过（#1419）。
+        // 停止已确认，这里把回合记成中止；屏幕上若仍有 Running 行，清残留照样不按 Esc。
+        try { _deps.sessionManager.noteAgentTurnFinished?.(sid, { abortedAt: Date.now(), message: 'codeagent-stop' }); } catch { /* 只影响清残留走哪条路 */ }
         const latest = await guard.inspect(sid);
         const cleared = latest.input ? await guard.clear(sid, latest.input.token)
           : { ok: !latest.readFailed };

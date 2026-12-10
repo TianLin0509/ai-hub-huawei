@@ -70,7 +70,7 @@ function errorQuestion({ areaLabel = '', title = '', symptom = '', details = '' 
 }
 
 function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.defaultView?.openPreviewPanel?.(p, { preview: true }),
-  openFeedback = prefill => doc.defaultView?.__hubFeedback?.open?.(prefill), now = Date.now } = {}) {
+  openFeedback = prefill => doc.defaultView?.__hubFeedback?.open?.(prefill), now = Date.now, onOpen } = {}) {
   if (!doc || !ipcRenderer || doc.getElementById('help-ask-panel')) return null;
   const style = doc.createElement('style'); style.id = 'help-ask-style'; style.textContent = STYLE; doc.head.appendChild(style);
   const el = (tag, className, text) => { const n = doc.createElement(tag); if (className) n.className = className; if (text != null) n.textContent = text; return n; };
@@ -274,6 +274,8 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
   }
 
   function open() {
+    // 与底栏「新手指引」弹窗互斥（2026-12-10）：键盘或报错卡打开时也收起它
+    if (!state.open) { try { onOpen?.(); } catch {} }
     state.open = true; panel.hidden = false; place(); syncButton();
     void refresh();
     setTimeout(() => input.focus(), 0);

@@ -142,13 +142,15 @@ test('桌宠与社区实时状态双向联动：写代码陪敲键盘、开会�
     pet._evaluate();
     const lastState = () => [...env.sent].reverse().find(x => x.ch === 'hub-pet:state')?.payload;
 
-    // 1. 检测到外部写代码 → 桌宠自动进入敲键盘陪伴并推送 liveStatus
+    // 1. 即使默认 shareStatus=false（不对外公开到广场），桌宠本机写代码仍自动进入敲键盘陪伴，且不对外泄露状态
+    assert.equal(community.handlers['get-settings']().shareStatus, false);
+    assert.equal(community.handlers['get-settings']().myStatus, '');
     let st = lastState();
     assert.equal(st.pose, 'typing');
     assert.deepEqual(st.liveStatus, { status: 'coding', manual: false });
     assert.equal(st.meeting, false);
 
-    // 2. 检测到外部会议软件 → 自动进入开会静音态（防止共享屏幕弹窗），不敲键盘
+    // 2. 不公开状态时检测到外部会议软件 → 桌宠照样自动进入开会静音态（防止共享屏幕弹窗），不敲键盘
     autoState = { status: 'meeting', reason: 'wemeet' };
     pet.refreshLiveStatus();
     st = lastState();
@@ -156,17 +158,23 @@ test('桌宠与社区实时状态双向联动：写代码陪敲键盘、开会�
     assert.equal(st.liveStatus.status, 'meeting');
     assert.equal(st.pose, 'idle');
 
-    // 3. 右键菜单里切换「我的状态」为喝咖啡 → 同步更新社区手动状态并取消会议静音
+    // 3. 右键菜单里切换「我的状态」为喝咖啡 → 本机桌宠立刻生效且取消会议静音，但不会擅自把 shareStatus 改成 true
     const msBefore = pet._menuState();
     assert.equal(msBefore.liveStatus.current, 'meeting');
     assert.equal(msBefore.liveStatus.manual, false);
     pet._menuAct({ type: 'liveStatus', status: 'coffee' });
     assert.equal(community.getLiveStatusInfo().status, 'coffee');
     assert.equal(community.getLiveStatusInfo().manual, true);
-    assert.ok(rendererEvents.some(e => e.ch === 'community:live-status' && e.payload.myStatus === 'coffee'));
+    assert.equal(community.handlers['get-settings']().shareStatus, false, '桌宠右键切状态不应擅自开启对外公开');
+    assert.equal(community.handlers['get-settings']().myStatus, '');
     st = lastState();
     assert.equal(st.meeting, false);
     assert.deepEqual(st.liveStatus, { status: 'coffee', manual: true });
+
+    // 勾选「对外展示我的实时状态」后，社区广场立即收到公开状态同步
+    community.handlers['set-live-prefs']({ shareStatus: true });
+    assert.equal(community.handlers['get-settings']().myStatus, 'coffee');
+    assert.ok(rendererEvents.some(e => e.ch === 'community:live-status' && e.payload.myStatus === 'coffee'));
 
     // 4. 手动切为「小憩中」→ 桌宠立刻进入打盹姿态
     pet._menuAct({ type: 'liveStatus', status: 'sleep' });

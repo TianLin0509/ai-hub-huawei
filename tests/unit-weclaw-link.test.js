@@ -606,3 +606,108 @@ test('#180 升级失败收尾也清版本缓存', async t => {
   assert.equal(service.lastUpgrade.ok, false);
   assert.ok(resets >= 1);
 });
+
+test('包3#7：启动时不查员工助手安装（0 子进程、未接入时 0 定时器），打开员工助手页再查', async t => {
+  const { registerWeclawLinkIpc } = require('../main/ipc/weclaw-link-handlers');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'weclaw-lazy-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const activeTimers = new Set();
+  const createdTimers = [];
+  const fakeTimers = {
+    setTimeout(fn, ms) { const x = { kind: 'timeout', fn, ms, unref() {} }; activeTimers.add(x); createdTimers.push(x); return x; },
+    clearTimeout(x) { activeTimers.delete(x); },
+    setInterval(fn, ms) { const x = { kind: 'interval', fn, ms, unref() {} }; activeTimers.add(x); createdTimers.push(x); return x; },
+    clearInterval(x) { activeTimers.delete(x); },
+  };
+  let locateCalls = 0, readVerCalls = 0, fetchCalls = 0, foundPath = '';
+  const weclaw = fakeWeclaw({ up: true });
+  const proxy = fakeProxy();
+  const svc = new WeclawLinkService({
+    dataDir,
+    proxy,
+    readEndpoint: () => ({ port: proxy.port, key: 'a'.repeat(48) }),
+    listModels: () => MODELS,
+    fetchImpl: async (...args) => { fetchCalls += 1; return weclaw.fetchImpl(...args); },
+    findInstall: () => foundPath,
+    locateInstall: async () => { locateCalls += 1; foundPath = 'D:/Custom/WeClaw Desktop.exe'; return { file: foundPath, via: 'registry-or-process' }; },
+    readVersion: async () => { readVerCalls += 1; return '7.11.122'; },
+    findInstaller: () => null,
+    log: { info() {} },
+    timers: fakeTimers,
+  });
+  t.after(() => svc.stop());
+
+  const ipcHandlers = {};
+  registerWeclawLinkIpc({ handle: (ch, fn) => { ipcHandlers[ch] = fn; } }, () => svc);
+
+  // 1) 启动 + 侧栏入口快速探测：0 次 locateInstall（0 子进程）、0 次版本读取、0 次 HTTP、0 定时器
+  svc.start();
+  assert.equal(activeTimers.size, 0, '未接入且无待移除时应 0 个定时器');
+  assert.equal(createdTimers.length, 0);
+  const quick = await ipcHandlers['weclaw:status']({}, { quick: true });
+  assert.deepEqual(quick, { ok: true, available: true });
+  assert.equal(locateCalls, 0, '启动与侧栏探测不应调 locateInstall（0 子进程）');
+  assert.equal(readVerCalls, 0);
+  assert.equal(fetchCalls, 0);
+
+  // 2) 用户打开员工助手页（调完整 weclaw:status）→ 才按需查安装并识别到自选目录
+  const full = await ipcHandlers['weclaw:status']({}, {});
+  assert.equal(locateCalls, 1, '打开员工助手页时按需查一次安装');
+  assert.equal(full.installed, true);
+  assert.equal(full.version.installed, '7.11.122');
+
+  // 3) 接入后挂上 60s 同步定时器；断开并移除后清零定时器
+  await svc.connect();
+  assert.equal(activeTimers.size, 1);
+  await svc.disconnect();
+  assert.equal(activeTimers.size, 0, '断开并已移除后应清零定时器');
+});
+
+test('包3#7 返工：自选目录定位后落盘 weclaw-install.json，重启清内存后无需再扫即可认出，卸载后不误判', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'weclaw-custom-dir-'));
+  const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'weclaw-custom-app-'));
+  t.after(() => {
+    link.resetLocated({ clearDir: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(customRoot, { recursive: true, force: true });
+  });
+  const customExe = path.join(customRoot, 'UniAssistant', link.EXE_NAME);
+  fs.mkdirSync(path.dirname(customExe), { recursive: true });
+  fs.writeFileSync(customExe, 'fake-exe');
+
+  link.resetLocated({ clearDir: true });
+  let queryCalls = 0;
+  // 默认目录为空（env={}），首次打开员工助手页走 locateInstall 查注册表定位到自选目录并落盘
+  const found = await link.locateInstall({
+    dataDir,
+    env: {},
+    platform: 'win32',
+    query: async () => { queryCalls += 1; return `dir|${path.dirname(customExe)}`; },
+  });
+  assert.equal(found.file, customExe);
+  assert.equal(queryCalls, 1);
+  assert.equal(fs.existsSync(link.installCachePath(dataDir)), true, '应落盘 weclaw-install.json');
+
+  // 模拟 Hub 重启：彻底清空内存 located，启动时不调用 locateInstall（0 子进程）
+  link.resetLocated({ clearDir: true });
+  assert.equal(link.findInstall({ env: {}, dataDir }), customExe, '未打开员工助手页前直接读落盘位置即可认出自选目录');
+
+  // 通过 setInstallCacheDir 设置默认数据目录后，无参 findInstall 也能认出自选目录
+  link.setInstallCacheDir(dataDir);
+  assert.equal(link.findInstall({ env: {} }), customExe);
+
+  // 重启后再次 locateInstall 命中落盘缓存，不再起 PowerShell
+  const again = await link.locateInstall({
+    dataDir,
+    env: {},
+    platform: 'win32',
+    query: async () => { queryCalls += 1; return ''; },
+  });
+  assert.equal(again.file, customExe);
+  assert.equal(queryCalls, 1, '命中有效落盘缓存时不再起 PowerShell');
+
+  // 若用户卸载员工助手（主程序文件已被删），不得误判为已安装
+  fs.rmSync(customExe, { force: true });
+  link.resetLocated({ clearDir: false });
+  assert.equal(link.findInstall({ env: {}, dataDir }), '', '主程序已删除时应返回空串');
+});

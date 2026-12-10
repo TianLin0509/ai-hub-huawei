@@ -357,3 +357,35 @@ test('WeLink 续期：等员工助手时本人点了退出，回来不再跑 aut
   assert.equal(calls.login, 0);
   assert.equal(k.status().state, 'signed-out');
 });
+
+test('包3#7 返工：自选目录装的员工助手落盘后，重启不点员工助手页时帖子取数仍走员工助手不退回浏览器', async t => {
+  const link = require('../core/weclaw-link');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wcf-custom-data-'));
+  const customRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wcf-custom-app-'));
+  t.after(() => {
+    link.resetLocated({ clearDir: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(customRoot, { recursive: true, force: true });
+  });
+  const customExe = path.join(customRoot, 'MyTools', link.EXE_NAME);
+  fs.mkdirSync(path.dirname(customExe), { recursive: true });
+  fs.writeFileSync(customExe, 'fake-exe');
+
+  // 之前定位过自选目录并落盘；模拟重启后清空内存
+  link.writeCachedInstall(dataDir, { file: customExe, via: 'registry-or-process', at: Date.now() });
+  link.resetLocated({ clearDir: true });
+
+  const agent = await fakeAgent(t, {
+    page: b => (/xinsheng/.test(b.url)
+      ? { ok: true, content: xsHtml(), finalUrl: XS + '/next/index/#/home', title: '心声' }
+      : { ok: false, code: 'EXTRACT_FAILED' }),
+  });
+  // 不传自定义 installed 回调，走真实的 link.findInstall({ dataDir })
+  const wf = new WeclawFetch({ dataDir, bases: [agent.base] });
+  assert.equal(wf.isInstalled(), true, 'WeclawFetch 应优先从数据目录落盘位置认出自选目录');
+  const browserLog = [];
+  const snap = await forum(t, { browser: oldBrowser(browserLog), weclaw: wf }).sync();
+  const xs = snap.sites.find(s => s.id === 'xinsheng');
+  assert.equal(xs.via, 'weclaw', '自选目录员工助手应直接用于取数');
+  assert.ok(!browserLog.some(b => /xinsheng/.test(b)), '心声不应退回无头浏览器');
+});

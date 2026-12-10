@@ -109,32 +109,56 @@ function stageInstaller(file, dataDir) {
 }
 
 class WeclawLinkService {
-  constructor({ dataDir, proxy, readEndpoint, listModels, fetchImpl = (...args) => fetch(...args), onChanged = () => {}, findInstall = link.findInstall, locateInstall = opts => link.locateInstall(opts), log = console,
+  constructor({ dataDir, proxy, readEndpoint, listModels, fetchImpl = (...args) => fetch(...args), onChanged = () => {},
+    findInstall = () => link.findInstall({ dataDir }), locateInstall = opts => link.locateInstall({ dataDir, ...(opts || {}) }), log = console,
     openPath = async () => '不支持', openExternal = async () => {}, readVersion = exe => link.readInstalledVersion({ exe }), findInstaller = () => link.findDownloadedInstaller(),
-    verifySignature = verifySameSigner, runInstaller = runSilentInstaller, stage = stageInstaller, probe = link.probeModel, relaunchDelayMs = 3000, resetVersionCache = () => link.resetFileVersionCache() }) {
-    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs, resetVersionCache });
+    verifySignature = verifySameSigner, runInstaller = runSilentInstaller, stage = stageInstaller, probe = link.probeModel, relaunchDelayMs = 3000, resetVersionCache = () => link.resetFileVersionCache(),
+    timers = { setTimeout, clearTimeout, setInterval, clearInterval } }) {
+    Object.assign(this, { dataDir, proxy, readEndpoint, listModels, fetchImpl, onChanged, findInstall, locateInstall, log, openPath, openExternal, readVersion, findInstaller, verifySignature, runInstaller, stage, probe, relaunchDelayMs, resetVersionCache, timers });
     this.upgrading = null; this.lastUpgrade = null; this.lastTest = null; this.testing = false; this.upgradeDone = null;
     // 测试用：AI_HUB_WECLAW_BASE 指向假的员工助手本机服务（tests/e2e-weclaw-page-cdp.js）。
     this.base = process.env.AI_HUB_WECLAW_BASE || '';
     this.lastError = '';
     this.lastSyncAt = 0;
+    this.started = false;
     this.timer = null;
+    this.initialSyncTimer = null;
     this.syncing = null;
     this.queue = Promise.resolve();
   }
 
   enabled() { return link.readState(this.dataDir).enabled; }
 
-  start() {
-    if (this.timer) return;
-    this.timer = setInterval(() => { void this.sync(); }, SYNC_MS);
-    this.timer.unref?.();
+  syncTimer() {
+    if (!this.started) return;
     const state = link.readState(this.dataDir);
-    if (state.enabled || state.pendingRemove) setTimeout(() => { void this.sync(); }, 15000).unref?.();
-    // 默认位置没有员工助手时，启动后在后台逐级找一次（隐藏窗口，约 2 秒），论坛取数、技能广场等同步判断都能认得自选目录
-    setTimeout(() => { try { if (!this.findInstall()) void Promise.resolve(this.locateInstall()).catch(() => {}); } catch { /* 找不到下次打开页面再找 */ } }, 20000).unref?.();
+    if (state.enabled || state.pendingRemove) {
+      if (!this.timer) {
+        this.timer = this.timers.setInterval(() => { void this.sync(); }, SYNC_MS);
+        this.timer?.unref?.();
+      }
+    } else if (this.timer) {
+      this.timers.clearInterval(this.timer);
+      this.timer = null;
+    }
   }
-  stop() { clearInterval(this.timer); this.timer = null; }
+
+  start() {
+    if (this.started) return;
+    this.started = true;
+    const state = link.readState(this.dataDir);
+    // 2026-12-10（包3#7）：启动时不查安装（不起 PowerShell 查注册表），打开员工助手页时再查；未接入且无待移除时不挂 60 秒轮询定时器。
+    this.syncTimer();
+    if (state.enabled || state.pendingRemove) {
+      this.initialSyncTimer = this.timers.setTimeout(() => { this.initialSyncTimer = null; void this.sync(); }, 15000);
+      this.initialSyncTimer?.unref?.();
+    }
+  }
+  stop() {
+    this.started = false;
+    if (this.timer) { this.timers.clearInterval(this.timer); this.timer = null; }
+    if (this.initialSyncTimer) { this.timers.clearTimeout(this.initialSyncTimer); this.initialSyncTimer = null; }
+  }
 
   async locate() {
     this.base = await link.findAgentBase(this.fetchImpl, { hint: this.base });
@@ -165,7 +189,9 @@ class WeclawLinkService {
   }
 
   // 给页面看的状态：只给「对不对得上」的结论，不把钥匙送到页面。
-  async status() {
+  // quick=true：启动时侧栏仅探测服务是否可用，不查安装、不读版本、不探端口（0 子进程）。
+  async status({ quick = false } = {}) {
+    if (quick) return { ok: true, available: true };
     const state = link.readState(this.dataDir);
     // 默认位置找不到时逐级查卸载登记、协议登记和运行中的进程（装在 D 盘等自选目录也认得出）
     if (!this.findInstall()) await Promise.resolve(this.locateInstall()).catch(() => {});
@@ -291,6 +317,7 @@ class WeclawLinkService {
   connect({ allowPool } = {}) {
     return this.exclusive(async () => {
       this.patchState({ enabled: true, pendingRemove: false, ...(typeof allowPool === 'boolean' ? { allowPool } : {}) });
+      this.syncTimer();
       // 让 main.js 的 isEnabled 立刻看到 enabled，代理按配置常驻。
       await this.proxy.syncWithConfig?.();
       try { return await this.apply({ wait: true }); } catch (error) { this.lastError = error.message; throw error; } finally { this.onChanged(); }
@@ -306,6 +333,7 @@ class WeclawLinkService {
         const base = await this.locate();
         if (base) { removed = await this.remove(base); this.patchState({ pendingRemove: false }); }
       } catch (error) { this.lastError = error.message; }
+      this.syncTimer();
       await this.proxy.syncWithConfig?.();
       this.onChanged();
       return { ok: true, removed, pending: !removed };
@@ -333,6 +361,7 @@ class WeclawLinkService {
       if (!state.enabled) {
         await this.remove(base);
         this.patchState({ pendingRemove: false });
+        this.syncTimer();
         this.onChanged();
         return { ok: true, removed: true };
       }

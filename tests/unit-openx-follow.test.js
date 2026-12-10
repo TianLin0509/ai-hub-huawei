@@ -188,15 +188,28 @@ function fakeIpc(replies) {
   return { calls, invoke: async (ch, payload) => { calls.push([ch, payload]); return replies[ch]; } };
 }
 
-test('勾选框：默认勾选；没关注时显示；提交后调关注，成功后收起并记住', () => withStorage(async store => {
+test('包3#5 勾选框：默认不勾选且带账号说明；未勾不调关注，主动勾上才调关注并记住', () => withStorage(async store => {
   const FB = require('../renderer/hub-follow-box');
+  const html = FB.boxHtml();
+  assert.match(html, /同时关注 AI HUB 项目/);
+  assert.match(html, /会用你的内源账号关注/);
+  assert.match(html, /ⓘ/);
+
   const ipc = fakeIpc({ 'hub-follow:state': { enabled: true, followed: false }, 'hub-follow:follow': { ok: true, followed: true } });
   FB._setIpc(ipc);
   const root = fakeRoot();
   FB.mount(root);
   await FB.refresh(root);
-  assert.equal(root.input.checked, true);
+  assert.equal(root.input.checked, false, '默认必须不勾选');
   assert.equal(root.box.hidden, false);
+  const skipped = await FB.afterSubmit(root, 'feedback');
+  assert.equal(skipped.skipped, true);
+  assert.equal(ipc.calls.filter(c => c[0] === 'hub-follow:follow').length, 0, '未勾选时不调关注');
+
+  // 用户主动勾选 → 本机记住，提交后调关注，成功后收起并记住
+  root.input.checked = true;
+  root.input.listeners.change();
+  assert.equal(store.get(FB.OPT_IN_KEY), '1');
   await FB.afterSubmit(root, 'feedback');
   assert.deepEqual(ipc.calls.at(-1), ['hub-follow:follow', { via: 'feedback' }]);
   assert.equal(root.box.hidden, true);
@@ -211,11 +224,15 @@ test('勾选框：取消勾选 → 不调关注，且本机记住下次仍不勾
   const root = fakeRoot();
   FB.mount(root);
   await FB.refresh(root);
+  root.input.checked = true;
+  root.input.listeners.change();
+  assert.equal(store.get(FB.OPT_IN_KEY), '1');
   root.input.checked = false;
   root.input.listeners.change();
   const r = await FB.afterSubmit(root, 'survey');
   assert.equal(r.skipped, true);
   assert.equal(ipc.calls.filter(c => c[0] === 'hub-follow:follow').length, 0);
+  assert.equal(store.get(FB.OPT_IN_KEY), undefined);
   assert.equal(store.get(FB.OPT_OUT_KEY), '1');
   const root2 = fakeRoot();
   await FB.refresh(root2);
@@ -237,11 +254,14 @@ test('勾选框：已关注或非公司版不显示，也不调关注', () => wi
   FB._setIpc(null);
 }));
 
-test('关注失败不影响反馈：afterSubmit 吞掉异常', () => withStorage(async () => {
+test('关注失败不影响反馈：主动勾选时 afterSubmit 吞掉异常', () => withStorage(async () => {
   const FB = require('../renderer/hub-follow-box');
   FB._setIpc({ invoke: async ch => { if (ch === 'hub-follow:state') return { enabled: true, followed: false }; throw new Error('ipc down'); } });
   const root = fakeRoot();
+  FB.mount(root);
   await FB.refresh(root);
+  root.input.checked = true;
+  root.input.listeners.change();
   const r = await FB.afterSubmit(root, 'feedback');
   assert.equal(r.ok, false);
   assert.equal(root.box.hidden, false);

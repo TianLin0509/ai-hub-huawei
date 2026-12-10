@@ -6,7 +6,17 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 
 const REFRESH_MS = 7 * 86400000;
-const RETRY_MS = 30 * 60000;
+// 2026-12-10（包3#6）：认人失败阶梯退避 30 分钟 → 2 小时 → 6 小时。
+const RETRY_STEPS_MS = Object.freeze([30 * 60000, 2 * 3600000, 6 * 3600000]);
+const RETRY_MS = RETRY_STEPS_MS[0];
+function retryDelayMs(fails) {
+  const n = Math.max(1, Math.floor(Number(fails) || 1));
+  return RETRY_STEPS_MS[Math.min(n - 1, RETRY_STEPS_MS.length - 1)];
+}
+function isMissingCliError(err) {
+  if (!err) return false;
+  return err.code === 'WELINK_MISSING' || err.code === 'ENOENT' || /没找到\s*welink-cli|WELINK_MISSING/i.test(String(err.message || err));
+}
 const text = (v, max = 80) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 function parse(stdout) {
   const s = String(stdout || '').trim();
@@ -43,9 +53,15 @@ function people(raw) {
   walk(raw, 0);
   return found;
 }
-async function welinkIdentity(welink) {
+async function welinkIdentity(welink, { onMissingCli = null } = {}) {
   const out = { name: '', englishName: '', uid: '', workId: '', dept: '', deptPath: '', title: '', email: '' };
-  const call = async args => { try { return parse((await welink(args)).stdout); } catch { return null; } };
+  const call = async args => {
+    try { return parse((await welink(args)).stdout); }
+    catch (err) {
+      if (isMissingCliError(err)) onMissingCli?.(err);
+      return null;
+    }
+  };
   const info = await call(['onebox', 'user-info']);
   const boxes = [info, info?.data, info?.user];
   out.name = pick(boxes, ['name', 'chineseName']);
@@ -87,11 +103,27 @@ async function resolveIdentity({ cached, local, welink, now = Date.now(), force 
   if (cached && cached.uid && !sameAs(cached.uid)) { cached = null; force = true; }
   const fresh = cached && cached.from === 'welink' && now - (cached.at || 0) < REFRESH_MS;
   if (fresh && !force) return { ...base, ...cached };
-  if (!welink || (!force && cached && cached.from !== 'welink' && now - (cached.triedAt || 0) < RETRY_MS)) return { ...base, ...(cached && cached.from === 'welink' ? cached : {}), triedAt: cached?.triedAt || 0, at: cached?.at || now };
-  const w = await welinkIdentity(welink);
-  if (w && !sameAs(w.uid)) return { ...base, uid: text(clientAccount, 40), from: 'welink-client', staleCli: w.uid, triedAt: now, at: now };
-  if (!w) return { ...base, ...(cached && cached.from === 'welink' ? cached : {}), triedAt: now, at: cached?.at || now };
-  return { name: w.name || base.name, englishName: w.englishName, uid: w.uid, workId: w.workId || base.workId, dept: w.dept, deptPath: w.deptPath, title: w.title, email: w.email || base.email, from: 'welink', at: now, triedAt: now };
+  const prevFails = Math.max(0, Math.floor(Number(cached?.triedFails) || 0));
+  const waitMs = retryDelayMs(prevFails || 1);
+  const inBackoff = !force && cached && (cached.triedAt || 0) > 0 && (cached.from !== 'welink' || prevFails > 0) && now - cached.triedAt < waitMs;
+  if (!welink || inBackoff) {
+    return {
+      ...base,
+      ...(cached && cached.from === 'welink' ? cached : {}),
+      triedAt: cached?.triedAt || 0,
+      ...(prevFails > 0 ? { triedFails: prevFails } : {}),
+      at: cached?.at || now,
+    };
+  }
+  let missingCli = false;
+  const w = await welinkIdentity(welink, { onMissingCli: () => { missingCli = true; } });
+  const nextFails = prevFails + 1;
+  if (missingCli) {
+    return { ...base, ...(cached && cached.from === 'welink' ? cached : {}), triedAt: now, triedFails: nextFails, welinkMissing: true, at: cached?.at || now };
+  }
+  if (w && !sameAs(w.uid)) return { ...base, uid: text(clientAccount, 40), from: 'welink-client', staleCli: w.uid, triedAt: now, triedFails: nextFails, at: now };
+  if (!w) return { ...base, ...(cached && cached.from === 'welink' ? cached : {}), triedAt: now, triedFails: nextFails, at: cached?.at || now };
+  return { name: w.name || base.name, englishName: w.englishName, uid: w.uid, workId: w.workId || base.workId, dept: w.dept, deptPath: w.deptPath, title: w.title, email: w.email || base.email, from: 'welink', at: now, triedAt: now, triedFails: 0 };
 }
 
-module.exports = { localIdentity, welinkIdentity, resolveIdentity, parse };
+module.exports = { localIdentity, welinkIdentity, resolveIdentity, parse, retryDelayMs, RETRY_STEPS_MS, RETRY_MS, REFRESH_MS };

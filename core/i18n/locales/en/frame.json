@@ -1419,5 +1419,9 @@
   "不弹普通气泡、不走动，到点提醒活动（不影响系统与 WeLink 消息）": "Pet stays quiet and still until timer ends (does not block system or WeLink notifications)",
   "仅让桌宠静音 25 分钟并落座静音区，到点提醒活动（不拦系统与 WeLink）": "Mutes desktop pet for 25 min and sits in quiet zone (does not block system or WeLink)",
   "我的状态与隐私": "My status & privacy",
-  "对外展示我的实时状态": "Show my live status"
+  "对外展示我的实时状态": "Show my live status",
+  "收到 {0} 条未读轻问候": "{0} unread greetings",
+  "收到轻问候时弹卡片提醒": "Pop up card on incoming greetings",
+  "已开启轻问候卡片提醒": "Greeting card popups enabled",
+  "已改为仅侧栏红点提醒轻问候": "Switched greetings to sidebar red dot only"
 }

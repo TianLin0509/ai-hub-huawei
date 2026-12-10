@@ -364,7 +364,9 @@ function showErrorToast(doc, message, { area = 'toast', ms = 8000, sessionId = '
     ? '<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="known:session-restart-resend">重启会话并重发</button>'
       + `<button type="button" class="hub-err-toast-btn" data-hub-err-act="${esc(fix.act)}">只重启</button>`
     : fix ? `<button type="button" class="hub-err-toast-btn primary" data-hub-err-act="${esc(fix.act)}">${esc(fix.label)}</button>`
-      + (forceSend ? '<button type="button" class="hub-err-toast-btn" data-hub-err-act="known:codeagent-force-send" title="终端框里若真有残留，会和这条一起发出">仍然发送</button>' : '') : '';
+      + (forceSend ? '<button type="button" class="hub-err-toast-btn" data-hub-err-act="known:codeagent-force-send" title="终端框里若真有残留，会和这条一起发出">仍然发送</button>' : '')
+      // 自动清了几批都没清干净（Issue #928，负责人 #1341）：给一个「清空并重启」——重启这位成员，终端换成新的、输入框必定是空的，对话记录保留。
+      + (sessionId && issue?.id === 'terminal-input-residual' ? '<button type="button" class="hub-err-toast-btn" data-hub-err-act="known:session-restart" title="重启这个会话：终端换成新的，输入框里的残留一并清掉，对话记录保留">清空并重启</button>' : '') : '';
   const caution = resend && resendUncertain ? '<div class="hub-err-toast-note">这条可能已被 CLI 收下：先看对话里有没有它，没有再点「确认没收到，重启并重发」，否则会发两遍。</div>' : '';
   // 详情和一键反馈带上终端尾部，事后定位退出原因不用再找日志。
   const detailsText = tail.length ? `${text}\n终端最后几行：\n${tail.join('\n')}` : text;

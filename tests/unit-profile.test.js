@@ -186,3 +186,97 @@ test('历史用量：从 Token 账本和会话文件读出活跃日', () => {
   assert.equal(h.tokens, 150);
   assert.equal(Object.values(h.sessionDays)[0], 1);
 });
+
+test('包3#6 认人退避：失败后按 30 分钟 → 2 小时 → 6 小时放慢，成功后清零计数', async () => {
+  const MIN = 60 * 1000, HOUR = 60 * MIN;
+  assert.deepEqual(identity.RETRY_STEPS_MS, [30 * MIN, 2 * HOUR, 6 * HOUR]);
+  const local = { name: 'pcuser', workId: '', email: '', dept: '', uid: '', from: 'system' };
+  let calls = 0;
+  let shouldSucceed = false;
+  const welink = async args => {
+    calls += 1;
+    if (!shouldSucceed) return { stdout: '{}' };
+    if (args[0] === 'onebox') return { stdout: JSON.stringify({ name: '用户甲', loginName: 'u001' }) };
+    return { stdout: '{}' };
+  };
+
+  // 第 1 次失败 → triedFails=1，30 分钟内不重试
+  let t = 1000 * HOUR;
+  let cur = await identity.resolveIdentity({ cached: null, local, welink, now: t });
+  assert.equal(calls, 1);
+  assert.equal(cur.triedFails, 1);
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t + 29 * MIN });
+  assert.equal(calls, 1, '第 1 次失败后 30 分钟内不重试');
+
+  // 满 30 分钟第 2 次失败 → triedFails=2，2 小时内不重试
+  t += 30 * MIN;
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t });
+  assert.equal(calls, 2);
+  assert.equal(cur.triedFails, 2);
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t + 119 * MIN });
+  assert.equal(calls, 2, '第 2 次失败后 2 小时内不重试');
+
+  // 满 2 小时第 3 次失败 → triedFails=3，6 小时内不重试
+  t += 2 * HOUR;
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t });
+  assert.equal(calls, 3);
+  assert.equal(cur.triedFails, 3);
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t + 5 * HOUR + 59 * MIN });
+  assert.equal(calls, 3, '第 3 次失败后 6 小时内不重试');
+
+  // 满 6 小时后重试并成功 → triedFails 归零、切为 welink
+  t += 6 * HOUR;
+  shouldSucceed = true;
+  cur = await identity.resolveIdentity({ cached: cur, local, welink, now: t });
+  assert.equal(cur.from, 'welink');
+  assert.equal(cur.name, '用户甲');
+  assert.equal(cur.triedFails, 0);
+});
+
+test('包3#6 没装 welink-cli 直接停：认人 0 子进程、后续周期不再尝试，装上后下次启动可再试', async () => {
+  const { createProfileController } = require('../main/profile-controller');
+  const dir = tmp();
+  const ipcMain = { handle() {} };
+  let rawWelinkCalls = 0;
+  let clock = 10000;
+
+  // 1) hasWelinkCli=false → 连续多次 refreshIdentity 全程 0 次 rawWelink（0 子进程）
+  const ctrl1 = createProfileController({
+    ipcMain,
+    dataDir: dir,
+    sendToRenderer: () => {},
+    getAssistant: () => ({
+      cli: () => { throw new Error('不应调用可能触发 where 子进程的 cli()'); },
+      settings: () => ({}),
+      rawWelink: async () => { rawWelinkCalls += 1; return { stdout: '{}' }; },
+    }),
+    hasWelinkCli: () => false,
+    now: () => clock,
+  });
+  await ctrl1.refreshIdentity();
+  clock += 10 * 3600000;
+  await ctrl1.refreshIdentity();
+  assert.equal(rawWelinkCalls, 0, '没装 welink-cli 时认人应 0 次调用 welink');
+  ctrl1.stop();
+
+  // 2) 若 rawWelink 返回 WELINK_MISSING，同样立刻停用本轮后续自动重试
+  let missCalls = 0;
+  const ctrl2 = createProfileController({
+    ipcMain,
+    dataDir: tmp(),
+    sendToRenderer: () => {},
+    getAssistant: () => ({
+      rawWelink: async () => {
+        missCalls += 1;
+        throw Object.assign(new Error('没找到 welink-cli'), { code: 'WELINK_MISSING' });
+      },
+    }),
+    now: () => clock,
+  });
+  await ctrl2.refreshIdentity();
+  assert.equal(missCalls, 1);
+  clock += 24 * 3600000;
+  await ctrl2.refreshIdentity();
+  assert.equal(missCalls, 1, '收到 WELINK_MISSING 后本轮不再重试');
+  ctrl2.stop();
+});

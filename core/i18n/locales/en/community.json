@@ -79,6 +79,7 @@
   "参与社区统计": "Join community stats",
   "每小时匿名报一次等级、本周经验与 Token 合计等几个数，用于左侧「社区」页的在线人数和排行榜；不含姓名、工号、对话和文件": "Once an hour, anonymously reports a few numbers such as level, weekly XP and token totals for the online count and leaderboards on the Community page; no names, employee IDs, conversations or files",
   "几乎没有：每小时一个不到 1 KB 的内网请求，3 秒超时，失败不重试": "Almost none: one intranet request under 1 KB per hour, 3-second timeout, no retry on failure",
+  "极低：每小时 1 次匿名内网心跳（<1 KB，3 秒超时，失败不重试），每 30 分钟查一次轻问候；前台程序识别仅在打开社区页或开启桌宠时按需运行（社区页关掉 5 分钟后自动停止）；跨区上报优先复用已有登录口令，借不到时每 24 小时最多起一次无头浏览器换票": "Very low: one anonymous intranet heartbeat (<1 KB, 3s timeout, no retry) per hour and greeting check every 30 min; foreground app watch starts only when Community page is open or the pet is enabled (stops 5 min after closing); cross-zone uplink reuses existing sign-in credentials first, launching a headless browser at most once per 24h if unavailable",
   "隐私": "Privacy",
   "纯离线模式：不向社区同步状态（同时停用社区页）": "Offline-only mode: don't sync status to the community (also disables the Community page)",
   "默认关，即匿名参与社区。开启后立即停止同步、也不再拉取榜单，社区页锁定；关闭后恢复。切换立即生效。": "Off by default, so you take part anonymously. Turning it on stops syncing and leaderboard downloads at once and locks the Community page; turning it off restores both. Takes effect immediately.",

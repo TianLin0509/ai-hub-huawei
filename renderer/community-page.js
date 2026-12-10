@@ -206,7 +206,7 @@ const SUBS = [{ id: 'square', name: '广场' }, { id: 'board', name: '排行榜'
 const goTeammates = window => { try { window.__communityHide?.(); window.__teammatesShow?.(); } catch { /* 团队页没启动 */ } };
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
-  let page = null, data = null, board = 'level', summary = null, square = null, myPet = null, localNick = '', crewUnreadCount = 0;
+  let page = null, data = null, board = 'level', summary = null, square = null, myPet = null, localNick = '', greetUnseenCount = 0;
   let savedSub = (() => { try { return window.localStorage.getItem('community.sub') || ''; } catch { return ''; } })();
   let sub = SUBS.some(x => x.id === savedSub) ? savedSub : 'board';
   const invoke = async (channel, payload) => ipcRenderer.invoke('community:' + channel, payload);
@@ -227,12 +227,16 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     return btn;
   }
   function paintUnread(count) {
-    // 「我的团队」已搬到「团队」页，社区入口不再显示旧团队的未读角标。
-    crewUnreadCount = 0; void count;
+    // 2026-12-10（包3#2）：收到轻问候时默认不弹卡片，改为社区侧栏入口红点角标（与「广场」子标签小圆点）提醒。
+    greetUnseenCount = Math.max(0, Math.floor(Number(count) || 0));
     const badgeEl = nav()?.querySelector('.cmy-unread');
-    if (badgeEl) { badgeEl.hidden = !crewUnreadCount; badgeEl.textContent = crewUnreadCount > 99 ? '99+' : String(crewUnreadCount); }
-    const tabDot = page?.querySelector('[data-slot="crew-dot"]');
-    if (tabDot) tabDot.hidden = !crewUnreadCount;
+    if (badgeEl) {
+      badgeEl.hidden = !greetUnseenCount;
+      badgeEl.textContent = greetUnseenCount > 99 ? '99+' : String(greetUnseenCount);
+      badgeEl.title = greetUnseenCount ? `收到 ${greetUnseenCount} 条未读轻问候` : '';
+    }
+    const tabDot = page?.querySelector('[data-slot="greet-dot"]');
+    if (tabDot) tabDot.hidden = !greetUnseenCount;
   }
   // 底栏右侧「社区 ● 在线 N」与左栏绿点：只在社区可用且非过期缓存（state=ok && !stale）时出现。
   function paintSummary(s) {
@@ -257,7 +261,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (page) return;
     page = document.createElement('section'); page.className = 'community-page'; page.id = 'community-page'; page.hidden = true; page.setAttribute('aria-label', '社区');
     page.innerHTML = `<div class="cmy-shell"><div class="cmy-subbar"><h1>AI HUB 社区<span class="cmy-beta">Beta</span></h1>
-        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}</button>`).join('')}</div>
+        <div class="cmy-subtabs" role="tablist">${SUBS.map(x => `<button type="button" role="tab" data-cmy-sub="${x.id}">${esc(x.name)}${x.id === 'square' ? '<em class="cmy-tab-dot" data-slot="greet-dot" hidden></em>' : ''}</button>`).join('')}</div>
         <span class="sp"></span><button type="button" class="cc-btn ghost" data-cmy="refresh">刷新</button></div>
       <div class="cmy-sub" data-sub="board"><div class="cmy-page"></div></div></div>`;
     document.body.append(page);
@@ -283,7 +287,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
         },
       });
     } catch (e) { console.warn('[community] 广场加载失败：', e && e.message); }
-    paintUnread(crewUnreadCount);
+    paintUnread(greetUnseenCount);
     page.addEventListener('click', event => {
       const st = event.target.closest('[data-cmy-sub]');
       if (st) { setSub(st.dataset.cmySub); return; }
@@ -402,6 +406,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     for (const name of ['__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
+    void invoke('set-page-open', { open: true }).catch(() => {});
     window.addEventListener('resize', onResize);
     // 首屏（2026-12-04）：已有上一次的数就直接显示；第一次打开先显示「加载中」，本地快照读到后回填（不等它再画子页）。
     // 随后 load() 联网取最新，取数期间顶部标「更新中…」。
@@ -432,6 +437,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     square?.hide();
     document.getElementById('btn-community')?.classList.remove('active');
     window.removeEventListener('resize', onResize);
+    void invoke('set-page-open', { open: false }).catch(() => {});
   }
 
   // 设置 › 高级 › 隐私 里的「纯离线模式」：勾上＝不参与（community:set-enabled false）。只有带社区的版本才显示这一项。
@@ -448,7 +454,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       try {
         const s = await invoke('set-enabled', { enabled: !offline });
         box.checked = !!(s && s.enabled === false);
-        if (box.checked) { data = { state: 'disabled' }; setSub('board'); render(); paintSummary({ state: 'disabled', online: null, at: 0 }); }
+        if (box.checked) { data = { state: 'disabled' }; setSub('board'); render(); paintSummary({ state: 'disabled', online: null, at: 0 }); paintUnread(0); }
         else { data = null; const r = await invoke('get-board', { cachedOnly: true }).catch(() => null); if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at }); }
         if (page && !page.hidden) { if (box.checked) render(); else await load(); }
       } catch { box.checked = !offline; } finally { box.disabled = false; }
@@ -468,7 +474,10 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!same) void load({ cachedOnly: true });
   });
   window.__communityOpenSquare = () => { void open(null, { forceSub: 'square', openInbox: true }); };
-  ipcRenderer.on?.('community:greets', (_e, p) => { square?.applyGreets?.(p); });
+  ipcRenderer.on?.('community:greets', (_e, p) => {
+    paintUnread(p && p.unseenCount);
+    square?.applyGreets?.(p);
+  });
   ipcRenderer.on?.('community:live-status', (_e, p) => { square?.applyLiveStatus?.(p); });
   // 旧团队来信桌面通知仍兼容直达新版「团队」页。
   ipcRenderer.on?.('desktop-notification:open-session', (_e, p) => {
@@ -476,6 +485,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (sid === 'community-crew' || sid.startsWith('community-crew:')) goTeammates(window);
   });
   void Promise.resolve().then(() => invoke('get-board', { cachedOnly: true })).then(r => { if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at, stale: r.stale }); }).catch(() => {});
+  void Promise.resolve().then(() => invoke('get-greets', { refresh: false })).then(r => { if (r && r.ok) paintUnread(r.unseenCount); }).catch(() => {});
   return { open, close, isOpen: () => !!page && !page.hidden, _summary: () => summary };
 }
 

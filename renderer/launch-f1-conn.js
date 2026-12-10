@@ -34,12 +34,13 @@ const { isFreeSource } = require('../core/token-free-source');
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
   claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
   uiLang = () => (require('../core/i18n').isEnglish() ? 'en' : 'zh'),
+  onLangChange = fn => require('../core/i18n').onLanguageChange(fn),
   defaultBaseURL = (() => { try { return require('../core/api-gateway').DEFAULT_BASE_URL; } catch { return ''; } })(),
   openAdvanced = () => { const w = document.defaultView; if (typeof w?.__hubTokenOpen === 'function') { void w.__hubTokenOpen('dept'); return true; } if (typeof w?.__companyApiOpen === 'function') { void w.__companyApiOpen('claude', undefined, { mode: 'gateway' }); return true; } return false; },
   now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) } = {}) {
   const esc = escapeHtml || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const defaultHost = hostOf(defaultBaseURL);
-  let host = null, opened = false, loadSeq = 0;
+  let host = null, opened = false, loadSeq = 0, langWatch = null;
   const state = {
     loading: false, gateway: null, sources: [], found: [], loadError: '',
     claim: { phase: 'idle', progress: null, code: '', error: '', note: '', checkin: '' },
@@ -179,6 +180,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
 
   // 粘贴示例：默认收起；点开或点某个示例时才现场识别一次（不预先计算、无定时器），只演示、不连接、不保存。
   function examplesPanel() {
+    // 界面语言变了（展开着切语言，或切完再打开连接管理）：按新语言重算一次，示例原文跟着换。
+    if (state.paste.ex.pick && state.paste.ex.lang !== curLang()) pickExample(state.paste.ex.pick);
     const ex = state.paste.ex, r = ex.res;
     const chips = examples.EXAMPLES.map(e => `<button type="button" class="lc-f1-conn-exchip${e.id === ex.pick ? ' is-on' : ''}" data-cn="ex-pick" data-id="${esc(e.id)}" aria-pressed="${e.id === ex.pick}">${esc(e.label)}</button>`).join('');
     const item = (name, value, fallback) => `<span class="lc-f1-conn-exk">${esc(name)}</span>` + (value ? `<code data-i18n-skip>${esc(value)}</code>` : `<span class="lc-f1-conn-exnone">${esc(fallback)}</span>`);
@@ -188,9 +191,12 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       + item('Key', r.keyMasked, '未识别到') + item('模型', r.model, '未写，使用该 Key 的默认模型') + '</div>' : '';
     return `<div class="lc-f1-conn-ex" data-cn-ex><div class="lc-f1-conn-exchips"><span class="lc-f1-conn-exlead">示例（假数据，只演示识别结果，不会连接或保存）：</span>${chips}</div>${body}</div>`;
   }
+  function curLang() { try { return uiLang(); } catch { return 'zh'; } }
   function pickExample(id) {
-    const lang = (() => { try { return uiLang(); } catch { return 'zh'; } })();
-    Object.assign(state.paste.ex, { open: true, pick: id, res: examples.describeExample(id, { lang, defaultHost }) });
+    const lang = curLang();
+    Object.assign(state.paste.ex, { open: true, pick: id, lang, res: examples.describeExample(id, { lang, defaultHost }) });
+    // 第一次用到示例才挂语言监听（之前零开销）；只在连接管理开着且示例展开时重画。
+    if (!langWatch) { try { langWatch = onLangChange(() => { if (opened && state.paste.ex.open) render(); }) || true; } catch { langWatch = true; } }
   }
 
   function recognizedLine(r) {
