@@ -86,7 +86,7 @@ function findModel(text) {
 }
 
 const PROBLEM_TEXT = {
-  no_key: '未识别到 API Key。粘贴内容应包含以 sk- 开头的 Key，或「key: …」「Authorization: Bearer …」形式的令牌。',
+  no_key: '未识别到 API Key。请粘贴完整的 Key（通常以 sk- 开头），只有一串 Key 也可以直接粘贴；不确定格式时，点「看示例」对照。',
   key_masked: 'API Key 显示不完整（含 … 或 *），疑为打码后的预览。请从来源处复制完整的 Key 后重新粘贴。',
   key_short: 'API Key 长度不足，可能复制时被截断。请检查后重新粘贴。',
   multiple_keys: '识别到多个 API Key，已使用第一个。如需使用其他 Key，请只粘贴对应的一段。',

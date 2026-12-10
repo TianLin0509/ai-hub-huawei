@@ -32,7 +32,8 @@ const hostOf = url => { try { return new URL(url).host.toLowerCase(); } catch { 
 const { isFreeSource } = require('../core/token-free-source');
 
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
-  claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'),
+  claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
+  uiLang = () => (require('../core/i18n').isEnglish() ? 'en' : 'zh'),
   defaultBaseURL = (() => { try { return require('../core/api-gateway').DEFAULT_BASE_URL; } catch { return ''; } })(),
   openAdvanced = () => { const w = document.defaultView; if (typeof w?.__hubTokenOpen === 'function') { void w.__hubTokenOpen('dept'); return true; } if (typeof w?.__companyApiOpen === 'function') { void w.__companyApiOpen('claude', undefined, { mode: 'gateway' }); return true; } return false; },
   now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) } = {}) {
@@ -47,7 +48,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     dept: { phase: 'idle', ms: 0, error: '', models: 0 },
     own: {}, // id -> { phase, error, ms }
     tails: {}, // 本会话内刚保存过的 key 末 4 位（主进程不回 key）
-    paste: { text: '', phase: 'idle', parsed: null, error: '', fixes: [], editUrl: false, url: '', ok: '' },
+    paste: { text: '', phase: 'idle', parsed: null, error: '', fixes: [], editUrl: false, url: '', ok: '', ex: { open: false, pick: '', res: null } },
     adopting: '',
   };
 
@@ -166,11 +167,30 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     else if (p.phase === 'ok') msg = `<span class="is-ok">✓ ${esc(p.ok)}</span>`;
     else if (p.phase === 'bad') msg = `<span class="is-bad" role="alert">${esc(p.error)}</span>`;
     const fixes = p.phase === 'bad' ? p.fixes.map(f => f === 'repaste' ? btn('repaste', '重新粘贴')
-      : f === 'editurl' ? btn('editurl', '修改地址') : f === 'free' ? btn('usefree', '改用免费模型') : '').join('') : '';
+      : f === 'editurl' ? btn('editurl', '修改地址') : f === 'free' ? btn('usefree', '改用免费模型')
+        : f === 'examples' && !p.ex.open ? btn('examples', '看示例') : '').join('') : '';
     const urlRow = p.editUrl ? `<div class="lc-f1-conn-urlrow"><label><span>接口地址</span><input data-cn-url value="${esc(p.url)}" spellcheck="false" autocomplete="off" placeholder="https://…/v1"></label>${btn('retry-url', '重新测试连接', { pri: true, disabled: p.phase === 'run' })}</div>` : '';
     return `<section class="lc-f1-conn-add" data-cn-card="add"><label class="lc-f1-conn-lbl" for="lc-f1-conn-paste">添加来源：粘贴包含 API Key、地址与模型名的整段文本，将自动识别并测试连接</label>`
+      + `<div class="lc-f1-conn-hint"><span>只有一串 Key？直接粘进来就行。识别不出时，下方会说明缺了什么。</span><button type="button" class="lc-f1-conn-exbtn" data-cn="examples" aria-expanded="${p.ex.open}">${p.ex.open ? '收起示例 ▴' : '看示例 ▾'}</button></div>`
+      + (p.ex.open ? examplesPanel() : '')
       + `<textarea id="lc-f1-conn-paste" class="lc-f1-conn-paste" data-cn-paste spellcheck="false" placeholder="Ctrl+V 粘贴。支持部门通知、环境变量、curl 命令、JSON 片段"${p.phase === 'run' ? ' readonly' : ''}>${esc(p.text)}</textarea>`
       + `<div class="lc-f1-conn-msgrow">${btn('connect', p.phase === 'run' ? '正在测试连接…' : '识别并连接', { pri: true, disabled: p.phase === 'run' || !p.text.trim() })}${fixes}<span class="lc-f1-conn-msg" role="status" aria-live="polite" data-cn-msg>${msg}</span></div>${urlRow}</section>`;
+  }
+
+  // 粘贴示例：默认收起；点开或点某个示例时才现场识别一次（不预先计算、无定时器），只演示、不连接、不保存。
+  function examplesPanel() {
+    const ex = state.paste.ex, r = ex.res;
+    const chips = examples.EXAMPLES.map(e => `<button type="button" class="lc-f1-conn-exchip${e.id === ex.pick ? ' is-on' : ''}" data-cn="ex-pick" data-id="${esc(e.id)}" aria-pressed="${e.id === ex.pick}">${esc(e.label)}</button>`).join('');
+    const item = (name, value, fallback) => `<span class="lc-f1-conn-exk">${esc(name)}</span>` + (value ? `<code data-i18n-skip>${esc(value)}</code>` : `<span class="lc-f1-conn-exnone">${esc(fallback)}</span>`);
+    const body = r ? `<pre class="lc-f1-conn-exsrc" data-i18n-skip>${esc(r.text)}</pre>`
+      + `<div class="lc-f1-conn-exres" data-cn-exres><span class="lc-f1-conn-exlead">它会识别出：</span>`
+      + item('地址', r.url, '未写，使用部门模型网关') + (r.kind === 'own' ? '<span class="lc-f1-conn-exnone">（自建服务）</span>' : '')
+      + item('Key', r.keyMasked, '未识别到') + item('模型', r.model, '未写，使用该 Key 的默认模型') + '</div>' : '';
+    return `<div class="lc-f1-conn-ex" data-cn-ex><div class="lc-f1-conn-exchips"><span class="lc-f1-conn-exlead">示例（假数据，只演示识别结果，不会连接或保存）：</span>${chips}</div>${body}</div>`;
+  }
+  function pickExample(id) {
+    const lang = (() => { try { return uiLang(); } catch { return 'zh'; } })();
+    Object.assign(state.paste.ex, { open: true, pick: id, res: examples.describeExample(id, { lang, defaultHost }) });
   }
 
   function recognizedLine(r) {
@@ -397,7 +417,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (overrideUrl != null) { r.url = String(overrideUrl).trim(); r.kind = !r.url || hostOf(r.url) === defaultHost ? (r.key ? 'dept' : null) : (r.key ? 'own' : null); }
     p.parsed = r; p.ok = ''; p.fixes = [];
     if (!r.kind) {
-      p.phase = 'bad'; p.error = (r.problems[0]?.message) || '未识别到可用的 API Key。'; p.fixes = ['repaste'];
+      p.phase = 'bad'; p.error = (r.problems[0]?.message) || '未识别到可用的 API Key。'; p.fixes = ['repaste', 'examples'];
       render(); return;
     }
     p.phase = 'run'; p.error = ''; render();
@@ -461,6 +481,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (act === 'setdef') { setDefault(id); return; }
     if (act === 'connect') { void connect(host.querySelector('[data-cn-paste]')?.value); return; }
     if (act === 'repaste') { Object.assign(state.paste, { text: '', phase: 'idle', error: '', fixes: [], editUrl: false }); render(); host.querySelector('[data-cn-paste]')?.focus(); return; }
+    if (act === 'examples') { if (state.paste.ex.open) state.paste.ex.open = false; else pickExample(state.paste.ex.pick || examples.EXAMPLES[0].id); render(); return; }
+    if (act === 'ex-pick') { pickExample(id); render(); return; }
     if (act === 'editurl') { state.paste.editUrl = true; render(); host.querySelector('[data-cn-url]')?.focus(); return; }
     if (act === 'retry-url') { void connect(state.paste.text, { url: host.querySelector('[data-cn-url]')?.value ?? state.paste.url }); return; }
     if (act === 'advanced') { if (!openAdvanced()) toast('高级设置暂不可用：设置模块尚未加载'); }

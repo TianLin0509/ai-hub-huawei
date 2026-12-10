@@ -1989,7 +1989,7 @@ test('没找到 Edge 复审 P1 注册表兜底：逐项核对文件在不在（H
   const files = new Set(['D:/new/msedge.exe']);
   let calls = 0;
   const reg = { HKCU: line('D:/old/msedge.exe'), HKLM: line('D:/new/msedge.exe') };
-  const opts = { query: hive => { calls += 1; return Buffer.from(reg[hive] || '', 'utf8'); }, exists: f => files.has(f.replace(/\\/g, '/')), env: {}, platform: 'win32' };
+  const opts = { query: hive => { calls += 1; return Buffer.from(reg[hive] || '', 'utf8'); }, isFile: f => files.has(f.replace(/\\/g, '/')), env: {}, platform: 'win32' };
   eh._resetEdgeRegCache();
   assert.equal(eh.registryEdgePath(opts), 'D:/new/msedge.exe', 'HKCU 登记的文件不在，接着看 HKLM');
   files.delete('D:/new/msedge.exe'); files.add('D:/old/msedge.exe');
@@ -2006,10 +2006,28 @@ test('没找到 Edge 复审 P1 注册表兜底：逐项核对文件在不在（H
   eh._resetEdgeRegCache();
   const gbk = Buffer.concat([Buffer.from('\r\n    (x)    REG_SZ    C:\\'), Buffer.from([0xD6, 0xD0, 0xCE, 0xC4]), Buffer.from('\\msedge.exe\r\n')]);
   const want = 'C:\\中文\\msedge.exe';
-  assert.equal(eh.registryEdgePath({ query: () => gbk, exists: f => f === want, env: {}, platform: 'win32' }), want);
+  assert.equal(eh.registryEdgePath({ query: () => gbk, isFile: f => f === want, env: {}, platform: 'win32' }), want);
   // 只有 REG_EXPAND_SZ 才按传入的环境变量展开
   eh._resetEdgeRegCache();
   const exp = Buffer.from('\r\n    (x)    REG_EXPAND_SZ    %LOCALAPPDATA%\\E\\msedge.exe\r\n');
-  assert.equal(eh.registryEdgePath({ query: () => exp, exists: f => f === 'L:\\E\\msedge.exe', env: { LOCALAPPDATA: 'L:' }, platform: 'win32' }), 'L:\\E\\msedge.exe');
+  assert.equal(eh.registryEdgePath({ query: () => exp, isFile: f => f === 'L:\\E\\msedge.exe', env: { LOCALAPPDATA: 'L:' }, platform: 'win32' }), 'L:\\E\\msedge.exe');
   eh._resetEdgeRegCache();
+});
+
+test('没找到 Edge 稳定性复审 P1：注册表兜底只认本机绝对路径、文件名正好是 msedge.exe、且是普通文件；先认 HKLM（管理员装的）', () => {
+  const eh = require('../main/edge-headless');
+  const line = p => `\r\nHKEY\\x\r\n    (默认)    REG_SZ    ${p}\r\n`;
+  const pick = (p, isFile = () => true) => { eh._resetEdgeRegCache(); return eh.registryEdgePath({ query: h => Buffer.from(h === 'HKLM' ? line(p) : ''), isFile, env: {}, platform: 'win32' }); };
+  for (const bad of ['C:\\x\\evil_msedge.exe', '\\\\attacker\\share\\msedge.exe', '//attacker/share/msedge.exe', 'msedge.exe', '.\\Edge\\msedge.exe', 'C:\\x\\calc.exe', 'C:\\x\\msedge.exe.bak']) {
+    assert.equal(pick(bad), '', `不认 ${bad}`);
+  }
+  assert.equal(pick('C:\\x\\msedge.exe', () => false), '', '同名目录 / 不存在的不认');
+  assert.equal(pick('D:\\Apps\\Edge\\Application\\msedge.exe'), 'D:\\Apps\\Edge\\Application\\msedge.exe');
+  assert.equal(pick('"D:\\Apps\\Edge\\Application\\msedge.exe"'), 'D:\\Apps\\Edge\\Application\\msedge.exe', '带引号的照样认');
+  eh._resetEdgeRegCache();
+  const both = { HKCU: line('C:\\cu\\msedge.exe'), HKLM: line('C:\\lm\\msedge.exe') };
+  assert.equal(eh.registryEdgePath({ query: h => Buffer.from(both[h]), isFile: () => true, env: {}, platform: 'win32' }), 'C:\\lm\\msedge.exe', 'HKLM 优先');
+  eh._resetEdgeRegCache();
+  const W = require('../core/w3-login/state');
+  assert.equal(W.errorDetail({ lastConfirmedAt: 1 }, '含 $& 与 $1 的原因', () => '09:00'), '上次 09:00 已确认登录；这次没能确认：含 $& 与 $1 的原因', '默认替换不解释 $ 序列');
 });

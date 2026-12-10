@@ -35,6 +35,19 @@
 .lc-f1-conn-note { font-size: 12px; color: var(--fg-muted, var(--text-secondary)); margin-top: 4px; }
 .lc-f1-conn-add { display: flex; flex-direction: column; gap: 6px; }
 .lc-f1-conn-lbl { font-size: 12px; color: var(--fg-muted, var(--text-secondary)); }
+.lc-f1-conn-hint { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-muted, var(--text-secondary)); margin-top: -2px; }
+.lc-f1-conn-exbtn { padding: 0; border: none; background: none; font-size: 12px; color: var(--brand-text, var(--brand)); cursor: pointer; white-space: nowrap; }
+.lc-f1-conn-exbtn:hover { text-decoration: underline; }
+.lc-f1-conn-ex { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-md, 8px); background: var(--surface-raised, var(--surface-card, transparent)); border: 1px dashed var(--border-subtle, var(--border-mid)); font-size: 12px; }
+.lc-f1-conn-exchips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lc-f1-conn-exlead { color: var(--fg-muted, var(--text-secondary)); }
+.lc-f1-conn-exchip { padding: 2px 10px; font-size: 12px; border: 1px solid var(--border-mid, var(--border-subtle)); border-radius: 999px; background: var(--surface-card, transparent); color: var(--fg-default, var(--text-primary)); cursor: pointer; }
+.lc-f1-conn-exchip.is-on { border-color: var(--brand); color: var(--brand-text, var(--brand)); background: var(--brand-tint, transparent); }
+.lc-f1-conn-exsrc { margin: 0; padding: 6px 8px; font: 11.5px/1.5 var(--font-mono, Consolas, monospace); white-space: pre-wrap; word-break: break-all; border-radius: 6px; background: var(--surface-sunken, var(--surface-canvas)); color: var(--fg-default, var(--text-primary)); }
+.lc-f1-conn-exres { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lc-f1-conn-exk { font-weight: 600; color: var(--fg-default, var(--text-primary)); margin-left: 4px; }
+.lc-f1-conn-exres code { font: 600 12px/1.4 var(--font-mono, Consolas, monospace); padding: 1px 6px; border-radius: 4px; background: var(--surface-sunken, var(--surface-canvas)); color: var(--fg-strong, var(--text-primary)); }
+.lc-f1-conn-exnone { color: var(--fg-muted, var(--text-secondary)); }
 .lc-f1-conn-paste { width: 100%; box-sizing: border-box; min-height: 72px; max-height: 120px; resize: vertical; padding: 8px 10px; font: 12px/1.5 var(--font-mono, Consolas, monospace); border: 1px solid var(--border-mid, var(--border-subtle)); border-radius: var(--radius-md, 8px); background: var(--surface-sunken, var(--surface-canvas)); color: var(--fg-default, var(--text-primary)); }
 .lc-f1-conn-paste:focus { outline: none; border-color: var(--brand); }
 .lc-f1-conn-msgrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

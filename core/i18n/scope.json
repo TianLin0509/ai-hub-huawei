@@ -66,6 +66,7 @@
    "renderer/launch-f1-conn.js",
    "renderer/launch-f1-history.js",
    "renderer/launch-f1-paste.js",
+   "renderer/launch-f1-paste-examples.js",
    "renderer/meeting-create-modal.js",
    "renderer/onboarding.js",
    "renderer/hub-layout.js",

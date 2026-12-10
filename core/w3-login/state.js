@@ -180,7 +180,7 @@ function canLogout(s) {
   return s.state === 'ok' || !!s.lastConfirmedAt || !!s.hasSession; // hasSession：登录中心登上时写的标记还在（状态文件丢了也能退）
 }
 // 出错那一行：登上过的先说上次确认的时间，再说这次为什么没能确认，不让「出错」和「已登录」互相打架。
-function errorDetail(s, reason, hhmm, translate = (str, ...v) => v.reduce((x, y, i) => x.replace(`{${i}}`, y), str)) {
+function errorDetail(s, reason, hhmm, translate = (str, ...v) => v.reduce((x, y, i) => x.replace(`{${i}}`, () => y), str)) {
   if (!s || !s.lastConfirmedAt || !reason) return reason;
   return translate('上次 {0} 已确认登录；这次没能确认：{1}', hhmm(s.lastConfirmedAt), reason);
 }

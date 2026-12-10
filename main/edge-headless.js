@@ -25,7 +25,7 @@ function findEdge(env = process.env, { exists = fs.existsSync, appPath = registr
     if (exists(p)) return p;
   }
   let reg = '';
-  try { reg = appPath({ env, exists }) || ''; } catch { reg = ''; }
+  try { reg = appPath({ env, isFile: exists === fs.existsSync ? undefined : exists }) || ''; } catch { reg = ''; }
   return reg && exists(reg) ? reg : '';
 }
 // 注册表兜底（复审 r1）：HKCU、HKLM 逐项核对文件在不在才采纳；找到的缓存每次也核对，没了就重查；
@@ -41,21 +41,29 @@ function decodeReg(buf) {
   if (!utf8.includes('\uFFFD')) return utf8;
   try { return new TextDecoder('gbk').decode(buf); } catch { return utf8; }
 }
-function registryEdgePath({ query = queryAppPath, exists = fs.existsSync, env = process.env, platform = process.platform } = {}) {
+// 只认本机真实的 Edge（稳定性复审 P1）：本地盘符绝对路径（不认 UNC 远端、相对路径）、文件名正好是 msedge.exe、是普通文件。
+const realIsFile = f => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+function trustedEdge(p, isFile) {
+  if (!/^[A-Za-z]:[\\/]/.test(p)) return false;
+  if (path.win32.basename(p).toLowerCase() !== 'msedge.exe') return false;
+  return !!isFile(p);
+}
+function registryEdgePath({ query = queryAppPath, isFile = realIsFile, env = process.env, platform = process.platform } = {}) {
   if (platform !== 'win32') return '';
   if (regCache) {
-    if (regCache.path && exists(regCache.path)) return regCache.path;
+    if (regCache.path && trustedEdge(regCache.path, isFile)) return regCache.path;
     if (!regCache.path && Date.now() - regCache.at < 10 * 60000) return '';
   }
   let found = '';
-  for (const hive of ['HKCU', 'HKLM']) {
+  // 先认 HKLM（管理员装的整机 Edge），再看 HKCU；每项都核对，失效的跳过。
+  for (const hive of ['HKLM', 'HKCU']) {
     let out = '';
     try { out = decodeReg(query(hive)); } catch { continue; /* 没有这一项 */ }
-    const m = /REG_(EXPAND_)?SZ[ \t]+([^\r\n]*msedge\.exe)/i.exec(out);
+    const m = /REG_(EXPAND_)?SZ[ \t]+([^\r\n]+)/i.exec(out); // 取整行，后面再严格核对文件名
     if (!m) continue;
     let p = m[2].trim().replace(/^"|"$/g, '');
     if (m[1]) p = p.replace(/%([^%]+)%/g, (x, k) => env[k] || x);
-    if (exists(p)) { found = p; break; }
+    if (trustedEdge(p, isFile)) { found = p; break; }
   }
   regCache = { path: found, at: Date.now() };
   return found;

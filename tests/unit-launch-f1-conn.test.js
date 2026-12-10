@@ -417,3 +417,39 @@ test('关掉连接管理：摘掉等待 W3 登录的监听，之后登录成功�
   t.ipc.emit('w3-login:state', { state: 'ok' }); await settle();
   assert.equal(t.ipc.count('api-gateway:claim-free'), 0);
 });
+
+test('粘贴示例：默认收起、只有一行「看示例」；点开才现场识别，点别的示例换结果；全程不发请求', async () => {
+  const t = setup();
+  await t.view.open(); await settle();
+  const before = t.ipc.calls.length;
+  assert.match(t.host.innerHTML, /只有一串 Key？直接粘进来就行/);
+  assert.match(t.host.innerHTML, /看示例 ▾/);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn-ex>/);
+  assert.equal(t.view._state.paste.ex.res, null); // 收起时不预先计算
+  t.click('examples');
+  assert.match(t.host.innerHTML, /收起示例 ▴/);
+  assert.match(t.host.innerHTML, /它会识别出：/);
+  assert.match(t.host.innerHTML, /sk-…1234/);
+  assert.match(t.host.innerHTML, /未写，使用部门模型网关/);
+  t.click('ex-pick', 'curl');
+  assert.match(t.host.innerHTML, /https:\/\/api\.example\.com\/v1/);
+  assert.match(t.host.innerHTML, /deepseek-chat/);
+  assert.match(t.host.innerHTML, /（自建服务）/);
+  assert.match(t.host.innerHTML, /aria-pressed="true">curl 命令/);
+  assert.equal(t.ipc.calls.length, before);
+  assert.equal(t.view._state.paste.text, ''); // 不往粘贴框里填
+  t.click('examples');
+  assert.doesNotMatch(t.host.innerHTML, /data-cn-ex>/);
+});
+
+test('识别不出 Key：说人话 + 重新粘贴 / 看示例，点「看示例」就地展开', async () => {
+  const t = setup();
+  await t.view.open(); await settle();
+  await t.view.connect('这里没有 key，只有一句话');
+  assert.match(t.host.innerHTML, /未识别到 API Key。请粘贴完整的 Key（通常以 sk- 开头）/);
+  assert.match(t.host.innerHTML, /data-cn="repaste"/);
+  assert.match(t.host.innerHTML, /data-cn="examples">看示例</);
+  t.click('examples');
+  assert.match(t.host.innerHTML, /它会识别出：/);
+  assert.equal(t.ipc.count('api-gateway:save') + t.ipc.count('api-sources:add'), 0);
+});
