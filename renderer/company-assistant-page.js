@@ -435,7 +435,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const b = (ca, label, title, cls = '') => { const busy = busyBtn.has(ca); return `<button type="button" class="${cls}" data-ca="${esc(ca)}" title="${esc(title)}"${busy ? ' disabled' : ''}>${esc(busy ? label + '…' : label)}</button>`; };
     if (r.src === 'reminder') {
       const rid = r.notice?.detail?.reminderId;
-      return rid ? `<span class="ca-d5-chips">${b('rem-done:' + rid, r.notice?.chips?.[0]?.label || '完成', '标为完成', 'pri')}${b('rem-snooze:' + rid, '10 分钟后', '10 分钟后再提醒')}</span>` : '';
+      // 系统提醒（会前准备、等你回复、关注词、汇总、下班小结等）没有桌宠提醒 id：给「知道了」关掉它（#894）。
+      return rid ? `<span class="ca-d5-chips">${b('rem-done:' + rid, r.notice?.chips?.[0]?.label || '完成', '标为完成', 'pri')}${b('rem-snooze:' + rid, '10 分钟后', '10 分钟后再提醒')}</span>`
+        : r.notice?.id ? `<span class="ca-d5-chips">${b('notice-off:' + r.notice.id, '知道了', '关掉这条提醒，今天不再显示')}</span>` : '';
     }
     if (r.src === 'todo') return r.done ? `<span class="ca-d5-acts">${b('todo-reopen:' + r.id, '恢复', '放回待办')}</span>` : `<span class="ca-d5-acts">${b('todo-done:' + r.id, '完成', '勾掉这条待办', 'pri')}</span>`;
     if (!r.id || r.src === 'portal') return '';
@@ -870,6 +872,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       return;
     }
     if (verb === 'brief-now') { button.disabled = true; await generateBrief(); return; }
+    if (verb === 'notice-off') { busyBtn.add(name); render(); try { await call('mark-done', { source: arg }); } finally { busyBtn.delete(name); } await load(); showMessage?.('已关掉这条提醒'); return; }
     if (verb === 'done') { busyBtn.add(name); render(); try { await call('mark-done', { source: arg }); } finally { busyBtn.delete(name); } await load(); showMessage?.('已标为处理了'); return; }
     if (verb === 'awaiting-done') {
       busyBtn.add('awaiting-done'); render();

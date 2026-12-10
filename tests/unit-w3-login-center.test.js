@@ -12,13 +12,14 @@ const PORTAL = 'https://portal.example/';
 const delay = ms => new Promise(r => setTimeout(r, ms));
 
 // 页面剧本：按调用次数返回采样；超出后停在最后一个。账号接口按剧本项的 account 字段回答。
-function harness({ script = [], xgate = 'running', launchFail = 0, failWhen = null, failCode = '', failExtra = {}, env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
+function harness({ script = [], xgate = 'running', launchFail = 0, failIf = null, failWhen = null, failCode = '', failExtra = {}, env = {}, testHooks = false, cookies = [], navError = '', noInitialTarget = false, attachRace = false, beforeSend, beforeClose, centerOpts = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3center-'));
   const rec = { launches: [], sent: [], sendTo: [], navigations: [], browsers: [], contexts: [], disposed: [], setCookies: [] };
   let failLeft = launchFail, step = 0, last = null, ctxN = 0, tgtN = 1;
   const launchBrowser = async opts => {
     rec.launches.push(opts);
     if (failLeft > 0) { failLeft -= 1; throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}, failExtra); }
+    if (failIf?.()) throw Object.assign(new Error('Edge 启动失败（EFAKE）'), failCode ? { code: failCode } : {}, failExtra);
     const whenCode = failWhen?.(rec.launches.length);
     if (whenCode) throw Object.assign(new Error('Edge 启动失败（EFAKE）'), { code: whenCode });
     const listeners = new Set();
@@ -1859,4 +1860,156 @@ test('复审 r1 P2-3：新手「登录并继续」接上一个没有期限的登
     h.center.cancel();
     await p;
   } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 「没找到 Edge」与已登录互相矛盾（2026-12-10 用户原话：一直提醒本机没有找到 edge，但是有退出登录按钮，到底登上没有）----------
+const NO_EDGE = { message: '本机没有找到 Edge' };
+
+test('没找到 Edge ①：已登录后，后台静默确认起不来 Edge——不推翻真实登录态，不在右上角反复报「没找到 Edge」', async () => {
+  let fail = false;
+  const h = harness({ script: [PORTAL_PAGE], failIf: () => fail, failExtra: NO_EDGE });
+  try {
+    h.center.login();
+    const ok = await h.center._loginPromise();
+    assert.equal(ok.state, 'ok');
+    fail = true;
+    for (const reason of ['silent', 'panel', 'feature']) {
+      const s = await h.center.check({ reason });
+      assert.deepEqual([s.state, s.reason, s.lastConfirmedAt], ['ok', '', ok.lastConfirmedAt], `${reason}：起不来 Edge 不改登录态`);
+    }
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('没找到 Edge ②：用户自己点「检查」/「登录」才说没找到 Edge，并写清下一步；上次确认的时间保留，界面据此说清「上次已登录、这次没能确认」', async () => {
+  let fail = false;
+  const h = harness({ script: [PORTAL_PAGE], failIf: () => fail, failExtra: NO_EDGE });
+  try {
+    h.center.login();
+    const ok = await h.center._loginPromise();
+    fail = true;
+    const s = await h.center.check({ reason: 'user' });
+    assert.deepEqual([s.state, s.reason, s.lastConfirmedAt], ['error', 'no-edge', ok.lastConfirmedAt]);
+    assert.match(reasonText('no-edge'), /安装或修复.*Edge.*重试/);
+    const W = require('../core/w3-login/state');
+    assert.match(W.errorDetail(s, reasonText('no-edge'), () => '21:05'), /^上次 21:05 已确认登录；这次没能确认：本机没有找到 Edge/);
+    assert.equal(W.errorDetail({ ...s, lastConfirmedAt: 0 }, reasonText('no-edge'), () => ''), reasonText('no-edge'));
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('没找到 Edge ③：从没登上过、只是出错时不给「退出 w3 登录」按钮（没有可退出的登录）；登过、已登录、退出没完成时照常给', () => {
+  const W = require('../core/w3-login/state');
+  assert.equal(W.canLogout({ state: 'error', reason: 'no-edge', lastConfirmedAt: 0 }), false);
+  assert.equal(W.canLogout({ state: 'unknown', lastConfirmedAt: 0 }), false);
+  assert.equal(W.canLogout({ state: 'need-login', reason: 'not-logged-in', lastConfirmedAt: 0 }), false);
+  assert.equal(W.canLogout({ state: 'error', reason: 'no-edge', lastConfirmedAt: 5 }), true);
+  assert.equal(W.canLogout({ state: 'ok', lastConfirmedAt: 5 }), true);
+  assert.equal(W.canLogout({ state: 'need-login', paused: true, logoutIncomplete: true, lastConfirmedAt: 0 }), true);
+  assert.equal(W.canLogout({ state: 'need-login', paused: true, lastConfirmedAt: 0 }), false);
+  assert.equal(W.canLogout({ state: 'logging-in', lastConfirmedAt: 5 }), false);
+  const src = fs.readFileSync(path.join(__dirname, '../renderer/w3-login-pill.js'), 'utf8');
+  assert.match(src, /W\.canLogout\(status\)/, '胶囊用同一条规则');
+  assert.match(src, /W\.errorDetail\(/, '胶囊出错行说清上次登录状态');
+});
+
+test('没找到 Edge ④：找 Edge 先看默认安装位置；找不到再看当前用户安装位置、注册表登记的位置；默认位置找到时不查注册表', () => {
+  const { findEdge } = require('../main/edge-headless');
+  const env = { 'ProgramFiles(x86)': 'X:/pf86', ProgramFiles: 'X:/pf', LOCALAPPDATA: 'X:/local' };
+  let asked = 0;
+  const appPath = () => { asked += 1; return 'Y:/Edge/msedge.exe'; };
+  const only = p => f => path.normalize(f) === path.normalize(p);
+  assert.equal(path.normalize(findEdge(env, { exists: only('X:/pf86/Microsoft/Edge/Application/msedge.exe'), appPath })), path.normalize('X:/pf86/Microsoft/Edge/Application/msedge.exe'));
+  assert.equal(asked, 0, '默认位置找到就不查注册表');
+  assert.equal(path.normalize(findEdge(env, { exists: only('X:/local/Microsoft/Edge/Application/msedge.exe'), appPath })), path.normalize('X:/local/Microsoft/Edge/Application/msedge.exe'));
+  assert.equal(path.normalize(findEdge(env, { exists: only('Y:/Edge/msedge.exe'), appPath })), path.normalize('Y:/Edge/msedge.exe'));
+  assert.equal(findEdge(env, { exists: () => false, appPath }), '', '注册表登记的文件不在也算没找到');
+});
+
+// ---------- 「没找到 Edge」复审 r1（Antigravity：P1×3 + P2×1）----------
+test('没找到 Edge 复审 P1 竞态：后台复核撞上没 Edge 时只收起后台标记，不把排队中的用户检查（转圈中）翻成「已登录」、不误发 login-ok', async () => {
+  let fail = false;
+  const h = harness({ script: [PORTAL_PAGE], failIf: () => fail, failExtra: NO_EDGE });
+  try {
+    h.center.login();
+    await h.center._loginPromise();
+    fail = true;
+    await h.center.check({ reason: 'user' }); // 落 error/no-edge，上次确认时间保留
+    let oks = 0;
+    const seen = [];
+    h.center.on('login-ok', () => { oks += 1; });
+    h.center.on('state', s => seen.push(s.state));
+    const quiet = h.center.check({ reason: 'silent' });
+    const user = h.center.check({ reason: 'user' });
+    await Promise.all([quiet, user]);
+    assert.equal(oks, 0, '不误发 login-ok');
+    assert.ok(!seen.includes('ok'), `状态不应翻成 ok：${seen.join(' > ')}`);
+    assert.deepEqual([h.center.status().state, h.center.status().reason], ['error', 'no-edge']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('没找到 Edge 复审 P1 假绿：后台一直起不来 Edge、上次确认已超过 4 小时——不再一直显示绿色已登录，落「上次几点已确认；这次没能确认：没找到 Edge」', async () => {
+  let fail = false, offset = 0;
+  const h = harness({ script: [PORTAL_PAGE], failIf: () => fail, failExtra: NO_EDGE, centerOpts: { now: () => Date.now() + offset } });
+  try {
+    h.center.login();
+    const ok = await h.center._loginPromise();
+    fail = true;
+    offset = 3 * 3600000;
+    assert.equal((await h.center.check({ reason: 'silent' })).state, 'ok', '4 小时内保留已登录');
+    offset = 5 * 3600000;
+    const s = await h.center.check({ reason: 'silent' });
+    assert.deepEqual([s.state, s.reason, s.lastConfirmedAt], ['error', 'no-edge', ok.lastConfirmedAt]);
+    assert.notEqual(require('../core/w3-login/state').pillTone(s, Date.now() + offset), 'ok');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('没找到 Edge 复审 P2：状态文件丢了、但登录资料里还有会话 Cookie——照样给「退出 w3 登录」', async () => {
+  const W = require('../core/w3-login/state');
+  assert.equal(W.canLogout({ state: 'unknown', lastConfirmedAt: 0, hasSession: true }), true);
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    assert.equal(h.center.status().hasSession, false, '空资料没有会话');
+    // 复审 r2 P1（真机 100% 复现）：Edge 无头访问任何页面关掉后都会落一个空的 Cookies 文件——它不算「登上过」。
+    const prof = require('../core/w3-login/profile').paths(h.dataDir).profile;
+    fs.mkdirSync(path.join(prof, 'Default', 'Network'), { recursive: true });
+    fs.writeFileSync(path.join(prof, 'Default', 'Network', 'Cookies'), Buffer.alloc(20480));
+    assert.equal(h.center.status().hasSession, false, 'Edge 自动建的空 Cookies 文件不算会话');
+    // 登录中心确认登上时写一个不含凭据的标记；状态文件丢了也凭它给「退出」，退出时随资料目录一起删。
+    h.center.login();
+    assert.equal((await h.center._loginPromise()).state, 'ok');
+    fs.rmSync(require('../core/w3-login/profile').paths(h.dataDir).state, { force: true });
+    assert.equal(h.center.status().hasSession, true);
+    await h.center.logout();
+    assert.equal(h.center.status().hasSession, false, '退出后标记随资料目录删掉');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('没找到 Edge 复审 P1 注册表兜底：逐项核对文件在不在（HKCU 失效看 HKLM）、缓存也核对、用户点重试可跳过「没找到」的缓存、GBK 中文路径能解出来', () => {
+  const eh = require('../main/edge-headless');
+  const line = p => `\r\nHKEY\\x\r\n    (默认)    REG_SZ    ${p}\r\n`;
+  const files = new Set(['D:/new/msedge.exe']);
+  let calls = 0;
+  const reg = { HKCU: line('D:/old/msedge.exe'), HKLM: line('D:/new/msedge.exe') };
+  const opts = { query: hive => { calls += 1; return Buffer.from(reg[hive] || '', 'utf8'); }, exists: f => files.has(f.replace(/\\/g, '/')), env: {}, platform: 'win32' };
+  eh._resetEdgeRegCache();
+  assert.equal(eh.registryEdgePath(opts), 'D:/new/msedge.exe', 'HKCU 登记的文件不在，接着看 HKLM');
+  files.delete('D:/new/msedge.exe'); files.add('D:/old/msedge.exe');
+  assert.equal(eh.registryEdgePath(opts), 'D:/old/msedge.exe', '缓存的路径没了就重查');
+  files.clear();
+  assert.equal(eh.registryEdgePath(opts), '');
+  const n = calls;
+  files.add('D:/new/msedge.exe');
+  assert.equal(eh.registryEdgePath(opts), '', '10 分钟内不反复起 reg');
+  assert.equal(calls, n);
+  eh.forgetEdgeMiss();
+  assert.equal(eh.registryEdgePath(opts), 'D:/new/msedge.exe', '用户点重试后跳过「没找到」的缓存');
+  // 中文 Windows 的 reg 输出是 GBK：「中文」= D6 D0 CE C4
+  eh._resetEdgeRegCache();
+  const gbk = Buffer.concat([Buffer.from('\r\n    (x)    REG_SZ    C:\\'), Buffer.from([0xD6, 0xD0, 0xCE, 0xC4]), Buffer.from('\\msedge.exe\r\n')]);
+  const want = 'C:\\中文\\msedge.exe';
+  assert.equal(eh.registryEdgePath({ query: () => gbk, exists: f => f === want, env: {}, platform: 'win32' }), want);
+  // 只有 REG_EXPAND_SZ 才按传入的环境变量展开
+  eh._resetEdgeRegCache();
+  const exp = Buffer.from('\r\n    (x)    REG_EXPAND_SZ    %LOCALAPPDATA%\\E\\msedge.exe\r\n');
+  assert.equal(eh.registryEdgePath({ query: () => exp, exists: f => f === 'L:\\E\\msedge.exe', env: { LOCALAPPDATA: 'L:' }, platform: 'win32' }), 'L:\\E\\msedge.exe');
+  eh._resetEdgeRegCache();
 });

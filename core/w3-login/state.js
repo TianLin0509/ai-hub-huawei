@@ -16,7 +16,7 @@ const REASONS = {
   'login-no-progress': '1 分钟内没确认登录，请检查公司网络后重试',
   'check-timeout': '检查登录超时，稍后会再试',
   network: '公司网络不通（没连上 w3 门户）',
-  'no-edge': '本机没有找到 Edge 浏览器',
+  'no-edge': '本机没有找到 Edge 浏览器：HUB-H 的 w3 登录要用 Microsoft Edge。安装或修复 Edge 后点「重试」；领免费模型也可以改用网页领取或部门 key',
   busy: '登录资料正被占用，稍后会再试',
   'close-incomplete': '操作未完成：Edge 仍在占用登录资料，请稍后重试',
   'profile-reset': '登录资料损坏，已重置，需要重新登录一次',
@@ -171,4 +171,18 @@ function safeUrl(u) {
   try { const x = new URL(String(u)); return x.host + x.pathname.slice(0, 40); } catch { return ''; }
 }
 
-module.exports = { STATES, XGATE, REASONS, reasonText, initialStatus, persistable, reduce, xgateVerdict, xgateKept, createPageJudge, pillTone, safeUrl, LOGIN_HOST };
+// 「退出 w3 登录」只在有登录可退时给（2026-12-10 用户反馈：一直提示没找到 Edge 却有退出按钮，分不清登上没有）：
+// 登上过（lastConfirmedAt）、正登着（ok）、或上次退出没完成；正在登录、已退出（暂停）时不给。
+function canLogout(s) {
+  if (!s || s.state === 'logging-in') return false;
+  if (s.logoutIncomplete) return true;
+  if (s.paused) return false;
+  return s.state === 'ok' || !!s.lastConfirmedAt || !!s.hasSession; // hasSession：登录中心登上时写的标记还在（状态文件丢了也能退）
+}
+// 出错那一行：登上过的先说上次确认的时间，再说这次为什么没能确认，不让「出错」和「已登录」互相打架。
+function errorDetail(s, reason, hhmm, translate = (str, ...v) => v.reduce((x, y, i) => x.replace(`{${i}}`, y), str)) {
+  if (!s || !s.lastConfirmedAt || !reason) return reason;
+  return translate('上次 {0} 已确认登录；这次没能确认：{1}', hhmm(s.lastConfirmedAt), reason);
+}
+
+module.exports = { STATES, XGATE, REASONS, reasonText, canLogout, errorDetail, initialStatus, persistable, reduce, xgateVerdict, xgateKept, createPageJudge, pillTone, safeUrl, LOGIN_HOST };

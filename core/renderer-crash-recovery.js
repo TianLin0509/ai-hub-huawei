@@ -185,11 +185,17 @@ function installRendererCrashRecovery(win, {
   win.on('responsive', () => { hung = false; });
   let lastBeat = 0;
   let lastBeatVisible = false;
+  // 心跳里带着当前打开的群 / 会话：出事后重新载入时据此回到原来的页面（core/crash-restore-plan.js，负责人 #1362）。
+  let lastView = null;
+  const restorePlanner = require('./crash-restore-plan').createCrashRestorePlanner({ now });
   const onBeat = (event, state) => {
     if (event.sender !== contents) return;
     if (hung && lastBeat && now() - lastBeat > STALL_MS) log('renderer-stall-end', { ms: now() - lastBeat });
     lastBeat = now();
-    lastBeatVisible = state === 'visible';
+    // 旧版心跳只发可见性字符串；新版发 { visibility, view }。
+    const visibility = state && typeof state === 'object' ? state.visibility : state;
+    if (state && typeof state === 'object' && state.view) lastView = state.view;
+    lastBeatVisible = visibility === 'visible';
     if (hung) hung = false;
   };
   ipcMain?.on?.(HEARTBEAT_CHANNEL, onBeat);
@@ -245,6 +251,8 @@ function installRendererCrashRecovery(win, {
     const giveUp = recoveries.length >= RECOVER_MAX;
     if (!giveUp) recoveries.push(t);
     const failed = error => log('renderer-recover-failed', { message: String(error && error.message || error) });
+    const restore = giveUp ? null : restorePlanner.plan(lastView);
+    lastView = null;
     pendingRecovery = setTimeoutFn(() => {
       pendingRecovery = null;
       if (win.isDestroyed?.()) return;
@@ -254,8 +262,8 @@ function installRendererCrashRecovery(win, {
           Promise.resolve(contents.loadURL(gaveUpPage(reason, exitCode))).catch(failed);
           return;
         }
-        log('renderer-recover', { reason, exitCode, attempt: recoveries.length });
-        Promise.resolve(reload({ reason, exitCode, attempt: recoveries.length })).catch(failed);
+        log('renderer-recover', { reason, exitCode, attempt: recoveries.length, restore });
+        Promise.resolve(reload({ reason, exitCode, attempt: recoveries.length, restore })).catch(failed);
       } catch (error) { failed(error); }
     }, RECOVER_DELAY_MS);
   });

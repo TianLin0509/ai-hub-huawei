@@ -483,16 +483,19 @@ function awaiting(snapshot, settings = {}, { now, review } = {}) {
 
 // 「群里和你相关」：回看时间内有人 @ 你、提到关注词，或者你自己在群里说过话的群（替代原来要手动勾选的「关注群」）。
 // 排序：@ 你的次数 → 提到关注词的 → 你参与的 → 消息多的。
-function relatedGroups(snapshot, { keywords = [], since = 0 } = {}) {
+// #920（2026-12-10）：先按当前本人账号重认一遍（手机设置里后加的额外工号发的也算我）；摘要那句只引用别人说的话，
+// 群里这段时间只有我自己在说的不列——提醒里不出现我自己发的消息。
+function relatedGroups(snapshot, { keywords = [], since = 0, settings = null } = {}) {
   const words = (keywords || []).map(w => String(w).trim()).filter(Boolean);
   const rows = [];
   for (const conv of snapshot.conversations || []) {
     if (!conv.group) continue;
-    const list = ((snapshot.messages || {})[conv.id] || []).filter(m => !since || !m.at || m.at >= since);
+    const list = convRows(snapshot, settings || {}, conv.id).filter(m => !since || !m.at || m.at >= since);
     if (!list.length) continue;
     const atMe = list.filter(m => m.atMe), mine = list.filter(m => m.mine), hits = words.length ? list.filter(m => !m.mine && words.some(w => m.text.includes(w))) : [];
     if (!atMe.length && !mine.length && !hits.length) continue;
-    const key = atMe.at(-1) || hits.at(-1) || list.at(-1);
+    const key = atMe.at(-1) || hits.at(-1) || list.filter(m => !m.mine).at(-1);
+    if (!key) continue;
     rows.push({ conv, count: list.length, atMe: atMe.length, mine: mine.length, keyword: hits.length, key });
   }
   return rows.sort((a, b) => b.atMe - a.atMe || b.keyword - a.keyword || b.mine - a.mine || b.count - a.count);

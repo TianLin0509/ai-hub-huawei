@@ -74,7 +74,7 @@ test('pet_remind is exposed by the real MCP schema with explicit-user-only instr
     env: { ...process.env, HUB_COMPANY_TOOLS_ENDPOINT: '', HUB_COMPANY_ASSISTANT_SESSION_ID: '' } });
   assert.equal(child.status, 0, child.stderr);
   const tool = JSON.parse(child.stdout.trim().split('\n')[0]).result.tools.find(tool => tool.name === 'pet_remind');
-  assert.deepEqual(tool.inputSchema.properties.op.enum, ['add', 'list', 'cancel']);
+  assert.deepEqual(tool.inputSchema.properties.op.enum, ['add', 'todo', 'list', 'cancel']);
   assert.equal(tool.inputSchema.properties.title.maxLength, 80);
   assert.equal(tool.inputSchema.properties.sticky.default, true);
   assert.match(tool.description, /只在用户明确要求/);

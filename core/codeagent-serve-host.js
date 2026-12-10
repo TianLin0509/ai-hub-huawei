@@ -21,6 +21,22 @@ function logLifecycle(event, host, extra = {}) {
   try { lifecycleLog(event, { account: path.basename(String(host.configDir || '')).slice(0, 24), pid: Number(host.pid) || null, refs: host.refs, ...extra }); } catch { /* 留痕失败不影响后台 */ }
 }
 const READY_TIMEOUT_MS = 45_000;
+// 正在结束中的进程（C4，2026-12-10）：stop()/restart()/启动失败时先把 proc 摘下、再异步结束；
+// 结束完成前一直登记在这里，Hub 退出时 shutdownHosts 一并同步结束，异步结束被进程退出打断也不会漏掉。
+const pendingKills = new Set();
+async function endProcess(proc, port, token, endJob, { recorded = token } = {}) {
+  // 外层 cmd 已退（proc 为 null）也登记：脱离父进程的 serve 还得按 token 收（复审 P1-2）。
+  const entry = proc || token ? { pid: proc ? proc.pid : 0, port, token } : null;
+  if (entry) pendingKills.add(entry);
+  try {
+    await endJob();
+    if (proc) await serve.killTree(proc.pid);
+    // 外层 cmd 已断开时进程树可能落空：按本次启动的随机 token 精确补一刀，不碰别的实例的 serve。
+    if (token) await serve.killByToken(token).catch(() => []);
+    // 确认结束了：撤掉启动登记（C4）。
+    if (recorded) { try { require('./codeagent-serve-registry').forget(recorded); } catch { /* 下次启动再清 */ } }
+  } finally { if (entry) pendingKills.delete(entry); }
+}
 const JOB_END_WAIT_MS = 3000;
 
 class ServeHost extends EventEmitter {
@@ -77,6 +93,8 @@ class ServeHost extends EventEmitter {
       if (!this.stopped) this.emit('exit', new Error('CodeAgent serve 已退出'));
     });
     this.proc = proc; this.port = port; this.token = token;
+    // 登记到数据目录：Hub 被强行结束时，下次启动按 token 清掉它（C4）。
+    if (proc.pid) { try { require('./codeagent-serve-registry').record(token, { pid: proc.pid, kind: 'host' }); } catch { /* 登记失败不影响 */ } }
     const deadline = Date.now() + this.readyTimeoutMs;
     while (Date.now() < deadline && !exited) {
       const res = await serve.request(port, token, serve.HEALTH_PATH, { timeoutMs: 2000 });
@@ -84,8 +102,7 @@ class ServeHost extends EventEmitter {
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     if (this.proc === proc) this.proc = null;
-    if (jobKey && this.jobKey === jobKey) await this._endJob(jobKey, JOB_END_WAIT_MS);
-    if (!exited) await serve.killTree(proc.pid);
+    await endProcess(exited ? null : proc, port, token, () => (jobKey && this.jobKey === jobKey ? this._endJob(jobKey, JOB_END_WAIT_MS) : null));
     throw new Error(spawnError ? `启动 CodeAgent serve 失败：${spawnError}` : 'CodeAgent serve 未能就绪');
   }
   _qos() { try { return (typeof this.jobQos === 'function' ? this.jobQos() : this.jobQos) || null; } catch { return null; } }
@@ -122,11 +139,10 @@ class ServeHost extends EventEmitter {
   // 故障恢复时用：只结束自己这个进程树（按记录的 pid）和带本次随机 token 的进程；不按端口找占用者（端口可能被复用，第三轮审查）。
   async restart() {
     if (this.proc) logLifecycle('serve-stopped', this, { reason: 'restart' });
-    const proc = this.proc, port = this.port, token = this.token;
+    const proc = this.proc, port = this.port, token = this.token, jobKey = this.jobKey;
     this.proc = null;
-    await this._endJob(this.jobKey, JOB_END_WAIT_MS);
-    if (proc) await serve.killTree(proc.pid);
-    if (proc && token) await serve.killByToken(token).catch(() => []);
+    await endProcess(proc, port, token, () => this._endJob(jobKey, JOB_END_WAIT_MS));
+    if (this.stopped) return this; // 重启途中 Hub 退出把它停了：不再起新的（复审 P2-2）
     return this.ensure();
   }
   async stop(reason = 'stop') {
@@ -134,13 +150,9 @@ class ServeHost extends EventEmitter {
     this.stopped = true;
     clearTimeout(this.idleTimer);
     if (hosts.get(this.key) === this) hosts.delete(this.key);
-    const proc = this.proc, port = this.port, token = this.token;
+    const proc = this.proc, port = this.port, token = this.token, jobKey = this.jobKey;
     this.proc = null;
-    await this._endJob(this.jobKey, JOB_END_WAIT_MS);
-    if (!proc) return;
-    await serve.killTree(proc.pid);
-    // 外层 cmd 已断开时进程树可能落空：按本次启动的随机 token 精确补一刀，不碰别的实例的 serve。
-    if (token) await serve.killByToken(token).catch(() => []);
+    await endProcess(proc, port, token, () => this._endJob(jobKey, JOB_END_WAIT_MS));
   }
   stopSync() {
     if (!this.stopped && this.proc) logLifecycle('serve-stopped', this, { reason: 'hub-exit' });
@@ -153,6 +165,8 @@ class ServeHost extends EventEmitter {
     // 退出路径不能等：进程树同步结束，后台按 token 再查一次收尾（不按端口找占用者）。
     if (proc) serve.killServeSync(proc.pid, port, token ? { token, byToken: () => false } : {});
     if (proc && token) serve.killByTokenInBackground(token);
+    // 同步结束了：撤掉启动登记，下次启动不再白扫（复审 P1-1）。
+    if (proc && token) { try { require('./codeagent-serve-registry').forget(token); } catch { /* 下次启动再清 */ } }
   }
 }
 
@@ -199,7 +213,15 @@ function shutdownHosts() {
   const running = [...hosts.values()];
   hosts.clear();
   for (const host of running) host.stopSync();
-  return running.length;
+  // 已摘下、异步结束还没完成的（停止、重启、启动失败中）：同步结束，退出打断异步结束也不留后台。
+  const pending = [...pendingKills];
+  pendingKills.clear();
+  for (const { pid, port, token } of pending) {
+    // 只按记录的进程号结束；没有 token 时也不落回按端口找占用者（复审 P1-2）。
+    if (pid > 0) { try { serve.killServeSync(pid, token ? port : 0, token ? { token, byToken: () => false } : {}); } catch { /* 逐个尽力 */ } }
+    if (token) serve.killByTokenInBackground(token);
+  }
+  return running.length + pending.length;
 }
 
 module.exports = { ServeHost, acquireHost, acquireMemberHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };

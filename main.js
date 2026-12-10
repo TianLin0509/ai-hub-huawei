@@ -1899,12 +1899,18 @@ function createWindow() {
   // 卡住时记下界面正在跑的代码和内存（见该模块注释）。
   try {
     const win = mainWindow;
+    // 恢复载荷（出事原因、要回到的群 / 会话）只经一次性 IPC 交给新页面，不放进地址（m16 审查 P1-3）
+    const crashMailbox = require('./core/crash-restore-plan').createRecoveryMailbox();
+    try { ipcMain.removeHandler('hub:crash-recovery-take'); } catch {}
+    ipcMain.handle('hub:crash-recovery-take', event => (!win.isDestroyed() && event.sender === win.webContents ? crashMailbox.take() : null));
     require('./core/renderer-crash-recovery.js').installRendererCrashRecovery(win, {
       app, ipcMain,
       log: windowEventLog || ((event, detail) => console.warn('[window]', event, JSON.stringify(detail))),
-      reload: ({ reason, exitCode, attempt }) => {
-        observeMeetingE2E?.('crash-recovery-reload', { reason, exitCode, attempt, webContentsId: win.webContents.id });
-        hangStackOptIn?.arm(); return win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { recovered: String(reason || 'crashed') } });
+      reload: ({ reason, exitCode, attempt, restore }) => {
+        observeMeetingE2E?.('crash-recovery-reload', { reason, exitCode, attempt, restore, webContentsId: win.webContents.id });
+        // 带上出事时打开的群 / 会话，界面开机后回到原来的页面；同一个群 10 分钟内第 2 次出事改为回主页并说明（负责人 #1362）。
+        crashMailbox.put(reason, restore);
+        hangStackOptIn?.arm(); return win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
       },
       hangStacks: !!hangStackOptIn,
       // 卡死自救的秒数：AI_HUB_STALL_RESCUE_SEC=0 关掉，其余数字按秒改。
@@ -7443,6 +7449,9 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
   if (shutdownDrainPromise) return shutdownDrainPromise;
 
   shutdownDrainState = 'draining';
+  // 只读的临时 serve（读额度、读模型清单、首次准备的探测）一开始退出就结束：退出总共可能要二三十秒，
+  // 等到 will-quit 才结束，中途被强行结束就会留下孤儿进程（C4）。共享 serve 还要给会话收尾，照旧在 will-quit 结束。
+  try { require('./core/codeagent-serve').shutdownTempServes(); } catch (error) { console.warn('[shutdown] 结束临时 serve 失败：' + (error && error.message)); }
   global.__deliveryEngine?.freeze(); global.__squadEngine?.freeze();
   global.__orchestrationService?.freeze(); global.__teamService?.freeze();
   // 队友服务先停：会话被关时，在答的来问保持「作答中」，下次启动按续答规则回送或明确回告（不当成没答完悄悄失败）。
@@ -7465,6 +7474,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
       if (!result || result.safeToQuit !== true) {
         shutdownDrainState = 'idle';
         shutdownDrainPromise = null;
+        try { require('./core/codeagent-serve').resumeTempServes(); } catch { /* 恢复失败只影响读额度 */ }
         console.error('[shutdown] PTY drain did not reach a safe state; close was cancelled and may be retried', result);
         restoreWindowAfterFailedShutdown('有会话没能安全收尾');
         global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();
@@ -7501,6 +7511,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
     .catch((error) => {
       shutdownDrainState = 'idle';
       shutdownDrainPromise = null;
+      try { require('./core/codeagent-serve').resumeTempServes(); } catch { /* 恢复失败只影响读额度 */ }
       console.error('[shutdown] PTY drain failed; refusing unsafe Electron teardown:', error && error.stack || error);
       restoreWindowAfterFailedShutdown(error && error.message ? error.message : '');
       global.__deliveryEngine?.startWatching(); global.__orchestrationService?.unfreeze(); global.__teamService?.unfreeze();

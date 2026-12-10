@@ -27,6 +27,14 @@ const LOAD_TIMEOUT_MS = 30000;
 
 const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// 等主进程回话最多这么久；一直不回时落到失败与重试，不留永远的「正在…」（绝不没有响应）。
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
 function highlight(text, query) {
   const source = String(text || '');
   if (!query) return esc(source);
@@ -340,7 +348,8 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
     state.busy = busyKind; state.busyAt = Date.now();
     paint(); startTicker();
     try {
-      const result = await pastSessions.resumePast(item.raw, item.provider);
+      // 一直不回时 90 秒落到失败；重试前会先认「Hub 已有」，不会重复建。
+      const result = await withTimeout(pastSessions.resumePast(item.raw, item.provider), 90000, '超过 90 秒没有接上，可能还在后台打开；先看左侧会话栏，没有再重试');
       if (!result || (!result.jumped && !result.created)) throw new Error('没有建成会话');
       state.busy = '';
       if (launchCenter && typeof launchCenter.close === 'function') launchCenter.close();

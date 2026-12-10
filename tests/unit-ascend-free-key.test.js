@@ -388,3 +388,38 @@ test('IPC 登录并继续领取：包的是完整领取（验证、写盘），�
   const u = await handlers.get('api-gateway:login-and-claim')({}, {});
   assert.equal(u.code, 'w3_unavailable');
 });
+
+test('IPC（真实落盘）：领到免费 key 一起切线路时，DSH 用 deepseek 系的免费模型（产品负责人 12-10 拍板：免费模型推荐 DSH）；Claude Code 仍用网关默认', async t => {
+  const safeStorage = realStorage(t);
+  void safeStorage;
+  // 这一批免费模型里默认的不是 deepseek（排第一的是 glm），但有 deepseek 系的
+  globalThis.fetch.mock.mockImplementation(async url => {
+    if (/\/models$/.test(String(url))) return new Response(JSON.stringify({ data: ['glm-5.3-flash', 'deepseek-v4-pro'].map(id => ({ id })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 404 });
+  });
+  t.mock.method(free, 'claimFreeKey', async () => ({ ok: true, key: 'sk-' + KEY, tookMs: 1000 }));
+  const { call } = registerWithTemp(t);
+  const r = await call({ useFor: ['claude', 'codex', 'deepseek-acp'] });
+  assert.equal(r.ok, true, r.error);
+  const p = r.providers || {};
+  assert.match(String(p['deepseek-acp'] && p['deepseek-acp'].model), /deepseek/i, 'DSH 默认 deepseek 系：' + JSON.stringify(p['deepseek-acp']));
+  assert.equal(p.claude && p.claude.model, r.gateway && r.gateway.model, 'Claude Code 跟网关默认');
+});
+
+test('审查 P1-2：设置页给 DSH 明确选了模型（api-gateway:save 带 model）就原样保留，不换成 deepseek 系', async t => {
+  realStorage(t);
+  globalThis.fetch.mock.mockImplementation(async url => {
+    if (/\/models$/.test(String(url))) return new Response(JSON.stringify({ data: ['glm-5.3-flash', 'deepseek-v4-pro'].map(id => ({ id })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return new Response('{}', { status: 404 });
+  });
+  const handlers = new Map();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-free-key-'));
+  const prev = process.env.CLAUDE_HUB_DATA_DIR;
+  process.env.CLAUDE_HUB_DATA_DIR = dir;
+  t.after(() => { if (prev == null) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = prev; fs.rmSync(dir, { recursive: true, force: true }); });
+  require('../main/ipc/config-handlers').registerConfigIpc({ handle: (name, fn) => handlers.set(name, fn), on() {} },
+    { companyProxyService: { applyGatewayChange: async () => ({ state: 'running' }), status: () => ({ state: 'stopped' }) }, clearSessionManagerConfigCache() {}, sendToRenderer() {} });
+  const r = await handlers.get('api-gateway:save')({}, { baseURL: require('../core/api-gateway').DEFAULT_BASE_URL, apiKey: 'sk-' + KEY, model: 'glm-5.3-flash', useFor: ['deepseek-acp'] });
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.providers['deepseek-acp'].model, 'glm-5.3-flash', '用户选的模型原样保留');
+});

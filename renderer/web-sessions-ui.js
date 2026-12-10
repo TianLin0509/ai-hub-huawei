@@ -635,8 +635,14 @@ function createWebSessionsUi({
       const result = await call('web-sessions:create', { site, identity: 'main', engine });
       try { accept(await call('web-sessions:list')); } catch { /* 列表稍后由推送刷新 */ }
       selectWebRange();
-      if (mode === 'split') await openSplit(result.id);
-      else await open(result.id, { bypassSplit: true });
+      try {
+        if (mode === 'split') await openSplit(result.id);
+        else await open(result.id, { bypassSplit: true });
+      } catch (error) {
+        // 刚建的网页没能显示出来：关掉它，免得每重试一次多一个看不见的网页会话（第三轮审查 P2-4）。
+        try { accept(await call('web-sessions:close', { id: result.id })); } catch { /* 关不掉由列表推送兜底 */ }
+        throw error;
+      }
       closeLaunchCenter();
       return result;
     },

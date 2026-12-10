@@ -348,5 +348,15 @@
   "已改用免费模型": "Switched to the free model",
   "已打开网站": "Website opened",
   "已打开：登录后点「重试」": "Opened. Sign in, then click Retry.",
-  "需要先接通模型：没检测到 CodeAgent，也没接部门 API，问题没法送出去。": "Connect a model first: no CodeAgent was found and no department API is connected, so the question cannot be sent."
+  "需要先接通模型：没检测到 CodeAgent，也没接部门 API，问题没法送出去。": "Connect a model first: no CodeAgent was found and no department API is connected, so the question cannot be sent.",
+  "约 255 MB（含运行所需的 Node）": "about 255 MB (including the Node it needs)",
+  "约 160 MB": "about 160 MB",
+  "免费模型推荐用 DSH": "DSH is recommended for the free model",
+  "：这台电脑还没有 DSH 和 Claude Code，暂时不能一键安装，可以在「账号 › 连接与安装」里手动装。": ": this computer has neither DSH nor Claude Code, and one-click install is not available right now. Install one manually under Accounts › Connect & Install.",
+  "：这台电脑还没有 DSH 和 Claude Code，装一个就能开始（从公司内源下载，装进 Hub 自己的目录，不用管理员权限）。": ": this computer has neither DSH nor Claude Code. Install one to start (downloaded from the internal source into Hub's own folder, no admin rights needed).",
+  "一键安装 DSH（推荐，{0}）": "Install DSH (recommended, {0})",
+  "改装 Claude Code（{0}）": "Install Claude Code instead ({0})",
+  "{0} 没装上：{1}。可以再点一次重试，或改装另一个。": "{0} was not installed: {1}. Click again to retry, or install the other one.",
+  "正在连接公司内源…": "Connecting to the internal source…",
+  "{0} 已装好：点左侧「{1}」就能开始。": "{0} is installed. Click \"{1}\" on the left to start."
 }

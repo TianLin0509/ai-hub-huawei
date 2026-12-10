@@ -18,6 +18,8 @@
 
   const pad = n => String(n).padStart(2, '0');
   const hhmm = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  // 跨天的补上日期（「上次 12-09 21:05 已确认登录」），免得把昨天的确认当成刚才。
+  const whenOf = ms => { const d = new Date(ms); return d.toDateString() === new Date().toDateString() ? hhmm(ms) : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm(ms)}`; };
   const secs = since => Math.max(0, Math.round((Date.now() - since) / 1000));
   const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const tone = () => W.pillTone(status, Date.now());
@@ -94,7 +96,7 @@
     // Edge 兼容设置：卡片按钮与文案一致——当前用户的设置给「一键取消」，整台电脑的设置给手动步骤 +「重试」（实测 m4 P2-1）。
     const compat = !ok && s.reason === 'edge-compat';
     const compatAdmin = compat && s.compatWhere === 'hklm';
-    const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试') : (reason || t('这次没有登录上'));
+    const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试') : (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上'));
     const failBtn = compat && !compatAdmin
       ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>`
       : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>`;
@@ -183,7 +185,7 @@
       const retry = s.reason === 'low-memory'
         ? (s.retryAction === 'login' ? btn('login', t('重试'), 'pri', t('打开中')) : btn('check', t('重试'), 'pri', t('确认中')))
         : btn('check', t('重试'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中'));
-      return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', reason || t('还没确认登录状态'), '', retry);
+      return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', W.errorDetail(s, reason, whenOf, t) || t('还没确认登录状态'), '', retry);
     }
     if (s.state === 'unknown') return row('w3', 'w3', t('w3 单点登录'), t('待确认'), '', t('还没确认登录状态'), '', btn('check', t('检查'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中')));
     const failed = s.reason === 'cancelled' || s.reason === 'timeout';
@@ -246,7 +248,7 @@
     if (!panel || !status) return;
     const r = pill?.getBoundingClientRect();
     if (r) { panel.style.top = `${Math.round(r.bottom + 8)}px`; panel.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`; }
-    const canLogout = (!status.paused || status.logoutIncomplete) && status.state !== 'logging-in';
+    const canLogout = W.canLogout(status);
     const logoutBtn = !canLogout ? '' : busy.logout ? btn('logout', '', 'danger', t('退出中'))
       : `<button type="button" class="w3-btn danger" data-w3="logout" title="${esc(t('只退出 HUB-H 里的登录并暂停自动登录，不影响你的浏览器'))}">${esc(confirmLogout > Date.now() ? t('再点一次确认退出') : status.logoutIncomplete ? t('重试退出') : t('退出 w3 登录'))}</button>`;
     const focusKey = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.w3 : '';

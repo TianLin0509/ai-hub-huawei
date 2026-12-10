@@ -350,7 +350,8 @@ test('精简准备结束：走免费模型（key 线）且模型就绪 → 启�
   assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
   assert.equal(ob.launchKindAfterPrep(['key', 'tool', 'office', 'ppt'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
   assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'bad', tool: 'ok' }), { claude: true }), '');
-  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'bad' })), '');
+  // 2026-12-10：Claude Code 没装好时默认 DSH（启动中心就地一键安装），不再留空让启动中心落到 CodeAgent。
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'bad' })), 'deepseek-acp');
   assert.equal(ob.launchKindAfterPrep(['codeagent', 'login'], rows({ codeagent: 'ok', login: 'ok' })), '');
   assert.equal(ob.LAST_KIND_KEY, require('../renderer/codeagent-preference').LAST_KIND_KEY);
 });
@@ -359,9 +360,10 @@ test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类
   const ob = require('../renderer/onboarding');
   const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
   const plan = ['key', 'tool'];
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false }), '', '装失败后点了先跳过');
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'run' }), { claude: false }), '', '没下完就关窗');
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true }), '', '只装了 Codex');
+  // 不默认一个没装好的 Claude Code；2026-12-10 起这三种改默认 DSH（启动中心就地「一键安装 DSH」），也不落到 CodeAgent。
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false }), 'deepseek-acp', '装失败后点了先跳过');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'run' }), { claude: false }), 'deepseek-acp', '没下完就关窗');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true }), 'deepseek-acp', '只装了 Codex');
   assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
   const store = new Map();
   const ls = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
@@ -373,4 +375,25 @@ test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类
   // 已经选过类型的不覆盖
   ob.rememberLaunchKind(ls, 'codex');
   assert.equal(ls.getItem(ob.LAST_KIND_KEY), 'claude');
+});
+
+test('免费线默认外壳（产品负责人 2026-12-10 00:3x 拍板：免费模型推荐 DSH，CodeAgent 肯定报错）：DSH 已装 → DSH；否则 Claude Code 装好 → Claude Code；都不默认 CodeAgent', () => {
+  const ob = require('../renderer/onboarding');
+  const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
+  const plan = ['key', 'tool'];
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: true }), 'deepseek-acp', 'DSH 优先');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false, dsh: true }), 'deepseek-acp', 'Claude 没装好但 DSH 在');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: false }), 'claude');
+  assert.notEqual(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: true, cli: true }), 'codeagent');
+  assert.equal(ob.contextOf({ setup: { providers: [] }, tools: { installed: { dsh: { version: '0.2.1' } } } }).dsh, true, 'DSH 按组件安装记录判断');
+  assert.equal(ob.contextOf({ setup: { providers: [] } }).dsh, false);
+});
+
+test('审查 P1-1：本机全局装的 DSH（定位中心结论能用 / 暂时不可用）也算装了，精简准备默认 DSH', () => {
+  const ob = require('../renderer/onboarding');
+  assert.equal(ob.contextOf({ setup: { providers: [] }, harness: { dsh: { verdict: 'ok' } } }).dsh, true);
+  assert.equal(ob.contextOf({ setup: { providers: [] }, harness: { dsh: { verdict: 'unavailable' } } }).dsh, true);
+  assert.equal(ob.contextOf({ setup: { providers: [] }, harness: { dsh: { verdict: 'missing' } } }).dsh, false);
+  const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'renderer', 'onboarding.js'), 'utf8');
+  assert.match(src, /ipcRenderer\.invoke\('harness:peek-all'\)/, '精简准备检测时读定位中心缓存');
 });

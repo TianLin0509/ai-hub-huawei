@@ -26,6 +26,14 @@ const MODE_TEXT = {
 const KEYS = { last: 'hub.launch.web.last', modes: 'hub.launch.web.modes', rt: 'hub.launch.web.rt', used: 'hub.launch.web.used' };
 
 const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 等主进程回话最多这么久；一直不回时落到失败与重试，不留永远的「正在…」（绝不没有响应）。
+function withTimeout(promise, ms, message) {
+  let timer;
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
 function isCompany() { try { return require('../core/distribution').target === 'company'; } catch { return false; } }
 function hostOf(url) { try { return new URL(url).hostname; } catch { return ''; } }
 function logoHtml(site) {
@@ -250,7 +258,7 @@ function installLaunchF3Web({ document, window, webUi, launchCenter = null, stor
     state.site = siteKey; state.error = null; state.rtError = '';
     setBusy(busyKind); paint();
     try {
-      await api.openSite({ site: siteKey, mode });
+      await withTimeout(api.openSite({ site: siteKey, mode }), 60000, '超过 60 秒没有打开，可能网络慢或网页卡住；可以重试');
       writeJson(storage, KEYS.last, { site: siteKey, mode, at: Date.now() });
     } catch (error) {
       state.error = { text: `${site.name} 没打开：${cleanError(error)}`, source: 'open' };
@@ -273,7 +281,7 @@ function installLaunchF3Web({ document, window, webUi, launchCenter = null, stor
     if (state.fetch === 'loading') return;
     state.fetch = 'loading'; state.fetchError = ''; paint();
     try {
-      await api.refresh();
+      await withTimeout(api.refresh(), 30000, '读取网站列表超过 30 秒没有返回');
       state.fetch = sites().length ? '' : 'failed';
       if (state.fetch) state.fetchError = '列表是空的';
     } catch (error) { state.fetch = 'failed'; state.fetchError = cleanError(error); }
@@ -285,7 +293,7 @@ function installLaunchF3Web({ document, window, webUi, launchCenter = null, stor
     state.rtError = ''; state.error = null;
     setBusy('rt'); paint();
     try {
-      await api.createRoundtable({ sites: plan.sites, captainSite: plan.captain });
+      await withTimeout(api.createRoundtable({ sites: plan.sites, captainSite: plan.captain }), 90000, '建网页圆桌超过 90 秒没有完成；可以重试');
     } catch (error) {
       state.rtError = cleanError(error);
       reopenOnError();

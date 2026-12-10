@@ -64,6 +64,9 @@ const freePort = () => new Promise((resolve, reject) => {
     ok(true, '卡住结束后恢复响应');
 
     // 2. 内存涨满：与公司记录同一种崩溃。
+    // 出事前打开这个会话：重新载入后要回到它（负责人 #1362，core/crash-restore-plan.js）
+    await c.eval(`selectSession(${j(sid)})`);
+    await _waitMs(1500);
     const before = await c.eval('location.href');
     c.send('Runtime.evaluate', { expression: 'setTimeout(function hubProbeRunawayMemory(){ const keep = []; while (true) keep.push(new Array(1e5).fill(Math.random())); }, 50); 1' }).catch(() => {});
     const gone = JSON.parse((await waitLog(/ render-process-gone (\{.*\})/, 'renderer gone', 60000))[1]);
@@ -81,14 +84,17 @@ const freePort = () => new Promise((resolve, reject) => {
       await _waitMs(500);
     }
     const after = await c.eval('location.href');
-    ok(/[?&]recovered=(oom|crashed)/.test(after) && after.split('?')[0] === before.split('?')[0], '崩溃约 1 秒后自动重新载入同一个界面', { before, after });
+    ok(after.split('?')[0] === before.split('?')[0] && !/recover|restore/i.test(after), '崩溃约 1 秒后自动重新载入同一个界面（地址里不带恢复信息）', { before, after });
     await until(`sessions.has(${j(sid)})`, 'session restored', 30000);
     const restored = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return { kind: s.kind, status: s.status }; })()`);
     ok(restored.kind === 'powershell' && restored.status !== 'dormant' && restored.status !== 'ended', '在跑的 PowerShell 会话还在（没有变成休眠）', restored);
     const main = await c.eval(`ipcRenderer.invoke('get-sessions').then(list => list.some(s => s.id === ${j(sid)}))`);
     ok(main, '主进程里的会话没有受影响');
     await until(`(document.getElementById('gc-fork-toast')?.textContent || '').includes('界面刚才崩溃')`, 'toast', 15000);
-    ok(true, '页面提示「界面刚才崩溃，已自动重新载入」');
+    ok(true, '页面提示「界面刚才崩溃了，已自动恢复」');
+    ok(new RegExp(' renderer-recover [^\n]*"sessionId":"' + sid + '"').test(readLog()), '重新载入时记下出事时打开的会话（经一次性 IPC 交给新页面）');
+    await until(`activeSessionId === ${j(sid)}`, 'restored view', 20000);
+    ok(true, '重新载入后自动回到原来打开的会话');
 
     // 崩溃后会话还能接着用：打开会话、输入命令、在终端里看到输出。
     await c.eval(`selectSession(${j(sid)})`);
@@ -115,15 +121,18 @@ const freePort = () => new Promise((resolve, reject) => {
     c = null;
     const end2 = Date.now() + 60000;
     for (;;) {
-      try { c = await connectFirstPage(hub); if (await c.eval('typeof sessions !== "undefined" && document.readyState === "complete" && location.search.includes("recovered=stall")')) break; } catch {}
+      try { c = await connectFirstPage(hub); if (await c.eval('typeof sessions !== "undefined" && document.readyState === "complete" && !!document.getElementById("gc-fork-toast")')) break; } catch {}
       try { c && c.close(); } catch {}
       c = null;
       if (Date.now() > end2) throw new Error('page did not come back after stall rescue');
       await _waitMs(500);
     }
     await until(`sessions.has(${j(sid)}) && sessions.get(${j(sid)}).status !== 'dormant'`, 'session after stall rescue', 30000);
-    await until(`(document.getElementById('gc-fork-toast')?.textContent || '').includes('卡住太久')`, 'stall toast', 15000);
-    ok(true, '卡死自救后界面回来了，会话还在，提示「界面卡住太久没有响应」');
+    await until(`(document.getElementById('gc-fork-toast')?.textContent || '').includes('10 分钟内连续两次让界面卡住')`, 'stall toast', 15000);
+    ok(true, '卡死自救后界面回来了，会话还在；同一会话 10 分钟内第 2 次出事，提示连续两次、不再自动打开它');
+    await _waitMs(3000);
+    const blocked = await c.eval(`({ search: location.search, active: activeSessionId })`);
+    ok(/ renderer-recover \{"reason":"stall"[^\n]*"blocked":true/.test(readLog()) && blocked.active !== sid, '第 2 次没有自动打开出事的会话（回主页）', blocked);
 
     const memAtGone = JSON.parse(readLog().match(/ renderer-memory-at-gone (\{.*\})/)[1]);
     ok(Array.isArray(memAtGone.recent), '崩溃时记下最近的界面内存记录', memAtGone);

@@ -81,9 +81,12 @@ async function killTree(pid, { runner = run, background = killInBackground } = {
 
 // 按启动时的随机 token 精确找 serve（命令行里带 --token <token>）：没按时就绪时外层 cmd 已断开、serve 还没监听端口，
 // 进程树和端口两路都找不到它，Hub 退出后它带着约 400 MB 常驻（2026-11-28 黄区真机 1/4 次）。token 每次随机，不会误伤别的进程。
+// 只认 Hub 拉起的回环 serve（命令行里固定有 serve --host 127.0.0.1 和 64 位随机 token，复审 P1-1）。
+const SERVE_TOKEN = /^[a-f0-9]{64}$/i;
+const serveTokenFilter = token => `CommandLine LIKE '%serve --host 127.0.0.1%' AND CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'`;
 async function killByToken(token, { runner = run, kill = killTree } = {}) {
-  if (process.platform !== 'win32' || !/^[a-f0-9]{32,}$/i.test(String(token || ''))) return [];
-  const query = `Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'" | ForEach-Object { $_.ProcessId }`;
+  if (process.platform !== 'win32' || !SERVE_TOKEN.test(String(token || ''))) return [];
+  const query = `Get-CimInstance Win32_Process -Filter "${serveTokenFilter(token)}" | ForEach-Object { $_.ProcessId }`;
   const { stdout } = await runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query]);
   const pids = String(stdout || '').split(/\s+/).map(Number).filter(pid => Number.isInteger(pid) && pid > 0);
   for (const pid of pids) await kill(pid, { runner });
@@ -92,9 +95,18 @@ async function killByToken(token, { runner = run, kill = killTree } = {}) {
 // Hub 退出路径用：不等结果，另起一个后台 PowerShell 按 token 查到就结束（它不随 Hub 退出）。
 // 共享 serve 的外层 cmd 先断开时，进程树和端口两路都可能落空，退出后 serve 带着约 500 MB 常驻（2026-11-28 黄区 Lite）。
 function killByTokenInBackground(token, { spawnImpl = spawn } = {}) {
-  if (process.platform !== 'win32' || !/^[a-f0-9]{32,}$/i.test(String(token || ''))) return false;
+  if (process.platform !== 'win32' || !SERVE_TOKEN.test(String(token || ''))) return false;
+  return killByTokensInBackground([token], { spawnImpl });
+}
+// 一次后台 PowerShell 结束多个 token 的 serve 树（启动清扫用，不再每条起一个，复审 P1-1）。
+function killByTokensInBackground(tokens, { spawnImpl = spawn } = {}) {
+  const list = [...new Set((tokens || []).map(String).filter(t => SERVE_TOKEN.test(t)))];
+  if (process.platform !== 'win32' || !list.length) return false;
+  const roots = list.length === 1
+    ? `Get-CimInstance Win32_Process -Filter "${serveTokenFilter(list[0])}" | ForEach-Object { $_.ProcessId }`
+    : `Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%serve --host 127.0.0.1%' AND Name <> 'powershell.exe'" | Where-Object { $hc = [string]$_.CommandLine; @(${list.map(t => `'${t}'`).join(',')}) | Where-Object { $hc.Contains('--token ' + $_) } } | ForEach-Object { $_.ProcessId }`;
   // 按树结束，但跳过 Office／WPS 子树（AI 在 serve 里打开的 PowerPoint，core/office-safe-kill.js）。
-  const script = require('./office-safe-kill').treeKillStatements(`Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'" | ForEach-Object { $_.ProcessId }`).join('; ');
+  const script = require('./office-safe-kill').treeKillStatements(roots).join('; ');
   try { spawnImpl(require('./windows-powershell').windowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], { windowsHide: true, stdio: 'ignore', detached: false }).unref(); return true; } catch { return false; }
 }
 
@@ -217,6 +229,8 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   try { proc = spawnImpl({ command, port, token, configDir, cwd: cwd || configDir, env: applyShadowHome(serveEnv(env, { configDirEnv, configDir }), shadow) }); }
   catch (error) { return { ok: false, error: `启动 CodeAgent serve 失败：${error.message}` }; }
   if (proc.pid) activeServes.set(proc.pid, token);
+  // 登记到数据目录：Hub 被强行结束时，下次启动按 token 清掉它（C4）。
+  try { require('./codeagent-serve-registry').record(token, { pid: proc.pid, kind: 'temp', dataDir }); } catch { /* 登记失败不影响 */ }
   const jobKey = proc.pid ? jobQos().assign(`temp-serve:${proc.pid}`, proc.pid, { minStartMs: spawnedFrom - 1000, maxStartMs: Date.now() + 2000, layer: 'temp-serve' }) : '';
   if (jobKey) tempServeJobs.set(proc.pid, jobKey);
   let exited = false, exitCode = null, spawnError = '', readyMsSeen = false;
@@ -239,7 +253,7 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   } catch (error) {
     return { ok: false, error: error && error.message ? error.message : String(error) };
   } finally {
-    if (proc.pid) activeServes.delete(proc.pid);
+    // 登记（activeServes）留到结束完成后才摘：收尾途中 Hub 退出，shutdownTempServes 还找得到它（C4）。
     // 先整盒结束（含脱离父进程的 bun），原来的按进程树 + 端口结束照旧兜底。
     // 最多等 3 秒，超时照常走下面的进程树 + 端口结束（盒子在后台继续收）。
     if (jobKey) { tempServeJobs.delete(proc.pid); await Promise.resolve(jobQos().terminate(jobKey, { timeoutMs: 3000 })).catch(() => null); }
@@ -249,6 +263,8 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
     }
     // 不按端口找占用者杀（端口可能已被别的进程复用，第三轮审查）：没确认它自己退出（或根本没就绪）时按本次启动的随机 token 找。
     if (!exited || !readyMsSeen) await killByToken(token).catch(() => []);
+    if (proc.pid) activeServes.delete(proc.pid);
+    try { require('./codeagent-serve-registry').forget(token, { dataDir }); } catch { /* 撤不掉下次启动再清 */ }
   }
 }
 
@@ -415,10 +431,16 @@ function shutdownTempServes({ killSync = killServeSync } = {}) {
   // 盒子尽力结束（异步）；Hub 进程退出时内核关掉句柄同样会结束盒里进程。同步结束照旧。
   for (const key of tempServeJobs.values()) jobQos().terminate(key).catch(() => null);
   tempServeJobs.clear();
-  for (const [pid, token] of running) killSync(pid, 0, { token });
+  for (const [pid, token] of running) {
+    killSync(pid, 0, { token });
+    // 同步结束了：撤掉启动登记，下次启动不再白扫（脱离的子进程由 killServeSync 里按 token 的后台补刀收，复审 P1-1）。
+    try { require('./codeagent-serve-registry').forget(token); } catch { /* 撤不掉下次启动再清 */ }
+  }
   return running.length;
 }
 // 只给测试用：同一进程里还要继续测别的。
+// 退出被取消（有会话没能安全收尾等）：恢复临时 serve，读额度、读模型清单照常（C4 起退出一开始就结束临时 serve）。
+function resumeTempServes() { shuttingDown = false; }
 function resetTempServeShutdownForTest() { shuttingDown = false; }
 // 正在跑的临时 serve 的 PID（关会话补杀进程树时作为保护名单，绝不误杀）。
 function tempServePids() { return [...activeServes.keys()]; }
@@ -427,4 +449,4 @@ function tempServePids() { return [...activeServes.keys()]; }
 // 选模型、启动传参仍跟 serveEnabled 走，不受这里影响。
 function quotaReadEnabled(env = process.env) { return env.AI_HUB_CODEAGENT_SERVE !== '0'; }
 
-module.exports = { SERVE_EMPTY_MODELS, killByToken, killByTokenInBackground, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
+module.exports = { SERVE_EMPTY_MODELS, killByToken, killByTokenInBackground, killByTokensInBackground, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };

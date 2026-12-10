@@ -65,11 +65,11 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
         ...(m.level === 'weak' ? { maybe: true } : {}), ...(m.aiReason ? { aiReason: m.aiReason } : {}) });
   });
   const hours = lookback(settings), since = now - hours * 3600000;
-  const allMentions = Object.values(snapshot.messages || {}).flat().filter(m => m.group && !m.mine && m.atAll && (!Number.isFinite(m.at) || m.at >= since));
+  const allMentions = Object.keys(snapshot.messages || {}).flatMap(id => D.convRows(snapshot, settings, id)).filter(m => m.group && !m.mine && m.atAll && (!Number.isFinite(m.at) || m.at >= since));
   const groups = allMentions.map(m => item(m.sourceId, `${m.convName}：${personLabel(m)} @所有人，${when(m.at)}：${D.short(m.text, 60)}`, { mandatory: true }));
-  groups.push(...D.relatedGroups(snapshot, { keywords: settings.keywords, since }).map(r => {
+  groups.push(...D.relatedGroups(snapshot, { keywords: settings.keywords, since, settings }).map(r => {
     const why = [r.atMe ? `@你 ${r.atMe} 次` : '', r.keyword ? `提到关注词 ${r.keyword} 次` : '', r.mine ? '你参与了讨论' : ''].filter(Boolean).join('，');
-    return item(r.key.sourceId, `${r.conv.name}：${hours} 小时内 ${r.count} 条，${why}；${r.key.mine ? '你' : personLabel(r.key)}「${D.short(r.key.text, 24)}」`);
+    return item(r.key.sourceId, `${r.conv.name}：${hours} 小时内 ${r.count} 条，${why}；${personLabel(r.key)}「${D.short(r.key.text, 24)}」`);
   }));
   const mail = prioritize([...(snapshot.mails || [])].sort((a, b) => Number(b.important) - Number(a.important) || (b.at || 0) - (a.at || 0)), memory).slice(0, 5)
     .map(m => item(m.sourceId, `${m.from ? m.from + '：' : ''}${m.subject}`));
@@ -109,7 +109,8 @@ function briefPrompt(snapshot, { day, now = Date.now(), settings = {}, commitmen
 // 挑出直接写进提问的消息：先放私聊、@我、我说的、提到关注词的，再按新近补满预算；不把预览宣称为全部私聊。
 function inlineMessages(snapshot, { now = Date.now(), settings = {}, memory = [], budget = INLINE_CHARS } = {}) {
   const since = now - lookback(settings) * 3600000, words = (settings.keywords || []).map(w => String(w).trim()).filter(Boolean);
-  const all = Object.values(snapshot.messages || {}).flat().filter(m => !m.at || m.at >= since || m.mine);
+  // #920 复审 P1-4：按当前本人账号重认（后加的额外工号发的也标成「我」），AI 才不会把我发的话当别人的。
+  const all = Object.keys(snapshot.messages || {}).flatMap(id => D.convRows(snapshot, settings, id)).filter(m => !m.at || m.at >= since || m.mine);
   const priority = createPriorityMatcher(memory);
   const must = m => priority(m) || !m.group || m.mine || m.atMe || m.atAll || words.some(w => String(m.text || '').includes(w));
   const chosen = new Set();
@@ -127,8 +128,8 @@ const inputFileName = day => `data/brief-input${day ? '-' + day : ''}.md`;
 function briefInputFile(snapshot, { day, now = Date.now(), settings = {} } = {}) {
   const since = now - lookback(settings) * 3600000, convs = new Map((snapshot.conversations || []).map(c => [c.id, c]));
   const parts = [`# ${day} 最近 ${lookback(settings)} 小时的 WeLink 消息（出处编号在方括号里）`, ''];
-  for (const [id, list] of Object.entries(snapshot.messages || {})) {
-    const rows = list.filter(m => !m.at || m.at >= since || m.mine);
+  for (const id of Object.keys(snapshot.messages || {})) {
+    const rows = D.convRows(snapshot, settings, id).filter(m => !m.at || m.at >= since || m.mine);
     if (!rows.length) continue;
     const c = convs.get(id) || {};
     parts.push(`## ${c.group ? '群' : '私聊'}「${c.name || id}」（${rows.length} 条）`, ...rows.map(m => lineOf(m, true) + (!m.text && m.content ? '\n原始内容：' + (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)) : '')), '');
@@ -144,6 +145,8 @@ function parseAgentBrief(text, snapshot, { day, now = Date.now(), done = new Set
   const index = D.sourceIndex(snapshot, { withCancelled: true });
   for (const c of commitments) if (c.source && !index.has(c.source)) index.set(c.source, { kind: 'commitment', label: c.sourceLabel || '之前记下的承诺' });
   let dropped = 0;
+  // #920：我自己发的消息不能成为「等你回复」「群聊」条目（AI 常引用我发的那句当话题）。
+  const mineIds = new Set(Object.keys(snapshot.messages || {}).flatMap(id => D.convRows(snapshot, settings, id)).filter(m => m && m.mine).map(m => m.sourceId));
   const sections = {};
   const facts = fallbackBrief(snapshot, { day, now, settings, commitments, done, memory });
   const factsBySection = new Map(facts.sections.map(s => [s.key, s.items]));
@@ -162,6 +165,7 @@ function parseAgentBrief(text, snapshot, { day, now = Date.now(), done = new Set
         return null; // 时间与主题只取事实；旧版本 AI 的 text 也不会覆盖会议。
       }
       const textOk = typeof x?.text === 'string' && x.text.trim();
+      if ((key === 'awaiting' || key === 'groups') && mineIds.has(source)) return null;   // 我自己发的：直接不要，不算「找不到出处」
       if (!textOk || !index.has(source)) { dropped += 1; return null; }
       const due = key === 'commitments' && /^\d{4}-\d\d-\d\d$/.test(String(x.due || '')) ? x.due : undefined;
       return { source, text: D.short(x.text, 80), sourceLabel: index.get(source).label, ...(due ? { due } : {}), ...(x.guess === true ? { guess: true } : {}) };

@@ -80,7 +80,8 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   const words = (settings.keywords || []).map(w => String(w).trim()).filter(Boolean);
   if (words.length) {
     const since = Number(settings.keywordSince) || 0;
-    for (const list of Object.values(snapshot.messages || {})) for (const m of list) {
+    // #920：按当前本人账号重认（后加的额外工号发的也算我），我自己说的话不弹关注词提醒。
+    for (const id of Object.keys(snapshot.messages || {})) for (const m of D.convRows(snapshot, settings, id)) {
       if (m.mine || !m.at || m.at <= since) continue;
       const hit = words.find(w => m.text.includes(w));
       if (hit) add({ id: `kw:${m.conv}:${m.key}`, kind: 'keyword', title: `关注词「${D.short(hit, 10)}」：${D.short(m.sender, 10)}${m.group ? ' 在 ' + D.short(m.convName, 12) : ''}`, text: D.short(m.text, 200), detail: { source: m.sourceId } });

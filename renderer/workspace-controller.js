@@ -2125,6 +2125,7 @@
     finally { piInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('pi'); paint(); }
   }
 
+  let freeShellHint = null;
   function paint() {
     if (!menuEl) return;
     menuEl.querySelectorAll('.new-session-option').forEach(button => {
@@ -2220,6 +2221,8 @@
     if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false) {
       submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
     } else if (submit && !submitting) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
+    // 免费模型推荐用 DSH（renderer/launch-free-shell-hint.js，产品负责人 2026-12-10 拍板）：DSH、Claude Code 都没装时就地一键安装。
+    try { (freeShellHint ||= require('./launch-free-shell-hint').createLaunchFreeShellHint({ document, ipcRenderer, esc: escapeHtml })).render(selectedKind)?.catch?.(() => {}); } catch { /* 提示挂不上不影响建会话 */ }
     // F1 布局（renderer/launch-f1.js）在每次重画后同步左栏、快速条和弹层里的显示。
     try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
   }

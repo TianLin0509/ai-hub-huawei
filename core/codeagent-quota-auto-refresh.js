@@ -42,7 +42,8 @@ function createQuotaAutoRefresh({ run, intervalMs = QUOTA_AUTO_INTERVAL_MS, firs
 // 退出清理挂在 will-quit：before-quit 会先被拦下做会话收尾，收尾失败时窗口恢复、Hub 继续跑；
 // 如果那时就停了读取，之后手动刷新和读模型都会一直失败到重启。will-quit 只在真的要退出时才来。
 function installQuotaQuitCleanup({ app, stopAutoRefresh = () => {}, shutdownServes }) {
-  app?.on?.('will-quit', () => { stopAutoRefresh(); shutdownServes(); });
+  // 停自动读取出错也照样结束后台（C4）。
+  app?.on?.('will-quit', () => { try { stopAutoRefresh(); } catch { /* 继续结束后台 */ } shutdownServes(); });
 }
 
 module.exports = { createQuotaAutoRefresh, installQuotaQuitCleanup, QUOTA_AUTO_INTERVAL_MS, QUOTA_AUTO_FIRST_DELAY_MS, QUOTA_AUTO_MIN_FREE_BYTES };

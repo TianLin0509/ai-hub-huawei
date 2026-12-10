@@ -139,9 +139,13 @@ function scanSessionMetadata(filePath) {
     });
     // 等文件句柄真正关掉再返回，并发上限才是真实的同时打开文件数。
     stream.on('close', () => resolve(meta));
-    stream.on('error', () => resolve(meta));
+    // 读失败：标记出来，调用方不缓存（文件修好后「重新扫描」能读到）。
+    stream.on('error', () => { meta.readError = true; resolve(meta); });
   });
 }
+
+// 大文件头部找不到 cwd / 第一句（开头是大图等长行）时最多往后读到这里。
+const HEAD_SEARCH_MAX = 8 * 1024 * 1024;
 
 // 大文件轻扫：头部一段解析 cwd / slug / 第一句提问，尾部一段找最后用的模型，轮数按字节匹配 "type":"user" 计数（不解析 JSON）。
 // 和逐行解析的口径一致：每条 type 为 user 的记录算一轮（含工具结果回填）。
@@ -149,17 +153,30 @@ async function scanBigSessionMetadata(filePath, size) {
   const meta = { cwd: null, firstUserMessage: null, model: null, turnCount: 0, slug: null };
   const fh = await fs.promises.open(filePath, 'r');
   try {
-    const head = Buffer.alloc(Math.min(HEAD_BYTES, size));
-    await fh.read(head, 0, head.length, 0);
-    const headLines = head.toString('utf-8').split('\n');
-    if (head.length < size) headLines.pop(); // 最后一行可能被截断
-    for (const line of headLines) {
-      if (meta.cwd && meta.slug && meta.firstUserMessage) break;
-      const t = line.trim(); if (!t) continue;
-      let entry; try { entry = JSON.parse(t); } catch { continue; }
-      if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
-      if (!meta.slug && entry.slug) meta.slug = entry.slug;
-      if (!meta.firstUserMessage && entry.type === 'user') meta.firstUserMessage = extractUserText(entry.message);
+    // 头部按段往后读：先读 HEAD_BYTES；cwd 或第一句还没找到（如开头一条带大图），接着读下一段，最多读到 HEAD_SEARCH_MAX。
+    // 被截断的最后一行留给下一段拼上。
+    let offset = 0;
+    let carry = Buffer.alloc(0); // 按字节拼接，跨段的中文不会被切坏
+    const limit = Math.min(size, HEAD_SEARCH_MAX);
+    while (offset < limit && !(meta.cwd && meta.firstUserMessage)) {
+      const len = Math.min(HEAD_BYTES, limit - offset);
+      const head = Buffer.alloc(len);
+      const { bytesRead } = await fh.read(head, 0, len, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+      const buf = carry.length ? Buffer.concat([carry, head.subarray(0, bytesRead)]) : head.subarray(0, bytesRead);
+      // 读到文件末尾时整段都算完整；否则最后一个换行之后的半行留给下一段。
+      const cut = offset < size ? buf.lastIndexOf(0x0a) : buf.length;
+      if (cut < 0) { carry = Buffer.from(buf); continue; }
+      carry = Buffer.from(buf.subarray(Math.min(cut + 1, buf.length)));
+      for (const line of buf.subarray(0, cut).toString('utf-8').split('\n')) {
+        if (meta.cwd && meta.slug && meta.firstUserMessage) break;
+        const t = line.trim(); if (!t) continue;
+        let entry; try { entry = JSON.parse(t); } catch { continue; }
+        if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
+        if (!meta.slug && entry.slug) meta.slug = entry.slug;
+        if (!meta.firstUserMessage && entry.type === 'user') meta.firstUserMessage = extractUserText(entry.message);
+      }
     }
     const tailLen = Math.min(TAIL_BYTES, size);
     const tail = Buffer.alloc(tailLen);
@@ -194,12 +211,25 @@ function countPattern(filePath, needle) {
   });
 }
 
+// 全进程共用的读文件名额：Claude、CodeAgent 两类同时读时合计也不超过 SCAN_CONCURRENCY 个文件。
+let _activeScans = 0;
+const _scanWaiters = [];
+async function withScanSlot(fn) {
+  while (_activeScans >= SCAN_CONCURRENCY) await new Promise(resolve => _scanWaiters.push(resolve));
+  _activeScans++;
+  try { return await fn(); }
+  finally { _activeScans--; const next = _scanWaiters.shift(); if (next) next(); }
+}
+
 async function cachedMetadata(f) {
   const hit = _metaCache.get(f.path);
   if (hit && hit.mtime === f.mtime && hit.size === f.size) return hit.meta;
-  let meta;
-  try { meta = f.size > BIG_FILE_BYTES ? await scanBigSessionMetadata(f.path, f.size) : await scanSessionMetadata(f.path); }
-  catch { meta = await scanSessionMetadata(f.path); }
+  const meta = await withScanSlot(async () => {
+    try { return f.size > BIG_FILE_BYTES ? await scanBigSessionMetadata(f.path, f.size) : await scanSessionMetadata(f.path); }
+    catch { return scanSessionMetadata(f.path); }
+  });
+  // 读失败的不缓存：文件没变也会在下次「重新扫描」时重读。
+  if (meta.readError) return meta;
   if (_metaCache.size >= META_CACHE_MAX && !_metaCache.has(f.path)) _metaCache.delete(_metaCache.keys().next().value);
   _metaCache.set(f.path, { mtime: f.mtime, size: f.size, meta });
   return meta;

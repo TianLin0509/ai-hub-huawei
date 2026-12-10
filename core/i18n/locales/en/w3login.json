@@ -117,5 +117,7 @@
  "开启 xGate 免密：以后不用再输密码，Hub 自动保持登录": "Turn on xGate password-free sign-in: no more passwords, Hub keeps you signed in",
  "如何开启": "How to turn it on",
  "3 分钟还没登上 w3：可以换一种方式登录，或改用部门 key / 网页领取": "Not signed in to w3 after 3 minutes: try another sign-in method, or use a department key / get one on the website",
- "还在等你在浏览器里登录": "Still waiting for you to sign in in your browser"
+ "还在等你在浏览器里登录": "Still waiting for you to sign in in your browser",
+ "本机没有找到 Edge 浏览器：HUB-H 的 w3 登录要用 Microsoft Edge。安装或修复 Edge 后点「重试」；领免费模型也可以改用网页领取或部门 key": "Edge browser not found on this PC: HUB-H signs in to w3 with Microsoft Edge. Install or repair Edge, then click \"Retry\"; to get free models you can also use the website or a department key",
+ "上次 {0} 已确认登录；这次没能确认：{1}": "Signed in as of {0}; this check could not confirm: {1}"
 }

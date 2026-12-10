@@ -1573,7 +1573,13 @@ function scheduleSessionListRender() {
   const pageState = () => realVisibility ? realVisibility.nativeVisibilityState() : document.visibilityState;
   document.addEventListener('visibilitychange', () => report('visibility', { state: pageState(), windowHidden: !!realVisibility?.isWindowHidden() }));
   // 心跳：主进程据此判断界面线程是不是卡住了，卡住就记下正在跑的代码（core/renderer-crash-recovery.js）。
-  setInterval(() => { try { ipcRenderer.send('hub:renderer-heartbeat', pageState()); } catch {} }, 1000);
+  // 心跳顺带报当前打开的群 / 会话：界面出事被重新载入后回到原来的页面（core/crash-restore-plan.js，负责人 #1362）。
+  setInterval(() => {
+    try {
+      const meetingId = (typeof MeetingRoom !== 'undefined' && MeetingRoom.getActiveMeetingId?.()) || null;
+      ipcRenderer.send('hub:renderer-heartbeat', { visibility: pageState(), view: { meetingId, sessionId: meetingId ? null : (activeSessionId || null) } });
+    } catch {}
+  }, 1000);
   let pendingSince = 0;
   let stalled = false;
   setInterval(() => {
@@ -13826,10 +13832,6 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   traceRendererStartup('renderSessionList done');
   ipcRenderer.send('renderer-sidebar-ready');
   traceRendererStartup('renderer-sidebar-ready sent');
-  // 界面进程崩溃后由主进程自动重新载入（core/renderer-crash-recovery.js），告诉用户刚才发生了什么。
-  const recoveredFrom = new URLSearchParams(location.search).get('recovered');
-  if (recoveredFrom) showToast(recoveredFrom === 'stall' ? '界面卡住太久没有响应，已自动重新载入；在跑的会话不受影响' : '界面刚才崩溃，已自动重新载入；在跑的会话不受影响', 'info');
-
   ipcRenderer.invoke('get-hub-config-raw').then((cfg) => {
     if (!cfg) return;
     _deepseekAutoTitleEnabled = !!cfg.deepseekApiKey;
@@ -13854,6 +13856,24 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   const launcherOpenBeforeHome = !!menuEl && menuEl.style.display !== 'none';
   const startupOnHome = sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页');
   if (startupOnHome) escapeToHome();
+  // 界面进程崩溃或卡死被救援后由主进程自动重新载入（core/renderer-crash-recovery.js）：取一次恢复载荷，
+  // 回到出事时打开的群 / 会话；同一个群 10 分钟内第 2 次出事不打开，回主页并说明是哪个群（负责人 #1362）。
+  // 放在启动默认视图（applyViewMode('pty')、回主页）之后：恢复走 selectMeeting / selectSession，沿用会话原来的视图（m16 审查 P1-1/P1-2）。
+  void ipcRenderer.invoke('hub:crash-recovery-take').then(async payload => {
+    if (!payload) return;
+    const want = payload.restore && !payload.restore.blocked ? payload.restore : null;
+    const has = (kind, id) => (kind === 'meeting' ? Object.hasOwn(meetings, id) : sessions.has(id));
+    // 群和会话列表是开机后异步加载的：最多等 15 秒
+    for (let i = 0; i < 60 && want && !has(want.meetingId ? 'meeting' : 'session', want.meetingId || want.sessionId); i++) await new Promise(r => setTimeout(r, 250));
+    const notice = require('../core/crash-restore-plan').recoveryNotice(payload, { exists: has,
+      nameOf: (kind, id) => (kind === 'meeting' ? (Object.hasOwn(meetings, id) && meetings[id]?.title) || '' : sessions.get(id)?.title || '') });
+    if (!notice) return;
+    try {
+      if (notice.open?.meetingId) { escapeToHome(); await selectMeeting(notice.open.meetingId); }
+      else if (notice.open?.sessionId) await selectSession(notice.open.sessionId);
+    } catch (error) { console.warn('[crash-restore] 恢复原来的页面失败:', error && error.message); }
+    showToast(notice.text, notice.tone);
+  }).catch(() => {});
   // 启动早期在骨架按钮上的点击（renderer/early-click-boot.js 接住、显示「准备中…」）：放在上面「回到主页」之后补点——
   // 回主页会收起所有弹层，补点早于它的话启动中心刚打开就被收掉（CPU 限速 6 倍实测）。
   // 用户已切去会话、群聊、别的页面，或启动中心已经开着：这一下已过时，只恢复按钮、不补点。

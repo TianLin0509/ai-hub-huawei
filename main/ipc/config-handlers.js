@@ -671,12 +671,20 @@ function registerConfigIpc(ipcMain, deps) {
         catalog: source ? gateway.catalogSummary(scope) : null, sources: sourcesView() };
     };
     // 把指定的工具切到「API 网关」线路（首次使用时三种一起切，之后在设置里逐个改）。
-    const routeKindsToGateway = (kinds, model) => {
+    // DSH 配 deepseek 系模型最稳（2026-12-10 产品负责人拍板「免费模型推荐 DSH」）：网关默认模型不是 deepseek 系、表里又有时，DSH 单独选它。
+    // explicit：用户在设置页明确选了模型——原样保留，不擅自换（审查 P1-2）。只在领免费 key、首次填 key 用网关默认时挑 deepseek 系。
+    const modelForKind = (kind, model, explicit = false) => {
+      if (explicit || kind !== 'deepseek-acp' || /deepseek/i.test(String(model || ''))) return model;
+      let list = [];
+      try { list = gateway.read(gatewayDir()).models || []; } catch { list = []; }
+      return list.find(id => /deepseek/i.test(String(id))) || model;
+    };
+    const routeKindsToGateway = (kinds, model, explicit = false) => {
       let raw = readConfigJsonForUpdate();
       const switched = [];
       for (const kind of kinds) {
         try { require('../../core/company-ai-policy').assertKind(kind); } catch { continue; }
-        raw = companyApi.withSettings(raw, { kind, backend: 'gateway', model });
+        raw = companyApi.withSettings(raw, { kind, backend: 'gateway', model: modelForKind(kind, model, explicit) });
         switched.push(kind);
       }
       if (switched.length) { saveConfig(raw); clearSessionManagerConfigCache(); backendsChanged({ kinds: switched }); }
@@ -720,7 +728,7 @@ function registerConfigIpc(ipcMain, deps) {
         const result = await gateway.save(gatewayDir(), { baseURL: request.baseURL, apiKey, model: request.model, origin }, { safeStorage: safe() });
         if (!result.ok) return { ok: false, code: result.code, error: result.message, ...gatewayPayload() };
         const kinds = Array.isArray(request.useFor) ? request.useFor.filter(k => companyApi.KINDS.includes(k)) : [];
-        const switched = kinds.length ? routeKindsToGateway(kinds, result.model) : [];
+        const switched = kinds.length ? routeKindsToGateway(kinds, result.model, !!String(request.model || '').trim()) : [];
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
         // 不再在保存后自动全量体检（R2）：只拉了模型表和公开目录；要测速由用户点「测速已勾选模型」。
         // 网关模型表变了，启动中心等处要跟着刷新（审查 P2：useFor 为空时 routeKindsToGateway 不会广播）。

@@ -20,6 +20,7 @@ const { acquireProfileLock, sweepStaleLocks, defaultBrowserHolds } = require('..
 const delay = ms => new Promise(r => { const t = setTimeout(r, ms); t.unref?.(); });
 const LOGIN_MAX_MS = 5 * 60000;
 const LOGIN_AUTOMATIC_MS = 60000;
+const NO_EDGE_STALE_MS = 4 * 3600000; // 与胶囊「可能快失效」同一口径（core/w3-login/state.js pillTone）
 // 新手链总时长（2026-12-10 定：新人 3 分钟跑不起来就给结论）：一道题 / 首启准备页 / 首页卡片来源（source=onboarding）
 // 整条链最多 3 分钟；浏览器那步 60 秒提示「还在等你在浏览器里登录」，90 秒没反应自动切登录小窗；点「继续等」每次再给 2 分钟。
 const NEWBIE_BUDGET_MS = 3 * 60000;
@@ -179,12 +180,21 @@ function createW3LoginCenter({
     if (r?.outcome !== 'ok') return;
     try { const M = require('../core/w3-login/method-stats'); lastMethod = M.kindOf(r); if (lastMethod) M.bump(dataDir, lastMethod, { now: now() }); } catch { /* 统计失败不影响登录 */ }
   }
+  // 登上过的标记（复审 r2 P1）：Edge 无头访问任何页面关掉后都会自动落一个空的 Cookies 文件，不能拿它判「登上过」。
+  // 改为登录中心确认登上时在登录资料目录里写一个不含凭据的小标记（只有时间），退出删资料目录时随之删掉；状态文件丢了也凭它给「退出」。
+  const SIGNED_MARK = 'hub-signed-in.json';
+  function markSignedIn(at) {
+    try { if (fs.existsSync(files.profile)) fs.writeFileSync(path.join(files.profile, SIGNED_MARK), JSON.stringify({ at })); } catch { /* 少一个标记只影响状态文件丢失时的退出按钮 */ }
+  }
+  function hasSession() {
+    try { return fs.existsSync(path.join(files.profile, SIGNED_MARK)); } catch { return false; }
+  }
   let compatWhere = ''; // Edge 兼容性设置在哪：hkcu / hklm（只在 reason=edge-compat 时有意义）
   function publicStatus() {
     let pending = null;
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
-    return { ...status, lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless)),
+    return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless)),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
   function setStatus(next) {
@@ -200,7 +210,7 @@ function createW3LoginCenter({
   const apply = action => {
     const at = now();
     if (action.type === 'result') lastErrorAt = action.outcome === 'error' && !['pipe-retry', 'low-memory', 'edge-busy'].includes(action.reason) ? at : -Infinity;
-    if (action.type === 'result' && action.outcome === 'ok') { clearLowMemoryRetry(); lastEdgeBlock = null; }
+    if (action.type === 'result' && action.outcome === 'ok') { clearLowMemoryRetry(); lastEdgeBlock = null; markSignedIn(at); }
     setStatus({ ...W.reduce(status, { at, ...action }), bgChecking: action.type === 'result' ? false : status.bgChecking });
   };
 
@@ -564,6 +574,10 @@ function createW3LoginCenter({
     if (pipeBroken) return 'pipe-unsupported';
     return lastEdgeBlock ? lastEdgeBlock.reason : '';
   }
+  // 只在已加载过 edge-headless 时清它的「没找到」缓存：不为这一步多加载模块（怠速红线）。
+  function forgetEdgeMiss() {
+    try { const m = require.cache[require.resolve('./edge-headless')]; if (m) m.exports.forgetEdgeMiss?.(); } catch { /* 没加载过就没有缓存 */ }
+  }
   function errorReason(e) {
     const why = errorReasonOf(e);
     noteEdgeBlock(why, e);
@@ -601,6 +615,7 @@ function createW3LoginCenter({
   // reason：user（用户点「检查」，胶囊转圈）、panel（打开面板自检，60 秒冷却）、silent（后台，不转圈）、feature（功能报未登录后复核，不转圈）。
   function check({ reason = 'user' } = {}) {
     if (!enabled() || logoutJob || loginJob || status.paused || status.state === 'logging-in') return Promise.resolve(publicStatus());
+    if (reason === 'user') forgetEdgeMiss();
     const quiet = reason === 'silent' || reason === 'feature' || reason === 'panel' || reason === 'retry';
     if (reason === 'panel') { if (now() - lastPanelCheckAt < PANEL_CHECK_COOLDOWN_MS) return Promise.resolve(publicStatus()); lastPanelCheckAt = now(); }
     if (!quiet && status.state !== 'checking') apply({ type: 'start', kind: 'check' });
@@ -648,6 +663,17 @@ function createW3LoginCenter({
           return publicStatus();
         }
         const why = errorReason(e);
+        // 后台复核起不来 Edge（本机没找到 Edge）：说明不了登没登上，保留原结论只记日志，不在右上角反复报错（2026-12-10 用户反馈）；
+        // 用户自己点「检查」「登录」时才报出来，并给下一步。
+        // 只收起后台标记，不动 state：别把排队中的用户检查（转圈中）翻成「已登录」（复审 r1 P1 竞态）。
+        // 上次确认已超过 4 小时还一直起不来 Edge：不再一直显示绿色，落「上次几点已确认；这次没能确认：没找到 Edge」（复审 r1 P1 假绿）。
+        if (quiet && why === 'no-edge') {
+          const stale = status.state === 'ok' && (!status.lastConfirmedAt || now() - status.lastConfirmedAt > NO_EDGE_STALE_MS);
+          log(`check skipped: no edge${stale ? ' (stale)' : ''}`);
+          if (stale) apply({ type: 'result', outcome: 'error', reason: 'no-edge' });
+          else if (status.bgChecking) setStatus({ ...status, bgChecking: false });
+          return publicStatus();
+        }
         apply({ type: 'result', outcome: why === 'profile-reset' ? 'need-login' : 'error', reason: why });
       } finally {
         scheduleIdleClose();
@@ -770,6 +796,7 @@ function createW3LoginCenter({
   // opts：source（'pill' | 'onboarding' | 'feature'）、startStep（从哪一步起，「换一种方式」用）、skipSilent（调用方刚判过没登录，跳过第 ① 步）。
   function login(opts = {}) {
     if (!enabled()) return publicStatus();
+    forgetEdgeMiss(); // 用户点登录：刚装好 Edge 的不用等 10 分钟缓存
     if (loginJob || logoutJob) return publicStatus();
     const source = ['onboarding', 'feature'].includes(opts?.source) ? opts.source : 'pill';
     const ac = new AbortController();
@@ -1013,6 +1040,7 @@ function createW3LoginCenter({
   // 不调用服务端注销，不影响用户自己的浏览器。
   // 一键清掉当前用户下 Edge 的兼容性设置（如「以管理员身份运行」，只影响 Edge），成功就接着登录；设置在整台电脑时返回 needsAdmin。
   function fixCompat() {
+    forgetEdgeMiss();
     let edge = '';
     try { edge = require('./edge-headless').findEdge(env); } catch { edge = ''; }
     const r = require('../core/browser-elevation').clearCompat(edge);

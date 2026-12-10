@@ -109,7 +109,23 @@ class PetReminders {
     catch { this.warn(); return []; }
   }
   execute(args = {}, source = null) {
-    if (args.op === 'list') return { reminders: this.list() };
+    // #517（2026-12-10）：助理记的待办要能过几天再问回来。list 列未完成的提醒和待办；includeDone 再带上 30 天内完成的（最多 30 条）。
+    if (args.op === 'list') {
+      if (args.includeDone !== true) return { reminders: this.list() };
+      // 只算真正做完的（取消、删掉、每日提醒自动收起的都是 cancelled，不算）；按 30 天窗口读，不靠写文件时的清理（复审 P1-2）。
+      const cutoff = this.a.now() - RETAIN_MS;
+      const done = this.read().items.filter(item => !isOpen(item) && (item.state === 'acknowledged' || item.state === 'delivered') && Number.isFinite(item.completedAt) && item.completedAt >= cutoff)
+        .sort((a, b) => b.completedAt - a.completedAt).slice(0, 30)
+        .map(item => ({ ...this.view(item), detail: String(item.detail || '').slice(0, 200), completedAtDisplay: D.displayTime(item.completedAt) }));
+      return { reminders: this.list(), done };
+    }
+    // 记一条不定时待办（不弹提醒）：和今天栏「我的待办」、桌宠待办卡片是同一份，完成前一直保留。
+    if (args.op === 'todo') {
+      if (String(args.at || '').trim()) throw new Error('带提醒时间请用 op=add；不定时待办不要传 at');
+      if (args.detail !== undefined && (typeof args.detail !== 'string' || args.detail.length > 4000)) throw new Error('待办详情必须是最多 4000 字的文本');
+      const todo = this.addTodo({ title: args.title, later: args.later === true, detail: args.detail || '' });
+      return { todo, message: '已记到「我的待办」：助理页今天栏和桌宠待办卡片里都能看到，勾掉前一直保留；以后问起用 list 查。' };
+    }
     if (args.op === 'cancel') {
       if (typeof args.id !== 'string' || !args.id) throw new Error('取消提醒需要 list 返回的 id');
       const data = this.read(), item = data.items.find(item => item.id === args.id);
@@ -119,7 +135,7 @@ class PetReminders {
       this.write(data); this.schedule(); this.changed();
       return { cancelled: true, reminder: this.view(item) };
     }
-    if (args.op !== 'add') throw new Error('op 只能为 add、list 或 cancel');
+    if (args.op !== 'add') throw new Error('op 只能为 add、todo、list 或 cancel');
     if (typeof args.title !== 'string' || !args.title.trim() || [...args.title.trim()].length > 80 || /[\u0000-\u001f\u007f]/.test(args.title)) throw new Error('提醒标题不能为空、不能含控制字符，且最多 80 字');
     if (args.detail !== undefined && (typeof args.detail !== 'string' || args.detail.length > 4000)) throw new Error('提醒详情必须是最多 4000 字的文本');
     if (args.sticky !== undefined && typeof args.sticky !== 'boolean') throw new Error('sticky 必须是布尔值');
@@ -165,7 +181,7 @@ class PetReminders {
   }
   // ---------- 桌宠待办卡片（2026-11-26） ----------
   // 用户在卡片里手建的一条：at 为毫秒或 null（不定时）；later 放进「稍后」。不受会话限额，受 50 条未完成上限。
-  addTodo({ title, at = null, later = false } = {}) {
+  addTodo({ title, at = null, later = false, detail = '' } = {}) {
     const name = String(title || '').trim();
     if (!name || [...name].length > 80 || /[\u0000-\u001f\u007f]/.test(name)) throw new Error('待办不能为空、不能含控制字符，且最多 80 字');
     const now = this.a.now();
@@ -173,7 +189,7 @@ class PetReminders {
     const data = this.read();
     if (data.items.filter(isOpen).length >= MAX_PENDING) throw new Error('未完成的待办已有 50 条，先勾掉几条再记');
     const untimed = at == null;
-    const item = { id: 'pet-reminder:' + randomUUID(), title: name, detail: '', at: untimed ? now : at, sticky: true, state: untimed ? 'delivered' : 'pending',
+    const item = { id: 'pet-reminder:' + randomUUID(), title: name, detail: String(detail || '').slice(0, 4000), at: untimed ? now : at, sticky: true, state: untimed ? 'delivered' : 'pending',
       createdAt: now, deliveredAt: untimed ? now : null, missed: false, todo: true };
     if (untimed) { item.untimed = true; item.todoOpen = true; }
     if (later && untimed) item.later = true;

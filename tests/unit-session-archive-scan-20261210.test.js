@@ -109,3 +109,52 @@ test('文件没变不重读：第二次 force 扫描复用摘要缓存', async (
   finally { fs.createReadStream = realOpen; }
   assert.equal(opened, 0);
 });
+
+// ── 第三轮审查 P2（2026-12-10）──
+test('Claude、CodeAgent 两类同时读：合计同时打开的文件也不超过上限', async () => {
+  archive.invalidateCache();
+  for (let i = 0; i < 20; i++) { writeSession('.claude', 'D--both', `both-c-${i}`); writeSession('.cac', 'D--both', `both-a-${i}`); }
+  const realOpen = fs.createReadStream;
+  let live = 0, peak = 0;
+  fs.createReadStream = function (...args) {
+    const s = realOpen.apply(this, args);
+    live++; peak = Math.max(peak, live);
+    s.once('close', () => { live--; });
+    return s;
+  };
+  try { await Promise.all([archive.listRecent(200, { provider: 'claude', force: true }), archive.listRecent(200, { provider: 'codeagent', force: true })]); }
+  finally { fs.createReadStream = realOpen; }
+  assert.ok(peak <= archive.SCAN_CONCURRENCY, `两类合计峰值 ${peak} 超过上限 ${archive.SCAN_CONCURRENCY}`);
+});
+
+test('读文件出错不进缓存：文件没变，重新扫描也会重读', async () => {
+  archive.invalidateCache();
+  const file = writeSession('.claude', 'D--err', 'err-1', { prompt: '读失败后能恢复' });
+  const realOpen = fs.createReadStream;
+  fs.createReadStream = function (p, ...rest) {
+    if (String(p) === file) { const s = realOpen.call(this, path.join(HOME, 'no-such-file.jsonl'), ...rest); return s; }
+    return realOpen.call(this, p, ...rest);
+  };
+  let first;
+  try { first = await archive.listRecent(200, { provider: 'claude', force: true }); }
+  finally { fs.createReadStream = realOpen; }
+  const bad = first.find(i => i.sessionId === 'err-1');
+  assert.ok(!bad || bad.firstUserMessage !== '读失败后能恢复', '第一次确实读失败');
+  const second = await archive.listRecent(200, { provider: 'claude', force: true });
+  assert.equal(second.find(i => i.sessionId === 'err-1')?.firstUserMessage, '读失败后能恢复');
+});
+
+test('大文件开头是一条超长记录（如大图）：继续往后读，拿到 cwd 和第一句', async () => {
+  const dir = path.join(HOME, '.claude', 'projects', 'D--bigimg');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'bigimg-1.jsonl');
+  const img = 'A'.repeat(3 * 1024 * 1024); // 3 MB 的一行，超过头部 512 KB
+  let body = line({ type: 'system', message: { content: [{ type: 'image', data: img }] } });
+  body += line({ type: 'user', cwd: 'D:\work 目录\带图', message: { role: 'user', content: '图后面的第一句' } });
+  body += line({ type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }] } });
+  fs.writeFileSync(file, body);
+  const meta = await archive.scanBigSessionMetadata(file, fs.statSync(file).size);
+  assert.equal(meta.cwd, 'D:\work 目录\带图');
+  assert.equal(meta.firstUserMessage, '图后面的第一句');
+  assert.equal(meta.model, 'claude-opus-5-5');
+});

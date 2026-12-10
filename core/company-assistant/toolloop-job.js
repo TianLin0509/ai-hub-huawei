@@ -166,7 +166,7 @@ function featureOf(job) {
 
 // 按意图内联（评审要求不全量内联）：只设提醒、记一条、看会话这类问题不带 WeLink 摘要和材料，由模型按需调工具。
 // 「会话」里的「会」会被认成会议，先去掉再分类；纯提醒（没在问谁、什么、几个）不内联。
-const REMIND_ONLY = /提醒我|设.{0,3}提醒|到点叫我|记住|别忘/;
+const REMIND_ONLY = /提醒我|设.{0,3}提醒|到点叫我|记住|别忘|记一下|记个?待办/;
 const ASKS = /谁|什么|哪些|哪个|几[个场条封点]|多少|有没有|总结|汇总|整理|看看|查/;
 const gateText = q => String(q || '').replace(/会话|session/gi, ' ');
 function inlineIntents(question, classify) {
@@ -270,9 +270,11 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
   const keyOf = (name, args) => name + ' ' + stableJson(args || {});
   const sameReminder = args => {
     if (args?.op === 'list' || args?.op === 'cancel') return null;
-    const title = normTitle(args?.title), minute = minuteOf(args?.at);
-    if (minute == null && reminders.some(r => r.minute != null)) return '这一轮已经设了带时间的提醒，不带时间的这条没有执行（会马上弹出）；直接告诉用户已经办好。';
-    return reminders.some(r => r.minute === minute && r.title && title && r.title === title)
+    const op = args?.op === 'todo' ? 'todo' : 'add', title = normTitle(args?.title), minute = minuteOf(args?.at);
+    // 待办不弹窗：不受「本轮已设带时间提醒」的拦截，只和同一轮里同标题的待办去重（复审 P1-1）。
+    if (op === 'todo') return reminders.some(r => r.op === 'todo' && r.title && title && r.title === title) ? '这一轮里已经记过同样的待办，没有重复记；直接告诉用户已经记下。' : null;
+    if (minute == null && reminders.some(r => r.op === 'add' && r.minute != null)) return '这一轮已经设了带时间的提醒，不带时间的这条没有执行（会马上弹出）；直接告诉用户已经办好。';
+    return reminders.some(r => r.op === 'add' && r.minute === minute && r.title && title && r.title === title)
       ? '这一轮里已经设过同样内容、同样时间的提醒，没有重复设置；直接告诉用户已经办好。' : null;
   };
   for (const t of tools) {
@@ -286,7 +288,7 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
       const out = await run(args, ctx);
       if (sideEffectOf(t.name, args) === 'action' && !(out && (out.notExecuted || out.ok === false))) {
         done.add(keyOf(t.name, args));
-        if (t.name === 'pet_remind') reminders.push({ title: normTitle(args?.title), minute: minuteOf(args?.at) });
+        if (t.name === 'pet_remind') reminders.push({ op: args?.op === 'todo' ? 'todo' : 'add', title: normTitle(args?.title), minute: minuteOf(args?.at) });
       }
       return out;
     };
@@ -309,9 +311,10 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
     // 模型把操作名写成了字段（{ add: …, title }，实机 Glm-5.3 常见）：取作 op；值是对象就展开，值像时间就当 at。
     const opKey = a => {
       if (!a || typeof a !== 'object' || a.op) return a;
-      const k = ['add', 'list', 'cancel'].find(x => x in a);
+      const k = ['add', 'todo', 'list', 'cancel'].find(x => x in a);
       if (!k) return a;
       const { [k]: v, ...rest } = a;
+      if (k === 'todo' && typeof v === 'string' && v.trim() && !rest.title) return { ...rest, op: k, title: v.trim() };
       return { ...(v && typeof v === 'object' ? v : {}), ...rest, op: k, ...(typeof v === 'string' && LOOKS.test(v.trim()) && !rest.at ? { at: v.trim() } : {}) };
     };
     const withOp = raw => { const a = withAt(opKey(raw)); return a && typeof a === 'object' && !a.op && (a.title || a.at) ? { ...a, op: 'add' } : a; };
@@ -333,7 +336,7 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
 const TIME_WORDS = /明[早天晚儿]|大?后天|今[天晚早儿]|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|凌晨|半夜|半小时|一刻钟|[0-9零〇一二两三四五六七八九十百]+\s*(?:点|:|：|时|分钟|小时|个?钟头|天后|周后|个?星期后|号|日)|[0-9零〇一二两三四五六七八九十]+\s*月|(?:下下?|这|本|上)?(?:周|星期|礼拜)[一二三四五六日天末]|下(?:个)?(?:周|星期|礼拜|月)|几点|待会|一会儿?|过会|稍后|晚点|月底|月初|年底/;
 const hasTimeWords = text => TIME_WORDS.test(String(text || ''));
 // 不是 list / cancel 的都按「设提醒」看（实机：模型漏写 op 时这条没被拦下，却记进了已做动作）。
-const missingTime = args => !['list', 'cancel'].includes(args?.op) && !String(args?.at || '').trim();
+const missingTime = args => !['list', 'cancel', 'todo'].includes(args?.op) && !String(args?.at || '').trim();
 // 提醒去重用：标题去掉空白和标点；时间折算到分钟（没写时区按北京时间）。
 const normTitle = v => String(v || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
 const minuteOf = at => {
@@ -349,10 +352,14 @@ function guardReminderTime(tool, { question = '', nowText = '', now = null, onMi
   if (!hasTimeWords(question)) return tool;
   let asked = 0;
   const baseEffect = tool.sideEffect, baseRun = tool.run;
+  // 复审 P1-3：用户明确要到点提醒（「明早 9 点提醒我…」）、或这一轮刚因缺时间被拦过，模型改调 op=todo 也按提醒处理，不让时间丢掉。
+  const wantsTimed = /提醒我|设.{0,3}提醒|到点叫我|叫我/.test(question) && !/待办|记一下|记个/.test(question);
+  const asRemind = args => (args?.op === 'todo' && (wantsTimed || asked > 0) ? { ...args, op: 'add' } : args);
   // 模型没给时间时，先按原话自己换算（明天上午九点 → 次日 09:00）；换算得出就直接用，换算不了才回喂模型、再请用户填。
   const fromQuestion = () => (Number.isFinite(now) ? parseTimeCN(question, now) : null);
-  tool.sideEffect = args => (missingTime(args) && !fromQuestion() ? 'none' : baseEffect(args));
-  tool.run = async (args, ctx) => {
+  tool.sideEffect = raw => { const args = asRemind(raw); return missingTime(args) && !fromQuestion() ? 'none' : baseEffect(args); };
+  tool.run = async (raw, ctx) => {
+    const args = asRemind(raw);
     if (!missingTime(args)) return baseRun(args, ctx);
     const at = fromQuestion();
     if (at) { const out = await baseRun({ ...args, op: args.op || 'add', at }, ctx); return out && typeof out === 'object' ? { ...out, note: `提醒时间按原话换算为 ${at}` } : out; }
@@ -378,7 +385,7 @@ function describeAction(name, args = {}) {
   if (name === 'create_session') return `新开会话「${s(args.title, 30)}」并交代任务：「${s(args.text)}」${args.cwd ? '（目录 ' + s(args.cwd, 60) + '）' : ''}`;
   if (name === 'press_keys') return `在会话 ${s(args.sessionId, 12)} 上按键：${(Array.isArray(args.keys) ? args.keys : [args.keys]).join(' ')}`;
   if (name === 'stop_session') return `停止会话 ${s(args.sessionId, 12)} 这一轮`;
-  if (name === 'pet_remind') return args.op === 'cancel' ? `取消提醒 ${s(args.id, 20)}` : `设提醒「${s(args.title, 40)}」${args.at ? '，时间 ' + s(args.at, 25) : '（没给时间，执行后会马上提醒）'}`;
+  if (name === 'pet_remind') return args.op === 'cancel' ? `取消提醒 ${s(args.id, 20)}` : args.op === 'todo' ? `记到我的待办「${s(args.title, 40)}」` : `设提醒「${s(args.title, 40)}」${args.at ? '，时间 ' + s(args.at, 25) : '（没给时间，执行后会马上提醒）'}`;
   if (name === 'assistant_memory') return args.op === 'remove' ? `删掉一条记忆 ${s(args.id, 20)}` : `记住（${s(args.kind, 12)}）${args.key ? s(args.key, 20) + '：' : ''}${s(args.text)}`;
   return `${name}：${s(JSON.stringify(args), 80)}`;
 }

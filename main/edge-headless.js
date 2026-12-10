@@ -12,14 +12,55 @@ const { getChildLifecycle, pidAlive, defaultKillTree } = require('../core/child-
 const delay = ms => new Promise(r => { const t = setTimeout(r, ms); t.unref?.(); });
 const OWNER_FILE = 'hub-owner.json';
 
-function findEdge(env = process.env) {
+// 找 Edge：先看默认安装位置（与原来一样）；都没有时再看当前用户安装位置（%LOCALAPPDATA%，不用管理员装的 Edge 在这里）
+// 和注册表 App Paths 登记的位置（2026-12-10 用户反馈「一直提示没找到 Edge」）。注册表只在默认位置都没有时才查，结果记住，不反复起 reg.exe。
+function findEdge(env = process.env, { exists = fs.existsSync, appPath = registryEdgePath } = {}) {
   const roots = [env['ProgramFiles(x86)'], env.ProgramFiles, 'C:/Program Files (x86)', 'C:/Program Files'].filter(Boolean);
   for (const r of roots) {
     const p = path.join(r, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
-    if (fs.existsSync(p)) return p;
+    if (exists(p)) return p;
   }
-  return '';
+  if (env.LOCALAPPDATA) {
+    const p = path.join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+    if (exists(p)) return p;
+  }
+  let reg = '';
+  try { reg = appPath({ env, exists }) || ''; } catch { reg = ''; }
+  return reg && exists(reg) ? reg : '';
 }
+// 注册表兜底（复审 r1）：HKCU、HKLM 逐项核对文件在不在才采纳；找到的缓存每次也核对，没了就重查；
+// 「没找到」缓存 10 分钟，用户点检查 / 登录 / 修兼容时 forgetEdgeMiss() 跳过它；中文 Windows 的 reg 输出是 GBK，按字节解码。
+let regCache = null; // { path, at }
+function queryAppPath(hive) {
+  return require('child_process').execFileSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\msedge.exe`, '/ve'],
+    { windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+}
+function decodeReg(buf) {
+  if (typeof buf === 'string') return buf;
+  const utf8 = Buffer.from(buf).toString('utf8');
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try { return new TextDecoder('gbk').decode(buf); } catch { return utf8; }
+}
+function registryEdgePath({ query = queryAppPath, exists = fs.existsSync, env = process.env, platform = process.platform } = {}) {
+  if (platform !== 'win32') return '';
+  if (regCache) {
+    if (regCache.path && exists(regCache.path)) return regCache.path;
+    if (!regCache.path && Date.now() - regCache.at < 10 * 60000) return '';
+  }
+  let found = '';
+  for (const hive of ['HKCU', 'HKLM']) {
+    let out = '';
+    try { out = decodeReg(query(hive)); } catch { continue; /* 没有这一项 */ }
+    const m = /REG_(EXPAND_)?SZ[ \t]+([^\r\n]*msedge\.exe)/i.exec(out);
+    if (!m) continue;
+    let p = m[2].trim().replace(/^"|"$/g, '');
+    if (m[1]) p = p.replace(/%([^%]+)%/g, (x, k) => env[k] || x);
+    if (exists(p)) { found = p; break; }
+  }
+  regCache = { path: found, at: Date.now() };
+  return found;
+}
+function forgetEdgeMiss() { if (regCache && !regCache.path) regCache = null; }
 function markOwner(tmp, pid = process.pid) {
   try { fs.writeFileSync(path.join(tmp, OWNER_FILE), JSON.stringify({ pid, at: Date.now() })); } catch { /* 少一层保护：回收前还有改名探测 */ }
 }
@@ -262,4 +303,4 @@ async function connectCdp(wsUrl, { openMs = 10000, sendMs = 15000, onEvent = nul
 // 不放进默认参数：其余调用方（下载、打包检查等）不走登录页，启动参数保持不变。
 const LOGIN_PAGE_ARGS = Object.freeze(['--disable-features=LocalNetworkAccessChecks']);
 
-module.exports = { LOGIN_PAGE_ARGS, launchHeadlessEdge, connectCdp, findEdge, markOwner, browserPidOf, findByUserDataDir, OWNER_FILE };
+module.exports = { LOGIN_PAGE_ARGS, launchHeadlessEdge, connectCdp, findEdge, registryEdgePath, forgetEdgeMiss, _resetEdgeRegCache: () => { regCache = null; }, markOwner, browserPidOf, findByUserDataDir, OWNER_FILE };

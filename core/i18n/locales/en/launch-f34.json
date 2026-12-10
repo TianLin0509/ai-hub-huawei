@@ -128,5 +128,9 @@
  "没找到更早的 Claude 记录？在命令行选择器里选 ›": "Can't find older Claude sessions? Pick in the CLI picker ›",
  "正在接着聊，稍等": "Resuming, please wait",
  "还在读取聊天记录，读完再按 Ctrl+Shift+N": "Still reading chat history; press Ctrl+Shift+N when it finishes",
- "还没有可以接着聊的历史会话": "No past session to resume yet"
+ "还没有可以接着聊的历史会话": "No past session to resume yet",
+ "超过 60 秒没有打开，可能网络慢或网页卡住；可以重试": "Not opened after 60 s; the network or page may be slow. You can retry",
+ "读取网站列表超过 30 秒没有返回": "Loading the site list took more than 30 s",
+ "建网页圆桌超过 90 秒没有完成；可以重试": "Creating the web roundtable took more than 90 s; you can retry",
+ "超过 90 秒没有接上，可能还在后台打开；先看左侧会话栏，没有再重试": "Not resumed after 90 s; it may still be opening in the background. Check the session list on the left, and retry if it is not there"
 }

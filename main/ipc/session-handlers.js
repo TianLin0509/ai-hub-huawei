@@ -1393,9 +1393,21 @@ function registerSessionIpc(ipcMain, deps) {
     });
     quotaAutoRefresh.start();
   }
+  // 上次 Hub 被强行结束、退出清理没跑到时留下的 serve：按启动登记的 token 清掉（只清登记它的 Hub 已不在的，C4）。
+  try { require('../../core/codeagent-serve-registry').sweepLeftovers(); } catch (error) { console.warn('[codeagent-serve] 清扫上次残留失败：' + error.message); }
   // 真正退出时停掉自动读取，并结束正在跑的临时 serve（手动刷新、读模型清单起的也算），否则它会留在后台。
   require('../../core/codeagent-quota-auto-refresh').installQuotaQuitCleanup({ app,
-    stopAutoRefresh: () => quotaAutoRefresh?.stop(), shutdownServes: () => { require('../../core/dsh-card-host').shutdownDshCardHosts(); require('../../core/codeagent-serve-host').shutdownHosts(); require('../../core/codeagent-remote-host').shutdownRemoteHosts(); return require('../../core/codeagent-serve').shutdownTempServes(); } });
+    stopAutoRefresh: () => quotaAutoRefresh?.stop(), shutdownServes: () => {
+      // 每一步单独兜错：前一步出错不跳过后面的结束动作（C4）。
+      let temp = 0;
+      require('../../core/codeagent-quit-cleanup').runQuitSteps([
+        ['dsh-card-hosts', () => require('../../core/dsh-card-host').shutdownDshCardHosts()],
+        ['serve-hosts', () => require('../../core/codeagent-serve-host').shutdownHosts()],
+        ['remote-hosts', () => require('../../core/codeagent-remote-host').shutdownRemoteHosts()],
+        ['temp-serves', () => { temp = require('../../core/codeagent-serve').shutdownTempServes(); }],
+      ]);
+      return temp;
+    } });
   if (deps.lanPoolService) deps.lanPoolService.quotaReader = () => quotaPanel.snapshot();
   ipcMain.handle('codeagent:quota-panel', async (_event, payload = {}) => {
     try {

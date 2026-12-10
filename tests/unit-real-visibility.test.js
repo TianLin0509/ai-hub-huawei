@@ -89,7 +89,8 @@ test('接线：界面一启动就装上；心跳与出帧停顿仍按原生口�
   const root = path.join(__dirname, '..');
   const r = fs.readFileSync(path.join(root, 'renderer/renderer.js'), 'utf8');
   assert.ok(r.indexOf("real-visibility.js').installRealVisibility") < r.indexOf("account-risk-state')"));
-  assert.match(r, /ipcRenderer\.send\('hub:renderer-heartbeat', pageState\(\)\)/);
+  // 心跳仍按原生可见性报（2026-12-10 起顺带当前页面，见 core/crash-restore-plan.js）
+  assert.match(r, /ipcRenderer\.send\('hub:renderer-heartbeat', \{ visibility: pageState\(\),/);
   assert.match(r, /if \(!document\.hidden\) scheduleSessionListRender\(\)/);
   const css = fs.readFileSync(path.join(root, 'renderer/styles.css'), 'utf8');
   assert.match(css, /body\.hub-window-hidden \*[\s\S]*animation-play-state: paused !important/);

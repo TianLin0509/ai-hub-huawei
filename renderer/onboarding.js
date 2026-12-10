@@ -21,7 +21,9 @@ const ICONS = Object.freeze({
 
 // 把现有接口的返回值折成这道题要用的几件事。setup：community:setup；pool：codeagent-pool:list；gw：api-gateway:get。
 //   own：默认网关 key 以外用户自己的来源（命名 API 源、工具自有 API；号池非个人号单算 pool），见 core/onboarding.js ownSources。
-function contextOf({ setup = null, pool = null, gw = null, isCompany = true, computeSteps = null, claim = false, sessions = 0 } = {}) {
+// tools：cli-tools:state（Hub 自管组件的安装记录），DSH 只在这里有记录。
+// harness：定位中心缓存（harness:peek-all），本机全局装的 DSH 也认（审查 P1-1）。
+function contextOf({ setup = null, pool = null, gw = null, tools = null, harness = null, isCompany = true, computeSteps = null, claim = false, sessions = 0 } = {}) {
   const providers = Array.isArray(setup && setup.providers) ? setup.providers : [];
   const has = id => providers.some(p => p && p.id === id && p.installed);
   const personal = pool && pool.ok !== false ? pool.personal || null : null;
@@ -33,7 +35,7 @@ function contextOf({ setup = null, pool = null, gw = null, isCompany = true, com
     known: !!setup, cli, login: !!personal && personal.state === 'ready', key: !!(gateway && gateway.keySet),
     // 号池的号要靠 CodeAgent 跑，没装 CodeAgent 不算；命名源、工具自有 API 靠 Claude Code / Codex 跑，由「运行组件」一项补齐。
     pool: cli ? own.pool : 0, own: own.sources > 0 || own.toolApi.length > 0,
-    claude: has('claude'), codex: has('codex'), ready: !!model && model.status === 'ok', via: (model && model.chosen && model.chosen.via) || '',
+    claude: has('claude'), codex: has('codex'), dsh: !!(tools && tools.installed && tools.installed.dsh) || !!(harness && harness.dsh && ['ok', 'unavailable'].includes(harness.dsh.verdict)), ready: !!model && model.status === 'ok', via: (model && model.chosen && model.chosen.via) || '',
     claim: !!claim, sessions: Math.max(0, Number(sessions) || 0),
   };
 }
@@ -163,11 +165,16 @@ async function begin({ ipcRenderer, document: doc = typeof document !== 'undefin
 
 // 精简准备结束后启动中心默认用哪种会话：key 线（领了免费模型或已有 key）且模型这一项通过 → Claude Code；其余不干预。
 const LAST_KIND_KEY = 'hub:lastSessionKind'; // 与 renderer/codeagent-preference.js 同一个键
-// 只在 Claude Code 真装好时才默认它（装失败后跳过、没下完关窗、只装了 Codex 都不算，审查 P1-1）。
+// 免费线默认外壳（产品负责人 2026-12-10 拍板：免费模型推荐 DSH，CodeAgent 会报错）：DSH 已装 → DSH；
+// 否则 Claude Code 真装好 → Claude Code（装失败后跳过、没下完关窗、只装了 Codex 都不算，审查 P1-1）；永远不选 CodeAgent。
 function launchKindAfterPrep(plan, rows, ctx) {
   if (!Array.isArray(plan) || !plan.includes('key')) return '';
   const st = id => (rows && rows.get && rows.get(id) && rows.get(id).status) || '';
-  return st('key') === 'ok' && st('tool') === 'ok' && !!(ctx && ctx.claude) ? 'claude' : '';
+  if (st('key') !== 'ok') return '';
+  if (ctx && ctx.dsh) return 'deepseek-acp';
+  if (st('tool') === 'ok' && !!(ctx && ctx.claude)) return 'claude';
+  // 两个都没装好（装失败后跳过、没下完就关窗、只装了 Codex）：默认 DSH，启动中心就地给「一键安装 DSH」（renderer/launch-free-shell-hint.js），不落到 CodeAgent。
+  return 'deepseek-acp';
 }
 // 记默认类型：hub:lastSessionKind 也是启动中心权限的「老用户」信号（renderer/launch-last-permission.js），
 // 写之前先做一次权限迁移，全新用户仍按新用户（最保守的权限、要确认风险），不被误判成老用户（审查 P1-2）。已选过类型的不覆盖。
@@ -204,12 +211,14 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     doc.body.append(root);
   }
   async function detect() {
-    const [setup, pool, gw] = await Promise.all([
+    const [setup, pool, gw, tools, harness] = await Promise.all([
       timed(ipcRenderer.invoke('community:setup'), 8000),
       timed(ipcRenderer.invoke('codeagent-pool:list'), 8000),
       isCompany ? timed(ipcRenderer.invoke('api-gateway:get'), 5000) : null,
+      timed(ipcRenderer.invoke('cli-tools:state'), 5000),
+      timed(ipcRenderer.invoke('harness:peek-all'), 3000),
     ]);
-    ctx = { ...contextOf({ setup, pool, gw, isCompany, computeSteps, claim, sessions }), useFree: ctx.useFree };
+    ctx = { ...contextOf({ setup, pool, gw, tools, harness, isCompany, computeSteps, claim, sessions }), useFree: ctx.useFree };
     return ctx;
   }
 
@@ -590,7 +599,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     const saved = doneRoute ? plan.map(id => ({ id, status: ['act', 'run', 'wait'].includes(rows.get(id)?.status) ? 'warn' : (rows.get(id)?.status || 'off'), detail: rows.get(id)?.detail || '' })) : null;
     teardown();
     if (doneRoute) void ipcRenderer.invoke('onboarding:prep-done', { route: doneRoute, rows: saved }).catch(() => {});
-    // 走免费模型（key 线）且模型已就绪：启动中心默认 Claude Code——刚为它装好组件、线路也切到了网关。
+    // 走免费模型（key 线）且模型已就绪：启动中心默认外壳按 DSH > Claude Code，两者都没装默认 DSH（启动中心就地一键装），不落到 CodeAgent。
     // 不然装着 CodeAgent 的电脑会默认 CodeAgent（绿区 5.6.292 冒烟：CodeAgent + 网关卡，首问「请求超时」）。只在还没选过类型时记。
     const kind = launchKindAfterPrep(plan, rows, ctx);
     if (doneRoute && kind) { try { rememberLaunchKind(win && win.localStorage, kind); } catch { /* 记不下就按原来的默认 */ } }
