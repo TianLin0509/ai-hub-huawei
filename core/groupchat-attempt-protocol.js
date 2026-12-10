@@ -282,6 +282,10 @@ function classifyProviderFailure(input = {}) {
     return { code: 'model_confirmation_timeout', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '在等你确认模型，这条没有发出', detail: compactRaw(raw, 300) };
   }
+  if (input.code === 'codex-login-required' && input.fromAssistantText !== true) {
+    return { code: 'codex_login_required', category: 'runtime', retryable: true, autoRetry: false,
+      action: 'open_cli_then_retry', summary: '这位成员的 Codex 需要重新登录，这条没有发出', detail: compactRaw(raw, 300) };
+  }
   if (input.code === 'cli-choice-pending' && input.fromAssistantText !== true) {
     return { code: 'cli_choice_pending', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '终端里有一个选择框在等人处理，这条没有发出', detail: compactRaw(raw, 300) };

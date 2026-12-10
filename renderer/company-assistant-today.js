@@ -89,7 +89,7 @@ function buildToday(data = {}, now = Date.now(), helpers = {}) {
     push({ src: 'commitments', id: i.source, item: i, urg: overdue || today ? 'now' : 'later', overdue, title: i.text, sub: [i.sourceLabel, i.guess ? '推测' : ''].filter(Boolean).join(' · '),
       time: overdue ? '已逾期' : due ? (today ? '今天截止' : `${due.slice(5)} 截止`) : '', sort: overdue ? -1 : 4000, canDone: true, who: short(i.text, 10) });
   }
-  for (const i of sections.find(s => s.key === 'portal')?.items || []) push({ src: 'portal', id: i.source, item: i, urg: 'today', title: i.text, sub: '门户待办', time: '', sort: 5000, canDone: false, who: short(i.text, 10) });
+  for (const i of sections.find(s => s.key === 'portal')?.items || data.portalItems || []) push({ src: 'portal', id: i.source, item: i, urg: 'today', title: i.text, sub: '门户待办', time: '', sort: 5000, canDone: false, who: short(i.text, 10) });
   // 提醒（桌宠提醒与助理提醒）：定时提醒到点的带「完成 / 10 分钟后」，放「现在」；其余放今天。
   const notices = (data.notices || []).filter(n => !NOTICE_DUP.has(n.kind) && (!n.detail?.start || !Number.isFinite(n.detail?.end) || n.detail.end > now));
   for (const n of notices) {

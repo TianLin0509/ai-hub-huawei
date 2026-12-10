@@ -58,6 +58,8 @@ function createCommunityClient({
   webhookUplink = null,
   // 可选（2026-12-01）：绿区云文档心跳上行器（core/community/clouddocs-uplink.js）。下发了 pulseCloudDoc 时优先使用。
   cloudDocUplink = null,
+  // 可选（2026-12-10）：一条心跳被收件机收下后调用（payload）。用来标记前一天作息 yh 已送达，之后不再带。
+  onPulseSent = () => {},
   isolatedSkipMs = ISOLATED_SKIP_MS,
   // 2026-12-08 活人广场：收到新轻问候时通知主进程（交给桌宠与广场角标）；状态推送节流与收件轮询间隔。
   onGreets = () => {},
@@ -268,6 +270,7 @@ function createCommunityClient({
     if (!payload) return { sent: false, state: 'error' };
     if (host && host.isHost()) {
       host.ingest(payload);
+      try { onPulseSent(payload); } catch { /* 只影响下一次心跳带不带 yh */ }
       const b = host.board();
       cached = { at: now(), board: b }; diskLoaded = true;
       if (Array.isArray(b && b.inbox)) acceptInbox(b.inbox);
@@ -317,6 +320,7 @@ function createCommunityClient({
     }
     markDirectOk();
     if (r.json.pause === true) { brake(); return { sent: true, state: 'paused' }; }
+    try { onPulseSent(payload); } catch { /* 只影响下一次心跳带不带 yh */ }
     remember(r.json.board, { readOnly: false });
     setLast('ok');
     return { sent: true, state: 'ok' };
@@ -593,8 +597,14 @@ function createCommunityClient({
     return { ok: true, inbox: inboxCache };
   }
 
+  // 立即补发一次心跳（2026-12-10：关掉「上报部门」后让收件机尽快清掉旧部门）；之后照常按周期。
+  function pulseNow() {
+    if (!running || paused || inFlight) return false;
+    schedule(0);
+    return true;
+  }
   return {
-    start, stop, pulse, getBoard, getOnline, setEnabled, nudgeUplink,
+    start, stop, pulse, pulseNow, getBoard, getOnline, setEnabled, nudgeUplink,
     sendStatus, sendGreet, pollInbox, getInbox: () => inboxCache.slice(),
     status: () => ({ ...last, paused, running }), _inFlight: () => inFlight,
   };

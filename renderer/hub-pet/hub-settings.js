@@ -9,10 +9,11 @@ function mountHubPetSettings({ document, window, ipcRenderer }) {
     try { window.dispatchEvent(new window.CustomEvent('hub-pet:open-assistant', { detail: payload || {} })); } catch (_) {}
   });
   // 桌宠卡片指向某一页（2026-11-09）：会议室结果 → 会议室页；助理答好了 → 助理页。按左栏按钮打开，和用户自己点一样。
-  const PAGE_BUTTON = { rooms: 'btn-company-rooms', meeting: 'btn-company-meeting', attendance: 'btn-company-attendance', forum: 'btn-company-forum', w3: 'btn-company-w3' };
+  const PAGE_BUTTON = { rooms: 'btn-company-rooms', meeting: 'btn-company-meeting', attendance: 'btn-company-attendance', forum: 'btn-company-forum' };
   ipcRenderer.on('hub-pet:open-page', (_event, payload = {}) => {
     const page = String(payload.page || '');
-    if (page === 'assistant') {
+    // 门户页 2026-12-10 删除：旧通知、桌宠卡片里的 page:w3（门户待办提醒）改到助理页，门户待办在助理页总览「待办」里。
+    if (page === 'assistant' || page === 'w3') {
       try { window.dispatchEvent(new window.CustomEvent('hub-pet:open-assistant', { detail: { source: 'pet', ...(payload.noticeId ? { noticeId: String(payload.noticeId) } : {}) } })); } catch (_) {}
       return;
     }

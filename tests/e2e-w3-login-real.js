@@ -226,21 +226,29 @@ const CASE_FN = {
   },
   // B3 门户待办：未登录时失效提示 + 「登录 w3」；登录后自动重读、走登录中心（考勤的数据接口在真门户模式才有，假门户只验门户）
   async B3(c) {
-    c.features = { w3: true, attendance: PORTAL === 'real' };
+    // 2026-12-10 门户页已删：失效提示和「登录 w3」在助理页「待办」Tab 的门户组里。
+    c.features = { w3: true, assistant: true, attendance: PORTAL === 'real' };
     const h = c.h = await hubUp(c, { block: !fake, extraEnv: { CLAUDE_HUB_COMPANY_W3: '1', CLAUDE_HUB_W3_LOGIN_GRACE_MS: '8000' } });
     if (fake) fake.setMode('password');
-    await h.eval(`document.getElementById('btn-company-w3')?.click()`);
-    const P = `document.getElementById('company-w3-page')`;
-    await h.waitExpr(`!!${P}?.querySelector('[data-w3="w3login"]')`, 180000, '门户页出现「登录 w3」');
+    await h.waitExpr(`!!document.getElementById('btn-company-assistant')`, 90000, '助理页入口');
+    await h.eval(`document.getElementById('btn-company-assistant').click()`);
+    await h.waitExpr(`!!document.querySelector('.ca-d5-tabs [data-ca="d5tab:todo"]')`, 90000, '助理页「待办」Tab');
+    await h.eval(`document.querySelector('.ca-d5-tabs [data-ca="d5tab:todo"]').click()`);
+    const P = `document.querySelector('#company-assistant-page [data-section="portal"]')`;
+    // 门户组默认不自动读，先点「刷新」触发第一次读取，才会落到「登录 w3」
+    await h.waitExpr(`!!${P}?.querySelector('[data-ca="w3p:sync"]')`, 90000, '门户组「刷新」');
+    await h.eval(`${P}.querySelector('[data-ca="w3p:sync"]').click()`);
+    await h.waitExpr(`!!${P}?.querySelector('[data-ca="w3p:w3login"]')`, 180000, '门户组出现「登录 w3」');
     c.ev.banner = /登录 w3/.test(await h.eval(`${P}.innerText`));
     await h.shot('门户-需要登录');
     if (!fake) { report.notes.push('B3 real：无免密钩子下登录要人工输密码，自动部分只验到失效提示'); return c.ev.banner; }
     fake.setMode('xgate');
-    await h.eval(`${P}.querySelector('[data-w3="w3login"]').click()`);
+    await h.eval(`${P}.querySelector('[data-ca="w3p:w3login"]').click()`);
     await h.waitStatus(isOk, 90000, '登录');
     const st = await h.waitExpr(`require('electron').ipcRenderer.invoke('company-w3:status').then(s=>s.lastResult&&s.lastResult.reason==='w3-login-ok'&&s.lastResult.ok?s.lastResult:null)`, 120000, '门户自动重读');
     c.ev.after = { ok: st.ok, reason: st.reason };
-    c.ev.bannerGone = !/门户需要先登录 w3/.test(await h.eval(`${P}.innerText`));
+    await sleep(1500); // 等助理页收到 company-w3:changed 重画
+    c.ev.bannerGone = !/门户需要先登录 w3/.test(await h.eval(`${P}?.innerText || ''`));
     c.ev.route = h.routeStats().portal || null;
     return c.ev.banner && c.ev.after.ok && c.ev.bannerGone && (c.ev.route?.center || 0) >= 1;
   },

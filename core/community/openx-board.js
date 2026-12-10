@@ -4,6 +4,7 @@
 const crypto = require('node:crypto');
 const openxConfig = require('../app-update/openx-config');
 const { beijingParts, beijingEpoch, beijingDateKey } = require('../beijing-time');
+const { sanitizeSite, trimSite } = require('./site-stats');
 
 const BOARD_RELEASE_NAME = 'community-board';
 const BOARD_MARK = '#community-board v1';
@@ -223,6 +224,8 @@ function sanitizeBoardSnapshot(board) {
   const peerSalt = typeof board.peerSalt === 'string' && RANK_SALT_RE.test(board.peerSalt.toLowerCase()) ? board.peerSalt.toLowerCase() : '';
   const activePeers = cleanActivePeers(board.activePeers);
   const greets = cleanBoardGreets(board.greets);
+  // 2026-12-10：全站动态（作息热力图 + 部门分布），与心跳回复同一份汇总；旧收件机没有就不写。
+  const site = sanitizeSite(board.site);
   const statusCounts = board.statusCounts && typeof board.statusCounts === 'object'
     ? Object.fromEntries([...LIVE_STATUS_SET].map(k => [k, Math.max(0, Math.floor(num(board.statusCounts[k])))]))
     : null;
@@ -243,6 +246,7 @@ function sanitizeBoardSnapshot(board) {
       today: Math.max(0, Math.floor(num(board.zones[z] && board.zones[z].today))),
     }])) } : {}),
     boards,
+    ...(site ? { site } : {}),
     ...(peerSalt ? { peerSalt } : {}),
     ...(activePeers.length ? { activePeers } : {}),
     ...(statusCounts ? { statusCounts } : {}),
@@ -272,7 +276,15 @@ function serializeBoard(board, maxBytes = MAX_BOARD_DESC_BYTES) {
   // 先尝试携带完整前 20 榜、活人列表、问候和全员匿名名次令牌；超限时按优先级依次剥离，绝不为可选字段裁剪前 20 榜单。
   const fullText = fit(base);
   if (fullText) return fullText;
-  const { rankTokens: _rt, ...withoutRanks } = base;
+  // 2026-12-10（复审 P3-3）：全站动态的优先级低于名次令牌与榜单：先砍部门行数，再整块去掉，之后才按原顺序剥离。
+  if (base.site) {
+    const trimmed = fit({ ...base, site: trimSite(base.site, 8) });
+    if (trimmed) return trimmed;
+    const { site: _site, ...noSite } = base;
+    const noSiteText = fit(noSite);
+    if (noSiteText) return noSiteText;
+  }
+  const { rankTokens: _rt, site: _s2, ...withoutRanks } = base;
   const noRanksText = fit(withoutRanks);
   if (noRanksText) return noRanksText;
   const { greets: _gr, ...withoutGreets } = withoutRanks;

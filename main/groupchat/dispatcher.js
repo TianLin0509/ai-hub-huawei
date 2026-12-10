@@ -49,6 +49,8 @@ const ACP_STREAM_INTERVAL_MS = 120;
 // 3 分钟仍没有任何开工证据（开工钩子、会话记录里的这条、转录里的本轮），就判这条「没送达」，卡片落终态。
 // 不自动重发（没有证据不等于没收到，交给用户核对终端后点「重发」）。
 const SUBMIT_NOT_RECEIVED_MS = 3 * 60 * 1000;
+// 发送时已补过一次回车仍没回报开工（stuck）：第一次查提前到 60 秒（负责人 #1606：怎么快怎么来）。
+const SUBMIT_NOT_RECEIVED_STUCK_MS = 60 * 1000;
 // CodeAgent 卡片成员点了停止：等 serve 确认停下再结算（真机 SF1：没等确认就结算，旧轮还在续写，下一条和它并发、串轮）。
 // 等待上限 = 会话的停止确认期限（AcpSession cancelTimeoutMs，默认 15 秒）再加这点余量；到期按「没收到确认」收尾。
 const ACP_CARD_STOP_GRACE_MS = 3000;
@@ -93,6 +95,9 @@ function createGroupChatDispatcher(deps) {
     getPtyInputWaiting = null,
     clearPtyInputWaiting = null,
     submitNotReceivedMs = SUBMIT_NOT_RECEIVED_MS,
+    submitNotReceivedStuckMs = SUBMIT_NOT_RECEIVED_STUCK_MS,
+    // 看不清时的总时限（默认 16 分钟，按真实经过时间；单测缩短）。
+    submitNotReceivedMaxMs = CODEX_PROMPT_SUBMIT_WAIT_MAX_MS,
     // 到点后「还在干活」最多再顺延多久（默认 8 分钟；单测缩短）。
     activeMaxExtraMs = HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS,
     onAnswerFileRegistered = null,
@@ -413,6 +418,15 @@ function createGroupChatDispatcher(deps) {
     }
     const distinctive = lines.find(line => line.length >= 12 && !/^#{1,6}\s/.test(line) && line !== '请发言。');
     return distinctive ? distinctive.slice(0, 160) : '';
+  }
+
+  // 发送前记下终端缓冲末尾一小段，「没收到」判据只看它之后新增的输出（#1614 P0-1：不看上一轮残留）。
+  function screenAnchorFor(sid) {
+    try { return String(sessionManager.getSessionBuffer?.(sid) || '').slice(-200); } catch { return ''; }
+  }
+  // 只有「确实补过回车、补后屏幕也没有任何运行迹象」才算 sendStuck（#1614 P0-2）。
+  function sendStuckFrom(sendResult) {
+    return !!(sendResult && sendResult.sendStatus === 'stuck' && sendResult.enterRecoveryUnconfirmed === true);
   }
 
   function runtimeKindForSession(sid, fallbackKind) {
@@ -1041,6 +1055,8 @@ function createGroupChatDispatcher(deps) {
             }
           }
           if (codexPromptSubmitRetries >= CODEX_PROMPT_SUBMIT_RETRY_MAX) return;
+          // 发送时已补过一次回车（stuck）：只补这一次（#1594），之后由「没收到」判据落终态，不再按回车。
+          if (opts.sendStuck) return;
           const submissionState = typeof groupChatWatcher.inspectPromptSubmissionState === 'function'
             ? groupChatWatcher.inspectPromptSubmissionState({
                 sid, kind: waitKind, promptHeader: promptHeaderForRetry(opts.prompt),
@@ -1097,9 +1113,7 @@ function createGroupChatDispatcher(deps) {
           try { if (entry && String(GroupAnswers.read(entry)?.text || '').trim()) return true; } catch { /* 同上 */ }
           return false;
         };
-        let notReceivedChecks = 0;
         const checkNotReceived = async () => {
-          notReceivedChecks += 1;
           if (startedEvidence() || outputEvidence()) return;
           try { if (await transcriptTap.hasCodexUserMessageSince?.(sid, sincePromptTs)) return; }
           catch (error) { warn('[group-chat] not-received transcript probe failed:', error && error.message); }
@@ -1108,23 +1122,32 @@ function createGroupChatDispatcher(deps) {
             if (latest?.aligned || String(latest?.text || '').trim()) return;
           } catch (error) { warn('[group-chat] not-received turn probe failed:', error && error.message); }
           if (startedEvidence() || outputEvidence()) return;
+          // 屏幕只看本次发送之后新增的输出，运行迹象优先；正文指纹只认本轮唯一的回答文件路径（#1614 P0-1）。
           let screen = { state: 'unknown' };
-          try { screen = groupChatWatcher.inspectPromptSubmissionState?.({ sid, kind: waitKind, promptHeader: promptHeaderForRetry(opts.prompt) }) || screen; }
-          catch (error) { warn('[group-chat] not-received screen probe failed:', error && error.message); }
-          if (screen.state === 'running_clear') return;
+          try {
+            const fingerprint = entry?.ready && String(opts.prompt || '').includes(entry.ready) ? entry.ready : '';
+            screen = groupChatWatcher.inspectNotReceivedScreen?.({ sid, kind: waitKind, anchor: opts.screenAnchor, fingerprint }) || screen;
+          } catch (error) { warn('[group-chat] not-received screen probe failed:', error && error.message); }
+          if (screen.state === 'running') return;
           if (!['input_pending', 'possible_input_pending'].includes(screen.state)) {
-            // 看不清（unknown / 输入框空着）：不下结论，过一会再看；最多看到 16 分钟。
-            if (Number(submitNotReceivedMs) * (notReceivedChecks + 1) <= CODEX_PROMPT_SUBMIT_WAIT_MAX_MS) {
-              submitNotReceivedTimer = setTimeout(checkNotReceived, Math.min(Number(submitNotReceivedMs), 60 * 1000));
+            // 看不清：不下结论，每分钟再看；按真实经过时间到总时限才落终态，不再无声放弃（#1594；#1614 P0-2、P1-2）。
+            const elapsed = Date.now() - startTs;
+            const maxMs = Number(submitNotReceivedMaxMs) || CODEX_PROMPT_SUBMIT_WAIT_MAX_MS;
+            if (elapsed < maxMs) {
+              submitNotReceivedTimer = setTimeout(checkNotReceived, Math.max(20, Math.min(Number(submitNotReceivedMs), 60 * 1000, maxMs - elapsed)));
               submitNotReceivedTimer.unref?.();
+              return;
             }
-            return;
+            screen = { ...screen, evidence: `unconfirmed_timeout:${screen.evidence || screen.state}` };
           }
-          warn(`[group-chat] ${label}(${sid.slice(0, 8)}) prompt still in the input box after ${Math.round(Number(submitNotReceivedMs) / 1000)}s (${screen.evidence || screen.state}); marking not received`);
+          warn(`[group-chat] ${label}(${sid.slice(0, 8)}) prompt not received after ${Math.round((Date.now() - startTs) / 1000)}s (${screen.evidence || screen.state}); marking not received`);
           watcher.markErrored('submission_not_received', { promptDelivered: false });
         };
         if (!fileFlow && Number(submitNotReceivedMs) > 0) {
-          submitNotReceivedTimer = setTimeout(checkNotReceived, Number(submitNotReceivedMs));
+          const firstCheckMs = opts.sendStuck
+            ? Math.min(Number(submitNotReceivedMs), Number(submitNotReceivedStuckMs) || SUBMIT_NOT_RECEIVED_STUCK_MS)
+            : Number(submitNotReceivedMs);
+          submitNotReceivedTimer = setTimeout(checkNotReceived, firstCheckMs);
           submitNotReceivedTimer.unref?.();
         }
       }
@@ -1683,6 +1706,7 @@ function createGroupChatDispatcher(deps) {
     await Promise.all(targets.map(async (t) => {
       try {
         const sendStartedAt = Date.now();
+        t.screenAnchor = screenAnchorFor(t.sid);
         if (t.attemptId) _orch.updateAttempt(t.attemptId, { status: 'submitting', dispatchAt: sendStartedAt }, 'attempt_submitting');
         const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
           clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId },
@@ -1692,6 +1716,7 @@ function createGroupChatDispatcher(deps) {
           t.promptSubmitSinceTs = Math.max(0, sendStartedAt - 1000);
           t.promptSubmittedAt = sendStartedAt;
           t.submissionAcknowledged = !!sendResult.acknowledgementSource;
+          t.sendStuck = sendStuckFrom(sendResult);
           t.providerTurnId = sendResult.acknowledgementTurnId || sendResult.turnId || null;
           _orch.setSendStatus(0, t.sid, sendResult.sendStatus || 'submitted', {
             acknowledgementSource: sendResult.acknowledgementSource,
@@ -1744,6 +1769,8 @@ function createGroupChatDispatcher(deps) {
         attempt: t.attempt,
         providerTurnId: t.providerTurnId,
         submissionAcknowledged: t.submissionAcknowledged,
+        sendStuck: t.sendStuck,
+        screenAnchor: t.screenAnchor,
         disableHardTimeout: !(Number(turnTimeoutMs) > 0),
         hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
         silent: true,
@@ -2545,6 +2572,8 @@ function createGroupChatDispatcher(deps) {
           attempt: t.attempt,
           providerTurnId: t.providerTurnId,
           submissionAcknowledged: t.submissionAcknowledged,
+          sendStuck: t.sendStuck,
+          screenAnchor: t.screenAnchor,
           wasQueued: t.wasQueued,
           keepCardTurn: !workflowRun && usesRoomQueue(meeting),
           memberId: t.member && t.member.memberId,
@@ -2603,6 +2632,7 @@ function createGroupChatDispatcher(deps) {
         try {
           if (t.recordError) throw t.recordError;
           const sendStartedAt = Date.now();
+          t.screenAnchor = screenAnchorFor(t.sid);
           if (t.attemptId) {
             const submitting = orch.updateAttempt(t.attemptId, {
               status: 'submitting',
@@ -2711,6 +2741,7 @@ function createGroupChatDispatcher(deps) {
             t.promptSubmitSinceTs = Math.max(0, sendStartedAt - 1000);
             t.promptSubmittedAt = sendStartedAt;
             t.submissionAcknowledged = !!(sendResult && sendResult.acknowledgementSource);
+            t.sendStuck = sendStuckFrom(sendResult);
             t.providerTurnId = providerTurnId;
             t.attempt = t.attemptId ? orch.getAttempt(t.attemptId) : t.attempt;
             // 等过终端就绪：发出后清掉等待起点；送达回执没把状态改走（仍是「恢复中」）时回到发送中。
@@ -2725,7 +2756,8 @@ function createGroupChatDispatcher(deps) {
             // A semantic or strong-current-screen acknowledgement proves the
             // paste was submitted. Continuing to scan historical paste markers
             // after that produced false `send-stuck` banners during real work.
-            if (live && !silent && !isAcp && (!submitAcknowledged || sendStatus === 'stuck')) {
+            // 发送阶段已补过一次回车仍没开工（sendStuck）：整个过程只补这一次，不再起折叠块巡检去补按回车（#1614 P1-1）。
+            if (live && !silent && !isAcp && !t.sendStuck && (!submitAcknowledged || sendStatus === 'stuck')) {
               startPasteTrappedMonitor(t.sid, t.kind, meetingId, {
                 turnNum, runId, attemptId: t.attemptId,
               });

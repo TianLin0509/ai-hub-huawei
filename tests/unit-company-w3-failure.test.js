@@ -61,7 +61,6 @@ test('复制 Edge 登录状态用最近用的资料，没有就退回 Default', 
 });
 
 test('portal preserves shared-profile diagnostics and skips the blank Edge retry when signed out', async t => {
-  const { stepText } = require('../renderer/company-w3-page');
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-diag-route-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   let paused = false;
@@ -76,7 +75,6 @@ test('portal preserves shared-profile diagnostics and skips the blank Edge retry
   const first = await svc.sync({ reason: 'manual' });
   assert.deepEqual(calls, ['hub-w3', 'hub-w3-blank']);
   assert.equal(first.step, 'W3-L1-B0:N1');
-  assert.match(stepText(first), /共享资料.*空白配置/);
   const log = fs.readFileSync(path.join(dataDir, 'logs', 'company-w3.log'), 'utf8');
   assert.match(log, /W3-L1-B0:N1/);
   assert.doesNotMatch(log, /ticket=fixture/);

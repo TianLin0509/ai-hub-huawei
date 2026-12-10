@@ -79,6 +79,48 @@ function aggHtml(count, state, { escapeHtml = defaultEsc } = {}) {
   return `<span class="s2-agg" title="${escapeHtml(tip)}">${glyphHtml(state, { escapeHtml, small: true })}</span>`;
 }
 
+// ---------- 2026-12-10 Opus B「单行精致」：行尾时间槽、选中行一句进展、目录头例外说明 ----------
+// 行尾只说一件事：有例外写例外（计时 / 等你 / 待定 / 出错 / 卡住 / 已离队），没有就写中文相对时间；
+// 有新回复时蓝点 + 蓝色加粗时间，刚完成（进展卡写完结）绿勾 + 时间。计时节点沿用 .sl-clock[data-since]，每秒原地走字。
+const SLOT_WORDS = { wait: '等你', decide: '待定', err: '出错', stuck: '卡住', left: '已离队', wake: '唤醒中' };
+function slotB({ kind = '', since = 0, now = Date.now(), timeText = '', timeTip = '', tip = '', unread = false, done = false, escapeHtml = defaultEsc } = {}) {
+  const esc = escapeHtml;
+  const t = tip || timeTip;
+  if (kind === 'run') {
+    const start = Math.floor(Number(since));
+    const valid = Number.isFinite(start) && start > 0 && start <= now + 60000;
+    const clock = valid ? require('./sidebar-time-slot').compactDuration(now - start) : '';
+    // 拿不到开工时间（如负责人收起、成员在跑但没报时间）就写「在跑」，不留一个孤零零的转圈。
+    return `<span class="sl-time s2-slot" data-slot="run" title="${esc(t || '运行中')}"><i class="s2-spin" aria-hidden="true"></i>`
+      + (valid ? `<span class="sl-clock" data-since="${start}">${esc(clock)}</span>` : '<b>在跑</b>') + '</span>';
+  }
+  if (SLOT_WORDS[kind]) return `<span class="sl-time s2-slot" data-slot="${kind}" title="${esc(t || SLOT_WORDS[kind])}">${kind === 'wake' ? '<i class="s2-spin" aria-hidden="true"></i>' : ''}<b>${SLOT_WORDS[kind]}</b></span>`;
+  if (unread) return `<span class="sl-time s2-slot" data-slot="unread" title="${esc(t || '有新回复')}"><i class="s2-ud" aria-hidden="true"></i>${esc(timeText)}</span>`;
+  if (done) return `<span class="sl-time s2-slot" data-slot="done" title="${esc(t || '已完成')}"><svg class="s2-ok" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3 5 8.6l4.5-5"/></svg>${esc(timeText)}</span>`;
+  return `<span class="sl-time s2-slot" title="${esc(t)}">${esc(timeText)}</span>`;
+}
+
+// 选中行名字下面的一句进展（只此一行）：等什么 / 出错原因 / 进展卡一句话；群聊、负责人前面带人数。没有内容就不展开。
+function progressLineB(info, { escapeHtml = defaultEsc } = {}) {
+  if (!info) return '';
+  const lead = info.ask ? ['等你：', info.ask, 'wait'] : info.warn && (info.state === 'stuck') ? ['出错：', info.warn, 'err']
+    : info.state === 'decide' && info.line ? [info.prefix === '在等：' ? '等你：' : '待你定：', info.line, 'wait'] : null;
+  const body = lead ? `<b class="s2-pgk" data-k="${lead[2]}">${escapeHtml(lead[0])}</b><span data-i18n-skip>${escapeHtml(String(lead[1]).slice(0, 160))}</span>`
+    : info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}<span data-i18n-skip>${escapeHtml(String(info.line).slice(0, 160))}</span>` : '';
+  const who = info.who ? `<span>${escapeHtml(info.who)}</span>${body ? '<span class="s2-dot">·</span>' : ''}` : '';
+  if (!who && !body) return '';
+  return `<div class="s2-pgb">${who}${body}</div>`;
+}
+
+// 目录头右侧：有例外才写（出错 > 等你 > 在跑，只写最要紧的一类），折叠后没有例外写「共 N 个」。
+function folderNoteB(states, { collapsed = false, total = 0, escapeHtml = defaultEsc } = {}) {
+  let err = 0, wait = 0, run = 0;
+  for (const s of states || []) { if (s === 'stuck') err += 1; else if (s === 'decide') wait += 1; else if (s === 'work' || s === 'wake') run += 1; }
+  const one = err ? ['err', `${err} 个出错`] : wait ? ['wait', `${wait} 个等你`] : run ? ['run', `${run} 个在跑`] : null;
+  if (one) return `<span class="s2-fnote" data-k="${one[0]}">${escapeHtml(one[1])}</span>`;
+  return collapsed && total ? `<span class="s2-fnote">${escapeHtml(`共 ${total} 个`)}</span>` : '';
+}
+
 // 只有负责人 / 群聊有折叠键；其余行不放空槽，靠 CSS 给状态图形让出同样宽度（少一个节点，几百行时省重画）。
 function caretHtml(buttonHtml) {
   return buttonHtml ? `<span class="s2-car">${buttonHtml}</span>` : '';
@@ -92,7 +134,7 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
   // 进展正文、待拍板的问题、会话名、型号是用户 / AI 的原文，标 data-i18n-skip 不让英文界面去改写；固定前缀照常翻译。
   // 2026-12-10 极简：没有进展卡就不写「未写进展卡」这一行（没有信息量）。
   const line = info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}${info.prefix ? `<span class="s2-muted">${escapeHtml(info.prefix)}</span>` : ''}<span data-i18n-skip>${escapeHtml(info.line)}</span>` : '';
-  const ask = info.ask ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
+  const ask = info.ask && info.ask !== info.line ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
   // 告警是 Hub 自己生成的提示文字（如「上轮未完成：…」），照常翻译。
   const warn = info.warn ? `<div class="s2-warn">${escapeHtml(String(info.warn).slice(0, 160))}</div>` : '';
   // 多级负责人树：五态 · 细分原因 · 等确认超时 · 一句话现状（一句话是原文，不翻译）。
@@ -330,14 +372,25 @@ function showMiniMenu(doc, x, y, items) {
 
 const LEGEND_HINT = '标题加粗 + 红色数字 = 有新回复和条数；缩进 = 负责人下的成员，收起后行尾的小图形 = 成员里最要紧的状态；空闲、休眠不画图形（休眠的标题变灰）；logo 右下角小字 = 账号；⚠ = 告警；悬停一行 0.3 秒看进展和告警原因，Ctrl+点击多选，拖到 CodeAgent 会话上 = 挂成员。';
 // 图例：每个图形代表什么（工具行「图例」）。点别处或 Esc 关。
+// Opus B 图例（2026-12-10）：状态只在行尾说一次，图例照行尾的样子画（审查 P1-3）。
+const LEGEND_ROWS = [
+  ['run', '<i class="s2-spin" aria-hidden="true"></i>3:20', '在跑', '这一轮已经跑了多久'],
+  ['wait', '<b>等你</b>', '等你', '等你回应、批准或输入'],
+  ['decide', '<b>待定</b>', '待定', '进展卡里有事等你拍板'],
+  ['err', '<b>出错</b>', '出错 / 卡住', '运行异常或卡住，悬停看原因'],
+  ['done', '<svg class="s2-ok" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3 5 8.6l4.5-5"/></svg>2 小时', '刚完成', '进展卡写了完结'],
+  ['unread', '<i class="s2-ud" aria-hidden="true"></i>12 分', '有新回复', '名字加粗，行尾蓝点蓝字'],
+  ['', '昨天', '常态', '只写最近活动时间；休眠、已离队的名字和图标变灰'],
+];
+const LEGEND_TIP_B = '只有选中的那一行在名字下展开一句进展；悬停 0.3 秒看详情；Ctrl+点击多选；拖到目录改分类，拖到 CodeAgent 会话上挂成员。';
 function showLegend(doc, x, y) {
   doc.getElementById('sidebar-s2-legend')?.remove();
   const box = doc.createElement('div');
   box.className = 's2-menu s2-legend'; box.id = 'sidebar-s2-legend'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', '会话栏图例');
   const esc = defaultEsc;
-  box.innerHTML = '<div class="s2-menu-grp">状态图形（行首）</div><div class="s2-legend-g">'
-    + Object.keys(STATES).filter(k => k !== 'idle' && k !== 'dorm').map(k => `${glyphHtml(k)}<span><b>${esc(STATES[k].name)}</b> ${esc(STATES[k].tip)}</span>`).join('')
-    + '</div><div class="s2-menu-hint">' + esc(LEGEND_HINT) + '</div>';
+  box.innerHTML = '<div class="s2-menu-grp">行尾状态与颜色</div><div class="s2-legend-g s2-legend-b">'
+    + LEGEND_ROWS.map(([k, sample, name, tip]) => `<span class="sl-time s2-slot"${k ? ` data-slot="${k}"` : ''}>${sample}</span><span><b>${esc(name)}</b> ${esc(tip)}</span>`).join('')
+    + '</div><div class="s2-menu-hint">' + esc(LEGEND_TIP_B) + '</div>';
   doc.body.appendChild(box);
   const win = doc.defaultView || globalThis;
   box.style.left = Math.max(4, Math.min(x, (win.innerWidth || 1440) - box.offsetWidth - 4)) + 'px';
@@ -421,4 +474,4 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
   return { canDrop, drop, attachAll, openMultiMenu, startLeadForSelection, pending: () => pending };
 }
 
-module.exports = { PREF_KEY, STATES, RANK, isEnabled, stateOf, worst, glyphHtml, unreadHtml, aggHtml, caretHtml, stateName, detailLineHtml, installSidebarS2, showMiniMenu, showLegend, createS2TeamActions };
+module.exports = { slotB, progressLineB, folderNoteB, PREF_KEY, STATES, RANK, isEnabled, stateOf, worst, glyphHtml, unreadHtml, aggHtml, caretHtml, stateName, detailLineHtml, installSidebarS2, showMiniMenu, showLegend, createS2TeamActions };

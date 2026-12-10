@@ -61,7 +61,7 @@ test('接线：群聊折叠键默认折叠、成员行写标签、时间模式�
   assert.match(src, /filter\(t => isSidebarMemberWorking\(t\.session, renderNow\)\)/, '群聊计时只取在干活的成员');
   assert.match(src, /memberTagHtml/);
   assert.match(src, /GROUP_MODE_KEY = 'hubSidebarGroupMode'/);
-  assert.match(src, /'1 小时内' : at >= midnight\.getTime\(\) \? '今天'/);
+  assert.match(src, /at >= midnight\.getTime\(\) \? '今天' : at >= yesterday \? '昨天' : at >= weekStart \? '本周' : '更早'/, 'Opus B：今天 / 昨天 / 本周 / 更早');
   assert.match(src, /stripSidebarClocks\(sessionListEl\.innerHTML\)/, '计时走字不能让整栏缓存每秒失效');
   const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'sidebar-v3.css'), 'utf8');
   assert.match(css, /\.sidebar-group-mode button\[aria-pressed="true"\]/);

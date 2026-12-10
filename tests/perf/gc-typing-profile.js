@@ -75,7 +75,7 @@ async function main() {
     await c.send('Runtime.enable');
     const wait = async (expr, label, timeout = 60000) => { let last; for (const end = Date.now() + timeout; Date.now() < end;) { try { const v = await c.eval(expr); if (v) return v; } catch (e) { last = e.message; } await sleep(150); } throw Error('Timeout ' + label + (last ? ': ' + last : '')); };
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await wait('typeof selectSession === "function" && !!window.MeetingRoom', 'renderer ready', 120000);
+    await wait('typeof selectSession === "function" && (window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(()=>{}), false))', 'renderer ready', 120000);
     if (o.flags) for (const kv of o.flags.split(',')) { const [k, v] = kv.split('='); await c.eval(`(window[${JSON.stringify(k)}]=${v}, true)`); }
     await sleep(2000);
     // 背景会话：先建 N 个普通会话并各发一条消息，打字期间它们在后台流式输出（对齐低配实测台 E 段）

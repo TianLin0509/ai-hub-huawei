@@ -16,7 +16,7 @@ const BOOKING_MAX_MS = 10 * 60000;
 const idOf = r => createHash('sha256').update(JSON.stringify(r)).digest('hex');
 const success = r => /成功|已预订|已预定|抢到/.test(String(r?.状态 || ''));
 const loginFailure = r => r?.状态 === '错误' && /登录失效|登录过期|登录页/.test(String(r?.备注 || ''));
-const RULE_KEYS = ['主题', '开始时间', '时长小时', '时长分钟', '优先会议室', '抢订日', '地域'];
+const RULE_KEYS = ['主题', '开始时间', '时长小时', '时长分钟', '优先会议室', '抢订日', '地域', '分日时段'];
 function helperRules(helper) {
   if (!helper?.rules) return null;
   return { ...helper.rules, 地域: helper.preferences?.地域 ?? helper.rules.地域 };

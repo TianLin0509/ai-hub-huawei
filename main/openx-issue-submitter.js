@@ -128,18 +128,23 @@ function buildPostIssueScript({
   title,
   description,
   labels = [],
+  images = [],
   guardKey = '',
   expectedOrigin = '',
   deadlineAt = 0,
   apiTimeoutMs = 12000,
 } = {}) {
   const cleanLabels = (Array.isArray(labels) ? labels : []).map(x => String(x || '').trim()).filter(Boolean).slice(0, 6);
+  // 一键反馈附图（2026-12-10）：只带已校验过的 JPEG/PNG（name/type/base64），在页面内先传上传接口再建单。
+  const cleanImages = (Array.isArray(images) ? images : []).filter(x => x && typeof x.data === 'string' && /^image\/(jpeg|png)$/.test(String(x.type || '')))
+    .slice(0, 3).map(x => ({ name: String(x.name || 'screenshot.jpg').slice(0, 40), type: String(x.type), data: x.data }));
   const storageKey = 'hub_issue_sub_' + (String(guardKey || '').replace(/[^A-Za-z0-9_-]/g, '') || 'once');
   const cfg = JSON.stringify({
     projectId: Number(projectId) || 0,
     title: String(title || '').trim(),
     description: String(description || ''),
     labels: cleanLabels,
+    images: cleanImages,
     storageKey,
     expectedOrigin: String(expectedOrigin || '').trim(),
     deadlineAt: Number(deadlineAt) || 0,
@@ -226,13 +231,47 @@ function buildPostIssueScript({
       }
     };
 
-    const firstBody = { title: cfg.title, description: cfg.description };
+    const imgLines = [];
+    const imgFailed = [];
+    for (let i = 0; i < cfg.images.length; i++) {
+      const img = cfg.images[i];
+      let md = '';
+      const upMs = cfg.deadlineAt ? Math.min(15000, cfg.deadlineAt - Date.now() - cfg.minPostWindowMs - 2000) : 15000;
+      if (upMs >= 3000) {
+        try {
+          const bin = atob(img.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+          const fd = new FormData();
+          fd.append('file', new Blob([bytes], { type: img.type }), img.name);
+          const upHeaders = { Accept: 'application/json' };
+          if (postCsrf) upHeaders['X-CSRF-Token'] = postCsrf;
+          const ur = await fetch((cfg.expectedOrigin || '') + '/api/v4/projects/' + cfg.projectId + '/uploads', {
+            method: 'POST', credentials: 'include', mode: 'same-origin', redirect: 'manual', headers: upHeaders, body: fd, cache: 'no-store', signal: AbortSignal.timeout(upMs),
+          });
+          if (ur.ok) {
+            const j = await ur.json().catch(() => null);
+            const m = j && typeof j.markdown === 'string' ? j.markdown.trim() : '';
+            const u = j && typeof j.url === 'string' ? j.url.trim() : '';
+            if (/^!\\[[^\\]\\n]*\\]\\((\\/[^)\\s]+|https:\\/\\/[^)\\s]+)\\)$/.test(m)) md = m;
+            else if (/^(\\/[^\\s)]+|https:\\/\\/[^\\s)]+)$/.test(u)) md = '![' + img.name + '](' + u + ')';
+          }
+        } catch (_) {}
+      }
+      if (md) imgLines.push(md); else imgFailed.push(i);
+    }
+    let fullDescription = cfg.description;
+    if (imgLines.length) fullDescription += '\\n\\n### 截图\\n\\n' + imgLines.join('\\n');
+    if (imgFailed.length) fullDescription += '\\n\\n' + '（另有 ' + imgFailed.length + ' 张截图没能上传到内源，已私下送给维护人，不公开）';
+    const imgResult = cfg.images.length ? { imagesUploaded: imgLines.length, imagesFailed: imgFailed } : {};
+
+    const firstBody = { title: cfg.title, description: fullDescription };
     if (cfg.labels.length) firstBody.labels = cfg.labels.join(',');
     let res = await postOnce(firstBody);
 
     if (!res.ok && !res.redirected && cfg.labels.length && (res.status === 400 || res.status === 403 || res.status === 422)) {
       if (!cfg.deadlineAt || (cfg.deadlineAt - Date.now()) >= 5000) {
-        res = await postOnce({ title: cfg.title, description: cfg.description });
+        res = await postOnce({ title: cfg.title, description: fullDescription });
       }
     }
 
@@ -250,7 +289,7 @@ function buildPostIssueScript({
       const iid = Number(res.json.iid ?? res.json.id) || 0;
       if (iid > 0) {
         const webUrl = typeof res.json.web_url === 'string' ? res.json.web_url : '';
-        return finish({ ok: true, iid, webUrl, status: res.status });
+        return finish({ ok: true, iid, webUrl, status: res.status, ...imgResult });
       }
     }
     if (res.ok) {
@@ -445,7 +484,7 @@ function createOpenxIssueSubmitter(opts = {}) {
     };
   }
 
-  async function submitOnce({ title, description, labels = [], fingerprint = '', onProgress = null }) {
+  async function submitOnce({ title, description, labels = [], images = [], fingerprint = '', onProgress = null }) {
     const started = now();
     const fallbackNewIssueUrl = buildNewIssueUrl(config);
     const emitProgress = (stage, extra = null) => {
@@ -462,6 +501,21 @@ function createOpenxIssueSubmitter(opts = {}) {
         return { ok: false, code: 'no-edge', reason: '本机没有找到 Edge 浏览器', fallbackNewIssueUrl, tookMs: now() - started };
       }
       try {
+        // 隔离 E2E 的模拟内源：附图同样走 multipart 上传接口，口径与真实 CodeHub 一致。
+        const IMG = require('../core/hub-feedback-images');
+        const upLines = [];
+        const upFailed = [];
+        for (let i = 0; i < images.length; i++) {
+          let md = '';
+          try {
+            const { body, contentType } = IMG.buildMultipart(images[i]);
+            const ur = await fetchImpl(`${mock}/uploads`, { method: 'POST', headers: { 'Content-Type': contentType }, body, signal: AbortSignal.timeout(10000) });
+            if (ur.ok) md = IMG.uploadMarkdown(await ur.json().catch(() => null), images[i].name);
+          } catch { /* 记为失败 */ }
+          if (md) upLines.push(md); else upFailed.push(i);
+        }
+        const mockImages = images.length ? { imagesUploaded: upLines.length, imagesFailed: upFailed } : {};
+        description = String(description || '') + IMG.issueImagesSection(upLines, upFailed.length);
         emitProgress('writing');
         const res = await fetchImpl(`${mock}/issues`, {
           method: 'POST',
@@ -472,7 +526,7 @@ function createOpenxIssueSubmitter(opts = {}) {
         const j = await res.json().catch(() => ({}));
         const tookMs = now() - started;
         const mockIid = Number((j && (j.iid ?? j.id)) || 0);
-        if (res.ok && mockIid > 0) return { ok: true, iid: mockIid, webUrl: j.web_url || `${config.issuesUrl}/${mockIid}`, via: 'mock', tookMs };
+        if (res.ok && mockIid > 0) return { ok: true, iid: mockIid, webUrl: j.web_url || `${config.issuesUrl}/${mockIid}`, via: 'mock', tookMs, ...mockImages };
         const isServerOrMissingReceipt = res.ok || res.status >= 500;
         return {
           ok: false,
@@ -507,7 +561,8 @@ function createOpenxIssueSubmitter(opts = {}) {
           title,
           description,
           labels,
-          signal: AbortSignal.timeout(Math.min(25000, totalBudgetMs)),
+          images,
+          signal: AbortSignal.timeout(Math.min(25000 + images.length * 15000, totalBudgetMs + images.length * 15000)),
           onProgress: emitProgress,
         });
       } catch (error) {
@@ -528,7 +583,8 @@ function createOpenxIssueSubmitter(opts = {}) {
         const tookMs = now() - started;
         const webUrl = direct.webUrl || `${config.issuesUrl}/${direct.iid}`;
         logger.info?.(`[openx-issue] 已免浏览器直连提交内源 Issue #${direct.iid}（${direct.via || 'direct'}，${tookMs} ms）`);
-        return { ok: true, iid: direct.iid, webUrl, via: direct.via || 'direct', source: direct.source || '', tookMs, readPhaseRetries: 0 };
+        return { ok: true, iid: direct.iid, webUrl, via: direct.via || 'direct', source: direct.source || '', tookMs, readPhaseRetries: 0,
+          ...(images.length ? { imagesUploaded: Number(direct.imagesUploaded) || 0, imagesFailed: Array.isArray(direct.imagesFailed) ? direct.imagesFailed : images.map((_, i) => i) } : {}) };
       }
       if (direct && (direct.uncertain || !direct.fallbackToEdge)) {
         const tookMs = now() - started;
@@ -563,12 +619,14 @@ function createOpenxIssueSubmitter(opts = {}) {
     let totalReadPhaseRetries = 0;
     const passOrder = preferredCopyLoginState && !require('./w3-login-route').centerEnabled() ? [true, false] : [false, true];
 
+    // 审查 P1-5：带图时页面与总预算按张数加时（每张最多 15 秒），免得上传吃掉建单时间、落进「结果不明」锁 10 分钟。
+    const imageExtraMs = (Array.isArray(images) ? images.length : 0) * 15000;
     for (let passIdx = 0; passIdx < passOrder.length; passIdx += 1) {
       const copyLoginState = passOrder[passIdx];
       const hasNextPass = passIdx < passOrder.length - 1;
-      const remaining = totalBudgetMs - (now() - started);
+      const remaining = totalBudgetMs + imageExtraMs - (now() - started);
       if (remaining < MIN_POST_WINDOW_MS + 4000) break;
-      const pageMs = Math.min(copyLoginState ? copyPageMs : blankPageMs, remaining);
+      const pageMs = Math.min((copyLoginState ? copyPageMs : blankPageMs) + imageExtraMs, remaining);
       const passDeadline = now() + pageMs;
       const readScript = buildLoginCheckScript({ expectedOrigin: config.origin });
       const writeScript = buildPostIssueScript({
@@ -576,6 +634,7 @@ function createOpenxIssueSubmitter(opts = {}) {
         title,
         description,
         labels,
+        images,
         guardKey: `${fingerprint || 'x'}_${copyLoginState ? 'c' : 'b'}_${started}`,
         expectedOrigin: config.origin,
         deadlineAt: passDeadline,
@@ -614,7 +673,8 @@ function createOpenxIssueSubmitter(opts = {}) {
           preferredCopyLoginState = copyLoginState;
           const webUrl = val.webUrl || `${config.issuesUrl}/${val.iid}`;
           logger.info?.(`[openx-issue] 已提交内源 Issue #${val.iid}（${copyLoginState ? '复制 Edge 登录态' : '空白域单点登录'}，${tookMs} ms）`);
-          return { ok: true, iid: val.iid, webUrl, via: copyLoginState ? 'edge-copy' : 'edge-blank', tookMs, readPhaseRetries: totalReadPhaseRetries };
+          return { ok: true, iid: val.iid, webUrl, via: copyLoginState ? 'edge-copy' : 'edge-blank', tookMs, readPhaseRetries: totalReadPhaseRetries,
+            ...(images.length ? { imagesUploaded: Number(val.imagesUploaded) || 0, imagesFailed: Array.isArray(val.imagesFailed) ? val.imagesFailed : images.map((_, i) => i) } : {}) };
         }
         // 已进入提交阶段：若是 401 且还有下一趟登录方式（明确未建单），继续试另一种登录方式；否则立即返回，绝不重跑第二趟。
         if (val.code === 'needs-login' && hasNextPass && !val.uncertain && !r.w3Center) {
@@ -693,7 +753,7 @@ function createOpenxIssueSubmitter(opts = {}) {
 
   // 带防连点去重与 uncertain 10 分钟保护窗口的提交入口。
   // 并发共享同一在途提交时，后续调用者也挂载 onProgress 并收到 deduplicated: true，避免外层统计重复计数或丢失进度。
-  async function submit({ title, description, labels = [], fingerprint = '', forceRetryAfterUncertain = false, onProgress = null } = {}) {
+  async function submit({ title, description, labels = [], images = [], fingerprint = '', forceRetryAfterUncertain = false, onProgress = null } = {}) {
     pruneRecent();
     const key = String(fingerprint || '').trim();
     if (key) {
@@ -719,7 +779,7 @@ function createOpenxIssueSubmitter(opts = {}) {
       }
     };
     const entry = { at: now(), promise: null, result: null, listeners };
-    const p = submitOnce({ title, description, labels, fingerprint: key, onProgress: fanoutProgress }).then(res => {
+    const p = submitOnce({ title, description, labels, images: Array.isArray(images) ? images.slice(0, 3) : [], fingerprint: key, onProgress: fanoutProgress }).then(res => {
       entry.promise = null;
       entry.listeners.clear();
       entry.result = res;

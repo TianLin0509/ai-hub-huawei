@@ -72,7 +72,8 @@
   });
   function init() {
     ensureLine(); syncWatch();
-    setInterval(() => { if (!document.hidden || watching) syncWatch(); }, 500);
+    // 窗口隐藏时撤掉这个 0.5 秒定时器（包5#1）：隐藏那一刻上面的 visibilitychange 已经 syncWatch 过一次。
+    require('./visible-interval.js').visibleInterval(() => { if (!document.hidden || watching) syncWatch(); }, 500, { runOnShow: false, label: 'subagent-strip' });
     document.addEventListener('visibilitychange', syncWatch);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

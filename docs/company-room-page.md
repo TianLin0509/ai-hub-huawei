@@ -59,3 +59,13 @@ python scripts/build-room-control.py --check
 - Hub：组件版本落后于 control.json 时，放号前 45 分钟到放号后 15 分钟以外、组件空闲（无立即抢/测试/登录/会后动作/补抢）时自动重新接通新组件，原来开着的守护照旧恢复；每 30 分钟最多尝试一次。
 
 验证：`python tests/room-speed-test.py`（源码回归）；`MSZ_SOURCE=<秘书源码> python tests/e2e-company-rooms-speed.py <old|new> <normal|steal|slow>`（同一模拟页、真实无头浏览器对照旧签名包与当前源码）。
+
+## 2026-12-11：按星期分别设时段（源码，待组件 2.2.2 签名）
+
+用户群反馈「周二和周四想要不一样的时间段」。规则新增可选项 `分日时段`：`{"2": {"开始时间": "14:00", "时长小时": 1, "时长分钟": 0}}`，键是周一=1 … 周日=7，没写的星期沿用统一的开始时间与时长；旧配置没有这一项，行为不变。
+
+- 组件（`jobs.py`）：每次抢订按目标日的星期取当天时段（`day_cfg`），填表、查格子、防重复（同日同时段已成功）与历史记录都用当天时段；`分日时段` 计入补抢规则签名（`W3_RETRY_RULES`）。
+- 适配层（`hub_control.py`）：校验每天的时段与统一时段同一套约束（半点、30 分钟至 12 小时、不跨天）；状态报能力 `weekday-slots`，配置里有这一项时随 `rules` 回报；会后动作（提醒/释放）按抢到那天的时段排。
+- Hub：组件报了 `weekday-slots` 才在「抢订计划」显示「每个星期的时段不一样」开关；旧组件下界面与保存内容与原来一致。
+
+验证：`python tests/room-weekday-slots-test.py`、`node --test tests/unit-company-rooms-weekday-slots.test.js`。签名后再跑 `python scripts/build-room-control.py --check` 与公司「测试填表（不提交）」。

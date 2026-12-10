@@ -34,7 +34,7 @@ async function main() {
     await _waitMs(3000);
     const end = Date.now() + 60000;
     for (;;) {
-      try { c = await connectFirstPage(hub, isPage); if (await c.eval('typeof sessions !== "undefined" && document.readyState === "complete" && !!window.MeetingRoom')) break; } catch {}
+      try { c = await connectFirstPage(hub, isPage); if (await c.eval('typeof sessions !== "undefined" && document.readyState === "complete" && (window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(()=>{}), false))')) break; } catch {}
       try { c && c.close(); } catch {}
       c = null;
       if (Date.now() > end) throw new Error('page did not come back');
@@ -44,7 +44,7 @@ async function main() {
     await _waitMs(2500);
   };
   const view = () => c.eval(`(() => { const panel = document.getElementById('meeting-room-panel'); const r = panel ? panel.getBoundingClientRect() : { width: 0 };
-    return { activeMeetingId, roomActive: MeetingRoom.getActiveMeetingId(), activeSessionId, currentView,
+    return { activeMeetingId, roomActive: window.MeetingRoom?.getActiveMeetingId?.() ?? null, activeSessionId, currentView,
       panelWidth: Math.round(r.width), mainWidth: Math.round(document.getElementById('terminal-panel')?.parentElement?.getBoundingClientRect().width || innerWidth),
       homeShown: !!document.getElementById('terminal-panel')?.classList.contains('home-active') && getComputedStyle(document.getElementById('terminal-panel')).display !== 'none',
       cards: document.querySelectorAll('#mr-group-chat-panel .mr-gc-msg').length, toast: document.getElementById('gc-fork-toast')?.textContent || '' }; })()`);
@@ -80,7 +80,7 @@ async function main() {
 
     // 4. 同一个长群 10 分钟内第 2 次
     await c.eval(`document.querySelector('[data-meeting-id="${L.A}"]').click()`);
-    await waitFor('群聊卡片', () => c.eval(`MeetingRoom.getActiveMeetingId() === ${JSON.stringify(L.A)} && document.querySelectorAll('#mr-group-chat-panel .mr-gc-msg').length > 0`), 30000);
+    await waitFor('群聊卡片', () => c.eval(`window.MeetingRoom?.getActiveMeetingId?.() === ${JSON.stringify(L.A)} && document.querySelectorAll('#mr-group-chat-panel .mr-gc-msg').length > 0`), 30000);
     await _waitMs(1800);
     await crashAndReload();
     result.blocked = await view();

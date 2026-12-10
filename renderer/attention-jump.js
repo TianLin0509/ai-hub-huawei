@@ -93,7 +93,9 @@ function summary(queue) {
   return parts.join('，') + (alerts.length ? `（${alerts.join('；')}）` : '');
 }
 
-function mount({ document: doc, getSessions, getActiveSessionId, selectSession, getLeadMap = null, intervalMs = 2000 }) {
+// 刷新时机（包5#1，2026-12-10）：侧栏每次重画（会话状态有变化）时由 renderer.js 顺手调 refresh()，即事件驱动；
+// 另留 15 秒一次的低频兜底（等待态有按时间推移的判断），且窗口最小化、收托盘时兜底定时器整个撤掉，回来先补刷一次。
+function mount({ document: doc, getSessions, getActiveSessionId, selectSession, getLeadMap = null, intervalMs = 15000, timers = undefined }) {
   const bar = doc.querySelector('.session-detail-bar');
   if (!bar) return null;
   const button = doc.createElement('button');
@@ -134,9 +136,9 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
   doc.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && (event.key === 'j' || event.key === 'J')) { event.preventDefault(); event.stopPropagation(); jump(); }
   }, true);
-  setInterval(refresh, intervalMs).unref?.();
+  const fallback = require('./visible-interval.js').visibleInterval(refresh, intervalMs, { doc, label: 'attention-jump', ...(timers || {}) });
   refresh();
-  return { refresh, jump, jumpTo };
+  return { refresh, jump, jumpTo, fallbackRunning: () => fallback.running(), dispose: () => fallback.dispose() };
 }
 
 module.exports = { attentionQueue, leadMapFrom, nextTarget, summary, mount };

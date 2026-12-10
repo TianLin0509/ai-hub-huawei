@@ -86,7 +86,8 @@ test('2026-12-10 极简：计数条 0 不画、全 0 为空；群聊名去掉「
   // 图例不再提「+N」，也不画列表里已不画的空闲、休眠图形
   const legendSrc = require('node:fs').readFileSync(require.resolve('../renderer/sidebar-s2'), 'utf8');
   assert.doesNotMatch(legendSrc.match(/const LEGEND_HINT = '[^']*'/)[0], /\+N/);
-  assert.match(legendSrc, /filter\(k => k !== 'idle' && k !== 'dorm'\)/);
+  assert.match(legendSrc, /行尾状态与颜色/, 'Opus B 图例按行尾的样子讲');
+  assert.doesNotMatch(legendSrc.slice(legendSrc.indexOf('function showLegend')), /状态图形（行首）/);
 });
 
 // 拖到会话上：只认能当负责人的目标；落下调 sessionDrop.drop；目录拖放照旧。
@@ -309,21 +310,22 @@ function setupTree(t, { s2On = true, collapsed = [] } = {}) {
   r.renderSessionList();
   return { listEl, window, sessions, renderer: r };
 }
-test('S2：三级负责人树全部可见，每行带五态与 S2 结构', t => {
+test('S2（Opus B）：三级负责人树全部可见，状态在行尾时间槽', t => {
   const { listEl } = setupTree(t);
   for (const id of ['top', 'mid', 'leaf', 'mid2', 'leaf2']) assert.ok(findRow(listEl, id), id + ' 应可见');
   assert.equal(depthOf(listEl, 'leaf'), 2);
   const leaf = findRow(listEl, 'leaf');
   assert.match(leaf.className, /s2-row/); assert.equal(leaf.dataset.s2State, 'stuck');
-  assert.match(leaf.innerHTML, /class="s2-st" data-s2="stuck"/);
+  assert.match(leaf.innerHTML, /class="sl-time s2-slot" data-slot="(stuck|err)"/, '行尾写卡住 / 出错');
+  assert.doesNotMatch(leaf.innerHTML, /class="s2-st"/, '行首不再画状态图形');
   const top = findRow(listEl, 'top');
   assert.match(top.className, /s2-lead/);
-  assert.match(findRow(listEl, 'leaf2').innerHTML, /class="s2-un"[^>]*>3</);
+  assert.match(findRow(listEl, 'leaf2').innerHTML, /data-slot="unread"[^>]*><i class="s2-ud"/, '新回复：蓝点 + 蓝色时间，不再写红色条数');
 });
-test('S2：折叠的负责人行尾报 +N 与最要紧状态；原版不往下挂第三级', t => {
+test('S2（Opus B）：折叠的负责人行尾报子树最要紧的一件；原版不往下挂第三级', t => {
   const folded = setupTree(t, { collapsed: ['mid'] });
   assert.equal(findRow(folded.listEl, 'leaf'), null);
-  assert.match(findRow(folded.listEl, 'mid').innerHTML, /class="s2-agg"[^>]*><i class="s2-st s2-st-sm" data-s2="stuck"/);
+  assert.match(findRow(folded.listEl, 'mid').innerHTML, /data-slot="(stuck|err)"/);
 });
 test('S2：只有第三级成员改了标题和状态，再渲染也会刷新（渲染缓存覆盖 3 级，S2 审查 P1-4）', t => {
   const { listEl, sessions, renderer, window } = setupTree(t);
@@ -338,4 +340,12 @@ test('原版（不传 sidebarS2）：行结构不变', t => {
   const mid = findRow(listEl, 'mid');
   assert.ok(mid); assert.doesNotMatch(mid.className, /s2-row/);
   assert.doesNotMatch(mid.innerHTML, /s2-st/);
+});
+
+test('悬停浮层：等你原因与「在等」同一句时只写一次（复核 #3）', () => {
+  const { detailLineHtml } = require('../renderer/sidebar-s2');
+  const html = detailLineHtml({ state: 'decide', title: 'x', line: '是否今晚发版', prefix: '在等：', ask: '是否今晚发版' });
+  assert.equal(html.split('是否今晚发版').length - 1, 1);
+  const two = detailLineHtml({ state: 'decide', title: 'x', line: '进展一句话', ask: '是否今晚发版' });
+  assert.ok(two.includes('是否今晚发版') && two.includes('进展一句话'));
 });

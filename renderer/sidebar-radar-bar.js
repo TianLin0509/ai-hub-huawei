@@ -31,6 +31,20 @@ function radarCounts(items, stateOf) {
 
 // glyph(key)：会话栏 S2 给每格配状态图形（renderer/sidebar-s2.js），有它时排成「图形 名称 数字」。
 // hideZero（2026-12-10 极简）：数为 0 且没被按下的格子不画；全是 0 时返回空串，调用方把整条藏起来。
+// chips（2026-12-10 Opus B）：彩色小胶囊「在跑 N / 等你 N / 出错 N」，不画「待读」（新回复看行尾蓝点）；全 0 时写一句「都处理完了」。
+function radarChipsHtml(counts, active, { escapeHtml } = {}) {
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : value => String(value);
+  const html = RADAR_BUCKETS.filter(b => b.key !== 'unread').map(b => {
+    const n = Number(counts && counts[b.key]) || 0;
+    const on = active === b.key;
+    if (!n && !on) return '';
+    const tip = on ? `正在只看「${b.label}」，再点一下看全部` : `${b.tip}；点一下只看这 ${n} 个`;
+    return `<button type="button" class="sidebar-radar-chip s2-chip" data-radar-filter="${b.key}" data-count="${n}" aria-pressed="${on}" title="${esc(tip)}">`
+      + (b.key === 'run' ? '<i class="s2-spin" aria-hidden="true"></i>' : '') + `<span>${esc(b.label)}</span><b>${n}</b></button>`;
+  }).join('');
+  return html || '<span class="s2-chip-calm">都处理完了</span>';
+}
+
 function radarBarHtml(counts, active, { escapeHtml, glyph = null, hideZero = false } = {}) {
   const esc = typeof escapeHtml === 'function' ? escapeHtml : value => String(value);
   return RADAR_BUCKETS.map(b => {
@@ -47,4 +61,4 @@ function radarLabel(key) {
   return (RADAR_BUCKETS.find(b => b.key === key) || {}).label || '';
 }
 
-module.exports = { RADAR_BUCKETS, bucketOfState, radarCounts, radarBarHtml, radarLabel };
+module.exports = { radarChipsHtml, RADAR_BUCKETS, bucketOfState, radarCounts, radarBarHtml, radarLabel };

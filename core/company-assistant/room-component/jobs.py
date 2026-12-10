@@ -11,11 +11,30 @@ from . import config as C
 from .clock import Clock, measure_offset, wait_until
 from .engine import Booker, LoginRequired, StopRequested, SHARED_STATE, _short
 
-W3_RETRY_RULES = ("主题", "开始时间", "时长小时", "时长分钟", "优先会议室", "抢订日", "地域")
+W3_RETRY_RULES = ("主题", "开始时间", "时长小时", "时长分钟", "优先会议室", "抢订日", "地域", "分日时段")
+# 按星期分别设时段（2.2.2）：「分日时段」= {"2": {"开始时间": "14:00", "时长小时": 1, "时长分钟": 0}, ...}，
+# 键是 ISO 星期（周一=1 … 周日=7）。没写的星期沿用统一的开始时间与时长；旧配置没有这一项，行为不变。
+WEEKDAY_SLOT_KEYS = ("开始时间", "时长小时", "时长分钟")
 
 
 def booking_rules(cfg):
     return {k: cfg[k] for k in W3_RETRY_RULES if k in cfg}
+
+
+def day_cfg(cfg, day):
+    """目标日那天实际用的规则：该星期单独设过时段就覆盖开始时间与时长，否则原样返回。
+    day 可以是 date/datetime 或 'YYYY-MM-DD'。"""
+    slots = cfg.get("分日时段")
+    if not isinstance(slots, dict) or not slots:
+        return cfg
+    if isinstance(day, str):
+        day = datetime.strptime(day[:10], "%Y-%m-%d").date()
+    one = slots.get(str(day.isoweekday()))
+    if not isinstance(one, dict) or any(k not in one for k in WEEKDAY_SLOT_KEYS):
+        return cfg
+    out = dict(cfg)
+    out.update({k: one[k] for k in WEEKDAY_SLOT_KEYS})
+    return out
 
 
 def parse_hms(s):
@@ -97,7 +116,7 @@ class Runner:
     # ---------- 一次完整抢订 ----------
     def grab(self, open_at, target_date, test=False, manual=False):
         """open_at 为 None 表示不等开放时刻（已过点）。返回结果 dict。"""
-        cfg = self.cfg
+        cfg = day_cfg(self.cfg, target_date)
         s = cfg["抢订设置"]
         date_str = target_date.strftime("%Y-%m-%d")
         date_slash = target_date.strftime("%Y/%m/%d")
@@ -202,7 +221,8 @@ class Runner:
             self.login_ok = False
             res.update(status="待核验" if write_entered else "错误", note="提交结果尚未确认" if write_entered else f"登录失效：{e}")
             if manual and not test and not write_entered and e.profile_kind == "shared" and e.reason == "password-page":
-                res["retryable"] = {"generation": b.shared_generation, "rules": booking_rules(cfg)}
+                # 规则签名按统一规则算（self.cfg），与 run_once 校验、hub_control 收补抢时的口径一致；cfg 已按当天时段覆盖过，不能用。
+                res["retryable"] = {"generation": b.shared_generation, "rules": booking_rules(self.cfg)}
             self.phase("prepare", "bad", f"登录失效：{e}")
             return self._finish(res, td)
         except Exception as e:
@@ -263,7 +283,7 @@ class Runner:
         target = now.date() + timedelta(weeks=1)
         if self.w3_retry and (target.isoformat() != self.w3_retry["target"] or booking_rules(self.cfg) != self.w3_retry["rules"]):
             result = {"date": self.w3_retry["target"], "status": "取消", "room": None, "note": "重试时目标日期或规则已变"}
-            return self._finish(result, C.time_desc(self.cfg))
+            return self._finish(result, C.time_desc(day_cfg(self.cfg, self.w3_retry["target"])))
         open_at = open_today if (now < open_today and not test) else None
         if open_at:
             self.log(f"立即抢一次：现在开始准备，到 {open_at:%H:%M:%S} 再提交")
@@ -278,7 +298,7 @@ class Runner:
             precheck_at = open_at - timedelta(minutes=pre_min)
             prepare_at = open_at - timedelta(seconds=self.lead_seconds())
             weekday_ok = target.isoweekday() in self.cfg.get("抢订日", list(range(1, 8)))
-            dup = C.already_booked(target.strftime("%Y-%m-%d"), self.cfg)
+            dup = C.already_booked(target.strftime("%Y-%m-%d"), day_cfg(self.cfg, target))
             if on_schedule:
                 on_schedule(open_at, target, weekday_ok and not dup)
             if not weekday_ok or dup:

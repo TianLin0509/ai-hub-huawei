@@ -17,6 +17,47 @@ function planSummary({ days = [], span = '', rooms = [], advanceDays = 7, openTi
   return `按现在的设置：每天 ${open} 放号时，${when} ${span} 的会议室，按 ${order} 的顺序${rooms.length > 1 ? (switchNext ? '，前一间被抢走就换下一间' : '，只抢第一间') : ''}。`;
 }
 
+// 按星期分别设时段（2026-12-11 用户群反馈「周二和周四想要不一样的时间段」）：
+// 「分日时段」= { '2': { 开始时间, 时长小时, 时长分钟 } }，键是周一=1 … 周日=7；没写的星期沿用统一时段。
+const SLOT_KEYS = ['开始时间', '时长小时', '时长分钟'];
+const DAY_NAMES = ['一', '二', '三', '四', '五', '六', '日'];
+function slotOf(rules = {}, day) {
+  const one = rules.分日时段?.[String(day)];
+  return one && SLOT_KEYS.every(k => one[k] !== undefined) ? one : { 开始时间: rules.开始时间, 时长小时: rules.时长小时, 时长分钟: rules.时长分钟 };
+}
+function slotSpan(slot = {}) {
+  const [h, m] = String(slot.开始时间 || '').split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return '';
+  const end = h * 60 + m + Number(slot.时长小时) * 60 + Number(slot.时长分钟);
+  return `${slot.开始时间}–${String(Math.floor(end / 60) % 24).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+}
+function slotProblem(slot = {}) {
+  if (!/^(?:[01]\d|2[0-3]):(?:00|30)$/.test(String(slot.开始时间 || ''))) return '开始时间须为整点或半点';
+  const duration = Number(slot.时长小时) * 60 + Number(slot.时长分钟), [h, m] = slot.开始时间.split(':').map(Number);
+  if (!Number.isInteger(Number(slot.时长小时)) || ![0, 30].includes(Number(slot.时长分钟)) || duration < 30 || duration > 720 || h * 60 + m + duration > 1440) return '会议时长须为 30 分钟至 12 小时，结束时间不能跨天';
+  return '';
+}
+// 改统一时段或勾选星期时，已有分日条目要跟着重存：与新统一时段重合的那天由 cleanDaySlots 去掉，不在组件配置里残留后又「复活」。
+const daySlotsFollow = (field, rules = {}) => (SLOT_KEYS.includes(field) || field === '抢订日') && Object.keys(rules.分日时段 || {}).length > 0;
+// 保存前整理：只留勾选了的星期、且与统一时段不同的那几天；旧配置（没有这一项）得到 {}。
+function cleanDaySlots(rules = {}) {
+  const out = {}, key = s => [s.开始时间, Number(s.时长小时), Number(s.时长分钟)].join('|'), base = key(rules);
+  for (const day of rules.抢订日 || []) {
+    const one = rules.分日时段?.[String(day)];
+    if (!one || !SLOT_KEYS.every(k => one[k] !== undefined)) continue;
+    const slot = { 开始时间: String(one.开始时间), 时长小时: Number(one.时长小时), 时长分钟: Number(one.时长分钟) };
+    if (key(slot) !== base) out[String(day)] = slot;
+  }
+  return out;
+}
+// 一句话里的时段：都一样时就是「14:00–16:00」；有单独设的星期时列出来，其余写「其他天」。
+function planSpanText(rules = {}) {
+  const uniform = slotSpan(rules), own = cleanDaySlots(rules), days = Object.keys(own).map(Number).sort((a, b) => a - b);
+  if (!days.length) return uniform;
+  const parts = days.map(d => `周${DAY_NAMES[d - 1]} ${slotSpan(own[d])}`);
+  return (rules.抢订日 || []).some(d => !own[String(d)]) ? `${parts.join('、')}，其他天 ${uniform}` : parts.join('、');
+}
+
 function roomReadiness(rules = {}, status = {}) {
   const rooms = rules.优先会议室 || [];
   const plan = rooms.length > 0 && rooms.length <= 30 && rooms.every(r => typeof r === 'string' && r.trim() && r.trim().length <= 120);
@@ -88,7 +129,9 @@ function resultTone(status) { return status === '成功' ? 'green' : status === 
 function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage }) {
   let host, gate = null, footer, state = {}, draft = copy(DEFAULTS), tab = 'overview', dirty = false, busy = false, polling = false, timer, clockTimer, generation = 0, loaded = false, logCleared = '', logsShown = null;
   const changed = new Set();
-  let draggedRoom = null, settingsTab = 'booking';
+  let draggedRoom = null, settingsTab = 'booking', perDay = false;
+  // 组件 2.2.2 起认「分日时段」；旧组件不显示这一块，保存时也不发，免得整份设置被拒。
+  const canPerDay = () => !!state.connected && !!state.capabilities?.includes('weekday-slots');
   // 抢订节奏（提前天数 + 开放时刻）由 Hub 按园区推断并保存；schedChanged 表示设置页改过、保存时一起存。
   let schedDraft = { advanceDays: 7 }, schedChanged = false, pendingOp = '';
   const sched = () => state.schedule || { advanceDays: 7, openTime: draft.抢订设置.开放时间 || '12:00:00', source: 'default', text: '' };
@@ -150,7 +193,17 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       if (e.matches('[data-cr-sched-field]')) { schedDraft.advanceDays = Number(e.value); dirty = true; schedChanged = true; }
       if (e.dataset.crField === '抢订设置.开放时间') schedChanged = true;
       if (e.matches('[data-cr-field]')) { setValue(e.dataset.crField, e.type === 'checkbox' ? e.checked : e.type === 'number' || ['时长分钟'].includes(e.dataset.crField) ? Number(e.value) : e.value); }
-      if (e.matches('[data-cr-day]')) { draft.抢订日 = [...host.querySelectorAll('[data-cr-day]:checked')].map(x => Number(x.dataset.crDay)); dirty = true; changed.add('抢订日'); }
+      if (daySlotsFollow(e.dataset.crField, draft)) changed.add('分日时段');
+      if (SLOT_KEYS.includes(e.dataset.crField) && host.querySelector('[data-cr-ds-row]')) refreshDaySlots();
+      if (e.matches('[data-cr-day]')) { draft.抢订日 = [...host.querySelectorAll('[data-cr-day]:checked')].map(x => Number(x.dataset.crDay)); dirty = true; changed.add('抢订日'); if (daySlotsFollow('抢订日', draft)) changed.add('分日时段'); refreshDaySlots(); }
+      if (e.matches('[data-cr-perday]')) { perDay = e.checked; if (!perDay && Object.keys(draft.分日时段 || {}).length) { draft.分日时段 = {}; dirty = true; changed.add('分日时段'); } refreshDaySlots(); }
+      if (e.matches('[data-cr-ds]')) {
+        const d = e.dataset.crDs, k = e.dataset.crDsK;
+        draft.分日时段 = { ...(draft.分日时段 || {}), [d]: { ...slotOf(draft, d), [k]: k === '开始时间' ? e.value : Number(e.value) } };
+        dirty = true; changed.add('分日时段'); perDay = true;
+        const row = e.closest('[data-cr-ds-row]'), mine = !!cleanDaySlots(draft)[d];
+        if (row) { row.classList.toggle('own', mine); row.querySelector('em').textContent = mine ? slotSpan(slotOf(draft, d)) : '同统一时段'; }
+      }
       if (e.matches('[data-cr-room-name]')) { draft.优先会议室[Number(e.dataset.crRoomName)] = e.value; dirty = true; changed.add('优先会议室'); }
       if (tab === 'plan') updatePlanSide();
       updateControls();
@@ -175,6 +228,15 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       draggedRoom = null; dirty = true; changed.add('优先会议室'); render();
     });
     host.addEventListener('dragend', () => { draggedRoom = null; });
+  }
+  // 只重画「分日时段」这一块（勾星期、开关时），不动正在输入的其他框。
+  function refreshDaySlots() { const el = slot('dayslots'); if (el) { el.innerHTML = daySlotsHtml(); updateControls(); } }
+  // 某个目标日实际抢的时段：那天的星期单独设过就用它（只在组件认这一项时）。
+  function spanOn(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+    if (!m || !canPerDay()) return span();
+    const wd = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay() || 7;
+    return slotSpan(slotOf({ ...draft, 分日时段: cleanDaySlots(draft) }, wd));
   }
   function span() {
     const [h, m] = String(draft.开始时间 || '').split(':').map(Number);
@@ -208,10 +270,21 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   function plan() {
     const rooms = draft.优先会议室;
     return `<p class="cr-plan-sum" data-cr-slot="plan-summary" role="status"></p><section>${head('会议')}<div class="cr-form">${field('主题', '会议主题', 'text', 'maxlength="120"')}${field('开始时间', '开始时间', 'time', 'step="1800"')}${field('时长小时', '时长 · 小时', 'number', 'min="0" max="12" step="1"')}${select('时长分钟', '时长 · 分钟', [0, 30])}</div><p class="cr-hint">时长为 30 分钟至 12 小时，结束时间不能跨天。</p>
-      <div class="cr-field cr-days-field"><span>会议在周几<em>　按开会那天算，不是抢的那天</em></span><div class="cr-days">${['一', '二', '三', '四', '五', '六', '日'].map((d, i) => `<label class="cr-dy" title="周${d}"><input type="checkbox" data-cr-day="${i + 1}"${draft.抢订日.includes(i + 1) ? ' checked' : ''}><span>${d}</span></label>`).join('')}</div></div><p class="cr-hint">${escape(`每天 ${hm(sched().openTime)} 放号，能订 ${sched().advanceDays} 天后那天的会议室；所以想要周一的会议室，要在 ${sched().advanceDays} 天前的放号时刻去抢，Hub 会按时替你抢。`)}</p></section>
+      <div class="cr-field cr-days-field"><span>会议在周几<em>　按开会那天算，不是抢的那天</em></span><div class="cr-days">${['一', '二', '三', '四', '五', '六', '日'].map((d, i) => `<label class="cr-dy" title="周${d}"><input type="checkbox" data-cr-day="${i + 1}"${draft.抢订日.includes(i + 1) ? ' checked' : ''}><span>${d}</span></label>`).join('')}</div></div><div class="cr-dayslots-slot" data-cr-slot="dayslots">${daySlotsHtml()}</div><p class="cr-hint">${escape(`每天 ${hm(sched().openTime)} 放号，能订 ${sched().advanceDays} 天后那天的会议室；所以想要周一的会议室，要在 ${sched().advanceDays} 天前的放号时刻去抢，Hub 会按时替你抢。`)}</p></section>
       <section>${head('优先会议室', `<span class="cr-n cr-num">${rooms.length} / 30</span><span class="cr-sp"></span>${button('read-rooms', icon('download', 14) + '从页面读取', 'ghost', 'cr-btn-sm')}`)}<p class="cr-hint cr-hint-top">按从上到下的顺序尝试，可拖动排序或点上下移，直接编辑名称。所在地域留空＝不切换；要抢别的城市就填上（建议填到楼宇），再点「从页面读取」核对；清空后自动切回原来的地域。</p>${areaRow()}
       <ol class="cr-rooms">${rooms.map((name, i) => `<li class="cr-rc${i === 0 ? ' first' : ''}" draggable="true" data-cr-room-row="${i}"><span class="cr-grip" aria-hidden="true">${icon('grip', 16)}</span><span class="cr-rc-n cr-num">${i + 1}</span><input class="cr-rc-name" aria-label="第 ${i + 1} 优先会议室" data-cr-room-name="${i}" value="${escape(name)}">${i === 0 ? '<span class="cr-tag blue">首选</span>' : ''}<span class="cr-ops"><button type="button" class="cr-icon-btn" data-cr-op="up" data-index="${i}" aria-label="上移 ${escape(name)}" title="上移"${!i ? ' disabled' : ''}>${icon('arrowU', 15)}</button><button type="button" class="cr-icon-btn" data-cr-op="down" data-index="${i}" aria-label="下移 ${escape(name)}" title="下移"${i === rooms.length - 1 ? ' disabled' : ''}>${icon('arrowD', 15)}</button><button type="button" class="cr-icon-btn" data-cr-op="delete" data-index="${i}" aria-label="删除 ${escape(name)}" title="删除">${icon('x', 15)}</button></span></li>`).join('')}</ol>${rooms.length ? '' : '<p class="cr-empty">还没有会议室。在下面填写全名添加，或点「从页面读取」。</p>'}
       <div class="cr-add"><input class="cr-input" data-cr-new-room aria-label="会议室全名" placeholder="会议室全名，需与网页一致">${button('add', icon('plus', 14) + '添加', 'sec', 'cr-btn-sm')}</div><div class="cr-picker-slot" data-cr-slot="room-picker"></div>${check('抢订设置.抢不到换下一间', '首选被抢走时，自动换下一间（已提前备好的候选不到 1 秒就提交，没备好的约 15 秒）')}</section>`;
+  }
+  // 「每个星期的时段不一样」：勾上后每个勾选的星期一行，默认带统一时段，改哪天就只那天不同。
+  function daySlotsHtml() {
+    if (!canPerDay()) return '';
+    const own = cleanDaySlots(draft), on = perDay || Object.keys(own).length > 0;
+    const days = [...(draft.抢订日 || [])].sort((a, b) => a - b);
+    const rows = on ? days.map(d => {
+      const s = slotOf(draft, d), mine = !!own[String(d)], w = `周${DAY_NAMES[d - 1]}`;
+      return `<div class="cr-ds${mine ? ' own' : ''}" data-cr-ds-row="${d}"><b>${w}</b><input class="cr-input" type="time" step="1800" aria-label="${w}开始时间" data-cr-ds="${d}" data-cr-ds-k="开始时间" value="${escape(s.开始时间)}"><input class="cr-input" type="number" min="0" max="12" step="1" aria-label="${w}时长小时" data-cr-ds="${d}" data-cr-ds-k="时长小时" value="${escape(s.时长小时)}"><span>时</span><select class="cr-input" aria-label="${w}时长分钟" data-cr-ds="${d}" data-cr-ds-k="时长分钟">${[0, 30].map(v => `<option value="${v}"${Number(s.时长分钟) === v ? ' selected' : ''}>${v}</option>`).join('')}</select><span>分</span><em>${mine ? escape(slotSpan(s)) : '同统一时段'}</em></div>`;
+    }).join('') : '';
+    return `<label class="cr-check cr-ds-toggle"><input type="checkbox" data-cr-perday${on ? ' checked' : ''}>每个星期的时段不一样（如周二下午、周四上午）</label>${on ? (days.length ? `<div class="cr-ds-grid">${rows}</div>` : '<p class="cr-hint">先勾选会议在周几。</p>') : ''}`;
   }
   // 「所在地域」一行：抢别的城市或楼宇时填，「从页面读取」和抢订都先在网页弹窗里切到这里。
   function areaRow() {
@@ -282,7 +355,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     }
     const locked = busy || !state.connected || state.running || state.loginBusy || state.controlBusy;
     const full = state.capabilities?.includes('full-ui');
-    host.querySelectorAll('[data-cr-field], [data-cr-day], [data-cr-room-name], [data-cr-new-room]').forEach(e => { e.disabled = !!locked || !loaded || !full; });
+    host.querySelectorAll('[data-cr-field], [data-cr-day], [data-cr-perday], [data-cr-ds], [data-cr-room-name], [data-cr-new-room]').forEach(e => { e.disabled = !!locked || !loaded || !full; });
     host.querySelectorAll('[data-cr-op]').forEach(b => {
       const op = b.dataset.crOp;
       if (['start', 'once', 'test', 'login', 'save', 'read-rooms', 'test-message', 'add', 'delete', 'up', 'down', 'add-selected', 'remove-pending'].includes(op)) {
@@ -307,7 +380,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function updatePlanSide() {
     const cal = slot('calendar'), kv = slot('plan-kv'), sum = slot('plan-summary');
-    if (sum) sum.textContent = planSummary({ days: draft.抢订日 || [], span: span(), rooms: (draft.优先会议室 || []).filter(Boolean), advanceDays: sched().advanceDays, openTime: sched().openTime, switchNext: draft.抢订设置?.抢不到换下一间 !== false });
+    if (sum) sum.textContent = planSummary({ days: draft.抢订日 || [], span: canPerDay() ? planSpanText(draft) : span(), rooms: (draft.优先会议室 || []).filter(Boolean), advanceDays: sched().advanceDays, openTime: sched().openTime, switchNext: draft.抢订设置?.抢不到换下一间 !== false });
     if (!cal || !kv) return;
     const days = draft.抢订日 || [], target = /^(\d{4})-(\d{2})-(\d{2})/.exec(effTarget() || '');
     const dates = [];
@@ -318,7 +391,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     }
     cal.innerHTML = dates.length ? dates.map((d, i) => `<div class="cr-cd${i === 0 ? ' next' : ''}"><span>周${WEEK[d.getUTCDay()]}</span><b class="cr-num">${d.getUTCDate()}</b><em>${d.getUTCMonth() + 1} 月</em></div>`).join('') : `<p class="cr-empty">${target ? '先选择要抢的日子' : '接通组件后显示'}</p>`;
     const skip = ['一', '二', '三', '四', '五', '六', '日'].filter((_, i) => !days.includes(i + 1)).map(d => '周' + d);
-    kv.innerHTML = `<dt>时段</dt><dd class="cr-num">${escape(span() || '—')}</dd><dt>开抢</dt><dd>目标日前 ${sched().advanceDays} 天的 ${escape(hm(sched().openTime) || '—')}</dd><dt>不抢</dt><dd>${escape(skip.join('、') || '无')}</dd>`;
+    kv.innerHTML = `<dt>时段</dt><dd class="cr-num">${escape((canPerDay() ? planSpanText(draft) : span()) || '—')}</dd><dt>开抢</dt><dd>目标日前 ${sched().advanceDays} 天的 ${escape(hm(sched().openTime) || '—')}</dd><dt>不抢</dt><dd>${escape(skip.join('、') || '无')}</dd>`;
   }
   function renderLogs() {
     const log = slot('logs'); if (!log) return;
@@ -376,7 +449,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (tab === 'overview') {
       const tgt = effTarget(), after = `开放日 ${sched().advanceDays} 天后`;
       slot('target').textContent = dayLabel(tgt) || tgt || '—';
-      slot('target-note').textContent = tgt ? `${span()} · ${state.mode === 'once' || state.mode === 'test' ? '本次目标' : after}` : after;
+      slot('target-note').textContent = tgt ? `${spanOn(tgt)} · ${state.mode === 'once' || state.mode === 'test' ? '本次目标' : after}` : after;
       updateSchedCard();
       const login = slot('login');
       login.textContent = !state.connected ? '未连接' : state.loginState === true ? '有效' : state.loginState === false ? '失效' : '未检查';
@@ -394,7 +467,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       guard.textContent = phase; guard.className = 'cr-tag ' + (state.running ? 'green' : state.preparing || state.controlBusy ? 'amber' : '');
       slot('pause-label').textContent = state.running && state.mode === 'daemon' ? '停止守护' : '停止';
       const rooms = draft.优先会议室.filter(Boolean);
-      slot('next').innerHTML = `<dt>开抢</dt><dd>${escape(whenLabel(effOpen()) || (state.connected ? '—' : '接通后显示'))}</dd><dt>订的是</dt><dd>${escape(tgt ? `${dayLabel(tgt)}　${span()}` : '—')}</dd><dt>顺序</dt><dd>${escape(rooms.length ? rooms.slice(0, 3).join(' → ') + (rooms.length > 3 ? ` 等 ${rooms.length} 间` : '') : '还没有会议室')}</dd><dt>连点</dt><dd>${escape(`${draft.抢订设置.最大重试次数} 次，间隔 ${draft.抢订设置.重试间隔毫秒} ms`)}</dd>`;
+      slot('next').innerHTML = `<dt>开抢</dt><dd>${escape(whenLabel(effOpen()) || (state.connected ? '—' : '接通后显示'))}</dd><dt>订的是</dt><dd>${escape(tgt ? `${dayLabel(tgt)}　${spanOn(tgt)}` : '—')}</dd><dt>顺序</dt><dd>${escape(rooms.length ? rooms.slice(0, 3).join(' → ') + (rooms.length > 3 ? ` 等 ${rooms.length} 间` : '') : '还没有会议室')}</dd><dt>连点</dt><dd>${escape(`${draft.抢订设置.最大重试次数} 次，间隔 ${draft.抢订设置.重试间隔毫秒} ms`)}</dd>`;
       updateClock();
     }
     if (tab === 'history') {
@@ -465,7 +538,9 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (requirePlan && !rooms.length || rooms.length > 30 || rooms.some(r => !r || r.length > 120)) throw Error('请填写 1–30 个有效的优先会议室');
     if (new Set(rooms).size !== rooms.length) throw Error('优先会议室不能重复');
     if (!draft.抢订日.length) throw Error('至少选择一个抢订日');
-    return { ...copy(draft), 主题: topic, 优先会议室: rooms };
+    const own = cleanDaySlots(draft);
+    for (const [d, s] of Object.entries(own)) { const bad = slotProblem(s); if (bad) throw Error(`周${DAY_NAMES[d - 1]}：${bad}`); }
+    return { ...copy(draft), 主题: topic, 优先会议室: rooms, 分日时段: own };
   }
   async function save() {
     if (draft.会后动作.模式 !== '不动作' && !draft.高级['welink-cli路径']) {
@@ -476,6 +551,10 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (patch.地域 && state.connected && !state.capabilities?.includes('area')) {
       if (Object.values(patch.地域).some(v => String(v).trim())) throw Error('当前会议室组件还不支持切换地域，等 Hub 自动换上新版组件后再保存地域；其他设置可先把地域清空再保存');
       delete patch.地域; // 旧组件不认这一项：全空时不发，免得其他设置一起保存失败
+    }
+    if (patch.分日时段 && !canPerDay()) {
+      if (Object.keys(patch.分日时段).length) throw Error('当前会议室组件还不支持按星期分别设时段，等 Hub 自动换上新版组件后再保存；其他设置可先取消「每个星期的时段不一样」再保存');
+      delete patch.分日时段;
     }
     if (Object.keys(patch).length) await call('room-command', { op: 'configure', rules: patch });
     if (schedChanged) { await call('room-schedule', { advanceDays: schedDraft.advanceDays, openTime: rules.抢订设置.开放时间 }); schedChanged = false; }
@@ -610,4 +689,4 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   document.addEventListener('click', e => { if (e.target.closest('#scene-rail button:not(#btn-company-rooms)')) close(); });
   return { open, close };
 }
-module.exports = { createCompanyRoomsPage, roomReadiness, planSummary, roomPickerHtml };
+module.exports = { createCompanyRoomsPage, roomReadiness, planSummary, roomPickerHtml, slotOf, cleanDaySlots, planSpanText, slotProblem, daySlotsFollow };

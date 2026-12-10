@@ -120,7 +120,7 @@ const CORNER = `(() => { const c = document.getElementById('hub-page-guide'); co
     // 各页标题栏右侧「使用指南」
     const byEntry = guides.entryGuides();
     const pages = [['btn-home', '主页'], ['btn-company-meeting', '会议'], ['btn-company-ppt', 'PPT'], ['btn-company-rooms', '会议室'], ['btn-rules', '规则'],
-      ['btn-company-assistant', '助理'], ['btn-company-attendance', '考勤'], ['btn-company-w3', '门户'], ['btn-company-forum', '帖子'], ['btn-avatar', '分身'], ['btn-weclaw', '员工助手'], ['btn-community', '社区'], ['btn-rail-accounts', '账号'], ['btn-welink-blackboard', 'WeLink'], ['btn-teammates', '团队']];
+      ['btn-company-assistant', '助理'], ['btn-company-attendance', '考勤'], ['btn-company-forum', '帖子'], ['btn-avatar', '分身'], ['btn-weclaw', '员工助手'], ['btn-community', '社区'], ['btn-rail-accounts', '账号'], ['btn-welink-blackboard', 'WeLink'], ['btn-teammates', '团队']];
     let n = 5;
     for (const [id, name] of pages) {
       await nav(id);

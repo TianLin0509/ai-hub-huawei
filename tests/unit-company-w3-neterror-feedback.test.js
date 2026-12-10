@@ -5,7 +5,6 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { CompanyW3, failureKind } = require('../core/company-w3/service');
-const { failureOf, netWhy } = require('../renderer/company-w3-page');
 
 function make(t, { edge } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-neterr-'));
@@ -24,16 +23,8 @@ test('停在 Edge 错误页：归为「页面没打开」，按错误码说人�
   const e = await svc.sync({ reason: 'manual' });
   assert.equal(e.kind, 'unreachable'); assert.equal(e.netError, 'DNS_PROBE_FINISHED_NXDOMAIN');
   assert.equal(log()[0].netError, 'DNS_PROBE_FINISHED_NXDOMAIN');
-  const why = failureOf(e, svc.status()).why(e);
-  assert.match(why, /解析不了门户的地址/); assert.ok(!/chromewebdata/.test(why), why);
   assert.equal(failureKind({ error: '页面没有打开（停在 Edge 的错误页）' }), 'unreachable');
-  assert.match(netWhy({ netError: 'ERR_PROXY_CONNECTION_FAILED' }), /代理/);
-  assert.match(netWhy({ netError: 'ERR_CERT_AUTHORITY_INVALID' }), /证书/);
-  assert.match(netWhy({ netError: 'ERR_CONNECTION_TIMED_OUT' }), /无法访问此页面/);
-  assert.match(netWhy({ finalHost: 'chromewebdata' }), /无法访问此页面/);
-  assert.equal(netWhy({ finalHost: 'w3.corp.example' }), '');
-  // 没有错误码的普通「没打开」，文案与改前一样。
-  assert.match(failureOf({ kind: 'unreachable', finalHost: 'w3.corp.example' }).why({ kind: 'unreachable', finalHost: 'w3.corp.example' }), /停在 w3\.corp\.example/);
+  // 2026-12-10 门户页删除：按错误码说人话的页面文案（netWhy / failureOf）随页面一起删掉，这里只验后台归类。
 });
 
 test('诊断日志抹路径时不误伤网址', () => {

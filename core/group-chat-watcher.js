@@ -447,6 +447,42 @@ async function visibleChoiceMenu(sessionManager, sid, { makeScreen, skip } = {})
   finally { try { screen?.dispose(); } catch { /* 已释放 */ } }
 }
 
+// Codex 停在自己的登录界面（「Sign in with ChatGPT / Device code / API key」选择、设备码页、浏览器授权页）：
+// 这时粘贴进去的消息会被吞掉，紧跟的回车还会替用户选中一种登录方式（2026-12-09 隔离实例实测：回车触发了设备码登录）。
+// 只看当前可见的一屏（无界面 xterm 回放，和 visibleChoiceMenu 同一做法），不发任何按键：
+// - 登录完 Codex 会清屏画出输入框，旧登录页随清屏消失，不再拦（复审 72fe68f74 新 P1-1）；
+// - 当前屏已有正常输入框就不是登录界面；授权地址要和登录框的提示一起出现才算，
+//   正常对话里贴出这条地址或引用登录提示不拦（复审 72fe68f74 新 P1-2）。
+const CODEX_LOGIN_PROMPT = 'codex-login-required';
+const CODEX_LOGIN_URL_RE = /auth\.openai\.com\/(?:codex\/device|oauth\/authorize)/i;
+function codexLoginCues(text) {
+  const menu = /Sign\s*in\s*(?:with\s*(?:ChatGPT|Device\s*Code)|another\s*way)/i.test(text) && /Press\s*enter\s*to\s*continue/i.test(text);
+  const code = /one-time\s*code/i.test(text) && /Finish\s*signing\s*in|Enter\s*this\s*one-time\s*code/i.test(text);
+  const url = CODEX_LOGIN_URL_RE.test(text)
+    && /Press\s*esc\s*to\s*cancel|Finish\s*signing\s*in|Continue\s*only\s*if\s*you\s*started\s*this\s*login/i.test(text);
+  return menu || code || url;
+}
+// 正常输入框：占位提示、底栏的上下文余量、或光标符号后不是编号选项（登录菜单的高亮项是「› 1. Sign in…」）。
+function codexPromptVisible(lines) {
+  return lines.some(line => /Ask\s*Codex\s*to\s*do\s*anything|\d+%\s*context\s*left|Context\s*\d+%/i.test(line)
+    || /^\s*›(?:\s*$|\s+(?!\d+[.)]\s)\S)/.test(line));
+}
+async function codexLoginScreen(buffer, { makeScreen } = {}) {
+  const raw = String(buffer || '');
+  // 快速排除：最近输出里连登录字样都没有，不必回放。
+  if (!codexLoginCues(require('./group-chat-cli-ready-detector.js').terminalText(raw.slice(-12000)).slice(-3000))) return false;
+  let screen = null;
+  try {
+    screen = (makeScreen || require('./claude-trust-dialog.js').createTrustScreen)();
+    if (!screen) return false;
+    screen.write(raw.slice(-200000));
+    const lines = (await screen.lines()).filter(line => line.trim());
+    if (codexPromptVisible(lines)) return false;
+    return codexLoginCues(lines.join('\n'));
+  } catch { return false; }
+  finally { try { screen?.dispose(); } catch { /* 已释放 */ } }
+}
+
 async function logStartupBlock(sid, reason, buffer, { dataDir, makeScreen } = {}) {
   let screen = null;
   try {
@@ -485,7 +521,10 @@ function sendCancelled(options) {
 const CANCELLED_BEFORE_SEND = Object.freeze({ ok: false, stopped: true, notSent: true, sendStatus: 'stopped', reason: '本条已取消，消息未发出' });
 
 // cancelOptions：等就绪期间这条被停止就立刻返回 false，不空等满 maxMs（调用方再用 sendCancelled 区分是停止还是超时）。
+// cancelOptions.isAlive（可选）：调用方绑定的会话实例是否还在；不在了（关掉、休眠、同号换成新实例）立即退出，不给新实例下结论。
 async function waitCliReady(sid, kind, maxMs = 60000, cancelOptions = null) {
+  const isAlive = cancelOptions && cancelOptions.isAlive;
+  const gone = () => typeof isAlive === 'function' && !isAlive();
   const { sessionManager, cliReadyDetector } = _deps;
   const native = (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid));
   if (native) {
@@ -505,11 +544,12 @@ async function waitCliReady(sid, kind, maxMs = 60000, cancelOptions = null) {
   const screenReady = readyKind === 'codeagent' ? createCodeAgentScreenReady(sessionManager, sid, cliReadyDetector) : null;
   try {
     while (Date.now() - start < maxMs) {
-      if (sendCancelled(cancelOptions)) return false;
+      if (sendCancelled(cancelOptions) || gone()) return false;
       const buf = sessionManager.getSessionBuffer(sid) || '';
       // Time the CLI has already been silent counts toward the stable window.
       if (cliReadyDetector.isReady(sid, readyKind, buf, { lastOutputAt: sessionManager.getGroupChatLastActivity?.(sid) || 0 })) return true;
       if (screenReady && Date.now() - start >= CODEAGENT_SCREEN_READY_AFTER_MS && await screenReady.check()) {
+        if (gone()) return false;
         cliReadyDetector.markReady?.(sid);
         return true;
       }
@@ -913,7 +953,8 @@ async function codeAgentInputAction(sid, action, options = {}) {
         await stoppedTicket?.finished;
         // 按 Esc 打断后 CodeAgent 往往不发收尾钩子，回合标记会一直留在「在跑」，清残留时两次 Esc 被当成会打断回合而跳过（#1419）。
         // 停止已确认，这里把回合记成中止；屏幕上若仍有 Running 行，清残留照样不按 Esc。
-        try { _deps.sessionManager.noteAgentTurnFinished?.(sid, { abortedAt: Date.now(), message: 'codeagent-stop' }); } catch { /* 只影响清残留走哪条路 */ }
+        // 停止结果说这条其实没发出去（notSent）时没有回合可收，不动回合标记（#1430 P2）。
+        if (!result.notSent) try { _deps.sessionManager.noteAgentTurnFinished?.(sid, { abortedAt: Date.now(), message: 'codeagent-stop' }); } catch { /* 只影响清残留走哪条路 */ }
         const latest = await guard.inspect(sid);
         const cleared = latest.input ? await guard.clear(sid, latest.input.token)
           : { ok: !latest.readFailed };
@@ -1083,6 +1124,13 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   if (options.submissionReceipt?.resolved) return alreadySubmitted();
   const requireReady = options.requireReady !== false;
   kind = resolveRuntimeKind(sessionManager, sid, kind);
+  // 只认 Codex 本身（DeepSeek 等借 Codex 外壳的会话不在此列，复审 72fe68f74 P2-A）。
+  if (/^codex(?:-resume)?$/.test(String(kind || '')) && await codexLoginScreen(sessionManager.getSessionBuffer?.(sid))) {
+    await logStartupBlock(sid, CODEX_LOGIN_PROMPT, sessionManager.getSessionBuffer(sid) || '');
+    const who = sessionManager.getSession?.(sid)?.meetingId ? '这位成员的' : '这个会话的';
+    throw Object.assign(new Error(`${who} Codex 需要重新登录，这条消息未发送：请点「打开 CLI」按提示登录，登录好后再重发这条。`),
+      { notSent: true, code: CODEX_LOGIN_PROMPT });
+  }
   // ready 缓存只证明 CLI 曾经启动，不能证明现在仍是聊天输入框。
   // 检查放在提交队列内，避免另一条排队消息/模型失败在入队后改变输入目标。
   if (isCodeAgentKind(kind) && !options.codeagentModelPick) {
@@ -1406,6 +1454,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     //   但实际 25s 内已输出 750 字）。改成轮询窗口：activity 一变就早 break，
     //   仅真 stuck 时跑满 1500ms 才标。正常情况 dispatch 净延迟仍 < 1s。
     let sendStatus = 'ok';
+    // 确实补过回车、补后屏幕也没有任何运行迹象，仍没回报开工：dispatcher 据此提早查「没收到」（#1614 P0-2）。
+    let enterRecoveryUnconfirmed = false;
     let acknowledgement = null;
     let probeState = null;
     if (turnStart) {
@@ -1542,6 +1592,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       if (!acknowledgement) {
         console.warn(`[group-chat] ${kind} prompt submission not acknowledged for ${sid.slice(0, 8)} after late Enter recovery`);
         sendStatus = 'stuck';
+        enterRecoveryUnconfirmed = recoveryAttempts > 0 && !observedRunningWithClearInput && !looksAlreadyRunning(probeState)
+          && !cliExitedDuringAck && !firstPromptUnready;
       } else if (recoveryAttempts > 0) {
         sendStatus = 'auto_recovered';
       }
@@ -1582,6 +1634,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
       acknowledgementObservedAt: acknowledgement && acknowledgement.observedAt || null,
       acknowledgementTurnId: acknowledgement && acknowledgement.turnId || null,
       enterAttempts,
+      ...(enterRecoveryUnconfirmed ? { enterRecoveryUnconfirmed: true } : {}),
       ...(_deps && _deps.enableSendDiagnostics ? {
         probeDiagnostics: {
           lastLiveRuntime: probeState && probeState.lastLiveRuntime || null,
@@ -1807,6 +1860,39 @@ function inspectPromptSubmissionState({ sid, kind, promptHeader }) {
   return { state: 'unknown', evidence: runtime.reason || 'ambiguous_screen' };
 }
 
+// 「没收到」判据专用的屏幕检查（#1614）：宁可漏判，不误杀正在跑的成员。
+//   - 只看发送前记下的锚点之后新增的输出（锚点找不到时缓冲已整体滚过，全部算新输出）；
+//   - 先认运行迹象：看到就返回 running，调用方不再判「没收到」；
+//   - 正文指纹只认本轮唯一的回答文件路径（调用方给），去空白比对、至少 24 字；没有指纹不做文字比对；
+//   - Claude Code 用光标右移代替空格、用光标定位代替换行，先还原再剥控制码。
+function normalizeTerminalText(raw) {
+  return stripAnsi(String(raw || '')
+    .replace(/\x1b\[(\d*)C/g, (_m, n) => ' '.repeat(Math.min(200, Math.max(1, Number(n) || 1))))
+    .replace(/\x1b\[(\d*)G/g, ' ')
+    .replace(/\x1b\[\d*(?:;\d*)?[Hf]/g, '\n'))
+    .replace(/\r/g, '\n');
+}
+
+function inspectNotReceivedScreen({ sid, kind, anchor, fingerprint }) {
+  const { sessionManager } = _deps;
+  kind = resolveRuntimeKind(sessionManager, sid, kind);
+  const buf = String(sessionManager.getSessionBuffer(sid) || '');
+  const at = anchor ? buf.lastIndexOf(anchor) : -1;
+  const fresh = (at >= 0 ? buf.slice(at + anchor.length) : buf).slice(-8192);
+  if (!fresh.trim()) return { state: 'unknown', evidence: 'no_output_since_send' };
+  const text = normalizeTerminalText(fresh);
+  const lines = text.split('\n').filter(line => line.trim()).slice(-80);
+  const compact = text.replace(/\s+/g, '');
+  const runtime = classifyTerminalRuntime(kind, lines);
+  if (runtime.state === RUNTIME_RUNNING || /esctointerrupt/i.test(compact)) {
+    return { state: 'running', evidence: runtime.state === RUNTIME_RUNNING ? (runtime.reason || 'provider_running') : 'esc_to_interrupt' };
+  }
+  const mark = String(fingerprint || '').replace(/\s+/g, '');
+  if (mark.length >= 24 && compact.includes(mark)) return { state: 'input_pending', evidence: 'turn_answer_path_visible' };
+  if (/\[(?:Pasted (?:Content|text)[^\]]*)\]/i.test(lines.slice(-12).join('\n'))) return { state: 'possible_input_pending', evidence: 'collapsed_paste_marker_since_send' };
+  return { state: runtime.state === 'idle' ? 'input_clear_idle' : 'unknown', evidence: runtime.reason || 'ambiguous_screen' };
+}
+
 async function resendCurrentPrompt({ sid, kind, prompt, promptHeader, timing, allowRewrite = true, submissionReceipt }) {
   const native = (_deps.sessionManager.getNativeSession?.(sid) || _deps.sessionManager.getNativeCodex?.(sid));
   if (native) {
@@ -1907,6 +1993,7 @@ function checkHostShellTakeover(sid) {
 }
 
 module.exports = {
+  codexLoginScreen,
   serveFallbackRetryOptions,
   SERVE_FALLBACK_HANDOVER: SERVE_HANDOVER,
   drainSubmission: sid => promptSubmissionQueues.get(sid)?.catch(() => {}) || Promise.resolve(),
@@ -1924,5 +2011,6 @@ module.exports = {
   _private: { writePromptToSession, writeSubmitSignal, clearCodexInputLine, visibleChoiceMenu },
   _autoRecoverSend,           // 新增（测试 + 同模块调用）
   inspectPromptSubmissionState,
+  inspectNotReceivedScreen,
   resendCurrentPrompt,         // 新增（main.js IPC handler 调用）
 };

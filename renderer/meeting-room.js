@@ -871,10 +871,23 @@ if (typeof document !== 'undefined') (function () {
     }
     const out = _renderMarkdownUncached(text, cwd);
     _mdStats.renders++;
+    // 公式组件还没加载好（包5#3）：这次公式按原文出，不进缓存，等加载完重画时再渲染。
+    const mathFn = typeof window !== 'undefined' ? window.renderMathInElement : null;
+    if (mathFn && mathFn.__hubLazyMath && !mathFn.isReady() && mathFn.hasMath(text)) { mathFn.request(); return out; }
     _mdCache.set(cacheKey, out);
     if (_mdCache.size > _MD_CACHE_MAX) _mdCache.delete(_mdCache.keys().next().value);
     return out;
   }
+  // 公式组件加载完（包5#3）：当前打开的群按缓存状态重画一次，把刚才按原文出的公式渲染出来。
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('hub-lazy-math-ready', () => {
+    try {
+      const meeting = activeMeetingId && meetingData[activeMeetingId];
+      const cached = meeting && _gcPanelState[activeMeetingId];
+      if (!meeting || !cached || !_isPanelCapableMeeting(meeting)) return;
+      const panel = _ensureGcPanel();
+      _renderGcPanelInto(panel, meeting, cached, { scroll: _captureGroupChatScroll(panel, meeting) });
+    } catch (error) { console.warn('[groupchat] 公式补渲染失败：', error && error.message); }
+  });
   if (typeof window !== 'undefined') {
     // 可观测/E2E seam（同底部 module.exports 暴露 _isPartialUnchanged 之意图）：
     //   供 CDP 度量 memo 命中率、验证相同 text 输出逐字节一致。

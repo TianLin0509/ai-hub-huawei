@@ -190,7 +190,7 @@ const OPEN = id => `(async () => {
   const t0 = performance.now();
   document.querySelector('[data-meeting-id="${id}"]').click();
   const sel = '#mr-group-chat-panel .mr-gc-msg[data-gc-msg-id^="${id}-"]';
-  while ((MeetingRoom.getActiveMeetingId() !== ${JSON.stringify(id)} || !document.querySelector(sel)) && performance.now() - t0 < 20000) await new Promise(r => setTimeout(r, 5));
+  while ((window.MeetingRoom?.getActiveMeetingId?.() !== ${JSON.stringify(id)} || !document.querySelector(sel)) && performance.now() - t0 < 20000) await new Promise(r => setTimeout(r, 5));
   await window.__frames();
   const ms = Math.round(performance.now() - t0);
   await new Promise(r => setTimeout(r, 600));
@@ -261,7 +261,7 @@ const CASES = {
     const id = ${JSON.stringify(`${A}-a5-lh-a2`)};
     while (performance.now() - t0 < 6000 && !(window.__card(id) && window.__inView(window.__card(id)))) await window.__wait(100);
     await window.__wait(600);
-    return { located: !!window.__card(id) && window.__inView(window.__card(id)), active: MeetingRoom.getActiveMeetingId() };
+    return { located: !!window.__card(id) && window.__inView(window.__card(id)), active: window.MeetingRoom?.getActiveMeetingId?.() ?? null };
   })()`,
   // P1-4：负责人群「只看负责人」，最近 6 轮全是派发卡与队员回答。
   leadGroupNotEmpty: `(async () => {

@@ -54,6 +54,8 @@ const READ_ONLY_DENY = Object.freeze(['Bash', 'PowerShell', 'Edit', 'MultiEdit',
 
 function memberSettings({ readOnly = false, dataDir = '', sid = '' } = {}) {
   const mirror = dataDir && sid ? homePath(dataDir, sid) : '';
+  // PowerPoint 不在这里 deny（复审 12-11）：卡片成员的 PowerPoint 检查由成员守卫逐条精判（core/member-card-gate.js 调 hook 的 ppt 档），
+  // deny 命中时 serve 直接拒、负责人放不了行，字面规则还会误拦研发命令。
   return { permissions: { deny: [...(readOnly ? READ_ONLY_DENY : []), ...KEY_DENY, ...gatewayReadDeny(dataDir, os.homedir(), mirror)] } };
 }
 

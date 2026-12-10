@@ -42,14 +42,18 @@ test('用例 2：团队成员（Hub 招来的子会话）与自动分配任务�
   assert.ok(read(auto).includes('自动分配任务会话的工作方式'));
 });
 
-test('用例 3：规则页整体关掉时，指路仍在；成员此时没有任何系统提示文件', t => {
+test('用例 3：规则页整体关掉时，指路仍在；成员此时只带 PowerPoint 底线', t => {
   const m = manager(t, { rulesOn: false });
   const r = m.hubRulesSystemPrompt({ kind: 'codeagent' });
   assert.ok(r && r.file);
   assert.equal(r.version, undefined, '没有通用规则，随消息补送仍按原逻辑走');
   assert.ok(read(r).includes(guide.TEAM_GUIDE));
   assert.ok(!read(r).includes('通用规则'));
-  assert.equal(m.hubRulesSystemPrompt({ kind: 'codeagent', hubTeamMember: true }), null);
+  // 2026-12-11 起成员也带 PowerPoint 底线（core/powerpoint-guard.js），不带指路。
+  const member = m.hubRulesSystemPrompt({ kind: 'codeagent', hubTeamMember: true });
+  assert.ok(member && member.file);
+  assert.ok(!read(member).includes('## 组队指路'));
+  assert.ok(read(member).includes('## PowerPoint 底线'));
 });
 
 test('用例 4：自带人设的会话（场景、写作）整体跳过，不带指路', t => {
@@ -86,9 +90,11 @@ test('用例 7：群聊成员（会议室里的会话）不带指路；新建与
   assert.ok(groupMember, '通用规则照常带');
   assert.ok(!read(groupMember).includes('## 组队指路'));
   assert.ok(read(m.hubRulesSystemPrompt({ kind: 'codeagent', meetingId: null })).includes('## 组队指路'));
-  // 规则全关时，群聊成员没有任何系统提示文件
+  // 规则全关时，群聊成员只带 PowerPoint 底线（2026-12-11 core/powerpoint-guard.js），不带指路
   const off = manager(t, { rulesOn: false });
-  assert.equal(off.hubRulesSystemPrompt({ kind: 'codeagent', meetingId: 'meeting-1' }), null);
+  const offMember = off.hubRulesSystemPrompt({ kind: 'codeagent', meetingId: 'meeting-1' });
+  assert.ok(!read(offMember).includes('## 组队指路'));
+  assert.ok(read(offMember).includes('## PowerPoint 底线'));
   assert.equal(guide.teamGuideFor({ meetingId: 'meeting-1' }), null);
 });
 

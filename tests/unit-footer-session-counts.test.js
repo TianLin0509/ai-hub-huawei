@@ -76,7 +76,7 @@ test('接线：会话列表渲染时重算，不新增定时器；点击复用�
   assert.match(main, /getElementById\('btn-running-overview'\)\?\.click\(\)/);
   const jump = require('../renderer/attention-jump.js');
   assert.equal(typeof jump.mount, 'function');
-  assert.match(fs.readFileSync(path.join(ROOT, 'renderer/attention-jump.js'), 'utf8'), /return \{ refresh, jump, jumpTo \}/);
+  assert.match(fs.readFileSync(path.join(ROOT, 'renderer/attention-jump.js'), 'utf8'), /return \{ refresh, jump, jumpTo[,} ]/);
 });
 
 test('为 0 的胶囊只换次要色、不整体半透明（深色底上整体 .45 透明对比度只有 2.5）', () => {

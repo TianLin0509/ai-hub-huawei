@@ -43,10 +43,13 @@ class ServeHost extends EventEmitter {
   // key：登记名（共享 serve 按账号配置目录；卡片成员专用 serve 按会话，core/member-card-serve.js）。
   // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
   constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
-    key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false }) {
+    key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false, settingsOptional = false }) {
     super();
     this.setMaxListeners(0);
-    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity });
+    // settingsOptional：共享 serve 的 PowerPoint 拦截设置（core/powerpoint-guard.js）是加固项，
+    // 这一版 serve 带 --settings 起不来时去掉它重起一次，不让卡片整体退回终端；成员 serve 的设置是守卫本身，不去掉。
+    Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity, settingsOptional });
+    this.settingsWanted = settingsFile; // 去掉设置重起后仍按原请求比对，免得每次取用都停掉重起
     this.key = key || hostKey(configDir);
     this.jobKey = '';
     this.lastActivityAt = Date.now();
@@ -64,7 +67,13 @@ class ServeHost extends EventEmitter {
 
   ensure() {
     if (this.running) return Promise.resolve(this);
-    this.starting ||= this._start().finally(() => { this.starting = null; });
+    this.starting ||= this._start().catch(error => {
+      if (!(this.settingsOptional && this.settingsFile) || this.stopped) throw error;
+      logLifecycle('serve-settings-dropped', this, { error: String(error && error.message || error).slice(0, 120) });
+      this.settingsFile = '';
+      // 去掉设置也起不来：不是设置的问题，恢复原设置，下次照旧带上。
+      return this._start().catch(again => { this.settingsFile = this.settingsWanted; throw again; });
+    }).finally(() => { this.starting = null; });
     return this.starting;
   }
   async _start() {
@@ -176,6 +185,12 @@ const hostKey = configDir => path.resolve(String(configDir || '')).toLowerCase()
 function acquireHost(options) {
   const key = hostKey(options.configDir);
   let host = hosts.get(key);
+  // 叠加设置变了（PowerPoint 拦截开关、设置文件写失败后恢复，core/powerpoint-guard.js）：空闲的旧 serve 停掉换新；
+  // 还有会话在用就先沿用，记一行，等它空闲退出后下一次按新设置起（不打断在跑的会话）。
+  if (host && !host.stopped && options.settingsFile !== undefined && (host.settingsWanted || '') !== (options.settingsFile || '')) {
+    if (!host.refs) { host.stop('settings-changed').catch(() => {}); host = null; }
+    else logLifecycle('serve-settings-stale', host, { want: options.settingsFile ? 'on' : 'off' });
+  }
   if (!host || host.stopped) { host = new ServeHost({ ...options, key }); hosts.set(key, host); }
   host.retain();
   return host;

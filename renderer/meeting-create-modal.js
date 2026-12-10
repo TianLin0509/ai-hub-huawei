@@ -1272,13 +1272,21 @@ async function _onCreate() {
   }
 }
 
-function _sendTopic(meetingId, topic) {
+function _sendTopic(meetingId, topic, { ensured = false } = {}) {
   if (!topic) return;
   const keepInPanel = reason => {
     // 群聊那边也没存下：话题留给启动中心，下次打开群聊页写回话题框。
     _unsentTopic = topic;
     _toast(`群已建好，话题没能自动发出${reason ? `（${reason}）` : ''}；原文留在启动中心「AI 群聊」的话题框里`, 'warn');
   };
+  // 群聊页脚本按需加载（包5#3）：刚建好群、群聊页还没加载时先加载再发话题。
+  // 与打开群聊共用同一次加载和同一张提示条；已加载好时立即返回。
+  if (!ensured && typeof window.__hubEnsureMeetingRoom === 'function') {
+    Promise.resolve().then(() => window.__hubEnsureMeetingRoom())
+      .then(room => (room ? _sendTopic(meetingId, topic, { ensured: true }) : keepInPanel('群聊页还没准备好')))
+      .catch(error => keepInPanel(error && error.message ? `群聊页面没加载出来：${error.message}` : '群聊页面没加载出来'));
+    return;
+  }
   let pending;
   try { pending = window.MeetingRoom && typeof window.MeetingRoom.sendText === 'function' ? window.MeetingRoom.sendText(meetingId, topic) : null; }
   catch (error) { keepInPanel(error && error.message); return; }

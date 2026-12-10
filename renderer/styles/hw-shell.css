@@ -71,11 +71,10 @@
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-ppt { order: 11; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-rooms { order: 12; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-attendance { order: 13; }
-:root[data-hw-shell] body #app-body #scene-rail #btn-company-w3 { order: 14; }
 :root[data-hw-shell] body #app-body #scene-rail .hw-nav-cap[data-cap="community"] { order: 20; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-forum { order: 21; }
 :root[data-hw-shell] body #app-body #scene-rail #rail-group-rules { order: 22; }
-:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-community):not(#btn-company-attendance):not(#btn-company-w3):not(#rail-group-rules) { order: 30; }
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-community):not(#btn-company-attendance):not(#rail-group-rules) { order: 30; }
 
 /* 导航行：图标方块 + 文字；选中 = 浅蓝底 + 蓝字，图标方块填模块色 */
 :root[data-hw-shell] body #app-body #scene-rail .btn-shell-nav,
@@ -116,7 +115,6 @@
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-rooms { --ico: var(--shell-ico-room); --tint: var(--hw-tint-room); }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-forum { --ico: var(--shell-ico-forum); --tint: var(--hw-tint-forum); }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-attendance { --ico: var(--shell-ico-attend); --tint: var(--hw-tint-attend); }
-:root[data-hw-shell] body #app-body #scene-rail #btn-company-w3 { --ico: var(--shell-ico-portal); --tint: var(--hw-tint-room); }
 :root[data-hw-shell] body #app-body #scene-rail :is(#btn-rail-group-rules, #btn-rules) { --ico: var(--shell-ico-rule); --tint: var(--hw-tint-rule); }
 :root[data-hw-shell] body #app-body #scene-rail #btn-rail-capabilities { --ico: var(--shell-ico-box); --tint: var(--hw-tint-rule); }
 :root[data-hw-shell] body #app-body #scene-rail #btn-rail-memo { --ico: var(--shell-ico-clock); --tint: var(--hw-tint-rule); }

@@ -6,6 +6,7 @@
 const POWERPOINT_RULE = 'PowerPoint 底线：用户可能正开着别的 PPT，还有没保存的修改；PowerPoint 只有一个实例，脚本新建 PowerPoint.Application 拿到的往往就是用户开着的那个，退出它会关掉用户全部文稿。'
   + '用脚本操作 PowerPoint 时：先记下已有的 PowerPoint 进程号；先遍历 $app.Presentations 按 FullName 找同一路径的文件，用户已开着就直接用它，不再打开也不关闭；'
   + '找不到才用位置参数 $app.Presentations.Open(路径, -1, 0, 0) 在后台打开（不可改写、无标题、不显示窗口；PowerShell 里不能写命名参数），并在 finally 里只关闭自己打开的那一份；只有 PowerPoint 是本次新启动的进程、且关完后里面已没有任何演示文稿时才退出它。'
+  + '要改用户已有的 PPT 文件时，先复制一份新文件（原名后加「-AI修改-时间」）在副本上改，原文件不写、不覆盖，用户明确要求覆盖原文件时才例外。'
   + '不按进程名结束 PowerPoint，不逐个关闭全部演示文稿，不对用户已开着的 PowerPoint 调用退出；文件被占用写不进去时换一个新文件名另存。'
   // 部分后端（CodeAgent Lite、Codex）挂不上 Hub 的拦截，只能靠这一句。
   + '绝不关闭用户已打开的演示文稿，绝不退出用户正在用的 PowerPoint；被 Hub 拦下时按提示改成只关自己打开的那一份，再重试。';

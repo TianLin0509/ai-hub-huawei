@@ -33,7 +33,7 @@ function mainContext({ windows, mainWindow, gate = createMeetingQuitGate() }) {
   const context = vm.createContext({
     console: { log() {}, warn() {}, error() {} }, process: { env: {} }, setTimeout, clearTimeout, Promise, Error, String, Number, Set,
     BrowserWindow: { getAllWindows: () => windows }, mainWindow, meetingQuitGate: gate, shutdownForRestart: false,
-    hubPetController: null, desktopNotificationController: null, trayController: { resetQuitting() {} },
+    hubPetController: null, desktopNotificationController: null, globalVoice: null, trayController: { resetQuitting() {} },
     appUpdateControllerRef: null, companyHubAdmin: () => null, createWindow() {}, keepIsolatedE2EWindowHidden: () => false,
     reassertHubWindowIcon() {},
   });

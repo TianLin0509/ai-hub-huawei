@@ -282,3 +282,23 @@ test('#1410 P2-1 回退菜单关不掉：保留「菜单未关」的原错误码
   assert.equal(result.ok, false);
   assert.equal(result.code, 'codeagent-menu-open', JSON.stringify(result));
 });
+
+test('#1430 P2 两次 Esc 前打开屏幕镜像超时：不按 Esc；镜像晚到时也关掉，不留终端输出监听', async () => {
+  const term = replayTerminal(draft(), { editor: 'codeagent' });
+  let calls = 0, lateResolve = null, lateDisposed = false;
+  const manager = { getSession: () => ({ id: 'late', kind: 'codeagent', status: 'idle' }), sessions: new Map(), isAgentTurnActive: () => false,
+    writeToSession: (_sid, data) => term.write(data) };
+  const guard = createCodeAgentInputGuard(manager, {
+    // 第 3 次打开屏幕是两次 Esc 前的镜像：让它在超时之后才打开
+    openScreen: () => (++calls === 3 ? new Promise(resolve => { lateResolve = resolve; })
+      : Promise.resolve({ lines: async () => term.screen(), dispose() {} })),
+    setTimer: (fn, ms) => setTimeout(fn, Math.min(ms, 20)), clearTimer: clearTimeout,
+    sleep: async () => {}, diagnose: () => {},
+  });
+  await guard.check('late');
+  assert.equal(escs(term), 0, '镜像打不开就不按 Esc');
+  assert.ok(lateResolve, '确实走到了打开镜像这一步');
+  lateResolve({ lines: async () => term.screen(), dispose() { lateDisposed = true; } });
+  await new Promise(setImmediate);
+  assert.equal(lateDisposed, true, '晚到的镜像被关掉');
+});

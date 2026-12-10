@@ -3,6 +3,8 @@
 const { ipcRenderer, clipboard, nativeImage, shell, webFrame, webUtils } = require('electron');
 // 窗口最小化/收托盘时界面也知道自己「看不见」（主窗口关了后台节流，原生 document.hidden 永远是 false；见该模块注释）。
 const realVisibility = (() => { try { return require('./real-visibility.js').installRealVisibility({ ipc: ipcRenderer }); } catch (error) { console.warn('[real-visibility]', error && error.message); return null; } })();
+// 公式组件 katex 按需加载（包5#3）：页面不再预先解析约 270 KB 的 katex；卡片里真有公式时才加载，之后由真正的渲染函数接手。
+const lazyMath = (() => { try { return require('./lazy-scripts.js').installLazyMath({ doc: document, win: window }); } catch (error) { console.warn('[lazy-math]', error && error.message); return null; } })();
 const accountRisk = require('./account-risk-state');
 accountRisk.subscribe(() => {
   for (const bar of document.querySelectorAll('.floating-input-bar')) {
@@ -1538,6 +1540,10 @@ function renderSessionSurfacesNow() {
   renderSessionListNow();
   if (homeWorkbench) homeWorkbench.render();
   if (claudeQuotaPanel) claudeQuotaPanel.render();
+  // 「待你看」跟着侧栏重画刷新（事件驱动，包5#1）；它自己只留 15 秒兜底，窗口隐藏时不走。
+  try { window.__hubAttentionJump?.refresh?.(); } catch {}
+  // 进展卡的「在跑」上报也跟着状态变化走（隐藏时没有 3 秒轮询，包5 返工#6）。
+  try { window.__progressReportRunning?.(); } catch {}
 }
 // 150 ms still reads as live, and halves full sidebar rebuilds while many
 // agents stream status at once.
@@ -1793,10 +1799,39 @@ function showDormantResumePlaceholder(session, error = null, { checking = false,
 }
 
 
+// 打开群时自动唤醒失败的时刻（按群）：失败后 5 分钟内打开同一个群不再自动重试、不再反复弹报错。
+const memberWakeFailedAt = new Map();
 const wakeDormantMeetingMembers = require('./meeting-member-wake.js').createMeetingMemberWake({
   getSession: id => sessions.get(id),
   resumeSession: id => resumeDormantSession(id),
 });
+
+// 群聊页脚本按需加载（包5#3）：meeting-room.js 约 530 KB，原来随主界面一起解析。现在第一次打开群聊时才加载，
+// 加载期间界面中间出一张「正在打开群聊…」（并发打开只出一张、共用同一次加载），失败给一句原因 + 重试。
+// 已有在跑（非休眠）的群、或新建了群时提前在后台只加载群聊页（为接后台推送），不连带公式组件；公式组件只在真有公式时加载。
+const meetingRoomLoader = require('./lazy-scripts.js').createScriptLoader({ doc: document, src: 'meeting-room.js', ready: () => window.MeetingRoom || null });
+const meetingRoomGate = require('./lazy-scripts.js').createLazyModule({
+  load: () => meetingRoomLoader.load(),
+  seed: room => {
+    try { room.init?.(sessions, getOrCreateTerminal); } catch {}
+    // 加载前已在跑的群补一次元数据（原来由 meeting-updated 逐条喂给群聊页）。
+    for (const m of Object.values(meetings)) { if (m && m.status !== 'dormant') { try { room.updateMeetingData(m.id, m); } catch {} } }
+  },
+  makeNotice: () => require('./lazy-scripts.js').createLoadNotice({ doc: document, text: '正在打开群聊…' }),
+  failText: error => `群聊页面没加载出来（${(error && error.message) || '未知原因'}），点「重试」再试一次`,
+});
+const meetingRoomReady = () => meetingRoomGate.ready();
+function ensureMeetingRoom(opts = {}) {
+  return meetingRoomGate.ensure(opts).catch(error => { console.warn('[meeting-room] 群聊页面加载失败：', error && error.message); throw error; });
+}
+window.__hubEnsureMeetingRoom = () => ensureMeetingRoom({ notice: true });
+// 测试与外部脚本用：群聊页是否已加载并补好数据（可配合上面的 __hubEnsureMeetingRoom 先触发加载）。
+window.__hubMeetingRoomReady = () => meetingRoomReady();
+function maybePreloadMeetingRoom() {
+  if (meetingRoomReady() || meetingRoomGate.loading()) return;
+  if (!Object.values(meetings).some(m => m && m.status !== 'dormant')) return;
+  void ensureMeetingRoom().catch(() => {});
+}
 
 async function selectMeeting(meetingId, opts = {}) {
   window.hubWorkspaces?.close();
@@ -1863,11 +1898,16 @@ async function selectMeeting(meetingId, opts = {}) {
     requestAnimationFrame(() => { paintTimer = setTimeout(done, 0); });
   });
   if (activeMeetingId !== meetingId || activeSessionId !== null) return;
+  if (!window.MeetingRoom || !meetingRoomReady()) {
+    try { await ensureMeetingRoom({ notice: true, onRetry: () => { void selectMeeting(meetingId, opts); } }); } catch { return; }
+    if (activeMeetingId !== meetingId || activeSessionId !== null) return;
+  }
   // Creation/member updates can finish while the paint yield is pending.
   // Opening the captured partial snapshot would overwrite the completed room.
   meeting = meetings[meetingId];
   if (meeting && typeof MeetingRoom !== 'undefined') {
     let shouldWakeMembers = opts.wakeDormantMembers === true;
+    const groupWasAwake = meeting.status !== 'dormant';
     if (meeting.status === 'dormant') {
       meeting.status = 'idle';
       // 2026-07-20 maintainer [修#2]：唤醒状态同步落后端——否则下一次 meeting-updated
@@ -1883,10 +1923,28 @@ async function selectMeeting(meetingId, opts = {}) {
       // wakes every dormant member, including unselected workflow participants.
       shouldWakeMembers ||= !usesLazySerialWake;
     }
+    // 群聊怎么快怎么来（2026-12-09）：群醒着、个别成员休眠了，打开群时就唤醒它，不等到发消息时才现场唤醒（最长 60 秒）。
+    // 只唤醒当前打开的这个群；工作流群照旧按需唤醒；用户自己休眠的不叫醒；这个群上次唤醒失败后 5 分钟内不再自动重试。
+    const sw = meeting.serialWorkflow;
+    const workflowRoom = !!(sw && (sw.enabled === true || sw.loop?.enabled === true || sw.fileFlowVersion === 2 || sw.deliveryVersion === 1 || sw.conversationVersion === 1));
+    const userSleep = require('./meeting-member-wake.js').USER_SLEEP_REASONS;
+    const autoWake = opts.wakeDormantMembers !== false && groupWasAwake && meeting.groupChat === true && !workflowRoom
+      && Date.now() - (memberWakeFailedAt.get(meeting.id) || 0) > 5 * 60 * 1000
+      && (meeting.subSessions || []).some(id => sessions.get(id)?.status === 'dormant' && !userSleep.has(String(sessions.get(id)?.suspendReason || '')));
+    if (autoWake) shouldWakeMembers = true;
+    // 冷却对侧栏点开同样生效（复审 72fe68f74 P2-3）：群醒着、上次唤醒失败不到 5 分钟，就不再自动唤醒，发消息时照旧单独唤醒那位成员。
+    // 整个群原本在休眠时不受影响（打开群必须把成员叫起来）。
+    if (groupWasAwake && Date.now() - (memberWakeFailedAt.get(meeting.id) || 0) <= 5 * 60 * 1000) shouldWakeMembers = false;
     if (shouldWakeMembers) {
-      void wakeDormantMeetingMembers(meeting).catch(error => {
+      // 小队群（侧栏点开、自动唤醒、整群休眠后打开都一样）只叫醒负责人（#1363 F，Issue #97）。
+      void (async () => {
+        const squad = meeting.groupChat === true ? await require('./squad-ui.js').load(meeting.id).catch(() => null) : null;
+        const onlyIds = require('./meeting-member-wake.js').squadWakeTargets(meeting, squad?.config);
+        return wakeDormantMeetingMembers(meeting, { skipUserSuspended: groupWasAwake, onlyIds });
+      })().then(() => memberWakeFailedAt.delete(meeting.id), error => {
+        memberWakeFailedAt.set(meeting.id, Date.now());
         // 不弹模态（2026-12-05 提示盘点 D32）：群聊照常打开，唤醒失败的成员给一条不挡操作的报错提示。
-        showToast(`群聊“${meeting.title || meeting.id}”部分成员唤醒失败：${error.message}。重新打开这个群聊会再唤醒一次。`, 'error');
+        showToast(`群聊“${meeting.title || meeting.id}”部分成员唤醒失败：${error.message}。给它发消息时会再唤醒一次；5 分钟后重新打开这个群聊也会再试。`, 'error');
       });
     }
     MeetingRoom.openMeeting(meetingId, meeting, {
@@ -2901,14 +2959,14 @@ function paintCrumbModelRoute(session) {
   chip.textContent = info.text;
   chip.title = info.title;
 }
-// API 网关排队提示的秒数本地每秒往上数（只在有会话排队时跑）。
-setInterval(() => {
+// API 网关排队提示的秒数本地每秒往上数（只在有会话排队时跑；窗口隐藏时定时器撤掉，包5#1）。
+require('./visible-interval.js').visibleInterval(() => {
   try {
     if (!companyRouteView.anyGatewayWaiting()) return;
     const active = sessions.get(getFocusedSessionId());
     if (active) paintCrumbModelRoute(active);
   } catch { /* 只影响显示 */ }
-}, 1000);
+}, 1000, { label: 'gateway-wait' });
 try {
   if (require('../core/distribution').target === 'company') {
     ipcRenderer.on('company-proxy:status', (_event, status) => { companyRouteView.updateStatus(status); });
@@ -5418,11 +5476,11 @@ function paintSilenceLine(sess, indicator, overlay, label) {
   if (text.textContent !== model.text) text.textContent = model.text;
 }
 // 卡片静止时也要走时：每 5 秒刷一次当前结构化会话的「工作中」与兜底行。
-setInterval(() => {
+require('./visible-interval.js').visibleInterval(() => {
   if (document.hidden || !activeSessionId || currentView !== 'card') return;
   const s = sessions.get(activeSessionId);
   if (s && s.channelPrimary === 'structured' && isSessionCardWorking(s)) _updateStreamingIndicator(activeSessionId);
-}, 5000);
+}, 5000, { label: 'card-clock' });
 
 // remember=false 用于「按会话恢复视图」这种回放场景：那不是用户在表达偏好，
 // 不该反过来覆盖记忆。用户点切换按钮走默认的 remember=true。
@@ -6150,10 +6208,10 @@ window.__hubSessionBasics = sessionId => {
 };
 // 反馈只诊断当前聚焦的会话，不扫其他会话的内容。
 window.__hubFeedbackSessionId = () => getFocusedSessionId();
-// 一键反馈优先带哪些日志：正在看的页面（门户页开着时算门户）；停在会话上时才带会话类型，
-// 页面（门户、助理、主页等）开着时后台那个会话和这次问题无关。
+// 一键反馈优先带哪些日志：正在看的页面；停在会话上时才带会话类型，
+// 页面（助理、主页等）开着时后台那个会话和这次问题无关。（2026-12-10 门户页已删，门户待办并入助理页）
 window.__hubFeedbackContext = () => {
-  const view = document.body.classList.contains('company-w3-page-open') ? '门户' : String(currentAppToolbarView() || '');
+  const view = String(currentAppToolbarView() || '');
   return require('../core/hub-feedback').feedbackContext({ view, kind: sessions.get(getFocusedSessionId())?.kind });
 };
 // 报错旁的「去后台」（renderer/hub-error-card.js known:open-backstage）：切到这个会话并打开后台终端，和点顶栏「后台」同一条路。
@@ -8371,10 +8429,11 @@ async function auditSessionStatus() {
     console.warn('[status-audit] scan failed:', error && error.message);
   }
 }
-setInterval(auditSessionStatus, 60 * 1000);
+// 只在窗口看得见时对账（包5#1）：最小化、收托盘时定时器撤掉，不每分钟醒一次。
+require('./visible-interval.js').visibleInterval(auditSessionStatus, 60 * 1000, { runOnShow: false, label: 'status-audit' });
 // Even fully idle sessions age across minute/day and dormant-window boundaries.
 // 窗口最小化、收托盘时不重画（见 real-visibility.js），回来时立刻补画一次。
-setInterval(() => { if (!document.hidden) scheduleSessionListRender(); }, 60 * 1000);
+require('./visible-interval.js').visibleInterval(scheduleSessionListRender, 60 * 1000, { runOnShow: false, label: 'sidebar-minute' });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSessionListRender(); });
 function flashPromptLine(terminal, lineNumber) {
   const container = terminal.element && terminal.element.closest('.terminal-container');
@@ -8870,7 +8929,9 @@ async function openGlobalSearchHit(hit, opts = {}) {
   if (hit.provider === 'meeting' || hit.meetingId) {
     const meetingId = hit.meetingId;
     if (!meetingId || !meetings[meetingId]) throw new Error('群聊记录已不存在');
-    await selectMeeting(meetingId, { forceScrollBottom: false });
+    await selectMeeting(meetingId, { forceScrollBottom: false, wakeDormantMembers: false }); // 只是回看搜索命中，不顺带拉起休眠成员
+    // 群聊页没加载出来（包5#3）：提示条上已有原因和重试，这里不再当作打开成功去改活动时间。
+    if (!meetingRoomReady()) throw new Error('群聊页面没加载出来，点提示条上的「重试」再试一次');
     const openedAt = Date.now();
     const saved = await ipcRenderer.invoke('update-meeting-sync', { meetingId, fields: { lastMessageTime: openedAt } });
     if (!saved) throw new Error('群聊已打开，但侧栏活动时间保存失败');
@@ -12035,17 +12096,7 @@ if (require('../core/company-attendance/gate').companyAttendanceEnabled()) {
     window.__companyAttendanceHide = () => companyAttendancePage.close();
   } catch (error) { console.warn('[company-attendance] 考勤页未启动：', error.message); }
 }
-// 公司版「门户」页（2026-11-13）：门户首页上自己的待办、申请和公司要闻；只在公司版启用（core/company-w3/gate.js），默认关、可选功能里开。
-if (require('../core/company-w3/gate').companyW3Enabled()) {
-  try {
-    const companyW3Page = require('./company-w3-page').createCompanyW3Page({
-      document, window, ipcRenderer,
-      closeOtherPanels: () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); },
-      showMessage: message => showToast(message),
-    });
-    window.__companyW3Hide = () => companyW3Page.close();
-  } catch (error) { console.warn('[company-w3] 门户页未启动：', error.message); }
-}
+// 公司版「门户」页已于 2026-12-10 删除（用户：不需要了）：门户待办的后台数据保留，显示在助理页总览「待办」、简报尾栏和 portal_todo 工具里。
 // 「个人」页（2026-11-12）：左栏底部「主题」上方的头像入口，点开看身份、等级、成就与桌宠伙伴。
 try {
   const profilePage = require('./profile-page').createProfilePage({
@@ -12168,7 +12219,9 @@ document.getElementById('btn-team')?.remove();
 // 分身 Beta（2026-11-19 起公开版也带）：只在公司电脑上有服务；问到了才把入口亮出来。
 {
   const avatarButton = document.getElementById('btn-avatar');
-  const avatarPage = require('./avatar-page').createAvatarPage({
+  // 分身页脚本（约 155 KB）第一次点开时才加载（包5#3）；加载出错给一句原因，再点一次「分身」即重试。
+  let avatarPage = null;
+  const createAvatarPage = () => require('./avatar-page').createAvatarPage({
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
@@ -12176,8 +12229,15 @@ document.getElementById('btn-team')?.remove();
     },
     showMessage: message => showToast(message),
   });
-  window.__avatarHide = () => avatarPage.close();
-  avatarButton?.addEventListener('click', () => avatarPage.open());
+  window.__avatarHide = () => avatarPage?.close();
+  avatarButton?.addEventListener('click', () => {
+    try { avatarPage ||= createAvatarPage(); } catch (error) {
+      console.warn('[avatar-page] 加载失败：', error && error.message);
+      showToast(`分身页没打开（${(error && error.message) || '未知原因'}），再点一次「分身」重试`, 'error');
+      return;
+    }
+    avatarPage.open();
+  });
   ipcRenderer.invoke('avatar:status').then(state => {
     if (!avatarButton) return;
     if (state?.missing) avatarButton.remove(); else { avatarButton.hidden = false; avatarButton.style.display = ''; }
@@ -13289,11 +13349,13 @@ const restartController = require('./hub-restart-controller').createHubRestartCo
     if (failed.length) console.warn('[native-draft] 重启前有', failed.length, '个会话草稿没存下：', failed.map(r => r.reason?.message).join('；'));
     await persistWorkscene(true);
   },
-  getView:() => ({activeSessionId,meetingId:MeetingRoom.getActiveMeetingId?.() || null,
+  getView:() => ({activeSessionId,meetingId:window.MeetingRoom?.getActiveMeetingId?.() || null,
     waitingSessionIds:[...sessions.values()].filter(s=>getSessionRuntimeTruth(s).state===RUNTIME_WAITING).map(s=>s.id)}),
   restoreView:async view => {
     if (view.meetingId && meetings[view.meetingId]) {
-      await MeetingRoom.openMeeting(view.meetingId,meetings[view.meetingId]);
+      // 加载失败点「重试」：重新走一遍恢复（加载完再 openMeeting），不只把脚本加载回来。
+      const reopen = async () => { const room = await ensureMeetingRoom({ notice: true, onRetry: () => { void reopen().catch(() => {}); } }); await room.openMeeting(view.meetingId,meetings[view.meetingId]); };
+      await reopen();
     } else if (view.activeSessionId && sessions.has(view.activeSessionId) && sessions.get(view.activeSessionId).status !== 'dormant') await selectSession(view.activeSessionId);
   },
 });
@@ -13848,6 +13910,7 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
       meetings[m.id] = m;
     }
   }
+  maybePreloadMeetingRoom();
 
   // 界面重新载入后接回在跑、未读和等待状态（core/renderer-reload-restore.js）：这些标记只在界面里，
   // 卡死自救或崩溃恢复重载后会全部丢失（2026-11-20 生产两次重载各丢 4 个会话的运行状态）。
@@ -14036,6 +14099,7 @@ ipcRenderer.on('meeting-created', (_e, { meeting }) => {
   if (activeMeetingId === meeting.id && typeof MeetingRoom !== 'undefined') {
     MeetingRoom.updateMeetingData(meeting.id, meeting);
   }
+  maybePreloadMeetingRoom();
   // 2026-05-05 maintainer：新 AI 群聊默认折叠（白名单未命中=折叠）。折叠态侧边栏已显示 3 个迷你
   //   slot 头像跳转按钮，用户能直接点头像进 sub session，不必展开看 slot 列表。
   renderSessionList();
@@ -14051,7 +14115,7 @@ ipcRenderer.on('meeting-updated', (_e, { meeting }) => {
   if (meeting.id === activeMeetingId) completionNotificationToggle.refreshTarget();
   if (typeof MeetingRoom !== 'undefined') {
     MeetingRoom.updateMeetingData(meeting.id, meeting);
-  }
+  } else maybePreloadMeetingRoom();
   scheduleSessionListRender();
 });
 

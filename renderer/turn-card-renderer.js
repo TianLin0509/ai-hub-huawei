@@ -1002,12 +1002,32 @@ function reconcileCommandUserCards(sessionId, submissionIds, turns, { container 
   }
 }
 
+// 公式组件加载完：把页面上还没渲染公式的卡补一遍（流式中途第一次出现公式时，在屏的卡就是靠这里渲染的）。
+// 只在公式组件还没加载好时挂，只触发一次；渲染器销毁时摘掉。
+const MATH_READY_EVENT = require('./lazy-scripts.js').MATH_READY_EVENT;
+let onMathReady = null;
+if (win && typeof win.addEventListener === 'function' && require('./lazy-scripts.js').mathPending(renderMathInElement)) {
+  onMathReady = () => {
+    onMathReady = null;
+    if (disposed) return;
+    try { for (const body of doc.querySelectorAll('.turn-body:not([data-math-rendered="true"])')) { const card = body.closest('.turn-card') || body.parentElement; if (card) postProcessCardMath(card); } }
+    catch (error) { console.warn('[card-math] 补渲染失败：', error && error.message); }
+  };
+  win.addEventListener(MATH_READY_EVENT, onMathReady, { once: true });
+}
+
 function postProcessCardMath(cardEl) {
   if (!cardEl || !renderMathInElement) return false;
   // 用户自己发的话不是公式来源，不做公式渲染（否则 $5 ... $10 会被吃掉）。
   if (cardEl.classList?.contains('user')) return false;
   const body = cardEl.querySelector('.turn-body');
   if (!body || body.dataset.mathRendered === 'true') return false;
+  // 公式组件按需加载（包5#3）：还没加载好时只开始加载，不记「已渲染」——流式更新时这里处理的常是离屏新卡，
+  // 会被丢掉；加载完后由下面 'hub-lazy-math-ready' 的监听对页面上的卡补渲染。
+  if (require('./lazy-scripts.js').mathPending(renderMathInElement)) {
+    if (renderMathInElement.hasMath(body.textContent)) renderMathInElement.request();
+    return false;
+  }
   try {
     // 单个 $ 只认 $x$ 这类行内公式：先改写成 \(x\)，不再把任意成对的 $ 当公式。
     require('./card-math-dollars').convertInlineDollarsIn(body);
@@ -1778,7 +1798,7 @@ listen('click', (e) => {
       postProcessCardMath(root);
       return root;
     },
-    dispose() { disposed = true; markdownCache.clear(); clearModelLoadTimeout(modelLoadTimer); for (const [type, handler] of listeners) root.removeEventListener(type, handler); detailControls.dispose(); reconciledUserIds.clear(); optimisticUserAliases.clear(); },
+    dispose() { disposed = true; if (onMathReady) { try { win.removeEventListener(MATH_READY_EVENT, onMathReady); } catch {} onMathReady = null; } markdownCache.clear(); clearModelLoadTimeout(modelLoadTimer); for (const [type, handler] of listeners) root.removeEventListener(type, handler); detailControls.dispose(); reconciledUserIds.clear(); optimisticUserAliases.clear(); },
     refreshModelLoads,
     latestUserCard,
     markUserStopped,

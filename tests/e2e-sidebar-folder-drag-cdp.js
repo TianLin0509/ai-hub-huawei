@@ -73,13 +73,20 @@ async function main() {
   }
   const folderOf = id => cdp.eval(`document.querySelector('#session-list [data-session-id="${id}"], #session-list [data-meeting-id="${id}"]')?.closest('.sidebar-folder')?.querySelector('.sidebar-folder-name')?.textContent || ''`);
   const row = id => `#session-list [data-session-id="${id}"], #session-list [data-meeting-id="${id}"]`;
-  const folder = name => cdp.eval(`[...document.querySelectorAll('#session-list .sidebar-folder')].find(f => f.querySelector('.sidebar-folder-name').textContent === ${JSON.stringify(name)})?.dataset.sidebarFolder || ''`);
+  const folder = name => cdp.eval(`[...document.querySelectorAll('#session-list .sidebar-folder')].find(f => f.querySelector('.sidebar-folder-name')?.textContent === ${JSON.stringify(name)})?.dataset.sidebarFolder || ''`);
   const stored = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'sidebar-folders.json'), 'utf8')); } catch { return { folders: [], assignments: {} }; } };
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'folder-drag', extraEnv: env });
     cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
     cdp.ws.on('message', raw => { try { const msg = JSON.parse(raw.toString()); if (msg.method === 'Input.dragIntercepted') intercepted = msg.params.data; } catch { /* not a drag event */ } });
     await until(`!!document.querySelector('#session-list [data-folder-create]')`, 'sidebar ready');
+    // S2 Opus B（2026-12-10）：新建目录在页签行「⋯」菜单里；列表里的「新建目录」只在拖动时浮出当落点。
+    const openCreate = async () => {
+      if (await cdp.eval(`(() => { const e = document.querySelector('#session-list [data-folder-create]'); const r = e && e.getBoundingClientRect(); return !!(r && r.width && r.height && getComputedStyle(e).visibility !== 'hidden'); })()`)) return click('#session-list [data-folder-create]');
+      await click('#session-sidebar [data-s2-tool="more"]');
+      await until(`!!document.querySelector('#sidebar-s2-menu [data-sidebar-control="folder-create"]')`, 'more menu');
+      await click('#sidebar-s2-menu [data-sidebar-control="folder-create"]');
+    };
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Input.setInterceptDrags', { enabled: true });
 
@@ -89,7 +96,7 @@ async function main() {
       const g = await ipc.invoke('create-meeting', { title: '拖拽测试群', workspace: ${JSON.stringify(path.join(root, 'workspaces/group'))}, slots: [] });
       return { a: a.id || a.hubId || a, b: b.id || b.hubId || b, g: g.id }; })()`);
     await until(`!!document.querySelector('#session-list [data-session-id="${ids.a}"]') && !!document.querySelector('#session-list [data-session-id="${ids.b}"]') && !!document.querySelector('#session-list [data-meeting-id="${ids.g}"]')`, 'rows rendered');
-    await click('#session-list [data-folder-create]');
+    await openCreate();
     await nameDialog('接口项目');
     await until(`[...document.querySelectorAll('#session-list .sidebar-folder-name')].some(n => n.textContent === '接口项目')`, 'folder created');
     const project = await folder('接口项目');
@@ -117,7 +124,7 @@ async function main() {
     await click(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
     await until(`!document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-body')`, 'folder collapsed');
     await drag(row(ids.b), `#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
-    await until(`document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-count')?.textContent === '3'`, 'collapsed folder count');
+    await until(`(() => { const f = document.querySelector('#session-list .sidebar-folder[data-sidebar-folder="${project}"]'); return f?.querySelector('.sidebar-folder-count')?.textContent === '3' || f?.querySelector('.s2-fnote')?.textContent === '共 3 个'; })()`, 'collapsed folder count');
     check('拖到折叠的目录标题上也能放进去（数量变成 3）', stored().assignments['session:' + ids.b] === project);
     await click(`#session-list .sidebar-folder[data-sidebar-folder="${project}"] .sidebar-folder-toggle`);
     await until(`!!document.querySelector('#session-list [data-session-id="${ids.b}"]')`, 'folder expanded');

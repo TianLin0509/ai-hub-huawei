@@ -293,7 +293,16 @@ test('审查回归：Edge 启动失败只报这次失败，不抛出到 Hub', as
   assert.match(r.error, /无头 Edge/);
 });
 
-test('审查回归：晨报里的门户条目点开的是门户页', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
-  assert.match(src, /verb === 'source' && String\(arg\)\.startsWith\('w3:'\)\) \{\s*const w3 = document\.getElementById\('btn-company-w3'\);\s*if \(w3\) w3\.click\(\); else showMessage/);
+test('2026-12-10 门户页已删：晨报里的门户条目改在浏览器打开门户首页，提醒「看待办」去助理页', () => {
+  const root = path.join(__dirname, '..');
+  assert.equal(fs.existsSync(path.join(root, 'renderer', 'company-w3-page.js')), false);
+  assert.equal(fs.existsSync(path.join(root, 'renderer', 'styles', 'company-w3-page.css')), false);
+  const src = fs.readFileSync(path.join(root, 'renderer', 'company-assistant-page.js'), 'utf8');
+  assert.doesNotMatch(src, /btn-company-w3/);
+  assert.match(src, /startsWith\('w3:'\)\) \{[\s\S]{0,400}company-w3:status[\s\S]{0,200}open-external-url/);
+  for (const f of ['renderer/renderer.js', 'renderer/index.html', 'renderer/coldwhite-shell.js', 'renderer/optional-features.js', 'renderer/hub-pet/hub-settings.js', 'renderer/styles/hw-shell.css']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /btn-company-w3|company-w3-page/, f);
+  }
+  const settings = fs.readFileSync(path.join(root, 'renderer', 'hub-pet', 'hub-settings.js'), 'utf8');
+  assert.match(settings, /page === 'assistant' \|\| page === 'w3'/);
 });

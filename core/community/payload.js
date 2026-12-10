@@ -4,6 +4,7 @@
 const R = require('../profile/rules');
 const { ROLES } = require('../hub-pet/state');
 const { cleanNick, sanitizePulse } = require('./schema');
+const { turnTier } = require('./site-stats');
 
 const pad = n => String(n).padStart(2, '0');
 const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -57,7 +58,10 @@ function nickOf(state, iid, petName) {
 // zone：本机所在网络区域（yellow / green / blue，识别不出传空），见 main/community-service.js。
 // status：实时工作状态（coding / meeting / focus / idle / sleep，隐藏时传空）；greets：跨区待同步轻问候列表。
 // onboarding：新人一道题的四个字段（core/onboarding.js pulseFields 的结果），没答过题时为空对象。
-function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null }) {
+// usage：本机作息（core/community/usage-hours.js）{ hd: 今天（北京时间）, hrs: 今天的作息位, turns: 今天 AI 答完轮数, yh: { d, h } 前一天 }；
+// dept：部门原文（关掉「上报部门」或查不到时传空）。
+// trn：今天（北京时间，复审 P2-3）HUB-H 会话里 AI 答完的轮数按 0 / 1–5 / 6–20 / 21–50 / 50+ 分档；hd 标明 hrs 与 trn 是哪一天的（复审 P1-4）。
+function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null, usage = null, dept = '' }) {
   const s = state || {}, days = s.days || {}, pet = petOf(petRole);
   const raw = {
     v: 1, iid, ed: edition === 'public' ? 'public' : 'member', ver: String(version || ''),
@@ -71,6 +75,10 @@ function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastAc
     ...(status ? { st: status } : {}),
     ...(Array.isArray(greets) && greets.length ? { gr: greets } : {}),
     ...(onboarding && typeof onboarding === 'object' ? onboarding : {}),
+    ...(usage && usage.hd ? { hd: usage.hd, trn: turnTier(usage.turns) } : {}),
+    ...(usage && usage.hd && usage.hrs ? { hrs: usage.hrs } : {}),
+    ...(usage && usage.yh ? { yh: usage.yh } : {}),
+    ...(dept ? { dpt: dept } : {}),
   };
   // 发出去之前也过一遍白名单与钳制：发送端和接收端看到的是同一份。
   return sanitizePulse(raw);

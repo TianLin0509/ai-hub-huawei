@@ -135,3 +135,38 @@
 .config-privacy-fold{margin-top:10px}
 .config-privacy-fold>summary{cursor:pointer;font-size:12px;color:var(--hw-text-2);user-select:none}
 .config-privacy-fold[open]>summary{margin-bottom:6px}
+
+/* ---------- 全站动态（2026-12-10）：排行榜子页最下方，左作息热力图、右部门分布 ---------- */
+.cmy-site-wrap{display:flex;flex-direction:column;gap:8px;margin-top:4px}
+.cmy-site-title{display:flex;align-items:baseline;gap:8px;margin:6px 4px 0;font-size:var(--hw-fs-14);font-weight:700}
+.cmy-site-title small{font-size:var(--hw-fs-12);font-weight:400;color:var(--hw-text-2)}
+/* 2026-12-10 返工：上下排列，作息热力图在上、部门分布在下，都占满整行 */
+.cmy-site{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:start}
+.cmy-site .cmy-card h3 small{font-size:var(--hw-fs-12);font-weight:400;color:var(--hw-text-2)}
+.cmy-site-peak{margin-left:auto;font-size:var(--hw-fs-12);font-weight:400;color:var(--hw-text-2);white-space:nowrap}
+.cmy-site-peak b{color:var(--hw-text-1);font-family:var(--hw-font-num)}
+.cmy-heat{display:grid;grid-template-columns:40px repeat(24,minmax(0,1fr));gap:4px;align-items:center;font-size:10.5px;color:var(--hw-text-3)}
+.cmy-heat>span{text-align:center;font-family:var(--hw-font-num)}
+.cmy-heat>b{font-size:var(--hw-fs-12);font-weight:400;color:var(--hw-text-2)}
+.cmy-heat>i{display:block;height:24px;border-radius:4px;font:600 11px/24px var(--hw-font-num);font-style:normal;text-align:center;color:var(--hw-text-1);overflow:hidden;
+  background:color-mix(in srgb,var(--hw-brand) calc(var(--v) * 1%),var(--hw-surface-3));cursor:default}
+.cmy-heat>i.dk{color:var(--hw-text-on)}
+.cmy-heat>i:hover{outline:2px solid var(--hw-text-1);outline-offset:-1px}
+.cmy-heat-today{margin-top:8px;padding-top:8px;border-top:1px dashed var(--hw-line)}
+.cmy-heat-today>b{color:var(--hw-text-1);font-weight:600}
+.cmy-site-note{margin-top:10px;font-size:11.5px;color:var(--hw-text-2);line-height:1.6}
+.cmy-site-nodata{margin:6px 0 10px;padding:14px;border-radius:var(--hw-r-md);background:var(--hw-surface-2);color:var(--hw-text-2);text-align:center;font-size:var(--hw-fs-13)}
+.cmy-dept-table{display:flex;flex-direction:column}
+.cmy-dept-row{display:grid;grid-template-columns:minmax(0,2.2fr) minmax(0,1fr) minmax(0,1.6fr) 150px;gap:10px;align-items:center;height:34px;padding:0 4px;border-bottom:1px solid var(--hw-line);font-size:var(--hw-fs-13)}
+.cmy-dept-row.th{height:28px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
+.cmy-dept-row.other{color:var(--hw-text-2)}
+.cmy-dept-table.by-bg .cmy-dept-row{grid-template-columns:minmax(0,3.2fr) minmax(0,1.6fr) 150px}
+.cmy-dept-row .nm{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmy-dept-row .bg{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
+.cmy-dept-row .o{display:flex;align-items:center;gap:10px;min-width:0}
+.cmy-dept-row .o i{display:block;height:8px;min-width:2px;border-radius:4px;background:var(--hw-brand);flex:none;max-width:calc(100% - 56px)}
+.cmy-dept-row .o b,.cmy-dept-row .a b{font-family:var(--hw-font-num);font-weight:600}
+.cmy-dept-row .a{display:flex;align-items:baseline;justify-content:flex-end;gap:6px}
+.cmy-dept-row .a small{font-size:11px;color:var(--hw-text-2);font-family:var(--hw-font-num);min-width:30px;text-align:right}
+.cmy-dept-row.th .a{display:block;text-align:right;padding-right:36px}
+.cmy-dept-pager{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:8px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}

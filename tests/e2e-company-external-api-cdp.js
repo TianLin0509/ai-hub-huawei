@@ -228,7 +228,7 @@ async function main() {
       check(width + ' 新群聊成员可选四种工具', await cdp.eval('[...document.querySelector(".mcm-overlay .mcm-ai-select").options].map(o=>o.value).join(",")==="codeagent,claude,codex,deepseek-acp"'));
       await shot('20261104-api-new-group-codeagent-' + width + '-m1');
       await click('.mcm-close');
-      await cdp.eval('window.MeetingRoom.openMeeting(window.__apiBoundaryGroup.id,window.__apiBoundaryGroup)');
+      await cdp.eval('(async()=>{await window.__hubEnsureMeetingRoom();return window.MeetingRoom.openMeeting(window.__apiBoundaryGroup.id,window.__apiBoundaryGroup)})()');
       await until('!!document.querySelector("[data-gc-add-member],#mr-btn-add-sub")', 'group member add control');
       const addSelector = await cdp.eval('document.querySelector("[data-gc-add-member]")?.getBoundingClientRect().height ? "[data-gc-add-member]" : "#mr-btn-add-sub"');
       await click(addSelector);

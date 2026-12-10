@@ -68,8 +68,9 @@ test('选群搜索支持群号，搜不到时说明「不需要发过消息、�
   assert.match(ipc, /targets: \(s, r\) => s\.targets\(\{ refresh: true, force: r\?\.force === true \}\)/);
   // 「最近的 N 个群都在内」只数最近会话里的群
   assert.match(src, /inG = groups\.filter\(x => !x\.synced && /);
-  const gd = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'group-distill.js'), 'utf8');
-  assert.match(gd, /该群可能还没同步到本机：群里有新消息后点「刷新群列表」/);
+  // 群蒸馏页只在成员版里（公开版裁掉），公开树里没有这个文件就不查这一句
+  const gdPath = path.join(__dirname, '..', 'renderer', 'group-distill.js');
+  if (fs.existsSync(gdPath)) assert.match(fs.readFileSync(gdPath, 'utf8'), /该群可能还没同步到本机：群里有新消息后点「刷新群列表」/);
 });
 
 const recentList = ids => ({ error: { error_code: 'IM.0000', error_msg: 'success' }, respData: { conversation_info: ids.map(([id, name]) => ({ recent_conversation_type: 'CHAT_TYPE_GROUP_MSG', group_id: id, group_name: name })) } });

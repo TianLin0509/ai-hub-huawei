@@ -2219,8 +2219,9 @@ test('复审 P1-5：功能报未登录后的复核撞上低内存，仍排 1 分
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
-test('复审 P0-2/P1-3：门户页只在打开时按需确认一次（不在 30 秒轮询 load 里）；帖子页打开时也确认', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-w3-page.js'), 'utf8').replace(/\r\n/g, '\n');
+test('复审 P0-2/P1-3：门户待办所在的助理页只在打开时按需确认一次（不在轮询 load 里）；帖子页打开时也确认', () => {
+  // 2026-12-10 门户页已删，门户待办并入助理页「待办」。
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8').replace(/\r\n/g, '\n');
   const body = name => { const i = src.indexOf(`async function ${name}(`); assert.ok(i >= 0, name); return src.slice(i, src.indexOf('\n  }\n', i)); };
   assert.ok(!/w3-login:ensure/.test(body('load')), 'load() 不调 ensure');
   assert.ok(/w3-login:ensure/.test(body('startData')), 'startData() 调一次 ensure');

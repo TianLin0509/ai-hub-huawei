@@ -1,9 +1,11 @@
 'use strict';
 // 社区心跳的字段白名单与清洗（2026-11-24）：发送端构建和收件机接收共用这一份，任何不在白名单里的字段一律丢弃。
 // 心跳只有这些：版本、桌宠种类、等级、成就数、本周经验、本周 Token（按千取整）、工作日连胜、近 7 天活跃天数、
-// 过去一小时是否亲自用过（0/1）、自选或自动生成的昵称。不含姓名、工号、部门、机器名、路径、对话、使用时段与分功能用量。
+// 过去一小时是否亲自用过（0/1）、自选或自动生成的昵称。不含姓名、工号、机器名、路径、对话与分功能用量（部门与按小时的使用时段见下方 2026-12-10 一段）。
 // 新人一道题（2026-12-09 用户批准）另加四个：选了哪一项、安装日（只到天）、第一个成功动作在安装后多久（分档）、
 // 干活 / 办公 / 尝鲜三大类用没用过（按位，不计次数）。都是固定词或小整数，不带任何内容。
+// 全站动态（2026-12-10 用户批准）另加四个：hrs 今天哪几个整点小时用过（24 位按位）、yh 前一天的同一份（补关机前那段）、
+// trn 今天 HUB-H 会话里 AI 答完轮数的分档（0–4）、hd 前两项所属的日期（北京时间，收件机按它记账，防跨零点串天）、dpt 域账号里的部门原文（≤80 字，只进全站汇总，不进榜单、不和昵称一起出现；可在隐私里关）。
 const MAX_LEVEL = 60;
 const NICK_MAX = 12;
 const EDITIONS = ['public', 'member'];
@@ -29,6 +31,11 @@ const ID_RE = /^[0-9a-f]{32}$/;
 const PET_RE = /^[a-z][a-z0-9-]{0,23}$/;
 const VER_RE = /^\d{1,4}(\.\d{1,5}){0,3}([-+][0-9A-Za-z.-]{1,16})?$/;
 const MAX_BODY_BYTES = 2048;
+// 全站动态的四个字段（2026-12-10）。
+const HRS_MAX = 0xffffff;
+const TRN_MAX = 4;
+const DPT_MAX = 80;
+const isIntIn = (v, lo, hi) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 const MAX_SMALL_BODY_BYTES = 512;
 // 「后台」自检的失败原因计数（2026-11-26 经确认开启上报）：{ d: 当天日期, c: { '入口:原因': 次数 } }。
 // 只有入口名和原因类别这两个固定词，加次数；不带会话编号、报错原文、用户信息。最多 24 项、每项 ≤1000。
@@ -56,6 +63,18 @@ function cleanNick(value) {
     .replace(STRIP_RE, '')
     .replace(/\s+/g, ' ').trim();
   return [...text].slice(0, NICK_MAX).join('').trim();
+}
+
+// 部门原文：去控制字符、压空白，最多 80 个字（按字符算）。
+function cleanDept(value) {
+  const text = str(value).replace(STRIP_RE, '').replace(/\s+/g, ' ').trim();
+  return [...text].slice(0, DPT_MAX).join('').trim();
+}
+// 前一天的作息位：{ d: 真实日期, h: 1..2^24-1 }，不合格整条丢掉。
+function cleanYh(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const d = str(value.d);
+  return realDay(d) && isIntIn(value.h, 1, HRS_MAX) ? { d, h: value.h } : null;
 }
 
 function cleanDiag(value) {
@@ -116,6 +135,14 @@ function sanitizePulse(body) {
   if (FIRST_SUCCESS.includes(str(body.fs))) out.fs = str(body.fs);
   // 只收真正的整数 0–7：空串、布尔、数字字符串一律丢掉（Number('') 是 0、Number(true) 是 1，审查 P2-6）。
   if (typeof body.fam === 'number' && Number.isInteger(body.fam) && body.fam >= 0 && body.fam <= 7) out.fam = body.fam;
+  // 全站动态：同样只收真正的整数；hrs 为 0（今天还没用）不带。
+  if (isIntIn(body.hrs, 1, HRS_MAX)) out.hrs = body.hrs;
+  const yh = cleanYh(body.yh);
+  if (yh) out.yh = yh;
+  if (isIntIn(body.trn, 0, TRN_MAX)) out.trn = body.trn;
+  if (realDay(str(body.hd))) out.hd = str(body.hd);
+  const dpt = cleanDept(body.dpt);
+  if (dpt) out.dpt = dpt;
   return out;
 }
 
@@ -141,5 +168,6 @@ function sanitizeGreetRequest(body) {
 module.exports = {
   MAX_LEVEL, NICK_MAX, LIMITS, EDITIONS, ZONES, LIVE_STATUSES, GREET_KINDS, INTENTS, FIRST_SUCCESS,
   MAX_BODY_BYTES, MAX_SMALL_BODY_BYTES, MAX_PENDING_GREETS, ID_RE, PET_RE, VER_RE, PEER_TOKEN_RE, DG_MAX_KEYS,
+  HRS_MAX, TRN_MAX, DPT_MAX, cleanDept, cleanYh,
   cleanNick, cleanDiag, cleanGreets, sanitizePulse, sanitizeStatusUpdate, sanitizeGreetRequest, clampInt,
 };

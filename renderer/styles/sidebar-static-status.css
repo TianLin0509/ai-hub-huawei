@@ -1,0 +1,38 @@
+/* 侧栏「运行中 / 等你 / 唤醒中」改成静态样式（按需降开销 包5#2，2026-12-10）。
+   原来这些是无限循环的呼吸、转圈动画：只要有一个会话在跑，浏览器就得按屏幕刷新率不停出新画面；
+   animation-budget.js 只在动画开始 2.5 秒后把它停掉，但侧栏每次重画行节点都会重建、动画又从头开始，实际一直在动。
+   现在一律不动，靠颜色 + 形状区分：在跑＝品牌蓝实心点带一圈淡色光圈（S2 图标：圆环中间一颗实心点），
+   等你＝橙色，唤醒中＝虚线圆环。配色沿用各侧栏原有变量，不新增颜色。
+   放在所有侧栏样式表之后加载，覆盖前面的 animation 声明。 */
+
+/* S2 侧栏：行首状态图标 */
+#session-list .s2-st[data-s2="work"],
+#session-list .s2-st[data-s2="wake"],
+.s2-st[data-s2="work"],
+.s2-st[data-s2="wake"] { animation: none !important; }
+.s2-st[data-s2="work"] {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='5' fill='none' stroke='%23000' stroke-opacity='.35' stroke-width='1.6'/%3E%3Cpath d='M7 2a5 5 0 0 1 5 5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='7' cy='7' r='2.4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='5' fill='none' stroke='%23000' stroke-opacity='.35' stroke-width='1.6'/%3E%3Cpath d='M7 2a5 5 0 0 1 5 5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='7' cy='7' r='2.4'/%3E%3C/svg%3E");
+}
+
+/* V3 侧栏：右侧时间槽的在跑蓝点（旁边计时每秒走字，本身已表明在跑） */
+#session-list .sl-time.sl-state .sl-state-dot {
+  animation: none !important;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, currentColor 22%, transparent);
+}
+
+/* 老式行首圆点、群聊环点、分组图标 */
+#session-list .sl-dot.run,
+#session-list .sl-dot.start {
+  animation: none !important;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--status-success, var(--accent-green)) 24%, transparent);
+}
+#session-list .sl-dot.wait,
+#session-list .sl-group-icon.run,
+#session-list .sl-ring-dot.run,
+.session-item.slim .sl-dot.wait,
+.session-item.slim.meeting.gc .sl-ring-dot.run { animation: none !important; }
+
+/* 更老的会话行状态点：去掉发光呼吸和外圈扩散，外圈留一道静态淡环 */
+#session-list .session-status.running { animation: none !important; }
+#session-list .session-status.running::before { animation: none !important; opacity: .4; transform: none; }

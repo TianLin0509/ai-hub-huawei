@@ -1,5 +1,4 @@
 'use strict';
-//   门户：假门户停在登录页 → 失败页写清原因和按钮；改成能读 → 点「重试」读到数据；再停在登录页 → 旧数据上方出横幅；点「一键反馈」带原因打开反馈框。
 //   会议室：在可选功能里关掉 → 会议室页盖「未开启」说明，不拉起组件；可选功能清单里有「会议室」。
 //   完成提醒：设置「桌面回执」下有「CodeAgent 自带的完成提醒」，默认自动，改成保留能存住（11-20 起三档，见 tests/e2e-codeagent-cli-notify.js）。
 // 用法：node tests/capture-small-batch2-cdp.js --out <新目录>
@@ -62,36 +61,7 @@ async function run() {
     const wait = async (expr, label, timeout = 30000) => { for (const end = Date.now() + timeout; Date.now() < end;) { try { const v = await c.eval(expr); if (v) return v; } catch { /* */ } await sleep(300); } throw Error('Timeout: ' + label); };
     const shot = async name => { await sleep(700); fs.writeFileSync(path.join(out, `20261119-smallE-${name}.png`), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64')); ev.steps.push('shot ' + name); };
     const click = sel => c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});if(!e)return false;e.click();return true})()`);
-    const P = `document.getElementById('company-w3-page')`;
-
-    // 门户 · 首次读取就停在登录页
-    await wait(`!!document.getElementById('btn-company-w3')`, 'w3 nav', 60000);
-    await click('#btn-company-w3');
-    await wait(`${P}&&${P}.querySelector('.w3p-blank[data-fail-kind="login"]')`, 'login failure page', 150000);
-    ev.loginPage = await c.eval(`(()=>{const b=${P}.querySelector('.w3p-blank');return {text:b.innerText,buttons:[...b.querySelectorAll('button')].map(x=>x.innerText)}})()`);
-    ev.overflow.failPage = await c.eval(`(()=>{const p=${P};return p.scrollHeight>p.clientHeight+1})()`);
-    await shot('01-门户-停在登录页');
-    // 能读了 → 重试
-    mode = 'ok';
-    await click('#company-w3-page .w3p-blank [data-w3="sync"]');
-    await wait(`${P}.querySelector('.w3p-row')`, 'rows after retry', 150000);
-    ev.alertHiddenAfterOk = await c.eval(`${P}.querySelector('[data-slot="alert"]').hidden`);
-    await shot('02-门户-重试后读到');
-    // 再失败 → 旧数据上方横幅
-    mode = 'login';
-    await click('#company-w3-page .w3p-head [data-w3="sync"]');
-    await wait(`!${P}.querySelector('[data-slot="alert"]').hidden`, 'alert banner', 150000);
-    ev.alert = await c.eval(`(()=>{const a=${P}.querySelector('[data-slot="alert"]');return {text:a.innerText,buttons:[...a.querySelectorAll('button')].map(x=>x.innerText)}})()`);
-    ev.rowsKept = await c.eval(`${P}.querySelectorAll('.w3p-row').length`);
-    ev.overflow.alert = await c.eval(`(()=>{const p=${P};const b=p.querySelector('.w3p-body');return {page:p.scrollHeight>p.clientHeight+1,body:b.scrollHeight>b.clientHeight+1}})()`);
-    await shot('03-门户-旧数据加失败横幅');
-    await click('#company-w3-page [data-slot="alert"] [data-w3="feedback"]');
-    await sleep(1500);
-    ev.feedbackDesc = await c.eval(`(()=>{const t=[...document.querySelectorAll('textarea')].find(x=>x.offsetParent&&/门户读取不到/.test(x.value));return t?t.value:null})()`);
-    await shot('04-门户-一键反馈带原因');
-    const logFile = path.join(data, 'logs', 'company-w3.log');
-    ev.logFile = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l)).map(x => ({ ok: x.ok, kind: x.kind, finalHost: x.finalHost, loginCopy: x.loginCopy })) : null;
-    await c.eval(`[...document.querySelectorAll('button')].filter(b=>b.offsetParent&&/^(取消|关闭|×)$/.test(b.innerText.trim())).forEach(b=>b.click())`);
+    // 门户一节（2026-11-19 门户页的失败页、重试、横幅、一键反馈）随门户页 2026-12-10 删除；助理页门户组见 tests/e2e-20261210-portal-status-cdp.js。
 
     // 会议室开关
     ev.roomsInList = await c.eval(`window.__optionalFeatures.refresh().then(l=>l.find(f=>f.id==='rooms')||null)`);

@@ -238,6 +238,8 @@ class Profile extends EventEmitter {
     this.emit('changed');
     return s.backfill;
   }
+  // 只算「亲自用过」、不加经验的使用动作（2026-12-10：终端里直接打字），社区「在用」和作息位据此记。
+  noteUse(type) { this.emit('used', String(type || 'other')); }
   setTokens(total) { const n = Math.max(0, Number(total) || 0); if (n !== this.state.tokens) { this.state.tokens = n; this.settle(); this.touch(); } }
   setIdentity(identity) { this.state.identity = identity || null; this.touch(); this.emit('changed'); }
   setNickname(name) { this.state.nickname = String(name || '').trim().slice(0, 20); this.touch(); this.emit('changed'); }

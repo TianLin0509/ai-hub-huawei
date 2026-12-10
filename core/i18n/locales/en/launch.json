@@ -80,7 +80,7 @@
   "开着时每天在后台打开一次考勤页（隐藏窗口，取不到时用无头 Edge），当天取到就不再访问": "When on: opens the attendance page once a day in the background (hidden window, falls back to headless Edge); stops once today's data is fetched",
   "门户待办": "Portal to-dos",
   "读公司门户首页上自己的待办、提的申请和公司文件；新待办、拖了很久的待办和卡住的申请会提醒": "Reads your to-dos, submitted requests and company documents from the company portal home page; alerts on new, long-overdue to-dos and stuck requests",
-  "开着时每天早上 6 点后在后台用无头 Edge 打开一次门户首页（约 10 秒、不弹窗），当天取到就不再访问；页面上可随时手动刷新": "When on: opens the portal home page once a day after 6 AM with headless Edge in the background (about 10 s, no pop-ups); stops once today's data is fetched. You can refresh manually on the page anytime",
+  "开着时每天早上 6 点后在后台用无头 Edge 打开一次门户首页（约 10 秒、不弹窗），当天取到就不再访问；在助理页总览的「待办」里查看": "When on: opens the portal home page once a day after 6 AM with headless Edge in the background (about 10 s, no pop-ups); stops once today's data is fetched. View them under To-dos in the Assistant overview",
   "会议室": "Meeting rooms",
   "按你的规则每天放号时自动抢订会议室，结果和快开会了由桌宠或通知卡提醒": "Automatically books meeting rooms by your rules when slots open each day; results and upcoming meetings are shown by the desktop pet or notification cards",
   "开着时每 15 秒看一次抢订结果；打开过会议室页后，后台常驻一个会议室组件进程（约几十到一百多 MB 内存）": "When on: checks booking results every 15 s; after you open the Meeting rooms page, a meeting room component process stays in the background (tens to over a hundred MB of memory)",
@@ -1148,5 +1148,7 @@
   "部门通知": "Department notice",
   "只有一串 Key": "Key only",
   "环境变量": "Environment variables",
-  "curl 命令": "curl command"
+  "curl 命令": "curl command",
+  "群聊页面没加载出来：{0}": "The group chat page didn't load: {0}",
+  "群聊页面没加载出来": "The group chat page didn't load"
 }

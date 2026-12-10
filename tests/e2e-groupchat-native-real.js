@@ -268,7 +268,7 @@ async function bootHub(tag) {
     catch (error) { if (i >= 8) throw error; await sleep(3000); }
   }
   await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await until('typeof sessions !== "undefined" && typeof selectSession === "function" && !!window.MeetingRoom', '界面加载', 120000);
+  await until('typeof sessions !== "undefined" && typeof selectSession === "function" && (window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(()=>{}), false))', '界面加载', 120000);
   report.hubVersion = await c.eval(`require('../package.json').version`).catch(() => null);
   log('Hub 起来了 ' + tag, { pid: hub.pid, version: report.hubVersion, boot: bootN });
   await sleep(3000);

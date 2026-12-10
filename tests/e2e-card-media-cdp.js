@@ -202,7 +202,7 @@ async function main() {
 
     // 群聊会议室：用会议室真实的 Markdown 渲染，内嵌 data: 图片仍是可点开的缩略图按钮，点了能看图。
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
-    const meeting = await c.eval(`(() => { if (typeof window.__mrRenderMarkdown !== 'function') return { missing: true };
+    const meeting = await c.eval(`(async () => { await window.__hubEnsureMeetingRoom?.(); if (typeof window.__mrRenderMarkdown !== 'function') return { missing: true };
       const box = document.createElement('div'); box.id = 'mr-image-test'; box.style.cssText = 'position:fixed;left:20px;top:20px;z-index:2147483001;background:#fff;padding:8px';
       box.innerHTML = window.__mrRenderMarkdown('会议室里的图：![流程图](${png})'); document.body.append(box);
       const b = box.querySelector('button.conversation-image-thumb[data-action="card-open-image"]');

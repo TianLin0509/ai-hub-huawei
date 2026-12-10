@@ -707,5 +707,7 @@
   "这段没有可导出的文字": "There is no text to export here",
   "这里不支持保存文件": "Saving files isn't supported here",
   "已导出到": "Exported to",
-  "导出中…": "Exporting…"
+  "导出中…": "Exporting…",
+  "上报部门（只用于全站汇总）": "Report department (site-wide totals only)",
+  "默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。": "On by default. Reads the department name from your corporate domain account and uses it only for per-department counts in Community \"Site activity\"; it is never shown next to your name. Nothing is reported if you are not on the corporate domain. Offline mode sends nothing."
 }

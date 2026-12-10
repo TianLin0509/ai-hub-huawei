@@ -6069,8 +6069,27 @@ require('./main/ipc/hub-accounts-handlers').registerHubAccountsIpc(ipcMain, hubA
 // accounts need the person.
 hubAccountsService.startAuto({ onAttention: count => sendToRenderer('hub-accounts:attention', count) });
 
-require('./main/ipc/voice-input-handlers').registerVoiceInputIpc(ipcMain, {
+// 全桌面按住说话（2026-12-10）：默认关；关着时不建控制器、不起键盘助手、不挂定时器。打开后才按需创建。
+let globalVoice = null;
+function ensureGlobalVoice() {
+  if (globalVoice) return globalVoice;
+  const { BrowserWindow: BW, screen: scr, clipboard: cb } = require('electron');
+  globalVoice = require('./main/global-voice-controller').createGlobalVoice({
+    BrowserWindow: BW, screen: scr, ipcMain, clipboard: cb, keepHidden: keepIsolatedE2EWindowHidden() && process.env.AI_HUB_GLOBAL_VOICE_SHOW_BAR !== '1',
+    showHub: () => focusPrimaryWindow(), testInjected: keepIsolatedE2EWindowHidden() && process.env.AI_HUB_GLOBAL_VOICE_TEST_KEYS === '1', logger: console,
+  });
+  return globalVoice;
+}
+function applyGlobalVoice(prefs, opts) {
+  if (prefs?.enabled) return ensureGlobalVoice().apply(prefs, opts);
+  // 关掉：结束助手、销毁浮条、移除监听，控制器整个丢掉（关着时与从没开过一样）
+  if (globalVoice) { globalVoice.dispose(); globalVoice = null; }
+  return { enabled: false, hotkey: prefs?.hotkey || 'rctrl', helper: 'off', error: '' };
+}
+const voiceInputIpc = require('./main/ipc/voice-input-handlers').registerVoiceInputIpc(ipcMain, {
   app, safeStorage: require('electron').safeStorage,
+  onGlobalPrefs: prefs => applyGlobalVoice(prefs, { fromUser: true }),
+  globalStatus: () => (globalVoice ? globalVoice.status() : null),
   // 语音「动态背景」：当前会话聊天记录 md 的末尾（昨日之我的数据源），只给本地识别模型
   getRecentContext: async hubSessionId => {
     if (!hubSessionId || typeof sessionSearchService?.transcriptFor !== 'function') return '';
@@ -6081,6 +6100,24 @@ require('./main/ipc/voice-input-handlers').registerVoiceInputIpc(ipcMain, {
   // 只回内存；w3 退出登录时清掉语音的内存会话。
   getW3Cookies: async ({ endpoints } = {}) => (w3LoginCenter ? require('./core/voice-wenote').w3PageCookies(w3LoginCenter, endpoints) : []),
 });
+// 上次开着全局语音：Hub 启动 8 秒后再起键盘助手（不拖慢启动）；关着的什么都不做
+app.whenReady().then(() => {
+  const t = setTimeout(() => { try { if (voiceInputIpc?.globalPrefs().enabled) applyGlobalVoice(voiceInputIpc.globalPrefs()); } catch (error) { console.warn('[global-voice] 启动失败：', error.message); } }, 8000);
+  t.unref?.();
+});
+app.on('will-quit', () => { try { globalVoice?.dispose({ force: true }); } catch { /* 已收尾 */ } });
+// 隔离测试专用：读全局语音状态、不经键盘直接驱动按下 / 松开。生产实例不注册。
+if (keepIsolatedE2EWindowHidden()) {
+  ipcMain.handle('global-voice-e2e', async (_event, req = {}) => {
+    if (req.op === 'apply') return applyGlobalVoice(req.prefs, { fromUser: !!req.fromUser });
+    if (!globalVoice) return { controller: false };
+    if (req.op === 'down') globalVoice._test.down(req.info || { hwnd: '1', pid: -1 });
+    else if (req.op === 'up') globalVoice._test.up();
+    else if (req.op === 'other') globalVoice._test.other();
+    else if (req.op === 'action') globalVoice._test.action(req.action);
+    return { controller: true, ...globalVoice.state() };
+  });
+}
 // 不论语音是经本机免密还是浏览器兜底登上的，点「退出 w3 登录」都清掉语音的内存会话与 Cookie
 w3LoginCenter?.on('logout', () => { try { require('./core/voice-wenote').forgetShared(); } catch { /* 语音模块未加载 */ } });
 require('./main/ipc/prompt-polish-handlers').registerPromptPolishIpc(ipcMain, { getConfig: getHubConfig, runCompanyAi });
@@ -7275,6 +7312,8 @@ async function runFinalShutdownCleanup() {
     try { action(); }
     catch (error) { errors.push({ label, message: error && error.message ? error.message : String(error) }); }
   };
+  // 全桌面语音：立即结束键盘助手（卸钩子）并销毁浮条，不等 Electron 退出时的 will-quit
+  capture('global-voice', () => globalVoice?.dispose({ force: true }));
   const captureAsync = async (label, action) => {
     try { await action(); }
     catch (error) { errors.push({ label, message: error && error.message ? error.message : String(error) }); }
@@ -7447,7 +7486,7 @@ async function closeWindowsForShutdown(timeoutMs = 5000) {
   // Desktop overlays have no unsaved content and are owned by their existing
   // final cleanup. Closing a pet early would leave it started without a window
   // if a content window subsequently refuses to quit.
-  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.()]);
+  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.(), globalVoice?.getWindow?.()]);
   const windows = BrowserWindow.getAllWindows().filter(win => !overlays.has(win))
     .sort((a, b) => Number(a === mainWindow) - Number(b === mainWindow));
   for (const win of windows) {

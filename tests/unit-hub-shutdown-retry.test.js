@@ -58,6 +58,7 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     app, BrowserWindow: { getAllWindows: () => windows.filter(w => !w.isDestroyed()) },
     mainWindow: main,
     shutdownDrainState: 'idle', shutdownDrainPromise: null,
+    globalVoice: null, // 全桌面语音默认关（没有控制器）
     finalShutdownCleanupDone: false,
     trayController: { markQuitting() {}, interceptClose() { return false; } },
     global: { __deliveryEngine: delivery },

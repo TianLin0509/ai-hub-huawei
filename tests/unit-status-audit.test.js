@@ -61,7 +61,7 @@ test('renderer reports the displayed truth every minute; main only records', () 
   const renderer = read('renderer/renderer.js');
   const fn = renderer.slice(renderer.indexOf('async function auditSessionStatus('), renderer.indexOf('// Even fully idle sessions age'));
   assert.match(fn, /shown: truth\.state, source: truth\.source/);
-  assert.match(fn, /setInterval\(auditSessionStatus, 60 \* 1000\)/);
+  assert.match(fn, /visibleInterval\(auditSessionStatus, 60 \* 1000/);
   assert.match(fn, /lowOverheadStore\.isEnabled\(\)/, '低开销模式下不对账');
   assert.match(read('main.js'), /ipcMain\.handle\('session:status-audit'/);
 });

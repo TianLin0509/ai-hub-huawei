@@ -304,30 +304,43 @@
     void refresh();
     // 把界面上判断为「在跑」的会话报给主进程（代写只对在跑的会话做）。和会话列表绿圈用同一个判断。
     const { getSessionRuntimeTruth } = require('../core/session-runtime-truth.js');
-    let lastRunning = '', lastSentAt = 0;
-    setInterval(() => {
+    let lastRunning = '', lastSentAt = 0, keepAlive = null;
+    // 看得见时每 3 秒报一次；另外侧栏每次重画（会话状态有变化）时 renderer.js 调 __progressReportRunning，
+    // 所以窗口隐藏时「在跑」集合一变也会立刻报（包5 返工#6）。主进程只认 30 秒内的报告，过期就退回自己的判断——
+    // 那会把靠界面解析钩子判断运行态的老式终端会话误判成没在跑。所以隐藏时只要还有会话在跑，就留一个 15 秒的保活（离 30 秒过期线留一半余量）；
+    // 一个都没在跑就不留任何定时器。
+    const KEEPALIVE_MS = 15000;
+    function reportRunning() {
       let ids = [];
       try { if (typeof sessions !== 'undefined') ids = [...sessions.values()].filter(s => getSessionRuntimeTruth(s, { now: Date.now() }).state === 'running').map(s => s.id).sort(); } catch {}
       const key = ids.join(',');
       if (key !== lastRunning || Date.now() - lastSentAt > 10000) { lastRunning = key; lastSentAt = Date.now(); ipcRenderer.send('progress-cards:running', ids); }
-    }, 3000);
-    // 切换会话、相对时间刷新：每 0.5 秒检查当前会话与进展条可见态，有变化才重画或上报。
-    // 窗口最小化、收托盘时不比也不画（document.hidden，见 real-visibility.js）；回来时下面立刻补画一次。
-    setInterval(() => {
+      if (document.hidden && ids.length) {
+        if (!keepAlive) keepAlive = setTimeout(() => { keepAlive = null; reportRunning(); }, KEEPALIVE_MS);
+      } else if (keepAlive) { clearTimeout(keepAlive); keepAlive = null; }
+    }
+    window.__progressReportRunning = reportRunning;
+    document.addEventListener('visibilitychange', () => { if (document.hidden) reportRunning(); });
+    // 下面三个周期任务只在窗口看得见时走（包5#1）：最小化、收托盘时定时器整个撤掉。
+    const { visibleInterval } = require('./visible-interval.js');
+    visibleInterval(reportRunning, 3000, { label: 'progress-running' });
+    // 切换会话、相对时间刷新：每 0.5 秒检查当前会话与进展条可见态，有变化才重画或上报（包4#8）。
+    // 窗口最小化、收托盘时定时器整个撤掉（document.hidden，见 real-visibility.js）；回来时下面立刻补画并上报一次。
+    visibleInterval(() => {
       if (document.hidden) return;
       if (activeId() !== shownFor) renderStrip();
       else notifyViewOpen();
-    }, 500);
+    }, 500, { runOnShow: false, label: 'progress-strip' });
     document.addEventListener('visibilitychange', () => { notifyViewOpen(); if (!document.hidden) { renderStrip(true); renderBoard(); } });
     notifyViewOpen();
     // 「几分钟前」每 30 秒刷新一次；正在进展条里点按、选字时跳过，免得丢焦点和选区。
-    setInterval(() => {
+    visibleInterval(() => {
       if (document.hidden) return;
       const sel = window.getSelection(), anchor = sel && sel.anchorNode;
       const busy = strip && (strip.contains(document.activeElement) || (anchor && strip.contains(anchor) && !sel.isCollapsed));
       if (!busy) renderStrip(true);
       renderBoard();
-    }, 30000);
+    }, 30000, { runOnShow: false, label: 'progress-ago' });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();

@@ -1673,3 +1673,18 @@ test('队友来访：补回车也过闸——第一次回车后提交条件不�
   assert.equal(result.cleared, true, '清掉了输入框残留');
   assert.ok(f.writes.some(row => row.data === '\x15'), '用 Ctrl+U 清空输入框');
 });
+
+test('#1430 P2：停止的是一条还没发出去的消息（notSent）时，不去动回合标记；真正停下一轮时才记中止', async () => {
+  for (const phase of ['paste', 'ack']) {
+    const f = stopSenderFixture({ phase });
+    const finished = [];
+    f.manager.noteAgentTurnFinished = (sid, event) => { finished.push([sid, event && event.message]); return true; };
+    const sending = f.sender.sendToPty('test', '/test-skill original body', 'codeagent', { requireReady: true });
+    while (!f.entered()) await new Promise(setImmediate);
+    const stopping = f.sender.codeAgentInputAction('test', 'stop', { branch: 'existing', rendererState: 'running' });
+    f.release();
+    const stopped = await stopping; await sending;
+    if (stopped.notSent) assert.deepEqual(finished, [], `${phase}：没发出去就没有回合可收`);
+    else assert.deepEqual(finished, [['test', 'codeagent-stop']], `${phase}：停下一轮记中止`);
+  }
+});

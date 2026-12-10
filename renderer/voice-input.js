@@ -64,6 +64,21 @@ async function showSettings(target) {
   hint.textContent = '在 Hub 里按住右 Ctrl 说话，松开结束（单独按住约 0.3 秒才开始，组合键不受影响）。';
   const check = (label) => { const wrap = document.createElement('label'); const box = document.createElement('input'); box.type = 'checkbox'; wrap.append(box, ' ' + label); habit.append(wrap); return box; };
   habit.append(habitTitle, hint);
+  // 全桌面按住说话：在任何窗口（Word、浏览器、WeLink…）按住快捷键说话，松开后文字输入到光标处
+  const globalPtt = check('在任何窗口都能按住快捷键说话，松开后文字输入到光标处（关闭时不占任何资源）');
+  globalPtt.classList.add('voice-global-ptt');
+  const globalKeyWrap = document.createElement('label'); globalKeyWrap.textContent = '全局快捷键';
+  const globalKey = document.createElement('select'); globalKey.className = 'voice-global-key';
+  for (const [v, l] of [['rctrl', '按住右 Ctrl（约 0.3 秒，组合键不受影响）'], ['ctrl+win', '按住 Ctrl+Win']]) { const o = document.createElement('option'); o.value = v; o.textContent = l; globalKey.append(o); }
+  globalKeyWrap.append(globalKey); habit.append(globalKeyWrap);
+  const globalNote = document.createElement('p'); globalNote.className = 'voice-settings-note voice-global-note'; habit.append(globalNote);
+  const showGlobal = (gv, prefs) => {
+    globalPtt.checked = !!prefs?.enabled; globalKey.value = prefs?.hotkey || 'rctrl';
+    globalKeyWrap.hidden = !globalPtt.checked;
+    const state = gv?.enabled ? ({ ready: '已就绪', starting: '启动中…', failed: `没起来：${gv.error || '键盘助手多次退出'}`, off: '未运行' }[gv.helper] || gv.helper) : '';
+    globalNote.textContent = globalPtt.checked ? `识别方式跟随上面的设置；按住时屏幕下方出现小浮条。${state ? '当前状态：' + state + '。' : '保存后生效。'}${gv?.error && gv.helper !== 'failed' ? '（' + gv.error + '）' : ''}` : '';
+  };
+  globalPtt.onchange = () => showGlobal(null, { enabled: globalPtt.checked, hotkey: globalKey.value });
   const voiceSend = check('说完最后单独说一句「发送」，自动发出（这两个字不会进消息）');
   const autoStopWrap = document.createElement('label'); autoStopWrap.textContent = '停顿后自动结束录音';
   const autoStop = document.createElement('select');
@@ -161,6 +176,7 @@ async function showSettings(target) {
     const prefs = config.prefs || {};
     voiceSend.checked = prefs.voiceSend !== false; autoStop.value = String(prefs.autoStopSec || 0);
     if (![...autoStop.options].some(o => o.value === autoStop.value)) autoStop.value = '0';
+    showGlobal(config.globalVoice, prefs.globalPtt);
     keepWarm.checked = !!prefs.keepWarm?.enabled; warmFrom.value = prefs.keepWarm?.from || '09:00'; warmTo.value = prefs.keepWarm?.to || '22:00';
     learnedNote.textContent = config.learnedCount ? `已从你的修改学会 ${config.learnedCount} 个词，已加入上面的「通用热词」（可在那里删除）。` : '识别后你在输入框里改正的词，发送时会自动学会，加入「通用热词」。';
     save.disabled = false; key.focus();
@@ -169,7 +185,7 @@ async function showSettings(target) {
     save.disabled = true;
     try {
       await ipcRenderer.invoke('voice:save-config', { project: target.project, engine: engine.value, region: region.value, workspace: workspace.value, apiKey: key.value, clearKey, profile: { terms: terms.value, context: context.value }, global: { terms: globalTerms.value, personal: personal.value },
-        prefs: { voiceSend: voiceSend.checked, autoStopSec: Number(autoStop.value), keepWarm: { enabled: keepWarm.checked, from: warmFrom.value || '09:00', to: warmTo.value || '22:00' } } });
+        prefs: { voiceSend: voiceSend.checked, autoStopSec: Number(autoStop.value), keepWarm: { enabled: keepWarm.checked, from: warmFrom.value || '09:00', to: warmTo.value || '22:00' }, globalPtt: { enabled: globalPtt.checked, hotkey: globalKey.value } } });
       dismiss();
     } catch (error) { status.textContent = cleanError(error); save.disabled = false; }
   };

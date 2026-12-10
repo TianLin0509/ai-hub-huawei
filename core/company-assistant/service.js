@@ -581,6 +581,9 @@ class CompanyAssistant {
         }
       }
     }
+    // 门户待办栏按当前门户快照现算（2026-12-10 门户页删除后，助理页里「重试」读到新数据要立刻看到，不等下一次简报）。
+    // 放在补齐人名之后：补名分支会用存盘的简报或重算的清单换掉 brief，先加门户栏会被覆盖丢失（审查 P1-4）。
+    if (brief && day === D.dayKey(this.now())) brief = B.withPortal(brief, this.portalLines());
     if (!brief || !D.ignoreMatcher(s)) return brief;
     return D.briefWithoutIgnored(brief, s, convs);
   }
@@ -1866,6 +1869,8 @@ class CompanyAssistant {
       ...(d.name === 'welink_inbox' ? { timeoutMs: 45000 } : {}), run: args => impl[d.name](args || {}) }));
   }
   // 门户待办开着时给简报的两三行；没开、没数据或出错都返回空。
+  // 门户待办条目（不依赖简报）：今天还没生成简报时，助理页「待办」的门户组照样显示刚读到的数据（审查 P1-3）。
+  portalItems() { return B.withPortal({ sections: [] }, this.portalLines()).sections[0]?.items || []; }
   portalLines() { try { return require('../company-w3/shared').portal()?.briefLines() || []; } catch { return []; } }
   finishBrief(job, text, error) {
     const day = job.day, snap = this.snapshot(day), st = this.state(), prev = this.brief(day) || {};
@@ -3620,7 +3625,7 @@ class CompanyAssistant {
       answerRoute: this.answerRoute(), interfaceRoute: this.interfaceRoute(), cliFound: !!this.cli(), cliPath: this.cli() || '', cliVersion: this.cliVersion(), cliChoice: this.cliChoice(), cliSearch: this.cliSearch || { state: 'idle' }, cliInstall: this.cliInstaller.snapshot(), cliInstallAvailable: this.cliInstaller.available(), auth, login: auth.login || snap?.login || null, loginFlow: this.loginFlow, calendarNeedsSetup: !!snap?.calendarNeedsSetup, mailSetup: snap?.mailSetup || null,
       counts: snap ? { meetings: (snap.meetings || []).length, calendar: (snap.calendar || []).length, messages: Object.values(snap.messages || {}).reduce((n, l) => n + l.length, 0), mails: (snap.mails || []).length } : null,
       refreshedAt: snap?.at || null, refreshing: !!this.refreshing, updating: snap?.updating || [], errors: snap?.errors || [], conversations, scope, nameResolution: snap?.nameResolution || null, meetingCoverage: snap?.meetingCoverage || null, calendarCoverage: snap?.calendarCoverage || null, mailCoverage: snap?.mailCoverage || null,
-      brief: this.briefView(day), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt' || c.via === 'phone-group') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
+      brief: this.briefView(day), portalItems: this.portalItems(), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt' || c.via === 'phone-group') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
       briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0) + this.lanes.pptImgtext.queue.length + (this.lanes.pptImgtext.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
       queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),

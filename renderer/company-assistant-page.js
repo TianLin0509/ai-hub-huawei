@@ -109,6 +109,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   const { queryRows, refreshNotice } = require('./company-assistant-query-status');
   const { renderMessageBody } = require('./conversation-message-view');
   let page = null, data = null, timer = null, tick = null, sending = false, gate = null, firstPaint = true, briefRunning = false;
+  // 门户待办读取状态（2026-12-10 门户页删除后搬到「待办」Tab 的门户组）：st 是 company-w3:status，w3 是 w3 登录中心状态，busy 是这页发起的读取。
+  const PT = require('./company-assistant-portal');
+  const w3ui = { st: null, w3: null, busy: null, draft: '', domainErr: '' };
+  let w3Ticker = null;
   const openCoverage = new Set();
   const esc = escHtml;
   const clock = shanghaiClock, dayOf = shanghaiDay;
@@ -229,7 +233,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     });
     // 今天栏「待办」Tab 的就地输入：回车记下（和桌宠待办同一份数据），输入中途重画不丢字。
     const todaySlot = page.querySelector('[data-slot="today"]');
-    todaySlot.addEventListener('input', e => { if (e.target.matches('[data-slot="todo-input"]')) todayUi.draft = e.target.value; });
+    PT.injectCss(document);
+    todaySlot.addEventListener('input', e => { if (e.target.matches('[data-slot="todo-input"]')) todayUi.draft = e.target.value; else if (e.target.matches('[data-w3-domain]')) { w3ui.draft = e.target.value; if (w3ui.domainErr) { w3ui.domainErr = ''; e.target.removeAttribute('aria-invalid'); e.target.closest('[data-section="portal"]')?.querySelector('[data-w3-domain-err]')?.remove(); } } });
+    // 门户缺域名时就地填：回车等于点「保存并继续」。
+    todaySlot.addEventListener('keydown', e => { if (e.target.matches('[data-w3-domain]') && e.key === 'Enter' && !e.isComposing) { e.preventDefault(); todaySlot.querySelector('[data-ca="w3p:save-domain"]')?.click(); } });
     todaySlot.addEventListener('keydown', e => {
       if (!e.target.matches('[data-slot="todo-input"]') || e.key !== 'Enter' || e.isComposing) return;
       e.preventDefault();
@@ -497,17 +504,24 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const low = m.low ? `<p class="ca-d5-lowline">另有 ${m.low} 条低优先已收起<button type="button" class="ca-link quiet" data-ca="d5low">去看</button></p>` : '';
     return html ? html + low : '';
   }
-  function d5Sec(key, title, rows, size, extra = '') {
-    if (!rows.length) return '';
+  function d5Sec(key, title, rows, size, extra = '', lead = '') {
+    if (!rows.length && !lead) return '';
     const all = todayUi.more === key, n = all ? rows.length : Math.max(1, size - todayUi.k);
     const focusIn = todayUi.focus && rows.findIndex(r => r.id === todayUi.focus);
     const shown = all || !(focusIn >= n) ? rows.slice(0, all ? rows.length : n) : rows.slice(0, n - 1).concat(rows[focusIn]);
-    return `<section class="ca-d5-card sec" data-section="${esc(key)}"><h3>${esc(title)}<em>${rows.length}</em>${extra}</h3>${shown.map(r => d5Row(r, true)).join('')}
+    return `<section class="ca-d5-card sec" data-section="${esc(key)}"><h3>${esc(title)}<em>${rows.length}</em>${extra}</h3>${lead}${shown.map(r => d5Row(r, true)).join('')}
       ${rows.length > shown.length ? `<button type="button" class="ca-d5-more" data-ca="d5more:${esc(key)}">还有 ${rows.length - shown.length} 条 ›</button>` : all && rows.length > size ? `<button type="button" class="ca-d5-more" data-ca="d5more:">收起</button>` : ''}</section>`;
   }
   const d5Fold = (key, open, label, rows) => (rows.length ? `<section class="ca-d5-card sec fold"><button type="button" class="ca-d5-fold${open ? ' on' : ''}" data-ca="d5fold:${key}">${TD.ICON.chev}<span>${esc(label)} ${rows.length}</span></button>${open ? rows.map(r => d5Row(r, true)).join('') : ''}</section>` : '');
   // 「等你回复」全部处理了之后 10 秒内的撤销条：在哪个 Tab 都看得见（栏底一行，消息 Tab 顶部再放一条）。
   const undoLine = () => (awaitingUndo ? `<span class="ca-review-line">「等你回复」已处理 ${awaitingUndo.length} 条</span><button type="button" class="ca-link quiet" data-ca="awaiting-undo">撤销</button>` : '');
+  // 门户待办组：读取失败时组首一行写原因和下一步按钮（重试、免密登录、登录 w3、缺域名就地填）；读取中显示进度；总览不放这些。
+  // 门户功能开着时这个组一直在（0 条、今天还没生成简报也在），「刷新」一直点得到（审查 P1-3）。
+  function portalSec(rows) {
+    const { head, line } = PT.portalStatus(w3ui, esc);
+    const empty = w3ui.st && !rows.length && !line ? '<div class="ca-w3-line" data-w3-state="empty">暂无门户待办</div>' : '';
+    return d5Sec('portal', '门户待办', rows, line ? 1 : 2, head, line || empty);
+  }
   function d5Tab(m) {
     const of = src => m.open.filter(r => r.src === src && !r.low);
     const focusLow = todayUi.focus && m.open.some(r => r.low && r.id === todayUi.focus);
@@ -526,7 +540,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (todayUi.tab === 'todo') {
       // 输入框的字不写进 HTML（value 由 fitToday 回填）：打字不让整栏重画，定时刷新也不抢走焦点。
       const add = data.todos ? `<div class="ca-d5-add"><span aria-hidden="true">${TD.ICON.plus}</span><input type="text" data-slot="todo-input" maxlength="80" placeholder="记一条待办，回车保存" title="可以写时间，例如「明天 9 点 交周报」" aria-label="新建待办"><button type="button" class="ca-link quiet" data-ca="todo-add"${busyBtn.has('todo-add') ? ' disabled' : ''}>${busyBtn.has('todo-add') ? '添加中…' : '添加'}</button></div>` : '';
-      return add + d5Sec('reminder', '提醒', of('reminder'), 3) + d5Sec('todo', '我的待办', of('todo'), 4) + d5Sec('commitments', '答应过的事', of('commitments'), 3) + d5Sec('portal', '门户待办', of('portal'), 2)
+      return add + d5Sec('reminder', '提醒', of('reminder'), 3) + d5Sec('todo', '我的待办', of('todo'), 4) + d5Sec('commitments', '答应过的事', of('commitments'), 3) + portalSec(of('portal'))
         + d5Fold('done', todayUi.doneOpen, '今天已完成', m.doneTodos);
     }
     return '';
@@ -564,10 +578,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   // Tab、展开状态、条数、窗口高度都没变时沿用上次的档位：定时刷新拼出同样的 HTML，setHtml 直接跳过，不重写 DOM、不抢焦点。
   function fitToday(setHtml) {
     const slot = page.querySelector('[data-slot="today"]');
-    const active = document.activeElement, typing = active?.matches?.('[data-slot="todo-input"]') && slot.contains(active);
+    const active = document.activeElement, typing = active?.matches?.('[data-slot="todo-input"], [data-w3-domain]') && slot.contains(active);
+    const typingDomain = typing && active.matches('[data-w3-domain]');
     const sel = typing ? [active.selectionStart, active.selectionEnd] : null;
     // 翻页不进签名：同一展开组各页共用同一档每页条数，翻页不跳项。
-    const sig = [todayUi.tab, todayUi.exp, todayUi.more, todayUi.pastOpen, todayUi.doneOpen, todayUi.lowOpen, window.innerHeight, isFolded(), (data.brief?.sections || []).map(s => s.items?.length).join(','), (data.notices || []).length, (data.todos?.today || []).length, !!awaitingUndo].join('|');
+    const sig = [todayUi.tab, todayUi.exp, todayUi.more, todayUi.pastOpen, todayUi.doneOpen, todayUi.lowOpen, window.innerHeight, isFolded(), (data.brief?.sections || []).map(s => s.items?.length).join(','), (data.notices || []).length, (data.todos?.today || []).length, !!awaitingUndo, w3ui.busy?.kind || '', w3ui.st?.lastResult?.at || '', w3ui.st?.lastResult?.ok, !!w3ui.st, w3ui.domainErr, (data.portalItems || []).length].join('|');
     if (sig !== todayUi.sig) { todayUi.sig = sig; todayUi.k = 0; }
     for (; todayUi.k < 6; todayUi.k++) {
       setHtml('today', todayHtml());
@@ -575,8 +590,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (!body || isFolded() || body.clientHeight === 0 || body.scrollHeight <= body.clientHeight + 1) break;
     }
     if (todayUi.k >= 6) todayUi.k = 5;
-    const input = slot.querySelector('[data-slot="todo-input"]');
-    if (input && input.value !== todayUi.draft) input.value = todayUi.draft;
+    const domainBox = slot.querySelector('[data-w3-domain]');
+    if (domainBox && domainBox.value !== w3ui.draft) domainBox.value = w3ui.draft;
+    const input = typingDomain ? domainBox : slot.querySelector('[data-slot="todo-input"]');
+    if (input && !typingDomain && input.value !== todayUi.draft) input.value = todayUi.draft;
     if (typing && input && document.activeElement !== input) { input.focus(); try { input.setSelectionRange(sel[0], sel[1]); } catch { /* 光标位置回不去不影响输入 */ } }
     if (todayUi.focus) {
       const row = [...slot.querySelectorAll('[data-row]')].find(e => e.dataset.row === todayUi.focus);
@@ -722,7 +739,54 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     jobEl.dataset.tone = cs.tone;
     page.querySelectorAll('[data-ca="refresh"]').forEach(b => { b.disabled = !!data.refreshing; });
   }
-  async function load() { data = await call('status', { page: !!page && !page.hidden && document.visibilityState === 'visible' }); render(); } // 助理页在屏幕上可见时告诉后台「在用」（最小化/收托盘不算，7 天没打开则后台取数降到 30 分钟）
+  async function loadW3() {
+    const on = window.__optionalFeatures?.get?.('w3');
+    if (on && !on.on) { w3ui.st = null; return; }
+    try { const st = await ipcRenderer.invoke('company-w3:status'); w3ui.st = st && st.ok !== false ? st : null; } catch { w3ui.st = null; }
+    if (w3ui.st) { try { w3ui.w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3ui.w3 = null; } }
+  }
+  async function load() { data = await call('status', { page: !!page && !page.hidden && document.visibilityState === 'visible' }); await loadW3().catch(() => {}); render(); syncW3Ticker(); } // 助理页在屏幕上可见时告诉后台「在用」（最小化/收托盘不算，7 天没打开则后台取数降到 30 分钟）
+  // 门户读取中：每秒更新「已用 N 秒」，不整栏重画。页面关着不计时（close() 会清掉）。
+  function syncW3Ticker() {
+    const busy = !!(page && !page.hidden && (w3ui.busy || w3ui.st?.syncing));
+    if (busy && !w3Ticker) w3Ticker = setInterval(() => {
+      page?.querySelectorAll('[data-w3-elapsed]').forEach(e => { e.textContent = `已用 ${Math.round((Date.now() - Number(e.dataset.w3Elapsed)) / 1000)} 秒`; });
+    }, 1000);
+    if (!busy && w3Ticker) { clearInterval(w3Ticker); w3Ticker = null; }
+  }
+  // 门户组的按钮：点下去立刻显示进行中，结束一定落到成功（刷新出数据）或失败（原因 + 下一步）。
+  async function w3Action(what, button) {
+    if (what === 'open') { if (w3ui.st?.url) await ipcRenderer.invoke('open-external-url', w3ui.st.url); return; }
+    if (what === 'feedback') { window.__hubFeedback?.open?.({ view: PT.FEEDBACK_VIEW, description: PT.feedbackText(w3ui.st?.lastResult || {}) }); return; }
+    if (what === 'w3login') {
+      w3ui.w3 = { ...(w3ui.w3 || {}), state: 'logging-in' }; render();
+      try { w3ui.w3 = await ipcRenderer.invoke('w3-login:login'); } catch { /* 结果以 w3-login:state 推送为准 */ }
+      render(); return;
+    }
+    if (w3ui.busy) return;
+    if (what === 'save-domain') {
+      // 先校验再存：不合法就在输入框旁就地提示，不发起读取，已填的草稿留着改（后台会把不合法的值静默存成空）。
+      const box = page.querySelector('[data-w3-domain]');
+      const v = String(box?.value || w3ui.draft || '').trim();
+      const chk = PT.checkDomain(v);
+      if (chk.error) { w3ui.draft = v; w3ui.domainErr = chk.error; render(); page.querySelector('[data-w3-domain]')?.focus(); return; }
+      const r = await ipcRenderer.invoke('company-w3:set-settings', { domain: chk.domain });
+      if (r && r.ok === false) { w3ui.draft = v; w3ui.domainErr = '没保存上：' + (r.error || '原因未知'); render(); return; }
+      if (r?.settings && !r.settings.domain) { w3ui.draft = v; w3ui.domainErr = '没保存上：后台没认这个域名，例如 corp.com'; render(); return; }
+      w3ui.draft = ''; w3ui.domainErr = ''; what = 'sync';
+    }
+    if (what !== 'sync' && what !== 'relogin') return;
+    w3ui.busy = { kind: what, at: Date.now() }; render(); syncW3Ticker();
+    let r = null;
+    try { r = await ipcRenderer.invoke(what === 'relogin' ? 'company-w3:login' : 'company-w3:sync'); } catch (e) { r = { ok: false, error: e.message }; }
+    w3ui.busy = null;
+    await loadW3().catch(() => {});
+    try { data = await call('status'); } catch { /* 助理状态读不到时照旧用上一份 */ }
+    render(); syncW3Ticker();
+    const last = w3ui.st?.lastResult;
+    if (last?.ok) showMessage?.(`门户已读取：待办 ${w3ui.st.todo?.length ?? 0} 条`);
+    else showMessage?.('门户没读到：' + (last ? PT.failureOf(last, w3ui.w3).title : (r?.error || '原因未知')) + '，原因和下一步写在「待办」的门户组里');
+  }
 
   async function send(text) {
     const q = String(text || '').trim();
@@ -817,6 +881,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const input = page.querySelector('[data-slot="form"] textarea');
     const [verb, arg] = name.split(/:(.*)/s);
     if (verb === 'chip') return useChip(data.chips[Number(arg)]);
+    if (verb === 'w3p') return w3Action(arg, button);
     if (verb === 'save-chip') {
       const text = input.value.trim(); if (!text) { showMessage?.('先在输入框里写好要存的问题'); return; }
       const label = text.replace(/\s+/g, ' ').slice(0, 10);
@@ -894,8 +959,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       await load(); return;
     }
     if (verb === 'source' && String(arg).startsWith('w3:')) {
-      const w3 = document.getElementById('btn-company-w3');
-      if (w3) w3.click(); else showMessage?.('门户页没有开启：到「选项 → 可选功能」打开「门户待办」后再点');
+      // 门户页 2026-12-10 删除：门户待办只在这里显示，点出处直接在浏览器打开门户首页去处理。
+      let url = '';
+      try { url = String((await ipcRenderer.invoke('company-w3:status'))?.url || ''); } catch (_) {}
+      if (url) await ipcRenderer.invoke('open-external-url', url);
+      else showMessage?.('门户待办没有开启：到「选项 → 可选功能」打开「门户待办」后再点');
       return;
     }
     if (verb === 'source' && String(arg).startsWith('olm:')) {
@@ -1441,6 +1509,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (!page || page.hidden) return;
     // 开启后才测 CodeAgent（未开启的提示层不读任何数据）；结果出来后重画输入框状态。
     void codeagentPref.refresh(ipcRenderer).then(() => { if (page && !page.hidden && data) render(); }).catch(() => {});
+    // 门户待办在这页（原门户页已删）：打开时按需确认一次 w3 登录，不放进轮询的 load()；Cookie 未过期不开浏览器，主进程另有冷却与退避。
+    if (window.__optionalFeatures?.get?.('w3')?.on !== false) void ipcRenderer.invoke('w3-login:ensure', { page: 'w3' }).catch(() => {});
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 20000);
     clearInterval(tick); tick = setInterval(tickElapsed, 1000);
     try {
@@ -1454,6 +1524,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     page.hidden = true; document.body.classList.remove('company-assistant-page-open');
     document.getElementById('btn-company-assistant')?.classList.remove('active');
     clearInterval(timer); timer = null; clearInterval(tick); tick = null; clearInterval(phoneTimer); phoneTimer = null; window.removeEventListener('resize', onResize);
+    clearInterval(w3Ticker); w3Ticker = null; // 门户读取中的秒数计时：页面关了就停，再打开时 load() 按状态重开（审查 P1）
+
   }
   nav();
   backstage.registerBackstageSource('assistant', {
@@ -1486,6 +1558,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   };
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-assistant)')) close(); });
   // 助理没开时不拉数据（每日提醒、桌宠待办改动也会发这个事件）。
+  ipcRenderer.on('company-w3:changed', () => { if (page && !page.hidden && data) void loadW3().then(async () => { try { data = await call('status'); } catch { /* 照旧 */ } render(); syncW3Ticker(); }).catch(() => {}); });
+  ipcRenderer.on('w3-login:state', (_e, st) => { if (!w3ui.st) return; w3ui.w3 = st; if (page && !page.hidden && data) render(); });
   ipcRenderer.on('company-assistant:changed', () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
   // 线路变了（改用免费模型、改选助理用的 Agent、配好 key）：页面开着才重读一次，输入框状态立刻跟上；页面关着不做事。
   for (const channel of ['feature-agents:changed', 'company-api:changed']) ipcRenderer.on(channel, () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });

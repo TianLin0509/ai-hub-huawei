@@ -338,7 +338,7 @@ test('复审 P2-1：成员全被移走后原负责人行不再挂「负责人」
   assert.doesNotMatch(h.teamUi.rowTagHtml('mid-B', h.sessions, h.meetings), /负责人|team-collapse-toggle/);
 });
 
-test('S2 会话栏：三级缩进、树上会话的图形用后端五态、折叠时 +N 取子树最要紧并带「卡住 · 决策」角标', async t => {
+test('S2 会话栏：三级缩进、树上会话的图形用后端五态、折叠时行尾取子树最要紧并带「卡住 · 决策」角标', async t => {
   const h = threeLevel(t, { extra: { sidebarS2: true } });
   await h.flushTimers();
   h.renderSessionList();
@@ -354,7 +354,7 @@ test('S2 会话栏：三级缩进、树上会话的图形用后端五态、折�
   h.renderSessionList();
   const folded = row(h.sessionListEl, 'mid-B');
   assert.equal(folded.dataset.s2State, 'decide', '折叠后图形取子树最要紧');
-  assert.match(folded.innerHTML, /s2-agg[^]*tree-rollup[^]*决策 1/, '+N 后面带角标');
+  assert.match(folded.innerHTML, /tree-rollup[^]*决策 1[^]*data-slot="decide"/, '收起后带「决策」角标，行尾写待定');
 });
 
 test('S2 悬停浮层：树上的会话带一行「五态 · 细分 · 一句话」，一句话不翻译', () => {

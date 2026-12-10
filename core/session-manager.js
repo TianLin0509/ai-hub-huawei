@@ -1030,7 +1030,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
     : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
       cwd, addDirs: [...(opts.addDirs || []), ...(Array.isArray(opts.memberMcpRoots) ? opts.memberMcpRoots : [])], fullMcp: opts.memberMcpScope === 'full' })
-    : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env });
+    // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
+    : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+      settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
   catch (error) { console.warn('[codeagent-serve] 读取 Hub 规则失败：' + error.message); }
@@ -5917,8 +5919,10 @@ ${treeKill}
     if (opts.appendSystemPromptFile && !store.isSystemPromptFile(opts.appendSystemPromptFile)) return null;
     // 组队指路（core/team-guide.js）不看规则页开关；Hub 招来的团队成员、群聊成员与自动分配任务会话不带。
     // Team guide ignores the Rules-page toggle; team members, group-chat members and auto-dispatch sessions skip it.
+    // PowerPoint 底线（core/powerpoint-guard.js，2026-12-11）：所有会话都带，卡片（共享 serve）也读这同一份文件。
     const extra = require('./team-guide').joinExtras([require('./auto-dispatch-rules').autoRuleFor(purpose),
-      require('./team-guide').teamGuideFor({ kind, purpose, hubTeamMember: opts.hubTeamMember, meetingId: opts.meetingId })]);
+      require('./team-guide').teamGuideFor({ kind, purpose, hubTeamMember: opts.hubTeamMember, meetingId: opts.meetingId }),
+      require('./powerpoint-guard').promptSection()]);
     let rules = null;
     try { rules = store.injection(); }
     catch (error) { console.warn('[hub-rules] 读取规则失败：', error && error.message); }

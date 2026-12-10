@@ -716,6 +716,39 @@ function createCodehubSilentAuth({
     return { ok: false, code: 'no-credential', fallbackToEdge: true, reason: '本机暂无可用的免浏览器 CodeHub 凭据' };
   }
 
+  // 一键反馈附图（2026-12-10）：建单前逐张传到 CodeHub 上传接口（GitLab 兼容 /projects/:id/uploads），拿回 Markdown 嵌进正文。
+  async function uploadImages(fetchFn, normOrigin, pid, cred, images, signal) {
+    const IMG = require('./hub-feedback-images');
+    const lines = [];
+    const failed = [];
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i];
+      let md = '';
+      const ac = new AbortController();
+      const onAbort = () => ac.abort();
+      if (signal) { if (signal.aborted) ac.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+      const timer = setTimeout(() => ac.abort(), 15000);
+      timer.unref?.();
+      try {
+        const { body, contentType } = IMG.buildMultipart(img);
+        const res = await fetchFn(`${normOrigin}/api/v4/projects/${pid}/uploads`, {
+          method: 'POST', headers: { Accept: 'application/json', [cred.headerName]: cred.token, 'Content-Type': contentType },
+          body, redirect: 'manual', cache: 'no-store', signal: ac.signal,
+        });
+        if (res && res.ok) {
+          let json = null;
+          try { json = JSON.parse(await res.text()); } catch { /* 非 JSON */ }
+          md = IMG.uploadMarkdown(json, img.name);
+        }
+      } catch { /* 记为失败 */ } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+      }
+      if (md) lines.push(md); else failed.push(i);
+    }
+    return { lines, failed };
+  }
+
   // 免无头浏览器直连提交 Issue（严格两阶段：先只读校验凭据，再发单次 POST；POST 后任何不明结果 100% 判 uncertain）。
   async function createIssue({
     origin,
@@ -723,6 +756,7 @@ function createCodehubSilentAuth({
     title,
     description,
     labels = [],
+    images = [],
     fetchImpl: customFetch = null,
     signal = null,
     verifyTimeoutMs = DEFAULT_VERIFY_TIMEOUT_MS,
@@ -758,7 +792,15 @@ function createCodehubSilentAuth({
     const cred = resolved.cred;
     const cleanLabels = (Array.isArray(labels) ? labels : []).map(x => String(x || '').trim()).filter(Boolean).slice(0, 6);
     const endpoint = `${normOrigin}/api/v4/projects/${pid}/issues`;
-    const firstBody = { title: cleanTitle, description: String(description || '') };
+    const imgs = Array.isArray(images) ? images : [];
+    let up = { lines: [], failed: [] };
+    if (imgs.length) {
+      emit('uploading-images', { pass: 'direct', passIndex: 1, count: imgs.length });
+      up = await uploadImages(fetchFn, normOrigin, pid, cred, imgs, signal);
+    }
+    const fullDescription = String(description || '') + require('./hub-feedback-images').issueImagesSection(up.lines, up.failed.length);
+    const imageResult = imgs.length ? { imagesUploaded: up.lines.length, imagesFailed: up.failed } : {};
+    const firstBody = { title: cleanTitle, description: fullDescription };
     if (cleanLabels.length) firstBody.labels = cleanLabels.join(',');
 
     emit('writing', { pass: 'direct', passIndex: 1, source: cred.source });
@@ -769,7 +811,7 @@ function createCodehubSilentAuth({
       res = await apiRequest(fetchFn, endpoint, {
         method: 'POST',
         cred,
-        body: { title: cleanTitle, description: String(description || '') },
+        body: { title: cleanTitle, description: fullDescription },
         timeoutMs: apiTimeoutMs,
         signal,
       });
@@ -794,7 +836,7 @@ function createCodehubSilentAuth({
       if (iid > 0) {
         const webUrl = typeof res.json.web_url === 'string' ? res.json.web_url : '';
         logger.info?.(`[codehub-silent-auth] 免浏览器直连提交内源 Issue #${iid}（来源 ${cred.source}，${tookMs} ms）`);
-        return { ok: true, iid, webUrl, via: `direct-${cred.source}`, source: cred.source, status: res.status, tookMs };
+        return { ok: true, iid, webUrl, via: `direct-${cred.source}`, source: cred.source, status: res.status, tookMs, ...imageResult };
       }
     }
     if (res.ok) {

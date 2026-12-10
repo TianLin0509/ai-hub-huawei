@@ -241,7 +241,7 @@ function baseStates(sessions) {
   const sid = JSON.stringify(sessions[0].hubId);
   const pages = [
     ['home', null], ['accounts', '#btn-rail-accounts'], ['assistant', '#btn-company-assistant'], ['meeting', '#btn-company-meeting'],
-    ['ppt', '#btn-company-ppt'], ['rooms', '#btn-company-rooms'], ['attendance', '#btn-company-attendance'], ['w3', '#btn-company-w3'],
+    ['ppt', '#btn-company-ppt'], ['rooms', '#btn-company-rooms'], ['attendance', '#btn-company-attendance'],
     ['forum', '#btn-company-forum'], ['community', '#btn-community'], ['avatar', '#btn-avatar'], ['profile', '#btn-profile'],
   ];
   const states = pages.map(([name, sel]) => ({ name, open: sel ? click(sel) : 'void 0' }));

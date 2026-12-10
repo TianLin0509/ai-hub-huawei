@@ -30,6 +30,7 @@ const failureLabels = {
   answer_recovered_before_retry: '原回答已找回，已撤销未发出的重试',
   auth_required: '登录或授权已失效，请重新登录后重试',
   cli_choice_pending: '终端里有一个选择框在等人处理，这条没有发出；请点「打开 CLI」在终端里处理完，再点「重试」',
+  codex_login_required: '这位成员的 Codex 需要重新登录，这条没有发出；请点「打开 CLI」按提示登录，登录好后再点「重试」',
   send_not_sent: '这条没有发出，成员没有收到；可以点「重新发送」',
   submission_not_received: '没收到这条（终端没接收提交）：先点「打开 CLI」看一眼终端，确认没收到再点「重试」重发',
   model_confirmation_timeout: '在等你确认模型，这条没有发出：点「打开 CLI」选好模型，再点「重试」',
@@ -259,7 +260,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const hasSid = !!message.sid;
   const failureCode = String((message.failure && message.failure.code) || message.statusReason || '');
   const unknown = failureCode === 'submission_unknown';
-  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout'].includes(failureCode);
+  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'codex_login_required'].includes(failureCode);
   const notReceived = failureCode === 'submission_not_received';
   // 停下的（非重启类）：状态写原因；没有输出时正文写「停止前没有输出内容」；有半截正文时正文前标「未完成」。
   const stoppedHere = status === 'interrupted' && !isRestartInterruption(failureCode);
@@ -306,7 +307,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     if (sendStuck) exposed.push('submitAgain');
     if (readError) exposed.push('recollect');
     // 没发出去（终端在等人选择、发送时就被拒）：没有可提取的回答，不给「提取」。
-    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
+    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
     // 启动超时：给「重新发送」（主进程此时已按自检限时改回终端或放弃，重发不会和在途的这条撞车）。
     if (startupTimedOut && !retryQueued && !retryFailed && !modelRevoked && !trustedRepoRequired) exposed.push('resend');
     if (retryFailed) exposed.push(message.failure?.action === 'resume_then_retry' ? 'resumeAndRetry' : 'retryFailed');

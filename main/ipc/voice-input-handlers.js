@@ -29,7 +29,9 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
   // 公司版内网实时语音：createWenote 可替换（测试）；getW3Cookies 是外部单点 Cookie 提供器（本机 SPES5 免密不通时兜底，返回 [{name,value}]）
   createWenote = options => new (require('../../core/voice-wenote').WenoteStream)(options), getW3Cookies = null,
   // 动态背景：给定 Hub 会话 id，返回该会话最近的对话文字（只给本地模型）；main.js 注入，测试可替换
-  getRecentContext = async () => '' }) {
+  getRecentContext = async () => '',
+  // 全桌面按住说话：设置保存后通知主进程开 / 关键盘助手；view 里带上它的运行状态（未接入时为 null）
+  onGlobalPrefs = () => null, globalStatus = () => null }) {
   const dataDir = getHubDataDir();
   const usage = voiceEngine.usageLogger(dataDir);
   const filename = path.join(dataDir, 'voice-input.json');
@@ -51,7 +53,7 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
       voiceprint: { ...voiceprint.status(dataDir), available: !!getSpeaker(c), appliesTo: ['streaming', 'wenote'].includes(engine) ? 'none' : 'all' },
       keySet: engine === 'wenote' ? true : engine === 'local' ? localReady : engine === 'tokenplan' ? !!planKey : meteredKey, envKey: !c.encryptedKey && !!process.env.DASHSCOPE_API_KEY,
       profile: c.profiles?.[profileKey(project)] || { terms: '', context: '' }, global: c.global || { terms: '', personal: '' },
-      prefs: prefsOf(c), learnedCount: (c.learned || []).length };
+      prefs: prefsOf(c), learnedCount: (c.learned || []).length, globalVoice: globalStatus() };
   }
   ipcMain.handle('voice:config', (_e, project) => view(project));
   ipcMain.handle('voice:save-config', (_e, patch = {}) => {
@@ -73,10 +75,11 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
     if (project.length > 1000 || ['__proto__', 'constructor', 'prototype'].includes(project)) throw new Error('项目标识无效');
     c.profiles = { ...c.profiles, [project]: normalizeProfile(patch.profile) };
     if (patch.global !== undefined) c.global = voiceText.normalizeGlobal(patch.global);
-    if (patch.prefs !== undefined) c.prefs = normalizePrefs(patch.prefs);
+    if (patch.prefs !== undefined) c.prefs = normalizePrefs({ globalPtt: c.prefs?.globalPtt, ...patch.prefs }); // 旧界面不带全局语音项时保留原值
     fs.mkdirSync(path.dirname(filename), { recursive: true });
     fs.writeFileSync(`${filename}.tmp`, JSON.stringify(c, null, 2), 'utf8');
     fs.renameSync(`${filename}.tmp`, filename);
+    if (patch.prefs !== undefined) { try { onGlobalPrefs(c.prefs.globalPtt); } catch (error) { console.warn('[voice] 全局语音开关应用失败：', error.message); } }
     return view(patch.project);
   });
   function owned(event, id) {
@@ -91,7 +94,7 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
   ipcMain.handle('voice:start', async (event, request = {}) => {
     if (!/^[a-zA-Z0-9-]{16,80}$/.test(request.id || '')) throw new Error('录音标识无效');
     const sender = event.sender;
-    if (streams.has(sender.id)) throw new Error('已有录音正在进行');
+    if (streams.size) throw new Error(streams.has(sender.id) ? '已有录音正在进行' : '另一处正在录音（Hub 输入框或全局语音），请先结束那一段'); // 同一时间只录一段：Hub 窗口与全局语音浮条不同时抢麦、不撞同一个内网语音附件
     const c = read();
     const { engine, planKey, localReady } = voiceEngine.resolveEngine(c, dataDir);
     let apiKey = process.env.DASHSCOPE_API_KEY || '';
@@ -126,6 +129,9 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
     if (engine === 'local') {
       const dynamic = await Promise.race([getRecentContext(request.sessionId).catch(() => ''), new Promise(r => setTimeout(() => r(''), 400))]);
       background = voiceText.localBackground(projectProfile, c.global, dynamic);
+      // 等背景的这一小会儿里窗口可能关了、或别处开始录音：再查一次，免得死窗口占住全局录音锁
+      if (sender.isDestroyed()) throw new Error('录音窗口已关闭');
+      if (streams.size) throw new Error('另一处正在录音（Hub 输入框或全局语音），请先结束那一段');
     }
     // 声纹过滤只作用于分段识别（本地 / Token Plan）；按量流式逐字出，无法按段剔除。
     const vpProfile = ['streaming', 'wenote'].includes(engine) ? null : voiceprint.active(dataDir);
@@ -233,13 +239,20 @@ function registerVoiceInputIpc(ipcMain, { safeStorage, app, createStream = optio
   }, envStartDelayMs);
   warmEnv.unref?.();
   void require('../../core/voice-vad').load(); // 说话检测（断句更稳）；缺文件时自动退回按音量判断
+  return { globalPrefs: () => { try { return prefsOf(read()).globalPtt; } catch { return globalPttOf(); } } };
 }
 
-// 使用偏好：说「发送」自动发出（默认开）、停顿自动结束（秒，0=关）、工作时段常驻显卡（默认关）
+// 使用偏好：说「发送」自动发出（默认开）、停顿自动结束（秒，0=关）、工作时段常驻显卡（默认关）、
+// 全桌面按住说话（默认关；热键 rctrl=按住右 Ctrl，ctrl+win=按住 Ctrl+Win）
+const GLOBAL_HOTKEYS = ['rctrl', 'ctrl+win'];
+function globalPttOf(p = {}) {
+  return { enabled: !!p?.enabled, hotkey: GLOBAL_HOTKEYS.includes(p?.hotkey) ? p.hotkey : 'rctrl' };
+}
 function prefsOf(c = {}) {
   const p = c.prefs || {};
   return { voiceSend: p.voiceSend !== false, autoStopSec: Number(p.autoStopSec) || 0,
-    keepWarm: { enabled: !!p.keepWarm?.enabled, from: p.keepWarm?.from || '09:00', to: p.keepWarm?.to || '22:00' } };
+    keepWarm: { enabled: !!p.keepWarm?.enabled, from: p.keepWarm?.from || '09:00', to: p.keepWarm?.to || '22:00' },
+    globalPtt: globalPttOf(p.globalPtt) };
 }
 function normalizePrefs(p = {}) {
   const time = v => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : null);
@@ -247,7 +260,8 @@ function normalizePrefs(p = {}) {
   if (autoStopSec && (autoStopSec < 1 || autoStopSec > 10)) throw new Error('停顿自动结束需在 1～10 秒之间');
   const from = time(p.keepWarm?.from ?? '09:00'), to = time(p.keepWarm?.to ?? '22:00');
   if (!from || !to) throw new Error('常驻时段格式应为 HH:MM');
-  return { voiceSend: p.voiceSend !== false, autoStopSec, keepWarm: { enabled: !!p.keepWarm?.enabled, from, to } };
+  if (p.globalPtt?.hotkey !== undefined && !GLOBAL_HOTKEYS.includes(p.globalPtt.hotkey)) throw new Error('全局语音快捷键无效');
+  return { voiceSend: p.voiceSend !== false, autoStopSec, keepWarm: { enabled: !!p.keepWarm?.enabled, from, to }, globalPtt: globalPttOf(p.globalPtt) };
 }
 // 当前时刻是否在常驻时段内（支持跨午夜，如 22:00～02:00）
 function inWindow(w, now = new Date()) {
@@ -256,4 +270,4 @@ function inWindow(w, now = new Date()) {
   const t = now.getHours() * 60 + now.getMinutes(), a = m(w.from), b = m(w.to);
   return a <= b ? t >= a && t < b : t >= a || t < b;
 }
-module.exports = { registerVoiceInputIpc, prefsOf, normalizePrefs, inWindow };
+module.exports = { registerVoiceInputIpc, prefsOf, normalizePrefs, inWindow, globalPttOf };

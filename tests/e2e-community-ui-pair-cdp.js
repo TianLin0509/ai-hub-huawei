@@ -113,7 +113,8 @@ async function main() {
 
     // 收件机视角
     await openTab(host, '.cmy-host');
-    const hv = await host.eval(`(()=>({trend:!!document.querySelector('#community-page .cmy-trend-svg'),versions:document.querySelectorAll('#community-page .cmy-vbar').length,status:document.querySelector('#community-page .cmy-hoststat')?.textContent.replace(/\\s+/g,' ').trim(),hasPeer:document.getElementById('community-page').textContent.includes(${JSON.stringify(pv.me || '?')}),stats:[...document.querySelectorAll('#community-page .cmy-v')].map(e=>e.textContent)}))()`);
+    // 同事在上一步改了昵称，心跳 4 秒一次，收件机此时可能已显示新昵称：新旧任一出现都算收到。
+    const hv = await host.eval(`(()=>({trend:!!document.querySelector('#community-page .cmy-trend-svg'),versions:document.querySelectorAll('#community-page .cmy-vbar').length,status:document.querySelector('#community-page .cmy-hoststat')?.textContent.replace(/\\s+/g,' ').trim(),hasPeer:[${JSON.stringify(pv.me || "?")},"联调柴犬"].some(n=>document.getElementById("community-page").textContent.includes(n)),stats:[...document.querySelectorAll('#community-page .cmy-v')].map(e=>e.textContent)}))()`);
     report.hostView = hv;
     expect(hv.trend && hv.versions >= 1 && /收件机状态/.test(hv.status || ''), '收件机视角缺趋势、版本或状态');
     expect(hv.hasPeer, '收件机视角榜单里没有同事（' + pv.me + '）');

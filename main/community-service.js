@@ -20,7 +20,8 @@ function createLivePrefsStore(file, now = Date.now) {
   let state = null;
   // 2026-12-10 按需降开销（包3#1/#2）：新装与从未用过社区状态/招呼的升级用户（live-prefs.json 不存在）默认不开启自动状态分享、不弹招呼卡（仅侧栏红点）；
   // 已存在 live-prefs.json 的老用户沿用其盘上设置（缺少布尔字段时视作旧版默认 true）。
-  const defaults = () => ({ shareStatus: false, receiveGreets: false, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
+  // shareDept（2026-12-10）：「上报部门（只用于全站汇总）」，默认开（只在社区开着时随心跳带）。
+  const defaults = () => ({ shareStatus: false, receiveGreets: false, shareDept: true, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
   function load() {
     if (state) return state;
     try {
@@ -30,6 +31,7 @@ function createLivePrefsStore(file, now = Date.now) {
       state = {
         shareStatus: raw && typeof raw.shareStatus === 'boolean' ? raw.shareStatus : true,
         receiveGreets: raw && typeof raw.receiveGreets === 'boolean' ? raw.receiveGreets : true,
+        shareDept: raw && typeof raw.shareDept === 'boolean' ? raw.shareDept : true,
         manualStatus: ms && until > now() ? ms : '',
         manualStatusUntil: ms && until > now() ? until : 0,
         seenGreetIds: Array.isArray(raw && raw.seenGreetIds) ? raw.seenGreetIds.filter(x => typeof x === 'string').slice(-SEEN_GREETS_MAX) : [],
@@ -53,12 +55,13 @@ function createLivePrefsStore(file, now = Date.now) {
     get: () => {
       const s = load();
       const manual = activeManual();
-      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, manualStatus: manual };
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, manualStatus: manual };
     },
     set(patch = {}) {
       const s = load();
       if (typeof patch.shareStatus === 'boolean') s.shareStatus = patch.shareStatus;
       if (typeof patch.receiveGreets === 'boolean') s.receiveGreets = patch.receiveGreets;
+      if (typeof patch.shareDept === 'boolean') s.shareDept = patch.shareDept;
       if (typeof patch.manualStatus === 'string') {
         const next = patch.manualStatus.trim();
         if (!next) {
@@ -70,7 +73,7 @@ function createLivePrefsStore(file, now = Date.now) {
         }
       }
       save();
-      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, manualStatus: activeManual() };
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, manualStatus: activeManual() };
     },
     isSeen: id => load().seenGreetIds.includes(String(id || '')),
     markSeen(ids = []) {
@@ -150,6 +153,7 @@ function createDiagCounter(file, now) {
 function createCommunityService({ dataDir, edition, version, profileController, receiverAddress, isEnabled, setEnabledFlag, getHost = () => null,
   onHostPaused = () => {},
   getLiveStatus = null,
+  deptProbe = null,
   onLiveStatusChange = null,
   onGreetNotice = null,
   fgAppWatch = null,
@@ -163,6 +167,16 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   let iid = '';
   const diag = createDiagCounter(path.join(dataDir, 'community', 'diag-counts.json'), now);
   const livePrefs = createLivePrefsStore(path.join(dataDir, 'community', 'live-prefs.json'), now);
+  // 部门（2026-12-10）：域账号里的 department，每天最多查一次；社区关着或「上报部门」关着时不查也不带。
+  const dept = deptProbe || require('../core/community/department').createDepartmentProbe({ file: path.join(dataDir, 'community', 'department.json'), now, logger });
+  // 「上报部门」每次都读盘上的最新值（复审 P2-1：多开窗口时在别的窗口关掉也立刻生效）。
+  const shareDeptNow = () => { try { const raw = JSON.parse(fs.readFileSync(path.join(dataDir, 'community', 'live-prefs.json'), 'utf8')); return raw && raw.shareDept === false ? false : livePrefs.get().shareDept !== false; } catch { return livePrefs.get().shareDept !== false; } };
+  const deptWanted = () => !!(edition && isEnabled() && shareDeptNow());
+  const deptNow = () => { if (!deptWanted()) return ''; try { return dept.get() || ''; } catch { return ''; } };
+  const usageNow = c => { try { return typeof c.usageHours === 'function' ? c.usageHours() : null; } catch { return null; } };
+  // 零开销红线（2026-12-11）：作息只在社区开着时记（关着不记内存、不写文件）。
+  const gateUsage = () => { try { pc()?.setUsageGate?.(() => !!(edition && isEnabled())); } catch { /* 个人页还没准备好，下次再接 */ } };
+  gateUsage();
   const installId = () => iid || (iid = ensureInstallId(dataDir));
   const smoother = createStatusSmoother({ confirmSamples: 2 });
   const rawAutoLiveInfo = () => {
@@ -207,11 +221,14 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   const onboardingNow = c => {
     try { const o = require('../core/onboarding'); return o.pulseFields({ state: o.readState(dataDir), features: c.profile.state.features || {} }); } catch { return null; }
   };
-  const payload = () => {
+  // withDept：只有真要发出去的心跳才取部门（取部门可能触发当天第一次 AD 查询）；设置页读昵称等不触发（零开销红线）。
+  const payload = ({ withDept = false } = {}) => {
     const c = pc();
     if (!c) return null;
+    gateUsage();
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
-      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c) });
+      lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c),
+      usage: usageNow(c), dept: withDept ? deptNow() : '' });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {
@@ -278,11 +295,13 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       logger,
     })
     : null;
-  const client = createCommunityClient({ receiverAddress: edition ? receiverAddress : null, buildPayload: payload, isEnabled, host, fetchImpl, logger, now,
+  const client = createCommunityClient({ receiverAddress: edition ? receiverAddress : null, buildPayload: () => payload({ withDept: true }), isEnabled, host, fetchImpl, logger, now,
     readBlackboard: clientOptions.readBlackboard !== undefined ? clientOptions.readBlackboard : defaultBlackboard,
     webhookUplink: clientOptions.webhookUplink !== undefined ? clientOptions.webhookUplink : webhookUplink,
     cloudDocUplink: clientOptions.cloudDocUplink !== undefined ? clientOptions.cloudDocUplink : cloudDocUplink,
     onGreets: handleIncomingGreets,
+    // 带着前一天作息（yh）的心跳被收下：之后当天不再带。
+    onPulseSent: p => { try { if (p && p.yh) pc()?.ackYesterday?.(p.yh.d); } catch { /* 下次再带 */ } },
     cacheFile: path.join(dataDir, 'community', 'board-cache.json'), onSummary: emit, ...clientOptions });
 
   // 收件机收到别人的心跳：在线数可能变了，最多每分钟推一次（1000 台每小时各一次也只是每分钟一条）。
@@ -307,7 +326,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const autoInfo = autoLiveInfo();
     return { ok: true, enabled: !!isEnabled(), available: !!edition, isHost, hostPaused: isHost ? h.store.readSettings().paused : false,
       nickname: cleanNick(pc()?.profile.state.nickname || ''), autoNick: auto, nick: auto,
-      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, myStatus: currentLiveStatus(),
+      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, shareDept: lp.shareDept !== false, myStatus: currentLiveStatus(),
       autoStatus: autoInfo.status, autoReason: autoInfo.reason };
   }
   const outside = () => ({ ok: true, state: 'outside', note: '仅在公司内网可用', isHost: false, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] },
@@ -373,8 +392,14 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       return { ok: true, unseenCount };
     },
     'set-live-prefs': (req = {}) => {
+      const before = livePrefs.get().shareDept !== false;
       const next = livePrefs.set(req || {});
       syncLiveWatch();
+      // 关掉「上报部门」：立即补发一次心跳（不带部门），收件机随即清掉旧部门；绿区再加急同步一次（复审 P2-1）。
+      if (before && next.shareDept === false && edition && isEnabled()) {
+        try { client.pulseNow?.(); } catch { /* 下一次心跳照样不带 */ }
+        if (typeof client.nudgeUplink === 'function') void client.nudgeUplink().catch(() => {});
+      }
       const autoInfo = autoLiveInfo();
       const mySt = currentLiveStatus();
       if (edition && isEnabled() && typeof client.sendStatus === 'function') {
@@ -519,6 +544,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   function start() {
     started = true;
     if (edition && isEnabled()) {
+      gateUsage();
       client.start();
     }
     syncLiveWatch();
@@ -531,6 +557,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       clearPageGrace();
       client.stop();
       fgAppWatch?.stop?.();
+      try { dept.stop?.(); } catch { /* 查询已结束 */ }
       if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
       if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
     },

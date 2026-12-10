@@ -16,6 +16,9 @@ from datetime import datetime, timedelta
 from . import config as C, post, welink
 from . import hub_control_base as base
 
+# 与 jobs.WEEKDAY_SLOT_KEYS 一致；这里不在加载时引入 jobs（它会带上浏览器引擎）。
+WEEKDAY_SLOT_KEYS = ('开始时间', '时长小时', '时长分钟')
+
 # 提前天数范围：与 Hub 的 core/company-assistant/room-schedule.js MIN_DAYS / MAX_DAYS 一致（单测核对）。
 # 上限经 status 的 advanceDaysMax 报给 Hub，Hub 据此判断这版组件能抢多少天后的会议室。
 ADVANCE_DAYS_MIN, ADVANCE_DAYS_MAX = 1, 120
@@ -63,7 +66,45 @@ def install_advance_days(window):
     return delta
 
 
+def validate_weekday_slots(value):
+    """「分日时段」：键为 '1'…'7'（周一…周日），值为该星期单独的开始时间与时长；空 {} 表示全部沿用统一时段。"""
+    if not isinstance(value, dict) or len(value) > 7:
+        raise ValueError('分日时段格式不正确')
+    out = {}
+    for day, slot in value.items():
+        if day not in ('1', '2', '3', '4', '5', '6', '7') or not isinstance(slot, dict) or set(slot) != set(WEEKDAY_SLOT_KEYS):
+            raise ValueError('分日时段格式不正确')
+        checked = base.validate_patch({k: slot[k] for k in WEEKDAY_SLOT_KEYS})
+        out[day] = checked
+    return out
+
+
+def slot_error(cfg):
+    """统一时段和每个单独设的星期都要满足：30 分钟至 12 小时，不跨天。"""
+    slots = [cfg] + list((cfg.get('分日时段') or {}).values())
+    for slot in slots:
+        duration = slot['时长小时'] * 60 + slot['时长分钟']
+        h, m = map(int, slot['开始时间'].split(':'))
+        if not 30 <= duration <= 720 or h * 60 + m + duration > 1440:
+            return '会议时长须为 30 分钟至 12 小时，结束时间不能跨天'
+    return ''
+
+
+def install_weekday_slots():
+    """会后动作按抢到那天的实际时段排提醒/释放：原界面用统一规则调 post.schedule_for，这里按结果日期换成当天时段。"""
+    original = getattr(post.schedule_for, '__wrapped__', post.schedule_for)
+
+    def schedule_for(cfg, res):
+        from .jobs import day_cfg
+        return original(day_cfg(cfg, res['date']) if res.get('date') else cfg, res)
+    schedule_for.__wrapped__ = original
+    post.schedule_for = schedule_for
+
+
 def validate_patch(patch):
+    patch = dict(patch) if isinstance(patch, dict) else patch
+    slots = patch.pop('分日时段', None) if isinstance(patch, dict) else None
+    has_slots = slots is not None
     if not isinstance(patch, dict) or set(patch) - set(base.FIELDS) - set(GROUPS):
         raise ValueError('不支持的会议室设置；目标日期按开放日加「提前天数」计算')
     basic = {k: v for k, v in patch.items() if k in base.FIELDS}
@@ -99,6 +140,8 @@ def validate_patch(patch):
             if not valid:
                 raise ValueError(key + '的值或范围不正确')
         result[group] = copy.deepcopy({k: v.strip() for k, v in values.items()} if group == '地域' else values)
+    if has_slots:
+        result['分日时段'] = validate_weekday_slots(slots)
     return result
 
 
@@ -124,6 +167,7 @@ class HubControl(base.HubControl):
         ensure_area(window.cfg)
         super().__init__(window)
         install_advance_days(window)
+        install_weekday_slots()
 
     def status(self):
         while not self.results.empty():
@@ -149,7 +193,7 @@ class HubControl(base.HubControl):
             h, m, sec = map(int, w.cfg['抢订设置']['开放时间'].split(':'))
             opened = now.replace(hour=h, minute=m, second=sec, microsecond=0)
             target = now.date() + timedelta(days=advance_days(w.cfg))
-        s.update(capabilities=['full-ui', 'advance-days', 'area', 'shared-w3-profile'], advanceDaysMax=ADVANCE_DAYS_MAX,
+        s.update(capabilities=['full-ui', 'advance-days', 'area', 'shared-w3-profile', 'weekday-slots'], advanceDaysMax=ADVANCE_DAYS_MAX,
                  loginProfileKind=shared['kind'], loginReason=shared['reason'], sharedGeneration=shared['generation'], sharedInUse=shared['inUse'], loginFailedAt=shared['failedAt'],
                  sharedManualRetry=shared['retryable'],
                  targetOffsetDays=advance_days(w.cfg), loginState=w.login_state,
@@ -162,6 +206,9 @@ class HubControl(base.HubControl):
                  pending=[dict(a, description=post.describe(a)) for a in post.pending()],
                  roomRead=self.read_result, messageTest=self.test_result,
                  cliAvailable=bool(welink.find_cli(w.cfg['高级'].get('welink-cli路径', ''))))
+        # 只在配置里真有这一项时才报：补抢快照要与 jobs.booking_rules(cfg) 逐项一致。
+        if isinstance(s.get('rules'), dict) and '分日时段' in w.cfg:
+            s['rules']['分日时段'] = copy.deepcopy(w.cfg['分日时段'])
         return s
 
     def shared_info(self):
@@ -218,10 +265,9 @@ class HubControl(base.HubControl):
                     candidate[k].update(v)
                 else:
                     candidate[k] = v
-            duration = candidate['时长小时'] * 60 + candidate['时长分钟']
-            h, m = map(int, candidate['开始时间'].split(':'))
-            if not 30 <= duration <= 720 or h * 60 + m + duration > 1440:
-                raise ValueError('会议时长须为 30 分钟至 12 小时，结束时间不能跨天')
+            bad = slot_error(candidate)
+            if bad:
+                raise ValueError(bad)
             if candidate['会后动作']['模式'] != '不动作':
                 if not welink.find_cli(candidate['高级'].get('welink-cli路径', '')):
                     raise ValueError('未找到 welink-cli，请先配置路径；当前设置未改动')

@@ -50,7 +50,6 @@
   <link rel="stylesheet" href="styles/w3-login.css">
   <link rel="stylesheet" href="styles/company-forum-page.css">
   <link rel="stylesheet" href="styles/company-attendance-page.css">
-  <link rel="stylesheet" href="styles/company-w3-page.css">
   <link rel="stylesheet" href="styles/profile-page.css">
   <link rel="stylesheet" href="styles/community-page.css">
   <link rel="stylesheet" href="styles/community-crew.css">
@@ -77,8 +76,7 @@
   <script src="../node_modules/prismjs/components/prism-python.min.js"></script>
   <script src="../node_modules/prismjs/components/prism-typescript.min.js"></script>
   <script src="../node_modules/prismjs/components/prism-markdown.min.js"></script>
-  <script src="vendor/katex/katex.min.js"></script>
-  <script src="vendor/katex/contrib/auto-render.min.js"></script>
+  <!-- katex 公式组件改为有公式时才加载（包5#3，renderer/lazy-scripts.js installLazyMath） -->
   <link rel="stylesheet" href="styles/question-directory.css">
   <link rel="stylesheet" href="styles/ui-polish.css">
   <link rel="stylesheet" href="styles/groupchat-journal.css">
@@ -143,6 +141,9 @@
   <!-- 输入框上方提示带：一行细条与紧凑决策卡（2026-12-07） -->
   <link rel="stylesheet" href="styles/native-strip.css">
   <link rel="stylesheet" href="styles/sidebar-s2.css">
+  <!-- 侧栏运行中改静态样式（包5#2）：放在所有侧栏样式之后、one-screen.css 之前（一屏样式须最后加载） -->
+  <link rel="stylesheet" href="styles/sidebar-static-status.css">
+  <link rel="stylesheet" href="styles/lazy-load-notice.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -942,7 +943,7 @@
   <script src="renderer.js"></script>
   <script src="loop-workflow.js"></script>
   <script src="workflow-templates.js"></script>
-  <script src="meeting-room.js"></script>
+  <!-- meeting-room.js 改为第一次打开群聊时才加载（包5#3，renderer.js ensureMeetingRoom） -->
   <script src="workflow-config-modal.js"></script>
   <script src="community-welcome.js"></script>
   <script src="home-recent-boot.js"></script>
@@ -1184,6 +1185,10 @@
             <label class="config-toggle-row" for="cfg-community-offline">
               <input type="checkbox" id="cfg-community-offline">
               <span><strong>纯离线模式：不向社区同步状态（同时停用社区页）</strong><small>默认关，即匿名参与社区。开启后立即停止同步、也不再拉取榜单，社区页锁定；关闭后恢复。切换立即生效。</small></span>
+            </label>
+            <label class="config-toggle-row" for="cfg-community-dept">
+              <input type="checkbox" id="cfg-community-dept" checked>
+              <span><strong>上报部门（只用于全站汇总）</strong><small>默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。</small></span>
             </label>
           </details>
           <button type="button" class="config-btn" id="btn-config-accounts">账号登录与接入配置 → 账号页</button>

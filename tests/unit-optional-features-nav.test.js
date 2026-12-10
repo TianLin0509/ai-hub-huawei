@@ -41,7 +41,8 @@ test('老文件（没有 navHidden 字段）：升级后入口都在，开关值
 
 test('界面：主进程清单里 navHidden 的项，在 <html> 上记下并由 CSS 藏对应按钮', () => {
   const src = fs.readFileSync(path.join(__dirname, '../renderer/optional-features.js'), 'utf8');
-  for (const id of ['btn-company-assistant', 'btn-company-forum', 'btn-company-attendance', 'btn-company-w3']) assert.match(src, new RegExp('#' + id));
+  for (const id of ['btn-company-assistant', 'btn-company-forum', 'btn-company-attendance']) assert.match(src, new RegExp('#' + id));
+  assert.doesNotMatch(src, /btn-company-w3/); // 2026-12-10 门户页已删
   const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
   for (const id of ['assistant', 'forum', 'attendance', 'w3']) assert.ok(main.includes(`navHidden: optionalFeatures.navHidden('${id}')`), id);
 });

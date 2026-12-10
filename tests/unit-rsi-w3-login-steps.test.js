@@ -10,7 +10,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { edgeProfileOf, copyLogin } = require('../main/company-edge-capture');
 const { CompanyW3, stepCode } = require('../core/company-w3/service');
-const { stepText } = require('../renderer/company-w3-page');
 
 function tmp(t, prefix) { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; }
 function cookies(root, profile, mtimeSec, extra = []) {
@@ -78,7 +77,7 @@ test('#194 ②: stuck at the login page with the copied profile → one blank-pr
   else assert.match(entry.step, /B1|B0/, JSON.stringify(entry));
 });
 
-test('#194 ③: both attempts fail → step code says where it stopped; log and page text carry it, without paths or accounts', async t => {
+test('#194 ③: both attempts fail → step code says where it stopped; the log carries it', async t => {
   let n = 0;
   const { svc, dataDir } = service(t, async () => { n += 1; return stuckAtLogin; });
   const entry = await svc.sync({ reason: 'login' });
@@ -89,13 +88,7 @@ test('#194 ③: both attempts fail → step code says where it stopped; log and 
   assert.equal(line.step, 'P1-C0:EBUSY-L1-B0:L1');
   assert.equal(line.blankKind, 'login');
   assert.equal(line.blankTried, 'failed');
-  const text = stepText(entry);
-  assert.match(text, /Edge 开着，Cookie 文件被占用/);
-  assert.match(text, /门户停在登录页/);
-  assert.match(text, /空白配置.*也没成，仍停在登录页/);
-  const page = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-w3-page.js'), 'utf8');
-  assert.match(page, /最长约 2 分 45 秒/, '进行中写准最坏多等时间（45 秒登录页等待 + 2 分钟空白重试）');
-  assert.doesNotMatch(text, /[A-Za-z]:\\|Users/);
+  assert.doesNotMatch(JSON.stringify(line), /[A-Za-z]:\\\\|Users/);
 });
 
 test('#194: a timeout (not a login page) is not retried blank and keeps its own code', async t => {
@@ -117,9 +110,4 @@ test('#194 review: when the main Cookies copy fails (EBUSY etc.) the -wal is not
   assert.equal(info.cookies, false);
   assert.equal(fs.existsSync(path.join(out, 'Default', 'Network', 'Cookies-wal')), false);
   assert.equal(info.copied, 1, '只复制了 Local State');
-});
-
-test('#194 review: the failure banner (compact) carries the step code too', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-w3-page.js'), 'utf8');
-  assert.match(src, /if \(compact\) return[^\n]*w3p-step-code/);
 });

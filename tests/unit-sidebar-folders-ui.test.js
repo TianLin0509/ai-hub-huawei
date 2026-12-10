@@ -93,6 +93,7 @@ test('real creation callbacks reveal the containing folder and section and scrol
       clearSessionAttention() {}, savePreviewState: async () => {}, clearPreviewUI() {}, completionNotificationToggle: { refreshTarget() {} },
       document: { getElementById: () => null }, window: {}, terminalPanelEl: { style: {} }, paintSidebarActiveTarget() {}, _xresearchRequestedSessionViews: new Map(),
       selectionViewModeForSession: () => 'card', applyViewMode() {}, showTerminal() {}, restorePreviewForContext: async () => {},
+      maybePreloadMeetingRoom() {}, // 群聊页按需加载（包5）：建群后台预载，这里不关心
     };
     const event = kind === 'meeting' ? 'meeting-created' : 'session-created';
     // renderer.js 里有两个 session-created 监听（前一个只负责补放挂起的会话提示）；这里要的是建会话后刷新列表、揭示目录的那一个。
@@ -156,7 +157,7 @@ test('foreign meeting-created leaves the pinned filter and collapsed folder unch
  const h=setup({state:data(),sessions,meetings,storage});await h.folders.refresh();
  const filename=path.join(__dirname,'../renderer/renderer.js'),source=fs.readFileSync(filename,'utf8'),listeners=new Map();
  const start=source.indexOf("ipcRenderer.on('meeting-created',"),end=source.indexOf("ipcRenderer.on('meeting-updated',",start);
- vm.runInNewContext(source.slice(start,end),{ipcRenderer:{on:(name,fn)=>listeners.set(name,fn)},meetings,activeMeetingId:null,sessionListRenderer:h,renderSessionList:()=>h.renderSessionList()},{filename});
+ vm.runInNewContext(source.slice(start,end),{ipcRenderer:{on:(name,fn)=>listeners.set(name,fn)},meetings,activeMeetingId:null,sessionListRenderer:h,renderSessionList:()=>h.renderSessionList(),maybePreloadMeetingRoom(){}},{filename});
  listeners.get('meeting-created')(null,{meeting:{id:'remote',title:'新群',groupChat:true,subSessions:[],participants:[],status:'idle',lastMessageTime:Date.now()}});
  assert.equal(storage.get('hubSidebarRange'),'pinned');assert.equal(h.folders.isCollapsed(null),true);
 });

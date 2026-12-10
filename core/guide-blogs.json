@@ -29,7 +29,7 @@
     { "ep": "E08", "group": "office", "title": "抢会议室", "learn": "设好计划，会议室到点自动帮你抢", "postId": "beabe062c478444b9e148e71ca247e21", "status": "published", "entries": ["#btn-company-rooms"] },
     { "ep": "E17", "group": "office", "title": "助理：每天的工作简报与待回复提醒", "learn": "每天一份简报，谁在等你回复一眼看清", "postId": "", "status": "coming", "entries": ["#btn-company-assistant"] },
     { "ep": "E18", "group": "office", "title": "考勤：打卡记录、加班统计与 80 小时红线", "learn": "看清这个月加了多少班，离红线还差多少", "postId": "", "status": "coming", "entries": ["#btn-company-attendance"] },
-    { "ep": "E19", "group": "office", "title": "门户与帖子：待办申请、公司要闻、热帖", "learn": "待办和要闻不用开网页，在 Hub 里就能看", "postId": "", "status": "coming", "entries": ["#btn-company-w3", "#btn-company-forum"] },
+    { "ep": "E19", "group": "office", "title": "门户与帖子：待办申请、公司要闻、热帖", "learn": "待办和要闻不用开网页，在 Hub 里就能看", "postId": "", "status": "coming", "entries": ["#btn-company-forum"] },
     { "ep": "E20", "group": "office", "title": "分身与员工助手（Beta）", "learn": "让分身替你盯消息、起草回复，你点了才发", "postId": "", "status": "coming", "entries": ["#btn-avatar", "#btn-weclaw"] }
   ]
 }

@@ -25,36 +25,47 @@ const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (!fn
 const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => '__still_waiting__')]);
 
 // 三位终端方式的 CodeAgent 成员：成员 1 是负责人。send(sid, prompt, options) 决定「往终端写」的回执。
-function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {} } = {}) {
+function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {}, screen = null, submitNotReceivedStuckMs, submitNotReceivedMaxMs, kind = 'codeagent' } = {}) {
   const dataDir = fs.mkdtempSync(path.join(dataRoot, 'room-'));
   const sids = ['ld', 'w2', 'w3'];
-  const sessions = new Map(sids.map((sid, i) => [sid, { id: sid, kind: 'codeagent', agentRuntime: 'pty', codeagentRunMode: 'pty', status: 'idle', title: `成员 ${i + 1}` }]));
+  const sessions = new Map(sids.map((sid, i) => [sid, { id: sid, kind, agentRuntime: 'pty', codeagentRunMode: 'pty', status: 'idle', title: `成员 ${i + 1}` }]));
   const meeting = { id: 'room-' + path.basename(dataDir), groupChat: true, subSessions: sids.slice(), participants: [0],
-    slotSpecs: sids.map((_, i) => ({ memberId: `m${i + 1}`, kind: 'codeagent' })) };
+    slotSpecs: sids.map((_, i) => ({ memberId: `m${i + 1}`, kind })) };
   const tap = Object.assign(new EventEmitter(), { clearStreamingBuf() {}, clearLastTokens() {}, getLastTokens() {},
     getStreamingText: () => [], getStreamingBlocks: () => [],
     hasCodexUserMessageSince: async () => false, extractLatestTurn: async () => null, ...tapOverrides });
   // 终端屏幕：STUCK 时正文还留在输入框里（与真机一样，回车没生效）。
   const screens = new Map();
+  const ptyWrites = [];
   const orch = new gc._private.GroupChatOrchestrator(dataDir, meeting.id);
   const manager = Object.assign(new EventEmitter(), {
     getSession: sid => sessions.get(sid), getNativeSession: () => null, getNativeCodex: () => null, getNativeClaude: () => null,
     getGroupChatReady: () => true, getSessionBuffer: sid => screens.get(sid) || '', getGroupChatLastActivity: () => 0,
     isAgentTurnActive: sid => active(sid),
+    // 终端里实际按下的键（补回车等），#1614 P1-1 用。
+    writeToSession: (sid, data) => { ptyWrites.push({ sid, data }); }, getGroupChatOutputBytes: () => 1000,
   });
+  // 记下 dispatcher 交给 watcher 的依赖：桩 sendToPty 也走真实的 prepareGroupAnswer，正文带上真实的本轮回答文件说明（#1614 P2-2）。
+  const watcherModule = require('../core/group-chat-watcher');
+  const realInit = watcherModule.init;
+  let watcherDeps = null;
+  t.mock.method(watcherModule, 'init', deps => { watcherDeps = deps; return realInit(deps); });
   const dispatcher = createGroupChatDispatcher({
     sessionManager: manager, transcriptTap: tap, groupchat: { ...gc, getOrchestrator: () => orch },
     getHubDataDir: () => dataDir, meetingManager: { getMeeting: id => (id === meeting.id ? meeting : null), getAllMeetings: () => [meeting] },
-    isCodexBaseKind: () => false, maybeAutoTitleMeetingFromPrompt() {}, logger: { warn() {}, log() {}, error() {} },
-    sendToRenderer() {}, submitNotReceivedMs, getPtyInputWaiting: sid => waiting(sid), clearPtyInputWaiting() {},
+    isCodexBaseKind: k => kind === 'codex' && /codex/.test(String(k || '')), maybeAutoTitleMeetingFromPrompt() {}, logger: { warn() {}, log() {}, error() {} },
+    sendToRenderer() {}, submitNotReceivedMs, ...(submitNotReceivedStuckMs ? { submitNotReceivedStuckMs } : {}), ...(submitNotReceivedMaxMs ? { submitNotReceivedMaxMs } : {}), getPtyInputWaiting: sid => waiting(sid), clearPtyInputWaiting() {},
   });
   const writes = [];
   const watcher = require('../core/group-chat-watcher');
-  t.mock.method(watcher, 'sendToPty', (sid, prompt, _kind, options) => {
+  t.mock.method(watcher, 'sendToPty', (sid, rawPrompt, _kind, options) => {
+    const prepared = options?.groupAnswer && watcherDeps?.prepareGroupAnswer?.(options.groupAnswer, sid, rawPrompt, sessions.get(sid), null);
+    const prompt = prepared?.prompt || rawPrompt;
     writes.push({ sid, prompt });
     const receipt = send(sid, prompt, options);
     // 长正文在 Claude Code 里折叠成「[Pasted text #1 +N lines]」留在输入框（真机日志：贴进去、补过回车，CLI 没开工）。
     if (receipt === STUCK) screens.set(sid, `> [Pasted text #1 +${String(prompt).split(String.fromCharCode(10)).length} lines]` + String.fromCharCode(10));
+    if (screen) screens.set(sid, screen(sid, prompt, screens.get(sid) || '') ?? screens.get(sid) ?? '');
     return Promise.resolve(receipt);
   });
   t.mock.method(watcher, 'extractStreamingText', sid => ({ text: streamed(sid), blocks: [], source: streamed(sid) ? 'transcript' : 'placeholder' }));
@@ -71,7 +82,7 @@ function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memb
   const notes = () => orch.state.messages.filter(m => m.systemNote || m.role === 'system').map(m => String(m.content || ''));
   // 让某位成员这一轮答完（Stop 钩子 + 正文），与真实 transcript-tap 同一事件。
   const answer = (sid, text) => tap.emit('turn-complete', { hubSessionId: sid, signalSource: 'stop_hook', text, completedAt: Date.now() });
-  return { meeting, dispatcher, engine, base, run, notes, writes, answer, orch, tap, screens };
+  return { meeting, dispatcher, engine, base, run, notes, writes, answer, orch, tap, screens, ptyWrites };
 }
 const ACK = { ok: true, sendStatus: 'ok', acknowledgementSource: 'fixture' };
 // 真机日志里的那种：正文写进去了、补过回车，CLI 始终没回报开工。
@@ -251,10 +262,11 @@ test('P0-1 CLI 报告这一轮在跑（长命令不刷屏）的成员不判「�
 });
 
 test('P0-1 会话记录读不到、屏幕也看不清：不算「没收到」的证据，继续等', { timeout: 20000 }, async t => {
-  const f = room(t, { send: () => ({ ok: true, sendStatus: 'stuck' }), submitNotReceivedMs: 200, tapOverrides: {
+  // 回执是「已发出、没逐字确认」（不是 stuck：没走到补回车那一步）；屏幕上没有留在输入框里的正文（看不清）。
+  // 回执是 stuck（补过回车仍没开工）时看不清也要落「没收到」，见文末 #1594。
+  const f = room(t, { send: () => ({ ok: true, sendStatus: 'ok' }), submitNotReceivedMs: 200, tapOverrides: {
     hasCodexUserMessageSince: async () => { throw new Error('rollout 还没绑定'); },
     extractLatestTurn: async () => ({ text: '', extractMode: 'read_failed' }) } });
-  // 这个回执不是 STUCK 常量本身：屏幕上没有留在输入框里的正文（看不清）。
   assert.equal(await notMarkedWithin(f, 1200), '__still_waiting__');
 });
 
@@ -485,4 +497,102 @@ test('三审 P1-2 卡片成员判「等待回答超时」后迟到的真回答�
     const m = f.orch.state.messages.find(x => x.role === 'assistant' && x.sid === 'card1' && x.turnNum === result.turnNum);
     return m && m.status === 'completed' && /迟到的完整回答/.test(String(m.content || ''));
   }, 5000);
+});
+
+// ── 负责人 #1594 / #1606 / #1614：成员没接住提问（回车被吞）卡片永远「思考中」，以及复审 m28 的误判问题。
+// 定因（m23 真机导出终端末尾 + 截图）：Claude Code 把整段正文直接显示在输入框里（没有折叠块），而旧判据找的首行在长正文最上面、
+//   屏幕末尾看不到，且光标定位重画后空格换行全丢，一直判「看不清」，16 分钟后无声放弃。
+// #1614 原则：宁可漏判，不误杀正在跑的成员。判据只看本次发送之后新增的输出、运行迹象优先、正文指纹只认本轮唯一的回答文件路径；
+//   只有「确实补过回车、补后屏幕没有运行迹象」才算 sendStuck（第一次查提前到 60 秒），回车整个过程只补这一次；看不清按真实经过时间到总时限才落终态。
+const GroupAnswers = require('../core/group-answer-files');
+const ESC = String.fromCharCode(27);
+const NL = String.fromCharCode(10);
+// 发送阶段确实补过一次回车、补后屏幕也没有运行迹象（watcher 给的 enterRecoveryUnconfirmed）。
+const STUCK_ENTER = { ok: true, sendStatus: 'stuck', enterAttempts: 2, enterRecoveryUnconfirmed: true };
+// 按真机终端的样子画输入框里的正文：光标右移代替空格、光标定位代替换行，只剩正文末尾一段（含本轮回答文件路径）。
+const claudeCodeScreen = prompt => {
+  const rows = String(prompt).slice(-700).split(NL).map(l => l.trim()).filter(Boolean);
+  return ESC + '[2J' + rows.map((row, i) => ESC + `[${i + 5};3H` + row.replace(/ /g, ESC + '[1C')).join('') + ESC + '[40;1H';
+};
+// 正在跑的 Claude Code：同样用光标右移代替空格（复审 P0-2 实测帧）。
+const claudeRunningCsi = ESC + '[2J' + ESC + '[20;1H✻' + ESC + '[1CThinking…' + ESC + '[1C(esc' + ESC + '[1Cto' + ESC + '[1Cinterrupt)' + ESC + '[21;1H';
+
+test('#1594 回车被吞、正文整段留在 Claude Code 输入框：小队按 60 秒档落「没收到」，只发一次', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => STUCK_ENTER, submitNotReceivedMs: 60_000, submitNotReceivedStuckMs: 300, screen: (_sid, prompt) => claudeCodeScreen(prompt) });
+  await within(f.engine.userTurn(f.meeting.id, { userInput: '只回复两个字：收到' }, f.base), 6000);
+  await until(() => f.run()?.status === 'error', 6000);
+  assert.match(f.run().note, /负责人 成员 1 没收到这条（终端没接收提交）/);
+  assert.equal(f.writes.filter(w => w.sid === 'ld').length, 1, '不得重复发送');
+  assert.ok(f.writes[0].prompt.includes(GroupAnswers.instruction({ kind: 'plain', ready: f.writes[0].prompt.match(/写入 (\S+回答\.md)/)[1] })), '正文里是真实的回答文件说明');
+});
+
+test('#1614 判据：本轮回答路径是唯一指纹——上一轮的说明、模板句、别的轮次都认不出；运行帧优先', () => {
+  const watcher = require('../core/group-chat-watcher');
+  const entry = n => GroupAnswers.entryFor({ dataDir: 'D:/hub-data', meetingId: 'mtg-1', turnNum: n, memberId: 'm1', answerId: `gcr-mtg-1-${n}-run${n}` });
+  const e1 = entry(1); const e2 = entry(2);
+  const screenOf = text => ESC + '[2J' + ESC + '[5;3H' + String(text).replace(/ /g, ESC + '[1C');
+  const buffers = {
+    turn1Pending: screenOf('## 用户这次说 只回复两个字：收到 请发言。 ' + GroupAnswers.instruction(e1)),
+    turn1Running: screenOf('> 只回复两个字：收到 ' + GroupAnswers.instruction(e1)) + claudeRunningCsi,
+  };
+  watcher.init({ sessionManager: { getSessionBuffer: sid => buffers[sid], getSession: () => ({ kind: 'codeagent' }) } });
+  const look = (sid, fingerprint, anchor = '') => watcher.inspectNotReceivedScreen({ sid, kind: 'codeagent', anchor, fingerprint }).state;
+  assert.equal(look('turn1Pending', e1.ready), 'input_pending', '本轮路径还在输入框里');
+  assert.notEqual(look('turn1Pending', e2.ready), 'input_pending', '第 2 轮看见第 1 轮的残留不算（复审 P0-1：模板句跨轮相同）');
+  assert.notEqual(look('turn1Pending', '收到'), 'input_pending', '短于 24 字的指纹不比对');
+  assert.equal(look('turn1Running', e1.ready), 'running', '提交后回显 + 在跑：运行迹象优先（复审 P0-1/P0-2）');
+  assert.notEqual(look('turn1Pending', e1.ready, buffers.turn1Pending.slice(-200)), 'input_pending', '只看发送之后新增的输出');
+});
+
+test('#1614 P0-1 上一轮的回答说明还留在屏幕上、本轮正文已发出：不判「没收到」', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => STUCK_ENTER, submitNotReceivedMs: 300, submitNotReceivedStuckMs: 300, submitNotReceivedMaxMs: 60_000,
+    screen: (_sid, _prompt, before) => before + NL + '> 下一个问题' + NL });
+  // 上一轮：正文和回答说明画在屏幕上，回答完回到空输入框。
+  const prev = GroupAnswers.entryFor({ dataDir: 'D:/hub-data', meetingId: f.meeting.id, turnNum: 0, memberId: 'm1', answerId: 'gcr-prev' });
+  f.screens.set('ld', '> 上一轮的问题 ' + GroupAnswers.instruction(prev) + NL + '收到' + NL);
+  assert.equal(await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '只回复两个字：收到', targetMemberIds: ['m1'] }), 1500), '__still_waiting__');
+});
+
+test('#1614 P0-1 提交后屏幕回显正文、成员正在思考（没有开工钩子）：不判「没收到」', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => STUCK_ENTER, submitNotReceivedMs: 300, submitNotReceivedStuckMs: 300, submitNotReceivedMaxMs: 60_000,
+    screen: (_sid, prompt) => '> ' + String(prompt).slice(-700) + NL + '✻ Thinking… (12s · 100 tokens · esc to interrupt)' + NL });
+  assert.equal(await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: 'ok', targetMemberIds: ['m1'] }), 1500), '__still_waiting__');
+});
+
+test('#1614 P0-2 回执是 stuck 但没真补过回车（屏幕在跑），Claude 光标重画的运行帧：不判「没收到」', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => ({ ok: true, sendStatus: 'stuck', enterAttempts: 1 }), submitNotReceivedMs: 300, submitNotReceivedStuckMs: 300,
+    submitNotReceivedMaxMs: 60_000, screen: () => claudeRunningCsi });
+  assert.equal(await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '跑一下仿真', targetMemberIds: ['m1'] }), 1500), '__still_waiting__');
+});
+
+test('#1614 P0-2 补过回车、屏幕看不清：不提前落终态，到总时限（按真实经过时间）才落', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => STUCK_ENTER, submitNotReceivedMs: 200, submitNotReceivedStuckMs: 200, submitNotReceivedMaxMs: 1500, screen: () => 'loading' });
+  const turn = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '你好', targetMemberIds: ['m1'] });
+  assert.equal(await within(turn, 900), '__still_waiting__', '看不清时不在第一次查就落终态');
+  const result = await within(turn, 5000);
+  assert.notEqual(result, '__still_waiting__', '到总时限落终态，不永远「思考中」');
+  assert.equal(result.results.find(r => r.sid === 'ld').failure.code, 'submission_not_received');
+  assert.equal(f.writes.length, 1, '不自动重发');
+});
+
+test('#1614 P1-2 非 stuck 看不清：总时限按真实经过时间算（以前按 3 分钟×次数，7 分钟就落）', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => ({ ok: true, sendStatus: 'ok' }), submitNotReceivedMs: 200, submitNotReceivedMaxMs: 1500, screen: () => 'loading' });
+  const turn = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '你好', targetMemberIds: ['m1'] });
+  assert.equal(await within(turn, 900), '__still_waiting__');
+  const result = await within(turn, 5000);
+  assert.notEqual(result, '__still_waiting__', '到总时限落终态');
+  assert.equal(result.results.find(r => r.sid === 'ld').failure.code, 'submission_not_received');
+});
+
+test('#1614 P1-1 Codex 成员发送阶段已补过回车：不再起折叠块巡检补按回车（整个过程只补一次）', { timeout: 30000 }, async t => {
+  const f = room(t, { kind: 'codex', send: () => STUCK_ENTER, submitNotReceivedMs: 60_000, screen: () => '› [[Pasted Content 1200 chars]]' + NL });
+  const turn = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '跑一下仿真', targetMemberIds: ['m1'] });
+  await within(turn, 11_000);
+  assert.deepEqual(f.ptyWrites.filter(w => w.sid === 'ld' && /[\r\n]/.test(String(w.data))), [], '发送阶段之后不再按回车');
+});
+
+test('#1606 非 stuck 照旧等 3 分钟档，不按 60 秒档提前判', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => ({ ok: true, sendStatus: 'ok' }), submitNotReceivedMs: 60_000, submitNotReceivedStuckMs: 300,
+    screen: (_sid, prompt) => claudeCodeScreen(prompt) });
+  assert.equal(await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '只回复两个字：收到', targetMemberIds: ['m1'] }), 1500), '__still_waiting__');
 });

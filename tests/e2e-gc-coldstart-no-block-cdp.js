@@ -95,7 +95,7 @@ async function main() {
     c = await connectFirstPage(hub, target => target.type === 'page' && /index\.html/i.test(target.url || ''));
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await c.send('Runtime.enable');
-    await waitFor('renderer ready', () => c.eval(`typeof ipcRenderer !== 'undefined' && !!window.MeetingRoom`), 30000);
+    await waitFor('renderer ready', () => c.eval(`typeof ipcRenderer !== 'undefined' && (window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(()=>{}), false))`), 30000);
     await c.eval(INSTALL);
     const tCreate = Date.now();
     const group = await c.eval(`ipcRenderer.invoke('create-meeting', ${j({ title: '冷启动对照', scene: 'general', workspace: WORK_DIR,

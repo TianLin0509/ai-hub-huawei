@@ -66,7 +66,7 @@ async function main() {
     c = await connectFirstPage(hub, t => t.type === 'page' && /renderer[\\/]index\.html/.test(t.url || ''));
     await c.send('Runtime.enable'); await c.send('Page.enable');
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    const READY = 'window.MeetingRoom && window.MeetingRoom.debugRenderGroupChatState && typeof meetings!=="undefined" && typeof sessions!=="undefined" && window.__hubE2E && typeof window.__hubE2E.selectMeeting==="function"';
+    const READY = '(window.__hubMeetingRoomReady?.() || (window.__hubEnsureMeetingRoom?.().catch(()=>{}), false)) && window.MeetingRoom.debugRenderGroupChatState && typeof meetings!=="undefined" && typeof sessions!=="undefined" && window.__hubE2E && typeof window.__hubE2E.selectMeeting==="function"';
     await until(READY, 'renderer');
     await pause(3000); await until(READY, "renderer settled");
     const ok = await c.eval(`(async()=>{

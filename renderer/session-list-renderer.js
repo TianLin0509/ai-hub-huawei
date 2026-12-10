@@ -274,6 +274,64 @@ function createSessionListRenderer(options = {}) {
   let groupMode = 'folder';
   // 「⋯」菜单点开时要看的是最新一次渲染的「有没有未读」：工具行节点会被侧栏对账原地复用，监听里的闭包可能是旧一轮的。
   let s2HasUnread = false;
+  // Opus B（2026-12-10）：「目录｜时间」与「⋯」放在页签行（.sidebar-seg）右侧常驻。页签行节点不归列表管，
+  // 点击只装一次，动作取最新一轮渲染登记的闭包。
+  let s2ToolAction = null;
+  const SEG_TIME_TIP = '按最近活动时间排列：今天 / 昨天 / 本周 / 更早';
+  function paintS2SegTools(currentMode) {
+    if (!s2) return null;
+    const host = s2SegHost();
+    if (!host) return null;
+    const mb = (mode, label, tip) => '<button type="button" data-sidebar-group-mode="' + mode + '" data-sidebar-control="group-mode:' + mode + '" aria-pressed="' + (currentMode === mode) + '" title="' + tip + '">' + label + '</button>';
+    const html = '<span class="s2-segctl" role="group" aria-label="会话排列方式">' + mb('folder', '目录', '按目录分组排列会话') + mb('time', '时间', SEG_TIME_TIP) + '</span>'
+      + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="新建目录、详细信息、在跑一览、全部已读、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>';
+    // 模式不变就不碰 DOM（innerHTML 序列化后与源串永不相等，每次渲染重建会吞点击、丢焦点）。
+    if (host.dataset.s2Mode === currentMode && host.firstChild) return host;
+    host.innerHTML = html;
+    host.dataset.s2Mode = currentMode;
+    return host;
+  }
+  // Opus B 页脚（2026-12-10）：一行「网页与圆桌 · N」｜「归档 · 最近删除」。把网页分组的标题按钮挪进页脚左侧，
+  // 点它照旧展开 / 收起网页会话列表；网页分组没有会话时标题一起藏。只在 S2 下做一次，之后只靠一次性的属性监听同步显隐。
+  let s2FootDone = false;
+  function s2ArrangeFooter() {
+    if (s2FootDone) return;
+    const foot = doc.getElementById?.('sidebar-v3-foot');
+    if (!foot) return;
+    s2FootDone = true;
+    foot.classList.add('s2-foot');
+    const web = doc.getElementById?.('sidebar-web-group');
+    const head = web?.querySelector?.('.sidebar-web-head');
+    if (!head) return;
+    const label = head.querySelector?.('span');
+    if (label) label.textContent = '网页与圆桌';
+    foot.prepend(head);
+    const sync = () => { head.hidden = !!web.hidden; };
+    sync();
+    const MO = (doc.defaultView || globalThis).MutationObserver;
+    if (typeof MO === 'function') new MO(sync).observe(web, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  function s2SegHost() {
+    const seg = doc.querySelector?.('#session-sidebar .sidebar-seg');
+    if (!seg || seg.hidden) return null;
+    let host = seg.querySelector?.('.s2-segtools');
+    if (!host) {
+      host = doc.createElement('span'); host.className = 's2-segtools';
+      seg.appendChild(host);
+      seg.addEventListener('click', event => {
+        if (!radarFilter || event.target?.closest?.('[data-side-tab]')?.dataset.sideTab !== 'assistant') return;
+        radarFilter = null;
+        renderSessionList();
+      });
+      host.addEventListener('click', event => {
+        const el = event.target?.closest?.('[data-sidebar-group-mode], [data-s2-tool]');
+        if (!el) return;
+        event.preventDefault(); event.stopPropagation();
+        s2ToolAction?.(el.dataset.sidebarGroupMode ? 'mode:' + el.dataset.sidebarGroupMode : el.dataset.s2Tool, el.getBoundingClientRect?.() || { left: 0, right: 0, bottom: 0 });
+      });
+    }
+    return host;
+  }
   try { if (storage.getItem(GROUP_MODE_KEY) === 'time') groupMode = 'time'; } catch {}
   function savePreference(key, value) {
     try { storage.setItem(key, value); }
@@ -435,6 +493,12 @@ function createSessionListRenderer(options = {}) {
   const modelShort = options.modelShort;
   const escapeHtml = options.escapeHtml;
   const formatTime = options.formatTime;
+  // Opus B（2026-12-10）：行尾时间槽。kind 为空时写中文相对时间，未读蓝点、完结绿勾。
+  function slotBFor(session, { kind = '', since = 0, tip = '', unread = false, done = false } = {}) {
+    const ts = latestActivityTime(session);
+    const full = [formatTime?.(ts), Number(ts) > 0 ? new Date(Number(ts)).toLocaleString('zh-CN') : ''].filter(Boolean).join(' · ');
+    return s2.slotB({ kind, since, now: Date.now(), tip, timeTip: full, timeText: sidebarRelativeTime(ts), unread, done, escapeHtml });
+  }
   function timeHtml(session, unreadCount = 0) {
     const ts = latestActivityTime(session);
     const full = [formatTime?.(ts), Number(ts) > 0 ? new Date(Number(ts)).toLocaleString('zh-CN') : '', unreadCount ? `${unreadCount} 条未读` : ''].filter(Boolean).join(' · ');
@@ -482,6 +546,10 @@ function createSessionListRenderer(options = {}) {
     // S2：行首 ◆ 也画进展卡「待拍板」、☒ 也画进展卡「卡住」（sidebar-s2.js stateOf），计数和筛选按同一口径数（S2 审查 P2-1）。
     //   优先级与 stateOf 相同：出错 > 等你 / 待拍板 > 唤醒 > 在跑 > 休眠 > 进展卡卡住。
     if (s2 && state !== 'error' && state !== 'wait') {
+      // 树上的会话按后端五态数（与行尾、目录头同一口径，审查 P1-6）。
+      const t5 = typeof window !== 'undefined' ? window.__teamUi?.treeNode?.(entry.s.id)?.state5 : '';
+      if (t5 === 'decision') return 'wait';
+      if (t5 === 'stuck') return 'error';
       const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(entry.s.id)?.cls : '';
       if (pg === 'decide') return 'wait';
       if (pg === 'stuck' && !['run', 'start', 'dorm'].includes(state)) return 'error';
@@ -490,7 +558,7 @@ function createSessionListRenderer(options = {}) {
   };
   function paintRadarBar(counts) {
     if (!radarBarEl) return;
-    const html = sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml, hideZero: !!s2,
+    const html = s2 ? sidebarRadar.radarChipsHtml(counts, radarFilter, { escapeHtml }) : sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml, hideZero: !!s2,
       glyph: s2 ? key => (key === 'unread' ? '<i class="s2-dotu" aria-hidden="true"></i>' : s2.glyphHtml({ run: 'work', wait: 'decide', error: 'stuck' }[key], { escapeHtml, small: true })) : null });
     if (radarBarEl.innerHTML !== html) radarBarEl.innerHTML = html;
     // S2：全是 0 时整条不占高度（2026-12-10 极简）。
@@ -1230,11 +1298,26 @@ sessionListEl.addEventListener('keydown', event => {
     return done;
   }
   // 在跑计时每秒走字：只改计时文字节点，不重画整栏。
+  // 2026-12-10：只在列表里真有计时时才每秒走字，没有在跑的会话时停掉（怠速零开销，审查 P2-6）。
   const clockWindow = doc.defaultView;
-  if (clockWindow && typeof clockWindow.setInterval === 'function') {
-    clockWindow.setInterval(() => sidebarTimeSlot.tickSidebarClocks(sessionListEl, Date.now()), 1000);
+  // 两条都守：只在列表里真有计时（审查 P2-6）且窗口看得见（包5#1，最小化、收托盘时撤掉、回来先补走一次）时才每秒走字。
+  // 有计时就挂一个 visibleInterval，计时全没了就整个撤掉（连可见性监听一起），怠速零定时器。
+  let clockTimer = null;
+  function syncClockTimer() {
+    if (!clockWindow || typeof clockWindow.setInterval !== 'function') return;
+    const has = !!sessionListEl?.querySelector?.('.sl-clock[data-since]');
+    if (has && !clockTimer) {
+      // 计时节点只会随重画消失，每次重画末尾都会再走到这里撤掉，所以每秒回调里不必再查。
+      clockTimer = require('./visible-interval.js').visibleInterval(() => sidebarTimeSlot.tickSidebarClocks(sessionListEl, Date.now()), 1000, { doc, setTimer: (fn, ms) => clockWindow.setInterval(fn, ms), clearTimer: id => clockWindow.clearInterval(id), label: 'sidebar-clock' });
+    } else if (!has && clockTimer) { clockTimer.dispose(); clockTimer = null; }
   }
   function renderSessionList() {
+    try { return renderSessionListInner(); } finally {
+      if (s2 && sidebarFolders && layoutV3) paintS2SegTools(groupMode);
+      syncClockTimer();
+    }
+  }
+  function renderSessionListInner() {
     // One clock and one classification per item for the whole render: the
     // assistant snapshot and the sidebar sections used to classify all
     // sessions separately, three times a second.
@@ -1497,24 +1580,27 @@ sessionListEl.addEventListener('keydown', event => {
         state: runtime.failed ? 'error' : runtime.waiting ? 'wait' : runtime.running ? 'run' : '',
         tip: hasUnread ? `${slotBase} · ${Math.max(1, unreadMembers.size)} 位成员有新回复` : slotBase, since: Number.isFinite(runSince) ? runSince : 0 });
       if (s2) {
-        // S2 群聊行：[折叠键][状态图形][群聊名][标签][+N 最要紧][未读条数][两个成员 logo，点了跳成员][时间槽]
+        // Opus B 群聊行（2026-12-10）：[折叠键][两个成员 logo 叠放][群聊名][告警 / 负责人标签][行尾：例外或中文时间]
         const mState = runtime.failed ? 'stuck' : runtime.waiting ? 'decide' : runtime.running ? 'work' : isDormant ? 'dorm' : 'idle';
         const memberStates = memberIds.map(id => sessionMap.get(id)).filter(Boolean).map(m => s2StateFor(m, true));
         div.className += ' s2-row s2-lead' + (isActive ? ' s2-open' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '');
         div.dataset.s2State = mState;
-        const mInfo = { state: mState, title: s.title, line: '', warn: warning || '', role: `${memberIds.length} 名成员`, model: '' };
+        const mInfo = { state: mState, title: s.title, line: '', warn: warning || '', role: `${memberIds.length} 名成员`, who: `${memberIds.length} 位成员`, model: '' };
         s2Info.set(s.id, mInfo);
+        const gKind = runtime.failed ? 'err' : runtime.waiting ? 'wait' : runtime.running ? 'run' : '';
+        const pg = isActive ? s2.progressLineB(mInfo, { escapeHtml }) : '';
+        if (pg) div.className += ' s2-has-pg';
         div.innerHTML = '<div class="sl-line1">' + s2.caretHtml(toggle)
-          + s2.glyphHtml(mState, { tip: slotBase, escapeHtml })
+          + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
+          + (logos || `<svg class="sl-kind sl-group-icon" data-state="${dotCls}" role="img" aria-label="群聊" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/></svg>`) + '</span>'
           + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(s.title) + '"' : '') + '>' + escapeHtml(sidebarGroupTitle(s.title, meeting.userRenamed === true)) + '</span>'
           // 2026-12-10 极简：不再画「群聊」标签（叠放的成员 logo 已说明是群聊），只留告警和负责人模式标签。
           + (warning || meeting.orchestration?.enabled === true ? '<span class="s2-tags">' + _warningHtml(warning)
           + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>' : '')
-          + (!expanded && memberIds.length ? s2.aggHtml(memberIds.length, s2.worst(memberStates), { escapeHtml }) : '')
-          + s2.unreadHtml(hasUnread ? Math.max(1, unreadMembers.size) : 0, hasUnread, { escapeHtml })
-          + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">' + logos + '</span>'
-          + (slot || timeHtml(s, 0)) + '</div>'
-          + (isActive ? s2.detailLineHtml(mInfo, { escapeHtml }) : '');
+          + slotBFor(s, { kind: gKind, since: Number.isFinite(runSince) ? runSince : 0, tip: hasUnread ? `${slotBase} · ${Math.max(1, unreadMembers.size)} 位成员有新回复` : gKind ? slotBase : '',
+            unread: hasUnread }) + '</div>'
+          + pg;
+        void memberStates; void slot;
       } else
       div.innerHTML = '<div class="sl-line1">'
         + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
@@ -1642,8 +1728,8 @@ sessionListEl.addEventListener('keydown', event => {
     if (tree) div.dataset.state5 = shown5;
     if (level) div.dataset.treeLevel = String(level);
     if (s2) {
-      // S2 一行：[折叠键][状态图形][标题][m1 / 待批准 / ⚠ 等标签][+N 最要紧][置顶钉][未读条数][后端 logo + 账号角标][时间槽]。
-      // 标签放标题后面、不收缩：标题先被省略号截，标签和状态始终看得见（现状 P1）。
+      // Opus B 一行（2026-12-10 用户定稿「单行精致」）：[折叠键][后端 logo + 账号角标][m1 编号][标题][⚠ / 待批准等标签][置顶钉][行尾：例外或中文时间]。
+      // 状态只在行尾说一次：计时 / 等你 / 待定 / 出错 / 卡住 / 已离队；没有例外写「12 分」「昨天」，新回复蓝点 + 蓝字，完结绿勾。
       const parts = typeof window !== 'undefined' && typeof window.__teamUi?.rowTagParts === 'function'
         ? window.__teamUi.rowTagParts(s.id, sessionMap, getMeetings()) : { toggle: '', tags: '' };
       const agg = s2LeadAgg.get(s.id) || null;
@@ -1654,31 +1740,52 @@ sessionListEl.addEventListener('keydown', event => {
         : dormantStateTip || (progress ? progress.label : '');
       const collapsed = !!agg && !!parts.toggle && !!window.__teamUi?.isCollapsed?.(s.id);
       const pinHtml = layoutV3 && s.pinned && !child ? '<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>' : '';
-      const tags = memberTagHtml + (parts.tags || '') + _warningHtml(anyWarning) + bridgeHtml + stallHtml + welinkHtml;
-      const line1 = s2.caretHtml(parts.toggle) + s2.glyphHtml(s2State, { tip: stateTip, escapeHtml })
+      const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
+      const preTags = memberTagHtml + (parts.tags || '');
+      // 行尾说哪件事：自己的例外优先；负责人收起时报整棵子树最要紧的一件（成员在跑 = 计时，成员等你 = 等你）。
+      const B_OF = { stuck: 'stuck', decide: 'decide', work: 'run', wake: 'wake' };
+      const subWorst = collapsed ? (tree ? S2_OF_5[tree.top] || agg.worst : agg.worst) : '';
+      const kindB = issue ? 'err' : showWaiting ? 'wait' : B_OF[s2State] || (teamMember?.status === 'dismissed' && !agg ? 'left' : '') || B_OF[subWorst] || '';
+      // 负责人自己没在跑、是成员在跑：计时取最早开工的成员（审查 P1-6）。
+      // 树上的负责人收起时 s2State 已折进子树最要紧的一态，要看负责人自己（tree.own）是否在跑。
+      const ownRunning = tree ? tree.own === 'work' : s2State === 'work';
+      let since = ownRunning ? (Number(runtimeTruth.startedAt || s.runStartedAt) || 0) : 0;
+      if (kindB === 'run' && !ownRunning && agg) {
+        const starts = s2Subtree(s.id, null).filter(m => isSidebarMemberWorking(m, renderNow))
+          .map(m => Number(getSessionRuntimeTruth(m, { now: renderNow }).startedAt || m.runStartedAt) || Infinity);
+        since = starts.length && Number.isFinite(Math.min(...starts)) ? Math.min(...starts) : 0;
+      }
+      const slotB = slotBFor(s, { kind: kindB, since, tip: stateTip, unread: showUnread, done: s2State === 'done' });
+      // 行尾已经写了「出错」就不再在名字后多画一颗 ⚠（审查 P2-4）；其余告警（目录失效等）照旧。
+      const tags = _warningHtml(kindB === 'err' ? '' : anyWarning) + bridgeHtml + stallHtml + welinkHtml;
+      void timeSlot;
+      const line1 = s2.caretHtml(parts.toggle) + logoHtml
+        + (preTags ? '<span class="s2-pre">' + preTags + '</span>' : '')
         // 选中行不弹悬停浮层（原地已展开），保留 title 看被截断的全名；其余行由浮层给全文，不挂 title 免得两张卡叠在一起。
         + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(displayTitle) + '"' : '') + '>' + escapeHtml(rowTitle || (memberTag ? KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '成员' : displayTitle)) + '</span>'
         + (tags ? '<span class="s2-tags">' + tags + '</span>' : '')
-        + (collapsed ? s2.aggHtml(agg.count, tree ? S2_OF_5[tree.top] || agg.worst : agg.worst, { escapeHtml }) + rollupHtml : '') + pinHtml
-        + s2.unreadHtml(showUnread ? unreadCount : 0, showUnread, { escapeHtml })
-        + logoHtml + (timeSlot || timeHtml(s, 0));
-      const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
+        // 负责人树收起时保留「卡住 N · 决策 N」角标（三三制五态，只在有这两类时出现）。
+        + (collapsed ? rollupHtml : '') + pinHtml + slotB;
       const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';
-      const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback || (tree ? tree.remote.oneLine || '' : ''), prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || '',
+      const waitReason = showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '') : '';
+      const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback || (tree ? tree.remote.oneLine || '' : ''), prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || waitReason,
         role: agg ? (teamMember ? `成员 ${teamMember.memberId} · ` : '') + `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
         // 悬停浮层：树上的会话补一句五态 · 细分 · 一句话（同非 S2 的图标悬停）。
         ...(tree ? { tree: { state: STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''), detail: STATUS_LABELS[tree.remote.detail] || '', note: tree.remote.waitNote || '', line: tree.remote.oneLine || '' } } : {}),
         model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '' };
       if (teamMember?.status === 'dismissed' && !agg) { info.roleNote = '（已离队）'; div.className += ' s2-gone'; }
+      if (agg) info.who = `小队 ${agg.count} 人`;
       s2Info.set(s.id, info);
+      const pgB = isActive ? s2.progressLineB(info, { escapeHtml }) : '';
+      if (pgB) div.className += ' s2-has-pg';
       div.className += ' s2-row' + (agg ? ' s2-lead' : '') + (s2Multi.includes(s.id) ? ' s2-multi' : '') + (isActive ? ' s2-open' : '');
       if (tree) div.dataset.state5 = shown5;
       div.dataset.s2State = s2State;
       if (child) div.className += ' child';
       if (layoutV3 && s.pinned && !child) div.className += ' is-pinned';
       if (detailsEnabled) { div.className += ' has-details'; detailSessionIds.add(s.id); }
-      div.innerHTML = (isActive || detailsEnabled ? '<div class="sl-line1">' + line1 + '</div>' : line1)
-        + (isActive ? s2.detailLineHtml(info, { escapeHtml }) : '')
+      div.innerHTML = (pgB || detailsEnabled ? '<div class="sl-line1">' + line1 + '</div>' : line1)
+        + pgB
         + (detailsEnabled ? detailsHtml(s, { escapeHtml, modelShort, showUsage: detailsUsage })
           + (bridge ? `<div class="bt-badge-sub" data-state="${escapeHtml(bridge.state)}">⇄ ${escapeHtml(bridge.sub)}${bridge.pin ? ' · ' + escapeHtml(bridge.pin) : ''}</div>` : '') : '');
     } else {
@@ -1771,7 +1878,7 @@ sessionListEl.addEventListener('keydown', event => {
     const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder sidebar-grouped'; wrapper.dataset.sidebarFolder = key;
     wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
     const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
-    header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + key + '" aria-expanded="' + open + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">专用</span><span class="sidebar-folder-count">' + items.length + '</span></button>';
+    header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + key + '" aria-expanded="' + open + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">专用</span>' + (s2 ? s2.folderNoteB(items.map(x => s2StateFor(x, true)), { collapsed: !open, total: items.length, escapeHtml }) : '<span class="sidebar-folder-count">' + items.length + '</span>') + '</button>';
     header.addEventListener('click', event => {
       if (!event.target?.closest?.('[data-folder-action="toggle"]')) return;
       event.preventDefault(); event.stopPropagation();
@@ -1791,7 +1898,10 @@ sessionListEl.addEventListener('keydown', event => {
   }
   function appendTimeBuckets(items) {
     const midnight = new Date(renderNow); midnight.setHours(0, 0, 0, 0);
-    const bucketOf = at => renderNow - at < 3600000 ? '1 小时内' : at >= midnight.getTime() ? '今天' : renderNow - at < 3 * 86400000 ? '3 天内' : '更早';
+    // 2026-12-10 Opus B：按日历分「今天 / 昨天 / 本周 / 更早」（本周从周一算起）。
+    const yesterday = midnight.getTime() - 86400000;
+    const weekStart = midnight.getTime() - ((midnight.getDay() + 6) % 7) * 86400000;
+    const bucketOf = at => at >= midnight.getTime() ? '今天' : at >= yesterday ? '昨天' : at >= weekStart ? '本周' : '更早';
     const timeline = items.map(item => ({ item, at: groupActivityTime(item) })).sort((x, y) => y.at - x.at);
     let last = null;
     for (const { item, at } of timeline) {
@@ -1932,6 +2042,7 @@ sessionListEl.addEventListener('keydown', event => {
     const pinnedAndWaiting = listed.filter(item => !waitIds.has(item.id) && !pinnedIds.has(item.id));
     // 「专用」分组（2026-12-03）：这类会话默认收进最下面一个可折叠分组，不和日常会话混在一起；置顶的照旧在上面。
     // 用户自己拖进某个目录的照旧留在那个目录里。
+    let s2DropZone = null; // Opus B：「拖到这里新建目录」落点，画在列表最后
     const grouped = sideMode ? pinnedAndWaiting.filter(item => isSideSession(item) && !sidebarFolders?.folderOf(item)) : [];
     const groupedIds = new Set(grouped.map(item => item.id));
     const rest = pinnedAndWaiting.filter(item => !groupedIds.has(item.id));
@@ -1947,13 +2058,19 @@ sessionListEl.addEventListener('keydown', event => {
       // S2（2026-12-10 极简）：排列方式、详细信息、全部已读、图例收进「⋯」菜单；「一览」只在有会话在跑时露出；
       // 新建目录图标留在外面（它也是拖放落点：把会话拖上去就建目录并放进去）。
       if (s2) { controls.className += ' s2-tools'; s2HasUnread = !!markAllSessionsRead && visible.some(item => classify(item).unread); }
-      controls.innerHTML = s2 ? '<span class="sidebar-folder-tools-r">'
+      // Opus B：页签行在就把「目录｜时间」和「⋯」画到页签行右侧（每轮渲染开头已同步）；列表里只留拖动时才浮出的「新建目录」落点。
+      const segHost = s2 ? paintS2SegTools(groupMode) : null;
+      if (segHost) controls.className += ' s2-tools-moved';
+      controls.innerHTML = segHost ? '<span class="sidebar-folder-tools-r">'
+        + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg><span>拖到这里新建目录</span></button>')
+        + '</span>'
+        : s2 ? '<span class="sidebar-folder-tools-r">'
         + (runningCount ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + ' <b>' + runningCount + '</b></button>' : '')
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
-        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
+        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
         + '</span>'
         : '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
-        + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', '按最近活动时间排列：1 小时内 / 今天 / 3 天内 / 更早') + '</span>'
+        + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', SEG_TIME_TIP) + '</span>'
         + '<span class="sidebar-folder-tools-r">'
         + '<button type="button" class="sidebar-icon-btn" data-sidebar-control="details" aria-pressed="' + detailsEnabled + '" aria-label="' + DETAILS_LABEL + '" title="' + DETAILS_TIP + '"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></button>'
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
@@ -1970,22 +2087,32 @@ sessionListEl.addEventListener('keydown', event => {
         else if (event.target?.closest?.('[data-s2-tool="legend"]')) { const r = event.target.closest('[data-s2-tool="legend"]').getBoundingClientRect(); s2.showLegend(doc, r.left - 160, r.bottom + 4); }
         else if (event.target?.closest?.('[data-s2-tool="more"]')) {
           event.preventDefault(); event.stopPropagation();
-          const r = event.target.closest('[data-s2-tool="more"]').getBoundingClientRect();
-          const setMode = mode => () => { if (mode !== groupMode) { groupMode = mode; savePreference(GROUP_MODE_KEY, mode); renderSessionList(); } };
-          const hasUnread = s2HasUnread;
-          s2.showMiniMenu(doc, r.right - 210, r.bottom + 4, [
-            { group: '排列方式' },
-            { label: '按目录排列', checked: groupMode === 'folder', control: 'group-mode:folder', onClick: setMode('folder') },
-            { label: '按时间排列', checked: groupMode === 'time', control: 'group-mode:time', onClick: setMode('time') },
-            { group: '查看' },
-            { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
-            { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
-            ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
-            { label: '图例', control: 's2-legend', onClick: () => s2.showLegend(doc, r.right - 300, r.bottom + 4) },
-          ]);
+          s2ToolAction?.('more', event.target.closest('[data-s2-tool="more"]').getBoundingClientRect());
         }
       });
-      renderTarget.appendChild(controls);
+      if (s2) s2ToolAction = (action, r) => {
+        // 胶囊筛选开着时点「目录｜时间」：先回到全部再切排列，免得按钮高亮了列表却还是筛选态（审查 P1-7）。
+        const setMode = mode => { const filtered = !!radarFilter; radarFilter = null; if (mode !== groupMode) { groupMode = mode; savePreference(GROUP_MODE_KEY, mode); } void filtered; renderSessionList(); };
+        if (String(action).startsWith('mode:')) return setMode(String(action).slice(5));
+        if (action !== 'more') return;
+        const inSeg = !!s2SegHost();
+        const hasUnread = s2HasUnread;
+        s2.showMiniMenu(doc, r.right - 210, r.bottom + 4, [
+          ...(inSeg ? [] : [{ group: '排列方式' },
+            { label: '按目录排列', checked: groupMode === 'folder', control: 'group-mode:folder', onClick: () => setMode('folder') },
+            { label: '按时间排列', checked: groupMode === 'time', control: 'group-mode:time', onClick: () => setMode('time') },
+            { group: '查看' }]),
+          ...(inSeg && groupMode !== 'time' && !sidebarFolders.error() ? [{ label: '新建目录', control: 'folder-create', onClick: () => void sidebarFolders.showCreate() }] : []),
+          { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
+          { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
+          ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
+          // 一键归档：页脚只留「归档 · 最近删除」，原「一键归档」按钮节点还在（隐藏），从这里点它，预览确认流程不变。
+          ...(quickArchive() ? [{ label: '一键归档', control: 's2-quick-archive', onClick: () => quickArchive()?.click() }] : []),
+          { label: '图例', control: 's2-legend', onClick: () => s2.showLegend(doc, r.right - 300, r.bottom + 4) },
+        ]);
+      };
+      function quickArchive() { const h = typeof options.getArchiveHost === 'function' ? options.getArchiveHost() : null; return h?.querySelector?.('.session-archive-quick') || null; }
+      if (segHost) { s2DropZone = controls; controls.dataset.sidebarRenderKey = 'folder-dropzone'; } else renderTarget.appendChild(controls);
       drawPinned();
       if (byTime) appendTimeBuckets(rest);
       else if (sidebarFolders.error()) {
@@ -2008,7 +2135,7 @@ sessionListEl.addEventListener('keydown', event => {
           continue;
         }
         const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
-        header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span><span class="sidebar-folder-count">' + items.length + '</span></button>'
+        header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span>' + (s2 ? '' : '<span class="sidebar-folder-count">' + items.length + '</span>') + '</button>'
           + (hasToday ? '<button type="button" class="sidebar-folder-action" data-folder-action="archive" title="' + FOLDER_SLEEP_TIP + '" aria-label="' + escapeHtml(`休眠目录 ${folder.name} 里的会话`) + '">' + FOLDER_SLEEP + '</button>' : '')
           + (folder.id ? '<button type="button" class="sidebar-folder-action" data-folder-action="rename" title="重命名目录" aria-label="重命名目录 ' + escapeHtml(folder.name) + '">改名</button><button type="button" class="sidebar-folder-action" data-folder-action="remove" title="删除目录，里面的条目回未分类" aria-label="删除目录 ' + escapeHtml(folder.name) + '">删除</button>' : '');
         header.addEventListener('click', event => {
@@ -2026,8 +2153,9 @@ sessionListEl.addEventListener('keydown', event => {
           const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
           const members = items.flatMap(item => item._isMeeting ? (item._meeting?.subSessions || []).map(id => sessionMap.get(id)).filter(Boolean)
             : [item, ...(teamUi ? s2Subtree(item.id, teamUi) : [])]);
-          const worstState = s2.worst(members.map(m => s2StateFor(m, true)));
-          if (s2.RANK[worstState] <= s2.RANK.decide) header.querySelector('.sidebar-folder-count')?.insertAdjacentHTML('afterend', s2.glyphHtml(worstState, { escapeHtml, small: true, tip: `这个目录里有${s2.stateName(worstState)}的会话` }));
+          // Opus B：目录头不写裸条数，只在有例外时写「1 个出错」，收起后写「共 N 个」。
+          const note = s2.folderNoteB(members.map(m => s2StateFor(m, true)), { collapsed, total: items.length, escapeHtml });
+          if (note) header.querySelector('.sidebar-folder-toggle')?.insertAdjacentHTML('beforeend', note);
         }
         if (!collapsed && items.length) {
           const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
@@ -2036,6 +2164,8 @@ sessionListEl.addEventListener('keydown', event => {
       }
     }
     if (grouped.length) appendGroupedSection(grouped);
+    // Opus B：「拖到这里新建目录」落点挪到列表最后、吸在可视区底部，拖动时浮出来也不会盖住上面的目录。
+    if (s2DropZone) renderTarget.appendChild(s2DropZone);
     if (!listed.length && !background.items.length) {
       const empty = doc.createElement('div'); empty.className = 'sidebar-v3-empty'; empty.dataset.sidebarRenderKey = 'v3-empty';
       empty.textContent = '还没有会话。点上面的「＋ 新建会话」开始，会话会按目录归在这里。'; renderTarget.appendChild(empty);
@@ -2046,6 +2176,7 @@ sessionListEl.addEventListener('keydown', event => {
       read.dataset.sidebarRenderKey = 'mark-all-read';
     }
     const host = typeof options.getArchiveHost === 'function' ? options.getArchiveHost() : null;
+    if (s2 && host) s2ArrangeFooter();
     if (host) {
       let archive = host.querySelector?.('.session-archive-entry');
       if (!archive) {
@@ -2054,7 +2185,10 @@ sessionListEl.addEventListener('keydown', event => {
         host.appendChild(archive);
       }
       const html = '<svg class="sidebar-archive-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v4H4zM5 10v9h14v-9M10 14h4"/></svg><span>' + (sidebarArchive ? '查看归档' : '全部目录归档') + '</span><i class="sidebar-tip" title="' + (sidebarArchive ? '收进归档的会话不在上面的列表里，统一到这里查看' : '较早的会话不在上面的列表里，统一到这里查看') + '">i</i><span class="archive-count">' + sections.archiveCount + '</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
-      if (archive.innerHTML !== html) archive.innerHTML = html;
+      // Opus B：页脚里只写「归档」两个字，条数放悬停（一键归档挪进「⋯」菜单）。
+      const s2Html = '<span>归档</span>';
+      if (s2) archive.title = sidebarArchive ? `查看归档：${sections.archiveCount} 个` : `全部目录归档：${sections.archiveCount} 个`;
+      if (archive.innerHTML !== (s2 ? s2Html : html)) archive.innerHTML = s2 ? s2Html : html;
       // 手动归档（主干 2026-11-28）：底部入口旁放「一键归档」，按时长和准则归，先预览再确认
       let quick = host.querySelector?.('.session-archive-quick');
       if (sidebarArchive && !quick) {

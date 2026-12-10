@@ -259,6 +259,8 @@ test('包4#8 M3：会话顶部进展条可见也上报 view-open=true 保持 15s
     require: id => {
       if (id === 'electron') return { ipcRenderer, shell: { openPath: async () => {}, showItemInFolder: () => {} } };
       if (id === '../core/session-runtime-truth.js') return { getSessionRuntimeTruth: () => ({ state: 'idle' }) };
+      // 包5#1：周期任务改走 visibleInterval（看不见时撤定时器）；这里只验上报逻辑，直接落到普通定时器。
+      if (id === './visible-interval.js') return { visibleInterval: (fn, ms) => sandbox.setInterval(fn, ms) };
       throw new Error('unexpected require: ' + id);
     },
   };

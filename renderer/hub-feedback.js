@@ -7,6 +7,8 @@
   const { ipcRenderer, shell } = require('electron');
   const issueCore = require('../core/hub-feedback-issue');
   const FOLLOW = require('../renderer/hub-follow-box.js'); // 「同时关注 AI HUB」勾选框（只在内源 Issue 模式显示）
+  const { createAttachments } = require('./hub-feedback-attach'); // 附图（#927）：粘贴、拖拽、截当前窗口，最多 3 张
+  let shots = null;
 
   let dialog = null, sending = false, contactEdited = false, via = '', lastText = '';
   let wl = null;
@@ -71,6 +73,9 @@
   .hub-feedback-dialog .hf-link-btn { flex: none; padding: 0; border: none; background: transparent; color: var(--brand); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
   .hub-feedback-dialog .hf-preview-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--surface-sunken); color: var(--fg-default); font-size: 12px; max-height: 130px; overflow: auto; }
   .hub-feedback-dialog .hf-preview-box[hidden] { display: none; }
+  .hub-feedback-dialog .hf-preview-shots { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; color: var(--fg-default); font-weight: 600; }
+  .hub-feedback-dialog .hf-preview-shots[hidden] { display: none; }
+  .hub-feedback-dialog .hf-preview-shots img { height: 40px; border-radius: 4px; border: 1px solid var(--border-subtle); }
   .hub-feedback-dialog .hf-preview-risk { margin-bottom: 6px; font-size: 12px; color: var(--danger); font-weight: 600; }
   .hub-feedback-dialog .hf-preview-title { font-weight: 600; margin-bottom: 4px; }
   .hub-feedback-dialog .hf-preview-body { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12px; line-height: 1.5; color: var(--fg-muted); }
@@ -113,6 +118,7 @@
           <div class="hf-preview-box" data-hf="issue-preview-box" hidden>
             <div class="hf-preview-risk" data-hf="issue-preview-risk" hidden></div>
             <div class="hf-preview-title" data-hf="issue-preview-title"></div>
+            <div class="hf-preview-shots" data-hf="issue-preview-shots" hidden></div>
             <pre class="hf-preview-body" data-hf="issue-preview-body"></pre>
           </div>
         </div>
@@ -143,6 +149,8 @@
     document.body.appendChild(dialog);
     FOLLOW.mount(dialog);
     const q = name => dialog.querySelector(`[data-hf="${name}"]`);
+    shots = createAttachments({ root: dialog, anchor: q('issue-trouble-warn'), ipcRenderer, isBusy: () => sending,
+      onChange: () => { unlockUncertain(); freshAfterSubmit(); scheduleIssuePreview(); } });
     const close = () => { if (!sending) dialog.close(); };
     q('close').addEventListener('click', close);
     q('cancel').addEventListener('click', close);
@@ -244,6 +252,15 @@
         }
         q('issue-preview-title').textContent = `标题：${r.title}`;
         q('issue-preview-body').textContent = r.body;
+        // 审查 P1-2：预览里也要看到这次会一起公开的截图
+        const shotBox = q('issue-preview-shots');
+        const thumbs = shots ? shots.thumbs() : [];
+        shotBox.hidden = !thumbs.length;
+        shotBox.replaceChildren();
+        if (thumbs.length) {
+          shotBox.append(document.createTextNode(`将一并公开 ${thumbs.length} 张截图（点上方缩略图可放大核对）：`));
+          for (const src of thumbs) { const img = document.createElement('img'); img.src = src; img.alt = '截图'; shotBox.append(img); }
+        }
       }
     } catch { /* 预览异常不打断输入 */ }
   }
@@ -305,6 +322,7 @@
       // #521：改发 WeLink 后输入保留在框里，点「再提一条」才清空开新表单。
       dialog.querySelector('[data-hf="desc"]').value = '';
       dialog.querySelector('[data-hf="issue-title"]').value = '';
+      shots.clear();
       lastIssueSnapshot = null;
       freshAfterSubmit({ clearMessage: true });
       dialog.querySelector('[data-hf="desc"]').focus();
@@ -338,6 +356,9 @@
       lastIssueSnapshot = null;
       uncertainLocked = false;
       submitState.resetAll();
+      // 审查 P1-1：每次打开都要重新确认截图；从报错卡等入口带着新内容进来时，上一次留下的截图和这次无关，清掉。
+      if (prefill && typeof prefill.description === 'string' && prefill.description.trim()) shots.clear();
+      else shots.resetConfirm();
       for (const n of ['send', 'wl-send', 'wl-copy', 'issue-submit', 'mode-switch']) dialog.querySelector(`[data-hf="${n}"]`).hidden = true;
       FOLLOW.hide(dialog);
       dialog.querySelector('[data-hf="send"]').disabled = false;
@@ -405,6 +426,8 @@
       if (seq !== openSeq) return;
       via = (r && r.via) || '';
       if (via === 'intranet') dialog.querySelector('[data-hf="to"]').textContent = TO_INTRANET;
+      const wrapEl = dialog.querySelector('[data-hf="shots-wrap"]');
+      if (wrapEl && via !== 'intranet' && mode === 'legacy') { shots.clear(); wrapEl.hidden = true; }
     } catch { /* 沿用默认文案 */ }
   }
 
@@ -415,6 +438,7 @@
     q('desc-title').textContent = '反馈内容（自然语言描述即可）';
     q('desc').placeholder = '例如：希望会议伴侣结束后支持一键导出 Word；或遇到什么问题直接写现象即可';
     q('issue-bar').hidden = false;
+    q('shots-wrap').hidden = false;
     q('issue-title-wrap').hidden = false;
     q('issue-err-wrap').hidden = false;
     q('contact-wrap').hidden = true;
@@ -423,6 +447,7 @@
     q('wl-copy').hidden = true;
     q('wl-send').hidden = true;
     q('issue-submit').hidden = false;
+    shots.setPublic(true);
     q('mode-switch').hidden = !(wl && wl.enabled);
     q('mode-switch').textContent = '仅发维护人（WeLink）';
     if (!sending) void FOLLOW.refresh(dialog);
@@ -451,6 +476,8 @@
     q('wl-copy').hidden = false;
     q('wl-send').hidden = !wl.cli;
     q('wl-copy').classList.toggle('primary', !wl.cli);
+    shots.setPublic(false);
+    q('shots-wrap').hidden = false;
     if (issueSt && issueSt.enabled && issueSt.canDirectSubmit) {
       q('mode-switch').hidden = false;
       q('mode-switch').textContent = '改发内源 Issue';
@@ -484,6 +511,7 @@
   function applyLegacyMode() {
     mode = 'legacy';
     const q = name => dialog.querySelector(`[data-hf="${name}"]`);
+    q('shots-wrap').hidden = false;
     FOLLOW.hide(dialog);
     q('desc-title').textContent = '遇到了什么问题';
     q('issue-bar').hidden = true;
@@ -497,6 +525,34 @@
     q('wl-copy').hidden = true;
     q('wl-send').hidden = true;
     q('mode-switch').hidden = true;
+    shots.setPublic(false);
+  }
+
+  // 发送前取截图：有图但没勾「已检查不含敏感信息」时提示并返回 null，调用方停下不发。
+  function imagesOrStop() {
+    const list = shots ? shots.payload() : [];
+    if (list === null) {
+      message('warn', '附了截图：请先看一眼图里有没有密码、客户资料、内部数据等敏感信息，确认后勾选上方「我已检查截图」再发送');
+      shots.focusConfirm();
+      return null;
+    }
+    return list;
+  }
+  // 发完后截图去哪了，一句话说清（内源公开附上 / 私下送维护人 / 排队补发 / 没送出去）。
+  function imagesLine(r) {
+    const n = Number(r && r.images) || 0;
+    if (!n && !(r && r.imagesDropped)) return '';
+    if (r.imagesDropped) return '<br>截图被维护人电脑上的旧版收件机拒收，没送到；文字已送达，需要时可把截图贴到 WeLink 发给维护人。';
+    const side = r.imagesSide;
+    const up = Number(r.imagesUploaded) || 0;
+    const sideCount = n - up;
+    const parts = [];
+    if (r.via === 'openx-issue' && up) parts.push(`${up} 张截图已公开附在 Issue 里`);
+    if (!side) { if (!parts.length) parts.push(`${n} 张截图已一起送达`); }
+    else if (side.ok) parts.push(`${sideCount} 张截图已私下送到维护人电脑`);
+    else if (side.queued) parts.push(`${sideCount} 张截图这次没送到维护人电脑，已排队自动补发，也可在「我的反馈」里立即重试（原因：${esc(why(side.reason || '未知', '维护人电脑'))}）`);
+    else parts.push(`${sideCount} 张截图没送出去：${esc(side.reason || '未知原因')}`);
+    return '<br>' + parts.join('，') + '。';
   }
 
   // 发完之后的按钮状态（Issue #115），规则见 hub-feedback-submit-state.js。
@@ -543,7 +599,11 @@
       dialog.querySelector('[data-hf="desc"]').focus();
       return null;
     }
+    const images = allowEmpty ? [] : imagesOrStop();
+    if (!images) return null;
     return {
+      images,
+      imagesConfirmed: images.length ? shots.confirmed() : false,
       title: dialog.querySelector('[data-hf="issue-title"]').value,
       description: desc,
       category: issueCat,
@@ -562,9 +622,10 @@
     uncertainLocked = false;
     issueBusy(true, '正在提交到内源…');
     const canAutoWelink = !!(wl && wl.enabled && wl.cli && !wl.accountMismatch);
+    const shotsNote = input.images.length ? `，含 ${input.images.length} 张截图，每张约多 2–15 秒` : '';
     message('info', canAutoWelink
-      ? '正在借本机 Edge 登录态提交到内源 Issue（通常 5–20 秒），若内源暂不可用将自动改发维护人 WeLink…'
-      : '正在借本机 Edge 登录态提交到内源 Issue（通常 5–20 秒）…');
+      ? `正在借本机 Edge 登录态提交到内源 Issue（通常 5–20 秒${shotsNote}），若内源暂不可用将自动改发维护人 WeLink…`
+      : `正在借本机 Edge 登录态提交到内源 Issue（通常 5–20 秒${shotsNote}）…`);
     // 只有需要自动回退到 WeLink 私聊时，才在 WeLink 备用正文里附加本机 CLI 识别结论；公开 Issue 绝不带它。
     if (canAutoWelink) {
       const diag = await diagnosis();
@@ -583,6 +644,10 @@
       } else if (p.stage === 'checking-login') {
         issueBusy(true, '正在核对内源登录…');
         message('info', isRetryPass ? '正在核对切换后的内源登录状态…' : '正在核对本机内源登录状态…');
+      } else if (p.stage === 'uploading-images') {
+        // 附图（#927）：每张最多等 15 秒，传不上的会改为私下送维护人，不影响建单。
+        issueBusy(true, '正在上传截图…');
+        message('info', `登录态已确认，正在把 ${Number(p.count) || input.images.length} 张截图传到内源（每张最多 15 秒，传不上的会改为私下送给维护人）…`);
       } else if (p.stage === 'writing') {
         issueBusy(true, '正在创建内源 Issue…');
         message('info', '登录态已确认，正在向公司内源创建 Issue…');
@@ -613,9 +678,10 @@
       const viewLink = safeExternalUrl(r.webUrl)
         ? ` <button type="button" class="au-btn small primary" data-hf-url="${esc(r.webUrl)}">在浏览器查看</button>`
         : '';
-      message('ok', `已提交到公司内源 Issue <b>#${esc(r.iid)}</b>，可在「我的反馈」随时查看跟进。${viewLink} <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
+      message('ok', `已提交到公司内源 Issue <b>#${esc(r.iid)}</b>，可在「我的反馈」随时查看跟进。${viewLink} <button type="button" class="au-btn small" data-hf-new>再提一条</button>${imagesLine(r)}`);
       dialog.querySelector('[data-hf="desc"]').value = '';
       dialog.querySelector('[data-hf="issue-title"]').value = '';
+      shots.clear();
       markSubmitted();
       joinAfterSend(input.wantGroup);
       void FOLLOW.afterSubmit(dialog, 'feedback'); // 提交成功后才关注；失败只记主进程日志，不打扰
@@ -628,9 +694,10 @@
       const webLink = r.fallbackNewIssueUrl
         ? ` <button type="button" class="au-btn small" data-hf-issue-snapshot>去网页补提内源 Issue</button>`
         : '';
-      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。标题和正文已保留，改动内容或重新打开后可再提交到内源。<div class="hf-msg-actions">${webLink}<button type="button" class="au-btn small" data-hf-new>再提一条</button></div>`);
+      message('ok', `内源 Issue 暂未提交（${esc(r.issueReason || '内源暂不可用')}），已自动改发维护人 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，反馈不会丢失。标题和正文已保留，改动内容或重新打开后可再提交到内源。${imagesLine(r)}<div class="hf-msg-actions">${webLink}<button type="button" class="au-btn small" data-hf-new>再提一条</button></div>`);
       // #521：Issue 没真正提交成功，标题与正文留在框里（只有 openx-issue 成功才清空）；按钮写「已改发 WeLink」不写「已提交」。
       markSubmitted('issue-submit', '已改发 WeLink');
+      shots.clear(); // 截图已随 WeLink 私下送出：清掉，免得之后补提内源时再公开一遍
       joinAfterSend(input.wantGroup);
       return;
     }
@@ -707,7 +774,8 @@
     }
     const opened = r.opened ? '已打开公司内源新建 Issue 页面' : `没能自动打开浏览器（${esc(r.openReason || '未知原因')}），请手动打开内源页面`;
     const joinBtn = want && groups() ? ' <button type="button" class="au-btn small primary" data-hf-join>发完了，去入群</button>' : '';
-    message('ok', `已复制公开反馈正文，${opened}。在页面粘贴（Ctrl+V）确认提交即可。${joinBtn}${savedLine(r)}`);
+    message('ok', `已复制公开反馈正文，${opened}。在页面粘贴（Ctrl+V）确认提交即可。${joinBtn}${imagesLine(r)}${savedLine(r)}`);
+    if (r.images) shots.clear(); // 截图已私下送出，再点不会重复送
   }
 
   function welinkBusy(on, btnName, label) {
@@ -719,7 +787,9 @@
   function welinkInput() {
     const desc = dialog.querySelector('[data-hf="desc"]').value;
     if (!desc.trim()) { message('warn', '请先写一句遇到了什么问题'); dialog.querySelector('[data-hf="desc"]').focus(); return null; }
-    return { description: desc, contact: dialog.querySelector('[data-hf="contact"]').value, wantGroup: wantGroup(), ...ctx };
+    const images = imagesOrStop();
+    if (!images) return null;
+    return { description: desc, contact: dialog.querySelector('[data-hf="contact"]').value, wantGroup: wantGroup(), images, imagesConfirmed: images.length ? shots.confirmed() : false, ...ctx };
   }
   const savedLine = r => r && r.savedTo ? `<br><small>反馈内容存在：<span class="hf-path">${esc(r.savedTo)}</span> <a href="#" data-hf-open="${esc(r.savedTo)}">打开所在文件夹</a></small>` : '';
   async function sendWelink() {
@@ -727,7 +797,9 @@
     const input = welinkInput(); if (!input) return;
     welinkBusy(true, 'wl-send', '正在发送…');
     input.description = require('./harness-view').appendDiagnosis(input.description, await diagnosis());
-    message('info', '正在用 welink-cli 发到维护人的 WeLink…');
+    message('info', input.images.length
+      ? `正在用 welink-cli 发到维护人的 WeLink，发完再把 ${input.images.length} 张截图经公司内网送到维护人电脑（最多约 20 秒）…`
+      : '正在用 welink-cli 发到维护人的 WeLink…');
     let r;
     try { r = await ipcRenderer.invoke('hub-feedback:welink-send', input); } catch (error) { r = { ok: false, reason: error.message }; }
     welinkBusy(false, 'wl-send', r && r.ok ? '已发送' : '一键发到 WeLink');
@@ -737,8 +809,9 @@
       return;
     }
     if (r && r.ok) {
-      message('ok', `已发到维护人的 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，在你的 WeLink 聊天记录里也能看到。${savedLine(r)}` + ' <button type="button" class="au-btn small" data-hf-new>再提一条</button>');
+      message('ok', `已发到维护人的 WeLink（${esc(r.to)}）${r.parts > 1 ? `，分 ${r.parts} 条` : ''}，在你的 WeLink 聊天记录里也能看到。${savedLine(r)}` + ' <button type="button" class="au-btn small" data-hf-new>再提一条</button>' + imagesLine(r));
       dialog.querySelector('[data-hf="desc"]').value = '';
+      shots.clear();
       markSubmitted('wl-send', '已发送');
       joinAfterSend(input.wantGroup);
       return;
@@ -767,7 +840,8 @@
     }
     const opened = r.opened ? '已打开 WeLink' : `WeLink 没能自动打开（${esc(r.openReason || '未知原因')}），请自己打开 WeLink`;
     const joinBtn = input.wantGroup && groups() ? ' <button type="button" class="au-btn small primary" data-hf-join>发完了，去入群</button>' : '';
-    message('ok', `已复制反馈内容，${opened}。在 WeLink 里搜 <b>${esc(r.to)}</b>，打开对话后粘贴（Ctrl+V）发送。${joinBtn}${savedLine(r)}`);
+    message('ok', `已复制反馈内容，${opened}。在 WeLink 里搜 <b>${esc(r.to)}</b>，打开对话后粘贴（Ctrl+V）发送。${joinBtn}${imagesLine(r)}${savedLine(r)}`);
+    if (r.images) shots.clear();
   }
   const groups = () => window.__hubUserGroups || null;
   const wantGroup = () => { const box = dialog && dialog.querySelector('[data-hf="group"]'); return !!(box && groups() && !box.closest('[hidden]') && box.checked); };
@@ -780,22 +854,25 @@
     if (sending) return;
     const desc = dialog.querySelector('[data-hf="desc"]').value;
     if (!desc.trim()) { message('warn', '请先写一句遇到了什么问题'); dialog.querySelector('[data-hf="desc"]').focus(); return; }
+    const images = imagesOrStop();
+    if (!images) return;
     sending = true;
     const btn = dialog.querySelector('[data-hf="send"]');
     btn.disabled = true; btn.textContent = '正在发送…';
-    message('info', via === 'intranet' ? '正在发给维护人（公司内网）…' : '正在发送…');
+    message('info', (via === 'intranet' ? '正在发给维护人（公司内网）' : '正在发送') + (images.length ? `，含 ${images.length} 张截图…` : '…'));
     const onProgress = (_e, p) => { if (p && p.phase === 'intranet') message('info', '正在发给维护人（公司内网）…'); };
     ipcRenderer.on('hub-feedback:progress', onProgress);
     let r;
     const full = require('./harness-view').appendDiagnosis(desc, await diagnosis());
     const want = wantGroup();
-    try { r = await ipcRenderer.invoke('hub-feedback:send', { description: full, contact: dialog.querySelector('[data-hf="contact"]').value, wantGroup: want, ...ctx }); }
+    try { r = await ipcRenderer.invoke('hub-feedback:send', { description: full, contact: dialog.querySelector('[data-hf="contact"]').value, wantGroup: want, images, imagesConfirmed: images.length ? shots.confirmed() : false, ...ctx }); }
     catch (error) { r = { ok: false, reason: error.message }; }
     finally { ipcRenderer.removeListener('hub-feedback:progress', onProgress); }
     sending = false;
     if (r && r.ok) {
-      message('ok', `${r.via === 'intranet' ? '已发给维护人（公司内网）' : '已发送'}，反馈编号 <b>${esc(r.id)}</b>。维护人会根据附带的说明排查。 <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
+      message('ok', `${r.via === 'intranet' ? '已发给维护人（公司内网）' : '已发送'}，反馈编号 <b>${esc(r.id)}</b>。维护人会根据附带的说明排查。 <button type="button" class="au-btn small" data-hf-new>再提一条</button>${imagesLine(r)}`);
       dialog.querySelector('[data-hf="desc"]').value = '';
+      shots.clear();
       markSubmitted('send', '已发送');
       joinAfterSend(want);
       return;
@@ -805,8 +882,9 @@
     if (r && r.queued) {
       const where = r.savedTo ? `<br>同样的内容也存到了：<span class="hf-path">${esc(r.savedTo)}</span> <a href="#" data-hf-open="${esc(r.savedTo)}">打开所在文件夹</a>` : '';
       void refreshOutbox();
-      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(why(r.reason || '未知', '维护人电脑'))}</small> <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
+      message('warn', `这次没送到维护人电脑，已存好，会自动补发（每 10 分钟试一次，最多保留 30 天）${r.images ? `，${Number(r.images)} 张截图一起排队` : ''}。${where}<br>着急的话可以${copy || '把上面的文件'}贴到 WeLink 发给维护人。<br><small>原因：${esc(why(r.reason || '未知', '维护人电脑'))}</small> <button type="button" class="au-btn small" data-hf-new>再提一条</button>`);
       dialog.querySelector('[data-hf="desc"]').value = '';
+      shots.clear();
       markSubmitted('send', '已存好');
       return;
     }

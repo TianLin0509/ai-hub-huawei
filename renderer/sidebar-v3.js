@@ -81,8 +81,9 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
       const legacy = !tables && !standalone ? webList.querySelectorAll('.ws-item').length : 0;
       const n = tables + standalone + legacy;
       webGroup.hidden = n === 0;
-      const el = webGroup.querySelector('.sidebar-web-n');
-      if (el.textContent !== String(n)) el.textContent = String(n);
+      // 数字节点从闭包里的标题按钮取：S2 页脚会把这个按钮挪出网页分组（session-list-renderer.js s2ArrangeFooter）。
+      const el = head.querySelector('.sidebar-web-n');
+      if (el && el.textContent !== String(n)) el.textContent = String(n);
     };
     new win.MutationObserver(syncWeb).observe(webList, { childList: true, subtree: true });
     applyCollapsed(); syncWeb();

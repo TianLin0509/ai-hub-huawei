@@ -25,6 +25,9 @@ function run(r) {
     FOLLOW: { afterSubmit: (_d, via) => { ctx.follows.push(via); } },
     dialog: { querySelector: sel => fields[(/data-hf="([^"]+)"/.exec(sel) || [])[1]] || null },
     esc: s => String(s), safeExternalUrl: () => true,
+    imagesLine: () => '', // 附图（#927）的「附图 N 张」一句由 imagesLine(r) 生成；这里没附图
+    shots: { clear() {} }, // 附图（#927）提交成功或改发 WeLink 后清空待传截图
+
     message(kind, html) { ctx.messages.push({ kind, html }); },
     markSubmitted(name, label) { ctx.locks.push([name, label]); },
     joinAfterSend() {},

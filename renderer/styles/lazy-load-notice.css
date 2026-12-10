@@ -1,0 +1,9 @@
+/* 页面脚本按需加载的提示条（包5#3，renderer/lazy-scripts.js createLoadNotice）：
+   加载中＝转圈 +「正在打开群聊…（已用 N 秒）」；失败＝一句原因 +「重试」「关闭」。 */
+.lazy-load-notice { position: fixed; left: 50%; top: 84px; transform: translateX(-50%); z-index: 9000; display: flex; align-items: center; gap: 10px; max-width: min(560px, 80vw); padding: 10px 14px; border-radius: var(--hw-r-lg, 10px); background: var(--hw-surface, #fff); color: var(--hw-text-1, #1f2329); box-shadow: var(--hw-e2, 0 4px 16px rgba(0,0,0,.12)); font-size: 13px; line-height: 1.5; }
+.lazy-load-notice[data-state="error"] { border-left: 3px solid var(--hw-red, #e5484d); }
+/* 转圈用 session-resume-spin 这个名字：animation-budget.js 把它当短时加载转圈，给足 20 秒，不当状态动画提前停掉 */
+.lazy-load-notice .lazy-load-spin { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--hw-brand, #3478f6) 25%, transparent); border-top-color: var(--hw-brand, #3478f6); animation: session-resume-spin .8s linear infinite; }
+.lazy-load-notice .lazy-load-text { flex: 1 1 auto; }
+.lazy-load-notice button { flex: none; padding: 3px 10px; border-radius: var(--hw-r-sm, 6px); border: 1px solid var(--hw-line, #d0d5dd); background: var(--hw-surface, #fff); color: var(--hw-text-1, #1f2329); font-size: 12px; cursor: pointer; }
+.lazy-load-notice .lazy-load-retry { background: var(--hw-brand, #3478f6); border-color: var(--hw-brand, #3478f6); color: var(--hw-text-on); }

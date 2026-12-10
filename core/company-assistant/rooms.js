@@ -14,7 +14,7 @@ const SOON_MS = 10 * 60000;   // 订到的会开始前 10 分钟，桌宠提醒�
 const SEEN_KEEP = 200;
 // Hub 盯登录结果的上限，必须大于组件登录的最长时长（资料夹锁 2 分钟 + 等登录 10 分钟），否则会提前判结束、提前恢复守护。
 const ROOM_LOGIN_WATCH_MS = 13 * 60000;        // 抢订结果去重表保留的条数
-const RULES = ['主题', '开始时间', '时长小时', '时长分钟', '优先会议室', '抢订日', '抢订设置', '会后动作', '系统', '高级', '地域'];
+const RULES = ['主题', '开始时间', '时长小时', '时长分钟', '优先会议室', '抢订日', '分日时段', '抢订设置', '会后动作', '系统', '高级', '地域'];
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return fallback; throw new Error('会议室文件读取失败：' + path.basename(file) + '（' + error.message + '）'); }

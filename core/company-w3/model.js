@@ -87,7 +87,7 @@ function merge(prev, cur) {
 // 返回要发的提醒，并在快照条目上记下已提醒到哪一档（told），同一条同一档只说一次。第一次取数不为存量逐条提醒，只报一个总数。
 function noticesFor(snap, nowMs) {
   const out = [];
-  const base = { kind: 'w3', notify: true, page: 'w3' };
+  const base = { kind: 'w3', notify: true, page: 'assistant' }; // 2026-12-10 门户页删除，「看待办」改去助理页
   const day = new Date(nowMs).toISOString().slice(0, 10);
   if (snap.first) {
     if (snap.todo.length) out.push({ ...base, id: 'w3-first:' + day, title: `门户上有 ${snap.todo.length} 条待办`, text: oldestLine(snap.todo, nowMs), cta: '看待办' });

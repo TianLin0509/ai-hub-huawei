@@ -196,6 +196,26 @@ function codeagentTerminalBound(kind, session) {
   return !!(session.ccSessionId || session.acpSid);
 }
 
+// 终端类群聊成员：后台跑一次与发送时同一套就绪检测（core/group-chat-watcher.js waitCliReady），成功就置就绪。
+// 原生后端（Codex app-server、Claude 结构化、ACP 卡片）建成员时已在后台起好，不需要；没就绪不置，发送时照旧现场等。
+// 绑定启动时的这一个会话实例：同一会话号重启、重建、休眠后恢复（新实例）或已关闭、正在休眠时，这次检测作废，
+// 不把旧实例的结论记到新实例上，也不再空转。启动选型（/model）进行中的成员由选型自己完成就绪，不并发再跑一份。
+function prewarmGroupMember(sessionManager, sid, kind, { watcher = null, picker = null } = {}) {
+  try {
+    if (!sid || sessionManager?.getGroupChatReady?.(sid)) return null;
+    if (sessionManager.getNativeSession?.(sid) || sessionManager.getNativeCodex?.(sid) || sessionManager.getNativeClaude?.(sid)) return null;
+    if ((picker || require('../../core/codeagent-model-picker')).isPicking?.(sid)) return null;
+    const entry = sessionManager.sessions?.get?.(sid);
+    if (!entry) return null;
+    const alive = () => sessionManager.sessions?.get?.(sid) === entry && !entry.closeRequestedAt && !entry.suspendRequestedAt;
+    const w = watcher || require('../../core/group-chat-watcher');
+    if (typeof w.waitCliReady !== 'function') return null;
+    return Promise.resolve(w.waitCliReady(sid, kind, 60000, { isAlive: alive }))
+      .then(ok => { if (ok && alive()) { sessionManager.setGroupChatReady?.(sid, true); return true; } return false; })
+      .catch(() => false);
+  } catch { return null; }
+}
+
 function isPlainGroupChat(meeting, { squadEnabled = () => false } = {}) {
   if (!meeting || meeting.groupChat !== true) return false;
   if (meeting.orchestration && meeting.orchestration.enabled === true) return false;
@@ -379,11 +399,14 @@ function createMeetingSubAdder(deps) {
       requestConfirmation: requestModelConfirmation, sendToRenderer,
     });
     if (!session) return null;
+    // 群聊怎么快怎么来（2026-12-09）：终端类成员（CodeAgent / Claude / Codex 终端）建好后就在后台等它就绪并记下，
+    // 第一条消息不再现场轮询「终端起来了没有」（以前首条要多等 1.5–4.5 秒，最长 60 秒）。只读终端画面，不打字。
     const updated = meetingManager.addSubSession(meetingId, session.id);
     if (!updated) {
       sessionManager.closeSession(session.id);
       return null;
     }
+    if (meeting?.groupChat) prewarmGroupMember(sessionManager, session.id, kind);
 
     if (meeting && meeting.groupChat) {
       const addedIndex = updated.subSessions.indexOf(session.id);
@@ -770,6 +793,7 @@ function registerMeetingCreateIpc(ipcMain, deps) {
 }
 
 module.exports = {
+  prewarmGroupMember,
   isPlainGroupChat,
   squadEnabledIn,
   changedSpecKeys,

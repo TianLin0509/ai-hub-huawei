@@ -244,11 +244,16 @@ function createCodeAgentInputGuard(manager, {
       if (kind === 'esc') {
         // 先打开屏幕镜像再按第 1 次 Esc：镜像之后跟着终端输出走，两次 Esc 之间只读一下当前画面，
         // 不再重放整段终端记录（长记录重放超过 200ms 就会读屏失败、白白放弃这条路，#1419 P2）。打不开就不按 Esc。
-        let mirror = null, openTimer;
+        let mirror = null, openTimer, timedOut = false;
+        const opening = Promise.resolve().then(() => openScreen(sid));
         try {
-          mirror = await Promise.race([openScreen(sid), new Promise((_, reject) => {
-            openTimer = setTimer(() => reject(new Error('open-timeout')), CODEAGENT_INPUT_READ_WAIT_MS); })]);
-        } catch { readFailed(sid, { reason: 'open-screen-failed', stage: 'clear-esc-open', sendBlocked: false }); }
+          mirror = await Promise.race([opening, new Promise((_, reject) => {
+            openTimer = setTimer(() => { timedOut = true; reject(new Error('open-timeout')); }, CODEAGENT_INPUT_READ_WAIT_MS); })]);
+        } catch {
+          readFailed(sid, { reason: 'open-screen-failed', stage: 'clear-esc-open', sendBlocked: false });
+          // 超时之后镜像才打开：没人再用它，晚到的也要关掉，免得一直挂着终端输出监听（#1430 P2）
+          if (timedOut) opening.then(late => { try { late?.dispose(); } catch { /* ignore */ } }, () => {});
+        }
         finally { clearTimer(openTimer); }
         if (!mirror) continue;
         try {

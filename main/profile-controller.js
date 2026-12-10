@@ -29,9 +29,48 @@ const TAPS = {
   'get-disk-usage-analysis': { feature: 'disk', gap: GAP },
 };
 
+// 终端里直接打字（2026-12-10）：也算「亲自用过」（社区「在用」与作息位），不加经验；同一分钟内只记一次。
+// 复审 P1-1：改成白名单——只认真实按键：可打印字符（含粘贴的文字）、回车、退格、Tab、方向键与 Home / End / PgUp / PgDn（含 Ctrl / Shift 组合）。
+// 其他以 ESC 开头的一律不算：终端自动回的模式报告（$y）、键盘协议回复（u）、DA / XTQMODKEYS 回复、鼠标报告（含 X10 的 ESC [ M 加 3 字节）、
+// OSC / DCS 回复、焦点进出，以及程序自动发的单个 ESC。Ctrl+C 这类其他控制字符也不算。
+const TERMINAL_GAP = 60000;
+const KEY_SEQ = /^\x1b(?:\[(?:1;[2-8])?[ABCDHF]|O[ABCDHF]|\[[145678](?:;[2-8])?~)/;
+const SKIP_SEQ = /^\x1b(?:\[M[\s\S]{3}|\[[0-?]*[ -\/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[P_^X][^\x1b]*(?:\x1b\\)?|O[\s\S]|[\s\S])?/;
+const KEY_CHARS = new Set(['\r', '\n', '\t', '\b', '\x7f']);
+function isUserTyping(data) {
+  if (typeof data !== 'string' || !data) return false;
+  for (let i = 0; i < data.length;) {
+    const ch = data[i];
+    if (ch === '\x1b') {
+      const rest = data.slice(i);
+      if (KEY_SEQ.test(rest)) return true;
+      i += SKIP_SEQ.exec(rest)[0].length || 1;
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (KEY_CHARS.has(ch) || (code >= 0x20 && code !== 0x7f && !(code >= 0x80 && code <= 0x9f))) return true;
+    i += 1;
+  }
+  return false;
+}
+
 function installProfileTap(ipcMain, { now = () => Date.now() } = {}) {
   const tap = { profile: null, seen: new Set() };
   const lastAt = new Map();
+  let lastTerminalAt = -Infinity;
+  if (typeof ipcMain.on === 'function') {
+    const on = ipcMain.on.bind(ipcMain);
+    ipcMain.on = (channel, listener) => {
+      if (channel !== 'terminal-input' || typeof listener !== 'function') return on(channel, listener);
+      return on(channel, (event, ...args) => {
+        try {
+          const t = now();
+          if (t - lastTerminalAt >= TERMINAL_GAP && isUserTyping(args[0] && args[0].data)) { lastTerminalAt = t; tap.profile?.noteUse('terminal'); }
+        } catch { /* 只影响统计 */ }
+        return listener(event, ...args);
+      });
+    };
+  }
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, handler) => {
     const rule = TAPS[channel];
@@ -127,8 +166,13 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
   const identity = require('../core/profile/identity');
   const profile = new Profile({ dataDir });
   tap?.bind(profile);
+  // 作息位与最近一次亲自使用时间（2026-12-10）：落盘，重启不清零；AI 答完一轮也记作息位（但不算「亲自用过」）。
+  // 零开销红线（2026-12-11）：只有社区开着（setUsageGate 由社区服务接上）才记作息，关着时不记内存、不写文件；落盘至少隔 1 分钟合并一次。
+  const usageHours = require('../core/community/usage-hours').createUsageHours({ file: path.join(dataDir, 'community', 'usage-hours.json'), saveDelayMs: 60000 });
+  let usageGate = () => false;
+  const markUsage = (t, opts) => { try { if (usageGate()) usageHours.mark(t, opts); } catch { /* 只影响社区统计 */ } };
   let identityBusy = null, welinkStopped = false, lastOpenDay = '', models = [], dayTokens = {}, lastUsedAt = 0;
-  profile.on('used', () => { lastUsedAt = Date.now(); });
+  profile.on('used', () => { lastUsedAt = Date.now(); markUsage(lastUsedAt, { used: true }); });
 
   // 入口按钮和页面头像用当前桌宠的形象；没有桌宠的版本用名字里的字。
   const petInfo = () => { try { const pet = getPet(); if (!pet) return { available: false }; const st = pet.getSettings(); return { available: true, enabled: !!st.enabled, role: st.role || '' }; } catch { return { available: false }; } };
@@ -233,9 +277,12 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
     return identityBusy;
   }
 
-  transcriptTap?.on('turn-complete', () => { try { profile.record('turn'); } catch (error) { console.error('[profile] 计分失败：', error.message); } });
+  transcriptTap?.on('turn-complete', () => {
+    try { profile.record('turn'); } catch (error) { console.error('[profile] 计分失败：', error.message); }
+    markUsage(Date.now(), { turn: true });
+  });
   app?.on('browser-window-focus', noteOpen);
-  app?.on('before-quit', () => { try { profile.flush(); } catch { /* 退出时保存失败不拦退出 */ } });
+  app?.on('before-quit', () => { try { profile.flush(); } catch { /* 退出时保存失败不拦退出 */ } usageHours.flush(); });
 
   // 足迹页和名片页另外要的：各模型用量、版本、WeLink 登录状态。
   const extra = () => {
@@ -280,11 +327,17 @@ function createProfileController({ ipcMain, tap, dataDir, sendToRenderer, getAss
   }
   return { profile, start, refreshIdentity, syncHistory, brief: () => profile.brief(),
     // 社区统计用：每天 Token 合计（随历史同步更新，不另读账本）、最近一次亲自使用的时间、当前桌宠形象。
-    dayTokens: () => dayTokens, lastUsedAt: () => lastUsedAt, petRole: () => petInfo().role || '',
+    // lastUsedAt 取本窗口内存与文件里的较大值（落盘、重启不清零；多开窗口时别的窗口用过也算，复审 P3-2）。
+    dayTokens: () => dayTokens, lastUsedAt: () => { try { return Math.max(lastUsedAt, usageHours.lastUsedAt()); } catch { return lastUsedAt; } }, petRole: () => petInfo().role || '',
+    // 社区「全站动态」：今天（北京时间）的日期、作息位、AI 答完轮数，以及前一天完整的作息位（送达后不再带）。
+    usageHours: () => { const t = usageHours.today(); return { hd: t.d, hrs: t.h, turns: t.turns, yh: usageHours.yesterday() }; },
+    ackYesterday: d => usageHours.ackYesterday(d),
+    // 社区服务接上「社区是否开着」的判断；没接上之前一律不记。
+    setUsageGate: fn => { if (typeof fn === 'function') usageGate = fn; },
     // 桌宠被摸了一下。
     notePet: () => profile.record('pet'),
     noteFeature: id => profile.record('feature', { id }),
-    stop: () => { clearTimeout(startupTimer); clearInterval(timer); profile.flush(); } };
+    stop: () => { clearTimeout(startupTimer); clearInterval(timer); profile.flush(); usageHours.flush(); } };
 }
 
-module.exports = { installProfileTap, createProfileController, readHistory, readHistoryAsync, SYNC_INTERVAL_MS, TAPS };
+module.exports = { installProfileTap, createProfileController, readHistory, readHistoryAsync, SYNC_INTERVAL_MS, TAPS, isUserTyping, TERMINAL_GAP };

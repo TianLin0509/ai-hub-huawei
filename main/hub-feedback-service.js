@@ -17,6 +17,8 @@ const { buildPublicIssue, publicLeakCheck } = require('../core/hub-feedback-issu
 const scenesOf = ({ kind = '', view = '', description = '' } = {}) => feedbackScenes({ kind, view, description });
 const { looksLikeWebPage } = require('../core/app-update/downloader');
 const { writeFileAtomic } = require('../core/atomic-write');
+// 一键反馈附图（2026-12-10，#927）：最多 3 张压缩后的截图，校验与打包见 core/hub-feedback-images.js。
+const IMG = require('../core/hub-feedback-images');
 
 const SEND_TIMEOUT_MS = 30000;
 const INTRANET_TIMEOUT_MS = 8000;
@@ -438,29 +440,40 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     } catch (error) { logger.warn?.('[hub-feedback] 本地保存失败：', error.message); return null; }
   }
 
-  async function send({ description = '', contact = '', kind = '', view = '', wantGroup = false, onProgress: progress = onProgress } = {}) {
+  async function send({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false, onProgress: progress = onProgress } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     saveContact({ contact });
     const i = bundleInfo();
+    const imgs = IMG.normalizeImages(images);
+    if (imgs.length && imagesConfirmed !== true) return unconfirmed();
     const b = slim(description, contact, { kind, view, wantGroup }, i);
     const body = { text: b.text, summary: b.summary, version: String(i.version || ''), edition: String(i.edition || ''), platform: String(i.platform || ''), contact: String(contact || ''), ...(i.target ? { target: String(i.target) } : {}) };
     if (await route() === 'intranet') {
       progress({ phase: 'intranet' });
       // 提交编号在第一次发送前生成，随待发队列一起落盘：回执丢了、重启后补发都用同一个编号，收件机据此认出是同一条，
       // 原样返回第一次的收据，不会存两份。用户再点一次「发送」是新的一条，编号不同。
-      const inBody = fitIntranet({ ...body, submitId: newSubmitId() });
-      const r = await sendIntranet(inBody);
+      // 附图随正文进同一条（正文先按单条上限裁好，图片另算）；维护人电脑上的旧版收件机拒收大请求时，去掉图片再发一次，正文不丢。
+      let inBody = fitIntranet({ ...body, submitId: newSubmitId() });
+      if (imgs.length) inBody = { ...inBody, images: IMG.wireImages(imgs) };
+      let r = await sendIntranet(inBody);
+      let imagesDropped = false;
+      if (!r.ok && !r.offline && imgs.length && /413|超过/.test(String(r.reason || ''))) {
+        const { images: _drop, ...rest } = inBody;
+        inBody = fitIntranet({ ...rest, text: rest.text + `\n\n（另附的 ${imgs.length} 张截图被维护人电脑上的旧版收件机拒收，未送达）` });
+        imagesDropped = true;
+        r = await sendIntranet(inBody);
+      }
       const hkey = 's:' + inBody.submitId, hbase = { submitId: inBody.submitId, summary: firstLine(description), via: 'intranet' };
       if (r.ok) {
         logEvent({ via: 'intranet', id: r.id });
         recordHistory(hkey, { ...hbase, status: 'delivered', receiptId: r.id, deliveredAt: now(), reason: '' });
-        return { ok: true, id: r.id, chars: b.chars, via: 'intranet' };
+        return { ok: true, id: r.id, chars: b.chars, via: 'intranet', images: imagesDropped ? 0 : imgs.length, ...(imagesDropped ? { imagesDropped: true } : {}) };
       }
       logEvent({ via: 'intranet', error: r.reason });
       const queued = enqueue(inBody, r.reason);
       recordHistory(hkey, { ...hbase, status: queued ? 'queued' : 'failed', reason: r.reason });
-      return { ok: false, via: 'intranet', queued: !!queued, reason: r.reason, savedTo: saveLocal(b.text), text: b.text };
+      return { ok: false, via: 'intranet', queued: !!queued, images: imgs.length, reason: r.reason, savedTo: saveLocal(b.text), text: b.text };
     }
     if (!endpoint) return { ok: false, reason: '这个版本没有配置反馈地址', savedTo: saveLocal(b.text), text: b.text };
     const r = await post(body);
@@ -471,6 +484,31 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     }
     recordHistory(akey, { summary: firstLine(description), via: 'aliyun', status: 'failed', reason: r.reason || '没发出去' });
     return { ok: false, reason: r.reason, savedTo: saveLocal(b.text), ...(r.blocked ? { blocked: true } : {}) };
+  }
+
+  // 审查 P1-1 纵深防御：带图的发送必须由界面明确告知「用户已勾选确认不含敏感信息」，否则不发（界面没勾时本来就发不出来）。
+  const unconfirmed = () => ({ ok: false, code: 'images-unconfirmed', reason: '附了截图但还没确认不含敏感信息，没有发送；请勾选「我已检查截图」后再发' });
+
+  // ---- 附图另送（2026-12-10）----
+  // WeLink、复制兜底只能带文字，内源也可能传不上图：这些截图经内网收件机私下送到维护人电脑（与正文分开的一条），
+  // 送不到就进待发队列自动补发。只带用户描述的前 500 字作对照，不附诊断包。
+  async function deliverImagesSide(images, { label = '', description = '', contact = '' } = {}) {
+    if (!images || !images.length) return null;
+    if (!receiverAddress) return { ok: false, queued: false, reason: '这个版本没有维护人收件机，截图没法另外送达' };
+    const i = bundleInfo();
+    const desc = String(description || '').trim();
+    const body = {
+      text: `【一键反馈附图 ${images.length} 张】${label}\n\n${desc.slice(0, 500) || '（没有描述）'}`,
+      summary: `附图 ${images.length} 张 · ${firstLine(desc) || label}`.slice(0, 200),
+      version: String(i.version || ''), edition: String(i.edition || ''), platform: String(i.platform || ''), contact: String(contact || ''),
+      ...(i.target ? { target: String(i.target) } : {}),
+      images: IMG.wireImages(images), submitId: newSubmitId(),
+    };
+    const r = await sendIntranet(body);
+    if (r.ok) { logEvent({ via: 'images-side', id: r.id, count: images.length }); return { ok: true, id: r.id }; }
+    logEvent({ via: 'images-side', error: r.reason, count: images.length });
+    const queued = enqueue(body, r.reason);
+    return { ok: false, queued: !!queued, reason: r.reason };
   }
 
   // ---- WeLink（2026-11-21）----
@@ -487,13 +525,15 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   // WeLink 消息与本地兜底文件是同一份精简 Markdown；只有没发出去时才存到「下载」，发成功不再留文件。
   const compactFor = (description, contact, ctx = {}) => slim(description, contact, ctx).text;
   // 一键发送：用本机 welink-cli 以用户自己的身份私聊维护人；长的切成两段。发不出去时界面引导改用「复制并打开 WeLink」。
-  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, _receiptLabel = '', _skipHistoryOnFail = false } = {}) {
+  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false, _receiptLabel = '', _skipHistoryOnFail = false } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     if (!welink) return { ok: false, reason: '这个版本没有开 WeLink 反馈' };
     saveContact({ contact });
     const W = require('../core/hub-feedback-welink');
-    const text = compactFor(description, contact, { kind, view, wantGroup });
+    const imgs = IMG.normalizeImages(images);
+    if (imgs.length && imagesConfirmed !== true) return unconfirmed();
+    const text = compactFor(description, contact, { kind, view, wantGroup }) + IMG.sideNote(imgs.length);
     // 没发出去才存一份到「下载」，方便用户自己发；同一次只存一份。
     let saved;
     const saveOnce = () => (saved === undefined ? (saved = saveLocal(text)) : saved);
@@ -561,15 +601,19 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     }
     logEvent({ via: 'welink', sent: parts.length, ...( _receiptLabel ? { fallback: true } : {}) });
     recordHistory(hkey, { ...hbase, status: 'delivered', receiptId: _receiptLabel || 'WeLink', deliveredAt: now(), reason: '' });
-    return { ok: true, via: 'welink', parts: parts.length, to: welink.to };
+    // 文字发出去了才另送截图（文字没发出去时用户会重试，截图跟着重试，不先送一份孤立的图）。
+    const imagesSide = await deliverImagesSide(imgs, { label: 'WeLink 反馈', description, contact });
+    return { ok: true, via: 'welink', parts: parts.length, to: welink.to, ...(imagesSide ? { images: imgs.length, imagesSide } : {}) };
   }
   // 复制并打开 WeLink：精简版写进剪贴板，再把 WeLink 桌面客户端打开（已开着就是切到前台）。用户自己搜维护人账号、粘贴发送。
-  async function copyOpenWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false } = {}) {
+  async function copyOpenWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     if (!welink) return { ok: false, reason: '这个版本没有开 WeLink 反馈' };
     saveContact({ contact });
-    const text = compactFor(description, contact, { kind, view, wantGroup });
+    const imgs = IMG.normalizeImages(images);
+    if (imgs.length && imagesConfirmed !== true) return unconfirmed();
+    const text = compactFor(description, contact, { kind, view, wantGroup }) + IMG.sideNote(imgs.length);
     let copied = false;
     try { const c = await welink.writeClipboard(text); copied = !!(c && c.ok); } catch { /* 下面提示 */ }
     let opened = { ok: false, reason: '' };
@@ -577,7 +621,8 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     logEvent({ via: 'welink-copy', copied, opened: !!opened.ok, openVia: opened.via || null, openError: opened.ok ? null : (opened.reason || null) });
     recordHistory('c:' + now().toString(36) + Math.random().toString(36).slice(2, 6), { summary: firstLine(description), via: 'welink', status: copied ? 'delivered' : 'failed',
       receiptId: copied ? '已复制，待本人在 WeLink 发送' : '', reason: copied ? '' : '复制失败' });
-    return { ok: copied, copied, opened: !!opened.ok, openReason: opened.reason || '', to: welink.to, text, ...(copied ? {} : { savedTo: saveLocal(text) }) };
+    const imagesSide = copied ? await deliverImagesSide(imgs, { label: '复制到 WeLink 的反馈', description, contact }) : null;
+    return { ok: copied, copied, opened: !!opened.ok, openReason: opened.reason || '', to: welink.to, text, ...(imagesSide ? { images: imgs.length, imagesSide } : {}), ...(copied ? {} : { savedTo: saveLocal(text) }) };
   }
 
   // ---- 内源 CodeHub Issue（2026-12-01；经审查加固：整次投递去重区分私聊详情 + uncertain 10 分钟保护 + 公开风险硬拦截 + 快照主机校验） ----
@@ -601,6 +646,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       String(opts.welinkDescription || ''),
       String(opts.contact || ''),
       String(opts.clientSubmissionId || ''),
+      String(opts.imageKey || ''),
     ].join('\0')).digest('hex').slice(0, 20);
   }
   function isAllowedSnapshotUrl(rawUrl) {
@@ -748,7 +794,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     }
   }
 
-  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false, onProgress: onIssueProgress = null }) {
+  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false, imgs = [], imageKey = '', onProgress: onIssueProgress = null }) {
     const issueClipboardText = `${issue.title}\n\n${issue.body}`;
     const emitIssueProgress = payload => {
       if (typeof onIssueProgress === 'function') {
@@ -757,7 +803,8 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     };
     let r;
     try {
-      r = await openxIssue.submit({ title: issue.title, description: issue.body, labels: issue.labels, fingerprint: issue.fingerprint, forceRetryAfterUncertain: !!forceRetryAfterUncertain, onProgress: emitIssueProgress });
+      r = await openxIssue.submit({ title: issue.title, description: issue.body, labels: issue.labels, images: IMG.wireImages(imgs),
+        fingerprint: issue.fingerprint + (imageKey ? ':' + imageKey : ''), forceRetryAfterUncertain: !!forceRetryAfterUncertain, onProgress: emitIssueProgress });
     } catch (error) {
       r = { ok: false, code: 'submit-error', reason: (error && error.message) || '内源提交出错' };
     }
@@ -785,9 +832,20 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
         deliveredAt: now(),
         reason: '',
       });
+      // 没能公开上传的截图（上传接口不可用、超时等）：私下送维护人，Issue 正文里已注明「私下送给维护人」。
+      let imagesSide = null;
+      let imagesUploaded = 0;
+      if (imgs.length && !r.deduplicated) {
+        const failedIdx = Array.isArray(r.imagesFailed) ? r.imagesFailed.filter(n => Number.isInteger(n) && n >= 0 && n < imgs.length) : imgs.map((_, k) => k);
+        imagesUploaded = Math.max(0, Number(r.imagesUploaded) || 0);
+        const rest = failedIdx.map(k => imgs[k]);
+        if (rest.length) imagesSide = await deliverImagesSide(rest, { label: `内源 Issue #${r.iid}`, description, contact });
+        logEvent({ via: 'openx-issue-images', iid: r.iid, uploaded: imagesUploaded, side: rest.length });
+      }
       return {
         ok: true,
         via: 'openx-issue',
+        ...(imgs.length ? { images: imgs.length, imagesUploaded, ...(imagesSide ? { imagesSide } : {}) } : {}),
         iid: r.iid,
         webUrl: r.webUrl || '',
         title: issue.title,
@@ -832,6 +890,8 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
             kind,
             view,
             wantGroup,
+            images: IMG.wireImages(imgs),
+            imagesConfirmed: true, // submitIssue 入口已校验过
             _receiptLabel: 'WeLink（内源回退）',
             _skipHistoryOnFail: true,
           });
@@ -852,6 +912,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
             issuesUrl,
             to: welinkFallback.to,
             parts: welinkFallback.parts,
+            ...(welinkFallback.imagesSide ? { images: imgs.length, imagesSide: welinkFallback.imagesSide } : {}),
             title: issue.title,
             text: issueClipboardText,
           };
@@ -887,6 +948,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     if (!openxIssue) return { ok: false, code: 'disabled', reason: '这个版本没有开启内源 Issue 提交' };
     const issue = buildIssue({ title, description, category, includeErrors, kind, view });
+    const imgs = IMG.normalizeImages(opts.images);
+    if (imgs.length && opts.imagesConfirmed !== true) return unconfirmed();
+    const imageKey = imgs.map(x => x.sha).join(',');
 
     // 审查 P1-3 加固：公开级自查发现仍有敏感词/风险片段时硬拦截，绝不公开发布，引导用户修改或改发维护人 WeLink（不公开）。
     if (Array.isArray(issue.risks) && issue.risks.length) {
@@ -913,7 +977,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
         return { ...held.result, deduplicated: true, heldAfterUncertain: true };
       }
     }
-    const key = issueDeliveryKey(issue, opts);
+    const key = issueDeliveryKey(issue, { ...opts, imageKey });
     const hit = key ? issueDeliveries.get(key) : null;
     if (hit) {
       if (hit.promise) {
@@ -932,7 +996,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       }
     };
     const entry = { at: now(), promise: null, result: null, listeners };
-    const p = submitIssueOnce(issue, { ...opts, onProgress: fanoutProgress }).then(res => {
+    const p = submitIssueOnce(issue, { ...opts, imgs, imageKey, onProgress: fanoutProgress }).then(res => {
       entry.promise = null;
       entry.listeners.clear();
       entry.result = res;
@@ -957,7 +1021,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
 
   // 方案 B 兜底：复制简洁公开 Issue 文本并打开内源新建 Issue 网页；也支持直接用已清空表单的快照文本（回退 WeLink 后补提用）。
   async function copyOpenIssue({ title = '', description = '', category = '', includeErrors = false, kind = '', view = '',
-    snapshotText = '', snapshotTitle = '', snapshotUrl = '' } = {}) {
+    snapshotText = '', snapshotTitle = '', snapshotUrl = '', images = [], imagesConfirmed = false, contact = '' } = {}) {
+    const imgs = String(snapshotText || '').trim() ? [] : IMG.normalizeImages(images);
+    if (imgs.length && imagesConfirmed !== true) return unconfirmed();
     if (!openxIssue) return { ok: false, reason: '这个版本没有开启内源 Issue 反馈' };
     let text = String(snapshotText || '');
     let issueTitle = String(snapshotTitle || '').trim();
@@ -970,7 +1036,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
         return { ok: false, code: 'public-risk', risks: issue.risks, reason: `内容包含不适合公开发布的信息（${issue.risks.join('、')}），请修改后再试，或改发维护人 WeLink` };
       }
       issueTitle = issue.title;
-      text = `${issue.title}\n\n${issue.body}`;
+      text = `${issue.title}\n\n${issue.body}` + (imgs.length ? `\n\n（另附 ${imgs.length} 张截图，已私下送给维护人；需要公开时可在网页里另外粘贴）` : '');
     } else {
       const snapRisks = publicLeakCheck(`${issueTitle}\n${text}`);
       if (snapRisks.length) {
@@ -1003,11 +1069,13 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
       issueUrl: url,
       reason: copied ? '' : '复制失败',
     });
+    const imagesSide = copied ? await deliverImagesSide(imgs, { label: '复制到内源网页的反馈', description, contact }) : null;
     return {
       ok: copied,
       copied,
       opened: !!opened.ok,
       openReason: opened.reason || '',
+      ...(imagesSide ? { images: imgs.length, imagesSide } : {}),
       url,
       title: issueTitle || firstLine(text),
       text,
@@ -1037,6 +1105,16 @@ function registerHubFeedbackIpc(ipcMain, service) {
   ipcMain.handle('hub-feedback:issue-copy-open', async (_e, payload) => { try { return await service.copyOpenIssue(payload || {}); } catch (e) { return { ok: false, reason: e.message }; } });
   ipcMain.handle('hub-feedback:issue-stats', () => { try { return service.issueStats(); } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('hub-feedback:save-contact', (_e, payload) => service.saveContact(payload || {}));
+  // 「截当前窗口」（2026-12-10）：截发起请求的那个窗口（界面先把反馈弹窗藏起来），长边缩到 1600 以内转 JPEG，界面再压一次。
+  ipcMain.handle('hub-feedback:capture-window', async e => {
+    try {
+      const image = await e.sender.capturePage();
+      if (!image || image.isEmpty()) return { ok: false, reason: '窗口还没画出来，稍后再试' };
+      const { width, height } = image.getSize();
+      const scaled = Math.max(width, height) > 1600 ? image.resize(width >= height ? { width: 1600, quality: 'good' } : { height: 1600, quality: 'good' }) : image;
+      return { ok: true, data: scaled.toJPEG(85).toString('base64') };
+    } catch (err) { return { ok: false, reason: (err && err.message) || '截图失败' }; }
+  });
   ipcMain.handle('hub-feedback:send', (e, payload) => service.send({ ...(payload || {}), onProgress: p => { try { e.sender.send('hub-feedback:progress', p); } catch {} } }));
 }
 

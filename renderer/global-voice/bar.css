@@ -1,0 +1,17 @@
+html,body{margin:0;height:100%;background:transparent;overflow:hidden;font-family:"Microsoft YaHei","PingFang SC",sans-serif;user-select:none}
+.bar{position:absolute;inset:6px;display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:12px;background:rgba(18,20,26,.86);box-sizing:border-box} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.dot{flex:none;width:10px;height:10px;border-radius:50%;background:#3478f6} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.bar[data-state=listening] .dot{background:#ef4444;animation:pulse 1s ease-in-out infinite} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.bar[data-state=error] .dot,.bar[data-state=held] .dot{background:#f5a524} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.bar[data-state=done] .dot{background:#22c55e} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+@keyframes pulse{50%{opacity:.35}}
+.body{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.status{margin:0;color:#fff;font-size:15px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.text{margin:0;color:rgba(255,255,255,.72);font-size:13px;line-height:19px;max-height:76px;overflow:hidden;user-select:text;word-break:break-all} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.text[hidden],.actions[hidden],button[hidden]{display:none}
+.actions{flex:none;display:flex;flex-direction:column;gap:6px;align-self:center}
+button{min-width:64px;height:26px;padding:0 10px;border:0;border-radius:6px;background:rgba(255,255,255,.12);color:#fff;font:13px "Microsoft YaHei",sans-serif;cursor:pointer} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+button:hover{background:rgba(255,255,255,.22)} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+button.primary{background:#3478f6} /* theme-ok 浮条恒深色，浮在任意桌面上 */
+.bar[data-state=held] .status,.bar[data-state=error] .status{white-space:normal;font-size:14px;line-height:20px}
+.bar[data-state=held] .text,.bar[data-state=error] .text{max-height:58px}

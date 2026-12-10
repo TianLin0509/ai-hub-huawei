@@ -190,8 +190,8 @@ test('P1-5：「已用 X 秒」计时器：已在进行中时重画就走秒、�
   assert.equal(timers.live.size, 0);
 });
 
-test('P1-5：三个页面都用同一个计时器，并在关页面时停掉', () => {
-  for (const f of ['company-attendance-page.js', 'company-forum-page.js', 'company-w3-page.js']) {
+test('P1-5：考勤、帖子页都用同一个计时器，并在关页面时停掉（门户页 2026-12-10 已删）', () => {
+  for (const f of ['company-attendance-page.js', 'company-forum-page.js']) {
     const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', f), 'utf8');
     assert.match(src, /createElapsedTicker/, f);
     assert.match(src, /ticker\.stop\(\)/, f);

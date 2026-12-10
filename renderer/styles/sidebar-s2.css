@@ -226,3 +226,179 @@
 :root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip > span { display: none; }
 /* 5. 菜单里的单选项：当前项右侧打勾。 */
 .s2-menu-item.checked::after { content: '✓'; margin-left: auto; padding-left: 12px; color: var(--hw-brand); font-weight: 600; }
+
+/* =====================================================================
+   *
+   一行 30px：[折叠键 14][logo 26][m1][名字][⚠][钉][行尾：例外或中文时间]；只有选中行在名字下展开一句进展。
+   ===================================================================== */
+:root[data-sidebar-s2] { --s2-row-h: 30px; }
+/* 行 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row,
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 { gap: 6px; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row { padding: 0 6px 0 0 !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-open:not(.s2-has-pg):not(.has-details) { flex-direction: row; align-items: center; padding-bottom: 0 !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:hover { background: var(--hw-surface-2, var(--hw-surface-3)); }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected,
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected:hover { background: var(--hw-brand-soft); }
+/* 折叠键槽 14px；没有折叠键的行，logo 往右让 20px（14 + 间距 6），上下对齐 */
+:root[data-sidebar-s2] #session-list .s2-car { width: 14px; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-kind:first-child,
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 > .sl-kind:first-child { margin-left: 24px !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 > .sl-group-logos:first-child { margin-left: 20px !important; }
+/* logo：全彩 18px，占 26px 宽的头像位；休眠、离队去色 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-kind { width: 18px !important; height: 18px !important; margin: 0 4px !important; border-radius: 5px; filter: none; opacity: 1; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="dorm"], .s2-gone) .sl-kind { filter: grayscale(1); opacity: .45; }
+/* 群聊：两个成员 logo 叠放，合起来同样 26px 宽 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { width: 26px; flex: none; display: inline-flex; gap: 0; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind { margin: 0 !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind + .sl-kind { margin-left: -10px !important; box-shadow: 0 0 0 1.5px var(--hw-surface) !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.dormant .sl-group-logos .sl-kind { filter: grayscale(1); opacity: .45; }
+/* 名字 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-title { font-size: var(--display-session-title-font, 13px); font-weight: 500; color: var(--hw-text-1); min-width: 2.2em; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-lead .sl-title { font-weight: 700; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.meeting.s2-lead .sl-title { font-weight: 500; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.need-unread .sl-title { font-weight: 700; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="done"], [data-s2-state="idle"]):not(.need-unread):not(.selected) .sl-title { color: var(--hw-text-1); }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="dorm"], .s2-gone, .dormant):not(.need-unread) .sl-title { color: var(--hw-text-3); font-weight: 400; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected .sl-title { color: var(--hw-brand); }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-gone :is(.sl-title, .s2-tags) { opacity: 1; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.child .sl-title { font-size: 12.5px; }
+/* 成员编号 m1：名字前一个浅灰小字，不画底色 */
+:root[data-sidebar-s2] #session-list .s2-pre { flex: none; display: inline-flex; gap: 3px; align-items: center; }
+:root[data-sidebar-s2] #session-list .s2-pre :is(.team-member-tag, .team-pending-badge) { height: auto; padding: 0; margin: 0 !important; background: none; color: var(--hw-text-3); font: 500 10.5px/1 var(--hw-font-num); text-decoration: none; }
+:root[data-sidebar-s2] #session-list .s2-pre .team-member-tag.dismissed + .team-member-tag.dismissed { display: none; }
+:root[data-sidebar-s2] #session-list .s2-pre .team-pending-badge { color: var(--hw-amber); }
+/* 行尾时间槽：至少 38px，右对齐；例外写字、时间写中文 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot {
+  flex: none; min-width: 38px; width: auto; margin: 0; display: inline-flex; justify-content: flex-end; align-items: center; gap: 4px;
+  font: 400 11px/1 var(--hw-font-num); color: var(--hw-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+:root[data-sidebar-s2] #session-list .s2-slot b { font: 600 11.5px/1 var(--hw-font); }
+:root[data-sidebar-s2] #session-list .s2-slot:is([data-slot="run"], [data-slot="wake"]) { color: var(--hw-brand) !important; }
+:root[data-sidebar-s2] #session-list .s2-slot:is([data-slot="wait"], [data-slot="decide"]) { color: var(--hw-amber) !important; }
+:root[data-sidebar-s2] #session-list .s2-slot:is([data-slot="err"], [data-slot="stuck"]) { color: var(--hw-red) !important; }
+:root[data-sidebar-s2] #session-list .s2-slot[data-slot="left"] b { font-weight: 400; font-size: 11px; }
+:root[data-sidebar-s2] #session-list .s2-slot[data-slot="unread"] { color: var(--hw-brand) !important; font-weight: 700 !important; }
+:root[data-sidebar-s2] #session-list .s2-slot[data-slot="done"] .s2-ok { width: 11px; height: 11px; fill: none; stroke: var(--hw-green); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.s2-ud { width: 6px; height: 6px; border-radius: 50%; background: var(--hw-brand); flex: none; display: inline-block; }
+/* 在跑：小转圈（只在真有会话在跑时出现，空闲时没有动画） */
+/* 浅色底环 + 一段实色弧：动画被预算停掉、或静止截图时也是一眼能认出的加载环，不会像字母「C」（审查 P1-4） */
+.s2-spin { display: inline-block; width: 9px; height: 9px; border: 1.8px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: currentColor; border-radius: 50%; flex: none; animation: s2-spin 1s linear infinite; box-sizing: border-box; }
+@media (prefers-reduced-motion: reduce) { .s2-spin { animation: none; } }
+/* 选中行：名字下面一句进展 */
+:root[data-sidebar-s2] #session-list .s2-pgb { width: 100%; box-sizing: border-box; padding: 0 6px 7px 54px; margin-top: -3px; font-size: 11.5px; line-height: 1.5; color: var(--hw-text-2);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+:root[data-sidebar-s2] #session-list .s2-pgb .s2-dot { margin: 0 3px; color: var(--hw-text-3); }
+:root[data-sidebar-s2] #session-list .s2-pgk { font-weight: 600; }
+:root[data-sidebar-s2] #session-list .s2-pgk[data-k="wait"] { color: var(--hw-amber); }
+:root[data-sidebar-s2] #session-list .s2-pgk[data-k="err"] { color: var(--hw-red); }
+
+/* 页签行：「会话 助理」文字页签 + 右侧「目录｜时间」小分段 + ⋯ */
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-seg { display: flex; align-items: center; gap: 12px; padding: 0 0 0 3px; margin: 2px 10px 6px; background: transparent; border-radius: 0; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-seg[hidden] { display: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-seg > button { flex: none; height: 24px; padding: 2px 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--hw-text-3); font: 500 13.5px/20px var(--hw-font); }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-seg > button.on { color: var(--hw-text-1); font-weight: 700; background: transparent; box-shadow: none; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-seg-n { display: none; }
+:root[data-sidebar-s2] body #session-sidebar .s2-segtools { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+:root[data-sidebar-s2] body #session-sidebar .s2-segctl { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--hw-surface-3); }
+:root[data-sidebar-s2] body #session-sidebar .s2-segctl button { height: 22px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: var(--hw-text-2); font: 400 12px/22px var(--hw-font); cursor: pointer; box-shadow: none; }
+:root[data-sidebar-s2] body #session-sidebar .s2-segctl button[aria-pressed="true"] { background: var(--hw-surface); color: var(--hw-text-1); font-weight: 600; box-shadow: var(--hw-e1); }
+:root[data-sidebar-s2] body #session-sidebar .s2-segtools .s2-more { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--hw-text-2); display: inline-grid; place-items: center; cursor: pointer; }
+:root[data-sidebar-s2] body #session-sidebar .s2-segtools .s2-more:hover { background: var(--hw-surface-3); color: var(--hw-text-1); }
+:root[data-sidebar-s2] body #session-sidebar .s2-segtools .s2-more svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+/* 列表里的工具行只剩「拖到这里新建目录」落点：排在列表最后、高度为 0、吸在可视区底部，平时看不见，拖动会话时浮出来。
+   不占位、出现时也不挪动任何一行（拖动开始时页面一挪位，浏览器会取消这次拖拽）。 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-tools.s2-tools-moved { display: flex !important; position: sticky; bottom: 36px; z-index: 6; height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible; visibility: hidden; }
+:root[data-sidebar-s2] body #session-sidebar #session-list.folder-dragging .sidebar-folder-tools.s2-tools-moved { visibility: visible; }
+:root[data-sidebar-s2] #session-list .s2-tools-moved .sidebar-folder-tools-r { position: absolute; left: 0; right: 0; top: 4px; margin: 0; }
+:root[data-sidebar-s2] #session-list .s2-tools-moved [data-folder-create] { width: 100%; height: 28px; display: inline-flex; align-items: center; gap: 6px; justify-content: center; border: 1px dashed var(--hw-brand); border-radius: 8px; background: var(--hw-surface); color: var(--hw-brand); font-size: 12px; box-shadow: var(--hw-e2); }
+:root[data-sidebar-s2] #session-list .sidebar-folder-tools:not(.s2-tools-moved) [data-folder-create] span { display: none; }
+
+/* 计数：彩色小胶囊「在跑 N / 等你 N / 出错 N」，0 不画；都为 0 写一句「都处理完了」 */
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 10px 4px; min-height: 22px; background: transparent; border-radius: 0; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip { flex: none; height: 22px; padding: 0 9px; gap: 5px; border: 0; border-radius: 11px; font: 500 12px/22px var(--hw-font); box-shadow: none; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip > span { display: inline; overflow: visible; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip b { font: 700 12px/1 var(--hw-font-num); color: inherit; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip[data-radar-filter="run"] { background: var(--hw-brand-soft); color: var(--hw-brand); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip[data-radar-filter="wait"] { background: var(--hw-amber-soft); color: var(--hw-amber); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip[data-radar-filter="error"] { background: var(--hw-red-soft); color: var(--hw-red); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-radar-chip.s2-chip[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px currentColor; }
+:root[data-sidebar-s2] body #session-sidebar .s2-chip-calm { font-size: 12px; line-height: 22px; color: var(--hw-text-3); padding: 0 3px; }
+
+/* 目录头：只写名字；有例外时右侧写「1 个出错」，收起后写「共 N 个」；不写裸条数 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-header { height: 26px; min-height: 26px; margin-top: 6px; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-toggle { flex: 1; min-width: 0; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-name { font-size: 11.5px; font-weight: 600; color: var(--hw-text-3); }
+:root[data-sidebar-s2] #session-list .s2-fnote { margin-left: auto; padding-right: 4px; font-size: 11.5px; font-weight: 500; color: var(--hw-text-3); white-space: nowrap; }
+:root[data-sidebar-s2] #session-list .s2-fnote[data-k="err"] { color: var(--hw-red); }
+:root[data-sidebar-s2] #session-list .s2-fnote[data-k="wait"] { color: var(--hw-amber); }
+:root[data-sidebar-s2] #session-list .s2-fnote[data-k="run"] { color: var(--hw-brand); }
+:root[data-sidebar-s2] #session-list .sidebar-folder-header:is(:hover, :focus-within) .s2-fnote { display: none; }
+:root[data-sidebar-s2] #session-list .s2-sec-count { display: none; }
+:root[data-sidebar-s2] #session-list .s2-sec-name { font-size: 11.5px; color: var(--hw-text-3); }
+/* 列表左右各 6px、目录体不再内缩：会话名多 10px（1440 宽约 +0.8 字），与原型一致 */
+:root[data-sidebar-s2] body #session-sidebar #session-list { padding-left: 6px !important; padding-right: 6px !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .sidebar-folder-body { padding-left: 0 !important; margin-left: 0 !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list > .session-item.slim.s2-row { padding-left: 2px !important; }
+
+/* Opus B 页脚：一行「网页与圆桌 · N」｜「归档 · 最近删除」（一键归档在「⋯」菜单里） */
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-v3-foot.s2-foot { display: flex; align-items: center; gap: 6px; height: 34px; min-height: 34px; padding: 0 12px; background: transparent; box-shadow: inset 0 1px 0 var(--hw-line); font-size: 12px; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head { flex: none; width: auto; height: 24px; padding: 0 2px; gap: 0; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-2); font: 400 12px/24px var(--hw-font); cursor: pointer; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head[hidden] { display: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head svg { display: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head .sidebar-web-n { margin: 0; font: inherit; color: inherit; background: none; padding: 0; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head .sidebar-web-n::before { content: " · "; white-space: pre; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head[aria-expanded="true"] { color: var(--hw-brand); }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head:hover,
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .session-archive-entry:hover { color: var(--hw-text-1); background: transparent; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar[data-side-tab="assistant"] .s2-foot .sidebar-web-head { display: none !important; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-web-group.collapsed { display: none !important; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot #sidebar-archive-host { margin-left: auto; display: flex; align-items: center; gap: 0; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .session-archive-entry:not(.sidebar-assistant-history) { min-height: 0 !important; white-space: nowrap; flex: none !important; width: auto; height: 24px; margin: 0; padding: 0 2px; gap: 0; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-2); font: 400 12px/24px var(--hw-font); }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .session-archive-entry:not(.sidebar-assistant-history) :is(svg, .archive-count, .sidebar-tip) { display: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .session-archive-quick { display: none !important; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-meeting-trash::before { content: "·"; margin: 0 5px 0 0; color: var(--hw-text-3); }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar[data-side-tab="assistant"] .s2-foot .sidebar-assistant-history { width: 100%; }
+
+/* ---- 审查修正（2026-12-11）---- */
+/* 助理页签：不显示会话页专用的「目录｜时间 / ⋯」和计数胶囊（P1-2） */
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar[data-side-tab="assistant"] :is(.s2-segtools, .sidebar-radar) { display: none !important; }
+/* 页签行、页脚不换行；页脚左侧放不下时省略号（P1-1） */
+:root[data-sidebar-s2] body #session-sidebar .sidebar-seg > button, :root[data-sidebar-s2] body #session-sidebar .s2-segctl button { white-space: nowrap; }
+:root[data-sidebar-s2] body #session-sidebar .s2-segtools { flex: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-v3-foot.s2-foot { white-space: nowrap; overflow: hidden; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; text-align: left; }
+/* 窄栏只省略名字，保住末尾「· N」 */
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head > span:not(.sidebar-web-n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot .sidebar-web-head > .sidebar-web-n { flex: none; }
+:root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .s2-foot :is(#sidebar-archive-host, .sidebar-meeting-trash) { flex: none; white-space: nowrap; }
+/* 窄窗（栏宽 240 / 272）与英文：页签行和页脚收紧，「⋯」始终看得见（P1-1） */
+@media (max-width: 1360px) {
+  :root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-seg { gap: 8px; margin: 2px 6px 6px; padding-left: 2px; }
+  :root[data-sidebar-s2] body #session-sidebar .s2-segctl button { padding: 0 7px; }
+}
+:root[data-sidebar-s2][lang="en"][data-sidebar-v3] body #session-sidebar .sidebar-seg { gap: 6px; margin: 2px 6px 6px; padding-left: 2px; }
+:root[data-sidebar-s2][lang="en"][data-sidebar-v3] body #session-sidebar .sidebar-seg > button { font-size: 12.5px; }
+:root[data-sidebar-s2][lang="en"] body #session-sidebar .s2-segctl button { padding: 0 5px; font-size: 11px; }
+:root[data-sidebar-s2][lang="en"] body #session-sidebar .s2-segtools .s2-more { width: 24px; height: 24px; }
+:root[data-sidebar-s2][lang="en"][data-sidebar-v3] body #session-sidebar .sidebar-v3-foot.s2-foot { padding: 0 8px; gap: 4px; font-size: 11px; }
+:root[data-sidebar-s2][lang="en"][data-sidebar-v3] body #session-sidebar .s2-foot :is(.sidebar-web-head, .session-archive-entry) { font-size: 11px; }
+@media (max-width: 1240px) {
+  :root[data-sidebar-s2][data-sidebar-v3] body #session-sidebar .sidebar-v3-foot.s2-foot { padding: 0 8px; gap: 4px; }
+  :root[data-sidebar-s2] #session-list .tree-rollup .tree-chip { padding: 0 3px; }
+  /* 英文计数胶囊在 1180 宽挤成两行：收窄内边距保持一行 */
+  :root[data-sidebar-s2][lang="en"] body #session-sidebar .sidebar-radar { gap: 4px; margin: 0 8px 4px; }
+  :root[data-sidebar-s2][lang="en"] body #session-sidebar .sidebar-radar-chip.s2-chip { padding: 0 6px; gap: 4px; font-size: 11.5px; }
+}
+/* 群聊行在列表顶层时与其他行左对齐（P2-5） */
+:root[data-sidebar-s2] body #session-sidebar #session-list > .sidebar-group > .session-item.slim.s2-row { padding-left: 2px !important; }
+/* 空群聊的默认图标与 logo 同尺寸 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-group-icon { width: 18px; height: 18px; margin: 0 4px !important; fill: none; stroke: var(--hw-text-3); stroke-width: 1.7; }
+/* 图例：左列画行尾样子 */
+.s2-legend-b { grid-template-columns: 58px 1fr !important; }
+.s2-legend-b .s2-slot { display: inline-flex; justify-content: flex-end; align-items: center; gap: 4px; font: 400 11px/1 var(--hw-font-num); color: var(--hw-text-3); }
+.s2-legend-b .s2-slot b { font: 600 11.5px/1 var(--hw-font); }
+.s2-legend-b .s2-slot:is([data-slot="run"]) { color: var(--hw-brand); }
+.s2-legend-b .s2-slot:is([data-slot="wait"], [data-slot="decide"]) { color: var(--hw-amber); }
+.s2-legend-b .s2-slot[data-slot="err"] { color: var(--hw-red); }
+.s2-legend-b .s2-slot[data-slot="unread"] { color: var(--hw-brand); font-weight: 700; }
+.s2-legend-b .s2-ok { width: 11px; height: 11px; fill: none; stroke: var(--hw-green); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

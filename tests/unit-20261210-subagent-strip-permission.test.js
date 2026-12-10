@@ -72,6 +72,11 @@ function boot() {
     document, activeSessionId: 's1', currentView: 'card', console,
     setInterval: fn => { timers.push(fn); return 1; },
     require: name => {
+      // 包5#1：0.5 秒定时器经 visible-interval 挂，窗口看得见时立即挂上，照样进 timers。
+      if (name === './visible-interval.js') {
+        const { visibleInterval } = require('../renderer/visible-interval.js');
+        return { visibleInterval: (fn, ms, opts = {}) => visibleInterval(fn, ms, { ...opts, doc: document, setTimer: f => { timers.push(f); return 1; }, clearTimer() {} }) };
+      }
       assert.equal(name, 'electron');
       return { ipcRenderer: { send() {}, on: (ch, fn) => { if (ch === 'subagent-progress:changed') onChanged = fn; } } };
     },

@@ -186,26 +186,122 @@ function meHtml(vm) {
   return `<div class="cmy-card cmy-mecard"><h3>我的位置</h3>${top}
       <div class="cmy-ranks">${vm.ranks.map(r => `<div data-cmy-board="${r.id}"><span>${esc(r.name)}</span><b>${r.rank ? `第 ${num(r.rank)} 名` : '未上榜'}</b></div>`).join('')}</div>
       ${vm.beat != null ? `<div class="cmy-beat"><span>等级超过了</span> <b>${num(vm.beat)}</b> <span>位同事（共 ${num(vm.total)} 人）</span></div>` : ''}
-      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想参与：设置 › 高级 › 隐私 › 纯离线模式。</span></div></div>`;
+      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>部门只用于全站汇总，不显示在你的名字旁。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想参与：设置 › 高级 › 隐私 › 纯离线模式。</span></div></div>`;
 }
 
-function pageHtml(vm) {
+// 各子页共用的「没有数据」几种情形；有数据返回空串。
+function gateHtml(vm) {
   const head = headHtml(vm);
   if (vm.state === 'loading') return `${head}<div class="cmy-emptybox"><b>正在加载社区数据…</b><span>正在读取最新统计与榜单，请稍候。</span></div>`;
   if (vm.state === 'outside') return `${head}<div class="cmy-emptybox"><b>社区仅在公司内网可用</b><span>连上公司网络后自动恢复，不影响其他功能。</span></div>`;
   if (vm.state === 'disabled') return `${head}<div class="cmy-emptybox cmy-locked"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>${esc(OFFLINE_LINE)}</span></div>`;
   if (!vm.showData && vm.isolated) return `${head}<div class="cmy-emptybox"><b>本机所在网络连不到社区</b><span>本机网络与社区收件机所在的办公网隔离（例如绿区），连不过去；其他功能不受影响，每小时自动再试。</span></div>`;
   if (!vm.showData) return `${head}<div class="cmy-emptybox"><b>暂时没有数据</b><span>${esc(vm.line)}</span>${vm.openxNoBoard ? '<div style="margin-top:10px"><button type="button" class="cc-btn pri" data-cmy="refresh">立即刷新</button></div>' : ''}</div>`;
+  return '';
+}
+
+function pageHtml(vm) {
+  const head = headHtml(vm);
+  const gate = gateHtml(vm);
+  if (gate) return gate;
   if (!vm.hasBoards) return `${head}${statsHtml(vm)}${hostHtml(vm)}<div class="cmy-emptybox"><b>参与人数不足 ${vm.minK} 人，暂不显示排行榜</b><span>人数够了会自动出现。</span></div>`;
   return `${head}${statsHtml(vm)}${hostHtml(vm)}<div class="cmy-lb">${boardHtml(vm)}${meHtml(vm)}</div>`;
 }
 
+// ---------- 全站动态（2026-12-10）：全站作息热力图 + 部门分布，只显示全站汇总 ----------
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五'];
+const SITE_PAGE_ROWS = 10;
+const NO_HEAT_LINE = '新版本升级后第二天开始有数据';
+const hourSpan = h => `${String(h).padStart(2, '0')}:00–${String(h + 1).padStart(2, '0')}:00`;
+const pctOf = (a, o) => (o > 0 ? Math.round(a / o * 100) : 0);
+
+// 把快照里的 site 整理成页面要显示的内容（纯函数，单测用）。mode：dept 按部门 / bg 按产品线；page：表格第几页（从 0 起）。
+function siteViewModel(data, { mode = 'dept', page = 0 } = {}) {
+  const site = data && data.site && typeof data.site === 'object' ? data.site : null;
+  const heat = site && site.heat ? site.heat : null;
+  const wd = WEEKDAYS.map((_, i) => Number(heat && Array.isArray(heat.wd) && heat.wd[i]) || 0);
+  const grid = WEEKDAYS.map((_, i) => Array.from({ length: 24 }, (_, h) => Number(heat && heat.w && heat.w[i] && heat.w[i][h]) || 0));
+  const today = Array.from({ length: 24 }, (_, h) => Number(heat && heat.today && heat.today[h]) || 0);
+  const hasHeat = wd.some(n => n > 0);
+  const hasToday = today.some(n => n > 0);
+  const max = Math.max(1, ...(hasHeat ? grid.flat() : []), ...today);
+  let peak = null;
+  if (hasHeat) {
+    const rowsWithData = grid.filter((_, i) => wd[i] > 0);
+    const avg = Array.from({ length: 24 }, (_, h) => rowsWithData.reduce((a, r) => a + r[h], 0) / rowsWithData.length);
+    const h = avg.indexOf(Math.max(...avg));
+    if (avg[h] > 0) peak = { h, n: Math.round(avg[h]) };
+  }
+  const dp = (site && site.dept) || {};
+  const asRow = r => ({ n: String((r && r.n) || ''), b: String((r && r.b) || ''), o: Number(r && r.o) || 0, a: Number(r && r.a) || 0 });
+  const byBg = mode === 'bg';
+  const src = byBg ? dp.bgs : dp.rows;
+  const list = (Array.isArray(src) ? src : []).map(asRow).filter(r => r.n);
+  const other = (byBg ? dp.bgOther : dp.other) || {};
+  if (Number(other.o) > 0) list.push({ n: `其他（${Number(other.k) || 0} 个部门合并）`, b: '', o: Number(other.o) || 0, a: Number(other.a) || 0, other: true });
+  const pages = Math.max(1, Math.ceil(list.length / SITE_PAGE_ROWS));
+  const cur = Math.min(Math.max(0, Math.floor(Number(page) || 0)), pages - 1);
+  const oMax = Math.max(1, ...list.map(r => r.o));
+  const rows = list.slice(cur * SITE_PAGE_ROWS, (cur + 1) * SITE_PAGE_ROWS).map(r => ({ ...r, pct: pctOf(r.a, r.o), bar: Math.round(r.o / oMax * 100) }));
+  const total = { o: Number(dp.total && dp.total.o) || 0, a: Number(dp.total && dp.total.a) || 0 };
+  const unk = { o: Number(dp.unk && dp.unk.o) || 0, a: Number(dp.unk && dp.unk.a) || 0 };
+  return {
+    hasSite: !!site, few: !site && Number(data && data.today) > 0 && Number(data && data.today) < 5, mode: byBg ? 'bg' : 'dept', page: cur, pages, rows, hasDept: list.length > 0,
+    heat: { grid, wd, today, max, hasHeat, hasToday, peak }, total, unk,
+  };
+}
+
+function heatCell(v, max, title, showNum) {
+  const lvl = v > 0 ? Math.max(8, Math.round(v / max * 100)) : 0;
+  return `<i style="--v:${lvl}" class="${lvl >= 60 ? 'dk' : ''}" title="${esc(title)}">${showNum && v > 0 ? num(Math.round(v)) : ''}</i>`;
+}
+
+function siteHeatHtml(sv) {
+  const h = sv.heat;
+  const axis = `<span></span>${Array.from({ length: 24 }, (_, i) => `<span>${i}</span>`).join('')}`;
+  const rows = h.hasHeat
+    ? WEEKDAYS.map((name, i) => `<b>${name}</b>${h.grid[i].map((v, hr) => heatCell(v, h.max, h.wd[i] ? `${name} ${hourSpan(hr)}：平均 ${num(Math.round(v))} 台（近 ${h.wd[i]} 个${name}）` : `${name} ${hourSpan(hr)}：近期还没有${name}的数据`, false)).join('')}`).join('')
+    : '';
+  const todayRow = `<b>今天</b>${h.today.map((v, hr) => heatCell(v, h.max, `今天 ${hourSpan(hr)}：${num(v)} 台`, true)).join('')}`;
+  const empty = h.hasHeat ? '' : `<div class="cmy-site-nodata">${esc(NO_HEAT_LINE)}</div>`;
+  const peak = h.peak ? `<span class="cmy-site-peak">工作日高峰 <b>${h.peak.h}–${h.peak.h + 1} 点</b>，平均 <b>${num(h.peak.n)}</b> 台</span>` : '';
+  return `<div class="cmy-card cmy-site-heat"><h3><span>全站作息</span><small>工作日每小时用过 HUB-H 的设备数，颜色越深人越多</small>${peak}</h3>
+    ${empty}<div class="cmy-heat">${axis}${rows}</div>
+    <div class="cmy-heat cmy-heat-today">${todayRow}</div>
+    <div class="cmy-site-note">工作日一行是最近两周已升级设备的平均台数，「今天」一行是今天截至目前每小时的台数；鼠标停在格子上看具体数字。只展示全站汇总，不展示任何个人的时间。</div></div>`;
+}
+
+function siteDeptHtml(sv) {
+  const tabs = `<div class="cmy-tabs" role="tablist"><button type="button" role="tab" data-cmy-site-mode="dept" class="${sv.mode === 'dept' ? 'on' : ''}" aria-selected="${sv.mode === 'dept'}">按部门</button><button type="button" role="tab" data-cmy-site-mode="bg" class="${sv.mode === 'bg' ? 'on' : ''}" aria-selected="${sv.mode === 'bg'}">按产品线</button></div>`;
+  const label = sv.mode === 'bg' ? '产品线' : '部门';
+  const body = sv.hasDept
+    ? `<div class="cmy-dept-table${sv.mode === 'bg' ? ' by-bg' : ''}" role="table"><div class="cmy-dept-row th" role="row"><span>${label}</span>${sv.mode === 'bg' ? '' : '<span>产品线</span>'}<span>今日打开</span><span class="a">今日用 AI</span></div>
+      ${sv.rows.map(r => `<div class="cmy-dept-row${r.other ? ' other' : ''}" role="row"><span class="nm" title="${esc(r.n)}" data-i18n-skip>${esc(r.n)}</span>${sv.mode === 'bg' ? '' : `<span class="bg" data-i18n-skip>${esc(r.b || '—')}</span>`}<span class="o"><i style="width:${r.bar}%"></i><b>${num(r.o)}</b></span><span class="a"><b>${num(r.a)}</b><small>${r.pct}%</small></span></div>`).join('')}</div>
+      ${sv.pages > 1 ? `<div class="cmy-dept-pager"><button type="button" class="cmy-edit" data-cmy-site-page="prev"${sv.page === 0 ? ' disabled' : ''}>上一页</button><span>第 ${sv.page + 1} / ${sv.pages} 页</span><button type="button" class="cmy-edit" data-cmy-site-page="next"${sv.page >= sv.pages - 1 ? ' disabled' : ''}>下一页</button></div>` : ''}`
+    : '<div class="cmy-site-nodata">还没有设备上报部门：新版本升级后开始有数据</div>';
+  const foot = sv.total.o
+    ? `今天共 ${num(sv.total.o)} 台打开，其中 ${num(sv.total.a)} 台用了 AI${sv.unk.o ? `；${num(sv.unk.o)} 台未上报部门（旧版本、不在公司域或已关闭上报）` : ''}。不足 5 台的${label}合并为「其他」。`
+    : `不足 5 台的${label}合并为「其他」。`;
+  return `<div class="cmy-card cmy-site-dept"><h3><span>部门分布</span><small>今天</small></h3>${tabs}${body}<div class="cmy-site-note">${esc(foot)}</div></div>`;
+}
+
+// 排行榜子页最下方的「全站动态」一段（2026-12-10 用户定：不单开子页，接在四格数字、榜单、我的位置之后，允许往下滚）。
+// 页面整体没有数据（加载中、纯离线、连不上等）时不出这一段。
+function siteSectionHtml(vm, sv) {
+  if (gateHtml(vm)) return '';
+  const title = '<h2 class="cmy-site-title">全站动态<small>全站汇总，不显示任何个人</small></h2>';
+  if (!sv.hasSite) return `<section class="cmy-site-wrap">${title}<div class="cmy-site-nodata">${sv.few ? '今天参与的设备不足 5 台，暂不显示全站汇总' : `${esc(NO_HEAT_LINE)}；社区收件机升级到新版本后自动出现。`}</div></section>`;
+  return `<section class="cmy-site-wrap">${title}<div class="cmy-site">${siteHeatHtml(sv)}${siteDeptHtml(sv)}</div></section>`;
+}
+
 // 子页（2026-11-28）：广场（所有人的桌宠，只带公开名片）、我的团队（按 IP 组队的小屋）、排行榜（原来的整页）。
 // 团队 tab v2（2026-12-06）：「我的团队」子页从社区下掉，队友的添加、邀请、移除与来往都搬到左栏「团队」页；旧团队成员自动出现在新的队友列表。
+// 全站动态（2026-12-10）不单开子页，放在排行榜子页最下方（siteSectionHtml）。
 const SUBS = [{ id: 'square', name: '广场' }, { id: 'board', name: '排行榜' }];
 const goTeammates = window => { try { window.__communityHide?.(); window.__teammatesShow?.(); } catch { /* 团队页没启动 */ } };
 
 function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels = () => {} }) {
+  let siteMode = 'dept', sitePage = 0;
   let page = null, data = null, board = 'level', summary = null, square = null, myPet = null, localNick = '', greetUnseenCount = 0;
   let savedSub = (() => { try { return window.localStorage.getItem('community.sub') || ''; } catch { return ''; } })();
   let sub = SUBS.some(x => x.id === savedSub) ? savedSub : 'board';
@@ -291,6 +387,10 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     page.addEventListener('click', event => {
       const st = event.target.closest('[data-cmy-sub]');
       if (st) { setSub(st.dataset.cmySub); return; }
+      const sm = event.target.closest('[data-cmy-site-mode]');
+      if (sm) { siteMode = sm.dataset.cmySiteMode === 'bg' ? 'bg' : 'dept'; sitePage = 0; render(); return; }
+      const sp = event.target.closest('[data-cmy-site-page]');
+      if (sp) { if (!sp.disabled) { sitePage += sp.dataset.cmySitePage === 'next' ? 1 : -1; render(); } return; }
       const t = event.target.closest('[data-cmy-board]');
       if (t) { board = t.dataset.cmyBoard; render(); return; }
       const b = event.target.closest('[data-cmy]');
@@ -364,7 +464,11 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     }
     if (!disabled && page.querySelector('.cmy-nick-input')) return; // 正在改昵称时不重画
     const host = page.querySelector('.cmy-sub[data-sub="board"] .cmy-page');
-    if (host) host.innerHTML = pageHtml(viewModel(fetching > 0 && data && data.state === 'ok' ? { ...data, _refreshing: true } : data, board));
+    const shown = fetching > 0 && data && data.state === 'ok' ? { ...data, _refreshing: true } : data;
+    const vm = viewModel(shown, board);
+    const sv = siteViewModel(shown, { mode: siteMode, page: sitePage });
+    sitePage = sv.page;
+    if (host) host.innerHTML = pageHtml(vm) + siteSectionHtml(vm, sv);
     if (sub === 'square' && square && !page.hidden) square.refresh();
   }
   let loadingBoard = false;
@@ -445,8 +549,17 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     const field = document.getElementById('cfg-community-offline-field'), box = document.getElementById('cfg-community-offline');
     if (!field || !box || box.dataset.bound) return;
     box.dataset.bound = '1';
-    const sync = () => invoke('get-settings').then(s => { field.hidden = !(s && s.available); box.checked = !!(s && s.available && s.enabled === false); }).catch(() => { field.hidden = true; });
+    // 「上报部门（只用于全站汇总）」（2026-12-10）：默认开；纯离线时灰掉（本来就什么都不发）。
+    const dept = document.getElementById('cfg-community-dept');
+    const syncDept = s => { if (dept) { dept.checked = !(s && s.shareDept === false); dept.disabled = box.checked; } };
+    const sync = () => invoke('get-settings').then(s => { field.hidden = !(s && s.available); box.checked = !!(s && s.available && s.enabled === false); syncDept(s); }).catch(() => { field.hidden = true; });
     void sync();
+    dept?.addEventListener('change', async () => {
+      const want = dept.checked;
+      dept.disabled = true;
+      try { const r = await invoke('set-live-prefs', { shareDept: want }); dept.checked = r && r.ok !== false ? r.shareDept !== false : !want; }
+      catch { dept.checked = !want; } finally { dept.disabled = box.checked; }
+    });
     field.addEventListener('toggle', () => { if (field.open) void sync(); });
     box.addEventListener('change', async () => {
       const offline = box.checked;
@@ -457,7 +570,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
         if (box.checked) { data = { state: 'disabled' }; setSub('board'); render(); paintSummary({ state: 'disabled', online: null, at: 0 }); paintUnread(0); }
         else { data = null; const r = await invoke('get-board', { cachedOnly: true }).catch(() => null); if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at }); }
         if (page && !page.hidden) { if (box.checked) render(); else await load(); }
-      } catch { box.checked = !offline; } finally { box.disabled = false; }
+      } catch { box.checked = !offline; } finally { box.disabled = false; if (dept) dept.disabled = box.checked; }
     });
   }
 
@@ -489,4 +602,4 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   return { open, close, isOpen: () => !!page && !page.hidden, _summary: () => summary };
 }
 
-module.exports = { createCommunityPage, viewModel, pageHtml, BOARDS, SUBS, entryValue, tokenText, petThumb, NICK_MAX };
+module.exports = { createCommunityPage, viewModel, pageHtml, siteViewModel, siteSectionHtml, BOARDS, SUBS, entryValue, tokenText, petThumb, NICK_MAX, NO_HEAT_LINE, SITE_PAGE_ROWS };

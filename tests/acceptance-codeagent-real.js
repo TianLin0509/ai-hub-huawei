@@ -355,7 +355,7 @@ async function main() {
       if (!group || !group.id) throw new Error('建群失败：' + j(group));
       ctx.group = group;
       note(`群聊 ${group.id}，成员 ${group.subSessions.length}`);
-      await c.eval(`window.MeetingRoom.openMeeting(${j(group.id)}, ${j(group)})`);
+      await c.eval(`(async()=>{await window.__hubEnsureMeetingRoom();return window.MeetingRoom.openMeeting(${j(group.id)}, ${j(group)})})()`);
       await until('document.getElementById("mr-input-box")', '群聊输入框', 30000);
       await sleep(20000);
       // 像人一样输入：点进输入框、键入文字、点发送（直接改 textContent 不会进入输入框的草稿）。

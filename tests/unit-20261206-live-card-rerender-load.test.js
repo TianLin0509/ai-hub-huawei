@@ -170,5 +170,5 @@ test('接线：工具 hook 走合并调度并在结束 / 新回合 / 完成 / �
   const cards = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'turn-card-renderer.js'), 'utf8').split(String.fromCharCode(13)).join('');
   assert.match(cards, /function renderMarkdownPreservingLocalPaths\(text\) \{ return markdownCache\(text\); \}/);
   assert.match(cards, /createTextRenderCache\(text => renderMarkdownUncached\(text\)\)/);
-  assert.match(cards, /dispose\(\) \{ disposed = true; markdownCache\.clear\(\);/);
+  assert.match(cards, /dispose\(\) \{ disposed = true;[^\n]*?markdownCache\.clear\(\);/, '公式按需加载后 dispose 先撤公式就绪监听，再清 Markdown 缓存');
 });
