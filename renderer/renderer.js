@@ -8646,6 +8646,9 @@ window.LaunchCenter = launchCenter;
 // 启动中心「负责人」下拉：新建会话可挂到负责人名下当成员（renderer/launch-center-lead-picker.js）。
 try { window.LaunchLeadPicker = require('./launch-center-lead-picker.js').createLaunchLeadPicker({ document, ipcRenderer, notify: (message, level) => showToast(message, level) }); }
 catch (error) { console.warn('[launch-center] 负责人下拉未启用：', error && error.message); }
+// 启动中心「新建会话」F1 终版布局（renderer/launch-f1.js，2026-12-09）：左右分栏、快速启动、最近配置、连接管理。
+try { require('./launch-f1.js').installLaunchF1({ document, window, ipcRenderer, launchCenter, toast: (message, level) => showToast(message, level) }); }
+catch (error) { console.warn('[launch-center] F1 布局未启用：', error && error.message); (window.__f1Errors = window.__f1Errors || []).push('install: ' + (error && error.message)); }
 
 // --- Unified launch center ---
 btnNew.addEventListener('click', () => launchCenter.open('session'));

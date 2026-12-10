@@ -92,6 +92,10 @@
     "【调研】{0} · {1} 题回答": "update 组：feature-survey.js 转一键反馈时的标题，只进反馈正文不上界面",
     "第 {0} 题 {1}{2} {3}": "update 组：feature-survey.js 转一键反馈时拼进正文的题面与回答，只进反馈正文不上界面",
     "{0} {1} —— 来自「{2}」——": "update 组：feature-survey.js 转一键反馈时的正文模板，只进反馈正文不上界面",
-    "—— 来自「{0}」· 第 {1} 题：": "update 组：core/survey-answer-rules.js 开奖认题时核对的正文来源标记，不上界面"
+    "—— 来自「{0}」· 第 {1} 题：": "update 组：core/survey-answer-rules.js 开奖认题时核对的正文来源标记，不上界面",
+    "(?:OPENAI_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|DASHSCOPE_API_KEY|API_KEY|api[_-]?key|apikey|access[_-]?token|token|key|密钥|秘钥|令牌)": "launch 组：launch-f1-paste.js 识别粘贴文本里 Key 标签的正则片段，按中文原文匹配，不上界面",
+    "(?:OPENAI_BASE_URL|OPENAI_API_BASE|ANTHROPIC_BASE_URL|base[_-]?url|api[_-]?base|endpoint|url|地址|接口地址|网关地址|服务地址)": "launch 组：launch-f1-paste.js 识别粘贴文本里地址标签的正则片段，按中文原文匹配，不上界面",
+    "(?:OPENAI_MODEL|ANTHROPIC_MODEL|model[_-]?name|model|模型名?|推荐模型|默认模型)": "launch 组：launch-f1-paste.js 识别粘贴文本里模型标签的正则片段，按中文原文匹配，不上界面",
+    "(?:\\s*[\"']?\\s*(?:[:=]|是|为)\\s*[\"']?\\s*|[\"']?\\s+[\"']?)": "launch 组：launch-f1-paste.js 标签与值之间分隔符的正则片段，按中文原文匹配，不上界面"
   }
 }

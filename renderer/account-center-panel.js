@@ -507,7 +507,12 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
   window.addEventListener('launch-center:session-opened',event=>{if(!event.detail?.preserveDraft){returnToLaunch=false;authTarget='';}});
   window.addEventListener('resize', position);
   // 主页「还没连上 AI」提示行的「去账号页处理」。
-  if (document.defaultView) document.defaultView.__hubAccountsOpenSetup = () => open();
+  // 2026-12-09 F1：启动中心提供「连接管理」时统一跳过去，否则仍打开本面板。
+  if (document.defaultView) document.defaultView.__hubAccountsOpenSetup = () => {
+    const go = document.defaultView.LaunchF1?.openConn;
+    if (typeof go === 'function') { close(); return Promise.resolve().then(() => go()); }
+    return open();
+  };
   return { open, close, refresh };
 }
 module.exports = { createAccountCenterPanel };

@@ -60,6 +60,10 @@
    "renderer/channel-ui.js"
   ],
   "launch": [
+   "renderer/launch-f1.js",
+   "renderer/launch-f1-conn.js",
+   "renderer/launch-f1-history.js",
+   "renderer/launch-f1-paste.js",
    "renderer/onboarding.js",
    "renderer/hub-layout.js",
    "renderer/home-connect-hint.js",

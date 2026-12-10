@@ -1,6 +1,7 @@
 'use strict';
 // Real isolated UI/IPC/registry/session routing; login and CodeAgent use local fixtures.
 const assert = require('node:assert/strict');
+const { revealLaunchControl } = require('./helpers/launch-f1-open');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -50,7 +51,9 @@ async function run() {
   const ok = (label, condition = true) => { if (!condition && process.env.E2E_SOFT === '1') { (evidence.failed ||= []).push(label); console.log('FAIL ' + label); return; } assert(condition, label); evidence.checks.push(label); console.log('PASS ' + label); };
   let hub, cdp, failure;
   const invoke = (name, payload) => cdp.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(name)},${JSON.stringify(payload)})`);
-  const click = async selector => {
+  // F1（12-09）把账号控件挪进「更多设置」弹层：点之前先用公用 helper 打开所在弹层，断言不变。
+  const click = async selector => { await revealLaunchControl(cdp, selector, rawClick); await rawClick(selector); };
+  const rawClick = async selector => {
     let prior;
     const xy = await wait(async () => {
       const pos = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();if(!r.width||!r.height||e.disabled)return null;const x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);return hit&&(hit===e||e.contains(hit))?{x,y}:null})()`);

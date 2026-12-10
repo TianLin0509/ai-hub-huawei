@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { revealLaunchControl } = require('./helpers/launch-f1-open');
 
 const REPO = path.resolve(__dirname, '..');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -106,10 +107,13 @@ async function main() {
     // 模型卡在选中工具后异步渲染（容器渲染前是隐藏的，不能拿可见性判断「没有卡」）：最多等 20 秒
     const hasOwn = await until(`!!document.querySelector(${j(own)})`, '「沿用本机 CLI 配置」模型卡', 20000).catch(() => false);
     if (hasOwn) {
+      // F1 布局把模型卡收进「模型」弹层：先点开弹层（不在弹层里或关了 F1 时什么都不做）
+      await revealLaunchControl(c, own, click);
       await click(own);
       await until(`document.querySelector(${j(own)})?.getAttribute('aria-checked')==='true'`, '选中沿用本机 CLI 配置', 5000);
     }
-    await until(`document.querySelector('#new-session-submit')?.textContent.trim()==='创建会话'`, '创建按钮');
+    // 原布局按钮文字「创建会话」，F1 布局为「启动 Enter」
+    await until(`(()=>{const s=document.querySelector('#new-session-submit');return !!s&&!s.disabled&&/^(创建会话|启动)/.test(s.textContent.trim())})()`, '创建按钮');
     const before = await c.eval(`ipcRenderer.invoke('get-sessions').then(s=>s.length)`);
     await click('#new-session-submit');
     await until(`ipcRenderer.invoke('get-sessions').then(s=>s.length>${before})`, '会话已创建');

@@ -344,7 +344,11 @@
   let cardRunModesSet = null;
   // 远程 CodeAgent（SSH 试点）：用户在运行方式里亲手选「远程」才开，只管这一次面板，不存成默认运行方式。
   let codeagentRemoteOn = false;
-  const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => paintRunMode() });
+  const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => {
+    paintRunMode();
+    // 远程面板输入或检查连接后同步启动中心布局（F1 据此重排，审查 P0-3）。
+    try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
+  } });
   const codeagentTeamMember = () => !!document.getElementById('new-session-lead')?.value;
   const effectiveCodeagentRunMode = () => {
     if (codeagentTeamMember()) return 'pty';
@@ -1376,7 +1380,8 @@
     const explain = picked && picked.source === 'company' && ['needs', 'error', 'busy'].includes(picked.state) ? picked.tip : '';
     if (note) { note.hidden = !explain; note.textContent = explain; note.dataset.state = picked?.state || ''; }
     // 推荐用 API key（没装 CodeAgent）：每次打开启动中心自动展开一次就地配置，用户不用先找到那张卡。
-    if (cards[0]?.state === 'suggest' && !gatewayAutoOpened) { gatewayAutoOpened = true; void gatewaySetup().open(); }
+    // F1 布局下改由右栏顶部状态行与连接管理承接，不在模型卡下就地展开。
+    if (cards[0]?.state === 'suggest' && !gatewayAutoOpened && !window.LaunchF1?.hasConn?.()) { gatewayAutoOpened = true; void gatewaySetup().open(); }
   }
 
   // 启动中心就地配 API 网关（renderer/api-gateway-inline.js）：点「用部门 API key」卡展开，保存后选中网关默认模型。
@@ -1389,11 +1394,7 @@
         const pick = meta?.target === 'source'
           ? { source: 'gateway', gatewayId: meta.sourceId, model: meta.model || meta.models?.[0] || '' }
           : { source: 'gateway', model: gateway?.model || '' };
-        for (const kind of ['claude', 'codex', 'deepseek-acp']) companyPick[kind] = { ...pick };
-        void loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(() => {
-          if (companyApiKind(selectedKind)) { companyPick[selectedKind] = { ...pick }; selectedModel = companyPickModel(selectedKind); }
-          paint();
-        }).catch(error => setError(error.message));
+        void applyGatewayPick(pick);
       } });
     let panel = document.getElementById('new-session-gw-setup');
     if (!panel) {
@@ -1404,10 +1405,25 @@
     return gatewayInline;
   }
 
+  // 存好一个网关来源（就地配置、连接管理、一键领取都走这里）：Claude Code / Codex / DSH 都改用它，重读模型清单后选中。
+  function applyGatewayPick(pick) {
+    if (!pick || !pick.source) return Promise.resolve(false);
+    for (const kind of ['claude', 'codex', 'deepseek-acp']) companyPick[kind] = { ...pick };
+    return loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(() => {
+      if (companyApiKind(selectedKind)) { companyPick[selectedKind] = { ...pick }; selectedModel = companyPickModel(selectedKind); modelTouchedByUser = true; tuningTouchedByUser = true; }
+      paint();
+      return true;
+    }).catch(error => { setError(error.message); return false; });
+  }
   function pickModelCard(card) {
+    if (!card) return;
+    pickModelCardById(card.dataset.modelCard, { focus: true });
+  }
+  function pickModelCardById(id, { focus = false } = {}) {
     const kind = selectedKind;
-    if (!card || !companyApiKind(kind) || submitting) return;
-    const id = card.dataset.modelCard;
+    if (!id || !companyApiKind(kind) || submitting) return;
+    // F1（renderer/launch-f1.js）：「用部门 API key」改去连接管理统一配置，不再在模型卡下就地展开。
+    if (id === 'gw-setup' && window.LaunchF1?.hasConn?.()) { window.LaunchF1.openConn(); return; }
     if (id === 'gw-setup') { const g = gatewaySetup(); if (g.isOpen) g.close(); else void g.open(); return; }
     if (id === 'more') { modelCardsExpanded[kind] = !modelCardsExpanded[kind]; paint(); return; }
     const parsed = modelCards.parseCardId(id);
@@ -1424,7 +1440,7 @@
     modelTouchedByUser = true;
     tuningTouchedByUser = true;
     paint();
-    document.querySelector(`#new-session-model-cards [data-model-card="${CSS.escape(id)}"]`)?.focus();
+    if (focus) document.querySelector(`#new-session-model-cards [data-model-card="${CSS.escape(id)}"]`)?.focus();
   }
 
   // 权限模式（core/permission-modes.js）：每个工具有自己的默认档（renderer/launch-last-permission.js，「设为默认」或建成会话时改它），
@@ -1527,7 +1543,9 @@
     const teamMember = codeagentTeamMember();
     const remotePossible = selectedKind === 'codeagent' && !teamMember;
     if (remoteOption) remoteOption.hidden = !remotePossible;
-    remotePanel.mount(document.getElementById('new-session-tuning'));
+    // 只在面板还没挂进页面时挂一次：F1 会把它挪到「运行方式」行，这里每次重挂会把它搬回收起的「更多设置」里（审查 P0-3）。
+    const remoteRoot = document.querySelector('.session-remote-panel');
+    if (!remoteRoot || !remoteRoot.isConnected) remotePanel.mount(document.getElementById('new-session-tuning'));
     remotePanel.show(false);
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
@@ -2117,6 +2135,7 @@
         let badge = button.querySelector('.company-cli-status');
         if (!badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; button.append(badge); }
         badge.textContent = codeagentSetup.current.installed ? '' : '未安装'; badge.hidden = codeagentSetup.current.installed;
+        badge.dataset.status = codeagentSetup.current.installed ? '' : 'missing';
       }
       // opencode、Hermes 没进定位中心：用各自的状态检查结果画「未安装」，和别的卡片一致，不必点进去才知道。
       const extStatus = button.dataset.kind === 'opencode' ? opencodeStatus : button.dataset.kind === 'hermes' ? hermesStatus : undefined;
@@ -2124,7 +2143,7 @@
         const missing = extStatus?.diagnosis?.state === 'none';
         let badge = button.querySelector('.company-cli-status');
         if (missing && !badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; button.append(badge); }
-        if (badge) { badge.textContent = missing ? '未安装' : ''; badge.hidden = !missing; }
+        if (badge) { badge.textContent = missing ? '未安装' : ''; badge.hidden = !missing; badge.dataset.status = missing ? 'missing' : ''; }
       }
     });
     menuEl.querySelectorAll('.session-workspace-choice').forEach(button => {
@@ -2199,8 +2218,171 @@
       || (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !routeStatus.available)
       || (workspaceMode === 'existing' && !existingWorkspace);
     if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false) {
-      submit.textContent = '查看安装说明'; submit.disabled = false;
-    } else if (submit && !submitting) submit.textContent = '创建会话';
+      submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
+    } else if (submit && !submitting) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
+    // F1 布局（renderer/launch-f1.js）在每次重画后同步左栏、快速条和弹层里的显示。
+    try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
+  }
+
+  // ---- F1 布局用的读写口（renderer/launch-f1.js）：读当前这组配置、按一条记录套回去、出厂默认。----
+  // 记录只含能安全套回的选择；账号、远程（SSH）只管一次，不进记录。
+  function selectedModelView() {
+    if (companyApiKind(selectedKind) && companyProvider[selectedKind]) {
+      const cards = modelCards.cardsFor(selectedKind, companyProvider[selectedKind], companyProxyStatus, companyPick[selectedKind],
+        { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
+      const picked = cards.find(card => card.checked && !['gw-setup', 'more'].includes(card.id));
+      return picked ? { label: picked.name, source: picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.text || '', cards: true }
+        : { label: '', source: '', state: cards.some(card => !['gw-setup', 'more'].includes(card.id) && ['ready', 'idle', 'busy'].includes(card.state)) ? 'loading'
+          : cards[0]?.state === 'suggest' ? 'suggest' : '', tip: '', text: '', cards: true };
+    }
+    const modelSelect = document.getElementById('new-session-model');
+    const option = modelSelect && modelSelect.selectedOptions && modelSelect.selectedOptions[0];
+    return { label: option ? option.textContent.trim() : (selectedModel || ''), source: '', state: '', tip: '', text: '', cards: false };
+  }
+  function launchSnapshot() {
+    const runSelect = document.getElementById('new-session-run-mode');
+    const runField = document.getElementById('new-session-run-mode-field');
+    const model = selectedModelView();
+    return {
+      kind: selectedKind,
+      kindLabel: KIND_LABELS[selectedKind] || selectedKind,
+      model: selectedModel,
+      modelLabel: model.label,
+      modelSource: model.source,
+      modelState: model.state,
+      modelTip: model.tip,
+      modelCards: model.cards,
+      modelTouched: modelTouchedByUser,
+      companyPick: companyPick[selectedKind] ? { ...companyPick[selectedKind] } : null,
+      codeagentRoute: selectedKind === 'codeagent' ? { ...selectedCodeagentRoute } : null,
+      codeagentFollowCli,
+      effort: selectedEffort,
+      mcpProfile: MCP_KINDS.has(selectedKind) ? selectedMcpProfile : '',
+      mcpLabel: MCP_KINDS.has(selectedKind) ? (MCP_PROFILE_LABELS[selectedMcpProfile] || selectedMcpProfile) : '',
+      fastMode: selectedFastMode,
+      codexSpeedTier: selectedCodexTier,
+      deepseekRoute,
+      permission: permissionModes.supportsSwitch(selectedKind) ? currentPermissionMode() : '',
+      permissionLabel: permissionModes.supportsSwitch(selectedKind) ? (permissionModes.MODES[currentPermissionMode()]?.label || '') : '',
+      runMode: runSelect && runField && !runField.hidden ? runSelect.value : '',
+      workspaceMode,
+      workspacePath: targetPathPreview(),
+      workspace: existingWorkspace ? { ...existingWorkspace } : null,
+      guard: guardChecked(),
+      submitting,
+    };
+  }
+  // F1 左栏分组：Kimi / Qwen / pi / opencode / Hermes 的安装状态（没查过返回 unknown，版本不够的 Kimi 算未就绪）。
+  function harnessInstallState(kind) {
+    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus }[kind];
+    if (!status) return 'unknown';
+    const diagnosis = status.diagnosis;
+    return diagnosis?.state === 'ready' && !diagnosis.outdated ? 'ok' : 'missing';
+  }
+  function factoryLaunchRecord(kind = selectedKind) {
+    const tuning = resolveSessionTuning(kind, '', {});
+    return {
+      kind,
+      model: tuning.model,
+      modelTouched: false,
+      companyPick: companyApiKind(kind) ? companyDefaultPick(kind) : null,
+      effort: tuning.effort,
+      mcpProfile: tuning.mcpProfile,
+      fastMode: DEFAULT_FAST_MODE,
+      codexSpeedTier: tuning.codexSpeedTier,
+      deepseekRoute: tuning.deepseekRoute,
+      permission: permissionModes.supportsSwitch(kind) ? permissionModes.launchDefault(kind) : '',
+      workspaceMode: 'default',
+      workspace: null,
+    };
+  }
+  // 按一条记录套回：先切到记录的 AI、等真实模型清单到了再核对；用不了的就地换成可用的并返回说明（notes）。
+  async function applyLaunchRecord(record = {}, { keepWorkspace = false } = {}) {
+    const notes = [];
+    if (!record || !record.kind || submitting) return { ok: false, notes };
+    const { kindAllowed } = require('../core/distribution');
+    if (!kindAllowed(record.kind) || !KIND_LABELS[panelKind(record.kind)] && !menuEl?.querySelector(`.new-session-option[data-kind="${CSS.escape(panelKind(record.kind))}"]`)) {
+      return { ok: false, notes: [`「${record.kindLabel || record.kind}」在当前版本不可用`] };
+    }
+    rememberTuning(selectedKind);
+    applyLaunchKind(record.kind);
+    const kind = selectedKind;
+    const saved = { model: record.model || '', modelTouchedByUser: !!record.modelTouched, effort: record.effort, mcpProfile: record.mcpProfile,
+      fastMode: record.fastMode, codexSpeedTier: record.codexSpeedTier, deepseekRoute: record.deepseekRoute, ...(record.codeagentRoute || {}) };
+    tuningMemory.set(kind, saved);
+    codeagentFollowCli = !!record.codeagentFollowCli;
+    applyTuningMemory(kind);
+    paint();
+    await loadModelCatalog(kind).catch(() => {});
+    if (selectedKind !== kind) return { ok: false, notes };
+    applyTuningMemory(kind);
+    tuningTouchedByUser = true;
+    if (record.modelTouched && record.model && !companyApiKind(kind) && kind !== 'codeagent' && selectedModel !== record.model) {
+      notes.push(`上次使用的模型「${record.modelLabel || record.model}」当前不可用，本次改用「${selectedModelView().label || selectedModel}」`);
+    }
+    if (companyApiKind(kind) && companyProvider[kind]) {
+      if (record.companyPick) companyPick[kind] = { ...record.companyPick };
+      selectedModel = companyPickModel(kind);
+      const cards = modelCards.cardsFor(kind, companyProvider[kind], companyProxyStatus, companyPick[kind],
+        { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
+      const real = cards.filter(card => !['gw-setup', 'more'].includes(card.id));
+      const picked = real.find(card => card.checked);
+      if (!picked || ['needs', 'error'].includes(picked.state)) {
+        const alt = real.find(card => card.state === 'ready') || real.find(card => card.state === 'idle');
+        const was = record.modelLabel || picked?.name || record.model || '上次的模型';
+        if (alt) {
+          pickModelCardById(alt.id);
+          notes.push(`上次使用的「${was}」当前不可用${picked?.text ? `（${picked.text}）` : ''}，本次改用「${alt.name}」`);
+        } else {
+          paint();
+          return { ok: false, needConn: true, notes: [`上次使用的「${was}」当前不可用，且没有其他可用模型，请在连接管理中检查`] };
+        }
+      }
+    }
+    if (permissionModes.supportsSwitch(kind) && record.permission) {
+      const mode = permissionModes.normalize(kind, record.permission);
+      if (mode) permissionPick[kind] = mode;
+    }
+    if (!keepWorkspace) {
+      if (record.workspaceMode === 'existing' && record.workspace && record.workspace.path) {
+        const exists = await require('node:fs').promises.access(record.workspace.path).then(() => true, () => false);
+        if (exists) { workspaceMode = 'existing'; existingWorkspace = { ...record.workspace }; }
+        else { workspaceMode = 'default'; existingWorkspace = null; notes.push(`工作目录「${compactPath(record.workspace.path, 40)}」已不存在，本次改用默认工作目录`); }
+      } else if (record.workspaceMode === 'scratch' || record.workspaceMode === 'default') {
+        workspaceMode = record.workspaceMode; existingWorkspace = null;
+      }
+    }
+    setError('');
+    paint();
+    return { ok: true, notes };
+  }
+  function setLaunchPermissionDefault(kind, mode) {
+    if (!permissionModes.supportsSwitch(kind) || !mode) return;
+    lastPermission.setDefault(localStorage, kind, mode);
+    delete permissionPick[kind];
+  }
+  // 「设为默认」：这组模型、思考强度、MCP 等写成该 AI 的上次记忆（下次打开即沿用），权限写成该 AI 的默认档。
+  // 同时写主进程的默认模型（与模型区「设为默认」同一接口），助理、热帖整理等读 defaultModels 的入口口径一致（审查 P2）。
+  async function saveLaunchDefaults() {
+    const kind = selectedKind;
+    const record = currentTuningRecord();
+    tuningMemory.set(kind, { ...record, modelTouchedByUser: modelTouchedByUser || !!record.model });
+    lastTuning.remember(localStorage, kind, tuningMemory.get(kind));
+    if (permissionModes.supportsSwitch(kind)) setLaunchPermissionDefault(kind, currentPermissionMode());
+    require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace: existingWorkspace });
+    paint();
+    const available = modelOptionsFor(kind).map(option => option.id);
+    if (!available.length) return { ok: true };
+    try {
+      const result = await ipcRenderer.invoke('session:set-launch-defaults', { kind, selection: currentLaunchSelection(), available });
+      if (!result || !result.ok) return { ok: false, error: (result && result.error) || '保存失败' };
+      hubDefaultModels = result.defaultModels || {};
+      hubLaunchDefaults = readLaunchDefaults(result);
+      configReadRevision++;
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error && error.message ? error.message : String(error) };
+    }
   }
 
   // The footer states where the session will actually land, so a mis-set
@@ -2748,6 +2930,29 @@
     return opts;
   }
 
+  // 创建过程的进度行（绝不「没有响应」）：点下即显示当前步骤与已用秒数；超过 60 秒说明仍在进行，超过 3 分钟给出原因与下一步。
+  // 定时器只在创建进行中存在，结束即清。
+  function startCreateProgress(submit) {
+    let el = document.getElementById('new-session-progress');
+    const anchor = document.getElementById('new-session-error');
+    if (!el && anchor) { el = Object.assign(document.createElement('div'), { id: 'new-session-progress', className: 'session-create-progress' }); el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite'); anchor.before(el); }
+    const started = Date.now();
+    const tick = () => {
+      if (!el) return;
+      const sec = Math.floor((Date.now() - started) / 1000);
+      // 按钮上公司模型等待文字自带「· 已等 N 秒」（company-proxy-wait-label.js），这里只取步骤名，秒数以本行为准，不重复计时。
+      const step = String(submit?.textContent || '正在创建会话').split(/ · (?:已等|waited)/i)[0].replace(/[…。.]+$/, '');
+      el.hidden = false;
+      el.dataset.state = sec >= 180 ? 'slow' : 'busy';
+      el.innerHTML = `<i class="scp-bar" aria-hidden="true"></i><span>${escapeHtml(step)}…（已用 ${sec} 秒）${sec >= 180 ? `已超过 3 分钟仍未完成：卡在「${escapeHtml(step)}」。可关闭启动中心，稍后在侧栏查看会话是否已建成；未建成时重新启动即可。` : sec >= 60 ? '仍在进行，通常 10–30 秒，首次使用公司模型可能更久。' : ''}</span>`;
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    // 按钮步骤一变就跟着改（不等下一秒，审查 P2：进度行慢一拍）；只在创建进行中观察，结束即断开。
+    let observer = null;
+    try { if (submit && typeof MutationObserver === 'function') { observer = new MutationObserver(tick); observer.observe(submit, { childList: true, characterData: true, subtree: true }); } } catch { observer = null; }
+    return { stop() { clearInterval(timer); observer?.disconnect(); if (el) { el.hidden = true; el.innerHTML = ''; } } };
+  }
   let memoryPreflighting = false;
   let remoteSubmitChecking = false;
   async function submitNewSession() {
@@ -2772,11 +2977,12 @@
       if (remoteSubmitChecking) return null;
       remoteSubmitChecking = true;
       const submitEl = document.getElementById('new-session-submit');
-      const before = submitEl ? submitEl.textContent : '';
-      if (submitEl) { submitEl.textContent = '检查远程连接…'; submitEl.disabled = true; }
+      const before = submitEl ? submitEl.innerHTML : '';
+      const beforeIdle = submitEl ? submitEl.dataset.idle || '' : '';
+      if (submitEl) { submitEl.textContent = '检查远程连接…'; submitEl.disabled = true; submitEl.dataset.idle = ''; }
       let remoteOk = null;
       try { remoteOk = await remotePanel.ensureChecked(); }
-      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.textContent = before; submitEl.disabled = false; } }
+      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = false; submitEl.dataset.idle = beforeIdle; } }
       if (!remoteOk) { setError('远程连接没通过检查，按上方提示处理后再创建。'); return null; }
     }
     // 新建前内存预估（2026-12-03 按电脑配置分档）：轻载 / 标准档在可用内存不够时就地建议先休眠几个闲置会话；高配档主进程恒答「不提示」。
@@ -2786,15 +2992,16 @@
       if (memoryPreflighting) return null;
       memoryPreflighting = true;
       const submitEl = document.getElementById('new-session-submit');
-      const before = submitEl ? submitEl.textContent : '';
+      const before = submitEl ? submitEl.innerHTML : '';
       const beforeDisabled = submitEl ? submitEl.disabled : false;
-      if (submitEl) { submitEl.textContent = '检查内存…'; submitEl.disabled = true; }
+      const beforeIdle = submitEl ? submitEl.dataset.idle || '' : '';
+      if (submitEl) { submitEl.textContent = '检查内存…'; submitEl.disabled = true; submitEl.dataset.idle = ''; }
       let choice = null;
       try {
         choice = await preflight({ kind: selectedKind, runMode: selectedKind === 'codeagent' ? effectiveCodeagentRunMode() : '' }).catch(() => ({ proceed: true }));
       } finally {
         memoryPreflighting = false;
-        if (submitEl) { submitEl.textContent = before; submitEl.disabled = beforeDisabled; }
+        if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = beforeDisabled; submitEl.dataset.idle = beforeIdle; }
       }
       if (!choice || choice.proceed === false) return null;
     }
@@ -2808,6 +3015,7 @@
     paint();
     const submit = document.getElementById('new-session-submit');
     if (submit) submit.textContent = '读取模型…';
+    const progress = startCreateProgress(submit);
     try {
       // 模型卡选的来源和保存的不同：先写回「自有 API」里这个工具的设置（反代随之启动），下次打开默认就是它。
       if (companyApiKind(selectedKind)) {
@@ -2850,6 +3058,8 @@
       // session-created 事件，也算建成；之后的附属步骤没成只给一行提示，不再报「创建失败」。
       // 点「创建会话」这一刻选的负责人（创建要等几秒，期间改下拉不影响这一次）。
       const leadChoice = window.LaunchLeadPicker?.selection() || null;
+      // F1：这次实际用的这组配置（含已建好的目录），建成后交给「最近配置」和初始指令。
+      const launchRecord = { ...launchSnapshot(), workspaceMode, workspace: workspaceMode === 'existing' ? workspace : null, workspacePath: workspace?.path || '' };
       const createRequestId = createOutcome.newCreateRequestId(window.crypto);
       const createdEvents = [];
       const onCreated = (_event, payload) => { if (payload && payload.createRequestId === createRequestId) createdEvents.push(payload); };
@@ -2879,6 +3089,10 @@
       }
       if (session?.id && handoffDraft) { try { window.__hubPrefillDraft?.(session.id, handoffDraft); } catch { /* 放不进去只是要用户自己粘贴 */ } handoffDraft = ''; }
       closeNewSessionModal();
+      if (session?.id) {
+        try { window.dispatchEvent(new CustomEvent('launch-center:created', { detail: { session, record: { ...launchRecord, leadSid: leadChoice?.leadSid || '' } } })); }
+        catch { /* 仅影响 F1 最近配置与初始指令 */ }
+      }
       if (followup) {
         const outcome = createOutcome.classifyCreateOutcome({ session, followup });
         console.warn('[new-session] created with follow-up failure:', followup.step, followup.error);
@@ -2889,9 +3103,10 @@
       setError(createOutcome.classifyCreateOutcome({ error }).message);
       return null;
     } finally {
+      progress.stop();
       submitting = false;
       if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
-      if (submit) submit.textContent = '创建会话';
+      if (submit) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
       paint();
     }
   }
@@ -3537,6 +3752,16 @@
     dismissArchiveSuggestion: (scope, id) => archiveSuggestions.delete(`${scope}:${id}`),
     pickWorkspace,
     submitNewSession,
+    // F1 布局（renderer/launch-f1.js）用：读当前配置、套回一条记录、出厂默认、设为默认、选模型卡。
+    launchSnapshot,
+    applyLaunchRecord,
+    factoryLaunchRecord,
+    harnessInstallState,
+    saveLaunchDefaults,
+    pickModelCardById,
+    applyGatewayPick,
+    isSubmitting: () => submitting,
+    isBusy: () => submitting || checkingCodeagent || memoryPreflighting || remoteSubmitChecking,
     // 弹窗当前会送给 create-session 的 opts。暴露出来让 E2E 能断言"到底传了什么"，
     // 而不是靠截图猜 —— fast/思考强度/MCP 的默认值一旦漂移就是静默降级。
     tuningOpts,

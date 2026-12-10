@@ -1,0 +1,13 @@
+Usage: codeagent [options] [command] [prompt]
+  --model <model>
+  --effort <level>  (choices: "low", "medium", "high", "xhigh", "max")
+  --permission-mode <mode>  (choices: "acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan")
+  --settings <file-or-json>
+  --mcp-config <configs...>
+  --strict-mcp-config
+  --add-dir <directories...>
+  --append-system-prompt-file <file>
+  --session-id <uuid>
+  -r, --resume [value]
+  --disable-update
+  --skip-safe-check

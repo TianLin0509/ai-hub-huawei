@@ -1,0 +1,1040 @@
+'use strict';
+// 启动中心「新建会话」F1 终版（2026-12-09 定稿的终版原型）。
+// 做法：不重写启动逻辑。workspace-controller.js 的全部控件（下拉、模型卡、目录选择、权限、运行方式、账号……）原样保留，
+// 这里只把它们重排成左右分栏，并补上 F1 新增的几件事：
+//   - 顶部 Tab 条（新建会话 / AI 群聊 / AI 网页 / 恢复会话，Alt+1～4）；
+//   - 左栏 Agent 列表（已安装 / 一键安装）+ 左下角「连接管理」；
+//   - 右栏：快速启动条（按上次配置一键启动，Ctrl+Shift+N）、Agent 标题与状态行、模型 / 工作目录 / 运行方式 / 权限模式 / MCP 工具 /
+//     最近配置 / 初始指令；
+// 关掉 F1：localStorage 'hub.launch.f1' = 'off'（回到原布局，不需重装）。
+const history = require('./launch-f1-history.js');
+
+const OFF_KEY = 'hub.launch.f1';
+const KIND_META = {
+  claude: { name: 'Claude Code', sub: 'Anthropic 官方 CLI Agent' },
+  codex: { name: 'Codex CLI', sub: 'OpenAI 官方 CLI Agent' },
+  codeagent: { name: 'CodeAgent', sub: '公司内源 Agent' },
+  deepseek: { name: 'DSH', sub: 'DeepSeek CLI Agent' },
+  kimi: { name: 'Kimi Code', sub: '月之暗面 CLI Agent' },
+  qwen: { name: 'Qwen Code', sub: '阿里通义 CLI Agent' },
+  opencode: { name: 'opencode', sub: 'SST 开源 CLI Agent' },
+  pi: { name: 'pi', sub: '开源终端 Agent' },
+  hermes: { name: 'Hermes', sub: 'Nous Research 开源 Agent' },
+  gemini: { name: 'Antigravity CLI', sub: 'Google CLI Agent' },
+  glm: { name: '智谱 ZCode', sub: '智谱 CLI Agent' },
+  powershell: { name: 'PowerShell', sub: '系统终端' },
+};
+const KIND_ORDER = ['claude', 'codex', 'codeagent', 'deepseek', 'kimi', 'qwen', 'opencode', 'pi', 'hermes', 'gemini', 'glm', 'powershell'];
+// 权限与运行方式按正式口吻显示（文案口吻规范 12-09）；取值不变。
+const PERMISSION_TEXT = {
+  default: ['编辑前确认', '修改文件或执行命令前均需确认。'],
+  acceptEdits: ['自动编辑', '工作目录内的文件可直接修改，执行命令仍需确认。'],
+  plan: ['只读', '仅读取文件与制定方案，不修改文件、不执行命令。'],
+  auto: ['自动判断', '由安全分类器自动批准或拒绝操作，危险操作会被拦截。'],
+  bypassPermissions: ['完全放行', '修改文件与执行命令均不再确认，仅建议在隔离环境中使用（高风险）。'],
+};
+const RUN_TEXT = {
+  serve: ['卡片视图', '以卡片呈现对话，工具调用与文件改动折叠显示。'],
+  pty: ['终端视图', '原生命令行界面，显示完整输出。'],
+  remote: ['远程（SSH）', '会话在远程服务器执行，本机仅负责显示；当前仅支持 CodeAgent。'],
+};
+const MCP_TEXT = {
+  none: ['不加载', '不加载任何 MCP 工具，启动最快、上下文占用最小。'],
+  lean: ['精简', '仅加载工作区与群聊相关工具。'],
+  browser: ['浏览器', '加载浏览器操作工具（网页访问、点击与填表）。'],
+  wireless: ['无线', '加载无线仿真相关工具。'],
+  full: ['全部', '加载本机配置的全部 MCP 工具；启用越多，启动越慢、上下文占用越大。'],
+};
+// 安装徽标的状态读 data-status（missing 未安装 / pending 待接入），不比对可见文字：英文界面下文字会被翻译（审查 P0-4）。
+const badgeStatus = badge => (badge && badge.dataset && badge.dataset.status) || '';
+
+function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, launchCenter = null, storage = window.localStorage }) {
+  try { if (storage && storage.getItem(OFF_KEY) === 'off') return null; } catch { /* 读不到按默认开启 */ }
+  // 对比测试用：环境变量关掉 F1，回到原布局。
+  try { if (typeof process !== 'undefined' && process.env && process.env.CLAUDE_HUB_LAUNCH_F1 === 'off') return null; } catch { /* ignore */ }
+  const menu = document.getElementById('new-session-menu');
+  const panel = document.getElementById('launch-center-session-panel');
+  const body = panel && panel.querySelector('.session-create-body');
+  const footer = panel && panel.querySelector('.session-create-footer');
+  const grid = panel && panel.querySelector('.session-kind-grid');
+  if (!menu || !panel || !body || !footer || !grid) return null;
+  const wc = () => window.WorkspaceController || {};
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const el = (tag, className, attrs = {}) => { const node = document.createElement(tag); if (className) node.className = className; for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
+  const errors = window.__f1Errors = window.__f1Errors || [];
+  const guard = (label, fn) => (...args) => { try { return fn(...args); } catch (error) { errors.push(label + ': ' + (error && error.message)); console.warn('[launch-f1]', label, error); return undefined; } };
+
+  const state = { view: 'start', pop: '', undo: null, queued: false, queuedKind: '', queueTimer: null, quickBusy: false, claimTried: false, conn: null, connStatus: null, passThrough: false, lastKind: '' };
+  const installWatches = new Set();
+
+  // ===== 结构：顶部 Tab =====
+  menu.classList.add('lc-f1');
+  const head = menu.querySelector('.session-create-head');
+  const intents = menu.querySelector('.launch-center-intents');
+  const tabs = el('div', 'lc-f1-tabs', { role: 'tablist', 'aria-label': '启动方式' });
+  const TAB_TEXT = { session: '新建会话', group: 'AI 群聊', web: 'AI 网页', resume: '恢复会话' };
+  if (intents) {
+    for (const button of [...intents.querySelectorAll('[data-launch-intent]')]) {
+      const label = el('span', 'lc-f1-tab-label'); label.textContent = TAB_TEXT[button.dataset.launchIntent] || button.textContent.trim();
+      button.append(label);
+      tabs.append(button);
+    }
+    intents.hidden = true;
+  }
+  const closeButton = $('new-session-close');
+  if (head) head.insertBefore(tabs, closeButton || null);
+  const metric = el('span', 'lc-f1-head-hint'); metric.id = 'lc-f1-head-hint';
+  metric.textContent = 'Ctrl+N 打开 · Alt+1～4 切换 · Enter 启动 · Esc 关闭';
+  if (head) head.insertBefore(metric, closeButton || null);
+
+  // ===== 左栏：Agent 列表 =====
+  const left = el('aside', 'lc-f1-left', { 'aria-label': 'Agent' }); left.id = 'lc-f1-left';
+  const kindsWrap = el('div', 'lc-f1-kinds'); kindsWrap.id = 'lc-f1-kinds';
+  const groupInstalled = el('div', 'lc-f1-group'); groupInstalled.innerHTML = '<span>已安装</span><b data-f1-count="installed"></b>';
+  const groupMissing = el('div', 'lc-f1-group'); groupMissing.innerHTML = '<span>一键安装（公司内源）</span><b data-f1-count="missing"></b>';
+  grid.classList.add('lc-f1-kind-list');
+  for (const button of [...grid.querySelectorAll('.new-session-option[data-kind]')]) decorateKind(button);
+  kindsWrap.append(groupInstalled, grid, groupMissing);
+  const missingList = el('div', 'session-kind-grid lc-f1-kind-list lc-f1-missing', { role: 'group', 'aria-label': '可安装的 Agent' });
+  kindsWrap.append(missingList);
+  const connLink = el('button', 'lc-f1-conn-link', { type: 'button' }); connLink.id = 'lc-f1-conn-link';
+  connLink.innerHTML = '<span class="lc-f1-conn-icon" aria-hidden="true"></span><span class="lc-f1-conn-text">连接管理：免费模型 / 部门 Key / 自建服务</span><span class="lc-f1-dot" data-f1-conn-dot></span>';
+  connLink.title = '管理模型来源：免费模型（W3 身份认证）、部门 API Key、自建服务';
+  left.append(kindsWrap, connLink);
+
+  function decorateKind(button) {
+    if (button.querySelector('.lc-f1-row-text')) return;
+    const kind = button.dataset.kind;
+    const meta = KIND_META[kind] || { name: button.textContent.trim(), sub: '' };
+    // 原有文字节点收进隐藏 span（别处按文字找按钮时仍能读到），右侧换成名称 + 副标题。
+    for (const node of [...button.childNodes]) {
+      if (node.nodeType === 3 && node.textContent.trim()) { const keep = el('span', 'lc-f1-orig'); keep.textContent = node.textContent; node.replaceWith(keep); }
+    }
+    const text = el('span', 'lc-f1-row-text');
+    text.innerHTML = `<strong>${esc(meta.name)}</strong><small>${esc(meta.sub)}</small>`;
+    const end = el('span', 'lc-f1-row-end');
+    const logo = button.querySelector('.ai-logo');
+    if (logo) logo.after(text); else button.prepend(text);
+    button.append(end);
+    button.dataset.f1Kind = kind;
+  }
+
+  // ===== 右栏 =====
+  const right = el('div', 'lc-f1-right'); right.id = 'lc-f1-right';
+  const main = el('div', 'lc-f1-main'); main.id = 'lc-f1-main';
+  const connHost = el('div', 'lc-f1-conn'); connHost.id = 'lc-f1-conn'; connHost.hidden = true;
+  right.append(main, connHost);
+
+  const quick = el('div', 'lc-f1-quick'); quick.id = 'lc-f1-quick'; quick.hidden = true;
+  quick.innerHTML = '<span class="lc-f1-quick-icon" aria-hidden="true">⚡</span><span class="lc-f1-quick-title">按上次配置启动</span>'
+    + '<span class="lc-f1-quick-desc" id="lc-f1-quick-desc" tabindex="0"></span><kbd>Ctrl+Shift+N</kbd>'
+    + '<button type="button" class="lc-f1-btn primary" id="lc-f1-quick-go">立即启动</button>';
+  const title = el('div', 'lc-f1-title'); title.id = 'lc-f1-title';
+  const status = el('div', 'lc-f1-status', { role: 'status', 'aria-live': 'polite' }); status.id = 'lc-f1-status';
+  const notes = el('div', 'lc-f1-notes'); notes.id = 'lc-f1-notes';
+  for (const id of ['new-session-pi-note', 'new-session-hermes-note', 'new-session-kimi-note', 'new-session-qwen-note', 'new-session-opencode-note']) { const n = $(id); if (n) notes.append(n); }
+  // 账号不可用原因、一键登录、默认模型失效等提示放在主区（原在「更多设置」里，弹层收着时看不到，审查 P1-5）。
+  const accountNotes = el('div', 'lc-f1-notes lc-f1-acct-notes'); accountNotes.id = 'lc-f1-acct-notes';
+  for (const id of ['new-session-tuning-warning', 'new-session-account-note', 'new-session-codeagent-account-note', 'new-session-company-account-note']) { const n = $(id); if (n) accountNotes.append(n); }
+
+  const rows = el('div', 'lc-f1-rows'); rows.id = 'lc-f1-rows';
+  const row = (key, label) => { const r = el('div', 'lc-f1-row'); r.dataset.f1Row = key; const l = el('span', 'lc-f1-lbl'); l.textContent = label; const c = el('div', 'lc-f1-cell'); r.append(l, c); rows.append(r); return { r, l, c }; };
+  const modelRow = row('model', '模型');
+  const modelButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); modelButton.id = 'lc-f1-model';
+  const modelField = $('new-session-model-field');
+  const cardsWrap = $('new-session-model-cards-wrap');
+  modelRow.c.append(modelButton);
+  if (modelField) modelRow.c.append(modelField);
+  const dirRow = row('dir', '工作目录');
+  const dirButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); dirButton.id = 'lc-f1-dir';
+  dirRow.c.append(dirButton);
+  const runRow = row('run', '运行方式');
+  const runField = $('new-session-run-mode-field'); const runNote = $('new-session-run-mode-note');
+  if (runField) runRow.c.append(runField);
+  if (runNote) runRow.c.append(runNote);
+  const permRow = row('perm', '权限模式');
+  const permField = $('new-session-permission-field'); const permNote = $('new-session-permission-note');
+  if (permField) permRow.c.append(permField);
+  const mcpButton = el('button', 'lc-f1-chip', { type: 'button', 'aria-haspopup': 'dialog' }); mcpButton.id = 'lc-f1-mcp';
+  permRow.c.append(mcpButton);
+  if (permNote) permRow.c.append(permNote);
+  const recentRow = row('recent', '最近配置');
+  const recentList = el('div', 'lc-f1-recent'); recentList.id = 'lc-f1-recent'; recentRow.c.append(recentList);
+  const promptRow = row('prompt', '初始指令');
+  const prompt = el('textarea', 'lc-f1-prompt', { rows: '2', maxlength: '8000', 'aria-label': '初始指令' }); prompt.id = 'lc-f1-prompt';
+  promptRow.c.append(prompt);
+  const errorEl = $('new-session-error');
+  // 「管理 Token ›」放在标题右侧常驻（CodeAgent 等没有模型按钮的 Agent 也能点到，审查 P1-5）。
+  const titleBar = el('div', 'lc-f1-titlebar'); titleBar.id = 'lc-f1-titlebar';
+  const toToken = el('button', 'lc-f1-pop-link lc-f1-token-link', { type: 'button' }); toToken.id = 'lc-f1-token'; toToken.textContent = '管理 Token ›'; toToken.dataset.f1Act = 'token';
+  toToken.title = '在 Token 页管理模型来源、部门 API 与 CodeAgent 账号';
+  titleBar.append(title, toToken);
+  main.append(quick, titleBar, status, notes, accountNotes, rows);
+  if (errorEl) main.append(errorEl);
+
+  // 弹层：模型（卡片来源）、工作目录、MCP、更多设置。都是常驻节点，只切显隐，原控件的监听不受影响。
+  const pops = {};
+  const makePop = (key, label) => { const p = el('div', 'lc-f1-pop', { role: 'dialog', 'aria-label': label }); p.id = 'lc-f1-pop-' + key; p.hidden = true; right.append(p); pops[key] = p; return p; };
+  const modelPop = makePop('model', '选择模型');
+  if (cardsWrap) modelPop.append(cardsWrap);
+  const toConn = el('button', 'lc-f1-pop-link', { type: 'button' }); toConn.textContent = '添加模型来源（部门 Key / 自建服务）›'; toConn.dataset.f1Act = 'conn';
+  modelPop.append(toConn);
+  const dirPop = makePop('dir', '选择工作目录');
+  for (const node of [panel.querySelector('.session-workspace-head'), panel.querySelector('.session-workspace-grid'), $('new-session-existing-path'), panel.querySelector('.session-footer-left')]) if (node) dirPop.append(node);
+  const mcpPop = makePop('mcp', 'MCP 工具');
+  const mcpField = $('new-session-mcp-field');
+  const mcpHead = el('div', 'lc-f1-pop-cap'); mcpHead.textContent = '选择本会话加载的 MCP 工具档位（启用越多，启动越慢、上下文占用越大）';
+  const mcpListEl = el('div', 'lc-f1-mcp-list', { role: 'radiogroup', 'aria-label': 'MCP 工具' }); mcpListEl.id = 'lc-f1-mcp-list';
+  const mcpFoot = el('div', 'lc-f1-pop-note'); mcpFoot.id = 'lc-f1-mcp-foot';
+  mcpPop.append(mcpHead, mcpListEl, mcpFoot);
+  if (mcpField) mcpPop.append(mcpField);
+  const morePop = makePop('more', '更多设置');
+  const configSection = $('new-session-config-section');
+  if (configSection) morePop.append(configSection);
+  const leadSlot = el('div', 'lc-f1-lead-slot'); leadSlot.id = 'lc-f1-lead-slot'; morePop.append(leadSlot);
+  const setDefault = el('button', 'lc-f1-pop-link strong', { type: 'button' }); setDefault.id = 'lc-f1-setdefault';
+  setDefault.innerHTML = '将当前配置设为默认<small>「恢复默认」将恢复至此配置；新建会话也沿用这组配置</small>';
+  morePop.append(setDefault);
+
+  // 底部
+  const bottom = el('div', 'lc-f1-bottom'); bottom.id = 'lc-f1-bottom';
+  const moreButton = el('button', 'lc-f1-link', { type: 'button', 'aria-haspopup': 'dialog' }); moreButton.id = 'lc-f1-more'; moreButton.innerHTML = '<span aria-hidden="true">⚙</span> 更多设置 ▾';
+  const resetButton = el('button', 'lc-f1-link', { type: 'button' }); resetButton.id = 'lc-f1-reset'; resetButton.innerHTML = '<span aria-hidden="true">↺</span> 恢复默认';
+  const summary = el('span', 'lc-f1-sum'); summary.id = 'lc-f1-sum';
+  const notice = el('div', 'lc-f1-notice', { role: 'status', 'aria-live': 'polite' }); notice.id = 'lc-f1-notice'; notice.hidden = true;
+  bottom.append(moreButton, resetButton, summary);
+  const submit = $('new-session-submit');
+  const cancel = $('new-session-cancel');
+  if (cancel) cancel.classList.add('lc-f1-cancel');
+  footer.classList.add('lc-f1-footer');
+  footer.prepend(bottom);
+  footer.append(notice);
+
+  // 组装：左栏 + 右栏进 body，body 改成两栏。
+  body.classList.add('lc-f1-body');
+  body.innerHTML = '';
+  body.append(left, right);
+  right.append(footer);
+  if (submit && submit.parentElement && submit.parentElement !== footer) submit.parentElement.classList.add('lc-f1-actions');
+  panel.classList.add('lc-f1-session');
+
+  // 负责人下拉：懒挂在页脚，挂上后挪进「更多设置」。
+  function adoptLead({ mount = true } = {}) {
+    const lead = $('new-session-lead-section');
+    if (lead && lead.parentElement !== leadSlot) leadSlot.append(lead);
+    if (!lead && mount && window.LaunchLeadPicker?.mount) { try { window.LaunchLeadPicker.mount(); } catch { /* 无负责人功能 */ } const again = $('new-session-lead-section'); if (again) leadSlot.append(again); }
+  }
+
+  // ===== 连接管理（成员模块 renderer/launch-f1-conn.js；没有时退回原就地配置）=====
+  function connView() {
+    if (state.conn !== null) return state.conn || null;
+    state.conn = false;
+    try {
+      const mod = require('./launch-f1-conn.js');
+      state.conn = mod.createConnView({ document, ipcRenderer, escapeHtml: esc, toast,
+        onPicked: pick => { void Promise.resolve(wc().applyGatewayPick?.(pick)).then(() => { schedulePaint(); if (state.queued) void runQueued(); }); },
+        onBack: () => showView('start'),
+        onStatus: s => { state.connStatus = s; schedulePaint(); if (s?.claim?.phase === 'bad' && state.queued) { unqueue(); setNotice(`排队的启动已取消：${s.claim.error || '免费模型配置失败'}`, 'error'); } } });
+      state.conn.mount(connHost);
+      try { state.connStatus = state.conn.status(); } catch { state.connStatus = null; }
+    } catch (error) { if (!/Cannot find module/.test(String(error && error.message))) errors.push('conn: ' + error.message); state.conn = false; }
+    return state.conn || null;
+  }
+  function showView(view) {
+    const conn = view === 'conn' ? connView() : null;
+    if (view === 'conn' && !conn) {
+      // 连接管理模块缺失：退回原「用部门 API key」就地配置。
+      if (state.pop !== 'model') { closePops(); openPop('model', modelButton); }
+      return;
+    }
+    state.view = view;
+    main.hidden = view === 'conn';
+    connHost.hidden = view !== 'conn';
+    connLink.classList.toggle('on', view === 'conn');
+    bottom.hidden = view === 'conn';
+    if (view === 'conn') { closePops(); try { conn.open(); } catch (error) { errors.push('conn.open: ' + error.message); } }
+    schedulePaint();
+  }
+
+  // ===== 弹层 =====
+  function openPop(key, anchor) {
+    const pop = pops[key];
+    if (!pop) return;
+    if (state.pop === key) { closePops(); return; }
+    closePops();
+    if (key === 'more') { adoptLead(); try { window.__launchMoreOptions?.expand?.(); } catch { /* ignore */ } }
+    if (key === 'mcp') paintMcp();
+    pop.hidden = false;
+    state.pop = key;
+    anchor.setAttribute('aria-expanded', 'true');
+    placePop(key, anchor);
+  }
+  // 弹层贴在触发控件下方，放不下就放上方；内容变高（如展开最近工作区）时重算，始终不超出右栏。
+  function placePop(key, anchor) {
+    const pop = pops[key];
+    if (!pop || pop.hidden || !anchor) return;
+    const box = right.getBoundingClientRect();
+    const a = anchor.getBoundingClientRect();
+    const width = key === 'mcp' ? 460 : key === 'more' ? 480 : Math.max(360, a.width);
+    pop.style.width = Math.min(width, box.width - 16) + 'px';
+    pop.style.left = Math.max(8, Math.min(a.left - box.left, box.width - Math.min(width, box.width - 16) - 8)) + 'px';
+    const below = a.bottom - box.top + 6;
+    pop.style.top = '0px';
+    const h = pop.offsetHeight;
+    const top = below + h > box.height - 8 ? Math.max(8, a.top - box.top - h - 6) : below;
+    pop.style.top = top + 'px';
+    pop.style.maxHeight = Math.max(160, box.height - top - 8) + 'px';
+  }
+  const popAnchor = key => ({ model: modelButton, dir: dirButton, mcp: mcpButton, more: moreButton }[key]);
+  function closePops() {
+    for (const [key, pop] of Object.entries(pops)) { if (!pop.hidden) pop.hidden = true; const anchor = { model: modelButton, dir: dirButton, mcp: mcpButton, more: moreButton }[key]; anchor?.setAttribute('aria-expanded', 'false'); }
+    state.pop = '';
+  }
+  document.addEventListener('mousedown', event => {
+    if (!state.pop) return;
+    const t = event.target;
+    if (t.closest && (t.closest('.lc-f1-pop') || t.closest('.launch-select-popover') || t.closest('#lc-f1-model, #lc-f1-dir, #lc-f1-mcp, #lc-f1-more') || t.closest('dialog[open]'))) return;
+    closePops();
+  }, true);
+
+  // ===== 绘制 =====
+  let paintTimer = null;
+  function schedulePaint() { if (paintTimer) return; paintTimer = window.requestAnimationFrame ? window.requestAnimationFrame(() => { paintTimer = null; paint(); }) : setTimeout(() => { paintTimer = null; paint(); }, 16); }
+  const selectedButton = () => grid.querySelector('.new-session-option.selected') || missingList.querySelector('.new-session-option.selected');
+  function kindInstallState(button) {
+    if (button.dataset.installed === '0') return 'missing';
+    const badge = [...button.querySelectorAll('.company-cli-status')].find(b => !b.hidden && b.textContent.trim());
+    if (badge && (badgeStatus(badge) === 'missing' || badgeStatus(badge) === 'pending')) return 'missing';
+    if (badge) return 'warn';
+    // Kimi / Qwen / pi / opencode / Hermes 没有徽标：看各自状态检查后的「一键安装」按钮（没装或版本不够时显示）。
+    const harness = wc().harnessInstallState ? wc().harnessInstallState(button.dataset.kind) : 'unknown';
+    if (harness === 'missing') return 'missing';
+    return 'ok';
+  }
+  function paintKinds(snap) {
+    const buttons = [...grid.querySelectorAll('.new-session-option[data-kind]'), ...missingList.querySelectorAll('.new-session-option[data-kind]')]
+      .filter(b => b.style.display !== 'none' && !b.hidden);
+    const allButtons = [...grid.querySelectorAll('.new-session-option[data-kind]'), ...missingList.querySelectorAll('.new-session-option[data-kind]')];
+    const order = kind => { const i = KIND_ORDER.indexOf(kind); return i < 0 ? 99 : i; };
+    const ok = [], missing = [];
+    for (const b of allButtons) (kindInstallState(b) === 'missing' ? missing : ok).push(b);
+    ok.sort((a, b) => order(a.dataset.kind) - order(b.dataset.kind));
+    missing.sort((a, b) => order(a.dataset.kind) - order(b.dataset.kind));
+    // 只在归属变化时挪节点，避免每次重画打断焦点；鼠标在左栏上时先不挪（检测结果到达时行换位会让点击落到别的行上），移开后再排。
+    const regroup = ok.some(b => b.parentElement !== grid) || missing.some(b => b.parentElement !== missingList);
+    // 推迟最多 2 秒：装好的行不能一直等鼠标移开才归组（绝不「没有响应」；m3 绿区实测 #73）。
+    if (!regroup) paintKinds.deferSince = 0;
+    else if (!paintKinds.deferSince) paintKinds.deferSince = Date.now();
+    if (regroup && left.matches(':hover') && Date.now() - paintKinds.deferSince < 2000) { clearTimeout(paintKinds.later); paintKinds.later = setTimeout(schedulePaint, 400); }
+    else {
+    paintKinds.deferSince = 0;
+    for (const b of ok) if (b.parentElement !== grid) grid.append(b);
+    for (const b of missing) if (b.parentElement !== missingList) missingList.append(b);
+    const sameOrder = (parent, list) => [...parent.children].filter(n => n.matches('.new-session-option')).every((n, i) => n === list[i]);
+    if (!sameOrder(grid, ok)) for (const b of ok) grid.append(b);
+    if (!sameOrder(missingList, missing)) for (const b of missing) missingList.append(b);
+    }
+    const visible = list => list.filter(b => buttons.includes(b)).length;
+    groupInstalled.querySelector('[data-f1-count]').textContent = String(visible(ok));
+    groupMissing.querySelector('[data-f1-count]').textContent = String(visible(missing));
+    groupMissing.hidden = !visible(missing);
+    missingList.hidden = !visible(missing);
+    const light = connLight(snap);
+    for (const b of allButtons) {
+      const end = b.querySelector('.lc-f1-row-end');
+      if (!end) continue;
+      const st = kindInstallState(b);
+      const badge = [...b.querySelectorAll('.company-cli-status')].find(x => !x.hidden && x.textContent.trim());
+      const selected = b.classList.contains('selected');
+      const installing = b.dataset.f1Installing === '1';
+      const html = st === 'missing'
+        ? (installing ? '<span class="lc-f1-installing">安装中…</span>' : `<span class="lc-f1-install" role="button" tabindex="-1" data-f1-install="${esc(b.dataset.kind)}">${badgeStatus(badge) === 'pending' ? '接入' : '安装'}</span>`)
+        : b.parentElement === missingList ? '<span class="lc-f1-installed">已装好 ✓</span>'
+        : st === 'warn' ? `<span class="lc-f1-dot warn" title="${esc(badge?.title || badge?.textContent || '')}"></span>`
+          : `<span class="lc-f1-dot ${selected ? light.tone : 'ok'}"></span>`;
+      if (end.dataset.html !== html) { end.innerHTML = html; end.dataset.html = html; }
+    }
+  }
+  // 状态灯：ok 绿 / run 蓝 / bad 红 / 空 灰。
+  function connLight(snap) {
+    const claim = state.connStatus?.claim;
+    if (claim?.phase === 'run') return { tone: 'run', text: claim.text || '正在配置免费模型…' };
+    if (snap.kind === 'powershell') return { tone: 'ok', text: '' };
+    if (snap.modelCards) {
+      if (snap.modelState === 'ready') return { tone: 'ok', text: '' };
+      if (snap.modelState === 'busy' || snap.modelState === 'idle') return { tone: 'run', text: '' };
+      if (snap.modelState === 'needs' || snap.modelState === 'error') return { tone: 'bad', text: '' };
+      return { tone: '', text: '' };
+    }
+    // 没有模型卡的 Agent（如 CodeAgent）：账号不可用时启动按钮灰掉，灯也跟着变红，原因在主区提示里。
+    const acctNote = $('new-session-codeagent-account-note');
+    if (snap.kind === 'codeagent' && acctNote && !acctNote.hidden && acctNote.textContent.trim() && submit?.disabled && !snap.submitting) return { tone: 'bad', text: '' };
+    return { tone: 'ok', text: '' };
+  }
+  function paintTitle(snap) {
+    const button = selectedButton();
+    const kind = button?.dataset.kind || snap.kind;
+    const meta = KIND_META[kind] || { name: snap.kindLabel, sub: '' };
+    const logo = button?.querySelector('.ai-logo');
+    const html = `${logo ? logo.outerHTML : ''}<div><h2>${esc(meta.name)}</h2><small>${esc(meta.sub)}</small></div>`;
+    if (title.dataset.html !== html) { title.innerHTML = html; title.dataset.html = html; }
+  }
+  function paintStatus(snap) {
+    const button = selectedButton();
+    const missing = button && kindInstallState(button) === 'missing';
+    const claim = state.connStatus?.claim;
+    let tone = '', text = '', actions = '';
+    if (missing) {
+      const name = (KIND_META[button.dataset.kind] || {}).name || snap.kindLabel;
+      tone = 'bad'; text = `${name} 未安装。安装完成后即可启动。`;
+      actions = `<button type="button" class="lc-f1-btn primary" data-f1-install="${esc(button.dataset.kind)}">安装</button>`;
+    } else if (dirProblem(snap)) {
+      // 目录无效时主界面直接说原因，并把「新建此目录」放出来（审查 P2）。
+      const problem = dirProblem(snap);
+      tone = 'bad'; text = problem.text;
+      actions = problem.create ? '<button type="button" class="lc-f1-btn primary" data-f1-act="mkdir">新建此目录</button><button type="button" class="lc-f1-btn" data-f1-act="dir">选择其他目录</button>'
+        : '<button type="button" class="lc-f1-btn primary" data-f1-act="dir">选择目录</button>';
+    } else if (snap.kind === 'powershell') {
+      tone = 'ok'; text = '系统终端：无需模型与权限配置，直接打开 PowerShell 窗口。';
+    } else if (claim?.phase === 'run') {
+      tone = 'run'; text = `正在配置免费模型（${claim.text || '处理中'}，已用 ${claim.seconds || 0} 秒，通常 15–40 秒）${state.queued ? ' · 已加入队列，就绪后自动启动' : '，期间可填写初始指令'}`;
+    } else if (snap.modelCards && snap.modelState === 'suggest') {
+      tone = ''; text = '暂无可用模型。可一键获取免费模型（W3 身份认证），或在连接管理中添加部门 Key / 自建服务。';
+      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">一键获取免费模型</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (claim?.phase === 'bad' && snap.modelCards && snap.modelState !== 'ready') {
+      tone = 'bad'; text = `免费模型配置失败：${claim.error || '原因未知'}`;
+      actions = '<button type="button" class="lc-f1-btn primary" data-f1-act="claim">重试</button><button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (snap.modelCards && ['needs', 'error'].includes(snap.modelState)) {
+      tone = 'bad'; text = `${snap.modelLabel || '所选模型'}当前不可用：${snap.modelTip || '请检查连接'}`;
+      actions = '<button type="button" class="lc-f1-btn" data-f1-act="conn">连接管理</button>';
+    } else if (snap.modelCards && ['busy', 'idle'].includes(snap.modelState)) {
+      tone = 'run'; text = `${snap.modelSource ? snap.modelSource + ' · ' : ''}${snap.modelLabel}：${snap.modelTip || '准备中，启动时自动就绪'}`;
+    } else if (snap.modelCards && snap.modelState === 'ready') {
+      tone = 'ok'; text = `${snap.modelSource ? snap.modelSource + ' · ' : ''}${snap.modelLabel} 可用`;
+    } else {
+      for (const note of notes.children) note.classList.remove('lc-f1-quiet');
+      status.hidden = true; status.dataset.html = ''; return;
+    }
+    status.hidden = false;
+    // 未安装时原安装提示与状态行重复：只在安装进行中（按钮禁用、进度条在里面）时显示原提示。
+    for (const note of notes.children) {
+      const btn = note.querySelector('button[id$="-install"]');
+      note.classList.toggle('lc-f1-quiet', !!(missing && btn && !btn.disabled));
+    }
+    const html = `<span class="lc-f1-dot ${tone}"></span><span class="lc-f1-status-text">${esc(text)}</span>${actions ? `<span class="lc-f1-status-acts">${actions}</span>` : ''}`;
+    if (status.dataset.html !== html) { status.innerHTML = html; status.dataset.html = html; }
+    status.dataset.tone = tone;
+  }
+  function dirProblem(snap) {
+    const invalid = $('new-session-root-invalid');
+    if (invalid && !invalid.hidden) {
+      const reason = ($('new-session-root-invalid-text')?.textContent || '').trim();
+      const create = $('new-session-root-create');
+      return { text: reason || '默认工作目录当前不可用', create: !!(create && !create.hidden && !create.disabled) };
+    }
+    if (snap.workspaceMode === 'existing' && !snap.workspace) return { text: '尚未选择工作目录：请选择一个已有目录，或改用默认工作目录', create: false };
+    return null;
+  }
+  function paintModel(snap) {
+    const ps = snap.kind === 'powershell';
+    const sectionHidden = configSection?.hidden;
+    const cards = !!(cardsWrap && !cardsWrap.hidden);
+    const fieldShown = !!(modelField && !modelField.hidden);
+    modelRow.r.hidden = ps || (!cards && !fieldShown);
+    modelButton.hidden = !cards;
+    if (cards) {
+      const label = snap.modelLabel || '选择模型';
+      const html = `<b>${esc(label)}</b>${snap.modelSource ? `<span class="lc-f1-src" data-src="${esc(snap.modelSource)}">${esc(snap.modelSource)}</span>` : ''}<small>${esc(snap.modelState === 'ready' ? '' : snap.modelTip ? snap.modelTip.slice(0, 40) : '')}</small><span class="lc-f1-chev" aria-hidden="true">▾</span>`;
+      if (modelButton.dataset.html !== html) { modelButton.innerHTML = html; modelButton.dataset.html = html; }
+      modelButton.title = snap.modelTip || '';
+    }
+    moreButton.hidden = ps || !!sectionHidden && !$('new-session-lead-section');
+  }
+  function paintDir(snap) {
+    const mode = snap.workspaceMode;
+    const tag = mode === 'scratch' ? '临时目录 · 与其他任务隔离' : mode === 'existing' ? '已选目录' : '默认工作目录';
+    const path = snap.workspacePath || (mode === 'existing' ? '尚未选择' : '');
+    const html = `<span class="lc-f1-folder" aria-hidden="true"></span><b>${esc(path)}</b><small>${esc(tag)}${snap.guard ? ' · 仅允许修改此目录内的文件' : ''}</small><span class="lc-f1-chev" aria-hidden="true">▾</span>`;
+    if (dirButton.dataset.html !== html) { dirButton.innerHTML = html; dirButton.dataset.html = html; }
+    dirButton.title = path;
+    const invalid = $('new-session-root-invalid');
+    dirButton.classList.toggle('bad', !!(invalid && !invalid.hidden) || (mode === 'existing' && !snap.workspace));
+  }
+  // 运行方式、权限模式画成分段按钮（公司版没有 C 布局的分段代理时由这里画；有就只改文字）。原下拉保留取值与 change 事件。
+  function renderSeg(selectId, table) {
+    const select = $(selectId);
+    if (!select) return;
+    const foreign = [...menu.querySelectorAll(`.lcc-seg[data-for="${selectId}"]`)].find(x => !x.classList.contains('lc-f1-seg'));
+    let seg = select.parentElement.querySelector(`.lc-f1-seg[data-for="${selectId}"]`);
+    if (foreign) { if (seg) seg.remove(); relabel(foreign, table); return; }
+    const field = select.closest('.session-tuning-field');
+    const options = [...select.options].filter(o => !o.hidden);
+    const use = !(field && field.hidden) && options.length >= 1;
+    select.classList.toggle('lc-f1-hidden', use);
+    if (!use) { if (seg) seg.hidden = true; return; }
+    if (!seg) { seg = el('div', 'lcc-seg lc-f1-seg', { role: 'radiogroup' }); seg.dataset.for = selectId; select.insertAdjacentElement('afterend', seg); }
+    seg.hidden = false;
+    seg.setAttribute('aria-label', field?.querySelector('span')?.textContent || '');
+    // 选项集合不变时就地更新按钮（不重建节点）：重画若发生在按下与松开之间，重建会让这次点击落空（装了 CodeAgent 时重画频繁）。
+    const values = options.map(o => o.value).join('|');
+    if (seg.dataset.values !== values) {
+      seg.innerHTML = options.map(o => `<button type="button" role="radio" data-lcc-value="${esc(o.value)}"></button>`).join('');
+      seg.dataset.values = values;
+    }
+    const buttons = [...seg.querySelectorAll('[data-lcc-value]')];
+    options.forEach((o, i) => {
+      const b = buttons[i];
+      const t = table[o.value] || [o.textContent.split(' · ')[0], ''];
+      const reason = o.disabled && o.title ? '\n' + o.title : '';
+      const checked = String(o.value === select.value);
+      if (b.getAttribute('aria-checked') !== checked) b.setAttribute('aria-checked', checked);
+      const off = !!(select.disabled || o.disabled);
+      if (b.disabled !== off) b.disabled = off;
+      const title = t[0] + (t[1] ? '：' + t[1] : '') + reason;
+      if (b.title !== title) b.title = title;
+      if (b.textContent !== t[0]) b.textContent = t[0];
+    });
+  }
+  function relabel(seg, table) {
+    for (const b of seg.querySelectorAll('[data-lcc-value]')) {
+      const t = table[b.dataset.lccValue];
+      if (!t) continue;
+      const off = b.querySelector('small');
+      if (b.dataset.f1Text !== t[0]) { b.textContent = t[0]; if (off) b.append(off); b.dataset.f1Text = t[0]; }
+      b.title = `${t[0]}：${t[1]}`;
+    }
+  }
+  function paintRunPerm(snap) {
+    const ps = snap.kind === 'powershell';
+    const runVisible = !!(runField && !runField.hidden) || !!(runNote && !runNote.hidden && runNote.dataset.structuredRun);
+    runRow.r.hidden = ps || !runVisible;
+    renderSeg('new-session-run-mode', RUN_TEXT);
+    // 远程只对 CodeAgent：其他 Agent 显示为置灰的「远程（SSH）· 仅 CodeAgent」，悬停说明原因。
+    const runSeg = menu.querySelector('.lcc-seg[data-for="new-session-run-mode"]');
+    if (runSeg) {
+      let ghost = runSeg.querySelector('.lc-f1-remote-ghost');
+      const hasRemote = !!runSeg.querySelector('[data-lcc-value="remote"]');
+      if (!hasRemote && !ghost) { ghost = el('button', 'lc-f1-remote-ghost', { type: 'button', disabled: '' }); ghost.innerHTML = '远程（SSH）<small>仅 CodeAgent</small>'; ghost.title = RUN_TEXT.remote.join('：'); runSeg.append(ghost); }
+      if (hasRemote && ghost) ghost.remove();
+    }
+    const remote = menu.querySelector('.session-remote-panel');
+    if (remote && remote.parentElement !== runRow.c) runRow.c.append(remote);
+    const permVisible = !!(permField && !permField.hidden);
+    permRow.r.hidden = ps || (!permVisible && mcpButton.hidden);
+    renderSeg('new-session-permission', PERMISSION_TEXT);
+  }
+  function mcpProfiles() {
+    const select = $('new-session-mcp');
+    return select ? [...select.options].filter(o => !o.hidden).map(o => ({ value: o.value, disabled: o.disabled })) : [];
+  }
+  function paintMcpChip(snap) {
+    const available = !!(mcpField && !mcpField.hidden) && mcpProfiles().length > 0;
+    mcpButton.hidden = snap.kind === 'powershell';
+    mcpButton.disabled = !available;
+    const value = snap.mcpProfile;
+    const name = available ? (MCP_TEXT[value]?.[0] || value || '不加载') : '跟随 Agent 配置';
+    const html = `<span class="lc-f1-puzzle" aria-hidden="true">🧩</span>MCP 工具 · ${esc(name)}${available ? ' ▾' : ''}`;
+    if (mcpButton.dataset.html !== html) { mcpButton.innerHTML = html; mcpButton.dataset.html = html; }
+    mcpButton.title = available ? `MCP 工具为模型提供外部能力。当前：${MCP_TEXT[value]?.[1] || name}` : '该 Agent 使用自身的 MCP 配置；公司常驻工具（OneBox、W3 文档读取）按版本自动加载。';
+  }
+  function paintMcp() {
+    const select = $('new-session-mcp');
+    if (!select) return;
+    const html = mcpProfiles().map(o => {
+      const t = MCP_TEXT[o.value] || [o.value, ''];
+      const on = select.value === o.value;
+      return `<button type="button" class="lc-f1-mcp-item${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-f1-mcp="${esc(o.value)}"${o.disabled ? ' disabled' : ''}><span class="lc-f1-radio" aria-hidden="true"></span><b>${esc(t[0])}</b><small>${esc(t[1])}</small></button>`;
+    }).join('');
+    if (mcpListEl.dataset.html !== html) { mcpListEl.innerHTML = html; mcpListEl.dataset.html = html; }
+    mcpFoot.textContent = '公司常驻工具（OneBox 文件、W3 文档读取）按版本自动加载，不占用以上档位。';
+  }
+  function paintRecent(snap) {
+    const all = history.list(storage);
+    const ps = snap.kind === 'powershell';
+    const chips = all.slice(0, 3);
+    recentRow.r.hidden = ps || chips.length < 1;
+    const html = chips.map((r, i) => `<button type="button" class="lc-f1-rchip" data-f1-recent="${i}" title="${esc(history.describe(r, { full: true }))}">${esc(history.chipText(r))}</button>`).join('')
+      + (all.length > 3 ? `<span class="lc-f1-rmore" title="共保存 ${all.length} 条最近配置（最多 ${history.LIMIT} 条）">共 ${all.length} 条</span>` : '');
+    if (recentList.dataset.html !== html) { recentList.innerHTML = html; recentList.dataset.html = html; }
+  }
+  function paintQuick() {
+    const last = history.last(storage);
+    quick.hidden = !last;
+    if (!last) return;
+    const desc = $('lc-f1-quick-desc');
+    const text = '上次：' + history.describe(last);
+    if (desc.textContent !== text) desc.textContent = text;
+    desc.title = '上次配置\n' + history.describe(last, { full: true });
+    const go = $('lc-f1-quick-go');
+    if (!state.quickBusy) { go.disabled = !!wc().isSubmitting?.(); go.textContent = '立即启动'; }
+  }
+  function paintPrompt(snap) {
+    const ps = snap.kind === 'powershell';
+    promptRow.l.textContent = ps ? '启动命令' : '初始指令';
+    prompt.placeholder = ps ? '可选。打开后执行的命令，如 git status' : '可选。启动后自动发送';
+    prompt.setAttribute('aria-label', ps ? '启动命令' : '初始指令');
+  }
+  function isDefault(snap) {
+    const def = defaultRecord(snap.kind);
+    if (!def) return true;
+    const lead = $('new-session-lead');
+    const dirSame = (def.workspaceMode || 'default') === snap.workspaceMode
+      && (snap.workspaceMode !== 'existing' || !def.workspace?.path || def.workspace.path === snap.workspace?.path);
+    return (def.permission || '') === (snap.permission || '') && (def.mcpProfile || '') === (snap.mcpProfile || '') && (def.effort || '') === (snap.effort || '')
+      && (!def.model || def.model === snap.model) && dirSame
+      && (!def.runMode || !snap.runMode || def.runMode === snap.runMode)
+      && (!lead || (def.leadSid || '') === (lead.value || ''));
+  }
+  function paintBottom(snap) {
+    const ps = snap.kind === 'powershell';
+    const def = isDefault(snap);
+    resetButton.classList.toggle('dim', def);
+    resetButton.title = def ? '当前已是默认配置' : '恢复为默认配置（可撤销）';
+    const lead = $('new-session-lead');
+    const leadText = lead && lead.value && lead.selectedOptions[0] ? lead.selectedOptions[0].textContent : '独立会话';
+    const acct = ['new-session-account', 'new-session-codeagent-account', 'new-session-company-account'].map(id => [$(id), $(id + '-field')])
+      .filter(([s, f]) => s && f && !f.hidden && s.selectedOptions && s.selectedOptions[0] && s.value).map(([s]) => s)[0];
+    const effortField = $('new-session-effort-field');
+    const effort = effortField && !effortField.hidden ? $('new-session-effort')?.selectedOptions?.[0]?.textContent?.split(' · ')[0] : '';
+    const parts = ps ? [] : [`负责人：${leadText}`, acct ? (acct.selectedOptions[0].textContent || '').split(' · ')[0].slice(0, 24) : '', effort ? `思考 ${effort}` : ''].filter(Boolean);
+    const text = parts.join(' · ');
+    if (summary.textContent !== text) summary.textContent = text;
+    if (submit && !wc().isSubmitting?.()) {
+      // WC 空闲时写 data-idle=1；排队文字由这里写并打标记。都不比对可见文字（英文界面会被翻译）。
+      if (state.queued) { if (submit.dataset.f1Queued !== '1') { submit.innerHTML = '就绪后自动启动 ✓'; submit.dataset.f1Queued = '1'; } }
+      else if ((submit.dataset.idle === '1' && !submit.querySelector('small')) || submit.dataset.f1Queued === '1') { submit.innerHTML = '启动 <small>Enter</small>'; submit.dataset.f1Queued = ''; }
+    }
+  }
+  function paintConnDot() {
+    const s = state.connStatus;
+    const dot = connLink.querySelector('[data-f1-conn-dot]');
+    const tone = s ? (s.claim?.phase === 'run' ? 'run' : s.free === 'ok' || s.dept || s.own ? 'ok' : s.claim?.phase === 'bad' ? 'bad' : '') : '';
+    dot.className = 'lc-f1-dot ' + tone;
+    dot.title = s?.text || '';
+  }
+  const paint = guard('paint', () => {
+    if (menu.style.display === 'none') return;
+    const snap = wc().launchSnapshot ? wc().launchSnapshot() : null;
+    if (!snap) return;
+    if (state.lastKind && state.lastKind !== snap.kind) {
+      // 初始指令与 PowerShell 启动命令不是一回事：在两者之间切换时清空，免得把一句话当命令执行（审查 P1-1）。
+      if (state.lastKind === 'powershell' || snap.kind === 'powershell') prompt.value = '';
+      if (state.queued && snap.kind !== state.queuedKind) { unqueue(); setNotice('已切换 Agent，排队的启动已取消'); }
+    }
+    state.lastKind = snap.kind;
+    adoptLead({ mount: false });
+    paintKinds(snap);
+    paintTitle(snap);
+    paintStatus(snap);
+    paintModel(snap);
+    paintDir(snap);
+    paintMcpChip(snap);
+    paintRunPerm(snap);
+    paintRecent(snap);
+    paintQuick();
+    paintPrompt(snap);
+    paintBottom(snap);
+    paintConnDot();
+    if (state.pop === 'mcp') paintMcp();
+    if (state.pop) placePop(state.pop, popAnchor(state.pop));
+    maybeAutoClaim(snap);
+  });
+  window.addEventListener('launch-center:painted', schedulePaint);
+
+  // 新用户（没有任何启动记录、暂无可用模型）第一次打开：自动开始配置免费模型，期间可填写指令，点启动会排队。
+  function maybeAutoClaim(snap) {
+    if (state.claimTried || !snap.modelCards || snap.modelState !== 'suggest' || history.list(storage).length) return;
+    const conn = connView();
+    if (!conn || typeof conn.claim !== 'function') return;
+    state.claimTried = true;
+    void conn.claim({ auto: true });
+  }
+
+  // ===== 交互 =====
+  function setNotice(text, tone = '', undo = false) {
+    clearTimeout(setNotice.timer);
+    if (!text) { notice.hidden = true; notice.innerHTML = ''; return; }
+    notice.hidden = false;
+    notice.dataset.tone = tone;
+    notice.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button" class="lc-f1-link" id="lc-f1-undo">撤销</button>' : ''}<button type="button" class="lc-f1-x" data-f1-act="notice-x" aria-label="关闭提示">×</button>`;
+    setNotice.timer = setTimeout(() => { notice.hidden = true; }, undo ? 8000 : 6000);
+  }
+  function readDefaults() { try { return JSON.parse(storage.getItem('hub.launch.f1Defaults.v1') || '{}') || {}; } catch { return {}; } }
+  function defaultRecord(kind) {
+    const saved = readDefaults()[kind];
+    if (saved) return saved;
+    try { return wc().factoryLaunchRecord ? wc().factoryLaunchRecord(kind) : null; } catch { return null; }
+  }
+  async function applyRecord(record, { quiet = false, keepWorkspace = false } = {}) {
+    const result = await wc().applyLaunchRecord(record, { keepWorkspace });
+    // 运行方式：只在当前 Agent 显示且记录里有值时改（改的是该 Agent 的全局运行方式，和手点一样）。
+    if (result.ok && record.runMode && record.runMode !== 'remote') {
+      const select = $('new-session-run-mode');
+      if (select && runField && !runField.hidden && !select.disabled && select.value !== record.runMode && [...select.options].some(o => o.value === record.runMode && !o.hidden && !o.disabled)) {
+        select.value = record.runMode;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    // 记录里没有负责人（最近配置会剔除空值）就是独立会话：清回「无」（审查 P1-3）。
+    if (result.ok) {
+      const lead = $('new-session-lead');
+      const want = record.leadSid || '';
+      if (lead && lead.value !== want && [...lead.options].some(o => o.value === want)) { lead.value = want; lead.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+    if (!quiet && result.notes && result.notes.length) setNotice(result.notes.join('；'), 'warn');
+    schedulePaint();
+    return result;
+  }
+  async function resetDefaults() {
+    const snap = wc().launchSnapshot();
+    if (isDefault(snap)) { setNotice('当前已是默认配置'); return; }
+    state.undo = { ...snap, at: Date.now() };
+    const def = { ...defaultRecord(snap.kind), kind: snap.kind };
+    const result = await applyRecord(def, { quiet: true });
+    const after = wc().launchSnapshot();
+    const keep = def.model && after.model !== def.model ? '（默认模型当前不可用，保留当前模型）' : '';
+    setNotice(`已恢复默认：${after.modelLabel || '默认模型'}${keep} · ${after.permissionLabel ? (PERMISSION_TEXT[after.permission]?.[0] || after.permissionLabel) : '—'} · MCP ${MCP_TEXT[after.mcpProfile]?.[0] || '—'}${result.notes?.length ? '；' + result.notes.join('；') : ''}`, '', true);
+  }
+  async function undoReset() {
+    const snap = state.undo;
+    state.undo = null;
+    if (!snap) return;
+    await applyRecord({ ...snap, modelTouched: true }, { quiet: true });
+    setNotice('已撤销恢复默认');
+  }
+  async function saveDefault() {
+    const snap = wc().launchSnapshot();
+    const all = readDefaults();
+    all[snap.kind] = history.clean({ ...snap, leadSid: $('new-session-lead')?.value || '' });
+    try { storage.setItem('hub.launch.f1Defaults.v1', JSON.stringify(all)); } catch { /* ignore */ }
+    closePops();
+    setNotice(`已设为默认：${snap.modelLabel || '默认模型'} · ${PERMISSION_TEXT[snap.permission]?.[0] || '—'} · MCP ${MCP_TEXT[snap.mcpProfile]?.[0] || '—'}`);
+    schedulePaint();
+    let saved = null;
+    try { saved = await wc().saveLaunchDefaults?.(); } catch (error) { saved = { ok: false, error: error.message }; }
+    if (saved && saved.ok === false) setNotice(`已设为本机启动默认；同步默认模型失败：${saved.error || '原因未知'}`, 'warn');
+  }
+  function startInstall(kind) {
+    const button = menu.querySelector(`.new-session-option[data-kind="${CSS.escape(kind)}"]`);
+    if (!button) return;
+    if (!button.classList.contains('selected')) button.click();
+    const inline = $(`new-session-${kind}-install`);
+    if (inline && !inline.hidden && !inline.disabled) {
+      button.dataset.f1Installing = '1';
+      inline.click();
+      const watch = setInterval(() => {
+        if (!inline.disabled || !button.isConnected) { clearInterval(watch); installWatches.delete(watch); delete button.dataset.f1Installing; schedulePaint(); }
+      }, 500);
+      installWatches.add(watch);
+      schedulePaint();
+      return;
+    }
+    // Claude Code / Codex / DSH：点卡片会打开现有一键安装窗（company-api-settings.js 拦截）；CodeAgent：启动按钮显示安装说明。
+    if (kind === 'codeagent') { submit?.click(); return; }
+    if (['claude', 'codex', 'deepseek'].includes(kind)) { if (button.classList.contains('selected')) button.click(); return; }
+    // 其余几家（Kimi、Qwen 等）没有就地安装按钮：安装状态还在检查时说明并重查；Antigravity 等没有一键安装的给出原因（审查 P1-6）。
+    const name = (KIND_META[kind] || {}).name || kind;
+    if (inline && inline.disabled) { setNotice(`${name} 正在安装，请稍候`); return; }
+    if (['kimi', 'qwen', 'pi', 'opencode', 'hermes'].includes(kind)) {
+      setNotice(`正在检查 ${name} 的安装状态…`);
+      void Promise.resolve(wc().loadModelCatalog?.(kind)).then(() => {
+        const again = $(`new-session-${kind}-install`);
+        if (again && !again.hidden && !again.disabled) startInstall(kind);
+        else { setNotice(''); schedulePaint(); }
+      }, error => setNotice(`${name} 安装状态检查失败：${error?.message || '原因未知'}`, 'error'));
+      return;
+    }
+    setNotice(`${name} 暂不支持一键安装，请按其官方说明安装后重新打开启动中心`, 'warn');
+  }
+
+  // 启动：先关弹层；免费模型配置中就排队，就绪后自动启动。
+  const busy = () => !!(wc().isBusy ? wc().isBusy() : wc().isSubmitting?.());
+  function lockLaunch() {
+    if (state.lock) return;
+    const started = Date.now();
+    let seenBusy = false;
+    state.lock = setInterval(() => {
+      if (busy()) seenBusy = true;
+      // 忙过又闲了 → 这次已结束；一直没忙起来（如校验没过、停在面板上）1.5 秒后放开。
+      if ((seenBusy && !busy()) || (!seenBusy && Date.now() - started > 1500) || Date.now() - started > 180000) { clearInterval(state.lock); state.lock = null; schedulePaint(); }
+    }, 100);
+  }
+  function pass() { state.passThrough = true; try { submit?.click(); } finally { state.passThrough = false; } }
+  async function launch() {
+    if (busy() || state.lock) return;
+    closePops();
+    const claim = state.connStatus?.claim;
+    const snap = wc().launchSnapshot();
+    if (claim?.phase === 'run' && snap.modelCards && snap.modelState !== 'ready') {
+      queue(snap.kind);
+      setNotice('已加入队列，模型就绪后自动启动');
+      schedulePaint();
+      return;
+    }
+    if (snap.modelCards && snap.modelState === 'suggest') {
+      const conn = connView();
+      if (conn && typeof conn.claim === 'function') {
+        queue(snap.kind);
+        setNotice('暂无可用模型：正在配置免费模型，就绪后自动启动');
+        void Promise.resolve(conn.claim({ auto: false })).then(r => {
+          if (state.queued && r && r.ok === false) { unqueue(); setNotice(`排队的启动已取消：${r.error || '免费模型配置失败'}`, 'error'); schedulePaint(); }
+        }, () => { if (state.queued) { unqueue(); schedulePaint(); } });
+        schedulePaint();
+        return;
+      }
+    }
+    pass();
+  }
+  // 排队启动：记下排队时的 Agent（切走就取消），2 分钟没就绪自动取消并说明（审查 P1-6）。
+  function queue(kind) {
+    state.queued = true;
+    state.queuedKind = kind;
+    clearTimeout(state.queueTimer);
+    state.queueTimer = setTimeout(() => { if (state.queued) { unqueue(); setNotice('排队的启动已取消：等待模型就绪超过 2 分钟，请在连接管理中检查后重试', 'error'); schedulePaint(); } }, 120000);
+  }
+  function unqueue() { state.queued = false; state.queuedKind = ''; clearTimeout(state.queueTimer); state.queueTimer = null; }
+  async function runQueued() {
+    if (!state.queued) return;
+    const snap = wc().launchSnapshot();
+    if (snap.kind !== state.queuedKind) { unqueue(); setNotice('已切换 Agent，排队的启动已取消'); schedulePaint(); return; }
+    if (snap.modelCards && snap.modelState !== 'ready' && snap.modelState !== 'idle') return;
+    unqueue();
+    pass();
+  }
+
+  async function quickStart() {
+    const last = history.last(storage);
+    if (!last) { toast('暂无上次配置，首次启动后可用', 'info'); return null; }
+    // 一串连按只算一次：上次快速启动 2 秒内的再次触发忽略（会话可能已建好、启动锁已放开）。
+    if (state.quickBusy || state.lock || busy() || Date.now() - (state.quickAt || 0) < 2000) return null;
+    state.quickAt = Date.now();
+    state.quickBusy = true;
+    const go = $('lc-f1-quick-go');
+    if (go) { go.disabled = true; go.textContent = '正在启动…'; }
+    try {
+      if (menu.style.display === 'none') launchCenter?.open?.('session');
+      else launchCenter?.selectIntent?.('session', { focus: false });
+      const result = await applyRecord(last, { quiet: true });
+      if (!result.ok) {
+        if (result.needConn) showView('conn');
+        setNotice(result.notes?.join('；') || '上次配置当前不可用，请检查后再启动', 'error');
+        return null;
+      }
+      if (result.notes?.length) toast(result.notes.join('；'), 'warn');
+      const before = state.createdCount;
+      await launch();
+      return before;
+    } finally {
+      state.quickBusy = false;
+      schedulePaint();
+    }
+  }
+
+  // 建成后：记入最近配置；有初始指令就发出去（CLI 未就绪时重试，仍失败则填进输入框并说明）。
+  state.createdCount = 0;
+  window.addEventListener('launch-center:created', event => {
+    const { session, record } = event.detail || {};
+    state.createdCount += 1;
+    const labels = {
+      permissionLabel: record?.permission ? (PERMISSION_TEXT[record.permission]?.[0] || record.permissionLabel) : '',
+      mcpLabel: record?.mcpProfile ? `MCP ${MCP_TEXT[record.mcpProfile]?.[0] || record.mcpLabel}` : '',
+      kindLabel: (KIND_META[record?.kind === 'deepseek-acp' ? 'deepseek' : record?.kind] || {}).name || record?.kindLabel,
+    };
+    try { history.add(storage, { ...record, ...labels, at: Date.now() }); } catch (error) { errors.push('history: ' + error.message); }
+    const text = prompt.value.trim();
+    prompt.value = '';
+    if (session?.id && text) void sendInitial(session, text);
+  });
+  async function sendInitial(session, text) {
+    const sent = window.__launchF1Sent = window.__launchF1Sent || new Set();
+    sent.add(session.id);
+    // PowerShell 的「启动命令」：终端起来后直接写进去执行（PowerShell 没有 AI 输入框的就绪信号）。
+    if (session.kind === 'powershell') {
+      await new Promise(r => setTimeout(r, 1500));
+      try { ipcRenderer.send('terminal-input', { sessionId: session.id, data: text.replace(/\r?\n/g, '\r') + '\r' }); }
+      catch (error) { toast(`启动命令未执行：${error.message}`, 'warn'); }
+      return;
+    }
+    const crypto = require('node:crypto');
+    const id = crypto.randomUUID();
+    let result = null;
+    try { result = await ipcRenderer.invoke('session:send-prompt', { sessionId: session.id, text, clientSubmissionId: id, waitForCliReady: true }); }
+    catch (error) { result = { ok: false, notSent: true, message: error.message }; }
+    if (result?.ok) return;
+    if (result && !result.notSent) { toast(`初始指令提交结果未确认：${result.message || '请在会话中核对'}`, 'warn'); return; }
+    // 没发出去：填进该会话输入框，不丢内容。
+    let tries = 0;
+    const fill = () => {
+      const input = document.querySelector(`.floating-input-bar[data-session-id="${CSS.escape(session.id)}"] .floating-input-box`);
+      if (!input) { if (++tries < 40) setTimeout(fill, 250); return; }
+      if (!input.textContent.trim()) { input.textContent = text; input.dispatchEvent(new Event('input', { bubbles: true })); }
+    };
+    fill();
+    toast(`初始指令未发送（${result?.message || 'Agent 尚未就绪'}），已填入输入框，确认后按 Enter 发送`, 'warn');
+  }
+
+  right.addEventListener('click', guard('click', event => {
+    const t = event.target;
+    // 挪出配置区的分段按钮（运行方式、权限）：与 launch-config-layout.js 同一做法，替你选中并发出 change。
+    const seg = t.closest('.lcc-seg [data-lcc-value]');
+    if (seg && !seg.closest('#new-session-config-section')) {
+      const select = $(seg.closest('.lcc-seg').dataset.for);
+      if (select && !seg.disabled && !select.disabled && select.value !== seg.dataset.lccValue) { select.value = seg.dataset.lccValue; select.dispatchEvent(new Event('change', { bubbles: true })); }
+      return;
+    }
+    const mcp = t.closest('[data-f1-mcp]');
+    if (mcp && !mcp.disabled) { const select = $('new-session-mcp'); if (select && select.value !== mcp.dataset.f1Mcp) { select.value = mcp.dataset.f1Mcp; select.dispatchEvent(new Event('change', { bubbles: true })); } paintMcp(); return; }
+    const recent = t.closest('[data-f1-recent]');
+    if (recent) { const record = history.list(storage)[Number(recent.dataset.f1Recent)]; if (record) void applyRecord(record).then(r => { if (r.ok && !r.notes?.length) setNotice('已应用该配置，按 Enter 启动'); }); return; }
+    const act = t.closest('[data-f1-act]');
+    if (act) {
+      const a = act.dataset.f1Act;
+      if (a === 'conn') { closePops(); showView('conn'); return; }
+      if (a === 'token') {
+        closePops();
+        launchCenter?.close?.();
+        if (typeof window.__hubTokenOpen === 'function') window.__hubTokenOpen('overview');
+        else document.getElementById('btn-rail-accounts')?.click();
+        return;
+      }
+      if (a === 'claim') { const conn = connView(); if (conn?.claim) void conn.claim({ auto: false }); else showView('conn'); return; }
+      if (a === 'mkdir') { $('new-session-root-create')?.click(); return; }
+      if (a === 'dir') { openPop('dir', dirButton); return; }
+    }
+    const install = t.closest('[data-f1-install]');
+    if (install) { startInstall(install.dataset.f1Install); return; }
+    if (t.closest('#lc-f1-model')) { openPop('model', modelButton); return; }
+    if (t.closest('#lc-f1-dir')) { openPop('dir', dirButton); return; }
+    if (t.closest('#lc-f1-mcp')) { if (!mcpButton.disabled) openPop('mcp', mcpButton); return; }
+    if (t.closest('#lc-f1-quick-go')) { void quickStart(); return; }
+    if (t.closest('#lc-f1-setdefault')) { saveDefault(); return; }
+  }));
+  // 选了模型卡 / 工作目录项后收起弹层。用捕获阶段判断：卡片点击后列表会重画，冒泡时目标已脱离弹层、判断会落空，弹层就一直挡在下面几行上。
+  modelPop.addEventListener('click', event => {
+    const card = event.target.closest('.session-model-card');
+    if (card && !['more', 'gw-setup'].includes(card.dataset.modelCard)) setTimeout(closePops, 0);
+  }, true);
+  dirPop.addEventListener('click', event => {
+    if (event.target.closest('.session-recent-item, [data-project-path], [data-recommended-path], .session-workspace-choice:not([data-workspace-mode="existing"])')) setTimeout(closePops, 0);
+  }, true);
+  left.addEventListener('click', guard('left-click', event => {
+    const install = event.target.closest('[data-f1-install]');
+    if (install) { event.preventDefault(); event.stopPropagation(); startInstall(install.dataset.f1Install); return; }
+    if (event.target.closest('#lc-f1-conn-link')) { showView(state.view === 'conn' ? 'start' : 'conn'); return; }
+    if (event.target.closest('.new-session-option') && state.view === 'conn') showView('start');
+  }), true);
+  footer.addEventListener('click', guard('footer-click', event => {
+    const t = event.target;
+    if (t.closest('#lc-f1-more')) { openPop('more', moreButton); return; }
+    if (t.closest('#lc-f1-reset')) { void resetDefaults(); return; }
+    if (t.closest('#lc-f1-undo')) { void undoReset(); return; }
+    if (t.closest('[data-f1-act="notice-x"]')) { setNotice(''); return; }
+  }));
+  // 启动按钮：免费模型配置中排队；其余交给原逻辑。捕获阶段拦一次，防止连点重复建。
+  submit?.addEventListener('click', event => {
+    // 同一次启动还没结束：吞掉这次点击（防连点、Enter 与快捷键叠加重复建）。
+    if (state.lock || busy()) { event.stopImmediatePropagation(); return; }
+    if (state.passThrough) { lockLaunch(); return; }
+    const claim = state.connStatus?.claim;
+    const snap = wc().launchSnapshot?.();
+    if (snap && snap.modelCards && snap.modelState !== 'ready' && (claim?.phase === 'run' || (snap.modelState === 'suggest' && connView()?.claim))) {
+      event.stopImmediatePropagation();
+      void launch();
+      return;
+    }
+    lockLaunch();
+  }, true);
+
+  // 键盘：Alt+1～4 切 Tab；Enter 启动（初始指令里 Shift+Enter 换行）；Ctrl+Shift+N 按上次配置启动（全局）；Esc 先关弹层。
+  menu.addEventListener('keydown', guard('keydown', event => {
+    if (event.key === 'Escape' && state.pop) { event.preventDefault(); event.stopPropagation(); closePops(); return; }
+    if (event.key === 'Escape' && state.view === 'conn' && !event.target.closest('dialog')) { event.preventDefault(); event.stopPropagation(); showView('start'); return; }
+    if (panel.hidden || state.view !== 'start') return;
+    if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing) {
+      const target = event.target;
+      const inPrompt = target === prompt;
+      const onKind = target.closest && target.closest('.new-session-option');
+      if (inPrompt || onKind || target === menu || target === document.body || event.ctrlKey) {
+        event.preventDefault();
+        void launch();
+      }
+    }
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && event.target.closest && event.target.closest('.new-session-option')) {
+      const list = [...left.querySelectorAll('.new-session-option')].filter(b => !b.disabled && !b.hidden && b.offsetParent !== null);
+      const i = list.indexOf(event.target.closest('.new-session-option'));
+      const next = list[(i + (event.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length];
+      if (next) { event.preventDefault(); next.focus(); if (kindInstallState(next) !== 'missing') next.click(); }
+    }
+  }), true);
+  document.addEventListener('keydown', event => {
+    // 弹层开着时 Esc 只关弹层（焦点可能已随重画回到 body）。
+    if (event.key === 'Escape' && !state.pop && state.view === 'conn' && menu.style.display !== 'none' && !(event.target.closest && event.target.closest('dialog[open]'))) {
+      event.preventDefault(); event.stopPropagation(); showView('start'); return;
+    }
+    if (event.key === 'Escape' && state.pop && menu.style.display !== 'none' && !(event.target.closest && event.target.closest('dialog[open]'))) {
+      event.preventDefault(); event.stopPropagation(); closePops(); return;
+    }
+    // Alt+1～4：启动中心开着时切 Tab（焦点不在面板里也生效）。
+    if (event.altKey && !event.ctrlKey && !event.shiftKey && menu.style.display !== 'none' && /^Digit[1-4]$|^[1-4]$/.test(event.code || event.key)) {
+      const n = Number(String(event.code || event.key).replace('Digit', ''));
+      if (n >= 1 && n <= 4) { event.preventDefault(); event.stopPropagation(); launchCenter?.selectIntent?.(['session', 'group', 'web', 'resume'][n - 1]); return; }
+    }
+    if (event.ctrlKey && event.shiftKey && !event.altKey && (event.key === 'N' || event.key === 'n' || event.code === 'KeyN')) {
+      // 别的对话框（设置、安装窗等）开着时不响应，免得在背后建会话（审查 P2）。
+      if ([...document.querySelectorAll('dialog[open]')].some(d => !d.contains(menu))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.repeat) return;
+      void quickStart();
+    }
+  }, true);
+
+  window.addEventListener('launch-center:session-opened', event => {
+    state.view = 'start'; main.hidden = false; connHost.hidden = true; connLink.classList.remove('on');
+    closePops(); setNotice('');
+    unqueue();
+    // 初始指令不预填、不沿用上次：只有从账号页等处返回（preserveDraft）时保留用户刚填的内容（审查 P1-1）。
+    if (!event?.detail?.preserveDraft) prompt.value = '';
+    adoptLead({ mount: false });
+    // 连接管理：打开时读一次来源状态，点亮左下角状态灯与右栏状态行（不渲染、不发请求以外的动作）。
+    try { const conn = connView(); if (conn && typeof conn.load === 'function') void conn.load().then(st => { state.connStatus = st; schedulePaint(); }).catch(() => {}); } catch { /* 无连接管理 */ }
+    // 没有徽标的几家（Kimi、Qwen、pi）开面板时查一次安装状态，左栏分组才准（只查一次，各自主进程有缓存）。
+    if (!state.probed) { state.probed = true; for (const kind of ['kimi', 'qwen', 'pi', 'opencode', 'hermes']) { if (menu.querySelector(`.new-session-option[data-kind="${kind}"]`)) void Promise.resolve(wc().loadModelCatalog?.(kind)).then(schedulePaint, () => {}); } }
+    schedulePaint();
+  });
+  // 关窗：收起连接管理、清掉本次打开期间的定时器与安装进度监视（怠速零开销，审查 P1-7）。
+  window.addEventListener('launch-center:closed', () => {
+    closePops();
+    unqueue();
+    clearTimeout(setNotice.timer); setNotice.timer = null;
+    clearTimeout(paintKinds.later); paintKinds.later = null;
+    for (const watch of installWatches) clearInterval(watch);
+    installWatches.clear();
+    for (const b of menu.querySelectorAll('[data-f1-installing]')) delete b.dataset.f1Installing;
+    if (state.conn) { try { state.conn.close(); } catch (error) { errors.push('conn.close: ' + error.message); } }
+    state.view = 'start'; main.hidden = false; connHost.hidden = true; connLink.classList.remove('on'); bottom.hidden = false;
+  });
+
+  const api = {
+    active: () => true,
+    hasConn: () => !!connView(),
+    state: () => ({ view: state.view, pop: state.pop, queued: state.queued, last: history.last(storage), recentCount: history.list(storage).length,
+      defaults: readDefaults(), quickVisible: !quick.hidden, createdCount: state.createdCount, conn: state.connStatus }),
+    openConn: () => { if (menu.style.display === 'none') launchCenter?.open?.('session'); else launchCenter?.selectIntent?.('session', { focus: false }); showView('conn'); },
+    closeConn: () => showView('start'),
+    quickStart,
+    applyRecent: index => { const record = history.list(storage)[index]; return record ? applyRecord(record) : Promise.resolve({ ok: false }); },
+    resetDefaults,
+    undo: undoReset,
+    setDefault: saveDefault,
+    launch,
+    history: { list: () => history.list(storage), clear: () => history.clear(storage), add: record => history.add(storage, record) },
+    paint,
+  };
+  window.LaunchF1 = api;
+  schedulePaint();
+  return api;
+}
+
+module.exports = { installLaunchF1, KIND_META, PERMISSION_TEXT, RUN_TEXT, MCP_TEXT, OFF_KEY };

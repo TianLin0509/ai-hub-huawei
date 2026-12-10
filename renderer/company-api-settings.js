@@ -107,6 +107,7 @@
       button.dataset.installed = provider.installed ? '1' : '0';
       const badge = badgeOf(button);
       badge.textContent = provider.installed ? '' : '未安装';
+      badge.dataset.status = provider.installed ? '' : 'missing';
       badge.hidden = provider.installed;
     }
     const dsh = document.querySelector('.new-session-option[data-kind="deepseek"]');
@@ -118,6 +119,7 @@
       let badge = dsh.querySelector('.company-cli-status');
       if (!badge) { badge = document.createElement('small'); badge.className = 'company-cli-status'; dsh.append(badge); }
       badge.textContent = ready ? '' : response?.dshRuntimeInstalled || response?.dshCliReady ? '待接入' : '未安装';
+      badge.dataset.status = ready ? '' : response?.dshRuntimeInstalled || response?.dshCliReady ? 'pending' : 'missing';
       badge.hidden = ready;
     }
     return setup;

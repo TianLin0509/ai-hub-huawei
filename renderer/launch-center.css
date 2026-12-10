@@ -518,3 +518,9 @@ html[lang="en"] body #session-sidebar #btn-global-search span { overflow: hidden
 .new-session-menu .session-lead-inline .session-lead-note { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
 .new-session-menu .session-lead-inline .session-lead-note[hidden] { display: none; }
 .new-session-menu .new-session-option[data-lead-locked] { opacity: .45; cursor: not-allowed; }
+/* 创建会话进度行（workspace-controller.js startCreateProgress） */
+.session-create-progress { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--brand-tint); color: var(--fg-default); font-size: 12.5px; }
+.session-create-progress[hidden] { display: none; }
+.session-create-progress[data-state="slow"] { background: color-mix(in srgb, var(--status-warning) 15%, transparent); }
+.session-create-progress .scp-bar { flex: 0 0 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--brand), transparent); background-size: 200% 100%; animation: scp-move 1.1s linear infinite; }
+@keyframes scp-move { from { background-position: 200% 0; } to { background-position: -200% 0; } }
