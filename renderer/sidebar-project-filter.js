@@ -68,7 +68,7 @@ function createSidebarProjectFilter({ document: doc, storage, ipcRenderer, onCha
     selected = control.value;
     save(); renderOptions(); onChange();
   });
-  return { matches, refresh, reveal(item) {
+  return { matches, refresh, value: () => selected, reveal(item) {
     if (!matches(item)) { selected = 'all'; save(); renderOptions(); }
   } };
 }

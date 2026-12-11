@@ -399,7 +399,9 @@ function registerSessionIpc(ipcMain, deps) {
 
   // “关闭”在用户语义上等同于可恢复休眠。真正移除卡片/历史入口必须走
   // 明确命名的永久删除，内部 restart/workspace 迁移仍可直接调用 closeSession。
-  ipcMain.handle('delete-session', (_e, sessionId) => {
+  // 参数可以是会话号（右键「永久删除」），也可以是 { sessionId, trash: true }（侧栏批量删除，Issue #89：先收进「最近删除」，见 trashSessionBeforeDelete）。
+  ipcMain.handle('delete-session', async (_e, arg) => {
+    const { sessionId, toTrash } = deleteArg(arg);
     cancelModelConfirmation?.(sessionId);
     if (typeof sessionId !== 'string' || !sessionId) {
       return { ok: false, error: 'invalid-session-id', message: '缺少会话 ID' };
@@ -410,27 +412,102 @@ function registerSessionIpc(ipcMain, deps) {
     if (inMeeting) {
       return { ok: false, error: 'meeting-member', message: '这是群聊里的成员，请在群里用「移除成员」，或删除整个群聊。' };
     }
-    try {
-      const edit = () => {
-        lastResizeBySid.delete(sessionId);
-        // 先登记删除再关：正在唤醒的会话（CLI 还没起）关不到，靠这个登记拦住随后的拉起，不留孤儿进程。
-        sessionManager.markSessionDeleted?.(sessionId);
-        sessionManager.cancelRebuilds?.(sessionId, 'closed');
-        sessionManager.closeSession(sessionId);
-        return { ok: true, sessionId, action: 'deleted' };
-      };
-      const owners = sessionManager._openOwners?.();
-      const result = owners ? owners.editSessions([sessionId], edit, { allowOwn: true }) : edit();
-      // 永久删除连带删掉这条会话的输入框草稿（休眠会话也一样）；草稿清理失败不影响删除本身。
-      if (result?.ok) {
-        try { require('../../core/native-draft-store').forgetSessionDraft(sessionId); }
-        catch (error) { console.warn('[native-draft] 删除会话草稿失败：', error.message); }
+    const result = await runDelete(sessionId, toTrash);
+    // 永久删除连带删掉这条会话的输入框草稿（休眠会话也一样）；草稿清理失败不影响删除本身。
+    if (result?.ok) {
+      try { require('../../core/native-draft-store').forgetSessionDraft(sessionId); }
+      catch (error) { console.warn('[native-draft] 删除会话草稿失败：', error.message); }
+      afterSessionDeleted(sessionId);
+    }
+    return result;
+  });
+  // 删除本体（跨 Hub 会话锁内）。回滚口径（复核 r2 P1-5）：还没发出关闭就失败，撤掉回收记录和删除登记；
+  // 已经发出关闭（进程在退、文件可能已删），回收站里那份就是唯一备份，一律留着。锁被别的 Hub 占着时按退避重试。
+  async function runDelete(sessionId, toTrash) {
+    if (toTrash) await settleSessionWrites(sessionId);
+    let trashed = null, stage = 'start';
+    const edit = () => {
+      if (stage !== 'start') throw Object.assign(new Error('删除已执行，登记没有提交成功'), { code: 'session-edit-failed' });
+      if (toTrash && (trashed = trashSessionBeforeDelete(sessionId)) && !trashed.ok) return trashed;
+      lastResizeBySid.delete(sessionId);
+      // 先登记删除再关：正在唤醒的会话（CLI 还没起）关不到，靠这个登记拦住随后的拉起，不留孤儿进程。
+      sessionManager.markSessionDeleted?.(sessionId);
+      const undoCancel = sessionManager.cancelRebuilds?.(sessionId, 'closed');
+      try { sessionManager.closeSession(sessionId); }
+      catch (error) {
+        // 没关成（复核 r4 P2-1）：会话照常活着，撤掉删除登记、删除标记和「已关闭」的重建拦截，免得它之后休眠漏落盘、重建被拒。
+        sessionManager.unmarkSessionDeleted?.(sessionId);
+        try { if (typeof undoCancel === 'function') undoCancel(); } catch { /* 只影响之后的重建 */ }
+        throw error;
       }
+      stage = 'closed';
+      if (trashed) removeTrashedSessionFile(sessionId);
+      return { ok: true, sessionId, action: 'deleted' };
+    };
+    try {
+      const owners = sessionManager._openOwners?.();
+      const result = await require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => (owners ? owners.editSessions([sessionId], edit, { allowOwn: true }) : edit()));
+      if (!result?.ok && result !== trashed && stage === 'start') dropTrashEntry(trashed);
       return result;
     } catch (error) {
-      return { ok: false, error: error.code || 'session-edit-failed', message: error.message };
+      if (stage === 'start') { dropTrashEntry(trashed); return { ok: false, error: error.code || 'session-edit-failed', message: error.message }; }
+      return { ok: false, error: error.code || 'session-edit-failed', message: `${error.message}（会话已关闭，记录留在「最近删除」里，可以恢复）` };
     }
-  });
+  }
+  // 删除成功后理组队登记（复核 r2 P0-2）：放在主进程，批量删除和右键单删共用，不依赖界面里的会话表。
+  function afterSessionDeleted(sessionId) {
+    try { global.__teamService?.onSessionDeleted?.(sessionId); }
+    catch (error) { console.warn('[team] 删除会话后整理组队登记失败：', error.message); }
+  }
+  // { sessionId, trash: true } 是侧栏批量删除（先收进「最近删除」）；只给会话号是右键「永久删除」。
+  function deleteArg(arg) {
+    return arg && typeof arg === 'object' ? { sessionId: arg.sessionId, toTrash: arg.trash === true } : { sessionId: arg, toTrash: false };
+  }
+  function dataDirOf() { return require('../../core/data-dir.js').getHubDataDir(); }
+  // 删除没成：刚收进去的回收记录撤掉，免得「最近删除」里多一条其实还在的会话（留着也能「彻底删除」）。
+  function dropTrashEntry(trashed) {
+    if (trashed?.entry) { try { require('../../core/meeting-trash.js').purgeTrash(dataDirOf(), trashed.entry.id); } catch { /* 见上 */ } }
+  }
+  // 收进了「最近删除」的：当场删掉会话文件并登记删除（同群聊 closeMeetingConfirmed）。不等界面下一次存盘，
+  // 否则删完马上点「恢复」会因为原处还有文件被拒，重启 Hub 前它也还会被启动自愈合回来。
+  function removeTrashedSessionFile(sessionId) {
+    const store = require('../../core/session-store.js');
+    require('../../core/state-store.js').markRemovedSession?.(sessionId);
+    store.deleteSessionFile?.(sessionId);
+    store.cancelDirty?.(sessionId);
+  }
+  // 收进「最近删除」前先等这条会话在途的异步写落定（它拿着标题备份锁；同步复制会拷到旧版本），再把防抖里的写盘。
+  async function settleSessionWrites(sessionId) {
+    try { await require('../../core/session-store.js').flushDirty?.(sessionId); } catch { /* 下面在锁内按内存再写一份 */ }
+  }
+  // 删除前把会话记录收进「最近删除」（在跨 Hub 的会话锁内调用）：会话表里有它就按内存最新状态写一份；
+  // 会话表里没有（休眠）且盘上也没有文件时，用上次存盘的会话总表补写；输入框草稿一并备份。
+  function trashSessionBeforeDelete(sessionId) {
+    const trash = require('../../core/meeting-trash.js');
+    const dataDir = dataDirOf();
+    if (!dataDir) return trash.trashFailure(new Error('找不到数据目录'), 'trash', 'session');
+    const path = require('node:path'), fs = require('node:fs');
+    const store = require('../../core/session-store.js');
+    const file = path.join(dataDir, 'sessions', `${sessionId}.json`);
+    try { store.flushDirtySync?.(sessionId); } catch { /* 下面按内存补 */ }
+    const live = sessionManager.getSession?.(sessionId);
+    const onDisk = fs.existsSync(file);
+    let backup = null;
+    if (onDisk) { try { backup = store.loadSessionFile?.(sessionId) || null; } catch { backup = null; } }
+    const persisted = !live && !onDisk ? (getPersistedSessions() || []).find(m => m && (m.hubId === sessionId || m.id === sessionId)) : null;
+    // 内存里只有主进程那部分字段：叠在盘上那份之上（没值的字段不盖），界面存过的字段（预览、未读、产物等）不丢（复核 r2 P1-4）。
+    // 还有在途的异步写时不同步写：它拿着标题备份锁，同步去抢会把主线程自己锁住；盘上那份就是它刚写完的。
+    const fresh = live ? Object.fromEntries(Object.entries(live).filter(([, v]) => v !== undefined)) : persisted;
+    if (fresh && !(onDisk && store.hasPendingWrite?.(sessionId))) {
+      const snapshot = { ...(backup || {}), ...fresh };
+      try { store.saveSessionFile(sessionId, { ...snapshot, hubId: snapshot.hubId || sessionId }); } catch (error) { if (!onDisk) return trash.trashFailure(error, 'save', 'session'); }
+    }
+    const title = fresh?.title || backup?.title || '';
+    let draft = null;
+    try { draft = require('../../core/native-draft-store').sharedDraftStore().read(sessionId); } catch { draft = null; }
+    try { return { ok: true, entry: trash.trashSession({ dataDir, sessionId, title, files: [file], draft }) }; }
+    catch (error) { return trash.trashFailure(error, 'trash', 'session'); }
+  }
 
   ipcMain.handle('suspend-session', (_e, arg) => {
     const sessionId = arg && typeof arg === 'object' ? arg.sessionId : arg;
@@ -621,7 +698,7 @@ function registerSessionIpc(ipcMain, deps) {
     const base = launch || {
       cwd: old.cwd, title: old.title, model: sessionModelId(old), effort: old.effort, permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true,
       purpose: old.purpose, autonomous: old.autonomous, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true,
-      pinned: old.pinned, bottomed: old.bottomed, meetingId: old.meetingId || undefined, mcpProfile: old.mcpProfile, contextMax: old.contextMax,
+      pinned: old.pinned, bottomed: old.bottomed, meetingId: old.meetingId || undefined, mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old), contextMax: old.contextMax,
       completionNotificationEnabled: old.completionNotificationEnabled === true,
       codeagentRunMode: old.codeagentRunMode, codeagentPoolAccount: old.codeagentPoolAccount, companyProxyAccount: old.companyProxyAccount,
       deepseekRoute: old.deepseekRoute, ...require('../../core/codeagent-model-choice').routeFields(old),
@@ -2746,7 +2823,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.effort ? { effort: old.effort } : {}),
       ...(old.codexProfile ? { codexProfile: old.codexProfile } : {}),
       ...(old.claudeProfile ? {claudeProfile:old.claudeProfile,claudeConfigDir:old.claudeConfigDir} : {}),
-      ...(old.mcpProfile ? { mcpProfile: old.mcpProfile } : {}),
+      ...(require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old) ? { mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old) } : {}), // C16 r2
       ...(old.permissionMode ? { permissionMode: old.permissionMode } : {}),
       ...(old.workspaceGuard === true ? { workspaceGuard: true } : {}),
       ...(old.fastMode === false ? { fastMode: false } : {}),

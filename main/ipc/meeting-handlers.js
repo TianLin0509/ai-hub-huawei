@@ -323,14 +323,50 @@ function registerMeetingIpc(ipcMain, deps) {
     try { return { ok: true, days: trash().TRASH_DAYS, items: trash().listTrash(getHubDataDir()) }; }
     catch (error) { return { ok: false, message: error.message, items: [] }; }
   });
-  ipcMain.handle('meeting-trash:restore', (_e, entryId) => {
+  ipcMain.handle('meeting-trash:restore', async (_e, entryId) => {
     try {
+      let manifest = null;
+      try { manifest = trash().readManifest(getHubDataDir(), entryId); } catch { manifest = null; }
+      if (manifest?.kind === 'session' && manifest.sessionId) return await restoreSessionEntry(entryId, manifest.sessionId);
       const result = trash().restoreTrash(getHubDataDir(), entryId);
       if (result?.ok) for (const id of result.restoredIds || []) stateStore?.unmarkRemoved?.(id);
-      return result;
+      if (result?.ok && result.kind === 'session' && result.sessionId) return restoreSessionLive(result);
+      const { draft: _draft, ...rest } = result || {};
+      return rest;
     }
     catch (error) { return { ok: false, message: `恢复没有完成：${error.message}` }; }
   });
+  // 删的是运行中的会话时，旧进程退出是异步的（复核 r2 P0-1）：先等它退净再放回文件，免得迟到的退出把刚恢复的会话又关掉；
+  // 放回在跨 Hub 的会话锁内做，两个 Hub 同时恢复、或一边删一边恢复时不会交错（复核 r2 P1-5）。
+  async function restoreSessionEntry(entryId, sid) {
+    const gone = await require('./session-handlers').waitForSessionGone(sessionManager, sid, { timeoutMs: 8000 });
+    if (!gone) return { ok: false, message: '这个会话的进程还在退出，过几秒再点「恢复」。' };
+    const edit = () => {
+      const result = trash().restoreTrash(getHubDataDir(), entryId);
+      if (result?.ok) for (const id of result.restoredIds || []) stateStore?.unmarkRemoved?.(id);
+      if (result?.ok) return restoreSessionLive(result);
+      const { draft: _draft, ...rest } = result || {};
+      return rest;
+    };
+    const owners = sessionManager._openOwners?.();
+    return require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => (owners ? owners.editSessions([sid], edit, { allowOwn: true }) : edit()));
+  }
+  // 单个会话从「最近删除」恢复（Issue #89）：撤掉删除登记与草稿黑名单、放回草稿，读回会话记录推给界面，左侧立刻出现（不用重启）。
+  function restoreSessionLive(result) {
+    const sid = result.sessionId;
+    const { draft, ...rest } = result;
+    sessionManager.unmarkSessionDeleted?.(sid);
+    try { sessionStore?.resumeSessionWrites?.(sid); } catch { /* 只影响之后的写入 */ }
+    // 它若是负责人：删除时停掉的这一队重新可用（成员已回顶层，不会被吸回；复核 r4 P1-2）。
+    try { global.__teamService?.onSessionRestored?.(sid); } catch (error) { console.warn('[team] 恢复会话后整理组队登记失败：', error.message); }
+    let draftRestored = false;
+    try { draftRestored = require('../../core/native-draft-store').unforgetSessionDraft(sid, draft); } catch (error) { console.warn('[trash] 草稿没有放回：', error.message); }
+    let meta = null;
+    try { meta = sessionStore?.loadSessionFile?.(sid) || null; } catch { meta = null; }
+    if (meta) sendToRenderer('session-restored', { session: { ...meta, hubId: meta.hubId || sid } });
+    else rest.note = `已恢复「${result.title}」，重启 Hub 后会出现在左侧。`;
+    return { ...rest, draftRestored, live: !!meta };
+  }
   ipcMain.handle('meeting-trash:purge', (_e, entryId) => {
     try { return trash().purgeTrash(getHubDataDir(), entryId); }
     catch (error) { return { ok: false, message: `彻底删除没有完成：${error.message}` }; }

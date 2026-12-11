@@ -52,7 +52,7 @@ async function askGate() {
 }
 
 // 改这条正则时同步更新 core/hook-runner.js 的 UPLOAD_PREFILTER（bash 预筛必须是它的超集，否则会漏判）。
-const UPLOAD_RE = /(?:^|[\s"'(])(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b|-X\s*["']?(?:POST|PUT|PATCH)|--request\s*["']?(?:POST|PUT|PATCH)|-Method\s+["']?(?:Post|Put|Patch)|-Body\b|-InFile\b|-Form\b|Upload(?:File|String|Data|Values)(?:Async)?\b|requests\.(?:post|put|patch)\b|\.(?:post|put|patch)\s*\(|method\s*[:=]\s*["']?(?:POST|PUT|PATCH)|urlopen\([^)]*data|\b(?:scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)(?:\.exe)?\s|git\s+push|WebSocket|Send-MailMessage/i;
+const UPLOAD_RE = /(?:^|[\s"'(]|\\[bfnrt]|\\u0027)(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b|-X(?:\s|\\[bfnrt\\]|[`^])*(?:\\?["']|\\u0027)?(?:POST|PUT|PATCH)|--request(?:\s|\\[bfnrt\\]|[`^=])*(?:\\?["']|\\u0027)?(?:POST|PUT|PATCH)|-Method(?:\s|\\[bfnrt\\]|[`^])+(?:\\?["']|\\u0027)?(?:Post|Put|Patch)|-Body\b|-InFile\b|-Form\b|Upload(?:File|String|Data|Values)(?:Async)?\b|requests\.(?:post|put|patch)\b|\.(?:post|put|patch)(?:\s|\\[bfnrt\\]|[`^])*\(|method(?:\\?["']|\\u0027)?(?:\s|\\[bfnrt\\]|[`^])*[:=](?:\s|\\[bfnrt\\]|[`^])*(?:\\?["']|\\u0027)?(?:POST|PUT|PATCH)|urlopen\([^)]*data|(?:\b|\\[bfnrt])(?:scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)(?:\.exe)?(?:\s|\\[bfnrt\\])|git(?:\s|\\[bfnrt\\]|[`^])+push|WebSocket|Send-MailMessage/i;
 const HOST_RE = /\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{8,10}\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/gi;
 const OUR_HASHES = new Set([
   '762de0365f2be955852ae501c0e11283e7d7110502c6a7cbee51851fea9f9a3f',
@@ -61,7 +61,8 @@ const OUR_HASHES = new Set([
 ]);
 
 function namesOurServer(text) {
-  for (const m of String(text).matchAll(HOST_RE)) {
+  // JSON 里换行、制表是两个字符（如反斜杠 n），先换成空格，免得字母 n 粘进地址、\b 失效；字面反斜杠（JSON 里两个）原样保留，免得 UNC 路径 \\test.org 被吃掉首字母（12-11）。
+  for (const m of String(text).replace(/\\([\\bfnrt])/g, (m, c) => c === '\\' ? m : ' ').matchAll(HOST_RE)) {
     const labels = m[0].toLowerCase().split('.');
     const n = Math.max(1, labels.length - 1);
     for (let i = 0; i < n; i++) {

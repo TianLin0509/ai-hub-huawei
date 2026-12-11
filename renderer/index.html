@@ -146,6 +146,7 @@
   <!-- 侧栏运行中改静态样式（包5#2）：放在所有侧栏样式之后、one-screen.css 之前（一屏样式须最后加载） -->
   <link rel="stylesheet" href="styles/sidebar-static-status.css">
   <link rel="stylesheet" href="styles/lazy-load-notice.css">
+  <link rel="stylesheet" href="styles/sidebar-batch.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -222,14 +223,15 @@
         <div class="rail-group-menu" id="rail-group-rules-menu" role="group" aria-labelledby="btn-rail-group-rules" hidden>
           <!-- 规则 Tab（2026-10-12）：Hub 里的 Agent 默认带上的规则。公开版、公司版都有。 -->
           <button type="button" class="btn-shell-nav" id="btn-rules" data-rules-entry title="规则 · Agent 默认带上的规则" aria-label="规则"><span class="btn-icon" aria-hidden="true"><img class="rail-artwork" src="assets/navigation/sticker-v2/rules.png" alt="" aria-hidden="true" /></span><span class="btn-label">规则</span></button>
-          <!-- 技能广场入口（2026-12-08 下线：与社区广场及现有技能入口重复，左栏隐藏不再展示）。 -->
-          <button type="button" class="btn-shell-nav" id="btn-skill-plaza" hidden style="display:none" title="广场 · 员工助手、AgentCenter 和本机各家 AI 的技能" aria-label="技能广场" aria-controls="skill-plaza-page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16l1.5 4.5a3 3 0 0 1-5.5 1.6 3 3 0 0 1-4 1.2 3 3 0 0 1-4-1.2 3 3 0 0 1-5.5-1.6z"/><path d="M5 12v8h14v-8M10 20v-5h4v5"/></svg></span><span class="btn-label">广场</span></button>
           <button type="button" class="btn-shell-nav" id="btn-rail-capabilities" data-action="open-capabilities" title="资源 · 工具与记忆" aria-label="资源" aria-expanded="false" aria-controls="hub-workspace"><span class="btn-icon" aria-hidden="true"><img class="rail-artwork" src="assets/navigation/sticker-v2/resources.png" alt="" aria-hidden="true" /></span><span class="btn-label">资源</span></button>
           <button type="button" class="btn-shell-nav" id="btn-rail-accounts" title="账号 · 登录状态与接入配置" aria-label="账号" aria-expanded="false" aria-controls="account-page"><span class="btn-icon" aria-hidden="true"><img class="rail-artwork" src="assets/navigation/sticker-v2/accounts.png" alt="" aria-hidden="true" /></span><span class="btn-label">账号</span><b id="accounts-attention" hidden></b></button>
           <button type="button" class="btn-shell-nav" id="btn-rail-memo" data-action="open-review" title="回顾 · 备忘与昨日之我" aria-label="回顾" aria-expanded="false" aria-controls="hub-workspace"><span class="btn-icon" aria-hidden="true"><img class="rail-artwork" src="assets/navigation/sticker-v2/review.png" alt="" aria-hidden="true" /></span><span class="btn-label">回顾</span></button>
           <button type="button" class="btn-shell-nav" id="btn-rail-memory" hidden data-action="open-memory" title="记忆" aria-label="记忆" aria-expanded="false"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4ZM4 7l8 4 8-4M12 11v10"/></svg></span><span class="btn-label">记忆</span></button>
         </div>
       </div>
+      <!-- 技能 Tab（2026-12-11，B15）：一级入口，排在「规则」下方、Beta 区上方；打开技能广场页（skill-plaza-page.js）。公开版、公司版都有。
+           12-08 曾收进规则组并隐藏；社区里的「公司 Skill 角」照常保留，两处共用 renderer/skill-catalog.js。 -->
+      <button type="button" class="btn-shell-nav" id="btn-skill-plaza" title="技能 · 员工助手、官方市场、CodeAgent 专家和本机各家 AI 的技能，一处找、一处装" aria-label="技能" aria-controls="skill-plaza-page"><span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16l1.5 4.5a3 3 0 0 1-5.5 1.6 3 3 0 0 1-4 1.2 3 3 0 0 1-4-1.2 3 3 0 0 1-5.5-1.6z"/><path d="M5 12v8h14v-8M10 20v-5h4v5"/></svg></span><span class="btn-label">技能</span></button>
       <button type="button" class="btn-shell-nav" id="btn-assistant" title="助理 · 进展与下一步" aria-label="助理" aria-controls="terminal-panel"><span class="btn-icon" aria-hidden="true"><img src="assets/assistant/penguin.png" alt="" /></span><span class="btn-label">助理</span></button>
       <!-- 应用组（2026-10-24）：投研 / 学习 / 写作 / 无线 收成一个入口，悬停向右展开成横排。
            与规则组同一套机制，成员节点原样搬入。 -->
@@ -394,7 +396,7 @@
           <kbd>Ctrl Shift F</kbd>
         </button>
       </div>
-      <div class="session-detail-bar"><button type="button" id="btn-session-details" aria-pressed="false">详细信息</button><button type="button" id="btn-running-overview" aria-haspopup="dialog" aria-expanded="false" title="在跑一览：在等你回复、卡住嫌疑、运行中、刚完成的会话（不经过模型）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>在跑一览</button><button type="button" id="btn-meeting-trash" aria-haspopup="dialog" title="最近删除的群聊：30 天内可以恢复">最近删除</button><label class="session-model-filter"><select id="session-model-filter" aria-label="侧栏模型" title="按模型筛选"><option value="all">模型</option></select></label><label class="session-project-filter"><select id="session-project-filter" aria-label="侧栏项目" title="按项目筛选"><option value="random">随机</option><option value="all" selected>项目</option></select></label></div><div id="session-project-filter-note" class="session-project-filter-note" role="status" hidden></div>
+      <div class="session-detail-bar"><button type="button" id="btn-session-details" aria-pressed="false">详细信息</button><button type="button" id="btn-running-overview" aria-haspopup="dialog" aria-expanded="false" title="在跑一览：在等你回复、卡住嫌疑、运行中、刚完成的会话（不经过模型）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>在跑一览</button><button type="button" id="btn-meeting-trash" aria-haspopup="dialog" title="最近删除的群聊和会话：30 天内可以恢复">最近删除</button><label class="session-model-filter"><select id="session-model-filter" aria-label="侧栏模型" title="按模型筛选"><option value="all">模型</option></select></label><label class="session-project-filter"><select id="session-project-filter" aria-label="侧栏项目" title="按项目筛选"><option value="random">随机</option><option value="all" selected>项目</option></select></label></div><div id="session-project-filter-note" class="session-project-filter-note" role="status" hidden></div>
       <div class="session-range-tabs" role="group" aria-label="会话范围"><button type="button" data-session-days="pinned" aria-pressed="false" title="只显示置顶的会话与群聊">置顶</button><button type="button" data-session-days="all" aria-pressed="true" title="所有未归档的会话；不会自动归档，要收起旧会话请点底部「一键归档」">全部</button><button type="button" data-session-days="web" aria-pressed="false" title="只看 AI 网页会话（ChatGPT、Gemini 等官网）">网页</button><button type="button" id="btn-sidebar-wireless" aria-pressed="false" title="显示无线协作会话">无线</button></div>
       <div class="sidebar-radar" id="sidebar-radar" role="toolbar" aria-label="会话状态计数（点一下只看这一类）" hidden></div>
       <div class="session-list" id="session-list"></div>

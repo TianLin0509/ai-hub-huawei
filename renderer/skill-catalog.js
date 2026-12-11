@@ -1,0 +1,130 @@
+'use strict';
+// 技能目录与安装的公共层（B15，2026-12-11）：左栏「技能」页（skill-plaza-page.js）和社区「公司 Skill 角」（community-square.js）
+// 共用同一份取数、合并与安装逻辑，不各写一套。只经 skill-plaza:* / community-plaza:* 接口说话，扫描、转换、写盘都在主进程。
+//   取数：本机已装 + 员工助手 + CodeAgent 市场 + CodeAgent 专家（skill-plaza:list）、内源精选（community-plaza:catalog）、
+//         全公司官方市场首页精品与统计（skill-plaza:cloud-overview，后台拉、不挡首屏）。
+//   合并：同名多源合成 1 张卡、按精选 / 热度 / 高频排序（community-skill-corner.buildSuperPlaza）。
+//   安装：按卡片主渠道走对应安装器，统一回 { ok, pending, needAgc, text, installed, skipped, skippedDirs }。
+const corner = require('./community-skill-corner');
+
+const errOf = (r, fallback) => String((r && r.error) || fallback).replace(/\s*\n\s*/g, '；');
+const title = it => (it && (it.friendlyTitle || it.displayName || it.name)) || '技能';
+
+/** 取本机与内源两路目录（并行）；一路失败不挡另一路。 */
+async function fetchCatalog(ipc, { force = false } = {}) {
+  const opt = force ? { refresh: true } : {};
+  const [plazaRes, commRes] = await Promise.all([
+    ipc.invoke('skill-plaza:list', opt).catch(err => ({ ok: false, error: err && err.message })),
+    ipc.invoke('community-plaza:catalog', opt).catch(() => ({ ok: false })),
+  ]);
+  const plazaList = plazaRes && plazaRes.ok ? (plazaRes.data || null) : null;
+  const commCat = commRes && commRes.ok ? commRes : null;
+  return {
+    plazaList,
+    commCat,
+    error: plazaRes && plazaRes.ok === false ? errOf(plazaRes, '技能清单这次没读到') : '',
+    cloudEnabled: !!(plazaList && plazaList.sources && plazaList.sources.cloud && plazaList.sources.cloud.enabled),
+    targets: Array.isArray(plazaList && plazaList.targets) ? plazaList.targets : [],
+    submitUrl: String((commCat && commCat.submitUrl) || ''),
+  };
+}
+
+/** 合并成卡片清单：内源精选 + 本机各路 + 官方市场（同名合并、排序）。 */
+function buildItems({ plazaList = null, commCat = null, cloudItems = [] } = {}) {
+  return corner.buildSuperPlaza({ plazaList, communityCatalog: commCat, cloudItems });
+}
+
+/** 全公司官方市场的真实统计与首页精品；断网或没登录时回退缓存与本地精选，不抛错。 */
+async function fetchCloudOverview(ipc, { force = false } = {}) {
+  try {
+    const r = await ipc.invoke('skill-plaza:cloud-overview', force ? { refresh: true } : {});
+    const d = r && r.ok ? (r.data || {}) : { error: errOf(r, '官方市场这次没连上') };
+    return { stats: d.stats || null, items: Array.isArray(d.items) ? d.items : [], needsLogin: !!d.needsLogin, stale: !!d.stale, error: d.error || '' };
+  } catch (err) {
+    return { stats: null, items: [], needsLogin: false, stale: false, error: (err && err.message) || '官方市场这次没连上' };
+  }
+}
+
+/** 搜全公司官方市场：失败抛一句人话。 */
+async function searchCloud(ipc, query) {
+  const r = await ipc.invoke('skill-plaza:cloud-search', { query: String(query || '').trim() });
+  if (!r || r.ok === false) throw new Error(errOf(r, '官方市场这次没搜到'));
+  const d = r.data || {};
+  return { items: Array.isArray(d.items) ? d.items : [], total: Number(d.total) || 0, error: d.error || '', needsLogin: !!d.needsLogin, stale: !!d.stale };
+}
+
+/** 默认装到哪几家：本机找得到的全部；CodeAgent 市场只能装进 CodeAgent；一家都没有时交给主进程说原因。 */
+function defaultTargets(targets, item) {
+  const present = (targets || []).filter(t => t && t.present).map(t => t.id);
+  if (item && item.source === 'agentcenter') return present.filter(t => t === 'codeagent');
+  if (item && item.source === 'codeagent-expert') return present.filter(t => t !== 'codeagent'); // CodeAgent 自带，装到别家
+  return present;
+}
+
+/** 装一个：官方市场 → 官方命令行；内源精选 → 社区安装器；其余 → 技能广场导入（员工助手需改写的要先确认）。 */
+async function installSkill(ipc, item, { targets = null, setupAgc = false, acknowledgeRewrite = false } = {}) {
+  if (!item) throw new Error('找不到这个技能，点「重新扫描」再试');
+  if (item.source === 'cloud') {
+    const r = await ipc.invoke('skill-plaza:cloud-install', { kind: item.cloudKind || item.kind || 'skill', id: item.cloudId || item.name, setupAgc });
+    if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
+    const d = r.data || {};
+    if (d.needAgc) return { ok: false, needAgc: true, text: d.message || '要先装官方市场组件' };
+    if (d.pending) return { ok: true, pending: true, text: d.message || `正在后台安装「${title(item)}」，完成后自动刷新` };
+    const installed = Array.isArray(d.installed) ? d.installed : [];
+    const skipped = Array.isArray(d.skipped) ? d.skipped : [];
+    const why = skipped[0] && skipped[0].reason;
+    return { ok: installed.length > 0, installed, skipped, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (d.message || why || '没装上') };
+  }
+  // 调用方按「本机找得到的几家」或抽屉里勾的几家传 targets；CodeAgent 市场不传时由主进程装进 CodeAgent。
+  const chosen = Array.isArray(targets) ? targets : [];
+  if (item.channel === 'community-plaza') {
+    const r = await ipc.invoke('community-plaza:install', { id: item.id, targets: chosen.length ? chosen : null });
+    if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
+    // 按主进程回的真实结果报：哪几家装上了、哪几家跳过了
+    const res = r.result || {};
+    const installed = Array.isArray(res.installed) ? res.installed : chosen.map(t => ({ target: t }));
+    const skipped = Array.isArray(res.skipped) ? res.skipped : [];
+    const why = skipped[0] && skipped[0].reason;
+    if (res.kind && res.kind !== 'skill' && !Array.isArray(res.installed)) return { ok: true, installed, skipped, text: `已安装「${title(item)}」，新开会话即可使用` };
+    return { ok: installed.length > 0, installed, skipped, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (why || '没装上') };
+  }
+  const payload = Array.isArray(targets) ? { id: item.id, targets: chosen } : { id: item.id };
+  if (acknowledgeRewrite) payload.acknowledgeRewrite = true;
+  const r = await ipc.invoke('skill-plaza:import', payload);
+  if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
+  const d = r.data || {};
+  if (d.pending) return { ok: true, pending: true, text: d.message || `正在后台安装「${title(item)}」，完成后自动刷新` };
+  const installed = Array.isArray(d.installed) ? d.installed : [];
+  const skipped = Array.isArray(d.skipped) ? d.skipped : [];
+  return { ok: installed.length > 0, installed, skipped, skippedDirs: d.skippedDirs, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用` : (d.message || (skipped[0] && skipped[0].reason) || '未能完成安装，请检查本机 AI 配置') };
+}
+
+/** 移除：内源精选走社区台账，其余走技能广场台账。 */
+async function removeSkill(ipc, item) {
+  const ch = item && item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
+  const r = await ipc.invoke(ch, { id: item.id });
+  if (!r || r.ok === false) throw new Error(errOf(r, '移除失败'));
+  const d = r.data || r;
+  if (d && Array.isArray(d.kept) && d.kept.length) return { ok: false, text: `没删干净：${(d.reasons || []).join('；') || '有目录没能删除'}` };
+  const left = d && d.result && Array.isArray(d.result.skipped) ? d.result.skipped : [];
+  if (left.length) return { ok: false, text: `没删干净：${left.map(x => x.reason).filter(Boolean).join('；') || '有目录没能删除'}` };
+  if (d && d.pending) return { ok: true, pending: true, text: d.message || '仍在后台进行，完成后页面会自动刷新' };
+  return { ok: true, text: `已移除「${title(item)}」` };
+}
+
+/** 委托员工助手：复制建议提示词并打开员工助手。 */
+async function delegateSkill(ipc, item) {
+  const r = await ipc.invoke('skill-plaza:delegate', { id: item.id });
+  if (!r || r.ok === false) throw new Error(errOf(r, '委托失败'));
+  const opened = !!(r.data && r.data.opened);
+  return { ok: true, opened, text: opened ? `已复制提示词并打开员工助手执行「${title(item)}」` : `已复制「${title(item)}」建议提示词，打开员工助手粘贴即可` };
+}
+
+/** 员工助手技能导入前的改写预览。 */
+async function previewSkill(ipc, item) {
+  const r = await ipc.invoke('skill-plaza:preview', { id: item.id });
+  if (!r || r.ok === false) throw new Error(errOf(r, '读取改写预览失败'));
+  return r.data || {};
+}
+
+module.exports = { fetchCatalog, buildItems, fetchCloudOverview, searchCloud, defaultTargets, installSkill, removeSkill, delegateSkill, previewSkill, skillTitle: title };

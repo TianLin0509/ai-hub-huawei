@@ -60,7 +60,7 @@ function replyLevel(min) {
 const hourSpan = (from, to) => (Number.isFinite(Number(from)) && Number.isFinite(Number(to)) ? `${Number(from)}:00–${Number(to)}:00 最活跃` : '');
 
 function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}, confirm = () => {} }) {
-  const st = { loaded: false, loading: false, error: '', status: null, portrait: null, running: false, steps: {}, last: null, page: {}, edit: null, busy: '' };
+  const st = { loaded: false, loading: false, error: '', status: null, portrait: null, running: false, steps: {}, last: null, page: {}, edit: null, busy: '', seq: 0 };
   const invoke = async (name, payload) => {
     const r = await ipcRenderer.invoke(name, payload);
     if (!r || r.ok === false) throw new Error(r?.error || '没有收到结果，请重试');
@@ -78,7 +78,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   }
   function onProgress(_event, ev) {
     if (!ev || !ev.step) return;
-    st.last = ev;
+    st.seq += 1; st.last = ev;
     if (ev.step === 'error') { st.running = false; st.error = ev.text || '蒸馏没成功'; rerender(); return; }
     // 一条本人消息都没取到：停下，就地给原因和下一步按钮（主进程同时记在 status.empty 里，重开页面也在）。
     if (ev.step === 'empty') { st.running = false; st.steps = {}; st.empty = ev; rerender(); return; }
@@ -101,6 +101,31 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
       await invoke('self-distill:backfill');
       st.empty = null; flash('已开始补建长期档案（约 1 小时），建好后自动重新蒸馏');
       await load();
+    } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
+  }
+  // Issue #529：「是我」——按钮立刻变「正在确认…」，主进程写进本人额外账号后自动重新蒸馏（进度照常逐步显示）。
+  async function confirmSelf(account) {
+    st.busy = 'confirm'; st.error = ''; rerender();
+    try {
+      const seq = st.seq;
+      await invoke('self-distill:confirm-self', { account });
+      // 复审 r1 P1-3：主进程在返回前就开始重蒸，出错/完成的进度可能先到；已经收到进度就以它为准，不盖回「蒸馏中」。
+      if (st.seq === seq) { st.empty = null; st.running = true; st.last = { step: 'collect', text: '已记下这个账号是你，正在重新蒸馏…' }; }
+    } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
+  }
+  // 「不是我」：换下一个候选；都不是就回到原来的说明。
+  async function rejectSelf(account) {
+    st.busy = 'reject'; st.error = ''; rerender();
+    try { const r = await invoke('self-distill:reject-self', { account }); st.empty = r.empty || null; }
+    catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
+  }
+  // Issue #923：公司模型登录失效——就地拉起 CodeAgent 登录，登录好后点「重试」。
+  async function caLogin() {
+    st.busy = 'login'; st.error = ''; rerender();
+    try {
+      const r = await ipcRenderer.invoke('codeagent-pool:personal-login');
+      if (r && r.ok === false) throw new Error(r.error || '登录窗口没能打开');
+      flash('已打开 CodeAgent 登录，登录好后点「重试」');
     } catch (e) { st.error = e.message; } finally { st.busy = ''; rerender(); }
   }
   async function savePatch(patch, done = '已保存') {
@@ -135,6 +160,9 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (op === 'sd-run') { await runDistill(d.stats === '1', d.default === '1'); return; }
     if (op === 'sd-fetch') { await runDistill(false, false, true); return; }
     if (op === 'sd-archive') { await startBackfill(); return; }
+    if (op === 'sd-me') { await confirmSelf(d.acc); return; }
+    if (op === 'sd-not-me') { await rejectSelf(d.acc); return; }
+    if (op === 'sd-ca-login') { await caLogin(); return; }
     if (op === 'sd-backend') { await useBackend(d.k || 'codeagent'); return; }
     if (op === 'sd-delete') {
       confirm({ title: '删除全部画像？', body: '画像和蒸馏的中间结果都会从本机删除；助理、分身、桌宠、社区、PPT 立刻恢复原样。可以随时重新蒸馏。', yes: '全部删除', run: async () => {
@@ -228,6 +256,14 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     if (!e || st.running) return '';
     const btn = (a, i) => (a.op === 'scan' ? `<button class="avx-btn s${i ? '' : ' p'}" data-av="scan">${esc(a.label)}</button>`
       : `<button class="avx-btn s${i ? '' : ' p'}" data-av="${esc(a.op)}" ${st.busy ? 'disabled' : ''}>${a.op === 'sd-archive' && st.busy === 'backfill' ? '正在开始补建…' : esc(a.label)}</button>`);
+    const c = e.code === 'identity-confirm' && Array.isArray(e.candidates) ? e.candidates[0] : null;
+    if (c) {
+      const samples = (c.samples || []).map(x => `<br><small class="sd-sample" style="color:var(--text-secondary)">「${esc(x)}」</small>`).join('');
+      const me = st.busy === 'confirm' ? '正在确认…' : '是我，按这个账号重新蒸馏';
+      const said = samples ? `<br><small style="color:var(--text-secondary)">这个账号说过的话（只在本机显示）：</small>${samples}` : '';
+      const scope = '<br><small class="sd-scope" style="color:var(--text-secondary)">点「是我」会把它记入「助理 › 手机 › 本人额外账号」：助理、手机命令、分身和蒸馏都按它认你，可随时在那里删掉。</small>';
+      return `<div class="avx-bn w slim sd-empty sd-whoami" data-sd-empty="identity-confirm"><span>${esc(e.text || '')}${said}${scope}</span><button class="avx-btn s p" data-av="sd-me" data-acc="${esc(c.account)}" ${st.busy ? 'disabled' : ''}>${me}</button><button class="avx-btn s" data-av="sd-not-me" data-acc="${esc(c.account)}" ${st.busy ? 'disabled' : ''}>${st.busy === 'reject' ? '正在换下一个…' : '不是我'}</button></div>`;
+    }
     return `<div class="avx-bn w slim sd-empty" data-sd-empty="${esc(e.code || '')}"><span>没取到你自己发的消息：${esc(e.text || '')}${e.diag ? `<br><small class="sd-diag" style="color:var(--text-secondary)">诊断（只含账号形状、不含账号本身；仍认不出请把这一行发给维护者）：${esc(e.diag)}</small>` : ''}</span>${(e.actions || []).map(btn).join('')}</div>`;
   }
   // 补建长期档案进行中：一直显示进度和已用时间，不像卡住。
@@ -251,7 +287,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const retryBtn = `<button class="avx-btn s p" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>${st.running ? '蒸馏中…' : '重试'}</button>`;
     const failed = !!(p && p.note && RETRY_CODES.includes(p.noteCode));
     const err = st.error ? `<div class="avx-bn r slim">${esc(st.error)}${retryBtn}</div>`
-      : failed && !st.running ? `<div class="avx-bn w slim sd-fail">${esc(p.note)}${p.noteDetail ? `<span class="avx-m">原因：${esc(p.noteDetail)}</span>` : ''}${retryBtn}${p.retryDefault ? `<button class="avx-btn s" data-av="sd-run" data-default="1" ${st.running || s.reason ? 'disabled' : ''}>改用默认模型重试</button>` : ''}</div>` : '';
+      : failed && !st.running ? `<div class="avx-bn w slim sd-fail">${esc(p.note)}${p.noteRoute ? `<span class="avx-m">走的路：${esc(p.noteRoute)}</span>` : ''}${p.noteDetail ? `<span class="avx-m">原因：${esc(p.noteDetail)}</span>` : ''}${p.relogin ? `<button class="avx-btn s p" data-av="sd-ca-login" ${st.busy ? 'disabled' : ''}>${st.busy === 'login' ? '正在打开登录…' : '重新登录 CodeAgent'}</button>` : ''}${retryBtn}${p.retryDefault ? `<button class="avx-btn s" data-av="sd-run" data-default="1" ${st.running || s.reason ? 'disabled' : ''}>改用默认模型重试</button>` : ''}</div>` : '';
     const head = `<div class="avx-dh">${back ? '<button class="avx-btn s" data-av="self-back">‹ 返回分身</button>' : ''}<h2>我的画像</h2>${p ? sourceChip(p) : ''}${s.backendLabel ? `<span class="avx-ch b" title="蒸馏用的模型">${esc(s.backendLabel)}</span>` : ''}${p && p.note && !failed ? `<span class="avx-ch w sd-note" title="${esc(p.noteDetail ? `${p.note}\n详情：${p.noteDetail}` : p.note)}">${esc(p.note)}</span>` : ''}
       <div class="avx-right">${p && s.archiveReady === false ? `<span class="avx-m">${FIRST_HINT}</span>` : ''}${p ? `<button class="avx-btn s" data-av="sd-run" ${st.running || s.reason ? 'disabled' : ''}>重新蒸馏</button><button class="avx-btn s d" data-av="sd-delete" ${st.running ? 'disabled' : ''}>全部删除</button>` : ''}</div></div>`;
     if (!p) return `<section class="avx-detail" data-self-portrait>${head}${err}<div class="avx-body">${emptyView()}</div></section>`;

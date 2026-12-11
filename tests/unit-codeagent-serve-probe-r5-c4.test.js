@@ -68,6 +68,25 @@ test('用完时按 token 查询失败：token 留着，Hub 退出时同步再收
   assert.ok(logs.some(l => /退出收尾\(temp\)：没有登记中的 serve/.test(l)), logs.join('\n'));
 });
 
+test('临时 serve 用完收尾留一行日志：收掉几个；查询失败也说明留到退出时再收', async () => {
+  const run = async sweepToken => {
+    const proc = new (require('node:events'))();
+    proc.pid = 0;
+    const spawnImpl = () => { setImmediate(() => proc.emit('exit', 0)); return proc; };
+    const logs = [], origLog = console.log;
+    console.log = m => logs.push(String(m));
+    try { await serve.withTempServe({ command: 'x', configDir: os.tmpdir(), cwd: os.tmpdir(), readyTimeoutMs: 1, spawnImpl, shadowHome: null, sweepToken }, async () => ({ ok: true })); }
+    finally { console.log = origLog; }
+    return logs;
+  };
+  const ok = await run(async () => [111, 222]);
+  assert.ok(ok.some(l => l === '[codeagent-serve] 临时 serve 用完：按 token 结束 2 个'), ok.join('\n'));
+  const failed = await run(async () => { throw new Error('CIM 查询超时'); });
+  assert.ok(failed.some(l => /临时 serve 用完：按 token 查询失败，留到退出时再收/.test(l)), failed.join('\n'));
+  serve.shutdownTempServes({ killSync: () => {}, killTokens: () => [] }); // 清掉留下的 token，不影响别的用例
+  serve.resetTempServeShutdownForTest();
+});
+
 test('killByToken 严格模式：查询出错抛出；非严格照旧返回空', { skip: process.platform !== 'win32' }, async () => {
   const TOKEN = 'ab'.repeat(32);
   const runner = async () => ({ error: Object.assign(new Error('timeout'), { killed: true }), stdout: '' });

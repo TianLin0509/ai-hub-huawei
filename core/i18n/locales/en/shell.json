@@ -709,5 +709,7 @@
   "已导出到": "Exported to",
   "导出中…": "Exporting…",
   "上报部门（只用于全站汇总）": "Report department (site-wide totals only)",
-  "默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。": "On by default. Reads the department name from your corporate domain account and uses it only for per-department counts in Community \"Site activity\"; it is never shown next to your name. Nothing is reported if you are not on the corporate domain. Offline mode sends nothing."
+  "默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。": "On by default. Reads the department name from your corporate domain account and uses it only for per-department counts in Community \"Site activity\"; it is never shown next to your name. Nothing is reported if you are not on the corporate domain. Offline mode sends nothing.",
+  "技能 · 员工助手、官方市场、CodeAgent 专家和本机各家 AI 的技能，一处找、一处装": "Skills · find and install skills from Employee Assistant, the official market, CodeAgent experts and every local AI in one place",
+  "技能": "Skills"
 }

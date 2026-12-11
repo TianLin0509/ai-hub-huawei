@@ -129,7 +129,7 @@ test('IPC：七个通道都注册；出错返回 ok:false；for-target 只给社
   const { svc } = setup();
   const handlers = {};
   svc.registerIpc({ handle: (ch, fn) => { handlers[ch] = fn; } });
-  assert.deepEqual(Object.keys(handlers).sort(), ['self-distill:apply', 'self-distill:backfill', 'self-distill:delete', 'self-distill:for-target', 'self-distill:run', 'self-distill:save', 'self-distill:status'].sort());
+  assert.deepEqual(Object.keys(handlers).sort(), ['self-distill:apply', 'self-distill:backfill', 'self-distill:confirm-self', 'self-distill:reject-self', 'self-distill:delete', 'self-distill:for-target', 'self-distill:run', 'self-distill:save', 'self-distill:status'].sort());
   assert.equal((await handlers['self-distill:save']({}, { patch: {} })).ok, false, '没有画像时报人话');
   await handlers['self-distill:run']({}, {}); await svc.lastJob;
   assert.equal(await handlers['self-distill:for-target']({}, { target: 'community' }), null, '没开时 null');

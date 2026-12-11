@@ -249,6 +249,30 @@ function createSessionListRenderer(options = {}) {
   const s2Info = new Map();
   let s2Multi = [];
   let s2Ui = null;
+  // 多选与当前视图对齐（审查 P0-1）：换排列（目录 / 时间）、换筛选（计数条、模型、范围）就清空；其余重画后只留看得见的行
+  //（折叠目录、归档、删掉的自动拿走），再把结果告诉底部操作条（审查 P1-4：用「⋯」切排列后操作条也跟着刷新）。
+  let multiViewKey = null;
+  // 项目筛选也算换筛选（复核 r2 P2-1）。首次渲染时项目筛选可能还没建好，读不到按空算。
+  function projectKey() { try { return projectFilter.value?.() ?? ''; } catch { return ''; } }
+  function dropAllMulti() {
+    if (!s2Ui || !s2Multi.length) return;
+    s2Ui.dropMulti(s2Multi); s2Multi = [];
+    s2Ui.paintMulti();
+    options.onMultiSync?.(s2Multi);
+  }
+  function syncMultiAfterRender() {
+    if (!s2Ui) return;
+    const viewKey = JSON.stringify([groupMode, radarFilter, modelFilter, projectKey(), recentDays, pinnedOnly, webOnly, showWireless, sideOnly]);
+    if (multiViewKey !== null && viewKey !== multiViewKey && s2Multi.length) { s2Ui.dropMulti(s2Multi); s2Multi = []; }
+    multiViewKey = viewKey;
+    if (s2Multi.length) {
+      const shown = new Set(s2Ui.visibleIds());
+      const gone = s2Multi.filter(id => !shown.has(id));
+      if (gone.length) { s2Ui.dropMulti(gone); s2Multi = s2Multi.filter(id => shown.has(id)); }
+    }
+    s2Ui.paintMulti();
+    options.onMultiSync?.(s2Multi);
+  }
   // 负责人名下的全部成员 id（S2 起成员本身也可以是负责人，最多 3 级；原版只有 1 级）。
   // 渲染缓存、搜索目录、目录「展开更多」保活、时间排序都用它，免得第三级成员改了状态界面不刷新（S2 审查 P1-4）。
   const TEAM_DEPTH = 3; // 多级负责人树最多 3 级（原版与 S2 相同）
@@ -1387,7 +1411,7 @@ sessionListEl.addEventListener('keydown', event => {
     let context = JSON.stringify([getActiveSessionId(), getActiveMeetingId(), detailsEnabled, detailsUsage, modelFilter,
       [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupMode, groupMode === 'time' ? new Date(renderNow).toDateString() : '', groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
     // S2 多选变了也要重画（多选的行带 s2-multi）。
-    if (s2) context += JSON.stringify(s2Multi);
+    context += JSON.stringify(s2Multi);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1409,6 +1433,7 @@ sessionListEl.addEventListener('keydown', event => {
         && (!layoutV3 || !!options.getArchiveHost?.()?.firstChild);
   } catch { /* Custom metadata/badges keep the full renderer path. */ }
   if (presentationUnchanged) {
+    syncMultiAfterRender();
     renderSidebarStrip(sessionMap);
     if (afterRender) afterRender();
     if (detailsEnabled && options.requestSessionUsage) options.requestSessionUsage(previous.detailSessionIds);
@@ -1815,6 +1840,8 @@ sessionListEl.addEventListener('keydown', event => {
       detailSessionIds.add(s.id);
     }
     }
+    // 原版布局（关掉 S2）也能 Ctrl+点击多选：选中的行带 s2-multi（样式见 styles/sidebar-batch.css）。
+    if (!s2 && s2Multi.includes(s.id)) div.className += ' s2-multi';
     div.addEventListener('contextmenu', (e) => { e.preventDefault(); openRowMenu(s.id, e.clientX, e.clientY); });
     target.appendChild(div);
   }
@@ -2319,6 +2346,7 @@ sessionListEl.addEventListener('keydown', event => {
 
   renderSidebarStrip(sessionMap);
   s2Ui?.afterRender();
+  syncMultiAfterRender();
 
   if (afterRender) afterRender();
   if (detailsEnabled && options.requestSessionUsage) options.requestSessionUsage([...detailSessionIds]);
@@ -2393,8 +2421,12 @@ sessionListEl.addEventListener('mousedown', (e) => {
 
   queueMicrotask(() => projectFilter.refresh());
 
-  if (s2) {
-    s2Ui = s2.installSidebarS2({ document: doc, listEl: sessionListEl,
+  // 多选（Ctrl+点击）两种布局都装；悬停浮层、←→ 折叠只在 S2 下装（Issue #89 批量删除与归档）。
+  {
+    // 切到「助理」页签（或切回）时清空多选（复核 r2 P1-3）。
+    doc.addEventListener?.('sidebar-tab-change', () => dropAllMulti());
+    s2Ui = require('./sidebar-s2').installSidebarS2({ document: doc, listEl: sessionListEl, withPeek: !!s2, keys: !!s2,
+      onReject: text => options.notifyInfo?.(text), isBusy: () => !!options.isMultiBusy?.(),
       getInfo: id => s2Info.get(id) || null,
       openMenu: (id, x, y) => openRowMenu(id, x, y),
       onMultiChange: ids => { s2Multi = ids; renderSessionList(); options.onMultiChange?.(ids); },
@@ -2426,6 +2458,8 @@ sessionListEl.addEventListener('mousedown', (e) => {
     // S2 多选（Ctrl+点击）：拖拽挂负责人、多选菜单用。
     selectedIds: () => (s2Ui ? s2Ui.multi() : []),
     clearSelection: () => s2Ui?.clearMulti(),
+    selectMany: ids => s2Ui?.selectMany(ids),
+    dropSelection: ids => s2Ui?.dropMulti(ids),
     // 「会话详情」打开时每行显示累计用量与上下文，触发端据此判断用量变化算不算可见（renderer/surface-change-gate.js）。
     isDetailsEnabled: () => detailsEnabled,
     isDetailsUsageVisible: () => detailsUsage,

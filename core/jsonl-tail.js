@@ -146,7 +146,8 @@ class JsonlTail {
           const len = Math.min(this._maxReadBytes, stat.size - this._offset);
           const buf = Buffer.allocUnsafe(len);
           const { bytesRead } = await fh.read(buf, 0, len, this._offset);
-          if (bytesRead <= 0) break;
+          // close() may have run while the read was pending; it drops the scanner (Issue #993).
+          if (this._closed || bytesRead <= 0) break;
           if (this._offset === 0 && this._headSig == null) {
             this._headSig = buf.subarray(0, Math.min(64, bytesRead)).toString('hex');
           }
@@ -166,6 +167,8 @@ class JsonlTail {
       }
     } catch (error) {
       // Transient IO errors such as rotation/deletion are retried on the next tick.
+      // A tail closed mid-read is finished, not failed: report nothing (Issue #993).
+      if (this._closed) return;
       this._lastReadError = error;
       if (this._onError) this._onError(error);
     } finally {

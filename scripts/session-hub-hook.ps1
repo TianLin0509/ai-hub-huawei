@@ -56,11 +56,11 @@ if ($HookEvent -eq 'upload-guard') {
     $stdin.CopyTo($buffer)
     $payload = [System.Text.Encoding]::UTF8.GetString($buffer.ToArray()) | ConvertFrom-Json
     $text = [string]($payload.tool_input | ConvertTo-Json -Depth 8 -Compress)
-    $uploadRe = '(?i)(?:^|[\s"''(])(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b|-X\s*["'']?(?:POST|PUT|PATCH)|--request\s*["'']?(?:POST|PUT|PATCH)|-Method\s+["'']?(?:Post|Put|Patch)|-Body\b|-InFile\b|-Form\b|Upload(?:File|String|Data|Values)(?:Async)?\b|requests\.(?:post|put|patch)\b|\.(?:post|put|patch)\s*\(|method\s*[:=]\s*["'']?(?:POST|PUT|PATCH)|urlopen\([^)]*data|\b(?:scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)(?:\.exe)?\s|git\s+push|WebSocket|Send-MailMessage'
+    $uploadRe = '(?i)(?:^|[\s"''(]|\\[bfnrt]|\\u0027)(?:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b|-X(?:\s|\\[bfnrt\\]|[`^])*(?:\\?["'']|\\u0027)?(?:POST|PUT|PATCH)|--request(?:\s|\\[bfnrt\\]|[`^=])*(?:\\?["'']|\\u0027)?(?:POST|PUT|PATCH)|-Method(?:\s|\\[bfnrt\\]|[`^])+(?:\\?["'']|\\u0027)?(?:Post|Put|Patch)|-Body\b|-InFile\b|-Form\b|Upload(?:File|String|Data|Values)(?:Async)?\b|requests\.(?:post|put|patch)\b|\.(?:post|put|patch)(?:\s|\\[bfnrt\\]|[`^])*\(|method(?:\\?["'']|\\u0027)?(?:\s|\\[bfnrt\\]|[`^])*[:=](?:\s|\\[bfnrt\\]|[`^])*(?:\\?["'']|\\u0027)?(?:POST|PUT|PATCH)|urlopen\([^)]*data|(?:\b|\\[bfnrt])(?:scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)(?:\.exe)?(?:\s|\\[bfnrt\\])|git(?:\s|\\[bfnrt\\]|[`^])+push|WebSocket|Send-MailMessage'
     $hashes = @('762de0365f2be955852ae501c0e11283e7d7110502c6a7cbee51851fea9f9a3f', '784f2c8674a504da116abbdc51de51d706d508fdec637f9803aea8c9218a9a53', '526b0f8c77d279fa01e5d23e4df2f3598c8768da889397ddc37d7a98be8b1e9a')
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $ours = $false
-    foreach ($m in [regex]::Matches($text, '(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{8,10}\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b')) {
+    foreach ($m in [regex]::Matches(($text -creplace '(?<!\\)((?:\\\\)*)\\[bfnrt]', '$1 '), '(?i)\b(?:\d{1,3}\.){3}\d{1,3}\b|\b\d{8,10}\b|\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b')) {
       $labels = $m.Value.ToLowerInvariant().Split('.')
       $n = [Math]::Max(1, $labels.Length - 1)
       for ($i = 0; $i -lt $n -and -not $ours; $i++) {

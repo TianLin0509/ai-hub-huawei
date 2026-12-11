@@ -114,6 +114,8 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
       b.setAttribute('aria-selected', String(on)); b.classList.toggle('on', on);
     }
     try { storage?.setItem(TAB_KEY, tab); } catch {}
+    // 告诉会话列表换页签了：多选跟着清空（复核 r2 P1-3，切到助理页不能带着会话页的多选去右键删除）。
+    try { const Ev = doc.defaultView?.CustomEvent; if (Ev) doc.dispatchEvent?.(new Ev('sidebar-tab-change', { detail: { tab } })); } catch { /* 只影响多选清空 */ }
     if (tab === 'assistant') { renderAssistant(); void loadStatus(); }
   }
   seg.addEventListener('click', event => { const b = event.target.closest?.('[data-side-tab]'); if (b) setTab(b.dataset.sideTab); });

@@ -71,7 +71,9 @@
   });
 
   // 移到顶层（detached）或移到别的上级（moved）的旧成员记录只是历史，不再挂在原上级下面。
-  const left = m => !!m && m.status === 'dismissed' && (m.dismissReason === 'detached' || m.dismissReason === 'moved');
+  // 已脱离原队：与 main/team/tree.js 的 LEFT_REASONS 一致（单测比对）。
+  const LEFT_REASONS = ['detached', 'moved', 'deleted', 'lead-deleted'];
+  const left = m => !!m && m.status === 'dismissed' && LEFT_REASONS.includes(m.dismissReason);
   const pendingPlan = leadSid => (teams.get(leadSid)?.plans || []).find(p => p.status === 'pending') || null;
   const sessionExists = (sessionMap, id) => !sessionMap || !sessionMap.get || !!sessionMap.get(id);
   // 侧栏每次重绘对每个会话都问一遍「是不是某个会议的成员」，原来每问一次就把所有会议翻一遍

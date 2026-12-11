@@ -13,6 +13,7 @@ const path = require('node:path');
 const SD = require('../core/self-distill');
 const D = require('../core/company-assistant/data');
 const IDS = require('../core/self-distill/self-ids');
+const WA = require('../core/company-assistant/welink-account');
 
 const DAY = 86400000, ARCHIVE_DAYS = 100, SNAPSHOT_MS = 36 * 3600000, SNAPSHOT_KEEP_DAYS = 14, CORPUS_TTL = 6 * 3600000;
 const BUBBLE_MAX = 40; // 社区气泡最长字数（与 renderer/community-scene.js 一致）
@@ -26,8 +27,9 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null, interfaceRuntime = null } = {}) {
   const store = SD.createStore({ dataDir, now });
   let running = false, epoch = 0, lastEmpty = null, backfill = null;
+  const rejected = new Set(); // 本人点过「不是我」的候选（owner|账号），本进程内不再问
   // 0 条原因按账号记：换了账号不显示上一个账号的原因；发给界面时去掉账号字段。
-  const emptyView = e => { const { owner: _o, ...rest } = e || {}; return rest; };
+  const emptyView = e => { const { owner: _o, base: _b, ...rest } = e || {}; return rest; };
   let corpus = null, building = null; // corpus：{ owner, at, index, names }，只在内存
   const assistant = () => { try { return getAssistant() || null; } catch { return null; } };
   const emit = ev => { try { sendToRenderer('self-distill:progress', ev); } catch { /* 窗口没开 */ } };
@@ -80,14 +82,42 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
   }
   // 接口优先（2026-12-05，core/interface-first.js）：规则与样本已在提问里拼好，先经本机公司模型接口单轮作答，
   // 不起命令行进程；没注入运行时、「方式」不是接口或接口不可用时走原来的一问一答（含沿用模型失败后的默认模型重试）。
+  // Issue #923（v5.6.300）：v5.6.234 接口优先后，「改用默认模型重试」只改了命令行那条路的参数，接口路照旧用原模型、
+  // 接口报登录失效 / 不可降级时直接抛错，默认模型一次都没被调用。现在：
+  //   b.skipInterface（本人点「改用默认模型重试」）→ 这一次不走接口，直接 CodeAgent 默认模型；
+  //   接口不可降级的失败（模型没开通等）、没手动锁定「接口」、后端是 CodeAgent → 同一次自动改用 CodeAgent 默认模型再试；
+  //   登录失效不换路（两条路是同一个登录，换了也失败），由界面给「重新登录 CodeAgent」。
+  //   b.route 记下最后走的是哪条路、哪个模型，失败横幅原样显示。
   async function callModel(b, prompt) {
     if (runModel) return runModel(prompt, b);
-    return require('../core/interface-first').interfaceFirst({
-      feature: 'distill', prompt, timeoutMs: 180000, runtime: interfaceRuntime,
-      legacyLabel: b.label || 'CodeAgent', legacy: () => callModelLegacy(b, prompt),
-      onFallback: note => emit({ step: 'model', text: note.text }),
-      wrap: (text, info) => { Object.assign(b, { label: info.model ? `公司模型接口 · ${info.model}` : '公司模型接口', model: info.model || b.model }); return text; },
-    });
+    // 复审 r1 P2-1：记下这次是不是已经在用 CodeAgent 默认模型（没选模型），失败后不再给「改用默认模型重试」。
+    const viaCli = () => { b.route = `CodeAgent · ${b.run?.model || '默认模型'}`; b.usedDefault = !b.run?.model; return callModelLegacy(b, prompt); };
+    if (b.skipInterface) return viaCli();
+    const plan = interfacePlan();
+    let viaLegacy = false;
+    // 复审 r1 P1-2：部门密钥走的「API 网关」和公司模型接口分开写，网关鉴权失败不引导去登录 CodeAgent。
+    const gateway = plan?.source === 'gateway', way = gateway ? 'API 网关' : '公司模型接口';
+    if (plan) { b.route = `${way}${plan.model ? ` · ${plan.model}` : ''}`; b.routeSource = gateway ? 'gateway' : 'company'; }
+    try {
+      return await require('../core/interface-first').interfaceFirst({
+        feature: 'distill', prompt, timeoutMs: 180000, runtime: interfaceRuntime,
+        legacyLabel: b.label || 'CodeAgent', legacy: () => { viaLegacy = true; return viaCli(); },
+        onFallback: note => emit({ step: 'model', text: note.text }),
+        wrap: (text, info) => { Object.assign(b, { label: info.model ? `${way} · ${info.model}` : way, model: info.model || b.model }); return text; },
+      });
+    } catch (e) {
+      if (!viaLegacy && gateway && e && typeof e === 'object') e.gateway = true;
+      const stop = viaLegacy || !e?.noFallback || e.kind === 'auth' || e.kind === 'aborted' || e.aborted || plan?.manual || b.run?.kind !== 'codeagent';
+      if (stop) throw e;
+      emit({ step: 'model', text: `${way}没调通（${SD.failDetail(e)}），改用 CodeAgent 默认模型再试一次` });
+      const from = plan?.model || b.model || '';
+      Object.assign(b, { run: { kind: 'codeagent', model: '' }, pinned: true, skipInterface: true });
+      try {
+        const text = await viaCli();
+        Object.assign(b, { fellBackFrom: from, fellBackReason: SD.failDetail(e), model: '', label: 'CodeAgent · 默认模型' });
+        return text;
+      } catch (e2) { throw Object.assign(e2 instanceof Error ? e2 : new Error(String(e2)), { firstError: e }); }
+    }
   }
   function interfacePlan() {
     let rt = null;
@@ -169,8 +199,10 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     const finish = (tl, extra) => {
       const key = tl.hit1 ? 'h1' : 'h2';
       const rows = tl.list.map(r => (r[key] ? { at: r.at, c: r.c, g: r.g, m: 1, t: r.t, ct: r.ct } : { at: r.at, c: r.c, g: r.g }));
-      const diag = rows.some(r => r.m) ? '' : `${tl.shapes.line(wide2)}；${tl.priv.line(wide2)}`;
-      return { ...extra, rows, diag };
+      const none = !rows.some(r => r.m);
+      const diag = none ? `${tl.shapes.line(wide2)}；${tl.priv.line(wide2)}` : '';
+      // Issue #529：0 条时把私聊里最像本人的账号列成候选（只在内存、只给本机界面），由本人一键确认。
+      return { ...extra, rows, diag, ...(none ? { cands: tl.priv.candidates(wide2).filter(c => !rejected.has(`${o}|${c.account.toLowerCase()}`)), privTotal: tl.priv.total() } : {}) };
     };
     if (archiveReady(o)) {
       const idx = a.archive.loadIndex(o), since = now() - ARCHIVE_DAYS * DAY, tl = tally();
@@ -253,6 +285,71 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     return { code: 'quiet', text: `${span}里取到 ${total} 条消息，其中没有你自己发的。${tail}`, actions: [...(widen && got.kind !== 'archive' ? [widen] : []), fetch('重新取数并重试')] };
   }
 
+  // Issue #529：本人发言挂在号码完全不同的账号上时，写法规则永远认不出。取到了消息、登录也正常（原因是 quiet / identity），
+  // 且私聊里有「非对方、发文字」的候选账号：改成就地问「这个账号是你吗」，附本机样本，本人点「是我」才算数（不自动认，守住宁可认不出）。
+  const identityText = (c, total) => `在你 ${total} 个私聊里，有 ${c.convs} 个出现了账号 ${c.account} 在说话（不是对方）。这是你本人吗？确认后按这个账号认你的消息，并自动重新蒸馏。`;
+  function withCandidates(e, got) {
+    const cands = Array.isArray(got?.cands) ? got.cands : [];
+    if (!cands.length || !got.rows.length || !['quiet', 'identity'].includes(e.code)) return e;
+    const base = { code: e.code, text: e.text, actions: e.actions };
+    return { ...e, base, code: 'identity-confirm', text: identityText(cands[0], got.privTotal || 0), candidates: cands, privTotal: got.privTotal || 0, actions: [] };
+  }
+  function pendingCandidate(o, account) {
+    const e = lastEmpty && lastEmpty.owner === o ? lastEmpty : null;
+    return e && Array.isArray(e.candidates) ? e.candidates.find(c => c.account === String(account ?? '')) || null : null;
+  }
+  // 「是我」：写进已有的「本人额外账号」（助理设置 phone.extraIds，绑定当前登录账号；助理、分身、蒸馏同时生效），然后自动重蒸。
+  async function confirmSelf({ account } = {}) {
+    const o = need(), c = pendingCandidate(o, account);
+    if (!c) throw new Error('只能确认这次列出的候选账号，请重新蒸馏一次');
+    const digits = /^[A-Za-z]?(\d{8})$/.exec(c.account)?.[1];
+    const a = assistant();
+    if (!digits || typeof a?.setSettings !== 'function') throw new Error('这个版本的助理不能保存额外账号，请到「助理 › 手机」里手动添加');
+    // 复审 r1 P1-1：额外账号同时是手机遥控命令和助理/分身的本人授权清单，只记在「已确认在线的当前账号」名下。
+    // 写之前先核对当前在线账号就是这次取数的属主：没在线、对不上一律不写（否则会改写别人名下的额外账号，或存成全机共用的无主账号）。
+    const uid = signedInUid(a);
+    if (!uid || !WA.same(uid, o)) {
+      store.audit(o, { op: 'confirm-self-blocked', reason: uid ? 'account-mismatch' : 'not-online' });
+      throw new Error(uid ? 'WeLink 当前登录的账号和这次取数的账号对不上，没有保存：请用本人账号重新登录 WeLink 后再点「蒸馏自己」'
+        : 'WeLink 现在没确认登录，没有保存（额外账号只能记在已登录的本人名下）：请先在「助理」页登录 WeLink，再点「是我」');
+    }
+    let cur = [];
+    try { cur = D.ownExtraIds(a.settings?.() || {}, o); } catch { cur = []; }
+    a.setSettings({ phone: { extraIds: [...new Set([...cur, digits])] } });
+    // 存完当场核对是否生效（额外账号只算给当前已确认登录的 WeLink 账号）：不生效就给一句原因，不让本人被反复问「是你吗」。
+    if (typeof a.selfAccounts === 'function') {
+      let ids = [];
+      try { ids = a.selfAccounts(o) || []; } catch { ids = []; }
+      if (!D.isSelfAccount(c.account, D.selfIdList(ids))) {
+        store.audit(o, { op: 'confirm-self-not-applied' });
+        throw new Error('已记下这个账号，但 WeLink 当前登录的账号和取数的账号对不上，暂时没生效：请重新登录 WeLink 后再点「蒸馏自己」');
+      }
+    }
+    store.audit(o, { op: 'confirm-self', convs: c.convs });
+    lastEmpty = null;
+    changed('confirm-self');
+    return run({});
+  }
+  // 当前已确认在线的 WeLink 账号：有 currentUid 用它（只认在线且登录成功），否则看登录状态；都拿不到就当没在线（返回空串），一律不写。
+  function signedInUid(a) {
+    try { if (typeof a.currentUid === 'function') return String(a.currentUid() || ''); } catch { return ''; }
+    let st = null;
+    try { st = a.auth?.status?.() || null; } catch { return ''; }
+    if (!st) return '';
+    return st.state === 'online' && st.login?.ok === true && st.login.uid ? String(st.login.uid) : '';
+  }
+  // 「不是我」：换下一个候选；都不是就回到原来的说明，不写任何设置。
+  function rejectSelf({ account } = {}) {
+    const o = need(), c = pendingCandidate(o, account);
+    if (!c) return { ok: true, empty: lastEmpty ? emptyView(lastEmpty) : null };
+    rejected.add(`${o}|${c.account.toLowerCase()}`);
+    store.audit(o, { op: 'reject-self', convs: c.convs });
+    const rest = lastEmpty.candidates.filter(x => x !== c);
+    lastEmpty = rest.length ? { ...lastEmpty, candidates: rest, text: identityText(rest[0], lastEmpty.privTotal) }
+      : (({ candidates: _c, privTotal: _p, base, ...e }) => ({ ...e, ...base }))(lastEmpty);
+    return { ok: true, empty: emptyView(lastEmpty) };
+  }
+
   // ---- 对外 ----
   function status() {
     const o = owner(), p = o ? store.read(o) : null, b = backend();
@@ -272,7 +369,7 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       if (stale()) { emit({ step: 'error', text: '画像在蒸馏过程中被删除或换了账号，这次结果已作废' }); return; }
       if (!mine) {
         // 0 条不再往下走（模型没东西可提炼，也不该用空结果覆盖已有画像）：就地说清原因，给下一步按钮。
-        lastEmpty = { ...diagnoseEmpty(o, got), ...(got.diag && got.rows.length ? { diag: got.diag } : {}), owner: o, at: now(), total: got.rows.length };
+        lastEmpty = withCandidates({ ...diagnoseEmpty(o, got), ...(got.diag && got.rows.length ? { diag: got.diag } : {}), owner: o, at: now(), total: got.rows.length }, got);
         store.audit(o, { op: 'distill-empty', code: lastEmpty.code, source: got.kind, total: got.rows.length, ...(lastEmpty.diag ? { diag: lastEmpty.diag } : {}) });
         if (lastEmpty.diag) logger.warn?.(`[self-distill] 0 条本人消息：${lastEmpty.diag}`);
         emit({ step: 'empty', ...emptyView(lastEmpty) });
@@ -282,7 +379,8 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
       emit({ step: 'collect', text: `取到你自己发的消息 ${mine} 条（${got.kind === 'archive' ? '长期档案' : got.wide ? `最近 36 小时没有，已放宽到近 ${SNAPSHOT_KEEP_DAYS} 天` : '最近 36 小时'}）`, n: mine });
       let b = statsOnly ? { kind: 'stats-only', model: '', label: '只统计（不调模型）', statsOnly: true } : backend();
       // 本人点「改用默认模型重试」：这一次用 CodeAgent 当前默认模型，不改设置里选的模型。
-      if (useDefault && b.run?.kind === 'codeagent') b = { kind: 'codeagent', model: '', label: 'CodeAgent · 默认模型', run: { kind: 'codeagent', model: '' } };
+      // Issue #923：这一次同时跳过接口（接口用的是设置里的模型，不跳过就等于原样再失败一次）。
+      if (useDefault && b.run?.kind === 'codeagent') b = { kind: 'codeagent', model: '', label: 'CodeAgent · 默认模型', run: { kind: 'codeagent', model: '' }, skipInterface: true };
       const r = await SD.distill({ rows: got.rows, names: got.names, source: { kind: got.kind }, previous: store.read(o), statsOnly: !!b.statsOnly, noBackend: !!b.none,
         backend: b, runModel: (b.run || runModel) ? prompt => callModel(b, prompt) : null, onStep: emit });
       if (stale()) { emit({ step: 'error', text: '画像在蒸馏过程中被删除或换了账号，这次结果已作废' }); return; }
@@ -430,13 +528,15 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     ipcMain.handle('self-distill:status', wrap(() => status()));
     ipcMain.handle('self-distill:run', wrap(req => run({ statsOnly: !!req.statsOnly, useDefault: !!req.useDefault, refresh: !!req.refresh })));
     ipcMain.handle('self-distill:backfill', wrap(() => startBackfill()));
+    ipcMain.handle('self-distill:confirm-self', wrap(req => confirmSelf(req)));
+    ipcMain.handle('self-distill:reject-self', wrap(req => rejectSelf(req)));
     ipcMain.handle('self-distill:save', wrap(req => save(req)));
     ipcMain.handle('self-distill:apply', wrap(req => apply(req)));
     ipcMain.handle('self-distill:delete', wrap(() => remove()));
     // 约定：直接返回 forTarget 结果；关着或出错都给 null（渲染侧按关闭处理）。
     ipcMain.handle('self-distill:for-target', async (_e, req = {}) => { try { return await forTargetIpc(req || {}); } catch { return null; } });
   }
-  const service = { status, run, startBackfill, save, apply, remove, delete: remove, forTarget, forTargetCurrent, forTargetIpc, guard, bubbleText, owner, registerIpc, store, lastJob: null };
+  const service = { status, run, startBackfill, confirmSelf, rejectSelf, save, apply, remove, delete: remove, forTarget, forTargetCurrent, forTargetIpc, guard, bubbleText, owner, registerIpc, store, lastJob: null };
   current = service;
   return service;
 }

@@ -41,6 +41,8 @@ function createSessionContextMenuController({
   sidebarFolders = null,
   folderEntityKey = () => null,
   requestAnimationFrameFn = requestAnimationFrame,
+  // 删掉一个会话后的界面收尾（renderer.js 给：与 session-closed 同一套，正看着的会话被删就回主页）。
+  afterSessionDeleted = null,
 }) {
   let contextMenuSessionId = null;
   let lastContextMenuPoint = { x: 0, y: 0 };
@@ -429,13 +431,32 @@ function createSessionContextMenuController({
             showNotice((result && result.message) || '关闭休眠失败，请稍后重试。');
           }
         } else if (action === 'delete') {
-          const confirmed = await confirmAction(`永久删除“${session.title || '此会话'}”？\n\n这会终止当前进程并移除 Hub 卡片，之后不能从该卡片唤醒。`, { title: '永久删除这个会话？', acceptLabel: '永久删除', cancelLabel: '保留会话', danger: true });
+          // 负责人 / 成员：说清删掉后组队怎么变（复核 r2 P1-6；组队登记由主进程删除成功后统一整理）。
+          const teamNoteFor = id => {
+            try {
+              const ui = window.__teamUi;
+              const members = ui?.membersOf?.(id, sessions, meetings) || [];
+              const lead = ui?.leadOf?.(id, sessions, meetings);
+              const notes = [];
+              if (members.length) notes.push(`它是负责人：下面的 ${members.length} 个成员不删，会回到顶层。`);
+              if (lead) notes.push(`它会从负责人“${sessions.get(lead)?.title || '负责人'}”名下移走。`);
+              return notes.length ? '\n\n' + notes.join('\n') : '';
+            } catch { return ''; }
+          };
+          // 群聊成员是从群里移除（另一条路径）；普通会话先收进「最近删除」，30 天内可恢复（2026-12-10 统一，Issue #89）。
+          // 群聊成员按群聊名单认（与主进程同口径，复核 r2 P2-3）：成员记录里没写 meetingId 也算。
+          const roomId = session.meetingId && meetings[session.meetingId] ? session.meetingId
+            : Object.keys(meetings).find(k => (meetings[k]?.subSessions || []).includes(sid)) || null;
+          const inRoom = !!roomId;
+          const confirmed = inRoom
+            ? await confirmAction(`从群聊里删除“${session.title || '此会话'}”？\n\n这会终止它的进程并把它从群聊里移除。`, { title: '删除这个群聊成员？', acceptLabel: '删除', cancelLabel: '保留', danger: true })
+            : await confirmAction(`把“${session.title || '此会话'}”移到「最近删除」？\n\n会结束它正在运行的进程；30 天内可以在侧栏的「最近删除」里恢复，恢复后直接回到左侧。${teamNoteFor(sid)}`, { title: '删除这个会话？', acceptLabel: '移到最近删除', cancelLabel: '保留会话', danger: true });
           if (!confirmed) return;
-          if (session.meetingId && meetings[session.meetingId]) {
+          if (inRoom) {
             // Remove membership and its dependent participant/workflow indices
             // through the room API, including when the member is already asleep.
             try {
-              const result = await ipcRenderer.invoke('remove-meeting-sub', { meetingId: session.meetingId, sessionId: sid });
+              const result = await ipcRenderer.invoke('remove-meeting-sub', { meetingId: roomId, sessionId: sid });
               if (!result?.ok) {
                 const reasons = { last_member: '这是最后一个成员，请使用删除会议室。', turn_in_progress: '本轮群聊正在进行，请结束后再删除成员。',
                   turn_state_unavailable: '无法确认群聊状态，请稍后重试。' };
@@ -453,25 +474,23 @@ function createSessionContextMenuController({
             }
             return;
           }
-          if (session.status === 'dormant') {
-            const result = await ipcRenderer.invoke('delete-session', sid);
-            if (!result?.ok) {
-              showBlockingNotice(result?.message || '永久删除失败，请稍后重试。');
-              return;
-            }
-            require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
+          const title = session.title || '此会话';
+          const result = await ipcRenderer.invoke('delete-session', { sessionId: sid, trash: true });
+          if (!result?.ok) {
+            showBlockingNotice(result?.message || '删除没有完成，请稍后重试。', result?.detail ? { detail: result.detail } : {});
+            return;
+          }
+          require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
+          if (typeof afterSessionDeleted === 'function') afterSessionDeleted(sid);
+          else {
             sessions.delete(sid);
             // 已休眠会话删除时主进程不发 session-closed：它的会话提示在这里一并收掉。
             require('./sticky-notice').removeSessionNotices(document, sid);
             if (getActiveSessionId() === sid) setActiveSessionId(null);
-            renderSessionList();
             schedulePersist();
-          } else {
-            const result = await ipcRenderer.invoke('delete-session', sid);
-            if (!result || !result.ok) {
-              showBlockingNotice((result && result.message) || '永久删除失败，请稍后重试。');
-            } else require('./card-edit-resend').clearStoppedTurns(window.localStorage, sid);
           }
+          renderSessionList();
+          showDeletedNotice(`已把“${title}”移到「最近删除」，30 天内可以恢复。`);
         }
       });
     }

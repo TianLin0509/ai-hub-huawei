@@ -1019,6 +1019,21 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     ...(guard ? { workspaceGuard: (settingsFile || guardSettings) && launchArgs.includes('--settings') ? 'on' : 'dropped' } : {}) };
 }
 
+// 共享 serve（卡片会话）要禁用的 MCP（任务 D，2026-12-11）：资源页关掉的（与终端分支同一份 Hub 设置），卡片也关。
+// 不按 MCP 档位：CodeAgent 没有档位选项，会话记录里的 mcpProfile 是旧默认值的副作用，按它禁会让唤醒、恢复的会话静默少插件。
+// 资源页没关任何 → 空表，serve 启动命令不变。设置读不了：照常全开启动、只记日志（同终端）。
+function codeAgentServeDisabledMcp({ dataDir }) {
+  try {
+    const market = require('./codeagent-market-mcp');
+    const loaded = market.loadSettings(dataDir);
+    if (loaded.error) console.warn('[codeagent-serve] ' + loaded.error + '；这次按全部开启启动。');
+    return market.serveDisabledMcp(loaded.disabled);
+  } catch (error) {
+    console.warn('[codeagent-serve] AI 市场 MCP 开关设置读不了（' + error.message + '）；这次按全部开启启动。');
+    return [];
+  }
+}
+
 // CodeAgent ACP 试点的会话对象：账号和模型沿用 PTY 启动算好的结果，只是不再常驻终端。
 function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir, permissionGate = null, beforeSend = null }) {
   const serve = require('./codeagent-serve');
@@ -1027,11 +1042,14 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // 远程会话（SSH 试点）：serve 跑在服务器上，经 ssh 转发口接入；每个会话一台主机，关会话即断开。卡片和后台终端照常复用。
   // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
+  // 共享 serve 禁用资源页关掉的 MCP（任务 D）：名单不同的共享 serve 不混用。远程、卡片成员专用 serve 不走这里。
+  const serveMcpOff = remote || permissionGate ? [] : codeAgentServeDisabledMcp({ dataDir });
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
     : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
       cwd, addDirs: [...(opts.addDirs || []), ...(Array.isArray(opts.memberMcpRoots) ? opts.memberMcpRoots : [])], fullMcp: opts.memberMcpScope === 'full' })
     // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
     : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+      disabledMcp: serveMcpOff,
       settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
@@ -1064,9 +1082,25 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
 // 会话记录里的 Claude MCP 档位（resume / relaunch 按它重建）。
 // 2026-12-06：群聊成员（带 meetingId 的 Claude）没指定档位时实际按 full 启动（启动处 `opts.mcpProfile || 'full'`），
 // 记录也写 full，重启、恢复后不再从 full 变成 none。其他没传档位的会话保持原来的落盘行为（normalize 缺省）。
+// C16（2026-12-11）：CodeAgent 终端启动没传档位时也按 full（buildCodeAgentPtyLaunch 的 `opts.mcpProfile || 'full'`），
+// 只读类（codeAgentReadOnly 的用途、来访只读）实际按 none；此前落盘落回 Claude 缺省 none，休眠唤醒、重启恢复后变成不带插件。
 function recordedClaudeMcpProfile(kind, opts = {}) {
-  const groupMemberDefault = !opts.mcpProfile && opts.meetingId && String(kind || '').replace(/-resume$/, '') === 'claude' ? 'full' : undefined;
+  const base = String(kind || '').replace(/-resume$/, '');
+  if (isCodeAgentKind(base)) { // 与 buildCodeAgentPtyLaunch 同序：只读类一律 none（显式传了别的也按 none 启动），其次才看显式档位
+    if (codeAgentReadOnly(opts) || require('./teammates/visitor-guard').visitorReadonly(opts)) return 'none';
+    if (!opts.mcpProfile) return 'full';
+  }
+  const groupMemberDefault = !opts.mcpProfile && opts.meetingId && base === 'claude' ? 'full' : undefined;
   return normalizeClaudeMcpProfile(opts.mcpProfile || groupMemberDefault);
+}
+
+// 原地重拉 CodeAgent：旧版误落盘的 none 按 full 重建，并把会话记录改回 full（C16 r2 自愈）。
+function carriedCodeAgentMcp(s) {
+  const info = s && s.info;
+  if (!info) return undefined;
+  const carried = require('./claude-mcp-profile.js').carriedMcpProfile(info.kind || 'codeagent', info);
+  if (info.mcpProfile && carried === undefined) info.mcpProfile = recordedClaudeMcpProfile(info.kind || 'codeagent', { ...info, mcpProfile: undefined });
+  return carried;
 }
 
 function codexNativePermission(kind, opts = {}) {
@@ -2122,8 +2156,18 @@ class SessionManager extends EventEmitter {
   markSessionDeleted(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId) return;
     (this._deletedSessionIds ||= new Set()).add(sessionId);
+    // 条目上也记一笔（复核 r2 P0-1）：之后从「最近删除」恢复会撤掉上面的登记，但这个旧进程迟到的退出仍要按「已删除」收尾。
+    const entry = this.sessions?.get?.(sessionId);
+    if (entry) entry.deletedAt = Date.now();
   }
   isSessionDeleted(sessionId) { return !!this._deletedSessionIds?.has(sessionId); }
+  // 从「最近删除」恢复的会话（Issue #89）：撤掉删除登记，恢复后不重启 Hub 也能点开唤醒。
+  unmarkSessionDeleted(sessionId) {
+    this._deletedSessionIds?.delete(sessionId);
+    // 删除没成或已恢复：撤掉条目上的删除标记，之后的退出照常落盘（复核 r4 P2-1）。
+    const entry = this.sessions?.get?.(sessionId);
+    if (entry) delete entry.deletedAt;
+  }
 
   createSession(kind = 'powershell', opts = {}) {
     if (opts?.id && this._deletedSessionIds?.has(opts.id)) {
@@ -4523,6 +4567,9 @@ class SessionManager extends EventEmitter {
     if (this._channelHandoffExit?.(sessionId, entry, ptyProcess)) { this._detachForChannel(sessionId, entry, exitInfo); return false; }
     if (entry.attachedPty) this._endAttachedPty(sessionId, entry); // 主进程已退，挂接终端失去服务端
     entry.confirmedExit = exitInfo || {};
+    // 删除收尾的退出（复核 r2 P0-1）：会话文件已删（或已收进「最近删除」），不再按 entry.info 写回，也不登记「之后禁写」——
+    // 否则迟到的退出会把刚删的文件写回来挡住恢复，或把刚恢复的会话标成禁写。
+    if (entry.deletedAt && this.openLeases?.has(sessionId) && !entry.openReleaseReady) entry.openReleaseReady = true;
     if (this.openLeases?.has(sessionId) && !entry.openReleaseReady) {
       return require('./session-store').flushSessionForRelease(sessionId, entry.info).catch((error) => {
         // 落盘失败（磁盘满、文件被占用）不能让会话卡在"正在休眠"：明说一声，仍按休眠收尾，
@@ -6027,7 +6074,7 @@ ${treeKill}
         ...require('./codeagent-model-choice').routeFields(s.info),
         model: modelId, effort: s.info && s.info.effort, mcpConfigFile: s.claudeMcpConfigFile,
         ...require('./session-model-pin').migrateModelPin(s.info),
-        mcpProfile: s.info && s.info.mcpProfile, appendSystemPromptFile: relaunchRules ? relaunchRules.file : undefined,
+        mcpProfile: carriedCodeAgentMcp(s), appendSystemPromptFile: relaunchRules ? relaunchRules.file : undefined,
         purpose: s.info && s.info.purpose,
         ...(s.info && s.info.permissionMode ? { permissionMode: s.info.permissionMode } : {}),
         ...(s.info && s.info.workspaceGuard === true ? { workspaceGuard: true } : {}),
@@ -6794,8 +6841,10 @@ module.exports = {
   dismissCodexRateLimitDialog,
   clearSessionManagerConfigCache,
   _private: {
+    codeAgentServeDisabledMcp,
     applyCompanyOwnApiEnv,
     recordedClaudeMcpProfile,
+    carriedCodeAgentMcp,
     claudePtyExecutable,
     buildNativeCodexOptions,
     pinLocalRoute,

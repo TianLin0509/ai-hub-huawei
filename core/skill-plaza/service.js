@@ -45,6 +45,7 @@ class SkillPlazaService {
    * @param {() => void} [o.openManage]
    * @param {import('./agentcenter-cloud').AgentCenterCloud} [o.cloud] 全公司官方市场目录（公司版才有）
    * @param {import('./agentcenter-cloud').AgcInstaller} [o.agc] 官方命令行安装器
+   * @param {{listCodeAgentExperts:Function}} [o.expertsReader] CodeAgent 专家读取模块（默认按需加载 ./codeagent-experts，没有就当来源不在）
    */
   constructor(o) {
     this.dataDir = o.dataDir;
@@ -62,6 +63,7 @@ class SkillPlazaService {
     this._cloud = o.cloud || null;
     this._agc = o.agc || null;
     this.cloudFactory = o.cloudFactory || null; // 怠速零开销：第一次用到才创建官方市场目录与安装器
+    this.expertsReader = o.expertsReader || null;
     this.roots = o.roots || null; // 测试用
     this.fs = o.fs || null;       // 测试用：注入 fs 桩做故障注入（会改在本线程跑）
     this.testHooks = null;        // 测试用
@@ -235,22 +237,59 @@ class SkillPlazaService {
     return { present: true, items, reason: res.reason || '' };
   }
 
+  /**
+   * CodeAgent 专家（B15，2026-12-11）：CodeAgent CLI 自带的「专家」（预设角色）是本机文件，收进技能页。
+   * 读取模块由 CodeAgent 桌面版对比线（2c758833）提供：core/skill-plaza/codeagent-experts.js，
+   * 导出 listCodeAgentExperts({ homeDir, codeagentDir }) → { items:[{ id, name, description, path? }], reason? }。
+   * 模块还没合进来、或这台电脑没装 CodeAgent：来源不在，不报错；读失败只在这一路报原因。
+   */
+  async scanExperts() {
+    let reader = this.expertsReader;
+    if (!reader) {
+      try { reader = require('./codeagent-experts'); }
+      catch (error) {
+        if (error && error.code === 'MODULE_NOT_FOUND' && /codeagent-experts/.test(error.message)) return { present: false, items: [], reason: '' };
+        return { present: false, items: [], error: error.message };
+      }
+    }
+    try {
+      const res = await withTimeout(Promise.resolve(reader.listCodeAgentExperts({ homeDir: this.homeDir, codeagentDir: this.codeagentDir(), targets: this.targets() })), this.sourceTimeoutMs, '读 CodeAgent 专家清单超时');
+      const rows = Array.isArray(res && res.items) ? res.items : [];
+      // 在 CodeAgent 里本来就能用；本机还有别家（Claude、Codex 等）没装过的，档位是「直接用」，可一键装过去
+      const others = this.targets().filter(t => t.present && t.id !== 'codeagent').map(t => t.id);
+      const items = rows.filter(r => r && r.id && r.name).map(r => {
+        const inside = Array.isArray(r.installedIn) && r.installedIn.length ? [...new Set(['codeagent', ...r.installedIn])] : ['codeagent'];
+        return {
+          id: 'cae:' + r.id, source: 'codeagent-expert', name: String(r.id), displayName: String(r.displayName || r.name),
+          description: String(r.description || ''), use: others.some(t => !inside.includes(t)) ? 'ok' : 'installed', installedIn: inside,
+          companyOnly: false, deps: [], scene: 'dev', expertId: String(r.id),
+          skills: Array.isArray(r.skills) ? r.skills : [], builtin: r.builtin !== false,
+          ...(r.path ? { path: r.path } : {}),
+        };
+      });
+      return { present: items.length > 0, items, reason: (res && res.reason) || '', ...(res && res.error ? { error: String(res.error) } : {}) };
+    } catch (error) {
+      return { present: false, items: [], error: error.message };
+    }
+  }
+
   async refresh(refresh = false, attempt = 0) {
     if (!refresh && this.cache && Date.now() - this.cache.at < CACHE_MS) return this.cache;
     const generation = this.generation;
     // 刚导入或移除过：本机已装那一路也要重扫，不用能力目录的旧缓存（否则已删的技能会以「本机·已装」冒出来）。
     const localRefresh = refresh || this.localDirty;
     // 三路同时读、各自兜底：任何一路失败只在那一块报原因，不让整个广场加载不出来。
-    const [weclaw, localScan, market] = await Promise.all([this.scanWeclaw(refresh), this.scanLocal(localRefresh), this.scanMarket()]);
+    const [weclaw, localScan, market, experts] = await Promise.all([this.scanWeclaw(refresh), this.scanLocal(localRefresh), this.scanMarket(), this.scanExperts()]);
     const community = plazaInstaller.listInstalledPlazaSkills({ dataDir: this.dataDir, fs: this.fs || undefined });
     // 本模块与社区广场导入的目录会出现在本机已装里，避免同一个技能显示两遍。
-    const local = this.localItems(localScan.rows, new Set([...(weclaw.ledgerDirs || []), ...(community.ledgerDirs || [])]));
-    const result = { at: Date.now(), weclaw, local, localError: localScan.error || '', market, community,
-      byId: new Map([...weclaw.items, ...community.items, ...local, ...market.items].map(i => [i.id, i])) };
+    // 专家装给 Codex 等后会在 ~/.agents/skills 里多一个同名技能：由专家卡显示，不再单列成「本机已装」
+    const local = this.localItems(localScan.rows, new Set([...(weclaw.ledgerDirs || []), ...(community.ledgerDirs || []), ...experts.items.map(i => i.expertId)]));
+    const result = { at: Date.now(), weclaw, local, localError: localScan.error || '', market, community, experts,
+      byId: new Map([...weclaw.items, ...community.items, ...local, ...market.items, ...experts.items].map(i => [i.id, i])) };
     // 扫描期间有导入或移除写完：这次结果可能是写之前的，丢弃——不回写缓存、不清脏标记，按新状态重扫（最多 3 次，之后只返回不缓存）。
     if (generation !== this.generation) return attempt < 3 ? this.refresh(true, attempt + 1) : result;
     // 有一路失败：这次结果照常返回，但不缓存，下次打开或点「重试」重新读。
-    if (weclaw.error || result.localError || market.error) {
+    if (weclaw.error || result.localError || market.error || experts.error) {
       if (!localScan.error) this.localDirty = false;
       this.cache = null;
       // 页面上已显示的卡片照常能点：按编号找技能时先用这次结果，不为它再等一遍出错那一路超时。
@@ -282,7 +321,8 @@ class SkillPlazaService {
 
   async list({ refresh } = {}) {
     const c = await this.refresh(refresh === true);
-    const base = [...c.weclaw.items, ...c.community.items, ...c.market.items, ...c.local];
+    const experts = c.experts || { present: false, items: [] };
+    const base = [...c.weclaw.items, ...c.community.items, ...c.market.items, ...c.local, ...experts.items];
     const cloud = this.cloudStatus();
     // 超级广场（2026-12-09）：公司版加上官方市场精选卡（没装 CodeAgent 也有东西可装）；
     // 精选里只能从员工助手拿的，本机没员工助手时给一张「装员工助手后可用」的卡，新人包不至于一片空白。
@@ -299,6 +339,7 @@ class SkillPlazaService {
         agentcenter: { present: c.market.present, count: c.market.items.length, ...(c.market.error ? { error: c.market.error } : {}),
           ...(c.market.present ? {} : { reason: c.market.reason }) },
         community: { present: true, count: c.community.items.length },
+        'codeagent-expert': { present: experts.present, count: experts.items.length, ...(experts.error ? { error: experts.error } : {}), ...(experts.reason ? { reason: experts.reason } : {}) },
         cloud: { ...cloud, count: extra.length, agc: !!(this.agc && safePresent(this.agc)) } },
       targets: this.targets(), scannedAt: c.at,
     };
@@ -326,6 +367,7 @@ class SkillPlazaService {
       return this.cloudInstall({ kind, id: rest.join(':') });
     }
     if (id.startsWith('curated:')) throw new Error('这是员工助手自带的公司官方技能：先装上员工助手并登录一次，再点刷新');
+    if (id.startsWith('cae:')) return this.importExpert({ id, targets });
     if (id.startsWith('agentcenter:')) {
       if (!this.marketAvailable()) throw new Error('这台电脑没装 CodeAgent（或当前版本不支持 AgentCenter），装好 CodeAgent 后点刷新再试');
       const item = await this.find(id);
@@ -349,6 +391,21 @@ class SkillPlazaService {
     const res = await this.write('import', this.ctx({ id, chosen, skipped, acknowledgeRewrite: acknowledgeRewrite === true }), `导入 ${id.slice(source.ID_PREFIX.length)}`);
     const { name, ...data } = res;
     return data;
+  }
+
+  /** CodeAgent 专家装到别家：Claude 写成子 Agent，Codex 等转成技能；CodeAgent 自带不用装。同名不覆盖。 */
+  async importExpert({ id, targets } = {}) {
+    const item = await this.find(id);
+    const all = this.targets();
+    const wanted = Array.isArray(targets) && targets.length ? [...new Set(targets)] : all.filter(t => t.present && t.id !== 'codeagent').map(t => t.id);
+    const chosen = wanted.map(t => all.find(x => x.id === t)).filter(Boolean);
+    if (!chosen.length) throw new Error('没有可装的位置：Claude、Codex 这几家这台电脑上都没找到（CodeAgent 自带这个专家，不用装）');
+    const reader = this.expertsReader || require('./codeagent-experts');
+    const res = await installer.serializeLedgerWrite(this.dataDir, () => reader.installCodeAgentExpert(item.expertId, chosen, { homeDir: this.homeDir, codeagentDir: this.codeagentDir() }));
+    this.changed();
+    try { this.onChanged({ op: 'import', id, ok: res.installed.length > 0 }); } catch { /* 通知失败不影响结果 */ }
+    this.log(`CodeAgent 专家 ${item.expertId} 装到 ${res.installed.map(x => x.target).join('、') || '（无）'}`);
+    return { installed: res.installed, skipped: res.skipped };
   }
 
   async remove({ id } = {}) {

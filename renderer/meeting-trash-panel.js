@@ -1,24 +1,27 @@
 'use strict';
 
 // 左侧「最近删除」（负责人 #1075 方案 A）：列出删除的群聊，恢复（放回原处，重启 Hub 后出现在左侧）或彻底删除。
+// 2026-12-10 起侧栏批量删除的会话也收在这里（manifest.kind === 'session'，Issue #89）。
 // 每个按钮点下立刻变「…中」，结果写在这一行和底部状态行里（恢复成功写明「重启 Hub 后会出现在左侧」），不让人以为没反应。
 
 const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function rowsHtml(items) {
-  if (!items.length) return '<p class="meeting-trash-empty">最近没有删除的群聊。</p>';
+  if (!items.length) return '<p class="meeting-trash-empty">最近没有删除的群聊或会话。</p>';
   return items.map(item => {
     const when = new Date(item.deletedAt).toLocaleString('zh-CN', { hour12: false });
     // 人数按成员名单算，名字只列有标题的（负责人 #1099 P2）。
     const count = (item.members || []).length;
     const members = (item.members || []).map(m => m.title).filter(Boolean);
-    const who = !count ? '无成员记录' : `${count} 位成员` + (members.length ? `（${members.slice(0, 4).join('、')}${count > Math.min(4, members.length) ? ' 等' : ''}）` : '');
-    return `<div class="meeting-trash-row" data-trash-id="${escapeHtml(item.id)}">`
-      + `<div class="meeting-trash-main"><strong>${escapeHtml(item.title || '未命名群聊')}</strong>`
+    const isSession = item.kind === 'session';
+    const who = isSession ? '会话' : !count ? '群聊 · 无成员记录' : `群聊 · ${count} 位成员` + (members.length ? `（${members.slice(0, 4).join('、')}${count > Math.min(4, members.length) ? ' 等' : ''}）` : '');
+    const name = item.title || (isSession ? '未命名会话' : '未命名群聊');
+    return `<div class="meeting-trash-row" data-trash-id="${escapeHtml(item.id)}" data-trash-kind="${isSession ? 'session' : 'meeting'}">`
+      + `<div class="meeting-trash-main"><strong data-i18n-skip>${escapeHtml(name)}</strong>`
       + `<small>${escapeHtml(when)} 删除 · ${escapeHtml(who)} · ${item.daysLeft} 天后彻底清除</small>`
       + `<small class="meeting-trash-result" role="status"></small></div>`
       + `<button type="button" class="hub-button hub-button-primary" data-trash-restore="${escapeHtml(item.id)}">恢复</button>`
-      + `<button type="button" class="hub-button" data-trash-purge="${escapeHtml(item.id)}" data-trash-title="${escapeHtml(item.title || '未命名群聊')}">彻底删除</button></div>`;
+      + `<button type="button" class="hub-button" data-trash-purge="${escapeHtml(item.id)}" data-trash-title="${escapeHtml(name)}">彻底删除</button></div>`;
   }).join('');
 }
 
@@ -30,8 +33,8 @@ function restoreOutcome(result) {
 function open({ document, ipcRenderer, confirm = (m, o) => require('./ui-feedback').confirmHubAction(m, { document, ...o }) }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'hub-dialog meeting-trash-dialog';
-  dialog.setAttribute('aria-label', '最近删除的群聊');
-  dialog.innerHTML = '<h2>最近删除的群聊</h2><p class="hub-dialog-body">删除的群聊保留 30 天。恢复会把群聊和成员会话放回原处，重启 Hub 后出现在左侧。</p>'
+  dialog.setAttribute('aria-label', '最近删除');
+  dialog.innerHTML = '<h2>最近删除</h2><p class="hub-dialog-body">删除的群聊和会话保留 30 天。恢复的会话直接回到左侧；恢复的群聊重启 Hub 后出现在左侧。</p>'
     + '<div class="meeting-trash-list"><p class="meeting-trash-empty">正在读取…</p></div>'
     + '<p class="meeting-trash-status" role="status"></p><footer class="hub-dialog-actions"><button type="button" class="hub-button" data-trash-close>关闭</button></footer>';
   const list = dialog.querySelector('.meeting-trash-list');
@@ -52,7 +55,7 @@ function open({ document, ipcRenderer, confirm = (m, o) => require('./ui-feedbac
     const id = button.getAttribute(restore ? 'data-trash-restore' : 'data-trash-purge');
     if (purge) {
       let ok = false;
-      try { ok = await confirm('彻底删除后不能再恢复。', { title: `彻底删除「${button.getAttribute('data-trash-title') || '这个群聊'}」？`, danger: true, acceptLabel: '彻底删除', cancelLabel: '取消' }); }
+      try { ok = await confirm('彻底删除后不能再恢复。', { title: `彻底删除「${button.getAttribute('data-trash-title') || '这一项'}」？`, danger: true, acceptLabel: '彻底删除', cancelLabel: '取消' }); }
       catch (error) { if (result) result.textContent = '确认框没有打开（' + (error?.message || error) + '），什么都没删。'; return; }
       if (!ok) return;
     }

@@ -182,7 +182,8 @@ function subsequenceScore(needle, haystack) {
   }
   if (queryIndex !== needle.length) return -1;
   const span = Math.max(1, last - first + 1);
-  return 260 - span - first;
+  // 命中就不能是负分：负分在 scorePathEntry 里等同于不匹配，超长深层路径会被整条丢掉（#1084）。
+  return Math.max(1, 260 - span - first);
 }
 
 function scorePathEntry(entry, query) {
@@ -204,7 +205,8 @@ function scorePathEntry(entry, query) {
 
   if (compactQuery) {
     score = Math.max(score, subsequenceScore(compactQuery, compactBase));
-    score = Math.max(score, subsequenceScore(compactQuery, relative.replace(/[^a-z0-9\u0080-\uffff]+/g, '')) - 30);
+    const relativeScore = subsequenceScore(compactQuery, relative.replace(/[^a-z0-9\u0080-\uffff]+/g, ''));
+    if (relativeScore >= 0) score = Math.max(score, Math.max(1, relativeScore - 30));
   }
 
   const tokens = normalizedQuery.split(/[^a-z0-9\u0080-\uffff]+/).filter(Boolean);
@@ -213,7 +215,7 @@ function scorePathEntry(entry, query) {
   }
   if (score < 0) return -1;
   if (!entry.isDirectory) score += 8;
-  score -= Math.min(80, relative.length * 0.08);
+  score = Math.max(0, score - Math.min(80, relative.length * 0.08));
   return score;
 }
 

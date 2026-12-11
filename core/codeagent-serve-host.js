@@ -43,13 +43,20 @@ class ServeHost extends EventEmitter {
   // key：登记名（共享 serve 按账号配置目录；卡片成员专用 serve 按会话，core/member-card-serve.js）。
   // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
   constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
-    key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false, settingsOptional = false }) {
+    key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false, settingsOptional = false,
+    disabledMcp = [], mcpFlagSupport = null }) {
     super();
     this.setMaxListeners(0);
     // settingsOptional：共享 serve 的 PowerPoint 拦截设置（core/powerpoint-guard.js）是加固项，
     // 这一版 serve 带 --settings 起不来时去掉它重起一次，不让卡片整体退回终端；成员 serve 的设置是守卫本身，不去掉。
     Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity, settingsOptional });
     this.settingsWanted = settingsFile; // 去掉设置重起后仍按原请求比对，免得每次取用都停掉重起
+    // 按用户 MCP 档位与资源页开关要禁用的 MCP（任务 D）：空表时启动命令与原来逐字一致。
+    // 资源页关掉的 MCP（任务 D）：空表时启动命令与原来逐字一致。mcpFlagSupport：判定这台 serve 认不认禁用参数（单测替身用）。
+    this.disabledMcp = require('./codeagent-market-mcp').serveDisabledMcp(disabledMcp);
+    this.mcpFlagSupport = mcpFlagSupport;
+    this.mcpFlagBroken = false; // 带禁用参数起不来、去掉后起来了：这个 serve 之后都不带
+    this.mcpFlagUsed = false;
     this.key = key || hostKey(configDir);
     this.jobKey = '';
     this.lastActivityAt = Date.now();
@@ -76,7 +83,30 @@ class ServeHost extends EventEmitter {
     }).finally(() => { this.starting = null; });
     return this.starting;
   }
+  // 带禁用 MCP 参数、serve 进程起来就退出（不认参数是这个表现）：去掉参数重起一次（同 F2 去掉设置的兜底），
+  // 不让卡片会话因此退回终端、进冷却。就绪超时（进程没退）不是参数的问题，直接报错，不多等一轮。
+  // 去掉也起不来：恢复，下次照旧带上。去掉后起来了才记一行。
   async _start() {
+    try { return await this._startOnce(); }
+    catch (error) {
+      if (!this.mcpFlagUsed || this.stopped || !error.serveExited) throw error;
+      this.mcpFlagBroken = true;
+      let started;
+      try { started = await this._startOnce(); } catch (again) { this.mcpFlagBroken = false; throw again; }
+      logLifecycle('serve-mcp-flag-dropped', this, { error: String(error && error.message || error).slice(0, 120) });
+      return started;
+    }
+  }
+  async _mcpOffList() {
+    if (!this.disabledMcp.length || this.mcpFlagBroken) return [];
+    const supported = typeof this.mcpFlagSupport === 'function' ? this.mcpFlagSupport : serve.serveDisabledMcpSupported;
+    try { return (await supported(this.command)) ? this.disabledMcp : []; } catch { return []; }
+  }
+  async _startOnce() {
+    this.mcpFlagUsed = false;
+    const disabledMcp = await this._mcpOffList();
+    if (this.stopped) return this;
+    this.mcpFlagUsed = disabledMcp.length > 0;
     const port = await serve.freePort();
     if (this.stopped) return this; // 等端口期间被停掉：不再起进程
     const token = crypto.randomBytes(32).toString('hex');
@@ -85,6 +115,7 @@ class ServeHost extends EventEmitter {
     const spawnServe = this.spawnImpl || serve.spawnServe;
     const spawnedFrom = Date.now();
     const proc = spawnServe({ command: this.command, port, token, configDir: this.configDir, cwd, ...(this.settingsFile ? { settingsFile: this.settingsFile } : {}),
+      ...(disabledMcp.length ? { disabledMcp } : {}),
       env: serve.serveEnv(this.env || process.env, { configDirEnv: this.configDirEnv, configDir: this.configDir, keepHubIdentity: this.keepHubIdentity }) });
     let exited = false, spawnError = '';
     proc.once('error', error => { exited = true; spawnError = error?.message || String(error); });
@@ -112,7 +143,7 @@ class ServeHost extends EventEmitter {
     }
     if (this.proc === proc) this.proc = null;
     await endProcess(exited ? null : proc, port, token, () => (jobKey && this.jobKey === jobKey ? this._endJob(jobKey, JOB_END_WAIT_MS) : null));
-    throw new Error(spawnError ? `启动 CodeAgent serve 失败：${spawnError}` : 'CodeAgent serve 未能就绪');
+    throw Object.assign(new Error(spawnError ? `启动 CodeAgent serve 失败：${spawnError}` : 'CodeAgent serve 未能就绪'), { serveExited: exited });
   }
   _qos() { try { return (typeof this.jobQos === 'function' ? this.jobQos() : this.jobQos) || null; } catch { return null; } }
   // timeoutMs：关闭路径最多等这么久，超时照常走原来的进程树 + 端口结束兜底（盒子在后台继续收）。
@@ -180,8 +211,14 @@ class ServeHost extends EventEmitter {
 const hosts = new Map();
 const hostKey = configDir => path.resolve(String(configDir || '')).toLowerCase();
 
+// 共享 serve 的登记名：账号配置目录；带禁用 MCP 名单时再加名单摘要（任务 D）。名单不同的 serve 不混用：
+// 名单变了，新会话起一个新 serve，旧会话继续用旧的，直到它空闲退出；名单为空时登记名与原来一致。
+function sharedHostKey(configDir, disabledMcp) {
+  const list = require('./codeagent-market-mcp').serveDisabledMcp(disabledMcp);
+  return hostKey(configDir) + (list.length ? '|mcp-off:' + crypto.createHash('sha1').update(list.join(',')).digest('hex').slice(0, 12) : '');
+}
 function acquireHost(options) {
-  const key = hostKey(options.configDir);
+  const key = sharedHostKey(options.configDir, options.disabledMcp);
   let host = hosts.get(key);
   // 叠加设置变了（PowerPoint 拦截开关、设置文件写失败后恢复，core/powerpoint-guard.js）：空闲的旧 serve 停掉换新；
   // 还有会话在用就先沿用，记一行，等它空闲退出后下一次按新设置起（不打断在跑的会话）。
@@ -206,8 +243,11 @@ function acquireMemberHost(sid, options) {
 
 // 这个账号此刻已经在跑、可直接借用的共享 serve（读额度用）；没有或还在启动返回 null。
 function runningHost(configDir) {
-  const host = hosts.get(hostKey(configDir));
-  if (!(host && !host.stopped && host.running)) return null;
+  const key = hostKey(configDir);
+  const ok = h => !!(h && !h.stopped && h.running);
+  // 带禁用 MCP 名单的共享 serve 登记名不同（sharedHostKey）：同账号的任何一个在跑的都能借来读额度。
+  const host = ok(hosts.get(key)) ? hosts.get(key) : [...hosts.values()].find(h => !h.key.startsWith('member:') && ok(h) && hostKey(h.configDir) === key);
+  if (!host) return null;
   host.noteActivity();
   return host;
 }
@@ -241,4 +281,4 @@ function shutdownHosts() {
   return running.length + pending.length;
 }
 
-module.exports = { ServeHost, acquireHost, acquireMemberHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };
+module.exports = { ServeHost, acquireHost, sharedHostKey, acquireMemberHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };

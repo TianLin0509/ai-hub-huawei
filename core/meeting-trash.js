@@ -6,6 +6,8 @@
 // 恢复 = 把这些文件放回原处、删掉这份回收记录；Hub 重启时启动自愈（core/state-store.js loadAndSelfHeal）
 // 会把 meetings/、sessions/ 里不在总表上的群聊和会话合回来，所以恢复后「重启 Hub 后会出现在左侧」。
 // 回收记录保留 TRASH_DAYS 天，过期在启动时和打开列表时清掉。
+// 2026-12-10（Issue #89 侧栏批量删除）：单个会话也能收进同一个「最近删除」——manifest 带 kind: 'session'，
+// 成员名单里只有它自己，恢复、彻底删除、过期清理与群聊共用同一套逻辑。
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -49,6 +51,37 @@ function trashMeeting({ dataDir, meetingId, title = '', members = [], files = []
     }
     const manifest = { id, meetingId, title: String(title || ''), deletedAt: now, members: members.map(m => ({ sid: String(m.sid || ''), title: String(m.title || '') })), files: kept,
       missingMembers: missing.map(String) };
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    return manifest;
+  } catch (error) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 半截的回收记录不留 */ }
+    throw error;
+  }
+}
+
+// 会话收进「最近删除」：files 一般只有 sessions/<会话号>.json。复制出错直接抛，调用方据此整件不删。
+function trashSession({ dataDir, sessionId, title = '', files = [], draft = null, now = Date.now() }) {
+  if (!dataDir || !sessionId) throw new Error('缺少数据目录或会话编号');
+  // 同一会话同一毫秒再删一次（极少见）：时刻往后挪，不覆盖已有的回收记录。
+  while (fs.existsSync(path.join(trashRoot(dataDir), `${sessionId}-${now}`))) now += 1;
+  const id = `${sessionId}-${now}`;
+  const dir = entryDir(dataDir, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const kept = [];
+  try {
+    for (const file of files) {
+      const rel = relInside(dataDir, file);
+      if (!rel || !fs.existsSync(file)) continue;
+      const target = path.join(dir, 'files', rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.copyFileSync(file, target);
+      kept.push(rel);
+    }
+    if (!kept.length) throw Object.assign(new Error('会话记录不在磁盘上'), { code: 'ENOENT' });
+    // 输入框草稿（native-draft-store 里的那条）一起备份：恢复时放回，不随删除丢掉。
+    const hasDraft = !!(draft && typeof draft.text === 'string' && draft.text);
+    if (hasDraft) fs.writeFileSync(path.join(dir, 'draft.json'), JSON.stringify({ text: draft.text }));
+    const manifest = { id, kind: 'session', sessionId, title: String(title || ''), deletedAt: now, members: [{ sid: String(sessionId), title: String(title || '') }], files: kept, missingMembers: [], hasDraft };
     fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
     return manifest;
   } catch (error) {
@@ -102,11 +135,16 @@ function restoreTrash(dataDir, entryId) {
   }
   const ids = [manifest.meetingId, ...(manifest.members || []).map(m => m.sid)].filter(Boolean);
   for (const id of ids) restoredIds.add(id);
+  let draft = null;
+  if (manifest.hasDraft) { try { draft = JSON.parse(fs.readFileSync(path.join(dir, 'draft.json'), 'utf8')); } catch { draft = null; } }
   fs.rmSync(dir, { recursive: true, force: true });
-  const title = manifest.title || '这个群聊';
+  const title = manifest.title || (manifest.kind === 'session' ? '这个会话' : '这个群聊');
   const lacking = (manifest.missingMembers || []).map(sid => (manifest.members || []).find(m => m.sid === sid)?.title || sid);
-  return { ok: true, meetingId: manifest.meetingId, restoredIds: ids, title, restoredFiles: manifest.files.length, missingMembers: manifest.missingMembers || [],
-    note: `已恢复「${title}」，重启 Hub 后会出现在左侧。`
+  const isSession = manifest.kind === 'session';
+  return { ok: true, kind: manifest.kind || 'meeting', meetingId: manifest.meetingId, sessionId: manifest.sessionId, restoredIds: ids, title, restoredFiles: manifest.files.length, missingMembers: manifest.missingMembers || [],
+    draft,
+    // 会话恢复后主进程立刻推给界面（main/ipc/meeting-handlers.js），直接回到左侧；群聊仍要重启后出现。
+    note: isSession ? `已恢复「${title}」，已回到左侧。` : `已恢复「${title}」，重启 Hub 后会出现在左侧。`
       + (lacking.length ? `其中 ${lacking.length} 位成员（${lacking.join('、')}）删除时没有存下会话记录，这几位恢复不回来。` : '') };
 }
 
@@ -134,12 +172,13 @@ const DISK_REASONS = [
   [/EACCES|EPERM|EROFS/i, '磁盘上这个位置没有写入权限'],
   [/EBUSY|ELOCKED/i, '文件正被别的程序占用'],
 ];
-function trashFailure(error, step = 'trash') {
+function trashFailure(error, step = 'trash', kind = 'meeting') {
   const msg = String(error?.message || error || '');
   const raw = error?.code && !msg.includes(error.code) ? `${error.code} ${msg}` : msg;
   const reason = DISK_REASONS.find(([re]) => re.test(raw) || re.test(error?.code || ''))?.[1] || '磁盘上这个位置写不进去';
-  const what = step === 'save' ? '没能把群聊先写到磁盘' : '没能先把群聊放进「最近删除」';
-  return { ok: false, error: 'trash-failed', title: '群聊没有删除', message: `${what}（${reason}）。为了以后还能找回，这次什么都没删，群聊还在原处。`, detail: raw };
+  const noun = kind === 'session' ? '会话' : '群聊';
+  const what = step === 'save' ? `没能把${noun}先写到磁盘` : `没能先把${noun}放进「最近删除」`;
+  return { ok: false, error: 'trash-failed', title: `${noun}没有删除`, message: `${what}（${reason}）。为了以后还能找回，这次什么都没删，${noun}还在原处。`, detail: raw };
 }
 
-module.exports = { TRASH_DAYS, isRestored, trashRoot, trashMeeting, listTrash, restoreTrash, purgeTrash, sweepExpired, daysLeft, trashFailure };
+module.exports = { TRASH_DAYS, isRestored, trashRoot, trashMeeting, trashSession, readManifest, listTrash, restoreTrash, purgeTrash, sweepExpired, daysLeft, trashFailure };

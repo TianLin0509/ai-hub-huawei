@@ -427,7 +427,8 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     b.innerHTML = `<i class="rail-beta" aria-hidden="true">Beta</i><span class="btn-icon" aria-hidden="true">${RAIL_ICON}</span><span class="btn-label">WeLink</span><em class="wbb-dot" hidden></em>`;
     const anchor = document.getElementById('btn-community') || document.getElementById('btn-company-forum');
     if (anchor && anchor.parentElement === list) anchor.after(b); else list.append(b);
-    b.addEventListener('click', () => { if (isOpen()) close(); else void open(); });
+    // 功能大全 / Ctrl+K 的「去试试」是模拟点击（isTrusted=false）：页面已开着时只留着，不关（2026-12-11 审查 P1-8）。
+    b.addEventListener('click', event => { if (isOpen()) { if (event.isTrusted !== false) close(); } else void open(); });
     return b;
   }
   function paintDot(summary) {

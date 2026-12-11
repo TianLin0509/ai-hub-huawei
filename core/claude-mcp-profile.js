@@ -177,12 +177,25 @@ function buildClaudeMcpProfileArgs({
   }
 }
 
+// 恢复、重拉、分支时沿用会话记录里的档位（C16 r2，2026-12-11）。
+// v5.6.317 及以前，普通终端 CodeAgent 会话（实际按 full 带插件启动）落盘成了 Claude 的缺省 none；
+// 用户从没有给 CodeAgent 选 none 的入口，合法的 none 都带非空 purpose（只读用途、来访、拍图助理）或是 autonomous。
+// 所以「CodeAgent + none + 无 purpose + 非 autonomous + 非显式选择」只可能是旧 bug 的产物：返回 undefined，按 full 重建并自愈落盘。
+function carriedMcpProfile(kind, meta) {
+  if (!meta || !meta.mcpProfile) return undefined;
+  const base = String(kind || meta.kind || '').replace(/-resume$/, '');
+  if (require('./ai-kinds.js').isCodeAgentKind(base) && meta.mcpProfile === 'none'
+      && !meta.purpose && meta.autonomous !== true && meta.mcpProfileExplicit !== true) return undefined;
+  return meta.mcpProfile;
+}
+
 module.exports = {
   BROWSER_MCP_NAMES,
   CLAUDE_MCP_PROFILES,
   DEFAULT_CLAUDE_MCP_PROFILE,
   WIRELESS_MCP_NAMES,
   buildClaudeMcpProfileArgs,
+  carriedMcpProfile,
   claudeMcpProfileDir,
   filterMcpServers,
   isWirelessWorkspace,

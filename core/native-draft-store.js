@@ -100,7 +100,18 @@ function forgetSessionDraft(sessionId, opts) {
   sharedDraftStore(opts).delete(sessionId);
 }
 const isForgottenSession = sessionId => forgotten.has(sessionId);
+// 从「最近删除」恢复会话时调用（Issue #89）：撤掉「已忘记」，并把删除前备份的草稿放回（库里已有同名草稿就不覆盖）。
+function unforgetSessionDraft(sessionId, draft = null, opts) {
+  if (!validId(sessionId)) return false;
+  forgotten.delete(sessionId);
+  if (!draft || typeof draft.text !== 'string' || !draft.text) return false;
+  const store = sharedDraftStore(opts);
+  const current = store.read(sessionId);
+  if (current.text) return false;
+  store.save(sessionId, draft.text, current.revision);
+  return true;
+}
 function closeSharedDraftStore() { try { shared?.close(); } catch {} shared = null; }
 function _resetSharedForTest() { closeSharedDraftStore(); forgotten.clear(); }
 
-module.exports = { NativeDraftStore, TOTAL_LIMIT_BYTES, sharedDraftStore, forgetSessionDraft, isForgottenSession, pruneOrphans, closeSharedDraftStore, _resetSharedForTest };
+module.exports = { NativeDraftStore, TOTAL_LIMIT_BYTES, sharedDraftStore, forgetSessionDraft, unforgetSessionDraft, isForgottenSession, pruneOrphans, closeSharedDraftStore, _resetSharedForTest };

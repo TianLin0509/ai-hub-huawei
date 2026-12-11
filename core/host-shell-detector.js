@@ -37,7 +37,11 @@ function stripAnsi(buf) {
   return removeBelOscs(String(buf || '')
     .replace(/\x1b\[(\d*)C/g, (_match, count) => ' '.repeat(Math.min(Number(count) || 1, 200)))
     .replace(/\x1b\[(\d*)G/g, (_m, n) => (Number(n) > 1 ? ' ' : '')) // 跳列＝单词间隔，跳到第 1 列＝行首（见 group-chat-cli-ready-detector 的 terminalText）
-    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, ''))
+    // CSI per ECMA-48 (parameters 0x30–0x3F, intermediates 0x20–0x2F, final 0x40–0x7E), as in
+    // core/ansi-utils.js: ESC[<u, ESC[>4;0m, ESC[2 q sent by exiting CLIs no longer leave "[<u"
+    // stuck before the prompt (Issue #1040, package C). OSC handling is unchanged: cleanPromptTitles
+    // depends on the ST title residue it leaves.
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''))
     .replace(/\x1b[()][0-9A-Za-z]/g, '')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     .replace(/\r/g, '');
@@ -48,7 +52,8 @@ function stripAnsi(buf) {
 // time (2026-10-14). Clean a raw tail instead, but only when its first character
 // is provably outside every sequence stripAnsi removes; otherwise clean it all.
 const RAW_TAIL_CHARS = 32 * 1024;
-const SEQUENCE_PARAM = /[0-9;?[()]/;
+const SEQUENCE_PARAM = /[0-?[()]/; // CSI parameter bytes 0x30–0x3F, plus [ ( ) after ESC
+const SEQUENCE_INTERMEDIATE = /[ -/]/;
 function safeTailStart(raw, cut) {
   // OSC: stripAnsi removes from the first ESC ] after a BEL up to the next BEL,
   // which may lie far before the cut (a long window title).
@@ -61,6 +66,14 @@ function safeTailStart(raw, cut) {
     if (bel >= 0) return bel + 1 < raw.length ? safeTailStart(raw, bel + 1) : -1;
   }
   // CSI and charset sequences are short: step back over their parameters to the ESC.
+  // A cut right after an intermediate byte (the space in ESC[2 q) first steps over at most
+  // two of them; if no ESC turns up that way, decide from the cut as before.
+  let back = cut;
+  for (let k = 0; k < 2 && back > 0 && SEQUENCE_INTERMEDIATE.test(raw[back - 1]); k++) back -= 1;
+  if (back < cut) {
+    while (back > 0 && cut - back < 64 && SEQUENCE_PARAM.test(raw[back - 1])) back -= 1;
+    if (back > 0 && raw[back - 1] === '\x1b') return back - 1;
+  }
   let start = cut;
   while (start > 0 && cut - start < 64 && SEQUENCE_PARAM.test(raw[start - 1])) start -= 1;
   if (start > 0 && raw[start - 1] === '\x1b') return start - 1;

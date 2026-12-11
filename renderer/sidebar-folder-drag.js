@@ -48,8 +48,19 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     event.dataTransfer.effectAllowed = 'move';
     listEl.classList.add('folder-dragging');
   });
+  // 拖动时贴近列表上下边缘就自动滚动（Issue #61：拖不到屏幕外的目录）。dragover 在拖动期间本来就持续触发，
+  // 指针停在边缘也会一直来，所以不另起定时器；越靠边滚得越快。
+  const EDGE = 44, MAX_STEP = 18;
+  function edgeScroll(event) {
+    const box = listEl.getBoundingClientRect?.();
+    const y = Number(event.clientY);
+    if (!box || !Number.isFinite(y) || !(box.height > EDGE * 2)) return;
+    const depth = y < box.top + EDGE ? -(box.top + EDGE - y) : y > box.bottom - EDGE ? y - (box.bottom - EDGE) : 0;
+    if (depth) listEl.scrollTop += Math.sign(depth) * Math.max(2, Math.round(MAX_STEP * Math.min(1, Math.abs(depth) / EDGE)));
+  }
   listEl.addEventListener('dragover', event => {
     if (!dragging) return;
+    edgeScroll(event);
     const target = targetOf(event);
     mark(target?.node);
     if (!target) return;

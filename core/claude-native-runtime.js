@@ -5,8 +5,10 @@ function isNativeClaude(session) { return session?.runtimeBackend === 'claude-st
 // approved, not a generic "在等你回答".
 function claudeRequestSummary(request) {
   const p = request && request.params || {};
-  return (p.questions || []).map(q => q && q.question).filter(Boolean).join('; ')
-    || (p.toolName ? '等待批准工具 ' + p.toolName : '') || 'Claude 等待你确认';
+  // params 展开了工具原始入参（claude-native-session.js 的审批请求），MCP 工具的 questions 不一定是数组（#1021）。
+  const questions = Array.isArray(p.questions) ? p.questions : [];
+  return questions.map(q => q && q.question).filter(q => typeof q === 'string' && q).join('; ')
+    || (typeof p.toolName === 'string' && p.toolName ? '等待批准工具 ' + p.toolName : '') || 'Claude 等待你确认';
 }
 // The engine retries a failed API call on its own (up to max_retries) and says
 // so with a system/api_retry frame. Without this line a 529 storm looks exactly

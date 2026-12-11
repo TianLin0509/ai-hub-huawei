@@ -106,7 +106,7 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
   onStep({ step: 'stats', text: '统计消息长短、口头禅、作息和回复快慢' });
   const st = computeStats(prep.rows);
   const guardOpts = { corpus: buildCorpusIndex(prep.originals), names };
-  let tone = [], examples = [], code = '', codeN = 0, detail = '', used = { kind: 'stats-only', model: '' };
+  let tone = [], examples = [], code = '', codeN = 0, detail = '', relogin = false, triedDefault = false, used = { kind: 'stats-only', model: '' };
   if (prep.kept < MIN_MSGS) { code = 'few-msgs'; codeN = prep.kept; }
   else if (statsOnly) code = 'stats-only';
   else if (noBackend || !runModel) code = 'no-backend';
@@ -123,7 +123,13 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
         if (a.blocked.length + b.blocked.length) { code = 'blocked'; codeN = a.blocked.length + b.blocked.length; }
         else if (backend.fellBackFrom !== undefined) { code = 'model-fallback'; detail = backend.fellBackReason || ''; }
       }
-    } catch (e) { code = e && e.timedOut ? 'model-timeout' : 'model-failed'; detail = failDetail(e); }
+    } catch (e) {
+      code = e && e.timedOut ? 'model-timeout' : 'model-failed'; detail = failDetail(e); triedDefault = !!e?.firstError;
+      // 复审 r1 P1-2：只有 CodeAgent / 公司模型接口的登录失效才给「重新登录 CodeAgent」；部门密钥走的 API 网关鉴权失败指向检查密钥。
+      const authOf = x => !!(x && x.kind === 'auth' && !x.gateway);
+      relogin = authOf(e) || authOf(e?.firstError);
+      if (e?.gateway && e.kind === 'auth') detail = `API 网关密钥没通过（${detail}），请到「设置 › 自有 API › API 网关」检查密钥`;
+    }
   }
   // 统计出的口头禅也过一遍闸（短句一般不会命中原话 12 字，主要拦人名、代号和联系方式）。
   const catchphrases = st.catchphrases.filter(c => !hasName(c.text, names) && !hasCode(c.text));
@@ -137,8 +143,13 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
     tags: st.tags,
     apply: emptyApply(),
     note, noteCode: code, noteDetail: detail,
-    // 亲手选的 CodeAgent 模型没成：界面多给一个「改用默认模型重试」，由本人决定换不换。
-    retryDefault: !!(backend.pinned && backend.run?.kind === 'codeagent' && ['model-failed', 'model-timeout', 'bad-format'].includes(code)),
+    // Issue #923：失败横幅写清这次走的哪条路、哪个模型（公司模型接口 · X / CodeAgent · X）；登录失效给「重新登录 CodeAgent」。
+    noteRoute: ['model-failed', 'model-timeout', 'bad-format'].includes(code) ? String(backend.route || backend.label || '').slice(0, 80) : '',
+    relogin,
+    // CodeAgent 后端没成、又不是登录失效：界面多给一个「改用默认模型重试」（这一次跳过接口直走 CodeAgent 默认模型），由本人决定换不换。
+    // 已经是「默认模型重试」那一次失败的不再给（再点也是同一条路）。
+    // 复审 r1 P2-1：这次本来就是 CodeAgent 默认模型（没选模型）失败的，也不再给。
+    retryDefault: !!(!relogin && !triedDefault && !backend.skipInterface && !backend.usedDefault && backend.run?.kind === 'codeagent' && ['model-failed', 'model-timeout', 'bad-format'].includes(code)),
   };
   const portrait = mergePrevious(fresh, previous);
   return { portrait, fresh, note, noteCode: code, detail, corpus: guardOpts.corpus, counts: { msgs: prep.msgs, kept: prep.kept, dropped: prep.dropped, tone: portrait.speak.tone.length, examples: portrait.speak.examples.length } };

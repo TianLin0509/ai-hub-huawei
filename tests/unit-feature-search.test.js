@@ -58,7 +58,10 @@ test('可选功能没开时改去「可选功能」，这个版本没有的入�
   const win = on => ({ __optionalFeatures: { get: () => ({ on }) } });
   assert.equal(availability(doc(btn), win(true), item), 'go');
   assert.equal(availability(doc(btn), win(false), item), 'go', '左侧按钮还在：去页面，页面自己有「开启」');
-  assert.equal(availability(doc(null), win(false), item), 'enable', '左侧按钮收起了：去可选功能');
+  // 左侧按钮收起了：有「可选功能」菜单就去那里开；连菜单都没有的版本不列（点了也走不到，2026-12-11 功能大全审查 P1-4）
+  const menuOnly = { querySelector: sel => (sel === '#options-optional-features' ? btn : null) };
+  assert.equal(availability(menuOnly, win(false), item), 'enable', '左侧按钮收起了：去可选功能');
+  assert.equal(availability(doc(null), win(false), item), null, '左侧按钮和可选功能菜单都没有：不列');
   const setting = top('考勤 域名');
   assert.equal(availability(doc(btn), win(false), setting), 'enable', '页面里的设置项：先去开功能');
   assert.equal(availability(doc(btn), win(true), setting), 'go');

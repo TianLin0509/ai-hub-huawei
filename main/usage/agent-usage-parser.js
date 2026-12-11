@@ -8,8 +8,14 @@ const { codexUsageKeyForWindow } = require('./codex-app-server-usage.js');
 const DEFAULT_RATE_LIMIT_CHUNK_BYTES = 64 * 1024;
 const DEFAULT_RATE_LIMIT_SCAN_BYTES = 8 * 1024 * 1024;
 
+// Same sequence rules as core/ansi-utils.js stripAnsi (Issue #1040), without its control-character
+// pass. An OSC ends at BEL, at ESC \ or, when truncated, at the next ESC: the old `[^\x07]*\x07`
+// ran from an ESC \-terminated title or link to the next BEL anywhere later, deleting the usage
+// text in between, and rescanned the whole buffer for each such OSC. CSI follows ECMA-48.
 function stripAnsi(str) {
-  return str.replace(/\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-Za-z]/g, '');
+  return str
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '')
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]/g, '');
 }
 
 function parseGeminiUsage(plain) {

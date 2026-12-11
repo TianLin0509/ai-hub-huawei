@@ -1,0 +1,39 @@
+/* 侧栏多选与批量操作（2026-12-10，Issue #89；renderer/sidebar-batch-actions.js）。
+   S2 下多选行的样式在 sidebar-s2.css；这里补原版布局（关掉 S2）的多选高亮，以及两种布局共用的底部操作条。 */
+/* 选择器写到比 sidebar-v3.css 的 .session-item.slim（box-shadow: none）更具体，原版布局也看得见选中框（审查 P0-4） */
+:root body #session-sidebar #session-list .session-item.s2-multi,
+:root body #session-sidebar #session-list .session-item.slim.s2-multi,
+:root body #session-sidebar #session-list .session-item.slim.s2-multi:hover,
+:root body #session-sidebar #session-list .session-item.slim.selected.s2-multi,
+:root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim.s2-multi,
+:root[data-sidebar-v3] body #session-sidebar #session-list .session-item.slim.s2-multi:hover { background: var(--hw-brand-soft); box-shadow: inset 0 0 0 1.5px var(--hw-brand) !important; }
+/* 「助理」页签不显示操作条（那里的会话不进多选） */
+#session-sidebar[data-side-tab="assistant"] .sidebar-batch-bar { display: none !important; }
+
+/* 底部操作条：有多选才出现，贴在会话列表下方，不盖住列表 */
+.sidebar-batch-bar { flex: none; display: flex; flex-direction: column; gap: 4px; margin: 4px 8px 6px; padding: 4px 4px 6px 10px;
+  border-radius: 10px; background: var(--hw-brand-soft); box-shadow: inset 0 0 0 1px var(--hw-brand); font: 12px/1.4 var(--hw-font); color: var(--hw-text-1); }
+.sidebar-batch-bar[hidden] { display: none; }
+.sidebar-batch-bar .sbb-count { font-weight: 600; white-space: nowrap; }
+.sidebar-batch-bar .sbb-head { display: flex; align-items: center; gap: 4px; }
+.sidebar-batch-bar .sbb-head .sbb-count { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-batch-bar .sbb-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.sidebar-batch-bar .sbb-btn { height: 24px; padding: 0 8px; border: 0; border-radius: 6px; background: var(--hw-surface); color: var(--hw-text-2); font: inherit; white-space: nowrap; cursor: pointer; }
+.sidebar-batch-bar .sbb-btn:hover:not(:disabled) { color: var(--hw-brand); }
+.sidebar-batch-bar .sbb-btn.danger { color: var(--hw-red); }
+.sidebar-batch-bar .sbb-btn:disabled { opacity: .55; cursor: default; }
+.sidebar-batch-bar .sbb-btn[hidden] { display: none; }
+.sidebar-batch-bar .sbb-x { width: 24px; padding: 0; background: transparent; }
+
+/* Opus B「单行精致」下对齐新样式（2026-12-11）：和页脚同一套——通栏细条、顶部一根分隔线、不铺品牌色底；
+   按钮用页签行「目录｜时间」的白色小胶囊，删除仍是红字。关掉 S2 的原版布局保持上面的样式。 */
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar { margin: 0; padding: 6px 8px 6px 12px; gap: 6px; border-radius: 0;
+  background: var(--hw-surface-2); box-shadow: inset 0 1px 0 var(--hw-line); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-count { color: var(--hw-brand); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-acts { justify-content: flex-start; }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-btn { height: 22px; padding: 0 10px; border-radius: 5px; font: 400 12px/22px var(--hw-font);
+  background: var(--hw-surface); color: var(--hw-text-1); box-shadow: var(--hw-e1); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-btn:hover:not(:disabled) { color: var(--hw-brand); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-btn.danger { color: var(--hw-red); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-x { width: 22px; padding: 0; background: transparent; box-shadow: none; color: var(--hw-text-3); }
+:root[data-sidebar-s2] body #session-sidebar .sidebar-batch-bar .sbb-x:hover { background: var(--hw-surface-3); color: var(--hw-text-1); }

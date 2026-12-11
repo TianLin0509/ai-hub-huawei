@@ -87,7 +87,9 @@ async function readToolResultFromTranscriptFile(file,toolUseId) {
       if(!line.includes(toolUseId))continue;
       let frame;
       try { frame=JSON.parse(line); } catch { continue; }
-      const block=(frame?.message?.content || []).find(b=>b && b.type==='tool_result' && b.tool_use_id===toolUseId);
+      // 旁链/元信息行的 content 是字符串，也可能含这个 id（#1064），跳过即可。
+      const content=frame?.message?.content;
+      const block=Array.isArray(content) && content.find(b=>b && b.type==='tool_result' && b.tool_use_id===toolUseId);
       if(block)return asText(block.content);
     }
     return null;
@@ -100,7 +102,8 @@ async function readClaudeToolResult(session,reference) {
   if(reference.threadId!==session.sessionId)throw Error('工具详情不属于当前 Claude 会话');
   const record=[...session.records.values(),...session.activities.records.values()].find(record=>record.userMessageId===reference.userMessageId);
   for(const frame of record?.messages?.values() || []) {
-    const result=frame.message?.content?.find(block=>block.type==='tool_result' && block.tool_use_id===reference.itemId);
+    const content=frame?.message?.content;
+    const result=Array.isArray(content) && content.find(block=>block?.type==='tool_result' && block.tool_use_id===reference.itemId);
     if(!result)continue;
     if(!result.hubTrimmed)return asText(result.content);
     const full=await readTrimmedFromTranscript(session,reference.itemId);

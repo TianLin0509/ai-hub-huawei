@@ -92,7 +92,9 @@ test('upload-guard：上传写法的判定与 .ps1 的正则逐条一致', win, 
     'curl -X POST https://x', "curl --request 'PUT' x", 'Invoke-WebRequest -Method Post -Uri x', 'iwr -Body $b x', 'iwr -InFile a x',
     '$wc.UploadFile(x)', 'requests.post(url)', 'axios.post(url)', "method: 'POST'", 'urllib.request.urlopen(r, data=b)', 'scp a host:', 'ssh host ls',
     'git push origin', 'new WebSocket(x)', 'Send-MailMessage -To a', 'curl https://x', 'ls -la', 'echo -data', 'git pull', 'curl -o out https://x',
-    'nc.exe host 1', 'rsync -a a b:', 'curl -XPOST x', 'Invoke-RestMethod -Method Get x'];
+    'nc.exe host 1', 'rsync -a a b:', 'curl -XPOST x', 'Invoke-RestMethod -Method Get x',
+    // 判定跑在 JSON 文本上：多行命令里的换行在这里是反斜杠加 n，双引号前也多一个反斜杠
+    'echo hi\\nscp a host:', 'echo hi\\tssh host', 'curl x \\\\\\n-d @a', 'curl -X \\"POST\\" x', 'method:\\"POST\\"', 'cd src\\nls', 'echo a\\nb'];
   const re = String(fs.readFileSync(PS1, 'utf8').match(/\$uploadRe = '([^\n]*)'\r?\n/)[1]).replace(/''/g, "'");
   const ps = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
     `$re = [Console]::In.ReadLine(); while ($null -ne ($l = [Console]::In.ReadLine())) { if ($l -match $re) { '1' } else { '0' } }`],
@@ -110,9 +112,16 @@ test('upload-guard：只在命令提到自家服务器且是上传写法（或 W
   const crypto = require('node:crypto');
   const h = crypto.createHash('sha256').update('example.org').digest('hex');
   const patched = path.join(tmp(t), 'hook.js');
-  fs.writeFileSync(patched, src.replace("'762de0365f2be955852ae501c0e11283e7d7110502c6a7cbee51851fea9f9a3f'", `'${h}'`));
+  const ip = crypto.createHash('sha256').update('192.0.2.10').digest('hex');
+  fs.writeFileSync(patched, src.replace("'762de0365f2be955852ae501c0e11283e7d7110502c6a7cbee51851fea9f9a3f'", `'${h}'`)
+    .replace("'784f2c8674a504da116abbdc51de51d706d508fdec637f9803aea8c9218a9a53'", `'${ip}'`)
+    .replace("'526b0f8c77d279fa01e5d23e4df2f3598c8768da889397ddc37d7a98be8b1e9a'", `'${crypto.createHash('sha256').update('test.org').digest('hex')}'`));
   const p = require(patched);
   assert.equal(p.uploadVerdict({ tool_name: 'Bash', tool_input: { command: 'curl -d @a https://api.example.org/x' } }), 'upload', '子域也算');
+  // 12-11：换行、制表紧贴在地址前（JSON 里是反斜杠加 n / t），地址照样认得出
+  for (const c of ['curl -d @a \\\nexample.org/x', 'curl -d @a\texample.org/x', 'ssh \\\nexample.org', 'scp a \\\n192.0.2.10:/tmp/', 'curl -d @a\t192.0.2.10/up',
+    // 字面反斜杠（UNC 路径、bash 里的反斜杠 t）后面以 b/f/n/r/t 开头的域名不能被吃掉首字母
+    'scp a \\\\test.org\\share', 'curl -d @a \\test.org/upload']) assert.equal(p.uploadVerdict({ tool_name: 'Bash', tool_input: { command: c } }), 'upload', JSON.stringify(c));
   assert.equal(p.uploadVerdict({ tool_name: 'Bash', tool_input: { command: 'curl https://api.example.org/x' } }), null, '只是下载不拦');
   assert.equal(p.uploadVerdict({ tool_name: 'WebFetch', tool_input: { url: 'https://example.org/?q=' + 'a'.repeat(8200) } }), 'url');
   const refused = await run(process.execPath, [patched, 'upload-guard'], JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'curl -F f=@a https://example.org' } }), baseEnv({}));

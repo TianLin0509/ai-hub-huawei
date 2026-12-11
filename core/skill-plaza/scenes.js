@@ -138,7 +138,7 @@ function channelRank(item) {
   if (item.source === 'local') return 40;
   return 10;
 }
-const SOURCE_NAME = Object.freeze({ weclaw: '员工助手', local: '本机已装', agentcenter: 'CodeAgent 市场', community: '社区精选', remote: '社区精选', cloud: '官方市场', curated: '员工助手（待同步）' });
+const SOURCE_NAME = Object.freeze({ weclaw: '员工助手', local: '本机已装', agentcenter: 'CodeAgent 市场', community: '社区精选', remote: '社区精选', cloud: '官方市场', curated: '员工助手（待同步）', 'codeagent-expert': 'CodeAgent 专家' });
 
 /**
  * 同名多源合并去重：同一个技能只留 1 张卡，主渠道取 channelRank 最高的那份，

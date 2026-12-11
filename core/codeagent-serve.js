@@ -168,11 +168,28 @@ function serveEnv(env, { configDirEnv, configDir, keepHubIdentity = false }) {
 }
 
 // settingsFile：启动时叠加的设置文件（--settings；serve 帮助里不列但认，真机 12-05 核实 permissions.deny 生效）。
-function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '' }) {
+// 共享 serve 认不认 --disabled-mcp-servers（任务 D，2026-12-11）：黄区 1.2616.01 实测认（/api/v2/mcp 里对应项 status=disabled）；
+// 同一版 serve 不认 --strict-mcp-config、--mcp-config（Unknown serve option，直接起不来），所以卡片只能用禁用名单这一个参数。
+// 绿区 1.2615.02.05 实测（12-11 04:4x）不认（Unknown serve option，serve 直接退出），所以门槛保持 1.2616。
+const SERVE_DISABLED_MCP_MIN_VERSION = [1, 2616];
+function serveDisabledMcpVersionOk(version, min = SERVE_DISABLED_MCP_MIN_VERSION) {
+  const m = /^(\d+)\.(\d+)/.exec(String(version || '').trim());
+  if (!m) return false; // 版本读不出来：按不认处理（保持原样启动）
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  return major > min[0] || (major === min[0] && minor >= min[1]);
+}
+async function serveDisabledMcpSupported(command, { versionOf = cmd => require('./codeagent-version-probe').codeagentVersion(cmd) } = {}) {
+  try { return serveDisabledMcpVersionOk(await versionOf(command)); } catch { return false; }
+}
+
+function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '', disabledMcp = [] }) {
   // 直接跑 codeagentcli.exe 时按官方入口壳补证书与代理（走壳时壳自己设）。
   if (env) { env = { ...env }; require('./codeagent-launch-env').applyDirectCliEnv(env, command); }
   const head = /^[A-Za-z0-9_.-]+$/.test(command) ? command : `"${path.normalize(String(command).replace(/"/g, ''))}"`;
-  const extra = settingsFile ? ` --settings "${String(settingsFile).replace(/"/g, '')}"` : '';
+  const mcpOff = (Array.isArray(disabledMcp) ? disabledMcp : []).filter(name => typeof name === 'string' && /^[\w.@:][\w.@:-]{0,119}$/.test(name));
+  // 名单加双引号：.cmd 包装按 %1..%9 取参时，不加引号的逗号会把一个值拆成几个参数（同 --config-dir、--settings）。
+  const extra = (settingsFile ? ` --settings "${String(settingsFile).replace(/"/g, '')}"` : '')
+    + (mcpOff.length ? ` --disabled-mcp-servers "${mcpOff.join(',')}"` : '');
   const args = `serve --host 127.0.0.1 --port ${port} --token ${token} --config-dir "${String(configDir).replace(/"/g, '')}"${extra}`;
   // 走 cmd 的 call：codeagent.cmd / .bat 包装会设证书和代理（和手动敲 codeagent serve 一致）。windowsHide：不弹任何窗口。
   if (process.platform === 'win32') {
@@ -307,7 +324,11 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
     // 它仍常驻（能力探测的 serve 在 Hub 退出后第 60 秒还在）。所以不再以「cmd 已退」为准，每次都按 token 收。
     // 按 token 查询失败：不撤登记，token 留在 leftTempTokens，Hub 退出时同步再收、下次启动再清扫。
     let swept = false;
-    try { await sweepToken(token, { strict: true }); swept = true; } catch { swept = false; }
+    let killed = null;
+    try { killed = await sweepToken(token, { strict: true }); swept = true; } catch { swept = false; }
+    // 收尾留痕（C4 r5 F1 复核 12-11）：用完当场收掉的探测 serve 不会再出现在退出收尾名单里，这一行是它起过、被收掉的证据。
+    console.log(swept ? `[codeagent-serve] 临时 serve 用完：按 token 结束 ${Array.isArray(killed) ? killed.length : 0} 个`
+      : '[codeagent-serve] 临时 serve 用完：按 token 查询失败，留到退出时再收');
     if (proc.pid) activeServes.delete(proc.pid);
     if (swept) { try { require('./codeagent-serve-registry').forget(token, { dataDir }); } catch { /* 撤不掉下次启动再清 */ } }
     else leftTempTokens.add(token);
@@ -508,3 +529,4 @@ function tempServePids() { return [...activeServes.keys()]; }
 function quotaReadEnabled(env = process.env) { return env.AI_HUB_CODEAGENT_SERVE !== '0'; }
 
 module.exports = { SERVE_EMPTY_MODELS, killByToken, killByTokenInBackground, killByTokensInBackground, killByTokensSync, finishTokensSync, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
+Object.assign(module.exports, { SERVE_DISABLED_MCP_MIN_VERSION, serveDisabledMcpVersionOk, serveDisabledMcpSupported });

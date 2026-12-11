@@ -108,3 +108,24 @@
 .spz-line.bad{background:var(--rs);color:var(--r)}
 /* 左侧栏入口图标（公司版外壳用遮罩图标；公开版用按钮里的 svg） */
 :root[data-hw-shell] body #app-body #scene-rail #btn-skill-plaza{--ico:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cpath d=%22M4 3h16l1.5 5a3 3 0 01-5.5 1.7A3 3 0 0112 11a3 3 0 01-4-1.3A3 3 0 012.5 8zM4 12.5a4.5 4.5 0 002 .5V21h4v-5h4v5h4v-8a4.5 4.5 0 002-.5V21a2 2 0 01-2 2H6a2 2 0 01-2-2z%22/%3E%3C/svg%3E");--tint:var(--hw-tint-rule)}
+/* B15（2026-12-11）左栏「技能」Tab：补齐 Skill 角有的几样——动作条（新人必装一键装齐 / 搜全公司官方市场）、认证与推荐小标、失败就地「重试」、进行中转圈 */
+.spz-bar{flex:none;display:flex;align-items:center;gap:10px;min-height:34px;padding:4px 12px;border-radius:8px;background:var(--bs);color:var(--hw-text-1);font-size:12.5px}
+.spz-bar[hidden]{display:none}
+.spz-bar>span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spz-bar>span.bad{color:var(--r)}
+.spz-bar em{font-style:normal;color:var(--t3)}
+.spz-bar b{font-weight:600;font-family:var(--hw-font-num,inherit)}
+.spz-bar .spz-btn.s,.spz-note .spz-btn.s,.spz-line .spz-btn.s{font-size:12.5px;line-height:22px}
+.spz-spin{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid color-mix(in srgb,var(--b) 25%,transparent);border-top-color:var(--b);animation:spz-spin .8s linear infinite}
+@keyframes spz-spin{to{transform:rotate(360deg)}}
+.spz-note,.spz-line{display:flex;align-items:center;gap:10px}
+.spz-note>span,.spz-line>span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.spz-bd{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0 7px;border-radius:5px;font-size:11.5px;line-height:20px;white-space:nowrap;background:var(--ws);color:var(--w)}
+.spz-bd.cert{background:color-mix(in srgb,var(--hw-tint-forum,var(--b)) 14%,var(--sf));color:color-mix(in srgb,var(--hw-tint-forum,var(--b)) 75%,var(--hw-text-1))}
+.spz-tag.s-remote{background:var(--gs);color:var(--g)}
+.spz-tag.s-codeagent-expert{background:color-mix(in srgb,var(--hw-tint-assist,var(--b)) 16%,var(--sf));color:color-mix(in srgb,var(--hw-tint-assist,var(--b)) 72%,var(--hw-text-1))}
+.spz-btn [data-spz-secs]{font-family:var(--hw-font-num,inherit)}
+/* 矮窗（≤ 800 高）：左栏分类与来源行收紧，8 类 + 8 个来源仍放得下，不被裁掉 */
+@media (max-height: 800px){.spz-cat{height:29px}.spz-src{height:27px}.spz-sh{margin-top:8px}.spz-body{padding-top:10px;padding-bottom:10px}}
+/* 极矮窗（≤ 680 高）：来源全齐时左栏可滚，不裁掉勾选框 */
+@media (max-height: 680px){.spz-side{overflow-y:auto}}

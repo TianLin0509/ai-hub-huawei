@@ -187,6 +187,13 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
       const chips = el('div', 'ask-chips');
       for (const s of SUGGESTIONS) { const c = btn('ask-chip', s, () => void submit(s)); c.dataset.ha = 'chip'; chips.append(c); }
       intro.append(chips);
+      // 不知道从哪问起时，先看功能大全（renderer/feature-guide.js）：按场景列出主要功能，点「去试试」直达。
+      if (doc.defaultView?.__hubFeatureGuide?.open) {
+        const guide = btn('ha-link', '📚 不知道从哪问起？看看功能大全', () => { close(); doc.defaultView.__hubFeatureGuide.open(); });
+        guide.dataset.ha = 'guide';
+        guide.style.marginTop = '10px';
+        intro.append(guide);
+      }
       body.append(intro);
     }
     if (info && !info.engine) body.append(setupBox());

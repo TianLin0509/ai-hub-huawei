@@ -236,7 +236,8 @@
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row,
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 { gap: 6px; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row { padding: 0 6px 0 0 !important; }
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-open:not(.s2-has-pg):not(.has-details) { flex-direction: row; align-items: center; padding-bottom: 0 !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.s2-open:not(.s2-has-pg):not(.has-details) { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 0 !important; }
+/* 上一行补回 gap：L61 给 .s2-open 设了 gap:0（竖排两行用），改回横排时漏了补，当前行没有进展文案时标题比别的行左移 6px（2026-12-11 复核 r4 顺手修） */
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:hover { background: var(--hw-surface-2, var(--hw-surface-3)); }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected,
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected:hover { background: var(--hw-brand-soft); }

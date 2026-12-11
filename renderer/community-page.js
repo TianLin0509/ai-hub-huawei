@@ -319,7 +319,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     btn.innerHTML = '<span class="btn-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V11M12 21V5M17 21v-7"/><path d="M4 21h16"/></svg></span><span class="btn-label">社区</span><em class="cmy-live" hidden></em><em class="cmy-unread" hidden></em>';
     btn.insertAdjacentHTML('afterbegin', '<i class="rail-beta" aria-hidden="true">Beta</i>');
     if (anchor) anchor.after(btn); else list.append(btn);
-    btn.addEventListener('click', () => { if (page && !page.hidden) close(); else void open(); });
+    // 功能大全 / Ctrl+K 的「去试试」是模拟点击（isTrusted=false）：页面已开着时只留着，不关（2026-12-11 审查 P1-8）。
+    btn.addEventListener('click', event => { if (page && !page.hidden) { if (event.isTrusted !== false) close(); } else void open(); });
     return btn;
   }
   function paintUnread(count) {
@@ -524,7 +525,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (crewTarget) { goTeammates(window); return; }
     if (opts && opts.forceSub && SUBS.some(x => x.id === opts.forceSub)) sub = opts.forceSub;
     if (sub === 'crew') sub = 'board';
-    setSub(sub, opts && opts.openInbox ? { openInbox: true } : undefined);
+    setSub(sub, opts && (opts.openInbox || opts.openSkillShare) ? { openInbox: !!opts.openInbox, openSkillShare: !!opts.openSkillShare } : undefined);
     const mySub = subSeq;
     const stale = () => myOpen !== openSeq || !page || page.hidden;
     try { const r = await ipcRenderer.invoke('hub-pet:get-settings'); myPet = (r && r.settings) || {}; } catch { myPet = myPet || {}; }
@@ -587,6 +588,8 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     if (!same) void load({ cachedOnly: true });
   });
   window.__communityOpenSquare = () => { void open(null, { forceSub: 'square', openInbox: true }); };
+  // 左栏「技能」页的「分享技能」（B15，2026-12-11）：直达 Skill 角的分享面板（脱敏体检后投稿到内源）
+  window.__communityOpenSkillShare = () => { void open(null, { forceSub: 'square', openSkillShare: true }); };
   ipcRenderer.on?.('community:greets', (_e, p) => {
     paintUnread(p && p.unseenCount);
     square?.applyGreets?.(p);

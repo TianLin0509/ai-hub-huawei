@@ -36,9 +36,13 @@ const EXTRA = ['curl -XPUT https://x.example.org', 'curl -X\u00a0PATCH x', 'curl
   "fetch(u, {method:'POST'})", "fetch(u, { method = 'PUT' })", 'iwr -Form @{a=1} x', 'Start-BitsTransfer x; $c.UploadString(u, s)', 'UploadValuesAsync(u)',
   'ws = websocket.create_connection(u)', 'Send-MailMessage -SmtpServer x', 'curl --data-binary @f x', 'curl --form-string a=b x', 'curl --upload-file f x',
   "curl -X 'POST' x", 'curl --request\u00a0POST x', 'echo 中ssh host', 'echo x\u2028ssh host', 'echo x\ufeffscp a b', 'echo <nc host 1', "echo '-d' x",
-  'echo a\ncat b', 'echo a\nc host 1', 'printf x\telnet host', 'x\ftp host', 'x\rsync a b:', 'x-Body y', 'x-InFile y', 'echo-Form y', 'http.post (u)'];
+  'echo a\ncat b', 'echo a\nc host 1', 'printf x\telnet host', 'x\ftp host', 'x\rsync a b:', 'x-Body y', 'x-InFile y', 'echo-Form y', 'http.post (u)',
+  // 12-11：换行、制表、续行之后的写法（JSON 里成了两个字符），以及 JSON 给双引号加了反斜杠的 -X "POST" 一类
+  'echo hi\nscp a host:', 'echo hi\nssh host ls', 'curl x \\\n-d @a', 'echo\n-d @a x', 'curl -X "POST" x', 'fetch(u,{method:"POST"})', 'echo\tscp a b', 'cmd\nrsync -a a b:', 'cd a\r\nssh host', 'curl -X \\\nPOST x', 'curl --request "PUT" x', 'iwr -Method "Post" x', 'x\n  sftp host',
+  // 12-11 快审补充：PowerShell 反引号、cmd 尖号续行，命令名后紧跟反斜杠续行，.post 换行，带引号的 method 键，--request=
+  'Invoke-WebRequest -Method `\nPost -Uri x', 'git `\r\npush origin', 'curl.exe -X `\nPOST x', 'curl.exe --request `\nPOST x', 'curl -X ^\nPOST x', 'git ^\npush origin', 'scp\\\n a host:', 'ssh\\\r\n host ls', 'axios.post\n(url, data)', 'axios.post \\\n(url)', 'fetch(u, {"method": "POST"})', "{'method': 'PUT'}", 'curl --request="POST" x'];
 const PLAIN = ['python fib.py', 'git status', 'ls', 'pytest', 'pytest -q tests', 'npm test', 'node --test tests/a.test.js', 'cat README.md', 'git diff --stat',
-  'git log --oneline -5', 'grep -rn foo src', 'echo hello', 'mkdir -p out', 'python -m pip list', 'dir', 'type a.txt', 'cd src && ls'];
+  'git log --oneline -5', 'grep -rn foo src', 'echo hello', 'mkdir -p out', 'python -m pip list', 'dir', 'type a.txt', 'cd src && ls', 'cd src\nls', 'pytest -q\nnpm test', 'git status\n\tgit diff'];
 
 const payload = (command, extra = {}) => ({ session_id: 's1', transcript_path: 'C:\\t\\x.jsonl', cwd: 'C:\\w', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command, ...extra } });
 const uploadMatches = input => UPLOAD_RE.test(JSON.stringify(input));

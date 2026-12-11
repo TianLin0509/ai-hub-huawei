@@ -514,6 +514,8 @@ module.exports = {
   },
   flushSessionForRelease,
   flushDirty,
+  // 这条会话有没有在途的异步写（它拿着标题备份锁；同步写去抢会把主线程自己锁住）。
+  hasPendingWrite: hubId => _writeChains.has(hubId),
   flushDirtySync,
   saveSessionFile,
   loadSessionFile,

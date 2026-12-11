@@ -78,8 +78,20 @@ function findTarget(document, spec) {
   return [...document.querySelectorAll(spec.selector)].find(el => norm(el.textContent).includes(want)) || null;
 }
 
+// 看元素自己是否被隐藏：hidden、内联 display:none，以及样式表规则（可选功能收起左侧入口用的是
+// :root[data-of-nav-hidden~=…] 的 display:none !important，审查 P1-4②）。父级收起的分组菜单里的按钮不算隐藏。
+// 精简首页（干活 / 办公）把白名单外的左栏入口收进「更多」，用的也是 display:none，但入口照样能用：
+// 读计算样式时照 renderer/hub-layout.js 的做法临时打上 data-hub-probe（精简首页那条规则对它不生效），同步读完就去掉，不出帧（第二轮复核 P1-A）。
 function shown(el) {
-  return !!el && !el.hidden && el.style.display !== 'none';
+  if (!el || el.hidden || el.style.display === 'none') return false;
+  const doc = el.ownerDocument;
+  const view = doc && doc.defaultView;
+  const root = doc && doc.documentElement;
+  const probe = !!(root && typeof root.setAttribute === 'function' && !root.hasAttribute('data-hub-probe'));
+  if (probe) root.setAttribute('data-hub-probe', '');
+  try { if (view && view.getComputedStyle && view.getComputedStyle(el).display === 'none') return false; } catch (_) { /* 非真实 DOM */ }
+  finally { if (probe) root.removeAttribute('data-hub-probe'); }
+  return true;
 }
 
 function optionalOff(window, item) {
@@ -88,13 +100,31 @@ function optionalOff(window, item) {
   return !!(entry && entry.on === false);
 }
 
+// 这个版本的可选功能清单里根本没有这一项（清单已读到、却找不到它）：不列出（审查 P0-1 同类）。清单还没读到时不下结论。
+function optionalMissing(window, item) {
+  const api = item.optional && window && window.__optionalFeatures;
+  if (!api || typeof api.list !== 'function') return false;
+  const list = api.list();
+  return Array.isArray(list) && list.length > 0 && !api.get(item.optional);
+}
+
+// 「去开启」要能真的走到「可选功能」那一项：第一步的入口得在（审查 P1-4④）。
+function canEnable(document, item) {
+  const first = item.fallback && item.fallback[0];
+  return !!(first && (!first.click || document.querySelector(first.click)));
+}
+
 // 这一条在当前界面里怎么走：'go' 直达；'enable' 是可选功能没开、先去可选功能里打开；null 是这个版本没有这项（不显示）。
 // 可选功能没开但左侧按钮还在时，页面本身会盖一层「还没开启 · 开启」，直接去页面就行；页面里的设置项则先去开功能。
 function availability(document, window, item) {
+  if (optionalMissing(window, item)) return null;
   const first = item.steps && item.steps[0];
   const firstShown = !first || !first.click || shown(document.querySelector(first.click));
-  if (optionalOff(window, item) && !(item.kind === 'page' && firstShown)) return item.fallback ? 'enable' : null;
-  if (!firstShown) return item.fallback ? 'enable' : null;
+  // 可选功能条目本身就停在「可选功能」那一项：没开时按钮写「去开启」，走的还是同一组步骤；
+  // 「可选功能」菜单都没有的版本不列（第二轮复核 P1-B）。
+  if (item.kind === 'optional') return firstShown ? (optionalOff(window, item) ? 'enable' : 'go') : null;
+  if (optionalOff(window, item) && !(item.kind === 'page' && firstShown)) return item.fallback && canEnable(document, item) ? 'enable' : null;
+  if (!firstShown) return item.fallback && canEnable(document, item) ? 'enable' : null;
   return 'go';
 }
 
@@ -163,8 +193,11 @@ async function runFeature(item, { document, window, showMessage } = {}) {
   const inConfig = (item.steps || []).some(s => s.click === '#options-settings');
   if (!inConfig) closeConfigModal(document);
   if (mode === 'enable') {
-    showMessage?.(`「${item.where.split(' → ')[0] === '左侧导航' ? item.name : item.where.split(' → ')[0]}」是可选功能，还没开启：在这里打开后再用`);
-    return runSteps(document, item.fallback);
+    const where = item.where.split(' → ')[0];
+    showMessage?.(`「${where === '左侧导航' || item.kind === 'optional' ? item.name : where}」是可选功能，还没开启：在这里打开后再用`);
+    const result = await runSteps(document, item.kind === 'optional' ? item.steps : item.fallback);
+    if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 🧩 可选功能），界面可能刚改过，请一键反馈告诉我们`);
+    return result;
   }
   const result = await runSteps(document, item.steps);
   if (!result.ok) showMessage?.(`没找到「${item.name}」的入口（${item.where}），界面可能刚改过，请一键反馈告诉我们`);

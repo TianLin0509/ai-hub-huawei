@@ -11,7 +11,13 @@ function validateValue(value, schema, name) {
     if (!schema.anyOf.some(s => Object.hasOwn(s, 'const') && s.const === value)) throw new Error('请选择有效答案：' + name);
     return;
   }
-  if (schema.enum && !schema.enum.includes(value)) throw new Error('请选择有效答案：' + name);
+  if (schema.enum !== undefined) {
+    if (!Array.isArray(schema.enum)) throw new Error('无效的提问字段：' + name);
+    if (!schema.enum.includes(value)) throw new Error('请选择有效答案：' + name);
+    // 只写 enum 不写 type 的字段（不规范的外部 MCP 服务器）表单照样画成下拉框；
+    // 命中候选即为有效答案，与 oneOf/anyOf 一样不再按类型分派（Issue #1001）。
+    if (schema.type === undefined) return;
+  }
   switch (schema.type) {
     case 'string':
       if (typeof value !== 'string') throw new Error('请填写文字：' + name);

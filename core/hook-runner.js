@@ -158,10 +158,11 @@ function hookCommand(runner, scriptPath, arg) {
 // 反斜杠写成方括号 [\]：Git Bash 的正则库编译不了 \\（实测返回 2、整条判不出来）；方括号里的反斜杠在 POSIX 与 JS 里都是字面量。
 // 前提：CLI 不把 ASCII 字母、数字、点、连字符写成 \u 转义（各主流 JSON 编码器都不会）。不含单引号（放在 bash 单引号里）。
 const ESC = '[\\\\]u[0-9a-fA-F]{4}'; // 一个 \uXXXX 转义（正则文本是「[两个反斜杠]u…」，方括号里重复的反斜杠仍只匹配一个反斜杠）
+const ESC2 = '[\\\\][bfnrt]'; // JSON 里换行、制表等的两字符转义（12-11：换行后的 scp、-d 曾漏判）
 const UPLOAD_PREFILTER = [
-  `(^|[^a-zA-Z0-9_-]|${ESC})(-[dft]|--(data|form|json))`, // -d -F -T --data* --form* --json（--upload-file 见 upload）
-  `(^|[^a-zA-Z0-9_]|${ESC})(scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)[^a-zA-Z0-9_]`,
-  `(-x|-request)([^a-zA-Z0-9_]|${ESC})*p(ost|ut|atch)`, // -X POST、-XPUT、--request 'PATCH'
+  `(^|[^a-zA-Z0-9_-]|${ESC}|${ESC2})(-[dft]|--(data|form|json))`, // -d -F -T --data* --form* --json（--upload-file 见 upload）
+  `(^|[^a-zA-Z0-9_]|${ESC}|${ESC2})(scp|sftp|rsync|ssh|ftp|tftp|nc|ncat|socat|telnet)[^a-zA-Z0-9_]`,
+  `(-x|-request)([^a-zA-Z0-9_]|${ESC}|${ESC2})*p(ost|ut|atch)`, // -X POST、-XPUT、--request 'PATCH'
   '-body', '-infile', '-form', 'upload', 'method', 'urlopen', '[.]p(ost|ut|atch)', 'push', 'websocket', 'mailmessage',
   '[\\\\]u00[01][0-9a-fA-F]',
 ].join('|');

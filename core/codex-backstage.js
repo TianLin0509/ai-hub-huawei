@@ -175,6 +175,13 @@ class CodexBackstage {
       if (cursor.item < 0) { cursor.turn--; cursor.item = null; continue; }
       this.item(turn.id, turn.items[cursor.item--], turn.status !== 'inProgress', true); loaded++;
     }
+    // Stepping past what is already used up (a fully read turn, older turns with nothing to
+    // show) loads nothing, so "more" only stays when something is really left (Issue #1080).
+    while (cursor.turn >= 0) {
+      const turn = cursor.turns[cursor.turn];
+      if (cursor.item == null ? turn.error || ['failed','interrupted'].includes(turn.status) || (turn.items || []).length > 0 : cursor.item >= 0) break;
+      cursor.turn--; cursor.item = null;
+    }
     return cursor.turn >= 0;
   }
   read(options = {}) {

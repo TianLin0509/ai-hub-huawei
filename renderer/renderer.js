@@ -1264,8 +1264,12 @@ window.__hubSidebarArchive = sidebarArchiveController;
 const sidebarS2On = require('./sidebar-s2.js').isEnabled(localStorage);
 if (sidebarS2On) document.documentElement.dataset.sidebarS2 = '1';
 let sidebarS2Team = null;
+let sidebarBatch = null;   // 多选后的批量删除 / 归档与底部操作条（renderer/sidebar-batch-actions.js，Issue #89）
 const sessionListRenderer = createSessionListRenderer({
   sidebarS2: sidebarS2On,
+  onMultiChange: ids => sidebarBatch?.update(ids),
+  onMultiSync: ids => sidebarBatch?.update(ids),
+  isMultiBusy: () => !!sidebarBatch?.isBusy(),
   openMultiMenu: (ids, x, y, clear) => sidebarS2Team?.openMultiMenu(ids, x, y, clear),
   sidebarFolders: sidebarFoldersController,
   sidebarArchive: sidebarArchiveController,
@@ -11745,8 +11749,32 @@ function sidebarFolderEntityKey(id) {
   if (!session || require('./session-background-tasks').isBackgroundPurpose(session.purpose) || session.meetingId || Object.values(meetings).some(m => m.subSessions?.includes(id)) || window.__teamUi?.leadOf(id, sessions, meetings)) return null;
   return 'session:' + id;
 }
-if (sidebarS2On) sidebarS2Team = require('./sidebar-s2.js').createS2TeamActions({
+// 多选菜单两种布局都有（Ctrl+点击多选，Issue #89）；拖到会话上挂成员只在 S2 下装。
+sidebarBatch = require('./sidebar-batch-actions').createSidebarBatchActions({
+  document, ipcRenderer, getSessions: () => sessions, getMeetings: () => meetings,
+  folderEntityKey: sidebarFolderEntityKey, sidebarArchive: sidebarArchiveController, listEl: sessionListEl,
+  getSelected: () => sessionListRenderer.selectedIds(),
+  selectMany: ids => sessionListRenderer.selectMany(ids),
+  clearSelection: () => sessionListRenderer.clearSelection(),
+  dropSelection: ids => sessionListRenderer.dropSelection(ids),
+  // 与右键「永久删除」、换场景收起空会话相同的善后：主进程按进程结束发来的 session-closed 会把它标成「进程已退出」留在左侧，这里一并清掉。
+  afterDeleted: sid => {
+    require('./card-edit-resend').clearStoppedTurns(localStorage, sid);
+    releaseClosedSessionView(sid);
+    finishClosedSession(sid);
+    schedulePersist();
+  },
+  afterChange: () => renderSessionList(),
+  confirm: (message, options) => require('./ui-feedback').confirmHubAction(message, { document, ...options }),
+  notify: (message, level, actions = []) => require('./ui-feedback').showHubNotice({ document, key: 'sidebar-batch', level: level || 'info', text: message, timeoutMs: 15000, actions }),
+  openTrash: () => require('./meeting-trash-panel').open({ document, ipcRenderer }),
+  isBackground: s => require('./session-background-tasks').isBackgroundPurpose(s?.purpose),
+});
+sidebarBatch.mountBar(sessionListEl);
+sidebarS2Team = require('./sidebar-s2.js').createS2TeamActions({
   document, ipcRenderer, getSessions: () => sessions,
+  extraItems: ids => sidebarBatch.menuItems(ids),
+  dragHint: sidebarS2On,
   notify: (message, level) => showToast(message, level || 'info'),
   confirm: (message, options) => require('./ui-feedback').confirmHubAction(message, { document, ...options }),
   openLauncher: () => launchCenter.open('session', { kind: 'codeagent' }),
@@ -11757,7 +11785,7 @@ require('./sidebar-folder-drag').attachSidebarFolderDrag({
   listEl: sessionListEl, sidebarFolders: sidebarFoldersController, folderEntityKey: sidebarFolderEntityKey,
   notify: message => showToast(message, 'error'),
   // S2：拖到某个 CodeAgent 会话上 = 挂到它下面当成员（先确认）。
-  sessionDrop: sidebarS2Team ? { canDrop: sidebarS2Team.canDrop, drop: sidebarS2Team.drop } : null,
+  sessionDrop: sidebarS2On && sidebarS2Team ? { canDrop: sidebarS2Team.canDrop, drop: sidebarS2Team.drop } : null,
 });
 // 定时发送（Issue #18 #27）：右键「定时发送…」和设置菜单「⏰ 定时发送任务」共用一个对话框。
 const scheduledPromptsUi = require('./scheduled-prompts-ui').createScheduledPromptsUi({ document, ipcRenderer,
@@ -11771,6 +11799,8 @@ document.getElementById('options-scheduled-prompts')?.addEventListener('click', 
 const sessionContextMenu = createSessionContextMenuController({
   document,
   window,
+  // 删掉一个会话后的界面收尾：与 session-closed 同一套（正看着的会话被删回主页，视图与缓存一并释放）。
+  afterSessionDeleted: sid => { releaseClosedSessionView(sid); finishClosedSession(sid); schedulePersist(); },
   contextMenuEl,
   openSchedule: target => { void scheduledPromptsUi.open({ target, tab: 'new' }); },
   requestRename: requestSessionRename,
@@ -12805,6 +12835,15 @@ function releaseClosedSessionView(sessionId) {
   if (_channelWarmupGate) _channelWarmupGate.drop(sessionId);
 }
 
+// 从「最近删除」恢复的会话（主进程 meeting-trash:restore 推来，Issue #89）：按启动时同一套规则变回休眠会话，侧栏立刻出现。
+ipcRenderer.on('session-restored', (_e, { session: meta } = {}) => {
+  const sid = meta?.hubId || meta?.id;
+  if (!sid || sessions.has(sid)) return;
+  sessions.set(sid, dormantSessionFromMeta({ ...meta, hubId: sid }).session);
+  renderSessionList();
+  schedulePersist();
+});
+
 ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
   releaseClosedSessionView(sessionId);
   const closing = sessions.get(sessionId);
@@ -13735,6 +13774,138 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
   refit: () => { refitActiveTerminalFromPreview(); sessionSplit.secondary()?.resize(); },
   onError: message => showToast(`全屏切换失败：${message}`, 'error'),
 });
+// 上次存盘的会话记录 → 侧栏里的休眠会话（启动时逐条水合；从「最近删除」恢复的会话也走这里，Issue #89）。
+// 返回 { session, healed }：healed 表示修正过历史遗留的错误模型字段。
+function dormantSessionFromMeta(meta) {
+  let healed = false;
+  let resolvedModel = meta.currentModel || null;
+  const safePersistedModel = sessionModelId(meta);
+  if (safePersistedModel && (!resolvedModel || resolvedModel.id !== safePersistedModel)) {
+    const option = modelOptionsFor(meta.kind || 'claude').find(item => item.id === safePersistedModel);
+    resolvedModel = { id: safePersistedModel, displayName: option ? option.label : safePersistedModel };
+    meta.currentModel = resolvedModel;
+    healed = true;
+  }
+  const codeAgentModels = require('../core/codeagent-models');
+  if (codeAgentModels.isCodeAgentSession(meta)) {
+    // CodeAgent 不拿清单第一项顶（DS 号的会话会被标成 GLM，2026-10-18 用户反馈 v2.1.11）：上一轮实际模型，没有就占位。
+    resolvedModel = codeAgentModels.dormantDisplayModel({ ...meta, currentModel: resolvedModel });
+  } else if (!resolvedModel || !resolvedModel.id) {
+    const opts = modelOptionsFor(meta.kind || 'claude');
+    if (opts.length > 0) {
+      resolvedModel = { id: opts[0].id, displayName: opts[0].label };
+    }
+  }
+  const session = {
+    id: meta.hubId,
+    kind: meta.kind || 'claude',
+    title: normalizeLegacyBranchSessionTitle(meta.title) || 'Claude', titleRevision: Number(meta.titleRevision) || 0,
+    status: 'dormant',
+    lastMessageTime: meta.lastMessageTime || Date.now(),
+    lastOutputPreview: meta.lastOutputPreview || '',
+    unreadCount: meta.unreadCount || 0,
+    suspendedAt: meta.suspendedAt || null,
+    suspendReason: meta.suspendReason || null,
+    connectionIssue: meta.connectionIssue && typeof meta.connectionIssue === 'object'
+      ? { ...meta.connectionIssue }
+      : null,
+    _connectionIssueAck: meta._connectionIssueAck && typeof meta._connectionIssueAck === 'object'
+      ? { ...meta._connectionIssueAck }
+      : null,
+    createdAt: meta.lastMessageTime || Date.now(),
+    cwd: meta.cwd || null,
+    cwdFellBackFrom: meta.cwdFellBackFrom || null,
+    memoryLinkWarning: meta.memoryLinkWarning || null,
+    workspaceLabel: meta.workspaceLabel || null,
+    pinned: !!meta.pinned,
+    bottomed: !!meta.bottomed && !meta.pinned,
+    ccSessionId: meta.ccSessionId || null,
+    ...(meta.runtimeBackend === 'claude-stream-json' ? { nativeConfig: meta.nativeConfig } : {}),
+    transcriptPath: meta.transcriptPath || null,
+    meetingId: meta.meetingId || null,
+    ...require('../core/session-model-pin').modelPinFields(meta),
+    currentModel: resolvedModel,
+    ...(typeof meta.codeagentModelPick === 'boolean' ? { codeagentModelPick: meta.codeagentModelPick } : {}),
+    ...(meta.codeagentActualModel ? { codeagentActualModel: meta.codeagentActualModel } : {}),
+    ...(meta.codeagentRequestedModel ? { codeagentRequestedModel: meta.codeagentRequestedModel } : {}),
+    ...(meta.codeagentLaunchModel ? { codeagentLaunchModel: meta.codeagentLaunchModel } : {}),
+    ...(meta.codeagentRouteModel ? { codeagentRouteModel: meta.codeagentRouteModel } : {}),
+    ...(meta.codeagentForkSourceSessionId ? { codeagentForkSourceSessionId: meta.codeagentForkSourceSessionId } : {}),
+    ...(meta.codeagentPrefixFork ? { codeagentPrefixFork: meta.codeagentPrefixFork } : {}),
+    ...(meta.codeagentConfigDir ? { codeagentConfigDir: meta.codeagentConfigDir } : {}),
+    ...(meta.codeagentRunMode ? { codeagentRunMode: meta.codeagentRunMode } : {}),
+    ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
+    ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+    ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+    ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
+    ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
+    ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),
+    ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),
+    ...(meta.codeagentPoolAccount ? { codeagentPoolAccount: meta.codeagentPoolAccount, codeagentPoolLabel: meta.codeagentPoolLabel || '' } : {}),
+    ...(meta.companyRoute ? { companyRoute: meta.companyRoute } : {}),
+    ...(meta.companyUpstream ? { companyUpstream: meta.companyUpstream } : {}),
+    ...(meta.companyGatewayId ? { companyGatewayId: meta.companyGatewayId } : {}),
+    ...require('../core/cli-api-profiles').metadata(meta),
+    ...(meta.companyProxyAccount ? { companyProxyAccount: meta.companyProxyAccount, companyProxyLabel: meta.companyProxyLabel || '' } : {}),
+    effort: meta.effort || null,
+    contextPct: typeof meta.contextPct === 'number' ? meta.contextPct : null,
+    contextUsed: typeof meta.contextUsed === 'number' ? meta.contextUsed : null,
+    sessionUsage: meta.sessionUsage || null,
+    contextMax: typeof meta.contextMax === 'number' ? meta.contextMax : null,
+    contextEffectiveMax: typeof meta.contextEffectiveMax === 'number' ? meta.contextEffectiveMax : null,
+    contextEffectiveObservedAt: typeof meta.contextEffectiveObservedAt === 'number'
+      ? meta.contextEffectiveObservedAt
+      : null,
+    runStartedAt: null,
+    lastCompletedAt: typeof meta.lastCompletedAt === 'number' ? meta.lastCompletedAt : null,
+    lastRunStartedAt: typeof meta.lastRunStartedAt === 'number' ? meta.lastRunStartedAt : null,
+    lastRunDurationMs: typeof meta.lastRunDurationMs === 'number' ? meta.lastRunDurationMs : null,
+    recentArtifacts: Array.isArray(meta.recentArtifacts) ? meta.recentArtifacts.slice(-8) : [],
+    userRenamed: !!meta.userRenamed,
+    autoTitleGenerated: !meta.branchAutoTitlePending
+      && (!!meta.autoTitleGenerated || isStableSessionTitle(meta.title, meta.kind)),
+    branchSourceSessionId: meta.branchSourceSessionId || null,
+    branchIndex: Number.isInteger(Number(meta.branchIndex)) && Number(meta.branchIndex) > 0
+      ? Number(meta.branchIndex)
+      : null,
+    branchAutoTitlePending: !!meta.branchAutoTitlePending,
+    // T10: preserve resume-meta for precise resume (codex/gemini)
+    codexSid: meta.codexSid || null,
+    acpSid:meta.acpSid || null,acpProfileId:meta.acpProfileId || null,acpCapabilities:meta.acpCapabilities || null,
+    runtimeBackend: meta.runtimeBackend || null,
+    nativeRuntime: require('../core/native-agent-runtime.js').persistNativeRuntime(meta),
+    codexApprovalPolicy: meta.codexApprovalPolicy || null,
+    codexSandbox: meta.codexSandbox || null,
+    codexSessionsRoot: meta.codexSessionsRoot || null,
+    codexAllowMtimeFallback: !!meta.codexAllowMtimeFallback,
+    codexProfile: meta.codexProfile || null,
+    ...claudeSessionAccountMeta(meta),
+    codexProfileLabel: meta.codexProfileLabel || null,
+    codexAccountPinned: meta.codexAccountPinned === true,
+    codexAutoSwitch: meta.codexAutoSwitch === true,
+    codexAuthGeneration: meta.codexAuthGeneration || 0,
+    mcpProfile: meta.mcpProfile || null,
+    permissionMode: meta.permissionMode || null,
+    fastMode: typeof meta.fastMode === 'boolean' ? meta.fastMode : null,
+    codexSpeedTier: meta.codexSpeedTier || null,
+    geminiChatId: meta.geminiChatId || null,
+    geminiProjectHash: meta.geminiProjectHash || null,
+    geminiProjectRoot: meta.geminiProjectRoot || null,
+    antigravityProfile: meta.antigravityProfile || undefined,
+    antigravityProfileLabel: meta.antigravityProfileLabel || undefined,
+    kimiSid: meta.kimiSid || null,
+    kimiSessionDir: meta.kimiSessionDir || null,
+    purpose: meta.purpose || null,
+    ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
+    ...(meta.meetingId && meta.groupChatMember === true ? { groupChatMember: true } : {}),
+    ...(meta.cardRunMode === 'card' ? { cardRunMode: 'card', ...(meta.cardScope ? { cardScope: meta.cardScope } : {}), ...(meta.cardFallback === true ? { cardFallback: true } : {}) } : {}),
+    researchSessionId: meta.researchSessionId || null,
+    hiddenFromSidebar: !!meta.hiddenFromSidebar,
+    completionNotificationEnabled: meta.completionNotificationEnabled === true,
+  };
+  return { session, healed };
+}
+
 (async () => {
   traceRendererStartup('init ipc start');
   const [existing, persisted, dormantMeetings] = await Promise.all([
@@ -13765,131 +13936,9 @@ sessionImmersive = require('./session-immersive').createSessionImmersiveControll
       // currentModel 大量为 null（main.js:2694 RESUME_META_FIELDS 字段名拼错导致
       // 一旦写入 null 就永久污染，已在同次提交修）。这里给老污染数据按 kind 推断
       // 一个合理默认（model-options.js 清单首项），避免唤醒时 spawn 用最离谱的默认。
-      let resolvedModel = meta.currentModel || null;
-      const safePersistedModel = sessionModelId(meta);
-      if (safePersistedModel && (!resolvedModel || resolvedModel.id !== safePersistedModel)) {
-        const option = modelOptionsFor(meta.kind || 'claude').find(item => item.id === safePersistedModel);
-        resolvedModel = { id: safePersistedModel, displayName: option ? option.label : safePersistedModel };
-        meta.currentModel = resolvedModel;
-        healedUnsafeSessionModels += 1;
-      }
-      const codeAgentModels = require('../core/codeagent-models');
-      if (codeAgentModels.isCodeAgentSession(meta)) {
-        // CodeAgent 不拿清单第一项顶（DS 号的会话会被标成 GLM，2026-10-18 用户反馈 v2.1.11）：上一轮实际模型，没有就占位。
-        resolvedModel = codeAgentModels.dormantDisplayModel({ ...meta, currentModel: resolvedModel });
-      } else if (!resolvedModel || !resolvedModel.id) {
-        const opts = modelOptionsFor(meta.kind || 'claude');
-        if (opts.length > 0) {
-          resolvedModel = { id: opts[0].id, displayName: opts[0].label };
-        }
-      }
-      sessions.set(meta.hubId, {
-        id: meta.hubId,
-        kind: meta.kind || 'claude',
-        title: normalizeLegacyBranchSessionTitle(meta.title) || 'Claude', titleRevision: Number(meta.titleRevision) || 0,
-        status: 'dormant',
-        lastMessageTime: meta.lastMessageTime || Date.now(),
-        lastOutputPreview: meta.lastOutputPreview || '',
-        unreadCount: meta.unreadCount || 0,
-        suspendedAt: meta.suspendedAt || null,
-        suspendReason: meta.suspendReason || null,
-        connectionIssue: meta.connectionIssue && typeof meta.connectionIssue === 'object'
-          ? { ...meta.connectionIssue }
-          : null,
-        _connectionIssueAck: meta._connectionIssueAck && typeof meta._connectionIssueAck === 'object'
-          ? { ...meta._connectionIssueAck }
-          : null,
-        createdAt: meta.lastMessageTime || Date.now(),
-        cwd: meta.cwd || null,
-        cwdFellBackFrom: meta.cwdFellBackFrom || null,
-        memoryLinkWarning: meta.memoryLinkWarning || null,
-        workspaceLabel: meta.workspaceLabel || null,
-        pinned: !!meta.pinned,
-        bottomed: !!meta.bottomed && !meta.pinned,
-        ccSessionId: meta.ccSessionId || null,
-        ...(meta.runtimeBackend === 'claude-stream-json' ? { nativeConfig: meta.nativeConfig } : {}),
-        transcriptPath: meta.transcriptPath || null,
-        meetingId: meta.meetingId || null,
-        ...require('../core/session-model-pin').modelPinFields(meta),
-        currentModel: resolvedModel,
-        ...(typeof meta.codeagentModelPick === 'boolean' ? { codeagentModelPick: meta.codeagentModelPick } : {}),
-        ...(meta.codeagentActualModel ? { codeagentActualModel: meta.codeagentActualModel } : {}),
-        ...(meta.codeagentRequestedModel ? { codeagentRequestedModel: meta.codeagentRequestedModel } : {}),
-        ...(meta.codeagentLaunchModel ? { codeagentLaunchModel: meta.codeagentLaunchModel } : {}),
-        ...(meta.codeagentRouteModel ? { codeagentRouteModel: meta.codeagentRouteModel } : {}),
-        ...(meta.codeagentForkSourceSessionId ? { codeagentForkSourceSessionId: meta.codeagentForkSourceSessionId } : {}),
-        ...(meta.codeagentPrefixFork ? { codeagentPrefixFork: meta.codeagentPrefixFork } : {}),
-        ...(meta.codeagentConfigDir ? { codeagentConfigDir: meta.codeagentConfigDir } : {}),
-        ...(meta.codeagentRunMode ? { codeagentRunMode: meta.codeagentRunMode } : {}),
-        ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
-        ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
-        ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
-        ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
-        ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
-        ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),
-        ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),
-        ...(meta.codeagentPoolAccount ? { codeagentPoolAccount: meta.codeagentPoolAccount, codeagentPoolLabel: meta.codeagentPoolLabel || '' } : {}),
-        ...(meta.companyRoute ? { companyRoute: meta.companyRoute } : {}),
-        ...(meta.companyUpstream ? { companyUpstream: meta.companyUpstream } : {}),
-        ...(meta.companyGatewayId ? { companyGatewayId: meta.companyGatewayId } : {}),
-        ...require('../core/cli-api-profiles').metadata(meta),
-        ...(meta.companyProxyAccount ? { companyProxyAccount: meta.companyProxyAccount, companyProxyLabel: meta.companyProxyLabel || '' } : {}),
-        effort: meta.effort || null,
-        contextPct: typeof meta.contextPct === 'number' ? meta.contextPct : null,
-        contextUsed: typeof meta.contextUsed === 'number' ? meta.contextUsed : null,
-        sessionUsage: meta.sessionUsage || null,
-        contextMax: typeof meta.contextMax === 'number' ? meta.contextMax : null,
-        contextEffectiveMax: typeof meta.contextEffectiveMax === 'number' ? meta.contextEffectiveMax : null,
-        contextEffectiveObservedAt: typeof meta.contextEffectiveObservedAt === 'number'
-          ? meta.contextEffectiveObservedAt
-          : null,
-        runStartedAt: null,
-        lastCompletedAt: typeof meta.lastCompletedAt === 'number' ? meta.lastCompletedAt : null,
-        lastRunStartedAt: typeof meta.lastRunStartedAt === 'number' ? meta.lastRunStartedAt : null,
-        lastRunDurationMs: typeof meta.lastRunDurationMs === 'number' ? meta.lastRunDurationMs : null,
-        recentArtifacts: Array.isArray(meta.recentArtifacts) ? meta.recentArtifacts.slice(-8) : [],
-        userRenamed: !!meta.userRenamed,
-        autoTitleGenerated: !meta.branchAutoTitlePending
-          && (!!meta.autoTitleGenerated || isStableSessionTitle(meta.title, meta.kind)),
-        branchSourceSessionId: meta.branchSourceSessionId || null,
-        branchIndex: Number.isInteger(Number(meta.branchIndex)) && Number(meta.branchIndex) > 0
-          ? Number(meta.branchIndex)
-          : null,
-        branchAutoTitlePending: !!meta.branchAutoTitlePending,
-        // T10: preserve resume-meta for precise resume (codex/gemini)
-        codexSid: meta.codexSid || null,
-        acpSid:meta.acpSid || null,acpProfileId:meta.acpProfileId || null,acpCapabilities:meta.acpCapabilities || null,
-        runtimeBackend: meta.runtimeBackend || null,
-        nativeRuntime: require('../core/native-agent-runtime.js').persistNativeRuntime(meta),
-        codexApprovalPolicy: meta.codexApprovalPolicy || null,
-        codexSandbox: meta.codexSandbox || null,
-        codexSessionsRoot: meta.codexSessionsRoot || null,
-        codexAllowMtimeFallback: !!meta.codexAllowMtimeFallback,
-        codexProfile: meta.codexProfile || null,
-        ...claudeSessionAccountMeta(meta),
-        codexProfileLabel: meta.codexProfileLabel || null,
-        codexAccountPinned: meta.codexAccountPinned === true,
-        codexAutoSwitch: meta.codexAutoSwitch === true,
-        codexAuthGeneration: meta.codexAuthGeneration || 0,
-        mcpProfile: meta.mcpProfile || null,
-        permissionMode: meta.permissionMode || null,
-        fastMode: typeof meta.fastMode === 'boolean' ? meta.fastMode : null,
-        codexSpeedTier: meta.codexSpeedTier || null,
-        geminiChatId: meta.geminiChatId || null,
-        geminiProjectHash: meta.geminiProjectHash || null,
-        geminiProjectRoot: meta.geminiProjectRoot || null,
-        antigravityProfile: meta.antigravityProfile || undefined,
-        antigravityProfileLabel: meta.antigravityProfileLabel || undefined,
-        kimiSid: meta.kimiSid || null,
-        kimiSessionDir: meta.kimiSessionDir || null,
-        purpose: meta.purpose || null,
-        ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
-        ...(meta.meetingId && meta.groupChatMember === true ? { groupChatMember: true } : {}),
-        ...(meta.cardRunMode === 'card' ? { cardRunMode: 'card', ...(meta.cardScope ? { cardScope: meta.cardScope } : {}), ...(meta.cardFallback === true ? { cardFallback: true } : {}) } : {}),
-        researchSessionId: meta.researchSessionId || null,
-        hiddenFromSidebar: !!meta.hiddenFromSidebar,
-        completionNotificationEnabled: meta.completionNotificationEnabled === true,
-      });
+      const hydrated = dormantSessionFromMeta(meta);
+      if (hydrated.healed) healedUnsafeSessionModels += 1;
+      sessions.set(meta.hubId, hydrated.session);
     }
   }
 

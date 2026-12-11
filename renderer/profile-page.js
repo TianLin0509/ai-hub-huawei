@@ -246,7 +246,8 @@ function createProfilePage({ document, window, ipcRenderer, closeOtherPanels = (
     btn.type = 'button'; btn.className = 'btn-profile-entry'; btn.id = 'btn-profile'; btn.setAttribute('aria-label', '个人');
     btn.innerHTML = '<span class="pf-entry-avatar" data-slot="avatar"></span><span class="pf-entry-name" data-slot="name">个人</span><span class="pf-entry-lv" data-slot="lv"></span>';
     anchor.before(btn);
-    btn.addEventListener('click', () => { if (page && !page.hidden) close(); else void open(); });
+    // 功能大全 / Ctrl+K 的「去试试」是模拟点击（isTrusted=false）：页面已开着时只留着，不关（2026-12-11 审查 P1-8）。
+    btn.addEventListener('click', event => { if (page && !page.hidden) { if (event.isTrusted !== false) close(); } else void open(); });
     return btn;
   }
   function paintEntry(brief) {

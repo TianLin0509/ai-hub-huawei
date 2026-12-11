@@ -9,9 +9,10 @@ function westernByte(char) {
   const index = WESTERN.indexOf(char);
   return index < 0 ? null : index + 128;
 }
+// CP1252 把 0x80-0x9F 里 11 个字节映射到通用标点区以外的字母（ˆ˜™ŒœŠšŸŽžƒ），门禁与特征也要认（#1067）。
 const chineseCount = text => (text.match(/[\u3400-\u9fff]/g) || []).length;
 function recoverRun(run) {
-  if (run.length < 12 || !/[\u0080-\u00ff\u2010-\u203f\u20ac]/.test(run)) return run;
+  if (run.length < 12 || !/[\u0080-\u00ff\u2010-\u203f\u20ac\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2122]/.test(run)) return run;
   const bytes = Uint8Array.from(Array.from(run,westernByte));
   for (const encoding of ['utf-8','gbk']) {
     let restored;
@@ -20,7 +21,7 @@ function recoverRun(run) {
     // High confidence only. Accented names, math, code, and short snippets
     // remain unchanged. The user must still review any proposed restoration.
     const punctuation = (run.match(/£[¬º¡¿»«]|¡[£¢°±]/g) || []).length;
-    const utf8Markers = (run.match(/[äåæçèé][\u0080-\u00bf\u2010-\u203f\u20ac]/g) || []).length;
+    const utf8Markers = (run.match(/[äåæçèé][\u0080-\u00bf\u2010-\u203f\u20ac\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2122]/g) || []).length;
     if (chineseCount(restored) >= 6 && (encoding === 'gbk' ? punctuation >= 2 : utf8Markers >= 3)) return restored;
   }
   return run;

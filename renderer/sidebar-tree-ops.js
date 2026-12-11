@@ -175,7 +175,8 @@ function mountSidebarTree(win) {
   // ① 多选：在侧栏自己的导航（冒泡阶段按下即捕获指针）之前截住带 Ctrl / Shift 的点击；进不了树的行放行。
   const modified = e => e.button === 0 && (e.ctrlKey || e.metaKey || e.shiftKey);
   listEl.addEventListener('pointerdown', e => {
-    // S2 会话栏有自己的 Ctrl 多选（renderer/sidebar-s2.js，行带 s2-row）：交给它，树操作从它的多选取所选。
+    // 会话栏多选（renderer/sidebar-s2.js，S2 与原版布局都装）管着时交给它，树操作从它的多选取所选（审查 P0-4：不再两套多选打架）。
+    if (listEl.dataset.multiOwner === 's2') return;
     const row = modified(e) && rowOf(e.target) && !rowOf(e.target).classList.contains('s2-row') && rowOf(e.target);
     if (row) {
       const id = row.dataset.sessionId;
@@ -188,7 +189,7 @@ function mountSidebarTree(win) {
     // 普通单击：照常打开会话，并清掉多选。
     if (e.button === 0 && ops.picked.size && rowOf(e.target)) { ops.clear(); paint(); }
   }, true);
-  for (const type of ['click', 'mousedown', 'mouseup']) listEl.addEventListener(type, e => { const row = modified(e) && rowOf(e.target); if (row && !row.classList.contains('s2-row') && treeable(row.dataset.sessionId)) { e.preventDefault(); e.stopPropagation(); } }, true);
+  for (const type of ['click', 'mousedown', 'mouseup']) listEl.addEventListener(type, e => { if (listEl.dataset.multiOwner === 's2') return; const row = modified(e) && rowOf(e.target); if (row && !row.classList.contains('s2-row') && treeable(row.dataset.sessionId)) { e.preventDefault(); e.stopPropagation(); } }, true);
   // Esc：先关就地小面板（焦点不一定在面板里），再按一次清空多选。
   doc.addEventListener('keydown', e => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;

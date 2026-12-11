@@ -211,7 +211,8 @@ function registerHubRestartIpc(ipcMain, deps) {
   });
   ipcMain.handle('hub-restart:retry',async (_e,id) => {
     const plan=service.plan, row=plan?.sessions.find(s=>s.id===id);
-    if (service.busy || !row || row.status!=='error') return {ok:false,message:'仅能重试尚未发送的恢复失败项；待核对项请先查看原会话'};
+    if (service.busy) return {ok:false,message:'正在恢复其它会话，等它结束后再重试'};
+    if (!row || row.status!=='error') return {ok:false,message:'仅能重试尚未发送的恢复失败项；待核对项请先查看原会话'};
     row.status='pending';plan.phase='restoring';service.save();
     for(const group of plan.groups)if(group.sessionIds.includes(row.id) && group.status==='waiting' && group.message==='有成员恢复失败或待核对，保留群聊阶段')group.status='pending';
     service.save();

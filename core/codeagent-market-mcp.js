@@ -100,6 +100,13 @@ function mergeDisabledArg(args, names) {
   return args;
 }
 
+// 卡片会话共用的 serve 启动时要禁用的 MCP（任务 D，2026-12-11；纯函数）：只取资源页关掉的（loadSettings(...).disabled，与终端分支同一来源）。
+// 不按 MCP 档位禁用：启动中心对 CodeAgent 没有档位选项，会话记录里的 mcpProfile 不是用户的选择（负责人 2026-12-11 裁定）。
+// 名字按 validName 过滤、不许以 - 开头（免得被当成选项）、去重排序；资源页没关任何 → 空表：serve 启动命令与原来逐字一致。
+function serveDisabledMcp(names) {
+  return [...new Set((Array.isArray(names) ? names : []).filter(name => validName(name) && !name.startsWith('-')))].sort();
+}
+
 // 资源页：给目录行标上 Hub 开关状态（只看来自 AI 市场的 MCP）。
 // toggle：{ supported, reason }，旧版 CodeAgent 或设置读不了时开关置灰并写明原因。
 function decorateCatalogRows(rows, hubDataDir, { flagSupported = null, ...options } = {}) {
@@ -112,4 +119,4 @@ function decorateCatalogRows(rows, hubDataDir, { flagSupported = null, ...option
 }
 
 module.exports = { REGISTRY_FILE, SETTINGS_FILE, validName, readMarketMcpRegistry, loadSettings, setMarketMcpEnabled,
-  disableFlagSupport, launchNotice, mergeDisabledArg, decorateCatalogRows };
+  disableFlagSupport, launchNotice, mergeDisabledArg, decorateCatalogRows, serveDisabledMcp };

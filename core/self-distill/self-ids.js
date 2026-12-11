@@ -134,6 +134,8 @@ function shapeLine(rows, ids) { const s = shapeCounter(); for (const r of rows) 
 // 私聊非对方发言统计（Issue #529，2026-12-08；r3 按审查只做诊断）：私聊会话号就是对方账号（data.conversations：target_account），
 // 私聊里「不是对方、发了文字」的账号做脱敏统计，写进 0 条时的诊断行（只给形状、是否与本人同号），不含原值。
 // 只做诊断，不参与认本人：转发原文的作者、同号不同前缀的同事、共享电脑换号后的前一个人都可能出现在这里，拿它认本人会违反「宁可认不出」。
+// E3（#529 复发，2026-12-10）：仍不自动认；candidates() 把覆盖私聊最多的几个账号（工号形状、≥2 个私聊）连同 2 句本机样本交给界面，
+// 由本人点「是我」确认后才写进本人额外账号。样本只在内存、只给本机界面，不写审计和日志。
 // 卡片、文件、图片等非文字消息不计；与任一私聊对方是同一账号（含写法互认）的不计。
 const NON_TEXT = /^\[(?:卡片|文件|图片|语音|非文字消息)\]/;
 function privateSenders({ cap = 2000 } = {}) {
@@ -148,8 +150,18 @@ function privateSenders({ cap = 2000 } = {}) {
       if (!valid(a) || !text || NON_TEXT.test(text) || (ct && !/TEXT/i.test(String(ct)))) return;
       const k = clean(a);
       let e = by.get(k);
-      if (!e) { if (by.size >= cap) return; e = { raw: String(a).trim(), convs: new Set() }; by.set(k, e); }
+      if (!e) { if (by.size >= cap) return; e = { raw: String(a).trim(), convs: new Set(), samples: [] }; by.set(k, e); }
       e.convs.add(peer);
+      if (e.samples.length < 2 && text.length >= 2 && !e.samples.includes(text.slice(0, 40))) e.samples.push(text.slice(0, 40));
+    },
+    total: () => peers.length,
+    // 候选：不是任何私聊的对方、工号形状（一个字母可有可无 + 8 位数字，能写进「本人额外账号」）、见于 ≥2 个私聊，按覆盖私聊数排，最多 3 个。
+    candidates(ids) {
+      const isPeer = a => peers.some(p => WA.same(a, p) || sameAccount(a, p));
+      const mine = a => !!ids && isSelf(a, ids);
+      return [...by.values()].filter(e => /^[A-Za-z]?\d{8}$/.test(e.raw) && e.convs.size >= 2 && !isPeer(e.raw) && !mine(e.raw))
+        .sort((x, y) => y.convs.size - x.convs.size).slice(0, 3)
+        .map(e => ({ account: e.raw, convs: e.convs.size, samples: e.samples.slice() }));
     },
     line(ids) {
       const isPeer = a => peers.some(p => WA.same(a, p) || sameAccount(a, p));

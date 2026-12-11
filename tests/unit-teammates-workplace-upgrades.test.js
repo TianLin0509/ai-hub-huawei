@@ -265,7 +265,8 @@ test('职场氛围打磨与公司内部 Skill 角关键约束校验', () => {
   assert.ok(sqSrc.includes('去团队问 TA 的分身'), '广场应支持队友直达团队分身');
   assert.ok(!sqSrc.includes('💡 灵感'), '广场应使用「🧰 Skill 角」而非「💡 灵感」');
   assert.ok(!sqSrc.includes('BUILTIN_ITEMS'), '广场 Skill 角不应直接展示占位假模板');
-  assert.ok(sqSrc.includes('skill-plaza:list'), '广场 Skill 角应默认连通 AgentCenter 与员工助手');
+  // 2026-12-11 B15：取数改走与左栏「技能」页共用的 renderer/skill-catalog.js（里面读 skill-plaza:list）
+  assert.ok(/skill-catalog/.test(sqSrc) && fs.readFileSync(path.join(__dirname, '..', 'renderer', 'skill-catalog.js'), 'utf8').includes('skill-plaza:list'), '广场 Skill 角应默认连通 AgentCenter 与员工助手');
 
   // AgentCenter 市场解析应透传热度/点赞/推荐标记，同时对无热度字段保持向后兼容
   const parsed = parseMarketplace({

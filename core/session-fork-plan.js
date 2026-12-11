@@ -85,7 +85,8 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
   if (source.codexSandbox) opts.sandbox = source.codexSandbox;
   // 同理：MCP 档位和 fast 开关也要跟着分支走，否则从 Lean/关 fast 的会话
   // 拉出来的分支会被悄悄拉回 Full / 开 fast。
-  if (source.mcpProfile) opts.mcpProfile = source.mcpProfile;
+  const carriedMcp = require('./claude-mcp-profile.js').carriedMcpProfile(source.kind, source); // C16 r2：旧版误落盘的 CodeAgent none 不传给分支
+  if (carriedMcp) opts.mcpProfile = carriedMcp;
   // 分支（含 CodeAgent 截断分支）沿用源会话的权限模式，不悄悄变回完全放开。
   // 分支到群聊的成员没人盯终端，不带（createSession 对群聊成员也会再去掉一次）。
   if (source.permissionMode && source.autonomous !== true && !meeting) opts.permissionMode = source.permissionMode;

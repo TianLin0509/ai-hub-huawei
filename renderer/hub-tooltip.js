@@ -49,7 +49,9 @@ function placement(rect, card, view, prefer = '') {
     right: rect.right + gap + card.width <= view.width,
     left: rect.left - gap - card.width >= 0,
   };
+  // prefer='right'（设置菜单这类居中竖排列表）：放右边、放不下翻左边，不压住下面的项（2026-12-11 功能大全审查 P1-3）。
   const order = prefer === 'top' ? ['top', 'bottom', 'right', 'left']
+    : prefer === 'right' ? ['right', 'left', 'bottom', 'top']
     : rect.right > view.width * 0.72 ? ['left', 'bottom', 'top', 'right']
     : rect.left < view.width * 0.22 && rect.width < view.width * 0.3 ? ['right', 'bottom', 'top', 'left']
       : ['bottom', 'top', 'right', 'left'];

@@ -471,14 +471,14 @@ function createTeamService(deps) {
   function teamOfFormerMember(sid) {
     const best = latestDismissed(sid);
     // 最近一次是被移走或移到顶层：它已不归原队，不当原队成员（不回原上级、不报「负责人让你离队了」）。
-    return best && !['detached', 'moved'].includes(best.member.dismissReason) ? best : null;
+    return best && !TeamTree.LEFT_REASONS.includes(best.member.dismissReason) ? best : null;
   }
   // 离队会话的防繁殖层数：被移走或移到顶层的按树上现位置；交卷或被负责人请离的按原位置（原上级层数 + 1）；
   // 从没进过树返回 null（调用方按谱系算）。
   function leftDepthOf(sid) {
     const last = latestDismissed(sid);
     if (!last) return null;
-    if (['moved', 'detached'].includes(last.member.dismissReason)) return tree.depthOf(sid);
+    if (TeamTree.LEFT_REASONS.includes(last.member.dismissReason)) return tree.depthOf(sid);
     return Math.max(tree.depthOf(sid), tree.depthOf(last.team.leadSid) + 1);
   }
   function latestDismissed(sid) {
@@ -1208,13 +1208,13 @@ function createTeamService(deps) {
   function unlinkFrom(team, m, { reason, toSid = null, toTeam = null, toMemberId = null }) {
     detachRecord(team, m, { reason, toSid });
     save(team);
-    afterUnlink(team, m, { toSid, toTeam, toMemberId });
+    afterUnlink(team, m, { toSid, toTeam, toMemberId, deleted: reason === 'deleted' });
   }
   // 从原上级队摘下后处理排队消息（移动或移到顶层）：不休眠它（它可能还在干活、还带着下级）。
   // 上行（它发给原上级、还在排队）：照常送达，前面加一行注明。
   // 下行（原上级发给它、还在排队）：移动时转到新上级队照常送达（幂等，见 forwardMoved）；移到顶层时作废并在原上级队里说明。
-  function afterUnlink(team, m, { toSid = null, toTeam = null, toMemberId = null }) {
-    const label = toSid ? `上级已变更为「${titleOf(toSid)}」` : '已移到顶层、不再有上级';
+  function afterUnlink(team, m, { toSid = null, toTeam = null, toMemberId = null, deleted = false }) {
+    const label = toSid ? `上级已变更为「${titleOf(toSid)}」` : deleted ? '它已被删除' : '已移到顶层、不再有上级';
     for (const x of team.messages || []) {
       if (x.from !== m.memberId || x.to !== LEAD || !['queued', 'sending'].includes(x.state) || x.treeNote) continue;
       x.text = `（${label}，本条是它发往原上级的）\n${x.text}`; x.treeNote = true;
@@ -1230,6 +1230,7 @@ function createTeamService(deps) {
     }
     const back = returned.length ? `；你发给它、还没送达的 ${returned.length} 条任务已退回（${returned.map(x => clip(String(x.text || '').replace(/\s+/g, ' '), 60)).join('；')}），需要的话改派给别人或自己处理` : '';
     enqueue(team, 'hub', LEAD, toSid ? `${m.memberId}（${m.title}）已移到「${titleOf(toSid)}」下面，不再归你管；它还没送出的消息照常送达。`
+      : deleted ? `${m.memberId}（${m.title}）已被用户删除（在「最近删除」里），不再归你管${back}。`
       : `${m.memberId}（${m.title}）已移到顶层独立，不再归你管${back}。`, returned.length ? { wake: true } : { wake: false, passive: true });
     settleBriefHolds(team);
   }
@@ -1518,6 +1519,49 @@ function createTeamService(deps) {
       ...(args._returnInternal ? { _wokenMembers: wokenMembers, _extras: extras, _askIds: askIds } : {}),
     };
   }
+  // 会话被删除（复核 r2 P0-2，delete-session 成功后由主进程调用；批量删除和右键单删共用）：
+  // 它是成员——从上级队摘下，告诉负责人「已删除」，没送达的下行任务退回负责人；
+  // 它是负责人——下面在队的成员全部回到顶层，这一队还在排的消息全部作废（不再去叫醒已删的负责人），接管简报的合批一并撤掉。
+  // 回到顶层的成员问自己归谁时的说法（hub team status / send --to lead）。
+  const topNote = reason => (reason === 'lead-deleted' ? '原负责人已被删除，你已回到顶层，没有上级了'
+    : reason === 'deleted' ? '你曾被删除后又恢复，已回到顶层，没有上级了' : '你已被移到顶层，没有上级了');
+  function onSessionDeleted(rawSid) {
+    if (frozen) return { ok: false, reason: 'frozen' };
+    const sid = String(rawSid || '');
+    if (!safeSid(sid)) return { ok: false, reason: 'invalid' };
+    const out = { ok: true, sid, leftTeam: null, freed: [] };
+    const up = teamOfMember(sid);
+    if (up && TeamTree.isLive(up.member)) { unlinkFrom(up.team, up.member, { reason: 'deleted' }); out.leftTeam = up.team.leadSid; }
+    const own = teamOfLead(sid);
+    if (own) {
+      // 在队的成员回顶层；还在排队 / 建会话的占位也一并收掉（它们没有会话编号，不在树上）；已离队的不再补休眠。
+      for (const m of own.members || []) {
+        if (m.status !== 'dismissed') { const live = TeamTree.isLive(m); detachRecord(own, m, { reason: 'lead-deleted' }); if (live) out.freed.push(m.sid); }
+        else for (const key of ['suspendPending', 'suspendError', 'suspendDetail']) delete m[key];
+      }
+      // 待批准的计划撤回（关掉批准弹窗、恢复后不再冒出旧「待批准」）；没评完的赛马收尾，不再评分、不再叫醒它。
+      for (const p of own.plans || []) {
+        if (p.status === 'pending') Object.assign(p, { status: 'withdrawn', decidedAt: now(), note: '负责人已被删除' });
+        if (p.race && p.status === 'approved' && p.raceState !== 'done') Object.assign(p, { raceState: 'done', raceNote: '负责人已被删除，赛马不再评分' });
+      }
+      for (const x of own.messages || []) {
+        if (!['queued', 'sending', 'waiting-model'].includes(x.state)) continue;
+        Object.assign(x, { state: 'cancelled', cancelledAt: now(), cancelledBy: 'hub', error: '负责人已被删除，消息作废' });
+      }
+      own.pendingBriefings = [];
+      own.leadDeletedAt = now();   // flush / watch / checkRaces / teamNeedsTick 见到它就跳过这一队；从「最近删除」恢复负责人时清掉
+      save(own);
+    }
+    return out;
+  }
+  // 从「最近删除」恢复会话后（main/ipc/meeting-handlers.js）：它若是负责人，这一队重新可用（成员已回顶层，不会被吸回）。
+  function onSessionRestored(rawSid) {
+    if (frozen) return { ok: false, reason: 'frozen' };
+    const own = teamOfLead(String(rawSid || ''));
+    if (!own || !own.leadDeletedAt) return { ok: true, changed: false };
+    delete own.leadDeletedAt; save(own);
+    return { ok: true, changed: true };
+  }
   function detachSession(args = {}) {
     if (frozen) throw Error('Hub 正在关闭');
     const sid = String(args.sid || args.sessionId || '');
@@ -1755,7 +1799,7 @@ function createTeamService(deps) {
     if (!found) {
       const former = teamOfFormerMember(callerSid);
       if (toId !== LEAD) throw Error(former ? '你已离队，只能 send --to lead 把结果或留言交给负责人' : '你还不在任何团队里；负责人先用 propose 提交招人计划');
-      if (!former && latestDismissed(callerSid)?.member.dismissReason === 'detached') throw Error(`你已被移到顶层，没有上级了；结果直接向${approver}汇报`);
+      if (!former && TeamTree.TOP_REASONS.includes(latestDismissed(callerSid)?.member.dismissReason)) throw Error(`${topNote(latestDismissed(callerSid).member.dismissReason)}；结果直接向${approver}汇报`);
       if (!former && teamOfLead(callerSid)) throw Error(`你在顶层，没有上级；结果直接向${approver}汇报`);
       // 负责人会话已被关掉：送进团队队列也没人收，按「找不到团队」落盘。
       if (!former || sessionState(former.team.leadSid) === 'missing') return saveOrphan(callerSid, args, args.deliver === true, former?.team.leadSid);
@@ -1982,7 +2026,7 @@ function createTeamService(deps) {
 
   // 收件人空闲才送；发给负责人的消息只有「要叫醒」的那条到了，才连同攒着的留言一起送。
   async function flush(team) {
-    if (frozen) return;
+    if (frozen || team?.leadDeletedAt) return;
     settleBriefHolds(team);
     // 接管简报合批期间（自述还没到齐、没到最长等待），简报和已到的自述先不送。
     const activeHolds = new Set((team.pendingBriefings || []).map(h => h.id));
@@ -2221,6 +2265,7 @@ function createTeamService(deps) {
     if (t - lastWatch < WATCH_MS) return;
     lastWatch = t;
     for (const team of teams.values()) {
+      if (team.leadDeletedAt) continue;
       let changed = false;
       const offline = [];
       for (const m of team.members || []) {
@@ -2494,7 +2539,7 @@ function createTeamService(deps) {
         return { team: null, left: true, you: fm.memberId, leadSid: fTeam.leadSid, dismissReason: fm.dismissReason || 'lead', dismissedAt: fm.dismissedAt || null,
           note: `${why}。还有结果要交，照常 send --to lead：${fm.dismissReason === 'delivered' ? '加 --deliver 会自动重新归队并送达负责人；不加则作为来信转给负责人' : '原文落盘后作为来信转给负责人'}。` };
       }
-      if (latestDismissed(callerSid)?.member.dismissReason === 'detached') return { team: null, detached: true, note: `你已被移到顶层，没有上级了；结果直接向${approver}汇报。` };
+      if (TeamTree.TOP_REASONS.includes(latestDismissed(callerSid)?.member.dismissReason)) return { team: null, detached: true, note: `${topNote(latestDismissed(callerSid).member.dismissReason)}；结果直接向${approver}汇报。` };
       // 不在队里的会话只看得到自己落盘的来信，不把别人的来信路径广播出去。
       const orphans = orphanLetters(callerSid);
       return { team: null, ...(orphans.length ? { orphanLetters: orphans } : {}), note: `你还不在任何团队里。当负责人：先用 accounts 看可用账号，再用 propose 提交招人计划，等${approver}批准。${orphans.length ? `你有 ${orphans.length} 封找不到团队的来信已落盘，见 orphanLetters 里的路径。` : ''}` };
@@ -2616,7 +2661,7 @@ function createTeamService(deps) {
   }
   // 赛马交齐了（或掉队超时）就出成绩单；重启后 scoring 状态会重做一次。
   function checkRaces(team, stragglerOf = raceStragglerCtx()) {
-    if (frozen) return;
+    if (frozen || team?.leadDeletedAt) return;
     for (const plan of team.plans || []) {
       if (!plan.race || plan.status !== 'approved' || plan.raceState === 'done' || scoring.has(plan.id)) continue;
       const stragglerMs = stragglerOf();
@@ -2632,7 +2677,7 @@ function createTeamService(deps) {
   }
 
   function teamNeedsTick(team) {
-    if (!team) return false;
+    if (!team || team.leadDeletedAt) return false;
     if ((team.members || []).some(m => m.status !== 'dismissed' || m.suspendPending)) return true;
     if ((team.plans || []).some(p => p.status === 'pending' || (p.race && p.status === 'approved' && p.raceState !== 'done'))) return true;
     if ((team.pendingBriefings || []).length > 0) return true;
@@ -2705,7 +2750,7 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, attachSessions, detachSession, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => ['moved', 'detached'].includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+  return { start, stop, invoke, attachSessions, detachSession, onSessionDeleted, onSessionRestored, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
     tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 

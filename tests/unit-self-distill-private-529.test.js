@@ -63,7 +63,10 @@ test('#529 r3 同号不同前缀（z00946013 登录、w00946013 在私聊发言�
   assert.ok(e && e.diag, JSON.stringify(events.slice(-2)));
   assert.equal(prompts.length, 0);
   assert.match(e.diag, /私聊非对方发言账号 1 个，最多见于 5 个私聊（形状 L1\+D8，数字部分与本人账号相同）/);
-  assert.ok(!/w009|z009|a100|y200/.test(JSON.stringify(e)), '诊断不带账号原值');
+  assert.ok(!/w009|z009|a100|y200/.test(e.diag), '诊断不带账号原值');
+  // E3（负责人 12-10 定 B）：仍不自动认；候选只在本机界面问「这个账号是你吗」，本人确认后才算。
+  assert.equal(e.code, 'identity-confirm');
+  assert.equal(e.candidates[0].account, 'w00946013');
 });
 
 test('#529 r3 同形状不同号、见于全部私聊（如转发原文的作者）：不认；诊断只给形状', async () => {
@@ -73,7 +76,8 @@ test('#529 r3 同形状不同号、见于全部私聊（如转发原文的作者
   assert.ok(e && e.diag);
   assert.equal(prompts.length, 0);
   assert.match(e.diag, /最多见于 5 个私聊（形状 L1\+D8）$/);
-  assert.ok(!/k300/.test(JSON.stringify(e)));
+  assert.ok(!/k300/.test(e.diag));
+  assert.equal(e.code, 'identity-confirm', 'E3：不自动认，改为就地请本人确认');
 });
 
 test('#529 r3 共享电脑 / 换号：档案里是同事 B 的私聊发言、桌面端 WeLink 登的是 B → 仍不认（不读桌面端账号认本人）', async () => {

@@ -162,8 +162,12 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
  * Ctrl+点击多选、拖拽起手都还落在原来的行上（S2 审查 P0-2）。浮层出现后这一行不再弹全局悬停卡，
  * 两张卡不叠在一起抢鼠标（P0-1）；标题全文、告警原因改由浮层给出。
  */
+// withPeek / keys（2026-12-10，Issue #89 批量删除与归档）：关掉 S2 时只装 Ctrl+点击多选与 Esc 清除，不装悬停浮层和 ←→ 折叠，
+// 原版侧栏除了多选之外行为不变。
 function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo = () => null, openMenu = () => {},
-  onMultiChange = () => {}, onToggle = () => false, hoverDelay = 300 } = {}) {
+  onMultiChange = () => {}, onToggle = () => false, hoverDelay = 300, withPeek = true, keys = true,
+  // onReject(text)：点了不能进多选的行（群聊）时的轻提示；isBusy()：批量删除 / 归档进行中，Esc 不清多选。
+  onReject = () => {}, isBusy = () => false } = {}) {
   if (!doc || !listEl) return null;
   const win = doc.defaultView || globalThis;
   const multi = new Set();
@@ -189,7 +193,10 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
       const r = menuBtn ? menuBtn.getBoundingClientRect() : null;
       hidePeek('peek-click');
       if (menuBtn) { openMenu(id, r.left, r.bottom + 4); return; }
-      if ((event.ctrlKey || event.metaKey) && row?.dataset?.sessionId) { toggleMulti(row); return; }
+      if ((event.ctrlKey || event.metaKey || event.shiftKey) && row?.dataset?.sessionId) {
+        if (selectable(row)) { if (event.shiftKey) rangeMulti(row); else toggleMulti(row); }
+        return;
+      }
       if (row) { row.focus?.({ preventScroll: true }); row.click(); }
     });
     peek.addEventListener('contextmenu', event => {
@@ -237,6 +244,7 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
     if (r.bottom + h > box.bottom - 2 && r.top - h >= box.top + 2) { p.style.top = (r.top - h) + 'px'; p.dataset.side = 'top'; } else p.dataset.side = 'bottom';
     p.classList.add('show');
   }
+  if (withPeek) {
   listEl.addEventListener('mouseover', event => {
     const row = event.target?.closest?.('.session-item');
     if (!row || !listEl.contains(row)) {
@@ -283,34 +291,98 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
   // 窗口真的变了尺寸才收起（截图、DevTools 等也会发 resize / blur，不该把浮层冲掉）。
   let winSize = `${win.innerWidth}x${win.innerHeight}`;
   win.addEventListener?.('resize', () => { const now = `${win.innerWidth}x${win.innerHeight}`; if (now !== winSize) { winSize = now; hidePeek(); } });
+  }
 
+  // 多选只认看得见的普通会话行：群聊行、「助理」页里的副本、常驻助理占位都不进（批量删除只能删看得见的，审查 P0-1 / P1-5）。
+  const selectable = row => !!row?.dataset?.sessionId && !row.classList?.contains?.('resident-placeholder') && !row.closest?.('.sidebar-bg-section')
+    && (!row.getClientRects || row.getClientRects().length > 0);
+  const rowsAll = sel => [...(listEl.querySelectorAll?.(sel) || [])];
+  const visibleIds = () => rowsAll('.session-item[data-session-id]').filter(selectable).map(r => r.dataset.sessionId);
+  let anchorId = null;
+  const typing = el => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '') || !!el.closest?.('.xterm, [contenteditable="true"]'));
+  const paintMulti = () => {
+    for (const el of rowsAll('.session-item.s2-multi')) if (!multi.has(el.dataset.sessionId)) el.classList.remove('s2-multi');
+    for (const el of rowsAll('.session-item[data-session-id]')) if (multi.has(el.dataset.sessionId)) el.classList.add('s2-multi');
+  };
   function toggleMulti(row) {
     const id = rowId(row);
     if (multi.has(id)) multi.delete(id); else multi.add(id);
+    anchorId = id;
     row.classList.toggle('s2-multi', multi.has(id));
+    takeFocus(row);
     hidePeek();
     onMultiChange([...multi]);
   }
-  // Ctrl+点击多选：在捕获阶段截住，原来的「按下记录、松开切换」不接手。
+  // Shift+点击：从上次 Ctrl / Shift 点的那一行连选到这一行（按当前看得见的顺序，含两端）。
+  function rangeMulti(row) {
+    const ids = visibleIds(), b = ids.indexOf(rowId(row));
+    if (b < 0) return;
+    const a = anchorId && ids.includes(anchorId) ? ids.indexOf(anchorId) : b;
+    for (const id of ids.slice(Math.min(a, b), Math.max(a, b) + 1)) multi.add(id);
+    if (!anchorId) anchorId = rowId(row);
+    takeFocus(row);
+    paintMulti(); hidePeek();
+    onMultiChange([...multi]);
+  }
+  // Ctrl / Shift 点侧栏行时捕获阶段拦掉了默认的焦点转移：主动把焦点放到这一行，焦点不再留在输入框或终端里，
+  // 之后按 Esc 才清得掉多选（复核 r2 P1-1）；行不可聚焦时至少让输入框 / 终端失焦。
+  function takeFocus(row) {
+    try { row.focus?.({ preventScroll: true }); } catch { /* 行不可聚焦 */ }
+    const active = doc.activeElement;
+    if (active && active !== row && typing(active)) { try { active.blur?.(); } catch { /* 忽略 */ } }
+  }
+  let exitOnClick = null;
+  function exitMulti() { exitOnClick = null; if (!multi.size) return; multi.clear(); anchorId = null; paintMulti(); onMultiChange([]); }
+  // 两种布局的多选都归这里管；负责人树（sidebar-tree-ops.js）看到这个标记就让路，从这里取所选。
+  if (listEl.dataset) listEl.dataset.multiOwner = 's2';
+  // Ctrl / Shift +点击多选：在捕获阶段截住，原来的「按下记录、松开切换」不接手。
   const multiTarget = event => {
-    if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return null;
-    const row = event.target?.closest?.('.session-item[data-session-id]');
+    if (!(event.ctrlKey || event.metaKey || event.shiftKey) || event.button !== 0) return null;
+    const row = event.target?.closest?.('.session-item');
     return row && listEl.contains(row) ? row : null;
   };
+  // 行里的折叠键、成员 logo、按钮照常各管各的，不当作「点这一行」。
+  const onControl = event => !!event.target?.closest?.('button, [data-action], [data-sub-id], [data-team-toggle], a');
   listEl.addEventListener('pointerdown', event => {
-    const row = multiTarget(event); if (!row) return;
+    const row = multiTarget(event);
+    if (!row) {
+      // 普通单击另一行：照常打开那个会话，并退出多选（和负责人树原来的约定一致）。
+      const plain = event.button === 0 && multi.size && event.target?.closest?.('.session-item');
+      if (!plain || onControl(event)) return;
+      // 按在已选的行上：可能是要把所选整组拖到负责人上（复核 r2 P1-2），先不清；没拖、松手成了点击再退出多选。
+      if (multi.has(rowId(plain))) { exitOnClick = rowId(plain); return; }
+      exitMulti();
+      return;
+    }
     event.preventDefault(); event.stopImmediatePropagation();
-    toggleMulti(row);
+    if (!selectable(row)) {
+      if (row.dataset?.meetingId) onReject('群聊不进多选：请在群聊上单独右键操作');
+      return;
+    }
+    if (event.shiftKey) rangeMulti(row); else toggleMulti(row);
   }, true);
   for (const type of ['pointerup', 'click', 'mousedown']) listEl.addEventListener(type, event => {
-    if (multiTarget(event)) { event.preventDefault(); event.stopImmediatePropagation(); }
+    if (multiTarget(event)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+    if (type === 'click' && exitOnClick) {
+      const row = event.target?.closest?.('.session-item');
+      // 放到这次点击处理完之后再退：当场重画会把正被点的这一行换掉，打开会话的点击就落空了。
+      if (row && rowId(row) === exitOnClick && !onControl(event)) (doc.defaultView?.setTimeout || setTimeout)(exitMulti, 0);
+      exitOnClick = null;
+    }
   }, true);
-  // Esc 清掉多选。
+  // 真拖起来了就不是点击：多选留着给 drop 用。
+  listEl.addEventListener('dragstart', () => { exitOnClick = null; }, true);
+  // Esc 清掉多选——只在没有更上层的东西要先处理时：弹窗、菜单、图例、负责人树小面板开着，焦点在输入框或终端里，
+  // 或批量删除 / 归档正在进行，都不动多选（审查 P1-3）。
   doc.addEventListener?.('keydown', event => {
-    if (event.key === 'Escape' && multi.size) { multi.clear(); onMultiChange([]); }
+    if (event.key !== 'Escape' || !multi.size || event.defaultPrevented || isBusy()) return;
+    if (doc.querySelector?.('dialog[open], #sidebar-s2-menu, #sidebar-s2-legend, .tree-pop') || typing(event.target) || typing(doc.activeElement)) return;
+    const cm = doc.getElementById?.('context-menu');
+    if (cm && cm.style?.display === 'block') return;
+    multi.clear(); anchorId = null; onMultiChange([]);
   });
   // ←→ 收起 / 展开负责人或群聊（↑↓ Enter 原来就有）。
-  listEl.addEventListener('keydown', event => {
+  if (keys) listEl.addEventListener('keydown', event => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     const row = event.target?.closest?.('.session-item');
@@ -322,7 +394,18 @@ function installSidebarS2({ document: doc = globalThis.document, listEl, getInfo
     hidePeek,
     multi: () => [...multi],
     isMulti: id => multi.has(id),
-    clearMulti() { if (multi.size) { multi.clear(); onMultiChange([]); } },
+    clearMulti() { anchorId = null; exitOnClick = null; if (multi.size) { multi.clear(); onMultiChange([]); } },
+    // 「全选本目录」：一次加进多选（已选的保留）。
+    selectMany(ids) {
+      let changed = false;
+      for (const id of ids || []) if (id && !multi.has(id)) { multi.add(id); changed = true; }
+      if (changed) onMultiChange([...multi]);
+    },
+    // 删掉的会话从多选里拿走（不触发重画，调用方随后会重画）。
+    dropMulti(ids) { for (const id of ids || []) { multi.delete(id); if (id === anchorId) anchorId = null; } if (!multi.size) exitOnClick = null; },
+    // 当前看得见、能进多选的会话行（按侧栏顺序）。
+    visibleIds,
+    paintMulti,
     // 整栏重画后：浮层对应的行没了就收起，还在就跟着新位置。
     afterRender() {
       if (!peek || peek.hidden) return;
@@ -363,7 +446,8 @@ function showMiniMenu(doc, x, y, items) {
   menu.style.left = Math.max(4, Math.min(x, (win.innerWidth || 1440) - w - 4)) + 'px';
   menu.style.top = Math.max(4, Math.min(y, (win.innerHeight || 900) - h - 4)) + 'px';
   const onDown = event => { if (!menu.contains(event.target)) close(); };
-  const onKey = event => { if (event.key === 'Escape') close(); };
+  // 只关这一层：吞掉这次 Esc，不再往下清多选（审查 P1-3）。
+  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };
   function close() { menu.remove(); doc.removeEventListener('pointerdown', onDown, true); doc.removeEventListener('keydown', onKey, true); }
   win.setTimeout(() => { doc.addEventListener('pointerdown', onDown, true); doc.addEventListener('keydown', onKey, true); }, 0);
   menu.querySelector('button')?.focus?.({ preventScroll: true });
@@ -397,13 +481,16 @@ function showLegend(doc, x, y) {
   box.style.top = Math.max(4, Math.min(y, (win.innerHeight || 900) - box.offsetHeight - 4)) + 'px';
   const close = () => { box.remove(); doc.removeEventListener('pointerdown', onDown, true); doc.removeEventListener('keydown', onKey, true); };
   const onDown = event => { if (!box.contains(event.target)) close(); };
-  const onKey = event => { if (event.key === 'Escape') close(); };
+  // 只关这一层：吞掉这次 Esc，不再往下清多选（审查 P1-3）。
+  const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } };
   win.setTimeout(() => { doc.addEventListener('pointerdown', onDown, true); doc.addEventListener('keydown', onKey, true); }, 0);
   return { close, el: box };
 }
 
 function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer, getSessions = () => new Map(), notify = () => {},
-  confirm = async () => true, openLauncher = () => {}, getSelected = () => [], clearSelection = () => {}, teamUi = () => globalThis.window?.__teamUi } = {}) {
+  confirm = async () => true, openLauncher = () => {}, getSelected = () => [], clearSelection = () => {}, teamUi = () => globalThis.window?.__teamUi,
+  // extraItems(ids)：多选菜单里额外的项（批量归档 / 删除 / 全选本目录，renderer/sidebar-batch-actions.js）；dragHint：拖到会话上挂成员只在 S2 下有。
+  extraItems = () => [], dragHint = true } = {}) {
   const titleOf = id => String(getSessions().get(id)?.title || '会话').slice(0, 40);
   function canDrop(dragId, targetId) {
     const target = getSessions().get(targetId);
@@ -463,12 +550,13 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
     const run = action => () => { clear(); tree.openFor(action, ids, { x, y }); };
     return showMiniMenu(doc, x, y, [
       { group: `已选 ${ids.length} 个会话` },
+      ...extraItems(ids),
       useTree ? { label: `新建负责人统筹所选（${ids.length}）`, onClick: run('tree-new-parent') }
         : { label: `新建负责人统筹所选（${ids.length}）`, onClick: () => startLeadForSelection(ids) },
       ...(useTree ? [{ label: `挂到负责人下面…（${ids.length}）`, onClick: run('tree-attach-to') }] : []),
       ...(useTree && tree.hasParent?.(ids) ? [{ label: '移到顶层', onClick: run('tree-detach') }] : []),
       { label: '取消多选', onClick: () => clear() },
-      { hint: '也可以把所选拖到某个 CodeAgent 会话上，挂到它下面' },
+      ...(dragHint ? [{ hint: '也可以把所选拖到某个 CodeAgent 会话上，挂到它下面' }] : []),
     ]);
   }
   return { canDrop, drop, attachAll, openMultiMenu, startLeadForSelection, pending: () => pending };

@@ -8,6 +8,11 @@ const WIDE_WARN = 4;
 // 在队：还挂在这棵树上的成员。已离队、建失败、中断的不算；排队中还没有会话编号，自然也不在树上。
 const LIVE = new Set(['active', 'creating']);
 const isLive = m => !!(m && m.sid && LIVE.has(m.status));
+// 已脱离原队（不再归原上级、恢复后也不吸回去）：被移走、移到顶层、自己被删除、负责人被删除（2026-12-11 复核 r4 P1-1）。
+// 交卷离队（delivered）和负责人请离（lead）不算：那两种仍按原队找回。renderer/team-ui.js 与 core/hub-cli/close.js 各有一份同样的清单，单测比对。
+const LEFT_REASONS = Object.freeze(['detached', 'moved', 'deleted', 'lead-deleted']);
+// 其中回到顶层、没有上级的（不含 moved：被移走的有新上级）。
+const TOP_REASONS = Object.freeze(['detached', 'deleted', 'lead-deleted']);
 
 function createTree(teamsOf) {
   const teams = () => { try { return [...(teamsOf() || [])]; } catch { return []; } };
@@ -69,4 +74,4 @@ function createTree(teamsOf) {
   return { index, parentOf, childrenOf, depthOf, heightOf, subtree, rootOf, checkAttach, isLeadSid: (sid, ix = index()) => ix.leads.has(sid) };
 }
 
-module.exports = { createTree, MAX_LEVELS, WIDE_WARN, isLive };
+module.exports = { createTree, MAX_LEVELS, WIDE_WARN, isLive, LEFT_REASONS, TOP_REASONS };

@@ -54,7 +54,11 @@ function createHubRestartController({document,ipcRenderer,flush,getView,restoreV
       label.textContent=(item.title || item.id)+' · '+(item.message || '待核对');label.title=label.textContent;li.append(label);
       if (item.status==='error') {
         const retry=document.createElement('button');retry.textContent='重试';retry.type='button';
-        retry.onclick=async()=>{retry.disabled=true;retry.textContent='重试中…';try {render(await ipcRenderer.invoke('hub-restart:retry',item.id));}
+        // 主进程拒绝（另一项正在重试、该项已不是失败）回 {ok:false,message}，不是进度计划：
+        // 原样保留摘要和失败列表，只在这一行写原因（Issue #1077）。
+        retry.onclick=async()=>{retry.disabled=true;retry.textContent='重试中…';try {const result=await ipcRenderer.invoke('hub-restart:retry',item.id);
+            if(result && result.ok===false){label.textContent=(item.title || item.id)+' · '+(result.message || '重试没有开始');label.title=label.textContent;}
+            else render(result);}
           catch(error){summary.textContent=error.message;}finally{retry.disabled=false;retry.textContent='重试';}};
         li.append(retry);
       } else if (item.isSession && typeof openSession==='function') {

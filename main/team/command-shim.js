@@ -10,7 +10,9 @@ function commandBody({ nodeExecutable, runAsNode, script }, platform = process.p
     // cmd 只解析原始命令行的第一行，带换行的参数到 %* 会被截断（只剩第一行，且不报错）。先用延迟展开把完整原文
     // %CMDCMDLINE% 存进 HUB_CMD_RAW（延迟展开能保住换行），再嵌套一层关掉延迟展开，免得 %* 里的 ! 被吃掉；
     // Node 侧（scripts/cmd-argv-guard.js）对照原文：被截断就还原整条，还原不了就报错，绝不静默只送第一行。
-    return `@echo off\r\nsetlocal EnableDelayedExpansion\r\nset "HUB_CMD_RAW=!CMDCMDLINE!"\r\nsetlocal DisableDelayedExpansion\r\n${runAsNode ? 'set ELECTRON_RUN_AS_NODE=1\r\n' : ''}"${nodeExecutable}" "${script}" %*\r\nexit /b %errorlevel%\r\n`;
+    // 路径里的 % 在 .cmd 里会被当变量展开（安装目录名含 % 时路径损坏，#1071），写成 %%。
+    const cmdPath = value => String(value).replace(/%/g, '%%');
+    return `@echo off\r\nsetlocal EnableDelayedExpansion\r\nset "HUB_CMD_RAW=!CMDCMDLINE!"\r\nsetlocal DisableDelayedExpansion\r\n${runAsNode ? 'set ELECTRON_RUN_AS_NODE=1\r\n' : ''}"${cmdPath(nodeExecutable)}" "${cmdPath(script)}" %*\r\nexit /b %errorlevel%\r\n`;
   }
   return shBody({ nodeExecutable, runAsNode, script });
 }

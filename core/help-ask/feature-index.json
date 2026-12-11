@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.317",
+ "version": "5.6.318",
  "items": [
   {
    "id": "f001",
@@ -12,7 +12,9 @@
     {
      "click": "#btn-home"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "想新开一个 AI 会话或 AI 群聊，或者装好的 AI 还没连上时"
   },
   {
    "id": "f002",
@@ -24,7 +26,9 @@
     {
      "click": "#btn-rail-accounts"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "AI 提示没登录、额度用完，或者想加一个账号轮换着用时"
   },
   {
    "id": "f003",
@@ -48,7 +52,9 @@
       "text": "助理"
      }
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "早上想一眼看完今天待回的 WeLink 消息和工作安排时"
   },
   {
    "id": "f004",
@@ -60,7 +66,9 @@
     {
      "click": "#btn-company-meeting"
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "开会时想自动记录，会后要回放、整理纪要时"
   },
   {
    "id": "f005",
@@ -72,19 +80,35 @@
     {
      "click": "#btn-company-ppt"
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "想从旧 PPT 里找某一页，或者把一张图片转成可编辑的页面时"
   },
   {
    "id": "f006",
    "kind": "page",
    "name": "会议室",
    "where": "左侧导航",
-   "desc": "自动抢订与计划",
+   "desc": "自动抢订与计划；可选功能，默认关",
    "steps": [
     {
      "click": "#btn-company-rooms"
     }
-   ]
+   ],
+   "optional": "rooms",
+   "fallback": [
+    {
+     "click": "#options-optional-features"
+    },
+    {
+     "highlight": {
+      "selector": ".optional-features-dialog .of-item",
+      "text": "会议室"
+     }
+    }
+   ],
+   "scene": "办公助手",
+   "when": "会议室总是订不到，想每天放号时自动帮你抢时"
   },
   {
    "id": "f007",
@@ -108,7 +132,9 @@
       "text": "考勤"
      }
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "想知道这个月加了多少班、离 80 小时红线还有多远时"
   },
   {
    "id": "f008",
@@ -132,7 +158,9 @@
       "text": "帖子"
      }
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "想快速看公司新发文、心声和稼先当天热帖的摘要时"
   },
   {
    "id": "f009",
@@ -144,7 +172,9 @@
     {
      "click": "#btn-rules"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "想让所有 AI 会话都默认遵守某条要求（比如回复一律用中文）时"
   },
   {
    "id": "f010",
@@ -156,7 +186,9 @@
     {
      "click": "#btn-weclaw"
     }
-   ]
+   ],
+   "scene": "社区、个人与 Beta",
+   "when": "想让员工助手用上 HUB-H 的公司模型时"
   },
   {
    "id": "f011",
@@ -168,7 +200,9 @@
     {
      "click": "#btn-avatar"
     }
-   ]
+   ],
+   "scene": "社区、个人与 Beta",
+   "when": "消息多到回不过来，想让 AI 先替你拟好回复、你点了再发时"
   },
   {
    "id": "f012",
@@ -180,7 +214,9 @@
     {
      "click": "#btn-community"
     }
-   ]
+   ],
+   "scene": "社区、个人与 Beta",
+   "when": "想看看同事都怎么用 AI，或在排行榜上比一比时"
   },
   {
    "id": "f013",
@@ -192,7 +228,9 @@
     {
      "click": "#btn-welink-blackboard"
     }
-   ]
+   ],
+   "scene": "社区、个人与 Beta",
+   "when": "想看 WeLink 相关功能的登录状态、限流和调用情况时"
   },
   {
    "id": "f014",
@@ -204,7 +242,9 @@
     {
      "click": "#btn-profile"
     }
-   ]
+   ],
+   "scene": "社区、个人与 Beta",
+   "when": "想看自己的使用等级、成就和每天用了多少时"
   },
   {
    "id": "f015",
@@ -216,7 +256,9 @@
     {
      "click": "#btn-theme"
     }
-   ]
+   ],
+   "scene": "设置与外观",
+   "when": "想换一套界面皮肤或 AI 头像时"
   },
   {
    "id": "f016",
@@ -228,7 +270,8 @@
     {
      "click": "#btn-options"
     }
-   ]
+   ],
+   "when": "找不到某个开关、设置或工具在哪时"
   },
   {
    "id": "f017",
@@ -240,7 +283,9 @@
     {
      "click": "#options-suspend-idle"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "开的会话太多、电脑变卡，想让闲着的会话先休眠时"
   },
   {
    "id": "f018",
@@ -252,7 +297,9 @@
     {
      "click": "#options-scheduled-prompts"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "想让某个会话每天到点自动执行一条指令时"
   },
   {
    "id": "f019",
@@ -264,7 +311,9 @@
     {
      "click": "#options-settings"
     }
-   ]
+   ],
+   "scene": "设置与外观",
+   "when": "要改回车发送方式、工作目录、通知等具体设置时"
   },
   {
    "id": "f020",
@@ -276,7 +325,9 @@
     {
      "click": "#options-check-update"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "听说出了新版本或问题已修好，想马上升级时"
   },
   {
    "id": "f021",
@@ -288,10 +339,25 @@
     {
      "click": "#options-env-check"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "功能用不了、提示缺组件，或者要装 Claude Code、Codex 时"
   },
   {
    "id": "f022",
+   "kind": "menu",
+   "name": "功能大全",
+   "where": "设置菜单",
+   "desc": "按场景列出 Hub 的主要功能，每项一句「什么时候用」，点「去试试」直接跳过去（见 2.7）",
+   "steps": [
+    {
+     "click": "#options-feature-guide"
+    }
+   ],
+   "when": "不知道 Hub 能做什么，或者想找某件事该用哪个入口时"
+  },
+  {
+   "id": "f023",
    "kind": "menu",
    "name": "一键反馈",
    "where": "设置菜单",
@@ -300,10 +366,12 @@
     {
      "click": "#options-feedback"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "遇到报错或有建议，想直接告诉维护人时"
   },
   {
-   "id": "f023",
+   "id": "f024",
    "kind": "menu",
    "name": "可选功能",
    "where": "设置菜单",
@@ -312,10 +380,12 @@
     {
      "click": "#options-optional-features"
     }
-   ]
+   ],
+   "scene": "设置与外观",
+   "when": "想打开或关掉助理、考勤、桌宠这类默认关着的功能时"
   },
   {
-   "id": "f024",
+   "id": "f025",
    "kind": "menu",
    "name": "快捷键",
    "where": "设置菜单",
@@ -324,10 +394,12 @@
     {
      "click": "#options-shortcuts"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "想用键盘更快地切会话、搜索和跳转时"
   },
   {
-   "id": "f025",
+   "id": "f026",
    "kind": "menu",
    "name": "版本与回退",
    "where": "设置菜单",
@@ -336,10 +408,12 @@
     {
      "click": "#options-versions"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "新版本出了问题，想先退回上一个能用的版本时"
   },
   {
-   "id": "f026",
+   "id": "f027",
    "kind": "menu",
    "name": "更新日志",
    "where": "设置菜单",
@@ -348,10 +422,12 @@
     {
      "click": "#options-whats-new"
     }
-   ]
+   ],
+   "scene": "更新、反馈与帮助",
+   "when": "想知道这次升级改了什么时"
   },
   {
-   "id": "f027",
+   "id": "f028",
    "kind": "config",
    "name": "号池内网共享",
    "where": "设置 → ⚙️ 设置",
@@ -370,7 +446,7 @@
    ]
   },
   {
-   "id": "f028",
+   "id": "f029",
    "kind": "config",
    "name": "自有 API",
    "where": "设置 → ⚙️ 设置",
@@ -389,7 +465,7 @@
    ]
   },
   {
-   "id": "f029",
+   "id": "f030",
    "kind": "config",
    "name": "界面语言 / Language",
    "where": "设置 → ⚙️ 设置",
@@ -405,7 +481,7 @@
    ]
   },
   {
-   "id": "f030",
+   "id": "f031",
    "kind": "config",
    "name": "会话原模型不可用时",
    "where": "设置 → ⚙️ 设置",
@@ -421,7 +497,7 @@
    ]
   },
   {
-   "id": "f031",
+   "id": "f032",
    "kind": "config-section",
    "name": "助理桌宠",
    "where": "设置 → ⚙️ 设置",
@@ -440,7 +516,7 @@
    ]
   },
   {
-   "id": "f032",
+   "id": "f033",
    "kind": "config",
    "name": "在桌面角落显示桌宠",
    "where": "设置 → ⚙️ 设置 → 助理桌宠",
@@ -456,7 +532,7 @@
    ]
   },
   {
-   "id": "f033",
+   "id": "f034",
    "kind": "config",
    "name": "角色",
    "where": "设置 → ⚙️ 设置 → 助理桌宠",
@@ -472,7 +548,7 @@
    ]
   },
   {
-   "id": "f034",
+   "id": "f035",
    "kind": "config",
    "name": "说话频率",
    "where": "设置 → ⚙️ 设置 → 助理桌宠",
@@ -488,7 +564,7 @@
    ]
   },
   {
-   "id": "f035",
+   "id": "f036",
    "kind": "config-section",
    "name": "桌面回执",
    "where": "设置 → ⚙️ 设置",
@@ -501,10 +577,12 @@
     {
      "highlight": "#cfg-notify-mode"
     }
-   ]
+   ],
+   "scene": "提醒与桌面",
+   "when": "想调整会话答完、提醒弹出来的位置和方式时"
   },
   {
-   "id": "f036",
+   "id": "f037",
    "kind": "config",
    "name": "CodeAgent 自带的完成提醒",
    "where": "设置 → ⚙️ 设置 → 桌面回执",
@@ -520,7 +598,7 @@
    ]
   },
   {
-   "id": "f037",
+   "id": "f038",
    "kind": "config-section",
    "name": "工作台服务器状态",
    "where": "设置 → ⚙️ 设置",
@@ -539,7 +617,7 @@
    ]
   },
   {
-   "id": "f038",
+   "id": "f039",
    "kind": "config",
    "name": "在工作台监控服务器",
    "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
@@ -555,7 +633,7 @@
    ]
   },
   {
-   "id": "f039",
+   "id": "f040",
    "kind": "config",
    "name": "显示名称",
    "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
@@ -571,7 +649,7 @@
    ]
   },
   {
-   "id": "f040",
+   "id": "f041",
    "kind": "config",
    "name": "健康检查 URL",
    "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
@@ -587,7 +665,7 @@
    ]
   },
   {
-   "id": "f041",
+   "id": "f042",
    "kind": "config",
    "name": "指标 URL",
    "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
@@ -603,7 +681,7 @@
    ]
   },
   {
-   "id": "f042",
+   "id": "f043",
    "kind": "config",
    "name": "Checkpoint 恢复目录",
    "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
@@ -619,7 +697,7 @@
    ]
   },
   {
-   "id": "f043",
+   "id": "f044",
    "kind": "config-section",
    "name": "普通会话卡片",
    "where": "设置 → ⚙️ 设置",
@@ -635,10 +713,12 @@
       "text": "普通会话卡片"
      }
     }
-   ]
+   ],
+   "scene": "设置与外观",
+   "when": "想调整会话正文字号、字体，或打开会话时定位到哪里时"
   },
   {
-   "id": "f044",
+   "id": "f045",
    "kind": "config",
    "name": "正文字号",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -654,7 +734,7 @@
    ]
   },
   {
-   "id": "f045",
+   "id": "f046",
    "kind": "config",
    "name": "字体风格",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -670,7 +750,7 @@
    ]
   },
   {
-   "id": "f046",
+   "id": "f047",
    "kind": "config",
    "name": "打开会话时定位到最新提问",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -686,7 +766,7 @@
    ]
   },
   {
-   "id": "f047",
+   "id": "f048",
    "kind": "config",
    "name": "会话目录「详细信息」里显示 token 累计用量",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -702,7 +782,7 @@
    ]
   },
   {
-   "id": "f048",
+   "id": "f049",
    "kind": "config",
    "name": "回车键",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -718,7 +798,7 @@
    ]
   },
   {
-   "id": "f049",
+   "id": "f050",
    "kind": "config",
    "name": "新建会话默认工作目录",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -734,7 +814,7 @@
    ]
   },
   {
-   "id": "f050",
+   "id": "f051",
    "kind": "config",
    "name": "Hub 工作文件根目录",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -750,7 +830,7 @@
    ]
   },
   {
-   "id": "f051",
+   "id": "f052",
    "kind": "config",
    "name": "号池额度栏位置",
    "where": "设置 → ⚙️ 设置 → 普通会话卡片",
@@ -766,7 +846,7 @@
    ]
   },
   {
-   "id": "f052",
+   "id": "f053",
    "kind": "config-section",
    "name": "实验：结构化主通道",
    "where": "设置 → ⚙️ 设置",
@@ -785,7 +865,7 @@
    ]
   },
   {
-   "id": "f053",
+   "id": "f054",
    "kind": "config",
    "name": "Claude Code",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -801,7 +881,7 @@
    ]
   },
   {
-   "id": "f054",
+   "id": "f055",
    "kind": "config",
    "name": "CodeAgent",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -817,7 +897,7 @@
    ]
   },
   {
-   "id": "f055",
+   "id": "f056",
    "kind": "config",
    "name": "DSH",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -833,7 +913,7 @@
    ]
   },
   {
-   "id": "f056",
+   "id": "f057",
    "kind": "config",
    "name": "Codex",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -849,7 +929,7 @@
    ]
   },
   {
-   "id": "f057",
+   "id": "f058",
    "kind": "config",
    "name": "opencode",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -865,7 +945,7 @@
    ]
   },
   {
-   "id": "f058",
+   "id": "f059",
    "kind": "config",
    "name": "Kimi Code",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -881,7 +961,7 @@
    ]
   },
   {
-   "id": "f059",
+   "id": "f060",
    "kind": "config",
    "name": "pi",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -897,7 +977,7 @@
    ]
   },
   {
-   "id": "f060",
+   "id": "f061",
    "kind": "config",
    "name": "Qwen Code",
    "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
@@ -913,7 +993,7 @@
    ]
   },
   {
-   "id": "f061",
+   "id": "f062",
    "kind": "config-section",
    "name": "负责人组队",
    "where": "设置 → ⚙️ 设置",
@@ -932,7 +1012,7 @@
    ]
   },
   {
-   "id": "f062",
+   "id": "f063",
    "kind": "config",
    "name": "负责人组队自动批准",
    "where": "设置 → ⚙️ 设置 → 负责人组队",
@@ -948,7 +1028,7 @@
    ]
   },
   {
-   "id": "f063",
+   "id": "f064",
    "kind": "config-section",
    "name": "隐私",
    "where": "设置 → ⚙️ 设置",
@@ -967,7 +1047,7 @@
    ]
   },
   {
-   "id": "f064",
+   "id": "f065",
    "kind": "config",
    "name": "纯离线模式：不向社区同步状态",
    "where": "设置 → ⚙️ 设置 → 隐私",
@@ -983,7 +1063,7 @@
    ]
   },
   {
-   "id": "f065",
+   "id": "f066",
    "kind": "config",
    "name": "上报部门",
    "where": "设置 → ⚙️ 设置 → 隐私",
@@ -999,11 +1079,12 @@
    ]
   },
   {
-   "id": "f066",
+   "id": "f067",
    "kind": "optional",
    "name": "助理",
    "where": "设置 → 🧩 可选功能",
    "desc": "整理每日简报、提醒待处理的 WeLink 消息，并回答工作问题。会议和会议室可以单独使用。",
+   "optional": "assistant",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1017,11 +1098,12 @@
    ]
   },
   {
-   "id": "f067",
+   "id": "f068",
    "kind": "optional",
    "name": "帖子",
    "where": "设置 → 🧩 可选功能",
    "desc": "公司发文（政策讲话、公司文件、公告）和心声、稼先今天的热帖，附 AI 摘要；发文上新会提醒",
+   "optional": "forum",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1035,11 +1117,12 @@
    ]
   },
   {
-   "id": "f068",
+   "id": "f069",
    "kind": "optional",
    "name": "考勤",
    "where": "设置 → 🧩 可选功能",
    "desc": "读自己的打卡记录，统计加班、80 小时红线和年度工时",
+   "optional": "attendance",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1053,11 +1136,12 @@
    ]
   },
   {
-   "id": "f069",
+   "id": "f070",
    "kind": "optional",
    "name": "门户待办",
    "where": "设置 → 🧩 可选功能",
    "desc": "读公司门户首页上自己的待办、提的申请和公司文件；新待办、拖了很久的待办和卡住的申请会提醒",
+   "optional": "w3",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1068,14 +1152,17 @@
       "text": "门户待办"
      }
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "想集中看门户上的待办和申请，拖久了、卡住了有人提醒时"
   },
   {
-   "id": "f070",
+   "id": "f071",
    "kind": "optional",
    "name": "会议室",
    "where": "设置 → 🧩 可选功能",
    "desc": "按你的规则每天放号时自动抢订会议室，结果和快开会了由桌宠或通知卡提醒",
+   "optional": "rooms",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1089,11 +1176,12 @@
    ]
   },
   {
-   "id": "f071",
+   "id": "f072",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
    "where": "设置 → 🧩 可选功能",
    "desc": "点窗口右上角的关闭只把 Hub 收到右下角托盘，会话照常在后台跑；单击托盘图标打开，右键「退出 AI Hub」才真正退出",
+   "optional": "tray",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1104,14 +1192,17 @@
       "text": "关窗口时最小化到托盘"
      }
     }
-   ]
+   ],
+   "scene": "提醒与桌面",
+   "when": "想关掉窗口后 AI 会话仍在后台继续跑时"
   },
   {
-   "id": "f072",
+   "id": "f073",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
    "where": "设置 → 🧩 可选功能",
    "desc": "已经开着一个 AI Hub 时再双击图标，先问一句「已在运行，切过去？」；选「再开一个」照样能开两个",
+   "optional": "multiOpen",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1122,14 +1213,17 @@
       "text": "再打开 Hub 时提示切过去"
      }
     }
-   ]
+   ],
+   "scene": "提醒与桌面",
+   "when": "经常不小心开出两个 Hub 窗口时"
   },
   {
-   "id": "f073",
+   "id": "f074",
    "kind": "optional",
    "name": "桌宠",
    "where": "设置 → 🧩 可选功能",
    "desc": "桌面角落的小猫：会话答完、提醒、会议室结果都由它举卡片告诉你，右键还能问助理",
+   "optional": "pet",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1140,25 +1234,9 @@
       "text": "桌宠"
      }
     }
-   ]
-  },
-  {
-   "id": "f074",
-   "kind": "optional",
-   "name": "底栏网速与显卡读数",
-   "where": "设置 → 🧩 可选功能",
-   "desc": "左下角的 ↓↑ 实时网速和 GPU 占用；CPU、内存读数不受影响",
-   "steps": [
-    {
-     "click": "#options-optional-features"
-    },
-    {
-     "highlight": {
-      "selector": ".optional-features-dialog .of-item",
-      "text": "底栏网速与显卡读数"
-     }
-    }
-   ]
+   ],
+   "scene": "提醒与桌面",
+   "when": "想让会话答完、会议室抢到这类消息在桌面角落提醒你时"
   },
   {
    "id": "f075",
@@ -1166,6 +1244,7 @@
    "name": "后台会话搜索索引",
    "where": "设置 → 🧩 可选功能",
    "desc": "启动后趁电脑空闲给历史会话建搜索索引，之后跟着新会话自动更新，搜索时立刻出结果",
+   "optional": "searchIndex",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1176,7 +1255,9 @@
       "text": "后台会话搜索索引"
      }
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "经常要从大量历史会话里搜内容，想搜得更快时"
   },
   {
    "id": "f076",
@@ -1184,6 +1265,7 @@
    "name": "CodeAgent 多账号额度自动刷新",
    "where": "设置 → 🧩 可选功能",
    "desc": "有两个以上 CodeAgent 账号时，每 15 分钟把各号的剩余额度读一遍",
+   "optional": "quotaRefresh",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1194,7 +1276,9 @@
       "text": "CodeAgent 多账号额度自动刷新"
      }
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "有好几个 CodeAgent 账号，想随时知道哪个号还有额度时"
   },
   {
    "id": "f077",
@@ -1202,6 +1286,7 @@
    "name": "OneBox 在线表格写入",
    "where": "设置 → 🧩 可选功能",
    "desc": "允许 Agent 会话修改或追加 OneBox 在线表格内容（默认仅开启只读读取）",
+   "optional": "oneboxWrite",
    "steps": [
     {
      "click": "#options-optional-features"
@@ -1212,7 +1297,9 @@
       "text": "OneBox 在线表格写入"
      }
     }
-   ]
+   ],
+   "scene": "办公助手",
+   "when": "想让 AI 直接修改或追加 OneBox 在线表格，而不只是读取时"
   },
   {
    "id": "f078",
@@ -1228,7 +1315,9 @@
     {
      "highlight": "#cfg-background-section"
     }
-   ]
+   ],
+   "scene": "设置与外观",
+   "when": "电脑变卡、内存紧张，想关掉后台功能只留会话时"
   },
   {
    "id": "f079",
@@ -1243,7 +1332,9 @@
     {
      "click": ".rl-tab[data-view=\"docs\"]"
     }
-   ]
+   ],
+   "scene": "开始用 AI",
+   "when": "想让 AI 回答时引用你电脑上的 Word、PDF、PPT 等工作资料时"
   },
   {
    "id": "f080",

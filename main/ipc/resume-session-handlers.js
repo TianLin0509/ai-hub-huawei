@@ -482,7 +482,7 @@ function createResumeSessionHandler(deps) {
       // MCP 档位现在 Claude 家族也有（core/claude-mcp-profile.js），不能再只给
       // codex runtime 继承 —— 否则 resume 出来的 Claude 会话会从用户选的 Lean
       // 悄悄变回 Full，一次多起七个 MCP 进程。
-      ...(meta.mcpProfile ? { mcpProfile: meta.mcpProfile } : {}),
+      ...(require('../../core/claude-mcp-profile').carriedMcpProfile(meta.kind, meta) ? { mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(meta.kind, meta) } : {}), // C16 r2：旧版误落盘的 CodeAgent none 不再带回
       ...(meta.fastMode === false ? { fastMode: false } : {}),
       // autonomous 会话恢复后仍然没有人在终端前：权限旁路、plugin 隔离和 strict
       // MCP 必须一起带回来，缺一项下一次自动 Prompt 就会停在弹窗上等到超时。

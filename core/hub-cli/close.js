@@ -39,7 +39,8 @@ function createCloser({ dataDir, deps = {}, resolveTarget, lineage = () => ({}),
   function ownership(callerSid, id) {
     const mine = deps.teamOfLead?.(callerSid);
     // 已被移走或移到顶层的旧记录不算名下：它现在归别的上级，或已独立。
-    const moved = m => m.dismissReason === 'moved' || m.dismissReason === 'detached';
+    // 已脱离原队：与 main/team/tree.js 的 LEFT_REASONS 一致（单测比对）。
+    const moved = m => ['detached', 'moved', 'deleted', 'lead-deleted'].includes(m.dismissReason);
     const member = (mine?.members || []).find(m => m.sid === id && m.status !== 'dismissed')
       || (deps.movedOut?.(id) || (deps.teamOfMember?.(id) && deps.teamOfMember(id).team !== mine) ? null : (mine?.members || []).find(m => m.sid === id && !moved(m)));
     if (member) return { team: mine, member };
