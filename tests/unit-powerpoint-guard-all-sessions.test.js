@@ -156,3 +156,19 @@ test('用例 8：共享 serve 按叠加设置换新与兜底', async t => {
   await assert.rejects(strict.ensure());
   assert.deepEqual(starts.slice(-3), ['S2', '', 'S3']);
 });
+
+// 12-11 急修：CodeAgent 解析 Tool(...) 时中间多出的括号报「Invalid permission rule ... Mismatched parentheses」、整条跳过。
+test('用例 9：每条 deny 规则去掉外层 Tool(...) 后不含括号；生成的设置文件同样逐条检查', t => {
+  const check = rules => {
+    for (const rule of rules) {
+      const m = /^(Bash|PowerShell)\((.*)\)$/s.exec(rule);
+      assert.ok(m, `格式：${rule}`);
+      assert.ok(!/[()]/.test(m[2]), `中间带括号：${rule}`);
+    }
+  };
+  check(guard.DENY);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppt-guard-parens-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  check(JSON.parse(fs.readFileSync(guard.serveSettingsFile(dir, { env: {} }), 'utf8')).permissions.deny);
+  for (const cmd of ['(Get-Process POWERPNT).Kill()', '(Get-Process powerpnt).CloseMainWindow()']) assert.ok(denied('PowerShell', cmd), cmd);
+});

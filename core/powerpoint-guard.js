@@ -28,9 +28,10 @@ const cases = word => [...new Set([word, word.toLowerCase(), word.toUpperCase(),
 const PROC = [...cases('powerpnt'), 'PowerPnt'];
 // 结束进程的写法：taskkill、Stop-Process / spps、kill -Name（PowerShell 别名）、.Kill()、pskill。
 // 不写裸的 kill：skills、Skill 这类词里也有，grep 技能文件里的 POWERPNT 会被误拦。
+// 12-11 急修：规则中间不能带括号（CodeAgent 报 Mismatched parentheses 并跳过整条），.Kill 等不写左括号。
 // 复审 12-11 补：TaskKill、管道里的 | kill、.CloseMainWindow()、.Terminate()、Invoke-CimMethod；spps 带空格，免得误拦 sppsvc。
 const KILLERS = [...cases('taskkill'), 'TaskKill', ...cases('stop-process'), 'Stop-Process', 'spps ', 'SPPS ', '| spps', '|spps', 'kill -', 'Kill -', 'KILL -', '| kill', '|kill', '| Kill', '| KILL',
-  '.Kill(', '.kill(', '.CloseMainWindow(', '.closemainwindow(', '.Terminate(', '.terminate(', ...cases('invoke-cimmethod'), 'Invoke-CimMethod', ...cases('pskill')];
+  '.Kill', '.kill', '.CloseMainWindow', '.closemainwindow', '.Terminate', '.terminate', ...cases('invoke-cimmethod'), 'Invoke-CimMethod', ...cases('pskill')];
 // wmic 只拦结束动作（terminate / delete，delete 前带空格，免得误拦 git branch --delete），列进程照常放行。
 const WMIC_ENDS = [...cases('terminate'), ...cases('delete').map(w => ' ' + w)];
 // 命令里直接退出 PowerPoint：New-Object / Dispatch 连上的就是用户那个实例（单实例）。

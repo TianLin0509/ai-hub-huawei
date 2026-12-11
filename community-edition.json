@@ -41,9 +41,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "适配 CodeAgent 1.2616 及之后的新安装目录：升级 CodeAgent 后公司模型能正常使用；新旧版本并存、只剩启动器等情况都能识别，识别不了时说明原因"
+    "修复：CodeAgent 卡片会话启动后反复出现「Invalid permission rule」提示的问题"
   ],
-  "version": "5.6.316",
+  "version": "5.6.317",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
