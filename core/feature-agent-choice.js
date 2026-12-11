@@ -290,9 +290,32 @@ function set(dataDir, id, choice, options) {
   } else routes.setFeaturePreference(dataDir, id, null);
   return resolve(dataDir, id, options);
 }
+// 没选过后端时默认走卡片（共享 serve）的功能（2026-12-11 用户定：要工具、多轮的功能会话默认卡片，终端只在兜底链里）。
+// 只放不靠 Hub 给会话挂 MCP 的：分身（只读工作目录，终端方式也禁掉全部 MCP）、论坛汇总与文字任务（零工具文字活）。
+// 助理（电脑 / 手机 / 简报 / 会议 / 团队关注）不放：它的会话工具（create_session 等）是 Hub 按会话挂的 MCP，卡片模式带不上
+// （core/codeagent-lite-limits.js），默认切过去会少功能；用户自己在设置里选「卡片模式」照旧可以。
+// 全局运行方式写成终端（runtime.codeagentRunMode = "pty"）时一律不切；用户在设置里明确选了 CodeAgent（终端）照旧终端；
+// 用户在「功能使用的 Agent」该行把「方式」单独选成终端（featureModes[id] = pty）也照旧终端（审查 B3）。
+const DEFAULT_CARD_FEATURES = new Set(['avatar', 'forum', 'text']);
+function defaultCardOpts(id, kind, opts = {}, dataDir = '') {
+  if (!DEFAULT_CARD_FEATURES.has(id) || String(kind || '') !== 'codeagent' || PPT_FEATURES.has(id)) return null;
+  if (opts.codeagentRunMode === 'pty' || opts.codeagentRemote || opts.workspaceGuard === true) return null;
+  let userMode = '';
+  try { userMode = dataDir ? routes.featureMode(dataDir, id) : ''; } catch { userMode = ''; }
+  if (userMode === 'pty') return null;
+  let mode = 'serve';
+  try { mode = require('./hub-config').getConfig().codeagentRunMode; } catch { mode = 'serve'; }
+  if (mode === 'pty') return null;
+  if (require('./workspace-guard').pptGuard(opts, opts.cwd)) return null;
+  return { ...opts, codeagentRunMode: 'serve', codeagentLiteFeature: true };
+}
 function session(dataDir, id, kind, opts, options) {
   const r = resolve(dataDir, id, options), selected = r.selected;
-  if (!selected) return { kind, opts, warning: r.warning };
+  if (!selected) {
+    // 只管「从没选过」：选过的后端暂时不可用（本次沿用默认）时按原样，不替用户改运行方式。
+    const card = r.choice ? null : defaultCardOpts(id, kind, opts, dataDir);
+    return { kind, opts: card || opts, warning: r.warning };
+  }
   if (selected.kind === GATEWAY) {
     // 不带 CodeAgent 专用字段；MCP 只挂该功能自己注入的会话工具（none 档 + 严格模式），模型空时用网关默认模型。
     const out = { ...opts, featureAgent: id, featureAgentChoice: JSON.stringify(selected), apiGatewayRoute: true, mcpProfile: 'none' };
@@ -652,6 +675,6 @@ async function customCodeAgentModel(dataDir, id, model, { run = require('./featu
   set(dataDir, id, choice, { backends: rows });
   return { ok: true, model: choice.model, firstMs: now() - started, already: !!listed };
 }
-module.exports = { setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
+module.exports = { DEFAULT_CARD_FEATURES, defaultCardOpts, setMode, FEATURES, LABELS, GATEWAY, STATS_ONLY, HARNESS, HARNESS_SOURCES, SESSION_KINDS: SESSION, PRESETS, catalog, resolve, set, setFromUi, choiceFromUi, session, stale, state,
   assertSessionKind, applyPreset, inheritsAssistantChoice, setRuntime, ensureProxy, proxyStatus, harnessInUse, harnessDefault, featureOptions, workKind, customCodeAgentModel,
   bumpBackends, backendsVersion: backendsVersionNow };

@@ -456,7 +456,10 @@ function toolTitle(part) {
 class CodeAgentServeClient extends EventEmitter {
   constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false }) {
     super();
-    this.guardChildren = guardChildren === true;
+    // guardChildren：true = 这台 serve 只给本会话用（卡片成员），别的会话都算它的子 Agent；
+    // 'tracked' = 多个会话共用一台 serve，只把按父子关系认出来的子 Agent（含孙一级）归到本会话。
+    this.guardChildren = guardChildren === true || guardChildren === 'tracked';
+    this.guardTracked = guardChildren === 'tracked';
     this.liteParity = require('./codeagent-lite-parity').normalizeLiteParity(liteParity);
     this.children = new Map();
     // 供应商可能带分组后缀（providerId/group）：serve 只认 providerId。
@@ -1109,7 +1112,8 @@ class CodeAgentServeClient extends EventEmitter {
       if (this.liteParity.subtasks || this.guardChildren) this.onChildEvent(event, p);
       // 卡片成员（core/member-card-serve.js）：这台 serve 只给这一名成员用，上面别的会话都是它派出的子 Agent（含孙一级）。
       // 子 Agent 的权限请求同样交守卫作答、工具执行同样进安全网，免得派个子任务就绕开守卫；不用再查归属。
-      if (this.guardChildren && (p.sessionID || p.part?.sessionID)) this.onGuardedChildEvent(event, p);
+      const childSid = p.sessionID || p.part?.sessionID;
+      if (this.guardChildren && childSid && (!this.guardTracked || this.children.has(childSid))) this.onGuardedChildEvent(event, p);
       return;
     }
     if (p.backgroundQuery === true) return;
@@ -1301,7 +1305,7 @@ class CodeAgentServeClient extends EventEmitter {
     const tool = this.liteParity.toolDisplay ? normalizeTool(part) : null;
     // 派出子任务的工具：serve 在 metadata 里报子会话号时记下，子会话的事件按它归到这张卡（字段待真机样本确认）。
     const childId = state.metadata?.sessionId || state.metadata?.sessionID;
-    if (this.liteParity.subtasks && typeof childId === 'string' && childId && childId !== this.sessionId) {
+    if ((this.liteParity.subtasks || this.guardChildren) && typeof childId === 'string' && childId && childId !== this.sessionId) {
       this.trackChild(childId, { title: String(state.input?.description || state.title || part.tool || '子任务').slice(0, 80) });
     }
     const title = toolTitle(part);
@@ -1340,6 +1344,8 @@ class CodeAgentServeClient extends EventEmitter {
   }
   onGuardedChildEvent(event, p) {
     if (event.type === 'permission.asked') this.onPermission(p);
+    // 共用 serve 时子 Agent 的提问也交本会话处理（无人值守的会话会自动拒绝），免得挂在没人看的地方。
+    else if (event.type === 'question.asked' && this.guardTracked) this.onQuestion(p);
     else if (event.type === 'message.part.updated' && p.part?.type === 'tool' && p.part.callID && p.part.state?.status === 'completed' && !this.toolsRunning.has(p.part.callID)) {
       this.toolsRunning.add(p.part.callID);
       this.emit('tool-finished', { callID: p.part.callID, tool: String(p.part.tool || ''), input: p.part.state?.input || {}, output: String(p.part.state?.output ?? '').slice(0, 4000), child: true });

@@ -199,7 +199,7 @@ class CodeAgentServeSession extends AcpSession {
     this.options.clientFactory = () => {
       const client = new CodeAgentServeClient({ host: this.host, cwd: options.cwd, model: options.model || '', provider: options.provider || '',
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
-        guardChildren: typeof options.permissionGate === 'function' });
+        guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false });
       this.applyEffort(client);
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
       client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
@@ -323,6 +323,14 @@ class CodeAgentServeSession extends AcpSession {
   // 不论这一轮是卡片发起的还是在接上的终端（「后台」）里手打的，只要是这个会话（含它的子 Agent）的请求，一律过守卫。
   async request(message) {
     const p = message?.params || {};
+    // 无人值守的自动派活会话（options.noChoiceReason）：CodeAgent 发来的选择题直接拒，不挂在没人看的卡片上；
+    // 模型照「自动分配任务」规则按最合理假设继续（叠加设置里也整类禁了提问工具，这里兜住仍发来的）。
+    if (this.options.noChoiceReason && message.method === 'session/request_permission' && p.toolCall?._meta?.qwenQuestions) {
+      this.questionsRejected = (this.questionsRejected || 0) + 1;
+      this.serveTrace?.('question-auto-rejected', { count: this.questionsRejected });
+      const reject = (p.options || []).find(o => /^reject/.test(String(o.kind || '')))?.optionId || 'cancel';
+      return this.client.respond(message.id, { outcome: { outcome: 'selected', optionId: reject } });
+    }
     if (typeof this.options.permissionGate === 'function' && message.method === 'session/request_permission' && !p.toolCall?._meta?.qwenQuestions
       && p.sessionId === this.threadId && !this.restoring) return this.gatePermission(message);
     // 「权限·完全放开」下 CodeAgent 仍发来的工具授权（2026-12-09，反馈 4 人：完全开放仍弹审批、搜索也要确认）：
@@ -356,7 +364,7 @@ class CodeAgentServeSession extends AcpSession {
     let reason = '';
     if (deny && this.options.guardNoLeader) {
       // 纯群聊成员：群里没有负责人可放行，拒绝原因随这次作答交给模型即可（审查 P1-3）。
-      reason = String(verdict.reason || '已被成员守卫拦下。');
+      reason = this.guardText(String(verdict.reason || '已被成员守卫拦下。'));
     } else if (deny) {
       reason = String(verdict.reason || '已被成员守卫拦下，负责人已收到。');
       // 卡片上常驻一行「等负责人放行」（不随本轮结束收起），下一条消息发出时收起；不显示成空闲或卡住。
@@ -481,7 +489,9 @@ class CodeAgentServeSession extends AcpSession {
   //   其余（没问过、回复没送到、拒绝了却真的执行了）→ 按守卫重判（audit：不消耗放行、不记为被拦），该拦的改回终端并叫醒负责人。
   async auditUngatedTool(info = {}) {
     const gate = require('./member-card-gate');
-    if (!info.callID || !gate.isGuarded(info.tool) || this.guardLeaving || this.closed) return;
+    const extra = Array.isArray(this.options?.auditExtraTools) ? this.options.auditExtraTools.map(n => String(n).toLowerCase()) : [];
+    const audited = gate.isGuarded(info.tool) || (extra.length && extra.includes(gate.toolName(info.tool).toLowerCase()));
+    if (!info.callID || !audited || this.guardLeaving || this.closed) return;
     const name = gate.toolName(info.tool), input = gate.toolInput(info.input);
     await this.waitGateSettled(info.callID, name, input);
     if (this.guardLeaving || this.closed) return;
@@ -508,9 +518,11 @@ class CodeAgentServeSession extends AcpSession {
   // force：用户点了「强制切换」——不再等确认，按中断收尾这一轮后切换。
   // 正在离开卡片（已改道，或按守卫要求正在停 / 被挡住待「重试 / 强制切换」）：不再补发拦截原因、不再重复核对，
   // 免得补发的那条新开一轮，把「停下之后报空闲」又顶回忙碌（单测里稳定复现过）。
+  guardText(text) { return String(text ?? ''); }
   get guardLeaving() { return this.fellBack === true || this.guardSwitching === true || !!this.guardPendingSwitch; }
   async guardFallback(reason, guardReason, { force = false } = {}) {
     if (this.closed || this.guardSwitching || this.guardReleased) return;
+    reason = this.guardText(reason);
     this.guardSwitching = true;
     // 同步告诉 Hub「正在改回终端」：这期间发来的消息（含自检失败抛 SERVE_HANDOVER 的那条）等改道落定再发，
     // 不抢在 serve-fallback 之前判成改道失败（审查 P0-2）。落定（改道、被挡住或会话已关）时发 guard-switch-settled。
@@ -520,7 +532,7 @@ class CodeAgentServeSession extends AcpSession {
       this.fallbackReason = reason;
       // 排队待发的消息（含上一轮补发的拦截原因）先扣住：否则停下那一刻队列会自动发出下一条、新开一轮，把「停下」又顶回忙碌。
       // 扣住的消息改道时随 serve-fallback 一并交给终端会话（_snapshotPendingPrompts）。
-      try { this.promptQueue?.hold?.('成员正按守卫要求从卡片改回终端，消息未发送'); } catch { /* 只是暂停发送 */ }
+      try { this.promptQueue?.hold?.(this.guardText('成员正按守卫要求从卡片改回终端，消息未发送')); } catch { /* 只是暂停发送 */ }
       // 群聊这一轮在会话记录里已经答完（按绑定的 uuid 认）：先按记录收尾、把回答交回群聊，再停 serve、改回终端（审查 P0-1）。
       await this.salvageGroupTurnFromTranscript();
       if (this.closed) return;
@@ -952,7 +964,7 @@ class CodeAgentServeSession extends AcpSession {
     if (this.guardDisconnecting) await this.waitGuardDisconnect();
     if (this.fellBack) throw serveHandoverError(this.fallbackReason);
     if (this.guardSwitching || this.guardPendingSwitch) {
-      throw Object.assign(new Error('这名成员正按守卫要求从卡片改回终端，这条没有发出；卡片上点「重试」或「强制切换」后再发。'), { notSent: true, guardBlocked: true });
+      throw Object.assign(new Error(this.guardText('这名成员正按守卫要求从卡片改回终端，这条没有发出；卡片上点「重试」或「强制切换」后再发。')), { notSent: true, guardBlocked: true });
     }
     // 卡片成员：deny 自检有结论之前不发出消息（Read 不发权限请求，守卫拦不住，只能在发出前等，AG P1-1③）。
     // 结论不是「生效」：这条交给改道后的终端会话（改道由 session-manager 发起）。

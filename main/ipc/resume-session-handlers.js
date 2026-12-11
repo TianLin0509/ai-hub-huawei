@@ -366,6 +366,7 @@ function createResumeSessionHandler(deps) {
     // 自动目的会话也沿用已保存或迁移出的固定模型；确实没有型号时再让账号解析默认值。
     const automaticCodeAgent = /^codeagent(?:-resume)?$/.test(meta.kind) && AUTOMATIC_CODEAGENT_PURPOSES.has(meta.purpose);
     const safeResumeModel = automaticCodeAgent && !meta.fixedModel ? '' : sessionModelId(meta);
+    const bridgeResumeTerminal = false;
     const createdSession = await require('../session-model-creation').createSessionWithModelPolicy({
       kind: meta.kind || 'claude', operation: 'resume',
       contextLabel: `恢复会话 ${meta.title || meta.kind || 'AI'}`,
@@ -413,7 +414,7 @@ function createResumeSessionHandler(deps) {
       ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
       ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
       // 成员运行方式开关（runtime.memberRunMode）关成 pty 时，已保存的卡片成员恢复时也走终端：开关一关，新建与恢复都走终端。
-      ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind)
+      ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind) && !bridgeResumeTerminal
         && !(meta.codeagentMemberCard === true && require('../../core/codeagent-run-mode').normalizeMemberRunMode(require('../../core/hub-config').getConfig()?.memberRunMode) === 'pty') ? { codeagentRunMode: 'serve',
         // 功能选了 CodeAgent-Lite 的后台会话：恢复时仍走共享 serve。
         ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),

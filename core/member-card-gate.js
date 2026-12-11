@@ -14,6 +14,8 @@
 const TOOL_NAMES = Object.freeze({
   bash: 'Bash', shell: 'Bash', powershell: 'PowerShell', edit: 'Edit', write: 'Write', multiedit: 'MultiEdit',
   notebookedit: 'NotebookEdit', patch: 'Edit', apply_patch: 'Edit', applypatch: 'Edit',
+  // serve 报的权限名是小写（webfetch）：统一成 hook 认的写法，外发判定与终端同口径（复审 R-B4）。
+  webfetch: 'WebFetch', web_fetch: 'WebFetch',
 });
 const GUARDED = new Set(['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 

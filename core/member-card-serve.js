@@ -150,7 +150,7 @@ function clearMirror(dir, fsModule = fs) {
   if (clean) { try { fsModule.rmdirSync(dir); } catch { clean = false; } }
   return clean;
 }
-function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', fsModule = fs }) {
+function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', servers: presetServers = null, fsModule = fs }) {
   const realHome = env.USERPROFILE || env.HOME || os.homedir();
   if (!realHome) return { dir: '', issue: '找不到用户目录' };
   let state = {};
@@ -163,8 +163,9 @@ function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process
   // 公开版没有成员 MCP 筛选模块（codeagent-member-mcp 只在成员版）：不建镜像，返回原因，调用方让这名成员改走终端（P2 同一路径）。
   return { dir: '', issue: '公开版不带成员 MCP 筛选，这名成员改用终端方式运行' };
   const personalDir = (() => { try { return require('./codeagent-config').resolveCodeAgentConfig({ ...process.env, USERPROFILE: realHome, HOME: realHome }).configDir; } catch { return ''; } })();
-  const { servers } = member.collectMemberMcpServers({ cwd, codeRoots: addDirs, accountDir: configDir, personalDir, homeDir: realHome,
-    maxServers: Infinity, relatedOnly: true, crossScopeAllow: member.DEFAULT_ALLOW, fsModule });
+  const servers = presetServers && typeof presetServers === 'object' ? presetServers
+    : member.collectMemberMcpServers({ cwd, codeRoots: addDirs, accountDir: configDir, personalDir, homeDir: realHome,
+      maxServers: Infinity, relatedOnly: true, crossScopeAllow: member.DEFAULT_ALLOW, fsModule }).servers;
   const body = { ...require('./codeagent-serve').stripMcpServers(state), mcpServers: servers || {} };
   const dir = homePath(dataDir, sid);
   // 硬链接不能跨盘：数据目录和用户目录不在同一个盘时，普通文件会全部链不上，提前说明并回退（终审 4 建议）。

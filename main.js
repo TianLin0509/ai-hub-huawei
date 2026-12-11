@@ -2432,7 +2432,7 @@ sessionManager.onSessionSuspended = (sessionId, meetingId, session, exitInfo) =>
     sessionManager.emit('session-exited', {
     sessionId,
     meetingId,
-    exitInfo: { ...(exitInfo || {}), suspended: true },
+    exitInfo: { ...(exitInfo || {}), suspended: true, ...(session?.suspendReason ? { suspendReason: session.suspendReason } : {}) },
     });
   }
   try { transcriptTap.unregisterSession(sessionId); } catch {}

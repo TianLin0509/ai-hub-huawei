@@ -12,7 +12,12 @@ test('所有功能未设置时返回原 kind 和同一个 opts，不改变旧助
   routes.setPreference(dir, 'personal', { model: 'legacy', provider: 'builtin' });
   for (const f of choice.FEATURES) {
     const r = choice.session(dir, f.id, 'codeagent', opts, { backends });
-    assert.equal(r.kind, 'codeagent'); assert.equal(r.opts, opts); assert.equal(r.warning, '');
+    assert.equal(r.kind, 'codeagent'); assert.equal(r.warning, '');
+    // 分身 / 论坛 / 文字任务没选过时默认卡片（2026-12-11），其余原样返回同一个 opts。
+    // 全局运行方式写成终端（本机配置）时不切，期望值按同一判定算。
+    const card = choice.defaultCardOpts(f.id, 'codeagent', opts);
+    if (card) { assert.ok(choice.DEFAULT_CARD_FEATURES.has(f.id), f.id); assert.deepEqual(r.opts, { ...opts, codeagentRunMode: 'serve', codeagentLiteFeature: true }, f.id); }
+    else assert.equal(r.opts, opts, f.id);
   }
   assert.equal(routes.preference(dir).model, 'legacy');
 });

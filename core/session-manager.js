@@ -1042,7 +1042,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // 远程会话（SSH 试点）：serve 跑在服务器上，经 ssh 转发口接入；每个会话一台主机，关会话即断开。卡片和后台终端照常复用。
   // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
-  // 共享 serve 禁用资源页关掉的 MCP（任务 D）：名单不同的共享 serve 不混用。远程、卡片成员专用 serve 不走这里。
+  const bridgeCard = false, bridgeSession = null;
   const serveMcpOff = remote || permissionGate ? [] : codeAgentServeDisabledMcp({ dataDir });
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
     : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
@@ -3865,7 +3865,8 @@ class SessionManager extends EventEmitter {
       cardDriver: !!(isCodeAgentServe || usesCardDriver),
       // DSH 卡片：同样记下原始启动参数（权限档、模型、强度、账号、目录等），首轮就断线回落时按它原地改建终端，配置不变。
       ...(isDshCard ? { serveLaunchOpts: (({ _openLeaseNonce, ...rest }) => rest)(opts) } : {}),
-      ...(isCodeAgent ? { codeagentSettingsActive: !!codeagentLaunch?.settingsModel } : {}),
+      // 卡片（serve）不读启动设置文件：不标「设置文件生效」，切模型走 serve 自己的 configure（审查 B4）。
+      ...(isCodeAgent ? { codeagentSettingsActive: !isCodeAgentServe && !!codeagentLaunch?.settingsModel } : {}),
       pty: ptyProcess,
       ...(isGemini ? {antigravityEnv:{...sessionEnv}} : {}),
       // 问一下：Claude Code / Codex 终端会话在后台分叉作答，要用和终端同一套环境（公司模型代理、会话 Key、配置目录）。只在内存里，不落盘。

@@ -90,11 +90,15 @@ test('功能选型：PPT 页以外的会话功能都可选 Lite（PPT 页的不�
   assert.equal(choice.LABELS['codeagent-lite'], '卡片模式');
 });
 
-test('功能选型：没选时与原 CodeAgent 完全一致（同一 kind、同一 opts 对象）', t => {
+test('功能选型：没选时与原 CodeAgent 完全一致（同一 kind、同一 opts 对象）；分身 / 论坛 / 文字任务默认卡片（2026-12-11）', t => {
   const dir = temp(t), opts = { model: 'x', codeagentPoolPick: 'acc', effort: 'high' };
   for (const id of SESSION_FEATURES) {
     const r = choice.session(dir, id, 'codeagent', opts, { backends });
-    assert.equal(r.kind, 'codeagent'); assert.equal(r.opts, opts); assert.equal(r.warning, '');
+    assert.equal(r.kind, 'codeagent'); assert.equal(r.warning, '');
+    // 全局运行方式写成终端（本机配置）时不切，期望值按同一判定算。
+    const card = choice.defaultCardOpts(id, 'codeagent', opts);
+    if (card) { assert.ok(choice.DEFAULT_CARD_FEATURES.has(id), id); assert.deepEqual(r.opts, { ...opts, codeagentRunMode: 'serve', codeagentLiteFeature: true }, id); }
+    else assert.equal(r.opts, opts, id);
   }
 });
 

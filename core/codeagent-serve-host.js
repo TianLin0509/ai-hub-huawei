@@ -241,6 +241,7 @@ function acquireMemberHost(sid, options) {
   return host;
 }
 
+
 // 这个账号此刻已经在跑、可直接借用的共享 serve（读额度用）；没有或还在启动返回 null。
 function runningHost(configDir) {
   const key = hostKey(configDir);

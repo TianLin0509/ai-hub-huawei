@@ -77,7 +77,7 @@ function uploadVerdict(payload) {
   const text = JSON.stringify(payload && payload.tool_input === undefined ? null : payload.tool_input) || '';
   if (!namesOurServer(text)) return null;
   if (UPLOAD_RE.test(text)) return 'upload';
-  if (String(payload && payload.tool_name || '') === 'WebFetch' && String(payload.tool_input && payload.tool_input.url || '').length > 8192) return 'url';
+  if (/^web_?fetch$/i.test(String(payload && payload.tool_name || '')) && String(payload.tool_input && payload.tool_input.url || '').length > 8192) return 'url';
   return null;
 }
 

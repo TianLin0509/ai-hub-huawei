@@ -247,7 +247,8 @@ test('serve 权限名与入参映射到守卫的工具名', () => {
   assert.equal(gate.toolName('bash'), 'Bash');
   assert.equal(gate.toolName('Write'), 'Write');
   assert.equal(gate.toolName('multi-edit'), 'MultiEdit');
-  assert.equal(gate.toolName('webfetch'), 'webfetch');
+  assert.equal(gate.toolName('webfetch'), 'WebFetch', '归一成 hook 认的写法（复审 R-B4）');
+  assert.equal(gate.isGuarded('webfetch'), false, '成员守卫照旧不管 WebFetch');
   assert.deepEqual(gate.toolInput({ filepath: 'C:\\a.txt', other: 1 }), { file_path: 'C:\\a.txt' });
   assert.deepEqual(gate.toolInput({ command: 'ls' }), { command: 'ls' });
   assert.equal(gate.isGuarded('read'), false);

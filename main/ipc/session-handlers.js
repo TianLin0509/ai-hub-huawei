@@ -664,7 +664,7 @@ function registerSessionIpc(ipcMain, deps) {
         // 卡片成员守卫失效（core/member-card-gate.js 安全网）：照实说原因，不说成服务不可用。
         message: event.guardBypass === true
           ? (ok ? (event.guardReason === 'deny-drift' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这个成员已改用终端方式继续（终端方式有守卫）' + left
-            : event.guardReason === 'member-mirror' ? String(event.reason || '这名成员的镜像用户目录没建起来，已改用终端方式运行') + left
+            : /-mirror$/.test(String(event.guardReason || '')) ? String(event.reason || '镜像用户目录没建起来，已改用终端方式运行') + left
             : event.guardReason === 'guard-error' ? '这个成员的卡片方式守卫判定出错，已改用终端方式继续（终端方式有守卫）' + left
             : '这个成员的卡片方式守卫没有拦住一步操作，已改用终端方式继续（终端方式有守卫）' + left) : `卡片方式守卫失效，自动改用终端方式失败：${result?.message || '未知错误'}，请负责人重开该成员`)
           : ok ? SERVE_FALLBACK_NOTICE + left : `卡片模式暂不可用，自动改用终端方式失败：${result?.message || '未知错误'}，可新建会话重试` });
@@ -2003,7 +2003,8 @@ function registerSessionIpc(ipcMain, deps) {
       const message = list.length ? `这个号的权限清单里只有刚报错的 ${avoidModel || '（未知）'}，没有可换的模型` : '读不到这个号的权限清单';
       return { ok: false, error: 'no-model', message };
     }
-    const activeSettings = sessionManager.sessions?.get(sessionId)?.codeagentSettingsActive;
+    // 卡片（serve）会话不读启动设置文件：一律按 serve 自己切模型（审查 B4）。
+    const activeSettings = session.codeagentRunMode !== 'serve' && sessionManager.sessions?.get(sessionId)?.codeagentSettingsActive;
     const modelNameMatch = require('../../core/model-name-match');
     const sameModelId = (a, b) => !!a && !!b && (String(a).trim().toLowerCase() === String(b).trim().toLowerCase() || modelNameMatch.sameModel(a, b));
     const readCurrentLaunchModel = () => {
