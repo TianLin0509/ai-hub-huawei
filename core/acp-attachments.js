@@ -13,15 +13,16 @@ function isHubPastedImage(file) {
   const p=String(file?.path || '');
   return file?.type==='image' || /[\\/]\.(?:ai-hub-community|claude-session-hub)[\\/]images[\\/]/i.test(p) || /[\\/]images[\\/]\d{14}-[0-9a-f]{6}\.png$/i.test(p);
 }
+// 旧灰字文案，只留给旧记录比对；2026-12-11 起不再显示（产品口径：图片只做转发，不提示「不能读图」，能不能读是模型的事）。
 const NO_VISION_NOTE='当前模型不读图片，已按路径文字发送';
 // 发送前决定哪些图片作为附件带上（2026-12-04 改：从不拦消息）。原文始终照常作为文字发出：
-// 模型或 Harness 不读图片 -> 一张都不附带，CLI 自己按路径处理（和后台终端一致）；只有 Hub 粘贴/拖入的图片才给一行灰字说明；
+// 模型或 Harness 不读图片 -> 一张都不附带，CLI 自己按路径处理（和后台终端一致），不加任何说明（2026-12-11）；
 // 超过张数或 10 MB -> 前面的照常附带，超出的只当文字发，给一行灰字说明。
 function planImages(files,model,capabilities) {
   files=Array.isArray(files) ? files : [];
   if(!files.length)return {attach:[],note:''};
   if(!capabilities?.promptCapabilities?.image || require('./image-input-support').modelLacksVision(model))
-    return {attach:[],note:files.some(isHubPastedImage) ? NO_VISION_NOTE : ''};
+    return {attach:[],note:''};
   const maximum=capabilities?._meta?.imageCapability?.maxImagesPerTurn || 4;
   const attach=[];let bytes=0,overCount=0,overSize=0;
   for(const file of files) {

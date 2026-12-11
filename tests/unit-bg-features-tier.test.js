@@ -125,16 +125,16 @@ test('分身常驻会话：闲置时长走档位（轻载 10 / 标准 15 分钟�
 });
 
 // ---------- 6. 助理预开 ----------
-test('助理预开：轻载不预开（0）、标准空闲 1 分钟回收、高配原 5 分钟', () => {
+test('助理预开：轻载不预开（0）、标准空闲 1 分钟回收、高配也 1 分钟（包1#A，原 5 分钟）', () => {
   const { CompanyAssistant } = require('../core/company-assistant/service');
   const P = CompanyAssistant.prototype;
   const ttl = v => P.prewarmTtlMs.call({ deps: { getPrewarmTtlMs: () => v } });
   assert.equal(ttl(0), 0);
   assert.equal(ttl(MIN), MIN);
-  assert.equal(ttl(null), 5 * MIN);
-  assert.equal(P.prewarmTtlMs.call({ deps: {} }), 5 * MIN, '不给 = 原来');
+  assert.equal(ttl(null), MIN);
+  assert.equal(P.prewarmTtlMs.call({ deps: {} }), MIN, '不给 = 默认 1 分钟');
   let opened = 0;
-  const self = { closed: false, paused: false, deps: { getPrewarmTtlMs: () => 0 }, warm: {}, warming: {}, prewarmTtlMs: P.prewarmTtlMs,
+  const self = { closed: false, paused: false, deps: { getPrewarmTtlMs: () => 0 }, warm: {}, warming: {}, prewarmTtlMs: P.prewarmTtlMs, pageOpen: () => true,
     openPooled: () => { opened++; return Promise.resolve('x'); } };
   assert.equal(P.prewarm.call(self, 'desk'), null);
   assert.equal(opened, 0, '轻载档不起预开会话');

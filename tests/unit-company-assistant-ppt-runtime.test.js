@@ -54,7 +54,7 @@ test('助理开关关闭：独立PPT请求自行接通MCP并收答，不启动We
   const chat = svc.chat().find(c => c.id === response.item.id);
   assert.equal(chat.state, 'done', chat.error); assert.equal(chat.a, 'PPT 请求已完成');
   assert.equal(sent.length, 1); assert.deepEqual(background, []); assert.equal(svc.timers.length, 0);
-  await until(() => !svc.pptCollector); // 本轮结束后不留PPT收答定时器。
+  await until(() => !svc.collector); // 本轮结束后不留PPT收答定时器。
 });
 
 test('PPT工具启动失败可重试，不把未监听接口当成功，也不启动其他后台', async t => {
@@ -77,7 +77,7 @@ test('关闭发生于工具启动延迟中时，不再创建会话或留下监�
   await until(() => svc.chat().find(c => c.id === chat.id)?.state === 'error');
   assert.match(svc.chat().find(c => c.id === chat.id).error, /关闭/);
   assert.equal(sent.length, 0); assert.equal(sessions.size, 0);
-  assert.equal(svc.tools.listening(), false); assert.equal(!!svc.pptCollector, false);
+  assert.equal(svc.tools.listening(), false); assert.equal(!!svc.collector, false);
 });
 
 test('PPT请求进行时打开再关闭助理，不误标重启失败，工具只启动一次', async t => {

@@ -195,6 +195,7 @@ const BLOCKERS = {
     /requires login/i,
     /Run \/login or \/provider to get started/i,
     /Model:\s+not set/i,
+    ...CHOICE_DIALOG_BLOCKERS,
   ],
 };
 
@@ -213,6 +214,9 @@ const STALEABLE_BLOCKERS = {
   claude: [...CHOICE_DIALOG_BLOCKERS],
   codeagent: [require('./codeagent-model-probe').NEEDS_LOGIN, ...CODEAGENT_DIALOG_BLOCKERS, ...CHOICE_DIALOG_BLOCKERS],
   codex: [/Booting MCP server/i, /esc to interrupt/i, ...CHOICE_DIALOG_BLOCKERS],
+  // Kimi：信任框单独按「最后一次清屏之后的当前画面」判（见 isReady），不进这两张表；
+  // 只有通用选择框按过期处理。
+  kimi: [...CHOICE_DIALOG_BLOCKERS],
 };
 
 // ConPTY 用光标右移（ESC[nC）代替单词间的空格，并夹着大量颜色 / 光标序列；
@@ -234,6 +238,15 @@ function terminalText(buf) {
     .replace(/\r/g, '');
 }
 
+const KIMI_TRUST = /Trust this project\?/i;
+// 整屏清除：ESC[2J / ESC[3J、切换备用屏、ESC c，以及「光标回左上角 + 清到屏尾」（ESC[H ESC[J）。
+const SCREEN_CLEAR_ALL = /\x1b\[[23]J|\x1b\[\?(?:1049|1047|47)[hl]|\x1bc|\x1b\[(?:1;1)?[Hf](?:\x1b\[\??[0-9;]*[a-zA-Z])*?\x1b\[0?J/g;
+function afterLastScreenClear(raw) {
+  let end = 0;
+  for (const m of String(raw || '').matchAll(SCREEN_CLEAR_ALL)) end = m.index + m[0].length;
+  return String(raw || '').slice(end);
+}
+
 const MIN_BUF_LEN = 500;
 const STABLE_MS = 1500;
 
@@ -245,6 +258,25 @@ const STABLE_MS = 1500;
 //   claude/codex 的 marker 较 generic（'shift+tab' / 'send'）容易在加载阶段假命中，
 //   仍保留静默期保护。
 const _STRONG_MARKER_KINDS = new Set(['gemini']);
+// Kimi 状态栏 `context:` 第一次出现的时刻（见 isReady 里 Kimi 那段）
+const _markerSince = new Map();
+// 光标回到上方重画（回左上角 ESC[H / ESC[1;1H，或往上移若干行 ESC[nA）。
+const KIMI_REDRAW_UP = /\x1b\[(?:1;1)?[Hf]|\x1b\[\d*A/g;
+// 当前画面（最后一次整屏清除之后）里 Kimi 的「Trust this project?」还在不在（无状态，只看缓冲里的先后顺序）：
+//   信任框文字之后，Kimi 又把光标移回上方重画、并画出了输入底栏（context:）——信任框已被盖掉（用户确认后原地重画不清屏，复审三 P0-2）。
+//   信任框和底栏同一帧一起画（光标没回上方）不算过去：信任框画在底栏上方时底栏也在它后面（复审 P1-2）。
+function kimiTrustVisible(raw) {
+  const cur = afterLastScreenClear(String(raw || ''));
+  if (!KIMI_TRUST.test(terminalText(cur))) return false;
+  const lastTrust = cur.toLowerCase().lastIndexOf('project?');
+  if (lastTrust < 0) return true;
+  const after = cur.slice(lastTrust);
+  KIMI_REDRAW_UP.lastIndex = 0;
+  const up = KIMI_REDRAW_UP.exec(after);
+  if (!up) return true;
+  return !terminalText(after.slice(up.index + up[0].length)).includes('context:');
+}
+const KIMI_MARKER_HOLD_MS = 4000;
 
 const _stableState = new Map(); // sid → { lastBufLen, lastChangeTs }
 const _onceTrue = new Set();    // sid → 一旦 true 永久锁
@@ -290,6 +322,16 @@ function isReady(sessionId, kind, buf, options = {}) {
   if (absoluteAt >= 0 || staleableIsLive) {
     _stableState.delete(sessionId);
     _signatureCache.delete(sessionId);
+    // 阻断词出现过，Kimi 状态栏的计时从头算：登录提示消失后要重新连续看满几秒才放行。
+    _markerSince.delete(sessionId);
+    return false;
+  }
+  // Kimi 新目录首开的「Trust this project?」确认框（core/kimi-acp-profile.js）挡输入：信任框画在状态栏上方，状态栏一直在它后面重画，
+  // 不能按「标记在后面就算过期」放行（审查 P1-2）；但确认后 Kimi 清屏重画，旧信任框文字仍留在追加缓冲里，
+  // 整段缓冲里找会永久判未就绪（复审 P0）。所以只看最后一次清屏之后的当前画面。
+  if (kind === 'kimi' && kimiTrustVisible(raw)) {
+    _stableState.delete(sessionId);
+    _markerSince.delete(sessionId);
     return false;
   }
   const markerHit = markerAt >= 0;
@@ -301,12 +343,24 @@ function isReady(sessionId, kind, buf, options = {}) {
     _onceTrue.add(sessionId);
     return true;
   }
+  // Kimi：状态栏 `context:` 连续出现满 KIMI_MARKER_HOLD_MS 且没有登录类阻断词，就算就绪。
+  // 用户 mcp.json 里有连不上的 MCP 服务器时，输入框下面一直转「MCP server … connecting…」，画面永远不「稳定」，
+  // 原来 60 秒后判没就绪、群聊里这条消息没发出（#1437 真机）。未登录时状态栏之后几百毫秒内就会出现登录提示，等满几秒足够分辨。
+  if (markerHit && kind === 'kimi') {
+    if (!_markerSince.has(sessionId)) _markerSince.set(sessionId, Date.now());
+    if (Date.now() - _markerSince.get(sessionId) >= KIMI_MARKER_HOLD_MS) { _onceTrue.add(sessionId); return true; }
+    // 没看满之前不走下面的「画面稳定」判定：去掉转圈字符后画面 1.5 秒就「稳定」，会抢在登录提示出现前放行。
+    return false;
+  }
   // 稳定 = 画面末尾的文字不再变化。TUI 空闲时也会重画同一屏（光标闪烁、同步刷新），
   // 字节长度一直在涨，用长度判稳定对 Claude / Codex 永远不成立。
   // CodeAgent 显示着公告横幅时，尾部是横幅那一行的滚动重画：签名前只剔掉这一行的重画，其余输出（MCP 连接等）照常算变化。
   // 没有公告的缓冲（包括 CodeAgent 关了公告）照旧直接取末尾文字，不走缓存。
   const viaCache = kind === 'codeagent' && hasAnnouncementPiece(raw);
-  const sig = viaCache ? codeAgentSignature(sessionId, raw) : { signature: buf.slice(-240).replace(/\s+/g, ' '), cached: false };
+  // Kimi 在 MCP 服务器连不上时，输入框下面一直转「⠋ MCP server … connecting…」：只是转圈字符在变，画面其实已经能输入了。
+  // 签名去掉盲文转圈字符，否则永远不算稳定，60 秒后判「会话还没就绪」、这条消息没发出（#1437 真机：用户 mcp.json 里有连不上的服务器）。
+  const tailText = kind === 'kimi' ? buf.replace(/[⠀-⣿]/g, '').slice(-240) : buf.slice(-240);
+  const sig = viaCache ? codeAgentSignature(sessionId, raw) : { signature: tailText.replace(/\s+/g, ' '), cached: false };
   let signature = sig.signature;
   // 2026-10-09：稳定窗口原来从「第一次来问」才开始计时，CLI 早已安静几秒也要再干等
   //   1.5s（新会话第一条消息实测点发送后 1541ms 才开始写）。调用方给出 PTY 最后一次
@@ -381,11 +435,14 @@ function markReady(sessionId) {
 function cleanup(sessionId) {
   _stableState.delete(sessionId);
   _onceTrue.delete(sessionId);
+  _markerSince.delete(sessionId);
   _signatureCache.delete(sessionId);
 }
 
 module.exports = {
   isReady,
+  afterLastScreenClear,
+  kimiTrustVisible,
   isChoiceDialogVisible,
   terminalText,
   markReady,

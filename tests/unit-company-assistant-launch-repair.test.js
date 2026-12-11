@@ -29,8 +29,8 @@ test('1 守护独立于助理启动，暂停助理保留已启用的守护，定
   }
   for (const enabled of [false, true]) {
     let closed = 0;
-    CompanyAssistant.prototype.pause.call({ started: true, stopTimers() {}, meetings: {}, phone: { close() {} }, rooms: { settings: () => ({ enabled }), close() { closed++; } }, lanes: { ppt: { queue: [] } },
-      archive: { stop() {} }, stopPausableJobs() {}, retirePausedSessions() {}, lanesIdle: () => true });
+    CompanyAssistant.prototype.pause.call({ started: true, stopTimers() {}, meetings: { stop() {} }, phone: { close() {} }, rooms: { settings: () => ({ enabled }), close() { closed++; } }, lanes: { ppt: { queue: [] } },
+      archive: { stop() {} }, stopPausableJobs() {}, retirePausedSessions() {}, lanesIdle: () => true, collectorIdle: () => true, stopCollector() {} });
     assert.equal(closed, enabled ? 0 : 1);
   }
   let intervals = 0;

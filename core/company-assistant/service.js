@@ -46,7 +46,12 @@ const QUERY_DIAGNOSTIC_SEEN = new Set();
 const TOOLS_VERSION = 8; // 8（2026-12-10）：检测到经典版 Outlook 时助理多 2 个只读邮件工具（HUB_OUTLOOK_MAIL），旧预开会话换新
 // 会话工具的接通判定（v3.1.1）：助理会话起来这么久还没收到工具进程的接通信号，就算「未接上」。
 const TOOLS_HELLO_GRACE_MS = 90000;
-const PREWARM_TTL_MS = 5 * 60000;
+// 包1#A（2026-12-10）：默认档预开会话空闲 1 分钟就收（原 5 分钟）；只在助理页开着时预开。
+const PREWARM_TTL_MS = 60000;
+// 助理页开着的判定：页面打开、每 20 秒刷新时报一次，关掉时报关；90 秒没报按关（界面崩溃、重载不会一直算开着）。
+const PAGE_VIEW_TTL_MS = 90000;
+// 包1#B：答完留着看过程的会话空闲 10 分钟就关；要看时「打开助理会话」按原生身份恢复，记录不丢。
+const LAST_SESSION_IDLE_MS = 10 * 60000;
 const SAME_ASK_MS = 3000; // 同一句话短时间内重复进来当成同一问（#161）
 const PAGE_IDLE_MS = 7 * 86400000; // 7 天未打开助理页：WeLink 定时取数降频到 30 分钟（2026-12-11）
 const PAGE_IDLE_REFRESH_MINUTES = 30;
@@ -280,6 +285,7 @@ class CompanyAssistant {
     this.refreshing = null;
     this.loginFlow = null;
     this.timers = [];
+    this.collector = null; // 收答器：有活才转（包1#E）
     this.tools = deps.noTools ? null : new HubTools(this, deps);
     this.bot = new (require('./welink-bot').WelinkBot)(this, deps);
     this.phone = new PhoneChannel(this, deps);
@@ -484,6 +490,7 @@ class CompanyAssistant {
       if ('schedule' in patch.rooms) next.rooms.schedule = patch.rooms.schedule ? { ...patch.rooms.schedule } : undefined;
     }
     this.write('settings.json', next);
+    if (patch.phone && typeof patch.phone === 'object') this.phone?.sync?.(); // 包1#F：开关手机对话时建/停手机定时器
     if (patch.phone && typeof patch.phone === 'object' && 'groupAccess' in patch.phone) {
       this.bot?.syncGroupAccess?.(next.phone?.groupAccess || null);
     }
@@ -892,7 +899,11 @@ class CompanyAssistant {
     // 关注词只看从现在起的新消息；重启前没答完的对话标出来，可重问。
     const chat = this.chat();
     const activeChats = new Set(Object.values(this.lanes).flatMap(l => [l.job, ...l.queue]).filter(Boolean).map(job => job.chatId));
-    if (chat.some(c => ['queued', 'running'].includes(c.state) && !activeChats.has(c.id))) this.saveChat(chat.map(c => ['queued', 'running'].includes(c.state) && !activeChats.has(c.id) ? { ...c, state: 'error', error: 'Hub 重启前没答完，可点「重问」' } : c));
+    const orphaned = chat.filter(c => ['queued', 'running'].includes(c.state) && !activeChats.has(c.id));
+    if (orphaned.length) {
+      this.saveChat(chat.map(c => orphaned.includes(c) ? { ...c, state: 'error', error: 'Hub 重启前没答完，可点「重问」' } : c));
+      for (const c of orphaned) if (c.via === 'phone' || c.via === 'phone-group') this.phone.settle(c, { silent: true });
+    }
     if (!st.keywordSince) this.saveState({ keywordSince: this.now() });
     this.prepareWorkspace();
     this.startTools();
@@ -900,7 +911,7 @@ class CompanyAssistant {
     this.bot?.syncGroupAccess?.(this.settings().phone?.groupAccess || null);
     if (this.bot && this.phone.viaBot() && this.phone.settings().enabled) this.bot.start();
     this.rooms.start();
-    if (!this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
+    // 包1#D：PPT 素材库状态不再随启动和每分钟 tick 查，助理页、PPT 页打开时才刷（PPT 页走 ppt-status）。
     this.startTimers();
   }
   // 提醒 MCP 的本机接口独立于助理开关；这里只监听工具，不启动任何取数或轮询。
@@ -911,10 +922,10 @@ class CompanyAssistant {
   }
   startTimers() {
     if (this.deps.noTimer || this.timers.length) return;
-    this.stopPptCollector();
     this.timers.push(setInterval(() => { void this.tick().catch(e => console.warn('[company-assistant] tick', e.message)); }, this.deps.tickMs || 60000));
-    this.timers.push(setInterval(() => { void this.collectJob().catch(e => console.warn('[company-assistant] collect', e.message)); }, 4000));
     const first = setTimeout(() => { void this.tick().catch(() => {}); }, 15000); this.timers.push(first);
+    // 包1#E：4 秒收答不再常驻，有问题派出或在等迟到回答时才转（startCollector）。
+    if (!this.collectorIdle()) this.startCollector();
   }
   stopTimers() { for (const t of this.timers) { clearInterval(t); clearTimeout(t); } this.timers = []; }
   // PPT页可独立使用：只启动本机工具接口与当前请求的收答，不启用WeLink/会议/手机后台。
@@ -936,18 +947,24 @@ class CompanyAssistant {
       throw error;
     }
   }
-  startPptCollector() {
-    if (this.closed || this.deps.noTimer || this.timers.length || this.pptCollector) return;
-    this.pptCollector = setInterval(async () => {
-      if (this.pptCollecting) return;
-      this.pptCollecting = true;
+  // 收答器（包1#E，沿用原 PPT 收答器「有活才转、闲了就停」）：问题排进来时启动，每 4 秒收一次答；
+  // 全部车道空闲、也没有在等的迟到回答时停。助理开关、PPT 页、团队分析共用这一个。
+  startCollector() {
+    if (this.closed || this.deps.noTimer || this.collector) return;
+    this.collector = setInterval(async () => {
+      if (this.collecting) return;
+      this.collecting = true;
       try { await this.collectJob(); }
-      catch (error) { console.warn('[company-assistant] ppt collect', error.message); }
-      finally { this.pptCollecting = false; if (this.lanesIdle()) this.stopPptCollector(); }
+      catch (error) { console.warn('[company-assistant] collect', error.message); }
+      finally { this.collecting = false; if (this.collectorIdle()) this.stopCollector(); }
     }, 4000);
-    this.pptCollector.unref?.();
+    this.collector.unref?.();
   }
-  stopPptCollector() { clearInterval(this.pptCollector); this.pptCollector = null; }
+  stopCollector() { clearInterval(this.collector); this.collector = null; }
+  collectorIdle() { return this.lanesIdle() && !this.lateAnswers.size; }
+  // 旧名保留给 PPT 页、团队分析的调用处。
+  startPptCollector() { this.startCollector(); }
+  stopPptCollector() { this.stopCollector(); }
   // 有会议正在采集时不让关：停了会议轮询，采集就断了。
   canPause() { return !this.meetings.list().some(m => ['recording', 'paused'].includes(m.state)); }
   // 关就是真关（R66，11-27 反馈「取消勾选后只是表面没开，实际还在跑、还弹完成提示」）：以前这里只停了定时器，
@@ -958,13 +975,14 @@ class CompanyAssistant {
     this.paused = true;
     if (!this.started) return;
     this.stopTimers();
-    clearInterval(this.meetings.timer); this.meetings.timer = null;
+    this.meetings.stop();
     this.archive.stop();
     this.stopPausableJobs();
     this.phone.close(); this.bot?.close();
     if (!this.rooms.settings().enabled) this.rooms.close();
     this.retirePausedSessions();
-    if (!this.lanesIdle()) this.startPptCollector();
+    // 空闲就当场停收答器（复审#5，不再多留一拍）；PPT 页、团队分析还在答就接着收。
+    if (!this.collectorIdle()) this.startCollector(); else this.stopCollector();
   }
   // 关助理时要停的作业：WeLink 简报、回复复核、电脑和手机上的提问。PPT 页的请求、团队分析不停。
   pausable(job) { return !!job && !job.teamOwner && job.entry !== 'ppt' && !['ppt', 'pptImgtext'].includes(job.lane || this.laneOf(job)); }
@@ -1009,7 +1027,7 @@ class CompanyAssistant {
     for (const [lane, id] of Object.entries(this.lastSessions)) { if (['ppt', 'pptImgtext'].includes(lane) || owned.has(id)) continue; delete this.lastSessions[lane]; this.retire(id); }
     for (const id of late) if (!owned.has(id) && !Object.values(this.lastSessions).includes(id)) this.retire(id);
     this.retireUnviewed({ all: true });
-    if (!Object.keys(this.warm).length) { clearInterval(this.warmSweepTimer); this.warmSweepTimer = null; }
+    this.stopSessionSweepIfIdle();
   }
   resume() {
     if (!this.paused) return;
@@ -1216,14 +1234,15 @@ class CompanyAssistant {
     if (this.paused || this.closed) return;
     this.retireUnviewed(); // 简报道里等本人看完再关的会话（设置里关了总开关也照常收尾）
     if (!s.enabled) return;
-    await this.auth.check();
-    if (!this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
     const workday = R.isWorkday(now, s);
-    const last = this.snapshot(day);
     // 2026-11-12：100 天真实数据里 19–21 点每小时发 466–676 条、周六 649 条，原来 21 点停、周末不跑是盲区。
     // 工作日延到 23:00；周末 9:00–23:00 每 2 小时一轮；7 天未打开助理页时工作日降到 30 分钟一轮。
     const gap = this.refreshGapMs(now, s, workday);
     const open = this.refreshWindowOpen(now, s, workday);
+    // 包1#C：例行登录核对只在取数时段里、助理页开着、或手机对话开着时做（5 分钟缓存不变）；
+    if (open || this.pageOpen() || this.phone.active() || this.archiveWantsLogin(now)) await this.auth.check();
+    this.phone.sync(); // 兜底：私聊助理凭据变化等没经设置的开关，最迟 1 分钟跟上
+    const last = this.snapshot(day);
     if (open && (!last || now - (last.at || 0) >= gap)) await this.refresh().catch(() => {});
     if (!this.deps.noArchive) this.archive.maybeRun();
     const brief = this.brief(day);
@@ -1236,6 +1255,16 @@ class CompanyAssistant {
     if (workday) { void this.maybeSizeGroups(now).catch(() => {}); if (s.replyReview) this.maybeReviewReplies(now); }
     this.remind();
     void this.pump();
+  }
+  // 夜里长期档案要补档、而登录状态还不知道（夜里或周末刚重启 Hub）：每个归档日按需核对一次登录（复审#6），
+  // 不然 archive.maybeRun 认不出账号会整晚跳过。已确认在线、要扫码或已退出的不核对。
+  archiveWantsLogin(now = this.now()) {
+    if (this.deps.noArchive || !this.archive.enabled() || this.archive.job || !this.archive.inWindow(now)) return false;
+    if (this.auth.status?.()?.state !== 'unknown') return false;
+    const day = this.archive.archiveDay(now);
+    if (this.archiveAuthDay === day) return false;
+    this.archiveAuthDay = day;
+    return true;
   }
   briefRunning(day) { const l = this.lanes.brief; return this.briefStarting?.has(day) || this.briefInterfaceJobs?.has(day) || [l.job, ...l.queue].some(j => j && j.type === 'brief' && j.day === day); }
 
@@ -2391,7 +2420,7 @@ class CompanyAssistant {
   }
   laneOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? (job.featureAgent === 'pptImgtext' ? 'pptImgtext' : 'ppt') : 'chat'; }
   toolsetOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? 'ppt' : job.via === 'phone' ? 'phone' : 'desk'; }
-  enqueue(job) { const lane = this.laneOf(job); this.lanes[lane].queue.push({ ...job, id: randomUUID(), lane }); void this.pump(lane); }
+  enqueue(job) { const lane = this.laneOf(job); this.lanes[lane].queue.push({ ...job, id: randomUUID(), lane }); this.startCollector(); void this.pump(lane); }
   sessionBusy(id) {
     const s = id && this.deps.getSession(id);
     if (!s) return false;
@@ -2556,11 +2585,54 @@ class CompanyAssistant {
       meta.warmIdleSince = this.now();
       meta.warmBusySince = this.sessionBusy(id) ? this.now() : null;
     }
-    // 与取数/提问计时独立：助理暂停或未绑定原生 ID，也不能把没用到的预热进程永久留着。
-    if (!this.deps.noTimer && !this.warmSweepTimer) {
-      this.warmSweepTimer = setInterval(() => this.retireExpiredWarm(), 60000);
-      this.warmSweepTimer.unref?.();
+    this.ensureSessionSweep();
+  }
+  // 与取数/提问计时独立：助理暂停或未绑定原生 ID，也不能把没用到的预热进程、答完留着的会话永久留着。
+  // 有预开或留着的会话才转，都没了就停（retireExpiredWarm 末尾）。
+  ensureSessionSweep() {
+    if (this.deps.noTimer || this.closed || this.warmSweepTimer) return;
+    this.warmSweepTimer = setInterval(() => this.retireExpiredWarm(), 60000);
+    this.warmSweepTimer.unref?.();
+  }
+  stopSessionSweepIfIdle() {
+    if (Object.keys(this.warm).length || this.idleLastLanes().length) return;
+    clearInterval(this.warmSweepTimer); this.warmSweepTimer = null;
+  }
+  // 会按空闲回收的「答完留着」的会话：PPT 页的不归这里管（同关助理时的口径）。
+  idleLastLanes() { return Object.keys(this.lastSessions).filter(lane => !['ppt', 'pptImgtext'].includes(lane)); }
+  // 包1#B：答完留着的会话空闲满 10 分钟关掉。在答、在等迟到回答、会话里还有动静的不关，动静从最后一次算起。
+  retireIdleLast() {
+    const now = this.now();
+    const owned = new Set(Object.values(this.lanes).map(lane => lane.job?.sessionId).filter(Boolean));
+    this.lastKeptAt ||= {};
+    const due = [];
+    for (const lane of this.idleLastLanes()) {
+      const id = this.lastSessions[lane];
+      if (!id) { delete this.lastSessions[lane]; continue; }
+      if (owned.has(id) || this.awaitingLate(id) || this.sessionBusy(id)) { this.lastKeptAt[lane] = now; continue; }
+      const info = this.deps.getSession(id);
+      if (!info) { delete this.lastSessions[lane]; delete this.lastKeptAt[lane]; continue; } // 已经关了（用户关掉、进程退出）
+      const activity = Math.max(Number(this.lastKeptAt[lane]) || 0, ...['lastInputAt', 'lastOutputAt', 'lastCompletedAt'].map(k => Number(info[k]) || 0));
+      if (now - activity >= LAST_SESSION_IDLE_MS) due.push([lane, id]);
     }
+    if (!due.length) return null;
+    // 用户正在看的不关（窗口可见、且这个会话在主栏或任一分屏栏当前显示；切到助理页、收托盘、切走都算不在看），从此刻重新计空闲。
+    const finish = shown => {
+      for (const [lane, id] of due) {
+        if (this.closed || this.lastSessions[lane] !== id) continue; // 期间换了会话或被别处收掉
+        if (shown.has(id)) { this.lastKeptAt[lane] = this.now(); continue; }
+        delete this.lastSessions[lane]; delete this.lastKeptAt[lane];
+        if (Object.values(this.lastSessions).includes(id) || Object.values(this.warm).includes(id)) continue;
+        (this.restorable ||= new Map()).set(id, this.pool.get(id) || null); // 再打开时按原来的工具组恢复
+        if (this.restorable.size > 20) this.restorable.delete(this.restorable.keys().next().value);
+        this.retire(id);
+      }
+      this.stopSessionSweepIfIdle();
+    };
+    const ask = this.deps.sessionsShown;
+    if (typeof ask !== 'function') { finish(new Set()); return null; }
+    // 问不到界面（窗口没了、超时）按不在看处理。
+    return Promise.resolve().then(() => ask(due.map(([, id]) => id))).then(ids => new Set(Array.isArray(ids) ? ids : []), () => new Set()).then(finish);
   }
   retireExpiredWarm() {
     const now = this.now();
@@ -2588,7 +2660,9 @@ class CompanyAssistant {
       delete this.warm[toolset];
       this.retire(id); // 只关闭自己登记的预热会话，不要求 ccSessionId/transcriptPath。
     }
-    if (!Object.keys(this.warm).length) { clearInterval(this.warmSweepTimer); this.warmSweepTimer = null; }
+    const pending = this.retireIdleLast();
+    this.stopSessionSweepIfIdle();
+    return pending;
   }
   // 预开的会话固定在一个用户已换掉的模型上（或已因模型不可用暂停）：不再用它，免得这一问又弹「原模型不可用」（2026-11-12 同事反馈）。
   staleModel(id) {
@@ -2608,7 +2682,24 @@ class CompanyAssistant {
     try { return !!require('../codeagent-model-replacements').replacementFor(this.deps.dataDir || require('../data-dir').getHubDataDir(), info.fixedModel); }
     catch { return false; }
   }
-  // 预开会话空闲多久回收：按档位（deps.getPrewarmTtlMs，null = 原来的 5 分钟，0 = 不预开）。
+  // 助理页开着/关了（renderer 经 company-assistant:page-view 报）：刚打开时预开一个电脑问答会话，下一问不用等 CodeAgent 冷启动。
+  notePageView(open = true) {
+    // 助理关着（pause）或 Hub 在关：页面开着也不算在用，不预开、不刷 PPT 状态（R66 关就是真关）。
+    if (this.paused || this.closed) { this.pageViewAt = 0; return { ok: true, open: false }; }
+    const was = this.pageOpen();
+    this.pageViewAt = open ? this.now() : 0;
+    if (open && !was) {
+      this.prewarm('desk');
+      // 刚打开助理页：登录状态过期了（5 分钟缓存外）当场核对一次，不让用户干等下一拍 tick（复审#6）；
+      // 「最后打开助理页」不在这里记：由助理页读状态（status 带 page:true，且窗口可见）那一处记，免得两处各写一份（G 合并口径）。
+      void this.auth.check().catch(() => {});
+    }
+    // 助理页显示 PPT 素材库状态：页面开着时才刷（自带 10 分钟缓存，心跳不会每次都查）。
+    if (open && !this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
+    return { ok: true, open: this.pageOpen() };
+  }
+  pageOpen() { return !!this.pageViewAt && this.now() - this.pageViewAt < PAGE_VIEW_TTL_MS; }
+  // 预开会话空闲多久回收：按档位（deps.getPrewarmTtlMs，null = 默认 1 分钟，0 = 不预开）。
   prewarmTtlMs() {
     let v = null;
     try { v = this.deps.getPrewarmTtlMs ? this.deps.getPrewarmTtlMs() : null; } catch { v = null; }
@@ -2618,10 +2709,12 @@ class CompanyAssistant {
   prewarm(toolset = 'desk') {
     // 助理关着（pause）不预开：预开的会话就是一个常驻的 CodeAgent 进程。
     if (this.closed || this.paused || this.deps.noPrewarm || this.warm[toolset] || this.warming[toolset]) return null;
+    // 只在助理页开着时预开（包1#A）：页面关着时从手机、桌宠来的提问现起会话，不留一个常驻的 CodeAgent。
+    if (toolset === 'desk' && !this.pageOpen()) return null;
     // 按电脑配置分档（2026-12-04）：轻载档不预开（下一问现起 CodeAgent）；标准档预开但空闲 1 分钟就收。
     if (this.prewarmTtlMs() === 0) return null;
     const pending = this.openPooled(toolset)
-      .then(id => { if (this.closed || this.paused) this.retire(id); else this.keepWarm(toolset, id); })
+      .then(id => { if (this.closed || this.paused || (toolset === 'desk' && !this.pageOpen())) this.retire(id); else this.keepWarm(toolset, id); })
       .catch(error => console.warn('[company-assistant] prewarm', error.message))
       .finally(() => { if (this.warming[toolset] === pending) delete this.warming[toolset]; });
     this.warming[toolset] = pending;
@@ -2652,6 +2745,8 @@ class CompanyAssistant {
   keepLast(lane, id) {
     const prev = this.lastSessions[lane];
     this.lastSessions[lane] = id;
+    (this.lastKeptAt ||= {})[lane] = this.now();
+    if (!['ppt', 'pptImgtext'].includes(lane)) this.ensureSessionSweep();
     // 还在等迟到回答的会话先不关（审查 P1-1）；不再等了由 dropLateAnswer 收尾时关。
     if (prev && prev !== id && !this.awaitingLate(prev)) this.retire(prev);
   }
@@ -2681,10 +2776,20 @@ class CompanyAssistant {
     this.prepareWorkspace();
     if (this.toolsReady) await this.toolsReady;
     const id = this.lastSessions.chat || this.state().sessionId;
-    if (id && this.deps.getSession(id)) return id;
+    // 恢复或沿用的会话放回会话池（工具身份按原来的工具组）并纳入「答完留着」的空闲回收与关助理时的收尾（复审#2）。
+    const adopt = sid => {
+      if (!this.pool.has(sid)) this.pool.set(sid, this.restorable?.get(sid) || { toolset: 'desk', featureAgent: 'assistant', toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor('desk'), createdAt: this.now() });
+      this.restorable?.delete(sid);
+      this.keepLast('chat', sid);
+      return sid;
+    };
+    if (id && this.deps.getSession(id)) return adopt(id);
     if (id && this.deps.getSessionMetadata?.(id)) {
+      const hadPool = this.pool.has(id);
+      if (!hadPool) this.pool.set(id, this.restorable?.get(id) || { toolset: 'desk', featureAgent: 'assistant', toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor('desk'), createdAt: this.now() });
       try { await this.deps.resumeSession(id); } catch { /* 恢复不了就新开 */ }
-      if (this.deps.getSession(id)) return id;
+      if (this.deps.getSession(id)) return adopt(id);
+      if (!hadPool) this.pool.delete(id);
     }
     const fresh = await this.takeSession('desk');
     this.keepLast('chat', fresh);
@@ -3376,6 +3481,7 @@ class CompanyAssistant {
     if (!stopped && job.type === 'chat' && job.chatId && job.sentAt && job.token && job.sessionId && !job.teamOwner && job.toolset !== 'ppt'
       && !job.apiError && !job.gatewayError && !this.sessionGone(job.sessionId, job.apiErrorBaseline)) {
       this.lateAnswers.set(job.chatId, { sessionId: job.sessionId, baseline: job.baseline || null, token: job.token, until: this.now() + LATE_ANSWER_MS, digest: job.digest || null });
+      this.startCollector(); // 收答器接着转，等迟到回答
     }
     this.metering.finish(job, stopped ? 'stopped' : 'failure');
     if ((job.lane || this.laneOf(job)) === 'ppt') { this.ppt.takeTaskReport?.(job.id); this.ppt.takeTaskResult?.(job.id); }

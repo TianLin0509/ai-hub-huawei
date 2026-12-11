@@ -31,6 +31,7 @@ const failureLabels = {
   auth_required: '登录或授权已失效，请重新登录后重试',
   cli_choice_pending: '终端里有一个选择框在等人处理，这条没有发出；请点「打开 CLI」在终端里处理完，再点「重试」',
   codex_login_required: '这位成员的 Codex 需要重新登录，这条没有发出；请点「打开 CLI」按提示登录，登录好后再点「重试」',
+  kimi_trust_pending: 'Kimi 在等你确认是否信任这个文件夹：点「打开 CLI」确认后，重新发这条消息',
   send_not_sent: '这条没有发出，成员没有收到；可以点「重新发送」',
   submission_not_received: '没收到这条（终端没接收提交）：先点「打开 CLI」看一眼终端，确认没收到再点「重试」重发',
   model_confirmation_timeout: '在等你确认模型，这条没有发出：点「打开 CLI」选好模型，再点「重试」',
@@ -271,7 +272,9 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const hasSid = !!message.sid;
   const failureCode = String((message.failure && message.failure.code) || message.statusReason || '');
   const unknown = failureCode === 'submission_unknown';
-  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'codex_login_required'].includes(failureCode);
+  const fallbackUnsent = failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'codex_login_required', 'kimi_trust_pending'].includes(failureCode);
+  // Kimi 在等你确认信任：只给「打开 CLI」，确认后用户重新发一条（新一轮），这里不给「重试」「提取」（负责人 #1730）。
+  const kimiTrustPending = failureCode === 'kimi_trust_pending';
   const notReceived = failureCode === 'submission_not_received';
   // 停下的（非重启类）：状态写原因；没有输出时正文写「停止前没有输出内容」；有半截正文时正文前标「未完成」。
   const stoppedHere = status === 'interrupted' && !isRestartInterruption(failureCode);
@@ -317,7 +320,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     : dispatched ? 'dispatched' : 'missing';
   // 重新发送：成员已停下才给。缺回答不等于没收到任务，所以默认收进「更多」；
   // 本轮明确报错（且不是「提交待核对」）时直接露出「重试」。
-  const canResend = hasSid && !retryQueued && !trustedRepoRequired && !running && !sendStuck && !unknown;
+  const canResend = hasSid && !retryQueued && !trustedRepoRequired && !running && !sendStuck && !unknown && !kimiTrustPending;
   // 模型权限被收回时先换模型，原样重试只会再失败一次。
   const retryFailed = canResend && !modelRevoked && (failed || status === 'errored' || status === 'timeout' || claudeCut);
   const readError = !!answer?.readError;
@@ -329,7 +332,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     if (readError) exposed.push('recollect');
     if (answerFilePath) exposed.push('openAnswerFile');
     // 没发出去（终端在等人选择、发送时就被拒）：没有可提取的回答，不给「提取」。
-    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
+    if (!hasText && !readError && !running && !sendStuck && !dispatched && !['kimi_trust_pending', 'cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
     // 启动超时：给「重新发送」（主进程此时已按自检限时改回终端或放弃，重发不会和在途的这条撞车）。
     if (startupTimedOut && !retryQueued && !retryFailed && !modelRevoked && !trustedRepoRequired) exposed.push('resend');
     if (retryFailed) exposed.push(message.failure?.action === 'resume_then_retry' ? 'resumeAndRetry' : 'retryFailed');

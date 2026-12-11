@@ -1136,5 +1136,15 @@
   "社区、个人与 Beta": "Community, profile and Beta",
   "看同事怎么用、看自己用了多少、试试新功能": "See how colleagues use it, check your own usage, and try new features",
   "📚 不知道从哪问起？看看功能大全": "📚 Not sure what to ask? Browse the feature guide",
-  "什么时候用": "When to use"
+  "什么时候用": "When to use",
+  "已装好，请重新创建会话或在会话上点「重启」": "Installed. Create the session again, or click \"Restart\" on the session",
+  "已取消安装，可点「重试」继续": "Installation cancelled. Click \"Retry\" to continue",
+  "没装成：": "Installation failed: ",
+  "已装好，正在重试开群": "Installed. Retrying group creation",
+  "已装好，正在重新创建会话": "Installed. Creating the session again",
+  "已装好，请重新点「+ 成员」": "Installed. Click \"+ Member\" again",
+  "已装好，已重启这个会话": "Installed. This session has been restarted",
+  "原因不明，请点「重试」": "Unknown reason. Click \"Retry\"",
+  "连不上公司内源，请检查网络或代理后点「重试」": "Cannot reach the company internal source. Check your network or proxy, then click \"Retry\"",
+  "磁盘空间不够，清出一些空间后点「重试」": "Not enough disk space. Free up some space, then click \"Retry\""
 }

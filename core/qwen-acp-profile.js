@@ -119,15 +119,20 @@ const routeLabel = route => route.gateway ? 'API 网关' : ROUTE_LABELS[route.id
 const splitModel = value => require('./opencode-cli-profile').splitModel(value);
 const HUB_PROVIDER = /^hub-(company|own|deepseek|tokenplan)$/;
 const isHubModel = model => HUB_PROVIDER.test(splitModel(model).provider);
+// 线路顺序：按量付费的 DeepSeek API 排最后（有别的线路时不默认用它，审查 P1-4；公司版公司线路仍排第一）。
+function orderedRoutes(config = {}, env = process.env, extra = {}) {
+  const routes = availableRoutes(config, env, extra);
+  return [...routes.filter(r => r.id !== 'deepseek'), ...routes.filter(r => r.id === 'deepseek')];
+}
 function qwenModelOptions(config = {}, env = process.env, extra = {}) {
   const options = [];
-  for (const route of availableRoutes(config, env, extra)) {
+  for (const route of orderedRoutes(config, env, extra)) {
     for (const id of route.models) options.push({ id: `${route.provider}/${id}`, label: `${id} · ${routeLabel(route)}`, source: 'qwen-' + route.id });
   }
   return options;
 }
 function defaultQwenModel(config = {}, env = process.env, extra = {}) {
-  const route = availableRoutes(config, env, extra)[0];
+  const route = orderedRoutes(config, env, extra)[0];
   return route ? `${route.provider}/${route.defaultModel}` : '';
 }
 function savedRouteProblem(model, routes) {
@@ -312,6 +317,59 @@ function terminalLaunch(opts, config = {}, dataDir, baseEnv = process.env) {
   return { node: runtime.node, entryPath: runtime.entryPath, args, sid, fresh: !rawSid, env: routeEnv(baseEnv, launch), notice,
     model: launch.model, modelId: launch.modelId, permissionMode: perm.mode, approvalMode, profileId: launch.profileId, home: launch.home };
 }
+// ---------- 群聊成员（2026-12-11）：千问 TUI + Hub 钩子（core/qwen-cli-session.js），模型走 Hub 线路 ----------
+// 群聊靠每一轮的开始 / 结束信号结算：qwen 自己的 TUI（上面的终端方式）没有这类信号，群里会一直「思考中」；
+// 千问终端会话类用 qwen 的钩子（UserPromptSubmit / Stop）给出这两个信号，所以群聊成员用它。
+// 老用户在设置里配好了旧千问路线（套餐 Key + 原生 Harness 路径 + Node + 套餐模型）时仍走老路（legacyConfigured），这里只接没配老路的人（公司版、新用户）。
+function legacyConfigured(config = {}, env = process.env) {
+  if (config.companyCli) return false;
+  const profile = config.acp || {};
+  const entry = profile.providers?.qwen;
+  return !!(entry?.entryPath && profile.nodePath && entry.model && (profile.apiKey || envGet(env, 'AI_HUB_TOKEN_PLAN_KEY')));
+}
+// 千问会话走哪条路（session-manager 建会话时用）：
+//   legacy       旧千问路线（千问终端会话类或 ACP，套餐 Key + 设置里的 Harness 路径）：旧版会话、组队、专用场景、配了老路的群成员；
+//   groupHubCli  群聊成员没配老路（公司版、新用户）：千问终端会话类 + Hub 线路（buildQwenCliOptions）；
+//   terminal     启动中心新建、选了终端方式：qwen 自己的 TUI（terminalLaunch），没有回合结束信号，不能进群。
+const QWEN_OLD_ROUTE_KEYS = ['teamId', 'teamRole', 'hubTeamMember', 'purpose'];
+function launchPlan(kind, opts = {}, channelPlan = {}, config = {}, env = process.env) {
+  const none = { legacy: false, groupHubCli: false, terminal: false };
+  if (String(kind || '').replace(/-resume$/, '') !== 'qwen') return none;
+  const newProfile = String(opts.qwenProfileId || opts.acpProfileId || '').startsWith('qwen:');
+  const otherOldRoute = QWEN_OLD_ROUTE_KEYS.some(k => !!opts[k]);
+  const legacy = !!((opts.acpSid && !newProfile) || otherOldRoute || opts.meetingId);
+  const groupHubCli = !!opts.meetingId && !otherOldRoute && (newProfile || (!opts.acpSid && !legacyConfigured(config, env)));
+  return { legacy, groupHubCli, terminal: !legacy && channelPlan.runtime !== 'structured' };
+}
+// 群里没点名模型（或点的是旧列表里的模型名）时的默认线路：有别的线路就不默认用按量付费的 DeepSeek API。
+function groupDefaultModel(model, routes) {
+  const text = String(model || '').trim();
+  if (text && isHubModel(text)) return text;   // 点名了 Hub 线路：照点名的走（线路不在了由 resolveLaunch 报清楚）
+  if (text && routes.some(r => r.models.includes(text))) return text;
+  const route = routes.find(r => r.id !== 'deepseek') || routes[0];
+  return route ? `${route.provider}/${route.defaultModel}` : '';
+}
+function buildQwenCliOptions(kind, opts, config = {}, dataDir, baseEnv = process.env) {
+  const runtime = requireRuntime(baseEnv);
+  dataDir = dataDir || require('./data-dir').getHubDataDir();
+  const perm = permissionFor(opts.autonomous === true ? null : opts.permissionMode);
+  const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
+  const model = groupDefaultModel(opts.model, routes);
+  // 和终端方式同一口径：完全放开才信任工作目录（qwen 在不受信目录里不许 yolo）；自动改文件在终端里按每步确认跑。
+  const trust = perm.mode === 'bypassPermissions' && opts.cwd ? opts.cwd : null;
+  const launch = resolveLaunch({ ...opts, model }, config, dataDir, baseEnv, { trustCwd: trust, mode: perm.mode });
+  const rawSid = String(opts.acpSid || '').trim();
+  if (rawSid && !SID.test(rawSid)) throw new Error('这个 Qwen Code 会话的记录编号已损坏，没法接着聊；请新建一个 Qwen Code 会话');
+  const approvalMode = perm.mode === 'acceptEdits' ? 'default' : perm.terminalMode;
+  const env = routeEnv(baseEnv, launch);
+  env.NO_COLOR = '1';
+  return { id: opts.id, kind: 'qwen', cwd: opts.cwd, home: launch.home, profileId: launch.profileId,
+    model: launch.modelId, hubModel: launch.model, route: launch.route.id, authMethod: 'openai', mcpServers: [],
+    approvalMode, permissionPolicy: approvalMode === 'yolo' ? 'bypass' : 'ask', defaultMode: approvalMode,
+    resumeId: rawSid || undefined, restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'),
+    launch: { command: runtime.node, args: [runtime.entryPath], cwd: opts.cwd, env, secrets: launch.secrets } };
+}
+
 // ---------- 终端侧的聊天记录（会话停在真实终端时，卡片区按 qwen 自己的记录显示）----------
 // qwen 把每个会话写在 <QWEN_HOME>/projects/<工作目录>/chats/<编号>.jsonl；按编号在会话自己的目录里找，不拼工作目录名。
 function chatFile(dataDir, hubId, sid) {
@@ -357,4 +415,5 @@ function terminalCommand(launch) {
 
 module.exports = { QWEN_VERSION, QWEN_PACKAGE, QWEN_ENTRY, QWEN_MIN_NODE, QWEN_INSTALL_HINT, ROUTE_LABELS, KEY_ENV, TERMINAL_MODES, CARD_MODES, SID,
   resolveQwenRuntime, diagnoseQwen, nodeFor, terminalReady, terminalPrelude, availableRoutes, routeLabel, qwenModelOptions, defaultQwenModel,
-  PLAN_EXCLUDED_TOOLS, clearStaleChatLocks, savedRouteProblem, isHubModel, sessionRoot, chatFile, readChatTranscript, writeQwenFiles, permissionFor, resolveLaunch, cleanEnv, buildQwenAcpOptions, terminalLaunch, terminalCommand };
+  PLAN_EXCLUDED_TOOLS, clearStaleChatLocks, savedRouteProblem, isHubModel, sessionRoot, chatFile, readChatTranscript, writeQwenFiles, permissionFor, resolveLaunch, cleanEnv, buildQwenAcpOptions, terminalLaunch, terminalCommand,
+  legacyConfigured, groupDefaultModel, buildQwenCliOptions, launchPlan };

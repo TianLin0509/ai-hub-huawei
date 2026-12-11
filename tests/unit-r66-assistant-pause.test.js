@@ -28,6 +28,8 @@ function fixture(t, { prewarm = false } = {}) {
     isAgentTurnActive: id => busy.has(id),
   };
   const a = new CompanyAssistant(deps);
+  // 包1#A：电脑问答只在助理页开着时预开；本组测的是页面开着时的预开行为。
+  if (prewarm) a.pageOpen = () => true;
   const meterWrites = [], finishMetering = a.metering.finish.bind(a.metering);
   a.metering.finish = (...args) => { const pending = finishMetering(...args); if (pending) meterWrites.push(pending); return pending; };
   t.after(async () => {

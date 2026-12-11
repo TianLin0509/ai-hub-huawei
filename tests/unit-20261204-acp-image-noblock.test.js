@@ -37,11 +37,13 @@ test('3 超过张数或体积上限：前面的照常附带，超出的只当文
   assert.match(s.note, /10 MB 上限的 1 张图片已按路径文字发送/);
 });
 
-test('4 Hub 粘贴、拖入的图片遇到不读图的模型：不拦，给「当前模型不读图片，已按路径文字发送」', t => {
+test('4 Hub 粘贴、拖入的图片遇到不读图的模型：不拦、不附带，也不加「不读图片」说明（2026-12-11 产品口径：图片只做转发）', t => {
   const pasted = tmpImages(t, ['20261204184200-a1b2c3.png'], 'images');
-  assert.deepEqual(planImages(pasted, 'deepseek-v4-pro', VISION), { attach: [], note: NO_VISION_NOTE });
-  assert.equal(NO_VISION_NOTE, '当前模型不读图片，已按路径文字发送');
-  assert.deepEqual(planImages([{ type: 'image', url: 'data:image/png;base64,AAAA' }], 'deepseek-v4-pro', VISION).note, NO_VISION_NOTE);
+  assert.deepEqual(planImages(pasted, 'deepseek-v4-pro', VISION), { attach: [], note: '' });
+  assert.deepEqual(planImages([{ type: 'image', url: 'data:image/png;base64,AAAA' }], 'deepseek-v4-pro', VISION).note, '');
+  assert.equal(NO_VISION_NOTE, '当前模型不读图片，已按路径文字发送', '旧文案只留作旧记录比对');
+  const src = fs.readFileSync(path.join(__dirname, '../core/acp-attachments.js'), 'utf8');
+  assert.doesNotMatch(src, /\?\s*NO_VISION_NOTE\s*:/, '不读图分支不再返回旧灰字');
 });
 
 test('发送链路不再拦：渲染进程不在发送前校验图片；主进程按计划附带并把说明挂在用户卡片上', () => {
@@ -71,7 +73,7 @@ test('会话层：不读图的模型发带图片路径的消息照常提交，�
   assert.deepEqual(await lite.s.send(text), { ok: true });
   assert.equal(lite.submitted[0].text, text, '原文照常发出');
   assert.deepEqual(lite.submitted[0].options.attachments, []);
-  assert.equal(lite.submitted[0].options.imageNote, NO_VISION_NOTE);
+  assert.equal(lite.submitted[0].options.imageNote, '', '不读图不加说明（2026-12-11）');
   const vision = make('claude-opus-5-5', VISION);
   await vision.s.send(text);
   assert.deepEqual(vision.submitted[0].options.attachments, [img]);
@@ -88,20 +90,21 @@ test('用户卡片把说明渲染成卡片下的一行灰字（不进复制内�
 test('r2：普通消息经真实 AcpPromptQueue 排队再发，灰字说明不丢（_send 不重新规划）', async t => {
   const { AcpSession } = require('../core/acp-session');
   const { AcpPromptQueue } = require('../core/acp-prompt-queue');
-  const [img] = tmpImages(t, ['20261204184200-a1b2c3.png'], 'images');
+  // 2026-12-11 起不读图不再有说明；改用「超过一次 4 张上限」的说明验证经队列派发后说明不丢。
+  const imgs = tmpImages(t, ['20261204184200-a1b2c1.png', '20261204184200-a1b2c2.png', '20261204184200-a1b2c3.png', '20261204184200-a1b2c4.png', '20261204184200-a1b2c5.png'], 'images');
   const sent = [];
   const s = Object.assign(Object.create(AcpSession.prototype), { storageError: null, closed: false, active: null, configuring: false,
-    runtime: { connection: 'connected', revision: 0 }, receipts: new Map(), currentModel: 'deepseek-v4-pro', capabilities: VISION,
+    runtime: { connection: 'connected', revision: 0 }, receipts: new Map(), currentModel: 'claude-opus-5-5', capabilities: VISION,
     start: async () => {}, persist() {}, emit() {} });
   // 与真实 _send 开头一致：先 _planAttachments，再用规划结果写 userMessage.hubNotice。
   s._send = async function (text, options) { const o = this._planAttachments(text, options); options.beforeStart?.(); sent.push({ text, o }); return { ok: true, sendStatus: 'ok' }; };
   s.promptQueue = new AcpPromptQueue(s);
-  const text = '看看 ' + img.path;
+  const text = '看看 ' + imgs.map(i => i.path).join(' ');
   await s.send(text);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].text, text);
-  assert.deepEqual(sent[0].o.attachments, []);
-  assert.equal(sent[0].o.imageNote, NO_VISION_NOTE, '经队列派发后说明仍在');
+  assert.equal(sent[0].o.attachments.length, 4);
+  assert.match(sent[0].o.imageNote, /超出一次 4 张上限的 1 张图片已按路径文字发送/, '经队列派发后说明仍在');
   const src = fs.readFileSync(path.join(__dirname, '../core/acp-session.js'), 'utf8');
   assert.match(src, /async _send\(text, options = \{\}\) \{[\s\S]{0,300}options=this\._planAttachments\(text,options\);/);
   assert.match(src, /if\(options\.imagesPlanned\)return options;/);

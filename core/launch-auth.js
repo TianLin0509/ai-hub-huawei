@@ -15,8 +15,9 @@
 const SIGNED_IN_REUSE_MS = 5 * 60 * 1000;
 const INCONCLUSIVE_REUSE_MS = 60 * 1000;
 class LaunchAuth {
-  constructor({accounts, getConfig, notify = () => {}, now = Date.now}) {
-    Object.assign(this, {accounts, getConfig, notify, now});
+  // env / getDataDir：找 Hub 模型线路时用的环境与 Hub 数据目录（默认真实环境；单测注入隔离值）。
+  constructor({accounts, getConfig, notify = () => {}, now = Date.now, env = process.env, getDataDir = () => require('./data-dir').getHubDataDir()}) {
+    Object.assign(this, {accounts, getConfig, notify, now, env, getDataDir});
     this.flights = new Map();
     this.recoveryAt = new Map();
   }
@@ -45,7 +46,9 @@ class LaunchAuth {
     if (base === 'kimi') {
       const model = String(opts.model || '').trim();
       const kimi = require('./kimi-acp-profile');
-      if (model ? kimi.isHubModel(model) : !!kimi.defaultKimiModel(config)) return null;
+      // 按 Hub 数据目录找线路（和 kimi:status、启动时同口径）：不带数据目录时公司线路（反代 / API 网关）一律读不到，
+      //   公司版没点名模型的 Kimi（建群的默认成员）被当成要 Kimi 自己登录，建群报「此账号尚未授权」（317 绿区真机）。
+      if (model ? kimi.isHubModel(model) : !!kimi.defaultKimiModel(config, this.env, { dataDir: this.getDataDir() })) return null;
     }
     return ({kimi:'kimi'})[base] || null;
   }

@@ -228,7 +228,7 @@ function createWeclawPage({ document, window, ipcRenderer, closeOtherPanels = ()
       + `<h2 class="wcx-sh">准备工作<span class="wcx-ch ${doneCount === 4 ? 'g' : 'b'}">${doneCount} / 4 完成</span></h2>${list.map((s, i) => stepHtml(s, i, current, freeSlot(list))).join('')}${err}</section>
       <section class="wcx-card"><h2>接入后员工助手的模型下拉</h2><p class="wcx-route" data-route="${esc(data.route?.kind || 'codeagent')}">${esc(routeLine(data))}</p>${preview()}
         ${onGateway(data) ? '' : `<label class="wcx-pool" title="默认只用你本人的 CodeAgent 账号；勾上后，本人额度不够时可用号池里的账号"><input type="checkbox" data-wc-pool${data.allowPool ? ' checked' : ''}${busy ? ' disabled' : ''}> 本人额度不够时允许用号池</label>`}
-        <p class="wcx-note">选「HUB-H · …」就用上了；想用回原来的，选回「体验模型」，不用重启。${onGateway(data) ? '免费模型能调工具、流式输出，不能看图片；模型表和上下文按 API 网关目录。' : '数据只在本机和公司 CodeAgent 之间流动。'}</p></section></div></div>`;
+        <p class="wcx-note">选「HUB-H · …」就用上了；想用回原来的，选回「体验模型」，不用重启。${onGateway(data) ? '免费模型能调工具、流式输出；模型表和上下文按 API 网关目录。' : '数据只在本机和公司 CodeAgent 之间流动。'}</p></section></div></div>`;
   }
 
   function open() {

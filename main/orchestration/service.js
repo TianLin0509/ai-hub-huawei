@@ -888,4 +888,4 @@ function createOrchestrationService(deps) {
   };
 }
 
-module.exports = { createOrchestrationService, enabled, PURPOSE, TOOL_NAMES };
+module.exports = { createOrchestrationService, enabled, PURPOSE, TOOL_NAMES, MEMBER_KINDS };

@@ -52,14 +52,16 @@ let _presentation = { embedded: false, onCreated: null };
 // AI 编排模式：成员 1 当负责人，用户预先选定工作成员，负责人安排其分工与参与阶段。
 let _orchestrationOn = false;
 // 负责人靠 MCP 工具指挥成员：Claude 家族用 --mcp-config，Codex 用 config 覆盖。CodeAgent 同 Claude（2026-10-14 公司版加入）。
-const ORCHESTRATOR_KINDS = GROUP_MEMBER_KINDS;
+// 负责人只能是挂得上编排工具的种类（main/orchestration/service.js MEMBER_KINDS）：别的种类当负责人没有任何编排工具（审查 P1-3）。
+const ORCHESTRATOR_KINDS = ['claude', 'codex', 'codeagent'].filter(kind => GROUP_MEMBER_KINDS.includes(kind));
 const LEAD_MODE = ADVANCED_GROUP && ORCHESTRATOR_KINDS.some(require('../core/distribution').kindAllowed);
 
 // ── 启动中心终版 F2（2026-12-10，按 12-09 选定的终版原型）────────────────────
 // 左栏：能进群的 AI（点一下加一位，行尾是它在群里的编号）+ 一键安装 + 模板；右栏：按上次一键开群、成员卡、负责人开关与场景、话题、工作文件夹。
 const GROUP_MAX = 8;
 const GROUP_NO = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
-const KIND_SUB = { codeagent: '公司内网账号', claude: '写代码、长任务', codex: '规格清楚的实现', 'deepseek-acp': 'DeepSeek 终端', qwen: '通义千问终端', glm: '智谱终端', gemini: 'Google 终端' };
+const KIND_SUB = { codeagent: '公司内网账号', claude: '写代码、长任务', codex: '规格清楚的实现', 'deepseek-acp': 'DeepSeek 终端', qwen: '通义千问终端', glm: '智谱终端',
+  kimi: 'Kimi 终端', pi: '终端 Agent', opencode: '终端 Agent', hermes: 'Agent 框架', gemini: 'Google 终端' };
 // 群聊模式（E7，2026-12-11）：不再分讨论群 / 开发模式，建群一律按开发模式、成员全部权限（完全放行档）；
 // 公司外发、PPT 底线、上传守卫、成员红线照常拦截。负责人模式（成员 1 当负责人）保留成一个可选开关，只在有编排能力的版本里出现。
 const GROUP_MODES = {
@@ -302,7 +304,30 @@ function _kindAvailable(kind) {
   if (kind === 'codeagent') return require('./codeagent-preference').detectedInstalled();
   const button = document.querySelector(`.new-session-option[data-kind="${kind === 'deepseek-acp' ? 'deepseek' : kind}"]`);
   const flag = button && button.dataset ? button.dataset.installed : undefined;
-  return flag === '1' ? true : flag === '0' ? false : null;
+  if (flag === '1' || flag === '0') return flag === '1';
+  // Kimi、千问、pi、opencode、Hermes 的安装结论在启动中心的状态检测里（没装就在左栏「未安装」里给「安装」，#1437）
+  const state = window.WorkspaceController?.harnessInstallState?.(kind);
+  if (state === 'ok' || state === 'missing') return state === 'ok';
+  // 查过一次仍不知道（检测失败）：按没装处理，左栏给「安装」，不当成已装好（审查 P1-2）。
+  return HARNESS_PROBE_KINDS.includes(kind) && _harnessProbed.has(kind) ? false : null;
+}
+// Kimi、千问装没装要问一次主进程（启动中心「新建会话」页打开时才会问）：建群面板自己发起，查完重画左栏。
+const HARNESS_PROBE_KINDS = ['kimi', 'qwen'];
+const _harnessProbed = new Set();
+const _harnessProbing = new Set();
+function _probeHarnessKinds() {
+  const wc = window.WorkspaceController;
+  if (!wc?.loadModelCatalog || !wc.harnessInstallState) return;
+  for (const kind of HARNESS_PROBE_KINDS) {
+    if (_harnessProbing.has(kind) || !GROUP_MEMBER_KINDS.includes(kind) || wc.harnessInstallState(kind) !== 'unknown') continue;
+    _harnessProbing.add(kind);
+    Promise.resolve().then(() => wc.loadModelCatalog(kind)).catch(() => null).then(() => {
+      _harnessProbing.delete(kind);
+      _harnessProbed.add(kind);
+      // 查完连带补上右栏这家成员卡空着的模型下拉（审查 P2-1）。
+      if (_modalEl) { _paintLeft(); try { _refillEmptyModelSelects(); } catch { /* 下拉补不上只是要用户自己点开选 */ } }
+    });
+  }
 }
 let _membersMissing = false;
 function _defaultGroupMembers() {
@@ -588,7 +613,9 @@ function _substituteKind(kind) {
 }
 function _f2Kinds() {
   const kinds = _groupKinds();
-  return { ready: kinds.filter(kind => _kindAvailable(kind) !== false), missing: kinds.filter(kind => _kindAvailable(kind) === false) };
+  // 还在检测的 Kimi、千问先不列进「已装好」（没装的点了建群会直接报错），查完自动重画。
+  const pending = kind => HARNESS_PROBE_KINDS.includes(kind) && _kindAvailable(kind) === null;
+  return { ready: kinds.filter(kind => _kindAvailable(kind) !== false && !pending(kind)), missing: kinds.filter(kind => _kindAvailable(kind) === false) };
 }
 function _addMemberOfKind(kind) {
   if (!_modalEl || _createRunning) return;
@@ -623,16 +650,25 @@ function _installKind(kind) {
   // 安装走「新建会话」页同一套一键安装：切过去，点这个 AI 行上的「安装」（没有就点中这一行）。
   _goSessionTab();
   const f1Kind = kind === 'deepseek-acp' ? 'deepseek' : kind;
-  setTimeout(() => {
+  // 「新建会话」页可能还没画完：最多等 3 秒找「安装」按钮；一直没有（例如关了新版新建页）就直接调同一个安装（审查 P1-2）。
+  const direct = { kimi: 'installKimiFromLaunch', qwen: 'installQwenFromLaunch' }[f1Kind];
+  const startedAt = Date.now();
+  const tryClick = () => {
     const install = document.querySelector(`[data-f1-install="${f1Kind}"]`);
-    const button = install || document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
+    if (install) { install.click(); return; }
+    if (Date.now() - startedAt < 3000) { setTimeout(tryClick, 100); return; }
+    const wc = window.WorkspaceController;
+    if (direct && typeof wc?.[direct] === 'function') { void wc[direct](); return; }
+    const button = document.querySelector(`.new-session-option[data-kind="${f1Kind}"]`);
     if (button) button.click();
-  }, 0);
+  };
+  setTimeout(tryClick, 0);
 }
 function _paintLeft() {
   const readyEl = _modalEl.querySelector('#mcm-f2-ready');
   const missingEl = _modalEl.querySelector('#mcm-f2-missing');
   if (!readyEl || !missingEl) return;
+  _probeHarnessKinds();
   const { ready, missing } = _f2Kinds();
   const full = _groupSlots.length >= GROUP_MAX;
   const numbers = kind => _groupSlots.map((slot, i) => (slot.kind === kind ? String(i + 1) : '')).filter(Boolean);
@@ -665,7 +701,10 @@ function _paintLeft() {
   const names = [...new Set(unsupported)].map(kind => _memberLabel(kind));
   unsupportedEl.hidden = !names.length;
   unsupportedEl.textContent = names.length ? `${names[0]} 等 ${names.length} 个暂不支持群聊 ⓘ` : '';
-  unsupportedEl.title = names.length ? `${names.join('、')} 在「新建会话」里单独用；群聊支持 ${_groupKinds().map(_memberLabel).join('、')}` : '';
+  // 有原因的写出原因（pi、opencode、Hermes：群聊的停止、连发保护还没接好）。
+  const reasons = require('../core/company-ai-policy').GROUP_UNSUPPORTED_REASON || {};
+  const why = [...new Set(unsupported)].filter(kind => reasons[kind]).map(kind => `${_memberLabel(kind)}：${reasons[kind]}`);
+  unsupportedEl.title = names.length ? `${names.join('、')} 在「新建会话」里单独用；群聊支持 ${_groupKinds().map(_memberLabel).join('、')}${why.length ? '\n' + why.join('\n') : ''}` : '';
 }
 function _paintTemplates() {
   const host = _modalEl.querySelector('#mcm-f2-tpls');
@@ -733,7 +772,14 @@ function _paintMode() {
   const lead = _modalEl.querySelector('#mcm-f2-lead');
   leadWrap.hidden = _groupMode !== 'lead';
   if (_groupMode === 'lead') {
-    lead.innerHTML = _groupSlots.map((slot, i) => `<option value="${i}"${i === 0 ? ' selected' : ''}>${GROUP_NO[i]} ${_escapeHtml(_memberLabel(slot.kind))}</option>`).join('');
+    // 队长只列挂得上编排工具的成员（Claude、Codex、CodeAgent），别的种类当队长没有编排工具（审查 P1-3）。
+    const eligible = _groupSlots.map((slot, i) => ({ slot, i })).filter(({ slot }) => ORCHESTRATOR_KINDS.includes(slot.kind));
+    // 成员 1 当不了负责人时：首项写明，选一位能当的就挪到第一位。
+    const firstOk = !!_groupSlots[0] && ORCHESTRATOR_KINDS.includes(_groupSlots[0].kind);
+    lead.innerHTML = eligible.length
+      ? (firstOk ? '' : `<option value="" selected disabled>${GROUP_NO[0]} ${_escapeHtml(_memberLabel(_groupSlots[0]?.kind))} 当不了负责人，请选一位</option>`)
+        + eligible.map(({ slot, i }) => `<option value="${i}"${firstOk && i === 0 ? ' selected' : ''}>${GROUP_NO[i]} ${_escapeHtml(_memberLabel(slot.kind))}</option>`).join('')
+      : '<option value="" selected disabled>没有能当负责人的成员（要 Claude、Codex 或 CodeAgent）</option>';
   }
   // 说明行默认写当前模式的真话；模板换人、开群中等临时说明在下一次切模式前保留。
   const note = _modalEl.querySelector('#mcm-f2-mode-note');
@@ -919,7 +965,7 @@ function _ensureModal() {
               <div class="mcm-f2-cell">
                 <div class="mcm-f2-cards"><div class="mcm-slots"></div><button type="button" class="mcm-add-member" id="mcm-add-member"><span aria-hidden="true">＋</span><span class="mcm-f2-add-text">加成员</span></button></div>
                 <div class="mcm-member-caption"><strong>成员配置</strong><span>点成员卡改 AI、模型和设置；同一种 AI 可以加多位。</span></div>
-                <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span>这台电脑上还没有能用的 AI：CodeAgent、Claude Code、Codex、DSH 都没装，现在开群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能开群。</span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
+                <div class="mcm-members-missing" id="mcm-members-missing" role="status" hidden><span>这台电脑上还没有能用的 AI：能进群的几种（CodeAgent、Claude Code、Codex、DSH、千问等）都没装，现在开群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能开群。</span><button type="button" class="mcm-workspace-button" id="mcm-members-missing-go">去新建会话</button></div>
               </div>
             </div>
             <div class="mcm-f2-row" data-mcm-row="mode">
@@ -1319,6 +1365,11 @@ function _showError(text) {
   }
   bar.setAttribute('role', 'alert');
   bar.textContent = `开群失败：${require('./ipc-error-text').cleanIpcError(text)}。改好后点「重试开群」。`;
+  // 命中已知问题（缺 Kimi / 千问 / DSH 等）：在报错下面给一键补装，装好自动点「重试开群」（审查 P0-3）。
+  try {
+    const known = require('./hub-error-card').knownHtml({ area: 'session-create', title: '开群失败', details: String(text || '') });
+    if (known) { const box = document.createElement('div'); box.className = 'mcm-error-known'; box.innerHTML = known; bar.appendChild(box); }
+  } catch { /* 已知问题表读不到：只显示文字 */ }
 }
 
 function _clearError() {

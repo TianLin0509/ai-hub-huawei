@@ -241,6 +241,38 @@ function acquireMemberHost(sid, options) {
   return host;
 }
 
+// 镜像用户目录的专用 serve（2026-12-11）：按「用途:账号」登记，同用途同账号的会话共用一个，和用户自己的共享 serve 分开。
+// 例如 avatar = 分身（core/avatar-card-serve.js，镜像不带任何 MCP）。
+// settingsKey 变了（叠加设置、镜像内容改了）：空闲的旧进程停掉按新设置起；还有会话在用：旧进程留给它们用完自然退出，
+// 新会话起新进程（不打断在答的问题，改动对新会话立即生效）。
+// prepare：只在要起新进程时调用（准备镜像用户目录），返回叠加到启动选项上的字段（env 等）；在用的进程绝不重建它的目录。
+// prepare 返回 mirrorIssue = 镜像没建成的原因：主机照样登记并标上原因，由调用方决定改走终端还是共享 serve。
+let mirrorGeneration = 0;
+function acquireMirrorHost(prefix, options, prepare = null) {
+  const key = String(prefix) + ':' + hostKey(options.configDir);
+  let host = hosts.get(key);
+  // 镜像目录上次没建成：没人在用就重来一次，不一直沿用失败的那份。
+  if (host && !host.stopped && host.mirrorIssue && !host.refs) { host.stop('mirror-retry').catch(() => {}); host = null; }
+  if (host && !host.stopped && (host.settingsKey || '') !== (options.settingsKey || '')) {
+    if (!host.refs) { host.stop('settings-changed').catch(() => {}); host = null; }
+    else {
+      logLifecycle('serve-settings-stale', host, { want: String(prefix), retired: true });
+      hosts.delete(key);
+      host.key = key + '#retired-' + (++mirrorGeneration);
+      hosts.set(host.key, host);
+      host = null;
+    }
+  }
+  if (!host || host.stopped) {
+    const extra = typeof prepare === 'function' ? prepare() || {} : {};
+    const { mirrorIssue = '', ...launch } = extra;
+    host = new ServeHost({ ...options, ...launch, key });
+    if (mirrorIssue) host.mirrorIssue = mirrorIssue;
+    hosts.set(key, host);
+  }
+  host.retain();
+  return host;
+}
 
 // 这个账号此刻已经在跑、可直接借用的共享 serve（读额度用）；没有或还在启动返回 null。
 function runningHost(configDir) {
@@ -282,4 +314,4 @@ function shutdownHosts() {
   return running.length + pending.length;
 }
 
-module.exports = { ServeHost, acquireHost, sharedHostKey, acquireMemberHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };
+module.exports = { ServeHost, acquireHost, sharedHostKey, acquireMemberHost, acquireMirrorHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };

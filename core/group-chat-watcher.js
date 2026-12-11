@@ -21,6 +21,7 @@ const { isAcpCard, activeUnknownCardTurn } = require('./groupchat-native-member'
 // Antigravity (agy) owns the gemini kind; it honours bracketed paste and reports
 // work start through its PreInvocation hook, like Claude/Codex.
 const isAntigravityKind = kind => /^gemini(?:-resume)?$/.test(String(kind || ''));
+const isKimiKind = kind => /^kimi(?:-resume)?$/.test(String(kind || ''));
 const { stripAnsi } = require('./ansi-utils.js');
 // 选择菜单的按键提示底栏（与 core/choice-menu-screen.js 默认规则同一套），用于发消息前的快速预筛。
 const MENU_FOOTER_RE = new RegExp(require('./choice-menu-screen.js').DEFAULT_RULES.footer, 'i');
@@ -73,6 +74,12 @@ function writeCodexPromptFile(sessionManager, sid, text) {
 
 async function writePromptToSession(sessionManager, sid, prompt, kind) {
   const text = String(prompt || '');
+  // Kimi Code 2.x：整段原样一次写进去，长提示词（群聊规则约 2 万字）时 Kimi 还在吃输入，随后的 \r 被当成换行，
+  //   整段停在输入框里没提交（绿区 a8b07e39d 真机、本机 2.9.1 复现）。改用括号粘贴并分块写：Kimi 收成「[paste #1 +N lines]」，回车即提交。
+  if (isKimiKind(kind)) {
+    await writeBracketedPaste(sessionManager, sid, text);
+    return text;
+  }
   if (!isCodexCliKind(kind)) {
     sessionManager.writeToSession(sid, text);
     return text;
@@ -518,6 +525,9 @@ function sendCancelled(options) {
   if (options.codeagentSubmission?.cancelled || options.submissionSignal?.aborted) return true;
   try { return typeof options.shouldSubmit === 'function' && !options.shouldSubmit(); } catch { return false; }
 }
+// Kimi 停在信任框（预信任没生效，或用户自己的目录）：连续看到这么久就不再等，本轮落成失败终态（负责人 #1730）。
+const KIMI_TRUST_PENDING_MS = 2000;
+const KIMI_TRUST_MESSAGE = 'Kimi 在等你确认是否信任这个文件夹：点「打开 CLI」确认后，重新发这条消息';
 const CANCELLED_BEFORE_SEND = Object.freeze({ ok: false, stopped: true, notSent: true, sendStatus: 'stopped', reason: '本条已取消，消息未发出' });
 
 // cancelOptions：等就绪期间这条被停止就立刻返回 false，不空等满 maxMs（调用方再用 sendCancelled 区分是停止还是超时）。
@@ -542,12 +552,19 @@ async function waitCliReady(sid, kind, maxMs = 60000, cancelOptions = null) {
   // CodeAgent 顶部公告（11-30 起是长文、逐字重画）一直在滚，字节流的「画面稳定」等不到，滚久了还会把输入框挤出 1 MB 终端记录；
   // 画面镜像是完整的终端状态。3 秒后打开一次、复用到结束，按 codeAgentScreenIdle 的条件连续 1.5 秒成立才算就绪。
   const screenReady = readyKind === 'codeagent' ? createCodeAgentScreenReady(sessionManager, sid, cliReadyDetector) : null;
+  let kimiTrustSince = 0;
   try {
     while (Date.now() - start < maxMs) {
       if (sendCancelled(cancelOptions) || gone()) return false;
       const buf = sessionManager.getSessionBuffer(sid) || '';
       // Time the CLI has already been silent counts toward the stable window.
       if (cliReadyDetector.isReady(sid, readyKind, buf, { lastOutputAt: sessionManager.getGroupChatLastActivity?.(sid) || 0 })) return true;
+      // Kimi 停在信任框：连续看到 2 秒就不再干等；只在本次调用自己的 options 上做标记，由发送方当场落成失败终态（负责人 #1730）。
+      //   不留模块级状态、不替用户按键：用户点「打开 CLI」确认后重新发，就是一轮新消息。
+      if (readyKind === 'kimi' && cliReadyDetector.kimiTrustVisible?.(buf)) {
+        if (!kimiTrustSince) kimiTrustSince = Date.now();
+        if (Date.now() - kimiTrustSince >= KIMI_TRUST_PENDING_MS) { if (cancelOptions) cancelOptions.kimiTrustBlocked = true; return false; }
+      } else kimiTrustSince = 0;
       if (screenReady && Date.now() - start >= CODEAGENT_SCREEN_READY_AFTER_MS && await screenReady.check()) {
         if (gone()) return false;
         cliReadyDetector.markReady?.(sid);
@@ -1189,6 +1206,10 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     const ready = await awaitCodeAgentSubmission(noticeWaitingReady(waitCliReady(sid, kind, 60000, options), options), options);
     if (sendCancelled(options)) return { ...CANCELLED_BEFORE_SEND };
     // CLI 完全没启动 → prompt 都没写，可以正当放弃
+    if (!ready && options && options.kimiTrustBlocked) {
+      await logStartupBlock(sid, 'kimi-trust-pending', sessionManager.getSessionBuffer(sid) || '');
+      return { ok: false, notSent: true, sendStatus: 'rejected', error: 'kimi-trust-pending', code: 'kimi-trust-pending', reason: KIMI_TRUST_MESSAGE, message: KIMI_TRUST_MESSAGE };
+    }
     if (!ready) {
       const buf = sessionManager.getSessionBuffer(sid) || '';
       console.warn(`[group-chat] cli not ready for ${kind}(${sid.slice(0, 8)}) after 60s; bufLen=${buf.length}; tail=${JSON.stringify(buf.slice(-160))}`);
@@ -1232,7 +1253,7 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
     try {
       const baselineMarker=snapshotPasteMarker(sessionManager,sid);
       const text=String(prompt);
-      if(isCodexCliKind(kind))await writeBracketedPaste(sessionManager,sid,text);
+      if(isCodexCliKind(kind)||isKimiKind(kind))await writeBracketedPaste(sessionManager,sid,text);
       else for(let offset=0;offset<text.length;offset+=2048){
         sessionManager.writeToSession(sid,text.slice(offset,offset+2048));
         await new Promise(resolve=>setTimeout(resolve,12));
@@ -1994,6 +2015,7 @@ function checkHostShellTakeover(sid) {
 
 module.exports = {
   codexLoginScreen,
+  KIMI_TRUST_MESSAGE,
   serveFallbackRetryOptions,
   SERVE_FALLBACK_HANDOVER: SERVE_HANDOVER,
   drainSubmission: sid => promptSubmissionQueues.get(sid)?.catch(() => {}) || Promise.resolve(),

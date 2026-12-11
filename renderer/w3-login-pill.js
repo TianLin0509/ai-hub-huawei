@@ -13,8 +13,51 @@
   const t = (s, ...a) => i18n.t(s, ...a);
 
   let status = null, pill = null, panel = null, stepsOpen = null, ticker = null, confirmLogout = 0, compatFix = null;
+  let welinkCollapsed = false, welinkSessionOpen = false, welinkPoll = null, welinkOnly = false, justOpened = false, welinkLocalErr = '';
   const busy = {}; // 本地按钮忙碌：{ key: startedAt }
   const side = { welink: null, codeagent: null, welinkOn: false };
+
+  function ensureWelinkStyle() {
+    if (document.getElementById('w3-wl-style')) return;
+    const s = document.createElement('style');
+    s.id = 'w3-wl-style';
+    s.textContent = [
+      '.w3-panel.w3-wl-open{overflow-y:auto;}',
+      '.w3-wl-box{padding:10px 16px 12px 20px;background:var(--surface-sunken,#f7f8fa);border-bottom:1px solid var(--border-subtle,rgba(24,36,49,.08));font-size:12px;}',
+      '.w3-wl-box.ok{background:#eef8ef;color:#277a2e;}',
+      '.w3-wl-line{display:flex;align-items:center;gap:8px;font-size:12px;}',
+      '.w3-wl-sec{margin-left:auto;color:var(--hw-text-3,rgba(24,36,49,.64));font-size:11px;}',
+      '.w3-wl-sub{margin-top:4px;color:var(--hw-text-2,rgba(24,36,49,.74));line-height:1.45;}',
+      '.w3-wl-qr-wrap{display:flex;gap:12px;align-items:flex-start;}',
+      '.w3-wl-qr{width:148px;height:148px;flex:none;border-radius:8px;background:#fff;padding:4px;box-sizing:border-box;border:1px solid rgba(24,36,49,.1);object-fit:contain;image-rendering:pixelated;}',
+      '.w3-wl-qr-info{flex:1;min-width:0;}',
+      '.w3-wl-qr-info b{display:block;font-size:12px;color:var(--hw-text-1,#182431);}',
+      '.w3-wl-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}',
+      '.w3-wl-acts .w3-btn{height:26px;padding:0 10px;font-size:11px;}',
+      '.w3-wl-raw{margin-top:6px;font-size:11px;color:var(--hw-text-3,rgba(24,36,49,.64));}',
+      '.w3-wl-raw pre{margin:4px 0 0;padding:6px;border-radius:6px;background:#fff;max-height:84px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:11px;}',
+    ].join('');
+    document.head?.appendChild(s);
+  }
+  const CRASH_RE = /Node\.js v\d|node:internal|^\s*at\s|\bat\s.+:\d+:\d+|Error:|Traceback|\bERR_[A-Z_]+|exit code|[\r\n]/m;
+  function humanWelinkError(msg) {
+    const s = String(msg ?? '').trim();
+    if (!s) return { head: '', raw: '' };
+    if (!/[\u4e00-\u9fff]/.test(s) || CRASH_RE.test(s)) return { head: '登录没成功，请重试或改用命令行窗口登录', raw: s };
+    return { head: s, raw: '' };
+  }
+  function welinkViewOf(d) {
+    try { return require('../core/company-assistant/auth-keeper').welinkStatusView(d); } catch { return null; }
+  }
+  function welinkFlowBusy(d) {
+    const st = d?.loginFlow?.state;
+    return st === 'waiting' || st === 'finished';
+  }
+  function syncWelinkPoll() {
+    const need = !!panel && (welinkFlowBusy(side.welink) || !!busy['fix-welink'] || !!busy['welink-retry'] || !!busy['welink-clean']);
+    if (need && !welinkPoll) welinkPoll = setInterval(() => { if (panel) void refreshSide(); }, 2500);
+    if (!need && welinkPoll) { clearInterval(welinkPoll); welinkPoll = null; }
+  }
 
   const pad = n => String(n).padStart(2, '0');
   const hhmm = ms => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
@@ -31,9 +74,17 @@
   }
   async function refreshSide() {
     try { side.welinkOn = require('../core/company-assistant/gate').companyAssistantEnabled(); } catch { side.welinkOn = false; }
-    if (side.welinkOn) { try { side.welink = await ipcRenderer.invoke('company-assistant:status'); } catch { side.welink = null; } }
+    if (side.welinkOn || welinkSessionOpen) {
+      try { side.welink = await ipcRenderer.invoke('company-assistant:status'); if (side.welink?.ok) side.welinkOn = true; } catch { side.welink = null; }
+    }
     try { const r = await ipcRenderer.invoke('codeagent-pool:list'); side.codeagent = r && r.ok ? r.personal : null; } catch { side.codeagent = null; }
+    syncWelinkPoll();
+    syncTicker();
     renderPanel();
+  }
+  function syncTicker() {
+    const anyBusy = status?.state === 'checking' || status?.state === 'logging-in' || Object.keys(busy).length || (panel && welinkFlowBusy(side.welink));
+    if (anyBusy) startTicker(); else stopTicker();
   }
 
   function pillLabel() {
@@ -60,15 +111,19 @@
   }
 
   function render() {
-    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported')) { pill?.remove(); pill = null; closePanel(); stopTicker(); return; }
+    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported')) {
+      pill?.remove(); pill = null;
+      if (!welinkOnly) { closePanel(); stopTicker(); return; }
+      syncTicker(); renderPanel(); return;
+    }
+    welinkOnly = false;
     const p = ensurePill();
     p.dataset.tone = tone();
     p.dataset.short = 'w3';
     p.querySelector('.w3-pill-text').textContent = pillLabel();
     p.title = status.lastConfirmedAt ? t('上次确认 {0}', hhmm(status.lastConfirmedAt)) : t('点开查看登录状态');
     p.setAttribute('aria-expanded', panel ? 'true' : 'false');
-    const anyBusy = status.state === 'checking' || status.state === 'logging-in' || Object.keys(busy).length;
-    if (anyBusy) startTicker(); else stopTicker();
+    syncTicker();
     renderPanel();
   }
   function startTicker() { if (!ticker) ticker = setInterval(render, 1000); }
@@ -202,19 +257,113 @@
     return row(t('源'), 'src', t('内源'), s.reason === 'expired' ? t('登录失效') : t('等 w3 登录'), s.reason === 'expired' ? 'warn' : '', detail, n ? 'warn' : '', act);
   }
 
+  function welinkLoginBox(d, view) {
+    if (!side.welinkOn || view?.kind === 'missing') return '';
+    const f = d?.loginFlow || null;
+    const busyStart = busy['fix-welink'] || busy['welink-retry'] || busy['welink-clean'] || 0;
+    const busyLogin = !!busyStart;
+    if (welinkCollapsed && !busyLogin) return '';
+    // 手动扫码点下即有进度反馈；一旦二维码到达立刻展示，不等外层 IPC 返回。
+    if (busyLogin && (!f || f.state === 'ok' || (f.state === 'waiting' && !f.qr && !f.garbled && f.progress?.phase !== 'waiting' && f.progress?.phase !== 'scanned' && f.progress?.phase !== 'failed'))) {
+      const label = f?.queued ? t('排队中，即将获取二维码…') : t('正在向 WeLink 要二维码…');
+      return `<div class="w3-wl-box" data-wl-stage="requesting"><div class="w3-wl-line"><span class="w3-spin"></span><b>${esc(label)}</b><span class="w3-wl-sec">${esc(t('已用 {0} 秒', secs(busyStart)))}</span></div><div class="w3-wl-sub">${esc(t('一般几秒内出来，请稍候'))}</div></div>`;
+    }
+    if (!d) {
+      if (welinkLocalErr) {
+        const he = humanWelinkError(welinkLocalErr);
+        const rawHtml = he.raw ? `<details class="w3-wl-raw"><summary>${esc(t('原始报错'))}</summary><pre>${esc(he.raw)}</pre></details>` : '';
+        return `<div class="w3-wl-box" data-wl-stage="failed"><div class="w3-wl-qr-wrap"><div class="w3-wl-qr-info"><b>${esc(he.head || t('登录没成功，请重新获取二维码'))}</b><div class="w3-wl-sub">${esc(t('请点「重新获取二维码」再试'))}</div>${rawHtml}<div class="w3-wl-acts"><button type="button" class="w3-btn pri" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button><button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div></div></div>`;
+      }
+      return '';
+    }
+    if (welinkSessionOpen && f?.state === 'ok' && view?.kind === 'online') {
+      welinkLocalErr = '';
+      return `<div class="w3-wl-box ok" data-wl-stage="ok"><div class="w3-wl-line"><b>✓ ${esc(t('WeLink 已连接'))}</b><button type="button" class="w3-btn ghost" data-w3="welink-collapse" style="margin-left:auto">${esc(t('收起'))}</button></div></div>`;
+    }
+    const activeFlow = f && ['waiting', 'finished', 'failed', 'external'].includes(f.state) && !(f.state === 'external' && view?.kind === 'online');
+    if (!activeFlow) {
+      if (welinkLocalErr && view?.kind !== 'online') {
+        const he = humanWelinkError(welinkLocalErr);
+        const rawHtml = he.raw ? `<details class="w3-wl-raw"><summary>${esc(t('原始报错'))}</summary><pre>${esc(he.raw)}</pre></details>` : '';
+        return `<div class="w3-wl-box" data-wl-stage="failed"><div class="w3-wl-qr-wrap"><div class="w3-wl-qr-info"><b>${esc(he.head || t('登录没成功，请重新获取二维码'))}</b><div class="w3-wl-sub">${esc(t('请点「重新获取二维码」再试'))}</div>${rawHtml}<div class="w3-wl-acts"><button type="button" class="w3-btn pri" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button>${btn('welink-cli', t('命令行窗口登录'), 'sec', t('正在打开'))}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div></div></div>`;
+      }
+      return '';
+    }
+    if (f.state === 'external') {
+      return `<div class="w3-wl-box" data-wl-stage="external"><div class="w3-wl-sub">${esc(t('已在命令行窗口里启动 WeLink 登录，扫完后点「检查」。'))}</div><div class="w3-wl-acts"><button type="button" class="w3-btn pri" data-w3="check-welink">${esc(t('检查'))}</button>${btn('welink-cli', t('重新打开命令行窗口'), 'sec', t('正在打开'))}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div>`;
+    }
+    const p = f.progress || {};
+    const failed = f.state === 'failed' || p.phase === 'failed';
+    const scanned = !failed && p.phase === 'scanned';
+    const noQrYet = f.state === 'waiting' && !failed && !scanned && !f.qr && !f.garbled && p.phase !== 'waiting';
+    let qrHtml = '';
+    if (!failed && !scanned) {
+      if (f.qr?.kind === 'blocks' || f.qr?.kind === 'data') qrHtml = `<img class="w3-wl-qr" src="${esc(f.qr.value)}" alt="WeLink 登录二维码">`;
+      else if (f.qr?.kind === 'file') qrHtml = `<img class="w3-wl-qr" src="${esc('file:///' + String(f.qr.value).replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
+    }
+    const cause = failed ? f.cause : null;
+    const he = failed ? humanWelinkError(cause ? cause.title : (p.phase === 'failed' ? p.reason : f.error)) : { head: '', raw: '' };
+    const elapsedSec = p.phase === 'waiting' ? (Number(p.elapsed) || 0) : secs(f.startedAt || Date.now());
+    const head = failed ? (cause ? t('登录没成功：{0}', cause.title) : (he.head || t('登录没成功，请重新获取二维码')))
+      : scanned ? t('已扫码，正在登录…')
+      : f.state === 'finished' ? t('正在核对登录状态…')
+      : f.queued ? t('排队中，即将获取二维码…')
+      : noQrYet ? t('正在向 WeLink 要二维码…')
+      : f.garbled || (!f.qr && p.phase === 'waiting') ? t('二维码显示异常，请用浏览器打开链接')
+      : t('用手机 WeLink 扫二维码');
+    const sub = failed ? (cause?.next || t('确认本机 WeLink 桌面端已打开且登录同一账号后，点「重新获取二维码」再试'))
+      : scanned ? t('请在手机上确认登录')
+      : f.state === 'finished' ? t('登录命令已结束，马上完成确认')
+      : t('已用 {0} 秒 · 扫完自动接上', elapsedSec);
+    const urlBtn = !scanned && !failed && /^https:\/\//i.test(f.url || '') ? `<button type="button" class="w3-btn ghost" data-w3="welink-url">${esc(t('浏览器打开'))}</button>` : '';
+    const needClean = failed && (cause?.action === 'relogin-clean' || d.auth?.state === 'account-mismatch');
+    const retryBtn = failed
+      ? (needClean
+        ? `<button type="button" class="w3-btn pri" data-w3="welink-clean">${esc(t('清除旧登录并重新扫码'))}</button><button type="button" class="w3-btn sec" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button>`
+        : `<button type="button" class="w3-btn pri" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button>`)
+      : `<button type="button" class="w3-btn sec" data-w3="welink-retry">${esc(noQrYet ? t('重新获取二维码') : t('换一张码'))}</button>`;
+    const cliBtn = (failed || noQrYet) ? btn('welink-cli', t('命令行窗口登录'), 'sec', t('正在打开')) : '';
+    const rawHtml = he.raw ? `<details class="w3-wl-raw"><summary>${esc(t('原始报错'))}</summary><pre>${esc(he.raw)}</pre></details>` : '';
+    return `<div class="w3-wl-box" data-wl-stage="${failed ? 'failed' : qrHtml ? 'qr' : 'waiting'}"><div class="w3-wl-qr-wrap">${qrHtml}<div class="w3-wl-qr-info"><b>${esc(head)}</b><div class="w3-wl-sub">${esc(sub)}</div>${rawHtml}<div class="w3-wl-acts">${retryBtn}${cliBtn}${urlBtn}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div></div></div>`;
+  }
+
   function rowWelink() {
     if (!side.welinkOn) return '';
-    if (busy['fix-welink']) return row('W', 'wl', 'WeLink', t('修复中…'), 'run', t('正在打开 WeLink 自己的登录 · 已用 {0} 秒', secs(busy['fix-welink'])), '', '');
     const d = side.welink;
-    if (!d) return row('W', 'wl', 'WeLink', t('待确认'), '', t('独立账号，不共用 w3 登录'), '', btn('check-welink', t('检查'), 'ghost', t('检查中')));
-    let c = null;
-    try { c = require('./company-assistant-connection.js').connectionState(d); } catch { c = null; }
-    if (c?.kind === 'online') return row('W', 'wl', 'WeLink', t('已连接'), 'ok', t('独立账号，不共用 w3 登录'), '', btn('check-welink', t('检查'), 'ghost', t('检查中')));
-    if (c?.kind === 'renewing') return row('W', 'wl', 'WeLink', t('续期中…'), 'run', t('正在自动续期，结果会显示在这里'), '', '');
-    if (c?.kind === 'login') return row('W', 'wl', 'WeLink', t('连接断开'), 'warn', t('独立账号 · 一键修会打开 WeLink 自己的登录'), '', `<button type="button" class="w3-btn pri" data-w3="fix-welink" data-clean="${c.action === 'login-clean' ? '1' : ''}">${esc(t('一键修'))}</button>`);
-    // c.title comes from the assistant page (Chinese only); map kinds to panel strings so English stays English.
-    const note = c?.kind === 'searching' ? t('正在查找或安装 WeLink 连接工具') : c?.kind === 'unknown' ? t('连接尚未确认') : t('在助理页接入 WeLink 后显示');
-    return row('W', 'wl', 'WeLink', t('未接入'), '', note, '', btn('check-welink', t('检查'), 'ghost', t('检查中')));
+    const busyStart = busy['fix-welink'] || busy['welink-retry'] || busy['welink-clean'] || 0;
+    const busyLogin = !!busyStart;
+    if (!d) {
+      if (busyLogin) return row('W', 'wl', 'WeLink', t('登录中…'), 'run', t('正在获取二维码 · 已用 {0} 秒', secs(busyStart)), '', '') + welinkLoginBox(null, null);
+      return row('W', 'wl', 'WeLink', t('待确认'), '', t('独立账号，不共用 w3 登录'), '', btn('check-welink', t('检查'), 'ghost', t('检查中')));
+    }
+    const v = welinkViewOf(d);
+    const f = d.loginFlow;
+    if (v?.kind === 'missing') {
+      const installing = !!busy['install-welink'] || ['checking', 'downloading', 'verifying'].includes(d.cliInstall?.phase);
+      const searching = d.cliSearch?.state === 'searching';
+      const detail = installing ? t('正在安装 WeLink 命令行工具…') : searching ? t('正在查找 WeLink 命令行工具…') : t('未检测到 welink-cli，安装后可登录 WeLink');
+      const act = installing ? '' : (d.cliInstallAvailable ? btn('install-welink', d.cliInstall?.phase === 'error' ? t('重试安装') : t('一键安装'), 'pri', t('安装中')) : '') + btn('check-welink', t('检查'), 'ghost', t('检查中'));
+      return row('W', 'wl', 'WeLink', t('没装命令行工具'), installing || searching ? 'run' : 'warn', detail, '', act);
+    }
+    if (v?.kind === 'online' && !busyLogin && !(f && ['waiting', 'finished'].includes(f.state))) {
+      return row('W', 'wl', 'WeLink', t('已连接'), 'ok', t('独立账号，不共用 w3 登录'), '', btn('check-welink', t('检查'), 'ghost', t('检查中')) + btn('fix-welink', t('重登'), 'ghost', t('登录中'))) + welinkLoginBox(d, v);
+    }
+    if (v?.kind === 'renewing' && !busyLogin && !(f && ['waiting', 'finished'].includes(f.state))) {
+      return row('W', 'wl', 'WeLink', t('续期中'), 'run', t('正在自动续期，结果会显示在这里'), '', btn('fix-welink', t('登录 WeLink'), 'ghost', t('登录中')));
+    }
+    const running = busyLogin || (f && ['waiting', 'finished'].includes(f.state));
+    const stText = running ? t('登录中…') : t('要登录');
+    const stCls = running ? 'run' : 'warn';
+    const detail = running
+      ? t('正在进行 WeLink 扫码登录 · 已用 {0} 秒', secs(f?.startedAt || busyStart || Date.now()))
+      : d.auth?.state === 'account-mismatch' ? t('命令行账号与电脑 WeLink 不一致，需重新登录')
+      : d.auth?.state === 'signed-out' ? t('已退出 WeLink 登录，需要时点此重新登录')
+      : t('独立账号，不共用 w3 登录');
+    const cleanAttr = d.auth?.state === 'account-mismatch' ? '1' : '';
+    const act = running
+      ? btn('check-welink', t('检查'), 'ghost', t('检查中'))
+      : btn('check-welink', t('检查'), 'ghost', t('检查中')) + `<button type="button" class="w3-btn pri" data-w3="fix-welink" data-clean="${cleanAttr}">${esc(t('登录 WeLink'))}</button>`;
+    return row('W', 'wl', 'WeLink', stText, stCls, detail, '', act) + welinkLoginBox(d, v);
   }
 
   function rowCodeagent() {
@@ -245,15 +394,24 @@
   }
 
   function renderPanel() {
-    if (!panel || !status) return;
+    if (!panel || (!status && !welinkOnly)) return;
+    ensureWelinkStyle();
     const r = pill?.getBoundingClientRect();
     if (r) { panel.style.top = `${Math.round(r.bottom + 8)}px`; panel.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`; }
+    else { panel.style.top = '44px'; panel.style.right = '16px'; }
+    const focusKey = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.w3 : '';
+    const wlHtml = rowWelink();
+    panel.classList.toggle('w3-wl-open', wlHtml.includes('w3-wl-box'));
+    if (!status || welinkOnly) {
+      panel.innerHTML = `<div class="w3-head"><div class="w3-grow"><h2>${esc(t('登录状态'))}</h2><p>${esc(t('WeLink 登录、重登与检查都在这里完成'))}</p></div><button type="button" class="w3-x" data-w3="close" aria-label="${esc(t('关闭'))}">×</button></div>${wlHtml}`;
+      if (focusKey) panel.querySelector(`[data-w3="${focusKey}"]`)?.focus();
+      return;
+    }
     const canLogout = W.canLogout(status);
     const logoutBtn = !canLogout ? '' : busy.logout ? btn('logout', '', 'danger', t('退出中'))
       : `<button type="button" class="w3-btn danger" data-w3="logout" title="${esc(t('只退出 HUB-H 里的登录并暂停自动登录，不影响你的浏览器'))}">${esc(confirmLogout > Date.now() ? t('再点一次确认退出') : status.logoutIncomplete ? t('重试退出') : t('退出 w3 登录'))}</button>`;
-    const focusKey = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.w3 : '';
     panel.innerHTML = `<div class="w3-head"><div class="w3-grow"><h2>${esc(t('登录状态'))}</h2><p>${esc(t('w3 登录一次，门户、会议室、考勤、内源共用；WeLink、CodeAgent 是独立账号'))}</p>${status.xgate !== 'on' ? `<b class="w3-promo">${esc(t('开启 xGate 免密：以后不用再输密码，Hub 自动保持登录'))}</b>` : ''}</div><button type="button" class="w3-x" data-w3="close" aria-label="${esc(t('关闭'))}">×</button></div>
-      ${rowW3()}${rowOpenx()}${rowWelink()}${rowCodeagent()}
+      ${rowW3()}${rowOpenx()}${wlHtml}${rowCodeagent()}
       <div class="w3-bottom">
         <div class="w3-toggle"><div class="w3-grow">${esc(t('用到 w3 时自动确认登录'))}<small>${esc(t('只在打开相关页面或取数时确认，登录未过期不开浏览器；失效了只把右上角变灰'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.silentCheck ? 'true' : 'false'}" data-w3="silent" aria-label="${esc(t('用到 w3 时自动确认登录'))}"></button></div>
         ${status.browserLoginAvailable ? `<div class="w3-toggle"><div class="w3-grow">${esc(t('用日常浏览器登录'))}<b class="w3-new">${esc(t('新'))}</b><small>${esc(t('打开后点「登录 w3」时在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 小窗'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.browserLogin === true ? 'true' : 'false'}" data-w3="browser-login" aria-label="${esc(t('用日常浏览器登录'))}"></button></div>` : ''}
@@ -263,27 +421,63 @@
     if (focusKey) panel.querySelector(`[data-w3="${focusKey}"]`)?.focus();
   }
 
-  function openPanel() {
+  function markJustOpened() { justOpened = true; setTimeout(() => { justOpened = false; }, 0); }
+  function openPanel({ skipW3Check = false } = {}) {
+    markJustOpened();
     if (panel) return;
     closeCard();
+    ensureWelinkStyle();
     panel = document.createElement('div');
     panel.className = 'w3-panel'; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', t('登录状态'));
     panel.addEventListener('click', onPanelClick);
     document.body.appendChild(panel);
     pill?.setAttribute('aria-expanded', 'true');
     renderPanel();
-    refreshSide();
+    void refreshSide();
     // 不再定时巡检（2026-12-10）：打开面板按需确认一次（Cookie 未过期不开浏览器，主进程判断）；
     // 「自动确认」关掉时沿用原来的面板检查（压测 C3）；正在查或已暂停时不查。
-    if (status && !status.paused && !['checking', 'logging-in'].includes(status.state)) {
+    if (!skipW3Check && status && !status.paused && !['checking', 'logging-in'].includes(status.state)) {
       if (status.silentCheck) ipcRenderer.invoke('w3-login:ensure', { page: 'panel' }).catch(() => {});
       else ipcRenderer.invoke('w3-login:check', { reason: 'panel' }).catch(() => {});
     }
   }
   function closePanel() {
     if (!panel) return;
-    panel.remove(); panel = null; confirmLogout = 0;
+    panel.remove(); panel = null; confirmLogout = 0; welinkOnly = false;
+    // 关面板即结束这次「登录会话」：已登好的不再在下次打开时重现「已连接」条；扫码还在进行中的保留，重开仍接着显示二维码。
+    if (!welinkFlowBusy(side.welink)) welinkSessionOpen = false;
+    welinkLocalErr = '';
+    syncWelinkPoll();
+    syncTicker();
     pill?.setAttribute('aria-expanded', 'false');
+  }
+  async function startWelinkLogin({ clean = false, restart = false } = {}) {
+    welinkCollapsed = false;
+    welinkSessionOpen = true;
+    welinkLocalErr = '';
+    const prevFlow = side.welink?.loginFlow;
+    if (side.welink && (restart || clean || !prevFlow || prevFlow.state === 'failed' || prevFlow.state === 'ok' || prevFlow.progress?.phase === 'failed')) {
+      side.welink = { ...side.welink, loginFlow: null };
+    }
+    const key = clean ? 'welink-clean' : restart ? 'welink-retry' : 'fix-welink';
+    await run(key, async () => {
+      try {
+        const res = await ipcRenderer.invoke('company-assistant:login', { clean: !!clean, restart: !!restart });
+        if (res && res.ok === false && res.error) welinkLocalErr = String(res.error);
+      } catch (err) {
+        welinkLocalErr = String(err?.message || err || '启动 WeLink 登录失败');
+      }
+      await refreshSide();
+    });
+  }
+  async function openWelinkLogin({ clean = false, restart = false, focusOnly = false } = {}) {
+    welinkCollapsed = false;
+    welinkSessionOpen = true;
+    side.welinkOn = true;
+    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported')) welinkOnly = true;
+    openPanel({ skipW3Check: true });
+    if (!focusOnly && side.welink?.cliFound !== false) await startWelinkLogin({ clean, restart });
+    else await refreshSide();
   }
 
   async function run(key, fn) {
@@ -319,11 +513,17 @@
     }
     if (a === 'check-welink') return run('check-welink', async () => { await ipcRenderer.invoke('company-assistant:refresh').catch(() => {}); await refreshSide(); });
     if (a === 'check-ca') return run('check-ca', refreshSide);
-    if (a === 'fix-welink') return run('fix-welink', async () => { await ipcRenderer.invoke('company-assistant:login', { clean: b.dataset.clean === '1' }); await refreshSide(); });
+    if (a === 'fix-welink') return startWelinkLogin({ clean: b.dataset.clean === '1', restart: side.welink?.auth?.state === 'online' || side.welink?.loginFlow?.state === 'failed' });
+    if (a === 'welink-clean') return startWelinkLogin({ clean: true });
+    if (a === 'welink-retry') return startWelinkLogin({ restart: true });
+    if (a === 'welink-cli') return run('welink-cli', async () => { welinkCollapsed = false; await ipcRenderer.invoke('company-assistant:login-cli'); await refreshSide(); });
+    if (a === 'welink-url') { const url = side.welink?.loginFlow?.url || ''; if (/^https:\/\//i.test(url)) void require('electron').shell.openExternal(url); return; }
+    if (a === 'install-welink') return run('install-welink', async () => { await ipcRenderer.invoke('company-assistant:install-cli'); await refreshSide(); });
+    if (a === 'welink-collapse') { welinkCollapsed = true; welinkSessionOpen = false; renderPanel(); return; }
     if (a === 'fix-ca') return run('fix-ca', async () => { await ipcRenderer.invoke('codeagent-pool:personal-login'); await refreshSide(); });
   }
 
-  document.addEventListener('click', ev => { if (panel && !panel.contains(ev.target) && ev.target !== pill && !pill?.contains(ev.target)) closePanel(); });
+  document.addEventListener('click', ev => { if (justOpened) return; if (panel && !panel.contains(ev.target) && ev.target !== pill && !pill?.contains(ev.target)) closePanel(); });
   document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && panel) closePanel(); });
   window.addEventListener('resize', () => renderPanel());
 
@@ -348,5 +548,5 @@
   setInterval(() => { if (status && !ticker) render(); }, 60000);
 
   refresh();
-  window.__w3LoginPill = { refresh, openPanel, closePanel, get status() { return status; } };
+  window.__w3LoginPill = { refresh, openPanel, closePanel, openWelinkLogin, get status() { return status; } };
 })();

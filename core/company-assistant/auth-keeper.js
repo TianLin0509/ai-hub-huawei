@@ -32,6 +32,23 @@ function renewHint(cause) {
   return { id: cause.id, title: cause.title, text, line: cause.line };
 }
 
+// 统一状态文案（胶囊面板、助理页、分身页、蒸馏页共用同一口径）。
+const WELINK_STATUS = Object.freeze({
+  ONLINE: '已连接',
+  RENEWING: '续期中',
+  LOGIN: '要登录',
+  MISSING_CLI: '没装命令行工具',
+});
+function welinkStatusView(data = {}) {
+  const cliMissing = data.cliFound === false || data.cliMissing === true;
+  if (cliMissing) return { kind: 'missing', label: WELINK_STATUS.MISSING_CLI, tone: 'warn' };
+  const auth = data.auth || {};
+  const login = auth.login || data.login || null;
+  if (auth.state === 'online' && login?.ok !== false) return { kind: 'online', label: WELINK_STATUS.ONLINE, tone: 'ok' };
+  if (auth.state === 'renewing') return { kind: 'renewing', label: WELINK_STATUS.RENEWING, tone: 'run' };
+  return { kind: 'login', label: WELINK_STATUS.LOGIN, tone: 'warn' };
+}
+
 class AuthKeeper {
   constructor(a) {
     this.a = a; this.pending = null; this.controller = null; this.closed = false;
@@ -95,7 +112,7 @@ class AuthKeeper {
     if (this.closed || this.current.state !== 'needs-scan' || this.current.notified) return;
     const id = this.current.noticeId || 'welink-login-' + this.a.now();
     this.set({ noticeId: id });
-    if (this.a.publish({ id, kind: 'welink-login', title: 'WeLink 自动续期没成功', text: this.current.renewCause?.text || '自动续期连续两次没完成；点助理左栏的 WeLink 一行扫码登录即可继续。', at: this.a.now() })) this.set({ notified: true });
+    if (this.a.publish({ id, kind: 'welink-login', title: 'WeLink 自动续期没成功', text: this.current.renewCause?.text || '自动续期连续两次没完成；点右上角登录面板里的 WeLink 登录即可继续。', at: this.a.now() })) this.set({ notified: true });
   }
   close() { this.closed = true; this.controller?.abort(); }
   // 本人点了扫码登录：结束正在跑的自动续期登录命令，让本人的扫码马上开始（续期会按「没完成」收尾，不弹提示）。
@@ -106,6 +123,7 @@ class AuthKeeper {
   // 员工助手代办 welink-cli 免密登录（2026-11-27，公司真机 probe 31/32）：GET 本机 3008 /v1/welinkcli/login，约 1 秒，
   // 用员工助手自己的身份跑 agent_login，不出二维码（仍要本机 WeLink 桌面端开着）。只在员工助手在线且已登录时试，30 分钟最多一次；
   // 之后用 auth status 复核，确认在线才算续上。返回 true 表示已续上。
+  // 2026-12-11 实测：员工助手当前版本只写它自己的 agent 模式凭据，Hub 用的 welink-cli 复核仍是未登录，所以这条路暂时续不上；只保留后台尝试，前台登录不再提它。
   weclaw() { return this.a.weclaw || null; }
   async renewViaWeclaw(refresh) {
     const wf = this.weclaw();
@@ -268,4 +286,4 @@ class AuthKeeper {
     return this.status();
   }
 }
-module.exports = { renewHint, AuthKeeper, CHECK_MS, RETRY_MS, SCAN_LIMIT, SLOW_RETRY_MS, authFailure, needsScan };
+module.exports = { renewHint, AuthKeeper, CHECK_MS, RETRY_MS, SCAN_LIMIT, SLOW_RETRY_MS, authFailure, needsScan, WELINK_STATUS, welinkStatusView };

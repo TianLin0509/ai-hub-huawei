@@ -25,7 +25,7 @@ const claimUi = result => ({ calls: 0, runClaim: async function ({ useFor, onTic
 test('已有 API key：不领取，直接把 Claude Code 切到网关、用已存的默认模型', async () => {
   const ipc = fakeIpc({ keySet: true }), ui = claimUi(null), steps = [];
   const r = await useFreeModel({ ipcRenderer: ipc, claimAvailable: true, claimUi: ui, onStep: s => steps.push(s) });
-  assert.deepEqual(r, { ok: true, model: 'dept-model' });
+  assert.deepEqual(r, { ok: true, model: 'dept-model', kind: 'claude' });
   assert.equal(ui.calls, 0);
   assert.deepEqual(ipc.calls.find(c => c[0] === 'company-api:save')[1], { kind: 'claude', backend: 'gateway', model: 'dept-model' });
   assert.ok(!ipc.calls.some(c => c[0] === 'feature-agents:set'), '新建会话不动助理线路');
@@ -35,7 +35,7 @@ test('已有 API key：不领取，直接把 Claude Code 切到网关、用已�
 test('没有 key：用 w3 一键领免费模型（三种会话一起切网关），进度写到按钮上', async () => {
   const ipc = fakeIpc(), ui = claimUi({ ok: true, gateway: { keySet: true, model: 'free-flash' } }), steps = [];
   const r = await useFreeModel({ ipcRenderer: ipc, claimAvailable: true, claimUi: ui, onStep: s => steps.push(s) });
-  assert.deepEqual(r, { ok: true, model: 'free-flash' });
+  assert.deepEqual(r, { ok: true, model: 'free-flash', kind: 'claude' });
   assert.equal(ui.calls, 1);
   assert.deepEqual(ui.useFor, ['claude', 'codex', 'deepseek-acp']);
   assert.ok(steps.includes('正在领取…（已用 3 秒）'));

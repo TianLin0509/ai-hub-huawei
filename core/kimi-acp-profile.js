@@ -304,6 +304,26 @@ function resolveRoute(opts = {}, config = {}, dataDir, baseEnv = process.env, su
 // kimi 自己认的环境变量：KIMI_MODEL_* 会直接盖掉 config.toml 的模型（Hub 线路会被带偏、报 Authentication required），
 // KIMI_CODE_DANGEROUS_COMMAND_GUARD / KIMI_CODE_TRUST_WORKSPACE 会关掉危险命令确认、把工作目录当受信（审查 P1-4）。
 // Hub 线路去掉全部 KIMI_*（只留 KIMI_SHELL_PATH）；Kimi 自己的登录线路只去掉放宽权限的两个。卡片、终端都用这一份；关掉自动更新。
+// 群聊成员的 Kimi 终端：建群时用户选的就是工作目录，等于已同意信任（和 Claude 成员预信任同一口径，负责人 #1724）。
+//   Kimi 2.x 认 KIMI_CODE_TRUST_WORKSPACE，当前目录按受信处理、不弹「Trust this project?」；0.27 没有信任框，忽略此变量。
+//   只给群成员：用户自己开的 Kimi 终端照旧由用户在信任框里决定（scrubKimiEnv 去掉的是从外部环境继承来的这一项）。
+//   只在群工作目录是用户明确选的、原样用上的（groupWorkspaceExplicit），且不是用户目录或它的上级目录时才带：
+//   没选目录退回用户目录、选的目录不在了退回上级目录，都不算用户同意信任（复审 P1-1）。
+function groupMemberTrustEnv(opts = {}, env = process.env) {
+  if (!opts || !opts.meetingId || opts.groupWorkspaceExplicit !== true || !opts.cwd) return {};
+  const norm = p => path.resolve(String(p)).replace(/[\\/]+$/, '').toLowerCase();
+  const cwd = norm(opts.cwd);
+  // 盘符根这类文件系统根目录太宽，不预信任。
+  const resolvedCwd = path.resolve(String(opts.cwd));
+  if (path.parse(resolvedCwd).root.replace(/[\\/]+$/, '').toLowerCase() === cwd) return {};
+  const home = envGet(env, 'USERPROFILE') || envGet(env, 'HOME') || os.homedir();
+  if (home) {
+    const h = norm(home);
+    // 用户目录本身或它的上级（盘符根等）：不预信任。
+    if (h === cwd || h.startsWith(cwd + path.sep.toLowerCase()) || h.startsWith(cwd + '/') || h.startsWith(cwd + '\\')) return {};
+  }
+  return { KIMI_CODE_TRUST_WORKSPACE: '1' };
+}
 function scrubKimiEnv(env, hubRoute) {
   for (const name of Object.keys(env)) {
     const low = name.toLowerCase();
@@ -395,4 +415,4 @@ function terminalLaunch(opts, config = {}, dataDir, baseEnv = process.env) {
 module.exports = { KIMI_VERSION, KIMI_INSTALL_HINT, ROUTE_LABELS, KEY_ENV, TERMINAL_FLAGS, LEGACY_TERMINAL_FLAGS, SID,
   legacyFlags, terminalFlags, sessionDirFor, permissionRules, nativeAllowRules, majorVersion, scrubKimiEnv, CARD_MODES, terminalReady, terminalPrelude,
   resolveKimiRuntime, diagnoseKimi, availableRoutes, routeLabel, kimiRouteModelOptions, defaultKimiModel, savedRouteProblem, isHubModel,
-  sessionHome, kimiConfigToml, nativeModelConfigured, permissionFor, resolveLaunch, cleanEnv, buildKimiAcpOptions, terminalLaunch };
+  sessionHome, kimiConfigToml, nativeModelConfigured, permissionFor, resolveLaunch, cleanEnv, buildKimiAcpOptions, terminalLaunch, groupMemberTrustEnv };

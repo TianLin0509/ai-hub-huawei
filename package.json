@@ -1,6 +1,6 @@
 {
   "name": "ai-hub-community",
-  "version": "5.6.321",
+  "version": "5.6.322",
   "description": "Local multi-agent desktop workspace using your own AI accounts",
   "main": "main-bootstrap.js",
   "scripts": {
@@ -110,6 +110,7 @@
       "scripts/desktop-icon-layout.cs",
       "scripts/win32-job-qos.ps1",
       "scripts/win32-job-qos.cs",
+      "scripts/provider-cli-hook.js",
       "tools/web-dock/WebDockHelper.cs",
       "core/company-proxy/**",
       "docs/TROUBLESHOOT-AGENT.md"

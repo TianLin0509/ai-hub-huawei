@@ -145,12 +145,23 @@ class PhoneChannel {
     this.a.changed();
   }
 
-  start() {
-    if (this.deps.noTimer) return;
-    this.timers.push(setInterval(() => { void this.poll().catch(() => {}); }, POLL_MS));
-    this.timers.push(setInterval(() => { void this.watchTick().catch(e => console.warn('[company-phone] watch', e.message)); }, WATCH_TICK_MS));
+  start() { this.started = true; this.sync(); }
+  close() { this.started = false; clearInterval(this.pollTimer); clearInterval(this.watchTimer); this.pollTimer = this.watchTimer = null; this.timers = []; }
+  // 包1#F：两个定时器有活才建、空了就停（原来没开手机对话也常驻 6 秒、10 秒两个空转定时器）。
+  //   收消息巡检（6 秒）：手机对话开着才要；盯会话与回执（10 秒）：手机对话开着、或有盯着的会话时才要。
+  //   手机设置变了、盯上新会话、每轮盯会话结束、助理每分钟 tick 都会调一次。
+  sync() {
+    if (this.deps.noTimer || !this.started) return;
+    // 和 watchTick 的入口同一口径（复审#3）：手机对话没开时只看有没有盯着的会话；待回执只在手机对话开着时有用，
+    // 没开时留下的由答完时的 settle 或下次开启后的盯会话按 30 分钟超时清掉，不为它空转。
+    const active = this.active(), st = active ? null : this.state();
+    const watchNeeded = active || Object.keys(st.watches || {}).length > 0;
+    if (active && !this.pollTimer) this.pollTimer = setInterval(() => { void this.poll().catch(() => {}); }, POLL_MS);
+    else if (!active && this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; this.wasActive = false; this.channel(); }
+    if (watchNeeded && !this.watchTimer) this.watchTimer = setInterval(() => { void this.watchTick().catch(e => console.warn('[company-phone] watch', e.message)).finally(() => this.sync()); }, WATCH_TICK_MS);
+    else if (!watchNeeded && this.watchTimer) { clearInterval(this.watchTimer); this.watchTimer = null; }
+    this.timers = [this.pollTimer, this.watchTimer].filter(Boolean);
   }
-  close() { for (const t of this.timers) clearInterval(t); this.timers = []; }
 
   // 私聊身份更严（审查复核 #5）：只认登录守护此刻确认在线的账号，不用快照和 1 小时缓存兜底；
   //   没有登录守护的场合（单测）才看快照。
@@ -609,6 +620,7 @@ class PhoneChannel {
   // ---- 盯会话 ----
   watch(id, { baseline = null, title = '', why = '' } = {}) {
     this.update(cur => ({ watches: { ...cur.watches, [id]: { at: this.now(), baseline, title, why } } }));
+    this.sync();
   }
   // 没开手机对话时（5.6.2）：盯着的会话做完或卡住改弹电脑桌面通知；「没盯的会话卡住」只推手机，电脑上 Hub 本身已有提示。
   async watchTick() {

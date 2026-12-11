@@ -148,6 +148,13 @@ function scriptedSessions() {
       later(sid, 4600, () => reply(sid, ids[2], '📌 **巡检正常**：第 100 步损失从 5.90 压到 1.75。\n本机清洗已完成 4/16 批。\n继续后台静默推进。'));
       later(sid, 4900, () => emit(sid, 'message.part.delta', { messageID: ids[3], partID: ids[3] + '_r', field: 'thinking', delta: 'Validation loss dropping sharply to 1.49.' }));
       later(sid, 4900 + hold, () => { reply(sid, ids[3], '📌 **全部完成**：第一轮训练结束，结果已归档。'); idle(sid); });
+    } else if (text.includes('跑测试')) {
+      // 会话体检验收（tests/e2e-session-health-cdp.js）：先读文件，再跑一条失败的命令（状态 error，形状照真机），开口前先等约 1.2 秒。
+      later(sid, 200, () => part(sid, { id: m + '_r', messageID: m, type: 'tool', tool: 'read', callID: m + '-read', state: { status: 'completed', input: { file_path: 'src/app.js' }, output: 'const a = 2;' } }));
+      later(sid, 400, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command: 'npm test', description: '跑单测' } } }));
+      later(sid, 1100, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'error', input: { command: 'npm test', description: '跑单测' }, error: 'Error: 2 tests failed (expected 2, got 1)' } }));
+      later(sid, 1200, () => emit(sid, 'message.updated', { info: { id: m, role: 'assistant', tokens: { input: 3100, output: 420, reasoning: 0, cache: { read: 41200, write: 600 } } } }));
+      later(sid, 1300, () => { reply(sid, m, '单测有 2 个失败，原因是 a 的期望值没同步。'); idle(sid); });
     } else if (text.includes('沉默')) {
       later(sid, 300, () => part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command: 'npm test', description: '跑单测' } } }));
     } else if (text.includes('子任务')) {

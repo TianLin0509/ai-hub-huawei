@@ -14,7 +14,7 @@ function registerCliToolsIpc(ipcMain, { installer = null } = {}) {
     try {
       const state = await installer.install(String(request.id || ''), { repair: request.repair === true, target: request.target === 'user-global' ? 'user-global' : undefined });
       const tool = state.tools[request.id] || {};
-      return { ok: tool.phase === 'done', error: tool.error || null, state };
+      return { ok: tool.phase === 'done', error: tool.error || null, cancelled: tool.phase === 'cancelled', state };
     } catch (error) { return { ok: false, error: error.message, state: installer.snapshot() }; }
   });
   ipcMain.handle('cli-tools:cancel', () => installer ? installer.cancel() : unavailable());

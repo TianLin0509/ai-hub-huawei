@@ -2068,6 +2068,9 @@ class GeminiTap extends EventEmitter {
 // TranscriptTap — 外部入口，组合各 CLI transcript 后端
 // ---------------------------------------------------------------------------
 
+// 群聊发给 Kimi 后，最多等这么久看到这一轮的提问记录；过了还没看到就不再算它在答（复审三 P1-1）。
+const KIMI_SENT_PENDING_MS = 15_000;
+
 class TranscriptTap extends EventEmitter {
   constructor(opts = {}) {
     super();
@@ -2075,6 +2078,8 @@ class TranscriptTap extends EventEmitter {
     this._codex = new CodexTap({ parserService: opts.parserService });
     this._gemini = new (require('./antigravity-tap').GoogleCliTap)(new GeminiTap());
     this._kimi = new KimiTap({ parserService: opts.parserService });
+    // Kimi 这一轮答完：「刚发出」的记号一起清掉（续接会话可能漏读提问记录，答完后不能还算在答，复审三 P1-1）。
+    this._kimi.on('turn-complete', (ev) => { if (this._kimiSentAt && ev) this._kimiSentAt.delete(ev.hubSessionId); });
     for (const b of [this._claude, this._codex, this._gemini, this._kimi]) {
       b.on('turn-complete', (ev) => this.emit('turn-complete', ev));
       b.on('turn-pending', (ev) => this.emit('turn-pending', ev));
@@ -2138,6 +2143,8 @@ class TranscriptTap extends EventEmitter {
     for (const b of [this._claude, this._codex, this._gemini, this._kimi]) {
       try { b.unregisterSession(hubSessionId); } catch {}
     }
+    // 会话休眠 / 关闭：「刚发给 Kimi」的记号一起清掉，唤醒后不再按旧记号排队（复审二 P1-2）。
+    if (this._kimiSentAt) this._kimiSentAt.delete(hubSessionId);
   }
 
   getLastAssistantText(hubSessionId) {
@@ -2274,6 +2281,45 @@ class TranscriptTap extends EventEmitter {
   // 2026-05-04 gemini equiv：与 codex 镜像，给 groupchat-gemini-debug-state IPC handler 用。
   getGeminiDebugSnapshot() {
     return this._gemini.getDebugSnapshot();
+  }
+
+  // Kimi 会话记录里最近一轮的编号（还没绑上记录时为 null）：群聊派发前记下，用来认出上一轮晚到的结束事件。
+  kimiCurrentTurnId(hubSessionId) {
+    const bound = this._kimi && this._kimi._bound && this._kimi._bound.get(hubSessionId);
+    return bound && bound.currentTurnId != null ? String(bound.currentTurnId) : null;
+  }
+
+  // Kimi 这一回合还没出最终回答（停止或异常退出时不写结束事件：记录超过 idleMs 没动静就不再算在跑，免得一直排队）。
+  //   刚发出、记录里还没读到这一轮提问（轮询间隔 0–500ms，或新会话还没绑上记录文件）也算在答（复审二 P0-1）。
+  //   lastActivityAt：终端最近一次输出时刻；跑长工具、慢思考时记录不动但终端在动，不误判空闲（复审二 P1-3）。
+  //   「刚发出、还没读到提问」这段单独设 15 秒硬上限，不跟终端输出续期：Kimi 没收下这条、终端又在转圈时不把队列卡住（复审三 P1-1）。
+  kimiTurnBusy(hubSessionId, idleMs = 120_000, lastActivityAt = 0) {
+    const bound = this._kimi && this._kimi._bound && this._kimi._bound.get(hubSessionId);
+    if (bound && bound.turnBusy) {
+      const lastSeen = Math.max(Number(bound.lastRecordAt) || 0, Number(lastActivityAt) || 0);
+      if (Date.now() - lastSeen < idleMs) return true;
+    }
+    const sentAt = (this._kimiSentAt && this._kimiSentAt.get(hubSessionId)) || 0;
+    return !!sentAt && Date.now() - sentAt < KIMI_SENT_PENDING_MS && !((Number(bound && bound.lastPromptAt) || 0) >= sentAt);
+  }
+
+  // 群聊发给 Kimi 之前调用：发出那一刻就算在答，返回本次记号（发送失败时凭它撤销）。
+  kimiMarkBusy(hubSessionId) {
+    if (!this._kimiSentAt) this._kimiSentAt = new Map();
+    const at = Date.now();
+    this._kimiSentAt.set(hubSessionId, at);
+    return at;
+  }
+
+  // 不带 sentAt：停止 / 休眠时整体记成空闲；带 sentAt：只撤销那一次「发出即算忙」的记号（这条没发出去）。
+  kimiMarkIdle(hubSessionId, sentAt) {
+    if (sentAt != null) {
+      if (this._kimiSentAt && this._kimiSentAt.get(hubSessionId) === sentAt) this._kimiSentAt.delete(hubSessionId);
+      return;
+    }
+    if (this._kimiSentAt) this._kimiSentAt.delete(hubSessionId);
+    const bound = this._kimi && this._kimi._bound && this._kimi._bound.get(hubSessionId);
+    if (bound) bound.turnBusy = false;
   }
 
   getKimiDebugSnapshot() {

@@ -130,6 +130,9 @@ function createSessionContextMenuController({
       const btn = contextMenuEl.querySelector(`[data-action="${action}"]`);
       if (btn) btn.style.display = canExport ? '' : 'none';
     }
+    // 会话「详细信息 · 体检」（2026-12-11，renderer/session-health-view.js）：只对单个会话。
+    const healthBtn = contextMenuEl.querySelector('[data-action="health"]');
+    if (healthBtn) healthBtn.style.display = session && !meeting && typeof window !== 'undefined' && window.__sessionHealth ? '' : 'none';
     // CodeAgent 卡片模式与终端模式的差异（#157）：本机卡片模式会话多一项「改用终端模式新建」，悬停看卡片模式不支持的功能。
     // 是否显示、点了做什么由 renderer.js 挂在 window.__liteToTerminal；新建进行中显示禁用的「正在…」。
     const liteBtn = contextMenuEl.querySelector('[data-action="lite-to-terminal"]');
@@ -259,6 +262,11 @@ function createSessionContextMenuController({
           if (openSchedule && schedulable(session, meeting)) openSchedule(meeting
             ? { type: 'meeting', id: sid, title: meeting.title || '群聊' }
             : { type: 'session', id: sid, title: session.title || session.name || '会话' });
+          return;
+        }
+
+        if (action === 'health') {
+          if (session && typeof window !== 'undefined') window.__sessionHealth?.open(sid);
           return;
         }
 

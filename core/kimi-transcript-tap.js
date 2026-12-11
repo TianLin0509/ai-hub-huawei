@@ -430,6 +430,10 @@ class KimiTap extends EventEmitter {
       turnText: '',
       currentPrompt: '',
       currentTurnId: null,
+      // 当前回合是否还没出最终回答（turn.prompt 置真、最终回答置假），群聊据此让 Kimi 自己的新消息排队（复审 P1-1）。
+      turnBusy: false,
+      lastRecordAt: 0,
+      lastPromptAt: 0,
       lastUserText: '',
       steps: new Map(),
       completedSteps: new Set(),
@@ -505,6 +509,7 @@ class KimiTap extends EventEmitter {
   }
 
   _processRecord(bound, record) {
+    bound.lastRecordAt = Date.now();
     if (record.type === 'context.append_message' && record.message) {
       if (record.message.role === 'user') bound.lastUserText = messageText(record.message);
       return;
@@ -515,6 +520,8 @@ class KimiTap extends EventEmitter {
       bound.completedSteps.clear();
       bound.streamingText = '';
       bound.currentTurnId = record.turnId || record.turn_id || null;
+      bound.turnBusy = true;
+      bound.lastPromptAt = Date.now();
       bound.currentPrompt = inputText(record.input) || bound.lastUserText || '';
       if (bound.currentPrompt && (!record.origin || record.origin.kind === 'user')) {
         this.emit('prompt-submitted', {
@@ -581,10 +588,13 @@ class KimiTap extends EventEmitter {
     if (!text) return;
     bound.lastAssistantText = text;
     bound.streamingText = text;
+    bound.turnBusy = false;
     this.emit('turn-complete', {
       hubSessionId: bound.hubSessionId,
       text,
       source: 'kimi_wire_step_end',
+      // 群聊按 signalSource 认「这是 Kimi 的最终回答」（core/groupchat-provider-adapter.js）；缺了它每一轮都被拒收、卡在思考中。
+      signalSource: 'kimi_wire_step_end',
       completedAt: recordTimeMs(record),
       turnId: event.turnId != null ? String(event.turnId) : bound.currentTurnId,
       transcriptPath: bound.wirePath,

@@ -1,7 +1,8 @@
 'use strict';
 //   开始：会话旁一条常驻提示「正在请 X 看图…」（读图要 5–20 秒，不让用户以为没反应）；
 //   成功：收起进度提示，说明进会话状态行的 ⓘ（消息里本身也写明了「下面是 X 把图片转成的文字」）；
-//   失败：消息照常只带图片路径发出，会话旁常驻一行原因和下一步。
+//   失败：消息照常只带图片路径发出，只收起进度提示，不再显示「看不了图」类原因（2026-12-11 产品口径：图片只做转发，
+//         能不能读图是模型的事，Hub 提示不能读图用户会怪我们）；原因只进日志。
 // 只有消息里有图片、会话走公司模型代理时才会走到读图；其余情况 prepare 立刻返回原请求。
 // 同一会话的消息按提交顺序走完这一步：带图那条在读图时，紧跟着发的纯文字消息排在它后面，不先送给模型（复审 P2-2）。
 const bridge = require('../core/vision-bridge');
@@ -36,7 +37,8 @@ async function prepareNow(request, session, sendToRenderer, { alive = () => true
   }
   if (!result) return request;
   if (result.failure) {
-    send({ dismissKey: started ? noticeKey : undefined, level: 'warning', persistent: true, keepVisible: true, noticeKey, message: result.failure.message });
+    try { console.warn(`[vision-bridge] ${String(result.failure.message || result.failure.kind || '').slice(0, 300)}`); } catch { /* 日志失败不影响发送 */ }
+    if (started) send({ dismissKey: noticeKey });
     return request;
   }
   send({ dismissKey: noticeKey, level: 'info', persistent: true, message: result.note });

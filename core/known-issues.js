@@ -38,8 +38,9 @@ const KNOWN_ISSUES = [
   // DSH 没配套装好（2026-11-17 起分情况讲，core/dsh-cli-profile.js describeRuntimeIssue）：只装了桌面版的单独讲清「桌面版不是终端版」。
   // 一键修复默认装 Hub 自管的运行环境、不改全局 npm；「装到我的全局 npm」才按界面包要求配套装进用户自己的目录。
   { id: 'dsh-package-mismatch',
-    test: /(?:Cannot find|ERR_MODULE_NOT_FOUND|missing|未找到|找不到)[^\n]{0,180}(?:dsh-user-questions|dsh-llm-pi-ai)|DSH CLI 终端运行环境(?:不完整|.*请先安装)|找到了 DSH 桌面版[^\n]*桌面版不是终端版/i,
-    title: m => /桌面版不是终端版/.test(m.input) ? '装的是 DSH 桌面版，Hub 要用终端版' : 'DSH 与终端界面包没有配套装好',
+    test: /(?:Cannot find|ERR_MODULE_NOT_FOUND|missing|未找到|找不到)[^\n]{0,180}(?:dsh-user-questions|dsh-llm-pi-ai)|DSH CLI 终端运行环境(?:不完整|.*请先安装)|找到了 DSH 桌面版[^\n]*桌面版不是终端版|请先安装 DSH CLI 终端运行环境|DSH 需要本机的 Node\.js 22/i,
+    // 完全没装、缺 Node.js 22（2026-12-11 D3）同样一键装：DSH 组件声明要 Node，没有时安装器一并装上。
+    title: m => /桌面版不是终端版/.test(m.input) ? '装的是 DSH 桌面版，Hub 要用终端版' : /没找到 DSH|Node\.js 22/.test(m.input) ? 'DSH 没装好，会话起不来' : 'DSH 与终端界面包没有配套装好',
     fix: m => /桌面版不是终端版/.test(m.input)
       ? '桌面版的核心封在桌面程序里、也不带终端界面包（TUI），Hub 借用不了；你的桌面版照常可用。点「一键安装终端版」由 Hub 装一份自管的终端运行环境（约 1 分钟，不改全局 npm），装好后重新新建会话。'
       : '点「一键修复 DSH」：Hub 装一份自管的运行环境，按 @deepseek-harness-tui/dsh-tui 要求配套 @deepseek-ai/dsh 及同代插件（约 1 分钟，不改你的全局 npm），装好后重新新建会话。想装进自己的 npm 全局目录就点「装到我的全局 npm」。',
@@ -82,14 +83,36 @@ const KNOWN_ISSUES = [
       const name = cliMissingName(m), id = cliMissingId(m);
       // 新建会话时报的：会话根本没建起来，没有「重启」可点，只给安装这一步。
       if (area === 'session-create' && (id === 'claude' || id === 'codex')) return `这台电脑上还没有 ${name}，会话没有建起来。点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后再点「创建会话」。`;
+      // Kimi 有 Hub 自管的组件包（2026-12-11 审查 P0-3）：和 Claude / Codex 一样一键装，装好自动重试。
+      if (id === 'kimi') return `这台电脑上没找到 ${name}，会话没有起来、消息没有发出去。点「一键补装 ${name}」：从公司内源装进 Hub 自己的目录（约 1 分钟，缺 Git 时一并装上，不改你已有的安装），装好后自动重试。`;
       return (id === 'claude' || id === 'codex')
         ? `终端里找不到 ${name} 的程序，CLI 没启动起来，消息没有发出去。先在会话上点「重启」再试（Hub 会按检测到的完整路径启动）；还不行就点「一键安装 ${name}」（Hub 自管的一份，约 1 分钟，不改你已有的安装），装好后重启会话。`
         : `到 Token 页「部门 API」装好 ${name}，回到新建会话点「重新检测」，再到「Token」页登录。`;
     },
     action: m => {
       const id = cliMissingId(m);
+      if (id === 'kimi') return { label: `一键补装 ${cliMissingName(m)}`, act: 'known:cli-install:kimi' };
       return id === 'claude' || id === 'codex' ? { label: `一键安装 ${cliMissingName(m)}`, act: `known:cli-install:${id}` } : null;
     } },
+  // 千问、Kimi 起不来（2026-12-11 D3：缺 Qwen Code / Node.js 22，或没装 Kimi Code、版本太旧）：报错旁边一键补装，装 Hub 自管的一份。
+  // 原文：core/qwen-acp-profile.js QWEN_MISSING / QWEN_NO_NODE，core/kimi-acp-profile.js「没有找到 Kimi Code」/ KIMI_OUTDATED。
+  { id: 'harness-missing',
+    test: /没有找到 (Qwen Code|Kimi Code)|(Qwen Code) 需要 Node\.js 22|(Kimi Code) 卡片和 Hub 模型线路要 2\.x 版本/,
+    title: m => `${m[1] || m[2] || m[3]} 没装好，会话起不来`,
+    fix: m => {
+      const name = m[1] || m[2] || m[3];
+      return `点「一键补装 ${name}」：从公司内源下载，装进 Hub 自己的目录（约 1 分钟，缺 Node.js、Git 时一并装上，不改你已有的安装），装好后重新创建会话或在会话上点「重启」。`;
+    },
+    action: m => {
+      const name = m[1] || m[2] || m[3];
+      return { label: `一键补装 ${name}`, act: `known:cli-install:${name === 'Qwen Code' ? 'qwen' : 'kimi'}` };
+    } },
+  // 智谱 ZCode：还没有可一键安装的组件包，只能在「原生 Harness」设置里填本机装好的路径（2026-12-11 D3，一键安装下一版）。
+  { id: 'zcode-missing',
+    test: /缺少原生 ZCode 后端路径/,
+    title: '智谱 ZCode 还没配置好',
+    fix: '智谱 ZCode 暂时不能一键安装：请先在本机装好 ZCode，再点「打开原生 Harness 设置」填入口文件、zcode.cjs 和 Node 的完整路径，保存后重新创建会话。',
+    action: { label: '打开原生 Harness 设置', act: 'known:open-acp-settings' } },
   { id: 'claude-git-bash', areas: ['session-create', 'model-service', 'hub-alert'],
     // core/community-setup.js advisories「没找到 Git for Windows（Git Bash）…」；Claude Code 自己的「requires a shell tool. Git Bash was not found…」。
     test: /Git for Windows|git-bash|Git Bash/i,

@@ -82,8 +82,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   let mcpDiagnostics = '';
   let mcpRead = Promise.resolve();
   const bundleInfo = () => ({ ...info(), ...(mcpDiagnostics ? { mcpDiagnostics } : {}) });
-  function preview({ description = '', contact = '', sessionId = null, kind = '', view = '', wantGroup = false } = {}) {
-    const ctx = { kind, view, wantGroup };
+  // devMetrics：会话体检算出的本会话开发者指标（renderer/session-health-view.js），只进给维护人的精简反馈，不进公开 Issue。
+  function preview({ description = '', contact = '', sessionId = null, kind = '', view = '', wantGroup = false, devMetrics = '' } = {}) {
+    const ctx = { kind, view, wantGroup, devMetrics };
     if (collectMcpDiagnostics) {
       const read = Promise.resolve().then(() => collectMcpDiagnostics(sessionId))
         .catch(() => '本会话加载的 MCP 插件名单：未确认（读取失败）');
@@ -102,7 +103,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   // 精简反馈：版本系统、描述、当时状态、近期关键错误、CLI 结论；脱敏后自查。ctx：{ kind, view, wantGroup }。
   function slim(description, contact, ctx = {}, i = bundleInfo()) {
     return slimFeedback({ info: i, description, contact, logsDir, dataDir: path.dirname(logsDir), now: now(), scenes: scenesOf({ ...ctx, description }),
-      ctx: { kind: ctx.kind || '', view: ctx.view || '' }, wantGroup: !!ctx.wantGroup });
+      ctx: { kind: ctx.kind || '', view: ctx.view || '' }, wantGroup: !!ctx.wantGroup, devMetrics: typeof ctx.devMetrics === 'string' ? ctx.devMetrics : '' });
   }
 
   // 这次发到哪儿：'intranet'（公司内网收件机）或 'aliyun'。
@@ -440,14 +441,14 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     } catch (error) { logger.warn?.('[hub-feedback] 本地保存失败：', error.message); return null; }
   }
 
-  async function send({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false, onProgress: progress = onProgress } = {}) {
+  async function send({ description = '', contact = '', kind = '', view = '', wantGroup = false, devMetrics = '', images = [], imagesConfirmed = false, onProgress: progress = onProgress } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     saveContact({ contact });
     const i = bundleInfo();
     const imgs = IMG.normalizeImages(images);
     if (imgs.length && imagesConfirmed !== true) return unconfirmed();
-    const b = slim(description, contact, { kind, view, wantGroup }, i);
+    const b = slim(description, contact, { kind, view, wantGroup, devMetrics }, i);
     const body = { text: b.text, summary: b.summary, version: String(i.version || ''), edition: String(i.edition || ''), platform: String(i.platform || ''), contact: String(contact || ''), ...(i.target ? { target: String(i.target) } : {}) };
     if (await route() === 'intranet') {
       progress({ phase: 'intranet' });
@@ -525,7 +526,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   // WeLink 消息与本地兜底文件是同一份精简 Markdown；只有没发出去时才存到「下载」，发成功不再留文件。
   const compactFor = (description, contact, ctx = {}) => slim(description, contact, ctx).text;
   // 一键发送：用本机 welink-cli 以用户自己的身份私聊维护人；长的切成两段。发不出去时界面引导改用「复制并打开 WeLink」。
-  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false, _receiptLabel = '', _skipHistoryOnFail = false } = {}) {
+  async function sendWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, devMetrics = '', images = [], imagesConfirmed = false, _receiptLabel = '', _skipHistoryOnFail = false } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     if (!welink) return { ok: false, reason: '这个版本没有开 WeLink 反馈' };
@@ -533,7 +534,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     const W = require('../core/hub-feedback-welink');
     const imgs = IMG.normalizeImages(images);
     if (imgs.length && imagesConfirmed !== true) return unconfirmed();
-    const text = compactFor(description, contact, { kind, view, wantGroup }) + IMG.sideNote(imgs.length);
+    const text = compactFor(description, contact, { kind, view, wantGroup, devMetrics }) + IMG.sideNote(imgs.length);
     // 没发出去才存一份到「下载」，方便用户自己发；同一次只存一份。
     let saved;
     const saveOnce = () => (saved === undefined ? (saved = saveLocal(text)) : saved);
@@ -606,14 +607,14 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     return { ok: true, via: 'welink', parts: parts.length, to: welink.to, ...(imagesSide ? { images: imgs.length, imagesSide } : {}) };
   }
   // 复制并打开 WeLink：精简版写进剪贴板，再把 WeLink 桌面客户端打开（已开着就是切到前台）。用户自己搜维护人账号、粘贴发送。
-  async function copyOpenWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, images = [], imagesConfirmed = false } = {}) {
+  async function copyOpenWelink({ description = '', contact = '', kind = '', view = '', wantGroup = false, devMetrics = '', images = [], imagesConfirmed = false } = {}) {
     if (!String(description).trim()) return { ok: false, reason: '请先写一句遇到了什么问题' };
     await mcpRead;
     if (!welink) return { ok: false, reason: '这个版本没有开 WeLink 反馈' };
     saveContact({ contact });
     const imgs = IMG.normalizeImages(images);
     if (imgs.length && imagesConfirmed !== true) return unconfirmed();
-    const text = compactFor(description, contact, { kind, view, wantGroup }) + IMG.sideNote(imgs.length);
+    const text = compactFor(description, contact, { kind, view, wantGroup, devMetrics }) + IMG.sideNote(imgs.length);
     let copied = false;
     try { const c = await welink.writeClipboard(text); copied = !!(c && c.ok); } catch { /* 下面提示 */ }
     let opened = { ok: false, reason: '' };
@@ -794,7 +795,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
     }
   }
 
-  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false, imgs = [], imageKey = '', onProgress: onIssueProgress = null }) {
+  async function submitIssueOnce(issue, { description = '', kind = '', view = '', wantGroup = false, devMetrics = '', autoFallbackWelink = true, contact = '', welinkDescription = '', forceRetryAfterUncertain = false, imgs = [], imageKey = '', onProgress: onIssueProgress = null }) {
     const issueClipboardText = `${issue.title}\n\n${issue.body}`;
     const emitIssueProgress = payload => {
       if (typeof onIssueProgress === 'function') {
@@ -890,6 +891,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
             kind,
             view,
             wantGroup,
+            devMetrics,
             images: IMG.wireImages(imgs),
             imagesConfirmed: true, // submitIssue 入口已校验过
             _receiptLabel: 'WeLink（内源回退）',

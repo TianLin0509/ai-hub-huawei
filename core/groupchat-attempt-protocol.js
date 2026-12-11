@@ -282,6 +282,10 @@ function classifyProviderFailure(input = {}) {
     return { code: 'model_confirmation_timeout', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '在等你确认模型，这条没有发出', detail: compactRaw(raw, 300) };
   }
+  if (input.code === 'kimi-trust-pending' && input.fromAssistantText !== true) {
+    return { code: 'kimi_trust_pending', category: 'runtime', retryable: false, autoRetry: false,
+      action: 'open_cli', summary: 'Kimi 在等你确认是否信任这个文件夹：点「打开 CLI」确认后，重新发这条消息', detail: compactRaw(raw, 300) };
+  }
   if (input.code === 'codex-login-required' && input.fromAssistantText !== true) {
     return { code: 'codex_login_required', category: 'runtime', retryable: true, autoRetry: false,
       action: 'open_cli_then_retry', summary: '这位成员的 Codex 需要重新登录，这条没有发出', detail: compactRaw(raw, 300) };
@@ -337,6 +341,10 @@ function attemptEventMatches(attempt, event = {}, options = {}) {
     }
     if (!expectedTurn || !actualTurn) return { ok: false, reason: 'missing_provider_turn_id' };
   }
+  // 派发前就存在的那一轮（Kimi 上一轮还在跑或刚停下）：它的结束事件不管什么时候到，都不是本轮的回答（审查 P0-1）。
+  if (actualTurn && Array.isArray(attempt.staleProviderTurnIds) && attempt.staleProviderTurnIds.map(String).includes(actualTurn)) {
+    return { ok: false, reason: 'stale_provider_turn', actualTurn };
+  }
   if (expectedTurn && actualTurn && expectedTurn !== actualTurn) {
     return { ok: false, reason: 'provider_turn_mismatch', expectedTurn, actualTurn };
   }
@@ -350,7 +358,7 @@ function attemptEventMatches(attempt, event = {}, options = {}) {
     Number(attempt.dispatchAt) || 0,
   );
   const toleranceMs = Math.max(0, Number(options.clockToleranceMs) || 250);
-  if ((family === 'claude' || family === 'codex' || acp || options.enforceTimeBoundary === true)
+  if ((family === 'claude' || family === 'codex' || family === 'kimi' || acp || options.enforceTimeBoundary === true)
       && eventAt && floor && eventAt + toleranceMs < floor) {
     return { ok: false, reason: 'before_attempt_boundary', eventAt, floor };
   }

@@ -9,6 +9,8 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const freeHint = require('../renderer/launch-free-shell-hint');
+const [FIRST, SECOND] = freeHint.preferredOrder().map(id => freeHint.CHOICES[id]); // 推荐外壳看 FREE_LINE_PREFERRED（2026-12-11 起先推荐 Claude Code）
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const out = path.resolve(process.env.HUB_E2E_ARTIFACT_DIR || path.join(os.tmpdir(), 'launch-free-shell-hint-shots'));
@@ -64,12 +66,13 @@ async function main() {
     await until('!!(window.WorkspaceController && window.WorkspaceController.openNewSessionModal)', '启动中心就绪', 60000);
     assert.equal(await cdp.eval(STUB), true);
     await cdp.eval(`window.WorkspaceController.openNewSessionModal({ kind: 'deepseek-acp' })`);
-    await until(`(() => { const h = document.querySelector('.launch-free-shell-hint'); return !!h && !h.hidden && /一键安装 DSH/.test(h.textContent); })()`, '提示块出现');
+    await until(`(() => { const h = document.querySelector('.launch-free-shell-hint'); return !!h && !h.hidden && h.textContent.includes(${JSON.stringify('一键安装 ' + FIRST.name)}); })()`, '提示块出现');
     const order = await cdp.eval(`(() => { const h = document.querySelector('.launch-free-shell-hint'); const a = document.getElementById('new-session-progress') || document.getElementById('new-session-error'); return !!(h && a && (h.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)); })()`);
     assert.equal(order, true, '提示在进度 / 报错前面');
     const text = await cdp.eval(`document.querySelector('.launch-free-shell-hint').textContent`);
     console.log('提示：', text.replace(/\s+/g, ' ').slice(0, 160));
-    assert.match(text, /免费模型推荐用 DSH/); assert.match(text, /改装 Claude Code/);
+    assert.ok(text.includes('免费模型推荐用 ' + FIRST.name), text); assert.ok(text.includes('改装 ' + SECOND.name), text); // 推荐外壳是主推荐、另一个是第二选项
+    assert.equal(await cdp.eval(`document.querySelector('.launch-free-shell-hint .lfsh-btn.primary')?.dataset.lfsh || ''`), FIRST.id, '主按钮是推荐外壳');
     // 同屏只留一个 DSH 安装入口（负责人 #280）：提示块出现时，启动中心自己的「DSH 未安装 [安装]」状态条不可见；左栏工具的「安装」保留。
     await sleep(500);
     const f1 = JSON.parse(await cdp.eval(`(() => { const b = document.getElementById('lc-f1-status'); const inst = b && b.querySelector('[data-f1-install]'); return JSON.stringify({ exists: !!b, install: !!inst, visible: !!(b && inst && b.getClientRects().length && getComputedStyle(b).display !== 'none') }); })()`));

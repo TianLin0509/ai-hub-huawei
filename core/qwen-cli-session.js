@@ -6,6 +6,10 @@ const { randomUUID } = require('node:crypto');
 const { JsonlTail } = require('./jsonl-tail');
 const { captureClaudeMessage, claudeTranscriptTurns } = require('./claude-native-transcript');
 
+// 千问的钩子由系统上单独的 Node 执行，读不了 app.asar 里面的文件：打包后指向 app.asar.unpacked（package.json 的 asarUnpack）。
+// 和 DSH 同一个换法（acp-profiles.js dshRuntimeFile）；开发目录没有 app.asar，原样返回（322 候选包黄区实测：群里千问 60 秒「启动未确认」）。
+function hookScriptPath(baseDir=__dirname){return require('./acp-profiles').dshRuntimeFile('../scripts/provider-cli-hook.js',baseDir);}
+
 // Real Qwen TUI owns execution and history. The two files are Qwen's native
 // remote-composer channel and its JSON output; hooks alone settle lifecycle.
 class QwenCliSession extends EventEmitter {
@@ -23,7 +27,7 @@ class QwenCliSession extends EventEmitter {
     const settingsPath=path.join(options.home,'.qwen/settings.json');
     const settings=JSON.parse(fs.readFileSync(settingsPath,'utf8'));
     const hook={type:'command',shell:'powershell',timeout:10000,
-      command:'& "'+options.launch.command+'" "'+path.join(__dirname,'../scripts/provider-cli-hook.js')+'"'};
+      command:'& "'+options.launch.command+'" "'+hookScriptPath()+'"'};
     settings.hooks=Object.fromEntries(['SessionStart','UserPromptSubmit','Stop','StopFailure','PreToolUse','PostToolUse','PermissionRequest']
       .map(name=>[name,[{hooks:[hook]}]]));
     settings.general={...settings.general,enableAutoUpdate:false};
@@ -254,4 +258,4 @@ class QwenCliSession extends EventEmitter {
   dispose(){clearTimeout(this.startTimer);this.hookTail?.close();this.transcriptTail?.close();this.telemetryTail?.close();}
   kill(){this.closed=true;this.readyReject?.(new Error('CLI 已关闭'));this.dispose();if(this.pending){clearTimeout(this.pending.timer);this.pending.reject(new Error('CLI 已关闭'));this.pending=null;}this.pty?.kill();}
 }
-module.exports={QwenCliSession};
+module.exports={QwenCliSession,hookScriptPath};

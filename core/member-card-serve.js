@@ -71,7 +71,7 @@ function writeMemberSettings(dataDir, sid, opts = {}, fsModule = fs) {
 }
 function removeMemberSettings(dataDir, sid, fsModule = fs) {
   try { fsModule.rmSync(settingsPath(dataDir, sid), { force: true }); } catch { /* 下次启动覆盖 */ }
-  try { if (clearMirror(homePath(dataDir, sid), fsModule)) fsModule.rmSync(ownerPath(dataDir, sid), { force: true }); } catch { /* 下次启动再清；只摘链接，绝不递归删除 */ }
+  try { if (clearMirror(homePath(dataDir, sid), fsModule)) fsModule.rmSync(ownerPath(dataDir, sid), { force: true }); } catch { /* 下次启动再清；只摘链接，不穿透到真实用户目录 */ }
 }
 
 // 用户 MCP（负责人 12-05 定）：serve 照读用户目录 ~/.cac.json 顶层登记的全部 MCP，每个成员 serve 都各起一份
@@ -83,7 +83,8 @@ function removeMemberSettings(dataDir, sid, fsModule = fs) {
 //（黄区实测：218 项链接、git 全局身份一致、MCP 进程 35 → 5）。凭据仍从 --config-dir 读。
 // 已知限制：用「写临时文件再改名」方式改写用户目录根下文件（如 git config --global）时，改到的是镜像里那份；新建在用户目录根下的文件留在镜像里。
 // 组队计划给成员写 "mcp": "full" 时用真实用户目录（完整用户 MCP）。镜像准备失败时用真实用户目录，并在卡片上提示一句。
-// 清理只摘链接、不递归删除（目录联接用 rmdir 摘掉、硬链接只删这一个名字），绝不穿透到真实用户目录：
+// 清理只摘链接（目录联接用 rmdir 摘掉、硬链接只删这一个名字），绝不穿透到真实用户目录；唯一整体删除的是镜像里的 ~\.cac：
+//   它不从真实用户目录链过来（MIRROR_SKIP_DIRS），是 CodeAgent 在镜像里自建的运行目录，逐层确认里面没有联接或符号链接才删。
 //   先核对镜像根本身是 Hub 建的真实目录（在 <数据目录>/member-card-settings/home-* 下、不是联接或符号链接），否则拒绝清理；
 //   根下只有一个名字的文件（链接数 1：成员在 ~ 下新建的、或「写临时文件再改名」替换掉的配置）不删，留在原处并写日志，
 //   清理报告「没清干净」；Hub 自己写的 .cac.json 照常删。
@@ -128,6 +129,37 @@ function isOwnMirrorRoot(dir, fsModule = fs) {
       && path.basename(parentReal).toLowerCase() === SETTINGS_DIR;
   } catch { return false; }
 }
+// 目录树里有没有联接或符号链接（有就不整体删，免得删到链接指向的地方）；读不了按有算。
+function hasLinkInside(dir, fsModule = fs, depth = 0) {
+  if (depth > 12) return true;
+  let entries = [];
+  try { entries = fsModule.readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+  for (const e of entries) {
+    if (e.isSymbolicLink()) return true;
+    const p = path.join(dir, e.name);
+    let st;
+    try { st = fsModule.lstatSync(p); } catch { return true; }
+    if (st.isSymbolicLink()) return true;
+    // 按 lstat 的结果判断是不是目录再往下走（不信 readdir 的类型，联接在个别版本上会被报成目录）。
+    if (st.isDirectory() && hasLinkInside(p, fsModule, depth + 1)) return true;
+  }
+  return false;
+}
+// 去掉项目 .mcp.json 的批准记录（全局开关与各目录的已批准名单）。
+function dropProjectMcpApprovals(body) {
+  delete body.enableAllProjectMcpServers;
+  delete body.enabledMcpjsonServers;
+  if (body.projects && typeof body.projects === 'object' && !Array.isArray(body.projects)) {
+    for (const p of Object.values(body.projects)) {
+      if (p && typeof p === 'object' && !Array.isArray(p)) { delete p.enabledMcpjsonServers; delete p.enableAllProjectMcpServers; }
+    }
+  }
+  return body;
+}
+// 所有权登记是不是本进程这一次运行写的。
+function ownedHere(file, fsModule = fs) {
+  try { const o = JSON.parse(fsModule.readFileSync(file, 'utf8')); return Number(o?.pid) === process.pid && Math.abs(Number(o.startedAt) - PROCESS_STARTED_AT) < 2000; } catch { return false; }
+}
 // 摘掉镜像目录：只处理第一层；链接（联接/硬链接）逐个摘，真实子目录与只有一个名字的文件原样留下并返回 false。
 function clearMirror(dir, fsModule = fs) {
   try { fsModule.lstatSync(dir); } catch (error) { return error?.code === 'ENOENT'; }
@@ -143,6 +175,12 @@ function clearMirror(dir, fsModule = fs) {
     try {
       if (st.isSymbolicLink()) { try { fsModule.rmdirSync(p); } catch { fsModule.unlinkSync(p); } }
       else if (st.isFile() && (name.toLowerCase() === '.cac.json' || Number(st.nlink) > 1)) fsModule.unlinkSync(p);
+      // CodeAgent 自己在镜像用户目录里建的运行目录（镜像时特意不链 .cac，见 MIRROR_SKIP_DIRS）：真实目录，里面没有联接才整体删，
+      // 不当成「成员新建的内容」留存（复审 S3：否则每次冷起都留下一份 -kept-*）。
+      else if (st.isDirectory() && name.toLowerCase() === '.cac' && !hasLinkInside(p, fsModule)) {
+        try { fsModule.rmSync(p, { recursive: true, force: true }); }
+        catch (error) { console.warn('[member-card] 镜像里的 .cac 运行目录删不掉，这次留着：', dir, error?.code || error?.message); throw error; }
+      }
       else { clean = false; kept.push(name); }
     } catch { clean = false; }
   }
@@ -150,7 +188,9 @@ function clearMirror(dir, fsModule = fs) {
   if (clean) { try { fsModule.rmdirSync(dir); } catch { clean = false; } }
   return clean;
 }
-function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', servers: presetServers = null, fsModule = fs }) {
+// servers：调用方已选好的 MCP（对象，例如分身给空表）；给了就不需要成员 MCP 筛选模块，成员版、公开版都能建镜像；不给就按成员口径（与工作目录相关的 + read-KIA）选。
+// noProjectMcp：连项目 .mcp.json 的批准记录（enabledMcpjsonServers、enableAllProjectMcpServers）一起去掉（分身：工作目录换到代码仓库时也不拉起仓库里的 MCP）。
+function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', servers: presetServers = null, noProjectMcp = false, fsModule = fs }) {
   const realHome = env.USERPROFILE || env.HOME || os.homedir();
   if (!realHome) return { dir: '', issue: '找不到用户目录' };
   let state = {};
@@ -160,17 +200,22 @@ function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process
     try { state = JSON.parse(raw.replace(/^﻿/, '')); } catch { return { dir: '', issue: '读不懂用户目录里的 .cac.json' }; }
     if (!state || typeof state !== 'object' || Array.isArray(state)) return { dir: '', issue: '读不懂用户目录里的 .cac.json' };
   }
-  // 公开版没有成员 MCP 筛选模块（codeagent-member-mcp 只在成员版）：不建镜像，返回原因，调用方让这名成员改走终端（P2 同一路径）。
-  return { dir: '', issue: '公开版不带成员 MCP 筛选，这名成员改用终端方式运行' };
-  const personalDir = (() => { try { return require('./codeagent-config').resolveCodeAgentConfig({ ...process.env, USERPROFILE: realHome, HOME: realHome }).configDir; } catch { return ''; } })();
-  const servers = presetServers && typeof presetServers === 'object' ? presetServers
-    : member.collectMemberMcpServers({ cwd, codeRoots: addDirs, accountDir: configDir, personalDir, homeDir: realHome,
-      maxServers: Infinity, relatedOnly: true, crossScopeAllow: member.DEFAULT_ALLOW, fsModule }).servers;
+  let servers = presetServers && typeof presetServers === 'object' && !Array.isArray(presetServers) ? presetServers : null;
+  if (!servers) {
+    // 调用方没给现成的 MCP：按成员口径筛。公开版没有成员 MCP 筛选模块（codeagent-member-mcp 只在成员版）：不建镜像，
+    // 返回原因，调用方让这名成员改走终端（P2 同一路径）。调用方给了现成的（分身给空表）两版都照常建镜像。
+    return { dir: '', issue: '公开版不带成员 MCP 筛选，这名成员改用终端方式运行' };
+  }
   const body = { ...require('./codeagent-serve').stripMcpServers(state), mcpServers: servers || {} };
+  if (noProjectMcp) dropProjectMcpApprovals(body);
   const dir = homePath(dataDir, sid);
   // 硬链接不能跨盘：数据目录和用户目录不在同一个盘时，普通文件会全部链不上，提前说明并回退（终审 4 建议）。
   if (process.platform === 'win32' && path.parse(path.resolve(dataDir)).root.toLowerCase() !== path.parse(path.resolve(realHome)).root.toLowerCase()) {
     return { dir: '', issue: 'Hub 数据目录和用户目录不在同一个盘，镜像用户目录建不了' };
+  }
+  // 另一个 Hub 窗口（共用数据目录、同一个镜像名）正在用这个镜像：不摘它的链接、不抢所有权，这次不用镜像。
+  if (fsModule.existsSync(ownerPath(dataDir, sid)) && ownerAlive(ownerPath(dataDir, sid), fsModule) && !ownedHere(ownerPath(dataDir, sid), fsModule)) {
+    return { dir: '', issue: '这个镜像目录正被另一个 Hub 窗口使用' };
   }
   // 上次留下的镜像清不干净（里面有成员新建或替换过的文件）：整个改名放到一边留着，再建新的。
   if (fsModule.existsSync(dir) && !clearMirror(dir, fsModule)) {
@@ -257,4 +302,4 @@ function acquireMemberCardHost({ sid, config, env, dataDir, readOnly = false, cw
   return host;
 }
 
-module.exports = { KEY_DENY, READ_ONLY_DENY, gatewayReadDeny, memberSettings, settingsPath, writeMemberSettings, removeMemberSettings, homePath, ownerPath, ownerAlive, clearMirror, prepareMemberHome, sweepStaleHomes, acquireMemberCardHost, _resetSweepForTest: () => { sweptStale = false; } };
+module.exports = { KEY_DENY, READ_ONLY_DENY, gatewayReadDeny, memberSettings, settingsPath, writeMemberSettings, removeMemberSettings, homePath, ownerPath, ownerAlive, ownedHere, dropProjectMcpApprovals, clearMirror, prepareMemberHome, sweepStaleHomes, acquireMemberCardHost, _resetSweepForTest: () => { sweptStale = false; } };

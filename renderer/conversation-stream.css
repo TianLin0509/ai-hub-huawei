@@ -238,7 +238,7 @@
 /* 用户卡片头部的「发送内容」按钮与面板（renderer/prompt-composition-view.js）。 */
 .turn-card .turn-compose-btn { border-color: rgba(137,154,180,.28); font-size: 11px; padding: 2px 7px; }
 .turn-card .turn-compose-count { color: var(--link); }
-/* 2026-12-04：用户卡片下不打断的灰字说明（如「当前模型不读图片，已按路径文字发送」）。 */
+/* 2026-12-04：用户卡片下不打断的灰字说明（如超过张数上限的图片按路径发送；2026-12-11 起不再说「不读图片」）。 */
 .turn-card .turn-user-notice { margin-top: 4px; font-size: 12px; color: var(--text-muted, #8a8f98); }
 .prompt-composition-dialog { width: min(860px, calc(100vw - 40px)); }
 .prompt-composition-dialog .pc-summary { font-size: 13px; margin-bottom: 8px; }

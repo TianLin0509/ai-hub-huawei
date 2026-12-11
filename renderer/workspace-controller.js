@@ -2066,7 +2066,7 @@
     const unmount = require('./download-progress-view').mount(host, 'cli:qwen', { title: '安装 Qwen Code', ipcRenderer });
     try {
       const result = await ipcRenderer.invoke('cli-tools:install', { id: 'qwen' });
-      if (!result?.ok) setError('安装 Qwen Code 没有成功：' + (result?.error || '未知原因'));
+      if (!result?.ok) setError(result?.cancelled ? '已取消安装 Qwen Code，可再点「安装」继续' : '安装 Qwen Code 没有成功：' + require('./hub-error-card').installFailureText(result?.error));
     } catch (error) { setError('安装 Qwen Code 没有成功：' + error.message); }
     finally { qwenInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('qwen'); paint(); }
   }
@@ -2079,7 +2079,7 @@
     const unmount = require('./download-progress-view').mount(host, 'cli:kimi', { title: '安装 Kimi Code', ipcRenderer });
     try {
       const result = await ipcRenderer.invoke('cli-tools:install', { id: 'kimi' });
-      if (!result?.ok) setError('安装 Kimi Code 没有成功：' + (result?.error || '未知原因'));
+      if (!result?.ok) setError(result?.cancelled ? '已取消安装 Kimi Code，可再点「安装」继续' : '安装 Kimi Code 没有成功：' + require('./hub-error-card').installFailureText(result?.error));
     } catch (error) { setError('安装 Kimi Code 没有成功：' + error.message); }
     finally { kimiInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('kimi'); paint(); }
   }
@@ -2221,7 +2221,7 @@
     if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false) {
       submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
     } else if (submit && !submitting) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
-    // 免费模型推荐用 DSH（renderer/launch-free-shell-hint.js，产品负责人 2026-12-10 拍板）：DSH、Claude Code 都没装时就地一键安装。
+    // 免费模型推荐外壳（renderer/launch-free-shell-hint.js FREE_LINE_PREFERRED；2026-12-11 起先推荐 Claude Code）：DSH、Claude Code 都没装时就地一键安装。
     try { (freeShellHint ||= require('./launch-free-shell-hint').createLaunchFreeShellHint({ document, ipcRenderer, esc: escapeHtml })).render(selectedKind)?.catch?.(() => {}); } catch { /* 提示挂不上不影响建会话 */ }
     // F1 布局（renderer/launch-f1.js）在每次重画后同步左栏、快速条和弹层里的显示。
     try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
@@ -3742,6 +3742,8 @@
     applyLaunchRecord,
     factoryLaunchRecord,
     harnessInstallState,
+    installKimiFromLaunch,
+    installQwenFromLaunch,
     saveLaunchDefaults,
     pickModelCardById,
     applyGatewayPick,

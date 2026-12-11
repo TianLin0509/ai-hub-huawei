@@ -388,7 +388,7 @@ test('distribution allows the three external tools and resume kinds without enab
   assert.throws(() => policy.assertKind('gemini'), /不支持/);
   assert.equal(distribution.featureEnabled('accounts'), false);
   assert.equal(distribution.featureEnabled('quotaBar'), false);
-  assert.deepEqual(require('../core/ai-kinds').GROUP_MEMBER_KINDS, ['codeagent', 'claude', 'codex', 'deepseek-acp']);
+  assert.deepEqual(require('../core/ai-kinds').GROUP_MEMBER_KINDS, ['codeagent', 'claude', 'codex', 'deepseek-acp', 'qwen']); // 2026-12-11 群聊放开千问；Kimi 即将支持（负责人 #1788），pi、opencode、Hermes 下一版
 });
 const request = (kind, extra = {}) => ({ kind, baseURL: 'https://api.example.test/v1/', apiKey: 'fixture-api-key', model: 'company/model-1', ...extra });
 test('saving API settings preserves unrelated configuration and never returns a credential', () => {

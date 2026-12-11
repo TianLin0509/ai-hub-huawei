@@ -15,14 +15,19 @@ test('什么时候出：配好 key、选 DSH 或 Claude Code、两个都没装�
   assert.equal(hint.shouldShow({ kind: 'codeagent', keySet: true, installed: none }), false);
 });
 
-test('文案：DSH 是推荐的主按钮、Claude Code 是第二选项，写明体积；安装中按钮变「正在安装…」并禁用；不能一键装时说去哪手动装', () => {
+test('文案：推荐外壳（FREE_LINE_PREFERRED，2026-12-11 起先推荐 Claude Code）是主按钮、另一个是第二选项，写明体积；安装中按钮变「正在安装…」并禁用；不能一键装时说去哪手动装', () => {
+  const [first, second] = hint.preferredOrder().map(id => hint.CHOICES[id]);
+  assert.equal(hint.FREE_LINE_PREFERRED, 'claude', 'DSH 通过外壳体检后改回 dsh');
+  assert.deepEqual(hint.preferredOrder(), ['claude', 'dsh'], '推荐顺序显式写死，不用被测函数自证');
   const idle = hint.hintHtml({ available: true });
-  assert.match(idle, /免费模型推荐用 DSH/);
-  assert.match(idle, /class="lfsh-btn primary" data-lfsh="dsh">一键安装 DSH（推荐，约 255 MB/);
-  assert.match(idle, /data-lfsh="claude">改装 Claude Code（约 160 MB）/);
-  const busy = hint.hintHtml({ available: true, busy: 'dsh' });
-  assert.match(busy, /data-lfsh="dsh" disabled>正在安装 DSH…/);
-  assert.match(busy, /data-lfsh="claude" disabled>/);
+  assert.ok(idle.includes(`免费模型推荐用 ${first.name}`));
+  assert.ok(idle.includes(`class="lfsh-btn primary" data-lfsh="${first.id}">一键安装 ${first.name}（推荐，${first.size}`));
+  assert.ok(idle.includes(`data-lfsh="${second.id}">改装 ${second.name}（${second.size}）`));
+  assert.match(idle, /约 255 MB/);
+  assert.match(idle, /约 160 MB/);
+  const busy = hint.hintHtml({ available: true, busy: first.id });
+  assert.ok(busy.includes(`data-lfsh="${first.id}" disabled>正在安装 ${first.name}…`));
+  assert.ok(busy.includes(`data-lfsh="${second.id}" disabled>`));
   assert.match(hint.hintHtml({ available: false }), /连接与安装/);
   assert.doesNotMatch(hint.hintHtml({ available: false }), /data-lfsh=/);
   const esc = v => String(v).replace(/</g, '&lt;');
@@ -53,33 +58,35 @@ function fakeDom() {
 
 test('装好后自动选中刚装的那个；失败给原因、按钮恢复可点（重试）；同一时间只装一个', async () => {
   const { doc, nodes } = fakeDom();
+  const [firstId, secondId] = hint.preferredOrder();
+  const first = hint.CHOICES[firstId];
   let installCalls = 0, failNext = true;
   const ipc = { invoke: async (ch, arg) => {
     if (ch === 'api-gateway:get') return { gateway: { keySet: true } };
     if (ch === 'cli-tools:state') return { available: true, installed: {} };
     if (ch === 'community:setup') return { providers: [] };
-    if (ch === 'cli-tools:install') { installCalls += 1; assert.equal(arg.id, 'dsh'); if (failNext) { failNext = false; return { ok: false, error: '下载中断' }; } return { ok: true }; }
+    if (ch === 'cli-tools:install') { installCalls += 1; assert.equal(arg.id, firstId); if (failNext) { failNext = false; return { ok: false, error: '下载中断' }; } return { ok: true }; }
     throw new Error(ch);
   } };
   const picked = [];
   const h = hint.createLaunchFreeShellHint({ document: doc, ipcRenderer: ipc, onInstalled: kind => picked.push(kind) });
-  await h.render('deepseek-acp');
+  await h.render(first.kind);
   const host = nodes[0];
   const text = () => host.children[0].innerHTML;
   assert.ok(host && host.hidden === false, '提示块出现了');
   assert.equal(host.children[1].className, 'lfsh-progress', '进度条在单独的容器里，重画不动它');
-  assert.match(text(), /一键安装 DSH/);
-  const first = h.install('dsh');
-  assert.equal(h.busy, 'dsh');
-  await h.install('claude'); // 装着的时候点另一个不发起第二趟
-  await first;
+  assert.ok(text().includes(`一键安装 ${first.name}`));
+  const running = h.install(firstId);
+  assert.equal(h.busy, firstId);
+  await h.install(secondId); // 装着的时候点另一个不发起第二趟
+  await running;
   assert.equal(installCalls, 1);
-  assert.match(text(), /DSH 没装上：下载中断/);
-  assert.match(text(), /data-lfsh="dsh">一键安装 DSH/, '按钮恢复可点');
+  assert.ok(text().includes(`${first.name} 没装上：下载中断`));
+  assert.ok(text().includes(`data-lfsh="${firstId}">一键安装 ${first.name}`), '按钮恢复可点');
   assert.deepEqual(picked, []);
-  await h.install('dsh');
+  await h.install(firstId);
   assert.equal(installCalls, 2);
-  assert.deepEqual(picked, ['deepseek-acp'], '装好自动选中 DSH');
+  assert.deepEqual(picked, [first.kind], '装好自动选中刚装的那个');
   assert.equal(host.hidden, true, '装好后提示块收起');
 });
 

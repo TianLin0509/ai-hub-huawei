@@ -3890,6 +3890,13 @@ try {
       getPrewarmTtlMs: () => currentTierPolicy().assistantPrewarmTtlMs ?? null,
       // 简报道会话答完即关；本人正选中看着的先不关，离开后再关（2026-12-10）。
       isSessionViewed: id => !!id && sessionManager.focusedSessionId === id,
+      // 包1#B：答完留着的会话空闲回收前问界面哪些正在看（窗口可见、在主栏或任一分屏栏当前显示；切到助理页、收托盘都算不在看）。
+      sessionsShown: async ids => {
+        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return [];
+        const ask = mainWindow.webContents.executeJavaScript(`(${JSON.stringify(ids.map(String))}).filter(id => { try { return !!window.__hubSessionShown?.(id); } catch { return false; } })`, false);
+        let timer; // 界面卡住时 5 秒内按不在看处理，不让清扫挂起
+        try { return await Promise.race([ask, new Promise(resolve => { timer = setTimeout(() => resolve([]), 5000); })]); } finally { clearTimeout(timer); }
+      },
       toolDiscovery,
       // PPT 工作目录跟随 Hub 工作根：只有生产实例注入，测试与隔离实例不读本机真实设置。
       pptHubRoots: () => require('./core/company-assistant/ppt-work-dir').liveHubRoots(),

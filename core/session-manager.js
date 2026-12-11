@@ -1043,14 +1043,18 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
   const bridgeCard = false, bridgeSession = null;
+  // 分身镜像本来就不带 MCP，也不叠加；分身退回共享 serve 时照常带这份名单。
   const serveMcpOff = remote || permissionGate ? [] : codeAgentServeDisabledMcp({ dataDir });
+  // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
+  const sharedHost = () => require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+    disabledMcp: serveMcpOff,
+    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
     : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
       cwd, addDirs: [...(opts.addDirs || []), ...(Array.isArray(opts.memberMcpRoots) ? opts.memberMcpRoots : [])], fullMcp: opts.memberMcpScope === 'full' })
-    // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
-    : require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-      disabledMcp: serveMcpOff,
-      settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
+    // 分身（2026-12-11）：每账号一个不带 MCP 的镜像 serve（core/avatar-card-serve.js），镜像建不成退回共享 serve。
+    : require('./avatar-card-serve').isAvatarCard('codeagent', opts) ? require('./avatar-card-serve').acquireAvatarCardHost({ config, env, dataDir, shared: sharedHost }).host
+    : sharedHost();
   let systemPrompt = '';
   try { if (opts.appendSystemPromptFile) systemPrompt = fs.readFileSync(opts.appendSystemPromptFile, 'utf8'); }
   catch (error) { console.warn('[codeagent-serve] 读取 Hub 规则失败：' + error.message); }
@@ -2604,9 +2608,11 @@ class SessionManager extends EventEmitter {
     // 和卡片（qwen --acp，下面的 ACP 卡片一族 structuredAcpCli）同一会话目录、同一会话编号；不走旧的 Token Plan 终端会话类。
     // 卡片开关关着、启动中心选了终端方式（channelPlan 为空）的新 Qwen 会话也走这里（审查 P1-4）；旧版千问会话（acpProfileId 不是 qwen: 开头）
     // 和组队、群聊会话仍走原来的千问终端会话类。
-    const legacyQwen = kind.replace(/-resume$/, '') === 'qwen' && ((opts.acpSid && !String(opts.qwenProfileId || opts.acpProfileId || '').startsWith('qwen:'))
-      || ['teamId', 'teamRole', 'meetingId', 'hubTeamMember', 'purpose'].some(k => !!opts[k]));
-    const qwenTerminal = kind.replace(/-resume$/, '') === 'qwen' && !legacyQwen && channelPlan.runtime !== 'structured';
+    // 群聊里的千问（2026-12-11，审查 P0-1 / P1-1）：仍用千问终端会话类（它的钩子给出每一轮的开始与结束，群聊靠它结算、取这一轮的回答），
+    // 没配旧千问路线的（公司版、新用户）模型改走 Hub 线路（qwenGroupHubRoute）；配了老路的、按老路建的群成员照旧走老路。
+    const qwenPlan = require('./qwen-acp-profile').launchPlan(kind, opts, channelPlan, getConfig(), process.env);
+    const qwenGroupHubRoute = qwenPlan.groupHubCli;
+    const qwenTerminal = qwenPlan.terminal;
     let qwenLaunch = null;
     const isAcp = (isAcpKind(kind) && !qwenTerminal) || isCodeAgentServe || structuredKimi;
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
@@ -2630,7 +2636,7 @@ class SessionManager extends EventEmitter {
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
     // ACP 卡片一族（core/acp-cli-families.js：opencode 等）的卡片侧：CLI 的 `acp` 子命令 + 通用 AcpSession；终端侧仍是各家终端会话类。
     const structuredAcpCli = require('./acp-cli-families').isAcpCliKind(kind) && channelPlan.runtime === 'structured';
-    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && !structuredAcpCli && !qwenTerminal && require('./agent-runtime-mode').agentRuntimeMode() !== 'native');
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && !structuredAcpCli && !qwenTerminal && require('./agent-runtime-mode').agentRuntimeMode() !== 'native') || qwenGroupHubRoute;
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -3001,6 +3007,8 @@ class SessionManager extends EventEmitter {
         // 终端也清掉会带偏模型、放宽权限的 KIMI_* 变量并关自动更新（和卡片同一份规则，审查 P1-4）。
         require('./kimi-acp-profile').scrubKimiEnv(sessionEnv, kimiLaunch.hubRoute);
         Object.assign(sessionEnv, kimiLaunch.env);
+        // 群聊成员预先信任群工作目录，不弹信任框（core/kimi-acp-profile.js groupMemberTrustEnv）。
+        Object.assign(sessionEnv, require('./kimi-acp-profile').groupMemberTrustEnv(opts));
       }
     }
 
@@ -3492,7 +3500,7 @@ class SessionManager extends EventEmitter {
         // 群聊成员（含 Hub 重启后恢复）：首句保护、撞写锁快败、启动失败按没发出退回（core/dsh-cli-session.js groupTerminal）。
         ...(opts.meetingId ? {groupTerminal:true} : {})})
       : isAcp
-      ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)(buildAcpOptions(kind,
+      ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)((qwenGroupHubRoute ? require('./qwen-acp-profile').buildQwenCliOptions : buildAcpOptions)(kind,
         {...opts,id,cwd:spawnCwd},dshLaunchConfig(),getHubDataDir(),sessionEnv))
       : isNativeCodex
       ? new CodexSessionClass({id,cwd:spawnCwd,env:sessionEnv,exclusiveSession:true,restoredRuntime:opts.nativeRuntime,
@@ -3597,6 +3605,9 @@ class SessionManager extends EventEmitter {
       currentModel = { id: mid, displayName: mid === 'kimi-code/k3' ? 'Kimi K3' : mid || 'Kimi 默认模型' };
     } else if (isKimi && kimiLaunch?.hubRoute) {
       currentModel = { id: kimiLaunch.model, displayName: kimiLaunch.model };
+    } else if (qwenGroupHubRoute) {
+      const mid = ptyProcess.options.hubModel || '';
+      currentModel = { id: mid, displayName: ptyProcess.options.model || mid };
     } else if (structuredAcpCli && kind.replace(/-resume$/, '') === 'qwen') {
       const mid = ptyProcess.options.hubModel || '';
       currentModel = { id: mid, displayName: require('./opencode-cli-profile').splitModel(mid).id || mid };

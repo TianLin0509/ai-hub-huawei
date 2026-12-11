@@ -2717,7 +2717,7 @@ if (typeof document !== 'undefined') (function () {
         : nativeSession?.runtimeBackend === 'codex-app-server' && nativeRuntime.submission?.id === message.attemptId
           && nativeRuntime.submission?.turnId === nativeRuntime.turnId);
     const failureStatusText = failureCode === 'submission_unknown' ? (nativeResultReady ? '原生已完成 · 待同步' : '本条提交待核对')
-      : failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout'].includes(failureCode) ? '未发出'
+      : failureCode.startsWith('card-fallback-') || ['send_not_sent', 'cli_choice_pending', 'model_confirmation_timeout', 'kimi_trust_pending'].includes(failureCode) ? '未发出'
       : failureCode === 'submission_not_received' ? '没收到'
       : failureCode === 'quota_exceeded' ? '额度中断'
       : failureCode === 'rate_limited' ? '限流中断'
@@ -2757,7 +2757,11 @@ if (typeof document !== 'undefined') (function () {
     //   对已 completed/manual_extracted 的回答无意义且误导用户以为"没同步成功"，故仅非成功态渲染。
     // 2026-07-12 收紧：成功态但内容为空（如 PTY 干净退出兜底 settle）仍要给同步入口。
     const _syncSettled = (status === 'completed' || status === 'manual_extracted') && hasContent;
-    const syncAction = (failureCode === 'submission_unknown' && !nativeResultReady && !isUser && message.sid)
+    // Kimi 在等你确认信任（没发出）：没有可同步、可重答的回答，只给「打开 CLI」（复审三 P2-2）。
+    const kimiTrustPending = failureCode === 'kimi_trust_pending' && !isUser && !!message.sid;
+    const syncAction = kimiTrustPending
+      ? `<button type="button" class="mr-gc-sync-btn" data-gc-open-cli="${escapeHtml(message.sid)}">打开 CLI</button>`
+      : (failureCode === 'submission_unknown' && !nativeResultReady && !isUser && message.sid)
       ? `<button type="button" class="mr-gc-sync-btn" data-gc-open-session="${escapeHtml(message.sid)}">核对消息</button>`
       : (!isUser && !message.sourceMessage && message.sid && !message.committeeAct && !_syncSettled)
       ? `<button type="button" class="mr-gc-sync-btn" data-gc-sync-answer="${escapeHtml(message.sid)}" data-gc-sync-turn="${escapeHtml(message.turnNum || '')}" title="按本轮身份从该 AI 的原始记录同步回答">${status === 'awaiting_final_text' || failureCode === 'response_timeout' ? '重新提取' : '同步'}</button>`
@@ -2810,7 +2814,7 @@ if (typeof document !== 'undefined') (function () {
       body = `<span class="mr-gc-waiting">${escapeHtml(waitingText)}</span>`;
     } else if (!isUser && !hasContent) {
       const reasonTxt = _gcFailReasonLabel(message.failure || message.statusReason, meeting.scene === 'dev');
-      const ph = failureCode === 'submission_unknown' || restartInterrupted || failureCode.startsWith('card-fallback-') ? reasonTxt
+      const ph = failureCode === 'submission_unknown' || restartInterrupted || failureCode.startsWith('card-fallback-') || failureCode === 'kimi_trust_pending' ? reasonTxt
         : status === 'errored'
         ? `本轮未收录最终回答${reasonTxt ? `（${reasonTxt}）` : ''}。请打开该成员会话核对状态和原始记录，再点「同步」；提交待核对时不要重复发送。`
         : status === 'handed_off' ? '阶段文件已交付；本阶段的后续发言会继续收录。'
@@ -2869,7 +2873,7 @@ if (typeof document !== 'undefined') (function () {
     //   (_handleGcManualSync)，传 turnNum 精确重抓该轮；pending/empty 态不显示（还没答完）。
     const nativeSource = require('../core/codex-native-runtime').isNativeSession(sourceSession)
       || require('../core/claude-native-runtime').isNativeClaude(sourceSession);
-    const resyncAction = (!isUser && !nativeSource && !message.sourceMessage && message.sid && !message.committeeAct && !isPending && !(opts.empty && !_isSettledStatus))
+    const resyncAction = (!kimiTrustPending && !isUser && !nativeSource && !message.sourceMessage && message.sid && !message.committeeAct && !isPending && !(opts.empty && !_isSettledStatus))
       ? `<button type="button" class="mr-gc-resync-btn" data-gc-sync-answer="${escapeHtml(message.sid)}" data-gc-sync-turn="${escapeHtml(message.turnNum || '')}" title="提取错了？从该 AI 的 shell / transcript 重新同步本轮回答" aria-label="重新提取本轮回答">重新提取回答</button>`
       : '';
     const submitAgainAction = (!isUser && message.sid && sendStuck)
@@ -2880,7 +2884,7 @@ if (typeof document !== 'undefined') (function () {
       : status === 'completed' || status === 'manual_extracted' ? '重答' : '重试';
     const retryParticipantAction = trustedRepoRequired
       ? `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-trusted-repo="${escapeHtml(message.sid)}">${trustedRepo.ACTION}</button>`
-      : (!queuedRetry && !waitingApproval && failureCode !== 'submission_unknown' && meeting.scene !== 'dev' && !isUser && message.sid && !message.committeeAct && !isPending && !sendStuck)
+      : (!kimiTrustPending && !queuedRetry && !waitingApproval && failureCode !== 'submission_unknown' && meeting.scene !== 'dev' && !isUser && message.sid && !message.committeeAct && !isPending && !sendStuck)
       ? `<button type="button" class="mr-gc-retry-btn${status === 'completed' || status === 'manual_extracted' ? '' : ' is-failure'}" data-gc-retry-answer="${escapeHtml(message.sid)}" data-gc-retry-turn="${escapeHtml(message.turnNum || '')}"${restoreFirst ? ' data-gc-restore-first' : ''} title="让该成员重新回答本轮问题">${retryLabel}</button>`
       : '';
     // 派发卡片是流程自己发的，不给「作为新一轮重发/放回输入框」——那两个按钮的语义是
@@ -3819,6 +3823,7 @@ if (typeof document !== 'undefined') (function () {
       <div class="mr-gc-soft-alert-msg">
         <strong>${escapeHtml(level === 'error' ? '操作失败' : '提示')}</strong>
         <span class="mr-gc-soft-alert-hint">${escapeHtml(message || '')}</span>
+        ${level === 'error' ? (() => { try { return require('./hub-error-card').knownHtml({ area: 'session-create', title: '操作失败', details: String(message || '') }); } catch { return ''; } })() : ''}
       </div>
       <button class="mr-gc-soft-alert-close" data-gc-banner-close="1" title="关闭提示">×</button>`,
     };
@@ -7873,7 +7878,7 @@ if (typeof document !== 'undefined') (function () {
     const { allowedKinds } = require('../core/distribution');
     const { taskKindAllowed, groupKindAllowed, companyOnly, COMPANY_GROUP_KINDS } = require('../core/company-ai-policy');
     const availableKinds = meeting.groupChat
-      ? (companyOnly() ? COMPANY_GROUP_KINDS : ['claude', 'codex', 'deepseek-acp', 'qwen', 'glm', 'gemini', ...(allowedKinds ? ['codeagent'] : [])]).filter(groupKindAllowed)
+      ? (companyOnly() ? COMPANY_GROUP_KINDS : ['claude', 'codex', 'deepseek-acp', 'qwen', 'glm', 'gemini', 'kimi', ...(allowedKinds ? ['codeagent'] : [])]).filter(groupKindAllowed)
       : ALL_AI_KINDS.filter(k => k !== 'deepseek' && k !== 'deepseek-claude').filter(taskKindAllowed);
     // 公司版的工具名和启动中心、建群弹窗一致（Claude Code / Codex / DSH）。
     const companyLabels = companyOnly() ? require('../core/company-api-config').LABELS : {};

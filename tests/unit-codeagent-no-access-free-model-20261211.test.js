@@ -131,8 +131,10 @@ test('复审 P1-2：失败原因行在提示关掉或换新失败时收掉（不
   assert.ok(fn.indexOf(".hub-free-model-fail')?.remove()") < fn.indexOf('if (!failure) { collapseFailDetail();'), '清理在 !failure 提前返回之前');
 });
 
-test('复审 P2-1：免费线外壳 DSH 优先——DSH 装了用 DSH，都没装就装 DSH，不装 Claude Code', async () => {
+test('复审 P2-1（2026-12-11 起按免费线推荐外壳 FREE_LINE_PREFERRED）：推荐的装了用它；只装了另一个就用另一个；都没装就装推荐的那个', async () => {
   const { useFreeModel } = require('../renderer/use-free-model');
+  const [first, second] = require('../renderer/launch-free-shell-hint').preferredOrder();
+  const KIND = { dsh: 'deepseek-acp', claude: 'claude' };
   const mk = ({ dsh = false, claude = false } = {}) => {
     const calls = [];
     return { calls, on() {}, removeListener() {}, invoke: async (ch, arg) => {
@@ -147,13 +149,13 @@ test('复审 P2-1：免费线外壳 DSH 优先——DSH 装了用 DSH，都没�
   const timers = { setIntervalFn: () => 0, clearIntervalFn: () => {} };
   const a = mk({ dsh: true, claude: true });
   const ra = await useFreeModel({ ipcRenderer: a, preferDsh: true, timers });
-  assert.equal(ra.kind, 'deepseek-acp');
-  assert.deepEqual(a.calls.find(c => c[0] === 'company-api:save')[1], { kind: 'deepseek-acp', backend: 'gateway', model: 'free-flash' });
+  assert.equal(ra.kind, KIND[first]);
+  assert.deepEqual(a.calls.find(c => c[0] === 'company-api:save')[1], { kind: KIND[first], backend: 'gateway', model: 'free-flash' });
   assert.ok(!a.calls.some(c => c[0] === 'cli-tools:install'));
-  const b = mk({ claude: true });
-  assert.equal((await useFreeModel({ ipcRenderer: b, preferDsh: true, timers })).kind, 'claude');
+  const b = mk({ [second]: true });
+  assert.equal((await useFreeModel({ ipcRenderer: b, preferDsh: true, timers })).kind, KIND[second]);
   assert.ok(!b.calls.some(c => c[0] === 'cli-tools:install'));
   const c = mk();
-  assert.equal((await useFreeModel({ ipcRenderer: c, preferDsh: true, timers })).kind, 'deepseek-acp');
-  assert.deepEqual(c.calls.find(x => x[0] === 'cli-tools:install')[1], { id: 'dsh' });
+  assert.equal((await useFreeModel({ ipcRenderer: c, preferDsh: true, timers })).kind, KIND[first]);
+  assert.deepEqual(c.calls.find(x => x[0] === 'cli-tools:install')[1], { id: first });
 });

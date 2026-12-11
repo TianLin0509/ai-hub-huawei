@@ -428,13 +428,22 @@ class MeetingCompanion {
     const retry = m.understandingRetry, closing = (m.pendingClose || []).some(p => !p.gaveUp);
     const understanding = (m.job?.state !== 'error' && (m.job || m.primeRequested || m.requested || finalReady
       || (m.autoUnderstand && (m.autoIntervalMin ?? 1) > 0 && m.events.some(e => e.seq > m.cursor && e.kind !== 'audio'))))
-      || (m.job?.state === 'error' && (retry ? retry.inFlight || Number.isFinite(retry.nextAt) : this.retryAllowed(m))) || closing; // 失败待自动重试、旧会话待关闭也要接着轮询
+      || (m.job?.state === 'error' && (retry ? retry.inFlight || Number.isFinite(retry.nextAt) : !m.job.noAutoRetry && this.retryAllowed(m))) || closing; // 标了不自动重试的等用户点，不为它每秒空转（复审#4） // 失败待自动重试、旧会话待关闭也要接着轮询
     const questions = !m.questionCleanupError && (m.questionSessionId || m.questionPrimeRequested
       || m.answers.some(q => q.state === 'queued') || (m.questionJob && m.questionJob.state !== 'error'));
     if (ACTIVE.has(m.state) || audio || understanding || questions) this.pending.add(m.id); else this.pending.delete(m.id);
     if (audio) this.pendingAsr.add(m.id); else this.pendingAsr.delete(m.id);
     (this.live ||= new Set())[ACTIVE.has(m.state) ? 'add' : 'delete'](m.id); this.keepAwake(this.live.size > 0);
+    this.syncTimer();
   }
+  // 包1#F：每秒的会议 tick 只在有录制中、待转写、待整理或待问答的会议时转，空了就停（原来没有会议也每秒空转，每天 8.6 万次唤醒）。
+  syncTimer() {
+    const need = this.running && !this.closed && this.pending.size > 0;
+    if (need && !this.timer) { this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref?.(); }
+    else if (!need && this.timer) { clearInterval(this.timer); this.timer = null; }
+  }
+  // 关助理（pause）：停掉会议 tick，再开走 start()。
+  stop() { this.running = false; this.syncTimer(); }
   // A sleeping laptop stops the capture mid-meeting, so hold the display on only while one is being recorded.
   keepAwake(on) {
     const blocker = this.deps.powerSaveBlocker ?? require('electron').powerSaveBlocker;
@@ -458,7 +467,7 @@ class MeetingCompanion {
     this.notify(flush || stateChanged);
   }
   start() {
-    if (this.timer) return;
+    if (this.running) return;
     this.closed = false;
     void this.tools.start().catch(e => { this.lastError = e.message; });
     if (!this.recovered) {
@@ -475,7 +484,8 @@ class MeetingCompanion {
       }
       this.recovered = true;
     }
-    this.timer = setInterval(() => { void this.tick(); }, 1000); this.timer.unref?.();
+    this.running = true;
+    this.syncTimer();
   }
   // 意外中断（2026-11-27 R51 反馈：闪退后回不到原来的会议）。已录下的截图、录音段、转写、纪要和录像文件原样保留，
   // 这里只把状态改成「已中断」并记下中断时刻、原因和已保存到哪一刻，会议页顶部据此提示「继续录制 / 查看记录」。
@@ -541,7 +551,7 @@ class MeetingCompanion {
     // 先同步录像：没同步成功的记进这场会议，随后一起刷盘，下次启动恢复时再试并提示。
     for (const f of this.recording.syncAllNow()) { try { const m = this.load(f.id); (m.recording ||= {}).syncError = { at: Date.now(), error: f.error }; this.save(m); } catch { /* 会议读不了就只留日志 */ } }
     this.flush({ force: true }); clearTimeout(this.notifyTimer); this.notifyTimer = null;
-    this.keepAwake(false); clearInterval(this.timer); this.timer = null; this.caption?.close(); this.asr.close(); this.tools.close(); this.frames.close();
+    this.running = false; this.keepAwake(false); clearInterval(this.timer); this.timer = null; this.caption?.close(); this.asr.close(); this.tools.close(); this.frames.close();
   }
   // 内存紧张/闲置休眠不能收走还在用的会议会话（2026-11-24 m4 走查）：录制或暂停中、或理解/问答有在途作业的会议，
   // 保护它的理解会话、问答会话和问答正在读历史的来源会话；会议结束且没有在途作业后不再保护。只看待处理清单，不扫全部会议。
@@ -635,7 +645,7 @@ class MeetingCompanion {
       const again = this.removeBlocker(id); if (again) throw new Error(again);
       if (this.removeInterrupted.has(id)) throw new Error('删除期间又提交了整理或转写请求，会议没有删；等它完成后再删');
       this.tools.unbind?.(m);
-      this.pending.delete(id); this.pendingAsr.delete(id); this.live?.delete(id); this.keepAwake((this.live?.size || 0) > 0);
+      this.pending.delete(id); this.pendingAsr.delete(id); this.live?.delete(id); this.keepAwake((this.live?.size || 0) > 0); this.syncTimer();
       this.good?.delete(id); this.corrupt?.delete(id); this.listCache?.delete(id); this.listMemo = null; this.recording.errors.delete(id);
       this.mem.delete(id); this.unindex(id); // 先丢掉内存正本，免得合并落盘把删掉的文件夹又写回来
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
@@ -696,7 +706,7 @@ class MeetingCompanion {
     this.save(m, { flush: true });
     if (this.mem.get(m.id)?.dirty) { // 第一次写盘就失败（目录写不进）：不留一场只在内存里的会议
       const error = this.mem.get(m.id).error; this.mem.delete(m.id); this.unindex(m.id);
-      this.pending.delete(m.id); this.live?.delete(m.id); this.keepAwake((this.live?.size || 0) > 0); throw new Error('会议没能建立：' + error);
+      this.pending.delete(m.id); this.live?.delete(m.id); this.keepAwake((this.live?.size || 0) > 0); this.syncTimer(); throw new Error('会议没能建立：' + error);
     }
     this.start(); this.writeDirectory(); return m;
   }

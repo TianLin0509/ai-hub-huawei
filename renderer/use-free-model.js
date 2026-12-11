@@ -56,15 +56,19 @@ async function useFreeForWeclaw({ ipcRenderer, claimAvailable, step, claimUi }) 
 }
 
 // where：'session'（新建会话）| 'assistant'（助理问答）| 'weclaw'（员工助手页）。claimAvailable：这个版本有没有 w3 一键领取。
-// 免费模型用哪个外壳（2026-12-11，按 C5 拍板 DSH 优先）：DSH 装了用 DSH；没有 DSH 但有 Claude Code 用 Claude Code；
-// 都没有就一键装 DSH（带进度）。只在调用方要求 preferDsh 时走这里（CodeAgent 会话无权限的入口），其余入口保持原样。
+// 免费模型用哪个外壳（2026-12-11 产品口径：DSH 补齐前先推荐 Claude Code，偏好见 launch-free-shell-hint.js FREE_LINE_PREFERRED）：
+// 推荐的装了用它；没有但另一个装了用另一个；都没有就一键装推荐的那个（带进度）。只在调用方要求 preferDsh 时走这里
+// （CodeAgent 会话无权限的入口；参数名沿用旧名，含义是「按免费线推荐外壳」），其余入口保持原样。
 async function shellChoice(ipcRenderer) {
   let st = null;
-  try { st = await require('./launch-free-shell-hint').readState(ipcRenderer); } catch { st = null; }
+  const hint = require('./launch-free-shell-hint');
+  try { st = await hint.readState(ipcRenderer); } catch { st = null; }
   const installed = (st && st.installed) || {};
-  if (installed.dsh) return { kind: 'deepseek-acp', id: 'dsh', installed: true };
-  if (installed.claude) return { kind: 'claude', id: 'claude', installed: true };
-  return { kind: 'deepseek-acp', id: 'dsh', installed: false, available: !!(st && st.available) };
+  const KIND = { dsh: 'deepseek-acp', claude: 'claude' };
+  const order = hint.preferredOrder();
+  const hit = order.find(id => installed[id]);
+  if (hit) return { kind: KIND[hit], id: hit, installed: true };
+  return { kind: KIND[order[0]], id: order[0], installed: false, available: !!(st && st.available) };
 }
 async function installTool(ipcRenderer, id, name, step, { setIntervalFn = setInterval, clearIntervalFn = clearInterval } = {}) {
   const started = Date.now();
@@ -72,7 +76,7 @@ async function installTool(ipcRenderer, id, name, step, { setIntervalFn = setInt
   const show = () => step(`${text}（已用 ${Math.floor((Date.now() - started) / 1000)} 秒）`);
   const onState = (_event, s) => {
     let line = '';
-    try { line = require('./onboarding').toolLine(s && s.tools && s.tools[id]); } catch { line = ''; }
+    try { line = require('./onboarding').toolLine(s && s.tools && s.tools[id], name); } catch { line = ''; }
     if (line) { text = line; show(); }
   };
   ipcRenderer.on('cli-tools:state', onState);
@@ -84,7 +88,8 @@ async function installTool(ipcRenderer, id, name, step, { setIntervalFn = setInt
 }
 
 async function useFreeModel({ ipcRenderer, where = 'session', claimAvailable = false, onStep = () => {}, claimUi = null, timers, preferDsh = false } = {}) {
-  if (preferDsh && where === 'session') return useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, timers });
+  // 新建会话一律按免费线推荐外壳选（2026-12-11 审查 P1-2：入口不再分裂，偏好只认 FREE_LINE_PREFERRED 一处）；preferDsh 参数保留兼容。
+  if (where === 'session') return useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, timers });
   const step = text => { try { onStep(text); } catch { /* 按钮已不在 */ } };
   if (where === 'weclaw') return useFreeForWeclaw({ ipcRenderer, claimAvailable, step, claimUi });
   step('正在检查免费模型…');
@@ -119,7 +124,7 @@ async function useFreeModel({ ipcRenderer, where = 'session', claimAvailable = f
   return { ok: true, model: (gateway && gateway.model) || '' };
 }
 
-// DSH 优先的版本：key 的处理与上面相同，外壳按 shellChoice 选；成功返回 kind，调用方据此打开对应的新建会话。
+// 免费线推荐外壳的版本：key 的处理与上面相同，外壳按 shellChoice 选；成功返回 kind，调用方据此打开对应的新建会话。
 async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, timers }) {
   const step = text => { try { onStep(text); } catch { /* 按钮已不在 */ } };
   step('正在检查免费模型…');
@@ -141,7 +146,7 @@ async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, t
     gateway = claimed.gateway || gateway;
   }
   if (!shell.installed) {
-    if (!shell.available) return { ok: false, code: 'install-unavailable', error: '这台电脑暂时不能一键安装 DSH（免费模型靠它作答），可以在「账号 › 连接与安装」里手动装。' };
+    if (!shell.available) return { ok: false, code: 'install-unavailable', error: `这台电脑暂时不能一键安装 ${name}（免费模型靠它作答），可以在「账号 › 连接与安装」里手动装。` };
     const installed = await installTool(ipcRenderer, shell.id, name, step, timers);
     if (!installed || !installed.ok) return { ok: false, code: 'install', error: `${name} 没装上：` + ((installed && installed.error) || '未知原因') };
   }
@@ -153,7 +158,7 @@ function failureActions(code) {
   const acts = [];
   if (code === 'needs_login') acts.push({ label: '打开 w3 登录窗口', act: 'known:w3-login' });
   if (['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed', 'claim'].includes(code)) acts.push({ label: '打开网站', act: 'known:open-free-site' });
-  if (code === 'install' || code === 'install-unavailable') acts.push({ label: '去安装 Claude Code', act: 'known:open-accounts' });
+  if (code === 'install' || code === 'install-unavailable') acts.push({ label: '去安装运行组件', act: 'known:open-accounts' });
   acts.push({ label: '打开自有 API', act: 'known:open-company-api' });
   return acts;
 }
@@ -174,7 +179,7 @@ async function waitUntil(fn, ms, step = 200) {
 // 不在模型目录到之前抢点，也不让「设为默认」的公司模型把选择改回去。返回 { ok, reason }，reason 是给用户看的一句话。
 // submitToo=false：只开好、选好，不替用户点「创建会话」（报错不在启动中心里时用）。
 async function continueInLaunch({ doc, controller, wait = waitUntil, cardMs = 15000, submitToo = true, kind = 'claude' } = {}) {
-  if (!controller || typeof controller.openNewSessionModal !== 'function') return { ok: false, reason: '已改用免费模型：新建会话时选 Claude Code' };
+  if (!controller || typeof controller.openNewSessionModal !== 'function') return { ok: false, reason: `已改用免费模型：新建会话时选 ${kind === 'deepseek-acp' ? 'DSH' : 'Claude Code'}` };
   controller.openNewSessionModal({ kind });
   const card = () => doc.querySelector('#new-session-model-cards .session-model-card[data-source="gateway"]');
   const first = await wait(card, cardMs);

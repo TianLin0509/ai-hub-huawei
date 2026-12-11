@@ -663,7 +663,7 @@
       + models.map(m => `<option value="${esc(m.id)}"${m.id === current ? ' selected' : ''}>${esc(m.label)}</option>`).join('') + '</select></label>'
       + `<div data-proxy-zone>${zoneHtml()}</div>`
       + `<div data-proxy-status>${proxyStatusHtml(kind)}</div>`
-      + '<p class="company-api-note">只用 CodeAgent 已登录的账号，不会替你登录或刷新登录；公司模型只收文字，不支持联网搜索。新建会话时也可在模型菜单里换另一个模型。</p>'
+      + '<p class="company-api-note">只用 CodeAgent 已登录的账号，不会替你登录或刷新登录；公司模型不支持联网搜索。新建会话时也可在模型菜单里换另一个模型。</p>'
       + `<p class="company-api-message" role="status" aria-live="polite"></p><footer><button type="button" data-api-action="proxy-restart">${snapshot?.proxy?.shared ? '重新连接主机' : '重新启动模型通道'}</button><button type="button" data-api-action="close">取消</button><button type="submit" class="primary">保存配置</button></footer></form>`);
     target.querySelector('[data-api-action="close"]').onclick = close;
     bindZone(target);

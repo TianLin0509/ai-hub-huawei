@@ -109,7 +109,7 @@ function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = ()
   let selfView = false;
   // 免确认自动回复（默认关）：autoBox 是打开前的风险确认弹层（勾了「我已了解」才能确认）；autoPage 是自动发出记录的页码。
   let autoBox = null, autoPage = 0;
-  let checking = false, autoRechecked = false, scan = null, scanTimer = null, clockTimer = null, scopePage = 0, focus = null;
+  let checking = false, autoRechecked = false, clockTimer = null, scopePage = 0, focus = null, welinkAuth = null;
   // 群和人的搜索多选（新建向导和范围页共用）：一屏内翻页，不出滚动条。key → { q, page, rows, chosen, op }。
   const pickers = {};
   const isOpen = () => !!page && !page.hidden;
@@ -166,12 +166,22 @@ ${data?.reason || ''}`);
     unmountCliInstallProgress();
     if (!r || r.ok === false) { cliInstall = { error: (r && r.error) || '安装没有完成' }; render(); return; }
     cliInstall = null;
-    flash(r.already ? '这台电脑已经装了 welink-cli，接着扫码登录' : 'welink-cli 装好了，接着扫码登录');
+    flash(r.already ? '这台电脑已经装了 welink-cli，点「去登录」连接 WeLink' : 'welink-cli 装好了，点「去登录」连接 WeLink');
     await runAny('正在检查', RECHECK);
+  }
+  async function loadWelinkAuth() {
+    try {
+      const s = await ipcRenderer.invoke('company-assistant:status');
+      if (s && s.auth) {
+        const prevState = welinkAuth?.state || '';
+        welinkAuth = s.auth;
+        if (prevState !== (welinkAuth?.state || '') && isOpen() && !typing()) render();
+      }
+    } catch { /* 独立单测或旧主进程无此字段时回退到 preflight */ }
   }
   const welinkNeedsLogin = () => {
     const w = pf()?.welink;
-    // 只要自检没说在线、也不是正在检查，就稳定给扫码入口（过期 / 未连接 / 续期没成功的未知状态都算）。
+    // 只要自检没说在线、也不是正在检查，就稳定给登录入口（过期 / 未连接 / 续期没成功的未知状态都算）。
     if (w) return w.ok !== true && w.state !== 'online' && w.state !== 'checking';
     if (data?.activeFailure?.code === 'welink_expired') return true;
     return !!data && !data.missing && (!data.available ? /登录|WeLink/.test(data.reason || '') : data.login && !data.login.ok);
@@ -182,6 +192,7 @@ ${data?.reason || ''}`);
   async function load({ soft = false, first = false } = {}) {
     try {
       accept(await call('status', first ? { autoCheck: true } : {}));
+      void loadWelinkAuth();
       if (!soft) error = '';
       if (first && !autoRechecked && data && !data.missing && (!data.available || data.login?.ok === false || pf()?.welink?.state === 'checking')) {
         autoRechecked = true; checking = true; render();
@@ -297,7 +308,7 @@ ${data?.reason || ''}`);
     // 页头按钮组内容没变时沿用原来的元素（2026-12-04 实测）：页面刚打开时状态每几百毫秒刷新一次、整页重画，
     // 鼠标按下和松开之间按钮被换成新元素，这一下点击就丢了（点了没反应）。按钮组原样保留，点击不会丢。
     const prevAct = root.querySelector('.avx-head .avx-hact');
-    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '') + (scan ? scanDialog() : '');
+    root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '');
     const nextAct = root.querySelector('.avx-head .avx-hact');
     if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
     root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
@@ -315,9 +326,11 @@ ${data?.reason || ''}`);
   function welinkChip() {
     const w = pf()?.welink;
     if (checking || w?.state === 'checking') return '<span class="avx-ch"><i class="avx-dot"></i>正在检查 WeLink</span>';
+    if (welinkCliMissing()) return '<span class="avx-ch w"><i class="avx-dot w"></i>WeLink 没装命令行工具</span>';
     if (!data?.available) return '';
+    if (welinkAuth?.state === 'renewing') return '<span class="avx-ch"><i class="avx-dot"></i>WeLink 续期中</span>';
     const ok = w ? w.state === 'online' : data.login.ok;
-    return ok ? '<span class="avx-ch g"><i class="avx-dot g"></i>WeLink 在线</span>' : `<span class="avx-ch w"><i class="avx-dot w"></i>${w?.state === 'expired' ? 'WeLink 登录过期' : 'WeLink 未连接'}</span>`;
+    return ok ? '<span class="avx-ch g"><i class="avx-dot g"></i>WeLink 已连接</span>' : '<span class="avx-ch w"><i class="avx-dot w"></i>WeLink 要登录</span>';
   }
   function head() {
     const on = data?.avatars?.filter(a => a.state.code === 'on').length || 0, ready = data?.available;
@@ -349,7 +362,7 @@ ${data?.reason || ''}`);
       ${slot(hasAvatars, `<button class="avx-btn ${data?.paused ? 'p' : 'd'}" data-av="pause-all">${data?.paused ? '恢复全部' : '全部暂停'}</button>`)}</div>`;
   }
   // 结构化报错：一句人话 + 紧挨着的修复按钮 + 折叠的原始报错。整页（activeFailure）和单条事项（item.failure）共用。
-  const FIX_LABEL = { provider_repair: '改用手动会话在用的供应商', open_account_card: '去账号卡换', open_model_settings: '选择模型与供应商', welink_login: '就地扫码登录', retry_tick: '重试巡检', open_account_page: '去账号页登录', pick_trusted_cwd: '选公司代码仓库目录' };
+  const FIX_LABEL = { provider_repair: '改用手动会话在用的供应商', open_account_card: '去账号卡换', open_model_settings: '选择模型与供应商', welink_login: '去登录', retry_tick: '重试巡检', open_account_page: '去账号页登录', pick_trusted_cwd: '选公司代码仓库目录' };
   function failureBox(f, key, slim = false, sessionId = '') {
     if (!f) return '';
     const sev = f.severity === 'warn' ? 'w' : 'r';
@@ -365,7 +378,7 @@ ${data?.reason || ''}`);
     if (!data?.available) return out.join('');
     if (data.paused) out.push('<div class="avx-bn r"><b>全部分身已暂停。</b>不读取新消息，不起草，也不能发送。已写好的草稿还在。</div>');
     else if (data.activeFailure) out.push(failureBox(data.activeFailure, 'page'));
-    else if (welinkNeedsLogin()) out.push(`<div class="avx-bn w"><b>WeLink 没有连接。</b>${esc(pf()?.welink?.detail || data.login?.reason || '')}。Hub 会先自动续期，续不上再扫码；已写好的草稿还在。<button class="avx-btn s p" data-av="scan">就地扫码登录</button><button class="avx-btn s" data-av="relogin">重新检查</button></div>`);
+    else if (welinkNeedsLogin()) out.push(`<div class="avx-bn w"><b>WeLink 要登录。</b>${esc(pf()?.welink?.detail || data.login?.reason || '')}。<button class="avx-btn s p" data-av="scan">去登录</button><button class="avx-btn s" data-av="relogin">重新检查</button></div>`);
     else if (data.readError && !data.health) out.push(`<div class="avx-bn w">${esc(data.readError)}</div>`);
     return out.join('');
   }
@@ -403,7 +416,11 @@ ${data?.reason || ''}`);
     const p = pf();
     if (!p) return '';
     const w = p.welink || {}, g = p.agent || {};
-    const wl = welinkCliMissing() ? ['未安装 welink-cli', 'w'] : { online: ['已登录', 'g'], checking: ['正在检查…', ''], expired: ['登录已过期', 'w'], offline: ['未连接', 'w'] }[w.state] || ['未连接', 'w'];
+    const wl = welinkCliMissing() ? ['没装命令行工具', 'w']
+      : welinkAuth?.state === 'renewing' ? ['续期中', '']
+      : w.state === 'online' ? ['已连接', 'g']
+      : w.state === 'checking' ? ['正在检查…', '']
+      : ['要登录', 'w'];
     const rows = [['WeLink', wl[0] + (w.detail && w.state !== 'online' && w.detail !== wl[0] && !welinkCliMissing() ? `：${w.detail}` : ''), wl[1]],
       ['模型账号', g.ok ? g.label || '已就绪' : `未就绪${g.label ? `：${g.label}` : ''}`, g.ok ? 'g' : 'r'],
       ['群名单', Number.isFinite(p.groupsCount) ? (p.groupsCount ? `已读到 ${p.groupsCount} 个群` : '还没读到群') : '还没读到', p.groupsCount ? 'g' : 'w']];
@@ -421,11 +438,11 @@ ${data?.reason || ''}`);
       if (welinkCliMissing()) {
         const inst = cliInstall?.busy ? '<button class="avx-btn p" disabled>正在安装…</button>' : `<button class="avx-btn p" data-av="install-cli">${cliInstall?.error ? '重试安装' : '一键安装 welink-cli'}</button>`;
         const note = cliInstall?.busy ? '先在本机找一遍已装的（最多约 2 分钟），没有再从公司内部软件源安装，需要连着公司网络。'
-          : cliInstall?.error ? `安装没成功：${cliInstall.error}` : '分身靠 WeLink 命令行工具读消息。一键安装装进 Hub 自己的目录，需要连着公司网络；装好后扫码登录。';
-        return `<div class="avx-empty"><h2>先装 WeLink 命令行工具，再扫码登录</h2><p${cliInstall?.error ? ' role="alert"' : ''}>${esc(note)}</p>${preflightList()}<div data-av-dlp></div><div class="avx-line">${inst}<button class="avx-btn" data-av="relogin"${cliInstall?.busy ? ' disabled' : ''}>重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
+          : cliInstall?.error ? `安装没成功：${cliInstall.error}` : '分身靠 WeLink 命令行工具读消息。一键安装装进 Hub 自己的目录，需要连着公司网络；装好后点「去登录」。';
+        return `<div class="avx-empty"><h2>WeLink 没装命令行工具</h2><p${cliInstall?.error ? ' role="alert"' : ''}>${esc(note)}</p>${preflightList()}<div data-av-dlp></div><div class="avx-line">${inst}<button class="avx-btn" data-av="relogin"${cliInstall?.busy ? ' disabled' : ''}>重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
       }
       const login = welinkNeedsLogin();
-      return `<div class="avx-empty"><h2>${login ? 'WeLink 需要登录，扫一下码就能用' : '分身还没准备好'}</h2><p>${esc(data.reason)}</p>${preflightList()}<div class="avx-line">${login ? '<button class="avx-btn p" data-av="scan">就地扫码登录</button>' : ''}<button class="avx-btn" data-av="relogin">重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
+      return `<div class="avx-empty"><h2>${login ? 'WeLink 要登录' : '分身还没准备好'}</h2><p>${esc(login ? 'WeLink 登录在右上角登录面板统一完成，点「去登录」立即获取二维码。' : data.reason)}</p>${preflightList()}<div class="avx-line">${login ? '<button class="avx-btn p" data-av="scan">去登录</button>' : ''}<button class="avx-btn" data-av="relogin">重新检查</button></div><p class="avx-m">${CAN}</p></div>`;
     }
     if (!data.avatars.length) return `<div class="avx-empty"><h2>让第一个分身替你盯消息</h2><p>${pf() ? '下面是刚刚自检的结果；选一个最接近的用途，之后什么都能改。' : '选一个最接近的用途，之后什么都能改。'}</p>${preflightList()}<div class="avx-tpls">${TEMPLATES.map(tplCard).join('')}</div><p class="avx-m">${CAN}</p></div>`;
     return `<div class="avx-main">${list()}${detail()}</div>`;
@@ -884,7 +901,7 @@ ${data?.reason || ''}`);
       tab = 'back'; focus = { hl: b.dataset.hl || 'gateway', until: Date.now() + 6000 }; render(); return;
     }
     if (kind === 'open_model_settings') { close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { settingsTab: 'model' } })); return; }
-    if (kind === 'welink_login') { void openScan(); return; }
+    if (kind === 'welink_login') { openWelinkLogin(); return; }
     if (kind === 'retry_tick') { let p = {}; try { p = JSON.parse(b.dataset.payload || '{}') || {}; } catch {} await retryTick(p); return; }
     if (kind === 'open_account_page') { close(); document.getElementById('btn-rail-accounts')?.click(); return; }
     if (kind === 'pick_trusted_cwd') { await pickWorkCwd(); return; }
@@ -900,60 +917,13 @@ ${data?.reason || ''}`);
     el.classList.add('avx-focus');
     try { el.scrollIntoView({ block: 'nearest' }); } catch { /* 旧环境没有 scrollIntoView 选项 */ }
   }
-  // clean：先退出本机旧登录再扫码（同事反馈：WeLink 命令行自认已登录、Hub 却确认不了时，二维码弹层闪一下就没；手动 auth login 才恢复）。
-  async function openScan(restart = false, clean = false) {
-    scan = { phase: 'starting', flow: null, error: '', clean }; render();
-    try {
-      const r = await ipcRenderer.invoke('company-assistant:login', clean ? { clean: true } : restart ? { restart: true } : {});
-      if (!r || r.ok === false) throw new Error(r?.error || '没能开始扫码登录');
-      if (!scan) return;
-      scan.flow = r.flow || null; scan.phase = 'qr';
-      if (scan.flow?.state === 'ok') { await scanDone(); return; }
-      clearInterval(scanTimer); scanTimer = setInterval(() => void refreshScan(), 3000); scanTimer.unref?.();
-    } catch (e) {
-      if (!scan) return;
-      scan.phase = 'failed';
-      scan.error = /No handler registered/i.test(e?.message || '') ? '这台电脑的助理还没启动，扫码要到助理页做' : (e?.message || '没能开始扫码登录');
+  // ---- WeLink 登录统一入口：打开右上角登录状态面板并立即开始扫码登录 ----
+  function openWelinkLogin({ clean = false } = {}) {
+    if (window.__w3LoginPill?.openWelinkLogin) {
+      void window.__w3LoginPill.openWelinkLogin({ clean });
+      return;
     }
-    render();
-  }
-  async function refreshScan() {
-    if (!scan || scan.phase === 'failed') return;
-    try {
-      const s = await ipcRenderer.invoke('company-assistant:status');
-      if (!scan) return;
-      if (s?.loginFlow) scan.flow = s.loginFlow;
-      if (scan.flow?.state === 'ok' || (!s?.loginFlow && s?.login?.ok)) { await scanDone(); return; }
-    } catch { /* 下一轮再看 */ }
-    if (isOpen()) render();
-  }
-  // 登录命令说「已登录」后先核对一遍：Hub 这边确认得了才关弹层；确认不了就留在弹层里说清，并给「清除旧登录并重新扫码」，不再闪一下就没。
-  async function scanDone() {
-    if (!scan) return;
-    const was = scan;
-    clearInterval(scanTimer); scanTimer = null;
-    scan = { ...was, phase: 'verifying' }; render();
-    await runAny('正在检查', RECHECK);
-    if (!scan || scan.phase !== 'verifying') return; // 核对期间本人关了（scan 为空）或重开了弹层：不复活
-    const w = data?.preflight?.welink, confirmed = w ? (w.ok || w.state === 'checking') : data?.login?.ok !== false;
-    if (confirmed) { closeScan(); flash('WeLink 已登录，分身自动接上'); render(); return; }
-    scan = { ...was, phase: 'stale', flow: null, error: '' }; render();
-  }
-  function closeScan() { clearInterval(scanTimer); scanTimer = null; scan = null; }
-  function scanDialog() {
-    const f = scan.flow || {}, p = f.progress || {}, failed = scan.phase === 'failed' || f.state === 'failed' || p.phase === 'failed', scanned = !failed && p.phase === 'scanned';
-    let qr = '';
-    if (!failed && !scanned && f.qr?.kind === 'blocks') qr = `<img class="avx-qr" src="${esc(f.qr.value)}" width="${Number(f.qr.px) || ''}" height="${Number(f.qr.px) || ''}" alt="WeLink 登录二维码">`;
-    else if (!failed && !scanned && f.qr?.kind === 'data') qr = `<img class="avx-qr" src="${esc(f.qr.value)}" alt="WeLink 登录二维码">`;
-    else if (!failed && !scanned && f.qr?.kind === 'file') qr = `<img class="avx-qr" src="${esc('file:///' + String(f.qr.value).replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
-    const he = failed ? humanScanError(scan.error || f.error || '') : { head: '', raw: '' };
-    const stale = scan.phase === 'stale', verifying = scan.phase === 'verifying';
-    if (stale || verifying) qr = '';
-    const state = stale ? `WeLink 命令行说已经登录，但 Hub 还是确认不了你的登录（多半是这台电脑上的旧登录已失效${data?.preflight?.welink?.detail ? `：${esc(data.preflight.welink.detail)}` : ''}）。点「清除旧登录并重新扫码」重新出二维码。`
-      : verifying ? '正在核对登录状态…' : failed ? (he.raw ? esc(he.head) : `登录没成功：${esc(he.head || '原因没认出来')}`) : scanned ? '已扫码，正在登录…' : scan.phase === 'starting' || !f.qr ? '正在向 WeLink 要二维码，一般几秒就出来…' : '用手机 WeLink 扫下面的二维码，扫完这里自动接着用。';
-    const tick = !failed && !scanned && p.phase === 'waiting' ? `<p class="avx-m">等待扫码 · ${Number(p.elapsed) || 0} 秒</p>` : '';
-    return `<div class="avx-ov"><div class="avx-md sm"><div class="avx-mh"><h2>扫码登录 WeLink</h2><button class="avx-x big" data-av="scan-close" aria-label="关闭">×</button></div><div class="avx-mb avx-scan"><p>${state}</p>${qr}${tick}${he.raw ? `<details class="avx-raw" data-raw="scan"${rawOpen.scan ? ' open' : ''}><summary>原始报错</summary><pre>${esc(he.raw)}</pre></details>` : ''}<p class="avx-m">扫码授权的是这台电脑上的 WeLink 命令行，用你本人的身份读消息；不会替你发消息。</p></div>
-      <div class="avx-mf"><button class="avx-btn" data-av="scan-assistant">到助理页扫码</button>${stale ? '<button class="avx-btn p" data-av="scan-clean">清除旧登录并重新扫码</button>' : verifying ? '<button class="avx-btn" disabled>核对中…</button>' : failed || f.state === 'finished' ? '<button class="avx-btn p" data-av="scan-restart">重新获取二维码</button><button class="avx-btn" data-av="scan-clean">清除旧登录并重新扫码</button>' : '<button class="avx-btn" data-av="scan-restart">换一张码</button>'}</div></div></div>`;
+    void ipcRenderer.invoke('company-assistant:login', clean ? { clean: true } : {}).then(() => runAny('', RECHECK)).catch(e => { error = e.message; render(); });
   }
   // ---- 免确认自动回复（默认关） ----
   const AUTO_SCOPE = [['dm', '只私聊（推荐）', '群消息仍然起草、等你确认'], ['convs', '只这些会话', '只对下面选中的群或人自动回复'], ['all', '这个分身的全部范围', '影响最大，群里会以你的身份直接发言']];
@@ -1103,11 +1073,7 @@ ${data?.reason || ''}`);
     if (op === 'relogin') { await runAny('正在检查', RECHECK); return; }
     if (op === 'retry-tick') { await retryTick(); return; }
     if (op === 'install-cli') { await installWelinkCli(); return; }
-    if (op === 'scan') { void openScan(); return; }
-    if (op === 'scan-restart') { void openScan(true); return; }
-    if (op === 'scan-clean') { void openScan(false, true); return; }
-    if (op === 'scan-close') { closeScan(); render(); return; }
-    if (op === 'scan-assistant') { closeScan(); close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { loginPanel: true } })); return; }
+    if (op === 'scan') { openWelinkLogin(); return; }
     if (op === 'fix') { await fixAction(b.dataset.kind, b); return; }
     if (op === 'scope-page') { scopePage = Math.max(0, scopePage + Number(b.dataset.d)); render(); return; }
     // 「你可能已经回过」：本人确认后才结案。统一走 avatar:done 并带 action 标记；旧主进程忽略该字段，效果同样是从待确认里拿掉。
@@ -1273,7 +1239,7 @@ ${data?.reason || ''}`);
     checking = true; autoRechecked = false; mountCliInstallProgress(); render(); void load({ first: true }); void loadTargets();
     clearInterval(clockTimer); clockTimer = setInterval(tickClock, 1000); clockTimer.unref?.();
   }
-  function close() { stopTargets(); clearInterval(clockTimer); clockTimer = null; closeScan(); unmountCliInstallProgress(); if (!page || page.hidden) return; page.hidden = true; document.body.classList.remove('avatar-page-open'); }
+  function close() { stopTargets(); clearInterval(clockTimer); clockTimer = null; unmountCliInstallProgress(); if (!page || page.hidden) return; page.hidden = true; document.body.classList.remove('avatar-page-open'); }
   const hasUnresolvedTargets = () => Array.isArray(targets?.people) && targets.people.some(p => p && p.id && (!p.name || p.name === p.id || looksLikeAccount(p.name)));
   // 正在装 welink-cli 时不跟着通知重查重画（装的过程会连发状态变化，重画会打断进度显示）；装完自己会重查一次。
   const onChanged = () => {
@@ -1281,10 +1247,11 @@ ${data?.reason || ''}`);
     void load({ soft: true });
     if (!targetsLoading && hasUnresolvedTargets()) void loadTargets();
   };
-  // 助理那边登录状态或姓名缓存更新了：跟着软刷新，扫码弹层开着就更新二维码；登录状态不对时自动重新检查一次。
+  // 助理那边登录状态或姓名缓存更新了：跟着软刷新；登录状态不对时自动重新检查一次；蒸馏页因未登录停住时也顺手刷新。
   const onAssistantChanged = () => {
     if (!isOpen() || cliInstall?.busy) return;
-    if (scan) { void refreshScan(); return; }
+    void loadWelinkAuth();
+    if (selfView && portrait.st.status?.reason && /登录/.test(portrait.st.status.reason)) void portrait.load();
     if (!busy && data && !data.missing && (!data.available || welinkNeedsLogin())) { void runAny('', RECHECK).catch(() => {}); return; }
     if (!busy && data?.available) {
       void load({ soft: true });

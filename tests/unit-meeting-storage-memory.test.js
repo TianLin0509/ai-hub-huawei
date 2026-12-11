@@ -393,7 +393,7 @@ test('复核 #144-3：退出时同步 EIO 不吞：记日志、写进会议，�
   again.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} }; again.tick = async () => {}; t.after(() => again.close());
   again.start();
   assert.match(again.status(meeting.id).recordingError, /上次退出时录像没能同步到磁盘.*仍失败/);
-  broken = false; again.recovered = false; clearInterval(again.timer); again.timer = null; again.start();
+  broken = false; again.recovered = false; again.stop(); again.start(); // 包1#F：start 以 running 为准（会议 tick 有活才转）
   assert.equal(disk(again, meeting.id).recording.syncError, undefined, '再同步成功后清掉');
 });
 

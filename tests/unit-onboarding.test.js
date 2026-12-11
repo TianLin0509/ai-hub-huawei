@@ -350,8 +350,9 @@ test('精简准备结束：走免费模型（key 线）且模型就绪 → 启�
   assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
   assert.equal(ob.launchKindAfterPrep(['key', 'tool', 'office', 'ppt'], rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
   assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'bad', tool: 'ok' }), { claude: true }), '');
-  // 2026-12-10：Claude Code 没装好时默认 DSH（启动中心就地一键安装），不再留空让启动中心落到 CodeAgent。
-  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'bad' })), 'deepseek-acp');
+  // 2026-12-10：两个都没装好时默认免费线推荐外壳（启动中心就地一键安装），不再留空让启动中心落到 CodeAgent。
+  const PREF = { dsh: 'deepseek-acp', claude: 'claude' }[require('../renderer/launch-free-shell-hint').preferredOrder()[0]];
+  assert.equal(ob.launchKindAfterPrep(['key', 'tool'], rows({ key: 'ok', tool: 'bad' })), PREF);
   assert.equal(ob.launchKindAfterPrep(['codeagent', 'login'], rows({ codeagent: 'ok', login: 'ok' })), '');
   assert.equal(ob.LAST_KIND_KEY, require('../renderer/codeagent-preference').LAST_KIND_KEY);
 });
@@ -360,11 +361,15 @@ test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类
   const ob = require('../renderer/onboarding');
   const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
   const plan = ['key', 'tool'];
-  // 不默认一个没装好的 Claude Code；2026-12-10 起这三种改默认 DSH（启动中心就地「一键安装 DSH」），也不落到 CodeAgent。
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false }), 'deepseek-acp', '装失败后点了先跳过');
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'run' }), { claude: false }), 'deepseek-acp', '没下完就关窗');
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true }), 'deepseek-acp', '只装了 Codex');
+  // 不默认一个没装好的 Claude Code：这三种都按「两个都没装好」落到免费线推荐外壳（启动中心就地一键安装），也不落到 CodeAgent。
+  const PREF = { dsh: 'deepseek-acp', claude: 'claude' }[require('../renderer/launch-free-shell-hint').preferredOrder()[0]];
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false }), PREF, '装失败后点了先跳过');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'run' }), { claude: false }), PREF, '没下完就关窗');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true }), PREF, '只装了 Codex');
   assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true }), 'claude');
+  // 审查 W1W3 P1-3：推荐 Claude Code 时，Claude 没真装好而 DSH 在，必须落 DSH（守住 st('tool') === 'ok' && ctx.claude）
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: true, dsh: true }), 'deepseek-acp', '组件没装好但检测到 claude');
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: false, codex: true, dsh: true }), 'deepseek-acp', '只装了 Codex 和 DSH');
   const store = new Map();
   const ls = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
   ob.rememberLaunchKind(ls, 'claude');
@@ -377,11 +382,12 @@ test('审查 P1-1/P1-2：只在 Claude Code 真装好时默认它；记默认类
   assert.equal(ls.getItem(ob.LAST_KIND_KEY), 'claude');
 });
 
-test('免费线默认外壳（产品负责人 2026-12-10 00:3x 拍板：免费模型推荐 DSH，CodeAgent 肯定报错）：DSH 已装 → DSH；否则 Claude Code 装好 → Claude Code；都不默认 CodeAgent', () => {
+test('免费线默认外壳（2026-12-10 定 CodeAgent 不用于免费模型；2026-12-11 起按 FREE_LINE_PREFERRED，DSH 补齐前先推荐 Claude Code）：两个都装 → 推荐的；只装一个 → 那一个；都不默认 CodeAgent', () => {
   const ob = require('../renderer/onboarding');
   const rows = o => new Map(Object.entries(o).map(([id, status]) => [id, { id, status }]));
   const plan = ['key', 'tool'];
-  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: true }), 'deepseek-acp', 'DSH 优先');
+  const PREF = { dsh: 'deepseek-acp', claude: 'claude' }[require('../renderer/launch-free-shell-hint').preferredOrder()[0]];
+  assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: true }), PREF, '两个都装：推荐的优先');
   assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'off' }), { claude: false, dsh: true }), 'deepseek-acp', 'Claude 没装好但 DSH 在');
   assert.equal(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: false }), 'claude');
   assert.notEqual(ob.launchKindAfterPrep(plan, rows({ key: 'ok', tool: 'ok' }), { claude: true, dsh: true, cli: true }), 'codeagent');

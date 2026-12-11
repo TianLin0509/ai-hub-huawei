@@ -76,8 +76,13 @@ test('① 已知问题 cli-missing：Hub 文案与 PowerShell 原文都命中，
   assert.equal(codex.action.act, 'known:cli-install:codex');
   const kimi = matchKnownIssue({ details: '未找到 Kimi Code CLI。请从首页「安装说明」安装' });
   assert.equal(kimi.id, 'cli-missing');
-  assert.equal(kimi.action, null, '没有一键安装的仍按原来的说明');
-  assert.match(kimi.fix, /Token 页「部门 API」/, '安装说明已挪到账号页，不再指向首页');
+  // 2026-12-11：Kimi 有了 Hub 自管的组件包，也给一键补装；没有组件包的（Gemini）仍按原来的说明。
+  assert.equal(kimi.action.act, 'known:cli-install:kimi');
+  const gemini = matchKnownIssue({ details: '未找到 Gemini CLI CLI。请从首页「安装说明」安装' });
+  assert.equal(gemini.id, 'cli-missing');
+  assert.equal(gemini.action, null, '没有一键安装的仍按原来的说明');
+  assert.match(gemini.fix, /Token 页「部门 API」/, '安装说明已挪到账号页，不再指向首页');
+  assert.match(kimi.fix, /一键补装 Kimi Code/);
   // 新建会话时就报找不到：会话没建起来，解法不能让人去「会话上点重启」。
   const create = matchKnownIssue({ area: 'session-create', details: '未找到 Claude Code CLI。请到「账号」页的「连接与安装」安装 claude' });
   assert.equal(create.id, 'cli-missing');
@@ -94,7 +99,7 @@ test('① 发送时 CLI 已退回 PowerShell 且缺程序：报「未找到 X CL
   assert.match(src, /detectMissingCliCommand\(sessionManager\.getSessionBuffer\(sid\)/);
   assert.match(src, /未找到 \$\{missingName\} CLI：终端里「\$\{missing\}」无法识别/);
   const card = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'hub-error-card.js'), 'utf8');
-  assert.match(card, /known:cli-install:\(claude\|codex\)/);
+  assert.match(card, /known:cli-install:\(claude\|codex[|a-z]*\)/);
   assert.match(card, /cli-tools:install', \{ id \}/);
 });
 

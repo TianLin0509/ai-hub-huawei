@@ -244,17 +244,17 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const s = p.source || {};
     return s.kind === 'snapshot' ? `<span class="avx-ch w" title="${esc(FIRST_HINT)}">初版 · 最近 36 小时 ${Number(s.kept) || 0} 条</span>` : `<span class="avx-ch">本人 ${Number(s.kept) || 0} 条消息${s.days ? ` · 近 ${Number(s.days)} 天` : ''}</span>`;
   }
-  // 用不了的原因（比如还没登录 WeLink）：就地写清，给扫码和重新检查，不再给「一键继续」。
+  // 用不了的原因（比如还没登录 WeLink）：统一只显示一行状态和「去登录」（打开右上角登录状态面板），不再给「一键继续」。
   function reasonBox() {
     const s = st.status || {};
     if (!s.reason) return '';
-    return `<div class="avx-bn w slim">${esc(s.reason)}${/登录/.test(s.reason) ? '<button class="avx-btn s p" data-av="scan">就地扫码登录</button>' : ''}<button class="avx-btn s" data-av="sd-reload">重新检查</button></div>`;
+    return `<div class="avx-bn w slim">${/登录/.test(s.reason) ? '<span class="avx-ch w">WeLink 要登录</span>' : ''}${esc(s.reason)}${/登录/.test(s.reason) ? '<button class="avx-btn s p" data-av="scan">去登录</button>' : ''}<button class="avx-btn s" data-av="sd-reload">重新检查</button></div>`;
   }
-  // 0 条时的原因条：一句人话 + 下一步按钮（重新登录 / 立即取数 / 扩大到近 100 天）。
+  // 0 条时的原因条：一句人话 + 下一步按钮（去登录 / 立即取数 / 扩大到近 100 天）。
   function emptyBox() {
     const e = st.empty;
     if (!e || st.running) return '';
-    const btn = (a, i) => (a.op === 'scan' ? `<button class="avx-btn s${i ? '' : ' p'}" data-av="scan">${esc(a.label)}</button>`
+    const btn = (a, i) => (a.op === 'scan' ? `<button class="avx-btn s${i ? '' : ' p'}" data-av="scan">去登录</button>`
       : `<button class="avx-btn s${i ? '' : ' p'}" data-av="${esc(a.op)}" ${st.busy ? 'disabled' : ''}>${a.op === 'sd-archive' && st.busy === 'backfill' ? '正在开始补建…' : esc(a.label)}</button>`);
     const c = e.code === 'identity-confirm' && Array.isArray(e.candidates) ? e.candidates[0] : null;
     if (c) {

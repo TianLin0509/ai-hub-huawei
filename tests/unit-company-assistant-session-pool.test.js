@@ -50,6 +50,8 @@ function fixture(t, { prewarm = true } = {}) {
     featureRuntime: { resolveRuntime: () => ({ mode: 'pty', chain: [] }) },
   };
   const a = new CompanyAssistant(deps);
+  // 包1#A：电脑问答只在助理页开着时预开；本组测的是页面开着时的预开行为。
+  if (prewarm) a.pageOpen = () => true;
   // Task metering intentionally writes in the background. Event-loop turns do not
   // wait for its filesystem work; drain the actual writes before removing their root.
   const meterWrites = [], finishMetering = a.metering.finish.bind(a.metering);
@@ -101,7 +103,7 @@ test('每个问题用一个新会话：提问带固定规则、今天摘要；�
   await f.settle();
   const warm = f.a.warm.desk;
   assert.ok(warm && warm !== p1.id, '已经预开了下一个会话');
-  f.advance(4 * 60000); // TTL 内仍复用；超时后的新建由专门回归覆盖。
+  f.advance(30000); // TTL（默认 1 分钟，包1#A）内仍复用；超时后的新建由专门回归覆盖。
   f.a.ask('短一点');
   await f.settle();
   assert.equal(f.prompts[1].id, warm, '第二问用预开好的会话');
@@ -454,7 +456,8 @@ test('PTY 进程还活着但预热已退回 PowerShell，takeSession 不复用�
 });
 
 test('预热冷启动的 shell 提示符有 90 秒宽限，真实进程退出仍立即回收', async t => {
-  const f = fixture(t); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
+  // 宽限比默认 TTL（1 分钟）长：这里把 TTL 设成 5 分钟，单独看宽限本身。
+  const f = fixture(t); f.a.deps.getPrewarmTtlMs = () => 5 * 60000; f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
   f.a.deps.readTerminalScreen = () => ({ text: 'PS D:\\Work> ' });
   f.a.retireExpiredWarm(); await f.settle(); assert.ok(!f.closed.includes(warm));
   f.advance(89999); f.a.retireExpiredWarm(); await f.settle(); assert.ok(!f.closed.includes(warm));
@@ -511,7 +514,7 @@ test('预热仍在运行且屏幕暂现 shell 时，清扫不关闭，下一问�
   const f = fixture(t); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
   f.sessions.get(warm).status = 'running';
   f.a.deps.readTerminalScreen = id => ({ text: id === warm ? 'PS D:\\Work> ' : '' });
-  f.advance(PREWARM_TTL_MS); f.a.retireExpiredWarm(); await f.settle();
+  f.advance(Math.max(PREWARM_TTL_MS, 90000)); f.a.retireExpiredWarm(); await f.settle(); // 过了启动宽限（90 秒）才认 shell
   assert.ok(!f.closed.includes(warm), '运行状态优先于单帧 shell 判断');
   assert.notEqual(await f.a.takeSession('desk'), warm, '运行中的预热不用于新问题');
   await f.settle(); assert.ok(!f.closed.includes(warm));

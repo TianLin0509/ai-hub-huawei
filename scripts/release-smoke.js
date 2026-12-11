@@ -81,7 +81,11 @@ function looksPassed(tail) {
   return !/\bFAIL\b|"ok"\s*:\s*false/.test(tail) && /\bPASS\b|"ok"\s*:\s*true/.test(tail);
 }
 
-function runOnce(p, { entry, dir, attempt, children, find = findLeftovers, kill = killTree, pauseMs, exclusive = false }) {
+// 子测试结束后扫本路径的日志、截图目录和隔离 Hub 临时目录：出现权限规则无效、括号不配对、settings 解析失败或大段乱码就判失败（2026-12-12）。
+// 起因：12-11 注入了括号不配对的 permissions.deny，真实会话刷满「Invalid permission rule」，单测和替身冒烟全过。规则见 scripts/release-warn-scan.js。
+function scanWarnings(paths) { return require('./release-warn-scan').scanPaths(paths); }
+
+function runOnce(p, { entry, dir, attempt, children, find = findLeftovers, kill = killTree, pauseMs, exclusive = false, scan = scanWarnings }) {
   const out = path.join(dir, `${p.id}-${attempt}`);
   fs.mkdirSync(out, { recursive: true });
   // 子测试的临时目录要短：替身 CLI（Windows PowerShell 5.1）按工作目录拼会话记录路径，超过 260 字符就写不进去
@@ -111,12 +115,17 @@ function runOnce(p, { entry, dir, attempt, children, find = findLeftovers, kill 
       // 退出码 0 不等于收干净：e2e 脚本可能吞掉 gracefulQuit 的失败。调度器自己查一遍，残留就按 PID 结束并判失败
       const teardown = await checkTeardown(tmp, find, kill, pauseMs);
       const dirty = teardown.leftovers.length > 0;
+      // 必须在收尾检查之后、临时目录被删之前扫（runSmoke 最后才删通过路径的 tmp）；扫描本身出错不判失败，只记一行
+      let warnings = [], scanError = '';
+      try { warnings = scan([log, out, tmp]) || []; } catch (e) { scanError = (e && e.message) || String(e); }
       let tail = '';
       try { tail = fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).slice(-6).join('\n'); } catch { /* 没日志 */ }
+      if (warnings.length) tail += `\n[冒烟调度] 日志里有告警/乱码：共 ${warnings.length} 条，前 ${Math.min(5, warnings.length)} 条：\n${warnings.slice(0, 5).join('\n')}`;
+      if (scanError) tail += `\n[冒烟调度] 告警扫描没做成（${scanError}），不影响判定`;
       if (dirty) tail += `\n[冒烟调度] 测试结束后还有 ${teardown.leftovers.length} 个进程没收干净（PID ${teardown.leftovers.join(',')}），已结束，按失败计`;
       // 超时时区分「步骤都 PASS 了、只是进程不退出」和「卡在某一步」，只影响提示，两种都判失败
       const exitStuck = timedOut && looksPassed(tail);
-      resolve({ ok: !timedOut && code === 0 && !dirty, code, timedOut, exitStuck, teardown, error: error && error.message,
+      resolve({ ok: !timedOut && code === 0 && !dirty && !warnings.length, code, timedOut, exitStuck, teardown, warnings, error: error && error.message,
         seconds: Math.round((Date.now() - started) / 1000), exclusive, log, out, tmp, tail });
     };
     child.on('error', error => { void done(null, error); });
@@ -169,7 +178,7 @@ async function waitForQuiet({ threshold = 90, maxWaitMs = 600000, pauseMs = 2000
 
 // 跑一组路径；返回 { ok, results, dir, seconds, abort }。results 每项：{ id, name, ok, flaky, attempts:[...] }
 function runSmoke({ entry = process.env.HUB_SMOKE_ENTRY || ROOT, only = null, jobs = 2, dir = null, onProgress = () => {}, paths = PATHS,
-  findLeftovers: find = findLeftovers, killPid: kill = killTree, teardownPauseMs: pauseMs = 2000, loadGate = null } = {}) {
+  findLeftovers: find = findLeftovers, killPid: kill = killTree, teardownPauseMs: pauseMs = 2000, loadGate = null, scanWarnings: scan = scanWarnings } = {}) {
   const list = only ? paths.filter(p => only.includes(p.id)) : paths;
   const unknown = only ? only.filter(id => !paths.some(p => p.id === id)) : [];
   if (unknown.length) throw new Error('没有这些冒烟路径：' + unknown.join('、'));
@@ -188,14 +197,14 @@ function runSmoke({ entry = process.env.HUB_SMOKE_ENTRY || ROOT, only = null, jo
   const retry = [];
   const finish = (p, attempts) => {
     const last = attempts[attempts.length - 1];
-    const r = { id: p.id, name: p.name, ok: last.ok, flaky: last.ok && attempts.length > 1, attempts };
+    const r = { id: p.id, name: p.name, ok: last.ok, flaky: last.ok && attempts.length > 1, warnings: last.warnings || [], attempts };
     results.push(r);
     onProgress({ ...r, event: 'done' });
   };
   const worker = async () => {
     while (queue.length && !aborted) {
       const p = queue.shift();
-      const first = await runOnce(p, { entry, dir, attempt: 1, children, find, kill, pauseMs });
+      const first = await runOnce(p, { entry, dir, attempt: 1, children, find, kill, pauseMs, scan });
       if (first.ok || aborted) finish(p, [first]);
       else { retry.push({ p, first }); onProgress({ id: p.id, name: p.name, event: 'retry', attempt: first }); }
     }
@@ -204,7 +213,7 @@ function runSmoke({ entry = process.env.HUB_SMOKE_ENTRY || ROOT, only = null, jo
     for (const { p, first } of retry) {
       if (aborted) { finish(p, [first]); continue; }
       onProgress({ id: p.id, name: p.name, event: 'retry-start' });
-      finish(p, [first, await runOnce(p, { entry, dir, attempt: 2, children, find, kill, pauseMs, exclusive: true })]);
+      finish(p, [first, await runOnce(p, { entry, dir, attempt: 2, children, find, kill, pauseMs, scan, exclusive: true })]);
     }
   };
   // loadGate：{ sample, threshold, maxWaitMs, pauseMs, tickMs }；不给就不看负载（单测、调用方自己控制时）
@@ -277,7 +286,7 @@ function describe(summary) {
     const secs = r.attempts.map(a => a.seconds + 's').join(' + ');
     if (r.ok) lines.push(`  ✓ ${r.name}（${secs}${r.flaky ? '，首次失败、独占重跑通过' : ''}）`);
     else {
-      const why = last.exitStuck ? `步骤都过了，但 ${Math.round(STEP_TIMEOUT_MS / 1000)} 秒内进程没退出` : last.timedOut ? '超时' : last.code !== 0 ? '退出码 ' + last.code : '测试 Hub 没收干净';
+      const why = last.exitStuck ? `步骤都过了，但 ${Math.round(STEP_TIMEOUT_MS / 1000)} 秒内进程没退出` : last.timedOut ? '超时' : last.code !== 0 ? '退出码 ' + last.code : (last.warnings || []).length ? `日志里有 ${last.warnings.length} 条告警/乱码` : '测试 Hub 没收干净';
       lines.push(`  ✗ ${r.name}（${secs}，${why}，独占重跑仍失败）`);
       lines.push(`      日志：${last.log}`);
       lines.push(`      截图：${last.out}；隔离 Hub 数据：${last.tmp}`);

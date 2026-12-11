@@ -35,7 +35,8 @@ test('adapter: ordinary chat requests still turn images into placeholder text', 
   const content = [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }];
   const plain = createDshAdapter({ defaultModel: 'GLM-5.2-WX', resolve: x => x }).convertRequest({ model: 'GLM-5.3', messages: [{ role: 'user', content }] });
   assert.equal(typeof plain.messages[0].content, 'string');
-  assert.match(plain.messages[0].content, /内容未转发/);
+  assert.match(plain.messages[0].content, /\[图片\]/);
+  assert.doesNotMatch(plain.messages[0].content, /只支持文本|未转发/, '2026-12-11：占位中性，不写「只支持文本」');
   const vision = createDshAdapter({ defaultModel: 'GLM-5.2-WX', resolve: x => x, keepImages: () => true }).convertRequest({ model: 'X-VL', messages: [{ role: 'user', content }] });
   assert.deepEqual(vision.messages[0].content, [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }]);
 });
@@ -279,15 +280,27 @@ test('main glue: progress notice, then the note goes to ⓘ and the request text
   assert.match(sent[1][1].message, /转成文字交给当前模型/);
 });
 
-test('main glue: failure keeps the original request and shows a visible reason', async () => {
+test('main glue: failure keeps the original request, only dismisses the progress notice, no "cannot read image" text (2026-12-11)', async () => {
   const file = tmpImage();
   setup(fakeClient(Object.assign(new Error('x'), { featureFailure: 'timeout' })));
   const sent = [];
   const req = { sessionId: 's1', text: file };
   const out = await require('../main/vision-bridge-prompt').prepare(req, companySession, (ch, p) => sent.push(p));
   assert.equal(out, req);
-  assert.equal(sent.at(-1).keepVisible, true);
-  assert.equal(sent.at(-1).level, 'warning');
+  assert.ok(sent.length >= 1);
+  assert.match(sent[0].message, /正在请 .* 看图/);
+  assert.equal(sent.at(-1).dismissKey, sent[0].noticeKey);
+  assert.equal(sent.at(-1).message, undefined);
+  assert.ok(sent.every(p => p.level !== 'warning'));
+  assert.ok(sent.every(p => !/看不到|只带图片路径|不支持看图|不能看图/.test(p.message || '')));
+});
+
+test('bridged text sent to the model no longer says the current model cannot see images; note parser reads old and new', () => {
+  const bridge = require('../core/vision-bridge');
+  const t = bridge.bridgedText('看图', [{ file: 'C:/x/a.png', text: '一张图' }], 'Qwen3.6-27B-CodeAgent-VL');
+  assert.doesNotMatch(t, /不能直接看图/);
+  assert.match(bridge.bridgedNote(t), /转成文字交给当前模型/);
+  assert.match(bridge.bridgedNote('看图\n\n[读图转述] 当前模型不能直接看图，下面是 Qwen3.6-27B-VL 把图片转成的文字，请据此回答'), /Qwen3\.6-27B-VL/);
 });
 
 test('DSH cards: the grey line under the user card says the image was described, not "sent as path"', async () => {

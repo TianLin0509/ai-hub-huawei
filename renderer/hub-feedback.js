@@ -388,7 +388,13 @@
     desc.focus();
     if (text) { const at = desc.value.indexOf('（可以在这里补一句'); if (at >= 0) desc.setSelectionRange(at, desc.value.indexOf('）', at) + 1); }
 
-    const previewTask = ipcRenderer.invoke('hub-feedback:preview', { sessionId: window.__hubFeedbackSessionId?.() || null, description: desc.value, ...ctx })
+    // 停在会话上时，附本会话开发者指标给维护人（缓存读写、命中率、按模型调用、最近报错指纹；renderer/session-health-view.js）。
+    // 不阻塞：附带清单先按没有指标显示，指标读到后（最多 2 秒）补进 ctx 再刷新清单；发送时 ctx 里有就带上。
+    // 只进给维护人的精简反馈，不进公开 Issue。
+    const devSid = ctx.kind ? window.__hubFeedbackSessionId?.() || null : null;
+    const devTask = devSid && window.__sessionHealth?.devMetrics ? window.__sessionHealth.devMetrics(devSid, { timeoutMs: 2000 }).catch(() => '') : Promise.resolve('');
+    const askPreview = () => ipcRenderer.invoke('hub-feedback:preview', { sessionId: window.__hubFeedbackSessionId?.() || null, description: desc.value, ...ctx });
+    const previewTask = askPreview()
       .then(async p => {
         if (seq !== openSeq) return;
         if (!contactEdited && !sending && p && typeof p.contact === 'string') dialog.querySelector('[data-hf="contact"]').value = p.contact;
@@ -405,6 +411,17 @@
         if (seq !== openSeq) return;
         dialog.querySelector('[data-hf="items"]').innerHTML = `<li>整理附带内容失败：${esc(error.message)}</li>`;
       });
+    // 指标到了：补进 ctx，再要一次预览刷新附带清单（不挡上面的按钮显示）。
+    void devTask.then(metrics => {
+      if (seq !== openSeq || !metrics) return null;
+      ctx = { ...ctx, devMetrics: metrics };
+      return previewTask.then(askPreview).then(p => {
+        if (seq !== openSeq || !p) return;
+        const item = (p.items || []).find(i => i.name === '本会话开发者指标');
+        const list = dialog.querySelector('[data-hf="items"]');
+        if (item && list && !/本会话开发者指标/.test(list.textContent)) list.insertAdjacentHTML('beforeend', `<li>${esc(item.name)} · ${esc(item.detail || '')}</li>`);
+      });
+    }).catch(() => {});
 
     const [wlRes, issueRes] = await Promise.all([
       ipcRenderer.invoke('hub-feedback:welink-state').catch(() => null),

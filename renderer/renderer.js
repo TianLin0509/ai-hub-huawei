@@ -1514,6 +1514,8 @@ function sessionShownNow(id) {
   }
   catch { return false; }
 }
+// 主进程助理回收答完留着的会话前来问（包1#B）：这个会话此刻是否露在眼前。
+window.__hubSessionShown = id => sessionShownNow(String(id || ''));
 // Hub 窗口在前台（聚焦且可见，最小化时不可见）、近 2 分钟有键鼠操作、对话区没被全屏预览遮住，
 // 且正看着这个会话（主屏或分屏聚焦的那一屏，不在应用页、工作区、会议室）（renderer/viewing-state.js）。
 function isViewingSessionNow(id) {
@@ -2453,6 +2455,49 @@ function exportSessionHtml(sessionId) {
 // 显示预设和卡片宽度在左下「主题」弹层里。
 window.__exportSession = (sessionId, format) => (sessions.has(sessionId)
   ? (format === 'html' ? exportSessionHtml(sessionId) : exportSessionMarkdown(sessionId)) : null);
+// 会话「详细信息 · 体检」（2026-12-11，renderer/session-health-view.js）：右键菜单、侧栏「详细信息」行尾「体检」打开；
+// 一键反馈经 __sessionHealth.devMetrics 给维护人附开发者指标（缓存读写、命中率、按模型调用、最近错误原文摘要）。
+window.__sessionHealth = require('./session-health-view.js').createSessionHealthView({
+  document, ipcRenderer, modelShort,
+  getSession: id => sessions.get(id) || null,
+  // 卡片视图正开着这个会话时，实时轮次带工具开始时间与首次响应（记录文件里没有）。同一时刻的提问排在回答前面。
+  getLiveTurns: id => (id === activeSessionId && window._sessionTurns instanceof Map && window._sessionTurns.size
+    ? [...window._sessionTurns.values()].filter(t => t && (t.role === 'user' || t.role === 'assistant'))
+      .map((t, i) => [t, i]).sort(([a, i], [b, j]) => ((a.ts || 0) - (b.ts || 0)) || ((a.role === 'user' ? 0 : 1) - (b.role === 'user' ? 0 : 1)) || (i - j)).map(([t]) => t)
+    : null),
+  getActiveSessionId: () => activeSessionId,
+  openSession: id => { void selectSession(id); },
+  getAccountRemaining: session => {
+    const kind = String(session.kind || '').replace(/-resume$/, '');
+    // CodeAgent：号池今日 token 用量（codeagent-quota-bar 的同一份读数），剩余 = 100% − 已用。
+    if (require('../core/ai-kinds').isCodeAgentKind(kind)) {
+      const bar = require('./codeagent-quota-bar.js');
+      const target = bar.quotaTargetFor(session);
+      const tu = target ? bar.tokenUsage(window.codeagentQuotaBar?.usageFor?.(target.account), target.model) : null;
+      return tu && Number.isFinite(tu.pct) ? { value: `${Math.max(0, Math.round(100 - tu.pct))}%`, label: '号池今日剩余' } : null;
+    }
+    const provider = kind === 'claude' ? 'claude' : kind === 'codex' ? 'codex' : '';
+    if (!provider) return null;
+    const rows = accountUsageController.getSnapshot()?.accounts?.[provider] || [];
+    const want = provider === 'claude' ? (session.claudeProfile || 'default') : (session.codexProfile || '');
+    const row = rows.find(r => r.profileId === want) || (want ? null : rows.find(r => r.selected));
+    const left = w => (Number.isFinite(w?.pct) ? Math.max(0, 100 - Math.min(100, w.pct)) : null);
+    const h5 = left(row?.usage5h), d7 = left(row?.usage7d);
+    if (h5 === null && d7 === null) return null;
+    if (h5 !== null && d7 !== null) return { value: `${Math.round(h5)}% / ${Math.round(d7)}%`, label: '账号剩余（5 小时 / 7 天窗口）' };
+    return h5 !== null ? { value: `${Math.round(h5)}%`, label: '账号剩余（5 小时窗口）' } : { value: `${Math.round(d7)}%`, label: '账号剩余（7 天窗口）' };
+  },
+  notify: text => { try { require('./groupchat-fork-ui.js').showForkToast(document, text); } catch { /* 提示失败不影响已发送 */ } },
+});
+// 侧栏「详细信息」行尾的「体检」：捕获阶段接住按下与点击，不触发选中、拖动、重画会话行（按下就重画会让点击落空）。
+for (const type of ['pointerdown', 'mousedown', 'click']) {
+  document.addEventListener(type, event => {
+    const btn = event.target?.closest?.('[data-health-id]');
+    if (!btn) return;
+    event.preventDefault(); event.stopPropagation();
+    if (type === 'click') window.__sessionHealth.open(btn.dataset.healthId);
+  }, true);
+}
 // #157：本机 CodeAgent 卡片模式会话的右键菜单里给「改用终端模式新建」（renderer/context-menus.js 调这里）。
 // 沿用原会话的工作目录、账号（号池号或个人账号）和思考强度；启动中心记住了「只允许改工作目录内的文件」时带上守卫。
 // 防重入：进行中再右键看到的是禁用的「正在…」，连点只建一个；结束（成功或失败）恢复。
@@ -6759,7 +6804,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   failFree.type = 'button';
   failFree.className = 'composer-status-action composer-fail-free';
   failFree.dataset.hubErrAct = 'known:use-free-model';
-  failFree.dataset.freePrefer = 'dsh'; // 免费线外壳按 C5 拍板 DSH 优先（renderer/use-free-model.js preferDsh）
+  failFree.dataset.freePrefer = 'dsh'; // 免费线外壳按推荐外壳选（renderer/use-free-model.js preferDsh，偏好见 launch-free-shell-hint.js FREE_LINE_PREFERRED）
   failFree.textContent = FAIL_FREE_LABEL;
   failFree.hidden = true;
   const failFreeBusy = () => failFree.disabled && failFree.textContent !== FAIL_FREE_LABEL && !/^已改用/.test(failFree.textContent);

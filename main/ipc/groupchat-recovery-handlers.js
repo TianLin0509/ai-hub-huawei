@@ -188,9 +188,9 @@ function registerGroupchatRecoveryIpc(ipcMain, deps) {
         if (acpCard && nativeCodex.runtime.submission?.id === expected.submissionId) {
           await nativeCodex.client?.reconcileNow?.();
         } else if (!expected.turnId && nativeCodex.runtime.submission?.id === expected.submissionId) {
-          await nativeCodex.reconcile();
+          await nativeCodex.reconcile?.();
         }
-        const receipt = nativeCodex.receipts.get(expected.submissionId)?.result;
+        const receipt = nativeCodex.receipts?.get(expected.submissionId)?.result;
         const providerTurnId = acpCard ? nativeCodex.submissionTurnId?.(expected.submissionId) : expected.turnId
           || (receipt?.clientSubmissionId === expected.submissionId && receipt?.threadId === threadId ? receipt.turnId : null);
         if (!providerTurnId) return {ok:false,reason:'native_identity_unavailable',detail:'尚未找到本轮提交对应的原生轮次，请先核对成员会话；未重新发送。'};

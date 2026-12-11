@@ -45,6 +45,9 @@ function detailsHtml(session, { escapeHtml, modelShort, showUsage = true }) {
   const ctxTip = known ? `上下文占用 ${ctx}${note ? `（${note}）` : ''}` : fallback.contextUnknownReason(session);
   return '<div class="sl-details">'
     + (showUsage ? `<span class="sl-usage" data-usage-id="${escapeHtml(session.id)}" title="${escapeHtml(usageText(session))}">累计 ${compactCount(usage?.total)}/${compactCount(usage?.output)}${usage?.stale || usage?.partial ? ' *' : ''}</span>` : '')
+    // 「体检」（2026-12-11）：打开会话详细信息小窗的体检页签（renderer/session-health-view.js；点击在 renderer.js 捕获阶段接住，不选中会话行）。
+    // 放在模型名前面：侧栏窄时模型名省略收缩，「体检」不被挤出可见区。
+    + `<button type="button" class="sl-health" data-health-id="${escapeHtml(session.id)}" title="会话体检：出错轮次、速度与首次响应、每轮做了什么、额度">体检</button>`
     + `<span class="sl-detail-model" title="${escapeHtml(model)}">${escapeHtml(model)}</span>`
     + `<span class="sl-detail-context${known ? '' : ' unknown'}" title="${escapeHtml(ctxTip)}">上下文 ${ctx}</span></div>`;
 }

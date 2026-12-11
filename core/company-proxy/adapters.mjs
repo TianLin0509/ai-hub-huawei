@@ -15,7 +15,8 @@ export const KIND=Symbol('daily-client-kind'); // non-enumerable routing tag, ne
 const REPLAY_MARKER='codeagent-chat-reasoning-v1';
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const refused=(message,status=422)=>Object.assign(new Error(message),{code:'unsupported_protocol',status});
-const placeholder=type=>`[${type} 内容未转发：公司模型当前只支持文本]`;
+// 上游收不了的非文字块换成中性占位（2026-12-11：不写「只支持文本」一类话，免得模型转述成 Hub 不能读图；图片路径仍在用户原文里）。
+const placeholder=type=>/image/i.test(String(type))?'[图片]':`[${type}]`;
 
 export function resolveModel(name,defaultModel){
   if(MODELS.includes(name))return name;

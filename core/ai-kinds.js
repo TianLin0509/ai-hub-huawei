@@ -31,7 +31,7 @@ const ALL_AI_KINDS = ['claude', 'gemini', 'codex', 'deepseek', 'kimi', 'qwen', '
 // 2026-11-12：公司版群聊成员和启动中心单会话同一批工具可选，CodeAgent 排第一（默认仍是它）。
 const GROUP_MEMBER_KINDS = (require('./distribution').target === 'company'
   ? require('./company-ai-policy').COMPANY_GROUP_KINDS
-  : ['claude', 'codex', 'deepseek-acp', 'qwen', 'glm', 'codeagent', 'gemini'])
+  : ['claude', 'codex', 'deepseek-acp', 'qwen', 'glm', 'codeagent', 'gemini', 'kimi'])
   .filter(require('./company-ai-policy').groupKindAllowed);
 const WEB_STYLE_KINDS = [];
 // DeepSeek V4.1 Flash / V4 Pro 原生支持 Responses API，并适配 Codex 0.144.0+。

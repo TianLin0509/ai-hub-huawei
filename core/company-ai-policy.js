@@ -29,13 +29,29 @@ function assertTaskKind(kind) {
 }
 // 群聊成员（2026-11-12 同事提出）：和启动中心的单会话一样可选 CodeAgent / Claude Code / Codex / DSH，默认仍是 CodeAgent。
 // 后台 AI 任务仍只用 CodeAgent。组队成员（R58b）另见 main/team/backends.js TEAM_MEMBER_KINDS，负责人仍只能是 CodeAgent。
-const COMPANY_GROUP_KINDS = ['codeagent', 'claude', 'codex', 'deepseek-acp'];
+// 2026-12-11：千问能进群（每一轮的开始、结束信号已接好，群里能正确结算、取到这一轮的回答）。
+// Kimi 群聊代码保留，但 Kimi Code 2.9.1 真机上长消息还提交不上、提交不上时也不会及时落成「未发出」，这一版先不进群（负责人 #1788）。
+// pi、opencode、Hermes 还没接好群聊的停止结算和连发保护，这一版不进群（GROUP_UNSUPPORTED_REASON）。
+const COMPANY_GROUP_KINDS = ['codeagent', 'claude', 'codex', 'deepseek-acp', 'kimi', 'qwen'];
+const GROUP_UNSUPPORTED_REASON = Object.freeze({
+  kimi: '即将支持，这一版先在「新建会话」里单独用',
+  pi: '群聊里的停止、连发保护还没接好，下一版支持',
+  opencode: '群聊里的停止、连发保护还没接好，下一版支持',
+  hermes: '群聊里的停止、连发保护还没接好，下一版支持',
+});
+const GROUP_KIND_NAMES = Object.freeze({ kimi: 'Kimi', pi: 'pi', opencode: 'opencode', hermes: 'Hermes' });
 function groupKindAllowed(kind) {
+  const base = String(kind || '').replace(/-(?:resume|lite)$/, '');
+  // 暂不支持群聊的种类两个版本都拦（审查 P1-3：非公司版后端原来不拦）。
+  if (Object.prototype.hasOwnProperty.call(GROUP_UNSUPPORTED_REASON, base)) return false;
   return distribution.kindAllowed(kind)
-    && (!companyOnly() || COMPANY_GROUP_KINDS.includes(String(kind || '').replace(/-(?:resume|lite)$/, '')));
+    && (!companyOnly() || COMPANY_GROUP_KINDS.includes(base));
 }
 function assertGroupKind(kind) {
   assertKind(kind);
-  if (!groupKindAllowed(kind)) throw new Error('公司版群聊成员可选 CodeAgent、Claude Code、Codex、DSH。');
+  if (groupKindAllowed(kind)) return;
+  const base = String(kind || '').replace(/-(?:resume|lite)$/, '');
+  if (GROUP_UNSUPPORTED_REASON[base]) throw new Error(`${GROUP_KIND_NAMES[base] || base} 暂不支持群聊：${GROUP_UNSUPPORTED_REASON[base]}${base === 'kimi' ? '' : '。可以在「新建会话」里单独用'}。`);
+  throw new Error('公司版群聊成员可选 CodeAgent、Claude Code、Codex、DSH、千问。');
 }
-module.exports = { companyOnly, assertExternalAiAllowed, featureKindAllowed, assertFeatureKindAllowed, assertKind, taskKindAllowed, assertTaskKind, COMPANY_GROUP_KINDS, groupKindAllowed, assertGroupKind };
+module.exports = { companyOnly, assertExternalAiAllowed, featureKindAllowed, assertFeatureKindAllowed, assertKind, taskKindAllowed, assertTaskKind, COMPANY_GROUP_KINDS, GROUP_UNSUPPORTED_REASON, groupKindAllowed, assertGroupKind };

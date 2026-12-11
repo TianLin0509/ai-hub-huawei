@@ -264,12 +264,16 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   function statusRows() {
     const d = data, auth = d.auth || {}, phone = d.phone || {}, p = phone.settings || {};
     const connection = connectionState(d), online = connection.kind === 'online';
+    let wlView = null;
+    try { wlView = require('../core/company-assistant/auth-keeper').welinkStatusView(d); } catch { wlView = null; }
     const coverages = [['会议', d.meetingCoverage], ['日程', d.calendarCoverage], ['邮件', d.mailCoverage]];
     const mailText = d.calendarNeedsSetup ? '未接入' : coverages.map(([name, c]) => name + ({ complete: '已查', partial: '未取全', failed: '失败', off: '已关' }[c?.status] || '待查')).join(' · ');
-    const loginText = online ? (auth.lastRenewAt ? '已连接 · 自动续期，上次 ' + clock(auth.lastRenewAt) : '已连接 · 自动维护登录') : connection.title;
+    const loginText = wlView
+      ? (wlView.kind === 'online' ? `${wlView.label}${auth.lastRenewAt ? ' · 上次续期 ' + clock(auth.lastRenewAt) : ''}` : wlView.label)
+      : (online ? (auth.lastRenewAt ? '已连接 · 自动续期，上次 ' + clock(auth.lastRenewAt) : '已连接 · 自动维护登录') : connection.title);
     const phoneText = !p.groupId ? '未接通（可在设置·手机里接通）' : phone.lastError ? phone.lastError : !p.enabled ? '已暂停' : '已开启 · ' + (p.groupName || '群 ' + p.groupId.slice(-6));
     const rows = [
-      { name: 'WeLink', color: auth.state === 'renewing' ? 'run' : online ? 'ok' : 'warn', text: loginText, action: d.cliFound && auth.state === 'needs-scan' ? 'login' : d.cliFound && auth.state === 'account-mismatch' ? 'login-clean' : 'settings-tab:welink' },
+      { name: 'WeLink', color: auth.state === 'renewing' ? 'run' : online ? 'ok' : 'warn', text: loginText, action: d.cliFound && auth.state === 'needs-scan' ? 'login' : d.cliFound && auth.state === 'account-mismatch' ? 'login-clean' : d.cliFound && !online && auth.state !== 'renewing' ? 'login' : 'settings-tab:welink' },
       { name: '邮件日历', color: d.calendarNeedsSetup || coverages.some(([, c]) => c?.status === 'failed') ? 'warn' : coverages.every(([, c]) => c?.status === 'complete' || c?.status === 'off') ? 'ok' : '', text: mailText, action: 'settings-tab:welink' },
       { name: '手机对话', color: p.enabled && p.groupId && !phone.lastError ? 'ok' : phone.lastError ? 'warn' : '', text: phoneText, action: 'settings-tab:phone' },
     ];
@@ -299,7 +303,13 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const d = data, out = [];
     const connection = connectionState(d);
     const btn = (actionName, label, primary) => `<button type="button" class="ca-btn small${primary ? ' primary' : ''}" data-ca="${actionName}">${esc(label)}</button>`;
-    if (connection.kind !== 'online' && !onboardingShown()) out.push([connection.title, connection.detail, (connection.action ? btn(connection.action, connection.label, true) : '') + (connection.alt ? btn(connection.alt, connection.altLabel) : '')]);
+    if (connection.kind !== 'online' && !onboardingShown()) {
+      const isLogin = ['login', 'unknown'].includes(connection.kind);
+      const title = connection.kind === 'missing' ? 'WeLink 没装命令行工具' : connection.kind === 'renewing' ? 'WeLink 续期中' : isLogin ? 'WeLink 要登录' : connection.title;
+      const actHtml = isLogin ? btn(connection.action === 'login-clean' ? 'login-clean' : 'login', '去登录', true)
+        : (connection.action ? btn(connection.action, connection.label, true) : '') + (connection.alt ? btn(connection.alt, connection.altLabel) : '');
+      out.push([title, connection.detail, actHtml]);
+    }
     if (connection.kind === 'online' && d.calendarNeedsSetup) {
       const auto = d.mailSetup || {};
       const why = auto.reason === 'no-email' ? 'WeLink 账号信息里没读到你的邮箱，需要补填一次。' : auto.email ? `用 ${auto.email} 自动配置没成功${auto.output ? '（' + auto.output + '）' : ''}。` : '还没接入。';
@@ -711,7 +721,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       openSettings('ignore');
       const box = panel.querySelector('[data-f="ignoreKeywords"]'); if (box && words != null) box.value = words;
     }
-    if (!panel.dataset.kind || panel.dataset.kind === 'login') { const html = loginPanel(); panel.innerHTML = html; panel.hidden = !html; panel.dataset.kind = html ? 'login' : ''; }
+    if (!panel.dataset.kind || panel.dataset.kind === 'login') {
+      const html = window.__w3LoginPill?.openWelinkLogin ? '' : loginPanel();
+      panel.innerHTML = html; panel.hidden = !html; panel.dataset.kind = html ? 'login' : '';
+    }
     const querySlot = panel.querySelector('[data-slot="query-rows"]');
     if (querySlot) querySlot.innerHTML = querySnapshotRows(data);
     const queryTime = panel.querySelector('[data-slot="query-time"]');
@@ -841,8 +854,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (gate && !gate.isOn()) gate.peek();
       openDaily(); return;
     }
-    // 一键反馈里点了「重新登录」（R32）：登录已在主进程开始，这里只负责把二维码面板亮出来。
+    // 一键反馈里点了「重新登录」（R32）：统一打开右上角登录状态面板；无胶囊时回退本地面板。
     if (detail.loginPanel) {
+      if (window.__w3LoginPill?.openWelinkLogin) { void window.__w3LoginPill.openWelinkLogin({ focusOnly: true }); return; }
       if (gate && !gate.isOn()) gate.peek();
       const panel = page.querySelector('[data-slot="panel"]'); panel.dataset.kind = 'login';
       await load(); return;
@@ -1042,6 +1056,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       await load(); return;
     }
     if (verb === 'login' || verb === 'login-retry' || verb === 'login-clean') {
+      if (window.__w3LoginPill?.openWelinkLogin) {
+        void window.__w3LoginPill.openWelinkLogin({ clean: verb === 'login-clean', restart: verb === 'login-retry' });
+        return;
+      }
       button.disabled = true; const panel = page.querySelector('[data-slot="panel"]'); panel.dataset.kind = 'login';
       await call('login', verb === 'login-retry' ? { restart: true } : verb === 'login-clean' ? { clean: true } : undefined); await load(); return;
     }
@@ -1076,6 +1094,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (!r.ok) { showMessage?.(r.error || '安装未完成，可以重试或手动选择'); return; }
       showMessage?.(r.already ? '这台电脑已经装了 welink-cli，直接用它' : '安装好了，正在进入登录');
       if (data.auth?.login?.ok) return;
+      if (window.__w3LoginPill?.openWelinkLogin) { void window.__w3LoginPill.openWelinkLogin(); return; }
       await call('login'); await load(); return;
     }
     if (verb === 'find-cli') { button.disabled = true; await call('find-cli'); await load(); reopenSettings(); showMessage?.(data.cliFound ? '找到 welink-cli 了，正在确认连接' : data.cliSearch?.state === 'error' ? '查找未完成，可以重试或手动选择' : '暂未找到，可查看安装步骤或手动选择已安装的工具'); return; }
@@ -1314,9 +1333,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   function welinkTab() {
     const d = data, s = d.settings;
     const connection = connectionState(d);
-    const loginLine = !d.cliFound ? cliChip(d) + installGuide()
-      : connection.kind === 'online' ? `<span class="ca-chip ok">已登录</span><span class="ca-note">账号 ${esc(d.auth.login.uid || '')}</span><button type="button" class="ca-btn small" data-ca="welink-logout">退出 WeLink 登录</button>`
-        : `<span class="ca-chip warn">${esc(connection.title)}</span><span class="ca-note">${esc(connection.detail)}</span>${connection.action ? `<button type="button" class="ca-btn small primary" data-ca="${connection.action}">${esc(connection.label)}</button>` : ''}${connection.alt ? `<button type="button" class="ca-btn small" data-ca="${connection.alt}">${esc(connection.altLabel)}</button>` : ''}`;
+    const loginLine = !d.cliFound ? `<span class="ca-chip warn">没装命令行工具</span>${cliChip(d)}${installGuide()}`
+      : connection.kind === 'online' ? `<span class="ca-chip ok">已连接</span><span class="ca-note">账号 ${esc(d.auth.login.uid || '')}</span><button type="button" class="ca-btn small" data-ca="welink-logout">退出 WeLink 登录</button>`
+        : connection.kind === 'renewing' ? '<span class="ca-chip run">续期中</span><span class="ca-note">正在自动续期，结果会显示在这里</span>'
+        : `<span class="ca-chip warn">要登录</span><span class="ca-note">${esc(connection.detail)}</span><button type="button" class="ca-btn small primary" data-ca="${d.auth?.state === 'account-mismatch' ? 'login-clean' : 'login'}">去登录</button>`;
     const from = s.emailFrom === 'welink' ? '从 WeLink 账号自动读到' : s.emailFrom === 'git' ? '从本机 Git 自动读到（公司域名已核对）' : s.email ? '你填写的' : '';
     const snapRows = querySnapshotRows(d);
     const VIA = { path: '系统路径里找到的', npm: 'npm 全局目录里找到的', disk: '在硬盘里找到的', manual: '你手动选的' };
@@ -1555,13 +1575,32 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     clearInterval(timer); timer = null;
     if (await gate.check()) await startData();
   }
+  // 「助理页在用」（包1）＝窗口可见（real-visibility：未最小化、未收托盘）、助理页是当前页、助理开着；
+  // 任何一条不满足就立即报 open:false，主进程据此停预开、停窗口外的登录核对。全屏浮层遮挡不算离开。
+  let viewSent = null;
+  const pageInUse = () => !!page && !page.hidden && !document.hidden && (!gate || gate.isOn());
+  function reportView(force = false) {
+    const inUse = pageInUse();
+    if (!force && inUse === viewSent) return;
+    viewSent = inUse;
+    void ipcRenderer.invoke('company-assistant:page-view', { open: inUse }).catch(() => {});
+  }
+  // 窗口收起/恢复：立即报；恢复时补读一次状态。
+  document.addEventListener('visibilitychange', () => { const was = viewSent; reportView(); if (!was && viewSent) void load().catch(() => {}); });
+  // 在助理页里关掉助理（页头「关闭」或设置菜单）：停掉页面轮询并报关（门禁先重画，这里下一拍再看）。
+  window.addEventListener('hub-optional-features', () => setTimeout(() => {
+    if (gate && !gate.isOn()) { clearInterval(timer); timer = null; clearInterval(tick); tick = null; }
+    reportView();
+  }, 0));
   async function startData() {
     if (!page || page.hidden) return;
     // 开启后才测 CodeAgent（未开启的提示层不读任何数据）；结果出来后重画输入框状态。
     void codeagentPref.refresh(ipcRenderer).then(() => { if (page && !page.hidden && data) render(); }).catch(() => {});
     // 门户待办在这页（原门户页已删）：打开时按需确认一次 w3 登录，不放进轮询的 load()；Cookie 未过期不开浏览器，主进程另有冷却与退避。
     if (window.__optionalFeatures?.get?.('w3')?.on !== false) void ipcRenderer.invoke('w3-login:ensure', { page: 'w3' }).catch(() => {});
-    clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 20000);
+    // 告诉主进程助理页在用（20 秒一报）：窗口最小化、收托盘时不报也不刷，见 reportView。
+    reportView(true);
+    clearInterval(timer); timer = setInterval(() => { if (!pageInUse()) return; reportView(true); void load().catch(() => {}); }, 20000);
     clearInterval(tick); tick = setInterval(tickElapsed, 1000);
     try {
       await load();
@@ -1575,7 +1614,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     document.getElementById('btn-company-assistant')?.classList.remove('active');
     clearInterval(timer); timer = null; clearInterval(tick); tick = null; clearInterval(phoneTimer); phoneTimer = null; window.removeEventListener('resize', onResize);
     clearInterval(w3Ticker); w3Ticker = null; // 门户读取中的秒数计时：页面关了就停，再打开时 load() 按状态重开（审查 P1）
-
+    reportView();
   }
   nav();
   backstage.registerBackstageSource('assistant', {

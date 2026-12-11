@@ -41,14 +41,14 @@ function harness(installResult) {
   return { page, html, click, calls, emit, listeners, finish: v => resolveInstall(v) };
 }
 
-test('没装 welink-cli：首屏给「一键安装 welink-cli」，不再只给扫码；自检行写「未安装」不重复原因', async () => {
+test('没装 welink-cli：首屏给「一键安装 welink-cli」，不再只给登录；自检行写统一文案「没装命令行工具」', async () => {
   const h = harness();
   h.page.open(); await settle();
   const main = /<div class="avx-empty">([\s\S]*)/.exec(h.html())[1];
-  assert.match(main, /先装 WeLink 命令行工具，再扫码登录/);
+  assert.match(main, /WeLink 没装命令行工具/);
   assert.match(main, /data-av="install-cli">一键安装 welink-cli</);
   assert.doesNotMatch(main, /扫一下码就能用|data-av="scan"/);
-  assert.match(main, /<b>WeLink<\/b><span title="未安装 welink-cli">未安装 welink-cli<\/span>/);
+  assert.match(main, /<b>WeLink<\/b><span title="没装命令行工具">没装命令行工具<\/span>/);
 });
 
 test('点一键安装：立刻变「正在安装…」；失败给原因和「重试安装」', async () => {
@@ -63,14 +63,14 @@ test('点一键安装：立刻变「正在安装…」；失败给原因和「�
   assert.match(h.html(), /data-av="install-cli">重试安装</);
 });
 
-test('装好后自动重查，回到扫码登录', async () => {
+test('装好后自动重查，回到「去登录」统一入口', async () => {
   const h = harness();
   h.page.open(); await settle();
   const pending = h.click({ av: 'install-cli' });
   await settle();
   h.finish({ ok: true }); await pending; await settle();
   assert.ok(h.calls.includes('avatar:recheck'), '装好自动重新检查');
-  assert.match(h.html(), /data-av="scan">就地扫码登录/);
+  assert.match(h.html(), /data-av="scan">去登录/);
   assert.doesNotMatch(h.html(), /data-av="install-cli"/);
 });
 

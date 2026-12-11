@@ -43,7 +43,7 @@ const HIGH_POLICY = Object.freeze({
   webIdleMs: null,                  // 网页会话闲置 5 小时挂起（web-sessions.js IDLE_MS）
   webBackgroundProbeMs: null,       // 网页会话每 2 秒探测一次（含非前台页）
   avatarIdleMs: null,               // 分身常驻 CodeAgent 会话闲置 45 分钟关闭（avatar/agent-session.js IDLE_MS）
-  assistantPrewarmTtlMs: null,      // 助理问完预开下一个 CodeAgent 会话，空闲 5 分钟回收
+  assistantPrewarmTtlMs: null,      // 助理页开着时预开一个 CodeAgent 会话，空闲 1 分钟回收（包1#A）
 });
 const TABLE = Object.freeze({
   light: Object.freeze({

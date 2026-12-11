@@ -1,7 +1,7 @@
 'use strict';
-// 启动中心「免费模型推荐用 DSH」（2026-12-10 产品负责人拍板：免费模型推荐下载使用 DSH，用 CodeAgent 肯定报错；Claude Code 也行，但 UI 要提示新人安装）。
+// 启动中心「免费模型推荐用 X」（推荐哪个见下方 FREE_LINE_PREFERRED；2026-12-10 产品负责人拍板时推荐 DSH：免费模型推荐下载使用 DSH，用 CodeAgent 肯定报错；Claude Code 也行，但 UI 要提示新人安装）。
 // 什么时候出：已配好 API key（领了免费模型或部门 key）、选的是 DSH 或 Claude Code，而这台电脑 DSH 和 Claude Code 都没装。
-// 出在建会话的位置（报错区前面），就地两个按钮：一键安装 DSH（推荐）/ 改装 Claude Code；安装中显示进度和「已用 N 秒」，
+// 出在建会话的位置（报错区前面），就地两个按钮：一键安装推荐的那个 / 改装另一个；安装中显示进度和「已用 N 秒」，
 // 装好自动选中刚装的那个，失败给一句原因 + 「重试」。只在打开启动中心、切换类型时读一次状态，不轮询（怠速零开销）。
 
 const CHOICES = Object.freeze({
@@ -9,6 +9,10 @@ const CHOICES = Object.freeze({
   claude: { id: 'claude', kind: 'claude', name: 'Claude Code', size: '约 160 MB' },
 });
 const KINDS = new Set(['deepseek-acp', 'claude']);
+// 免费模型线默认推荐哪个外壳（2026-12-11 产品口径：DSH 补齐前先推荐 Claude Code，DSH 通过外壳体检后改回 'dsh'）。
+// 只改这一处：启动中心提示、新人精简准备（renderer/onboarding.js）、「改用免费模型继续」（renderer/use-free-model.js）一起跟。
+const FREE_LINE_PREFERRED = 'claude';
+const preferredOrder = () => (FREE_LINE_PREFERRED === 'dsh' ? ['dsh', 'claude'] : ['claude', 'dsh']);
 const CSS = `
 .launch-free-shell-hint { margin: 8px 0; padding: 10px 12px; border-radius: 8px; background: var(--hw-surface-2); font-size: 12.5px; line-height: 1.55; color: var(--fg-default); }
 .launch-free-shell-hint b { color: var(--hw-brand); }
@@ -54,12 +58,13 @@ async function readState(ipcRenderer) {
 function hintHtml({ available = true, busy = '', error = '' } = {}, esc = s => String(s)) {
   const dis = busy ? ' disabled' : '';
   const why = error ? `<p class="lfsh-error" role="status">${esc(error)}</p>` : '';
+  const [first, second] = preferredOrder().map(id => CHOICES[id]);
   if (!available) {
-    return `<div class="lfsh-text"><b>免费模型推荐用 DSH</b>：这台电脑还没有 DSH 和 Claude Code，暂时不能一键安装，可以在「账号 › 连接与安装」里手动装。</div>${why}`;
+    return `<div class="lfsh-text"><b>免费模型推荐用 ${first.name}</b>：这台电脑还没有 DSH 和 Claude Code，暂时不能一键安装，可以在「账号 › 连接与安装」里手动装。</div>${why}`;
   }
-  return `<div class="lfsh-text"><b>免费模型推荐用 DSH</b>：这台电脑还没有 DSH 和 Claude Code，装一个就能开始（从公司内源下载，装进 Hub 自己的目录，不用管理员权限）。</div>`
-    + `<div class="lfsh-acts"><button type="button" class="lfsh-btn primary" data-lfsh="dsh"${dis}>${busy === 'dsh' ? '正在安装 DSH…' : `一键安装 DSH（推荐，${esc(CHOICES.dsh.size)}）`}</button>`
-    + `<button type="button" class="lfsh-btn" data-lfsh="claude"${dis}>${busy === 'claude' ? '正在安装 Claude Code…' : `改装 Claude Code（${esc(CHOICES.claude.size)}）`}</button></div>`
+  return `<div class="lfsh-text"><b>免费模型推荐用 ${first.name}</b>：这台电脑还没有 DSH 和 Claude Code，装一个就能开始（从公司内源下载，装进 Hub 自己的目录，不用管理员权限）。</div>`
+    + `<div class="lfsh-acts"><button type="button" class="lfsh-btn primary" data-lfsh="${first.id}"${dis}>${busy === first.id ? `正在安装 ${first.name}…` : `一键安装 ${first.name}（推荐，${esc(first.size)}）`}</button>`
+    + `<button type="button" class="lfsh-btn" data-lfsh="${second.id}"${dis}>${busy === second.id ? `正在安装 ${second.name}…` : `改装 ${second.name}（${esc(second.size)}）`}</button></div>`
     + why;
 }
 
@@ -163,4 +168,4 @@ function createLaunchFreeShellHint({ document: doc, ipcRenderer, esc = s => Stri
   return { render, install, get busy() { return busy; } };
 }
 
-module.exports = { createLaunchFreeShellHint, shouldShow, readState, hintHtml, selectWhenReady, CHOICES };
+module.exports = { createLaunchFreeShellHint, shouldShow, readState, hintHtml, selectWhenReady, CHOICES, FREE_LINE_PREFERRED, preferredOrder };

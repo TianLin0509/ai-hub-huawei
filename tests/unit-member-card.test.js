@@ -11,7 +11,8 @@ const os = require('node:os');
 const path = require('node:path');
 const runMode = require('../core/codeagent-run-mode');
 const cardServe = require('../core/member-card-serve');
-const SHADOW_HOME_ENABLED = !/改用终端方式运行/.test(String(cardServe.prepareMemberHome));
+// 成员 MCP 筛选模块在（成员版）才测镜像：按文件判断（函数源码里含注释，按文字判断会把成员版也跳过，复审 B1）。
+const SHADOW_HOME_ENABLED = fs.existsSync(path.join(__dirname, '..', 'core', 'codeagent-member-mcp.js'));
 const gate = require('../core/member-card-gate');
 const { createMemberGuard } = require('../main/team/member-guard');
 const { CodeAgentServeSession } = require('../core/codeagent-serve-session');

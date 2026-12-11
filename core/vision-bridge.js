@@ -182,7 +182,7 @@ function modelLabel(model) { return String(model || '').replace(/-CodeAgent/i, '
 // 把转述拼进消息：原话不动（图片路径保留，模型需要文件位置时仍可用），后面接转述块。
 function bridgedText(text, items, model) {
   const blocks = items.map((it, i) => `--- 图片 ${i + 1}：${path.basename(it.file)} ---\n${it.text}`);
-  return `${text}\n\n[读图转述] 当前模型不能直接看图，下面是 ${modelLabel(model)} 把图片转成的文字，请据此回答，不必再打开图片文件：\n${blocks.join('\n\n')}`;
+  return `${text}\n\n[读图转述] 下面是 ${modelLabel(model)} 把图片转成的文字，请据此回答，不必再打开图片文件：\n${blocks.join('\n\n')}`;
 }
 
 // 发送前调用：返回 { text, note } 表示改写后的消息与一行说明；返回 null 表示原样发送。
@@ -253,7 +253,7 @@ function failureMessage(f) {
 
 // 消息里带读图转述块时，给卡片下灰字用的一行说明；没有返回 ''。
 function bridgedNote(text) {
-  const m = /\n\[读图转述\] 当前模型不能直接看图，下面是 (\S+) 把图片转成的文字/.exec(String(text || ''));
+  const m = /\n\[读图转述\] (?:当前模型不能直接看图，)?下面是 (\S+) 把图片转成的文字/.exec(String(text || ''));
   return m ? `图片已由 ${m[1]} 转成文字交给当前模型` : '';
 }
 

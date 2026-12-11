@@ -169,6 +169,7 @@
    "renderer/recent-turn-copy.js",
    "renderer/session-account-badge.js",
    "renderer/session-details.js",
+   "renderer/session-health-view.js",
    "renderer/session-runtime-status.js",
    "renderer/turn-card-renderer.js",
    "renderer/reply-copy-menu.js",

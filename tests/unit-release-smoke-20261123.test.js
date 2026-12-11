@@ -270,3 +270,46 @@ test('真实采样：返回全机与扣除自身后的 CPU 百分比', async () 
   assert.ok(s.others >= 0 && s.others <= s.total, JSON.stringify(s));
   if (process.platform === 'win32') assert.equal(s.excluded, true, JSON.stringify(s));
 });
+
+// ---- 2026-12-12：子测试结束后扫日志/截图目录/隔离临时目录，有告警或乱码即判失败 ----
+test('子测试退出码 0 但隔离临时目录的日志里有 Invalid permission rule：判失败，tail 附前 5 条，结果带 warnings', async () => {
+  const entry = fixture();
+  // 替身路径：往调度给的 TEMP 里写一份 serve 日志（真实扫描，不注入），再正常 PASS 退出
+  fs.writeFileSync(path.join(entry, 'tests', 'warn.js'), "const fs=require('fs'),p=require('path');fs.mkdirSync(p.join(process.env.TEMP,'hub','logs'),{recursive:true});"
+    + "fs.writeFileSync(p.join(process.env.TEMP,'hub','logs','serve.log'),Array.from({length:7},(_,i)=>'Invalid permission rule \"Bash(*x*'+i+'\": Mismatched parentheses').join(String.fromCharCode(10)));console.log('PASS ok')");
+  const summary = await runSmoke({ entry, paths: [{ id: 'warn', name: '会话收发', script: 'tests/warn.js', timeoutMs: 30000 }], dir: path.join(entry, 'run-warn'),
+    findLeftovers: async () => [], teardownPauseMs: 10 }).promise;
+  assert.equal(summary.ok, false);
+  const r = summary.results[0];
+  assert.equal(r.attempts.length, 2);
+  const last = r.attempts[1];
+  assert.equal(last.code, 0);
+  assert.equal(last.warnings.length, 7);
+  assert.equal(r.warnings.length, 7);
+  assert.match(last.tail, /\[冒烟调度\] 日志里有告警\/乱码：共 7 条，前 5 条/);
+  assert.equal(last.tail.split('\n').filter(l => l.includes('[invalid-permission-rule]')).length, 5);
+  assert.match(describe(summary), /日志里有 7 条告警\/乱码/);
+  // 失败路径的隔离数据留着排查
+  assert.equal(fs.existsSync(path.join(last.tmp, 'hub', 'logs', 'serve.log')), true);
+  cleanup(summary);
+});
+
+test('告警扫描依赖注入：首次命中、重跑干净算重跑通过；扫到的是 log、out、tmp 三处且 tmp 仍在；扫描抛错不拦车', async () => {
+  const entry = fixture();
+  const seen = [];
+  let n = 0;
+  const scanWarnings = paths => { seen.push(paths.map(p => fs.existsSync(p))); return ++n === 1 ? ['[x][garbled] 锟斤拷'] : []; };
+  const paths = [{ id: 'pass', name: '直接通过', script: 'tests/pass.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: 30000 }];
+  const s1 = await runSmoke({ entry, paths, dir: path.join(entry, 'run-di'), findLeftovers: async () => [], teardownPauseMs: 10, scanWarnings }).promise;
+  assert.equal(s1.ok, true);
+  assert.equal(s1.results[0].flaky, true);
+  assert.deepEqual(s1.results[0].attempts[0].warnings, ['[x][garbled] 锟斤拷']);
+  assert.deepEqual(s1.results[0].warnings, []);
+  assert.deepEqual(seen, [[true, true, true], [true, true, true]]);
+  cleanup(s1);
+  const s2 = await runSmoke({ entry, paths, dir: path.join(entry, 'run-di-err'), findLeftovers: async () => [], teardownPauseMs: 10,
+    scanWarnings: () => { throw new Error('读不了'); } }).promise;
+  assert.equal(s2.ok, true);
+  assert.match(s2.results[0].attempts[0].tail, /告警扫描没做成（读不了）/);
+  cleanup(s2);
+});

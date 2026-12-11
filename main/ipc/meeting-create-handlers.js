@@ -342,6 +342,14 @@ function createMeetingSubAdder(deps) {
         logger.warn(`[meeting-sub] 工作目录 ${meeting.workspace} 不存在，本次退到 ${resolved.dir} 起会话（只读定位）`);
       }
     }
+    // 「用户明确选的群目录」只认建群时带下来的标记，且成员真就起在这个目录：
+    //   Hub 自己建的草稿目录、默认工作根、退到的上级目录、用户目录都不算（负责人 #1730；core/kimi-acp-profile.js groupMemberTrustEnv）。
+    if (sessionOpts.groupWorkspaceExplicit === true) {
+      const same = meeting && meeting.workspace && sessionOpts.cwd
+        && path.resolve(String(sessionOpts.cwd)).toLowerCase() === path.resolve(String(meeting.workspace)).toLowerCase()
+        && fs.existsSync(String(sessionOpts.cwd));
+      if (!same) delete sessionOpts.groupWorkspaceExplicit;
+    } else delete sessionOpts.groupWorkspaceExplicit;
     if (!sessionOpts.cwd) {
       let workspaceDir = null;
       if (isIsolatedHub()) {
@@ -479,6 +487,11 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const orchestration = safe.orchestration && safe.orchestration.enabled === true ? safe.orchestration : null;
     const orchestrationService = orchestration && typeof deps.getOrchestrationService === 'function' ? deps.getOrchestrationService() : null;
     if (orchestration && !orchestrationService) throw new Error('AI 编排服务尚未就绪，请稍后再建群');
+    // 负责人（成员 1）只能是挂得上编排工具的种类，否则建出来的负责人没有任何编排工具（审查 P1-3）。
+    const leadKind = String((Array.isArray(devSlots) && devSlots[0] && devSlots[0].kind) || '').replace(/-resume$/, '');
+    if (orchestration && leadKind && !require('../orchestration/service').MEMBER_KINDS.includes(leadKind)) {
+      throw new Error('负责人（成员 1）要选 Claude Code、Codex 或 CodeAgent：别的种类挂不上编排工具，当不了负责人');
+    }
     if (orchestration) {
       safe.orchestration = { enabled: true, settings: orchestration.settings || {} };
       safe.serialWorkflow = null;
@@ -490,6 +503,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const hasCustomTitle = typeof safe.title === 'string' && safe.title.trim().length > 0;
     safe.autoTitlePending = !hasCustomTitle;
     safe.userRenamed = hasCustomTitle;
+    // 用户建群时自己选了工作目录（没选就由 Hub 建草稿目录或用默认工作根）：群里的 Kimi 可以预先信任它。
+    const workspaceChosen = typeof safe.workspace === 'string' && safe.workspace.trim() !== '';
     if (workspaceService) {
       const workspaceMeta = {
         label: hasCustomTitle ? safe.title.trim() : '未命名群聊',
@@ -526,7 +541,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
           const added = await addMeetingSubInternal(
             meeting.id,
             slot.kind,
-            { ...sessionOptionsForMeetingSlot(slot, safe.workspace), memberId: slot.memberId, ...(orchestratorOpts || {}) },
+            { ...sessionOptionsForMeetingSlot(slot, safe.workspace), memberId: slot.memberId, ...(orchestratorOpts || {}),
+              ...(workspaceChosen ? { groupWorkspaceExplicit: true } : {}) },
           );
           if (added?.session) {
             successfulSlots.push({ ...slot, index: successfulSlots.length, model: added.session.fixedModel || slot.model });

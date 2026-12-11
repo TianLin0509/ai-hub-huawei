@@ -92,13 +92,18 @@ class WelinkArchive {
   archiveDay(at) { return D.dayKey(at - START_MINUTE * 60000); }
   enabled() { return this.a.settings?.().archive !== false; }
 
+  // 自动补档的时段：工作日 23:10 到次日 7:30，周末全天。
+  inWindow(now = this.now()) {
+    const p = D.dateParts(now), minute = p.hour * 60 + p.minute;
+    const weekend = [0, 6].includes(new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay());
+    return minute >= START_MINUTE || minute < 7 * 60 + 30 || weekend;
+  }
   // 定时器每分钟调一次：到点、没跑过、上次失败已过 30 分钟，才在后台起跑；工作日白天不自动跑，免得和快照抢 WeLink 额度。
   maybeRun() {
     if (this.job || !this.enabled()) return false;
     const owner = this.owner(); if (!owner) return false;
-    const now = this.now(), p = D.dateParts(now), minute = p.hour * 60 + p.minute;
-    const weekend = [0, 6].includes(new Date(Date.UTC(p.year, p.month - 1, p.day)).getUTCDay());
-    if (!(minute >= START_MINUTE || minute < 7 * 60 + 30 || weekend)) return false;
+    const now = this.now();
+    if (!this.inWindow(now)) return false;
     let idx; try { idx = this.loadIndex(owner); } catch { return false; }
     if (idx.lastDay === this.archiveDay(now) || now - (idx.lastAttemptAt || 0) < RETRY_MS) return false;
     void this.start({ trigger: 'timer' }).catch(() => {});

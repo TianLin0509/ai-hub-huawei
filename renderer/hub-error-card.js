@@ -433,11 +433,17 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
   const settled = text => { say(text); button.disabled = true; };
   // 按钮下方挂进度条；进行中每秒刷新「已用 X 秒」。
   const progressHost = () => { const host = doc.createElement('div'); host.className = 'hub-error-dlp'; button.insertAdjacentElement('afterend', host); return host; };
+  // 重试前先清掉上一次的失败原因和还没收起的进度条（复审 P1-2：进度条插在按钮后面，旧原因找不到、一次次叠起来）。
+  const clearInstallLeftovers = () => {
+    installNote(button, '');
+    for (const old of Array.from(button.parentElement?.querySelectorAll?.('.hub-error-dlp') || [])) old.remove();
+  };
   button.disabled = true;
   try {
     // 默认装 Hub 自管的运行环境（不改全局 npm）；「装到我的全局 npm」才按界面包要求配套装进用户自己的目录（2026-11-17）。
     if (act === 'known:dsh-repair' || act === 'known:dsh-repair-global') {
       const toGlobal = act === 'known:dsh-repair-global';
+      clearInstallLeftovers();
       say(toGlobal ? '正在装进全局 npm…' : '正在安装（约 1 分钟）…');
       // r59：按钮下方挂统一进度条（Hub 自管安装走组件下载，有进度/速度/来源）。
       // 装进全局 npm 拿不到字节数，进度条显示 npm 当前在做哪一步和「已用 X 秒」（2026-12-02）。
@@ -445,21 +451,34 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       const unmount = require('./download-progress-view').mount(host, 'cli:dsh', { title: toGlobal ? '用 npm 装 DSH 到全局' : '安装 DSH 运行环境', ipcRenderer });
       let result;
       try { result = await ipcRenderer.invoke('cli-tools:install', toGlobal ? { id: 'dsh', repair: true, target: 'user-global' } : { id: 'dsh' }); }
+      catch (error) { result = { ok: false, error: error && error.message ? error.message : String(error) }; }
       finally { setTimeout(() => { unmount(); host.remove(); }, 6500); }
-      if (!result?.ok) throw new Error(result?.error || 'DSH 安装没有成功');
-      return settled('已装好，请重新新建会话');
+      if (!result?.ok) return installFailed(button, result);
+      installNote(button, '');
+      return settled(await reopenAfterInstall(button, { doc, win, ipcRenderer }) || '已装好，请重新新建会话');
     }
-    // 找不到 Claude Code / Codex（core/known-issues.js cli-missing）：装一份 Hub 自管的，不动用户已有的安装。
-    if (/^known:cli-install:(claude|codex)$/.test(act)) {
+    // 找不到 Claude Code / Codex（core/known-issues.js cli-missing）、千问 / Kimi 缺依赖（harness-missing）：装一份 Hub 自管的，不动用户已有的安装。
+    if (/^known:cli-install:(claude|codex|qwen|kimi)$/.test(act)) {
       const id = act.split(':')[2];
+      const name = { claude: 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', kimi: 'Kimi Code' }[id];
+      clearInstallLeftovers();
       say('正在安装（约 1 分钟）…');
       const host = progressHost();
-      const unmount = require('./download-progress-view').mount(host, 'cli:' + id, { title: id === 'claude' ? '安装 Claude Code' : '安装 Codex', ipcRenderer });
+      const unmount = require('./download-progress-view').mount(host, 'cli:' + id, { title: '安装 ' + name, ipcRenderer });
       let result;
       try { result = await ipcRenderer.invoke('cli-tools:install', { id }); }
+      catch (error) { result = { ok: false, error: error && error.message ? error.message : String(error) }; }
       finally { setTimeout(() => { unmount(); host.remove(); }, 6500); }
-      if (!result?.ok) throw new Error(result?.error || '安装没有成功');
-      return settled('已装好，请在会话上点「重启」');
+      if (!result?.ok) return installFailed(button, result);
+      installNote(button, '');
+      // 启动中心、建群面板里的安装状态跟着刷新（装好后「未安装」那一栏自动挪走）。
+      if (id === 'qwen' || id === 'kimi') { try { await win?.WorkspaceController?.loadModelCatalog?.(id); } catch { /* 刷新不了只是那边晚点更新 */ } }
+      return settled(await reopenAfterInstall(button, { doc, win, ipcRenderer }) || '已装好，请重新创建会话或在会话上点「重启」');
+    }
+    if (act === 'known:open-acp-settings') {
+      closeOverlays();
+      require('./acp-settings').openAcpSettings({ document: doc, invoke: (...args) => ipcRenderer.invoke(...args) });
+      return done(label, 0);
     }
     // 重启会话 / 换模型（core/error-humanize.js cli-exited、model-missing）：作用在报错所在的会话——
     // 卡片在会话里就用那个会话，轻提示没有归属时用正在看的那个会话的输入框。
@@ -537,7 +556,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       const claimUi = require('./api-gateway-claim');
       button.parentElement?.querySelector?.('.hub-free-model-fail')?.remove();
       let r;
-      // data-free-prefer="dsh"（CodeAgent 会话无权限的入口）：外壳按 C5 拍板 DSH 优先，不写死装 Claude Code。
+      // data-free-prefer="dsh"（CodeAgent 会话无权限的入口）：外壳按免费线推荐外壳（launch-free-shell-hint.js FREE_LINE_PREFERRED）选，不写死。
       freeModelRun = free.useFreeModel({ ipcRenderer, where, claimAvailable: claimUi.claimAvailable(), onStep: say, preferDsh: button.dataset.freePrefer === 'dsh' });
       try { r = await freeModelRun; } finally { freeModelRun = null; }
       if (!r.ok) {
@@ -561,7 +580,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
         return settled(next.reason);
       }
       // 启动中心里接着创建（用户本来就是点了「创建会话」才看到这张卡）；重开启动中心会清掉这张卡，结论用小提示给出。
-      const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor });
+      const next = await free.continueInLaunch({ doc, controller: win?.WorkspaceController, wait: waitFor, ...(r.kind ? { kind: r.kind } : {}) });
       toast(next.reason);
       return settled(next.reason);
     }
@@ -665,6 +684,57 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
   }
 }
 
+// 一键安装的结论写在按钮旁边一行常驻文字里（按钮本身变「重试」），不会过几秒被盖掉（审查 P1-1）。
+// 按钮旁可能先插着进度条，旧原因不一定紧挨按钮：在同一父容器里找，只留一条（复审 P1-2）。
+function installNote(button, text) {
+  const notes = Array.from(button.parentElement?.querySelectorAll?.('.hub-known-status') || []);
+  let note = notes.shift() || null;
+  for (const extra of notes) extra.remove();
+  if (!text) { note?.remove(); return null; }
+  if (!note) {
+    note = button.ownerDocument.createElement('span');
+    note.className = 'hub-known-status';
+    note.setAttribute('role', 'status');
+    button.insertAdjacentElement('afterend', note);
+  }
+  note.textContent = text;
+  return note;
+}
+function installFailed(button, result) {
+  installNote(button, result?.cancelled ? '已取消安装，可点「重试」继续' : '没装成：' + installFailureText(result?.error));
+  if (button.isConnected) { button.textContent = '重试'; button.disabled = false; }
+}
+// 装好后接着把刚才失败的那一步做完（审查 P1-1「装好自动重开」）：建群弹窗点「重试开群」、新建会话页点「创建会话」、
+// 会话里的报错就地重启这个会话。认不出在哪儿时返回 null，按钮上写下一步该点什么。
+async function reopenAfterInstall(button, { doc, win, ipcRenderer }) {
+  if (!button.isConnected) return null;
+  if (button.closest?.('.mcm-error')) {
+    const create = doc.querySelector('.mcm-create');
+    if (create && !create.disabled) { create.click(); return '已装好，正在重试开群'; }
+  }
+  if (button.closest?.('#new-session-error')) {
+    const submit = doc.getElementById('new-session-submit');
+    if (submit && !submit.disabled) { submit.click(); return '已装好，正在重新创建会话'; }
+  }
+  // 群里「+ 成员」加 Kimi / 千问失败的横幅：装好后请用户重新点一次（加成员要重新选种类，不替用户点）。
+  if (button.closest?.('.mr-gc-soft-alert-msg')) return '已装好，请重新点「+ 成员」';
+  const sessionId = errorSessionId(button);
+  if (sessionId) {
+    const r = typeof win?.__hubRestartSessionInPlace === 'function' ? await win.__hubRestartSessionInPlace(sessionId) : await ipcRenderer.invoke('restart-session', sessionId);
+    if (!r || r.ok !== false) return '已装好，已重启这个会话';
+  }
+  return null;
+}
+
+// 一键安装失败的原因：网络类报错说成「连不上公司内源」，其余截短原话（不把整段 npm 日志甩给用户）。
+function installFailureText(error) {
+  const text = String(error || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '原因不明，请点「重试」';
+  if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|getaddrinfo|network|socket hang up|timed? ?out|超时|连不上|无法连接/i.test(text)) return '连不上公司内源，请检查网络或代理后点「重试」';
+  if (/ENOSPC|空间不足|disk full/i.test(text)) return '磁盘空间不够，清出一些空间后点「重试」';
+  return text.length > 120 ? text.slice(0, 120) + '…' : text;
+}
+
 // ---- 安装：全局接口 + 点击委托 ----
 function askHubQuestion(ctx = {}) {
   return require('./help-ask-ui').errorQuestion({ ...ctx, areaLabel: ctx.area ? areaLabel(ctx.area) : '' });
@@ -754,4 +824,4 @@ function install({ document: doc, window: win, ipcRenderer, sessionKind = null }
   return assist;
 }
 
-module.exports = { html, assistHtml, knownHtml, noticeAssist, createHubAssist, askHubQuestion, buildPrompt, troubleshootManualPath, CONCLUSION_FORMAT, showErrorToast, install, areaLabel, AREA_LABELS, runKnownAction };
+module.exports = { html, assistHtml, knownHtml, noticeAssist, createHubAssist, askHubQuestion, buildPrompt, troubleshootManualPath, CONCLUSION_FORMAT, showErrorToast, install, areaLabel, AREA_LABELS, runKnownAction, installFailureText, reopenAfterInstall };

@@ -13,7 +13,7 @@ const { isNativeSession, nativeTurnHasEnded } = require('../../core/codex-native
 const { isClaudeFamily, isCodeAgentKind } = require('../../core/ai-kinds.js');
 const { nativeUnknownOutcome } = require('../../core/native-groupchat-outcome');
 const { createGroupChatProviderAdapter } = require('../../core/groupchat-provider-adapter');
-const { isAcpCard, isNativeClaude, isNativeMember, usesRoomQueue, activeUnknownCardTurn, ANSWER_RULE } = require('../../core/groupchat-native-member');
+const { isAcpCard, isNativeClaude, isNativeMember, serialTerminalMember, usesRoomQueue, activeUnknownCardTurn, ANSWER_RULE } = require('../../core/groupchat-native-member');
 const {
   ATTEMPT_AWAITING_BINDING,
   ATTEMPT_AWAITING_FINAL_TEXT,
@@ -1496,7 +1496,16 @@ function createGroupChatDispatcher(deps) {
         };
         watcher.interruptsNativeTurn = true;
       } else {
-        watcher.interrupt = (_text, _reason, { signal = true } = {}) => {
+        const settleNow = watcher.interrupt;
+        watcher.interrupt = (text, reason, details = {}) => {
+          const { signal = true } = details;
+          // 终端里的 CLI 会话（千问、DSH 等）：「强制结束」、第二次点停止（不再发信号）、或 CLI 已不在跑这一轮（发停止也不会有回音）时，
+          // 按已有内容当场结算，不留在「思考中」（审查 P0-3 同源：原来只发停止信号、等 CLI 自己报结束）。
+          if (native.isCliProvider && (!signal || reason === 'force_settle' || !['running', 'waiting'].includes(native.runtime?.state))) {
+            if (signal) native.interrupt()?.catch?.(error=>warn('[provider-cli] group interrupt failed:',error.message));
+            settleNow(text, reason);
+            return signal;
+          }
           if (signal) native.interrupt().catch(error=>warn('[codex-native] group interrupt failed:',error.message));
           return signal;
         };
@@ -1714,11 +1723,39 @@ function createGroupChatDispatcher(deps) {
     }
     const sentTargets = [];
     const sendFailures = [];
+    // 每位成员发出后立刻开始收回答（复审二 P1-1）：忙着的 Kimi / 千问自己排队，不推迟快成员的监听、不丢它的回答。
+    const watches = [];
+    const watchInternal = t => waitTurnComplete(t.sid, t.label, {
+      meetingId,
+      mode: 'internal',
+      turnNum: 0,
+      kind: t.kind,
+      prompt: t.prompt,
+      promptSubmitSinceTs: t.promptSubmitSinceTs,
+      promptSubmittedAt: t.promptSubmittedAt,
+      runId,
+      attemptId: t.attemptId,
+      attempt: t.attempt,
+      providerTurnId: t.providerTurnId,
+      submissionAcknowledged: t.submissionAcknowledged,
+      sendStuck: t.sendStuck,
+      screenAnchor: t.screenAnchor,
+      disableHardTimeout: !(Number(turnTimeoutMs) > 0),
+      hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
+      silent: true,
+      allowActiveExtend: false,
+    });
     await Promise.all(targets.map(async (t) => {
+      let kimiMark = null;
       try {
+        // Kimi、千问上一轮还没答完：只有这一位等它答完再发（复审 P1-1，开发群 / 小队 / 编排群同样受保护）。
+        if (serialMemberBusy(t.sid, t.kind)) await waitSerialMemberIdle(t.sid, t.kind, () => !shouldSubmit(), turnTimeoutMs);
         const sendStartedAt = Date.now();
         t.screenAnchor = screenAnchorFor(t.sid);
-        if (t.attemptId) _orch.updateAttempt(t.attemptId, { status: 'submitting', dispatchAt: sendStartedAt }, 'attempt_submitting');
+        const staleKimiTurn = /^kimi(?:-resume)?$/.test(String(t.kind || '')) ? transcriptTap?.kimiCurrentTurnId?.(t.sid) : null;
+        if (t.attemptId) _orch.updateAttempt(t.attemptId, { status: 'submitting', dispatchAt: sendStartedAt,
+          ...(staleKimiTurn ? { staleProviderTurnIds: [String(staleKimiTurn)] } : {}) }, 'attempt_submitting');
+        kimiMark = markKimiSending(t);
         const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
           clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId },
           shouldSubmit: () => shouldSubmit() && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
@@ -1737,9 +1774,12 @@ function createGroupChatDispatcher(deps) {
             attemptId: t.attemptId,
           });
           t.attempt = t.attemptId ? _orch.getAttempt(t.attemptId) : t.attempt;
+          if (sendResult.sendStatus === 'stuck') unmarkKimiSending(t, kimiMark);
           sentTargets.push(t);
+          watches.push(watchInternal(t));
         } else {
-          const failure = classifyProviderFailure({ reason: sendResult && sendResult.reason || 'cli_not_ready', force: true });
+          unmarkKimiSending(t, kimiMark);
+          const failure = classifyProviderFailure({ reason: sendResult && sendResult.reason || 'cli_not_ready', code: sendResult?.code, notSent: sendResult?.notSent === true, force: true });
           const result = projectNativeOutcome({
             sid: t.sid, label: t.label, status: 'errored', text: '',
             reason: failure.code, failure, runId, attemptId: t.attemptId,
@@ -1750,6 +1790,7 @@ function createGroupChatDispatcher(deps) {
           sendFailures.push(result);
         }
       } catch (e) {
+        unmarkKimiSending(t, kimiMark);
         const failure = classifyProviderFailure({ code:e?.code, uncertain:e?.uncertain, reason: e && e.message || 'send_exception', force: true });
         const result = projectNativeOutcome({
           sid: t.sid, label: t.label, status: 'errored', text: '',
@@ -1766,28 +1807,7 @@ function createGroupChatDispatcher(deps) {
       _orch.completeInternalRun(runId, sendFailures);
       return { status: 'completed', turnNum: null, results: sendFailures, meta: { dispatchMode: 'internal' } };
     }
-    const settled = await Promise.allSettled(sentTargets.map(t =>
-      waitTurnComplete(t.sid, t.label, {
-        meetingId,
-        mode: 'internal',
-        turnNum: 0,
-        kind: t.kind,
-        prompt: t.prompt,
-        promptSubmitSinceTs: t.promptSubmitSinceTs,
-        promptSubmittedAt: t.promptSubmittedAt,
-        runId,
-        attemptId: t.attemptId,
-        attempt: t.attempt,
-        providerTurnId: t.providerTurnId,
-        submissionAcknowledged: t.submissionAcknowledged,
-        sendStuck: t.sendStuck,
-        screenAnchor: t.screenAnchor,
-        disableHardTimeout: !(Number(turnTimeoutMs) > 0),
-        hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
-        silent: true,
-        allowActiveExtend: false,
-      })
-    ));
+    const settled = await Promise.allSettled(watches);
     const results = settled.map((s, i) => {
       // [查看本轮 prompt] 把该委员本幕实际收到的 prompt 带进 result，供 conductor→appendSpeeches 落进消息。
       const _srcPrompt = (sentTargets[i] && sentTargets[i].prompt) || '';
@@ -1872,6 +1892,8 @@ function createGroupChatDispatcher(deps) {
     if (!scope) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
     // 停止本轮：终端里按 ESC 往往不发收尾钩子，等你确认的记账清掉，免得下一轮误进「等你处理」（m15 P1-2）。
     if (!scope) for (const sid of meeting.subSessions || []) clearPtyWait(sid);
+    // Kimi 被停下时 wire 里不写回合结束：当场记成空闲，下一条不用等它（复审 P1-1 方案 A 的排队只等真在答的那一轮）。
+    if (!scope) for (const sid of meeting.subSessions || []) transcriptTap?.kimiMarkIdle?.(sid);
     let queueError = null;
     try {
       const orch = orchestratorFor(meetingId);
@@ -1930,7 +1952,7 @@ function createGroupChatDispatcher(deps) {
     const signaled = [...nativeSignaled, ...signalInterruptToPty(
       signalTargets.filter(sid => !nativeHandled.has(sid) && !otherActiveSids.has(sid)), { repeat: !scope })];
     // 按 attempt 精确停止（工作流 / 小队）：停下的成员同样清掉等你确认的记账（m15 #1131 P2-2）。
-    if (scope) for (const sid of stopped) clearPtyWait(sid);
+    if (scope) for (const sid of stopped) { clearPtyWait(sid); transcriptTap?.kimiMarkIdle?.(sid); }
     if (scope) return { ok: true, stopped: [...stopped], stoppedAttemptIds, signaled };
 
     // 有轮正卡在 sendToPty（watcher 还没建）时不要抢着收 idle：那一轮马上会在
@@ -2165,8 +2187,42 @@ function createGroupChatDispatcher(deps) {
     // 原生会话已关闭或连接已断时残留的 active 不算在跑（复核 f70cdd5b0 P0-3：停止超时断线后，单成员重发不再干等 30 分钟）。
     const native = sessionManager.getNativeSession?.(sid);
     const nativeActive = !!native?.active && !native.closed && native.runtime?.connection !== 'disconnected';
-    return !!(sessionManager.isAgentTurnActive?.(sid) || nativeActive
+    return !!(sessionManager.isAgentTurnActive?.(sid) || nativeActive || serialMemberBusy(sid)
       || matchingActiveWatchers(watcher => watcher.sid === sid).length);
+  }
+
+  // Kimi、千问终端成员上一轮还没答完（复审 P1-1 方案 A）：新消息只对这一位排队，其他成员照常立刻收到。
+  //   千问终端会话类：pending 或 runtime 在 running / waiting（它此时直接拒收新消息）；
+  //   Kimi：wire 记录里当前回合还没出最终回答（此时再发，晚到的上一轮回答会被本轮收走）。
+  // 会话还在（休眠时真实 SessionManager 的 getSession 取不到；退出、关闭、正在收起的也不算）。
+  function memberSessionAlive(sid) {
+    const session = sessionManager.getSession(sid);
+    return !!session && !['dormant', 'closed', 'exited', 'suspending'].includes(session.status);
+  }
+
+  function serialMemberBusy(sid, kind) {
+    const session = sessionManager.getSession(sid);
+    // 休眠（getSession 取不到）、退出或关闭的会话不会再答：不算忙，排队的这条立刻往下走，不干等 2 分钟（复审二 P1-2）。
+    if (!memberSessionAlive(sid)) return false;
+    if (!serialTerminalMember(session.kind ? session : { ...session, kind })) return false;
+    const native = sessionManager.getNativeSession?.(sid);
+    if (native && !native.closed && (native.pending || ['running', 'waiting'].includes(native.runtime?.state))) return true;
+    return !!transcriptTap?.kimiTurnBusy?.(sid, undefined, sessionManager.getGroupChatLastActivity?.(sid));
+  }
+
+  // Kimi：发出之前就记成「在答」，发不出去再撤销（复审二 P0-1：发出后到读到这一轮提问之间，连发也要排队）。
+  function markKimiSending(t) {
+    return /^kimi(?:-resume)?$/.test(String(t.kind || '')) ? (transcriptTap?.kimiMarkBusy?.(t.sid) ?? null) : null;
+  }
+  function unmarkKimiSending(t, mark) {
+    if (mark != null) transcriptTap?.kimiMarkIdle?.(t.sid, mark);
+  }
+
+  async function waitSerialMemberIdle(sid, kind, stopped, timeoutMs) {
+    const until = Date.now() + (Number(timeoutMs) > 0 ? Number(timeoutMs) : 30 * 60_000);
+    while (serialMemberBusy(sid, kind) && !stopped() && Date.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
   }
 
   async function runGroupChatTurn(meetingId, {
@@ -2650,22 +2706,27 @@ function createGroupChatDispatcher(deps) {
       };
       emitTurnTargets(targets);
       const sendFailures = [];
-      await Promise.all(targets.map(async (t) => {
+      const sendTarget = async (t) => {
+        let kimiMark = null;
         try {
           if (t.recordError) throw t.recordError;
           const sendStartedAt = Date.now();
           t.screenAnchor = screenAnchorFor(t.sid);
           if (t.attemptId) {
+            // Kimi：派发前它记录里最近的一轮（可能还在跑、或刚被停下）记成「旧轮」，那一轮晚到的结束事件不算本轮（审查 P0-1）。
+            const staleKimiTurn = /^kimi(?:-resume)?$/.test(String(t.kind || '')) ? transcriptTap?.kimiCurrentTurnId?.(t.sid) : null;
             const submitting = orch.updateAttempt(t.attemptId, {
               status: 'submitting',
               dispatchAt: sendStartedAt,
+              ...(staleKimiTurn ? { staleProviderTurnIds: [String(staleKimiTurn)] } : {}),
             }, 'attempt_submitting');
             t.attempt = submitting;
             if (!silent) publishAttempt(meetingId, orch, submitting);
           }
           clearPtyWait(t.sid);
           let sendSettled = false;
-          const sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
+          kimiMark = markKimiSending(t);
+          let sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
             ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
               memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun } } : {}),
@@ -2698,10 +2759,15 @@ function createGroupChatDispatcher(deps) {
               emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
             } catch (error) { warn('[groupchat] resume-replaced note failed:', error && error.message); }
           }
-          if (_memberRetry?.recovered) return;
+          if (_memberRetry?.recovered) { unmarkKimiSending(t, kimiMark); return; }
           t.prompt = orch.getActivePrompt(turnNum, t.sid)?.prompt || t.prompt;
+          // 发送期间成员休眠 / 关闭了：终端空写只会得到 stuck，按「没发出、恢复后重发」结算，不挂一个永远等不到回答的监视器（复审三 P1-2）。
+          if (sendResult?.ok && sendResult.sendStatus === 'stuck' && !memberSessionAlive(t.sid)) {
+            sendResult = { ok: false, notSent: true, reason: 'card-fallback-member-suspended', memberSuspended: true };
+          }
           const ok = sendResult && sendResult.ok;
           const sendStatus = sendResult && sendResult.sendStatus;
+          if (!ok || sendStatus === 'stuck') unmarkKimiSending(t, kimiMark);
           const isAcp = isAcpCard(sessionManager.getSession(t.sid));
           const providerTurnId = (!isAcp || sendResult?.clientSubmissionId === t.attemptId)
             ? sendResult?.acknowledgementTurnId || sendResult?.turnId || null : null;
@@ -2797,16 +2863,16 @@ function createGroupChatDispatcher(deps) {
               label: t.label,
               status: stoppedBeforeSend ? 'interrupted' : 'errored',
               text: '',
-              reason: stoppedBeforeSend ? 'stopped_before_send' : sendReason,
+              reason: stoppedBeforeSend ? 'stopped_before_send' : (sendResult?.memberSuspended ? DORMANT_NOT_WOKEN_TEXT : sendReason),
               deliveredIdx: t.deliveredIdx,
               deliveredSeq: t.deliveredSeq,
               // 明确未送达保留游标；未知提交交给核对关卡，不能自动补发。
               promptDelivered: false, unconfirmed: sendResult?.unconfirmed === true,
               runId,
               attemptId: t.attemptId,
-              ...(stoppedBeforeSend ? {} : { failure: classifyProviderFailure({
+              ...(stoppedBeforeSend ? {} : { failure: { ...classifyProviderFailure({
                 reason: sendReason, code: sendResult?.code, notSent: sendResult?.notSent === true, force: true,
-              }) }),
+              }), ...(sendResult?.memberSuspended ? { detail: DORMANT_NOT_WOKEN_TEXT, action: 'resume_then_retry' } : {}) } }),
               sourcePrompt: t.prompt,
             }, t);
             sendFailedTargets.add(t);
@@ -2818,6 +2884,7 @@ function createGroupChatDispatcher(deps) {
             if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           }
         } catch (e) {
+          unmarkKimiSending(t, kimiMark);
           if (_memberRetry?.recovered) return;
           // 用户点了停止、这一条在投出去之前被取消（真机 S5：成员冷启动时停止）：按「已停止（这条没发出）」结算，不当成出错。
           // 成员卡片上点停止取消了这次启动（startCancelled，main 的「启动中可停止」）：同样是用户停的、成员没收到，和整房停止一套结算。
@@ -2849,7 +2916,40 @@ function createGroupChatDispatcher(deps) {
           if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...failed });
           warn(`[groupchat] turn ${turnNum} sendToPty threw for ${t.kind}(${t.sid.slice(0,8)}):`, e && e.message);
         }
-      }));
+      };
+      // Kimi、千问上一轮还没答完：只有这一位等它答完再发（方案 A）；其他成员不等它，发出即开始收回答（startWatch）。
+      // 排队期间用户又发了新一条：旧的这条不再发给它，按「被新消息替换」结算，免得旧一轮把下一轮拖住。
+      const replacedByNewer = () => !silent && _dispatchSeq != null && meetingDispatchSeq.get(interruptKey) !== _dispatchSeq;
+      const sendWhenIdle = async (t) => {
+        await waitSerialMemberIdle(t.sid, t.kind, () => interruptedSinceStart() || replacedByNewer() || (!!shouldDispatch && !shouldDispatch()), turnTimeoutMs);
+        if (!interruptedSinceStart() && replacedByNewer()) {
+          const replaced = projectNativeOutcome({ sid: t.sid, label: t.label, status: 'superseded', text: '', reason: 'superseded_before_send',
+            deliveredIdx: t.deliveredIdx, deliveredSeq: t.deliveredSeq, promptDelivered: false, runId, attemptId: t.attemptId, sourcePrompt: t.prompt }, t);
+          sendFailedTargets.add(t);
+          sendFailures.push(replaced);
+          if (t.attemptId) orch.settleAttempt(t.attemptId, replaced);
+          persistImmediateOutcome(replaced);
+          reservations.get(t.sid)?.release();
+          if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
+          return;
+        }
+        // 排队期间它休眠 / 关闭了：不往已经不在的终端里写（真机会空写成 stuck、整轮挂在思考中），当场按「没发出」结算（复审三 P1-2）。
+        if (!memberSessionAlive(t.sid)) {
+          const gone = projectNativeOutcome({ sid: t.sid, label: t.label, status: 'errored', text: '', reason: DORMANT_NOT_WOKEN_TEXT,
+            deliveredIdx: t.deliveredIdx, deliveredSeq: t.deliveredSeq, promptDelivered: false, dormantNotWoken: true, runId, attemptId: t.attemptId, sourcePrompt: t.prompt,
+            failure: { ...classifyProviderFailure({ reason: 'card-fallback-member-suspended', notSent: true, force: true }), detail: DORMANT_NOT_WOKEN_TEXT, action: 'resume_then_retry' } }, t);
+          sendFailedTargets.add(t);
+          sendFailures.push(gone);
+          if (t.attemptId) orch.settleAttempt(t.attemptId, gone);
+          persistImmediateOutcome(gone);
+          reservations.get(t.sid)?.release();
+          if (t.attemptId && !silent) publishAttempt(meetingId, orch, orch.getAttempt(t.attemptId));
+          if (!silent) emitGroupChat('groupchat-partial-update', { meetingId, turnNum, runId, attemptId: t.attemptId, mode: 'group', ...gone });
+          return;
+        }
+        await sendTarget(t);
+      };
+      await Promise.all(targets.map(t => (serialMemberBusy(t.sid, t.kind) ? sendWhenIdle(t) : sendTarget(t))));
 
       if (_memberRetry?.recovered) return;
       if (sentTargets.length === 0) {

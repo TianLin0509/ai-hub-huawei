@@ -219,8 +219,9 @@ const VIEW_NAMES = { dsh: 'DSH 会话', codex: 'Codex 会话', codeagent: 'CodeA
 
 // info：{ productName, edition, version, electron, platform, runtime, mcpDiagnostics }；ctx：{ kind, view }。
 // 返回 { text, chars, items, leaks }；leaks 为自查后仍残留的类别（正常为空，残留行已整行去掉）。
+// devMetrics：本会话开发者指标（core/session-health.js devMetricsText），已是多行「- …」；这里再走同一套 scrub + leakCheck。
 function slimFeedback({ info = {}, description = '', contact = '', logsDir, dataDir = logsDir ? path.dirname(logsDir) : '', scenes = [], ctx = {}, wantGroup = false,
-  now = Date.now(), maxChars = MAX_CHARS, fsModule = fs, redactOpts } = {}) {
+  devMetrics = '', now = Date.now(), maxChars = MAX_CHARS, fsModule = fs, redactOpts } = {}) {
   const { user, diag } = splitDescription(description);
   let desc = user || '（未填写）';
   if (desc.length > MAX_DESC_CHARS) desc = desc.slice(0, MAX_DESC_CHARS) + '…（后面较长，已截断）';
@@ -265,6 +266,13 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
   items.push({ name: '近期关键错误', detail: errLines.length ? `最近 3 天 ${errLines.length} 类（同类合并计数，每条截短）` : '最近 3 天没有报错' });
   const cli = cliSummary(diag);
   if (cli.length) items.push({ name: '本机 CLI 识别结论', detail: `${cli.length} 个 CLI，每个一行` });
+  // 主进程再脱敏一遍（防渲染端绕过）：凭据、工号、内网地址与路径（core/session-health.js scrubSecrets）。
+  // 脱敏模块不可用时宁可不附报错行，只留数字类指标。
+  let devScrub = null;
+  try { devScrub = require('./session-health').scrubSecrets; } catch { devScrub = null; }
+  const dev = String(devMetrics || '').split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith('- ')).slice(0, 12)
+    .filter(l => devScrub || !/报错/.test(l)).map(l => (devScrub ? devScrub(l) : l).slice(0, 260));
+  if (dev.length) items.push({ name: '本会话开发者指标', detail: '轮数与失败、用时、缓存读写与命中率、按模型调用、最近错误摘要（只给维护人）' });
 
   const section = (title, rows) => rows.length ? [`## ${title}`, ...rows, ''] : [];
   const build = (errs, cliRows) => [
@@ -274,12 +282,14 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
     ...section('当时的状态', state),
     ...section(`近期关键错误（${errs.length ? `${errs.length} 类，和这次问题相关的在前` : '最近 3 天没筛到'}）`, errs.length ? errs : ['- 无']),
     ...section('本机 CLI 识别', cliRows),
+    ...section('本会话开发者指标（维护用）', devRows),
   ].join('\n').trim() + '\n';
-  // 超长时先少带报错行，再去掉 CLI 结论；描述始终保留。
-  let errs = errLines.slice(), cliRows = cli.slice();
+  // 超长时先少带报错行，再去掉 CLI 结论，再少带开发者指标；描述始终保留。
+  let errs = errLines.slice(), cliRows = cli.slice(), devRows = dev.slice();
   let text = scrub(build(errs, cliRows), redactOpts);
   while (text.length > maxChars && errs.length > 3) { errs.pop(); text = scrub(build(errs, cliRows), redactOpts); }
   while (text.length > maxChars && cliRows.length) { cliRows.pop(); text = scrub(build(errs, cliRows), redactOpts); }
+  while (text.length > maxChars && devRows.length) { devRows.pop(); text = scrub(build(errs, cliRows), redactOpts); }
   // 自查：残留敏感片段的行整行去掉。
   const leaks = leakCheck(text, redactOpts || {});
   if (leaks.length) text = text.split('\n').filter(l => !leakCheck(l, redactOpts || {}).length).join('\n');

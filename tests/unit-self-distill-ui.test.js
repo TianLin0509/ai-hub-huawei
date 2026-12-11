@@ -225,12 +225,13 @@ test('审查修复：画像 note 常驻页头；后端缺失（backendOk:false�
   assert.match(h.html(), /还没选蒸馏用的模型。<button class="avx-btn s p" data-av="sd-backend"/);
 });
 
-test('审查修复：status.reason（如没登录）就地写原因、给扫码和重新检查，不给「一键继续」；有画像时「重新蒸馏」不可点', async () => {
+test('审查修复：status.reason（如没登录）就地写状态、给「去登录」和重新检查，不给「一键继续」；有画像时「重新蒸馏」不可点', async () => {
   const reason = '还没确认 WeLink 登录：先在「助理」页完成登录和取数';
   const h = harness({ archiveReady: false, reason });
   h.page.open(); await settle(); await h.click({ av: 'self-open' });
   assert.ok(h.html().includes(reason));
-  assert.match(h.html(), /data-av="scan">就地扫码登录/);
+  assert.match(h.html(), /WeLink 要登录/);
+  assert.match(h.html(), /data-av="scan">去登录/);
   assert.doesNotMatch(h.html(), /一键继续|开始蒸馏/);
   const n = h.of('self-distill:status').length;
   await h.click({ av: 'sd-reload' });
@@ -282,11 +283,11 @@ test('0 条：原因条带「立即取数并重试」「扩大到近 100 天」�
   assert.equal(h.of('self-distill:backfill').length, 1);
 });
 
-test('0 条且登录失效：按钮是就地扫码登录', async () => {
+test('0 条且登录失效：按钮统一为「去登录」', async () => {
   const h = harness();
   h.page.open(); await settle(); await h.click({ av: 'self-open' });
   await h.emit('self-distill:progress', { step: 'empty', code: 'login', text: 'WeLink 登录已失效', actions: [{ op: 'scan', label: '重新登录 WeLink' }, { op: 'sd-fetch', label: '已登录，重新取数' }] });
-  assert.match(h.html(), /data-av="scan"[^>]*>重新登录 WeLink</);
+  assert.match(h.html(), /data-av="scan"[^>]*>去登录</);
   assert.match(h.html(), /data-av="sd-fetch"[^>]*>已登录，重新取数</);
 });
 
@@ -319,33 +320,23 @@ test('自动回复：默认关；风险弹层不勾不能确认；勾了才带 a
   assert.match(h.html(), /已关闭（默认）/);
 });
 
-// 2026-12-04 同事反馈「点扫码后界面闪一下就没，没有二维码」「手动 welink-cli auth login 才恢复」：
-// 登录命令说已登录时先核对；Hub 仍确认不了就留在弹层说清，并给「清除旧登录并重新扫码」（先退出旧登录再出码）。
-test('扫码：命令行说已登录但 Hub 仍确认不了，弹层不再闪退，给「清除旧登录并重新扫码」并带 clean 重开', async () => {
-  const notOk = { ok: true, available: false, reason: '未能确认 WeLink 登录', preflight: { welink: { ok: false, state: 'offline', detail: '自动续期没成功' } } };
-  const logins = [];
-  const h = harness({ handlers: {
-    'company-assistant:login': p => { logins.push(p); return { ok: true, flow: p && p.clean ? { state: 'waiting', qr: { kind: 'data', value: 'data:image/png;base64,AAAA' } } : { state: 'ok' } }; },
-    'avatar:recheck': () => notOk,
-    'company-assistant:status': () => ({ ok: true, loginFlow: { state: 'waiting', qr: { kind: 'data', value: 'data:image/png;base64,AAAA' } } }),
-  } });
-  h.page.open(); await settle();
-  await h.click({ av: 'scan' });
-  assert.match(h.html(), /扫码登录 WeLink/, '弹层还在，没有闪退');
-  assert.match(h.html(), /WeLink 命令行说已经登录，但 Hub 还是确认不了你的登录（多半是这台电脑上的旧登录已失效：自动续期没成功）/);
-  assert.match(h.html(), /data-av="scan-clean"[^>]*>清除旧登录并重新扫码</);
-  await h.click({ av: 'scan-clean' });
-  assert.deepEqual(logins.pop(), { clean: true });
-  assert.match(h.html(), /alt="WeLink 登录二维码"/, '清除后出了二维码');
-});
-
-test('扫码：命令行说已登录且 Hub 核对通过，弹层关闭并提示已接上', async () => {
-  const ok = { ok: true, available: true, login: { ok: true }, paused: false, avatars: [mkAv('av1', '甲')], items: [], backends: { rows: [] }, preflight: { welink: { ok: true, state: 'online' } } };
-  const h = harness({ handlers: { 'company-assistant:login': () => ({ ok: true, flow: { state: 'ok' } }), 'avatar:recheck': () => ok } });
-  h.page.open(); await settle();
-  await h.click({ av: 'scan' });
-  assert.doesNotMatch(h.html(), /扫码登录 WeLink/);
-  assert.match(h.html(), /WeLink 已登录，分身自动接上/);
+// 2026-12-11：分身页去掉重复的扫码弹窗，点「去登录」统一打开右上角登录状态面板。
+test('去登录：统一调右上角登录面板，不再弹出分身页重复的扫码弹窗', async () => {
+  const opened = [];
+  const { document, window, body } = fakeDom();
+  window.__w3LoginPill = { openWelinkLogin: opts => opened.push(opts) };
+  const ipcRenderer = { on() {}, removeListener() {}, invoke: async name => {
+    if (name === 'self-distill:status') return { ok: true, enabled: false, portrait: null, archiveReady: false, reason: 'WeLink 要登录', running: false };
+    return { ok: true, available: false, reason: 'WeLink 要登录', preflight: { welink: { ok: false, state: 'expired', detail: '登录已过期' } } };
+  } };
+  const page = createAvatarPage({ document, window, ipcRenderer });
+  const section = () => body.children[0];
+  const click = async dataset => { for (const fn of section().listeners.click) fn({ target: { closest: () => ({ dataset, disabled: false, closest: () => null }) } }); await settle(); };
+  page.open(); await settle();
+  assert.match(section().firstChild.innerHTML, /data-av="scan">去登录</);
+  await click({ av: 'scan' });
+  assert.equal(opened.length, 1);
+  assert.doesNotMatch(section().firstChild.innerHTML, /扫码登录 WeLink|avx-scan/);
 });
 
 test('审查 r2 P1-6：开启自动回复失败时，原因写在风险弹层里，不被遮罩挡住', async () => {
@@ -359,18 +350,4 @@ test('审查 r2 P1-6：开启自动回复失败时，原因写在风险弹层里
   assert.match(h.html(), /data-auto-dialog/);
   assert.match(h.html(), /data-auto-error[^>]*>没有开启：请先阅读风险提示/);
   assert.doesNotMatch(h.html(), /data-av="auto-yes" disabled/, '可以再点一次重试');
-});
-
-test('审查 r2 P2：扫码核对期间本人关掉弹层，核对完不会再弹出来', async () => {
-  let resolve;
-  const h = harness({ handlers: {
-    'company-assistant:login': () => ({ ok: true, flow: { state: 'ok' } }),
-    'avatar:recheck': () => new Promise(r => { resolve = () => r({ ok: true, available: false, preflight: { welink: { ok: false, state: 'offline', detail: 'x' } } }); }),
-  } });
-  h.page.open(); await settle();
-  await h.click({ av: 'scan' });
-  assert.match(h.html(), /正在核对登录状态/);
-  await h.click({ av: 'scan-close' });
-  resolve(); await settle();
-  assert.doesNotMatch(h.html(), /扫码登录 WeLink/);
 });

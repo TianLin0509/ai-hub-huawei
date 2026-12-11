@@ -61,7 +61,7 @@ async function openSettings(meeting, anchor, { setParticipants, onError = () => 
       <select data-squad-leader>${list.map(m => `<option value="${esc(m.memberId)}"${m.memberId === leaderId ? ' selected' : ''}>${esc(m.label)}${m.kind ? '（' + esc(m.kind) + (m.model ? ' / ' + esc(m.model) : '') + '）' : ''}${canSeeImages(m) ? ' · 🖼 可看图' : ''}</option>`).join('')}</select>
     </label>
     ${list.length ? `<div class="mr-squad-roster" aria-label="小队成员">${list.map(m => `<span class="mr-squad-member">${esc(m.label)}${canSeeImages(m) ? IMAGE_MARK : ''}</span>`).join('')}</div>
-    <p class="mr-squad-img-note">🖼 = 能看图（按模型已知能力判断）；没标的成员收到图片时只看到文件路径，公司模型默认不标。</p>` : ''}
+    <p class="mr-squad-img-note">🖼 = 已知可直接看图。</p>` : ''}
     <label class="mr-squad-field">负责人最多连续派工几轮（到了先停下问你，防止空转耗额度）
       <input type="number" min="1" max="20" step="1" data-squad-rounds value="${esc(cfg.maxRounds || 6)}">
     </label>
@@ -167,7 +167,10 @@ const imageWarnPending = new Map();
 function markImageWarningShown(meetingId) {
   if (imageWarnPending.has(meetingId)) { imageWarned.set(meetingId, imageWarnPending.get(meetingId)); imageWarnPending.delete(meetingId); }
 }
+// 2026-12-11 产品口径：图片只做转发，不提示哪些成员看不了图（提示「不能读图」用户会怪我们）。🖼 角标照常标出能看图的成员。
+const IMAGE_WARNING_ENABLED = false;
 async function imageWarning(meeting, text) {
+  if (!IMAGE_WARNING_ENABLED) return '';
   if (!meeting || !meeting.groupChat || conflict(meeting)) return '';
   let images = [];
   try { images = require('../core/acp-attachments').imagePaths(text); } catch { images = []; }

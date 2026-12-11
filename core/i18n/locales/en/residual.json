@@ -357,5 +357,10 @@
   "改装 Claude Code（{0}）": "Install Claude Code instead ({0})",
   "{0} 没装上：{1}。可以再点一次重试，或改装另一个。": "{0} was not installed: {1}. Click again to retry, or install the other one.",
   "正在连接公司内源…": "Connecting to the internal source…",
-  "{0} 已装好：点左侧「{1}」就能开始。": "{0} is installed. Click \"{1}\" on the left to start."
+  "{0} 已装好：点左侧「{1}」就能开始。": "{0} is installed. Click \"{1}\" on the left to start.",
+  "已改用免费模型：新建会话时选 DSH": "Switched to the free model. Pick DSH when you create a session.",
+  "去安装运行组件": "Install the runtime",
+  "免费模型推荐用 Claude Code": "Claude Code is recommended for the free model",
+  "一键安装 Claude Code（推荐，{0}）": "Install Claude Code (recommended, {0})",
+  "改装 DSH（{0}）": "Install DSH instead ({0})"
 }

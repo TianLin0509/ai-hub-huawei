@@ -367,10 +367,10 @@ test('定时器总数不增加：不新增常驻定时器，只改已有取数�
   const { a, advance } = makeFixture(t, { noTimer: false });
 
   a.startTimers();
-  assert.equal(a.timers.length, 3, '原有定时器保持 3 个（tick + collect + 首次 15s）');
+  assert.equal(a.timers.length, 2, '原有定时器 2 个（tick + 首次 15s；收答器包1#E 起有活才转，不常驻）');
   const intervalsAfterStart = counts.intervals;
   const timeoutsAfterStart = counts.timeouts;
-  assert.equal(intervalsAfterStart, 2, '常驻 setInterval 仅 2 个');
+  assert.equal(intervalsAfterStart, 1, '常驻 setInterval 仅 1 个（tick）');
   assert.equal(timeoutsAfterStart, 1, '首次延迟 setTimeout 仅 1 个');
 
   // 处于 8 天未开档 → tick → 打开页恢复 10 分钟并补取 → 再 tick：期间不新增任何定时器
@@ -382,7 +382,7 @@ test('定时器总数不增加：不新增常驻定时器，只改已有取数�
   advance(10 * MIN);
   await a.tick();
 
-  assert.equal(a.timers.length, 3, 'timers 数组长度不增加');
+  assert.equal(a.timers.length, 2, 'timers 数组长度不增加');
   assert.equal(counts.intervals, intervalsAfterStart, '未新增任何 setInterval');
   assert.equal(counts.timeouts, timeoutsAfterStart, '未新增任何 setTimeout');
 

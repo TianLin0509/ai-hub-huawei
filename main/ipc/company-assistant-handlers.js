@@ -16,6 +16,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
   const handlers = {
     // page：助理页自己读状态时带上，记「最后打开助理页」；侧栏、头像页等其他地方读状态不算（7 天未打开时后台 WeLink 取数降到 30 分钟）。
     status: request => { if (request?.page === true) service.notePageOpen?.(); return service.status(); },
+    // 助理页打开/关闭（包1）：只在页面开着时预开会话、核对登录、刷新 PPT 状态。
+    'page-view': request => service.notePageView(request?.open !== false),
     refresh: async () => { const r = service.manualRefresh ? await service.manualRefresh() : (await service.refresh({ force: true, priority: 'user', trigger: 'manual' }), {});
       return { ...service.status(), refreshJoined: !!r.joined, refreshSince: r.since || null }; },
     // auto：打开页面时自动补的（不是本人点的），按后台处理：跟随「每日 AI 简报」开关、不退回助理会话。

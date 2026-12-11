@@ -32,16 +32,15 @@ test('负责人提示词里给能看图的成员注明「能看图」，便于�
   assert.doesNotMatch(text, /@m3[^\n]*能看图/);
 });
 
-test('小队发图：不确定能看图的成员给一行提示；不带图或小队没开不提示', async t => {
+test('小队发图：不再提示哪些成员看不了图（2026-12-11 产品口径：图片只做转发）', async t => {
   const members = [
     { memberId: 'm1', label: '负责人', kind: 'codeagent', model: '' },
     { memberId: 'm2', label: 'Claude', kind: 'claude', model: 'opus' },
   ];
-  let enabled = true;
   const electronPath = require.resolve('electron');
   const previous = require.cache[electronPath];
   require.cache[electronPath] = { id: electronPath, filename: electronPath, loaded: true, exports: { ipcRenderer: {
-    on() {}, invoke: async () => ({ ok: true, meetingId: 'g1', config: { enabled }, members }),
+    on() {}, invoke: async () => ({ ok: true, meetingId: 'g1', config: { enabled: true }, members }),
   } } };
   const squadPath = require.resolve('../renderer/squad-ui.js');
   delete require.cache[squadPath];
@@ -52,20 +51,8 @@ test('小队发图：不确定能看图的成员给一行提示；不带图或�
   const image = path.join(dir, 'shot.png');
   fs.writeFileSync(image, 'png');
   const meeting = { id: 'g1', groupChat: true };
-  // 没提前 load：刚打开群就发图，也要先读小队状态再提示。
-  assert.equal(SquadUI.view(meeting), null);
-  const hint = await SquadUI.imageWarning(meeting, `看看这张 ${image}`);
-  assert.match(hint, /负责人 不确定能看图/);
-  assert.doesNotMatch(hint, /Claude/);
-  assert.match(await SquadUI.imageWarning(meeting, `没显示出来 ${image}`), /负责人 不确定能看图/, '上次提示没显示出来（切走了群）：照提');
-  SquadUI.markImageWarningShown('g1');
-  assert.equal(await SquadUI.imageWarning(meeting, `再看一张 ${image}`), '', '显示过之后同一群同一批成员不再提示（S07）');
-  members.push({ memberId: 'm3', label: '新成员', kind: 'codeagent', model: '' });
-  assert.match(await SquadUI.imageWarning(meeting, `新人进群后 ${image}`), /新成员/, '新加入不能看图的成员：发送时现算，照提（AG P1-2）');
+  assert.equal(await SquadUI.imageWarning(meeting, '看看这张 ' + image), '');
   assert.equal(await SquadUI.imageWarning(meeting, '没有图片'), '');
-  enabled = false;
-  await SquadUI.load('g1');
-  assert.equal(await SquadUI.imageWarning(meeting, `看看这张 ${image}`), '');
 });
 
 test('看图判断与 ACP 附图决定共用同一个函数：纯文字模型不附带图片（不拦消息）', () => {
