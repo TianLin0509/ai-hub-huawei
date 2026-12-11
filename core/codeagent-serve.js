@@ -132,6 +132,8 @@ function serveEnv(env, { configDirEnv, configDir, keepHubIdentity = false }) {
 
 // settingsFile：启动时叠加的设置文件（--settings；serve 帮助里不列但认，真机 12-05 核实 permissions.deny 生效）。
 function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '' }) {
+  // 直接跑 codeagentcli.exe 时按官方入口壳补证书与代理（走壳时壳自己设）。
+  if (env) { env = { ...env }; require('./codeagent-launch-env').applyDirectCliEnv(env, command); }
   const head = /^[A-Za-z0-9_.-]+$/.test(command) ? command : `"${path.normalize(String(command).replace(/"/g, ''))}"`;
   const extra = settingsFile ? ` --settings "${String(settingsFile).replace(/"/g, '')}"` : '';
   const args = `serve --host 127.0.0.1 --port ${port} --token ${token} --config-dir "${String(configDir).replace(/"/g, '')}"${extra}`;

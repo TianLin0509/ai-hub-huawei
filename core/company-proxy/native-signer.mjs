@@ -32,10 +32,14 @@ async function loadedPair(files, codeagentDir, tempDir) {
   // Accept only the current installation's known cache layout or this probe's
   // isolated TEMP. Paths are observed in the live CLI, never selected by mtime.
   // 真机（2026-11-09 绿区）：CLI 把运行库解到 <TEMP>\codeagent\signer-x64-win32-*，比 TEMP 根目录多一层。
-  const roots = [codeagentDir && join(codeagentDir, 'temp', 'codeagent'), tempDir, tempDir && join(tempDir, 'codeagent')].filter(Boolean);
-  const root = roots.find(base => /^signer-x64-win32-[A-Za-z0-9._-]+$/.test(relative(resolve(base), dir)));
+  // 新布局（Issue #850 绿区真机）：命令行的安装目录是 versions\<版本>，运行库解到那一层的 temp\codeagent；只认当前命令行所在的版本目录。
+  const homes = codeagentDir ? [...new Set([codeagentDir, cliPath.resolveCodeAgentCli(codeagentDir).home].filter(Boolean))] : [];
+  // 逐级 lstat 一直校验到安装目录顶层（含 versions 这一层），中间任何一层是链接或联接都不收（复审 P1-1）。
+  const roots = [...homes.map(home => ({ base: join(home, 'temp', 'codeagent'), stop: codeagentDir })),
+    ...[tempDir, tempDir && join(tempDir, 'codeagent')].filter(Boolean).map(base => ({ base, stop: base }))];
+  const root = roots.find(r => /^signer-x64-win32-[A-Za-z0-9._-]+$/.test(relative(resolve(r.base), dir)));
   if (!root) return null;
-  const stop = codeagentDir && root === join(codeagentDir, 'temp', 'codeagent') ? resolve(codeagentDir) : resolve(root);
+  const stop = resolve(root.stop);
   for (let cursor = dir; ; cursor = dirname(cursor)) {
     try { const s = await lstat(cursor); if (!s.isDirectory() || s.isSymbolicLink()) return null; } catch { return null; }
     if (cursor.toLowerCase() === stop.toLowerCase()) break;

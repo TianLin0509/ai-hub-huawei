@@ -96,23 +96,33 @@ function pptDoctorAdapter(service, { env = process.env } = {}) {
 const CA_NAMES = ['codeagent', 'cac'], CA_EXTS = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
 function codeagentIn(dir) {
   if (!dir) return null;
-  for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(dir, name + ext); if (exists(f) && !isIdeShell(f)) return f; }
-  // 安装记录常指向 bin 里的主程序；同一份安装有入口壳时仍用壳，让证书和代理初始化照常运行。
+  const cliPath = require('../company-proxy/codeagent-cli-path.cjs');
+  const isBin = path.basename(dir).toLowerCase() === 'bin';
+  const root = isBin ? path.dirname(dir) : dir;
+  const shellIn = d => { for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(d, name + ext); if (exists(f) && !isIdeShell(f)) return f; } return null; };
+  // 2616 起的新结构（current.json / versions）：不管传安装目录还是 bin，都用新的官方入口壳 codeagentcli.bat（调启动器、设 custom\cert.pem）。
+  // 升级残留的旧 codeagent.cmd 调的是顶层失效的旧 codeagentcli.exe，不用；没有新壳时直接用 versions 下的命令行（复审 P1-3）。
+  if (cliPath.isNewLayout(root)) {
+    const wrapper = cliPath.officialWrapper(root);
+    if (wrapper && /^codeagentcli\./i.test(path.basename(wrapper)) && !isIdeShell(wrapper)) return wrapper;
+    const hit = cliPath.resolveCodeAgentCli(root);
+    return hit.file && !isIdeShell(hit.file) ? hit.file : null;
+  }
+  // 旧版平铺：目录里的 codeagent / cac 入口壳优先；安装记录指向 bin 时，用上一层的入口壳，让证书和代理初始化照常运行。
+  const own = shellIn(dir);
+  if (own) return own;
+  if (isBin) {
+    const wrapper = shellIn(root) || cliPath.officialWrapper(root);
+    if (wrapper && !isIdeShell(wrapper)) return wrapper;
+  }
   for (const ext of CA_EXTS) {
     const main = path.join(dir, 'codeagentcli' + ext);
-    if (!exists(main)) continue;
-    if (path.basename(dir).toLowerCase() === 'bin') {
-      for (const name of CA_NAMES) for (const wrapperExt of CA_EXTS) {
-        const wrapper = path.join(path.dirname(dir), name + wrapperExt);
-        if (exists(wrapper) && !isIdeShell(wrapper)) return wrapper;
-      }
-    }
+    if (isBin || !exists(main) || isIdeShell(main)) continue;
     return main;
   }
-  // 1.2616 起按版本分目录装：顶层只有启动器，命令行在 versions\<版本>\bin 下（Issue #850）。
-  const root = path.basename(dir).toLowerCase() === 'bin' ? path.dirname(dir) : dir;
-  const versioned = require('../company-proxy/codeagent-cli-path.cjs').resolveCodeAgentCli(root);
-  return versioned.layout === 'versioned' && !isIdeShell(versioned.file) ? versioned.file : null;
+  // 安装目录里的命令行（旧版平铺 bin\codeagentcli.exe）。它是命令行主程序本身，和以前一样直接用；IDE 壳的判断只针对入口文件。
+  const hit = cliPath.resolveCodeAgentCli(root);
+  return hit.file && (hit.layout === 'flat' || !isIdeShell(hit.file)) ? hit.file : null;
 }
 // 常见安装目录：%LOCALAPPDATA%\Programs、%ProgramFiles%、%ProgramFiles(x86)% 下名字里带 codeagent 的文件夹（本身和 bin 子目录）。
 function installDirs(env = process.env) {

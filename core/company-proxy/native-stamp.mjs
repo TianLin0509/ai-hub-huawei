@@ -19,7 +19,8 @@
 import { baseVersion } from './version-format.mjs';
 import { createRequire } from 'node:module';
 // 命令行所在的安装目录：旧布局 bin 的上一层，新布局 versions\<版本>\bin 的上三层（Issue #850）。
-const { installRootOf } = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
+const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
+const { installRootOf } = cliPath;
 import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
@@ -334,6 +335,8 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   // Both launches stay on private desktops.
   await writeFile(promptFile, privateStartProcess ? '' : prompt + '\n', { flag: 'wx' });
   const { env: childEnv, dropped } = cliEnvironment(env, { temp, configDir });
+  // 和官方入口壳一致的证书与代理（安装目录 custom\cert.pem 等；用户已设的证书保留，C2）。
+  try { cliPath.applyWrapperEnv(childEnv, installRootOf(cliExe)); } catch { /* 读不到壳照旧 */ }
   report.envDropped = dropped;
   const logFile = join(temp, STAMP_LOG);
   const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model,

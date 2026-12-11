@@ -79,8 +79,12 @@ function remoteKill(command) {
   return true;
 }
 
+function dropped() { return !!ctrl && (fs.existsSync(path.join(ctrl, 'drop-all')) || fs.existsSync(path.join(ctrl, `drop-${process.pid}`))); }
+
 function main() {
   if (remoteKill(remoteCommand)) { process.exit(0); return; }
+  // 断网期间重拨：真 ssh 根本连不上，远端不会起任何进程。先拉起再收有竞态——假 serve 还没登记 token 就被跳过，成了孤儿。
+  if (dropped()) { log({ dropBeforeConnect: true }); die(`ssh: connect to host ${host} port ${opts.p || 22}: Connection timed out`); return; }
   const servers = [];
   let child = null, done = false;
   const finish = code => {
@@ -135,14 +139,23 @@ function main() {
   if (!forwards.length) startRemote();
   if (ctrl) {
     const timer = setInterval(() => {
-      if (fs.existsSync(path.join(ctrl, 'drop-all')) || fs.existsSync(path.join(ctrl, `drop-${process.pid}`))) {
+      if (dropped()) {
         clearInterval(timer);
         log({ drop: true });
         // 网络断开：远端随挂断信号退出（-tt），ssh 报错退出 255。FAKE_SSH_DROP_KEEP_REMOTE=1 时远端残留（模拟没收到挂断）。
-        if (process.env.FAKE_SSH_DROP_KEEP_REMOTE !== '1') { killTree(child?.pid); killToken((remoteCommand.match(/--token ([a-f0-9]+)/) || [])[1]); }
-        process.stderr.write('client_loop: send disconnect: Connection reset\r\n', () => finish(255));
+        const keep = process.env.FAKE_SSH_DROP_KEEP_REMOTE === '1';
+        const token = (remoteCommand.match(/--token ([a-f0-9]+)/) || [])[1];
+        if (!keep) killTree(child?.pid);
+        // 已拉起、假 serve 还没登记 token 的那一刻断线：等它登记上再收（最多 5 秒），不留孤儿。
+        const deadline = Date.now() + 5000;
+        const sweep = () => {
+          if (keep || !token || !child || killToken(token) > 0 || Date.now() > deadline) bye();
+          else setTimeout(sweep, 100);
+        };
+        sweep();
       }
     }, 200);
     timer.unref();
+    const bye = () => process.stderr.write('client_loop: send disconnect: Connection reset\r\n', () => finish(255));
   }
 }

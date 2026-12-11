@@ -85,6 +85,20 @@ function makeVersionedCopy(version) {
   return { copy, cli: path.join(home, 'bin', 'codeagentcli.exe') };
 }
 
+// 运行库落在哪（定因用）：列出这些位置下 since 之后新出现的 signer-x64-win32-* 目录。
+function signerDirsSince(bases, since) {
+  const found = [];
+  for (const base of bases) {
+    let names = [];
+    try { names = fs.readdirSync(base); } catch { continue; }
+    for (const name of names) {
+      if (!/^signer-x64-win32-/.test(name)) continue;
+      try { const st = fs.statSync(path.join(base, name)); if (st.mtimeMs >= since - 2000) found.push(path.join(base, name)); } catch {}
+    }
+  }
+  return found;
+}
+
 async function main() {
   try {
     report.hubVersion = (() => { try { return JSON.parse(fs.readFileSync(path.join(ENTRY, 'package.json'), 'utf8')).version; } catch { return null; } })();
@@ -100,7 +114,11 @@ async function main() {
     const t = Date.now();
     const { copy, cli } = makeVersionedCopy(version);
     report.copyMs = Date.now() - t;
+    const bStart = Date.now();
     const b = report.cases.versioned = await runCase('versioned', copy); save();
+    report.versionedSignerDirs = signerDirsSince([
+      path.join(copy, 'versions', version, 'temp', 'codeagent'), path.join(copy, 'temp', 'codeagent'),
+      path.join(CODEAGENT_DIR, 'temp', 'codeagent'), path.join(os.tmpdir(), 'codeagent'), os.tmpdir()], bStart); save();
     check('② 新布局：识别为 versioned，命令行在 versions 下', b.layout === 'versioned' && b.cliFile === cli, { layout: b.layout, cliFile: b.cliFile });
     check('② 新布局：读到版本号', !!b.version, { version: b.version, source: b.versionSource, code: b.code, message: b.message });
     check('② 新布局：首次签名初始化完成（signer ready），不再停在 SIGNER_INIT_CLI_FAILED', b.ready === true && b.firstInit?.cliRuns >= 1,

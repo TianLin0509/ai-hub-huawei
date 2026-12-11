@@ -172,7 +172,9 @@ export async function initializeCacheOnlySigner(options = {}) {
       'SIGNER_INIT_CONFIGURATION_INVALID');
     requireCondition(testOnlySpawnDelegate === undefined ||
       (testOnly === true && typeof testOnlySpawnDelegate === 'function'), 'SIGNER_INIT_CONFIGURATION_INVALID');
-    scope.cliCommand = win32.normalize(cliPath.codeagentCliFile(codeagentDir)).replaceAll('\\', '/').toLowerCase();
+    // 没有能直接运行的命令行时为 null，不放行任何命令（空路径归一会变成 "."，复审 P2-2）。
+    const cliFile = cliPath.codeagentCliFile(codeagentDir);
+    scope.cliCommand = cliFile ? win32.normalize(cliFile).replaceAll('\\', '/').toLowerCase() : null;
     scope.registryScript = exactRegistryQuery(codeagentDir);
     scope.delegate = testOnlySpawnDelegate ?? originalSpawn;
     childProcess.spawn = scopedSpawn; installed = true; syncBuiltinESMExports();

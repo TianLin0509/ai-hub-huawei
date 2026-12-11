@@ -13,6 +13,8 @@ function shortReason(status) {
   if (code === 'INITIALIZING') return { state: 'busy', text: '公司模型准备中' };
   if (code === 'ZONE_UNKNOWN') return { state: 'needs', text: '需要选择区域' };
   if (/^SIGNER_INIT/.test(code)) return { state: 'needs', text: '首次签名初始化未完成' };
+  // 新版安装结构里没有能直接运行的命令行（Issue #850）：卡片上直说，详情（看过哪些、为什么不能用）在悬停说明里。
+  if (code === 'CODEAGENT_CLI_MISSING') return { state: 'needs', text: '找不到 CodeAgent 命令行' };
   // 缺的只是 CodeAgent（没装或读不到版本）时直说，不笼统写「上游信息不全」。
   if (code === 'PROFILE_INCOMPLETE' && (status?.missing || []).includes('codeagentVersion')) {
     return { state: 'needs', text: /没找到 CodeAgent/.test(String(status?.message || '')) ? '没找到 CodeAgent' : '读不到 CodeAgent 版本' };

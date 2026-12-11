@@ -376,8 +376,11 @@ async function registryInstallDirs() {
 }
 /** 新版安装布局里找不到命令行时给用户看的说明（Issue #850）。 */
 export function codeagentMissingText(codeagentDir) {
-  return cliPath.VERSIONED_MISSING_TEXT + `：${codeagentDir} 里只有 CodeAgent 启动器，versions 目录下没有 codeagentcli.exe。` +
-    '请先在命令行运行一次 codeagent，让它把新版本装完整；仍不行就重装 CodeAgent，然后到「设置 → 自有 API」点「重新启动模型通道」。';
+  // 人话说明找到了哪些、为什么不能用（2026-12-10：识别失败要说清原因，不能「没有响应」）。
+  const seen = cliPath.describeSkipped(cliPath.resolveCodeAgentCli(codeagentDir).skipped).slice(0, 4);
+  return cliPath.VERSIONED_MISSING_TEXT + `：${codeagentDir} 里没有能直接运行的 codeagentcli.exe。` +
+    (seen.length ? `看过的：${seen.join('；')}。` : '') +
+    '请先在命令行运行一次 codeagentcli（或 codeagent），让它把新版本装完整；仍不行就重装 CodeAgent，然后到「设置 → 自有 API」点「重新启动模型通道」。';
 }
 /** 返回含 codeagentcli.exe 的安装目录（旧布局在 bin 下，新布局在 versions\\<版本>\\bin 下）；都没有返回 ''。 */
 // main 经 AI_HUB_CODEAGENT_VERSION 传来的版本，只在它说的是同一份安装（AI_HUB_CODEAGENT_INSTALL_DIR）时才算数。

@@ -407,6 +407,7 @@
   "公司模型准备中": "Company model preparing",
   "需要选择区域": "Region needs to be selected",
   "首次签名初始化未完成": "First-time signing setup not finished",
+  "找不到 CodeAgent 命令行": "CodeAgent command line not found",
   "公司上游信息不全": "Company upstream info incomplete",
   "公司上游还没准备好": "Company upstream not ready yet",
   "共享主机暂不可用": "Shared host temporarily unavailable",

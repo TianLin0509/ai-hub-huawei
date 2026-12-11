@@ -44,7 +44,7 @@ const newCli = dir => path.join(dir, 'versions', '1.2616.01', 'bin', 'codeagentc
 test('共用函数：旧布局用顶层 bin，新布局取 versions 下最高版本，只剩启动器时标为新版布局缺命令行', t => {
   const cli = require(path.join(proxyDir, 'codeagent-cli-path.cjs'));
   const oldDir = oldLayout(path.join(tempRoot(t), 'a'));
-  assert.deepEqual(cli.resolveCodeAgentCli(oldDir), { file: path.join(oldDir, 'bin', 'codeagentcli.exe'), home: oldDir, layout: 'flat', version: '' });
+  assert.deepEqual(cli.resolveCodeAgentCli(oldDir), { file: path.join(oldDir, 'bin', 'codeagentcli.exe'), home: oldDir, layout: 'flat', version: '', source: 'flat', skipped: [] });
   const newDir = newLayout(path.join(tempRoot(t), 'b'));
   const r = cli.resolveCodeAgentCli(newDir);
   assert.equal(r.file, newCli(newDir));
@@ -192,4 +192,51 @@ test('读配置：upstream.json 指定的目录是新版布局但缺命令行，
   assert.ok(error instanceof Error, '应报缺信息');
   assert.match(error.message, /找不到 CodeAgent 命令行（新版安装布局）/);
   assert.doesNotMatch(error.message, /没有报出版本号/);
+});
+
+// 绿区真机（ce9b3fb7a 合批，2026-12-10）：新布局首次签名初始化报 SIGNER_NATIVE_FILES_MISSING。
+// 部分 CodeAgent 把运行库解到「自己所在安装目录\temp\codeagent」；新布局下命令行的安装目录是 versions\<版本>，
+// 以前只放行顶层 temp\codeagent，CLI 实际加载的那一对被拒收。
+test('签名运行库保留：新布局下 CLI 加载的是 versions/<版本>/temp/codeagent 里的那一对，也能保留；别的版本目录、顶层以外仍拒收', async t => {
+  const { retainNativeRuntime } = await load('native-signer.mjs');
+  const root = tempRoot(t);
+  const dir = newLayout(root);
+  for (const name of ['libsnap_engine.dll', 'koffi.node']) fs.rmSync(path.join(dir, 'versions', '1.2616.01', 'bin', name));
+  const pairAt = base => {
+    const d = path.join(base, 'signer-x64-win32-live');
+    touch(path.join(d, 'libsnap_engine.dll'), 'live-pair'); touch(path.join(d, 'koffi.node'), 'live-pair');
+    return { dll: path.join(d, 'libsnap_engine.dll'), ffi: path.join(d, 'koffi.node') };
+  };
+  const live = pairAt(path.join(dir, 'versions', '1.2616.01', 'temp', 'codeagent'));
+  const saved = path.join(root, 'saved');
+  await retainNativeRuntime('', saved, { codeagentDir: dir, loadRuntime: async () => live });
+  assert.equal(fs.readFileSync(path.join(saved, 'koffi.node'), 'utf8'), 'live-pair');
+  // 旧版本目录（不是当前命令行所在）里的、安装目录外的，照旧不认。
+  const stale = pairAt(path.join(dir, 'versions', '1.2610.9', 'temp', 'codeagent'));
+  const outside = pairAt(path.join(root, 'elsewhere', 'temp', 'codeagent'));
+  for (const files of [stale, outside]) {
+    await assert.rejects(retainNativeRuntime('', path.join(root, 'no-' + Math.random()), { codeagentDir: dir, loadRuntime: async () => files }),
+      { code: 'SIGNER_NATIVE_FILES_MISSING' });
+  }
+});
+
+// 复审 P1-1（636a64d9）：versions 这一层本身是目录联接时，以前照样认版本、照样收运行库。
+test('versions 本身是目录联接（junction）：不认版本、不收运行库（复审 P1-1）', async t => {
+  const cliPath = require(path.join(proxyDir, 'codeagent-cli-path.cjs'));
+  const { retainNativeRuntime } = await load('native-signer.mjs');
+  const root = tempRoot(t);
+  const real = path.join(root, 'elsewhere', 'versions');
+  touch(path.join(real, '1.2616.01', 'bin', 'codeagentcli.exe'));
+  const d = path.join(real, '1.2616.01', 'temp', 'codeagent', 'signer-x64-win32-live');
+  touch(path.join(d, 'libsnap_engine.dll'), 'live-pair'); touch(path.join(d, 'koffi.node'), 'live-pair');
+  const dir = path.join(root, 'CodeAgentCLI');
+  touch(path.join(dir, 'bin', 'codeagent-launcher.exe'));
+  fs.symlinkSync(real, path.join(dir, 'versions'), 'junction');
+  assert.notEqual(cliPath.resolveCodeAgentCli(dir).layout, 'versioned');
+  assert.equal(cliPath.hasCodeAgentCli(dir), false);
+  const viaLink = path.join(dir, 'versions', '1.2616.01', 'temp', 'codeagent', 'signer-x64-win32-live');
+  await assert.rejects(retainNativeRuntime('', path.join(root, 'saved'), { codeagentDir: dir,
+    loadRuntime: async () => ({ dll: path.join(viaLink, 'libsnap_engine.dll'), ffi: path.join(viaLink, 'koffi.node') }) }),
+  { code: 'SIGNER_NATIVE_FILES_MISSING' });
+  assert.equal(fs.existsSync(path.join(root, 'saved')), false);
 });
