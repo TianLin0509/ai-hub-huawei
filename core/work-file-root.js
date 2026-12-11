@@ -25,15 +25,27 @@ function directory(name, original) {
 function previousDirectories(name, original) {
   return [...new Set([original, ...history.map(r => path.join(r, name))].filter(Boolean))];
 }
+const LABEL = '工作文件根目录';
+const DRIVE_ROOT_FOLDER = 'AIHub';
 function validate(value, { fsModule = fs, protectedDirs = [], home, requireExisting = false } = {}) {
-  const root = String(value || '').trim();
+  let root = String(value || '').trim();
   if (!root) return { ok: true, value: '' };
-  const reason = require('./storage-roots').defaultRootRejectReason(root, { protectedDirs, home });
+  const storageRoots = require('./storage-roots');
+  // Issue #958：在「选择…」里直接点 D 盘最常见。保存时替用户落到 D:\AIHub，并在设置页说明换成了哪里；
+  // 启动时（requireExisting）不替用户换目录，照旧按不可用回到原位置。
+  let note = '';
+  if (!requireExisting && storageRoots.isDriveRoot(root)) {
+    const picked = path.resolve(root);
+    root = path.join(picked, DRIVE_ROOT_FOLDER);
+    note = `${picked} 是整个盘的根目录，${LABEL}已改用其下的 ${root}。`;
+  }
+  const reason = storageRoots.defaultRootRejectReason(root, { protectedDirs, home, label: LABEL });
   if (reason) return { ok: false, message: reason };
-  let probe, owned = false;
+  let probe, owned = false, made, passed = false;
   try {
     // Startup must not recreate a missing root (for example an unplugged drive).
-    if (!requireExisting) fsModule.mkdirSync(root, { recursive: true });
+    // recursive 模式返回本次新建的第一层（原本就在时为 undefined），检查没过就只删这些空目录。
+    if (!requireExisting) made = fsModule.mkdirSync(root, { recursive: true });
     if (!fsModule.statSync(root).isDirectory()) throw new Error('这个路径是文件，不是文件夹');
     const disk = fsModule.statfsSync(root, { bigint: true });
     const free = BigInt(disk.bavail) * BigInt(disk.bsize);
@@ -42,7 +54,8 @@ function validate(value, { fsModule = fs, protectedDirs = [], home, requireExist
     fsModule.writeFileSync(probe, '', { flag: 'wx' });
     owned = true;
     fsModule.unlinkSync(probe); owned = false;
-    return { ok: true, value: path.resolve(root), freeBytes: Number(free) };
+    passed = true;
+    return { ok: true, value: path.resolve(root), freeBytes: Number(free), ...(note ? { note } : {}) };
   } catch (e) {
     if (requireExisting && e.code === 'ENOENT') {
       return { ok: false, message: '目标目录不存在或所在磁盘未连接：' + e.code };
@@ -50,6 +63,14 @@ function validate(value, { fsModule = fs, protectedDirs = [], home, requireExist
     return { ok: false, message: '目标目录无法写入或无法检查磁盘空间：' + (e.code || e.message) };
   } finally {
     if (owned) try { fsModule.unlinkSync(probe); } catch {}
+    if (!passed && typeof made === 'string') removeMadeDirs(fsModule, path.resolve(root), path.resolve(made));
+  }
+}
+// 只删本次新建、仍为空的目录（非递归 rmdir，里面有东西就停），从最深一层删到新建的第一层。
+function removeMadeDirs(fsModule, dir, top) {
+  for (let cur = dir; ; cur = path.dirname(cur)) {
+    try { fsModule.rmdirSync(cur); } catch { return; }
+    if (cur === top || path.dirname(cur) === cur) return;
   }
 }
 function current() { return active; }

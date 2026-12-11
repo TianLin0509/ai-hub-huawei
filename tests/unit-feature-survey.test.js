@@ -258,8 +258,8 @@ test('审查 P2-6：提示里每句话、每个列表项单独成节点，英文
 
 test('Antigravity 复审：公布中签名单后主页卡不受「只显示 3 天」限制；改过回答清掉旧拦截提示；异常退出也重画按钮', () => {
   const days = JSON.stringify(['2026-12-07', '2026-12-08', '2026-12-09']);
-  const at = new Date(2026, 11, 26, 12);
-  assert.equal(load({ store: new Map([['hub:userSurvey5:v2:shownDays', days]]), now: at }).row.children.length, 0, '没名单：3 天后不再显示');
+  const at = new Date(2027, 0, 1, 12);
+  assert.equal(load({ store: new Map([['hub:userSurvey5:v2:shownDays', days]]), now: at }).row.children.length, 0, '没名单：结束满 7 天后不再显示');
   const withW = load({ store: new Map([['hub:userSurvey5:v2:shownDays', days]]), now: at, config: { winners: ['小明'] } }).row.children;
   assert.equal(withW.length, 1, '有名单：照常显示');
   assert.equal(withW[0].querySelector('[data-fs="go"]').textContent, '查看中签名单 ›');
@@ -284,4 +284,59 @@ test('AG 复审 r2：改发维护人的题补提后待核实，仍能强制重�
   assert.ok(src.includes("const ok = list.filter(n => done[n] && !['reissue-failed', 'uncertain'].includes(status[n]?.state));"), '补提失败不报「已提交」');
   assert.ok(src.includes("const unsure = QUESTIONS.filter(x => !done[x.n]?.iid && status[x.n]?.state === 'uncertain')"), '重开时改发题的待核实也给重试入口');
   assert.ok(src.includes("${why}，${sp('这些内容会公开") && src.includes("${why}。${sp('补充具体些"), '两段之间有标点');
+});
+
+test('321 去掉「只显示 3 天」：活动期内一直显示；点 × 或 5 题都已提交不再显示；结束后 7 天显示已结束卡、第 8 天不显示；公布名单照旧显示', () => {
+  const at = (y, m, d) => new Date(y, m - 1, d, 12);
+  const days3 = JSON.stringify(['2026-12-07', '2026-12-08', '2026-12-09']);
+  const cards = opts => load(opts).row.children.filter(c => c.id === 'feature-survey-card');
+  // 活动期第 4 个不同日子仍显示（旧规则此时已藏起）
+  const s = new Map();
+  for (const d of [7, 8, 9]) load({ store: s, now: at(2026, 12, d) });
+  assert.equal(cards({ store: s, now: at(2026, 12, 10) }).length, 1, '第 4 天仍显示');
+  // 已被 3 天规则藏起的老用户（旧 shownDays 记满 3 天），升级后重新看到
+  assert.equal(cards({ store: new Map([['hub:userSurvey5:v2:shownDays', days3]]), now: at(2026, 12, 11) }).length, 1, '旧 shownDays=3 仍显示');
+  // 点过 × 的仍不显示
+  assert.equal(cards({ store: new Map([['hub:userSurvey5:v2:dismissed', '1'], ['hub:userSurvey5:v2:shownDays', days3]]), now: at(2026, 12, 11) }).length, 0, '点过 × 不显示');
+  // 5 题都已提交成内源 Issue 的不显示；还差 1 题、或有题只改发维护人（可补提）的照常显示
+  const all = { 1: { iid: 1 }, 2: { iid: 2 }, 3: { iid: 3 }, 4: { iid: 4 }, 5: { iid: 5 } };
+  const doneStore = d => new Map([['hub:userSurvey5:v2:submitted', JSON.stringify(d)]]);
+  assert.equal(cards({ store: doneStore(all), now: at(2026, 12, 11) }).length, 0, '5 题全提交不显示');
+  assert.equal(cards({ store: doneStore({ ...all, 5: undefined }), now: at(2026, 12, 11) }).length, 1, '还差 1 题照常显示');
+  assert.equal(cards({ store: doneStore({ ...all, 3: { via: 'welink', valid: true } }), now: at(2026, 12, 11) }).length, 1, '有题待补提照常显示');
+  // 「5 题都已有效提交」与抽奖资格同一把尺子（eligible）：某题判为无效作答、或 #iid 非正数，仍显示
+  assert.equal(cards({ store: doneStore({ ...all, 2: { iid: 2, valid: false } }), now: at(2026, 12, 11) }).length, 1, 'valid:false 仍显示');
+  assert.equal(cards({ store: doneStore({ ...all, 4: { iid: '0' } }), now: at(2026, 12, 11) }).length, 1, 'iid 非正数仍显示');
+  // 最后一天（含当天）仍显示「去答题」；结束后原行为不变：7 天内显示「活动已结束，感谢参与」（置灰），第 8 天起不显示
+  const last = cards({ now: at(2026, 12, 24) });
+  assert.equal(last.length, 1, '最后一天含当天');
+  assert.equal(last[0].querySelector('[data-fs="go"]').textContent, '去答题 ›');
+  for (const d of [25, 31]) {
+    const e = cards({ now: at(2026, 12, d) });
+    assert.equal(e.length, 1, `结束后第 ${d - 24} 天显示已结束卡`);
+    const go = e[0].querySelector('[data-fs="go"]');
+    assert.deepEqual([go.textContent, go.disabled], ['活动已结束，感谢参与', true]);
+  }
+  assert.equal(cards({ now: at(2027, 1, 1) }).length, 0, '结束后第 8 天不显示');
+  // 已被 3 天规则藏起的老用户在结束 7 天内也能看到已结束卡（只去掉 3 天限制，不改别的）
+  assert.equal(cards({ store: new Map([['hub:userSurvey5:v2:shownDays', days3]]), now: at(2026, 12, 28) }).length, 1, '旧 shownDays 结束 7 天内仍显示已结束卡');
+  assert.equal(cards({ now: at(2026, 12, 6) }).length, 1, '活动开始前照旧显示（原行为）');
+  // 公布中签名单后照旧显示名单（已提交 5 题的人也能看到）
+  for (const store of [new Map(), doneStore(all)]) {
+    const w = cards({ store, now: at(2027, 1, 20), config: { winners: ['小明'] } });
+    assert.equal(w.length, 1, '有名单照常显示');
+    assert.equal(w[0].querySelector('[data-fs="go"]').textContent, '查看中签名单 ›');
+  }
+  assert.equal(cards({ store: new Map([['hub:userSurvey5:v2:dismissed', '1']]), now: at(2027, 1, 20), config: { winners: ['小明'] } }).length, 0, '点过 × 公布名单后也不显示');
+  // 旧的天数计数不再写入
+  const fresh = new Map();
+  load({ store: fresh, now: at(2026, 12, 11) });
+  assert.equal(fresh.has('hub:userSurvey5:v2:shownDays'), false, '不再记显示天数');
+});
+
+test('321 ChatGPT 会员卡行为不变：仍有自己的 × 收起键，不受调研卡新规则影响', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'renderer/issue-reward.js'), 'utf8');
+  assert.ok(src.includes("const KEY = 'hub:issueReward:v1:dismissed';"));
+  assert.ok(src.includes("const TITLE = '提 issue 赢 ChatGPT Plus 会员';"));
+  assert.doesNotMatch(src, /userSurvey5|shownDays/);
 });

@@ -5,8 +5,10 @@
 // 模型不在清单里由调用方的 resolveSessionTuning 回落默认；目录不在了由调用方退回默认工作目录。
 const STORAGE_KEY = 'hub.launch.lastGroup.v1';
 const WORKSPACE_MODES = ['default', 'scratch', 'existing'];
-// 群聊模式（终版 F2，2026-12-10）：讨论群 / 开发模式 / 负责人模式。旧记录没有这一项时按负责人开关推断。
-const GROUP_MODES = ['talk', 'dev', 'lead'];
+// 群聊模式（E7，2026-12-11）：讨论群已取消，只剩开发模式（全部权限）/ 负责人模式。
+// 旧记录里的讨论群（talk）或没有这一项的，按负责人开关推断：开着是负责人模式，否则开发模式。
+const GROUP_MODES = ['dev', 'lead'];
+const modeOf = (groupMode, orchestration) => (groupMode === 'lead' || (!GROUP_MODES.includes(groupMode) && orchestration === true) ? 'lead' : 'dev');
 const MEMBER_FIELDS = ['effort', 'mcpProfile', 'codexSpeedTier', 'deepseekRoute'];
 
 function cleanMember(spec) {
@@ -35,7 +37,7 @@ function remember(storage, { members, workspaceMode, workspace, sceneHint, orche
     workspace: cleanWorkspace({ mode: workspaceMode, workspace }),
     sceneHint: typeof sceneHint === 'string' ? sceneHint : '',
     orchestration: orchestration === true,
-    groupMode: GROUP_MODES.includes(groupMode) ? groupMode : (orchestration === true ? 'lead' : 'talk'),
+    groupMode: modeOf(groupMode, orchestration),
     savedAt: Number(now) || 0,
   };
   try { storage?.setItem(STORAGE_KEY, JSON.stringify(record)); } catch { /* 存不了就下次用默认 */ }
@@ -52,7 +54,7 @@ function recall(storage) {
       workspace: cleanWorkspace(raw.workspace),
       sceneHint: typeof raw.sceneHint === 'string' ? raw.sceneHint : '',
       orchestration: raw.orchestration === true,
-      groupMode: GROUP_MODES.includes(raw.groupMode) ? raw.groupMode : (raw.orchestration === true ? 'lead' : 'talk'),
+      groupMode: modeOf(raw.groupMode, raw.orchestration === true),
       savedAt: Number(raw.savedAt) || 0,
     };
   } catch { return null; } // 写坏了当没记过

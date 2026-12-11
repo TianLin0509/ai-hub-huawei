@@ -51,7 +51,17 @@ function note(kind, enabled, { available = true } = {}) {
 }
 
 // 放行的目录：工作目录、本次已加的额外目录（--add-dir），以及 CLI 自己记计划、记忆和临时文件的地方。
-function allowedRoots({ cwd, addDirs = [], configDir = '', env = process.env } = {}) {
+// 真实路径：路径还不存在（例如本群 task-docs 还没建）时，从最近一级存在的上级取真实路径再拼回（复审四 P2-1：数据目录是联接时）。
+function realUpward(p) {
+  const rest = [];
+  let cur = p;
+  for (let i = 0; i < 64; i++) {
+    try { return path.join(fs.realpathSync.native(cur), ...rest.reverse()); }
+    catch { const parent = path.dirname(cur); if (parent === cur) return null; rest.push(path.basename(cur)); cur = parent; }
+  }
+  return null;
+}
+function allowedRoots({ cwd, addDirs = [], configDir = '', env = process.env, meetingId = '' } = {}) {
   const roots = [];
   const seen = new Set();
   const add = dir => {
@@ -64,7 +74,7 @@ function allowedRoots({ cwd, addDirs = [], configDir = '', env = process.env } =
     // 再加真实路径：工作目录经 junction / 符号链接打开，或 TEMP 是 8.3 短名时，AI 写的真实长路径也算在内；
     // 拦截脚本那边会顺着链接解出写入的真实位置再比。
     try {
-      const real = fs.realpathSync.native(resolved);
+      const real = realUpward(resolved);
       if (real && !seen.has(real.toLowerCase())) { seen.add(real.toLowerCase()); roots.push(real); }
     } catch {}
   };
@@ -74,6 +84,10 @@ function allowedRoots({ cwd, addDirs = [], configDir = '', env = process.env } =
   const cliDir = configDir || env.CLAUDE_CONFIG_DIR || (home ? path.join(home, '.claude') : '');
   if (cliDir) { add(path.join(cliDir, 'plans')); add(path.join(cliDir, 'projects')); add(path.join(cliDir, 'todos')); }
   add(env.TEMP || env.TMP || os.tmpdir());
+  // 群聊成员勾了「只允许改工作目录内的文件」时，本群聊的任务目录（回答、阶段、交付文件）也要能写（复审三 P2-1）。
+  if (meetingId && /^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId))) {
+    try { add(path.join(require('./data-dir').getHubDataDir(), 'task-docs', String(meetingId))); } catch { /* 拿不到数据目录就不加 */ }
+  }
   return roots;
 }
 
@@ -177,7 +191,7 @@ function settingsOverlay(kind, opts, { cwd, addDirs, configDir, env, sessionId }
   const shell = globalPpt && !workspace && !member ? shellOf(env) : null;
   const ppt = pptSession || globalPpt;
   if (!workspace && !member && !ppt) return null;
-  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env }) : [], scriptPath: scriptPath(), member, ppt, pptAll: !pptSession && globalPpt,
+  const hooks = claudeHooks({ roots: workspace ? allowedRoots({ cwd, addDirs, configDir, env, meetingId: opts.meetingId }) : [], scriptPath: scriptPath(), member, ppt, pptAll: !pptSession && globalPpt,
     prefilter: !pptSession && !workspace && !member && shell === 'bash' ? 'bash' : null });
   return hooks ? { hooks } : null;
 }
@@ -196,6 +210,9 @@ function isMember(opts, sessionId) {
   // 组队建成员时 opts 带 hubTeamMember（成员不带组队指路的标记）也算：两边改动谁先合入，新成员首次启动都挂得上守卫。
   // 群聊卡片成员（memberReadOnly）改回终端后同样挂成员守卫 hook，由 Hub 按只读白名单判定（main/team/member-guard.js）。
   if (opts && (opts.memberGuard === true || opts.hubTeamMember === true || opts.memberReadOnly === true)) return true;
+  // 群聊 / 会议成员（E7 起一律可写）：终端方式也挂成员守卫 hook，由 Hub 按群聊红线判（main/team/member-guard.js check → checkCard 群聊分支）；
+  // 顺带不进共享 serve（core/codeagent-run-mode.js），定因 20261211。
+  if (opts && opts.meetingId) return true;
   const id = sessionId || (opts && opts.id);
   if (!memberPredicate || !id) return false;
   try { return !!memberPredicate(String(id)); } catch { return false; }

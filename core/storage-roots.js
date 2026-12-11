@@ -58,19 +58,32 @@ function samePathOrInside(parent, child) {
 
 // 不能当「新建会话默认工作目录」的位置。返回给用户看的理由，可用返回 ''。
 //   盘符根 / UNC 共享根、用户主目录本身、Hub 程序目录与数据目录（含其下子目录）。
-function defaultRootRejectReason(value, { home = os.homedir(), protectedDirs = [] } = {}) {
+// label：提示里写哪一项设置的名字。「Hub 工作文件根目录」也走这里，原先一律写「默认工作目录」，
+// 用户以为改错了地方、没存上（Issue #958）。
+function defaultRootRejectReason(value, { home = os.homedir(), protectedDirs = [], label = '默认工作目录' } = {}) {
   const raw = clean(value);
   if (!raw) return '';
   if (!path.isAbsolute(raw) || (process.platform === 'win32' && !/^(?:[a-zA-Z]:[\\/]|\\\\)/.test(raw))) {
-    return '默认工作目录要填完整路径，例如 D:\\Work';
+    return `${label}要填完整路径，例如 D:\\Work`;
   }
   const resolved = path.resolve(raw);
-  if (pathKey(path.parse(resolved).root) === pathKey(resolved)) return `${resolved} 是整个盘的根目录，不能当默认工作目录——请在下面新建一个文件夹，例如 ${path.join(resolved, 'Work')}`;
-  if (home && pathKey(home) === pathKey(resolved)) return `${resolved} 是用户主目录本身，不能当默认工作目录——请选它下面的一个文件夹`;
+  if (isDriveRoot(resolved)) return `${resolved} 是整个盘的根目录，不能当${label}——请在下面新建一个文件夹，例如 ${path.join(resolved, 'Work')}`;
+  if (home && pathKey(home) === pathKey(resolved)) return `${resolved} 是用户主目录本身，不能当${label}——请选它下面的一个文件夹`;
   for (const dir of protectedDirs) {
-    if (dir && samePathOrInside(dir, resolved)) return `${resolved} 在 Hub 自己的程序或数据目录里，不能当默认工作目录`;
+    if (dir && samePathOrInside(dir, resolved)) return `${resolved} 在 Hub 自己的程序或数据目录里，不能当${label}`;
   }
   return '';
+}
+
+// 显式写出的盘符根（D:\）或完整 UNC 共享根（\\server\share\）。
+// Windows 上 \ / \\ 会被 path.resolve 解析成当前进程所在盘根（通常 C:\），不算「选了整盘」（Issue #958 复审）。
+function isDriveRoot(value) {
+  const raw = clean(value);
+  if (!raw) return false;
+  if (process.platform === 'win32') return /^[a-zA-Z]:[\\/]+$/.test(raw) || /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+[\\/]*$/.test(raw);
+  if (!path.isAbsolute(raw)) return false;
+  const resolved = path.resolve(raw);
+  return path.parse(resolved).root === resolved;
 }
 
 // 设置值。传 checkOpts 时先校验，不合法就当没设，并记下理由给设置页显示。
@@ -190,6 +203,7 @@ module.exports = {
   configuredWorkspaceRootError,
   configuredWorkspaceRootMissing,
   defaultRootRejectReason,
+  isDriveRoot,
   legacyWorkspaceRoots,
   artifactsRoot,
   legacyArtifactsRoots,

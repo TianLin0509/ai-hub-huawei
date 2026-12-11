@@ -153,7 +153,20 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
         answered: !!(state && state.answered), sessions, prepMode, resume: gated ? '' : onboarding.resumeRoute({ state, prepMode }) };
     } catch (error) { return { show: false, reason: 'error', layout: 'full', error: error.message }; }
   });
-  ipcMain.handle('onboarding:answer', (_event, request = {}) => {
+  // 卡片视图样式默认值的判据（core/card-view-style.js，2026-12-11）：只读本机已有记录，不写。
+  ipcMain.handle('card-view-style:facts', () => {
+    try {
+      const { isolated } = onboardingGate();
+      // 本次启动之前就存在的历史文件 / 目录（目录要非空）：任何一个在就算老用户（宁可新用户判成经典，不把老用户判成清爽）。
+      const startedAt = Date.now() - process.uptime() * 1000;
+      // 另并上启动早期（自愈改写文件之前）拍的快照，两者任一有就算。
+      const cvs = require('../../core/card-view-style');
+      const historyFiles = [...new Set([...(cvs.snapshottedHistory() || []), ...cvs.listHistory({ fs, path, dir: dataDir(), before: startedAt })])];
+      return { ok: true, isolated, forced: String(process.env.AI_HUB_CARD_STYLE || ''),
+        onboardingExists: fs.existsSync(path.join(dataDir(), 'onboarding.json')), sessions: sessionFiles(), historyFiles };
+    } catch (error) { return { ok: false, error: error.message }; }
+  });
+  ipcMain.handle('onboarding:answer',(_event, request = {}) => {
     try {
       return saveOnboarding(onboarding.answer(onboarding.readState(dataDir()), { choice: String(request.choice || ''), version: appVersion(), installDay: installDay() }));
     } catch (error) { return { ok: false, error: error.message }; }

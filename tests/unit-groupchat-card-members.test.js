@@ -377,7 +377,8 @@ test('P1-8 群聊 DSH 卡片成员每人一个宿主（单独池、单独 Key、
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   const fn = src.slice(src.indexOf('function createDshCardDriver'), src.indexOf('function applyClaudeSessionEnv'));
   assert.ok(fn.includes('hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { capacity: 1,'), '群聊成员单独池、每人一个');
-  assert.ok(fn.includes(': hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${index}` });'), '普通卡片会话仍共用、反代 Key 名不变');
+  // #1094（321）起不同权限档各用一个宿主，反代 Key 带上档位末字母；默认档（permission 为空）时 Key 名与原来一致
+  assert.ok(fn.includes(": hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });"), '普通卡片会话仍共用、默认档反代 Key 名不变');
   assert.ok(fn.includes('liveTap: true'));
   const { acquireDshCardHost, groupChatHostScope, shutdownDshCardHosts } = require('../core/dsh-card-host');
   const scope = 'p18-' + Date.now();

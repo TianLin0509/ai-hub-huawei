@@ -123,10 +123,15 @@ function patchTargets(permission, meta) {
 //   「只允许改工作目录内的文件」（会话勾了 workspaceGuard 时给 roots）与 PowerPoint 防关（文字提到 PowerPoint 时）。
 // 同一份脚本、同一套规则，免得两处各写一份走样；只在需要时起 PowerShell（无窗口）。卡片没有 hook 兜底，出错一律拒（P1-1）。
 const PPT_TEXT = /powerpoint|powerpnt/i;
+// 命令行一律交给终端方式同一份脚本（scripts/hub-workspace-guard.ps1）精判，不在这里另写一套预筛（复审二 P1-3）：
+// 终端方式的成员 hook 本来就不预筛、每条命令都判（core/workspace-guard.js settingsOverlay：member 时不给 prefilter），
+// 卡片成员与它同口径——脚本自己解开 cd 子目录、带空格与 Git Bash 路径、-File: 写法、UTF-16 脚本、同目录 import 与 python -m。
+// 代价是每条命令起一次无窗口 PowerShell（与终端成员相同）。写文件类工具仍只在提到 PowerPoint 或勾了目录限制时才判。
 function needsLocalHook({ toolName: name, raw, roots }) {
   const tool = toolName(name);
   if (!GUARDED.has(tool)) return false;
-  if (Array.isArray(roots) && roots.length && !['Bash', 'PowerShell'].includes(tool)) return true;
+  if (tool === 'Bash' || tool === 'PowerShell') return true;
+  if (Array.isArray(roots) && roots.length) return true;
   return PPT_TEXT.test(JSON.stringify(raw || {}));
 }
 // cwd：成员会话的工作目录。脚本按它解开相对路径（不给就按 Hub 主进程目录解，会误拦或错判，AG 审查 1）。
@@ -149,6 +154,23 @@ function runLocalHook({ toolName: name, raw, roots = [], cwd = '', scriptPath, t
       child.stdin.end(Buffer.from(payload, 'utf8'));
     } catch { resolve({ decision: 'deny', reason: '本地守卫起不来，这一步先不放行；这名成员会改用终端方式继续。', guardError: true }); }
   });
+}
+
+// 上传限制（core/net-guard.js 受限的电脑）在卡片成员上的同步拦截：serve 不跑 PreToolUse hook，终端方式那条 upload-guard
+// （scripts/session-hub-hook.js uploadVerdict）在卡片下补在这里，规则同一份（E7 起群聊卡片成员默认能跑命令，复审 P0-1）。
+// restricted 不给时现读 net-guard；返回 null 表示放行。
+const UPLOAD_TOOLS = new Set(['bash', 'powershell', 'shell', 'webfetch', 'fetch', 'execute', 'runcommand', 'run_shell_command']);
+function uploadDeny({ toolName: name, toolInput: input, raw, restricted } = {}) {
+  let on = restricted;
+  if (on === undefined) { try { on = require('./net-guard').getGate().restricted === true; } catch { on = false; } }
+  if (!on) return null;
+  const lower = String(name || '').toLowerCase().replace(/[\s_-]+/g, ''); // web_fetch 与 webfetch 同口径（复审五 P2-2）
+  if (!UPLOAD_TOOLS.has(lower)) return null;
+  const tool = lower === 'webfetch' || lower === 'fetch' ? 'WebFetch' : toolName(name);
+  const merged = { ...(raw && typeof raw === 'object' ? raw : {}), ...(input && typeof input === 'object' ? input : {}) };
+  const verdict = require('../scripts/session-hub-hook').uploadVerdict({ tool_name: tool, tool_input: merged });
+  if (!verdict) return null;
+  return { decision: 'deny', reason: "Refused by AI Hub: this computer may not upload data to the Hub's own servers with shell commands. Put the result in your answer instead; do not retry another way." };
 }
 
 // 群聊只读成员（2026-12-05 两轮代码审查后定稿）：只放行读文件与搜索（Read / Glob / Grep），以及把回答写进本群聊的回答目录；
@@ -223,4 +245,4 @@ function meetingReadOnly({ toolName: name, toolInput: input = {}, cwd = '', answ
   return `只读成员不能使用 ${raw || '这个工具'}`;
 }
 
-module.exports = { PATCH_MAX, unquotePath, patchTargets, TOOL_NAMES, GUARDED, toolName, toolInput, isGuarded, needsLocalHook, runLocalHook, meetingReadOnly, realPathOf };
+module.exports = { PATCH_MAX, unquotePath, patchTargets, TOOL_NAMES, GUARDED, toolName, toolInput, isGuarded, needsLocalHook, runLocalHook, uploadDeny, meetingReadOnly, realPathOf };

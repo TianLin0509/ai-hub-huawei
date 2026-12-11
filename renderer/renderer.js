@@ -1373,6 +1373,7 @@ diskReleasePanel = require('./disk-release-panel').attachDiskReleasePanel({
   onComplete: () => { void refreshSystemResourceUsage(true); },
   request: () => ipcRenderer.invoke('get-disk-release-plan'),
   analyzeUsage: () => ipcRenderer.invoke('get-disk-usage-analysis'),
+  openFolder: dir => ipcRenderer.invoke('open-disk-usage-folder', { path: dir }),
   execute: options => ipcRenderer.invoke('execute-disk-release', options),
   getStatus: () => ipcRenderer.invoke('get-disk-release-status'),
   cancelScan: () => ipcRenderer.invoke('cancel-disk-release-scan'),
@@ -2872,14 +2873,15 @@ composerSessionActions.className = 'composer-session-actions';
 const composerFilesBtn = document.createElement('button');
 composerFilesBtn.type = 'button';
 composerFilesBtn.className = 'btn-zoom composer-files-btn btn-file-manager-toggle';
-composerFilesBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg>';
+composerFilesBtn.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.8 4.4A1.4 1.4 0 0 1 3.2 3h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4Z"/><path d="M5 7.2h6M5 9.5h4"/></svg><span class="composer-files-label">产物</span>';
 function paintComposerFilesBtn(session) {
   const cwd = String(session && session.cwd || '');
   composerFilesBtn.dataset.sessionId = session ? session.id : '';
   composerFilesBtn.dataset.root = cwd;
   composerFilesBtn.disabled = !cwd;
-  composerFilesBtn.title = cwd ? `文件管理 · ${cwd}` : '当前会话没有工作目录';
-  composerFilesBtn.setAttribute('aria-label', cwd ? '打开当前工作目录的文件管理' : '当前会话没有工作目录');
+  // #1685：图标旁带「产物」二字，悬停说明讲清这里能找到 AI 生成的文档和文件。
+  composerFilesBtn.title = cwd ? `产物：打开这个会话的工作目录，查看 AI 生成的文档和文件 · ${cwd}` : '当前会话没有工作目录';
+  composerFilesBtn.setAttribute('aria-label', cwd ? '产物：打开这个会话的工作目录，查看 AI 生成的文档和文件' : '当前会话没有工作目录');
   const open = !!(cwd && fileManagerPanel && fileManagerPanel.isOpenFor(cwd));
   composerFilesBtn.classList.toggle('active', open);
   composerFilesBtn.setAttribute('aria-pressed', String(open));
@@ -12520,7 +12522,9 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
       lastOutputPreview: existing.lastOutputPreview,
     });
   } else {
-    sessions.set(session.id, { ...existing, ...session,
+    // 会话已经建好（活着）：「唤醒中」到此结束。按新权限重启的 DSH 卡片，休眠通知晚于新会话的通知到达（本地还不是休眠），
+    // 不清掉的话侧栏一直挂「唤醒中 / 在跑」（Issue #1094 真机实测）。
+    sessions.set(session.id, { ...existing, ...session, _resumePending: false,
       ...(existing ? { unreadCount: existing.unreadCount || 0, pinned: !!existing.pinned,
         bottomed: !!existing.bottomed && !existing.pinned, lastOutputPreview: existing.lastOutputPreview } : {}) });
   }
@@ -13246,7 +13250,6 @@ function persistWorkscene(flush = false, forceFull = false) {
         // 功能选了 CodeAgent-Lite 的后台会话：Lite 标记与功能选型随会话落盘，重启后仍走共享 serve、不被当成选型已变。
         ...(s.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
         ...(s.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
-        ...(s.memberReadOnly === true ? { memberReadOnly: true } : {}),
         ...(s.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(s.memberMcpRoots) && s.memberMcpRoots.length ? { memberMcpRoots: s.memberMcpRoots.slice(0, 8).map(String) } : {}),
         ...(s.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: s.channel || null, channelFence: s.channelFence || null, ...(s.channelManual === true ? { channelManual: true } : {}) } : {}),
         ...(s.featureAgent ? { featureAgent: s.featureAgent, featureAgentChoice: s.featureAgentChoice || '' } : {}),
@@ -13837,7 +13840,6 @@ function dormantSessionFromMeta(meta) {
     ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
     ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
     ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
-    ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
     ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
     ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),
     ...(meta.featureAgent ? { featureAgent: meta.featureAgent, featureAgentChoice: meta.featureAgentChoice || '' } : {}),

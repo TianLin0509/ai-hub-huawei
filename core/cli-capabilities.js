@@ -91,17 +91,17 @@ function snapshot(kind, { env = process.env, platform = process.platform, comman
   if (provider === 'dsh') {
     try {
       const selected = selectedDsh({env});
-      const help = selected.invocation ? probes.readHelp(selected.runtime.entryPath,{...options,platform,invocation:selected.invocation}) : '';
+      const help = selected.invocation ? probes.readHelp(selected.runtime.entryPath,{...options,env,platform,invocation:selected.invocation}) : '';
       const flags = [...new Set(help.match(/--[a-z][a-z0-9-]*/g) || [])];
       const values = Object.fromEntries(flags.map(flag => [flag, optionValues(help,flag)]).filter(([,choices])=>choices.length));
-      return { provider, command:selected.runtime.entryPath, version:help?(probes.cachedVersion(selected.runtime.entryPath)||selected.version):selected.version, help, flags, values, tested:null, compatibilityNotice:'', probeStatus:help?'selected-help':'unknown-help' };
+      return { provider, command:selected.runtime.entryPath, version:help?(probes.cachedVersion(selected.runtime.entryPath,{...options,env,invocation:selected.invocation})||selected.version):selected.version, help, flags, values, tested:null, compatibilityNotice:'', probeStatus:help?'selected-help':'unknown-help' };
     } catch { return { provider, command: null, version: '', help: '', flags: [], values: {}, tested: null, compatibilityNotice: '' }; }
   }
   if (!provider || !command) return { version: '', flags: [], values: {}, tested: null, compatibilityNotice: '' };
-  const help = probes.readHelp(command, { ...options, platform });
+  const help = probes.readHelp(command, { ...options, env, platform });
   // A replaced executable invalidates both the help and its version. Unknown
   // help must not make the new process inherit the old version's policy.
-  const version = help ? probes.cachedVersion(command) : '';
+  const version = help ? probes.cachedVersion(command, { ...options, env }) : '';
   const flags = [...new Set(String(help).match(/--[a-z][a-z0-9-]*/g) || [])];
   const values = Object.fromEntries(flags.map(flag => [flag, optionValues(help, flag)]).filter(([, choices]) => choices.length));
   const range = TESTED_RANGES[provider];

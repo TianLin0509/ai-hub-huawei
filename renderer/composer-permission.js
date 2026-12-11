@@ -13,6 +13,10 @@ const SWITCH_TIMEOUT_MS = 90000;
 const inflight = new Map();
 // 已挂上的选择框：切换结束时同一会话的所有选择框一起重画（按新档重启后输入栏重建、分屏右屏挂回时，新挂的那个也要退出「切换中…」）。
 const mounted = new Set();
+// 没切成的「重试 / 保持原档」卡（C3）按会话记在模块里：按新档重启时输入栏会重建，发起切换的那个选择框已拆掉，
+// 结果回来时交给同一会话新挂上的选择框展开；还没挂上的，挂上时展开（1 分钟内有效）。Issue #1094 复审 r2：DSH 卡片收紧失败要可见。
+const queuedFails = new Map();
+const QUEUED_FAIL_MS = 60000;
 function repaintSession(id) { for (const entry of mounted) { if (entry.sid() === id) entry.update(); } }
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -108,6 +112,17 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     menu.innerHTML = head + items + `<div class="cs-note">${note}</div>`;
   }
 
+  function showFail(fail) {
+    if (disposed) return false;
+    queuedFails.delete(sid());
+    pendingBypass = false; pendingNew = null; pendingTerminal = null;
+    pendingFail = fail;
+    paint();
+    menu.hidden = false;
+    chip.setAttribute('aria-expanded', 'true');
+    return true;
+  }
+
   function close() { menu.hidden = true; pendingBypass = false; pendingNew = null; pendingFail = null; pendingTerminal = null; chip.setAttribute('aria-expanded', 'false'); }
 
   async function runBusy(entry, work) {
@@ -150,10 +165,12 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     } else if (result?.retry) {
       // Claude 卡片按新档重启没切成：原因写在选择框里，就地给「重试」「保持原档」（审查 C3 P1-1）。
       notify('权限没有切换：' + (result.message || '后端没有确认'), 'error');
-      pendingFail = { mode: result.retry.mode || mode, previous: result.retry.previous, message: result.message || '' };
-      paint();
-      menu.hidden = false;
-      chip.setAttribute('aria-expanded', 'true');
+      const fail = { mode: result.retry.mode || mode, previous: result.retry.previous, message: result.message || '' };
+      if (!showFail(fail)) {
+        const key = request.sessionId;
+        queuedFails.set(key, { fail, at: Date.now() });
+        for (const other of mounted) { if (other.sid() === key && other.showFail(fail)) break; }
+      }
     } else {
       notify('权限没有切换：' + (result?.timeout ? '切换超时，' : '') + (result?.message || '后端没有确认'), 'error');
     }
@@ -209,9 +226,11 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
   const key = e => { if (!menu.hidden && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); chip.focus(); } };
   doc.addEventListener('pointerdown', outside, true);
   composer.addEventListener('keydown', key);
-  const entry = { sid, update };
+  const entry = { sid, update, showFail };
   mounted.add(entry);
   update();
+  const queued = queuedFails.get(sid());
+  if (queued) { if (Date.now() - queued.at <= QUEUED_FAIL_MS) showFail(queued.fail); else queuedFails.delete(sid()); }
   return {
     element: chip,
     update,

@@ -700,13 +700,15 @@ test('运行方式：没有偏好时默认卡片，沿用旧版保存的选择',
   }
 });
 
-test('运行方式：会议成员可走卡片，受守卫保护的成员使用终端', () => {
+test('运行方式：会议成员走自己的卡片 serve（不进共享 serve），受守卫保护的成员使用终端', () => {
   assert.equal(normalizeRunMode(undefined), 'pty');
   assert.equal(normalizeRunMode('乱写'), 'pty');
   assert.equal(usesServeRuntime('codeagent', {}), false);
   assert.equal(usesServeRuntime('claude', { codeagentRunMode: 'serve' }), false);
   assert.equal(usesServeRuntime('codeagent', { codeagentRunMode: 'serve' }), true);
-  assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode() }), true);
+  // E7 定因（12-11）：非卡片的群聊 / 会议 CodeAgent 成员不进共享 serve（那里挂不上成员守卫），改走终端挂 hook；卡片成员走自己的专用 serve。
+  assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode() }), false);
+  assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode(), codeagentMemberCard: true }), true);
   assert.equal(usesServeRuntime('codeagent', { meetingId: 'm', codeagentRunMode: configuredRunMode('pty') }), false);
   for (const extra of [{ teamId: 't' }, { hubTeamMember: true }, { memberGuard: true }, { workspaceGuard: true },
     { purpose: 'avatar-agent' }, { purpose: 'hub-assistant' }, { resumePicker: true }]) {

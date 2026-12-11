@@ -62,6 +62,10 @@
 .dr-usage-item p { margin: 6px 0; color: var(--fg-muted); font-size: 12px; line-height: 1.6; }
 .dr-usage-item .dr-location { margin-left: 0; }
 .dr-usage-item .dr-usage-partial { color: var(--brand-text, var(--brand)); }
+.dr-usage-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 2px 0 4px; }
+.dr-usage-actions .dr-link { padding: 0; }
+.dr-usage-actions .dr-open-error { color: var(--danger, var(--hw-red)); font-size: 12px; overflow-wrap: anywhere; }
+.dr-usage-actions .dr-open-done { color: var(--fg-muted); font-size: 12px; }
 .dr-usage-child { display: flex; justify-content: space-between; gap: 12px; margin: 7px 0; }
 .dr-usage-child span { overflow-wrap: anywhere; }
 .dr-usage-child b { flex: none; }

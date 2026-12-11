@@ -80,6 +80,17 @@
 :root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .fi-bridge-reference:hover,
 :root[data-hw-shell] body #meeting-room-panel .mr-group-composer .composer-chip:hover { background: var(--hw-surface-3); color: var(--hw-text-1); }
 :root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .composer-chip.composer-model { background: var(--hw-surface); color: var(--hw-text-1); box-shadow: var(--hw-e1); }
+/* #1685（2026-12-11）：幽灵胶囊看不出能点。可点的底排按钮（工具、权限、推理、技能等）加一圈细线、悬停换底色并加深描边、手形；
+   模型仍是唯一白底胶囊，只读的推理档（is-static）不描边。「产物」按钮同一套描边。 */
+:root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .composer-chip:not(.composer-model):not(.is-static),
+:root[data-hw-shell] body #meeting-room-panel .mr-group-composer .composer-chip:not(.composer-model):not(.is-static) { border: 1px solid var(--hw-line); cursor: pointer; }
+:root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .composer-chip:not(.composer-model):not(.is-static):hover,
+:root[data-hw-shell] body #meeting-room-panel .mr-group-composer .composer-chip:not(.composer-model):not(.is-static):hover { border-color: var(--hw-line-strong); }
+:root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .composer-chip[aria-expanded="true"]:not(.composer-model),
+:root[data-hw-shell] body #meeting-room-panel .mr-group-composer .composer-chip[aria-expanded="true"]:not(.composer-model) { background: var(--hw-surface-3); color: var(--hw-text-1); border-color: var(--hw-line-strong); }
+:root[data-hw-shell] body .composer-session-actions .composer-files-btn:not(.active) { border: 1px solid var(--hw-line); border-radius: var(--hw-r-pill); background: transparent; color: var(--hw-text-2); }
+:root[data-hw-shell] body .composer-session-actions .composer-files-btn:not(.active):not(:disabled):hover { border-color: var(--hw-line-strong); background: var(--hw-surface-3); color: var(--hw-text-1); }
+:root[data-hw-shell] body .composer-session-actions .composer-files-btn.active { border: 1px solid var(--hw-brand-soft); border-radius: var(--hw-r-pill); }
 :root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .floating-input-send,
 :root[data-hw-shell] body #meeting-room-panel #mr-send-btn { width: 32px; height: 32px; min-width: 32px; padding: 0; border: 0; border-radius: 50%; background: var(--hw-brand); color: var(--hw-text-on); box-shadow: none; }
 :root[data-hw-shell] body :is(#terminal-panel, .split-secondary, .gms-member-view) .floating-input-send:hover,

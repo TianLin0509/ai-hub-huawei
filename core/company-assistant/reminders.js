@@ -32,7 +32,8 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   const add = n => out.push({ sessionId, at: now, ...n });
   // D5（2026-12-10）：按合并后的会议算（同一场会的重复记录不再各出一张会前卡、不再误触发「排太满」），整组取消的会不算。
   // 合并前带上取消件：一路已取消、另一路还没同步的同一场会，合并后整组取消就不再提醒；组内还有没取消的照常提醒。
-  const meetings = D.mergeMeetings(D.todaysMeetings(snapshot, day, { withCancelled: true })).filter(m => !m.cancelled);
+  // 「收集会议」关掉后（2026-12-11）当天旧快照里的会也不再出会前卡、不算排太满。
+  const meetings = settings.collectMeetings === false ? [] : D.mergeMeetings(D.todaysMeetings(snapshot, day, { withCancelled: true })).filter(m => !m.cancelled);
   // 1. 会前准备卡
   const prepMs = (Number(settings.prepMinutes) || 15) * 60000;
   for (const m of meetings) {

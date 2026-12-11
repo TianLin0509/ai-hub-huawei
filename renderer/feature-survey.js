@@ -13,7 +13,7 @@
   const FOLLOW = require('../renderer/hub-follow-box.js'); // 「同时关注 AI HUB」勾选框，与一键反馈共用
   const QUESTIONS = RULES.QUESTIONS;
   const KEY = 'hub:userSurvey5:v2:dismissed';
-  const DAYS_KEY = 'hub:userSurvey5:v2:shownDays';
+  const DAYS_KEY = 'hub:userSurvey5:v2:shownDays'; // 321 起不再读写（原「只显示 3 天」计数），旧值留着也不挡卡片
   const DONE_KEY = 'hub:userSurvey5:v2:submitted';
   const DRAFT_KEY = 'hub:userSurvey5:v2:draft';
   const UNSURE_KEY = 'hub:userSurvey5:v2:uncertain'; // 待核实的题（请求发出没收到确认），重开窗口、重启后仍给核实与重试入口
@@ -92,23 +92,13 @@
     card.classList.add('ir-leaving');
     setTimeout(() => card.remove(), 220);
   }
-  // 活动卡只在主页出现前 SHOW_DAYS 个不同的日子，之后自动不再显示（点 × 仍是立即收起）。
-  const SHOW_DAYS = 3;
-  function shownDaysAllow() {
-    const now = new Date(), pad = n => String(n).padStart(2, '0');
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    let days = [];
-    try { days = JSON.parse(localStorage.getItem(DAYS_KEY) || '[]'); if (!Array.isArray(days)) days = []; } catch { days = []; }
-    if (days.includes(today)) return true;
-    if (days.length >= SHOW_DAYS) return false;
-    try { localStorage.setItem(DAYS_KEY, JSON.stringify([...days, today])); } catch { /* 存不下就照常显示 */ }
-    return true;
-  }
+  // 321（产品负责人定）：去掉「只显示 3 天」。活动期间一直显示（结束后 7 天的「已结束」卡照旧），点 × 或 5 题都已有效提交
+  // （与抽奖资格同一把尺子 eligible）后不再显示；有题只改发了维护人（没 #iid）的照常显示，方便回来补提。公布中签名单后所有没点 × 的人都显示名单。
   function mountCard() {
     if (dismissed() || document.getElementById('feature-survey-card') || phaseState().hideCard) return;
     const host = window.__issueReward?.activityRow?.();
     if (!host) return;
-    if (!hasWinners() && !shownDaysAllow()) return; // 公布中签名单后不受「只显示 3 天」限制
+    if (!hasWinners() && eligible(loadDone())) return;
     injectStyle();
     const card = document.createElement('section');
     card.className = 'ir-card fs-card';

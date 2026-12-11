@@ -12,7 +12,27 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { classify, CATEGORY: CATEGORY_LABEL } = require('../../core/member-guard-rules');
+const { classify, CATEGORY: CATEGORY_LABEL, resolvePath, within, realOf, norm } = require('../../core/member-guard-rules');
+
+// external_directory 的位置 → 要判的确定目录（复审四 P0-2）：去掉首尾空白与尾部斜杠；含 * 或 ? 时取第一个带通配的路径段之前的部分
+// （<数据目录>\**\*、<数据目录>\meet*、D:\* 都收敛到通配前的目录）；只剩盘符时补成盘符根 D:\。收敛后什么都不剩返回空串（调用方按看不出处理）。
+// Git Bash / Cygwin 写法 → Windows 盘符路径：/d/x → D:\x，/cygdrive/d/x → D:\x；其余原样。
+function gitBashToWin(item) {
+  const s = String(item || '').trim().replace(/^["']|["']$/g, '');
+  const m = /^\/(?:cygdrive\/)?([a-zA-Z])(?=\/|$)(.*)$/.exec(s);
+  return m ? m[1].toUpperCase() + ':\\' + m[2].replace(/^\/+/, '').replace(/\//g, '\\') : s;
+}
+function externalDirBase(item) {
+  let s = String(item || '').trim().replace(/^["']|["']$/g, '');
+  if (!s) return '';
+  const segs = s.split(/[\\/]+/);
+  const firstWild = segs.findIndex(seg => /[*?]/.test(seg));
+  if (firstWild >= 0) s = segs.slice(0, firstWild).join('\\');
+  s = s.replace(/[\\/]+$/, '');
+  if (/^[a-zA-Z]:$/.test(s)) return s + '\\';
+  if (!s && /^[\\/]/.test(String(item).trim())) return '\\';
+  return s;
+}
 
 const PASS_TTL_MS = 30 * 60 * 1000;
 const SCOPE_MAX_MS = 120 * 60 * 1000;
@@ -49,7 +69,7 @@ function defaultWorkRoots() {
 
 function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = false, logger = console, getConfig = () => ({}),
   now = () => Date.now(), branchOf = gitBranch, birthOf = dirBirth, env = process.env, workRoots = defaultWorkRoots,
-  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null, onReadOnlyBlocked = () => {} } = {}) {
+  refExists = gitRefExists, programDirs = [HUB_PROGRAM_DIR], getMeeting = () => null } = {}) {
   const lastBlocked = new Map(); // sid -> { fingerprint, category, label, reason, command, at }
   const passes = new Map();      // sid -> { fingerprint, until }
   const scopes = new Map();      // sid -> { lead, cats: Map(category -> until) }：绑定开放行的负责人，换队后作废（审查 m68 P2-2）
@@ -91,10 +111,15 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       const service = getTeamService && getTeamService();
       const found = service?.teamOfMember?.(sessionId);
       if (!found || !found.member) {
-        // 群聊卡片成员改回终端后：hook 照样问到这里，按同一份只读白名单判（core/workspace-guard.js isMember 认 memberReadOnly）。
-        const info = sessionInfo(sessionId);
-        if (info?.memberReadOnly === true && info.meetingId && !memberWritable(info.meetingId, sessionId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId: info.meetingId });
-        return { decision: 'allow' };
+        // 群聊成员（E7 起一律可写）改走终端（或本来就是终端成员）：hook 问到这里，按卡片同一段群聊分支判红线并记日志
+        // （定因 20261211：之前这里直接放行、不留日志，终端方式的群聊成员没有任何红线守卫）。
+        // 判定出错按终端口径放行并带上 error（误拦一次的代价大，与组队成员终端 hook 一致）。
+        const s = getSession?.(sessionId);
+        const meetingId = (s?.info && typeof s.info === 'object' ? s.info : s)?.meetingId || null;
+        if (!meetingId) return { decision: 'allow' };
+        const verdict = await checkCard({ sessionId, toolName, toolInput, cwd, meetingId });
+        if (verdict?.guardError) return { decision: 'allow', error: verdict.error || verdict.reason };
+        return verdict;
       }
       const { team, member } = found;
       const session = getSession?.(sessionId);
@@ -193,57 +218,79 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
 
   // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve，core/member-card-serve.js）：serve 的权限请求在 Hub 进程内问这里。
   //   组队成员 → 与终端 hook 同一套判定（check）；
-  //   群聊成员 → 只读：只能写本群聊的任务目录（回答文件在 <数据目录>/task-docs/<群聊号>/）与临时目录；开发类群聊（dev）按写成员判，
-  //              拦下只回原因给成员（群聊没有负责人可叫醒）；
+  //   群聊成员 → 按写成员判红线（E7 起群聊不再有只读的讨论群），拦下只回原因给成员（群聊没有负责人可叫醒）；
   //   audit=true（安全网：受守卫的工具没经过权限请求就执行了）→ 只判不记被拦、不消耗放行；该拦的叫醒负责人说明守卫失效。
-  // 群聊只读成员（卡片成员 memberReadOnly，改回终端后经 hook 同样问到这里）：只放行只读工具与本群聊回答目录的写入
-  // （core/member-card-gate.js meetingReadOnly 白名单）；开发类群聊按写成员的规则判。返回 null 表示放行。
+  // 本群聊的回答目录（task-docs/<群聊号>/ 与交付流程目录）。
   function meetingAnswerRoots(meetingId) {
     if (!hubDataDir || !/^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId || ''))) return [];
     const roots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
     try { roots.push(require('../../core/delivery-workflow').directory(hubDataDir, String(meetingId))); } catch { /* 没有交付流程目录 */ }
     return uniq(roots);
   }
-  function readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId }) {
-    const info = sessionInfo(sessionId);
-    const reason = require('../../core/member-card-gate').meetingReadOnly({ toolName, toolInput: toolInput || {}, cwd: cwd || info?.cwd || '',
-      answerRoots: meetingAnswerRoots(meetingId || info?.meetingId) });
-    if (!reason) return { decision: 'allow' };
-    log({ event: 'readonly-blocked', member: `群聊成员 ${String(sessionId).slice(0, 8)}`, sid: sessionId, meetingId, reason, command: String(toolInput?.command || toolInput?.file_path || '').slice(0, 300) });
-    readOnlyBlocked(sessionId, meetingId || info?.meetingId, reason);
-    return { decision: 'deny', reason: readOnlyDenyText(reason) };
+  // 这位成员在这个群里能不能写（E7，2026-12-11）：群聊不再分讨论群 / 开发模式，群聊成员一律可写，
+  // 旧讨论群成员（会话记录里残留只读标记的）也一样。可写成员照样走 classify 的红线判定，守卫不因此放松。
+  function memberWritable(meetingId, _sessionId) {
+    return !!meetingId;
   }
-  // 讨论群（非开发群）的成员默认只读，这是有意的安全设计，和成员自己的权限档（哪怕是完全放开）无关。拒绝原因写清这一点和出路，
-  // 免得成员去猜「完全放开也绕不过守卫」（负责人 #1036 同事反馈）。
-  function readOnlyDenyText(reason) {
-    return `已拦截：这是讨论群，群聊成员只读（和你的权限档无关，完全放行也一样）——${reason}。`
-      + '要改文件或跑命令，请告诉用户：在群里打开你的「详细配置 · 运行与权限」，勾选「在讨论群里允许改文件与运行命令」（这次被拦后群面板顶部也会出现写着你名字的「可写」按钮），会重启你、对话记录保留；或改用开发群。在那之前只读代码、跑查看类命令，把结论写进回答，不要换别的办法绕过。';
+
+  // external_directory：serve 对工作目录外的整个目录要授权。每个位置（patterns / filepath / parentDir 等，session-manager 收齐放进 paths）逐个判：
+  //   ① 这个目录等于或包含 Hub 数据目录（含真实路径）→ 拒（④ 改 Hub 生产配置与状态，复审三 P0-1：根目录与上级目录之前被放过）；
+  //   ② 否则按「在这个目录里写一个文件」交同一套判定（组队成员走 check、群聊成员走群聊分支），task-docs 这类工作目录照常放行（复审三 P1-4）。
+  // 任一位置不放行就拒；一个位置都没拿到按出错拒（卡片口径）。
+  // 组队成员被这里拦下也记进 lastBlocked（负责人照常能看到、能放行一次），与 check() 同口径（复审四 P2-3）。
+  function remember(sessionId, found, verdict) {
+    if (!found?.member) return;
+    try { lastBlocked.set(sessionId, { fingerprint: 'external_directory', category: 'data', label: CATEGORY_LABEL.data, reason: verdict.reason, command: 'external_directory', at: now() }); } catch { /* 只是记录 */ }
   }
-  // 拦下时告诉界面：就近在这位成员的卡片上给一句人话和「让这位成员可写」按钮（main.js 转给界面）。
-  function readOnlyBlocked(sessionId, meetingId, reason) {
-    try { onReadOnlyBlocked({ sessionId, meetingId: meetingId || null, reason: String(reason || '').slice(0, 200) }); }
-    catch (error) { logger.warn?.('[member-guard] 通知界面失败', error && error.message); }
-  }
-  // 这位成员在这个群里能不能写：开发类群聊全员可写；讨论群里用户单独放开过的成员（成员详细配置 detail.memberWritable）可写。
-  // 每次判定都现读群聊记录：用户一放开，守卫当场按可写判（命令行、改文件这类整类禁止的工具要等这位成员重启后才放开，见 meeting-member:set-writable）。
-  // 两样都要：成员规格里放开了，而且这位成员自己的会话记录没标只读（放开时 set-writable 会撤掉它）。
-  // 规格按下标对齐，万一下标错位（复核 d6be230b3 P0-4），后一位成员自己的只读标记还在，不会继承前一位的可写。
-  function memberWritable(meetingId, sessionId) {
-    if (isDevMeeting(meetingId)) return true;
-    try {
-      const meeting = getMeeting(meetingId);
-      const index = (meeting?.subSessions || []).indexOf(sessionId);
-      if (index < 0 || meeting.slotSpecs?.[index]?.detail?.memberWritable !== true) return false;
-      return sessionInfo(sessionId)?.memberReadOnly !== true;
-    } catch { return false; }
-  }
-  // Hub 的 getSession 给的是平铺的会话资料（cwd、meetingId 直接在顶层）；也兼容带 .info 的内部条目。
-  function sessionInfo(sessionId) {
-    const s = getSession?.(sessionId);
-    return s ? (s.info && typeof s.info === 'object' ? s.info : s) : null;
-  }
-  function isDevMeeting(meetingId) {
-    try { const meeting = getMeeting(meetingId); return !!meeting && (meeting.mode === 'dev' || meeting.scene === 'dev'); } catch { return false; }
+  async function externalDirectory({ sessionId, toolInput, cwd, meetingId, readOnly, audit }) {
+    const ti = toolInput && typeof toolInput === 'object' ? toolInput : {};
+    const list = [...new Set([].concat(ti.paths || [], ti.file_path || [], ti.path || []).filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))];
+    if (!list.length) return { decision: 'deny', reason: '没拿到要访问的工作目录外位置，这一步先不放行。', guardError: true };
+    // 位置太多不截断（截断会漏掉排在后面的危险位置）：超过 20 个直接拒（复审四 P0-2）。
+    if (list.length > 20) return { decision: 'deny', reason: `一次要访问的工作目录外位置有 ${list.length} 个，超过 20 个，这一步先不放行；请分开访问。` };
+    const session = getSession?.(sessionId);
+    const base = cwd || session?.info?.cwd || session?.cwd || '';
+    const found = getTeamService?.()?.teamOfMember?.(sessionId);
+    const readMember = found?.member?.access === 'read';
+    const deny = (item, why) => {
+      log({ event: audit ? 'card-bypass' : 'card-blocked', member: found?.member?.memberId || `成员 ${String(sessionId).slice(0, 8)}`, sid: sessionId, meetingId, category: 'data', reason: why, command: String(item).slice(0, 300) });
+      return { decision: 'deny', reason: `已拦截：${CATEGORY_LABEL.data}——${why}（${String(item).slice(0, 120)}）。` };
+    };
+    for (const item of list) {
+      // Git Bash 写法（/d/...、/cygdrive/d/...）先转成 Windows 盘符路径（复审五 P0-1：AI 在 Windows 上常用）。
+      const dir = externalDirBase(gitBashToWin(item));
+      if (!dir) return { decision: 'deny', reason: `看不出要访问的位置（${String(item).slice(0, 120)}），这一步先不放行。` };
+      // 位置先按工作目录解开一次（相对路径、..\..\.. 折叠都在这里完成），再判；不再先规整、后拼接（复审五 P0-1：D:\a\b\..\..\.. 曾被规整成 d:.）。
+      // \\.\ 与 UNC 这类设备、网络写法不在本次收口范围（负责人 #1770：防误操作，不防刻意构造），仍按原解析。
+      let abs = null;
+      if (/^[\\/]{2}/.test(dir)) abs = resolvePath(dir, base, env);
+      else { try { abs = path.win32.resolve(path.win32.isAbsolute(base) ? base : (process.env.USERPROFILE || 'C:\\'), dir); } catch { abs = null; } }
+      if (!abs) return { decision: 'deny', reason: `看不出要访问的位置（${String(item).slice(0, 120)}），这一步先不放行。` };
+      // 盘符根（C:\）：规整会把它变成相对写法，单独判——数据目录在这个盘上就拒（复审四 P0-2）。
+      const driveRoot = /^([a-zA-Z]):\\?$/.exec(abs);
+      if (driveRoot && dataDirs.filter(Boolean).some(root => [root, realOf(norm(root))].some(r => String(r)[0] && String(r)[0].toLowerCase() === driveRoot[1].toLowerCase()))) {
+        const v = deny(item, '要访问的位置包含 Hub 数据目录（整个盘）'); if (found?.member && !audit) remember(sessionId, found, v); return v;
+      }
+      if (driveRoot && readMember) continue;
+      if (driveRoot) abs = driveRoot[1].toUpperCase() + ':\\';
+      const absReal = norm(realOf(abs));
+      const roots = dataDirs.filter(Boolean).flatMap(root => [norm(root), norm(realOf(norm(root)))]);
+      // ① 这个目录就是 Hub 数据目录、或包含它（盘符根、用户目录这类上级）→ 拒
+      if (roots.some(r => within(r, abs) || within(r, absReal))) { const v = deny(item, '要访问的位置包含 Hub 数据目录'); if (found?.member && !audit) remember(sessionId, found, v); return v; }
+      // ② 只读成员：读工作目录外的普通位置不拦，只拦 Hub 数据目录里面（task-docs 除外）（复审四 P1-1）
+      if (readMember) {
+        const inside = roots.find(r => within(abs, r) || within(absReal, r));
+        if (inside) {
+          const top = path.win32.relative(inside, within(abs, inside) ? abs : absReal).split('\\')[0].toLowerCase();
+          if (top !== 'task-docs') { const v = deny(item, '要访问的位置在 Hub 数据目录里'); if (!audit) remember(sessionId, found, v); return v; }
+        }
+        continue;
+      }
+      // ③ 可写成员：按「在这个目录里写一个文件」交同一套判定（组队成员走 check、群聊成员走群聊分支）
+      const verdict = await checkCard({ sessionId, toolName: 'Write', toolInput: { file_path: path.win32.join(abs, '__dir_access__') }, cwd, meetingId, readOnly, audit });
+      if (!verdict || verdict.decision !== 'allow') return verdict || { decision: 'deny', reason: '守卫没给出结论，这一步先不放行。', guardError: true };
+    }
+    return { decision: 'allow' };
   }
 
   async function checkCard({ sessionId, toolName, toolInput, cwd, meetingId = null, readOnly = false, audit = false } = {}) {
@@ -251,8 +298,9 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       const service = getTeamService && getTeamService();
       // 组队服务都拿不到（还没起来或出错）：组队卡片成员没法判定，按出错拒并改回终端（AG P1-1②）。群聊成员不靠组队服务。
       if (!service && !meetingId) return { decision: 'deny', reason: '组队服务暂时不可用，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
+      // serve 写工作目录外的文件先问 external_directory（整目录授权）：组队、群聊成员都在这里判，放在组队成员短路之前（复审三 P0-2）。
+      if (/^external[_ ]?directory$/i.test(String(toolName || ''))) return await externalDirectory({ sessionId, toolInput, cwd, meetingId, readOnly, audit });
       const found = service?.teamOfMember?.(sessionId);
-      if (!found?.member && meetingId && readOnly && !memberWritable(meetingId, sessionId)) return readOnlyMeetingVerdict({ sessionId, toolName, toolInput, cwd, meetingId });
       if (found?.member && !audit) {
         // 卡片方式下判定出错一律拒（终端方式那条 hook 出错放行，是因为误拦一次的代价大；卡片没有 hook 兜底，见 P1-1）。
         const verdict = await check({ sessionId, toolName, toolInput, cwd });
@@ -265,7 +313,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
       if (!found?.member) {
         // 卡片成员却查不到名册（离队时没休眠成、名册已删）：按出错拒绝并改回终端，与「出错一律拒」同口径（m69 审查 P2-4）。
         if (!meetingId) return { decision: 'deny', reason: '名册里查不到这名卡片成员（可能已离队），这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
-        access = memberWritable(meetingId, sessionId) ? 'write' : 'read';
+        access = 'write';
         if (hubDataDir && /^[A-Za-z0-9_-]{1,255}$/.test(String(meetingId))) extraRoots = [path.join(hubDataDir, 'task-docs', String(meetingId))];
       } else access = found.member.access === 'read' ? 'read' : 'write';
       const hit = await classify({ toolName, toolInput }, {
@@ -286,11 +334,7 @@ function createMemberGuard({ getTeamService, getSession, hubDataDir, isolated = 
             '这一步已执行、撤不回，请核对影响；该成员已自动改用终端方式继续（终端方式有守卫）。', { wake: true });
         } catch (error) { logger.warn?.('[member-guard] 通知负责人失败', error.message); }
       }
-      if (!found?.member && access === 'read') {
-        if (!audit) readOnlyBlocked(sessionId, meetingId, hit.reason);
-        return { decision: 'deny', reason: readOnlyDenyText(hit.reason) };
-      }
-      // 可写的群聊成员（开发群、讨论群里放开的）碰到红线照实说是哪条红线，不说成「你是只读成员」（复核 d6be230b3 P2-2）。
+      // 群聊成员碰到红线照实说是哪条红线，不说成「你是只读成员」（复核 d6be230b3 P2-2）。
       if (hit.category === 'read') {
         return { decision: 'deny', reason: `已拦截：你是只读成员，不能写文件或改仓库——${hit.reason}。请只读代码、跑只读检查，把结论写进回答。` };
       }

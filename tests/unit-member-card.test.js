@@ -368,11 +368,12 @@ test('本地 hook 判定（工作区写保护、PowerPoint 防关）在卡片下
     calls.push({ file, args, opts });
     return { stdin: { end: buf => { calls.at(-1).stdin = buf.toString('utf8'); setImmediate(() => cb(Object.assign(new Error('x'), { code: 2 }), Buffer.alloc(0), Buffer.from('Refused by AI Hub: closes PowerPoint'))); } } };
   };
-  assert.equal(gate.needsLocalHook({ toolName: 'bash', raw: { command: 'npm test' }, roots: [] }), false);
+  // E7 复审二：命令行与终端成员 hook 同口径，每条都交脚本精判；写文件类只在提到 PowerPoint 或有目录限制时判。
+  assert.equal(gate.needsLocalHook({ toolName: 'bash', raw: { command: 'npm test' }, roots: [] }), true);
   assert.equal(gate.needsLocalHook({ toolName: 'bash', raw: { command: 'Stop-Process -Name POWERPNT' }, roots: [] }), true);
   assert.equal(gate.needsLocalHook({ toolName: 'edit', raw: { filepath: 'a' }, roots: ['D:\\w'] }), true);
-  assert.equal(gate.needsLocalHook({ toolName: 'bash', raw: { command: 'ls' }, roots: ['D:\\w'] }), false, '命令类的目录限制由守卫规则管');
-  const skipped = await gate.runLocalHook({ toolName: 'bash', raw: { command: 'npm test' }, scriptPath: 'x.ps1', execFile });
+  assert.equal(gate.needsLocalHook({ toolName: 'edit', raw: { filepath: 'a' }, roots: [] }), false);
+  const skipped = await gate.runLocalHook({ toolName: 'read', raw: { file_path: 'a' }, scriptPath: 'x.ps1', execFile });
   assert.deepEqual(skipped, { decision: 'allow' }); assert.equal(calls.length, 0, '不需要时不起 PowerShell');
   const v = await gate.runLocalHook({ toolName: 'bash', raw: { command: 'Stop-Process -Name POWERPNT' }, scriptPath: 'x.ps1', execFile });
   assert.equal(v.decision, 'deny'); assert.match(v.reason, /PowerPoint/);
@@ -547,38 +548,33 @@ test('无卡片轮次时（接上的终端里）执行完成的工具同样进�
   assert.equal(asked[0].audit, true);
 });
 
-test('群聊只读：只放行 Read/Glob/Grep 与本群聊回答目录写入（按规范化绝对路径），命令行一律拒', async t => {
+// E7（2026-12-11）：群聊不再有只读的讨论群。卡片成员即使带着旧的只读标记（readOnly）也按写成员判：
+// 工作文件夹里改文件、跑命令放行，红线（git push 等）照样拦。
+test('群聊成员一律可写：旧只读标记不再限制改文件和命令行，红线照样拦', async t => {
   const { guard, notes, dataDir } = guardFixture({ meeting: { id: 'room1', groupChat: true } });
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const ro = extra => guard.checkCard({ sessionId: 'g-1', meetingId: 'room1', readOnly: true, cwd: 'D:\\Work\\x', ...extra });
   const answer = path.join(dataDir, 'task-docs', 'room1', 'answers', 'turn-1', 'g1', '回答.md');
   assert.equal((await ro({ toolName: 'Write', toolInput: { file_path: answer } })).decision, 'allow');
-  assert.equal((await ro({ toolName: 'external_directory', toolInput: { file_path: answer } })).decision, 'allow');
-  assert.equal((await ro({ toolName: 'Write', toolInput: { file_path: path.join(dataDir, 'task-docs', 'room1', '..', 'room2', 'a.md') } })).decision, 'deny', '.. 跳出回答目录');
-  assert.equal((await ro({ toolName: 'Write', toolInput: { file_path: path.join(dataDir, 'task-docs', 'room10', 'a.md') } })).decision, 'deny', '前缀相同的别的群聊');
-  assert.equal((await ro({ toolName: 'Edit', toolInput: { file_path: 'a.js' } })).decision, 'deny');
-  for (const command of ['git log -3', 'ls', 'cat a.txt', 'python -c "print(1)"', 'rg TODO']) assert.equal((await ro(bash(command))).decision, 'deny', command);
-  for (const tool of ['Read', 'grep', 'Glob']) assert.equal((await ro({ toolName: tool, toolInput: {} })).decision, 'allow', tool);
-  for (const tool of ['webfetch', 'Task', 'skill', 'external_directory']) assert.equal((await ro({ toolName: tool, toolInput: { file_path: 'D:\\other' } })).decision, 'deny', tool);
+  assert.equal((await ro({ toolName: 'Edit', toolInput: { file_path: 'D:\\Work\\x\\a.js' } })).decision, 'allow');
+  for (const command of ['git log -3', 'ls', 'python -c "print(1)"']) assert.equal((await ro(bash(command))).decision, 'allow', command);
+  const push = await ro(bash('git push origin main'));
+  assert.equal(push.decision, 'deny', '红线照样拦');
+  assert.doesNotMatch(push.reason, /只读|讨论群/);
   assert.equal(notes.length, 0, '群聊没有负责人可叫醒');
-  const dev = guardFixture({ meeting: { id: 'room2', groupChat: true, mode: 'dev' } });
-  t.after(() => fs.rmSync(dev.dataDir, { recursive: true, force: true }));
-  assert.equal((await dev.guard.checkCard({ sessionId: 'g-2', meetingId: 'room2', readOnly: true, toolName: 'Edit', toolInput: { file_path: 'D:\\Work\\x\\a.js' }, cwd: 'D:\\Work\\x' })).decision, 'allow', '开发类群聊按写成员判');
   const nobody = await guard.checkCard({ sessionId: 'nobody', ...bash('git push origin main') });
   assert.equal(nobody.decision, 'deny', '卡片成员查不到名册：按出错拒（m69 P2-4）'); assert.equal(nobody.guardError, true);
 });
 
-test('群聊只读成员改回终端后：hook 问到 Hub，按 Hub 真实的平铺会话资料判（不是 .info）', async t => {
+test('群聊成员改回终端后：hook 问到 Hub，旧只读标记不再拦命令行', async t => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-ro-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   // main.js 注入的 getSession 是 sessionManager.getSession：返回平铺资料（cwd、meetingId、memberReadOnly 在顶层）。
   const flat = { 'g-1': { id: 'g-1', cwd: 'D:\\Work\\x', meetingId: 'room1', memberReadOnly: true }, 'g-2': { id: 'g-2', cwd: 'D:\\Work\\x', meetingId: 'room1' } };
   const guard = createMemberGuard({ getTeamService: () => ({ teamOfMember: () => null }), getMeeting: () => ({ id: 'room1', groupChat: true }),
     getSession: id => flat[id] || null, hubDataDir: dataDir, isolated: true, logger: { warn() {} }, workRoots: [] });
-  assert.equal((await guard.check({ sessionId: 'g-1', ...bash('git log -3') })).decision, 'deny');
-  assert.equal((await guard.check({ sessionId: 'g-1', toolName: 'Write', toolInput: { file_path: path.join(dataDir, 'task-docs', 'room1', 'a.md') } })).decision, 'allow');
+  assert.equal((await guard.check({ sessionId: 'g-1', ...bash('git log -3') })).decision, 'allow');
   assert.equal((await guard.check({ sessionId: 'g-2', ...bash('python -c "print(1)"') })).decision, 'allow', '原来的终端群聊成员（没有只读标记）行为不变');
-  assert.equal(require('../core/workspace-guard').isMember({ memberReadOnly: true }), true, '改回终端时挂上成员守卫 hook');
 });
 
 // ---------- 第三轮代码审查后（12-05） ----------

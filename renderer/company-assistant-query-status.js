@@ -19,6 +19,7 @@ function messageCoverage(scope) {
 }
 
 function queryStatus(coverage, error, count) {
+  if (coverage?.status === 'off') return { label: '已关', color: '', detail: coverage.reasonLabel || '' };
   if (coverage?.status === 'updating') return { label: '正在更新', color: 'ok', detail: coverage.reasonLabel || '' };
   if (coverage?.status === 'failed' || !coverage && error) return { label: '查询失败', color: 'warn', detail: error?.text || coverage?.reasonLabel || '' };
   if (coverage?.status === 'partial') return { label: '未取全', color: 'warn', detail: coverage.reasonLabel || '' };

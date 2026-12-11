@@ -2613,6 +2613,27 @@ function registerSessionIpc(ipcMain, deps) {
           return cardFail('engine-mismatch', `Claude 引擎回报的权限是「${labelOf(actual || '未知')}」，没按所选的档启动`, kept, { abort: !keepLive });
         }
       }
+      // DSH 卡片（Issue #1094 复审 r2 P1-2）：新档宿主起不来、超时，或 Hub 的权限同步插件拒绝按旧档恢复（fail-closed）时，
+      // 把会话按原档重启接回（宿主按档分池，只改记录不够：活着的会话对象还绑着新档宿主），记录退回原档，
+      // 给 C3 的「重试 / 保持原档」，文案按卡片说（不让人去「后台」看终端）。
+      const dshCardSession = current?.runtimeBackend === 'acp' && /^deepseek-acp(?:-resume)?$/.test(String(current.kind || ''));
+      if (dshCardSession && outcome !== 'ready') {
+        const live = sessionManager.getSession(sessionId);
+        const reason = outcome?.failed || live?.nativeRuntime?.reason || live?.nativeActionError || '';
+        const why = outcome?.failed || outcome === 'timeout'
+          ? `DSH 没能按「${labelOf(plan.mode)}」接回这个会话${reason ? `（${String(reason).slice(0, 160)}）` : ''}`
+          : 'DSH 进程又退出了';
+        let back = null;
+        try { back = await restartSession(sessionId, { permissionMode: previousMode }, { reason: 'permission-switch' }); }
+        catch (error) { back = { ok: false, message: error?.message || String(error) }; }
+        const backOk = !!back && back.ok !== false && sessionManager.getSession(sessionId)?.permissionMode === previousMode;
+        if (sessionManager.getSession(sessionId)) saved(previousMode);
+        return { ok: false, error: outcome?.failed ? 'engine-start-failed' : outcome === 'exited' ? 'exited' : 'not-ready', mode: previousMode, route: plan.route,
+          retry: { mode: plan.mode, previous: previousMode },
+          message: `没切到「${labelOf(plan.mode)}」：${why}。` + (backOk
+            ? `会话已按「${labelOf(previousMode)}」重新接回，聊天记录还在；可以点「重试」再切一次`
+            : `按「${labelOf(previousMode)}」接回也没成功${back?.message ? `（${String(back.message).slice(0, 120)}）` : ''}：点会话里的「唤醒」重新打开，仍是「${labelOf(previousMode)}」`) };
+      }
       if (outcome?.failed) outcome = 'timeout';
       if (outcome === 'exited') {
         return { ok: false, error: 'exited', mode: plan.mode, route: plan.route,
@@ -2694,8 +2715,11 @@ function registerSessionIpc(ipcMain, deps) {
       if (guard) return { ok: false, error: 'guarded', message: guard };
     }
     // Claude 卡片切到完全放行（引擎只认启动参数，core/session-permission-switch.js launchAllowsBypass）同样按新档冷重启。
+    // DSH 卡片换权限档（Issue #1094）：档位是 DSH 宿主进程的启动参数，原地 reconnect 沿用旧宿主、换不了档；
+    const dshPermissionCold = options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'acp'
+      && /^deepseek-acp(?:-resume)?$/.test(String(old.kind || ''));
     const channelCold = (!!sessionManager.isChannelManaged?.(sessionId) && (options.reason === 'account-switch' || !!overrides || old.launchConfigPending === true))
-      || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json');
+      || (options.reason === 'permission-switch' && !!overrides && old.runtimeBackend === 'claude-stream-json') || dshPermissionCold;
     // PTY 跑的 Codex 与 Claude 一样按原生会话 id 恢复；只有 App Server 会话在这里重连。
     if (!channelCold && overrides && (old.runtimeBackend === 'codex-app-server' || old.runtimeBackend === 'claude-stream-json' || (nativeCodex && !nativeCodex.isCliProvider) || sessionManager.getNativeClaude?.(sessionId))) {
       return { ok: false, error: 'restart-overrides-unsupported', message: '原生后端会话不支持按新模型重启' };
@@ -2710,7 +2734,7 @@ function registerSessionIpc(ipcMain, deps) {
     if (!overrides && options.serveFallback !== true && keepsSessionIdentity(old) && !nativeSessionIdentity(old) && old.launchConfigPending === true) {
       return relaunchInPlace(old, options).catch(error => ({ ok: false, error: 'relaunch-in-place-failed', message: `会话重启失败：${error?.message || error}` }));
     }
-    if (old.purpose !== 'xresearch-research' && !relaunchAcp && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {
+    if (old.purpose !== 'xresearch-research' && !relaunchAcp && !dshPermissionCold && (old.runtimeBackend === 'codex-app-server' || (nativeCodex && !nativeCodex.isCliProvider))) {
       const native = nativeCodex;
       if (!native) return {ok:false,error:'unmanaged-codex',message:'旧 Codex 进程尚未接管；请先在原会话结束工作并关闭，再恢复'};
       return native.reconnect({useLaunchAccount:true}).then(()=>sessionManager.getSession(sessionId))
@@ -2738,7 +2762,8 @@ function registerSessionIpc(ipcMain, deps) {
     // DSH 卡片自动回落（含普通非群聊会话）：保住身份按原历史恢复（core/dsh-card-fallback.js 的已绑定路径）。
     const keepsIdentity = keepsSessionIdentity(old)
       || (options.serveFallback === true && options.cardSwitch === true && /^deepseek-acp(?:-resume)?$/.test(String(old.kind || '')) && old.cardRunMode === 'card');
-    const ownResume = keepsIdentity && /^(?:deepseek-acp|codeagent)(?:-resume)?$/.test(String(old.kind || '')) && !!nativeSessionIdentity(old);
+    // DSH 卡片换权限：上一次按新档恢复失败后连接能力表被清空（acpCapabilities 为空），仍按 DSH 自己的恢复接回原会话（复审 r2 实测：退回原档时报「没有可恢复的原生历史」）。
+    const ownResume = (keepsIdentity || dshPermissionCold) && /^(?:deepseek-acp|codeagent)(?:-resume)?$/.test(String(old.kind || '')) && !!nativeSessionIdentity(old);
     if (keepsIdentity && !supportsRecoverableSession(old) && !ownResume && !overrides) {
       return relaunchInPlace(old, options).catch(error => ({ ok: false, error: 'relaunch-in-place-failed', message: `会话重启失败：${error?.message || error}` }));
     }
@@ -2789,7 +2814,8 @@ function registerSessionIpc(ipcMain, deps) {
           .then(fresh => fresh || { ok: false, error: 'resume-failed', message: '原生会话恢复失败' })
           .catch(error => ({ ok: false, error: 'resume-failed', message: `会话重启失败：${error?.message || error}` }));
       }
-      const suspended = sessionManager.suspendSession(sessionId, { reason: suspendReason, serveFallback: options.serveFallback === true });
+      const suspended = sessionManager.suspendSession(sessionId, { reason: suspendReason, serveFallback: options.serveFallback === true,
+        ...(dshPermissionCold ? { permissionSwitch: true } : {}) });
       if (!suspended || !suspended.ok) {
         return { ok: false, error: suspended?.error || 'restart-suspend-failed',
           message: `会话重启失败：${suspended?.message || '无法停止旧进程'}` };

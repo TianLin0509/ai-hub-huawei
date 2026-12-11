@@ -72,7 +72,16 @@ const DEFAULT_SETTINGS = Object.freeze({
   lookbackHours: 36, maxConversations: 0, answerStyle: 'guided', answerEffort: '', dataRoot: '',
   workDir: '', // 「我的工作目录」（2026-11-19）：空 = 自动取最近一次新建会话用过的目录
   ignoreConversations: [], ignoreKeywords: [], // 汇总时忽略的群和联系人（Issue #2）：默认空，不改默认行为
+  // 每日 AI 简报、定时复核等你回复各自一个开关，默认关（2026-12-10）：打开助理多为聊天，这两项由用户在设置里自己打开才定时跑。
+  // 关着时定时只排按规则的清单（不调模型、不发「今日简报」通知），提问用的「今天摘要」照常；本人点「重新整理 / 立即复核」照常可用。
+  dailyBrief: false, replyReview: false,
+  // 收集来源开关（2026-12-11，同事想只留手机对接）：默认开，老用户不变；关了取数跳过会议与日程 / 所有群聊，手机对话不受影响。
+  collectMeetings: true, collectGroups: true,
 });
+// 老用户升级迁移：近 7 天动过简报（标过处理、亲手生成或点过立即复核）的两项保持开，其余按关。
+const SWITCH_KEEP_MS = 7 * 86400000;
+// 「收集会议」关掉时会议、日程的覆盖状态：不算出错，页面写「已关」并给一键打开。
+const SOURCE_OFF = Object.freeze({ status: 'off', reason: 'disabled', reasonLabel: '已关闭「收集会议」：不再读取 WeLink 会议和日程（助理设置「收集与忽略」里可打开）' });
 // 输入框上方的常用问题（设计稿 B）。fill=true 的只填进输入框，等补全再发。
 const BUILTIN_CHIPS = Object.freeze([
   { action: 'meetings-today', label: '今天的会', text: '今天有哪些会？按时间列出，每场写一句我需要准备什么。' },
@@ -361,6 +370,9 @@ class CompanyAssistant {
     const hhmm = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : null;
     if ('enabled' in patch) next.enabled = !!patch.enabled;
     if ('archive' in patch) next.archive = patch.archive !== false; // 长期档案开关（默认开）
+    for (const k of ['dailyBrief', 'replyReview']) if (k in patch) next[k] = !!patch[k];
+    if ('collectMeetings' in patch) next.collectMeetings = patch.collectMeetings !== false;
+    if ('collectGroups' in patch) next.collectGroups = patch.collectGroups !== false;
     if (['guided', 'classic'].includes(patch.answerStyle)) next.answerStyle = patch.answerStyle;
     if (['', 'low', 'medium', 'high', 'max'].includes(patch.answerEffort)) next.answerEffort = patch.answerEffort;
     if (hhmm(patch.briefTime)) next.briefTime = hhmm(patch.briefTime);
@@ -584,7 +596,7 @@ class CompanyAssistant {
     // 门户待办栏按当前门户快照现算（2026-12-10 门户页删除后，助理页里「重试」读到新数据要立刻看到，不等下一次简报）。
     // 放在补齐人名之后：补名分支会用存盘的简报或重算的清单换掉 brief，先加门户栏会被覆盖丢失（审查 P1-4）。
     if (brief && day === D.dayKey(this.now())) brief = B.withPortal(brief, this.portalLines());
-    if (!brief || !D.ignoreMatcher(s)) return brief;
+    if (!brief || (!D.ignoreMatcher(s) && s.collectMeetings !== false)) return brief;
     return D.briefWithoutIgnored(brief, s, convs);
   }
   changed() { this.blackboard?.notify(); try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
@@ -638,7 +650,7 @@ class CompanyAssistant {
           this.cliSearch = { state: 'found', at: this.now(), path: found.path, via: found.via };
           this.blackboard?.announceCli({ path: found.path, source: found.via, version: found.version });
           // 找到了：马上取数；今天的简报还是「没找到 welink-cli」的空简报就重新生成。
-          void this.refresh({ force: true }).then(() => { const b = this.brief(); if (!b || b.by === 'none') return this.generateBrief(); }).catch(() => {});
+          void this.refresh({ force: true }).then(() => { const b = this.brief(); if (!b || b.by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
         } else this.cliSearch = { state: 'notfound', at: this.now() };
         return this.cliSearch;
       }).catch(error => {
@@ -746,7 +758,7 @@ class CompanyAssistant {
     this.cliSearch = { state: 'found', at: this.now(), path: exe, via: manual ? 'manual' : 'managed' };
     this.blackboard?.announceCli({ path: exe, source: manual ? 'manual' : this.cliSourceFor(exe) });
     if (this.deps.toolDiscovery?.has?.('welink')) void this.deps.toolDiscovery.list('welink', { force: true }).catch(() => {});
-    void this.refresh({ force: true }).then(() => { const b = this.brief(); if (!b || b.by === 'none') return this.generateBrief(); }).catch(() => {});
+    void this.refresh({ force: true }).then(() => { const b = this.brief(); if (!b || b.by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
     return { ok: true, path: exe };
   }
   rawWelink(args, opts = {}) {
@@ -872,6 +884,7 @@ class CompanyAssistant {
   start() {
     if (this.started) { this.resume(); return; }
     this.started = true;
+    this.migrateSwitches();
     this.paused = false;
     this.meetings.start();
     fs.mkdirSync(this.workspace, { recursive: true });
@@ -899,7 +912,7 @@ class CompanyAssistant {
   startTimers() {
     if (this.deps.noTimer || this.timers.length) return;
     this.stopPptCollector();
-    this.timers.push(setInterval(() => { void this.tick().catch(e => console.warn('[company-assistant] tick', e.message)); }, 60000));
+    this.timers.push(setInterval(() => { void this.tick().catch(e => console.warn('[company-assistant] tick', e.message)); }, this.deps.tickMs || 60000));
     this.timers.push(setInterval(() => { void this.collectJob().catch(e => console.warn('[company-assistant] collect', e.message)); }, 4000));
     const first = setTimeout(() => { void this.tick().catch(() => {}); }, 15000); this.timers.push(first);
   }
@@ -995,6 +1008,7 @@ class CompanyAssistant {
     for (const [toolset, id] of Object.entries(this.warm)) { if (toolset === 'ppt' || owned.has(id)) continue; delete this.warm[toolset]; this.retire(id); }
     for (const [lane, id] of Object.entries(this.lastSessions)) { if (['ppt', 'pptImgtext'].includes(lane) || owned.has(id)) continue; delete this.lastSessions[lane]; this.retire(id); }
     for (const id of late) if (!owned.has(id) && !Object.values(this.lastSessions).includes(id)) this.retire(id);
+    this.retireUnviewed({ all: true });
     if (!Object.keys(this.warm).length) { clearInterval(this.warmSweepTimer); this.warmSweepTimer = null; }
   }
   resume() {
@@ -1178,9 +1192,30 @@ class CompanyAssistant {
     const last = this.snapshot(D.dayKey(now));
     if (!last || now - (last.at || 0) >= this.refreshGapMs(now, s, workday)) void this.refresh().catch(() => {});
   }
+  // 不重入（2026-12-10）：取数常超 1 分钟，上一轮没完时下一分钟的定时直接跳过，免得同一天排两份简报。
   async tick() {
+    if (this.ticking) return;
+    this.ticking = true;
+    try { await this.tickOnce(); } finally { this.ticking = false; }
+  }
+  // 升级迁移（只做一次，写进 settings.json 后不再判断）：近 7 天标过简报条目处理了、亲手生成过简报或点过「立即复核」的，两项保持开。
+  // 只认简报条目的出处（消息、邮件、日程、会议）；点「知道了」关提醒（prep: / await: / kw: / brief: 等）不算在用简报。
+  migrateSwitches() {
+    let stored; try { stored = this.read('settings.json', {}); } catch { return; }
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) stored = {}; // 文件坏了也不能挡住助理启动
+    if ('dailyBrief' in stored && 'replyReview' in stored) return;
+    const st = this.state(), since = this.now() - SWITCH_KEEP_MS;
+    const briefDone = Object.entries(st.done || {}).some(([k, at]) => /^(msg|mail|cal|meeting):/.test(k) && Number(at) >= since);
+    const used = briefDone || Number(st.briefManualAt) >= since || Number(st.replyReviewManualAt) >= since
+      || (st.replyReview?.slot === 'manual' && Number(st.replyReview?.at) >= since);
+    try { this.write('settings.json', { ...stored, dailyBrief: 'dailyBrief' in stored ? !!stored.dailyBrief : used, replyReview: 'replyReview' in stored ? !!stored.replyReview : used }); }
+    catch (e) { console.warn('[company-assistant] 简报开关迁移没写进去', e.message); }
+  }
+  async tickOnce() {
     const s = this.settings(), now = this.now(), day = D.dayKey(now), local = D.dateParts(now), minute = local.hour * 60 + local.minute;
-    if (!s.enabled || this.paused || this.closed) return;
+    if (this.paused || this.closed) return;
+    this.retireUnviewed(); // 简报道里等本人看完再关的会话（设置里关了总开关也照常收尾）
+    if (!s.enabled) return;
     await this.auth.check();
     if (!this.deps.noTimer) void this.ppt.refresh().catch(e => console.warn('[company-assistant] ppt', e.message));
     const workday = R.isWorkday(now, s);
@@ -1194,14 +1229,15 @@ class CompanyAssistant {
     const brief = this.brief(day);
     // 没登录时生成的是空简报（提示扫码），之后每 10 分钟再试一次。
     const retry = !brief || (brief.by === 'none' && now - (brief.generatedAt || 0) >= 10 * 60000);
-    if (workday && minute >= R.minutesOf(s.briefTime) && retry && !this.briefRunning(day)) await this.generateBrief().catch(() => {});
+    if (workday && minute >= R.minutesOf(s.briefTime) && retry && !this.briefRunning(day)) await this.generateBrief({ background: true }).catch(() => {});
     // 关助理打断了今天的简报整理：重开后补跑一次（不看工作日与时刻，被打断前本来就在跑）。
-    else if (brief?.interrupted && !this.briefRunning(day)) await this.generateBrief().catch(() => {});
-    if (workday) { void this.maybeSizeGroups(now).catch(() => {}); this.maybeReviewReplies(now); }
+    // 补跑同样跟随「每日 AI 简报」开关（关着就只重排规则清单，清掉「被打断」的提示）。
+    else if (brief?.interrupted && !this.briefRunning(day)) await this.generateBrief({ background: true }).catch(() => {});
+    if (workday) { void this.maybeSizeGroups(now).catch(() => {}); if (s.replyReview) this.maybeReviewReplies(now); }
     this.remind();
     void this.pump();
   }
-  briefRunning(day) { const l = this.lanes.brief; return this.briefInterfaceJobs?.has(day) || [l.job, ...l.queue].some(j => j && j.type === 'brief' && j.day === day); }
+  briefRunning(day) { const l = this.lanes.brief; return this.briefStarting?.has(day) || this.briefInterfaceJobs?.has(day) || [l.job, ...l.queue].some(j => j && j.type === 'brief' && j.day === day); }
 
   // ---- 取数 ----
   refresh({ force = false, priority = 'background', trigger = priority === 'user' ? 'manual' : 'timer' } = {}) {
@@ -1325,7 +1361,9 @@ class CompanyAssistant {
       }
     } catch (error) { snap.login = { ok: false }; snap.errors.push({ label: 'WeLink', text: welink.friendlyError(error) }); }
     if (!snap.login?.ok) { snap.errors.push({ label: 'WeLink', text: '登录状态尚未恢复，本次查询未完成' }); return snap; }
-    if (kind === 'meetings') {
+    if (kind === 'meetings' && s.collectMeetings === false) {
+      snap.meetingCoverage = { ...SOURCE_OFF }; snap.calendarCoverage = { ...SOURCE_OFF };
+    } else if (kind === 'meetings') {
       const result = await this.queryWithCache(snap, 'meetings', () => Q.collectMeetingAgenda(runJson, range.start, { range, diagnose }));
       snap.meetings = result.meetings; snap.meetingCoverage = result.coverage;
       const calendar = await this.queryWithCache(snap, 'calendar', async () => { const result = await Q.collectCalendar(runJson, range, { diagnose }); return { calendar: result.events, coverage: result.coverage }; });
@@ -1394,9 +1432,12 @@ class CompanyAssistant {
       const pending = new Set(['meetings', 'calendar', 'mails', 'messages']);
       this.showCollection(snap, pending);
       if (!s.email) await this.accountEmail(s);
-      const meetingResult = await this.queryWithCache(snap, 'meetings', () => Q.collectMeetingAgenda(runJson, now, { diagnose }));
-      snap.meetings = meetingResult.meetings; snap.meetingCoverage = meetingResult.coverage;
-      if (!['complete', 'deferred'].includes(meetingResult.coverage.status) && meetingResult.coverage.reason !== 'query-failed') errors.push({ label: '会议', text: meetingResult.coverage.reasonLabel });
+      const meetingsOn = s.collectMeetings !== false;
+      if (meetingsOn) {
+        const meetingResult = await this.queryWithCache(snap, 'meetings', () => Q.collectMeetingAgenda(runJson, now, { diagnose }));
+        snap.meetings = meetingResult.meetings; snap.meetingCoverage = meetingResult.coverage;
+        if (!['complete', 'deferred'].includes(meetingResult.coverage.status) && meetingResult.coverage.reason !== 'query-failed') errors.push({ label: '会议', text: meetingResult.coverage.reasonLabel });
+      } else { snap.meetingCoverage = { ...SOURCE_OFF }; snap.calendarCoverage = { ...SOURCE_OFF }; }
       pending.delete('meetings'); this.showCollection(snap, pending);
       const queryCalendar = async () => {
         const start = D.zonedAt(day), end = D.zonedAt(D.shiftDate(day, 1));
@@ -1404,10 +1445,10 @@ class CompanyAssistant {
         snap.calendar = cal.calendar; snap.calendarCoverage = cal.coverage;
         if (!['complete', 'deferred'].includes(cal.coverage.status) && cal.coverage.reason !== 'query-failed') errors.push({ label: '日程', text: cal.coverage.reasonLabel });
       };
-      await queryCalendar();
+      if (meetingsOn) await queryCalendar();
       // 邮件和日历都要先按邮箱找一次 Exchange 服务器（mail autodiscover）。不让用户先填：
       // 先用设置里的邮箱，没有就从 WeLink 自己的账号信息（onebox user-info 的 email）读，配好后重查一次日程。
-      if (errors.some(e => e.calendar)) {
+      if (meetingsOn && errors.some(e => e.calendar)) {
         snap.mailSetup = await this.autoSetupMail(this.settings());
         if (snap.mailSetup.ok) { for (let i = errors.length - 1; i >= 0; i -= 1) if (errors[i].calendar) errors.splice(i, 1); await queryCalendar(); }
       }
@@ -1416,6 +1457,16 @@ class CompanyAssistant {
       const mailResult = await this.queryWithCache(snap, 'mails', () => Q.collectMails(runJson, { diagnose }), { force });
       snap.mails = mailResult.mails; snap.mailCoverage = mailResult.coverage;
       if (!['complete', 'deferred'].includes(mailResult.coverage.status) && mailResult.coverage.reason !== 'query-failed') errors.push({ label: '未读邮件', text: mailResult.coverage.reasonLabel });
+      // 关了「收集会议」就不会经日程触发自动配邮箱（复审 P2-3）：邮件自己报 Exchange 未配置时照样自动配一次，配好重查邮件。
+      if (!meetingsOn && errors.some(e => e.calendar)) {
+        snap.mailSetup = await this.autoSetupMail(this.settings());
+        if (snap.mailSetup.ok) {
+          for (let i = errors.length - 1; i >= 0; i -= 1) if (errors[i].calendar) errors.splice(i, 1);
+          const again = await this.queryWithCache(snap, 'mails', () => Q.collectMails(runJson, { diagnose }), { force: true });
+          snap.mails = again.mails; snap.mailCoverage = again.coverage;
+        }
+        snap.calendarNeedsSetup = errors.some(e => e.calendar);
+      }
       pending.delete('mails'); this.showCollection(snap, pending);
       let convRaw, directoryLimited = false;
       try { convRaw = await this.recentConversations(snap, runJson); }
@@ -1583,7 +1634,8 @@ class CompanyAssistant {
         if (rateLimited || timedOut) break;
         if (deadline && this.now() >= deadline) { timedOut = true; break; }
         // 用户点了刷新：后台这一轮在会话之间让路，没轮到的会话留到下一轮（和到时限一样记为轮转），不丢。
-        if (options.background && options.trigger !== 'manual' && this.yieldToUser) { timedOut = true; round.yielded = true; break; }
+        // 关了助理（2026-12-10）：后台这一轮同样在会话之间停下，不再接着取。
+        if (options.background && options.trigger !== 'manual' && (this.yieldToUser || this.paused || this.closed)) { timedOut = true; round.yielded = true; break; }
         if (!results.has(conv.id)) {
           const before = requests;
           await query(conv);
@@ -1670,7 +1722,7 @@ class CompanyAssistant {
     const transientFailure = c => c.failureCount > 0 && c.failureCount < 3 && ['query-failed', 'invalid-shape', 'cached'].includes(c.reason);
     snap.scope = { lookbackHours: s.lookbackHours, since: cutoff, listed, known: snap.conversations.length, fetched, completed: complete.size, rateLimited,
       mode: options.background ? fullCheck ? 'full-check' : 'incremental' : 'query', lastFullCheckAt: next.lastFullCheckAt, queryFallback,
-      identityMissing, retained: retained.length, ignored: snap.conversations.filter(c => c.id !== phoneGroup && ignored(c)).length,
+      identityMissing, retained: retained.length, ignored: snap.conversations.filter(c => c.id !== phoneGroup && ignored(c)).length, groupsOff: s.collectGroups === false,
       realtime: coverage.filter(c => c.dataSource === 'realtime').length, fromCache: coverage.filter(c => c.dataSource === 'cache').length,
       ...(options.background ? { changed: changed.length, comparedOrder, pinnedHead: orderChanges.pinnedHead, pinnedRequests, rotationSelected: rotation.length, fullCheckPending: next.fullCheckPending.length, priorityPending: next.priorityDeferred.length } : {}),
       ...(options.background ? { retrying: activeCoverage.filter(transientFailure).length } : {}),
@@ -1794,10 +1846,21 @@ class CompanyAssistant {
 
   // ---- 简报 ----
   doneSet() { return new Set(Object.keys(this.state().done || {})); }
-  async generateBrief({ force = false } = {}) {
+  // background：定时等后台触发（2026-12-10）。只走接口 / 工具循环，不通就跳过并在简报提示里留一句，不退回助理会话；
+  // 只有本人点「生成 / 重新整理」才允许退回会话。取数前先占位「在生成」，取数期间再触发不会排第二份。
+  async generateBrief({ force = false, background = false, organize } = {}) {
     const now = this.now(), day = D.dayKey(now), s = this.settings();
+    // 后台触发（定时、登录后补生成、打开页面时自动补）跟随「每日 AI 简报」开关：关着只排规则清单；本人点的一律整理。
+    if (organize === undefined) organize = background ? !!s.dailyBrief : true;
+    if (!background) this.saveState({ briefManualAt: now }); // 亲手点的：升级迁移据此判断「在用简报」
     if (this.briefRunning(day) && !force) return this.brief(day);
+    (this.briefStarting ||= new Set()).add(day);
+    try { return await this.generateBriefNow({ force, background, organize, now, day, s }); }
+    finally { this.briefStarting.delete(day); }
+  }
+  async generateBriefNow({ force, background, organize = true, now, day, s }) {
     const snap = await this.refresh({ force });
+    if (background && (this.paused || this.closed)) return this.brief(day); // 取数期间关了助理：不再整理
     if (!snap.login?.ok) {
       const note = snap.login?.reason === 'missing' ? '这台电脑上没找到 welink-cli，装好后再生成。'
         : snap.login?.reason === 'expired' ? 'WeLink 没登录或登录过期：点上方「扫码登录」，登录后会自动生成。'
@@ -1809,12 +1872,23 @@ class CompanyAssistant {
     }
     const st = this.state();
     const list = B.fallbackBrief(snap, { day, now, settings: this.judgeSettings(s), commitments: st.commitments, done: this.doneSet(), memory: this.memory.active() });
+    if (!organize) { const plain = B.withPortal({ ...list, organizing: false, note: '' }, this.portalLines()); this.write(`brief-${day}.json`, plain); this.changed(); return plain; }
     const brief = B.withPortal({ ...list, organizing: true, note: 'AI 正在挑重点，先看按规则排的清单。' }, this.portalLines());
     this.write(`brief-${day}.json`, brief);
     this.changed();
     this.lanes.brief.queue = this.lanes.brief.queue.filter(j => !(j.type === 'brief' && j.day === day));
-    if (this.briefByRuntime({ day, now, snap, settings: s, commitments: st.commitments })) return brief;
+    if (this.briefByRuntime({ day, now, snap, settings: s, commitments: st.commitments, background })) return brief;
+    if (background) return this.skipBackgroundBrief(day, '');
     this.enqueueBriefAgent({ day, now, snap, settings: s, commitments: st.commitments });
+    return brief;
+  }
+  // 后台整理没走通：保留按规则排的清单，在简报原有的提示位置写一句，等本人点「重新整理」。
+  skipBackgroundBrief(day, reason) {
+    const prev = this.brief(day) || {};
+    const why = String(reason || '').replace(/^已改用[^，]*，原因：/, '').trim();
+    const brief = { ...prev, organizing: false, note: `这次没整理成${why ? `（${D.short(why, 60)}）` : ''}，点下方「重新整理」再试；下面先看按规则排的清单。` };
+    this.write(`brief-${day}.json`, brief);
+    this.changed();
     return brief;
   }
   // 原路径：请助理会话（卡片 / 终端）整理；全部消息原文写进助理工作目录，提问里只列重要的那部分（brief.js 的 inlineMessages）。
@@ -1826,7 +1900,7 @@ class CompanyAssistant {
   // 接口（预览放大到整个回看窗口，零工具）→ 接口 + 3 个只读查询工具 → 原来的助理会话（卡片 / 终端）。
   // 运行时只由生产接线注入；没注入（单测、旧包）或用户手选了卡片 / 终端时返回 false，走原路径。
   featureRuntime() { return this.deps.featureRuntime !== undefined ? this.deps.featureRuntime : this.deps.getFeatureRuntime?.() ?? null; }
-  briefByRuntime({ day, now, snap, settings: s, commitments }) {
+  briefByRuntime({ day, now, snap, settings: s, commitments, background = false }) {
     const rt = this.featureRuntime(); if (!rt) return false;
     let plan; try { plan = rt.resolveRuntime('brief', { dataDir: this.deps.dataDir }); } catch { return false; }
     if (!plan || !['interface', 'toolloop'].includes(plan.mode)) return false;
@@ -1855,6 +1929,7 @@ class CompanyAssistant {
       const notice = (r.notices?.length ? r.notices : notices).map(n => n.text || `已改用${n.mode}，原因：${n.reason}`).filter(Boolean).join('；');
       // 关助理时停下的：按「已停」收尾（不写承诺、不推通知，重开后自动补跑），也不再交回会话队列。
       if (job.stopped) { this.finishBrief(job, '', null); return; }
+      if (handedOff && background) { this.skipBackgroundBrief(day, notice); return; } // 后台不退回助理会话
       if (handedOff) { this.enqueueBriefAgent({ day, now, snap, settings: s, commitments, notice }); return; }
       job.notice = notice;
       this.finishBrief(job, r.ok ? String(r.text || '') : '', r.ok ? null : (r.failure?.message || '接口调用失败'));
@@ -1933,6 +2008,7 @@ class CompanyAssistant {
     return this.startReplyReview(slot).started;
   }
   startReplyReview(slot = 'manual') {
+    if (slot === 'manual') this.saveState({ replyReviewManualAt: this.now() }); // 亲手点的：升级迁移据此判断（slot 会被下一轮定时复核覆写）
     if (this.replyReviewRunning()) return { started: false, reason: '正在复核' };
     const now = this.now(), day = D.dayKey(now), snap = this.snapshot(day);
     if (!snap || !snap.login?.ok) return this.fetchThenReview(slot);
@@ -1940,8 +2016,13 @@ class CompanyAssistant {
     const prevSlot = this.state().replyReviewSlot || '';
     this.saveState({ replyReviewSlot: slot, replyReviewError: '' });
     if (!cands.length) { this.saveState({ replyReview: { at: now, slot, items: {} } }); this.changed(); return { started: true, count: 0 }; }
-    const job = { type: 'reply-review', day, slot, prevSlot, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) };
-    if (this.paused || !this.deps.runtime) this.enqueue(job); else void this.reviewViaInterface(job); // 助理关着时照旧排队，由排队处统一按「已关」收尾；没接接口的照旧
+    // 定时时段（slot 不是 manual）是后台触发（2026-12-10）：只走接口，不通就跳过、记原因，不退回助理会话；本人点「立即复核」才允许退回。
+    const background = slot !== 'manual';
+    const job = { type: 'reply-review', day, slot, prevSlot, background, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) };
+    if (this.paused) this.enqueue(job); // 助理关着时照旧排队，由排队处统一按「已关」收尾
+    else if (!this.deps.runtime && background) this.skipBackgroundReview(job, '没接上模型接口');
+    else if (!this.deps.runtime) this.enqueue(job); // 没接接口（旧包）：本人点的照旧走会话
+    else void this.reviewViaInterface(job);
     this.changed();
     return { started: true, count: cands.length };
   }
@@ -1978,11 +2059,17 @@ class CompanyAssistant {
       const text = await require('../interface-first').interfaceFirst({
         feature: 'replyReview', prompt: job.prompt, timeoutMs: 120000, runtime: this.deps.runtime ?? null, signal: job.abort.signal,
         legacyLabel: '助理会话', legacy: () => { legacy = true; return null; },
-        onFallback: note => console.warn('[company-assistant] 待回复复核：' + note.text),
+        onFallback: note => {
+          console.warn('[company-assistant] 待回复复核：' + note.text);
+          // 退回原因落盘（生产上控制台看不到），助理页和排查都能查到。
+          try { this.saveState({ replyReviewFallback: { at: this.now(), slot: job.slot, text: String(note.text || '') } }); } catch { /* 记不下不影响复核 */ }
+          job.fallbackReason = String(note.reason || note.text || '');
+        },
       });
       this.replyReviewInterface = null;
       if (this.closed) return;
       if (job.stopped) { this.finishReplyReview(job, '', null); return; } // 关助理停下的：退回时段记号，重开后补跑
+      if (legacy && job.background) { this.skipBackgroundReview(job, job.fallbackReason || '设置里选的不是接口'); return; }
       if (legacy) { this.enqueue(job); this.changed(); return; }
       this.finishReplyReview(job, text, null);
     } catch (error) {
@@ -1990,10 +2077,16 @@ class CompanyAssistant {
       if (!this.closed) this.finishReplyReview(job, '', job.stopped ? null : error.message);
     }
   }
+  // 后台复核没走通：本时段不再自动重试，助理页复核行显示原因，旁边就是「立即复核」。
+  skipBackgroundReview(job, reason) {
+    this.saveState({ replyReviewError: `这次没复核成${reason ? `（${D.short(reason, 60)}）` : ''}，点「立即复核」再试` });
+    this.changed();
+  }
   finishReplyReview(job, text, error) {
     // 关助理打断的复核（R66 审查 P1-2）：时段记号退回原样、不记错误，重开后 tick 的 maybeReviewReplies 按时段自动补跑。
     if (job.stopped) { this.metering.finish(job, 'stopped'); this.saveState({ replyReviewSlot: job.prevSlot || '' }); this.changed(); return; }
     const items = error ? null : RR.parse(text, job.candidates);
+    if (job.sessionId) this.metering.finish(job, items ? 'success' : 'failure'); // 走助理会话的复核也记用量（接口的不记，同简报）
     if (!items) { this.saveState({ replyReviewError: error ? D.short(error, 80) : 'AI 复核结果读不出来，下一轮再试' }); this.changed(); return; }
     this.saveState({ replyReview: { at: this.now(), slot: job.slot, items }, replyReviewError: '' });
     // 今天的「等你回复」按新结论重算档位、标签和理由（不删条目）
@@ -2007,7 +2100,8 @@ class CompanyAssistant {
   replyReviewStatus() {
     const st = this.state(), r = st.replyReview;
     const n = v => Object.values(r?.items || {}).filter(x => x.verdict === v).length;
-    return { at: r?.at || null, running: this.replyReviewRunning(), error: st.replyReviewError || '', next: RR.nextSlotAt(this.now()), hours: RR.REVIEW_HOURS,
+    const on = !!this.settings().replyReview;
+    return { at: r?.at || null, running: this.replyReviewRunning(), error: st.replyReviewError || '', next: on ? RR.nextSlotAt(this.now()) : null, hours: RR.REVIEW_HOURS, enabled: on,
       counts: r ? { reply: n('reply'), maybe: n('maybe'), no: n('no') } : null };
   }
   // 「等你回复」一键全部处理了；撤销时原样放回
@@ -2534,6 +2628,27 @@ class CompanyAssistant {
     return pending;
   }
   // 答完的会话留最近一个（「打开助理会话」能看到过程），更早的关掉，不占内存。
+  // 答完后的会话怎么收（2026-12-10）：简报道（简报、待回复复核）答完立即关，不常驻（一个 CodeAgent 约 0.5–1 GB）；
+  // 本人正在看这个会话就先记下，离开后由定时器关。其他道照旧留最后一个。
+  settleLaneSession(lane, id) {
+    if (lane !== 'brief') return this.keepLast(lane, id);
+    if (!id) return;
+    if (this.lastSessions.brief) { const prev = this.lastSessions.brief; delete this.lastSessions.brief; if (prev !== id && !this.awaitingLate(prev)) this.retire(prev); }
+    if (this.sessionViewed(id)) { (this.retireLater ||= new Set()).add(id); return; }
+    this.retire(id);
+  }
+  sessionViewed(id) { try { return !!id && !!this.deps.isSessionViewed?.(id); } catch { return false; } }
+  // 等本人看完再关的简报道会话：没人看了就关（定时器每分钟查一次；关助理时一并关）。
+  retireUnviewed({ all = false } = {}) {
+    if (!this.retireLater?.size) return;
+    const busy = new Set(Object.values(this.lanes).map(lane => lane.job?.sessionId).filter(Boolean));
+    for (const id of [...this.retireLater]) {
+      if (busy.has(id)) { this.retireLater.delete(id); continue; } // 又被派了新活：归新活管
+      if (!all && this.sessionViewed(id)) continue;
+      this.retireLater.delete(id);
+      this.retire(id);
+    }
+  }
   keepLast(lane, id) {
     const prev = this.lastSessions[lane];
     this.lastSessions[lane] = id;
@@ -3204,7 +3319,7 @@ class CompanyAssistant {
     } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
     else this.finishBrief(job, final.text, null);
     if (job.type === 'chat') this.metering.finish(job, 'success');
-    if (!job.teamOwner && job.runtime !== 'toolloop') this.keepLast(laneName, job.sessionId);
+    if (!job.teamOwner && job.runtime !== 'toolloop') this.settleLaneSession(laneName, job.sessionId);
     this.changed();
     // 工具循环在 pump 里直接收答：这时队列还占着「派发中」，下一问要等本轮 pump 结束再派。
     if (job.runtime === 'toolloop') setTimeout(() => { void this.pump(laneName); }, 0); else void this.pump(laneName);
@@ -3267,7 +3382,7 @@ class CompanyAssistant {
     this.query.finishAnswer(job.id, '', job.sessionId);
     const lane = this.lanes[job.lane || this.laneOf(job)];
     if (lane && lane.job === job) lane.job = null;
-    if (job.sessionId && !job.teamOwner && job.runtime !== 'toolloop' && this.pool.has(job.sessionId)) this.keepLast(job.lane || this.laneOf(job), job.sessionId);
+    if (job.sessionId && !job.teamOwner && job.runtime !== 'toolloop' && this.pool.has(job.sessionId)) this.settleLaneSession(job.lane || this.laneOf(job), job.sessionId);
     const gatewayError = !stopped && (job.gatewayError || (String(message || '').startsWith(require('../assistant-gateway-route').LABEL + '：')
       ? require('../assistant-gateway-route').failure(require('../api-gateway-errors').ERROR_PREFIX + String(message).slice(require('../assistant-gateway-route').LABEL.length + 1)) : null));
     if (job.type === 'chat') this.patchChat(job.chatId, { state: 'error', error: message, ...(job.providerRepair ? { providerRepair: job.providerRepair } : {}),
@@ -3413,7 +3528,7 @@ class CompanyAssistant {
           const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 });
           const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
           if (st.code === 0 && login.ok) {
-            void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief(); }).catch(() => {});
+            void this.refresh({ force: true }).then(() => { const day = D.dayKey(this.now()); if (!this.brief(day) || this.brief(day).by === 'none') return this.generateBrief({ background: true }); }).catch(() => {});
             return { login, quick: true };
           }
         } catch { /* 单查失败也按「没查到已登录」收尾，本人可点「扫完了，检测一下」 */ }
@@ -3614,7 +3729,7 @@ class CompanyAssistant {
       }
       if (missing.length) this.scheduleNameResolve(uid, missing, [...missGroups]);
     }
-    const next = this.nextBriefAt(s, now);
+    const next = s.dailyBrief ? this.nextBriefAt(s, now) : null;
     const sid = st.sessionId || null;
     return { ok: true, enabled: s.enabled, now, day, settings: s,
       workDir: this.userWorkDir(),

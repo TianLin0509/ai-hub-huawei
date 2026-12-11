@@ -150,6 +150,9 @@ test('服务：复核任务进简报通道、提问含候选；收尾存结论�
   a.write('brief-' + D.dayKey(NOW) + '.json', B.fallbackBrief(s, { day: D.dayKey(NOW), now: NOW, settings: {} }));
   assert.equal(a.maybeReviewReplies(NOW), true);
   assert.equal(a.maybeReviewReplies(NOW), false);
+  // 定时触发没接运行时：不排会话（2026-12-10 起后台不退回助理会话），本人点「立即复核」才排。
+  assert.equal(a.lanes.brief.queue.some(j => j.type === 'reply-review'), false);
+  a.startReplyReview('manual');
   const job = a.lanes.brief.queue.find(j => j.type === 'reply-review');
   assert.ok(job, '排进简报通道');
   assert.match(job.prompt, /## c\d｜私聊「info」[\s\S]*下午会挪到 4 点了/);

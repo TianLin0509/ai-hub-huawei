@@ -327,10 +327,14 @@ function registerWorkspaceIpc(ipcMain, deps) {
   });
 
   // Hub 设置 ·「新建会话默认工作目录」的「选择…」按钮：只返回路径，保存由 save-hub-config 做。
-  ipcMain.handle('workspace:pick-default-root', async () => {
+  // purpose = 'work-file-root'：设置页「Hub 工作文件根目录」的「选择…」共用这个对话框，标题写这一项的名字，
+  // 从当前填的位置打开（Issue #958：原先标题写「默认工作目录」、总从 C 盘打开）。
+  ipcMain.handle('workspace:pick-default-root', async (_e, options = {}) => {
+    const forWorkFiles = options && options.purpose === 'work-file-root';
+    const current = forWorkFiles && typeof options.current === 'string' && path.isAbsolute(options.current.trim()) ? options.current.trim() : '';
     const result = await dialog.showOpenDialog({
-      title: '选择新建会话默认工作目录',
-      defaultPath: workspaceService.getWorkspaceRoot(),
+      title: forWorkFiles ? '选择 Hub 工作文件根目录（建议选 D 盘等非系统盘下的一个文件夹）' : '选择新建会话默认工作目录',
+      defaultPath: current || workspaceService.getWorkspaceRoot(),
       properties: ['openDirectory', 'createDirectory'],
       buttonLabel: '使用此文件夹',
     });

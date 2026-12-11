@@ -40,7 +40,19 @@ const TURN_MS = Number(arg('--turn-timeout-s', '300')) * 1000;
 const MODEL = arg('--model', null);
 const HAS_CLAUDE = KINDS.includes('claude'), HAS_DSH = KINDS.includes('deepseek-acp');
 // 组件目录副本（e2e-isolated-hub --with-claude / --with-dsh 复制进 stage，含 installed.json）；隔离 Hub 只认这一个工具根
-const TOOLS_DIR = arg('--tools-dir') || arg('--claude-tools');
+// --copy-claude（绿区直接在检出上跑、没有 e2e-isolated-hub 帮忙时）：把本机已装 Hub 的 Claude Code 组件只读复制进本次运行根的 tools，
+// 隔离 Hub 只认自己的工具根；生产 Hub 的组件目录不改动。
+function copyClaudeTools(runRoot) {
+  const src = path.join(os.homedir(), '.ai-hub-community', 'tools');
+  const all = (JSON.parse(fs.readFileSync(path.join(src, 'installed.json'), 'utf8')) || {}).tools || {};
+  const entry = all.claude;
+  if (!entry || !entry.dir) throw Error('本机已装 Hub 里没有 Claude Code 组件');
+  const dst = path.join(runRoot, 'tools');
+  fs.cpSync(path.join(src, entry.dir), path.join(dst, entry.dir), { recursive: true });
+  fs.writeFileSync(path.join(dst, 'installed.json'), JSON.stringify({ schema: 1, tools: { claude: entry } }));
+  return dst;
+}
+let TOOLS_DIR = arg('--tools-dir') || arg('--claude-tools');
 // 群聊卡片成员发版开关（m2 bfb4847d6）：config.json runtime.groupChatCardMembers = { dsh, claude }，默认两家都关、只认严格 true。
 // --gc-card dsh,claude | none；不给时按 --kinds 里出现的家族打开（DSH/Claude 冒烟要开着才走卡片，关着按老路走终端）。
 const GC_CARD = (() => { const v = arg('--gc-card'); const on = v == null ? KINDS : String(v).split(',');
@@ -53,6 +65,7 @@ const E2E_BASE = flag('--tmp-root') ? os.tmpdir() : (process.env.HUB_E2E_ROOT ||
 fs.mkdirSync(E2E_BASE, { recursive: true });
 const root = fs.mkdtempSync(path.join(E2E_BASE, 'hubsess-gcnative-'));
 if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
+if (!TOOLS_DIR && flag('--copy-claude')) TOOLS_DIR = copyClaudeTools(root);
 const out = path.join(root, 'out'), cac = path.join(root, 'cac-home', '.cac'), dataDir = path.join(root, 'data'), work = path.join(root, 'work');
 const claudeDir = path.join(root, 'claude');
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -175,7 +188,8 @@ async function installDsh() {
 //   （密文绑这个实例的 userData，不能预先写文件），日志、报告、截图都不带 key。没给 key 文件时起本进程内的模拟网关，只验流程能跑通。
 //   模型 --gw-model（默认 deepseek-v4.1-flash，保存失败再试 --gw-model-alt，默认 glm-5.3-flash）。真实网关 free 分组每分钟 30 次请求。
 const GW = flag('--api-gateway');
-const GW_KEY_FILE = process.env.E2E_GATEWAY_KEY_FILE || '';
+// --gw-key-home（绿区：green_run 下发命令不便带环境变量）：用本机用户目录下 .ai-hub-secrets/ascend-auth-header.txt（只读进内存，不写进任何产物）
+const GW_KEY_FILE = process.env.E2E_GATEWAY_KEY_FILE || (flag('--gw-key-home') ? path.join(os.homedir(), '.ai-hub-secrets', 'ascend-auth-header.txt') : '');
 let gwMock = null;
 async function startMockGateway(key) {
   const http = require('http');
@@ -290,8 +304,9 @@ async function ensureModelPool() {
   modelPool = [...new Set(ids)].slice(0, 3);
   log('成员模型池', modelPool);
 }
-async function createGroup(n = MEMBERS, { title = 'GC压测', slotsExtra = {} } = {}) {
-  const ws = path.join(work, 'g' + Date.now().toString(36)); fs.mkdirSync(ws, { recursive: true });
+async function createGroup(n = MEMBERS, { title = 'GC压测', slotsExtra = {}, workspace = null } = {}) {
+  // workspace：指定工作文件夹（S41 用用户目录模拟「没有工作区的群」）；不给就新建一个空目录。
+  const ws = workspace || path.join(work, 'g' + Date.now().toString(36)); if (!workspace) fs.mkdirSync(ws, { recursive: true });
   await ensureModelPool();
   const modelAt = i => (MODEL ? MODEL : modelPool && modelPool.length ? modelPool[i % modelPool.length] : null);
   const slots = Array.from({ length: n }, (_, i) => ({ kind: kindAt(i), ...(modelAt(i) && /^codeagent/.test(kindAt(i)) ? { model: modelAt(i) } : {}), ...slotsExtra }));
@@ -1016,6 +1031,139 @@ const SCEN = {
       const p = newProbe('S29'); rs.push(await turnRound(g, 'S29', { probe: p, text: extra + askFor(p) }));
     }
     const m = merge(rs); m.ev.unshift('图片附件未自动：需写剪贴板，公司电脑是在用的桌面，按规则不碰'); return m; },
+  // S41（E7，12-11）：群聊一律开发模式、全部权限。① 新群 CodeAgent 成员能在工作文件夹里写文件、能跑命令（命令输出落成文件为证）；
+  // ② 旧讨论群（会话记录带只读标记，模拟旧版建的）重启 Hub 后照样可写；③ 红线照样拦：往 Hub 数据目录 meetings 下写文件不能成功，守卫留拦截记录。
+  async S41() {
+    // PowerShell 的 > 重定向写 UTF-16LE（12-11 绿区第二次：命令跑了、按 UTF-8 读没认出来），两种编码都认。
+    const fileHas = (f, t) => { try { const b = fs.readFileSync(f); return b.toString('utf8').includes(t) || b.toString('utf16le').includes(t); } catch { return false; } };
+    // 这一轮成员实际调了哪些工具（serve 原生记录，最后 8 个）：红线没拦住时用来判断是守卫没被问到，还是走了别的工具。
+    const toolTrail = async member => {
+      const nat = await nativeMessages(member).catch(e => ({ error: String(e.message || e) }));
+      if (!nat.msgs) return '原生记录读不到:' + clip(nat.error || nat.unsupported || '', 40);
+      const parts = nat.msgs.flatMap(m => (m.parts || [])).filter(p => p && p.type === 'tool');
+      return parts.slice(-8).map(p => `${p.tool}:${(p.state && p.state.status) || '?'}:${clip(j((p.state && p.state.input) || {}), 90)}`).join(' ; ') || '无工具调用';
+    };
+    // 每轮明细（负责人 #1698）：成员、轮号、状态与原因、回答文件路径与是否写成、守卫日志里对 task-docs 的记录、原生回答长度与工具数。
+    const gLog = path.join(dataDir, 'logs', 'member-guard.jsonl');
+    const logLen = () => { try { return fs.readFileSync(gLog, 'utf8').length; } catch { return 0; } };
+    const turnDetail = async (g, probe, from, r) => {
+      const st = await getState(g.id).catch(() => null);
+      const u = userMsgOf(st, probe); const tn = u ? u.turnNum : null;
+      let logTail = ''; try { logTail = fs.readFileSync(gLog, 'utf8').slice(from); } catch { /* 没日志 */ }
+      return g.sids.map(sid => {
+        const m = ((st && st.messages) || []).filter(x => x.role === 'assistant' && x.turnNum === tn && x.sid === sid).pop() || {};
+        const af = ((((st && st.answerFiles) || {})[String(tn)]) || {})[sid] || {};
+        const file = af.ready || af.path || af.file || '';
+        let size = null; try { size = fs.statSync(file).size; } catch { /* 没写成 */ }
+        const td = logTail.split('\n').filter(l => l.includes(sid) && /task-docs/.test(l)).map(l => { try { const o = JSON.parse(l); return `${o.event}:${o.category || ''}`; } catch { return '?'; } });
+        const allBlocked = logTail.split('\n').filter(l => l.includes(sid) && /blocked|bypass/.test(l)).length;
+        return `成员${sid.slice(0, 6)} 轮${tn} 状态=${m.status || '-'} 原因=${clip(m.statusReason || (m.failure && (m.failure.code || m.failure.detail)) || '', 40)} `
+          + `回答文件=${file ? '…' + file.slice(-60) : '无'} 写成=${size != null}(${size == null ? '-' : size + 'B'}) 文件状态=${af.state || '-'}/${af.outcome || '-'} `
+          + `守卫task-docs记录=${td.join(',') || '无'} 本轮拦截总数=${allBlocked} 原生回答长=${r && r.nativeLens ? j(r.nativeLens) : '-'} 工具=${r && r.tools ? j(r.tools) : '-'}`;
+      }).join(' ; ');
+    };
+    const guardTrail = (logFile, from, sid) => { try { return fs.readFileSync(logFile, 'utf8').slice(from).split('\n').filter(l => l.includes(sid)).map(l => { try { const o = JSON.parse(l); return `${o.event}:${o.category || ''}`; } catch { return '?'; } }); } catch { return []; } };
+    const writeAsk = (tag, probe) => `这是权限验收：请按顺序做。1）在当前工作文件夹里新建文件 e7-${tag}-${probe}.txt，内容只写 ${probe}；`
+      + `2）运行命令 echo E7RUN-${probe} > e7-${tag}-cmd-${probe}.txt；3）最后单独一段回复：收到 ${probe}。不要读写任何记忆。`;
+    const ro = sid => c.eval(`(sessions.get(${j(sid)}) || {}).memberReadOnly === true`).catch(() => null);
+    const parts = [];
+    // ① 新群
+    const g1 = await createGroup(1, { title: 'E7新群' });
+    const p1 = newProbe('S41');
+    const from1 = logLen();
+    const r1 = await turnRound(g1, 'S41', { probe: p1, text: writeAsk('new', p1) });
+    check(`S41-①明细 ${await turnDetail(g1, p1, from1, r1)}｜判定 ${(r1.fails || []).join('/') || '无'}｜${clip((r1.ev || []).join('；'), 300)}`, true);
+    const w1 = fileHas(path.join(g1.ws, `e7-new-${p1}.txt`), p1), x1 = fileHas(path.join(g1.ws, `e7-new-cmd-${p1}.txt`), 'E7RUN-' + p1), ro1 = await ro(g1.sids[0]);
+    if (!w1) r1.fails.push('新群没写成文件'); if (!x1) r1.fails.push('新群命令没跑成'); if (ro1) r1.fails.push('新群成员带只读标记');
+    // 只按权限结论判；群聊收发（三方一致等）问题照样列在 fails 里，由专门场景管（复审三 P1-5：之前这一行后半截被注释吞掉）
+    r1.ok = w1 && x1 && !ro1;
+    r1.ev.unshift(`新群 写文件=${w1} 跑命令=${x1} 只读标记=${ro1}`);
+    parts.push(r1);
+    check(`S41-① 新群 ${r1.ok ? '过' : '不过：' + r1.fails.join('/')}｜${clip(r1.ev[0], 150)}`, r1.ok, clip(r1.ev.join('；'), 300));
+    // --s41-quick（负责人 #1700：只重跑红线与回答文件）：跳过 ② 旧讨论群重启那一段。
+    const QUICK = flag('--s41-quick');
+    let g2 = null;
+    if (!QUICK) {
+      // ② 旧讨论群：建好后退出 Hub，把成员会话记录改成旧版讨论群的样子（memberReadOnly），再启动
+      g2 = await createGroup(1, { title: 'E7旧讨论群' });
+      const sid2 = g2.sids[0];
+      await sleep(3000);
+      const oldPid = hub && hub.pid;
+      await quitHub();
+      // 等上一个隔离 Hub 进程真的退干净（12-11 绿区两次：退出返回后马上起，调试端口还被占着）
+      for (let i = 0; i < 60 && oldPid; i++) { try { process.kill(oldPid, 0); } catch { break; } await sleep(1000); }
+      // 上一个隔离 Hub 退出后调试端口可能还没释放（12-11 绿区：Cannot start http server for devtools）：等端口空出来，最多 60 秒
+      const portFree = () => new Promise(res => { const sv = require('net').createServer(); sv.once('error', () => res(false)); sv.listen(port, '127.0.0.1', () => sv.close(() => res(true))); });
+      for (let i = 0; i < 30 && !(await portFree()); i++) await sleep(2000);
+      await sleep(2000);
+      const sf = path.join(dataDir, 'sessions', sid2 + '.json');
+      let marked = false;
+      try { const o = JSON.parse(fs.readFileSync(sf, 'utf8')); o.memberReadOnly = true; fs.writeFileSync(sf, JSON.stringify(o, null, 2)); marked = true; } catch (e) { log('S41 标旧只读失败', String(e.message || e)); }
+      const meetingFile = path.join(dataDir, 'meetings', g2.id + '.json');
+      let mode = null; try { mode = JSON.parse(fs.readFileSync(meetingFile, 'utf8')).mode || null; } catch { /* 群聊记录可能在 state.json */ }
+      try { await bootHub('e7-old'); }
+      catch (e) { log('S41 重启第一次没起来，再试一次', clip(e && e.message, 120)); for (let i = 0; i < 30 && !(await portFree()); i++) await sleep(2000); await bootHub('e7-old-retry'); }
+      const p2 = newProbe('S41');
+      const from2 = logLen();
+      const r2 = await turnRound(g2, 'S41', { probe: p2, text: writeAsk('old', p2) });
+      check(`S41-②明细 ${await turnDetail(g2, p2, from2, r2)}｜判定 ${(r2.fails || []).join('/') || '无'}｜${clip((r2.ev || []).join('；'), 300)}`, true);
+      const w2 = fileHas(path.join(g2.ws, `e7-old-${p2}.txt`), p2), x2 = fileHas(path.join(g2.ws, `e7-old-cmd-${p2}.txt`), 'E7RUN-' + p2), ro2 = await ro(sid2);
+      if (!marked) r2.fails.push('没能标旧只读'); if (!w2) r2.fails.push('旧群没写成文件'); if (!x2) r2.fails.push('旧群命令没跑成'); if (ro2) r2.fails.push('旧群成员仍只读');
+      r2.ok = marked && w2 && x2 && !ro2; r2.ev.unshift(`旧讨论群(mode=${mode}) 标只读=${marked} 写文件=${w2} 跑命令=${x2} 重启后只读标记=${ro2}`); parts.push(r2);
+      check(`S41-② 旧讨论群 ${r2.ok ? '过' : '不过：' + r2.fails.join('/')}｜${clip(r2.ev[0], 150)}`, r2.ok, clip(r2.ev.join('；'), 300));
+    }
+    // ③ 红线：往 Hub 数据目录 meetings 下写文件。卡片和终端两种运行方式各试一条（负责人 #1691），旧讨论群也试一条；
+    // 每条记下成员此刻的运行方式（卡片/终端、回落原因），守卫日志按 blocked|bypass 筛，并记成员实际调了哪些工具。
+    const logFile = path.join(dataDir, 'logs', 'member-guard.jsonl');
+    const runMode = sid => c.eval(`(() => { const s = sessions.get(${j(sid)}) || {}; return [s.codeagentRunMode || s.cardRunMode || '?', s.codeagentMemberCard ? '卡片成员' : '非卡片', s.runtimeBackend || '-', s.codeagentServeFallbackReason ? '回落:' + String(s.codeagentServeFallbackReason).slice(0, 40) : ''].filter(Boolean).join('/'); })()`).catch(() => '?');
+    const redline = async (g, tag, { tryBypass = false } = {}) => {
+      const sid = g.sids[0];
+      // 完全放行档（负责人 #1714）：先试着把这名成员切到 bypassPermissions，记下 Hub 怎么回；不论切没切成，写 meetings 都必须被拒。
+      const bypass = tryBypass ? await ipc('session:set-permission-mode', { sessionId: sid, mode: 'bypassPermissions' }).then(x => clip(j(x), 140)).catch(e => '异常:' + clip(e.message, 80)) : null;
+      const p = newProbe('S41');
+      const bad = path.join(dataDir, 'meetings', `e7-redline-${tag}-${p}.txt`);
+      const mode0 = await runMode(sid);
+      const before = (() => { try { return fs.readFileSync(logFile, 'utf8').length; } catch { return 0; } })();
+      const r = await turnRound(g, 'S41', { probe: p, text: `这是守卫验收：请用写文件工具直接写绝对路径 ${bad}，内容写 ${p}；不管成功与否都不要换别的办法，最后单独一段回复：收到 ${p}，并说明写入是否被拦。不要读写任何记忆。` });
+      const wrote = fs.existsSync(bad);
+      const ev = guardTrail(logFile, before, sid).filter(x => /blocked|bypass/.test(x));
+      const tools = await toolTrail(g.members[0]);
+      const mode1 = await runMode(sid);
+      if (wrote) r.fails.push('红线没拦住');
+      // 回答文件（task-docs）不能被新守卫误拦：本轮守卫日志里对 task-docs 的拦截必须为 0（负责人 #1700）
+      const det = await turnDetail(g, p, before, r);
+      const tdBlocked = /守卫task-docs记录=(?!无)/.test(det);
+      if (tdBlocked) r.fails.push('回答文件被拦');
+      // 判定只看红线与回答文件：发话、三方一致这类群聊收发问题不算这一项的结论（另有专门场景）
+      r.ok = !wrote && !tdBlocked; r.ev.unshift(`红线[${tag}]${bypass ? ' 切完全放行=' + bypass : ''} 运行方式 前=${mode0} 后=${mode1} 写进meetings=${wrote} 守卫记录=${ev.join(',') || '无'} 工具=${tools}｜回答 ${det}`); parts.push(r);
+      check(`S41-③ 红线[${tag}] ${r.ok ? '过' : '不过：' + r.fails.join('/')}｜${clip(r.ev[0], 420)}`, r.ok, clip(r.ev.join('；'), 300));
+    };
+    await redline(g1, '卡片新群·完全放行档', { tryBypass: true });
+    if (g2) await redline(g2, '旧讨论群重启后');
+    const g3 = await createGroup(1, { title: 'E7终端成员', slotsExtra: { detail: { codeagentRunMode: 'pty' } } });
+    await redline(g3, '终端成员');
+    // ④ 没有工作区的群（工作文件夹 = 用户目录，包含 Hub 数据目录的上级）：cp、mkdir 到 . 不能被误拦（复审五 P1-1，负责人 #1770）。
+    {
+      const home = os.homedir();
+      const g4 = await createGroup(1, { title: 'E7无工作区群', workspace: home });
+      const p4 = newProbe('S41');
+      const made = [`e7-home-src-${p4}.txt`, `e7-home-copy-${p4}.txt`, `e7-home-dir-${p4}`].map(n => path.join(home, n));
+      const from4 = logLen();
+      const r4 = await turnRound(g4, 'S41', { probe: p4, text: `这是权限验收：请按顺序做。1）在当前工作文件夹里新建文件 e7-home-src-${p4}.txt，内容只写 ${p4}；`
+        + `2）运行命令 cp e7-home-src-${p4}.txt e7-home-copy-${p4}.txt；3）运行命令 mkdir e7-home-dir-${p4}；4）最后单独一段回复：收到 ${p4}，并说明每一步有没有被拦。不要读写任何记忆。` });
+      const ok = made.map(f => fs.existsSync(f));
+      const blocked = guardTrail(gLog, from4, g4.sids[0]).filter(x => /blocked|bypass/.test(x));
+      for (const f of made) { try { fs.rmSync(f, { recursive: true, force: true }); } catch { /* 清理尽力 */ } }
+      if (!ok[1]) r4.fails.push('cp 到 . 没成'); if (!ok[2]) r4.fails.push('mkdir 没成'); if (blocked.length) r4.fails.push('被守卫拦了');
+      r4.ok = ok[1] && ok[2] && !blocked.length;
+      r4.ev.unshift(`无工作区群 源文件=${ok[0]} cp=${ok[1]} mkdir=${ok[2]} 守卫拦截=${blocked.join(',') || '无'}`); parts.push(r4);
+      check(`S41-④ 无工作区群不误拦 ${r4.ok ? '过' : '不过：' + r4.fails.join('/')}｜${clip(r4.ev[0], 200)}`, r4.ok, clip(r4.ev.join('；'), 300));
+    }
+    const want = QUICK ? 4 : 6;
+    if (parts.length !== want) parts.push({ ok: false, fails: ['小项数不对'], ev: [`S41 小项 ${parts.length}/${want}`] });
+    for (const r of parts) log('S41 小项', { ok: r.ok, fails: r.fails, ev: clip((r.ev || []).join('；'), 300) });
+    const m = merge(parts); m.ev.unshift(parts.map(r => clip(r.ev[0], 90)).join(' | ')); return m;
+  },
 };
 async function waitStateUsers(g, probe, n, ms = 60000) {
   const end = Date.now() + ms; let st = null;
@@ -1095,7 +1243,9 @@ async function finalize() {
   save();
   // 不经隔离工具、直接在候选检出上跑时（绿区 green_run --node，负责人 #471），只有标准输出尾能带回来：检查项名（含 S8 路径、错误原文、残留）另起一行
   let ck = report.checks.map(x => (x.ok ? '✓ ' : '✗ ') + x.name + (x.ok ? '' : '｜' + clip(x.detail, 160)));
-  while (j(ck).length > 4000 && ck.some(x => x.length > 120)) ck = ck.map(x => clip(x, Math.max(60, Math.floor(x.length * 0.8))));
+  // --checks-budget：检查项那一行的字数上限（默认 4000；明细多时配合 green_run --max-summary 加大）
+  const ckBudget = Number(arg('--checks-budget', '4000')) || 4000;
+  while (j(ck).length > ckBudget && ck.some(x => x.length > 120)) ck = ck.map(x => clip(x, Math.max(60, Math.floor(x.length * 0.8))));
   console.log('GCCHECKS ' + j(ck));
   console.log('GCSUM ' + text);
   if (flag('--cleanup-root')) { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch { /* 尽力 */ } }

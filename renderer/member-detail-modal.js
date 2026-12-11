@@ -15,8 +15,6 @@ const EDIT_LOCKED_KEYS = Object.freeze(['codeagentAccount', 'companyProxyPick', 
 // lockPermission：true = 自动流程群（按完全放开）；'terminal' = 已绑定会话的 CodeAgent 终端成员（续接旧会话沿用开会话时的权限）。
 function lockFields(fields, { mode = 'create', lockPermission = false } = {}) {
   return (fields || []).map(field => {
-    // 讨论群只读成员：权限一栏已按实际写「只读」并锁住，不再盖成「按完全放开运行」之类的说明（负责人 #1269）。
-    if (field.readOnlyMember) return field;
     if (mode === 'edit' && EDIT_LOCKED_KEYS.includes(field.key)) {
       return { ...field, disabled: true, hint: '要换账号或运行方式，请移除成员后重新添加。' };
     }
@@ -249,34 +247,8 @@ function createMemberDetailModal({ document, ipcRenderer, controller, host }) {
         setStatus('没有改动，无需重启。', 'ok');
         return;
       }
-      // 讨论群「可写」开关：不走改规格（主进程那边沿用原值），单独走 meeting-member:set-writable——同步会话只读标记并重启这位成员。
-      const wantWritable = state.spec.detail?.memberWritable === true;
-      const writableChanged = wantWritable !== (state.initialDetail?.memberWritable === true);
-      const others = changed.filter(key => key !== 'memberWritable');
-      const otherDetail = !sameDetail({ ...(state.spec.detail || {}), memberWritable: undefined }, { ...(state.initialDetail || {}), memberWritable: undefined });
-      if (writableChanged && !others.length && !otherDetail) {
-        setStatus(wantWritable ? '正在放开并重启这位成员…' : '正在改回只读并重启这位成员…');
-        const res = await ipcRenderer.invoke('meeting-member:set-writable', { meetingId: state.meetingId, index: state.index, writable: wantWritable });
-        if (!res || res.ok === false) throw new Error(res?.message || '没有设成');
-        // 成员忙、暂时重启不了（needsRestart）：留着「立即重启」按钮（meeting-member:restart 按会话记录重建，只读标记已改好），
-        // 不把用户关在没有按钮的弹窗里（复审 a1466b25c 新 P1-1）。
-        state.saved = true; state.changed = []; state.noRestart = !res.needsRestart; state.restartDone = !res.needsRestart;
-        state.initialDetail = { ...(state.initialDetail || {}), memberWritable: wantWritable || undefined };
-        setStatus((res.note || '已设好。') + (res.needsRestart ? ' 等它这一轮说完，点下面的「立即重启」。' : ''), res.needsRestart ? 'warn' : 'ok');
-        return;
-      }
       const result = await ipcRenderer.invoke('meeting-member:update-spec', { meetingId: state.meetingId, index: state.index, spec: state.spec, changed });
       if (!result || !result.ok) throw new Error(result?.message || '保存失败');
-      if (writableChanged) {
-        const res = await ipcRenderer.invoke('meeting-member:set-writable', { meetingId: state.meetingId, index: state.index, writable: wantWritable });
-        if (!res || res.ok === false) throw new Error(res?.message || '其他配置已保存，但讨论群权限没有设成');
-        const detail = { ...(result.spec?.detail || {}) };
-        if (wantWritable) detail.memberWritable = true; else delete detail.memberWritable;
-        state.spec = { ...result.spec, kind: state.kind, detail };
-        state.changed = others; state.saved = true; state.noRestart = !res.needsRestart; state.restartDone = !res.needsRestart;
-        setStatus('其他配置已保存。' + (res.note || '') + (res.needsRestart ? ' 等它这一轮说完，点下面的「立即重启」。' : ''), res.needsRestart ? 'warn' : 'ok');
-        return;
-      }
       state.spec = { ...result.spec, kind: state.kind };
       state.changed = changed;
       state.saved = true;

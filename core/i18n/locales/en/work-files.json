@@ -16,5 +16,14 @@
   "目标目录无法写入或无法检查磁盘空间：": "The target folder is not writable or its free disk space could not be checked: ",
   "目标目录无法写入或无法检查磁盘空间：{0}": "The target folder is not writable or its free disk space could not be checked: {0}",
   "目标目录不存在或所在磁盘未连接：": "The target folder does not exist or its disk is disconnected: ",
-  "目标目录不存在或所在磁盘未连接：{0}": "The target folder does not exist or its disk is disconnected: {0}"
+  "目标目录不存在或所在磁盘未连接：{0}": "The target folder does not exist or its disk is disconnected: {0}",
+  "没有保存：{0}": "Not saved: {0}",
+  "这个位置不能用": "This location cannot be used",
+  "工作文件根目录要填完整路径，例如 D:\\Work": "The work files root must be a full path, for example D:\\Work",
+  "{0} 是用户主目录本身，不能当工作文件根目录——请选它下面的一个文件夹": "{0} is your user home folder itself and cannot be the work files root. Choose a folder inside it.",
+  "{0} 在 Hub 自己的程序或数据目录里，不能当工作文件根目录": "{0} is inside Hub's own program or data folder and cannot be the work files root",
+  "选择 Hub 工作文件根目录（建议选 D 盘等非系统盘下的一个文件夹）": "Choose the Hub work files root (a folder on a non-system drive such as D: is recommended)",
+  "{0} 是整个盘的根目录，工作文件根目录已改用其下的 {1}。": "{0} is the root of a whole drive, so the work files root now uses {1} inside it.",
+  "{0} 是整个盘的根目录，不能当工作文件根目录——请在下面新建一个文件夹，例如 {1}": "{0} is the root of a whole drive and cannot be the work files root. Create a folder in it, for example {1}",
+  "已选整个盘 {0}，将使用其下的 {1}（保存时才创建，可先改名）。": "You picked the whole drive {0}. Hub will use {1} inside it (created only when you save; you can rename it first)."
 }

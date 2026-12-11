@@ -3472,6 +3472,8 @@ app.on('will-quit', () => { try { companyAssistantService?.meetings?.flush({ for
 const teamAccess = { assert() { throw new Error('该功能未启用'); } };
 // 可选功能（2026-10-30，core/optional-features.js）：助理、论坛、桌宠默认关，设置菜单「可选功能」与各自页面里开关。
 // 关着时助理、论坛的服务照样建好（页面能显示「未开启」和开关），但不调 start()，后台不取数、不开窗口。
+// 卡片视图默认值的老用户判据（2026-12-11）：在可选功能初始化、状态自愈改写文件之前，只读记下数据目录里已有的历史文件。
+try { require('./core/card-view-style').snapshotHistory({ fs: require('fs'), path: require('path'), dir: getHubDataDir() }); } catch (error) { console.warn('[card-view-style] 历史快照失败', error && error.message); }
 const optionalFeatures = require('./core/optional-features').createOptionalFeatures({
   dataDir: getHubDataDir(),
   defaults: process.env.CLAUDE_HUB_DATA_DIR ? { assistant: process.env.CLAUDE_HUB_COMPANY_ASSISTANT === '1', forum: process.env.CLAUDE_HUB_COMPANY_FORUM === '1', attendance: process.env.CLAUDE_HUB_COMPANY_ATTENDANCE === '1', w3: process.env.CLAUDE_HUB_COMPANY_W3 === '1' } : {},
@@ -3886,12 +3888,19 @@ try {
       getFeatureRuntime: () => { try { return require('./core/feature-runtime'); } catch { return null; } },
       // 按电脑配置分档（2026-12-04）：轻载不预开、标准预开空闲 1 分钟回收；高配 null = 原来的 5 分钟。
       getPrewarmTtlMs: () => currentTierPolicy().assistantPrewarmTtlMs ?? null,
+      // 简报道会话答完即关；本人正选中看着的先不关，离开后再关（2026-12-10）。
+      isSessionViewed: id => !!id && sessionManager.focusedSessionId === id,
       toolDiscovery,
       // PPT 工作目录跟随 Hub 工作根：只有生产实例注入，测试与隔离实例不读本机真实设置。
       pptHubRoots: () => require('./core/company-assistant/ppt-work-dir').liveHubRoots(),
       assertTeamAccess: () => teamAccess.assert(),
       dataDir: getHubDataDir(),
       noTimer: process.env.CLAUDE_HUB_ASSISTANT_TIMER === '0',
+      // 只给隔离端到端测试：助理时钟加速（「起始时间|倍速|定时间隔毫秒」），用来跑「一天下来」的后台行为；生产实例不生效。
+      ...(HIDDEN_E2E_DATA_DIR_SAFE && process.env.CLAUDE_HUB_E2E_ASSISTANT_CLOCK ? (() => {
+        const [start, speed, tick] = String(process.env.CLAUDE_HUB_E2E_ASSISTANT_CLOCK).split('|'), t0 = Date.now(), s0 = Date.parse(start), k = Number(speed) || 1;
+        return Number.isFinite(s0) ? { now: () => s0 + (Date.now() - t0) * k, tickMs: Number(tick) || 60000 } : {};
+      })() : {}),
       isPetEnabled: () => hubPetController?.isActive() === true,
       isPetMcpEnabled: () => hubPetController?.getSettings().enabled === true,
       createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
@@ -4465,9 +4474,7 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   const memberGuardModule = require('./main/team/member-guard');
   global.__memberGuard = memberGuardModule.createMemberGuard({ getTeamService: () => global.__teamService,
     getSession: id => sessionManager.getSession(id), hubDataDir: getHubDataDir(), isolated: isIsolatedHub(), getConfig: getHubConfig, logger: console,
-    getMeeting: id => meetingManager.getMeeting(id),
-    // 讨论群只读成员被拦：界面在这位成员卡片上给人话提示和「让这位成员可写」按钮（负责人 #1036）。
-    onReadOnlyBlocked: info => sendToRenderer('groupchat-member-readonly-blocked', info) });
+    getMeeting: id => meetingManager.getMeeting(id) });
   global.__teamService.setMemberGuard?.(global.__memberGuard);
   // 卡片成员（组队、群聊的 CodeAgent 成员，每人一个 serve）：serve 的工具权限请求在进程内交守卫判定（core/member-card-gate.js）。
   sessionManager.memberCardChecker = request => global.__memberGuard.checkCard(request);

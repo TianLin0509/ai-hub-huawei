@@ -14,13 +14,15 @@ const codexPty = { id: 's5', kind: 'codex', agentRuntime: 'pty', permissionMode:
 const codexNative = { id: 's6', kind: 'codex', runtimeBackend: 'codex-app-server' };
 const dshCard = { id: 's7', kind: 'deepseek-acp', runtimeBackend: 'acp', cardRunMode: 'card' };
 
-test('各后端走哪条路：Claude 结构化当场切、CodeAgent 卡片下一条起、终端会话按新档重启、原生 Codex / 卡片 DSH 灰掉写原因', () => {
+test('各后端走哪条路：Claude 结构化当场切、CodeAgent 卡片下一条起、终端会话与 DSH 卡片按新档重启、原生 Codex 灰掉写原因', () => {
   assert.equal(sw.routeFor(claudeCard).route, 'live-claude');
   assert.equal(sw.routeFor(serveCard).route, 'live-serve');
   for (const s of [claudePty, codexPty]) assert.equal(sw.routeFor(s).route, 'restart', s.id);
   // CodeAgent 终端：CLI 续接沿用开会话时的权限（绿区 r4 实测），不提供中途换档，改为「用新权限新建会话」。
   assert.equal(sw.routeFor(codeagentPty).route, 'new-session');
-  for (const s of [codexNative, dshCard]) {
+  // DSH 卡片（Issue #1094）：权限档是宿主进程启动参数，按新档冷重启续接，见 tests/unit-dsh-card-permission-switch.test.js。
+  assert.equal(sw.routeFor(dshCard).route, 'restart');
+  for (const s of [codexNative]) {
     const r = sw.routeFor(s);
     assert.equal(r.route, 'unsupported', s.id);
     assert.match(r.reason, /新建/);

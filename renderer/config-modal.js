@@ -590,8 +590,15 @@ function createConfigModalController({
     const rootPick = configEl('cfg-workspace-root-pick');
     configEl('cfg-work-file-root-pick')?.addEventListener('click', async () => {
       try {
-        const picked = await ipcRenderer.invoke('workspace:pick-default-root');
-        if (picked) configEl('cfg-work-file-root').value = picked;
+        const picked = await ipcRenderer.invoke('workspace:pick-default-root', { purpose: 'work-file-root', current: configEl('cfg-work-file-root').value });
+        if (!picked) return;
+        // 选了整个盘：保存前就把框里改成 <盘>\AIHub 并说明，用户点保存前能看到、能改名；保存时才建目录（#958 复审）。
+        const storageRoots = require('../core/storage-roots');
+        if (storageRoots.isDriveRoot(picked)) {
+          const target = require('path').join(picked, 'AIHub');
+          configEl('cfg-work-file-root').value = target;
+          configEl('cfg-work-file-root-status').textContent = `已选整个盘 ${picked}，将使用其下的 ${target}（保存时才创建，可先改名）。`;
+        } else configEl('cfg-work-file-root').value = picked;
       } catch (e) { configEl('cfg-work-file-root-status').textContent = '选择目录失败：' + e.message; }
     });
     configEl('cfg-work-file-open-original')?.addEventListener('click', async () => {
@@ -701,13 +708,23 @@ function createConfigModalController({
               if ((fresh.workFileRoot || '') !== (fresh.workFileRootActive || '')) restartNote = '工作文件根目录已保存，重启 Hub 后生效。';
             } catch {}
           }
+          // 选了整盘根时主进程替用户换成了其下的文件夹（#958）：输入框已回显新值，这里和框下各说一句换成了哪里。
+          if (result.workFileRootNote) {
+            // 分行拼：英文界面逐行翻译，整句拼在一起会被句式里的占位吞掉后半句（#958 复审）。
+            restartNote = [result.workFileRootNote, restartNote].filter(Boolean).join('\n');
+            const fileStatus = configEl('cfg-work-file-root-status');
+            if (fileStatus) {
+              fileStatus.style.whiteSpace = 'pre-line';
+              fileStatus.textContent = [result.workFileRootNote, fileStatus.textContent].filter(Boolean).join('\n');
+            }
+          }
           try { document.dispatchEvent(new CustomEvent('hub-config-saved', { detail: newConfig })); } catch {}
           msg.textContent = notificationTarget
             ? (notificationForm.notificationTargetEnabled
               ? `配置已保存。“${notificationTarget.title || '当前会话'}”回答完成后会推送。`
               : `配置已保存。“${notificationTarget.title || '当前会话'}”通知已关闭，其他会话状态不变。`)
             : '连接配置已保存。打开需要关注的会话后，可在顶栏单独开启通知。';
-          if (restartNote) msg.textContent += ' ' + restartNote;
+          if (restartNote) { msg.style.whiteSpace = 'pre-line'; msg.textContent += '\n' + restartNote; }
           msg.className = 'config-save-msg success';
           msg.style.display = 'block';
           setTimeout(() => { msg.style.display = 'none'; }, 4000);
@@ -715,6 +732,9 @@ function createConfigModalController({
           if (result?.error === 'work_file_root_invalid') {
             document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-work-file-root'));
             configEl('cfg-work-file-root')?.focus();
+            // 框下就地写原因，盖掉上一次的「已保存」，免得以为这次也存上了（#958）。
+            const fileStatus = configEl('cfg-work-file-root-status');
+            if (fileStatus) fileStatus.textContent = `没有保存：${result.message || '这个位置不能用'}`;
           }
           if (result?.error === 'workspace_root_invalid') {
             document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-workspace-root'));

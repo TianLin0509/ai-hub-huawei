@@ -490,7 +490,9 @@ class CodeAgentServeSession extends AcpSession {
   async auditUngatedTool(info = {}) {
     const gate = require('./member-card-gate');
     const extra = Array.isArray(this.options?.auditExtraTools) ? this.options.auditExtraTools.map(n => String(n).toLowerCase()) : [];
-    const audited = gate.isGuarded(info.tool) || (extra.length && extra.includes(gate.toolName(info.tool).toLowerCase()));
+    // WebFetch 也核对（E7 复审四 P0-1）：超长网址外发要能事后发现并改回终端。
+    const fetchTool = /^(web_?fetch|fetch)$/i.test(String(info.tool || ''));
+    const audited = gate.isGuarded(info.tool) || fetchTool || (extra.length && extra.includes(gate.toolName(info.tool).toLowerCase()));
     if (!info.callID || !audited || this.guardLeaving || this.closed) return;
     const name = gate.toolName(info.tool), input = gate.toolInput(info.input);
     await this.waitGateSettled(info.callID, name, input);
@@ -1447,6 +1449,11 @@ class CodeAgentServeSession extends AcpSession {
   async setPermissionMode(mode, { closeTerminal = false } = {}) {
     const value = require('./permission-modes').normalize('codeagent', mode);
     if (!value) throw new Error('CodeAgent 没有这一档权限');
+    // 卡片成员（有成员守卫）：「完全放行」由 Hub 守卫自动批准实现，serve 必须照常发权限请求（复审四 P0-1，负责人 #1714 定）。
+    // 只认会发请求的档位（默认、计划），完全放行与自动接受编辑都会让 serve 不再问、守卫就管不到。
+    if (typeof this.options.permissionGate === 'function' && value !== 'default' && value !== 'plan') {
+      throw new Error('群聊、组队的卡片成员已按「全部权限」运行（Hub 守卫自动批准，红线除外），不能切到不发权限请求的档位。');
+    }
     let terminalClosed = await this.releaseTerminalForSwitch(closeTerminal);
     if (!this.client) {
       await this.start();
@@ -1758,14 +1765,16 @@ class CodeAgentServeSession extends AcpSession {
     // 两次机会：等转发口起来的空档里 serve 换了地址（重连到新进程）或转发口被关了，就按新地址再开一次（审查 r2）。
     for (let attempt = 0; attempt < 2; attempt++) {
       const target = this.host?.url;
-      if (!target || !this.liteParity?.tuiDisposeGuard) return target;
+      // 卡片成员（有成员守卫）的后台终端一律走转发口，并锁住权限档：终端里 Shift+Tab 切到完全放行也不会让 serve 不发请求（复审五 P1-2）。
+      const lockPermissionMode = typeof this.options.permissionGate === 'function';
+      if (!target || (!this.liteParity?.tuiDisposeGuard && !lockPermissionMode)) return target;
       let origin = '';
       try { origin = new URL(target).origin; } catch { return target; }
       if (this.tuiGuard && this.tuiGuard.target === origin) return this.tuiGuard.url;
       this.closeTuiGuard();
       let guard;
       try {
-        guard = await require('./codeagent-tui-guard').startTuiGuard({ target, onEvent: event => this.onTuiGuardEvent(event) });
+        guard = await require('./codeagent-tui-guard').startTuiGuard({ target, onEvent: event => this.onTuiGuardEvent(event), lockPermissionMode });
       } catch (error) {
         this.serveTrace('tui-guard-failed', { error: String(error?.message || error).slice(0, 80) });
         return target;
@@ -1784,6 +1793,11 @@ class CodeAgentServeSession extends AcpSession {
   // 终端里改配置（MCP、权限等）若要靠拆实例才生效，会等 CodeAgent 后台重启后生效——拦下时在后台记录里写明。
   onTuiGuardEvent(event = {}) {
     if (event.type === 'abort') { this.tuiAbortAt = Date.now(); this.serveTrace('tui-abort', { active: !!this.active }); return; }
+    if (event.type === 'permission-locked') {
+      this.serveTrace('tui-permission-locked', { path: event.path });
+      this.backstage?.note?.(this.label, '后台终端里切到的权限档不会生效：这名成员已按「全部权限」运行（Hub 守卫自动批准，红线除外），已按默认档发出');
+      return;
+    }
     if (event.type === 'dispose-blocked') {
       const afterStop = this.tuiAbortAt && Date.now() - this.tuiAbortAt < 60_000;
       this.serveTrace('tui-dispose-blocked', { path: event.path, active: !!this.active, afterStop: !!afterStop });

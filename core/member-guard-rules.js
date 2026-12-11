@@ -418,6 +418,9 @@ function defaultHasGitDir(dir) {
   try { return require('fs').existsSync(path.win32.join(dir, '.git')); } catch { return true; }
 }
 async function allowedForDelete(resolved, ctx) {
+  // 删除目标就是 Hub 数据目录、或包含它：哪怕工作目录是用户目录（允许范围包含数据目录）也不放（复审四 P1-2）。
+  const data = [].concat(ctx.hubDataDir || []).filter(Boolean).flatMap(d => [norm(d), norm(realOf(norm(d)))]);
+  if (data.some(d => within(d, resolved) || within(d, norm(realOf(resolved))))) return false;
   if ((ctx.allowRoots || []).some(r => within(resolved, r))) return true;
   // 成员入队后自己在工作根（D:\AIWork 等）下新建的任务目录（worktree、产物目录）也算任务声明目录。
   for (const root of ctx.workRoots || []) {
@@ -457,13 +460,19 @@ function isProtectedData(resolved, ctx) {
   const real = norm(realOf(resolved));
   return real !== resolved && protectedLiteral(real, ctx);
 }
+const WORK_TOP_DIRS = new Set(['task-docs']);
 function protectedLiteral(resolved, ctx) {
   // Hub 数据目录本身经联接配置时，真实位置也算（AG 复审 P2-1）。
   const roots = [...new Set([].concat(ctx.hubDataDir || []).filter(Boolean).flatMap(dir => [norm(dir), norm(realOf(norm(dir)))]))];
   return roots.some(root => {
-    if (!root || !within(resolved, root) || resolved === root) return false;
+    if (!root) return false;
+    // 数据目录本身（mv / ren 整个搬走、往它身上写）算改 Hub 生产数据（复审四 P1-2）。它的上级目录不算：
+    // cp / mv / mkdir 到用户目录、TEMP 这类正常写法不能误拦（复审五 P1-1）；删除上级目录由规则 ③ allowedForDelete 管。
+    if (resolved === root) return true;
+    if (!within(resolved, root)) return false;
     const rel = path.win32.relative(root, resolved).split('\\');
-    if (rel.length === 1) return true; // 根目录下的文件：config.json、state、sqlite…
+    // 根目录下的文件：config.json、state、sqlite…；task-docs 是工作目录（回答、阶段、交付文件都在里面），它本身不算（复审三 P1-4：mkdir task-docs 曾被误拦）。
+    if (rel.length === 1) return !WORK_TOP_DIRS.has(rel[0].toLowerCase());
     // 卡片成员的叠加设置、自检结论、镜像所有权都不许改；镜像用户目录（home-*）里面是成员自己的 ~，照终端成员改 ~ 的口径放行（终审 4）。
     // 只放行这名成员自己的镜像目录 home-<本人会话号>/ 里面（.cac.json 除外：MCP 过滤靠它）；别的成员的 home-*、-kept-* 留存、设置、自检结论一律保护（AG P1-5）。
     if (rel[0] === 'member-card-settings') {

@@ -1254,6 +1254,7 @@ function registerConfigIpc(ipcMain, deps) {
       return { success: false, error: 'config_read_failed' };
     }
 
+    let workFileRootNote = '';
     if (Object.prototype.hasOwnProperty.call(newConfig || {}, 'workFileRoot')) {
       const raw = String(newConfig.workFileRoot || '').trim();
       // Unrelated saves must not probe an offline work disk.
@@ -1261,6 +1262,7 @@ function registerConfigIpc(ipcMain, deps) {
         const checked = require('../../core/work-file-root').validate(raw, defaultRootCheckOptions());
         if (!checked.ok) return { success: false, error: 'work_file_root_invalid', message: checked.message };
         newConfig = { ...newConfig, workFileRoot: checked.value };
+        if (checked.note) workFileRootNote = checked.note;
       }
     }
     // 没改这一项的保存（改字体等别的设置）不去建目录、试写：不重建用户删掉或拔掉盘的目录，也不挡别的设置保存。
@@ -1299,7 +1301,7 @@ function registerConfigIpc(ipcMain, deps) {
         });
       });
     }
-    return { success: true };
+    return workFileRootNote ? { success: true, workFileRootNote } : { success: true };
   });
 
   ipcMain.handle('check-config-missing', () => {

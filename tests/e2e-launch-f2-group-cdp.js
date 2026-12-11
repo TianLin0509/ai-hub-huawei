@@ -145,29 +145,21 @@ async function main() {
     check('第 2 位起有「移出群聊」', await ev(`!document.querySelector('#group-member-dialog .gmd-remove').hidden`));
     await shot('20261210-B11-成员配置-浅色-第2位');
     await click('#group-member-dialog [data-gmd-nav="-1"]');
-    // 3b. CodeAgent 成员（隔离环境没装，测试里把检测结果当成已装）：讨论群只读 +「允许改文件」并在右栏；开发模式按可写。
+    // 3b. CodeAgent 成员（隔离环境没装，测试里把检测结果当成已装）：E7 起群聊一律全部权限，没有只读和「允许改文件」开关。
     const caOk = await ev(`(()=>{try{const p=require(${JSON.stringify(CA_PREF)});p.__origDetected=p.detectedInstalled;p.detectedInstalled=()=>true;return true}catch(e){return false}})()`);
     if (caOk) {
       await ev(`document.querySelector('#group-member-dialog [data-gmd-nav="1"]').click();document.querySelector('#group-member-dialog [data-gmd-nav="-1"]').click();1`);
       await click('#group-member-dialog [data-gmd-kind="codeagent"]');
       await until(`document.querySelector('${slot(0)}').dataset.kind==='codeagent'`, 'codeagent member');
       const perm = () => ev(`document.querySelector('#group-member-dialog [data-gmd-row="perm"]').textContent`);
-      check('讨论群 CodeAgent 成员：权限显示只读，「允许改文件」并在右栏', /只读（讨论群）/.test(await perm()) && /在讨论群里允许改文件与运行命令/.test(await perm()));
-      await click('#group-member-dialog [data-gmd-row="perm"] input[data-gmd-key="memberWritable"]');
-      await until(`/可写/.test(document.querySelector('${slot(0)} .mcm-f2-tags').textContent)`, 'writable tag', 5000);
-      check('勾选后成员卡标签变「可写」', true);
-      await shot('20261210-B11-成员配置-CodeAgent-讨论群');
-      await key('Escape', 'Escape', 27);
-      await until(dlgClosed, 'closed for mode');
-      await click('[data-mcm-mode="dev"]');
-      await click(`${slot(0)} .mcm-f2-card`);
-      await until(dlgOpen, 'dialog in dev');
-      check('开发模式 CodeAgent 成员：跟随群设置（可写）', /跟随群设置（可写）/.test(await perm()) && !/在讨论群里允许改文件/.test(await perm()));
+      check('CodeAgent 成员：跟随群设置、写明全部权限，没有只读和「允许改文件」开关',
+        /跟随群设置/.test(await perm()) && /全部权限/.test(await perm()) && !/只读|允许改文件/.test(await perm()), await perm());
+      check('成员卡标签是「可写」', await ev(`/可写/.test(document.querySelector('${slot(0)} .mcm-f2-tags').textContent)`));
+      await shot('20261211-E7-成员配置-CodeAgent-全部权限');
       await click('#group-member-dialog [data-gmd-kind="claude"]');
       await until(`document.querySelector('${slot(0)}').dataset.kind==='claude'`, 'back to claude');
       await key('Escape', 'Escape', 27);
       await until(dlgClosed, 'closed dev');
-      await click('[data-mcm-mode="talk"]');
       await ev(`(()=>{const p=require(${JSON.stringify(CA_PREF)});p.detectedInstalled=p.__origDetected;return 1})()`);
     } else {
       report.codeagentProbe = 'skipped: codeagent-preference not reachable from page context';
@@ -176,14 +168,13 @@ async function main() {
     await until(dlgClosed, 'dialog closed');
     check('Esc 只关成员配置、启动中心还开着', await ev(`document.getElementById('new-session-menu').style.display==='flex'`));
 
-    // 4. 模板 + 群聊模式 + 话题 + 群名：摘要跟着变。
+    // 4. 模板 + 话题 + 群名：摘要跟着变。E7：界面上没有讨论 / 开发模式选择，摘要写「群聊（全部权限）」。
+    check('看不到讨论 / 开发模式选择', await ev(`!document.querySelector('#meeting-create-modal [data-mcm-mode]') && !/讨论群|开发模式/.test(document.querySelector('#meeting-create-modal .mcm-f2').innerText)`),
+      await ev(`(document.querySelector('[data-mcm-row="mode"]')||{}).innerText||''`));
     await click('[data-mcm-template="pair"]');
     await until(`document.querySelectorAll('#meeting-create-modal .mcm-slot').length===2`, 'template applied');
-    check('套模板后是开发模式', await ev(`document.querySelector('[data-mcm-mode="dev"]').getAttribute('aria-checked')==='true'`));
-    await click('[data-mcm-mode="talk"]');
-    check('切回讨论群', await ev(`document.querySelector('[data-mcm-mode="talk"]').getAttribute('aria-checked')==='true'`));
     await ev(`(()=>{const t=document.getElementById('mcm-title-input');t.value='F2 实测群';t.dispatchEvent(new Event('input',{bubbles:true}));return 1})()`);
-    check('摘要带群名和模式', /讨论群.*群名 F2 实测群/.test(await ev(`document.getElementById('mcm-f2-summary').textContent`)));
+    check('摘要带群名和全部权限', /群聊（全部权限）.*群名 F2 实测群/.test(await ev(`document.getElementById('mcm-f2-summary').textContent`)));
 
     // 4b. 第 4 位：更多设置展开后仍一屏；复制一位、移出群聊写回成员卡；「完成」关。
     while ((await slotCount()) < 4) await click(`#mcm-f2-ready [data-mcm-add-kind]`);
@@ -360,11 +351,11 @@ async function main() {
     await ev(`window.LaunchCenter.open('group');1`);
     await until(`!!document.querySelector('#meeting-create-modal .mcm-f2') && !document.getElementById('mcm-f2-quick').hidden`, 'quick bar', 20000);
     check('开过一次后出现「按上次配置一键开群」', /Claude/.test(await ev(`document.getElementById('mcm-f2-quick-desc').textContent`)));
-    check('上次模式被记住', await ev(`document.querySelector('[data-mcm-mode="talk"]').getAttribute('aria-checked')==='true'`));
+    check('上次模式被记住（开发模式，负责人开关关着）', await ev(`!document.querySelector('[data-mcm-lead]') || document.querySelector('[data-mcm-lead]').getAttribute('aria-checked')==='false'`));
     await shot('20261210-launchtabs-群聊-快速条-lead');
 
     // 8. 上次是开发模式（可写）时，Ctrl+Shift+N 只按上次填好、请用户按 Enter 确认，不直接开可写群（审查 C3）。
-    await ev(`(()=>{const k='hub.launch.lastGroup.v1';const r=JSON.parse(localStorage.getItem(k));r.groupMode='dev';localStorage.setItem(k,JSON.stringify(r));return 1})()`);
+    await ev(`(()=>{const k='hub.launch.lastGroup.v1';const r=JSON.parse(localStorage.getItem(k));r.groupMode='talk';localStorage.setItem(k,JSON.stringify(r));return 1})()`);
     await ev(`window.LaunchCenter.close();1`);
     await sleep(300);
     await ev(`window.LaunchCenter.open('group');1`);
@@ -374,7 +365,7 @@ async function main() {
     await until(`/确认无误按 Enter/.test(document.getElementById('mcm-f2-mode-note').textContent)`, 'dev confirm note', 15000);
     await sleep(1500);
     check('可写模式的快捷键不免确认开群', (await ev(`require('electron').ipcRenderer.invoke('get-meetings').then(l=>l.length)`)) === nBefore);
-    check('已按上次填成开发模式', await ev(`document.querySelector('[data-mcm-mode="dev"]').getAttribute('aria-checked')==='true'`));
+    check('旧记录的讨论群也按开发模式填好', /群聊（全部权限）/.test(await ev(`document.getElementById('mcm-f2-summary').textContent`)));
     report.ok = true;
   } catch (error) {
     report.error = String(error && error.stack || error);

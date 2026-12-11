@@ -1065,7 +1065,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     // 远程会话：模型清单在服务器那台的账号里，本机账号的默认模型不一定有；不指定，按远端 CodeAgent 自己的默认。
     ...(remote ? { model: '', provider: '' } : {}),
     // 组队、群聊的卡片成员：本成员专用 serve 上用「每步确认」，每次工具请求由 Hub 成员守卫在进程内作答（permissionGate，core/member-card-gate.js）。
-    permissionMode: permissionGate ? 'default' : require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
+    // 卡片成员：serve 照常发权限请求，由 Hub 守卫自动批准（红线除外）——「全部权限」在这里实现；显式选了计划档的沿用计划（复审四 P0-1 / P2-3）。
+    permissionMode: permissionGate ? (require('./permission-modes').normalize('codeagent', opts.permissionMode) === 'plan' ? 'plan' : 'default')
+      : require('./permission-modes').normalize('codeagent', opts.permissionMode) || 'bypassPermissions',
     ...(permissionGate ? { permissionGate } : {}),
     // 卡片成员：deny 自检落定前不发消息、不判工具（AG 复审 P1-1：此前没透传，发消息前等自检实际没生效）。
     ...(permissionGate && typeof beforeSend === 'function' ? { beforeSend } : {}),
@@ -1134,7 +1136,7 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
   // 与启动环境的口径一致：自动会话（autonomous）不按所选权限档（acp-profiles dshPermission）。
   const permission = hosts.hostPermissionKey(opts.autonomous === true ? null : opts.permissionMode);
   const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
-    : hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${index}` });
+    : hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
   try {
     const tap = group ? path.join(getHubDataDir(), 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
     const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
@@ -1986,7 +1988,7 @@ class SessionManager extends EventEmitter {
     const readOnly = opts.memberReadOnly === true;
     const wg = require('./workspace-guard');
     // 终端方式 hook 的本地判定在卡片下照样做：勾了「只允许改工作目录内的文件」时的目录限制、PowerPoint 防关（core/member-card-gate.js）。
-    const roots = opts.workspaceGuard === true ? wg.allowedRoots({ cwd: opts.cwd, addDirs: opts.addDirs || [], configDir: opts.codeagentConfigDir || '' }) : [];
+    const roots = opts.workspaceGuard === true ? wg.allowedRoots({ cwd: opts.cwd, addDirs: opts.addDirs || [], configDir: opts.codeagentConfigDir || '', meetingId }) : [];
     return async (request = {}) => {
       const { raw, ...rest } = request;
       // deny 自检（core/member-card-selfcheck.js）有结论之前，所有发来权限请求的工具都先等着（AG P1-1③：读类也等）；
@@ -1997,6 +1999,18 @@ class SessionManager extends EventEmitter {
       }
       const local = await require('./member-card-gate').runLocalHook({ toolName: rest.toolName, raw, roots, cwd: rest.cwd || opts.cwd || '', scriptPath: wg.scriptPath() });
       if (local.decision === 'deny') return local;
+      // 上传限制：终端方式靠 upload-guard hook，卡片下 serve 不跑 hook，在这里同步补上（core/member-card-gate.js uploadDeny，复审 P0-1）。
+      const upload = require('./member-card-gate').uploadDeny({ toolName: rest.toolName, toolInput: rest.toolInput, raw, restricted: this.uploadRestrictedOverride });
+      if (upload) return upload;
+      // external_directory 的位置散在 serve 元数据的多个字段里（patterns、filepath、parentDir…）：全部收齐放进 toolInput.paths，
+      // 成员守卫逐个判、任一不放行就拒（复审三 P1-1：之前只取第一个，已有安全 filepath 时还跳过了 patterns）。
+      if (/^external[_ ]?directory$/i.test(String(rest.toolName || ''))) {
+        const r = raw && typeof raw === 'object' ? raw : {};
+        const ti = rest.toolInput && typeof rest.toolInput === 'object' ? rest.toolInput : {};
+        const paths = [...new Set([].concat(ti.paths || [], ti.file_path || [], ti.path || [], r.patterns || [], r.filepath || [], r.filePath || [], r.file_path || [], r.path || [],
+          r.directory || [], r.parentDir || [], r.parent_dir || []).filter(v => typeof v === 'string' && v.trim()))];
+        rest.toolInput = { ...ti, paths };
+      }
       // 成员守卫没接上（main 还没注入）：卡片方式下一律拒并改回终端（P1-1）。
       if (typeof this.memberCardChecker !== 'function') return { decision: 'deny', reason: '成员守卫还没接上，这一步先不放行；这名成员会改用终端方式继续。', guardError: true };
       return await this.memberCardChecker({ ...rest, sessionId: id, ...(meetingId ? { meetingId } : {}), ...(readOnly ? { readOnly: true } : {}) });
@@ -2185,6 +2199,12 @@ class SessionManager extends EventEmitter {
       opts = { ...opts };
       if (explicit && opts.permissionMode) opts.memberPermissionMode = true;
       else { delete opts.memberPermissionMode; delete opts.permissionMode; }
+    }
+    // E7（2026-12-11）：群聊不再有只读的讨论群。旧讨论群成员的会话记录里残留的只读标记在这里摘掉，
+    // 恢复、唤醒、重启后按可写起（卡片后台不再叠只读 deny，成员守卫按写成员判红线）。
+    if (opts && opts.meetingId && opts.memberReadOnly === true) {
+      opts = { ...opts };
+      delete opts.memberReadOnly;
     }
     // 恢复或重启带已有会话 ID，沿用原运行方式。全新会话和群聊新成员才读默认偏好。
     if (kind === 'codeagent' && !opts.id && opts.codeagentRunMode == null && (opts.meetingId || (!opts.purpose && !opts.featureAgent))
@@ -3457,6 +3477,8 @@ class SessionManager extends EventEmitter {
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
       ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
+        // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
+        permissionMode: opts.autonomous === true ? null : opts.permissionMode,
         buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })
       : structuredDsh
       ? new (require('./dsh-cli-session').DshCliSession)({ ...require('./dsh-cli-profile').buildDshCliOptions(kind,
@@ -4925,7 +4947,10 @@ ${treeKill}
       const runtime = session.info.nativeRuntime;
       const sharedViewerDetach = options.allowSharedViewerDetach === true
         && session.pty?.control?.shared && session.pty.control.role === 'viewer';
-      if (!sharedViewerDetach && !options.serveFallback && !liteUserRelease && (!runtime || runtime.connection !== 'connected'
+      // DSH 卡片换权限档没接回（Issue #1094 复审 r2）：连接已断、没有在跑的东西，允许休眠以便按原档接回；连接中、已连上的照常核对。
+      const deadPermissionSwitch = options.permissionSwitch === true && !!runtime && !['connected', 'connecting'].includes(runtime.connection)
+        && !runtime.backgroundTasks?.length && !runtime.backgroundActivities?.length;
+      if (!sharedViewerDetach && !options.serveFallback && !liteUserRelease && !deadPermissionSwitch && (!runtime || runtime.connection !== 'connected'
           || !['idle','completed','interrupted','failed'].includes(runtime.state)
           || runtime.backgroundTasks?.length || runtime.backgroundActivities?.length)) {
         return {ok:false,error:'native-turn-unfinished',message:'会话仍在执行、等待操作或状态待核对'};
@@ -6079,6 +6104,9 @@ ${treeKill}
         purpose: s.info && s.info.purpose,
         ...(s.info && s.info.permissionMode ? { permissionMode: s.info.permissionMode } : {}),
         ...(s.info && s.info.workspaceGuard === true ? { workspaceGuard: true } : {}),
+        // 群聊成员与组队成员的标记随原地重拉带回：成员守卫 hook 靠它挂（workspace-guard.isMember，复审三 P1-3：之前漏了 meetingId，重拉后守卫丢失）。
+        ...(meetingId ? { meetingId } : {}),
+        ...(s.info && s.info.hubTeamMember === true ? { hubTeamMember: true } : {}),
         // 来访会话的权限档随原地重拉带回；取不到时 visitor-guard 按只读处理。
         ...(s.info && s.info.visitorAccess ? { visitorAccess: s.info.visitorAccess } : {}),
         ...(s.info && s.info.visitorFp ? { visitorFp: s.info.visitorFp } : {}),

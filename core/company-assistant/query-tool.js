@@ -135,7 +135,9 @@ class AssistantQuery {
           + (sc.listFull ? `本轮最近会话返回 ${sc.listed || sc.listCap} 个，可能达到接口上限；目录外从未发现的会话无法保证覆盖。` : '')
           + (sc.directoryFallback ? '较大范围查询失败，已退回兼容查询，覆盖仍待核对。' : '')
           + (sc.directoryInvalid ? `${sc.directoryInvalid} 条会话目录记录无法识别，未覆盖对应会话。` : '')
-          + (sc.ignored ? `按用户设置忽略了 ${sc.ignored} 个群或联系人，未取它们的消息（助理设置「汇总忽略」里可改）。` : ''),
+          + (sc.groupsOff ? '用户已关闭「收集 WeLink 群聊」，未取任何群消息（助理设置「收集与忽略」里可打开）。' : '')
+          + (sc.ignored && !sc.groupsOff ? `按用户设置忽略了 ${sc.ignored} 个群或联系人，未取它们的消息（助理设置「收集与忽略」里可改）。` : '')
+          + (sc.ignored && sc.groupsOff ? '另有用户在「收集与忽略」里勾选忽略的私聊，也未取。' : ''),
         details: sc.conversations || [], errors: snap.errors || [] };
     } else {
       const meetings = (snap.meetings || []).filter(x => D.eventInRange(x, range)), calendar = (snap.calendar || []).filter(x => D.eventInRange(x, range));
@@ -191,7 +193,9 @@ class AssistantQuery {
     const end = args.to ? this.localTime(args.to) : new Date(args.from ? startMs + 24 * HOUR : D.zonedAt(D.shiftDate(day, 1))).toISOString();
     const page = await this.execute({ ...args, op: 'list', kind: 'meetings', period: 'custom', start, end, limit: 50 });
     const c = page.coverage;
-    const sourceStatus = (label, value) => `${label}：${value.status === 'complete' ? '已完成当前条件下的查询' : '未取全'}${value.reasonLabel ? '（' + value.reasonLabel + '）' : ''}`;
+    const sourceStatus = (label, value) => `${label}：${value.status === 'complete' ? '已完成当前条件下的查询' : value.status === 'off' ? '用户已关闭收集' : '未取全'}${value.reasonLabel ? '（' + value.reasonLabel + '）' : ''}`;
+    // 用户关了「收集会议」（复审 P2-2）：如实说已关，不当作「没取全」。
+    const meetingsOff = c.meeting?.status === 'off';
     const queryTypes = c.meeting.queryTypes || String(c.meeting.queryType || '').split(',').filter(Boolean);
     const category = type => ({ '1': '待参加', '2': '已结束' })[type] || `类型 ${type}`;
     // 同名同时段的 WeLink 会议与日历合成一行（用户 11-05 定「2 合并」）。
@@ -203,7 +207,9 @@ class AssistantQuery {
       `找到 ${page.total} 条记录：WeLink ${page.counts.meetings} 条、日历 ${page.counts.calendar} 条${merged ? `；主题和时间相同的 ${merged} 场已合并成一行，两条原始记录都保留在出处里` : ''}${c.unknownTime ? `；${c.unknownTime} 条时间待核对` : ''}。`];
     const label = args.from ? '指定时段' : date === '今天' || date === '明天' ? date : day;
     const errors = c.errors.map(e => `取数问题：${e.label} ${e.text}`);
-    this.captureCoverage(page.queryId, [...summary, ...errors], ctx, complete
+    this.captureCoverage(page.queryId, [...summary, ...errors], ctx, meetingsOff
+      ? { ok: true, line: `${label} · 用户已关闭「收集会议」，未查询会议和日程` }
+      : complete
       ? { ok: true, line: `${label} · WeLink 会议 ${page.counts.meetings} 条、日历 ${page.counts.calendar} 条${merged ? `，同一场会已合并 ${merged} 场` : ''}` }
       : { ok: false, line: `${label}的会议或日历没取全${c.unknownTime ? `，${c.unknownTime} 条时间待核对` : ''}` });
     return { text: [...summary, ...lines, ...errors].join('\n'), queryId: page.queryId, nextCursor: page.nextCursor, total: page.total,

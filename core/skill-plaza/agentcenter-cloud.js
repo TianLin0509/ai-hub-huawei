@@ -258,21 +258,50 @@ function normStats(s) {
 }
 
 // ------------------------------------------------------------------ 官方命令行 agentcenter（agc）
+// #1109（2026-12-11）：原来只看 Hub 启动时的 PATH 和 %APPDATA%\npm，Node 装完没重启 Hub、或用 nvm / fnm / volta 的同事会被误报「没有 Node.js」。
+// 现在先看这两处（老用户结果不变），再看和 DSH、pi 同一份 Node 清单（core/harness-locator/node-pick：
+// Hub 一键安装的 Node、注册表最新 PATH、Program Files、nvm、fnm、volta、scoop、CodeAgent 自带），npm.cmd 和全局装的 agentcenter 都在 node.exe 旁边。
 function pathDirs(env = process.env) {
   const dirs = String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
   if (env.APPDATA) dirs.push(path.join(env.APPDATA, 'npm'));
   return [...new Set(dirs)];
 }
-function findExe(names, { env = process.env, exists = fs.existsSync, platform = process.platform } = {}) {
-  const exts = platform === 'win32' ? ['.cmd', '.exe', '.bat'] : [''];
-  for (const dir of pathDirs(env)) for (const n of names) for (const ext of exts) {
-    const file = path.join(dir, n + ext);
-    try { if (exists(file)) return file; } catch { /* 跳过 */ }
-  }
-  return '';
+/** 本机各处 node.exe 所在目录（按 DSH / pi 用的优先级）；定位中心不可用时退回 core/local-node 的清单。 */
+function nodeDirs(env = process.env) {
+  try {
+    const locator = require('../harness-locator').get();
+    const { nodeCandidates } = require('../harness-locator/node-pick');
+    const ctx = locator.ctx(require('../harness-locator/specs').spec('pi'), locator.sameEnv(env) ? {} : { env });
+    return nodeCandidates(ctx).map(c => path.dirname(c.file));
+  } catch { /* 退回下面 */ }
+  try { return require('../local-node').candidateDirs(env); } catch { return []; }
 }
-const findAgc = opts => findExe(['agentcenter', 'agc'], opts);
-const findNpm = opts => findExe(['npm'], opts);
+function findExe(names, { env = process.env, exists = fs.existsSync, platform = process.platform, extraDirs = null } = {}) {
+  const exts = platform === 'win32' ? ['.cmd', '.exe', '.bat'] : [''];
+  const look = dirs => {
+    for (const dir of dirs) for (const n of names) for (const ext of exts) {
+      const file = path.join(dir, n + ext);
+      try { if (exists(file)) return file; } catch { /* 跳过 */ }
+    }
+    return '';
+  };
+  return look(pathDirs(env)) || (extraDirs ? look(typeof extraDirs === 'function' ? extraDirs(env) : extraDirs) : '');
+}
+const findAgc = opts => findExe(['agentcenter', 'agc'], { extraDirs: nodeDirs, ...opts });
+const findNpm = opts => findExe(['npm'], { extraDirs: nodeDirs, ...opts });
+const NODE_SEARCHED = 'Hub 启动时的 PATH、注册表里最新的 PATH、C:\\Program Files\\nodejs、nvm、fnm、volta、scoop、CodeAgent 自带的、Hub 一键安装的 Node';
+const NO_NODE_MSG = `这台电脑上没找到 Node.js（npm）。已找过：${NODE_SEARCHED}。请到公司软件中心装 Node.js LTS（装完不用重启 Hub），回来再点一次`;
+
+/** PATH 上没有 node 时，把找到的 Node 目录补到子进程 PATH 最前面：全局装在 %APPDATA%\npm 的 agentcenter.cmd 要靠 PATH 找 node。 */
+function nodeRunEnv(env = process.env, dir = null) {
+  const key = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const exe = process.platform === 'win32' ? 'node.exe' : 'node';
+  const onPath = String(env[key] || '').split(path.delimiter).filter(Boolean).some(d => { try { return fs.statSync(path.join(d, exe)).isFile(); } catch { return false; } });
+  const nodeDir = onPath ? '' : (typeof dir === 'function' ? dir() : dir) || '';
+  return nodeDir ? { ...env, [key]: nodeDir + path.delimiter + String(env[key] || '') } : { ...env };
+}
+/** 第一个有 node.exe 的目录（给 nodeRunEnv 用）。 */
+function firstNodeDir(env = process.env) { return nodeDirs(env)[0] || ''; }
 
 /** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。 */
 function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform } = {}) {
@@ -317,6 +346,9 @@ class AgcInstaller {
     this.run = o.run || runCmd;
     this.find = o.findAgc || (() => findAgc({ env: this.env }));
     this.findNpm = o.findNpm || (() => findNpm({ env: this.env }));
+    this.nodeDir = o.nodeDir || (() => firstNodeDir(this.env));
+    // 刷新注册表里最新的 PATH（隐藏窗口，2 分钟内复用）：Node 刚装完、Hub 没重启也能找到。
+    this.refreshNodeDirs = o.refreshNodeDirs || (async () => { try { await require('../harness-locator').get().refreshRegistry({ force: true }); } catch { /* 读不到就按已知目录找 */ } });
     this.fs = o.fs || fs;
     this.log = o.log || (() => {});
   }
@@ -324,10 +356,11 @@ class AgcInstaller {
 
   /** 装官方命令行。返回 { ok, error }。 */
   async setup() {
+    await this.refreshNodeDirs();
     const npm = this.findNpm();
-    if (!npm) return { ok: false, error: '这台电脑没有 Node.js（npm），先到公司软件中心装 Node.js LTS，再点一次' };
+    if (!npm) return { ok: false, error: NO_NODE_MSG };
     let args; try { args = npmInstallArgs(this.domainFn()); } catch (e) { return { ok: false, error: e.message }; }
-    const r = await this.run(npm, args, { env: { ...this.env, NODE_USE_SYSTEM_CA: '1' }, timeoutMs: NPM_TIMEOUT_MS });
+    const r = await this.run(npm, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: NPM_TIMEOUT_MS });
     if (r.code !== 0) return { ok: false, error: '官方市场组件没装上：' + (shortReason(r.err || r.out) || `npm 退出码 ${r.code}`) };
     if (!this.find()) return { ok: false, error: '官方市场组件装好了，但还没找到 agentcenter 命令，请重启 Hub 后再试' };
     this.log('官方市场组件安装完成');
@@ -352,7 +385,7 @@ class AgcInstaller {
     let claudeOk = false;
     for (const c of clients) {
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
-      const r = await this.run(agc, args, { env: { ...this.env, NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS });
+      const r = await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS });
       if (r.code === 0) {
         if (c.target === 'claude') claudeOk = true;
         if (!c.viaOnly) installed.push({ target: c.target });
@@ -382,4 +415,4 @@ class AgcInstaller {
   }
 }
 
-module.exports = { AgentCenterCloud, AgcInstaller, marketOrigin, buildPlan, pageScript, toItem, normStats, cleanQuery, npmInstallArgs, findExe, findAgc, launch, runCmd, SCENE_QUERIES, CACHE_FILE };
+module.exports = { AgentCenterCloud, AgcInstaller, marketOrigin, buildPlan, pageScript, toItem, normStats, cleanQuery, npmInstallArgs, findExe, findAgc, findNpm, nodeDirs, nodeRunEnv, launch, runCmd, SCENE_QUERIES, CACHE_FILE };

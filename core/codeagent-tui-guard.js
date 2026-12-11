@@ -13,6 +13,21 @@ const http = require('node:http');
 const net = require('node:net');
 
 const DISPOSE_PATH = /^\/api\/v\d+\/instance\/dispose(?:[/?#]|$)/;
+// 发话请求（prompt_async 及同类 message 接口）：卡片成员的后台终端在这里把权限档锁回会发请求的档位（复审五 P1-2，负责人 #1770）。
+const PROMPT_PATH = /^\/api\/v\d+\/session\/[^/?#]+\/(?:prompt_async|prompt|message)(?:[?#]|$)/;
+const LOCKED_MODES = new Set(['default', 'plan']);
+// 改写请求体里的 permission_mode：不在默认 / 计划两档的一律改成默认。解析不了的原样返回（serve 自己会拒坏请求）。
+function lockBody(buf) {
+  try {
+    const body = JSON.parse(buf.toString('utf8'));
+    if (!body || typeof body !== 'object') return { buf, changed: false };
+    let changed = false;
+    for (const key of ['permission_mode', 'permissionMode']) {
+      if (key in body && !LOCKED_MODES.has(String(body[key]))) { body[key] = 'default'; changed = true; }
+    }
+    return changed ? { buf: Buffer.from(JSON.stringify(body), 'utf8'), changed } : { buf, changed };
+  } catch { return { buf, changed: false }; }
+}
 const ABORT_PATH = /^\/api\/v\d+\/session\/[^/?#]+\/abort(?:[?#]|$)/;
 
 function isDisposeRequest(method, url) { return String(method || '').toUpperCase() === 'POST' && DISPOSE_PATH.test(String(url || '')); }
@@ -20,7 +35,7 @@ function isAbortRequest(method, url) { return String(method || '').toUpperCase()
 
 // target：serve 的地址（http://127.0.0.1:端口，远程会话是本机转发口）。
 // onEvent({ type:'dispose-blocked'|'abort', path, url })。
-async function startTuiGuard({ target, onEvent = () => {} }) {
+async function startTuiGuard({ target, onEvent = () => {}, lockPermissionMode = false }) {
   const upstream = new URL(String(target || ''));
   const host = upstream.hostname, port = Number(upstream.port);
   if (!host || !(port > 0)) throw new Error('后台终端转发口：serve 地址无效');
@@ -38,6 +53,23 @@ async function startTuiGuard({ target, onEvent = () => {} }) {
       return;
     }
     if (isAbortRequest(req.method, req.url)) report({ type: 'abort', path: pathOnly });
+    if (lockPermissionMode && String(req.method || '').toUpperCase() === 'POST' && PROMPT_PATH.test(String(req.url || ''))) {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const { buf, changed } = lockBody(Buffer.concat(chunks));
+        if (changed) report({ type: 'permission-locked', path: pathOnly });
+        const headers = { ...req.headers, host: hostHeader, 'content-length': String(buf.length) };
+        delete headers['transfer-encoding'];
+        const forward = http.request({ host, port, method: req.method, path: req.url, headers }, reply => {
+          res.writeHead(reply.statusCode || 502, reply.headers);
+          reply.pipe(res);
+        });
+        forward.on('error', error => { if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('serve 连接失败：' + error.message); } else res.destroy(); });
+        forward.end(buf);
+      });
+      return;
+    }
     let replied = false;
     const forward = http.request({ host, port, method: req.method, path: req.url, headers: { ...req.headers, host: hostHeader } }, reply => {
       res.writeHead(reply.statusCode || 502, reply.headers);
@@ -99,4 +131,4 @@ async function startTuiGuard({ target, onEvent = () => {} }) {
   };
 }
 
-module.exports = { startTuiGuard, isDisposeRequest, isAbortRequest };
+module.exports = { startTuiGuard, isDisposeRequest, isAbortRequest, lockBody };

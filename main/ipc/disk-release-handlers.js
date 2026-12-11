@@ -1,4 +1,5 @@
 'use strict';
+const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { inside } = require('../../core/disk-release-policy');
@@ -33,6 +34,21 @@ function registerDiskReleaseIpc(ipcMain, deps = {}) {
     if (service.status().busy) return { ok: false, error: '已有扫描或清理正在进行' };
     owner = event.sender;
     return service.analyzeUsage();
+  }));
+  // #995：在资源管理器中打开「查看大目录占用」里的一行。只开最近一次分析结果里列出的目录，不做删除。
+  const openPath = deps.openPath || (dir => require('electron').shell.openPath(dir));
+  const sameDir = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  ipcMain.handle('open-disk-usage-folder', guard(async (_event, options) => {
+    const target = typeof options.path === 'string' ? options.path : '';
+    const items = service.status().lastUsage?.items || [];
+    if (!target || !path.isAbsolute(target) || !items.some(item => item?.path && sameDir(item.path, target))) {
+      return { ok: false, error: '这个目录不在最近一次分析结果里，点「重新分析」后再打开' };
+    }
+    let isDir = false;
+    try { isDir = fs.statSync(target).isDirectory(); } catch { isDir = false; }
+    if (!isDir) return { ok: false, error: '目录已不存在，可能已被移动或删除，点「重新分析」刷新' };
+    const err = await openPath(target);
+    return err ? { ok: false, error: `资源管理器没能打开：${err}` } : { ok: true };
   }));
   ipcMain.handle('get-disk-release-status', () => service.status());
   ipcMain.handle('cancel-disk-release-scan', () => { service.cancelScan(); return { ok: true }; });

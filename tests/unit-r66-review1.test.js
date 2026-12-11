@@ -77,6 +77,7 @@ test('P1-2 关助理打断简报整理：当场不发任何通知，记下被打
   let regenerated = 0;
   f.a.generateBrief = async () => { regenerated++; };
   f.a.auth.check = async () => {}; f.a.refresh = async () => {}; f.a.maybeSizeGroups = async () => 0; f.a.maybeReviewReplies = () => false;
+  f.a.notePageOpen(); // 2026-12-10 起近 7 天没打开助理页时后台不跑
   await f.a.tick();
   assert.equal(regenerated, 1);
 });
@@ -86,6 +87,9 @@ test('P1-2 关助理打断待回复复核：时段记号退回，重开后 tick 
   const f = fixture(t, { snapshot: { conversations: [conv], messages: { p1: [{ sourceId: 'msg:p1:1', conv: 'p1', convName: '周工', group: false, key: '1', at: NOW - 2 * H, sender: '周工', account: 'z1', mine: false, text: '你确认一下门限？' }] } } });
   f.a.started = true;
   f.a.saveState({ replyReviewSlot: `${DAY}@540` });
+  // 定时复核只走接口（2026-12-10 起后台不退回助理会话）：接口作答途中关助理即打断。
+  f.a.deps.runtime = { resolveRuntime: async () => ({ mode: 'interface' }),
+    runInterface: ({ signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('已取消'), { name: 'AbortError' })))) };
   const slot = RR.slotOf(NOW);
   assert.equal(f.a.maybeReviewReplies(NOW), true); await f.settle();
   assert.equal(f.a.state().replyReviewSlot, slot);

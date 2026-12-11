@@ -61,7 +61,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     await click('.ca-tab-body[data-tab="ignore"] [data-ca="refresh"]');
     await until(`[...document.querySelectorAll('.ca-ignore-name')].some(e=>e.textContent==='部门大群')`, 300000);
     assert.equal(await c.eval(`document.querySelector('[data-f="ignoreKeywords"]').value`), '值班，R&D', 'keyword draft kept across the in-place redraw');
-    assert.equal(await c.eval(`document.querySelector('.ca-settings-head .ca-tab.on')?.textContent`), '汇总忽略', 'still on the same tab');
+    assert.equal(await c.eval(`document.querySelector('.ca-settings-head .ca-tab.on')?.textContent`), '收集与忽略', 'still on the same tab');
     for (const end = Date.now() + 120000; Date.now() < end && !(fs.existsSync(rawFile) && Object.keys(JSON.parse(fs.readFileSync(rawFile, 'utf8')).messages || {}).length);) await _waitMs(500);
     const first = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
     assert.ok(first.messages['g-200']?.length, 'before: 部门大群 messages are collected');

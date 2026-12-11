@@ -1,6 +1,6 @@
 {
   "name": "ai-hub-community",
-  "version": "5.6.320",
+  "version": "5.6.321",
   "description": "Local multi-agent desktop workspace using your own AI accounts",
   "main": "main-bootstrap.js",
   "scripts": {
@@ -92,6 +92,7 @@
       "core/dsh-cli-launch.mjs",
       "core/dsh-cli-observer.mjs",
       "core/dsh-acp-stream-tap.mjs",
+      "core/dsh-permission-sync.mjs",
       "core/pi-cli-observer.mjs",
       "core/pi-hub-gate.mjs",
       "core/pi-acp-bridge.mjs",

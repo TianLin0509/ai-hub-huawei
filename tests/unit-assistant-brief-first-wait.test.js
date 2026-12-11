@@ -20,6 +20,7 @@ test('没在生成时照旧给「现在生成」按钮', () => {
 
 test('点「现在生成」和打开页面自动生成都走同一个带等待说明的入口', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
-  assert.equal((src.match(/call\('brief-now'\)/g) || []).length, 1, 'brief-now 只在 generateBrief 里调用');
-  assert.equal((src.match(/await generateBrief\(\)/g) || []).length, 2);
+  assert.equal((src.match(/call\('brief-now'/g) || []).length, 1, 'brief-now 只在 generateBrief 里调用');
+  // 打开页面时自动补的带 true（按后台处理，2026-12-10 每日简报开关）
+  assert.equal((src.match(/await generateBrief\((true)?\)/g) || []).length, 2);
 });

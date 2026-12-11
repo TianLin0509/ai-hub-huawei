@@ -1335,7 +1335,16 @@ sessionListEl.addEventListener('keydown', event => {
       clockTimer = require('./visible-interval.js').visibleInterval(() => sidebarTimeSlot.tickSidebarClocks(sessionListEl, Date.now()), 1000, { doc, setTimer: (fn, ms) => clockWindow.setInterval(fn, ms), clearTimer: id => clockWindow.clearInterval(id), label: 'sidebar-clock' });
     } else if (!has && clockTimer) { clockTimer.dispose(); clockTimer = null; }
   }
+  // 清爽 · 纸面视图（2026-12-11，renderer/clean-paper-view.js）：用户没手动选过排列方式时按「今天 / 昨天 / 本周 / 更早」排；
+  // 经典视图与手动选过的照旧。
+  function syncCleanGroupMode() {
+    let picked = null;
+    try { picked = storage.getItem(GROUP_MODE_KEY); } catch {}
+    if (picked === 'time' || picked === 'folder') return;
+    groupMode = doc.documentElement?.dataset?.cardStyle === 'clean' ? 'time' : 'folder';
+  }
   function renderSessionList() {
+    syncCleanGroupMode();
     try { return renderSessionListInner(); } finally {
       if (s2 && sidebarFolders && layoutV3) paintS2SegTools(groupMode);
       syncClockTimer();

@@ -18,7 +18,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     status: request => { if (request?.page === true) service.notePageOpen?.(); return service.status(); },
     refresh: async () => { const r = service.manualRefresh ? await service.manualRefresh() : (await service.refresh({ force: true, priority: 'user', trigger: 'manual' }), {});
       return { ...service.status(), refreshJoined: !!r.joined, refreshSince: r.since || null }; },
-    'brief-now': async () => { await service.generateBrief({ force: true }); return service.status(); },
+    // auto：打开页面时自动补的（不是本人点的），按后台处理：跟随「每日 AI 简报」开关、不退回助理会话。
+    'brief-now': async request => { await service.generateBrief(request?.auto === true ? { background: true } : { force: true }); return service.status(); },
     ask: request => ({ ok: true, item: service.ask(String(request?.text || ''), { entry: request?.entry === 'ppt' ? 'ppt' : '' }) }),
     'retry-chat': request => ({ ok: true, item: service.retryChat(String(request?.id || '')) }),
     // 「停止这一问」（审计 A3-17）：只结束这一问，其他队列照常。

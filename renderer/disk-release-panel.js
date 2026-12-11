@@ -7,7 +7,7 @@ function formatBytes(bytes) {
   return `${Math.round(value / 1024)} KB`;
 }
 
-function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage, getStatus, cancelScan, subscribeProgress, escapeHtml, onOpen, onComplete }) {
+function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage, openFolder, getStatus, cancelScan, subscribeProgress, escapeHtml, onOpen, onComplete }) {
   const strip = doc.getElementById('sidebar-strip');
   if (!strip) return null;
   const esc = escapeHtml;
@@ -19,6 +19,8 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
   let anchor = null; let epoch = 0; let poll = null; let selected = new Set(); let message = '';
   let statusPending = false;
   let usage = null;
+  // #995「查看大目录占用」每行的「在资源管理器中打开」：按目录记状态（opening / done / error），重新分析后清空。
+  const openState = new Map();
 
   const chosen = () => (plan?.items || []).filter(item => selected.has(item.key) && item.tier !== 'info');
   const chosenBytes = () => chosen().reduce((sum, item) => sum + item.bytes, 0);
@@ -94,14 +96,35 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
   }
   function renderUsage() {
     const items = usage?.items || [];
-    panel.innerHTML = `${head()}<div class="dr-scroll"><p class="dr-lead">查看微信、桌面、聊天历史、模型、环境和项目占用；这里仅分析，不提供删除操作。</p>`
+    panel.innerHTML = `${head()}<div class="dr-scroll"><p class="dr-lead">查看微信、桌面、聊天历史、模型、环境和项目占用；这里仅分析，不提供删除操作，可在资源管理器中打开目录自行处理。</p>`
       + (usage ? `<p class="dr-note">核对时间 ${esc(new Date(usage.scannedAt).toLocaleString('zh-CN'))}。按已核对大小排序；≥ 表示部分结果，实际可能更大。目录之间可能有共享文件，不相加为磁盘总占用。</p>` : '')
-      + (items.length ? items.map(item => `<section class="dr-usage-item"><div class="dr-usage-title"><strong>${esc(item.title)}</strong><b>${item.partial ? '≥ ' : ''}${formatBytes(item.bytes)}</b></div>`
+      + (items.length ? items.map((item, index) => `<section class="dr-usage-item"><div class="dr-usage-title"><strong>${esc(item.title)}</strong><b>${item.partial ? '≥ ' : ''}${formatBytes(item.bytes)}</b></div>`
         + `<p>${esc(item.note || '')}</p>${item.partial ? `<p class="dr-usage-partial">${esc(item.reason || '部分文件未能核对')}</p>` : ''}`
+        + (openFolder && item.path ? openActionHtml(item, index) : '')
         + `<details class="dr-location"><summary>位置与子目录占用</summary><code>${esc(item.path)}</code>`
         + (item.children || []).map(child => `<div class="dr-usage-child"><span>${esc(child.title)}</span><b>${formatBytes(child.bytes)}</b></div>`).join('') + '</details></section>').join('')
         : `<div class="dr-empty">${esc(message || '没有发现可读取的目录')}</div>`)
       + '</div><div class="dr-footer"><span>占用大小不等于可释放空间</span><button type="button" class="dr-primary" data-dr-rescan>重新分析</button></div>';
+  }
+  function openActionHtml(item, index) {
+    const st = openState.get(item.path) || {};
+    const label = st.phase === 'opening' ? '正在打开…' : st.phase === 'error' ? '重试' : '在资源管理器中打开';
+    const note = st.phase === 'error' ? `<span class="dr-open-error" role="alert">${esc(st.error || '没能打开这个目录')}</span>`
+      : st.phase === 'done' ? '<span class="dr-open-done" role="status">已在资源管理器中打开</span>' : '';
+    return `<div class="dr-usage-actions"><button type="button" class="dr-link" data-dr-open="${index}"${st.phase === 'opening' ? ' disabled' : ''}>${label}</button>${note}</div>`;
+  }
+  async function openUsageFolder(index) {
+    const item = (usage?.items || [])[index];
+    if (!item?.path || !openFolder || openState.get(item.path)?.phase === 'opening') return;
+    const snapshot = usage;
+    openState.set(item.path, { phase: 'opening' }); render();
+    let r;
+    // 8 秒没回音也给终态，不留永远的「正在打开…」。
+    try { r = await Promise.race([openFolder(item.path), new Promise(resolve => setTimeout(() => resolve({ ok: false, error: '资源管理器 8 秒没有响应，请重试' }), 8000))]); }
+    catch (error) { r = { ok: false, error: error.message }; }
+    if (usage !== snapshot) return;
+    openState.set(item.path, r?.ok ? { phase: 'done' } : { phase: 'error', error: r?.error || '没能打开这个目录' });
+    if (view === 'usage' && !busy) render();
   }
   function showBusy(text) {
     panel.innerHTML = `${head()}<div class="dr-busy" role="status"><span class="dr-spinner"></span><span data-dr-progress>${esc(text)}</span></div>`
@@ -149,7 +172,7 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
     try { next = await analyzeUsage(); } catch (error) { next = { error: error.message }; }
     if (token !== epoch) return;
     busy = false; busyKind = null;
-    if (next?.ok) { usage = next; message = ''; }
+    if (next?.ok) { usage = next; message = ''; openState.clear(); }
     else { usage = null; message = next?.error || '占用分析失败，请重试'; }
     render();
   }
@@ -220,6 +243,8 @@ function attachDiskReleasePanel({ document: doc, request, execute, analyzeUsage,
     if (event.target.closest('[data-dr-close]')) { close(); return; }
     if (event.target.closest('[data-dr-rescan]')) { if (view === 'usage') void inspectUsage(); else void scan(); return; }
     if (busy) return;
+    const opener = event.target.closest('[data-dr-open]');
+    if (opener) { void openUsageFolder(Number(opener.dataset.drOpen)); return; }
     const tab = event.target.closest('[data-dr-tab]');
     if (tab) {
       if (tab.dataset.drTab === 'usage') { if (usage) { view = 'usage'; render(); } else void inspectUsage(); }

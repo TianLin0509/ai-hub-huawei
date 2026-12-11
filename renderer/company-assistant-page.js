@@ -132,10 +132,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     ? '<span class="ca-needs-setup">需要先接通模型：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:use-free-model">用免费模型（w3 一键领取）</button><button type="button" class="ca-btn small" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button>'
     : '<span class="ca-needs-setup">需要先配置：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">接部门 API</button>');
   // 「现在生成」与打开页面时的自动生成共用：生成期间「今天」栏显示等待说明，而不是「还没生成」。
-  async function generateBrief() {
+  async function generateBrief(auto = false) {
     if (briefRunning) return;
     briefRunning = true; render();
-    try { data = await call('brief-now'); } finally { briefRunning = false; render(); }
+    // auto：打开页面时自动补的，按后台处理（「每日 AI 简报」关着就只排规则清单，不调模型）
+    try { data = await call('brief-now', auto ? { auto: true } : undefined); } finally { briefRunning = false; render(); }
   }
   const call = async (channel, payload) => { const r = await ipcRenderer.invoke('company-assistant:' + channel, payload); if (r && r.ok === false) throw new Error(r.error || '操作未完成'); return r; };
   let md = null;
@@ -264,12 +265,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const d = data, auth = d.auth || {}, phone = d.phone || {}, p = phone.settings || {};
     const connection = connectionState(d), online = connection.kind === 'online';
     const coverages = [['会议', d.meetingCoverage], ['日程', d.calendarCoverage], ['邮件', d.mailCoverage]];
-    const mailText = d.calendarNeedsSetup ? '未接入' : coverages.map(([name, c]) => name + ({ complete: '已查', partial: '未取全', failed: '失败' }[c?.status] || '待查')).join(' · ');
+    const mailText = d.calendarNeedsSetup ? '未接入' : coverages.map(([name, c]) => name + ({ complete: '已查', partial: '未取全', failed: '失败', off: '已关' }[c?.status] || '待查')).join(' · ');
     const loginText = online ? (auth.lastRenewAt ? '已连接 · 自动续期，上次 ' + clock(auth.lastRenewAt) : '已连接 · 自动维护登录') : connection.title;
     const phoneText = !p.groupId ? '未接通（可在设置·手机里接通）' : phone.lastError ? phone.lastError : !p.enabled ? '已暂停' : '已开启 · ' + (p.groupName || '群 ' + p.groupId.slice(-6));
     const rows = [
       { name: 'WeLink', color: auth.state === 'renewing' ? 'run' : online ? 'ok' : 'warn', text: loginText, action: d.cliFound && auth.state === 'needs-scan' ? 'login' : d.cliFound && auth.state === 'account-mismatch' ? 'login-clean' : 'settings-tab:welink' },
-      { name: '邮件日历', color: d.calendarNeedsSetup || coverages.some(([, c]) => c?.status === 'failed') ? 'warn' : coverages.every(([, c]) => c?.status === 'complete') ? 'ok' : '', text: mailText, action: 'settings-tab:welink' },
+      { name: '邮件日历', color: d.calendarNeedsSetup || coverages.some(([, c]) => c?.status === 'failed') ? 'warn' : coverages.every(([, c]) => c?.status === 'complete' || c?.status === 'off') ? 'ok' : '', text: mailText, action: 'settings-tab:welink' },
       { name: '手机对话', color: p.enabled && p.groupId && !phone.lastError ? 'ok' : phone.lastError ? 'warn' : '', text: phoneText, action: 'settings-tab:phone' },
     ];
     const tools = toolsRow();
@@ -424,7 +425,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const r = data.replyReview;
     if (!r) return '';
     const c = r.counts;
-    const what = r.running ? 'AI 正在复核等你回复…' : r.at ? `AI 复核 ${clock(r.at)}${c ? `：该回 ${c.reply} · 可能要回 ${c.maybe} · 不用回 ${c.no}` : ''}` : `AI 每个工作日 ${(r.hours || []).join('/')} 点复核`;
+    const what = r.running ? 'AI 正在复核等你回复…' : r.at ? `AI 复核 ${clock(r.at)}${c ? `：该回 ${c.reply} · 可能要回 ${c.maybe} · 不用回 ${c.no}` : ''}` : r.enabled === false ? '定时 AI 复核没开（助理设置里可打开）' : `AI 每个工作日 ${(r.hours || []).join('/')} 点复核`;
     const err = r.error ? `（上次没成功：${esc(r.error)}）` : '';
     return `<span class="ca-review-line" title="AI 复核等你回复：判断哪些真的要回">${esc(what)}${err}</span>${r.running ? '' : '<button type="button" class="ca-link quiet" data-ca="review-now">立即复核</button>'}`;
   }
@@ -522,16 +523,25 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const empty = w3ui.st && !rows.length && !line ? '<div class="ca-w3-line" data-w3-state="empty">暂无门户待办</div>' : '';
     return d5Sec('portal', '门户待办', rows, line ? 1 : 2, head, line || empty);
   }
+  // 收集来源关掉时（2026-12-11）：「今天」栏对应 Tab 顶部写「已关」并给一键打开；点下立刻变「打开中…」。
+  function sourceOffLine(key) {
+    const s = data.settings || {};
+    if (key === 'meetings' ? s.collectMeetings !== false : s.collectGroups !== false) return '';
+    const ca = 'collect-on:' + key, busy = busyBtn.has(ca);
+    const text = key === 'meetings' ? '会议收集已关：不读取 WeLink 会议和日程，也不出会前准备卡。' : '群聊收集已关：不读取任何群消息，私聊、邮件和手机对话照常。';
+    return `<p class="ca-today-empty" data-slot="source-off-${key}">${esc(text)}<button type="button" class="ca-btn small" data-ca="${ca}"${busy ? ' disabled' : ''}>${busy ? '打开中…' : key === 'meetings' ? '打开会议收集' : '打开群聊收集'}</button></p>`;
+  }
   function d5Tab(m) {
     const of = src => m.open.filter(r => r.src === src && !r.low);
     const focusLow = todayUi.focus && m.open.some(r => r.low && r.id === todayUi.focus);
     if (todayUi.tab === 'msg') {
-      return (awaitingUndo ? `<p class="ca-d5-undoline">${undoLine()}</p>` : '')
+      return sourceOffLine('groups') + (awaitingUndo ? `<p class="ca-d5-undoline">${undoLine()}</p>` : '')
         + d5Sec('awaiting', '等你回复', of('awaiting'), 4, of('awaiting').length ? `<button type="button" class="ca-link quiet ca-d5-hact" data-ca="awaiting-done" title="这一栏全部标为处理了；10 秒内可撤销"${busyBtn.has('awaiting-done') ? ' disabled' : ''}>${busyBtn.has('awaiting-done') ? '处理中…' : '全部处理了'}</button>` : '')
-        + d5Sec('groups', '群里和你相关', of('groups'), 3) + d5Sec('mail', '重要邮件', of('mail'), 3)
+        + (data.settings?.collectGroups === false ? '' : d5Sec('groups', '群里和你相关', of('groups'), 3)) + d5Sec('mail', '重要邮件', of('mail'), 3)
         + d5Fold('low', todayUi.lowOpen || focusLow, '像是已说完 / 可能要回', m.open.filter(r => r.low));
     }
     if (todayUi.tab === 'mtg') {
+      if (sourceOffLine('meetings')) return sourceOffLine('meetings');
       const ms = m.rows.filter(r => r.src === 'meetings');
       const past = ms.filter(r => r.state === 'past' || r.state === 'cancelled');
       const focusPast = todayUi.focus && past.some(r => r.id === todayUi.focus);
@@ -919,6 +929,22 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       if (verb === 'todo-add') page.querySelector('[data-slot="todo-input"]')?.focus();
       return;
     }
+    // 「今天」栏的「打开会议收集 / 打开群聊收集」：先存开关，再按用户优先取一次数，结束说清结果。
+    if (verb === 'collect-on') {
+      const key = arg === 'groups' ? 'collectGroups' : 'collectMeetings', label = arg === 'groups' ? '群聊收集' : '会议收集';
+      busyBtn.add(name); render();
+      try { await call('set-settings', { [key]: true }); }
+      catch (error) { busyBtn.delete(name); render(); showMessage?.(label + '没打开：' + error.message); return; }
+      busyBtn.delete(name); await load();
+      showMessage?.(`已打开${label}，正在取数…`);
+      try { data = await call('refresh'); render(); }
+      catch (error) { showMessage?.(`已打开${label}；这次取数没完成：${error.message}，下一轮自动取数会补上`); return; }
+      const after = connectionState(data);
+      if (after.kind !== 'online') showMessage?.(`已打开${label}；WeLink 还没连上（${after.title}），连上后自动取数`);
+      else if (data.refreshJoined) showMessage?.(`已打开${label}；后台这一轮取数还在进行，完成后自动更新`);
+      else showMessage?.(`已打开${label}；` + (refreshNotice(data) || '数据已更新'));
+      return;
+    }
     if (verb === 'cov') { if (openCoverage.has(arg)) openCoverage.delete(arg); else openCoverage.add(arg); render(); return; }
     if (verb === 'ask-about') return askAbout(arg);
     if (verb === 'join') return joinMeeting(arg);
@@ -1111,7 +1137,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     } catch (error) { if (msg) msg.textContent = '没成功：' + error.message; } finally { if (button) button.disabled = false; }
   }
 
-  const TABS = [['brief', '简报与提醒'], ['ignore', '汇总忽略'], ['model', '模型与供应商'], ['welink', 'WeLink 与邮箱'], ['phone', '手机'], ['pet', '桌宠']];
+  const TABS = [['brief', '简报与提醒'], ['ignore', '收集与忽略'], ['model', '模型与供应商'], ['welink', 'WeLink 与邮箱'], ['phone', '手机'], ['pet', '桌宠']];
   let phoneTimer = null, phoneData = null;
 
   // 「手机」页（2026-10-18）：在手机 WeLink 的专用群里和助理对话。群由用户自己在手机上建，这里只选群、开关和看往来。
@@ -1337,7 +1363,12 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const s = data.settings;
     ignoreDraft = { checked: new Map((s.ignoreConversations || []).map(c => [String(c.id), c])), page: 0, query: '', kind: 'all' };
     const hasConv = ignoreCandidates().length > 0;
-    return `<fieldset class="col"><legend>汇总时忽略的群和联系人</legend>
+    return `<fieldset class="col"><legend>收集哪些数据（改了立即生效）</legend>
+        <div class="ca-row"><label><input type="checkbox" data-f="collectMeetings"${s.collectMeetings !== false ? ' checked' : ''}>收集会议（WeLink 会议和日程）</label>
+          <label><input type="checkbox" data-f="collectGroups"${s.collectGroups !== false ? ' checked' : ''}>收集 WeLink 群聊</label>
+          <span class="ca-note" data-slot="collect-msg" role="status"></span></div>
+        <p class="ca-note">关掉后助理不再读取对应内容，简报、提醒和提问都不看它们；私聊、邮件和「手机」页的手机对话不受影响。只想用手机和助理对话，两项都关即可。</p></fieldset>
+      <fieldset class="col"><legend>汇总时忽略的群和联系人</legend>
         <p class="ca-note">勾上的群和私聊不再取消息：简报、定时汇总、等你回复提醒和提问时都不看它们。默认一个都不忽略。</p>
         ${hasConv ? `<div class="ca-row"><input type="text" data-f="ignore-search" placeholder="按名称筛选" style="width:200px">
           <select data-f="ignore-kind" aria-label="会话类型"><option value="all">群和私聊</option><option value="group">只看群</option><option value="p2p">只看私聊</option></select>
@@ -1368,6 +1399,20 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     panel.querySelector('[data-slot="ignore-count"]').textContent = `已勾选 ${ignoreDraft.checked.size} 个`;
     panel.querySelector('[data-slot="ignore-pager"]').innerHTML = pages > 1 ? `<button type="button" class="ca-btn small" data-ignore-page="-1"${ignoreDraft.page ? '' : ' disabled'}>上一页</button><span class="ca-note">第 ${ignoreDraft.page + 1} / ${pages} 页，共 ${rows.length} 个</span><button type="button" class="ca-btn small" data-ignore-page="1"${ignoreDraft.page < pages - 1 ? '' : ' disabled'}>下一页</button>` : '';
   }
+  // 收集开关勾一下就保存：保存中先禁用并写「正在保存…」，成功写清现在的状态，失败退回原勾选并说原因。
+  async function saveCollect(panel, box) {
+    const msg = panel.querySelector('[data-slot="collect-msg"]'), on = box.checked, f = box.dataset.f;
+    const label = f === 'collectMeetings' ? '会议收集' : '群聊收集';
+    box.disabled = true; if (msg) msg.textContent = '正在保存…';
+    try {
+      await call('set-settings', { [f]: on });
+      await load();
+      const text = on ? `已打开${label}，下一轮取数起生效` : `已关${label}：不再读取${f === 'collectMeetings' ? '会议和日程' : '任何群消息'}`;
+      if (msg) msg.textContent = text + '。';
+      showMessage?.(text);
+    } catch (error) { box.checked = !on; if (msg) msg.textContent = '没有保存：' + error.message; }
+    finally { box.disabled = false; }
+  }
   function mountIgnoreTab(panel) {
     const byId = new Map(ignoreCandidates().map(c => [c.id, c]));
     drawIgnoreList(panel);
@@ -1376,6 +1421,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (kind) kind.onchange = () => { ignoreDraft.kind = kind.value; ignoreDraft.page = 0; drawIgnoreList(panel); };
     const body = panel.querySelector('.ca-tab-body');
     body.onchange = e => {
+      const f = e.target?.dataset?.f;
+      if (f === 'collectMeetings' || f === 'collectGroups') { void saveCollect(panel, e.target); return; }
       const id = e.target?.dataset?.ignoreId;
       if (!id) return;
       if (e.target.checked) ignoreDraft.checked.set(id, byId.get(id) || { id, name: id }); else ignoreDraft.checked.delete(id);
@@ -1420,6 +1467,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <label>开会前<select data-f="prepMinutes">${opts([5, 10, 15, 20, 30], s.prepMinutes, x => x + ' 分钟')}</select>出准备卡</label>
         <label>每小时最多<select data-f="maxPerHour">${opts([1, 2, 3, 4, 5], s.maxPerHour, x => x + ' 条')}</select></label></fieldset>
       <fieldset><legend>时间</legend>
+        <label title="工作日到点请 AI 挑重点并发一条「今日简报」通知；不开时「今天」栏只按规则列清单，可随时点「重新整理」"><input type="checkbox" data-f="dailyBrief"${s.dailyBrief ? ' checked' : ''}>每日 AI 简报</label>
+        <label title="工作日 9/13/19 点请 AI 判断谁真的在等你回复；不开时可随时点「立即复核」"><input type="checkbox" data-f="replyReview"${s.replyReview ? ' checked' : ''}>定时复核等你回复</label>
         <label>简报（工作日）<input type="time" data-f="briefTime" value="${esc(s.briefTime)}"></label>
         <label>下班前小结<input type="time" data-f="summaryTime" value="${esc(s.summaryTime)}"></label>
         <label>自动取数据间隔<select data-f="refreshMinutes">${opts([5, 10, 15, 30], s.refreshMinutes, x => x + ' 分钟')}</select></label></fieldset>
@@ -1461,6 +1510,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
           lookbackHours: Number(v('lookbackHours')), maxConversations: Number(v('maxConversations')),
           keywords: v('keywords'), waitHours: Number(v('waitHours')), digestHours: Number(v('digestHours')), prepMinutes: Number(v('prepMinutes')), maxPerHour: Number(v('maxPerHour')),
           briefTime: v('briefTime'), summaryTime: v('summaryTime'), refreshMinutes: Number(v('refreshMinutes')),
+          dailyBrief: panel.querySelector('[data-f="dailyBrief"]').checked, replyReview: panel.querySelector('[data-f="replyReview"]').checked,
         });
         panel.hidden = true; panel.innerHTML = ''; panel.dataset.kind = ''; await load(); showMessage?.('助理设置已保存');
       } catch (error) { e.target.disabled = false; showMessage?.('没有保存：' + error.message); }
@@ -1516,7 +1566,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     try {
       await load();
       // 打开页面时今天还没有简报：当场生成（工作日、非工作日都可以手动看）。
-      if (!data.brief && connectionState(data).kind === 'online') await generateBrief();
+      if (!data.brief && connectionState(data).kind === 'online') await generateBrief(true);
     } catch (error) { showMessage?.('助理状态读取失败：' + error.message); }
   }
   function close() {

@@ -627,15 +627,22 @@ function eventInRange(m, range, { withCancelled = false } = {}) {
 function ignoreMatcher(settings) {
   const ids = new Set((Array.isArray(settings?.ignoreConversations) ? settings.ignoreConversations : []).map(c => String(c?.id ?? '')).filter(Boolean));
   const words = (Array.isArray(settings?.ignoreKeywords) ? settings.ignoreKeywords : []).map(w => String(w).trim().toLowerCase()).filter(Boolean);
-  if (!ids.size && !words.length) return null;
-  return conv => !!conv && (ids.has(String(conv.id ?? '')) || (words.length > 0 && words.some(w => String(conv.name || '').toLowerCase().includes(w))));
+  // 「收集 WeLink 群聊」关掉（2026-12-11）：所有群都按忽略处理，取数、长期档案、读快照三处一起生效；私聊照常。
+  const groupsOff = settings?.collectGroups === false;
+  if (!ids.size && !words.length && !groupsOff) return null;
+  return conv => !!conv && ((groupsOff && !!conv.group) || ids.has(String(conv.id ?? '')) || (words.length > 0 && words.some(w => String(conv.name || '').toLowerCase().includes(w))));
 }
 // 读快照时再按当前设置去掉一次：刚改的设置不等下一轮取数就生效，旧快照、限流时沿用的上轮数据也一样。会话目录保留，设置页还要从里面勾选。
+// 「收集会议」关掉（2026-12-11 复审 P1-1）：读视图里当天旧的会议与日程也立即隐去，磁盘原件不改，打开即恢复。
+const meetingsOff = settings => settings?.collectMeetings === false;
+const isEventSource = source => /^(?:meeting|mtg|cal):/.test(String(source || ''));
 function withoutIgnored(snapshot, settings) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  if (meetingsOff(settings)) snapshot = { ...snapshot, meetings: [], calendar: [] };
   const ignored = ignoreMatcher(settings);
-  if (!ignored || !snapshot || typeof snapshot !== 'object') return snapshot;
+  if (!ignored) return snapshot;
   const dir = new Map((snapshot.conversations || []).map(c => [String(c.id), c]));
-  const convOf = (id, rows) => dir.get(String(id)) || { id, name: rows?.[0]?.convName || '' };
+  const convOf = (id, rows) => dir.get(String(id)) || { id, name: rows?.[0]?.convName || '', group: !!rows?.[0]?.group };
   const messages = {};
   let dropped = 0;
   for (const [id, rows] of Object.entries(snapshot.messages || {})) {
@@ -652,11 +659,11 @@ const convOfSource = source => { const s = String(source || ''); if (!s.startsWi
 // 已生成的简报（brief-<日期>.json）在读出时也去掉被忽略会话的消息条目（会议、日程、邮件、答应的事照留），磁盘不改。
 // conversations 用来按名称关键字认会话；条目自带 convName 时也认。
 function briefWithoutIgnored(brief, settings, conversations = []) {
-  const ignored = ignoreMatcher(settings);
-  if (!ignored || !brief || !Array.isArray(brief.sections)) return brief;
+  const ignored = ignoreMatcher(settings), offMeetings = meetingsOff(settings);
+  if ((!ignored && !offMeetings) || !brief || !Array.isArray(brief.sections)) return brief;
   const dir = new Map((conversations || []).map(c => [String(c.id), c]));
-  const hidden = item => { const id = convOfSource(item?.source); return id != null && ignored(dir.get(id) || { id, name: item.convName || '' }); };
-  return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: sec.items.filter(item => !hidden(item)) } : sec) };
+  const hidden = item => { if (offMeetings && isEventSource(item?.source)) return true; if (!ignored) return false; const id = convOfSource(item?.source); return id != null && ignored(dir.get(id) || { id, name: item.convName || '', group: !!item.group }); };
+  return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: offMeetings && sec.key === 'meetings' ? [] : sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
 module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

@@ -66,6 +66,7 @@
 #meeting-create-modal .mcm-f2-btn:disabled { opacity: .6; cursor: default; }
 #meeting-create-modal .mcm-f2-btn[hidden] { display: none; }
 
+#meeting-create-modal .mcm-f2-row[hidden] { display: none; }
 #meeting-create-modal .mcm-f2-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: start; gap: 12px; }
 #meeting-create-modal .mcm-f2-lbl { padding-top: 8px; color: var(--fg-muted); font-size: 13px; line-height: 1.3; }
 #meeting-create-modal .mcm-f2-lbl small { display: block; margin-top: 2px; font-size: 11.5px; color: var(--fg-faint, var(--fg-muted)); }
@@ -108,6 +109,7 @@
 #meeting-create-modal .mcm-f2 .mcm-members-missing:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--status-warning, #d99a1e) 14%, transparent); font-size: 12.5px; }
 
 /* 分段控件（群聊模式、工作文件夹），与 F1 的 .lcc-seg 同款 */
+#meeting-create-modal .mcm-f2-seg[hidden] { display: none; }
 #meeting-create-modal .mcm-f2-seg { display: inline-flex; flex-wrap: nowrap; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-overlay); }
 #meeting-create-modal .mcm-f2-seg button { min-height: 30px; padding: 3px 12px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-default); font-size: 13px; white-space: nowrap; cursor: pointer; }
 #meeting-create-modal .mcm-f2-seg button[aria-checked="true"] { background: var(--surface-card); color: var(--fg-strong); font-weight: 650; box-shadow: 0 1px 2px rgba(var(--rgb-shadow), .14); }
@@ -118,6 +120,7 @@
 #meeting-create-modal .mcm-f2-pill select { height: 30px; min-width: 0; padding: 0 8px; border: 0; background: transparent; color: var(--fg-strong); font-size: 13px; }
 #meeting-create-modal .mcm-f2 .mcm-scene { margin: 0; }
 #meeting-create-modal .mcm-f2 .mcm-scene-caption { color: var(--fg-muted); font-size: 13px; }
+#meeting-create-modal .mcm-f2 .mcm-scene-caption[hidden] { display: none; }
 #meeting-create-modal .mcm-f2 .mcm-orch-row { display: none !important; }
 
 /* 话题 + 群名 */

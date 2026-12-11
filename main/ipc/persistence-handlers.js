@@ -343,13 +343,8 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     });
   });
   mergeResumeMetaFields(list, previousSessions);
-  // 休眠的讨论群成员：只读标记以它的会话文件为准（用户放开可写时 meeting-member:set-writable 改的是会话文件），
-  // 上一次存盘、渲染层副本里留着的旧只读标记不再写回 state.json，免得唤醒时复活（复核 d6be230b3 P0-3②）。只看带着只读标记的，读盘量很小。
-  for (const session of list) {
-    if (session?.memberReadOnly !== true || !session.hubId || deps.sessionManager?.getSession?.(session.hubId)) continue;
-    try { const saved = sessionStore.loadSessionFile(session.hubId); if (saved && saved.memberReadOnly !== true) delete session.memberReadOnly; }
-    catch { /* 读不到会话文件：照旧保留只读（偏安全） */ }
-  }
+  // E7（2026-12-11）：群聊不再有只读的讨论群，旧讨论群成员残留的只读标记不再写回 state.json（复审 P1-2）。
+  for (const session of list) if (session && 'memberReadOnly' in session) delete session.memberReadOnly;
   // Only ids and member lists are needed; avoid cloning every meeting (timelines,
   // workflows) on each persist round.
   require('../../core/session-meeting-membership.js').restoreMissingMeetingIds(
@@ -444,9 +439,8 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
     if (authoritative?.codeagentMemberCard === true) session.codeagentMemberCard = true;
     else if (authoritative) delete session.codeagentMemberCard; // 主进程那边已不是卡片成员（改回终端等）：渲染层残留的标记不落盘（AG P1-7）
-    // 只读标记以主进程为准，两个方向都是：讨论群里用户点「让这位成员可写」后主进程已撤掉，渲染层残留的旧标记不能落盘盖回（负责人 #1036）。
-    if (authoritative?.memberReadOnly === true) session.memberReadOnly = true;
-    else if (authoritative) delete session.memberReadOnly;
+    // 旧讨论群的只读标记 E7 起不再落盘（群聊成员一律可写）。
+    delete session.memberReadOnly;
     if (authoritative?.memberMcpScope === 'full') session.memberMcpScope = 'full';
     if (Array.isArray(authoritative?.memberMcpRoots) && authoritative.memberMcpRoots.length) session.memberMcpRoots = authoritative.memberMcpRoots.slice(0, 8).map(String);
     // 远程 CodeAgent（SSH 试点）的目标与目录以主进程为准：漏带时 Hub 重启后会被当成本机会话。

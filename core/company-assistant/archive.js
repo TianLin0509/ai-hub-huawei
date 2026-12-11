@@ -65,7 +65,7 @@ class WelinkArchive {
     let s = null;
     try { s = this.a.settings?.(); } catch { s = null; }
     const match = D.ignoreMatcher(s);
-    return match ? (id, meta = {}) => match({ id, name: meta.name || '' }) : () => false;
+    return match ? (id, meta = {}) => match({ id, name: meta.name || '', group: !!meta.group }) : () => false;
   }
   owner() {
     const auth = this.a.auth?.status?.();

@@ -312,7 +312,10 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
         },
       })) });
     } else if (opts.dshCardAcp) {
-      Object.assign(env, { DSH_PERMISSION_MODE: dshPerm.sandbox });
+      Object.assign(env, { DSH_PERMISSION_MODE: dshPerm.sandbox, AI_HUB_DSH_HOST_PRESET: dshPerm.sandbox });
+      // 宿主的权限档说了算（Issue #1094）：DSH 把权限档钉在会话记录里、恢复时沿用，换档后在新档宿主上恢复也还是旧档；
+      // 插件在宿主建出或恢复每个会话时切到宿主的档（与 DSH 自己的 /permission 命令同一个方法）。已是这一档的会话不动。
+      routePatches.push({ insert: [{ id: 'hub-permission-sync', name: dshRuntimeFile('dsh-permission-sync.mjs') }] });
       // 只有显式传了 dshStreamTap 才加，旧卡片试点的宿主不变。
       if (typeof opts.dshStreamTap === 'string' && opts.dshStreamTap) {
         env.AI_HUB_DSH_STREAM_LOG = opts.dshStreamTap;

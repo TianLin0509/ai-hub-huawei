@@ -15,7 +15,7 @@ const MISSING_TITLE = '这台电脑还没装，点一下去新建会话安装';
 // 运行方式：与新建会话同一张表；DSH 的取值叫 card，显示同「卡片视图」。
 const RUN_TABLE = { ...f1.RUN_TEXT, card: f1.RUN_TEXT.serve };
 const NO = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
-const MAIN_KEYS = new Set(['model', 'codeagentRunMode', 'cardRunMode', 'permissionMode', 'memberWritable', 'mcpProfile']);
+const MAIN_KEYS = new Set(['model', 'codeagentRunMode', 'cardRunMode', 'permissionMode', 'mcpProfile']);
 
 function esc(value) {
   return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -43,13 +43,9 @@ function focusTarget(root, key) {
   return root.querySelector(`[data-gmd-key="${key}"] [aria-checked="true"]`) || root.querySelector(`[data-gmd-key="${key}"]`);
 }
 
-// 只读成员的权限说明：建群时还没有会话，不写「保存会重启」。
-function permissionNote(field, { kind, writableMode, cardRun, writableChecked = false }) {
-  if (kind === 'codeagent' && cardRun) {
-    if (!writableMode && writableChecked) return '这位成员在讨论群里已单独放开：可以改文件、运行命令（红线操作仍由成员守卫拦截）；取消勾选即改回只读。';
-    return writableMode ? '开发模式和负责人模式下，CodeAgent 成员可以改文件、运行命令（红线操作仍由成员守卫拦截）。要改回只读，建群后在该成员的「详细配置」里设置。'
-      : '讨论群里 CodeAgent 成员只读，只读代码、跑查看类命令；要它改文件，勾选下面一项或改用开发模式。';
-  }
+// 卡片方式 CodeAgent 成员的权限说明（E7：群聊不再有只读的讨论群，成员一律全部权限）。
+function permissionNote(field, { kind, cardRun }) {
+  if (kind === 'codeagent' && cardRun) return '群聊成员一律全部权限：可以改文件、运行命令；公司外发、PPT 底线和红线操作仍由守卫拦截。';
   return field.hint || '';
 }
 
@@ -135,13 +131,12 @@ function createGroupMemberDialog({ document, controller, adapter }) {
   }
 
   function spec() { return state ? adapter.slots()[state.index] : null; }
-  function writableMode() { return !!adapter.writableMode?.(); }
 
-  // 与新建会话同一份选项；讨论群的 CodeAgent 成员按「讨论群」口径给出只读说明与「允许改文件」开关。
+  // 与新建会话同一份选项（E7：群聊成员一律可写，不再有讨论群的只读说明与「允许改文件」开关）。
   function recompute() {
     const current = spec();
     if (!current) { state.fields = []; return; }
-    const selection = spec => (spec.kind === 'codeagent' && !writableMode() ? { ...spec, sessionLine: { discussionGroup: true } } : spec);
+    const selection = spec => spec;
     let result = wc().memberLaunchFields(current.kind, selection(current));
     // 卡片方式的 CodeAgent 成员：权限一项本身就置灰（成员守卫作答）。按加锁前的原始选项判断，
     // 负责人编排把权限锁住时不会把终端成员误当成卡片成员。
@@ -149,10 +144,10 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     state.cardRun = cardRunOf(result.fields);
     // 因别的选择变得不可选的详细项（如切回卡片后权限档置灰）不保留旧值，与详细配置同一口径：
     // 按 lockFields 之前的原始选项判断，负责人模式锁住的权限不算（否则点开看一眼就抹掉了原来的选择）。
-    // 终端方式的 CodeAgent 不用「讨论群里允许改文件」（权限档直接生效），一并清掉。
+    // 旧版留下的「讨论群里允许改文件」（memberWritable）E7 起没有意义，一并清掉。
     const drop = new Set(result.fields.filter(field => field.scope === detailModal.FIELD_SCOPES.detail && field.disabled
       && current.detail && field.key in current.detail).map(field => field.key));
-    if (current.kind === 'codeagent' && !state.cardRun && current.detail && 'memberWritable' in current.detail) drop.add('memberWritable');
+    if (current.detail && 'memberWritable' in current.detail) drop.add('memberWritable');
     if (drop.size) {
       const detail = { ...current.detail };
       for (const key of drop) delete detail[key];
@@ -164,8 +159,6 @@ function createGroupMemberDialog({ document, controller, adapter }) {
       state.cardRun = cardRunOf(result.fields);
     }
     let fields = detailModal.lockFields(result.fields, { mode: 'create', lockPermission: !!adapter.lockPermission?.() });
-    // 开发 / 负责人模式：CodeAgent 成员建群时统一放开可写，单独的「讨论群里允许改文件」不再给；终端成员也不给。
-    if (writableMode() || !state.cardRun) fields = fields.filter(field => field.key !== 'memberWritable');
     state.fields = fields;
   }
 
@@ -296,18 +289,16 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     const run = byKey('codeagentRunMode') || byKey('cardRunMode');
     rows.push(row('run', '运行方式', run ? segHtml(run, RUN_TABLE) + (run.hint ? `<small class="gmd-note">${esc(run.hint)}</small>` : '')
       : '<span class="gmd-muted">跟随全局运行设置（这种 AI 在群里不单独选）</span>'));
-    // 权限（含讨论群可写）
+    // 权限
     const perm = byKey('permissionMode');
-    const writable = byKey('memberWritable');
     const cardRun = !!state.cardRun;
     let permHtml = '';
     if (perm) {
       const shown = kind === 'codeagent' && cardRun
-        ? { ...perm, options: [{ value: '', label: writableMode() ? '跟随群设置（可写）' : (current.detail?.memberWritable ? '可写（已单独放开）' : '只读（讨论群）') }], value: '' }
+        ? { ...perm, options: [{ value: '', label: '跟随群设置（全部权限）' }], value: '' }
         : { ...perm, options: (perm.options || []).map(option => option.value === '' ? { ...option, label: `跟随群设置 · ${option.label.replace(/^群聊默认 · /, '')}` } : option) };
       permHtml = controlHtml(shown, f1.PERMISSION_TEXT);
-      const note = permissionNote(perm, { kind, writableMode: writableMode(), cardRun, writableChecked: current.detail?.memberWritable === true });
-      if (writable) permHtml += checkHtml({ ...writable, hint: '', checkLabel: '在讨论群里允许改文件与运行命令' });
+      const note = permissionNote(perm, { kind, cardRun });
       if (note) permHtml += `<small class="gmd-note">${esc(note)}</small>`;
     } else {
       permHtml = '<span class="gmd-muted">跟随群聊设置</span>';

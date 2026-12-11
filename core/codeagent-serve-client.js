@@ -1362,7 +1362,11 @@ class CodeAgentServeClient extends EventEmitter {
     this.incoming.set(id, { kind: 'permission', requestId: p.id });
     const file = p.metadata?.filepath || p.metadata?.command || '';
     this.emit('request', { id, method: 'session/request_permission', params: { sessionId: this.sessionId,
-      toolCall: { toolCallId: p.tool?.callID || p.id, title: file ? `${p.permission} · ${file}` : String(p.permission || '工具'), rawInput: { ...(p.metadata || {}), ...(Array.isArray(p.patterns) && p.patterns.length && !(p.metadata || {}).patterns ? { patterns: p.patterns } : {}) },
+      toolCall: { toolCallId: p.tool?.callID || p.id, title: file ? `${p.permission} · ${file}` : String(p.permission || '工具'), rawInput: { ...(p.metadata || {}), ...((() => {
+        // 元数据里的 patterns 与顶层 patterns 合并去重：只取一边会漏掉另一边的位置（复审五 P2-1）。
+        const merged = [...new Set([].concat(Array.isArray(p.metadata?.patterns) ? p.metadata.patterns : [], Array.isArray(p.patterns) ? p.patterns : []))];
+        return merged.length ? { patterns: merged } : {};
+      })()) },
         _meta: { servePermission: String(p.permission || '') } },
       options: PERMISSION_OPTIONS } });
   }

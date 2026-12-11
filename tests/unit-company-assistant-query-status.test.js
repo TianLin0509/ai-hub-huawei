@@ -1714,6 +1714,7 @@ test('the real refresh IPC passes user priority while automatic refresh uses bac
   a.generateBrief = async () => {}; a.remind = () => []; a.pump = async () => {};
   const manual = handlers.get('company-assistant:refresh')({}, {}); await settle();
   await manual; assert.deepEqual(options[0], { force: true, priority: 'user', trigger: 'manual' });
+  a.notePageOpen();
   const automatic = a.tick(); await settle();
   assert.equal(gate.queue[0].priority, 2); assert.equal(options[1], undefined);
   await advance(3000); await automatic; gate.flush();

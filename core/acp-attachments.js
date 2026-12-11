@@ -1,10 +1,12 @@
 'use strict';
 const fs=require('node:fs');
+// 存在且不是文件夹才算图片文件（Issue #1104）；stat 读不到时按 existsSync 的结论，不额外拦。
+function isRegularFile(file) { if(!fs.existsSync(file))return false; try { return !fs.statSync(file).isDirectory(); } catch { return true; } }
 function imagePaths(text) {
   // Hub paste/drop inserts quoted paths when they contain spaces.
   const pattern=/"([A-Za-z]:[\\/][^"\r\n]+\.(?:png|jpe?g|webp|gif))"|([A-Za-z]:[\\/](?:[^\\/:*?"<>|\r\n\s]+[\\/])*[^\\/:*?"<>|\r\n\s]+\.(?:png|jpe?g|webp|gif))(?![A-Za-z0-9])/gi;
   return [...new Set([...String(text).matchAll(pattern)].map(m=>m[1] || m[2]))]
-    .filter(file=>fs.existsSync(file)).map(file=>({type:'localImage',path:file}));
+    .filter(isRegularFile).map(file=>({type:'localImage',path:file})); // 只收普通文件：以 .png 结尾的文件夹不算图片（Issue #1104）
 }
 // Hub 粘贴、拖入的图片存在数据目录 images 下（14 位时间-6 位十六进制.png），手打的路径不算。
 function isHubPastedImage(file) {
@@ -25,7 +27,10 @@ function planImages(files,model,capabilities) {
   for(const file of files) {
     if(attach.length>=maximum){overCount++;continue;}
     let size=0;
-    try{size=file.type==='localImage' ? fs.statSync(file.path).size : Buffer.byteLength(file.url || '')*0.75;}catch{continue;} // 读不到就只当文字发，不算超限、不加说明
+    try{
+      if(file.type==='localImage'){const st=fs.statSync(file.path);if(!st.isFile())continue;size=st.size;} // 文件夹等非普通文件只当文字发（Issue #1104）
+      else size=Buffer.byteLength(file.url || '')*0.75;
+    }catch{continue;} // 读不到就只当文字发，不算超限、不加说明
     if(bytes+size>10*1024*1024){overSize++;continue;}
     bytes+=size;attach.push(file);
   }

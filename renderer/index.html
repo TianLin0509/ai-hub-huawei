@@ -147,6 +147,8 @@
   <link rel="stylesheet" href="styles/sidebar-static-status.css">
   <link rel="stylesheet" href="styles/lazy-load-notice.css">
   <link rel="stylesheet" href="styles/sidebar-batch.css">
+  <!-- 卡片视图「清爽 · 纸面」（2026-12-11）：只在 html[data-card-style="clean"] 下生效，经典视图不受影响 -->
+  <link rel="stylesheet" href="styles/clean-paper.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -945,6 +947,7 @@
     </div>
   </section>
   <script src="renderer.js"></script>
+  <script src="clean-paper-view.js"></script>
   <script src="loop-workflow.js"></script>
   <script src="workflow-templates.js"></script>
   <!-- meeting-room.js 改为第一次打开群聊时才加载（包5#3，renderer.js ensureMeetingRoom） -->

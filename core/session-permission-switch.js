@@ -20,11 +20,14 @@ const GUARDED_PURPOSES = new Set([...require('./codeagent-run-mode').EXCLUDED_PU
 function guardReason(session, { isMember = null } = {}) {
   if (!session) return '会话不存在或已经关闭。';
   if (session.purpose === 'teammate-visitor' || session.visitorAccess) return '队友来访会话的权限由来访设置决定，不能在这里改。';
+  // 群聊成员先认：E7 起它们也算 isMember（挂成员守卫），说明文字仍按群聊写。
+  if (session.meetingId && !(session.hubTeamMember === true || session.memberGuard === true || session.teamId || session.teamRole)) {
+    return '群聊成员的权限由群聊统一管理，不能在这里改。';
+  }
   if (session.hubTeamMember === true || session.memberGuard === true || session.teamId || session.teamRole
       || (typeof isMember === 'function' && isMember(session))) {
     return '组队成员的权限由组队守卫管着，不能在这里改；要调整请找负责人。';
   }
-  if (session.meetingId && session.memberReadOnly === true) return READ_ONLY_MEMBER_REASON;
   if (session.meetingId) return '群聊成员的权限由群聊统一管理，不能在这里改。';
   if (PPT_FEATURES.has(session.featureAgent) || session.pptGuard) return 'PPT 页的会话由 PPT 守卫管着，不能在这里改。';
   if (session.purpose && GUARDED_PURPOSES.has(session.purpose)) return '这个专用会话的权限由它所属的功能决定，不能在这里改。';
@@ -36,15 +39,12 @@ function guardReason(session, { isMember = null } = {}) {
 
 function baseKind(session) { return modes.baseKind(session?.kind); }
 
-// 讨论群（非开发群）的 CodeAgent 卡片成员默认只读：权限档（哪怕记的是完全放开）不起作用，显示要和实际一致（负责人 #1036）。
-const READ_ONLY_MEMBER_LABEL = '只读（讨论群）';
-const READ_ONLY_MEMBER_REASON = '这是讨论群，成员只读（安全默认，和权限档无关）。要让它改文件、跑命令：在群里打开这位成员的「详细配置 · 运行与权限」，勾选「在讨论群里允许改文件与运行命令」；它写文件被拦时，群面板顶部也会出现写着它名字的「可写」按钮。也可以改用开发群。';
-function readOnlyMember(session) { return !!session?.meetingId && session.memberReadOnly === true; }
-// 界面里的会话副本按主进程给的整份会话资料同步只读标记：主进程撤掉时（_toPublic 不带这个键）本地也撤。
-// 只带部分字段的更新（没有 kind）不动它。返回是否改了。
+// E7（2026-12-11）：群聊不再有只读的讨论群。旧讨论群成员的会话记录里可能还留着 memberReadOnly（休眠、没唤醒过的），
+// 一律不当只读显示、不按只读挡权限条；界面副本里的残留标记收到整份会话资料时撤掉（复审 P1-2）。
+function readOnlyMember() { return false; }
+// 界面里的会话副本：只带部分字段的更新（没有 kind）不动它；整份资料到了就撤掉残留的只读标记。返回是否改了。
 function syncReadOnlyFlag(local, incoming) {
   if (!local || !incoming || !incoming.kind) return false;
-  if (incoming.memberReadOnly === true) { if (local.memberReadOnly === true) return false; local.memberReadOnly = true; return true; }
   if (!('memberReadOnly' in local)) return false;
   delete local.memberReadOnly;
   return true;
@@ -103,6 +103,11 @@ function routeFor(session, { nativeClaude, serve, acpCard, mode } = {}) {
     if (session.nativeRuntime?.connection === 'connecting') return { route: 'unsupported', reason: '卡片还在启动，连上后再切权限。' };
     return { route: 'live-acp' };
   }
+  // （core/dsh-card-host.js hostPermissionKey），对话历史目录建会话时定下、换档不变：按新档冷重启（休眠 → 按原会话恢复到新档的宿主）。
+  if (kind === 'deepseek-acp' && session.runtimeBackend === 'acp') {
+    if (session.nativeRuntime?.connection === 'connecting') return { route: 'unsupported', reason: '卡片还在启动，连上后再切权限。' };
+    return { route: 'restart' };
+  }
   if (session.runtimeBackend === 'codex-app-server') return { route: 'unsupported', reason: 'Codex 原生会话的审批与沙箱在建会话时定死，中途换不了；请新建一个会话。' };
   if (session.runtimeBackend) return { route: 'unsupported', reason: '卡片方式的这个工具中途换不了权限档；请新建一个会话，或改用终端方式。' };
   return { route: 'restart' };
@@ -113,9 +118,7 @@ function menuFor(session, { isMember = null } = {}) {
   const guard = guardReason(session, { isMember });
   const route = guard ? { route: 'guarded', reason: guard } : routeFor(session);
   const kind = baseKind(session);
-  // 讨论群只读成员：权限档不起作用，下拉里哪一档都不勾（不再勾着「完全放开」，复核 d6be230b3 P1-2）。
-  const readOnly = readOnlyMember(session);
-  const current = readOnly ? 'readonly' : currentMode(session);
+  const current = currentMode(session);
   const supported = modes.modesFor(kind);
   const options = modes.ORDER.map(id => {
     const ok = supported.includes(id);
@@ -126,11 +129,13 @@ function menuFor(session, { isMember = null } = {}) {
       + (bypassNeedsRestart(session) ? '切到「完全放行」要按新档重启这个会话，几秒钟，聊天记录接着用。' : '')
     : route.route === 'live-acp' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
     : route.route === 'live-serve' ? '选了从下一条消息起生效。'
-      : route.route === 'restart' ? '终端里的 AI 只认启动参数：选了会按新档重启这个会话，几秒钟，聊天记录接着用。'
+      : route.route === 'restart' ? (kind === 'deepseek-acp' && session.runtimeBackend === 'acp'
+        ? 'DSH 卡片的权限跟着后台进程走：选了会按新档重启这个会话，几秒钟，聊天记录接着用。'
+        : '终端里的 AI 只认启动参数：选了会按新档重启这个会话，几秒钟，聊天记录接着用。')
         : route.route === 'new-session' ? route.reason + '点下面的档位，可用新权限新建一个会话（同一工作目录、同一账号，原会话保留）。'
           : route.reason || '';
   // enabled：能在这个会话里换档；newSession：不能换档、但可以用所选档新建一个同设置的会话。
-  return { current, currentLabel: readOnlyMember(session) ? READ_ONLY_MEMBER_LABEL : modes.MODES[current]?.label || current, route: route.route,
+  return { current, currentLabel: modes.MODES[current]?.label || current, route: route.route,
     enabled: !['guarded', 'unsupported', 'new-session'].includes(route.route), newSession: route.route === 'new-session',
     reason: route.reason || '', note, options };
 }
@@ -141,7 +146,9 @@ const IDLE_RUNTIME_STATES = new Set(['idle', 'completed', 'interrupted', 'failed
 function turnBusy(session, { turnActive = false } = {}) {
   if (turnActive) return true;
   if (!session) return false;
-  const runtime = session.runtimeBackend === 'claude-stream-json' ? session.nativeRuntime : session.cliRuntime;
+  // 卡片会话（结构化 Claude、ACP 卡片）看 nativeRuntime；终端会话看 cliRuntime（复审 r2 P2-2：ACP 卡片原来读的是恒空的 cliRuntime）。
+  const card = session.runtimeBackend === 'claude-stream-json' || (session.runtimeBackend === 'acp' && !session.cliRuntime);
+  const runtime = card ? session.nativeRuntime : session.cliRuntime;
   if (!runtime) return false;
   if (runtime.connection === 'connecting') return true;
   if (runtime.state && !IDLE_RUNTIME_STATES.has(runtime.state)) return true;
@@ -184,4 +191,4 @@ function titleWithMode(title, mode) {
   return label ? `${base} · ${label}` : base;
 }
 
-module.exports = { launchAllowsBypass, engineRefusedBypass, bypassNeedsRestart, CODEAGENT_TERMINAL_REASON, READ_ONLY_MEMBER_LABEL, READ_ONLY_MEMBER_REASON, readOnlyMember, syncReadOnlyFlag, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };
+module.exports = { launchAllowsBypass, engineRefusedBypass, bypassNeedsRestart, CODEAGENT_TERMINAL_REASON, readOnlyMember, syncReadOnlyFlag, newSessionOpts, titleWithMode, guardReason, currentMode, routeFor, menuFor, checkRequest, turnBusy, PPT_FEATURES, GUARDED_PURPOSES };

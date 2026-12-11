@@ -56,32 +56,32 @@ const ORCHESTRATOR_KINDS = GROUP_MEMBER_KINDS;
 const LEAD_MODE = ADVANCED_GROUP && ORCHESTRATOR_KINDS.some(require('../core/distribution').kindAllowed);
 
 // ── 启动中心终版 F2（2026-12-10，按 12-09 选定的终版原型）────────────────────
-// 左栏：能进群的 AI（点一下加一位，行尾是它在群里的编号）+ 一键安装 + 模板；右栏：按上次一键开群、成员卡、群聊模式、话题、工作文件夹。
+// 左栏：能进群的 AI（点一下加一位，行尾是它在群里的编号）+ 一键安装 + 模板；右栏：按上次一键开群、成员卡、负责人开关与场景、话题、工作文件夹。
 const GROUP_MAX = 8;
 const GROUP_NO = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
 const KIND_SUB = { codeagent: '公司内网账号', claude: '写代码、长任务', codex: '规格清楚的实现', 'deepseek-acp': 'DeepSeek 终端', qwen: '通义千问终端', glm: '智谱终端', gemini: 'Google 终端' };
-// 群聊模式：讨论群（CodeAgent 成员只读）/ 开发模式（CodeAgent 成员也可写，逐位放开）/ 负责人模式（成员 1 当负责人；只在有编排能力的版本里出现）。
+// 群聊模式（E7，2026-12-11）：不再分讨论群 / 开发模式，建群一律按开发模式、成员全部权限（完全放行档）；
+// 公司外发、PPT 底线、上传守卫、成员红线照常拦截。负责人模式（成员 1 当负责人）保留成一个可选开关，只在有编排能力的版本里出现。
 const GROUP_MODES = {
-  talk: { name: '讨论群', tag: '只读', tip: '成员只发言、互相回应，CodeAgent 成员不改文件。适合方案比较、评审、头脑风暴。' },
-  dev: { name: '开发模式', tag: '可写', tip: '成员可以在工作文件夹里改文件、运行命令，适合几个 AI 一起改代码。建群后可在该成员的「详细配置」里改回只读。' },
+  dev: { name: '群聊', tag: '全部权限', tip: '成员都能在工作文件夹里改文件、运行命令（完全放行）；公司外发、PPT 等安全守卫照常拦截。' },
   lead: { name: '负责人模式', tag: '队长统筹', tip: '队长拆任务、分工、审查验收，其余成员干活、可以改文件；你只和队长对话。至少 2 位。' },
 };
+// 旧记录里的模式（含已取消的讨论群 talk）一律落到开发模式；负责人模式只在有编排能力的版本里认。
+const _normalizeGroupMode = mode => (mode === 'lead' && LEAD_MODE ? 'lead' : 'dev');
 // 模板：没装的 AI 自动换成已装的（先换 CodeAgent，再换第一个能用的）。
 const GROUP_TEMPLATES = [
-  { id: 'review3', icon: '🗳', name: '方案评审 3 人', mode: 'talk', kinds: ['claude', 'codex', 'claude'] },
+  { id: 'review3', icon: '🗳', name: '方案评审 3 人', mode: 'dev', kinds: ['claude', 'codex', 'claude'] },
   { id: 'pair', icon: '🔍', name: '代码互审 2 人', mode: 'dev', kinds: ['claude', 'codex'] },
-  { id: 'duo', icon: '🤝', name: 'Claude 加 Codex 各一', mode: 'talk', kinds: ['claude', 'codex'] },
+  { id: 'duo', icon: '🤝', name: 'Claude 加 Codex 各一', mode: 'dev', kinds: ['claude', 'codex'] },
   { id: 'lead3', icon: '👑', name: '队长带 2 人干活', mode: 'lead', kinds: ['claude', 'codex', 'codex'] },
 ];
-let _groupMode = 'talk';
+let _groupMode = 'dev';
 let _createRunning = false;
 let _createSteps = null;
 // 后台开群失败：重新打开群聊页时把原因和停在哪一步再显示一次。
 let _lastFailed = null;
 // 话题没能发出也没能放进群聊草稿：重新打开群聊页时写回话题框，不丢。
 let _unsentTopic = '';
-// 群聊模式是否可写：开发模式与负责人模式下 CodeAgent 成员可写（建群时逐位放开）。
-const _modeWritable = mode => mode === 'dev' || mode === 'lead';
 
 // 卡面上的模型名：清单里有就用显示名；清单还没读到时和下拉的占位一致。
 function _modelLabel(opts, selected, kind) {
@@ -349,6 +349,7 @@ async function _loadSceneHints() {
     select.innerHTML = '<option value="">按话题自动</option>' + _sceneHints.map(s =>
       `<option value="${_escapeHtml(s.id)}">${_escapeHtml(s.label)}</option>`).join('');
     row.hidden = !_sceneHints.length;
+    _paintModeRow();
     const lastScene = _lastGroup.recall(_storage())?.sceneHint || '';
     if (lastScene && _sceneHints.some(s => s.id === lastScene)) select.value = lastScene;
   } catch (error) {
@@ -439,8 +440,7 @@ function _slotHtml(i, spec, isGroup) {
   const modelLabel = _modelLabel(tuning.modelOptions, def.model, def.kind);
   const tags = [];
   if (orchLead) tags.push('<span class="mcm-f2-tag lead">队长</span>');
-  if (def.kind === 'codeagent') tags.push(!_modeWritable(_groupMode) && def.detail?.memberWritable !== true
-    ? '<span class="mcm-f2-tag">只读</span>' : '<span class="mcm-f2-tag rw">可写</span>');
+  if (def.kind === 'codeagent') tags.push('<span class="mcm-f2-tag rw">可写</span>');
   const changed = require('./member-detail-modal').detailCount(def);
   if (changed) tags.push(`<span class="mcm-f2-tag">已改 ${changed} 项</span>`);
   const open = !!(_memberDialog && _memberDialog.index() === i);
@@ -544,7 +544,6 @@ function _memberDialogApi() {
       sub: kind => KIND_SUB[kind] || '',
       logo: kind => _aiLogo(kind),
       leadIndex: () => (_groupMode === 'lead' ? 0 : -1),
-      writableMode: () => _modeWritable(_groupMode),
       // 由负责人编排的群：成员按完全放开运行，权限锁住（与原「详细配置」同一口径）。
       lockPermission: () => !!_orchestrationPayload(),
       folder: () => ({ label: _dirLabel(), path: _meetingWorkspaceMode === 'existing' && _meetingWorkspace ? _meetingWorkspace.path : '' }),
@@ -608,7 +607,7 @@ function _toast(message, level = 'info') {
   const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
   if (note) note.textContent = message;
 }
-// 页内说明行（群聊模式下面那一行）：模式说明、模板换人、开群中不能改等，不用飘在右下角挡住按钮的提示条。
+// 页内说明行（负责人 / 场景那一行下面）：模式说明、模板换人、开群中不能改等，不用飘在右下角挡住按钮的提示条。
 function _note(message) {
   const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
   if (!note) { _toast(message); return; }
@@ -675,7 +674,7 @@ function _paintTemplates() {
   host.innerHTML = '<div class="mcm-f2-grp"><span>模板 · 一键换成整套成员</span></div>'
     + GROUP_TEMPLATES.filter(t => t.mode !== 'lead' || LEAD_MODE).map(t =>
       `<button type="button" class="mcm-f2-tpl" data-mcm-template="${t.id}" title="${_escapeHtml(t.kinds.map((k, i) => `${GROUP_NO[i]} ${_memberLabel(k)}`).join('\n'))}">`
-      + `<span class="mcm-f2-tpl-ic" aria-hidden="true">${t.icon}</span><span class="mcm-f2-tpl-name">${_escapeHtml(t.name)}</span><small>${_escapeHtml(GROUP_MODES[t.mode].name)}</small></button>`).join('');
+      + `<span class="mcm-f2-tpl-ic" aria-hidden="true">${t.icon}</span><span class="mcm-f2-tpl-name">${_escapeHtml(t.name)}</span>${t.mode === 'lead' ? `<small>${_escapeHtml(GROUP_MODES.lead.name)}</small>` : ''}</button>`).join('');
 }
 function _applyTemplate(id) {
   const t = GROUP_TEMPLATES.find(x => x.id === id);
@@ -690,32 +689,46 @@ function _applyTemplate(id) {
   _membersEdited = true;
   _closeMemberDialog();
   // 先切模式（它会按界面读回成员），再换成模板成员。
-  _setGroupMode(t.mode === 'lead' && !LEAD_MODE ? 'talk' : t.mode, { quiet: true });
+  _setGroupMode(t.mode, { quiet: true });
   _groupSlots = kinds.map(kind => _normalizeSlotSpec({ kind }));
   _renderSlots();
   _note(`已套用「${t.name}」${swapped.length ? `；没装的换成了已装的：${[...new Set(swapped)].join('、')}` : ''}`);
 }
 function _setGroupMode(mode, { quiet = false } = {}) {
-  const next = mode === 'lead' && LEAD_MODE ? 'lead' : mode === 'dev' ? 'dev' : 'talk';
+  const next = _normalizeGroupMode(mode);
   _syncGroupSlotsFromDom();
   _groupMode = next;
   _setOrchestration(next === 'lead');
   const note = _modalEl && _modalEl.querySelector('#mcm-f2-mode-note');
   if (note && note.dataset && !quiet) delete note.dataset.custom;
 }
+function _paintModeRow() {
+  const row = _modalEl && _modalEl.querySelector('[data-mcm-row="mode"]');
+  if (!row) return;
+  const seg = _modalEl.querySelector('#mcm-f2-mode');
+  if (seg) seg.hidden = !LEAD_MODE;
+  const scene = _modalEl.querySelector('#mcm-scene-row');
+  row.hidden = !LEAD_MODE && (!scene || scene.hidden);
+  const label = row.querySelector('.mcm-f2-lbl');
+  if (label) label.textContent = LEAD_MODE ? '负责人' : '场景';
+  // 行名已经写了「场景」时，下拉旁边那个「场景」小标签不再重复出现（复审二 P2）。
+  const caption = _modalEl.querySelector('#mcm-scene-row .mcm-scene-caption');
+  if (caption) caption.hidden = !LEAD_MODE;
+}
 function _paintMode() {
   const seg = _modalEl.querySelector('#mcm-f2-mode');
   if (!seg) return;
-  const modes = ['talk', 'dev', ...(LEAD_MODE ? ['lead'] : [])];
-  if (seg.dataset.modes !== modes.join(',')) {
-    seg.dataset.modes = modes.join(',');
-    seg.innerHTML = modes.map(m => `<button type="button" role="radio" data-mcm-mode="${m}" title="${_escapeHtml(GROUP_MODES[m].tip)}">${_escapeHtml(GROUP_MODES[m].name)}<small>${_escapeHtml(GROUP_MODES[m].tag)}</small></button>`).join('');
+  // 不再有讨论/开发二选一；只剩「负责人模式」一个可选开关（没有编排能力的版本不出）。
+  // 同一行里还有「场景」下拉：没有负责人开关时这一行只当场景行用，场景也没有时整行才藏（复审 P1-1）。
+  _paintModeRow();
+  if (LEAD_MODE && !seg.querySelector('[data-mcm-lead]')) {
+    seg.innerHTML = `<button type="button" role="switch" data-mcm-lead="1" title="${_escapeHtml(GROUP_MODES.lead.tip)}">${_escapeHtml(GROUP_MODES.lead.name)}<small>${_escapeHtml(GROUP_MODES.lead.tag)}</small></button>`;
   }
-  seg.querySelectorAll('[data-mcm-mode]').forEach(button => {
-    const on = button.dataset.mcmMode === _groupMode;
-    button.setAttribute('aria-checked', on ? 'true' : 'false');
-    button.disabled = _createRunning;
-  });
+  const toggle = seg.querySelector('[data-mcm-lead]');
+  if (toggle) {
+    toggle.setAttribute('aria-checked', _groupMode === 'lead' ? 'true' : 'false');
+    toggle.disabled = _createRunning;
+  }
   const leadWrap = _modalEl.querySelector('#mcm-f2-lead-wrap');
   const lead = _modalEl.querySelector('#mcm-f2-lead');
   leadWrap.hidden = _groupMode !== 'lead';
@@ -762,10 +775,9 @@ function _paintQuick() {
   const go = bar.querySelector('#mcm-f2-quick-go');
   go.disabled = _createRunning;
 }
-// 上次的群聊模式：负责人模式只在有编排能力的版本里认，否则按讨论群。
+// 上次的群聊模式：负责人模式只在有编排能力的版本里认；其余（含旧的讨论群）一律按开发模式。
 function _lastMode(last) {
-  const mode = last && GROUP_MODES[last.groupMode] ? last.groupMode : (last && last.orchestration ? 'lead' : 'talk');
-  return mode === 'lead' && !LEAD_MODE ? 'talk' : mode;
+  return _normalizeGroupMode(last && (last.groupMode === 'lead' || last.orchestration === true) ? 'lead' : 'dev');
 }
 let _quickBusy = false;
 // 点过「放到后台」：只有这时建好才算后台建群（首页独立弹窗前台建群不弹「已建好」）。
@@ -802,7 +814,7 @@ async function _quickCreate({ fromShortcut = false } = {}) {
     await Promise.all([_workspaceReady, _sceneReady]);
     const scene = _modalEl.querySelector('#mcm-scene-hint');
     if (scene) scene.value = last.sceneHint && [...scene.options].some(o => o.value === last.sceneHint) ? last.sceneHint : '';
-    if (fromShortcut && _modeWritable(mode)) {
+    if (fromShortcut) {
       _note(`已按上次填好（${GROUP_MODES[mode].name}，成员可以改文件），确认无误按 Enter 开群`);
       _modalEl.querySelector('.mcm-create')?.focus({ preventScroll: true });
       return;
@@ -820,14 +832,14 @@ function _resetRecommended() {
   _membersEdited = true;
   _closeMemberDialog();
   _restoredMembers = null;
-  _setGroupMode('talk', { quiet: true });
+  _setGroupMode('dev', { quiet: true });
   _groupSlots = _cloneSlots(_defaultGroupMembers());
   _meetingWorkspaceMode = 'default';
   _meetingWorkspace = null;
   ++_workspaceRestore;
   _paintWorkspace();
   _renderSlots();
-  _note('已恢复推荐配置：成员、群聊模式和文件夹回到默认');
+  _note('已恢复推荐配置：成员和文件夹回到默认');
 }
 function _memberDetailOpen() {
   const overlay = document.getElementById('member-detail-modal');
@@ -911,9 +923,9 @@ function _ensureModal() {
               </div>
             </div>
             <div class="mcm-f2-row" data-mcm-row="mode">
-              <div class="mcm-f2-lbl">群聊模式</div>
+              <div class="mcm-f2-lbl">负责人</div>
               <div class="mcm-f2-cell mcm-f2-inline">
-                <div class="mcm-f2-seg" id="mcm-f2-mode" role="radiogroup" aria-label="群聊模式"></div>
+                <div class="mcm-f2-seg" id="mcm-f2-mode" aria-label="负责人模式"></div>
                 <label class="mcm-f2-pill" id="mcm-f2-lead-wrap" hidden><span>队长</span><select id="mcm-f2-lead" aria-label="队长"></select></label>
                 <div class="mcm-scene mcm-f2-pill" id="mcm-scene-row" hidden>
                   <label class="mcm-scene-caption" for="mcm-scene-hint">场景</label>
@@ -963,7 +975,7 @@ function _ensureModal() {
           </div>
           <div class="mcm-f2-progress" id="mcm-f2-progress" role="status" aria-live="polite" hidden></div>
           <div class="mcm-footer">
-            <button type="button" class="mcm-f2-reset" id="mcm-f2-reset" title="成员、模式和文件夹回到推荐配置">↺ 恢复推荐</button>
+            <button type="button" class="mcm-f2-reset" id="mcm-f2-reset" title="成员和文件夹回到推荐配置">↺ 恢复推荐</button>
             <span class="mcm-f2-summary" id="mcm-f2-summary"></span>
             <button class="mcm-cancel">取消</button>
             <button type="button" class="mcm-f2-btn" id="mcm-f2-bg" hidden title="关掉启动中心，群聊在后台继续创建，建好后自动打开">放到后台</button>
@@ -1034,10 +1046,10 @@ function _bindEvents() {
     if (tpl) _applyTemplate(tpl.dataset.mcmTemplate);
   });
   _modalEl.querySelector('#mcm-f2-mode').addEventListener('click', event => {
-    const button = event.target.closest('[data-mcm-mode]');
-    if (!button || button.disabled || button.dataset.mcmMode === _groupMode) return;
+    const button = event.target.closest('[data-mcm-lead]');
+    if (!button || button.disabled) return;
     _membersEdited = true;
-    _setGroupMode(button.dataset.mcmMode);
+    _setGroupMode(_groupMode === 'lead' ? 'dev' : 'lead');
   });
   _modalEl.querySelector('#mcm-f2-lead').addEventListener('change', event => {
     // 队长就是成员 1：选谁当队长就把谁挪到第一位。开群中不改。
@@ -1152,15 +1164,14 @@ async function _onCreate() {
     _renderSlots();
     // 读取 DOM 也必须在 try 内。历史状态或第三方样式脚本一旦留下残缺 slot / 未选
     // scene，旧代码会在 invoke 之前同步 throw，界面上就像按钮完全没反应。
-    const writableAll = _modeWritable(_groupMode);
     const slots = Array.from(_modalEl.querySelectorAll('.mcm-slot')).map((el, i) => {
       const spec = _readSlotSpec(el, i, { strict: true });
       if (spec.kind === 'deepseek-claude') {
         const st = window.WorkspaceController.deepseekRouteStatus?.(spec.deepseekRoute) || { available: true };
         if (!st.available) throw new Error(`成员 ${i + 1}：${deepseekProfile.ROUTES[spec.deepseekRoute].label}不可用：${st.reason}；请改选另一种接入方式`);
       }
-      // 开发模式：讨论群里本来只读的 CodeAgent 成员逐位放开可写（与成员「详细配置」里的「讨论群权限」同一个开关）。
-      const detail = writableAll && spec.kind === 'codeagent' ? { ...(spec.detail || {}), memberWritable: true } : spec.detail;
+      // 群聊一律开发模式：主进程不再给成员设只读，成员规格里也不再写 memberWritable（E7）。
+      const detail = spec.detail;
       return {
         index: i,
         kind: spec.kind,
@@ -1359,7 +1370,7 @@ function openMeetingCreateModal(mode = 'general', options = {}) {
   _closeMemberDialog();
   _createSteps = null;
   _paintProgress();
-  _groupMode = last?.groupMode === 'dev' ? 'dev' : (last?.groupMode === 'lead' || last?.orchestration) && LEAD_MODE ? 'lead' : 'talk';
+  _groupMode = _lastMode(last);
   _setOrchestration(_groupMode === 'lead');
   _resetMembers();
   _sceneReady = _loadSceneHints().catch(() => {});
@@ -1503,8 +1514,6 @@ async function _editMemberDetail(meeting, index) {
   const line = Object.fromEntries(['companyRoute', 'companyUpstream', 'companyGatewayId', 'cliApiProfileId', ...(kind === 'codeagent' && live ? ['codeagentRunMode'] : [])]
     .filter(key => typeof lineSource[key] === 'string' && lineSource[key]).map(key => [key, lineSource[key]]));
   if (line?.companyUpstream === 'gateway' && !current.companyGatewayId) current.companyGatewayId = line.companyGatewayId || 'default';
-  // 讨论群里只读的 CodeAgent 卡片成员：权限一栏按实际显示「只读（讨论群）」，不显示成完全放开（负责人 #1036）。
-  if (kind === 'codeagent' && live?.memberReadOnly === true) line.memberReadOnly = true;
   const merged = { ...raw, ...current, kind, ...(Object.keys(detail).length ? { detail } : { detail: undefined }) };
   const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model }), ...(line && Object.keys(line).length ? { sessionLine: line } : {}) };
   const sw = meeting.serialWorkflow || null;
@@ -1516,10 +1525,7 @@ async function _editMemberDetail(meeting, index) {
     const info = await ipcRenderer.invoke('meeting-member:edit-info', { meetingId: meeting.id, index });
     if (info && info.ok) { automated = automated || info.plain === false; terminal = info.codeagentTerminal === true; }
   } catch { /* 主进程兜底 */ }
-  // 讨论群（普通群聊、非开发群）的 CodeAgent 成员：弹窗据此显示只读/可写和常驻「可写」开关（休眠成员读不到会话时也认得出，复核 d6be230b3 P1-4）。
-  // 口径与主进程一致：非开发群的 CodeAgent 卡片成员都只读（main/ipc/meeting-create-handlers.js 建群分支），含小队、工作流群（复审 a1466b25c P2-1）。
-  if (kind === 'codeagent' && !(meeting.mode === 'dev' || meeting.scene === 'dev')) spec.sessionLine = { ...(spec.sessionLine || {}), discussionGroup: true };
-  if (kind === 'codeagent' && live?.memberReadOnly === true) spec.sessionLine = { ...(spec.sessionLine || {}), memberReadOnly: true };
+  // E7（2026-12-11）：群聊不再有只读的讨论群，成员一律可写，弹窗不再出「讨论群权限」开关。
   return _memberDetailModal().open({ kind, spec, mode: 'edit', meetingId: meeting.id, index, lockPermission: automated || (terminal ? 'terminal' : false),
     title: `详细配置 · ${raw.displayName || raw.title || `成员 ${index + 1}`} · ${_memberLabel(kind)}` });
 }
