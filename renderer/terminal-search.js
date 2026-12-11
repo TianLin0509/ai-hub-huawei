@@ -32,6 +32,16 @@ function createTerminalSearch(deps) {
     return cache && cache.get(getActiveSessionId());
   }
 
+  // Highlights belong to the session that was searched, not whichever one has focus now:
+  // the bar stays open across session switches (Issue #1046).
+  let searchedId = null;
+  function clearSearched() {
+    if (searchedId == null) return;
+    const cache = getTerminalCache();
+    cache?.get(searchedId)?.searchAddon?.clearDecorations();
+    searchedId = null;
+  }
+
   function open() {
     if (!el || !input) return;
     el.style.display = 'flex';
@@ -45,31 +55,37 @@ function createTerminalSearch(deps) {
     if (!el) return;
     el.style.display = 'none';
     transcript.clear();
+    clearSearched();
+    if (count) count.textContent = '';
     const cached = getCached();
-    if (cached && cached.searchAddon) cached.searchAddon.clearDecorations();
-    if (cached && !getTranscriptRoot()) cached.terminal.focus();
+    if (cached && !getTranscriptRoot()) cached.terminal?.focus?.();
   }
 
   function run(direction, advance = true) {
     if (!input || !count) return;
     const root = getTranscriptRoot();
     if (root) {
+      clearSearched();
       const result = transcript.find(root, input.value, direction, advance);
       count.textContent = input.value ? `${result.index} / ${result.total}` : '';
       return;
     }
     transcript.clear();
+    const activeId = getActiveSessionId();
+    if (searchedId !== activeId) clearSearched();
     const cached = getCached();
-    if (!cached || !cached.searchAddon || !input || !count) return;
+    if (!cached || !cached.searchAddon) { count.textContent = ''; return; }
     const q = input.value;
     if (!q) {
       cached.searchAddon.clearDecorations();
+      searchedId = null;
       count.textContent = '';
       return;
     }
     const found = direction >= 0
       ? cached.searchAddon.findNext(q, SEARCH_OPTS)
       : cached.searchAddon.findPrevious(q, SEARCH_OPTS);
+    searchedId = activeId;
     count.textContent = found ? '' : 'no match';
   }
 

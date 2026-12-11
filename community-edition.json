@@ -41,9 +41,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复：CodeAgent 卡片会话启动后反复出现「Invalid permission rule」提示的问题"
+    "修复退出后 CodeAgent 后台服务残留。终端输出清洗不再误删正文。会话导出 Markdown 时代码块里的 # 注释保持原样；大纲锚点不再重名。群聊成员用文件交答案后补上正文即显示完成。新手指引新增十篇攻略。各页外框圆角与左栏统一",
+    "【界面与侧栏】问题修复与稳定性优化",
+    "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.317",
+  "version": "5.6.318",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

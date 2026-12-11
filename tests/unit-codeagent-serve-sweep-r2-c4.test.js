@@ -62,18 +62,30 @@ test('P1-1：登记只收 64 位 token；登记文件超过 64 KB 不读', t => 
   assert.deepEqual(calls, []);
 });
 
-test('P1-1：正常退出（stopSync / shutdownTempServes）同步结束后撤掉登记，下次启动不白扫', t => {
+test('P1-1 / C4 r3：正常退出时确认已结束的撤掉登记；按 token 查到还在的留给下次启动清扫', t => {
   const dir = regDir(t);
   process.env.AI_HUB_SERVE_REGISTRY_DIR = dir;
   t.after(() => { delete process.env.AI_HUB_SERVE_REGISTRY_DIR; });
-  const host = new hostMod.ServeHost({ configDir: dir, jobQos: () => null });
-  const origKill = serve.killServeSync, origBg = serve.killByTokenInBackground;
-  serve.killServeSync = () => {}; serve.killByTokenInBackground = () => true;
-  t.after(() => { serve.killServeSync = origKill; serve.killByTokenInBackground = origBg; });
-  Object.assign(host, { proc: { pid: 4242 }, port: 1, token: tok('c') });
-  registry.record(tok('c'), { pid: 4242 });
-  host.stopSync();
-  assert.deepEqual(read(dir), []);
+  const orig = { kss: serve.killServeSync, sync: serve.killByTokensSync };
+  t.after(() => { serve.killServeSync = orig.kss; serve.killByTokensSync = orig.sync; });
+  serve.killServeSync = () => {};
+  const asked = [];
+  serve.killByTokensSync = tokens => { asked.push(...tokens); return [tok('e')]; }; // e 还在
+  for (const [c, pid] of [['c', 4242], ['e', 4343]]) {
+    const host = hostMod.acquireHost({ configDir: path.join(dir, c), jobQos: () => null });
+    Object.assign(host, { proc: c === 'c' ? { pid } : null, port: 1, token: tok(c) }); // e 的启动壳已退（proc 为空）
+    registry.record(tok(c), { pid });
+  }
+  hostMod.shutdownHosts();
+  assert.deepEqual(asked.sort(), [tok('c'), tok('e')], '启动壳已退的也按 token 查');
+  assert.deepEqual(read(dir).map(r => r.token), [tok('e')]);
+  // 临时 serve 同理
+  registry.record(tok('f'), { pid: 1 });
+  const left = serve.finishTokensSync([tok('f')], () => []);
+  assert.deepEqual(left, { left: [] });
+  assert.deepEqual(read(dir).map(r => r.token), [tok('e')]);
+  assert.deepEqual(serve.finishTokensSync([tok('e')], () => null), { left: null }, '查询失败：一条都不撤');
+  assert.deepEqual(read(dir).map(r => r.token), [tok('e')]);
 });
 
 test('P2-1：新 Hub 恰好复用了崩溃旧 Hub 的进程号：旧 Hub 启动前的登记照样清', t => {

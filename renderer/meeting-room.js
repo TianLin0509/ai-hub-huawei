@@ -2624,6 +2624,7 @@ if (typeof document !== 'undefined') (function () {
           : '需要审批或回答问题，请打开该成员的会话处理。',
         emptyNative: '本轮已完成，成员没有输出正文。',
         dispatched: '已发出，等待成员开始。',
+        handedOff: '阶段文件已交付，正文没有取到。可点「打开回答文件」直接查看，或点「提取」重读。',
       }[p.body] || '还没交')}</div>`);
     const journal = require('./groupchat-journal');
     const sid = escapeHtml(message.sid || ''), turnAttr = escapeHtml(message.turnNum || ''), msgId = escapeHtml(message.id || '');
@@ -2641,6 +2642,7 @@ if (typeof document !== 'undefined') (function () {
       resumeAndRetry: `<button type="button" class="mr-gc-retry-btn is-failure" data-gc-resend-member="${sid}" data-gc-retry-turn="${turnAttr}" data-gc-restore-first>恢复后重发</button>`,
       resend: resend('重新发送'),
       openCli: `<button type="button" data-gc-open-cli="${sid}" title="${escapeHtml(`打开 ${memberName} 的 CLI`)}">打开 CLI</button>`,
+      openAnswerFile: p.answerFilePath ? `<button type="button" class="mr-gc-open-answer-btn" data-gc-open-answer-file="${sid}" data-gc-answer-turn="${turnAttr}" title="打开该成员本轮的回答文件">打开回答文件</button>` : '',
       openApproval: `<button type="button" data-gc-open-session="${sid}">去批准</button>`,
       openReview: `<button type="button" data-gc-open-session="${sid}">核对消息</button>`,
       viewPrompt: `<button type="button" class="mr-gc-prompt-btn" data-gc-view-prompt="${msgId}" title="查看本轮发给该 AI 的 prompt">查看本轮输入</button>`,
@@ -4822,6 +4824,20 @@ if (typeof document !== 'undefined') (function () {
       return;
     }
 
+    // 只认 Hub 画在卡片操作区的按钮：正文是成员写的 Markdown，里面带同名属性的元素不算（#1593 P0-3）。
+    const answerFileBtn = _closestInPanel(ev.target, '.gc-journal-actions button.mr-gc-open-answer-btn[data-gc-open-answer-file]', panel);
+    if (answerFileBtn && !answerFileBtn.closest('.mr-gc-md')) {
+      ev.preventDefault(); ev.stopPropagation();
+      const meeting = _currentGcPanelMeeting(panel);
+      try {
+        const got = await ipcRenderer.invoke('groupchat:open-answer-file', { meetingId: meeting && meeting.id,
+          turnNum: Number(answerFileBtn.getAttribute('data-gc-answer-turn')), sid: answerFileBtn.getAttribute('data-gc-open-answer-file') });
+        if (!got || !got.ok) { _showGcEscapeNotice('回答文件打不开：' + ((got && got.error) || '未知原因'), 'error'); return; }
+        const r = typeof window.openPathInHub === 'function' ? await window.openPathInHub(got.path) : { ok: false };
+        if (r && r.ok === false) _showGcEscapeNotice('回答文件打不开：' + (r.error || r.reason || got.path), 'error');
+      } catch (error) { _showGcEscapeNotice('回答文件打不开：' + error.message, 'error'); }
+      return;
+    }
     const cliBtn = _closestInPanel(ev.target, '[data-gc-open-cli]', panel);
     if (cliBtn) {
       ev.preventDefault(); ev.stopPropagation();
@@ -5802,7 +5818,7 @@ if (typeof document !== 'undefined') (function () {
     // 2026-05-05 fix（虚警）：streaming/completed/manual_extracted 物理上否定 stuck 状态
     //   （\r 提交已生效），强清 sendStatus。否则 1A verify 误判 stuck 后即使后续真
     //   streaming 750 字进来，UI 仍显示"⚠ 输入卡顿"误导用户。
-    if (next.sendStatus === 'stuck' && (status === 'streaming' || status === 'completed' || status === 'manual_extracted')) {
+    if (next.sendStatus === 'stuck' && ['streaming', 'completed', 'manual_extracted', 'handed_off'].includes(status)) {
       delete next.sendStatus;
     }
     // T2 short-circuit：内容完全无变化（高频心跳常见）→ 直接 return，0 DOM 操作

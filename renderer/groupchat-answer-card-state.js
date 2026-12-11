@@ -112,14 +112,24 @@ function memberRunning(state, message) {
   if (settled) return statusBucket(settled) === 'running';
   const own = String(message.status || '');
   const persisted = !String(message.id || '').startsWith('pending-');
+  // 真按「文件交接」结算了（尝试记录、实时结果或已落盘的消息说的），这名成员这一步已经交差，不再算在跑（#1593 P0-2）。
+  // 回答文件先到时 Hub 临时补的占位消息不算交接，成员可能还在写。
+  if (state.attempts?.[message.attemptId]?.status === 'handed_off') return false;
+  if (persisted && own === 'handed_off' && !message.filePlaceholder) return false;
   if (persisted && own && own !== 'handed_off' && ['done', 'warn', 'muted'].includes(statusBucket(own))) return false;
   const live = Number(state.currentTurn) === n ? state._partialBy?.[message.sid]?.status : '';
+  if (live === 'handed_off') return false;
   for (const s of [live, own]) {
     if (!s || s === 'handed_off') continue;
     if (s === 'accepted') return true;
     return statusBucket(s) === 'running';
   }
   return !!state.currentMode && state.currentMode !== 'idle' && Number(state.currentTurn) === n;
+}
+
+function answerFileKey(answer) {
+  if (answer?.state === 'draft') return 'draft';
+  return ['rework', 'blocked'].includes(answer?.outcome) ? answer.outcome : 'ready';
 }
 
 function activeDetachedAttempt(attempt) {
@@ -245,12 +255,13 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   const retryQueued = isMemberRetryQueued(state, message);
   const emptyNative = status === 'completed' && (message.answer?.state === 'delivered' || message.directAnswer === true);
   const sendStuck = !trustedRepoRequired && (opts.sendStatus || message.sendStatus) === 'stuck';
-  const running = !trustedRepoRequired && !answer && memberRunning(state, message);
+  // 回答文件先到时补的占位消息（成员还没结算）：读到过文件不等于答完，照旧按成员自己的状态判断在不在跑（#1603 P1-B）。
+  const running = !trustedRepoRequired && (!answer || message.filePlaceholder === true) && memberRunning(state, message);
   // 这一轮正在进行、已经发给这名成员但它还没开工：不写「还没交」（像是成员偷懒），写「已发出，等待成员开始」。
   // 轮次结束后仍没有回答的，照旧写「还没交」。
   const ownBucket = statusBucket(String(opts.status || message.status || ''));
   const dispatched = !running && !hasText && !answer && !trustedRepoRequired && !!state && !!state.currentMode && state.currentMode !== 'idle'
-    && Number(state.currentTurn) === Number(message.turnNum) && ownBucket === 'idle';
+    && Number(state.currentTurn) === Number(message.turnNum) && ownBucket === 'idle' && status !== 'handed_off';
   // 冷启动（见 coldStart）：只在还没有正文、没有更具体的状态时接管说明；超时落终态。
   // 排队中、正在按凭证恢复的卡片保留原来更具体的说明，不让启动说明盖掉。
   const startup = !hasText && (running || dispatched) && !['recovering', 'queued'].includes(status)
@@ -271,6 +282,14 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   // 已请成员停下、还没确认（Claude 结构化成员要等引擎回执）：写「正在停止」，不再显示「思考中 / 正在发言」。
   const stopping = running && opts.stopping === true;
   const failed = !hasText && !!failureText && (!startup || startupTimedOut);
+  // 按「文件交接」结算、正文却没取到（#1447）：落终态「阶段文件已交付」，给「打开回答文件」直接看文件。
+  // 回答文件确实落过盘（读到过、读出错或已应用过）才算「阶段文件已交付」；只登记了路径、成员没写文件的，
+  // 照旧是「还没交」并给「提取」（316 核心冒烟 group-enter-send 第 2 轮）。
+  const answerEntry = state?.answerFiles?.[String(Number(message.turnNum))]?.[message.sid];
+  const fileLanded = !!answer || !!(answerEntry && (answerEntry.hash || answerEntry.readError));
+  const handedOffEmpty = status === 'handed_off' && fileLanded && !message.filePlaceholder && !hasText && !running && !sendStuck;
+  // 交付流有已交付 / 需返工 / 受阻 / 草稿几份文件，按这次读到的那份给（#1593 P2-1）；按钮只认轮次与成员，路径由主进程查。
+  const answerFilePath = handedOffEmpty && answerEntry ? String(answerEntry[answerFileKey(answer)] || answerEntry.ready || '') : '';
   // 按钮照旧（不因补了说明就露出「重试」）：只把正文说明换成「停止前没有输出内容」。
   if (stoppedHere && !hasText && !failureText) failureText = '停止前没有输出内容';
   // 卡片上的操作刚点下、还在等后台（重新发送、重试、提取等）：状态立刻写正在做什么，操作按钮禁用防连点（负责人 #576）。
@@ -290,8 +309,10 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     : stopping ? '正在停止…'
     : startup && status !== 'waiting' ? startup.statusText
     : running ? (hasText ? '正在发言' : '思考中')
-    : dispatched ? '等待开始' : '';
+    : dispatched ? '等待开始'
+    : handedOffEmpty ? '阶段文件已交付' : '';
   const body = hasText ? 'text' : sendStuck ? 'stuck' : failed || (stoppedHere && failureText) ? 'failure'
+    : handedOffEmpty ? 'handedOff'
     : status === 'waiting' ? 'waiting' : startup || cliStarting ? 'starting' : running ? 'running' : emptyNative ? 'emptyNative'
     : dispatched ? 'dispatched' : 'missing';
   // 重新发送：成员已停下才给。缺回答不等于没收到任务，所以默认收进「更多」；
@@ -306,6 +327,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
     else if (modelRevoked) exposed.push('modelChange');
     if (sendStuck) exposed.push('submitAgain');
     if (readError) exposed.push('recollect');
+    if (answerFilePath) exposed.push('openAnswerFile');
     // 没发出去（终端在等人选择、发送时就被拒）：没有可提取的回答，不给「提取」。
     if (!hasText && !readError && !running && !sendStuck && !dispatched && !['cli_choice_pending', 'send_not_sent', 'card-fallback-member-suspended', 'card-fallback-member-closed', 'model_confirmation_timeout', 'codex_login_required'].includes(message.failure?.code) && message.stopReason !== 'stopped_before_send') exposed.push('extract');
     // 启动超时：给「重新发送」（主进程此时已按自检限时改回终端或放弃，重发不会和在途的这条撞车）。
@@ -321,7 +343,7 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
   if (hasSid && hasText && !exposed.includes('openCli')) more.push('openCli');
   if (hasSid && unknown && !retryQueued && !trustedRepoRequired && !running && message.failure?.confirmableRetry) more.push('resend');
   return { hasText, running, sendStuck, status, statusText, body, cursor: running && !sendStuck && !stopping && !startupTimedOut, failureText, partial, busy: !!busyText,
-    startupText: cliStarting ? String(opts.cliStartingText || failureLabels.cli_starting) : startup && !startupTimedOut ? startup.text : '',
+    startupText: cliStarting ? String(opts.cliStartingText || failureLabels.cli_starting) : startup && !startupTimedOut ? startup.text : '', answerFilePath,
     exposed, more, retry: canResend && !retryFailed && !exposed.includes('resend') ? 'resend' : '' };
 }
 

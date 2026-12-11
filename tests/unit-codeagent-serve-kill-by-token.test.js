@@ -61,9 +61,10 @@ test('shared serve host: stop / stopSync also clean up by its own token (outer c
   try {
     const mk = token => Object.assign(new ServeHost({ configDir: 'x', jobQos: () => ({ terminate: async () => null }) }), { proc: { pid: 1 }, port: 2, token });
     await mk(TOKEN).stop();
-    mk('cd'.repeat(32)).stopSync();
-    const idle = mk(TOKEN); idle.proc = null; idle.stopSync();
-    assert.deepEqual(seen, [['async', TOKEN], ['bg', 'cd'.repeat(32)]]);
+    // C4 r3：stopSync 只同步结束进程树、交回 token；按 token 的收尾由 shutdownHosts 统一同步做（外壳已退的也收）。
+    assert.equal(mk('cd'.repeat(32)).stopSync(), 'cd'.repeat(32));
+    const idle = mk(TOKEN); idle.proc = null; assert.equal(idle.stopSync(), TOKEN);
+    assert.deepEqual(seen, [['async', TOKEN]]);
   } finally { Object.assign(serve, orig); }
 });
 

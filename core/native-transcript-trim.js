@@ -46,6 +46,7 @@ function contentLength(content) {
 function trimBlockList(blocks, bytes) {
   let budget = KEEP_CHARS;
   let changed = false;
+  let textTrimmed = false;
   let lastTextAt = -1;
   const trimmed = blocks.map((block, index) => {
     if (!block || typeof block !== 'object') return block;
@@ -56,15 +57,17 @@ function trimBlockList(blocks, bytes) {
     if (typeof block.text !== 'string') return block;
     lastTextAt = index;
     if (block.text.length <= budget) { budget -= block.text.length; return block; }
-    changed = true;
+    changed = true; textTrimmed = true;
     const head = block.text.slice(0, Math.max(0, budget));
     budget = 0;
     return { ...block, text: head };
   });
   if (!changed) return blocks;
   // Blocks are trimmed, never dropped, so the notice rides on the last text
-  // block rather than changing how many blocks a reader sees.
-  if (lastTextAt >= 0) trimmed[lastTextAt] = { ...trimmed[lastTextAt], text: trimmed[lastTextAt].text + trimNotice(bytes) };
+  // block rather than changing how many blocks a reader sees. An omitted image
+  // carries its own hubOmitted marker; the "kept the first N chars" notice is
+  // only true when text was actually cut (Issue #1014).
+  if (textTrimmed && lastTextAt >= 0) trimmed[lastTextAt] = { ...trimmed[lastTextAt], text: trimmed[lastTextAt].text + trimNotice(bytes) };
   return trimmed;
 }
 

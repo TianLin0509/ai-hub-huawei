@@ -29,8 +29,25 @@ function toolSummary(text) {
 }
 
 // A heading line inside a message would break the per-message structure.
+// Lines inside fenced code blocks are code (`# comment`), not headings: a backslash
+// there is not removed by Markdown and would be copied by whoever reads it (Issue #969).
+// Fences follow CommonMark: ``` or ~~~ (3+), up to 3 leading spaces; the closing fence
+// uses the same character, is at least as long and carries nothing but spaces.
 function quoteHeadings(text) {
-  return String(text || '').replace(/^(#{1,6}\s)/gm, '\\$1');
+  const lines = String(text || '').split('\n');
+  let fence = null;
+  return lines.map((line, i) => {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      return line;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) { fence = open[1]; return line; }
+    // Same match as the former /^#{1,6}\s/m: a bare "#" line counts when a newline follows.
+    if (/^#{1,6}\s/.test(line) || (/^#{1,6}$/.test(line) && i < lines.length - 1)) return '\\' + line;
+    return line;
+  }).join('\n');
 }
 
 function renderTranscriptMarkdown(source) {

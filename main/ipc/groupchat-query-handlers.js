@@ -28,6 +28,20 @@ function registerGroupchatQueryIpc(ipcMain, deps) {
     return orch.searchRaw(query, limit);
   });
 
+  // 卡片上的「打开回答文件」只传轮次和成员；路径由这里按登记查出并校验，界面拿到的一定是任务目录里的普通文件。
+  ipcMain.handle('groupchat:open-answer-file', (_e, { meetingId, turnNum, sid } = {}) => {
+    try {
+      const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
+      const entry = orch.answerFileFor(turnNum, sid);
+      const msg = orch.state.messages.find(m => m && m.role === 'assistant' && m.sid === sid
+        && Number(m.turnNum) === Number(turnNum) && !m.supplementReply && m.status !== 'progress_update');
+      const filePath = require('../../core/group-answer-files').openablePath(getHubDataDir(), meetingId, entry, msg?.answer);
+      return { ok: true, path: filePath };
+    } catch (error) {
+      return { ok: false, error: error.message };
+    }
+  });
+
   ipcMain.handle('groupchat:read-raw', (_e, { meetingId, messageId } = {}) => {
     const orch = groupchat.getOrchestrator(getHubDataDir(), meetingId);
     return orch.readRaw(messageId);

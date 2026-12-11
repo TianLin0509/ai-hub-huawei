@@ -171,11 +171,9 @@ class ServeHost extends EventEmitter {
     this.proc = null;
     // 盒子尽力结束（异步，Hub 退出时内核关句柄同样会结束），同步结束照旧兜底。
     void this._endJob();
-    // 退出路径不能等：进程树同步结束，后台按 token 再查一次收尾（不按端口找占用者）。
+    // 退出路径不能等：进程树同步结束（不按端口找占用者）；按 token 的收尾由 shutdownHosts 统一同步做一遍（脱离进程树的 serve 也收得到，C4 r3）。
     if (proc) serve.killServeSync(proc.pid, port, token ? { token, byToken: () => false } : {});
-    if (proc && token) serve.killByTokenInBackground(token);
-    // 同步结束了：撤掉启动登记，下次启动不再白扫（复审 P1-1）。
-    if (proc && token) { try { require('./codeagent-serve-registry').forget(token); } catch { /* 下次启动再清 */ } }
+    return token;
   }
 }
 
@@ -227,6 +225,8 @@ function listHosts() {
 function shutdownHosts() {
   const running = [...hosts.values()];
   hosts.clear();
+  // 每个 host 的 token 都收（启动壳已经退了、proc 为空的也要：干活的 serve 可能还在，C4 r3）。
+  const tokens = running.map(host => host.token).filter(Boolean);
   for (const host of running) host.stopSync();
   // 已摘下、异步结束还没完成的（停止、重启、启动失败中）：同步结束，退出打断异步结束也不留后台。
   const pending = [...pendingKills];
@@ -234,8 +234,10 @@ function shutdownHosts() {
   for (const { pid, port, token } of pending) {
     // 只按记录的进程号结束；没有 token 时也不落回按端口找占用者（复审 P1-2）。
     if (pid > 0) { try { serve.killServeSync(pid, token ? port : 0, token ? { token, byToken: () => false } : {}); } catch { /* 逐个尽力 */ } }
-    if (token) serve.killByTokenInBackground(token);
+    if (token) tokens.push(token);
   }
+  // 进程树之外的（脱离启动壳的 serve）：一次 PowerShell 同步按 token 结束；确认没了的撤登记，还在的留给下次启动清扫。
+  serve.finishTokensSync([...new Set(tokens)], serve.killByTokensSync, 'hosts');
   return running.length + pending.length;
 }
 

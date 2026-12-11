@@ -11,8 +11,8 @@
 //     父对话只活在内存与父 rollout 里 → 卡片视图从分支那一刻开始，之前的全丢。
 //
 // 所以继承必须由 Hub 自己补：沿 branchSourceSessionId 往上找祖先 transcript，
-// 取 fork 时间点之前的 turn 拼到前面。对 Claude 也照跑一遍是安全的——签名去重会
-// 把已经复制过来的部分全部滤掉，不会出现双份。
+// 取 fork 时间点之前的 turn 拼到前面。对 Claude 也照跑一遍是安全的——去重按
+// 「id + 签名」或「时间戳 + 签名」一条抵一条，会把已经复制过来的部分滤掉，不会出现双份。
 
 const MAX_BRANCH_DEPTH = 6;
 const SIGNATURE_TEXT_CHARS = 400;
@@ -22,7 +22,8 @@ function normalizeText(value) {
 }
 
 // role + 正文前缀。父子两侧的同一条消息可能带不同的 id（Codex 用 rollout 行号做
-// id，Claude fork 会重写 uuid），所以不能按 id 去重。
+// id，有的 Claude 版本 fork 会重写 uuid），所以签名不含 id；去重时配上 id 或时间戳
+// 才算同一条（见 mergeInheritedTurns），单靠签名会吞掉重复的短轮次（Issue #984）。
 function turnSignature(turn) {
   const role = String((turn && turn.role) || '');
   return `${role}|${normalizeText(turn && turn.text).slice(0, SIGNATURE_TEXT_CHARS)}`;
@@ -58,19 +59,40 @@ function resolveForkTimestamp({ session, childTurns, providerForkAt } = {}) {
 }
 
 // 把祖先 turn 标记出来并前置。已经出现在子 transcript 里的（Claude 复制过来的那批）
-// 按签名滤掉；fork 之后父会话自己继续产生的那批按时间戳滤掉。
+// 按「id + 签名」、id 被重写时按「时间戳 + 签名」一条抵一条滤掉；fork 之后父会话
+// 自己继续产生的那批按时间戳滤掉。
 function mergeInheritedTurns(inheritedTurns, childTurns, { forkAt = 0, sourceSessionId = null } = {}) {
   const cut = finiteTs(forkAt);
   const before = (Array.isArray(inheritedTurns) ? inheritedTurns : [])
     .filter(turn => turn && turn.role && !(cut && finiteTs(turn.ts) && finiteTs(turn.ts) > cut));
   const child = markCopiedPrefix(Array.isArray(childTurns) ? childTurns : [], inheritedTurns, sourceSessionId);
-  const seen = new Set(child.map(turnSignature));
+  // A parent turn is skipped only when the child file holds that very record: same id +
+  // signature, or — when the fork rewrote the ids — same timestamp + signature (same rule as
+  // claude-transcript-lineage.js). Each child record offsets at most one parent turn, so a
+  // parent's repeated short turns ("继续" twice) and ones the child says again later stay
+  // (Issue #984). Records without a timestamp never match by time.
+  const used = new Uint8Array(child.length);
+  const byId = new Map(), byTs = new Map();
+  const bucket = (map, key, index) => { const list = map.get(key); if (list) list.push(index); else map.set(key, [index]); };
+  const take = (map, key) => {
+    const list = map.get(key);
+    while (list && list.length) { const index = list.pop(); if (!used[index]) { used[index] = 1; return true; } }
+    return false;
+  };
+  child.forEach((turn, index) => {
+    if (!turn) return;
+    const signature = turnSignature(turn);
+    if (turn.id != null) bucket(byId, `${turn.id}|${signature}`, index);
+    const ts = finiteTs(turn.ts);
+    if (ts > 0) bucket(byTs, `${ts}|${signature}`, index);
+  });
   const prefix = [];
   for (const turn of before) {
-    const signature = turnSignature(turn);
     if (!normalizeText(turn.text)) continue;
-    if (seen.has(signature)) continue;
-    seen.add(signature);
+    const signature = turnSignature(turn);
+    if (turn.id != null && take(byId, `${turn.id}|${signature}`)) continue;
+    const ts = finiteTs(turn.ts);
+    if (ts > 0 && take(byTs, `${ts}|${signature}`)) continue;
     prefix.push({
       ...turn,
       // id 必须换掉：子会话自己的卡片可能用同一套 id 空间（Codex 的 id 由 rollout

@@ -1531,6 +1531,7 @@ class GroupChatOrchestrator {
     const runId = String(opts.runId || (this.state.activeRun && this.state.activeRun.runId) || (turn && turn.runId) || '');
     results = results.filter(r => r?.sid && this._ownsAnswerAttempt(turnNum, r.sid, r.attemptId));
     const writtenNative = new Set();
+    const handoffAnsweredSids = new Set();
     for (const r of results) {
       if (this._writeSettledAnswer(turnNum, r.sid, r.text, r.status, r.attemptId)) writtenNative.add(r.sid);
     }
@@ -1583,6 +1584,11 @@ class GroupChatOrchestrator {
         && _sameAttempt
         && _existingMsg && _existingMsg.finality === 'provider_final';
       const _preserveExistingFinal = _hasCompletedResult && ['errored','handed_off'].includes(_rStatus);
+      // 尝试归属看回答文件这次的正文是哪一次尝试交的（deliveredFor），不看消息上一次结算记的尝试号：
+      // 重发后新尝试改写了文件就该记已完成，没改写的旧正文则不算（#1593 P1-1）。
+      const _handoffAnsweredHere = _rStatus === 'handed_off'
+        && this._answeredByFile(turnNum, sid, _existingMsg?.content, r.attemptId);
+      if (_handoffAnsweredHere) handoffAnsweredSids.add(sid);
       // 用户主动同步得到的完整文本优先于随后迟到的自动/退出信号；再次手动同步仍可更新。
       const _acceptIncomingContent = _writeContent
         && (!_hasManualResult || _incomingIsManual)
@@ -1593,7 +1599,7 @@ class GroupChatOrchestrator {
       //   防止"手动救回的答案"在整轮 settle 时又被标回 errored。
       byStatus[sid] = (_hasManualResult && !_incomingIsManual)
         ? 'manual_extracted'
-        : (_preserveExistingFinal ? 'completed' : _rStatus);
+        : ((_preserveExistingFinal || _handoffAnsweredHere) ? 'completed' : _rStatus);
       if (r.attemptId) attemptIdBy[sid] = String(r.attemptId);
       if (r.providerTurnId) providerTurnIdBy[sid] = String(r.providerTurnId);
       if (!_preserveExistingFinal && r.failure && typeof r.failure === 'object') failureBy[sid] = _clone(r.failure);
@@ -1612,6 +1618,9 @@ class GroupChatOrchestrator {
         msg.speaker = _memberLabel(member);
         msg.content = by[sid] || '';
         msg.status = byStatus[sid];
+        delete msg.filePlaceholder;
+        if (handoffAnsweredSids.has(sid)) msg.completedByFile = true;
+        else delete msg.completedByFile;
         if (runId) msg.runId = runId;
         if (attemptIdBy[sid]) msg.attemptId = attemptIdBy[sid];
         if (providerTurnIdBy[sid]) msg.providerTurnId = providerTurnIdBy[sid];
@@ -1733,7 +1742,9 @@ class GroupChatOrchestrator {
         ? ATTEMPT_SUPERSEDED
         : (results.length > 0 && results.every(result => result && ['errored', 'failed', 'absent'].includes(result.status)))
           ? ATTEMPT_FAILED
-          : results.some(result => result && result.status === 'handed_off') ? 'handed_off' : ATTEMPT_COMPLETED;
+          // 交接后文件已补上正文的成员记的是「已完成」，整轮状态跟着消息走，不再对外报「文件已交接」（#1593 P1-2）。
+          : results.some(result => result && result.status === 'handed_off' && !handoffAnsweredSids.has(result.sid))
+            ? 'handed_off' : ATTEMPT_COMPLETED;
     const activeRunMatches = !opts.detached && (!this.state.activeRun || !runId || this.state.activeRun.runId === runId);
     if (activeRunMatches) {
       this.state.currentMode = 'idle';
@@ -1857,6 +1868,23 @@ class GroupChatOrchestrator {
     this._saveState('answer_file_registered', { turnNum, sid });
   }
   answerFileFor(turnNum, sid) { return this.state.answerFiles?.[String(Number(turnNum))]?.[sid] || null; }
+  // 普通群聊里回答文件已交付（ready）且正文已从文件补上：「文件交接」结算就是本轮答完，显示终态「已完成」，
+  // 不再停在「文件已交接」等后面的收尾信号（#1447 绿区 S92A：正文在、标签滞后最长近一分钟）。
+  // 文件须是这一次尝试交的：同轮重发会复用同一份回答文件，旧尝试写下的正文不能替新尝试记「已完成」（#1593 P1-1）。
+  _answeredByFile(turnNum, sid, content, attemptId) {
+    const entry = this.answerFileFor(turnNum, sid);
+    const want = attemptId || this._answerAttemptId(turnNum, sid);
+    return !!(entry && entry.kind === 'plain' && entry.state === 'delivered' && entry.outcome === 'ready'
+      && String(entry.deliveredFor || '') === String(want || '')
+      && String(content || '').trim());
+  }
+  // 这名成员本轮当前这一次尝试：Hub 写的回答文件记着尝试号；成员自己写的从待发提示或已结算轮次里取。
+  _answerAttemptId(turnNum, sid) {
+    return this.answerFileFor(turnNum, sid)?.attemptId
+      || this.state.pendingPrompts?.[String(Number(turnNum))]?.[sid]?.attemptId
+      || this.state.turns.find(t => Number(t.n) === Number(turnNum))?.attemptIdBy?.[sid]
+      || null;
+  }
   _ownsAnswerAttempt(turnNum, sid, attemptId) {
     const incoming = this.state.attempts?.[attemptId];
     if (incoming?.status === 'superseded' && incoming.reason === 'answer_recovered_before_retry') return false;
@@ -1907,12 +1935,13 @@ class GroupChatOrchestrator {
     const entry = this.answerFileFor(turnNum, sid);
     if (!entry || (!force && entry.hash === hash && entry.state === state && entry.outcome === outcome
         && (entry.readError || null) === readError)) return false;
-    Object.assign(entry, { hash, state, outcome, readError, appliedAt: Date.now() });
+    const attemptId = this._answerAttemptId(turnNum, sid);
+    Object.assign(entry, { hash, state, outcome, readError, appliedAt: Date.now(), deliveredFor: attemptId });
     let msg = this.state.messages.find(m => m && Number(m.turnNum) === Number(turnNum)
       && m.role === 'assistant' && m.sid === sid && !m.supplementReply && !isProgressUpdateMessage(m));
     if (!msg) {
       msg = this._appendMessage({ id: `a${turnNum}-${entry.memberId || sid.slice(0, 8)}`, turnNum, role: 'assistant', sid,
-        memberId: entry.memberId || sid, speaker: entry.speaker || 'AI', content: '', status: 'handed_off' },
+        memberId: entry.memberId || sid, speaker: entry.speaker || 'AI', content: '', status: 'handed_off', filePlaceholder: true },
       turnNum);
     }
     if(state==='unreadable')text=String(msg.content || '');
@@ -1923,9 +1952,26 @@ class GroupChatOrchestrator {
       this.state.nextMessageSeq = msg.seq + 1;
     }
     msg.content = text;
+    const turn = this.state.turns.find(t => t.n === Number(turnNum));
+    // 只有这名成员已经真按「文件交接」结算过，文件补上正文才算答完；还在写的成员（占位消息）不能提前记终态（#1593 P0-1）。
+    // 被文件升成「已完成」后文件又被清空或改成未交付，退回「文件已交接」。
+    // 有尝试记录时只认当前这次尝试自己的结算：同轮重发后上一次尝试留下的「文件已交接」不算（#1603 P1-A）。
+    const currentAttempt = attemptId ? this.state.attempts?.[attemptId] : null;
+    const settledHandoff = currentAttempt ? currentAttempt.status === 'handed_off'
+      : (turn?.byStatus?.[sid] === 'handed_off' || msg.completedByFile === true
+        || (msg.status === 'handed_off' && !msg.filePlaceholder));
+    const answered = settledHandoff && this._answeredByFile(turnNum, sid, text, attemptId);
+    if (msg.status === 'handed_off' && answered) {
+      msg.status = 'completed';
+      msg.completedByFile = true;
+      if (turn?.byStatus?.[sid] === 'handed_off') turn.byStatus[sid] = 'completed';
+    } else if (msg.completedByFile && msg.status === 'completed' && !answered) {
+      msg.status = 'handed_off';
+      delete msg.completedByFile;
+      if (turn?.byStatus?.[sid] === 'completed') turn.byStatus[sid] = 'handed_off';
+    }
     msg.answer = { state, outcome, at: entry.appliedAt, ...(readError ? {readError} : {}) };
     msg.updatedAt = entry.appliedAt;
-    const turn = this.state.turns.find(t => t.n === Number(turnNum));
     if (turn) (turn.by || (turn.by = {}))[sid] = text;
     if (persist) this._saveState('answer_file_applied', { turnNum, sid, state, outcome });
     return true;
@@ -1988,9 +2034,10 @@ class GroupChatOrchestrator {
     const _incomingIsManual = _incomingStatus === 'manual_extracted';
     const _acceptIncomingContent = _writeContent && (!_hasManualResult || _incomingIsManual);
     if (_acceptIncomingContent) by[sid] = text;
+    const _handoffAnswered = _incomingStatus === 'handed_off' && this._answeredByFile(turnNum, sid, msg?.content, attemptId);
     const _finalStatus = (_hasManualResult && !_incomingIsManual)
       ? 'manual_extracted'
-      : _incomingStatus;
+      : (_handoffAnswered ? 'completed' : _incomingStatus);
     byStatus[sid] = _finalStatus;
     if (attemptId) attemptIdBy[sid] = String(attemptId);
     if (providerTurnId) providerTurnIdBy[sid] = String(providerTurnId);
@@ -2023,6 +2070,9 @@ class GroupChatOrchestrator {
     } else {
       if (_acceptIncomingContent) msg.content = text;
       msg.status = _finalStatus;
+      delete msg.filePlaceholder;
+      if (_handoffAnswered) msg.completedByFile = true;
+      else delete msg.completedByFile;
       if (memberId) msg.memberId = memberId;
       if (speaker) msg.speaker = speaker;
       if (sourcePrompt && !msg.sourcePrompt) msg.sourcePrompt = sourcePrompt;
@@ -2056,7 +2106,8 @@ class GroupChatOrchestrator {
       const verifiedUnsentAfterRestart = failure?.code === 'restart_queued_not_sent' && promptDelivered === false
         && this.state.attempts?.[attemptId]?.failure?.restartInterrupted === true;
       this.settleAttempt(attemptId, {
-        status: _finalStatus,
+        // 尝试记录仍按「文件交接」结算：只改用户看到的消息状态，不改派发协议
+        status: _handoffAnswered ? 'handed_off' : _finalStatus,
         text,
         providerTurnId,
         failure,

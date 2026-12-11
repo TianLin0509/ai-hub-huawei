@@ -52,8 +52,14 @@ class MarkdownStream {
     }
     if (out) this.write(out);
   }
-  flush() {
-    if (this.prefix) this.write(C.text + this.prefix + RESET);
+  // final: the item has ended (turn finished or a new prompt), so a fence still waiting
+  // for its newline is a real fence, not text: draw it and leave code mode (Issue #1062).
+  flush({ final = false } = {}) {
+    if (final && this.fence) {
+      const language = this.prefix.slice(3).trim();
+      this.write(C.muted + '  ──' + (!this.code && language ? ' ' + language : '') + RESET + '\n');
+      this.code = false; this.start = true;
+    } else if (this.prefix) this.write(C.text + this.prefix + RESET);
     if (this.line) this.write(codeLine(this.line));
     this.prefix = ''; this.line = ''; this.fence = false;
   }
@@ -69,7 +75,7 @@ class CodexTerminalPresentation {
     this.active = key;
   }
   prompt(text, { reset = true } = {}) {
-    for (const item of this.items.values()) item.stream?.flush();
+    for (const item of this.items.values()) item.stream?.flush({ final: true });
     if (reset) this.items.clear();
     this.active = null;
     this.section('user', '你');
@@ -118,7 +124,7 @@ class CodexTerminalPresentation {
     this.write(C.muted + clean(text) + RESET);
   }
   finish(status) {
-    this.items.get(this.active)?.stream?.flush();
+    this.items.get(this.active)?.stream?.flush({ final: true });
     this.write(RESET + '\n\n' + (status === 'completed' ? C.green : status === 'failed' ? C.red : C.amber)
       + '  ' + ({completed:'✓ 已完成', interrupted:'■ 已中断', failed:'× 执行失败'}[status] || clean(status)) + RESET + '\n\n');
     this.active = null;

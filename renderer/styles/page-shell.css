@@ -1,0 +1,107 @@
+/* 一级页面的公共外壳（2026-12-11，B14）。
+   以主页为基准：左图标栏、会话栏、主区都是独立圆角面板，圆角 --fd-r（12px）、彼此留 8px 缝、1px 细描边（见 hw-float.css）。
+   此前助理、会议、PPT、Token、规则、资源等整页视图各自用 JS 量左栏右缘贴边摆放，直角、没有缝，和左栏的圆角对不上。
+   这里统一成一套：所有整页视图与会话栏、主区占同一块区域——左边从会话栏的左缘起，上下右各留同样的缝，同样的圆角与描边。
+   各页 JS 写在行内的 left/top/bottom 仍会写入，这里用 !important 覆盖，页面逻辑不动。
+   全屏沉浸阅读（.session-immersive，见 session-immersive.css）不套外壳。
+   外壳里再嵌套的大卡片，圆角比外壳小一级：逐个点名收到 10px（不压全局圆角变量，免得误伤开关、胶囊、分段控件和页内弹窗）。
+   只作用于公司版外壳（data-hw-shell），手机显示预设不受影响。只引用 hw-tokens.css 的变量，深色主题自动跟随。 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) { --hw-page-gap: 8px; --hw-page-gap-y: 8px; --hw-page-r: var(--fd-r, 12px); --hw-page-inner-r: 10px; }
+@media (max-height: 800px) {
+  /* 矮窗与 hw-float.css 同步：上下的缝收到 4px，左右仍是 8px */
+  :root[data-hw-shell]:not([data-display-mode="phone"]) { --hw-page-gap-y: 4px; }
+}
+
+/* ---------- 浮在页面上的整页视图（position: fixed） ----------
+   描边外再垫一圈 1px 画布色：盖住压在下面的主区描边，缝里不出双线、不出半截线。 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body :is(
+  #company-assistant-page, #company-meeting-page, #company-ppt-page, #company-rooms-page, #company-attendance-page, #company-forum-page,
+  #weclaw-page, #teammates-page, #avatar-page, #team-page, #community-page, #welink-blackboard-page, #profile-page,
+  #codeagent-accounts-page, #account-page, #skill-plaza-page, #cloud-page, #wireless-page, #hub-workspace, #assistant-page
+):not(.session-immersive) {
+  left: max(var(--hw-page-gap), var(--hub-rail-slot)) !important;
+  top: calc(var(--hw-top, 44px) + var(--hw-page-gap-y)) !important;
+  right: var(--hw-page-gap) !important;
+  bottom: calc(var(--hub-footer-height) + var(--hw-page-gap-y)) !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: var(--hw-page-r) !important;
+  box-shadow: 0 0 0 1px var(--hw-line), 0 0 0 2px var(--hw-canvas) !important;
+  overflow: hidden !important;
+}
+
+/* ---------- 排在主区位置上的整页视图（app-body 里的普通流） ----------
+   左栏收起（--hub-rail-slot 为 0）时左边同样留缝。 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #app-body > :is(#rules-panel, #progress-panel, #xresearch-panel, #study-panel, #writing-panel):not(.session-immersive) {
+  margin: var(--hw-page-gap-y) var(--hw-page-gap) var(--hw-page-gap-y) max(0px, calc(var(--hw-page-gap) - var(--hub-rail-slot))) !important;
+  border: 0 !important;
+  border-radius: var(--hw-page-r) !important;
+  box-shadow: 0 0 0 1px var(--hw-line) !important;
+  overflow: hidden !important;
+}
+/* 规则页自带 height:100%，加了上下缝要让它按父容器拉伸，否则底边压进底栏 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #app-body > #rules-panel:not(.session-immersive) { height: auto !important; align-self: stretch; }
+
+/* ---------- 群聊、AI 网页、网页圆桌：与会话主区同位（会话栏右边 8px 起、上下右各 8px、圆角 12px） ---------- */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #app-body > #meeting-room-panel:not(.session-immersive) {
+  margin: var(--hw-page-gap-y) var(--hw-page-gap) !important;
+  border-radius: var(--hw-page-r) !important;
+  box-shadow: 0 0 0 1px var(--hw-line) !important;
+}
+/* 这两块由 JS 照着主区的位置摆，只补圆角与描边 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body :is(#web-roundtable-panel, #web-session-panel):not(.session-immersive) {
+  border-radius: var(--hw-page-r);
+  box-shadow: 0 0 0 1px var(--hw-line);
+  overflow: hidden;
+}
+
+/* ---------- 自带分栏的页面：外壳只占位、露出画布，每一栏就是一块与主页同规格的面板 ----------
+   Token：二级导航一块、内容一块（与主页「会话栏 + 主区」同一个格局）；团队：左中右三块。
+   外壳不裁切（各栏自己裁），否则各栏外侧的描边会被切掉。 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body :is(#codeagent-accounts-page, #teammates-page):not(.session-immersive) {
+  background: var(--hw-canvas) !important;
+  border-radius: 0 !important;
+  box-shadow: 0 0 0 2px var(--hw-canvas) !important;
+  overflow: visible !important;
+}
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #codeagent-accounts-page .tkp { gap: var(--hw-page-gap); }
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #teammates-page .tmx-root { gap: var(--hw-page-gap); padding: 0; overflow: visible; }
+:root[data-hw-shell]:not([data-display-mode="phone"]) body :is(
+  #codeagent-accounts-page .tkp-nav, #codeagent-accounts-page .tkp-main,
+  #teammates-page .tmx-nav, #teammates-page .tmx-chat, #teammates-page .tmx-info
+) {
+  border: 0;
+  border-radius: var(--hw-page-r);
+  box-shadow: 0 0 0 1px var(--hw-line);
+  overflow: hidden;
+}
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #codeagent-accounts-page .tkp-main { background: var(--hw-bg); }
+
+/* ---------- 助理：原来是灰底上的一整张白卡，现在白卡就是外壳本身 ---------- */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body #company-assistant-page .ca-main { margin: 0; border-radius: 0; box-shadow: none; }
+
+/* ---------- 外壳里的大卡片：圆角收到 10px，比外壳小一级 ----------
+   只点名大块卡片；弹窗、浮层、开关、胶囊、分段控件保持原样。 */
+:root[data-hw-shell]:not([data-display-mode="phone"]) body :is(
+  #company-assistant-page :is(.ca-onboarding, .ca-cbox),
+  #company-meeting-page :is(.meeting-evidence-pane, .meeting-setup-main, .meeting-setup-sources, .meeting-source),
+  #company-ppt-page .pptw-main,
+  #company-rooms-page :is(.cr-sheet, .cr-banner, .cr-count, .cr-jy, .cr-side, .cr-sched),
+  #company-forum-page .cf-sheet,
+  :is(#company-attendance-page, #company-forum-page) .of-gate-box,
+  #hub-workspace :is(.memo-input-row, .memo-item, .session-search-command),
+  #weclaw-page :is(.wcx-hero, .wcx-step, .wcx-card),
+  #community-page .cmy-emptybox,
+  #welink-blackboard-page :is(.wbb-metric, .wbb-card, .wbb-caller),
+  #profile-page .pf-card,
+  #codeagent-accounts-page :is(.tkp-nf, .tkp-card, .tkp-gain),
+  #progress-panel :is(.pg-board, .pg-col),
+  #skill-plaza-page .spz-card
+) { border-radius: var(--hw-page-inner-r); }
+
+/* ---------- 会议室：外壳比原来贴边时矮了 24px，顶栏与内容区收紧，保持一屏不出纵向滚动 ----------
+   ≤760px 高的矮屏交给 one-screen.css 自己的压缩规则，这里不插手。 */
+@media (min-height: 761px) {
+  :root[data-hw-shell]:not([data-display-mode="phone"]) body #company-rooms-page .cr-top { min-height: 50px; padding-top: 4px; padding-bottom: 8px; }
+  :root[data-hw-shell]:not([data-display-mode="phone"]) body #company-rooms-page .cr-content { padding-bottom: 20px; }
+}

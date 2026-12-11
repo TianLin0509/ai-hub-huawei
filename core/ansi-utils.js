@@ -2,10 +2,16 @@
 
 function stripAnsi(str) {
   // eslint-disable-next-line no-control-regex
+  // OSC/DCS go first: a truncated OSC must stop at the next ESC, and that ESC (e.g. the one
+  // starting a following color code) has to still be there when the OSC rules run (Issue #1040).
   return str
-    .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')   // CSI sequences (colors, cursor, scroll)
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // OSC sequences (title, hyperlinks)
-    .replace(/\x1b\][^\x07\x1b]*/g, '')        // unterminated OSC (ConPTY truncation)
+    // One left-to-right pass: a complete OSC eats its terminator, a truncated one (ConPTY)
+    // stops at the next ESC. Two passes let a later complete OSC take that ESC with it.
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, '') // OSC (title, hyperlinks), complete or truncated
+    .replace(/\x1bP[^\x07\x1b]*(?:\x07|\x1b\\)/g, '') // DCS device control strings
+    // CSI per ECMA-48: parameter bytes 0x30–0x3F, intermediate 0x20–0x2F, final 0x40–0x7E
+    // (covers ESC[>1u keyboard protocol, ESC[2 q cursor shape, ESC[15~ keys, ESC[4:3m); 8-bit C1 CSI too.
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b[()][AB012]/g, '')            // charset switches
     .replace(/\x1b[=>Nc7-9]/g, '')              // misc escape sequences
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''); // control chars (keep \n \r \t)

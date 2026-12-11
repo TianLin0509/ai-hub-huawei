@@ -72,3 +72,36 @@ test('退出清理链：前一步出错不跳过后面几步，错误逐个记�
   assert.deepEqual(ran, ['dsh', 'hosts', 'remote', 'temp']);
   assert.deepEqual(errors.map(e => e.step), ['dsh']);
 });
+
+// C4 r3（F1 绿区真机 0789a34d：正常退出 2.5 秒、没强杀，codeagentcli serve 5 秒、60 秒后都还在）：
+// 干活的 serve 脱离了 Hub 记下的进程树（启动壳把它起成独立进程后退出），按进程树结束碰不到它；
+// 以前退出时只在后台补一刀按 token 查，Hub 进程随即退出，这一刀来不及。现在退出时同步按 token 结束一遍。
+test('干活的 serve 脱离了启动壳的进程树：Hub 正常退出时同步按 token 结束它（共享 serve）', { skip: process.platform !== 'win32' }, async t => {
+  const s = setup(t);
+  const env = { ...s.env, SERVE_FAKE_MODE: 'relaunch', SERVE_FAKE_RELAUNCH_EXIT_MS: '2500' };
+  const host = hostMod.acquireHost({ command: s.command, configDir: s.dir, configDirEnv: 'CODEAGENT3_CONFIG_DIR', cwd: s.dir, env, jobQos: () => null, readyTimeoutMs: 60000 });
+  await host.ensure();
+  const [rec] = s.pids();
+  assert.ok(rec && alive(rec.pid), '脱离出来的 serve 在跑');
+  const end = Date.now() + 10000;
+  while (host.pid && Date.now() < end) await new Promise(r => setTimeout(r, 200)); // 启动壳退了，Hub 记的进程没了
+  assert.equal(host.pid, null);
+  hostMod.shutdownHosts();
+  const dead = deadWithinSync([rec.pid, rec.child], 4000);
+  assert.equal(dead, true, `脱离进程树的 serve(${rec.pid}) 应在退出清理里结束`);
+});
+
+test('干活的 serve 脱离了启动壳的进程树：临时 serve 在用时 Hub 退出，同样同步按 token 结束', { skip: process.platform !== 'win32' }, async t => {
+  const s = setup(t);
+  const env = { ...s.env, SERVE_FAKE_MODE: 'relaunch', SERVE_FAKE_RELAUNCH_EXIT_MS: '1500' };
+  let rec = null, dead = null;
+  await serve.withTempServe({ command: s.command, configDirEnv: 'CODEAGENT3_CONFIG_DIR', configDir: s.dir, cwd: s.dir, readyTimeoutMs: 60000, env }, async () => {
+    [rec] = s.pids();
+    await new Promise(r => setTimeout(r, 3000)); // 启动壳已退
+    serve.shutdownTempServes();
+    dead = deadWithinSync([rec.pid, rec.child], 4000);
+    return { ok: true };
+  });
+  serve.resetTempServeShutdownForTest();
+  assert.equal(dead, true, `脱离进程树的临时 serve(${rec && rec.pid}) 应在退出清理里结束`);
+});

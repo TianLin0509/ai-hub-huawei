@@ -175,4 +175,21 @@ function writeNativeAnswer(entry, text) {
   return { state: 'delivered', outcome: 'ready', text: body, hash };
 }
 
-module.exports = { enabled, legacyWorkflow, entryFor, instruction, read, reconcile, fillFromChat, writeNativeAnswer, signature, RECENT_TURNS };
+// 「打开回答文件」：路径只从这一轮的登记里取（交付流按读到的那份），而且必须是任务目录里的普通文件，
+// 软链、目录联结或被改到别处的路径一律不开（#1593 P0-3）。文件还没生成时报错，界面据此提示。
+function openablePath(dataDir, meetingId, entry, answer) {
+  if (!entry || !SAFE.test(String(meetingId || ''))) throw new Error('这一轮没有登记回答文件');
+  const key = answer?.state === 'draft' ? 'draft' : (['rework', 'blocked'].includes(answer?.outcome) ? answer.outcome : 'ready');
+  const file = entry[key] || entry.ready;
+  if (!file) throw new Error('这一轮没有登记回答文件');
+  let st;
+  try { st = fs.lstatSync(file); } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('回答文件还没有生成');
+    throw error;
+  }
+  if (!st.isFile() || st.isSymbolicLink()) throw new Error('回答路径不是普通文件');
+  require('./delivery-workflow').assertInside(path.join(dataDir, 'task-docs', String(meetingId)), file);
+  return file;
+}
+
+module.exports = { enabled, legacyWorkflow, entryFor, instruction, read, reconcile, fillFromChat, writeNativeAnswer, signature, openablePath, RECENT_TURNS };

@@ -124,6 +124,9 @@ function createGroupChatDispatcher(deps) {
   //   完成时比对，若已有更新的轮号 → 自己是被抢占的旧轮，给前端的 turn-complete 带 superseded。
   const meetingDispatchSeq = new Map();
   const meetingHandoffSeq = new Map();
+  // 只记交付流末阶段那次收尾交接（handoffMeetingTurn）推进的派发序号；新一轮派发会清掉它，
+  // 所以真有新一轮顶上来时，旧轮照旧算被抢占（#1603 P1-C）。
+  const meetingTerminalHandoffSeq = new Map();
   // 运行中中断（2026-07-29 maintainer）：每个 meeting 的中断代际，单调递增。
   //   用于关掉「用户在 sendToPty 还没跑完时就点了停止」的竞态窗口——此刻 activeWatchers
   //   里还没有 watcher 可以结算，如果不记代际，这一轮会在中断之后才开始等待，卡片
@@ -588,6 +591,10 @@ function createGroupChatDispatcher(deps) {
             published = true;
           } : undefined });
         publishAttempt(opts.meetingId, orch, orch.getAttempt(opts.attemptId));
+        if (!published && typeof opts.onPartial === 'function') {
+          opts.onPartial(answeredHandoffOutcome(orch, opts.turnNum, sid, result));
+          published = true;
+        }
         if (result.failure?.code === 'submission_unknown' && result.signalSource === 'claude-stream-json') {
           if (native) claudeNativeByAttempt.set(opts.attemptId, { native, epoch: dispatchEpoch });
           settleClaudeUnknownAttempt(opts.meetingId, sid, opts.attemptId, native, dispatchEpoch)
@@ -1544,6 +1551,10 @@ function createGroupChatDispatcher(deps) {
           });
           const settledAttempt = opts.attemptId ? orch.getAttempt(opts.attemptId) : null;
           if (!silent && settledAttempt) publishAttempt(meetingId, orch, settledAttempt);
+          if (!publishedPartial && typeof onPartial === 'function') {
+            publishedPartial = true;
+            try { onPartial(answeredHandoffOutcome(orch, turnNum, sid, result)); } catch (e) { warn('[group-chat] onPartial error:', e.message); }
+          }
         } catch (e) {
           // 持久化失败不能反向卡死 watcher/整轮；最终 completeTurn 仍有一次落盘机会。
           warn('[group-chat] persist settled participant failed:', e && e.message);
@@ -1823,10 +1834,20 @@ function createGroupChatDispatcher(deps) {
     return count;
   }
 
+  // 按「文件交接」结算、回答文件已补上正文的成员，落盘记的是「已完成」：往界面发的也用这个状态和正文，
+  // 免得实时卡片和整轮结果还停在「文件已交接」（#1593 P1-2）。返回给编排流程的原始结果不改。
+  function answeredHandoffOutcome(orch, turnNum, sid, result) {
+    if (!result || result.status !== 'handed_off') return result;
+    const msg = orch.state.messages.find(m => m && m.role === 'assistant' && Number(m.turnNum) === Number(turnNum)
+      && m.sid === sid && !m.supplementReply && m.completedByFile === true && m.status === 'completed');
+    return msg ? { ...result, status: 'completed', text: msg.content } : result;
+  }
+
   function handoffMeetingTurn(meetingId) {
     const key=String(meetingId || ''),seq=(meetingDispatchSeq.get(key) || 0)+1;
     meetingDispatchSeq.set(key,seq);
     meetingHandoffSeq.set(key,seq);
+    meetingTerminalHandoffSeq.set(key,seq);
     // Files can arrive while sendToPty is still awaiting acceptance. Advancing
     // the generation also hands off watchers registered after this call.
     return supersedeActiveWatchersForMeeting(meetingId,true);
@@ -2103,6 +2124,7 @@ function createGroupChatDispatcher(deps) {
     } else if (!args.silent && !serialRoom) {
       dispatchSeq = (meetingDispatchSeq.get(key) || 0) + 1;
       meetingDispatchSeq.set(key, dispatchSeq);
+      meetingTerminalHandoffSeq.delete(key);
       // 编排群总是按文件交接：任何一轮新派发都不把在干活的成员标成「被抢占」。
       const fileHandoff=(args.fileHandoff === true && (DevFile.enabled(meetingManager.getMeeting(meetingId)) || require('../../core/delivery-workflow').enabled(meetingManager.getMeeting(meetingId))))
         || OrchestrationRules.enabled(meetingManager.getMeeting(meetingId));
@@ -2928,18 +2950,22 @@ function createGroupChatDispatcher(deps) {
       //   本轮是被 supersede 的旧轮。前端据此跳过「清 currentMode」避免抹掉新轮思考态。
       const preservedCardTurn = !workflowRun && usesRoomQueue(meeting)
         && sentTargets.some(target => isNativeMember(sessionManager.getSession(target.sid)));
-      const wasSuperseded = !preservedCardTurn && _dispatchSeq != null
-        && meetingDispatchSeq.get(String(meetingId || '')) !== _dispatchSeq;
+      // 交付流末阶段交接（handoffMeetingTurn）也会推进派发序号，但那不是用户发了新一轮：不算被抢占，
+      // 否则前端会丢掉这次收尾，卡片一直停在「思考中…」（#1593 P0-2）。
+      const _latestSeq = meetingDispatchSeq.get(String(meetingId || ''));
+      const wasSuperseded = !preservedCardTurn && _dispatchSeq != null && _latestSeq !== _dispatchSeq
+        && meetingTerminalHandoffSeq.get(String(meetingId || '')) !== _latestSeq;
       // 用户中断判定：本轮任一成员被叫停即视为整轮被中断。串行工作流 / 循环引擎靠
       //   这个返回值决定「不要继续往下一步跑」——否则下一步会拿着空结果继续编排。
       const wasInterrupted = interruptedSinceStart()
         || results.some(r => r && r.status === 'interrupted');
-      emitGroupChat('groupchat-turn-complete', { meetingId, turnNum, runId, mode: 'group', results, meta, superseded: wasSuperseded, interrupted: wasInterrupted, completedAt: Date.now() });
+      const shownResults = results.map(r => r && turnRecord.byStatus?.[r.sid] === 'completed' ? answeredHandoffOutcome(orch, turnNum, r.sid, r) : r);
+      emitGroupChat('groupchat-turn-complete', { meetingId, turnNum, runId, mode: 'group', results: shownResults, meta, superseded: wasSuperseded, interrupted: wasInterrupted, completedAt: Date.now() });
       notifyGroupChatComplete({
         meetingId,
         turnNum,
         runId,
-        results,
+        results: shownResults,
         meta,
         durationMs: Date.now() - turnStartedAt,
         superseded: wasSuperseded,

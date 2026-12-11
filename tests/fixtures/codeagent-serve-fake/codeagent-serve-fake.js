@@ -46,6 +46,14 @@ for (let i = 1; i < argv.length; i += 2) {
   opts[argv[i].slice(2)] = argv[i + 1];
 }
 if (process.env.SERVE_FAKE_MODE === 'exit') process.exit(3);
+// relaunch（C4 r3，F1 真机：正常退出后 codeagentcli serve 仍在）：真正干活的进程脱离启动它的外壳——
+// 自己以同样参数再起一份（脱离父进程），启动壳等它接上后退出（外层 cmd 随之退出）；
+// Hub 记下的进程树里就没有干活的那份了，只有命令行里的 --token 认得出。
+if (process.env.SERVE_FAKE_MODE === 'relaunch' && !process.env.SERVE_FAKE_RELAUNCHED) {
+  spawn(process.execPath, [__filename, ...argv], { detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, SERVE_FAKE_RELAUNCHED: '1' } }).unref();
+  setTimeout(() => process.exit(0), Number(process.env.SERVE_FAKE_RELAUNCH_EXIT_MS || 3000));
+  return;
+}
 const cleanup = process.env.SERVE_FAKE_CLEANUP === '1';
 const child = spawn(process.execPath, cleanup ? [__filename, 'cleanup-child'] : ['-e', 'setInterval(() => {}, 1000)'], {
   stdio: cleanup ? ['ignore', 'ignore', 'ignore', 'ipc'] : 'ignore', windowsHide: true,

@@ -29,8 +29,8 @@ test('清单格式：E00–E21 各一篇、分组齐全、已发布的 postId �
       assert.equal(guides.linkFor(item), '', `${item.ep} 还没发，不该有链接`);
     }
   }
-  // 12-10 起已发的 12 篇（E00–E11）带链接，新篇先「即将上线」
-  assert.deepEqual(DATA.items.filter(item => item.status === 'published').map(item => item.ep).sort(), Array.from({ length: 12 }, (_, i) => `E${String(i).padStart(2, '0')}`));
+  // 已发布的篇目带链接，其余「即将上线」（12-11 补发新篇 postId）
+  assert.deepEqual(DATA.items.filter(item => item.status === 'published').map(item => item.ep).sort(), ["E00", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E15", "E16", "E17", "E18", "E19", "E20", "E21"]);
 });
 
 test('链接白名单：只放行清单里已发布帖子的规范详情地址；端口、跳转路径、反斜杠、空白、多余参数、别的站点一律不放行', () => {
@@ -83,7 +83,10 @@ test('功能映射：每个入口都是功能索引里真实存在的入口，�
   // 设置菜单里的弹窗都要有挂链接的位置
   for (const entry of seen.keys()) if (!entry.startsWith('#btn-') || entry === '#btn-theme') assert.ok(ui.DIALOG_HEADS[entry], `${entry} 没有登记弹窗标题行`);
   const live = guides.entryGuides();
-  assert.deepEqual([...live.keys()].sort(), ['#btn-company-meeting', '#btn-company-ppt', '#btn-company-rooms', '#btn-home', '#btn-rules']);
+  // 已发布篇目的入口都挂上「使用指南」，未发布的不挂
+  const expectLive = DATA.items.filter(item => item.status === 'published').flatMap(item => item.entries).sort();
+  assert.deepEqual([...live.keys()].sort(), expectLive);
+  assert.ok(live.size >= 4);
   assert.equal(live.get('#btn-company-ppt').ep, 'E11');
 });
 
@@ -102,8 +105,9 @@ test('弹窗渲染：标题、一句话提示、四个分组页签；已发布�
   assert.ok(html.includes('<strong>新手指引</strong>') && html.includes('第一次用？按顺序看这几篇就能上手'));
   assert.equal((html.match(/data-hg-tab="/g) || []).length, 4);
   assert.equal((html.match(/class="hg-row"/g) || []).length, DATA.items.length);
-  assert.equal((html.match(/data-hg-open="/g) || []).length, 12);
-  assert.equal((html.match(/即将上线/g) || []).length, 10);
+  const nPublished = DATA.items.filter(item => item.status === 'published').length;
+  assert.equal((html.match(/data-hg-open="/g) || []).length, nPublished);
+  assert.equal((html.match(/即将上线/g) || []).length, DATA.items.length - nPublished);
   assert.equal((html.match(/data-hg-list="[a-z]+" hidden/g) || []).length, 3, '只显示当前分组');
   const evil = ui.panelHtml([{ id: 'x', name: '<b>', hint: '', items: [{ ep: 'E99', title: '<img src=x>', learn: '"', href: '' }] }], 'x');
   assert.ok(!evil.includes('<img src=x>') && evil.includes('&lt;img src=x&gt;'));

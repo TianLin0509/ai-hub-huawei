@@ -19,9 +19,14 @@ function createHeadingSlug(value, used = new Map()) {
     .trim()
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-') || 'section';
-  const count = Number(used.get(base)) || 0;
+  // A suffixed slug can collide with a heading that literally reads "Foo 1": skip taken
+  // candidates and register the one handed out, as github-slugger does (Issue #970).
+  let count = Number(used.get(base)) || 0;
+  let slug = count === 0 ? base : base + '-' + count;
+  while (count > 0 && used.has(slug)) { count += 1; slug = base + '-' + count; }
   used.set(base, count + 1);
-  return count === 0 ? base : base + '-' + count;
+  if (slug !== base && !used.has(slug)) used.set(slug, 1);
+  return slug;
 }
 
 function extractMarkdownOutline(source, tokens = [], { includeEmpty = false } = {}) {

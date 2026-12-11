@@ -252,7 +252,8 @@ test('说明书：成员版、公开版各一份；公开版没有成员版专�
   const pub = fs.readFileSync(path.join(ROOT, 'core/help-ask/manual-public.md'), 'utf8');
   const memberFile = path.join(ROOT, 'core/help-ask/manual-member.md');
   const member = fs.existsSync(memberFile) ? fs.readFileSync(memberFile, 'utf8') : null; // 公开版里没有成员版那份
-  assert.match(pub, /^# AI HUB-H 使用说明书（公开版）/);
+  assert.match(pub, /^# AI HUB-H 使用说明书\r?\n/);   // 公开说明书标题不带版别（2026-12-11 去敏）
+  assert.doesNotMatch(pub, /按口令解锁|加密模块随包|已经解锁的电脑|申请专用扩展|成员版和公开版|成员版与公开版|成员版\/公开版|说明书（公开版）/);
   for (const text of [member, pub].filter(Boolean)) for (const h of ['## 1. 入门', '## 2. 界面地图', '### 2.4 设置菜单', '### 2.5 配置弹窗', '## 4. 常见问题', '## 5. 最近更新', '## 6. 遇到问题怎么一键反馈']) assert.ok(text.includes(h), h);
   if (member) { assert.match(member, /^# AI HUB-H 使用说明书（成员版）/); assert.match(member, /「用户群」/); }
   assert.ok(!pub.includes('「用户群」'));

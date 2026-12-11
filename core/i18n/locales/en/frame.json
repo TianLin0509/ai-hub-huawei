@@ -1461,5 +1461,14 @@
   "只写最近活动时间；休眠、已离队的名字和图标变灰": "Only the latest activity time; sleeping or departed sessions are greyed",
   "只有选中的那一行在名字下展开一句进展；悬停 0.3 秒看详情；Ctrl+点击多选；拖到目录改分类，拖到 CodeAgent 会话上挂成员。": "Only the selected row shows a progress line under its name; hover 0.3 s for details; Ctrl+click to multi-select; drag onto a folder to move it, or onto a CodeAgent session to add it as a member.",
   "2 小时": "2h",
-  "12 分": "12m"
+  "12 分": "12m",
+  "阶段文件已交付": "Stage file delivered",
+  "阶段文件已交付，正文没有取到。可点「打开回答文件」直接查看，或点「提取」重读。": "Stage file delivered, but the answer text was not picked up. Click \"Open answer file\" to view it, or \"Extract\" to read it again.",
+  "打开回答文件": "Open answer file",
+  "打开该成员本轮的回答文件": "Open this member's answer file for this turn",
+  "回答文件打不开：": "Cannot open the answer file: ",
+  "这一轮没有登记回答文件": "No answer file is registered for this turn",
+  "回答文件还没有生成": "The answer file has not been created yet",
+  "回答路径不是普通文件": "The answer path is not a regular file",
+  "交付路径被重定向": "The delivery path was redirected"
 }
