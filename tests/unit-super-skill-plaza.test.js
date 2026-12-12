@@ -12,6 +12,31 @@ const wiring = require('../core/skill-plaza/cloud-wiring');
 const { SkillPlazaService } = require('../core/skill-plaza/service');
 const corner = require('../renderer/community-skill-corner');
 
+test('新人包组件失败后不对每款重复下载，其他来源继续，下一批可以再试', async () => {
+  const { createPackInstaller } = require('../renderer/skill-catalog');
+  let attempts = 0, ready = false;
+  const install = async (item, { setupAgc }) => {
+    if (item.source !== 'cloud') return { ok: true };
+    if (!ready && setupAgc) {
+      attempts++;
+      if (attempts === 1) throw new Error('网络中断');
+      ready = true;
+    }
+    return ready ? { ok: true } : { needAgc: true };
+  };
+  const cloud = { source: 'cloud' }, local = { source: 'weclaw' };
+  const first = createPackInstaller(install);
+  assert.equal((await first(local)).ok, true);
+  await assert.rejects(first(cloud), /网络中断/);
+  assert.equal((await first(local)).ok, true);
+  assert.equal((await first(cloud)).ok, false);
+  assert.equal(attempts, 1);
+  const retry = createPackInstaller(install);
+  assert.equal((await retry(cloud)).ok, true);
+  assert.equal((await retry(cloud)).ok, true);
+  assert.equal(attempts, 2);
+});
+
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'super-plaza-'));
 
 test('6 大用户场景：精选清单优先、关键词兜底，技术来源名不当分类', () => {

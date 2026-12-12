@@ -93,6 +93,17 @@ function visitorFields(data, existing) {
     visitorFp: pick('visitorFp', v => typeof v === 'string' && !!v),
   };
 }
+function _hubToolsFields(data, existing) {
+  const selection = require('./hub-tools-mcp/selection');
+  const out = {};
+  for (const key of ['hubTools', 'hubToolsOnDemand']) {
+    const src = Array.isArray(data?.[key]) ? data[key] : (data && Object.prototype.hasOwnProperty.call(data, key) ? null : existing?.[key]);
+    const list = selection.normalize(src);
+    if (list) out[key] = list;
+  }
+  return out;
+}
+
 function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
   data = preserveTitleMetadata(data, existing);
   data = preserveActivity(hubId, data);
@@ -133,6 +144,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     ...require('./session-capabilities').claudeSessionAccountMeta(data),
     ...require('./session-capabilities').codexSessionAccountMeta(data),
     mcpProfile: data.mcpProfile || null,
+    // Hub 小工具勾选（包2 第二版）：数组原样落盘（含 []），休眠恢复、重启才不会退回「老会话全挂」。
+    // 这次没带这一项时沿用盘上已记的；老会话从没记过就不写，读回仍按 'legacy' 处理。
+    ..._hubToolsFields(data, existing),
     // 只有显式关掉 fast 才落 false；老会话没有这个字段 → null → 走"默认开"。
     // 用 `=== false` 而不是 !!data.fastMode，否则每条老记录都会变成"关"。
     fastMode: data.fastMode === false ? false : null,

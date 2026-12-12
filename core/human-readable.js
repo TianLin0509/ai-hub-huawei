@@ -104,7 +104,7 @@ const TOOL_LABELS = {
   message_assistant: '转告助理', list_tasks: '看任务单', session_evidence: '取会话证据',
 };
 // 服务名在标题里的写法：Hub 自己的助理工具不加前缀，其他 MCP 显示服务名
-const SERVER_LABELS = { hub_assistant: '' };
+const SERVER_LABELS = { hub_assistant: '', hub_tools: '' }; // hub_tools：合并的 Hub 小工具进程，工具名本身已能看出是哪样
 
 function parseToolName(name) {
   const m = String(name || '').match(/^mcp__(.+?)__(.+)$/);

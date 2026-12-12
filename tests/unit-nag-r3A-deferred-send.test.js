@@ -45,7 +45,7 @@ function fakeStorage() {
   return { map, getItem: k => (map.has(k) ? map.get(k) : null), setItem: (k, v) => map.set(k, String(v)), removeItem: k => map.delete(k) };
 }
 
-function harness({ sessions, storage } = {}) {
+function harness({ sessions, storage, mounted = () => true } = {}) {
   const document = { createElement: fakeElement };
   const host = fakeElement();
   const inputBox = fakeElement();
@@ -53,9 +53,9 @@ function harness({ sessions, storage } = {}) {
   const state = { now: 10000, restored: [], notes: [], backstage: [], fired: [], sessions: sessions || new Map([['s1', { id: 's1', status: 'running' }]]), intervals: 0 };
   const queue = createDeferredSendQueue({
     document, now: () => state.now,
-    setInterval: () => { state.intervals++; return 1; }, clearInterval: () => {},
+    setInterval: () => { state.intervals++; return 1; }, clearInterval: () => { state.intervals--; },
     getSession: id => state.sessions.get(id),
-    findInputBox: () => inputBox,
+    findInputBox: () => mounted() ? inputBox : null,
     restoreText: (id, text, why, skill) => state.restored.push(skill ? { id, text, why, skill } : { id, text, why }),
     storage: storage || null,
     notify: (message, type) => state.notes.push({ message, type }),
@@ -382,4 +382,102 @@ test('审查 r4：迟到结果整段不处理、.catch 迟到直接返回、挂�
   assert.match(src, /if \(fromQueue && deferredSendQueue\(\)\.settle\(sessionId, queueAttempt\)\) restoreDeferredText\(sessionId, override, 'failed'/);
   // 所有 settle 都带代号
   assert.doesNotMatch(src, /deferredSendQueue\(\)\.settle\(sessionId\)/);
+});
+
+test('终端命令切走十分钟，后台每两秒调度也只落一次队列，回来需手动重试', () => {
+  let visible = false, writes = 0, sent = 0;
+  const { queue, state, buttons } = harness({ mounted: () => visible,
+    storage: { setItem() { writes++; }, removeItem() {} } });
+  queue.enqueue({ sessionId: 's1', text: '/mcp', reason: 'answering', needsComposer: true,
+    fire: () => { if (!visible) return false; sent++; } });
+  for (let i = 0; i < 300; i++) { state.now += 2000; if (state.intervals) queue.tick(); }
+  assert.equal(writes, 1);
+  assert.equal(state.intervals, 0);
+  visible = true;
+  queue.attach('s1'); queue.tick();
+  assert.equal(queue.get('s1').state, 'stuck');
+  assert.equal(sent, 0);
+  buttons()[0].click();
+  assert.equal(sent, 1);
+  assert.equal(state.intervals, 1);
+  queue.settle('s1');
+  assert.equal(state.intervals, 0);
+});
+
+test('休眠跨过时限后恢复，立即就绪也不能补发过期消息；停表后仍处理删除与休眠', () => {
+  for (const why of ['closed', 'dormant']) {
+    const { queue, state } = harness();
+    let sends = 0;
+    queue.enqueue({ sessionId: 's1', text: '原文', reason: 'transient', fire: () => sends++ });
+    state.now += STUCK_MS * 3;
+    queue.tick();
+    assert.equal(sends, 0);
+    assert.equal(state.intervals, 0);
+    if (why === 'closed') state.sessions.delete('s1');
+    else state.sessions.get('s1').status = 'dormant';
+    queue.sessionChanged('s1'); queue.sessionChanged('s1');
+    assert.deepEqual(state.restored, [{ id: 's1', text: '原文', why }]);
+    assert.equal(queue.size(), 0);
+  }
+});
+
+test('就绪检测抛错不放行；同队另一条仍可发送，在途不随删除或排队时限提前退回', () => {
+  const { queue, state } = harness();
+  state.sessions.set('s2', { id: 's2', status: 'running' });
+  const sent = [];
+  queue.enqueue({ sessionId: 's1', text: '一', reason: 'answering',
+    isBlocked: () => { throw new Error('状态不可用'); }, fire: () => sent.push(1) });
+  queue.enqueue({ sessionId: 's2', text: '二', reason: 'answering', fire: () => sent.push(2) });
+  state.now += 2000; queue.tick();
+  state.sessions.delete('s2'); queue.sessionChanged('s2');
+  state.now += STUCK_MS; queue.tick();
+  assert.deepEqual(sent, [2]);
+  assert.equal(queue.get('s2').state, 'sending');
+  assert.equal(state.intervals, 1);
+  assert.deepEqual(state.restored, []);
+  queue.settle('s2');
+  assert.equal(state.intervals, 0);
+});
+
+test('在途时休眠或删除，超时后才明确拒收，原文恰好退回一次', () => {
+  for (const why of ['dormant', 'closed']) {
+    const { queue, state } = harness();
+    const msg = { sessionId: 's1', text: '原文', reason: 'answering', fire: () => true };
+    queue.enqueue(msg);
+    state.now += STUCK_MS - 1;
+    queue.tick();
+    const { attempt, state: phase } = queue.get('s1');
+    assert.equal(phase, 'sending');
+    if (why === 'closed') state.sessions.delete('s1');
+    else state.sessions.get('s1').status = 'dormant';
+    queue.sessionChanged('s1');
+    assert.deepEqual(state.restored, []);
+    state.now += 500;
+    assert.equal(queue.enqueue({ ...msg, attempt }).returned, true);
+    assert.equal(queue.enqueue({ ...msg, attempt }).code, 'stale-attempt');
+    assert.deepEqual(state.restored, [{ id: 's1', text: '原文', why }]);
+    assert.equal(state.intervals, 0);
+  }
+});
+
+test('换号保留输入框的休眠分支提前返回前也检查队列', () => {
+  const src = require('node:fs').readFileSync(require.resolve('../renderer/renderer.js'), 'utf8');
+  const branch = src.slice(src.indexOf("ipcRenderer.on('session-suspended'")).split('return;')[0];
+  assert.match(branch, /preserveCodexAccountRestart[\s\S]+_deferredSendQueue\?\.sessionChanged\(sessionId\)/);
+});
+
+test('唤醒先重建输入栏再到定时器，直接提示确认且不自动执行', () => {
+  const {queue, state} = harness();
+  let calls = 0;
+  queue.enqueue({sessionId:'s1', text:'原文', reason:'answering', fire:()=>{calls++;}});
+  state.now += STUCK_MS;
+  queue.attach('s1');
+  assert.equal(queue.get('s1').state,'stuck');
+  assert.equal(state.intervals,0);
+  queue.tick();
+  assert.equal(calls,0);
+  queue.retry('s1');
+  assert.equal(calls,1);
+  queue.attach('s1');
+  assert.equal(queue.get('s1').state,'sending');
 });

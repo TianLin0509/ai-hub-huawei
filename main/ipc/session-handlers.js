@@ -274,6 +274,20 @@ function registerSessionIpc(ipcMain, deps) {
       arg = { ...arg, opts: { ...arg.opts } };
       delete arg.opts.codeagentMemberCard;
     }
+    // Hub 小工具勾选（包2 第二版）：新建面板显式传了就记住（下次新建沿用）；快捷键、最近配置等没传的，新建时用记住的那组，
+    // 恢复已有会话由 session-manager 按会话记录沿用。程序化入口（组队、hub session new、助理）不经这里，默认都不挂。
+    try {
+      const selection = require('../../core/hub-tools-mcp/selection');
+      const dataDir = require('../../core/data-dir.js').getHubDataDir();
+      // 命令面板、快捷键只传字符串 kind（复审#4）：先规整成 { kind, opts }，同样注入记住的勾选。
+      if (typeof arg === 'string') arg = { kind: arg, opts: {} };
+      else if (arg && typeof arg === 'object' && !(arg.opts && typeof arg.opts === 'object')) arg = { ...arg, opts: {} };
+      if (arg && typeof arg === 'object' && arg.opts && typeof arg.opts === 'object') {
+        const picked = selection.normalize(arg.opts.hubTools);
+        if (picked) selection.savePick(dataDir, picked);
+        else arg = { ...arg, opts: { ...arg.opts, hubToolsRemembered: selection.loadPick(dataDir) } };
+      }
+    } catch (error) { console.warn('[hub-tools] 勾选读写失败：', error && error.message); }
     return createSession(arg);
   });
 
@@ -719,6 +733,8 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
     };
     const opts = launch ? overlayLaunchConfig(base, old) : { ...base };
+    // Hub 小工具勾选以会话当前记下的为准（包2 第二版），原地重建不退回全挂。
+    if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
     // 运行方式以会话当前值为准（serve 回落后已标成 pty，不能被旧启动参数里的 serve 带回去）。
     if (old.codeagentRunMode) opts.codeagentRunMode = old.codeagentRunMode;
     for (const key of ['resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id', 'launchConfigPending']) delete opts[key];
@@ -795,6 +811,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...require('../../core/codeagent-model-choice').routeFields(old),
     };
     const opts = { ...base, codeagentRunMode: 'pty' };
+    if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
     if (old.memberReadOnly === true) opts.memberReadOnly = true; else delete opts.memberReadOnly;
     for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
     for (const key of Object.keys(opts)) if (opts[key] === undefined) delete opts[key];
@@ -2863,6 +2880,7 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.codexProfile ? { codexProfile: old.codexProfile } : {}),
       ...(old.claudeProfile ? {claudeProfile:old.claudeProfile,claudeConfigDir:old.claudeConfigDir} : {}),
       ...(require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old) ? { mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old) } : {}), // C16 r2
+      ...(Array.isArray(old.hubTools) ? { hubTools: old.hubTools.slice() } : {}),
       ...(old.permissionMode ? { permissionMode: old.permissionMode } : {}),
       ...(old.workspaceGuard === true ? { workspaceGuard: true } : {}),
       ...(old.fastMode === false ? { fastMode: false } : {}),

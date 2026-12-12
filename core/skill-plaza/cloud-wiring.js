@@ -17,7 +17,7 @@ function wire({ dataDir, homeDir, center, env = process.env } = {}) {
       const { AgentCenterCloud, AgcInstaller } = require('./agentcenter-cloud');
       const domain = () => { try { return require('../company-domain').knownDomain(dataDir).domain || ''; } catch { return ''; } };
       const log = msg => console.log('[skill-plaza-cloud] ' + msg);
-      return { cloud: new AgentCenterCloud({ dataDir, domain, center, log }), agc: new AgcInstaller({ homeDir, domain, log }) };
+      return { cloud: new AgentCenterCloud({ dataDir, domain, center, log }), agc: new AgcInstaller({ dataDir, homeDir, domain, log }) };
     },
   };
 }

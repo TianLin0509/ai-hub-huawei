@@ -172,6 +172,9 @@
   min-width: 0;
 }
 .composer-rail-spacer { flex: 1 1 auto; }
+/* 排队操作不能被左侧工具遮住。为按钮留宽，窄栏交给现有的 composer-fit 换行。 */
+.composer-rail > .composer-queued-note.is-deferred { min-width: 155px; }
+.composer-rail > .composer-queued-note.is-deferred.is-stuck { min-width: 265px; }
 
 .composer-chip {
   display: inline-flex;

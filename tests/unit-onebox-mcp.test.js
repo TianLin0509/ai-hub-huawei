@@ -1031,7 +1031,7 @@ test('MCP stdio round trip with real-disk mcp.js materialization, JSON-RPC tools
   }
 });
 
-test('injection chain: Claude / Codex / DSH (failOnStartupError:false) mount onebox_doc alongside w3_reader cleanly', t => {
+test('injection chain: Claude / Codex / DSH (failOnStartupError:false) mount onebox_doc and w3_reader as one hub_tools process', t => {
   const { SessionManager } = require('../core/session-manager');
   const acp = require('../core/acp-profiles');
   const proxy = require('../core/company-model-proxy');
@@ -1047,19 +1047,23 @@ test('injection chain: Claude / Codex / DSH (failOnStartupError:false) mount one
   const svc = new OneboxMcpService({ domain: () => DOMAIN, logger: quiet });
   svc.bridge = { url: 'http://127.0.0.1:1/tool' };
   svc.endpointFile = path.join(root, 'endpoint.json');
-  const prior = { mcp: [{ name: 'w3_reader', acp: true, command: 'node', args: ['w3.js'], env: {} }] };
+  const prior = { mcp: [{ name: 'w3_reader', acp: true, command: process.execPath, args: ['w3.js'], env: {} }] };
   const holder = { extraMcpProvider: req => svc.sessionPlan(req, prior) };
 
   const claude = SessionManager.prototype._withExtraMcp.call(holder, 'claude', { id: 'c1' });
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(claude.mcpConfigFile, 'utf8')).mcpServers), ['w3_reader', 'onebox_doc']);
+  // w3_reader 与 onebox_doc 合成一个 hub_tools 进程（包2#1）：参数依次是合并脚本、w3 脚本、OneBox 脚本。
+  const claudeServers = JSON.parse(fs.readFileSync(claude.mcpConfigFile, 'utf8')).mcpServers;
+  assert.deepEqual(Object.keys(claudeServers), ['hub_tools']);
+  assert.deepEqual(claudeServers.hub_tools.args.slice(1).map(a => path.basename(a)), ['w3.js', 'mcp.js']);
+  assert.ok(claudeServers.hub_tools.env.HUB_ONEBOX_MCP_PASS);
 
   const codex = SessionManager.prototype._withExtraMcp.call(holder, 'codex', { id: 'x1' });
-  assert.deepEqual(codex.codexPinnedMcpEntries.map(e => e.name), ['w3_reader', 'onebox_doc']);
+  assert.deepEqual(codex.codexPinnedMcpEntries.map(e => e.name), ['hub_tools']);
 
   const dsh = SessionManager.prototype._withExtraMcp.call(holder, 'deepseek-acp', { id: 'd1' });
-  assert.deepEqual(dsh.extraAcpMcpServers.map(s => s.name), ['w3_reader', 'onebox_doc']);
+  assert.deepEqual(dsh.extraAcpMcpServers.map(s => s.name), ['hub_tools']);
 
-  // DSH TUI 启动补丁：onebox_doc 标记 failOnStartupError: false 且外层继承的 HUB_ONEBOX_MCP_PASS 被清掉
+  // DSH TUI 启动补丁：hub_tools 标记 failOnStartupError: false 且外层继承的 HUB_ONEBOX_MCP_PASS 被清掉
   const data = path.join(root, 'data');
   fs.mkdirSync(proxy.proxyDir(data), { recursive: true });
   fs.writeFileSync(proxy.endpointFile(data), JSON.stringify({ port: 18080, key: 'a'.repeat(40) }));
@@ -1078,7 +1082,7 @@ test('injection chain: Claude / Codex / DSH (failOnStartupError:false) mount one
   assert.equal(built.launch.env.HUB_ONEBOX_MCP_PASS, undefined);
   const patchFile = built.launch.args[built.launch.args.indexOf('--patch') + 1];
   const yaml = fs.readFileSync(patchFile, 'utf8').replace(/\s+/g, ' ');
-  assert.match(yaml, /"serverName": "onebox_doc", "failOnStartupError": false/);
+  assert.match(yaml, /"serverName": "hub_tools", "failOnStartupError": false/);
 });
 
 // ---------- 5. 主审 m18 返工回归：P1-1 超时/响应上限、P1-2 稀疏大 range 块级去重、4 项安全加固 ----------

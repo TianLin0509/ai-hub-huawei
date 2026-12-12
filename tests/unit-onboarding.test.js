@@ -129,10 +129,10 @@ test('题目卡上的检测结论：用真实的「有没有能用的模型」�
   assert.equal(pooled.pool, 2);
   assert.deepEqual(ui.tileState('agent', pooled), ['ok', '检测到 CodeAgent，可直接开始']);
   assert.deepEqual(ui.routePlan('agent', pooled), ['codeagent', 'login']);
-  // 审查 P2-3：办公只有 Codex 不够，要装 Claude Code；干活有 Codex 就行。
+  // 只装 Codex 时，不能把启动中心将要使用的 Claude Code / DSH 也标成已就绪。
   const codexOnly = { known: true, key: true, codex: true };
   assert.equal(ui.toolReady('office', codexOnly), false);
-  assert.equal(ui.toolReady('agent', codexOnly), true);
+  assert.equal(ui.toolReady('agent', codexOnly), false);
   assert.deepEqual(ui.tileState('office', codexOnly), ['ok', '检测到你的 API key，进去前自动装好运行组件']);
 
   // 每一种本机情况：题目卡说「可直接开始 / 登录一次」的，精简准备走的线要对得上。
@@ -147,6 +147,34 @@ test('题目卡上的检测结论：用真实的「有没有能用的模型」�
   assert.deepEqual(ui.tileState('full', { sessions: 37 }), ['ok', '检测到你用过：本机有 37 个会话']);
   assert.equal(ui.tileState('full', { sessions: 0 })[0], 'off');
   assert.equal(ui.tileState('agent', ui.contextOf({}))[0], 'run', '还没读到本机情况时先写「正在看」');
+});
+
+test('精简准备按启动中心实际会用的组件判断，办公和已配置的自有工具保留各自的限制', () => {
+  const plan = ['key', 'tool'];
+  const rows = new Map(plan.map(id => [id, { status: 'ok' }]));
+  for (const claude of [false, true]) for (const dsh of [false, true]) for (const codex of [false, true]) {
+    const ctx = { known: true, key: true, claude, dsh, codex };
+    assert.equal(ui.toolReady('office', ctx), claude);
+    assert.equal(ui.toolReady('agent', ctx), claude || dsh);
+    const kind = ui.launchKindAfterPrep(plan, rows, ctx);
+    assert.equal(ui.toolReady('agent', ctx), kind === 'claude' ? claude : dsh);
+    if (claude) assert.equal(ui.launchKindAfterPrep([...plan, 'office', 'ppt'], rows, ctx), 'claude');
+  }
+  const own = ui.contextOf({ setup: { providers: [{ id: 'codex', installed: true }] },
+    gw: { gateway: {}, providers: { codex: { backend: 'api', apiKeySet: true } } } });
+  assert.equal(ui.toolReady('agent', own), true);
+  assert.equal(ui.launchKindAfterPrep(plan, rows, own), 'codex');
+  const routed = ui.contextOf({ setup: { providers: [{ id: 'codex', installed: true }] },
+    gw: { gateway: { keySet: true }, providers: { codex: { backend: 'proxy', upstream: 'gateway' } } } });
+  assert.equal(ui.launchKindAfterPrep(plan, rows, routed), 'codex');
+  const codexCtx = provider => ui.contextOf({ setup: { providers: [{ id: 'codex', installed: true }] },
+    gw: { gateway: { keySet: true }, providers: { codex: provider } } });
+  assert.equal(ui.toolReady('agent', codexCtx({ backend: 'proxy', upstream: 'company' })), false);
+  assert.equal(ui.toolReady('agent', codexCtx({ backend: 'api', apiKeySet: true })), true);
+  assert.equal(ui.toolReady('agent', codexCtx({ backend: 'api', apiKeyNeedsInput: true })), false);
+  assert.equal(ui.toolReady('office', own), false);
+  assert.equal(ui.contextOf({ harness: { claude: { verdict: 'ok' } } }).claude, true);
+  assert.equal(ui.tileState('agent', { checkFailed: true })[0], 'warn');
 });
 
 test('精简准备的结论：全部通过才自动进入', () => {

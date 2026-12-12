@@ -317,14 +317,16 @@ test('injection chain: Claude config file, Codex pinned entry, DSH (ACP) mcpServ
   const rd = reader({});
   rd.bridge = { url: 'http://127.0.0.1:1/tool' };
   rd.endpointFile = path.join(dir, 'endpoint.json');
-  const other = { mcp: { name: 'home_bridge', command: 'x', args: [] } };
+  const other = { mcp: { name: 'other_mcp', command: 'x', args: [] } };
   const holder = { extraMcpProvider: request => rd.sessionPlan(request, other) };
   const claude = SessionManager.prototype._withExtraMcp.call(holder, 'claude', { id: 'c1' });
-  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(claude.mcpConfigFile, 'utf8')).mcpServers), ['home_bridge', 'w3_reader']);
+  // w3_reader 并进合并进程 hub_tools（包2#1）；别的提供者的条目（这里的替身 other_mcp）不属于 Hub 小工具，原样单独挂。
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(claude.mcpConfigFile, 'utf8')).mcpServers), ['other_mcp', 'hub_tools']);
   const codex = SessionManager.prototype._withExtraMcp.call(holder, 'codex', { id: 'x1' });
-  assert.deepEqual(codex.codexPinnedMcpEntries.map(e => e.name), ['home_bridge', 'w3_reader']);
+  assert.deepEqual(codex.codexPinnedMcpEntries.map(e => e.name), ['other_mcp', 'hub_tools']);
   const dsh = SessionManager.prototype._withExtraMcp.call(holder, 'deepseek-acp', { id: 'd1' });
-  assert.deepEqual(dsh.extraAcpMcpServers.map(s => s.name), ['w3_reader']);
+  assert.deepEqual(dsh.extraAcpMcpServers.map(s => s.name), ['hub_tools']);
+  assert.ok(fs.existsSync(dsh.extraAcpMcpServers[0].args[0]), 'DSH 要求 args[0] 在真实磁盘上');
   assert.ok(dsh.extraAcpMcpServers[0].env.some(e => e.name === 'HUB_W3_READER_PASS' && /^[a-f0-9]{48}$/.test(e.value)));
   const offHolder = { extraMcpProvider: () => other };
   assert.equal(SessionManager.prototype._withExtraMcp.call(offHolder, 'deepseek-acp', { id: 'd2' }).extraAcpMcpServers, undefined);

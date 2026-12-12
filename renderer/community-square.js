@@ -727,13 +727,14 @@ function createSquare({
     const failed = [];
     setBusy('pack', '正在装新人必装');
     paintSkillPane();
+    const installNext = skillCatalog.createPackInstaller(installOne);
     for (const id of plan.toInstall) {
       const it = skillItems.find(x => x.id === id);
       skillPack.current = skillTitle(it);
       paintSkillPane();
       if (it && it.use !== 'installed') {
         try {
-          const r = await installOne(it, { setupAgc: true });
+          const r = await installNext(it);
           if (r.ok) ok += 1; else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
         } catch (err) { failed.push(`${skillTitle(it)}：${(err && err.message) || '没装上'}`); }
       }

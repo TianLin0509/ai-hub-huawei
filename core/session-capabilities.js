@@ -232,6 +232,8 @@ function buildSessionResumeMeta(session, overrides = {}) {
     ...codexSessionAccountMeta(session),
     deepseekRoute: session.deepseekRoute || null,
     mcpProfile: session.mcpProfile || null,
+    // Hub 小工具勾选：恢复时照记下的挂，不退回老会话的全挂（包2 第二版）。
+    ...(Array.isArray(session.hubTools) ? { hubTools: session.hubTools.slice() } : {}),
     permissionMode: session.permissionMode || null,
     workspaceGuard: session.workspaceGuard === true ? true : null,
     codexSpeedTier: session.codexSpeedTier || null,

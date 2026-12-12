@@ -75,3 +75,68 @@ test('#1109 真没有 Node：提示写清找过哪里和下一步，不再只说
   assert.match(r.error, /nvm/);
   assert.match(r.error, /不用重启 Hub/);
 });
+
+// #2242 已找到 npm 但执行失败。末行只有日志位置，不能覆盖真正的错误原因。
+test('官方市场首次安装失败保留可行动的原因，界面不回显路径、地址或原始日志', async () => {
+  for (const [code, why] of [
+    ['ETIMEDOUT', /超时/], ['ENOTFOUND', /网络/], ['ECONNRESET', /网络/],
+    ['EACCES', /写入/], ['EPERM', /写入/], ['ENOSPC', /空间/],
+    ['E403', /权限/], ['E404', /找不到/], ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', /证书/],
+    ['EBADENGINE', /版本/], ['ENOTCACHED', /离线/],
+    ['ERR_SOCKET_TIMEOUT', /超时/], ['DEPTH_ZERO_SELF_SIGNED_CERT', /证书/],
+    ['EPROTO', /网络/], ['EINTEGRITY', /校验/],
+  ]) {
+    const inst = new cloudMod.AgcInstaller({ findNpm: () => 'npm.cmd', findAgc: () => '', env: {},
+      refreshNodeDirs: async () => {}, domain: () => 'example.com',
+      run: async () => ({ code: 1, out: '', err: 'npm warn something\nnpm error code ' + code +
+        '\nnpm error fetch https://example.com/hidden\nnpm error A complete log is at C:/private/cache/debug.log' }) });
+    const r = await inst.setup();
+    assert.equal(r.ok, false);
+    assert.match(r.error, why);
+    assert.match(r.error, new RegExp(code));
+    assert.doesNotMatch(r.error, /private|example\.com|hidden|debug\.log/);
+  }
+});
+
+test('官方市场旧版 npm、超时和未知错误只给安全摘要和下一步', async () => {
+  for (const [err, out, why] of [
+    ['npm ERR! code EAI_AGAIN', '', /网络/], ['npm warn warning', 'npm error code ENOSPC', /空间/],
+    ['超时', '', /超时/], ['unrecognized payload', 'private details', /退出码 19/],
+  ]) {
+    const inst = new cloudMod.AgcInstaller({ domain: () => 'example.com', findNpm: () => 'npm.cmd',
+      env: {}, findAgc: () => '', refreshNodeDirs: async () => {}, run: async () => ({ code: 19, out, err }) });
+    const r = await inst.setup();
+    assert.equal(r.ok, false); assert.match(r.error, why);
+    assert.match(r.error, /重试|反馈/);
+    assert.doesNotMatch(r.error, /payload|private/);
+  }
+});
+
+test('npm 没有启动时区分路径与启动失败，不能提示退出码 -1', async () => {
+  for (const [err, why] of [['命令路径包含不允许的字符', /特殊字符/], ['spawn C:/private/npm.cmd ENOENT', /ENOENT/], ['private', /无法启动/]]) {
+    const inst = new cloudMod.AgcInstaller({ domain: () => 'example.com', findNpm: () => 'npm.cmd',
+      env: {}, findAgc: () => '', refreshNodeDirs: async () => {}, run: async () => ({ code: -1, err }) });
+    const r = await inst.setup();
+    assert.equal(r.ok, false); assert.match(r.error, why); assert.doesNotMatch(r.error, /-1|private/);
+  }
+});
+
+test('技能页和社区同时首次安装只准备一次，失败后用户重试可继续', async () => {
+  let calls = 0, present = false;
+  const inst = new cloudMod.AgcInstaller({ env: {}, domain: () => 'example.com', findNpm: () => 'npm.cmd',
+    findAgc: () => present ? 'agentcenter.cmd' : '', refreshNodeDirs: async () => {},
+    run: async () => { calls++; if (calls === 1) return { code: 1, err: 'npm error code ECONNRESET' };
+      present = true; return { code: 0 }; } });
+  const both = await Promise.all([inst.setup(), inst.setup()]);
+  assert.equal(calls, 1);
+  assert.deepEqual(both.map(r => r.ok), [false, false]);
+  assert.equal((await inst.setup()).ok, true);
+  assert.equal(calls, 2);
+});
+
+test('重试时重新发现已装好的官方组件，不依赖 npm 也不重复安装', async () => {
+  let refreshed = false;
+  const inst = new cloudMod.AgcInstaller({ refreshNodeDirs: async () => { refreshed = true; },
+    findAgc: () => refreshed ? 'agentcenter.cmd' : '', findNpm: () => assert.fail('组件已就绪') });
+  assert.deepEqual(await inst.setup(), { ok: true });
+});

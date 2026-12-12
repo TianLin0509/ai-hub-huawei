@@ -74,3 +74,18 @@ test('总量上限：超了拒存并给 NATIVE_DRAFT_QUOTA，不挤掉别人的�
     store.save('a', 'x'.repeat(90), 1); // 改自己那条只算别人的占用
   } finally { store.close(); }
 });
+
+test('配额按 UTF-8 实际字节计数，另一连接增删或回滚后立即生效', () => {
+  const root = fs.mkdtempSync(path.join(dir, 'quota-shared-'));
+  const a = new drafts.NativeDraftStore(root), b = new drafts.NativeDraftStore(root);
+  try {
+    a.totalLimit = b.totalLimit = 12;
+    a.save('a', '文🙂', 0);
+    b.save('b', '文ab', 0);
+    assert.throws(() => a.save('a', '文🙂!', 1), { code: 'NATIVE_DRAFT_QUOTA' });
+    assert.equal(a.read('a').revision, 1);
+    b.delete('b');
+    assert.equal(a.save('a', '文🙂!', 1).revision, 2);
+    assert.equal(b.save('b', '🙂', 0).revision, 1);
+  } finally { b.close(); a.close(); }
+});

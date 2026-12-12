@@ -61,6 +61,19 @@ function defaultTargets(targets, item) {
   return present;
 }
 
+// 一次「装齐」只有首个官方技能可以触发组件安装。其余仍逐个检查组件是否可用，
+// 失败不再重复等下载，其他来源照常装。用户再次点击时开新的一批。
+function createPackInstaller(install) {
+  let attempted = false;
+  return async item => {
+    const setupAgc = item.source === 'cloud' && !attempted;
+    if (setupAgc) attempted = true;
+    const result = await install(item, { setupAgc });
+    if (result?.needAgc) return { ...result, ok: false, text: '官方市场组件还没装好，请稍后重试' };
+    return result;
+  };
+}
+
 /** 装一个：官方市场 → 官方命令行；内源精选 → 社区安装器；其余 → 技能广场导入（员工助手需改写的要先确认）。 */
 async function installSkill(ipc, item, { targets = null, setupAgc = false, acknowledgeRewrite = false } = {}) {
   if (!item) throw new Error('找不到这个技能，点「重新扫描」再试');
@@ -127,4 +140,4 @@ async function previewSkill(ipc, item) {
   return r.data || {};
 }
 
-module.exports = { fetchCatalog, buildItems, fetchCloudOverview, searchCloud, defaultTargets, installSkill, removeSkill, delegateSkill, previewSkill, skillTitle: title };
+module.exports = { fetchCatalog, buildItems, fetchCloudOverview, searchCloud, defaultTargets, createPackInstaller, installSkill, removeSkill, delegateSkill, previewSkill, skillTitle: title };

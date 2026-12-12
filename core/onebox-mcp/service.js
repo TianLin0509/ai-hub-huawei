@@ -108,8 +108,11 @@ class OneboxMcpService {
     writeEnabled = false,
     allowInsecureTestOrigin = false,
     testHosts = null,
+    mountWhen = null,
   } = {}) {
     this.dataDir = dataDir;
+    // 按需挂载（2026-12-10 包2#2）：main.js 传「w3 登录中心已登录」；不传＝照旧总挂。
+    this.mountWhen = typeof mountWhen === 'function' ? mountWhen : () => true;
     this.domain = typeof domain === 'function' ? domain : () => String(domain || '');
     this.writeEnabledFn = typeof writeEnabled === 'function' ? writeEnabled : () => writeEnabled === true;
     this.now = now;
@@ -224,6 +227,9 @@ class OneboxMcpService {
 
   sessionPlan(request, earlierPlan = null) {
     if (!this.bridge || !eligibleSession(request)) return earlierPlan;
+    let mountable = false;
+    try { mountable = this.mountWhen() === true; } catch { mountable = false; }
+    if (!mountable) return earlierPlan;
     // 前序提供者回 {}（无 mcp 且无 env）表示明确不挂任何 MCP，照办。
     if (earlierPlan && typeof earlierPlan === 'object' && !earlierPlan.mcp && !earlierPlan.env) return earlierPlan;
     const id = request?.opts?.id || request?.id;

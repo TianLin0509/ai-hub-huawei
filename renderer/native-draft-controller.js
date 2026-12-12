@@ -11,8 +11,18 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
   let changedBeforeRead = false;
   let desired = initialText;
   let activeSave = null;
-  const status = error => view.onStatus?.(error, { saving: saving || pending !== undefined || !current });
+  let recovering = '', retryFailed = false;
+  function status(error) {
+    const busy = !offline && !deleted && (saving || pending !== undefined || !current);
+    if (recovering && (error || !busy)) {
+      retryFailed = !!error;
+      recovering = '';
+    }
+    view.onStatus?.(error, { empty: !desired, saving: busy, reading: !current, recovering, retryFailed });
+  }
   const CONFLICT = 'NATIVE_DRAFT_CONFLICT';
+  const normalizeError = error => error?.code !== CONFLICT && require('./draft-status-note').isDraftConflict(error)
+    ? conflictError(error.message) : error;
   const conflictError = message => Object.assign(new Error(message), { code: CONFLICT });
   // 冲突（别的窗口改过）不自动重试，免得覆盖别处的稿；其余失败（磁盘忙、库打不开等）下次输入时清掉重试，成功后提示自动收起。
   const retryable = error => !!error && error.code !== CONFLICT;
@@ -25,8 +35,11 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
       await Promise.resolve();
       try {
         while (!failure && !offline && pending !== undefined) {
-          const text = pending; pending = undefined; status(null);
-          const response = await invoke('native-draft:save', { sessionId, text, revision: current.revision });
+          const text = pending; pending = undefined;
+          // 保存期间可能收到两次相同的 input / blur。等上一笔成功后再去重。
+          if (text === current.text) continue;
+          status(null);
+          const response = await invoke('native-draft:save', { sessionId, text, revision: current.revision, revisionOnly: true });
           if (!response?.ok && response?.code === 'session-offline') {
             if (pending === undefined) pending = text;
             offline = true;
@@ -34,21 +47,20 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
           }
           if (!response?.ok && response?.code === 'session-deleted') { deleted = true; pending = undefined; break; }
           if (!response?.ok) throw Object.assign(new Error(response?.error || '草稿未能保存'), { code: response?.code || null });
-          current = response.record;
+          current = { revision: response.record.revision, text };
         }
-      } catch (error) { failure = error; }
+      } catch (error) { failure = normalizeError(error); }
       finally { saving = false; status(failure); }
     })();
     return activeSave;
   }
-  // adoptLatest：用户清空了输入框（发送或手动删光），不再和别处的稿比对，接上最新版本号把空稿存下，解除冲突。
-  const load = async ({ adoptLatest = false } = {}) => {
+  const load = async () => {
     try {
       const response = await invoke('native-draft:read', { sessionId });
       if (!response?.ok && response?.code === 'session-deleted') { deleted = true; pending = undefined; status(null); return; }
       if (!response?.ok) throw Object.assign(new Error(response?.error || '草稿未能读取'), { code: response?.code || null });
       current = response.record;
-      if (adoptLatest) { /* 以本框（空）为准 */ } else if (changedBeforeRead) {
+      if (changedBeforeRead) {
         if (current.text && current.text !== initialText && current.text !== pending) {
           throw conflictError('读取到了另一份已保存草稿；本框新输入尚未保存，请先复制保存后重新打开');
         }
@@ -57,40 +69,62 @@ function createNativeDraftController({ sessionId, invoke, initialText = '', onRe
         desired = current.text;
         view.onRestore?.(current.text);
       } else if (initialText) pending = initialText; // one-time import from the old browser draft
+      initialText = ''; // 导入结束，释放旧稿引用。
       await pump(); status(failure);
-    } catch (error) { failure = error; status(error); }
+    } catch (error) { failure = normalizeError(error); status(failure); }
   };
+  function retry(manual = true) {
+    if (!failure) return;
+    if (failure.code === CONFLICT) {
+      // 只在用户点取回且本框已空时重读。读取期间若又输入，仍走首次读取的冲突判断。
+      if (desired) return;
+      current = null;
+      initialText = '';
+      changedBeforeRead = false;
+      pending = undefined;
+    }
+    retryFailed = false;
+    if (manual) recovering = failure.code === CONFLICT ? 'restore' : current ? 'save' : 'read';
+    failure = null;
+    if (!current) ready = load();
+    else { pending = desired; void pump(); }
+    status(failure);
+  }
   let ready = load();
   return {
     get ready() { return ready; },
     async flush() {
       await ready;
-      while (!failure && !offline && !deleted && (saving || pending !== undefined)) await pump();
-      if (failure) throw failure;
+      while (!failure && !offline && !deleted && (saving || pending !== undefined)) {
+        if (!current) await ready;
+        else await pump();
+      }
+      // 空框与另一窗口冲突时本地没有待存文字，允许关闭，保留磁盘原稿。
+      if (failure && !(failure.code === CONFLICT && !desired)) throw failure;
     },
     change(text) {
       if (typeof text !== 'string') throw new TypeError('Draft must be text');
       if (deleted) return;
       if (!saving && pending === undefined && !failure && current?.text === text) return;
+      // 失焦、重绘也会报同一份内容。失败后仅在真正编辑或点重试时再访问磁盘。
+      if ((failure || !current) && text === desired) return;
+      // 总量已满时继续追加只会反复撞同一上限。缩短、清空或点重试时再存。
+      const quotaBlocked = failure?.code === 'NATIVE_DRAFT_QUOTA' && text && text.length >= desired.length;
+      if (failure?.code === CONFLICT) retryFailed = false;
       desired = text;
       if (!current) changedBeforeRead = true;
       pending = text; offline = false;
-      if (retryable(failure)) {
-        failure = null;
-        // 连读都没成功：重新读一次（读完会把这次输入存下）；读过了就直接重存。
-        if (!current) { ready = load(); status(null); return; }
-      } else if (failure && text === '') {
-        // 冲突后用户清空了输入框：没有要保护的字了，重新读最新版本并存空稿，提示收起，后续照常自动存。
-        failure = null; current = null;
-        ready = load({ adoptLatest: true }); status(null); return;
-      }
+      if (quotaBlocked) return;
+      if (retryable(failure)) { retry(false); return; }
       void pump(); status(failure);
     },
+    retry,
+    refreshNote() { if (failure || recovering) status(failure); },
     attach(nextView) {
       view = nextView;
       const wasOffline = offline;
       offline = false;
-      if (current && !failure) view.onRestore?.(desired);
+      if (current || changedBeforeRead || desired) view.onRestore?.(desired);
       if (wasOffline) void pump();
       status(failure);
     },

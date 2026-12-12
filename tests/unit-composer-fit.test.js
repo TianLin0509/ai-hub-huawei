@@ -102,7 +102,10 @@ test('挂载：尺寸、文字、显隐、停止键出现时下一帧检查；�
   assert.equal(composer.dataset.fit, '1');
   assert.deepEqual(observed.map(o => o[0]), ['resize', 'resize', 'mutation']);
   assert.deepEqual(observed[2][2].attributeFilter, ['hidden', 'class']);
-  window.__mutate();
+  window.__mutate([{ attributeName: 'hidden', target: { hidden: true, matches: () => false } }]);
+  assert.ok(composer._composerFitBasis);
+  window.__mutate([{ attributeName: 'hidden', target: { hidden: true, matches: () => true } }]);
+  assert.equal(composer._composerFitBasis, undefined);
   assert.equal(frames.length, 1, '变化后排下一帧');
   fit.dispose();
   assert.equal(disconnected, 2);

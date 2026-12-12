@@ -338,13 +338,71 @@ function npmInstallArgs(domain) {
     `--@aimarket:registry=https://cmc.centralrepo.rnd.${d}/artifactory/api/npm/product_npm/`];
 }
 
+// npm 的末行通常只是日志位置。只取已知错误码，避免把用户目录、源地址或原始输出贴到界面。
+function npmFailure({ err, out }) {
+  const text = [err, out].filter(Boolean).join('\n').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  const reason = text.match(/^\s*npm\s+(?:ERR!|error)\s+code\s+([A-Z0-9_]+)\b/im)?.[1].toUpperCase();
+  return { text, reason };
+}
+
+// 只处理 npm 报告的安装文件写操作。启动程序、读取配置、下载、证书或缓存故障换安装位置没有用。
+function installWriteDenied(result) {
+  const { text, reason } = npmFailure(result);
+  if (reason !== 'EPERM' && reason !== 'EACCES') return false;
+  if (!/^\s*npm\s+(?:ERR!|error)\s+syscall\s+(?:mkdir|rename|unlink|rmdir|symlink|copyfile)\b/im.test(text)) return false;
+  // 日志末行本来就含 npm-cache/_logs。只看实际报错的源和目标位置。
+  const targets = text.split(/\r?\n/).filter(line => /^\s*npm\s+(?:ERR!|error)\s+(?:path|dest)\s+/i.test(line));
+  return !targets.some(line => /(?:[\\/\s])(?:\.npmrc|_cacache|npm-cache)(?:[\\/\s]|$)/i.test(line));
+}
+function setupError(result) {
+  const { err, code } = result;
+  const { text, reason } = npmFailure(result);
+  let message;
+  switch (reason) {
+    case 'ETIMEDOUT': case 'ESOCKETTIMEDOUT': case 'FETCH_TIMEOUT': case 'ERR_SOCKET_TIMEOUT':
+      message = '下载超时，请检查公司网络后重试'; break;
+    case 'ENOTFOUND': case 'EAI_AGAIN': case 'ECONNREFUSED': case 'ECONNRESET': case 'ENETUNREACH':
+      message = '连不上组件源，请检查公司网络后重试'; break;
+    case 'UNABLE_TO_VERIFY_LEAF_SIGNATURE': case 'SELF_SIGNED_CERT_IN_CHAIN': case 'DEPTH_ZERO_SELF_SIGNED_CERT':
+    case 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY': case 'CERT_HAS_EXPIRED':
+      message = '组件源证书校验失败，请联系技术支持确认证书后重试'; break;
+    case 'E401': case 'E403':
+      message = '组件源拒绝访问，请确认下载权限后重试'; break;
+    case 'E404':
+      message = '组件源找不到安装包，请反馈此错误码'; break;
+    case 'EPERM': case 'EACCES': case 'EBUSY':
+      message = '无法写入安装文件，请确认目录可写、文件未被占用后重试'; break;
+    case 'ENOSPC':
+      message = '磁盘空间不足，请腾出空间后重试'; break;
+    case 'ENOTCACHED':
+      message = '离线缓存里没有安装包，请检查 npm 离线设置后重试'; break;
+    case 'EBADENGINE':
+      message = 'Node.js 或 npm 版本不兼容，请更新到受支持的版本后重试'; break;
+    case 'EPROTO':
+      message = '连接组件源时通信失败，请检查公司网络后重试'; break;
+    case 'EINTEGRITY':
+      message = '安装包校验失败，请重试，仍失败请反馈此错误码'; break;
+    default:
+      if (err === '超时') return '官方市场组件安装超时，请检查公司网络后重试';
+      if (err === '命令路径包含不允许的字符') return 'npm 路径含不支持的字符，请在不含特殊字符的目录安装 Node.js 后重试';
+      if (code === -1 && /\bENOENT\b/i.test(text)) return '找不到 npm 或系统命令行程序（ENOENT），请检查 Node.js 安装和系统路径后重试';
+      if (code === -1) return '无法启动 npm，请确认 Node.js 能正常运行后重试';
+      return '官方市场组件没装上（npm 退出码 ' + (Number.isInteger(code) ? code : '未知') + '），请重试，仍失败请反馈此提示';
+  }
+  return '官方市场组件没装上（' + reason + '），' + message;
+}
+
 class AgcInstaller {
   constructor(o = {}) {
     this.homeDir = o.homeDir;
     this.domainFn = o.domain || (() => '');
     this.env = o.env || process.env;
     this.run = o.run || runCmd;
-    this.find = o.findAgc || (() => findAgc({ env: this.env }));
+    // 已有命令继续用。只有本组件安装成功的用户目录可复用，npm 失败遗留的命令不能当成装好了。
+    this.userPrefix = o.dataDir && path.isAbsolute(o.dataDir) ? path.join(o.dataDir, 'tools', 'agentcenter') : '';
+    this.readyFile = this.userPrefix && path.join(this.userPrefix, '.hub-ready');
+    const globalAgc = o.findAgc || (() => findAgc({ env: this.env }));
+    this.find = () => this.userCommand() || globalAgc();
     this.findNpm = o.findNpm || (() => findNpm({ env: this.env }));
     this.nodeDir = o.nodeDir || (() => firstNodeDir(this.env));
     // 刷新注册表里最新的 PATH（隐藏窗口，2 分钟内复用）：Node 刚装完、Hub 没重启也能找到。
@@ -354,14 +412,49 @@ class AgcInstaller {
   }
   present() { return !!this.find(); }
 
-  /** 装官方命令行。返回 { ok, error }。 */
-  async setup() {
+  userCommand(installing = false) {
+    if (!this.userPrefix) return '';
+    try {
+      if (!installing && (!this.fs.existsSync(this.readyFile) || this.fs.readFileSync(this.readyFile, 'utf8') !== 'ready')) return '';
+      const bin = process.platform === 'win32' ? this.userPrefix : path.join(this.userPrefix, 'bin');
+      return findExe(['agentcenter', 'agc'], { env: {}, extraDirs: [bin] });
+    } catch { return ''; }
+  }
+
+  async installForUser(npm, args, env, timeoutMs) {
+    // npm 的 prefix 仅对这次子进程生效，不改全局 npm 配置、PATH 或下载源。目录可带空格，不拼进命令行。
+    const local = { ...env };
+    for (const key of Object.keys(local)) if (key.toLowerCase() === 'npm_config_prefix') delete local[key];
+    local.NPM_CONFIG_PREFIX = this.userPrefix;
+    this.fs.mkdirSync(this.userPrefix, { recursive: true });
+    this.fs.writeFileSync(this.readyFile, 'pending');
+    const result = await this.run(npm, args, { env: local, timeoutMs });
+    if (result.code === 0 && this.userCommand(true)) this.fs.writeFileSync(this.readyFile, 'ready');
+    return result;
+  }
+
+  // 技能广场和社区可同时安装不同技能。只共享组件准备，后续每个技能照常各自安装。
+  setup() {
+    if (!this.preparing) this.preparing = this.prepareComponent().finally(() => { this.preparing = null; });
+    return this.preparing;
+  }
+
+  async prepareComponent() {
     await this.refreshNodeDirs();
+    if (this.find()) return { ok: true };
     const npm = this.findNpm();
     if (!npm) return { ok: false, error: NO_NODE_MSG };
     let args; try { args = npmInstallArgs(this.domainFn()); } catch (e) { return { ok: false, error: e.message }; }
-    const r = await this.run(npm, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: NPM_TIMEOUT_MS });
-    if (r.code !== 0) return { ok: false, error: '官方市场组件没装上：' + (shortReason(r.err || r.out) || `npm 退出码 ${r.code}`) };
+    const env = { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' };
+    const start = Date.now();
+    let r = await this.run(npm, args, { env, timeoutMs: NPM_TIMEOUT_MS });
+    const remaining = NPM_TIMEOUT_MS - (Date.now() - start);
+    if (r.code > 0 && remaining > 0 && this.userPrefix && !/[\r\n"\x60$;&|<>%!?^]/.test(this.userPrefix) && installWriteDenied(r)) {
+      this.log('官方市场组件写入受限，改用当前用户的 Hub 目录');
+      try { r = await this.installForUser(npm, args, env, remaining); }
+      catch { return { ok: false, error: setupError(r) }; }
+    }
+    if (r.code !== 0) return { ok: false, error: setupError(r) };
     if (!this.find()) return { ok: false, error: '官方市场组件装好了，但还没找到 agentcenter 命令，请重启 Hub 后再试' };
     this.log('官方市场组件安装完成');
     return { ok: true };

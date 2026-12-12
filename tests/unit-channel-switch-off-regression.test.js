@@ -19,6 +19,13 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
+// 基线随有意的默认行为变更更新（只改期望值，不放宽比较）：
+//   2026-12-12 327 包2（按需降开销，99a353256「Claude launches without an MCP profile fall back to none, not full」）——
+//   Claude 原生会话（新建、resumeCCSessionId 恢复、claude-resume、带 effort/model/权限的新建，共 5 例）没传档位时
+//   默认不挂 Hub 的 MCP：--mcp-config 由 claude-mcp-full-none.json 改为 claude-mcp-none-none.json，且带 --strict-mcp-config
+//   （claude-mcp-profile 对非 full 档一律加 strict，只认这份文件；与它 2026-08-29 定的默认档 none 对齐，用户在新建面板
+//   选了档位的仍按所选档位）；Hub 会话工具改为新建面板勾选后挂载。
+//   CodeAgent（codeagent 例）仍是 full，群聊成员（meetingId）仍按 full，不在此列。
 const BASELINE = path.join(__dirname, 'fixtures', 'channel-switch-off-baseline.json');
 const CAPTURE = path.join(__dirname, 'fixtures', 'channel-switch-off-capture.js');
 
@@ -33,13 +40,64 @@ function capture() {
   return snapshot;
 }
 
-test('spawn snapshot equals the pre-wiring baseline (command, args, cwd, env, onData listeners, PTY writes)', () => {
+// 只比对 Hub 注入的环境（2026-12-12 C22）：采集脚本已只记相对启动前基础环境新增 / 改写的键，但有三处值取决于
+// 「这台机器」而不是 Hub 的接线行为，换台机器就和基线对不上（黄区、绿区同一提交都挂过）。比较前两边按同一规则规整，
+// 只动这三处，其余（命令、参数、工作目录、其他注入的键和值、PATH 其余各段及顺序和空段、onData 监听数、PTY 写入）逐项比：
+//   1. CLAUDE_CODE_GIT_BASH_PATH：本机找到 Git Bash 才设（registry.applySessionPath → git-bash.locateGitBash）。
+//      采集脚本已把找到的路径换成 <GITBASH>；只在值正是 <GITBASH> 时去掉，空串等异常值照样进比较。
+//   2. PATH 里的 Windows 目录：SystemRoot 各机器大小写不同（原生 PowerShell 下常是 C:\WINDOWS），统一写成 <WINDIR>。
+//   3. Codex 家族（codex、deepseek）的探测目录：ensureCodexOnSessionPath 找到 PATH 外的 Codex 时，在 PATH 最前面插
+//      一段它的安装目录（%APPDATA%\npm、官方安装目录……），有没有、是哪段随机器变。只在这两个用例里、只去掉紧挨在
+//      <BASE> 前的那一段沙箱外目录；别的用例和别的位置一段都不丢（插到 <BASE> 后面、多插一段都会红）。
+const GIT_BASH_KEY = 'CLAUDE_CODE_GIT_BASH_PATH';
+const WINDIR_RE = /^[A-Za-z]:\\Windows(?=\\|$)/i;
+const CODEX_PROBE_KINDS = new Set(['codex', 'deepseek']);
+const isProbedInstallDir = seg => /^(?:[A-Za-z]:\\|<USERHOME>\\)/.test(seg);
+function normalizePath(kind, value) {
+  const segs = String(value).split(';').map(seg => seg.replace(WINDIR_RE, '<WINDIR>'));
+  if (CODEX_PROBE_KINDS.has(kind) && segs.length >= 2 && segs[1] === '<BASE>' && isProbedInstallDir(segs[0])) segs.shift();
+  return segs.join(';');
+}
+function hubInjectedOnly(caseRec) {
+  const c = JSON.parse(JSON.stringify(caseRec));
+  for (const rec of c.spawns || []) {
+    const env = {};
+    for (const [k, v] of Object.entries(rec.env || {})) {
+      if (k === GIT_BASH_KEY && v === '<GITBASH>') continue;
+      env[k] = k.toUpperCase() === 'PATH' && typeof v === 'string' ? normalizePath(c.kind, v) : v;
+    }
+    rec.envKeys = (rec.envKeys || []).filter(k => k !== GIT_BASH_KEY || k in env);
+    rec.env = env;
+  }
+  return c;
+}
+
+test('spawn snapshot equals the pre-wiring baseline (command, args, cwd, Hub-injected env, onData listeners, PTY writes)', () => {
   const baseline = JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
   const current = capture();
   assert.equal(current.length, baseline.length);
   for (let i = 0; i < baseline.length; i++) {
-    assert.deepEqual(current[i], baseline[i], `case ${i + 1} (${baseline[i].kind} ${baseline[i].opts.join(',')})`);
+    assert.deepEqual(hubInjectedOnly(current[i]), hubInjectedOnly(baseline[i]), `case ${i + 1} (${baseline[i].kind} ${baseline[i].opts.join(',')})`);
   }
+});
+
+test('machine-probe normalisation: only Git Bash placeholder, WINDIR case and the one Codex probe dir before <BASE>', () => {
+  const ps = 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0';
+  const norm = (kind, PATH, extra = {}) => hubInjectedOnly({ kind, spawns: [{ envKeys: Object.keys({ ...extra, PATH }).sort(), env: { ...extra, PATH } }] }).spawns[0];
+  // Git Bash：占位值去掉；空串等异常值保留（照样和基线比）。
+  assert.deepEqual(norm('claude', '<BASE>', { CLAUDE_CODE_GIT_BASH_PATH: '<GITBASH>' }), { envKeys: ['PATH'], env: { PATH: '<BASE>' } });
+  assert.deepEqual(norm('claude', '<BASE>', { CLAUDE_CODE_GIT_BASH_PATH: '' }).envKeys, ['CLAUDE_CODE_GIT_BASH_PATH', 'PATH']);
+  // Windows 目录大小写统一；空段保留。
+  assert.equal(norm('powershell', `<BASE>;${ps}`).env.PATH, '<BASE>;<WINDIR>\\System32\\WindowsPowerShell\\v1.0');
+  assert.equal(norm('powershell', `;;<BASE>;${ps};`).env.PATH, ';;<BASE>;<WINDIR>\\System32\\WindowsPowerShell\\v1.0;');
+  // Codex 家族：只去掉 <BASE> 前紧挨的那一段沙箱外目录。
+  assert.equal(norm('codex', `<USERHOME>\\AppData\\Roaming\\npm;<BASE>;${ps}`).env.PATH, '<BASE>;<WINDIR>\\System32\\WindowsPowerShell\\v1.0');
+  assert.equal(norm('deepseek', `D:\\nodejs;<BASE>;${ps}`).env.PATH, '<BASE>;<WINDIR>\\System32\\WindowsPowerShell\\v1.0');
+  assert.equal(norm('codex', `<BASE>;<USERHOME>\\AppData\\Roaming\\npm;${ps}`).env.PATH, '<BASE>;<USERHOME>\\AppData\\Roaming\\npm;<WINDIR>\\System32\\WindowsPowerShell\\v1.0', 'append 不去');
+  assert.equal(norm('codex', `C:\\Leak;D:\\nodejs;<BASE>`).env.PATH, 'C:\\Leak;D:\\nodejs;<BASE>', '两段不去');
+  assert.equal(norm('codex', `<TMP>\\data\\tools\\codex;<BASE>`).env.PATH, '<TMP>\\data\\tools\\codex;<BASE>', '沙箱内目录不去');
+  // 其他用例一段不丢。
+  assert.equal(norm('claude', `<USERHOME>\\AppData\\Roaming\\npm;<BASE>;undefined`).env.PATH, '<USERHOME>\\AppData\\Roaming\\npm;<BASE>;undefined');
 });
 
 test('runtime: no controller, no channel fields, main process never answers terminal queries', () => {

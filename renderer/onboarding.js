@@ -7,7 +7,8 @@
 // 点下去立刻有变化，进行中显示已用时间或下载进度，每一步都有终态，出错就地给「重试」，任何时候都能「先进入 Hub」。
 
 const ROUTE_NAME = Object.freeze({ agent: '写代码、干活', office: '办公' });
-const ROW_LABEL = Object.freeze({ codeagent: 'CodeAgent', login: '公司账号', key: '模型', tool: '运行组件', office: '办公功能', ppt: 'PPT 组件' });
+const ROW_LABEL = Object.freeze({ check: '本机检查', codeagent: 'CodeAgent', login: '公司账号', key: '模型', tool: '运行组件', office: '办公功能', ppt: 'PPT 组件' });
+const { CHOICES, preferredOrder, installedShells } = require('./launch-free-shell-hint');
 // 第一次配 key 时三种会话一起切到 API 网关（与主页「先连上 AI」、账号页一致）。
 const GATEWAY_KINDS = Object.freeze(['claude', 'codex', 'deepseek-acp']);
 const OFFICE_FEATURES = Object.freeze(['assistant', 'attendance']);
@@ -31,11 +32,16 @@ function contextOf({ setup = null, pool = null, gw = null, tools = null, harness
   const model = typeof computeSteps === 'function' ? computeSteps({ providers, personal, gateway, isCompany }).steps[1] : null;
   const own = require('../core/onboarding').ownSources({ gw, pool });
   const cli = has('codeagent');
+  const installed = installedShells(setup, tools, harness);
+  const codexSource = gw?.providers?.codex;
   return {
     known: !!setup, cli, login: !!personal && personal.state === 'ready', key: !!(gateway && gateway.keySet),
     // 号池的号要靠 CodeAgent 跑，没装 CodeAgent 不算；命名源、工具自有 API 靠 Claude Code / Codex 跑，由「运行组件」一项补齐。
     pool: cli ? own.pool : 0, own: own.sources > 0 || own.toolApi.length > 0,
-    claude: has('claude') || !!(tools && tools.installed && tools.installed.claude), codex: has('codex'), dsh: !!(tools && tools.installed && tools.installed.dsh) || !!(harness && harness.dsh && ['ok', 'unavailable'].includes(harness.dsh.verdict)), ready: !!model && model.status === 'ok', via: (model && model.chosen && model.chosen.via) || '',
+    ...installed, codex: has('codex'),
+    configuredCodex: (codexSource?.backend === 'api' && !codexSource.apiKeyNeedsInput && own.toolApi.includes('codex')) ||
+      (!!gateway?.keySet && gateway.enabled !== false && codexSource?.backend === 'proxy' && codexSource.upstream === 'gateway'),
+    ready: !!model && model.status === 'ok', via: (model && model.chosen && model.chosen.via) || '',
     claim: !!claim, sessions: Math.max(0, Number(sessions) || 0),
   };
 }
@@ -49,13 +55,20 @@ function lineOf(ctx) {
   if (c.cli && !c.useFree) return 'agent';
   return 'key';
 }
-// 这条路线要的运行组件：办公功能（助理、会议、PPT 等）都跑在 Claude Code 上，只有 Codex 不够（审查 P2-3）。
-const toolReady = (route, c) => !!(c && (c.claude || (route !== 'office' && c.codex)));
+// 就绪判断和实际打开的组件用同一个顺序。办公需要 Claude Code，用户自己的 Codex API 仍走 Codex。
+function preparedTool(route, c) {
+  if (!c) return '';
+  if (route === 'office') return c.claude ? 'claude' : '';
+  if (c.configuredCodex && c.codex && (!c.key || (!c.dsh && !c.claude))) return 'codex';
+  return preferredOrder().find(id => c[id]) || '';
+}
+const toolReady = (route, c) => !!preparedTool(route, c);
 
 // 三张卡底部那一行：这台电脑现在能不能直接开始。返回 [圆点状态, 文字]。
 function tileState(route, ctx) {
   const c = ctx || {};
   if (route === 'full') return c.sessions > 0 ? ['ok', `检测到你用过：本机有 ${c.sessions} 个会话`] : ['off', '所有入口一次摊开，适合想自己逛的人'];
+  if (needsRecheck(route, c)) return ['warn', '本机检查没完成，点进来可以重新检查'];
   if (!c.known) return ['run', '正在看这台电脑上有什么…'];
   if (lineOf(c) === 'agent') {
     if (c.login || c.pool > 0) return ['ok', route === 'agent' ? '检测到 CodeAgent，可直接开始' : '用你的 CodeAgent 账号，可直接开始'];
@@ -73,6 +86,9 @@ function tileState(route, ctx) {
 function routePlan(route, ctx) {
   const model = lineOf(ctx) === 'agent' ? ['codeagent', 'login'] : ['key', 'tool'];
   return route === 'office' ? [...model, 'office', 'ppt'] : model;
+}
+function needsRecheck(route, c) {
+  return !!c.checkFailed || (c.shellUnknown && lineOf(c) === 'key' && !toolReady(route, c));
 }
 // 进度里算几项：PPT 组件只是告诉一声「第一次做 PPT 时再准备」，不算一项（审查 P2-5）。
 const countedOf = plan => plan.filter(id => id !== 'ppt');
@@ -172,12 +188,11 @@ function launchKindAfterPrep(plan, rows, ctx) {
   if (!Array.isArray(plan) || !plan.includes('key')) return '';
   const st = id => (rows && rows.get && rows.get(id) && rows.get(id).status) || '';
   if (st('key') !== 'ok') return '';
-  const ready = { dsh: !!(ctx && ctx.dsh), claude: st('tool') === 'ok' && !!(ctx && ctx.claude) };
-  const KIND = { dsh: 'deepseek-acp', claude: 'claude' };
-  const order = require('./launch-free-shell-hint').preferredOrder();
-  const hit = order.find(id => ready[id]);
+  const hit = st('tool') === 'ok' ? preparedTool(plan.includes('office') ? 'office' : 'agent', ctx)
+    : ctx?.dsh ? 'dsh' : '';
+  if (hit === 'codex') return 'codex';
   // 两个都没装好：落到推荐的那个，启动中心就地给它的一键安装（renderer/launch-free-shell-hint.js），不落到 CodeAgent。
-  return KIND[hit || order[0]];
+  return CHOICES[hit || preferredOrder()[0]].kind;
 }
 // 记默认类型：hub:lastSessionKind 也是启动中心权限的「老用户」信号（renderer/launch-last-permission.js），
 // 写之前先做一次权限迁移，全新用户仍按新用户（最保守的权限、要确认风险），不被误判成老用户（审查 P1-2）。已选过类型的不覆盖。
@@ -191,7 +206,12 @@ function rememberLaunchKind(ls, kind) {
 function parallelRows(plan) { return plan.includes('tool') && plan.indexOf('tool') > 0 ? ['tool'] : []; }
 
 function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessions, prepMode }) {
-  const timed = (p, ms) => Promise.race([Promise.resolve(p).catch(() => null), new Promise(resolve => setTimeout(() => resolve(null), ms))]);
+  const timed = (p, ms) => {
+    let timer;
+    return Promise.race([Promise.resolve(p).catch(() => null), new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); })])
+      .finally(() => clearTimeout(timer));
+  };
+  let detecting = null;
   let ctx = contextOf({ claim, sessions });
   let root = null, finish = null, picked = null, closed = false, ticker = null, enterTimer = null, listening = false;
   // 第几轮精简准备：「换个选择」、关闭都会换一轮；上一轮还在后台跑完的领取、安装只把结果留在主进程，不再改这一轮的界面（审查 P2-2）。
@@ -213,7 +233,15 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     root.addEventListener('click', onClick);
     doc.body.append(root);
   }
-  async function detect() {
+  // 欢迎页还在检查就选了一条路线时，复用同一次检查，避免迟到的结果覆盖新状态。
+  function detect() {
+    if (!detecting) detecting = scan().finally(() => {
+      detecting = null;
+      if (root && !route && !closed) drawQuestion();
+    });
+    return detecting;
+  }
+  async function scan() {
     const [setup, pool, gw, tools, harness] = await Promise.all([
       timed(ipcRenderer.invoke('community:setup'), 8000),
       timed(ipcRenderer.invoke('codeagent-pool:list'), 8000),
@@ -222,7 +250,20 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       timed(ipcRenderer.invoke('harness:peek-all'), 3000),
     ]);
     ctx = { ...contextOf({ setup, pool, gw, tools, harness, isCompany, computeSteps, claim, sessions }), useFree: ctx.useFree };
+    // 没读到和确定没有分开处理。已经能用账号时，不让无关的组件检查挡住它。
+    const missing = result => !result || result.ok === false;
+    const agentReady = ctx.cli && (ctx.login || ctx.pool > 0);
+    ctx.checkFailed = !agentReady && (missing(setup) || !Array.isArray(setup.providers)
+      || (ctx.cli && missing(pool)) || (isCompany && (missing(gw) || !gw.gateway)));
+    ctx.shellUnknown = missing(tools);
+    // 冷启动时定位中心的缓存还没填好。选定路线后只补查真正缺的组件。
+    ctx.unchecked = ['claude', 'dsh'].filter(id => !ctx[id] && !harness?.[id]?.verdict);
     return ctx;
+  }
+
+  function pendingShells() {
+    if (lineOf(ctx) !== 'key' || toolReady(route, ctx)) return [];
+    return (ctx.unchecked || []).filter(id => id !== 'dsh' || route !== 'office');
   }
 
   // ---------- 那一道题 ----------
@@ -309,6 +350,11 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     const enter = root.querySelector('[data-ob="enter"]');
     if (!sum || !enter) return;
     const s = prepSummary(new Map(plan.map(id => [id, rows.get(id) || { status: 'wait' }])));
+    if (plan[0] === 'check') {
+      sum.className = 'fr-sum';
+      sum.textContent = s.done ? '可以重新检查，也可以先进入 Hub' : '正在检查本机环境…';
+      return;
+    }
     if (!s.done) { sum.className = 'fr-sum'; sum.textContent = `正在准备第 ${Math.min(finished + 1, total)}/${total} 项，准备好会自动进入`; enter.textContent = '先进入 Hub'; return; }
     if (s.all) { sum.className = 'fr-sum ob-ok'; sum.textContent = '全部就绪，2 秒后自动进入'; enter.textContent = '立即进入'; enter.classList.add('pri'); return; }
     sum.className = 'fr-sum'; sum.textContent = `还有 ${s.pending} 项没准备好，可以先进入，首页会提示怎么接上`; enter.textContent = '进入 Hub';
@@ -367,12 +413,20 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       return waitFor(id);
     }
     if (id === 'tool') {
-      if (toolReady(route, ctx)) return put(id, { status: 'ok', detail: `已装好 ${ctx.claude ? 'Claude Code' : 'Codex'}` });
+      const tool = preparedTool(route, ctx);
+      if (tool) return put(id, { status: 'ok', detail: `已装好 ${tool === 'codex' ? 'Codex' : CHOICES[tool].name}` });
       put(id, { status: 'run', detail: route === 'office' && ctx.codex ? '办公功能要用 Claude Code，正在准备…' : '正在准备 Claude Code（用 API key 和免费模型都靠它）…' });
-      let state = null;
-      try { state = await ipcRenderer.invoke('cli-tools:state'); } catch { state = null; }
+      const state = await timed(ipcRenderer.invoke('cli-tools:state'), 5000);
       if (!live()) return 'abort';
-      if (!state || !state.available) {
+      if (!state || state.ok === false) {
+        put(id, { status: 'bad', detail: '没查到运行组件状态，还没有开始安装。', fixes: [{ label: '重新检查', act: 'retry' }, { label: '先跳过', act: 'skip', alt: true }] });
+        return waitFor(id);
+      }
+      if (state.installed?.claude) {
+        ctx.claude = true;
+        return put(id, { status: 'ok', detail: '已装好 Claude Code' });
+      }
+      if (!state.available) {
         put(id, { status: 'bad', detail: '这台电脑暂时不能一键安装 Claude Code，可以在「Token › 部门 API › 连接与安装」里手动装。', fixes: [{ label: '去安装', act: 'accounts' }, { label: '先跳过', act: 'skip', alt: true }] });
         return waitFor(id);
       }
@@ -405,12 +459,35 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     rows.clear();
     picked = null;
     clearInterval(ticker); clearTimeout(enterTimer);
-    // 先画出要查的几项（还不知道本机情况时按「没有 CodeAgent」画），读到本机情况后按实际重画。
-    plan = routePlan(route, ctx); drawPrep();
-    if (!ctx.known) await detect();
-    if (g !== gen || closed) return;
-    plan = routePlan(route, ctx); drawPrep();
     ticker = setInterval(() => { for (const id of plan) if (rows.get(id)?.status === 'run') paintRow(id); }, 1000);
+    if (!ctx.known || needsRecheck(route, ctx) || pendingShells().length) {
+      plan = ['check']; drawPrep();
+      if (!ctx.known && !ctx.checkFailed) {
+        setRow('check', { status: 'run', detail: '正在检查已安装的工具和模型连接…' });
+        await detect();
+      }
+      if (g !== gen || closed) return;
+      const pending = pendingShells();
+      if (!ctx.checkFailed && pending.length) {
+        setRow('check', { status: 'run', detail: '正在确认本机已有的运行组件，通常需要几秒…' });
+        const checked = await Promise.all(pending.map(id => timed(ipcRenderer.invoke('harness:locate', { id }), 24000)));
+        if (g !== gen || closed) return;
+        const peek = Object.fromEntries(pending.map((id, i) => [id, checked[i]]));
+        const found = installedShells(null, null, peek);
+        for (const id of pending) if (found[id]) ctx[id] = true;
+        ctx.unchecked = ctx.unchecked.filter(id => !peek[id]?.verdict);
+        if (pendingShells().length) ctx.shellUnknown = true;
+      }
+      if (needsRecheck(route, ctx)) {
+        clearInterval(ticker); ticker = null;
+        root.querySelector('h3').textContent = '本机检查没有完成';
+        root.querySelector('.fr-hint').textContent = '已保留这台电脑上的设置。如果先进入，下次打开会继续准备。';
+        setRow('check', { status: 'bad', detail: '暂时没查清本机工具或模型配置，未自动领取或安装。', fixes: [{ label: '重新检查', act: 'recheck' }] });
+        return;
+      }
+      rows.delete('check');
+    }
+    plan = routePlan(route, ctx); drawPrep();
     // 领免费模型和装运行组件互不依赖：两项都要做时组件（约 160 MB 下载）同时开始，新人不用先等领完再等下载。
     // 它出错时点「重试」立刻重装，不等前面那项。
     const runOwn = async id => { let outcome; do outcome = await runRow(id, g); while (outcome === 'retry' && g === gen && !closed); return outcome; };
@@ -422,6 +499,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       const outcome = await runRow(id, g);
       if (g !== gen || closed) return;
       if (outcome === 'switch') {
+        if (needsRecheck(route, ctx) || pendingShells().length) return startPrep(route);
         plan = routePlan(route, ctx); drawPrep(); i = -1;
         // 账号线点「改用免费模型」切到 key 线：运行组件照样和领取同时开始（审查 P2-1）。
         for (const pid of parallelRows(plan)) if (!early.has(pid) && !['ok', 'off', 'run'].includes(rows.get(pid)?.status)) early.set(pid, runOwn(pid));
@@ -437,7 +515,11 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
   async function onFix(act, id, button) {
     const row = rows.get(id);
     if (!row) return;
-    if (act === 'skip') { setRow(id, { status: 'off', detail: '已跳过，以后用到时再准备', fixes: [] }); return settle(id, 'skip'); }
+    if (act === 'recheck' && id === 'check') {
+      ctx = { ...contextOf({ claim, sessions }), useFree: ctx.useFree };
+      return startPrep(route);
+    }
+    if (act === 'skip') { setRow(id, { status: 'warn', detail: '已跳过，以后用到时再准备', fixes: [] }); return settle(id, 'skip'); }
     if (act === 'retry') { setRow(id, { status: 'wait', detail: '准备重试…', fixes: [] }); return settle(id, 'retry'); }
     if (act === 'use-free') { ctx.useFree = true; setRow(id, { status: 'off', detail: '改用免费模型', fixes: [] }); return settle(id, 'switch'); }
     if (act === 'site') { try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
@@ -487,9 +569,10 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     }
     if (act === 'login') {
       setRow(id, { busyAct: 'login' });
+      const requestRow = rows.get(id);
       let r;
       try { r = await ipcRenderer.invoke('codeagent-pool:personal-login'); } catch (error) { r = { ok: false, error: error.message }; }
-      if (closed) return;
+      if (closed || rows.get(id) !== requestRow) return;
       setRow(id, { busyAct: '', detail: r && r.ok === false ? `登录窗口没打开：${r.error || '未知原因'}。可以再点一次。` : '登录窗口已打开：登录完成后这里会自动打勾；关掉了可以再点一次。' });
       if (button && button.isConnected) button.disabled = false;
     }
@@ -601,7 +684,10 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     const doneRoute = route;
     const saved = doneRoute ? plan.map(id => ({ id, status: ['act', 'run', 'wait'].includes(rows.get(id)?.status) ? 'warn' : (rows.get(id)?.status || 'off'), detail: rows.get(id)?.detail || '' })) : null;
     teardown();
-    if (doneRoute) void ipcRenderer.invoke('onboarding:prep-done', { route: doneRoute, rows: saved }).catch(() => {});
+    // 本机检测未完成不能写成「准备结束」。保留已选路线，下次从这里续跑。
+    if (plan[0] === 'check') {
+      if (doneRoute === 'office') void enableOffice();
+    } else if (doneRoute) void ipcRenderer.invoke('onboarding:prep-done', { route: doneRoute, rows: saved }).catch(() => {});
     // 走免费模型（key 线）且模型已就绪：启动中心默认外壳按 FREE_LINE_PREFERRED 的顺序（launchKindAfterPrep），两者都没装默认推荐的那个（启动中心就地一键装），不落到 CodeAgent。
     // 不然装着 CodeAgent 的电脑会默认 CodeAgent（绿区 5.6.292 冒烟：CodeAgent + 网关卡，首问「请求超时」）。只在还没选过类型时记。
     const kind = launchKindAfterPrep(plan, rows, ctx);
@@ -623,7 +709,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       drawQuestion();
       listen();
       // 读这台电脑上有什么：读到之前三张卡照常能点，卡片底部先写「正在看…」。
-      void detect().then(() => { if (root && !route && !closed) drawQuestion(); });
+      void detect();
     });
   }
   // 接着做上次没跑完的精简准备：不出题，直接进准备页（「换个选择」照样能回到题目）。

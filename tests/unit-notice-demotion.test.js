@@ -512,7 +512,7 @@ test('接线：休眠（自动休眠、一键归档，原地重启除外）和�
   assert.match(lost.slice(0, 1200), /require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);/);
   // 已休眠会话删除时主进程不发 session-closed（closeSession 找不到活进程直接返回）：右键永久删除、收起空会话两处自己收掉。
   assert.match(read('renderer/context-menus.js'), /sessions\.delete\(sid\);\r?\n(?:\s*\/\/.*\r?\n)?\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sid\);/);
-  assert.match(renderer, /sessions\.delete\(sessionId\);\r?\n\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);\r?\n\s*scheduleSessionListRender\(\);/);
+  assert.match(renderer, /sessions\.delete\(sessionId\);\r?\n(?:\s*_deferredSendQueue\?\.sessionChanged\(sessionId\);\r?\n)?\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sessionId\);\r?\n\s*scheduleSessionListRender\(\);/);
   // 删除休眠的群聊成员也收掉
   assert.match(read('renderer/context-menus.js'), /remove-meeting-sub[\s\S]{0,900}sessions\.delete\(sid\);\r?\n\s*require\('\.\/sticky-notice'\)\.removeSessionNotices\(document, sid\);/);
 });

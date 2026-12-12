@@ -28,17 +28,22 @@ class NativeDraftStore {
     return row ? { revision: row.revision, text: row.text } : { revision: 0, text: null };
   }
   save(sessionId, text, revision) {
-    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > 16 * 1024 * 1024
+    if (!validId(sessionId)) throw new Error('Invalid draft session ID');
+    const bytes = typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : Infinity;
+    if (bytes > 16 * 1024 * 1024
         || !Number.isSafeInteger(revision) || revision < 0 || revision >= Number.MAX_SAFE_INTEGER) throw new Error('Invalid draft payload');
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const current = this.read(sessionId);
-      if (current.revision !== revision) {
+      // 正常保存只查版本号。只有冲突时才把旧正文读进 JS。
+      const row = this.db.prepare('SELECT revision FROM drafts WHERE session_id=?').get(sessionId);
+      if ((row?.revision ?? 0) !== revision) {
+        const current = this.read(sessionId);
         const error = new Error('草稿已被其他窗口修改；本框内容未覆盖已保存的版本，请先复制保存');
         error.code = 'NATIVE_DRAFT_CONFLICT'; error.current = current; throw error;
       }
-      const others = this.db.prepare('SELECT COALESCE(SUM(LENGTH(CAST(text AS BLOB))),0) AS n FROM drafts WHERE session_id<>?').get(sessionId).n;
-      if (others + Buffer.byteLength(text, 'utf8') > this.totalLimit) {
+      // UTF-8 库直接从记录头取字节数，避免每次按键都加载其他会话的正文。
+      const others = this.db.prepare('SELECT COALESCE(SUM(octet_length(text)),0) AS n FROM drafts WHERE session_id<>?').get(sessionId).n;
+      if (others + bytes > this.totalLimit) {
         const error = new Error('草稿库已满'); error.code = 'NATIVE_DRAFT_QUOTA'; throw error;
       }
       const next = { revision: revision + 1, text };

@@ -190,8 +190,15 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const mcpHead = el('div', 'lc-f1-pop-cap'); mcpHead.textContent = '选择本会话加载的 MCP 工具档位（启用越多，启动越慢、上下文占用越大）';
   const mcpListEl = el('div', 'lc-f1-mcp-list', { role: 'radiogroup', 'aria-label': 'MCP 工具' }); mcpListEl.id = 'lc-f1-mcp-list';
   const mcpFoot = el('div', 'lc-f1-pop-note'); mcpFoot.id = 'lc-f1-mcp-foot';
-  mcpPop.append(mcpHead, mcpListEl, mcpFoot);
+  // Hub 小工具勾选区（renderer/launch-hub-tools.js，包2 第二版）：默认都不勾，勾过的记住。
+  const hubTools = require('./launch-hub-tools.js').createHubToolsPicker({ document, ipcRenderer, onChange: () => schedulePaint() });
+  window.LaunchHubTools = hubTools;
+  // 单独一行（不和下面的说明拼接），界面翻译按整句匹配。
+  const mcpCardNote = el('div', 'lc-f1-pop-note'); mcpCardNote.id = 'lc-f1-mcp-card-note'; mcpCardNote.hidden = true;
+  mcpCardNote.textContent = '卡片视图用 hub 命令行按需调用，勾选只在终端视图挂载。';
+  mcpPop.append(mcpHead, mcpListEl, hubTools.host, mcpCardNote, mcpFoot);
   if (mcpField) mcpPop.append(mcpField);
+  void hubTools.refresh();
   const morePop = makePop('more', '更多设置');
   const configSection = $('new-session-config-section');
   if (configSection) morePop.append(configSection);
@@ -532,12 +539,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   function paintMcpChip(snap) {
     const available = !!(mcpField && !mcpField.hidden) && mcpProfiles().length > 0;
     mcpButton.hidden = snap.kind === 'powershell';
-    mcpButton.disabled = !available;
+    // 没有 MCP 档位的 Agent（如 CodeAgent）有 Hub 小工具可勾时，弹层照样能打开。
+    const tools = hubTools.hasItems();
+    mcpButton.disabled = !available && !tools;
     const value = snap.mcpProfile;
-    const name = available ? (MCP_TEXT[value]?.[0] || value || '不加载') : '跟随 Agent 配置';
-    const html = `<span class="lc-f1-puzzle" aria-hidden="true">🧩</span>MCP 工具 · ${esc(name)}${available ? ' ▾' : ''}`;
+    const name = (available ? (MCP_TEXT[value]?.[0] || value || '不加载') : '跟随 Agent 配置') + (tools ? ` · Hub 小工具 ${hubTools.count() || '不加载'}` : '');
+    const html = `<span class="lc-f1-puzzle" aria-hidden="true">🧩</span>MCP 工具 · ${esc(name)}${available || tools ? ' ▾' : ''}`;
     if (mcpButton.dataset.html !== html) { mcpButton.innerHTML = html; mcpButton.dataset.html = html; }
-    mcpButton.title = available ? `MCP 工具为模型提供外部能力。当前：${MCP_TEXT[value]?.[1] || name}` : '该 Agent 使用自身的 MCP 配置；公司常驻工具（OneBox、W3 文档读取）按版本自动加载。';
+    mcpButton.title = available ? `MCP 工具为模型提供外部能力。当前：${MCP_TEXT[value]?.[1] || name}` : '该 Agent 使用自身的 MCP 配置；Hub 小工具（w3、OneBox、邮件等）默认不加载，可在这里勾选。';
   }
   function paintMcp() {
     const select = $('new-session-mcp');
@@ -548,7 +557,13 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       return `<button type="button" class="lc-f1-mcp-item${on ? ' on' : ''}" role="radio" aria-checked="${on}" data-f1-mcp="${esc(o.value)}"${o.disabled ? ' disabled' : ''}><span class="lc-f1-radio" aria-hidden="true"></span><b>${esc(t[0])}</b><small>${esc(t[1])}</small></button>`;
     }).join('');
     if (mcpListEl.dataset.html !== html) { mcpListEl.innerHTML = html; mcpListEl.dataset.html = html; }
-    mcpFoot.textContent = '公司常驻工具（OneBox 文件、W3 文档读取）按版本自动加载，不占用以上档位。';
+    const profiles = !!(mcpField && !mcpField.hidden) && mcpProfiles().length > 0;
+    mcpHead.hidden = !profiles; mcpListEl.hidden = !profiles;
+    // CodeAgent 卡片视图（共享 serve）不读每会话的 MCP 配置（复审#5）：勾选只在终端视图挂载，这里说清楚。
+    const snap = wc().launchSnapshot ? wc().launchSnapshot() : null;
+    const cardView = snap?.kind === 'codeagent' && (snap.runMode === 'serve' || snap.runMode === 'remote') && hubTools.hasItems();
+    mcpCardNote.hidden = !cardView;
+    mcpFoot.textContent = profiles ? 'Hub 小工具不占用以上档位。' : '这个 Agent 使用自身的 MCP 配置；上面只选 Hub 小工具。';
   }
   function paintRecent(snap) {
     const all = history.list(storage);
@@ -1003,6 +1018,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     }
   }, true);
 
+  window.addEventListener('launch-center:session-opened', () => { void hubTools.refresh(); });
   window.addEventListener('launch-center:session-opened', event => {
     state.view = 'start'; main.hidden = false; connHost.hidden = true; connLink.classList.remove('on');
     closePops(); setNotice('');

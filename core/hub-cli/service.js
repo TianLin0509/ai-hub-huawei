@@ -122,6 +122,21 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     if (unattended(s)) throw Error('无人值守的后台会话（数字分身、后台任务等）不能使用 hub 命令');
     return { id: directory.idOf(s) || sid, title: s.title || s.name || '未命名会话', cwd: s.cwd || '' };
   }
+  // hub w3 / onebox / mail / pet（包2 第二版）：没挂 Hub 小工具的会话按需调用。准入对齐原 MCP 的白名单
+  // （w3-reader / onebox-mcp eligibleSession、outlook eligibleNormal）：只放行开着的普通 AI 会话；
+  function toolCaller(sid) {
+    const s = deps.getSession?.(sid);
+    if (!s) throw Error('调用者不是本 Hub 打开的会话（缺 CLAUDE_HUB_SESSION_ID；卡片会话在命令末尾加 --hub-session <会话号>）');
+    if (s.purpose === 'teammate-visitor') throw Error('队友来访会话不能使用 hub 命令');
+    if (s.visitorAccess) throw Error('队友来访会话不能使用 hub 命令');
+    if (!isAiKind(directory.baseKind(s.kind))) throw Error('只有 AI 会话能用这些命令');
+    if (directory.SPECIAL.has(s.purpose) || s.meetingId) throw Error('助理、论坛、群聊成员这类会话不能使用 hub 命令');
+    if (unattended(s)) throw Error('无人值守的后台会话（数字分身、后台任务等）不能使用 hub 命令');
+    if (s.codeagentRemote) throw Error('远程 CodeAgent 会话不能使用 Hub 小工具（它们读的是本机的 w3、OneBox 和邮件）');
+    if (s.purpose) throw Error('专用会话（同事委托任务、场景会话等）不能使用 Hub 小工具，请在普通会话里用');
+    if (['closed', 'dormant', 'suspending'].includes(s.status)) throw Error('会话已关闭或休眠，恢复后再用');
+    return { id: directory.idOf(s) || sid };
+  }
   // 休眠态的侧栏登记不带 autonomous，按用途和「不在侧栏显示」一起认。
   const unattended = s => s.autonomous === true || isBackgroundPurpose(s.purpose) || s.hiddenFromSidebar === true;
   // 只收 AI 会话：PowerShell 等终端会把消息当命令敲进去；无人值守的后台会话不列、不读、不收。
@@ -843,7 +858,12 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       // 撤回只撤自己发出、还在排队的消息（只会让事情变少，正好用来止住误发），close-log 只读自己的审计日志，都不进锁。
       case 'session-close': caller(sid); forwardGuard(sid); return closer.close(sid, args);
       case 'session-close-log': caller(sid); return closer.log({ ...args, by: sid });
-      default: throw Error('未知动作；可用：sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / tree-show / tree-attach / tree-detach / tree-new-parent / mates / mate-ask / mate-tell / mate-status');
+      case 'hub-tool': {
+        const me = toolCaller(sid);
+        if (typeof deps.hubTool !== 'function') throw Error('这台 Hub 没有 Hub 小工具');
+        return deps.hubTool(me.id, args.tool, args.arguments || {});
+      }
+      default: throw Error('未知动作；可用：hub-tool / sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / tree-show / tree-attach / tree-detach / tree-new-parent / mates / mate-ask / mate-tell / mate-status');
     }
   }
   // 防成环（审核第二轮⑦）：由队友回复触发、还没结束的那一回合，不能把内容转给本机别的会话（否则换个会话就能绕过「不能再问队友」）。

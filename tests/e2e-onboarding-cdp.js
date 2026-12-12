@@ -266,8 +266,120 @@ async function scenarioParallel() {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// 真实准备页，组件清单和网络结果可控。独立的 IPC 对象不会改动主窗口的处理器。
+async function scenarioFirstUse() {
+  const { dir, data, home } = base('ob-first-');
+  const s = await open(data, home, 'ob-first');
+  try {
+    await s.until('!!document.querySelector("#onboarding .ob-tile")', '首访选择');
+    await click(s.cdp, '[data-ob-pick="full"]');
+    await s.until('!document.querySelector("#onboarding")', '退出原引导');
+    await s.until('!!document.querySelector("#first-run-prep .fr-go")', '显示完整准备');
+    await click(s.cdp, '#first-run-prep .fr-go');
+    await s.until('!document.querySelector("#first-run-prep")', '完整准备转到后台');
+    // 真主进程契约。只记录结构是否匹配，不读回具体账号、路径和模型值。
+    const ipcShape = await s.cdp.eval(`(async () => {
+      const invoke = (name, body) => require('electron').ipcRenderer.invoke(name, body);
+      const [gw, peek, dsh] = await Promise.all([invoke('api-gateway:get'), invoke('harness:peek-all'), invoke('harness:locate', {id:'dsh'})]);
+      return !!(gw?.gateway && gw.providers?.codex && Object.hasOwn(peek, 'dsh') && dsh?.verdict);
+    })()`, { timeoutMs: 40000 });
+    assert.equal(ipcShape, true, '实际网关、定位中心缓存和冷启动补查均能读取');
+    console.log('PASS real IPC shape');
+    const start = async mode => {
+      await s.cdp.eval(`(() => {
+        window.obTest?.ui.close();
+        const mode = ${JSON.stringify(mode)};
+        const ipc = new (require('events').EventEmitter)();
+        const log = { scans: 0, installs: 0, claims: 0, completed: 0, features: 0, located: 0 };
+        ipc.invoke = async (ch, arg) => {
+          if (ch === 'community:setup') {
+            log.scans++;
+            if (['missing','officeFail','back'].includes(mode) && log.scans === 1) throw new Error('暂时读不到工具清单');
+            if (mode === 'back') await new Promise(r=>setTimeout(r,500));
+            const id = mode === 'change' ? 'codeagent' : mode.startsWith('codex') ? 'codex' : '';
+            return { providers: id ? [{ id, installed: true }] : [] };
+          }
+          if (ch === 'api-gateway:get') return { gateway: { keySet: mode !== 'change' && (mode !== 'missing' || log.scans > 1) },
+            providers: mode === 'codexRouted' ? { codex:{backend:'proxy',upstream:'gateway'} } : {} };
+          if (ch === 'codeagent-pool:list') return { personal: {} };
+          if (ch === 'harness:peek-all') return mode==='cold' ? {claude:null,dsh:null} :
+            {claude:{verdict:'not-found'},dsh:{verdict:['dsh','missing'].includes(mode)?'ok':'not-found'}};
+          if (ch === 'harness:locate') { log.located++; return {verdict:arg.id==='dsh'?'ok':'not-found'}; }
+          if (ch === 'cli-tools:state') return mode==='change' && log.scans===1 ? null : { available: true, installed: {} };
+          if (ch === 'optional-features:set') log.features++;
+          if (ch === 'onboarding:prep-done') log.completed++;
+          if (ch === 'cli-tools:install') { log.installs++; return { ok: false, error: '下载中断' }; }
+          if (ch === 'api-gateway:claim-free') { log.claims++; return { ok: false, error: '模拟领取失败' }; }
+          return { ok: true };
+        };
+        const store = new Map();
+        const win = {localStorage: {getItem: k => store.get(k), setItem: (k,v) => store.set(k,v)}};
+        const ui = require('../renderer/onboarding').createUi({doc: document, win, ipcRenderer: ipc, isCompany: true, claim: true, prepMode: 'full'});
+        window.obTest = {ui, log, store};
+        void ui.resume(mode === 'officeFail' ? 'office' : 'agent');
+        return true;
+      })()`);
+      await s.until('!!document.querySelector("#onboarding [data-ob-fix], #onboarding .ob-ok")', '出现结论或处理按钮');
+    };
+    const read = async () => JSON.parse(await s.cdp.eval(`JSON.stringify({...obTest.log, kind: obTest.store.get('hub:lastSessionKind') || '', summary: document.querySelector('#onboarding .fr-sum')?.textContent || '', tool: document.querySelector('[data-ob-row="tool"] .fr-d')?.textContent || ''})`));
+    const results = {};
+    for (const mode of ['codex','dsh','missing','skip','codexRouted','cold','change','officeFail','back']) {
+      await start(mode);
+      if (mode === 'change') {
+        assert.equal(await click(s.cdp, '[data-ob-fix="use-free"]'), true);
+        await s.until('!!document.querySelector("[data-ob-fix=recheck]")','换免费模型检查未完成');
+        await click(s.cdp, '[data-ob-fix="recheck"]');
+        await s.until('obTest.log.claims === 1', '重查保留免费模型选择');
+      }
+      if (mode === 'back') {
+        await click(s.cdp, '[data-ob-fix="recheck"]');
+        await click(s.cdp, '[data-ob="back"]');
+        await s.until('!!document.querySelector("#onboarding .ob-tile") && !document.querySelector("#onboarding .ob-st .run")','返回选择页后检查结束');
+        await s.cdp.eval('obTest.ui.close()');
+        continue;
+      }
+      if (mode === 'skip') await click(s.cdp, '[data-ob-for="tool"][data-ob-fix="skip"]');
+      assert.equal(await s.cdp.eval(scrollFree), true, mode + ' 一屏可见');
+      results[mode] = await read();
+      if (mode === 'missing') {
+        await shot(s.cdp, '20261212-firstuse-detect.png', 0);
+        if (await click(s.cdp, '[data-ob-fix="recheck"]')) {
+          await s.until('!!document.querySelector("#onboarding .ob-ok")', '重新检查复用已安装的组件');
+          results.recovered = await read();
+        }
+      }
+      if (mode === 'skip') await shot(s.cdp, '20261212-firstuse-skip.png', 0);
+      await click(s.cdp, '[data-ob="enter"]');
+      results[mode].kind = (await read()).kind;
+      if (mode === 'officeFail') {
+        await s.until('obTest.log.features === 2','仅先进入仍启用办公功能');
+        assert.equal((await read()).completed,0,'检测失败不写成准备完成，下次自动续跑');
+      }
+    }
+    console.log(JSON.stringify(results));
+    assert.equal(results.dsh.installs, 0);
+    assert.match(results.dsh.tool, /DSH/);
+    assert.equal(results.dsh.kind, 'deepseek-acp');
+    assert.equal(results.missing.claims + results.missing.installs, 0);
+    assert.equal(results.recovered.scans, 2);
+    assert.equal(results.recovered.claims + results.recovered.installs, 0);
+    assert.doesNotMatch(results.skip.summary, /全部就绪|自动进入/);
+    assert.doesNotMatch(results.codex.summary, /全部就绪/);
+    assert.equal(results.codexRouted.kind, 'codex');
+    assert.equal(results.codexRouted.installs, 0);
+    assert.equal(results.cold.kind, 'deepseek-acp');
+    assert.equal(results.cold.installs, 0);
+    assert.equal(results.cold.located, 2);
+  } finally {
+    await gracefulQuit(s.hub);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 (async () => {
+  if (process.argv.includes('--only-first-use')) return scenarioFirstUse();
   if (process.argv.includes('--only-parallel')) return scenarioParallel();
+  await scenarioFirstUse();
   await scenarioParallel();
   await scenarioResume();
   await scenarioOffice();

@@ -167,13 +167,15 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     pack = { total: plan.toInstall.length, done: 0, current: '', at: Date.now() };
     busy = 'pack'; busyAt = Date.now(); armTicker(); note = null; renderAll();
     let ok = 0; const failed = [];
+    const installNext = skillCatalog.createPackInstaller((item, options) =>
+      skillCatalog.installSkill(ipcRenderer, item, { ...options, targets: skillCatalog.defaultTargets(data.targets, item) }));
     try {
       for (const id of plan.toInstall) {
         const it = itemById(id);
         pack.current = it ? (it.friendlyTitle || it.displayName || it.name) : id; renderGrid();
         if (it && it.use !== 'installed') {
           try {
-            const r = await skillCatalog.installSkill(ipcRenderer, it, { targets: skillCatalog.defaultTargets(data.targets, it), setupAgc: true });
+            const r = await installNext(it);
             if (r.ok) ok += 1; else failed.push(`${pack.current}：${r.text || '没装上'}`);
           } catch (e) { failed.push(`${pack.current}：${e.message || '没装上'}`); }
         }

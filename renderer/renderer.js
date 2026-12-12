@@ -634,9 +634,14 @@ function attachNativeDraft(sessionId, inputBox) {
       if (document.activeElement === inputBox) placeCaretAtContenteditableEnd(inputBox);
     },
     onStatus(error, state) {
-      inputBox.dataset.draftState = error ? 'failed' : state.saving ? 'saving' : 'saved';
-      // 存不下时灰色一句人话 + 「复制」按钮，不挂红字（见 draft-status-note.js）。
-      require('./draft-status-note').paintDraftNote({ document, inputBox, error,
+      const prev = inputBox.dataset.draftState;
+      const next = error ? 'failed' : state.recovering ? 'retrying' : state.saving ? 'saving' : 'saved';
+      if (prev !== next) inputBox.dataset.draftState = next;
+      if (!error && !state.recovering && prev !== 'failed' && prev !== 'retrying') return;
+      // attach 可能发生在底栏组装前。挂好后从控制器读取最新状态，不重放旧快照。
+      if (!inputBox.parentElement?.parentElement?.querySelector('.composer-rail')) return;
+      require('./draft-status-note').paintDraftNote({ document, inputBox, error, ...state,
+        retry: () => inputBox._nativeDraftController?.retry(),
         getText: () => pasteChips.expandPasteMarkers(readContenteditableRawText(inputBox)),
         copy: text => clipboard.writeText(text) });
     },
@@ -6365,6 +6370,8 @@ async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
     ...(s.codexSpeedTier ? { codexSpeedTier: s.codexSpeedTier } : {}),
     ...(s.deepseekRoute ? { deepseekRoute: s.deepseekRoute } : {}),
     ...(typeof s.contextMax === 'number' ? { contextMax: s.contextMax } : {}),
+    // 换场景沿用这个会话记下的 MCP 档位（没传档位的新会话会按 none 起）。
+    ...(s.mcpProfile ? { mcpProfile: s.mcpProfile } : {}),
     ...(purpose ? { purpose } : {}),
   };
   try {
@@ -6384,6 +6391,7 @@ async function switchSessionScene(sessionId, sceneId, inputBox, { fresh }) {
         require('./card-edit-resend').clearStoppedTurns(localStorage, sessionId);
         // 与右键「永久删除」相同：主进程按进程结束发来的 session-closed 会把它标成「进程已退出」留在左侧，这里一并清掉
         sessions.delete(sessionId);
+        _deferredSendQueue?.sessionChanged(sessionId);
         require('./sticky-notice').removeSessionNotices(document, sessionId);
         scheduleSessionListRender();
         schedulePersist();
@@ -7155,6 +7163,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     composer.classList.add('has-backend-update-notice');
   }
   composer.append(statusRow, failDetail, infoNotesDetail, quickReplyRow, composerRow, composerRail);
+  inputBox._nativeDraftController?.refreshNote();
   // 工具条放不下时按级别让位（先收「Enter 发送」提示，再收紧，最后换行），不出横向滚动条、不截字。
   // 级别变了让输入框高度偏好（composer-size，下方挂载）按新级别重算整栏高度；回调在下一帧才跑，那时它已挂好。
   bar._composerFit = require('./composer-fit').mountComposerFit({ window, composer, tuningControls, rail: composerRail, onChange: () => composerSize.apply() });
@@ -7495,9 +7504,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // skill：选中的技能标签随这条一起排队，自动发和放回输入框时都带上（审查 r2 P2）。
   function deferSend(text, reason, isBlocked, { mode = 'message', clearBox = false, inputCleared = false, skill = null, attempt = null } = {}) {
     const queued = deferredSendQueue().enqueue({ sessionId, text, reason, isBlocked, skill, attempt,
+      needsComposer: mode === 'terminal-command',
       fire: entry => fireDeferredSend(sessionId, text, mode, skill, entry?.reason, entry?.attempt) });
     if (queued.ok) {
-      if (clearBox) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
+      if (clearBox && !queued.returned) { replaceContenteditableText(inputBox, ''); clearFloatingInputDraft(sessionId); }
       return true;
     }
     if (queued.code === 'stale-attempt') return false;
@@ -12737,6 +12747,7 @@ ipcRenderer.on('session-meta-updated', (_e, ev) => {
 ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   if (codexAccountUi.preserveCodexAccountRestart(sessions.get(sessionId), session)) {
     // Account restart retains terminal/composer/card objects and their focus.
+    _deferredSendQueue?.sessionChanged(sessionId);
     clearRuntimeTruthExpiryTimer(sessionId);
     clearTerminalActivitySession(sessionId);
     scheduleFloatingBarState();
@@ -12818,6 +12829,7 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   }
   renderSessionList();
   schedulePersist();
+  _deferredSendQueue?.sessionChanged(sessionId);
   window.dispatchEvent(new CustomEvent('hub-session-suspended', { detail: { sessionId, session: local } }));
 });
 
@@ -12846,6 +12858,7 @@ function markSessionProcessLost(sessionId, exitInfo) {
   const reason = describePtyExit(exitInfo);
   const now = Date.now();
   session.status = 'dormant';
+  _deferredSendQueue?.sessionChanged(sessionId);
   session._processLost = { reason, at: now };
   // 进程没了：该会话的「打开后台」类提示无从处理，收掉（崩溃原因另有提示）。
   require('./sticky-notice').removeSessionNotices(document, sessionId);
@@ -12942,6 +12955,7 @@ function finishClosedSession(sessionId) {
     _w16RemoveTimers.delete(sessionId);
   }
   sessions.delete(sessionId);
+  _deferredSendQueue?.sessionChanged(sessionId);
   // 会话关掉后它的 ⓘ 说明一并清掉，不留给同 id 的新会话。
   require('./session-info-notes').clearSessionInfoNotes(sessionId);
   require('./sticky-notice').removeSessionNotices(document, sessionId);
@@ -13094,7 +13108,10 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (antigravityAccountChanged) schedulePersist();
   if (['manual-failed', 'attention'].includes(session.codexSwitchStatus?.status)) {
     local._codexAccountRestart = false;
-    if (session.status === 'dormant') local.status = 'dormant';
+    if (session.status === 'dormant') {
+      local.status = 'dormant';
+      _deferredSendQueue?.sessionChanged(session.id);
+    }
   }
   if (codexAccountChanged) schedulePersist();
   const claudeAccountMeta = claudeSessionAccountMeta(session);

@@ -11,8 +11,6 @@ const CAP_TIMEOUT_MS = 3000;
 const logFatal = error => {
   try { process.stderr.write(`[onebox-mcp] ${String(error?.message || error).slice(0, 200)}\n`); } catch { /* 无处可写 */ }
 };
-process.on('uncaughtException', logFatal);
-process.on('unhandledRejection', logFatal);
 
 const tools = [
   {
@@ -170,15 +168,22 @@ async function handle(request) {
   throw new Error('未知方法');
 }
 
-const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-lines.on('line', async line => {
-  let request;
-  try {
-    request = JSON.parse(line);
-    if (request.id == null) return;
-    const result = await handle(request);
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
-  } catch (error) {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request?.id ?? null, error: { code: -32000, message: error.message } }) + '\n');
-  }
-});
+// 单独运行时读标准输入；被合并进程（core/hub-tools-mcp/mcp.js）加载时只导出 handle。
+if (require.main === module) {
+  // 兜底只在单独运行时挂；被合并进程加载时由合并进程自己兜。
+  process.on('uncaughtException', logFatal);
+  process.on('unhandledRejection', logFatal);
+  const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  lines.on('line', async line => {
+    let request;
+    try {
+      request = JSON.parse(line);
+      if (request.id == null) return;
+      const result = await handle(request);
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+    } catch (error) {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request?.id ?? null, error: { code: -32000, message: error.message } }) + '\n');
+    }
+  });
+}
+module.exports = { handle };

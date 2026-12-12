@@ -817,6 +817,7 @@ test('组队计划单席 mcp:full 透传为完整用户 MCP；写错报错', asy
   await h.service.decide({ leadSid: 'lead-0001', planId: plan.planId, approve: true });
   for (let i = 0; i < 4; i++) { await new Promise(r => setImmediate(r)); await h.service.flush('lead-0001'); }
   assert.equal(h.created[0].opts.memberMcpScope, 'full');
+  assert.equal(h.created[0].opts.mcpProfile, 'full', '档位一并透传（Claude 等没传档位时按 none 起）');
   await assert.rejects(h.service.invoke('lead-0001', 'propose', { goal: 'g', members: [{ role: 'r', task: 't', account: 'pool-a', model: 'GLM-5.2', mcp: 'all' }] }), /mcp 只能写 full/);
 });
 

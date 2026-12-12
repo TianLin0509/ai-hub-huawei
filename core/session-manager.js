@@ -429,7 +429,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
   const cv = opts.claudeConnectionValues || getConfigValues();
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
-    mcpProfile: opts.mcpProfile || (legacy ? 'lean' : 'full'), failClosed: opts.apiGatewayRoute === true });
+    // 没传档位（程序化入口）按落盘口径兜底（包2#3）：群聊成员 full，其余 none——以前兜底 full 会把用户配的 MCP 全部拉起，且和落盘的 none 对不上。
+    mcpProfile: opts.mcpProfile || (legacy ? 'lean' : recordedClaudeMcpProfile(kind, opts)), failClosed: opts.apiGatewayRoute === true });
   const settings = [];
   if (opts.meetingId || opts.autonomous === true) settings.push(ensureGroupChatSettings(hubDataDir));
   if (!legacy && shouldUseClaudeFastSettings(cv, opts)) settings.push(resolveAsarUnpacked('claude-subscription-fast-settings.json'));
@@ -566,7 +567,8 @@ function canDirectLaunchStructured(kind, opts = {}, baseEnv = process.env) {
 function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
-    mcpProfile: opts.mcpProfile || 'full', failClosed: opts.apiGatewayRoute === true });
+    // 没传档位按落盘口径兜底（包2#3）：群聊成员 full，其余 none。CodeAgent 不走这里（它的默认 full 在 session-creation-defaults 里显式传）。
+    mcpProfile: opts.mcpProfile || recordedClaudeMcpProfile(kind, opts), failClosed: opts.apiGatewayRoute === true });
   const fast = shouldUseClaudeFastSettings(cv, opts);
   const settings = [];
   if (opts.meetingId || opts.autonomous === true) settings.push(ensureGroupChatSettings(hubDataDir));
@@ -1072,6 +1074,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
 // 记录也写 full，重启、恢复后不再从 full 变成 none。其他没传档位的会话保持原来的落盘行为（normalize 缺省）。
 // C16（2026-12-11）：CodeAgent 终端启动没传档位时也按 full（buildCodeAgentPtyLaunch 的 `opts.mcpProfile || 'full'`），
 // 只读类（codeAgentReadOnly 的用途、来访只读）实际按 none；此前落盘落回 Claude 缺省 none，休眠唤醒、重启恢复后变成不带插件。
+// 2026-12-10（包2#3）：启动处没传档位的兜底也改用本函数——其他没传档位的会话按 none 启动，与落盘一致（以前启动按 full、落盘按 none）。
 function recordedClaudeMcpProfile(kind, opts = {}) {
   const base = String(kind || '').replace(/-resume$/, '');
   if (isCodeAgentKind(base)) { // 与 buildCodeAgentPtyLaunch 同序：只读类一律 none（显式传了别的也按 none 启动），其次才看显式档位
@@ -1089,6 +1092,60 @@ function carriedCodeAgentMcp(s) {
   const carried = require('./claude-mcp-profile.js').carriedMcpProfile(info.kind || 'codeagent', info);
   if (info.mcpProfile && carried === undefined) info.mcpProfile = recordedClaudeMcpProfile(info.kind || 'codeagent', { ...info, mcpProfile: undefined });
   return carried;
+}
+
+// 恢复 Claude 原生会话（带 resumeCCSessionId、没传档位）时找 Hub 记下的档位：先看同一个 Hub 会话、再看开着的会话、最后扫落盘的会话记录。
+// 找不到或记录里没有档位返回 null（调用方按 none 兜底）。群聊成员不走这里（它有自己的 full 口径）。
+function recordedResumeMcpProfile(kind, opts = {}, id = '', liveSessions = null, store = require('./session-store')) {
+  const base = String(kind || '').replace(/-resume$/, '');
+  if (base !== 'claude' || opts.mcpProfile || opts.meetingId) return null;
+  const cc = String(opts.resumeCCSessionId || '');
+  if (!cc) return null;
+  const pick = data => {
+    const value = data && (data.info?.mcpProfile ?? data.mcpProfile);
+    return value && require('./claude-mcp-profile').CLAUDE_MCP_PROFILES.has(String(value)) ? String(value) : null;
+  };
+  const matches = data => !!data && String(data.info?.ccSessionId ?? data.ccSessionId ?? '') === cc;
+  try {
+    if (id) { const own = store.loadSessionFile(id); if (matches(own)) return pick(own); }
+    for (const live of liveSessions?.values?.() || []) if (matches(live)) return pick(live);
+    for (const hubId of store.listSessionFiles()) {
+      const data = store.loadSessionFile(hubId);
+      if (matches(data)) return pick(data);
+    }
+  } catch { /* 读不到记录按没有记录处理 */ }
+  return null;
+}
+
+// 恢复已有会话时找 Hub 记下的 Hub 小工具勾选（包2 第二版）：同一个 Hub 会话 → 开着的会话 → Claude 按 ccSessionId 扫落盘记录。
+// 记录在但没有这一项（改前建的老会话）返回 'legacy'＝沿用改前「按条件全挂」；没有记录返回 null（新建会话）。
+function recordedHubTools(kind, opts = {}, id = '', liveSessions = null, store = require('./session-store')) {
+  const pick = data => { const info = data && (data.info || data); return Array.isArray(info?.hubTools) ? info.hubTools : 'legacy'; };
+  try {
+    if (id) {
+      const live = liveSessions?.get?.(id);
+      if (live) return pick(live);
+      const own = store.loadSessionFile(id);
+      if (own) return pick(own);
+    }
+    const cc = String(opts.resumeCCSessionId || '');
+    // CodeAgent 历史弹窗恢复也只带 resumeCCSessionId、不带旧 id（复审#4）：和 Claude 一样按 ccSessionId 找记录。
+    const base = String(kind || '').replace(/-resume$/, '');
+    if (!cc || (base !== 'claude' && !isCodeAgentKind(base))) return null;
+    const matches = data => !!data && String(data.info?.ccSessionId ?? data.ccSessionId ?? '') === cc;
+    for (const live of liveSessions?.values?.() || []) if (matches(live)) return pick(live);
+    for (const hubId of store.listSessionFiles()) { const data = store.loadSessionFile(hubId); if (matches(data)) return pick(data); }
+  } catch { /* 读不到记录按新建处理 */ }
+  return null;
+}
+
+// 这次 CodeAgent 会话会不会走共享 serve（卡片视图）：与 _createSession 里 isCodeAgentServe 的判定一致（远程会话由 resolveRemote 再定）。
+function codeAgentServeLaunch(kind, opts = {}) {
+  try {
+    const runMode = require('./codeagent-run-mode');
+    if (!runMode.usesServeRuntime(kind, opts)) return false;
+    return !String(kind || '').endsWith('-resume') || !!opts.resumeCCSessionId || !!opts.codeagentRemote;
+  } catch { return false; }
 }
 
 function codexNativePermission(kind, opts = {}) {
@@ -2206,6 +2263,20 @@ class SessionManager extends EventEmitter {
       if (cardDefault) opts = { ...opts, cardRunMode: cardDefault };
     }
     const id = opts.id || uuid();
+    // 恢复已有的 Claude 原生会话却没带档位（历史弹窗、昨日之我等，包2返工#5）：沿用该会话在 Hub 里记下的档位；
+    // 记录里没有档位的才按 none（新建且没传档位的兜底 none 在启动处）。
+    if (!opts.mcpProfile) {
+      const recorded = recordedResumeMcpProfile(kind, opts, id, this.sessions);
+      if (recorded) opts = { ...opts, mcpProfile: recorded };
+    }
+    // Hub 小工具（w3、OneBox、邮件等）挂哪几样（包2 第二版）：显式传了照办；恢复沿用记下的；新建用界面记住的勾选，程序化新建默认都不挂。
+    {
+      const selection = require('./hub-tools-mcp/selection');
+      const explicit = selection.normalize(opts.hubTools);
+      const hubTools = selection.resolve({ explicit, recorded: explicit ? null : recordedHubTools(kind, opts, id, this.sessions), remembered: opts.hubToolsRemembered });
+      const { hubToolsRemembered: _remembered, ...rest } = opts;
+      opts = { ...rest, hubTools };
+    }
     const swapping = !!this.sessions?.get(id)?.channelDetached;
     if (opts._openLeaseNonce) {
       if ((this.sessions.has(id) && !swapping) || this.openLeases?.get(id)?.nonce!==opts._openLeaseNonce) throw new Error('会话打开预约已失效');
@@ -2261,18 +2332,43 @@ class SessionManager extends EventEmitter {
     try { plan = this.extraMcpProvider({ kind, opts, id: opts.id }); } catch (error) { console.warn('[extra-mcp]', error.message); }
     // 提供者返回 { mcp, env }：env 给会话里的命令行工具用（例如凭会话通行证调用 Hub 的本机接口）。
     if (plan && plan.env && typeof plan.env === 'object') opts = { ...opts, extraEnv: { ...(opts.extraEnv || {}), ...plan.env } };
-    const entries = (Array.isArray(plan?.mcp) ? plan.mcp : [plan?.mcp]).filter(entry => entry?.name);
+    let entries = (Array.isArray(plan?.mcp) ? plan.mcp : [plan?.mcp]).filter(entry => entry?.name);
+    // 用户没勾的 Hub 小工具不挂、不起进程（包2 第二版，默认都不勾）；系统提示里留一行命令行用法（hubRulesSystemPrompt）。
+    const selection = require('./hub-tools-mcp/selection');
+    // CodeAgent 卡片视图（共享 serve）不读 mcpConfigFile（复审#5）：勾了也挂不上，不写用不上的配置文件，
+    // 提供者给的几样 Hub 小工具全部留在系统提示的命令行用法里，免得勾了反而连提示行都没有。
+    const sharedServeCard = codeAgentServeLaunch(kind, opts);
+    if (sharedServeCard) {
+      if (selection.exempt(opts)) return opts;
+      const { dropped } = selection.filterEntries(entries, []);
+      return dropped.length ? { ...opts, hubToolsOnDemand: dropped } : opts;
+    }
+    if (!selection.exempt(opts) && Array.isArray(opts.hubTools)) {
+      const { kept, dropped } = selection.filterEntries(entries, opts.hubTools);
+      entries = kept;
+      if (dropped.length) opts = { ...opts, hubToolsOnDemand: dropped };
+    }
     if (!entries.length) return opts;
     const base = String(kind || '').replace(/-resume$/, '');
+    // w3、OneBox、邮件、桌宠等几样 Hub 小工具合成一个 hub_tools 进程（core/hub-tools-mcp/merge.js），每会话最多 1 个附加进程。
+    const hubTools = require('./hub-tools-mcp/merge');
+    const mergeHubTools = list => list.some(entry => hubTools.HUB_TOOLS_MEMBERS.includes(entry.name))
+      ? hubTools.mergeHubToolsEntries(list, { runnerPath: hubTools.materializeRunner(path.join(getHubDataDir(), 'extra-mcp')) }) : list;
     // ACP 外壳（DSH 等，2026-12-08 w3 只读取数）：只接受提供者明确标了 acp 的条目，放进 ACP 的 session/new mcpServers；
     if (require('./acp-profiles').isAcpKind(base)) {
-      const servers = entries.filter(entry => entry.acp === true).map(entry => ({ name: entry.name, command: entry.command, args: entry.args || [],
+      const servers = mergeHubTools(entries.filter(entry => entry.acp === true)).map(entry => ({ name: entry.name, command: entry.command, args: entry.args || [],
         env: Object.entries(entry.env || {}).map(([name, value]) => ({ name, value: String(value) })) }));
       if (!servers.length) return opts;
-      return { ...opts, extraAcpMcpServers: [...(opts.extraAcpMcpServers || []).filter(s => !servers.some(x => x.name === s.name)), ...servers] };
+      // 和 Codex / Claude 分支一致：已并进 hub_tools 的旧服务名不再单独留着，免得同一组工具起两份进程。
+      const replacesMembers = servers.some(x => x.name === hubTools.HUB_TOOLS_NAME);
+      return { ...opts, extraAcpMcpServers: [...(opts.extraAcpMcpServers || []).filter(s => !servers.some(x => x.name === s.name)
+        && !(replacesMembers && hubTools.HUB_TOOLS_MEMBERS.includes(s?.name))), ...servers] };
     }
+    entries = mergeHubTools(entries);
     if (isCodexCliKind(base)) {
-      return { ...opts, codexPinnedMcpEntries: [...(opts.codexPinnedMcpEntries || []).filter(e => e && !entries.some(entry => entry.name === e.name)), ...entries] };
+      const replacesMembers = entries.some(entry => entry.name === hubTools.HUB_TOOLS_NAME);
+      return { ...opts, codexPinnedMcpEntries: [...(opts.codexPinnedMcpEntries || []).filter(e => e && !entries.some(entry => entry.name === e.name)
+        && !(replacesMembers && hubTools.HUB_TOOLS_MEMBERS.includes(e.name))), ...entries] };
     }
     // 跑在 Claude Code 上的 DeepSeek（deepseek-claude、旧的 deepseek-legacy）同样认 --mcp-config（2026-10-20 补漏）。
     const claudeCli = base === 'claude' || base === 'deepseek-legacy' || deepseekClaude.isDeepSeekClaudeKind(base);
@@ -2281,6 +2377,8 @@ class SessionManager extends EventEmitter {
       if (typeof opts.mcpConfigFile === 'string' && opts.mcpConfigFile) {
         try { const parsed = JSON.parse(fs.readFileSync(opts.mcpConfigFile, 'utf8')); if (parsed && typeof parsed === 'object') config = { ...parsed, mcpServers: { ...(parsed.mcpServers || {}) } }; } catch {}
       }
+      // 已并进 hub_tools 的旧服务名不再单独留着（例如沿用的配置里还有改前写的 w3_reader），免得同一组工具起两份进程。
+      if (entries.some(entry => entry.name === hubTools.HUB_TOOLS_NAME)) for (const name of hubTools.HUB_TOOLS_MEMBERS) if (!entries.some(entry => entry.name === name)) delete config.mcpServers[name];
       for (const entry of entries) config.mcpServers[entry.name] = { command: entry.command, args: entry.args || [], env: entry.env || {} };
       const dir = path.join(getHubDataDir(), 'extra-mcp');
       fs.mkdirSync(dir, { recursive: true });
@@ -3764,6 +3862,9 @@ class SessionManager extends EventEmitter {
       ...(claudeProfile ? {...require('./session-capabilities').claudeSessionAccountMeta(opts),
         claudeProfile:claudeProfile.id,claudeProfileLabel:claudeProfile.label,claudeConfigDir:opts.claudeConfigDir,claudeUsageScope:sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE} : {}),
       ...(isCodexRuntime ? { mcpProfile: effectiveCodexMcpProfile } : {}),
+      // Hub 小工具勾选与没挂的那几样：恢复沿用勾选，原地重拉沿用系统提示里的按需调用说明（包2 第二版）。
+      ...(Array.isArray(opts.hubTools) ? { hubTools: opts.hubTools } : {}),
+      ...(Array.isArray(opts.hubToolsOnDemand) && opts.hubToolsOnDemand.length ? { hubToolsOnDemand: opts.hubToolsOnDemand } : {}),
       // resume/relaunch 后会被 Codex 新默认 Fast 覆盖。
       ...(isCodexRuntime ? { codexSpeedTier: effectiveCodexSpeedTier } : {}),
       // Claude 家族的 MCP 档位默认 full（全量继承，与改动前一致），与 Codex 的
@@ -6002,7 +6103,9 @@ ${treeKill}
     // PowerPoint 底线（core/powerpoint-guard.js，2026-12-11）：所有会话都带，卡片（共享 serve）也读这同一份文件。
     const extra = require('./team-guide').joinExtras([require('./auto-dispatch-rules').autoRuleFor(purpose),
       require('./team-guide').teamGuideFor({ kind, purpose, hubTeamMember: opts.hubTeamMember, meetingId: opts.meetingId }),
-      require('./powerpoint-guard').promptSection()]);
+      require('./powerpoint-guard').promptSection(),
+      // 没挂的 Hub 小工具：一行命令行用法（包2 第二版）。
+      require('./hub-tools-mcp/selection').onDemandRule(opts.hubToolsOnDemand, { kind, runtimeBackend: opts.runtimeBackend, nativeCodex: opts.nativeCodex })]);
     let rules = null;
     try { rules = store.injection(); }
     catch (error) { console.warn('[hub-rules] 读取规则失败：', error && error.message); }
@@ -6019,7 +6122,9 @@ ${treeKill}
   }
   // 原地重拉时判断要不要带组队指路的几项（core/team-guide.js）。Fields deciding the team guide on relaunch.
   static teamGuideOpts(info) {
-    return { kind: info && info.kind, hubTeamMember: !!(info && info.hubTeamMember), meetingId: (info && info.meetingId) || null };
+    return { kind: info && info.kind, hubTeamMember: !!(info && info.hubTeamMember), meetingId: (info && info.meetingId) || null,
+      ...(info && Array.isArray(info.hubToolsOnDemand) && info.hubToolsOnDemand.length ? { hubToolsOnDemand: info.hubToolsOnDemand } : {}),
+      ...(info && info.runtimeBackend ? { runtimeBackend: info.runtimeBackend } : {}) };
   }
   // 会话记录里的「启动时写进系统提示的规则」
   static hubRulesRecord(r) {
@@ -6470,6 +6575,8 @@ ${treeKill}
       ...(info.deepseekRoute ? { deepseekRoute: info.deepseekRoute } : {}),
       ...(info.deepseekActiveRoute ? { deepseekActiveRoute: info.deepseekActiveRoute } : {}),
       ...(info.mcpProfile !== undefined ? { mcpProfile: info.mcpProfile } : {}),
+      ...(Array.isArray(info.hubTools) ? { hubTools: info.hubTools } : {}),
+      ...(Array.isArray(info.hubToolsOnDemand) ? { hubToolsOnDemand: info.hubToolsOnDemand } : {}),
       ...(info.fastMode !== undefined ? { fastMode: info.fastMode } : {}),
       ...(info.autonomous !== undefined ? { autonomous: info.autonomous } : {}),
       ...(info.permissionMode ? { permissionMode: info.permissionMode } : {}),
@@ -6883,6 +6990,8 @@ module.exports = {
     applyCompanyOwnApiEnv,
     recordedClaudeMcpProfile,
     carriedCodeAgentMcp,
+    recordedResumeMcpProfile,
+    recordedHubTools,
     claudePtyExecutable,
     buildNativeCodexOptions,
     pinLocalRoute,

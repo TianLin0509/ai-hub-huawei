@@ -63,6 +63,14 @@ const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 
       把你子树里的会话移到顶层（不再有上级，它自己的成员照旧归它管）。
   hub tree new-parent --title 标题 --goal-file 目标.md（或 --goal "…"）--sessions a,b [--parent 上级]
       新建一个 CodeAgent 负责人统筹所选会话（号池推荐账号）。不写 --parent 时它挂在你下面，成为你的中层。
+  Hub 小工具按需调用（会话没挂 w3、OneBox、邮件、桌宠工具时用；Claude Code、CodeAgent 和终端里的 Codex 会话能用，DSH 与原生 Codex 会话暂不能用、请在新建会话的「MCP 工具」里勾选；结果是 JSON，跑完就退）：
+  hub w3 read <链接> [--max-chars N] [--offset N]          读 w3 页面正文（只读）。
+  hub w3 search "<关键词>" [--scope 范围] [--limit N]        搜 w3 内容。
+  hub onebox read <链接> [--sheet 工作表] [--range A1:D20]   读 OneBox 文档或表格。
+  hub onebox list [--query 关键词] [--path 目录] [--limit N] 列出或搜索 OneBox 云空间文件。
+  hub mail search ["<关键词>"] [--sender 发件人] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--limit N]   检索本机 Outlook 邮件（只读）。
+  hub mail read <邮件编号>[,<编号>…] [--max-chars N]        读邮件正文（一次最多 5 封）。
+  hub pet remind --title "<内容>" [--detail "…"] [--at YYYY-MM-DDTHH:mm:ss] [--sticky false]   定一条桌宠提醒（仅 CodeAgent 会话）。
   hub team <子命令…>            组队命令，等同 hub-team（status / accounts / propose / send / cancel / read / allow / pass / restart / dismiss）；hub team help 看参数。
   hub help                      打印本说明。
 护栏：
@@ -81,7 +89,9 @@ function buildRequest(argv) {
   const key = typeof opt.key === 'string' ? opt.key : crypto.randomUUID();
   if (!a || a === 'help' || opt.help) return { help: true };
   // 单字命令（sessions / models / accounts）后面不该再有零散词，两段命令（session send 等）从第 3 个起算。
-  cmdGuard.rejectStrayArgs(opt._.slice(a === 'session' || a === 'mate' || a === 'tree' ? 2 : 1));
+  // Hub 小工具命令（hub w3 read <链接> 等）第 3 个词是链接或关键词，最多到第 3 个。
+  cmdGuard.rejectStrayArgs(opt._.slice(['w3', 'onebox', 'mail', 'pet'].includes(a) ? 3 : a === 'session' || a === 'mate' || a === 'tree' ? 2 : 1));
+  if (['w3', 'onebox', 'mail', 'pet'].includes(a)) return hubToolRequest(a, b, opt);
   if (a === 'sessions') return { action: 'sessions', args: { query: typeof opt.query === 'string' ? opt.query : '', status: typeof opt.status === 'string' ? opt.status : '', all: !!opt.all } };
   if (a === 'models' || a === 'accounts') return { action: a, args: {} };
   if (a === 'mates') return { action: 'mates', args: {} };
@@ -141,6 +151,31 @@ function buildRequest(argv) {
     return { action: 'session-read', args: { id: opt.id, tail: Number(opt.tail) || 1 } };
   }
   throw Error('不认识的子命令；hub help 看用法');
+}
+
+// hub w3 / onebox / mail / pet → /api/hub 的 hub-tool 动作（Hub 主进程直接调同一个工具入口，不起 MCP 进程）。
+function hubToolRequest(group, sub, opt) {
+  const target = opt._[2];
+  const str = k => (typeof opt[k] === 'string' && opt[k].trim() ? opt[k].trim() : undefined);
+  const int = k => { const v = str(k); if (v === undefined) return undefined; const n = Number(v); if (!Number.isInteger(n)) throw Error(`--${k} 要写整数`); return n; };
+  const clean = obj => Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+  const call = (tool, args, timeoutMs = 180000) => ({ action: 'hub-tool', args: { tool, arguments: clean(args) }, timeoutMs });
+  if (group === 'w3' && sub === 'read') { if (!target) throw Error('用法：hub w3 read <链接> [--max-chars N] [--offset N]'); return call('w3_read_page', { url: target, max_chars: int('max-chars'), offset: int('offset') }); }
+  if (group === 'w3' && sub === 'search') { const q = target ?? str('query'); if (!q) throw Error('用法：hub w3 search "<关键词>" [--scope 范围] [--limit N]'); return call('w3_search', { query: q, scope: str('scope'), limit: int('limit') }); }
+  if (group === 'onebox' && sub === 'read') { if (!target) throw Error('用法：hub onebox read <链接> [--sheet 工作表] [--range A1:D20]'); return call('onebox_read', { url: target, sheet: str('sheet'), range: str('range') }); }
+  if (group === 'onebox' && sub === 'list') return call('onebox_space_list', { query: target ?? str('query'), path: str('path'), limit: int('limit') });
+  if (group === 'mail' && sub === 'search') return call('outlook_mail_search', { keyword: target ?? str('keyword'), sender: str('sender'), from: str('from'), to: str('to'), limit: int('limit') });
+  if (group === 'mail' && sub === 'read') {
+    const ids = String(target ?? str('id') ?? '').split(',').map(x => x.trim()).filter(Boolean);
+    if (!ids.length) throw Error('用法：hub mail read <邮件编号>[,<编号>…] [--max-chars N]');
+    return call('outlook_mail_read', { ids, maxChars: int('max-chars') });
+  }
+  if (group === 'pet' && sub === 'remind') {
+    const title = str('title') ?? target;
+    if (!title) throw Error('用法：hub pet remind --title "<内容>" [--detail "…"] [--at YYYY-MM-DDTHH:mm:ss] [--sticky false]');
+    return call('pet_remind_create', { title, detail: str('detail'), at: str('at'), sticky: str('sticky') === undefined ? undefined : str('sticky') !== 'false' }, 30000);
+  }
+  throw Error({ w3: '用法：hub w3 read|search …', onebox: '用法：hub onebox read|list …', mail: '用法：hub mail search|read …', pet: '用法：hub pet remind --title "…"' }[group] + '；hub help 看参数');
 }
 
 async function main(argv, { env = process.env, out = s => process.stdout.write(s), err = s => process.stderr.write(s), post = teamCli.post } = {}) {

@@ -36,6 +36,13 @@ function shouldShow({ kind = '', keySet = false, installed = {} } = {}) {
 // 定位中心的结论里能不能用：能用、暂时不可用（沿用上次能用的那份）都算装了（与启动中心卡片同一口径）。
 const harnessReady = (peek, id) => { const r = peek && peek[id]; return !!(r && (r.verdict === 'ok' || r.verdict === 'unavailable')); };
 
+// 首次准备与启动中心共用这份判断，不重复下载全局已有的组件。
+function installedShells(setup, tools, peek) {
+  const has = id => !!(setup && Array.isArray(setup.providers) && setup.providers.some(p => p && p.id === id && p.installed));
+  const managed = id => !!(tools && tools.installed && tools.installed[id]);
+  return { dsh: managed('dsh') || harnessReady(peek, 'dsh'), claude: managed('claude') || has('claude') || harnessReady(peek, 'claude') };
+}
+
 // 读状态：key 看 api-gateway:get；DSH / Claude Code 认 Hub 自管的、本机全局装的（定位中心缓存，不起进程）和本机命令（审查 P1-1）。
 // 返回 null 表示这次一个都没读到（不缓存，下次重画再读，审查 P2-2）。
 async function readState(ipcRenderer) {
@@ -46,12 +53,10 @@ async function readState(ipcRenderer) {
     ipcRenderer.invoke('harness:peek-all').catch(() => null),
   ]);
   if (!gw && !tools) return null;
-  const has = id => !!(setup && Array.isArray(setup.providers) && setup.providers.some(p => p && p.id === id && p.installed));
-  const managed = id => !!(tools && tools.installed && tools.installed[id]);
   return {
     keySet: !!(gw && gw.gateway && gw.gateway.keySet),
     available: !!(tools && tools.available),
-    installed: { dsh: managed('dsh') || harnessReady(peek, 'dsh'), claude: managed('claude') || has('claude') || harnessReady(peek, 'claude') },
+    installed: installedShells(setup, tools, peek),
   };
 }
 
@@ -168,4 +173,4 @@ function createLaunchFreeShellHint({ document: doc, ipcRenderer, esc = s => Stri
   return { render, install, get busy() { return busy; } };
 }
 
-module.exports = { createLaunchFreeShellHint, shouldShow, readState, hintHtml, selectWhenReady, CHOICES, FREE_LINE_PREFERRED, preferredOrder };
+module.exports = { createLaunchFreeShellHint, shouldShow, readState, installedShells, hintHtml, selectWhenReady, CHOICES, FREE_LINE_PREFERRED, preferredOrder };

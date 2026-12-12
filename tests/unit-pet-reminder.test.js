@@ -559,7 +559,8 @@ test('session-manager mounts both bridge and pet entries without losing an exist
     const holder = { extraMcpProvider: request => f.a.sessionPlan(request) || f.tools.petSessionPlan(request, bridge) };
     const result = SessionManager.prototype._withExtraMcp.call(holder, 'codeagent', { id: 'new-code', mcpConfigFile: file, extraEnv: { ORIGINAL: 'kept' } });
     const config = JSON.parse(fs.readFileSync(result.mcpConfigFile, 'utf8'));
-    assert.deepEqual(Object.keys(config.mcpServers), ['existing', 'bridge', 'pet_reminder']);
+    assert.deepEqual(Object.keys(config.mcpServers), ['existing', 'bridge', 'hub_tools']);
+    assert.ok(config.mcpServers.hub_tools.args[1].endsWith('pet-mcp.js'));
     assert.deepEqual(result.extraEnv, { ORIGINAL: 'kept', BRIDGE_TOKEN: 'fixture' });
     const assistant = SessionManager.prototype._withExtraMcp.call(holder, 'codeagent', { id: 'assistant-session', purpose: 'company-assistant' });
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(assistant.mcpConfigFile, 'utf8')).mcpServers), ['hub_sessions']);

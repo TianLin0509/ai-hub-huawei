@@ -70,7 +70,12 @@ function mountComposerFit({ window, composer, tuningControls, rail, onChange = n
   if (typeof window.MutationObserver === 'function' && rail) {
     // 小标签增减、文字变化（换模型、换档位）、显隐（hidden）、停止键出现（class visible）都可能改变所需宽度。
     // 写入方已做到「值变了才写」，每秒的时钟不会再触发这里。
-    const mutation = new window.MutationObserver(schedule);
+    const mutation = new window.MutationObserver(records => {
+      // 底栏提示消失时释放的宽度不体现在小标签数量上。沿用现有观察器，只在提示收起时放宽一级重算。
+      if (composer._composerFitBasis && records?.some(m => m.attributeName === 'hidden' && m.target.hidden
+        && m.target.matches('.native-draft-error, .composer-queued-note'))) delete composer._composerFitBasis;
+      schedule();
+    });
     mutation.observe(rail, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'class'] });
     observers.push(mutation);
   }

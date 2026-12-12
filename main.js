@@ -3606,7 +3606,7 @@ ipcMain.handle('quit-guard:state', () => (quitWaiter ? quitWaiter.view() : null)
 const fromMainWindowFrame = event => { try { const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null; return !!contents && event?.sender === contents && !!event.senderFrame && event.senderFrame === contents.mainFrame; } catch { return false; } };
 ipcMain.handle('quit-guard:cancel', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能取消' }; quitWaiter?.cancel(); return { ok: true }; });
 ipcMain.handle('quit-guard:now', event => { if (!fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能执行' }; quitWaiter?.runNow(); return { ok: true }; });
-let oneboxMcp = null;
+let oneboxMcp = null, oneboxSpesGate = null;
 function optionalFeatureList() {
   const { CATALOG } = require('./core/optional-features');
   const out = [];
@@ -4326,6 +4326,9 @@ try {
       dataDir: getHubDataDir(), center: () => w3LoginCenter, weclaw: companyWeclawFetch(),
       domain: () => require('./core/company-domain').knownDomain(getHubDataDir()).domain,
       runInEdge: opts => require('./main/company-edge-capture').runInEdge(opts),
+      // 按需挂载（包2#2）：w3 登录中心已登录、或装了员工助手（它自带单点登录）时才给新会话挂 w3 工具；隔离测试强开时总挂。
+      // 判据见 core/hub-tools-mcp/mount-rules.js（单测走同一份）。
+      mountWhen: () => require('./core/hub-tools-mcp/mount-rules').w3Mount({ center: w3LoginCenter, weclaw: companyWeclawFetch() }),
     });
     const earlierW3ReaderPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => w3Reader.sessionPlan(request, earlierW3ReaderPlan ? earlierW3ReaderPlan(request) : null));
@@ -4338,11 +4341,18 @@ try {
 // 首版默认仅开启只读读取，写表格工具须在「设置 → 可选功能」显式开启 oneboxWrite。
 try {
   if (require('./core/onebox-mcp/policy').oneboxMcpEnabled()) {
+    // 本机免密端口试探：启动时探一次（每个端口一次 200 毫秒 TCP 连接），之后新建会话时过期才在后台刷新；不起定时器。
+    oneboxSpesGate = require('./core/onebox-mcp/spes-gate').createSpesGate();
+    oneboxSpesGate.refresh().catch(() => {});
     oneboxMcp = new (require('./core/onebox-mcp/service').OneboxMcpService)({
       dataDir: getHubDataDir(),
       center: () => w3LoginCenter,
       domain: () => require('./core/company-domain').knownDomain(getHubDataDir()).domain,
       writeEnabled: () => optionalFeatures.get('oneboxWrite') === true,
+      // 按需挂载（包2#2，返工#1 放宽）：w3 已登录、勾了表格写入、或本机 xGate / SPES5 免密可能可用（OneBox 第一层鉴权不靠 w3 登录中心）就挂；
+      // 不让靠免密用 OneBox 的老用户丢工具；SPES5 只认确实探得到，冷启动还没探完时不挂（二审）。隔离测试强开时总挂。
+      mountWhen: () => require('./core/hub-tools-mcp/mount-rules').oneboxMount({ center: w3LoginCenter,
+        writeOn: optionalFeatures.get('oneboxWrite') === true, spesGate: oneboxSpesGate }),
     });
     const earlierOneboxPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => oneboxMcp.sessionPlan(request, earlierOneboxPlan ? earlierOneboxPlan(request) : null));
@@ -4361,6 +4371,20 @@ try {
   require('./main/ipc/local-docs-handlers').registerLocalDocsIpc(ipcMain, { facade: localDocs, dialog, shell, getWindow: () => mainWindow });
   app.on('will-quit', () => localDocs.close());
 } catch (error) { console.error('[local-docs] 未启动：', error.message); }
+// 没勾的不起进程，会话里用 hub w3 read 等命令按需调用（hubToolInvoker，下面 hub 命令服务用）。
+const hubToolProbes = {
+  w3: { exists: () => !!w3Reader, available: () => require('./core/hub-tools-mcp/mount-rules').w3Mount({ center: w3LoginCenter, weclaw: companyWeclawFetch() }), reason: '还没登录 w3：到 w3 登录中心登录后再勾' },
+  onebox: { exists: () => !!oneboxMcp, available: () => require('./core/hub-tools-mcp/mount-rules').oneboxMount({ center: w3LoginCenter, writeOn: optionalFeatures.get('oneboxWrite') === true, spesGate: oneboxSpesGate }), reason: '还没登录 w3，也没检测到 OneBox 免密登录' },
+  mail: { exists: () => !!companyAssistantService?.tools, available: () => companyAssistantService?.tools?.outlookGate?.()?.enabled?.() === true, reason: '没检测到经典版 Outlook，或邮件检索已关闭' },
+  pet: { exists: () => !!companyAssistantService?.tools && !!hubPetController && require('./core/distribution').featureEnabled('hubPet'), available: () => hubPetController?.getSettings().enabled === true, reason: '桌宠没开' },
+};
+const hubToolInvoker = require('./core/hub-tools-mcp/on-demand').createToolInvoker({ w3: () => w3Reader, onebox: () => oneboxMcp, assistantTools: () => companyAssistantService?.tools,
+  petEnabled: () => hubPetController?.getSettings().enabled === true });
+ipcMain.handle('hub-tools:catalog', () => {
+  try { return { ok: true, ...require('./core/hub-tools-mcp/on-demand').catalog(hubToolProbes, require('./core/hub-tools-mcp/selection').loadPick(getHubDataDir())) }; }
+  catch (error) { return { ok: false, error: error.message, items: [], picked: [] }; }
+});
+ipcMain.handle('hub-tools:pick', (_event, keys) => ({ ok: true, picked: require('./core/hub-tools-mcp/selection').savePick(getHubDataDir(), keys) }));
 // 公司版「门户待办」（2026-11-12）：每天 3 次在后台用无头 Edge 读公司门户首页上自己的待办、申请和公司文件，
 // 新待办和久拖的事交给提醒总线（桌宠或通知卡），助理经 portal_todo 工具查本机快照。默认关闭（可选功能 w3），关着时不访问门户。
 let companyW3Service = null, companyW3Browser = null;
@@ -4536,6 +4560,8 @@ try {
     teamInvoke: (sid, action, args) => { if (!global.__teamService) throw Error('组队服务没有启动'); return global.__teamService.invoke(sid, action, args); },
     closeSession: (id, opts) => sessionManager.closeSessionRecoverably(id, opts),
     supportsRecoverable: s => require('./core/session-capabilities').supportsRecoverableSession(s),
+    // hub w3 read / onebox read / mail search / pet remind：没挂 Hub 小工具的会话按需调用（包2 第二版）。
+    hubTool: (sid, tool, args) => hubToolInvoker(sid, tool, args),
   } });
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
   const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,

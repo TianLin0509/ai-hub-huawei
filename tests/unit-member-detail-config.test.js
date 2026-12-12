@@ -575,7 +575,8 @@ test('Claude member MCP: default shows what actually runs (full); explicit None 
   assert.equal(recorded('claude', {}), normalizeClaudeMcpProfile(undefined), 'non-group sessions keep the old recorded default');
   assert.equal(recorded('claude', { purpose: 'company-assistant' }), normalizeClaudeMcpProfile(undefined));
   assert.equal(recorded('deepseek-claude', { meetingId: 'g1' }), normalizeClaudeMcpProfile(undefined), 'only Claude Code members');
-  assert.match(sm, /function buildClaudePtyLaunch[\s\S]{0,200}mcpProfile: opts\.mcpProfile \|\| 'full'/, 'launch default is full');
+  // 包2#3：启动处没传档位改用与落盘同一口径（群聊成员 full，其余 none），群聊成员实际仍按 full 启动。
+  assert.match(sm, /function buildClaudePtyLaunch[\s\S]{0,400}mcpProfile: opts\.mcpProfile \|\| recordedClaudeMcpProfile\(kind, opts\)/, 'launch default follows the recorded profile (group member full)');
 
 });
 

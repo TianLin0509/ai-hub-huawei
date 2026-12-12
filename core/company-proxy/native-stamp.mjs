@@ -23,7 +23,7 @@ const cliPath = createRequire(import.meta.url)('./codeagent-cli-path.cjs');
 const { installRootOf } = cliPath;
 import { spawn as nodeSpawn } from 'node:child_process';
 import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
+import { join, dirname, basename, isAbsolute, sep } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { retainNativeRuntime } from './native-signer.mjs';
@@ -230,7 +230,11 @@ public static class HubStampLaunch {
 // The retry keeps the same private desktop boundary, but lets Start-Process create
 // the CLI's hidden console. Only the real CLI PID/exit code are written into the
 // small protocol file; the surrounding PowerShell PID is never reported as CLI.
+// 中文 Windows 的 PowerShell 5.1 会把「正在准备首次使用模块。」等进度、错误按 GBK 写进 host-stderr.txt（C25）：
+// 先关进度流，输出编码设成 UTF-8；读取侧另有 GBK 回退（见 decodeLogText）。
 const PRIVATE_START_PROCESS = [
+  "$ProgressPreference='SilentlyContinue'",
+  'try{[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)}catch{}',
   "$ErrorActionPreference='Stop'",
   '$exe=$env:HUB_STAMP_CLIENT_EXE;$argLine=$env:HUB_STAMP_CLIENT_ARGS;$cwd=$env:HUB_STAMP_CLIENT_CWD;$in=$env:HUB_STAMP_CLIENT_IN;$out=$env:HUB_STAMP_CLIENT_OUT;$err=$env:HUB_STAMP_CLIENT_ERR;$protocol=$env:HUB_STAMP_CLIENT_PROTOCOL',
   "foreach($n in 'HUB_STAMP_CLIENT_EXE','HUB_STAMP_CLIENT_ARGS','HUB_STAMP_CLIENT_CWD','HUB_STAMP_CLIENT_IN','HUB_STAMP_CLIENT_OUT','HUB_STAMP_CLIENT_ERR','HUB_STAMP_CLIENT_PROTOCOL'){Remove-Item -LiteralPath ('Env:'+$n) -ErrorAction SilentlyContinue}",
@@ -270,11 +274,19 @@ export function parseStampLog(text) {
     const stamp = suffix.slice(arch + ARCH.length).match(/^\d{1,64}/)?.[0];
     if (!stamp) continue;
     result.stamp = stamp;
-    result.logVersion = suffix.slice(0, arch).match(/(?:^|[^\d.])(\d+(?:\.\d+){1,5}(?:-[0-9A-Za-z.]+)?)-$/)?.[1] || null;
+    result.logVersion = suffix.slice(0, arch).match(/(?:^|[^\d.])(\d+\.\d+(?:\.[0-9A-Za-z]+){0,4}(?:-[0-9A-Za-z.]+)?)-$/)?.[1] || null;
     return result;
   }
   if (tail && tail.includes(MARKER)) { result.markerMatched = true; result.incompleteTail = true; }
   return result;
+}
+
+// 先按 UTF-8 解（末尾被截断的半个字符不算错）；不是合法 UTF-8 时按 GBK 解（C25：PowerShell 5.1 按系统代码页写的中文）。
+const GBK_DECODER = (() => { try { return new TextDecoder('gbk'); } catch { return null; } })();
+export function decodeLogText(buffer) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buffer, { stream: true }); } catch { /* not UTF-8 */ }
+  if (GBK_DECODER) { try { return GBK_DECODER.decode(buffer); } catch { /* fall through */ } }
+  return Buffer.from(buffer).toString('utf8');
 }
 
 async function readLog(file) {
@@ -285,9 +297,101 @@ async function readLog(file) {
     try {
       const buffer = Buffer.alloc(Math.min(s.size, MAX_LOG_BYTES));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      return { exists: true, bytes: s.size, text: buffer.subarray(0, bytesRead).toString('utf8') };
+      return { exists: true, bytes: s.size, text: decodeLogText(buffer.subarray(0, bytesRead)) };
     } finally { await handle.close(); }
   } catch (error) { return { exists: error?.code !== 'ENOENT', bytes: 0, invalid: error?.code !== 'ENOENT' }; }
+}
+
+// CodeAgent 1.2616 起签名日志不再写进进程的 TEMP，而是追加写到安装目录的公共临时目录
+// （<安装根>/temp/codeagent/aimarket-sdk-tmp/codeagent_signer.log，C21）。私有 TEMP 没有日志时，
+// 读这些位置在本次启动之后新追加的完整行，只认版本与本机 CodeAgent 一致的签名行（别的版本、别的进程的普通行都跳过）。
+// 同一安装、同一版本的签名值相同，所以别的同版本 CodeAgent 写的行也对；但签名运行库要从自己起的 CLI 身上取，见主循环。
+const SHARED_LOG_SEGMENTS = ['temp', 'codeagent', 'aimarket-sdk-tmp'];
+const SHARED_MAX_PER_POLL = 8 * MAX_LOG_BYTES;
+
+export function sharedStampLogs(cliExe) { return sharedStampLogEntries(cliExe).map(entry => entry.file); }
+
+// 每份公共日志连同「校验到哪一级为止」：版本目录下的日志一直校验到安装根以下（含 versions 与 versions\<版本> 两层，C25 P2-3）。
+function sharedStampLogEntries(cliExe) {
+  const clean = String(cliExe || '').trim().replace(/^"|"$/g, '').replace(/[\\/]+$/, '');
+  if (!clean || !isAbsolute(clean)) return [];
+  let root = '';
+  try { root = installRootOf(clean); } catch { root = ''; }
+  let exeDir = dirname(clean);
+  if (basename(exeDir).toLowerCase() === 'bin') exeDir = dirname(exeDir);
+  const out = [], seen = new Set();
+  const under = (dir, top) => !!top && dir.toLowerCase().startsWith(top.replace(/[\\/]+$/, '').toLowerCase() + sep);
+  for (const base of [root, exeDir]) {
+    if (!base || !isAbsolute(base)) continue;
+    const file = join(base, ...SHARED_LOG_SEGMENTS, STAMP_LOG);
+    if (seen.has(file.toLowerCase())) continue;
+    seen.add(file.toLowerCase()); out.push({ file, stop: under(base, root) ? root : base });
+  }
+  return out;
+}
+
+// 安装根以下每一级都得是真目录（不跟随目录链接），日志本身是普通文件；返回日志的 bigint 状态，不合格返回 null。
+// stop 是安装根（或旧布局的程序目录），它本身不校验，与 C21 一致。
+async function sharedLogStat(file, stop) {
+  try {
+    const top = (stop || dirname(dirname(dirname(dirname(file))))).replace(/[\\/]+$/, '').toLowerCase();
+    for (let dir = dirname(file); dir.toLowerCase() !== top; dir = dirname(dir)) {
+      if (dirname(dir) === dir) return null;
+      const d = await lstat(dir);
+      if (!d.isDirectory() || d.isSymbolicLink()) return null;
+    }
+    const s = await lstat(file, { bigint: true });
+    return s.isFile() && !s.isSymbolicLink() ? s : null;
+  } catch { return null; }
+}
+
+/** 一行一行找版本对得上的签名行（版本读不出的不认）。 */
+function matchSharedStamp(text, expectedVersion) {
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.includes(MARKER)) continue;
+    const parsed = parseStampLog(line + '\n');
+    if (parsed.stamp && parsed.logVersion && baseVersion(parsed.logVersion) === baseVersion(expectedVersion)) {
+      return { stamp: parsed.stamp, logVersion: parsed.logVersion };
+    }
+  }
+  return null;
+}
+
+async function sharedLogCursors(cliExe) {
+  const cursors = [];
+  for (const { file, stop } of sharedStampLogEntries(cliExe)) {
+    const s = await sharedLogStat(file, stop);
+    cursors.push({ file, stop, ino: s ? s.ino : null, offset: s ? Number(s.size) : 0, rest: Buffer.alloc(0), hit: null, readBytes: 0 });
+  }
+  return cursors;
+}
+
+/** 读游标之后新追加的部分，游标随读推进；换了文件（文件号变了或变小）从头读；半行留到下次。 */
+async function pollSharedLog(cursor, expectedVersion) {
+  const s = await sharedLogStat(cursor.file, cursor.stop);
+  if (!s) return null;
+  const size = Number(s.size);
+  if ((cursor.ino !== null && s.ino !== cursor.ino) || size < cursor.offset) { cursor.offset = 0; cursor.rest = Buffer.alloc(0); }
+  cursor.ino = s.ino;
+  if (size <= cursor.offset) return null;
+  let handle;
+  try { handle = await open(cursor.file, 'r'); } catch { return null; }
+  try {
+    let budget = SHARED_MAX_PER_POLL;
+    while (cursor.offset < size && budget > 0) {
+      const buffer = Buffer.alloc(Math.min(size - cursor.offset, MAX_LOG_BYTES, budget));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, cursor.offset);
+      if (bytesRead <= 0) break;
+      cursor.offset += bytesRead; budget -= bytesRead; cursor.readBytes += bytesRead;
+      const data = Buffer.concat([cursor.rest, buffer.subarray(0, bytesRead)]);
+      const nl = data.lastIndexOf(0x0a);
+      cursor.rest = nl < 0 ? data : data.subarray(nl + 1);
+      if (cursor.rest.length > MAX_LOG_BYTES) cursor.rest = Buffer.alloc(0);
+      const hit = nl < 0 ? null : matchSharedStamp(data.subarray(0, nl + 1).toString('utf8'), expectedVersion);
+      if (hit) return hit;
+    }
+  } catch { /* 读失败当这次没有 */ } finally { await handle.close().catch(() => {}); }
+  return null;
 }
 
 const killTree = (spawnImpl, pid) => new Promise(resolve => {
@@ -339,6 +443,7 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   try { cliPath.applyWrapperEnv(childEnv, installRootOf(cliExe)); } catch { /* 读不到壳照旧 */ }
   report.envDropped = dropped;
   const logFile = join(temp, STAMP_LOG);
+  const shared = expectedVersion ? await sharedLogCursors(cliExe) : [];
   const launcherEnv = { ...childEnv, HUB_STAMP_EXE: cliExe, HUB_STAMP_ARGS: cliArguments({ mcp, settings, model,
     ...(privateStartProcess ? { prompt, skipSafeCheck: true } : {}) }).map(quoteArg).join(' '),
     HUB_STAMP_CWD: cwd, HUB_STAMP_IN: promptFile, HUB_STAMP_OUT: join(dir, 'cli-stdout.txt'), HUB_STAMP_ERR: join(dir, 'cli-stderr.txt'), ...(privateDesktop ? { HUB_STAMP_CS: PRIVATE_DESKTOP_CS } : {}) };
@@ -386,14 +491,38 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
     await checkProtocol();
     const log = await readLog(logFile);
     report.logExists = log.exists; report.logBytes = log.bytes;
+    if (!log.exists) {
+      // 公共日志只在找到版本对得上的签名行时才算「有日志」；别的进程的普通行不影响无日志诊断与重试（审查 P1-3）。
+      for (const cursor of shared) if (!cursor.hit) cursor.hit = await pollSharedLog(cursor, expectedVersion);
+      const hitCursor = shared.find(cursor => cursor.hit), hit = hitCursor?.hit;
+      if (!hit) { delete report.logSource; return false; }
+      report.logExists = true; report.logSource = 'install-temp'; report.logBytes = hitCursor.readBytes; // C25 P2-4
+      parsed = { lines: 1, markerMatched: true, stamp: hit.stamp, logVersion: hit.logVersion, incompleteTail: false };
+      report.logLines = 1; report.markerMatched = true;
+      return true;
+    }
+    report.logSource = 'private-temp';
     if (log.text === undefined) return false;
     parsed = parseStampLog(log.text);
     report.logLines = parsed.lines; report.markerMatched = parsed.markerMatched;
     return !!parsed.stamp;
   };
   const deadline = started + timeoutMs;
+  // 查询超时不超过剩余预算（至少 1 秒），超时后不会再拖 8 秒（C25 P2-1）。
+  const retain = () => retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe),
+    loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl, timeoutMs: Math.min(8000, Math.max(1000, deadline - now())) }) });
+  let retainTriedAt = -Infinity;
   while (true) {
-    if (await check()) { report.stoppedBy = 'stamp'; break; }
+    if (await check()) {
+      // 公共日志里的签名行可能是别的同版本 CodeAgent 写的，而签名运行库要从自己起的 CLI 身上取：
+      // 等自己的 CLI 起来、运行库取到了再停；取不到就接着等，直到 CLI 退出或超时（审查 P1-1）。
+      if (report.logSource !== 'install-temp' || !nativeRuntimeDir) { report.stoppedBy = 'stamp'; break; }
+      // 节流 500 ms、从上次查询结束算：CLI 加载运行库后很快退出时也不错过（C25 P2-1）。
+      if (cliPid && now() < deadline && now() - retainTriedAt >= 500) {
+        try { await retain(); report.nativeRuntimeRetained = true; report.stoppedBy = 'stamp'; break; } catch { /* CLI 还没加载运行库 */ }
+        retainTriedAt = now();
+      }
+    }
     if (launcherClosed) { await check(); report.stoppedBy = report.error === 'CLI_START_FAILED' || !report.cliStarted ? 'start-failed' : 'exit'; break; }
     if (now() >= deadline) { report.stoppedBy = 'timeout'; break; }
     await waitFor(closed, pollMs);
@@ -407,12 +536,14 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   }
   if (stamp && report.logVersionStatus === 'mismatch') report.error = 'STAMP_VERSION_MISMATCH';
   let ok = !!stamp && report.logVersionStatus !== 'mismatch';
-  if (ok && nativeRuntimeDir) {
+  // 等运行库等到超时的，循环里已经查过，不再多查一次（C25 P2-1）。
+  if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained && report.stoppedBy === 'timeout' && retainTriedAt > -Infinity) {
+    ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING';
+  } else if (ok && nativeRuntimeDir && !report.nativeRuntimeRetained) {
     // Keep the pair while the CLI still owns it: shutdown may remove its extracted
     // files. Some installations load the pair directly from their own bin folder.
     try {
-      await retainNativeRuntime(temp, nativeRuntimeDir, { codeagentDir: installRootOf(cliExe),
-        loadRuntime: () => queryLoadedRuntime({ pid: cliPid, cliExe, spawnImpl }) });
+      await retain();
       report.nativeRuntimeRetained = true;
     }
     catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
@@ -422,11 +553,16 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
   if (privateStartProcess && !cliPid) await checkProtocol();
   let treeStopped = false;
   if (!launcherClosed) {
+    const firstCliPid = cliPid;
     if (cliPid) treeStopped = await killTree(spawnImpl, cliPid);
     else if (hostPid) treeStopped = await killTree(spawnImpl, hostPid);
     await waitFor(closed, 3000);
+    // 重试模式的 CLI 进程号写在协议文件里，收尾等待期间才写出的也要读到再结束（C25 P2-2）。
+    if (privateStartProcess && !cliPid) await checkProtocol();
     if (!launcherClosed) {
       if (hostPid) treeStopped = await killTree(spawnImpl, hostPid) || treeStopped;
+      // 等待期间才报上来的 CLI 进程号也要结束，不然启动器一关它就成了孤儿（审查 P1-1）。
+      if (cliPid && cliPid !== firstCliPid) treeStopped = await killTree(spawnImpl, cliPid) || treeStopped;
       try { launcher?.kill(); } catch { /* gone */ }
     }
   }

@@ -176,7 +176,7 @@
   // ---------- 弹层 ----------
   let pop = null;
   function closeAll() {
-    if (pop) { pop.el.remove(); pop = null; }
+    if (pop) { pop.observer?.disconnect(); pop.el.remove(); pop = null; }
     closePalette();
     stopRailProxy();
   }
@@ -186,9 +186,21 @@
     const el = doc.createElement('div');
     el.className = 'cp-pop cp-pop-' + key;
     el.id = 'cp-pop';
-    el.innerHTML = POPS[key]();
+    const html = POPS[key]();
+    el.innerHTML = html;
     doc.body.appendChild(el);
     pop = { key, el };
+    if (key === 'notes') {
+      const bar = activeBar();
+      pop.bar = bar;
+      pop.html = html;
+      pop.anchor = anchor;
+      // 只在弹窗打开时跟踪提示变化，慢磁盘的结果也能同步；关窗即释放。
+      pop.observer = new MutationObserver(() => paintNotes(bar));
+      for (const n of railNotes(bar)) pop.observer.observe(n, {
+        subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'disabled'],
+      });
+    }
     el.addEventListener('click', onPopClick);
     place(el, anchor);
   }
@@ -284,10 +296,9 @@
   }
 
   const POPS = {
-    notes() {
-      const notes = railNotes(activeBar());
+    notes(notes = railNotes(activeBar())) {
       return `<div class="cp-ph">${esc(t('提示'))}</div>` + notes.map((n, i) => {
-        const btns = $$('button', n).map((b, j) => `<button type="button" class="cp-btn" data-cp-note="${i}:${j}">${esc((b.textContent || '').trim())}</button>`).join('');
+        const btns = $$('button', n).map((b, j) => `<button type="button" class="cp-btn" data-cp-note="${i}:${j}"${b.disabled ? ' disabled' : ''}>${esc((b.textContent || '').trim())}</button>`).join('');
         return `<div class="cp-note cp-note-full">${esc(noteText(n))}</div>` + (btns ? `<div class="cp-acts">${btns}</div>` : '');
       }).join('<div class="cp-sep"></div>');
     },
@@ -381,8 +392,10 @@
       const [i, j] = nb.dataset.cpNote.split(':').map(Number);
       const note = railNotes(activeBar())[i];
       const target = note ? $$('button', note)[j] : null;
-      if (target) target.click();
-      setTimeout(() => { if (pop && pop.key === 'notes') pop.el.innerHTML = POPS.notes(); tick(); }, 120);
+      // 切换会话或提示顺序变化时，不把旧按钮的点击转给另一个动作。
+      if (pop?.bar !== activeBar()) { closeAll(); return; }
+      if (target && !target.disabled && pop.html === POPS.notes()) target.click();
+      paintNotes(activeBar());
       return;
     }
     const sd = e.target.closest('[data-cp-side]');
@@ -801,10 +814,22 @@
   }
   function noteText(n) { return ((n.querySelector('.native-draft-error-text') || n).textContent || '').trim(); }
   function paintNotes(bar) {
+    if (pop?.key === 'notes' && (pop.bar !== bar || !pop.anchor.isConnected)) closeAll();
     if (!bar) return;
     const st = bar.querySelector('.composer-status');
     if (!st) return;
     const notes = railNotes(bar);
+    if (pop?.key === 'notes') {
+      if (!notes.length) closeAll();
+      else {
+        const html = POPS.notes(notes);
+        if (pop.html !== html) {
+          pop.html = html;
+          pop.el.innerHTML = html;
+          place(pop.el, pop.anchor);
+        }
+      }
+    }
     let dot = st.querySelector('.cp-note-dot');
     if (!notes.length) { if (dot) dot.remove(); return; }
     if (!dot) {

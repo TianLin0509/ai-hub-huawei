@@ -62,11 +62,16 @@ function eligibleSession({ kind, opts = {} } = {}, kinds = require('../ai-kinds'
   return !!(kinds.isCodeAgentKind?.(base) || kinds.isCodexCliKind?.(base));
 }
 
+// mountWhen 出错按「用不上」处理：少挂一个工具不影响会话本身。
+const mountableNow = fn => { try { return fn() === true; } catch { return false; } };
+
 class W3Reader {
   constructor({ dataDir, center = () => null, weclaw = null, weclawCli = null, domain = () => '', runInEdge = null, now = () => Date.now(), logger = console,
     nodeExecutable = process.execPath, rateMax = RATE_MAX, rateWindowMs = RATE_WINDOW_MS, centerTimeoutMs = CENTER_TIMEOUT_MS,
-    totalMs = TOTAL_MS, queueMaxMs = QUEUE_MAX_MS, allowInsecureTestOrigin = false } = {}) {
+    totalMs = TOTAL_MS, queueMaxMs = QUEUE_MAX_MS, allowInsecureTestOrigin = false, mountWhen = null } = {}) {
     this.dataDir = dataDir;
+    // 按需挂载（2026-12-10 包2#2）：给新会话挂工具前问一句「现在用得上吗」（main.js 传：w3 已登录或装了员工助手）；不传＝照旧总挂。
+    this.mountWhen = typeof mountWhen === 'function' ? mountWhen : () => true;
     this.center = typeof center === 'function' ? center : () => center;
     this.weclaw = weclaw;
     this.weclawCli = weclawCli;
@@ -147,6 +152,7 @@ class W3Reader {
   // session-manager 的额外 MCP 提供者：在已有计划上追加本条，不替换别人的。
   sessionPlan(request, earlierPlan = null) {
     if (!this.bridge || !eligibleSession(request)) return earlierPlan;
+    if (!mountableNow(this.mountWhen)) return earlierPlan;
     // 前序提供者回 {}（没有 mcp 也没有 env）＝「这个会话不挂任何 MCP」（如公司 AI 任务、公司助理认领的托管会话），照办。
     if (earlierPlan && typeof earlierPlan === 'object' && !earlierPlan.mcp && !earlierPlan.env) return earlierPlan;
     const id = request?.opts?.id || request?.id;

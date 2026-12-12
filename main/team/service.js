@@ -912,7 +912,10 @@ function createTeamService(deps) {
           ...(!codeagent ? {} : spec.account === PERSONAL_ACCOUNT_ID ? { codeagentAccount: 'personal' } : { codeagentAccount: 'pool', codeagentPoolPick: spec.account }),
           // CodeAgent 成员走卡片还是终端：runtime.memberRunMode 与计划里的 runMode（core/codeagent-run-mode.js memberCardOpts）。
           ...require('../../core/codeagent-run-mode').memberCardOpts(spec.kind, getConfig() || {}, { explicit: spec.runMode }),
-          ...(spec.mcp === 'full' ? { memberMcpScope: 'full' } : {}),
+          // 计划显式写 "mcp": "full"：卡片成员用完整用户 MCP（memberMcpScope），同时按 full 档位启动——
+          // Claude 等没传档位时按 none 起（包2#3），不透传档位的话这一句对它们会静默失效（包2返工#4）。
+          // 同时把 Hub 小工具（w3、OneBox、邮件等）照改前的条件全挂（包2 第二版：没写的成员默认都不挂）。
+          ...(spec.mcp === 'full' ? { memberMcpScope: 'full', mcpProfile: 'full', hubTools: require('../../core/hub-tools-mcp/selection').KEYS.slice() } : {}),
           // 成员开在 worktree 里时，原仓库按目录登记的 MCP 一并算「相关」（卡片成员只带相关 MCP，core/member-card-serve.js）。
           ...(worktree?.path && baseCwd && worktree.path !== baseCwd ? { memberMcpRoots: [baseCwd] } : {}),
           modelCreationContext: `负责人 ${lead?.title || leadSid} / 新成员 ${spec.title || spec.role}` };

@@ -74,6 +74,10 @@ test('主进程草稿库：休眠 / 不在主进程的会话照常读写，只�
   assert.equal(dormant.record.text, null);
   const saved = await save('dormant-1', '休眠时写的一段话', 0);
   assert.equal(saved.ok, true, saved.error);
+  assert.equal(saved.record.text, '休眠时写的一段话');
+  const slim = await handlers.get('native-draft:save')(null, { sessionId:'slim', revision:0, text:'只回版本', revisionOnly:true });
+  assert.deepEqual(slim.record, { revision: 1 });
+  assert.equal((await read('slim')).record.text, '只回版本');
   assert.equal((await read('dormant-1')).record.text, '休眠时写的一段话');
   // 后端判断与渲染端错位的会话（如没有结构化后端的 Gemini）也照收，不再挂红字。
   assert.equal((await save('gemini-1', 'x', 0)).ok, true);
@@ -107,6 +111,7 @@ test('草稿提示：灰色人话 + 复制按钮，放进底栏空白处（不�
     classList: { contains: c => el.className.split(' ').includes(c) },
     get nextElementSibling() { const sib = el.parentElement?.children; return sib ? sib[sib.indexOf(el) + 1] || null : null; },
     setAttribute(k, v) { el.attrs[k] = v; }, append(...c) { el.children.push(...c); c.forEach(x => { x.parentElement = el; }); },
+    remove() { if (el.parentElement) { const sib = el.parentElement.children; sib.splice(sib.indexOf(el), 1); el.parentElement = null; } },
     after(n) { const sib = el.parentElement.children; sib.splice(sib.indexOf(el) + 1, 0, n); n.parentElement = el.parentElement; },
     addEventListener(k, fn) { el.listeners[k] = fn; },
     querySelector(sel) { const cls = sel.slice(1); const walk = n => { for (const c of n.children) { if (c.className === cls) return c; const r = walk(c); if (r) return r; } return null; }; return walk(el); } };
@@ -142,9 +147,39 @@ test('草稿提示：灰色人话 + 复制按钮，放进底栏空白处（不�
   assert.equal(rail.children.length, 4);
   paintDraftNote(opts(null));
   assert.equal(note.hidden, true, '恢复正常后提示自动收起');
+  note.remove();
+  let retries = 0;
+  const redraw = (error, state) => paintDraftNote({ ...opts(error), retry: () => { retries++; }, ...state });
+  const conflict = new Error('其他窗口修改');
+  const active = redraw(conflict, {empty:true});
+  const action = () => active.querySelector('.native-draft-retry');
+  const labelNow = () => active.querySelector('.native-draft-error-text').textContent;
+  assert.equal(action().textContent, '取回草稿');
+  assert.equal(active.querySelector('.native-draft-copy'), null);
+  text = '正在组字';
+  action().onclick();
+  assert.equal(retries, 0);
+  assert.match(labelNow(), /清空/);
+  text = '';
+  action().onclick();
+  assert.equal(retries, 1);
+  redraw(null, {recovering:'restore',empty:true});
+  assert.equal(action().disabled,true);
+  action().onclick();
+  assert.equal(retries, 1);
+  redraw(new Error('busy'), {reading:true, empty:true, retryFailed:true});
+  assert.match(labelNow(), /重试失败/);
+  assert.equal(action().textContent, '重试读取');
+  assert.equal(action().disabled, false);
+  redraw({code:'NATIVE_DRAFT_QUOTA'}, {empty:false});
+  assert.match(labelNow(), /草稿库已满/);
+  assert.ok(active.querySelector('.native-draft-copy'));
+  redraw(conflict, {empty:false});
+  assert.equal(action(),null);
+  assert.ok(active.querySelector('.native-draft-copy'));
 });
 
-test('冲突后清空输入框（发送或删光）：解除冲突，空稿接上最新版本存下，之后照常自动存', async () => {
+test('冲突后发送或清空只影响本框，主动取回另一稿后继续编辑', async () => {
   const main = makeMain();
   const shown = [];
   const c = createNativeDraftController({ sessionId: 's', invoke: main.invoke, onStatus: e => shown.push(e) });
@@ -152,9 +187,11 @@ test('冲突后清空输入框（发送或删光）：解除冲突，空稿接�
   main.store = { revision: 7, text: '别的窗口' };
   c.change('本窗口'); await tick();
   assert.equal(c.state.failure?.code, 'NATIVE_DRAFT_CONFLICT');
-  c.change(''); await c.ready; await tick(); await tick();
+  c.change(''); await c.flush();
+  assert.deepEqual(main.store, { revision: 7, text: '别的窗口' });
+  c.retry(); await c.ready;
   assert.equal(c.state.failure, null);
-  assert.equal(main.store.text, '');
+  assert.equal(main.store.text, '别的窗口');
   assert.equal(shown.at(-1), null, '提示收起');
   c.change('新的一条'); await tick(); await tick();
   assert.equal(main.store.text, '新的一条');
@@ -237,4 +274,32 @@ test('closeSessionAsSleep 在草稿 flush 失败时仍然关闭会话', () => {
   const i = src.indexOf('async function closeSessionAsSleep');
   const body = src.slice(i, i + 900);
   assert.match(body, /try \{ await nativeDraftControllers\.get\(sessionId\)\?\.flush\(\); \}\s*catch/);
+});
+
+test('草稿库已满时追加文字不重复写盘，缩短或主动重试可恢复', async () => {
+  let attempts = 0;
+  const c = createNativeDraftController({sessionId: 's', invoke: async (ch, req) => {
+    if (ch.endsWith(':read')) return {ok: true, record: {revision: 0, text: null}};
+    if (++attempts < 3) return {ok: false, code: 'NATIVE_DRAFT_QUOTA'};
+    return {ok: true, record: {revision: 1, text: req.text}};
+  }});
+  await c.ready;
+  c.change('甲乙'); await assert.rejects(c.flush());
+  c.change('甲乙丙'); c.change('甲乙丙丁'); await assert.rejects(c.flush());
+  assert.equal(attempts, 1);
+  c.change('甲'); await assert.rejects(c.flush());
+  assert.equal(attempts, 2);
+  c.change('甲乙'); c.retry(); await c.flush();
+  assert.equal(c.state.current.text, '甲乙');
+});
+
+test('英文模式下整句翻译重试失败与原因', () => {
+  const i18n = require('../core/i18n');
+  const previous = i18n.getLanguage();
+  try {
+    i18n.setLanguage('en');
+    const text = i18n.translate('重试失败。草稿读取失败，请重试。');
+    assert.match(text, /^Retry failed[.]/);
+    assert.equal(i18n.hasCjk(text),false);
+  } finally { i18n.setLanguage(previous); }
 });

@@ -28,7 +28,7 @@ const TRANSIENT_CODES = new Set([
 ]);
 
 const REASONS = {
-  answering: { waiting: '排队中 · 等当前回答结束后自动执行', stuck: '当前回答还没结束，这条还没执行', backstage: true },
+  answering: { waiting: '排队中 · 等当前回答结束后自动执行', stuck: '已等满 60 秒，这条未执行，请确认是否重试', backstage: true },
   transient: { waiting: '排队中 · 会话就绪后自动发送', stuck: '会话一直没有就绪（可能正在停止或配置未确认），这条还没发', backstage: true, blind: true },
 };
 const retryGap = reason => (REASONS[reason]?.blind ? BLIND_RETRY_GAP_MS : RETRY_GAP_MS);
@@ -110,8 +110,13 @@ function createDeferredSendQueue({
   }
 
   function ensureTimer() {
-    if (timer == null && entries.size) timer = setIntervalFn(tick, TICK_MS);
-    if (timer != null && !entries.size) { clearIntervalFn(timer); timer = null; }
+    // 全部停在手动确认时不轮询；休眠和删除由会话事件收尾。
+    let needed = false;
+    for (const entry of entries.values()) {
+      if (entry.state !== 'stuck') { needed = true; break; }
+    }
+    if (timer == null && needed) timer = setIntervalFn(tick, TICK_MS);
+    if (timer != null && !needed) { clearIntervalFn(timer); timer = null; }
   }
 
   function remove(sessionId) {
@@ -141,9 +146,11 @@ function createDeferredSendQueue({
   }
 
   // attempt：被挡回时带上那次发送的代号，只认同一次在途；不带代号的（用户新发的同文）一律不当作重排（审查 r4 P1-1）。
-  function enqueue({ sessionId, text, reason, isBlocked, fire, skill, attempt }) {
+  function enqueue({ sessionId, text, reason, isBlocked, fire, skill, attempt, needsComposer = false }) {
     const existing = entries.get(sessionId);
     if (existing && existing.state === 'sending' && existing.text === text && attempt != null && existing.attempt === attempt) {
+      // 在途期间可能已休眠或删除。仅在明确拒收之后退回，不能指望已停止的计时器再处理。
+      if (returnIfUnavailable(existing, getSession(sessionId))) return { ok: true, returned: true };
       // 排队的这条发出去又被同类状态挡回：接着排，60 秒从第一次排队算起；没给新判据就沿用原来的。
       Object.assign(existing, { reason, state: 'waiting', lastTry: now(), ...(isBlocked ? { isBlocked } : {}), ...(fire ? { fire } : {}) });
       if (now() - existing.since >= STUCK_MS || REASONS[reason]?.manual) existing.state = 'stuck';
@@ -155,7 +162,7 @@ function createDeferredSendQueue({
     if (existing) return { ok: false, code: 'already-queued', message: '已有一条在排队，这条留在输入框，前一条发出后再发' };
     if (attempt != null) return { ok: false, code: 'stale-attempt', message: '' }; // 那次在途已被兜底清掉：迟到的挡回不再重排
     if (typeof fire !== 'function') return { ok: false, code: 'no-sender', message: '这条没法排队，留在输入框' };
-    const entry = { sessionId, text, skill: skill || null, reason, isBlocked: isBlocked || (() => false), fire, since: now(), lastTry: now(),
+    const entry = { sessionId, text, needsComposer, skill: skill || null, reason, isBlocked: isBlocked || (() => false), fire, since: now(), lastTry: now(),
       state: REASONS[reason]?.manual ? 'stuck' : 'waiting' };
     entries.set(sessionId, entry);
     persist(entry);
@@ -177,9 +184,21 @@ function createDeferredSendQueue({
     if (outcome === false) { entry.state = 'waiting'; persist(entry); render(entry); }
   }
 
+  function returnIfUnavailable(entry, session) {
+    if (session && session.status !== 'dormant') return false;
+    giveBack(entry, session ? 'dormant' : 'closed');
+    if (session) notify(`会话已休眠，排队的「${excerpt(entry.text)}」没有发出，原文已放回输入框`, 'info', entry.sessionId);
+    return true;
+  }
+
+  function sessionChanged(sessionId) {
+    const entry = entries.get(sessionId);
+    if (entry && entry.state !== 'sending') returnIfUnavailable(entry, getSession(sessionId));
+  }
+
   function tick() {
     for (const entry of [...entries.values()]) {
-      // 正在发送：提交已在途，只等结果（settle / 被挡回重排），不判超时、不交回原文，免得重复发送或发出已交回的原文。
+      // 已提交的消息不受一分钟排队时限影响，继续等待原回执。
       if (entry.state === 'sending') {
         if (now() - entry.lastTry >= SENDING_GIVE_UP_MS) {
           giveBack(entry, 'uncertain');
@@ -188,16 +207,19 @@ function createDeferredSendQueue({
         continue;
       }
       const session = getSession(entry.sessionId);
-      // 会话已关闭 / 删除：原文没有输入框可放，restoreText 负责弹带「复制原文」的常驻卡。
-      if (!session) { giveBack(entry, 'closed'); continue; }
-      if (session.status === 'dormant') { giveBack(entry, 'dormant'); notify(`会话已休眠，排队的「${excerpt(entry.text)}」没有发出，原文已放回输入框`, 'info', entry.sessionId); continue; }
-      if (entry.state === 'stuck') continue;
-      let blocked = false;
-      try { blocked = !!entry.isBlocked(session); } catch { blocked = false; }
-      if (blocked || now() - entry.lastTry < retryGap(entry.reason)) {
-        if (now() - entry.since >= STUCK_MS) { entry.state = 'stuck'; render(entry); }
+      if (returnIfUnavailable(entry, session) || entry.state === 'stuck') continue;
+      // 先检查总时限。后台节流或系统休眠后，下一次 tick 可能已经越过整个等待窗口。
+      const time = now();
+      if (time - entry.since >= STUCK_MS) {
+        entry.state = 'stuck';
+        render(entry);
         continue;
       }
+      if (time - entry.lastTry < retryGap(entry.reason)) continue;
+      // 需要现场打开终端的命令，切走时不反复改写「发送中 / 未发送」。
+      if (entry.needsComposer && !findInputBox(entry.sessionId)) continue;
+      try { if (entry.isBlocked(session)) continue; }
+      catch { continue; } // 就绪状态未知，下一拍再判断，仍受原来的总时限约束。
       fireEntry(entry);
     }
     ensureTimer();
@@ -208,7 +230,7 @@ function createDeferredSendQueue({
     if (!entry || entry.state === 'sending') return;
     entry.since = now();
     entry.state = 'waiting';
-    entry.lastTry = 0;
+    entry.lastTry = entry.since - retryGap(entry.reason);
     render(entry);
     tick();
   }
@@ -231,10 +253,16 @@ function createDeferredSendQueue({
   // 输入栏重建（切会话回来、唤醒后重挂）：把灰字重新画上。
   function attach(sessionId) {
     const entry = entries.get(sessionId);
-    if (entry) render(entry);
+    if (!entry) return;
+    // 休眠后先切回、再触发定时器时，直接显示确认按钮。
+    if (entry.state === 'waiting' && now() - entry.since >= STUCK_MS) {
+      entry.state = 'stuck';
+      ensureTimer();
+    }
+    render(entry);
   }
 
-  return { enqueue, settle, inFlight, cancel, retry, attach, tick, has: id => entries.has(id), get: id => entries.get(id), size: () => entries.size };
+  return { enqueue, settle, inFlight, cancel, retry, attach, tick, sessionChanged, has: id => entries.has(id), get: id => entries.get(id), size: () => entries.size };
 }
 
 // 上次排队、没来得及发的原文（界面重新载入或 Hub 重启）：读出后即删，由调用方放回输入框。

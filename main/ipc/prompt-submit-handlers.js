@@ -118,6 +118,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
         const nativeDraftStore = drafts.sharedDraftStore({ logger, prune: true });
         const record = operation === 'read' ? nativeDraftStore.read(request.sessionId)
           : nativeDraftStore.save(request.sessionId, request.text, request.revision);
+        // 输入框已经持有原文，确认版本即可，其他调用方保留完整回包。
+        if (operation === 'save' && request.revisionOnly === true) return { ok: true, record: { revision: record.revision } };
         return { ok: true, record };
       } catch (error) {
         return { ok: false, error: error.message, code: error.code || null };

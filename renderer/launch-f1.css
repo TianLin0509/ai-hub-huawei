@@ -213,3 +213,12 @@
 .lc-f1-acct-notes:empty { display: none; }
 .lc-f1 .lc-f1-body > #mp-bar-launch { grid-column: 1 / -1; }
 .lc-f1-installed { color: var(--brand-text); font-size: 12px; font-weight: 600; }
+/* Hub 小工具勾选区（renderer/launch-hub-tools.js，包2 第二版） */
+.lc-hub-tools { border-top: 1px solid var(--border-subtle, rgba(0,0,0,.08)); margin-top: 6px; padding-top: 8px; }
+.lc-hub-tools-cap { color: var(--fg-muted); font-size: 12px; margin: 0 0 4px 2px; }
+.lc-hub-tools-list { display: flex; flex-direction: column; gap: 2px; }
+.lc-hub-tools-item { display: grid; grid-template-columns: 18px 130px minmax(0, 1fr); align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; color: var(--fg-default); font-size: 13px; cursor: pointer; }
+.lc-hub-tools-item:hover { background: var(--surface-hover); }
+.lc-hub-tools-item small { color: var(--fg-muted); font-size: 12px; }
+.lc-hub-tools-item.off { opacity: .6; cursor: default; }
+.lc-hub-tools-item input { margin: 0; accent-color: var(--brand); }
