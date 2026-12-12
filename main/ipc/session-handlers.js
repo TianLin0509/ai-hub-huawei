@@ -1480,6 +1480,15 @@ function registerSessionIpc(ipcMain, deps) {
   }
   // 上次 Hub 被强行结束、退出清理没跑到时留下的 serve：按启动登记的 token 清掉（只清登记它的 Hub 已不在的，C4）。
   try { require('../../core/codeagent-serve-registry').sweepLeftovers(); } catch (error) { console.warn('[codeagent-serve] 清扫上次残留失败：' + error.message); }
+  // 清扫是后台结束、不等结果：30 秒后按 token 再查一次，确认没了才撤登记，还在的下次启动再收（撤登记漏洞 2，2026-12-12）。
+  // 两个启动后台定时器留着句柄：用户启动后马上退出时，before-quit 里取消，不在退出途中再查进程、结束进程（m18 审查 P2-2）。
+  const startupTimers = [];
+  if (!process.env.NODE_TEST_CONTEXT) {
+    const confirmTimer = setTimeout(() => { require('../../core/codeagent-serve-registry').confirmSwept().catch(() => 0); }, 30_000);
+    confirmTimer.unref?.();
+    startupTimers.push(confirmTimer);
+  }
+  try { app?.once?.('before-quit', () => { for (const timer of startupTimers) clearTimeout(timer); }); } catch { /* 没有 app（单测）就不挂 */ }
   // 真正退出时停掉自动读取，并结束正在跑的临时 serve（手动刷新、读模型清单起的也算），否则它会留在后台。
   require('../../core/codeagent-quota-auto-refresh').installQuotaQuitCleanup({ app,
     stopAutoRefresh: () => quotaAutoRefresh?.stop(), shutdownServes: () => {

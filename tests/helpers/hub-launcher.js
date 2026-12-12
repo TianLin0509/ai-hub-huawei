@@ -415,6 +415,18 @@ async function launchIsolatedHub({
     try { os.setPriority(pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
   }
 
+  // 收尾防孤儿（#563/#567）：Hub 退出后先按隔离数据目录里登记的 serve token 收（零误杀），再按关闭前的进程树快照兜底。
+  const hubDataDir = env.CLAUDE_HUB_DATA_DIR;
+  const reapEnabled = process.platform === 'win32' && process.env.HUB_TEST_REAP !== '0';
+  let treeSnap = null;
+  const snapshot = () => { if (reapEnabled && !exited) treeSnap = require('./pid-tree').snapshotTree(pid); return treeSnap; };
+  const reap = () => {
+    if (!reapEnabled) return { tokens: null, tree: null };
+    const t = require('./pid-tree');
+    return { tokens: t.reapServeTokens(hubDataDir), tree: t.reapSnapshot(treeSnap && treeSnap.kids) };
+  };
+  const failReap = async () => { snapshot(); return null; };
+
   const logLines = [];
   child.stdout?.on('data', d => {
     const s = d.toString();
@@ -439,17 +451,25 @@ async function launchIsolatedHub({
   // 等 CDP ready（最长 90s：发版机同时跑多个任务时，冷启动超过 30s 是常态）
   const ver = await _waitForCDP(port, 90000, () => !!spawnError || exited);
   if (spawnError || exited) {
+    if (!exited) await failReap();
     const termination = exited ? null : await _terminateSpawnedChild(child);
     const err = new Error(`[${label}] hub exited before CDP ready (code=${exitCode}, signal=${exitSignal || 'none'}): ${spawnError ? spawnError.message : 'early exit'}`);
     err.logTail = logLines.slice(-30).join('\n');
     if (termination) err.termination = termination;
+    err.reap = reap();
     throw err;
   }
   if (!ver) {
+    await failReap();
     const termination = await _terminateSpawnedChild(child);
-    const err = new Error(`[${label}] CDP not ready within 90s`);
+    // 端口被别的进程（如继承了监听句柄的孤儿 serve）占着时，Hub 绑不上 CDP 也不会退出：把占用者写进报错（#563）。
+    const occupant = (require('./port-guard').describeOccupant(port) || []).filter(o => o.pid !== pid);
+    const err = new Error(`[${label}] CDP not ready within 90s` + (occupant.length
+      ? `；端口 ${port} 被占：${occupant.map(o => `${o.pid} ${o.name}${o.cmd ? ' ' + o.cmd.slice(0, 80) : ''}`).join('；')}` : ''));
     err.logTail = logLines.slice(-30).join('\n');
     err.termination = termination;
+    err.portOccupant = occupant;
+    err.reap = reap();
     throw err;
   }
   const identityVerified = await _waitForCdpPortOwner(port, pid, 15000 * TIMEOUT_SCALE); // 机器满载时 netstat 单次就要几秒
@@ -457,11 +477,13 @@ async function launchIsolatedHub({
     // 再查一次并把实际看到的占用者写进报错：区分「端口被别的进程占了」和「查询本身超时」
     let seen = null;
     await _verifyCdpPortOwner(port, pid, undefined, d => { seen = d; }).catch(() => {});
+    await failReap();
     const termination = await _terminateSpawnedChild(child);
     const detail = seen ? ' (' + (seen.queries || []).map(q => `${q.method}:${q.outcome}${q.owners && q.owners.length ? '=' + q.owners.join('/') : ''}${q.elapsedMs != null ? '@' + q.elapsedMs + 'ms' : ''}`).join(', ') + ')' : '';
     const err = new Error(`[${label}] CDP port ${port} is not owned by spawned PID ${pid}; refusing to attach${detail}`);
     err.logTail = logLines.slice(-30).join('\n');
     err.termination = termination;
+    err.reap = reap();
     throw err;
   }
 
@@ -481,6 +503,8 @@ async function launchIsolatedHub({
     exitSignal: () => exitSignal,
     spawnError: () => spawnError,
     identityVerified,
+    snapshot, // 关闭前拍进程树快照（gracefulQuit 自动调）
+    reap, // Hub 退出后按 token、再按快照收掉遗留（gracefulQuit 自动调）
   };
 }
 
@@ -525,7 +549,26 @@ function _assertCleanHubExit(hub, context) {
 // node-pty callbacks safely. The verifier must wait longer than that contract;
 // an 8s test timeout otherwise force-kills a healthy stress run mid-drain and
 // reports the harness timeout as a product crash.
-async function gracefulQuit(hub, { timeoutMs = 20_000 * TIMEOUT_SCALE, allowAlreadyExited = false, captureDiagnostics = false } = {}) {
+// 不管退出成功与否，Hub 退出后都收掉它留下的 serve（孤儿 codeagentcli serve 会继承调试端口的监听句柄，#563）。
+async function gracefulQuit(hub, options = {}) {
+  try { if (hub && typeof hub.snapshot === 'function' && hub.isAlive && hub.isAlive()) hub.snapshot(); } catch { /* 兜底而已 */ }
+  try { return await _gracefulQuit(hub, options); }
+  finally { reapAfterExit(hub); }
+}
+function reapAfterExit(hub) {
+  if (!hub || typeof hub.reap !== 'function' || (hub.isAlive && hub.isAlive())) return null;
+  const result = hub.reap();
+  hub.reapResult = result;
+  const tokenLeft = result.tokens && result.tokens.tokens ? result.tokens.tokens : 0;
+  const treeKilled = result.tree ? result.tree.killed : 0;
+  if (tokenLeft || treeKilled || (result.tokens && result.tokens.error) || (result.tree && result.tree.errors.length)) {
+    console.warn(`[${hub.label || 'hub'}] 收尾：登记 token ${tokenLeft} 个（仍在 ${(result.tokens.left || []).length} 个${result.tokens.error ? '，' + result.tokens.error : ''}）；`
+      + `进程树兜底结束 ${treeKilled} 个${result.tree && result.tree.left.length ? '：' + result.tree.left.map(p => p.pid + ' ' + p.name).join('、') : ''}`);
+  }
+  return result;
+}
+
+async function _gracefulQuit(hub, { timeoutMs = 20_000 * TIMEOUT_SCALE, allowAlreadyExited = false, captureDiagnostics = false } = {}) {
   if (!hub) return { exitCode: null, exitSignal: null, forced: false };
   if (!hub.isAlive || !hub.isAlive()) {
     const cleanExit = _assertCleanHubExit(hub, 'exited before teardown');
@@ -628,6 +671,7 @@ async function listCdpTargets(hub) {
 }
 
 module.exports = {
+  reapAfterExit,
   buildIsolatedHubEnv,
   _e2eRoots,
   scrubParentControlEnv,

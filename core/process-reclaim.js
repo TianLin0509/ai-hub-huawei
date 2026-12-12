@@ -29,6 +29,8 @@ const IDLE_CPU_PCT = 0.5;
 const UNATTRIBUTED_MIN_AGE_MS = 30 * 60 * 1000;
 
 const HUB_EXE_NAME = 'aigroupchathub.exe';
+// Hub 主程序的各种映像名：旧安装版 / 当前安装版（productName「AI Hub Community」）/ 源码模式的品牌化副本（core/hub-exe-branding.js）。
+const HUB_EXE_NAMES = new Set([HUB_EXE_NAME, 'ai hub community.exe', 'aihubcommunity.exe']);
 const HUB_SOURCE_HINT = 'claude-session-hub';
 
 // 系统与外壳进程：只用于把它们排除出「大户」展示，不作为可操作对象。
@@ -87,7 +89,7 @@ const LEFTOVER_PATTERNS = [
 function isHubProcess(proc) {
   if (!proc) return false;
   const name = String(proc.name || '').toLowerCase();
-  if (name === HUB_EXE_NAME) return true;
+  if (HUB_EXE_NAMES.has(name)) return true;
   // 源码模式跑的是原装 electron.exe，得靠命令行里的仓库路径认出来，
   // 否则会把用户装的其他 Electron 应用一起算进 Hub。
   if (name === 'electron.exe') return String(proc.cmd || '').toLowerCase().includes(HUB_SOURCE_HINT);
@@ -504,6 +506,7 @@ module.exports = {
   GROUP_DEAD_HUB,
   GROUP_ENDED_SESSION,
   GROUP_UNATTRIBUTED,
+  HUB_EXE_NAMES,
   IDLE_CPU_PCT,
   LEFTOVER_PATTERNS,
   SYSTEM_PROCESS_NAMES,

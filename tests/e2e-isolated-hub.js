@@ -224,7 +224,10 @@ async function runDriver(i, exe, appDir, stage) {
   // a copied package that updated itself would put app.asar back and silently test the old code
   if (fs.existsSync(path.join(path.dirname(appDir), 'app.asar'))) throw new Error('app.asar reappeared in the stage copy before run ' + (i + 1));
   const rootFile = path.join(stage, `driver-root-${i}.txt`);
-  const args = [path.join(TREE, DRIVER), '--exe', exe, '--entry', appDir, '--port', String(PORT0 + i), '--root-file', rootFile, ...DRIVER_ARGS,
+  // 固定调试端口被占（孤儿 serve 继承了监听句柄，#563）就换空端口，并把占用者写进报告。
+  const portPick = await require('./helpers/port-guard').pickPort(PORT0 + i);
+  if (portPick.switched) console.warn(`[e2e-isolated] 端口 ${portPick.from} 被占，改用 ${portPick.port}：${JSON.stringify(portPick.occupant)}`);
+  const args = [path.join(TREE, DRIVER), '--exe', exe, '--entry', appDir, '--port', String(portPick.port), '--root-file', rootFile, ...DRIVER_ARGS,
     ...(CLAUDE_TOOLS ? ['--claude-tools', CLAUDE_TOOLS] : [])];
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
   // the shipped tree carries no node_modules: the driver's few modules (ws) resolve from the copied program
@@ -244,6 +247,9 @@ async function runDriver(i, exe, appDir, stage) {
   // leftovers: Hub PIDs the driver recorded (and their trees) must be gone; end them by PID if not
   const leftovers = (rep.pids || []).filter(alive);
   leftovers.forEach(killPid);
+  // 驱动超时被强杀、或自己没收尾时：按这一轮隔离数据目录里登记的 serve token 再收一遍（#567 P2-2，按 token 零误杀）
+  const pidTree = require('./helpers/pid-tree');
+  const tokenReap = root && process.platform === 'win32' ? pidTree.findTokenRegistries(root).map(dir => pidTree.reapServeTokens(dir, { treeRoot: TREE })).filter(r => r.tokens) : [];
   const shots = (rep.screenshots || []).filter(f => fs.existsSync(f));
   const keepShots = [];
   if (shots.length && (i < KEEP_SHOTS || rep.passed === false)) {
@@ -255,7 +261,9 @@ async function runDriver(i, exe, appDir, stage) {
     error: rep.error || null, errorLogTail: rep.errorLogTail ? rep.errorLogTail.slice(-1500) : (rep.error ? hubLogTail(root) : undefined), realCacUnchanged: rep.realCacUnchanged ?? null, realCacEvents: (rep.realCacEvents || []).length,
     leftoverPids: leftovers.length, shots: keepShots, tail: rep.checks ? undefined : tail.slice(-800),
     // drivers that record samples (A/B and path drivers) report per-scenario counts; a failed sample fails the run
-    samples: rep.summary && typeof rep.summary === 'object' && Array.isArray(rep.samples) ? rep.summary : undefined };
+    samples: rep.summary && typeof rep.summary === 'object' && Array.isArray(rep.samples) ? rep.summary : undefined,
+    ...(portPick.switched ? { portSwitch: { from: portPick.from, to: portPick.port, occupant: portPick.occupant } } : {}),
+    ...(tokenReap.length ? { serveTokenReap: tokenReap } : {}) };
   if (run.samples && Object.values(run.samples).some(v => v && v.ok < v.n)) run.passed = false;
   run.rootCleanup = removeOwnDir(root, /[\\/]hub(sess|acp)-/);
   report.runs.push(run); save();

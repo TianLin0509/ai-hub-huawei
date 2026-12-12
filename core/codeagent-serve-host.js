@@ -24,6 +24,8 @@ const READY_TIMEOUT_MS = 45_000;
 // 正在结束中的进程（C4，2026-12-10）：stop()/restart()/启动失败时先把 proc 摘下、再异步结束；
 // 结束完成前一直登记在这里，Hub 退出时 shutdownHosts 一并同步结束，异步结束被进程退出打断也不会漏掉。
 const pendingKills = new Set();
+// 按 token 补刀没确认结束的（查询失败或结束后还活着，m18 审查 P1-2）：Hub 退出时 shutdownHosts 再同步收一次，确认没了才撤登记。
+const leftTokens = new Set();
 async function endProcess(proc, port, token, endJob, { recorded = token } = {}) {
   // 外层 cmd 已退（proc 为 null）也登记：脱离父进程的 serve 还得按 token 收（复审 P1-2）。
   const entry = proc || token ? { pid: proc ? proc.pid : 0, port, token } : null;
@@ -32,9 +34,13 @@ async function endProcess(proc, port, token, endJob, { recorded = token } = {}) 
     await endJob();
     if (proc) await serve.killTree(proc.pid);
     // 外层 cmd 已断开时进程树可能落空：按本次启动的随机 token 精确补一刀，不碰别的实例的 serve。
-    if (token) await serve.killByToken(token).catch(() => []);
+    // strict（2026-12-12 m14）：按 token 查询失败（机器忙、PowerShell 超时）时不撤登记，留给 Hub 退出和下次启动清扫；
+    // 原来非严格模式查询失败也返回空表、照样撤登记，serve 留下来后就再没有机制能收它（同临时 serve 的写法）。
+    let swept = !token;
+    if (token) { try { await serve.killByToken(token, { strict: true }); swept = true; } catch { swept = false; } }
+    if (token) { if (swept) leftTokens.delete(token); else leftTokens.add(token); }
     // 确认结束了：撤掉启动登记（C4）。
-    if (recorded) { try { require('./codeagent-serve-registry').forget(recorded); } catch { /* 下次启动再清 */ } }
+    if (recorded && swept) { try { require('./codeagent-serve-registry').forget(recorded); } catch { /* 下次启动再清 */ } }
   } finally { if (entry) pendingKills.delete(entry); }
 }
 const JOB_END_WAIT_MS = 3000;
@@ -309,6 +315,9 @@ function shutdownHosts() {
     if (pid > 0) { try { serve.killServeSync(pid, token ? port : 0, token ? { token, byToken: () => false } : {}); } catch { /* 逐个尽力 */ } }
     if (token) tokens.push(token);
   }
+  // 停止时按 token 补刀没确认结束的
+  for (const token of leftTokens) tokens.push(token);
+  leftTokens.clear();
   // 进程树之外的（脱离启动壳的 serve）：一次 PowerShell 同步按 token 结束；确认没了的撤登记，还在的留给下次启动清扫。
   serve.finishTokensSync([...new Set(tokens)], serve.killByTokensSync, 'hosts');
   return running.length + pending.length;

@@ -59,7 +59,9 @@ for (const mode of ['host', 'temp']) {
     const swept = registry.sweepLeftovers({ dataDir: s.dir });
     assert.equal(swept, 1);
     assert.equal(await deadWithin([rec.pid, rec.child], 20000), true, `清扫后 serve(${rec.pid}) 与子进程(${rec.child}) 应已结束`);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [], '清扫后撤掉登记');
+    assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).every(r => r.sweptAt), '清扫后先打 sweptAt 标记、不立即撤（撤登记漏洞 2）');
+    assert.equal(await registry.confirmSwept({ dataDir: s.dir }), 1, '按 token 确认没了再撤');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [], '确认后撤掉登记');
   });
 }
 
@@ -76,8 +78,9 @@ test('清扫只动「登记它的 Hub 已不在」的：同一数据目录里还
   const killed = [];
   assert.equal(registry.sweepLeftovers({ dataDir: dir, killByTokens: tokens => killed.push(...tokens) }), 1);
   assert.deepEqual(killed, [tok('a')]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(registry.registryFile(dir), 'utf8')).map(r => r.token), [tok('b'), tok('c')]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(registry.registryFile(dir), 'utf8')).filter(r => !r.sweptAt).map(r => r.token), [tok('b'), tok('c')]);
   registry.forget(tok('c'), { dataDir: dir });
+  registry.forget(tok('a'), { dataDir: dir });
   assert.deepEqual(JSON.parse(fs.readFileSync(registry.registryFile(dir), 'utf8')).map(r => r.token), [tok('b')]);
   assert.equal(registry.record('not-a-token', { dataDir: dir }), false, '只登记 Hub 自己生成的随机 token');
 });
@@ -99,4 +102,24 @@ test('退出一开始就结束只读的临时 serve；退出被取消时恢复�
   const begin = src.slice(src.indexOf('function beginGracefulHubShutdown('), src.indexOf('shutdownDrainPromise = flushRendererWorkscene()'));
   assert.match(begin, /shutdownDrainState = 'draining';[\s\S]*require\('\.\/core\/codeagent-serve'\)\.shutdownTempServes\(\)/);
   assert.equal((src.match(/require\('\.\/core\/codeagent-serve'\)\.resumeTempServes\(\)/g) || []).length, 2, '两处退出取消都恢复');
+});
+
+test('撤登记漏洞 2：清扫只打标记；确认时查到还在的留着，查询失败一条不撤，连续 5 次收不掉的不再追', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-c4confirm-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const tok = c => c.repeat(64);
+  const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8', windowsHide: true }).stdout);
+  registry.record(tok('a'), { pid: 1, dataDir: dir, hubPid: dead });
+  registry.record(tok('d'), { pid: 2, dataDir: dir, hubPid: dead });
+  const rows = () => JSON.parse(fs.readFileSync(registry.registryFile(dir), 'utf8'));
+  assert.equal(registry.sweepLeftovers({ dataDir: dir, killByTokens: () => {} }), 2);
+  assert.deepEqual(rows().map(r => [r.token, r.sweeps]), [[tok('a'), 1], [tok('d'), 1]]);
+  assert.equal(await registry.confirmSwept({ dataDir: dir, liveTokens: async () => null }), 0, '查询失败一条不撤');
+  assert.equal(rows().length, 2);
+  assert.equal(await registry.confirmSwept({ dataDir: dir, liveTokens: async () => new Set([tok('d')]) }), 1);
+  assert.deepEqual(rows().map(r => r.token), [tok('d')], '还在的留到下次启动');
+  for (let i = 2; i <= registry.MAX_SWEEPS; i += 1) registry.sweepLeftovers({ dataDir: dir, killByTokens: () => {} });
+  assert.equal(rows()[0].sweeps, registry.MAX_SWEEPS);
+  registry.sweepLeftovers({ dataDir: dir, killByTokens: () => {} });
+  assert.deepEqual(rows(), [], '连续收不掉的不再追');
 });

@@ -3,8 +3,8 @@
 # It behaves like the real CLI towards the Hub: it runs inside the Hub's PTY,
 # reads prompts from its terminal, writes a transcript JSONL, and fires the
 # hooks registered in ~/.claude/settings.json by executing the configured
-# command strings (through Git Bash when present, as Claude Code does on
-# Windows). It never talks to a model.
+# command strings (through Git Bash when present, otherwise PowerShell, as Claude Code
+# and CodeAgent do on Windows). It never talks to a model.
 # Keep this file ASCII: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 param([Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
@@ -43,7 +43,8 @@ $projectDir = Join-Path $userHome ".claude\projects\$slug"
 New-Item -ItemType Directory -Force $projectDir | Out-Null
 $transcript = Join-Path $projectDir "$sid.jsonl"
 $trace = Join-Path $userHome 'fake-claude-trace.log'
-$bash = @("$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+# Like the real CLI: CLAUDE_CODE_GIT_BASH_PATH first, then the usual Git locations; without Git Bash hooks run through PowerShell.
+$bash = @($env:CLAUDE_CODE_GIT_BASH_PATH, "$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 
 function Write-Trace([string]$text) { [IO.File]::AppendAllText($trace, $text + "`n", $utf8) }
@@ -55,11 +56,12 @@ function Invoke-Hook([string]$eventName, $payload) {
   $json = $payload | ConvertTo-Json -Compress -Depth 10
   foreach ($group in @($groups)) {
     foreach ($hook in @($group.hooks)) {
-      $script = Join-Path $env:TEMP ("fake-claude-hook-" + [guid]::NewGuid().ToString() + ($(if ($bash) { '.sh' } else { '.cmd' })))
-      [IO.File]::WriteAllText($script, $hook.command, $utf8)
+      $script = Join-Path $env:TEMP ("fake-claude-hook-" + [guid]::NewGuid().ToString() + ($(if ($bash) { '.sh' } else { '.ps1' })))
+      # PowerShell 5.1 reads BOM-less .ps1 as ANSI: the PowerShell hook file gets a BOM (paths may be non-ASCII).
+      [IO.File]::WriteAllText($script, $hook.command, $(if ($bash) { $utf8 } else { New-Object System.Text.UTF8Encoding($true) }))
       $psi = New-Object System.Diagnostics.ProcessStartInfo
       if ($bash) { $psi.FileName = $bash; $psi.Arguments = '"' + $script + '"' }
-      else { $psi.FileName = 'cmd.exe'; $psi.Arguments = '/d /c "' + $script + '"' }
+      else { $psi.FileName = 'powershell.exe'; $psi.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $script + '"' }
       $psi.UseShellExecute = $false
       $psi.RedirectStandardInput = $true
       $psi.CreateNoWindow = $true
@@ -70,7 +72,7 @@ function Invoke-Hook([string]$eventName, $payload) {
       # Same 60 s budget as the real CLI's hook timeout; on a busy machine the hook's interpreter can take >15 s to start.
       # Reading ExitCode of a still-running process throws, which used to kill this fake silently.
       if ($process.WaitForExit(60000)) { $code = $process.ExitCode } else { $code = 'timeout'; try { $process.Kill() } catch {} }
-      Write-Trace "$eventName exit=$code via=$(if ($bash) { 'bash' } else { 'cmd' })"
+      Write-Trace "$eventName exit=$code via=$(if ($bash) { 'bash' } else { 'powershell' })"
       Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
     }
   }

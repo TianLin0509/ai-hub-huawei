@@ -54,8 +54,13 @@ async function getJson(port, token, pathname, { retries = 2, retryDelayMs = 800,
   try { return { ok: true, data: JSON.parse(res.body) }; } catch { return { ok: false, status: res.status, error: '返回的不是 JSON' }; }
 }
 
-function run(file, args) {
-  return new Promise(resolve => execFile(file, args, { windowsHide: true, timeout: 10000 }, (error, stdout) => resolve({ error, stdout: String(stdout || '') })));
+function run(file, args, { env } = {}) {
+  return new Promise(resolve => execFile(file, args, { windowsHide: true, timeout: 10000, ...(env ? { env } : {}) }, (error, stdout) => resolve({ error, stdout: String(stdout || '') })));
+}
+// 按 token 查 serve 用的 PowerShell：固定 Windows 自带的 powershell.exe 和干净环境（core/windows-powershell.js），隐藏窗口。
+function psQuery(runner, query) {
+  const ps = require('./windows-powershell');
+  return runner(ps.windowsPowerShellPath(), ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', query], { env: ps.windowsPowerShellEnv() });
 }
 
 // 这时不再加长等待（退出路径不能一直卡着），另起一个后台 PowerShell 接着做：Windows 上它不随 Hub 退出。
@@ -84,15 +89,32 @@ async function killTree(pid, { runner = run, background = killInBackground } = {
 // 只认 Hub 拉起的回环 serve（命令行里固定有 serve --host 127.0.0.1 和 64 位随机 token，复审 P1-1）。
 const SERVE_TOKEN = /^[a-f0-9]{64}$/i;
 const serveTokenFilter = token => `CommandLine LIKE '%serve --host 127.0.0.1%' AND CommandLine LIKE '%--token ${token}%' AND Name <> 'powershell.exe'`;
-// strict：查询本身出错（超时、PowerShell 起不来）时抛出，调用方据此不撤登记（C4 r5）。
-async function killByToken(token, { runner = run, kill = killTree, strict = false } = {}) {
+// strict：查询本身出错（超时、PowerShell 起不来）时抛出，调用方据此不撤登记（C4 r5）；
+// 结束后进程还活着（结束失败、转到后台还没结束完）也抛出（m18 审查 P1-2）。
+async function killByToken(token, { runner = run, kill = killTree, strict = false, alive = pidAlive } = {}) {
   if (process.platform !== 'win32' || !SERVE_TOKEN.test(String(token || ''))) return [];
-  const query = `Get-CimInstance Win32_Process -Filter "${serveTokenFilter(token)}" | ForEach-Object { $_.ProcessId }`;
-  const { stdout, error } = await runner('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query]);
+  const query = `Get-CimInstance Win32_Process -Filter "${serveTokenFilter(token)}" -ErrorAction Stop | ForEach-Object { $_.ProcessId }`;
+  const { stdout, error } = await psQuery(runner, query);
   if (strict && error) throw new Error('按 token 查询 serve 失败：' + (error.message || error));
   const pids = String(stdout || '').split(/\s+/).map(Number).filter(pid => Number.isInteger(pid) && pid > 0);
   for (const pid of pids) await kill(pid, { runner });
+  if (strict) {
+    const left = pids.filter(pid => alive(pid));
+    if (left.length) throw new Error('按 token 结束 serve 后进程还在：' + left.join(','));
+  }
   return pids;
+}
+// 这些 token 里还有 serve 在跑的（启动清扫后确认用，codeagent-serve-registry confirmSwept）：只查不结束。
+// 查询出错返回 null（调用方一条都不撤登记）。
+async function liveTokens(tokens, { runner = run } = {}) {
+  const list = [...new Set((tokens || []).map(String).filter(t => SERVE_TOKEN.test(t)))];
+  if (process.platform !== 'win32') return null;
+  if (!list.length) return new Set();
+  const query = `Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%serve --host 127.0.0.1%' AND Name <> 'powershell.exe'" -ErrorAction Stop | ForEach-Object { [string]$_.CommandLine }`;
+  const { stdout, error } = await psQuery(runner, query);
+  if (error) return null;
+  const text = String(stdout || '');
+  return new Set(list.filter(t => text.includes('--token ' + t)));
 }
 // Hub 退出路径用：不等结果，另起一个后台 PowerShell 按 token 查到就结束（它不随 Hub 退出）。
 // 共享 serve 的外层 cmd 先断开时，进程树和端口两路都可能落空，退出后 serve 带着约 500 MB 常驻（2026-11-28 黄区 Lite）。
@@ -567,5 +589,5 @@ function tempServePids() { return [...activeServes.keys()]; }
 // 选模型、启动传参仍跟 serveEnabled 走，不受这里影响。
 function quotaReadEnabled(env = process.env) { return env.AI_HUB_CODEAGENT_SERVE !== '0'; }
 
-module.exports = { SERVE_EMPTY_MODELS, killByToken, killByTokenInBackground, killByTokensInBackground, killByTokensSync, finishTokensSync, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
+module.exports = { SERVE_EMPTY_MODELS, liveTokens, killByToken, killByTokenInBackground, killByTokensInBackground, killByTokensSync, finishTokensSync, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
 Object.assign(module.exports, { SERVE_DISABLED_MCP_MIN_VERSION, serveDisabledMcpVersionOk, serveDisabledMcpSupported });

@@ -1,6 +1,6 @@
 {
   "name": "ai-hub-community",
-  "version": "5.6.323",
+  "version": "5.6.324",
   "description": "Local multi-agent desktop workspace using your own AI accounts",
   "main": "main-bootstrap.js",
   "scripts": {
@@ -115,6 +115,14 @@
       "core/provider-cli-protocol.js",
       "core/local-asr/worker.py",
       "core/ordinary-browser-token.py",
+      "scripts/prepared-projects.js",
+      "core/prepared-project-registry.js",
+      "core/prepared-project-library.js",
+      "core/session-search-projects.js",
+      "core/data-dir.js",
+      "core/work-file-root.js",
+      "core/storage-roots.js",
+      "core/file-lock.js",
       "tools/web-dock/WebDockHelper.cs",
       "core/company-proxy/**",
       "docs/TROUBLESHOOT-AGENT.md"

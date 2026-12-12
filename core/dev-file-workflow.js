@@ -5,8 +5,14 @@ const path = require('node:path');
 const VERSION = 2;
 const PRESET_START = '【AI HUB 开题提示词】';
 const PRESET_END = '【开题提示词结束】';
+// 立项提示词让 AI 用系统 Node 执行登记脚本：装好的包里 core/ 在 app.asar 里，系统 Node 读不了，
+// 脚本和它引到的模块已列进 package.json 的 asarUnpack，路径换到 app.asar.unpacked（同 acp-profiles.js dshRuntimeFile；12-12 黄区 323 包复现 MODULE_NOT_FOUND）。
+// 不引 acp-profiles：这个文件渲染进程也用。
+function preparedProjectsScript(baseDir = __dirname) {
+  return path.resolve(baseDir, '../scripts/prepared-projects.js').replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+}
 const PROJECT_PREP_PROMPT = '用 project-prep 整理当前仓库，接入 AI HUB 群聊开发，保留现有测试和合并规则。'
-  + `准备验证通过后，在正式主目录运行 node "${path.resolve(__dirname, '../scripts/prepared-projects.js')}" register "<已核实的项目绝对路径>" --data-dir "${require('./data-dir').getHubDataDir()}"，`
+  + `准备验证通过后，在正式主目录运行 node "${preparedProjectsScript()}" register "<已核实的项目绝对路径>" --data-dir "${require('./data-dir').getHubDataDir()}"，`
   + '把占位路径替换为实际主目录；登记成功才完成 Hub 接入。不要登记 worktree 或验证副本。';
 const SOLO_START = '【AI HUB 独立开工提示词】';
 const SOLO_END = '【独立开工提示词结束】';
@@ -177,5 +183,5 @@ function phasePrompt(meeting, dir, state, members = []) {
   return base.filter(Boolean).join('\n');
 }
 module.exports = { VERSION, REVIEW_LIMIT, completedReviews, enabled, directory, spec, fromNames, scan, isResume, appendKickoff, appendProjectPrep, PRESET_START, PRESET_END, common, phasePrompt,
-  PROJECT_PREP_PROMPT, isSolo, soloCommon, independentPrompt, appendIndependent, SOLO_START, SOLO_END,
+  PROJECT_PREP_PROMPT, preparedProjectsScript, isSolo, soloCommon, independentPrompt, appendIndependent, SOLO_START, SOLO_END,
   PROMPT_VERSION, HUMAN_REPORT, roles, protocolKey };

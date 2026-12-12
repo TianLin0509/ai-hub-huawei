@@ -58,9 +58,13 @@ function forget(token, { dataDir = '', fsImpl = fs } = {}) {
   const next = rows.filter(r => r.token !== token);
   return next.length === rows.length ? true : writeAll(file, next, fsImpl);
 }
-// 启动时清扫：登记它的 Hub 已不在的条目，按 token 结束（后台、不等），然后撤掉。返回结束了几条。
+// 启动时清扫：登记它的 Hub 已不在的条目，按 token 结束（后台、不等）。返回结束了几条。
 // killByTokens(tokens)：一次后台查询结束全部（不再每条起一个 PowerShell，复审 P1-1）。
-function sweepLeftovers({ dataDir = '', killByTokens = null, isAlive = alive, fsImpl = fs } = {}) {
+// 撤登记漏洞 2（2026-12-12 m14）：后台结束不等结果，原来发出请求就撤登记，没结束成的 serve 从此不在登记里。
+// 现在只给这批打 sweptAt 标记、留在登记里；confirmSwept 稍后按 token 再查一次，确认没了才撤。
+// 还在的下次启动再结束、再查；连续 MAX_SWEEPS 次都还在的不再追（防止登记里永远挂着收不掉的条目）。
+const MAX_SWEEPS = 5;
+function sweepLeftovers({ dataDir = '', killByTokens = null, isAlive = alive, fsImpl = fs, now = Date.now() } = {}) {
   const file = registryFile(dataDir);
   if (!file) return 0;
   const rows = readAll(file, fsImpl);
@@ -73,9 +77,31 @@ function sweepLeftovers({ dataDir = '', killByTokens = null, isAlive = alive, fs
     else if (row.hubPid && row.hubPid !== process.pid && isAlive(row.hubPid)) keep.push(row);
     else swept.push(row);
   }
-  if (swept.length) { try { kill(swept.map(row => row.token)); } catch { /* 尽力 */ } }
-  if (swept.length) writeAll(file, keep, fsImpl);
-  return swept.length;
+  if (!swept.length) return 0;
+  // 先筛掉已经追满 MAX_SWEEPS 次的（不再结束、直接撤），再结束剩下的（m18 审查 P2-3）
+  const marked = swept.map(row => ({ ...row, sweptAt: Number(row.sweptAt) || now, sweeps: (Number(row.sweeps) || 0) + 1 }))
+    .filter(row => row.sweeps <= MAX_SWEEPS);
+  if (marked.length) { try { kill(marked.map(row => row.token)); } catch { /* 尽力 */ } }
+  // 活着的 Hub 的条目放后面：writeAll 满 MAX_ENTRIES 条时保留尾部，截断先丢待确认的旧条目、不丢活 Hub 的（m18 审查 P2-3）
+  writeAll(file, [...marked, ...keep], fsImpl);
+  return marked.length;
+}
+// 清扫过的条目按 token 再查一次：查到已经没有这个 serve 的撤掉，还在的留着（下次启动再结束、再查）。
+// liveTokens(tokens) → 还在的 token 集合；查询失败返回 null（一条都不撤）。返回撤掉了几条。
+async function confirmSwept({ dataDir = '', liveTokens = null, fsImpl = fs } = {}) {
+  const file = registryFile(dataDir);
+  if (!file) return 0;
+  const pending = readAll(file, fsImpl).filter(row => row.sweptAt);
+  if (!pending.length) return 0;
+  const query = liveTokens || (tokens => require('./codeagent-serve').liveTokens(tokens));
+  let live;
+  try { live = await query(pending.map(row => row.token)); } catch { live = null; }
+  if (!live) return 0;
+  const gone = new Set(pending.filter(row => !live.has(row.token)).map(row => row.token));
+  if (!gone.size) return 0;
+  // 重新读一遍再写：查询期间别处可能登记了新的
+  writeAll(file, readAll(file, fsImpl).filter(row => !gone.has(row.token)), fsImpl);
+  return gone.size;
 }
 
-module.exports = { record, forget, sweepLeftovers, registryFile, FILE_NAME };
+module.exports = { record, forget, sweepLeftovers, confirmSwept, registryFile, FILE_NAME, MAX_SWEEPS };

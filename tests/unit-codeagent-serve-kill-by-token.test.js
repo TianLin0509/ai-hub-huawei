@@ -14,7 +14,8 @@ test('killByToken queries by the exact token, skips its own shell, and kills eve
   assert.deepEqual(pids, [1234, 5678]);
   assert.deepEqual(killed, [1234, 5678]);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], 'powershell.exe');
+  assert.match(calls[0][0], /powershell.exe$/i);
+  assert.ok(calls[0][1].includes('-WindowStyle') && calls[0][1].includes('Hidden'), '隐藏窗口');
   const query = calls[0][1].at(-1);
   assert.match(query, new RegExp(`--token ${TOKEN}`));
   assert.match(query, /Name <> 'powershell\.exe'/);
@@ -75,4 +76,10 @@ test('different tokens never match each other', { skip: process.platform !== 'wi
   await serve.killByToken(b, { runner, kill: async () => {} });
   assert.ok(queries[0].includes(`--token ${a}`) && !queries[0].includes(b));
   assert.ok(queries[1].includes(`--token ${b}`) && !queries[1].includes(a));
+});
+
+test('strict：结束后进程还活着 → 抛错（m18 审查 P1-2）', { skip: process.platform !== 'win32' }, async () => {
+  const runner = async () => ({ stdout: '4321\r\n' });
+  await assert.rejects(serve.killByToken(TOKEN, { runner, kill: async () => {}, strict: true, alive: () => true }), /还在/);
+  assert.deepEqual(await serve.killByToken(TOKEN, { runner, kill: async () => {}, strict: true, alive: () => false }), [4321]);
 });
