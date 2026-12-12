@@ -160,6 +160,9 @@ function mount({ document: doc, window: win, showMessage, items: given } = {}) {
   // 按钮的 title 可能被各自模块重写，所以每次悬停都看一眼，已有就不再加。
   // 悬停提示用整份索引里带「什么时候用」的项（含只悬停不进大全的，如「功能大全」「设置」按钮）。
   const targets = hoverTargets(index().filter(i => i.when));
+  for (const [sel, when] of [...targets]) {
+    if (sel.startsWith('#options-')) targets.set('[data-setting-action="' + sel.slice(1) + '"]', when);
+  }
   const selector = [...targets.keys()].join(',');
   if (selector && win && win.addEventListener) {
     win.addEventListener('mouseover', event => {

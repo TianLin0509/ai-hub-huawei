@@ -45,15 +45,15 @@ async function main() {
     assert.ok(await until('!!document.getElementById("options-feedback") && !!window.__hubFeedback', 30000), 'feedback menu entry');
     await cdp.eval(`(()=>{const ipc=require('electron').ipcRenderer;const invoke=ipc.invoke.bind(ipc);window.__feedbackSendAttempts=0;ipc.invoke=(channel,...args)=>{if(channel==='hub-feedback:send'||channel==='hub-feedback:welink-send'){window.__feedbackSendAttempts++;return Promise.reject(Error('Test forbids outbound feedback'));}return invoke(channel,...args);};return true})()`);
     // 位置稳定：点开后第一帧和 400ms 后，「一键反馈」在同一处（修之前动画放完会跳约 120×230px）。
-    await press(await rect('#btn-options'));
-    const a = await rect('#options-feedback'); await sleep(400); const b = await rect('#options-feedback');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, async s => press(await rect(s)), 'help');
+    const a = await rect('[data-setting-action="options-feedback"]'); await sleep(400); const b = await rect('[data-setting-action="options-feedback"]');
     report.position = { first: a, after400ms: b };
     assert.ok(Math.abs(a.x - b.x) < 2 && Math.abs(a.y - b.y) < 2, `menu item moved after opening: ${JSON.stringify(report.position)}`);
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    assert.ok(await until('document.getElementById("options-menu").style.display === "none"', 2000), 'Esc closes the menu');
+    assert.ok(await until('!document.getElementById("cfg-sections").offsetWidth', 2000), 'Esc closes the menu');
     for (let i = 0; i < ROUNDS; i++) {
-      await press(await rect('#btn-options'));
-      const first = await rect('#options-feedback');   // 菜单刚出来、动画还没放完
+      await require('./helpers/settings-navigator').openSettingsAt(cdp, async s => press(await rect(s)), 'help');
+      const first = await rect('[data-setting-action="options-feedback"]');   // 菜单刚出来、动画还没放完
       assert.ok(first, `round ${i}: menu item visible`);
       await press(first);
       const opened = await until('!!document.querySelector(".hub-feedback-dialog")?.open', 4000);

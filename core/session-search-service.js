@@ -45,7 +45,12 @@ class SessionSearchService {
       maxDocChars: Math.max(8 * 1024, Number(options.maxDocChars) || DEFAULT_MAX_DOC_CHARS),
       maxCandidateSessions: Math.max(50, Number(options.maxCandidateSessions) || DEFAULT_MAX_CANDIDATE_SESSIONS),
       maxQueryDocs: Math.max(1000, Number(options.maxQueryDocs) || DEFAULT_MAX_QUERY_DOCS),
+      // 文件库：ACP 卡片会话的历史库目录、用户固定与打开次数的备份文件。
+      acpHistoryDir: options.acpHistoryDir || null,
+      filelibUserStatePath: options.filelibUserStatePath || null,
     };
+    // 每条子进程状态推送都回调（文件库把建索引进度推给界面）；_onStatusChange 只在阶段变化时回调。
+    this._statusListeners = new Set();
     this._childMemoryLimitMb = Math.max(256, Number(options.childMemoryLimitMb) || 768);
     this._requestTimeoutMs = Math.max(50, Number(options.requestTimeoutMs) || 180_000);
     // 2026-11-05 定：搜索进程在 Hub 运行期间常驻，不再空闲 10 分钟就退出。退出后下一次
@@ -227,9 +232,20 @@ class SessionSearchService {
     return child;
   }
 
+  onStatus(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this._statusListeners.add(listener);
+    return () => this._statusListeners.delete(listener);
+  }
+
+  _notifyStatus() {
+    for (const listener of this._statusListeners) { try { listener({ ...this._status }); } catch {} }
+  }
+
   _handleMessage(message) {
     if (message && message.type === 'status') {
       this._setStatus({ ...this._status, ...(message.status || {}) });
+      this._notifyStatus();
       this._childBusy = message.status?.runtime?.busy === true;
       this._touchPendingRequests();
       this._armIdleTimer();
@@ -317,7 +333,8 @@ class SessionSearchService {
   search(request = {}, snapshot = {}) {
     // 快照含所有会话元数据，只在可能触发刷新时组装和发送，避免每次输入都拷贝。
     const now = Date.now();
-    const due = !this._status.ready || now - (this._searchSnapshotSentAt || 0) >= this._childData.refreshTtlMs;
+    // 首建期子进程已在刷新时不再重复组装快照（每次翻页/轮询都序列化全部会话元数据是白算）。
+    const due = (!this._status.ready && !this._status.refreshing) || now - (this._searchSnapshotSentAt || 0) >= this._childData.refreshTtlMs;
     let payload = null;
     if (due) {
       payload = typeof snapshot === 'function' ? snapshot() : snapshot;
@@ -328,6 +345,23 @@ class SessionSearchService {
 
   preview(request = {}) {
     return this._request('preview', { request });
+  }
+
+  /**
+   * 文件库：op = list / history / pin / open / add-pins / state。
+   * snapshot 和 search 一样可以是取快照的函数：只有 list/state 且到了刷新时间才组装（用户打开文件库时
+   * 还没建过索引，子进程据此立即开始建，不等键鼠闲置）。
+   */
+  filelib(op, request = {}, snapshot = null) {
+    let payload = null;
+    if ((op === 'list' || op === 'state') && snapshot) {
+      const now = Date.now();
+      // 旧库待补抽文件（filelib.state = idle）和没建过索引一样要带快照，子进程才能立刻开始补抽。
+      const unbuilt = !this._status.ready || (this._status.filelib && this._status.filelib.state === 'idle');
+      const due = (unbuilt && !this._status.refreshing) || now - (this._filelibSnapshotSentAt || 0) >= this._childData.refreshTtlMs;
+      if (due) { payload = typeof snapshot === 'function' ? snapshot() : snapshot; this._filelibSnapshotSentAt = now; }
+    }
+    return this._request('filelib', { op, request, snapshot: payload });
   }
 
   transcriptFor(request = {}) { return this._request('transcript', { request }); }
@@ -506,6 +540,18 @@ class SessionSearchService {
         }
       };
       for (const root of roots) await scan(root);
+      // ACP 卡片会话的历史库（<hash>.json.sqlite，平铺一层）：离线变化、没有 turn-complete 时也靠定时对账同步进文件库。
+      // 只进对账签名、不加 fs.watch：会话进行中它每轮都在写，盯着它只会频繁空刷。
+      const acpDir = this._childData.acpHistoryDir;
+      if (acpDir) {
+        let names = [];
+        try { names = await fs.promises.readdir(acpDir); } catch { names = []; }
+        for (const name of names) {
+          if (!name.endsWith('.json.sqlite')) continue;
+          try { const stat = await fs.promises.stat(path.join(acpDir, name)); if (stat.isFile()) files.set(path.resolve(acpDir, name), `${stat.size}:${stat.mtimeMs}`); }
+          catch { /* 刚被删掉 */ }
+        }
+      }
       for (const session of snapshot.sessions || []) {
         const file = session.transcriptPath || session.resumeTranscriptPath;
         if (file) await scan(file);

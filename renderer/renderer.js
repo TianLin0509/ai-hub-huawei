@@ -11790,6 +11790,8 @@ const keyboardShortcuts = createKeyboardShortcuts({
   getRecentFiles: () => previewPanel.getRecentFiles(),
   openFile: filePath => openPreviewPanel(filePath, { preview: true }),
   showMessage: message => showToast(message),
+  // Ctrl+K 打开统一搜索（renderer/unified-search.js，下面挂载）；没挂上时返回 false，退回原命令面板。
+  openUnifiedSearch: () => { if (!window.__unifiedSearch) return false; window.__unifiedSearch.toggle(); return true; },
 });
 keyboardShortcuts.init();
 // Ctrl+鼠标滚轮：指针下是终端就调终端字号，其余（卡片、群聊、沉浸阅读）调阅读缩放，与 Ctrl+= / Ctrl+- 同一设置。
@@ -12105,6 +12107,8 @@ const assistantPanel = require('./assistant-panel').createAssistantPanel({
   },
 });
 window.__assistantHide = () => assistantPanel.close();
+// 统一搜索点备忘：打开助理页的「备忘」视图并选中那条（备忘来自个人助理，不是公司助理）。
+window.__assistantShowMemos = id => assistantPanel.showMemos(id);
 // 发行目标关掉了助理（公司版）：左侧「助理」入口不显示，主进程也没有启动助理服务。
 if (!require('../core/distribution').featureEnabled('assistant')) {
   const assistantNav = document.getElementById('btn-assistant');
@@ -12183,6 +12187,73 @@ if (require('../core/company-attendance/gate').companyAttendanceEnabled()) {
     window.__companyAttendanceHide = () => companyAttendancePage.close();
   } catch (error) { console.warn('[company-attendance] 考勤页未启动：', error.message); }
 }
+// 「文件库」页 + 顶栏「统一搜索」（2026-12-11，方案 A 鸿蒙三栏）：数据来自主进程 filelib:* / unisearch:*（IPC 契约 v1）。
+// 不设可选开关（开箱即用）；服务没就绪时两处都显示原因和专用搜索入口，不影响其他功能。
+try {
+  const filelibClient = require('./filelib-client').createFilelibClient({ ipcRenderer });
+  const closeOthers = () => { window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close(); };
+  const { shell: electronShell } = require('electron');
+  // 按会话 key（core/session-search-sources.js：hub:<id> / claude:<p>:<sid> / codex:<scope>:<sid>）找到本机会话并打开；找不到就用会话搜索按标题找。
+  const findSessionByKey = key => {
+    const parts = String(key || '').split(':');
+    const sid = parts[parts.length - 1];
+    if (parts[0] === 'hub') return sessions.get(sid) || null;
+    for (const s of sessions.values()) {
+      if (!s || s.meetingId) continue;
+      if (parts[0] === 'claude' && s.ccSessionId === sid) return s;
+      if (parts[0] === 'codex' && s.codexSid === sid) return s;
+    }
+    return null;
+  };
+  const openSessionKey = async (key, title) => {
+    const found = findSessionByKey(key);
+    try {
+      if (found) { await openGlobalSearchHit({ hubSessionId: found.id }); return; }
+      if (String(key).startsWith('meeting:')) { await openGlobalSearchHit({ provider: 'meeting', meetingId: String(key).slice(8) }); return; }
+    } catch (error) { showToast('会话没打开：' + error.message); return; }
+    openSearchModal({ query: title || '' });
+  };
+  const openSessionHit = async (payload, hit) => {
+    try {
+      if (payload && (payload.hubSessionId || payload.nativeSessionId || payload.meetingId)) { await openGlobalSearchHit(payload, { focus: true }); return; }
+      if (payload && (payload.sessionKey || payload.key)) { await openSessionKey(payload.sessionKey || payload.key, payload.title || hit?.title); return; }
+    } catch (error) { showToast('会话没打开：' + error.message); return; }
+    openSearchModal({ query: hit?.title || '' });
+  };
+  // 「拖进新会话」：打开新建会话，新会话的输入框一出现就把文件路径放进草稿（5 分钟内有效，不自动发送）。
+  let pendingFilesForNewSession = null;
+  ipcRenderer.on('session-created', (_e, data) => {
+    const pending = pendingFilesForNewSession;
+    const id = data?.session?.id || data?.id;
+    if (!pending || !id || Date.now() - pending.at > 5 * 60 * 1000) return;
+    pendingFilesForNewSession = null;
+    const t0 = Date.now();
+    const tryAdd = () => {
+      const bar = [...document.querySelectorAll('.floating-input-bar')].find(node => node.dataset.sessionId === id);
+      if (bar) { try { addFilePathsToConversation(pending.paths, id); showToast('文件路径已放进新会话的输入框，确认后再发送'); } catch (error) { showToast(error.message); } return; }
+      if (Date.now() - t0 < 8000) setTimeout(tryAdd, 200); else showToast('新会话的输入框没出现，文件没带上：可以把文件拖到输入框里');
+    };
+    setTimeout(tryAdd, 120);
+  });
+  const sendToNewSession = async paths => { pendingFilesForNewSession = { paths, at: Date.now() }; launchCenter.open('session'); showToast('选好模型新建会话后，文件会自动放进输入框'); };
+  const openInHubPreview = filePath => openPreviewPanel(filePath, { preview: true });
+  const fileLibraryPage = require('./file-library-page').createFileLibraryPage({
+    document, window, ipcRenderer, client: filelibClient, closeOtherPanels: closeOthers, showMessage: message => showToast(message),
+    openSessionKey, openInHubPreview, sendToNewSession,
+    copyText: text => clipboardController.copyText(text, { source: 'file-library' }),
+    openNewSession: () => launchCenter.open('session'),
+    openUnifiedSearch: (q, { full } = {}) => { if (full) window.__unifiedSearch?.openResults(q); else window.__unifiedSearch?.open(q); },
+  });
+  window.__fileLibraryHide = () => fileLibraryPage.close();
+  window.__fileLibrary = fileLibraryPage;
+  window.__unifiedSearch = require('./unified-search').createUnifiedSearch({
+    document, window, ipcRenderer, client: filelibClient, showMessage: message => showToast(message),
+    paletteItems: q => keyboardShortcuts.paletteItems(q),
+    openSessionHit, openSessionSearch: q => openSearchModal({ query: q || '' }),
+    openFileLibrary: q => { void fileLibraryPage.open({ q }); },
+    openInHubPreview, closeOtherPanels: closeOthers,
+  });
+} catch (error) { console.warn('[filelib] 文件库 / 统一搜索未启动：', error.message); }
 // 公司版「门户」页已于 2026-12-10 删除（用户：不需要了）：门户待办的后台数据保留，显示在助理页总览「待办」、简报尾栏和 portal_todo 工具里。
 // 「个人」页（2026-11-12）：左栏底部「主题」上方的头像入口，点开看身份、等级、成就与桌宠伙伴。
 try {

@@ -1170,5 +1170,6 @@
   "Hub 小工具 {0}": "Hub tools {0}",
   "· Hub 小工具 {0}": "· Hub tools {0}",
   "Hub 小工具 不加载": "Hub tools off",
-  "该 Agent 使用自身的 MCP 配置；Hub 小工具（w3、OneBox、邮件等）默认不加载，可在这里勾选。": "This agent uses its own MCP setup; Hub tools (w3, OneBox, mail, etc.) are off by default and can be ticked here."
+  "该 Agent 使用自身的 MCP 配置；Hub 小工具（w3、OneBox、邮件等）默认不加载，可在这里勾选。": "This agent uses its own MCP setup; Hub tools (w3, OneBox, mail, etc.) are off by default and can be ticked here.",
+  "当前会话已改变。请重新打开设置，再确认需要通知的会话。": "The current session has changed. Reopen Settings and confirm which session to notify."
 }

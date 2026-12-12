@@ -77,6 +77,7 @@ function userRecord(style, now = Date.now()) {
 // group：rail = 原功能竖栏；foot = 原状态栏与帮助入口。
 const FUNCTION_ENTRIES = Object.freeze([
   { id: 'home', label: '主页', selector: '#btn-home', group: 'rail', icon: 'home' },
+  { id: 'file-library', label: '文件库', selector: '#btn-file-library', group: 'rail', icon: 'folder' },
   { id: 'assistant', label: '助理', selector: '#btn-assistant', group: 'rail', icon: 'spark' },
   { id: 'company-assistant', label: '助理', selector: '#btn-company-assistant', group: 'rail', icon: 'spark' },
   { id: 'meeting', label: '会议', selector: '#btn-company-meeting', group: 'rail', icon: 'video' },

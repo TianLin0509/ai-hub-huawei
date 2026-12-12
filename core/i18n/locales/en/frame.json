@@ -202,6 +202,7 @@
   "写作": "Writing",
   "规则": "Rules",
   "会议室": "Meeting rooms",
+  "文件库": "Files",
   "群聊": "Group chat",
   "助理": "Assistant",
   "无线": "Wireless",
@@ -1552,5 +1553,17 @@
   "已把“{0}”移到「最近删除」，30 天内可以恢复。": "Moved \"{0}\" to \"Recently deleted\"; restorable for 30 days.",
   "已恢复「{0}」，已回到左侧。": "Restored \"{0}\"; it's back on the left.",
   "删除的群聊和会话保留 30 天。恢复的会话直接回到左侧；恢复的群聊重启 Hub 后出现在左侧。": "Deleted group chats and sessions are kept for 30 days. Restored sessions come straight back to the left; restored group chats appear after restarting Hub.",
-  "正在打开 w3 登录…": "Opening w3 sign-in…"
+  "正在打开 w3 登录…": "Opening w3 sign-in…",
+  "会话没打开：": "Could not open the session: ",
+  "文件路径已放进新会话的输入框，确认后再发送": "File paths were added to the new session's input box. Review them before sending.",
+  "新会话的输入框没出现，文件没带上：可以把文件拖到输入框里": "The new session's input box did not appear, so the files were not added. You can drag the files into the input box.",
+  "选好模型新建会话后，文件会自动放进输入框": "Pick a model to create the session; the files will be added to its input box automatically.",
+  "没打开：{0}": "Did not open: {0}",
+  "{0} 是脚本，直接打开会被系统执行，已改为在 Hub 里预览": "{0} is a script that the system would run if opened, so it is shown in the Hub preview instead",
+  "{0} 文件直接打开会被系统执行，文件库不替你运行；需要时点「所在文件夹」自己处理": "Opening a {0} file would make the system run it, so File Library won't open it. Click \"Show in folder\" to handle it yourself.",
+  "网络共享或设备路径不能从文件库打开，请先复制到本机": "Network share and device paths can't be opened from File Library. Copy the file to this computer first.",
+  "这是文件夹不是文件，可以点「所在文件夹」打开": "This is a folder, not a file. Click \"Show in folder\" to open it.",
+  "选的不是本机上的文件（文件夹和网络共享不能固定）": "The selection isn't a file on this computer (folders and network shares can't be pinned)",
+  "没打开：{0} 文件直接打开会被系统执行，文件库不替你运行；需要时点「所在文件夹」自己处理": "Did not open: opening a {0} file would make the system run it, so File Library won't open it. Click \"Show in folder\" to handle it yourself.",
+  "脚本生成": "Script output"
 }

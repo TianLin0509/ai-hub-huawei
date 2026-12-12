@@ -18,9 +18,14 @@ function commandBody({ nodeExecutable, runAsNode, script }, platform = process.p
 }
 
 // POSIX sh 入口：Linux/macOS 的 hub.sh，以及 Windows 上给 Git Bash 用的无扩展名 hub（"$@" 原样转交多行参数）。
-function shBody({ nodeExecutable, runAsNode, script }) {
+// 首行：Windows 的 Git Bash 入口不写 #!/bin/sh，改写一行「:」（C24，2026-12-12）。卡片会话的 hub 命令靠父进程链认领身份（main/team/serve-claim.js），
+// 真机 CodeAgent 把命令包成复合命令，bash 先 fork 子 bash；入口带 #!/bin/sh 时子 bash 再 exec sh.exe——MSYS 程序 exec MSYS 程序时
+// 原 Windows 进程直接退出，sh.exe 的父进程号指向已消失的进程，链断、认领失败。不带 shebang 时 bash/sh 按 POSIX 在自己 fork 出的子进程里执行脚本，
+// 再 exec 原生的 Hub 程序，子 bash 作存根留着，链完整。不能干脆不写首行：Git Bash（noacl）只认开头是 #!、MZ 或「:」换行的文件可执行，
+// 否则 PATH 查找跳过它（会落到别的 hub 或找不到）；「:」在 sh 里是空命令。env、xargs、find -exec 直接 exec 时 MSYS 按 sh 脚本跑（可用，但链照样断）。
+function shBody({ nodeExecutable, runAsNode, script }, { shebang = true } = {}) {
   const q = s => `'${String(s).replace(/'/g, "'\\''")}'`;
-  return `#!/bin/sh\n${runAsNode ? 'export ELECTRON_RUN_AS_NODE=1\n' : ''}exec ${q(nodeExecutable)} ${q(script)} "$@"\n`;
+  return `${shebang ? '#!/bin/sh\n' : ':\n'}${runAsNode ? 'export ELECTRON_RUN_AS_NODE=1\n' : ''}exec ${q(nodeExecutable)} ${q(script)} "$@"\n`;
 }
 
 function writeIfChanged(file, body) {
@@ -40,7 +45,7 @@ function writeTeamCommand(file, options) {
 function writeCommandBin(binDir, name, options) {
   const platform = options?.platform || process.platform;
   fs.mkdirSync(binDir, { recursive: true });
-  writeIfChanged(path.join(binDir, name), shBody(options));
+  writeIfChanged(path.join(binDir, name), shBody(options, { shebang: platform !== 'win32' }));
   if (platform === 'win32') writeIfChanged(path.join(binDir, name + '.cmd'), commandBody(options, platform));
   return binDir;
 }

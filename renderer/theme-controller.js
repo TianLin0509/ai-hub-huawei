@@ -238,6 +238,11 @@ function createThemeController({ document, localStorage, terminalCache, openConf
     for (const p of popovers) {
       p.btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (p.btn === optionsBtn && document.getElementById('cfg-sections')) {
+          closeAll(null);
+          openConfigModal();
+          return;
+        }
         const open = p.menu.style.display === 'none';
         closeAll(p);
         p.menu.style.display = open ? 'block' : 'none';

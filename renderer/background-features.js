@@ -223,7 +223,8 @@ function mountBackgroundFeatures({ document, window, ipcRenderer, openConfigModa
       return;
     }
     flashId = String(focusId || '');
-    window.__hubSettingsTabs?.reveal(section);
+    if (flashId) window.__hubSettingsTabs?.activate('background');
+    else window.__hubSettingsTabs?.reveal(section);
     render();
     if (flashId) window.setTimeout(() => { flashId = ''; render(); }, 1600);
   }

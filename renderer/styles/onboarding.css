@@ -46,11 +46,51 @@
 /* ---------- 首页样式：左栏白名单（名单与 renderer/hub-layout.js 的 RAIL_ALLOW 一致，单测比对） ----------
    :not([data-hub-probe])：「更多」数入口时临时打上这个标记、同步读一次各入口本来显不显示再去掉（不出帧，不会闪），
    这样别的样式表藏起来的入口（如「进展」、当前版本关掉的「整理」）不会被列进「更多」。 */
-:root[data-hub-layout="agent"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-hub-more) { display: none !important; }
-:root[data-hub-layout="office"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-company-assistant, #btn-company-meeting, #btn-company-ppt, #btn-company-attendance, #btn-hub-more) { display: none !important; }
-:root[data-hub-layout="agent"]:not([data-hub-probe]) #btn-desktop-organizer, :root[data-hub-layout="office"]:not([data-hub-probe]) #btn-desktop-organizer { display: none !important; }
+:root[data-hub-layout="agent"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-hub-more):not([data-hub-pinned]) { display: none !important; }
+:root[data-hub-layout="office"]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #rail-group-rules, #btn-file-library, #btn-company-assistant, #btn-company-meeting, #btn-company-ppt, #btn-company-attendance, #btn-hub-more):not([data-hub-pinned]) { display: none !important; }
+:root[data-hub-layout="agent"]:not([data-hub-probe]) #btn-desktop-organizer:not([data-hub-pinned]),
+:root[data-hub-layout="office"]:not([data-hub-probe]) #btn-desktop-organizer:not([data-hub-pinned]) { display: none !important; }
 #btn-hub-more { display: none; }
-:root[data-hub-layout="agent"] #btn-hub-more, :root[data-hub-layout="office"] #btn-hub-more { display: flex; position: relative; color: var(--hw-brand, #0A59F7); }
+:root[data-hub-layout="agent"] #btn-hub-more, :root[data-hub-layout="office"] #btn-hub-more, :root[data-hub-compact] #btn-hub-more { display: flex; position: relative; color: var(--hw-brand, #0A59F7); }
+:root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-navigation > :not(#btn-home, #btn-hub-more, [data-hub-pinned]),
+:root[data-hub-compact]:not([data-hub-probe]) #scene-rail .rail-utilities > #btn-desktop-organizer:not([data-hub-pinned]),
+:root[data-hub-compact]:not([data-hub-probe]) #scene-rail #btn-theme { display: none !important; }
+:root[data-hub-compact] #scene-rail #btn-hub-more { order: 95 !important; }
+:root[data-hub-compact] body #app-body #scene-rail .rail-navigation > .btn-shell-nav.rail-beta-member {
+  border-width: 1px !important; border-radius: var(--hw-r-sm) !important;
+}
+/* 精简侧栏：图钉与导航同底，个人、Token、设置沉底。中间保留鼠标感应区，取消固定后移入仍能展开。 */
+:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail {
+  --rail-pad: 1px;
+  background: transparent !important; box-shadow: none !important; padding: 0; gap: 0;
+}
+:root[data-hw-shell][data-hub-compact][data-hw-rail="wide"] #app-container #app-body #scene-rail { --rail-pad: 10px; }
+:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-drawer-head {
+  height: 30px; padding-inline: var(--rail-pad); background: var(--hw-surface);
+  border-radius: var(--fd-r, 12px) var(--fd-r, 12px) 0 0; box-shadow: 0 0 0 1px var(--hw-line);
+}
+:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-navigation {
+  flex: 0 1 auto; margin: 0 0 10px; padding: 0 var(--rail-pad) 6px; gap: 2px; background: var(--hw-surface);
+  border-radius: 0 0 var(--fd-r, 12px) var(--fd-r, 12px); box-shadow: 0 1px 0 1px var(--hw-line);
+}
+:root[data-hw-shell][data-hub-compact]:not([data-display-mode="phone"]) #app-container #app-body #scene-rail > .rail-utilities {
+  flex: none; margin: auto 0 0; gap: 2px; padding: 6px var(--rail-pad); border: 0;
+  background: var(--hw-surface); border-radius: var(--fd-r, 12px); box-shadow: 0 0 0 1px var(--hw-line);
+}
+:root[data-hw-shell][data-hub-compact] #app-container #app-body #scene-rail #btn-profile {
+  position: relative; margin-bottom: 5px;
+}
+:root[data-hw-shell][data-hub-compact] #app-container #app-body #scene-rail #btn-profile::after {
+  content: ''; position: absolute; bottom: -4px; left: 18%; right: 18%; height: 1px; background: var(--hw-line);
+}
+:root[data-hw-shell][data-hub-compact][data-hw-rail="narrow"] #app-container #app-body #scene-rail #btn-profile {
+  width: var(--hw-rail-control-width);
+}
+#options-menu .hub-rail-action { display: block; width: calc(100% - 16px); text-align: left; background: none; font-family: inherit; border: 0; cursor: pointer; }
+#options-compact-rail::before { content: '▥  '; }
+#options-menu .hub-rail-action[hidden] { display: none; }
+#options-menu .hub-rail-action:hover { background: var(--hw-surface-2); }
+#options-compact-rail[aria-checked=true]::after { content: ' ✓'; color: var(--hw-brand); }
 /* 「更多」右上角的小角标：还收着几个功能（11）。 */
 .hub-more-n { position: absolute; top: 1px; right: 1px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px; font-size: 10px; font-weight: 600; line-height: 15px; text-align: center;
   color: var(--hw-text-on, #fff); background: var(--hw-brand, #0A59F7); pointer-events: none; }
@@ -69,6 +109,14 @@
 .hub-more-item .btn-icon :is(img, svg) { width: 20px; height: 20px; }
 .hub-more-item .rail-beta { display: none; }
 .hub-more-full { margin-top: 6px; border-top: 1px solid var(--hw-line, rgba(24,36,49,.08)); border-radius: 0 0 var(--hw-r-sm, 10px) var(--hw-r-sm, 10px); color: var(--hw-brand, #0A59F7); }
+.hub-more-pop.hub-compact-pop { width: min(438px, 100% - 24px); box-sizing: border-box; padding: 12px; }
+.hub-compact-pop .hub-more-title, .hub-rail-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.hub-compact-pop .hub-more-title { padding: 6px; }
+.hub-rail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 4px 16px; }
+.hub-rail-grid + .hub-more-title { margin-top: 8px; border-top: 1px solid var(--hw-line); }
+.hub-rail-row .hub-more-item { flex: 1; min-width: 0; padding: 6px; gap: 7px; }
+.hub-rail-pin { flex: none; padding: 5px 8px; border: 0; border-radius: var(--hw-r-sm); background: var(--hw-surface-2); color: var(--hw-text-2); cursor: pointer; font-size: 12px; }
+.hub-rail-pin:hover, .hub-rail-pin[aria-checked=true] { color: var(--hw-brand); background: var(--hw-brand-soft, var(--hw-surface-3)); }
 
 /* 工具栏右侧「切换到完整界面」：只在精简首页出现 */
 .hub-layout-switch { display: none; align-items: center; gap: 6px; height: 28px; padding: 0 13px; margin: 0 8px; border: 1px solid var(--hw-line-strong, #B7C0CA); border-radius: var(--hw-r-pill, 999px);

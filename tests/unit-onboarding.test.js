@@ -203,6 +203,131 @@ test('续跑：选了干活 / 办公、精简准备没跑完就关窗，下次�
   assert.equal(onboarding.resumeRoute({ state: null, prepMode: 'full' }), '');
 });
 
+test('精简侧栏独立保存：默认不开，允许全部取消，保留暂时未加载的入口', () => {
+  const prefs = raw => layoutUi.readCompactRail({ getItem(key) { assert.equal(key, 'hub.compactRail.v1'); return raw; } });
+  assert.equal(prefs(null).enabled, false);
+  assert.deepEqual([...prefs('invalid').pins], ['btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt']);
+  assert.equal(layoutUi.readCompactRail(null).enabled, false);
+  assert.equal(prefs('{"enabled":"false"}').enabled, false);
+  assert.equal(prefs('{"enabled":true,"pins":[]}').pins.size, 0);
+  const saved = prefs('{"enabled":true,"pins":["btn-community",null,"btn-community","btn-late"]}');
+  assert.equal(saved.enabled, true);
+  assert.deepEqual([...saved.pins], ['btn-community', 'btn-late']);
+});
+
+test('无首页缓存也直接应用精简侧栏，首页状态失败后仍保留，不代写首页选择', async () => {
+  const attrs = new Set(), styles = [], writes = [];
+  const doc = {
+    documentElement: { dataset: {}, toggleAttribute(k, on) { if (on) attrs.add(k); else attrs.delete(k); } },
+    head: { append: n => styles.push(n.id) }, createElement: () => ({}), getElementById: () => null,
+    querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+    defaultView: { localStorage: { getItem: k => k === 'hub.compactRail.v1' ? '{"enabled":true}' : null, setItem: k => writes.push(k) } },
+  };
+  let reject;
+  const state = new Promise((_, fail) => { reject = fail; });
+  layoutUi.mount({ document: doc, distribution: { target: 'company' }, ipcRenderer: { on() {}, invoke: () => state } });
+  assert.ok(attrs.has('data-hub-compact'));
+  assert.deepEqual(styles, ['onboarding-style']);
+  reject(new Error('首页未就绪'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(attrs.has('data-hub-compact'));
+  assert.deepEqual(writes, []);
+});
+
+test('精简侧栏的「更多」也包含版别允许的工具入口，首页模式不影响结果', () => {
+  const item = id => ({ id, classList: { contains: k => k === 'btn-shell-nav' }, style: {}, getAttribute: () => null });
+  const organizer = item('btn-desktop-organizer');
+  const list = { children: ['btn-home', 'btn-company-meeting', 'btn-hub-more'].map(item) };
+  const doc = { querySelector: () => list, getElementById: id => id === organizer.id ? organizer : null };
+  for (const layout of layoutUi.LAYOUTS) {
+    const ids = () => layoutUi.hiddenEntries(doc, layout, { compact: true }).map(e => e.id);
+    organizer.hidden = false;
+    assert.deepEqual(ids(), ['btn-company-meeting', 'btn-desktop-organizer']);
+    organizer.hidden = true;
+    assert.deepEqual(ids(), ['btn-company-meeting']);
+  }
+  assert.deepEqual(layoutUi.hiddenEntries(doc, 'full'), []);
+});
+
+test('独立精简只注册一个开关，原个人按钮留在底部，首页切换与关闭精简不丢固定项', async () => {
+  const saved = new Map([['hub.compactRail.v1', '{"enabled":true,"pins":["btn-community"]}']]);
+  const attrs = new Set(), added = [], requests = [];
+  const menu = { style: {}, querySelector: () => null, insertBefore: n => added.push(n) };
+  const doc = {
+    documentElement: { dataset: {}, toggleAttribute(k, on) { if (on) attrs.add(k); else attrs.delete(k); } },
+    defaultView: { localStorage: { getItem: key => saved.get(key), setItem: (key, v) => saved.set(key, v) } },
+    getElementById: id => id === 'options-menu' ? menu : id === 'onboarding-style' ? {} : added.find(n => n.id === id),
+    createElement: () => ({ setAttribute(k, v) { this[k] = v; }, addEventListener(k, fn) { this[k] = fn; } }),
+    querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+  };
+  const ipcRenderer = { on() {}, async invoke(name, arg) { if (name === 'onboarding:state') return null; requests.push(arg.layout); return { ok: true, ...arg }; } };
+  const api = layoutUi.mount({ document: doc, distribution: { target: 'company' }, ipcRenderer, notice() {} });
+  assert.deepEqual(added.map(i => i.id), ['options-compact-rail']);
+  assert.equal(added[0]['aria-checked'], 'true');
+  assert.equal(await doc.defaultView.__hubHomeLayout.switchTo('agent'), true);
+  assert.equal(api.layout, 'agent');
+  assert.deepEqual(requests, ['agent']);
+  assert.ok(attrs.has('data-hub-compact'));
+  added[0].click({ stopPropagation() {} });
+  assert.ok(!attrs.has('data-hub-compact'));
+  assert.equal(doc.defaultView.__hubHomeLayout.layout, 'agent');
+  assert.deepEqual(JSON.parse(saved.get('hub.compactRail.v1')), { enabled: false, pins: ['btn-community'] });
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'onboarding.css'), 'utf8');
+  assert.doesNotMatch(css, /data-hub-compact[^{]*#btn-profile[^{]*\{[^}]*display:\s*none/);
+});
+
+test('精简「更多」中的定时任务复用菜单动作，不生成固定项，执行前再次确认可用', () => {
+  const node = () => ({
+    children: [], classList: { add() {}, contains: () => false }, dataset: {}, style: {},
+    append(...kids) { this.children.push(...kids); }, remove() { this.children = []; },
+    setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; },
+    addEventListener(k, fn) { this[k] = fn; }, getBoundingClientRect: () => ({ top: 1, right: 1 }),
+    querySelector(s) { return s === '.hub-more-n' ? { textContent: '' } : null; },
+  });
+  const list = node(), body = node(), scheduled = node();
+  let opened = 0;
+  Object.assign(scheduled, { textContent: '定时发送任务', click() { opened++; } });
+  const doc = {
+    body, documentElement: { dataset: {}, toggleAttribute() {} },
+    defaultView: { Event: class {}, localStorage: { getItem: k => k === 'hub.compactRail.v1' ? '{"enabled":true}' : null } },
+    getElementById: id => ({ 'onboarding-style': {}, 'options-scheduled-prompts': scheduled, 'btn-hub-more': list.children[0] })[id],
+    createElement: node, querySelector: s => s === '#scene-rail .rail-navigation' ? list : null,
+    querySelectorAll: () => [], addEventListener() {}, dispatchEvent() {},
+  };
+  layoutUi.mount({ document: doc, distribution: { target: 'company' }, ipcRenderer: { on() {}, invoke: async () => null } });
+  const open = () => {
+    list.children[0].click({ stopPropagation() {} });
+    const grid = body.children.at(-1).children.find(n => n.className === 'hub-rail-grid');
+    const row = grid.children[0];
+    assert.equal(row.children.length, 1, '只有动作，不可固定');
+    const button = row.children[0];
+    assert.equal(button.children[0].textContent, scheduled.textContent);
+    return button;
+  };
+  open().click();
+  assert.equal(opened, 1);
+  const entry = open();
+  scheduled.disabled = true;
+  entry.click();
+  assert.equal(opened, 1, '弹层打开后入口被禁用就不能执行');
+});
+
+test('更多只解除布局折叠，不绕过可选功能、版本裁剪和入口自己的禁用状态', () => {
+  const attrs = new Set();
+  const doc = {
+    documentElement: { hasAttribute: k => attrs.has(k), setAttribute: k => attrs.add(k), removeAttribute: k => attrs.delete(k) },
+    defaultView: { getComputedStyle: el => ({ display: attrs.has('data-hub-probe') && !el.off ? 'flex' : 'none' }) },
+  };
+  const item = { style: {}, getAttribute: () => null };
+  const entries = [null, item, { ...item, off: true }, { ...item, hidden: true }, { ...item, disabled: true },
+    { ...item, isConnected: false }, { ...item, getAttribute: k => k === 'aria-hidden' ? 'true' : null }, { ...item, style: { display: 'none' } }];
+  assert.deepEqual(layoutUi.availableEntries(doc, entries), [item]);
+  assert.equal(attrs.size, 0);
+  attrs.add('data-hub-probe');
+  assert.deepEqual(layoutUi.availableEntries(doc, entries), [item]);
+  assert.ok(attrs.has('data-hub-probe'), '外部测量的标记要原样保留');
+});
+
 test('左栏白名单：样式表与 RAIL_ALLOW 是同一份名单', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'onboarding.css'), 'utf8');
   for (const layout of ['agent', 'office']) {
@@ -248,7 +373,10 @@ test('主页「先连上 AI」：三无用户才多一个「w3 一键免费领�
 test('主进程接口（真实 registerFirstRunIpc）：出题 → 记答案 → 不再出题 → 切样式 → 精简准备写首启结果', async () => {
   const dir = tmp();
   const prevForce = process.env.AI_HUB_ONBOARDING;
+  const prevPrep = process.env.AI_HUB_FIRST_RUN_PREP;
+  // 隔离实例里出题和首启准备分别受控，续跑办公准备需要同时启用两项。
   process.env.AI_HUB_ONBOARDING = '1';
+  process.env.AI_HUB_FIRST_RUN_PREP = '1';
   const handlers = new Map();
   const sent = [];
   const ipcMain = { handle: (channel, fn) => handlers.set(channel, fn), on() {} };
@@ -293,6 +421,7 @@ test('主进程接口（真实 registerFirstRunIpc）：出题 → 记答案 →
     assert.equal((await call('onboarding:prep-done', { route: 'agent', rows: [] })).kept, true, '已有准备结果不覆盖');
   } finally {
     if (prevForce == null) delete process.env.AI_HUB_ONBOARDING; else process.env.AI_HUB_ONBOARDING = prevForce;
+    if (prevPrep == null) delete process.env.AI_HUB_FIRST_RUN_PREP; else process.env.AI_HUB_FIRST_RUN_PREP = prevPrep;
   }
 });
 

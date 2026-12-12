@@ -142,29 +142,32 @@ async function main() {
 
   async function openSettings() {
     await click('#btn-options');
-    await until('document.getElementById("options-settings")?.getBoundingClientRect().width > 0', 'options menu');
-    await click('#options-settings');
+
     await until('!document.getElementById("config-modal").classList.contains("hidden") && !document.getElementById("config-save").disabled', 'settings open');
     await sleep(600);
   }
 
   async function checkSettings(prefix) {
     await openSettings();
-    const tabs = await cdp.eval('[...document.querySelectorAll("#cfg-tabs [data-cfg-tab-btn]")].filter(b=>!b.hidden).map(b=>b.dataset.cfgTabBtn)');
+    const { settingsPages, visitSetting } = require('./helpers/settings-navigator');
+    const pages = await settingsPages(cdp, click);
+    const tabs = pages.map(p => p.tab);
+    assert.equal(new Set(pages.map(p => p.section)).size, 6, '设置应有 6 个可见分类');
     report.measures[prefix + 'settingsTabs'] = tabs;
     assert.ok(tabs.length >= 3, '设置分成至少 3 个页签');
     // 2026-11-22：「高级」溢出过一次没被发现，这几个页签必须都在、都量到。
     for (const must of ['general', 'display', 'pet', 'advanced', 'server']) assert.ok(tabs.includes(must), `设置页签「${must}」在`);
-    for (const tab of tabs) {
-      await click(`#cfg-tab-${tab}`);
+    for (const { section, tab } of pages) {
+      await visitSetting(click, section, tab);
       await sleep(300);
       await shot(`${prefix}09-settings-${tab}`);
       await noScroll(`${prefix}settings-${tab}`, '#config-modal');
-      assert.ok(await cdp.eval(IN_VIEW('#config-save')), `设置「${tab}」页签：保存按钮在首屏`);
+      assert.ok(await cdp.eval(IN_VIEW('#config-close')), `设置「${tab}」页签：关闭按钮在首屏`);
+      assert.ok(await cdp.eval('document.getElementById("config-save").closest(".config-modal-actions").hidden'), '无更改时不占用保存栏');
       const height = await cdp.eval('Math.round(document.querySelector("#config-modal .config-modal-content").getBoundingClientRect().height)');
       report.measures[`${prefix}settings-${tab}-height`] = height;
     }
-    report.checks.push(`${prefix || '浅色 '}设置：${tabs.length} 个页签各一屏，保存按钮都在首屏`);
+    report.checks.push(`${prefix || '浅色 '}设置：${tabs.length} 个页签各一屏，没有更改时隐藏保存栏`);
     await click('#config-close');
     await sleep(400);
   }
@@ -217,7 +220,37 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await sleep(500);
 
-    // 通知 / 监控入口经过异步观察器后仍在目标页签，定时聚焦也落到可见字段。
+    // 真实点击的微任务时序和 el.click() 不同。先改字号，再点恢复默认和撤销。
+  await openSettings();
+  const { visitSetting } = require('./helpers/settings-navigator');
+  await visitSetting(click, 'look', 'appearance');
+  const size = await cdp.eval(`(() => {
+    const f = document.getElementById('cfg-session-title-font');
+    f.value = f.value === '15' ? '11' : '15';
+    f.dispatchEvent(new Event('input', { bubbles:true }));
+    return f.value;
+  })()`);
+  await click('[data-appearance-reset="sessionTitleFontSize"]');
+  await until('!!document.querySelector("#cfg-instant-undo button").offsetWidth', '恢复默认可撤销');
+  await click('#cfg-instant-undo button');
+  assert.equal(await cdp.eval('document.getElementById("cfg-session-title-font").value'), size);
+  await visitSetting(click, 'sessions', 'display');
+  const checked = 'document.getElementById("cfg-card-open-at-question").checked';
+  const original = await cdp.eval(checked);
+  await click('#cfg-card-open-at-question');
+  await click('#config-close');
+  await until('document.body.innerText.includes("草稿")', '临时关闭说明草稿保留时间');
+  await openSettings();
+  await cdp.eval('window.__hubOpenConfigModal({accountsOnly:true,provider:"codex"}).then(()=>true)');
+  assert.equal(await cdp.eval(checked), !original, '账号编辑器重填表单后仍保留草稿');
+  await cdp.eval('document.getElementById("config-close").click()');
+  await openSettings();
+  await click('#config-cancel');
+  assert.equal(await cdp.eval(checked), original, '放弃后恢复原有选项');
+  await click('#config-close');
+  report.checks.push('真实点击撤销，账号配置不清除其他页草稿');
+
+  // 通知 / 监控入口经过异步观察器后仍在目标页签，定时聚焦也落到可见字段。
     const notificationEnabled = await cdp.eval('require("../core/distribution").featureEnabled("completionNotification")');
     if (!notificationEnabled) report.checks.push('本发行版关闭通知功能：通知入口及接收 ID 校验由单测覆盖');
     for (const [option, tab, field] of [
@@ -239,10 +272,12 @@ async function main() {
     ]) {
       if (tab === 'notify' && !notificationEnabled) continue;
       await openSettings();
-      await cdp.eval(`document.getElementById('${field}').value = ${JSON.stringify(value)}; ${enabled ? `document.getElementById('${enabled}').checked = true;` : ''} window.__hubSettingsTabs.activate('general');`);
+      await cdp.eval(`document.getElementById('${field}').value = ${JSON.stringify(value)}; ${enabled ? `document.getElementById('${enabled}').checked = true;` : ''} document.getElementById('${field}').dispatchEvent(new Event('input',{bubbles:true})); window.__hubSettingsTabs.activate('general');`);
+      assert.ok(await cdp.eval(IN_VIEW('#config-save')), '有更改时显示保存按钮');
       await click('#config-save');
       await until(`window.__hubSettingsTabs.active === '${tab}' && document.activeElement.id === '${field}' && document.getElementById('config-save-msg').classList.contains('error')`, 'validation ' + field);
       assert.ok(await cdp.eval(IN_VIEW('#' + field)), '校验失败的字段显示在首屏');
+    await click('#config-cancel');
       await click('#config-close');
     }
     report.checks.push(`设置保存：${notificationEnabled ? '三种非法配置' : '非法监控 URL'}跳到目标页签、聚焦字段并显示错误`);
@@ -259,9 +294,9 @@ async function main() {
     await key('Enter', 13);
     await until('document.getElementById("cfg-composer-enter").getBoundingClientRect().height > 0', 'search jumped to composer enter');
     report.measures.searchJumpTab = await cdp.eval('window.__hubSettingsTabs.active');
-    assert.equal(report.measures.searchJumpTab, 'display', '搜「回车」切到「外观与输入」');
+    assert.equal(report.measures.searchJumpTab, 'display', '搜「回车」切到「输入与会话」');
     await shot('09-settings-search-jump');
-    report.checks.push('设置：搜「回车」按回车，自动切到「外观与输入」并高亮回车键设置');
+    report.checks.push('设置：搜「回车」按回车，自动切到「输入与会话」并高亮回车键设置');
     await click('#config-close');
     await sleep(400);
 

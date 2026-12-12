@@ -168,6 +168,20 @@ function scriptedSessions() {
       });
       later(sid, 300 + ms, () => { emit(child, 'session.idle', {}); emit(child, 'session.status', { status: { type: 'idle' } }); });
       later(sid, 800 + ms, () => { reply(sid, m, '子任务查完了：共 3 处 TODO。'); idle(sid); });
+    } else if (process.env.SERVE_FAKE_SHELL === '1' && /RUN-SHELL:\s*(.+)$/m.test(text)) {
+      // 真机工具调用的进程形状（C24 卡片会话 hub 命令认领）：由 serve 进程用 Git Bash 起命令，输出作为回答。
+      const command = /RUN-SHELL:\s*(.+)$/m.exec(text)[1].trim();
+      const bash = process.env.SERVE_FAKE_BASH || 'C:\\Program Files\\Git\\bin\\bash.exe';
+      part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'running', input: { command } } });
+      const child = spawn(bash, ['-c', command], { cwd: process.cwd(), env: process.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      let output = '';
+      child.stdout.on('data', d => { output += d; }); child.stderr.on('data', d => { output += d; });
+      const done = code => {
+        part(sid, { id: m + '_b', messageID: m, type: 'tool', tool: 'bash', callID: m + '-bash', state: { status: 'completed', input: { command }, output } });
+        reply(sid, m, `SHELL-EXIT ${code} SHELL-OUT ${output.replace(/\s+/g, ' ').slice(0, 1500)} SHELL-END`); idle(sid);
+      };
+      child.once('error', error => { output += String(error.message); done(-1); });
+      child.once('close', done);
     } else {
       later(sid, 300, () => { reply(sid, m, '收到：' + text.slice(0, 40)); idle(sid); });
     }

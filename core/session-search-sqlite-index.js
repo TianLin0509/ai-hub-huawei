@@ -8,12 +8,15 @@ const { randomUUID } = require('node:crypto');
 const { SearchCursorStore } = require('./session-search-query.js');
 const { readSearchPreview } = require('./session-search-preview.js');
 const { cjkAuxTokens, normalizeSearchText } = require('./session-search-index.js');
+const { FILES_VERSION, FilelibStore, ensureFilelibSchema } = require('./filelib-store.js');
 const {
   DEFAULT_MAX_CANDIDATE_SESSIONS,
   DEFAULT_MAX_QUERY_DOCS,
 } = require('./session-search-config.js');
 
 const SCHEMA_VERSION = 2;
+// 写连接（查询主连接与后台写线程共用这个类）的内存映射上限。
+const MMAP_BYTES = 256 * 1024 * 1024;
 const SHORT_TERM_SCOPES = Object.freeze(['title', 'user', 'assistant']);
 
 function isRecoverableDatabaseError(error) {
@@ -105,9 +108,10 @@ class SqliteSessionSearchIndex {
 
   _open() {
     this.db = new DatabaseSync(this.databasePath);
-    // cache_size 从 32MB 提到 128MB、并开 1GB mmap：这个库实测 1.8GB，短词查询要顺序
-    // 扫 docs 表，页缓存太小时每次搜索都在重新读盘。
-    this.db.exec(`PRAGMA busy_timeout=${this.busyTimeoutMs}; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE; PRAGMA cache_size=-${this.cacheSizeKb}; PRAGMA mmap_size=1073741824; PRAGMA foreign_keys=ON;`);
+    // cache_size 从 32MB 提到 128MB：这个库实测 1.8GB，短词查询要顺序扫 docs 表，页缓存太小时
+    // 每次搜索都在重新读盘。mmap 原为 1GB，扫过的页都算进本进程工作集、常驻内存随查询涨到上 G；
+    // 2026-12-11 文件库上线时降到 256MB（MMAP_BYTES），读不到的部分走普通读盘 + 页缓存。
+    this.db.exec(`PRAGMA busy_timeout=${this.busyTimeoutMs}; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE; PRAGMA cache_size=-${this.cacheSizeKb}; PRAGMA mmap_size=${MMAP_BYTES}; PRAGMA foreign_keys=ON;`);
     // WAL 从不截断（journal_size_limit 默认 -1），实测生产环境攒到 290MB，
     // 每次读都要先过一遍这么大的 WAL 索引。开库时截断一次，之后限制在 64MB。
     this.db.exec('PRAGMA journal_size_limit=67108864;');
@@ -206,6 +210,8 @@ class SqliteSessionSearchIndex {
       PRAGMA user_version=${SCHEMA_VERSION};
     `);
     this._ensureCjkAuxSchema();
+    // 文件库的表是纯增量：不升 SCHEMA_VERSION（升了会整库重建），旧库开库时就地补表、补列。
+    ensureFilelibSchema(this.db);
   }
 
   /**
@@ -242,7 +248,9 @@ class SqliteSessionSearchIndex {
   }
 
   _prepare() {
-    this.selectSourceStates = this.db.prepare('SELECT key, signature, stale FROM sources');
+    this.selectSourceStates = this.db.prepare('SELECT key, signature, stale, files_v FROM sources');
+    this.setSourceFilesVersion = this.db.prepare('UPDATE sources SET files_v = ? WHERE key = ?');
+    this.filelib = new FilelibStore(this.db);
     this.markSourceStaleStatement = this.db.prepare('UPDATE sources SET signature = ?, stale = 1 WHERE key = ?');
     this.deleteSource = this.db.prepare('DELETE FROM sources WHERE key = ?');
     this.deleteCjkAux = this.db.prepare('DELETE FROM docs_cjk WHERE rowid = ?');
@@ -304,6 +312,7 @@ class SqliteSessionSearchIndex {
     return new Map(this.selectSourceStates.all().map(row => [row.key, {
       signature: row.signature,
       stale: Number(row.stale) === 1,
+      filesVersion: Number(row.files_v) || 0,
     }]));
   }
 
@@ -312,11 +321,31 @@ class SqliteSessionSearchIndex {
     this.markSourceStaleStatement.run(String(signature || ''), String(key || ''));
   }
 
-  replaceSource(source) {
+  /**
+   * fileWrite（可选）：{ meta, ops, onError }，这个来源的文件操作和会话正文在同一个事务里提交。
+   * 实测（2026-12-12，2000 个 transcript）：单独再开一个事务时每个来源多一次提交，首次建索引从
+   * 13s 涨到 54s；并进同一个事务后多出的开销只剩写行本身。文件部分包在 SAVEPOINT 里：出错只回滚
+   * 文件部分（交给 onError 记诊断），会话正文照常提交。
+   */
+  replaceSource(source, fileWrite = null) {
     this.statsCache = null;
     if (!source || !source.key) return { docs: 0, chars: 0 };
     const docs = source.searchable === false ? [] : (Array.isArray(source.docs) ? source.docs.slice() : []);
-    return this._updateSourceInPlace(source, docs) || this.replaceSourceChunks(source, [docs]);
+    return this._updateSourceInPlace(source, docs, fileWrite) || this.replaceSourceChunks(source, [docs], fileWrite);
+  }
+
+  // 在调用方已开的事务里写文件操作；失败回滚到保存点，不影响外层事务。
+  _applyFileWrite(sourceKey, fileWrite) {
+    if (!fileWrite) return;
+    this.db.exec('SAVEPOINT filelib_write');
+    try {
+      this.filelib.replaceSourceOps(sourceKey, fileWrite.meta || {}, fileWrite.ops || []);
+      this.setSourceFilesVersion.run(fileWrite.version || FILES_VERSION, String(sourceKey));
+      this.db.exec('RELEASE filelib_write');
+    } catch (error) {
+      try { this.db.exec('ROLLBACK TO filelib_write; RELEASE filelib_write'); } catch {}
+      try { if (typeof fileWrite.onError === 'function') fileWrite.onError(error); } catch {}
+    }
   }
 
   /**
@@ -329,7 +358,7 @@ class SqliteSessionSearchIndex {
    * Returns null when the shape differs (new source, session key change,
    * searchability change) so the caller performs the full replacement.
    */
-  _updateSourceInPlace(source, docs) {
+  _updateSourceInPlace(source, docs, fileWrite = null) {
     const session = source.session || {};
     if (source.searchable === false || !session.key) return null;
     this.db.exec('BEGIN IMMEDIATE');
@@ -395,6 +424,7 @@ class SqliteSessionSearchIndex {
         session.transcriptPath || null, session.codexSessionsRoot || null, session.codexProfile || null,
         Number(session.turnCount) || 0, session.key,
       );
+      this._applyFileWrite(source.key, fileWrite);
       this.db.exec('COMMIT');
       return { docs: documentCount, chars: textChars };
     } catch (error) {
@@ -403,7 +433,7 @@ class SqliteSessionSearchIndex {
     }
   }
 
-  replaceSourceChunks(source, chunks) {
+  replaceSourceChunks(source, chunks, fileWrite = null) {
     this.statsCache = null;
     if (!source || !source.key) return { docs: 0, chars: 0 };
     const session = source.session || {};
@@ -451,6 +481,8 @@ class SqliteSessionSearchIndex {
           }
         }
       }
+      // 来源行刚重插（files_v 回到 0），文件操作随同一个事务写入并记下版本。
+      this._applyFileWrite(source.key, fileWrite);
       this.db.exec('COMMIT');
     } catch (error) {
       try { this.db.exec('ROLLBACK'); } catch {}
@@ -460,6 +492,23 @@ class SqliteSessionSearchIndex {
       docs: documentCount,
       chars: textChars,
     };
+  }
+
+  /**
+   * 一个来源的文件操作对齐到 ops，并记下这一版解析规则已经跑过（files_v）。
+   * 来源行由 replaceSource 先写好；没有来源行的（ACP 历史库）记在 filelib_sources。
+   */
+  writeFileOps(sourceKey, meta, ops, { version = FILES_VERSION } = {}) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = this.filelib.replaceSourceOps(sourceKey, meta, ops);
+      this.setSourceFilesVersion.run(version, String(sourceKey));
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch {}
+      throw error;
+    }
   }
 
   pruneSources(activeKeys) {

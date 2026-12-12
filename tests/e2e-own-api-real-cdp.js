@@ -121,9 +121,7 @@ async function runOnce(index) {
     await sleep(1500);
     let viaClicks = true;
     try {
-      await click('#btn-options');
-      await until('!!document.getElementById("options-settings") && document.getElementById("options-settings").getClientRects().length>0', 'options menu', 5000);
-      await click('#options-settings');
+      await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts');
       await until('!!document.getElementById("company-api-settings-open") && document.getElementById("company-api-settings-open").getClientRects().length>0', 'settings entry', 10000);
       await click('#company-api-settings-open');
       await until('!!document.querySelector("#company-api-dialog")', 'dialog', 10000);

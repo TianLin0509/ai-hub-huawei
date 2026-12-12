@@ -214,7 +214,7 @@ test('页面接线：设置页有「字体与大小」页签和三项控件，�
   for (const id of ['cfg-ui-zoom', 'cfg-ui-font-family', 'cfg-session-title-font', 'cfg-appearance-section']) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(html, /id="cfg-ui-zoom" min="90" max="150" step="5"/);
   const { TABS } = require('../renderer/config-settings-tabs.js');
-  assert.ok(TABS.some(t => t.id === 'appearance' && t.label === '字体与大小'));
+  assert.ok(TABS.some(t => t.id === 'appearance' && t.label === '字体与阅读'));
   const renderer = fs.readFileSync(path.join(root, 'renderer', 'renderer.js'), 'utf8');
   assert.match(renderer, /appearance-settings'\)\.mountAppearanceSettings\(/, '渲染进程挂上「字体与大小」模块');
   assert.ok(renderer.includes('webFrame.setZoomFactor(percent / 100)'));

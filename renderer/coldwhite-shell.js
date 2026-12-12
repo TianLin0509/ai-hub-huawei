@@ -24,7 +24,7 @@ function installColdwhiteShell(doc = globalThis.document) {
   installHwShell(doc);
   const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
-  const navigation = ['btn-home','btn-rules','btn-assistant','btn-company-assistant','btn-company-meeting','btn-company-ppt',
+  const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-company-meeting','btn-company-ppt',
     'btn-company-rooms',
     'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-skill-plaza','btn-rail-accounts','btn-writing'];
   let scheduled = false;
@@ -68,6 +68,9 @@ function installColdwhiteShell(doc = globalThis.document) {
       if (current === 'btn-home' && doc.body.classList.contains('company-forum-page-open')) current = 'btn-company-forum';
       // 公司版「考勤」页（core/company-attendance）
       if (current === 'btn-home' && doc.body.classList.contains('company-attendance-page-open')) current = 'btn-company-attendance';
+      // 「文件库」页（renderer/file-library-page.js，2026-12-11）；统一搜索结果页没有左栏入口，开着时左栏不标当前项
+      if (current === 'btn-home' && doc.body.classList.contains('filelib-page-open')) current = 'btn-file-library';
+      if (current === 'btn-home' && doc.body.classList.contains('unisearch-page-open')) current = '';
       // 「个人」页（renderer/profile-page.js）
       if (current === 'btn-home' && doc.body.classList.contains('profile-page-open')) current = 'btn-profile';
       // 「社区」页（renderer/community-page.js）
@@ -142,7 +145,7 @@ function installHwRailPref(doc, storage = doc.defaultView?.localStorage, onChang
     if (wide) root.dataset.hwRailPref = 'wide'; else delete root.dataset.hwRailPref;
     if (item) {
       item.setAttribute('aria-checked', wide ? 'true' : 'false');
-      item.textContent = wide ? '☰ 导航显示文字 ✓' : '☰ 导航显示文字';
+      item.textContent = wide ? '☰ 加宽导航栏 ✓' : '☰ 加宽导航栏';
     }
   };
   const menu = doc.getElementById('options-menu');
@@ -151,7 +154,7 @@ function installHwRailPref(doc, storage = doc.defaultView?.localStorage, onChang
     item = doc.createElement('div');
     item.className = 'options-item'; item.id = 'options-rail-wide';
     item.setAttribute('role', 'menuitemcheckbox');
-    item.title = '导航栏显示图标和文字（宽版）；关掉则只显示图标';
+    item.title = '让图标和名称并排显示，关闭后恢复窄栏。';
     item.addEventListener('click', () => {
       const wide = !readHwRailWide(storage);
       try { storage?.setItem(HW_RAIL_PREF_KEY, wide ? '1' : '0'); } catch {}

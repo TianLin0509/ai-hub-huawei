@@ -78,11 +78,10 @@ async function main() {
   }
   async function openSettingsTab(tab) {
     await click('#btn-options');
-    await until('document.getElementById("options-settings")?.getBoundingClientRect().width > 0', 'options menu');
-    await click('#options-settings');
+
     await until('!document.getElementById("config-modal").classList.contains("hidden") && !document.getElementById("config-save").disabled', 'settings open');
     await sleep(500);
-    await click(`#cfg-tabs [data-cfg-tab-btn="${tab}"]`);
+    await require('./helpers/settings-navigator').visitSetting(click, 'system', tab);
     await sleep(500);
   }
 
@@ -139,7 +138,7 @@ async function main() {
     report.checks.push('「资源与后台」开启态：保活下拉与模式开关同一行；1440×900、1024×640 均无纵向滚动；改成 3 个只改保活数');
 
     // 4. 「常用」原样
-    await click('#cfg-tabs [data-cfg-tab-btn="general"]');
+    await require('./helpers/settings-navigator').visitSetting(click, 'look', 'general');
     await sleep(500);
     assert.equal(await cdp.eval('!!document.getElementById("cfg-low-overhead-field")'), false, '常用页不加控件');
     await noScroll('1440x900-general', '#config-modal');

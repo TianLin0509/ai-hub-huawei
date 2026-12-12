@@ -50,6 +50,7 @@
   <link rel="stylesheet" href="styles/w3-login.css">
   <link rel="stylesheet" href="styles/company-forum-page.css">
   <link rel="stylesheet" href="styles/company-attendance-page.css">
+  <link rel="stylesheet" href="styles/file-library.css">
   <link rel="stylesheet" href="styles/profile-page.css">
   <link rel="stylesheet" href="styles/community-page.css">
   <link rel="stylesheet" href="styles/community-crew.css">
@@ -149,6 +150,7 @@
   <link rel="stylesheet" href="styles/sidebar-batch.css">
   <!-- 卡片视图「清爽 · 纸面」（2026-12-11）：只在 html[data-card-style="clean"] 下生效，经典视图不受影响 -->
   <link rel="stylesheet" href="styles/clean-paper.css">
+  <link rel="stylesheet" href="styles/settings-workspace.css">
   <link rel="stylesheet" href="styles/one-screen.css">
   <!-- 英文界面专用排版（2026-11-20，shell 组）：只在 html[lang="en"] 下生效，中文界面不受影响。 -->
   <style id="i18n-en-shell">
@@ -266,7 +268,7 @@
         </div>
       </div>
       <div class="options-wrapper">
-        <button class="btn-options" id="btn-options" title="选项"><img class="rail-artwork" src="assets/navigation/sticker-v2/settings.png" alt="" aria-hidden="true" /><span class="rail-utility-label">设置</span></button>
+        <button class="btn-options" id="btn-options" title="设置"><img class="rail-artwork" src="assets/navigation/sticker-v2/settings.png" alt="" aria-hidden="true" /><span class="rail-utility-label">设置</span></button>
         <div class="options-menu" id="options-menu" style="display:none">
           <div class="options-item" id="options-suspend-idle" title="后台每 5 分钟巡检；连续 5 小时无输入输出则自动休眠">💤 自动休眠 · 5 小时（立即扫描）</div>
           <div class="options-item" id="options-scheduled-prompts" title="到点自动给会话或群聊发预设指令：查看、暂停、删除">⏰ 定时发送任务</div>
@@ -974,7 +976,7 @@
   <div id="config-modal" class="config-modal-overlay hidden">
     <div class="config-modal-content">
       <div class="config-modal-header">
-        <h2>配置 · Settings</h2>
+        <h2>设置</h2>
         <button class="config-modal-close" id="config-close">✕</button>
       </div>
       <div class="config-modal-body">
@@ -1017,7 +1019,6 @@
               <div class="config-field"><label for="cfg-aliyun-metrics-url">指标 URL <span class="config-label-hint">（可选）</span></label><input type="url" id="cfg-aliyun-metrics-url" placeholder="https://server.example.com/metrics" spellcheck="false"></div>
               <span class="config-reading-note">Bearer Token 已移至左侧「账号」页的「服务器监控授权」。</span>
             </div>
-            <div class="config-field"><label for="cfg-operations-restore-root">Checkpoint 恢复目录 <span class="config-label-hint">（可选）</span></label><input type="text" id="cfg-operations-restore-root" placeholder="C:\Workspace\Worktrees" spellcheck="false"></div>
             <p class="config-reading-note">指标 JSON 可返回 <code>storage.totalBytes</code> / <code>usedBytes</code> / <code>usagePct</code>；保存后回到工作台刷新即可验证。</p>
           </div>
           <div class="config-section-label config-notification-title">
@@ -1099,7 +1100,7 @@
           </div>
           <div class="config-section-label config-reading-title">
             <span>普通会话卡片</span>
-            <span>调整后立即预览</span>
+            <span>预览后保存</span>
           </div>
           <div class="config-reading-grid">
             <div class="config-field">
@@ -1150,8 +1151,10 @@
               <select id="cfg-work-file-original" aria-label="原目录" style="flex:1;min-width:0"></select>
               <button type="button" class="config-test-btn" id="cfg-work-file-open-original">打开原目录</button>
             </div>
+            <p class="config-reading-note">保存并重启后，新增文件使用新位置，已有文件留在原处。</p>
             <p class="config-reading-note" id="cfg-work-file-root-status" role="status"></p>
           </div>
+          <div class="config-field"><label for="cfg-operations-restore-root">Checkpoint 恢复目录 <span class="config-label-hint">（可选）</span></label><input type="text" id="cfg-operations-restore-root" placeholder="C:\Workspace\Worktrees" spellcheck="false"></div>
           <div class="config-field" id="cfg-codeagent-quota-placement-field" hidden>
             <label for="cfg-codeagent-quota-placement">号池额度栏位置</label>
             <select id="cfg-codeagent-quota-placement">

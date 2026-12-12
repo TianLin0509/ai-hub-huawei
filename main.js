@@ -273,6 +273,9 @@ const sessionSearchService = new SessionSearchService({
   meetingDir: path.join(getHubDataDir(), 'meetings'),
   // 每个会话一份只含对话的 md 聊天记录，供分享路径与造梦阅读；由索引派生，可重建。
   transcriptDir: require('./core/data-dir').getHubTranscriptDir(),
+  // 文件库（2026-12-11）：ACP 卡片会话的历史库在数据目录；固定与打开次数另存一份，索引库重建后找回。
+  acpHistoryDir: path.join(getHubDataDir(), 'acp-history'),
+  filelibUserStatePath: path.join(getHubDataDir(), 'filelib-user.json'),
   refreshTtlMs: Number(process.env.HUB_SESSION_SEARCH_REFRESH_TTL_MS) || 60_000,
   // Production watches for indexing work after the latency-sensitive boot
   // path; unchanged inventories do not allocate a search child. Isolated Hubs
@@ -4926,6 +4929,19 @@ function buildSessionSearchSnapshot() {
 registerArchiveIpc(ipcMain, {
   searchService: sessionSearchService,
   getSearchSnapshot: buildSessionSearchSnapshot,
+});
+// 文件库与统一搜索（2026-12-11）：文件表在会话搜索子进程的同一个库里；慢源（会议纪要、PPT、Outlook）按需调用现成检索。
+require('./main/ipc/filelib-handlers.js').registerFilelibIpc(ipcMain, {
+  searchService: sessionSearchService,
+  getSearchSnapshot: buildSessionSearchSnapshot,
+  shell,
+  sendToRenderer,
+  getMemos: () => (assistantService && assistantService.memos ? assistantService.memos.all() : null),
+  getMeetingStore: () => (companyAssistantService && companyAssistantService.meetings) || null,
+  searchMeetings: (store, request) => require('./core/company-assistant/meeting-search').searchMeetings(store, request),
+  getPpt: () => (companyAssistantService && companyAssistantService.ppt) || null,
+  getOutlook: () => (companyAssistantService && companyAssistantService.deps && typeof companyAssistantService.deps.outlookMailGate === 'function'
+    ? companyAssistantService.deps.outlookMailGate() : null),
 });
 registerSessionReferenceIpc(ipcMain, {
   searchService: sessionSearchService,

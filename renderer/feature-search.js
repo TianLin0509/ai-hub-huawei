@@ -60,7 +60,7 @@ function tokenScore(token, item) {
 
 // 多个词（空格隔开）都要命中；分数相加，同分时页面和设置项排在可选功能说明前面（索引里本来的顺序）。
 function searchFeatures(query, items = loadFeatureIndex(), { limit = 8 } = {}) {
-  const tokens = norm(query).split(' ').filter(Boolean);
+  const tokens = norm(query).replace(/([a-z])\s+盘/g, '$1盘').replace(/到\s+([a-z]盘)/g, '到$1').split(' ').filter(Boolean);
   if (!tokens.length) return [];
   const scored = [];
   items.forEach((item, order) => {
@@ -122,6 +122,13 @@ function availability(document, window, item) {
   if (optionalMissing(window, item)) return null;
   const first = item.steps && item.steps[0];
   const firstShown = !first || !first.click || shown(document.querySelector(first.click));
+  if (first?.click === '#options-settings' && document.getElementById?.('cfg-sections')?.offsetWidth) {
+    const selector = item.steps.find(s => s.highlight)?.highlight;
+    if (typeof selector === 'string') {
+      const field = document.querySelector(selector);
+      if (!field || field.closest('[hidden]') || field.style.display === 'none') return null;
+    }
+  }
   // 可选功能条目本身就停在「可选功能」那一项：没开时按钮写「去开启」，走的还是同一组步骤；
   // 「可选功能」菜单都没有的版本不列（第二轮复核 P1-B）。
   if (item.kind === 'optional') return firstShown ? (optionalOff(window, item) ? 'enable' : 'go') : null;
@@ -209,18 +216,22 @@ function displayName(document, item) {
 // 执行一条：不在配置弹窗里的目标先关掉弹窗；可选功能没开时改去「可选功能」停在那一项并说明。
 async function runFeature(item, { document, window, showMessage } = {}) {
   const mode = availability(document, window, item);
-  const inConfig = (item.steps || []).some(s => s.click === '#options-settings');
+  // 导航开关的搜索目标是设置里的开关，选中搜索结果时保留用户原来的值。
+  const steps = item.steps?.[0]?.click === '#options-rail-wide'
+    ? [{ click:'#options-settings', unless:'#config-modal:not(.hidden) #config-main-view:not(.hidden)' },
+       { highlight:'[data-setting-action="options-rail-wide"]' }] : item.steps;
+  const inConfig = (steps || []).some(s => s.click === '#options-settings');
   if (!inConfig) closeConfigModal(document);
   if (mode === 'enable') {
     const where = item.where.split(' → ')[0];
     showMessage?.(`「${where === '左侧导航' || item.kind === 'optional' ? item.name : where}」是可选功能，还没开启：在这里打开后再用`);
     const result = await runSteps(document, item.kind === 'optional' ? item.steps : item.fallback);
-    if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 🧩 可选功能），界面可能刚改过，请一键反馈告诉我们`);
+    if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 性能与组件 → 功能与组件 → 可选功能），界面可能刚改过，请一键反馈告诉我们`);
     return result;
   }
   // 已经在这一页时（如在主页点「主页」），跳转后界面看不出变化：说一句，免得以为没反应（2026-12-11 审查 P2）。
   const here = alreadyOn(document, item);
-  const result = await runSteps(document, item.steps);
+  const result = await runSteps(document, steps);
   if (result.ok && here) showMessage?.(`你已经在「${displayName(document, item)}」了`);
   if (!result.ok) showMessage?.(`没找到「${item.name}」的入口（${item.where}），界面可能刚改过，请一键反馈告诉我们`);
   return result;

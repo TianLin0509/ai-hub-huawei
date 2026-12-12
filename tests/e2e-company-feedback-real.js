@@ -56,7 +56,7 @@ else console.log(JSON.stringify({code:0,data:{msgId:'1'}}));`);
     await cdp.send('Input.insertText', { text });
   };
   const openDialog = async () => {
-    if (!await cdp.eval('!!document.querySelector(".hub-feedback-dialog")?.open')) { await click('#btn-options'); await click('#options-feedback'); }
+    if (!await cdp.eval('!!document.querySelector(".hub-feedback-dialog")?.open')) { await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback"]'); }
     await until('document.querySelector(".hub-feedback-dialog")?.open', '反馈弹窗');
     await until('!document.querySelector("[data-hf=wl-send]").hidden', 'WeLink 发送按钮', 20000);
   };
@@ -125,7 +125,7 @@ else console.log(JSON.stringify({code:0,data:{msgId:'1'}}));`);
 
     // ⑤ 我的反馈
     if (await cdp.eval('!!document.querySelector(".hub-feedback-dialog")?.open')) await click('[data-hf="cancel"]').catch(() => {});
-    await click('#btn-options'); await click('#options-feedback-mine');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback-mine"]');
     await sleep(3000);
     report.texts.mine = await cdp.eval('(document.querySelector("#hub-feedback-mine")?.innerText || "").replace(/\\s+/g, " ").slice(0, 800)');
     check('⑤ 「我的反馈」能看到已发记录', /已发到维护人/.test(report.texts.mine), report.texts.mine);

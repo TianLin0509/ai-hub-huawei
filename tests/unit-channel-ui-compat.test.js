@@ -158,7 +158,7 @@ test('页面骨架：设置字段在「高级」页签、说明进 ⓘ；「⋯�
   assert.match(html, /data-backstage-action="terminal-alt" hidden/);
   assert.match(html, /href="styles\/channel-status\.css"/);
   const tabs = read('renderer/config-settings-tabs.js');
-  assert.match(tabs, /\['advanced', '[^']*#cfg-structured-primary-field/);
+  assert.match(tabs, /\['accounts', '[^']*#cfg-structured-primary-field/);
   assert.match(tabs, /config-structured-hint/);
   // JS 模板串里的 CSS 注释不写中文（约定）：新加的样式只在 .css 文件里
   const css = read('renderer/styles/channel-status.css');

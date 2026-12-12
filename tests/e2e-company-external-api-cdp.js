@@ -121,7 +121,7 @@ async function main() {
     await shot('20261104-api-missing-dsh-1280-m1');
     await click('.company-api-close');
     await key('Escape', 'Escape');
-    await click('#btn-options'); await click('#options-settings');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts');
     await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings');
     check('公司设置隐藏代理字段', await cdp.eval('document.getElementById("cfg-proxy").getBoundingClientRect().height===0'));
     await click('#company-api-settings-open');
@@ -141,7 +141,7 @@ async function main() {
       }
     }
     await click('.company-api-close');
-    await click('#btn-options'); await click('#options-settings'); await click('#company-api-settings-open');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts'); await click('#company-api-settings-open');
     await until('!!document.querySelector("#company-api-dialog form")', 'reload form');
     check('重新打开只显示 Key 已保存状态', await cdp.eval('document.querySelector("#company-api-dialog [name=apiKey]").value==="" && document.querySelector("#company-api-dialog [name=apiKey]").placeholder.includes("已保存")'));
     check('原账号与额度开关保持关闭', await cdp.eval('!require("../core/distribution").featureEnabled("accounts") && !require("../core/distribution").featureEnabled("quotaBar")'));
@@ -178,7 +178,7 @@ async function main() {
     // Removing the explicit override must not synthesize another endpoint,
     // account profile, or model when the installed CLI already has its own setup.
     for (const kind of ['claude', 'codex']) {
-      await click('#btn-options'); await click('#options-settings'); await click('#company-api-settings-open');
+      await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts'); await click('#company-api-settings-open');
       await until('!!document.querySelector("#company-api-dialog form")', 'local reset form');
       await click(`[data-api-kind="${kind}"]`); await click('[data-api-action="local"]');
       await until('!!document.querySelector("#company-api-dialog [role=status]")?.textContent.includes("已清除")', 'local reset saved');

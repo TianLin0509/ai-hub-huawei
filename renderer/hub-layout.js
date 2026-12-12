@@ -8,7 +8,8 @@
 const LAYOUTS = Object.freeze(['agent', 'office', 'full']);
 const RAIL_ALLOW = Object.freeze({
   agent: Object.freeze(['btn-home', 'rail-group-rules']),
-  office: Object.freeze(['btn-home', 'rail-group-rules', 'btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt', 'btn-company-attendance']),
+  // 文件库（2026-12-11）进精简办公：办公同事最常做的就是找回 Agent 产出的文件。
+  office: Object.freeze(['btn-home', 'rail-group-rules', 'btn-file-library', 'btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt', 'btn-company-attendance']),
 });
 const OFFICE_TILES = Object.freeze([
   { target: 'btn-company-ppt', title: '做 PPT', desc: '说个主题，一分钟出一页', icon: '<svg viewBox="0 0 24 24"><path d="M3 4h18v12H3zM12 16v4M8 20h8M7 12l3-3 2 2 4-4"/></svg>' },
@@ -20,30 +21,44 @@ const OFFICE_TILES = Object.freeze([
 const BETA_IDS = Object.freeze(['btn-avatar', 'btn-teammates', 'btn-weclaw', 'btn-community', 'btn-welink-blackboard']);
 const UTILITY_HIDE = Object.freeze(['btn-desktop-organizer']);
 const CACHE_KEY = 'hub.homeLayout';
+// 侧栏偏好独立于首页，默认沿用各个首页原来的布局。只记入口，不改功能开关。
+const RAIL_KEY = 'hub.compactRail.v1';
+const DEFAULT_PINS = Object.freeze(['btn-company-assistant', 'btn-company-meeting', 'btn-company-ppt']);
+function readCompactRail(storage) {
+  let saved;
+  try { saved = JSON.parse(storage?.getItem(RAIL_KEY)); } catch {}
+  const pins = Array.isArray(saved?.pins) ? saved.pins.filter(id => typeof id === 'string') : DEFAULT_PINS;
+  return { enabled: saved?.enabled === true, pins: new Set(pins) };
+}
 const LAYOUT_LABEL = Object.freeze({ agent: '精简首页 · 干活', office: '精简首页 · 办公', full: '完整界面' });
 
 const normalize = layout => (LAYOUTS.includes(layout) ? layout : 'full');
 const isSimple = layout => layout === 'agent' || layout === 'office';
 
-// 精简首页下被收起、但本来会显示的左栏入口（自己隐藏着的不算）：给「更多」列清单和计数。
+// 「更多」列出被首页收起的入口。独立精简侧栏还要让已固定的入口能在这里取消固定。
 // 「本来会不会显示」要连样式表一起看（审查 P1-5）：「进展」由 progress-view.css 常藏、「整理」在当前版本由 edition-trim 注入样式关掉，
 // 只看 hidden 和内联 style 会把它们也列进「更多」。做法：给根节点临时打上 data-hub-probe（精简首页的白名单规则对它不生效），
 // 同步读一遍各入口的计算样式再去掉——全程在同一个任务里，不出帧，界面不会闪。
-function hiddenEntries(doc, layout) {
-  if (!isSimple(layout)) return [];
+function hiddenEntries(doc, layout, { compact = false } = {}) {
+  if (!compact && !isSimple(layout)) return [];
   const list = doc.querySelector('#scene-rail .rail-navigation');
   if (!list) return [];
-  const allow = new Set([...RAIL_ALLOW[layout], 'btn-hub-more']);
-  const view = doc.defaultView;
+  const allow = new Set(compact ? ['btn-home', 'btn-hub-more'] : [...RAIL_ALLOW[layout], 'btn-hub-more']);
   const candidates = [...list.children].filter(el => el.classList && el.classList.contains('btn-shell-nav') && el.id && !allow.has(el.id));
   // 左栏下方工具区里精简首页也收起的入口（styles/onboarding.css 同名单）。
   for (const id of UTILITY_HIDE) { const el = doc.getElementById(id); if (el) candidates.push(el); }
-  const root = doc.documentElement;
-  const probing = !!(view && typeof view.getComputedStyle === 'function' && root);
+  return availableEntries(doc, candidates);
+}
+
+// 只绕过导航布局本身的折叠；发行版、可选功能、入口自身的隐藏规则仍然生效。
+function availableEntries(doc, candidates) {
+  const view = doc.defaultView, root = doc.documentElement;
+  const probing = !!(view?.getComputedStyle && root && !root.hasAttribute('data-hub-probe'));
   if (probing) root.setAttribute('data-hub-probe', '');
   try {
-    return candidates.filter(el => !el.hidden && el.style.display !== 'none' && el.getAttribute('aria-hidden') !== 'true'
-      && (!probing || view.getComputedStyle(el).display !== 'none'));
+    return candidates.filter(el => el && el.isConnected !== false && !el.hidden && !el.disabled && el.style.display !== 'none'
+      && el.getAttribute('aria-hidden') !== 'true' && el.getAttribute('aria-disabled') !== 'true'
+      && (!view?.getComputedStyle || view.getComputedStyle(el).display !== 'none'));
   } finally { if (probing) root.removeAttribute('data-hub-probe'); }
 }
 
@@ -52,6 +67,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   if (!doc || !ipcRenderer || typeof ipcRenderer.invoke !== 'function') return null;
   if (distribution.target !== 'company') return null;
   const html = doc.documentElement;
+  let storage;
+  try { storage = win?.localStorage; } catch {}
+  const compact = readCompactRail(storage);
   let layout = 'full', answered = false, popover = null, homeMenu = null, betaNoted = false, collapsedSidebar = false, sidebarTries = 0, sidebarTimer = null,
     userSidebarAt = 0, userExpanded = false;
 
@@ -74,13 +92,97 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       // 只在创建时放一次，之后不挪位置：Beta 分组（renderer/rail-beta-group.js）会把 Beta 入口挪到末尾，两边抢末尾会来回挪。
       list.append(b);
     }
-    const n = hiddenEntries(doc, layout).length;
+    const n = compact.enabled ? 0 : hiddenEntries(doc, layout).length;
     const badge = b.querySelector('.hub-more-n');
     const text = n ? String(n) : '';
     if (badge.textContent !== text) badge.textContent = text;
     const title = n ? `还有 ${n} 个功能，点这里打开` : '更多功能';
     if (b.title !== title) b.title = title;
     return b;
+  }
+  // 固定仅影响这些元素在紧凑模式下能否通过布局过滤。原按钮仍由原模块管理，
+  // 不移动 DOM，不写 display 或 order，保留原本的长按排序、Beta 分组和版本限制。
+  function syncRail() {
+    html.toggleAttribute('data-hub-compact', compact.enabled);
+    if (compact.enabled || isSimple(layout)) ensureMoreButton();
+    for (const entry of doc.querySelectorAll('#scene-rail .rail-navigation > [id], #scene-rail .rail-utilities > .btn-shell-nav[id]')) {
+      entry.toggleAttribute('data-hub-pinned', compact.enabled && compact.pins.has(entry.id));
+    }
+  }
+  function saveRail() {
+    try { storage.setItem(RAIL_KEY, JSON.stringify({ enabled: compact.enabled, pins: [...compact.pins] })); }
+    catch { notice({ text: '这次调整只在当前窗口生效。请检查本机存储空间后重试。', timeoutMs: 5000 }); }
+    syncRail();
+  }
+  function toggleCompact() {
+    closePopover();
+    compact.enabled = !compact.enabled;
+    doc.getElementById('options-compact-rail')?.setAttribute('aria-checked', String(compact.enabled));
+    saveRail();
+  }
+  function installRailSettings() {
+    const menu = doc.getElementById('options-menu');
+    if (!menu) return;
+    const anchor = menu.querySelector('#options-rail-wide, .options-divider');
+    // 设置页与旧的命令入口共用同一个开关。个人资料直接用侧栏原按钮，主题由设置页打开。
+    const toggle = el('button', 'options-item hub-rail-action', '精简侧栏');
+    toggle.type = 'button';
+    toggle.id = 'options-compact-rail';
+    toggle.setAttribute('role', 'menuitemcheckbox');
+    toggle.setAttribute('aria-checked', String(compact.enabled));
+    toggle.title = '单独精简左侧导航，首页不变。在「更多」里固定常用功能。';
+    toggle.addEventListener('click', event => {
+      event.stopPropagation();
+      menu.style.display = 'none';
+      toggleCompact();
+    });
+    menu.insertBefore(toggle, anchor);
+  }
+  function compactMenu(box, entryButton) {
+    box.classList.add('hub-compact-pop');
+    const pin = (target, label) => {
+      const b = el('button', 'hub-rail-pin');
+      b.type = 'button'; b.dataset.pin = target.id;
+      b.setAttribute('role', 'menuitemcheckbox');
+      const paint = () => {
+        const on = compact.pins.has(target.id);
+        b.setAttribute('aria-checked', String(on));
+        b.textContent = on ? '已固定' : '固定';
+        b.title = (on ? '从侧栏移除' : '固定到侧栏') + ' · ' + label;
+        b.setAttribute('aria-label', b.title);
+      };
+      b.addEventListener('click', () => {
+        if (compact.pins.has(target.id)) compact.pins.delete(target.id);
+        else compact.pins.add(target.id);
+        paint(); saveRail();
+      });
+      paint();
+      return b;
+    };
+    const main = [], beta = [];
+    for (const entry of hiddenEntries(doc, layout, { compact: true })) {
+      (BETA_IDS.includes(entry.id) || entry.querySelector(':scope > .rail-beta') ? beta : main).push(entry);
+    }
+    // 定时发送是命令，复用原菜单项的语言和事件，不作为可固定的导航页。
+    const [scheduled] = availableEntries(doc, [doc.getElementById('options-scheduled-prompts')]);
+    if (scheduled) main.push(scheduled);
+    const section = (title, items, group) => {
+      if (!items.length) return;
+      const h = el('div', 'hub-more-title', title);
+      if (group) h.append(pin(group, title));
+      const grid = el('div', 'hub-rail-grid');
+      for (const entry of items) {
+        const row = el('div', 'hub-rail-row'), button = entryButton(entry, entry === scheduled ? entry.textContent : '');
+        row.append(button);
+        if (!group && entry !== scheduled) row.append(pin(entry, button.querySelector('.hub-more-label').textContent));
+        grid.append(row);
+      }
+      box.append(h, grid);
+    };
+    section('更多功能', main);
+    const [rules] = availableEntries(doc, [doc.getElementById('rail-group-rules')]);
+    if (rules) section('规则与资源', availableEntries(doc, [...rules.querySelectorAll('.rail-group-menu .btn-shell-nav')]), rules);
+    section('Beta', beta);
   }
   function ensureSwitchButton() {
     const bar = doc.getElementById('app-toolbar');
@@ -122,27 +224,34 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     tools.prepend(b);
   }
 
-  function closePopover() { popover?.remove(); popover = null; doc.getElementById('btn-hub-more')?.setAttribute('aria-expanded', 'false'); }
+  function closePopover() {
+    if (!popover) return;
+    popover.remove(); popover = null;
+    doc.getElementById('btn-hub-more')?.setAttribute('aria-expanded', 'false');
+    doc.dispatchEvent(new win.Event('hub:rail-group-closed'));
+  }
   function togglePopover() {
     if (popover) return closePopover();
     const button = doc.getElementById('btn-hub-more');
     if (!button) return;
     popover = el('div', 'hub-more-pop'); popover.setAttribute('role', 'menu');
-    popover.append(el('div', 'hub-more-title', '更多功能'));
-    const entries = hiddenEntries(doc, layout);
-    if (!entries.length) popover.append(el('div', 'hub-more-empty', '其他功能都已经在左栏了'));
-    for (const entry of entries) {
+    if (!compact.enabled) popover.append(el('div', 'hub-more-title', '更多功能'));
+    const entries = compact.enabled ? [] : hiddenEntries(doc, layout);
+    function entryButton(entry, caption = '') {
       const item = el('button', 'hub-more-item'); item.type = 'button'; item.setAttribute('role', 'menuitem');
       const icon = entry.querySelector('.btn-icon');
       if (icon) item.append(icon.cloneNode(true));
-      const label = (entry.querySelector('.btn-label')?.textContent || entry.getAttribute('aria-label') || entry.title || '').trim();
+      const label = (caption || entry.querySelector('.btn-label')?.textContent || entry.getAttribute('aria-label') || entry.title || '').trim();
       item.append(el('span', 'hub-more-label', label));
       if (entry.title && entry.title !== label) item.title = entry.title;
-      item.addEventListener('click', () => { closePopover(); entry.click(); });
-      popover.append(item);
+      item.addEventListener('click', () => { closePopover(); if (availableEntries(doc, [entry]).length) entry.click(); });
+      return item;
     }
-    const full = el('button', 'hub-more-full', '切换到完整界面'); full.type = 'button';
-    full.addEventListener('click', () => { closePopover(); void switchTo('full'); });
+    if (compact.enabled) compactMenu(popover, entryButton);
+    else if (!entries.length) popover.append(el('div', 'hub-more-empty', '其他功能都已经在左栏了'));
+    else for (const entry of entries) popover.append(entryButton(entry));
+    const full = el('button', 'hub-more-full', compact.enabled ? '恢复原侧栏' : '切换到完整界面'); full.type = 'button';
+    full.addEventListener('click', () => { closePopover(); if (compact.enabled) toggleCompact(); else void switchTo('full'); });
     popover.append(full);
     doc.body.append(popover);
     const r = button.getBoundingClientRect();
@@ -190,10 +299,10 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   function apply(next) {
     if (normalize(next) !== layout) userExpanded = false;
     layout = normalize(next);
-    injectStyle();
     html.dataset.hubLayout = layout;
     try { win?.localStorage?.setItem(CACHE_KEY, layout); } catch { /* 存不下就每次读主进程 */ }
-    if (isSimple(layout)) { ensureMoreButton(); ensureSwitchButton(); }
+    if (isSimple(layout)) ensureSwitchButton();
+    syncRail();
     if (layout === 'office') ensureOfficeTiles();
     if (answered) ensureHomeStyleButton();
     closePopover(); closeHomeMenu();
@@ -222,12 +331,17 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     apply(state.layout);
   }
 
-  // 先按上次的样式画（不闪一下完整界面），再以主进程的记录为准。
-  try { const cached = win?.localStorage?.getItem(CACHE_KEY); if (LAYOUTS.includes(cached)) apply(cached); } catch { /* 读不到就等主进程 */ }
+  injectStyle();
+  installRailSettings();
+  // 首页缓存和状态可以晚到或缺失，不让侧栏偏好等它们，也不代写首页选择。
+  let cached;
+  try { cached = storage?.getItem(CACHE_KEY); } catch {}
+  if (LAYOUTS.includes(cached)) apply(cached);
+  else syncRail();
   ipcRenderer.on('onboarding:changed', (_event, payload) => { answered = true; apply(payload && payload.layout); });
   doc.addEventListener('click', event => {
-    if (popover && !popover.contains(event.target)) closePopover();
-    if (homeMenu && !homeMenu.contains(event.target)) closeHomeMenu();
+    if (popover && !popover.contains(event.target) && !event.target.closest?.('#btn-hub-more')) closePopover();
+    if (homeMenu && !homeMenu.contains(event.target) && !event.target.closest?.('#hub-home-style')) closeHomeMenu();
     const nav = event.target && event.target.closest ? event.target.closest('#scene-rail .btn-shell-nav') : null;
     if (nav && !betaNoted && (BETA_IDS.includes(nav.id) || nav.querySelector(':scope > .rail-beta'))) { betaNoted = true; void ipcRenderer.invoke('onboarding:beta').catch(() => {}); }
   }, true);
@@ -238,12 +352,17 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   if (typeof win?.MutationObserver === 'function') {
     // 入口增减只看直接子节点；入口自己显示 / 隐藏看子孙的 hidden、style。「更多」按钮自己只改 title 和角标文字，不会触发这两个。
     let queued = false;
-    const recount = () => { if (queued) return; queued = true; setTimeout(() => { queued = false; if (isSimple(layout)) ensureMoreButton(); }, 50); };
+    const recount = () => {
+      if (queued || (!compact.enabled && !isSimple(layout))) return;
+      queued = true;
+      setTimeout(() => { queued = false; syncRail(); }, 50);
+    };
     if (list) {
       new win.MutationObserver(recount).observe(list, { childList: true });
       new win.MutationObserver(recount).observe(list, { attributes: true, subtree: true, attributeFilter: ['hidden', 'style'] });
     }
     if (sessions) new win.MutationObserver(() => syncSidebar()).observe(sessions, { childList: true });
+    new win.MutationObserver(() => { closePopover(); recount(); }).observe(html, { attributes: true, attributeFilter: ['data-of-nav-hidden'] });
     // 「回到主页」（启动时、按 ESC、点主页）会把会话栏强制展开（shell-controller escapeToHome）：精简办公还没有会话时再收回去，
     // 否则重开后会话栏又展开了（审查 P1-3 实测：启动先收起，约 0.2 秒后被启动收尾的「回到主页」展开）。
     // 刚点过展开按钮、按过 Ctrl+B 或在命令面板里切换过的，是用户自己要展开，记下来不再收。
@@ -264,7 +383,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (event.isTrusted && (((event.ctrlKey || event.metaKey) && /^b$/i.test(event.key)) || (event.key === 'Enter' && event.target && event.target.closest && event.target.closest('.hub-cmdk-panel')))) userSidebarAt = Date.now();
   }, true);
   void refresh();
-  return { apply, switchTo, refresh, get layout() { return layout; } };
+  const api = { apply, switchTo, refresh, get layout() { return layout; } };
+  if (win) win.__hubHomeLayout = api;
+  return api;
 }
 
-module.exports = { LAYOUTS, RAIL_ALLOW, OFFICE_TILES, BETA_IDS, UTILITY_HIDE, LAYOUT_LABEL, hiddenEntries, mount };
+module.exports = { LAYOUTS, RAIL_ALLOW, OFFICE_TILES, BETA_IDS, UTILITY_HIDE, LAYOUT_LABEL, hiddenEntries, readCompactRail, availableEntries, mount };

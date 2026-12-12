@@ -24,6 +24,15 @@ test('Doctor 超时会结束本次进程且不会把 close 事件当成功', asy
   await assert.rejects(doctor.call('search', { fixture: 'timeout' }), error => error.code === 'DOCTOR_TIMEOUT' && error.resultMayBePartial !== true);
   assert.equal(doctor.children.size, 0); doctor.close();
 });
+test('调用方中止（统一搜索超时或换了查询）：立刻结束本次进程，不等到 Doctor 自己的超时', async () => {
+  const { doctor } = fixture({ pptDoctorTimeoutMs: 20000 });
+  const controller = new AbortController();
+  const started = Date.now();
+  setTimeout(() => controller.abort(), 300);
+  await assert.rejects(doctor.call('search', { fixture: 'timeout' }, { signal: controller.signal }), error => error.code === 'DOCTOR_CANCELLED');
+  assert.ok(Date.now() - started < 10000, '没有等满 20 秒');
+  assert.equal(doctor.children.size, 0); doctor.close();
+});
 test('单次索引读取进度遇到短暂EPERM时继续等待，不误杀正在更新的进程', async t => {
   if (process.platform !== 'win32') return t.skip('Windows sharing violation');
   const { doctor, dir } = fixture(), original = fs.readFileSync, progress = [];
@@ -99,4 +108,19 @@ test('多索引多组查询同时启动，保留部分失败；全失败和坏�
   const r = await pending; assert.equal(r.successes.length, 3); assert.deepEqual(r.errors, [{ source: 'B', query: 'CSI', message: '读取超时' }]);
   await assert.rejects(parallelQueries(sources, { query: 'SRS' }, async () => { throw new Error('坏库'); }), /坏库/);
   await assert.rejects(parallelQueries(sources, { plan: { queries: [] } }, async () => {}), /queries/);
+});
+test('旧版 Python 检索：调用方中止时结束子进程并立即返回，不等 30 秒', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PptLibrary } = require('../core/company-assistant/ppt-library');
+  let killed = 0;
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.stdin = new EventEmitter();
+  child.stdin.end = () => {};
+  child.kill = () => { killed += 1; setImmediate(() => child.emit('close', null)); };
+  const fakeThis = { env: {}, deps: { pptSpawn: (_cmd, _args, opts) => { assert.equal(opts.windowsHide, true); return child; } } };
+  const controller = new AbortController();
+  const pending = PptLibrary.prototype.process.call(fakeThis, 'python', ['x.py'], { op: 'search' }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, error => error.code === 'CANCELLED');
+  assert.equal(killed, 1);
 });

@@ -36,8 +36,8 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     // ---------- 1. 设置「高级」页：默认（registry 未放开 → 置灰「验收中」） ----------
     // 设置读配置时注入「Claude、CodeAgent 已放开、Claude 已开」的夹具，另截一张可勾状态；先截真实默认。
     await c.eval(`document.getElementById('options-settings').click()`);
-    await until(`!document.getElementById('config-modal').classList.contains('hidden') && !!document.getElementById('cfg-tab-advanced')`, 'settings open');
-    await c.eval(`document.getElementById('cfg-tab-advanced').click()`);
+    await until(`!document.getElementById('config-modal').classList.contains('hidden') && !!document.getElementById('cfg-tab-accounts')`, 'settings open');
+    await c.eval(`document.querySelector('[data-cfg-section="models"]').click();document.getElementById('cfg-tab-accounts').click()`);
     await until(`!!document.getElementById('cfg-structured-primary-field') && document.getElementById('cfg-structured-primary-field').getBoundingClientRect().height>0`, 'advanced tab');
     const adv = await c.eval(`(()=>{const body=document.querySelector('#config-modal .config-modal-body');const f=document.getElementById('cfg-structured-primary-field');
       const boxes=['claude','codeagent','dsh'].map(k=>{const b=document.getElementById('cfg-structured-primary-'+k);return{k,checked:b.checked,disabled:b.disabled,note:b.closest('label').querySelector('.config-structured-note').textContent}});
@@ -55,7 +55,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
       if((ch==='get-hub-config-raw'||ch==='get-hub-config')&&r&&typeof r==='object')return {...r,structuredPrimaryByKind:{claude:true,codeagent:false,dsh:false},structuredPrimaryAvailable:{claude:true,codeagent:true,dsh:false}};return r;};})()`);
     await c.eval(`document.getElementById('options-settings').click()`);
     await until(`!document.getElementById('config-modal').classList.contains('hidden')`, 'settings reopen');
-    await c.eval(`document.getElementById('cfg-tab-advanced').click()`);
+    await c.eval(`document.querySelector('[data-cfg-section="models"]').click();document.getElementById('cfg-tab-accounts').click()`);
     await until(`document.getElementById('cfg-structured-primary-claude').checked===true`, 'fixture applied');
     const adv2 = await c.eval(`(()=>{const body=document.querySelector('#config-modal .config-modal-body');return{scroll:body.scrollHeight-body.clientHeight}})()`);
     assert.ok(adv2.scroll <= 1);

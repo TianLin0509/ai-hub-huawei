@@ -66,7 +66,7 @@ async function main() {
     }
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.__companyApiOpen && !!window.WorkspaceController', 'renderer ready');
-    await click('#btn-options'); await click('#options-settings');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts');
     await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings');
     await click('#company-api-settings-open');
     await until('!!document.querySelector("#company-api-dialog [data-api-mode]")', 'API dialog');

@@ -1,0 +1,183 @@
+'use strict';
+const { GROUPS, ACTIONS } = require('./settings-navigation');
+
+const ICON = {
+  look:'M3 5h18v14H3zM9 5v14',
+  sessions:'M3 6q0-2 2-2h5l2 3h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2zM3 10h18',
+  alerts:'M10 20q2 3 4 0m-9-7V9a7 7 0 0 1 14 0v4l2 4H3l2-4Z',
+  models:'m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10M7.5 4.5l9 5',
+  system:'M2 12h5l3-8 4 16 3-8h5',
+  support:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm-3 6a3 3 0 1 1 5 2q-2 1-2 3m0 3v.1',
+};
+function mount({ document:doc, window:win, view, modal, bar, activate }) {
+  const content = modal.querySelector('.config-modal-content');
+  if (!content) return null;
+  const head = content.querySelector('.config-modal-header');
+  const menu = doc.getElementById('options-menu');
+  const el = (tag, cls, value) => {
+    const node = doc.createElement(tag);
+    node.className = cls;
+    if (tag === 'button') node.type = 'button';
+    if (value) node.textContent = value;
+    return node;
+  };
+  const nav = el('nav','cfg-sections');
+  nav.id = 'cfg-sections';
+  nav.setAttribute('aria-label','设置分类');
+  const title = el('h3','cfg-page-title');
+  const tabs = el('div','cfg-page-head');
+  const timing = el('span','cfg-page-timing');
+  const timingByPage = {
+    general:'更改即时生效', appearance:'界面字体即时生效，卡片正文需保存',
+    display:'定位到最新提问需保存，其余偏好即时生效',
+    files:'修改后点「保存更改」', advanced:'组队偏好需保存',
+    accounts:'模型偏好需保存', server:'修改后点「保存更改」',
+    resources:'更改即时生效', background:'更改即时生效', pet:'更改即时生效',
+  };
+  tabs.append(title, timing, bar);
+  const remembered = new Map();
+  const sections = GROUPS.map((g, i) => {
+    if (i === 0 || i === 4) nav.append(el('span','cfg-section-caption',i === 0 ? '工作偏好' : '应用管理'));
+    const button = el('button','cfg-section');
+    button.dataset.cfgSection = g.id;
+    button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + ICON[g.id] + '"/></svg>';
+    button.append(el('span','',g.label));
+    button.addEventListener('click', () => {
+      const pages = Object.keys(g.pages);
+      const id = remembered.get(g.id);
+      activate(pages.includes(id) && present.has(id) ? id : pages.find(t => present.has(t)));
+    });
+    nav.append(button);
+    return [g,button];
+  });
+  const update = el('button','cfg-quick-update','检查更新');
+  const version = el('span','cfg-version');
+  update.addEventListener('click', () => bound.get('options-check-update').button.click());
+  nav.append(update,version);
+  head.querySelector('h2').textContent = '设置';
+  content.insertBefore(nav, head.nextSibling);
+  view.before(tabs);
+
+  // 不复制控件或存储，保留帐号页、外观选择器和第三方模块的原事件。
+  const bound = new Map();
+  function bindAction(spec) {
+    const { id, tab, title, note, cta } = spec;
+    const row = el('div','cfg-action');
+    row.dataset.settingsPage = tab;
+    const text = el('div','cfg-action-label');
+    const label = el('strong','',title);
+    const hint = el('span','',note);
+    text.append(label,hint);
+    const toggle = cta === 'switch';
+    const button = el('button', toggle ? 'cfg-switch' : 'cfg-jump', toggle ? '' : cta);
+    button.dataset.settingAction = id;
+    button.setAttribute('aria-label',title);
+    if (toggle) button.setAttribute('role','switch');
+    button.addEventListener('click', () => {
+      const target = doc.getElementById(id);
+      if (!target || target.disabled) return;
+      if (!toggle) {
+        doc.getElementById('config-close').click();
+        if (!modal.classList.contains('hidden')) return;
+      }
+      target.click();
+      if (toggle) sync();
+    });
+    row.append(text);
+    if (id === 'options-compact-rail') {
+      const pin = el('button','cfg-jump','管理固定项');
+      pin.id = 'cfg-manage-pins';
+      pin.addEventListener('click', () => {
+        doc.getElementById('config-close').click();
+        if (modal.classList.contains('hidden')) doc.getElementById('btn-hub-more')?.click();
+      });
+      row.append(pin);
+    }
+    row.append(button);
+    view.append(row);
+    bound.set(id,{ row, button, hint, label, spec });
+  }
+  ACTIONS.forEach(bindAction);
+  const layout = el('div','cfg-action cfg-layout');
+  layout.dataset.settingsPage = 'general';
+  const layoutLabel = el('label','cfg-action-label','首页样式');
+  layoutLabel.htmlFor = 'cfg-home-layout';
+  const select = el('select','');
+  select.id = layoutLabel.htmlFor;
+  for (const [id, name] of Object.entries(require('./hub-layout').LAYOUT_LABEL)) {
+    const option = el('option','',name);
+    option.value = id;
+    select.append(option);
+  }
+  layout.append(layoutLabel,select);
+  view.append(layout);
+  select.addEventListener('change', async () => {
+    select.disabled = true;
+    try { await win.__hubHomeLayout.switchTo(select.value); }
+    finally { select.value = win.__hubHomeLayout.layout; select.disabled = false; }
+  });
+
+  // 版本或扩展开关决定目标是否存在，动态注入的菜单命令也要有归属。
+  function sync() {
+    for (const source of menu?.querySelectorAll('.options-item[id]') || []) {
+      if (!bound.has(source.id) && source.id !== 'options-settings' && !source.id.startsWith('options-compact-')) {
+        bindAction({ id:source.id, tab:'components', title:source.textContent.trim(), cta:'打开' });
+      }
+    }
+    if (layout.hidden === !!win.__hubHomeLayout) layout.hidden = !win.__hubHomeLayout;
+    if (!layout.hidden && !select.disabled) select.value = win.__hubHomeLayout.layout;
+    for (const [id,{row,button,hint,spec}] of bound) {
+      const source = doc.getElementById(id);
+      const available = source && !source.hidden && (id === 'btn-theme' || win.getComputedStyle(source).display !== 'none');
+      if (row.hidden === !!available) row.hidden = !available;
+      if (!available) continue;
+      button.disabled = !!source.disabled;
+      if (spec.cta === 'switch') {
+        const state = source.getAttribute('aria-checked') === 'true';
+        button.setAttribute('aria-checked',String(state));
+        const pin = row.querySelector('#cfg-manage-pins');
+        if (pin) pin.hidden = !state;
+      }
+      if (id === 'options-check-update') {
+        update.disabled = button.disabled;
+        const status = source.querySelector('.au-menu-status');
+        const label = source.querySelector('.au-menu-label')?.textContent || '';
+        version.textContent = source.dataset.currentVersion ? 'v' + source.dataset.currentVersion : '';
+        hint.textContent = /\d+\.\d+\.\d+/.test(label) ? label.replace(/^⬆️\s*/, '')
+          : status && !status.hidden && status.textContent ? status.textContent : spec.note;
+        update.classList.toggle('has-news',source.classList.contains('update-has-unread'));
+      }
+    }
+    update.hidden = bound.get('options-check-update').row.hidden;
+  }
+  let present = new Set();
+  let current = '';
+  function render(active, availableTabs) {
+    present = availableTabs;
+    const family = GROUPS.find(g => g.pages[active]);
+    if (!family) return;
+    remembered.set(family.id, active);
+    for (const [g,b] of sections) {
+      b.hidden = !Object.keys(g.pages).some(t => present.has(t));
+      b.setAttribute('aria-pressed',String(g === family));
+    }
+    if (current !== active) {
+      current = active;
+      title.textContent = family.label;
+      timing.textContent = timingByPage[active] || '';
+      view.scrollTop = 0;
+    }
+    if (view.dataset.settingsPage !== active) view.dataset.settingsPage = active;
+    if (active === 'agents' || active === 'ppt') {
+      const wanted = active === 'ppt' ? 'ppt' : 'common';
+      const toggle = view.querySelector('#cfg-feature-agents [data-fa-group="' + wanted + '"]');
+      if (toggle?.getAttribute('aria-selected') === 'false') toggle.click();
+    }
+  }
+  function place() {
+    const search = view.querySelector(':scope > .hub-feature-search');
+    if (search) head.insertBefore(search,head.querySelector('#config-close'));
+  }
+  return { sync, render, place };
+}
+module.exports = { mount };

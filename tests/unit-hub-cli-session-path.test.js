@@ -53,7 +53,9 @@ test('bin 目录：Windows 上写无扩展名 sh 和 hub.cmd，不写 .ps1；其
   shim.writeCommandBin(path.join(d, 'l'), 'hub', { ...opts, platform: 'linux' });
   assert.deepEqual(fs.readdirSync(path.join(d, 'w')).sort(), ['hub', 'hub.cmd']);
   assert.deepEqual(fs.readdirSync(path.join(d, 'l')), ['hub']);
-  assert.match(fs.readFileSync(path.join(d, 'w', 'hub'), 'utf8'), /^#!\/bin\/sh\n.*"\$@"\n$/s);
+  // Windows 的 Git Bash 入口首行是「:」不是 shebang（C24：避免 MSYS exec 断开认领用的父进程链），Linux 照旧。
+  assert.match(fs.readFileSync(path.join(d, 'w', 'hub'), 'utf8'), /^:\nexec .*"\$@"\n$/s);
+  assert.match(fs.readFileSync(path.join(d, 'l', 'hub'), 'utf8'), /^#!\/bin\/sh\n.*"\$@"\n$/s);
   assert.match(fs.readFileSync(path.join(d, 'w', 'hub.cmd'), 'utf8'), /HUB_CMD_RAW=!CMDCMDLINE!/);
   fs.rmSync(d, { recursive: true, force: true });
 });

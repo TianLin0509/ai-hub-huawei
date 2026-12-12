@@ -195,7 +195,7 @@ async function main() {
     }
 
     // 4. Settings shows the proxy running.
-    await click('#btn-options'); await click('#options-settings');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts');
     await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings');
     await click('#company-api-settings-open');
     await until('document.querySelector("#company-api-dialog [data-proxy-state]")?.dataset.proxyState === "running"', 'proxy running shown', 30000);

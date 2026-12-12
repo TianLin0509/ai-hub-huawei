@@ -102,14 +102,14 @@ async function run(out, lang = 'zh') {
       await hover('#btn-home'); const second = await tipText();
       check(whenLines(first) === 1 && whenLines(second) === 1 && first === second, '英文界面悬停「主页」两次只有一行什么时候用', [first, second]);
       check(await holdTip(), '截图：英文界面第二次悬停'); await shot('09-en-hover-home-twice', 0); await dropTip();
-      await click('#btn-options'); await sleep(300);
-      await hover('#options-feedback'); const m1 = await tipText();
-      await hover('#options-feedback'); const m2 = await tipText();
+      await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
+      await hover('[data-setting-action="options-feedback"]'); const m1 = await tipText();
+      await hover('[data-setting-action="options-feedback"]'); const m2 = await tipText();
       check(whenLines(m1) === 1 && whenLines(m2) === 1, '英文界面悬停设置菜单两次只有一行', [m1, m2]);
       check(await holdTip(), '截图：英文界面设置菜单悬停'); await shot('10-en-hover-menu-twice', 0); await dropTip();
       check(!/[一-鿿]/.test(m2), '英文界面设置菜单悬停卡没有中文', m2);
       // 英文界面的功能大全：每项的功能名、所在位置、「什么时候用」都是英文（下一版补词条）
-      await click('#options-feature-guide');
+      await click('[data-setting-action="options-feature-guide"]');
       await wait(guideOpen, 'guide open en');
       const enRows = [];
       const enTabs = await c.eval(`document.querySelectorAll('.feature-guide-dialog .fg-tab').length`);
@@ -153,16 +153,16 @@ async function run(out, lang = 'zh') {
     check((tip.match(/什么时候用/g) || []).length === 1, '反复悬停不叠加', tip);
 
     // 2) 设置菜单：功能大全入口在、悬停一键反馈有什么时候用
-    await click('#btn-options'); await sleep(300);
-    check(await c.eval(`!!document.querySelector('#options-menu #options-feature-guide')`), '设置菜单里有「📚 功能大全」');
-    await hover('#options-feedback'); tip = await tipText();
+    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help');
+    check(await c.eval(`!!document.querySelector('[data-setting-action="options-feature-guide"]')`), '设置菜单里有「📚 功能大全」');
+    await hover('[data-setting-action="options-feedback"]'); tip = await tipText();
     check(/什么时候用/.test(tip) && /报错或有建议/.test(tip), '悬停设置菜单「一键反馈」显示什么时候用', tip);
-    const menuBox = await c.eval(`(()=>{const r=document.getElementById('options-menu').getBoundingClientRect();return {l:Math.round(r.left),r:Math.round(r.right),t:Math.round(r.top),b:Math.round(r.bottom)}})()`);
-    check(lastTip.x >= menuBox.r - 2 || lastTip.x + lastTip.w <= menuBox.l + 2, '设置菜单的悬停卡放在菜单旁边，不压住下面的菜单项', { tip: lastTip, menu: menuBox });
+    const menuBox = await c.eval(`(()=>{const r=document.querySelector('[data-setting-action="options-feedback"]').getBoundingClientRect();return {l:Math.round(r.left),r:Math.round(r.right),t:Math.round(r.top),b:Math.round(r.bottom)}})()`);
+    check(lastTip.x >= menuBox.r - 2 || lastTip.x + lastTip.w <= menuBox.l + 2 || lastTip.y >= menuBox.b - 2 || lastTip.y + lastTip.h <= menuBox.t + 2, '反馈提示卡不盖住操作按钮', { tip: lastTip, menu: menuBox });
     check(await holdTip(), '截图：一键反馈悬停卡'); await shot('02-hover-menu-feedback', 0); await dropTip();
 
     // 3) 打开功能大全：六个场景页签，逐个看一屏放得下
-    await click('#options-feature-guide');
+    await click('[data-setting-action="options-feature-guide"]');
     await wait(guideOpen, 'guide open');
     const tabs = await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-tab')].map(t=>t.dataset.fgScene)`);
     check(tabs.length === 6, '功能大全有六个场景页签', tabs);
@@ -189,7 +189,7 @@ async function run(out, lang = 'zh') {
     if (hasCommunity) {
       await click('#btn-community');
       await wait(`(()=>{const p=document.getElementById('community-page');return p&&!p.hidden})()`, 'community open', 8000);
-      await click('#btn-options'); await sleep(200); await click('#options-feature-guide'); await wait(guideOpen, 'guide open 2');
+      await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 2');
       const cIdx = tabs.indexOf('社区、个人与 Beta');
       await click(`.feature-guide-dialog .fg-tab:nth-child(${cIdx + 1})`); await sleep(200);
       const comIdx = await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-item')].findIndex(li=>li.querySelector('.fg-name').firstChild.textContent==='社区 Beta')`);
@@ -198,7 +198,7 @@ async function run(out, lang = 'zh') {
       await shot('11-try-community-stays');
       await click('#btn-home'); await sleep(500);
     } else check(true, '这个版本没有社区入口，跳过');
-    await click('#btn-options'); await sleep(200); await click('#options-feature-guide'); await wait(guideOpen, 'guide open 3');
+    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide open 3');
 
     // 4) 「去试试」：开始用 AI → 规则，弹窗关闭并进入规则页
     await click('.feature-guide-dialog .fg-tab:nth-child(1)'); await sleep(200);
@@ -210,7 +210,7 @@ async function run(out, lang = 'zh') {
     await shot('06-try-rules');
 
     // 5) 「去试试」：设置与外观 → 低开销模式，打开设置弹窗并高亮那一段
-    await click('#btn-options'); await sleep(200); await click('#options-feature-guide'); await wait(guideOpen, 'guide reopen');
+    await click('#btn-options'); await wait('document.getElementById("cfg-sections")?.offsetWidth', 'settings'); await require('./helpers/settings-navigator').visitSetting(click, 'support', 'help'); await click('[data-setting-action="options-feature-guide"]'); await wait(guideOpen, 'guide reopen');
     const setIdx = tabs.indexOf('设置与外观');
     await click(`.feature-guide-dialog .fg-tab:nth-child(${setIdx + 1})`); await sleep(200);
     const lowIdx = await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-item')].findIndex(li=>/低开销模式/.test(li.querySelector('.fg-name').textContent))`);

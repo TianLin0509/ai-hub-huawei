@@ -8,6 +8,17 @@ const DEFAULT_MAX_ROUNDS = 6;
 const MAX_TASKS_PER_ROUND = 8;
 const HEADER_RE = /^\s*[【\[]\s*派工\s*[·・:：\-\s]?\s*(依次|顺序|串行|同时|并行)?\s*[】\]]\s*$/;
 const TASK_RE = /^\s*[-*]?\s*@([A-Za-z0-9_.\-一-鿿]+)\s*[:：]?\s*(.*)$/;
+// 不带【】的派工标题（#2263）：整行只有「派工 / 分工」，可带「如下」、一对括号说明或「·同时」这类模式词、冒号，
+// 例如「派工（同时开工，三线独立）」「派工·同时」。只有紧接着下一条非空行是「@成员：任务」、成员对得上时才算派工块。
+const BARE_HEADER_RE = /^(?:派工|分工)\s*(?:如下)?\s*(?:[（(]([^（）()]{0,40})[）)]|[·・\-—:：]\s*(依次|顺序|串行|同时|并行))?\s*(?:如下)?\s*[:：]?$/;
+// 裸标题下的首条任务行：@成员 后必须带冒号且正文非空（复审 P1-1）；老格式【派工】仍用宽松的 TASK_RE。
+const BARE_TASK_RE = /^\s*[-*]?\s*@([A-Za-z0-9_.\-一-鿿]+)\s*[:：]\s*(\S.*)$/;
+// 首条正文是汇报、进度或提问，不是派活：负责人验收汇总时写「分工如下：@m2：已完成…」不当新一轮派工。
+const BARE_REPORT_RE = /^(?:已(?:经)?(?:交回|完成|做完|验收|结束|确认|核查|排查|提交|修好)|没(?:有)?(?:完成|做完|交回)|还在跑|正在跑|还没)|[？?]\s*$/;
+// 模式词前面带否定（不 / 非 / 别，可隔一个「要 / 用 / 必」）的不算：「不同时开工」不是同时。
+const NOT_BEFORE = '(?<![不非莫勿别没](?:要|用|必)?)';
+const SEQ_WORD_RE = new RegExp(NOT_BEFORE + '(?:依次|顺序|串行)');
+const PAR_WORD_RE = new RegExp(NOT_BEFORE + '(?:同时|并行)');
 
 // 小队与已有的编排类工作流互斥：同一个群只能有一种「谁来派工」的规则。
 function conflict(meeting) {
@@ -30,23 +41,50 @@ function normalizeConfig(raw) {
   };
 }
 
+// 裸标题下一条非空行是不是真派工行（代码块、引用不算）：「@成员：正文」、成员对得上、正文不是汇报或提问（复审 P1-1/P1-2）。
+function nextLineIsTask(lines, i, resolve) {
+  if (typeof resolve !== 'function') return false;
+  for (let j = i + 1; j < lines.length; j += 1) {
+    if (!lines[j].trim()) continue;
+    if (/^\s*(```|~~~|>)/.test(lines[j])) return false;
+    const m = BARE_TASK_RE.exec(lines[j]);
+    if (!m || BARE_REPORT_RE.test(m[2].trim())) return false;
+    return !!resolve(m[1].replace(/[._-]+$/, ''));
+  }
+  return false;
+}
+
 /**
- * 从负责人的回答里取最后一个派工块。
+ * 从负责人的回答里取最后一个派工块；正式【派工】优先，全文没有正式块才回落到最后一个裸标题块（#2263）。
  * resolve(token) → { memberId, label } | null：把 @ 后面的名字认成成员（由调用方按群成员给）。
+ * opts.allowBare === false 时只认正式块（调用方先在几份正文里都找正式块，再回落裸标题）。
  * 返回 { mode: 'sequential'|'parallel', tasks: [{ memberId, label, task }], skipped: [token] } 或 null（没有派工块）。
  */
-function parseDispatch(text, resolve) {
+function parseDispatch(text, resolve, { allowBare = true } = {}) {
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   let start = -1;
   let modeWord = '';
+  let bareStart = -1;
+  let bareMode = '';
   // 代码块和引用里的派工块是举例说明，不算数（Codex 审查 2026-11-20：示例会被当真派工）。
   let fenced = false;
   for (let i = 0; i < lines.length; i += 1) {
     if (/^\s*(```|~~~)/.test(lines[i])) { fenced = !fenced; continue; }
     if (fenced || /^\s*>/.test(lines[i])) continue;
-    const match = HEADER_RE.exec(lines[i].replace(/^[#*\s]+|[*\s]+$/g, ''));
-    if (match) { start = i; modeWord = match[1] || ''; }
+    // 「**派工**：」冒号写在星号外：先剥两端的 # 与 *，再把「**：」收成「：」。
+    const head = lines[i].replace(/^[#*\s]+|[*\s]+$/g, '').replace(/\*+\s*([:：])$/, '$1');
+    const match = HEADER_RE.exec(head);
+    if (match) { start = i; modeWord = match[1] || ''; continue; }
+    if (!allowBare) continue;
+    const bare = BARE_HEADER_RE.exec(head);
+    if (bare && nextLineIsTask(lines, i, resolve)) {
+      bareStart = i;
+      // 模式说明：写了依次 / 顺序 / 串行按依次，写了同时 / 并行按同时（带否定的不算），没写按依次（与【派工】一致）。
+      const note = bare[1] || bare[2] || '';
+      bareMode = SEQ_WORD_RE.test(note) ? '依次' : PAR_WORD_RE.test(note) ? '同时' : '';
+    }
   }
+  if (start < 0 && bareStart >= 0) { start = bareStart; modeWord = bareMode; }
   if (start < 0) return null;
   const mode = /同时|并行/.test(modeWord) ? 'parallel' : 'sequential';
   const raw = [];

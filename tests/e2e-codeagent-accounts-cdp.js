@@ -84,7 +84,7 @@ async function run() {
     ok('公司左栏账号可见且直接打开新页', await cdp.eval("getComputedStyle(document.getElementById('btn-rail-accounts')).display!=='none' && !document.getElementById('btn-rail-accounts').closest('.rail-group-menu') && document.getElementById('account-page').hidden"));
     ok('空池呈现添加与导入入口', (await text()).includes('号池里还没有账号'));
     await shot('20261103-accounts-empty-1440-m1');
-    await click('#btn-options'); await click('#options-settings');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'accounts');
     await wait(() => cdp.eval("!document.getElementById('config-modal').classList.contains('hidden')"), 'settings modal open');
     await click('#btn-config-accounts');
     await wait(() => cdp.eval("document.getElementById('config-modal').classList.contains('hidden')&&!document.getElementById('codeagent-accounts-page').hidden"), 'settings closes before accounts');

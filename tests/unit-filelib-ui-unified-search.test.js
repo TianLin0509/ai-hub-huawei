@@ -1,0 +1,285 @@
+'use strict';
+// 用假 DOM（tests/helpers/filelib-fake-dom.js）+ 按契约的假 IPC（tests/helpers/filelib-mock-ipc.js），不起 Electron。
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const ROOT = path.join(__dirname, '..');
+const { createUnifiedSearch } = require(path.join(ROOT, 'renderer', 'unified-search.js'));
+const { createMockIpc } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-mock-ipc.js'));
+const { createFakeDocument } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-fake-dom.js'));
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms = 2000) { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > ms) throw new Error('等待超时'); await sleep(10); } }
+
+function setup({ ipc = createMockIpc(), palette } = {}) {
+  const { document, window, byId } = createFakeDocument();
+  const ran = [], messages = [], dedicated = [];
+  const paletteItems = palette || (q => ({
+    features: [{ label: '考勤', sub: '页面', title: '左栏 → 考勤', run: () => ran.push('feature:考勤') }].filter(x => !q || x.label.includes(q) || q === 'SRS 对齐'),
+    actions: [{ label: '新建会话', sub: '常用命令', run: () => ran.push('action:new') }].filter(x => !q),
+    sessions: [{ label: 'SRS 对齐线（打开中）', sub: 'claude', run: () => ran.push('live:srs') }].filter(x => !q || /SRS/.test(q)),
+    files: [],
+  }));
+  const api = createUnifiedSearch({
+    document, window, ipcRenderer: ipc, paletteItems, showMessage: m => messages.push(m),
+    openSessionSearch: q => dedicated.push(['sessions', q]), openFileLibrary: q => dedicated.push(['files', q]),
+    openSessionHit: async payload => ran.push('session:' + (payload && payload.sessionKey)),
+  });
+  const input = byId('unisearch-input') || byId('unisearch-bar').querySelector('input');
+  const page = () => byId('unisearch-page');
+  const done = () => { api.close(); if (ipc.dispose) ipc.dispose(); };
+  return { api, ipc, document, window, input, byId, page, ran, messages, dedicated, done };
+}
+
+test('顶栏挂上了输入框，Ctrl+K 占位提示在；没输入时列出常用操作和打开中的会话（原命令面板条目不丢）', async () => {
+  const h = setup();
+  try {
+    assert.ok(h.byId('unisearch-bar'), '顶栏搜索框挂到 #app-toolbar');
+    assert.match(h.byId('unisearch-bar').innerHTML, /Ctrl K/);
+    h.api.open('');
+    await until(() => h.api.state().dropdown.groups.length > 0);
+    const groups = h.api.state().dropdown.groups;
+    assert.equal(groups[0].source, 'feature');
+    assert.ok(groups[0].items.some(x => x.title === '新建会话'), '常用命令在功能组里');
+    assert.equal(groups[1].source, 'sessions');
+    assert.match(h.byId('unisearch-drop').innerHTML, /常用操作/);
+  } finally { h.done(); }
+});
+
+test('分组合并：功能组只用本地 feature-search 的结果，服务端给的 feature 组被忽略；顺序按契约来源顺序；打开中的会话排在会话组最前', async () => {
+  const base = createMockIpc();
+  const seen = [];
+  const ipc = { ...base, invoke: async (ch, p) => {
+    seen.push({ channel: ch, payload: p });
+    if (ch === 'unisearch:query') {
+      return { ok: true, requestId: p.requestId, groups: [
+        { source: 'memos', status: 'done', total: 1, elapsedMs: 3, items: [{ id: 'm', title: 'SRS 备忘', snippet: '', highlights: [], ts: 0, meta: '', action: { type: 'open-memo', payload: {} } }] },
+        { source: 'feature', status: 'done', total: 9, items: [{ id: 'evil', title: '服务端假功能', snippet: '', highlights: [] }] },
+        { source: 'sessions', status: 'done', total: 1, elapsedMs: 3, items: [{ id: 's', title: 'SRS 信道估计', snippet: 'SRS', highlights: [[0, 3]], ts: Date.now(), meta: '', action: { type: 'open-session', payload: { sessionKey: 'hub:x' } } }] },
+        { source: 'files', status: 'done', total: 0, items: [] },
+      ] };
+    }
+    return base.invoke(ch, p);
+  } };
+  const h = setup({ ipc });
+  try {
+    h.api.open('SRS 对齐');
+    await until(() => h.api.state().dropdown.groups.some(g => g.source === 'memos'));
+    const groups = h.api.state().dropdown.groups;
+    assert.deepEqual(groups.map(g => g.source), ['feature', 'sessions', 'files', 'memos']);
+    const feature = groups[0];
+    assert.deepEqual(feature.items.map(x => x.title), ['考勤'], '功能组 = 本地 paletteItems 的 features + actions');
+    assert.ok(!feature.items.some(x => x.title === '服务端假功能'));
+    const sessions = groups[1];
+    assert.equal(sessions.items[0].title, 'SRS 对齐线（打开中）', '打开中的会话排最前');
+    assert.equal(sessions.items[1].title, 'SRS 信道估计');
+    assert.equal(sessions.total, 2);
+    assert.equal(seen.find(c => c.channel === 'unisearch:query').payload.scope, 'quick');
+  } finally { h.done(); }
+});
+
+test('键盘：↓ 选中、↑ 回到输入框、回车打开选中项（功能项在本地执行）、Esc 收起', async () => {
+  const h = setup();
+  try {
+    h.api.open('SRS 对齐');
+    await until(() => h.api.state().dropdown.groups.some(g => g.source === 'files' && g.items.length));
+    assert.equal(h.api.isDropOpen(), true);
+    assert.equal(h.api.state().dropdown.sel, -1);
+    const down = h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(down.defaultPrevented, true);
+    assert.equal(h.api.state().dropdown.sel, 0);
+    h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, 1);
+    h.input.fire('keydown', { key: 'ArrowUp' });
+    h.input.fire('keydown', { key: 'ArrowUp' });
+    assert.equal(h.api.state().dropdown.sel, -1, '↑ 到顶回到输入框');
+    h.input.fire('keydown', { key: 'ArrowUp' });
+    assert.ok(h.api.state().dropdown.sel > 0, '在输入框按 ↑ 跳到最后一条');
+    // 回到第一条（功能组「考勤」）回车：本地 run，不进结果页
+    h.input.fire('keydown', { key: 'ArrowDown' });
+    assert.equal(h.api.state().dropdown.sel, -1);
+    h.input.fire('keydown', { key: 'ArrowDown' });
+    h.input.fire('keydown', { key: 'Enter' });
+    await sleep(10);
+    assert.deepEqual(h.ran, ['feature:考勤']);
+    assert.equal(h.api.isDropOpen(), false);
+    assert.equal(h.api.isPageOpen(), false);
+    // Esc
+    h.api.open('SRS 对齐');
+    assert.equal(h.api.isDropOpen(), true);
+    const esc = h.input.fire('keydown', { key: 'Escape' });
+    assert.equal(esc.defaultPrevented, true);
+    assert.equal(h.api.isDropOpen(), false);
+  } finally { h.done(); }
+});
+
+test('没选中时回车进结果页（scope=full），「查看全部」同样', async () => {
+  const h = setup();
+  try {
+    h.api.open('SRS 对齐');
+    await until(() => h.api.state().dropdown.groups.length > 1);
+    h.input.fire('keydown', { key: 'Enter' });
+    assert.equal(h.api.isPageOpen(), true);
+    assert.equal(h.api.isDropOpen(), false);
+    await until(() => h.ipc.calls.some(c => c.channel === 'unisearch:query' && c.payload.scope === 'full'));
+    assert.match(h.byId('unisearch-drop').innerHTML, /查看全部/);
+  } finally { h.done(); }
+});
+
+test('结果页：慢源逐组到达；进行中显示「搜索中·已用 X 秒」，失败写原因并给「去专用搜索」，超时也落终态', async () => {
+  const ipc = createMockIpc({ scenario: 'slow', delays: { meetings: 20, ppt: 30 } });
+  const h = setup({ ipc });
+  try {
+    h.api.openResults('SRS 对齐');
+    const page = h.page();
+    const strip = page.slot('strip'), list = page.slot('list'), stat = page.slot('stat'), sources = page.slot('sources');
+    // 刚发出时：会话、文件、备忘、会议、PPT、邮件都在搜
+    assert.match(stat.innerHTML, /搜索中·已用 0 秒/);
+    await until(() => { const g = new Map(h.api.state().results.groups.map(x => [x.source, x])); return g.get('ppt').status === 'error' && g.get('meetings').status === 'done'; });
+    const g = new Map(h.api.state().results.groups.map(x => [x.source, x]));
+    assert.equal(g.get('feature').status, 'done');
+    assert.equal(g.get('sessions').status, 'done');
+    assert.equal(g.get('meetings').items.length, 2);
+    assert.equal(g.get('outlook').status, 'pending', '邮件还在搜');
+    assert.match(strip.innerHTML, /<b>邮件<\/b><span data-us-elapsed>搜索中·已用 \d+ 秒/);
+    assert.match(strip.innerHTML, /<b>PPT 页<\/b>没搜成：PPT Doctor 没有响应[^<]*<button[^>]*data-us="dedicated" data-src="ppt">去专用搜索/);
+    assert.match(sources.innerHTML, /data-s="ppt"[\s\S]*?us-bad/, '来源栏 PPT 标红');
+    assert.match(sources.innerHTML, /data-s="outlook"[\s\S]*?fl-spin/, '来源栏邮件转圈');
+    assert.match(list.innerHTML, /us-row/, '已到达的结果先列出来，不等慢源');
+    // 后端推一组超时
+    ipc.emit('unisearch:group', { requestId: h.api.state().results.requestId, group: { source: 'outlook', status: 'timeout', reason: 'Outlook 25 秒没回', elapsedMs: 25000, total: 0, items: [] } });
+    assert.equal(h.api.state().results.groups.find(x => x.source === 'outlook').status, 'timeout');
+    assert.match(strip.innerHTML, /超时：Outlook 25 秒没回.*去专用搜索/);
+    assert.doesNotMatch(stat.innerHTML, /搜索中/, '全部落终态后不再显示「搜索中」');
+    // 别的请求的推送不串台
+    ipc.emit('unisearch:group', { requestId: 'other', group: { source: 'outlook', status: 'done', total: 1, items: [{ id: 'x', title: '串台' }] } });
+    assert.equal(h.api.state().results.groups.find(x => x.source === 'outlook').status, 'timeout');
+  } finally { h.done(); }
+});
+
+test('结果页：新的搜索取消上一次还在跑的慢源（unisearch:cancel）', async () => {
+  const ipc = createMockIpc({ scenario: 'slow', delays: { meetings: 5000, ppt: 5000 } });
+  const h = setup({ ipc });
+  try {
+    h.api.openResults('SRS');
+    await until(() => ipc.calls.some(c => c.payload && c.payload.scope === 'full'));
+    const first = h.api.state().results.requestId;
+    await sleep(20);
+    h.api.openResults('对齐');
+    await until(() => ipc.calls.some(c => c.channel === 'unisearch:cancel'));
+    assert.equal(ipc.calls.find(c => c.channel === 'unisearch:cancel').payload.requestId, first);
+  } finally { h.done(); }
+});
+
+test('结果页空结果：说明搜了几类来源，给专用搜索入口', async () => {
+  const ipc = createMockIpc({ delays: { meetings: 5, ppt: 5, outlook: 10 } });
+  const h = setup({ ipc, palette: () => ({ features: [], actions: [], sessions: [], files: [] }) });
+  try {
+    h.api.openResults('PUCCH 格式4 跳频');
+    await until(() => h.api.state().results.groups.every(g => g.status !== 'pending'));
+    const list = h.page().slot('list').innerHTML;
+    assert.match(list, /没找到“PUCCH 格式4 跳频”/);
+    assert.match(list, /已搜完 7 类来源/);
+    assert.match(list, /data-src="outlook"/);
+    assert.match(list, /data-us="requery" data-q="PUCCH"/, '多词给「换个说法」');
+  } finally { h.done(); }
+});
+
+test('后端通道不存在（No handler registered）：下拉不崩，功能组照常，会话退回打开中的会话，并说明原因', async () => {
+  const ipc = createMockIpc({ scenario: 'missing' });
+  const h = setup({ ipc });
+  try {
+    h.api.open('SRS 对齐');
+    await until(() => h.api.state().dropdown.service);
+    const st = h.api.state().dropdown;
+    assert.equal(st.service.missing, true);
+    assert.deepEqual(st.groups.map(g => g.source), ['feature', 'sessions', 'files']);
+    assert.equal(st.groups[1].items[0].title, 'SRS 对齐线（打开中）');
+    assert.match(h.byId('unisearch-drop').innerHTML, /搜索服务还没就绪/);
+    // 结果页同样不崩：本地组照常，其余组落成「没搜成」，不留「搜索中」
+    h.api.openResults('SRS 对齐');
+    await until(() => h.api.state().results.groups.every(g => g.status !== 'pending'));
+    const g = new Map(h.api.state().results.groups.map(x => [x.source, x]));
+    assert.equal(g.get('feature').status, 'done');
+    assert.equal(g.get('outlook').status, 'error');
+    assert.equal(g.get('outlook').reason, '搜索服务还没就绪');
+    assert.match(h.page().slot('strip').innerHTML, /搜索服务<\/b>还没就绪/);
+  } finally { h.done(); }
+});
+
+test('ipcRenderer 没有 on（不支持推送）也能创建，不抛异常', () => {
+  const { document, window } = createFakeDocument();
+  const ipc = { invoke: async () => { throw new Error("No handler registered for 'unisearch:query'"); } };
+  const api = createUnifiedSearch({ document, window, ipcRenderer: ipc });
+  assert.equal(typeof api.toggle, 'function');
+  api.close();
+});
+
+// P1-3（2026-12-12 审查修复）：功能项 / 打开中的会话在底层切换，执行前要收起结果页和文件库；打开结果页时收起所有已挂的全屏页。
+const QUICK_LIMIT_TEST = { feature: 3, sessions: 3, files: 3, memos: 2 };
+function flatIndexOf(groups, q, pred) {
+  let i = 0;
+  for (const g of groups) {
+    const shown = g.items.slice(0, q ? QUICK_LIMIT_TEST[g.source] || 3 : 4);
+    for (const hit of shown) { if (pred(hit)) return i; i += 1; }
+  }
+  return -1;
+}
+async function pickInDrop(h, q, pred) {
+  h.api.open(q);
+  await until(() => flatIndexOf(h.api.state().dropdown.groups, q, pred) >= 0 && h.api.state().dropdown.groups.some(g => g.source === 'files' && g.items.length));
+  const idx = flatIndexOf(h.api.state().dropdown.groups, q, pred);
+  for (let k = 0; k <= idx; k += 1) h.input.fire('keydown', { key: 'ArrowDown' });
+  assert.equal(h.api.state().dropdown.sel, idx);
+  h.input.fire('keydown', { key: 'Enter' });
+  await sleep(10);
+}
+
+for (const [label, pred, expectRan] of [
+  ['打开中的会话', hit => hit.title === 'SRS 对齐线（打开中）', 'live:srs'],
+  ['功能项', hit => hit.title === '考勤', 'feature:考勤'],
+]) {
+  test(`选中「${label}」：先收起结果页和文件库，再在底层切换`, async () => {
+    const h = setup();
+    let fileLibraryHidden = 0;
+    h.window.__fileLibraryHide = () => { fileLibraryHidden += 1; };
+    try {
+      h.api.openResults('SRS 对齐');
+      assert.equal(h.api.isPageOpen(), true);
+      fileLibraryHidden = 0;
+      await pickInDrop(h, 'SRS 对齐', pred);
+      assert.deepEqual(h.ran, [expectRan]);
+      assert.equal(h.api.isPageOpen(), false, '结果页已收起');
+      assert.ok(fileLibraryHidden >= 1, '文件库也收起');
+    } finally { h.done(); }
+  });
+}
+
+test('打开结果页：所有挂在 window.__*Hide 上的全屏页都收起（含审查列出的 11 个），不收自己', async () => {
+  const h = setup();
+  const names = ['__profileHide', '__communityHide', '__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__skillPlazaHide', '__cloudHide',
+    '__welinkBlackboardHide', '__webSessionHide', '__webRoundtableHide', '__companyRoomsHide', '__fileLibraryHide', '__someFuturePageHide'];
+  const hidden = [];
+  for (const n of names) h.window[n] = () => hidden.push(n);
+  h.window.__brokenHide = () => { throw new Error('那一页自己坏了'); };
+  try {
+    h.api.openResults('SRS');
+    assert.equal(h.api.isPageOpen(), true, '别的页收起出错也不挡结果页');
+    assert.deepEqual(hidden.sort(), [...names].sort());
+  } finally { h.done(); }
+});
+
+test('P2-2：点备忘直达个人助理的备忘并选中那条，不再跳到公司助理', async () => {
+  const h = setup();
+  const shown = [];
+  h.window.__assistantShowMemos = id => shown.push(id);
+  let flHidden = 0;
+  h.window.__fileLibraryHide = () => { flHidden += 1; };
+  try {
+    await h.api.openDedicated('memos', '季度报告', { id: 'm1' });
+    assert.deepEqual(shown, ['m1']);
+    assert.ok(flHidden >= 1, '从文件库里点进来也收起文件库');
+    const src = require('node:fs').readFileSync(path.join(ROOT, 'renderer', 'unified-search.js'), 'utf8');
+    assert.match(src, /memos: 'btn-assistant'/, '没有直达入口时退回左栏「助理」');
+  } finally { h.done(); }
+});

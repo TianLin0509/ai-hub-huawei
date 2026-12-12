@@ -143,7 +143,7 @@ function verify(report) {
           if (!created?.id) throw Error('session not created: ' + JSON.stringify(created));
           await c.eval(`selectSession(${JSON.stringify(created.id)})`); await sleep(2500);
         }
-        else if (btn === 'options-settings') { await c.eval(`document.getElementById('btn-options').click()`); await sleep(300); await c.eval(`document.getElementById('options-settings').click()`); }
+        else if (btn === 'options-settings') { await c.eval(`document.getElementById('btn-options').click()`); await sleep(300); }
         else {
           const ok = await c.eval(`(() => { const b = document.getElementById(${JSON.stringify(btn)}); if (!b) return 'missing'; b.click(); return 'ok'; })()`);
           entry.click = ok;

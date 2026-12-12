@@ -5,7 +5,7 @@
 //   3. 带了会话号就必须是这台 serve 上的会话；没带时这台 serve 上只有一个结构化会话才认领。
 // 局限：同一账号（同一个 serve）上的两个结构化会话彼此能认领对方——它们本来就跑在同一个进程里。
 
-const PS_TABLE = "$ErrorActionPreference='SilentlyContinue'; Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
+const PS_TABLE = "$ErrorActionPreference='SilentlyContinue'; Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 }), $_.Name }";
 
 function defaultExec() { return require('../../core/off-main-exec').sharedOffMainExecFile(); }
 const stdoutOf = r => String(typeof r === 'string' ? r : (r && r.stdout) || '');
@@ -33,8 +33,9 @@ async function processTable({ exec = defaultExec() } = {}) {
     { timeout: 15000, maxBuffer: 16 * 1024 * 1024, env: wp.windowsPowerShellEnv() }));
   const map = new Map();
   for (const line of out.split(/\r?\n/)) {
-    const [pid, ppid, born] = line.trim().split(/\s+/).map(Number);
-    if (pid > 0) map.set(pid, { ppid: ppid || 0, born: born || 0 });
+    const [a, b, c, ...rest] = line.trim().split(/\s+/);
+    const pid = Number(a), ppid = Number(b), born = Number(c);
+    if (pid > 0) map.set(pid, { ppid: ppid || 0, born: born || 0, name: rest.join(' ').slice(0, 40) });
   }
   return map;
 }
@@ -54,6 +55,46 @@ function ancestry(pid, table, limit = 64) {
   return chain;
 }
 
+// 认领失败时的诊断（C24，2026-12-12）：发起进程往上的原始父进程链（不做出生时间截断，标出截断点）、
+function claimDiagnosis({ owner, procs, live, listeners, chain }) {
+  const raw = [];
+  let cur = owner, child = null;
+  while (cur > 0 && raw.length < 24) {
+    const row = procs.get(cur);
+    if (!row) { raw.push({ pid: cur, missing: true }); break; }
+    const reused = !!(child && row.born && child.born && row.born > child.born);
+    raw.push({ pid: cur, ppid: row.ppid, name: row.name || '', born: row.born, ...(reused ? { bornAfterChild: true } : {}) });
+    if (raw.filter(r => r.pid === row.ppid).length) break;
+    child = row; cur = row.ppid;
+  }
+  const kids = new Map();
+  for (const [pid, row] of procs) { if (!kids.has(row.ppid)) kids.set(row.ppid, []); kids.get(row.ppid).push(pid); }
+  const tree = root => {
+    const out = [];
+    const walk = (pid, depth) => {
+      if (out.length >= 30 || depth > 8) return;
+      for (const k of kids.get(pid) || []) {
+        const row = procs.get(k);
+        if (row.born && procs.get(pid)?.born && row.born < procs.get(pid).born) continue;
+        out.push(`${'-'.repeat(depth)}${k}:${row.name || '?'}`); walk(k, depth + 1);
+      }
+    };
+    walk(root, 0); return out;
+  };
+  return {
+    owner, chain: [...chain], raw,
+    candidates: live.map(c => {
+      const l = listeners.get(Number(c.port)) || 0;
+      const host = procs.get(Number(c.hostPid));
+      return { id: c.id, hostPid: Number(c.hostPid), hostName: host ? host.name || '' : '(不在进程表)', port: Number(c.port) || 0, listener: l,
+        listenerName: l ? procs.get(l)?.name || '(不在进程表)' : '', hostTree: tree(Number(c.hostPid)), listenerTree: l ? tree(l) : [] };
+    }),
+  };
+}
+function logDiagnosis(diag) {
+  try { console.warn('[serve-claim] 认领失败诊断 ' + JSON.stringify(diag).slice(0, 6000)); } catch { /* 诊断失败不影响判定 */ }
+}
+
 // 同一时刻只核对一个认领：外部命令有限流，不堵共享的后台执行线程；后来的排队等前一个做完。
 let tail = Promise.resolve();
 function serialized(fn) { const run = tail.then(fn, fn); tail = run.catch(() => {}); return run; }
@@ -67,10 +108,11 @@ async function resolveServeClaim({ claimedSid = '', clientPort, hubPort, remoteA
   if (!live.length) return { error: '团队会话身份校验失败：本机没有开着的结构化 CodeAgent 会话；终端会话请在侧栏重新打开后再试' };
   return serialized(async () => {
     const [{ owner, listeners }, procs] = await Promise.all([net(clientPort, hubPort, live.map(c => c.port)), table()]);
-    if (!owner) return { error: '团队会话身份校验失败：认不出发起命令的进程' };
+    if (!owner) { logDiagnosis({ owner: null, clientPort: Number(clientPort), hubPort: Number(hubPort), candidates: live.map(c => ({ id: c.id, hostPid: Number(c.hostPid), port: Number(c.port) || 0 })) }); return { error: '团队会话身份校验失败：认不出发起命令的进程' }; }
     if (!procs.size) return { error: '团队会话身份校验失败：读不到本机进程列表（Windows 进程查询返回空），稍后重试' };
     const chain = new Set(ancestry(owner, procs));
     const mine = live.filter(c => chain.has(Number(c.hostPid)) || (listeners.get(Number(c.port)) > 0 && chain.has(listeners.get(Number(c.port)))));
+    if (!mine.length) { logDiagnosis(claimDiagnosis({ owner, procs, live, listeners, chain })); }
     if (!mine.length) return { error: '团队会话身份校验失败：命令不是从结构化会话里发出的；--hub-session 只给结构化会话用' };
     if (claimedSid) {
       return mine.some(c => c.id === claimedSid) ? { sid: claimedSid }
@@ -81,4 +123,4 @@ async function resolveServeClaim({ claimedSid = '', clientPort, hubPort, remoteA
   });
 }
 
-module.exports = { resolveServeClaim, netInfo, processTable, ancestry };
+module.exports = { resolveServeClaim, netInfo, processTable, ancestry, claimDiagnosis };

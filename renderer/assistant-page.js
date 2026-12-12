@@ -267,6 +267,6 @@ function createAssistantPage({ document, window, ipcRenderer, openSession, close
     else if (entry.role === 'assistant') document.getElementById('btn-assistant')?.classList.add('assistant-has-unread');
   });
   ipcRenderer.on('assistant:front-desk', (_e, current) => { frontDesk = current; paintHead(); });
-  return { open, close, isOpen: () => !!page && !page.hidden, showMemos: () => { void open().then(() => setView('memos')); } };
+  return { open, close, isOpen: () => !!page && !page.hidden, showMemos: id => { void open().then(() => { memoView.focus(id); setView('memos'); }); } };
 }
 module.exports = { createAssistantPage };

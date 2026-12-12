@@ -58,6 +58,10 @@ function createConfigModalController({
   ];
   let codexSubscriptionProfile = 'default';
   let savedCardDisplay = normalizeCardDisplayConfig();
+  let changes;
+  let saving = false;
+  let savedMessageTimer;
+  let workFileStatus = '';
   
   function configEl(id) {
     return document.getElementById(id);
@@ -434,6 +438,7 @@ function createConfigModalController({
   }
   
   async function openConfigModal(options = {}) {
+    if (saving) return;
     let modal = document.getElementById('config-modal');
     if (!modal && document.readyState === 'loading') {
       await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
@@ -478,6 +483,9 @@ function createConfigModalController({
       configEl('config-main-view').classList.add('hidden');
       const msg=configEl('config-save-msg');msg.textContent='配置读取失败，请关闭后重试；未修改已有账号。';msg.className='config-save-msg error';msg.style.display='block';modal.classList.remove('hidden');return;
     }
+    // 连接配置也会重填共享表单。叠回窗口内的草稿，只有进入设置主界面时才预览。
+    workFileStatus = configEl('cfg-work-file-root-status')?.textContent || '';
+    changes?.start(getNotificationTarget(), { previewDraft: !options.accountsOnly });
     if (options.accountsOnly) { showConfigDetail(options.provider || 'codex'); return; }
     showConfigMainView();
     document.defaultView?.__hubSettingsTabs?.activate('general');
@@ -508,9 +516,15 @@ function createConfigModalController({
   }
   
   function closeConfigModal() {
+    if (saving) return;
+    changes?.close();
+    clearTimeout(savedMessageTimer);
     applyCardDisplaySettings(savedCardDisplay);
     const modal = document.getElementById('config-modal');
+    const keepDraft = modal?.dataset?.cfgDirty === 'true' && !modal.classList.contains('hidden')
+      && !configEl('config-main-view')?.classList.contains('hidden');
     if (modal) modal.classList.add('hidden');
+    if (keepDraft) document.defaultView?.__hubToast?.('更改尚未保存。重新打开设置可继续编辑，重启 Hub 后草稿会清空。');
     const msg = document.getElementById('config-save-msg');
     if (msg) { msg.style.display = 'none'; msg.textContent = ''; }
     setNotificationTestStatus('');
@@ -555,9 +569,14 @@ function createConfigModalController({
     const modal = document.getElementById('config-modal');
     if (!modal || modal.dataset.configBound) return;
     modal.dataset.configBound='true';
+    changes = require('./settings-changes').mountSettingsChanges(document, previewCardDisplay);
     configEl('account-config-save')?.addEventListener('click',saveAccountConfig);
     document.getElementById('config-close').addEventListener('click', closeConfigModal);
-    document.getElementById('config-cancel').addEventListener('click', closeConfigModal);
+    document.getElementById('config-cancel').addEventListener('click', () => {
+      if (!changes || modal.dataset.cfgDirty !== 'true') return closeConfigModal();
+      changes.discard();
+      if (configEl('cfg-work-file-root-status')) configEl('cfg-work-file-root-status').textContent = workFileStatus;
+    });
     const backBtn = document.getElementById('config-back');
     if (backBtn) backBtn.addEventListener('click', showConfigMainView);
     document.querySelectorAll('.config-ai-row').forEach(row => {
@@ -598,7 +617,11 @@ function createConfigModalController({
           const target = require('path').join(picked, 'AIHub');
           configEl('cfg-work-file-root').value = target;
           configEl('cfg-work-file-root-status').textContent = `已选整个盘 ${picked}，将使用其下的 ${target}（保存时才创建，可先改名）。`;
-        } else configEl('cfg-work-file-root').value = picked;
+        } else {
+          configEl('cfg-work-file-root').value = picked;
+          configEl('cfg-work-file-root-status').textContent = '';
+        }
+        changes?.refresh();
       } catch (e) { configEl('cfg-work-file-root-status').textContent = '选择目录失败：' + e.message; }
     });
     configEl('cfg-work-file-open-original')?.addEventListener('click', async () => {
@@ -610,7 +633,10 @@ function createConfigModalController({
     if (rootPick) rootPick.addEventListener('click', async () => {
       try {
         const picked = await ipcRenderer.invoke('workspace:pick-default-root');
-        if (picked && configEl('cfg-workspace-root')) configEl('cfg-workspace-root').value = picked;
+        if (picked && configEl('cfg-workspace-root')) {
+          configEl('cfg-workspace-root').value = picked;
+          changes?.refresh();
+        }
       } catch {}
     });
     const notificationTest = configEl('config-notification-test');
@@ -637,11 +663,16 @@ function createConfigModalController({
     require('./backdrop-dismiss.js').bindBackdropDismiss(modal, { onDismiss: closeConfigModal });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !modal.classList.contains('hidden')) {
+        if (e.defaultPrevented || changes?.foldList()) return;
         e.preventDefault(); closeConfigModal();
       }
     });
   
-    document.getElementById('config-save').addEventListener('click', async () => {
+    const saveButton = configEl('config-save');
+    saveButton.addEventListener('click', async () => {
+      if (saving || saveButton.disabled) return;
+      clearTimeout(savedMessageTimer);
+      changes?.refresh();
       const msg = document.getElementById('config-save-msg');
       const notificationForm = readNotificationForm();
       const operationsForm = readOperationsForm();
@@ -659,7 +690,17 @@ function createConfigModalController({
         ...(configEl('cfg-team-auto-approve') ? { teamAutoApproveLeads: !!configEl('cfg-team-auto-approve').checked } : {}),
         ...(() => { const picked = require('./config-structured-primary').readStructuredPrimaryForm(document); return picked ? { structuredPrimaryByKind: picked } : {}; })(),
       };
-      if (newConfig.feishuTarget && !/^(?:oc|ou)_[A-Za-z0-9_-]{6,256}$/.test(newConfig.feishuTarget)) {
+      // 主进程支持增量写入。不要用打开弹窗时的副本覆盖其间其他页面更新的偏好。
+      const patch = changes?.patch(newConfig) || newConfig;
+      const targetChanged = !changes || changes.has('cfg-notification-enabled');
+      if (changes && targetChanged && !changes.sameTarget(notificationTarget)) {
+        msg.textContent = '当前会话已改变。请重新打开设置，再确认需要通知的会话。';
+        msg.className = 'config-save-msg error';
+        msg.style.display = 'block';
+        return;
+      }
+      const notifyChanged = targetChanged || 'feishuTarget' in patch;
+      if (notifyChanged && newConfig.feishuTarget && !/^(?:oc|ou)_[A-Za-z0-9_-]{6,256}$/.test(newConfig.feishuTarget)) {
         document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-feishu-target'));
         configEl('cfg-feishu-target')?.focus();
         msg.textContent = '飞书接收对象 ID 必须以 oc_（会话/群聊）或 ou_（用户）开头。';
@@ -667,7 +708,7 @@ function createConfigModalController({
         msg.style.display = 'block';
         return;
       }
-      if (notificationForm.notificationTargetEnabled && !newConfig.feishuTarget) {
+      if (notifyChanged && notificationForm.notificationTargetEnabled && !newConfig.feishuTarget) {
         document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-feishu-target'));
         configEl('cfg-feishu-target')?.focus();
         msg.textContent = '启用飞书通知前，请先填写飞书接收对象 ID。';
@@ -675,7 +716,7 @@ function createConfigModalController({
         msg.style.display = 'block';
         return;
       }
-      if (operationsForm.aliyunMonitorEnabled && !/^https?:\/\//i.test(operationsForm.aliyunHealthUrl)) {
+      if (('aliyunMonitorEnabled' in patch || 'aliyunHealthUrl' in patch) && operationsForm.aliyunMonitorEnabled && !/^https?:\/\//i.test(operationsForm.aliyunHealthUrl)) {
         document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-aliyun-health-url'));
         configEl('cfg-aliyun-health-url')?.focus();
         msg.textContent = '启用服务器监控前，请填写有效的 HTTP(S) 健康检查 URL。';
@@ -684,9 +725,14 @@ function createConfigModalController({
         return;
       }
       try {
-        const result = await ipcRenderer.invoke('save-hub-config', newConfig);
+        saving = true;
+        saveButton.disabled = true;
+        saveButton.textContent = '保存中…';
+        configEl('config-main-view').inert = true;
+        configEl('config-cancel').disabled = true;
+        const result = Object.keys(patch).length ? await ipcRenderer.invoke('save-hub-config', patch) : { success: true };
         if (result && result.success) {
-          if (notificationTarget) {
+          if (targetChanged && notificationTarget) {
             const targetResult = await ipcRenderer.invoke('set-completion-notification-enabled', {
               enabled: notificationForm.notificationTargetEnabled,
               ...(notificationTarget.type === 'meeting'
@@ -701,7 +747,7 @@ function createConfigModalController({
           savedCardDisplay = setCardDisplayForm(newConfig);
           // 工作文件根目录要重启 Hub 才换（core/work-file-root.js 启动时定根）：保存成功处就地写一句，免得以为没存上（RSI r1-a）。
           let restartNote = '';
-          if ('defaultWorkspaceRoot' in newConfig || 'workFileRoot' in newConfig) {
+          if ('defaultWorkspaceRoot' in patch || 'workFileRoot' in patch) {
             try {
               const fresh = await ipcRenderer.invoke('get-hub-config-raw');
               setWorkspaceRootForm(fresh);
@@ -718,17 +764,21 @@ function createConfigModalController({
               fileStatus.textContent = [result.workFileRootNote, fileStatus.textContent].filter(Boolean).join('\n');
             }
           }
-          try { document.dispatchEvent(new CustomEvent('hub-config-saved', { detail: newConfig })); } catch {}
-          msg.textContent = notificationTarget
+          workFileStatus = configEl('cfg-work-file-root-status')?.textContent || '';
+          changes?.saved(notificationTarget);
+          try { document.dispatchEvent(new CustomEvent('hub-config-saved', { detail: patch })); } catch {}
+          msg.textContent = targetChanged && notificationTarget
             ? (notificationForm.notificationTargetEnabled
               ? `配置已保存。“${notificationTarget.title || '当前会话'}”回答完成后会推送。`
               : `配置已保存。“${notificationTarget.title || '当前会话'}”通知已关闭，其他会话状态不变。`)
-            : '连接配置已保存。打开需要关注的会话后，可在顶栏单独开启通知。';
+            : '已保存更改。';
           if (restartNote) { msg.style.whiteSpace = 'pre-line'; msg.textContent += '\n' + restartNote; }
           msg.className = 'config-save-msg success';
           msg.style.display = 'block';
-          setTimeout(() => { msg.style.display = 'none'; }, 4000);
+          savedMessageTimer = setTimeout(() => { msg.style.display = 'none'; }, 4000);
         } else {
+          // inert 会让 focus() 静默失效，错误定位前先解锁输入区。
+          configEl('config-main-view').inert = false;
           if (result?.error === 'work_file_root_invalid') {
             document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-work-file-root'));
             configEl('cfg-work-file-root')?.focus();
@@ -746,6 +796,12 @@ function createConfigModalController({
         msg.textContent = '保存失败: ' + (err.message || '未知错误');
         msg.className = 'config-save-msg error';
         msg.style.display = 'block';
+      } finally {
+        saving = false;
+        saveButton.disabled = false;
+        saveButton.textContent = '保存更改';
+        configEl('config-main-view').inert = false;
+        configEl('config-cancel').disabled = false;
       }
     });
   }

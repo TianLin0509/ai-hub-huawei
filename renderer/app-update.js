@@ -596,6 +596,7 @@
 
   // 菜单项：标题 +（小字）版本状态。小版本不弹窗也不挂红点，但打开菜单就能看到「有新版本 x.y.z」或「已是最新」。
   function paintMenuEntry(item, version = noticeVersion()) {
+    item.dataset.currentVersion = state?.current || '';
     let label = item.querySelector('.au-menu-label');
     let status = item.querySelector('.au-menu-status');
     if (!label) {

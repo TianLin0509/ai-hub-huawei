@@ -97,3 +97,39 @@ test('#1686 两处都没有派工块：照旧直接答复，嘴上说派工时�
   assert.deepEqual(t.calls.map(c => c.ids.join('+')), ['m1']);
   assert.ok(t.notes.some(n => /没有派工/.test(n)));
 });
+
+// #2263 叠加：回答文件里的裸「## 分工」不能压过 CLI 回复里的正式【派工·同时】。
+test('#1686+#2263 回答文件只有裸「## 分工」+ 非成员行、CLI 回复有【派工·同时】：取 CLI 回复且为同时', async () => {
+  const t = setup({ leaderTurns: [
+    { card: '## 检查结论\n已摸清。\n\n## 分工\n@前端团队：待联调', reply: REPLY },
+    { card: '验收通过', reply: '验收通过' },
+  ] });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: '先检查再派工' }, t.base);
+  await t.waitIdle();
+  assert.deepEqual(t.calls.map(c => c.ids.join('+')), ['m1', 'm2+m3+m4', 'm1']);
+  assert.ok(!t.notes.some(n => /前端团队/.test(n)), '不误报跳过：' + t.notes.join(' | '));
+});
+
+test('#1686+#2263 回答文件裸「## 分工」是摘要、CLI 回复有正式【派工·同时】：正式块优先，不降级为依次', async () => {
+  const t = setup({ leaderTurns: [
+    { card: '## 分工\n- @m2：前端渲染层\n- @m3：后端协议层', reply: REPLY },
+    { card: '验收通过', reply: '验收通过' },
+  ] });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: '先检查再派工' }, t.base);
+  await t.waitIdle();
+  assert.deepEqual(t.calls.map(c => c.ids.join('+')), ['m1', 'm2+m3+m4', 'm1']);
+  assert.match(t.calls[1].args.perMemberInput.m2, /交付改动说明和截图/);
+});
+
+test('#1686+#2263 两处都没有正式块：回落到回答文件里的裸标题', async () => {
+  const t = setup({ leaderTurns: [
+    { card: '派工（同时开工）\n@m2：甲\n@m3：乙', reply: '已写入回答文件' },
+    { card: '收口', reply: '收口' },
+  ] });
+  t.engine.configure('g1', { enabled: true });
+  await t.engine.userTurn('g1', { userInput: '做事' }, t.base);
+  await t.waitIdle();
+  assert.deepEqual(t.calls.map(c => c.ids.join('+')), ['m1', 'm2+m3', 'm1']);
+});

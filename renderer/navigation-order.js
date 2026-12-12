@@ -37,7 +37,9 @@ function installNavigationOrder(doc = globalThis.document) {
   // 它是这几个入口位置的唯一主人：这里不排、不拖、不写它们的 order，也不当落点。两边都挪同一批节点、
   // 又都观察 childList，会互相挪动到渲染进程卡死（r7 审查 P0）。
   const isBeta = el => !!(el && (el.classList.contains('rail-beta-member') || el.classList.contains('rail-beta-label') || el.querySelector?.(':scope > .rail-beta')));
-  const isEntry = el => !!(entryOf(el) && entryId(el) && !isBeta(el));
+  // 精简侧栏的「更多」始终在 Beta 后面，位置交给样式表。退出后继续用原先的自定义顺序。
+  const isCompactMore = el => el.id === 'btn-hub-more' && doc.documentElement?.dataset?.hubCompact !== undefined;
+  const isEntry = el => !!(entryOf(el) && entryId(el) && !isBeta(el) && !isCompactMore(el));
   const entries = () => [...list.children].filter(isEntry);
   // 公司版外壳（hw-shell）用 CSS order 把每个入口钉在固定位置，挪 DOM 看不出变化——这是 #71「拖不动」的主因。
   // 用户排过序后，给每个子节点写上和 DOM 位置一致的内联 order，屏幕顺序才跟着变；分组小标题此时不再有意义，隐藏。
@@ -57,7 +59,7 @@ function installNavigationOrder(doc = globalThis.document) {
     // 只动自己写过的 order（dataset.navOrder 记号），值没变就不写，免得触发别人的样式观察器。
     [...list.children].forEach((el, i) => {
       if (!el.style) return;
-      if (custom && !isBeta(el)) {
+      if (custom && !isBeta(el) && !isCompactMore(el)) {
         if (el.style.getPropertyValue?.('order') !== String(i) || !el.dataset.navOrder) { el.style.setProperty('order', String(i), 'important'); el.dataset.navOrder = '1'; }
       } else if (el.dataset.navOrder) { el.style.removeProperty('order'); delete el.dataset.navOrder; }
     });
@@ -73,6 +75,11 @@ function installNavigationOrder(doc = globalThis.document) {
     // 分组的标题由 rail-groups.js 动态生成（会带上「当前：xxx」），这里只登记后缀，
     // 由它拼进 title；普通入口照旧直接追加。
     const node = titleNode(button);
+    if (isCompactMore(button)) {
+      node.removeAttribute('aria-keyshortcuts');
+      delete node.dataset.titleSuffix;
+      return;
+    }
     if (!node || node.dataset.titleSuffix) return;
     if (isBeta(button)) {
       // 界面上写明：Beta 入口固定排在导航末尾，不参与长按调整顺序。
@@ -178,7 +185,11 @@ function installNavigationOrder(doc = globalThis.document) {
   doc.addEventListener('hub:navigation-layout',()=>{if(editing)setEditing(false);});
   // 后插进导航的入口：补上提示并按保存的顺序归位（拖动中不动，免得和手上的拖动打架）。
   applySaved();
-  if (win.MutationObserver) new win.MutationObserver(() => { if (!dragging) applySaved(); }).observe(list, { childList:true });
+  if (win.MutationObserver) {
+    const changes = new win.MutationObserver(() => { if (!dragging) applySaved(); });
+    changes.observe(list, { childList:true });
+    if (doc.documentElement) changes.observe(doc.documentElement, { attributes:true, attributeFilter:['data-hub-compact'] });
+  }
   return { finish:()=>setEditing(false) };
 }
 

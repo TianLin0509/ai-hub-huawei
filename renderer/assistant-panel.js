@@ -182,6 +182,6 @@ function createAssistantPanel({ document, ipcRenderer, getSession, getActiveSess
     else if (notice?.text) showMessage?.(`${notice.title || '关注任务'}有新回复，可在助理页查看。`);
     if (isOpen()) void refresh();
   });
-  return { open, close, refresh, syncSession, isOpen, switchBackend, openPage: () => page.open(), isPageOpen: () => page.isOpen() };
+  return { open, close, refresh, syncSession, isOpen, switchBackend, openPage: () => page.open(), isPageOpen: () => page.isOpen(), showMemos: id => page.showMemos(id) };
 }
 module.exports = { createAssistantPanel };

@@ -1,0 +1,104 @@
+/* 只调整设置主表，连接配置、加载失败和独立工具沿用自己的窗口。 */
+#config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)){
+  --cfg-blue:var(--hw-brand,var(--brand));
+  --cfg-line:var(--hw-line,var(--border-subtle));
+  --cfg-mute:var(--hw-text-2,var(--fg-muted));
+  --cfg-base:var(--hw-surface,var(--surface-overlay));
+  --cfg-side:color-mix(in srgb, var(--cfg-base) 96%, var(--cfg-blue));
+  --cfg-wash:color-mix(in srgb, var(--cfg-base) 90%, var(--cfg-blue));
+  width:calc(100vw - 108px);max-width:1230px;height:min(826px,calc(100vh - 58px));max-height:calc(100vh - 32px);
+  display:grid;grid-template-columns:clamp(176px,16vw,222px) minmax(0,1fr);grid-template-rows:68px minmax(0,1fr);
+  overflow:hidden;border:1px solid var(--cfg-line);border-radius:15px;background:var(--cfg-base);font-size:14px;
+}
+#config-modal:has(#config-main-view.hidden) :is(#cfg-sections,.cfg-page-head,.hub-feature-search),
+#config-modal [hidden]:is(.cfg-section,.cfg-action,.cfg-quick-update,#cfg-instant-undo,#cfg-changes-list,.config-modal-actions,#cfg-manage-pins){display:none!important}
+#config-modal:has(#cfg-sections):has(#config-main-view:not(.hidden)) .config-modal-header{grid-column:1/-1;display:grid;grid-template-columns:clamp(176px,16vw,222px) minmax(0,1fr) 54px;gap:0;padding:0;align-items:center;border-bottom:1px solid var(--cfg-line)}
+#config-modal:has(#config-main-view:not(.hidden)) .config-modal-header h2{font-size:21px;padding-left:27px;font-weight:650}
+#config-modal .config-modal-header .hub-feature-search{width:min(72%,530px);margin:0 auto;z-index:15}
+#config-modal .config-modal-header .hub-feature-search input{height:37px;padding:0 16px;background:var(--cfg-side);border:1px solid var(--cfg-line);border-radius:10px;font-size:13px}
+#config-modal .config-modal-header .hub-feature-search input:focus{border-color:var(--cfg-blue)}
+#config-modal:has(#config-main-view:not(.hidden)) .config-modal-header #config-close{grid-column:3;justify-self:center}
+#cfg-sections{grid-column:1;grid-row:2;display:flex;flex-direction:column;background:var(--cfg-side);border-right:1px solid var(--cfg-line);padding:24px 13px 18px;overflow:auto;gap:4px}
+#cfg-sections button{border:0;background:transparent;display:flex;align-items:center;gap:12px;font:inherit;font-size:14px;text-align:left;cursor:pointer;border-radius:9px;color:inherit;min-height:43px;padding:0 14px}
+#cfg-sections .cfg-section-caption{font-size:12px;color:var(--cfg-mute);margin:0 14px 6px}
+#cfg-sections .cfg-section-caption:not(:first-child){margin-top:15px;padding-top:21px;border-top:1px solid var(--cfg-line)}
+#cfg-sections .cfg-section svg{height:18px;width:18px;flex:none;fill:none;stroke:currentColor;stroke-linejoin:round;stroke-linecap:round;stroke-width:1.7}
+#cfg-sections button:hover,#cfg-sections button[aria-pressed=true]{color:var(--cfg-blue);background:var(--cfg-wash)}
+#cfg-sections button[aria-pressed=true]{font-weight:600}
+#cfg-sections .cfg-quick-update{margin-top:auto;font-size:13px;min-height:33px}
+#cfg-sections .cfg-quick-update.has-news:after{content:"";width:7px;height:7px;border-radius:50%;background:var(--cfg-blue)}
+#cfg-sections .cfg-version{padding-left:14px;color:var(--cfg-mute);font-size:12px}
+#config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)) .config-modal-body{grid-column:2;grid-row:2;overflow:hidden;padding:26px clamp(26px,3.4vw,52px) 18px;gap:0;min-width:0}
+.cfg-page-head{flex:none;display:grid;grid-template-columns:1fr auto;align-items:center}
+.cfg-page-timing{font-size:12px;color:var(--cfg-mute);text-align:right}
+#config-modal #config-main-view>[hidden]{display:none!important}
+#config-modal #cfg-tabs{grid-column:1/-1}
+.cfg-page-title{margin:0;font-size:22px;line-height:1.5;font-weight:650}
+#config-modal #cfg-tabs{padding:0;margin:8px 0 0;border-radius:0;gap:26px;width:100%;background:none;border-bottom:1px solid var(--cfg-line)}
+#config-modal #cfg-tabs .cfg-tab{height:43px;margin-bottom:-1px;background:none;border:0;border-bottom:3px solid transparent;color:var(--cfg-mute);font-size:14px;border-radius:0;padding:0 2px;box-shadow:none}
+#config-modal #cfg-tabs .cfg-tab:is([aria-selected=true],:hover){color:var(--cfg-blue);border-bottom-color:currentColor}
+#config-modal #config-main-view{display:flex;flex-direction:column;gap:0;padding:12px 6px 6px;margin-inline:-6px;scrollbar-gutter:auto}
+#config-main-view>*{flex-shrink:0;min-width:0}
+#config-main-view>.cfg-action{display:flex;align-items:center;gap:16px;min-height:clamp(63px,9vh,88px);padding:12px 0;box-sizing:border-box;border-bottom:1px solid var(--cfg-line)}
+.cfg-action-label{display:flex;flex-direction:column;gap:5px;flex:1;font-weight:600;font-size:14px}
+.cfg-action-label strong{font:inherit}
+.cfg-action-label span{font-size:13px;line-height:1.5;font-weight:400;color:var(--cfg-mute)}
+.cfg-jump,.cfg-modal-link{cursor:pointer;font:inherit;font-size:13px;border:0;border-radius:6px;color:var(--cfg-blue);background:transparent;padding:7px}
+.cfg-jump:hover,.cfg-modal-link:hover{background:var(--cfg-wash)}
+.cfg-switch{width:39px;height:23px;flex:none;border:none;padding:3px;border-radius:16px;cursor:pointer;background:var(--fg-muted)}
+.cfg-switch:before{content:"";display:block;width:17px;height:17px;background:var(--hw-text-on,var(--brand-ink));border-radius:100%;box-shadow:var(--shadow-sm)}
+.cfg-switch[aria-checked=true]{background:var(--cfg-blue)}
+.cfg-switch[aria-checked=true]:before{margin-left:auto}
+#config-main-view[data-settings-page=general]>.config-field,#config-main-view>.cfg-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,30%);align-items:center;gap:3px 18px;padding:14px 0;border-bottom:1px solid var(--cfg-line);margin:0;min-height:clamp(62px,9vh,88px);box-sizing:border-box}
+#config-main-view[data-settings-page=general]>.config-field>label{font-size:14px;font-weight:600;margin:0}
+#config-main-view[data-settings-page=general]>.config-field>p{grid-column:1;margin:0;color:var(--cfg-mute);font-size:12px}
+#config-main-view[data-settings-page=general]>.config-field>select{grid-column:2;grid-row:1/3}
+#config-main-view .cfg-layout select{border:1px solid var(--cfg-line);border-radius:8px;background:var(--cfg-base);font:inherit;font-size:13px;color:inherit;height:36px;padding:0 8px}
+#config-main-view>.cfg-action:is([data-settings-page=general],[data-settings-page=theme]){order:-2}
+#config-main-view>.config-language-field{order:2}
+#config-main-view>.config-hint{display:none}
+#config-main-view[data-settings-page=accounts] .company-api-settings-entry{background:transparent;border:none;border-bottom:1px solid var(--cfg-line);border-radius:0;margin:0 0 12px;padding:10px 0 14px}
+#config-main-view #btn-config-accounts{align-self:flex-start;margin-top:14px}
+#config-main-view .config-section-label{margin-top:12px}
+#config-main-view .config-reading-grid{gap:12px}
+#config-main-view :is(.config-field,.config-check-grid){margin-bottom:12px}
+#config-main-view>.config-field:first-child{margin-top:4px}
+#config-main-view>.config-check-grid{padding:10px 0}
+#config-main-view #cfg-composer-enter-field{order:-1}
+#config-main-view #cfg-boot-splash-field{margin-top:18px}
+#config-main-view[data-settings-page=resources] #cfg-background-section table,
+#config-main-view[data-settings-page=background] #cfg-background-section :is(.bg-tier,.bg-mode,.bg-keep),
+#config-main-view #cfg-feature-agents [data-fa-group]{display:none}
+#config-main-view #cfg-feature-agents .fa-group-tabs{margin-bottom:4px}
+#config-main-view #cfg-feature-agents .fa-row{min-width:0}
+#config-main-view[data-settings-page=files]>.config-field{padding:9px 0 12px;margin:0 0 8px;border-bottom:1px solid var(--cfg-line)}
+#config-main-view[data-settings-page=files]>.config-field label{font-weight:600;font-size:14px}
+#config-main-view[data-settings-page=files] input{min-width:0}
+#config-main-view[data-settings-page=files] #cfg-work-file-original{min-width:0}
+#config-modal .config-modal-actions{align-items:center;gap:12px;margin-top:10px;padding-top:10px;border-top:1px solid var(--cfg-line)}
+#config-modal #cfg-changes-review{margin-right:auto;color:var(--cfg-blue);background:transparent;border:none;cursor:pointer}
+#cfg-changes-list,#cfg-instant-undo{position:absolute;z-index:7;box-shadow:var(--shadow-lg);border-radius:10px;padding:10px;border:1px solid var(--cfg-line);background:var(--cfg-base);color:inherit}
+#cfg-changes-list{bottom:73px;left:calc(20% + 12px);width:min(46%,450px);max-height:55vh;overflow:auto}
+#cfg-changes-list button{display:block;width:100%;text-align:left;padding:10px;border-radius:6px;border:none;background:transparent;color:inherit;cursor:pointer}
+#cfg-changes-list button:hover{background:var(--cfg-side)}
+#cfg-instant-undo{bottom:22px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:16px;background:var(--hw-text-1,var(--fg-strong));color:var(--cfg-base);padding:12px 17px;font-size:13px}
+#cfg-instant-undo button{background:none;color:inherit;text-decoration:underline;text-underline-offset:3px;border:0;cursor:pointer}
+#config-modal[data-cfg-dirty=true] #cfg-instant-undo{bottom:78px}
+#config-modal :is(.cfg-jump,.cfg-switch,.cfg-section,.cfg-quick-update):focus-visible{outline:2px solid var(--cfg-blue);outline-offset:2px}
+@media(max-height:810px){
+ #config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)){grid-template-rows:54px minmax(0,1fr);height:calc(100vh - 30px);max-height:calc(100vh - 24px)}
+ #config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)) .config-modal-body{padding-block:16px 12px}
+ #config-modal #cfg-tabs{margin-top:4px}
+ #config-modal #cfg-tabs .cfg-tab{height:37px}
+ #config-main-view #cfg-feature-agents{padding-block:0}
+ #config-main-view #cfg-feature-agents .fa-row{padding-block:3px}
+ #config-main-view>.cfg-action{padding-block:7px}
+ #cfg-sections{padding-block:18px}
+ #cfg-sections button{min-height:38px}
+}
+@media(max-width:1040px){
+ #config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)){width:calc(100vw - 20px);grid-template-columns:155px minmax(0,1fr)}
+ #config-modal #cfg-tabs{gap:13px}
+ #cfg-sections{padding-inline:6px}
+ #cfg-sections button{padding-inline:9px;gap:7px;font-size:13px}
+}

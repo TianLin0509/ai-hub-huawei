@@ -52,7 +52,7 @@ if(a[0]==='auth')console.log('User Token:   valid\\nUID: '+(mode==='self'?${JSON
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!document.getElementById("options-feedback") && !!window.__hubFeedback', 'feedback menu');
     // 复制按钮会写系统剪贴板、打开 WeLink：本测试不点它，只核对它在。
-    await click('#btn-options'); await click('#options-feedback');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback"]');
     await until('document.querySelector(".hub-feedback-dialog")?.open', 'feedback dialog');
     await until('!document.querySelector("[data-hf=wl-send]").hidden', 'WeLink mode buttons');
     const ui = await cdp.eval(`(()=>{const q=n=>document.querySelector('[data-hf="'+n+'"]');return {to:q('to').textContent,send:q('send').hidden,copy:q('wl-copy').hidden,auto:q('wl-send').hidden,autoText:q('wl-send').textContent,copyText:q('wl-copy').textContent,marker:!!document.getElementById('hub-feedback-outbox-marker')};})()`);
@@ -67,7 +67,7 @@ if(a[0]==='auth')console.log('User Token:   valid\\nUID: '+(mode==='self'?${JSON
     // 发送成功后按钮锁为「已发送」、给「再提一条」；下面一改输入就恢复成可发（返工 r1：原来停在「已发送」点不了或误重发）
     assert.deepEqual(await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=wl-send]');return {text:b.textContent,disabled:b.disabled,again:!!document.querySelector('[data-hf-new]')};})()`), { text: '已发送', disabled: true, again: true });
     // 返工 r3：关掉再打开，「一键发到 WeLink」恢复可点（原来重开后一直灰着）
-    await click('[data-hf="cancel"]'); await click('#btn-options'); await click('#options-feedback');
+    await click('[data-hf="cancel"]'); await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback"]');
     await until('document.querySelector(".hub-feedback-dialog")?.open && !document.querySelector("[data-hf=wl-send]").hidden', 'reopen WeLink mode');
     assert.deepEqual(await cdp.eval(`(()=>{const b=document.querySelector('[data-hf=wl-send]');return {text:b.textContent,disabled:b.disabled};})()`), { text: '一键发到 WeLink', disabled: false });
     report.checks.push('WeLink 发完按钮锁成「已发送」并给「再提一条」；关掉重开后按钮恢复可点');
@@ -96,7 +96,7 @@ if(a[0]==='auth')console.log('User Token:   valid\\nUID: '+(mode==='self'?${JSON
       await shot(mode + '-feedback.png');
       report.checks.push(`${mode}：就地显示中文说明及复制入口，未引导发给自己`);
     }
-    await click('[data-hf="cancel"]'); await click('#btn-options'); await click('#options-feedback-mine');
+    await click('[data-hf="cancel"]'); await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback-mine"]');
     await until('/已发到维护人 WeLink/.test(document.querySelector("#hub-feedback-mine")?.textContent||"")', 'mine list shows welink');
     report.checks.push('「我的反馈」里这条显示「已发到维护人 WeLink」');
     await shot('20261121-feedback-welink-mine-1440.png');

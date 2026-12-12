@@ -186,12 +186,8 @@ async function main() {
     await wait('!!document.getElementById("options-boot-splash")', 20000);
     await pause(1500);
     assert.ok(!(await cdp.eval('!!document.getElementById("boot-splash-layer")')), '隔离实例默认不播');
-    // 9. 设置 → 外观与输入：频率直接可见，关掉自动播放后仍可重播，Esc 回到原页签。
-    await click('#btn-options');
-    await wait('document.getElementById("options-settings").getBoundingClientRect().width > 0');
-    await click('#options-settings');
-    await wait('!document.getElementById("config-modal").classList.contains("hidden")');
-    await click('#cfg-tab-display');
+    // 9. 设置 → 界面与侧栏 → 主题与动画：频率直接可见，关掉自动播放后仍可重播，Esc 回到原页签。
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'theme');
     await wait('!document.getElementById("cfg-boot-splash-frequency").disabled');
     assert.equal(await cdp.eval('document.getElementById("cfg-boot-splash-frequency").value'), 'always', '沿用已保存的频率');
     assert.ok(await cdp.eval('!!document.querySelector("#cfg-boot-splash-label .field-hint-icon[aria-label]")'), '说明用 ⓘ');
@@ -214,7 +210,7 @@ async function main() {
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await wait('!document.getElementById("boot-splash-layer")', 2000);
     assert.deepEqual(await prefs(), beforeReplay, '重播不改变频率、当前款式、日期或首次提示');
-    assert.equal(await cdp.eval('window.__hubSettingsTabs.active'), 'display');
+    assert.equal(await cdp.eval('window.__hubSettingsTabs.active'), 'theme');
     await click('#cfg-boot-splash-picker');
     await wait('document.getElementById("boot-splash-dialog").open');
     await click('#boot-splash-dialog [data-action="close"]');

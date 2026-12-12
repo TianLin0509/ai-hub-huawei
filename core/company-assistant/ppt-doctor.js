@@ -167,6 +167,12 @@ class PptDoctor {
         child.once('error', error => finish(failure('DOCTOR_START_FAILED', 'PPT Doctor 未能启动：' + error.message)));
         child.once('close', code => finish(null, code));
         timer = setTimeout(() => abort(failure('DOCTOR_TIMEOUT', `PPT Doctor ${Math.round(timeoutMs / 1000)} 秒内没有完成，请重试；本次未交付截断结果`)), timeoutMs);
+        // 调用方中止（统一搜索超时或用户换了查询）：结束本次进程树，不让它跑到自己的超时。
+        if (options.signal) {
+          const onAbort = () => abort(failure('DOCTOR_CANCELLED', 'PPT Doctor 检索已取消'));
+          if (options.signal.aborted) onAbort(); else options.signal.addEventListener('abort', onAbort, { once: true });
+          child.once('close', () => options.signal.removeEventListener('abort', onAbort));
+        }
         if (options.onProgress) poll = setInterval(() => {
           try {
             const value = readJson(progress, 65536), text = JSON.stringify(value); if (text === previous) return;

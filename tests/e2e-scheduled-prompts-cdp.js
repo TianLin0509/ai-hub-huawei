@@ -128,8 +128,7 @@ async function run() {
     // ④ 设置菜单 →「⏰ 定时发送任务」：再建一条每天的，暂停、删除
     const daily = await invoke('scheduled-prompts:create', { target: { type: 'session', id: A.id }, text: '每天的日报', spec: { kind: 'daily', time: '09:00' } });
     ok('每天 09:00 的任务能建', daily.ok && /09:00/.test(daily.task.nextRunText));
-    await click('#btn-options');
-    await click('#options-scheduled-prompts');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'display'); await click('[data-setting-action="options-scheduled-prompts"]');
     await wait(() => cdp.eval(`document.querySelectorAll('.sched-table tbody tr').length === 2`), 'list from options menu');
     ok('设置菜单能打开全部定时任务列表', true);
     await click(`.sched-table tr[data-id="${daily.task.id}"] [data-op="toggle"]`);

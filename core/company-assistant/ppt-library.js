@@ -141,7 +141,8 @@ class PptLibrary {
     this.materialized = path.join(dir, 'readonly.py');
     return this.materialized;
   }
-  async execute(op, args = {}) {
+  // options.signal（统一搜索的超时与取消，2026-12-12）：只在检索里用，中止时结束本次检索的子进程或撤回排队中的请求。
+  async execute(op, args = {}, options = {}) {
     if (!OPS.has(op)) throw new Error('PPT 素材库只支持搜索、读页和汇总，不能移动文件');
     if (!this.legacy()) {
       const doctor = await this.doctor.status();
@@ -200,18 +201,19 @@ class PptLibrary {
       return { ok: true, sources: results, errors, items: results.flatMap(r => r.items), has_more: results.some(r => r.has_more), next_offset: results.length === 1 ? results[0].next_offset : undefined };
     }
     const limit = args.limit ?? 30;
+    const searchOptions = options && options.signal ? { signal: options.signal } : {};
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('候选数量 limit 应为 1–100');
     let results, errors;
     if (this.legacy()) {
       ({ successes: results, errors } = await parallelQueries(sources, args, (source, query) =>
-        this.runPython({ ...args, query: undefined, plan: { intent: args.plan?.intent, queries: [query] }, op, db: source.db, limit: 100 })));
+        this.runPython({ ...args, query: undefined, plan: { intent: args.plan?.intent, queries: [query] }, op, db: source.db, limit: 100 }, searchOptions)));
     } else {
       // One Doctor startup per index. Doctor parallelizes queries inside its
       // bundled runtime; launching the entire app for each term is slower.
       // Search box, frame lookup and Agent plans share Doctor's query limits.
       const plan = { ...args.plan, queries: queriesFor(args) };
       delete plan.query; // queriesFor already included the bounded original once.
-      const settled = await Promise.allSettled(sources.map(async source => ({ source, result: await this.runDoctor({ ...args, query: undefined, plan, op, db: source.db, limit: 100 }) })));
+      const settled = await Promise.allSettled(sources.map(async source => ({ source, result: await this.runDoctor({ ...args, query: undefined, plan, op, db: source.db, limit: 100 }, searchOptions) })));
       results = settled.filter(r => r.status === 'fulfilled').map(r => r.value);
       errors = settled.flatMap((r, i) => r.status === 'rejected' ? [{ source: sources[i].label, message: r.reason.message }] : []);
       if (!results.length) throw new Error(errors.map(e => `${e.source}：${e.message}`).join('；'));
@@ -320,6 +322,11 @@ class PptLibrary {
         }
       });
       child.on('error', finish);
+      if (options.signal) {
+        const onAbort = () => { child.kill(); finish(Object.assign(new Error('PPT 检索已取消'), { code: 'CANCELLED' })); };
+        if (options.signal.aborted) onAbort(); else options.signal.addEventListener('abort', onAbort, { once: true });
+        child.on('close', () => options.signal.removeEventListener('abort', onAbort));
+      }
       child.stdin.on('error', error => { if (error.code !== 'EPIPE') finish(error); });
       child.on('close', code => {
         if (settled) return;

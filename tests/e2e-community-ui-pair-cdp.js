@@ -127,8 +127,8 @@ async function main() {
     const WINDOW = 16000;
     const on0 = { ...proxy.counts }; await sleep(WINDOW); const on1 = { ...proxy.counts };
     await peer.eval(`document.getElementById('options-settings').click()`);
-    await until(peer, `document.getElementById('cfg-tab-advanced')`, 'settings tabs');
-    await peer.eval(`document.getElementById('cfg-tab-advanced').click()`);
+    await until(peer, `document.getElementById('cfg-sections')?.offsetWidth`, 'settings tabs');
+    await peer.eval(`document.querySelector('[data-cfg-section="sessions"]').click();document.getElementById('cfg-tab-advanced').click()`);
     await until(peer, `(()=>{const f=document.getElementById('cfg-community-offline-field');return f&&!f.hidden&&f.offsetParent})()`, 'offline field visible');
     report.settingsFoldClosed = await peer.eval(`!document.getElementById('cfg-community-offline-field').open`);
     expect(report.settingsFoldClosed, '隐私折叠区默认应收起');

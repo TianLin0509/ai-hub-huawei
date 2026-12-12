@@ -131,8 +131,7 @@ else console.log(JSON.stringify({ code: 0, data: { msgId: '1' } }));
     await until('!!document.getElementById("options-feedback") && !!window.__hubFeedback', 'feedback menu');
 
     // 1. 打开弹窗默认进入内源 Issue 模式
-    await click('#btn-options');
-    await click('#options-feedback');
+    await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback"]');
     await until('document.querySelector(".hub-feedback-dialog")?.open', 'feedback dialog open');
     await until('!document.querySelector("[data-hf=issue-submit]").hidden', 'issue mode active', 20000);
     const ui1 = await cdp.eval(`(()=>{

@@ -2,7 +2,7 @@
 // 发版冒烟·核心路径（2026-11-23）：一个隔离 Hub（隐藏窗口、临时数据目录与 HOME、替身 CLI，不连任何模型）里
 // 按用户每天必走的顺序用真实鼠标键盘走一遍，任何一步坏了就失败并写明是哪一步：
 //   1. 首页：界面起来、主页「新建会话」按钮可点、没有界面脚本报错；
-//   2. 设置：菜单 → 设置 打开，页签逐个能切，关掉回主页；
+//   2. 设置：点齿轮直接打开，页签逐个能切，关掉回主页；
 //   3. 新建普通会话：主页「新建会话」→ 选 Claude Code → 创建 → 输入框打字按回车 → 替身 CLI 收到这句并回复；
 //   4. 问问 Hub：底栏按钮打开答疑面板 → 打字发送 → 替身 CodeAgent 的回答出现在面板里。
 // 由 scripts/release-smoke.js 调度；也可单独跑：node tests/e2e-release-smoke-core-cdp.js
@@ -85,13 +85,14 @@ async function main() {
 
     step = '2 设置页';
     await click('#btn-options');
-    await until(`document.getElementById('options-settings')?.getBoundingClientRect().width>0`, '菜单展开');
-    await click('#options-settings');
     await until(`!document.getElementById('config-modal').classList.contains('hidden') && !document.getElementById('config-save').disabled`, '设置弹窗打开');
-    const tabs = await c.eval(`[...document.querySelectorAll('#cfg-tabs [data-cfg-tab-btn]')].filter(b=>!b.hidden).map(b=>b.dataset.cfgTabBtn)`);
+    const { settingsPages, visitSetting } = require('./helpers/settings-navigator');
+    const pages = await settingsPages(c, click);
+    const tabs = pages.map(p => p.tab);
+    assert.equal(new Set(pages.map(p => p.section)).size, 6, '设置应有 6 个可见分类');
     assert.ok(tabs.length >= 3, '设置页签少于 3 个：' + j(tabs));
-    for (const tab of tabs) {
-      await click(`#cfg-tab-${tab}`);
+    for (const { section, tab } of pages) {
+      await visitSetting(click, section, tab);
       await until(`document.querySelector('#cfg-tab-${tab}')?.getAttribute('aria-selected')==='true' || document.querySelector('#cfg-tab-${tab}')?.classList.contains('active')`, '切到页签 ' + tab, 5000);
     }
     await click('#config-close');

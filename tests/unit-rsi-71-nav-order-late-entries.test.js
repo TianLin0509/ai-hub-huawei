@@ -18,6 +18,7 @@ class El {
     this.cssOrder = 0;
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
   addEventListener(t, fn) { (this.listeners[t] ||= []).push(fn); }
   fire(t, e) { for (const fn of this.listeners[t] || []) fn(e); }
   _detach() { if (this.parentNode) { const p = this.parentNode; p.children = p.children.filter(c => c !== this); this.parentNode = null; } }
@@ -60,6 +61,34 @@ function setup(saved, { hw = false, key = hw ? HW_STORAGE_KEY : DEFAULT_KEY } = 
   return { visual, store, list, win, doc, fire, nav, ids: () => list.children.map(c => c.id) };
 }
 const tick = () => new Promise(r => setImmediate(r));
+
+test('#71 精简模式下已排序的「更多」固定在 Beta 后，退出后恢复老顺序', async () => {
+  const saved = ['btn-hub-more', 'btn-home'];
+  const t = setup(saved, { hw: true });
+  const more = t.nav('btn-hub-more'), beta = t.nav('btn-community');
+  beta.classList.add('rail-beta-member');
+  beta.cssOrder = 90;
+  t.list.append(t.nav('btn-home'), beta, more);
+  installNavigationOrder(t.doc);
+  await tick();
+  assert.equal(t.visual()[0], more.id);
+  t.doc.documentElement.dataset.hubCompact = '';
+  more.cssOrder = 95;
+  t.doc.documentElement._mutated();
+  await tick();
+  assert.equal(more.style.order, '');
+  assert.equal(t.visual().at(-1), more.id);
+  assert.equal(more.attrs['aria-keyshortcuts'], undefined);
+  t.list.fire('pointerdown', { target: more, button: 0, pointerId: 1 });
+  assert.equal(t.win.pending, undefined, '长按更多不进入拖排');
+  delete t.doc.documentElement.dataset.hubCompact;
+  more.cssOrder = 0;
+  t.doc.documentElement._mutated();
+  await tick();
+  assert.equal(t.visual()[0], more.id);
+  assert.equal(more.attrs['aria-keyshortcuts'], 'F2');
+  assert.deepEqual(JSON.parse(t.store.get(HW_STORAGE_KEY)), saved);
+});
 
 test('#71: an entry inserted after install can be long-pressed, dragged and used as a drop target', async () => {
   const t = setup();

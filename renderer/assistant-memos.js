@@ -90,6 +90,8 @@ function createMemoView({ document, ipcRenderer, showMessage = () => {}, onCount
     } catch (error) { act.disabled = false; showMessage('没改成：' + error.message); }
   });
   ipcRenderer.on('assistant:memos-changed', () => { void refresh(); });
-  return { el, refresh, show() { el.hidden = false; render(); void refresh(); }, hide() { el.hidden = true; }, count: () => data.open.length };
+  // focus(id)：从统一搜索点某条备忘进来，直接选中那条（筛选回到「全部」，已完成的也展开）。
+  function focus(id) { if (!id) return; selected = String(id); filter = 'all'; showClosed = true; }
+  return { el, refresh, focus, show() { el.hidden = false; render(); void refresh(); }, hide() { el.hidden = true; }, count: () => data.open.length };
 }
 module.exports = { createMemoView };

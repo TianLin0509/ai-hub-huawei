@@ -68,6 +68,8 @@
   }
   function rows(host, ids) {
     if (host.id === 'cfg-feature-agents' && !ids) {
+      const page = host.parentElement?.dataset?.settingsPage;
+      if (page === 'agents' || page === 'ppt') group = page === 'ppt' ? 'ppt' : 'common';
       host.innerHTML = `<div class="fa-group-tabs" role="tablist" aria-label="功能分类"><button type="button" data-fa-group="common" aria-selected="${group === 'common'}">日常功能</button><button type="button" data-fa-group="ppt" aria-selected="${group === 'ppt'}">PPT</button>${presetButtons()}</div><div id="fa-settings-page" data-fa-page></div>`;
       rows(host.querySelector('[data-fa-page]'), state.features.filter(f => f.id.startsWith('ppt') === (group === 'ppt')).map(f => f.id));
       return;
@@ -398,12 +400,13 @@
   let loadFailed = false;
   const watchCfgTab = () => {
     if (cfgTabObserved) return;
-    const tab = document.getElementById('cfg-tab-agents');
-    if (!tab) return;
+    const tabs = ['cfg-tab-agents','cfg-tab-ppt'].map(id => document.getElementById(id)).filter(Boolean);
+    if (!tabs.length) return;
     cfgTabObserved = true;
-    new MutationObserver(() => {
-      if (tab.getAttribute('aria-selected') === 'true') queueMicrotask(ensureLoadingTicker);
-    }).observe(tab, { attributes: true, attributeFilter: ['aria-selected'] });
+    const observer = new MutationObserver(() => {
+      if (tabs.some(tab => tab.getAttribute('aria-selected') === 'true')) queueMicrotask(ensureLoadingTicker);
+    });
+    for (const tab of tabs) observer.observe(tab, { attributes: true, attributeFilter: ['aria-selected'] });
   };
   if (modal) {
     new MutationObserver(() => {
@@ -424,7 +427,7 @@
       });
     }).observe(modal, { attributes: true, attributeFilter: ['class'] });
     modal.addEventListener('click', event => {
-      if (event.target?.closest?.('#cfg-tab-agents')) queueMicrotask(ensureLoadingTicker);
+      if (event.target?.closest?.('#cfg-tab-agents,#cfg-tab-ppt')) queueMicrotask(ensureLoadingTicker);
     });
     watchCfgTab();
   }

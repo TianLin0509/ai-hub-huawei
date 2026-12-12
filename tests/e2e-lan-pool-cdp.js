@@ -64,7 +64,7 @@ async function main() {
         label: '切换前账号' + i, baseURL: 'https://fixture.example.test', apiKey: ownKeys[i], model: 'fixture/model-' + i })})`);
       check('共享前自有接口账号保存 ' + i, saved.ok);
     }
-    await click(hc, '#btn-options'); await click(hc, '#options-settings'); await click(hc, '#lan-pool-settings-open');
+    await require('./helpers/settings-navigator').openSettingsAt(hc, s => click(hc, s), 'accounts'); await click(hc, '#lan-pool-settings-open');
     await click(hc, '[data-lan-tab="host"]'); const port = await freePort();
     await fill(hc, '[data-lan-host] [name=port]', port); await fill(hc, '[data-lan-host] [name=bindAddress]', '127.0.0.1'); await click(hc, '[data-lan-host] [type=submit]');
     await until(hc, 'document.querySelector("#lan-pool-dialog")?.innerText.includes("共享已开启")', 'host sharing enabled');
@@ -79,7 +79,7 @@ async function main() {
     await fill(hc, '[data-lan-member] [name=name]', '测试同事乙'); await click(hc, '[data-lan-member] [type=submit]');
     await until(hc, 'document.querySelector(".lp-table")?.innerText.includes("测试同事乙")', 'second member');
     await shot(hc, '主机共享管理');
-    await click(cc, '#btn-options'); await click(cc, '#options-settings'); await click(cc, '#lan-pool-settings-open');
+    await require('./helpers/settings-navigator').openSettingsAt(cc, s => click(cc, s), 'accounts'); await click(cc, '#lan-pool-settings-open');
     await shot(cc, '同事未连接引导');
     const address = 'http://127.0.0.1:' + port;
     await fill(cc, '[data-lan-connect] [name=address]', invite);

@@ -79,13 +79,13 @@ async function main() {
 
     step = '2 设置页';
     await click('#btn-options');
-    await until(`document.getElementById('options-settings')?.getBoundingClientRect().width>0`, '菜单展开');
-    await click('#options-settings');
     await until(`!document.getElementById('config-modal').classList.contains('hidden') && !document.getElementById('config-save').disabled`, '设置弹窗打开');
-    const tabs = await c.eval(`[...document.querySelectorAll('#cfg-tabs [data-cfg-tab-btn]')].filter(b=>!b.hidden).map(b=>b.dataset.cfgTabBtn)`);
+    const { settingsPages, visitSetting } = require('./helpers/settings-navigator');
+    const pages = await settingsPages(c, click);
+    const tabs = pages.map(p => p.tab);
     assert.ok(tabs.length >= 3, '设置页签少于 3 个：' + j(tabs));
-    for (const tab of tabs) {
-      await click(`#cfg-tab-${tab}`);
+    for (const { section, tab } of pages) {
+      await visitSetting(click, section, tab);
       await until(`document.querySelector('#cfg-tab-${tab}')?.getAttribute('aria-selected')==='true' || document.querySelector('#cfg-tab-${tab}')?.classList.contains('active')`, '切到页签 ' + tab, 5000);
     }
     await click('#config-close');

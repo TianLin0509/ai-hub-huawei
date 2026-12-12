@@ -17,6 +17,8 @@ const {
   codexAgentMessageEventFromRecord,
 } = require('./transcript-payload-utils.js');
 const { searchableUserText } = require('./synthetic-user-filter.js');
+// 文件库（2026-12-11）：解析 toolCalls 的同一趟里顺手认出 Agent 写过的文件路径，不再单独扫 transcript。
+const filelibExtract = require('./filelib-extract.js');
 
 function normalizePath(value) {
   if (!value) return '';
@@ -819,8 +821,10 @@ function streamJsonlRecordsSync(filePath, onRecord, chunkBytes = 1024 * 1024) {
 function parseCodexRolloutStreaming(filePath, scanCache = null) {
   const entries = [];
   const toolDocs = [];
+  const fileOps = [];
   const onRecord = (record, lineIndex) => {
     entries.push({ obj: record, index: lineIndex });
+    for (const op of filelibExtract.rawFileOpsFromCodexRecord(record)) fileOps.push(op);
     const toolDoc = codexToolDocFromRecord(record, lineIndex + 0.5);
     if (toolDoc) toolDocs.push(toolDoc);
     const commentaryDoc = codexCommentaryDocFromRecord(record, lineIndex + 0.501);
@@ -834,14 +838,19 @@ function parseCodexRolloutStreaming(filePath, scanCache = null) {
   } else {
     streamJsonlRecordsSync(filePath, onRecord);
   }
-  return { turns: parseCodexRolloutEntries(entries), toolDocs };
+  return { turns: parseCodexRolloutEntries(entries), toolDocs, fileOps };
 }
 
 // tool_result 行是 Claude transcript 里最大的一类（命令输出、图片 Base64），搜索只
 // 索引工具调用本身，所以从信封前缀就丢掉，其余行全部解析。
 function claudeSearchLineFilter(prefix, context = {}) {
-  if (prefix.includes('"type":"tool_result"')) return false;
   const exhausted = context.final || (Number(context.prefixBytes) || 0) >= (Number(context.maxPrefixBytes) || 0);
+  if (prefix.includes('"type":"tool_result"')) {
+    // 文件库（2026-12-12）：命令输出里提到的办公/图片类绝对路径（脚本生成的 PPT、表格、截图）也要收。
+    // 只看前 64KB 原文粗筛，带这类路径的结果行才留下解析，其余照旧从信封前缀就丢掉。
+    if (filelibExtract.rawMayHaveScriptPath(prefix)) return true;
+    return exhausted ? false : null;
+  }
   return exhausted ? true : null;
 }
 
@@ -882,6 +891,7 @@ function parseClaudeDescriptor(descriptor, options = {}) {
   return {
     key: descriptor.key, signature: descriptor.signature, session, docs,
     searchable: !session.meetingId && !scripted, truncatedByReadGuard: false,
+    fileOps: filelibExtract.rawFileOpsFromTurns(turns),
   };
 }
 
@@ -905,6 +915,7 @@ function parseCodexDescriptor(descriptor, options = {}) {
     key: descriptor.key, signature: descriptor.signature, session, docs,
     searchable: !session.meetingId,
     truncatedByReadGuard: false,
+    fileOps: streamed.fileOps || [],
   };
 }
 
@@ -978,6 +989,7 @@ function kimiPromptText(input) {
 function parseKimiWire(filePath) {
   const turns = [];
   const toolDocs = [];
+  const fileOps = [];
   let pending = null;                 // 正在累积的 AI 回合
   const flush = () => {
     if (!pending) return;
@@ -1003,6 +1015,7 @@ function parseKimiWire(filePath) {
       return;
     }
     if (event.type === 'tool.call') {
+      for (const op of filelibExtract.rawFileOpsFromKimiEvent(event, time, lineIndex)) fileOps.push(op);
       const parts = [];
       for (const key of ['name', 'toolName', 'tool', 'command', 'path', 'file_path', 'cwd', 'arguments', 'input', 'args']) {
         const value = event[key] != null ? event[key] : (event.call && event.call[key]);
@@ -1022,7 +1035,7 @@ function parseKimiWire(filePath) {
     if (event.type === 'step.end') flush();
   });
   flush();
-  return { turns, toolDocs };
+  return { turns, toolDocs, fileOps };
 }
 
 function parseKimiDescriptor(descriptor) {
@@ -1034,6 +1047,7 @@ function parseKimiDescriptor(descriptor) {
   return {
     key: descriptor.key, signature: descriptor.signature, session, docs,
     searchable: !session.meetingId, truncatedByReadGuard: false,
+    fileOps: parsed.fileOps || [],
   };
 }
 
@@ -1046,7 +1060,7 @@ function parseGeminiDescriptor(descriptor, options = {}) {
       antigravityProfileLabel:descriptor.hubSession?.antigravityProfileLabel || null,
       antigravityProfileHome:descriptor.antigravityProfileHome});
     const docs=docsFromTurns(turns,session.title,'gemini');
-    return {key:descriptor.key,signature:descriptor.signature,session,docs,searchable:!session.meetingId,truncatedByReadGuard:false};
+    return {key:descriptor.key,signature:descriptor.signature,session,docs,searchable:!session.meetingId,truncatedByReadGuard:false,fileOps:filelibExtract.rawFileOpsFromTurns(turns)};
   }
   const maxBytes = Math.max(256 * 1024, Number(options.maxJsonReadBytes) || DEFAULT_JSON_SOURCE_READ_BYTES);
   let data = null;

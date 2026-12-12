@@ -88,7 +88,7 @@
   function watchSettings() {
     let typed = '', timer = null, busy = false;
     const inField = el => !!el?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], .xterm');
-    const menuOpen = () => { const m = document.getElementById('options-menu'); return !!m && m.style.display !== 'none' && m.getClientRects().length > 0; };
+    const menuOpen = () => { const m = document.getElementById('options-menu'); return !!document.getElementById('cfg-sections')?.getClientRects().length || (!!m && m.style.display !== 'none' && m.getClientRects().length > 0); };
     const tryCode = async () => {
       const code = typed; typed = ''; // 每次停手只核对这一段：前面敲错的不会粘到后面
       if (busy || code.length < 6 || !menuOpen()) return;
@@ -105,6 +105,7 @@
       }
       document.removeEventListener('keydown', onKey, true);
       document.getElementById('options-menu')?.style.setProperty('display', 'none');
+      if (document.getElementById('cfg-sections')?.getClientRects().length) document.getElementById('config-close')?.click();
       if (r.sealed) { showSealedDone(); return; }
       window.__appUpdate?.open?.();
     };

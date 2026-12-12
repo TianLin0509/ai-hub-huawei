@@ -46,9 +46,8 @@ test('设置弹窗：直接子元素按类归到页签，小节标题跟下一�
     { id: 'something-new-from-another-module' },
   ].map(fakeEl);
   assert.deepEqual(classifyChildren(kids), [
-    'general', 'shared', 'shared', 'general', 'general', 'pet', 'general', 'server', 'server', 'pet',
-    // 2026-12-08：界面大小 / 字体 / 标题字号和卡片正文字号归「字体与大小」，说明跟上一项。
-    'notify', 'notify', 'display', 'appearance', 'appearance', 'appearance', 'appearance', 'appearance', 'display', 'display', 'advanced', 'advanced', 'general', 'general',
+    'accounts', 'shared', 'shared', 'accounts', 'general', 'pet', 'accounts', 'server', 'server', 'notify',
+    'notify', 'notify', 'theme', 'appearance', 'appearance', 'appearance', 'appearance', 'appearance', 'display', 'files', 'advanced', 'advanced', 'accounts', 'accounts',
   ]);
 });
 

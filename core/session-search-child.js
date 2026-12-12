@@ -80,6 +80,8 @@ async function handle(message = {}) {
   if (message.type === 'search') return engine.search(message.request || {}, message.snapshot ?? null);
   if (message.type === 'preview') return engine.preview(message.request || {});
   if (message.type === 'transcript') return engine.transcriptFor(message.request || {});
+  // 文件库（2026-12-11）：和会话搜索同一个进程、同一个库。
+  if (message.type === 'filelib') return engine.filelib(String(message.op || ''), message.request || {}, message.snapshot ?? null);
   throw new Error(`Unknown session-search child message: ${message.type}`);
 }
 

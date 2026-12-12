@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.326",
+ "version": "5.6.327",
  "items": [
   {
    "id": "f001",
@@ -255,7 +255,7 @@
    "id": "f015",
    "kind": "page",
    "name": "主题",
-   "where": "左侧导航",
+   "where": "设置 → 界面与侧栏 → 主题与动画",
    "desc": "换主题皮肤；菜单里「AI 头像与图标 →」换 AI 头像",
    "steps": [
     {
@@ -282,7 +282,7 @@
    "id": "f017",
    "kind": "menu",
    "name": "自动休眠",
-   "where": "设置菜单",
+   "where": "设置 → 性能与组件 → 运行负载",
    "desc": "自动休眠：后台每 5 分钟巡检，连续 5 小时没有输入输出的会话自动休眠；点这一项立即扫描",
    "steps": [
     {
@@ -296,7 +296,7 @@
    "id": "f018",
    "kind": "menu",
    "name": "定时发送任务",
-   "where": "设置菜单",
+   "where": "设置 → 会话与文件 → 输入与会话",
    "desc": "到点自动给会话或群聊发预设指令：查看、暂停、删除",
    "steps": [
     {
@@ -310,7 +310,7 @@
    "id": "f019",
    "kind": "menu",
    "name": "设置",
-   "where": "设置菜单",
+   "where": "设置",
    "desc": "打开配置弹窗（见 2.5）",
    "steps": [
     {
@@ -324,7 +324,7 @@
    "id": "f020",
    "kind": "menu",
    "name": "检查更新",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 版本更新",
    "desc": "查看更新状态或手动安装新版本；末位小版本通常后台下载，关闭后替换、下次打开生效",
    "steps": [
     {
@@ -337,22 +337,27 @@
   {
    "id": "f021",
    "kind": "menu",
-   "name": "导航显示文字",
-   "where": "设置菜单",
-   "desc": "导航栏显示图标和文字（宽版）；关掉则只显示图标",
+   "name": "加宽导航栏",
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
+   "desc": "让图标和名称并排显示，关闭后恢复窄栏。",
    "steps": [
     {
      "click": "#options-rail-wide"
     }
    ],
    "scene": "设置与外观",
-   "when": "想让左侧导航同时显示图标和文字，或者只留图标时"
+   "when": "想让图标和名称并排显示，或恢复窄栏时",
+   "aliases": [
+    "导航显示文字",
+    "宽版侧栏",
+    "窄版侧栏"
+   ]
   },
   {
    "id": "f022",
    "kind": "menu",
    "name": "功能体检与组件中心",
-   "where": "设置菜单",
+   "where": "设置 → 性能与组件 → 功能与组件",
    "desc": "功能体检与组件中心：检查各功能依赖，一键安装 Claude Code、Codex、DSH、PPT Doctor 等",
    "steps": [
     {
@@ -366,7 +371,7 @@
    "id": "f023",
    "kind": "menu",
    "name": "功能大全",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 反馈与帮助",
    "desc": "按场景列出 Hub 的主要功能，每项一句「什么时候用」，点「去试试」直接跳过去（见 2.7）",
    "steps": [
     {
@@ -379,7 +384,7 @@
    "id": "f024",
    "kind": "menu",
    "name": "一键反馈",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 反馈与帮助",
    "desc": "写一句现象、可附截图，默认提交到内源 Issue，也可只私发维护人 WeLink（见第 6 节）",
    "steps": [
     {
@@ -393,7 +398,7 @@
    "id": "f025",
    "kind": "menu",
    "name": "我的反馈",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 反馈与帮助",
    "desc": "看自己发过的反馈和处理进度；内源 Issue 可点编号在浏览器查看回复（见第 6 节）",
    "steps": [
     {
@@ -407,7 +412,7 @@
    "id": "f026",
    "kind": "menu",
    "name": "一键入群",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 反馈与帮助",
    "desc": "用本机登录的 WeLink 账号直接加入 AI HUB-H 用户群",
    "steps": [
     {
@@ -421,7 +426,7 @@
    "id": "f027",
    "kind": "menu",
    "name": "可选功能",
-   "where": "设置菜单",
+   "where": "设置 → 性能与组件 → 功能与组件",
    "desc": "打开或关闭助理、帖子、考勤、门户待办、托盘、桌宠（见 2.6）",
    "steps": [
     {
@@ -435,7 +440,7 @@
    "id": "f028",
    "kind": "menu",
    "name": "快捷键",
-   "where": "设置菜单",
+   "where": "设置 → 会话与文件 → 输入与会话",
    "desc": "全部快捷键",
    "steps": [
     {
@@ -449,7 +454,7 @@
    "id": "f029",
    "kind": "menu",
    "name": "版本与回退",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 版本更新",
    "desc": "查看已装版本，必要时从公司内源回退到旧版本",
    "steps": [
     {
@@ -463,7 +468,7 @@
    "id": "f030",
    "kind": "menu",
    "name": "更新日志",
-   "where": "设置菜单",
+   "where": "设置 → 更新与帮助 → 版本更新",
    "desc": "每个版本改了什么",
    "steps": [
     {
@@ -477,7 +482,7 @@
    "id": "f031",
    "kind": "config",
    "name": "号池内网共享",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "连接团队主机，或向同事共享本机号池（点「管理共享」）",
    "steps": [
     {
@@ -496,7 +501,7 @@
    "id": "f032",
    "kind": "config",
    "name": "自有 API",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "Claude Code、Codex、DSH 各自选「公司模型」「API 网关（部门 API key）」或「自己的接口」；留空沿用 CLI 本机登录与配置（点「前往 Token 页」）",
    "steps": [
     {
@@ -515,7 +520,7 @@
    "id": "f033",
    "kind": "config",
    "name": "界面语言 / Language",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
    "desc": "选择后立即生效 · Applies immediately",
    "steps": [
     {
@@ -525,13 +530,18 @@
     {
      "highlight": "#cfg-ui-language"
     }
+   ],
+   "aliases": [
+    "中文",
+    "英文",
+    "language"
    ]
   },
   {
    "id": "f034",
    "kind": "config",
    "name": "会话原模型不可用时",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "会话固定创建或手动选择的模型。自动模式只换同家族可用型号；跨家族须手动确认，暂停状态不会因恢复或重启解除。",
    "steps": [
     {
@@ -541,13 +551,17 @@
     {
      "highlight": "#cfg-model-unavailable-policy"
     }
+   ],
+   "aliases": [
+    "模型下线",
+    "换模型"
    ]
   },
   {
    "id": "f035",
    "kind": "config-section",
    "name": "助理桌宠",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 通知与桌宠 → 桌宠",
    "desc": "立即生效",
    "steps": [
     {
@@ -566,7 +580,7 @@
    "id": "f036",
    "kind": "config",
    "name": "在桌面角落显示桌宠",
-   "where": "设置 → ⚙️ 设置 → 助理桌宠",
+   "where": "设置 → 通知与桌宠 → 桌宠",
    "desc": "Hub 开着时出现；会话答完、提醒都由它告诉你，点卡片直接打开。右键可问助理，或让它安静一小时。",
    "steps": [
     {
@@ -576,13 +590,17 @@
     {
      "highlight": "#cfg-hub-pet-enabled"
     }
+   ],
+   "aliases": [
+    "桌宠",
+    "宠物"
    ]
   },
   {
    "id": "f037",
    "kind": "config",
    "name": "角色",
-   "where": "设置 → ⚙️ 设置 → 助理桌宠",
+   "where": "设置 → 通知与桌宠 → 桌宠",
    "desc": "",
    "steps": [
     {
@@ -598,7 +616,7 @@
    "id": "f038",
    "kind": "config",
    "name": "说话频率",
-   "where": "设置 → ⚙️ 设置 → 助理桌宠",
+   "where": "设置 → 通知与桌宠 → 桌宠",
    "desc": "温和：只说助理的提醒；活泼：再加早上问候、久坐提醒；安静：只亮小圆点。每小时最多开口 3 次。",
    "steps": [
     {
@@ -614,7 +632,7 @@
    "id": "f039",
    "kind": "config-section",
    "name": "桌面回执",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 通知与桌宠 → 消息提醒",
    "desc": "会话答完、提醒弹在哪 · 立即生效 左栏的未读标记不受影响；小卡右上角的齿轮也能回到这里。",
    "steps": [
     {
@@ -626,13 +644,19 @@
     }
    ],
    "scene": "提醒与桌面",
-   "when": "想调整会话答完、提醒弹出来的位置和方式时"
+   "when": "想调整会话答完、提醒弹出来的位置和方式时",
+   "aliases": [
+    "完成提醒",
+    "通知太多",
+    "弹窗",
+    "右下角"
+   ]
   },
   {
    "id": "f040",
    "kind": "config",
    "name": "CodeAgent 自带的完成提醒",
-   "where": "设置 → ⚙️ 设置 → 桌面回执",
+   "where": "设置 → 通知与桌宠 → 消息提醒",
    "desc": "",
    "steps": [
     {
@@ -642,13 +666,17 @@
     {
      "highlight": "#cfg-codeagent-cli-notify"
     }
+   ],
+   "aliases": [
+    "重复提醒",
+    "重复通知"
    ]
   },
   {
    "id": "f041",
    "kind": "config-section",
    "name": "工作台服务器状态",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 性能与组件 → 服务器监控",
    "desc": "阿里云 / 自建健康端点",
    "steps": [
     {
@@ -667,7 +695,7 @@
    "id": "f042",
    "kind": "config",
    "name": "在工作台监控服务器",
-   "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
+   "where": "设置 → 性能与组件 → 服务器监控",
    "desc": "主进程按需读取健康端点；未配置时不会自动探测任何公网地址。",
    "steps": [
     {
@@ -683,7 +711,7 @@
    "id": "f043",
    "kind": "config",
    "name": "显示名称",
-   "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
+   "where": "设置 → 性能与组件 → 服务器监控",
    "desc": "",
    "steps": [
     {
@@ -699,7 +727,7 @@
    "id": "f044",
    "kind": "config",
    "name": "健康检查 URL",
-   "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
+   "where": "设置 → 性能与组件 → 服务器监控",
    "desc": "",
    "steps": [
     {
@@ -715,8 +743,8 @@
    "id": "f045",
    "kind": "config",
    "name": "指标 URL",
-   "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
-   "desc": "",
+   "where": "设置 → 性能与组件 → 服务器监控",
+   "desc": "指标 JSON 可返回 storage.totalBytes / usedBytes / usagePct；保存后回到工作台刷新即可验证。",
    "steps": [
     {
      "click": "#options-settings",
@@ -729,26 +757,10 @@
   },
   {
    "id": "f046",
-   "kind": "config",
-   "name": "Checkpoint 恢复目录",
-   "where": "设置 → ⚙️ 设置 → 工作台服务器状态",
-   "desc": "指标 JSON 可返回 storage.totalBytes / usedBytes / usagePct；保存后回到工作台刷新即可验证。",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "#cfg-operations-restore-root"
-    }
-   ]
-  },
-  {
-   "id": "f047",
    "kind": "config-section",
    "name": "普通会话卡片",
-   "where": "设置 → ⚙️ 设置",
-   "desc": "调整后立即预览",
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
+   "desc": "预览后保存",
    "steps": [
     {
      "click": "#options-settings",
@@ -765,10 +777,10 @@
    "when": "想调整会话正文字号、字体，或打开会话时定位到哪里时"
   },
   {
-   "id": "f048",
+   "id": "f047",
    "kind": "config",
    "name": "正文字号",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
    "desc": "",
    "steps": [
     {
@@ -778,13 +790,17 @@
     {
      "highlight": "#cfg-card-font-size"
     }
+   ],
+   "aliases": [
+    "字太小",
+    "卡片字号"
    ]
   },
   {
-   "id": "f049",
+   "id": "f048",
    "kind": "config",
    "name": "字体风格",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
    "desc": "默认已从 13px 调到 15px；代码块用等宽字体，字号跟着正文字号和 Ctrl+滚轮一起缩放。公式由本地 KaTeX 离线渲染。",
    "steps": [
     {
@@ -794,13 +810,16 @@
     {
      "highlight": "#cfg-card-font-family"
     }
+   ],
+   "aliases": [
+    "正文字体"
    ]
   },
   {
-   "id": "f050",
+   "id": "f049",
    "kind": "config",
    "name": "打开会话时定位到最新提问",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 会话与文件 → 输入与会话",
    "desc": "",
    "steps": [
     {
@@ -813,10 +832,10 @@
    ]
   },
   {
-   "id": "f051",
+   "id": "f050",
    "kind": "config",
    "name": "会话目录「详细信息」里显示 token 累计用量",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 会话与文件 → 输入与会话",
    "desc": "",
    "steps": [
     {
@@ -829,10 +848,10 @@
    ]
   },
   {
-   "id": "f052",
+   "id": "f051",
    "kind": "config",
    "name": "回车键",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 会话与文件 → 输入与会话",
    "desc": "单会话、群聊和助理的输入框都按这个来，选择后立即生效。",
    "steps": [
     {
@@ -842,13 +861,20 @@
     {
      "highlight": "#cfg-composer-enter"
     }
+   ],
+   "aliases": [
+    "回车换行",
+    "回车发送",
+    "换行",
+    "误发",
+    "enter"
    ]
   },
   {
-   "id": "f053",
+   "id": "f052",
    "kind": "config",
    "name": "新建会话默认工作目录",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 会话与文件 → 文件位置",
    "desc": "新建会话选「默认工作目录」时开在这里，保存后下一个新会话生效；已有会话不动。",
    "steps": [
     {
@@ -858,14 +884,19 @@
     {
      "highlight": "#cfg-workspace-root"
     }
+   ],
+   "aliases": [
+    "工作目录",
+    "项目目录",
+    "会话目录"
    ]
   },
   {
-   "id": "f054",
+   "id": "f053",
    "kind": "config",
    "name": "Hub 工作文件根目录",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
-   "desc": "保存后重启 Hub 生效：新建的工作目录、会话搜索索引、聊天记录、新粘贴的图片和之后一键安装的命令行工具都放到这里；已有内容留在原处，可手动移动，已装的命令行工具照常可用。这个盘不在时自动回到原位置。各 AI 工具的账号目录不随之移动。单独指定的会话和会议室目录仍按原设置。",
+   "where": "设置 → 会话与文件 → 文件位置",
+   "desc": "保存后重启 Hub 生效：新建的工作目录、会话搜索索引、聊天记录、新粘贴的图片和之后一键安装的命令行工具都放到这里；已有内容留在原处，可手动移动，已装的命令行工具照常可用。这个盘不在时自动回到原位置。各 AI 工具的账号目录不随之移动。单独指定的会话和会议室目录仍按原设置。 保存并重启后，新增文件使用新位置，已有文件留在原处。",
    "steps": [
     {
      "click": "#options-settings",
@@ -874,13 +905,41 @@
     {
      "highlight": "#cfg-work-file-root"
     }
+   ],
+   "aliases": [
+    "改到D盘",
+    "D盘",
+    "文件位置",
+    "C盘",
+    "换盘",
+    "存储",
+    "工作目录"
+   ]
+  },
+  {
+   "id": "f054",
+   "kind": "config",
+   "name": "Checkpoint 恢复目录",
+   "where": "设置 → 会话与文件 → 文件位置",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-operations-restore-root"
+    }
+   ],
+   "aliases": [
+    "检查点"
    ]
   },
   {
    "id": "f055",
    "kind": "config",
    "name": "号池额度栏位置",
-   "where": "设置 → ⚙️ 设置 → 普通会话卡片",
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
    "desc": "有两个及以上账号时才显示，选择后立即生效。",
    "steps": [
     {
@@ -890,13 +949,16 @@
     {
      "highlight": "#cfg-codeagent-quota-placement"
     }
+   ],
+   "aliases": [
+    "剩余额度"
    ]
   },
   {
    "id": "f056",
    "kind": "config-section",
    "name": "实验：结构化主通道",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "保存后对之后新建的会话生效",
    "steps": [
     {
@@ -915,7 +977,7 @@
    "id": "f057",
    "kind": "config",
    "name": "Claude Code",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -931,7 +993,7 @@
    "id": "f058",
    "kind": "config",
    "name": "CodeAgent",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -947,7 +1009,7 @@
    "id": "f059",
    "kind": "config",
    "name": "DSH",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -963,7 +1025,7 @@
    "id": "f060",
    "kind": "config",
    "name": "Codex",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -979,7 +1041,7 @@
    "id": "f061",
    "kind": "config",
    "name": "opencode",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -995,7 +1057,7 @@
    "id": "f062",
    "kind": "config",
    "name": "Kimi Code",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -1011,7 +1073,7 @@
    "id": "f063",
    "kind": "config",
    "name": "pi",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -1027,7 +1089,7 @@
    "id": "f064",
    "kind": "config",
    "name": "Qwen Code",
-   "where": "设置 → ⚙️ 设置 → 实验：结构化主通道",
+   "where": "设置 → 模型与账号 → 接入与默认模型",
    "desc": "",
    "steps": [
     {
@@ -1043,7 +1105,7 @@
    "id": "f065",
    "kind": "config-section",
    "name": "负责人组队",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 会话与文件 → 组队与隐私",
    "desc": "保存后对新提交的招人计划生效",
    "steps": [
     {
@@ -1062,7 +1124,7 @@
    "id": "f066",
    "kind": "config",
    "name": "负责人组队自动批准",
-   "where": "设置 → ⚙️ 设置 → 负责人组队",
+   "where": "设置 → 会话与文件 → 组队与隐私",
    "desc": "默认开：负责人提交招人计划后，账号和模型按号池校验通过即直接建成员，不用再到侧栏点「待批准」。关掉后回到人工批准。",
    "steps": [
     {
@@ -1072,13 +1134,16 @@
     {
      "highlight": "#cfg-team-auto-approve"
     }
+   ],
+   "aliases": [
+    "自动批准"
    ]
   },
   {
    "id": "f067",
    "kind": "config-section",
    "name": "隐私",
-   "where": "设置 → ⚙️ 设置",
+   "where": "设置 → 会话与文件 → 组队与隐私",
    "desc": "",
    "steps": [
     {
@@ -1097,7 +1162,7 @@
    "id": "f068",
    "kind": "config",
    "name": "纯离线模式：不向社区同步状态",
-   "where": "设置 → ⚙️ 设置 → 隐私",
+   "where": "设置 → 会话与文件 → 组队与隐私",
    "desc": "默认关，即匿名参与社区。开启后立即停止同步、也不再拉取榜单，社区页锁定；关闭后恢复。切换立即生效。",
    "steps": [
     {
@@ -1113,7 +1178,7 @@
    "id": "f069",
    "kind": "config",
    "name": "上报部门",
-   "where": "设置 → ⚙️ 设置 → 隐私",
+   "where": "设置 → 会话与文件 → 组队与隐私",
    "desc": "默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。",
    "steps": [
     {
@@ -1129,7 +1194,7 @@
    "id": "f070",
    "kind": "optional",
    "name": "助理",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "整理每日简报、提醒待处理的 WeLink 消息，并回答工作问题。会议和会议室可以单独使用。",
    "optional": "assistant",
    "steps": [
@@ -1148,7 +1213,7 @@
    "id": "f071",
    "kind": "optional",
    "name": "帖子",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "公司发文（政策讲话、公司文件、公告）和心声、稼先今天的热帖，附 AI 摘要；发文上新会提醒",
    "optional": "forum",
    "steps": [
@@ -1167,7 +1232,7 @@
    "id": "f072",
    "kind": "optional",
    "name": "考勤",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "读自己的打卡记录，统计加班、80 小时红线和年度工时",
    "optional": "attendance",
    "steps": [
@@ -1186,7 +1251,7 @@
    "id": "f073",
    "kind": "optional",
    "name": "门户待办",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "读公司门户首页上自己的待办、提的申请和公司文件；新待办、拖了很久的待办和卡住的申请会提醒",
    "optional": "w3",
    "steps": [
@@ -1207,7 +1272,7 @@
    "id": "f074",
    "kind": "optional",
    "name": "会议室",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "按你的规则每天放号时自动抢订会议室，结果和快开会了由桌宠或通知卡提醒",
    "optional": "rooms",
    "steps": [
@@ -1226,7 +1291,7 @@
    "id": "f075",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "点窗口右上角的关闭只把 Hub 收到右下角托盘，会话照常在后台跑；单击托盘图标打开，右键「退出 AI Hub」才真正退出",
    "optional": "tray",
    "steps": [
@@ -1247,7 +1312,7 @@
    "id": "f076",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "已经开着一个 AI Hub 时再双击图标，先问一句「已在运行，切过去？」；选「再开一个」照样能开两个",
    "optional": "multiOpen",
    "steps": [
@@ -1268,7 +1333,7 @@
    "id": "f077",
    "kind": "optional",
    "name": "桌宠",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "桌面角落的小猫：会话答完、提醒、会议室结果都由它举卡片告诉你，右键还能问助理",
    "optional": "pet",
    "steps": [
@@ -1289,7 +1354,7 @@
    "id": "f078",
    "kind": "optional",
    "name": "后台会话搜索索引",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "启动后趁电脑空闲给历史会话建搜索索引，之后跟着新会话自动更新，搜索时立刻出结果",
    "optional": "searchIndex",
    "steps": [
@@ -1310,7 +1375,7 @@
    "id": "f079",
    "kind": "optional",
    "name": "CodeAgent 多账号额度自动刷新",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "有两个以上 CodeAgent 账号时，每 15 分钟把各号的剩余额度读一遍",
    "optional": "quotaRefresh",
    "steps": [
@@ -1331,7 +1396,7 @@
    "id": "f080",
    "kind": "optional",
    "name": "OneBox 在线表格写入",
-   "where": "设置 → 🧩 可选功能",
+   "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
    "desc": "允许 Agent 会话修改或追加 OneBox 在线表格内容（默认仅开启只读读取）",
    "optional": "oneboxWrite",
    "steps": [
@@ -1352,7 +1417,7 @@
    "id": "f081",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
-   "where": "设置 → ⚙️ 设置 → 资源与后台",
+   "where": "设置 → 性能与组件 → 运行负载",
    "desc": "一键关掉所有后台功能只留会话（新装默认开）；每项后台功能的开关和当前占用的内存、进程数、CPU",
    "steps": [
     {
@@ -1364,7 +1429,13 @@
     }
    ],
    "scene": "设置与外观",
-   "when": "电脑变卡、内存紧张，想关掉后台功能只留会话时"
+   "when": "电脑变卡、内存紧张，想关掉后台功能只留会话时",
+   "aliases": [
+    "省内存",
+    "卡顿",
+    "风扇",
+    "性能档位"
+   ]
   },
   {
    "id": "f082",
@@ -1535,6 +1606,189 @@
       "selector": ".optional-features-dialog .of-item",
       "text": "考勤"
      }
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-home-layout",
+   "kind": "config",
+   "name": "首页样式",
+   "aliases": [
+    "首页布局",
+    "主页布局",
+    "主页样式"
+   ],
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-home-layout"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-ui-zoom",
+   "kind": "config",
+   "name": "界面大小",
+   "aliases": [
+    "字太小",
+    "放大",
+    "缩放",
+    "字体大小"
+   ],
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-ui-zoom"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-session-title-font",
+   "kind": "config",
+   "name": "会话栏标题字号",
+   "aliases": [
+    "标题字号"
+   ],
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-session-title-font"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-ui-font-family",
+   "kind": "config",
+   "name": "界面字体",
+   "aliases": [
+    "换字体"
+   ],
+   "where": "设置 → 界面与侧栏 → 字体与阅读",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-ui-font-family"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-boot-splash-frequency",
+   "kind": "config",
+   "name": "启动动画",
+   "aliases": [
+    "开场动画",
+    "关闭动画"
+   ],
+   "where": "设置 → 界面与侧栏 → 主题与动画",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-boot-splash-frequency"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-fail-notice",
+   "kind": "config",
+   "name": "显示执行失败提示",
+   "aliases": [
+    "失败提醒"
+   ],
+   "where": "设置 → 通知与桌宠 → 消息提醒",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-fail-notice"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-approval-chime",
+   "kind": "config",
+   "name": "等你确认时响提示音",
+   "aliases": [
+    "提示音",
+    "响铃",
+    "静音",
+    "声音",
+    "审批提醒"
+   ],
+   "where": "设置 → 通知与桌宠 → 消息提醒",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-approval-chime"
+    }
+   ]
+  },
+  {
+   "id": "settings-cfg-feature-agents",
+   "kind": "config",
+   "name": "功能使用的 Agent",
+   "aliases": [
+    "功能模型",
+    "助理模型"
+   ],
+   "where": "设置 → 模型与账号 → 日常功能",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-feature-agents"
+    }
+   ]
+  },
+  {
+   "id": "settings-compact",
+   "kind": "config",
+   "name": "精简侧栏",
+   "where": "设置 → 界面与侧栏 → 侧栏与主页",
+   "aliases": [
+    "侧边栏",
+    "精简导航"
+   ],
+   "desc": "",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "[data-setting-action=\"options-compact-rail\"]"
     }
    ]
   }

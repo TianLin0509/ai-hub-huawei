@@ -24,6 +24,8 @@ function createKeyboardShortcuts({
   getRecentFiles,
   openFile,
   showMessage,
+  // 统一搜索（renderer/unified-search.js，2026-12-11）：给了就由它接管 Ctrl+K，返回 true 表示已处理；没挂上时退回原命令面板。
+  openUnifiedSearch,
 }) {
   const createSession = kind => typeof createWorkspaceSession === 'function'
     ? createWorkspaceSession(kind)
@@ -162,6 +164,11 @@ function createKeyboardShortcuts({
     // #3 命令面板：兑现启动页宣传的 Ctrl+K（原为死键）。再次按下切换关闭。
     if (!e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault();
+      if (typeof openUnifiedSearch === 'function') {
+        let handled = false;
+        try { handled = !!openUnifiedSearch(); } catch (err) { console.warn('[cmdk] 统一搜索没打开，退回命令面板：', err && err.message); }
+        if (handled) return;
+      }
       if (_cmdk && _cmdk.overlay.style.display === 'flex') closeCommandPalette();
       else openCommandPalette();
       return;
@@ -410,6 +417,22 @@ function createKeyboardShortcuts({
       .map(f => ({ label: f.name || f.path, sub: '最近文件', title: f.path, run: () => openFile(f.path) }));
   }
 
+  // 统一搜索的「功能」组（2026-12-11）：Ctrl+K 改开统一搜索后，原命令面板的条目一个不少地交给它——
+  // 功能与设置（输入了字才有）、常用命令、打开中的会话（标题命中）、当前会话最近预览的文件。各条带 run，由统一搜索在本地执行。
+  function paletteItems(query) {
+    const q = (query || '').trim();
+    const sessionsList = getSortedVisibleSessionIds()
+      .map(id => sessions.get(id)).filter(Boolean)
+      .map(s => ({ label: s.title || s.kind || s.id, sub: s.kind || 'session', run: () => selectSession(s.id) }))
+      .filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub));
+    return {
+      features: _cmdkFeatureItems(q),
+      actions: _cmdkActions().filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub)),
+      sessions: sessionsList,
+      files: _cmdkFileItems(q),
+    };
+  }
+
   function _cmdkRender(query) {
     const q = (query || '').trim();
     const sess = getSortedVisibleSessionIds()
@@ -480,6 +503,7 @@ function createKeyboardShortcuts({
     forkActiveSession,
     openCommandPalette,
     closeCommandPalette,
+    paletteItems,
   };
 }
 

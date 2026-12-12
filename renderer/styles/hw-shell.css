@@ -66,6 +66,8 @@
 :root[data-hw-shell] body #app-body #scene-rail .hw-nav-cap[data-cap="work"] { order: 0; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-home { order: 1; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-rail-accounts { order: 2; }
+/* 文件库（2026-12-11）：紧跟主页（同为 1，DOM 上在主页后面） */
+:root[data-hw-shell] body #app-body #scene-rail #btn-file-library { order: 1; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-assistant { order: 3; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-company-meeting { order: 4; }
 :root[data-hw-shell] body #app-body #scene-rail #btn-progress { order: 5; }
@@ -78,7 +80,7 @@
 :root[data-hw-shell] body #app-body #scene-rail #rail-group-rules { order: 22; }
 /* 技能 Tab（B15）：紧跟规则；同为 22，DOM 上排在规则组后面，所以落在规则下方、Beta 区（89/90）上方 */
 :root[data-hw-shell] body #app-body #scene-rail #btn-skill-plaza { order: 22; }
-:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-community):not(#btn-company-attendance):not(#rail-group-rules):not(#btn-skill-plaza) { order: 30; }
+:root[data-hw-shell] body #app-body #scene-rail .rail-navigation > :not(.hw-nav-cap):not(#btn-home):not(#btn-file-library):not(#btn-rail-accounts):not(#btn-company-assistant):not(#btn-company-meeting):not(#btn-progress):not(#btn-company-ppt):not(#btn-company-rooms):not(#btn-company-forum):not(#btn-community):not(#btn-company-attendance):not(#rail-group-rules):not(#btn-skill-plaza) { order: 30; }
 
 /* 导航行：图标方块 + 文字；选中 = 浅蓝底 + 蓝字，图标方块填模块色 */
 :root[data-hw-shell] body #app-body #scene-rail .btn-shell-nav,

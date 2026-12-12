@@ -50,7 +50,7 @@ async function main() {
     if (hub) { await gracefulQuit(hub); hub = null; }
     if (cdp) { await cdp.close(); cdp = null; }
   }
-  async function open() { await click('#btn-options'); await click('#options-feedback'); await until('document.querySelector(".hub-feedback-dialog")?.open', 'feedback dialog'); }
+  async function open() { await require('./helpers/settings-navigator').openSettingsAt(cdp, click, 'help'); await click('[data-setting-action="options-feedback"]'); await until('document.querySelector(".hub-feedback-dialog")?.open', 'feedback dialog'); }
   async function typeContact(value) {
     await click('[data-hf="contact"]');
     await cdp.eval('document.querySelector("[data-hf=contact]").select()');

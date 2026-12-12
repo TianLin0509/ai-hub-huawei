@@ -1,39 +1,24 @@
 'use strict';
-// 设置弹窗按类分页签（2026-11-21「一个 Tab 一屏」）：原来一整页 1930px 长表单要翻 2.4 屏。
-// 各设置项的 DOM、id、取值与保存逻辑一行不动，只在 #config-main-view 的直接子元素上打一个页签标记，
-// 不在当前页签的加 .cfg-tab-off 隐藏。别的模块后插进来的项（自有 API、号池共享、桌宠、桌面回执…）按规则归类，
-// 认不出的跟着相邻项走。搜索框始终显示；搜索、回执齿轮等「跳到某项」先调 reveal() 切到它所在的页签。
-// 以 <script> 加载（与其他脚本共用全局作用域），整体包在函数里免得顶层名字撞车。
+// 原控件保留在同一个表单中，动态模块仍可按原 id 找控件、定位验证错误。
 (function settingsTabsModule() {
-const TABS = [
-  { id: 'general', label: '常用' },
-  // 2026-12-08：界面大小、界面字体、会话栏标题字号和卡片正文字号集中一页（renderer/appearance-settings.js）。
-  { id: 'appearance', label: '字体与大小' },
-  { id: 'agents', label: '功能使用的 Agent' },
-  { id: 'display', label: '外观与输入' },
-  { id: 'pet', label: '桌宠与回执' },
-  { id: 'notify', label: '通知' },
-  { id: 'advanced', label: '高级' },
-  // 2026-11-22：工作台服务器监控单独一页（原来和工作目录、组队挤在「高级」，1440×900 下超出一屏 136px）。
-  { id: 'server', label: '服务器监控' },
-  // 2026-11-23 低开销模式：后台功能的开关与当前占用单独一页（renderer/background-features.js）。
-  { id: 'resources', label: '资源与后台' },
-];
-// 先匹配先得：桌宠段落里也有 .config-operations-card，所以 pet 要排在 server 前面。
+const { GROUPS, TABS } = require('./settings-navigation');
 const RULES = [
   ['resources', '#cfg-background-section'],
   ['agents', '#cfg-feature-agents'],
   ['shared', '.hub-feature-search, .cfg-tabs'],
-  ['pet', '#cfg-hub-pet, #cfg-notify-mode-section'],
-  ['notify', '.config-notification-title, #config-notification-card, #cfg-fail-notice-field, #cfg-approval-chime-field'],
+  ['pet', '#cfg-hub-pet'],
+  ['notify', '#cfg-notify-mode-section, .config-notification-title, #config-notification-card, #cfg-fail-notice-field, #cfg-approval-chime-field'],
   ['server', '.config-operations-title, .config-operations-card'],
-  ['advanced', '#cfg-team-auto-approve-field, #cfg-work-file-root-field, #cfg-community-offline-field, #cfg-structured-primary-field'],
+  ['advanced', '#cfg-team-auto-approve-field, #cfg-community-offline-field'],
+  ['files', '#cfg-workspace-root-field, #cfg-work-file-root-field, #cfg-operations-restore-root'],
   ['appearance', '#cfg-appearance-title, #cfg-appearance-section, .config-reading-title, #cfg-card-font-size'],
-  ['display', '#cfg-boot-splash-field, #cfg-session-details-usage-field, #cfg-composer-enter-field, #cfg-workspace-root-field, #cfg-codeagent-quota-placement-field'],
-  ['general', '.company-api-settings-entry, .config-language-field, #cfg-model-unavailable-policy, #cfg-proxy, #btn-config-accounts, .config-hint'],
+  ['display', '.config-card-open-at, #cfg-session-details-usage-field, #cfg-composer-enter-field'],
+  ['theme', '#cfg-boot-splash-field'],
+  ['general', '.config-language-field, #cfg-codeagent-quota-placement-field'],
+  ['accounts', '.company-api-settings-entry, #cfg-model-unavailable-policy, #cfg-proxy, #btn-config-accounts, #cfg-structured-primary-field, .config-hint'],
 ];
-
 function ruleTab(el) {
+  if (el.dataset?.settingsPage) return el.dataset.settingsPage;
   for (const [tab, sel] of RULES) if (el.matches(sel) || el.querySelector(sel)) return tab;
   return null;
 }
@@ -83,8 +68,10 @@ function createSettingsTabs({ document, window }) {
   bar.innerHTML = TABS.map(t => `<button type="button" role="tab" class="cfg-tab" data-cfg-tab-btn="${t.id}" id="cfg-tab-${t.id}" aria-selected="false">${t.label}</button>`).join('');
   let active = 'general', applying = false;
 
-  // 搜索框和页签条固定在最上面（别的模块后来 prepend 的入口行会把它们挤下去，这里挪回顶上）。
+  const workspace = require('./settings-workspace').mount({ document, window, view, modal, bar, activate });
+  const shared = { agents:'ppt', resources:'background' };
   function place() {
+    if (workspace) return workspace.place();
     const search = view.querySelector(':scope > .hub-feature-search');
     if (search) {
       if (view.firstElementChild !== search) view.prepend(search);
@@ -97,6 +84,7 @@ function createSettingsTabs({ document, window }) {
     kids.forEach(c => c.classList.remove('cfg-tab-off'));
     const present = new Set();
     kids.forEach((c, i) => { if (!c.hidden && window.getComputedStyle(c).display !== 'none') present.add(tabs[i]); });
+    for (const [source,alias] of Object.entries(shared)) if (present.has(source)) present.add(alias);
     return present;
   }
 
@@ -104,6 +92,7 @@ function createSettingsTabs({ document, window }) {
     if (applying) return;
     applying = true;
     try {
+      workspace?.sync();
       place();
       const kids = [...view.children];
       const tabs = classifyChildren(kids);
@@ -111,10 +100,12 @@ function createSettingsTabs({ document, window }) {
       if (!present.has(active)) active = TABS.find(t => present.has(t.id))?.id || 'general';
       kids.forEach((c, i) => {
         if (c.dataset.cfgTab !== tabs[i]) c.dataset.cfgTab = tabs[i];
-        c.classList.toggle('cfg-tab-off', tabs[i] !== 'shared' && tabs[i] !== active);
+        c.classList.toggle('cfg-tab-off', tabs[i] !== 'shared' && tabs[i] !== active && shared[tabs[i]] !== active);
       });
+      const group = GROUPS.find(g => g.pages[active]);
+      workspace?.render(active, present);
       bar.querySelectorAll('[data-cfg-tab-btn]').forEach(b => {
-        const id = b.dataset.cfgTabBtn, on = id === active, show = present.has(id);
+        const id = b.dataset.cfgTabBtn, on = id === active, show = present.has(id) && !!group?.pages[id];
         if (b.hidden === show) b.hidden = !show;
         if (b.getAttribute('aria-selected') !== String(on)) b.setAttribute('aria-selected', String(on));
         b.tabIndex = on ? 0 : -1;
@@ -135,7 +126,11 @@ function createSettingsTabs({ document, window }) {
     while (node && node.parentElement !== view) node = node.parentElement;
     if (!node) return false;
     if (!node.dataset.cfgTab) apply();
-    const tab = node.dataset.cfgTab;
+    let tab = node.dataset.cfgTab;
+    if (tab === 'resources' && el.closest?.('table')) tab = 'background';
+    if (tab === 'agents' && el.closest?.('[data-fa-row^="ppt"]')) tab = 'ppt';
+    const details = el.closest?.('details');
+    if (details) details.open = true;
     return tab === 'shared' || activate(tab);
   }
 
@@ -161,6 +156,10 @@ function createSettingsTabs({ document, window }) {
   new window.MutationObserver(records => {
     if (records.some(r => (r.type === 'childList' && r.target === view) || r.target.parentElement === view)) apply();
   }).observe(view, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
+  const menu = document.getElementById('options-menu');
+  if (menu) new window.MutationObserver(() => {
+    if (!modal.classList.contains('hidden')) apply();
+  }).observe(menu, { childList:true, attributes:true, subtree:true, attributeFilter:['aria-checked','hidden','class','disabled'] });
   apply();
   return { activate, reveal, apply, get active() { return active; } };
 }

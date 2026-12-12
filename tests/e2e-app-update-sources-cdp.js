@@ -46,7 +46,8 @@ async function runEdition(entryPath, edition) {
       await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...pt });
     }
     await click('#btn-options');
-    await click('#options-check-update');
+    await wait('document.querySelector("#cfg-sections .cfg-quick-update")?.offsetWidth');
+    await click('#cfg-sections .cfg-quick-update');
     await wait('document.querySelector(".app-update-dialog[open] [data-source=openx]")');
     const evidence = await cdp.eval(`(() => { const d=document.querySelector('.app-update-dialog[open]'); const row=d.querySelector('[data-source=openx]'); return { subtitle:d.querySelector('.au-title span').textContent, first:d.querySelector('.au-sources li').dataset.source, row:row.textContent, color:getComputedStyle(row.querySelector('.au-st')).color, phase:window.__appUpdate.state().phase, edition:window.__appUpdate.state().sourceEdition, viewport:innerWidth, pid:null }; })()`);
     assert.equal(evidence.first, 'openx');

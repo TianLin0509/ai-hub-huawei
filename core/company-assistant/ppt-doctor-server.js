@@ -175,6 +175,8 @@ class PptDoctorServer {
           return { ...validateResult(result, requestId, action), executable: s.exe };
         }
         if (this.closed || this.owner.closed) throw failure('DOCTOR_CLOSED', 'Hub 已关闭；已提交的 PPT Doctor 任务可能仍在完成，请检查结果后重试');
+        // 调用方中止（统一搜索超时或用户换了查询）：不再等这一单，记为放弃，服务那边做完的结果由清理逻辑回收。
+        if (options.signal && options.signal.aborted) throw failure('DOCTOR_CANCELLED', 'PPT Doctor 检索已取消');
         if (Date.now() >= deadline) throw failure('DOCTOR_TIMEOUT', write ? 'PPT Doctor 尚未完成；已提交的任务可能仍在运行，请检查输出后重试' : 'PPT Doctor 尚未返回完整结果，请稍后重试');
         if (options.onProgress && fs.existsSync(progress)) {
           const value = readJson(progress, 65536); matchEnvelope(value, requestId, action);
@@ -194,7 +196,7 @@ class PptDoctorServer {
         await pause(this.deps.pptDoctorPollMs ?? 150);
       }
     } catch (error) {
-      if (['DOCTOR_TIMEOUT', 'DOCTOR_CLOSED', 'DOCTOR_SERVER_INTERRUPTED', 'DOCTOR_SERVER_START_FAILED'].includes(error.code)) this.abandon(s, jobId, requestId, action);
+      if (['DOCTOR_TIMEOUT', 'DOCTOR_CANCELLED', 'DOCTOR_CLOSED', 'DOCTOR_SERVER_INTERRUPTED', 'DOCTOR_SERVER_START_FAILED'].includes(error.code)) this.abandon(s, jobId, requestId, action);
       error.requestQueued = true; error.jobId = jobId;
       if (write && error.code !== 'REQUEST_INTERRUPTED') { error.resultMayBePartial = true; error.retryable = false; }
       throw error;

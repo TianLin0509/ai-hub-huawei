@@ -94,10 +94,14 @@ function createSquadEngine(deps) {
     return list.filter((t, i) => t && list.indexOf(t) === i);
   }
   // 先看回答文件，里面没有派工块再看 CLI 回复；回答文件里写了派工块时仍以它为准（老行为不变）。
+  // #2263：两份里先找正式【派工】，都没有才回落到不带【】的「派工 / 分工」标题，免得回答文件里的「## 分工」摘要压过 CLI 回复里的正式块。
   function leaderPlan(result, sid, id, resolve) {
-    for (const text of leaderTexts(result, sid, id)) {
-      const plan = P.parseDispatch(text, resolve);
-      if (plan) return plan;
+    const texts = leaderTexts(result, sid, id);
+    for (const allowBare of [false, true]) {
+      for (const text of texts) {
+        const plan = P.parseDispatch(text, resolve, { allowBare });
+        if (plan) return plan;
+      }
     }
     return null;
   }

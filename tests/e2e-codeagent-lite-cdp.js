@@ -77,11 +77,9 @@ async function main() {
   }
   async function openSettingsTab(tab) {
     await click('#btn-options');
-    await until('document.getElementById("options-settings")?.getBoundingClientRect().width > 0', 'options menu');
-    await click('#options-settings');
     await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings open');
     await sleep(500);
-    await click(`#cfg-tabs [data-cfg-tab-btn="${tab}"]`);
+    await require('./helpers/settings-navigator').visitSetting(click, 'models', tab);
     await sleep(600);
   }
 

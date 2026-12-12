@@ -22,15 +22,14 @@ function freePort() { return new Promise((res, rej) => { const s = net.createSer
     const click = async sel => { const p = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(sel)});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`); await mouse(p); };
     await until('document.getElementById("btn-options")', 'boot');
     await sleep(3000);
-    await click('#btn-options'); await until('document.getElementById("options-settings")?.getBoundingClientRect().width>0', 'menu');
-    await click('#options-settings'); await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings');
+    await click('#btn-options'); await until('!document.getElementById("config-modal").classList.contains("hidden")', 'settings');
     const open = () => cdp.eval('!document.getElementById("config-modal").classList.contains("hidden")');
     // 真 Electron 的 nativeImage：3840×2160 位图按长边缩到 2000（保存粘贴图片时用的同一个函数）
     log.push('nativeImage ' + await cdp.eval(`(()=>{const {nativeImage}=require('electron');const path=require('path');const m=require(path.join(${JSON.stringify(path.resolve(__dirname, '..'))},'main/ipc/app-utility-handlers.js'));const buf=Buffer.alloc(3840*2160*4,200);const img=nativeImage.createFromBitmap(buf,{width:3840,height:2160});const r=m.fitImageToMaxEdge(img);const png=r.image.toPNG();const back=nativeImage.createFromBuffer(png).getSize();return JSON.stringify({resized:r.resized,to:r.to,png:back})})()`));
-    const tabs = await cdp.eval('[...document.querySelectorAll("[data-cfg-tab-btn]:not([hidden])")].map(b=>b.dataset.cfgTabBtn)');
-    for (const tab of tabs) {
-      if (!(await open())) { await click('#btn-options'); await sleep(300); await click('#options-settings'); await sleep(500); }
-      await click(`[data-cfg-tab-btn="${tab}"]`); await sleep(300);
+    const { settingsPages, visitSetting } = require('./helpers/settings-navigator');
+    for (const { section, tab } of await settingsPages(cdp, click)) {
+      if (!(await open())) { await click('#btn-options'); await sleep(500); }
+      await visitSetting(click, section, tab); await sleep(300);
       const fields = await cdp.eval(`[...document.querySelectorAll('#config-main-view input:not([type=hidden]), #config-main-view textarea, #config-main-view select')].filter(e=>{const r=e.getBoundingClientRect();return r.width&&r.height}).map((e,i)=>{e.dataset.f2probe=${JSON.stringify(tab)}+i;const r=e.getBoundingClientRect();return {k:e.dataset.f2probe,id:e.id||e.name||e.type,x:r.x+Math.min(r.width/2,20),y:r.y+r.height/2,type:e.type}})`);
       for (const f of fields) {
         if (f.type === 'checkbox' || f.type === 'radio' || f.type === 'file') continue;
@@ -38,19 +37,19 @@ function freePort() { return new Promise((res, rej) => { const s = net.createSer
         await mouse({ x: f.x, y: f.y }); await sleep(400);
         const still = await open();
         log.push(`${tab} ${f.id} -> ${still ? 'open' : 'CLOSED'}`);
-        if (!still) { await click('#btn-options'); await sleep(300); await click('#options-settings'); await sleep(500); await click(`[data-cfg-tab-btn="${tab}"]`); await sleep(300); }
+        if (!still) { await click('#btn-options'); await sleep(500); await visitSetting(click, section, tab); await sleep(300); }
       }
     }
 
     // 拖选：在输入框里按下、拖到弹窗外松开（选中旧 Key 替换时常见）
     const drag = async (from, to) => { await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...from }); await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', ...to }); await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...to }); };
-    await click('[data-cfg-tab-btn="server"]'); await sleep(300);
+    await visitSetting(click, 'system', 'server'); await sleep(300);
     const inp = await cdp.eval(`(()=>{const r=document.getElementById('cfg-aliyun-label').getBoundingClientRect();const c=document.querySelector('#config-modal .config-modal-content').getBoundingClientRect();return {from:{x:r.x+10,y:r.y+r.height/2},to:{x:Math.max(5,c.x-30),y:r.y+r.height/2}}})()`);
     await drag(inp.from, inp.to); await sleep(400);
     log.push('settings drag-select out -> ' + ((await open()) ? 'open' : 'CLOSED'));
-    if (!(await open())) { await click('#btn-options'); await sleep(300); await click('#options-settings'); await sleep(500); }
+    if (!(await open())) { await click('#btn-options'); await sleep(500); }
     // 自有 API 弹窗
-    await click('[data-cfg-tab-btn="general"]'); await sleep(300);
+    await visitSetting(click, 'models', 'accounts'); await sleep(300);
     await click('#company-api-settings-open'); await sleep(1500);
     log.push('after open API: settings=' + (await open()) + ' apiDialog=' + (await cdp.eval('!!document.getElementById("company-api-dialog")?.open')));
     const apiFields = await cdp.eval(`[...document.querySelectorAll('#company-api-dialog input:not([type=hidden]), #company-api-dialog textarea, #company-api-dialog select')].filter(e=>{const r=e.getBoundingClientRect();return r.width&&r.height&&e.type!=='checkbox'&&e.type!=='radio'}).map(e=>{const r=e.getBoundingClientRect();return {id:e.name||e.id||e.type,x:r.x+Math.min(r.width/2,20),y:r.y+r.height/2}})`);

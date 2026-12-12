@@ -77,10 +77,10 @@ async function mockedLists() {
       ipc.emit('app-update:state', {}, { phase: 'none', current: ${JSON.stringify(CURRENT)}, pinned: null }); })()`);
     for (const [w, h] of [[1440, 900], [1440, 800]]) {
       await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
-      await click('#btn-options');
+      await require('./helpers/settings-navigator').openSettingsAt(page, click, 'updates');
       await sleep(250);
       if (w === 1440 && h === 900) results.menuShot = await shot('settings-menu');
-      await click('#options-versions');
+      await click('[data-setting-action="options-versions"]');
       await sleep(600);
       results[`list-${h}`] = { shot: await shot(`list-${w}x${h}`), ...(await measure()) };
       if (h === 900) {
@@ -119,9 +119,9 @@ async function mockedLists() {
     // 内源连不上
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await page.eval(`window.__r42.list = ${JSON.stringify(lists.bad)}`);
-    await click('#btn-options');
+    await require('./helpers/settings-navigator').openSettingsAt(page, click, 'updates');
     await sleep(250);
-    await click('#options-versions');
+    await click('[data-setting-action="options-versions"]');
     await sleep(600);
     results.down = { shot: await shot('openx-down-1440x900'), text: await page.eval(`document.querySelector('[data-vp-error]').textContent`), ...(await measure()) };
     fs.writeFileSync(path.join(out, '20261125-r42-ui.json'), JSON.stringify(results, null, 2));

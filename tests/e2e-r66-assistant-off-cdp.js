@@ -65,11 +65,9 @@ async function main() {
   const featureOn = async () => ((await ipc('optional-features:list')) || []).find(f => f.id === 'assistant')?.on;
   async function openResources() {
     await click('#btn-options');
-    await until('document.getElementById("options-settings")?.getBoundingClientRect().width > 0', 'options menu');
-    await click('#options-settings');
     await until('!document.getElementById("config-modal").classList.contains("hidden") && !document.getElementById("config-save").disabled', 'settings open');
     await sleep(400);
-    await click('#cfg-tabs [data-cfg-tab-btn="resources"]');
+    await require('./helpers/settings-navigator').visitSetting(click, 'system', 'background');
     await until('!!document.querySelector("#cfg-background-section input[data-bg-id=\\"assistant\\"]")', 'assistant row');
   }
   async function closeSettings() {
