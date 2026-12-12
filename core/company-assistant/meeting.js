@@ -1093,7 +1093,11 @@ class MeetingCompanion {
       else {
         const base = { id: sid, cwd: this.dir(id), title: lane.title + ' · ' + m.title, purpose: 'company-assistant', autonomous: true, noInheritCursor: true, ...(picked.model ? { model: picked.model } : {}) };
         // 本场手选的引擎原样用（优先级「本场手选 > 全局默认」）；以前这里一律再过一遍全局选型，全局选过就把本场手选盖掉。
-        const chosen = picked.source === 'meeting' ? { kind: picked.harness, opts: base } : require('../feature-agent-choice').session(this.a.deps?.dataDir, 'meeting', picked.harness, base);
+        // 本场手选的是引擎与模型，不是运行方式：CodeAgent 同样按「会议」一行的默认卡片走（2026-12-11 助理类卡片化；全局或该行方式选了终端照旧终端）。
+        const choice = require('../feature-agent-choice');
+        const chosen = picked.source === 'meeting' ? { kind: picked.harness, opts: choice.defaultCardOpts('meeting', picked.harness, base, this.a.deps?.dataDir) || base } : choice.session(this.a.deps?.dataDir, 'meeting', picked.harness, base);
+        // 卡片会话记下属于「会议」一行：之后该行方式切回终端时，休眠恢复按终端走（不靠工作目录名猜，F11 复核 R-S2）。
+        if (chosen.opts?.codeagentLiteFeature === true && !chosen.opts.featureAgent) chosen.opts = { ...chosen.opts, featureAgent: 'meeting' };
         await this.deps.createSession(chosen.kind, chosen.opts);
       }
     }

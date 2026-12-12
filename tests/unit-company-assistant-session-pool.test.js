@@ -34,8 +34,10 @@ function snapshot() {
   };
 }
 
-function fixture(t, { prewarm = true } = {}) {
+// pty：这一条测的是终端（PTY）预热退回 PowerShell 的判定；2026-12-11 起助理没选过方式时默认卡片，这里显式把「助理」一行方式设成终端。
+function fixture(t, { prewarm = true, pty = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-pool-'));
+  if (pty) require('../core/codeagent-assistant-route').setFeatureMode(root, 'assistant', 'pty');
   const sessions = new Map(), prompts = [], closed = [], finals = new Map();
   let clock = NOW;
   const deps = {
@@ -445,7 +447,7 @@ test('预热清扫保护正在运行和已经交给提问的会话，重新空�
 });
 
 test('PTY 进程还活着但预热已退回 PowerShell，takeSession 不复用；历史 shell 字样不会误伤', async t => {
-  const f = fixture(t); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
+  const f = fixture(t, { pty: true }); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
   f.advance(90000);
   f.a.deps.isSessionProcessAlive = () => true;
   f.a.deps.readTerminalScreen = () => ({ text: 'CLI stopped\r\nPS D:\\Work> ' });
@@ -457,7 +459,7 @@ test('PTY 进程还活着但预热已退回 PowerShell，takeSession 不复用�
 
 test('预热冷启动的 shell 提示符有 90 秒宽限，真实进程退出仍立即回收', async t => {
   // 宽限比默认 TTL（1 分钟）长：这里把 TTL 设成 5 分钟，单独看宽限本身。
-  const f = fixture(t); f.a.deps.getPrewarmTtlMs = () => 5 * 60000; f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
+  const f = fixture(t, { pty: true }); f.a.deps.getPrewarmTtlMs = () => 5 * 60000; f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
   f.a.deps.readTerminalScreen = () => ({ text: 'PS D:\\Work> ' });
   f.a.retireExpiredWarm(); await f.settle(); assert.ok(!f.closed.includes(warm));
   f.advance(89999); f.a.retireExpiredWarm(); await f.settle(); assert.ok(!f.closed.includes(warm));
@@ -468,6 +470,7 @@ test('预热冷启动的 shell 提示符有 90 秒宽限，真实进程退出仍
   f.a.deps.isSessionProcessAlive = id => id !== exited;
   f.a.retireExpiredWarm(); await f.settle(); assert.ok(f.closed.includes(exited));
 });
+
 
 test('未交给问题的预热持续忙碌 10 分钟会回收，边界前不回收', async t => {
   const f = fixture(t); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
@@ -511,7 +514,7 @@ test('终端暂时读不到时不误判退出，TTL 到时仍能回收', async t
 });
 
 test('预热仍在运行且屏幕暂现 shell 时，清扫不关闭，下一问也不复用', async t => {
-  const f = fixture(t); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
+  const f = fixture(t, { pty: true }); f.a.prewarm('desk'); await f.settle(); const warm = f.a.warm.desk;
   f.sessions.get(warm).status = 'running';
   f.a.deps.readTerminalScreen = id => ({ text: id === warm ? 'PS D:\\Work> ' : '' });
   f.advance(Math.max(PREWARM_TTL_MS, 90000)); f.a.retireExpiredWarm(); await f.settle(); // 过了启动宽限（90 秒）才认 shell

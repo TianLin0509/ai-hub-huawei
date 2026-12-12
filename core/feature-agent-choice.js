@@ -291,9 +291,10 @@ function set(dataDir, id, choice, options) {
   return resolve(dataDir, id, options);
 }
 // 没选过后端时默认走卡片（共享 serve）的功能（2026-12-11 用户定：要工具、多轮的功能会话默认卡片，终端只在兜底链里）。
-// 只放不靠 Hub 给会话挂 MCP 的：分身（只读工作目录，终端方式也禁掉全部 MCP）、论坛汇总与文字任务（零工具文字活）。
-// 助理（电脑 / 手机 / 简报 / 会议 / 团队关注）不放：它的会话工具（create_session 等）是 Hub 按会话挂的 MCP，卡片模式带不上
-// （core/codeagent-lite-limits.js），默认切过去会少功能；用户自己在设置里选「卡片模式」照旧可以。
+// 分身（只读工作目录，终端方式也禁掉全部 MCP）、论坛汇总与文字任务（零工具文字活）走共享 serve；
+// 助理（电脑 / 手机 / 简报 / 团队关注）与会议（2026-12-11 用户定）：会话工具是 Hub 按会话挂的 MCP，
+// 卡片方式下每会话一个专用后台进程，会话工具随会话带上，与终端方式等价。
+// PPT 工具集（ppt / pptMake / pptImgtext）不在其列，照旧终端。
 // 全局运行方式写成终端（runtime.codeagentRunMode = "pty"）时一律不切；用户在设置里明确选了 CodeAgent（终端）照旧终端；
 // 用户在「功能使用的 Agent」该行把「方式」单独选成终端（featureModes[id] = pty）也照旧终端（审查 B3）。
 const DEFAULT_CARD_FEATURES = new Set(['avatar', 'forum', 'text']);

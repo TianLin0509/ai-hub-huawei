@@ -96,7 +96,8 @@ test('非 Lite 的 serve 后台会话：恢复不带 Lite 标记，后台功能�
   assert.equal(runMode.usesServeRuntime('codeagent-resume', { codeagentRunMode: 'serve', purpose: 'company-assistant', resumeCCSessionId: 'a' }), false);
 });
 
-test('助理选 Lite：先写好工作目录 .mcp.json（受控 Hub MCP），再建共享 serve 驱动', () => {
+// 助理选卡片：建会话时先算启动参数再建 serve 驱动；工作目录 .mcp.json 的写法按版本断言。
+test('助理选 Lite：建会话时先算启动参数再建 serve 驱动', () => {
   const sm = require('../core/session-manager');
   const cwd = path.join(root, 'company-assistant', 'desk'); fs.mkdirSync(cwd, { recursive: true });
   const configDir = path.join(root, 'codeagent-personal'); fs.mkdirSync(configDir, { recursive: true });
@@ -108,6 +109,7 @@ test('助理选 Lite：先写好工作目录 .mcp.json（受控 Hub MCP），再
   capabilities.readHelp = () => '--mcp-config --append-system-prompt-file --permission-mode --model';
   try { sm._private.buildCodeAgentPtyLaunch('lite-mcp', 'codeagent', opts, cwd, {}, { configDir, command: 'not-executed' }); }
   finally { capabilities.readHelp = original; }
+  // 卡片和终端一样写中性 .mcp.json（core/project-mcp-neutral.js）：serve 原生读它。
   const written = JSON.parse(fs.readFileSync(path.join(cwd, '.mcp.json'), 'utf8'));
   assert.ok(written.mcpServers['hub-assistant-tools'], 'serve 原生读取的 <cwd>/.mcp.json 里有 Hub 受控工具');
   // 建会话时先算 PTY 启动（含上面写 .mcp.json），再建 serve 驱动。

@@ -126,6 +126,11 @@ function acpReplayTurns(log) {
   return turns.map(({ messageId, text: t, items }) => ({ messageId, text: t, items }));
 }
 
+// DSH 的模型配置值形如 ["company-proxy","deepseek-v4.1-flash"]：取线路与模型名（解析不了按原值处理）。
+function dshPair(v) { try { const a = JSON.parse(v); return Array.isArray(a) && a.length >= 2 ? a : null; } catch { return null; } }
+function dshModelOf(v) { const a = dshPair(v); return a ? String(a[a.length - 1]) : String(v || ''); }
+function dshRouteOf(v) { const a = dshPair(v); return a ? String(a[0]) : ''; }
+
 class AcpSession extends EventEmitter {
   constructor(options) {
     super();
@@ -935,7 +940,7 @@ class AcpSession extends EventEmitter {
   async configure({ model, effort, configId, value:configValue }, starting = false) {
     if (!starting) await this.start();
     // Hermes 的模型编号是「custom:<模型>」，公司网关的模型名可能带 /：只对它放宽，仍不收 ..。
-    const modelOk = (this.options.kind === 'hermes' || this.options.relaxedModelNames === true) ? /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/.test(model) && !String(model).includes('..') : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model);
+    const modelOk = (this.options.kind === 'hermes' || this.options.relaxedModelNames === true) ? /^[A-Za-z0-9][A-Za-z0-9._:/()@+-]{0,127}$/.test(model) && !String(model).includes('..') : /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model);
     if(model && !modelOk)throw new Error('套餐 profile 不允许切到其他供应商命名空间');
     if (this.active) throw new Error('请等待当前轮次结束后修改模型');
     if(this.configuring)throw new Error('正在确认上一项配置');
@@ -957,7 +962,8 @@ class AcpSession extends EventEmitter {
         const choice = flat.find(o => o.value === value || (category === 'model' && (
           (this.options.kind === 'qwen' && o.name === value)
           || (this.options.kind === 'glm' && o.value === 'hub-token-plan\\' + value)
-          || (this.options.kind === 'deepseek-acp' && o.value === JSON.stringify(['bailian-tpp', value])))));
+          || (this.options.kind === 'deepseek-acp' && dshModelOf(o.value) === value && dshRouteOf(o.value) === dshRouteOf(option.currentValue)))))
+          || (category === 'model' && this.options.kind === 'deepseek-acp' && !dshRouteOf(option.currentValue) ? flat.find(o => dshModelOf(o.value) === value) : null);
         if (!choice) throw new Error('Harness 未提供配置值：' + value);
         const response = await this.client.request('session/set_config_option', { sessionId: this.threadId, configId: option.id, value: choice.value });
         const confirmed = response.configOptions?.find(o => o.id === option.id);
@@ -1133,4 +1139,4 @@ function readStoredAcpSubmission(config, clientSubmissionId, readUnfinished) {
   });
 }
 
-module.exports = { acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, answerFromItems, readStoredAcpTranscript, readStoredAcpSubmission, unknownSubmissionIds };
+module.exports = { dshModelOf, dshRouteOf, acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, answerFromItems, readStoredAcpTranscript, readStoredAcpSubmission, unknownSubmissionIds };

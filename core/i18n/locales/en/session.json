@@ -774,5 +774,7 @@
   "这段没有可复制的文字": "Nothing to copy in this part",
   "剪贴板暂时不可用": "Clipboard is temporarily unavailable",
   "上一次复制还在进行，请稍候": "The previous copy is still in progress, please wait",
-  "这里不支持带格式复制，已改为复制纯文本。": "Formatted copy isn't supported here; copied plain text instead."
+  "这里不支持带格式复制，已改为复制纯文本。": "Formatted copy isn't supported here; copied plain text instead.",
+  "总是允许": "Always allow",
+  "总是拒绝": "Always deny"
 }

@@ -739,27 +739,9 @@ function singleCodeAgentMcpConfig(id, paths, hubDataDir) {
 // （2026-10-26 公司真机 Q-1026-08 第 2–3 轮：--mcp-config 单份两份都 0 个进程；工作目录 .mcp.json 能拉起，且不弹信任询问）。
 // 所以 Hub 给的工具（助理的会话工具、会议回查工具）再写一份到工作目录的 .mcp.json。只写 Hub 数据目录里的工作目录，
 // 不碰用户自己的项目；旁边留标记文件，没有 Hub 工具时只删自己写过的那份。--mcp-config 照传，无头运行仍认它。
-const PROJECT_MCP_MARK = '.mcp.json.hub-owned';
+// 同目录几个会话不再互相覆盖身份。返回要合进会话环境的变量。
 function syncCodeAgentProjectMcp(cwd, hubConfigFile, hubDataDir) {
-  try {
-    if (!cwd || !hubDataDir) return;
-    const rel = path.relative(path.resolve(hubDataDir), path.resolve(cwd));
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
-    const file = path.join(cwd, '.mcp.json'), mark = path.join(cwd, PROJECT_MCP_MARK);
-    let mcpServers = {};
-    if (hubConfigFile) {
-      try { mcpServers = JSON.parse(fs.readFileSync(hubConfigFile, 'utf8').replace(/^\uFEFF/, '')).mcpServers || {}; } catch { mcpServers = {}; }
-    }
-    if (Object.keys(mcpServers).length) {
-      if (fs.existsSync(file) && !fs.existsSync(mark)) { console.warn('[codeagent] 工作目录已有别人的 .mcp.json，不覆盖：', file); return; }
-      fs.writeFileSync(file + '.tmp', JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
-      fs.renameSync(file + '.tmp', file);
-      fs.writeFileSync(mark, 'AI Hub 写的 .mcp.json；没有 Hub 工具时 Hub 会删掉它\n');
-    } else if (fs.existsSync(mark)) {
-      fs.rmSync(file, { force: true });
-      fs.rmSync(mark, { force: true });
-    }
-  } catch (error) { console.warn('[codeagent] 写工作目录 .mcp.json 失败：', error.message); }
+  return require('./project-mcp-neutral').syncProjectMcp(cwd, hubConfigFile, hubDataDir);
 }
 function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, pool = null) {
   const { normalizeCodeAgentModel, EFFORTS, commandHead } = require('./codeagent-config');
@@ -895,7 +877,7 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
   const mcpPaths = singleCodeAgentMcpConfig(id, [...(mcp.configPaths || []), ...(memberMcp && memberMcp.file ? [memberMcp.file] : [])], hubDataDir);
   if (mcpPaths.length) args.push('--mcp-config', ...mcpPaths);
   if (mcp.profile !== 'full') args.push('--strict-mcp-config');
-  syncCodeAgentProjectMcp(cwd, opts.purpose === 'company-assistant' ? mcpPaths[0] : (bridge || visitorRo) && !extraOnly ? null : opts.mcpConfigFile, hubDataDir);
+  require('./project-mcp-neutral').applyHoisted(env === process.env ? null : env, syncCodeAgentProjectMcp(cwd, (bridge || visitorRo) && !extraOnly ? null : mcpPaths[0], hubDataDir));
   const launchAddDirs = opts.purpose === 'teammate-visitor' ? claudeNativeAddDirs(opts.addDirs, { hubDirs: false })
     : claudeNativeAddDirs(bridgeSettings ? [...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }), ...(bridgeSettings.codeRoots || [])] : opts.addDirs);
   for (const dir of launchAddDirs) args.push('--add-dir', dir);
@@ -1042,7 +1024,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // 远程会话（SSH 试点）：serve 跑在服务器上，经 ssh 转发口接入；每个会话一台主机，关会话即断开。卡片和后台终端照常复用。
   // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
-  const bridgeCard = false, bridgeSession = null;
+  const bridgeCard = false, assistantCard = false, bridgeSession = null;
   // 分身镜像本来就不带 MCP，也不叠加；分身退回共享 serve 时照常带这份名单。
   const serveMcpOff = remote || permissionGate ? [] : codeAgentServeDisabledMcp({ dataDir });
   // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
@@ -2040,7 +2022,10 @@ class SessionManager extends EventEmitter {
     const attempt = left => {
       const timer = setTimeout(() => {
         const current = this.sessions.get(sessionId);
-        if ((current && current !== session) || this.openLeases?.has(sessionId)) return;
+        // 同一会话号已换成新的会话对象就不拆（可能还要用镜像）；换成了终端会话（卡片改回终端，审查 F11 S2）照常摘掉旧镜像。
+        // 换成终端时新会话一直持有打开租约，租约不能挡住这一种（F11 复核 R-S1）。
+        const replacedByPty = !!current && current !== session && current.info?.codeagentRunMode === 'pty' && current.cardDriver !== true;
+        if (!replacedByPty && ((current && current !== session) || this.openLeases?.has(sessionId))) return;
         if (current === session) { if (left > 1) attempt(left - 1); return; }
         try { remove(getHubDataDir(), sessionId); } catch { /* 下次启动再清 */ }
       }, delayMs);
@@ -2056,7 +2041,7 @@ class SessionManager extends EventEmitter {
       const drv = entry?.pty, host = drv?.host;
       if (!drv || drv.closed || drv.profileId !== 'codeagent-serve' && drv.options?.profileId !== 'codeagent-serve') continue;
       if (!host || host.remote || !(Number(host.pid) > 0)) continue;
-      if (entry?.info?.codeagentMemberCard === true) continue; // 卡片成员走身份变量，不参与按进程血缘的认领（纵深防御）
+      if (entry?.info?.codeagentMemberCard === true || host.keepHubIdentity === true) continue; // 卡片成员、助理卡片走身份变量，不参与按进程血缘的认领（纵深防御）
       out.push({ id, hostPid: Number(host.pid), port: Number(host.port) || 0 });
     }
     return out;
@@ -2706,7 +2691,7 @@ class SessionManager extends EventEmitter {
     delete sessionEnv.CLAUDE_HUB_CLAUDE_PROFILE;
     delete sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE;
     // Hub 自己的进程环境里若带着（例如从某个会话里启动了测试 Hub），不能原样传给每个新会话，否则新会话会顶着别人的身份（2026-10-20）。
-    for (const key of Object.keys(sessionEnv)) if (/^HUB_(?:BRIDGE|W3_READER|ONEBOX_MCP|LOCAL_DOCS)_/i.test(key)) delete sessionEnv[key];
+    for (const key of Object.keys(sessionEnv)) if (/^HUB_(?:BRIDGE|W3_READER|ONEBOX_MCP|LOCAL_DOCS)_/i.test(key) || require('./project-mcp-neutral').PER_SESSION_KEY.test(key)) delete sessionEnv[key];
     // Hub 一键安装的 Claude Code / Codex（core/cli-tools）：本机没有用户自己的安装时，把它们的目录放到这个会话 PATH 最前面，
     // 终端里直接输入 claude / codex 就能找到；用户自己装过的照旧优先。
     try { require('./cli-tools/registry').applySessionPath(sessionEnv); }
@@ -3015,6 +3000,7 @@ class SessionManager extends EventEmitter {
     // Merge extra env vars (used by TeamSessionManager for MCP config etc.)
     if (opts.extraEnv) {
       Object.assign(sessionEnv, opts.extraEnv);
+      require('./project-mcp-neutral').registerSessionKeys(sessionEnv, opts.extraEnv);
     }
     require('./windows-powershell').ensurePowerShellPath(sessionEnv);
     if (antigravityProfile) {
@@ -4846,6 +4832,8 @@ ${treeKill}
     session.closeRequestedAt = Date.now();
     // 卡片成员的叠加设置文件随会话关闭删除（重开时重写）；改回过终端的成员已没有卡片标记，不看标记一律清（没有就什么也不做）。
     require('./member-card-serve').removeMemberSettings(getHubDataDir(), sessionId);
+    // 专用 serve 还没退干净时镜像里的文件可能被占着、当场摘不掉：进程退出后再按延迟清理补一次（审查 F11 S2）。
+    if (this._mayHoldMemberMirror(session)) this._scheduleMemberCardCleanup(sessionId, session);
     this.memberCardSelfcheckWait?.delete(sessionId);
     for (const t of session.pendingTimers) clearTimeout(t);
     if (!session.pty) {
@@ -4994,7 +4982,9 @@ ${treeKill}
       return { ok: false, error: 'focused', message: '当前会话不会被批量休眠' };
     }
     // 卡片成员每人一个专用 serve（core/member-card-serve.js），单独休眠能腾出内存，不按共享 serve 排除。
-    if (options.excludeServe && session.info && session.info.codeagentRunMode === 'serve' && session.info.codeagentMemberCard !== true) {
+    // 每会话专用 serve（卡片成员、助理卡片：放手即关）休眠能腾出整台 serve，不按共享 serve 豁免（审查 B4）。
+    const dedicatedServe = session.info?.codeagentMemberCard === true || session.pty?.host?.idleCloseMs === 0;
+    if (options.excludeServe && session.info && session.info.codeagentRunMode === 'serve' && !dedicatedServe) {
       return { ok: false, error: 'codeagent-lite', message: '卡片模式会话共用后台进程，单独休眠腾不出内存' };
     }
     if (options.excludeNeedsInput && session.info && (session.info.modelConfirmationRequired === true
@@ -5780,6 +5770,8 @@ ${treeKill}
         if (Date.now() > deadline) { unmark(); throw new Error('原卡片模式会话迟迟未退出'); }
         await new Promise(r => setTimeout(r, 30));
       }
+      // 卡片改回终端：旧专用 serve 的镜像目录在它退出后摘掉（审查 F11 S2）。
+      if (this._mayHoldMemberMirror(entry)) this._scheduleMemberCardCleanup(sessionId, entry);
       const created = await create();
       ok = !!created;
       return created;

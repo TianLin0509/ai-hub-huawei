@@ -140,9 +140,10 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const controls = node('div', null, 'codex-native-actions');
     const reply = result => action({ action:'reply', requestId:request.id, epoch, result }, form, error);
     // 决策卡按钮分三档：主按钮（允许、提交）醒目，其余普通，取消 / 跳过只是一行字。
-    const button = (label, run, tone = '') => {
+    const button = (label, run, tone = '', kind = '') => {
       const b = node('button', label, tone ? 'is-' + tone : null);
       b.type = 'button';
+      if (kind) b.dataset.kind = kind;
       b.addEventListener('click', run);
       controls.append(b);
     };
@@ -170,8 +171,12 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       form.append(node('strong',(who || 'AI') + ' 请求授权'),node('p',p.toolCall?.title || p.reason || ''));
       if (p.toolCall?.rawInput) form.append(...humanRows(p.toolCall.rawInput), rawFold('查看原始请求', p.toolCall.rawInput));
       const primaryId = ((p.options || []).find(o => /^allow/.test(String(o.kind || ''))) || (p.options || [])[0])?.optionId;
-      for (const option of p.options || []) button(option.name || option.optionId,
-        () => reply({outcome:{outcome:'selected',optionId:option.optionId}}), option.optionId === primaryId ? 'primary' : '');
+      const KIND_CN = { allow_once: '允许一次', allow_always: '总是允许', reject_once: '拒绝', reject_always: '总是拒绝' };
+      // 同类型只有一个选项时才换中文名（重名不换，免得分不清）；按钮带 data-kind 供样式与自动化按类型识别（审查 W2 P1-3 / P2-3）
+      const kindCount = (p.options || []).reduce((m, o) => m.set(o.kind, (m.get(o.kind) || 0) + 1), new Map());
+      const optionLabel = o => (/^[\x00-\x7F]*$/.test(String(o.name || '')) && kindCount.get(o.kind) === 1 && KIND_CN[o.kind]) || o.name || o.optionId;
+      for (const option of p.options || []) button(optionLabel(option),
+        () => reply({outcome:{outcome:'selected',optionId:option.optionId}}), option.optionId === primaryId ? 'primary' : '', option.kind || '');
       button('取消', () => reply({outcome:{outcome:'cancelled'}}), 'quiet');
     } else if (request.method === 'elicitation/create') {
       form.append(node('strong','需要你的回答'),node('p',p.message || ''));

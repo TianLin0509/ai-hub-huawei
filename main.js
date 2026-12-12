@@ -3142,7 +3142,8 @@ const resumeSession = createResumeSessionHandler({
     if (!assistantService) throw new Error('助理服务尚未就绪');
     assistantService.requireAssistantResume(meta);
     await assistantService.connectBridge();
-    return assistantService.getLaunchOptions(meta.kind, meta.hubId);
+    let launch = assistantService.getLaunchOptions(meta.kind, meta.hubId);
+    return launch;
   },
   prepareOrchestratorResume: meta => {
     if (!global.__orchestrationService) throw new Error('AI 编排服务尚未就绪，编排员暂不能恢复');
@@ -3864,6 +3865,7 @@ catch (error) { console.error('[codeagent-install] 一键安装未启动：', er
 try {
   if (require('./core/company-assistant/gate').companyAssistantEnabled()) {
     const { CompanyAssistant } = require('./core/company-assistant/service');
+    let assistantMeta = meta => meta;
     const live = new (require('./core/hub-assistant/live-history').LiveHistory)();
     const loadMeta = id => {
       if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(id)) return null;
@@ -3914,8 +3916,9 @@ try {
       closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
       renameSession: (id, title) => { const updated = sessionManager.updateSessionMeta(id, { title }); if (updated) { sessionStore.markDirty(id, updated); sendToRenderer('session-updated', { session: updated }); } },
       sendPrompt: (sessionId, text, clientSubmissionId) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true }),
-      getSession: id => sessionManager.getSession(id),
-      getSessionMetadata: loadMeta,
+      // 卡片方式的助理会话（每会话专用 serve）不报原生记录位置：按原生会话号补上，接口报错识别、计量照旧按记录读（2026-12-11）。
+      getSession: id => assistantMeta(sessionManager.getSession(id)),
+      getSessionMetadata: id => assistantMeta(loadMeta(id)),
       resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
       // 「重开助理会话」走 Hub 现有的重启（休眠 → 按原会话恢复），恢复时重新经过 extraMcpProvider 挂会话工具。
       restartSession: id => sessionOperations.restartSession(id),

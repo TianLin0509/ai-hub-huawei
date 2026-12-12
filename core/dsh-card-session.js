@@ -2,7 +2,7 @@
 // DSH 卡片试点会话：平时走共享的原生 ACP 进程；点「后台」时先释放写入锁，再由现有 DSH 终端驱动接管同一会话。
 // 终端里聊过的内容记在终端驱动的事件日志里，回到卡片时从那份日志读回来，卡片历史不缺轮次。
 const fs = require('node:fs');
-const { AcpSession } = require('./acp-session');
+const { AcpSession, dshModelOf } = require('./acp-session');
 const { HostedAcpClient } = require('./dsh-card-host');
 const { readDshCliTranscript } = require('./dsh-cli-session');
 const { dshStopStatus, dshFailureText } = require('./dsh-turn-outcome');
@@ -153,10 +153,22 @@ class DshCardSession extends AcpSession {
     }
   }
 
-  // 模型跟共享进程走，试点期间不在卡片里切换；思考强度和权限模式走原生配置。
+  // 模型、思考强度、权限模式都走 ACP 原生配置（session/set_config_option，按会话生效，不影响共享进程里的其他会话）。
+  // 中途换模型（W2 第 6 项，2026-12-12）：DSH 卡片报了模型配置项就切；没报（旧版 DSH）仍提示去后台终端里切。
+  // 审查 W2 P1-1：判断依据是 DSH 实际生效的模型（模型配置项当前值），不是 Hub 记的 options.model——
+  // 共享宿主按别的会话的模型起来、终端里 /model 换过再切回卡片时，两者会不一致，启动 / 恢复期也要真同步。
   async configure(request = {}, starting = false) {
     const { model, ...rest } = request;
-    if (model && model !== this.options.model) throw new Error('卡片方式暂不支持中途切换模型，请点「后台」在真实终端里切换');
+    if (model && !starting && !this.configOptions) await this.start(); // 冷启动还没连上时先等连上（审查 P2-1）
+    const modelOption = this.configOptions?.find(o => o.category === 'model' || o.id === 'model');
+    const actual = modelOption ? dshModelOf(modelOption.currentValue) : '';
+    if (model && modelOption && actual !== model) {
+      try { return await super.configure({ model, ...rest }, starting); }
+      finally { if (this.currentModel) this.options.model = this.currentModel; } // 恢复、重连沿用实际模型；同带思考强度半成功时也不分裂
+    }
+    if (model && !modelOption && !starting && model !== (this.currentModel || this.options.model)) {
+      throw new Error('这个版本的 DSH 卡片不支持中途切换模型，请点「后台」在真实终端里切换');
+    }
     if (model) this.currentModel = model;
     if (rest.effort || rest.configId) {
       if (rest.effort && !this.configOptions?.some(o => o.category === 'thought_level')) {

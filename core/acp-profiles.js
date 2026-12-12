@@ -365,6 +365,8 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
   const effort = deepseekRoute && !['high', 'max'].includes(opts.effort) ? undefined : opts.effort;
   const dshPermOut = kind === 'deepseek-acp' ? require('./permission-modes').dshPermission(opts.autonomous === true ? null : opts.permissionMode) : null;
   return { id: opts.id, kind, cwd: opts.cwd, profileId, tokenPlanRoute: route.route,
+    // 公司代理 / 网关 / 自有接口的模型名可带 / : ( )（与 dshModelNameOk 放宽口径一致），卡片里换模型时同样放行（审查 W2 P1-2）
+    ...(companyRoute ? { relaxedModelNames: true } : {}),
     userContextWarning: userContext?.warning || null,
     tokenPlanWait: route.waitForReset ? { missingKey: route.missingKey } : null, model, effort,mcpServers,
     // DSH 非完全放开档：越界申请要用户点「允许一次 / 拒绝」，不能由 Hub 自动批准。

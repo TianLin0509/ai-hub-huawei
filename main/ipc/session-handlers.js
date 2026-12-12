@@ -591,6 +591,9 @@ function registerSessionIpc(ipcMain, deps) {
   // （core/group-chat-watcher.js sendToPty），这里不另行补发，避免规则回执错位或重复。
   // 提示按提示闸门口径（core/notice-gate.js）：自动改道成功的不打扰（只进日志），用户亲手点 Lite 的给一行；改道失败才算真失败。
   const SERVE_FALLBACK_NOTICE = '卡片模式暂不可用，已自动改用终端方式继续';
+  // 助理卡片会话不是组队成员：守卫改回终端的提示说「这个助理会话」，失败时让用户在助理页重开（审查 F11 S3）。
+  const assistantWords = (info, text) => (['company-assistant', 'hub-assistant'].includes(info?.purpose)
+    ? String(text).replace('请负责人重开该成员', '请在助理页重开助理会话').replace(/这个成员/g, '这个助理会话') : text);
   const serveFallbackNoticeKey = 'codeagent-serve-fallback';
   sessionManager.on?.('codeagent-serve-fallback', (event = {}) => {
     const { sessionId, reason } = event;
@@ -663,7 +666,7 @@ function registerSessionIpc(ipcMain, deps) {
         noticeKind: ok ? (explicit || left || event.guardBypass === true ? 'user-action' : 'auto') : 'blocking',
         // 卡片成员守卫失效（core/member-card-gate.js 安全网）：照实说原因，不说成服务不可用。
         message: event.guardBypass === true
-          ? (ok ? (event.guardReason === 'deny-drift' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这个成员已改用终端方式继续（终端方式有守卫）' + left
+          ? assistantWords(head, ok ? (event.guardReason === 'deny-drift' ? '这一版 CodeAgent 的后台不认 Hub 的禁用规则，这个成员已改用终端方式继续（终端方式有守卫）' + left
             : /-mirror$/.test(String(event.guardReason || '')) ? String(event.reason || '镜像用户目录没建起来，已改用终端方式运行') + left
             : event.guardReason === 'guard-error' ? '这个成员的卡片方式守卫判定出错，已改用终端方式继续（终端方式有守卫）' + left
             : '这个成员的卡片方式守卫没有拦住一步操作，已改用终端方式继续（终端方式有守卫）' + left) : `卡片方式守卫失效，自动改用终端方式失败：${result?.message || '未知错误'}，请负责人重开该成员`)

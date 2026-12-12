@@ -186,6 +186,7 @@ function serveEnv(env, { configDirEnv, configDir, keepHubIdentity = false }) {
   for (const key of Object.keys(childEnv)) {
     if (/^CODEAGENT_HUB_/.test(key) || (!keepHubIdentity && /^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN|TEAM_TOKEN|HOOK_AUTH|TEAM_AUTH)$/.test(key))) delete childEnv[key];
   }
+  if (!keepHubIdentity) require('./project-mcp-neutral').stripHoisted(childEnv);
   return childEnv;
 }
 

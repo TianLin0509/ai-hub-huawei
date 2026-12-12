@@ -152,7 +152,7 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
 
     // ---- 一轮对话 + 权限确认 ----
     await sendPrompt(s, id, '请运行 echo qwen-ui-ok 并写进文件，然后告诉我输出。');
-    const allowBtn = `[...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim()))`;
+    const allowBtn = `[...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|允许一次|Allow|Allow once)$/.test(b.textContent.trim()))`;
     await s.until(`!!${allowBtn}`, '卡片上出现「要你确认」', 60000);
     await s.shot('02-权限确认');
     const ask = await s.cdp.eval(`document.querySelector('[data-request-id]').innerText.replace(/\\s+/g,' ').slice(0,200)`);
@@ -180,7 +180,7 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     await sendPrompt(s, id, '请用写文件工具写 qwen-ui-edit.txt');
     await s.until(`/qwen-ui-edit\.txt/.test(${cardText(id)}.slice(-600)) && /命令输出是/.test(${cardText(id)}.slice(-600))`, '自动编辑档写完', 60000);
     await s.until(idleJs(id), '这一轮结束', 30000);
-    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '写文件没有弹确认');
+    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|允许一次|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '写文件没有弹确认');
     assert.ok(fs.readdirSync(project, { recursive: true }).some(f => /qwen-ui-edit.txt$/.test(f)), '文件写出来了（会话工作目录里）');
     await s.shot('05b-自动编辑档写文件');
     check('卡片里换到「自动编辑」：' + ae + '；写文件工具直接执行、没有弹确认，文件已写出');
@@ -192,7 +192,7 @@ const metaJs = id => `JSON.stringify((s => ({kind:s.kind, channelPrimary:s.chann
     await s.until(`sessions.get(${q(id)})?.permissionMode === 'bypassPermissions'`, '权限档写回会话', 10000);
     await sendPrompt(s, id, '请运行 echo qwen-ui-bypass 并写进文件，然后告诉我输出。');
     await s.until(`/qwen-ui-bypass/.test(${cardText(id)}) && /命令输出是：[\\s\\S]*qwen-ui-bypass/.test(${cardText(id)})`, '完全放行下直接执行', 60000);
-    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '完全放行后不再弹确认');
+    assert.equal(await s.cdp.eval(`!!([...document.querySelectorAll('[data-request-id] button')].find(b => /^(Approve once|允许|允许一次|Allow|Allow once)$/.test(b.textContent.trim())))`), false, '完全放行后不再弹确认');
     await s.until(idleJs(id), '这一轮结束', 30000);
     await s.shot('06-换档后直接执行');
     check('卡片里当场换到「完全放行」：' + sw + '；再改文件不再弹确认');

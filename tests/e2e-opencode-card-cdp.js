@@ -213,7 +213,7 @@ async function main() {
     const ask = await s.cdp.eval(`JSON.stringify([...document.querySelectorAll('.codex-native-request')].map(f => f.innerText.replace(/\\s+/g, ' ').slice(0, 200)))`);
     await s.shot('m101-occ-02-permission-ask');
     check('卡片里出现权限确认：' + ask);
-    const allowSel = await s.cdp.eval(`(() => { const b = [...document.querySelectorAll('.codex-native-request button, .native-strip-btn')].find(x => /允许|Allow/i.test(x.textContent) && !/始终|always/i.test(x.textContent)); if (!b) return ''; b.setAttribute('data-e2e-allow', '1'); return '[data-e2e-allow="1"]'; })()`);
+    const allowSel = await s.cdp.eval(`(() => { const b = [...document.querySelectorAll('.codex-native-request button, .native-strip-btn')].find(x => /允许|Allow/i.test(x.textContent) && !/始终|总是|always/i.test(x.textContent)); if (!b) return ''; b.setAttribute('data-e2e-allow', '1'); return '[data-e2e-allow="1"]'; })()`);
     assert.ok(allowSel, '找到「允许」按钮');
     await s.click(allowSel);
     await s.until(`${cardIdle(id)} && ${pageText}.includes('命令输出：hello123')`, '工具执行后的回答', 60000);
