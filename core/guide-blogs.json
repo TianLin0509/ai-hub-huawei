@@ -9,15 +9,18 @@
     { "id": "office", "name": "办公助手", "hint": "会议、PPT、会议室、考勤、门户" }
   ],
   "items": [
+    { "ep": "E22", "group": "start", "title": "30 分钟上手路线图：先看这 5 集", "learn": "不知道从哪看起时，按这条路线 30 分钟上手", "postId": "5c1d9f59bb744dd8b71e1667701f7a90", "status": "published", "entries": [] },
     { "ep": "E00", "group": "start", "title": "零基础两分钟下载与打开", "learn": "不用管理员权限，下载、解压、双击打开 AI HUB", "postId": "f0cda58f2be84b21ae545c8726432bc5", "status": "published", "entries": [] },
     { "ep": "E01", "group": "start", "title": "走近 AI HUB：装好、打开、认识界面", "learn": "认得左侧导航、会话栏和底栏各是干什么的", "postId": "42a4559efdb4433a8619723656514c7b", "status": "published", "entries": [] },
     { "ep": "E02", "group": "start", "title": "开启你的第一个会话", "learn": "新建会话、选目录、把第一件事交给 AI", "postId": "a90fcc64688d483eb40a79f37d163dd7", "status": "published", "entries": ["#btn-home"] },
     { "ep": "E12", "group": "start", "title": "连上你的 AI：登录、部门 key、换模型、看额度", "learn": "三步连上公司模型，知道额度还剩多少", "postId": "17fdef8bb93f410291d807f094c4e369", "status": "published", "entries": ["#btn-rail-accounts"] },
     { "ep": "E03", "group": "start", "title": "看懂回答、管好文件和目录", "learn": "看懂 AI 的回答卡片，找到它改过的文件", "postId": "afbb8f984daf4d20a102437f39ebbde0", "status": "published", "entries": [] },
     { "ep": "E04", "group": "daily", "title": "找得回会话", "learn": "搜索、归档、恢复，旧会话一个都不丢", "postId": "1998cb3280f84456b200c5ee14e42dbc", "status": "published", "entries": [] },
+    { "ep": "E24", "group": "daily", "title": "同时开好几个会话不乱：起名、分组、盯状态、省内存", "learn": "会话多了也分得清、找得到，电脑不卡", "postId": "d7c6f29142674d028b83fe3acd450b1b", "status": "published", "entries": [] },
     { "ep": "E09", "group": "daily", "title": "用顺手：输入框与卡片技巧", "learn": "贴图、引用、改写提问，少打字多办事", "postId": "475d1f7788524bf88825271d1a913077", "status": "published", "entries": [] },
     { "ep": "E14", "group": "daily", "title": "效率小技巧：启动中心、定时发送、问一下、截图", "learn": "到点自动发指令，随手问一句不打断会话", "postId": "79925b4adb064939bd798a13e860b2dd", "status": "published", "entries": ["#options-scheduled-prompts"] },
     { "ep": "E15", "group": "daily", "title": "遇到问题不慌：问问 Hub、一键反馈、体检与回退", "learn": "出错时自己定位，一键把问题报给维护人", "postId": "23610890e3824da5affebe06ba7dd530", "status": "published", "entries": ["#options-feedback", "#options-env-check", "#options-versions"] },
+    { "ep": "E23", "group": "daily", "title": "报错速查：看到这句提示，点这里", "learn": "按提示原文找到对应的处理办法", "postId": "e9824b431789419d8022249651e3d51d", "status": "published", "entries": [] },
     { "ep": "E16", "group": "daily", "title": "按需打开：可选功能、低开销模式、常用设置", "learn": "只开用得到的功能，电脑不卡、按键顺手", "postId": "d3fafcdda16849bab60278e6e9fe696c", "status": "published", "entries": ["#options-optional-features"] },
     { "ep": "E05", "group": "advanced", "title": "多个 AI 一起干", "learn": "建 AI 群聊，让几个 AI 讨论、互相审", "postId": "441f19d08f7e43198087a511dd83c077", "status": "published", "entries": [] },
     { "ep": "E13", "group": "advanced", "title": "一句话让 AI 带团队：负责人组队", "learn": "让一个 AI 当负责人，招几个 AI 分头干活", "postId": "c4e09ba364704e7c8bb2a80f5fd49a16", "status": "published", "entries": [] },

@@ -100,7 +100,8 @@ test('预检错误分类：认证、指纹、解析、拒绝、超时、没装 C
   assert.equal(c('bash: codeagent: command not found'), 'no-codeagent');
   assert.equal(c('Error: Unknown command: serve'), 'old-version');
   assert.equal(remote.classifySshFailure({ spawnError: 'ENOENT' }).code, 'no-ssh');
-  assert.match(remote.classifySshFailure({ code: 255, output: 'Permission denied' }).hint, /ssh-keygen/);
+  assert.match(remote.classifySshFailure({ code: 255, output: 'Permission denied' }).hint, /帮我配免密/);
+  assert.match(remote.KEY_HINT_TERMINAL, /ssh-keygen/);
 });
 
 test('只给手动新建的普通 CodeAgent 会话：组队、会议、助理、功能会话不走远程', () => {
@@ -189,7 +190,7 @@ test('拉起与转发 → 断线按退避自动重连 → 再断且重连用尽�
   fx.drop(); // 再断且一直连不上：按 300→600→600 毫秒退避重拨 3 次，用尽进终态
   await until(() => events.some(e => e.startsWith('exit:')), '断线终态', 30000);
   assert.deepEqual(attempts.map(a => [a.attempt, a.delayMs]), [[1, 300], [2, 600], [3, 600]]);
-  assert.match(events.find(e => e.startsWith('exit:')), /远程连接已断开.*已自动重连 3 次未成功/);
+  assert.match(events.find(e => e.startsWith('exit:')), /远程连接已断开：.*自动重连 3 次未接上/);
   assert.equal(host.running, false);
   await assert.rejects(host.ensure(), /远程连接已断开/);
   fx.undrop();
@@ -223,7 +224,7 @@ test('重连退避：3→6→12→24→30→30 秒共 6 次；认证、指纹这
 test('启动失败按原因报错，不留进程', { skip: !hasBash && '没有 Git Bash' }, async t => {
   const fx = fakeRemote(t);
   const host = remote.createRemoteHost({ target: 'me@denied.test', dir: '/srv', sshPath: SSH_FAKE, env: fx.env });
-  await assert.rejects(host.ensure(), error => error.code === 'auth' && /认证失败/.test(error.message));
+  await assert.rejects(host.ensure(), error => error.code === 'auth' && /没接受本机的钥匙/.test(error.message));
   assert.equal(host.pid, null);
   host.release();
 });
@@ -495,5 +496,7 @@ test('远程会话不走本机模型校验：不跑本机 CodeAgent 参数探测
   // 面板不再用原生 datalist（Electron 自动填充驱动空指针崩溃）。
   const panel = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'codeagent-remote-panel.js'), 'utf8');
   assert.ok(!/<datalist|\slist="/.test(panel), '远程面板没有 datalist / list 属性');
-  assert.match(panel, /data-remote="shared-warning"/, '「勿在多人共用服务器使用」常驻');
+  // 第 1 期：「勿在多人共用服务器使用」收进「运行在」旁的 ⓘ 悬停（琥珀色风险图标），不占一行。
+  assert.match(panel, /多人共用的服务器/, '「勿在多人共用服务器使用」仍在');
+  assert.match(panel, /setIconHint\(el\('info'\), INFO_TEXT, \{ tone: 'risk' \}\)/, '提示放在 ⓘ 悬停里');
 });

@@ -290,6 +290,8 @@ async function main() {
         await shot(`${plan.name}-configured`);
         step('点启动');
         const capBefore = await cdp.eval('window.__f1Cap.length');
+        // 替身记录跨 local / ca 两轮共用一个文件：只看这次点启动之后新写的，免得命中上一轮同一替身的旧记录（快审 P1）。
+        const traceBefore = { args: argTrace().length, codex: codexTrace().length };
         await click('#new-session-submit');
         step('会话建成');
         await until(`LaunchF1.state().createdCount > ${before}`, '收到 launch-center:created', 90000);
@@ -308,8 +310,10 @@ async function main() {
         step('替身 / 真实 CLI 收到参数与初始指令');
         if (plan.via === 'fake') {
           const args = await waitFor(() => (plan.kind === 'codex'
-            ? codexTrace().filter(l => l.startsWith('codex-args: ') && !/^codex-args: (app-server|mcp|login|features)\b/.test(l)).map(l => ({ args: [l.slice(12)] }))
-            : argTrace().filter(t => t.persona === plan.kind)).slice(-1)[0], `${plan.kind} 替身被启动`, 60000);
+            ? codexTrace().slice(traceBefore.codex).filter(l => l.startsWith('codex-args: ') && !/^codex-args: (app-server|mcp|login|features)\b/.test(l)).map(l => ({ args: [l.slice(12)] }))
+            // Hub 后台的账号 / 能力探测也会起 CodeAgent（工作目录 codeagent-pool\\probe-cwd，只带两个基础参数），不是这次建的会话：排除。
+            // 12-09 测试线据此误报「冷启动丢 --permission-mode」，12-11 按落盘记录核实真正的会话参数齐全。
+            : argTrace().slice(traceBefore.args).filter(t => t.persona === plan.kind && !/[\\/]codeagent-pool[\\/]probe-cwd$/i.test(t.cwd || ''))).slice(-1)[0], `${plan.kind} 替身被启动`, 60000);
           r.cliArgs = args.args.join(' ').slice(0, 1500);
           const joined = args.args.join(' ');
           if (plan.kind === 'claude') {
@@ -320,26 +324,7 @@ async function main() {
             // PowerShell 替身拿到的参数已去掉引号：approval_policy=on-request / sandbox_mode=read-only。
             if (!/approval_policy="?on-request/.test(joined) || !/sandbox_mode="?read-only/.test(joined) || /--dangerously-bypass/.test(joined)) throw new Error('Codex 编辑前确认参数不对：' + joined.slice(0, 300));
           }
-          if (plan.kind === 'codeagent' && !new RegExp(`--permission-mode ${plan.perm}\\b`).test(joined)) {
-            // Hub 探测 CodeAgent --help 在后台做（core/codeagent-capabilities.js readHelp）：冷启动那一次拿不到帮助就按旧版去掉参数，
-            // 并在会话里提示「权限模式没生效」。记下这一现象，再用同样配置建第二个会话，暖机后第二次必须带上。
-            r.coldDropped = { args: joined.slice(0, 300) };
-            const n0 = argTrace().length;
-            await cdp.eval('window.LaunchCenter?.close?.(); 1');
-            await sleep(800);
-            await openLauncher();
-            await click(row);
-            await until(`WorkspaceController.launchSnapshot().kind === 'codeagent'`, '再次选中 CodeAgent', 10000);
-            await sleep(1000);
-            if (plan.run) await seg('new-session-run-mode', plan.run);
-            await seg('new-session-permission', plan.perm);
-            const b2 = await cdp.eval('LaunchF1.state().createdCount');
-            await click('#new-session-submit');
-            await until(`LaunchF1.state().createdCount > ${b2}`, 'CodeAgent 第二个会话建成', 90000);
-            const again = await waitFor(() => argTrace().slice(n0).filter(t => t.persona === 'codeagent').slice(-1)[0], 'CodeAgent 第二次启动', 60000);
-            r.cliArgs2 = again.args.join(' ').slice(0, 600);
-            if (!new RegExp(`--permission-mode ${plan.perm}\\b`).test(r.cliArgs2)) throw new Error(`CodeAgent 暖机后第二次启动仍缺 --permission-mode ${plan.perm}：${r.cliArgs2.slice(0, 200)}`);
-          } else if (plan.kind === 'codeagent') {
+          if (plan.kind === 'codeagent') {
             if (!new RegExp(`--permission-mode ${plan.perm}\\b`).test(joined)) throw new Error('CodeAgent 启动参数缺 --permission-mode ' + plan.perm);
             if (!/--disable-update/.test(joined)) throw new Error('CodeAgent 启动参数缺 --disable-update');
           }

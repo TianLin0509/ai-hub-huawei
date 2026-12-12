@@ -639,20 +639,27 @@
   // 快捷钮落位（r27f 审查第 4 项，r27f3 返工）：先放头顶；和状态灯（展开后可能多列、贴边翻到上方）或小圆点有任何重叠，
   // 就在可见窗口里找离头顶最近、四周都不碰灯和小圆点的位置——横排放不下再试竖排（三颗钮叠成一列，通常落到灯列另一侧）；
   // 实在没有空位就这一次不露面（visibility 隐藏，鼠标点不到它，灯照常点得到），不拿重叠的位置凑合。
+  // #660（2026-12-12）：看得见的身体也是障碍物——以前避让清单只有灯和小圆点，小圆点亮着时头顶那一位总差几像素碰到它，
+  // 兜底就挑了「小圆点正下方」，整条钮叠在身体正中间。现在头顶那一位整个抬过小圆点；兜底只会落在身体左右两侧或更高处，都放不下就这次不显示。
   function placeQuick({ H, body, visL, visR, cx, lampBox, dotLeft }) {
     quickEl.classList?.remove('col');   // 先按横排量尺寸，竖排尺寸由它换算
     const RW = quickEl.offsetWidth || 144, RH = quickEl.offsetHeight || 30, GAP = 6;
     let top = H - (6 - box.bottom * body) - body + box.top * body;
     if (!headEl.hidden) { const r = headEl.getBoundingClientRect(); if (r.height > 0) top = Math.min(top, r.top); }
     let bottom = H - top + 6;
-    if (!dotEl.hidden) bottom = Math.max(bottom, body * 0.933 - box.bottom * body + 26);
+    // 小圆点亮着：头顶那一位整个抬到小圆点上方（小圆点底边 + 高 + 间隔），不再只抬 26px 而和它的避让框重叠
+    if (!dotEl.hidden) bottom = Math.max(bottom, body * 0.933 - box.bottom * body + 6 + (dotEl.offsetHeight || 22) + GAP);
     bottom = Math.min(H - RH - 4, bottom);
     const prefL = clampNum(cx - RW / 2, visL, Math.max(visL, visR - RW)), prefT = H - bottom - RH;
     // 障碍物统一成窗口坐标（左、上、右、下），四周各多让 GAP，连「信」上的角标也不压灯
     const obs = [];
     if (lampBox) { const t = H - lampBox.bottom - lampBox.height; obs.push([lampBox.left - GAP, t - GAP, lampBox.left + lampBox.width + GAP, t + lampBox.height + GAP]); }
     if (!dotEl.hidden) { const dh = dotEl.offsetHeight || 22, db = body * 0.933 - box.bottom * body + 6; obs.push([dotLeft - GAP, H - db - dh - GAP, dotLeft + (dotEl.offsetWidth || 24) + GAP, H - db + GAP]); }
-    const free = (l, t, w, h) => obs.every(o => l >= o[2] || l + w <= o[0] || t >= o[3] || t + h <= o[1]);
+    // 看得见的身体（含头饰）：上沿就是上面算的头顶 top，下沿是脚底（离窗口底 6px）；伸出屏幕的那截不算。只让 2px，头顶那一位贴着头顶照样放得下。
+    { const side = (WIN_W - body) / 2, l = Math.max(visL, side + body * box.left), r = Math.min(visR, side + body * (1 - box.right));
+      if (r > l) obs.push([l - 2, top - 2, r + 2, H - 6 + 2]); }
+    // 复审 P2：四边带 0.01 容差（和 inWin 一致），免得「贴着障碍物上沿」因浮点误差判成重叠、白走一趟兜底。
+    const free = (l, t, w, h) => obs.every(o => l >= o[2] - 0.01 || l + w <= o[0] + 0.01 || t >= o[3] - 0.01 || t + h <= o[1] + 0.01);
     const inWin = (l, t, w, h) => l >= visL - 0.01 && l + w <= visR + 0.01 && t >= 3.99 && t + h <= H - 3.99;
     let best = null;
     // 2026-12-05：四颗钮横排 144px，贴边很深时可见段可能比它窄，头顶这一位也要先核在可见区里，否则改试竖排。

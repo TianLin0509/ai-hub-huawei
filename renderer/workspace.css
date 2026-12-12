@@ -540,3 +540,57 @@
   .workspace-archive-categories button,
   .workspace-archive-custom { animation: none !important; transition: none !important; }
 }
+
+/* 启动中心 · CodeAgent「运行在」（远程 SSH 第 1 期，renderer/codeagent-remote-panel.js）：一行下拉 + 选了服务器才出现的紧凑检查区。 */
+.session-where { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.session-where[hidden] { display: none; }
+.session-where-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.session-where-line select { flex: 1 1 auto; min-width: 0; }
+.session-where-info { display: inline-flex; flex: 0 0 auto; }
+.session-where-beta { flex: 0 0 auto; padding: 1px 6px; border-radius: 4px; background: rgba(var(--rgb-info), 0.12); color: var(--brand, rgb(var(--rgb-info))); font-size: 12px; line-height: 18px; }
+.session-where-beta[hidden] { display: none; }
+.session-model-remote { min-height: 33px; display: flex; align-items: center; padding: 6px 10px; border: 1px dashed var(--border-mid, var(--border)); border-radius: var(--radius-sm); color: var(--fg-muted, var(--text-muted)); font-size: 13px; }
+.session-model-remote[hidden] { display: none; }
+.session-remote-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border-mid, var(--border)); border-radius: 10px; background: var(--surface-overlay, var(--bg-tertiary)); }
+.session-remote-panel[hidden] { display: none; }
+.session-remote-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.session-remote-input { display: flex; flex-direction: column; gap: 3px; flex: 1 1 200px; min-width: 0; }
+.session-remote-input[hidden] { display: none; }
+.session-remote-input > span { color: var(--fg-muted, var(--text-muted)); font-size: 11.5px; }
+.session-remote-input input { box-sizing: border-box; width: 100%; height: 32px; padding: 0 10px; border: 1px solid var(--border-mid, var(--border)); border-radius: 8px; background: var(--surface-card, var(--bg-secondary)); color: var(--fg-strong, var(--text-primary)); font: 13px inherit; }
+.session-remote-input input:focus { outline: none; border-color: var(--brand, rgb(var(--rgb-info))); }
+.session-remote-input input[readonly], .session-remote-input input:disabled { opacity: .7; }
+.session-remote-btn { flex: 0 0 auto; height: 32px; padding: 0 14px; border: 1px solid var(--border-mid, var(--border)); border-radius: 999px; background: var(--surface-card, var(--bg-secondary)); color: var(--fg-default, var(--text-primary)); font: 600 13px inherit; white-space: nowrap; cursor: pointer; }
+.session-remote-btn.primary { border-color: var(--brand, rgb(var(--rgb-info))); background: var(--brand, rgb(var(--rgb-info))); color: var(--fg-inverse, #fff); }
+.session-remote-btn:disabled { opacity: .65; cursor: default; }
+.session-remote-steps .session-remote-btn { height: 24px; padding: 0 10px; font-size: 12px; }
+.session-remote-more > summary { width: fit-content; color: var(--fg-muted, var(--text-muted)); font-size: 12px; cursor: pointer; }
+.session-remote-more[open] > summary { margin-bottom: 6px; }
+.session-remote-note { margin-top: 4px; color: var(--fg-muted, var(--text-muted)); font-size: 12px; }
+.session-remote-dirs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--fg-muted, var(--text-muted)); font-size: 12px; }
+.session-remote-dirs[hidden] { display: none; }
+.session-remote-chip { height: 24px; padding: 0 9px; border: 1px solid var(--border-mid, var(--border)); border-radius: 999px; background: var(--surface-card, var(--bg-secondary)); color: var(--fg-default, var(--text-primary)); font: 12px inherit; cursor: pointer; }
+.session-remote-status { font-size: 12.5px; color: var(--fg-default, var(--text-secondary)); }
+.session-remote-status[hidden], .session-remote-small[hidden], .session-remote-steps[hidden], .session-remote-setup[hidden] { display: none; }
+.session-remote-status[data-level="ok"] { color: var(--status-success, #1f9d55); }
+.session-remote-status[data-level="warn"] { color: var(--status-warning, #b7791f); }
+.session-remote-status[data-level="error"] { color: var(--status-danger, #d14343); }
+.session-remote-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.session-remote-step { display: grid; grid-template-columns: 18px auto minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 24px; font-size: 12.5px; color: var(--fg-default, var(--text-primary)); }
+.session-remote-step-icon { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; font-size: 11px; font-weight: 700; background: var(--surface-card, var(--bg-secondary)); color: var(--fg-muted, var(--text-muted)); }
+.session-remote-step[data-state="ok"] .session-remote-step-icon { background: color-mix(in srgb, var(--status-success, #1f9d55) 18%, transparent); color: var(--status-success, #1f9d55); }
+.session-remote-step[data-state="fail"] .session-remote-step-icon { background: color-mix(in srgb, var(--status-danger, #d14343) 18%, transparent); color: var(--status-danger, #d14343); }
+.session-remote-step[data-state="warn"] .session-remote-step-icon { background: color-mix(in srgb, var(--status-warning, #d99a1e) 20%, transparent); color: var(--status-warning, #b7791f); }
+.session-remote-step[data-active="1"] .session-remote-step-icon { animation: session-remote-pulse 1s ease-in-out infinite; }
+.session-remote-step[data-state="skip"], .session-remote-step[data-state="pending"]:not([data-active="1"]) { color: var(--fg-muted, var(--text-muted)); }
+.session-remote-step-label { white-space: nowrap; }
+.session-remote-step-detail { min-width: 0; color: var(--fg-muted, var(--text-muted)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-remote-step[data-state="fail"] .session-remote-step-detail { color: var(--status-danger, #d14343); }
+@keyframes session-remote-pulse { 50% { opacity: .35; } }
+.session-remote-setup { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px dashed var(--border-mid, var(--border)); }
+.session-remote-small { font-size: 11.5px; color: var(--fg-muted, var(--text-muted)); }
+.session-remote-small[data-level="error"] { color: var(--status-danger, #d14343); }
+.session-remote-row[hidden] { display: none; }
+.session-remote-setup-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.session-remote-setup-status[hidden] { display: none; }
+.session-remote-setup-status .session-remote-btn { height: 24px; padding: 0 10px; font-size: 12px; }

@@ -110,12 +110,44 @@ export async function collectAnthropicMessage(response){
 
 // ---------- Codex (OpenAI Responses) ----------
 const RESPONSES_FIELDS=new Set(['model','input','instructions','stream','tools','tool_choice','parallel_tool_calls','temperature','max_output_tokens','reasoning','store','include']);
-function responsesText(parts,keepImages=false){
+// companyImages：公司上游只认 { type:'image_url', image_url:{ url:data:image… } }（l1-provider.mjs imageParts，读图转述已在真机跑通的形状），
+// 所以去掉 detail、只转内联图，外链图换成占位文字。
+const INLINE_IMAGE=/^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+function responsesText(parts,keepImages=false,companyImages=false){
   if(typeof parts==='string')return parts;
   if(!Array.isArray(parts))return '';
   return parts.map(p=>['input_text','output_text','text'].includes(p?.type)&&typeof p.text==='string'?{type:'input_text',text:p.text}
-    :keepImages&&p?.type==='input_image'&&typeof p.image_url==='string'&&p.image_url?{type:'input_image',image_url:p.image_url,...(typeof p.detail==='string'?{detail:p.detail}:{})}
+    :keepImages&&p?.type==='input_image'&&typeof p.image_url==='string'&&p.image_url&&(!companyImages||INLINE_IMAGE.test(p.image_url))
+      ?{type:'input_image',image_url:p.image_url,...(!companyImages&&typeof p.detail==='string'?{detail:p.detail}:{})}
     :{type:'input_text',text:placeholder(p?.type||'unknown')});
+}
+// 公司上游的图片预算（Issue #191 复审）：Codex 不存状态，每轮把历史里的图全部重传。只从最新往前留最多 4 张、合计不超 16 MB，
+// 单张 base64 超 5 MB 的不发；更早的图换成原来的占位文字，过大的写明原因。单条消息的相邻文字段合并，分段数远低于 l1-provider 的 32 段上限。
+const COMPANY_MAX_IMAGES=4,COMPANY_MAX_IMAGE_CHARS=5*1024*1024,COMPANY_MAX_IMAGE_TOTAL=16*1024*1024;
+const tooLarge=chars=>`[图片过大未发送：约 ${(chars/1024/1024).toFixed(1)} MB，单张上限 ${COMPANY_MAX_IMAGE_CHARS/1024/1024} MB]`;
+function mergeTexts(parts){
+  const out=[];
+  for(const p of parts){const last=out[out.length-1];if(p.type==='input_text'&&last?.type==='input_text')out[out.length-1]={type:'input_text',text:last.text+'\n'+p.text};else out.push(p);}
+  return out;
+}
+function budgetCompanyImages(input){
+  let kept=0,total=0;
+  const fit=part=>{
+    const chars=part.image_url.length;
+    if(chars>COMPANY_MAX_IMAGE_CHARS)return {type:'input_text',text:tooLarge(chars)};
+    if(kept>=COMPANY_MAX_IMAGES||total+chars>COMPANY_MAX_IMAGE_TOTAL)return {type:'input_text',text:placeholder('input_image')};
+    kept++;total+=chars;return part;
+  };
+  const out=input.slice();
+  for(let i=out.length-1;i>=0;i--){
+    const item=out[i],key=!item.type||item.type==='message'?'content':(item.type==='function_call_output'||item.type==='custom_tool_call_output')?'output':'';
+    const parts=key&&Array.isArray(item[key])?item[key]:null;
+    if(!parts||!parts.some(p=>p?.type==='input_image'))continue;
+    const next=new Array(parts.length);
+    for(let j=parts.length-1;j>=0;j--)next[j]=parts[j]?.type==='input_image'?fit(parts[j]):parts[j];
+    out[i]={...item,[key]:mergeTexts(next)};
+  }
+  return out;
 }
 const summaryText=item=>Array.isArray(item?.summary)?item.summary.filter(p=>p?.type==='summary_text'&&typeof p.text==='string').map(p=>p.text).join(''):'';
 const CODEX_ITEMS=new Set(['reasoning','function_call','custom_tool_call','function_call_output','custom_tool_call_output','message']);
@@ -130,7 +162,7 @@ function normalizeCodexTools(tools){
   }
   return out;
 }
-export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,requireUpstreamModel=true,failureWho=''}){
+export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768,maxReasoningItems=4096,maxReasoningBytes=64*1024*1024,onRequest=()=>{},keepImages=false,companyImages=false,requireUpstreamModel=true,failureWho=''}){
   const store=new Map();let bytes=0;
   const toolArgs=new Map(); // call id -> original custom-tool argument text, newest maxReasoningItems kept
   const rememberToolArguments=(id,value)=>{toolArgs.delete(id);toolArgs.set(id,value);while(toolArgs.size>maxReasoningItems)toolArgs.delete(toolArgs.keys().next().value);};
@@ -144,6 +176,8 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       // The transport passes this same object as `request` to the response side,
       // so the resolved model must be written back in place.
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
+      // keepImages 可以是开关，也可以按模型判断（公司反代：目录声明能收图片的模型才保留，Issue #191）。
+      const images=typeof keepImages==='function'?keepImages(body.model)===true:keepImages===true;
       const clean={};
       for(const k of Object.keys(body))if(RESPONSES_FIELDS.has(k))clean[k]=body[k];
       clean.store=false;delete clean.previous_response_id;
@@ -152,10 +186,11 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       if(clean.tool_choice!==undefined&&typeof clean.tool_choice!=='string')clean.tool_choice='auto';
       const input=typeof clean.input==='string'?[{role:'user',content:clean.input}]:Array.isArray(clean.input)?clean.input:[];
       clean.input=input.filter(item=>object(item)&&(item.type===undefined||CODEX_ITEMS.has(item.type))).map(item=>{
-        if(!item.type||item.type==='message')return {...item,content:responsesText(item.content,keepImages&&item.role==='user')};
-        if(item.type==='function_call_output'||item.type==='custom_tool_call_output')return {...item,output:responsesText(item.output,keepImages)};
+        if(!item.type||item.type==='message')return {...item,content:responsesText(item.content,images&&item.role==='user',companyImages)};
+        if(item.type==='function_call_output'||item.type==='custom_tool_call_output')return {...item,output:responsesText(item.output,images,companyImages)};
         return item;
       });
+      if(images&&companyImages)clean.input=budgetCompanyImages(clean.input);
       // 思考档按 Codex 请求里的 reasoning.effort 走（以前硬写 high，用户在 Codex 里调低档不生效）；没给时仍是 high。
       const effort=upstreamEffort(object(body.reasoning)?body.reasoning.effort:body.reasoning_effort);
       clean.reasoning={effort};
@@ -163,7 +198,7 @@ export function createCodexAdapter({defaultModel,resolve=null,maxTokensCap=32768
       // the client echoes back in the item's summary (Hub sends the whole thinking there). Tool history
       // without any reasoning item is normal when the model did not think (DeepSeek often does not).
       const converted=convertResponsesRequest(clean,{mapReasoning:()=>({thinking:{type:'enabled'},reasoning_effort:effort}),
-        resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id),images:keepImages});
+        resolveReasoning:item=>store.get(item.id)??summaryText(item),resolveToolArguments:id=>toolArgs.get(id),images});
       // The verified Codex upstream contract requires exactly these controls.
       converted.tool_choice='auto';converted.parallel_tool_calls=true;delete converted.top_p;
       // 空工具表（Codex 上下文压缩等）在各上游出口统一去掉（tool-fields.cjs withoutEmptyTools），这里不再各删一份。

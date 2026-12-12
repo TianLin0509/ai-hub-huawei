@@ -31,9 +31,44 @@ const CANDIDATES = {
   free: ['kimi', 'qwen', 'opencode', 'pi', 'hermes', 'codeagent'],
   dept: ['kimi', 'qwen', 'opencode', 'pi', 'hermes'],
 };
-const report = { started: new Date().toISOString(), machine: os.hostname(), sources: {}, notes: [] };
+// 12-10 总负责人限时（≤30 分钟）：--need 1 每类只要 1 种；--kinds 源:harness[/harness]，逐类改候选。
+const NEED = Number(argOf('--need') || 2);
+for (const pair of (argOf('--kinds') || '').split(',').filter(Boolean)) { const [src, list] = pair.split(':'); if (src && list) CANDIDATES[src] = list.split('/'); }
+// 12-10 C4 r4（稳定性线要求）：上一轮能力探测用了真实 .cac，疑似从继承的环境变量来；起隔离 Hub 前删掉。
+const strippedEnv = ['CODEAGENT3_CONFIG_DIR', 'AI_HUB_CODEAGENT_CONFIG_DIR'].filter(k => k in process.env);
+for (const k of strippedEnv) delete process.env[k];
+const report = { started: new Date().toISOString(), machine: os.hostname(), sources: {}, notes: [], cleanup: {} };
 let secret = null; // 领取来的网关 Key：只在内存
 const redact = text => (secret ? String(text).split(secret).join('<key>') : String(text));
+
+// 采样：命令行含隔离根完整路径的进程（PID、进程名、命令行，令牌抹掉），隔离根是否还在、敏感副本是否还在。
+// 根路径经环境变量传给 PowerShell，查询进程自己的命令行里不含根路径，不会把自己算进去。
+// 列出 codeagentcli serve 进程：PID、端口、令牌（令牌只在内存里比对，写报告前抹掉）、配置目录、创建时间。
+function listServes() {
+  if (process.platform !== 'win32') return [];
+  const ps = "@(Get-CimInstance Win32_Process -Filter \"Name='codeagentcli.exe'\" | Where-Object { $_.CommandLine -match ' serve ' } | ForEach-Object { [pscustomobject]@{ pid=$_.ProcessId; cmd=$_.CommandLine; created=$_.CreationDate.ToString('o') } }) | ConvertTo-Json -Compress";
+  const res = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, encoding: 'utf8', timeout: 30000 });
+  let v = []; try { v = JSON.parse((res.stdout || '').trim() || '[]'); if (!Array.isArray(v)) v = [v]; } catch { return []; }
+  return v.map(x => ({ pid: x.pid, created: x.created, port: (/--port (\d+)/.exec(x.cmd) || [])[1] || '', token: (/--token (\S+)/.exec(x.cmd) || [])[1] || '',
+    configDir: ((/--config-dir "?([^"]+)"?/.exec(x.cmd) || [])[1] || '').trim() }));
+}
+const shownServe = x => ({ pid: x.pid, port: x.port, token: x.token ? '<r>' : '', configDir: x.configDir, created: x.created });
+
+function sampleLeftovers(root, mine = []) {
+  const now = listServes();
+  const serves = mine.map(m => { const hit = now.find(x => x.pid === m.pid || (m.token && x.token === m.token) || (m.port && x.port === m.port && x.token === m.token)); return { ...shownServe(m), alive: !!hit }; });
+  let procs = [];
+  if (process.platform === 'win32') {
+    const ps = "$r=$env:F1_SAMPLE_ROOT; @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($r) } | ForEach-Object { $c=($_.CommandLine -replace '--token \\S+','--token <r>'); [pscustomobject]@{ pid=$_.ProcessId; name=$_.Name; cmd=$c.Substring(0,[Math]::Min(300,$c.Length)) } }) | ConvertTo-Json -Compress";
+    const res = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, encoding: 'utf8', timeout: 30000, env: { ...process.env, F1_SAMPLE_ROOT: root } });
+    try { const v = JSON.parse((res.stdout || '').trim() || '[]'); procs = Array.isArray(v) ? v : [v]; } catch { procs = [{ error: (res.stderr || res.stdout || '').slice(0, 200) }]; }
+  }
+  const exists = fs.existsSync(root);
+  const sensitive = exists ? ['cac', path.join('data', 'w3-login'), path.join('data', 'company-w3'), path.join('data', 'api-gateway')].filter(d => fs.existsSync(path.join(root, d))) : [];
+  let left = [];
+  if (exists) { try { left = fs.readdirSync(root, { recursive: true }).slice(0, 8); } catch {} }
+  return { at: new Date().toISOString(), serves, procs, rootGone: !exists, sensitive, left };
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -64,6 +99,7 @@ async function withHub(label, prepare, body) {
   const extraEnv = { USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
     CLAUDE_HUB_HOME_DIR: home, CLAUDE_HUB_E2E_FAKE_HOME: '1', AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces') };
   await prepare({ root, home, data, extraEnv });
+  const segStart = Date.now() - 2000;
   let hub, cdp;
   try {
     log(`${label}：启动隔离 Hub`);
@@ -83,14 +119,33 @@ async function withHub(label, prepare, body) {
     return await body({ root, home, data, ui, cdp });
   } finally {
     if (cdp) await cdp.close().catch(() => {});
-    if (hub) { await gracefulQuit(hub).catch(() => {}); fs.writeFileSync(path.join(out, `20261209-f1-real-${label}-hub.log`), redact(hub.log().join('\n'))); }
-    // 副本（账号文件、W3 登录态、Key 密文）随临时根目录一起删。
-    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 30, retryDelay: 1000 }); report.notes.push(`${label}：临时目录已删`); }
-    catch (error) {
-      // 12-09 绿区：Hub 退出后仍有 CodeAgent 探测进程占着 probe-cwd，整棵删不掉；核对敏感副本是否已删。
-      const sensitive = ['cac', path.join('data', 'w3-login'), path.join('data', 'company-w3'), path.join('data', 'api-gateway')].filter(d => fs.existsSync(path.join(root, d)));
-      report.notes.push(`${label}：临时目录未删净 ${root}（${error.message.slice(0, 120)}）；敏感副本残留：${sensitive.length ? sensitive.join(',') : '无'}`);
+    // 12-10 稳定性线（C4 复测）要求：优雅退出等 40 秒（Hub 正常退出最长约 27 秒，20 秒就强杀会造成假残留）；
+    // 不管成败先删 W3 登录态；强杀后也删隔离根；退出后 5 秒、60 秒各采一次残留进程与隔离根状态。
+    const quit = { ms: null, forced: false, error: null };
+    const mine = listServes().filter(x => Date.parse(x.created) >= segStart);
+    let quitLines = [];
+    if (hub) {
+      const tq = Date.now();
+      try { await gracefulQuit(hub, { timeoutMs: 40000 }); } catch (error) { quit.forced = true; quit.error = redact(String(error.message)).slice(0, 160); }
+      quit.ms = Date.now() - tq;
+      fs.writeFileSync(path.join(out, `20261209-f1-real-${label}-hub.log`), redact(hub.log().join('\n')));
+      quitLines = hub.log().filter(l => /\[codeagent-serve\] 退出收尾/.test(l)).map(l => redact(l).replace(/--token \S+/g, '--token <r>').slice(0, 300));
     }
+    const tExit = Date.now();
+    for (const d of ['w3-login', 'company-w3']) { try { fs.rmSync(path.join(data, d), { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }); } catch {} }
+    // 隔离根里有超过 260 字符的路径，普通删除删不净，Windows 上加长路径前缀
+    const LP = '\\\\?\\';
+    const longRoot = (process.platform === 'win32' && !root.startsWith(LP)) ? LP + path.resolve(root) : root;
+    const tryRm = () => { try { fs.rmSync(longRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }); } catch {} return !fs.existsSync(root); };
+    const rootGoneImmediately = tryRm();
+    await sleep(Math.max(0, tExit + 5000 - Date.now()));
+    const s5 = sampleLeftovers(root, mine);
+    tryRm();
+    await sleep(Math.max(0, tExit + 60000 - Date.now()));
+    const s60 = sampleLeftovers(root, mine);
+    if (!s60.rootGone) { tryRm(); s60.rootGoneAfterRetry = !fs.existsSync(root); }
+    report.cleanup[label] = { quit, servesBeforeQuit: mine.map(shownServe), quitLines, rootGoneImmediately, s5, s60 };
+    report.notes.push(`${label}：退出 ${quit.ms} ms${quit.forced ? '（强杀）' : ''}；5 秒残留进程 ${s5.procs.length} 个、根${s5.rootGone ? '已删' : '在'}；60 秒残留进程 ${s60.procs.length} 个、根${s60.rootGone ? '已删' : '在'}`);
   }
 }
 
@@ -191,7 +246,7 @@ async function tryHarness(ui, cdp, kind) {
 async function runCandidates(label, ui, cdp) {
   const rows = [];
   for (const kind of CANDIDATES[label]) {
-    if (rows.filter(r => r.ok).length >= 2) break;
+    if (rows.filter(r => r.ok).length >= NEED) break;
     rows.push(await tryHarness(ui, cdp, kind));
     console.log(`${label} · ${kind}: ${rows[rows.length - 1].ok ? '✓ ' + rows[rows.length - 1].reply50 : '✗ ' + rows[rows.length - 1].error}`);
   }
@@ -277,13 +332,13 @@ main().catch(error => { report.fatal = redact(String(error && error.stack || err
     const brief = {};
     for (const [k, v] of Object.entries(report.sources)) {
       const rows = Array.isArray(v) ? v : (v?.rows || []);
-      brief[k] = { ok: rows.filter(r => r.ok).length >= 2, harness: rows.map(r => ({ k: r.kind, ok: !!r.ok, model: r.model, src: r.source, reply: r.reply50, createS: r.createMs && Math.round((r.createMs - (r.installMs || 0)) / 100) / 10, installS: r.installMs && Math.round(r.installMs / 1000), replyS: r.replyMs && Math.round((r.replyMs - (r.installMs || 0)) / 100) / 10, shot: r.shot, err: r.error })), extra: Array.isArray(v) ? undefined : { claim: v?.claim, save: v?.save, error: v?.error } };
+      brief[k] = { ok: rows.filter(r => r.ok).length >= NEED, harness: rows.map(r => ({ k: r.kind, ok: !!r.ok, model: r.model, src: r.source, reply: r.reply50, createS: r.createMs && Math.round((r.createMs - (r.installMs || 0)) / 100) / 10, installS: r.installMs && Math.round(r.installMs / 1000), replyS: r.replyMs && Math.round((r.replyMs - (r.installMs || 0)) / 100) / 10, shot: r.shot, err: r.error })), extra: Array.isArray(v) ? undefined : { claim: v?.claim, save: v?.save, error: v?.error } };
     }
     report.brief = brief;
     if (!report.fatal && !Object.values(brief).every(b => b.ok)) process.exitCode = 1;
     fs.mkdirSync(out, { recursive: true });
     fs.writeFileSync(path.join(out, '20261209-launch-f1-real.json'), redact(JSON.stringify(report, null, 1)));
-    console.log(redact(JSON.stringify({ fatal: report.fatal, brief, notes: report.notes })));
+    console.log(redact(JSON.stringify({ fatal: report.fatal, strippedEnv, brief, cleanup: report.cleanup, notes: report.notes })));
     // 12-09 绿区：报告写完后仍有句柄没关，进程挂了 80 分钟堵住后面的 npm test；写完主动退出。
     setTimeout(() => process.exit(process.exitCode || 0), 3000);
   });

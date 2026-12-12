@@ -220,9 +220,10 @@ function listViaLogin({ projectId, onLogin, now = Date.now }) {
   state.loginTry = entry;
   return entry.promise;
 }
-function listViaToken({ projectId }) {
+// #579 复审遗留：signal / timeoutMs 透传到底层每个请求，兜底到点放弃或外层取消时后台请求一并停掉。
+function listViaToken({ projectId, signal = null, timeoutMs = LOGIN_BUDGET_MS }) {
   if (!loginLister || !hasToken()) return Promise.resolve({ ok: false, reason: '没有登录口令' });
-  return Promise.resolve().then(() => loginLister({ projectId, timeoutMs: LOGIN_BUDGET_MS, want: [...state.loginWants].slice(0, 8), tokenOnly: true }))
+  return Promise.resolve().then(() => loginLister({ projectId, timeoutMs, signal, want: [...state.loginWants].slice(0, 8), tokenOnly: true }))
     .then(normalizeLoginResult, error => ({ ok: false, reason: errText(error) || '带口令查询出错' }));
 }
 function normalizeLoginResult(r) {
@@ -569,6 +570,8 @@ function topAppVersion(records) {
   const { compareVersions } = require('./manifest');
   return (records || []).map(appVersionOf).filter(Boolean).sort((a, b) => compareVersions(b, a))[0] || '';
 }
+// #579 复审 P1-2：Pages 已有较新版本时，兜底查发布列表这一步自己的时限。
+const FALLBACK_BUDGET_MS = 4000;
 async function listPage(args) {
   const { fetchImpl, projectId, page, timeoutMs, signal = null, now = Date.now } = args;
   if ((state.indexMode || state.loginMode) && page > 1) return { records: [], total: 0 };
@@ -582,11 +585,14 @@ async function listPage(args) {
       state.pagesNote = errText(error);
     }
     if (pg && !pg.records.some(appVersionOf)) state.pagesNote = '内源 Pages 索引里没有程序版本';
-    else if (pg && !indexLooksStale(pg.records)) return usePages(pg);
+    // #579：用户手动检查（wantNewest）时，Pages 里即使已有比本机新的版本也再兜底查一次发布列表——Pages 停在 314、内源已发 316 时
+    // 原先直接用 314，用户要重启两次。后台静默检查仍以 Pages 为准，不多发请求。
+    else if (pg && !indexLooksStale(pg.records) && !args.wantNewest) return usePages(pg);
     else if (pg) {
+      const stale = indexLooksStale(pg.records);
       // 有程序版本、但没有比本机新的（本机已是最新的常态，或流水线还没把新版写进 Pages）：顺带试一次老路，只用匿名接口、不开 Edge；
       // 老路查到比 Pages 更新的程序版本就用老路，否则（含老路要求登录、出错）以 Pages 为准——Pages 带着全部附件。
-      state.pagesNote = '内源 Pages 索引里没有比本机新的程序版本，往下试了老路';
+      state.pagesNote = stale ? '内源 Pages 索引里没有比本机新的程序版本，往下试了老路' : '手动检查更新：Pages 索引之外又查了一次发布列表';
       const { compareVersions } = require('./manifest');
       const hasWant = recs => !!args.wantRelease && (recs || []).some(r => {
         const n = normVersion(r && r.version);
@@ -596,16 +602,35 @@ async function listPage(args) {
         const a = topAppVersion(recs), b = topAppVersion(pg.records);
         return (!!a && compareVersions(a, b) > 0) || (hasWant(recs) && !hasWant(pg.records));
       };
+      // #579 复审 P1-2：Pages 已有比本机新的版本、只为确认「是不是最新」多查的这一步，单独限 FALLBACK_BUDGET_MS（4 秒）。
+      const sub = stale ? null : new AbortController();
+      const TIMEOUT = {};
+      let endLate = null;
+      const onOuter = () => { sub.abort(); if (endLate) endLate(TIMEOUT); };
+      if (sub && signal) { if (signal.aborted) sub.abort(); else signal.addEventListener('abort', onOuter, { once: true }); }
+      let timer = null;
+      const late = sub ? new Promise(r => { endLate = r; timer = setTimeout(() => { sub.abort(); r(TIMEOUT); }, FALLBACK_BUDGET_MS); }) : null;
+      const within = p => (late ? Promise.race([p, late]) : p);
       try {
-        const r = await listPageLegacy({ ...args, noLogin: true });
-        if (newer(r.records)) return r;
-      } catch (error) { if (signal && signal.aborted) throw error; }
-      if (signal && signal.aborted) throw new Error('已取消');
-      const t = await listViaToken({ projectId });
-      if (t.ok && newer(t.records)) return useLoginList(t);
+        try {
+          const r = await within(listPageLegacy({ ...args, noLogin: true, listFirst: !stale, ...(sub ? { signal: sub.signal, timeoutMs: Math.min(Number(timeoutMs) || FALLBACK_BUDGET_MS, FALLBACK_BUDGET_MS) } : {}) }));
+          if (r !== TIMEOUT && newer(r.records)) return r;
+        } catch (error) { if (signal && signal.aborted) throw error; }
+        if (signal && signal.aborted) throw new Error('已取消');
+        if (!(sub && sub.signal.aborted)) {
+          const t = await within(listViaToken({ projectId, ...(sub ? { signal: sub.signal, timeoutMs: FALLBACK_BUDGET_MS } : { signal }) }));
+          if (t !== TIMEOUT && t.ok && newer(t.records)) return useLoginList(t);
+        }
+        if (signal && signal.aborted) throw new Error('已取消');
+        if (sub && sub.signal.aborted) state.pagesNote = `手动检查更新：发布列表 ${FALLBACK_BUDGET_MS / 1000} 秒内没查完，按 Pages 索引给结果`;
+      } finally {
+        clearTimeout(timer);
+        if (sub && signal) signal.removeEventListener('abort', onOuter);
+      }
       // 三方评审 P1（Claude P1-1 / Codex P1-1）：用户手动查更新（wantNewest，且允许登录）时继续借登录查一次，查到更新的程序版本才用；
       // 后台静默检查、组件下载等不为「Pages 是否陈旧」开 Edge。
-      if (args.wantNewest && !args.noLogin && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
+      // #579：Pages 已有比本机新的版本（只是可能不是最新）时不为兜底开 Edge，查不到就用 Pages。
+      if (stale && args.wantNewest && !args.noLogin && !(signal && signal.aborted) && (loginLister || state.loginTry)) {
         const r = await listViaLogin({ projectId, onLogin: args.onLogin, now });
         if (r.ok && newer(r.records)) return useLoginList(r);
       }
@@ -614,9 +639,10 @@ async function listPage(args) {
   }
   return listPageLegacy(args);
 }
-async function listPageLegacy({ fetchImpl, api, projectId, page, timeoutMs, signal = null, indexId = state.indexId, onLogin = null, now = Date.now, noLogin = false }) {
+// listFirst（#579）：Pages 已读到、只为确认有没有更新的版本而来——跳过 by_id 版本索引（同一条发版流水线写，会和 Pages 一起停更），直接查发布列表。
+async function listPageLegacy({ fetchImpl, api, projectId, page, timeoutMs, signal = null, indexId = state.indexId, onLogin = null, now = Date.now, noLogin = false, listFirst = false }) {
   let indexError = null;
-  if (page === 1 && indexId) {
+  if (page === 1 && indexId && !listFirst) {
     try {
       const records = await loadIndex({ fetchImpl, api, timeoutMs, signal, indexId });
       const useIndex = () => {

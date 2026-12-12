@@ -13,9 +13,9 @@ const DATA = guides.DATA;
 const HOST = guides.allowedHost();
 const read = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('清单格式：E00–E21 各一篇、分组齐全、已发布的 postId 是 32 位十六进制、即将上线的不出链接', () => {
+test('清单格式：E00–E24 各一篇、分组齐全、已发布的 postId 是 32 位十六进制、即将上线的不出链接', () => {
   const eps = DATA.items.map(item => item.ep);
-  assert.deepEqual([...eps].sort(), Array.from({ length: 22 }, (_, i) => `E${String(i).padStart(2, '0')}`));
+  assert.deepEqual([...eps].sort(), Array.from({ length: 25 }, (_, i) => `E${String(i).padStart(2, '0')}`));
   const groupIds = DATA.groups.map(group => group.id);
   assert.deepEqual(DATA.groups.map(group => group.name), ['入门', '日常', '进阶', '办公助手']);
   for (const item of DATA.items) {
@@ -30,7 +30,7 @@ test('清单格式：E00–E21 各一篇、分组齐全、已发布的 postId �
     }
   }
   // 已发布的篇目带链接，其余「即将上线」（12-11 补发新篇 postId）
-  assert.deepEqual(DATA.items.filter(item => item.status === 'published').map(item => item.ep).sort(), ["E00", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E15", "E16", "E17", "E18", "E19", "E20", "E21"]);
+  assert.deepEqual(DATA.items.filter(item => item.status === 'published').map(item => item.ep).sort(), ["E00", "E01", "E02", "E03", "E04", "E05", "E06", "E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E15", "E16", "E17", "E18", "E19", "E20", "E21", "E22", "E23", "E24"]);
 });
 
 test('链接白名单：只放行清单里已发布帖子的规范详情地址；端口、跳转路径、反斜杠、空白、多余参数、别的站点一律不放行', () => {

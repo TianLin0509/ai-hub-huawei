@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { skillEntries } = require('./capability-catalog');
+const { skillEntries, skillWarningText, fsReason } = require('./capability-catalog');
 
 const NAME = /^[\p{L}\p{N}_.:-]+$/u;
 const cmd = (name, description, extra = {}) => ({ name, description, ...extra });
@@ -67,24 +67,27 @@ const family = require('./composer-slash-family').slashFamily;
 
 function createReader(fsModule = fs) {
   const warnings = [];
+  // 提示只带文件名 / 技能名，不带完整路径（会带出用户名和目录结构）。
+  const note = (p, reason) => warnings.push(path.basename(p) === 'SKILL.md'
+    ? skillWarningText(reason, { name: path.basename(path.dirname(p)) }) : `${path.basename(p)}：${reason}`);
   const entries = dir => {
     try { return fsModule.readdirSync(dir, { withFileTypes: true }).filter(e => !e.name.startsWith('.')); }
-    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) warnings.push(`${dir}：${error.message}`); return []; }
+    catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) note(dir, fsReason(error)); return []; }
   };
   const text = file => {
     try {
-      if (fsModule.statSync(file).size > 2 * 1024 * 1024) { warnings.push(`${file}：超过 2 MB，未读取`); return null; }
+      if (fsModule.statSync(file).size > 2 * 1024 * 1024) { note(file, '超过 2 MB，未读取'); return null; }
       return fsModule.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) warnings.push(`${file}：${error.message}`); return null; }
+    } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) note(file, fsReason(error)); return null; }
   };
   const exists = file => { try { return fsModule.existsSync(file); } catch { return false; } };
-  const json = file => { const raw = text(file); if (raw === null) return {}; try { const d = JSON.parse(raw); return d && typeof d === 'object' ? d : {}; } catch { warnings.push(`${file}：JSON 格式无效`); return {}; } };
+  const json = file => { const raw = text(file); if (raw === null) return {}; try { const d = JSON.parse(raw); return d && typeof d === 'object' ? d : {}; } catch { note(file, 'JSON 格式无效'); return {}; } };
   // <root>/<技能>/SKILL.md，以及多套一层的 <root>/<分组>/<技能>/SKILL.md。
   const skills = root => {
-    const found = skillEntries(root, { entries, text, warning: m => warnings.push(m) });
+    const found = skillEntries(root, { entries, text, warning: (reason, at) => warnings.push(skillWarningText(reason, at)) });
     for (const entry of entries(root)) {
       const dir = path.join(root, entry.name);
-      if ((entry.isDirectory() || entry.isSymbolicLink()) && !exists(path.join(dir, 'SKILL.md'))) found.push(...skillEntries(dir, { entries, text, warning: m => warnings.push(m) }));
+      if ((entry.isDirectory() || entry.isSymbolicLink()) && !exists(path.join(dir, 'SKILL.md'))) found.push(...skillEntries(dir, { entries, text, warning: (reason, at) => warnings.push(skillWarningText(reason, at)) }));
     }
     return found;
   };

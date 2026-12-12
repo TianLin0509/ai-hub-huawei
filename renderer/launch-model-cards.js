@@ -321,6 +321,34 @@ function codeagentGatewayHint({ selectedKind, gatewayReady, catalogState, usable
   return 'CodeAgent 这边没有可用模型；部门 API key 不走 CodeAgent，选 Claude Code / Codex / DSH 才会用它。';
 }
 
+// #132 返工（323 候选包真机）：CodeAgent 模型清单读取失败时，原因原先只在折叠的「配置说明」里；这句放到看得见的提示行，旁边配「重新读取」。
+function codeagentCatalogFailure({ selectedKind, catalog } = {}) {
+  if (selectedKind !== 'codeagent' || !catalog || catalog.state !== 'failed') return '';
+  const pad = n => String(n).padStart(2, '0');
+  const at = catalog.at ? new Date(catalog.at) : null;
+  const old = at && !Number.isNaN(at.getTime()) ? `，先用 ${pad(at.getHours())}:${pad(at.getMinutes())} 读到的清单` : '';
+  return `CodeAgent 模型清单这次没读到${old}：${String(catalog.error || '原因不明').slice(0, 200)}`;
+}
+
+// 复审 P2-3：「重新读取」共享一个进行中标记（提示行和折叠区两颗按钮同步置灰，途中重画不提前恢复可点、不重复读）；
+// 读取出错也收住，最后必定重读清单并重画，落到结果或新的失败原因。
+function createCatalogRetry({ probe, reload, repaint } = {}) {
+  let busy = null;
+  const safeRepaint = () => { try { repaint && repaint(); } catch { /* 重画失败不影响收尾 */ } };
+  return {
+    running: () => !!busy,
+    run(keys = []) {
+      if (busy) return busy;
+      busy = (async () => {
+        try { for (const id of keys) await probe(id); } catch { /* 原因由重读后的清单状态给出 */ }
+        try { await reload(); } catch { /* 同上 */ }
+      })().finally(() => { busy = null; safeRepaint(); });
+      safeRepaint();
+      return busy;
+    },
+  };
+}
+
 // 「改用部门 key」该开哪个工具（审查 P1-3）：本机已装、能走部门 key 的第一个，顺序 Claude Code → Codex → DSH；
 // 都没装（或还不知道）才落回 Claude Code（点了会就地给安装说明）。installed(option) 返回 true / false / null。
 const GATEWAY_TARGETS = Object.freeze([
@@ -356,5 +384,5 @@ function renderCards(cards, escapeHtml) {
     + '</button>').join('');
 }
 
-module.exports = { COMPANY_KINDS, proxyBadge, companyModels, gatewayModels, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, gatewayLaunchTarget, foldCards,
+module.exports = { COMPANY_KINDS, proxyBadge, companyModels, gatewayModels, apiSources, gatewayCardId, parseGatewayCardId, sourceLaunchOpts, ownModelList, profileModels, parseCardId, defaultPick, saveRequest, memberSaveRequests, cardsFor, renderCards, codeagentGatewayHint, codeagentCatalogFailure, createCatalogRetry, gatewayLaunchTarget, foldCards,
   modelOptions, sessionRoute, sessionLine, optionsForSession };

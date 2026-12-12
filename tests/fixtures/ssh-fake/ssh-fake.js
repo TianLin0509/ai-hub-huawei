@@ -5,6 +5,9 @@
 //   ExitOnForwardFailure 退出 255（和真 ssh 一样的报错文字）。
 // - 远端命令交给 bash 执行（FAKE_SSH_SHELL，默认 Git Bash），PATH 前面加 FAKE_SSH_PATH（放假 codeagent 的目录）。
 // - 按主机名模拟失败：denied.* 认证失败、refused.* 拒绝连接、nohost.* 解析失败、slow.* 超时（都退出 255）。
+// - 密码登录（第 1 期「帮我配免密」）：pw.* 要密码（FAKE_SSH_PASSWORD，默认 secret），远端 $HOME/.ssh/authorized_keys
+//   （远端 HOME = FAKE_SSH_HOME）里有钥匙后也接受钥匙登录；pwonly.* 只认密码，放了钥匙也不认；otp.* 要验证码。
+//   BatchMode=yes 时不问密码直接 Permission denied；否则打「password:」提示、从 stdin 读一行（伪终端里由 Hub 应答）。
 // - 断线：FAKE_SSH_CTRL 目录里出现 drop-all 或 drop-<pid> 文件时，像网络断开一样结束「远端」进程树并退出 255。
 // - 远端补刀（先核对 /proc/<号>/cmdline 再 kill -TERM -- -<号>）：按登记在 FAKE_SSH_CTRL/remote-pids.jsonl 的进程号、端口与 token 核对后结束那一代假 serve。
 // - FAKE_SSH_LOG=<文件>：每次调用记一行 JSON（参数、远端命令、pid）。
@@ -37,7 +40,39 @@ else if (/^denied\./.test(host)) die(`${dest}: Permission denied (publickey,pass
 else if (/^refused\./.test(host)) die(`ssh: connect to host ${host} port ${opts.p || 22}: Connection refused`);
 else if (/^nohost\./.test(host)) die(`ssh: Could not resolve hostname ${host}: No such host is known. `);
 else if (/^slow\./.test(host)) setTimeout(() => die(`ssh: connect to host ${host} port ${opts.p || 22}: Connection timed out`), 60_000);
+else if (/^(pw|pwonly|otp)\./.test(host)) passwordLogin();
 else main();
+
+function optValue(name) {
+  const hit = opts.o.map(v => String(v).split('=')).find(([k]) => k.toLowerCase() === name.toLowerCase());
+  return hit ? hit.slice(1).join('=') : '';
+}
+function keyAuthorized() {
+  if (/^(pwonly|otp)\./.test(host) || optValue('PubkeyAuthentication').toLowerCase() === 'no') return false;
+  try { return /\S/.test(fs.readFileSync(path.join(process.env.FAKE_SSH_HOME || '', '.ssh', 'authorized_keys'), 'utf8')); } catch { return false; }
+}
+function passwordLogin() {
+  if (keyAuthorized()) { log({ auth: 'key' }); main(); return; }
+  if (optValue('BatchMode').toLowerCase() === 'yes') { die(`${dest}: Permission denied (publickey,password,keyboard-interactive).`); return; }
+  const want = process.env.FAKE_SSH_PASSWORD || 'secret';
+  const tries = Math.max(1, Number(optValue('NumberOfPasswordPrompts') || 3));
+  const otp = /^otp\./.test(host);
+  let n = 0, buf = '';
+  const ask = () => process.stdout.write(otp ? 'Verification code: ' : `${dest}'s password: `);
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => {
+    buf += chunk;
+    const m = buf.match(/^([^\r\n]*)[\r\n]/);
+    if (!m) return;
+    buf = '';
+    n += 1;
+    process.stdout.write('\r\n');
+    if (!otp && m[1] === want) { log({ auth: 'password' }); process.stdin.pause(); main(); return; }
+    if (n >= tries) { process.stdin.pause(); die(`${dest}: Permission denied (publickey,password,keyboard-interactive).`); return; }
+    process.stdout.write('Permission denied, please try again.\r\n'); ask();
+  });
+  ask();
+}
 
 function killTree(pid) {
   if (!pid) return;

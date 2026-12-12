@@ -56,3 +56,19 @@ test('#531 没有插件配置时行为不变', t => {
   assert.deepEqual(scanCodeAgentSkills(config), { skills: scanCodeAgentSkills(config).skills, warnings: [] });
   assert.deepEqual(scanCodeAgentSkills(config).skills.map(s => s.name), ['own-skill']);
 });
+
+test('#531 复审遗留：一个插件的 SKILL.md 读不了（超过 2 MB）不影响后面插件的技能', t => {
+  const dir = temp(t), config = path.join(dir, '.cac');
+  skill(path.join(config, 'skills'), 'own-skill');
+  const bad = path.join(dir, 'bad-plugin'), good = path.join(dir, 'good-plugin');
+  const big = skill(path.join(bad, 'skills'), 'huge');
+  fs.writeFileSync(path.join(big, 'SKILL.md'), '---\nname: huge\ndescription: x\n---\n' + 'x'.repeat(2 * 1024 * 1024 + 10));
+  skill(path.join(good, 'skills'), 'fine', '好插件');
+  write(path.join(config, 'settings.json'), { enabledPlugins: { 'bad@market': true, 'good@market': true } });
+  write(path.join(config, 'plugins', 'installed_plugins.json'), { version: 2, plugins: {
+    'bad@market': [{ scope: 'user', installPath: bad }], 'good@market': [{ scope: 'user', installPath: good }] } });
+  const result = scanCodeAgentSkills(config);
+  assert.ok(result.skills.some(s => s.name === 'good:fine'), '后面的健康插件照常列出：' + result.skills.map(s => s.name).join(','));
+  assert.ok(result.skills.some(s => s.name === 'own-skill'));
+  assert.match(result.warnings.join('\n'), /bad/);
+});

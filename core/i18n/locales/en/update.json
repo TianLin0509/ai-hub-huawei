@@ -1146,5 +1146,15 @@
   "已装好，已重启这个会话": "Installed. This session has been restarted",
   "原因不明，请点「重试」": "Unknown reason. Click \"Retry\"",
   "连不上公司内源，请检查网络或代理后点「重试」": "Cannot reach the company internal source. Check your network or proxy, then click \"Retry\"",
-  "磁盘空间不够，清出一些空间后点「重试」": "Not enough disk space. Free up some space, then click \"Retry\""
+  "磁盘空间不够，清出一些空间后点「重试」": "Not enough disk space. Free up some space, then click \"Retry\"",
+  "已准备好最新版 v{0}（替换了此前下载的 v{1}），重启一次即可升级到最新版。": "The latest version v{0} is ready (it replaced the earlier download v{1}); one restart brings you to the latest.",
+  "正在向公司内源确认已下好的是不是最新版…": "Checking with the company internal mirror whether the downloaded version is the latest…",
+  "刚向公司内源查过，当前没有发现比 v{0} 更新的版本，重启一次即可升级到 v{1}。": "Just checked the company internal mirror: nothing newer than v{0} was found. One restart upgrades you to v{1}.",
+  "内源上已有更新的 v{0}，这一版需要完整安装包，请先重启升级到 v{1}，之后会再提示升级到 v{2}。": "The internal mirror already has a newer v{0}, which needs the full installer. Restart to upgrade to v{1} first; you will then be prompted to upgrade to v{2}.",
+  "正在退回 v{0}，重启后生效": "Rolling back to v{0}, takes effect after restart",
+  "{0}，这期间不检查、不替换新版本。要升级到最新版，请到「版本」页点「回到最新版」。": "{0}. Meanwhile no new versions are checked or swapped in. To upgrade to the latest, go to the Versions page and click Back to latest.",
+  "没查到最新版本": "Could not check for the latest version",
+  "{0}。已下好的 v{1} 不受影响，照常可以重启升级。": "{0}. The downloaded v{1} is not affected; you can still restart to upgrade.",
+  "，已完成 {0}%": ", {0}% done",
+  "发现更新的版本 v{0}，正在后台下载{1}。下载并校验完成后，重启一次即可直接升级到 v{2}；此时重启将先升级到 v{3}。": "Found a newer version v{0}, downloading in the background{1}. Once downloaded and verified, one restart upgrades you straight to v{2}; restarting now upgrades to v{3} first."
 }

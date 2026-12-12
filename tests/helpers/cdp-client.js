@@ -121,7 +121,7 @@ async function connectCDP(wsUrl, { commandTimeoutMs = 30000 } = {}) {
 }
 
 // Helper: 找到 main window 的 page target 并连上。
-//   filter 可选：返回 boolean 决定是否选这个 target（给了就严格按它选）。
+//   filter 可选：返回 boolean 决定是否选这个 target（给了就严格按它选，同样最多等 waitMainMs）。
 //   不给 filter：优先主窗口 renderer/index.html；Hub 启动后桌宠等小窗口可能排在 CDP 页面清单第一个
 //   （2026-10-17 发布分身报：连到了桌宠），主窗口一时没出现就稍等，最多等 waitMainMs 再退回第一个 page。
 const isMainWindow = t => t.type === 'page' && /renderer[\\/]index\.html/i.test(String(t.url || ''));
@@ -175,17 +175,20 @@ async function connectFirstPage(hub, filter = null, { waitMainMs = 5000, command
   const end = Date.now() + waitMainMs;
   // A zero wait skips polling, but still permits one bounded discovery request.
   let targets = await listTargets(hub, waitMainMs || 1500);
+  // 给了 filter 也要等：launchIsolatedHub 只等到 /json/version 能答，CDP 端口比主窗口页面早起来；
+  // 机器慢一点（绿区 12-12 两班固定复现）页面还没建出来，只看一眼就报 No matching CDP target。
+  const pick = typeof filter === 'function' ? filter : isMainWindow;
   let t = null;
-  if (typeof filter === 'function') t = targets.find(filter);
-  else {
-    while (!(t = targets.find(isMainWindow)) && Date.now() < end) {
-      await new Promise(r => setTimeout(r, Math.min(250, end - Date.now())));
-      if (Date.now() >= end) break;
-      targets = await listTargets(hub, Math.max(1, end - Date.now()));
-    }
-    t = t || targets.find(x => x.type === 'page');
+  while (!(t = targets.find(pick)) && Date.now() < end) {
+    await new Promise(r => setTimeout(r, Math.min(250, end - Date.now())));
+    if (Date.now() >= end) break;
+    targets = await listTargets(hub, Math.max(1, end - Date.now()));
   }
-  if (!t) throw new Error(`No matching CDP target for ${hub.label}`);
+  if (!t && typeof filter !== 'function') t = targets.find(x => x.type === 'page');
+  if (!t) {
+    const seen = targets.map(x => `${x.type}:${String(x.url || '').slice(-80)}`).join(' | ') || '（空）';
+    throw new Error(`No matching CDP target for ${hub.label}（等了 ${waitMainMs} ms，看到：${seen}）`);
+  }
   const targetSnapshot = Object.freeze({ id: t.id, type: t.type, url: t.url });
   const client = await connectCDP(t.webSocketDebuggerUrl, { commandTimeoutMs });
   client.targetSnapshot = targetSnapshot;

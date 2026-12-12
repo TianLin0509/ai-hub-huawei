@@ -100,7 +100,14 @@ const freePort = () => new Promise((resolve, reject) => {
     await c.eval(`selectSession(${j(sid)})`);
     await _waitMs(800);
     await c.eval(`ipcRenderer.send('terminal-input',{sessionId:${j(sid)},data:'echo AFTER-CRASH-OK\\r'})`);
-    await until(`(() => { const t = terminalCache.get(${j(sid)})?.terminal; if (!t) return false; const b = t.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) s += b.getLine(i)?.translateToString(true) + '\\n'; return /AFTER-CRASH-OK\\s*\\n.*AFTER-CRASH-OK/s.test(s) || (s.match(/AFTER-CRASH-OK/g) || []).length >= 2; })()`, 'terminal echo after recover', 20000);
+    // 折行的行（isWrapped）接回上一行再找：后台窗口终端列数窄时（绿区 12-12）「echo AFTER-CRASH-OK」会被折成两行，逐行加换行就拆散了。
+    const termText = `(() => { const t = terminalCache.get(${j(sid)})?.terminal; if (!t) return null; const b = t.buffer.active; let s = ''; for (let i = 0; i < b.length; i++) { const l = b.getLine(i); if (!l) continue; s += (i && !l.isWrapped ? '\\n' : '') + l.translateToString(true); } return { cols: t.cols, rows: t.rows, s }; })()`;
+    try {
+      await until(`(() => { const r = ${termText}; return !!r && (r.s.match(/AFTER-CRASH-OK/g) || []).length >= 2; })()`, 'terminal echo after recover', 30000);
+    } catch (error) {
+      const r = await c.eval(termText).catch(e => ({ evalError: e.message }));
+      throw new Error(`${error.message}\n终端现状：${j(r && r.s !== undefined ? { cols: r.cols, rows: r.rows, tail: r.s.slice(-1500) } : r)}`);
+    }
     ok(true, '恢复后会话能接着输入，终端里看到输出');
 
     // 重新载入后的页面照样能抓到卡住时的代码（主进程在重新载入前重新补了页面声明）。

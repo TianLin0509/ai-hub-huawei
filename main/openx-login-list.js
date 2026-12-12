@@ -87,14 +87,15 @@ function buildLoginListScript({ apiPath, projectId, pageSize = PAGE_SIZE, maxPag
   })()`;
 }
 
-async function listWithToken({ fetchImpl, apiUrl, projectId, want = [], detailIds = [], timeoutMs = 8000, pageSize = PAGE_SIZE, maxPages = MAX_PAGES, detailCount = DETAIL_COUNT }) {
+async function listWithToken({ fetchImpl, apiUrl, projectId, want = [], detailIds = [], timeoutMs = 8000, signal = null, pageSize = PAGE_SIZE, maxPages = MAX_PAGES, detailCount = DETAIL_COUNT }) {
   const norm = v => String(v || '').trim().replace(/^v/i, '').toLowerCase();
   const wants = (Array.isArray(want) ? want : []).map(norm).filter(Boolean).slice(0, MAX_WANTED);
   const ids = (Array.isArray(detailIds) ? detailIds : []).map(String).filter(Boolean).slice(0, MAX_WANTED);
-  const get = url => tokenCache.getJsonWithToken(fetchImpl, url, { timeoutMs });
+  const get = url => tokenCache.getJsonWithToken(fetchImpl, url, { signal, timeoutMs });
   const listUrl = n => `${apiUrl}by_project_id?projectId=${Number(projectId) || 0}&currentPage=${n}&pageSize=${pageSize}`;
   const first = await get(listUrl(1));
   if (!first.ok) return first;
+  if (signal && signal.aborted) return { ok: false, reason: '已取消' };
   if (!Array.isArray(first.data.records)) return { ok: false, reason: '登录后的版本列表格式不对' };
   const total = Number(first.data.total) || 0;
   const pages = Math.min(maxPages, total ? Math.ceil(total / pageSize) : 1);
@@ -102,6 +103,8 @@ async function listWithToken({ fetchImpl, apiUrl, projectId, want = [], detailId
   const rest = await Promise.all(Array.from({ length: Math.max(0, pages - 1) }, (_, i) => get(listUrl(i + 2))
     .then(r => (r.ok && Array.isArray(r.data.records) ? r.data.records : (r.unauth || r.noToken ? (unauth = true) : (partial = true), [])))));
   if (unauth) return { ok: false, unauth: true };
+  // 分页途中已被取消（4 秒到点或外层取消）：不再拿已取消的信号接着按 id 取详情（合 C20 复审 P2-2）。
+  if (signal && signal.aborted) return { ok: false, reason: '已取消' };
   const trim = x => ({ id: x.id, version: String(x.version == null ? '' : x.version), releaseTime: String(x.releaseTime || '') });
   const records = [first.data.records, ...rest].flat().filter(x => x && x.id != null).map(trim);
   const apps = records.filter(x => /^v?\d+\.\d+\.\d+(?:\s|$)/i.test(x.version.trim())).slice(0, detailCount);
@@ -133,7 +136,9 @@ function createOpenxAuthJson({ fetchImpl = defaultFetch() } = {}) {
 // 返回注入给 openx-source.setLoginLister 的函数：({ projectId, want, detailIds, tokenOnly }) → { ok, records, details, name } 或 { ok:false, reason, permanent }。
 function createOpenxLoginLister({ env = process.env, logger = console, credential = null, apiUrl = openxConfig.api, fetchImpl = defaultFetch() } = {}) {
   const cred = () => credential || require('./openx-credential').sharedCredential();
-  return async ({ projectId = openxSource.PROJECT_ID, want = [], detailIds = [], tokenOnly = false } = {}) => {
+  // signal / timeoutMs（#579 复审遗留）：调用方的取消信号和单次请求超时（不超过 8 秒）透传到每个请求。
+  return async ({ projectId = openxSource.PROJECT_ID, want = [], detailIds = [], tokenOnly = false, signal = null, timeoutMs = 8000 } = {}) => {
+    const perReq = Math.min(Number(timeoutMs) || 8000, 8000);
     if (!openxSource.active(env)) return { ok: false, reason: '不是公司版，不借 Edge 登录', permanent: true };
     const c = cred();
     const startedAt = Date.now();
@@ -143,9 +148,9 @@ function createOpenxLoginLister({ env = process.env, logger = console, credentia
       const f = c.failure();
       return { ok: false, reason: f.reason || 'Edge 里还没登录内源', permanent: !!f.permanent, tookMs: Date.now() - startedAt };
     }
-    const run = () => listWithToken({ fetchImpl, apiUrl, projectId, want, detailIds }).catch(error => ({ ok: false, reason: String((error && error.message) || error) }));
+    const run = () => listWithToken({ fetchImpl, apiUrl, projectId, want, detailIds, signal, timeoutMs: perReq }).catch(error => ({ ok: false, reason: String((error && error.message) || error) }));
     let t = await run();
-    if (t.unauth && !tokenOnly) {
+    if (t.unauth && !tokenOnly && !(signal && signal.aborted)) {
       token = await c.getToken({ reason: 'list', force: true, exclude: token });
       if (token) t = await run();
     }

@@ -224,8 +224,40 @@ function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = 
 }
 
 // serve 输出尾部（#132）：只留最后约 2 KB，一直读空管道免得子进程写满阻塞；reason() 给出去颜色码后的最后几行（≤300 字）。
+// 复审遗留：报错原文会随反馈、截图外传，本次的临时 token 和 Bearer / --token / token= 后面的凭据先换成「[已隐去]」；
+// close() 在收尾时关掉两条管道（脱离的孙进程继承了管道也不会一直挂着句柄）。
 const OUTPUT_TAIL_BYTES = 2048;
-function outputTail(proc) {
+const REDACTED = '[已隐去]';
+function redactSecrets(text, secrets = []) {
+  let out = String(text);
+  for (const secret of secrets) if (secret && String(secret).length >= 8) out = out.split(String(secret)).join(REDACTED);
+  // 复审 P2：键名和值可带引号（JSON、token="…"），键名可带前缀（access_token、auth_token、x-auth-token 等）；max_tokens 这类不动。
+  return out
+    .replace(/\b(Bearer)\s+[^\s"'|,;]+/gi, `$1 ${REDACTED}`)
+    .replace(/(--?[\w-]*token(?![\w-])(?:=|\s+))(["']?)[^\s"'|,;]+/gi, `$1$2${REDACTED}`)
+    .replace(/((["']?)\b[\w-]*token(?![\w-])\2\s*[:=]\s*)(["']?)[^\s"'|,;}&]+/gi, `$1$3${REDACTED}`)
+    // 复审 P2-1：非 Bearer 的 Authorization 头（Basic / Token / Digest / 裸凭据），键名和值可带引号。
+    .replace(/((["']?)\bAuthorization\2\s*[:=]\s*)(["']?)(?:(Basic|Token|Digest|Bearer)\s+)?[^\s"'|,;}&]+/gi,
+      (m, head, q1, q2, scheme) => `${head}${q2}${scheme ? scheme + ' ' : ''}${REDACTED}`);
+}
+// 323 候选包真机：CodeAgent 起不来时先打一句原因，再打一长串「at …」调用栈。取尾部时跳过调用栈行，
+// 优先留含 error / fatal / 失败 等字样的行和它的下一行（原因常换行写），不够 4 行再用最后几行补；全是调用栈时照旧取最后几行。
+const STACK_LINE = /^at\s/;
+const KEY_LINE = /error|fatal|exception|fail|unknown|cannot|denied|失败|错误|无法/i;
+// 复审 P2-2：找到原因行时，非原因行各自截到 60 字，总长超了从尾部截，免得长帮助文字把开头的原因行挤掉。
+const SIDE_LINE_MAX = 60;
+function pickReasonLines(lines, max = 4) {
+  const plain = lines.filter(l => !STACK_LINE.test(l));
+  if (!plain.length) return { lines: lines.slice(-max), keyed: false };
+  const keep = new Set(), key = new Set();
+  plain.forEach((l, i) => { if (KEY_LINE.test(l)) { key.add(i); keep.add(i); if (i + 1 < plain.length) keep.add(i + 1); } });
+  const idx = [...keep].sort((x, y) => x - y).slice(-max);
+  for (let i = plain.length - 1; idx.length < max && i >= 0; i--) if (!idx.includes(i)) idx.push(i);
+  const keyed = key.size > 0;
+  const cap = (l, i) => (keyed && !key.has(i) && l.length > SIDE_LINE_MAX ? l.slice(0, SIDE_LINE_MAX - 1) + '…' : l);
+  return { lines: idx.sort((x, y) => x - y).map(i => cap(plain[i], i)), keyed };
+}
+function outputTail(proc, { secrets = [] } = {}) {
   let tail = '';
   let ended = 0, streams = 0, onEnded = null;
   const done = new Promise(resolve => { onEnded = resolve; });
@@ -241,13 +273,23 @@ function outputTail(proc) {
   }
   if (!streams) onEnded();
   return {
-    // 进程退出后管道里可能还有没读完的字：最多等 waitMs。
+    // 进程退出后管道里可能还有没读完的字：最多等 waitMs；先读完就当场清掉这个等待定时器。
     async reason(waitMs = 300) {
-      await Promise.race([done, new Promise(r => setTimeout(r, waitMs))]);
+      let timer = null;
+      await Promise.race([done, new Promise(r => { timer = setTimeout(r, waitMs); })]);
+      clearTimeout(timer);
       const { cleanReason } = require('./ansi-utils');
-      const lines = String(tail).split(/\r?\n/).map(l => cleanReason(l, 4000)).filter(Boolean).slice(-4);
+      // 复审 P2：先去颜色码再脱敏，免得颜色码夹在 Bearer 和凭据中间让脱敏漏掉。
+      const { lines, keyed } = pickReasonLines(tail.split(/\r?\n/).map(l => redactSecrets(cleanReason(l, 100000), secrets).slice(0, 4000)).filter(Boolean));
       const text = lines.join(' | ');
-      return text.length > 300 ? '…' + text.slice(-299) : text;
+      if (text.length <= 300) return text;
+      return keyed ? text.slice(0, 299) + '…' : '…' + text.slice(-299);
+    },
+    close() {
+      for (const stream of [proc && proc.stdout, proc && proc.stderr]) {
+        try { if (stream && typeof stream.destroy === 'function' && !stream.destroyed) stream.destroy(); } catch { /* 已关 */ }
+      }
+      onEnded();
     },
   };
 }
@@ -341,7 +383,7 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   try { proc = spawnImpl({ command, port, token, configDir, cwd: cwd || configDir, env: applyShadowHome(serveEnv(env, { configDirEnv, configDir }), shadow), captureOutput: true }); }
   catch (error) { return { ok: false, error: `启动 CodeAgent serve 失败：${error.message}` }; }
   if (proc.pid) activeServes.set(proc.pid, token);
-  const output = outputTail(proc);
+  const output = outputTail(proc, { secrets: [token] });
   // 登记到数据目录：Hub 被强行结束时，下次启动按 token 清掉它（C4）。
   try { require('./codeagent-serve-registry').record(token, { pid: proc.pid, kind: 'temp', dataDir }); } catch { /* 登记失败不影响 */ }
   const jobKey = proc.pid ? jobQos().assign(`temp-serve:${proc.pid}`, proc.pid, { minStartMs: spawnedFrom - 1000, maxStartMs: Date.now() + 2000, layer: 'temp-serve' }) : '';
@@ -372,6 +414,7 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   } catch (error) {
     return { ok: false, error: error && error.message ? error.message : String(error) };
   } finally {
+    output.close();
     // 登记（activeServes）留到结束完成后才摘：收尾途中 Hub 退出，shutdownTempServes 还找得到它（C4）。
     // 先整盒结束（含脱离父进程的 bun），原来的按进程树 + 端口结束照旧兜底。
     // 最多等 3 秒，超时照常走下面的进程树 + 端口结束（盒子在后台继续收）。

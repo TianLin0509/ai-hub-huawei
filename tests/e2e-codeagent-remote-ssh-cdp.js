@@ -1,10 +1,13 @@
 'use strict';
-// 远程 CodeAgent（SSH 试点）真实界面验收（2026-12-05）：隔离数据目录 + 空 HOME + 隐藏窗口的真实 AI Hub。
+// 远程 CodeAgent（SSH）真实界面验收（2026-12-05 试点；2026-12-11 第 1 期改为启动中心「运行在」一行）：隔离数据目录 + 空 HOME + 隐藏窗口的真实 AI Hub。
 // 远端用替身：假 ssh（tests/fixtures/ssh-fake，本机开 -L 转发、Git Bash 执行远端命令）+ 假 serve（脚本会话）。
-// 用户路径：启动中心选 CodeAgent → 运行方式点「远程（SSH，试点）」→ 填服务器与目录 → 「检查连接」（先演示认证失败，再连通）
-//   → 创建会话 → 卡片收发一轮 → 点「后台」接终端 → 断线一次（自动重连，再问一轮）→ 再断且网络不通（「正在重连（第 N 次）」→ 重拨用尽进终态 +「核对连接」）
-//   → 点「核对连接」重新接上再问一轮 → 关闭会话后 ssh 与远端 serve 都退出；周边：重开启动中心默认运行方式不变、本机 Lite 会话照常收发。
-// 用法：node tests/e2e-codeagent-remote-ssh-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/codeagent-remote-ssh）
+// 用户路径：启动中心选 CodeAgent →「运行在」选「添加服务器…」→ 填服务器与目录 →「检查连接」（要密码的服务器：登录一步打叉、就地出密码框）
+//   → 输密码点「帮我配免密」→ 自动重新检查、逐项打勾 → 创建会话 → 卡片收发一轮 → 点「后台」接终端 → 断线一次（自动重连，再问一轮）
+//   → 再断且网络不通（「正在重连（第 N 次）」→ 重拨用尽进终态 +「核对连接」）→ 点「核对连接」重新接上再问一轮
+//   → 关闭会话后 ssh 与远端 serve 都退出 → 重开启动中心「运行在」下拉里直接选这台服务器（选中即自动检查）再建一个（首连失败 → 核对连接）；
+//   周边：重开启动中心默认「本机」、运行方式没有远程一档、本机 Lite 会话照常收发。
+// 用法：node tests/e2e-codeagent-remote-ssh-cdp.js（截图与报告写到 HUB_E2E_ARTIFACT_DIR 或 artifacts/codeagent-remote-ssh；
+//   REMOTE_E2E_STAMP 文件名前缀，REMOTE_E2E_SHOT_SUFFIX 文件名后缀）
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -12,10 +15,22 @@ const path = require('path');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
 
+// REMOTE_E2E_WSL=1：真 OpenSSH + 本机隔离 WSL 里的 sshd（hubh-ssh-test，见 D:/AIWork/20261211-hubh-remote-ssh/wsl/ 的说明与 up 脚本），
+//   走到「配免密 → 逐项打勾 → 创建会话 → 卡片收发一轮 → 关会话远端不留进程」为止（断线类步骤只在替身上测）。
+const WSL = process.env.REMOTE_E2E_WSL === '1';
+const WSL_DIR = process.env.REMOTE_E2E_WSL_DIR || 'D:/AIWork/20261211-hubh-remote-ssh/wsl';
+const PASSWORD = WSL ? (process.env.REMOTE_E2E_WSL_PASSWORD || 'hubtest-dev-1') : (process.env.FAKE_SSH_PASSWORD || 'secret');
+const PW_TARGET = WSL ? (process.env.REMOTE_E2E_WSL_TARGET || 'dev@127.0.0.1:2222') : 'me@pw.test';
+const PW_DIR = WSL ? '~/proj' : '~/proj dir';
+const { spawnSync } = require('child_process');
+const wslPs1 = (file, args = []) => spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', path.join(WSL_DIR, file), ...args], { windowsHide: true, encoding: 'utf8', timeout: 600000 });
+const wslServeCount = () => spawnSync('wsl.exe', ['-d', 'hubh-ssh-test', '-u', 'root', '--exec', 'sh', '-c', "ps -o args | grep -c '[c]odeagent-serve-fake' || true"], { windowsHide: true, encoding: 'utf8', env: { ...process.env, WSL_UTF8: '1' } }).stdout.trim();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const out = path.resolve(process.env.HUB_E2E_ARTIFACT_DIR || 'artifacts/codeagent-remote-ssh');
-const STAMP = process.env.REMOTE_E2E_STAMP || '20261205-m4-remote-';
+const STAMP = process.env.REMOTE_E2E_STAMP || '20261211-p1-remote-';
+const SHOT_SUFFIX = process.env.REMOTE_E2E_SHOT_SUFFIX || '';
 const posix = p => p.split(path.sep).join('/');
+const KEYGEN = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh-keygen.exe');
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } };
 
 function freePort() {
@@ -78,6 +93,10 @@ async function main() {
     CLAUDE_HUB_HOME_DIR: home, CLAUDE_HUB_E2E_FAKE_HOME: '1', AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces'),
     AI_HUB_CODEAGENT_COMMAND: stand.cmd, AI_HUB_CODEAGENT_CONFIG_DIR: path.join(root, 'codeagent'),
     AI_HUB_SSH_PATH: path.join(__dirname, 'fixtures', 'ssh-fake', 'ssh-fake.js'),
+    // 要密码的服务器走伪终端：Electron 主程序放进伪终端不出输出，替身 ssh 改用跑本脚本的 node。
+    AI_HUB_TEST_NODE: process.execPath,
+    // 「帮我配免密」在隔离 HOME 里生成钥匙：用系统自带 OpenSSH 的 ssh-keygen（假 ssh 是 .js，旁边没有 ssh-keygen）。
+    ...(fs.existsSync(KEYGEN) ? { AI_HUB_SSH_KEYGEN_PATH: KEYGEN } : {}),
     // 断线重连退避缩短到 1→2 秒、最多 3 次（默认 3→30 秒、6 次），验收不用等两分钟。
     AI_HUB_REMOTE_RECONNECT_MS: '1000,2000,3',
     FAKE_SSH_PATH: posix(stand.bin), FAKE_SSH_HOME: stand.remoteHome, FAKE_SSH_CTRL: ctrl, FAKE_SSH_LOG: path.join(root, 'ssh.log'), FAKE_SSH_SERVE_LOG: stand.serveLog,
@@ -85,6 +104,14 @@ async function main() {
     CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
   };
   for (const provider of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) env[`HUB_SESSION_SEARCH_${provider}_ROOTS`] = path.join(root, 'empty');
+  if (WSL) {
+    delete env.AI_HUB_SSH_PATH;
+    delete env.AI_HUB_SSH_KEYGEN_PATH;
+    env.AI_HUB_SSH_HOME = path.join(root, 'ssh-home');
+    const up = wslPs1('20261212-wsl-ssh-up.ps1');
+    if (!/HUBH_SSH_UP ok/.test(up.stdout || '')) throw new Error('WSL 测试服务器没起来：' + String(up.stdout || up.stderr).slice(-400));
+    wslPs1('20261212-wsl-ssh-reset.ps1', ['-All']);
+  }
   const report = { startedAt: new Date().toISOString(), root, results: [], shots: [], notes: [] };
   let hub, cdp;
   const until = async (expression, label, timeout = 40000) => {
@@ -126,7 +153,7 @@ async function main() {
   async function shot(name) {
     await sleep(400);
     const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
-    const file = path.join(out, STAMP + name + '.png');
+    const file = path.join(out, STAMP + name + SHOT_SUFFIX + '.png');
     fs.writeFileSync(file, Buffer.from(image.data, 'base64'));
     report.shots.push(file);
     return file;
@@ -153,37 +180,97 @@ async function main() {
     if (closed) { report.notes.push('关掉了一个安装引导弹窗'); await sleep(600); }
   }
   const runModeValue = () => cdp.eval(`document.getElementById('new-session-run-mode')?.value`);
-  async function createRemoteSession({ beforeSubmit } = {}) {
-    await openLauncherCodeAgent();
-    // 运行方式是下拉（选项多时）或分段按钮：两种都按用户能看到的那个选。
-    await until(`(()=>{const o=document.querySelector('#new-session-run-mode option[value="remote"]');return !!o&&!o.hidden;})()`, '远程选项');
-    const seg = await cdp.eval(`!!document.querySelector('.lcc-seg[data-for="new-session-run-mode"]:not([hidden]) [data-lcc-value="remote"]')`);
-    if (seg) await click('.lcc-seg[data-for="new-session-run-mode"] [data-lcc-value="remote"]');
-    else await cdp.eval(`(()=>{const s=document.getElementById('new-session-run-mode');s.value='remote';s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await until(`!document.getElementById('new-session-remote-panel')?.hidden`, '远程填写区');
-    // 先演示一次认证失败（同事最常见的第一步问题）。
-    await typeInto('[data-remote="target"]', 'me@denied.test');
-    await typeInto('[data-remote="dir"]', '~/proj dir');
-    await click('[data-remote="check"]');
-    const pressedText = await cdp.eval(`document.querySelector('[data-remote="check"]').textContent`);
-    await until(`/认证失败/.test(document.querySelector('[data-remote="status"]').textContent)`, '认证失败提示', 30000);
-    const deniedHint = await cdp.eval(`document.querySelector('[data-remote="hint"]').textContent`);
-    const f1 = await shot('1-检查连接-认证失败-1440x900');
-    record('1-预检认证失败给人话与下一步', /ssh-keygen/.test(deniedHint) && /检查中/.test(pressedText), { pressedText, deniedHint: deniedHint.slice(0, 80), file: f1 });
-    await typeInto('[data-remote="target"]', 'me@good.test');
-    await click('[data-remote="check"]');
-    await until(`/已连通/.test(document.querySelector('[data-remote="status"]').textContent)`, '连通', 30000);
-    const okText = await cdp.eval(`document.querySelector('[data-remote="status"]').textContent`);
-    const dirValue = await cdp.eval(`document.querySelector('[data-remote="dir"]').value`);
-    const f2 = await shot('2-检查连接-已连通-1440x900');
-    record('2-预检连通并解析目录', /1\.2615/.test(okText) && /\/proj dir$/.test(dirValue), { okText, dirValue, file: f2 });
-    const before = await cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[]).map(s=>s.id);})()`);
-    if (beforeSubmit) await beforeSubmit();
+  const sessionIds = () => cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[]).map(s=>s.id);})()`);
+  const remoteText = name => cdp.eval(`(document.querySelector('[data-remote="${name}"]')?.textContent||'')`);
+  const remoteVisible = name => `(()=>{const e=document.querySelector('[data-remote="${name}"]');return !!e&&e.getBoundingClientRect().width>0;})()`;
+  const stepStates = () => cdp.eval(`Object.fromEntries([...document.querySelectorAll('#new-session-remote-panel .session-remote-step')].map(li=>[li.dataset.step,li.dataset.state]))`);
+  const allStepsPassed = `(()=>{const l=[...document.querySelectorAll('#new-session-remote-panel .session-remote-step')];return l.length===5&&l.every(li=>li.dataset.state==='ok'||li.dataset.state==='warn')&&!document.querySelector('[data-remote="check"]').disabled;})()`;
+  // 「运行在」是原生下拉：无头下拉开不了系统弹层，按用户选中某项的效果设值并发 change（和真人选完一样走 change 事件）。
+  async function pickWhere(match) {
+    await until(remoteVisible('where'), '「运行在」一行可见', 20000);
+    const picked = await cdp.eval(`(()=>{const s=document.querySelector('[data-remote="where"]');const o=[...s.options].find(o=>${match});if(!o)return null;s.value=o.value;s.dispatchEvent(new Event('change',{bubbles:true}));return o.textContent;})()`);
+    if (!picked) throw new Error('「运行在」下拉里没有要选的项：' + await cdp.eval(`[...document.querySelector('[data-remote="where"]').options].map(o=>o.value+'='+o.textContent).join(' | ')`));
+    await sleep(300);
+    return picked;
+  }
+  async function submitAndWait() {
+    const before = await sessionIds();
     await click('#new-session-submit');
     const sid = await until(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');const s=(Array.isArray(l)?l:l.sessions||[]).find(s=>!${JSON.stringify(before)}.includes(s.id));return s?s.id:null;})()`, 'session created', 60000);
     await until(`!![...document.querySelectorAll('.floating-input-box')].find(x=>x.getBoundingClientRect().width>0)`, 'input box', 60000);
     await sleep(1500);
-    return { sid, dirValue };
+    return sid;
+  }
+  // 第一次：「添加服务器…」→ 要密码的服务器 → 认证失败出密码框 →「帮我配免密」→ 逐项打勾 → 创建。
+  async function createRemoteSessionAdd() {
+    await openLauncherCodeAgent();
+    await until(remoteVisible('where'), '「运行在」一行可见', 20000);
+    const localShot = await shot('启动中心-选本机-1440x900');
+    const localView = await cdp.eval(`({where:document.querySelector('[data-remote="where"]')?.value, panelHidden:!!document.getElementById('new-session-remote-panel')?.hidden,
+      remoteOption:!!document.querySelector('#new-session-run-mode option[value="remote"]'), dirRowShown:!document.querySelector('[data-f1-row="dir"]')?.hidden,
+      whereRowAfterDir:(()=>{const rows=[...document.querySelectorAll('[data-f1-row]')].map(r=>r.dataset.f1Row);return rows.indexOf('where')===rows.indexOf('dir')+1;})()})`);
+    record('0-默认本机、运行方式没有远程一档、「运行在」紧挨工作目录', localView.where === 'local' && localView.panelHidden && !localView.remoteOption && localView.dirRowShown && localView.whereRowAfterDir,
+      { ...localView, file: localShot });
+    await pickWhere(`o.value==='add'`);
+    await until(`!document.getElementById('new-session-remote-panel')?.hidden`, '远程填写区');
+    const addView = await cdp.eval(`({target:${remoteVisible('target')}, runModeHidden:!(document.getElementById('new-session-run-mode-field')?.getBoundingClientRect().width>0),
+      dirRowHidden:!!document.querySelector('[data-f1-row="dir"]')?.hidden,
+      model:(document.getElementById('new-session-model-remote')?.getBoundingClientRect().width>0)&&document.getElementById('new-session-model-remote').textContent})`);
+    await typeInto('[data-remote="target"]', PW_TARGET);
+    await typeInto('[data-remote="dir"]', PW_DIR);
+    await click('[data-remote="check"]');
+    const pressedText = await remoteText('check');
+    await until(`document.querySelector('[data-remote="steps"] [data-step="login"]')?.dataset.state==='fail'`, '登录一步打叉', 30000);
+    await until(remoteVisible('password'), '就地出密码框', 5000);
+    const deniedShot = await shot('启动中心-添加服务器-认证失败出密码框-1440x900');
+    const setupNote = await remoteText('setup-note');
+    const states1 = await stepStates();
+    record('1-添加服务器→检查失败（认证）→就地出密码框', /检查中/.test(pressedText) && states1.login === 'fail' && /不会保存/.test(setupNote)
+      && addView.target && addView.runModeHidden && addView.dirRowHidden && addView.model === '用服务器默认模型',
+      { pressedText, states: states1, setupNote, addView, file: deniedShot });
+    // 配免密：输密码点按钮，立刻变「配置中…」，之后自动重新检查。
+    await typeInto('[data-remote="password"]', PASSWORD);
+    await click('[data-remote="setup-key"]');
+    const setupPressed = await remoteText('setup-key');
+    const pwCleared = await cdp.eval(`document.querySelector('[data-remote="password"]').value===''`);
+    let setupOk = false, setupDetail = '';
+    try {
+      await until(`${allStepsPassed} || (!document.querySelector('[data-remote="setup-key"]').disabled && /失败|不对|不支持|超时|没找到|不允许|验证码/.test(document.querySelector('[data-remote="setup-status"]')?.textContent||''))`, '配免密终态', 90000);
+      setupOk = await cdp.eval(allStepsPassed);
+      setupDetail = await remoteText('setup-status');
+    } catch (error) { setupDetail = error.message; }
+    const keyInstalled = WSL ? setupOk : fs.existsSync(path.join(stand.remoteHome, '.ssh', 'authorized_keys'));
+    record('2-帮我配免密→自动重新检查', setupOk && /配置中/.test(setupPressed) && pwCleared && keyInstalled,
+      { setupPressed, pwCleared, keyInstalled, setupDetail: setupDetail.slice(0, 200), states: await stepStates() });
+    if (!setupOk) {
+      // 后端一键配免密没走通时：改用免密的那台继续后面的流程（上一步已记为不通过，见报告）。
+      report.notes.push('配免密没走通，改用 me@good.test 继续：' + setupDetail.slice(0, 200));
+      await typeInto('[data-remote="target"]', 'me@good.test');
+      await click('[data-remote="check"]');
+      await until(allStepsPassed, '逐项打勾', 30000);
+    }
+    await until(`/已连通/.test(document.querySelector('[data-remote="status"]').textContent)`, '连通', 30000);
+    await sleep(800);
+    const okText = await remoteText('status');
+    const installedDetail = await cdp.eval(`document.querySelector('[data-remote="steps"] [data-step="installed"]')?.textContent||''`);
+    const dirValue = await cdp.eval(`document.querySelector('[data-remote="dir"]').value`);
+    const target = setupOk ? PW_TARGET : 'me@good.test';
+    const okShot = await shot('启动中心-选服务器-逐项打勾-1440x900');
+    const passView = await cdp.eval(`({where:document.querySelector('[data-remote="where"]').value, label:document.querySelector('[data-remote="where"]').selectedOptions[0]?.textContent, passwordShown:${remoteVisible('password')}})`);
+    record('3-检查通过逐项打勾并记进最近', /已连通/.test(okText) && /1\.26\d\d/.test(installedDetail) && (WSL ? /\/proj$/ : /\/proj dir$/).test(dirValue) && /^h\d+$/.test(passView.where) && !passView.passwordShown,
+      { okText, installedDetail, dirValue, states: await stepStates(), passView, file: okShot });
+    const sid = await submitAndWait();
+    return { sid, dirValue, target };
+  }
+  // 再次：重开启动中心，「运行在」下拉里直接选上次那台（选中即自动检查），通过后创建。
+  async function createRemoteSessionRecent(target, { beforeSubmit } = {}) {
+    await openLauncherCodeAgent();
+    const label = await pickWhere(`/^h\\d+$/.test(o.value)&&o.textContent.includes(${JSON.stringify(target)})`);
+    await until(allStepsPassed, '选中即自动检查并打勾', 30000);
+    const dirValue = await cdp.eval(`document.querySelector('[data-remote="dir"]').value`);
+    if (beforeSubmit) await beforeSubmit();
+    const sid = await submitAndWait();
+    return { sid, dirValue, label };
   }
 
   try {
@@ -227,15 +314,25 @@ async function main() {
       return;
     }
 
-    const { sid, dirValue } = await createRemoteSession();
+    const { sid, dirValue, target } = await createRemoteSessionAdd();
     const info = await getSession(sid);
-    record('3-创建远程会话', info?.codeagentRunMode === 'serve' && info?.codeagentRemote?.target === 'me@good.test' && info.codeagentRemote.dir === dirValue,
+    record('3b-创建远程会话（不带密码）', info?.codeagentRunMode === 'serve' && info?.codeagentRemote?.target === target && info.codeagentRemote.dir === dirValue
+      && !JSON.stringify(info.codeagentRemote).includes(PASSWORD),
       { runMode: info?.codeagentRunMode, remote: info?.codeagentRemote });
 
     // 卡片收发一轮
     await sendText('你好远程');
     await pageHas('收到：你好远程', 40000);
     record('4-卡片收发一轮', true, { file: await shot('4-卡片收发一轮-1440x900') });
+    if (WSL) {
+      await cdp.eval(`require('electron').ipcRenderer.invoke('close-session', ${JSON.stringify(sid)})`);
+      let left = '';
+      for (let i = 0; i < 40 && left !== '0'; i += 1) { await sleep(500); left = wslServeCount(); }
+      record('W-关会话后服务器上不留 serve 进程', left === '0', { left });
+      const keyDir = path.join(env.AI_HUB_SSH_HOME, '.ssh');
+      record('W-钥匙与已知主机只在隔离目录', fs.existsSync(path.join(keyDir, 'id_ed25519')) && fs.existsSync(path.join(keyDir, 'known_hosts')), { keyDir });
+      return;
+    }
 
     // 二分（REMOTE_E2E_SKIP_BACKSTAGE=1）：不开「后台」终端，看 9b 崩溃是否还在。
     if (process.env.REMOTE_E2E_SKIP_BACKSTAGE !== '1') {
@@ -298,7 +395,8 @@ async function main() {
     record('9-关闭后 ssh 与远端 serve 都退出', closedOk, { servePids: pidsBeforeClose.map(pid => [pid, alive(pid)]), liveSsh: liveSsh().map(r => r.ssh) });
 
     // 首连就失败（检查通过后网络断了）→ 终态 +「核对连接」→ 网络恢复后点它 → 仍是远程会话（不落本机），再问一轮
-    const first = await createRemoteSession({ beforeSubmit: async () => fs.writeFileSync(path.join(ctrl, 'drop-all'), '') });
+    const first = await createRemoteSessionRecent(target, { beforeSubmit: async () => fs.writeFileSync(path.join(ctrl, 'drop-all'), '') });
+    record('9c-重开下拉直接选上次的服务器', /proj dir/.test(first.dirValue), { label: first.label, dirValue: first.dirValue });
     await until(`[...document.querySelectorAll('.composer-status-action')].some(b=>b.getBoundingClientRect().width>0&&/核对连接|重连/.test(b.textContent))`, '首连失败终态按钮', 90000);
     const f9a = await shot('9a-首连失败终态-1440x900');
     fs.rmSync(path.join(ctrl, 'drop-all'), { force: true });
@@ -308,25 +406,23 @@ async function main() {
     await sleep(1500);
     await sendText('首连失败后再问');
     await pageHas('收到：首连失败后再问', 60000);
-    record('9b-首连失败→核对连接→仍是远程', firstInfo?.codeagentRemote?.target === 'me@good.test' && firstInfo?.codeagentRunMode === 'serve' && liveSsh().length > 0,
+    record('9b-首连失败→核对连接→仍是远程', firstInfo?.codeagentRemote?.target === target && firstInfo?.codeagentRunMode === 'serve' && liveSsh().length > 0,
       { remote: firstInfo?.codeagentRemote, runMode: firstInfo?.codeagentRunMode, liveSsh: liveSsh().length, files: [f9a, await shot('9b-首连失败后核对连接仍远程-1440x900')] });
     await cdp.eval(`require('electron').ipcRenderer.invoke('close-session', ${JSON.stringify(first.sid)})`);
     await untilFn(() => liveSsh().length === 0, '首连会话关闭后 ssh 退出', 30000).catch(() => {});
 
-    // 周边：重开启动中心，默认运行方式不是远程；本机 Lite 照常收发
+    // 周边：重开启动中心，默认「本机」、运行方式不是远程；本机 Lite 照常收发
     await openLauncherCodeAgent();
     const mode = await runModeValue();
     const panelHidden = await cdp.eval(`!!document.getElementById('new-session-remote-panel')?.hidden`);
-    record('10-默认运行方式不变', mode !== 'remote' && panelHidden, { mode, panelHidden, file: await shot('10-重开启动中心-1440x900') });
+    const whereValue = await cdp.eval(`document.querySelector('[data-remote="where"]')?.value`);
+    record('10-重开默认本机、运行方式不变', mode !== 'remote' && panelHidden && whereValue === 'local', { mode, whereValue, panelHidden, file: await shot('10-重开启动中心-1440x900') });
     await cdp.eval(`document.querySelector('.modal-close, #new-session-cancel')?.click?.()`).catch(() => {});
     await key('Escape', 'Escape', 27);
     await sleep(500);
-    await cdp.eval('window.WorkspaceController?.openNewSessionModal?.({})');
-    await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 20000);
-    await sleep(800);
-    await click('.new-session-option[data-kind="codeagent"]');
+    // 和用户一样重开启动中心、点 CodeAgent（等它真被选中，免得建成上次选的别的种类）。
+    await openLauncherCodeAgent();
     await until('document.getElementById("new-session-run-mode")?.value === "serve"', 'default Card mode');
-    await sleep(600);
     const before = await cdp.eval(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');return (Array.isArray(l)?l:l.sessions||[]).map(s=>s.id);})()`);
     await click('#new-session-submit');
     const liteSid = await until(`(async()=>{const l=await require('electron').ipcRenderer.invoke('get-sessions');const s=(Array.isArray(l)?l:l.sessions||[]).find(s=>!${JSON.stringify(before)}.includes(s.id));return s?s.id:null;})()`, 'lite created', 60000);

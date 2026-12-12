@@ -406,18 +406,35 @@ function stagingPaths(dataDir) {
 // 上一次留下的 new 目录里有文件正被杀毒软件扫描、或上次升级脚本还没退出时，Windows 删它报 EPERM/EBUSY。
 // 先按 Node 自带的重试删（约 2 秒）；还删不掉就换一个新的空目录解包，旧目录留到下次再清，不让更新卡在这一步。
 const STAGE_LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY']);
-function freshStageDir(root, base, { rm = fs.rmSync, mkdir = fs.mkdirSync, readdir = fs.readdirSync, now = Date.now } = {}) {
+// keep（2026-12-09）：已暂存、等重启的那一版所在目录——换成更新的版本时在另一个目录解包，校验通过前不碰它。
+function freshStageDir(root, base, { rm = fs.rmSync, mkdir = fs.mkdirSync, readdir = fs.readdirSync, now = Date.now, keep = null } = {}) {
+  const kept = keep ? path.resolve(keep).toLowerCase() : null;
+  const isKept = d => !!kept && path.resolve(d).toLowerCase() === kept;
+  // 备用目录名避开要保留的那一版（同一毫秒连换两次、或时钟回拨时 new-<时间> 会撞上它，2026-12-12 审查 P1-2）。
+  // avoid：刚删不掉（被占用）的那个目录，同一毫秒里 new-<时间> 可能正好就是它（合 C20 复审 P2-1）。
+  const spare = (avoid = null) => { const bad = d => isKept(d) || (!!avoid && path.resolve(d).toLowerCase() === path.resolve(avoid).toLowerCase()); let t = now(), d = path.join(root, `new-${t}`); while (bad(d)) d = path.join(root, `new-${++t}`); return d; };
   // 以前换过的备用目录，能删就顺手删掉，删不掉不管。
-  try { for (const name of readdir(root)) if (/^new-\d+$/.test(name)) { try { rm(path.join(root, name), { recursive: true, force: true }); } catch (_) {} } } catch (_) {}
-  let dir = base;
-  try { rm(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); }
+  try { for (const name of readdir(root)) if (/^new-\d+$/.test(name) && !isKept(path.resolve(root, name))) { try { rm(path.join(root, name), { recursive: true, force: true }); } catch (_) {} } } catch (_) {}
+  let dir = isKept(base) ? spare() : base;
+  try { rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); }
   catch (error) {
     if (!STAGE_LOCKED.has(error.code)) throw error;
-    dir = path.join(root, `new-${now()}`);
+    dir = spare(dir);
     try { rm(dir, { recursive: true, force: true }); } catch (_) {}
   }
   mkdir(dir, { recursive: true });
   return dir;
+}
+
+// 改名换上新计划：杀毒软件正扫描时 Windows 偶发 EPERM/EBUSY，短暂重试几次；仍不行就删掉临时文件、原计划不动（审查 P2-4）。
+function renamePlan(tmp, dest, { rename = fs.renameSync, tries = 5, waitMs = 100 } = {}) {
+  for (let i = 1; ; i++) {
+    try { rename(tmp, dest); return; }
+    catch (error) {
+      if (i >= tries || !STAGE_LOCKED.has(error.code)) { try { fs.rmSync(tmp, { force: true }); } catch (_) {} throw error; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+    }
+  }
 }
 
 // 解包并写替换计划；不动安装目录。
@@ -429,18 +446,32 @@ function canWriteDir(dir) {
 
 // elevateMode 只给测试用：'plain' 不弹授权框、按普通权限跑管理员那一份；'cancel' 模拟用户在授权框点了「否」。
 function stageIncremental({ dataDir, payloadFile, resourcesDir, version, from, exe, args = [], pid = process.pid, simulateFailure = null, relaunch = true,
-  elevateMode = null, leftoverWaitSeconds = 10, expectedAsar = null, progressUi = false, productName = 'AI Hub', launchWaitSeconds = 15 }) {
+  elevateMode = null, leftoverWaitSeconds = 10, expectedAsar = null, progressUi = false, productName = 'AI Hub', launchWaitSeconds = 15, keepDir = null }) {
   const p = stagingPaths(dataDir);
-  p.newDir = freshStageDir(p.root, p.newDir);
-  // app.asar 放最后换：中途断掉时版本号还是旧的，下次检查发现文件对不上，会改下完整更新包补齐；反过来就再也不会更新了。
-  const unpacked = unpackPayload(payloadFile, p.newDir, { resourcesDir, from, expectedAsar });
-  const files = [...unpacked.filter(f => f.path !== 'app.asar'), ...unpacked.filter(f => f.path === 'app.asar')];
-  const plan = { version, from, pid, exe, args, relaunch, waitSeconds: 90, resourcesDir, appDir: path.dirname(path.resolve(resourcesDir)), leftoverWaitSeconds, launchWaitSeconds,
-    newDir: p.newDir, stagingDir: p.root, resultFile: p.result, startedFile: p.started, cancelFile: p.cancel, progressFile: p.progress, decisionFile: p.decision, progressUi: !!progressUi, progressUiScript: p.progressUi, productName, files, ...(simulateFailure ? { simulateFailure } : {}), ...(elevateMode ? { elevateMode } : {}) };
+  // 已有暂存版本（keepDir）时：另起一个新目录解包，原来那一版的文件和计划在新版校验通过、计划落盘前原样保留（2026-12-09）。
+  p.newDir = keepDir ? freshStageDir(p.root, path.join(p.root, `new-${Date.now()}`), { keep: keepDir }) : freshStageDir(p.root, p.newDir);
+  // #579（C20 之上补）：任一步失败（解包校验不过、磁盘满写不进脚本、改名被占用）都删掉这次的新目录和临时文件再报错，
+  // 不留半解包目录；两份脚本也先写临时文件再改名，写到一半不会弄坏原来那一版要用的脚本。
+  const tmpPlan = p.plan + '.tmp';
+  const tmps = [[p.helper + '.tmp', p.helper, '\ufeff' + HELPER], [p.progressUi + '.tmp', p.progressUi, '\ufeff' + PROGRESS_UI]];
+  let plan;
+  try {
+    // app.asar 放最后换：中途断掉时版本号还是旧的，下次检查发现文件对不上，会改下完整更新包补齐；反过来就再也不会更新了。
+    const unpacked = unpackPayload(payloadFile, p.newDir, { resourcesDir, from, expectedAsar });
+    const files = [...unpacked.filter(f => f.path !== 'app.asar'), ...unpacked.filter(f => f.path === 'app.asar')];
+    plan = { version, from, pid, exe, args, relaunch, waitSeconds: 90, resourcesDir, appDir: path.dirname(path.resolve(resourcesDir)), leftoverWaitSeconds, launchWaitSeconds,
+      newDir: p.newDir, stagingDir: p.root, resultFile: p.result, startedFile: p.started, cancelFile: p.cancel, progressFile: p.progress, decisionFile: p.decision, progressUi: !!progressUi, progressUiScript: p.progressUi, productName, files, ...(simulateFailure ? { simulateFailure } : {}), ...(elevateMode ? { elevateMode } : {}) };
+    // 替换脚本和进度窗脚本先写好，计划文件改名放最后：改名是唯一的提交点，之前任何一步失败，磁盘上的计划仍是原来那一版（审查 P1-2）。
+    for (const [tmp, dest, text] of tmps) { fs.writeFileSync(tmp, text, 'utf8'); renamePlan(tmp, dest); }
+    // 先写临时文件再改名：写到一半断电也不会留下半截计划，原计划要么完整保留、要么整个换成新的。
+    fs.writeFileSync(tmpPlan, JSON.stringify(plan, null, 2), 'utf8');
+    renamePlan(tmpPlan, p.plan);
+  } catch (error) {
+    for (const [tmp] of [...tmps, [tmpPlan]]) { try { fs.rmSync(tmp, { force: true }); } catch (_) {} }
+    if (!keepDir || path.resolve(p.newDir).toLowerCase() !== path.resolve(keepDir).toLowerCase()) { try { fs.rmSync(p.newDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); } catch (_) {} }
+    throw error;
+  }
   try { for (const x of [p.started, p.cancel, p.progress, p.decision, p.focus]) fs.rmSync(x, { force: true }); } catch (_) {}
-  fs.writeFileSync(p.plan, JSON.stringify(plan, null, 2), 'utf8');
-  fs.writeFileSync(p.helper, '﻿' + HELPER, 'utf8');
-  fs.writeFileSync(p.progressUi, '﻿' + PROGRESS_UI, 'utf8');
   return { plan, paths: p, needsAdmin: !canWriteDir(resourcesDir) };
 }
 
@@ -472,4 +503,4 @@ function takeLastResult(dataDir) {
   }
 }
 
-module.exports = { HELPER, PROGRESS_UI, stagingPaths, canWriteDir, freshStageDir, STAGE_LOCKED, stageIncremental, launchHelper, takeLastResult };
+module.exports = { HELPER, PROGRESS_UI, stagingPaths, canWriteDir, freshStageDir, renamePlan, STAGE_LOCKED, stageIncremental, launchHelper, takeLastResult };

@@ -1007,25 +1007,51 @@ function registerConfigIpc(ipcMain, deps) {
 
   ipcMain.handle('get-hub-config-raw', () => toEditableConfig(require('../../core/codex-global-account').currentConfig()));
 
-  // 远程 CodeAgent（SSH 试点）：启动中心的「检查连接」与最近用过的服务器（最多 5 个，不存密码）。
+  // 远程 CodeAgent（SSH，第 1 期）：启动中心「运行在」下拉的服务器列表、「检查连接」与「帮我配免密」。
+  // 最近用过的服务器最多 5 个，存 Hub 配置（含跳板机、是否只能密码登录；不含密码）。密码只经 setup-key 用一次，不记日志不落盘。
+  const readRemoteRecent = () => require('../../core/codeagent-remote-host').rememberRecent(readConfigJsonForUpdate().codeagentRemoteRecent, null);
   ipcMain.handle('codeagent-remote:recent', () => {
-    try {
-      const list = readConfigJsonForUpdate().codeagentRemoteRecent;
-      return { ok: true, items: require('../../core/codeagent-remote-host').rememberRecent(list, null) };
-    } catch (error) { return { ok: false, items: [], error: error.message }; }
+    try { return { ok: true, items: readRemoteRecent() }; } catch (error) { return { ok: false, items: [], error: error.message }; }
   });
-  ipcMain.handle('codeagent-remote:precheck', async (_e, payload = {}) => {
+  ipcMain.handle('codeagent-remote:hosts', () => {
+    const items = [];
+    try {
+      for (const r of readRemoteRecent()) items.push({ ...r, label: `${r.target}  ${r.dir}`, source: 'recent' });
+    } catch (error) { console.warn('[codeagent-remote] 读最近服务器失败：' + error.message); }
+    try {
+      const seen = new Set(items.map(item => item.target));
+      for (const h of require('../../core/ssh-config-hosts').listSshConfigHosts()) {
+        if (seen.has(h.alias)) continue;
+        const where = h.hostName ? `${h.user ? h.user + '@' : ''}${h.hostName}${h.port ? ':' + h.port : ''}` : '';
+        // ~/.ssh/config 里写了 ProxyJump 的由 ssh 自己经跳板连（跳板机不单设）；proxyJump 只给界面显示。
+        items.push({ target: h.alias, label: where ? `${h.alias}（${where}）` : h.alias, source: 'ssh-config',
+          ...(h.hostName ? { hostName: h.hostName } : {}), ...(h.user ? { user: h.user } : {}), ...(h.port ? { port: h.port } : {}), ...(h.proxyJump ? { proxyJump: h.proxyJump } : {}) });
+      }
+    } catch (error) { console.warn('[codeagent-remote] 读 ~/.ssh/config 失败：' + error.message); }
+    return { ok: true, items };
+  });
+  ipcMain.handle('codeagent-remote:precheck', async (_e, raw) => {
+    const payload = raw && typeof raw === 'object' ? raw : {};
     const remoteHost = require('../../core/codeagent-remote-host');
     const input = { target: payload.target, dir: payload.dir, command: payload.command };
-    const result = await remoteHost.precheck(input).catch(error => ({ ok: false, code: 'error', message: error.message, hint: '' }));
+    let installCommand;
+    try { installCommand = String(getConfig()?.providers?.codeagent?.remoteInstallCommand || '').trim() || undefined; } catch { /* 用环境变量兜底 */ }
+    const result = await remoteHost.precheck(input, { installCommand }).catch(error => ({ ok: false, code: 'error', message: error.message, hint: '', steps: [] }));
     if (result.ok) {
       try {
         const raw = readConfigJsonForUpdate();
-        raw.codeagentRemoteRecent = remoteHost.rememberRecent(raw.codeagentRemoteRecent, { target: result.target, dir: result.dir, command: result.command });
+        raw.codeagentRemoteRecent = remoteHost.rememberRecent(raw.codeagentRemoteRecent, { target: result.target, dir: result.dir, command: result.command,
+          ...(result.auth === 'password' ? { auth: 'password' } : {}) });
         saveConfig(raw);
       } catch (error) { console.warn('[codeagent-remote] 记最近服务器失败：' + error.message); }
     }
     return result;
+  });
+  ipcMain.handle('codeagent-remote:setup-key', async (_e, raw) => {
+    const payload = raw && typeof raw === 'object' ? raw : {};
+    const input = { target: payload.target, password: payload.password };
+    return require('../../core/codeagent-remote-host').setupKey(input)
+      .catch(error => ({ ok: false, code: 'error', message: '配置免密失败：' + String(error.message || '').slice(0, 160), hint: '' }));
   });
 
   ipcMain.handle('claude:set-launch-account', async (_e, payload = {}) => {

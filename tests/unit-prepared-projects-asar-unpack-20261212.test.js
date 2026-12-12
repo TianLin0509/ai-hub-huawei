@@ -34,8 +34,41 @@ test('登记脚本只靠 asarUnpack 里的文件就能用系统 Node 跑起来�
   }
   const dataDir = path.join(tmp, 'hub-data');
   fs.mkdirSync(dataDir);
-  const r = spawnSync(process.execPath, [path.join(unpacked, 'scripts', 'prepared-projects.js'), 'inventory', tmp, '--data-dir', dataDir],
-    { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, CLAUDE_HUB_DATA_DIR: dataDir, NODE_PATH: '' } });
-  assert.equal(r.status, 0, '系统 Node 跑解压出来的登记脚本失败：' + String(r.stderr || r.error).slice(0, 400));
-  assert.doesNotThrow(() => JSON.parse(r.stdout));
+  // 一个 project-prep 整理过的项目（有 .git 和 .agents/project.json）：按提示词真走 register，再 list 读回来。
+  const project = path.join(tmp, 'demo-project');
+  fs.mkdirSync(path.join(project, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(project, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(project, '.agents', 'project.json'), JSON.stringify({ name: 'demo-project', trunk: 'main' }));
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [path.join(unpacked, 'scripts', 'prepared-projects.js'), ...args, '--data-dir', dataDir],
+      { encoding: 'utf8', windowsHide: true, timeout: 30000, env: { ...process.env, CLAUDE_HUB_DATA_DIR: dataDir, NODE_PATH: '' } });
+    assert.equal(r.status, 0, `系统 Node 跑解压出来的登记脚本（${args[0]}）失败：` + String(r.stderr || r.error).slice(0, 400));
+    return JSON.parse(r.stdout);
+  };
+  run('inventory', tmp);
+  run('register', project);
+  const listed = JSON.stringify(run('list'));
+  assert.ok(listed.includes('demo-project'), 'list 应读回刚登记的项目：' + listed.slice(0, 300));
+});
+
+// 静态核对依赖闭包（参照 unit-qwen-hook-asar-unpack 的 provider-cli-tap 检查）：从登记脚本起沿相对 require 走一遍，
+// 每个包内模块都要逐个列在 asarUnpack 里，且只引 Node 内置模块——以后加了依赖忘了解压，这里先报。
+test('登记脚本的整条依赖链都逐个列在 asarUnpack 里，且不引第三方包', () => {
+  const builtin = new Set(require('node:module').builtinModules);
+  const seen = new Set(), problems = [];
+  const walk = rel => {
+    if (seen.has(rel)) return; seen.add(rel);
+    if (!unpackList.includes(rel)) problems.push(`${rel} 不在 asarUnpack`);
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    for (const m of src.matchAll(/require\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      const spec = m[1];
+      if (!spec.startsWith('.')) { if (!builtin.has(spec.replace(/^node:/, ''))) problems.push(`${rel} 引了第三方包 ${spec}`); continue; }
+      let target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+      if (!/\.(c|m)?js(on)?$/.test(target)) target += '.js';
+      walk(target);
+    }
+  };
+  walk('scripts/prepared-projects.js');
+  assert.ok(seen.size >= 8, '依赖链应至少 8 个文件：' + [...seen].join(', '));
+  assert.deepEqual(problems, []);
 });

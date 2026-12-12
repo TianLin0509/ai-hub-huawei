@@ -149,6 +149,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const dirRow = row('dir', '工作目录');
   const dirButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); dirButton.id = 'lc-f1-dir';
   dirRow.c.append(dirButton);
+  // 「运行在」（CodeAgent 远程 SSH）：本机 / 服务器 / 添加服务器…，紧挨工作目录；控件由 codeagent-remote-panel.js 画，这里只挪进来。
+  const whereRow = row('where', '运行在');
+  whereRow.r.hidden = true;
   const runRow = row('run', '运行方式');
   const runField = $('new-session-run-mode-field'); const runNote = $('new-session-run-mode-note');
   if (runField) runRow.c.append(runField);
@@ -385,11 +388,12 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const missing = button && kindInstallState(button) === 'missing';
     const claim = state.connStatus?.claim;
     let tone = '', text = '', actions = '';
-    if (missing) {
+    // 跑在服务器上：本机没装也能建（用的是服务器上的 CodeAgent），不报「未安装」。
+    if (missing && !snap.remote) {
       const name = (KIND_META[button.dataset.kind] || {}).name || snap.kindLabel;
       tone = 'bad'; text = `${name} 未安装。安装完成后即可启动。`;
       actions = `<button type="button" class="lc-f1-btn primary" data-f1-install="${esc(button.dataset.kind)}">安装</button>`;
-    } else if (dirProblem(snap)) {
+    } else if (!snap.remote && dirProblem(snap)) {
       // 目录无效时主界面直接说原因，并把「新建此目录」放出来（审查 P2）。
       const problem = dirProblem(snap);
       tone = 'bad'; text = problem.text;
@@ -460,6 +464,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     dirButton.title = path;
     const invalid = $('new-session-root-invalid');
     dirButton.classList.toggle('bad', !!(invalid && !invalid.hidden) || (mode === 'existing' && !snap.workspace));
+    // 选了服务器：目录用「运行在」下面的远端目录，本机工作目录这一行不显示。
+    dirRow.r.hidden = !!snap.remote;
   }
   // 运行方式、权限模式画成分段按钮（公司版没有 C 布局的分段代理时由这里画；有就只改文字）。原下拉保留取值与 change 事件。
   function renderSeg(selectId, table) {
@@ -510,16 +516,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const runVisible = !!(runField && !runField.hidden) || !!(runNote && !runNote.hidden && runNote.dataset.structuredRun);
     runRow.r.hidden = ps || !runVisible;
     renderSeg('new-session-run-mode', RUN_TEXT);
-    // 远程只对 CodeAgent：其他 Agent 显示为置灰的「远程（SSH）· 仅 CodeAgent」，悬停说明原因。
-    const runSeg = menu.querySelector('.lcc-seg[data-for="new-session-run-mode"]');
-    if (runSeg) {
-      let ghost = runSeg.querySelector('.lc-f1-remote-ghost');
-      const hasRemote = !!runSeg.querySelector('[data-lcc-value="remote"]');
-      if (!hasRemote && !ghost) { ghost = el('button', 'lc-f1-remote-ghost', { type: 'button', disabled: '' }); ghost.innerHTML = '远程（SSH）<small>仅 CodeAgent</small>'; ghost.title = RUN_TEXT.remote.join('：'); runSeg.append(ghost); }
-      if (hasRemote && ghost) ghost.remove();
-    }
-    const remote = menu.querySelector('.session-remote-panel');
-    if (remote && remote.parentElement !== runRow.c) runRow.c.append(remote);
+    // 远程不再是运行方式的一档（改成「运行在」一行）。
+    for (const ghost of menu.querySelectorAll('.lc-f1-remote-ghost')) ghost.remove();
+    const where = $('new-session-where');
+    if (where && where.parentElement !== whereRow.c) whereRow.c.append(where);
+    whereRow.r.hidden = ps || !where || where.hidden;
     const permVisible = !!(permField && !permField.hidden);
     permRow.r.hidden = ps || (!permVisible && mcpButton.hidden);
     renderSeg('new-session-permission', PERMISSION_TEXT);

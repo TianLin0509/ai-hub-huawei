@@ -73,7 +73,7 @@ const fetchManifest = (fetchImpl, extra = {}) => openx.fetchManifest({ fetchImpl
 const jwt = expSec => ['eyJhbGciOiJIUzI1NiJ9', Buffer.from(JSON.stringify({ sub: 'u', exp: expSec, n: crypto.randomBytes(6).toString('hex') })).toString('base64url'), 'sig'].join('.');
 
 // —— L1 Pages 主路 ——
-test('Pages 正常：检查更新读到新版清单，只读一次 Pages，不碰 /openxApi', async () => {
+test('Pages 正常：检查更新读到新版清单，只读一次 Pages；手动检查只多查一次发布列表（by_project_id），不碰别的 /openxApi', async () => {
   fresh();
   const calls = [];
   const f = site({ calls });
@@ -84,7 +84,8 @@ test('Pages 正常：检查更新读到新版清单，只读一次 Pages，不�
   assert.equal(hit.releaseId, 12892);
   assert.equal(hit.packageId, 34813);               // 下载记账用的 releaseId / packageId 来自 Pages 索引
   assert.equal(calls.filter(c => c.url === PAGES).length, 1);
-  assert.equal(calls.filter(c => c.url.startsWith(API)).length, 0);
+  // #579：手动检查（默认 allowLogin）会再兜底查一次发布列表（这里 401，回落 Pages）；除此之外不碰 /openxApi。
+  assert.deepEqual(calls.filter(c => c.url.startsWith(API)).map(c => c.url.split('?')[0]), [API + 'by_project_id']);
   assert.equal(openx.diagnostics().pages.used, true);
 });
 

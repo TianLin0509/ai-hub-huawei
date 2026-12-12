@@ -195,6 +195,7 @@ const CSS = `
 .fi-skill-option[aria-selected=true]::before { content:"";position:absolute;left:0;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--brand); }
 .fi-skill-option small { display:block; min-width:0;color:var(--fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .fi-skill-group,.fi-skill-note { padding:6px 8px; color:var(--fg-muted); }
+.fi-skill-note { white-space:pre-line; }
 .fi-skill-note:empty { display:none; }
 .fi-skill-group { font-size:11.5px;color:var(--fg-faint); }
 .fi-skill-keys { padding:7px 8px 3px;margin-top:4px;border-top:1px solid var(--border-subtle);color:var(--fg-faint);font-size:11.5px;flex-shrink:0; }
@@ -320,7 +321,7 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
       const result = await ipcRenderer.invoke('codeagent:skills', { sessionId, ...(!poll ? { probeCommands: true } : {}), ...(force ? { retryCommands: true } : {}) });
       if (disposed || generation !== request) return;
       if (!result?.ok) throw new Error(result?.error || '读取技能失败');
-      skills = result.skills || []; commands = result.commands || []; commandsProbe = result.commandsProbe; warnings = (result.warnings || []).join('；'); error = '';
+      skills = result.skills || []; commands = result.commands || []; commandsProbe = result.commandsProbe; warnings = (result.warnings || []).join('\n'); error = '';
       loading = false; if (opened) paint({ preserveSelection: poll || force }); schedulePoll(); return result;
     } catch (reason) { if (disposed || generation !== request) return; error = reason.message; skills = []; }
     loading = false; if (opened) paint({ preserveSelection: poll || force }); schedulePoll();

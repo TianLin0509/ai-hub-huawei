@@ -94,6 +94,13 @@ function gatewayView() {
   } catch { return null; }
 }
 
+function companySeesImages(model) {
+  if (!model) return false;
+  try {
+    const mc = require('./company-proxy/model-catalog.cjs');
+    return mc.seesImages(mc.unionModels(deps.companyCatalog(deps.dataDir())), model);
+  } catch { return false; }
+}
 // 这个会话要不要转述；返回 null（不管）或 { upstream: 'company'|'gateway', model }。
 function sessionRoute(session) {
   if (!session || session.companyRoute !== 'proxy' || !BRIDGE_KINDS.has(baseKind(session.kind))) return null;
@@ -101,6 +108,8 @@ function sessionRoute(session) {
   if (gateway && session.companyGatewayId && session.companyGatewayId !== 'default') return null; // 命名 API 源可能在公司外
   let model = '';
   try { model = require('./session-capabilities').sessionModelId(session) || ''; } catch { model = ''; }
+  // Codex 选了目录声明能收图片的公司模型：反代把原图交给模型（Issue #191），不再先转述。
+  if (!gateway && baseKind(session.kind) === 'codex' && companySeesImages(model)) return null;
   if (gateway) {
     if (!gatewayView()) return null;
     if (VISION_NAME.test(model) || gatewayVisionModels().includes(model)) return null; // 网关上本来就是看图模型

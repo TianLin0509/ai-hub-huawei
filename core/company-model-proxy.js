@@ -18,7 +18,9 @@ const hubDataDir = () => { try { return require('./data-dir').getHubDataDir(); }
 function companyModels(dataDir = hubDataDir()) {
   const list = dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null);
   return list.map(m => Object.freeze({ id: m.id, label: m.label || m.id, contextWindow: m.contextWindow > 0 ? m.contextWindow : null,
-    ...(m.input ? { input: m.input } : {}), ...(m.output ? { output: m.output } : {}), thinking: !!m.thinking }));
+    ...(m.input ? { input: m.input } : {}), ...(m.output ? { output: m.output } : {}), thinking: !!m.thinking,
+    // 目录声明能收图片的才算多模态（Issue #191）；旧缓存没这个字段、内置兜底都按纯文字。
+    textOnly: m.textOnly !== false }));
 }
 const companyModelIds = dataDir => companyModels(dataDir).map(m => m.id);
 const companyDefaultModel = dataDir => modelCatalog.defaultModel(companyModels(dataDir)).id;
@@ -238,10 +240,12 @@ const CODEX_INSTRUCTIONS = `You are a coding agent running in the Codex CLI on t
 - Make code changes with the apply_patch tool. Keep changes focused and consistent with the existing style.
 - Shell commands run in PowerShell. Verify your work (build, tests) when practical.
 - Reply to the user in the language they use (usually Chinese). Be concise and state what you changed and how you verified it.`;
-// Codex 不认识公司模型的名字时会按通用默认值跑；给它一份目录，说明只收文字、不用联网搜索。
+// Codex 不认识公司模型的名字时会按通用默认值跑；给它一份目录，说明收什么输入、不用联网搜索。
+// 输入：目录声明能收图片的公司模型给 text+image（Codex 才会把贴的图、view_image 读的图发出来，Issue #191），其余只收文字。
 function codexCatalog(ids = companyModelIds(), description = 'Company model via local proxy', known = companyModels(), { cap = 128000 } = {}) {
   // 上下文按目录给的输入上限（公司模型与网关模型都一样，2026-11-27 放开原来的 128000 封顶：DeepSeek V4.1 输入上限 344064，
   // 封在 128K 会让 Codex 提前压缩、改写历史，前缀缓存随之作废；与 DSH 11-25 的做法一致）。读不到输入上限时仍用 128000。
+  const imagesOf = slug => modelCatalog.seesImages(known, slug);
   const windowOf = slug => { const m = known.find(x => x.id === slug); return m && m.input ? Math.min(m.input, cap) : 128000; };
   const entry = slug => ({ slug, display_name: slug, description,
     // 默认 low（2026-12-07，最快出字）；三档都列出来，用户在 Codex 里能调档（以前只有 medium 一档，调不了）。
@@ -252,7 +256,7 @@ function codexCatalog(ids = companyModelIds(), description = 'Company model via 
     shell_type: 'unified_exec', visibility: 'list', supported_in_api: true, priority: 1, base_instructions: CODEX_INSTRUCTIONS, model_messages: null,
     default_reasoning_summary: 'auto', support_verbosity: false, default_verbosity: null, apply_patch_tool_type: 'freeform', web_search_tool_type: 'text',
     truncation_policy: { mode: 'bytes', limit: 10000 }, supports_image_detail_original: false, context_window: windowOf(slug), max_context_window: windowOf(slug), effective_context_window_percent: 90,
-    experimental_supported_tools: [], input_modalities: ['text'], supports_search_tool: false, supports_reasoning_effort_updates: true,
+    experimental_supported_tools: [], input_modalities: imagesOf(slug) ? ['text', 'image'] : ['text'], supports_search_tool: false, supports_reasoning_effort_updates: true,
     node_repl_auto_review_required: false, node_repl_disabled: true, tool_mode: null, multi_agent_version: null, multi_agent_reasoning_effort: null });
   return { models: ids.map(entry) };
 }

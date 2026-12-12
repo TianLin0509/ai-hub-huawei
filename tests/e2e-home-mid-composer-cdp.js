@@ -42,6 +42,8 @@ async function run() {
       AI_HUB_WORKSPACE_ROOT: work, AI_HUB_CODEAGENT_COMMAND: path.join(REPO, 'tests/fixtures/codeagent-pool-fake/codeagent.cmd'), AI_HUB_CODEAGENT_CONFIG_DIR: personal,
       AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(root, 'scan'), CODEAGENT_POOL_FAKE_LOG: path.join(root, 'fake.jsonl'), CLAUDE_CONFIG_DIR: path.join(root, 'unused-claude'),
       CODEX_HOME: path.join(root, 'unused-codex'), HUB_SESSION_SEARCH_DISABLE_NATIVE: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0',
+      // 探测临时目录里 PowerShell 的 GBK 进度流被发版冒烟的告警扫描当乱码（12-12 C23）。只在本驱动开：core 的「问问 Hub」开了会收不到回答。
+      AI_HUB_COMPANY_PROXY_MOCK: '1',
       PATH: bin + ';' + process.env.PATH,
     } });
     c = await connectFirstPage(hub);

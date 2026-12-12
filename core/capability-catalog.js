@@ -34,6 +34,18 @@ function tomlFlags(text) {
 // CodeAgent 插件清单所在的目录名没在真机上见过：Claude 的写法优先，再试改名后的两种。
 const CODEAGENT_PLUGIN_FOLDERS = ['.claude-plugin', '.cac-plugin', '.codeagent-plugin'];
 
+// warning(原因, { name, file })：name 是技能目录名，file 是 SKILL.md 完整路径。显示给用户的地方（输入框 / 菜单）只用 name，
+// 完整路径会带出用户名和目录结构（2026-12-12，323 真机发现）；需要路径的诊断页自己拼 file。
+const skillWarningText = (reason, at) => `技能「${at.name}」：${reason}`;
+// Node 文件系统报错的 message 带完整路径（如 EACCES: permission denied, open 'C:\Users\<用户名>\…'）：
+// 显示给用户前按错误码换成人话，没有对应码的去掉其中的路径。
+const FS_REASONS = { EACCES: '没有读取权限', EPERM: '没有读取权限', EBUSY: '文件被占用', ENOTDIR: '不是文件夹', EISDIR: '是文件夹不是文件', ELOOP: '链接指向有误', ENOENT: '找不到' };
+const PATH_IN_TEXT = /(['"])(?:[A-Za-z]:)?[\\/][^'"]*\1|[A-Za-z]:[\\/][^\s,'"]*|\\\\[^\s,'"]+|(?:^|(?<=\s))\/(?:[^\s,'"/]+\/)*[^\s,'"/]+/g;
+function fsReason(error) {
+  if (error && FS_REASONS[error.code]) return FS_REASONS[error.code];
+  return String((error && error.message) || error || '读取失败').replace(PATH_IN_TEXT, '…').trim() || '读取失败';
+}
+
 function skillEntries(root, { entries, text, warning }) {
   const out = [];
   for (const entry of entries(root)) {
@@ -42,7 +54,7 @@ function skillEntries(root, { entries, text, warning }) {
     const s = text(file);
     if (s === null) continue;
     const front = s.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/);
-    if (!front) { warning(`${file}：缺少技能元数据`); continue; }
+    if (!front) { warning('缺少技能元数据', { name: entry.name, file }); continue; }
     const field = name => {
       const m = front[1].match(new RegExp('^' + name + ':\\s*([^\\r\\n]*)(?:\\r?\\n((?:[ \\t]+[^\\r\\n]*\\r?\\n?)*))?', 'm'));
       if (!m) return '';
@@ -94,19 +106,26 @@ function scanCodeAgentSkills(configDir, { fsModule = fs } = {}) {
     try { return fsModule.readdirSync(dir, { withFileTypes: true }).filter(e => !e.name.startsWith('.')); }
     catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   };
+  // 单个技能读不了（权限、占用、超 2 MB）只记一条只带技能名的提示，其余技能照常列出。
+  // 当前在扫哪个插件：提示里技能名带上「插件:」前缀（#531 与 #2xxx 提示不露路径合并后）
+  let scanning = '';
   const text = file => {
+    const name = (scanning ? scanning + ':' : '') + path.basename(path.dirname(file));
     try {
-      if (fsModule.statSync(file).size > 2 * 1024 * 1024) throw new Error('技能文件超过 2 MB，未读取');
+      if (fsModule.statSync(file).size > 2 * 1024 * 1024) { warnings.push(skillWarningText('技能文件超过 2 MB，未读取', { name })); return null; }
       return fsModule.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
-    } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    } catch (error) { if (error.code !== 'ENOENT') warnings.push(skillWarningText(fsReason(error), { name })); return null; }
   };
   const scan = (dir, plugin = '') => {
-    for (const item of skillEntries(dir, { entries, text, warning: message => warnings.push(message) })) {
+    scanning = plugin;
+    const label = at => (plugin && at && at.name ? { ...at, name: `${plugin}:${at.name}` } : at);
+    for (const item of skillEntries(dir, { entries, text, warning: (reason, at) => warnings.push(skillWarningText(reason, label(at))) })) {
       const name = plugin ? `${plugin}:${item.name}` : item.name;
-      if (!/^[\p{L}\p{N}_.:-]+$/u.test(name)) { warnings.push(`${item.file}：技能名称不能用于斜杠命令`); continue; }
+      if (!/^[\p{L}\p{N}_.:-]+$/u.test(name)) { warnings.push(skillWarningText('技能名称不能用于斜杠命令', label({ name: path.basename(item.dir) }))); continue; }
       skills.push({ name, description: item.description, ...(item.argumentHint ? { 'argument-hint': item.argumentHint } : {}),
         directory: item.dir, installedAt: fsModule.statSync(item.dir).mtimeMs, ...(plugin ? { plugin } : {}) });
     }
+    scanning = '';
   };
   scan(root);
   for (const entry of entries(root)) {
@@ -114,8 +133,14 @@ function scanCodeAgentSkills(configDir, { fsModule = fs } = {}) {
     if ((entry.isDirectory() || entry.isSymbolicLink()) && !fsModule.existsSync(path.join(dir, 'SKILL.md'))) scan(dir);
   }
   // #531：已启用插件里的技能也进「/」菜单。插件读不到时只记一条提示，不让整份技能清单失败。
-  try { for (const { plugin, dirs } of codeagentPluginSkillDirs(configDir, fsModule, message => warnings.push(message))) for (const dir of dirs) scan(dir, plugin); }
+  // 复审遗留：逐个插件兜底——某个插件的 SKILL.md 过大或没权限读，只跳过这一个，后面的插件照常列出。
+  let plugins = [];
+  try { plugins = codeagentPluginSkillDirs(configDir, fsModule, message => warnings.push(message)); }
   catch (error) { warnings.push(`CodeAgent 插件技能没能读取：${error.message}`); }
+  for (const { plugin, dirs } of plugins) {
+    try { for (const dir of dirs) scan(dir, plugin); }
+    catch (error) { warnings.push(`CodeAgent 插件 ${plugin} 的技能没能读取：${error.message}`); }
+  }
   return { skills: skills.sort((a, b) => a.name.localeCompare(b.name)), warnings };
 }
 
@@ -141,7 +166,7 @@ function collectCapabilities({ homeDir, dataDir, projects = [], codeagentConfigD
     const key = `${root}:${agents.join(',')}:${scope}:${extra.plugin || ''}`;
     if (scanned.has(key)) return;
     scanned.add(key);
-    for (const item of skillEntries(root, { entries, text, warning: message => warnings.push(message) })) {
+    for (const item of skillEntries(root, { entries, text, warning: (reason, at) => warnings.push(`${at.file}：${reason}`) })) {
       for (const agent of agents) add('skill', item.name, item.description, {agent,scope,path:item.file,realPath:real(item.file), enabled:true,...extra,
         declaredOrigin:['self','external'].includes(item.origin)?item.origin:undefined, hash:item.hash});
     }
@@ -383,4 +408,4 @@ if (!isMainThread) {
   try { parentPort.postMessage({ok:true,data:collectCapabilities(workerData)}); }
   catch(error) { parentPort.postMessage({ok:false,error:error.message}); }
 }
-module.exports = { collectCapabilities, tomlFlags, scanCodeAgentSkills, skillEntries };
+module.exports = { collectCapabilities, tomlFlags, scanCodeAgentSkills, skillEntries, skillWarningText, fsReason };

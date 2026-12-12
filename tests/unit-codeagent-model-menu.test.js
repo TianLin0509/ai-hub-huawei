@@ -1791,7 +1791,7 @@ test('new-session CodeAgent without reliable models retains the default option, 
   const context = vm.createContext({ document, selectedKind: 'codeagent', showAccount: false, selectedModel: '', modelTouchedByUser: false,
     launchModelOptions: () => [], companyApiKind: () => false, resolveDefaultModel: () => '', defaultModelConfig: () => ({}),
     codeagentDefaultModel: '', codeagentUsesPool: () => false, codeagentManualPick: () => '', usageAttrs: () => '', escapeHtml: String,
-    companyProvider: {}, paintModelCards: () => {},
+    companyProvider: {}, paintModelCards: () => {}, codeagentRemoteSelected: () => false,
     codeagentUnavailableOptions: [], UNAVAILABLE_PREFIX: 'unavailable:', codeagentFollowCli: false, codeagentHubDefaultOption: () => null, selectedCodeagentRoute: {} });
   const start = source.indexOf("    const label = document.getElementById('new-session-tuning-label');"), end = source.indexOf("    const effortLabel =", start);
   vm.runInContext(`(() => {${source.slice(start, end)}\n})()`, context);
@@ -1800,6 +1800,13 @@ test('new-session CodeAgent without reliable models retains the default option, 
   const statusStart = source.indexOf("      if (selectedKind === 'codeagent') {\n        const status = document.createElement('span');");
   const statusEnd = source.indexOf('\n      }', statusStart) + 8;
   context.note = elements.get('new-session-tuning-note'); context.codeagentCatalog = { state: 'failed', message: '本次读取失败：offline' };
+  // #132 返工后「重新读取」按钮由共用函数生成（两颗按钮共用进行中标记），把真实函数一并装进沙箱。
+  const retryStart = source.indexOf('  let codeagentCatalogRetry = null;'), retryEnd = source.indexOf('\n  function fillSelect(', retryStart);
+  assert.ok(retryStart > 0 && retryEnd > retryStart, 'codeagentCatalogRetryButton source');
+  Object.assign(context, { modelCards: require('../renderer/launch-model-cards'), ipcRenderer: { invoke: async () => ({}) },
+    loadModelCatalog: async () => {}, paint: () => {}, codeagentPool: null,
+    document: { ...document, createElement: () => ({ addEventListener() {} }) } });
+  vm.runInContext(`${source.slice(retryStart, retryEnd)}\nthis.codeagentCatalogRetryButton = codeagentCatalogRetryButton;`, context);
   vm.runInContext(source.slice(statusStart, statusEnd), context);
   assert.equal(context.note.hidden, false); assert.equal(context.note.children[0].textContent, '本次读取失败：offline');
   assert.equal(context.note.children[1].textContent, '重新读取'); assert.equal(context.note.children[1].disabled, false);

@@ -342,10 +342,11 @@
   let groupChatCardMembers = require('../core/card-run-mode').normalizeGroupChatSwitches(null);
   // 设置里哪些种类显式写过 cardRunModes（hub-config cardRunModesSet）；旧主进程没有这个字段时为 null。
   let cardRunModesSet = null;
-  // 远程 CodeAgent（SSH 试点）：用户在运行方式里亲手选「远程」才开，只管这一次面板，不存成默认运行方式。
-  let codeagentRemoteOn = false;
+  // 远程 CodeAgent（SSH 第 1 期）：「运行在」一行下拉选了服务器才开（renderer/codeagent-remote-panel.js），只管这一次面板，
+  // 不存成默认运行方式；选「本机」时现有行为完全不变。
   const remotePanel = require('./codeagent-remote-panel').createRemotePanel({ document, ipcRenderer, onChange: () => {
-    paintRunMode();
+    // 选服务器 / 回本机会改模型行、思考强度、运行方式的显隐：整块重画。
+    paint();
     // 远程面板输入或检查连接后同步启动中心布局（F1 据此重排，审查 P0-3）。
     try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
   } });
@@ -356,7 +357,7 @@
     if (!codeagentRunModeExplicit && guardRemembered()) return 'pty';
     return codeagentRunMode;
   };
-  const codeagentRemoteSelected = () => selectedKind === 'codeagent' && codeagentRemoteOn && !codeagentTeamMember();
+  const codeagentRemoteSelected = () => selectedKind === 'codeagent' && remotePanel.isRemote() && !codeagentTeamMember();
   const codeagentCardMode = () => selectedKind === 'codeagent' && (effectiveCodeagentRunMode() === 'serve' || codeagentRemoteSelected());
   const codeagentEffortAvailable = () => !codeagentCardMode() || (!codeagentRemoteSelected() && codeagentCardEffort);
   const canUseCodeagentCardOnce = () => selectedKind === 'codeagent' && !codeagentCardMode() && !codeagentTeamMember()
@@ -1538,15 +1539,18 @@
     const select = document.getElementById('new-session-run-mode');
     const note = document.getElementById('new-session-run-mode-note');
     if (!field || !select) return;
-    // 远程（SSH 试点）只给普通 CodeAgent 会话。
-    const remoteOption = select.querySelector('option[value="remote"]');
+    // 「运行在」（远程 SSH）只给普通 CodeAgent 会话：其他种类、组队成员不显示这一行。
     const teamMember = codeagentTeamMember();
     const remotePossible = selectedKind === 'codeagent' && !teamMember;
-    if (remoteOption) remoteOption.hidden = !remotePossible;
-    // 只在面板还没挂进页面时挂一次：F1 会把它挪到「运行方式」行，这里每次重挂会把它搬回收起的「更多设置」里（审查 P0-3）。
-    const remoteRoot = document.querySelector('.session-remote-panel');
-    if (!remoteRoot || !remoteRoot.isConnected) remotePanel.mount(document.getElementById('new-session-tuning'));
-    remotePanel.show(false);
+    // 只在还没挂进页面时挂一次：F1 会把它挪到「工作目录」下面的「运行在」行，这里每次重挂会把它搬回收起的「更多设置」里（审查 P0-3）。
+    const whereRoot = document.getElementById('new-session-where');
+    if (!whereRoot || !whereRoot.isConnected) remotePanel.mount(document.getElementById('new-session-tuning'));
+    remotePanel.setAvailable(remotePossible);
+    if (remotePossible && remotePanel.isRemote()) {
+      field.hidden = true;
+      if (note) { note.hidden = true; if (note.dataset.structuredRun) delete note.dataset.structuredRun; note.removeAttribute('title'); }
+      return;
+    }
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
@@ -1592,12 +1596,6 @@
       return;
     }
     const runMode = effectiveCodeagentRunMode();
-    if (codeagentRemoteOn && remotePossible) {
-      select.value = 'remote';
-      remotePanel.show(true);
-      fieldHint.setFieldHint(note, '远程（SSH，试点）：CodeAgent 在服务器上运行、改服务器上的文件，卡片照常看；只这一次，不改默认运行方式。', { label: fieldHint.fieldLabel(field) });
-      return;
-    }
     select.value = runMode;
     // 卡片模式与终端模式的差异（#157）：一句定位接上不支持清单，进运行方式标签旁的 ⓘ 悬停看，不弹窗、不加横幅。
     fieldHint.setFieldHint(note, teamMember ? '组队成员使用终端模式，以启用成员操作守卫。' : runMode === 'serve'
@@ -1733,6 +1731,16 @@
     const modelField = document.getElementById('new-session-model-field');
     const useCards = companyApiKind(selectedKind) && !!companyProvider[selectedKind];
     if (modelField) modelField.hidden = useCards;
+    // 选了服务器：模型由服务器上的 CodeAgent 自己定，本机模型清单对它没意义——下拉换成只读一句。
+    const remoteModel = codeagentRemoteSelected();
+    let remoteModelNote = document.getElementById('new-session-model-remote');
+    if (!remoteModelNote && remoteModel && modelField) {
+      remoteModelNote = Object.assign(document.createElement('div'), { id: 'new-session-model-remote', className: 'session-model-remote', textContent: '用服务器默认模型' });
+      remoteModelNote.title = '远程会话用服务器上 CodeAgent 的默认模型；要换模型，在服务器上改 CodeAgent 的默认设置。';
+      modelField.append(remoteModelNote);
+    }
+    if (remoteModelNote) remoteModelNote.hidden = !remoteModel;
+    modelSelect.hidden = remoteModel;
     modelSelect.value = hubPick ? choiceValue(hubPick)
       : selectedKind === 'codeagent' && !modelTouchedByUser ? '' : selectedKind === 'codeagent' && selectedCodeagentRoute.codeagentModelProvider
       ? modelChoice.choiceValue({ id: selectedModel, provider: selectedCodeagentRoute.codeagentModelProvider, providerLabel: selectedCodeagentRoute.codeagentModelProviderLabel, menuLabel: selectedCodeagentRoute.codeagentModelMenuLabel }) : selectedModel;
@@ -1790,7 +1798,8 @@
     if (note) {
       const lines = [];
       // 卡片模式的模型由后端直接选用。
-      if (codeagentCardMode()) lines.push(modelTouchedByUser
+      if (remoteModel) lines.push('远程会话用服务器上 CodeAgent 的默认模型。');
+      else if (codeagentCardMode()) lines.push(modelTouchedByUser
         ? '新会话直接用所选模型，不经过模型菜单。'
         : codeagentDefaultModel ? `用这个号的默认模型 ${codeagentModelLabel(codeagentDefaultModel)}。` : '用这个号的默认模型。');
       else if (selectedKind === 'codeagent') lines.push(modelTouchedByUser
@@ -1844,16 +1853,7 @@
         const status = document.createElement('span');
         status.textContent = codeagentCatalog?.message || '正在读取 CodeAgent 模型清单…';
         note.appendChild(status); note.hidden = false;
-        const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = '重新读取';
-        retry.disabled = codeagentCatalog?.state === 'loading';
-        retry.addEventListener('click', async () => {
-          retry.disabled = true;
-          const keys = codeagentUsesPool() ? (codeagentManualPick() ? [codeagentManualPick()] : (codeagentPool?.accounts || [])
-            .filter(account => account.state === 'ready' && !account.sameAsPersonal && !account.duplicateOf).map(account => account.id)) : ['personal'];
-          try { for (const id of keys) await ipcRenderer.invoke('codeagent-pool:probe', { id }); }
-          finally { await loadModelCatalog('codeagent'); paint(); }
-        });
-        note.appendChild(retry);
+        note.appendChild(codeagentCatalogRetryButton());
       }
     }
 
@@ -1898,9 +1898,40 @@
         line.appendChild(go);
         warning.appendChild(line);
       }
-      warning.hidden = !notices.length && !gatewayHint;
+      // #132 返工：模型清单读取失败的原因放在这条看得见的提示行（「配置说明」默认折叠），旁边就地「重新读取」。
+      const catalogFailure = modelCards.codeagentCatalogFailure({ selectedKind, catalog: codeagentCatalog });
+      if (catalogFailure) {
+        const line = document.createElement('span');
+        line.dataset.codeagentCatalogFailure = '1';
+        line.textContent = (warning.textContent ? ' ' : '') + catalogFailure + ' ';
+        const retry = codeagentCatalogRetryButton();
+        retry.className = 'tuning-default-btn';
+        line.appendChild(retry);
+        warning.appendChild(line);
+      }
+      warning.hidden = !notices.length && !gatewayHint && !catalogFailure;
     }
     grid.style.gridTemplateColumns = (showEffort || showMcp || showFast || showCodexTier) ? '' : '1fr';
+  }
+
+  // CodeAgent 模型清单「重新读取」：点下立刻变灰写「读取中…」，读完重画（结果或新的失败原因）。两颗按钮共用一个进行中标记。
+  let codeagentCatalogRetry = null;
+  function codeagentCatalogRetryButton() {
+    if (!codeagentCatalogRetry) codeagentCatalogRetry = modelCards.createCatalogRetry({
+      probe: id => ipcRenderer.invoke('codeagent-pool:probe', { id }),
+      reload: () => loadModelCatalog('codeagent'),
+      repaint: () => paint(),
+    });
+    const busy = codeagentCatalogRetry.running();
+    const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = busy ? '读取中…' : '重新读取';
+    retry.disabled = busy || codeagentCatalog?.state === 'loading';
+    retry.addEventListener('click', () => {
+      retry.disabled = true; retry.textContent = '读取中…';
+      const keys = codeagentUsesPool() ? (codeagentManualPick() ? [codeagentManualPick()] : (codeagentPool?.accounts || [])
+        .filter(account => account.state === 'ready' && !account.sameAsPersonal && !account.duplicateOf).map(account => account.id)) : ['personal'];
+      codeagentCatalogRetry.run(keys);
+    });
+    return retry;
   }
 
   function fillSelect(selectEl, entries) {
@@ -2215,10 +2246,10 @@
     paintRootFooter();
     const submit = document.getElementById('new-session-submit');
     if (submit) submit.disabled = submitting || accountSaving || codeagentRunModeSaving || (selectedKind === 'codex' && !!accountReadError)
-      || codeagentSelectionUnavailable()
+      || (codeagentSelectionUnavailable() && !codeagentRemoteSelected())
       || (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !routeStatus.available)
-      || (workspaceMode === 'existing' && !existingWorkspace);
-    if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false) {
+      || (workspaceMode === 'existing' && !existingWorkspace && !codeagentRemoteSelected());
+    if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) {
       submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
     } else if (submit && !submitting) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
     // 免费模型推荐外壳（renderer/launch-free-shell-hint.js FREE_LINE_PREFERRED；2026-12-11 起先推荐 Claude Code）：DSH、Claude Code 都没装时就地一键安装。
@@ -2268,6 +2299,8 @@
       permission: permissionModes.supportsSwitch(selectedKind) ? currentPermissionMode() : '',
       permissionLabel: permissionModes.supportsSwitch(selectedKind) ? (permissionModes.MODES[currentPermissionMode()]?.label || '') : '',
       runMode: runSelect && runField && !runField.hidden ? runSelect.value : '',
+      // 远程（SSH）：只给 F1 判断显隐用，不进「最近配置」记录（launch-f1-history.js 按白名单存）。
+      remote: codeagentRemoteSelected(),
       workspaceMode,
       workspacePath: targetPathPreview(),
       workspace: existingWorkspace ? { ...existingWorkspace } : null,
@@ -2571,8 +2604,8 @@
     accountNotice = '';
     tuningTouchedByUser = false;
     codeagentCardSelectedThisTime = false;
-    // 远程（SSH 试点）只管这一次：重开面板回到本机运行方式，不沿用上次选的远程。
-    codeagentRemoteOn = false;
+    // 远程（SSH）只管这一次：重开面板回到「本机」，不沿用上次选的服务器（服务器列表重新读，最近用过的直接可选）。
+    remotePanel.reset();
     modelTouchedByUser = false;
     permissionPick = Object.create(null);
     guardPick = null;
@@ -3009,7 +3042,7 @@
       if (!choice || choice.proceed === false) return null;
     }
     let workspace = existingWorkspace;
-    if (workspaceMode === 'existing' && !workspace) {
+    if (workspaceMode === 'existing' && !workspace && !codeagentRemoteSelected()) {
       workspace = await chooseExistingPath();
       if (!workspace) return null;
     }
@@ -3036,7 +3069,7 @@
       if (selectedKind !== 'gemini') await loadModelCatalog(selectedKind);
       // 清单刚到、这次没手动改过：先按真清单把上次的选择套回来，免得用清单到之前的回落值建会话、还把它记下来。
       if (!tuningTouchedByUser && tuningMemory.has(selectedKind)) applyTuningMemory(selectedKind);
-      if (codeagentSelectionUnavailable()) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
+      if (codeagentSelectionUnavailable() && !codeagentRemoteSelected()) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
       if (companyAccountShown() && companyAccountState().unavailable) throw new Error(companyAccountState().note);
       paintTuning();
       if (submit) submit.textContent = '准备目录…';
@@ -3425,16 +3458,6 @@
           if (!saved?.ok) { cardRunModes = { ...cardRunModes, [kind]: before }; setError(`保存运行方式失败：${saved?.error || '未知错误'}`); paint(); }
           return;
         }
-        // 远程：只在这次面板里生效，不保存为默认运行方式。
-        if (runModeSelect.value === 'remote') { codeagentRemoteOn = true; paint(); return; }
-        if (codeagentRemoteOn) {
-          codeagentRemoteOn = false;
-          if (runModeSelect.value === effectiveCodeagentRunMode()) {
-            codeagentCardSelectedThisTime = runModeSelect.value === 'serve';
-            paint();
-            return;
-          }
-        }
         const previous = codeagentRunMode;
         const previousExplicit = codeagentRunModeExplicit;
         const previousOnce = codeagentCardOnce;
@@ -3717,7 +3740,7 @@
     useCodeagentCardOnce: () => {
       if (!canUseCodeagentCardOnce()) return;
       codeagentCardOnce = true;
-      codeagentRemoteOn = false;
+      remotePanel.setLocal();
       paint();
     },
     maybePromptMeetingArchive: meetingId => maybePromptArchive('meeting', meetingId),
@@ -3749,6 +3772,8 @@
     applyGatewayPick,
     isSubmitting: () => submitting,
     isBusy: () => submitting || checkingCodeagent || memoryPreflighting || remoteSubmitChecking,
+    // F1 布局用：选了服务器时隐藏本机工作目录行、不报本机目录问题。
+    codeagentRemoteSelected,
     // 弹窗当前会送给 create-session 的 opts。暴露出来让 E2E 能断言"到底传了什么"，
     // 而不是靠截图猜 —— fast/思考强度/MCP 的默认值一旦漂移就是静默降级。
     tuningOpts,

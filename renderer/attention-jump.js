@@ -89,7 +89,8 @@ function pickUnreadTarget({ sessions, meetings, activeId = null, activeMeetingId
   const { buildHomeLanes } = require('./home-workbench.js');
   const list = buildHomeLanes({ sessions: sessions instanceof Map ? sessions : new Map(), meetings: meetings || {}, now }).unread
     .slice().sort((a, b) => (a.lastMessageTime || 0) - (b.lastMessageTime || 0) || String(a.id).localeCompare(String(b.id)));
-  const isActive = item => (item.type === 'meeting' ? item.id === activeMeetingId : item.id === activeId);
+  // 复审遗留：在群聊里时，页面可能还留着切走前的会话 id，那个会话并没打开，不能当「当前」跳过
+  const isActive = item => (item.type === 'meeting' ? item.id === activeMeetingId : (!activeMeetingId && item.id === activeId));
   const at = list.findIndex(isActive);
   for (let step = 1; step <= list.length; step += 1) {
     const item = list[(Math.max(at, -1) + step) % list.length];

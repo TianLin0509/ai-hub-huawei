@@ -1158,5 +1158,7 @@
   "{0} {1} 当不了负责人，请选一位": "{0} {1} cannot be the lead; please pick another member",
   "没有能当负责人的成员（要 Claude、Codex 或 CodeAgent）": "No member can be the lead (needs Claude, Codex or CodeAgent)",
   "这台电脑上还没有能用的 AI：能进群的几种（CodeAgent、Claude Code、Codex、DSH、千问等）都没装，现在开群会失败。到「新建会话」点一个 AI 按提示一键安装；有部门 API key 的也在那里粘贴。装好后回来就能开群。": "No usable AI on this computer yet: none of the kinds that can join a group (CodeAgent, Claude Code, Codex, DSH, Qwen, etc.) is installed, so creating the group would fail. Go to \"New session\", pick an AI and install it in one click; if you have a department API key, paste it there too. Come back once it is installed.",
-  "开群失败": "Failed to create the group"
+  "开群失败": "Failed to create the group",
+  "，先用 {0}:{1} 读到的清单": ", using the list read at {0}:{1} for now",
+  "CodeAgent 模型清单这次没读到{0}：{1}": "Could not read the CodeAgent model list this time{0}: {1}"
 }

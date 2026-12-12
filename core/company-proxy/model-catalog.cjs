@@ -69,8 +69,13 @@ function parseCatalog(data) {
     if (!SAFE_ID.test(id) || out.some(m => m.id.toLowerCase() === id.toLowerCase())) continue;
     const src = main || entry;
     let input = num(src.input) || num(entry.input), output = num(src.output) || num(entry.output);
+    // 输入模态明确含 image 才算能看图（Issue #191 复审）：text+audio、text+pdf 这类不算，免得把图发给收不了图的模型。
     let textOnly = true;
-    try { const mod = typeof src.modalities === 'string' ? JSON.parse(src.modalities) : src.modalities; textOnly = !mod || !Array.isArray(mod.input) || mod.input.every(x => x === 'text'); } catch { textOnly = true; }
+    try {
+      const raw = src.modalities ?? entry.modalities;
+      const mod = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      textOnly = !(mod && Array.isArray(mod.input) && mod.input.some(x => String(x || '').trim().toLowerCase() === 'image'));
+    } catch { textOnly = true; }
     // 目录的总窗口是显示元数据；input/output 继续供原有请求路径使用。
     const contextWindow = num(src.context) || num(entry.context);
     out.push({ id, label: labelOf(text(entry.name) || menuId), menuId, input, output, contextWindow, textOnly, ...capabilities(id) });
@@ -110,6 +115,11 @@ function unionModels(cache) {
   return out.length ? out : BUILTIN.map(m => ({ ...m, textOnly: true, ...capabilities(m.id) }));
 }
 function modelsFor(dataDir) { return unionModels(readCache(dataDir)); }
+// 目录明确声明能收图片的模型（textOnly === false）；旧缓存没这个字段、内置兜底一律按纯文字（Issue #191）。
+function seesImages(models, id) {
+  const want = text(id).toLowerCase();
+  return !!want && Array.isArray(models) && models.some(m => m && String(m.id || '').toLowerCase() === want && m.textOnly === false);
+}
 
 // ---------------------------------------------------------------- 客户端给的名字 → 上游模型
 // 顺序：精确 id → 菜单名 / 显示名 → 同家族同版本 → 同家族（只往新版本换，且要求的版本比目录里最新的还新时报错）→ 默认模型。
@@ -160,4 +170,4 @@ function defaultModel(models) {
 }
 
 module.exports = { CATALOG_PATH, CACHE_FILE, BUILTIN, SAFE_ID, parseCatalog, capabilities, familyOf, versionOf, labelOf,
-  cacheFile, readCache, writeCache, unionModels, modelsFor, resolveModel, defaultModel };
+  cacheFile, readCache, writeCache, unionModels, modelsFor, seesImages, resolveModel, defaultModel };

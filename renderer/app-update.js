@@ -279,6 +279,26 @@
       foot = '<button class="au-btn" data-au="cancel">取消</button>';
     } else if (s.phase === 'ready') {
       if (s.applyCancelled) body += `<div class="au-msg warn" data-au-cancelled>${esc(s.applyCancelled.reason)}</div>`;
+      // 2026-12-09：已下好待重启时又发了新版——后台直接换成最新版，重启一次到位（main/app-update-controller.js upgradeStaged）。
+      const replaced = s.stagedReplaced;
+      if (replaced && latest && String(replaced.to) === String(latest.version)) {
+        body += `<div class="au-msg ok" data-au-replaced>已准备好最新版 v${esc(replaced.to)}（替换了此前下载的 v${esc(replaced.from)}），重启一次即可升级到最新版。</div>`;
+      }
+      // #579：手动「检查更新」时确认已下好的是不是最新版——正在确认 / 没有更新的 / 没查成（原因）/ 新版要重启后再升。
+      const sc = s.stagedCheck;
+      const curV = esc((latest && latest.version) || '');
+      if (sc && sc.status === 'checking') body += '<div class="au-msg info" data-au-staged-check="checking">正在向公司内源确认已下好的是不是最新版…</div>';
+      // #579：内源索引可能滞后、匿名查发布列表又要登录，查不到更新的不等于「确认是最新」，用中性说法、不用绿底。
+      else if (sc && sc.status === 'latest' && String(sc.version) === String((latest && latest.version) || '')) body += `<div class="au-msg info" data-au-staged-check="latest">刚向公司内源查过，当前没有发现比 v${curV} 更新的版本，重启一次即可升级到 v${curV}。</div>`;
+      else if (sc && sc.status === 'later') body += `<div class="au-msg info" data-au-staged-check="later">内源上已有更新的 v${esc(sc.version)}，这一版需要完整安装包，请先重启升级到 v${curV}，之后会再提示升级到 v${esc(sc.version)}。</div>`;
+      // #579：固定了版本或退回旧版等重启时，「检查更新」不换包，明说原因和去哪里改回。
+      else if (sc && sc.status === 'pinned') body += `<div class="au-msg info" data-au-staged-check="pinned">${sc.rollback ? `正在退回 v${esc(sc.version)}，重启后生效` : `已固定在 v${esc(sc.version)}`}，这期间不检查、不替换新版本。要升级到最新版，请到「版本」页点「回到最新版」。</div>`;
+      else if (sc && sc.status === 'failed') body += `<div class="au-msg warn" data-au-staged-check="failed" style="display:flex;align-items:center;gap:10px"><span style="flex:1">${esc(sc.reason || '没查到最新版本')}。已下好的 v${curV} 不受影响，照常可以重启升级。</span><button class="au-btn" data-au="retry">重试</button></div>`;
+      const up = s.stagedUpgrade;
+      if (up && up.version) {
+        const pr = up.progress && up.progress.total ? `，已完成 ${Math.floor(100 * up.progress.received / up.progress.total)}%` : '';
+        body += `<div class="au-msg info" data-au-staged-upgrade>发现更新的版本 v${esc(up.version)}，正在后台下载${pr}。下载并校验完成后，重启一次即可直接升级到 v${esc(up.version)}；此时重启将先升级到 v${esc((latest && latest.version) || '')}。</div>`;
+      }
       body += `<div class="au-msg ok">新版本已从「${esc(s.readySource)}」下载并校验通过。${plan && plan.kind === 'incremental' ? '点「立即重启」后先保存会话、关闭窗口，屏幕中间会出现升级进度小窗（第几步、已等多久），换好后自动打开新版，通常 10–40 秒；期间不用再点图标。替换失败会自动恢复旧版本，可在小窗里一键重试。' : '点「立即安装」会打开安装程序，并关闭当前窗口。'}${plan && plan.kind === 'incremental' && s.needsAdmin ? '<br>程序装在受保护的目录里，重启时 Windows 会弹出确认框，请点「是」授权这一次替换；Hub 本身仍以普通权限运行。' : ''}</div>`;
       if (plan && plan.kind === 'incremental' && !s.needsAdmin && s.quietEnabled !== false) body += '<div class="au-msg info" data-au-onquit>不急的话点「稍后」：关闭 Hub 时会自动换上，下次打开就是新版。</div>';
       const rec = s.openxRecord;
@@ -286,7 +306,9 @@
         body += '<div class="au-msg ok" data-au-openx-recorded>已为你同步计入内源社区下载记录，感谢支持 AI HUB！</div>';
       }
       const manualR = s.needsAdmin ? manualDownload() : null;
-      foot = `${manualR ? `<button class="au-btn" data-au="manual">${esc(manualR.label)}</button>` : ''}<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="apply">${plan && plan.kind === 'incremental' ? '立即重启' : '立即安装'}</button>`;
+      // #579：待重启时也能在更新窗里再「检查更新」（正在确认、正在换包、刚没查成——旁边已有「重试」——时不放）。
+      const canRecheck = !s.pinned && !(latest && latest.rollback) && !(sc && sc.status === 'checking') && !(up && up.version) && !(sc && sc.status === 'failed');
+      foot = `${manualR ? `<button class="au-btn" data-au="manual">${esc(manualR.label)}</button>` : ''}${canRecheck ? '<button class="au-btn" data-au="retry" data-au-recheck>检查更新</button>' : ''}<button class="au-btn" data-au="close">稍后</button><button class="au-btn primary" data-au="apply">${plan && plan.kind === 'incremental' ? '立即重启' : '立即安装'}</button>`;
     } else if (s.phase === 'applying') {
       body += '<div class="au-msg info">正在保存会话并关闭窗口，随后屏幕中间会出现升级进度小窗，换好后自动打开新版（通常 10–40 秒）。期间不用再点图标，点了也只会回到进度小窗。</div>';
     } else if (s.phase === 'error' && s.errorKind === 'offline') {
@@ -602,8 +624,9 @@
       // 从菜单点开只算「看过」（清红点、不再自动弹）；不设 revealed——那是升级没成专用的，设了会把末位版的左上角、底栏、侧栏又点亮（2026-12-05 审查 P2-1）。
       if (version) { writeKey(SEEN_KEY, version); writeKey(PROMPTED_KEY, version); renderUnread(); }
       openDialog();
-      // 已经查到新版本（或正在下载 / 已就绪）就直接看它；否则现查一次。
-      if (!version) void ipcRenderer.invoke('app-update:check');
+      // 已经查到新版本、正在下载就直接看它；否则现查一次。已下好待重启时也查：内源若又发了更新的版本，
+      // 后台直接换成它（关了自动更新的人只有这一个入口，2026-12-12 审查 P1-3）。
+      if (!version || (state && state.phase === 'ready')) void ipcRenderer.invoke('app-update:check');
     });
     menu.appendChild(item);
   }

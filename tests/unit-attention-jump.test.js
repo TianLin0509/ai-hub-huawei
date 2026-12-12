@@ -137,6 +137,15 @@ test('#112 唯一的未读就是当前打开的：不跳，但给出原因', () 
   assert.match(none.reason, /没有/);
 });
 
+test('#112 复审遗留：切到群聊时页面还留着切走前的会话 id，那个未读会话不算「当前打开」，照常跳过去', () => {
+  const sessions = new Map([['a', { id: 'a', title: '会话甲', kind: 'codeagent', unreadCount: 1, status: 'idle', lastMessageTime: 10 }]]);
+  const meetings = { g1: { id: 'g1', title: '群聊A', unreadCount: 0, members: [], lastMessageTime: 5 } };
+  const r = pickUnreadTarget({ sessions, meetings, activeId: 'a', activeMeetingId: 'g1' });
+  assert.equal(r.target && r.target.id, 'a', JSON.stringify(r));
+  // 没在群聊里时，打开的就是它：仍不跳、给原因（默认行为不变）
+  assert.equal(pickUnreadTarget({ sessions, meetings, activeId: 'a', activeMeetingId: null }).target, null);
+});
+
 test('#112 mount.jumpTo(unread)：群聊走打开群聊，无可跳时提示原因', () => {
   const { mount } = require('../renderer/attention-jump');
   const listeners = {};

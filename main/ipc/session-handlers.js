@@ -1164,13 +1164,13 @@ function registerSessionIpc(ipcMain, deps) {
           if (session.cwd) {
             const project = scan(require('node:path').join(session.cwd, '.cac'));
             inventory.skills = [...new Map([...inventory.skills, ...project.skills].map(skill => [skill.name, skill])).values()];
-            inventory.warnings.push(...project.warnings);
+            inventory.warnings = [...new Set([...inventory.warnings, ...project.warnings])];
           }
           resolve(inventory);
         } catch (error) { reject(error); }
       }));
       return { ok: true, ...inventory, commands: require('../../core/codeagent-command-cache').readCommands(dataDir, session), commandsProbe: commandsProbeScheduler.state(session) };
-    } catch (error) { return { ok: false, error: '读取技能失败：' + error.message, skills: [] }; }
+    } catch (error) { return { ok: false, error: '读取技能失败：' + require('../../core/capability-catalog').fsReason(error), skills: [] }; }
   });
   const slashCatalogCache = new Map();
   // 输入框「/」选择框（2026-11-20）：Claude Code、Codex、DSH、pi 的命令与技能清单；CodeAgent 仍走 codeagent:skills。
@@ -1189,7 +1189,7 @@ function registerSessionIpc(ipcMain, deps) {
       if (result.ok) slashCatalogCache.set(payload.sessionId, { at: Date.now(), acpCommands, result });
       if (slashCatalogCache.size > 50) slashCatalogCache.delete(slashCatalogCache.keys().next().value);
       return result;
-    } catch (error) { return { ok: false, error: '读取命令与技能失败：' + error.message }; }
+    } catch (error) { return { ok: false, error: '读取命令与技能失败：' + require('../../core/capability-catalog').fsReason(error) }; }
   });
   const skillInstaller = require('../../core/codeagent-skill-install').createSkillInstaller({
     getSession: id => sessionManager.getSession(id), dataDir: require('../../core/data-dir').getHubDataDir(),

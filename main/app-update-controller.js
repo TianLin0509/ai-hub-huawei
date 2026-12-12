@@ -215,7 +215,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
 
   // 界面看到的 = 控制器状态 + 等待重启的状态（读不到就当没在等）。
   const view = () => { let wait = null; try { wait = restartWait() || null; } catch (_) {} return { ...state, restartWait: wait }; };
-  const emit = patch => { state = { ...state, ...(patch && 'phase' in patch ? { pending: false, errorKind: null } : {}), ...patch }; if (needsFullPackage(state)) lookupFullPackage(); try { sendToRenderer('app-update:state', view()); } catch (_) {} return state; };
+  // #579：换阶段（下载、回退、固定、回到最新版、换配置…）时清掉上一次「检查更新」的结果行，不让旧结论挂在新状态上。
+  // 待重启复查的代次：固定版本、回到最新版、点「立即重启」时加一，在途的旧复查回来后看到代次变了就什么都不做（合 C20 复审 P2-3）。
+  let refreshGen = 0;
+  const emit = patch => { state = { ...state, ...(patch && 'phase' in patch ? { pending: false, errorKind: null, stagedCheck: null, stagedReplaced: null } : {}), ...patch }; if (needsFullPackage(state)) lookupFullPackage(); try { sendToRenderer('app-update:state', view()); } catch (_) {} return state; };
   // 清单的产品名来自发行标记，可能与 Electron 内部 app.getName() 不同。
   const manualContext = () => ({ version: currentVersion, product: config?.productName || require('../core/distribution').productName || productName(),
     runtime: manualPackageRuntime || currentRuntime({ resourcesPath: env.AI_HUB_UPDATE_RESOURCES || resourcesPath }) });
@@ -297,6 +300,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   if (needsFullPackage(state)) lookupFullPackage();
 
   async function check({ silent = false, quietAllowed = silent } = {}) {
+    // 已下好待重启、正在后台换成更新的版本（upgradeStaged）：手动检查不等整段下载，界面已显示「正在后台下载」（审查 P1-3）。
+    if (!silent && state.phase === 'ready' && staged && upgrading) return state;
     // R44 审查 P1-1：后台静默检查（8 秒）还在跑时用户点了「检查更新 / 重试」：中断静默的那次，按手动重查（显示「正在查询」、给 20 秒）。
     if (checking && checkingSilent && !silent) {
       const prev = checking;
@@ -307,13 +312,27 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     if (checking) return checking;
     // 固定在旧版时：后台不查、不提醒、不静默下载；用户在版本页点「回到最新版」才恢复。
     if (pinned && silent) return state;
+    // #579：已就绪时又固定了版本（手动固定，或退回旧版等重启）：用户点「检查更新」不换包，但要明确说为什么，不能没有反应。
+    if (pinned && state.phase === 'ready') {
+      emit({ stagedCheck: { status: 'pinned', version: pinned.version, rollback: !!(pinned.pending || state.rollback), at: Date.now() } });
+      return state;
+    }
     // 马上要真的查一次，30 分钟后的静默再查就不用了（失败会重新排）。
     if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null; }
-    if (state.phase === 'ready' && state.quiet && silent) {
-      let discarded = false;
-      checking = revalidateQuiet().then(result => { discarded = result; return state; }).finally(() => { checking = null; checkAbort = null; });
-      await checking;
-      return discarded ? check({ silent, quietAllowed }) : state;
+    // 已下好待重启：再看一眼清单，有更新的版本就直接换成它（refreshStaged）。后台检查等它做完；
+    // 用户手动点「检查更新」只等查清单，下载在后台进行，换好后界面自己刷新成新版本。
+    if (state.phase === 'ready' && staged) {
+      if (upgrading) return state;
+      let outcome = null;
+      // #579：复查途中意外出错也要落到「没查成」终态，不让结果行停在「正在确认」。
+      const run = refreshStaged({ silent }).catch(error => {
+        logger.warn?.('[app-update] 复查已下好的更新出错：', error && error.message);
+        if (!silent) emit({ stagedCheck: { status: 'failed', reason: '没查到最新版本：' + ((error && error.message) || '未知原因'), at: Date.now() } });
+        return null;
+      }).then(r => { outcome = r; return state; });
+      checking = run; checkingSilent = !!silent;
+      try { await run; } finally { if (checking === run) { checking = null; checkAbort = null; checkingSilent = false; } }
+      return outcome === 'discarded' ? check({ silent, quietAllowed }) : state;
     }
     // 正在应用（已点「立即重启」）时不另查：否则会把界面改成「有新版本」，盖掉替换进度（r43）。
     if (['downloading', 'ready', 'applying'].includes(state.phase)) return state;
@@ -369,43 +388,13 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         return emit({ phase: 'none', pending: true, checks, internalSource, checkedAt: new Date().toISOString(), error: null, latest: null, plan: null });
       }
       manifest = best.manifest;
-      // 能核对本机文件时才走小包（开发运行、没打包又没指定 resources 时无从核对）。
-      const resDir = isPackaged || env.AI_HUB_UPDATE_RESOURCES ? (env.AI_HUB_UPDATE_RESOURCES || resourcesPath) : null;
-      let runtime;
-      try { runtime = currentRuntime({ resourcesPath: resDir }); }
-      catch (_) { runtime = { electron: process.versions.electron, native: {} }; }
-      if (!isPackaged && !env.AI_HUB_UPDATE_RESOURCES) runtime = { ...runtime, native: { ...manifest.runtime.native } };
-      plan = planUpdate(manifest, { version: currentVersion, runtime, allowSame });
-      let variant = null;
-      if (plan.kind === 'incremental') {
-        const delta = manifest.incrementalDelta;
-        if (delta && resDir && (delta.schema !== 3 || delta.baseVersion === currentVersion)
-          && verifyLocalFiles(delta.requires, resDir).ok) variant = 'delta';
-        else if (manifest.incremental) {
-          variant = 'complete';
-          // 小包的前提是本机那些没变的文件确实还是上一版的样子；对不上就退回完整更新包，仍然一步升到最新版。
-          if (delta) plan = { ...plan, reason: '本机有些程序文件和这一版对不上，改为下载完整更新包（仍是一步升到最新版）' };
-        } else plan = { kind: 'full', reason: '这一版只提供变化的程序文件，本机的程序文件对不上，需要完整安装包' };
-      }
-      const asset = plan.kind === 'incremental' ? (variant === 'delta' ? manifest.incrementalDelta : manifest.incremental) : plan.kind === 'full' ? manifest.installer : null;
-      // 完整安装包能否无人值守：安装目录不用授权就能写（个人安装，或关了授权提示的管理员）才算（2026-11-15）。
-      let unattended = plan.kind !== 'full';
-      if (plan.kind === 'full') { try { unattended = !!(resDir && canWriteDir(resDir)); } catch (_) { unattended = false; } }
-      // 免安装版遇到完整安装包（O②）：安装程序会装到「本机程序」另一处，桌面快捷方式指向的免安装目录仍是旧版，
-      // 用户看到的就是「下完重启还是旧版」。不走安装程序，就地给「下载新的免安装包」。
-      const portableFull = plan.kind === 'full' && isPortable();
-      if (portableFull) { unattended = false; plan = { ...plan, reason: '免安装版不能用安装程序原地升级（会装到另一处，原目录仍是旧版）。请下载新的免安装包，解压覆盖原目录' }; }
-      // 装在受保护目录（例如安装时选了「所有用户」→ Program Files，O③）：每次替换都要管理员授权；公司电脑常常没有，就永远升不上。
-      let protectedDir = false;
-      if (plan.kind === 'incremental' && resDir && state.canApply) { try { protectedDir = !canWriteDir(resDir); } catch (_) { protectedDir = false; } }
-      plan = { ...plan, variant, asset, silent: unattended, ...(portableFull ? { portable: true } : {}), ...(protectedDir ? { protectedDir: true } : {}) };
+      const planned = planFor(manifest);
+      plan = planned.plan;
       const checked = emit({ phase: plan.kind === 'none' ? 'none' : 'available', checks, internalSource, checkedAt: new Date().toISOString(), error: null,
-        latest: { version: manifest.version, notes: manifest.notes, publishedAt: manifest.publishedAt, sourceName: best.name, installer: manifest.installer, notify: shouldNotifyUpdate(currentVersion, manifest.version, { urgent: manifest.urgent === true }), ...(manifest.urgent === true ? { urgent: true } : {}) },
-        plan: { kind: plan.kind, variant: plan.variant, reason: plan.reason, silent: plan.silent, bytes: plan.asset ? plan.asset.bytes : 0, file: plan.asset ? plan.asset.file : null,
-          ...(plan.portable ? { portable: true } : {}), ...(plan.protectedDir ? { protectedDir: true } : {}) } });
+        latest: latestView(manifest, best.name), plan: planView(plan) });
       // quietPending（Codex 审查 P2-4）：这一版会不会由后台送达。2026-12-05 起界面提醒只看 latest.notify（shouldNotifyUpdate），
       // 只改末位的版本送不到也不挂点；唯一例外是关了自动更新的用户（设置按钮一个小点，见 renderer/app-update.js）。
-      const willQuiet = shouldQuietDownload(resDir);
+      const willQuiet = shouldQuietDownload(planned.resDir);
       emit({ quietPending: willQuiet });
       if (quietAllowed && willQuiet) void quietDownload();
       return checked;
@@ -414,6 +403,46 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     checking = run; checkAbort = myAbort; checkingSilent = !!silent;
     return run;
   }
+
+  // 从「当前运行的版本」升到清单 m 这一版，该下哪个包（2026-12-09 从 check 抽出，已暂存待重启时换新版也用它）。
+  // 差量包（delta）的基线只认当前运行版本：已暂存还没换上的版本不算，对不上就用完整更新包。
+  function planFor(m) {
+    // 能核对本机文件时才走小包（开发运行、没打包又没指定 resources 时无从核对）。
+    const resDir = isPackaged || env.AI_HUB_UPDATE_RESOURCES ? (env.AI_HUB_UPDATE_RESOURCES || resourcesPath) : null;
+    let runtime;
+    try { runtime = currentRuntime({ resourcesPath: resDir }); }
+    catch (_) { runtime = { electron: process.versions.electron, native: {} }; }
+    if (!isPackaged && !env.AI_HUB_UPDATE_RESOURCES) runtime = { ...runtime, native: { ...m.runtime.native } };
+    let p = planUpdate(m, { version: currentVersion, runtime, allowSame });
+    let variant = null;
+    if (p.kind === 'incremental') {
+      const delta = m.incrementalDelta;
+      if (delta && resDir && (delta.schema !== 3 || delta.baseVersion === currentVersion)
+        && verifyLocalFiles(delta.requires, resDir).ok) variant = 'delta';
+      else if (m.incremental) {
+        variant = 'complete';
+        // 小包的前提是本机那些没变的文件确实还是上一版的样子；对不上就退回完整更新包，仍然一步升到最新版。
+        if (delta) p = { ...p, reason: '本机有些程序文件和这一版对不上，改为下载完整更新包（仍是一步升到最新版）' };
+      } else p = { kind: 'full', reason: '这一版只提供变化的程序文件，本机的程序文件对不上，需要完整安装包' };
+    }
+    const asset = p.kind === 'incremental' ? (variant === 'delta' ? m.incrementalDelta : m.incremental) : p.kind === 'full' ? m.installer : null;
+    // 完整安装包能否无人值守：安装目录不用授权就能写（个人安装，或关了授权提示的管理员）才算（2026-11-15）。
+    let unattended = p.kind !== 'full';
+    if (p.kind === 'full') { try { unattended = !!(resDir && canWriteDir(resDir)); } catch (_) { unattended = false; } }
+    // 免安装版遇到完整安装包（O②）：安装程序会装到「本机程序」另一处，桌面快捷方式指向的免安装目录仍是旧版，
+    // 用户看到的就是「下完重启还是旧版」。不走安装程序，就地给「下载新的免安装包」。
+    const portableFull = p.kind === 'full' && isPortable();
+    if (portableFull) { unattended = false; p = { ...p, reason: '免安装版不能用安装程序原地升级（会装到另一处，原目录仍是旧版）。请下载新的免安装包，解压覆盖原目录' }; }
+    // 装在受保护目录（例如安装时选了「所有用户」→ Program Files，O③）：每次替换都要管理员授权；公司电脑常常没有，就永远升不上。
+    let protectedDir = false;
+    if (p.kind === 'incremental' && resDir && state.canApply) { try { protectedDir = !canWriteDir(resDir); } catch (_) { protectedDir = false; } }
+    return { resDir, plan: { ...p, variant, asset, silent: unattended, ...(portableFull ? { portable: true } : {}), ...(protectedDir ? { protectedDir: true } : {}) } };
+  }
+  const planView = p => ({ kind: p.kind, variant: p.variant, reason: p.reason, silent: p.silent, bytes: p.asset ? p.asset.bytes : 0, file: p.asset ? p.asset.file : null,
+    ...(p.portable ? { portable: true } : {}), ...(p.protectedDir ? { protectedDir: true } : {}) });
+  // 参数沿用 manifest 这个名字：tests/unit-20261205-update-notify-major 按源码核对提醒只经 shouldNotifyUpdate 这一处。
+  const latestView = (manifest, sourceName) => ({ version: manifest.version, notes: manifest.notes, publishedAt: manifest.publishedAt, sourceName, installer: manifest.installer,
+    notify: shouldNotifyUpdate(currentVersion, manifest.version, { urgent: manifest.urgent === true }), ...(manifest.urgent === true ? { urgent: true } : {}) });
 
   // 完整安装包静默参数（electron-builder NSIS）：/S 不出向导；--updated 按升级处理、沿用原安装目录；
   // 按原来的安装方式指定 /allusers 或 /currentuser，免得静默时装到另一处；relaunch 时 --force-run 装完重新打开。
@@ -451,22 +480,160 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       emit({ phase: 'available', quiet: false, quietPending: false, error: null });
     }
   }
-  // 已下好还没换上的静默包：定时再看一眼清单。远程写了 quiet:false 就不再替换，又发了新版就丢掉旧包，回到正常检查。
-  // 查不到清单时保持原样。返回是否丢掉了旧包。
-  async function revalidateQuiet() {
+  // 已下载好、还没重启的包（静默下的，或用户自己点下载的）：每次检查都再看一眼清单（2026-12-09 起）。
+  // - 远程写了 quiet:false：后台静默包丢掉、回到正常检查（用户自己下的不动）。
+  // - 内源又发了更新的版本：直接下「当前运行版本 → 最新版」的包，校验通过后替换暂存，重启一次直达最新；
+  //   以前用户得先重启到暂存的那一版，再等下一次检查才能升到最新。
+  // 查不到清单、或最新版就是暂存的那一版：保持原样。
+  // 返回 'discarded'（已丢掉、要重查）、'upgraded'、'started'（手动检查：已开始在后台换，不等下载）或 null。
+  // #579：用户手动「检查更新」时（已下好待重启），更新窗里一行写清这次复查的进展和结果（stagedCheck）：
+  //   checking 正在确认 → latest 没有更新的 / failed 没查成（原因 + 已下好的版本照常可用）/ later 新版要等重启后再升；开始换包后交给 stagedUpgrade 那一行。
+  // 后台静默检查不写这一行。
+  async function refreshStaged({ silent }) {
+    if (pinned || !staged || !manifest) return null;
+    const gen = refreshGen;
+    const note = v => { if (!silent) emit({ stagedCheck: v ? { ...v, at: Date.now() } : null }); };
+    note({ status: 'checking' });
+    let best, results = [];
     try {
       checkAbort = new AbortController();
-      const results = only() ? await withInternalManifest([], checkAbort.signal)
+      // 手动检查和正常的手动检查一样：真的再连一次内源（清掉连不上的缓存与凭证冷却），给 20 秒（审查 P2-1）。
+      if (only()) openxSource.clearDown({ relogin: !silent });
+      if (only() && !silent) { try { require('./openx-credential').sharedCredential().resetCooldown(); } catch (_) {} }
+      results = only() ? await withInternalManifest([], checkAbort.signal, silent ? undefined : openxSource.MANUAL_MANIFEST_BUDGET_MS, !silent)
         : await checkManifests({ sources, fetchImpl: resolveFetch(fetchImpl), validate: validateManifest, signal: checkAbort.signal });
-      const best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
-      if (!best || (best.manifest.quiet !== false && compareVersions(best.manifest.version, staged?.plan?.version || currentVersion) === 0)) return false;
+      best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
+    } catch (error) {
+      logger.warn?.('[app-update] 复查已下好的更新失败：', error.message);
+      // 复查途中被固定版本、回到最新版或「立即重启」中止：不写「没查成」，界面交给那个操作。
+      if (gen !== refreshGen || pinned || state.phase !== 'ready' || !staged) return null;
+      note({ status: 'failed', reason: '没查到最新版本：' + error.message });
+      return null;
+    }
+    // 复查途中被固定了版本（合 C20 复审 P1-1）：不再换包。
+    if (gen !== refreshGen) return null;
+    if (pinned || state.phase !== 'ready' || !staged) { note(null); return null; }
+    if (!best) {
+      const olderRow = results.find(r => r && r.id === 'openx-manifest' && r.older);
+      if (olderRow) note({ status: 'latest', version: manifest.version });
+      else note({ status: 'failed', reason: only() ? noManifestError(results) : '查不到新版本：' + (results.map(r => r && r.reason).filter(Boolean)[0] || '更新源连不上') });
+      return null;
+    }
+    if (silent && state.quiet && best.manifest.quiet === false) {
+      stopStagedUpgrade();
       staged = null;
       emit({ phase: 'idle', quiet: false, error: null });
-      return true;
-    } catch (error) {
-      logger.warn?.('[app-update] 复查静默更新失败：', error.message);
-      return false;
+      return 'discarded';
     }
+    if (compareVersions(best.manifest.version, manifest.version) <= 0) { note({ status: 'latest', version: manifest.version }); return null; }
+    // 后台：用户关了自动更新、或远程关了后台下载，不替用户下；在更新窗里手动点「检查更新」照常换。
+    if (silent && (!quietEnabled() || best.manifest.quiet === false)) return null;
+    const up = upgradeStaged(best, { manual: !silent });
+    if (!silent) {
+      if (state.stagedUpgrade) { note(null); return 'started'; }
+      if (!upgrading) note({ status: 'later', version: best.manifest.version });
+      return null;
+    }
+    return (await up) ? 'upgraded' : null;
+  }
+
+  // 暂存的是 A 版、清单上已有更新的 B 版：下好 B、校验并解包到另一个目录，全部通过才把暂存换成 B。
+  // 任一步失败、或用户这时点了「立即重启」，原来的 A 一个字节都不动，照常可以重启换上 A。
+  // 同一个目标版本，后台检查本次运行只尝试一次（失败不每次检查都重下完整包）；被取消的不算尝试过，
+  // 用户手动点「检查更新」总是再试（审查 P1-4）。
+  const upgradeTried = new Set();
+  let upgrading = null, upgradeAbort = null;
+  function stopStagedUpgrade() {
+    if (upgradeAbort) upgradeAbort.abort();
+    if (state.stagedUpgrade) emit({ stagedUpgrade: null });
+  }
+  function upgradeStaged(best, { manual = false } = {}) {
+    if (upgrading) return upgrading;
+    const m = best.manifest;
+    if (pinned || state.phase !== 'ready' || !staged) return Promise.resolve(false);
+    if (!manual && upgradeTried.has(m.version)) return Promise.resolve(false);
+    const { plan: first } = planFor(m);
+    // 只换「重启即可」的包：增量包，或能无人值守安装的完整安装包。要向导、要换免安装包的，等重启到暂存版后照常提醒。
+    const usable = first.kind === 'incremental' ? state.canApply && !!first.asset : first.kind === 'full' && first.silent && !first.portable && !!first.asset;
+    if (!usable) return Promise.resolve(false);
+    upgradeTried.add(m.version);
+    const base = staged;
+    const p = stagingPaths(dataDir);
+    const stillOk = () => state.phase === 'ready' && staged === base && !pinned;
+    emit({ stagedUpgrade: { version: m.version, status: 'downloading' }, stagedCheck: null });
+    let lastReason = '';
+    // #579：用户手动检查触发的换包没成——更新窗里写明原因，已下好的版本照常可用，可再点「检查更新」重试。
+    const failNote = () => { if (manual && stillOk()) emit({ stagedCheck: { status: 'failed', version: m.version, reason: `下载 v${m.version} 没有完成${lastReason ? '：' + lastReason : ''}`, at: Date.now() } }); };
+    upgrading = (async () => {
+      const variants = first.variant === 'delta' && m.incremental ? [first, { ...first, variant: 'complete', asset: m.incremental }] : [first];
+      for (const cand of variants) {
+        // 单独的子目录：和「回到最新版」等普通下载同名文件互不覆盖、互不删除（审查 P1-1）。
+        const dest = path.join(p.downloads, 'staged-upgrade', cand.asset.file);
+        try { fs.mkdirSync(path.dirname(dest), { recursive: true }); } catch (_) {}
+        upgradeAbort = new AbortController();
+        let lastEmit = 0;
+        const result = await downloadWithFallback({ sources, version: m.version, expect: cand.asset, dest, fetchImpl: resolveFetch(fetchImpl), signal: upgradeAbort.signal,
+          openx: { ...appOpenxOptions(m.version), env, skipRecordHook: true },
+          onProgress: progress => { const now = Date.now(); if (now - lastEmit > 1000) { lastEmit = now; if (stillOk()) emit({ stagedUpgrade: { version: m.version, status: 'downloading', progress } }); } } });
+        upgradeAbort = null;
+        if (!result.ok) {
+          lastReason = (result.attempts || []).map(x => x && x.reason).filter(Boolean).pop() || (result.cancelled ? '已取消' : '');
+          logger.warn?.('[app-update] 下载更新的版本没成，保留已下好的 ' + manifest.version + '：',
+            (result.attempts || []).map(x => x && x.reason).filter(Boolean).join('；') || (result.cancelled ? '已取消' : '未知原因'));
+          if (result.cancelled) { upgradeTried.delete(m.version); break; }
+          // 差量没成、准备回落去下完整包前：用户已固定版本 / 回到最新版 / 点了「立即重启」就不再续下（合 C20 复审 P1-1）。
+          if (!stillOk()) break;
+          continue;
+        }
+        // 用户已点「立即重启」、固定了版本、或暂存被别的操作换掉：不替换，刚下的丢掉。
+        if (!stillOk()) { dropDownloaded(dest); break; }
+        let nextStaged;
+        try {
+          // 上一次点「立即重启」被取消、替换脚本还占着锁：它随时可能读计划文件，这时不改。
+          if (launchGuard.lockHeld(p.lock)) { lastReason = '上次「立即重启」的替换脚本还在收尾，这次先不换，稍后再点「检查更新」'; dropDownloaded(dest); upgradeTried.delete(m.version); break; }
+          if (cand.kind === 'incremental') {
+            // 解包、校验、写计划都是同步完成，中间不让出线程，用户这期间点不了「立即重启」。
+            nextStaged = stageIncremental({ dataDir, payloadFile: dest, resourcesDir: env.AI_HUB_UPDATE_RESOURCES || resourcesPath, version: m.version, from: currentVersion,
+              exe: process.execPath, args: process.argv.slice(1), simulateFailure: env.AI_HUB_UPDATE_SIMULATE_FAILURE || null,
+              elevateMode: env.AI_HUB_UPDATE_ELEVATE_MODE || null, expectedAsar: cand.variant === 'delta' ? m.incrementalDelta?.resultAsar : null,
+              progressUi: env.AI_HUB_UPDATE_PROGRESS_UI !== '0', productName: productName(),
+              launchWaitSeconds: env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden' ? 0 : 15,
+              keepDir: (base.plan && base.plan.newDir) || (base.paths && base.paths.newDir) || path.join(p.root, 'new') });
+            dropDownloaded(dest);
+          } else nextStaged = { installer: dest };
+        } catch (error) {
+          dropDownloaded(dest);
+          logger.warn?.('[app-update] 更新的版本解包或校验没过，保留已下好的 ' + manifest.version + '：', error.message);
+          lastReason = '更新包解包或校验没通过';
+          continue;
+        }
+        const fromVersion = manifest.version;
+        staged = nextStaged; manifest = m; plan = cand;
+        // 原来那一版的文件（旧解包目录或安装包）删掉腾地方；删不掉下次解包时顺手清。
+        try {
+          const oldDir = base.plan && base.plan.newDir;
+          if (oldDir && (!nextStaged.plan || path.resolve(oldDir) !== path.resolve(nextStaged.plan.newDir))) fs.rmSync(oldDir, { recursive: true, force: true });
+          if (base.installer && base.installer !== nextStaged.installer) dropDownloaded(base.installer);
+        } catch (_) {}
+        emit({ phase: 'ready', stagedUpgrade: null, stagedCheck: null, stagedReplaced: { from: fromVersion, to: m.version }, applyCancelled: null, attempts: result.attempts,
+          readySource: result.source.name, needsAdmin: !!nextStaged.needsAdmin, openxRecord: openxRecordInitFor(m.version),
+          latest: latestView(m, best.name), plan: planView(cand) });
+        recordDownloaded(m, result, cand.asset);
+        return true;
+      }
+      if (state.stagedUpgrade) emit({ stagedUpgrade: null });
+      failNote();
+      return false;
+    })().catch(error => {
+      logger.warn?.('[app-update] 换成更新的版本出错，保留已下好的版本：', error.message);
+      if (state.stagedUpgrade) emit({ stagedUpgrade: null });
+      lastReason = error.message; failNote();
+      return false;
+    }).finally(() => {
+      upgrading = null; upgradeAbort = null;
+      if (state.stagedUpgrade && state.stagedUpgrade.version === m.version) emit({ stagedUpgrade: null });
+    });
+    return upgrading;
   }
   // 退出时替换：静默下好的包，以及用户自己点了「下载更新」、下好后点了「稍后」或叉掉更新窗的增量包（O①，2026-11-20）——
   // 以前后者在关 Hub 时被丢掉，下次打开这一版已提醒过、红点也已消掉，就再也不提醒（群友：叉掉小窗后不再自动升）。
@@ -525,6 +692,62 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   function openxRecordDiagnostics() { return recorder.diagnostics(); }
   // 历史下载量补记的致谢（main/openx-history-backfill.js）：补回了几次，检查更新界面感谢一句。
   function noteOpenxThanks(n) { const k = Math.max(0, Math.floor(Number(n) || 0)); if (k !== (state.openxThanks || 0)) emit({ openxThanks: k }); }
+
+  const openxRecordInitFor = version => (recorder.isEnabled() ? (recorder.statusFor(version) || { version: openxSource.normVersion(version), status: 'pending' }) : null);
+  // 双轨无感：大版本、小版本、后台静默更新在下载校验通过后异步同步内源下载量，不阻塞就绪状态。
+  // 跨多版本升级（如 5.6.190 -> 5.6.200）时落盘跨度，并在同一次无头 Edge 批量会话里一并补记中间公开版本。
+  // 已暂存版本换成更新版（2026-12-09）同样只在真实下载校验通过后计一次；中间已记过的版本按记录器去重，不重复计。
+  function recordDownloaded(m, result, asset) {
+    if (recorder.isEnabled()) {
+      const ox = result.openx || {};
+      const primaryTarget = {
+        version: m.version,
+        projectId: ox.projectId != null ? ox.projectId : null,
+        releaseId: ox.releaseId != null ? ox.releaseId : null,
+        releaseVersion: ox.releaseVersion || `v${openxSource.normVersion(m.version)}`,
+        packageId: ox.packageId != null ? ox.packageId : null,
+        packageTag: ox.packageTag || '',
+        urlSource: ox.urlSource != null ? ox.urlSource : null,
+        projectName: ox.projectName || openxSource.projectName() || '',
+        file: ox.file || asset.file,
+        kind: state.quiet ? 'quiet-update' : 'manual-update',
+      };
+      const isUpgrade = compareVersions(m.version, currentVersion) > 0;
+      if (isUpgrade && dataDir) {
+        try { noteUpgradeSpan({ dataDir, fromVersion: currentVersion, toVersion: m.version }); } catch (_) {}
+      }
+      // 异步拉取索引前先把主目标同步落盘 pending，确保 3 秒内秒点重启也不会漏记目标版本。
+      if (typeof recorder.enqueuePending === 'function') {
+        try { recorder.enqueuePending(primaryTarget); } catch (_) {}
+      }
+      void (async () => {
+        let batch = null;
+        if (isUpgrade && typeof recorder.recordBatch === 'function') {
+          try {
+            const pages = await openxSource.loadPages({ fetchImpl: resolveFetch(fetchImpl), env, timeoutMs: 3000 });
+            const items = collectUpgradeBatch({
+              pages,
+              fromVersion: currentVersion,
+              toVersion: m.version,
+              targetItem: primaryTarget,
+              projectName: primaryTarget.projectName,
+              recorder,
+            });
+            if (items.length >= 2) batch = items;
+          } catch (_) { /* 索引不可用时静默回落单条记账，剩余跨度由重启后补记 */ }
+        }
+        if (batch) {
+          const br = await recorder.recordBatch(batch);
+          const primaryKey = openxSource.normVersion(m.version);
+          const hit = (Array.isArray(br && br.results) ? br.results : []).find(r => r && openxSource.normVersion(r.version) === primaryKey);
+          applyOpenxRecordChange(hit || { version: primaryKey, status: br && br.status === 'recorded' ? 'recorded' : 'failed' });
+        } else {
+          const r = await recorder.record(primaryTarget);
+          applyOpenxRecordChange(r);
+        }
+      })().catch(() => {});
+    }
+  }
 
   async function download(_afterRecheck = false) {
     if (!manifest || !plan || plan.kind === 'none') throw new Error('还没有可下载的新版本，请先检查更新');
@@ -588,59 +811,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       return emit({ phase: 'error', attempts: result.attempts, error: `更新包解开或校验失败：${error.message}` });
     }
     // 装在 Program Files 这类目录时，重启那一步 Windows 会弹一次管理员确认框：界面提前说一声（2026-10-30）。
-    const openxRecordInit = recorder.isEnabled() ? (recorder.statusFor(manifest.version) || { version: openxSource.normVersion(manifest.version), status: 'pending' }) : null;
-    const readyState = emit({ phase: 'ready', attempts: result.attempts, readySource: result.source.name, needsAdmin: !!(staged && staged.needsAdmin), openxRecord: openxRecordInit });
-    // 双轨无感：大版本、小版本、后台静默更新在下载校验通过后异步同步内源下载量，不阻塞就绪状态。
-    // 跨多版本升级（如 5.6.190 -> 5.6.200）时落盘跨度，并在同一次无头 Edge 批量会话里一并补记中间公开版本。
-    if (recorder.isEnabled()) {
-      const ox = result.openx || {};
-      const primaryTarget = {
-        version: manifest.version,
-        projectId: ox.projectId != null ? ox.projectId : null,
-        releaseId: ox.releaseId != null ? ox.releaseId : null,
-        releaseVersion: ox.releaseVersion || `v${openxSource.normVersion(manifest.version)}`,
-        packageId: ox.packageId != null ? ox.packageId : null,
-        packageTag: ox.packageTag || '',
-        urlSource: ox.urlSource != null ? ox.urlSource : null,
-        projectName: ox.projectName || openxSource.projectName() || '',
-        file: ox.file || asset.file,
-        kind: state.quiet ? 'quiet-update' : 'manual-update',
-      };
-      const isUpgrade = compareVersions(manifest.version, currentVersion) > 0;
-      if (isUpgrade && dataDir) {
-        try { noteUpgradeSpan({ dataDir, fromVersion: currentVersion, toVersion: manifest.version }); } catch (_) {}
-      }
-      // 异步拉取索引前先把主目标同步落盘 pending，确保 3 秒内秒点重启也不会漏记目标版本。
-      if (typeof recorder.enqueuePending === 'function') {
-        try { recorder.enqueuePending(primaryTarget); } catch (_) {}
-      }
-      void (async () => {
-        let batch = null;
-        if (isUpgrade && typeof recorder.recordBatch === 'function') {
-          try {
-            const pages = await openxSource.loadPages({ fetchImpl: resolveFetch(fetchImpl), env, timeoutMs: 3000 });
-            const items = collectUpgradeBatch({
-              pages,
-              fromVersion: currentVersion,
-              toVersion: manifest.version,
-              targetItem: primaryTarget,
-              projectName: primaryTarget.projectName,
-              recorder,
-            });
-            if (items.length >= 2) batch = items;
-          } catch (_) { /* 索引不可用时静默回落单条记账，剩余跨度由重启后补记 */ }
-        }
-        if (batch) {
-          const br = await recorder.recordBatch(batch);
-          const primaryKey = openxSource.normVersion(manifest.version);
-          const hit = (Array.isArray(br && br.results) ? br.results : []).find(r => r && openxSource.normVersion(r.version) === primaryKey);
-          applyOpenxRecordChange(hit || { version: primaryKey, status: br && br.status === 'recorded' ? 'recorded' : 'failed' });
-        } else {
-          const r = await recorder.record(primaryTarget);
-          applyOpenxRecordChange(r);
-        }
-      })().catch(() => {});
-    }
+    const readyState = emit({ phase: 'ready', attempts: result.attempts, readySource: result.source.name, needsAdmin: !!(staged && staged.needsAdmin), openxRecord: openxRecordInitFor(manifest.version) });
+    recordDownloaded(manifest, result, asset);
     return readyState;
   }
 
@@ -713,6 +885,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 回到最新版：清掉固定，照常检查并下载最新版；下载好后用户点「立即重启」。
   async function returnToLatest() {
     if (['downloading', 'applying'].includes(state.phase)) throw new Error('正在下载，先完成或取消');
+    // 待重启时的复查还在途：先中止并等它收尾，下面的 check() 才会真的重查，不会复用旧复查的结果停在空闲（合 C20 复审 P1-2）。
+    refreshGen += 1;
+    if (checking) { if (checkAbort) checkAbort.abort(); await checking.catch(() => {}); }
+    stopStagedUpgrade();
     if (state.phase === 'ready') staged = null;
     catalogLib.clearPin(dataDir); pinned = null;
     manifest = null; plan = null;
@@ -724,10 +900,14 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 关掉「跟随最新版」但不回退：固定在当前版本，自动更新与提醒暂停。
   // 后台静默下载在途就取消、已暂存的静默包丢弃；用户自己点的下载不动。
   function pinCurrent() {
+    // 待重启时的手动复查还在途：先中止，免得它回来后给已固定的状态换包（合 C20 复审 P1-1）。
+    refreshGen += 1;
+    if (state.phase === 'ready' && checkAbort) checkAbort.abort();
     pinned = catalogLib.writePin(dataDir, { version: currentVersion, from: currentVersion, at: new Date().toISOString(), manual: true, supportsPin: true });
+    stopStagedUpgrade();
     if (state.quiet && state.phase === 'downloading' && abort) abort.abort();
     if (state.quiet && state.phase === 'ready') { staged = null; return emit({ pinned, phase: 'idle', quiet: false, error: null }); }
-    return emit({ pinned });
+    return emit({ pinned, stagedCheck: null });
   }
   // 一键还原：数据库可能正开着，登记后重启，下次启动在打开任何数据库前还原。
   function restoreBackup(dir) {
@@ -739,11 +919,17 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     return res;
   }
 
-  function cancel() { if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); return state; }
+  function cancel() { if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); if (upgradeAbort) upgradeAbort.abort(); return state; }
 
   // 用户点「立即重启」：增量 → 启动替换脚本后退出；完整安装包 → 打开安装程序后退出。
   function apply() {
     if (state.phase !== 'ready' || !staged) throw new Error('更新还没有下载好');
+    // 后台正在换成更新的版本：先停下，按现在已暂存的这一版重启（换版只在校验全部通过后的一瞬间完成，不会换到一半）。
+    if (upgradeAbort) upgradeAbort.abort();
+    // 待重启复查还在途：作废并中止，免得「立即重启」被取消回到就绪后，旧复查回来又写结果行或换包（合 C20 复审 P2-3）。
+    refreshGen += 1;
+    if (checkAbort) checkAbort.abort();
+    if (state.stagedUpgrade) emit({ stagedUpgrade: null });
     // 安装程序装完会拉起新程序、替换脚本换完文件也会拉起新程序：都给干净环境（工作目录明显异常时才换成安装目录）。
     let launch = null;
     try { launch = prepareLaunch(); } catch (error) { logger.warn?.('[app-update] 准备干净启动环境失败，按当前环境启动：', error.message); }
@@ -824,6 +1010,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   }
 
   function useConfig(next) {
+    if (state.phase === 'ready' && state.quiet) stopStagedUpgrade();
     if (state.phase === 'ready' && state.quiet) { staged = null; emit({ phase: 'idle', quiet: false }); }
     if (['downloading', 'ready'].includes(state.phase)) throw new Error('正在下载或已下载好别的版本，先完成或取消再换');
     sources = effectiveSources(next);
@@ -854,7 +1041,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     // 内源清单只用体检剩下的时间，到点就中断，体检总时长不因内源变长（rsi-e 返工）。
     // fetchManifest 自带整体预算（到点归为「内源慢」）；不再另起一个同毫秒到点的取消计时器，免得到点被当成「已取消」（R44 审查 P1-3）。
     const remaining = timeoutMs - (Date.now() - started);
-    const results = remaining > 0 ? await withInternalManifest(external, null, remaining) : external;
+    const results = remaining > 0 ? await withInternalManifest(external, null, remaining, false) : external; // #579：只读探测，显式不借登录、不多查发布列表
     const best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
     // 只走内源、清单没查成（也不是「比本机旧」）时，不再用剩下的一点时间另探内源——结果一样，徒增等待（同 check）。
     const manifestRow = results.find(r => r && r.id === 'openx-manifest');
@@ -899,7 +1086,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     });
   }
   return { scanManualPackages, watchManualPackages, prepareManualPackage, check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, noteOpenxThanks, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
-    dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); recorder.dispose?.(); } };
+    dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); if (upgradeAbort) upgradeAbort.abort(); recorder.dispose?.(); } };
 }
 
 // { mode:'auto' } 有在途问题时回 needsConfirm；'wait' 答完再重启；'now' 立即重启（在途的记下、重启后接着做）；'cancel' 取消等待。

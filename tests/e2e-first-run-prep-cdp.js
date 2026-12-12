@@ -19,7 +19,7 @@ function isolatedEnv(home) {
 }
 async function open(data, home, label) {
   const hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label, extraEnv: isolatedEnv(home), ...exe });
-  const cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
+  const cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url), { waitMainMs: 60000 });
   return { hub, cdp, until: async (expr, what, ms = 60000) => {
     const end = Date.now() + ms;
     while (Date.now() < end) { if (await cdp.eval(expr).catch(() => false)) return; await sleep(150); }
