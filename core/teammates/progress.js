@@ -3,7 +3,7 @@
 // 提问方收到后同样按档位清洗一遍再显示、答完压缩存档。CodeAgent 是一段一段写记录的，所以过程按步、按段出现，不是逐字。
 //   result   仅结果：不推过程
 //   progress 进度：只有步骤名（思考中、读文件、执行命令…）和已写字数，不带路径、命令、正文
-//   process  过程（默认）：步骤带对象（文件只给文件名、命令截短、其中的完整路径换成末段）、思考摘要、边写边出的正文
+//   process  过程（缺省或非法旧值按这一档；新建分身默认完整后台，见 service.js 的 DEFAULT_VISITOR_VISIBILITY）：步骤带对象（文件只给文件名、命令截短、其中的完整路径换成末段）、思考摘要、边写边出的正文
 //   full     完整后台：每一步工具调用的输入与结果、完整思考、正文（各自截上限）
 const LEVELS = ['result', 'progress', 'process', 'full'];
 const DEFAULT_LEVEL = 'process';

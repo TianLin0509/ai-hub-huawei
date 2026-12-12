@@ -23,6 +23,7 @@ const CAUSES = {
   dormant: { title: '后台会话在休眠', level: 'info' },
   'gateway-config': { title: '部门 API 网关的 key 或地址不对', level: 'error' },
   'model-config': { title: '模型或供应商设置不对', level: 'error' },
+  'input-residual': { title: '终端输入框里有残留的字', level: 'warn' },
   other: { title: '出错了，Hub 暂时认不出原因', level: 'error' },
   ok: { title: '后台正常', level: 'ok' },
 };
@@ -35,6 +36,7 @@ const KNOWN_TO_CAUSE = {
   'welink-proxy-unreachable': 'network', 'company-proxy-not-ready': 'network', 'company-proxy-failed': 'network', 'cert-intercepted': 'network',
   'codeagent-quota': 'quota',
   'codeagent-outdated': 'outdated', 'update-corrupt': 'outdated', 'update-blocked': 'outdated',
+  'terminal-input-residual': 'input-residual',
 };
 
 // 分身第 1 批已有的结构化失败（core/avatar/agent-session.js normalizeFailure）→ 原因类别。按分身负责人口径：
@@ -110,6 +112,8 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
     }
     if (entry.codeagentOnly) list = list.filter(a => !['known:open-company-api', 'hub-bs:use-gateway'].includes(a.act));
     if (entry.noSessionRestart) list = list.filter(a => a.act !== 'known:session-restart');
+    // 会话已关（或还没有）时「去后台」切不过去，不给这个按钮（#118）。
+    if (!sessionId || !runtime) list = list.filter(a => a.act !== 'known:open-backstage');
     let note = todo;
     if (entry.recording && list.some(a => /^known:update-/.test(a.act))) { list = list.filter(a => !/^known:update-/.test(a.act)); note = `${note || ''}更新要重启 Hub，会打断正在录的会议，会后再更新。`; }
     if (entry.hint && cause !== 'ok' && cause !== 'not-started' && cause !== 'dormant') note = `${note ? note + ' ' : ''}${entry.hint}`;
@@ -146,7 +150,15 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
       if (known.action) add(known.action.label, known.action.act);
       for (const more of known.more || []) add(more.label, more.act);
       if (cause === 'session-failed' || cause === 'other') add('重启后台会话', 'known:session-restart', { needsSession: true });
-      return make(cause, known.title || CAUSES[cause].title, known.fix);
+      if (cause === 'input-residual' && sessionId && !runtime) {
+        const gone = make(cause, '这个会话的后台已经关了，终端里残留的字也随之清掉了。', canRecreate ? '点「重新打开」恢复或新开一个会话，再发送一次。' : '再用一次这个功能会自动起新会话，重新发送即可。');
+        gone.offerRecreate = !!canRecreate;   // 面板据此给「重新打开」按钮，和上面的说法一致
+        return gone;
+      }
+      const r = make(cause, known.title || CAUSES[cause].title, known.fix);
+      // 已知问题表认出了、但没归到上面的类别：标题用认出的那条，不说「认不出原因」（#118）。
+      if (cause === 'other' && known.title) r.title = known.title;
+      return r;
     }
     const hit = KEYWORDS.find(([, re]) => re.test(err));
     const cause = hit ? hit[0] : 'other';

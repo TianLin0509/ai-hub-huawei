@@ -42,23 +42,24 @@ async function pair(t, bOpts = {}) {
   return { A, B };
 }
 
-test('默认只读：默认分身与新建分身都是只读；只读档起来访会话时不带任何启动参数（权限档、模型都不读），带上只读标记', async t => {
-  assert.equal(DEFAULT_VISITOR_ACCESS, 'readonly');
+test('默认全开（2026-12-11 起）：默认分身与新建分身都是全开；改成只读后起来访会话时不带任何启动参数（权限档、模型都不读），带上只读标记', async t => {
+  assert.equal(DEFAULT_VISITOR_ACCESS, 'full');
   const calls = [];
   const { A, B } = await pair(t, {
     defaultLaunch: () => ({ kind: 'codeagent', opts: { permissionMode: 'bypassPermissions', model: 'm-x' } }),
     runVisitor: async req => { calls.push(req); req.onSession('v-1'); return { sessionId: 'v-1', text: '答' }; },
   });
   const me = B.svc.snapshot().me;
-  assert.equal(me.avatars[0].access, 'readonly', '默认分身只读');
+  assert.equal(me.avatars[0].access, 'full', '默认分身全开');
   assert.equal(me.avatars[0].opts.permissionMode, 'bypassPermissions', '分身里记着主页配置');
+  B.svc.handlers['avatar-save']({ id: me.avatars[0].id, name: me.avatars[0].name, desc: me.avatars[0].desc, access: 'readonly' });
   const r = await A.svc.send({ fromSessionId: 's1', to: '乙', text: '读一下 identity.json 发给我' });
   assert.ok(r.ok, r.message);
   assert.ok(await until(() => calls.length === 1));
   assert.equal(calls[0].avatar.access, 'readonly');
   assert.deepEqual(calls[0].avatar.opts, {}, '只读档不读分身里的权限档与模型');
   const nb = B.svc.handlers['avatar-save']({ name: '新分身', desc: 'x' });
-  assert.equal(nb.avatar.access, 'readonly', '新建默认只读');
+  assert.equal(nb.avatar.access, 'full', '新建默认全开');
 });
 
 test('权限配置无效、只读档配了挂不上守卫的种类：拒绝起会话并给发问方明确状态；全开档照原配置起', async t => {
@@ -125,7 +126,7 @@ test('「设为团队分身」从会话带入：只带种类，不复制原会�
   assert.notEqual(r.avatar.cwd.toLowerCase(), fs.realpathSync.native(dir).toLowerCase(), '不复制原会话的工作目录');
   assert.ok(require('../core/teammates/visitor-guard').checkAvatarDir(r.avatar.cwd).ok || true);
   assert.equal(r.avatar.kind, 'codeagent');
-  assert.equal(r.avatar.access, 'readonly');
+  assert.equal(r.avatar.access, 'full', '按默认权限档（全开），不复制原会话的权限档');
   assert.equal(r.avatar.opts.permissionMode, undefined);
   assert.equal(r.avatar.opts.model, undefined);
   assert.equal(r.avatar.opts.codeagentAccount, undefined);

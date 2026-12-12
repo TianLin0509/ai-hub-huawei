@@ -1,6 +1,7 @@
 'use strict';
 // 助理的 6 条主动提醒（2026-10-16 定：6 条都要）。这里只算「现在该发哪些」，发不发、发几条由服务按限流决定：
 //   会前准备卡（开会前 N 分钟）、等你回复太久、答应的事快到期（前一天傍晚、当天上午）、会议排太满、下班前小结、关注词。
+//   「等你回复太久」只提醒规则或 AI 判成「该回」的；「可能要回」不单条提醒（2026-12-11）。
 // 每条提醒的 id 固定（同一件事只提醒一次）；每小时最多几条（默认 3），超出的下一轮再算、顺延发出。
 const D = require('./data');
 const ML = require('./meeting-link');
@@ -26,7 +27,7 @@ function overbooked(list, { blockHours = 3, gapMinutes = 15 } = {}) {
   return overlaps.length || long ? { overlaps, long } : null;
 }
 
-function dueNotices({ snapshot, settings, now, commitments = [], sessionId = null, done = new Set() }) {
+function dueNotices({ snapshot, settings, now, commitments = [], sessionId = null, done = new Set(), replyStats = null }) {
   if (!snapshot || !isWorkday(now, settings)) return [];
   const day = D.dayKey(now), minute = nowMinutes(now), out = [];
   const add = n => out.push({ sessionId, at: now, ...n });
@@ -72,9 +73,13 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
     for (const m of D.awaiting(snapshot, settings, { now })) {
       // 群里 @我 之后我已经在群里接过话：今天栏照样列着待核对，不再弹提醒（R66）。
       if (m.group && D.repliedAfter(D.markSelf((snapshot.messages || {})[m.conv] || [], selfIds), m)) continue;
-      if (m.level === 'settled' || done.has(m.sourceId) || !Number.isFinite(m.since) || now - m.since < waitMs) continue;
-      add({ id: `await:${m.conv}:${m.key}`, kind: 'awaiting-reply', title: `${D.short(m.sender, 12)} ${m.needsReplyReview ? '@你的消息已过' : '等你回复'} ${Math.round((now - m.since) / 3600000)} 小时`,
-        text: `${m.group ? '群「' + m.convName + '」' : '私聊'} ${D.clock(m.since)}：${D.short(m.text, 120)}${m.aiReason ? '\nAI：' + m.aiReason : m.needsReplyReview ? '\n回复关联不明确，请核对是否已处理。' : ''}`, detail: { source: m.sourceId } });
+      // 2026-12-11 少打扰：只有「该回」（对方在问、在托我）才单条提醒；「可能要回」的陈述只列在助理页和定时汇总里，不再弹
+      // （真实记录回放：改前弹出的条目里一半以上是陈述和收尾话）。
+      if (m.level !== 'strong' || done.has(m.sourceId) || !Number.isFinite(m.since) || now - m.since < waitMs) continue;
+      // 我说过稍后回、对方应了「好的」、我一直没再说话：换一句说法，提醒的是我自己的承诺
+      const promised = !m.group && m.judge === 'promised' && !m.aiVerdict;
+      add({ id: `await:${m.conv}:${m.key}`, kind: 'awaiting-reply', title: promised ? `你说过稍后回复 ${D.short(m.sender, 12)}，已过 ${Math.round((now - m.since) / 3600000)} 小时` : `${D.short(m.sender, 12)} ${m.needsReplyReview ? '@你的消息已过' : '等你回复'} ${Math.round((now - m.since) / 3600000)} 小时`,
+        text: `${m.group ? '群「' + m.convName + '」' : '私聊'} ${D.clock(m.since)}：${D.short(m.text, 120)}${promised ? '\n你之前说过稍后给答复，之后还没在这个会话里再说话。' : ''}${m.aiReason ? '\nAI：' + m.aiReason : m.needsReplyReview ? '\n回复关联不明确，请核对是否已处理。' : ''}`, detail: { source: m.sourceId, conv: m.conv, group: !!m.group } });
     }
   }
   // 5. 关注词：别人新说的话里出现关注词（keywordSince 之前的旧消息不算）
@@ -90,11 +95,15 @@ function dueNotices({ snapshot, settings, now, commitments = [], sessionId = nul
   }
   // 6. 下班前小结
   if (minute >= minutesOf(settings.summaryTime || '18:00')) {
-    const waiting = D.awaiting(snapshot, settings, { now }).filter(m => m.level !== 'settled' && !done.has(m.sourceId)).length;
+    const open = D.awaiting(snapshot, settings, { now }).filter(m => m.level !== 'settled' && !done.has(m.sourceId));
+    const waiting = open.filter(m => m.level === 'strong').length, maybe = open.length - waiting;
     const dueTomorrow = commitments.filter(c => c.due === tomorrow).length;
     const ended = meetings.filter(m => Number.isFinite(m.end) && m.end <= now).length;
     add({ id: `summary:${day}`, kind: 'day-summary', title: '下班前小结',
-      text: [`已获取今天 ${meetings.length} 条会议/日程记录，其中 ${ended} 条已到计划结束时间；不同来源可能对应同一场会。`, waiting ? `还有 ${waiting} 条私聊待回或@你待核对。` : '已获取范围内没有私聊待回或@你待核对。', dueTomorrow ? `明天到期 ${dueTomorrow} 件答应过的事。` : '', '想要详细版就在助理页问「今天做了什么、明天要准备什么」。'].filter(Boolean).join('\n') });
+      text: [`已获取今天 ${meetings.length} 条会议/日程记录，其中 ${ended} 条已到计划结束时间；不同来源可能对应同一场会。`, waiting ? `还有 ${waiting} 条私聊待回或@你待核对${maybe ? `，另有 ${maybe} 条可能要回` : ''}。` : maybe ? `没有明确在等你回复的消息，不过有 ${maybe} 条可能要回。` : '已获取范围内没有私聊待回或@你待核对。', dueTomorrow ? `明天到期 ${dueTomorrow} 件答应过的事。` : '',
+        // 提醒准不准的事后统计（2026-12-11）：近 7 天确实提醒过才说这一句
+        replyStats && replyStats.pushed ? `近 ${replyStats.days} 天提醒你回复 ${replyStats.pushed} 条，其中 ${replyStats.replied} 条你随后回了。` : '',
+        '想要详细版就在助理页问「今天做了什么、明天要准备什么」。'].filter(Boolean).join('\n') });
   }
   return out.sort((a, b) => PRIORITY[a.kind] - PRIORITY[b.kind]);
 }

@@ -65,6 +65,7 @@ async function main() {
   };
   async function click(selector) {
     const point = await cdp.eval(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();if(!r.width||!r.height)throw Error('Hidden '+${JSON.stringify(selector)});return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
   }
@@ -85,9 +86,11 @@ async function main() {
   }
   const permSeg = value => `.lcc-seg[data-for="new-session-permission"] [data-lcc-value="${value}"]`;
   const selected = 'document.getElementById("new-session-permission").value';
+  // 万一某个布局退回下拉（launch-select-popover.js），仍按下拉点。两种都用鼠标点。
+  const permControlVisible = `(()=>{const f=document.getElementById('new-session-permission-field');if(!f||f.hidden)return false;const vis=e=>!!e&&e.getBoundingClientRect().width>0;return vis(document.querySelector('.lcc-seg[data-for="new-session-permission"]'))||vis(document.getElementById('new-session-permission'));})()`;
   async function pickPermission(value) {
     await expandMore();
-    await until('document.getElementById("new-session-permission")?.getBoundingClientRect().width > 0', 'permission select visible', 15000);
+    await until(permControlVisible, 'permission control visible', 15000);
     if (await cdp.eval(`!!document.querySelector(${JSON.stringify(permSeg(value))})?.getBoundingClientRect().width`)) { await click(permSeg(value)); return 'segment'; }
     await click('#new-session-permission');
     await until(`!!document.querySelector('.launch-select-option[data-value="${value}"]')`, 'permission dropdown open');
@@ -98,12 +101,49 @@ async function main() {
   async function expandMore() {
     if (await cdp.eval('(()=>{const b=document.getElementById("new-session-more-toggle");return !!b&&!b.hidden&&b.getBoundingClientRect().width>0&&b.getAttribute("aria-expanded")!=="true"})()')) await click('#new-session-more-toggle');
   }
+  // 等目标按钮停稳再点：启动中心弹入有 200ms 缩放动画（hub-modal-pop），F1 左栏还会按探测结果异步换位。
+  // 12-12 r6 实测：动画第 0 帧取到「Claude Code」的坐标，点下去时动画已结束，落在了「Codex CLI」上。
+  // 判据：弹窗自身的有限次弹入动画已结束（不看子树：F1 状态灯 .lc-f1-dot.run 是无限呼吸动画，自动领取时每秒重建），
+  // 且按钮位置隔 120ms 两次读数一致（F1 左栏异步换位由这一条把关）。
+  async function waitStable(selector, label) {
+    const rect = `(()=>{const m=document.getElementById('new-session-menu');if(m&&m.getAnimations().some(a=>a.playState==='running'&&a.effect?.getTiming?.().iterations!==Infinity))return null;const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();return r.width&&r.height?[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)].join(','):null;})()`;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const a = await cdp.eval(rect).catch(() => null);
+      await sleep(120);
+      const b = await cdp.eval(rect).catch(() => null);
+      if (a && a === b) return;
+    }
+    throw new Error('Timeout: 位置不稳定 ' + label);
+  }
+  // 选工具：停稳后只点一次，断言权限下拉已按该工具重建（workspace-controller 的 builtFor 签名以「工具|」开头）。
+  // 点了没切过去就直接失败、不重试，以免把产品的切换失效盖住。
+  async function pickKind(kind) {
+    const sel = `.new-session-option[data-kind="${kind}"]`;
+    await waitStable(sel, kind);
+    await click(sel);
+    const done = `(document.getElementById("new-session-permission")?.dataset.builtFor || "").startsWith(${JSON.stringify(kind + '|')})`;
+    try { await until(done, 'kind selected ' + kind, 10000); }
+    catch { throw new Error(`点了「${kind}」没切过去：当前 ${await cdp.eval('document.getElementById("new-session-permission")?.dataset.builtFor || ""')}`); }
+  }
+  // 可见的权限分段按钮（F1）：值、是否灰掉、是否选中、悬停说明。
+  const segView = () => cdp.eval(`[...document.querySelectorAll('.lcc-seg[data-for="new-session-permission"] [data-lcc-value]')].filter(b=>b.getBoundingClientRect().width>0).map(b=>({v:b.dataset.lccValue,off:b.disabled,on:b.getAttribute('aria-checked')==='true',why:b.title}))`);
+  const isF1 = () => cdp.eval(`!!document.getElementById('new-session-menu')?.classList.contains('lc-f1')`);
+  async function assertSegMatchesSelect(label) {
+    if (!(await isF1())) return null;
+    const seg = await segView();
+    const opts = await cdp.eval('[...document.getElementById("new-session-permission").options].filter(o=>!o.hidden).map(o=>({v:o.value,off:o.disabled}))');
+    const value = await cdp.eval(selected);
+    assert.deepEqual(seg.map(b => b.v + (b.off ? '-' : '')), opts.map(o => o.v + (o.off ? '-' : '')), `${label}: 可见分段按钮与取值一致`);
+    assert.deepEqual(seg.filter(b => b.on).map(b => b.v), [value], `${label}: 可见分段按钮选中的就是当前档`);
+    return seg;
+  }
   async function openLauncher() {
     if (!(await cdp.eval('document.getElementById("home-create-session")?.getBoundingClientRect().width > 0'))) await click('#btn-home');
     await until('document.getElementById("home-create-session")?.getBoundingClientRect().width > 0', 'home visible');
     await click('#home-create-session');
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launch center open');
-    await click('.new-session-option[data-kind="claude"]');
+    await pickKind('claude');
     await until('!document.getElementById("new-session-permission-field").hidden', 'permission field shown for Claude');
     await expandMore();
   }
@@ -119,6 +159,7 @@ async function main() {
     assert.match(await cdp.eval('document.getElementById("new-session-permission").options[0].textContent'), /编辑前确认（默认）/);
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-reset").hidden'), true);
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-setdefault").hidden'), true);
+    report.segFresh = await assertSegMatchesSelect('Claude 新用户');
     report.permissionBlockHeight = await cdp.eval(`(()=>{const f=document.getElementById('new-session-permission-field').getBoundingClientRect(),n=document.getElementById('new-session-permission-note').getBoundingClientRect();return Math.round(Math.max(f.bottom,n.bottom)-f.top);})()`);
     const scrollers = await cdp.eval(`(()=>{const m=document.getElementById('new-session-menu');return [m,...m.querySelectorAll('*')].filter(e=>{const s=getComputedStyle(e);return /(auto|scroll)/.test(s.overflowY)&&e.scrollHeight>e.clientHeight+2&&e.getBoundingClientRect().height>0;}).map(e=>(e.id||e.className)+':'+e.scrollHeight+'/'+e.clientHeight);})()`);
     report.launchCenterScrollers = scrollers;
@@ -129,17 +170,18 @@ async function main() {
     const kinds = await cdp.eval('[...document.querySelectorAll(".new-session-option[data-kind]")].filter(b => b.getBoundingClientRect().width > 0).map(b => b.dataset.kind)');
     for (const kind of ['codeagent', 'codex', 'pi']) {
       if (!kinds.includes(kind)) continue;
-      await click(`.new-session-option[data-kind="${kind}"]`);
-      await sleep(400);
+      await pickKind(kind);
       const view = await cdp.eval('({ hidden: document.getElementById("new-session-permission-field").hidden, value: document.getElementById("new-session-permission").value, options: [...document.getElementById("new-session-permission").options].map(o => o.value + (o.disabled ? "-" : "") + "=" + o.textContent), disabled: document.getElementById("new-session-permission").disabled, desc: document.getElementById("new-session-permission-desc").textContent, sectionHidden: document.getElementById("new-session-config-section").hidden })');
       report[`view_${kind}`] = view;
+      report[`seg_${kind}`] = await assertSegMatchesSelect(kind);
       if (!view.sectionHidden) await shot(`01-launch-${kind}`);
-      if (kind === 'codeagent' && !view.sectionHidden) { assert.ok(view.options.some(o => o.startsWith('auto=自动判断')), 'CodeAgent 有自动判断'); assert.equal(view.value, 'default'); }
-      if (kind === 'codex' && !view.sectionHidden) { assert.equal(view.disabled, false); assert.deepEqual(view.options.map(o => o.split('=')[0]), ['default', 'acceptEdits-', 'plan-', 'auto-', 'bypassPermissions']); assert.equal(view.value, 'default'); }
-      if (kind === 'pi' && !view.sectionHidden) { assert.equal(view.disabled, true); assert.equal(view.value, 'bypassPermissions'); }
+      if (kind === 'codeagent' && !view.hidden) { assert.ok(view.options.some(o => o.startsWith('auto=自动判断')), 'CodeAgent 有自动判断'); assert.equal(view.value, 'default'); }
+      if (kind === 'codex' && !view.hidden) { assert.equal(view.disabled, false); assert.deepEqual(view.options.map(o => o.split('=')[0]), ['default', 'acceptEdits-', 'plan-', 'auto-', 'bypassPermissions']); assert.equal(view.value, 'default'); }
+      // pi 12-08 起开放 4 档（core/permission-modes.js），只有「自动判断」灰掉，默认编辑前确认。
+      if (kind === 'pi' && !view.hidden) { assert.equal(view.disabled, false); assert.deepEqual(view.options.map(o => o.split('=')[0]), ['default', 'acceptEdits', 'plan', 'auto-', 'bypassPermissions']); assert.equal(view.value, 'default'); }
     }
-    report.checks.push('CodeAgent 五档含「自动判断」、默认编辑前确认；Codex 可选编辑前确认 / 完全放行、其余灰掉；pi 只能完全放行并灰显（配置区可见时）');
-    await click('.new-session-option[data-kind="claude"]');
+    report.checks.push('CodeAgent 五档含「自动判断」、默认编辑前确认；Codex 可选编辑前确认 / 完全放行、其余灰掉；pi 4 档可选、只灰掉自动判断；F1 下可见分段按钮与取值、选中档一致');
+    await pickKind('claude');
     await until('!document.getElementById("new-session-permission-field").hidden', 'back to Claude');
 
     // 2. 选「完全放行」：第一次弹风险确认；先点取消不变，再选并确认；点「设为默认」；再把这次改回「编辑前确认」（本次覆盖）
@@ -157,7 +199,19 @@ async function main() {
     assert.equal(await cdp.eval('localStorage.getItem("hub.launch.permissionBypassAck.v1")'), '1');
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-setdefault").hidden'), false, '本次覆盖时出现「设为默认」');
     await shot('02b-override-bypass');
-    await click('#new-session-permission-setdefault');
+    // 2026-12 启动中心 F1：权限旁的「设为默认 / 恢复默认」小按钮收起（launch-f1.css），由「更多设置 → 将当前配置设为默认」承接，
+    // 它同样写权限默认档（workspace-controller saveLaunchDefaults → setLaunchPermissionDefault）。旧布局仍点小按钮。
+    if (!(await isF1())) {
+      await click('#new-session-permission-setdefault');
+      report.setDefaultWith = 'permission-button';
+    } else {
+      assert.equal(await cdp.eval('document.getElementById("new-session-permission-setdefault").getBoundingClientRect().width'), 0, 'F1 下权限旁旧「设为默认」小按钮不可见');
+      await click('#lc-f1-more');
+      await until('document.getElementById("lc-f1-setdefault")?.getBoundingClientRect().width > 0', 'more settings open');
+      await shot('02b2-more-setdefault');
+      await click('#lc-f1-setdefault');
+      report.setDefaultWith = 'f1-more-setdefault';
+    }
     await until('document.getElementById("new-session-permission-setdefault").hidden', 'set as default');
     assert.equal(await cdp.eval('JSON.parse(localStorage.getItem("hub.launch.lastPermissionMode.v1")).claude'), 'bypassPermissions');
     assert.equal(await cdp.eval('document.getElementById("new-session-permission-reset").hidden'), false, '设过默认后可恢复默认');
@@ -239,7 +293,7 @@ async function main() {
     const codexTrace = path.join(home, 'fake-codex-trace.log');
     const codexArgs = () => { try { return fs.readFileSync(codexTrace, 'utf8').split(/\r?\n/).filter(line => line.startsWith('codex-args:') && !/^codex-args: (app-server|exec|login|mcp)\b/.test(line)); } catch { return []; } };
     await openLauncher();
-    await click('.new-session-option[data-kind="codex"]');
+    await pickKind('codex');
     await until('document.getElementById("new-session-permission").options.length === 5', 'Codex permission options');
     await until(`${selected} === "default"`, 'codex default is ask');
     await shot('07-launch-codex-default');
@@ -264,7 +318,7 @@ async function main() {
 
     // 5b. CodeAgent：选「只读」建会话 → 替身 CLI 收到 --permission-mode plan
     await openLauncher();
-    await click('.new-session-option[data-kind="codeagent"]');
+    await pickKind('codeagent');
     await until('document.getElementById("new-session-permission").options.length === 5 && !document.getElementById("new-session-permission").disabled', 'CodeAgent permission options');
     await pickPermission('plan');
     await until(`${selected} === "plan"`, 'codeagent plan picked');
@@ -289,18 +343,29 @@ async function main() {
       const layout = await cdp.eval(`(()=>{const f=document.getElementById('new-session-permission-field'),n=document.getElementById('new-session-permission-note'),g=document.getElementById('new-session-tuning');
         const visible=f&&!f.hidden&&f.getBoundingClientRect().width>0;if(visible)f.scrollIntoView({block:'center'});
         const fr=f.getBoundingClientRect(),nr=n.getBoundingClientRect(),gr=g.getBoundingClientRect();
-        return {visible,fieldWidth:Math.round(fr.width),gridWidth:Math.round(gr.width),noteWidth:Math.round(nr.width),noteHeight:Math.round(nr.height),noteText:n.textContent,options:[...document.getElementById('new-session-permission').options].map(o=>o.textContent),disabled:document.getElementById('new-session-permission').disabled};})()`);
+        const seg=document.querySelector('.lcc-seg[data-for="new-session-permission"]'),sr=seg?seg.getBoundingClientRect():{width:0,height:0};
+        return {f1:!!f.closest('.lc-f1-cell'),sectionHidden:!!document.getElementById('new-session-config-section')?.hidden,segWidth:Math.round(sr.width),segHeight:Math.round(sr.height),visible,fieldWidth:Math.round(fr.width),gridWidth:Math.round(gr.width),noteWidth:Math.round(nr.width),noteHeight:Math.round(nr.height),noteText:n.textContent,options:[...document.getElementById('new-session-permission').options].map(o=>o.textContent),disabled:document.getElementById('new-session-permission').disabled};})()`);
       report.harnessLayout[kind] = layout;
       await sleep(200);
       await shot(`09-harness-${kind}`);
-      if (layout.visible) {
+      // F1 把权限行移出了配置区，五个工具都必须可见；旧布局下权限行在配置区里，未装的 pi 整个配置区隐藏（workspace-controller），只有它可以不可见。
+      if (layout.f1 || kind !== 'pi' || !layout.sectionHidden) assert.ok(layout.visible, `${kind}: 权限模式行可见（f1=${layout.f1}, 配置区隐藏=${layout.sectionHidden}）`);
+      if (!layout.visible) {
+        report.harnessLayoutSkipped = [...(report.harnessLayoutSkipped || []), kind];
+      } else if (layout.f1) {
+        // 2026-12 启动中心 F1：权限模式与 MCP 按钮同在「权限模式」一行（设计如此），不再要求独占整行；
+        // 守住的仍是 11-20 那次返工的实质：分段按钮和说明都不被挤成一字一行的竖条。
+        assert.ok(layout.segWidth >= 240 && layout.segHeight >= 20 && layout.segHeight <= 60, `${kind}: 权限分段按钮没被挤窄 ${layout.segWidth}x${layout.segHeight}`);
+        assert.ok(layout.noteWidth === 0 || layout.noteWidth >= 240, `${kind}: 说明没被挤窄 ${layout.noteWidth}`);
+        assert.ok(layout.noteHeight <= 60, `${kind}: 说明没有被挤成竖条（高 ${layout.noteHeight}px）`);
+      } else {
         assert.ok(layout.fieldWidth >= layout.gridWidth - 2, `${kind}: 权限模式独占整行 ${layout.fieldWidth}/${layout.gridWidth}`);
         // 说明进了「权限模式」旁的 ⓘ（2026-11-22）；下面那行只在需要「恢复默认」时出现，出现时仍独占整行。
         assert.ok(layout.noteWidth === 0 || layout.noteWidth >= layout.gridWidth - 2, `${kind}: 说明独占整行 ${layout.noteWidth}/${layout.gridWidth}`);
         assert.ok(layout.noteHeight <= 60, `${kind}: 说明没有被挤成竖条（高 ${layout.noteHeight}px）`);
       }
     }
-    report.checks.push('Claude / Codex / CodeAgent / DSH / pi 各截一张：权限模式与说明都占满整行，说明高度不超过 60px（配置区可见时）');
+    report.checks.push('Claude / Codex / CodeAgent / DSH / pi 各截一张：权限分段按钮与说明不被挤窄，高度不超过 60px（F1 布局；旧布局仍查占满整行）');
     report.passed = true;
   } catch (error) {
     report.error = error.stack;

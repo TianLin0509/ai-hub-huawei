@@ -71,14 +71,22 @@ const noQrCause = (title, text) => ({ id: 'no-qr', title, action: 'login', cli: 
   line: welink.scrubLine(String(text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '').slice(0, 200) });
 const PREWARM_START_GRACE_MS = 90000;
 const PREWARM_BUSY_MAX_MS = 10 * 60000;
+// 「等你回复」提醒的事后统计：记录保留 30 天、最多 300 条；提醒后 24 小时内没在那个会话里说话记为没回。
+const AWAIT_LOG_KEEP_MS = 30 * 86400000, AWAIT_LOG_MAX = 300, AWAIT_OUTCOME_MS = 24 * 3600000;
+const NO_MODEL_REASON = '没有可用的模型接口';   // AI 复核跳过的默认原因；其他原因（接口超时、排队已满）界面上照实显示
 const DEFAULT_SETTINGS = Object.freeze({
   enabled: true, briefTime: '08:20', summaryTime: '18:00', waitHours: 4, digestHours: 0, prepMinutes: 15, maxPerHour: 3, refreshMinutes: 10,
+  // AI 复核「等你回复」（2026-12-11 少打扰第二步）：可选增强，只走本机公司模型接口、不拉起助理会话，默认开。
+  // 关掉只是不再定时跑：本人点「立即复核」照常可用，已有的 AI 结论照常参与判断；没有接口时这一轮跳过、按规则判断。
+  aiReview: true,
   watchGroups: [], keywords: [], myName: '', workdays: [1, 2, 3, 4, 5], cliPath: '', email: '', emailFrom: '', chips: [], phone: DEFAULT_PHONE,
   lookbackHours: 36, maxConversations: 0, answerStyle: 'guided', answerEffort: '', dataRoot: '',
   workDir: '', // 「我的工作目录」（2026-11-19）：空 = 自动取最近一次新建会话用过的目录
   ignoreConversations: [], ignoreKeywords: [], // 汇总时忽略的群和联系人（Issue #2）：默认空，不改默认行为
-  // 每日 AI 简报、定时复核等你回复各自一个开关，默认关（2026-12-10）：打开助理多为聊天，这两项由用户在设置里自己打开才定时跑。
-  // 关着时定时只排按规则的清单（不调模型、不发「今日简报」通知），提问用的「今天摘要」照常；本人点「重新整理 / 立即复核」照常可用。
+  // 每日 AI 简报一个开关，默认关（2026-12-10）：打开助理多为聊天，由用户在设置里自己打开才定时请 AI 整理。
+  // 关着时定时只排按规则的清单（不调模型、不发「今日简报」通知），提问用的「今天摘要」照常；本人点「重新整理」照常可用。
+  // 2026-12-12：定时复核改由上面的 aiReview 一个开关管（复核只走接口后，「会拉起助理会话」这条默认关的理由不再成立）。
+  // replyReview 这个键只为兼容已经写进 settings.json 的旧值而保留，不再决定任何行为。
   dailyBrief: false, replyReview: false,
   // 收集来源开关（2026-12-11，同事想只留手机对接）：默认开，老用户不变；关了取数跳过会议与日程 / 所有群聊，手机对话不受影响。
   collectMeetings: true, collectGroups: true,
@@ -375,6 +383,7 @@ class CompanyAssistant {
     }
     const hhmm = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : null;
     if ('enabled' in patch) next.enabled = !!patch.enabled;
+    if ('aiReview' in patch) next.aiReview = patch.aiReview !== false && patch.aiReview !== 'off';
     if ('archive' in patch) next.archive = patch.archive !== false; // 长期档案开关（默认开）
     for (const k of ['dailyBrief', 'replyReview']) if (k in patch) next[k] = !!patch[k];
     if ('collectMeetings' in patch) next.collectMeetings = patch.collectMeetings !== false;
@@ -1252,7 +1261,7 @@ class CompanyAssistant {
     // 关助理打断了今天的简报整理：重开后补跑一次（不看工作日与时刻，被打断前本来就在跑）。
     // 补跑同样跟随「每日 AI 简报」开关（关着就只重排规则清单，清掉「被打断」的提示）。
     else if (brief?.interrupted && !this.briefRunning(day)) await this.generateBrief({ background: true }).catch(() => {});
-    if (workday) { void this.maybeSizeGroups(now).catch(() => {}); if (s.replyReview) this.maybeReviewReplies(now); }
+    if (workday) { void this.maybeSizeGroups(now).catch(() => {}); this.maybeReviewReplies(now); } // 定时复核跟随「AI 复核等你回复」开关（maybeReviewReplies 里查）
     this.remind();
     void this.pump();
   }
@@ -1733,7 +1742,7 @@ class CompanyAssistant {
         const cn = !m.group && convNameById.get(id);
         return cn && cn !== m.convName ? { ...m, convName: cn } : m;
       });
-      snap.messages[id] = D.markSelf(named, selfIds);
+      snap.messages[id] = D.markSelf(named, selfIds, s.myName);
       next.conversations[id].messages = snap.messages[id];
     }
     snap.nameResolution = resolution.stats;
@@ -2031,9 +2040,12 @@ class CompanyAssistant {
     } finally { this.sizingGroups = false; }
     return n;
   }
+  // AI 复核开关（默认开）：只管定时那几轮跑不跑。设置读不出来时按开着算，后面的流程自己会报错收场。
+  aiReviewOn() { try { return this.settings().aiReview !== false; } catch { return true; } }
   maybeReviewReplies(now = this.now()) {
     const slot = RR.slotOf(now);
     if (!slot || this.state().replyReviewSlot === slot || this.replyReviewRunning()) return false;
+    if (!this.aiReviewOn()) return false;
     return this.startReplyReview(slot).started;
   }
   startReplyReview(slot = 'manual') {
@@ -2041,16 +2053,19 @@ class CompanyAssistant {
     if (this.replyReviewRunning()) return { started: false, reason: '正在复核' };
     const now = this.now(), day = D.dayKey(now), snap = this.snapshot(day);
     if (!snap || !snap.login?.ok) return this.fetchThenReview(slot);
-    const cands = RR.candidates(snap, { now, myName: this.settings().myName, done: this.doneSet(), settings: this.judgeSettings() });
+    const all = RR.candidates(snap, { now, myName: this.settings().myName, done: this.doneSet(), settings: this.judgeSettings() });
+    // 少送（2026-12-11）：上一轮看过、之后没有新消息的会话沿用结论（原来一个挂两天的会话每天被重复送 3 次）；本人点「立即复核」时全部重看。
+    const { fresh: cands, carried } = RR.splitCarried(all, slot === 'manual' ? null : this.state().replyReview);
     const prevSlot = this.state().replyReviewSlot || '';
     this.saveState({ replyReviewSlot: slot, replyReviewError: '' });
-    if (!cands.length) { this.saveState({ replyReview: { at: now, slot, items: {} } }); this.changed(); return { started: true, count: 0 }; }
-    // 定时时段（slot 不是 manual）是后台触发（2026-12-10）：只走接口，不通就跳过、记原因，不退回助理会话；本人点「立即复核」才允许退回。
-    const background = slot !== 'manual';
-    const job = { type: 'reply-review', day, slot, prevSlot, background, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) };
+    // 没有要送的：只整理沿用的结论。上一轮是「没有模型、跳过」的，复核时间不往前挪——这一轮同样没有 AI 看过，界面应继续显示「按规则判断」。
+    // 但要看的会话都有 AI 结论可沿用时（例如 AI 看过一轮、之后本人点复核超时了一次）：列表用的就是 AI 的结论，「没调通」的记号不再挂着。
+    if (!cands.length) { const st = this.state(), keepSkip = !!st.replyReviewSkip && !Object.keys(carried).length; this.saveState({ replyReview: { at: keepSkip ? st.replyReview?.at || null : now, slot, items: carried }, ...(keepSkip ? {} : { replyReviewSkip: null }) }); this.changed(); return { started: true, count: 0 }; }
+    const job = { type: 'reply-review', day, slot, prevSlot, carried, candidates: cands.map(({ c, conv, lastKey }) => ({ c, conv, lastKey })), prompt: RR.prompt(cands, { now }) };
     if (this.paused) this.enqueue(job); // 助理关着时照旧排队，由排队处统一按「已关」收尾
-    else if (!this.deps.runtime && background) this.skipBackgroundReview(job, '没接上模型接口');
-    else if (!this.deps.runtime) this.enqueue(job); // 没接接口（旧包）：本人点的照旧走会话
+    // 没注入运行时的老调用方：定时的不为复核拉起助理会话（2026-12-10 的口径），跳过、按规则；本人点的照旧走会话。
+    else if (!this.deps.runtime && slot !== 'manual') this.skipReplyReview(job);
+    else if (!this.deps.runtime) this.enqueue(job);
     else void this.reviewViaInterface(job);
     this.changed();
     return { started: true, count: cands.length };
@@ -2079,59 +2094,70 @@ class CompanyAssistant {
     this.changed();
     return { started: true, fetching: true, reason: '正在取今天的 WeLink 消息，取到后自动复核' };
   }
-  // 接口优先（2026-12-05，core/interface-first.js）：候选会话 ≤30 个、提问本就写明不调工具，先经本机公司模型接口单轮作答，
+  // 候选会话 ≤30 个、提问写明不调工具，经本机公司模型接口单轮作答。没有可用接口或接口没调通：跳过这一轮、按规则判断，
   async reviewViaInterface(job) {
     this.replyReviewInterface = job; // 同步置位：startReplyReview 返回前 replyReviewRunning() 就为真
     job.abort = new AbortController();
     let legacy = false;
     try {
       const text = await require('../interface-first').interfaceFirst({
-        feature: 'replyReview', prompt: job.prompt, timeoutMs: 120000, runtime: this.deps.runtime ?? null, signal: job.abort.signal,
-        legacyLabel: '助理会话', legacy: () => { legacy = true; return null; },
-        onFallback: note => {
-          console.warn('[company-assistant] 待回复复核：' + note.text);
-          // 退回原因落盘（生产上控制台看不到），助理页和排查都能查到。
-          try { this.saveState({ replyReviewFallback: { at: this.now(), slot: job.slot, text: String(note.text || '') } }); } catch { /* 记不下不影响复核 */ }
-          job.fallbackReason = String(note.reason || note.text || '');
-        },
+        feature: 'replyReview', prompt: job.prompt, timeoutMs: 120000, runtime: this.quietReviewRuntime(), signal: job.abort.signal,
+        legacyLabel: '规则判断', legacy: note => { legacy = note || true; return null; },
+        onFallback: note => console.warn('[company-assistant] 待回复复核：' + note.text),
       });
       this.replyReviewInterface = null;
       if (this.closed) return;
       if (job.stopped) { this.finishReplyReview(job, '', null); return; } // 关助理停下的：退回时段记号，重开后补跑
-      if (legacy && job.background) { this.skipBackgroundReview(job, job.fallbackReason || '设置里选的不是接口'); return; }
-      if (legacy) { this.enqueue(job); this.changed(); return; }
+      if (legacy && !this.deps.runtime) { this.enqueue(job); this.changed(); return; }
+      if (legacy) { this.skipReplyReview(job, legacy === true ? '' : legacy.reason); return; }
       this.finishReplyReview(job, text, null);
     } catch (error) {
       this.replyReviewInterface = null;
       if (!this.closed) this.finishReplyReview(job, '', job.stopped ? null : error.message);
     }
   }
-  // 后台复核没走通：本时段不再自动重试，助理页复核行显示原因，旁边就是「立即复核」。
-  skipBackgroundReview(job, reason) {
-    this.saveState({ replyReviewError: `这次没复核成${reason ? `（${D.short(reason, 60)}）` : ''}，点「立即复核」再试` });
+  // 复核是后台的可选增强：接口没调通时不弹「已改用 X」的提示条、不记降级（真机界面实测会在右下角冒一条，属于打扰）。
+  // 只把作答和选路两个入口交给接口优先层，提示与降级记忆两个钩子不给它。
+  quietReviewRuntime() {
+    const base = typeof this.deps.runtime === 'function' ? (() => { try { return this.deps.runtime() || null; } catch { return null; } })() : this.deps.runtime ?? null;
+    if (!base || typeof base.runInterface !== 'function') return base;
+    return { runInterface: (...args) => base.runInterface(...args),
+      // 只走接口：有可用的模型来源就用接口，不看「功能使用的 Agent」里助理这一行选的是卡片还是终端；没有来源时原样返回（随后跳过）。
+      ...(typeof base.resolveRuntime === 'function' ? { resolveRuntime: async (...args) => { const p = await base.resolveRuntime(...args); return p && p.source ? { ...p, mode: 'interface', manual: false, chain: ['rules'] } : p; } } : {}),
+      ...(typeof base.classifyFailure === 'function' ? { classifyFailure: (...args) => base.classifyFailure(...args) } : {}) };
+  }
+  // 这一轮没有模型可用：记一笔「跳过」（不是出错）。上一轮的结论原样留着——之后有新消息的会话，结论按「最后一条」对不上自然失效；
+  // 不能用这一轮的沿用表覆盖：本人点「立即复核」时沿用表是空的，会把还有效的旧结论清掉。
+  skipReplyReview(job, reason) {
+    this.saveState({ replyReviewSkip: { at: this.now(), slot: job.slot, reason: D.short(reason || NO_MODEL_REASON, 60) }, replyReviewError: '' });
     this.changed();
+  }
+  // 今天的「等你回复」按当前口径（规则 + 还有效的 AI 结论）重算档位、标签和理由（不删条目）
+  refreshBriefAwaiting() {
+    const day = D.dayKey(this.now()), brief = this.brief(day), snap = this.snapshot(day);
+    if (!brief || !snap || brief.by === 'none') return;
+    try { this.write(`brief-${day}.json`, B.refreshAwaiting(brief, snap, { now: this.now(), settings: this.judgeSettings(), done: this.doneSet(), memory: this.memory.active() })); }
+    catch (e) { console.warn('[company-assistant] 重算简报里的等你回复失败', e.message); }
   }
   finishReplyReview(job, text, error) {
     // 关助理打断的复核（R66 审查 P1-2）：时段记号退回原样、不记错误，重开后 tick 的 maybeReviewReplies 按时段自动补跑。
     if (job.stopped) { this.metering.finish(job, 'stopped'); this.saveState({ replyReviewSlot: job.prevSlot || '' }); this.changed(); return; }
-    const items = error ? null : RR.parse(text, job.candidates);
-    if (job.sessionId) this.metering.finish(job, items ? 'success' : 'failure'); // 走助理会话的复核也记用量（接口的不记，同简报）
-    if (!items) { this.saveState({ replyReviewError: error ? D.short(error, 80) : 'AI 复核结果读不出来，下一轮再试' }); this.changed(); return; }
-    this.saveState({ replyReview: { at: this.now(), slot: job.slot, items }, replyReviewError: '' });
-    // 今天的「等你回复」按新结论重算档位、标签和理由（不删条目）
-    const day = D.dayKey(this.now()), brief = this.brief(day), snap = this.snapshot(day);
-    if (brief && snap && brief.by !== 'none') {
-      try { this.write(`brief-${day}.json`, B.refreshAwaiting(brief, snap, { now: this.now(), settings: this.judgeSettings(), done: this.doneSet(), memory: this.memory.active() })); }
-      catch (e) { console.warn('[company-assistant] 复核后重算简报失败', e.message); }
-    }
+    const parsed = error ? null : RR.parse(text, job.candidates);
+    if (job.sessionId) this.metering.finish(job, parsed ? 'success' : 'failure'); // 走助理会话的复核也记用量（接口的不记，同简报）
+    // 真出错（登录失效、结果读不出）时清掉「跳过」记号，界面才会显示这次的错误而不是「有接口后自动启用」
+    if (!parsed) { this.saveState({ replyReviewError: error ? D.short(error, 80) : 'AI 复核结果读不出来，下一轮再试', replyReviewSkip: null }); this.changed(); return; }
+    const items = { ...(job.carried || {}), ...parsed };
+    this.saveState({ replyReview: { at: this.now(), slot: job.slot, items }, replyReviewError: '', replyReviewSkip: null });
+    this.refreshBriefAwaiting();
     this.changed();
   }
   replyReviewStatus() {
     const st = this.state(), r = st.replyReview;
     const n = v => Object.values(r?.items || {}).filter(x => x.verdict === v).length;
-    const on = !!this.settings().replyReview;
-    return { at: r?.at || null, running: this.replyReviewRunning(), error: st.replyReviewError || '', next: on ? RR.nextSlotAt(this.now()) : null, hours: RR.REVIEW_HOURS, enabled: on,
-      counts: r ? { reply: n('reply'), maybe: n('maybe'), no: n('no') } : null };
+    const on = this.aiReviewOn();
+    return { at: r?.at || null, running: this.replyReviewRunning(), error: st.replyReviewError || '', next: on ? RR.nextSlotAt(this.now()) : null, hours: RR.REVIEW_HOURS,
+      counts: r ? { reply: n('reply'), maybe: n('maybe'), no: n('no') } : null, stats: this.awaitStats(),
+      enabled: on, skipped: st.replyReviewSkip ? { ...st.replyReviewSkip, noModel: st.replyReviewSkip.reason === NO_MODEL_REASON } : null };
   }
   // 「等你回复」一键全部处理了；撤销时原样放回
   markAwaitingDone() {
@@ -2247,7 +2273,8 @@ class CompanyAssistant {
     const s = this.settings(), now = this.now(), snap = this.snapshot(D.dayKey(now));
     if (!s.enabled || !snap || !snap.login?.ok) return [];
     const st = this.state();
-    const due = R.dueNotices({ snapshot: snap, settings: { ...this.judgeSettings(s), keywordSince: st.keywordSince }, now, commitments: st.commitments, done: this.doneSet(), sessionId: st.sessionId || null });
+    this.trackAwaitOutcomes(snap, now);
+    const due = R.dueNotices({ snapshot: snap, settings: { ...this.judgeSettings(s), keywordSince: st.keywordSince }, now, commitments: st.commitments, done: this.doneSet(), sessionId: st.sessionId || null, replyStats: this.awaitStats(7, now) });
     const sent = due.filter(n => this.publish(n));
     const digest = this.digest.check(snap, this.judgeSettings(s), this.state());
     return digest ? [...sent, digest] : sent;
@@ -2265,8 +2292,43 @@ class CompanyAssistant {
     const sent = { ...st.sent, [notice.id]: now };
     for (const [k, at] of Object.entries(sent)) if (now - at > 30 * 86400000) delete sent[k];
     this.saveState({ sent, sentTimes: [...st.sentTimes.filter(t => now - t < 3600000), now], notices: [{ ...notice, at: now }, ...st.notices].slice(0, 30) });
+    if (notice.kind === 'awaiting-reply') this.noteAwaitPush(notice, now);
     this.changed();
     return true;
+  }
+  // ---- 「等你回复」提醒的事后统计（2026-12-11 少打扰）：弹了几条、之后本人在那个会话里回了几条。
+  // 只存在本机 state.json（会话编号与时间，不存正文），用来看提醒准不准；保留 30 天、最多 300 条。
+  // 状态文件被手改坏（不是数组）时按空处理，不让整轮提醒断掉。
+  awaitLogRows() { const log = this.state().awaitLog; return Array.isArray(log) ? log : []; }
+  noteAwaitPush(notice, now = this.now()) {
+    const d = notice.detail || {};
+    if (!d.conv) return;
+    const log = this.awaitLogRows().filter(e => e && now - e.at < AWAIT_LOG_KEEP_MS && e.id !== notice.id);
+    this.saveState({ awaitLog: [{ id: notice.id, at: now, source: d.source || '', conv: d.conv, group: !!d.group }, ...log].slice(0, AWAIT_LOG_MAX) });
+  }
+  // 每轮提醒前顺手核一遍：提醒之后我在那个会话里说过话＝回了；点了「处理了」＝已处理；过了 24 小时都没有＝没回。
+  trackAwaitOutcomes(snap, now = this.now()) {
+    const log = this.awaitLogRows();
+    // 点了「处理了」之后 24 小时内又回了话的，改记成回了（只按先后顺序记会把回复算少）
+    const open = e => e && (!e.outcome || (e.outcome === 'done' && now - e.at <= AWAIT_OUTCOME_MS));
+    if (!snap || !log.some(open)) return;
+    const done = this.doneSet(), settings = this.judgeSettings();
+    let changed = false;
+    const next = log.map(e => {
+      if (!open(e)) return e;
+      // 只认提醒后 24 小时内的发言：隔了几天才说话的不算这条提醒起的作用
+      const mine = D.convRows(snap, settings, e.conv).find(m => m.mine && Number(m.at) > e.at && Number(m.at) - e.at <= AWAIT_OUTCOME_MS);
+      const outcome = mine ? 'replied' : e.outcome || (done.has(e.source) ? 'done' : now - e.at > AWAIT_OUTCOME_MS ? 'none' : '');
+      if (!outcome || outcome === e.outcome) return e;
+      changed = true;
+      return { ...e, outcome, ...(mine ? { afterMin: Math.max(0, Math.round((Number(mine.at) - e.at) / 60000)) } : {}) };
+    });
+    if (changed) this.saveState({ awaitLog: next });
+  }
+  awaitStats(days = 7, now = this.now()) {
+    const log = this.awaitLogRows().filter(e => e && now - e.at <= days * 86400000);
+    const n = outcome => log.filter(e => (e.outcome || '') === outcome).length;
+    return { days, pushed: log.length, replied: n('replied'), done: n('done'), none: n('none'), pending: n('') };
   }
 
   // ---- 对话 ----
@@ -3783,7 +3845,7 @@ class CompanyAssistant {
             const cn = !m.group && byId.get(id);
             return cn && cn !== m.convName ? { ...m, convName: cn } : m;
           });
-          raw.messages[id] = D.markSelf(named, selfIds);
+          raw.messages[id] = D.markSelf(named, selfIds, this.settings().myName);
         }
         if (Array.isArray(raw.scope?.conversations)) {
           raw.scope.conversations = raw.scope.conversations.map(c => {

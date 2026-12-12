@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
 
 // 按 --settings 文件里的 PreToolUse 登记跑 hook：matcher 匹配工具名的逐条执行，载荷走 stdin；任何一条退出码 2 即拒绝。
-function runPreToolUse(payload) {
+function runPreToolUse(payload, runHookCommand) {
   const at = process.argv.indexOf('--settings');
   if (at < 0) return { code: 0, ran: 0, err: '' };
   let settings = {};
@@ -15,14 +15,15 @@ function runPreToolUse(payload) {
     if (group.matcher && !new RegExp(`^(${group.matcher})$`).test(payload.tool_name)) continue;
     for (const h of group.hooks || []) {
       ran++;
-      const r = spawnSync(h.command, { shell: true, input: JSON.stringify(payload), env: process.env, encoding: 'utf8', timeout: (h.timeout || 20) * 1000, windowsHide: true });
+      const opts = { input: JSON.stringify(payload), env: process.env, encoding: 'utf8', timeout: (h.timeout || 20) * 1000, windowsHide: true };
+      const r = runHookCommand ? runHookCommand(h.command, opts) : spawnSync(h.command, { ...opts, shell: true });
       if (r.status === 2) return { code: 2, ran, err: r.stderr };
     }
   }
   return { code: 0, ran, err: '' };
 }
 
-module.exports = ({ sessionId, transcript, cwd, fireHook, prompt, menu }) => {
+module.exports = ({ sessionId, transcript, cwd, fireHook, runHookCommand, prompt, menu }) => {
   const dir = process.env.CODEAGENT_TEAM_FAKE_CONTROL_DIR;
   const sid = process.env.CLAUDE_HUB_SESSION_ID;
   fs.mkdirSync(dir, { recursive: true });
@@ -38,7 +39,7 @@ module.exports = ({ sessionId, transcript, cwd, fireHook, prompt, menu }) => {
     const respond = body => { fs.writeFileSync(out + '.tmp', JSON.stringify(body)); fs.renameSync(out + '.tmp', out); };
     // { hook: <PreToolUse 载荷> }：像真 CLI 一样跑 --settings 里登记的同步 PreToolUse hook（成员守卫端到端用）。
     if (req.hook) {
-      respond(runPreToolUse(req.hook));
+      respond(runPreToolUse(req.hook, runHookCommand));
       return;
     }
     // script: 'hub' 跑 hub 命令（scripts/hub.js）。建会话最长等 3 分钟，像真 CLI 跑工具一样异步执行，

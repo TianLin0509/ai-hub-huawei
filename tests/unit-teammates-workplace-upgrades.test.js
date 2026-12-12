@@ -172,7 +172,7 @@ test('3.2 本地试问分身（avatar-self-test）：真实调用 runVisitor 且
     assert.match(r.answer, /调度模块/);
     assert.equal(r.sessionId, 'selftest-sess-1');
     assert.equal(typeof r.tookMs, 'number');
-    assert.equal(capturedReq.avatar.access, 'readonly');
+    assert.equal(capturedReq.avatar.access, 'full', '默认分身按全开配置试问（2026-12-11 起默认全开）');
     // 确认零污染：无往来记录、无每日次数消耗、无话题绑定、无发件箱
     assert.equal(S._state().records.length, 0);
     assert.equal(Object.keys(S._state().counts).length, 0);

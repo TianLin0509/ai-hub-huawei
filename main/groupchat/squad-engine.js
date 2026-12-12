@@ -85,6 +85,22 @@ function createSquadEngine(deps) {
     if (!item || !['completed', 'manual_extracted'].includes(item.status || 'completed')) return '';
     return (id && cardText(id, result, sid)) || String(item.text || '');
   }
+  // 负责人这一棒要读的几份正文：回答文件（卡片）在前，CLI 最终回复在后，去重去空。
+  // #1686：负责人把结论写进回答文件、派工块只写在之后的聊天回复里时，只读回答文件会漏掉派工。
+  function leaderTexts(result, sid, id) {
+    const item = (result?.results || []).find(r => r && r.sid === sid);
+    if (!item || !['completed', 'manual_extracted'].includes(item.status || 'completed')) return [];
+    const list = [id ? cardText(id, result, sid) : '', String(item.text || '').trim()];
+    return list.filter((t, i) => t && list.indexOf(t) === i);
+  }
+  // 先看回答文件，里面没有派工块再看 CLI 回复；回答文件里写了派工块时仍以它为准（老行为不变）。
+  function leaderPlan(result, sid, id, resolve) {
+    for (const text of leaderTexts(result, sid, id)) {
+      const plan = P.parseDispatch(text, resolve);
+      if (plan) return plan;
+    }
+    return null;
+  }
   function failed(result, sid, id) {
     if (!result || result.status !== 'completed') return result?.reason || result?.status || '派发失败';
     if (result.interrupted) return '已停止';
@@ -364,7 +380,7 @@ function createSquadEngine(deps) {
         const hit = r.targets[0];
         return hit && hit.memberId !== leader.memberId ? { memberId: hit.memberId, label: hit.label || hit.displayName } : null;
       };
-      const plan = run.round >= run.maxRounds ? null : P.parseDispatch(textOf(result, leader.sid, id), resolve);
+      const plan = run.round >= run.maxRounds ? null : leaderPlan(result, leader.sid, id, resolve);
       if (plan && plan.skipped.length) {
         note(id, run.turnNum, `派工里的 @${plan.skipped.join('、@')} 没对上群成员或没写任务，已跳过。`);
       }
@@ -376,7 +392,7 @@ function createSquadEngine(deps) {
         if (run.status === 'limit') note(id, run.turnNum, run.note);
         // 第一棒就没派工、回答里却像在说派活：群里留一行说明（#69：负责人嘴上说「已派活」、其实没写派工块，以前只在进度条上一行灰字）。
         // 正常直接回答简单问题时不打扰（复审 a73433f11 P2-2）。
-        else if (!run.round && P.claimsDispatch(textOf(result, leader.sid, id))) note(id, run.turnNum, P.noDispatchNote(run.leaderLabel));
+        else if (!run.round && leaderTexts(result, leader.sid, id).some(text => P.claimsDispatch(text))) note(id, run.turnNum, P.noDispatchNote(run.leaderLabel));
         emit(id);
         return;
       }

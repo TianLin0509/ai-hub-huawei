@@ -154,3 +154,53 @@ test('精简首页（干活 / 办公）收进「更多」的入口照样直达�
     assert.equal(search.availability(d2.doc, d2.win, pick('帖子')), 'enable', `${layout}：帖子关着`);
   }
 });
+
+test('英文界面：功能索引里每项的功能名、所在位置和「什么时候用」都有英文（新增条目漏翻在这里卡住）', () => {
+  const i18n = require('../core/i18n');
+  const before = i18n.getLanguage();
+  i18n.setLanguage('en');
+  try {
+    const miss = new Set();
+    for (const it of index.items) for (const f of ['name', 'where', 'when']) if (it[f] && i18n.hasCjk(i18n.translate(it[f]))) miss.add(it[f]);
+    assert.deepEqual([...miss], [], '补进 core/i18n/locales/en/feature-guide.json');
+    for (const s of GUIDE_SCENES) assert.ok(!i18n.hasCjk(i18n.translate(s)), s);
+    // 悬停卡里那一行整段翻
+    const home = index.items.find(i => i.kind === 'page' && i.name === '主页');
+    const line = i18n.translate(guide.withWhen('主页', home.when));
+    assert.ok(!i18n.hasCjk(line) && /When to use/.test(line), line);
+  } finally { i18n.setLanguage(before); }
+});
+
+test('上一轮留下的三处：公司版左栏叫 Token；生成器不再漏扫设置菜单项；已在那一页时点「去试试」有提示', () => {
+  const token = index.items.find(i => i.kind === 'page' && i.steps[0].click === '#btn-rail-accounts');
+  assert.equal(token.name, 'Token');
+  assert.ok(token.when);
+  const menuIds = index.items.filter(i => i.kind === 'menu').map(i => i.steps[0].click);
+  for (const id of ['#options-feedback-mine', '#options-join-group', '#options-rail-wide']) assert.ok(menuIds.includes(id), id);
+  assert.match(read('renderer/feature-search.js'), /你已经在「\$\{displayName\(document, item\)\}」了/);
+});
+
+test('英文版审查 P1：Token 页显示左栏实际名字、搜「账号」「登录」能找到；会话里点「主页」不误报已在主页；旧弹窗迟到的 close 不动新弹窗', () => {
+  const token = index.items.find(i => i.steps[0].click === '#btn-rail-accounts');
+  const fake = label => ({ querySelector: sel => (sel === token.labelFrom && label ? { textContent: label } : null), getElementById: () => null });
+  assert.equal(search.displayName(fake('Token'), token), 'Token', '公司版');
+  assert.equal(search.displayName(fake('账号'), token), '账号', '非公司版左栏仍叫账号');
+  assert.equal(search.displayName(fake(''), token), 'Token', '读不到按钮时用索引名');
+  for (const q of ['账号', '登录', 'token']) assert.equal(search.searchFeatures(q, index.items)[0].steps[0].click, '#btn-rail-accounts', q);
+  // 主页按钮标着当前页，但主区在会话里（没有 home-active）→ 不算已在主页
+  const home = index.items.find(i => i.kind === 'page' && i.name === '主页');
+  const doc = homeActive => ({
+    querySelector: sel => (sel === '#btn-home' ? { getAttribute: k => (k === 'aria-current' ? 'page' : null), classList: { contains: () => false } } : null),
+    getElementById: id => (id === 'terminal-panel' ? { classList: { contains: c => c === 'home-active' && homeActive } } : null),
+  });
+  assert.equal(search.alreadyOn(doc(false), home), false, '在会话里');
+  assert.equal(search.alreadyOn(doc(true), home), true, '真在主页');
+  assert.match(read('renderer/feature-guide.js'), /self\.remove\(\);[\s\S]{0,200}if \(dialog !== self\) return;/);
+});
+
+test('公开版说明书不提成员专属入口「一键入群」，2.4、2.7 与第 4、5 节口径一致（负责人 12-12 定）', () => {
+  const pub = path.join(ROOT, 'core/help-ask/manual-public.md');
+  if (fs.existsSync(pub)) assert.ok(!/一键入群/.test(fs.readFileSync(pub, 'utf8')));
+  const member = path.join(ROOT, 'core/help-ask/manual-member.md');
+  if (fs.existsSync(member)) assert.ok(/一键入群/.test(fs.readFileSync(member, 'utf8')), '成员版照旧列出');
+});

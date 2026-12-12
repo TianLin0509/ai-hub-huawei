@@ -325,15 +325,59 @@ const sameMsgKey = (a, b) => { const s = String(a ?? ''), t = String(b ?? ''); r
 // 换一种写法发出的（手机、另一台电脑、W3 账号）就被当成别人说的，自己的话成了「等你回复」。
 function selfIdList(me) { return [...new Set((Array.isArray(me) ? me : [me]).map(x => String(x ?? '').trim()).filter(Boolean))]; }
 function isSelfAccount(account, ids) { const a = String(account ?? '').trim(); return !!a && ids.some(id => WA.same(a, id)); }
-// 已经算好的消息行（含沿用的旧缓存）按当前的本人账号重新认一遍「是不是我发的 / 是不是 @我」：只会把漏认的补上，不把已认的改掉。
-function markSelf(rows, me) {
+// 「@我」只认点名本人（Issue #55：@ 别人的消息被当成 @ 我，进了「等你回复」「群里和你相关」）。
+// 以前正文里只要出现「@本人姓名」就算，两种情况认错：被 @ 的是名字更长的另一个人（@张三丰 里含 @张三），
+// 或 WeLink 给的被 @ 账号表里明明是别人（同名同事）。现在：服务端标了 @本人、或账号表里有本人的号（几种写法都认）算；
+// 账号表里只有别人不算；没有账号表时，正文「@姓名」后面须紧跟空白、标点或结尾才算。
+// 姓名按单个名字处理（分身那边的判定也按单个名字；日后两边共用本函数后再放开多称呼）。英文称呼不分大小写，邮箱里的 @ 不算点名。
+const NAME_CHAR = /[\p{L}\p{N}_]/u, MAIL_CHAR = /[A-Za-z0-9._+-]/;
+const nameList = myName => [...new Set((Array.isArray(myName) ? myName : [myName]).map(x => String(x ?? '').trim().replace(/^@+/, '')).filter(Boolean))];
+function namedInText(text, myName) {
+  const s = String(text || ''), low = s.toLowerCase();
+  return nameList(myName).some(name => {
+    const tag = '@' + name.toLowerCase();
+    for (let i = low.indexOf(tag); i >= 0; i = low.indexOf(tag, i + 1)) {
+      if (i > 0 && MAIL_CHAR.test(s.charAt(i - 1))) continue; // 前一位是字母数字或 ._+- 说明是邮箱地址，不是点名
+      if (!NAME_CHAR.test(s.charAt(i + tag.length))) return true;
+    }
+    return false;
+  });
+}
+// @所有人：服务端显式标了才直接算；只带笼统的 at 标记、账号表又为空时，正文须写了 @所有人/@全体成员/@all，或正文里根本没有 @某人
+// （复审 P1-1：以前 @张三丰 这类点名别人的被抬成 @所有人，进简报，小群里还会重进「等你回复」）。
+const ALL_TAG = /@(所有人|全体成员|all)(?![\p{L}\p{N}_])/iu, SOMEONE_TAG = /(^|[^A-Za-z0-9._+-])@[\p{L}\p{N}_]/u;
+function atAllFrom({ atAll, at, atList = [], text = '' }) {
+  if (explicitBoolean(atAll)) return true;
+  if (!explicitBoolean(at) || (Array.isArray(atList) && atList.length)) return false;
+  const s = String(text || '');
+  return ALL_TAG.test(s) || !SOMEONE_TAG.test(s);
+}
+function atMeFrom({ atSelf, atList = [], text = '', ids = [], myName = '' }) {
+  if (explicitBoolean(atSelf)) return true;
+  const list = (Array.isArray(atList) ? atList : []).map(String).filter(Boolean);
+  if (list.length) return list.some(a => isSelfAccount(a, ids));
+  return namedInText(text, myName);
+}
+// 旧版存下的行（atMe 按老口径算）：有证据证明点名的是别人时撤掉 @我。认不出本人账号时不按账号表撤，没设姓名时不按正文撤。
+function staleAtMe(m, ids, myName) {
+  const ev = m.mentionEvidence;
+  if (!m.atMe || !ev || typeof ev !== 'object' || explicitBoolean(ev.atself)) return false;
+  const list = Array.isArray(ev.atAccountList) ? ev.atAccountList.map(String).filter(Boolean) : [];
+  if (list.length) return ids.length > 0 && !list.some(a => isSelfAccount(a, ids));
+  return nameList(myName).length > 0 && !namedInText(m.text, myName);
+}
+// 已经算好的消息行（含沿用的旧缓存）按当前的本人账号重新认一遍「是不是我发的 / 是不是 @我」：
+// 漏认的补上；#55 起，按老口径错认成 @我 的（点名的其实是别人）也撤掉。
+function markSelf(rows, me, myName = '') {
   const ids = selfIdList(me);
-  if (!ids.length || !Array.isArray(rows)) return rows;
+  if ((!ids.length && !nameList(myName).length) || !Array.isArray(rows)) return rows;
   return rows.map(m => {
     if (!m || m.mine) return m;
-    if (isSelfAccount(m.account, ids)) return { ...m, mine: true, atMe: false, atAll: false, sender: '我' };
-    const atList = (m.mentionEvidence && Array.isArray(m.mentionEvidence.atAccountList)) ? m.mentionEvidence.atAccountList : [];
+    if (ids.length && isSelfAccount(m.account, ids)) return { ...m, mine: true, atMe: false, atAll: false, sender: '我' };
+    const ev = m.mentionEvidence && typeof m.mentionEvidence === 'object' ? m.mentionEvidence : {};
+    const atList = Array.isArray(ev.atAccountList) ? ev.atAccountList : [];
     if (!m.atMe && atList.some(a => isSelfAccount(a, ids))) return { ...m, atMe: true, atAll: false };
+    if (staleAtMe(m, ids, myName)) return { ...m, atMe: false, atAll: atAllFrom({ atAll: ev.atall, at: ev.at, atList, text: m.text }) };
     return m;
   });
 }
@@ -348,7 +392,7 @@ function ownExtraIds(settings, me) {
 }
 const snapshotSelfIds = (snapshot, settings) => { const uid = snapshot && snapshot.login && snapshot.login.uid; return selfIdList([uid, ...ownExtraIds(settings, uid)]); };
 // 读某个会话的消息时都走这里（R66 审查 P1-3）：等你回复、复核、汇总、简报、提问材料按同一份「我」判定，锚才对得上。
-const convRows = (snapshot, settings, convId) => markSelf(((snapshot && snapshot.messages) || {})[convId] || [], snapshotSelfIds(snapshot, settings));
+const convRows = (snapshot, settings, convId) => markSelf(((snapshot && snapshot.messages) || {})[convId] || [], snapshotSelfIds(snapshot, settings), settings && settings.myName);
 
 function messages(raw, conv, me, { myName = '', names = null } = {}) {
   const list = messageRecords(raw) || [];
@@ -365,12 +409,13 @@ function messages(raw, conv, me, { myName = '', names = null } = {}) {
     const text = textOf(content);
     const contentType = String(first(m, ['contentType', 'content_type', 'msgType']) ?? '');
     const atList = Array.isArray(m.atAccountList) ? m.atAccountList.map(String) : [];
-    const atFlag = explicitBoolean(m.at), atSelf = first(m, ['atself', 'atSelf', 'at_self']);
-    const atMe = !mine && (explicitBoolean(atSelf) || atList.some(a => isSelfAccount(a, ids)) || (!!myName && text.includes('@' + myName)));
-    const atAll = !mine && !atMe && (explicitBoolean(first(m, ['atall', 'atAll', 'at_all'])) || atFlag && !atList.length);
+    const atSelf = first(m, ['atself', 'atSelf', 'at_self']);
+    const atMe = !mine && atMeFrom({ atSelf, atList, text, ids, myName });
+    const atAllRaw = first(m, ['atall', 'atAll', 'at_all']);
+    const atAll = !mine && !atMe && atAllFrom({ atAll: atAllRaw, at: m.at, atList, text });
     return { sourceId: `msg:${conv.id}:${key}`, conv: conv.id, convName: conv.name, group: conv.group, key, at, sender, account, mine, atMe, atAll, text, content, contentType, replyTo: replyTargetOf(content),
       displayTime: displayTime(at), timeStatus: time.status === 'known' ? 'known' : 'unknown', timeEvidence: time,
-      mentionEvidence: { at: m.at ?? null, atself: atSelf ?? null, atAccountList: atList },
+      mentionEvidence: { at: m.at ?? null, atself: atSelf ?? null, atall: atAllRaw ?? null, atAccountList: atList },
       preview: short(text, 200) || (contentType ? `［非文字消息 · ${contentType}］` : '［消息正文为空］') };
   }).sort((a, b) => (a.at || 0) - (b.at || 0) || idCmp(a.key, b.key));
 }
@@ -388,13 +433,14 @@ function mails(raw) {
 }
 
 // 私聊最后一句由别人发送；群内@缺少与回复的可靠关联，保留待核对，不能因任意本人发言自动结案。
-//   strong 该回（对方在问/托我；群里 @我）：照常提醒、计入汇总与小结；
-//   weak 可能要回（对方陈述，24 小时内）：列出、不推送；
+//   strong 该回（对方在问/托我；群里 @我 且不只是「收到/好的」）：照常提醒、计入汇总与小结；
+//   weak 可能要回（对方陈述，24 小时内；我说过稍后回、对方回了好的）：列出、不单条推送（2026-12-11 起提醒处按此执行）；
 //   settled 像是已说完（只回了「好的/收到」、只回答了我的问题、群发通知、超过 24 小时的陈述，或 AI 复核判「不用回」）：
 //     沿用 11-07 口径，照样列出、排到栏末，不推送、不计数。
 // review：公司助理 CodeAgent 的复核结论 { items: { 会话 id: { lastKey, verdict, reason } } }，只对「锚」有效
 //   （私聊是最后一条；群是最近一条 @我 或我的发言），默认从 settings.replyReview 读。
-const mentionsMe = (m, myName) => !m.mine && (m.atMe || (!!myName && String(m.text || '').includes('@' + myName)));
+// #55：只认行上的 atMe（解析与 markSelf 已按「只认点名本人」算好）；没带证据的更老缓存行，正文按姓名边界补认。
+const mentionsMe = (m, myName) => !m.mine && (!!m.atMe || (!m.mentionEvidence && namedInText(m.text, myName)));
 // 2026-11-16 定：@所有人 默认不用回，只有 10 人以下的小群才当作 @我（群人数由服务按需查一次，存在 settings.groupSizes）。
 // 群里点名 @我 的，AI 复核最多降为「可能要回」，不能判「不用回」。
 const SMALL_GROUP_MAX = 9;
@@ -446,7 +492,7 @@ function awaiting(snapshot, settings = {}, { now, review } = {}) {
   const out = [];
   const selfIds = snapshotSelfIds(snapshot, settings);
   for (const conv of snapshot.conversations || []) {
-    const list = markSelf((snapshot.messages || {})[conv.id] || [], selfIds);
+    const list = markSelf((snapshot.messages || {})[conv.id] || [], selfIds, myName);
     if (!list.length) continue;
     const last = list[list.length - 1];
     const r = items[conv.id];
@@ -459,12 +505,20 @@ function awaiting(snapshot, settings = {}, { now, review } = {}) {
       const pick = v.message ? list.find(m => !m.mine && m.at === v.message.at && m.text === v.message.text) || last : last;
       let level = aiLevel || (v.closed ? 'settled' : v.level);
       if (level === 'weak' && Number.isFinite(pick.at) && t - pick.at > RJ.WEAK_EXPIRE_MS) level = 'settled';
-      out.push({ ...pick, since: pick.at, level, judge: v.closed || v.reason, ...extra });
+      out.push({ ...pick, since: pick.at, level, judge: v.closed || v.reason, ...(v.unsure ? { unsure: true } : {}), ...extra });
       continue;
     }
     for (const hit of groupHits(conv, list, myName, settings)) {
       const named = mentionsMe(hit, myName);
-      let level = named && aiLevel === 'settled' ? 'weak' : aiLevel || 'strong';
+      // 2026-12-11 少打扰：点名 @我 的消息也看内容——去掉 @ 之后只是「收到 / 好的 / 谢谢」或表情的，是对方在应我，按已说完算
+      // （反馈「对方回了好的还提醒」）；AI 复核判该回时仍听 AI 的。有别的内容的照旧：点名就算该回，AI 最多降为可能要回。
+      // 一条消息 @ 了三个人以上又没有问句：群里布置或通知，不是单独等我，按可能要回列出、不单条提醒。
+      const jm = named ? RJ.judgeMention(judgeShape(hit)) : {};
+      const ack = !!jm.closed, many = jm.level === 'weak';
+      // AI 结论是对着「锚」那一条下的：只是收到、多人点名这两类，只有自己就是锚时才听 AI 的，不让同群另一条 @ 的结论把「收到」抬成该回。
+      const aiHere = ai && ai.lastKey === hit.key ? aiLevel : null;
+      // 只是收到、好的：没有 AI 结论时按已说完；有结论就听 AI 的（该回 / 可能要回 / 不用回），条目上的 AI 标签和档位保持一致。
+      let level = ack ? (aiHere || 'settled') : many ? (aiHere === 'strong' ? 'strong' : 'weak') : named && aiLevel === 'settled' ? 'weak' : aiLevel || 'strong';
       // 纯表情紧跟这条点名消息，且中间没有其他发言，按明确回应处理；群里普通发言仍不能结案。
       const next = list[list.indexOf(hit) + 1];
       const responded = next && next.at > hit.at && emojiReply(next, hit);
@@ -474,7 +528,7 @@ function awaiting(snapshot, settings = {}, { now, review } = {}) {
       if (quoted) level = 'settled';
       // 小群 @所有人：我之后在群里说过话就算回应过了（点名 @我 仍按原口径不自动结案）
       if (!named && !aiLevel && list.some(m => m.mine && m.at > hit.at)) level = 'settled';
-      out.push({ ...hit, since: hit.at, needsReplyReview: true, level, ...(named ? {} : { atAllSmallGroup: true }), ...extra,
+      out.push({ ...hit, since: hit.at, needsReplyReview: true, level, ...(named ? {} : { atAllSmallGroup: true }), ...((ack || many) && !aiHere ? {} : extra), ...(ack && level === 'settled' ? { judge: 'ack', ...(jm.unsure ? { unsure: true } : {}) } : many && level === 'weak' ? { judge: 'mention-many' } : {}),
         ...(responded || quoted ? { judge: quoted ? 'quoted-reply' : 'emoji-reply', aiVerdict: undefined, aiReason: undefined } : {}) });
     }
   }
@@ -666,4 +720,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: offMeetings && sec.key === 'meetings' ? [] : sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

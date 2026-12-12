@@ -8,7 +8,7 @@
 const search = require('./feature-search.js');
 
 const SCENE_HINT = {
-  '开始用 AI': '会话、群聊、账号和让 AI 更懂你的设置',
+  '开始用 AI': '会话、群聊、登录和让 AI 更懂你的设置',
   '办公助手': '消息、会议、PPT、会议室、考勤这些公司日常',
   '提醒与桌面': '答完了、该开会了，怎么提醒你',
   '社区、个人与 Beta': '看同事怎么用、看自己用了多少、试试新功能',
@@ -81,14 +81,17 @@ function mount({ document: doc, window: win, showMessage, items: given } = {}) {
 
   function paintList(list, scene) {
     const rows = search.availableResults(doc, win, all().filter(i => i.scene === scene));
-    list.innerHTML = rows.map((r, n) => `<li class="fg-item"><div class="fg-main"><div class="fg-name">${esc(r.item.name)}<span class="fg-where">${esc(r.item.where)}</span></div>`
+    list.innerHTML = rows.map((r, n) => `<li class="fg-item"><div class="fg-main"><div class="fg-name">${esc(search.displayName(doc, r.item))}<span class="fg-where">${esc(r.item.where)}</span></div>`
       + `<div class="fg-when">${esc(r.item.when)}</div></div>`
       + `${r.mode === 'enable' ? '<span class="fg-off">还没开启</span>' : ''}<button type="button" class="au-btn fg-go" data-fg-go="${n}">${r.mode === 'enable' ? '去开启' : '去试试'}</button></li>`).join('');
     list._rows = rows;
   }
 
   function open(scene) {
-    if (dialog) { dialog.close(); return; }
+    // 已开着就关（菜单再点一次 = 收起）。刚关上、close 事件还没处理完的那一瞬不算开着，直接清掉重开，
+    // 免得「关了马上再点」被当成第二次关闭而没反应。
+    if (dialog && dialog.open) { dialog.close(); return; }
+    if (dialog) { dialog.remove(); dialog = null; }
     if (!doc.getElementById('feature-guide-style')) {
       const style = doc.createElement('style'); style.id = 'feature-guide-style'; style.textContent = STYLE; doc.head.appendChild(style);
     }
@@ -129,8 +132,12 @@ function mount({ document: doc, window: win, showMessage, items: given } = {}) {
     });
     // Esc 只关功能大全，不冒泡去关背后的账号页、设置弹窗（审查 P1-5）；原生 <dialog> 照常处理 Esc。
     dialog.addEventListener('keydown', event => { if (event.key === 'Escape') event.stopPropagation(); });
+    const self = dialog;
     dialog.addEventListener('close', () => {
-      dialog.remove(); dialog = null;
+      self.remove();
+      // 关了马上重开时，旧弹窗的 close 事件会晚一拍到：只清理它自己，不动新弹窗（2026-12-12 审查 P1-3）。
+      if (dialog !== self) return;
+      dialog = null;
       // 取消关闭（Esc、×）时把焦点还给打开前的位置；点「去试试」时焦点交给跳转目标。
       if (returnFocus && returnFocus.isConnected && typeof returnFocus.focus === 'function') { try { returnFocus.focus({ preventScroll: true }); } catch (_) { /* 已不可聚焦 */ } }
       returnFocus = null;

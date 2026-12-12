@@ -24,9 +24,17 @@ function nextSlotAt(now) {
   return null;
 }
 
-/** 候选：近 3 天、超过 30 分钟、最后一条是别人说的私聊（不管规则怎么判），外加有 @我 的群。 */
+// 规则已经很有把握「不用回」的：不送给 AI（2026-12-11）；带 unsure 标记的（「好的，我知道了」这类带半句的收尾）仍然送。收尾话、群发与模板、自动回复、对方问完自己收了尾、群里我已用表情或引用回过。
+const RULE_SURE = new Set(['ack', 'notice', 'auto-reply', 'self-closed', 'greeting', 'emoji-reply', 'quoted-reply']);
+/** 候选：近 3 天、超过 30 分钟、最后一条是别人说的私聊，外加有 @我 的群；规则很有把握已说完的不送。 */
 function candidates(snapshot, { now = Date.now(), myName = '', done = new Set(), settings = null } = {}) {
   const out = [];
+  // 只看规则（不带上一轮 AI 结论）：一个会话的条目全都是有把握的「已说完」才跳过
+  const sure = new Map();
+  for (const m of D.awaiting(snapshot, { ...(settings || {}), myName: (settings && settings.myName) || myName, replyReview: null }, { now })) {
+    const ok = m.level === 'settled' && RULE_SURE.has(m.judge) && !m.unsure;
+    sure.set(m.conv, sure.has(m.conv) ? sure.get(m.conv) && ok : ok);
+  }
   const fresh = at => Number.isFinite(at) && now - at <= WINDOW_MS && now - at >= MIN_WAIT_MS;
   for (const conv of snapshot.conversations || []) {
     const list = D.convRows(snapshot, settings, conv.id);
@@ -34,8 +42,8 @@ function candidates(snapshot, { now = Date.now(), myName = '', done = new Set(),
     const last = list[list.length - 1];
     if (conv.group) {
       // 群：按 @我 那条计时（之后的闲聊不影响）；上下文取 @我 前后几句、我之后的发言和最近几句
-      const hitIdx = list.map((m, i) => (!m.mine && (m.atMe || (!!myName && m.text.includes('@' + myName))) && !done.has(m.sourceId) ? i : -1)).filter(i => i >= 0);
-      if (!hitIdx.length || !fresh(list[hitIdx[hitIdx.length - 1]].at)) continue;
+      const hitIdx = list.map((m, i) => (D.mentionsMe(m, myName) && !done.has(m.sourceId) ? i : -1)).filter(i => i >= 0);
+      if (!hitIdx.length || !fresh(list[hitIdx[hitIdx.length - 1]].at) || sure.get(conv.id) === true) continue;
       const keep = new Set();
       for (const i of hitIdx.slice(-3)) for (let k = i - 2; k <= i + 2; k += 1) if (k >= 0 && k < list.length) keep.add(k);
       list.forEach((m, i) => { if (m.mine && i > hitIdx[0]) keep.add(i); });
@@ -44,7 +52,7 @@ function candidates(snapshot, { now = Date.now(), myName = '', done = new Set(),
       out.push({ conv, last, at: list[hitIdx[hitIdx.length - 1]].at, rows: idx.map((k, j) => ({ m: list[k], gap: j > 0 && k !== idx[j - 1] + 1 })) });
       continue;
     }
-    if (last.mine || done.has(last.sourceId) || !fresh(last.at)) continue;
+    if (last.mine || done.has(last.sourceId) || !fresh(last.at) || sure.get(conv.id) === true) continue;
     out.push({ conv, last, at: last.at, rows: list.slice(-CONTEXT).map(m => ({ m, gap: false })) });
   }
   out.sort((a, b) => b.at - a.at);
@@ -52,6 +60,16 @@ function candidates(snapshot, { now = Date.now(), myName = '', done = new Set(),
   const line = ({ m, gap }) => `${gap ? '…\n' : ''}${when(m.at)} ${m.mine ? '我' : m.sender}${m.atMe ? '（@我）' : ''}: ${D.short(m.text || m.preview, 200)}`;
   return out.slice(0, MAX_CONVS).map((x, i) => ({ c: `c${i + 1}`, conv: x.conv.id, convName: x.conv.name, group: !!x.conv.group,
     lastKey: D.reviewAnchor(x.conv, D.convRows(snapshot, settings, x.conv.id), myName, settings), lines: x.rows.map(line) }));
+}
+
+/** 把候选分成两份：上一轮看过且锚没变的沿用结论（carried：会话 → 结论），其余才送（fresh）。review 为空时全部送。 */
+function splitCarried(cands, review) {
+  const prev = (review && review.items) || {}, carried = {}, fresh = [];
+  for (const x of cands) {
+    const p = prev[x.conv];
+    if (p && p.lastKey && p.lastKey === x.lastKey) carried[x.conv] = p; else fresh.push(x);
+  }
+  return { fresh, carried };
 }
 
 function prompt(cands, { now = Date.now() } = {}) {
@@ -85,4 +103,4 @@ function parse(text, cands) {
   return Object.keys(items).length ? items : null;
 }
 
-module.exports = { REVIEW_HOURS, slotOf, nextSlotAt, candidates, prompt, parse };
+module.exports = { REVIEW_HOURS, slotOf, nextSlotAt, candidates, prompt, parse, splitCarried };

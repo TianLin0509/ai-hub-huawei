@@ -1,11 +1,12 @@
 'use strict';
 // 公司助理后台不再自己冒出会话、不再空闲常驻（2026-12-10）：
-// 1) 定时触发的简报和待回复复核只走接口 / 工具循环，不通就跳过，在助理页原有位置留一句「这次没整理成」；只有本人点的才退回助理会话。
+// 1) 定时触发的简报只走接口 / 工具循环，不通就跳过，在助理页原有位置留一句「这次没整理成」；只有本人点的才退回助理会话。
+//    待回复复核（2026-12-12 起）一律只走接口，定时的和本人点的都不退回助理会话；不通就记一笔「跳过」、按规则判断。
 // 2) 简报道（简报、复核）的会话答完立即关；本人正在看这个会话就等离开后再关。
 // 3) 7 天没打开助理页时的取数降频由主干 pageIdle 负责（2026-12-11 起），本文件不重复。
 // 4) 定时器不重入；生成简报在取数前就占位，同一天不会排两份。
 // 5) 关助理开关：在途的后台取数在会话之间停下，取完也不再整理。
-// 6) 接口退回原因写进状态；复核走会话也记用量。
+// 6) 复核没走成的原因写进状态（replyReviewSkip）；复核走会话（没注入运行时的老调用方）也记用量。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -36,7 +37,8 @@ function make(t, deps = {}) {
   a.remind = () => [];
   const calls = { refresh: 0 };
   a.refresh = async () => { calls.refresh += 1; const s = snap(now); a.write('raw-' + D.dayKey(now) + '.json', s); return s; };
-  // 本文件前半测「开着时」的后台行为：两项开关默认打开；switches:false 的用例测默认关。
+  // 本文件前半测「开着时」的后台行为：简报开关默认打开；switches:false 的用例测默认关。
+  // 定时复核跟随「AI 复核等你回复」（aiReview，默认开）；replyReview 这个旧键留着只为兼容，不再决定行为（2026-12-12）。
   if (deps.switches !== false) a.setSettings({ dailyBrief: true, replyReview: true });
   return { a, calls, setNow: v => { now = v; }, root };
 }
@@ -107,7 +109,7 @@ test('定时简报：没接运行时或设置里选了卡片 → 也不排会话
   assert.match(a.brief(DAY).note, /这次没整理成/);
 });
 
-test('定时复核：接口不通 → 不排会话、记原因并提示点「立即复核」；本人点「立即复核」才退回会话', async t => {
+test('复核只走接口：接口不通 → 不排会话，记一笔「跳过」并写明原因、继续按规则判断；本人点「立即复核」也不退回会话', async t => {
   const at = Date.parse('2026-12-10T19:03:00+08:00');
   const { a } = make(t, { startAt: at, runtime: reviewRuntime(), featureRuntime: featureRuntime({ fail: false }) });
   a.notePageOpen();
@@ -116,11 +118,12 @@ test('定时复核：接口不通 → 不排会话、记原因并提示点「立
   await settle();
   assert.equal(reviewJobs(a).length, 0, '后台不起会话');
   const st = a.state();
-  assert.match(st.replyReviewError, /立即复核/);
-  assert.match(st.replyReviewFallback?.text || '', /模型服务繁忙/, '退回原因落盘');
+  assert.equal(st.replyReviewError, '', '可选增强没调通不算出错');
+  assert.match(st.replyReviewSkip?.reason || '', /模型服务繁忙/, '没走成的原因落盘');
   a.startReplyReview('manual');
   await settle();
-  assert.equal(reviewJobs(a).length, 1, '本人点的：退回会话');
+  assert.equal(reviewJobs(a).length, 0, '本人点的也只走接口');
+  assert.equal(a.state().replyReviewSkip?.slot, 'manual');
 });
 
 test('定时器不重入：取数慢时下一分钟的定时不会再排一份简报', async t => {
@@ -203,13 +206,12 @@ test('助理页打开记录：status 带 page:true 才记，侧栏、头像等�
   assert.match(src, /async function load\(\) \{ data = await call\('status', \{ page: !!page && !page\.hidden/);
 });
 
-// ---- 每日 AI 简报、定时复核各自开关，默认关（2026-12-10 方向调整） ----
-test('默认关：新装两项都是关；到点只排规则清单（不调模型、不发通知），19 点不复核；状态里不显示下次简报和复核时间', async t => {
+// ---- 每日 AI 简报默认关（2026-12-10 方向调整）；定时复核并进「AI 复核等你回复」一个开关，默认开（2026-12-12） ----
+test('默认：新装「每日 AI 简报」关、「AI 复核等你回复」开；到点只排规则清单（不调模型、不发通知），19 点照常复核（只走接口）；关掉 AI 复核后不再定时复核，状态里不显示下次复核时间', async t => {
   const rt = featureRuntime({ fail: false });
   const { a, setNow } = make(t, { switches: false, featureRuntime: rt, runtime: reviewRuntime({ fail: false }) });
   a.migrateSwitches();
-  assert.equal(a.settings().dailyBrief, false); assert.equal(a.settings().replyReview, false);
-  const published = []; a.bus.on?.('notice', n => published.push(n));
+  assert.equal(a.settings().dailyBrief, false); assert.equal(a.settings().aiReview, true);
   a.notePageOpen();
   await a.tick(); await settle();
   const b = a.brief(DAY);
@@ -217,17 +219,24 @@ test('默认关：新装两项都是关；到点只排规则清单（不调模�
   assert.equal(rt.seen.runs, 0, '不调模型');
   assert.equal(a.bus.items?.length || 0, 0, '不发「今日简报」');
   setNow(Date.parse('2026-12-10T19:03:00+08:00'));
-  let reviewed = 0; a.maybeReviewReplies = () => { reviewed += 1; return false; };
-  await a.tick();
-  assert.equal(reviewed, 0, '定时复核没开不跑');
-  const st = a.status();
-  assert.equal(st.nextBriefAt, null); assert.equal(st.replyReview.enabled, false); assert.equal(st.replyReview.next, null);
+  let started = 0; const start = a.startReplyReview.bind(a); a.startReplyReview = slot => { started += 1; return start(slot); };
+  await a.tick(); await settle();
+  assert.equal(started, 1, '默认开：19 点复核');
+  assert.equal(reviewJobs(a).length, 0, '只走接口，不排会话');
+  let st = a.status();
+  assert.equal(st.nextBriefAt, null); assert.equal(st.replyReview.enabled, true); assert.ok(st.replyReview.next);
+  a.setSettings({ aiReview: false });
+  a.saveState({ replyReviewSlot: '' }); // 当作这个时段还没跑过
+  await a.tick(); await settle();
+  assert.equal(started, 1, '关掉后不再定时复核');
+  st = a.status();
+  assert.equal(st.replyReview.enabled, false); assert.equal(st.replyReview.next, null);
 });
 
-test('打开开关：到点请 AI 整理简报、19 点复核', async t => {
+test('打开「每日 AI 简报」：到点请 AI 整理简报；19 点的复核跟随「AI 复核等你回复」（默认开），不看旧的 replyReview 键', async t => {
   const rt = featureRuntime({ fail: false });
   const { a, setNow } = make(t, { switches: false, featureRuntime: rt });
-  a.setSettings({ dailyBrief: true, replyReview: true });
+  a.setSettings({ dailyBrief: true });
   a.notePageOpen();
   await a.tick(); await settle();
   assert.equal(rt.seen.runs, 1);
@@ -279,12 +288,14 @@ test('升级迁移：近 7 天标过处理 / 亲手生成 / 点过立即复核�
   assert.equal(a.settings().dailyBrief, false, '用户关过的不改'); assert.equal(a.settings().replyReview, true);
 });
 
-test('助理页设置「简报与提醒」里有两个开关并随保存提交；复核行在开关关着时说明可去设置打开', () => {
+test('助理页设置里「每日 AI 简报」一个勾选、「AI 复核等你回复」一个下拉，都随保存提交；旧的「定时复核等你回复」勾选已并进后者；复核行在开关关着时说明定时已关', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
   assert.match(src, /data-f="dailyBrief"\$\{s\.dailyBrief \? ' checked' : ''\}>每日 AI 简报/);
-  assert.match(src, /data-f="replyReview"\$\{s\.replyReview \? ' checked' : ''\}>定时复核等你回复/);
-  assert.match(src, /dailyBrief: panel\.querySelector\('\[data-f="dailyBrief"\]'\)\.checked, replyReview: panel\.querySelector\('\[data-f="replyReview"\]'\)\.checked/);
-  assert.match(src, /r\.enabled === false \? '定时 AI 复核没开（助理设置里可打开）'/);
+  assert.doesNotMatch(src, /data-f="replyReview"/, '只留一个复核开关');
+  assert.match(src, /AI 复核等你回复<select data-f="aiReview">/);
+  assert.match(src, /aiReview: v\('aiReview'\) !== 'off'/);
+  assert.match(src, /dailyBrief: panel\.querySelector\('\[data-f="dailyBrief"\]'\)\.checked,/);
+  assert.match(src, /定时 AI 复核已关闭/);
   assert.match(src, /await generateBrief\(true\);/);
 });
 

@@ -100,7 +100,9 @@ async function main() {
   const rrPrompt = RR.prompt(cands, { now: Date.now() });
   await record('replyReview', async () => {
     let got = null, enq = false;
-    const fake = { deps: { runtime }, closed: false, replyReviewInterface: null, changed() {}, enqueue: () => { enq = true; }, finishReplyReview: (job, text, err) => { got = { text, err }; } };
+    const fake = { deps: { runtime }, closed: false, replyReviewInterface: null, changed() {}, enqueue: () => { enq = true; }, finishReplyReview: (job, text, err) => { got = { text, err }; },
+      // 2026-12-12：复核只走接口，走不了就记「跳过」而不是排进助理会话
+      quietReviewRuntime: CompanyAssistant.prototype.quietReviewRuntime, skipReplyReview: (job, reason) => { got = { text: '', err: '跳过：' + (reason || '没有可用的模型接口') }; } };
     await CompanyAssistant.prototype.reviewViaInterface.call(fake, { type: 'reply-review', prompt: rrPrompt });
     const items = got && !got.err ? RR.parse(got.text, cands) : null;
     return { ok: !!items, detail: `chars=${rrPrompt.length}${enq ? ' fell-back-to-lane' : ''}${got?.err ? ' err=' + got.err.slice(0, 40) : ''}` };

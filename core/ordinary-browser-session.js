@@ -12,7 +12,7 @@ function readToken(options){
   try{record=JSON.parse(fs.readFileSync(options.tokenFile,'utf8'));}catch{throw Error('Extension pairing required');}
   if(record.version!==1||record.identity!==options.identity||typeof record.root!=='string'||typeof record.protectedToken!=='string'||
     path.resolve(record.root).toLowerCase()!==path.resolve(options.browserRoot).toLowerCase())throw Error('Extension pairing required');
-  const result=spawnSync('python',[path.join(__dirname,'ordinary-browser-token.py'),'unprotect'],
+  const result=spawnSync('python',[require('./acp-profiles').dshRuntimeFile('ordinary-browser-token.py',__dirname),'unprotect'],
     {input:record.protectedToken,encoding:'utf8',windowsHide:true,timeout:10000});
   if(result.error||result.status!==0||result.stdout.trim().length<16)throw Error('Extension pairing required');
   return result.stdout.trim();

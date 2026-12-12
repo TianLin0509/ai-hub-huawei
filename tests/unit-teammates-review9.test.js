@@ -47,15 +47,15 @@ async function pair(t, bOpts = {}) {
 test('阻断 2：保存分身时落盘失败——回报「保存失败」，内存保持旧配置，不出现内存已改而磁盘是旧值', async t => {
   const { B } = await pair(t);
   const av = B.svc._state().avatars[0];
-  assert.equal(av.access, 'readonly');
+  assert.equal(av.access, 'full', '默认全开（2026-12-11 起）');
   const stateFile = path.join(B.root, 'teammates', 'state.json');
   fs.rmSync(stateFile, { force: true });
   fs.mkdirSync(stateFile); // 状态文件位置被目录占住：写不进去
-  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'full' }), /保存失败/);
-  assert.equal(B.svc._state().avatars[0].access, 'readonly', '内存仍是旧配置');
+  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'readonly' }), /保存失败/);
+  assert.equal(B.svc._state().avatars[0].access, 'full', '内存仍是旧配置');
   fs.rmSync(stateFile, { recursive: true, force: true });
-  B.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'full' });
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).avatars[0].access, 'full', '落盘后才生效');
+  B.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'readonly' });
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).avatars[0].access, 'readonly', '落盘后才生效');
 });
 
 test('阻断 3：同档换目录——指纹变了，停掉旧目录的来访会话，下次来问不复用、按新目录新起', async t => {

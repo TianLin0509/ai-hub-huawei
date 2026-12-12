@@ -186,11 +186,11 @@ test('C 已提交到全开会话的旧记录：分身降为只读后重启续答
 test('F 编辑分身先校验后生效：保存失败（目录无效）不改变已生效的权限与目录', async t => {
   const B = await makeNode(t, '乙');
   const av = { ...B.svc._state().avatars[0] };
-  assert.equal(av.access, 'readonly');
-  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, access: 'full', cwd: path.join(os.tmpdir(), 'definitely-missing-dir-xyz') }), /不存在或不可用/);
-  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, access: 'full', cwd: os.homedir() }), /主目录/);
+  assert.equal(av.access, 'full', '默认全开（2026-12-11 起）');
+  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, access: 'readonly', cwd: path.join(os.tmpdir(), 'definitely-missing-dir-xyz') }), /不存在或不可用/);
+  assert.throws(() => B.svc.handlers['avatar-save']({ id: av.id, name: av.name, access: 'readonly', cwd: os.homedir() }), /主目录/);
   const now = B.svc._state().avatars[0];
-  assert.equal(now.access, 'readonly', '权限没变');
+  assert.equal(now.access, 'full', '权限没变');
   assert.equal(now.cwd, av.cwd, '目录没变');
   assert.equal(now.name, av.name);
 });

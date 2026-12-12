@@ -126,7 +126,8 @@ test('digest does not consume the service quota, and reentrant checks emit at mo
 });
 
 test('digest=0 restores old awaiting notices; enabling digest changes no other reminder rules', t => {
-  const f = fixture(t), old = snapshot({ messages: { p: [message('old', { at: NOW - 5 * 3600000 })] } });
+  // 2026-12-11：单条「等你回复」只提醒对方在问、在托我的（陈述句只进汇总），这里用一句问话。
+  const f = fixture(t), old = snapshot({ messages: { p: [message('old', { at: NOW - 5 * 3600000, text: '这份正文能帮我看一下吗' })] } });
   f.put(old); f.a.setSettings({ digestHours: 0 });
   assert.equal(f.a.remind()[0].kind, 'awaiting-reply');
   const evening = Date.parse('2026-11-02T18:00:00+08:00');

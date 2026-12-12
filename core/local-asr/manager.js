@@ -43,7 +43,8 @@ class LocalAsr extends EventEmitter {
     if (this.proc || this.stopped) return;
     const recent = this.crashes.filter(t => Date.now() - t < 5 * 60 * 1000);
     if (recent.length >= 3) { this.setState('failed'); return; }
-    const worker = path.join(__dirname, 'worker.py');
+    // python 读不了 app.asar 里的文件：打包后用 app.asar.unpacked 里那份（package.json asarUnpack，12-12 全仓排查）。
+    const worker = require('../acp-profiles').dshRuntimeFile('worker.py', __dirname);
     const proc = this.spawnImpl(this.paths.python, ['-u', worker], {
       windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', HUB_LOCAL_ASR_MODEL: this.paths.model,

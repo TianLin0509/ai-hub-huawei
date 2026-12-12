@@ -54,6 +54,38 @@ function skillEntries(root, { entries, text, warning }) {
   return out;
 }
 
+// CodeAgent 插件里的技能目录（#531）。口径与插件自带 MCP 一致（codeagent-member-mcp.js pluginMcpServers）：
+// 只认 settings.json enabledPlugins 明确启用、plugins/installed_plugins.json 记了安装目录的插件；没启用的 CodeAgent 不加载。
+// 目录取 <安装目录>/skills，加插件清单 skills 字段指向、且在安装目录之内的目录；调用名带插件前缀（插件名:技能名），与 Claude Code 一致。
+function codeagentPluginSkillDirs(configDir, fsModule = fs, warn = () => {}) {
+  const readJson = file => {
+    try { return JSON.parse(fsModule.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+    catch (error) { if (error.code !== 'ENOENT') warn(`${file}：读不出来，插件技能没有列出`); return null; }
+  };
+  const settings = readJson(path.join(configDir, 'settings.json'));
+  const raw = settings && settings.enabledPlugins;
+  const enabled = Array.isArray(raw) ? raw.filter(id => typeof id === 'string')
+    : raw && typeof raw === 'object' ? Object.keys(raw).filter(id => raw[id] === true) : [];
+  if (!enabled.length) return [];
+  const installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'));
+  const plugins = installed && installed.plugins && typeof installed.plugins === 'object' ? installed.plugins : {};
+  const out = [];
+  for (const id of enabled) {
+    const rows = (Array.isArray(plugins[id]) ? plugins[id] : [plugins[id]]).filter(row => row && typeof row === 'object' && typeof row.installPath === 'string');
+    const root = (rows.find(row => row.scope === 'user') || rows[0])?.installPath;
+    if (!root || !fsModule.existsSync(root)) continue;
+    const at = id.lastIndexOf('@');
+    const plugin = at > 0 ? id.slice(0, at) : id;
+    const manifestFile = CODEAGENT_PLUGIN_FOLDERS.map(folder => path.join(root, folder, 'plugin.json')).find(file => fsModule.existsSync(file));
+    const manifest = (manifestFile && readJson(manifestFile)) || {};
+    const listed = Array.isArray(manifest.skills) ? manifest.skills : typeof manifest.skills === 'string' ? [manifest.skills] : [];
+    const dirs = [...new Set(['skills', ...listed.filter(p => typeof p === 'string')].map(p => path.resolve(root, p)))]
+      .filter(dir => { const rel = path.relative(root, dir); return !rel.startsWith('..') && !path.isAbsolute(rel); });
+    out.push({ plugin, dirs });
+  }
+  return out;
+}
+
 // A session-scoped inventory: do not scan other accounts, projects or CLI homes.
 function scanCodeAgentSkills(configDir, { fsModule = fs } = {}) {
   if (!configDir) throw new Error('未找到这个会话的 CodeAgent 配置目录');
@@ -68,11 +100,12 @@ function scanCodeAgentSkills(configDir, { fsModule = fs } = {}) {
       return fsModule.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
     } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
-  const scan = dir => {
+  const scan = (dir, plugin = '') => {
     for (const item of skillEntries(dir, { entries, text, warning: message => warnings.push(message) })) {
-      if (!/^[\p{L}\p{N}_.:-]+$/u.test(item.name)) { warnings.push(`${item.file}：技能名称不能用于斜杠命令`); continue; }
-      skills.push({ name: item.name, description: item.description, ...(item.argumentHint ? { 'argument-hint': item.argumentHint } : {}),
-        directory: item.dir, installedAt: fsModule.statSync(item.dir).mtimeMs });
+      const name = plugin ? `${plugin}:${item.name}` : item.name;
+      if (!/^[\p{L}\p{N}_.:-]+$/u.test(name)) { warnings.push(`${item.file}：技能名称不能用于斜杠命令`); continue; }
+      skills.push({ name, description: item.description, ...(item.argumentHint ? { 'argument-hint': item.argumentHint } : {}),
+        directory: item.dir, installedAt: fsModule.statSync(item.dir).mtimeMs, ...(plugin ? { plugin } : {}) });
     }
   };
   scan(root);
@@ -80,6 +113,9 @@ function scanCodeAgentSkills(configDir, { fsModule = fs } = {}) {
     const dir = path.join(root, entry.name);
     if ((entry.isDirectory() || entry.isSymbolicLink()) && !fsModule.existsSync(path.join(dir, 'SKILL.md'))) scan(dir);
   }
+  // #531：已启用插件里的技能也进「/」菜单。插件读不到时只记一条提示，不让整份技能清单失败。
+  try { for (const { plugin, dirs } of codeagentPluginSkillDirs(configDir, fsModule, message => warnings.push(message))) for (const dir of dirs) scan(dir, plugin); }
+  catch (error) { warnings.push(`CodeAgent 插件技能没能读取：${error.message}`); }
   return { skills: skills.sort((a, b) => a.name.localeCompare(b.name)), warnings };
 }
 

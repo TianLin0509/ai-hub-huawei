@@ -6,4 +6,9 @@ require('./shortcut-help').mount({ document, escapeHtml });
 try { window.__hubFeatureGuide = require('./feature-guide').mount({ document, window, showMessage: message => (typeof showToast === 'function' ? showToast(message) : undefined) }); } catch (error) { console.warn('[feature-guide] 初始化失败：', error.message); }
 // 底栏会话胶囊点「等你 / 未读」复用这里的跳转（window.__hubAttentionJump）。
 window.__hubAttentionJump = require('./attention-jump').mount({ document, getSessions: () => sessions, getActiveSessionId: () => activeSessionId, selectSession,
-  getLeadMap: () => require('./attention-jump').leadMapFrom(window.__teamUi, sessions, typeof meetings === 'undefined' ? {} : meetings) });
+  getLeadMap: () => require('./attention-jump').leadMapFrom(window.__teamUi, sessions, typeof meetings === 'undefined' ? {} : meetings),
+  // 「未读」跳转与底栏数字同一套名单（#112）：群聊走打开群聊，没有可跳的给一句提示。
+  getMeetings: () => (typeof meetings === 'undefined' ? {} : meetings),
+  getActiveMeetingId: () => (typeof activeMeetingId === 'undefined' ? null : activeMeetingId),
+  selectMeeting: id => { if (typeof selectMeeting === 'function') void selectMeeting(id); },
+  notify: message => (typeof showToast === 'function' ? showToast(message, 'info') : undefined) });

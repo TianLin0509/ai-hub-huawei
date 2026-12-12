@@ -121,12 +121,13 @@ test('AI 复核：no → 排到最后并标「AI：不用回」；reply/maybe �
   assert.ok(!D.awaiting(s, { replyReview: review }, { now: NOW }).find(m => m.conv === 'ask').aiReason, '对方又说话 → 退回规则');
 });
 
-test('提醒、定时汇总、下班小结：像是已说完 / AI 判不用回的不推送不计数；可能要回照常（公司版口径）', () => {
+// 2026-12-11 少打扰：原口径「可能要回照常提醒」改为只列不弹；小结分开计数，定时汇总照常列。
+test('提醒、定时汇总、下班小结：像是已说完 / AI 判不用回的不推送不计数；可能要回不单条提醒、汇总照常列', () => {
   const s = snap([['ask', false, [['甲', '材料能帮我看一下吗', 300]]], ['info', false, [['丙', '下午会挪到 4 点了', 300]]], ['ack', false, [['我', '发你了', 400], ['乙', '好的', 300]]]]);
   const settings = { waitHours: 4, workdays: [0, 1, 2, 3, 4, 5, 6], summaryTime: '09:00' };
   const notices = R.dueNotices({ snapshot: s, settings, now: NOW });
-  assert.deepEqual(notices.filter(n => n.kind === 'awaiting-reply').map(n => n.id).sort(), ['await:ask:k0', 'await:info:k0']);
-  assert.match(notices.find(n => n.kind === 'day-summary').text, /还有 2 条/);
+  assert.deepEqual(notices.filter(n => n.kind === 'awaiting-reply').map(n => n.id).sort(), ['await:ask:k0']);
+  assert.match(notices.find(n => n.kind === 'day-summary').text, /还有 1 条私聊待回或@你待核对，另有 1 条可能要回/);
   assert.deepEqual(G.digestItems(s, { settings, now: NOW }).filter(i => i.kind === 'private').map(i => i.source).sort(), ['msg:ask:k0', 'msg:info:k0']);
 });
 

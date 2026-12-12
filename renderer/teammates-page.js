@@ -65,11 +65,14 @@ const visChip = v => `<span class="tmx-chip${v === 'full' ? ' r' : ''}" title="$
 const waiting = t => PENDING.has(t.state) && !(t.dir === 'out' && t.type === 'tell' && t.state !== 'queued');
 const FOLDER_ROWS = 8; // 每个队友目录默认显示最近几个对话，多的点「更多」
 const LS_KEY = 'hub.teammates.v3';
-// 新建分身 3 个一键场景模板（均为只读档，开箱即用）
+// 新建分身的默认来访权限与作答过程可见度（与 core/teammates/service.js 的 DEFAULT_VISITOR_ACCESS、DEFAULT_VISITOR_VISIBILITY 一致）：全开、完整后台。
+const DEFAULT_ACCESS = 'full';
+const DEFAULT_VISIBILITY = 'full';
+// 新建分身 3 个一键场景模板（均为全开档、完整后台，开箱即用；只读仍可在下拉框里选）
 const AVATAR_PRESETS = [
-  { id: 'code', icon: '💻', name: '代码仓答疑', desc: '只读查阅本项目代码结构、接口定义与实现细节，解答同事查代码的问题', access: 'readonly', visibility: 'process' },
-  { id: 'docs', icon: '📚', name: '项目文档助手', desc: '只读查阅方案文档、设计规范与排障手册，直接给出结论和出处', access: 'readonly', visibility: 'progress' },
-  { id: 'sync', icon: '📋', name: '日常协同同步', desc: '回答本周进展、接口变更口径与排期要点，方便队友快速对齐', access: 'readonly', visibility: 'result' },
+  { id: 'code', icon: '💻', name: '代码仓答疑', desc: '查阅本项目代码结构、接口定义与实现细节，解答同事查代码的问题', access: DEFAULT_ACCESS, visibility: DEFAULT_VISIBILITY },
+  { id: 'docs', icon: '📚', name: '项目文档助手', desc: '查阅方案文档、设计规范与排障手册，直接给出结论和出处', access: DEFAULT_ACCESS, visibility: DEFAULT_VISIBILITY },
+  { id: 'sync', icon: '📋', name: '日常协同同步', desc: '回答本周进展、接口变更口径与排期要点，方便队友快速对齐', access: DEFAULT_ACCESS, visibility: DEFAULT_VISIBILITY },
 ];
 
 function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, selectSession = async () => {}, showMessage = () => {} }) {
@@ -522,7 +525,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         <div class="tmx-mact"><button type="button" class="tmx-btn" data-act="close">取消</button><button type="button" class="tmx-btn p" data-act="join-go" ${modal.busy ? 'disabled' : ''}>${modal.busy ? '正在连接对方…' : '加入'}</button></div>`;
     } else if (modal.kind === 'avatar') {
       const a = modal.avatar || {};
-      const isFull = (a.access || 'readonly') === 'full';
+      const isFull = (a.access || DEFAULT_ACCESS) === 'full';
       const kindVal = isFull ? (a.kind || 'codeagent') : 'codeagent';
       const aclRestricted = Array.isArray(a.allowedMates);
       const aclSet = new Set(aclRestricted ? a.allowedMates : []);
@@ -538,20 +541,20 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         <div class="tmx-grid2">
           <label class="tmx-field col"><span>AI 种类</span><select data-slot="av-kind" ${isFull ? '' : 'disabled'}>${[['codeagent', 'CodeAgent'], ['claude', 'Claude Code'], ['codex', 'Codex']].map(([v, l]) => `<option value="${v}" ${kindVal === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="tmx-field col"><span>模型${isFull ? '（留空用该 AI 的默认模型）' : '（只读档固定用默认模型）'}</span><input type="text" data-slot="av-model" value="${esc(isFull ? (a.opts?.model || '') : '')}" placeholder="${isFull ? '默认' : '只读档使用默认模型'}" ${isFull ? '' : 'disabled'}></label>
-          <label class="tmx-field col"><span>来访权限</span><select data-slot="av-access">${[['readonly', '只读（只能读分身目录内的文件，仅 CodeAgent）'], ['full', '全开（能读写文件、执行命令）']].map(([v, l]) => `<option value="${v}" ${(a.access || 'readonly') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+          <label class="tmx-field col"><span>来访权限</span><select data-slot="av-access">${[['readonly', '只读（只能读分身目录内的文件，仅 CodeAgent）'], ['full', '全开（能读写文件、执行命令）']].map(([v, l]) => `<option value="${v}" ${(a.access || DEFAULT_ACCESS) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="tmx-field col"><span>队友能看到的作答过程</span><select data-slot="av-vis">${VIS.map(([v, l]) => `<option value="${v}" ${(a.visibility || 'process') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="tmx-field col"><span>接待方式</span><select data-slot="av-recv"><option value="auto" ${a.reception !== 'paused' ? 'selected' : ''}>自动接待</option><option value="paused" ${a.reception === 'paused' ? 'selected' : ''}>暂停接待</option></select></label>
         </div>
         ${aclBox}
         <p class="tmx-note">作答过程 · ${esc(VIS_LABEL[a.visibility || 'process'])}：${esc(VIS_NOTE[a.visibility || 'process'])}。</p>
-        <p class="tmx-note">${a.id ? `当前配置：${esc(configLine(a))}。` : '新建时默认只读档 CodeAgent。'}${isFull ? '<button type="button" class="tmx-link" data-act="av-default">改用主页默认配置</button>' : ''}</p>
+        <p class="tmx-note">${a.id ? `当前配置：${esc(configLine(a))}。` : '新建时默认全开档（AI 种类与模型取主页默认）；只读档可在「来访权限」里选。'}${isFull ? '<button type="button" class="tmx-link" data-act="av-default">改用主页默认配置</button>' : ''}</p>
         ${isFull ? `<p class="tmx-warn">${esc(FULL_WARN)}。</p>` : '<p class="tmx-note">只读：来访会话只能读这个分身工作目录里的文件，不能写文件、不能执行命令，读不到身份密钥、Hub 数据和其他会话记录；只支持 CodeAgent。注意：CodeAgent 启动时会自动读入所用账号自己的说明与记忆文件，这部分守卫拦不到。工作目录不能是盘符根、用户主目录，也不能放在或包含 Hub 数据、~/.ssh 等受保护目录。</p>'}
         ${modal.error ? `<p class="tmx-err">${esc(modal.error)}</p>` : ''}
         <div class="tmx-mact"><button type="button" class="tmx-btn" data-act="close">取消</button><button type="button" class="tmx-btn p" data-act="av-save" ${modal.busy ? 'disabled' : ''}>${modal.busy ? '保存中…' : '保存'}</button></div>`;
     } else if (modal.kind === 'self-test') {
       const av = (data?.me?.avatars || []).find(x => x.id === modal.id) || {};
       body = `<h3>试问分身「${esc(av.name || modal.name || '分身')}」${av.access === 'full' ? '<span class="tmx-chip r">全开</span>' : '<span class="tmx-chip g">只读</span>'}</h3>
-        <p class="tmx-note">用这个分身的真实配置在本机试跑一轮，验证目录和只读守卫是否顺畅；不发给队友，也不计入往来和每日次数。</p>
+        <p class="tmx-note">用这个分身的真实配置在本机试跑一轮，验证目录、配置${av.access === 'full' ? '' : '和只读守卫'}是否顺畅；不发给队友，也不计入往来和每日次数。</p>
         <textarea data-slot="st-text" rows="3" placeholder="例如：请简要介绍一下这个目录里的主要模块和入口文件">${esc(modal.text || '')}</textarea>
         ${modal.busy ? '<div class="tmx-wait tmx-st-wait"><span class="tmx-spin"></span><span>正在本机试答（通常 15–45 秒）…</span></div>' : ''}
         ${modal.error ? `<p class="tmx-err">${esc(modal.error)}</p>` : ''}
@@ -851,14 +854,14 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         return refresh({ force: true });
       }
       if (a === 'ack') return act(() => call('mark-read', { mateId: id }));
-      if (a === 'av-new') { const d = data?.me?.defaultLaunch || { kind: 'codeagent', opts: {} }; modal = { kind: 'avatar', avatar: { kind: d.kind, opts: { ...(d.opts || {}) }, access: 'readonly', allowedMates: null } }; return renderModal({ capture: false }); }
+      if (a === 'av-new') { const d = data?.me?.defaultLaunch || { kind: 'codeagent', opts: {} }; modal = { kind: 'avatar', avatar: { kind: d.kind, opts: { ...(d.opts || {}) }, access: DEFAULT_ACCESS, visibility: DEFAULT_VISIBILITY, allowedMates: null } }; return renderModal({ capture: false }); }
       if (a === 'av-edit') { modal = { kind: 'avatar', avatar: (data.me.avatars || []).find(x => x.id === id) || {} }; return renderModal({ capture: false }); }
       if (a === 'av-preset' && modal && modal.kind === 'avatar') {
         captureDraft();
         const p = AVATAR_PRESETS.find(x => x.id === id);
         if (p) {
           modal.preset = p.id;
-          modal.avatar = { ...(modal.avatar || {}), name: p.name, desc: p.desc, access: p.access, visibility: p.visibility, kind: 'codeagent' };
+          modal.avatar = { ...(modal.avatar || {}), name: p.name, desc: p.desc, access: p.access, visibility: p.visibility, kind: p.access === 'full' ? ((modal.avatar && modal.avatar.kind) || 'codeagent') : 'codeagent' };
           renderModal({ capture: false });
         }
         return undefined;
@@ -938,7 +941,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       }
       if (a === 'av-save') {
         const val = slot => root.querySelector(`[data-slot="${slot}"]`)?.value || '';
-        const access = val('av-access') || 'readonly';
+        const access = val('av-access') || DEFAULT_ACCESS;
         const isFull = access === 'full';
         const aclMode = val('av-acl-mode') || 'all';
         const allowedMates = aclMode === 'subset' ? [...root.querySelectorAll('[data-slot="av-acl-mate"]')].filter(el => el.checked).map(el => el.value) : null;

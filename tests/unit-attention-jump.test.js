@@ -107,3 +107,56 @@ test('连续跳转按当前位置循环：6 个都在等输入时依次走遍，
   assert.deepEqual(seen, ['w1', 'w2', 'w3', 'w4', 'w5', 'w6']);
   assert.equal(nextTarget(full.filter(r => r.session.id !== 'w6'), 'w6', full).id, 'w1');
 });
+
+// #112：底栏「未读」的数字来自 buildHomeLanes（含群聊、带 purpose 的会话、组队成员），点击跳转必须用同一套名单。
+const { pickUnreadTarget } = require('../renderer/attention-jump');
+test('#112 未读跳转与底栏数字同一套名单：群聊、带 purpose 的会话、组队成员都能跳到', () => {
+  const sessions = new Map([
+    ['p', { id: 'p', kind: 'codeagent', purpose: 'assistant', unreadCount: 2, status: 'idle', lastMessageTime: 100 }],
+    ['m1', { id: 'm1', kind: 'codeagent', unreadCount: 0, status: 'idle', lastMessageTime: 50 }],
+  ]);
+  const meetings = { g1: { id: 'g1', title: '群聊A', unreadCount: 1, members: [], lastMessageTime: 200 } };
+  const first = pickUnreadTarget({ sessions, meetings, activeId: null });
+  assert.ok(first.target, JSON.stringify(first));
+  assert.equal(first.total, 2);
+  const seen = new Set([first.target.id]);
+  const second = pickUnreadTarget({ sessions, meetings, activeId: first.target.id });
+  seen.add(second.target.id);
+  assert.deepEqual([...seen].sort(), ['g1', 'p']);
+  const g = [first.target, second.target].find(t => t.id === 'g1');
+  assert.equal(g.type, 'meeting');
+});
+
+test('#112 唯一的未读就是当前打开的：不跳，但给出原因', () => {
+  const sessions = new Map([['a', { id: 'a', title: '会话甲', kind: 'codeagent', unreadCount: 1, status: 'idle', lastMessageTime: 10 }]]);
+  const r = pickUnreadTarget({ sessions, meetings: {}, activeId: 'a' });
+  assert.equal(r.target, null);
+  assert.match(r.reason, /会话甲/);
+  const none = pickUnreadTarget({ sessions: new Map(), meetings: {}, activeId: null });
+  assert.equal(none.target, null);
+  assert.match(none.reason, /没有/);
+});
+
+test('#112 mount.jumpTo(unread)：群聊走打开群聊，无可跳时提示原因', () => {
+  const { mount } = require('../renderer/attention-jump');
+  const listeners = {};
+  const bar = { append() {} };
+  const doc = {
+    querySelector: sel => (sel === '.session-detail-bar' ? bar : null),
+    createElement: () => ({ addEventListener() {}, hidden: true, textContent: '', title: '' }),
+    addEventListener: (t, f) => { listeners[t] = f; },
+    hidden: false, visibilityState: 'visible',
+  };
+  const opened = [], notes = [];
+  const sessions = new Map();
+  const meetings = { g1: { id: 'g1', title: '群聊A', unreadCount: 1, members: [], lastMessageTime: 200 } };
+  const api = mount({ document: doc, getSessions: () => sessions, getMeetings: () => meetings, getActiveSessionId: () => null,
+    selectSession: id => opened.push(['s', id]), selectMeeting: id => opened.push(['m', id]), notify: m => notes.push(m),
+    timers: { setTimer: () => 0, clearTimer() {} } });
+  assert.equal(api.jumpTo('unread'), true);
+  assert.deepEqual(opened, [['m', 'g1']]);
+  meetings.g1.unreadCount = 0;
+  assert.equal(api.jumpTo('unread'), false);
+  assert.equal(notes.length, 1);
+  api.dispose();
+});

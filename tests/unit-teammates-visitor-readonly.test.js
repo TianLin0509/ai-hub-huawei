@@ -14,13 +14,15 @@ const win = process.platform === 'win32';
 const tmp = (t, p) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), p)); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 
 // 按 Claude Code 的方式执行 hook：命令交给外壳，载荷走 stdin，退出码 2 = 拒绝。两种外壳都试。
+// 裸 bash 在 Windows PowerShell 下可能命中 WindowsApps/WSL 的 bash.exe，用 core/git-bash 解析完整 Git Bash 路径（与 visitor-guard.js 一致）。
+const gitBashExe = () => (win ? require('../core/git-bash').findGitBash() : 'bash');
 function runHook(command, payload, shell) {
   const args = shell === 'bash' ? ['-c', command] : ['-NoProfile', '-NonInteractive', '-Command', command];
-  const exe = shell === 'bash' ? 'bash' : 'powershell';
+  const exe = shell === 'bash' ? (gitBashExe() || 'bash') : 'powershell';
   const r = spawnSync(exe, args, { input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true, timeout: 30000 });
   return { code: r.status, err: String(r.stderr || '') };
 }
-function hasBash() { try { return spawnSync('bash', ['-c', 'exit 0'], { windowsHide: true }).status === 0; } catch { return false; } }
+function hasBash() { const exe = gitBashExe(); if (!exe) return false; try { return spawnSync(exe, ['-c', 'exit 0'], { windowsHide: true }).status === 0; } catch { return false; } }
 
 test('只读档守卫：越界读、身份密钥、~/.ssh、会话记录、命令行、写文件、联网、子代理都拒；分身目录内读放行（PowerShell 与 bash 两种外壳）', { skip: !win }, async t => {
   const data = tmp(t, 'vis-data-');

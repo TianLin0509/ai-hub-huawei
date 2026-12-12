@@ -55,7 +55,9 @@ async function launch(side) {
     // 每次作答先「思考 + 读文件」再回答，用来看团队作答过程的转发（2026-12-08）。
     CODEAGENT_POOL_FAKE_STEPS_MS: '6000', CODEAGENT_POOL_FAKE_STEPS_MATCH: 'e2e-团队页',
   } });
-  side.cdp = await connectFirstPage(side.hub, t => /index\.html/.test(t.url));
+  // connectFirstPage 传 filter 时不轮询（tests/helpers/cdp-client.js），慢机/绿区冷启时主窗口 index.html 可能稍晚出现；这里显式等它就绪。
+  side.cdp = await wait(() => (!side.hub.isAlive() ? 'DEAD' : connectFirstPage(side.hub, t => /index\.html/.test(t.url))), 'cdp main page ' + side.name, 30000);
+  if (side.cdp === 'DEAD') throw Error(`Hub ${side.name} exited before CDP page ready:\n` + (side.hub.log?.() || []).slice(-20).join('\n'));
   await wait(() => side.cdp.eval('typeof selectSession === "function"'), 'renderer ready ' + side.name);
   side.invoke = (channel, args) => side.cdp.eval(`require('electron').ipcRenderer.invoke(${JSON.stringify(channel)},${JSON.stringify(args || {})})`);
   side.launches = () => fs.existsSync(side.LOG) ? fs.readFileSync(side.LOG, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(v => v.configDir) : [];
@@ -153,6 +155,13 @@ async function run() {
     ok('甲这边有一次「新队友」提示', await A.cdp.eval(`document.querySelector('.tmx-bn.b')?.textContent.includes('队友乙') || false`));
     const reuse = await B.invoke('teammates:join', { text: line });
     ok('同一条邀请再用一次被拒（用过即废）', reuse.ok === false && /已被用过/.test(reuse.error));
+    // 2026-12-11 起默认分身全开：本用例要验证只读守卫，先把乙的默认分身改成只读
+    {
+      const avB = (await B.invoke('teammates:snapshot')).me.avatars[0];
+      ok('乙的默认分身默认全开', avB.access === 'full');
+      const saved = await B.invoke('teammates:avatar-save', { id: avB.id, name: avB.name, desc: avB.desc, access: 'readonly' });
+      ok('乙把默认分身改成只读', saved.ok && saved.avatar.access === 'readonly');
+    }
     // 3) 甲的会话里发问
     const sessA = await A.invoke('create-session', { kind: 'codeagent', opts: { cwd: A.WORK, title: '甲的发问会话', codeagentAccount: 'pool', codeagentPoolPick: accA } });
     ok('甲建了一个普通 CodeAgent 会话', !!sessA?.id);
@@ -171,12 +180,14 @@ async function run() {
       const settingsFile = at >= 0 ? launch.args[at + 1] : path.join(B.DATA, 'codeagent-launch', visitor.hubSession + '.json');
       const hooks = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, '')).hooks || {};
       const entry = (hooks.PreToolUse || []).find(g => g.matcher === '.*');
-      ok('乙的来访会话按默认只读档启动，--settings 里挂着全工具只读守卫', !!entry);
+      ok('乙的来访会话按只读档启动，--settings 里挂着全工具只读守卫', !!entry);
       const command = entry.hooks[0].command;
       const avDirB = (await B.invoke('teammates:snapshot')).me.avatars[0].cwd;
       fs.writeFileSync(path.join(avDirB, 'e2e-notes.md'), 'ok');
       const bashOuter = require('../core/teammates/visitor-guard').shellOfCommand(command) === 'bash';
-      const probe = (tool, input) => require('child_process').spawnSync(bashOuter ? 'bash' : 'powershell', bashOuter ? ['-c', command] : ['-NoProfile', '-NonInteractive', '-Command', command],
+      // 裸 bash 在 Windows PowerShell 环境下会命中 WindowsApps/WSL 的 bash.exe，用 core/git-bash 解析完整 Git Bash 路径（与 visitor-guard.js 一致）。
+      const probeExe = bashOuter ? (require('../core/git-bash').findGitBash() || 'bash') : 'powershell';
+      const probe = (tool, input) => require('child_process').spawnSync(probeExe, bashOuter ? ['-c', command] : ['-NoProfile', '-NonInteractive', '-Command', command],
         { input: JSON.stringify({ tool_name: tool, tool_input: input, cwd: avDirB, hook_event_name: 'PreToolUse' }), encoding: 'utf8', windowsHide: true, timeout: 30000 }).status;
       const verdicts = {
         readOwn: probe('Read', { file_path: path.join(avDirB, 'e2e-notes.md') }),

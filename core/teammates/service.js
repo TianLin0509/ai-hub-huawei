@@ -37,9 +37,16 @@ const RANK = { queued: 0, delivered: 1, answering: 2, 'reply-pending': 3, replie
 const TERMINAL = new Set(['replied', 'old', 'limit', 'dnd', 'expired', 'failed', 'not-mate', 'no-avatar', 'disabled', 'unknown']);
 // 重启时已提交但没拿到确认的回送：不扫描、不重写、不再重试，记为这个终态，原回复在团队页看（负责人 #546）。
 // 来访会话权限默认值（规格修订 5）：readonly＝只读（限分身目录，挂守卫，不能写、不能执行命令）；full＝全开（与本机会话相同）。
-// 项目所有者裁决前取只读；若坚持全开，只改这一个常量。
-const DEFAULT_VISITOR_ACCESS = 'readonly';
+// 项目所有者 2026-12-11 裁决：默认全开（团队内互信，记录双方可查）；只读仍可在分身设置里选。
+const DEFAULT_VISITOR_ACCESS = 'full';
 const VISITOR_ACCESS = new Set(['readonly', 'full']);
+// 新建分身的「作答过程可见度」默认值：完整后台（发问方能看到每一步的完整输入与结果）。
+// 与 progress.js 的 DEFAULT_LEVEL 不同：那个只用来规范化缺省或非法的旧值，不随这里改。
+const DEFAULT_VISITOR_VISIBILITY = 'full';
+// 一次性迁移（2026-12-11）：从没改过的自动默认分身由只读改为全开、可见度改为完整后台；状态里记下标记，只做一次。
+const MIGRATION_VISITOR_FULL = 'visitor-full-20261211';
+const AUTO_AVATAR_NAME = '默认分身';
+const AUTO_AVATAR_DESC = '通用问答：按主页默认配置作答';
 const READONLY_KINDS = new Set(require('./visitor-guard').READONLY_KINDS); // 只读守卫（hook + 计划模式两层）目前只有 CodeAgent 能挂全
 const vguard = require('./visitor-guard');
 const { askMarker, MARKER_PREFIX } = require('./answer-after');
@@ -138,9 +145,11 @@ function createTeammatesService({
     state.removed = isObj(state.removed) ? state.removed : {};
     state.invites = Array.isArray(state.invites) ? state.invites : [];
     state.avatars = Array.isArray(state.avatars) ? state.avatars : [];
-    for (const a of state.avatars) if (a && a.access === undefined) { a.access = DEFAULT_VISITOR_ACCESS; state._dirty = true; } // 早先建的分身没有权限项：按默认值补上
+    // 早先建的分身没有权限项：按它当时生效的只读补上（不按现在的全开默认值，免得改过设置的老分身被静默提权）；
+    // 从没改过的自动默认分身由下面的一次性迁移改为全开。
+    for (const a of state.avatars) if (isObj(a) && a.access === undefined) { a.access = 'readonly'; state._dirty = true; }
     // 早先的默认分身目录在 Hub 数据目录里（受保护目录）：改到数据目录旁的新默认目录。
-    for (const a of state.avatars) if (a && a.id && a.cwd && path.resolve(String(a.cwd)).toLowerCase().startsWith(path.join(path.resolve(dataDir), 'teammate-visitors').toLowerCase())) {
+    for (const a of state.avatars) if (isObj(a) && typeof a.id === 'string' && a.id && a.cwd && path.resolve(String(a.cwd)).toLowerCase().startsWith(path.join(path.resolve(dataDir), 'teammate-visitors').toLowerCase())) {
       a.cwd = path.join(path.dirname(path.resolve(dataDir)), path.basename(path.resolve(dataDir)) + '-teammate-avatars', a.id);
       try { fs.mkdirSync(a.cwd, { recursive: true }); } catch { /* 起会话前会校验 */ }
       state._dirty = true;
@@ -173,8 +182,44 @@ function createTeammatesService({
     state.notices = Array.isArray(state.notices) ? state.notices : [];
     state.backlog = Array.isArray(state.backlog) ? state.backlog : [];
     state.loopLocks = isObj(state.loopLocks) ? state.loopLocks : {};
+    // 一次性迁移（2026-12-11）：从没改过的自动默认分身改为全开、作答过程完整后台。标记随状态落盘，之后不再执行：
+    // 用户之后自己改回只读不会再被改；改过任何设置的分身一律不动。
+    state.migrations = isObj(state.migrations) ? state.migrations : {};
+    if (!state.migrations[MIGRATION_VISITOR_FULL]) {
+      for (const a of state.avatars) if (untouchedAutoAvatar(a)) migrateAutoAvatarToFull(state, a);
+      state.migrations[MIGRATION_VISITOR_FULL] = now();
+      if (state.avatars.length) state._dirty = true; // 还没有分身（全新安装）：标记随之后第一次落盘一起写下，不为它单独写盘
+    }
     if (state._dirty) { delete state._dirty; save(); }
     return state;
+  }
+  // 「从没改过的自动默认分身」：默认标记、名称、说明、开放范围、接待方式都是出厂值，权限为只读（更早版本没有权限项的，上面已按只读补上），
+  // 可见度缺省或为「过程」，工作目录就是 Hub 按编号自动分配的那个分身目录（按真实路径比较）。任何一项不符都不算。
+  function untouchedAutoAvatar(a) {
+    if (!isObj(a) || typeof a.id !== 'string' || !a.id || !a.isDefault || a.name !== AUTO_AVATAR_NAME || a.desc !== AUTO_AVATAR_DESC) return false;
+    if (a.access !== 'readonly') return false;
+    if (a.visibility !== undefined && a.visibility !== 'process') return false;
+    if (Array.isArray(a.allowedMates) || (a.reception !== undefined && a.reception !== 'auto')) return false;
+    if (!a.cwd) return false;
+    let real;
+    try { real = fs.realpathSync.native(String(a.cwd)); } catch { real = path.resolve(String(a.cwd)); }
+    return samePath(real, expectedReal(a.id));
+  }
+  // 迁移这一个分身：权限档变了，配置指纹随之改变。
+  // - 按只读档起的旧来访会话不再复用：清掉它与队友的绑定，下次来问在全开新会话作答（来访执行器复用前也按权限档与指纹核对）。
+  //   不记「已撤销」、不停进程、不给发问方发通知——这不是用户改配置，没有要作废的答复。
+  // - 只读档下已生成、还没送达的答复：权限更严时产出的，照常送达，把它的指纹标记换成新指纹，免得被当成「对方改了配置」作废。
+  function migrateAutoAvatarToFull(s, a) {
+    const oldFp = avatarFp(a, avatarDir);
+    a.access = 'full';
+    a.visibility = DEFAULT_VISITOR_VISIBILITY;
+    const newFp = avatarFp(a, avatarDir);
+    for (const key of new Set([...Object.keys(s.threads), ...Object.keys(s.threadAccess), ...Object.keys(s.threadFp)])) {
+      if (keyAvatar(key) === a.id) { delete s.threads[key]; delete s.threadAccess[key]; delete s.threadFp[key]; }
+    }
+    for (const it of s.outbox) {
+      if (it && it.body && it.body.type === 'mate-reply' && it.body.avatarId === a.id && it.avatarFp === oldFp && !(it.fromSid && s.revoked[it.fromSid])) it.avatarFp = newFp;
+    }
   }
   let lastSaved = '';
   // 返回是否已落盘（没变化也算成功）：写入发问会话前的「已提交过」必须确认存上才允许写。
@@ -1020,7 +1065,7 @@ function createTeammatesService({
     let launch = { kind: 'codeagent', opts: {} };
     try { launch = defaultLaunch() || launch; } catch { /* 用兜底 */ }
     const kind = READONLY_KINDS.has(launch.kind) || DEFAULT_VISITOR_ACCESS !== 'readonly' ? (launch.kind || 'codeagent') : 'codeagent';
-    const a = { id, name: '默认分身', desc: '通用问答：按主页默认配置作答', cwd: dir, kind, opts: sanitizeOpts(launch.opts), reception: 'auto', isDefault: true, createdAt: now(), access: DEFAULT_VISITOR_ACCESS };
+    const a = { id, name: AUTO_AVATAR_NAME, desc: AUTO_AVATAR_DESC, cwd: dir, kind, opts: sanitizeOpts(launch.opts), reception: 'auto', isDefault: true, createdAt: now(), access: DEFAULT_VISITOR_ACCESS, visibility: DEFAULT_VISITOR_VISIBILITY };
     s.avatars.push(a);
     save();
     return a;
@@ -1044,7 +1089,7 @@ function createTeammatesService({
     if (!cur && s.avatars.length >= 20) throw new Error('分身最多 20 个');
     const id = cur ? cur.id : `av-${mc.newMid().slice(0, 12)}`;
     const d = cur ? { ...cur, opts: { ...(cur.opts || {}) } }
-      : { id, createdAt: now(), reception: 'auto', isDefault: !s.avatars.length, kind: 'codeagent', opts: {}, cwd: '', access: DEFAULT_VISITOR_ACCESS };
+      : { id, createdAt: now(), reception: 'auto', isDefault: !s.avatars.length, kind: 'codeagent', opts: {}, cwd: '', access: DEFAULT_VISITOR_ACCESS, visibility: DEFAULT_VISITOR_VISIBILITY };
     if (!cur && !req.kind && !isObj(req.opts)) req = { ...req, useDefault: true };
     d.name = name; d.desc = desc;
     // 配置 = 启动中心的一份会话参数：可一键取主页默认配置，也可逐项改种类、模型。

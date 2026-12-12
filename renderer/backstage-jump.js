@@ -171,7 +171,7 @@ async function openPanel(anchor, sessionId, from) {
   if (sessionId) pop.dataset.sessionId = sessionId;   // 「重启后台会话」等 known:* 动作按它找会话（renderer/hub-error-card.js）
   const fixes = result.actions.filter(a => !a.needsSession || result.canEnter)
     .map(a => `<button type="button" class="hub-bs-fix" ${a.act.startsWith('hub-bs:') ? 'data-hub-bs-act' : 'data-hub-err-act'}="${esc(a.act)}">${esc(a.label)}</button>`).join('');
-  const canRecreate = !!src?.recreate && (result.cause === 'not-started' || result.cause === 'session-gone');
+  const canRecreate = !!src?.recreate && (result.cause === 'not-started' || result.cause === 'session-gone' || !!result.offerRecreate);
   const assist = win.HubErrorCard?.assistHtml ? win.HubErrorCard.assistHtml({ area: 'backstage', title: `${src?.label || ''}后台自检：${result.title}`, symptom: result.text, details: text }) : '';
   pop.innerHTML = `<header class="hub-bs-panel-head"><span class="hub-bs-level" aria-hidden="true">${LEVEL_ICON[result.level] || 'i'}</span><strong>${esc(result.title)}</strong>${result.capability ? '<em class="hub-bs-chip">需要配置，不是故障</em>' : ''}</header>`
     + `<p class="hub-bs-why">${esc(result.text)}</p>`

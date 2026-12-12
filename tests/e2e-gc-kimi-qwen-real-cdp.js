@@ -32,13 +32,26 @@ const ROOT = path.resolve(__dirname, '..');
 const TEMP_ROOT = path.join(os.tmpdir(), `hub-gc-kq-${Date.now()}-${process.pid}`);
 const DATA_DIR = path.join(TEMP_ROOT, 'hub-data');
 const WORK_DIR = path.join(TEMP_ROOT, 'workspace');
-const OUT_DIR = path.join(ROOT, 'output', 'playwright', 'gc-kimi-qwen');
+// 发版冒烟（scripts/release-smoke.js）给了产物目录就写那里，不往仓库里写（审查 P2-2）。
+const OUT_DIR = process.env.HUB_E2E_ARTIFACT_DIR || path.join(ROOT, 'output', 'playwright', 'gc-kimi-qwen');
 // 群的工作目录放在工作区根下的具体任务目录：根本身是组织根，产品不让直接当工作目录。
 const GROUP_DIR = path.join(WORK_DIR, '20261211-gc-kq-smoke');
 // 公司模型线路：和 e2e-groupchat-native-real.js 同口径——本机 CodeAgent 账号目录 ~/.cac 拷一份到测试目录（只在本机，跑完随测试目录删掉），
 // 隔离 Hub 的 DSH / Kimi / 千问走公司反代（acp.companyApi.backend=proxy）。组件装进测试目录自己的工具目录，造出「没装」。
 const CAC = path.join(TEMP_ROOT, 'cac-home', '.cac');
-const TOOLS_DIR = path.join(TEMP_ROOT, 'tools');
+// 工具目录：测补装时用测试目录里的空目录（造出「没装」）；--skip-install 时用本机真实装好的那份（审查 P1-3）——
+//   外层指定了 AI_HUB_CLI_TOOLS_DIR 就用它，否则在 Hub 找已装组件的几处目录里挑有 installed.json 的（先挑装了千问的）。
+//   隔离 Hub 的数据目录在测试目录里，不显式传就会落到空目录，Hub 一键装的千问 / Node 永远被判没装、冒烟被跳过。
+function toolsDirFor(skipInstall, env, tempDir) {
+  if (!skipInstall) return tempDir;
+  if (env.AI_HUB_CLI_TOOLS_DIR) return env.AI_HUB_CLI_TOOLS_DIR;
+  let roots = [];
+  try { roots = require('../core/cli-tools/registry').toolsRoots(env); } catch { roots = []; }
+  const read = dir => { try { return fs.readFileSync(path.join(dir, 'installed.json'), 'utf8'); } catch { return null; } };
+  const installed = roots.filter(dir => read(dir) !== null);
+  return installed.find(dir => /"qwen"/.test(read(dir))) || installed[0] || tempDir;
+}
+const TOOLS_DIR = toolsDirFor(SKIP_INSTALL, process.env, path.join(TEMP_ROOT, 'tools'));
 function prepare() {
   const real = path.join(os.homedir(), '.cac');
   fs.mkdirSync(CAC, { recursive: true }); fs.mkdirSync(TOOLS_DIR, { recursive: true });
@@ -350,4 +363,5 @@ async function main() {
   }
 }
 
-main();
+if (require.main === module) main();
+module.exports = { toolsDirFor };

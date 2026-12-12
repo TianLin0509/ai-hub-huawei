@@ -30,6 +30,8 @@ const PATHS = [
   { id: 'first-run', name: '全新用户第一次打开：准备页自动进入主页，第二次不再等', script: 'tests/e2e-first-run-prep-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'session-restart', name: '右键重启会话后聊天框和左栏还在、仍停在该会话', script: 'tests/e2e-session-restart-ui-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'crash-recovery', name: '界面进程崩了自动重新载入、会话还在', script: 'tests/e2e-renderer-crash-recovery-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
+  // 群聊加千问收一轮（12-12 总负责人 #796）：没装千问或没 key 记「跳过：原因」；HUB_SMOKE_EXE 给了就用安装包跑。
+  { id: 'group-qwen', name: '群聊加千问收一轮（没装或没 key 时跳过并写明原因）', script: 'tests/e2e-release-smoke-qwen-group-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
 ];
 
 function stamp(d = new Date()) {

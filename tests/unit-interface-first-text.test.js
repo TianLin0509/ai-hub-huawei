@@ -197,12 +197,13 @@ test('论坛热帖：接口作答直接收尾（不开整理会话），失败�
 
 // ---------- 3. 待回复复核 ----------
 
-test('待回复复核：接口作答不占简报通道；接口不可用时照旧排进简报通道', async () => {
+test('待回复复核：接口作答不占简报通道；接口没调通时跳过这一轮按规则判断，不拉起助理会话', async () => {
   const { CompanyAssistant } = require('../core/company-assistant/service');
   const make = runtime => {
     const log = [];
     const fake = { deps: { runtime }, closed: false, replyReviewInterface: null, changed() {},
-      enqueue: job => log.push(['enqueue', job.type]), finishReplyReview: (job, text, err) => log.push(['finish', text, err]) };
+      enqueue: job => log.push(['enqueue', job.type]), finishReplyReview: (job, text, err) => log.push(['finish', text, err]),
+      skipReplyReview: (job, reason) => log.push(['skip', reason]), quietReviewRuntime: CompanyAssistant.prototype.quietReviewRuntime };
     return { fake, log };
   };
   const rt = fakeRuntime({ reply: { ok: true, text: '{"items":[]}' } });
@@ -215,7 +216,7 @@ test('待回复复核：接口作答不占简报通道；接口不可用时照�
   assert.equal(rt.calls[0].feature, 'replyReview');
   const b = make(fakeRuntime({ reply: fail('timeout') }));
   await CompanyAssistant.prototype.reviewViaInterface.call(b.fake, { type: 'reply-review', prompt: 'x' });
-  assert.deepEqual(b.log, [['enqueue', 'reply-review']]);
+  assert.equal(b.log.length, 1); assert.equal(b.log[0][0], 'skip'); assert.match(String(b.log[0][1]), /timeout|超时/);
   const c = make(null);
   await CompanyAssistant.prototype.reviewViaInterface.call(c.fake, { type: 'reply-review', prompt: 'x' });
   assert.deepEqual(c.log, [['enqueue', 'reply-review']]);

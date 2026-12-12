@@ -182,7 +182,9 @@ async function serveDisabledMcpSupported(command, { versionOf = cmd => require('
   try { return serveDisabledMcpVersionOk(await versionOf(command)); } catch { return false; }
 }
 
-function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '', disabledMcp = [] }) {
+// captureOutput：临时 serve 收输出（stdout、stderr 都接管道，由调用方读尾部），起不来时能把它自己的报错带给用户（#132）。
+// 常驻 serve（codeagent-serve-host）不传，照旧 stdio:'ignore'。
+function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = '', disabledMcp = [], captureOutput = false }) {
   // 直接跑 codeagentcli.exe 时按官方入口壳补证书与代理（走壳时壳自己设）。
   if (env) { env = { ...env }; require('./codeagent-launch-env').applyDirectCliEnv(env, command); }
   const head = /^[A-Za-z0-9_.-]+$/.test(command) ? command : `"${path.normalize(String(command).replace(/"/g, ''))}"`;
@@ -192,10 +194,40 @@ function spawnServe({ command, port, token, configDir, cwd, env, settingsFile = 
     + (mcpOff.length ? ` --disabled-mcp-servers "${mcpOff.join(',')}"` : '');
   const args = `serve --host 127.0.0.1 --port ${port} --token ${token} --config-dir "${String(configDir).replace(/"/g, '')}"${extra}`;
   // 走 cmd 的 call：codeagent.cmd / .bat 包装会设证书和代理（和手动敲 codeagent serve 一致）。windowsHide：不弹任何窗口。
+  const stdio = captureOutput ? ['ignore', 'pipe', 'pipe'] : 'ignore';
   if (process.platform === 'win32') {
-    return spawn('cmd.exe', ['/d', '/s', '/c', `"call ${head} ${args}"`], { cwd, env, windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' });
+    return spawn('cmd.exe', ['/d', '/s', '/c', `"call ${head} ${args}"`], { cwd, env, windowsHide: true, windowsVerbatimArguments: true, stdio });
   }
-  return spawn('/bin/sh', ['-c', `${head} ${args}`], { cwd, env, windowsHide: true, stdio: 'ignore', detached: false });
+  return spawn('/bin/sh', ['-c', `${head} ${args}`], { cwd, env, windowsHide: true, stdio, detached: false });
+}
+
+// serve 输出尾部（#132）：只留最后约 2 KB，一直读空管道免得子进程写满阻塞；reason() 给出去颜色码后的最后几行（≤300 字）。
+const OUTPUT_TAIL_BYTES = 2048;
+function outputTail(proc) {
+  let tail = '';
+  let ended = 0, streams = 0, onEnded = null;
+  const done = new Promise(resolve => { onEnded = resolve; });
+  for (const stream of [proc && proc.stdout, proc && proc.stderr]) {
+    if (!stream || typeof stream.on !== 'function') continue;
+    streams += 1;
+    try { if (typeof stream.setEncoding === 'function') stream.setEncoding('utf8'); } catch { /* 按块转字符串兜底 */ }
+    stream.on('data', chunk => { tail = (tail + String(chunk)).slice(-OUTPUT_TAIL_BYTES); });
+    stream.on('error', () => {});
+    let counted = false;
+    const end = () => { if (!counted) { counted = true; ended += 1; if (ended >= streams) onEnded(); } };
+    stream.once('end', end); stream.once('close', end);
+  }
+  if (!streams) onEnded();
+  return {
+    // 进程退出后管道里可能还有没读完的字：最多等 waitMs。
+    async reason(waitMs = 300) {
+      await Promise.race([done, new Promise(r => setTimeout(r, waitMs))]);
+      const { cleanReason } = require('./ansi-utils');
+      const lines = String(tail).split(/\r?\n/).map(l => cleanReason(l, 4000)).filter(Boolean).slice(-4);
+      const text = lines.join(' | ');
+      return text.length > 300 ? '…' + text.slice(-299) : text;
+    },
+  };
 }
 
 // 同一时间只起一个临时 serve：公司电脑内存紧，一个就占约 0.5 GB。
@@ -284,9 +316,10 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
   let shadow = '';
   try { shadow = shadowHome ? shadowHome({ env, dataDir, configDir }) : ''; } catch { shadow = ''; }
   const spawnedFrom = Date.now();
-  try { proc = spawnImpl({ command, port, token, configDir, cwd: cwd || configDir, env: applyShadowHome(serveEnv(env, { configDirEnv, configDir }), shadow) }); }
+  try { proc = spawnImpl({ command, port, token, configDir, cwd: cwd || configDir, env: applyShadowHome(serveEnv(env, { configDirEnv, configDir }), shadow), captureOutput: true }); }
   catch (error) { return { ok: false, error: `启动 CodeAgent serve 失败：${error.message}` }; }
   if (proc.pid) activeServes.set(proc.pid, token);
+  const output = outputTail(proc);
   // 登记到数据目录：Hub 被强行结束时，下次启动按 token 清掉它（C4）。
   try { require('./codeagent-serve-registry').record(token, { pid: proc.pid, kind: 'temp', dataDir }); } catch { /* 登记失败不影响 */ }
   const jobKey = proc.pid ? jobQos().assign(`temp-serve:${proc.pid}`, proc.pid, { minStartMs: spawnedFrom - 1000, maxStartMs: Date.now() + 2000, layer: 'temp-serve' }) : '';
@@ -304,7 +337,13 @@ async function runTempServe({ command, configDirEnv, configDir, cwd, env = proce
       await new Promise(r => setTimeout(r, 300));
     }
     readyMsSeen = ready;
-    if (!ready) return { ok: false, error: exited ? (spawnError ? `启动 CodeAgent serve 失败：${spawnError}` : `CodeAgent serve 启动后退出了（退出码 ${exitCode}）`) : 'CodeAgent serve 没有按时就绪' };
+    if (!ready) {
+      if (exited && !spawnError) {
+        const said = await output.reason();
+        return { ok: false, error: `CodeAgent serve 启动后退出了（退出码 ${exitCode}）${said ? `：${said}` : ''}` };
+      }
+      return { ok: false, error: exited ? `启动 CodeAgent serve 失败：${spawnError}` : 'CodeAgent serve 没有按时就绪' };
+    }
     const readyMs = Date.now() - started;
     const result = await fn({ port, get: (pathname, opts) => getJson(port, token, pathname, opts) });
     return { ...result, readyMs };

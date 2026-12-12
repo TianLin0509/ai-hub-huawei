@@ -60,7 +60,8 @@ test('数据目录以 8.3 短名写法传入：默认分身目录存成真实长
   vg._selfTestCache.clear();
   const hook = vg.hooks({ cwd: av.cwd, dataDir: dataShort }).PreToolUse[0].hooks[0];
   assert.equal(vg.selfTest(hook.command, { cwd: av.cwd }).ok, true, '守卫自检通过');
-  // 队友来问：用这个分身起只读会话作答
+  // 队友来问：用这个分身起只读会话作答（默认分身是全开，先改成只读）
+  B.svc.handlers['avatar-save']({ id: av.id, name: av.name, desc: av.desc, access: 'readonly' });
   const inv = await A.svc.handlers['invite-create']();
   assert.equal((await B.svc.handlers.join({ text: inv.line })).ok, true);
   const r = await A.svc.send({ fromSessionId: 's1', to: '乙', text: '问题' });

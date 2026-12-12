@@ -435,9 +435,21 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const r = data.replyReview;
     if (!r) return '';
     const c = r.counts;
-    const what = r.running ? 'AI 正在复核等你回复…' : r.at ? `AI 复核 ${clock(r.at)}${c ? `：该回 ${c.reply} · 可能要回 ${c.maybe} · 不用回 ${c.no}` : ''}` : r.enabled === false ? '定时 AI 复核没开（助理设置里可打开）' : `AI 每个工作日 ${(r.hours || []).join('/')} 点复核`;
-    const err = r.error ? `（上次没成功：${esc(r.error)}）` : '';
-    return `<span class="ca-review-line" title="AI 复核等你回复：判断哪些真的要回">${esc(what)}${err}</span>${r.running ? '' : '<button type="button" class="ca-link quiet" data-ca="review-now">立即复核</button>'}`;
+    // 2026-12-11：AI 复核是可选增强。这台电脑没有可用的模型接口时，说清「现在按规则判断」，不当成出错，按钮写「再试一次」（配好接口后能马上重试）。
+    // 2026-12-12：设置里关掉只是不再定时跑——「立即复核」照常给，已有的结论照常显示。
+    const off = r.enabled === false;
+    const noModel = !r.running && !!r.skipped && (!r.at || r.skipped.at > r.at) && (!off || r.skipped.slot === 'manual'); // 关着时只认本人刚点的那次
+    const stamp = r.at ? `AI 复核 ${clock(r.at)}${c ? `：该回 ${c.reply} · 可能要回 ${c.maybe} · 不用回 ${c.no}` : ''}${off ? '（定时复核已关闭）' : ''}` : '';
+    // 跳过的原因不是「没有接口」（接口超时、排队已满）时照实说，不让人以为这台电脑没有模型
+    const what = r.running ? 'AI 正在复核等你回复…'
+      : noModel ? (r.skipped.noModel === false && r.skipped.reason ? `按规则判断 · 这一轮 AI 复核没调通（${r.skipped.reason}），${off ? '可稍后再试' : '下一轮再试'}` : off ? '按规则判断 · 没有可用的模型接口，这次没复核' : '按规则判断 · AI 复核可选，有模型接口后自动启用')
+      : stamp || (off ? '按规则判断 · 定时 AI 复核已关闭' : `AI 每个工作日 ${(r.hours || []).join('/')} 点复核`);
+    const err = !noModel && r.error ? `（上次没成功：${esc(r.error)}）` : '';
+    // 提醒准不准的事后统计（2026-12-11）：放在悬停说明里，不占版面
+    const st = r.stats, base = off ? '谁在等你回复由规则判断，不依赖模型；定时 AI 复核已在助理设置的「提醒」里关闭，可随时点「立即复核」手动跑一次'
+      : noModel ? '谁在等你回复由规则判断，不依赖模型；AI 复核是可选增强，在助理设置的「提醒」里开关' : 'AI 复核等你回复：只看规则拿不准的会话，判断哪些真的要回';
+    const tip = `${base}${st && st.pushed ? `｜近 ${st.days} 天提醒你回复 ${st.pushed} 条，其中 ${st.replied} 条你随后回了` : ''}`;
+    return `<span class="ca-review-line" title="${esc(tip)}">${esc(what)}${err}</span>${r.running ? '' : `<button type="button" class="ca-link quiet" data-ca="review-now">${noModel ? '再试一次' : '立即复核'}</button>`}`;
   }
   // ---- D5 来源折叠（2026-12-10 用户定稿）：一句小结 + 现在/今天/稍后三组卡片 + 底部 4 个 Tab ----
   const TD = require('./company-assistant-today');
@@ -996,7 +1008,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       const r = await call('reply-review-now');
       if (r && r.started === false) showMessage?.('现在没法复核：' + (r.reason || '稍后再试'));
       else if (r && r.count === 0) showMessage?.('没有需要复核的等你回复');
-      await load(); return;
+      await load();
+      // 点了之后仍是「跳过」：说清原因，不让按钮看起来没反应
+      const rr = data.replyReview;
+      if (r && r.started !== false && r.count !== 0 && rr && !rr.running && rr.skipped && (!rr.at || rr.skipped.at > rr.at)) showMessage?.('模型接口现在用不了，继续按规则判断' + (rr.skipped.reason ? '（' + rr.skipped.reason + '）' : ''));
+      return;
     }
     if (verb === 'source' && String(arg).startsWith('w3:')) {
       // 门户页 2026-12-10 删除：门户待办只在这里显示，点出处直接在浏览器打开门户首页去处理。
@@ -1484,11 +1500,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <label>定时汇总<select data-f="digestHours">${opts([0, 1, 2, 4], s.digestHours, x => x ? '每 ' + x + ' 小时' : '关闭')}</select></label>
         <p class="ca-note">工作日 9:00–20:00 汇总私聊超过 30 分钟未回、@你后尚未在群里发言、今明到期的承诺和重要未读邮件。有新增才通知，不占每小时提醒名额；开启后不单独发「等你回复」，关闭后按下方时长提醒。使用本机已获取的数据。</p>
         <label>等你回复超过<select data-f="waitHours">${opts([1, 2, 3, 4, 6, 8, 12, 24], s.waitHours, x => x + ' 小时')}</select>提醒</label>
+        <label title="谁在等你回复由规则判断，不依赖模型。开着时，工作日 9/13/19 点有公司模型接口就再让 AI 看一遍规则拿不准的会话（只走接口，不开会话），没有接口就只按规则；关掉后不再定时跑，可随时点「立即复核」手动跑一次。">AI 复核等你回复<select data-f="aiReview">${opts(['on', 'off'], s.aiReview === false ? 'off' : 'on', x => (x === 'on' ? '开（工作日定时）' : '关（只手动复核）'))}</select></label>
         <label>开会前<select data-f="prepMinutes">${opts([5, 10, 15, 20, 30], s.prepMinutes, x => x + ' 分钟')}</select>出准备卡</label>
         <label>每小时最多<select data-f="maxPerHour">${opts([1, 2, 3, 4, 5], s.maxPerHour, x => x + ' 条')}</select></label></fieldset>
       <fieldset><legend>时间</legend>
         <label title="工作日到点请 AI 挑重点并发一条「今日简报」通知；不开时「今天」栏只按规则列清单，可随时点「重新整理」"><input type="checkbox" data-f="dailyBrief"${s.dailyBrief ? ' checked' : ''}>每日 AI 简报</label>
-        <label title="工作日 9/13/19 点请 AI 判断谁真的在等你回复；不开时可随时点「立即复核」"><input type="checkbox" data-f="replyReview"${s.replyReview ? ' checked' : ''}>定时复核等你回复</label>
         <label>简报（工作日）<input type="time" data-f="briefTime" value="${esc(s.briefTime)}"></label>
         <label>下班前小结<input type="time" data-f="summaryTime" value="${esc(s.summaryTime)}"></label>
         <label>自动取数据间隔<select data-f="refreshMinutes">${opts([5, 10, 15, 30], s.refreshMinutes, x => x + ' 分钟')}</select></label></fieldset>
@@ -1528,9 +1544,9 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       try {
         await call('set-settings', {
           lookbackHours: Number(v('lookbackHours')), maxConversations: Number(v('maxConversations')),
-          keywords: v('keywords'), waitHours: Number(v('waitHours')), digestHours: Number(v('digestHours')), prepMinutes: Number(v('prepMinutes')), maxPerHour: Number(v('maxPerHour')),
+          keywords: v('keywords'), waitHours: Number(v('waitHours')), aiReview: v('aiReview') !== 'off', digestHours: Number(v('digestHours')), prepMinutes: Number(v('prepMinutes')), maxPerHour: Number(v('maxPerHour')),
           briefTime: v('briefTime'), summaryTime: v('summaryTime'), refreshMinutes: Number(v('refreshMinutes')),
-          dailyBrief: panel.querySelector('[data-f="dailyBrief"]').checked, replyReview: panel.querySelector('[data-f="replyReview"]').checked,
+          dailyBrief: panel.querySelector('[data-f="dailyBrief"]').checked,
         });
         panel.hidden = true; panel.innerHTML = ''; panel.dataset.kind = ''; await load(); showMessage?.('助理设置已保存');
       } catch (error) { e.target.disabled = false; showMessage?.('没有保存：' + error.message); }

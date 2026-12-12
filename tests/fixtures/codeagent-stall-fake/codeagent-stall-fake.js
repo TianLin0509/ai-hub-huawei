@@ -33,10 +33,42 @@ function hooksFor(event) {
   const groups = hookSettings.hooks && hookSettings.hooks[event];
   return Array.isArray(groups) ? groups.flatMap(g => (g.hooks || []).filter(h => h.type === 'command' && h.command)) : [];
 }
+// 照真实 CodeAgent 在 Windows 上跑 hook 的外壳：有 Git Bash 用 bash -c，否则用 PowerShell；避免 cmd.exe 遇到 bash 前置判断 `[ -n ... ] || exit 0;` 时静默跳过。
+let cachedGitBash = undefined;
+function findGitBash(env = process.env) {
+  const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+  const bashIn = root => {
+    if (!root || !isFile(path.join(root, 'usr', 'bin', 'ls.exe')) || !isFile(path.join(root, 'usr', 'bin', 'grep.exe'))) return null;
+    return [path.join(root, 'bin', 'bash.exe'), path.join(root, 'usr', 'bin', 'bash.exe')].find(isFile) || null;
+  };
+  if (env.CLAUDE_CODE_GIT_BASH_PATH && isFile(env.CLAUDE_CODE_GIT_BASH_PATH)) return env.CLAUDE_CODE_GIT_BASH_PATH;
+  const win = path.resolve(env.SystemRoot || env.windir || 'C:\\Windows').toLowerCase();
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const fromPath = String(env[pathKey] || '').split(path.delimiter).map(d => d.trim().replace(/^"|"$/g, '')).filter(Boolean).flatMap(dir => {
+    if (path.resolve(dir).toLowerCase().startsWith(win)) return [];
+    if (isFile(path.join(dir, 'git.exe')) || isFile(path.join(dir, 'bash.exe'))) { const up = path.dirname(dir); return [up, path.dirname(up)]; }
+    return [];
+  });
+  const roots = [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)']].filter(Boolean).map(p => path.join(p, 'Git'))
+    .concat([env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'Git'),
+      env.SCOOP && path.join(env.SCOOP, 'apps', 'git', 'current'),
+      env.USERPROFILE && path.join(env.USERPROFILE, 'scoop', 'apps', 'git', 'current')], fromPath);
+  for (const r of roots) { const b = bashIn(r); if (b) return b; }
+  return null;
+}
+function hookInvocation(command, env = process.env) {
+  if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command] };
+  const forced = String(env.CLAUDE_HUB_HOOK_SHELL || '').trim().toLowerCase();
+  const bash = forced === 'powershell' ? null : (cachedGitBash !== undefined ? cachedGitBash : (cachedGitBash = findGitBash(env)));
+  if (bash) return { file: bash, args: ['-c', command] };
+  const ps = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return { file: fs.existsSync(ps) ? ps : 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')] };
+}
 function fireHook(event, extra = {}) {
   const payload = JSON.stringify({ session_id: sessionId, transcript_path: transcript, cwd, hook_event_name: event, source: 'startup', ...extra });
   for (const hook of hooksFor(event)) {
-    const child = spawn(hook.command, { shell: true, windowsHide: true, env: process.env, stdio: ['pipe', 'ignore', 'ignore'] });
+    const { file, args: argv } = hookInvocation(hook.command, process.env);
+    const child = spawn(file, argv, { windowsHide: true, env: process.env, stdio: ['pipe', 'ignore', 'ignore'] });
     child.on('error', () => {});
     child.stdin.end(payload);
   }

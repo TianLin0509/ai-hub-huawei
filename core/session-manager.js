@@ -3902,6 +3902,10 @@ class SessionManager extends EventEmitter {
       ...(isCodeAgent ? { codeagentSettingsActive: !isCodeAgentServe && !!codeagentLaunch?.settingsModel } : {}),
       pty: ptyProcess,
       ...(isGemini ? {antigravityEnv:{...sessionEnv}} : {}),
+      // 千问终端：原地重启按这个终端当初的环境（QWEN_HOME、线路地址与钥匙）比对重拉；node-pty 的终端对象上读不到 env（m45 发现，同 zcodeEnv）。只在内存里。
+      ...(qwenTerminal ? {qwenEnv:{...sessionEnv}} : {}),
+      // Kimi 终端同理：原地重启用这个终端的环境（KIMI_CODE_HOME、Hub 线路钥匙）拼命令和判模型（审查 P2-3）。只在内存里。
+      ...(isKimi && !structuredKimi ? {kimiEnv:{...sessionEnv}} : {}),
       // 问一下：Claude Code / Codex 终端会话在后台分叉作答，要用和终端同一套环境（公司模型代理、会话 Key、配置目录）。只在内存里，不落盘。
       ...((isClaude || isCodex) && isPtyAgent ? {askAsideEnv:{...sessionEnv}} : {}),
       codexEditorInput,
@@ -6329,9 +6333,10 @@ ${treeKill}
     } else if (baseKind === 'qwen' && String(s.info?.acpProfileId || '').startsWith('qwen:') && !s.info.runtimeBackend) {
       // Qwen Code 终端：按会话记录的档、线路与编号原地重拉 qwen --resume（同一会话目录，环境沿用这个终端）。
       const qwenProfile = require('./qwen-acp-profile');
-      const oldEnv = s.pty?.options?.env || process.env;
+      const oldEnv = s.qwenEnv || s.pty?.options?.env || process.env;
       let launch;
-      try { launch = qwenProfile.terminalLaunch({ id: sessionId, cwd: s.info.cwd, model: s.info.fixedModel || modelId, permissionMode: s.info.permissionMode, autonomous, acpSid: s.info.acpSid }, getConfig(), getHubDataDir(), oldEnv); }
+      // 线路按 Hub 自己的环境算（和建会话一样）：qwenEnv 已被 cleanEnv 清掉 AI_HUB_QWEN_PATH、*_API_KEY 等，拿它当底会找不到千问、读不到钥匙（审查 P1-1）。
+      try { launch = qwenProfile.terminalLaunch({ id: sessionId, cwd: s.info.cwd, model: s.info.fixedModel || modelId, permissionMode: s.info.permissionMode, autonomous, acpSid: s.info.acpSid }, getConfig(), getHubDataDir(), process.env); }
       catch (error) { this.emit('session-notice', { sessionId, level: 'warning', message: 'Qwen Code 没能重新启动：' + error.message }); return false; }
       // 原地重拉沿用这个终端的环境变量：线路地址或钥匙变了（换了线路、换了 Key）就不在这里拉，提示休眠后恢复（按新环境起，审查 P2-5）。
       if (['AI_HUB_QWEN_API_KEY', 'OPENAI_BASE_URL', 'QWEN_HOME'].some(k => launch.env[k] !== oldEnv[k])) {
@@ -6342,9 +6347,10 @@ ${treeKill}
       cmd = require('./qwen-acp-profile').terminalCommand(launch) + '\r\n';
     } else if (isKimiCliKind(kind)) {
       // 和新建、恢复同一套：按会话记录的权限档和模型线路、会话自己的环境（Hub 线路的 KIMI_CODE_HOME），接回原会话（审查 P2-5）。
-      const env = s.pty?.options?.env || process.env;
+      // 命令和模型判定用建会话时记下的终端环境（node-pty 的终端对象上没有 options，原来读不到，审查 P2-3）；线路按 Hub 自己的环境算，同建会话。
+      const env = s.kimiEnv || s.pty?.options?.env || process.env;
       let launch;
-      try { launch = require('./kimi-acp-profile').terminalLaunch({ id: sessionId, model: modelId, permissionMode: s.info?.permissionMode, autonomous }, getConfig(), getHubDataDir(), env); }
+      try { launch = require('./kimi-acp-profile').terminalLaunch({ id: sessionId, model: modelId, permissionMode: s.info?.permissionMode, autonomous }, getConfig(), getHubDataDir(), process.env); }
       catch (error) { this.emit('session-notice', { sessionId, level: 'warning', message: 'Kimi Code 没能重新启动：' + error.message }); return false; }
       const model = launch.hubRoute ? launch.model : (modelId || DEFAULT_MODEL_BY_KIND.kimi);
       const sid = s.info?.kimiSid ? ` --session ${quotePowerShellLiteral(s.info.kimiSid)}` : '';

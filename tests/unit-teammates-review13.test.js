@@ -98,7 +98,7 @@ for (const scenario of ['另一轮回复', '记录里没有本问', '权限档�
       return { ok: true };
     },
     getSession: () => null,
-    getSessionMetadata: id => { const m = sessionStore.loadSessionFile(id, { strict: true }); return scenario === '权限档对不上' && m ? { ...m, visitorAccess: 'full' } : m; },
+    getSessionMetadata: id => { const m = sessionStore.loadSessionFile(id, { strict: true }); return scenario === '权限档对不上' && m ? { ...m, visitorAccess: m.visitorAccess === 'full' ? 'readonly' : 'full' } : m; }, // 与起会话时的档位相反（不依赖默认档）
     resumeSession: async () => null,
     isAgentTurnActive: () => false, lastFinal: sid => finals.get(sid) || null, sleep, pollMs: 5,
     answerAfter: (sid, needle) => (scenario === '权限档对不上' ? { state: 'answered', text: '不该被认领' } : answerAfterInText(transcripts.get(sid) || '', needle)),

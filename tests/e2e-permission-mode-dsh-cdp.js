@@ -96,7 +96,7 @@ async function main() {
   const gw = await startGateway(outside);
   fs.writeFileSync(path.join(data, 'api-gateway', 'gateway.json'), JSON.stringify({ baseURL: gw.origin + '/v1' }));
   fs.writeFileSync(path.join(home, '.continue', 'config.json'), JSON.stringify({ models: [{ title: '部门网关', provider: 'openai', apiBase: gw.origin + '/v1', apiKey: KEY, model: MODELS[0] }] }));
-  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ acp: { nodePath: process.execPath, providers: { 'deepseek-acp': { entryPath: dshEntry, model: MODELS[0] } } } }));
+  fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ acp: { nodePath: process.execPath, providers: { 'deepseek-acp': { entryPath: dshEntry, model: MODELS[0] } } }, runtime: { structuredPrimaryByKind: { dsh: false } } }));
   const system = path.join(process.env.SystemRoot || 'C:/Windows', 'System32');
   const pathKey = Object.keys(process.env).find(k => k.toLowerCase() === 'path') || 'PATH';
   const env = { HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData/Roaming'), LOCALAPPDATA: path.join(home, 'AppData/Local'),
@@ -137,20 +137,40 @@ async function main() {
   async function expandMore() {
     if (await ev('(()=>{const b=document.getElementById("new-session-more-toggle");return !!b&&!b.hidden&&b.getBoundingClientRect().width>0&&b.getAttribute("aria-expanded")!=="true"})()')) await click('#new-session-more-toggle');
   }
+  // 启动中心弹入有 200ms 缩放动画（hub-modal-pop，挂在弹窗自身），F1 左栏还会按探测结果异步换位：
+  // 弹窗自身的有限次动画已结束（不看子树里的无限状态灯）、位置隔 120ms 两次一致才算停稳。
+  async function waitStable(selector, label) {
+    const rect = `(()=>{const m=document.getElementById('new-session-menu');if(m&&m.getAnimations().some(a=>a.playState==='running'&&a.effect?.getTiming?.().iterations!==Infinity))return null;const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();return r.width&&r.height?[Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)].join(','):null;})()`;
+    const end = Date.now() + 15000;
+    while (Date.now() < end) {
+      const a = await ev(rect).catch(() => null);
+      await sleep(120);
+      const b = await ev(rect).catch(() => null);
+      if (a && a === b) return;
+    }
+    throw new Error('Timeout: 位置不稳定 ' + label);
+  }
   async function openLauncher(kind) {
     if (await ev('document.querySelector("#new-session-cancel")?.getBoundingClientRect().width > 0')) { await click('#new-session-cancel'); await sleep(300); }
     await ev(`window.WorkspaceController?.openNewSessionModal?.({kind:${JSON.stringify(kind)}})`);
     await until('document.querySelector("#new-session-submit")?.getBoundingClientRect().width > 0', 'launcher', 15000);
+    // 入口已带 kind 预选；没选中才点一次。点之前等弹入动画结束、按钮位置停稳，点后断言权限下拉已按该工具重建。
     const sel = `.new-session-option[data-kind="${kind === 'deepseek-acp' ? 'deepseek' : kind}"]`;
-    for (let i = 0; i < 5; i++) {
-      await click(sel).catch(() => {});
-      if (await ev(`document.querySelector(${JSON.stringify(sel)})?.getAttribute('aria-pressed')==='true'`)) break;
-      await sleep(400);
+    const done = `(document.getElementById("new-session-permission")?.dataset.builtFor || "").startsWith(${JSON.stringify(kind + '|')})`;
+    await waitStable(sel, kind);
+    if (!(await ev(done))) {
+      await click(sel);
+      try { await until(done, 'kind selected ' + kind, 10000); }
+      catch { throw new Error(`点了「${kind}」没切过去：当前 ${await ev('document.getElementById("new-session-permission")?.dataset.builtFor || ""')}`); }
     }
-    await sleep(600);
     await expandMore();
   }
+  // 2026-12 启动中心 F1 起权限模式画成分段按钮（launch-f1.js renderSeg），原下拉 display:none 只留取值；退回下拉时仍按下拉点。
+  const permSeg = value => `.lcc-seg[data-for="new-session-permission"] [data-lcc-value="${value}"]`;
+  const segVisible = `!!document.querySelector('.lcc-seg[data-for="new-session-permission"]')?.getBoundingClientRect().width`;
   async function pickPermission(value) {
+    await until(`${segVisible} || document.getElementById("new-session-permission")?.getBoundingClientRect().width > 0`, 'permission control visible', 15000);
+    if (await ev(segVisible)) { await click(permSeg(value)); return; }
     await click('#new-session-permission');
     await until(`!!document.querySelector('.launch-select-option[data-value="${value}"]')`, 'permission dropdown open');
     await click(`.launch-select-option[data-value="${value}"]`);
@@ -159,14 +179,44 @@ async function main() {
   async function create(mode, { confirmBypass = false } = {}) {
     if (!adopted) {
       await openLauncher('deepseek-acp');
-      await until('document.querySelector("#new-session-gw-setup .gw-inline-hit")?.innerText.includes("Continue")', 'gateway key detected', 25000);
-      await click('#new-session-gw-setup [data-gwi=adopt]');
-      await until('document.querySelectorAll("#new-session-model-cards .session-model-card[data-source=gateway]").length >= 2', 'gateway cards', 30000);
+      if (await ev(`!!document.getElementById('lc-f1-conn-link')?.getBoundingClientRect().width`)) {
+        // F1（2026-12）：就地网关配置下线（workspace-controller 见 LaunchF1.hasConn 就不再打开），改由左下「连接管理」页检测并采纳。
+        // 若触发了自动领免费模型（launch-f1.js maybeAutoClaim），进行中「使用此 Key」灰掉，要等它结束；最长等 90 秒。
+        // 注意：断网靠的是 Hub 进程的 HTTP(S)_PROXY，领取用的无头 Edge 在 Windows 上走系统代理、不读这两个变量，挡不住它。
+        await click('#lc-f1-conn-link');
+        // 打开连接页会同步画一次、再异步刷新检测结果并整块重画（launch-f1-conn.js render 用 innerHTML），
+        // 所以等「使用此 Key」可点且坐标隔 200ms 两次一致，再在同一次求值里取坐标点下去，不往会被重画冲掉的节点上打标记。
+        const adoptAt = `(()=>{const h=[...document.querySelectorAll('.lc-f1-conn-hit')].find(x=>x.innerText.includes('Continue'));const b=h&&h.querySelector('[data-cn="adopt"]:not(:disabled)');if(!b)return null;const r=b.getBoundingClientRect();return r.width&&r.height?{x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}:null;})()`;
+        let point = null;
+        const end = Date.now() + 90000;
+        while (Date.now() < end) {
+          const a = await ev(adoptAt).catch(() => null);
+          await sleep(200);
+          const b = await ev(adoptAt).catch(() => null);
+          if (a && b && a.x === b.x && a.y === b.y) { point = b; break; }
+        }
+        if (!point) throw new Error('Timeout: F1 连接管理检测到 Continue Key 且「使用此 Key」可点');
+        await shot('00b-f1-conn-adopt');
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
+        await until('document.querySelectorAll("#new-session-model-cards .session-model-card[data-source=gateway]").length >= 2', 'gateway cards', 30000);
+        if (await ev(`!document.getElementById('lc-f1-conn')?.hidden && !!document.querySelector('#lc-f1-conn [data-cn="back"]')`)) await click('#lc-f1-conn [data-cn="back"]');
+        report.adoptWith = 'f1-conn';
+      } else {
+        await until('document.querySelector("#new-session-gw-setup .gw-inline-hit")?.innerText.includes("Continue")', 'gateway key detected', 25000);
+        await click('#new-session-gw-setup [data-gwi=adopt]');
+        await until('document.querySelectorAll("#new-session-model-cards .session-model-card[data-source=gateway]").length >= 2', 'gateway cards', 30000);
+        report.adoptWith = 'gw-setup';
+      }
       adopted = true;
     }
     await openLauncher('deepseek-acp');
     await until('document.querySelectorAll("#new-session-model-cards .session-model-card[data-source=gateway]").length >= 1', 'gateway cards dsh', 20000);
     await until('!document.getElementById("new-session-permission-field").hidden', 'DSH 权限模式可见', 15000);
+    const runMode = await ev('(()=>{const f=document.getElementById("new-session-run-mode-field");return f&&!f.hidden?document.getElementById("new-session-run-mode").value:"(无运行方式选项)"})()');
+    report.runMode = runMode;
+    check('DSH 按终端方式建会话（本用例验终端审批）', runMode === 'pty' || runMode === '(无运行方式选项)', runMode);
     if (await ev('document.getElementById("new-session-permission").value') !== mode) {
       await pickPermission(mode);
       if (confirmBypass) {
@@ -227,11 +277,22 @@ async function main() {
     check('全新用户 DSH 默认编辑前确认', view.value === 'default', view);
     check('DSH 可选（不再灰掉整个下拉）', view.disabled === false, view);
     check('DSH 灰掉「只读」「自动判断」并写原因', view.options.filter(o => o.off).map(o => o.v).join() === 'plan,auto' && view.options.filter(o => o.off).every(o => o.why.length > 6), view.options);
-    await click('#new-session-permission');
-    await until('!!document.querySelector(".launch-select-option[data-value=plan]")', 'dropdown open');
-    await shot('00-dsh-dropdown');
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(`${segVisible} || document.getElementById("new-session-permission")?.getBoundingClientRect().width > 0`, 'permission control visible', 15000);
+    if (await ev(segVisible)) {
+      // 分段按钮：灰掉的两档按钮也要 disabled 并带原因（悬停提示），用户点不到。
+      const segView = await ev(`[...document.querySelectorAll('.lcc-seg[data-for="new-session-permission"] [data-lcc-value]')].map(b => ({ v: b.dataset.lccValue, off: b.disabled, why: b.title }))`);
+      report.freshSeg = segView;
+      const reasonOf = v => (view.options.find(o => o.v === v) || {}).why || '';
+      check('DSH 分段按钮灰掉「只读」「自动判断」', segView.filter(b => b.off).map(b => b.v).join() === 'plan,auto', segView);
+      check('DSH 灰掉的分段按钮悬停说明带上不支持原因', segView.filter(b => b.off).every(b => reasonOf(b.v).length > 6 && b.why.includes(reasonOf(b.v))), { segView, options: view.options });
+      await shot('00-dsh-segment');
+    } else {
+      await click('#new-session-permission');
+      await until('!!document.querySelector(".launch-select-option[data-value=plan]")', 'dropdown open');
+      await shot('00-dsh-dropdown');
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    }
 
     // 1. 编辑前确认（read-only）
     const ro = await create('default');
@@ -279,14 +340,22 @@ async function main() {
     check('完全放行：确认记住了（localStorage）', await ev('localStorage.getItem("hub.launch.permissionBypassAck.v1")') === '1');
     await shot('06-full-done');
 
-    // 4. 第二次选完全放行不再弹确认；本次覆盖不改默认
+    // 4. 重开沿用上次建会话用的「完全放行」（2026-12-02 起建成即记住，workspace-controller 建会话后 setDefault）；
+    //    改回「编辑前确认」是本次覆盖、不弹确认、出现「设为默认」；再选完全放行已确认过不再弹
     await openLauncher('deepseek-acp');
-    check('本次覆盖不改默认：重开仍是编辑前确认', await ev('document.getElementById("new-session-permission").value') === 'default');
+    check('建成即记住：重开沿用上次建会话用的完全放行', await ev('document.getElementById("new-session-permission").value') === 'bypassPermissions');
+    await pickPermission('default');
+    await until('document.getElementById("new-session-permission").value==="default"', 'override to default');
+    await sleep(500);
+    check('改保守档不弹确认', await ev('!document.querySelector("dialog[open]")'));
+    check('本次覆盖时出现「设为默认」', await ev('!document.getElementById("new-session-permission-setdefault").hidden'));
+    await shot('07-override-default');
     await pickPermission('bypassPermissions');
+    await until('document.getElementById("new-session-permission").value==="bypassPermissions"', 'back to bypass');
     await sleep(800);
     check('第二次选完全放行不再弹确认', await ev('!document.querySelector("dialog[open]")'));
-    check('本次覆盖时出现「设为默认」', await ev('!document.getElementById("new-session-permission-setdefault").hidden'));
-    await shot('07-override-setdefault');
+    check('回到默认档后「设为默认」收起', await ev('document.getElementById("new-session-permission-setdefault").hidden'));
+    await shot('07b-back-to-default');
     report.ok = true;
   } catch (error) {
     report.error = error.stack;

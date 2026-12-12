@@ -50,6 +50,45 @@ if (configDir && !isProbe) {
 if (log) fs.appendFileSync(log, JSON.stringify({ at: Date.now(), cwd, args, configDir: configDir || null,
   hubSession: process.env.CLAUDE_HUB_SESSION_ID || null, sessionId, resumed: !!resumeId, probe: isProbe, pid: process.pid }) + '\n');
 
+let cachedGitBash = undefined;
+function findGitBash(env = process.env) {
+  const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+  const bashIn = root => {
+    if (!root || !isFile(path.join(root, 'usr', 'bin', 'ls.exe')) || !isFile(path.join(root, 'usr', 'bin', 'grep.exe'))) return null;
+    return [path.join(root, 'bin', 'bash.exe'), path.join(root, 'usr', 'bin', 'bash.exe')].find(isFile) || null;
+  };
+  if (env.CLAUDE_CODE_GIT_BASH_PATH && isFile(env.CLAUDE_CODE_GIT_BASH_PATH)) return env.CLAUDE_CODE_GIT_BASH_PATH;
+  const win = path.resolve(env.SystemRoot || env.windir || 'C:\\Windows').toLowerCase();
+  const pathKey = Object.keys(env).find(k => k.toLowerCase() === 'path') || 'PATH';
+  const fromPath = String(env[pathKey] || '').split(path.delimiter).map(d => d.trim().replace(/^"|"$/g, '')).filter(Boolean).flatMap(dir => {
+    if (path.resolve(dir).toLowerCase().startsWith(win)) return [];
+    if (isFile(path.join(dir, 'git.exe')) || isFile(path.join(dir, 'bash.exe'))) { const up = path.dirname(dir); return [up, path.dirname(up)]; }
+    return [];
+  });
+  const roots = [env.ProgramFiles, env.ProgramW6432, env['ProgramFiles(x86)']].filter(Boolean).map(p => path.join(p, 'Git'))
+    .concat([env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs', 'Git'),
+      env.SCOOP && path.join(env.SCOOP, 'apps', 'git', 'current'),
+      env.USERPROFILE && path.join(env.USERPROFILE, 'scoop', 'apps', 'git', 'current')], fromPath);
+  for (const r of roots) { const b = bashIn(r); if (b) return b; }
+  return null;
+}
+
+// 照真实 CodeAgent / Claude CLI 在 Windows 上执行 hook 的外壳：有 Git Bash 用 bash -c，否则用 PowerShell；
+// 不能用 spawnSync(..., { shell: true })（cmd.exe），否则 bash 前置判断 `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; ...` 会因找不到 `[` 而静默 exit 0、跳过整条 hook。
+function hookInvocation(command, env = process.env) {
+  if (process.platform !== 'win32') return { file: '/bin/sh', args: ['-c', command] };
+  const forced = String(env.CLAUDE_HUB_HOOK_SHELL || '').trim().toLowerCase();
+  const bash = forced === 'powershell' ? null : (env === process.env ? (cachedGitBash !== undefined ? cachedGitBash : (cachedGitBash = findGitBash(env))) : findGitBash(env));
+  if (bash) return { file: bash, args: ['-c', command] };
+  const ps = path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return { file: fs.existsSync(ps) ? ps : 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')] };
+}
+
+function runHookCommand(command, opts = {}) {
+  const { file, args: argv } = hookInvocation(command, opts.env || process.env);
+  return spawnSync(file, argv, { windowsHide: true, env: process.env, ...opts });
+}
+
 function fireHook(event, name, extra = {}) {
   let settings = null;
   try { settings = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8')); } catch { return; }
@@ -60,8 +99,8 @@ function fireHook(event, name, extra = {}) {
     if (group.matcher && ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].includes(event)
         && !new RegExp(group.matcher).test(String(extra.tool_name || ''))) continue;
     if (hook.type !== 'command' || !hook.command) continue;
-    const r = spawnSync(hook.command, { input: payload, shell: true, timeout: 10000, windowsHide: true, env: process.env });
-    if (log) fs.appendFileSync(log, JSON.stringify({ at: Date.now(), hook: name, status: r.status, hubSession: process.env.CLAUDE_HUB_SESSION_ID || null }) + '\n');
+    const r = runHookCommand(hook.command, { input: payload, timeout: Math.max(20000, (hook.timeout || 10) * 1000) });
+    if (log) fs.appendFileSync(log, JSON.stringify({ at: Date.now(), hook: name, status: r.status, hubSession: process.env.CLAUDE_HUB_SESSION_ID || null, ...(r.error ? { error: r.error.message } : {}) }) + '\n');
   }
 }
 if (!isProbe) fireHook('SessionStart', 'session-start');
@@ -151,7 +190,7 @@ if (warningOpen) drawWarning(); else prompt();
 // executes the production CLI. No identity is forged or exposed to the driver.
 // Ordinary prompts are acknowledged through the same native hooks/JSONL path.
 if (process.env.CLAUDE_HUB_E2E === '1' && process.env.CODEAGENT_TEAM_FAKE_CONTROL_DIR && !isProbe) {
-  require('./team-control')({ sessionId, transcript, cwd, fireHook, prompt, menu });
+  require('./team-control')({ sessionId, transcript, cwd, fireHook, runHookCommand, prompt, menu });
   return;
 }
 let typed = '';

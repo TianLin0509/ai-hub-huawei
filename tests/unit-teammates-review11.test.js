@@ -109,8 +109,9 @@ test('「已撤销」集合走真实落盘：保存分身后重启，撤销仍�
   const B1 = await node(t, '乙', rootB, { closeSession: async () => {} });
   const s = B1.svc._state();
   const av = s.avatars[0];
-  s.threads['mate-x:' + av.id] = 'vis-old'; s.threadAccess['mate-x:' + av.id] = 'readonly';
-  B1.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'full' });
+  // 默认分身是全开（2026-12-11 起）：改成只读，指纹随之变化
+  s.threads['mate-x:' + av.id] = 'vis-old'; s.threadAccess['mate-x:' + av.id] = 'full';
+  B1.svc.handlers['avatar-save']({ id: av.id, name: av.name, kind: 'codeagent', access: 'readonly' });
   await B1.stop();
   const B2 = await node(t, '乙', rootB);
   assert.ok(B2.svc._state().revoked['vis-old'], '重启后撤销记录仍在');

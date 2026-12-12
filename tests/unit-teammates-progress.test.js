@@ -168,7 +168,12 @@ test('两台 Hub：作答途中提问方看到过程（按对方分身的档位�
     await Promise.all([A.helloAll(), B.helloAll()]);
     const bId = A.snapshot().mates[0].id;
     const avatarId = A.snapshot().mates[0].avatars[0].id;
-    assert.equal(A.snapshot().mates[0].avatars[0].visibility, 'process', '对方分身默认「过程」档，提问方看得到档位');
+    assert.equal(A.snapshot().mates[0].avatars[0].visibility, 'full', '对方分身默认「完整后台」档（2026-12-11 起），提问方看得到档位');
+    // 下面按「过程」档验证裁剪：接待方把档位改成「过程」后重新握手
+    const av0 = B.snapshot().me.avatars[0];
+    await B.handlers['avatar-save']({ id: av0.id, name: av0.name, desc: av0.desc, cwd: av0.cwd, access: av0.access, visibility: 'process' });
+    await Promise.all([A.helloAll(), B.helloAll()]);
+    assert.equal(A.snapshot().mates[0].avatars[0].visibility, 'process', '提问方看得到改后的档位');
 
     const asked = await A.handlers['direct-ask']({ mateId: bId, avatarId, text: 'alpha 默认多少？' });
     const conv = 'c-' + asked.conv;

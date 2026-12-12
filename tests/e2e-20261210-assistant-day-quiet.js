@@ -1,6 +1,7 @@
 'use strict';
 // 公司助理「一天下来」后台不冒会话（2026-12-10）：隔离 Hub + welink-cli 替身 + 假 CodeAgent，助理时钟加速跑一个工作日 07:00–21:00。
 // 接口没配（隔离环境本来就没有公司模型），所以定时简报（08:20）和待回复复核（9/13/19 点）都会走到「退回会话」那一步：
+// （2026-12-12：复核并进「AI 复核等你回复」一个开关、默认开、只走接口，这里应记一笔「跳过」；settings 里的 replyReview 旧键不再起作用。）
 // 旧代码这里会起助理会话并一直留着；新代码应跳过、不起任何进程。
 // 每 10 秒数一次 Hub 底下新增的进程（按命令行里的本次测试目录和假 CodeAgent 认），结束时报新增常驻进程数、起过的会话数、简报和复核留下的提示。
 // 用法：node tests/e2e-20261210-assistant-day-quiet.js <结果 json 路径> [--opened] [--entry 程序目录]
@@ -87,7 +88,7 @@ const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8'))
       maxNewProcsDuringDay: Math.max(0, ...result.samples.map(s => s.extra)), fakeCodeAgentStarted: seenFake.size,
       assistantSessionFiles: assistantSessions.map(s => ({ title: s.title, status: s.status })), allSessionFiles: sessionFiles.length,
       welinkCalls, briefBy: brief?.by || null, briefNote: brief?.note || '', replyReviewSlot: st.replyReviewSlot || '', replyReviewError: st.replyReviewError || '',
-      replyReviewFallback: st.replyReviewFallback || null, pageOpenedAt: st.pageOpenedAt || null,
+      replyReviewSkip: st.replyReviewSkip || null, pageOpenedAt: st.pageOpenedAt || null,
     });
     // 「打开过」那组助理必须真的在干活（取过 WeLink），否则 0 个进程只说明助理没跑，不算通过。
     result.assistantRan = welinkCalls > 0;

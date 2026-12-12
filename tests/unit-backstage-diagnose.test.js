@@ -159,3 +159,29 @@ test('复审 P2：回答通道是部门 API 网关时，401/超时指向网关�
   const g = run({ entry: { error: 'x', gatewayError: { code: 'bad_key', title: 'key 无效', message: '网关不认这个 key' } } });
   assert.equal(g.cause, 'gateway-config'); assert.equal(g.text, 'key 无效'); assert.deepEqual(acts(g), ['hub-bs:gateway-settings']);
 });
+
+// #118：已知问题表认出了「终端输入框残留」，卡片标题却写「出错了，Hub 暂时认不出原因」，自相矛盾；会话已关时「去后台」点不通。
+test('#118 终端输入框残留：标题就是认出的原因，提醒级；会话已关时不给「去后台」', () => {
+  const r = run({ entry: { error: '终端输入框未能清空，请到终端确认后再发送' } });
+  assert.equal(r.cause, 'input-residual');
+  assert.doesNotMatch(r.title, /认不出/);
+  assert.match(r.title, /终端输入框/);
+  assert.equal(r.level, 'warn');
+  assert.ok(acts(r).includes('known:open-backstage'));
+  const gone = run({ runtime: null, entry: { error: '终端输入框未能清空，请到终端确认后再发送' } });
+  assert.equal(gone.cause, 'input-residual');
+  assert.ok(!acts(gone).includes('known:open-backstage'), `${acts(gone)}`);
+  assert.equal(gone.canEnter, false);
+  assert.match(gone.text, /已经关了/);
+  // 说「点重新打开」时面板要真有这个按钮（offerRecreate），不能说了却没有。
+  const goneRe = run({ runtime: null, canRecreate: true, entry: { error: '终端输入框未能清空，请到终端确认后再发送' } });
+  assert.match(goneRe.todo, /重新打开/);
+  assert.equal(goneRe.offerRecreate, true);
+  assert.ok(!gone.offerRecreate);
+  assert.doesNotMatch(gone.todo, /重新打开/);
+});
+
+test('#118 已知问题表认出但没归到类别的条目：标题用认出的那条，不写「认不出」', () => {
+  const r = run({ entry: { error: 'DSH CLI 终端运行环境不完整' } });
+  assert.doesNotMatch(r.title, /认不出/);
+});

@@ -60,7 +60,7 @@ function fallbackBrief(snapshot, { day, now = Date.now(), settings = {}, commitm
     const settledLabel = m.aiVerdict === 'no' ? 'AI：不用回' : m.level === 'settled' || looksLike(m.text) === '像是已了结' ? '像是已说完'
       : m.group && !m.aiVerdict && at >= 0 && list.slice(at + 1).some(x => x.mine) ? '你之后在群里说过话' : '';
     const why = m.aiReason ? `；AI：${D.short(m.aiReason, 30)}` : '';
-    return item(m.sourceId, `${personLabel(m)}${m.group ? '（' + m.convName + '）@你' + (m.aiVerdict ? '' : '，处理情况待核对') : m.level === 'weak' ? '的私聊可能要回' : '发来的私聊待回复'}，${elapsed}：${D.short(m.text, 30)}${why}`,
+    return item(m.sourceId, `${personLabel(m)}${m.group ? '（' + m.convName + '）@你' + (m.aiVerdict ? '' : '，处理情况待核对') : m.level === 'weak' ? '的私聊可能要回' : m.judge === 'promised' && !m.aiVerdict ? '那边你说过稍后回复' : '发来的私聊待回复'}，${elapsed}：${D.short(m.text, 30)}${why}`,
       { ...(m.needsReplyReview && !m.aiVerdict ? { needsReplyReview: true } : {}), ...(hours ? { hours } : {}), ...(settledLabel ? { settledLabel } : {}),
         ...(m.level === 'weak' ? { maybe: true } : {}), ...(m.aiReason ? { aiReason: m.aiReason } : {}) });
   });
@@ -213,10 +213,12 @@ function refreshAwaiting(brief, snapshot, { now = Date.now(), settings = {}, don
       // 不在最新事实里（对方又说了话等）：旧的 AI 结论已过期，去掉标签、理由和正文后缀
       const { aiReason, ...rest } = x;
       const stale = x.settledLabel === 'AI：不用回';
-      return { ...rest, text: String(x.text || '').replace(/；AI：[^；]*$/, ''), ...(stale ? { settledLabel: undefined } : {}) };
+      return { ...rest, text: String(x.text || '').replace(/；AI：(?:(?!；AI：)[\s\S])*$/, ''), ...(stale ? { settledLabel: undefined } : {}) };
     }
     const { settledLabel, maybe, aiReason, needsReplyReview, ...base } = x;
-    const aiText = !x.text || x.text === f.text ? f.text : x.text + (f.aiReason && !String(x.text).includes(f.aiReason) ? `；AI：${D.short(f.aiReason, 30)}` : '');
+    // 旧的「；AI：…」后缀先去掉，再按最新结论决定带不带：关掉 AI 复核、或结论换了之后不留着上一轮的理由
+    const own = String(x.text || '').replace(/；AI：(?:(?!；AI：)[\s\S])*$/, '');
+    const aiText = !own || own === f.text || x.text === f.text ? f.text : own + (f.aiReason && !own.includes(f.aiReason) ? `；AI：${D.short(f.aiReason, 30)}` : '');
     return { ...base, text: aiText, ...(f.settledLabel ? { settledLabel: f.settledLabel } : {}), ...(f.maybe ? { maybe: true } : {}), ...(f.aiReason ? { aiReason: f.aiReason } : {}), ...(f.needsReplyReview ? { needsReplyReview: true } : {}) };
   });
   const have = new Set(kept.map(x => x.source));

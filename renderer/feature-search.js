@@ -39,6 +39,8 @@ function tokenScore(token, item) {
   const name = norm(item.name), where = norm(item.where), desc = norm(item.desc);
   if (name === token) return 100;
   if (name.startsWith(token)) return 80;
+  // 别名（如 Token 页的「账号」「登录」）按名字算（2026-12-12 审查 P1-1）。
+  for (const a of item.aliases || []) { const al = norm(a); if (al === token) return 90; if (al.startsWith(token)) return 75; }
   // 字母词在名字里也要从词头开始命中（搜「OD」不能命中「CodeAgent」）。
   const ascii = /^[a-z0-9]+$/.test(token);
   if (ascii ? new RegExp(`(^|[^a-z0-9])${token}`).test(name) : name.includes(token)) return 60;
@@ -187,6 +189,23 @@ function closeConfigModal(document) {
   if (modal && !modal.classList.contains('hidden')) document.getElementById('config-close')?.click();
 }
 
+// 是不是已经在这一页：左栏按钮标着当前页才算。「主页」按钮在会话、群聊里也可能标着当前页（侧栏外观只看全屏页），
+// 所以主页还要看主区真在主页（#terminal-panel 带 home-active，同 renderer.js 工具栏标题的判断，2026-12-12 审查 P1-2）。
+function alreadyOn(document, item) {
+  const click = item.kind === 'page' && item.steps && item.steps.length === 1 ? item.steps[0].click : null;
+  const el = click ? document.querySelector(click) : null;
+  if (!el || !(el.getAttribute('aria-current') === 'page' || (el.classList && el.classList.contains('active')))) return false;
+  if (click === '#btn-home') { const panel = document.getElementById('terminal-panel'); return !!(panel && panel.classList.contains('home-active')); }
+  return true;
+}
+
+// 界面上实际叫什么：索引里写了 labelFrom 的，读那个按钮的当前文字（公司版「Token」、其他版本「账号」）。
+function displayName(document, item) {
+  const el = item && item.labelFrom && document && document.querySelector(item.labelFrom);
+  const text = el && String(el.textContent || '').trim();
+  return text || (item && item.name) || '';
+}
+
 // 执行一条：不在配置弹窗里的目标先关掉弹窗；可选功能没开时改去「可选功能」停在那一项并说明。
 async function runFeature(item, { document, window, showMessage } = {}) {
   const mode = availability(document, window, item);
@@ -199,7 +218,10 @@ async function runFeature(item, { document, window, showMessage } = {}) {
     if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 🧩 可选功能），界面可能刚改过，请一键反馈告诉我们`);
     return result;
   }
+  // 已经在这一页时（如在主页点「主页」），跳转后界面看不出变化：说一句，免得以为没反应（2026-12-11 审查 P2）。
+  const here = alreadyOn(document, item);
   const result = await runSteps(document, item.steps);
+  if (result.ok && here) showMessage?.(`你已经在「${displayName(document, item)}」了`);
   if (!result.ok) showMessage?.(`没找到「${item.name}」的入口（${item.where}），界面可能刚改过，请一键反馈告诉我们`);
   return result;
 }
@@ -248,7 +270,7 @@ function mountSettingsSearch({ document, window, showMessage }) {
     results = availableResults(document, window, searchFeatures(q, loadFeatureIndex(), { limit: 10 }));
     sel = 0;
     list.innerHTML = results.length
-      ? results.map((r, i) => `<div class="hub-feature-search-item${i === 0 ? ' sel' : ''}" role="option" data-idx="${i}"><span>${esc(r.item.name)}</span><span class="desc">${esc(r.mode === 'enable' ? '可选功能，未开启' : r.item.desc)}</span><span class="where">${esc(r.item.where)}</span></div>`).join('')
+      ? results.map((r, i) => `<div class="hub-feature-search-item${i === 0 ? ' sel' : ''}" role="option" data-idx="${i}"><span>${esc(displayName(document, r.item))}</span><span class="desc">${esc(r.mode === 'enable' ? '可选功能，未开启' : r.item.desc)}</span><span class="where">${esc(r.item.where)}</span></div>`).join('')
       : '<div class="hub-feature-search-empty">没找到。换个说法试试，或者点底栏「问问 Hub」直接问。</div>';
     list.hidden = false;
   };
@@ -272,4 +294,4 @@ function mountSettingsSearch({ document, window, showMessage }) {
   return { input, render };
 }
 
-module.exports = { loadFeatureIndex, initials, searchFeatures, availability, availableResults, runFeature, mountSettingsSearch };
+module.exports = { loadFeatureIndex, initials, searchFeatures, availability, availableResults, runFeature, mountSettingsSearch, alreadyOn, displayName };

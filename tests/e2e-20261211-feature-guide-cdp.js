@@ -107,6 +107,33 @@ async function run(out, lang = 'zh') {
       await hover('#options-feedback'); const m2 = await tipText();
       check(whenLines(m1) === 1 && whenLines(m2) === 1, '英文界面悬停设置菜单两次只有一行', [m1, m2]);
       check(await holdTip(), '截图：英文界面设置菜单悬停'); await shot('10-en-hover-menu-twice', 0); await dropTip();
+      check(!/[一-鿿]/.test(m2), '英文界面设置菜单悬停卡没有中文', m2);
+      // 英文界面的功能大全：每项的功能名、所在位置、「什么时候用」都是英文（下一版补词条）
+      await click('#options-feature-guide');
+      await wait(guideOpen, 'guide open en');
+      const enRows = [];
+      const enTabs = await c.eval(`document.querySelectorAll('.feature-guide-dialog .fg-tab').length`);
+      for (let i = 0; i < enTabs; i++) {
+        await click(`.feature-guide-dialog .fg-tab:nth-child(${i + 1})`); await sleep(400);
+        enRows.push(...await c.eval(`[...document.querySelectorAll('.feature-guide-dialog .fg-item .fg-main, .feature-guide-dialog .fg-tab[aria-selected="true"], .feature-guide-dialog .au-title')].map(e=>e.innerText.replace(/\s+/g,' '))`));
+        (ev.enHeights = ev.enHeights || []).push(await c.eval(`(()=>{const d=document.querySelector('dialog.feature-guide-dialog');const b=d.querySelector('.au-body');return {h:Math.round(d.getBoundingClientRect().height),scroll:d.scrollHeight>d.clientHeight+1||b.scrollHeight>b.clientHeight+1}})()`));
+        if (i === 0) await shot('11-en-guide-start');
+        if (i === 1) await shot('12-en-guide-office');
+      }
+      const cjk = enRows.filter(t => /[一-鿿]/.test(t));
+      check(cjk.length === 0, '英文界面功能大全六个页签没有中文', cjk.slice(0, 8));
+      check(ev.enHeights.every(x => x.h <= 672 && !x.scroll), '英文界面每个页签也一屏放下（≤672px、无滚动）', ev.enHeights);
+      await closeDialogs(); await sleep(300);
+      // 已在主页时点「去试试 · 主页」：有一句提示
+      await click('#btn-home'); await sleep(400);
+      await c.eval('window.__hubFeatureGuide.open()'); await wait(guideOpen, 'guide open en 2');
+      await click('.feature-guide-dialog .fg-tab:nth-child(1)'); await sleep(300);
+      // 记下点击后新出现的文字（提示条几秒后会自动收起，用观察器当场记）
+      await c.eval(`(()=>{window.__fgAdded=[];window.__fgObs=new MutationObserver(ms=>{for(const m of ms){for(const n of m.addedNodes){const t=(n.innerText||n.textContent||'').trim();if(t)window.__fgAdded.push(t.slice(0,120))}if(m.type==='characterData'){const t=(m.target.textContent||'').trim();if(t)window.__fgAdded.push(t.slice(0,120))}}});window.__fgObs.observe(document.body,{childList:true,subtree:true,characterData:true});return true})()`);
+      await click('.feature-guide-dialog [data-fg-go="0"]');
+      const toast = await wait(`(window.__fgAdded||[]).find(t=>/already on|已经在/i.test(t))||null`, 'already-home toast', 4000).catch(() => null);
+      ev.added = await c.eval(`(window.__fgObs&&window.__fgObs.disconnect(), (window.__fgAdded||[]).slice(-12))`);
+      check(!!toast && /already on/i.test(toast), '已在主页时点「去试试 · 主页」有英文提示', toast || ev.added);
       check(ev.rendererErrors.length === 0, '界面无未捕获异常', ev.rendererErrors.slice(0, 3));
       return;
     }

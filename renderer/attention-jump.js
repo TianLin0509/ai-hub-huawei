@@ -83,6 +83,22 @@ function nextTarget(queue, activeId, full = null, accept = () => true) {
   return null;
 }
 
+// 底栏「未读」点击的目标（#112）：和底栏数字同一套名单（home-workbench.js buildHomeLanes().unread，含群聊、
+// 带 purpose 的会话、侧栏里的组队成员），等得最久的先看，从当前打开的那个往后循环。没有可跳的返回人话原因。
+function pickUnreadTarget({ sessions, meetings, activeId = null, activeMeetingId = null, now = Date.now() } = {}) {
+  const { buildHomeLanes } = require('./home-workbench.js');
+  const list = buildHomeLanes({ sessions: sessions instanceof Map ? sessions : new Map(), meetings: meetings || {}, now }).unread
+    .slice().sort((a, b) => (a.lastMessageTime || 0) - (b.lastMessageTime || 0) || String(a.id).localeCompare(String(b.id)));
+  const isActive = item => (item.type === 'meeting' ? item.id === activeMeetingId : item.id === activeId);
+  const at = list.findIndex(isActive);
+  for (let step = 1; step <= list.length; step += 1) {
+    const item = list[(Math.max(at, -1) + step) % list.length];
+    if (!isActive(item)) return { target: { id: item.id, type: item.type, title: item.title }, total: list.length, reason: '' };
+  }
+  if (!list.length) return { target: null, total: 0, reason: '没有待阅读的会话了' };
+  return { target: null, total: list.length, reason: `未读的就是当前打开的「${list[0].title}」，往下翻就能看到新回复` };
+}
+
 function summary(queue) {
   const input = queue.filter(row => row.needsInput).length, ready = queue.length - input;
   const parts = [];
@@ -95,7 +111,8 @@ function summary(queue) {
 
 // 刷新时机（包5#1，2026-12-10）：侧栏每次重画（会话状态有变化）时由 renderer.js 顺手调 refresh()，即事件驱动；
 // 另留 15 秒一次的低频兜底（等待态有按时间推移的判断），且窗口最小化、收托盘时兜底定时器整个撤掉，回来先补刷一次。
-function mount({ document: doc, getSessions, getActiveSessionId, selectSession, getLeadMap = null, intervalMs = 15000, timers = undefined }) {
+function mount({ document: doc, getSessions, getActiveSessionId, selectSession, getLeadMap = null, intervalMs = 15000, timers = undefined,
+  getMeetings = null, getActiveMeetingId = null, selectMeeting = null, notify = null }) {
   const bar = doc.querySelector('.session-detail-bar');
   if (!bar) return null;
   const button = doc.createElement('button');
@@ -123,13 +140,28 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
     if (target) selectSession(target.id);
     return !!target;
   }
-  // 底栏会话胶囊：「等你」只跳要你回复的，「未读」只跳有新结果的；那一类没有了就按原顺序跳下一个。
+  const say = message => { try { if (typeof notify === 'function') notify(message); } catch {} };
+  // 底栏会话胶囊：「等你」只跳要你回复的，那一类没有了就按原顺序跳下一个；
+  // 「未读」按底栏数字的同一套名单跳（#112：原来跳转名单排除了群聊、带 purpose 的会话和组队成员，数字是 1 点了没反应）。
   function jumpTo(kind) {
     refresh();
     const activeId = getActiveSessionId();
+    if (kind === 'unread') {
+      let picked;
+      try {
+        picked = pickUnreadTarget({ sessions: getSessions(), meetings: typeof getMeetings === 'function' ? getMeetings() : {},
+          activeId, activeMeetingId: typeof getActiveMeetingId === 'function' ? getActiveMeetingId() : null });
+      } catch (error) { picked = { target: null, reason: `没能跳过去：${error && error.message || '未知原因'}` }; }
+      const t = picked.target;
+      if (t && t.type === 'meeting' && typeof selectMeeting === 'function') { selectMeeting(t.id); return true; }
+      if (t && t.type !== 'meeting') { selectSession(t.id); return true; }
+      say(t ? `未读在群聊「${t.title}」，请在左侧打开它` : picked.reason);
+      return false;
+    }
     const wantInput = kind === 'waiting';
     const target = nextTarget(queue, activeId, full, item => !!item.needsInput === wantInput) || nextTarget(queue, activeId, full);
     if (target) selectSession(target.id);
+    else say('没有等你回复的会话了');
     return !!target;
   }
   button.addEventListener('click', jump);
@@ -141,4 +173,4 @@ function mount({ document: doc, getSessions, getActiveSessionId, selectSession, 
   return { refresh, jump, jumpTo, fallbackRunning: () => fallback.running(), dispose: () => fallback.dispose() };
 }
 
-module.exports = { attentionQueue, leadMapFrom, nextTarget, summary, mount };
+module.exports = { attentionQueue, leadMapFrom, nextTarget, summary, pickUnreadTarget, mount };

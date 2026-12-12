@@ -19,7 +19,7 @@ class MarttyCliSession extends AcpSession {
     this.loadHistory();this.currentModel=this.options.model;
     const martty=require.resolve('martty/package.json',{paths:[path.dirname(this.options.launch.args[0])]});
     const args=[path.join(path.dirname(martty),'bin/martty.js'),'--agent',this.options.launch.command,
-      '--agent-arg',path.join(__dirname,'../scripts/provider-cli-tap.js'),'--workspace',this.options.cwd,
+      '--agent-arg',require('./acp-profiles').dshRuntimeFile('../scripts/provider-cli-tap.js',__dirname),'--workspace',this.options.cwd,
       '--model',this.options.model];
     if(this.options.kind==='deepseek-acp')args.push('--provider','bailian-tpp');
     const resume=this.options.resumeId||this.saved?.sessionId;
