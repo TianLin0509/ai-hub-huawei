@@ -7,7 +7,7 @@ const path = require('path');
 const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, petLiveView, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
 const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
-const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
+const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isQuietNotice, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
 const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-packs');
 const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
@@ -88,6 +88,8 @@ function createHubPetController({
   company = false, available = true,
   getMainWindow, focusPrimaryWindow, sendToRenderer,
   noticeBus, isAssistantBusy = () => false,
+  // 2026-12-12 提醒定级：quietAllowed() → 「想看再看」的提醒现在有没有别处可看（助理开着才有助理页）；没有就照原样说。
+  quietAllowed = () => true,
   // 2026-11-09 联动：getSessionActivity() → { running }（正在跑的会话数）；askAssistant(text) → 交给助理的一问；
   // getPages() → { assistant: bool, rooms: { label, hint } | null }（右键菜单里放哪些入口）。
   getSessionActivity = () => null, askAssistant = null, getPages = () => ({}),
@@ -448,12 +450,19 @@ function createHubPetController({
     const live = liveStatusNow();
     return !!(live && live.status === 'meeting');
   }
+  // 这条现在按「想看再看」处理吗：出错、读不到一律按不是算（照常说，不丢提醒）。
+  function quietNow(item) {
+    try { return quietAllowed() !== false && isQuietNotice(item, settings.get()); } catch (_) { return false; }
+  }
   function gate(spokenAt, item) {
     // Recheck queued/current notices as well as newly arriving ones. Changing
     // the routing setting must also withdraw an already displayed pet bubble.
     if (item?.notify && !PET_ONLY_KINDS.has(item.kind) && !petTakes(item)) {
       return { ok: false, reason: 'notification-mode' };
     }
+    // 「想看再看」的提醒（简报已生成、下班小结、发文上新…，2026-12-11 提醒定级）：不开口，只进小圆点；设置里选了「这类也弹出来」才说。
+    // 正常情况下这类在 onNotice 里就直接进了小圆点；这里管的是已经举着、用户刚把「这类也弹出来」关掉的那一条。
+    if (quietNow(item)) return { ok: false, reason: 'minor' };
     return speakGate(settings.get(), { now: clock(), pose, fullscreen: fullscreen || screenFull, meeting: meetingNow() }, spokenAt, item);
   }
 
@@ -833,11 +842,13 @@ function createHubPetController({
     if (notice.notify && !PET_ONLY_KINDS.has(notice.kind) && !petTakes(notice)) return;
     // 有去处的通知（会话、页面）记下来：点卡片或面板里的「打开」时按它跳。
     if (notice.sessionId || notice.page || notice.noticeId || notice.action) remember(notice);
-    if (speech.push(notice)) {
+    // 「想看再看」的直接进小圆点：不顶掉正在举着的提醒（到点提醒、等你确认…），也不把躲着的桌宠叫出来。
+    const quiet = quietNow(notice);
+    if (speech.push(notice, { quiet })) {
       // 答完的会话记个时刻：30 分钟内答完 3 个，活泼档会说一句「连着答完好几个」（2026-11-17 r27g）。
       if (notice.notify && notice.kind === 'session' && notice.tone !== 'bad' && notice.err !== true) chatterTrack.doneAt = [...(chatterTrack.doneAt || []), clock()].slice(-10);
       // 被通知叫醒：夜里打盹时也醒过来说完（和被点一下一样醒一分钟）。
-      if (notice.notify) pettedAt = clock();
+      if (notice.notify && !quiet) pettedAt = clock();
       evaluate();
     }
   }
@@ -2168,6 +2179,7 @@ function createHubPetController({
     if (MODE_SET.has(patch.mode)) clean.mode = patch.mode;
     if (typeof patch.peekOnFullscreen === 'boolean') clean.peekOnFullscreen = patch.peekOnFullscreen;
     if (NOTIFY_MODES.includes(patch.notifyMode)) clean.notifyMode = patch.notifyMode;
+    if (typeof patch.notifyMinor === 'boolean') clean.notifyMinor = patch.notifyMinor;
     if (typeof patch.followSessions === 'boolean') clean.followSessions = patch.followSessions;
     if (typeof patch.showGrowth === 'boolean') clean.showGrowth = patch.showGrowth;
     if (typeof patch.clickPlay === 'boolean') clean.clickMode = patch.clickPlay ? 'play' : 'open';

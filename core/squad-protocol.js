@@ -6,6 +6,9 @@
 const { imageInputSupport } = require('./image-input-support');
 const DEFAULT_MAX_ROUNDS = 6;
 const MAX_TASKS_PER_ROUND = 8;
+// 成员每棒时限可选档（#1155）：长任务成员常要跑仿真、跑测试，30 分钟不够；默认仍是 30 分钟。
+const MEMBER_TURN_MINUTE_CHOICES = [30, 60, 120];
+const DEFAULT_MEMBER_TURN_MINUTES = 30;
 const HEADER_RE = /^\s*[【\[]\s*派工\s*[·・:：\-\s]?\s*(依次|顺序|串行|同时|并行)?\s*[】\]]\s*$/;
 const TASK_RE = /^\s*[-*]?\s*@([A-Za-z0-9_.\-一-鿿]+)\s*[:：]?\s*(.*)$/;
 // 不带【】的派工标题（#2263）：整行只有「派工 / 分工」，可带「如下」、一对括号说明或「·同时」这类模式词、冒号，
@@ -36,6 +39,8 @@ function normalizeConfig(raw) {
     enabled: value.enabled === true,
     leaderMemberId: value.leaderMemberId ? String(value.leaderMemberId) : '',
     maxRounds: Number.isFinite(rounds) && rounds >= 1 ? Math.min(rounds, 20) : DEFAULT_MAX_ROUNDS,
+    memberTurnMinutes: MEMBER_TURN_MINUTE_CHOICES.includes(Number(value.memberTurnMinutes))
+      ? Number(value.memberTurnMinutes) : DEFAULT_MEMBER_TURN_MINUTES,
     previousParticipants: Array.isArray(value.previousParticipants)
       ? value.previousParticipants.filter(Number.isInteger) : null,
   };
@@ -166,10 +171,19 @@ function memberPrompt(task, { leaderLabel = '负责人', mode = 'sequential', in
   return lines.join('\n');
 }
 
+// 成员仍在跑、已交回部分结果的说法（#1155）。kind：cap = 到了时限的 3 倍总上限；silent = 超过时限后长时间没有新输出但仍在运行。
+function partialText(kind) {
+  return kind === 'silent'
+    ? '超过每棒时限后长时间没有新输出，但仍在运行，已交回已有的部分结果（见上方群聊记录），它可能还没做完'
+    : '到总上限仍在干活，已交回已有的部分结果（见上方群聊记录），它可能还没做完';
+}
+
 function handbackPrompt(outcomes, { round = 1, maxRounds = DEFAULT_MAX_ROUNDS } = {}) {
   const atLimit = round >= maxRounds;
   const lines = [`【Hub 交回 · 第 ${round}/${maxRounds} 轮】`];
   for (const item of outcomes) {
+    // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，不是失败。
+    if (item.partial) { lines.push(`- @${item.memberId} ${item.label}：${partialText(item.partial)}`); continue; }
     lines.push(item.ok
       ? `- @${item.memberId} ${item.label}：已交回（回答见上方群聊记录）`
       : `- @${item.memberId} ${item.label}：没有完成（${reasonText(item.reason)}）`);
@@ -296,6 +310,7 @@ function dispatchNote(task) {
 module.exports = {
   LEADER_TURN_TIMEOUT_MS,
   MEMBER_TURN_TIMEOUT_MS,
+  MEMBER_TURN_MINUTE_CHOICES,
   leaderMissText,
   leaderMissHint,
   noDispatchNote,
@@ -308,6 +323,7 @@ module.exports = {
   leaderPrompt,
   memberPrompt,
   handbackPrompt,
+  partialText,
   leaderNeedsRestart,
   leaderInputResidual,
   leaderRecoverMode,

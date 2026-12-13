@@ -48,6 +48,7 @@ const allTools = [
   }, ['op']) },
   { name: 'ppt_materials', description: '查团队PPT素材库（PPT Doctor 素材库与团队素材包，一个素材是一个原生形状：栏头、光带、箭头、编号、卡片等）。不填 query 和 category 先看分类与数量；按分类或名称词筛，返回名称、分类、素材文件与页码。用户要做页、改页或问用什么版式元素时用；推荐时写素材名和分类，告诉用户在 PPT 页「素材」Tab 选中后点「插入到当前 PPT」。只读。', annotations: { readOnlyHint: true }, inputSchema: schema({ query: string, category: string, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50 } }) },
   { name: 'ppt_make', description: '提交做页任务的页面说明，Hub 生成可编辑PPT。只在提问给了 jobId 的做页任务里用；spec 是页面说明对象，结构沿用提问里的示意内容。返回 path 和自查提醒 warnings；warnings 非空时按提醒修改后再提交一次，最多修改两轮。', inputSchema: schema({ jobId: string, skeletonId: { type: 'string', description: '自动选骨架任务里填这一版用的骨架编号' }, spec: { type: 'object', description: '页面说明：title、可选 note，以及 col / row 版面树；叶子是带 type 的组件' } }, ['jobId', 'spec']) },
+  { name: 'ppt_fill', description: '按模板填：用户给原版模板 .pptx、要填的页码和材料时用。Hub 复制原稿写一份「原名-已填写-时间.pptx」，只换指定页的文字，其余页、版式、图片不动，不打开 PowerPoint。发起：填 file（本机完整路径）、pages、material，返回 jobId 和 task（要填的位置、容量与规则）；提交：填 jobId 和 plan（按 task 里的格式）。返回 tooLong 时缩写后再提交一次，最多两轮；最后按返回的 report 向用户说明。', inputSchema: schema({ jobId: string, file: { type: 'string', description: '模板 .pptx 的本机完整路径（发起时填）' }, pages: { type: 'array', items: { type: 'integer', minimum: 1 }, description: '要填的页码（发起时填）' }, material: { type: 'string', description: '用户给的材料原文（发起时填）' }, keepFont: { type: 'boolean', description: '保持模板原字体；默认 false，写入的文字用微软雅黑' }, plan: { type: 'object', description: '填写方案：{"<页码>": {"S1": ["段落"], "T1": {"rows": [["格"]]}}, "说明": "…", "未放下": ["…"]}' } }) },
   { name: 'ppt_make_skeleton', description: '取一个做页骨架的示意内容（页面说明 JSON）。只在「自动选骨架」的做页任务里用：id 是提问骨架目录里的编号。', inputSchema: schema({ id: string }, ['id']) },
   { name: 'running_overview', description: '在跑一览：程序生成的只读快照，按「在等你回复 / 卡住嫌疑 / 运行中 / 刚完成」分组，每行写会话名、类型、状态、多久没输出、进展卡第一句、组队角色，带 ⚠ 矛盾提示。用户问「在跑什么」「进展怎么样」「哪些任务还在跑」「总结一下正在跑的任务」时先调它，照表转述。', annotations: { readOnlyHint: true }, inputSchema: schema({}) },
   { name: 'list_sessions', description: '列出这台电脑 Hub 里的会话：编号、标题、目录、状态（stuck 卡住等确认 / running 运行中 / reply 答完等回复 / idle 空闲 / closed 没打开）。用户问「现在有哪些会话」「谁卡住了」时先调它。', annotations: { readOnlyHint: true }, inputSchema: schema({}) },
@@ -66,7 +67,7 @@ const SESSIONS = ['running_overview', 'list_sessions', 'read_session', 'send_ses
 const TOOLSETS = {
   desk: [...WELINK, 'meeting_search', 'portal_todo', 'assistant_memory', 'pet_remind', ...SESSIONS],
   phone: [...WELINK, 'meeting_search', 'portal_todo', 'assistant_memory', 'pet_remind', ...SESSIONS],
-  ppt: ['ppt_find', 'ppt_read', 'ppt_library', 'ppt_lookup_frame', 'ppt_imgtext', 'ppt_materials', 'ppt_make', 'ppt_make_skeleton'],
+  ppt: ['ppt_find', 'ppt_read', 'ppt_library', 'ppt_lookup_frame', 'ppt_imgtext', 'ppt_materials', 'ppt_make', 'ppt_make_skeleton', 'ppt_fill'],
   brief: ['welink_inbox', 'welink_message', 'welink_meetings'],
 };
 const toolset = process.env.HUB_COMPANY_TOOLSET || '';

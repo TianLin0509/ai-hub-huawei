@@ -71,6 +71,9 @@ function mountSection({ document, window, ipcRenderer }) {
     '    <option value="off">关闭：都不弹，只留到点提醒、出错这类要紧的</option>',
     '  </select>',
     '  <p class="config-reading-note" id="cfg-notify-mode-note">左栏的未读标记不受影响；小卡右上角的齿轮也能回到这里。</p>',
+    '  <label class="config-reading-note" id="cfg-notify-minor-row" for="cfg-notify-minor" style="display:flex;align-items:center;gap:7px;margin:8px 0 0;font-weight:400;cursor:pointer" title="这类「想看再看」的提醒默认只留在助理页（今天栏和未读点），不弹小卡、桌宠不开口；勾上后照常弹出来">',
+    '    <input type="checkbox" id="cfg-notify-minor" style="width:auto;flex:none;margin:0;padding:0;accent-color:var(--brand)"><span>今日简报、下班小结、发文上新、节假日倒计时、晚走关怀这类也弹出来（默认只留在助理页）</span>',
+    '  </label>',
     '  <p class="config-reading-note config-save-error" id="cfg-notify-mode-save-error" role="alert" hidden></p>',
     '  <div class="config-field" id="cfg-codeagent-cli-notify-row" style="display:none;margin-top:10px">',
     '    <label for="cfg-codeagent-cli-notify">CodeAgent 自带的完成提醒</label>',
@@ -88,6 +91,7 @@ function mountSection({ document, window, ipcRenderer }) {
   else host.appendChild(notifySection);
   const notifyEl = notifySection.querySelector('#cfg-notify-mode');
   const notifyNote = notifySection.querySelector('#cfg-notify-mode-note');
+  const minorEl = notifySection.querySelector('#cfg-notify-minor');
 
   const enabledEl = section.querySelector('#cfg-hub-pet-enabled');
   const roleEl = section.querySelector('#cfg-hub-pet-role');
@@ -96,6 +100,7 @@ function mountSection({ document, window, ipcRenderer }) {
   function fill(data) {
     if (data && data.settings) {
       notifyEl.value = data.settings.notifyMode || 'pet';
+      minorEl.checked = data.settings.notifyMinor === true;
       const petOff = notifyEl.value === 'pet' && !(data.available && data.settings.enabled);
       notifyNote.textContent = petOff
         ? (data.available ? '桌宠现在没开，先用右下角小卡；在本页「助理桌宠」打开后改由桌宠说。' : '这个版本没有桌宠，先用右下角小卡。')
@@ -147,6 +152,7 @@ function mountSection({ document, window, ipcRenderer }) {
     void refreshCli();
   }
   notifyEl.addEventListener('change', () => save({ notifyMode: notifyEl.value }, notifyError));
+  minorEl.addEventListener('change', () => save({ notifyMinor: minorEl.checked }, notifyError));
   enabledEl.addEventListener('change', () => save({ enabled: enabledEl.checked }, petError));
   roleEl.addEventListener('change', () => save({ role: roleEl.value }, petError));
   modeEl.addEventListener('change', () => save({ mode: modeEl.value }, petError));

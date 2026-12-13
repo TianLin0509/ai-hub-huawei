@@ -1,0 +1,23 @@
+{
+  "// 做页「按模板填」（2026-12-12）": "Fill from template",
+  "按模板填": "Fill from template",
+  "按模板填（填写中…）": "Fill from template (filling…)",
+  "开始填写": "Start filling",
+  "填写中…": "Filling…",
+  "换一份模板": "Choose another template",
+  "要填的材料": "Content to fill in",
+  "填写报告": "Fill report",
+  "再填一份": "Fill another",
+  "返回修改": "Back to edit",
+  "读模板": "Read template",
+  "写内容": "Write content",
+  "生成文件": "Create file",
+  "上一屏": "Previous",
+  "下一屏": "Next",
+  "看助理在做什么": "See what the assistant is doing",
+  "先在左边点选要填的页（可多选）": "Pick the slides to fill on the left (multiple allowed)",
+  "保持模板原字体（默认把写入的文字设成微软雅黑）": "Keep the template fonts (by default new text uses Microsoft YaHei)",
+  "可以先去做别的，填好后会提醒你，结果也会出现在「历史记录」里。": "You can do something else meanwhile; you will be notified when it is done, and the result also appears in History.",
+  "正在读模板里的文字位置…": "Reading the text positions in the template…",
+  "预览画不出来": "Preview unavailable"
+}

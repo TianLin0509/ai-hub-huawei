@@ -32,7 +32,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "arrow",
@@ -63,7 +63,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     }
    ]
   },

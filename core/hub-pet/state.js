@@ -137,7 +137,7 @@ function decidePose(ctx = {}) {
 }
 
 // 硬门禁：命中时连正在显示的气泡也撤下（安静档、安静一小时、今天静音、全屏、开会）。
-const HARD_GATES = new Set(['quiet-mode', 'quiet-hour', 'silent-today', 'focus', 'fullscreen', 'meeting', 'notification-mode']);
+const HARD_GATES = new Set(['quiet-mode', 'quiet-hour', 'silent-today', 'focus', 'fullscreen', 'meeting', 'notification-mode', 'minor']);
 
 // 专注 25 分钟（2026-12-05）：和「安静一小时」一样不闲聊、普通通知只进小圆点；要紧的照常说——
 // 等你确认的会话、到点提醒（桌宠的和助理的），以及对用户刚点的东西的回应。
@@ -190,7 +190,8 @@ class SpeechQueue {
 
   // item：{ id, kind, title, text, sessionId?, sticky?, notify?, tone?, page?, noticeId?, count? }。同一 id 只收一次。
   // notify：通知卡片（会话完成等）。它插到队首，正在说的话先收进小圆点，让最新的结果马上出来（连续完成几个会话时不排队干等）。
-  push(item) {
+  // quiet：「想看再看」的提醒（2026-12-12 提醒定级）。直接进小圆点——不排队、不顶掉正在说的那条，也不算「还没看到」（不为它把躲着的桌宠叫出来）。
+  push(item, { quiet = false } = {}) {
     const id = cleanText(item && item.id, 160);
     const title = cleanText(item && item.title, 80);
     if (!id || !title || this.seen.has(id)) return false;
@@ -227,9 +228,11 @@ class SpeechQueue {
       }
       // 不能在桌宠上批的审批（看不全、有风险）：原因单独一行显示，不被正文的 3 行截断吃掉（复审 P1-5）。
       if (item.kind === 'session-wait' && item.approveNote) entry.approveNote = cleanText(item.approveNote, 60);
+      if (quiet) { this.toDot(entry, { unseen: false }); return true; }
       if (this.current) { if (!this.current.ack) this.toDot(this.current); this.current = null; this.held = null; }
       this.pending.unshift(entry);
-    } else if (entry.ack) this.pending.unshift(entry);   // 回应那句紧跟着用户的点击说，不排在别的闲聊后面
+    } else if (quiet) this.toDot(entry, { unseen: false });
+    else if (entry.ack) this.pending.unshift(entry);   // 回应那句紧跟着用户的点击说，不排在别的闲聊后面
     else this.pending.push(entry);
     return true;
   }
@@ -297,12 +300,12 @@ class SpeechQueue {
     return changed;
   }
 
-  toDot(item) {
+  toDot(item, { unseen = true } = {}) {
     if (this.held && this.held.id === item.id) this.held = null;
     // 卡片上的审批按钮只在举着时有效：进小圆点时去掉请求信息，面板里只能「打开」（复审 P2-1：请求号不出主进程）。
     const { until, at, approve: _approve, ...rest } = item;
     this.dots.push(item.notify ? { ...rest, at } : rest);   // 通知卡片收进小圆点后，面板里要显示几点到的
-    if (item.kind !== 'chatter') this.unseen.add(item.id);
+    if (unseen && item.kind !== 'chatter') this.unseen.add(item.id);
     while (this.dots.filter(item => item.kind !== 'reminder').length > this.keepDots) this.dots.splice(this.dots.findIndex(item => item.kind !== 'reminder'), 1);
   }
 

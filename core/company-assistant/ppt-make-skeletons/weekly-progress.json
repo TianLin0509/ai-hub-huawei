@@ -17,7 +17,7 @@
      "type": "bignum",
      "value": "XX",
      "label": "本期完成",
-     "color": "green"
+     "color": "red"
     },
     {
      "type": "bignum",
@@ -39,7 +39,7 @@
      "type": "panel",
      "head": {
       "text": "已完成",
-      "style": "pill-teal"
+      "style": "pill"
      },
      "body": {
       "type": "text",
@@ -52,7 +52,7 @@
       ],
       "bullet": "✓"
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "panel",
@@ -70,7 +70,7 @@
        "事项六：写当前进度"
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "panel",
@@ -88,7 +88,7 @@
        "风险：写不支持会怎样"
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     }
    ]
   },

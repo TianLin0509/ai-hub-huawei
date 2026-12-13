@@ -201,6 +201,11 @@ class HubTools {
       this.a.ppt.traceEvent?.({ kind: 'make_submit', jobId: args.jobId, skeletonId: args.skeletonId || '', warnings: r?.warnings?.length || 0 });
       return r;
     }
+    if (name === 'ppt_fill') {
+      const r = this.a.ppt.make.fillTool(args, ctx);
+      this.a.ppt.traceEvent?.({ kind: args.jobId ? 'make_submit' : 'fill_prepare', jobId: args.jobId || r?.jobId || '', tooLong: r?.tooLong?.length || 0 });
+      return r;
+    }
     if (name === 'ppt_make_skeleton') {
       this.a.ppt.traceEvent?.({ kind: 'make_skeleton', id: String(args.id || '') });
       return this.a.ppt.make.skeletonGuide(args.id);

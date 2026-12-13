@@ -1533,7 +1533,7 @@ class GroupChatOrchestrator {
     const writtenNative = new Set();
     const handoffAnsweredSids = new Set();
     for (const r of results) {
-      if (this._writeSettledAnswer(turnNum, r.sid, r.text, r.status, r.attemptId)) writtenNative.add(r.sid);
+      if (this._writeSettledAnswer(turnNum, r.sid, r.text, r.status, r.attemptId, undefined, { stillRunning: r.stillRunning })) writtenNative.add(r.sid);
     }
     // 一位 AI 先完成、其他成员仍在跑时，patchTurnResult 会先把可用结果写进 messages。
     // 完整 turn 尚未建立时从这些持久消息恢复合并基线，避免最后一个成员结算时把
@@ -1894,13 +1894,16 @@ class GroupChatOrchestrator {
       || this.state.turns.find(turn => turn.n === turnNum)?.attemptIdBy?.[sid];
     return !this.getAttempt(currentId)?.detached || currentId === attemptId;
   }
-  _writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish) {
+  _writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish, { stillRunning = '' } = {}) {
+    // 小队成员到总上限仍在跑、交回部分结果（#1155）：已流出的正文也要进卡片与负责人上下文。
+    // 卡片状态仍是 errored / 等待回答超时，迟到的完整回答照常覆盖。
+    const partial = status === 'errored' && !!stillRunning;
     const entry = this.answerFileFor(turnNum, sid);
     if (entry?.writer !== 'hub' || entry.kind !== 'plain') {
-      this._fillAnswerFromChat(turnNum, sid, text, status);
+      this._fillAnswerFromChat(turnNum, sid, text, partial ? 'completed' : status);
       return false;
     }
-    if (entry.attemptId !== attemptId || !['completed', 'manual_extracted', 'interrupted'].includes(status)) return false;
+    if (entry.attemptId !== attemptId || !(['completed', 'manual_extracted', 'interrupted'].includes(status) || partial)) return false;
     if (!String(text || '').trim() && status !== 'completed') return false;
     const prior = this.state.messages.find(msg => msg.role === 'assistant' && msg.sid === sid
       && Number(msg.turnNum) === Number(turnNum) && msg.attemptId === attemptId && !msg.supplementReply && !isProgressUpdateMessage(msg));
@@ -1995,6 +1998,7 @@ class GroupChatOrchestrator {
     completedAt,
     beforePublish,
     promptDelivered,
+    stillRunning,
   } = {}) {
     if ((runId && this.isRetiredRun(runId)) || !this._ownsAnswerAttempt(turnNum, sid, attemptId)) return null;
     const turn = this.state.turns.find(t => t.n === turnNum);
@@ -2011,7 +2015,7 @@ class GroupChatOrchestrator {
     const attemptIdBy = pending ? {} : (turn.attemptIdBy = turn.attemptIdBy || {});
     const providerTurnIdBy = pending ? {} : (turn.providerTurnIdBy = turn.providerTurnIdBy || {});
     const failureBy = pending ? {} : (turn.failureBy = turn.failureBy || {});
-    const wroteNative = this._writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish);
+    const wroteNative = this._writeSettledAnswer(turnNum, sid, text, status, attemptId, beforePublish, { stillRunning });
     let msg = this.state.messages.find(m => m && Number(m.turnNum) === Number(turnNum)
       && m.role === 'assistant' && m.sid === sid && !m.supplementReply && !isProgressUpdateMessage(m));
     if (status === 'handed_off' && !String(text || '').trim()

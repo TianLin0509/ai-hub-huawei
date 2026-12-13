@@ -88,7 +88,8 @@ test('后台按钮文字只在结构化会话改写，切回其他会话恢复�
 });
 
 test('「本轮结束后打开真实终端」只第一次提示', () => {
-  assert.match(renderer, /if \(result\?\.deferred && !deferredOpenHintShown\(\)\) showToast\(/);
+  // C29 r2（审查 P2-3）：收起登记延后时不弹这句「打开」的提示。
+  assert.match(renderer, /if \(result\?\.deferred && !\/\^structured\/\.test\(to\) && !deferredOpenHintShown\(\)\) showToast\(/);
   assert.match(renderer, /localStorage\.getItem\('hub\.channel\.deferred-open-hint'\) === '1'/);
 });
 

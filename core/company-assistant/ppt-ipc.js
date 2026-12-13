@@ -157,6 +157,11 @@ function createPptHandlers(service) {
     'ppt-team-pack-check': () => service.ppt.materials.checkTeamPack(),
     // 做页 Tab（2026-11-11）：选骨架 → 助理写页面说明 → 引擎生成；样例不经模型。打开、插入只在用户点击时执行。
     'ppt-make-skeletons': () => ({ ok: true, skeletons: service.ppt.make.listSkeletons() }),
+    // 模板库（12-12）：状态 / 一键下载 / 取消 / 帮我挑模板（只发精简目录给公司模型）。
+    'ppt-templates-status': () => service.ppt.templates.status(),
+    'ppt-templates-install': () => service.ppt.templates.install(),
+    'ppt-templates-cancel': () => service.ppt.templates.cancel(),
+    'ppt-templates-pick': request => service.ppt.templates.pick({ brief: request?.brief, list: service.ppt.make.listSkeletons(), runtime: service.featureRuntime?.() }),
     'ppt-make-pick-pptx-pages': async request => {
       let filePath = String(request?.filePath || '');
       if (!filePath) {
@@ -167,6 +172,18 @@ function createPptHandlers(service) {
       }
       return service.ppt.make.inspectPptxPages(filePath);
     },
+    'ppt-make-fill-pick': async request => {
+      let filePath = String(request?.filePath || '');
+      if (!filePath) {
+        const { dialog } = require('electron');
+        const r = await dialog.showOpenDialog({ title: '选择要按模板填的 PPT（.pptx）', properties: ['openFile'], filters: [{ name: 'PowerPoint 演示文稿', extensions: ['pptx'] }] });
+        if (r.canceled || !r.filePaths[0]) return { ok: true, canceled: true };
+        filePath = r.filePaths[0];
+      }
+      return service.ppt.make.inspectFillTemplate(filePath);
+    },
+    'ppt-make-fill-page': request => service.ppt.make.fillPagePreview(request?.filePath, request?.page),
+    'ppt-make-fill-start': request => service.ppt.make.startFill(request),
     'ppt-make-extract-skeleton': request => service.ppt.make.startExtractSkeleton({
       filePath: request?.filePath,
       page: request?.page,

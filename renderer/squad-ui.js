@@ -6,7 +6,8 @@ const { ipcRenderer } = require('electron');
 const views = new Map();           // meetingId → view
 const listeners = new Set();
 const PLACEHOLDER = '小队模式：你只和负责人说话，负责人拆任务派给成员，成员做完自动交回；开头写 @成员 可单独找他';
-const STEP_LABEL = { waiting: '待开始', running: '进行中', done: '已交回', failed: '未完成', stopped: '已停止' };
+const STEP_LABEL = { waiting: '待开始', running: '进行中', done: '已交回', failed: '未完成', stopped: '已停止', partial: '已交回部分结果' };
+const MEMBER_MINUTES = [30, 60, 120];
 
 function esc(value) {
   return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -65,6 +66,9 @@ async function openSettings(meeting, anchor, { setParticipants, onError = () => 
     <label class="mr-squad-field">负责人最多连续派工几轮（到了先停下问你，防止空转耗额度）
       <input type="number" min="1" max="20" step="1" data-squad-rounds value="${esc(cfg.maxRounds || 6)}">
     </label>
+    <label class="mr-squad-field">成员每棒时限（到点还在干活会自动续等，最长到 3 倍）
+      <select data-squad-member-minutes>${MEMBER_MINUTES.map(n => `<option value="${n}"${n === (Number(cfg.memberTurnMinutes) || 30) ? ' selected' : ''}>${n} 分钟${n === 30 ? '（默认）' : ''}</option>`).join('')}</select>
+    </label>
     <ul class="mr-squad-notes">
       <li>运行中可点「停止小队」，或直接 @某位成员单独说话。</li>
       <li>关掉后群聊恢复原样：消息发给点亮头像的成员。</li>
@@ -86,7 +90,8 @@ async function openSettings(meeting, anchor, { setParticipants, onError = () => 
   const apply = async enabledNext => {
     const leaderMemberId = pop.querySelector('[data-squad-leader]')?.value || '';
     const maxRounds = Number(pop.querySelector('[data-squad-rounds]')?.value) || 6;
-    const result = await ipcRenderer.invoke('squad:configure', { meetingId: meeting.id, enabled: enabledNext, leaderMemberId, maxRounds });
+    const memberTurnMinutes = Number(pop.querySelector('[data-squad-member-minutes]')?.value) || 30;
+    const result = await ipcRenderer.invoke('squad:configure', { meetingId: meeting.id, enabled: enabledNext, leaderMemberId, maxRounds, memberTurnMinutes });
     if (!result || result.ok === false) { showError((result && result.reason) || '保存失败'); return; }
     store(result);
     if (typeof setParticipants === 'function') {
@@ -121,6 +126,14 @@ function runText(run) {
   return run.note || '';
 }
 
+const clock = ts => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+// 成员超过每棒时限、仍在干活（#1155）：只读一行，自动续等，不需要用户操作。
+function overrunRows(run) {
+  const list = Object.entries((run && run.overruns) || {});
+  if (!list.length) return '';
+  return list.map(([memberId, o]) => `<div class="mr-squad-overrun" data-squad-overrun-member="${esc(memberId)}"><span class="mr-orch-muted">@${esc(o.label)} 已超过每棒时限，仍在干活，自动续等${o.autoUntil ? `至 ${clock(o.autoUntil)}` : ''}</span></div>`).join('');
+}
+
 function renderStrip(row, meeting, { onError = () => {} } = {}) {
   const v = view(meeting);
   const run = v?.run || null;
@@ -132,6 +145,7 @@ function renderStrip(row, meeting, { onError = () => {} } = {}) {
         <strong class="mr-orch-label">小队 · 负责人 ${esc(v?.leaderLabel || '')}</strong>
         <span class="mr-orch-muted">${esc(runText(run))}</span>${steps}
         <span class="mr-orch-muted">成员做完自动交回负责人 · @成员 可直接点名</span>
+        ${live ? overrunRows(run) : ''}
       </div>
       <div class="mr-orch-actions">${live ? '<button type="button" data-squad-stop>停止小队</button>' : ''}${run && run.recoverable
         ? `<button type="button" class="primary" data-squad-resume>${run.recoverMode === 'restart-only' ? '重启负责人' : run.restartLeader ? '重启负责人并继续' : '重新交给负责人'}</button>` : ''}</div>

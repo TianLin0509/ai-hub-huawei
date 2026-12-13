@@ -1670,7 +1670,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   for (const channel of ['feature-agents:changed', 'company-api:changed']) ipcRenderer.on(channel, () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
   document.addEventListener('tool-version-changed', e => { if (['welink', 'ppt-doctor'].includes(e.detail?.tool) && page && !page.hidden) void load().then(() => { const panel = page.querySelector('[data-slot="panel"]'); if (e.detail.tool === 'welink' && panel?.dataset.kind === 'settings' && !panel.hidden) openSettings(); }).catch(() => {}); });
   ipcRenderer.on('company-assistant:notice', (_e, notice) => {
-    if (notice?.title) showMessage?.(notice.title);
+    // quiet：「想看再看」的提醒（简报已生成、下班小结…）只亮未读点、列进今天栏，不出轻提示（2026-12-11 提醒定级）
+    if (notice?.title && !notice.quiet) showMessage?.(notice.title);
     if (!page || page.hidden) document.getElementById('btn-company-assistant')?.classList.add('has-unread');
   });
   // 点桌面通知：打开助理页（主进程用固定编号 company-assistant）。

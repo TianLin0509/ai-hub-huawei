@@ -335,6 +335,18 @@ if (process.env.CLAUDE_HUB_DATA_DIR) {
 if (String(process.env.AI_HUB_CRASH_DUMPS || '').trim() !== '0') {
   try { crashReporter.start({ uploadToServer: false, compress: true }); }
   catch (error) { console.warn('[crash] crashReporter start failed:', error && error.message); }
+  // 转储只留最近 3 个、总量 ≤100 MB（C28b）：启动后稍等再清，不拖慢启动；失败只记一行。
+  const crashTrim = setTimeout(() => {
+    try {
+      const dir = app.getPath('crashDumps');
+      if (!dir) return;
+      require('./core/crashpad-trim').trimCrashpadReports(dir)
+        .then(r => { if (r.removed.length) console.log(`[crash] 清理旧崩溃转储 ${r.removed.length} 个（${Math.round(r.bytesFreed / 1048576)} MB），保留 ${r.kept.length} 个`); })
+        .catch(error => console.warn('[crash] 清理旧崩溃转储失败：', error && error.message));
+    } catch (error) { console.warn('[crash] 清理旧崩溃转储失败：', error && error.message); }
+  }, 20000);
+  crashTrim.unref?.();
+  app.once('will-quit', () => clearTimeout(crashTrim));
 }
 const HIDDEN_E2E_WINDOW_REQUESTED = process.env.CLAUDE_HUB_E2E === '1'
   && process.env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden';
@@ -1993,6 +2005,8 @@ function createWindow() {
         focusPrimaryWindow,
         sendToRenderer,
         noticeBus: require('./core/company-assistant/notice-bus').noticeBus(),
+        // 提醒定级：助理关着时没有「只留在助理页」这回事，桌宠照原样说（2026-12-12）
+        quietAllowed: () => optionalFeatures.get('assistant') === true,
         // 等级联动（2026-11-12）：桌宠身上的等级与特效来自「个人」页；摸桌宠记一次亲密度。
         getProfile: () => profileController?.brief() || null,
         // 低开销模式（2026-11-23 P1 L3）：开着时桌宠静默省电，提醒气泡照常。
@@ -3894,6 +3908,8 @@ try {
       downloadsDir: () => isIsolatedHub() ? path.join(getHubDataDir(), 'downloads') : app.getPath('downloads'),
       getMeetingAskAside: () => askAsideService,
       runtime: require('./core/interface-first').loadRuntime, // 接口优先的纯文字任务（如待回复复核）用本机公司模型接口
+      // 提醒定级：「想看再看」的提醒不弹出来，也就不占每小时弹出条数（core/notice-level.js）
+      isQuietNotice: (notice) => optionalFeatures.get('assistant') === true && require('./core/notice-level').isQuietNotice(notice, hubPetController?.getSettings?.()),
       // 功能运行时（接口 / 工具循环 / 兜底链，core/feature-runtime）：会议理解、简报等接口化功能经它调模型；模块不在时走原路径。
       getFeatureRuntime: () => { try { return require('./core/feature-runtime'); } catch { return null; } },
       // 按电脑配置分档（2026-12-04）：轻载不预开、标准预开空闲 1 分钟回收；高配 null = 原来的 5 分钟。
@@ -4002,16 +4018,21 @@ try {
       // （Node 内置 fetch 不读代理，公司网络里直连 GitHub 会 10 秒后失败；2026-09-23 实测）。
       roomFetch: (...args) => net.fetch(...args),
     });
-    require('./core/company-assistant/notice-bus').noticeBus().on('notice', notice => {
-      sendToRenderer('company-assistant:notice', notice);
-      // 点通知打开助理页（页面认这个固定编号），不直接跳进会话。
-      // 团队来信（kind=crew）点开去社区「我的团队」，其余去助理页（2026-11-30 RSI）。
+    // 提醒总线上的每条提醒往哪走（main/assistant-notice-router.js）：窗口里的轻提示、助理页留存、右下角小卡。
+    // 提醒定级（2026-12-11 少打扰第三步，core/notice-level.js）：「想看再看」的（今日简报已生成、下班小结、发文上新、节假日倒计时、
+    // 晚走关怀）默认只留在助理页——记进今天栏、亮未读点，不出窗口内轻提示、不弹右下角小卡；设置里选了「这类也弹出来」时照旧。
+    // 助理关着、定级或设置读不到、助理页没留住时一律照常提醒。
+    // 点小卡去哪也在那边定：考勤提醒去考勤页（2026-12-08 考勤打磨 r1），团队来信去社区「我的团队」（2026-11-30 RSI），其余去助理页。
+    const assistantNoticeRouter = require('./main/assistant-notice-router').createAssistantNoticeRouter({
+      petSettings: () => hubPetController?.getSettings?.(),
+      assistantOn: () => optionalFeatures.get('assistant') === true,
+      keep: notice => { if (!companyAssistantService) throw new Error('助理服务还没起来'); companyAssistantService.keepNotice(notice); },
+      toRenderer: payload => sendToRenderer('company-assistant:notice', payload),
       // Hub 在前台：助理页已有轻提示和未读点，不再弹桌面小卡（紧急的照弹）。
-      if (skipDesktopCardInForeground(notice)) return;
-      // 考勤提醒（page='attendance'）点开直接去考勤页，不进助理页（2026-12-08 考勤打磨 r1）；其他 kind 不变。
-      try { void desktopNotificationController?.show({ sessionId: notice.page === 'attendance' ? 'page:attendance' : notice.kind === 'crew' ? (notice.sessionId || 'community-crew') : 'company-assistant', title: notice.title, body: notice.text, kind: 'assistant', noticeKind: notice.kind,
-        ...(notice.kind === 'digest' ? { noticeId: notice.id } : {}) }); } catch (error) { console.warn('[company-assistant] notification', error.message); }
+      skipCardInForeground: notice => skipDesktopCardInForeground(notice),
+      showCard: payload => desktopNotificationController?.show(payload),
     });
+    require('./core/company-assistant/notice-bus').noticeBus().on('notice', assistantNoticeRouter);
     // WeLink 命令行续期时先请员工助手代办免密登录（auth-keeper.renewViaWeclaw）；没装员工助手不发请求。
     companyAssistantService.weclaw = companyWeclawFetch();
     companyAssistantService.startTools();

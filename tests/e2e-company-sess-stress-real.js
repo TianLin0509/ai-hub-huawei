@@ -395,11 +395,44 @@ async function caseFlow() {
   await bootHub(kind);
   const { sid, info } = await createSession(kind, RUN_MODE);
   report.sid = sid; report.info = info;
+  //     「后台」只是看后台工作记录的视图开关，真实终端从「⋯」进、从「⋯」收（renderer/channel-status.js backstageClickAction / realTerminalMenuItems）。
+  //   旧卡片试点（结构化开关关着时）：cardRunMode=card + claude-stream-json，「后台」= 接力到真实终端。
+  let structured = false;
+  // 交接后新增的输出：真实终端条目会继承结构化阶段的会话缓冲（core/session-manager.js replacedForChannel.ringBuffer），
+  // xterm 也不清空；只看某个时刻之后新增的部分，免得卡片阶段打印过的字预先满足判据（r1 审查 P1-1）。
+  // r3（复审 P0-1 / P1-1）：不再拿「末尾 160 字」当标记（TUI 空闲底栏答完会原样重绘，lastIndexOf 会把答案吞掉；xterm 网格尾部空行会让标记失配回退整屏）。
+  //   会话缓冲（主进程 TerminalRingBuffer，只往尾部追加，满 1 MiB 才从头部截断）：按交接前的长度取偏移；
+  //     截断过（now 不再以 before 开头）：now = before 的某段后缀 + 新增。用 before 的尾段逐个找候选位置（indexOf 从前往后），
+  //     只认「now 开头到这里恰好是 before 的结尾」的那一处（重复出现的底栏等不会对错位置）；都对不上才整串返回。
+  //   xterm：只读当前可视屏，并剔除交接前可视屏里已有的行（卡片阶段的 42 不会从 scrollback 或残留行带回来）。
+  const afterStream = (before, now) => {
+    if (!before) return now;
+    if (now.startsWith(before)) return now.slice(before.length);
+    const m = before.slice(-160);
+    for (let i = now.indexOf(m); m && i >= 0; i = now.indexOf(m, i + 1)) {
+      if (before.endsWith(now.slice(0, i + m.length))) return now.slice(i + m.length);
+    }
+    return now;
+  };
+  const visibleLines = id => c.eval(`(() => { const t = typeof terminalCache !== 'undefined' && terminalCache.get(${j(id)})?.terminal; if (!t) return [];
+    const b = t.buffer.active; const out = []; for (let i = b.viewportY; i < b.viewportY + t.rows; i++) { const l = (b.getLine(i)?.translateToString(true) || '').trimEnd(); if (l.trim()) out.push(l); } return out; })()`).catch(() => []);
+  const snap = async id => ({ s: await screenText(id), v: await visibleLines(id) });
+  const newText = async (id, b) => {
+    const s = afterStream(b.s, await screenText(id));
+    const seen = new Set(b.v); const v = (await visibleLines(id)).filter(l => !seen.has(l));
+    return s + '\n' + v.join('\n');
+  };
   if (IS_CLAUDE) {
-    // 运行方式真的生效：卡片 = cardRunMode card + stream-json 后端；终端 = 两者都没有
+    // 运行方式真的生效：卡片 = 上面两种之一；终端 = 都没有
     await sleep(3000);
-    const st = await c.eval(`(() => { const s = sessions.get(${j(sid)}); return s && { card: s.cardRunMode || null, backend: s.runtimeBackend || null, agent: s.agentRuntime || null }; })()`);
-    check('Claude 运行方式是 ' + (CLAUDE_CARD ? '卡片（stream-json）' : '终端（PTY）'), CLAUDE_CARD ? st && st.card === 'card' && st.backend === 'claude-stream-json' : st && st.card !== 'card' && !st.backend, st);
+    let st = await sstate(sid);
+    structured = !!st && st.channelPrimary === 'structured';
+    for (const endS = Date.now() + 30000; structured && st && st.channel !== 'structured' && Date.now() < endS; await sleep(1000)) st = await sstate(sid);
+    report.claudeCardShape = !st ? null : structured ? 'structured' : st.card === 'card' ? 'card-pilot' : 'pty';
+    const cardOk = !!st && st.backend === 'claude-stream-json'
+      && (structured ? st.channel === 'structured' && st.card === 'pty' : st.card === 'card');
+    check('Claude 运行方式是 ' + (CLAUDE_CARD ? '卡片（stream-json，' + (structured ? '结构化主通道' : '卡片试点') + '）' : '终端（PTY）'),
+      CLAUDE_CARD ? cardOk : st && !st.channelPrimary && st.card !== 'card' && !st.backend, st);
   }
   if (info.runMode !== 'serve') check(CLAUDE_CARD ? '卡片通道就绪' : 'PTY 就绪', await waitSessionReady(sid, info, 240000));
   // ① 前台卡片回答
@@ -416,29 +449,77 @@ async function caseFlow() {
   check('② 有「后台」按钮', hasBtn);
   if (hasBtn) {
     t = Date.now();
-    // --inject-backstage-broken：故意让「后台」按钮失效（换成没有监听的克隆），用来证明下面的判定会失败。
-    if (flag('--inject-backstage-broken')) await c.eval('(() => { const b = document.querySelector("#btn-backstage"); b.replaceWith(b.cloneNode(true)); return true; })()');
-    await click('#btn-backstage');
+    // --inject-backstage-broken：故意让入口失效，用来证明下面的判定会失败（审查 P2-3）。
+    //   旧卡片试点：「后台」自 12-06 起是 document 捕获阶段委托（renderer/renderer.js 的 click 捕获监听），克隆元素去不掉点击行为，
+    //     只是断开渲染端缓存的 backstageButton 引用，aria-pressed 不再更新 → backstageShown() 判红；
+    //   结构化：「⋯」的监听直接绑在元素上（renderer/backstage-menu.js），克隆后菜单打不开 → 打开 / 收起真实终端都点不到。
+    if (flag('--inject-backstage-broken')) await c.eval('(() => { for (const id of ["#btn-backstage", "#btn-backstage-menu"]) { const b = document.querySelector(id); if (b) b.replaceWith(b.cloneNode(true)); } return true; })()');
+    const st1 = structured ? await sstate(sid) : null;
+    const ccBefore = st1 && st1.ccId;
+    const b2 = await snap(sid);
+    // 结构化：只点「⋯ → 打开真实终端」，产品应自己切到后台视图（renderer/renderer.js channelTakeover），这里不替它补点「后台」（审查 P2-2）。
+    const how = structured ? await openRealTerminal(true, { assist: false }) : (await click('#btn-backstage'), { via: 'backstage(card relay)' });
     // 界面真的切到后台：按钮按下、有可见的 xterm；缓冲区里有同一会话内容。都满足才算过。
     const backstageShown = () => c.eval(`(() => { const b = document.querySelector('#btn-backstage'); const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
       return b?.getAttribute('aria-pressed') === 'true' && [...document.querySelectorAll('.xterm')].some(vis); })()`).catch(() => false);
     let termOk = false, shown = false, term = '';
     const end = Date.now() + 90000;
-    while (Date.now() < end) { shown = await backstageShown(); term = await screenText(sid); if (shown && /42/.test(term) && term.length > 50) { termOk = true; break; } await sleep(1500); }
-    check('② 界面切到后台真终端，且是同一会话内容', termOk, { ms: Date.now() - t, shown, tail: term.slice(-300) });
+    // 原生会话编号不变（--resume 同一会话），才算过。
+    let st2 = null, attached = !structured, sameId = !structured;
+    while (how && Date.now() < end) {
+      shown = await backstageShown();
+      if (structured) {
+        term = await newText(sid, b2); st2 = await sstate(sid);
+        attached = !!st2 && /^pty/.test(st2.channel || '') && CLAUDE_READY.test(term);
+        sameId = !!ccBefore && !!st2 && st2.ccId === ccBefore;
+      } else term = await screenText(sid);
+      if (shown && attached && sameId && /42/.test(term) && term.length > 50) { termOk = true; break; }
+      await sleep(1500);
+    }
+    check('② 界面切到后台真终端，且是同一会话内容', termOk, { ms: Date.now() - t, how, shown, attached,
+      ...(structured ? { channel: st2 && st2.channel, sameId, ccBefore, ccAfter: st2 && st2.ccId } : {}), tail: term.slice(-300) });
     await sleep(2000);
     await shot('flow-2-backstage');
     // ③ 后台状态下再问一句（输入条仍在）→ 切回前台
     let sentInBackstage = true;
+    const b3 = await snap(sid);
     await sendText(sid, '请只回复 8 乘以 9 的结果数字，不要任何其它内容', { keepView: true }).catch(e => { sentInBackstage = false; log('后台发送失败', String(e)); });
-    // 发送后仍停在后台，并在真终端里等到回答
+    // 发送后仍停在后台，并在真终端里等到回答（结构化只看发送后新增的输出）
     let termAnswer = false; const endT = Date.now() + 180000;
-    while (Date.now() < endT) { if (/(^|\D)72(\D|$)/.test(await screenText(sid))) { termAnswer = true; break; } await sleep(1500); }
+    while (Date.now() < endT) { if (/(^|\D)72(\D|$)/.test(structured ? await newText(sid, b3) : await screenText(sid))) { termAnswer = true; break; } await sleep(1500); }
     const stillBackstage = await backstageShown();
-    check('③ 保持后台状态发送，真终端里出回答', sentInBackstage && termAnswer && stillBackstage, { sentInBackstage, termAnswer, stillBackstage });
-    if (await c.eval('document.querySelector("#btn-backstage")?.getAttribute("aria-pressed")') === 'true') await click('#btn-backstage');
-    await sleep(1500);
-    check('③ 点「后台」后回到卡片', !(await backstageShown()));
+    const st3 = structured ? await sstate(sid) : null;
+    const stillPty = !structured || (!!st3 && /^pty/.test(st3.channel || ''));
+    check('③ 保持后台状态发送，真终端里出回答', sentInBackstage && termAnswer && stillBackstage && stillPty,
+      { sentInBackstage, termAnswer, stillBackstage, ...(structured ? { stillPty, channel: st3 && st3.channel } : {}) });
+    if (structured) {
+      // 等终端这一轮真的结束（屏幕 5 秒不变且会话不在 running，最多 90 秒），免得「收起」被登记成本轮结束后再收（审查 P0-1 竞态、复审 P2-2）。
+      let last = await screenText(sid), stableSince = Date.now();
+      for (const endI = Date.now() + 90000; Date.now() < endI; await sleep(1000)) {
+        const now = await screenText(sid);
+        if (now !== last) { last = now; stableSince = Date.now(); continue; }
+        if (Date.now() - stableSince >= 5000 && (await sstate(sid))?.status !== 'running') break;
+      }
+      // 不替它点「后台」（审查 P0-1）。
+      t = Date.now();
+      const pick = await backstageMenuPick(/^收起真实终端/);
+      let st4 = null, back = false, cardView = false, sameId4 = false;
+      for (const endB = Date.now() + 95000; pick.picked && Date.now() < endB; await sleep(1500)) {
+        st4 = await sstate(sid);
+        back = !!st4 && st4.channelPrimary === 'structured' && st4.channel === 'structured' && st4.backend === 'claude-stream-json';
+        // 还要当前视图是 card、「后台」没按下。
+        cardView = !!st4 && st4.view === 'card' && !(await backstagePressed()) && !(await backstageShown());
+        sameId4 = !!ccBefore && !!st4 && st4.ccId === ccBefore;
+        if (back && cardView && sameId4) break;
+      }
+      // 返程 pty → structured 也必须是同一个原生会话（复审 P2-1）
+      check('③ ⋯ 收起真实终端后回到卡片', !!pick.picked && back && cardView && sameId4,
+        { ms: Date.now() - t, picked: !!pick.picked, items: pick.items, back, cardView, view: st4 && st4.view, channel: st4 && st4.channel, sameId: sameId4 });
+    } else {
+      if (await c.eval('document.querySelector("#btn-backstage")?.getAttribute("aria-pressed")') === 'true') await click('#btn-backstage');
+      await sleep(1500);
+      check('③ 点「后台」后回到卡片', !(await backstageShown()));
+    }
     const both = await waitOverlay(sid, /(^|\D)72(\D|$)/, 180000);
     const ov = await overlayText();
     check('③ 切回前台两轮都在', both && /(^|\D)42(\D|$)/.test(ov), { tail: ov.slice(-400) });
@@ -556,13 +637,15 @@ async function backstageMenuPick(re) {
   await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }).catch(() => {});
   return { menu: true, items, picked: false };
 }
-async function openRealTerminal() {
-  if (!STRUCT) { await click('#btn-backstage'); return { via: 'backstage(card relay)' }; }
+// assist=false：只点菜单，不替产品补点「后台」（产品打开真实终端时应自己切到后台视图）；返回里记 autoSwitched。
+async function openRealTerminal(structured = STRUCT, { assist = true } = {}) {
+  if (!structured) { await click('#btn-backstage'); return { via: 'backstage(card relay)' }; }
   const r = await backstageMenuPick(/打开真实终端|在真实终端打开/);
   if (!r.picked) { log('⋯ 里没有打开真实终端', r); return null; }
   // 打开后到后台视图里看终端（结构化会话的「后台」只是视图开关）
-  await sleep(1000); if (!await backstagePressed()) await click('#btn-backstage');
-  return { via: '⋯', items: r.items };
+  await sleep(1000); const autoSwitched = await backstagePressed();
+  if (!autoSwitched && assist) await click('#btn-backstage');
+  return { via: '⋯', items: r.items, autoSwitched };
 }
 async function backToCard() {
   if (STRUCT) {

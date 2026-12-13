@@ -48,7 +48,7 @@
       "col": [
        {
         "type": "card",
-        "frame": "soft",
+        "frame": "line",
         "num": 1,
         "title": "根因一（主要）",
         "items": [
@@ -58,7 +58,7 @@
        },
        {
         "type": "card",
-        "frame": "soft",
+        "frame": "line",
         "num": 2,
         "title": "根因二",
         "items": [
@@ -68,7 +68,7 @@
        },
        {
         "type": "card",
-        "frame": "soft",
+        "frame": "line",
         "num": 3,
         "title": "根因三",
         "items": [

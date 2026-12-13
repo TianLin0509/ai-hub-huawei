@@ -9,7 +9,9 @@ const VERSION = '1.0.0';
 const EMU = 9525, W = 1280, H = 720;
 const FONT = '微软雅黑';
 const LADDER = [44, 40, 36, 32, 28, 24, 20, 18, 16, 14, 12, 11, 10];
-const C = { red: 'C00000', blue: '0000FF', dblue: '1F4E79', text: '262626', gray: '7F7F7F', line: 'BFBFBF', soft: 'F7F7F7', head: 'F2F2F2', yellow: 'FFFF00', green: '00B050', white: 'FFFFFF', lblue: 'DEEBF7', mblue: 'BDD7EE', cream: 'FFF2CC', orange: 'ED7D31' };
+// 默认调色板只有三类语义色：强调红（结论、关键数字）、深蓝（对照、变化）、黑灰（结构）。
+// blue 保留旧键名，值与 dblue 相同（{b:} 不再用纯蓝）；yellow/cream/green/orange 只为兼容显式写法保留，默认不用。
+const C = { red: 'C7000B', blue: '1F4E79', dblue: '1F4E79', text: '262626', gray: '7F7F7F', line: 'BFBFBF', soft: 'F7F7F7', head: 'F2F2F2', yellow: 'FFFF00', green: '00B050', white: 'FFFFFF', lblue: 'DEEBF7', mblue: 'BDD7EE', cream: 'FFF2CC', orange: 'ED7D31', dgray: '595959' };
 
 // ---------- 文字 ----------
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -56,6 +58,33 @@ function isDarkHex(hex) {
   const r = parseInt(hex.slice(0, 2), 16), g = parseInt(hex.slice(2, 4), 16), b = parseInt(hex.slice(4, 6), 16);
   return (r * 299 + g * 587 + b * 114) / 1000 < 128;
 }
+// ---------- 审美体检用的颜色判断 ----------
+function hexRgb(hex) { return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)]; }
+const hexLum = hex => { const [r, g, b] = hexRgb(hex); return (r * 299 + g * 587 + b * 114) / 1000; };
+// 颜色归类：neutral（黑白灰）、red（强调红及其浅色）、blue（深蓝及其浅色）、other（调色板以外）
+function colorFamily(hex) {
+  const [r, g, b] = hexRgb(hex), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx - mn < 32) return 'neutral';
+  const d = mx - mn;
+  let h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (h * 60 + 360) % 360;
+  if (h <= 15 || h >= 335) return 'red';
+  if (h >= 195 && h <= 230) return 'blue';
+  return 'other';
+}
+const COLOR_NAME = h => { const [r, g, b] = hexRgb(h); if (r > 200 && g > 200 && b < 120) return '黄'; if (g > r && g > b) return b > g * 0.75 ? '青' : '绿'; if (r > 180 && g > 100 && b < 90) return r - g > 90 ? '橙' : '金'; if (b > r && b > g) return '蓝紫'; return '杂色'; };
+// 浅色底：非白、亮度高的纯色或渐变（渐变取不透明色标的平均亮度）
+function fillIsLight(f) {
+  if (!f || f === 'none') return false;
+  if (typeof f === 'string') { const h = normHex(f) || normHex(NAMED_COLORS[f.toLowerCase()] || ''); return !!h && h !== 'FFFFFF' && hexLum(h) > 200; }
+  if (f.color) { const h = normHex(f.color); return !!h && h !== 'FFFFFF' && hexLum(h) > 200 && num(f.alpha, 100) > 30; }
+  if (Array.isArray(f.stops)) {
+    const st = f.stops.filter(s => s[2] == null || num(s[2], 100) > 30).map(s => normHex(s[1])).filter(Boolean);
+    if (!st.length || st.every(h => h === 'FFFFFF')) return false;
+    return st.reduce((a, h) => a + hexLum(h), 0) / st.length > 190;
+  }
+  return false;
+}
 function resolveTheme(spec) {
   const t = spec && typeof spec.theme === 'object' && spec.theme ? spec.theme : null;
   if (!t) return { custom: false, bg: C.white, dark: false, red: C.red, dblue: C.dblue, text: C.text, gray: C.gray, line: C.line, soft: C.soft, head: C.head };
@@ -71,7 +100,7 @@ function resolveTheme(spec) {
   return { custom: true, bg, dark, red: accent, dblue: secondary, text, gray, line, soft, head };
 }
 
-// 行内标记：**粗**  {r:红} {b:蓝} {g:绿} {y:黄底红字} {k:灰}
+// 行内标记：**粗**  {r:红} {b:深蓝} {g:绿} {y:兼容旧写法，按红字加粗、不画底色} {k:灰}
 function parseRuns(s, base, pal) {
   const P = pal || C;
   const out = []; s = String(s == null ? '' : s);
@@ -83,9 +112,9 @@ function parseRuns(s, base, pal) {
     else {
       const k = m[2], t = m[3].replace(/\*\*/g, '');
       if (k === 'r') push(t, { color: P.red, b: true });
-      else if (k === 'b') push(t, { color: P.custom ? P.dblue : C.blue, b: true });
+      else if (k === 'b') push(t, { color: P.dblue, b: true });
       else if (k === 'g') push(t, { color: C.green, b: true });
-      else if (k === 'y') push(t, { color: P.red, b: true, hl: C.yellow });
+      else if (k === 'y') push(t, { color: P.red, b: true });
       else push(t, { color: P.gray });
     }
     i = m.index + m[0].length;
@@ -191,6 +220,13 @@ function sp(ctx, o) {
     const ps = o.paras.length ? o.paras : [{ runs: [{ t: '' }], align: 'l' }];
     tx = `<p:txBody><a:bodyPr wrap="${o.wrap || 'square'}" lIns="${ep(ins[0])}" tIns="${ep(ins[1])}" rIns="${ep(ins[2])}" bIns="${ep(ins[3])}" anchor="${o.anchor || 't'}"${o.vert ? ` vert="${o.vert}"` : ''}><a:noAutofit/></a:bodyPr><a:lstStyle/>${ps.map(p => paraXml(p, o.sz || 14, ctx.pal)).join('')}</p:txBody>`;
   }
+  if (ctx.audit && !o.noAudit) {
+    const r = { x: num(o.x, 0), y: num(o.y, 0), w: num(o.w, 0), h: num(o.h, 0) };
+    const words = o.paras ? o.paras.map(p => (p.runs || []).map(x => x.t).join('')).join('').trim() : '';
+    const light = fillIsLight(o.fill);
+    if (words) ctx.audit.texts.push(Object.assign({ words, light }, r));
+    else if (light && r.w * r.h > 400) ctx.audit.fills.push(r);
+  }
   ctx.out.push(`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(o.name || 'shape')} ${id}"/><p:cNvSpPr${o.paras && !o.fill && !o.line ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr><p:spPr>${xf}${g}${fillXml(o.fill)}${lineXml(o.line)}${o.shadow ? SHADOW : ''}</p:spPr>${tx}</p:sp>`);
   return id;
 }
@@ -211,15 +247,15 @@ function lineSeg(ctx, x1, y1, x2, y2, l) {
 }
 const GRAD = {
   blue: { stops: [[0, '9DC3E6'], [100, '2E75B6']], ang: 90 }, gray: { stops: [[0, 'E7E6E6'], [100, 'AFABAB']], ang: 90 },
-  red: { stops: [[0, 'E97C7C'], [100, 'C00000']], ang: 90 }, orange: { stops: [[0, 'F8CBAD'], [100, 'ED7D31']], ang: 90 },
-  roof: { stops: [[0, 'D0D0D0'], [100, 'FFFFFF']], ang: 90 }, panel: { stops: [[0, 'F2F2F2'], [100, 'FFFFFF']], ang: 90 },
-  fadeRed: { stops: [[0, 'FFFFFF', 0], [12, 'F4B6B6'], [35, 'A50021'], [65, 'A50021'], [88, 'F4B6B6'], [100, 'FFFFFF', 0]], ang: 0 },
+  red: { stops: [[0, 'E3666C'], [100, 'C7000B']], ang: 90 }, orange: { stops: [[0, 'F8CBAD'], [100, 'ED7D31']], ang: 90 },
+  roof: { stops: [[0, 'D0D0D0'], [100, 'FFFFFF']], ang: 90 }, panel: { stops: [[0, 'F2F2F2'], [100, 'FFFFFF']], ang: 90 }, // 仅显式 frame:soft 时用
+  fadeRed: { stops: [[0, 'FFFFFF', 0], [12, 'F4B6B6'], [35, 'C7000B'], [65, 'C7000B'], [88, 'F4B6B6'], [100, 'FFFFFF', 0]], ang: 0 },
   fadeBlue: { stops: [[0, 'FFFFFF', 0], [12, 'BDD7EE'], [35, '1F4E79'], [65, '1F4E79'], [88, 'BDD7EE'], [100, 'FFFFFF', 0]], ang: 0 },
   fadeGray: { stops: [[0, 'FFFFFF', 0], [12, 'D9D9D9'], [35, '595959'], [65, '595959'], [88, 'D9D9D9'], [100, 'FFFFFF', 0]], ang: 0 },
   band: { stops: [[0, 'DEEBF7', 0], [30, 'BDD7EE', 70], [50, '9DC3E6', 85], [70, 'BDD7EE', 70], [100, 'DEEBF7', 0]], ang: 0 },
   bandGray: { stops: [[0, 'F2F2F2', 0], [30, 'D9D9D9', 70], [50, 'BFBFBF', 85], [70, 'D9D9D9', 70], [100, 'F2F2F2', 0]], ang: 0 },
-  chevB: { stops: [[0, 'DEEBF7'], [100, 'BDD7EE']], ang: 90 }, chevG: { stops: [[0, 'F2F2F2'], [100, 'D9D9D9']], ang: 90 }, chevY: { stops: [[0, 'FFF2CC'], [100, 'FFE699']], ang: 90 },
-  pillB: { stops: [[0, '2E75B6'], [100, '1F4E79']], ang: 90 }, pillG: { stops: [[0, 'BF9000'], [100, '7F6000']], ang: 90 }, pillT: { stops: [[0, '2E9CA6'], [100, '1B6B73']], ang: 90 }, pillR: { stops: [[0, 'D64545'], [100, 'A50021']], ang: 90 },
+    pillB: { stops: [[0, '2E75B6'], [100, '1F4E79']], ang: 90 }, // 旧写法 pill-gold / pill-teal 收进调色板：金色改深灰、青色改深蓝
+  pillG: { stops: [[0, '7F7F7F'], [100, '595959']], ang: 90 }, pillT: { stops: [[0, '2E75B6'], [100, '1F4E79']], ang: 90 }, pillR: { stops: [[0, 'D9363E'], [100, 'C7000B']], ang: 90 },
   arrow: { stops: [[0, 'D9D9D9'], [100, 'F2F2F2', 30]], ang: 90 },
 };
 
@@ -252,14 +288,19 @@ function mainSize(n, horiz) {
 function layout(ctx, n, b) {
   if (!n) return;
   if (n.row || n.col) {
-    const horiz = !!n.row, kids = (n.row || n.col).filter(Boolean), gap = num(n.gap == null ? (horiz ? 14 : 10) : n.gap, horiz ? 14 : 10);
+    // 交付模式：先无副作用地标出要隐藏的空图位，再按原顺序遍历（保证 imageSlots 顺序与版面一致）
+    const all = (n.row || n.col).filter(Boolean), hidden = all.map(k => !!(ctx.delivery && slotEmpty(ctx, k)));
+    const horiz = !!n.row, kids = all.filter((k, i) => !hidden[i]), gap = num(n.gap == null ? (horiz ? 14 : 10) : n.gap, horiz ? 14 : 10);
     const pad = num(n.pad, 0); b = { x: b.x + pad, y: b.y + pad, w: Math.max(0, b.w - 2 * pad), h: Math.max(0, b.h - 2 * pad) };
     const total = (horiz ? b.w : b.h) - gap * Math.max(0, kids.length - 1);
     let fixed = 0, wsum = 0;
-    kids.forEach(k => { const s = mainSize(k, horiz); if (s != null) fixed += s; else wsum += Math.max(0.01, num(k.w, 1)); });
+    // 交付模式下竖排时，子块里去掉的空图位按比例让出高度给兄弟块，避免整排留白
+    const wOf = k => Math.max(0.01, num(k.w, 1)) * (ctx.delivery && !horiz ? Math.max(0.4, 1 - emptyShare(ctx, k)) : 1);
+    kids.forEach(k => { const s = mainSize(k, horiz); if (s != null) fixed += s; else wsum += wOf(k); });
     let pos = horiz ? b.x : b.y;
-    kids.forEach(k => {
-      const s = mainSize(k, horiz); const len = s != null ? s : Math.max(0, (total - fixed) * Math.max(0.01, num(k.w, 1)) / (wsum || 1));
+    all.forEach((k, i) => {
+      if (hidden[i]) { hideSlots(ctx, k); return; }
+      const s = mainSize(k, horiz); const len = s != null ? s : Math.max(0, (total - fixed) * wOf(k) / (wsum || 1));
       layout(ctx, k, horiz ? { x: pos, y: b.y, w: len, h: b.h } : { x: b.x, y: pos, w: b.w, h: len });
       pos += len + gap;
     });
@@ -272,10 +313,55 @@ function layout(ctx, n, b) {
 
 const COMP = {};
 
+// 交付模式：没贴图的图位（含只装着空图位的行列）不画，空间让给同一模块里的其余内容；图位仍记进 imageSlots 供预览填图
+function slotLabel(n) { return n.placeholder || n.desc || '贴图'; }
+function slotEmpty(ctx, k) {
+  if (!k || typeof k !== 'object') return false;
+  if (k.type === 'image') return !(k.path && resolveAllowedImage(k.path, ctx));
+  const kids = k.row || k.col;
+  if (Array.isArray(kids)) { const ks = kids.filter(Boolean); return ks.length > 0 && ks.every(x => slotEmpty(ctx, x)); }
+  // 只装空图位的面板（栏名只是图的标签）、没有任何文字的纯图卡片：交付时整块去掉，不留空壳框
+  if (k.type === 'panel') return !!k.body && slotEmpty(ctx, k.body);
+  if (k.type === 'card') return !k.items && !k.body && !k.title && !k.metric && !!k.image && slotEmpty(ctx, cardImage(k));
+  return false;
+}
+function cardImage(k) { return Object.assign({ type: 'image', w: k.imageW || 0.8 }, k.image); }
+// 横排里的纯装饰项（箭头、间隔、分隔线）不参与「各列最小空图比例」的计算
+const DECOR = { arrow: 1, gap: 1, band: 1, rule: 1 };
+// 估算一个块在竖直方向上有多大比例是空图位（交付时会被去掉）：竖排按权重加权，横排取各列最小值
+function emptyShare(ctx, k) {
+  if (!k || typeof k !== 'object') return 0;
+  if (k.type === 'image') return slotEmpty(ctx, k) ? 1 : 0;
+  if (k.col || k.row) {
+    const ks = (k.col || k.row).filter(Boolean);
+    if (!ks.length) return 0;
+    if (k.row) { const real = ks.filter(x => !DECOR[x.type]); return real.length ? Math.min(...real.map(x => emptyShare(ctx, x))) : 0; }
+    const ws = ks.map(x => (mainSize(x, false) != null ? 0 : Math.max(0.01, num(x.w, 1))));
+    const tot = ws.reduce((a, b) => a + b, 0) || 1;
+    return ks.reduce((a, x, i) => a + ws[i] * emptyShare(ctx, x), 0) / tot;
+  }
+  if (k.type === 'panel') return 0.85 * emptyShare(ctx, k.body);
+  if (k.type === 'card' && k.image && k.stack === 'col' && slotEmpty(ctx, cardImage(k))) {
+    const iw = Math.max(0.01, num(cardImage(k).w, 0.8)), tw = Math.max(0.01, num(k.textW, 1));
+    return 0.8 * iw / (iw + tw);
+  }
+  return 0;
+}
+function hideSlots(ctx, k) {
+  if (k.type === 'image') {
+    if (k.path) ctx.warn.push('图片路径不在允许的附件目录内，交付文件里先不放这张图，请在 PowerPoint 中手动插入或通过附件上传');
+    ctx.slots.push(slotLabel(k)); ctx.hiddenSlots.push(slotLabel(k));
+  } else if (k.type === 'panel') { if (k.body) hideSlots(ctx, k.body); }
+  else if (k.type === 'card') { if (k.image) hideSlots(ctx, cardImage(k)); }
+  else (k.row || k.col || []).filter(Boolean).forEach(x => hideSlots(ctx, x));
+  return true;
+}
+
 // 面板：栏头 + 边框 + 内容
 COMP.panel = (ctx, n, b) => {
   const head = n.head ? (typeof n.head === 'string' ? { text: n.head } : n.head) : null;
-  const hs = head ? (head.style || 'line') : null; const frame = n.frame || (hs === 'line' ? 'line' : hs === 'roof' ? 'soft' : 'line');
+  const hs = head ? (head.style || 'line') : null; const frame = n.frame || 'line';
+  // 显式要浅色底（soft / fill）照画；体检会按「文字下有浅色底」提醒
   let top = b.y, bodyTop = b.y;
   const hh = head ? (head.h || 28) : 0;
   if (hs === 'line') { top = b.y + hh / 2; bodyTop = b.y + hh + 2; }
@@ -309,13 +395,14 @@ function drawHead(ctx, head, hs, b, hh, insideRound = false) {
     sp(ctx, { name: '栏名', x: b.x + padX + 10, y: topY - 2, w: b.w - padX * 2 - 10, h: hh, paras: [{ runs: headRuns(head, head.color === 'accent' ? P.red : P.text, P), align: 'l' }], sz, anchor: 'ctr' });
   } else if (hs === 'roof') {
     const w = Math.min(b.w, Math.max(tw + 90, b.w * 0.62)), x = b.x + (b.w - w) / 2;
-    sp(ctx, { name: '屋顶栏头', x, y: b.y, w, h: hh, geom: 'trapezoid', adj: [Math.round(hh / w * 100000 * 0.9)], fill: P.dark ? P.head : GRAD.roof, line: 'none', paras: [{ runs: headRuns(head, head.color === 'black' ? P.text : P.red, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
+    sp(ctx, { name: '屋顶栏头', x, y: b.y, w, h: hh, geom: 'trapezoid', adj: [Math.round(hh / w * 100000 * 0.9)], fill: P.dark ? P.head : (P.custom ? GRAD.roof : 'none'), line: P.dark || P.custom ? 'none' : { color: P.line, w: 1 }, paras: [{ runs: headRuns(head, head.color === 'black' ? P.text : P.red, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
   } else if (hs === 'fade-red' || hs === 'fade-blue' || hs === 'fade-gray') {
     const g = P.custom && hs === 'fade-red' ? P.red : hs === 'fade-red' ? GRAD.fadeRed : hs === 'fade-blue' ? GRAD.fadeBlue : GRAD.fadeGray;
     sp(ctx, { name: '两端渐隐色条', x: b.x, y: b.y, w: b.w, h: hh, fill: g, line: 'none', paras: [{ runs: headRuns(head, C.white, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
   } else if (hs === 'solid-red' || hs === 'solid-blue' || hs === 'gray') {
-    const f = hs === 'solid-red' ? P.red : hs === 'solid-blue' ? P.dblue : (P.dark ? P.head : 'D9D9D9');
-    sp(ctx, { name: '栏头条', x: b.x, y: b.y, w: b.w, h: hh, fill: f, line: 'none', paras: [{ runs: headRuns(head, hs === 'gray' ? P.text : C.white, P), align: head.align === 'left' ? 'l' : 'ctr' }], sz, anchor: 'ctr', ins: [8, 0, 8, 0] });
+    const grayDark = !P.custom; // 默认调色板下灰栏头改深灰白字，不在文字下垫浅灰
+    const f = hs === 'solid-red' ? P.red : hs === 'solid-blue' ? P.dblue : (P.dark ? P.head : grayDark ? C.dgray : 'D9D9D9');
+    sp(ctx, { name: '栏头条', x: b.x, y: b.y, w: b.w, h: hh, fill: f, line: 'none', paras: [{ runs: headRuns(head, hs === 'gray' && !grayDark ? P.text : C.white, P), align: head.align === 'left' ? 'l' : 'ctr' }], sz, anchor: 'ctr', ins: [8, 0, 8, 0] });
   } else if (hs === 'pill' || hs === 'pill-gold' || hs === 'pill-teal' || hs === 'pill-red') {
     const w = Math.min(b.w, Math.max(tw + 50, b.w * 0.7)), x = b.x + (b.w - w) / 2;
     const g = hs === 'pill' ? (P.custom ? P.dblue : GRAD.pillB) : hs === 'pill-gold' ? GRAD.pillG : hs === 'pill-teal' ? GRAD.pillT : (P.custom ? P.red : GRAD.pillR);
@@ -328,7 +415,7 @@ function drawHead(ctx, head, hs, b, hh, insideRound = false) {
 function headRuns(head, color, pal) {
   const P = pal || C;
   const pre = head.num != null ? [{ t: circled(head.num) + ' ', color, b: true }] : [];
-  return pre.concat(parseRuns(head.text, { color, b: true }, P).map(r => (r.hl ? r : Object.assign(r, { color: r.color === P.red || r.color === C.red || r.color === C.blue ? (color === C.white ? C.white : r.color) : color }))));
+  return pre.concat(parseRuns(head.text, { color, b: true }, P).map(r => (r.hl ? r : Object.assign(r, { color: r.color === P.red || r.color === C.red || r.color === C.dblue || r.color === P.dblue ? (color === C.white ? C.white : r.color) : color }))));
 }
 const circled = n => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
 
@@ -372,7 +459,7 @@ COMP.heading = (ctx, n, b) => {
 function numCircle(ctx, x, y, d, num, color) {
   const P = ctx.pal || C;
   ctx.motifs.add('num');
-  const f = color === 'blue' ? P.dblue : color === 'teal' ? '1B8A94' : color === 'orange' ? C.orange : P.red;
+  const f = color === 'blue' || color === 'teal' ? P.dblue : color === 'orange' || color === 'gray' ? C.dgray : P.red;
   sp(ctx, { name: '编号圆标', x, y, w: d, h: d, geom: 'ellipse', fill: f, line: 'none', paras: [{ runs: [{ t: String(num), color: C.white, b: true }], align: 'ctr' }], sz: d >= 26 ? 14 : 12, anchor: 'ctr', wrap: 'none' });
 }
 
@@ -391,16 +478,18 @@ COMP.card = (ctx, n, b) => {
   if (n.metric) { COMP.metric(ctx, { t: n.metric }, { x, y: bottom - 24, w, h: 24 }); bottom -= 30; }
   const kids = [];
   if (n.items) kids.push({ type: 'text', items: n.items, bullet: n.bullet, sz: n.sz, w: n.textW || 1 });
-  if (n.image) kids.push(Object.assign({ type: 'image', w: n.imageW || 0.8 }, n.image));
+  if (n.image) { const im = cardImage(n); if (!(ctx.delivery && slotEmpty(ctx, im) && hideSlots(ctx, im))) kids.push(im); }
   if (n.body) kids.push(n.body);
   const order = n.imageFirst ? kids.reverse() : kids;
   layout(ctx, n.stack === 'col' ? { col: order, gap: 8 } : { row: order, gap: 10 }, { x, y, w, h: bottom - y });
 };
 
-// 指标条：黄底红字
+// 指标条：红字加粗，上方一条细灰线与要点分隔（不垫底色）
 COMP.metric = (ctx, n, b) => {
+  const P = ctx.pal || C;
   ctx.hl++;
-  sp(ctx, { name: '指标条', x: b.x, y: b.y, w: b.w, h: b.h, fill: C.cream, line: 'none', paras: [{ runs: parseRuns(n.t, { color: C.red, b: true }), align: 'ctr' }], sz: fitSize([{ t: n.t, b: true }], b.w - 8, b.h, n.sz || 13, { bullet: 'none' }), anchor: 'ctr' });
+  lineSeg(ctx, b.x, b.y, b.x + b.w, b.y, { color: P.line, w: 0.75 });
+  sp(ctx, { name: '指标条', x: b.x, y: b.y, w: b.w, h: b.h, fill: 'none', line: 'none', paras: [{ runs: parseRuns(n.t, { color: P.red, b: true }, P), align: 'ctr' }], sz: fitSize([{ t: n.t, b: true }], b.w - 8, b.h, n.sz || 13, { bullet: 'none' }), anchor: 'ctr' });
 };
 
 // 结论条：强调色通栏白字
@@ -410,8 +499,10 @@ COMP.bar = (ctx, n, b) => {
   let barSz;
   checkEnd(ctx, n.t); ctx.motifs.add('bar');
   const st = n.style || 'red';
-  const fill = st === 'red' ? P.red : st === 'fade' ? (P.custom ? P.red : GRAD.fadeRed) : st === 'gray' ? (P.dark ? P.head : 'E7E6E6') : P.dblue;
-  sp(ctx, { name: '结论条', x: b.x, y: b.y, w: b.w, h: b.h, fill, line: 'none', paras: [{ runs: parseRuns(st === 'gray' ? n.t : plain(n.t), { color: st === 'gray' ? P.red : C.white, b: true }, P), align: 'ctr' }], sz: (barSz = fitSize([{ t: n.t, b: true }], b.w - 20, b.h, n.sz || 16, { bullet: 'none' })), anchor: 'ctr' });
+  // gray 样式在默认调色板下改成红色细线框、红字，不垫浅灰底
+  const grayLine = st === 'gray' && !P.dark && !P.custom;
+  const fill = st === 'red' ? P.red : st === 'fade' ? (P.custom ? P.red : GRAD.fadeRed) : st === 'gray' ? (P.dark ? P.head : grayLine ? 'none' : 'E7E6E6') : P.dblue;
+  sp(ctx, { name: '结论条', x: b.x, y: b.y, w: b.w, h: b.h, fill, line: grayLine ? { color: P.red, w: 1 } : 'none', paras: [{ runs: parseRuns(st === 'gray' ? n.t : plain(n.t), { color: st === 'gray' ? P.red : C.white, b: true }, P), align: 'ctr' }], sz: (barSz = fitSize([{ t: n.t, b: true }], b.w - 20, b.h, n.sz || 16, { bullet: 'none' })), anchor: 'ctr' });
   // 结论条只有一行高：缩到最小字号仍超宽时文字会被截断，提醒缩短
   if (textW(plain(n.t), barSz, true) > b.w - 20) ctx.warn.push(`结论条一行放不下（${plain(n.t).length} 字），请缩短`);
 };
@@ -425,20 +516,26 @@ COMP.band = (ctx, n, b) => {
 
 // 过渡箭头：down 粗下箭头 / right 双尖角
 COMP.arrow = (ctx, n, b) => {
+  const P = ctx.pal || C;
   const dir = n.dir || (b.w > b.h * 1.5 ? 'down' : 'right');
-  const fill = n.color === 'red' ? { stops: [[0, 'F4B6B6'], [100, 'C00000']], ang: dir === 'down' ? 90 : 0 } : { stops: [[0, 'E7E6E6'], [100, 'A6A6A6']], ang: dir === 'down' ? 90 : 0 };
+  // 纯色：红箭头跟页面强调色，默认中灰
+  const fill = n.color === 'red' ? P.red : 'A6A6A6';
   if (dir === 'down') { const w = Math.min(b.w, n.wide ? b.w * 0.5 : 70), h = Math.min(b.h, 30); sp(ctx, { name: '下箭头', x: b.x + (b.w - w) / 2, y: b.y + (b.h - h) / 2, w, h, geom: 'downArrow', adj: [60000, 55000], fill, line: 'none' }); }
   else { const w = Math.min(b.w, 34), h = Math.min(b.h, 120); const y = b.y + (b.h - h) / 2, x = b.x + (b.w - w) / 2; sp(ctx, { name: '尖角', x, y, w: w * 0.62, h, geom: 'chevron', adj: [70000], fill, line: 'none' }); sp(ctx, { name: '尖角', x: x + w * 0.38, y, w: w * 0.62, h, geom: 'chevron', adj: [70000], fill, line: 'none' }); }
 };
 
 // 燕尾进程条
 COMP.chevrons = (ctx, n, b) => {
+  const P = ctx.pal || C;
   ctx.motifs.add('chevrons');
   const it = n.items || [], k = it.length, ov = 10, w = (b.w + ov * (k - 1)) / k;
   it.forEach((s, i) => {
     const o = typeof s === 'string' ? { t: s } : s; const now = n.now === i;
-    const fill = now ? C.red : n.color === 'gray' ? GRAD.chevG : n.color === 'yellow' ? GRAD.chevY : GRAD.chevB;
-    sp(ctx, { name: '燕尾进程条', x: b.x + i * (w - ov), y: b.y, w, h: b.h, geom: i === 0 ? 'homePlate' : 'chevron', adj: [Math.round(b.h / w * 100000 * 0.45)], fill, line: now ? 'none' : { color: n.color === 'gray' ? 'A6A6A6' : C.dblue, w: 1 }, paras: [{ runs: parseRuns(o.t, { color: now ? C.white : n.color === 'gray' ? C.text : C.dblue, b: true }), align: 'ctr' }], sz: fitSize([{ t: o.t, b: true }], w - 44, b.h, n.sz || 14, { bullet: 'none' }), anchor: 'ctr', ins: [i ? 14 : 4, 0, 10, 0] });
+    // 当前步强调色底白字；其余步白底细线框，不垫浅色底（旧写法 color:yellow 按默认深蓝画）
+    // 自带主题（尤其深色底）时其余步保留卡片底、字色跟调色板，避免深字落在深底上
+    const fill = now ? P.red : P.custom ? P.head : 'none';
+    const fg = now ? C.white : P.dark || n.color === 'gray' ? P.text : P.dblue;
+    sp(ctx, { name: '燕尾进程条', x: b.x + i * (w - ov), y: b.y, w, h: b.h, geom: i === 0 ? 'homePlate' : 'chevron', adj: [Math.round(b.h / w * 100000 * 0.45)], fill, line: now || P.custom ? 'none' : { color: n.color === 'gray' ? 'A6A6A6' : P.dblue, w: 1 }, paras: [{ runs: parseRuns(o.t, { color: fg, b: true }, P), align: 'ctr' }], sz: fitSize([{ t: o.t, b: true }], w - 44, b.h, n.sz || 14, { bullet: 'none' }), anchor: 'ctr', ins: [i ? 14 : 4, 0, 10, 0] });
   });
 };
 
@@ -529,19 +626,47 @@ function arc(ctx, x1, y1, x2, y2, l) {
 
 // 流程链：nodes [{t, hl:'red'|'yellow'|'blue', sub}]，dir h|v
 COMP.flow = (ctx, n, b) => {
+  const P = ctx.pal || C;
   const N = (n.nodes || []).map(s => (typeof s === 'string' ? { t: s } : s)), k = N.length; if (!k) return;
+  // swap：在横排流程链上方画一条双向弯箭头，标出两个环节调换（只有写了 swap 才走这段，老页面不受影响）
+  const sw = n.swap != null ? swapOf(ctx, n, k) : null;
+  if (sw && !(b.h - sw.reserve >= 24)) bad(`流程链 flow 带调换弯箭头时高度不够：至少要 ${sw.reserve + 24}px（现在 ${Math.round(b.h)}px），请用 size 给它更多高度`);
+  if (sw) b = { x: b.x, y: b.y + sw.reserve, w: b.w, h: b.h - sw.reserve };
   const v = n.dir === 'v', gap = v ? 18 : 26, len = ((v ? b.h : b.w) - gap * (k - 1)) / k;
   const thick = v ? b.w : Math.min(b.h, n.h || 64), off = v ? 0 : (b.h - thick) / 2;
   N.forEach((o, i) => {
     const x = v ? b.x : b.x + i * (len + gap), y = v ? b.y + i * (len + gap) : b.y + off, w = v ? thick : len, h = v ? len : thick;
-    const st = o.hl === 'red' ? { fill: 'FDECEC', line: { color: C.red, w: 1.25 }, color: C.red } : o.hl === 'yellow' ? { fill: C.cream, line: { color: 'BF9000', w: 1 }, color: C.text } : o.hl === 'blue' ? { fill: GRAD.pillB, line: 'none', color: C.white } : o.hl === 'dash' ? { fill: 'none', line: { color: C.red, w: 1.25, dash: 'dash' }, color: C.red } : { fill: n.fill || C.head, line: { color: 'A6A6A6', w: 0.75 }, color: C.text };
+    // 重点块用红色细线框 + 红字，旧写法 hl:'yellow' 同样按红框画；普通块白底灰框，不垫浅色底
+    // 自带主题（尤其深色底）时普通块保留卡片底，字色跟调色板
+    const st = o.hl === 'red' || o.hl === 'yellow' ? { fill: 'none', line: { color: P.red, w: 1.25 }, color: P.red } : o.hl === 'blue' ? { fill: P.custom ? P.dblue : GRAD.pillB, line: 'none', color: C.white } : o.hl === 'dash' ? { fill: 'none', line: { color: P.red, w: 1.25, dash: 'dash' }, color: P.red } : { fill: n.fill || (P.custom ? P.head : 'none'), line: P.custom ? (fillNearBg(n.fill, P) ? { color: P.line, w: 0.75 } : 'none') : { color: 'A6A6A6', w: 0.75 }, color: P.text };
     const strs = o.sub ? [o.t, o.sub] : [o.t];
     const sz = fitSize(strs.map(t => ({ t, b: true })), w - 8, h - 4, n.sz || 13, { bullet: 'none' });
-    sp(ctx, { name: '流程块', x, y, w, h, geom: n.round ? 'roundRect' : 'rect', adj: n.round ? [12000] : [], fill: st.fill, line: st.line, paras: strs.map((t, j) => ({ runs: parseRuns(t, { color: j ? C.gray : st.color, b: !j }), align: 'ctr', sz: j ? Math.max(10, sz - 2) : sz })), sz, anchor: 'ctr', ins: [4, 2, 4, 2] });
-    if (i < k - 1) { if (v) lineSeg(ctx, x + w / 2, y + h + 2, x + w / 2, y + h + gap - 2, { color: '7F7F7F', w: 1.5, tail: 'triangle' }); else lineSeg(ctx, x + w + 3, y + h / 2, x + w + gap - 3, y + h / 2, { color: '7F7F7F', w: 1.5, tail: 'triangle' }); }
+    sp(ctx, { name: '流程块', x, y, w, h, geom: n.round ? 'roundRect' : 'rect', adj: n.round ? [12000] : [], fill: st.fill, line: st.line, paras: strs.map((t, j) => ({ runs: parseRuns(t, { color: j ? P.gray : st.color, b: !j }, P), align: 'ctr', sz: j ? Math.max(10, sz - 2) : sz })), sz, anchor: 'ctr', ins: [4, 2, 4, 2] });
+    if (i < k - 1) { if (v) lineSeg(ctx, x + w / 2, y + h + 2, x + w / 2, y + h + gap - 2, { color: P.gray, w: 1.5, tail: 'triangle' }); else lineSeg(ctx, x + w + 3, y + h / 2, x + w + gap - 3, y + h / 2, { color: P.gray, w: 1.5, tail: 'triangle' }); }
   });
+  if (sw) {
+    // 预设「弧形」(arc)：取椭圆上半圈，两端带箭头，落在两个环节顶边中点；在 PowerPoint 里拖黄点可改弧度
+    const cx = i => b.x + i * (len + gap) + len / 2, top = b.y + off, aH = 26, x1 = cx(sw.from), x2 = cx(sw.to), lw = Math.min(b.w, Math.max(140, x2 - x1)), lx = Math.max(b.x, Math.min(b.x + b.w - lw, (x1 + x2) / 2 - lw / 2));
+    sp(ctx, { name: '调换弯箭头', x: x1, y: top - aH - 2, w: x2 - x1, h: aH * 2, geom: 'arc', adj: [10800000, 0], fill: 'none', line: { color: P.red, w: 1.75, head: 'triangle', tail: 'triangle' } });
+    if (sw.label) fitText(ctx, lx, top - aH - 22, lw, 18, [sw.label], { sz: 12, b: true, color: P.red, align: 'ctr', what: '调换说明', name: '调换说明' });
+  }
 };
+function swapOf(ctx, n, k) {
+  const raw = n.swap, o = Array.isArray(raw) ? { from: raw[0], to: raw[1] } : (raw && typeof raw === 'object' ? raw : null);
+  if (!o) bad('流程链 flow 的 swap 写成 [2,3]（第几个环节和第几个环节调换，从 0 数）或 {"from":2,"to":3,"label":"调换"}');
+  const a = idxOf(o.from), c = idxOf(o.to);
+  if (!(a >= 0 && c >= 0 && a < k && c < k) || a === c) bad(`流程链 flow 的 swap 要写两个不同的环节序号，从 0 数到 ${k - 1}（现在是 ${JSON.stringify(raw)}）`);
+  if (n.dir === 'v') { ctx.warn.push('竖排流程链不画调换弯箭头：swap 只用于横排流程链'); return null; }
+  return { from: Math.min(a, c), to: Math.max(a, c), label: o.label != null ? String(o.label) : '', reserve: o.label != null ? 50 : 32 };
+}
 
+// 带主题时普通流程块靠卡片底色区分；若显式写的 fill 与页面背景亮度相差不到 24（约一成，如白块落在白底、F2F2F2 落在白底），
+// 块的边界就看不出来，这时保留一条细框
+function fillNearBg(f, P) {
+  if (typeof f !== 'string') return false;
+  const h = normHex(f) || normHex(NAMED_COLORS[f.trim().toLowerCase()] || '');
+  return !!h && Math.abs(hexLum(h) - hexLum(P.bg || C.white)) < 24;
+}
 // 表格（原生表格，可编辑）
 COMP.table = (ctx, n, b) => {
   const rawHead = Array.isArray(n.head) && n.head.length ? n.head : null;
@@ -571,11 +696,14 @@ COMP.table = (ctx, n, b) => {
   const ln = t => (modernDark && (t === 'lnL' || t === 'lnR') ? `<a:${t}><a:noFill/></a:${t}>` : `<a:${t} w="${modernDark ? 6350 : 9525}">${bd}</a:${t}>`);
   const cell = (s, o) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${String(s).split('\n').map(t => paraXml({ runs: parseRuns(t, { b: o.b, color: o.color }, P), align: o.align }, sz, P)).join('')}</a:txBody><a:tcPr marL="${e(5)}" marR="${e(5)}" marT="${e(2)}" marB="${e(2)}" anchor="ctr">${ln('lnL')}${ln('lnR')}${ln('lnT')}${ln('lnB')}${fillXml(o.fill)}</a:tcPr></a:tc>`;
   let tr = '';
-  if (head) tr += `<a:tr h="${ep(hh)}">${head.map(s => cell(s, { b: true, align: 'ctr', fill: hs === 'red' ? P.red : modernDark ? '444444' : 'E7E6E6', color: (hs === 'red' || modernDark) ? C.white : P.text })).join('')}</a:tr>`;
+  // 表头：red / dark 深色白字；默认 gray 在默认调色板下改深灰白字（不用浅灰底）
+  const headFill = hs === 'red' ? P.red : modernDark ? '444444' : P.custom ? 'E7E6E6' : C.dgray;
+  if (head) tr += `<a:tr h="${ep(hh)}">${head.map(s => cell(s, { b: true, align: 'ctr', fill: headFill, color: isDarkHex(headFill) ? C.white : P.text })).join('')}</a:tr>`;
   rows.forEach((r, ri) => {
     const rowWarn = modernDark && r.some(c => /\{r:/.test(c));
-    const rowFill = rowWarn ? 'FFF6F7' : (modernDark ? (ri % 2 === 0 ? 'F7F8FA' : C.white) : C.white);
-    tr += `<a:tr h="${ep(rh)}">${r.map((s, j) => cell(s, !modernDark && j === 0 && n.first !== 'plain' ? { b: true, align: 'ctr', fill: 'F2F2F2', color: n.first === 'red' ? P.red : P.text } : { b: modernDark && j === 1, align: n.align || (textW(plain(s), sz) < widths[j] * 0.6 ? 'ctr' : 'l'), fill: rowFill, color: P.text })).join('')}</a:tr>`;
+    // 正文区不铺底色：斑马纹、警示行、首列都不填浅色（警示行靠单元格里的红字）
+    const rowFill = P.custom ? (rowWarn ? 'FFF6F7' : (modernDark ? (ri % 2 === 0 ? 'F7F8FA' : C.white) : C.white)) : 'none';
+    tr += `<a:tr h="${ep(rh)}">${r.map((s, j) => cell(s, !modernDark && j === 0 && n.first !== 'plain' ? { b: true, align: 'ctr', fill: P.custom ? 'F2F2F2' : 'none', color: n.first === 'red' ? P.red : P.text } : { b: modernDark && j === 1, align: n.align || (textW(plain(s), sz) < widths[j] * 0.6 ? 'ctr' : 'l'), fill: rowFill, color: P.text })).join('')}</a:tr>`;
     rows.length && r.forEach(c => checkEnd(ctx, c));
   });
   const id = ctx.id++;
@@ -584,25 +712,27 @@ COMP.table = (ctx, n, b) => {
 
 // 公式行：parts 为字符串或 {t, n, label}；带编号的项套红框、上方写含义
 COMP.formula = (ctx, n, b) => {
-  const parts = (n.parts || []).map(p => (typeof p === 'string' ? { t: p } : p)); const sz = n.sz || 22, f = 'Cambria Math';
+  const P = ctx.pal || C;
+  // 公式是普通文字 run（不是 PowerPoint 公式对象），按全局规则用微软雅黑
+  const parts = (n.parts || []).map(p => (typeof p === 'string' ? { t: p } : p)); const sz = n.sz || 22, f = FONT;
   const pw = (p, s) => textW(p.t, s) * 0.82 + (p.n != null ? 16 : 0);
   const tot = parts.reduce((a, p) => a + pw(p, sz), 0), s2 = Math.max(12, Math.floor(sz * Math.min(1, (b.w - 20) / tot)));
   const w2 = parts.map(p => pw(p, s2)), t2 = w2.reduce((a, c) => a + c, 0);
   const labs = parts.filter(p => p.label).length, top = labs ? 18 : 0, bot = labs > 1 ? 18 : 0, noteH = n.note ? 16 : 0;
   const rowH = Math.min(b.h - top - bot - noteH - 6, pt2px(s2) * 1.6);
   let x = b.x + (b.w - t2) / 2; const y = b.y + top + 3 + (b.h - top - bot - noteH - 6 - rowH) / 2;
-  if (n.frame !== false) sp(ctx, { name: '公式框', x: b.x, y: b.y, w: b.w, h: b.h, fill: 'none', line: { color: C.line, w: 0.75 } });
+  if (n.frame !== false) sp(ctx, { name: '公式框', x: b.x, y: b.y, w: b.w, h: b.h, fill: 'none', line: { color: P.line, w: 0.75 } });
   let q = 0;
   parts.forEach((p, i) => {
     if (p.n != null) {
       ctx.motifs.add('formulaBox');
-      sp(ctx, { name: '公式红框', x: x + 3, y: y, w: w2[i] - 6, h: rowH, fill: 'none', line: { color: C.red, w: 1.25 } });
-      if (p.label) { const up = q % 2 === 0; q++; txt(ctx, x + w2[i] / 2 - 100, up ? y - 19 : y + rowH + 1, 200, 18, `${circled(p.n)} ${p.label}`, { sz: 11, b: true, color: C.red, align: 'ctr', fit: false }); }
+      sp(ctx, { name: '公式红框', x: x + 3, y: y, w: w2[i] - 6, h: rowH, fill: 'none', line: { color: P.red, w: 1.25 } });
+      if (p.label) { const up = q % 2 === 0; q++; txt(ctx, x + w2[i] / 2 - 100, up ? y - 19 : y + rowH + 1, 200, 18, `${circled(p.n)} ${p.label}`, { sz: 11, b: true, color: P.red, align: 'ctr', fit: false }); }
     }
-    sp(ctx, { name: '公式', x, y, w: w2[i], h: rowH, paras: [{ runs: [{ t: p.t, font: f, i: true, color: C.text }], align: 'ctr' }], sz: s2, anchor: 'ctr', wrap: 'none' });
+    sp(ctx, { name: '公式', x, y, w: w2[i], h: rowH, paras: [{ runs: [{ t: p.t, font: f, i: true, color: P.text }], align: 'ctr' }], sz: s2, anchor: 'ctr', wrap: 'none' });
     x += w2[i];
   });
-  if (n.note) txt(ctx, b.x + 6, b.y + b.h - 18, b.w - 12, 16, n.note, { sz: 10, color: C.gray, align: 'r', fit: false });
+  if (n.note) txt(ctx, b.x + 6, b.y + b.h - 18, b.w - 12, 16, n.note, { sz: 10, color: P.gray, align: 'r', fit: false });
 };
 
 function resolveAllowedImage(rawPath, ctx) {
@@ -646,7 +776,7 @@ COMP.image = (ctx, n, b) => {
   if (n.path) {
     const safePath = resolveAllowedImage(n.path, ctx);
     if (!safePath) {
-      ctx.warn.push('图片路径不在允许的附件目录内，已保留待贴图占位框，请在 PowerPoint 中手动插入或通过附件上传');
+      ctx.warn.push(`图片路径不在允许的附件目录内，${ctx.delivery ? '交付文件里先不放这张图' : '已保留待贴图占位框'}，请在 PowerPoint 中手动插入或通过附件上传`);
     } else {
       try {
         const buf = fs.readFileSync(safePath), dim = imgSize(buf);
@@ -656,18 +786,19 @@ COMP.image = (ctx, n, b) => {
           ctx.out.push(`<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="图片 ${id}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${e(x)}" y="${e(y)}"/><a:ext cx="${e(w)}" cy="${e(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${n.border ? lineXml({ color: C.line, w: 0.75 }) : ''}</p:spPr></p:pic>`);
           ok = true; ctx.images++;
         } else {
-          ctx.warn.push('图片格式不受支持或文件已损坏，已保留待贴图占位框');
+          ctx.warn.push(`图片格式不受支持或文件已损坏，${ctx.delivery ? '交付文件里先不放这张图' : '已保留待贴图占位框'}`);
         }
       } catch {
-        ctx.warn.push('图片未能嵌入，已保留待贴图占位框');
+        ctx.warn.push(`图片未能嵌入，${ctx.delivery ? '交付文件里先不放这张图' : '已保留待贴图占位框'}`);
       }
     }
   }
-  if (!ok) {
-    ctx.slots.push(n.placeholder || n.desc || '贴图');
-    sp(ctx, { name: '图位（待贴图）', x: box.x, y: box.y, w: box.w, h: box.h, fill: 'FAFAFA', line: { color: 'A6A6A6', w: 0.75, dash: 'dash' }, paras: [{ runs: [{ t: '贴图：' + (n.placeholder || n.desc || '示意图 / 仿真曲线 / 截图'), color: '8C8C8C' }], align: 'ctr' }], sz: 11, anchor: 'ctr', ins: [6, 4, 6, 4] });
+  if (!ok && ctx.delivery) { ctx.slots.push(slotLabel(n)); ctx.hiddenSlots.push(slotLabel(n)); }
+  else if (!ok) {
+    ctx.slots.push(slotLabel(n));
+    sp(ctx, { name: '图位（待贴图）', noAudit: true, x: box.x, y: box.y, w: box.w, h: box.h, fill: 'FAFAFA', line: { color: 'A6A6A6', w: 0.75, dash: 'dash' }, paras: [{ runs: [{ t: '贴图：' + (n.placeholder || n.desc || '示意图 / 仿真曲线 / 截图'), color: '8C8C8C' }], align: 'ctr' }], sz: 11, anchor: 'ctr', ins: [6, 4, 6, 4] });
   }
-  if (n.caption) txt(ctx, b.x, b.y + b.h - capH, b.w, capH, n.caption, { sz: 11, color: C.gray, align: 'ctr', fit: false });
+  if (n.caption && (ok || !ctx.delivery)) txt(ctx, b.x, b.y + b.h - capH, b.w, capH, n.caption, { sz: 11, color: C.gray, align: 'ctr', fit: false });
 };
 function imgSize(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
@@ -724,7 +855,7 @@ function addMedia(ctx, buf, ext) { const k = ctx.media.length + 1; ctx.media.pus
 // 素材库形状：按名称取，等比放进格子；text 依次替换形状里的文字
 COMP.material = (ctx, n, b) => {
   const m = ctx.materials && ctx.materials(n.name);
-  if (!m) { ctx.warn.push(`素材库里没有「${n.name}」`); ctx.slots.push('素材：' + n.name); sp(ctx, { name: '素材位', x: b.x, y: b.y, w: b.w, h: b.h, fill: 'FAFAFA', line: { color: 'A6A6A6', w: 0.75, dash: 'dash' }, paras: [{ runs: [{ t: '素材：' + n.name, color: '8C8C8C' }], align: 'ctr' }], sz: 11, anchor: 'ctr' }); return; }
+  if (!m) { ctx.warn.push(`素材库里没有「${n.name}」`); ctx.slots.push('素材：' + n.name); sp(ctx, { name: '素材位', noAudit: true, x: b.x, y: b.y, w: b.w, h: b.h, fill: 'FAFAFA', line: { color: 'A6A6A6', w: 0.75, dash: 'dash' }, paras: [{ runs: [{ t: '素材：' + n.name, color: '8C8C8C' }], align: 'ctr' }], sz: 11, anchor: 'ctr' }); return; }
   let w = b.w, h = b.h; const mw = +m.w, mh = +m.h;
   if (n.fit !== 'stretch' && mw > 0 && mh > 0) { const sc = Math.min(b.w * EMU / mw, b.h * EMU / mh); w = mw * sc / EMU; h = mh * sc / EMU; }
   const x = b.x + (b.w - w) / 2, y = b.y + (b.h - h) / 2;
@@ -740,56 +871,61 @@ COMP.material = (ctx, n, b) => {
   xml = xml.replace(/<a:hlink(?:Click|Hover|MouseOver)\b[^>]*?(?:\/>|>[\s\S]*?<\/a:hlink(?:Click|Hover|MouseOver)>)/g, '');
   xml = xml.replace(/<p:graphicFrame\b[\s\S]*?<\/p:graphicFrame>/g, s => (/\br:\w+="(?!rIdM)/.test(s) ? '' : s));
   if (/\br:\w+="(?!rIdM)[^"]*"/.test(xml)) { ctx.warn.push(`素材「${n.name}」带有无法搬运的外部引用，已跳过，换一个素材`); return; }
-  ctx.out.push(xml); ctx.usedMaterials.push(n.name);
+  ctx.matIdx.add(ctx.out.length); ctx.out.push(xml); ctx.usedMaterials.push(n.name);
 };
 
 // 大数字
 COMP.bignum = (ctx, n, b) => {
+  const P = ctx.pal || C;
   const vh = b.h * (n.label ? 0.6 : 1);
-  txt(ctx, b.x, b.y, b.w, vh, n.value, { sz: n.sz || 28, b: true, color: n.color === 'blue' ? C.dblue : n.color === 'green' ? C.green : C.red, align: 'ctr', anchor: 'b', min: 16 });
+  txt(ctx, b.x, b.y, b.w, vh, n.value, { sz: n.sz || 28, b: true, color: n.color === 'blue' ? P.dblue : n.color === 'green' ? C.green : n.color === 'gray' || n.color === 'black' ? P.text : P.red, align: 'ctr', anchor: 'b', min: 16 });
   if (n.label) txt(ctx, b.x, b.y + vh, b.w, b.h - vh, n.label, { sz: 12, align: 'ctr', anchor: 't' });
 };
 
 // 胶囊标签
 COMP.tag = (ctx, n, b) => {
   ctx.motifs.add('pill'); const h = Math.min(b.h, 28), w = Math.min(b.w, textW(plain(n.t), 14, true) + 40);
-  const g = n.color === 'gold' ? GRAD.pillG : n.color === 'teal' ? GRAD.pillT : n.color === 'red' ? GRAD.pillR : GRAD.pillB;
+  const P = ctx.pal || C;
+  const g = n.color === 'gold' || n.color === 'gray' ? GRAD.pillG : n.color === 'red' ? (P.custom ? P.red : GRAD.pillR) : (P.custom ? P.dblue : GRAD.pillB);
   sp(ctx, { name: '胶囊标签', x: b.x + (n.align === 'left' ? 0 : (b.w - w) / 2), y: b.y + (b.h - h) / 2, w, h, geom: 'roundRect', adj: [50000], fill: g, line: 'none', shadow: true, paras: [{ runs: parseRuns(n.t, { color: C.white, b: true }), align: 'ctr' }], sz: 14, anchor: 'ctr', wrap: 'none' });
 };
 
 // 时间轴：nodes [{label, t}]
 COMP.timeline = (ctx, n, b) => {
+  const P = ctx.pal || C;
   const N = n.nodes || [], k = N.length; if (!k) return; ctx.motifs.add('timeline');
   const ay = b.y + Math.min(48, b.h * 0.42), cw = b.w / k;
   sp(ctx, { name: '时间轴', x: b.x, y: ay - 5, w: b.w, h: 10, geom: 'rightArrow', adj: [60000, 120000], fill: { stops: [[0, 'F2F2F2'], [100, 'A6A6A6']], ang: 0 }, line: 'none' });
   N.forEach((o, i) => {
     const cx = b.x + cw * (i + 0.5); const now = n.now === i;
-    sp(ctx, { name: '节点标签', x: cx - 34, y: ay - 40, w: 68, h: 24, geom: 'roundRect', adj: [50000], fill: now ? GRAD.pillR : GRAD.pillB, line: 'none', paras: [{ runs: [{ t: o.label, color: C.white, b: true }], align: 'ctr' }], sz: 13, anchor: 'ctr', wrap: 'none' });
-    lineSeg(ctx, cx, ay - 16, cx, ay - 4, { color: now ? C.red : C.dblue, w: 1 });
-    sp(ctx, { name: '节点', x: cx - 6, y: ay - 6, w: 12, h: 12, geom: 'ellipse', fill: C.red, line: { color: C.white, w: 1.5 } });
+    sp(ctx, { name: '节点标签', x: cx - 34, y: ay - 40, w: 68, h: 24, geom: 'roundRect', adj: [50000], fill: now ? (P.custom ? P.red : GRAD.pillR) : (P.custom ? P.dblue : GRAD.pillB), line: 'none', paras: [{ runs: [{ t: o.label, color: C.white, b: true }], align: 'ctr' }], sz: 13, anchor: 'ctr', wrap: 'none' });
+    lineSeg(ctx, cx, ay - 16, cx, ay - 4, { color: now ? P.red : P.dblue, w: 1 });
+    sp(ctx, { name: '节点', x: cx - 6, y: ay - 6, w: 12, h: 12, geom: 'ellipse', fill: P.red, line: { color: C.white, w: 1.5 } });
     if (o.t) txt(ctx, cx - cw / 2 + 6, ay + 12, cw - 12, b.y + b.h - ay - 12, o.t, { sz: 12, align: 'ctr', anchor: 't' });
   });
 };
 
 // 路线格：cols 阶段名；rows [{head, cells[]}]；now 高亮列；cells 可写 "**标题**\n说明"，以 ★ 开头标重点
 COMP.grid = (ctx, n, b) => {
+  const P = ctx.pal || C;
   const cols = Array.isArray(n.cols) ? n.cols : [], rows = Array.isArray(n.rows) ? n.rows : [], hw = num(n.headW, 86), gap = 6;
   if (!cols.length) return;
   const cx0 = b.x + hw + gap, cwAll = Math.max(10, b.w - hw - gap);
   COMP.chevrons(ctx, { items: cols, now: n.nowHead ? n.now : undefined, color: n.color }, { x: cx0, y: b.y, w: cwAll, h: 34 });
   let y = b.y + 34 + gap;
-  if (n.sub) { const cw = cwAll / cols.length; n.sub.forEach((s, i) => txt(ctx, cx0 + i * cw, y, cw, 26, s, { sz: 16, b: true, color: C.red, align: 'ctr' })); y += 30; }
+  if (n.sub) { const cw = cwAll / cols.length; n.sub.forEach((s, i) => txt(ctx, cx0 + i * cw, y, cw, 26, s, { sz: 16, b: true, color: P.red, align: 'ctr' })); y += 30; }
   const rh = (b.y + b.h - y - gap * (rows.length - 1)) / (rows.length || 1), cw = (cwAll - gap * (cols.length - 1)) / cols.length;
   rows.forEach((r, i) => {
     const ry = y + i * (rh + gap);
-    sp(ctx, { name: '行标题', x: b.x, y: ry, w: hw, h: rh, fill: C.head, line: 'none', paras: [{ runs: [{ t: r.head, color: C.red, b: true }], align: 'ctr' }], sz: 16, anchor: 'ctr' });
+    sp(ctx, { name: '行标题', x: b.x, y: ry, w: hw, h: rh, fill: P.custom ? P.head : 'none', line: P.custom ? 'none' : { color: P.red, w: 1 }, paras: [{ runs: [{ t: r.head, color: P.red, b: true }], align: 'ctr' }], sz: 16, anchor: 'ctr' });
     (r.cells || []).forEach((c, j) => {
       const x = cx0 + j * (cw + gap), star = /^★/.test(c), s = star ? c.slice(1).trim() : c; checkEnd(ctx, s);
-      sp(ctx, { name: '格', x, y: ry, w: cw, h: rh, fill: j === n.now ? C.lblue : C.soft, line: j === n.now ? { color: C.mblue, w: 0.75 } : 'none' });
+      // 格子不垫浅色底：普通格细灰框，当前阶段深蓝框；自带主题（尤其深色底）时保留卡片底，字色跟调色板
+      sp(ctx, { name: '格', x, y: ry, w: cw, h: rh, fill: P.custom ? P.soft : 'none', line: j === n.now ? { color: P.dark ? P.red : P.dblue, w: 1.25 } : P.custom ? 'none' : { color: P.line, w: 0.75 } });
       const segs = s.split('\n'), paras = segs.map((t, q) => ({ t, b: q === 0 && segs.length > 1 }));
       const sz = fitSize(paras, cw - 24, rh - 8, 14, { bullet: 'none', gapPt: 3 }); ctx.sizes.push(sz); ctx.chars += plain(s).length;
 
-      sp(ctx, { name: '格内文字', x: x + 12, y: ry + 4, w: cw - 24, h: rh - 8, paras: segs.map((t, q) => ({ runs: (q === 0 && star ? [{ t: '★ ', color: C.red, b: true }] : []).concat(parseRuns(t, q === 0 && segs.length > 1 ? { b: true } : { color: segs.length > 1 ? '595959' : C.text })), sz: q === 0 ? sz : Math.max(10, sz - 2), before: q ? 4 : 0 })), sz, anchor: 'ctr' });
+      sp(ctx, { name: '格内文字', x: x + 12, y: ry + 4, w: cw - 24, h: rh - 8, paras: segs.map((t, q) => ({ runs: (q === 0 && star ? [{ t: '★ ', color: P.red, b: true }] : []).concat(parseRuns(t, q === 0 && segs.length > 1 ? { b: true, color: P.text } : { color: segs.length > 1 ? (P.dark ? P.gray : '595959') : P.text }, P)), sz: q === 0 ? sz : Math.max(10, sz - 2), before: q ? 4 : 0 })), sz, anchor: 'ctr' });
     });
   });
 };
@@ -799,18 +935,21 @@ COMP.curve = (ctx, n, b) => {
   const S = (Array.isArray(n.series) ? n.series : []).filter(s => s && Array.isArray(s.points) && s.points.some(v => Number.isFinite(Number(v)))), xl = Array.isArray(n.xlabels) ? n.xlabels : [];
   if (!S.length) return;
   const titleH = n.title ? 20 : 0; if (n.title) txt(ctx, b.x, b.y, b.w, 18, n.title, { sz: 12, b: true, align: 'ctr' });
+  const noTicks = n.ticks === false;
   const L = 38, B = 22, T = 8 + titleH, R = 10, px = b.x + L, py = b.y + T, pw = Math.max(10, b.w - L - R), ph = Math.max(10, b.h - T - B);
   const all = [].concat.apply([], S.map(s => s.points.map(v => num(v, 0)))); let lo = n.min != null ? num(n.min, 0) : Math.min.apply(null, all), hi = n.max != null ? num(n.max, 1) : Math.max.apply(null, all);
   if (hi <= lo) hi = lo + 1; const pad = (hi - lo) * 0.08; if (n.min == null) lo -= pad; if (n.max == null) hi += pad;
   const ticks = 4;
   const span = hi - lo, dec = span >= 20 ? 0 : span >= 2 ? 1 : 2;
-  for (let i = 0; i <= ticks; i++) { const yy = py + ph - ph * i / ticks; lineSeg(ctx, px, yy, px + pw, yy, { color: i ? 'E7E6E6' : '7F7F7F', w: i ? 0.5 : 1 }); const v = lo + span * i / ticks; txt(ctx, b.x - 6, yy - 8, L - 2, 16, v.toFixed(dec) + (n.unit || ''), { sz: 10, color: C.gray, align: 'r', fit: false, box: { wrap: 'none' } }); }
+  // ticks:false 只画横轴底线，不画网格和刻度数字（示意走势、不便写真实数字时用）
+  for (let i = 0; i <= ticks; i++) { const yy = py + ph - ph * i / ticks; if (noTicks && i) continue; lineSeg(ctx, px, yy, px + pw, yy, { color: i ? 'E7E6E6' : '7F7F7F', w: i ? 0.5 : 1 }); const v = lo + span * i / ticks; if (!noTicks) txt(ctx, b.x - 6, yy - 8, L - 2, 16, v.toFixed(dec) + (n.unit || ''), { sz: 10, color: C.gray, align: 'r', fit: false, box: { wrap: 'none' } }); }
   lineSeg(ctx, px, py, px, py + ph, { color: '7F7F7F', w: 1 });
   const np = Math.max.apply(null, S.map(s => s.points.length)); const X = i => px + (np > 1 ? pw * i / (np - 1) : pw / 2), Y = v => py + ph - (num(v, lo) - lo) / (hi - lo) * ph;
   xl.forEach((s, i) => txt(ctx, X(i) - 40, py + ph + 3, 80, 16, s, { sz: 10, color: C.gray, align: 'ctr', fit: false }));
-  const pal = { red: C.red, blue: '2E75B6', gray: '7F7F7F', orange: C.orange, green: C.green };
+  const P = ctx.pal || C;
+  const pal = { red: P.red, blue: '2E75B6', gray: '7F7F7F', orange: C.orange, green: C.green };
   S.forEach((s, si) => {
-    const col = pal[s.color] || safeHex(s.color, ['2E75B6', C.red, '7F7F7F'][si % 3]);
+    const col = pal[s.color] || safeHex(s.color, ['2E75B6', P.red, '7F7F7F'][si % 3]);
     const pts = s.points.map(v => num(v, lo));
     const d = pts.map((v, i) => `<a:${i ? 'lnTo' : 'moveTo'}><a:pt x="${Math.round((X(i) - px) / pw * 10000)}" y="${Math.round((Y(v) - py) / ph * 10000)}"/></a:${i ? 'lnTo' : 'moveTo'}>`).join('');
     sp(ctx, { name: '曲线 ' + (s.name || ''), x: px, y: py, w: pw, h: ph, path: { w: 10000, h: 10000, d, nofill: true }, fill: 'none', line: { color: col, w: s.w || 2, join: 'round', dash: s.dash } });
@@ -818,15 +957,273 @@ COMP.curve = (ctx, n, b) => {
     if (s.name) txt(ctx, px + pw - 150, Y(pts[pts.length - 1]) - 22, 150, 18, s.name, { sz: 11, b: true, color: col, align: 'r', fit: false });
     if (s.labels) pts.forEach((v, i) => s.labels[i] && txt(ctx, X(i) - 40, Y(v) - 22, 80, 16, s.labels[i], { sz: 10, b: true, color: col, align: 'ctr', fit: false }));
   });
+  if (n.callouts != null) curveCallouts(ctx, n, S, X, Y, b, { x: px, y: py, w: pw, h: ph, lo, titleH });
+};
+
+// ---------- 研发图形（2026-12-12）：漏斗、台阶、二维坐标区、竖向时间轴；曲线说明框；流程链调换弯箭头 ----------
+// 页面说明写错时直接报人话错误（ppt_make 会把它回给 AI 改），不生成坏文件
+function bad(msg) { const err = new Error(msg); err.human = true; throw err; }
+// 条目统一成 {t, ...}：字符串、数字或带 t 的对象
+// mode：'loose' 条目可以不写 t（气泡）；'label' 条目可以只写 label（竖向时间轴）；其余组件必须写 t
+function itemsOf(raw, what, field, minN, mode) {
+  if (!Array.isArray(raw)) bad(`${what} 的 ${field} 要写成数组，例如 ["第一项","第二项"]`);
+  const txt = v => typeof v === 'string' || typeof v === 'number';
+  const out = raw.map((s, i) => {
+    if (txt(s)) return { t: String(s) };
+    if (s && typeof s === 'object' && !Array.isArray(s) && (txt(s.t) || (mode === 'label' && txt(s.label)) || (mode === 'loose' && s.t == null))) return Object.assign({}, s, { t: s.t != null ? String(s.t) : '' });
+    return bad(`${what} 的 ${field} 第 ${i + 1} 项要写成文字或 {"t":"文字"}${s && typeof s === 'object' && s.label != null ? '（文字放在 t 里，不用 label）' : ''}`);
+  });
+  if (out.length < minN) bad(`${what} 的 ${field} 至少要 ${minN} 项（现在 ${out.length} 项）`);
+  return out;
+}
+// 序号只认非负整数（或纯数字字符串）；空串、布尔、数组、小数一律不认
+function idxOf(v) {
+  if (typeof v === 'number') return Number.isInteger(v) && v >= 0 ? v : NaN;
+  if (typeof v === 'string' && /^\s*\d+\s*$/.test(v)) return Number(v);
+  return NaN;
+}
+function nowOf(n, k, what) {
+  if (n.now == null) return -1;
+  const v = idxOf(n.now);
+  if (!(v >= 0 && v < k)) bad(`${what} 的 now 是当前项的序号，从 0 数到 ${k - 1}（现在是 ${JSON.stringify(n.now)}）`);
+  return v;
+}
+// 带自动缩字的文字框：首段按 o.b 加粗，其余段用 o.subColor；放不下时缩字，缩到最小仍放不下就提醒
+function fitText(ctx, x, y, w, h, strs, o) {
+  o = o || {}; const P = ctx.pal || C;
+  strs = strs.filter(s => s != null && String(s) !== '').map(String);
+  if (!strs.length || w <= 4 || h <= 4) return null;
+  const paras = strs.map((t, i) => ({ t, b: i === 0 ? !!o.b : !!o.b2 }));
+  const opt = { bullet: 'none', min: o.min || 10, gapPt: 2 };
+  const sz = fitSize(paras, w, h, o.sz || 14, opt);
+  ctx.sizes.push(sz); ctx.chars += strs.reduce((a, s) => a + plain(s).length, 0);
+  if (parasH(paras, w, sz, opt) > h + 4) ctx.warn.push(`${o.what || '文字'}放不下（已缩到 ${sz}pt）：「${plain(strs[0]).slice(0, 14)}…」，请缩短`);
+  strs.forEach(s => checkEnd(ctx, s));
+  const ps = strs.map((t, i) => ({ runs: parseRuns(t, { color: i ? (o.subColor || o.color) : o.color, b: i ? !!o.b2 : !!o.b }, P), align: o.align || 'l', before: i ? 2 : 0 }));
+  return sp(ctx, { name: o.name || '文字', x, y, w, h, paras: ps, sz, anchor: o.anchor || 'ctr', ins: [0, 0, 0, 0] });
+}
+const boxHit = (a, c, m = 0) => a.x < c.x + c.w + m && c.x < a.x + a.w + m && a.y < c.y + c.h + m && c.y < a.y + a.h + m;
+const boxIn = (a, c) => a.x >= c.x - 0.5 && a.y >= c.y - 0.5 && a.x + a.w <= c.x + c.w + 0.5 && a.y + a.h <= c.y + c.h + 0.5;
+function segHitsBox(x1, y1, x2, y2, r) {
+  for (let t = 0; t <= 1.0001; t += 0.05) { const x = x1 + (x2 - x1) * t, y = y1 + (y2 - y1) * t; if (x > r.x && x < r.x + r.w && y > r.y && y < r.y + r.h) return true; }
+  return false;
+}
+// 曲线说明框：callouts [{at, t, series, hl}]。贴在节点旁，带短引线；在 8 个方位、3 档距离里挑不出界、不压别的说明框和曲线点、少压曲线的位置
+function curveCallouts(ctx, n, S, X, Y, b, plot) {
+  const P = ctx.pal || C;
+  const list = itemsOf(n.callouts, '曲线 curve', 'callouts', 1);
+  // 可放说明框的区域：曲线组件内、标题以下、横轴以上
+  const top = b.y + plot.titleH + 2, area = { x: b.x + 2, y: top, w: Math.max(0, b.w - 4), h: Math.max(0, plot.y + plot.h - 4 - top) };
+  const lo = plot.lo, sz0 = Math.max(10, Math.min(20, num(n.calloutSz, 11))), maxW = Math.min(190, Math.max(80, b.w * 0.24));
+  const placed = [], dots = [], segs = [];
+  // 缺测点与曲线本身一样按纵轴下限 lo 画
+  S.forEach(s => s.points.forEach((v, i) => dots.push({ x: X(i) - 4, y: Y(num(v, lo)) - 4, w: 8, h: 8 })));
+  S.forEach(s => { for (let i = 1; i < s.points.length; i++) segs.push([X(i - 1), Y(num(s.points[i - 1], lo)), X(i), Y(num(s.points[i], lo))]); });
+  list.forEach((c, ci) => {
+    const si = c.series == null ? 0 : idxOf(c.series), s = S[si];
+    if (!s) bad(`曲线 curve 的 callouts 第 ${ci + 1} 个：series 是第几条曲线，从 0 数到 ${S.length - 1}`);
+    const at = idxOf(c.at);
+    if (!(at >= 0 && at < s.points.length)) bad(`曲线 curve 的 callouts 第 ${ci + 1} 个：at 是贴在第几个点，从 0 数到 ${s.points.length - 1}（现在是 ${JSON.stringify(c.at)}）`);
+    const strs = String(c.t).split('\n');
+    const px = X(at), py = Y(num(s.points[at], lo));
+    const widest = Math.max(...strs.map((t, i) => textW(plain(t), sz0, i === 0)));
+    // 宽高都不超过可放区域；文字装不下时交给 fitText 缩字并提醒
+    const w = Math.max(24, Math.min(maxW, area.w, widest + 14)), h = Math.max(20, Math.min(area.h, parasH(strs.map((t, i) => ({ t, b: i === 0 })), w - 12, sz0, { bullet: 'none', gapPt: 2 }) + 8));
+    let best = null;
+    for (const g of [14, 26, 40]) {
+      const cand = [[0, -1], [1, -1], [-1, -1], [0, 1], [1, 1], [-1, 1], [1, 0], [-1, 0]].map(([dx, dy], k) => {
+        const cx = px + dx * (g + (dx ? w / 2 : 0)) * (dy ? 0.6 : 1), cy = py + dy * (g + (dy ? h / 2 : 0));
+        return { x: cx - w / 2, y: cy - h / 2, w, h, k };
+      });
+      for (const r of cand) {
+        if (!boxIn(r, area)) continue;
+        let cost = r.k * 0.1 + g * 0.01;
+        if (placed.some(q => boxHit(r, q, 4))) cost += 100;
+        if (dots.some(d => boxHit(r, d, 2))) cost += 50;
+        cost += segs.filter(([a, b2, c2, d]) => segHitsBox(a, b2, c2, d, r)).length * 5;
+        if (!best || cost < best.cost) best = Object.assign({ cost }, r);
+      }
+      if (best && best.cost < 5) break;
+    }
+    if (!best) best = { x: Math.max(area.x, Math.min(area.x + area.w - w, px - w / 2)), y: Math.max(area.y, Math.min(area.y + area.h - h, py - 14 - h)), w, h, cost: 999 };
+    if (best.cost >= 50) ctx.warn.push(`曲线说明框「${plain(strs[0]).slice(0, 10)}」周围太挤，压到了别的说明框或曲线点，请缩短文字或减少说明框`);
+    placed.push(best);
+    // 引线：从节点连到说明框边上最近的点
+    const ex = Math.max(best.x, Math.min(best.x + best.w, px)), ey = Math.max(best.y, Math.min(best.y + best.h, py));
+    lineSeg(ctx, px, py, ex, ey, { color: P.gray, w: 0.75 });
+    sp(ctx, { name: '说明框', x: best.x, y: best.y, w: best.w, h: best.h, fill: P.bg || C.white, line: { color: c.hl ? P.red : P.line, w: c.hl ? 1.25 : 0.75 } });
+    fitText(ctx, best.x + 6, best.y + 3, best.w - 12, best.h - 6, strs, { sz: sz0, b: true, color: c.hl ? P.red : P.text, subColor: P.text, align: 'l', what: '说明框', name: '说明文字' });
+  });
+}
+
+// 漏斗：items [{t, sub, note, hl}] 自上而下逐层收窄；每层用预设「梯形」上下翻转画出，文字单独一个文字框（避免翻转带出倒字）
+COMP.funnel = (ctx, n, b) => {
+  const P = ctx.pal || C;
+  const it = itemsOf(n.items, '漏斗 funnel', 'items', 2), k = it.length;
+  const hasNote = it.some(o => o.note);
+  const fw = hasNote ? b.w * Math.max(0.3, Math.min(0.8, num(n.funnelW, 0.5))) : b.w;
+  const neck = Math.max(0.12, Math.min(0.9, num(n.neck, 0.3))), gap = 4, lh = (b.h - gap * (k - 1)) / k;
+  if (lh < 18) bad(`漏斗 funnel 有 ${k} 层，每层只剩 ${Math.round(lh)}px 高，请减少层数或给它更多高度`);
+  if (hasNote && !(b.w - fw - 18 >= 40)) bad(`漏斗 funnel 带旁注时太窄：旁注只剩 ${Math.round(b.w - fw - 18)}px 宽，请给它更多宽度、调小 funnelW 或去掉 note`);
+  const cx = b.x + fw / 2, wAt = y => fw - fw * (1 - neck) * (y - b.y) / b.h;
+  it.forEach((o, i) => {
+    const y = b.y + i * (lh + gap), wt = wAt(y), wb = wAt(y + lh), inset = (wt - wb) / 2;
+    sp(ctx, { name: '漏斗层', x: cx - wt / 2, y, w: wt, h: lh, geom: 'trapezoid', adj: [Math.round(inset / Math.min(wt, lh) * 100000)], flipV: true, fill: o.hl ? P.red : P.dblue, line: 'none' });
+    fitText(ctx, cx - wb / 2 + 4, y + 2, wb - 8, lh - 4, [o.t, o.sub], { sz: n.sz || 16, b: true, color: C.white, subColor: C.white, align: 'ctr', what: '漏斗层', name: '漏斗层文字' });
+    if (o.note) {
+      const nx = b.x + fw + 18;
+      lineSeg(ctx, cx + (wt + wb) / 4 + 4, y + lh / 2, nx - 4, y + lh / 2, { color: P.gray, w: 0.75, dash: 'dash' });
+      fitText(ctx, nx, y, b.x + b.w - nx, lh, String(o.note).split('\n'), { sz: n.noteSz || 14, b: !!o.hl, color: o.hl ? P.red : P.text, subColor: P.gray, align: 'l', what: '漏斗说明', name: '漏斗说明' });
+    }
+  });
+};
+
+// 台阶：items [{t, sub, hl}] 从左到右逐级升高；now 当前级（之前实心深蓝、当前强调色、之后虚线框）；上方一条带箭头的连线标出上升方向
+COMP.steps = (ctx, n, b) => {
+  const P = ctx.pal || C;
+  const it = itemsOf(n.items, '台阶 steps', 'items', 2), k = it.length, now = nowOf(n, k, '台阶 steps');
+  const gap = Math.max(0, num(n.gap, 6)), cw = (b.w - gap * (k - 1)) / k;
+  if (!(cw >= 40)) bad(`台阶 steps 有 ${k} 级，每级只剩 ${Math.round(cw)}px 宽，请减少级数或给它更多宽度`);
+  const conn = n.connect !== false, mr = Math.max(0.15, Math.min(0.9, num(n.minH, 0.35)));
+  // 连线经过各级左上角上方 14px，终点在最高一级顶边中点上方：按坡度留出顶部空间，箭头不出界
+  const q = (1 - mr) / (k - 1) * cw / (2 * (cw + gap)), top = conn ? (18 + b.h * q) / (1 + q) : 0;
+  const maxH = b.h - top, minH = maxH * mr;
+  if (!(minH >= 40)) bad(`台阶 steps 太矮（最低一级只有 ${Math.round(minH)}px），请给它更多高度`);
+  const corner = [];
+  it.forEach((o, i) => {
+    const h = minH + (maxH - minH) * i / (k - 1), x = b.x + i * (cw + gap), y = b.y + b.h - h;
+    const future = now >= 0 && i > now, cur = i === now || (now < 0 && o.hl);
+    sp(ctx, { name: '台阶', x, y, w: cw, h, fill: future ? 'none' : cur ? P.red : P.dblue, line: future ? { color: P.dblue, w: 1.25, dash: 'dash' } : 'none' });
+    const fg = future ? P.dblue : C.white;
+    fitText(ctx, x + 8, y + 6, cw - 16, Math.max(30, Math.min(h - 12, minH - 12)), [o.t, o.sub], { sz: n.sz || 16, b: true, color: fg, subColor: fg, align: 'l', anchor: 't', what: '台阶', name: '台阶文字' });
+    corner.push({ x, y });
+  });
+  if (conn) {
+    const s = (corner[1].y - corner[0].y) / (cw + gap), yAt = x => corner[0].y - 14 + s * (x - corner[0].x);
+    const x1 = corner[0].x + cw * 0.15, x2 = corner[k - 1].x + cw * 0.5;
+    lineSeg(ctx, x1, yAt(x1), x2, yAt(x2), { color: P.red, w: 1.75, tail: 'triangle' });
+  }
+};
+
+// 二维坐标区：两条带箭头的轴和轴名；可选四象限（quads 按 左上、右上、左下、右下）和气泡 bubbles [{x, y, t, size, hl}]，x、y 取 0–1
+COMP.quadrant = (ctx, n, b) => {
+  const P = ctx.pal || C;
+  const quads = n.quads == null ? null : itemsOf(n.quads, '二维坐标区 quadrant', 'quads', 4);
+  if (quads && quads.length !== 4) bad('二维坐标区 quadrant 的 quads 要正好 4 个，顺序是 左上、右上、左下、右下');
+  const bubbles = n.bubbles == null ? [] : itemsOf(n.bubbles, '二维坐标区 quadrant', 'bubbles', 0, 'loose');
+  bubbles.forEach((o, i) => ['x', 'y'].forEach(key => {
+    const v = o[key];
+    if (typeof v !== 'number' || !(v >= 0 && v <= 1)) bad(`二维坐标区 quadrant 的第 ${i + 1} 个气泡：${key} 要写 0–1 之间的数（0 在${key === 'x' ? '最左' : '最下'}，1 在${key === 'x' ? '最右' : '最上'}），现在是 ${JSON.stringify(v)}`);
+  }));
+  const pa = { x: b.x + 6, y: b.y + 24, w: b.w - 12, h: b.h - 24 - 22 };
+  if (pa.w < 80 || pa.h < 60) bad('二维坐标区 quadrant 太小，请给它至少 100×110px 的位置');
+  const ox = pa.x, oy = pa.y + pa.h;
+  if (quads && n.split !== false) {
+    const mx = pa.x + pa.w / 2, my = pa.y + pa.h / 2;
+    lineSeg(ctx, mx, pa.y + 4, mx, oy, { color: P.gray, w: 1, dash: 'dash' });
+    lineSeg(ctx, ox, my, pa.x + pa.w - 8, my, { color: P.gray, w: 1, dash: 'dash' });
+  }
+  lineSeg(ctx, ox, oy, pa.x + pa.w, oy, { color: P.text, w: 1.25, tail: 'triangle' });
+  lineSeg(ctx, ox, oy, ox, pa.y, { color: P.text, w: 1.25, tail: 'triangle' });
+  const axW = Math.min(pa.w * 0.6, 320);
+  if (n.y) fitText(ctx, ox + 8, b.y, axW, 20, [n.y], { sz: 12, b: true, color: P.text, align: 'l', what: '纵轴名', name: '纵轴名' });
+  if (n.x) fitText(ctx, pa.x + pa.w - axW, oy + 3, axW, 18, [n.x], { sz: 12, b: true, color: P.text, align: 'r', what: '横轴名', name: '横轴名' });
+  const taken = [];
+  if (quads) {
+    const qw = pa.w / 2 - 24, qh = Math.min(pa.h / 2 - 14, Math.max(40, pa.h * 0.22));
+    quads.forEach((o, i) => {
+      const right = i % 2 === 1, low = i >= 2;
+      const x = right ? pa.x + pa.w / 2 + 12 : pa.x + 12, y = low ? oy - 8 - qh : pa.y + 8;
+      fitText(ctx, x, y, qw, qh, [o.t, o.sub], { sz: n.sz || 14, b: true, color: o.hl ? P.red : P.dblue, subColor: P.text, align: right ? 'r' : 'l', anchor: low ? 'b' : 't', what: '象限名', name: '象限名' });
+      // 只把实际有字的那几行算作占位，气泡标签避开它们
+      const sz = fitSize([o.t, o.sub].filter(Boolean).map(t => ({ t, b: true })), qw, qh, n.sz || 14, { bullet: 'none', gapPt: 2 });
+      const th = Math.min(qh, parasH([o.t, o.sub].filter(Boolean).map(t => ({ t, b: true })), qw, sz, { bullet: 'none', gapPt: 2 }));
+      taken.push({ x, y: low ? y + qh - th : y, w: qw, h: th });
+    });
+  }
+  bubbles.forEach(o => {
+    const d = 16 + 40 * Math.max(0, Math.min(1, num(o.size, 0.4)));
+    const cx = Math.max(ox + d / 2 + 3, Math.min(pa.x + pa.w - d / 2 - 10, ox + pa.w * o.x)), cy = Math.max(pa.y + d / 2 + 6, Math.min(oy - d / 2 - 3, oy - pa.h * o.y));
+    sp(ctx, { name: '气泡', x: cx - d / 2, y: cy - d / 2, w: d, h: d, geom: 'ellipse', fill: { color: o.hl ? P.red : P.dblue, alpha: 80 }, line: { color: P.bg || C.white, w: 1 } });
+    taken.push({ x: cx - d / 2, y: cy - d / 2, w: d, h: d });
+    if (o.t) {
+      const sz = 11, w = Math.min(160, Math.max(24, pa.w - 8), textW(plain(o.t), sz, true) + 6), h = 18;
+      const cand = [{ x: cx + d / 2 + 4, y: cy - h / 2 }, { x: cx - d / 2 - 4 - w, y: cy - h / 2 }, { x: cx - w / 2, y: cy - d / 2 - h - 2 }, { x: cx - w / 2, y: cy + d / 2 + 2 }].map(p => Object.assign(p, { w, h }));
+      let lab = cand.find(r => boxIn(r, pa) && !taken.some(t => boxHit(r, t, 1)));
+      if (!lab) {
+        // 四个方向都放不下：取能放进区内的那个，都不行就把右侧那个夹紧到区内；这两种都提醒
+        lab = cand.find(r => boxIn(r, pa)) || Object.assign({}, cand[0], { x: Math.max(pa.x, Math.min(pa.x + pa.w - w, cand[0].x)), y: Math.max(pa.y, Math.min(pa.y + pa.h - h, cand[0].y)) });
+        ctx.warn.push(`气泡标签「${plain(o.t).slice(0, 10)}」周围放不下，和别的内容挤在一起，请挪开气泡或缩短标签`);
+      }
+      taken.push(lab);
+      fitText(ctx, lab.x, lab.y, lab.w, lab.h, [o.t], { sz, b: true, color: o.hl ? P.red : P.text, align: lab.x + lab.w <= cx - d / 2 ? 'r' : lab.x >= cx + d / 2 ? 'l' : 'ctr', what: '气泡标签', name: '气泡标签' });
+    }
+  });
+};
+
+// 竖向时间轴：nodes [{label, t}]，side "right"（文字都在右侧，默认）或 "both"（节点名在左、说明在右）；now 当前节点
+COMP.vtimeline = (ctx, n, b) => {
+  const P = ctx.pal || C;
+  if (n.side != null && n.side !== 'both' && n.side !== 'right') bad('竖向时间轴 vtimeline 的 side 只能写 "right"（文字都在右）或 "both"（节点名在左、说明在右）');
+  const N = itemsOf(n.nodes, '竖向时间轴 vtimeline', 'nodes', 2, 'label').map(o => (o.label == null ? { label: o.t, t: '' } : Object.assign(o, { label: String(o.label) }))), k = N.length;
+  const now = nowOf(n, k, '竖向时间轴 vtimeline'), both = n.side === 'both';
+  const rowH = b.h / k;
+  if (rowH < 22) bad(`竖向时间轴 vtimeline 有 ${k} 个节点，每个只剩 ${Math.round(rowH)}px 高，请减少节点或给它更多高度`);
+  ctx.motifs.add('timeline');
+  const anyT = N.some(o => o.t);
+  const lab0 = Math.min(b.w * (both ? 0.36 : anyT ? 0.3 : 0.9), Math.max(...N.map(o => textW(plain(o.label), n.sz || 14, true))) + 12);
+  // 单侧时节点名从竖线右边 26px 起，宽度不超过组件右界
+  const labW = both ? lab0 : Math.min(lab0, b.w - 26 - (anyT ? 48 : 0));
+  const lx = both ? b.x + labW + 16 : b.x + 10;
+  const tLeft = both ? lx + 16 : lx + 16 + labW + 8;
+  if (!(labW >= 20) || (anyT && !(b.x + b.w - tLeft >= 40))) bad(`竖向时间轴 vtimeline 太窄（只有 ${Math.round(b.w)}px），节点名或说明放不下，请给它更多宽度`);
+  const cy = i => b.y + rowH * (i + 0.5);
+  lineSeg(ctx, lx, cy(0) - rowH * 0.35, lx, cy(k - 1) + rowH * 0.35, { color: P.line, w: 2 });
+  N.forEach((o, i) => {
+    const cur = i === now, future = now >= 0 && i > now, d = cur ? 16 : 12;
+    sp(ctx, { name: '时间轴节点', x: lx - d / 2, y: cy(i) - d / 2, w: d, h: d, geom: 'ellipse', fill: future ? (P.bg || C.white) : cur ? P.red : P.dblue, line: { color: future ? P.dblue : (P.bg || C.white), w: future ? 1.25 : 1.5 } });
+    const lab = both ? { x: b.x, align: 'r' } : { x: lx + 16, align: 'l' };
+    fitText(ctx, lab.x, cy(i) - rowH / 2 + 2, labW, rowH - 4, [o.label], { sz: n.sz || 14, b: true, color: cur ? P.red : P.text, align: lab.align, what: '时间轴节点名', name: '节点名' });
+    if (o.t) {
+      const tx = tLeft;
+      fitText(ctx, tx, cy(i) - rowH / 2 + 2, b.x + b.w - tx, rowH - 4, String(o.t).split('\n'), { sz: n.sz || 14, color: P.text, subColor: P.gray, align: 'l', what: '时间轴说明', name: '节点说明' });
+    }
+  });
 };
 
 // 空白占位
 COMP.gap = () => {};
 
+// ---------- 审美体检：调色板外颜色、文字下浅色底、交付时没贴图的图位 ----------
+function auditStyle(ctx) {
+  // 空图位提醒给用户看（notices），不放进 warnings：warnings 会回给 AI 自动修改，AI 会为消提醒删掉图位，用户就没处填图了
+  if (ctx.hiddenSlots.length) {
+    const ls = [...new Set(ctx.hiddenSlots)];
+    ctx.notices.push(`还有 ${ctx.hiddenSlots.length} 处图位没贴图（${ls.slice(0, 3).join('、')}${ls.length > 3 ? '等' : ''}），交付文件里已去掉空图框、按剩余内容排版；要放图请在「待贴图位」填入本机图片`);
+  }
+  if (!ctx.audit) return; // 页面说明自带配色主题时按用户的主题来，不做调色板检查
+  const odd = new Set();
+  ctx.out.forEach((x, i) => {
+    if (ctx.matIdx.has(i)) return; // 团队素材自带的颜色不算
+    for (const m of x.matchAll(/srgbClr val="([0-9A-Fa-f]{6})"/g)) { const h = m[1].toUpperCase(); if (colorFamily(h) === 'other') odd.add(h); }
+  });
+  if (odd.size) {
+    const list = [...odd].slice(0, 4).map(h => `${COLOR_NAME(h)} #${h}`).join('、');
+    ctx.warn.push(`用了调色板以外的颜色（${list}${odd.size > 4 ? '等' : ''}），汇报页只用红（结论、关键数字）、深蓝（对照、变化）、黑灰（结构）三类颜色`);
+  }
+  const inside = (t, f) => { const cx = t.x + t.w / 2, cy = t.y + t.h / 2; return cx > f.x && cx < f.x + f.w && cy > f.y && cy < f.y + f.h; };
+  const hit = ctx.audit.texts.filter(t => t.light || ctx.audit.fills.some(f => inside(t, f)));
+  if (hit.length) {
+    const sample = hit[0].words.replace(/\s+/g, '').slice(0, 10);
+    ctx.warn.push(`有 ${hit.length} 处文字下面垫了浅色底（如「${sample}」），文字下不垫底色：面板和卡片改成细线框（frame 写 "line"）或去掉底色`);
+  }
+}
+
 // ---------- 整页 ----------
 function buildSlide(spec, opts, cap) {
   const pal = resolveTheme(spec);
-  const ctx = { pal, bodyCap: cap, bodyFits: [], id: 2, out: [], media: [], warn: [], sizes: [], motifs: new Set(), hl: 0, chars: 0, images: 0, slots: [], usedMaterials: [], materials: opts.materials, allowedImageDirs: opts.allowedImageDirs, resolveImagePath: opts.resolveImagePath };
+  const ctx = { pal, bodyCap: cap, bodyFits: [], id: 2, out: [], media: [], warn: [], sizes: [], motifs: new Set(), hl: 0, chars: 0, images: 0, slots: [], hiddenSlots: [], notices: [], usedMaterials: [], matIdx: new Set(), materials: opts.materials, allowedImageDirs: opts.allowedImageDirs, resolveImagePath: opts.resolveImagePath,
+    delivery: !!opts.delivery, audit: pal.custom ? null : { texts: [], fills: [] } };
   const M = 30; let y = 14;
   const title = spec.title || '';
   if (!title) ctx.warn.push('缺标题');
@@ -883,7 +1280,7 @@ function buildSlide(spec, opts, cap) {
     sp(ctx, { name: '标题', x: titleX, y, w: titleW, h: 50, paras: [{ runs, align: 'l' }], sz: tsz, anchor: 'ctr', wrap: 'none' });
     if (hasTabs) {
       const it = spec.tabs.items, w = tabsW / it.length;
-      it.forEach((s, i) => { const cur = i === spec.tabs.cur; sp(ctx, { name: '章节页签', x: W - M - tabsW + i * w, y: y + 12, w: w - 4, h: 24, fill: cur ? pal.red : pal.head, line: 'none', paras: [{ runs: [{ t: s, color: cur ? C.white : pal.gray, b: cur }], align: 'ctr' }], sz: 11, anchor: 'ctr', wrap: 'none' }); });
+      it.forEach((s, i) => { const cur = i === spec.tabs.cur; sp(ctx, { name: '章节页签', x: W - M - tabsW + i * w, y: y + 12, w: w - 4, h: 24, fill: cur ? pal.red : (pal.custom ? pal.head : 'none'), line: cur || pal.custom ? 'none' : { color: pal.line, w: 0.75 }, paras: [{ runs: [{ t: s, color: cur ? C.white : pal.gray, b: cur }], align: 'ctr' }], sz: 11, anchor: 'ctr', wrap: 'none' }); });
     }
     y += 54;
     if (spec.rule !== false) {
@@ -906,14 +1303,15 @@ function buildSlide(spec, opts, cap) {
   // 自查
   const small = ctx.sizes.filter(s => s <= 10).length;
   if (small > 2) ctx.warn.push(`有 ${small} 处文字被缩到 10pt，内容偏多，建议删字或拆页`);
-  if (ctx.hl > 4) ctx.warn.push(`黄底指标条 ${ctx.hl} 处，建议不超过 3–4 处`);
+  if (ctx.hl > 4) ctx.warn.push(`强调指标条 ${ctx.hl} 处，建议不超过 3–4 处`);
+  auditStyle(ctx);
   const mot = [...new Set([...ctx.motifs].filter(m => !['num', 'bar', 'line', 'left', 'gray', 'curveArrow', 'target', 'formulaBox'].includes(m)).map(m => m.replace(/-.*/, '')))];
   if (mot.length > 3) ctx.warn.push(`一页用了 ${mot.length} 种装饰母题（${mot.join('、')}），建议 1–2 种`);
   const bgXml = pal.custom && pal.bg && pal.bg !== C.white
     ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${pal.bg}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>`
     : '';
   const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${ctx.out.join('')}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
-  return { xml, media: ctx.media, report: { warnings: ctx.warn, chars: ctx.chars, minFont: ctx.sizes.length ? Math.min.apply(null, ctx.sizes) : null, motifs: [...ctx.motifs], imageSlots: ctx.slots, images: ctx.images, materials: ctx.usedMaterials } };
+  return { xml, media: ctx.media, report: { warnings: ctx.warn, chars: ctx.chars, minFont: ctx.sizes.length ? Math.min.apply(null, ctx.sizes) : null, motifs: [...ctx.motifs], imageSlots: ctx.slots, notices: ctx.notices, images: ctx.images, materials: ctx.usedMaterials } };
 }
 
 // ---------- pptx 打包 ----------
@@ -934,7 +1332,7 @@ function zip(files) {
 const XH = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const THEME = `${XH}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="汇报页"><a:themeElements><a:clrScheme name="汇报页"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="C00000"/></a:accent1><a:accent2><a:srgbClr val="2E75B6"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="1F4E79"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="汇报页"><a:majorFont><a:latin typeface="${FONT}"/><a:ea typeface="${FONT}"/><a:cs typeface="${FONT}"/></a:majorFont><a:minorFont><a:latin typeface="${FONT}"/><a:ea typeface="${FONT}"/><a:cs typeface="${FONT}"/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
+const THEME = `${XH}<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="汇报页"><a:themeElements><a:clrScheme name="汇报页"><a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="C7000B"/></a:accent1><a:accent2><a:srgbClr val="2E75B6"/></a:accent2><a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="7F7F7F"/></a:accent4><a:accent5><a:srgbClr val="1F4E79"/></a:accent5><a:accent6><a:srgbClr val="595959"/></a:accent6><a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme><a:fontScheme name="汇报页"><a:majorFont><a:latin typeface="${FONT}"/><a:ea typeface="${FONT}"/><a:cs typeface="${FONT}"/></a:majorFont><a:minorFont><a:latin typeface="${FONT}"/><a:ea typeface="${FONT}"/><a:cs typeface="${FONT}"/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="12700"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="19050"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
 const EMPTY_TREE = '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree>';
 
 // 标准 Office OpenXML 必需外围部件（补齐母版文字样式、演示/视图/表格属性与文档属性，满足 PowerPoint 严格校验）

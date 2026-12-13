@@ -11,6 +11,7 @@
 //   core/hub-pet/catalog-snapshot.json                       桌宠形象目录
 //   core/boot-splash-catalog-snapshot.json                   开场动画目录
 //   core/company-assistant/ppt-ocr-manifest-snapshot.json    PPT 识别组件清单（含逐文件 sha256，解压后要逐个核对）
+//   core/company-assistant/ppt-templates-manifest-snapshot.json PPT 模板库清单（12-12，同上，镜像 hub-update/ppt-templates/）
 // 读不到或校验不过就保留旧快照、不报错（快照旧一点只是装到稍旧的版本）。
 // 2026-11-27：客户端代码不再写任何外网目录地址。发版机从本机配置读镜像根地址（不进仓库、不进安装包）：
 //   环境变量 AI_HUB_RELEASE_MIRRORS（JSON 数组，或指向 JSON 文件的路径），否则 ~/.ai-hub-release/manifest-mirrors.json，
@@ -28,6 +29,7 @@ const APPEARANCE_FILE = 'core/appearance-catalog-snapshot.json';
 const PET_FILE = 'core/hub-pet/catalog-snapshot.json';
 const BOOT_SPLASH_FILE = 'core/boot-splash-catalog-snapshot.json';
 const OCR_FILE = 'core/company-assistant/ppt-ocr-manifest-snapshot.json';
+const TEMPLATES_FILE = 'core/company-assistant/ppt-templates-manifest-snapshot.json';
 
 function releaseMirrors(env = process.env) {
   let raw = null;
@@ -140,6 +142,22 @@ async function ocrManifest(root) {
   throw new Error(`PPT 识别组件清单读不到（${errors.join('；')}）`);
 }
 
+// PPT 模板库（12-12）：镜像 hub-update/ppt-templates/component.json（含逐文件 sha256），只升不降。
+async function templatesManifest(root) {
+  const { validManifest } = require(path.join(root, 'core/company-assistant/ppt-templates'));
+  const bases = mirrorUrls('hub-update/ppt-templates/');
+  if (!bases.length) return null;
+  const errors = [];
+  for (const base of bases) {
+    try {
+      const text = lf(await getText(new URL('component.json', base).href));
+      const m = validManifest(JSON.parse(text), { appVersion: '999.0.0' });
+      return { file: TEMPLATES_FILE, content: text, label: `PPT 模板库清单 ${m.version}`, rank: versionRank };
+    } catch (error) { errors.push(error.message); }
+  }
+  throw new Error(`PPT 模板库清单读不到（${errors.join('；')}）`);
+}
+
 // 2026-12-01：PPT Doctor 及其组件（素材包、识别组件）自 11-25 起只发内源，镜像上的清单不再跟版本（停在 PPT Doctor 2.1.19 /
 // 完整基线 2.0.7、素材包 1.1.0），而仓库里的快照已按内源上真实存在的版本手动推进。发版时照镜像刷新会把快照改回旧版、
 // 一键安装又装出旧基线，所以这几份快照只升不降：镜像读到的比现有快照旧就保留现有快照、记一条警告。
@@ -162,7 +180,7 @@ function olderThan(root, rank, next, old) {
 // 返回内容有变化的快照 [{ file, content, label }]；读不到的写进 warnings，不抛错。
 async function fetchBundledManifests(root = ROOT) {
   const changed = [], warnings = [];
-  for (const get of [cliCatalog, doctorManifest, materialsManifest, appearanceCatalog, petCatalog, bootSplashCatalog, ocrManifest]) {
+  for (const get of [cliCatalog, doctorManifest, materialsManifest, appearanceCatalog, petCatalog, bootSplashCatalog, ocrManifest, templatesManifest]) {
     try {
       const item = await get(root);
       if (!item) continue;
@@ -183,7 +201,7 @@ function writeBundled(root, changed) {
   for (const item of changed) fs.writeFileSync(path.join(root, item.file), item.content, 'utf8');
 }
 
-module.exports = { fetchBundledManifests, writeBundled, releaseMirrors, CLI_FILE, DOCTOR_FILE, MATERIALS_FILE, APPEARANCE_FILE, PET_FILE, BOOT_SPLASH_FILE, OCR_FILE };
+module.exports = { fetchBundledManifests, writeBundled, releaseMirrors, CLI_FILE, DOCTOR_FILE, MATERIALS_FILE, APPEARANCE_FILE, PET_FILE, BOOT_SPLASH_FILE, OCR_FILE, TEMPLATES_FILE };
 
 if (require.main === module) {
   (async () => {

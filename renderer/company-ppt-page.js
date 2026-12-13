@@ -299,7 +299,10 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       const grid = picks.length ? `<div class="pptw-grid">${picks.map(c => card(c, true)).join('')}</div>` : `<p class="pptw-empty">${emptyMsg}</p>`;
       return head + runtimeNote + sessionLink + grid + `<details class="pptw-ai-how"><summary>AI 是怎么找的</summary>${flow}${chips}</details>`;
     }
-    return head + runtimeNote + sessionLink + (ai.state === 'error' ? flow : `<div class="pptw-ai-live${running ? ' pptw-thinking' : ''}">${flow}${chips}${peek}</div>`);
+    // 等用户确认的动作（读过外部内容后要写文件等）：不确认就一直等，所以必须在这里给出按钮，不能只在助理页显示
+    const pa = running && chat.pendingAction;
+    const confirmCard = pa ? `<div class="pptw-ai-confirm" role="alert"><div><b>助理要执行：${esc(pa.text)}</b><small>${esc(pa.reason || '')}</small></div><button type="button" class="pptw-btn pri sm" data-ppt="action-ok" data-id="${esc(pa.id)}">执行</button><button type="button" class="pptw-btn sec sm" data-ppt="action-no" data-id="${esc(pa.id)}">不执行</button></div>` : '';
+    return head + confirmCard + runtimeNote + sessionLink + (ai.state === 'error' ? flow : `<div class="pptw-ai-live${running ? ' pptw-thinking' : ''}">${flow}${chips}${peek}</div>`);
   }
   function detail(c) {
     const panel = page.querySelector('[data-ppt-detail]');
@@ -404,7 +407,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
           else if (!r.chat && ++missingPolls >= 4) { if (ai) { ai.state = 'error'; ai.error = '找不到这次 AI 检索的记录（可能已被清理），请再找一次'; ai.endedAt = Date.now(); } chatId = null; }
           if (r.chat) missingPolls = 0;
           // 每 1.5 秒轮询一次，但只有 AI 真的有新进展才重画结果区（避免整列重建打断点选、收起下拉框）；用时数字原地更新。
-          const sig = ai ? JSON.stringify([ai.state, r.chat?.state, r.chat?.sessionId, !!r.chat?.answeringAt, ai.phase?.label, ai.trace?.events?.length || 0]) : '';
+          const sig = ai ? JSON.stringify([ai.state, r.chat?.state, r.chat?.sessionId, !!r.chat?.answeringAt, ai.phase?.label, ai.trace?.events?.length || 0, r.chat?.pendingAction?.id || '', r.chat?.toolStep || '']) : '';
           if (sig !== aiSignature) { aiSignature = sig; drawResults(); }
           else if (ai) { const el = page.querySelector('[data-ppt-elapsed]'); if (el) el.textContent = seconds(Date.now() - ai.startedAt); }
         }
@@ -434,6 +437,15 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     }
     if (name === 'refresh') return renderStatus((await call('ppt-status')).ppt);
     if (name === 'ask' || name === 'ai-retry') return search(true);
+    if (name === 'action-ok' || name === 'action-no') {
+      const id = ai?.chatId; if (!id) return;
+      button.disabled = true; button.textContent = name === 'action-ok' ? '执行中…' : '已取消';
+      for (const b of page.querySelectorAll('[data-ppt="action-ok"],[data-ppt="action-no"]')) b.disabled = true;
+      try { await call('confirm-action', { chatId: id, actionId: button.dataset.id, ok: name === 'action-ok' }); }
+      catch (error) { notice(error.message); }
+      if (ai?.chat?.pendingAction?.id === button.dataset.id) ai.chat = { ...ai.chat, pendingAction: null };
+      aiSignature = ''; drawResults(); return;
+    }
     if (name === 'revert-runtime') { try { await call('revert-runtime', { feature: ai?.chat?.runtimeFeature || 'pptFind' }); notice('已改回：下次先用接口 + 工具'); } catch (error) { notice(error.message); } return; }
     if (name === 'ai-session') { const id = ai?.chat?.sessionId; if (!id) return; if (!hasSession(id)) { notice('这次的会话已经关闭，没有可回看的记录；再找一次会开新的会话。'); return; } close(); return openSession?.(id); }
     if (name === 'keyword') return search(false);

@@ -25,7 +25,7 @@ const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (!fn
 const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => '__still_waiting__')]);
 
 // 三位终端方式的 CodeAgent 成员：成员 1 是负责人。send(sid, prompt, options) 决定「往终端写」的回执。
-function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {}, screen = null, submitNotReceivedStuckMs, submitNotReceivedMaxMs, kind = 'codeagent' } = {}) {
+function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {}, screen = null, submitNotReceivedStuckMs, submitNotReceivedMaxMs, kind = 'codeagent', dispatcherDeps = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(dataRoot, 'room-'));
   const sids = ['ld', 'w2', 'w3'];
   const sessions = new Map(sids.map((sid, i) => [sid, { id: sid, kind, agentRuntime: 'pty', codeagentRunMode: 'pty', status: 'idle', title: `成员 ${i + 1}` }]));
@@ -55,6 +55,7 @@ function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memb
     getHubDataDir: () => dataDir, meetingManager: { getMeeting: id => (id === meeting.id ? meeting : null), getAllMeetings: () => [meeting] },
     isCodexBaseKind: k => kind === 'codex' && /codex/.test(String(k || '')), maybeAutoTitleMeetingFromPrompt() {}, logger: { warn() {}, log() {}, error() {} },
     sendToRenderer() {}, submitNotReceivedMs, ...(submitNotReceivedStuckMs ? { submitNotReceivedStuckMs } : {}), ...(submitNotReceivedMaxMs ? { submitNotReceivedMaxMs } : {}), getPtyInputWaiting: sid => waiting(sid), clearPtyInputWaiting() {},
+    ...dispatcherDeps,
   });
   const writes = [];
   const watcher = require('../core/group-chat-watcher');
@@ -595,4 +596,22 @@ test('#1606 非 stuck 照旧等 3 分钟档，不按 60 秒档提前判', { time
   const f = room(t, { send: () => ({ ok: true, sendStatus: 'ok' }), submitNotReceivedMs: 60_000, submitNotReceivedStuckMs: 300,
     screen: (_sid, prompt) => claudeCodeScreen(prompt) });
   assert.equal(await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '只回复两个字：收到', targetMemberIds: ['m1'] }), 1500), '__still_waiting__');
+});
+
+
+// #1155 新口径复审 P1-1：终端成员交回「部分结果」时，回答文件模式（真实小队默认）下卡片和负责人都要看得到已写出的正文。
+test('#1155 终端成员到时限后仍在跑、静默超宽限交回部分结果：卡片有正文，负责人上下文里有这条', { timeout: 20000 }, async t => {
+  const f = room(t, { send: () => ACK, active: sid => sid === 'w2',
+    tapOverrides: { extractLatestTurn: async () => ({ aligned: true, text: '终端里已经写出的前半段结论' }) },
+    dispatcherDeps: { activeMaxExtraMs: 200, activeGraceMs: 50 } });
+  const result = await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '跑仿真', targetMemberIds: ['m2'],
+    turnTimeoutMs: 300, squadMember: true, onAutoExtend() {}, onAutoExtendEnd() {} }), 6000);
+  assert.notEqual(result, '__still_waiting__');
+  const item = result.results.find(r => r.sid === 'w2');
+  assert.equal(item.stillRunning, 'silent');
+  assert.equal(item.failure?.code, 'response_timeout', '卡片仍是超时码，迟到补回认它');
+  const msg = f.orch.state.messages.find(m => m.role === 'assistant' && m.sid === 'w2' && m.turnNum === result.turnNum);
+  assert.match(String(msg?.content || ''), /终端里已经写出的前半段结论/, '卡片上有已写出的正文');
+  assert.equal(msg.status, 'errored');
+  assert.match(JSON.stringify(f.orch.buildDelta('ld', '验收')), /终端里已经写出的前半段结论/, '负责人下一轮看得到');
 });

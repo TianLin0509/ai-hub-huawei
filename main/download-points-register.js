@@ -63,6 +63,12 @@ function registerStaticDownloadPoints({ fetchImpl } = {}) {
     const { manifest } = await teamPackManifest({});
     return { items: [{ file: `pptutor-materials-${manifest.version}.zip`, release: `ppt-materials-${manifest.version}`, version: manifest.version }] };
   });
+  // PPT 模板库（12-12）：ppt-templates.js perform()，release ppt-templates-<版本>，文件 hubh-ppt-templates-<版本>.zip。
+  points.register('ppt-templates', async () => {
+    const t = require('../core/company-assistant/ppt-templates');
+    const { manifest } = await t.fetchManifest(resolveFetch(fetchImpl), {});
+    return { items: [{ file: t.openxFile(manifest.version), release: t.releaseOf(manifest.version), version: manifest.version }] };
+  });
 }
 
 module.exports = { registerStaticDownloadPoints };

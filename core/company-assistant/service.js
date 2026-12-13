@@ -132,11 +132,12 @@ const PPT_RULES = [
   '你是我在公司电脑上的 PPT 素材助理，在本机 PPT Doctor 索引和已选的素材文件夹里找页。',
   '1. 先读当前目录 skills/ppt-search.md，按用途扩搜、读页、核验证据；直接用 ppt_find / ppt_read，汇总前用 ppt_library op=report 核对引用。',
   '2. 只读：不整理、不移动、不改文件；数据只留在这台电脑。缺少索引或兼容的 PPT Doctor 时，说明原因和 PPT 页的设置/升级入口。',
-  '3. 提问写明是「做页任务」时不走第 1 条：按提问里的写法规则（同 skills/ppt-make.md）写页面说明，只通过 ppt_make 产出文件，不改其他文件。',
+  '3. 提问写明是「做页任务」时不走第 1 条：按提问里的写法规则（同 skills/ppt-make.md）写页面说明，只通过 ppt_make 产出文件，不改其他文件。提问是「按模板填任务」，或用户给了模板路径、页码和材料要照着模板填时，用 ppt_fill 发起和提交，不用脚本改 PPT。',
   '4. ' + POWERPOINT_RULE,
 ].join('\n');
 const INSTRUCTIONS = DESK_RULES;
 const { TITLES } = require('./session-titles');
+const { noticeLevel } = require('../notice-level');
 const HISTORY_IDLE_MS = 30 * 60000;
 const DIGEST_CHARS = 4000;
 // 工具循环里等用户确认动作最多 5 分钟，过时按「不执行」。
@@ -145,7 +146,7 @@ const CONFIRM_ACTION_MS = 5 * 60000;
 const TOOL_STEP_LABELS = Object.freeze({ welink_find: '找消息', welink_inbox: '现场取消息', welink_history: '查长期档案', welink_message: '读消息全文', welink_meetings: '查会议日程',
   welink_mail: '查邮件', meeting_search: '搜会议记录', portal_todo: '看门户待办', assistant_memory: '记忆', pet_remind: '提醒', running_overview: '看在跑一览', list_sessions: '列会话',
   read_session: '看会话', send_session: '给会话发话', create_session: '新开会话', watch_session: '盯会话', press_keys: '按键', stop_session: '停会话',
-  ppt_find: '检索 PPT', ppt_read: '读页', ppt_library: '核对引用', ppt_materials: '查素材库', ppt_make: '生成页面', ppt_make_skeleton: '取骨架',
+  ppt_find: '检索 PPT', ppt_read: '读页', ppt_library: '核对引用', ppt_materials: '查素材库', ppt_make: '生成页面', ppt_make_skeleton: '取骨架', ppt_fill: '按模板填',
   list_dir: '看目录', read_file: '读文件', search_files: '搜文件' });
 // 工具计时汇总：每个工具调了几次、总耗时、最长一次、被放弃（超时或取消）几次、还没返回几次。只含工具名与数字。
 function toolTimingSummary(list = []) {
@@ -2284,14 +2285,33 @@ class CompanyAssistant {
     if (!notice) throw new Error('这份汇总已不在本机近期记录中');
     return { ok: true, notice: visibleDigest(notice, this.doneSet()) };
   }
+  // 别处发的「想看再看」提醒（公司发文上新、节假日倒计时、晚走关怀）：不弹出来，就得在助理页有个去处——记进今天的提醒列表。
+  // 助理自己发的（简报已生成、下班小结）在 publish 里本来就会记，这里按编号去重。
+  keepNotice(notice) {
+    if (!notice || typeof notice.id !== 'string' || !notice.id) return false;
+    if (this.publishingId === notice.id) return false;   // 助理自己正在发的这条：publish 收尾时会记，这里不抢着先写一遍
+    const st = this.state();
+    if (st.notices.some(item => item && item.id === notice.id)) return false;
+    const { id, kind, title, text, page, cta, tone } = notice;
+    this.saveState({ notices: [{ id, kind, title: D.short(title, 80), text: D.short(text, 400), ...(page ? { page } : {}), ...(cta ? { cta } : {}), ...(tone ? { tone } : {}), at: Number(notice.at) || this.now() }, ...st.notices].slice(0, 30) });
+    this.changed();
+    return true;
+  }
   publish(notice) {
     const st = this.state(), now = this.now();
     if (st.sent[notice.id]) return false;
-    if (R.quota(st.sentTimes, now, this.settings().maxPerHour) <= 0) return false; // 顺延：下一轮再算
-    if (!this.bus.publish(notice)) { this.saveState({ sent: { ...st.sent, [notice.id]: now } }); return false; }
+    // 「想看再看」的提醒（简报已生成、下班小结）不弹出来，就不占、也不受每小时弹出条数的限制（2026-12-11 提醒定级）
+    // 定级出错按「照常提醒」算，不打断这一轮后面的提醒。
+    let quiet = false;
+    try { quiet = !!this.deps.isQuietNotice?.(notice); } catch (error) { console.warn('[company-assistant] notice level', error.message); }
+    if (!quiet && R.quota(st.sentTimes, now, this.settings().maxPerHour) <= 0) return false; // 顺延：下一轮再算
+    let published = false;
+    this.publishingId = notice.id;
+    try { published = this.bus.publish(notice); } finally { this.publishingId = null; }
+    if (!published) { this.saveState({ sent: { ...st.sent, [notice.id]: now } }); return false; }
     const sent = { ...st.sent, [notice.id]: now };
     for (const [k, at] of Object.entries(sent)) if (now - at > 30 * 86400000) delete sent[k];
-    this.saveState({ sent, sentTimes: [...st.sentTimes.filter(t => now - t < 3600000), now], notices: [{ ...notice, at: now }, ...st.notices].slice(0, 30) });
+    this.saveState({ sent, sentTimes: [...st.sentTimes.filter(t => now - t < 3600000), ...(quiet ? [] : [now])], notices: [{ ...notice, at: now }, ...st.notices].slice(0, 30) });
     if (notice.kind === 'awaiting-reply') this.noteAwaitPush(notice, now);
     this.changed();
     return true;
@@ -3142,15 +3162,16 @@ class CompanyAssistant {
       this.query.beginTask(job.id, callerId);
       const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
       const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, now: this.now(), nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
-        onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (t.name !== 'ppt_make' ? t : {
+        onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (!['ppt_make', 'ppt_fill'].includes(t.name) ? t : {
         ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } })).map(t => this.timedTool(job, t));
       job.sentAt = this.now();
       this.patchChat(job.chatId, { runtime: 'toolloop', answeringAt: this.now(), toolStep: '', runtimeNotice: null,
         ...(job.intents?.length ? { guide: { kinds: job.intents.map(k => AC.TITLES[k]).filter(Boolean), items: job.materialItems || 0 } } : {}) });
       this.changed();
       const started = this.now();
-      const loop = (messages, { maxSteps = TL.MAX_STEPS[feature], timeoutMs = TL.TIMEOUT_MS[feature] } = {}) => FR.runToolLoop({ feature, system, messages, tools,
-        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal, ...(TL.MAX_TOKENS[feature] ? { maxTokens: TL.MAX_TOKENS[feature] } : {}), ...(feature in TL.THINKING ? { thinking: TL.THINKING[feature] } : {}),
+      const lim = TL.loopLimits(feature, job.prompt);
+      const loop = (messages, { maxSteps = lim.maxSteps, timeoutMs = lim.timeoutMs } = {}) => FR.runToolLoop({ feature, system, messages, tools,
+        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal, ...(lim.maxTokens ? { maxTokens: lim.maxTokens } : {}), ...('thinking' in lim ? { thinking: lim.thinking } : {}),
         ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}),
         confirmAction: call => this.confirmToolAction(job, call),
         onStep: step => this.toolLoopStep(job, step) });
@@ -3231,11 +3252,11 @@ class CompanyAssistant {
   // 这一问还没提交的做页版本（同一问里自动选骨架会一次要多版；含 AI 提取框架）。
   pptMakeMissing(job) {
     const jobs = [...(this.ppt?.make?.jobs?.values?.() || [])];
-    return jobs.filter(j => ['make', 'extract_skeleton'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId && !j.submits && ['waiting_agent', 'revising'].includes(j.state));
+    return jobs.filter(j => ['make', 'extract_skeleton', 'fill'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId && !j.submits && ['waiting_agent', 'revising'].includes(j.state));
   }
   // 做页的收尾说明：模型没写说明时补一句；还有版本没交时写明哪几版（那几版页面上会显示没提交）。
   pptMakeNote(job, text) {
-    const all = [...(this.ppt?.make?.jobs?.values?.() || [])].filter(j => ['make', 'extract_skeleton'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId);
+    const all = [...(this.ppt?.make?.jobs?.values?.() || [])].filter(j => ['make', 'extract_skeleton', 'fill'].includes(j.kind) && (j.turnChatId || j.chatId) === job.chatId);
     if (!all.length) return text || '页面已生成，请直接看页面。';
     const missing = this.pptMakeMissing(job), made = all.filter(j => j.submits);
     const lines = [text || `已生成 ${made.map(j => j.variant || '这一版').join('、')}，模型没有另写说明，请直接看页面。`];
@@ -3246,7 +3267,7 @@ class CompanyAssistant {
   // 只在模型自己停下（空回答、做页少交了版本、把调用写进正文、步数用完）且没执行过动作时追问；代理、鉴权、超时类失败不追问。
   toolLoopFollowUp(job, feature, r, user, elapsed) {
     if (job.followedUp || (r.actions || []).length) return null;
-    const left = (TL.TIMEOUT_MS[feature] || 120000) - elapsed;
+    const left = (TL.loopLimits(feature, job.prompt).timeoutMs || TL.TIMEOUT_MS[feature] || 120000) - elapsed;
     // 做页一步要写整页说明，常要几十秒：剩不到 60 秒就不追问（实机：追问只剩 94 秒，又超时）。
     if (left < (feature === 'pptMake' ? 60000 : 30000)) return null;
     const empty = r.ok && !String(r.text || '').trim();
@@ -3255,7 +3276,11 @@ class CompanyAssistant {
     if (!modelStopped) return null;
     let nudge;
     if (missing.length && (r.ok || job.toolLoopSubmitted)) {
-      nudge = `还有 ${missing.map(j => `${j.variant || '一版'}（jobId ${j.id}）`).join('、')} 没有提交页面说明。请接着为它们各调用一次 ppt_make 提交（已交的版本不要重交），全部提交后再用几句话说明各版。`;
+      const fills = missing.filter(j => j.kind === 'fill'), makes = missing.filter(j => j.kind !== 'fill');
+      nudge = [
+        ...(makes.length ? [`还有 ${makes.map(j => `${j.variant || '一版'}（jobId ${j.id}）`).join('、')} 没有提交页面说明。请接着为它们各调用一次 ppt_make 提交（已交的版本不要重交），全部提交后再用几句话说明各版。`] : []),
+        ...(fills.length ? [`按模板填任务（jobId ${fills.map(j => j.id).join('、')}）还没有交填写方案。请按提问里的位置和规则写好方案，调用 ppt_fill(jobId, plan) 提交，不要用 ppt_make。`] : []),
+      ].join('\n');
     } else if (empty) {
       nudge = '上一步没有给出回答。请根据已经拿到的工具结果，直接用中文给出回答；确实还缺信息就再调用工具。';
     } else return null;
@@ -3913,7 +3938,8 @@ class CompanyAssistant {
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
       queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),
       // 系统提醒（会前准备、等你回复、关注词、汇总等）点了「知道了」就记进 done，不再出现在今天栏（#894：提醒关不掉）。
-      notices: (doneIds => todayNotices([...this.petReminders.notices(), ...st.notices.filter(notice => !doneIds.has(notice.id)).map(notice => visibleDigest(notice, doneIds))], now).slice(0, 10))(this.doneSet()),
+      // 只留在助理页的那几类（3 级）别处看不到：排在 10 条之后的也带上，不让当天后来的提醒把它们挤出今天栏。
+      notices: (doneIds => { const all = todayNotices([...this.petReminders.notices(), ...st.notices.filter(notice => !doneIds.has(notice.id)).map(notice => visibleDigest(notice, doneIds))], now); return [...all.slice(0, 10), ...all.slice(10).filter(notice => noticeLevel(notice) === 3)]; })(this.doneSet()),
       // 今天栏的「我的待办」（D5，2026-12-10）：就是桌宠待办，一次 load 带上；读失败给 null，不影响整页。
       todos: (() => { try { return this.petReminders.todos(); } catch { return null; } })(), commitments: st.commitments, phone: this.phone.status(), ppt: this.ppt.status(),
       rooms: this.rooms.status(),

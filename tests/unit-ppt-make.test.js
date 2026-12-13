@@ -276,7 +276,7 @@ test('做页规则：只通过 ppt_make 产出文件，不带只读限制', () =
   assert.match(PPT_MAKE_INSTRUCTIONS, /只通过 ppt_make 产出/);
   assert.match(PPT_MAKE_INSTRUCTIONS, /不改用户的其他文件/);
   assert.doesNotMatch(PPT_MAKE_INSTRUCTIONS, /只读/);
-  for (const part of ['定位语：结论', '{r:…}', '{b:…}', '{y:…}', '"type":"image"', '"type":"material"', 'ppt_materials', '「XX」']) assert.ok(PPT_MAKE_INSTRUCTIONS.includes(part), part);
+  for (const part of ['定位语：结论', '{r:…}', '{b:…}', '不用底色', '"type":"image"', '"type":"material"', 'ppt_materials', '「XX」']) assert.ok(PPT_MAKE_INSTRUCTIONS.includes(part), part);
 });
 
 test('自动选骨架：一段描述建一组任务，助理按编号取骨架、每版各自提交', async t => {

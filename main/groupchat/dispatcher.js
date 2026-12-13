@@ -69,6 +69,7 @@ const INTERRUPT_KEY_GAP_MS = 120;
 const AUTH_DETECT_WINDOW_MS = 120 * 1000;
 
 const { parseGroupTargets } = require('../../core/group-mentions');
+const { createTurnOverrun } = require('./turn-overrun');
 
 function createGroupChatDispatcher(deps) {
   const {
@@ -98,8 +99,10 @@ function createGroupChatDispatcher(deps) {
     submitNotReceivedStuckMs = SUBMIT_NOT_RECEIVED_STUCK_MS,
     // 看不清时的总时限（默认 16 分钟，按真实经过时间；单测缩短）。
     submitNotReceivedMaxMs = CODEX_PROMPT_SUBMIT_WAIT_MAX_MS,
-    // 到点后「还在干活」最多再顺延多久（默认 8 分钟；单测缩短）。
+    // 到点后「还在干活」最多再顺延多久（默认 8 分钟；单测缩短）。小队成员：到时限后静默超过这么久就交回部分结果。
     activeMaxExtraMs = HARD_TIMEOUT_ACTIVE_MAX_EXTRA_MS,
+    // 多久内有输出算「最近还在干活」（默认 150 秒；单测缩短）。
+    activeGraceMs = HARD_TIMEOUT_ACTIVE_GRACE_MS,
     onAnswerFileRegistered = null,
   } = deps;
 
@@ -559,6 +562,47 @@ function createGroupChatDispatcher(deps) {
     return patched ? code : null;
   }
 
+  // Claude 结构化成员到时限被交回后，引擎这一轮答完：把回答补回这张卡片（#1155）。
+  // 只认这一条提交、只补「等待回答超时」的卡片；引擎这一轮失败 / 被停 / 会话关了就不再等；最长守 2 小时。
+  function recoverLateClaudeAnswer(native, { meetingId, attemptId }) {
+    let timer = null;
+    // 会话关闭只发 exit（不发 lifecycle / state）：一并监听，关了就撤掉（#1155 复审 P1-2）。
+    const done = () => {
+      clearTimeout(timer);
+      native.off?.('lifecycle', check); native.off?.('state', check); native.off?.('exit', done);
+    };
+    function check() {
+      try {
+        const record = native.records?.get(attemptId);
+        if (!record || native.closed || ['failed', 'interrupted', 'unknown', 'rejected', 'content-mismatch'].includes(record.status)) { done(); return; }
+        if (record.status !== 'completed') return;
+        done();
+        const meeting = meetingManager.getMeeting(meetingId);
+        if (!meeting) return;
+        const orch = orchestratorFor(meetingId);
+        const attempt = orch.getAttempt(attemptId);
+        if (attempt?.failure?.code !== 'response_timeout' || !attempt.turnNum) return;
+        const displayMessages = require('../../core/claude-native-transcript').claudeDisplayMessages(record);
+        const patched = patchRecoveredCardAnswer(meeting, orch, attempt, {
+          status: 'completed', text: record.finalText || '', attemptId, runId: attempt.runId, memberId: attempt.memberId,
+          speaker: attempt.label, signalSource: 'claude-stream-json', finality: 'provider_final',
+          completedAt: record.completedAt || Date.now(),
+        });
+        if (!patched) return;
+        // 超时之后的工具调用、过程块：patchTurnResult 不收 displayMessages，要单独落盘（#1155 复审 P1-2）。
+        if (displayMessages.length && orch.recordDisplayMessages(attemptId, displayMessages)) {
+          emitGroupChat('groupchat:room-state', { meetingId, revision: orch.state.revision });
+        }
+        publishAttempt(meetingId, orch, orch.getAttempt(attemptId), { recovery: true });
+      } catch (error) { done(); warn('[groupchat] late Claude answer could not be saved:', error.message); }
+    }
+    if (native.closed) return;
+    native.on?.('lifecycle', check); native.on?.('state', check); native.on?.('exit', done);
+    timer = setTimeout(done, 2 * 60 * 60 * 1000);
+    timer.unref?.();
+    queueMicrotask(check);
+  }
+
   function waitNativeClaude(sid, label, opts) {
     const native = sessionManager.getNativeClaude(sid);
     const dispatchEpoch = Number(native?.runtime?.epoch);
@@ -577,8 +621,43 @@ function createGroupChatDispatcher(deps) {
     let waiting;
     try { waiting = watcher.wait(); }
     catch (error) { untrack(); return Promise.reject(error); }
+    // 小队派成员时（squadMember）Claude 结构化成员也受每棒时限管（#1155）：与终端、卡片成员同一套自动续等。
+    // 其他场景（普通群聊、负责人棒、工作流与内部编排）Claude 成员照旧不设硬超时。
+    const governed = opts.squadMember === true && opts.disableHardTimeout !== true && Number(opts.hardTimeoutMs) > 0
+      && opts.allowActiveExtend !== false;
+    let legTimer = null;
+    let partialHandback = '';
+    const overrun = governed ? createTurnOverrun({ startTs: startedAt, hardTimeoutMs: Number(opts.hardTimeoutMs), squad: true,
+      silentGraceMs: activeMaxExtraMs, graceMs: activeGraceMs, extendMs: HARD_TIMEOUT_ACTIVE_EXTEND_MS, warn,
+      onAutoExtend: opts.onAutoExtend, onAutoExtendEnd: opts.onAutoExtendEnd, info: { sid, label, memberId: opts.memberId } }) : null;
+    if (overrun) {
+      const arm = delay => {
+        legTimer = setTimeout(() => {
+          if (watcher.isSettled()) return;
+          const act = watcher.activity();
+          // 用户点了停止、在等引擎确认：交给停止流程收尾（它自带 30 秒确认期限），这里不再判超时。
+          if (act.stopping) { overrun.end(); return; }
+          // 停在审批 / 提问上：在等人处理，继续等，等的这段不算「没输出」。
+          if (act.waiting) { overrun.touch(); arm(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
+          const d = overrun.decide({ lastAt: act.lastAt, running: act.running });
+          if (d.wait) { arm(d.wait); return; }
+          if (d.end === 'partial') partialHandback = d.kind;
+          warn(`[group-chat] Claude member hand-back after ${Math.round((Date.now() - startedAt) / 60000)}min for ${label}(${sid.slice(0, 8)})${partialHandback ? ' (still running, partial)' : ''}`);
+          watcher.markTimedOut();
+        }, delay);
+        legTimer.unref?.();
+      };
+      arm(Number(opts.hardTimeoutMs));
+    }
     return waiting.then(result => {
+      clearTimeout(legTimer);
+      overrun?.end();
+      // 到总上限 / 静默超宽限时仍在跑：交回的是部分结果，小队不把它记为失败（#1155）。
+      if (partialHandback && result?.reason === 'response_timeout') result.stillRunning = partialHandback;
+      // 到了时限先交回，引擎这一轮还在跑：它答完后把回答补回卡片（与卡片成员「迟到的回答补回」一致）。
+      if (overrun && result?.reason === 'response_timeout' && native && opts.meetingId && !opts.silent && opts.turnNum) recoverLateClaudeAnswer(native, opts);
       result = projectNativeOutcome(result, { ...opts, sid });
+      if (partialHandback && result.reason === 'response_timeout') result.stillRunning = partialHandback;
       result.thinkSec = Math.round((Date.now() - startedAt) / 100) / 10;
       let published = false;
       if (!opts.silent && opts.meetingId && opts.turnNum) {
@@ -603,7 +682,7 @@ function createGroupChatDispatcher(deps) {
       }
       if (!published && typeof opts.onPartial === 'function') opts.onPartial(result);
       return result;
-    }).finally(untrack);
+    }).finally(() => { clearTimeout(legTimer); overrun?.end(); untrack(); });
   }
 
   function waitTurnComplete(sid, label, opts = {}) {
@@ -627,6 +706,11 @@ function createGroupChatDispatcher(deps) {
     const wrongChannel = (attempt?.nativeOnly === false && !driver?.isCliProvider && waitSession?.runtimeBackend !== 'codex-app-server')
       || (opts.wasQueued && attempt?.nativeOnly === true && driver?.isCliProvider);
     const native = wrongChannel ? null : driver;
+    // 到时限仍在干活（#1155）：小队派成员时自动续等到时限 × 3，再交回部分结果；其他场景计时与原来完全一致。
+    const overrun = createTurnOverrun({ startTs, hardTimeoutMs, squad: opts.squadMember === true && allowActiveExtend && !disableHardTimeout,
+      silentGraceMs: activeMaxExtraMs, graceMs: activeGraceMs, extendMs: HARD_TIMEOUT_ACTIVE_EXTEND_MS, warn,
+      onAutoExtend: opts.onAutoExtend, onAutoExtendEnd: opts.onAutoExtendEnd, info: { sid, label, memberId: opts.memberId } });
+    let partialHandback = '';
     const nativeAcp = !!native && !native.isCliProvider && waitSession?.runtimeBackend === 'acp';
     const acpCard = nativeAcp && isAcpCard(waitSession);
     const nativeSource = nativeAcp ? 'acp' : native?.isCliProvider ? 'provider-cli' : 'codex-app-server';
@@ -791,7 +875,22 @@ function createGroupChatDispatcher(deps) {
 
     let hardTimeout = null;
     if (!disableHardTimeout && !native) {
-      const maxHardTimeoutMs = hardTimeoutMs + activeMaxExtraMs;
+      // 静默或到总上限的交回可能与其他收尾同时进来：读记录是异步的，只让第一次走完（复审 P2-2）。
+      let timingOut = false;
+      const finishTimedOut = async () => {
+        if (watcher.isSettled() || timingOut) return;
+        timingOut = true;
+        const elapsed = Date.now() - startTs;
+        warn(`[group-chat] answer confirmation timed out after ${Math.round(elapsed / 60000)}min for ${label}(${sid.slice(0, 8)})`);
+        let available = '';
+        try {
+          const r=await transcriptTap.extractLatestTurn(sid,Number(opts.promptSubmittedAt) || promptSubmitSinceTs, {
+            providerTurnId:attempt?.providerTurnId, prompt:opts.prompt,
+          });
+          if(r?.aligned)available=r.text || '';
+        } catch(error) { warn('[group-chat] timeout source read failed:',error.message); }
+        watcher.markTimedOut('response_timeout',available);
+      };
       const armHardTimeout = (delayMs) => {
         hardTimeout = setTimeout(async () => {
           if (watcher.isSettled()) return;
@@ -833,32 +932,26 @@ function createGroupChatDispatcher(deps) {
               }
             }
           }
-          const elapsed = Date.now() - startTs;
           // 停在审批 / 提问上：在等人处理，允许顺延时继续等，不按超时强杀（复审 a73433f11 P1-1）；
           // 无人值守的步（allowActiveExtend:false，串行工作流、投委会内部幕）照旧按步超时（复审 2c68f850a 新 P1-1）。
           if (allowActiveExtend && (ptyInputWaiting || ptyInputWait(sid, promptSubmitSinceTs))) {
             warn(`[group-chat] hard timeout reached for ${label}(${sid.slice(0, 8)}) but it is waiting for the user; extending ${Math.round(HARD_TIMEOUT_ACTIVE_EXTEND_MS / 1000)}s`);
+            overrun.touch();
             armHardTimeout(HARD_TIMEOUT_ACTIVE_EXTEND_MS);
             return;
           }
           const lastActivity = sessionManager.getGroupChatLastActivity(sid);
-          const recentlyActive = lastActivity > startTs && (Date.now() - lastActivity) <= HARD_TIMEOUT_ACTIVE_GRACE_MS;
           // CLI 报告这一轮还在跑（长命令几分钟不刷屏）按「活跃」算，但和刷屏一样有总上限：漏掉 Stop 钩子时它会一直是 true。
-          if (allowActiveExtend && (recentlyActive || sessionManager.isAgentTurnActive?.(sid)) && elapsed < maxHardTimeoutMs) {
-            const nextDelay = Math.min(HARD_TIMEOUT_ACTIVE_EXTEND_MS, maxHardTimeoutMs - elapsed);
-            warn(`[group-chat] hard timeout reached for ${label}(${sid.slice(0, 8)}) but PTY was active ${Math.round((Date.now() - lastActivity) / 1000)}s ago; extending ${Math.round(nextDelay / 1000)}s`);
-            armHardTimeout(nextDelay);
-            return;
+          if (allowActiveExtend) {
+            const d = overrun.decide({ lastAt: lastActivity, running: !!sessionManager.isAgentTurnActive?.(sid) });
+            if (d.wait) {
+              warn(`[group-chat] hard timeout reached for ${label}(${sid.slice(0, 8)}) but PTY was active ${Math.round((Date.now() - lastActivity) / 1000)}s ago; extending ${Math.round(d.wait / 1000)}s`);
+              armHardTimeout(d.wait);
+              return;
+            }
+            if (d.end === 'partial') partialHandback = d.kind;
           }
-          warn(`[group-chat] answer confirmation timed out after ${Math.round(elapsed / 60000)}min for ${label}(${sid.slice(0, 8)})`);
-          let available = '';
-          try {
-            const r=await transcriptTap.extractLatestTurn(sid,Number(opts.promptSubmittedAt) || promptSubmitSinceTs, {
-              providerTurnId:attempt?.providerTurnId, prompt:opts.prompt,
-            });
-            if(r?.aligned)available=r.text || '';
-          } catch(error) { warn('[group-chat] timeout source read failed:',error.message); }
-          watcher.markTimedOut('response_timeout',available);
+          await finishTimedOut();
         }, delayMs);
         hardTimeout.unref?.();
       };
@@ -1173,6 +1266,7 @@ function createGroupChatDispatcher(deps) {
       clearTimeout(nativeRecoveryTimer);
       clearTimeout(nativeLegTimer);
       if (hardTimeout) clearTimeout(hardTimeout);
+      overrun.end();
       clearInterval(hostShellHeartbeat);
       if (codexAutoExtractTimer) clearInterval(codexAutoExtractTimer);
       if (codexPromptSubmitTimer) clearTimeout(codexPromptSubmitTimer);
@@ -1359,11 +1453,25 @@ function createGroupChatDispatcher(deps) {
       // 到点时：在等人处理（审批 / 提问）且允许顺延就继续等；最近还在出内容也顺延，但有总上限；否则落「等待回答超时」，
       // 小队据此交回负责人或停下。和终端成员一样不替用户打断它这一轮。
       if (!disableHardTimeout) {
-        const maxNativeMs = hardTimeoutMs + activeMaxExtraMs;
+        const finishNativeTimedOut = () => {
+          if (watcher.isSettled()) return;
+          warn(`[group-chat] native answer timed out after ${Math.round((Date.now() - startTs) / 60000)}min for ${label}(${sid.slice(0, 8)})`);
+          // 交回部分结果（#1155）：带上已流出的正文（卡片优先读会话里这一轮的回答，Codex / 兜底读流式输出），不落空串。
+          let text = '';
+          if (partialHandback) {
+            try {
+              text = (native.active?.id === opts.attemptId ? native.answerText?.() || '' : '')
+                || groupChatWatcher.extractStreamingText(sid, 'codex', { lastSegment: acpCard })?.text || '';
+            } catch (error) { warn('[group-chat] partial answer read failed:', error.message); }
+          }
+          // 原生成员的硬超时在适配层会被改记成「要核对原生记录」；这里是每一棒的上限，按「等待回答超时」落终态，小队据此交回或停下。
+          watcher.markErrored('response_timeout', { signalSource: 'hard_timeout', ...(text ? { text } : {}) });
+        };
         const armNativeLeg = delay => {
           nativeLegTimer = setTimeout(() => {
             if (watcher.isSettled()) return;
-            const elapsed = Date.now() - startTs;
+            // 用户点了停止、在等 serve 确认：交给停止流程收尾，不抢写超时（与 Claude 成员一致）。
+            if (watcher.awaitingStopConfirm) { overrun.end(); return; }
             // 还在排队、没发出去：先撤出队列再落「排队未发出」，免得前一轮结束后把已超时的这一棒偷偷发出去执行（三审 10399a2f0 P1-1）。
             if (watcher.isQueuedNative?.()) {
               watcher.withdrawUnsent?.();
@@ -1371,19 +1479,17 @@ function createGroupChatDispatcher(deps) {
               return;
             }
             const ownsActive = native.active?.id === opts.attemptId;
-            if (allowActiveExtend && (readAttempt()?.status === 'waiting' || (ownsActive && native.runtime?.state === 'waiting'))) { armNativeLeg(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
+            if (allowActiveExtend && (readAttempt()?.status === 'waiting' || (ownsActive && native.runtime?.state === 'waiting'))) { overrun.touch(); armNativeLeg(HARD_TIMEOUT_ACTIVE_EXTEND_MS); return; }
             // 出内容、走会话记录跟进（liteActivity）、连接正常且这一轮还在跑（静默的慢工具）：都算活跃，有界顺延（三审 10399a2f0 P1-2）。
             const lastEventAt = Math.max(ownsActive ? Number(native.client?.pending?.lastEventAt) || 0 : 0,
               ownsActive ? Number(native.liteActivity?.eventAt) || 0 : 0, lastNativeActivityAt);
-            const recentEvent = lastEventAt > startTs && Date.now() - lastEventAt <= HARD_TIMEOUT_ACTIVE_GRACE_MS;
             const nativeRunning = ownsActive && native.runtime?.connection === 'connected' && native.runtime?.state === 'running';
-            if (allowActiveExtend && (recentEvent || nativeRunning) && elapsed < maxNativeMs) {
-              armNativeLeg(Math.min(HARD_TIMEOUT_ACTIVE_EXTEND_MS, maxNativeMs - elapsed));
-              return;
+            if (allowActiveExtend) {
+              const d = overrun.decide({ lastAt: lastEventAt, running: nativeRunning });
+              if (d.wait) { armNativeLeg(d.wait); return; }
+              if (d.end === 'partial') partialHandback = d.kind;
             }
-            warn(`[group-chat] native answer timed out after ${Math.round(elapsed / 60000)}min for ${label}(${sid.slice(0, 8)})`);
-            // 原生成员的硬超时在适配层会被改记成「要核对原生记录」；这里是每一棒的上限，按「等待回答超时」落终态，小队据此交回或停下。
-            watcher.markErrored('response_timeout', { signalSource: 'hard_timeout' });
+            finishNativeTimedOut();
           }, delay);
           nativeLegTimer.unref?.();
         };
@@ -1516,7 +1622,9 @@ function createGroupChatDispatcher(deps) {
     }
     return waiting.then(result => {
       result = projectNativeOutcome(result, { ...opts, sid, attempt });
-      if (directAnswer && result.status === 'errored') result.text = '';
+      // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，已流出的正文保留，小队不记失败。
+      if (partialHandback && result.reason === 'response_timeout') result.stillRunning = partialHandback;
+      else if (directAnswer && result.status === 'errored') result.text = '';
       cleanupWaitResources();
       try { result.displayMessages=captureDisplayMessages(); }
       catch(error) { warn('[conversation] final message capture failed:',error.message); }
@@ -1547,6 +1655,7 @@ function createGroupChatDispatcher(deps) {
             statusReason: result.reason,
             attemptId: opts.attemptId,
             runId: opts.runId,
+            stillRunning: result.stillRunning,
             providerTurnId: result.providerTurnId || boundTurnId() || null,
             failure: result.failure || null,
             signalSource: result.signalSource,
@@ -2250,6 +2359,10 @@ function createGroupChatDispatcher(deps) {
     onModelWait,
     // 小队模式：同一轮里每位成员各收各的任务（memberId → 文本）；没给的成员仍收 userInput。
     perMemberInput,
+    // 小队派成员（#1155）：到时限仍在干活自动续等，进度条显示只读状态；这一棒结束时收起。
+    squadMember,
+    onAutoExtend,
+    onAutoExtendEnd,
   } = {}) {
     if (shouldDispatch && !shouldDispatch()) return { status: 'error', cancelledBeforeDispatch: true, reason: '文件进度已变化或用户已停止', turnNum: null };
     const turnStartedAt = Date.now();
@@ -2659,6 +2772,9 @@ function createGroupChatDispatcher(deps) {
           disableHardTimeout: !(Number(turnTimeoutMs) > 0),
           hardTimeoutMs: Number(turnTimeoutMs) > 0 ? Number(turnTimeoutMs) : undefined,
           allowActiveExtend,
+          squadMember: squadMember === true,
+          onAutoExtend,
+          onAutoExtendEnd,
           silent,
           onPartial: silent ? null : (partial) => {
             // 抢占结算的 superseded 是内部信号，不推 partial-update：此刻新一轮已乐观清空

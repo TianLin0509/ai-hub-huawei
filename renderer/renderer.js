@@ -2552,6 +2552,14 @@ const codeagentCardHint = require('../core/distribution').kindAllowed('codeagent
   clickBackstage: () => backstageButton?.click(),
 }) : null;
 const backstageMatrix = require('./backstage-session-matrix');
+// 「⋯ 收起真实终端」后回卡片（C29）：立即交回马上切；登记延后的，等这一轮结束、交回真正完成（phase=active 且
+// channel=structured）时再切；交接中、失败、回滚都不切（renderer/channel-handback-view.js）。
+const handbackView = require('./channel-handback-view').createHandbackViewReturn({
+  getActiveSessionId: () => activeSessionId,
+  getCurrentView: () => currentView,
+  applyCardView: () => applyViewMode('card'),
+  stateOf: id => channelUi.store.get(id),
+});
 const channelUi = require('./channel-ui').createChannelUi({ document, ipcRenderer,
   getSession: id => sessions.get(id),
   getActiveSessionId: () => activeSessionId,
@@ -2567,6 +2575,7 @@ const channelUi = require('./channel-ui').createChannelUi({ document, ipcRendere
       syncChannelTerminalStdin(sessionId);
       syncChannelWarmup(sessionId);
     }
+    handbackView.onChannel(sessionId);
     if (sessionId === activeSessionId) { scheduleFloatingBarState(); syncBackstageButton(); }
     if (session?.channelPrimary === 'structured') scheduleSessionListRender();
   },
@@ -2620,14 +2629,18 @@ function beginChannelWarmup(sessionId) {
   const expectSec = require('./channel-status').HANDOFF_ETA_SEC[ch.family]?.pty || 0;
   channelWarmupGate().begin(sessionId, { elapsed: { expectSec } });
 }
-// 打开 / 收起真实终端：打开后留在后台看真实终端；真的收起了（不是登记延后）才切回卡片视图。
+// 打开 / 收起真实终端：打开后留在后台看真实终端；收起后回卡片视图——立即交回马上切，登记延后的在这一轮结束、
+// 真正交回时切（C29：以前只在立即交回时切，延后那次交回完成后界面停在后台工作记录页）。
 function channelTakeover(sessionId, to) {
   const opening = !/^structured|^cancel|^send-now/.test(to);
+  const closing = /^structured/.test(to);
+  if (closing) handbackView.arm(sessionId);
+  else if (opening || to === 'cancel') handbackView.cancel(sessionId);
   if (opening && activeSessionId === sessionId && currentView !== 'pty') applyViewMode('pty');
   if (opening) beginChannelWarmup(sessionId);
   return channelUi.takeover(sessionId, to, channelTerminalSize(sessionId)).then(result => {
     if (opening) channelWarmupGate().settle(sessionId, result);
-    if (/^structured/.test(to) && result?.ok !== false && !result?.deferred && activeSessionId === sessionId && currentView === 'pty') applyViewMode('card');
+    if (closing) handbackView.settle(sessionId, result);
     return result;
   });
 }
@@ -2642,6 +2655,8 @@ function deferredOpenHintShown() {
 async function openRealTerminalFromMenu(sessionId, to) {
   if (!sessionId) return null;
   if (to === 'cancel') {
+    // 取消「本轮结束后收起 / 打开」：不再在交回时自动切回卡片（C29）。
+    handbackView.cancel(sessionId);
     const result = await channelUi.takeover(sessionId, 'cancel');
     if (result?.ok !== false) showToast('已取消', 'info');
     syncBackstageButton();
@@ -2649,7 +2664,8 @@ async function openRealTerminalFromMenu(sessionId, to) {
   }
   const result = await channelTakeover(sessionId, to);
   // 「本轮结束后打开」只第一次提示怎么立即打开或取消；之后「⋯」上的小点和菜单里的条目就够了（少打扰）。
-  if (result?.deferred && !deferredOpenHintShown()) showToast('这一轮答完后打开真实终端；不想等可在「⋯」里选「立即打开真实终端」或取消', 'info');
+  // 收起登记延后时不弹这句（它说的是「打开」）。
+  if (result?.deferred && !/^structured/.test(to) && !deferredOpenHintShown()) showToast('这一轮答完后打开真实终端；不想等可在「⋯」里选「立即打开真实终端」或取消', 'info');
   syncBackstageButton();
   return result;
 }
@@ -12826,6 +12842,8 @@ ipcRenderer.on('session-meta-updated', (_e, ev) => {
 // Spec 3 · W13：清理 _cardReloadState 的 session 条目，防 Map 长期累积。
 // session-closed 触发，确保即使 inProgress 异常残留也不影响新生命周期同 sessionId 的 session。
 ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
+  // 休眠、原地重启、换权限重启：旧进程的「收起后回卡片」登记作废，新一代起来的推送不被它切视图（C29 审查 P1-4）。
+  handbackView.cancel(sessionId);
   if (codexAccountUi.preserveCodexAccountRestart(sessions.get(sessionId), session)) {
     // Account restart retains terminal/composer/card objects and their focus.
     _deferredSendQueue?.sessionChanged(sessionId);
@@ -12976,6 +12994,8 @@ function releaseClosedSessionView(sessionId) {
   cardHistoryViews.drop(sessionId);
   floatingPromptDeliveries.delete(sessionId);
   if (_channelWarmupGate) _channelWarmupGate.drop(sessionId);
+  // 关闭 / 删除的会话撤掉「收起后回卡片」登记：同编号从回收站恢复时不被旧登记切视图（C29 审查 P1-4）。
+  handbackView.cancel(sessionId);
 }
 
 // 从「最近删除」恢复的会话（主进程 meeting-trash:restore 推来，Issue #89）：按启动时同一套规则变回休眠会话，侧栏立刻出现。

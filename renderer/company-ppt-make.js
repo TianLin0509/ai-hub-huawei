@@ -38,14 +38,19 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
   const currentRunning = () => Boolean(busy) || Boolean(job && ACTIVE.includes(job.state));
   const busyNow = () => currentRunning() || groupRunning();
   const dis = name => (submitting.has(name) ? ' disabled' : '');
+  // 模板库与「帮我挑模板」（12-12）：逻辑和样式都在 company-ppt-templates.js，这里只接入。revealSelected：下次画列表时翻到选中项所在页。
+  let revealSelected = false, shownIds = [];
+  const tpl = require('./company-ppt-templates').createTemplateLib({ ipcRenderer, esc, fileUrl, redraw: what => { if (!shown) return; if (what === 'pop') { if (pop === 'tpl-pick') drawPop(); drawAtt(); } else drawList(); } });
 
   root.innerHTML = `<aside class="pptk-left" data-pptk-left aria-label="框架与内容">
       <div class="pptk-pane" data-pptk-single>
         <div class="pptk-head"><select id="company-ppt-make-cat" class="pptk-cat" data-pptk-cat aria-label="按分类筛选框架"></select><button type="button" class="pptw-btn ghost sm pptk-extract-btn" data-pptk="extract-pick" title="选择本机任意 PPT 的某一页，让 AI 提取可复用框架并保存到「我的」分类">+ 提取框架</button></div>
+        <div class="pptk-fillrow"><button type="button" class="pptw-btn ghost sm pptk-fill-btn" data-pptk="fill-open" title="单位给的原版模板：勾选要填的页、贴上材料，Hub 另存一份填好的新文件，原稿和其余页不动">按模板填</button></div>
         <div class="pptk-list" data-pptk-list></div><div class="pptk-pager" data-pptk-pager></div>
         <div class="pptk-brieflab"><label class="pptk-title" for="company-ppt-make-brief">这页要讲什么</label><span data-pptk-addimg></span></div>
         <textarea id="company-ppt-make-brief" data-pptk-brief placeholder="写一句结论、要点或直接粘贴材料；截图可直接 Ctrl+V 粘进来"></textarea>
         <div class="pptk-att" data-pptk-att></div>
+        <div class="pptt-pickrow" data-pptt-pickslot></div>
         <div class="pptk-actions"><button type="button" class="pptw-btn pri" data-pptk="start">生成这一页</button><button type="button" class="pptw-btn sec" data-pptk="auto" title="不选框架：让 AI 自动挑 3 种讲法各出一版，写好一版立刻先看">AI 出 3 版</button></div>
       </div>
     </aside>
@@ -53,6 +58,10 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     <aside class="pptk-side" data-pptk-side aria-label="槽位、批注与操作"><div class="pptk-side-body" data-pptk-side-body></div><div class="pptk-ops" data-pptk-ops></div></aside>
     <div class="pptk-pop" data-pptk-pop hidden></div>`;
   const $ = sel => root.querySelector(sel);
+  // 按模板填（2026-12-12）：独立弹窗，结果进同一份历史记录
+  const fill = require('./company-ppt-fill').createPptFill({ root, ipcRenderer, notice, openSession,
+    onState: () => { const btn = $('[data-pptk="fill-open"]'); if (btn && fill) btn.textContent = fill.label(); },
+    onDone: () => { if (pop === 'history') void loadHistory().then(drawPop).catch(() => {}); } });
   const skeleton = () => skeletons.find(s => s.id === selected);
   const formatElapsed = from => {
     const s = Math.max(0, Math.round((Date.now() - from) / 1000));
@@ -122,14 +131,24 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
   function drawCats() {
     const counts = new Map();
     for (const s of skeletons) counts.set(s.category, (counts.get(s.category) || 0) + 1);
-    $('[data-pptk-cat]').innerHTML = [['', skeletons.length], ...counts].map(([name, n]) => `<option value="${esc(name)}"${name === category ? ' selected' : ''}>${esc(name || '全部')} · ${n}</option>`).join('');
+    $('[data-pptk-cat]').innerHTML = tpl.catOptions(skeletons, category); // 内置组照旧 + 「模板库」组
   }
   function drawList() {
-    const list = $('[data-pptk-list]'), visible = skeletons.filter(s => !category || s.category === category);
+    const list = $('[data-pptk-list]'), visible = tpl.visible(skeletons, category);
     if (list.clientHeight) listSize = Math.max(1, Math.floor((list.clientHeight + 4) / 54));
-    const pages = Math.max(1, Math.ceil(visible.length / listSize));
+    if (tpl.needsDownload(skeletons, category) || (tpl.isLib(category) && tpl.downloading())) { list.innerHTML = tpl.downloadCard(); $('[data-pptk-pager]').innerHTML = ''; drawTools(); return; }
+    let pages = Math.max(1, Math.ceil(visible.length / listSize));
     listPage = Math.min(listPage, pages - 1);
-    list.innerHTML = visible.slice(listPage * listSize, listPage * listSize + listSize).map(s => `<div class="pptk-sk-row${s.custom ? ' is-custom' : ''}"><button type="button" class="pptk-sk${s.id === selected ? ' on' : ''}" data-pptk="pick" data-id="${esc(s.id)}" aria-pressed="${s.id === selected}" title="${esc(s.fit)}"><b>${esc(s.name)}</b><span>${esc(s.fit)}</span></button>${s.custom ? `<button type="button" class="pptk-sk-del" data-pptk="del-sk" data-id="${esc(s.id)}" aria-label="删除自定义框架" title="删除这个自定义框架">×</button>` : ''}</div>`).join('');
+    // 选中项在当前页（或刚由「帮我挑模板」选中）时，行数因缩略图变少后仍翻到它所在的页。
+    const selAt = visible.findIndex(s => s.id === selected);
+    const keepSel = selAt >= 0 && (revealSelected || shownIds.includes(selected));
+    revealSelected = false;
+    const rows = () => visible.slice(listPage * listSize, listPage * listSize + listSize).map(s => `<div class="pptk-sk-row${s.custom ? ' is-custom' : ''}"><button type="button" class="pptk-sk${s.id === selected ? ' on' : ''}${s.library ? ' is-lib' : ''}" data-pptk="pick" data-id="${esc(s.id)}" aria-pressed="${s.id === selected}" title="${esc(s.fit)}">${tpl.rowInner(s)}<b>${esc(s.name)}</b><span>${esc(s.fit)}</span></button>${s.custom ? `<button type="button" class="pptk-sk-del" data-pptk="del-sk" data-id="${esc(s.id)}" aria-label="删除自定义框架" title="删除这个自定义框架">×</button>` : ''}</div>`).join('');
+    const bar = tpl.isLib(category) ? tpl.updateBar() : ''; // 模板库有新版或安装记录损坏时，列表顶上一行人话
+    list.innerHTML = bar + rows();
+    while (list.clientHeight && list.scrollHeight > list.clientHeight + 1 && listSize > 1) { listSize--; pages = Math.max(1, Math.ceil(visible.length / listSize)); list.innerHTML = bar + rows(); }
+    if (keepSel && Math.floor(selAt / listSize) !== listPage) { listPage = Math.floor(selAt / listSize); list.innerHTML = bar + rows(); }
+    shownIds = visible.slice(listPage * listSize, listPage * listSize + listSize).map(s => s.id);
     $('[data-pptk-pager]').innerHTML = pages > 1 ? `<button type="button" class="pptw-btn ghost sm" data-pptk="prev"${listPage ? '' : ' disabled'} aria-label="上一页">‹</button><span>${listPage + 1} / ${pages}</span><button type="button" class="pptw-btn ghost sm" data-pptk="next"${listPage < pages - 1 ? '' : ' disabled'} aria-label="下一页">›</button>` : '';
     $('[data-pptk-chain]').textContent = skeleton() ? '结构说明：' + skeleton().chain : '';
     drawTools();
@@ -187,7 +206,8 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     }
   }
   function drawAtt() {
-    const box = $('[data-pptk-att]'), slot = $('[data-pptk-addimg]');
+    const box = $('[data-pptk-att]'), slot = $('[data-pptk-addimg]'), pickSlot = $('[data-pptt-pickslot]');
+    if (pickSlot) pickSlot.innerHTML = tpl.pickButton();
     if (slot) slot.innerHTML = feat.attach ? `<button type="button" class="pptw-btn ghost sm" data-pptk="attach"${dis('attach')} title="附带本机截图补充本页内容上下文；也可以直接 Ctrl+V 粘贴">+ 图片</button>` : '';
     if (!box) return;
     box.innerHTML = attachments.map((a, i) => `<span class="pptk-chip" title="${esc(a.name || a.path)}">${esc((a.name || a.path).split(/[\\/]/).pop())}<button type="button" class="pptk-x" data-pptk="att-del" data-i="${i}" aria-label="去掉这张图">×</button></span>`).join('');
@@ -398,6 +418,7 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     const box = $('[data-pptk-pop]');
     box.hidden = !pop;
     if (!pop) { box.innerHTML = ''; return; }
+    if (pop === 'tpl-pick') { box.innerHTML = tpl.pickHtml(); if (!box.innerHTML) box.hidden = true; return; }
     if (pop === 'history') {
       const when = t => t ? new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
       box.innerHTML = `<div class="pptk-pop-card"><header><b>已生成的 PPT 成品（最近 30 份）</b><button type="button" class="pptk-x" data-pptk="pop-close" aria-label="关闭">×</button></header><p class="pptw-hint">只记录真正生成的成品，浏览框架示意不会记入历史。</p>${history.length ? `<ul class="pptk-his">${history.map(h => `<li><button type="button" class="pptk-his-i${h.id === job?.id ? ' on' : ''}" data-pptk="his-load" data-id="${esc(h.id)}"><b>${esc(h.title || '（未命名成品）')}</b><small>${esc(h.kind === 'deck' ? `整套 ${h.pages} 页` : h.skeleton || '单页')} · ${esc(when(h.createdAt))}</small></button></li>`).join('')}</ul>` : '<p class="pptw-empty">还没有已生成的成品。在左侧写好内容点「生成这一页」后，成品会自动保存在这里。</p>'}</div>`;
@@ -630,10 +651,42 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     for (const v of Object.values(node)) if (v && typeof v === 'object') walkImageNodes(v, out);
   }
 
+  // 模板库：一键下载 / 取消 / 帮我挑模板 / 选用候选。
+  async function tplAct(name, b) {
+    if (name === 'tpl-install') {
+      return tpl.install({ notice, reload: async () => { skeletons = (await call('ppt-make-skeletons')).skeletons || skeletons; listPage = 0; drawCats(); drawList(); } });
+    }
+    if (name === 'tpl-cancel') { b.disabled = true; await tpl.cancel(); return; }
+    if (name === 'tpl-pick' || name === 'tpl-pick-retry') {
+      const text = brief(), last = tpl.lastPick();
+      // 正在挑、或同一段内容已经挑过：直接打开结果，不重复问模型。
+      if (name === 'tpl-pick' && last && (tpl.pickRunning() || (last.phase === 'done' && last.brief === text))) { pop = 'tpl-pick'; drawPop(); return; }
+      if (!text) { notice('先在「这页要讲什么」里写一句话或贴上材料，再点「帮我挑模板」。'); $('[data-pptk-brief]').focus(); return; }
+      pop = 'tpl-pick';
+      await tpl.pick({ brief: text, skeletons });
+      if (pop !== 'tpl-pick' && tpl.lastPick()?.phase === 'done') notice('模板挑好了：点「帮我挑模板」查看 3 个候选。');
+      if (pop !== 'tpl-pick' && tpl.lastPick()?.phase === 'error') notice(`模板没挑成（${tpl.pickError()}），点「帮我挑模板」重试。`);
+      return;
+    }
+    if (name === 'tpl-choose') {
+      if (busyNow()) { notice('当前正在生成中，请等完成或点「停止生成」后再换版式。'); return; }
+      const s = skeletons.find(x => x.id === b.dataset.id);
+      if (!s) { notice('这个版式已不在列表里，请重新打开做页后再试。'); return; }
+      pop = ''; drawPop();
+      category = tpl.groupOf(s);
+      selected = s.id; revealSelected = true;
+      annos = []; annotating = false; annoDraft = null; filledSlots.clear();
+      group = []; userPickedVariant = false; previewPage = 1;
+      drawCats(); drawList();
+      notice(`已选中「${s.name}」：内容已在左侧，点「生成这一页」即可按这个版式出稿。`);
+      await generating(() => call('ppt-make-example', { skeletonId: selected }), '正在加载框架预览…');
+    }
+  }
   async function act(name, b) {
     const moreMenu = $('[data-pptk-more]');
     if (moreMenu?.open && !b.closest('.pptk-more-menu')) moreMenu.open = false;
     if (b.closest('.pptk-more-pop') && moreMenu) moreMenu.open = false;
+    if (name.startsWith('tpl-')) return tplAct(name, b);
 
     if (name === 'pick') {
       if (busyNow()) { notice('当前正在生成中，请等完成或点「停止生成」后再切换。'); return; }
@@ -767,6 +820,11 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
         drawPop();
         notice(name === 'skill-pin' ? '已将该本机技能加入 PPT 可用列表。' : '已从 PPT 可用列表中取消加入（未删除原技能文件）。');
       } finally { b.disabled = false; }
+      return;
+    }
+    if (name === 'fill-open') {
+      b.disabled = true;
+      try { await fill.open(); } finally { b.disabled = false; b.textContent = fill.label(); }
       return;
     }
     if (name === 'extract-pick') {
@@ -999,6 +1057,7 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     if (name === 'his-load') return guarded('his-load', async () => {
       const r = await soft('ppt-make-load', { jobId: b.dataset.id }, 'history');
       if (!r) { notice('这条历史对应的文件可能已被移走。'); return; }
+      if (r.job?.kind === 'fill') { pop = ''; drawPop(); fill.showJob(r.job); return; }
       pop = ''; svg = ''; svgKey = ''; lastScene = null; previewPage = 1; group = []; userPickedVariant = false; failure = null;
       await take(r.job); drawPop();
     });
@@ -1111,7 +1170,8 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
     async show() {
       shown = true; window.addEventListener('resize', onResize);
       try {
-        if (!skeletons.length) { skeletons = (await call('ppt-make-skeletons')).skeletons; selected = skeletons[0]?.id || ''; drawCats(); }
+        tpl.resume();
+        if (!skeletons.length) { await tpl.refresh(); skeletons = (await call('ppt-make-skeletons')).skeletons; selected = skeletons[0]?.id || ''; drawCats(); }
         if (!skills.length && feat.skills) await loadSkills();
         if (feat.history && !history.length) void loadHistory().then(() => { if (shown) drawTools(); }).catch(() => {});
         drawList(); drawSrc(); drawAtt();
@@ -1144,7 +1204,7 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
       if (job?.state === 'error' && sessionId(job) === sid) return { error: job.error || '做页未完成', area: 'codeagent' };
       return {};
     },
-    hide() { shown = false; clearTimeout(pollTimer); clearInterval(clock); clearTimeout(resizeTimer); clock = null; window.removeEventListener('resize', onResize); },
+    hide() { shown = false; tpl.stop(); clearTimeout(pollTimer); clearInterval(clock); clearTimeout(resizeTimer); clock = null; window.removeEventListener('resize', onResize); },
     onResize,
   };
 }

@@ -114,7 +114,10 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
       </div>
       <div class="pet-tab-row">
         <div><b>桌面回执</b><small>${esc(NOTIFY_NOTES[s.notifyMode] || NOTIFY_NOTES.pet)}。</small></div>
-        <div class="pet-tab-seg" role="radiogroup" aria-label="桌面回执">${NOTIFY_OPTIONS.map(m => `<button type="button" role="radio" aria-checked="${m.id === s.notifyMode}" data-pet="notifyMode" data-id="${esc(m.id)}"${m.id === s.notifyMode ? ' class="on"' : ''}>${esc(m.label)}</button>`).join('')}</div>
+        <div class="pet-tab-pair">
+          <button type="button" class="pet-tab-toggle${s.notifyMinor === true ? ' on' : ''}" aria-pressed="${s.notifyMinor === true}" data-pet="notifyMinor" title="今日简报、下班小结、发文上新、节假日倒计时、晚走关怀这类「想看再看」的提醒，默认只留在助理页（小圆点和今天栏）；点亮后照常弹出来">简报小结也弹</button>
+          <div class="pet-tab-seg" role="radiogroup" aria-label="桌面回执">${NOTIFY_OPTIONS.map(m => `<button type="button" role="radio" aria-checked="${m.id === s.notifyMode}" data-pet="notifyMode" data-id="${esc(m.id)}"${m.id === s.notifyMode ? ' class="on"' : ''}>${esc(m.label)}</button>`).join('')}</div>
+        </div>
       </div>
       <!-- r27f（2026-11-17）：多了「单击只逗它」「任务栏走走」两个开关，三个旧开关并成一行三列，整页仍是一屏（1440×900）。 -->
       <div class="pet-tab-row pet-tab-duo">
@@ -231,6 +234,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
       const at = `[data-pet="${kind}"]`;
       if (kind === 'mode') return void save({ mode: btn.dataset.id }, at);
       if (kind === 'notifyMode') return void save({ notifyMode: btn.dataset.id }, at);
+      if (kind === 'notifyMinor') return void save({ notifyMinor: !(data.settings && data.settings.notifyMinor === true) }, at);
       if (kind === 'showMode') return void save({ showMode: btn.dataset.id }, at);
       if (kind === 'soundVolume') return void save({ soundVolume: btn.dataset.id }, at);
       if (kind === 'quietHour') return void save({ quietHour: !data.quietHour }, at);

@@ -45,7 +45,7 @@
     "【功能与体验】新增功能与体验优化",
     "【功能与体验】问题修复与稳定性优化"
   ],
-  "version": "5.6.329",
+  "version": "5.6.330",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

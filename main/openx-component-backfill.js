@@ -78,6 +78,17 @@ function scanPptMaterials(workDirs, teamPackFile, fsImpl = fs) {
   return out;
 }
 
+// PPT 模板库（12-12）：<PPT 工作目录>/ppt-templates/installed.json（全部校验通过、换上之前才写）。
+function scanPptTemplates(workDirs, fsImpl = fs) {
+  const out = [];
+  for (const root of workDirs || []) {
+    const doc = readJson(path.join(root, 'ppt-templates', 'installed.json'), fsImpl);
+    if (!doc || !VERSION_RE.test(String(doc.version || ''))) continue;
+    out.push({ release: `ppt-templates-${doc.version}`, at: stampOf(doc.installedAt) || mtime(path.join(root, 'ppt-templates', 'installed.json'), fsImpl) });
+  }
+  return out;
+}
+
 // PPT 识别组件：<Doctor 数据目录>/ocr/component.json，Hub 装的才带完整包哈希 archive_hash。
 function scanOcr(doctorDir, fsImpl = fs) {
   if (!doctorDir) return [];
@@ -109,7 +120,7 @@ function scanPptDoctor(dataDir, fsImpl = fs) {
 // 本机所有真实装过的组件：[{ release, at }]，按版本名去重（同名取最早落盘时间）。
 function scanInstalled({ dataDir, cliRoots = [], assistantDir = '', roomBaseline = null, pptWorkDirs = [], teamPackFile = '', doctorDir = '', fsImpl = fs } = {}) {
   const all = [...scanCli(cliRoots, fsImpl), ...scanRoomRuntime(assistantDir, roomBaseline, fsImpl), ...scanMeetingAsr(assistantDir, fsImpl),
-    ...scanPptMaterials(pptWorkDirs, teamPackFile, fsImpl), ...scanOcr(doctorDir, fsImpl), ...scanPptDoctor(dataDir, fsImpl)];
+    ...scanPptMaterials(pptWorkDirs, teamPackFile, fsImpl), ...scanPptTemplates(pptWorkDirs, fsImpl), ...scanOcr(doctorDir, fsImpl), ...scanPptDoctor(dataDir, fsImpl)];
   const map = new Map();
   for (const x of all) {
     const k = x.release.toLowerCase();

@@ -58,8 +58,9 @@ const tool = (opts, name) => opts.tools.find(x => x.name === name);
 test('工具表：每个功能只给自己的固定工具，动作与读外部按调用参数判定', () => {
   assert.deepEqual(TL.FEATURE_TOOLS.desk, TOOLSETS.desk);
   assert.equal(TL.FEATURE_TOOLS.desk.length, 18);
-  assert.deepEqual(TL.FEATURE_TOOLS.pptFind, ['ppt_find', 'ppt_read', 'ppt_library', 'ppt_materials']);
-  assert.deepEqual(TL.FEATURE_TOOLS.pptMake, ['ppt_make', 'ppt_make_skeleton', 'ppt_materials']);
+  // 按模板填（2026-12-12）：素材助理对话和做页都挂 ppt_fill
+  assert.deepEqual(TL.FEATURE_TOOLS.pptFind, ['ppt_find', 'ppt_read', 'ppt_library', 'ppt_materials', 'ppt_fill']);
+  assert.deepEqual(TL.FEATURE_TOOLS.pptMake, ['ppt_make', 'ppt_make_skeleton', 'ppt_materials', 'ppt_fill']);
   const hub = { invoke: async r => r };
   const desk = TL.buildTools({ feature: 'desk', hubTools: hub, callerId: 'c1' });
   assert.equal(desk.length, 18);
@@ -75,7 +76,7 @@ test('工具表：每个功能只给自己的固定工具，动作与读外部�
   assert.equal(desk.find(x => x.name === 'welink_find').readsExternal, true);
   assert.equal(desk.find(x => x.name === 'list_sessions').readsExternal, true, '会话标题是别的会话写的');
   assert.equal(desk.find(x => x.name === 'welink_inbox').timeoutMs, 45000);
-  assert.equal(TL.buildTools({ feature: 'pptFind', hubTools: hub, callerId: 'c1' }).length, 4);
+  assert.equal(TL.buildTools({ feature: 'pptFind', hubTools: hub, callerId: 'c1' }).length, 5);
   assert.equal(TL.featureOf({ type: 'chat', entry: 'ppt', featureAgent: 'pptImgtext' }), null, '图转字要看图，不走工具循环');
   assert.equal(TL.featureOf({ type: 'chat', via: 'phone' }), 'phone');
   assert.equal(TL.featureOf({ type: 'brief' }), null);

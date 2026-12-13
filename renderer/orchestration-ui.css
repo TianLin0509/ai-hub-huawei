@@ -53,6 +53,10 @@
 .mr-squad-step.is-running { background: var(--accent, var(--mark-indigo)); border-color: var(--accent, var(--mark-indigo)); color: #fff; }
 .mr-squad-step.is-done { color: var(--status-success, #1a7f45); border-color: currentColor; }
 .mr-squad-step.is-failed, .mr-squad-step.is-stopped { color: var(--status-danger, #d1372b); border-color: currentColor; }
+.mr-squad-step.is-partial { color: var(--status-warning, #a15c00); border-color: currentColor; }
+/* 成员超过每棒时限、仍在干活（#1155）：独占一行只读状态「自动续等至 HH:MM」 */
+.mr-squad-overrun { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--accent, var(--mark-indigo)); background: var(--surface-card, transparent); }
+.mr-squad-overrun .mr-orch-muted { color: var(--text-primary, inherit); }
 .mr-squad-pop {
   position: fixed; z-index: 2000; width: 420px; max-width: calc(100vw - 24px); padding: 14px 16px;
   background: var(--surface-elevated, var(--surface-card, #fff)); color: var(--fg-strong, var(--text));

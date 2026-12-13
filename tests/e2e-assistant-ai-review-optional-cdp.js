@@ -9,6 +9,7 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const assert = require('node:assert/strict');
 const { launchIsolatedHub, gracefulQuit, _waitMs } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { TITLES } = require('../core/company-assistant/session-titles');
 const repo = path.resolve(__dirname, '..');
 const argv = process.argv.slice(2);
 const exeIdx = argv.indexOf('--executable');
@@ -101,12 +102,13 @@ function clockStart() {
     const st0 = readJson(path.join(caDir, 'state.json'), {});
     result.reviewState = { slot: st0.replyReviewSlot || '', skip: st0.replyReviewSkip || null, error: st0.replyReviewError || '', at: st0.replyReview?.at || null };
     const sessionsDir = path.join(dataDir, 'sessions');
-    // 助理起的会话（标题或工作目录带「助理」）：复核只走接口，应该一个都没有
+    // 复核只走接口：复核原来在简报那条道上起会话（标题「公司助理 · 简报」），这类会话应该一个都没有。
+    // 助理页开着时会预开一个电脑问答会话（标题「公司助理」，下一问不用等冷启动），那是问答用的，不算。
     const assistantSessions = () => (fs.existsSync(sessionsDir) ? fs.readdirSync(sessionsDir).filter(f => f.endsWith('.json')).map(f => readJson(path.join(sessionsDir, f), {})) : [])
-      .filter(s => /助理|assistant/i.test(String(s.title || '') + String(s.cwd || '')));
+      .filter(s => String(s.title || '') === TITLES.brief);
     const sessions = assistantSessions();
-    assert.equal(sessions.length, 0, '后台不该起助理会话：' + sessions.map(s => s.title).join('、'));
-    result.checks.push('默认：状态行「' + first.text + '」；没有为复核起助理会话');
+    assert.equal(sessions.length, 0, '不该为复核起会话：' + sessions.map(s => s.title).join('、'));
+    result.checks.push('默认：状态行「' + first.text + '」；没有为复核起会话');
 
     // 设置里有这个下拉，默认开；设置面板不出横向滚动
     await click('[data-ca="settings"]');
@@ -154,7 +156,7 @@ function clockStart() {
     await shot('20261211-ai-review-3-恢复后.png');
     const foot = await c.eval(`(()=>{const b=document.querySelector('.ca-d5-body');return b?b.scrollHeight<=b.clientHeight+1:null})()`);
     assert.equal(foot, true, '今天栏出现纵向滚动'); result.checks.push('今天栏仍一屏放下');
-    assert.equal(assistantSessions().length, 0, '手动复核也不该起助理会话'); result.checks.push('全程没有起助理会话（含关着时手动复核）');
+    assert.equal(assistantSessions().length, 0, '手动复核也不该起会话'); result.checks.push('全程没有为复核起会话（含关着时手动复核）');
     result.passed = true;
   } catch (error) {
     result.error = String(error && error.stack || error);

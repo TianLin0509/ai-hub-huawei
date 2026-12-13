@@ -1115,7 +1115,7 @@ test('22) v3.6 根治 0x80070570：清理空壳 OLE 框 + 修正 .bin 图片后�
     }
     assert.match(readEntry(defZip, 'ppt/slideMasters/slideMaster1.xml').toString('utf8'), /<p:txStyles>/);
     const defSlideXml = readEntry(defZip, 'ppt/slides/slide1.xml').toString('utf8');
-    assert.match(defSlideXml, /C00000/, '默认汇报页仍保持原红蓝主色');
+    assert.match(defSlideXml, /C7000B/, '默认汇报页用默认强调红');
     assert.doesNotMatch(defSlideXml, /<p:bg>/, '默认汇报页白底不加额外背景节点');
 
     const coverBuilt = engine.build({

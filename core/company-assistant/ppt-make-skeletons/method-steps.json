@@ -43,7 +43,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "panel",
@@ -70,7 +70,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "panel",
@@ -97,7 +97,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     },
     {
      "type": "panel",
@@ -124,7 +124,7 @@
        }
       ]
      },
-     "frame": "soft"
+     "frame": "line"
     }
    ]
   },

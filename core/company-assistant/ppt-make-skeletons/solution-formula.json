@@ -135,7 +135,7 @@
      "type": "panel",
      "head": {
       "text": "① 方向一",
-      "style": "pill-teal"
+      "style": "pill"
      },
      "frame": "none",
      "pad": 4,
@@ -183,7 +183,7 @@
      "type": "panel",
      "head": {
       "text": "③ 方向三",
-      "style": "pill-gold"
+      "style": "pill"
      },
      "frame": "none",
      "pad": 4,

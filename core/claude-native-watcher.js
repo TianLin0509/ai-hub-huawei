@@ -16,6 +16,7 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
   let resolveWait;
   let started = false;
   let lastProgress = '';
+  let lastActivityAt = 0;   // 这一条最近一次出内容 / 换状态的时间：小队每棒时限据此判断「还在干活」（#1155）
   const promise = new Promise(resolve => { resolveWait = resolve; });
   const cleanup = () => {
     clearTimeout(stopTimer);
@@ -29,7 +30,8 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     // raw reason string. The engine's own transport message is the best input.
     const failure = status === 'errored'
       ? require('./groupchat-attempt-protocol').classifyProviderFailure({
-        reason, message: driver.runtime?.reason, force: true })
+        // 每棒时限到点是 Hub 自己的结论：不拿引擎残留的错误字样（如旧的网络报错）去改判（#1155 复审 P1-1）。
+        reason, message: reason === 'response_timeout' ? null : driver.runtime?.reason, force: true })
       : null;
     // Token cost per member turn, from the usage the engine reports on its
     // result frame. Absent usage stays absent rather than being shown as zero.
@@ -64,6 +66,7 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
       const key = status + ':' + record.userMessageId;
       if (key !== lastProgress) {
         lastProgress = key;
+        lastActivityAt = Date.now();
         try {
           onProgress({ status, submissionId, userMessageId: record.userMessageId, providerTurnId: null,
             nativePromptFingerprint: record.fingerprint, acceptedAt: record.acceptedAt || null,
@@ -79,7 +82,9 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
   function onState() { inspect(); }
   function onItem(event) {
     const record = driver.records.get(submissionId);
-    if (!record || event.userMessageId !== record.userMessageId || !onPartial) return;
+    if (!record || event.userMessageId !== record.userMessageId) return;
+    lastActivityAt = Date.now();
+    if (!onPartial) return;
     const answer = driver.transcript().find(item => item.id === record.userMessageId + ':assistant');
     if (answer?.text) streamedText = answer.text;
     try {
@@ -119,6 +124,19 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
       return undefined;
     },
     markProcessExit() { settle('errored', driver.records.get(submissionId), 'native_connection_lost'); },
+    // 小队每棒时限（#1155）：这一条现在是否在跑、是否停在等用户（审批 / 提问）、最近一次活动时间。
+    activity() {
+      const record = driver.records.get(submissionId);
+      const mine = !!record && driver.active === record && !driver.closed && driver.runtime?.connection !== 'disconnected';
+      return { lastAt: lastActivityAt, running: mine, waiting: mine && !!driver.runtime?.requests?.length, stopping: !!stopReason };
+    },
+    // 到了每棒时限：按「等待回答超时」落终态，已流出的正文保留；不替用户打断引擎这一轮（迟到的回答由派发器补回卡片）。
+    markTimedOut() {
+      // 用户点了停止、在等引擎确认：让停止走完，不抢写超时、不交回负责人（#1155 复审 P1-1）。
+      if (settled || stopReason) return;
+      const record = driver.records.get(submissionId);
+      settle('errored', record, 'response_timeout', answerSoFar(record));
+    },
     getAttemptIdentity: () => ({ attemptId, runId, submissionId }),
   };
 }

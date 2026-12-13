@@ -32,6 +32,9 @@ function normalizeDesktopNotificationPayload(payload = {}) {
     body: cleanInline(stripHubMarks(payload.body), 240),
     kind: cleanInline(payload.kind, 32),
     ...(cleanInline(payload.noticeKind, 32) ? { noticeKind: cleanInline(payload.noticeKind, 32) } : {}),
+    // 提醒定级（core/notice-level.js）：发出方定好的级别原样带着，后面「只留要紧的」「交给桌宠」都按它判断。
+    // 这里只剩类别、没有编号和 tone，丢了它就会把「明天到期」「已满工时」又当成要紧的，把出错类的当成不要紧的。
+    ...([1, 2, 3].includes(payload.noticeLevel) ? { noticeLevel: payload.noticeLevel } : {}),
     tone: payload.tone === 'bad' ? 'bad' : '',
     completedAt: Number(payload.completedAt) || Date.now(),
     readyCount: Math.max(1, Math.min(99, Number(payload.readyCount) || 1)),

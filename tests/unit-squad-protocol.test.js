@@ -52,7 +52,7 @@ test('派工块之后的普通段落不算任务', () => {
 });
 
 test('配置归一：默认 6 轮、上限 20、关闭为默认', () => {
-  assert.deepEqual(P.normalizeConfig(null), { enabled: false, leaderMemberId: '', maxRounds: 6, previousParticipants: null });
+  assert.deepEqual(P.normalizeConfig(null), { enabled: false, leaderMemberId: '', maxRounds: 6, memberTurnMinutes: 30, previousParticipants: null });
   assert.equal(P.normalizeConfig({ maxRounds: 99 }).maxRounds, 20);
   assert.equal(P.normalizeConfig({ maxRounds: 0 }).maxRounds, 6);
   assert.deepEqual(P.normalizeConfig({ enabled: true, previousParticipants: [0, 'x', 2] }).previousParticipants, [0, 2]);

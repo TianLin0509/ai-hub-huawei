@@ -416,6 +416,14 @@
   margin: 6px 0 0; padding: 6px 10px; border-radius: var(--hw-r-sm);
   background: var(--hw-surface-2); font-size: var(--hw-fs-12); color: var(--hw-text-2);
 }
+.company-ppt-page .pptw-ai-confirm {
+  display: flex; align-items: center; gap: 8px;
+  margin: 8px 0 0; padding: 8px 12px; border-radius: var(--hw-r-sm);
+  background: var(--hw-surface-2); border: 1px solid var(--hw-brand);
+}
+.company-ppt-page .pptw-ai-confirm > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.company-ppt-page .pptw-ai-confirm b { font-size: var(--hw-fs-13, 13px); color: var(--hw-text-1, inherit); font-weight: 600; }
+.company-ppt-page .pptw-ai-confirm small { font-size: var(--hw-fs-12); color: var(--hw-text-2); }
 .company-ppt-page .pptm-scan-chk {
   position: absolute; top: 8px; right: 8px; z-index: 2;
   width: 20px; height: 20px; border-radius: 50%;
@@ -690,3 +698,49 @@
 
 
 
+
+/* ===================== 按模板填（2026-12-12）：一屏放下，缩略图按屏翻 ===================== */
+.company-ppt-page .pptk-pop-card.pptf-card { width: min(1040px, 96%); max-height: calc(100% - 8px); overflow: hidden; }
+.company-ppt-page .pptf-pick { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr); gap: var(--hw-sp-4); min-height: 0; }
+.company-ppt-page .pptf-pages { display: flex; flex-direction: column; gap: var(--hw-sp-2); min-width: 0; }
+.company-ppt-page .pptf-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--hw-sp-2); }
+/* 页卡是 button：要盖过 PPT 页通用按钮的 32px 高、单行、胶囊样式，不然缩略图被压成 0 高、卡片挤成一行 */
+.company-ppt-page button.pptf-page { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; height: auto; white-space: normal; font: 400 var(--hw-fs-12)/1.35 var(--hw-font); color: var(--hw-text-1); gap: 4px; padding: 4px; border: 1px solid var(--hw-line); border-radius: var(--hw-r-item); background: var(--hw-surface); text-align: left; cursor: pointer; min-width: 0; }
+.company-ppt-page button.pptf-page:hover { border-color: var(--hw-brand); background: var(--hw-surface); }
+.company-ppt-page button.pptf-page:active { transform: none; }
+.company-ppt-page button.pptf-page.on { border: 2px solid var(--hw-brand); padding: 3px; background: var(--hw-surface-2); }
+.company-ppt-page .pptf-thumb { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 4px; background: var(--hw-surface-3); }
+.company-ppt-page .pptf-thumb svg { width: 100%; height: 100%; display: block; }
+.company-ppt-page .pptf-cap { display: flex; flex-direction: column; min-width: 0; }
+.company-ppt-page .pptf-cap b { font-size: var(--hw-fs-12); font-weight: 600; color: var(--hw-text-1); }
+.company-ppt-page .pptf-cap small { font-size: var(--hw-fs-12); color: var(--hw-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.company-ppt-page .pptf-noprev { font-size: var(--hw-fs-12); color: var(--hw-text-3); padding: 0 6px; text-align: center; }
+.company-ppt-page .pptf-pager { display: flex; align-items: center; justify-content: center; gap: var(--hw-sp-3); font-size: var(--hw-fs-12); color: var(--hw-text-2); }
+.company-ppt-page .pptf-form { display: flex; flex-direction: column; gap: var(--hw-sp-2); min-width: 0; }
+.company-ppt-page .pptf-picked { margin: 0; font-weight: 600; color: var(--hw-text-1); }
+.company-ppt-page .pptf-lab { font-size: var(--hw-fs-12); font-weight: 600; color: var(--hw-text-2); }
+.company-ppt-page .pptf-material { width: 100%; box-sizing: border-box; min-height: 220px; height: 34vh; max-height: 360px; resize: vertical; padding: 8px 10px; border: 1px solid var(--hw-line); border-radius: var(--hw-r-item); background: var(--hw-surface); color: var(--hw-text-1); font: var(--hw-fs-13)/1.55 var(--hw-font); }
+.company-ppt-page .pptf-check { display: flex; align-items: center; gap: 6px; font-size: var(--hw-fs-12); color: var(--hw-text-2); }
+.company-ppt-page .pptf-run { display: flex; flex-direction: column; gap: var(--hw-sp-3); padding: var(--hw-sp-2) 0; }
+.company-ppt-page .pptf-steps { display: flex; gap: var(--hw-sp-2); margin: 0; padding: 0; list-style: none; flex-wrap: wrap; }
+.company-ppt-page .pptf-steps li { display: flex; align-items: center; gap: 6px; padding: 4px 10px 4px 4px; border-radius: var(--hw-r-pill); background: var(--hw-surface-2); color: var(--hw-text-3); font-size: var(--hw-fs-13); }
+.company-ppt-page .pptf-steps li.on { color: var(--hw-text-1); font-weight: 600; }
+.company-ppt-page .pptf-steps li.ok { color: var(--hw-text-2); }
+.company-ppt-page .pptf-steps li.bad { color: var(--status-danger); font-weight: 600; }
+.company-ppt-page .pptf-dot { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: var(--hw-surface-3); font-size: var(--hw-fs-12); }
+.company-ppt-page .pptf-steps li.ok .pptf-dot { background: var(--hw-brand); color: var(--hw-text-on); }
+.company-ppt-page .pptf-now { margin: 0; color: var(--hw-text-1); }
+.company-ppt-page .pptf-time { margin: 0; color: var(--hw-text-3); font-size: var(--hw-fs-12); }
+.company-ppt-page .pptf-err { margin: 0; color: var(--status-danger); font-weight: 600; }
+.company-ppt-page .pptf-result { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(300px, 1fr); gap: var(--hw-sp-4); align-items: start; }
+.company-ppt-page .pptf-result-pv { display: flex; align-items: center; justify-content: center; aspect-ratio: 16 / 9; border: 1px solid var(--hw-line); border-radius: var(--hw-r-item); background: var(--hw-surface-3); overflow: hidden; }
+.company-ppt-page .pptf-result-pv svg { width: 100%; height: 100%; display: block; }
+.company-ppt-page .pptf-result-meta { display: flex; flex-direction: column; gap: var(--hw-sp-2); min-width: 0; }
+.company-ppt-page .pptf-file { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.company-ppt-page .pptf-file small { color: var(--hw-text-3); font-size: var(--hw-fs-12); word-break: break-all; }
+.company-ppt-page .pptf-sum { margin: 0; color: var(--hw-text-2); font-size: var(--hw-fs-13); }
+.company-ppt-page .pptf-report { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: var(--hw-fs-13); color: var(--hw-text-1); max-height: 30vh; overflow: auto; }
+
+/* 按模板填入口：单独一行放在分类行下面，不挤分类下拉框（审查中-1） */
+.company-ppt-page .pptk-fillrow { display: flex; margin: 0 0 6px; }
+.company-ppt-page .pptk-fillrow .pptk-fill-btn { flex: 1; min-width: 0; justify-content: center; overflow: hidden; text-overflow: ellipsis; }

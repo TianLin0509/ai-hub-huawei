@@ -14,10 +14,12 @@ const BOX_MAX = 0.45;          // 透明边最多占身体框的比例，防止�
 const BOX_ROLES_MAX = 24;
 
 // 桌面回执去哪（2026-11-11 用户反馈右下角回执太烦）：pet＝桌宠开着时由桌宠说、没开时弹右下角小卡（默认，不漏）；
-// popup＝一律右下角小卡；off＝不弹，只留要紧的（到点提醒、出错、待办到期、登录失效、考勤、硬盘快满、会前提醒）。
+// popup＝一律右下角小卡；off＝不弹，只留要紧的（到点提醒、出错、答应的事今天到期、登录失效、缺卡、硬盘快满、会前提醒）。
+// notifyMinor（2026-12-11）：「想看再看」的提醒（今日简报已生成、下班小结、公司发文上新、节假日倒计时、晚走关怀）默认只留在助理页；
+// 打开后这类也照常弹出来（回到 12-11 之前的行为）。
 const NOTIFY_MODES = Object.freeze(['pet', 'popup', 'off']);
-const URGENT_KINDS = new Set(['reminder', 'hub-reminder', 'commitment-due', 'welink-login', 'attendance', 'disk', 'meeting-prep']);
-const isUrgentNotice = n => !!n && (n.tone === 'bad' || URGENT_KINDS.has(String(n.kind || '')) || URGENT_KINDS.has(String(n.noticeKind || '')));
+// 要紧＝提醒定级里的 1 级（2026-12-11 少打扰第三步：原来的是 / 否名单换成三级，见 core/notice-level.js）。
+const { isUrgentNotice, isQuietNotice, noticeLevel } = require('../notice-level');
 
 const CLICK_MODES = Object.freeze(['play', 'open']);
 // 出现方式（Issue #32）：always＝一直待在桌面（默认）；notice＝平时躲起来，有提醒、通知时才出来，说完、处理完再躲回去。
@@ -28,7 +30,7 @@ const DBL_MODES = Object.freeze(['todo', 'assistant']);
 const SOUND_VOLUMES = Object.freeze(['low', 'mid', 'high']);
 const OPT_IN_V = 1;
 function defaults() {
-  return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
+  return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', notifyMinor: false, followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
     // 2026-11-17 r27f：单击＝逗它（play，双击才打开助理）或旧习惯单击打开（open）；第一次单击提示过没有；偶尔在任务栏上走动。
     clickMode: 'play', clickHinted: false, walk: true, dblClick: 'todo', showMode: 'always',
     // 2026-12-04：总在最前（默认开）。关掉后桌宠是普通窗口，会被别的程序盖住。
@@ -67,6 +69,7 @@ function normalize(raw, base, roleOk = builtinRole) {
   // 2026-11-09：通知交给桌宠说（关掉就照旧弹右下角通知卡）；会话在跑时陪着敲键盘。
   if (NOTIFY_MODES.includes(raw.notifyMode)) out.notifyMode = raw.notifyMode;
   else if (raw.notifyViaPet === false) out.notifyMode = 'popup';   // 11-11 前的开关：关＝照旧弹右下角
+  if (typeof raw.notifyMinor === 'boolean') out.notifyMinor = raw.notifyMinor;
   if (typeof raw.followSessions === 'boolean') out.followSessions = raw.followSessions;
   // 2026-11-12：身上显示等级与解锁的特效（来自「个人」页）；第一次出来时的自我介绍说过没有。
   if (typeof raw.showGrowth === 'boolean') out.showGrowth = raw.showGrowth;
@@ -157,4 +160,4 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   };
 }
 
-module.exports = { CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isUrgentNotice, normalize, parseBox, parseScale };
+module.exports = { CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isQuietNotice, isUrgentNotice, normalize, noticeLevel, parseBox, parseScale };

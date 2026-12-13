@@ -17,8 +17,11 @@ function createSquadEngine(deps) {
     restartSession = null, leaderNeedsRestart = () => true,
     // 每一棒的上限（负责人 #1363 B，2026-12-10 定）：负责人 20 分钟、成员 30 分钟。到时派发器落「等待回答超时」：
     // 成员超时按失败交回负责人；负责人超时小队停下并在群里说明。没有上限时，提交没被接收的一棒会永远停在「进行中」（#69）。
-    leaderTurnTimeoutMs = P.LEADER_TURN_TIMEOUT_MS, memberTurnTimeoutMs = P.MEMBER_TURN_TIMEOUT_MS,
+    // 成员这一棒的上限改由小队设置里的「成员每棒时限」决定（#1155，默认 30 分钟不变）；这里显式传值时以传值为准（单测缩短用）。
+    leaderTurnTimeoutMs = P.LEADER_TURN_TIMEOUT_MS, memberTurnTimeoutMs = null,
   } = deps;
+  const memberLimitMs = cfg => (Number(memberTurnTimeoutMs) > 0 ? Number(memberTurnTimeoutMs)
+    : (Number(cfg?.memberTurnMinutes) > 0 ? cfg.memberTurnMinutes * 60_000 : P.MEMBER_TURN_TIMEOUT_MS));
   let frozen = false;
   const runs = new Map();          // meetingId → { token, abort, status, round, maxRounds, steps, note }
   const parseTargets = require('./dispatcher')._parseGroupTargets;
@@ -46,10 +49,14 @@ function createSquadEngine(deps) {
   }
   function publicRun(run) {
     if (!run) return null;
-    const { token, abort, pending, recover, ...rest } = run;
+    const { token, abort, pending, recover, overruns, ...rest } = run;
     void token; void abort;
     const recoverable = run.status === 'error' && !!pending && !!recover;
+    // 超过每棒时限、仍在干活、正在自动续等的成员（#1155）：进度条只读显示。
+    const open = Object.entries(overruns || {}).map(([memberId, o]) => [memberId,
+      { label: o.label, elapsedMs: o.elapsedMs, autoUntil: o.autoUntil }]);
     return { ...rest, steps: rest.steps.map(step => ({ ...step })), recoverable,
+      ...(open.length ? { overruns: Object.fromEntries(open) } : {}),
       ...(recoverable ? { recoverMode: recover.mode, restartLeader: recover.mode !== 'resend' } : {}) };
   }
   function view(id) {
@@ -144,6 +151,7 @@ function createSquadEngine(deps) {
     run.abort = true;
     run.status = 'stopped';
     run.note = '已停止小队';
+    run.overruns = null;          // 「自动续等」状态随小队停下一起收起（#1155）
     for (const step of run.steps) if (['waiting', 'running'].includes(step.state)) step.state = 'stopped';
     if (!quiet) {
       try { interruptMeetingTurn(id, { reason: 'squad_stop' }); }
@@ -169,7 +177,7 @@ function createSquadEngine(deps) {
     const direct = opening ? parseTargets(opening[0], list, [], true) : { mentions: [] };
     if (direct.mentions.length && !direct.mentions.every(mid => mid === leader.memberId)) return base(id, args);
     stop(id, { quiet: true });                 // 新的一句话 = 新的一次小队任务
-    const run = { token: Symbol('squad'), abort: false, status: 'leader', round: 0, maxRounds: cfg.maxRounds,
+    const run = { token: Symbol('squad'), abort: false, status: 'leader', round: 0, maxRounds: cfg.maxRounds, memberLimitMs: memberLimitMs(cfg),
       leaderMemberId: leader.memberId, leaderLabel: leader.label, steps: [], note: `${leader.label} 正在理解需求`, startedAt: Date.now() };
     runs.set(id, run);
     emit(id);
@@ -224,6 +232,26 @@ function createSquadEngine(deps) {
         if (waiting.size) { show(); return; }
         run.note = saved; saved = null;
         emit(id);
+      },
+    };
+  }
+
+  // 成员这一棒到了时限、却还在干活（#1155）：派发器自动续等（最长到时限的 3 倍），不问用户；
+  // 进度条只读显示「仍在干活，自动续等至 HH:MM」，这一棒结束时收起。
+  function autoExtendHooks(id, run) {
+    return {
+      squadMember: true,
+      onAutoExtend: info => {
+        if (!info?.memberId || !alive(id, run)) return;
+        run.overruns = run.overruns || {};
+        const label = run.steps.find(s => s.memberId === info.memberId)?.label || info.label || info.memberId;
+        run.overruns[info.memberId] = { label, elapsedMs: Number(info.elapsedMs) || 0, autoUntil: Number(info.autoUntil) || 0 };
+        emit(id);
+      },
+      onAutoExtendEnd: info => {
+        if (!info?.memberId || !run.overruns?.[info.memberId]) return;
+        delete run.overruns[info.memberId];
+        if (alive(id, run)) emit(id);
       },
     };
   }
@@ -402,6 +430,8 @@ function createSquadEngine(deps) {
       }
       run.round += 1;
       run.status = 'members';
+      // 每轮重新开始：上一轮的「自动续等」状态不带进这一轮。
+      run.overruns = null;
       run.steps = plan.tasks.map(task => ({ memberId: task.memberId, label: task.label, task: task.task.split('\n')[0].slice(0, 120), state: 'waiting' }));
       run.note = `第 ${run.round}/${run.maxRounds} 轮：${plan.mode === 'parallel' ? '同时' : '依次'}派给 ${plan.tasks.length} 位成员`;
       // 每一棒的派工卡片第一行就是「负责人派给 @X：任务」，不再另起系统提示，免得同一句出现两次。
@@ -413,8 +443,9 @@ function createSquadEngine(deps) {
         return getDispatcher().dispatchGroupChatTurn(id, {
           shouldDispatch: () => alive(id, run),     // 排队期间点了停止 / Hub 退出：不再发出
           userInput: tasks.map(task => P.dispatchNote(task)).join('\n'),
-          turnTimeoutMs: memberTurnTimeoutMs,
+          turnTimeoutMs: run.memberLimitMs || memberLimitMs(config(id)),
           ...modelWaitHooks(id, run, memberId => run.steps.find(s => s.memberId === memberId)?.label || memberId),
+          ...autoExtendHooks(id, run),
           perMemberInput: inputs,
           targetMemberIds: tasks.map(task => task.memberId),
           appendUserMessage: false,
@@ -426,10 +457,15 @@ function createSquadEngine(deps) {
         for (const task of tasks) {
           const member = list.find(m => m.memberId === task.memberId);
           const reason = res ? failed(res, member && member.sid, id) : '已停止';
-          outcomes.push({ memberId: task.memberId, label: task.label, ok: !reason, reason });
+          // 到总上限 / 静默超宽限时仍在跑（#1155）：交回的是部分结果，不记成员失败。
+          const item = (res?.results || []).find(r => r && member && r.sid === member.sid);
+          const partial = !!reason && !run.abort && res?.status === 'completed' ? (item?.stillRunning || '') : '';
+          if (run.overruns) delete run.overruns[task.memberId];
+          outcomes.push({ memberId: task.memberId, label: task.label, ok: !reason, reason, ...(partial ? { partial } : {}) });
           const step = run.steps.find(s => s.memberId === task.memberId);
-          if (step) step.state = reason ? (run.abort ? 'stopped' : 'failed') : 'done';
-          if (reason && !run.abort && alive(id, run)) note(id, run.turnNum, P.memberFailureNote(task.label, reason));
+          if (step) step.state = partial ? 'partial' : reason ? (run.abort ? 'stopped' : 'failed') : 'done';
+          if (partial && alive(id, run)) note(id, run.turnNum, `@${task.label} ${P.partialText(partial).replace('（见上方群聊记录）', '')}；负责人会决定接着等还是改派。`);
+          else if (reason && !run.abort && alive(id, run)) note(id, run.turnNum, P.memberFailureNote(task.label, reason));
         }
         emit(id);
       };
@@ -458,6 +494,7 @@ function createSquadEngine(deps) {
         }
       } catch (error) {
         logger.warn?.('[squad] member dispatch failed:', error.message);
+        run.overruns = null;
         const done = new Set(outcomes.map(o => o.memberId));
         for (const task of plan.tasks) if (!done.has(task.memberId)) {
           outcomes.push({ memberId: task.memberId, label: task.label, ok: false, reason: error.message });
@@ -503,6 +540,7 @@ function registerSquadIpc(ipcMain, getEngine) {
     enabled: a.enabled === true,
     ...(a.leaderMemberId ? { leaderMemberId: String(a.leaderMemberId) } : {}),
     ...(a.maxRounds !== undefined ? { maxRounds: a.maxRounds } : {}),
+    ...(a.memberTurnMinutes !== undefined ? { memberTurnMinutes: a.memberTurnMinutes } : {}),
   })));
   ipcMain.handle('squad:stop', call((e, a) => ({ ok: true, stopped: e.stop(String(a.meetingId || '')) })));
   ipcMain.handle('squad:resume', call((e, a) => e.resume(String(a.meetingId || ''))));
