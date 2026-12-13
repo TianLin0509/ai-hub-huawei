@@ -304,7 +304,10 @@ function createTerminalActivityMonitor({
         // every xterm line twice on each silence callback.
         const sig = previewResult.signature;
         const prev = session.readSignature || '';
-        if (sig !== prev) {
+        // 清屏或进出全屏程序（备用屏）后当前画面暂时找不到提示符，签名读成空串：
+        // 这不是新输出，保留已读基线、不前移活动时间也不记未读；回到原屏签名复原，真出现新提示符照常计数（Issue #2387）。
+        const promptHidden = sig === '' && prev !== '';
+        if (sig !== prev && !promptHidden) {
           session.lastMessageTime = Date.now();
           session.readSignature = sig;
           if (sessionId !== getActiveSessionId()) {

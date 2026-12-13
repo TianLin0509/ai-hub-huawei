@@ -527,13 +527,16 @@ class MeetingCompanion {
   }
   // 「继续录制」：接着往这一场里录，时间轴从已保存的那一刻往后接（留 1 秒间隔），中断期间记一段录像缺口。
   // 之前的截图、录音、转写、纪要、问答和录像文件都不动；新录的画面另存为这一场的续录片段，回放时按时间自动切过去。
+  // 自动停止的那一场（#2253）也能接着录：会还没开完时，用户点「继续录制」就回到采集中，会后整理等再次结束时再做。
   continueInterrupted(m) {
-    if (m.state !== 'interrupted') throw new Error('这场会议没有中断，不能继续录制');
+    const autoStopped = m.state === 'ended' && m.interruption?.auto && !m.interruption.continuedAt;
+    if (m.state !== 'interrupted' && !autoStopped) throw new Error('这场会议没有中断，不能继续录制');
     if (this.list().some(x => x.id !== m.id && ACTIVE.has(x.state))) throw new Error('已有会议在采集，请先结束它');
     const rec = this.recording.state(m), from = this.savedPoint(m), resumeAt = from + 1000;
     if ([rec.full, ...rec.segments].some(s => s?.status === 'writing')) this.recording.recover(m);
     const videoEnd = Math.max(0, ...[rec.full, ...rec.segments].filter(s => s && s.status !== 'empty').map(s => s.end || 0));
-    if (videoEnd && resumeAt > videoEnd) rec.gaps.push({ at: videoEnd, end: resumeAt, reason: '意外中断，之后继续录制' });
+    if (videoEnd && resumeAt > videoEnd) rec.gaps.push({ at: videoEnd, end: resumeAt, reason: autoStopped ? '自动停止，之后继续录制' : '意外中断，之后继续录制' });
+    if (autoStopped) { m.finalRequested = false; delete m.endedAt; }
     m.state = 'recording'; m.error = ''; m.capturedMs = resumeAt; m.resumeAt = resumeAt;
     m.interruption = { ...(m.interruption || {}), dismissed: true, continuedAt: this.now() };
     (m.continuations ||= []).push({ from, at: resumeAt, startedAt: this.now() });
@@ -541,10 +544,11 @@ class MeetingCompanion {
   // 会议页顶部的一行提示：最近一场会议意外中断、用户还没点过「继续录制」或关掉提示时才给。
   lastInterrupted() {
     const top = this.list()[0];
-    if (!top || top.state !== 'interrupted') return null;
+    if (!top || (top.state !== 'interrupted' && top.state !== 'ended')) return null;
     let m; try { m = this.peek(top.id); } catch { return null; }
     if (!m.interruption || m.interruption.dismissed) return null;
-    return { id: m.id, title: m.title, savedMs: m.interruption.savedMs ?? this.savedPoint(m), reason: m.interruption.reason, at: m.interruption.at };
+    if (m.state === 'ended' && !m.interruption.auto) return null; // 手动结束的会议不提示
+    return { id: m.id, title: m.title, savedMs: m.interruption.savedMs ?? this.savedPoint(m), reason: m.interruption.reason, at: m.interruption.at, ...(m.interruption.auto ? { auto: true, kind: m.interruption.kind || 'ended' } : {}) };
   }
   close() {
     this.closed = true;
@@ -756,7 +760,12 @@ class MeetingCompanion {
     if (questionControl) { /* Question control is persisted once below. */ }
     else if (op === 'pause' && m.state === 'recording') m.state = 'paused';
     else if (op === 'resume' && m.state === 'paused') m.state = 'recording';
-    else if (op === 'stop' && ACTIVE.has(m.state)) { m.state = 'ended'; m.endedAt = this.now(); m.finalRequested = true; }
+    else if (op === 'stop' && ACTIVE.has(m.state)) {
+      m.state = 'ended'; m.endedAt = this.now(); m.finalRequested = true;
+      // 自动停止（#2253：共享断开后连续几分钟没声音，或录制中长时间没声音）：和手动结束一样收尾，另记一条可「继续录制」的提示，会议页顶部据此告诉用户。
+      if (value?.auto) m.interruption = { at: this.now(), reason: String(value.reason || '共享结束后一直没有声音').slice(0, 200), savedMs: this.savedPoint(m), auto: true, kind: value.kind === 'quiet' ? 'quiet' : 'ended' };
+      else if (m.interruption?.auto) m.interruption = { ...m.interruption, dismissed: true };
+    }
     else if (op === 'continue') this.continueInterrupted(m);
     else if (op === 'dismiss-interruption') { if (!m.interruption) throw new Error('这场会议没有中断提示'); m.interruption = { ...m.interruption, dismissed: true }; }
     else if (op === 'auto') m.autoUnderstand = !!value;

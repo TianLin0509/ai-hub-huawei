@@ -211,10 +211,14 @@ test('snapshot health, lockHolder and red-zone advice derive from shared state',
   const handle = board.tryAcquire('phone', ['im', 'query']);
   assert.equal(board.buildSnapshot().lockHolder.owner, 'phone'); board.release(handle);
 });
-test('nine IPC channels, confirmed logout, event-driven summary dedupe and persistent policy', async t => {
+test('enabled IPC includes sticker actions, confirmed logout, event-driven summary dedupe and persistent policy', async t => {
   const { board } = fixture(t); let logouts = 0;
   const app = ipc(board, { service: { blackboard: board, logout: async () => { logouts++; return { ok: true }; } } });
-  assert.equal(app.handlers.size, 10); assert.equal((await app.invoke('logout', {})).ok, false); assert.equal(logouts, 0);
+  assert.equal(app.handlers.size, 13);
+  assert.ok(app.handlers.has('welink-blackboard:prepare-stickers'));
+  assert.ok(app.handlers.has('welink-blackboard:cancel-stickers'));
+  assert.ok(app.handlers.has('welink-blackboard:open-sticker-client'));
+  assert.equal((await app.invoke('logout', {})).ok, false); assert.equal(logouts, 0);
   assert.equal((await app.invoke('logout', { confirmed: true })).ok, true); assert.equal(logouts, 1); assert.equal(board.read().auth.state, 'signed_out');
   const count = app.events.length;
   await app.invoke('snapshot'); await app.invoke('snapshot'); assert.equal(app.events.length, count);
@@ -421,6 +425,9 @@ test('P2-4/P2-5/P2-7: managed cli.source preserved, AUTH_FAILURE & --version sta
   const reg = registerWelinkBlackboardIpc({ handle: (n, f) => handlers.set(n, f) }, { enabled: false, blackboard: fakeBoard });
   assert.equal(diskReads, 0);
   assert.equal(handlers.size, 10);
+  assert.equal(handlers.has('welink-blackboard:prepare-stickers'), false);
+  assert.equal(handlers.has('welink-blackboard:cancel-stickers'), false);
+  assert.equal(handlers.has('welink-blackboard:open-sticker-client'), false);
   assert.equal((await handlers.get('welink-blackboard:snapshot')(null, {})).ok, false);
   reg.dispose();
   // Passing no blackboard at all with enabled=false also does not throw or read disk.

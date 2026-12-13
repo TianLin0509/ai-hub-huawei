@@ -20,6 +20,7 @@ function loginFlowView(flow, authState = '') {
 }
 
 function registerWelinkBlackboardIpc(ipcMain, { service = null, getService = () => service, enabled = true, blackboard = enabled ? (service?.blackboard || sharedBlackboard()) : null, sendToRenderer = () => {} } = {}) {
+  if (enabled) require('./welink-stickers').registerStickers(ipcMain);
   let lastSummary = '';
   function snapshot() {
     const a = getService(), flow = a?.loginFlow, install = a?.cliInstaller?.snapshot?.();

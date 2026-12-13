@@ -26,7 +26,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
   let root, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
   let captionToggle = null;
-  let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
+  let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, autoStopTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || root.hidden }); // 隐藏不拉、切回全量的规则都在这里
   const EXCLUSIVE_ACTS = new Set(['start', 'start-without-asr', 'continue', 'release-retry', 'pause', 'stop', 'new', 'delete-meeting', 'delete-video', 'cancel-record-only', 'retry-save']);
   const running = new Set();
@@ -556,8 +556,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   function renderResume(li) {
     const box = el('resume'), show = !!li && !capture?.running;
     box.hidden = !show; if (!show) return;
-    const text = `上次录制《${li.title || '未命名会议'}》意外中断，已保存到 ${time(li.savedMs)}`;
-    if (el('resume-text').textContent !== text) { el('resume-text').textContent = text; el('resume-text').title = li.reason ? `中断原因：${li.reason}` : ''; }
+    const text = li.auto ? (li.kind === 'quiet' ? `《${li.title || '未命名会议'}》录制中长时间没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录` : `《${li.title || '未命名会议'}》共享结束后一直没有声音，已自动停止并保存到 ${time(li.savedMs)}。会还没开完可以接着录`) : `上次录制《${li.title || '未命名会议'}》意外中断，已保存到 ${time(li.savedMs)}`;
+    if (el('resume-text').textContent !== text) { el('resume-text').textContent = text; el('resume-text').title = li.reason ? `${li.auto ? '停止原因' : '中断原因'}：${li.reason}` : ''; }
   }
   // 「继续录制」：接着往中断的那一场里录。共享窗口优先用原来那个（按名字找），声音来源沿用原来的。
   // 原窗口找不到时回到准备页（只有准备页露出选窗网格），让人在网格里选好再点一次；第二次点时不重刷列表，免得冲掉刚选的。
@@ -626,7 +626,25 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (lastStartOp === 'continue') return continueInterrupted();
     return action(lastStartOp || 'start', { retry: true });
   }
-  async function action(op, { retry = false } = {}) {
+  // 自动停止（#2253）：共享断开后连续几分钟没声音，按「结束会议」同一条路径停止并保存，不弹确认；
+  // 停完在提示条和顶部横条说清楚，并给「继续录制」。会议页不在前台时另发一条 Hub 提示。别的录制操作在跑就等下一轮再看。
+  async function autoStopIfDue() {
+    const c = capture, kind = c?.autoStopReason?.();
+    if (!kind || busy || running.has('stop')) return;
+    c.autoStopTried = true; running.add('stop'); busy = true; el('history').disabled = true;
+    const reason = kind === 'quiet' ? `录制中连续 ${Math.round(c.longQuietMs / 60000)} 分钟没有声音` : `共享结束后连续 ${Math.round(c.autoStopQuietMs / 60000)} 分钟没有声音`;
+    const toast = (text, level) => { if (root.hidden && typeof window.showToast === 'function') try { window.showToast(text, level); } catch (_) { /* 提示失败不影响录制收尾 */ } };
+    message(reason + '，正在自动停止并保存…');
+    try {
+      await action('stop', { auto: reason, autoKind: kind });
+      message(reason + '，已自动停止并保存。会还没开完？点顶部「继续录制」接着录。');
+      toast('会议录制已自动停止并保存（' + reason + '）。会还没开完可在会议页点「继续录制」。', 'info');
+    } catch (e) {
+      message('想自动停止并保存，但没完成：' + e.message);
+      toast('会议录制自动停止没完成，请打开会议页处理：' + e.message, 'warning');
+    } finally { running.delete('stop'); busy = false; void refresh().catch(e => message(e.message)); }
+  }
+  async function action(op, { retry = false, auto = '', autoKind = '' } = {}) {
     if (op === 'live') { evidenceRequest++; view('live'); return; }
     if (op === 'new') { if (capture?.running) throw new Error('请先点「结束会议」，没存完的内容会留在这一场里。'); selectMeeting(''); el('title').value = ''; el('title').focus({ preventScroll: true }); await action('sources'); return; }
     if (op === 'sources') {
@@ -682,7 +700,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     else if (op === 'stop') {
       await capture.stop(); capture.running = true;
       // Keep ownership until the meeting service confirms its terminal state, including a lost reply.
-      try { await capture.wait(call('meeting-control', { id, op: 'stop' }), '会议还没结束完，请稍后再点一次「结束会议」，先别关 Hub。'); }
+      try { await capture.wait(call('meeting-control', { id, op: 'stop', ...(auto ? { value: { auto: true, kind: autoKind, reason: auto } } : {}) }), '会议还没结束完，请稍后再点一次「结束会议」，先别关 Hub。'); }
       catch (error) {
         let confirmed;
         try { confirmed = await capture.wait(call('meeting-status', { id }), '会议还没结束完，请稍后再点一次「结束会议」，先别关 Hub。'); } catch (_) {}
@@ -853,6 +871,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const player = el('player'), playIcon = () => root.querySelector('.meeting-play').classList.toggle('is-playing', !player.paused);
       for (const type of ['play', 'pause', 'ended']) player.addEventListener(type, playIcon);
       meterTimer = setInterval(() => { if (capture?.running && !root.hidden) meters(); }, 150);
+      autoStopTimer = setInterval(() => { if (capture?.running) void autoStopIfDue(); }, 5000); // 会议页隐藏时也看：录制在后台照常跑
       root.querySelector('[data-m="seek"]').addEventListener('change',e=>{root.querySelector('[data-m="seek-seconds"]').value=e.target.value;void playAt(Number(e.target.value)*1000,false).catch(e=>message(e.message));});
             player.addEventListener('timeupdate',()=>{if(!playback)return;const at=playbackTime(player.currentTime);root.querySelector('[data-m="seek"]').value=String(at/1000);root.querySelector('[data-m="play-time"]').textContent=time(at);root.querySelector('[data-m="seek-seconds"]').value=(at/1000).toFixed(1);});
       el('rate').addEventListener('change',e=>{const rate=Number(e.target.value);player.defaultPlaybackRate=rate;player.playbackRate=rate;});
@@ -1019,7 +1038,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     saveLimitMs: () => window.__hubMeetingQuitLimitMs, // 只给隔离测试调短用；不设就是 60 秒
   });
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { unwireQuit(); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { unwireQuit(); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 // 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
 // 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。

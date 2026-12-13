@@ -30,13 +30,29 @@ function createSessionChangesTracker(options = {}) {
   let result = null;
   let lastAt = 0;
   let inflight = null;
+  // 在途扫描期间收到手动刷新（force）：当前扫描结束后补发一次强制扫描，不让手动刷新被吞（Issue #2342）。
+  // 与文件夹活动查询（#2255）同一做法：不并发两次重扫描，连点多次只补一次。
+  let forceAgain = null;
   let version = 0;
 
   async function refresh({ force = false } = {}) {
     const root = getRoot();
     const since = getSince();
     if (!root || !(since > 0) || !ipcRenderer) { if (result) { result = null; onUpdate(); } return; }
-    if (inflight) return inflight;
+    if (inflight) {
+      if (!force) return inflight;
+      if (!forceAgain) {
+        const run = version;
+        const again = inflight.then(() => {
+          if (forceAgain === again) forceAgain = null;
+          // 期间已 clear()（换目录或换会话起点）的，调用方会自己强制刷新，这里不再补。
+          if (run !== version) return undefined;
+          return refresh({ force: true });
+        });
+        forceAgain = again;
+      }
+      return forceAgain;
+    }
     if (!force && result && now() - lastAt < intervalMs) return;
     const run = version;
     inflight = (async () => {
@@ -61,6 +77,7 @@ function createSessionChangesTracker(options = {}) {
     result = null;
     lastAt = 0;
     inflight = null;
+    forceAgain = null;
   }
 
   return { clear, get: () => result, refresh };

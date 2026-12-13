@@ -1,0 +1,89 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const path=require('node:path'),fs=require('node:fs/promises'),os=require('node:os');
+const {prepareStickers}=require('../main/ipc/welink-stickers');
+const {createStickers}=require('../renderer/welink-stickers');
+const data=require('../renderer/assets/welink-stickers/catalog.json');
+const root=path.join(__dirname,'../renderer/assets/welink-stickers');
+test('未取得 WeLink 状态仍可打开本地图库，并能回到总览重试',()=>{
+  const {viewModel,pageHtml}=require('../renderer/welink-blackboard-page');
+  const local = createStickers(()=>{throw new Error('浏览本地图片无需 IPC')},()=>{}).html();
+  for (const state of [{loading:true},{loadError:'离线'}]) {
+    assert.match(pageHtml(viewModel(null,state)),/data-wbb-tab="stickers"/);
+    const html=pageHtml(viewModel(null,{...state,tab:'stickers'}),local);
+    assert.match(html,/data-wbb-tab="overview"/);
+    assert.match(html,/data-wbst-item="01-01"/);
+    assert.doesNotMatch(html,/wbb-emptybox/);
+  }
+});
+test('目录保留缩略图，原图按套取用',async()=>{
+  const {packs}=require('../renderer/assets/welink-stickers/packs.json');
+  for(const e of data){
+    const group=packs[e.id.slice(0,2)];
+    assert.ok(group && e.offset>0 && e.bytes>0 && e.offset+e.bytes<=group.bytes);
+    await fs.access(path.join(root,e.id+'.webp'));
+  }
+});
+test('选中的图包经内源校验后按字节保存，离线复用，不覆盖用户文件',async(t)=>{
+  const temp=await fs.mkdtemp(path.join(os.tmpdir(),'hubh-stk-'));
+  t.after(()=>fs.rm(temp,{force:false,recursive:true}));
+  const dir=path.join(temp,'cache'),pictures=path.join(temp,'pictures');
+  await fs.mkdir(dir);
+  const head=Buffer.from([137,80,78,71,13,10,26,10]);
+  const img=Buffer.concat([head,Buffer.from('a')]),second=Buffer.concat([head,Buffer.from('b')]);
+  const bytes=Buffer.concat([Buffer.alloc(33),img,second]);
+  const info={bytes:bytes.length,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')};
+  const ids=['01-01','01-02','19-02'];
+  await fs.writeFile(path.join(temp,'catalog.json'),JSON.stringify(ids.map((id,i)=>({id,pack:id.slice(0,2),text:'x',bytes:img.length,offset:33+(i?img.length:0)}))));
+  await fs.writeFile(path.join(temp,'packs.json'),JSON.stringify({version:'1.0.0',packs:{'01':{...info,file:'a.zip'},'19':{...info,file:'b.zip'}}}));
+  const calls=[],log=[];
+  const opt={root:temp,cache:dir,pictures,openFolder:async d=>{log.push(d);return ''}};
+  const download=async args=>{
+    assert.deepEqual(args.sources,[]);assert.equal(args.openx.release,'welink-stickers-1.0.0');
+    assert.equal(typeof args.fetchImpl,'function');
+    calls.push(args.expect.file);await fs.writeFile(args.dest,bytes);return {ok:true};
+  };
+  const out=await prepareStickers({ids:[...ids,ids[0]]},{...opt,download});
+  assert.equal(out.count,3);assert.deepEqual(calls,['a.zip','b.zip']);assert.equal(out.opened,true);assert.deepEqual(log,[out.dir]);
+  assert.deepEqual(await fs.readFile(path.join(out.dir,'01-01-x.png')),img);
+  assert.deepEqual(await fs.readFile(path.join(out.dir,'01-02-x.png')),second);
+  const secondRun=await prepareStickers({ids},{...opt,openFolder:async()=> 'not opened'});
+  assert.equal(secondRun.ok,true);assert.notEqual(out.dir,secondRun.dir);assert.equal(secondRun.opened,false);
+  for (const bad of [[],['00-00'],['../x'],['01-01','../01-02'],[null]])assert.equal((await prepareStickers({ids:bad},opt)).ok,false);
+  const fail=await prepareStickers({ids},{...opt,download:async()=>({ok:false,attempts:[{reason:'测试内源断开'}]})});
+  assert.match(fail.error,/测试内源断开/);assert.equal(fail.count,0);
+  const abort=new AbortController();
+  const stop=await prepareStickers({ids},{...opt,signal:abort.signal,download:async()=>{abort.abort();return {cancelled:true}}});
+  assert.equal(stop.cancelled,true);assert.equal((await fs.readdir(path.join(pictures,'AI HUB-H'))).length,2);
+});
+test('下载原图时给出进度和取消，并保留选择',async()=>{
+  let done; const log=[];
+  const lib=createStickers((op)=>{
+    log.push(op);
+    if(op==='cancel-stickers'){done({ok:false,cancelled:true,error:'已取消，选中的表情还在。'});return true}
+    return new Promise(r=>{done=r});
+  },()=>{});
+  const click=dataset=>lib.click({target:{closest:()=>({dataset})}});
+  click({wbstItem:'01-01'});click({wbstExport:''});
+  lib.progress({index:1,groups:3,pack:'角色',received:1048576,total:2097152,etaSec:9});
+  assert.match(lib.html(),/50% · 1.0 \/ 2.0 MB · 约余 9 秒/);
+  click({wbstCancel:''});await new Promise(r=>setImmediate(r));
+  assert.deepEqual(log,['prepare-stickers','cancel-stickers']);assert.match(lib.html(),/已取消/);assert.match(lib.html(),/已选 1 张/);
+});
+test('失败可重试，重复点击不会重入，成功只显示已保存',async()=>{
+ let calls=0,complete;
+ const lib=createStickers(async (action,{ids})=>{
+  assert.equal(action,'prepare-stickers');assert.equal(ids.length,1);calls++;
+  if(calls===1)throw Error('offline');
+  return new Promise(r=>{complete=r});
+ },()=>{});
+ const click=dataset=>lib.click({target:{closest:()=>({dataset})}});
+ click({wbstItem:data[0].id});click({wbstExport:''});await new Promise(r=>setImmediate(r));
+ assert.match(lib.html(),/重试/);
+ click({wbstExport:''});click({wbstExport:''});assert.equal(calls,2);
+ assert.match(lib.html(),/正在准备/);
+ complete({ok:true,opened:true,count:1,dir:'local'});
+ await new Promise(r=>setImmediate(r));assert.match(lib.html(),/已保存 1 张/);
+ assert.doesNotMatch(lib.html(),/导入成功/);
+});

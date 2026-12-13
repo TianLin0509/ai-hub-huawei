@@ -1,4 +1,5 @@
 'use strict';
+const { conversationFiles, initialMode } = require('./file-manager-conversation');
 
 const path = require('path');
 const { isPathInsideRoot } = require('../core/file-manager-directory.js');
@@ -64,12 +65,15 @@ function createFileManagerPanel(options = {}) {
 
   const state = {
     root: '',
+    workspaceRoot: '',
+    sessionId: '',
+    mentions: [],
     label: '',
     generation: 0,
     cache: new Map(),
     expanded: new Set(),
     expandedGroups: new Set(),
-    // 根层分区（本会话改动 / 文件 / 文件夹）的折叠状态，跨根目录保留。
+    // 根层分区（启动后修改 / 文件 / 文件夹）的折叠状态，跨根目录保留。
     collapsedSections: new Set(),
     // path -> 高亮开始时间；重渲染时用负 animation-delay 接续，不会重播。
     flash: new Map(),
@@ -100,12 +104,14 @@ function createFileManagerPanel(options = {}) {
         cwd: String(value.cwd || value.root || '').trim(),
         label: String(value.label || value.workspaceLabel || '').trim(),
         sessionStartedAt: Number(value.sessionStartedAt) || 0,
+        sessionId: value.sessionId || '',
+        recentArtifacts: value.recentArtifacts,
       };
     }
     return allowFallback ? contextFrom(getActiveContext(), false) : { cwd: '', label: '', sessionStartedAt: 0 };
   }
 
-  // 「本会话改动」的起点：显式传入的，或当前会话（同一工作目录）的启动时间；取不到就不显示该区。
+  // 「启动后修改」的起点：显式传入的，或当前会话（同一工作目录）的启动时间；取不到就不显示该区。
   function sessionStartFor(context) {
     if (context.sessionStartedAt > 0) return context.sessionStartedAt;
     const active = contextFrom(getActiveContext(), false);
@@ -122,7 +128,7 @@ function createFileManagerPanel(options = {}) {
   }
 
   function isOpenFor(root) {
-    return isOpen() && String(root || '').toLowerCase() === state.root.toLowerCase();
+    return isOpen() && !!root && [state.root, state.workspaceRoot].some(dir => dir && pathKey(dir) === pathKey(root));
   }
 
   function syncToggleButtons() {
@@ -158,6 +164,10 @@ function createFileManagerPanel(options = {}) {
   }
 
   function refreshStatusSummary() {
+    if (features && features.mode() !== 'tree') {
+      features.summary();
+      return;
+    }
     const record = state.cache.get(state.root);
     if (!record || record.loading) {
       setStatus(state.root ? '正在读取…' : '当前会话没有工作目录', '', { sticky: true });
@@ -315,19 +325,19 @@ function createFileManagerPanel(options = {}) {
 
   const pad2 = value => String(value).padStart(2, '0');
 
-  // 「本会话改动」区：会话启动后工作区里修改过的文件，默认最多 5 条。
+  // 「启动后修改」区：会话启动后工作区里修改过的文件，默认最多 5 条。
   function appendSessionChanges(query) {
     if (!state.sessionStartedAt || (features && features.mode() !== 'tree')) return;
     const result = sessionChanges.get();
     const started = new Date(state.sessionStartedAt);
     const note = `${pad2(started.getHours())}:${pad2(started.getMinutes())} 启动后`;
     if (!result) {
-      elements.tree.appendChild(makeSectionHeader({ key: 'changes', label: '本会话改动', count: '…', note }));
+      elements.tree.appendChild(makeSectionHeader({ key: 'changes', label: '启动后修改', count: '…', note }));
       return;
     }
     const list = result.entries.filter(entry => (!query || entry.name.toLowerCase().includes(query))
       && (!features || features.matchesType(entry)));
-    elements.tree.appendChild(makeSectionHeader({ key: 'changes', label: '本会话改动', count: list.length, note }));
+    elements.tree.appendChild(makeSectionHeader({ key: 'changes', label: '启动后修改', count: list.length, note }));
     if (state.collapsedSections.has('changes')) return;
     if (result.error) { elements.tree.appendChild(makeMessageRow(`改动扫描失败：${result.error}`, 0, 'error')); return; }
     if (!list.length) {
@@ -383,7 +393,7 @@ function createFileManagerPanel(options = {}) {
     const focusedPath = data.path || '';
     const focusedToggle = focusToggle || data.fmGroupToggle || '';
     const focusedSection = focusSection || data.fmSectionToggle || '';
-    // 同一路径可能同时出现在「本会话改动」和目录树里，按所在分区区分。
+    // 同一路径可能同时出现在「启动后修改」和目录树里，按所在分区区分。
     const focusedChange = !!(inTree && active.closest && active.closest('.fm-change-row'));
     renderTree();
     elements.tree.scrollTop = scroll;
@@ -455,6 +465,7 @@ function createFileManagerPanel(options = {}) {
   function renderTree() {
     if (!elements.tree) return;
     elements.tree.replaceChildren();
+    features?.beforeRender();
     if (!state.root) {
       elements.tree.appendChild(makeMessageRow('打开一个带工作目录的会话后即可浏览文件。'));
       refreshStatusSummary();
@@ -498,9 +509,31 @@ function createFileManagerPanel(options = {}) {
     return result;
   }
 
-  async function setRoot(context) {
+  // 对话记录不依赖目录枚举。只有切到目录或显式打开目录时才启动目录读取。
+  function loadTree() {
+    if (!state.root || !isOpen()) return Promise.resolve({ ok: false });
+    void sessionChanges.refresh({ force: true });
+    return loadDirectory(state.root, state.generation);
+  }
+
+  function bindSession(context) {
+    state.sessionId = context.sessionId || '';
+    state.mentions = state.sessionId ? conversationFiles(context.recentArtifacts) : [];
+  }
+
+  function updateConversation(sessionId, records) {
+    if (!sessionId || state.sessionId !== sessionId || !isOpen()) return;
+    const mentions = conversationFiles(records);
+    if (mentions.length === state.mentions.length && mentions.every((item, index) =>
+      item.path === state.mentions[index].path && item.mentionedAt === state.mentions[index].mentionedAt)) return;
+    state.mentions = mentions;
+    features.conversationChanged();
+  }
+
+  async function setRoot(context, { forceTree = false } = {}) {
     const next = contextFrom(context);
-    if (features) features.rootChanging(next.cwd);
+    const mode = forceTree ? 'tree' : initialMode(next.sessionId, state.mentions);
+    if (features) features.rootChanging(next.cwd, mode);
     state.generation += 1;
     state.root = next.cwd;
     state.label = next.label;
@@ -531,8 +564,9 @@ function createFileManagerPanel(options = {}) {
     state.expanded.add(next.cwd);
     syncToggleButtons();
     syncNavButtons();
-    void sessionChanges.refresh({ force: true });
-    return loadDirectory(next.cwd, state.generation);
+    if (mode === 'tree') return loadTree();
+    features.loadView();
+    return { ok: true };
   }
 
   // 顶部「后退」「上一级」：根目录一变就按历史与是否到盘符根更新可点状态
@@ -557,13 +591,15 @@ function createFileManagerPanel(options = {}) {
     }
   }
 
-  async function open(context) {
+  async function open(context, { directoryOwner = null } = {}) {
     const next = contextFrom(context);
+    bindSession(directoryOwner || next);
+    state.workspaceRoot = directoryOwner?.cwd || next.cwd;
     dispatchPanelOpening();
     elements.panel.style.display = 'flex';
     elements.panel.setAttribute('aria-hidden', 'false');
     scheduleLayoutUpdate();
-    return setRoot(next);
+    return setRoot(next, { forceTree: Boolean(directoryOwner) });
   }
 
   function scrollSelectedIntoView() {
@@ -622,27 +658,25 @@ function createFileManagerPanel(options = {}) {
     if (!target) return { ok: false, error: 'invalid directory path', code: 'invalid_path' };
     const preferred = contextFrom(context);
     const active = contextFrom(getActiveContext(), false);
-    if (!preferred.label && active.cwd && pathKey(active.cwd) === pathKey(preferred.cwd)) {
-      preferred.label = active.label;
-    }
+    // 目录链接只改变浏览位置。原会话负责对话文件、后续更新及同会话唤醒。
+    const sameWorkspace = active.cwd && pathKey(active.cwd) === pathKey(preferred.cwd);
+    if (!preferred.label && sameWorkspace) preferred.label = active.label;
+    const directoryOwner = preferred.sessionId ? preferred : (sameWorkspace ? active : null);
+    const openFolder = (cwd, label) => open({ cwd, label }, { directoryOwner });
     const preferredRoot = preferred.cwd && isPathInsideRoot(preferred.cwd, target)
       ? path.resolve(preferred.cwd)
       : target;
-    let opened = await open({
-      cwd: preferredRoot,
-      label: pathKey(preferredRoot) === pathKey(target)
-        ? (preferred.label || path.basename(target))
-        : preferred.label,
-    });
+    const label = pathKey(preferredRoot) === pathKey(preferred.cwd) ? preferred.label : path.basename(target);
+    let opened = await openFolder(preferredRoot, label);
     if ((!opened || opened.ok !== true) && pathKey(preferredRoot) !== pathKey(target)) {
-      opened = await open({ cwd: target, label: path.basename(target) });
+      opened = await openFolder(target, path.basename(target));
     }
     if (!opened || opened.ok !== true) return opened || { ok: false, error: 'directory open failed' };
 
     const revealed = await revealDirectory(target);
     if (revealed.ok) return revealed;
     if (pathKey(state.root) !== pathKey(target)) {
-      const fallback = await open({ cwd: target, label: path.basename(target) });
+      const fallback = await openFolder(target, path.basename(target));
       if (fallback && fallback.ok === true) {
         setStatus('已在文件管理中打开', 'success');
         return { ok: true, root: target, target, revealed: false };
@@ -665,7 +699,7 @@ function createFileManagerPanel(options = {}) {
 
   function toggle(context) {
     const next = contextFrom(context);
-    if (isOpenFor(next.cwd)) {
+    if (isOpenFor(next.cwd) && (!next.sessionId || next.sessionId === state.sessionId)) {
       close();
       return Promise.resolve({ ok: true, closed: true });
     }
@@ -678,18 +712,23 @@ function createFileManagerPanel(options = {}) {
       return Promise.resolve(false);
     }
     const next = contextFrom(context);
-    if (next.cwd.toLowerCase() === state.root.toLowerCase()) {
-      // 同一工作目录切换到另一个会话：只更新「本会话改动」的起点。
+    const ownerRoot = state.workspaceRoot || state.root;
+    const sameOwner = (next.sessionId || '') === state.sessionId;
+    const sameWorkspace = next.cwd && ownerRoot && pathKey(next.cwd) === pathKey(ownerRoot);
+    if (sameWorkspace && sameOwner) {
+      updateConversation(next.sessionId, next.recentArtifacts);
       const startedAt = sessionStartFor(next);
       if (startedAt !== state.sessionStartedAt) {
         state.sessionStartedAt = startedAt;
         sessionChanges.clear();
-        void sessionChanges.refresh({ force: true });
+        if (features.mode() === 'tree') void sessionChanges.refresh({ force: true });
         rerenderPreservingView();
       }
       syncToggleButtons();
       return Promise.resolve(false);
     }
+    state.workspaceRoot = next.cwd;
+    bindSession(next);
     return setRoot(next).then(() => true);
   }
 
@@ -822,7 +861,32 @@ function createFileManagerPanel(options = {}) {
       if (features && features.searchChanged()) return;
       renderTree();
     });
-    for (const name of ['keydown', 'keypress', 'keyup']) {
+    elements.filter.addEventListener('keydown', event => {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === 'Enter' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        const first = elements.tree.querySelector('[data-fm-node]');
+        if (first) {
+          if (event.key === 'ArrowDown') first.focus();
+          else if (event.ctrlKey || event.metaKey) first.closest('.fm-node')?.querySelector('.fm-quick-add')?.click();
+          else first.click();
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (elements.filter.value) {
+          elements.filter.value = '';
+          state.query = '';
+          if (features && features.searchChanged()) return;
+          renderTree();
+        } else {
+          close();
+        }
+      }
+    });
+    for (const name of ['keypress', 'keyup']) {
       elements.filter.addEventListener(name, event => event.stopPropagation());
     }
     elements.tree.addEventListener('click', (event) => {
@@ -858,7 +922,8 @@ function createFileManagerPanel(options = {}) {
     });
     features = require('./file-manager-features').createFileManagerFeatures({
       document, window: windowObject, ipcRenderer, state, elements, renderTree, makeTreeRow, setStatus,
-      isOpen, setRoot, activateEntry, onLayoutChange: scheduleLayoutUpdate,
+      isOpen, setRoot, loadTree, activateEntry, onLayoutChange: scheduleLayoutUpdate,
+      copyText: options.copyText, rerenderPreservingView,
       addToConversation: options.addToConversation, listConversationTargets: options.listConversationTargets,
       folderActivity, requestVisibleActivity, isPreviewableFile, openRootExternal,
       refreshSessionChanges: refreshOptions => sessionChanges.refresh(refreshOptions),
@@ -877,6 +942,7 @@ function createFileManagerPanel(options = {}) {
     openDirectory,
     refresh: () => features.refresh(),
     syncContext,
+    updateConversation,
     toggle,
   };
 }

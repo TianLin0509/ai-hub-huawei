@@ -316,7 +316,8 @@ function registerAppUtilityIpc(ipcMain, deps) {
       const image = await event.sender.capturePage(box);
       if (!image || image.isEmpty()) throw new Error('窗口当前不可见，未能截到画面');
       if (forClipboard && imageIsCurrent && !imageIsCurrent()) { imageIsCurrent = null; return { ok: false, reason: 'superseded', error: '期间有新的复制操作，已保留新内容' }; }
-      return { ok: true, png: image.toPNG() };
+      // box：实际截取的窗口区域（向外取整后），渲染侧据此按宽、高分别换算像素比例（Issue #2388）。
+      return { ok: true, png: image.toPNG(), box };
     } catch (error) {
       // 截图失败这次复制就结束了，不再走 write 清零；这里清掉，免得残留的顺序号让之后的截图一直被判「让位」。
       if ((rect || {}).clipboard !== false) imageIsCurrent = null;

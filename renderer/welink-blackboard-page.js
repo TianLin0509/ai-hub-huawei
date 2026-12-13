@@ -17,6 +17,7 @@ const TABS = [
   { id: 'overview', name: '总览与自救' },
   { id: 'events', name: '调用流水' },
   { id: 'policy', name: '策略与工具' },
+  { id: 'stickers', name: '表情小队' },
 ];
 const FILTERS = [
   { id: 'all', name: '全部' },
@@ -254,13 +255,14 @@ function errLine(vm, where) {
 }
 
 function headHtml(vm) {
+  const offlineTarget = TABS.find(t => t.id === (vm.tab === 'stickers' ? 'overview' : 'stickers'));
   const tone = vm.cooldownLeft > 0 ? 'warn' : vm.dot || 'ok';
   const feedback = vm.feedback ? btn('反馈', 'feedback', { cls: 'ghost', title: '把这一页的状态附在反馈里一起发送' }) : '';
   const tabs = `<div class="wbb-tabs" role="tablist">${TABS.map(t => `<button type="button" role="tab" data-wbb-tab="${t.id}" aria-selected="${t.id === vm.tab}" class="${t.id === vm.tab ? 'on' : ''}">${esc(t.name)}${t.id === 'events' && vm.available && vm.events.counts.all ? `<em>${num(vm.events.counts.all)}</em>` : ''}</button>`).join('')}</div>`;
   return `<header class="wbb-head">
     <div class="wbb-title"><h1>WeLink 公共黑板<span class="wbb-beta">Beta</span></h1>${info('本机所有用到 WeLink 的功能共用这块黑板：同一时间只有一个调用方登录或扫码，遇到限流大家一起冷静，避免互相挤掉登录、刷爆额度。')}</div>
     ${vm.tab === 'overview' && vm.advice && vm.advice.title === vm.headline ? '' : `<div class="wbb-status ${tone}"><i aria-hidden="true"></i><span data-slot="headline">${esc(vm.headline)}</span></div>`}
-    ${vm.available ? tabs : ''}
+    ${vm.available ? tabs : `<button type="button" class="wbb-btn ghost" data-wbb-tab="${offlineTarget.id}">${esc(offlineTarget.name)}</button>`}
     <div class="wbb-actions">${btn(vm.busy === 'refresh' ? '检测中…' : '刷新状态', 'act:refresh', { cls: 'ghost', disabled: !!vm.busy })}${vm.available && !vm.isOnline ? btn('扫码登录', 'act:start-login', { cls: 'ghost', disabled: !!vm.busy || vm.installing }) : ''}${feedback}</div>
   </header>${errLine(vm, 'head')}`;
 }
@@ -390,13 +392,13 @@ function confirmHtml(vm) {
   return '';
 }
 
-function pageHtml(vm) {
+function pageHtml(vm, libraryHtml = '') {
   const head = headHtml(vm);
-  if (!vm.available) {
+  if (!vm.available && vm.tab !== 'stickers') {
     const body = vm.loadError ? `<div class="wbb-emptybox"><b>${esc(vm.loadError)}</b><span>其他功能不受影响</span>${btn('重试', 'act:refresh', { cls: 'p' })}</div>` : '<div class="wbb-emptybox"><span>正在读取…</span></div>';
     return `<div class="wbb-root">${head}<div class="wbb-body">${body}</div></div>`;
   }
-  const body = vm.tab === 'events' ? eventsHtml(vm) : vm.tab === 'policy' ? policyHtml(vm) : overviewHtml(vm);
+  const body = vm.tab === 'stickers' ? libraryHtml : vm.tab === 'events' ? eventsHtml(vm) : vm.tab === 'policy' ? policyHtml(vm) : overviewHtml(vm);
   return `<div class="wbb-root" data-tab="${esc(vm.tab)}">${head}<div class="wbb-body">${body}</div>${confirmHtml(vm)}</div>`;
 }
 
@@ -416,6 +418,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
   const invoke = (channel, payload) => ipcRenderer.invoke('welink-blackboard:' + channel, payload || {});
   const isOpen = () => !!page && !page.hidden;
 
+  let stickers;
   function nav() {
     let b = document.getElementById('btn-welink-blackboard');
     if (b) return b;
@@ -447,6 +450,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     page.className = 'welink-blackboard-page'; page.id = 'welink-blackboard-page'; page.hidden = true; page.setAttribute('aria-label', 'WeLink 公共黑板');
     document.body.append(page);
     page.addEventListener('click', onClick);
+    page.addEventListener('change', event => stickers?.change(event));
     page.addEventListener('keydown', e => {
       if (e.key === 'Escape' && (ui.confirmLogout || ui.confirmCooldown)) { e.stopPropagation(); ui.confirmLogout = false; ui.confirmCooldown = false; render(); }
     });
@@ -456,6 +460,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
   }
   function onClick(event) {
     const t = event.target;
+    if (t.closest('.wbb-stickers')) { stickers?.click(event); return; }
     const tab = t.closest('[data-wbb-tab]');
     if (tab) { ui.tab = tab.dataset.wbbTab; ui.err = null; render(); return; }
     const f = t.closest('[data-wbb-filter]');
@@ -551,7 +556,12 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
     if (!page) return;
     const focusAct = document.activeElement && page.contains(document.activeElement) ? document.activeElement.getAttribute('data-wbb') || document.activeElement.getAttribute('data-wbb-tab') : null;
     const vm = viewModel(snap, { ...ui, now: Date.now(), receivedAt, feedback: !!(window.__hubFeedback && window.__hubFeedback.open) });
-    page.innerHTML = pageHtml(vm);
+    if (vm.tab === 'stickers' && !stickers) {
+      stickers = require('./welink-stickers').createStickers(invoke, () => {
+        if (isOpen() && ui.tab === 'stickers') render();
+      });
+    }
+    page.innerHTML = pageHtml(vm, vm.tab === 'stickers' ? stickers.html() : '');
     loginTick(vm.login);
     if (focusAct) page.querySelector(`[data-wbb="${focusAct}"],[data-wbb-tab="${focusAct}"]`)?.focus?.();
   }
@@ -630,6 +640,7 @@ function createWelinkBlackboardPage({ document, window, ipcRenderer, closeOtherP
   nav();
   document.addEventListener('click', e => { if (isOpen() && e.target.closest && e.target.closest('#scene-rail button:not(#btn-welink-blackboard):not(#btn-theme):not(#btn-options)')) close(); });
   // 主进程只在黑板显著变化时推一条摘要：更新左栏圆点；页面开着就重取一次完整快照（合并 300ms 内的连发）。
+  ipcRenderer.on?.('welink-blackboard:sticker-progress', (_event, value) => stickers?.progress?.(value));
   ipcRenderer.on?.('welink-blackboard:changed', (_e, s) => {
     paintDot(s);
     if (isOpen()) { clearTimeout(reloadTimer); reloadTimer = setTimeout(() => void load(), 300); }

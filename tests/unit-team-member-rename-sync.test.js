@@ -113,7 +113,8 @@ test('sidebar inline rename: focus stolen right after opening (the first click o
   const doc = fakeDoc(), saved = [];
   const a = openSidebarInlineRename({ document: doc, anchor, value: '接口开发', save: async v => { saved.push(v); } });
   a.input.focused = false;
-  a.input.fire('blur'); await tick();
+  // 拿回焦点用的是 setTimeout(0)；只等一次 setImmediate 时两者先后不固定（慢机器上常常是 setImmediate 先跑），所以等一个真定时器。
+  a.input.fire('blur'); await new Promise(r => setTimeout(r, 20));
   assert.equal(doc.body.children.length, 1, 'still open after an early focus steal');
   assert.ok(a.input.focused, 'focus is taken back');
   assert.deepEqual(saved, []);

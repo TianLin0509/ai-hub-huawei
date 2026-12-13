@@ -1,6 +1,7 @@
 'use strict';
 const { MeetingRecorder } = require('./meeting-recorder');
 const { CaptionSplitter } = require('./meeting-caption-splitter');
+const { createSoundClock, shouldAutoStop, AUTO_STOP_QUIET_MS, LONG_QUIET_MS } = require('./meeting-auto-stop');
 function wav(samples, rate) {
   const b = Buffer.alloc(44 + samples.length * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40);
   for (let i = 0; i < samples.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), 44 + i * 2);
@@ -53,7 +54,7 @@ function cutHere(n, buffer, rate) {
 }
 class MeetingCapture {
   // offsetMs / segment：「继续录制」中断的会议时，时间轴从已保存的那一刻往后接，画面存成续录片段（R51）。
-  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false, keep = [], openTimeoutMs = OPEN_TIMEOUT_MS }) { this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.keep = keep.filter(Boolean); this.openTimeoutMs = openTimeoutMs; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
+  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false, keep = [], openTimeoutMs = OPEN_TIMEOUT_MS, now = Date.now, autoStopQuietMs = AUTO_STOP_QUIET_MS, longQuietMs = LONG_QUIET_MS }) { this.now = now; this.autoStopQuietMs = autoStopQuietMs; this.longQuietMs = longQuietMs; this.sound = createSoundClock(); this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.keep = keep.filter(Boolean); this.openTimeoutMs = openTimeoutMs; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
   async wait(promise, message, progressAt) {
     let timer;
     const startedAt = performance.now();
@@ -120,7 +121,7 @@ class MeetingCapture {
       this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream;
       // 画面一直不出图（窗口最小化、来源已失效）时 play() 会一直等：限时，超时按「读不到画面」收尾并释放设备，不把按钮卡在「开始中」。
       { let timer; const done = this.openProgress('play'); try { await Promise.race([this.video.play(), new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('共享画面没有出图'), { code: 'MEETING_OPEN_TIMEOUT', phase: 'play' })), this.openTimeoutMs); })]); } finally { clearTimeout(timer); done(); } }
-      for (const t of stream.getVideoTracks()) t.onended = () => { this.disconnected = true; void this.pause('共享画面断开').catch(e => this.status(e.message)); this.status('共享画面已断开，请结束会议并重新选择窗口'); };
+      for (const t of stream.getVideoTracks()) t.onended = () => { this.markDisconnected(); void this.pause('共享画面断开').catch(e => this.status(e.message)); this.status(`共享画面已断开。会开完了就点「结束会议」；之后 ${Math.round(this.autoStopQuietMs / 60000)} 分钟没有声音会自动停止并保存`); };
       if (audio.system) this.audio(stream, 'system');
       if (audio.mic) {
         let mic;
@@ -151,18 +152,21 @@ class MeetingCapture {
   }
   audio(stream, track) {
     const ctx = new this.w.AudioContext({ sampleRate: 16000 }), src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
-    const n = { ctx, src, proc, mute, track, samples: [], length: 0, at: null }; this.nodes.push(n);
+    const n = { ctx, src, proc, mute, track, samples: [], length: 0, at: null }; this.nodes.push(n); this.hearing = true;
     proc.onaudioprocess = e => {
-      if (!this.running || this.paused) return;
-      const copy = new Float32Array(e.inputBuffer.getChannelData(0));
+      if (!this.running) return;
+      // 音量暂停时也测（只测不录）：画面断开后采集会自动暂停，自动停止要靠它判断断开后还有没有人说话（#2253）。
+      const input = e.inputBuffer.getChannelData(0); let peak = 0; for (const v of input) peak = Math.max(peak, Math.abs(v)); this.hearLevel(peak);
+      if (this.paused) return;
+      const copy = new Float32Array(input);
       if (n.at === null) n.at = this.elapsed();
-      n.samples.push(copy); n.length += copy.length; let peak = 0; for (const v of copy) peak = Math.max(peak, Math.abs(v)); this.levels[track] = peak;
+      n.samples.push(copy); n.length += copy.length; this.levels[track] = peak;
       if (cutHere(n, copy, ctx.sampleRate)) this.flush(n);
       // 实时字幕旁路：只在字幕开着时切短句，和上面的转写切段互不影响。
       if (this.captionSend) this.captionFeed(n, copy, ctx.sampleRate);
     };
     src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
-    stream.getAudioTracks().forEach(t => { t.onended = () => { this.disconnected = true; void this.pause((track === 'mic' ? '麦克风' : '系统声音') + '断开').catch(e => this.status(e.message)); this.status('声音来源已断开，已暂停采集，请结束并重新选择设备'); }; });
+    stream.getAudioTracks().forEach(t => { t.onended = () => { this.markDisconnected(); void this.pause((track === 'mic' ? '麦克风' : '系统声音') + '断开').catch(e => this.status(e.message)); this.status('声音来源已断开，已暂停采集，请结束并重新选择设备'); }; });
   }
   // 实时字幕（2026-11-29）：send({ track, at, end, data }) 收 16 kHz 单声道 WAV 的 base64；传 null 关掉。
   // 关掉时手里正在说的那句交出去（够长的话），不再切新的。
@@ -187,10 +191,21 @@ class MeetingCapture {
     if (!send) return;
     try { void Promise.resolve(send({ track: n.track, at: clip.at, end: clip.end, forced: clip.forced, data: wav(clip.samples, clip.rate) })).catch(() => {}); } catch (_) { /* 字幕失败不影响录制 */ }
   }
+  // 自动停止（#2253）：共享画面或声音来源断开时记下时刻；各路音量喂给有声时钟；页面每隔几秒问一次 autoStopDue。
+  markDisconnected(at = this.now()) { this.disconnected = true; if (this.disconnectedAt == null) this.disconnectedAt = at; }
+  hearLevel(peak, at = this.now()) { this.sound.feed(peak, at); }
+  // 返回 'ended'（共享断开后无声）| 'quiet'（录制中长时间无声）| false。用户自己暂停（不是断开）期间不停，点继续后重新起算；
+  // 只录画面、一路声音都没有时测不到声音，不走长时间无声兜底（hearing：至少接上了一路音轨）。
+  autoStopReason(now = this.now()) {
+    if (!this.running || this.ending || this.autoStopTried) return false;
+    if (this.paused && !this.disconnected) return false;
+    return shouldAutoStop({ now, endedAt: this.disconnectedAt ?? null, lastSoundAt: this.sound.lastSoundAt, since: this.disconnected || !this.hearing ? null : this.recordingSince ?? null, quietMs: this.autoStopQuietMs, longQuietMs: this.longQuietMs });
+  }
+  autoStopDue(now = this.now()) { return !!this.autoStopReason(now); }
   elapsed() { return (this.offsetMs || 0) + Math.max(0, Math.round(this.w.performance.now() - this.started)); }
   // 界面时钟：暂停期间停在暂停那一刻。elapsed() 是墙上时钟，录像时间轴靠它记录暂停缺口，不能改。
   displayMs() { return this.paused && this.gapAt != null ? this.gapAt : this.elapsed(); }
-  start(crop) { this.crop = crop; this.started = this.w.performance.now(); this.running = true; this.paused = false; this.recorder?.start(); let tick = 0; this.timer = setInterval(() => { if (!this.paused) { if (++tick % this.profile.frameEvery === 0) { void this.frame().catch(e => this.status(e.message)); this.drawStill(); } this.enqueue({ kind: 'heartbeat', at: this.elapsed() }); } }, 1000); void this.frame(true).catch(e => this.status(e.message)); }
+  start(crop) { this.crop = crop; this.started = this.w.performance.now(); this.recordingSince = this.now(); this.running = true; this.paused = false; this.recorder?.start(); let tick = 0; this.timer = setInterval(() => { if (!this.paused) { if (++tick % this.profile.frameEvery === 0) { void this.frame().catch(e => this.status(e.message)); this.drawStill(); } this.enqueue({ kind: 'heartbeat', at: this.elapsed() }); } }, 1000); void this.frame(true).catch(e => this.status(e.message)); }
   enqueue(item) { this.queue.push(item); if (this.queue.length > 30) { this.suspendForError('材料保存积压'); this.status('保存积压，已暂停采集；点击重试保存后继续。尚未写入的片段保留在内存中。'); } void this.drain(); }
   suspendForError(reason) { if (this.paused) return; this.paused = true; this.openGap(reason); this.pausing = this.recorder?.pause(); void this.pausing?.catch(() => {}); }
   openGap(reason) { if(this.gapAt==null){this.gapAt=this.elapsed();this.gapReason=reason;this.enqueue({kind:'recording-gap-open',at:this.gapAt,reason});} }
@@ -254,7 +269,7 @@ class MeetingCapture {
     if (this.queue.length || this.recorder?.queue.length) throw new Error('请先重试保存');
     this.recorder?.assertCanStart();
   }
-  resume() { this.assertCanResume(); if (this.gapAt != null) { this.enqueue({ kind: 'recording-gap', at: this.gapAt, end: this.elapsed(), reason: this.gapReason }); this.gapAt = null; } this.recorder?.start(); this.paused = false; }
+  resume() { this.assertCanResume(); if (this.gapAt != null) { this.enqueue({ kind: 'recording-gap', at: this.gapAt, end: this.elapsed(), reason: this.gapReason }); this.gapAt = null; } this.recorder?.start(); this.paused = false; this.recordingSince = this.now(); }
   async stop() {
     this.paused = true; this.ending = true; clearInterval(this.timer);
     try {

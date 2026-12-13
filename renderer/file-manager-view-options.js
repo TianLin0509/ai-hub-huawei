@@ -6,7 +6,7 @@
 const { createPopover, menuButton, menuSection } = require('./file-manager-popover');
 
 const STORAGE_KEY = 'hub-file-manager-v2';
-const MODES = [['tree', '目录树'], ['recent', '最近修改'], ['search', '项目搜索']];
+const MODES = [['conversation', '对话文件'], ['recent', '最近修改'], ['tree', '目录树'], ['search', '项目搜索']];
 const SORTS = [['name', '名称'], ['mtime', '修改时间'], ['size', '大小']];
 const TYPES = [['all', '全部'], ['image', '图片'], ['document', '文档'], ['slide', '演示'], ['code', '代码']];
 const TYPE_GROUPS = {
@@ -68,7 +68,7 @@ function createViewOptions({ document: d, window: w, anchor, prefs, onChange, re
   }
   // 非默认视图时给筛选图标一个小圆点，避免「东西藏进菜单后忘了自己筛过」。
   function syncAnchor() {
-    const filtered = view.mode !== 'tree' || view.type !== 'all' || !view.showHidden;
+    const filtered = view.type !== 'all' || !view.showHidden;
     anchor.classList.toggle('has-filter', filtered);
   }
 
@@ -106,4 +106,4 @@ function createViewOptions({ document: d, window: w, anchor, prefs, onChange, re
   return { view, set, setSort, matchesType, sortLabel, close: () => popover.close(), isOpen: () => popover.isOpen() };
 }
 
-module.exports = { STORAGE_KEY, TYPE_GROUPS, createPrefs, createViewOptions };
+module.exports = { STORAGE_KEY, TYPE_GROUPS, MODES, createPrefs, createViewOptions };

@@ -1,7 +1,9 @@
 'use strict';
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { createPrefs, createViewOptions, TYPE_GROUPS } = require('./file-manager-view-options');
+const { _isNetworkPath } = require('./path-candidates');
+const { matchConversation, groupSearchResults, isExternal, sourceLabel, displayName } = require('./file-manager-conversation');
+const { createPrefs, createViewOptions, TYPE_GROUPS, MODES } = require('./file-manager-view-options');
 const { createRootMenu } = require('./file-manager-root-menu');
 const { formatFullTime, formatRelativeTime, isFresh } = require('./file-manager-time');
 
@@ -77,6 +79,7 @@ function createFileManagerFeatures(o) {
   }
   async function addToConversation(paths, target) {
     if (!o.addToConversation) throw new Error('当前没有可用输入框');
+    if (paths.some(p => entries.get(p)?.unavailable)) throw new Error('路径不可用，请刷新后重试');
     await o.addToConversation(paths, target); o.setStatus('文件路径已加入对话草稿，尚未发送', 'success');
   }
   function decorateRow(row, node, entry, options = {}) {
@@ -92,15 +95,24 @@ function createFileManagerFeatures(o) {
     });
     const name = node.querySelector('.fm-node-name');
     name.title = entry.path;
-    if (entry.extension && entry.extension.length < entry.name.length) {
+    const mentioned = options.variant === 'conversation';
+    if (mentioned) {
+      row.classList.add('fm-conversation-row');
+      const label = displayName(entry, state.mentions);
+      name.replaceChildren(element('span', 'fm-name-base', path.parse(label).name), element('span', 'fm-name-extension', entry.extension));
+      const source = element('span', 'fm-conversation-source', sourceLabel(state.root, entry, state.mentions));
+      source.title = entry.path;
+      name.after(source);
+      node.setAttribute('aria-label', entry.path);
+    } else if (entry.extension && entry.extension.length < entry.name.length) {
       name.replaceChildren(element('span', 'fm-name-base', entry.name.slice(0, -entry.extension.length)), element('span', 'fm-name-extension', entry.name.slice(-entry.extension.length)));
     }
-    if (options.variant === 'change' || view.mode !== 'tree') {
+    if (!mentioned && (options.variant === 'change' || view.mode !== 'tree')) {
       const folder = path.relative(state.root, path.dirname(entry.path));
       if (folder) { const relative = element('span', 'fm-relative', folder); relative.title = entry.path; name.after(relative); }
     }
-    const ms = mtimeOf(entry) > 0 ? mtimeOf(entry) : null;
-    if (entry.type !== 'directory' && isFresh(ms)) {
+    const ms = mentioned ? entry.mentionedAt : mtimeOf(entry) > 0 ? mtimeOf(entry) : null;
+    if (!mentioned && entry.type !== 'directory' && isFresh(ms)) {
       const dot = element('span', 'fm-fresh'); dot.title = '10 分钟内修改过'; node.querySelector('.fm-node-meta').before(dot);
     }
     const detail = element('span', 'fm-file-details');
@@ -110,6 +122,16 @@ function createFileManagerFeatures(o) {
     time.title = [ms ? `修改时间：${formatFullTime(ms)}` : entry.metadataError || '修改时间未知',
       entry.type === 'directory' ? '' : `大小：${formatSize(entry.size)}`, activityNote].filter(Boolean).join('\n');
     if (activityNote) time.dataset.activity = activityNote;
+    if (mentioned) {
+      time.title = ms ? '对话提到时间：' + formatFullTime(ms) : '提及时间未知';
+      time.textContent = ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '—';
+      if (ms && new Date(ms).toDateString() !== new Date().toDateString()) time.textContent = formatRelativeTime(ms);
+      size.hidden = true;
+      if (entry.unavailable) {
+        row.classList.add('fm-conversation-missing');
+        node.querySelector('.fm-conversation-source').textContent = '路径不可用 · ' + sourceLabel(state.root, entry, state.mentions);
+      }
+    }
     detail.append(size, time); node.append(detail);
     const check = element('input', 'fm-select'); check.type = 'checkbox'; check.checked = selected.has(entry.path);
     check.setAttribute('aria-label', `选择 ${entry.name}`); check.dataset.filePath = entry.path; check.tabIndex = -1;
@@ -125,34 +147,144 @@ function createFileManagerFeatures(o) {
       const rect = row.isConnected ? row.getBoundingClientRect() : el.tree.getBoundingClientRect();
       showMenu(rect.right - 16, rect.top, [...selected]);
     }));
+    if (mentioned && entry.unavailable) {
+      quick.querySelector('.fm-quick-add').disabled = true;
+      node.draggable = false;
+    }
     row.append(quick);
     if (view.thumbnails && TYPE_GROUPS.image.test(entry.name) && entry.size <= 5 * 1024 * 1024) {
       const image = element('img', 'fm-thumbnail'); image.loading = 'lazy'; image.src = pathToFileURL(entry.path).href; image.alt = '';
       image.addEventListener('error', () => image.remove()); node.querySelector('.fm-node-icon').replaceChildren(image);
     }
   }
+  function beforeRender() {
+    entries.clear();
+  }
+
   function afterRender() {
+    for (const p of selected) if (!entries.has(p)) selected.delete(p);
+    if (!selected.size) multi = false;
+    el.panel.dataset.fmMode = view.mode;
+    for (const tab of nodes.tabs.children) {
+      tab.setAttribute('aria-selected', String(tab.dataset.fmView === view.mode));
+    }
     const chosen = [...selected].map(p => entries.get(p)).filter(Boolean);
-    const showBar = multi && chosen.length > 0;
-    el.tree.classList.toggle('fm-multi', showBar);
+    const single = !multi && chosen.length === 1 && (view.mode === 'conversation' || view.mode === 'search');
+    const showBar = single || (multi && chosen.length > 0);
+    el.tree.classList.toggle('fm-multi', multi && showBar);
+    nodes.bar.classList.toggle('fm-single-bar', single);
+    nodes.copy.hidden = !single;
+    nodes.add.disabled = chosen.some(e => e.unavailable);
     nodes.bar.hidden = !showBar;
     nodes.barText.textContent = showBar ? `已选 ${chosen.length} 项 · ${formatSize(chosen.reduce((sum, e) => sum + (e.size || 0), 0))}${chosen.some(e => e.type === 'directory') ? '（不含文件夹内容）' : ''}` : '';
-    el.filter.placeholder = view.mode === 'tree' ? '筛选文件…' : view.mode === 'recent' ? '筛选最近修改的文件…' : '搜索项目内文件名或相对路径…';
+    if (single) nodes.barText.textContent = chosen[0].name;
+    nodes.barText.title = single ? chosen[0].path : '';
+    el.filter.placeholder = view.mode === 'conversation' ? '搜索对话文件或路径…' : view.mode === 'tree' ? '筛选文件…' : view.mode === 'recent' ? '筛选最近修改的文件…' : '搜索项目内文件名或相对路径…';
     el.panel.classList.toggle('fm-wide', el.panel.getBoundingClientRect().width >= 520);
     if (!refreshTimer && o.isOpen()) refreshTimer = w.setTimeout(tick, 4000);
   }
+  let automaticRecent = false;
+  let summaryText = '', summaryTone = '';
+  function summary() {
+    if (!state.statusTimer) o.setStatus(summaryText, summaryTone, { sticky: true });
+  }
+
+  function clearSelection() {
+    selected.clear(); multi = false; anchor = ''; state.selectedPath = '';
+    hideMenu();
+  }
+
+  function switchView(mode) {
+    automaticRecent = false;
+    if (view.mode !== mode) viewOptions.set({ mode });
+    if (mode === 'search') el.filter.focus();
+  }
+
   function renderResults() {
     if (view.mode === 'tree') return false;
-    if (!results) el.tree.append(element('div', 'fm-tree-message', '正在扫描项目文件…'));
-    else if (results.error) el.tree.append(element('div', 'fm-tree-message error', results.error));
-    else {
-      const list = sortEntries(results.entries.filter(matchesType));
-      list.forEach(entry => el.tree.append(o.makeTreeRow(entry, 0)));
-      if (!list.length) el.tree.append(element('div', 'fm-tree-message', '没有匹配文件'));
-      o.setStatus(`${list.length} 个结果${results.truncated ? ' · 扫描达到上限，结果不完整' : ''}${results.skipped?.length ? ` · 跳过 ${results.skipped.length} 项（依赖目录、链接或无权限）` : ''}`, results.truncated ? 'warning' : '', { sticky: true });
+    const conversation = view.mode === 'conversation';
+    const combined = view.mode === 'search';
+    const files = conversation || combined ? matchConversation(state.mentions, state.query, matchesType) : [];
+    const section = text => el.tree.append(element('div', 'fm-conversation-section', text));
+    const note = text => el.tree.append(element('div', 'fm-conversation-note', text));
+    const link = (label, fn) => {
+      const b = button(label, label, fn);
+      b.className = 'fm-conversation-widen';
+      el.tree.append(b);
+    };
+    summaryTone = '';
+    if (files.length) {
+      section(combined ? '本次对话提到' : '对话最近提到');
+      for (const entry of files) el.tree.append(o.makeTreeRow(entry, 0, { variant: 'conversation' }));
     }
+    if (conversation) {
+      if (!files.length) note(state.mentions.length ? '对话里没有符合筛选条件的文件' : '这次对话还没有提到文件');
+      link(state.query ? '在整个项目中搜索' : '搜索项目文件', () => switchView('search'));
+      summaryText = files.length + ' 个对话文件 · 按提及时间排列';
+      if (files.some(f => f.unavailable)) summaryText = '部分路径不可用，刷新后重试';
+    } else if (!results) {
+      summaryText = view.mode === 'recent' ? '正在查找最近修改的文件…' : '正在搜索项目文件…';
+      note(summaryText);
+      link('返回目录', () => switchView('tree'));
+    } else if (results.error) {
+      summaryText = results.error; summaryTone = 'error';
+      note('读取失败：' + results.error);
+      link('重试', scan);
+    } else {
+      if (automaticRecent) note('对话还没有文件，先看工作区最近修改。');
+      const filtered = results.entries.filter(matchesType);
+      const list = sortEntries(combined ? groupSearchResults(files, filtered) : filtered);
+      if (combined && files.length && list.length) section('项目内其他文件');
+      list.forEach(entry => el.tree.append(o.makeTreeRow(entry, 0)));
+      if (!list.length && !files.length) note('没有匹配文件');
+      summaryText = (list.length + files.length) + ' 个结果' + (results.truncated ? ' · 扫描达到上限，结果不完整' : '')
+        + (results.skipped?.length ? ' · 跳过 ' + results.skipped.length + ' 项（依赖目录、链接或无权限）' : '');
+      summaryTone = results.truncated ? 'warning' : '';
+    }
+    summary();
     return true;
   }
+
+  // 最多只核对当前会话已记录的八条路径。立即显示名称，异步补充失效状态。
+  async function checkMentions() {
+    const list = state.mentions;
+    const generation = state.generation;
+    const statuses = await Promise.all(list.map(async entry => {
+      // 断开的共享盘可能长时间占用文件线程。只在用户主动打开时才访问它。
+      if (_isNetworkPath(entry.path)) return false;
+      try { return !(await require('fs').promises.stat(entry.path)).isFile(); }
+      catch { return true; }
+    }));
+    if (!o.isOpen() || list !== state.mentions || generation !== state.generation) return;
+    let changed = false;
+    list.forEach((entry, index) => {
+      if (Boolean(entry.unavailable) !== statuses[index]) {
+        entry.unavailable = statuses[index]; changed = true;
+      }
+    });
+    if (changed && ['conversation', 'search'].includes(view.mode)) o.rerenderPreservingView();
+  }
+
+  function conversationChanged() {
+    if (automaticRecent && state.mentions.length && !state.query && !selected.size) {
+      switchView('conversation');
+    } else if (view.mode === 'conversation' || view.mode === 'search') {
+      o.rerenderPreservingView();
+      void checkMentions();
+    }
+  }
+
+  function loadView() {
+    if (view.mode === 'tree') {
+      if (state.cache.has(state.root)) o.renderTree();
+      else void o.loadTree();
+      return;
+    }
+    if (view.mode === 'conversation' || view.mode === 'search') void checkMentions();
+    if (view.mode === 'conversation') o.renderTree();
+    else void scan();
+  }
+
   async function scan() {
     const id = ++scanVersion; const root = state.root; const query = state.query;
     results = null; o.renderTree();
@@ -164,7 +296,11 @@ function createFileManagerFeatures(o) {
     if (id === scanVersion) o.renderTree();
   }
   function searchChanged() {
-    if (view.mode === 'tree') return false;
+    clearSelection();
+    automaticRecent = false;
+    if (view.mode === 'tree' || view.mode === 'conversation') return false;
+    results = null;
+    o.renderTree();
     ++scanVersion;
     w.clearTimeout(searchTimer); searchTimer = w.setTimeout(() => { void scan(); }, 250); return true;
   }
@@ -184,7 +320,7 @@ function createFileManagerFeatures(o) {
       if (o.refreshSessionChanges) void o.refreshSessionChanges({ force: true });
     }
     if (refreshing) return;
-    if (view.mode !== 'tree') { await scan(); return; }
+    if (view.mode !== 'tree') { loadView(); return; }
     refreshing = true;
     const generation = state.generation; const root = state.root;
     const scroll = el.tree.scrollTop;
@@ -223,9 +359,12 @@ function createFileManagerFeatures(o) {
     }
     if (o.isOpen() && !refreshTimer) refreshTimer = w.setTimeout(tick, 4000);
   }
-  function rootChanging(root) {
-    ++scanVersion; results = null; selected.clear(); entries.clear(); multi = false;
-    if (view.mode !== 'tree') viewOptions.set({ mode: 'tree' });
+  function rootChanging(root, mode) {
+    ++scanVersion; w.clearTimeout(searchTimer);
+    results = null; clearSelection(); entries.clear();
+    automaticRecent = mode === 'recent';
+    view.mode = mode;
+    if (mode === 'recent') { view.sort = 'mtime'; view.descending = true; }
     rootMenu.rootChanging(root);
     viewOptions.close();
     hideMenu();
@@ -273,6 +412,13 @@ function createFileManagerFeatures(o) {
   }
   async function action(name, paths, root) {
     const p = { root, paths };
+    if ((name === 'copy-path' || name === 'copy-files') &&
+        paths.some(file => isExternal(root, file) || entries.get(file)?.unavailable)) {
+      const result = await o.copyText(paths.join('\n'));
+      if (!result?.ok) throw new Error(result?.error || '路径复制失败');
+      o.setStatus('已复制路径', 'success');
+      return;
+    }
     if (name.startsWith('copy-')) { await invoke('copy', { ...p, kind: name.slice(5) }); o.setStatus('已复制', 'success'); return; }
     if (name === 'preview') { const node = [...el.tree.querySelectorAll('[data-fm-node]')].find(n => n.dataset.path === paths[0]); if (node) await o.activateEntry(node); return; }
     if (name === 'external' || name === 'reveal') {
@@ -314,12 +460,17 @@ function createFileManagerFeatures(o) {
     hideMenu(); if (!paths.length) return;
     const root = state.root; const single = paths.length === 1; const entry = entries.get(paths[0]);
     menu = element('div', 'fm-context-menu'); menu.setAttribute('role', 'menu');
+    const outside = paths.some(file => isExternal(root, file));
+    const missing = paths.some(file => entries.get(file)?.unavailable);
     const add = (id, label, enabled = true) => {
+      if (missing && id !== 'copy-path') enabled = false;
+      if (outside && !['preview', 'external', 'reveal', 'copy-path', 'conversation', 'target-conversation', 'favorite'].includes(id)) enabled = false;
       const b = button(label, '', async () => { hideMenu(); await action(id, paths, root); }); b.dataset.fmAction = id; b.disabled = !enabled; b.setAttribute('role', 'menuitem'); menu.append(b);
     };
     const group = label => menu.append(element('div', 'fm-menu-group', label));
     group(single ? path.basename(paths[0]) : `已选 ${paths.length} 项`);
     add('preview', '在 Hub 中打开', single); add('external', '默认应用打开', single); add('reveal', '在资源管理器中定位', single);
+    if (outside) group('工作区外文件 · 请在资源管理器中整理');
     group('复制');
     add('copy-path', '复制绝对路径'); add('copy-relative', '复制相对路径'); add('copy-name', '复制文件名'); add('copy-files', '复制文件（可粘贴）');
     if (single && entry?.type === 'file') add('copy-content', '复制文本内容');
@@ -376,14 +527,25 @@ function createFileManagerFeatures(o) {
       document: d, window: w, anchor: el.viewMenu, prefs, report,
       onChange: async (next, before) => {
         if (next.mode !== before.mode) {
-          selected.clear(); multi = false;
-          if (next.mode !== 'tree') await scan(); else o.renderTree();
+          ++scanVersion; w.clearTimeout(searchTimer);
+          results = null; clearSelection(); automaticRecent = false;
+          loadView();
           return;
         }
         o.renderTree();
       },
     });
     view = viewOptions.view;
+    nodes.tabs = element('div', 'fm-view-tabs');
+    nodes.tabs.setAttribute('role', 'tablist');
+    nodes.tabs.setAttribute('aria-label', '文件范围');
+    for (const [mode, title] of MODES) {
+      const tab = button(mode === 'tree' ? '目录' : title, title, () => switchView(mode));
+      tab.dataset.fmView = mode;
+      tab.setAttribute('role', 'tab');
+      nodes.tabs.append(tab);
+    }
+    el.filter.closest('.file-manager-filter-wrap').before(nodes.tabs);
     rootMenu = createRootMenu({
       document: d, window: w, anchor: el.rootButton, prefs, report, ipcRenderer: ipc,
       getRoot: () => state.root,
@@ -403,7 +565,11 @@ function createFileManagerFeatures(o) {
     const addAll = button('加入对话', '把选中文件的路径加入当前对话草稿（不发送）', () => action('conversation', [...selected], state.root)); addAll.className = 'fm-bar-primary'; addAll.dataset.fmBar = 'conversation';
     const more = button('操作 ▾', '批量操作', () => { const rect = more.getBoundingClientRect(); showMenu(rect.left, rect.top - 8, [...selected]); }); more.dataset.fmBar = 'menu';
     const clear = iconButton('fm-bar-clear', 'close', '取消选择', () => { selected.clear(); multi = false; o.renderTree(); });
-    nodes.bar.append(nodes.barText, addAll, more, clear);
+    nodes.copy = button('复制路径', '复制完整路径', () => action('copy-path', [...selected], state.root));
+    nodes.copy.dataset.fmBar = 'copy';
+    nodes.add = addAll;
+    addAll.textContent = '加入草稿';
+    nodes.bar.append(nodes.barText, nodes.copy, addAll, more, clear);
     el.tree.after(nodes.bar);
     el.tree.setAttribute('aria-multiselectable', 'true');
     nodes.jobs = element('div', 'fm-jobs'); nodes.jobs.hidden = true; nodes.bar.after(nodes.jobs);
@@ -419,13 +585,22 @@ function createFileManagerFeatures(o) {
       if (event.target.matches('input,select,textarea')) return;
       const ctrl = event.ctrlKey || event.metaKey;
       if (ctrl && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); el.tree.querySelectorAll('[data-fm-node]').forEach(n => selected.add(n.dataset.path)); multi = true; o.renderTree(); }
-      if (ctrl && event.key.toLowerCase() === 'c' && selected.size) { event.preventDefault(); event.stopPropagation(); void action('copy-files', [...selected], state.root).catch(report); }
+      const copyPaths = focusedPaths();
+      if (ctrl && event.key.toLowerCase() === 'c' && copyPaths.length) { event.preventDefault(); event.stopPropagation(); void action('copy-files', copyPaths, state.root).catch(report); }
       // Ctrl+Enter：选中行（或焦点行）加入当前对话草稿，不发送。
       if (ctrl && event.key === 'Enter') {
         const paths = focusedPaths();
         if (paths.length) { event.preventDefault(); event.stopPropagation(); void addToConversation(paths).catch(report); }
       }
-      if (event.key === 'F2' && selected.size === 1) { event.preventDefault(); void action('rename', [...selected], state.root).catch(report); }
+      const renamePaths = focusedPaths();
+      if (event.key === 'F2' && renamePaths.length === 1) {
+        event.preventDefault();
+        if (isExternal(state.root, renamePaths[0]) || entries.get(renamePaths[0])?.unavailable) {
+          o.setStatus('只能重命名当前目录中可用的文件', 'error');
+          return;
+        }
+        void action('rename', renamePaths, state.root).catch(report);
+      }
     });
     const resize = element('div', 'fm-resize-handle'); resize.setAttribute('role', 'separator'); resize.setAttribute('aria-label', '调整文件面板宽度'); el.panel.prepend(resize);
     resize.addEventListener('pointerdown', event => {
@@ -446,7 +621,7 @@ function createFileManagerFeatures(o) {
     goBack: () => rootMenu.back(),
     goUp: () => rootMenu.up(),
     navState: () => ({ back: rootMenu.canBack(), up: rootMenu.canUp() }),
-    init, close, rootChanging, refresh, decorateRow, sortEntries, matchesType, afterRender, renderResults, searchChanged, handleClick,
+    init, close, rootChanging, conversationChanged, loadView, beforeRender, summary, refresh, decorateRow, sortEntries, matchesType, afterRender, renderResults, searchChanged, handleClick,
     sortLabel: () => viewOptions.sortLabel(),
     toggleSortDirection: () => viewOptions.set({ descending: !view.descending }),
     mode: () => view.mode,

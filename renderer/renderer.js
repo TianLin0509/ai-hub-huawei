@@ -3386,7 +3386,7 @@ function showTerminal(sessionId, opts = { focus: true }) {
 
   mountTarget.append(termContainer);
   if (!embedded && fileManagerPanel) {
-    void fileManagerPanel.syncContext({ cwd: session.cwd, label: session.workspaceLabel, sessionStartedAt: Number(session.spawnedAt) || 0 });
+    void fileManagerPanel.syncContext(sessionFilesContext(session));
   }
   if (!embedded) emptyStateEl.style.display = 'none';
 
@@ -3883,6 +3883,7 @@ function recordSessionArtifacts(session, text, timestamp = Date.now()) {
   session.recentArtifacts = Array.from(byPath.values())
     .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0))
     .slice(-8);
+  fileManagerPanel?.updateConversation(session.id, session.recentArtifacts);
   return true;
 }
 function scheduleCodexHistoryRetry(sessionId, attempt = 0, opts = {}) {
@@ -9340,16 +9341,19 @@ const {
 window.openPreviewPanel = openPreviewPanel;
 window.openPreviewQuickOpen = openPreviewQuickOpen;
 
+function sessionFilesContext(session) {
+  return {
+    cwd: session.cwd || '', label: session.workspaceLabel || '',
+    sessionStartedAt: Number(session.spawnedAt) || 0,
+    sessionId: session.id, recentArtifacts: session.recentArtifacts,
+  };
+}
+
 function getActiveFileManagerContext() {
   const focusedId = getFocusedSessionId();
   if (focusedId) {
     const session = sessions.get(focusedId);
-    // sessionStartedAt 供文件面板「本会话改动」使用；取不到时为 0，面板不显示该区。
-    return session ? {
-      cwd: session.cwd || '',
-      label: session.workspaceLabel || '',
-      sessionStartedAt: Number(session.spawnedAt) || 0,
-    } : null;
+    return session ? sessionFilesContext(session) : null;
   }
   const meeting = activeMeetingId ? meetings[activeMeetingId] : null;
   if (!meeting) return null;
@@ -9401,6 +9405,7 @@ fileManagerPanel = createFileManagerPanel({
   window,
   ipcRenderer,
   getActiveContext: getActiveFileManagerContext,
+  copyText: text => clipboardController.copyText(text, { source: 'file-manager-path', silent: true }),
   addToConversation: addFilePathsToConversation,
   listConversationTargets: () => [...document.querySelectorAll('.floating-input-bar')]
     .map(node => sessions.get(node.dataset.sessionId)).filter(session => session && !session.readOnly)
@@ -10668,7 +10673,7 @@ const CRUMB_ARCHIVE_HINT_TITLE = '这个任务还在临时区 · 点击归档到
 
 function openSessionFilePanel(session) {
   if (!session || !fileManagerPanel) return;
-  void fileManagerPanel.toggle({ cwd: session.cwd, label: session.workspaceLabel, sessionStartedAt: Number(session.spawnedAt) || 0 });
+  void fileManagerPanel.toggle(sessionFilesContext(session));
 }
 
 function crumbWorkspaceLabel(session) {

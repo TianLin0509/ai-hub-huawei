@@ -85,8 +85,10 @@ async function captureSlices(el, { win, capture, maxDeviceHeight = MAX_DEVICE_HE
     const top = Math.max(vTop, Math.round(r.top + y)), bottom = Math.min(vBottom, Math.round(r.top + end));
     if (bottom - top < 1) { if (onlyPaddingLeft()) break; throw new Error('无法把消息滚动到可见区域'); }
     const rect = { x: left, y: top, width: right - left, height: bottom - top };
-    const png = await capture({ ...rect, first: !slices.length });
-    slices.push({ offset: top - r.top, rect, png });
+    const got = await capture({ ...rect, first: !slices.length });
+    // capture 可直接回 png，也可回 { png, box, zoom }（box 为主进程实际截取的窗口区域，zoom 为界面缩放）。
+    const shot = got && !ArrayBuffer.isView(got) && got.png !== undefined ? got : { png: got };
+    slices.push({ offset: top - r.top, rect, png: shot.png, box: shot.box, zoom: shot.zoom });
     const next = bottom - r.top;
     if (next <= y + 0.5) { if (onlyPaddingLeft()) break; throw new Error('截图没有进展'); }
     y = next;
@@ -102,17 +104,46 @@ async function captureSlices(el, { win, capture, maxDeviceHeight = MAX_DEVICE_HE
 async function stitch({ slices, width, height }, { doc, win }) {
   const bitmaps = [];
   for (const s of slices) bitmaps.push(await win.createImageBitmap(new win.Blob([s.png], { type: 'image/png' })));
-  const scale = bitmaps[0].width / slices[0].rect.width;
-  // 截到的高度短于请求（区域超出窗口）时宁可退回文字，也不交一张带黑条的图。
-  slices.forEach((s, i) => { if (bitmaps[i].height < s.rect.height * scale - 2) throw new Error('截图不完整'); });
-  // 每片紧接上一片的实际像素底边摆放（取整误差最多重叠 1 像素），不留透明缝。
+  // 界面缩放不是 100% 时，主进程会把带小数的截图框向外取整，宽高各自多出不到 1~2 个窗口单位。
+  // 所以按主进程实际截的 box 分别换算每窗口单位的像素数，再乘缩放得每 CSS 像素的像素数（Issue #2388）。
+  // 每窗口单位的像素数优先用显示倍率（devicePixelRatio ÷ 缩放）：系统缩放不是整数（如 225%）时位图宽本身也有取整，
+  // 窄图用「位图宽 ÷ box 宽」会把这点误差按高宽比放大；两者相差超过 2% 才改用位图宽推算（截图倍率与页面不一致时）。
+  // 没有 box（旧接口只回 png）时按 CSS 裁框算，与 100% 缩放下原来的行为一致。
+  const geo = slices.map((s, i) => {
+    const box = s.box && s.box.width > 0 && s.box.height > 0 ? s.box : null;
+    const zoom = box && s.zoom > 0 ? s.zoom : 1;
+    const byWidth = box ? bitmaps[i].width / box.width : bitmaps[i].width / s.rect.width;
+    const display = box && win.devicePixelRatio > 0 ? win.devicePixelRatio / zoom : 0;
+    const unit = display && Math.abs(byWidth - display) <= display * 0.02 ? display : byWidth;
+    // 取整让 box 左上角比请求多出的那一点（可能带进滚动区外的边框线），换成像素后从源图裁掉。
+    const sx = box ? Math.min(bitmaps[i].width - 1, Math.max(0, Math.round((s.rect.x * zoom - box.x) * unit))) : 0;
+    const sy = box ? Math.min(bitmaps[i].height - 1, Math.max(0, Math.round((s.rect.y * zoom - box.y) * unit))) : 0;
+    return { box, unit, scale: unit * zoom, sx, sy };
+  });
+  // 截到的高度短于请求（区域超出窗口被裁短）时宁可退回文字，也不交一张带黑条的图。
+  slices.forEach((s, i) => {
+    const g = geo[i];
+    const need = g.box ? g.box.height * g.unit : s.rect.height * g.scale;
+    if (bitmaps[i].height < need - 2) throw new Error('截图不完整');
+  });
+  const scale = geo[0].scale;
+  // 每片紧接上一片的实际像素底边摆放（取整误差最多重叠 1~2 像素），不留透明缝。
   let end = 0;
-  const places = slices.map((s, i) => { const y = Math.min(Math.round(s.offset * scale), end); end = y + bitmaps[i].height; return y; });
+  const places = slices.map((s, i) => {
+    const y = Math.min(Math.round(s.offset * scale), end);
+    end = y + bitmaps[i].height - geo[i].sy;
+    return y;
+  });
   const canvas = doc.createElement('canvas');
   canvas.width = Math.round(width * scale);
   canvas.height = Math.min(Math.round(height * scale), end);
   const ctx = canvas.getContext('2d');
-  slices.forEach((s, i) => ctx.drawImage(bitmaps[i], 0, places[i]));
+  slices.forEach((s, i) => {
+    const { sx, sy } = geo[i];
+    if (!sx && !sy) { ctx.drawImage(bitmaps[i], 0, places[i]); return; }
+    const w = bitmaps[i].width - sx, h = bitmaps[i].height - sy;
+    ctx.drawImage(bitmaps[i], sx, sy, w, h, 0, places[i], w, h);
+  });
   bitmaps.forEach(b => b.close?.());
   const blob = await new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(new Error('图片编码失败'))), 'image/png'));
   return new Uint8Array(await blob.arrayBuffer());
@@ -127,7 +158,7 @@ function electronIpc() {
       const res = await ipcRenderer.invoke('message-image:capture',
         { x: rect.x * z, y: rect.y * z, width: rect.width * z, height: rect.height * z, first: !!rect.first });
       if (!res || !res.ok) throw Object.assign(new Error(res?.error || '截图失败'), { superseded: res?.reason === 'superseded' });
-      return res.png;
+      return { png: res.png, box: res.box, zoom: z };
     },
     async write(png) {
       const res = await ipcRenderer.invoke('message-image:write', png);
@@ -196,4 +227,4 @@ function describeResult(result) {
   return { label: '已复制图片', notice: '' };
 }
 
-module.exports = { copyElementAsImage, describeResult, captureSlices, findScroller, visibleRect, PAD, prepare };
+module.exports = { copyElementAsImage, describeResult, captureSlices, stitch, findScroller, visibleRect, PAD, prepare };

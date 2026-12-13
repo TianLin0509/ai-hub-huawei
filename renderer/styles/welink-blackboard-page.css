@@ -182,3 +182,19 @@
 }
 .wbb-login-side > span.bad{color:var(--wbb-err);font-weight:600}
 .wbb-login .wbb-row{flex-wrap:wrap}
+
+/* AI HUB-H 表情 */
+.wbb-stickers{display:flex;flex:1;min-height:0;flex-direction:column;gap:12px}
+.wbb-stickers .wbst-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wbb-stickers .wbst-line select{background:var(--hw-surface);color:var(--hw-text-1);padding:6px 12px;border:1px solid var(--hw-line-strong);border-radius:var(--hw-r-md)}
+.wbb-stickers .wbst-gap,.wbb-stickers .wbst-text{flex:1;min-width:0}
+.wbb-stickers .wbst-text{color:var(--hw-text-2);line-height:1.6}
+.wbb-stickers .wbst-text strong{color:var(--hw-text-1)}
+.wbb-stickers .wbst-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
+.wbb-stickers .wbst-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:10px;flex:1;min-height:0}
+.wbb-stickers [data-wbst-item]{position:relative;display:grid;grid-template-rows:minmax(0,1fr) auto;justify-items:center;align-items:center;gap:6px;cursor:pointer;padding:12px 8px;min-height:0;border-radius:var(--hw-r-md);border:1px solid var(--hw-line-strong);background:var(--hw-surface);color:var(--hw-text-1);font:inherit}
+.wbb-stickers [data-wbst-item] img{width:100%;height:100%;object-fit:contain;max-height:190px;pointer-events:none}
+.wbb-stickers [data-wbst-item] i{position:absolute;top:7px;right:6px;width:22px;height:22px;line-height:22px;font-size:15px;background:var(--hw-bg);color:var(--hw-text-2);border-radius:50%;font-style:normal}
+.wbb-stickers [data-wbst-item]:hover,.wbb-stickers [aria-pressed=true]{border-color:var(--hw-brand)}
+.wbb-stickers [aria-pressed=true] i{color:var(--hw-text-on);background:var(--hw-brand)}
+@media(max-width:1100px){.wbb-stickers .wbst-grid{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}}
