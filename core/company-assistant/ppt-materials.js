@@ -181,6 +181,20 @@ function readDoctorLibrary(dir) {
   return items;
 }
 
+// 第二期素材（2026-12-13）备注 JSON 多带综合分 score（0–100）、档 grade、用途 role、来源 origin；没有、类型不对或写坏的字段都按缺失处理。
+function scoreFields(meta) {
+  const out = {};
+  const s = typeof meta.score === 'number' ? meta.score : typeof meta.score === 'string' && meta.score.trim() ? Number(meta.score) : NaN;
+  if (Number.isFinite(s) && s >= 0 && s <= 100) out.score = Math.round(s * 10) / 10;
+  if (typeof meta.grade === 'string' && /^[SABC]$/.test(meta.grade)) out.grade = meta.grade;
+  const role = typeof meta.role === 'string' ? clean(meta.role, 20) : '', origin = typeof meta.origin === 'string' ? clean(meta.origin, 20) : '';
+  if (role) out.role = role;
+  if (origin) out.origin = origin;
+  return out;
+}
+// 列表排序（2026-12-13）：按综合分稳定降序；没有分数的当 0，所以全都没有分数时顺序和原来逐条一致。
+const byScore = list => list.map((it, i) => [it, i]).sort((a, b) => ((b[0].score || 0) - (a[0].score || 0)) || (a[1] - b[1])).map(x => x[0]);
+
 // 素材包：按备注里的标记逐页取名称、分类与去重指纹；没标记的页不算素材。
 function readPack(file, { withFingerprint = false } = {}) {
   const { openZip, readEntry, parseXml } = require('./ppt-slide-preview');
@@ -225,7 +239,7 @@ function readPack(file, { withFingerprint = false } = {}) {
       try { fp = extract.computeSlideFingerprint(zip, slide); } catch { fp = ''; }
     }
     items.push({ id: `p:${fileKey}:${index + 1}`, name: clean(meta.name, 120) || '未命名素材', category: clean(meta.category, 80) || '未分类',
-      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1, ...(fp ? { fp } : {}) });
+      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1, ...(fp ? { fp } : {}), ...scoreFields(meta) });
   });
   return items;
 }
@@ -240,6 +254,14 @@ class PptMaterials {
     const current = path.join(this.teamPackDir(), TEAM_PACK_FILE);
     return fs.existsSync(current) ? current : require('./ppt-work-dir').previousWorkDirs(this.lib.a)
       .map(root => path.join(root, 'ppt-team-materials', TEAM_PACK_FILE)).find(file => fs.existsSync(file)) || current;
+  }
+  // 第二期素材包文件（由 PptMaterialsPack2 管下载与安装）；没装或模块不在返回空串。
+  team2PackFile() { try { return this.lib.materials2?.packFile?.() || ''; } catch { return ''; } }
+  teamPack2() {
+    try {
+      const s = this.lib.materials2?.status?.();
+      return s ? { installed: s.installed?.version || null, items: s.installed?.count || 0, latest: s.latest, broken: Boolean(s.broken) } : null;
+    } catch { return null; }
   }
   teamPack() {
     let installed = null;
@@ -375,6 +397,23 @@ class PptMaterials {
       } catch (error) { errors.push(`素材包读不出来（${path.basename(teamFile)}）：${error.message}`); }
     }
 
+    // 1b. 团队素材库·第二期（可选，2026-12-13）：只读、不可单条删除；和前面所有来源按名称去重（做页按名字取第一条命中）。
+    const team2File = this.team2PackFile();
+    if (team2File) {
+      try {
+        const seenName = new Set(doctor.map(i => i.name));
+        const kept = [];
+        for (const it of readPack(team2File)) {
+          if (deleted.has(it.id) || seenName.has(it.name)) continue;
+          seenName.add(it.name);
+          seenCatName.add(it.category + '\0' + it.name);
+          kept.push({ ...it, source: 'team2', removable: false, sourceLabel: '团队素材库·第二期' });
+        }
+        packs.push({ file: team2File, count: kept.length });
+        doctor.push(...kept);
+      } catch (error) { errors.push(`第二期素材库读不出来：${error.message}`); }
+    }
+
     // 2. 用户导入素材包：按「先导入优先」做内容指纹去重（保住最早导入素材的收藏/改名 ID），展示仍保持最新导入在前。
     const userPacks = this.openedPacks();
     const keptByIndex = new Array(userPacks.length).fill(null);
@@ -483,12 +522,19 @@ class PptMaterials {
     const onlyFav = category === '__favorites__';
     const hits = data.items.filter(i => (onlyFav ? favs.has(i.id) : (!category || i.category === category)) && words.every(w => (i.name + ' ' + i.category).toLowerCase().includes(w)));
     // 收藏置顶（保持各自相对顺序；无收藏时顺序 100% 不变）
-    const ordered = favs.size ? [...hits.filter(i => favs.has(i.id)), ...hits.filter(i => !favs.has(i.id))] : hits;
+    // 收藏组、其余组内各自按综合分稳定降序（没有分数时等于原顺序）。
+    const ordered = favs.size ? [...byScore(hits.filter(i => favs.has(i.id))), ...byScore(hits.filter(i => !favs.has(i.id)))] : byScore(hits);
     const start = Math.max(0, Number(offset) || 0), size = Math.max(1, Math.min(MAX_ITEMS, Number(limit) || 60));
     const favoriteCount = favs.size ? data.items.reduce((n, i) => n + (favs.has(i.id) ? 1 : 0), 0) : 0;
     return { ok: true, total: ordered.length, offset: start, favoriteCount,
       items: ordered.slice(start, start + size).map(({ pptx, preview, ...rest }) => ({ ...rest, pptx, ...(preview ? { preview } : {}), ...(favs.has(rest.id) ? { favorite: true } : {}) })),
-      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, favoriteCount, teamPack: this.teamPack() } };
+      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, favoriteCount, teamPack: this.teamPack(), teamPack2: this.teamPack2() } };
+  }
+  // 做页按名字取素材：先按精确名字找（顺序和 list 一致：收藏置顶、再按综合分），不受模糊筛选只取前若干条的限制。
+  findByName(name) {
+    const key = String(name || '');
+    if (!key) return null;
+    return this.list({ query: key, limit: MAX_ITEMS }).items.find(it => it.name === key) || null;
   }
   get(id) {
     const item = this.load().byId.get(String(id || '')) || this.load({ force: true }).byId.get(String(id || ''));
@@ -636,7 +682,7 @@ class PptMaterials {
       }
     }
     const sources = [...groupMap.values()];
-    return { ok: true, teamPack: team, doctor: { dir: docDir, available: fs.existsSync(docDir), count: doctorCount }, packs, sources };
+    return { ok: true, teamPack: team, teamPack2: this.teamPack2(), doctor: { dir: docDir, available: fs.existsSync(docDir), count: doctorCount }, packs, sources };
   }
   removePack(fileOrFiles) {
     const rawList = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];

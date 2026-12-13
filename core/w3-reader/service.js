@@ -62,6 +62,13 @@ function eligibleSession({ kind, opts = {} } = {}, kinds = require('../ai-kinds'
   return !!(kinds.isCodeAgentKind?.(base) || kinds.isCodexCliKind?.(base));
 }
 
+// #1870：登录中心的 Edge 没起来（多为安全管道 pipe-unsupported，本次运行不再走登录中心）且没进写阶段 → 退回原来的登录方式：
+// 不带登录中心页面调 runInEdge，按默认复制本机 Edge 登录态（main/company-edge-capture.js 旧路）。已取消、暂停、写阶段已进入的不重试。
+const legacyFallbackOk = r => !!r && !r.ok && r.launchFailed === true && r.writePhaseEntered !== true && !r.aborted && !r.paused;
+const centerPaused = c => { try { return c?.isPaused?.() === true; } catch { return false; } };
+const PAUSED_RESULT = () => ({ ok: false, code: 'need-login', needsLogin: true, paused: true, message: '已退出 w3 登录，自动登录已暂停：需要读 w3 时请用户先重新登录 w3，再读' });
+const LEGACY_NEED_LOGIN = 'w3 登录中心在这台电脑上用不了，已改用本机 Edge 的登录状态，但 Edge 里还没登录 w3：请用户在本机 Edge 里打开并登录一次 w3，登好后再读';
+
 // mountWhen 出错按「用不上」处理：少挂一个工具不影响会话本身。
 const mountableNow = fn => { try { return fn() === true; } catch { return false; } };
 
@@ -242,11 +249,23 @@ class W3Reader {
     const timeoutMs = Math.min(this.centerTimeoutMs, deadline - this.now() - 5000);
     if (timeoutMs < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次读取等得太久，已放弃：请稍后再试' };
     const signal = AbortSignal.timeout(Math.max(1000, deadline - this.now()));
-    const r = await center.withPage({ feature: FEATURE, signal }, page => this.runInEdge({
-      url, readyUrl: readyPattern(domain, { insecureTest: this.insecureTest }), script: EXTRACT_SCRIPT, page, signal: page.signal,
-      timeoutMs, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(5000, timeoutMs - 10000)), tag: 'hub-w3-reader', stopOnEvalFailure: false,
+    const runOpts = ms => ({
+      url, readyUrl: readyPattern(domain, { insecureTest: this.insecureTest }), script: EXTRACT_SCRIPT,
+      timeoutMs: ms, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(5000, ms - 10000)), tag: 'hub-w3-reader', stopOnEvalFailure: false,
       accept: v => !!v && typeof v.text === 'string',
-    }));
+    });
+    const r = await center.withPage({ feature: FEATURE, signal }, page => this.runInEdge({ ...runOpts(timeoutMs), page, signal: page.signal }));
+    if (legacyFallbackOk(r)) {
+      if (centerPaused(center)) return PAUSED_RESULT();
+      const left = Math.min(this.centerTimeoutMs, deadline - this.now() - 5000);
+      if (left < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次读取等得太久，已放弃：请稍后再试' };
+      this.log('center launch failed, falling back to legacy edge');
+      const l = await this.runInEdge({ ...runOpts(left), signal });
+      if (l?.ok && l.value) return pageResult('legacy', { title: l.value.title, finalUrl: l.value.href || url, text: l.value.text, links: l.value.links }, domain, opt, this.insecureTest);
+      if (l?.needsLogin) return { ok: false, code: 'need-login', needsLogin: true, message: LEGACY_NEED_LOGIN };
+      if (signal.aborted || l?.aborted) return { ok: false, code: 'timeout', message: '读取超时或被取消，请稍后重试' };
+      return { ok: false, code: 'failed', message: ('w3 登录中心在这台电脑上用不了，改用本机 Edge 也没读出来：' + String(l?.error || '页面没有读出来')).slice(0, 200) + '。请稍后重试' };
+    }
     if (r?.ok && r.value) return pageResult('center', { title: r.value.title, finalUrl: r.value.href || url, text: r.value.text, links: r.value.links }, domain, opt, this.insecureTest);
     if (r?.needsLogin) {
       return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
@@ -327,14 +346,15 @@ class W3Reader {
       const rem = Math.min(capMs, this.centerTimeoutMs, deadline - this.now() - 4000);
       if (rem < 4000) return Promise.resolve({ ok: false, aborted: true, error: '时间预算不足' });
       return this.runInEdge({
-        url, readyUrl: readyRe, script, page, signal: page.signal,
+        url, readyUrl: readyRe, script, ...(page ? { page, signal: page.signal } : { signal }),
         timeoutMs: rem, loginGraceMs: Math.min(CENTER_LOGIN_GRACE_MS, Math.max(4000, rem - 8000)),
         tag: 'hub-w3-search', stopOnEvalFailure: false,
         accept: v => !!v && typeof v === 'object' && (v.ok === true || !!v.error),
       });
     };
 
-    const r = await center.withPage({ feature: FEATURE, signal }, async page => {
+    // page 为 null：#1870 退回旧路，每一步各起一次本机 Edge（复制登录态）。
+    const steps = async page => {
       const { query, scope, limit } = checked;
       if (scope === 'wiki') {
         const w = await runStep(page, targets.wikiSearchPage, searchMod.buildWikiSearchScript({ query, limit, domain: site }), this.centerTimeoutMs);
@@ -392,12 +412,27 @@ class W3Reader {
       );
       const total = (Number(w3Res?.value?.total) || 0) + wikiTotal;
       return { ok: true, value: { items, total: Math.max(total, items.length), ...(partial ? { partial: true } : {}) } };
-    });
+    };
+
+    let via = 'center';
+    let r = await center.withPage({ feature: FEATURE, signal }, steps);
+    if (legacyFallbackOk(r)) {
+      if (centerPaused(center)) return PAUSED_RESULT();
+      if (deadline - this.now() - 5000 < MIN_CENTER_MS) return { ok: false, code: 'busy', message: '这次搜索等得太久，已放弃：请稍后再试' };
+      this.log('search center launch failed, falling back to legacy edge');
+      via = 'legacy';
+      try { r = await steps(null); } catch (error) { r = { ok: false, error: String(error?.message || error) }; }
+      if (!r?.ok) {
+        if (r?.needsLogin) return { ok: false, code: 'need-login', needsLogin: true, message: LEGACY_NEED_LOGIN };
+        if (signal.aborted || r?.aborted) return { ok: false, code: 'timeout', message: '搜索超时或被取消，请稍后重试' };
+        return { ok: false, code: 'failed', message: ('w3 登录中心在这台电脑上用不了，改用本机 Edge 也没搜出来：' + String(r?.error || '没有查到结果')).slice(0, 200) + '。请稍后重试' };
+      }
+    }
 
     if (r?.ok && r.value) {
       return {
         ok: true,
-        via: 'center',
+        via,
         scope: checked.scope,
         query: checked.query,
         total: r.value.total ?? r.value.items.length,
@@ -417,7 +452,7 @@ class W3Reader {
 // 成功结果：正文按 offset / max_chars 分页，附同公司正文链接摘要；最终落脚页出了公司或是登录、鉴权页的不回正文。
 function pageResult(via, { title, finalUrl, text, links }, domain, opt, insecureTest = false) {
   if (!policy.onCompanyHost(finalUrl, domain, { insecureTest })) return leftCompany();
-  if (policy.onAuthPage(finalUrl)) return { ok: false, code: 'need-login', needsLogin: true, message: NEED_LOGIN };
+  if (policy.onAuthPage(finalUrl)) return { ok: false, code: 'need-login', needsLogin: true, message: via === 'legacy' ? LEGACY_NEED_LOGIN : NEED_LOGIN };
   return { ok: true, via, title: title || '', url: policy.withoutHash(finalUrl), ...policy.tidyText(text, opt.maxChars, opt.offset), links: policy.companyLinks(links, domain) };
 }
 

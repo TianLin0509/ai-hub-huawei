@@ -414,6 +414,9 @@ function createResumeSessionHandler(deps) {
       ...(meta.memberReadOnly === true ? { memberReadOnly: true } : {}),
       ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
       // 成员运行方式开关（runtime.memberRunMode）关成 pty 时，已保存的卡片成员恢复时也走终端：开关一关，新建与恢复都走终端。
+      // 卡片改回终端的原因（C30）：恢复成终端时带上，新会话记录照旧有原因，下次休眠恢复仍留在终端（审查 r1 P1-2a）。
+      ...(meta.codeagentRunMode !== 'serve' && meta.codeagentServeFallbackReason && /^codeagent(?:-resume)?$/.test(meta.kind)
+        ? { codeagentServeFallbackReason: String(meta.codeagentServeFallbackReason).slice(0, 300) } : {}),
       ...(meta.codeagentRunMode === 'serve' && meta.ccSessionId && /^codeagent(?:-resume)?$/.test(meta.kind) && !bridgeResumeTerminal
         && !(meta.codeagentMemberCard === true && require('../../core/codeagent-run-mode').normalizeMemberRunMode(require('../../core/hub-config').getConfig()?.memberRunMode) === 'pty') ? { codeagentRunMode: 'serve',
         // 功能选了 CodeAgent-Lite 的后台会话：恢复时仍走共享 serve。

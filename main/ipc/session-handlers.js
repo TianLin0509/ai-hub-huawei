@@ -626,7 +626,7 @@ function registerSessionIpc(ipcMain, deps) {
     // 改回用的是「真改之前那一刻」现读的值，只有真改过（mutated）才改回；队列里的回落在轮到时才读、才改。
     const restoreOf = info => ({ codeagentRunMode: info?.codeagentRunMode || 'serve', codeagentLiteFeature: info?.codeagentLiteFeature === true, codeagentMemberCard: info?.codeagentMemberCard === true, meetingLane: info?.meetingLane || null });
     let restore = null, mutated = false;
-    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, meetingLane: null, codeagentServeFallbackReason: String(reason || '').slice(0, 300) };
+    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, meetingLane: null, codeagentServeFallbackReason: require('../../core/card-fallback-log').sanitizeFallbackReason(reason) }; // 会落进会话文件：先脱敏（C30 审查 r1 P1-1）
     // 留在 serve 待发队列里、等你确认的消息不自动重发，回执里如实报数。
     const pending = Array.isArray(event.pendingPrompts) ? event.pendingPrompts.length : 0;
     const head = sessionManager.sessions?.get?.(sessionId)?.info || sessionManager.getSession?.(sessionId);

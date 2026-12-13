@@ -89,6 +89,20 @@ function scanPptTemplates(workDirs, fsImpl = fs) {
   return out;
 }
 
+// 团队素材库·第二期（12-13）：<PPT 工作目录>/ppt-team-materials2/ 下素材包文件和 installed.json 都在（全部校验通过、换上之前才写）。
+// 组件在内源项目 8214：本轮补记只对得上本项目的版本索引，对不上时按「not-on-openx」跳过（和 PPT Doctor 同样处理）；新装的由下载时实时记账。
+function scanPptMaterials2(workDirs, fsImpl = fs) {
+  const out = [];
+  for (const root of workDirs || []) {
+    const dir = path.join(root, 'ppt-team-materials2');
+    if (!fsImpl.existsSync(path.join(dir, 'team-materials.pptx'))) continue;
+    const doc = readJson(path.join(dir, 'installed.json'), fsImpl);
+    if (!doc || !/^\d+\.\d+\.\d+$/.test(String(doc.version || ''))) continue;
+    out.push({ release: `ppt-doctor-materials2-${doc.version}`, at: stampOf(doc.installedAt) || mtime(path.join(dir, 'installed.json'), fsImpl) });
+  }
+  return out;
+}
+
 // PPT 识别组件：<Doctor 数据目录>/ocr/component.json，Hub 装的才带完整包哈希 archive_hash。
 function scanOcr(doctorDir, fsImpl = fs) {
   if (!doctorDir) return [];
@@ -120,7 +134,7 @@ function scanPptDoctor(dataDir, fsImpl = fs) {
 // 本机所有真实装过的组件：[{ release, at }]，按版本名去重（同名取最早落盘时间）。
 function scanInstalled({ dataDir, cliRoots = [], assistantDir = '', roomBaseline = null, pptWorkDirs = [], teamPackFile = '', doctorDir = '', fsImpl = fs } = {}) {
   const all = [...scanCli(cliRoots, fsImpl), ...scanRoomRuntime(assistantDir, roomBaseline, fsImpl), ...scanMeetingAsr(assistantDir, fsImpl),
-    ...scanPptMaterials(pptWorkDirs, teamPackFile, fsImpl), ...scanPptTemplates(pptWorkDirs, fsImpl), ...scanOcr(doctorDir, fsImpl), ...scanPptDoctor(dataDir, fsImpl)];
+    ...scanPptMaterials(pptWorkDirs, teamPackFile, fsImpl), ...scanPptTemplates(pptWorkDirs, fsImpl), ...scanPptMaterials2(pptWorkDirs, fsImpl), ...scanOcr(doctorDir, fsImpl), ...scanPptDoctor(dataDir, fsImpl)];
   const map = new Map();
   for (const x of all) {
     const k = x.release.toLowerCase();
@@ -270,4 +284,4 @@ function defaultScan({ dataDir, env = process.env, assistant = null } = {}) {
   };
 }
 
-module.exports = { backfillComponents, scanInstalled, matchRelease, pickPackage, defaultScan, disabled, STATE_FILE, QUEUE_ROOM };
+module.exports = { backfillComponents, scanInstalled, scanPptMaterials2, matchRelease, pickPackage, defaultScan, disabled, STATE_FILE, QUEUE_ROOM };

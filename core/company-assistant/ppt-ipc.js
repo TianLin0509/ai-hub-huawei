@@ -158,6 +158,9 @@ function createPptHandlers(service) {
     // 做页 Tab（2026-11-11）：选骨架 → 助理写页面说明 → 引擎生成；样例不经模型。打开、插入只在用户点击时执行。
     'ppt-make-skeletons': () => ({ ok: true, skeletons: service.ppt.make.listSkeletons() }),
     // 模板库（12-12）：状态 / 一键下载 / 取消 / 帮我挑模板（只发精简目录给公司模型）。
+    'ppt-materials2-status': () => service.ppt.materials2.status(),
+    'ppt-materials2-install': () => service.ppt.materials2.install(),
+    'ppt-materials2-cancel': () => service.ppt.materials2.cancel(),
     'ppt-templates-status': () => service.ppt.templates.status(),
     'ppt-templates-install': () => service.ppt.templates.install(),
     'ppt-templates-cancel': () => service.ppt.templates.cancel(),

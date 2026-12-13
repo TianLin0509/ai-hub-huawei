@@ -13417,6 +13417,7 @@ function persistWorkscene(flush = false, forceFull = false) {
         ...(s.codeagentRemote ? { codeagentRemote: s.codeagentRemote } : {}),
         // 功能选了 CodeAgent-Lite 的后台会话：Lite 标记与功能选型随会话落盘，重启后仍走共享 serve、不被当成选型已变。
         ...(s.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+        ...(s.codeagentServeFallbackReason && s.codeagentRunMode !== 'serve' ? { codeagentServeFallbackReason: s.codeagentServeFallbackReason } : {}),
         ...(s.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
         ...(s.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(s.memberMcpRoots) && s.memberMcpRoots.length ? { memberMcpRoots: s.memberMcpRoots.slice(0, 8).map(String) } : {}),
         ...(s.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: s.channel || null, channelFence: s.channelFence || null, ...(s.channelManual === true ? { channelManual: true } : {}) } : {}),
@@ -14007,6 +14008,7 @@ function dormantSessionFromMeta(meta) {
     ...(meta.codeagentRunMode ? { codeagentRunMode: meta.codeagentRunMode } : {}),
     ...(meta.codeagentRemote ? { codeagentRemote: meta.codeagentRemote } : {}),
     ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+    ...(meta.codeagentServeFallbackReason && meta.codeagentRunMode !== 'serve' ? { codeagentServeFallbackReason: meta.codeagentServeFallbackReason } : {}),
     ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
     ...(meta.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(meta.memberMcpRoots) && meta.memberMcpRoots.length ? { memberMcpRoots: meta.memberMcpRoots.slice(0, 8).map(String) } : {}),
     ...(meta.channelPrimary === 'structured' ? { channelPrimary: 'structured', channel: meta.channel || null, channelFence: meta.channelFence || null, ...(meta.channelManual === true ? { channelManual: true } : {}) } : {}),

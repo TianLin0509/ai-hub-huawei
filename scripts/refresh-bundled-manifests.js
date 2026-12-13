@@ -12,6 +12,8 @@
 //   core/boot-splash-catalog-snapshot.json                   开场动画目录
 //   core/company-assistant/ppt-ocr-manifest-snapshot.json    PPT 识别组件清单（含逐文件 sha256，解压后要逐个核对）
 //   core/company-assistant/ppt-templates-manifest-snapshot.json PPT 模板库清单（12-12，同上，镜像 hub-update/ppt-templates/）
+//   core/company-assistant/ppt-materials2-manifest-snapshot.json 团队素材库·第二期清单（12-13，不在镜像上：读内源 8214 的 Pages 索引，
+//     取版本名 ppt-doctor-materials2-<版本> 里最高版本的 component.json；发版机连不上内源就保留旧快照）
 // 读不到或校验不过就保留旧快照、不报错（快照旧一点只是装到稍旧的版本）。
 // 2026-11-27：客户端代码不再写任何外网目录地址。发版机从本机配置读镜像根地址（不进仓库、不进安装包）：
 //   环境变量 AI_HUB_RELEASE_MIRRORS（JSON 数组，或指向 JSON 文件的路径），否则 ~/.ai-hub-release/manifest-mirrors.json，
@@ -30,6 +32,7 @@ const PET_FILE = 'core/hub-pet/catalog-snapshot.json';
 const BOOT_SPLASH_FILE = 'core/boot-splash-catalog-snapshot.json';
 const OCR_FILE = 'core/company-assistant/ppt-ocr-manifest-snapshot.json';
 const TEMPLATES_FILE = 'core/company-assistant/ppt-templates-manifest-snapshot.json';
+const MATERIALS2_FILE = 'core/company-assistant/ppt-materials2-manifest-snapshot.json';
 
 function releaseMirrors(env = process.env) {
   let raw = null;
@@ -158,6 +161,30 @@ async function templatesManifest(root) {
   throw new Error(`PPT 模板库清单读不到（${errors.join('；')}）`);
 }
 
+// 团队素材库·第二期（12-13）：组件只发内源 8214（和 PPT Doctor 共用），镜像上没有。读 8214 的 Pages 索引（匿名、只读），
+// 在版本名 ppt-doctor-materials2-X.Y.Z 里取最高版本的 component.json 附件；清单里的版本号必须和版本名一致。只升不降。
+async function materials2Manifest(root, { fetchImpl = fetch, env = process.env } = {}) {
+  const m2 = require(path.join(root, 'core/company-assistant/ppt-materials-pack2'));
+  const openx = require(path.join(root, 'core/app-update/openx-source'));
+  const { compareVersions } = require(path.join(root, 'core/app-update/manifest'));
+  if (!openx.pagesUrlFor(m2.PROJECT_ID, env)) return null;
+  const pages = await openx.loadPages({ fetchImpl, projectId: m2.PROJECT_ID, env, timeoutMs: 15000 });
+  const re = /^ppt-doctor-materials2-(\d+\.\d+\.\d+)$/i;
+  const hits = pages.records.map(r => ({ r, v: (re.exec(String(r.version || '').trim()) || [])[1] })).filter(x => x.v)
+    .sort((a, b) => compareVersions(b.v, a.v));
+  for (const { r, v } of hits) {
+    const pkg = (pages.details.get(String(r.id)) || []).find(p => String(p.originalFileName).toLowerCase() === 'component.json' && openx.safeUrl(p.url));
+    if (!pkg) continue;
+    const res = await fetchImpl(openx.safeUrl(pkg.url), { signal: AbortSignal.timeout(15000), redirect: 'error', cache: 'no-store' });
+    if (!res.ok) throw new Error(`第二期素材清单 HTTP ${res.status}`);
+    const text = lf((await res.text()).replace(/^\uFEFF/, ''));
+    const m = m2.validManifest(JSON.parse(text));
+    if (m.version !== v) throw new Error(`第二期素材清单版本 ${m.version} 和内源版本名 ${r.version} 对不上`);
+    return { file: MATERIALS2_FILE, content: text, label: `第二期素材库清单 ${m.version}`, rank: versionRank };
+  }
+  throw new Error('内源 8214 上还没有带 component.json 的第二期素材版本');
+}
+
 // 2026-12-01：PPT Doctor 及其组件（素材包、识别组件）自 11-25 起只发内源，镜像上的清单不再跟版本（停在 PPT Doctor 2.1.19 /
 // 完整基线 2.0.7、素材包 1.1.0），而仓库里的快照已按内源上真实存在的版本手动推进。发版时照镜像刷新会把快照改回旧版、
 // 一键安装又装出旧基线，所以这几份快照只升不降：镜像读到的比现有快照旧就保留现有快照、记一条警告。
@@ -180,7 +207,7 @@ function olderThan(root, rank, next, old) {
 // 返回内容有变化的快照 [{ file, content, label }]；读不到的写进 warnings，不抛错。
 async function fetchBundledManifests(root = ROOT) {
   const changed = [], warnings = [];
-  for (const get of [cliCatalog, doctorManifest, materialsManifest, appearanceCatalog, petCatalog, bootSplashCatalog, ocrManifest, templatesManifest]) {
+  for (const get of [cliCatalog, doctorManifest, materialsManifest, appearanceCatalog, petCatalog, bootSplashCatalog, ocrManifest, templatesManifest, materials2Manifest]) {
     try {
       const item = await get(root);
       if (!item) continue;
@@ -201,7 +228,7 @@ function writeBundled(root, changed) {
   for (const item of changed) fs.writeFileSync(path.join(root, item.file), item.content, 'utf8');
 }
 
-module.exports = { fetchBundledManifests, writeBundled, releaseMirrors, CLI_FILE, DOCTOR_FILE, MATERIALS_FILE, APPEARANCE_FILE, PET_FILE, BOOT_SPLASH_FILE, OCR_FILE, TEMPLATES_FILE };
+module.exports = { fetchBundledManifests, writeBundled, releaseMirrors, materials2Manifest, MATERIALS2_FILE, CLI_FILE, DOCTOR_FILE, MATERIALS_FILE, APPEARANCE_FILE, PET_FILE, BOOT_SPLASH_FILE, OCR_FILE, TEMPLATES_FILE };
 
 if (require.main === module) {
   (async () => {

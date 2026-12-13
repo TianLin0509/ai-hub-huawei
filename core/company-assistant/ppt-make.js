@@ -608,7 +608,9 @@ class PptMake {
     // 1) 优先从 PptMaterials 全来源查找（团队包 + Doctor 库 + 用户自定义素材包）
     if (typeof this.ppt.materials?.list === 'function') {
       try {
-        const listed = this.ppt.materials.list({ query: String(name), limit: 50 });
+        // 按精确名字找（2026-12-13）：素材按综合分排序后，同词的高分素材可能把它挤出模糊筛选的前 50 条。
+        const exact = typeof this.ppt.materials.findByName === 'function' ? this.ppt.materials.findByName(String(name)) : null;
+        const listed = exact ? { items: [exact] } : this.ppt.materials.list({ query: String(name), limit: 50 });
         const hit = (listed?.items || []).find(it => it.name === name && it.pptx && fs.existsSync(it.pptx));
         if (hit) {
           const st = fs.statSync(hit.pptx, { throwIfNoEntry: false });

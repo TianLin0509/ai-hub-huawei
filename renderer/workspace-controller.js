@@ -574,6 +574,9 @@
   let projectLoadId = 0;
   let submitting = false;
   let checkingCodeagent = false;
+  // 新建前的两步检查（内存预估、远程连接）进行中：paint() 也要读，声明放在它前面。
+  let memoryPreflighting = false;
+  let remoteSubmitChecking = false;
   let selectedModel = '';
   let selectedCodeagentRoute = {};
   const modelChoice = require('../core/codeagent-model-choice');
@@ -2303,13 +2306,15 @@
     }
     paintRootFooter();
     const submit = document.getElementById('new-session-submit');
-    if (submit) submit.disabled = submitting || accountSaving || codeagentRunModeSaving || (selectedKind === 'codex' && !!accountReadError)
+    // 点「创建」后到真正开建之前（重查 CodeAgent、检查内存、检查远程）按钮上显示着这一步的进度：这期间重画不改按钮，免得进度被冲掉、看着像没点上。
+    const preparing = checkingCodeagent || memoryPreflighting || remoteSubmitChecking;
+    if (submit && !preparing) submit.disabled = submitting || accountSaving || codeagentRunModeSaving || (selectedKind === 'codex' && !!accountReadError)
       || (codeagentSelectionUnavailable() && !codeagentRemoteSelected())
       || (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind) && !routeStatus.available)
       || (workspaceMode === 'existing' && !existingWorkspace && !codeagentRemoteSelected());
-    if (submit && !submitting && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) {
+    if (submit && !submitting && !preparing && selectedKind === 'codeagent' && codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) {
       submit.textContent = '查看安装说明'; submit.disabled = false; submit.dataset.idle = '';
-    } else if (submit && !submitting) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
+    } else if (submit && !submitting && !preparing) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
     // 免费模型推荐外壳（renderer/launch-free-shell-hint.js FREE_LINE_PREFERRED；2026-12-11 起先推荐 Claude Code）：DSH、Claude Code 都没装时就地一键安装。
     try { (freeShellHint ||= require('./launch-free-shell-hint').createLaunchFreeShellHint({ document, ipcRenderer, esc: escapeHtml })).render(selectedKind)?.catch?.(() => {}); } catch { /* 提示挂不上不影响建会话 */ }
     // F1 布局（renderer/launch-f1.js）在每次重画后同步左栏、快速条和弹层里的显示。
@@ -3054,16 +3059,21 @@
     try { if (submit && typeof MutationObserver === 'function') { observer = new MutationObserver(tick); observer.observe(submit, { childList: true, characterData: true, subtree: true }); } } catch { observer = null; }
     return { stop() { clearInterval(timer); observer?.disconnect(); if (el) { el.hidden = true; el.innerHTML = ''; } } };
   }
-  let memoryPreflighting = false;
-  let remoteSubmitChecking = false;
   async function submitNewSession() {
     if (submitting || checkingCodeagent || accountSaving || (selectedKind === 'codex' && accountReadError)) return null;
+    // 点「创建」到真正开建之间要等几步（重查 CodeAgent、检查远程、检查内存）：这期间用户关掉或重开了启动中心，就不再拿这次点击去建会话。
+    const revision = modalRevision;
+    const abandoned = () => revision !== modalRevision || !menuEl || menuEl.style.display === 'none';
     if (selectedKind === 'codeagent') {
       checkingCodeagent = true;
-      try { await codeagentSetup.refresh(); }
-      catch (error) { setError('安装检测失败：' + error.message); return null; }
-      finally { checkingCodeagent = false; }
-      if (selectedKind !== 'codeagent') return null;
+      // 点下去立刻显示「检查 CodeAgent…」，慢了带已用秒数，有等待上限（renderer/codeagent-recheck.js；2026-12-13 体检：刚就绪就点创建，按钮 30 秒不动）。
+      let recheck = null;
+      try { recheck = await require('./codeagent-recheck').recheckCodeagentBeforeCreate({ setup: codeagentSetup, button: document.getElementById('new-session-submit') }); }
+      catch (error) { if (!abandoned()) setError('安装检测失败：' + error.message); return null; }
+      // 重查期间重画不改按钮（见 paint 的 preparing）：结束后按当前类型、线路和安装状态重画一次，免得留着点击前的旧样子。
+      finally { checkingCodeagent = false; paint(); }
+      if (abandoned() || selectedKind !== 'codeagent') return null;
+      if (!recheck.ok) { setError(recheck.message); return null; }
       // 远程会话用的是服务器上的 CodeAgent：本机没装也能建（「后台」终端才需要本机 CodeAgent）。
       if (codeagentSetup.current?.installed === false && !codeagentRemoteSelected()) { codeagentSetup.showGuide(); return null; }
     }
@@ -3083,7 +3093,8 @@
       if (submitEl) { submitEl.textContent = '检查远程连接…'; submitEl.disabled = true; submitEl.dataset.idle = ''; }
       let remoteOk = null;
       try { remoteOk = await remotePanel.ensureChecked(); }
-      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = false; submitEl.dataset.idle = beforeIdle; } }
+      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = false; submitEl.dataset.idle = beforeIdle; } paint(); }
+      if (abandoned()) return null;
       if (!remoteOk) { setError('远程连接没通过检查，按上方提示处理后再创建。'); return null; }
     }
     // 新建前内存预估（2026-12-03 按电脑配置分档）：轻载 / 标准档在可用内存不够时就地建议先休眠几个闲置会话；高配档主进程恒答「不提示」。
@@ -3103,8 +3114,9 @@
       } finally {
         memoryPreflighting = false;
         if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = beforeDisabled; submitEl.dataset.idle = beforeIdle; }
+        paint();
       }
-      if (!choice || choice.proceed === false) return null;
+      if (abandoned() || !choice || choice.proceed === false) return null;
     }
     let workspace = existingWorkspace;
     if (workspaceMode === 'existing' && !workspace && !codeagentRemoteSelected()) {

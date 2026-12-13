@@ -187,6 +187,8 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     codeagentConfigDir: typeof data.codeagentConfigDir === 'string' ? data.codeagentConfigDir : null,
     // memberReadOnly（旧讨论群只读标记）E7 起不再读回（群聊成员一律可写，复审 P1-2）。
     ...(data.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(data.memberMcpRoots) && data.memberMcpRoots.length ? { memberMcpRoots: data.memberMcpRoots.slice(0, 8).map(String) } : {}),
+    // 卡片改回终端的原因（C30）：终端会话才记；恢复时 assistant-card resumeAsTerminal 据此留在终端（审查 r1 P1-2a）。
+    ...(data.codeagentRunMode !== 'serve' && typeof data.codeagentServeFallbackReason === 'string' && data.codeagentServeFallbackReason ? { codeagentServeFallbackReason: require('./card-fallback-log').sanitizeFallbackReason(data.codeagentServeFallbackReason) } : {}),
     ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(data.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
       // 会议伴侣卡片会话（理解 job / 问答 questionJob）：附图层据此放开主模型名单、拒收去图重发；只随卡片方式落盘，改回终端即不再带。
       ...(typeof data.meetingLane === 'string' && /^[A-Za-z]{1,16}$/.test(data.meetingLane) ? { meetingLane: data.meetingLane } : {}) } : {}),

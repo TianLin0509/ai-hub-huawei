@@ -181,6 +181,7 @@ function buildSessionResumeMeta(session, overrides = {}) {
     bottomed: !!session.bottomed && !session.pinned,
     ccSessionId: session.ccSessionId || null,
     ...(session.codeagentRunMode ? { codeagentRunMode: session.codeagentRunMode } : {}),
+    ...(session.codeagentRunMode !== 'serve' && session.codeagentServeFallbackReason ? { codeagentServeFallbackReason: String(session.codeagentServeFallbackReason).slice(0, 300) } : {}),
     ...(session.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
     ...(session.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
     // 会议伴侣卡片会话（附图层按它放开）：重启、恢复后仍是会议卡片；改回终端的不带。

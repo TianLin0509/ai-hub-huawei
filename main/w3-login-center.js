@@ -114,7 +114,8 @@ function createW3LoginCenter({
   const blockXgate = !!testHooks && env.AI_HUB_W3_TEST_BLOCK_XGATE === '1';
   const loginHeadless = !!testHooks && env.AI_HUB_W3_TEST_LOGIN_HEADLESS === '1';
   const edgeLifecycle = () => lifecycle || require('../core/child-lifecycle').getChildLifecycle();
-  let pipeBroken = false, pipeFailures = 0, retryPipeAt = 0;
+  // 隔离测试实例可用 AI_HUB_W3_TEST_PIPE=broken 模拟「管道连续启动失败」（#1870 真机验收用：读页、搜索应退回原来的登录方式）。
+  let pipeBroken = !!testHooks && env.AI_HUB_W3_TEST_PIPE === 'broken', pipeFailures = 0, retryPipeAt = 0;
   const startBrowser = async opts => {
     if (pipeBroken || now() < retryPipeAt) throw Object.assign(new Error('管道调试通道不可用'), { code: pipeBroken ? 'W3_PIPE_UNSUPPORTED' : 'W3_PIPE_RETRY' });
     try {
@@ -139,6 +140,8 @@ function createW3LoginCenter({
   };
 
   let status = { ...W.initialStatus(P.readJson(files.state, {})), bgChecking: false };
+  // 隔离开关模拟的管道已坏：状态与真机两次启动失败后一致（胶囊显示「已改用原来的登录方式」而不是消失）；state/reason 不落盘。
+  if (pipeBroken && !status.paused) status = { ...status, state: 'error', reason: 'pipe-unsupported' };
   let settings = { silentCheck: true, enabled: true, ...(P.readJson(path.join(files.root, 'settings.json'), {}) || {}) };
   let queue = Promise.resolve();
   let live = null;            // 当前开着的 Edge：{ browser, conn, lock, visible, sessions, idleTimer, defaultContext }
@@ -247,8 +250,8 @@ function createW3LoginCenter({
       require('../core/log-rotate').appendRotating(path.join(dataDir, 'logs', LOG_FILE), `${new Date(now()).toISOString()} ${redact(line)}\n`, { maxBytes: 256 * 1024 });
     } catch { /* 日志失败不影响功能 */ }
   }
-  if (testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_XGATE)) log('TEST HOOKS ACTIVE');
-  else if (env.AI_HUB_W3_TEST_BLOCK_XGATE || env.AI_HUB_W3_TEST_LOGIN_HEADLESS || env.AI_HUB_W3_TEST_XGATE) log('test hooks refused (not an isolated test instance)');
+  if (testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_XGATE || env.AI_HUB_W3_TEST_PIPE)) log('TEST HOOKS ACTIVE');
+  else if (env.AI_HUB_W3_TEST_BLOCK_XGATE || env.AI_HUB_W3_TEST_LOGIN_HEADLESS || env.AI_HUB_W3_TEST_XGATE || env.AI_HUB_W3_TEST_PIPE) log('test hooks refused (not an isolated test instance)');
 
   // 登录方式统计（只存本机，core/w3-login/method-stats.js）：xGate 自动登上 / 用户手动输入，其余不记。
   let lastMethod = ''; // 最近一次登上的方式（xgate / manual / ''），胶囊成功卡片据此决定要不要推免密（审查 m6 P0-2）
@@ -270,7 +273,7 @@ function createW3LoginCenter({
     let pending = null;
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
-    return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless)),
+    return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), pipeUnsupported: pipeBroken, silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_PIPE === 'broken')),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
   function setStatus(next, { restored = false } = {}) {

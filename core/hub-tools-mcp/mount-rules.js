@@ -8,10 +8,19 @@ function forcedOn(envKey, env = process.env) { return env[envKey] === '1' && !!e
 
 function centerStatus(center) { try { return center?.status?.() || null; } catch { return null; } }
 
-// w3：登录中心已登录（含登上过、冷启动还没确认）或装了员工助手（自带单点登录）。
+// 登录中心因 Edge 安全管道不可用而停用（#1870）：此时读页、搜索会退回原来的登录方式（复制本机 Edge 登录态），工具照样要挂。
+// 用户主动退出（暂停）的不算。
+function centerPipeDown(status) {
+  if (!status || status.paused === true) return false;
+  return status.pipeUnsupported === true || (status.enabled === false && status.reason === 'pipe-unsupported');
+}
+
+// w3：登录中心已登录（含登上过、冷启动还没确认）、装了员工助手（自带单点登录），或登录中心管道不可用（走旧路）。
 function w3Mount({ center = null, weclaw = null, env = process.env } = {}) {
   if (forcedOn('CLAUDE_HUB_W3_READER', env)) return true;
-  if (require('../w3-login/signed-in').w3SignedIn(centerStatus(center))) return true;
+  const status = centerStatus(center);
+  if (require('../w3-login/signed-in').w3SignedIn(status)) return true;
+  if (centerPipeDown(status)) return true;
   return safe(() => !!weclaw?.installed?.());
 }
 

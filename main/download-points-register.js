@@ -63,6 +63,8 @@ function registerStaticDownloadPoints({ fetchImpl } = {}) {
     const { manifest } = await teamPackManifest({});
     return { items: [{ file: `pptutor-materials-${manifest.version}.zip`, release: `ppt-materials-${manifest.version}`, version: manifest.version }] };
   });
+  // 团队素材库·第二期（12-13，ppt-materials-pack2.js）不在这里登记：它在内源项目 8214，下载源状态检查只查本项目（7938），
+  // 带别的项目号去查时老接口会把版本列表写进不分项目的全局缓存、影响主程序查更新，所以第二期只在下载时按 8214 的 Pages 索引核对。
   // PPT 模板库（12-12）：ppt-templates.js perform()，release ppt-templates-<版本>，文件 hubh-ppt-templates-<版本>.zip。
   points.register('ppt-templates', async () => {
     const t = require('../core/company-assistant/ppt-templates');

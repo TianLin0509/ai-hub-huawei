@@ -12,6 +12,8 @@ const RESUME_META_FIELDS = [
   'codexSid',
   'acpSid',
   'codeagentRunMode',
+  // 卡片改回终端的原因（C30）：渲染层漏带时继承上一次；回到卡片时由主进程权威覆盖与 session-store 清掉。
+  'codeagentServeFallbackReason',
   'codeagentLiteFeature',
   'codeagentMemberCard',
   'meetingLane',
@@ -437,6 +439,11 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     }
     // 运行方式、Lite 标记与功能选型以主进程为准（渲染层漏带时 Hub 重启后会被当成 PTY 会话或选型已变）。
     if (authoritative?.codeagentRunMode === 'serve') session.codeagentRunMode = 'serve';
+    // 主进程已改回终端：渲染层带来的旧 serve（收到 session-created 之前的快照、或从上一次落盘继承）不落盘（复审 r2 P1-3）。
+    else if (authoritative?.codeagentRunMode === 'pty') { session.codeagentRunMode = 'pty'; delete session.codeagentLiteFeature; }
+    // 卡片改回终端的原因（C30）：以主进程为准；主进程那边已是卡片或没有原因时不落盘渲染层残留（审查 r1 P1-2a）。
+    if (authoritative?.codeagentServeFallbackReason && authoritative.codeagentRunMode !== 'serve') session.codeagentServeFallbackReason = String(authoritative.codeagentServeFallbackReason).slice(0, 300);
+    else if (authoritative) delete session.codeagentServeFallbackReason;
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
     // 会议伴侣卡片标记只在主进程定：渲染层漏带时以主进程为准；主进程已没有（改回终端）时不落渲染层残留的。
     if (authoritative?.meetingLane) session.meetingLane = authoritative.meetingLane;

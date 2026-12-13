@@ -2698,7 +2698,13 @@ class SessionManager extends EventEmitter {
     let codeagentConfig = launchAccount.codeagentConfig;
     const codeagentPool = launchAccount.codeagentPool;
     const serveLaunchOpts = launchAccount.serveLaunchOpts;
-    const codeagentServeFallbackReason = launchAccount.serveFallbackReason;
+    // 卡片改回终端原地改建时，回落原因随改建带过来（replaceServeWithPty）：不然新会话记录里没有原因，恢复时也认不出该留在终端（C30）。
+    // 这次仍走卡片（比如成员配置改回 serve 后原地重启）时不带调用方的旧原因（审查 r1 P1-2b）。
+    // 冷却短路的原因来自冷却账本里的原始报错，同样先脱敏（复审 r2 P1-1）。
+    const rawFallbackReason = launchAccount.serveFallbackReason
+      || (!require('./codeagent-run-mode').usesServeRuntime(kind, opts) && typeof opts.codeagentServeFallbackReason === 'string' ? opts.codeagentServeFallbackReason : '');
+    let codeagentServeFallbackReason = rawFallbackReason ? require('./card-fallback-log').sanitizeFallbackReason(rawFallbackReason) : '';
+    if (launchAccount.serveFallbackReason) require('./card-fallback-log').recordCardFallback({ sessionId: id, purpose: opts.purpose, phase: 'launch', source: 'launch', reason: launchAccount.serveFallbackReason });
     // 远程 CodeAgent（SSH 试点）：只给允许的会话；不允许的（组队、助理等）去掉远程设置，按原样本机运行。
     // 用户选了远程却缺失或无效：报错拦下，绝不悄悄建成本机会话（core/codeagent-run-mode.js resolveRemote）。
     const remoteResolved = require('./codeagent-run-mode').resolveRemote(kind, opts);
@@ -2709,6 +2715,8 @@ class SessionManager extends EventEmitter {
     else if (remoteCodeAgent) opts = { ...opts, codeagentRemote: remoteCodeAgent, codeagentRunMode: 'serve', model: undefined, fixedModel: undefined,
       codeagentModelPick: false, codeagentModelProvider: undefined, codeagentRouteModel: undefined, codeagentAccountModel: undefined };
     const isCodeAgentServe = require('./codeagent-run-mode').usesServeRuntime(kind, opts) && (!kind.endsWith('-resume') || !!opts.resumeCCSessionId || !!remoteCodeAgent);
+    // 走卡片驱动的会话不带回落原因（远程会话在上面才定成 serve；复审 r2 P2-2）。
+    if (isCodeAgentServe) codeagentServeFallbackReason = '';
     const structuredKimi = isKimiCliKind(kind) && channelPlan.runtime === 'structured';
     // 和卡片（qwen --acp，下面的 ACP 卡片一族 structuredAcpCli）同一会话目录、同一会话编号；不走旧的 Token Plan 终端会话类。
     // 卡片开关关着、启动中心选了终端方式（channelPlan 为空）的新 Qwen 会话也走这里（审查 P1-4）；旧版千问会话（acpProfileId 不是 qwen: 开头）
@@ -4243,6 +4251,9 @@ class SessionManager extends EventEmitter {
           phase: event.phase || 'runtime', hasThread: !!event.hasThread, pendingPrompts: Array.isArray(event.pendingPrompts) ? event.pendingPrompts : [],
           ...(event.guardBypass === true ? { guardBypass: true, guardReason: String(event.guardReason || 'bypass') } : {}),
           configDir: codeagentConfig?.configDir || '' });
+        // 回落原因落盘（C30）：放在发事件之后，不把同步磁盘写入夹在挂过渡态与发事件之间（审查 r1 P0-1）。
+        require('./card-fallback-log').recordCardFallback({ sessionId: id, purpose: info.purpose, phase: event.phase || 'runtime', source: 'serve-fallback',
+          guardReason: event.guardBypass === true ? String(event.guardReason || 'bypass') : '', reason: event.reason });
       });
       if (isDshCard) ptyProcess.on('card-fallback', event => {
         // 已被替换的旧实例迟到的回落事件不算（同 serve-fallback 的守卫）。
@@ -5909,6 +5920,10 @@ ${treeKill}
     const prior = entry?.info || this._serveFallbackTransit?.get(sessionId)?.info;
     if (prior?.userRenamed === true && prior.title) Object.assign(createOpts, { title: prior.title, userRenamed: true });
     if ((Number(prior?.titleRevision) || 0) > (Number(createOpts.titleRevision) || 0)) createOpts.titleRevision = prior.titleRevision;
+    // 回落原因（session-handlers 改建前已写进会话记录）随改建带到新的终端会话（C30）。
+    // 改建成卡片（relaunchInPlace 把运行方式改回 serve）时不带旧原因（审查 r1 P1-2b）。
+    if (createOpts.codeagentRunMode === 'serve') delete createOpts.codeagentServeFallbackReason;
+    else if (prior?.codeagentServeFallbackReason && !createOpts.codeagentServeFallbackReason) createOpts.codeagentServeFallbackReason = String(prior.codeagentServeFallbackReason);
     // 打开登记库被另一个进程短暂占着（SQLITE_BUSY）时按通用口径退避重试，不试一次就放弃。
     const create = () => require('./session-open-ownership').retryWhenOwnershipBusy(() => this.createSession(kind, createOpts));
     if (!entry && allowMissing) return await create();
@@ -6583,6 +6598,8 @@ ${treeKill}
       ...(isCodeAgentKind(info.kind) ? { codeagentRunMode: info.codeagentRunMode === 'serve' ? 'serve' : 'pty',
         // 用户手动 /welink 连上了 WeLink 个人助手：卡片显示小标、免闲置休眠。显式给 false，断开后 renderer 合并才会清掉。
         welinkLinked: !!(this.welinkLinkedLookup && this.welinkLinkedLookup(info.id)) } : {}),
+      // 卡片改回终端的原因（C30）：随公开形状落盘，休眠恢复时 resumeAsTerminal 据此留在终端（审查 r1 P1-2a）。
+      ...(isCodeAgentKind(info.kind) && info.codeagentRunMode !== 'serve' && info.codeagentServeFallbackReason ? { codeagentServeFallbackReason: require('./card-fallback-log').sanitizeFallbackReason(info.codeagentServeFallbackReason) } : {}),
       ...(info.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
       ...(info.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
       ...(info.memberReadOnly === true ? { memberReadOnly: true } : {}),

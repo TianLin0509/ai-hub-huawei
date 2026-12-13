@@ -364,6 +364,11 @@
 }
 .company-ppt-page .pptm-pk-base-row b { font-size: var(--hw-fs-13); font-weight: 600; color: var(--hw-text-1); }
 .company-ppt-page .pptm-pk-base-row span { color: var(--hw-text-3); margin-right: auto; }
+.company-ppt-page .pptm-pk-base:has(.pptm-m2) { grid-template-columns: 1fr; }
+.company-ppt-page .pptm-pk-base-row.pptm-m2 { flex-wrap: wrap; }
+.company-ppt-page .pptm-pk-base-row.pptm-m2[data-pptm-m2="running"] b { margin-right: auto; }
+.company-ppt-page .pptm-m2-dl { flex: 1 0 100%; min-width: 0; }
+.company-ppt-page .pptm-pk-base-row span.pptm-m2-err { color: var(--hw-amber); overflow-wrap: anywhere; }
 .company-ppt-page .pptm-pk-head {
   display: flex; align-items: center; justify-content: space-between;
   font-size: var(--hw-fs-12); color: var(--hw-text-2); padding: 2px 2px 0;

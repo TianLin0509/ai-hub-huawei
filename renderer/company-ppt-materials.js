@@ -15,7 +15,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
   // 智能拆素材预览态：{ filePath, fileName, packName, totalPages, items, selected: Set, cat: '' }
   let scanState = null, scanning = false, importingExtracted = false, importingImages = false;
   const PREVIEW_MAX = 120;
-  const has = { packs: true, scan: true };
+  const has = { packs: true, scan: true, m2: true };
   const MISSING = /No handler registered/i;
   const soft = async (action, args, key) => {
     try { return await call(action, args); }
@@ -44,6 +44,93 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     host.innerHTML = state.phase === 'error' ? '' : require('./download-progress-view').html(state, { title: '下载团队素材包' });
     if (state.phase === 'done') dlpTimer = setTimeout(() => { host.innerHTML = ''; }, 30000);
   }, ipcRenderer);
+
+  // ---- 团队素材库·第二期（12-13，可选）：「素材来源管理」里的一行，一键下载（进度、已用秒数、取消；失败变重试；装好自动刷新列表）。
+  // 状态：m2Active = 本页发起的安装（含装好后刷新列表）还没结束；m2Cancelling = 点了取消、等主进程落终态。
+  // 别处发起或页面重开时主进程仍在装（status.busy），就接管它的进度，收到终态再刷新。
+  const dlp = require('./download-progress-view');
+  let m2 = null, m2dl = null, m2Started = 0, m2Ticker = null, m2Active = false, m2Cancelling = false;
+  const m2End = phase => ['error', 'done', 'cancelled'].includes(phase);
+  const m2Busy = () => m2Active || Boolean(m2dl && !m2End(m2dl.phase));
+  const m2Paint = () => { const el = root.querySelector('[data-pptm-m2]'); if (el) el.outerHTML = m2Row(); };
+  function m2Tick() {
+    const need = shown && m2Busy() && pop === 'packs';
+    if (need && !m2Ticker) m2Ticker = setInterval(() => { m2Paint(); m2Tick(); }, 1000);
+    if (!need && m2Ticker) { clearInterval(m2Ticker); m2Ticker = null; }
+  }
+  // 接管来的下载落了终态：装好就刷新状态和列表，失败给原因加重试。
+  async function m2FinishAdopted(p) {
+    m2Cancelling = false;
+    if (p.phase === 'error') m2dl = { phase: 'error', error: p.error || p.message || '原因不明' };
+    else if (p.phase === 'cancelled') m2dl = null;
+    else {
+      // 刷新期间保持「已装好，正在刷新素材列表…」，不让走秒重画闪回「未下载」。
+      m2Active = true;
+      try {
+        await m2Refresh();
+        category = ''; pageNo = 0; previews.clear();
+        await load({ force: true }).catch(() => {});
+      } finally { m2dl = null; m2Active = false; }
+      if (pop === 'packs') { packs = (await soft('ppt-material-packs', undefined, 'packs')) || packs; drawPop(); }
+    }
+    m2Tick(); m2Paint();
+  }
+  const unsubscribeM2 = dlp.subscribe('ppt-materials2', p => {
+    if (!m2Busy()) return;
+    m2dl = { ...m2dl, ...p };
+    if (m2End(p.phase) && !m2Active) { void m2FinishAdopted(p); return; }
+    m2Paint();
+  }, ipcRenderer);
+  async function m2Refresh() {
+    try { m2 = await soft('ppt-materials2-status', undefined, 'm2'); } catch { m2 = m2 || null; }
+    if (m2?.busy && !m2Busy() && m2.progress && !m2End(m2.progress.phase)) { m2dl = { ...m2.progress }; m2Started = Date.now(); }
+    return m2;
+  }
+  function m2Row() {
+    if (!has.m2 && !m2) return '';
+    const name = '<b>团队素材库·第二期（可选）</b>';
+    const size = `约 ${Math.max(1, Number(m2?.sizeMb) || 1)} MB`;
+    if (m2Busy()) {
+      const done = m2dl?.phase === 'done';
+      const btn = done ? '' : m2Cancelling ? '<button type="button" class="pptw-btn ghost sm" data-pptm="m2-cancel" disabled>正在取消…</button>' : '<button type="button" class="pptw-btn ghost sm" data-pptm="m2-cancel">取消</button>';
+      const state = { ...(m2dl || { phase: 'connecting' }), startedAt: m2Started };
+      state.message = done ? '已装好，正在刷新素材列表…' : state.phase === 'downloading' ? '' : state.message;
+      return `<div class="pptm-pk-base-row pptm-m2" data-pptm-m2="running">${name}${btn}<div class="pptm-m2-dl">${dlp.html(state, { title: '下载第二期素材库' })}</div></div>`;
+    }
+    if (m2dl?.phase === 'error') {
+      return `<div class="pptm-pk-base-row pptm-m2" data-pptm-m2="error">${name}<span class="pptm-m2-err">没下成：${esc(m2dl.error || m2dl.message || '原因不明')}</span><button type="button" class="pptw-btn pri sm" data-pptm="m2-install">重试</button></div>`;
+    }
+    const got = m2?.installed;
+    if (got) {
+      const fix = m2.note ? `<button type="button" class="pptw-btn ghost sm" data-pptm="m2-install" title="${esc(m2.note)}">${m2.broken ? '重新下载' : '更新'}</button>` : '';
+      return `<div class="pptm-pk-base-row pptm-m2" data-pptm-m2="installed">${name}<span>${got.version ? `已装 v${esc(got.version)} · ${Number(got.count) || 0} 条` : esc(m2.note || '安装记录损坏')}</span>${fix}</div>`;
+    }
+    return `<div class="pptm-pk-base-row pptm-m2" data-pptm-m2="idle">${name}<span title="只从公司内源下载，下载后逐个文件校验；装好后和基础素材包并列，按综合分排在前面">未下载${m2?.count ? ` · ${Number(m2.count)} 条精选` : ''}</span><button type="button" class="pptw-btn pri sm" data-pptm="m2-install">一键下载第二期（${size}）</button></div>`;
+  }
+  async function m2Install() {
+    if (m2Busy()) return;
+    m2Active = true; m2Cancelling = false;
+    m2dl = { phase: 'connecting', message: '正在读取第二期素材清单…' }; m2Started = Date.now(); m2Paint(); m2Tick();
+    try {
+      const r = await call('ppt-materials2-install');
+      // 装好后先保持「正在刷新素材列表…」，状态和列表都刷新完再收起，不闪回「未下载」。
+      m2dl = { ...m2dl, phase: 'done' }; m2Paint();
+      await m2Refresh();
+      category = ''; pageNo = 0; previews.clear();
+      await load({ force: true });
+      m2dl = null; m2Active = false;
+      if (pop === 'packs') { packs = (await soft('ppt-material-packs', undefined, 'packs')) || packs; drawPop(); }
+      notice(`第二期素材库 v${r.version} 已就绪，共 ${r.count} 条，已并入素材列表（按综合分排在前面）。`);
+    } catch (error) {
+      const why = String(error.message || '').replace(/^Error:\s*/, '');
+      if (/已取消/.test(why)) { m2dl = null; notice('已取消下载第二期素材库。'); }
+      else if (m2?.installed?.version) { m2dl = null; notice(`第二期素材库没更新成：${why}。已装的照常可用，可稍后再试。`); }
+      else m2dl = { phase: 'error', error: why };
+    } finally {
+      m2Active = false; m2Cancelling = false;
+      m2Tick(); m2Paint();
+    }
+  }
 
   function thumbHtml(item) {
     if (item.preview) return `<img src="${esc(fileUrl(item.preview))}" alt="" loading="lazy">`;
@@ -94,7 +181,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     if (category === '__favorites__' && !query) return '<p class="pptw-empty">还没有收藏的素材。点素材卡片右上角的 ☆ 即可收藏置顶，方便反复取用。</p>';
     if (query || category) return `<p class="pptw-empty">没有符合条件的素材，换个词或点「全部」。</p>`;
     const doctorBtn = ['missing', 'upgrade'].includes(state) ? '' : '<button type="button" class="pptw-btn ghost" data-pptm="open-doctor">在 PPT Doctor 里管理</button>';
-    return `<div class="pptm-guide"><span class="pptw-guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="3.5"/><path d="M3 15h8l-2 5H5z"/><path d="M13 14h8v6h-8z"/></svg></span><div class="pptw-guide-copy"><strong>把常用 PPT 图形与本机图片收进个人素材库</strong><p>支持从任意 .pptx 拆图形、直接导入本机图片，或扫描整个文件夹批量入库；也可以下载官方基础素材包。</p>${errors}</div><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptm="import-menu" title="支持拆任意 PPT 图形、导入本机图片，也可以批量导入整个文件夹">导入素材…</button><button type="button" class="pptw-btn ghost" data-pptm="team-pack">下载团队基础素材包</button>${doctorBtn}</div>${require('./download-source-view').slotHtml('ppt-materials', 'div')}</div>`;
+    return `<div class="pptm-guide"><span class="pptw-guide-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="8" height="7" rx="1.5"/><rect x="13" y="4" width="8" height="7" rx="3.5"/><path d="M3 15h8l-2 5H5z"/><path d="M13 14h8v6h-8z"/></svg></span><div class="pptw-guide-copy"><strong>把常用 PPT 图形与本机图片收进个人素材库</strong><p>支持从任意 .pptx 拆图形、直接导入本机图片，或扫描整个文件夹批量入库；也可以下载官方基础素材包。</p>${errors}</div><div class="pptw-guide-actions"><button type="button" class="pptw-btn pri" data-pptm="import-menu" title="支持拆任意 PPT 图形、导入本机图片，也可以批量导入整个文件夹">导入素材…</button><button type="button" class="pptw-btn ghost" data-pptm="team-pack">下载团队基础素材包</button>${doctorBtn}${has.m2 ? '<button type="button" class="pptw-btn ghost" data-pptm="packs" title="团队素材库·第二期（可选）在这里一键下载">管理来源</button>' : ''}</div>${require('./download-source-view').slotHtml('ppt-materials', 'div')}</div>`;
   }
   function drawAlert() {
     const el = root.querySelector('[data-pptm-alert]'), errors = (data?.library?.errors || []).filter(Boolean);
@@ -207,6 +294,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     box.innerHTML = `<div class="pptm-pop-card pptm-packs-modal" role="dialog" aria-modal="true" aria-label="素材来源管理"><header><b>素材来源管理</b><button type="button" class="pptm-x" data-pptm="pop-close" aria-label="关闭">×</button></header>
       <div class="pptm-pk-base">
         ${baseRow('团队基础素材包', team.installed ? `v${esc(team.installed)} · ${Number(team.items) || 0} 个` : '未下载', team.installed ? '' : '<button type="button" class="pptw-btn pri sm" data-pptm="team-pack">一键下载</button>')}
+        ${m2Row()}
         ${baseRow('PPT Doctor 素材库', doc.available ? `${Number(doc.count) || 0} 个` : '未检测到')}
       </div>
       <div class="pptm-pk-head"><b>我导入的素材来源</b><span>${mine.length} 个</span></div>
@@ -467,7 +555,9 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
 
   async function act(name, b) {
     if (name === 'alert-close') { warnHidden = true; drawAlert(); return; }
-    if (name === 'pop-close') { pop = ''; importModal = null; scanState = null; confirmSourceIdx = -1; drawPop(); return; }
+    if (name === 'pop-close') { pop = ''; importModal = null; scanState = null; confirmSourceIdx = -1; drawPop(); m2Tick(); return; }
+    if (name === 'm2-install') return m2Install();
+    if (name === 'm2-cancel') { if (m2Cancelling) return; m2Cancelling = true; m2Paint(); try { await call('ppt-materials2-cancel'); } catch { /* 下载已结束 */ } return; }
     if (name === 'import-menu') { pop = 'import-hub'; drawPop(); return; }
     if (name === 'scan-pptx') { if (pop === 'import-hub') { pop = ''; drawPop(); } return runScanPptx(''); }
     if (name === 'import-images') { if (pop === 'import-hub') { pop = ''; drawPop(); } return runImportImages([]); }
@@ -523,7 +613,8 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
       try {
         const r = await soft('ppt-material-packs', undefined, 'packs');
         if (!r) { notice('当前版本不支持素材来源管理。'); return; }
-        packs = r; confirmSourceIdx = -1; pop = 'packs'; drawPop();
+        await m2Refresh();
+        packs = r; confirmSourceIdx = -1; pop = 'packs'; drawPop(); m2Tick();
       } finally { b.disabled = false; }
       return;
     }
@@ -695,15 +786,16 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
       if (cat !== undefined) category = String(cat || '');
       if (jumped) { pageNo = 0; selectedId = ''; }
       try { await load({ force: !data }); } catch (error) { notice(error.message); }
+      if (pop === 'packs') { m2Paint(); m2Tick(); }   // 切回来时第二期的已用秒数接着走
       if (!checked) { checked = true; void ipcRenderer.invoke('company-assistant:ppt-team-pack-check').then(r => { if (r?.update && shown) return load({ force: true }); }).catch(() => {}); }
     },
     hide() {
       shown = false;
-      clearTimeout(emptyTimer); clearTimeout(filterTimer); clearTimeout(resizeTimer); clearTimeout(dlpTimer);
+      clearTimeout(emptyTimer); clearTimeout(filterTimer); clearTimeout(resizeTimer); clearTimeout(dlpTimer); clearInterval(m2Ticker); m2Ticker = null;
       window.removeEventListener('resize', onResize); watchGrid(false);
     },
     onResize,
-    dispose() { watchGrid(false); try { unsubscribe?.(); } catch { /* 忽略 */ } },
+    dispose() { watchGrid(false); clearInterval(m2Ticker); m2Ticker = null; try { unsubscribe?.(); unsubscribeM2?.(); } catch { /* 忽略 */ } },
   };
 }
 module.exports = { createPptMaterials };

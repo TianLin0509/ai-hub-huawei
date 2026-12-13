@@ -243,3 +243,89 @@ test('团队素材包：GitHub 清单有效但包文件 404 时换到阿里云�
   assert.deepEqual({ version: r.version, items: r.items }, { version: '2.0.0', items: 1 });
   assert.deepEqual(asked, ['https://github.example/m/component.json', 'https://github.example/m/component.zip', 'https://aliyun.example/m/component.zip']);
 });
+
+// ---- 第二期联动（2026-12-13）：备注读综合分；列表在收藏置顶之后按综合分稳定降序；ppt_materials 输出带 score 和 role
+test('综合分：备注里的 score/grade/role/origin 读进来，写坏的字段不带', t => {
+  const dir = tmp(t), file = path.join(dir, 'p.pptx');
+  makePack(file, [
+    { shapes: SHAPES.hex, notes: meta({ name: 'A', category: 'X', score: 88.46, grade: 'S', role: '栏间箭头', origin: '真实稿' }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'B', category: 'X', score: '61.2', grade: 'Z' }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'C', category: 'X', score: 130 }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'D', category: 'X' }) },
+  ]);
+  const items = readPack(file);
+  assert.deepEqual(items.map(i => [i.name, i.score, i.grade, i.role, i.origin]), [
+    ['A', 88.5, 'S', '栏间箭头', '真实稿'], ['B', 61.2, undefined, undefined, undefined], ['C', undefined, undefined, undefined, undefined], ['D', undefined, undefined, undefined, undefined]]);
+  assert.ok(!('score' in items[3]), '没有分数时不带 score 字段');
+});
+
+test('排序：收藏置顶之后按综合分稳定降序；同分保持原顺序；全无分数时顺序和改前逐条一致', t => {
+  const plain = fixture(t, { doctor: [{ id: 'd1', name: '甲', category: 'X' }, { id: 'd2', name: '乙', category: 'Y' }],
+    packs: [[{ shapes: SHAPES.hex, notes: meta({ name: '丙', category: 'X' }) }, { shapes: SHAPES.hex, notes: meta({ name: '丁', category: 'Z' }) }]] });
+  plain.materials.addPack(plain.packFiles[0]);
+  const before = plain.materials.load({ force: true }).items.map(i => i.name);
+  assert.deepEqual(plain.materials.list().items.map(i => i.name), before, '全无分数：和 load() 的原顺序逐条一致');
+  assert.deepEqual(before, ['甲', '乙', '丙', '丁']);
+
+  const f = fixture(t, { doctor: [{ id: 'd1', name: '无分甲', category: 'X' }],
+    packs: [[
+      { shapes: SHAPES.hex, notes: meta({ name: '低分', category: 'X', score: 40 }) },
+      { shapes: SHAPES.hex, notes: meta({ name: '同分一', category: 'X', score: 70 }) },
+      { shapes: SHAPES.hex, notes: meta({ name: '无分乙', category: 'X' }) },
+      { shapes: SHAPES.hex, notes: meta({ name: '高分', category: 'X', score: 95 }) },
+      { shapes: SHAPES.hex, notes: meta({ name: '同分二', category: 'X', score: 70 }) },
+    ]] });
+  f.materials.addPack(f.packFiles[0]);
+  assert.deepEqual(f.materials.list().items.map(i => i.name), ['高分', '同分一', '同分二', '低分', '无分甲', '无分乙']);
+  // 收藏两个（一个低分、一个无分）：收藏组在最前，组内也按分数；其余照旧按分数
+  const low = f.materials.list({ query: '低分' }).items[0].id, none = f.materials.list({ query: '无分乙' }).items[0].id;
+  f.materials.toggleFavorite(none); f.materials.toggleFavorite(low);
+  const fav = f.materials.list();
+  assert.deepEqual(fav.items.map(i => [i.name, Boolean(i.favorite)]), [['低分', true], ['无分乙', true], ['高分', false], ['同分一', false], ['同分二', false], ['无分甲', false]]);
+  // 分页切片在排序之后
+  assert.deepEqual(f.materials.list({ offset: 2, limit: 2 }).items.map(i => i.name), ['高分', '同分一']);
+});
+
+test('ppt_materials 工具输出：每条带 score 和 role（有才带），note 说明已按综合分排序', async t => {
+  const f = fixture(t, { packs: [[
+    { shapes: SHAPES.hex, notes: meta({ name: '无分', category: 'X' }) },
+    { shapes: SHAPES.hex, notes: meta({ name: '高分', category: 'X', score: 91.5, role: '流程箭头' }) },
+  ]] });
+  f.materials.addPack(f.packFiles[0]);
+  const { HubTools } = require('../core/company-assistant/hub-tools');
+  const assistantStub = { dir: f.dir, now: Date.now, changed() {}, toolsetFor: () => 'ppt', state: () => ({}), ppt: { materials: f.materials, traceEvent() {} } };
+  const tools = new HubTools(assistantStub);
+  const r = await tools.invoke({ name: 'ppt_materials', arguments: {}, callerSessionId: 's1' });
+  assert.deepEqual(r.items.map(i => [i.name, i.score, i.role]), [['高分', 91.5, '流程箭头'], ['无分', undefined, undefined]]);
+  assert.ok(!('score' in r.items[1]) && !('role' in r.items[1]));
+  assert.match(r.note, /已按综合分 score/);
+  assert.match(r.note, /第二期素材可在素材页「管理来源」里选装/);
+});
+
+test('综合分字段类型校验：对象、数组、布尔、数字等非法类型按缺失处理，不写出脏字符串', t => {
+  const dir = tmp(t), file = path.join(dir, 'p.pptx');
+  makePack(file, [
+    { shapes: SHAPES.hex, notes: meta({ name: 'A', category: 'X', score: { v: 1 }, grade: ['S'], role: { bad: 1 }, origin: [1, 2], aes: 'x', badge: 3 }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'B', category: 'X', score: true, grade: true, role: true, origin: 99 }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'C', category: 'X', score: NaN, grade: 'A', role: '编号标', origin: '原创补充' }) },
+    { shapes: SHAPES.hex, notes: meta({ name: 'D', category: 'X', score: -1 }) },
+  ]);
+  const items = readPack(file);
+  for (const i of items.slice(0, 2)) for (const k of ['score', 'grade', 'role', 'origin']) assert.ok(!(k in i), `${i.name} 不该带 ${k}`);
+  assert.deepEqual([items[2].score, items[2].grade, items[2].role, items[2].origin], [undefined, 'A', '编号标', '原创补充']);
+  assert.ok(!('score' in items[3]));
+});
+
+test('做页按名字取素材：有 60 条名字里带同一个词的高分素材时，精确名字的低分素材仍能取到', t => {
+  const slides = [];
+  for (let i = 0; i < 60; i++) slides.push({ shapes: SHAPES.hex, notes: meta({ name: `红色箭头${i}`, category: '箭头与流程', score: 90 }) });
+  slides.push({ shapes: SHAPES.hex, notes: meta({ name: '箭头', category: '箭头与流程', score: 10 }) });
+  const f = fixture(t, { packs: [slides] });
+  f.materials.addPack(f.packFiles[0]);
+  assert.equal(f.materials.list({ query: '箭头', limit: 50 }).items.some(i => i.name === '箭头'), false, '模糊筛选前 50 条里确实没有它');
+  assert.equal(f.materials.findByName('箭头').name, '箭头');
+  assert.equal(f.materials.findByName('不存在的素材'), null);
+  const { PptMake } = require('../core/company-assistant/ppt-make');
+  const make = new PptMake({ a: { dir: f.dir }, materials: f.materials, deps: {} });
+  assert.ok(make.material('箭头'), '做页取得到');
+});

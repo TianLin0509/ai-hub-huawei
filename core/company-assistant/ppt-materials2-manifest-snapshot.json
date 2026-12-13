@@ -1,0 +1,41 @@
+{
+ "version": "1.0.0",
+ "kind": "materials",
+ "items": 196,
+ "categories": {
+  "箭头与流程": 48,
+  "图标与小图": 23,
+  "栏头与标题条": 21,
+  "容器与卡片": 20,
+  "通信图元": 16,
+  "编号·标签·胶囊": 15,
+  "光带·托板·展台": 14,
+  "组合件·对比与增益": 12,
+  "组合件·图示与标注": 8,
+  "组合件·流程与步骤": 7,
+  "示意组合": 7,
+  "团队母题": 3,
+  "装饰与其他": 2
+ },
+ "files": {
+  "team-materials.pptx": {
+   "hash": "2d51a5f3f80a85e7a072f77aca15f4610e58fb6e012c376106140dbcadb03cc9",
+   "size": 661323
+  },
+  "index.json": {
+   "hash": "c0c3874c12793dca5032e0527051ef8bc74f98be785bfc6a80cf847db149a773",
+   "size": 58130
+  },
+  "thumbs.zip": {
+   "hash": "f917f3dcc9bf9489a3c4001d9b78a899563d5db19b893840d15417652f5ce6c4",
+   "size": 585377
+  }
+ },
+ "archive": {
+  "name": "component.zip",
+  "hash": "1af619f35a6b1bca83dee1a72808716540a2ed7056a0402e8a45dc783b775151",
+  "size": 877530
+ },
+ "pack": "phase2",
+ "title": "团队素材库·第二期"
+}

@@ -24,6 +24,8 @@ const STEP_TIMEOUT_MS = 420000;
 // name 是给人看的路径名；script 相对代码根目录；outEnv / outArg 指明该脚本把截图日志写到哪（统一引到本次运行目录，不写进仓库）。
 const PATHS = [
   { id: 'core', name: '首页出来、设置页能开、新建普通会话回车发出、问问 Hub 发问', script: 'tests/e2e-release-smoke-core-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
+  // 刚就绪就新建（12-13 体检，总负责人 #1509）：Hub 一就绪马上点「创建会话」，0.5 秒内按钮要有进度、会话要建出来或给出看得见的报错。
+  { id: 'launch-early', name: '刚就绪就新建会话：点创建 0.5 秒内有进度、建出会话或给出报错', script: 'tests/e2e-release-smoke-launch-early-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'group-enter', name: '群聊回车发送、换行与提取回答', script: 'tests/e2e-group-enter-send-cdp.js', outEnv: 'HUB_ENTER_E2E_OUT', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'home-composer', name: '主页建群聊并发言、单会话输入框发送与长消息编辑', script: 'tests/e2e-home-mid-composer-cdp.js', outArg: '--out', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'boot-splash', name: '启动画面播放、跳过与重启后照常进入', script: 'tests/e2e-boot-splash-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
