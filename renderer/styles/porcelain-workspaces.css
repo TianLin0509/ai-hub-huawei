@@ -38,6 +38,55 @@ body.writing-open #writing-panel { z-index:890; }
 #hub-workspace .cp-scroll { padding:12px 32px 24px; }
 #hub-workspace .cp-tabs { margin:10px 0 16px; }
 #hub-workspace .cp-agents { gap:6px; margin-bottom:12px; }
+
+/* 资源的标题、分区与返回占一行；子页仍由原控制器挂载。 */
+#hub-workspace[data-area="resources"]:not([hidden]) {
+  display:grid; grid-template-columns:auto minmax(0,1fr) auto;
+  grid-template-rows:auto auto minmax(0,1fr); align-items:stretch;
+}
+#hub-workspace[data-area="resources"] .hw-head { display:contents; }
+#hub-workspace[data-area="resources"] .hw-head > div { grid-area:1/1; padding:14px 0 14px 24px; align-self:center; }
+#hub-workspace[data-area="resources"] .hw-head h1 { margin:0; font-size:20px; }
+#hub-workspace[data-area="resources"] .hw-head p { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#hub-workspace[data-area="resources"] .hw-head [data-hw-close] { grid-area:1/3; align-self:center; margin-right:24px; padding:6px 14px; }
+#hub-workspace[data-area="resources"] .hw-tabs { grid-area:1/2; align-items:center; margin:0 24px; border:0; }
+#hub-workspace[data-area="resources"] .hw-context-tabs { grid-area:2/1/3/-1; }
+#hub-workspace[data-area="resources"] .hw-content { grid-area:3/1/4/-1; min-width:0; border-top:1px solid var(--border-subtle); }
+#hub-workspace[data-section="tools"] .cp-scroll { padding:6px 24px 14px; }
+#hub-workspace[data-section="tools"] .cp-summary.cp-catalog-nav { align-items:center; gap:8px; margin:0 0 10px; padding:0; }
+#hub-workspace[data-section="tools"] .cp-catalog-nav .cp-tabs { margin:0; border-bottom:0; }
+#hub-workspace .cp-toolbar .cp-types strong { font-size:12px; font-weight:500; margin-left:3px; font-variant-numeric:tabular-nums; }
+#hub-workspace .cp-coverage-detail[hidden] { display:none; }
+@media (min-width:901px) {
+  #hub-workspace .cp-scroll:has(.cp-matrix-wrap) .cp-toolbar { margin-bottom:10px; }
+  #hub-workspace .cp-scroll:has(.cp-matrix-wrap) .cp-types { margin:0; flex:none; }
+  #hub-workspace .cp-scroll:has(.cp-matrix-wrap) .cp-types .cp-button { padding:6px 10px; min-height:34px; }
+  #hub-workspace .cp-catalog-nav .cp-actions { margin-left:auto; }
+  #hub-workspace .cp-scroll:has(.cp-matrix-wrap) { display:flex; flex-direction:column; }
+  #hub-workspace .cp-scroll:has(.cp-matrix-wrap) > * { flex-shrink:0; }
+  #hub-workspace .cp-scroll .cp-matrix-wrap { flex:1 0 145px; max-height:none; }
+  #hub-workspace .cp-scroll .cp-coverage-detail { height:36%; min-height:146px; margin-top:10px; }
+  #hub-workspace .cp-coverage-detail .cp-detail { max-height:100%; overflow:auto; }
+}
+#hub-workspace[data-section="tools"] .cp-detail { padding:14px 18px; }
+#hub-workspace[data-section="tools"] .cp-detail h2 { margin:10px 0 6px; font-size:19px; }
+#hub-workspace[data-section="tools"] .cp-description { margin:0 0 6px; }
+#hub-workspace[data-section="tools"] .cp-origin-detail { margin:8px 0; padding:9px 12px; }
+#hub-workspace[data-section="tools"] .cp-origin-detail:has(> .cp-note-edit) { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; }
+#hub-workspace[data-section="tools"] .cp-origin-detail > .cp-note-edit { grid-area:1/2/3/3; margin:0; }
+#hub-workspace[data-section="tools"] .cp-origin-detail p { margin:0; overflow-wrap:anywhere; }
+#hub-workspace[data-section="tools"] .cp-caption { margin-bottom:8px; }
+#hub-workspace[data-section="tools"] .cp-detail :is(.cp-original,.cp-sources,.cp-sharing-hint,.cp-next) { margin-top:6px; }
+#hub-workspace[data-section="tools"] .cp-detail .cp-fold { margin:0; }
+#hub-workspace[data-section="tools"] .cp-detail :is(.cp-sources,.cp-original,.cp-fold) > summary { padding:6px 0; color:var(--text-primary); font-size:13px; font-weight:500; line-height:1.4; }
+@media (min-width:1100px) and (max-height:759px) {
+  #hub-workspace[data-section="tools"] .cp-fit-mode .cp-content { grid-template-columns:minmax(300px,1.3fr) minmax(360px,1fr); }
+  #hub-workspace[data-section="tools"] .cp-fit-mode .cp-detail { padding-block:10px; }
+  #hub-workspace[data-section="tools"] .cp-fit-mode .cp-description { font-size:13px; line-height:1.6; }
+  #hub-workspace[data-section="tools"] .cp-fit-mode .cp-detail :is(.cp-original,.cp-sources,.cp-sharing-hint,.cp-next) { margin-top:3px; }
+  #hub-workspace[data-section="tools"] .cp-fit-mode .cp-detail :is(.cp-sources,.cp-original,.cp-fold) > summary { padding-block:4px; }
+}
+
 #hub-workspace .cp-agents .cp-button { padding:6px 9px; }
 #hub-workspace .cp-content { background:var(--surface-raised); }
 #hub-workspace .cp-row { padding-top:18px; padding-bottom:18px; }

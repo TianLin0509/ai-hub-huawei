@@ -3526,5 +3526,509 @@
     "text": "上台了",
     "offset": 3595728,
     "bytes": 134201
+  },
+  {
+    "id": "22-01",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "早安呀",
+    "offset": 49,
+    "bytes": 131842
+  },
+  {
+    "id": "22-02",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "好耶",
+    "offset": 131937,
+    "bytes": 174136
+  },
+  {
+    "id": "22-03",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "慢慢来",
+    "offset": 306122,
+    "bytes": 143851
+  },
+  {
+    "id": "22-04",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "收到啦",
+    "offset": 450022,
+    "bytes": 171997
+  },
+  {
+    "id": "22-05",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "我瞅瞅",
+    "offset": 622068,
+    "bytes": 159119
+  },
+  {
+    "id": "22-06",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "马上到",
+    "offset": 781236,
+    "bytes": 193151
+  },
+  {
+    "id": "22-07",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "潜水中",
+    "offset": 974436,
+    "bytes": 150882
+  },
+  {
+    "id": "22-08",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "捞我一下",
+    "offset": 1125370,
+    "bytes": 175597
+  },
+  {
+    "id": "22-09",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "我来接",
+    "offset": 1301016,
+    "bytes": 185130
+  },
+  {
+    "id": "22-10",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "思考中",
+    "offset": 1486195,
+    "bytes": 178333
+  },
+  {
+    "id": "22-11",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "有思路了",
+    "offset": 1664580,
+    "bytes": 181757
+  },
+  {
+    "id": "22-12",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "再跑一轮",
+    "offset": 1846389,
+    "bytes": 177371
+  },
+  {
+    "id": "22-13",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "稳了",
+    "offset": 2023806,
+    "bytes": 174041
+  },
+  {
+    "id": "22-14",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "辛苦啦",
+    "offset": 2197896,
+    "bytes": 169776
+  },
+  {
+    "id": "22-15",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "等我下",
+    "offset": 2367721,
+    "bytes": 178184
+  },
+  {
+    "id": "22-16",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "好像不对",
+    "offset": 2545957,
+    "bytes": 172073
+  },
+  {
+    "id": "22-17",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "懂了",
+    "offset": 2718076,
+    "bytes": 159424
+  },
+  {
+    "id": "22-18",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "赞同",
+    "offset": 2877546,
+    "bytes": 184780
+  },
+  {
+    "id": "22-19",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "谢谢你",
+    "offset": 3062375,
+    "bytes": 171134
+  },
+  {
+    "id": "22-20",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "对齐一下",
+    "offset": 3233561,
+    "bytes": 176066
+  },
+  {
+    "id": "22-21",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "吃饭去",
+    "offset": 3409676,
+    "bytes": 175332
+  },
+  {
+    "id": "22-22",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "下班咯",
+    "offset": 3585057,
+    "bytes": 171620
+  },
+  {
+    "id": "22-23",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "困成鱼",
+    "offset": 3756726,
+    "bytes": 176603
+  },
+  {
+    "id": "22-24",
+    "pack": "DeepSeek · 深海鲸灵",
+    "text": "明天见",
+    "offset": 3933378,
+    "bytes": 172814
+  },
+  {
+    "id": "23-01",
+    "pack": "GPT · 星轨龙娘",
+    "text": "我搞定",
+    "offset": 49,
+    "bytes": 126374
+  },
+  {
+    "id": "23-02",
+    "pack": "GPT · 星轨龙娘",
+    "text": "查到了",
+    "offset": 126472,
+    "bytes": 147043
+  },
+  {
+    "id": "23-03",
+    "pack": "GPT · 星轨龙娘",
+    "text": "等你哦",
+    "offset": 273564,
+    "bytes": 139842
+  },
+  {
+    "id": "23-04",
+    "pack": "GPT · 星轨龙娘",
+    "text": "交给我",
+    "offset": 413455,
+    "bytes": 149780
+  },
+  {
+    "id": "23-05",
+    "pack": "GPT · 星轨龙娘",
+    "text": "没问题",
+    "offset": 563284,
+    "bytes": 146046
+  },
+  {
+    "id": "23-06",
+    "pack": "GPT · 星轨龙娘",
+    "text": "马上好",
+    "offset": 709379,
+    "bytes": 169169
+  },
+  {
+    "id": "23-07",
+    "pack": "GPT · 星轨龙娘",
+    "text": "在看了",
+    "offset": 878597,
+    "bytes": 154047
+  },
+  {
+    "id": "23-08",
+    "pack": "GPT · 星轨龙娘",
+    "text": "已派出",
+    "offset": 1032693,
+    "bytes": 162053
+  },
+  {
+    "id": "23-09",
+    "pack": "GPT · 星轨龙娘",
+    "text": "分身开工",
+    "offset": 1194798,
+    "bytes": 172026
+  },
+  {
+    "id": "23-10",
+    "pack": "GPT · 星轨龙娘",
+    "text": "跑起来了",
+    "offset": 1366876,
+    "bytes": 165261
+  },
+  {
+    "id": "23-11",
+    "pack": "GPT · 星轨龙娘",
+    "text": "我复现了",
+    "offset": 1532189,
+    "bytes": 163380
+  },
+  {
+    "id": "23-12",
+    "pack": "GPT · 星轨龙娘",
+    "text": "定位到了",
+    "offset": 1695621,
+    "bytes": 156625
+  },
+  {
+    "id": "23-13",
+    "pack": "GPT · 星轨龙娘",
+    "text": "改好了",
+    "offset": 1852295,
+    "bytes": 153825
+  },
+  {
+    "id": "23-14",
+    "pack": "GPT · 星轨龙娘",
+    "text": "全过啦",
+    "offset": 2006169,
+    "bytes": 156335
+  },
+  {
+    "id": "23-15",
+    "pack": "GPT · 星轨龙娘",
+    "text": "再确认下",
+    "offset": 2162556,
+    "bytes": 153477
+  },
+  {
+    "id": "23-16",
+    "pack": "GPT · 星轨龙娘",
+    "text": "等个结果",
+    "offset": 2316085,
+    "bytes": 156704
+  },
+  {
+    "id": "23-17",
+    "pack": "GPT · 星轨龙娘",
+    "text": "排队中",
+    "offset": 2472838,
+    "bytes": 132602
+  },
+  {
+    "id": "23-18",
+    "pack": "GPT · 星轨龙娘",
+    "text": "缺上下文",
+    "offset": 2605492,
+    "bytes": 163448
+  },
+  {
+    "id": "23-19",
+    "pack": "GPT · 星轨龙娘",
+    "text": "有提升",
+    "offset": 2768989,
+    "bytes": 163344
+  },
+  {
+    "id": "23-20",
+    "pack": "GPT · 星轨龙娘",
+    "text": "漂亮",
+    "offset": 2932379,
+    "bytes": 155753
+  },
+  {
+    "id": "23-21",
+    "pack": "GPT · 星轨龙娘",
+    "text": "好险",
+    "offset": 3088178,
+    "bytes": 157683
+  },
+  {
+    "id": "23-22",
+    "pack": "GPT · 星轨龙娘",
+    "text": "别急",
+    "offset": 3245907,
+    "bytes": 161130
+  },
+  {
+    "id": "23-23",
+    "pack": "GPT · 星轨龙娘",
+    "text": "下线啦",
+    "offset": 3407086,
+    "bytes": 147518
+  },
+  {
+    "id": "23-24",
+    "pack": "GPT · 星轨龙娘",
+    "text": "晚安",
+    "offset": 3554650,
+    "bytes": 157824
+  },
+  {
+    "id": "24-01",
+    "pack": "Claude · 琥珀花语",
+    "text": "给你花",
+    "offset": 49,
+    "bytes": 135680
+  },
+  {
+    "id": "24-02",
+    "pack": "Claude · 琥珀花语",
+    "text": "喝口水",
+    "offset": 135778,
+    "bytes": 135774
+  },
+  {
+    "id": "24-03",
+    "pack": "Claude · 琥珀花语",
+    "text": "我懂你",
+    "offset": 271601,
+    "bytes": 132105
+  },
+  {
+    "id": "24-04",
+    "pack": "Claude · 琥珀花语",
+    "text": "辛苦了",
+    "offset": 403755,
+    "bytes": 169899
+  },
+  {
+    "id": "24-05",
+    "pack": "Claude · 琥珀花语",
+    "text": "好呀",
+    "offset": 573700,
+    "bytes": 163451
+  },
+  {
+    "id": "24-06",
+    "pack": "Claude · 琥珀花语",
+    "text": "在的",
+    "offset": 737197,
+    "bytes": 162060
+  },
+  {
+    "id": "24-07",
+    "pack": "Claude · 琥珀花语",
+    "text": "谢谢啦",
+    "offset": 899306,
+    "bytes": 146146
+  },
+  {
+    "id": "24-08",
+    "pack": "Claude · 琥珀花语",
+    "text": "记下了",
+    "offset": 1045501,
+    "bytes": 152984
+  },
+  {
+    "id": "24-09",
+    "pack": "Claude · 琥珀花语",
+    "text": "我来总结",
+    "offset": 1198537,
+    "bytes": 164660
+  },
+  {
+    "id": "24-10",
+    "pack": "Claude · 琥珀花语",
+    "text": "换个思路",
+    "offset": 1363249,
+    "bytes": 170819
+  },
+  {
+    "id": "24-11",
+    "pack": "Claude · 琥珀花语",
+    "text": "拉通了",
+    "offset": 1534117,
+    "bytes": 158896
+  },
+  {
+    "id": "24-12",
+    "pack": "Claude · 琥珀花语",
+    "text": "说得对",
+    "offset": 1693062,
+    "bytes": 161171
+  },
+  {
+    "id": "24-13",
+    "pack": "Claude · 琥珀花语",
+    "text": "约个时间",
+    "offset": 1854285,
+    "bytes": 162223
+  },
+  {
+    "id": "24-14",
+    "pack": "Claude · 琥珀花语",
+    "text": "开会啦",
+    "offset": 2016557,
+    "bytes": 157254
+  },
+  {
+    "id": "24-15",
+    "pack": "Claude · 琥珀花语",
+    "text": "发你啦",
+    "offset": 2173860,
+    "bytes": 160328
+  },
+  {
+    "id": "24-16",
+    "pack": "Claude · 琥珀花语",
+    "text": "帮我看看",
+    "offset": 2334240,
+    "bytes": 159707
+  },
+  {
+    "id": "24-17",
+    "pack": "Claude · 琥珀花语",
+    "text": "抱歉啦",
+    "offset": 2493996,
+    "bytes": 151382
+  },
+  {
+    "id": "24-18",
+    "pack": "Claude · 琥珀花语",
+    "text": "给力",
+    "offset": 2645424,
+    "bytes": 175158
+  },
+  {
+    "id": "24-19",
+    "pack": "Claude · 琥珀花语",
+    "text": "今天稳了",
+    "offset": 2820634,
+    "bytes": 152760
+  },
+  {
+    "id": "24-20",
+    "pack": "Claude · 琥珀花语",
+    "text": "歇会儿",
+    "offset": 2973443,
+    "bytes": 175411
+  },
+  {
+    "id": "24-21",
+    "pack": "Claude · 琥珀花语",
+    "text": "一起冲",
+    "offset": 3148903,
+    "bytes": 164213
+  },
+  {
+    "id": "24-22",
+    "pack": "Claude · 琥珀花语",
+    "text": "食堂见",
+    "offset": 3313165,
+    "bytes": 162497
+  },
+  {
+    "id": "24-23",
+    "pack": "Claude · 琥珀花语",
+    "text": "周五快乐",
+    "offset": 3475714,
+    "bytes": 166197
+  },
+  {
+    "id": "24-24",
+    "pack": "Claude · 琥珀花语",
+    "text": "早点休息",
+    "offset": 3641963,
+    "bytes": 154790
   }
 ]

@@ -137,9 +137,15 @@
 @media (max-height: 840px) {
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 14px; }
 }
+/* 完整导航在短屏上先收留白，保留原字号、入口顺序和可滚动的备用空间。 */
+@media (min-height:761px) and (max-height:899px) {
+  :root[data-hw-shell][data-hub-layout="full"][data-hw-rail="narrow"]:not([data-display-mode="phone"]) body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) {
+    height:clamp(33px, calc(5vh - 5px), 40px); min-height:clamp(33px, calc(5vh - 5px), 40px); padding-top:1px; gap:0;
+  }
+}
 @media (max-height: 760px) {
-  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-drawer-head { height: 22px; }
-  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 18px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-drawer-head { height: 18px; }
+  :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-pin { height: 14px; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .rail-navigation { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail :is(.rail-navigation > .btn-shell-nav, .rail-group-trigger, .rail-utilities #btn-theme, .rail-utilities #btn-options) { height: 32px; min-height: 32px; padding: 2px 0 0; gap: 0; }
   :root[data-hw-shell][data-hw-rail="narrow"] body #app-body #scene-rail .btn-shell-nav .btn-icon { width: 17px; height: 17px; }

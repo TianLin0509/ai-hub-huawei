@@ -183,7 +183,9 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
     const pageRows=visible.slice(listPage*listPageSize,(listPage+1)*listPageSize);
     const listPager=`<footer class="cp-list-pager" ${listPages<=1?'data-single="true"':''}>${button('上一页',`data-cp-list-page="-1" ${listPage===0?'disabled':''}`)}<span>第 ${listPage+1} / ${listPages} 页</span>${button('下一页',`data-cp-list-page="1" ${listPage>=listPages-1?'disabled':''}`)}</footer>`;
     const counts=t=>(tab==='runtime'?(runtime?.rows || []):all.filter(isActive)).filter(r=>r.type===t).length;
-    const inactive=t=>tab==='runtime'?0:all.filter(r=>r.type===t&&!isActive(r)).length;
+    const inactiveCounts=new Map();
+    if(tab!=='runtime')for(const r of all)if(!isActive(r))inactiveCounts.set(r.type,(inactiveCounts.get(r.type)||0)+1);
+    const inactive=t=>inactiveCounts.get(t)||0;
     const oldScroll=page.querySelector('.cp-scroll')?.scrollTop || 0;
     const oldMatrixScroll=page.querySelector('.cp-matrix-wrap')?.scrollLeft || 0;
     const filtersOpen=page.querySelector('.cp-filter-disclosure')?.open || false;
@@ -212,16 +214,17 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       filters.append(summary,...advanced);page.querySelector('.cp-toolbar').after(filters);
     }
     for(const c of foldsOpen){const d=page.querySelector('details.'+c);if(d)d.open=true;}
-    if(fit)compactChrome();
+    if(fit||page.closest?.('#hub-workspace'))compactChrome(inactive);
     page.querySelector('.cp-scroll').scrollTop=oldScroll;
     if(page.querySelector('.cp-matrix-wrap'))page.querySelector('.cp-matrix-wrap').scrollLeft=oldMatrixScroll;
     position();
     if(fit)foldDetail();
+    if(tab==='coverage'&&!active)page.querySelector('.cp-coverage-detail').hidden=true;
     restoreDetailOpen();
     fitList();
   }
-  // 一屏模式把上方几行并排：类型按钮并进搜索行；筛选、未能读取、说明和页脚并成一行折叠条；资源页里刷新按钮并进统计行。
-  function compactChrome(){
+  // 合并同一筛选动作的统计和按钮，保留来源、停用数量和原有键盘操作。
+  function compactChrome(inactive){
     const toolbar=page.querySelector('.cp-toolbar'),types=page.querySelector('.cp-types');
     if(toolbar&&types)toolbar.prepend(types);
     const folds=[page.querySelector('.cp-filter-disclosure'),page.querySelector('.cp-warnings'),page.querySelector('.cp-help')].filter(Boolean);
@@ -230,7 +233,31 @@ function createCapabilityPanel({document,ipcRenderer,escapeHtml:esc,getActiveSes
       const foot=page.querySelector('.cp-footer');if(foot)row.append(foot);
     }
     const head=page.querySelector('.cp-header'),actions=head?.querySelector('.cp-actions'),summary=page.querySelector('.cp-summary');
-    if(page.closest?.('#hub-workspace')&&actions&&summary){summary.append(actions);head.classList.add('cp-header-merged');}
+    if(page.closest?.('#hub-workspace') && actions && summary){
+      const nav=page.querySelector('.cp-tabs');
+      if((tab==='catalog'||tab==='coverage') && nav && types){
+        const disabled=[];
+        for(const stat of summary.querySelectorAll('.cp-stat')){
+          const target=types.querySelector('[data-cp-type="'+stat.dataset.cpType+'"]');
+          if(!target)continue;
+          const n=inactive(stat.dataset.cpType);
+          if(n)disabled.push(TYPE_LABEL[stat.dataset.cpType]+' '+n+' 项');
+          const note=stat.querySelector('small').textContent;
+          target.title=note;
+          target.setAttribute('aria-description',note);
+          target.append(stat.querySelector('strong'));
+        }
+        if(disabled.length){
+          const note=document.createElement('p');
+          note.textContent='已停用的项目有'+disabled.join('、')+'。范围选「全部（含停用）」可查看。';
+          page.querySelector('.cp-help').append(note);
+        }
+        summary.replaceChildren(nav);
+        summary.classList.add('cp-catalog-nav');
+      }
+      summary.append(actions);
+      head.classList.add('cp-header-merged');
+    }
   }
   // 右栏详情比栏高时，把带小标题的段落收成点开再看（标题沿用原文），一屏内先看到名称、用途和来源。
   function restoreDetailOpen(){

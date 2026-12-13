@@ -251,7 +251,10 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     root.addEventListener('toggle', e => {
       const d = e.target;
       if (d && d.dataset && d.dataset.bs) {
-        if (d.dataset.bs === 'recap:today') {
+        if (d.dataset.bs === 'me:network') {
+          if (d.open) { openBs.add('me:network'); openBs.delete('me:network:closed'); }
+          else { openBs.delete('me:network'); openBs.add('me:network:closed'); }
+        } else if (d.dataset.bs === 'recap:today') {
           if (d.open) { openBs.add('recap:today'); openBs.delete('recap:today:closed'); }
           else { openBs.delete('recap:today'); openBs.add('recap:today:closed'); }
         } else if (d.open) openBs.add(d.dataset.bs);
@@ -551,10 +554,13 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       const rejects = (data?.rejects || []).slice(0, 5);
       return head('本机') + (collapsed ? `<div class="tmx-icol"><span class="tmx-av me">${initial(me.nick || '我')}</span></div>` : `<div class="tmx-ib">
         <div class="tmx-who"><span class="tmx-av me big">${initial(me.nick || '我')}<i class="tmx-dot ${me.listening ? 'g' : ''}"></i></span><div><b>${esc(me.nick || '我')}</b><small>我 · ${(me.avatars || []).length} 个分身</small></div></div>
-        <dl class="tmx-kv"><dt>状态</dt><dd>${me.listening ? '可接待' : '待机'}</dd><dt>地址</dt><dd title="${esc(addr)}">${esc(addr)}</dd><dt>版本</dt><dd>${esc(me.ver)}</dd><dt>今天往来</dt><dd>${esc(me.today || 0)} 次</dd></dl>
-        ${ipPick}<div class="tmx-iacts"><button type="button" class="tmx-btn s" data-act="open-firewall">放行防火墙端口</button><button type="button" class="tmx-btn s" data-act="poll-now">刷新状态</button></div>
+        <dl class="tmx-kv"><dt>状态</dt><dd class="tmx-listen">${me.listening ? '可接待' : '待机'}<button type="button" class="tmx-link" data-act="poll-now">刷新状态</button></dd><dt>今天往来</dt><dd>${esc(me.today || 0)} 次</dd></dl>
+        <details class="tmx-network" data-bs="me:network"${openBs.has('me:network') || (staleOver && !openBs.has('me:network:closed')) ? ' open' : ''}>
+          <summary>连接与诊断${staleOver ? ' · 网卡地址失效' : ''}</summary>
+          <dl class="tmx-kv"><dt>地址</dt><dd title="${esc(addr)}">${esc(addr)}</dd><dt>版本</dt><dd>${esc(me.ver)}</dd></dl>
+        ${ipPick}<div class="tmx-iacts"><button type="button" class="tmx-btn s" data-act="open-firewall">放行防火墙端口</button></div></details>
         ${invites.length ? `<div class="tmx-isec">待使用邀请（${data.invites.length}）</div><ul class="tmx-inv">${invites.map(v => `<li><span>有效至 ${esc(when(v.exp))}</span><button type="button" class="tmx-btn s d" data-act="invite-revoke" data-id="${esc(v.inviteId)}">撤销</button></li>`).join('')}</ul>` : ''}
-        <div class="tmx-isec">最近被拒绝的请求</div>${rejects.length ? `<ul class="tmx-rej">${rejects.map(r => `<li><span class="tmx-time">${esc(when(Date.parse(r.at)))}</span><span>${esc(r.ip || '未知地址')}</span><b>${esc(WHY[r.why] || r.why)}</b></li>`).join('')}</ul>` : '<p class="tmx-note">没有。非队友、已移除或伪造的请求会被丢弃，不起会话，并记在这里。</p>'}</div>`);
+        ${rejects.length ? `<div class="tmx-isec">最近被拒绝的请求</div><ul class="tmx-rej">${rejects.map(r => `<li><span class="tmx-time">${esc(when(Date.parse(r.at)))}</span><span>${esc(r.ip || '未知地址')}</span><b>${esc(WHY[r.why] || r.why)}</b></li>`).join('')}</ul>` : ''}</div>`);
     }
     if (view.kind === 'legacy') return head('成员信息') + (collapsed ? '' : '<div class="tmx-ib"><p class="tmx-note">对方是旧团队里的成员，还不是队友：不能问对方，对方也问不了你。生成一条邀请发给对方，对方粘贴加入后就成为队友。</p></div>');
     const m = mateOf(view.mateId);

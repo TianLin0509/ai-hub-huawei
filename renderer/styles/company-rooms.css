@@ -247,6 +247,57 @@
 .cr-set-ctl .cr-input { height:36px; }
 .cr-path { color:var(--hw-text-2); }
 
+/* 两个设置区使用可用宽度：节奏成对排列，提醒旁留给待办。 */
+@media (min-width:1181px) {
+  .cr-solo .cr-content:has(.cr-form-post),
+  .cr-solo .cr-content:has(.cr-settings-tabs) { gap:16px; padding:16px 28px; }
+  .cr-solo .cr-content:has(.cr-form-post) { display:grid; grid-template-columns:minmax(0,2fr) minmax(240px,1fr); align-content:start; column-gap:28px; }
+  .cr-solo .cr-content:has(.cr-form-post) > section:first-child { grid-column:1/-1; }
+  .cr-solo .cr-opt { padding:12px; }
+  .cr-solo :is([data-cr-settings-panel="booking"], [data-cr-settings-panel="page"]) .cr-sets { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:32px; }
+  .cr-solo [data-cr-settings-panel="page"] .cr-set:last-child { grid-column:1/-1; }
+  .cr-solo [data-cr-settings-panel="page"] .cr-set:not(:last-child) .cr-set-ctl.wide { width:min(68%,440px); }
+  .cr-solo [data-cr-settings-panel="booking"] .cr-set-ctl { width:38%; }
+  .cr-solo [data-cr-settings-panel="booking"] .cr-input { min-width:0; }
+  .cr-solo [data-cr-settings-panel="booking"] .cr-set:nth-last-child(2) { border-bottom:0; }
+  .cr-solo .cr-settings-tabs { align-self:flex-start; }
+  .cr-solo .cr-h { margin-bottom:8px; }
+  .cr-solo .cr-footer { padding-block:10px; }
+}
+
+/* 总览把准备步骤、运行状态、结果分开；长报错和非常规高度仍可滚动。 */
+.cr-overview .cr-content { gap:18px; padding:18px 24px; }
+.cr-overview .cr-content > * { flex:none; }
+.cr-overview .cr-count { padding:16px 20px; gap:20px; background:var(--hw-surface-2); }
+.cr-overview .cr-big { font-size:36px; font-weight:500; }
+.cr-overview .cr-side-b { padding:10px 16px; }
+.cr-overview .cr-side-h { padding:14px 16px 2px; }
+.cr-overview .cr-h { margin-bottom:6px; }
+.cr-overview .cr-h-sm { margin-top:12px; }
+.cr-overview .cr-kv { row-gap:5px; font-size:13px; }
+.cr-overview .cr-acts { gap:6px; margin-top:12px; }
+.cr-overview .cr-acts .cr-btn-pri { justify-content:center; }
+.cr-overview .cr-journey { gap:8px; }
+.cr-overview .cr-jy { display:grid; grid-template-columns:auto 1fr; gap:2px 8px; padding:10px; align-content:start; }
+.cr-overview .cr-jy-ic { margin:0; }
+.cr-overview .cr-jy p { grid-column:2; }
+.cr-overview .cr-sched:not([hidden]) { margin-top:10px; background:var(--hw-surface); border:1px solid var(--hw-line); }
+.cr-overview .cr-sched-row { gap:6px; }
+.cr-overview .cr-sched-row label { gap:4px; }
+.cr-overview .cr-sched-row input[type=number] { width:56px; }
+.cr-overview .cr-sched-row input[type=time] { width:100px; }
+.cr-overview .cr-banner { margin:16px 24px 0; padding:12px 16px; }
+.cr-setup .cr-side-p { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; padding:10px 0; border-bottom:1px solid var(--hw-line); }
+.cr-setup .cr-why { margin:0; color:var(--hw-text-2); }
+@media (max-height:800px) {
+  .cr-overview .cr-content { gap:12px; padding:14px 20px; }
+  .cr-overview .cr-tbl .cr-tr { min-height:38px; padding:4px 6px; }
+  .cr-overview .cr-count { padding:12px 16px; }
+  .cr-overview .cr-jy { padding:8px; }
+  .cr-overview .cr-side-p { font-size:13px; line-height:1.5; }
+  .cr-overview .cr-banner { margin:12px 20px 0; }
+}
+
 @media (max-width:1360px) {
   .cr-sheet { grid-template-columns:minmax(0,1fr) 300px; }
   .cr-count { gap:24px; padding:22px 24px; }

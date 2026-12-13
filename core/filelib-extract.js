@@ -50,13 +50,30 @@ function patchOps(text) {
   return out;
 }
 
-// 在入参里（最多两层、含数组）找补丁原文。
-function findPatchText(value, depth = 0) {
+// 写文件工具的正文字段：里面写的是文件内容（可能恰好是生成补丁的脚本、测试夹具），不是这次调用改了哪些文件。
+// 在正文里找补丁会把「${p}prepare.py」这类模板当成新建文件，还会漏掉真正写入的那个文件。
+// 只对「带明确目标路径的写入/编辑调用」跳过正文；名字就是补丁工具的（apply_patch 等）照旧在所有字段里找补丁。
+const BODY_KEYS = new Set(['content', 'contents', 'new_string', 'old_string', 'new_str', 'old_str', 'new_source', 'file_text', 'edits']);
+// 补丁工具只看工具标识（名字或标题的第一个词）：ACP 工具卡的标题带文件名，如「Write dispatch.js」，
+// 整串匹配会把文件名里的 patch 当成补丁工具，又去正文里找补丁（复审 P2-5）。「Apply Patch …」这类多词标题另外认（复审 P2-6）。
+const isPatchTool = name => {
+  const text = String(name || '').trim();
+  return /^apply\s+patch\b/i.test(text) || /(?:^|[_\-.:])(?:apply[_-]?)?patch(?:$|[_\-.:])/i.test(text.split(/\s+/)[0] || '');
+};
+function skipBodiesFor(name, input, call) {
+  if (isPatchTool(name) || !input || typeof input !== 'object' || Array.isArray(input)) return false;
+  return PATH_KEYS.some(key => typeof input[key] === 'string' && input[key].trim())
+    || (Array.isArray(call?.locations) && call.locations.some(location => location && typeof location.path === 'string'));
+}
+
+// 在入参里（最多两层、含数组）找补丁原文；skipBodies 时跳过写文件工具的正文字段。
+function findPatchText(value, depth = 0, skipBodies = false) {
   if (typeof value === 'string') return value.includes(PATCH_MARK) || /^\*\*\* (Add|Update) File:/m.test(value) ? value : '';
   if (!value || typeof value !== 'object' || depth > 2) return '';
-  const items = Array.isArray(value) ? value : Object.values(value);
+  const items = Array.isArray(value) ? value
+    : skipBodies ? Object.entries(value).filter(([key]) => !BODY_KEYS.has(key)).map(([, item]) => item) : Object.values(value);
   for (const item of items) {
-    const found = findPatchText(item, depth + 1);
+    const found = findPatchText(item, depth + 1, skipBodies);
     if (found) return found;
   }
   return '';
@@ -199,13 +216,14 @@ function scriptOpsFromCall(call, input) {
  */
 function fileOpsFromCall(call) {
   if (!call || typeof call !== 'object') return [];
-  const name = String(call.name || call.title || '');
+  // 名字是空白时退回标题（复审 P2-6 附带）。
+  const name = String(call.name || '').trim() || String(call.title || '');
   const input = parseMaybeJson(call.input);
   const out = [];
   const cwd = input && typeof input === 'object' && !Array.isArray(input)
     ? (typeof input.workdir === 'string' && input.workdir) || (typeof input.cwd === 'string' && input.cwd) || null
     : null;
-  const patch = findPatchText(input);
+  const patch = findPatchText(input, 0, skipBodiesFor(name, input, call));
   if (patch) {
     for (const item of patchOps(patch)) out.push({ ...item, cwd });
     if (out.length) return out;
@@ -247,6 +265,9 @@ function resolveFilePath(value, cwd) {
   if (/^[a-z][a-z0-9+.-]+:\/\//i.test(candidate)) return null;
   // 只有 file:// 网址才做百分号解码：普通本地路径里的 %20、%2B 是文件名本身的字符。
   if (fileUrl) { try { candidate = decodeURIComponent(candidate); } catch {} }
+  // 没展开的 shell 模板（${p}、$(pwd)）不是真实文件名（解码之后再判断，免得误伤 file:// 里的编码）。
+  // %NAME% 不拦：真实文件名里也可能出现，误删真文件比多一条记录更糟。
+  if (/\$\{|\$\(/.test(candidate)) return null;
   candidate = candidate.replace(/^\/+([A-Za-z]:[\\/])/, '$1');
   // Git Bash 风格 /c/Users/... → C:\Users\...
   if (process.platform === 'win32' && /^\/[a-zA-Z]\//.test(candidate)) candidate = `${candidate[1].toUpperCase()}:${candidate.slice(2)}`;

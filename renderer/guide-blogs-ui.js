@@ -77,6 +77,8 @@ const STYLE = `
 .hub-page-guide[hidden] { display:none; }
 .hub-page-guide[aria-busy='true'] { cursor:progress; }
 #${CORNER_ID} { position:absolute; top:50%; transform:translateY(-50%); z-index:5; }
+#${CORNER_ID}.hg-compact .hub-page-guide-label { display:none; }
+#${CORNER_ID}.hg-no-room { display:none; }
 .hub-page-guide.hg-in-head { margin-left:auto; margin-right:6px; }
 #theme-menu > .hg-menu-row { display:flex; justify-content:flex-end; margin:6px 0 0; }
 #theme-menu > .hg-menu-row > .hub-page-guide { width:auto; margin:0; padding:0 4px; border:0; background:transparent; }
@@ -257,18 +259,29 @@ function attachGuideBlogs({ document: doc, shell, onOpen } = {}) {
   // 胶囊是异步插进来、文字会变宽的：标题栏子节点增减由下面的 MutationObserver 重算，子节点变宽由 ResizeObserver 重算。
   const sized = new WeakSet();
   const resizeObserver = win?.ResizeObserver ? new win.ResizeObserver(() => { if (corner && !corner.hidden) placeCorner(doc.getElementById('app-toolbar')); }) : null;
+  // 左边界取「从左半边起头」的控件里最靠右的右沿：横跨中线的搜索框也要让开（2026-12-13 体检：1440 宽压住搜索框 11px、1280 宽 70px）。
+  // 空当放不下整条链接就只留图标；图标也放不下就先收起（底栏「新手指引」仍能找到攻略），宽度变了会重算。
   function placeCorner(toolbar) {
     if (!toolbar || !corner) return;
     const bar = toolbar.getBoundingClientRect();
     let right = bar.right - 12;
+    let left = bar.left;
     for (const child of toolbar.children) {
       if (child === corner) continue;
       if (resizeObserver && !sized.has(child)) { sized.add(child); resizeObserver.observe(child); }
       const rect = child.getBoundingClientRect();
-      if (!rect.width || rect.left < bar.left + bar.width / 2) continue;
+      if (!rect.width) continue;
+      if (rect.left < bar.left + bar.width / 2) { left = Math.max(left, rect.right); continue; }
       right = Math.min(right, rect.left - 12);
     }
     corner.style.right = `${Math.max(0, Math.round(bar.right - right))}px`;
+    const room = right - (left + 12);
+    corner.classList.remove('hg-compact', 'hg-no-room');
+    if (corner.offsetWidth <= room) return;
+    corner.classList.add('hg-compact');
+    if (corner.offsetWidth <= room) return;
+    corner.classList.remove('hg-compact');
+    corner.classList.add('hg-no-room');
   }
   // 弹窗里的链接：插在关闭按钮左边；弹窗自己整段重绘（如版本与回退）会把它清掉，所以对每个弹窗根节点单独盯子树、被清掉就补回。
   const watchedRoots = new WeakSet();

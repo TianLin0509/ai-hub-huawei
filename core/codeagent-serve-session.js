@@ -713,7 +713,12 @@ class CodeAgentServeSession extends AcpSession {
       // A terminal send is already underway, so adopt its SSE traffic immediately.
       if (!options.externalPrompt) await record.done;
     }
-    if (this.client?.busyWithoutPrompt && !options.externalPrompt) await this.waitServeIdle();
+    // 补发的停止按会话生效，不能让它误停刚发出的下一轮。
+    if (this.retryStop && !options.externalPrompt) await this.retryStop;
+    if (this.client?.busyWithoutPrompt && !options.externalPrompt) {
+      await this.waitServeIdle();
+      if (this.retryStop) await this.retryStop;
+    }
     const result = super._send(text, options);
     // 新一轮从零计：上一轮的「最近一步」不带过来。
     this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
@@ -1495,7 +1500,7 @@ class CodeAgentServeSession extends AcpSession {
     if (this.terminal || this.terminalStarting) throw Object.assign(new Error('后台终端没能关掉，权限档没有改，请再试一次'), { code: 'terminal-close-failed' });
     return hadTerminal;
   }
-  // 请共享 serve 停下这个会话正在跑的一轮（不是卡片发起的）；5 秒内服务端接受就算停下。
+  // 请求共享 serve 停下当前轮。返回成功只表示服务端接受了请求。
   async abortServeTurn() {
     const client = this.client;
     if (!client || client.closed || !client.sessionId || typeof client.call !== 'function') return false;
@@ -1621,21 +1626,30 @@ class CodeAgentServeSession extends AcpSession {
           // （2026-11-28 黄区 F05-3，3 分钟不恢复）。现在这一轮照样记结果不明（不自动重发），同时起新 serve 接上同一个对话。
           // 远程主机自动重连成功（远端换了一代 serve）：同样算「serve 已退出」，生成中也要重新接上，不能停在「结果不明」不动。
           const serveGone = this.serveExited(error);
-          if (this.active && !serveGone) {
+          if (this.active && !serveGone && !this.active.cancelling) {
             this.notice('CodeAgent 连接已断开，当前轮次结果不明，请核对原生会话。');
             return;
           }
           const hadActive = !!this.active;
           const oldTurnId = this.active?.turnId;
-          const recoveringGroupTurn = this.history.get(oldTurnId)?.requireTranscriptIdentity === true;
+          const recoveringGroupTurn = serveGone && this.history.get(oldTurnId)?.requireTranscriptIdentity === true;
           if (hadActive) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); }
           // 「已重新接上」只在真接上之后说（审查 P1-3：以前先说再连，连不上回退终端时前后矛盾）；连不上由 fallBack 说明改回终端。
-          // serve 进程没了，这一轮不可能再跑：重连时按会话记录收尾（同 Hub 重启后的恢复），不再报结果不明（Lite 体验补齐 quietResume）。
-          this.resumeReason = 'serve-exit';
+          // 仅 serve 退出时按记录收尾。停止期间断线，原轮可能还在执行，保留结果不明。
+          const retryStop = !serveGone && this.active?.cancelling && error?.cancelTimedOut;
+          const oldThreadId = this.threadId;
+          this.resumeReason = serveGone ? 'serve-exit' : 'disconnect';
+          // 重连会先公布 connected，再返回到这里。提前拦住这段时间发来的下一句。
+          let releaseStop;
+          if (retryStop) this.retryStop = new Promise(resolve => { releaseStop = resolve; });
           try {
             await this.reconnect(); trace('reconnected');
-            // serve 退出后接回的新连接：之后群聊轮按「答完」收尾前先按会话记录核对回答，核对上一轮后解除（负责人 #946 底线）。
+            // 断线重连后接回的新连接：之后群聊轮按「答完」收尾前先按会话记录核对回答，核对上一轮后解除（负责人 #946 底线）。
             if (this.client) this.client.verifyAnswers = true;
+            // 仅停止超时且接回同一会话时补发一次，避免误停其他轮次。
+            if (retryStop && !this.active && oldThreadId && this.threadId === oldThreadId) {
+              await this.abortServeTurn();
+            }
             if (recoveringGroupTurn) {
               const stop = new AbortController();
               const done = Promise.resolve().then(() => this.settleRecoveredGroupTurn(oldTurnId, stop.signal));
@@ -1647,21 +1661,26 @@ class CodeAgentServeSession extends AcpSession {
             if (this.host?.remote) { this.failures = []; this.remoteServeReplaced = false; }
           }
           catch (recoverError) { fallBack(recoverError.message); return; }
-          finally { this.resumeReason = null; }
+          finally {
+            this.resumeReason = null;
+            if (releaseStop) { this.retryStop = null; releaseStop(); }
+          }
           if (recoveringGroupTurn && this.history.get(oldTurnId)?.status === 'completed') {
             const outcome = await this.readOutcome(oldTurnId);
             if (!this.closed && outcome?.clientSubmissionId) this.lifecycle('turn-complete', outcome);
             return;
           }
           if (this.active && this.active.turnId !== oldTurnId) return;
-          if (hadActive && (recoveringGroupTurn || this.liteParity.quietResume) && this.runtime.submission?.status !== 'unknown') {
+          if (serveGone && hadActive && (recoveringGroupTurn || this.liteParity.quietResume) && this.runtime.submission?.status !== 'unknown') {
             // 非群聊照 main（lastTurnError：已按记录补齐的说「已补齐」）；群聊按原轮次的错误（审查 P0-3）。
             const message = (recoveringGroupTurn ? this.history.get(oldTurnId)?.error : lastTurnError(this)) || SERVE_EXIT_INTERRUPTED;
             this.turnNotices.add(message);
             this.emit('action-error', message);
-          } else if (hadActive) {
+          } else if (hadActive && (serveGone || this.runtime.submission?.status === 'unknown')) {
             // reconnect 已把 active 清空，notice() 不会再记进本轮提示：这里显式记下，用户点「已核对，继续」时一并收起。
-            const message = 'CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。';
+            const message = serveGone
+              ? 'CodeAgent 后台服务退出了，这一轮结果不明（没有自动重发）；已重新接上，请核对后再继续。'
+              : '停止请求尚未得到 CodeAgent 确认，已重新接上原对话。这一轮结果不明（没有自动重发），可能仍在执行，请先核对原生会话，确认后再继续。';
             this.turnNotices.add(message);
             this.emit('action-error', message);
           }

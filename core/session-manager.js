@@ -404,6 +404,25 @@ function claudeRouteFields(opts = {}, info = null) {
   return merged;
 }
 
+// 卡片、PTY、原地重拉三条 Claude 启动路径与会话记录、启动提示共用同一份思考档换算（#2578，规则见
+// resolveClaudeLaunchEffort）：effort 是 --effort 的值（null 不带），record 是会话该记的实际档，
+// downgrade 是换算降档（ultracode、非法值、auto 被账号默认档盖过）——要用户知道，单独一条常驻可见提示；
+// cliNotice 是五档被本机 CLI 降档的原有提示（cli-capabilities.effortNotice）。
+function claudeLaunchEffortPlan(recorded, { env = process.env, cwd = '', settingSources } = {}) {
+  const launch = require('./claude-native-launch');
+  const auto = typeof recorded === 'string' && recorded.trim().toLowerCase() === 'auto';
+  const plan = launch.resolveClaudeLaunchEffort(recorded, {
+    supported: level => require('./cli-capabilities').claudeEffort(level),
+    defaultEffort: auto ? launch.claudeDefaultEffort({ env, cwd, settingSources }) : null });
+  const cliNotice = !plan.notice && plan.requested && plan.effort !== plan.requested
+    ? require('./cli-capabilities').effortNotice(plan.requested) : '';
+  return { effort: plan.effort, record: plan.record, downgrade: plan.notice, cliNotice };
+}
+// 换算降档提示：提示闸门按文字会把它归成 info 吞掉，显式 keepVisible（不静默降级）。
+function claudeEffortDowngradeNotice(sessionId, message) {
+  return { sessionId, message, level: 'warning', keepVisible: true };
+}
+
 function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
   const { ClaudeNativeSession } = require('./claude-native-session');
   const { NativeAgentJournal } = require('./native-agent-journal');
@@ -453,7 +472,8 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     // 公司版本机配置线路没选模型：不带 --model，沿用 Claude Code 自己的默认模型（同 PTY 路径）。
     omitModel: !legacy && Boolean(cv.COMPANY_CLI && !opts.model),
     effort: legacy || process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
-      : require('./cli-capabilities').claudeEffort(opts.effort || 'max'),
+      // 记录里的 auto / ultracode / 非法值先换算成启动档（#2578：原来原样传进来，唤醒直接报 Unsupported Claude effort）。
+      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources }).effort,
     permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
     disableSlashCommands: opts.disableSlashCommands === true, noChrome: opts.claudeNoChrome === true, tools: opts.claudeTools, settingsFile,
@@ -586,7 +606,7 @@ function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   });
   const args = buildClaudeNativeArgs({ model: opts.model, omitModel: cv.COMPANY_CLI && !opts.model,
     effort: process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' ? null
-      : require('./cli-capabilities').claudeEffort(CLAUDE_EFFORT_LEVELS.has(opts.effort) ? opts.effort : 'max'),
+      : claudeLaunchEffortPlan(opts.effort, { env, cwd, settingSources: opts.settingSources }).effort,
     // 不认的值（如 Claude 不开放的 auto）落回缺省 bypass，不让建会话直接失败。
     permissionMode: claudeSessionPermission(opts) || 'bypassPermissions',
     appendSystemPromptFile: opts.appendSystemPromptFile, systemPromptFile: opts.systemPromptFile,
@@ -3740,6 +3760,8 @@ class SessionManager extends EventEmitter {
       ? resolveCodexContextWindow(currentModel && currentModel.id, normalizedContextMax, { configDir: sessionEnv.CODEX_HOME })
       : (typeof opts.contextMax === 'number' ? opts.contextMax : null);
 
+    // 思考档换算与启动参数同一份（卡片 / PTY 驱动里按同样的 env、cwd 算过一次 --effort）：记录、提示都从这里取（#2578）。
+    const claudeEffortPlan = isClaude ? claudeLaunchEffortPlan(opts.effort, { env: sessionEnv, cwd: spawnCwd, settingSources: opts.settingSources }) : null;
     const now = Date.now();
     // 分支的 resumeTranscriptPath 是「源会话」的记录，只给原生 thread/fork 当参数用；终端里的
     // `codex fork` 会开新线程，不能预先挂上源路径（见下方 transcriptPath）。
@@ -3903,7 +3925,11 @@ class SessionManager extends EventEmitter {
       // 记录经过 runtime 白名单归一化的 effort，让 resume / fork / relaunch
       // 沿用同一档位。不要直接存 opts.effort：否则非法 IPC 值虽然首次启动会
       // 回落，却会污染元数据并在后续恢复时再次扩散。
-      ...(isClaude && CLAUDE_EFFORT_LEVELS.has(opts.effort) ? { effort: opts.effort } : {}),
+      // 记的是启动时实际生效的档：auto 不带 --effort 起来就是引擎的 auto，照记 auto；ultracode 按 max 启动就记 max（#2578）。
+      // 关了 --effort（CLAUDE_HUB_NO_EFFORT_MAX=1）时不按换算改记录，沿用原口径：只记五档。
+      ...(claudeEffortPlan && process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1'
+        ? (CLAUDE_EFFORT_LEVELS.has(opts.effort) ? { effort: opts.effort } : {})
+        : claudeEffortPlan && claudeEffortPlan.record ? { effort: claudeEffortPlan.record } : {}),
       ...(isDeepSeekClaude ? { effort: CLAUDE_EFFORT_LEVELS.has(opts.effort) ? opts.effort : DEEPSEEK_CLAUDE_DEFAULT_EFFORT } : {}),
       ...(isCodeAgent && require('./codeagent-config').EFFORTS.includes(opts.effort) ? { effort: opts.effort } : {}),
       // 身份待绑定：main.js 的 hook 路由据此接受第一个 hook 上报的原生 id（见 codeagentIdentityPending）。
@@ -4290,10 +4316,16 @@ class SessionManager extends EventEmitter {
     }
 
     const cliCompatibility = require('./cli-capabilities').snapshot(kind);
-    const effortNotice = cliCompatibility.provider === 'claude' && process.env.CLAUDE_HUB_NO_EFFORT_MAX !== '1'
-      ? require('./cli-capabilities').effortNotice(opts.effort || (isDeepSeekClaude ? DEEPSEEK_CLAUDE_DEFAULT_EFFORT : 'max')) : '';
-    const cliNotice = [cliCompatibility.compatibilityNotice, effortNotice].filter(Boolean).join('；');
-    if (cliNotice) setTimeout(() => this.emit('session-notice', { sessionId: id, message: cliNotice, level: 'warning' }), 0);
+    const effortOn = cliCompatibility.provider === 'claude' && process.env.CLAUDE_HUB_NO_EFFORT_MAX !== '1';
+    const effortNotice = !effortOn ? '' : isDeepSeekClaude ? require('./cli-capabilities').effortNotice(opts.effort || DEEPSEEK_CLAUDE_DEFAULT_EFFORT)
+      : claudeEffortPlan ? claudeEffortPlan.cliNotice : '';
+    // 各提示单独一条（拼成一句英文词典对不上，闸门也只能整句一起判）；思考档换算降档常驻可见。
+    for (const message of [cliCompatibility.compatibilityNotice, effortNotice].filter(Boolean)) {
+      setTimeout(() => this.emit('session-notice', { sessionId: id, message, level: 'warning' }), 0);
+    }
+    if (effortOn && claudeEffortPlan && claudeEffortPlan.downgrade) {
+      setTimeout(() => this.emit('session-notice', claudeEffortDowngradeNotice(id, claudeEffortPlan.downgrade)), 0);
+    }
 
     if (codeagentLaunch?.modelChanged) {
       require('./codeagent-models').appendModelLog(getHubDataDir(), { event: 'model-auto-switch', session: id, ...codeagentLaunch.modelChange });
@@ -6189,6 +6221,7 @@ ${treeKill}
 
   _relaunchCliInner(sessionId, options = {}) {
     const s = this.sessions.get(sessionId);
+    let relaunchEffortNotice = ''; // Claude 分支里按思考档换算填（五档被本机 CLI 降档的原有提示）
     const apiLaunch = s?.info?.cliApiProfileId ? require('./cli-api-profiles').prepareLaunch(s.info.kind, s.info, {
       raw: {}, dataDir: getHubDataDir(), values: getConfigValues(),
     }) : null;
@@ -6336,9 +6369,19 @@ ${treeKill}
       //   spawn block 对齐，防止 relaunch 后丢 fast 状态。
       //   会话自己关过 fast（info.fastMode === false）时也要沿用，否则 relaunch
       //   会把用户显式关掉的开关又打开。
-      const requestedEffort = CLAUDE_EFFORT_LEVELS.has(s.info && s.info.effort) ? s.info.effort : 'max';
-      const effort = require('./cli-capabilities').claudeEffort(requestedEffort);
-      const effortFlag = process.env.CLAUDE_HUB_NO_EFFORT_MAX === '1' || !effort ? '' : ` --effort ${effort}`;
+      // 与 createSession 同口径（#2578）：同一份换算定 --effort、会话记录与提示（关了 --effort 的环境不动记录、不提示）。
+      const effortOn = process.env.CLAUDE_HUB_NO_EFFORT_MAX !== '1';
+      const effortPlan = claudeLaunchEffortPlan(s.info && s.info.effort, { env: s.pty?.options?.env || process.env,
+        cwd: s.info && s.info.cwd, settingSources: s.info && s.info.settingSources });
+      const effort = effortOn ? effortPlan.effort : null;
+      relaunchEffortNotice = effortOn ? effortPlan.cliNotice : '';
+      if (effortOn && s.info && s.info.effort && (effortPlan.record || null) !== s.info.effort) {
+        // 记录改成实际启动档（思考档胶囊不虚报）；非法值不再记。推 session-updated 让界面与落盘同步。
+        s.info.effort = effortPlan.record || null;
+        this.emit('session-updated', this._toPublic(s.info));
+      }
+      if (effortOn && effortPlan.downgrade) this.emit('session-notice', claudeEffortDowngradeNotice(sessionId, effortPlan.downgrade));
+      const effortFlag = !effort ? '' : ` --effort ${effort}`;
       let fastFlag = '';
       const relaunchSource = require('./api-source-route').sessionSource(kind, s.info || {}, !!getConfigValues().COMPANY_CLI);
       const relaunchValues = () => (require('./assistant-gateway-route').allowedSession(kind, s.info || {})
@@ -6487,9 +6530,9 @@ ${treeKill}
     }
     const cliState = require('./cli-capabilities').snapshot(kind);
     const effortMessage = cliState.provider === 'claude' && process.env.CLAUDE_HUB_NO_EFFORT_MAX !== '1'
-      ? require('./cli-capabilities').effortNotice(s.info?.effort || (deepseekClaude.isDeepSeekClaudeKind(kind) ? DEEPSEEK_CLAUDE_DEFAULT_EFFORT : 'max')) : '';
-    const compatibilityMessage = [cliState.compatibilityNotice, effortMessage].filter(Boolean).join('；');
-    if (compatibilityMessage) this.emit('session-notice', { sessionId, message: compatibilityMessage, level: 'warning' });
+      ? (deepseekClaude.isDeepSeekClaudeKind(kind) ? require('./cli-capabilities').effortNotice(s.info?.effort || DEEPSEEK_CLAUDE_DEFAULT_EFFORT)
+        : relaunchEffortNotice) : '';
+    for (const message of [cliState.compatibilityNotice, effortMessage].filter(Boolean)) this.emit('session-notice', { sessionId, message, level: 'warning' });
     // 只读来访会话：原地重拉同样在写入启动命令前一刻再过一遍出口闸门，不通过就不启动（与构造阶段的检查一样抛出）。
     if (visitorRecheck) {
       try { visitorRecheck(); } catch (error) {
@@ -7017,6 +7060,8 @@ module.exports = {
   dismissCodexRateLimitDialog,
   clearSessionManagerConfigCache,
   _private: {
+    claudeLaunchEffortPlan,
+    claudeEffortDowngradeNotice,
     codeAgentServeDisabledMcp,
     applyCompanyOwnApiEnv,
     recordedClaudeMcpProfile,

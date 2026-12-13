@@ -324,12 +324,29 @@ function createProfilePage({ document, window, ipcRenderer, closeOtherPanels = (
     void call('seen').catch(() => {});
   }
 
-  // 升级、解锁成就时窗口顶部弹一条提示，点一下打开个人页。
+  // 升级、解锁成就时弹一条提示，点一下打开个人页。
+  // 默认在左下角头像旁（会话栏下方的空白处）。会话栏收起或太窄时输入框会伸到左边，
+  // 这时改放到可见输入框的上方（留 24px，盖过 16px 的入场位移），免得 6 秒内挡住正在输入的文字（2026-12-13 体检审查 P2-3）。
+  // 会话栏收起是整体平移出屏，宽度不变，所以不按会话栏宽度判断，直接看默认位置和可见输入框有没有重叠。
+  // 只看在屏幕内、有尺寸的输入框（复审 P3-5）；窗口很矮时以提示整条留在屏幕内为先（复审 P3-6）。
+  function placeToast(el) {
+    el.style.bottom = '';
+    const spot = el.getBoundingClientRect(), vh = window.innerHeight;
+    for (const bar of document.querySelectorAll('.floating-input-bar.visible')) {
+      const box = bar.getBoundingClientRect();
+      if (!box.width || !box.height || box.bottom <= 0 || box.top >= vh) continue;
+      if (!(box.left < spot.right && box.right > spot.left && box.top < spot.bottom && box.bottom > spot.top)) continue;
+      const above = Math.max(96, Math.round(vh - box.top + 24));
+      el.style.bottom = `${Math.max(8, Math.min(above, Math.round(vh - spot.height - 8)))}px`;
+      return;
+    }
+  }
   function toast(ev) {
     let el = document.getElementById('profile-toast');
     if (!el) { el = document.createElement('button'); el.type = 'button'; el.id = 'profile-toast'; el.className = 'pf-toast'; document.body.append(el); el.addEventListener('click', () => { el.classList.remove('show'); void open('home'); }); }
     const art = ev.type === 'level-up' ? `assets/profile/rank-${ev.rank}.webp` : `assets/profile/badge-${ev.icon}.webp`;
     el.innerHTML = `<img src="${art}" alt=""><span><b>${esc(ev.title)}</b><i>${esc(ev.text)}</i></span>`;
+    placeToast(el);
     el.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 6000);
   }

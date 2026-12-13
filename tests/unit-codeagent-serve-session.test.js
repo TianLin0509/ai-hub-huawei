@@ -92,7 +92,12 @@ class FakeServe extends EventEmitter {
         return json(200, this.fullPage ? Array.from({ length: 200 }, (_, i) => ({ info: { id: 'msg_page_' + i, role: 'user' }, parts: [] })) : [...this.messages.values()]);
       }
       if (url.pathname.endsWith('/prompt_async')) { this.promptCount++; json(202, this.promptResponse || {}); setImmediate(() => this.onPrompt(body)); return; }
-      if (url.pathname.endsWith('/abort')) { json(200, {}); setImmediate(() => { this.send('session.error', { error: { name: 'MessageAbortedError', message: 'Request was aborted.' }, result: 'aborted' }); this.idle(); }); return; }
+      if (url.pathname.endsWith('/abort')) {
+        if (this.deferAbort) return this.deferAbort(() => json(200, {}));
+        json(200, {});
+        if (!this.silentAbort) setImmediate(() => { this.send('session.error', { error: { name: 'MessageAbortedError', message: 'Request was aborted.' }, result: 'aborted' }); this.idle(); });
+        return;
+      }
       if (/\/(permission|question)\/.+\/(reply|reject)$/.test(url.pathname)) return json(200, true);
       json(404, {});
     });
@@ -227,6 +232,115 @@ test('终端里已回答的权限，卡片按钮自动收起', async t => {
   serve.send('permission.replied', { requestID: 'perm_2', reply: 'once' });
   await until(() => session.runtime.requests.length === 0, '按钮收起');
   assert.equal(serve.calls.some(c => c.path.includes('/permission/perm_2/reply')), false);
+});
+
+async function stopWithoutConfirmation(t, extra = {}, sendOptions, prepare) {
+  const { serve, session } = await setup(t, { cancelTimeoutMs: 50, ...extra });
+  const threadId = session.threadId, client = session.client, notices = [];
+  session.on('action-error', message => notices.push(message));
+  serve.silentAbort = true;
+  serve.onPrompt = () => { serve.busy(); serve.reply('数到一半'); };
+  prepare?.(session, serve);
+  await session.send('数数', sendOptions);
+  await until(() => agentText(session), '开始输出');
+  await session.interrupt();
+  await until(() => client.closed, '停止超时关闭旧连接');
+  assert.ok(serve.calls.some(call => call.path.endsWith('/abort')));
+  return { serve, session, threadId, client, notices };
+}
+
+test('停止超时：刚接通就核对并发新句，等第二次停止响应后才提交', async t => {
+  let respond, sent;
+  const { serve, session, notices } = await stopWithoutConfirmation(t, {}, {}, (session, serve) => {
+    const reconnect = session.reconnect.bind(session);
+    session.reconnect = async () => {
+      await reconnect();
+      serve.deferAbort = reply => { respond = reply; };
+      session.reviewUnknownSubmission(session.runtime.submission.id, session.runtime.epoch);
+      serve.onPrompt = () => { serve.busy(); serve.reply('新回答'); serve.idle(); };
+      sent = session.send('第二句');
+      await new Promise(resolve => setImmediate(resolve));
+    };
+  });
+  await until(() => respond, '第二次停止到达');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(serve.promptCount, 1);
+  respond();
+  await sent;
+  await until(() => session.runtime.state === 'completed', '新句完成');
+  assert.equal(serve.promptCount, 2);
+  assert.doesNotMatch(notices.join(' '), /后台服务退出|停止请求尚未/);
+});
+
+test('停止中普通断线：接回后不补发停止', async t => {
+  const { serve, session } = await setup(t, { cancelTimeoutMs: 10000 });
+  const client = session.client;
+  serve.silentAbort = true;
+  serve.onPrompt = () => { serve.busy(); serve.reply('执行中'); };
+  await session.send('数数');
+  await until(() => agentText(session), '开始输出');
+  await session.interrupt();
+  await until(() => serve.calls.some(c => c.path.endsWith('/abort')), '首次停止');
+  assert.ok(session.active.cancelling);
+  client.fail(new Error('连接断开'));
+  await until(() => session.client !== client && !session.recovering && session.runtime.connection === 'connected', '恢复完成');
+  assert.equal(serve.calls.filter(c => c.path.endsWith('/abort')).length, 1);
+  assert.equal(session.runtime.submission.status, 'unknown');
+});
+
+test('群聊停止超时：释放恢复等待，保留结果不明，不进入退出后的记录核对', async t => {
+  let checks = 0;
+  const { session, client } = await stopWithoutConfirmation(t, {}, {
+    clientSubmissionId: 'group-stop', requireTranscriptIdentity: true,
+  }, session => { session.settleRecoveredGroupTurn = async () => { checks++; }; });
+  await until(() => session.client !== client && !session.groupRecoveryPending && session.runtime.connection === 'connected', '群聊恢复结束');
+  assert.equal(lastTurn(session).requireTranscriptIdentity, true);
+  assert.equal(checks, 0);
+  assert.equal(session.runtime.submission.status, 'unknown');
+});
+
+test('停止超时：接回原对话，保留结果不明，不重发且能继续发送', async t => {
+  const { serve, session, threadId, notices } = await stopWithoutConfirmation(t);
+  await until(() => session.runtime.connection === 'connected' && !session.active, '停止超时后接回原对话');
+  assert.equal(session.threadId, threadId);
+  // 只知道停止请求已送达，不能把原轮判成已中断。
+  assert.equal(session.runtime.submission.status, 'unknown');
+  assert.equal(serve.promptCount, 1);
+  await until(() => notices.some(message => /停止请求.*已重新接上原对话/.test(message)), '重连提示');
+  assert.doesNotMatch(notices.join(' '), /15 秒|可以继续发送/);
+  serve.onPrompt = () => { serve.busy(); serve.reply('第二句回答'); serve.idle(); };
+  await session.send('第二句');
+  await until(() => session.runtime.state === 'completed', '收到第二句回答');
+  assert.equal(serve.promptCount, 2);
+  assert.equal(agentText(session), '第二句回答');
+  assert.doesNotMatch(notices.join(' '), /ACP 未连接|后台服务退出了/);
+});
+
+test('停止超时：重连补发停止，旧轮迟到的输出和空闲不影响第二句', async t => {
+  const { serve, session } = await stopWithoutConfirmation(t);
+  await until(() => serve.calls.filter(c => c.path.endsWith('/abort')).length === 2, '重连后再次停止');
+  serve.busy();
+  serve.reply('旧轮迟到的内容');
+  await until(() => session.client.busyWithoutPrompt, '旧轮仍在执行');
+  serve.onPrompt = () => { serve.busy(); serve.reply('新回答'); };
+  const sent = session.send('第二句');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(serve.promptCount, 1);
+  serve.idle();
+  await sent;
+  await until(() => agentText(session) === '新回答', '只收到新回答');
+  assert.ok(session.active, '旧轮空闲不能结束第二句');
+  serve.idle();
+  await until(() => session.runtime.state === 'completed', '第二句正常结束');
+  assert.equal(agentText(session), '新回答');
+  assert.equal(serve.promptCount, 2);
+});
+
+test('防回退：停止超时，成员守卫仍走改回终端流程，未确认停止前暂缓切换', async t => {
+  const { session, client } = await stopWithoutConfirmation(t, { permissionGate: () => true });
+  await until(() => session.guardPendingSwitch, '等待守卫切换终端');
+  assert.equal(session.guardPendingSwitch.guardReason, 'disconnect');
+  assert.equal(session.client, client);
 });
 
 test('停止：卡片走 abort，这一轮记为中断', async t => {

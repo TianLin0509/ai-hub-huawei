@@ -31,13 +31,14 @@ async function prepareStickers(request, {
   for (const [pack, items] of groups) {
     if (signal?.aborted) return stop();
     const expect = packs[pack];
+    const packVersion = expect.version || version;
     const dest = path.join(cache, expect.file);
     const group = { index: ++index, groups: groups.size, pack: items[0].pack, total: expect.bytes };
     progress(group);
     let result;
     try {
       result = await download({
-        sources: [], version, openx: { release: 'welink-stickers-' + version },
+        sources: [], version:packVersion, openx: { release: 'welink-stickers-' + packVersion },
         expect, dest, signal, fetchImpl: (...args) => require('electron').net.fetch(...args),
         onProgress: ({received,total,etaSec}) => progress({...group,received,total,etaSec})
       });

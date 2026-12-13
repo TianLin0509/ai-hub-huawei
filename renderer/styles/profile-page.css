@@ -231,9 +231,10 @@
 .pf-rulegrid i{flex:none;font-style:normal;font-size:var(--hw-fs-12);color:var(--hw-text-3)}
 
 /* ---------- 升级 / 成就提示 ---------- */
-.pf-toast{position:fixed;left:50%;top:56px;z-index:2000;display:flex;align-items:center;gap:12px;min-width:260px;max-width:440px;padding:10px 18px 10px 12px;border:0;border-radius:var(--hw-r-lg);background:var(--hw-surface);color:var(--hw-text-1);box-shadow:var(--hw-e3);font-family:var(--hw-font);text-align:left;cursor:default;opacity:0;pointer-events:none;transform:translate(-50%,-16px);transition:opacity .25s,transform .25s var(--hw-ease)}
+.pf-toast{position:fixed;left:72px;bottom:96px;top:auto;z-index:2000;display:flex;align-items:center;gap:12px;min-width:260px;max-width:440px;padding:10px 18px 10px 12px;border:0;border-radius:var(--hw-r-lg);background:var(--hw-surface);color:var(--hw-text-1);box-shadow:var(--hw-e3);font-family:var(--hw-font);text-align:left;cursor:default;opacity:0;pointer-events:none;transform:translateY(16px);transition:opacity .25s,transform .25s var(--hw-ease)}
 /* 成就提示压在页面顶部页签上（会议室页首次保存就会解锁），只做提示、不接点击：6 秒内点页签不会被带去个人页（2026-11-29 第二轮核对） */
-.pf-toast.show{opacity:1;pointer-events:none;transform:translate(-50%,0)}
+/* 2026-12-13 体检：顶部居中会压住会话标题和第一条消息，改到左下角个人头像旁边弹出（等级就在那里）；会话栏收起时由 profile-page.js 挪到输入框上方，尽量不挡对话和输入框 */
+.pf-toast.show{opacity:1;pointer-events:none;transform:translateY(0)}
 .pf-toast img{width:44px;height:44px;flex:none}
 .pf-toast span{display:flex;flex-direction:column;min-width:0}
 .pf-toast b{font-size:var(--hw-fs-14);font-weight:600}

@@ -200,3 +200,59 @@ test('脚本生成：家目录被重定向到用户目录深处（如隔离测�
   const out = execFileSync(process.execPath, ['-e', probe], { env: { ...process.env, USERPROFILE: home, HOME: home }, encoding: 'utf8', windowsHide: true });
   assert.deepEqual(JSON.parse(out.trim()), [false, false, true]);
 });
+
+test('写文件工具的正文里恰好有补丁样式的文字：记真正写入的文件，不把正文里的模板当成新建文件（体检 1213）', () => {
+  const body = 'def gen(p):\n    return f"""*** Begin Patch\n*** Add File: ${p}prepare.py\n+print(1)\n*** Add File: ${p}run.py\n*** End Patch"""\n';
+  const write = X.fileOpsFromCall({ name: 'Write', input: { file_path: abs('tools', 'patchgen.py'), content: body } });
+  assert.deepEqual(write.map(o => [o.rawPath, o.op]), [[abs('tools', 'patchgen.py'), 'create']]);
+  const edit = X.fileOpsFromCall({ name: 'Edit', input: { file_path: abs('a.py'), old_string: 'x', new_string: '*** Update File: ${load("pdir")}check_traffic.py' } });
+  assert.deepEqual(edit.map(o => [o.rawPath, o.op]), [[abs('a.py'), 'modify']]);
+  const multi = X.fileOpsFromCall({ name: 'MultiEdit', input: { file_path: abs('b.py'), edits: [{ old_string: 'a', new_string: '*** Begin Patch\n*** Add File: x.py' }] } });
+  assert.deepEqual(multi.map(o => o.rawPath), [abs('b.py')]);
+  // 真正的 apply_patch 照旧认（原文、套 JSON 的 shell 调用）。
+  const patch = '*** Begin Patch\n*** Add File: src/new.js\n+1\n*** End Patch';
+  assert.deepEqual(X.fileOpsFromCall({ name: 'apply_patch', input: patch }).map(o => o.rawPath), ['src/new.js']);
+  assert.deepEqual(X.fileOpsFromCall({ name: 'shell', input: JSON.stringify({ command: ['apply_patch', patch], workdir: ABS }) }).map(o => o.rawPath), ['src/new.js']);
+});
+
+test('没展开的 shell 模板不当文件名：${p}、$(pwd) 丢弃；%20、%ABC%、file:// 编码照收（体检 1213）', () => {
+  for (const raw of ['${p}prepare.py', '${load("pdir")}check.py', '$(pwd)/a.md']) assert.equal(X.resolveFilePath(raw, ABS), null, raw);
+  assert.ok(X.resolveFilePath(abs('a%20b.md'), null));
+  // 真实文件名里可能有 %ABC%，不当变量删掉（审查 P2-2）。
+  assert.equal(X.resolveFilePath(abs('%TEMP%', 'a.md'), null), abs('%TEMP%', 'a.md'));
+  if (process.platform === 'win32') assert.equal(X.resolveFilePath(String.raw`D:\Work\proj\%TEMP%\a.md`, null), path.normalize(String.raw`D:\Work\proj\%TEMP%\a.md`));
+  // file:// 先解码再判断：中文编码后紧跟英文（%ADabc%）不能被误判成变量（审查 P2-2）。
+  if (process.platform === 'win32') assert.equal(X.resolveFilePath('file:///D:/Work/proj/%E4%B8%ADabc%20report.md', null), abs('中abc report.md'));
+  const ops = X.finalizeFileOps([{ rawPath: '${p}prepare.py', op: 'create', ts: 1 }, { rawPath: 'ok.md', op: 'create', ts: 1 }], ABS);
+  assert.deepEqual(ops.map(o => o.path), [abs('ok.md')]);
+});
+
+test('补丁工具把补丁放在 content 里照样认；带目标路径的写入调用才跳过正文（审查 P2-1）', () => {
+  const patch = '*** Begin Patch\n*** Add File: a.py\n+1\n*** End Patch';
+  assert.deepEqual(X.fileOpsFromCall({ name: 'apply_patch', input: { content: patch } }).map(o => o.rawPath), ['a.py']);
+  assert.deepEqual(X.fileOpsFromCall({ name: 'apply_patch', input: { patch } }).map(o => o.rawPath), ['a.py']);
+  // ACP 工具卡：带 locations 时以 locations 为准，正文里的补丁头不当新文件。
+  const acp = X.fileOpsFromCall({ name: 'Write', kind: 'edit', input: { content: patch }, locations: [{ path: abs('real.py') }] });
+  assert.deepEqual(acp.map(o => o.rawPath), [abs('real.py')]);
+});
+
+test('补丁工具只看工具标识：标题里的文件名带 patch 不算补丁工具（复审 P2-5）', () => {
+  const body = '*** Begin Patch\n*** Add File: fixture.py\n+1\n*** End Patch';
+  // ACP 工具卡标题带文件名：dispatch.js、patch-notes.md 里的 patch 不能让正文里的补丁头被当成新文件。
+  for (const file of ['dispatch.js', 'patch-notes.md']) {
+    const acp = X.fileOpsFromCall({ title: `Write ${file}`, kind: 'edit', input: { content: body }, locations: [{ path: abs(file) }] });
+    assert.deepEqual(acp.map(o => o.rawPath), [abs(file)], file);
+    const named = X.fileOpsFromCall({ name: `Write ${file}`, input: { file_path: abs(file), content: body } });
+    assert.deepEqual(named.map(o => o.rawPath), [abs(file)], file);
+  }
+  // 真正的补丁工具（含带前缀、驼峰写法、多词标题）带着目标路径也照旧在 content 里认补丁（复审 P3-8：带目标路径才真正走到识别逻辑）。
+  for (const name of ['apply_patch', 'ApplyPatch', 'mcp__fs__apply_patch', 'patch', 'Apply Patch', 'Apply patch to target.py']) {
+    assert.deepEqual(X.fileOpsFromCall({ name, input: { file_path: abs('target.py'), content: body } }).map(o => o.rawPath), ['fixture.py'], name);
+  }
+  // ACP 多词标题 + locations：补丁涉及的文件都要记下（复审 P2-6）。
+  const multi = '*** Begin Patch\n*** Add File: one.py\n+1\n*** Update File: two.py\n@@\n-x\n+y\n*** End Patch';
+  const acp = X.fileOpsFromCall({ title: 'Apply Patch', kind: 'edit', input: { content: multi }, locations: [{ path: abs('one.py') }] });
+  assert.deepEqual(acp.map(o => o.rawPath), ['one.py', 'two.py']);
+  // 名字是空白时退回标题。
+  assert.deepEqual(X.fileOpsFromCall({ name: '  ', title: 'apply_patch', input: { file_path: abs('target.py'), content: body } }).map(o => o.rawPath), ['fixture.py']);
+});

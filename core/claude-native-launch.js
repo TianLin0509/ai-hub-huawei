@@ -9,6 +9,70 @@ const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 // 引擎按账号 settings 的 defaultMode 起在 auto 时会回报 current_permission_mode=auto，Hub 记下后休眠唤醒、重启恢复
 // 原样带回；白名单缺 auto 会让这些会话再也起不来（2026-11-30 真机：「Unsupported Claude permission mode」）。
 const PERMISSIONS = new Set(['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'dontAsk', 'manual']);
+// 会话里的 /effort 还认 auto、ultracode（core/claude-native-session.js EFFORT_LEVELS），引擎确认后写进会话记录；
+// 但 --effort 启动参数只认上面五档。休眠唤醒、重启恢复把记录原样带回时，原生卡片路径没过白名单，
+// 直接抛「Unsupported Claude effort」，会话再也起不来（#2578，2026-12-13）。
+//
+// 不带 --effort 时引擎实际用哪档（2026-12-13 Claude Code 2.1.322，本地抓 /v1/messages 请求体实测）：
+//   - 环境变量 CLAUDE_CODE_EFFORT_LEVEL 是五档之一 → 用它（连 --effort 都盖过）；为 auto → 请求不带 effort；
+//     ultracode、乱写的值被忽略；
+//   - 否则 settings 的 effortLevel（local > project > user）是五档之一 → 用它；
+//   - 都没有 → 模型默认档，与会话里 /effort auto 发出的一致（opus 上都是 xhigh）。
+//   --settings 叠加 effortLevel 为 "auto"、null、"" 都清不掉账号里的档，所以 auto 没法在启动时强制恢复。
+// 因此启动前统一换算：
+//   五档之一 → 原样（再按 CLI 能力降档，沿用 effortNotice 的提示）；
+//   auto → 不带 --effort；上面能定出默认档时如实记那一档并提示，定不出才记 auto；
+//   ultracode → 按 max（经 CLI 能力降档后的实际档）启动，记录改成实际档并提示到会话里重选；
+//   缺省 → fallback（Hub 默认 max）；其他值 → fallback 并提示，不阻断启动。
+// supported(level)：本机 CLI 对 --effort 的降档（cli-capabilities.claudeEffort），null 表示 CLI 不认 --effort。
+// defaultEffort：claudeDefaultEffort() 的结果，只在 auto 时用。
+function resolveClaudeLaunchEffort(recorded, { fallback = 'max', supported = level => level, defaultEffort = null } = {}) {
+  const value = typeof recorded === 'string' ? recorded.trim().toLowerCase() : '';
+  if (value === 'auto') {
+    if (defaultEffort && EFFORTS.has(defaultEffort.level)) {
+      return { effort: null, requested: null, record: defaultEffort.level,
+        notice: `会话记录的思考档 auto 没法在启动时恢复，这次按 ${defaultEffort.level} 启动（默认档来自 ${defaultEffort.source}）；需要 auto 的话在思考档里重新选` };
+    }
+    return { effort: null, requested: null, record: 'auto', notice: '' };
+  }
+  const requested = !value || !EFFORTS.has(value) ? (value === 'ultracode' ? 'max' : fallback) : value;
+  const effort = requested ? supported(requested) || null : null;
+  if (!value) return { effort, requested, record: undefined, notice: '' };
+  if (EFFORTS.has(value)) return { effort, requested, record: value, notice: '' };
+  if (value === 'ultracode') {
+    return { effort, requested, record: effort || undefined,
+      notice: effort ? `思考档 ultracode 只能在会话里切换，这次按 ${effort} 启动；需要的话在思考档里重新选 ultracode`
+        : '思考档 ultracode 只能在会话里切换，这次按 Claude CLI 的默认档启动；需要的话在思考档里重新选 ultracode' };
+  }
+  const shown = value.length > 24 ? value.slice(0, 24) + '…' : value;
+  return { effort, requested, record: undefined,
+    notice: effort ? `记录里的思考档「${shown}」不能用于启动 Claude，这次按 ${effort} 启动；需要的话在思考档里重新选`
+      : `记录里的思考档「${shown}」不能用于启动 Claude，这次按 Claude CLI 的默认档启动；需要的话在思考档里重新选` };
+}
+
+// 不带 --effort 时引擎会落到的默认档（见上面实测）；定不出（等于模型默认，即 auto）返回 null。
+// settingSources 与启动参数 --setting-sources 同义，没传按 CLI 缺省（三处都读）。
+function claudeDefaultEffort({ env = process.env, cwd = '', settingSources } = {}) {
+  const fromEnv = String(env.CLAUDE_CODE_EFFORT_LEVEL || '').trim().toLowerCase();
+  if (EFFORTS.has(fromEnv)) return { level: fromEnv, source: 'CLAUDE_CODE_EFFORT_LEVEL' };
+  if (fromEnv === 'auto') return null;
+  const sources = Array.isArray(settingSources) ? settingSources : ['user', 'project', 'local'];
+  const home = env.USERPROFILE || env.HOME || require('os').homedir();
+  const userFile = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json');
+  const files = [
+    ['local', cwd && path.join(cwd, '.claude', 'settings.local.json'), '.claude/settings.local.json'],
+    ['project', cwd && path.join(cwd, '.claude', 'settings.json'), '.claude/settings.json'],
+    ['user', userFile, userFile],
+  ];
+  for (const [scope, file, label] of files) {
+    if (!file || !sources.includes(scope)) continue;
+    let level = '';
+    try { level = String(JSON.parse(fs.readFileSync(file, 'utf8').trimStart()).effortLevel || '').trim().toLowerCase(); }
+    catch { continue; }
+    if (EFFORTS.has(level)) return { level, source: label };
+  }
+  return null;
+}
 function literal(value, label) {
   if (typeof value !== 'string' || !value || value.includes('\0')) throw new Error('Invalid Claude ' + label);
   return value;
@@ -18,7 +82,8 @@ function literal(value, label) {
 // choices. No model, effort, permissions, or environment fallback occurs here.
 function buildClaudeNativeArgs(options) {
   const args = options.omitModel === true ? [] : ['--model', literal(options.model, 'model')];
-  if (options.effort !== null) {
+  // 不带 --effort：null / undefined。思考档由调用方先经 resolveClaudeLaunchEffort 换算；这里只把真正的非法值拦下。
+  if (options.effort !== null && options.effort !== undefined) {
     if (!EFFORTS.has(options.effort)) throw new Error('Unsupported Claude effort');
     args.push('--effort', options.effort);
   }
@@ -104,4 +169,4 @@ function claudeNativeResumeConfig(options) {
   return result;
 }
 
-module.exports = { buildClaudeNativeArgs, prepareClaudeSettingsOverlay, mergeClaudeSettingsFile, claudeNativeResumeConfig, CLAUDE_NATIVE_PERMISSION_MODES: PERMISSIONS };
+module.exports = { buildClaudeNativeArgs, resolveClaudeLaunchEffort, claudeDefaultEffort, prepareClaudeSettingsOverlay, mergeClaudeSettingsFile, claudeNativeResumeConfig, CLAUDE_NATIVE_PERMISSION_MODES: PERMISSIONS };

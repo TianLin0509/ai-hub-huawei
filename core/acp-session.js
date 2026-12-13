@@ -818,7 +818,7 @@ class AcpSession extends EventEmitter {
     const timeoutMs = this.options.cancelTimeoutMs || 15000;
     active.cancelTimer = setTimeout(() => {
       if (this.active !== active || this.client !== client || this.closed) return;
-      client.fail(new Error('ACP 停止未在期限内得到确认；结果未知，请核对原生记录，不会自动重发'));
+      client.fail(Object.assign(new Error('ACP 停止未在期限内得到确认；结果未知，请核对原生记录，不会自动重发'), { cancelTimedOut: true }));
     }, timeoutMs);
     this.apply({ type:'cancelling', threadId:this.threadId, turnId:active.turnId, deadlineAt:Date.now() + timeoutMs });
     this.promptQueue.hold('已停止，其他排队消息也已保留，可确认后发送');

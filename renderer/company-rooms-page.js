@@ -258,14 +258,14 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function overview() {
     const fact = (id, label) => `<div><span>${label}</span><b data-cr-slot="${id}">—</b><em data-cr-slot="${id}-note"></em></div>`;
-    return `<section data-cr-slot="first-use" role="status" hidden></section><div class="cr-count"><div class="cr-count-l"><div class="cr-cap">距开放　<span data-cr-slot="countdown-note">接通后显示</span></div><div class="cr-big cr-num" data-cr-slot="countdown">—</div></div><div class="cr-facts">${fact('target', '目标日期')}${fact('login', '登录状态')}${fact('last', '上次结果')}</div></div>
-      <section>${head('今天的流程')}<div class="cr-journey" data-cr-slot="phases"></div></section>
-      <section>${head('最近 5 次', `<span class="cr-sp"></span><button type="button" class="cr-btn cr-btn-ghost cr-btn-sm" data-cr-tab="history">全部历史</button>`)}<div class="cr-tbl" data-cr-slot="recent"></div></section>`;
+    return `<section class="cr-setup" data-cr-slot="first-use" role="status" hidden></section><div class="cr-count"><div class="cr-count-l"><div class="cr-cap">距开放　<span data-cr-slot="countdown-note">接通后显示</span></div><div class="cr-big cr-num" data-cr-slot="countdown">—</div></div><div class="cr-facts">${fact('target', '目标日期')}${fact('login', '登录状态')}${fact('last', '上次结果')}</div></div>
+      <section data-cr-slot="journey">${head('今天的流程')}<div class="cr-journey" data-cr-slot="phases"></div></section>
+      <section data-cr-slot="recent-section">${head('最近 5 次', `<span class="cr-sp"></span><button type="button" class="cr-btn cr-btn-ghost cr-btn-sm" data-cr-tab="history">全部历史</button>`)}<div class="cr-tbl" data-cr-slot="recent"></div></section>`;
   }
   function overviewSide() {
     return `<div class="cr-side-h">守护<span class="cr-tag" data-cr-slot="guard">—</span></div><div class="cr-side-b"><p class="cr-side-p" data-cr-slot="rule-text"></p><div class="cr-sched" data-cr-slot="sched-card" hidden></div>
-      <div class="cr-acts">${button('plan', '去填抢订计划', 'pri')}${button('start', icon('play', 14) + '启动守护', 'pri')}${button('once', icon('bolt', 15) + '立即抢一次')}${button('test', icon('eye', 15) + '测试填表（不提交）')}${button('login', icon('acct', 15) + '登录 / 检查登录')}${button('pause', icon('stop', 14) + '<span data-cr-slot="pause-label">停止</span>', 'danger')}</div>
-      <div class="cr-h cr-h-sm"><h3>下一次</h3></div><dl class="cr-kv" data-cr-slot="next"></dl></div>`;
+      <div class="cr-acts">${button('start', icon('play', 14) + '启动守护', 'pri')}${button('once', icon('bolt', 15) + '立即抢一次')}${button('test', icon('eye', 15) + '测试填表（不提交）')}${button('login', icon('acct', 15) + '登录 / 检查登录')}${button('pause', icon('stop', 14) + '<span data-cr-slot="pause-label">停止</span>', 'danger')}</div>
+      <section data-cr-slot="next-section"><div class="cr-h cr-h-sm"><h3>下一次</h3></div><dl class="cr-kv" data-cr-slot="next"></dl></section></div>`;
   }
   function plan() {
     const rooms = draft.优先会议室;
@@ -326,6 +326,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (!host || host.hidden) return;
     host.querySelectorAll('[data-cr-tab]').forEach(b => { b.classList.toggle('active', b.dataset.crTab === tab); b.setAttribute('aria-current', b.dataset.crTab === tab ? 'page' : 'false'); });
     const side = slot('side'), sheet = host.querySelector('.cr-sheet');
+    sheet.classList.toggle('cr-overview', tab === 'overview');
     host.querySelector('.cr-col').append(footer); // detach before the side panel is rebuilt
     slot('content').innerHTML = tab === 'overview' ? overview() : tab === 'plan' ? plan() : tab === 'post' ? postPage() : tab === 'settings' ? settings() : tab === 'history' ? historyPage() : logsPage();
     if (tab === 'settings') updateSettingsTab();
@@ -342,15 +343,17 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (!host) return;
     const readiness = roomReadiness(draft, state);
     const checklist = slot('first-use');
+    const connection = slot('connection');
+    const bannerLogin = !connection.hidden && !!connection.querySelector('[data-cr-op="login"]');
     // 「登录 / 检查登录」灰着时写明原因（2026-11-21：首次用户看到灰按钮不知道为什么）。
     const loginWhy = !state.connected ? '要先接通会议室组件（上方下载或连接），接通后才能登录'
       : state.loginBusy ? '正在打开登录页…' : state.running && state.mode !== 'daemon' ? '正在抢订或测试填表，这一轮结束后再登录'
       : (busy || state.controlBusy) ? '正在处理上一步，稍等' : !loaded ? '正在读取配置…' : '';
     if (checklist) {
-      checklist.hidden = (readiness.plan && readiness.login) || !!state.running;
+      checklist.hidden = (readiness.plan && (readiness.login || bannerLogin)) || !!state.running;
       const html = readiness.ready
         ? head('登录尚未检查') + '<p class="cr-side-p">可以启动守护，组件会在抢订前自动检查登录；如登录失效，会提醒你重新登录。</p>'
-        : head(`还差 ${readiness.missing} 步`) + `${!readiness.login ? `<p class="cr-side-p">① 登录会议室网页 ${button('login', '登录 / 检查登录', 'sec', 'cr-btn-sm')}${require('./launch-field-hint').iconHintHtml(require('./credential-hints').roomLogin(state.home))}${loginWhy ? `<small class="cr-why" data-cr-slot="login-why">${escape(loginWhy)}</small>` : ''}</p>` : ''}${!readiness.plan ? `<p class="cr-side-p">② 在抢订计划里加会议室 ${button('plan', '去填抢订计划', 'sec', 'cr-btn-sm')}</p>` : ''}`;
+        : head(state.connected ? `还差 ${readiness.missing} 步` : '接通后完成以下设置') + `${!readiness.login && !bannerLogin ? `<p class="cr-side-p">登录会议室网页 ${button('login', '登录 / 检查登录', 'sec', 'cr-btn-sm')}${require('./launch-field-hint').iconHintHtml(require('./credential-hints').roomLogin(state.home))}${loginWhy ? `<small class="cr-why" data-cr-slot="login-why">${escape(loginWhy)}</small>` : ''}</p>` : ''}${!readiness.plan ? `<p class="cr-side-p">选择要预订的会议室 ${button('plan', '去填抢订计划', state.connected && readiness.login ? 'pri' : 'sec', 'cr-btn-sm')}</p>` : ''}`;
       if (checklist.dataset.html !== html) { checklist.innerHTML = html; checklist.dataset.html = html; }
     }
     const locked = busy || !state.connected || state.running || state.loginBusy || state.controlBusy;
@@ -367,8 +370,13 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       if (op === 'pause') b.disabled = busy || !state.connected || !state.running;
       if (op === 'connect' || op === 'install' || op === 'recheck' || op === 'stop-external') b.disabled = busy || state.preparing || state.download?.phase === 'downloading';
       // One guard button at a time: start while idle, stop while a task runs.
-      if (op === 'plan') b.hidden = readiness.plan || !!state.running;
-      if (op === 'start') { b.hidden = !!state.running; b.disabled ||= !readiness.ready; b.classList.toggle('cr-btn-pri', readiness.ready); b.classList.toggle('cr-btn-sec', !readiness.ready); }
+      // 准备阶段只在步骤旁显示登录和计划。守护运行时仍可检查登录或停止。
+      if (b.closest('.cr-acts')) {
+        if (op === 'login') b.hidden = bannerLogin || !!(checklist && !checklist.hidden && checklist.querySelector('[data-cr-op="login"]'));
+        if (op === 'test') b.hidden = !state.connected || !!state.running;
+        if (op === 'once') b.hidden = !readiness.ready || !!state.running;
+      }
+      if (op === 'start') { b.hidden = !!state.running || !readiness.ready; b.disabled ||= !readiness.ready; b.classList.toggle('cr-btn-pri', readiness.ready); b.classList.toggle('cr-btn-sec', !readiness.ready); }
       if (op === 'once') b.disabled ||= !readiness.ready;
       // 规则不是 7 天而组件还只会抢 7 天：启动和立即抢会白跑，按钮停用，原因写在旁边的节奏卡里。
       if ((op === 'start' || op === 'once') && schedBlocked()) b.disabled = true;
@@ -437,7 +445,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       const progress = d.phase === 'downloading' ? require('./download-progress-view').html({ ...d, total: d.total || d.bytes || 0 }, { title: '下载会议室组件' }) : '';
       const message = state.error || d.error || (loginIssue ? `${loginIssue.reason}。${loginIssue.hint}。`
         : loginOpen ? '登录浏览器已打开（Edge 窗口）：用工号密码或扫码登录，登好后窗口自动关闭。没看到窗口就点任务栏里的 Edge。'
-        : state.loginNeeded ? '会议室网页登录已失效，请重新登录。' : state.connected ? '控制组件需要更新，请停止任务后重新接通。' : state.preparing ? '正在准备组件，首次可能需要约 2 分钟。' : available ? '会议室组件已就绪，接通后即可操作。' : '首次使用需下载约 77 MB 的会议室组件，无需另外安装秘书终结者。');
+        : state.loginNeeded ? '会议室网页登录已失效，请重新登录。' : state.connected ? '控制组件需要更新，请停止任务后重新接通。' : state.preparing ? '正在准备组件，首次可能需要约 2 分钟。' : available ? '会议室组件已就绪，接通后即可操作。' : '首次下载会议室组件（约 77 MB），无需另装秘书终结者。');
       connection.dataset.tone = w3Line && !state.error ? w3Line.tone : state.error || d.error || state.loginNeeded || loginIssue ? 'warn' : 'info';
       // 2026-11-27 R51：被别的秘书终结者进程拦下时，就地给「重新检测」和「帮我结束它」。
       const blocked = (state.external || []).length ? button('recheck', '我已退出，重新检测', 'sec', 'cr-btn-sm') + button('stop-external', '帮我结束它', 'ghost', 'cr-btn-sm') : '';
@@ -458,6 +466,11 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       const lastEl = slot('last');
       lastEl.innerHTML = last ? `<span class="${resultTone(last.状态) === 'green' ? 'ok' : resultTone(last.状态) === 'red' ? 'bad' : ''}">${escape(last.状态)}</span> ${escape(last.会议室 || '')}` : '—';
       slot('last-note').textContent = last ? `${last.日期}${last.时间 ? ' · ' + last.时间 : ''}` : '还没有正式抢订记录';
+      // 空流程和空记录不占用首屏。掉线时保留已有进度、结果和失败原因。
+      const planned = roomReadiness(draft, state).plan;
+      slot('journey').hidden = !state.running && !planned && !Object.keys(state.phases || {}).length;
+      slot('recent-section').hidden = !history.length;
+      slot('next-section').hidden = !state.running && !planned;
       slot('phases').innerHTML = [['precheck', '登录预检'], ['prepare', '填表选会议室'], ['submit', '整点提交'], ['post', '会后动作']].map(([key, title]) => {
         const p = state.phases?.[key], status = p?.[0] || p?.status || '', text = p?.[1] || p?.text || '等待执行';
         return `<div class="cr-jy" data-state="${escape(status)}"><span class="cr-jy-ic">${icon(status === 'ok' ? 'tick' : status === 'bad' ? 'x' : 'clock', 14)}</span><b>${title}</b><p>${escape(text)}</p></div>`;
@@ -646,7 +659,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     const sig = JSON.stringify([mode, s.advanceDays, s.openTime, s.campus, pendingOp, s.advanceDaysSupported, s.componentMaxDays]);
     if (!force && card.dataset.sig === sig) return;
     card.dataset.sig = sig; card.hidden = !mode;
-    if (mode === 'confirm') card.innerHTML = `<b>确认抢订节奏</b><p>没从会议室名称和日程地点认出所在园区。各园区放号规则不同，核对后保存一次。</p>
+    if (mode === 'confirm') card.innerHTML = `<b>确认抢订节奏</b><p>未识别园区，请核对放号时间后保存。</p>
       <div class="cr-sched-row"><label>提前<input class="cr-input" data-cr-sched-input="advanceDays" type="number" min="1" max="${maxDays()}" step="1" value="${escape(s.advanceDays)}" aria-label="提前几天">天</label><label>每天<input class="cr-input" data-cr-sched-input="openTime" type="time" step="60" value="${escape(hm(s.openTime))}" aria-label="几点开放">开放</label></div>
       ${button('sched-save', pendingOp ? '保存并继续' : '保存', 'pri', 'cr-btn-sm')}`;
     else if (mode === 'blocked') card.innerHTML = `<b>${escape(s.source === 'campus' ? `${s.campus}园区提前 ${s.advanceDays} 天放号` : `提前 ${s.advanceDays} 天放号`)}</b><p class="cr-error">当前会议室组件${componentLimit()}，按这个规则抢不到，暂不启动；更新会议室组件后自动按 ${s.advanceDays} 天抢。开放时刻 ${escape(hm(s.openTime))} 已按规则设置。</p>`;

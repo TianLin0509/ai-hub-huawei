@@ -32,7 +32,7 @@ const CARD_MIN_W = 320, CARD_H = 138, GAP = 12;
 function sourceNotices(sources = {}) {
   const out = [];
   const w = sources.weclaw || {};
-  if (!w.present) out.push({ key: 'weclaw', bad: false, retry: '重新查找', text: '这台电脑上没找到员工助手。装上员工助手（公司软件中心可装）后，这里会多出员工助手里的公司技能，可一键导入给 Claude、CodeAgent 用；已经装了的话点「重新查找」。' });
+  if (!w.present) out.push({ key: 'weclaw', bad: false, retry: '重新查找', text: '没找到员工助手，仅部分技能需要它。可在公司软件中心安装。' });
   else if (w.error) out.push({ key: 'weclaw', bad: true, retry: '重试', text: '员工助手的技能这次没读到：' + w.error });
   else if (w.reason && !w.count) out.push({ key: 'weclaw', bad: false, retry: '重试', text: w.reason });
   if (sources.local?.error) out.push({ key: 'local', bad: true, retry: '重试', text: '本机各家 AI 已装的技能这次没读到：' + sources.local.error });
@@ -51,7 +51,7 @@ function cardAction(item) {
 }
 const popText = n => { const v = Number(n) || 0; return v >= 10000 ? `${(v / 10000).toFixed(1).replace(/\.0$/, '')}w` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v); };
 const useLabel = item => (item.use === 'installed' && REMOVABLE.has(item.source) ? '已导入' : item.source === 'codeagent-expert' ? (item.use === 'installed' ? '各家已装' : 'CodeAgent 自带') : USE[item.use]?.[1] || '');
-/** 卡片上除下载量外再挂一个认证或推荐小标（只用真实数据，纯函数）。 */
+/** 卡片和详情共用同一个标记，认证优先于推荐。 */
 function cardBadge(item) {
   const b = superCardBadges(item).filter(x => x.cls !== 'hot');
   return b.find(x => x.cls === 'cert') || b[0] || null;
@@ -414,12 +414,15 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     const btn = `<button type="button" class="spz-btn${a.primary ? ' p' : ''}" data-spz="${a.op}" data-id="${esc(it.id)}"${busy ? ' disabled' : ''}>${mine ? busyText(a.op) : esc(a.label)}</button>`;
     const badge = cardBadge(it);
     const title = it.friendlyTitle || it.displayName || it.name;
-    const hot = Number(it.downloads) > 0 ? `<span class="spz-use n" title="${esc(it.statDate ? `官方市场 ${it.statDate} 实测` : '官方市场真实下载量')}">🔥 ${esc(popText(it.downloads))} 下载</span>` : '';
+    // 卡片只留操作所需的来源和限制。展开后再看技术名称、下载量和推荐理由。
+    const needsHelper = it.use === 'unavailable' && it.source === 'curated';
+    const showBadge = badge && (badge.cls === 'cert' || category !== 'newcomer');
+    const alsoShowUse = it.use !== 'ok' && !(it.use === 'installed' && it.source === 'local');
     const merged = (it.mergedSources || []).length > 1 ? it.mergedSources.join(' · ') : (SOURCE_TAG[it.source] || it.source);
     return `<div class="spz-card${detail?.id === it.id ? ' on' : ''}" role="listitem" tabindex="0" data-id="${esc(it.id)}" data-use="${esc(it.use)}" data-source="${esc(it.source)}">`
-      + `<div class="spz-ct"><span class="spz-av">${esc(Array.from(title)[0] || '?')}</span><div class="spz-cn"><b title="${esc(title)}">${esc(title)}</b>${title !== it.name ? `<code>${esc(it.name)}</code>` : ''}</div></div>`
+      + `<div class="spz-ct"><div class="spz-cn"><b title="${esc(title !== it.name ? title + ' · ' + it.name : title)}">${esc(title)}</b></div>${showBadge ? `<span class="spz-bd ${esc(badge.cls)}">${esc(badge.text)}</span>` : ''}</div>`
       + `<p class="spz-cd" title="${esc(it.plainLine || it.description)}">${esc(it.plainLine || it.description || '没有描述')}</p>`
-      + `<div class="spz-cf"><span class="spz-tag s-${esc(it.source)}" title="${esc(merged)}">${esc(merged)}</span>${hot || `<span class="spz-use ${tone}">${esc(useLabel(it))}</span>`}${badge ? `<span class="spz-bd ${esc(badge.cls)}">${esc(badge.text)}</span>` : ''}${it.companyOnly ? '<span class="spz-co" title="技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了">仅公司</span>' : ''}<i></i>${btn}</div></div>`;
+      + `<div class="spz-cf"><span class="spz-tag s-${esc(it.source)}" title="${esc(merged)}">${esc(needsHelper ? useLabel(it) : it.source === 'local' ? '本机已装' : merged)}</span>${alsoShowUse && !needsHelper ? `<span class="spz-use ${tone}">${esc(useLabel(it))}</span>` : ''}${it.companyOnly ? '<span class="spz-co" title="技能里用到公司内网地址、工号或公司邮箱，离开公司网络可能用不了">仅公司</span>' : ''}<i></i>${btn}</div></div>`;
   }
   function renderGrid() {
     const grid = $('.spz-grid'), pager = $('.spz-pager'), noteEl = $('.spz-note');
@@ -466,7 +469,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     if (!item) { dr.innerHTML = ''; return; }
     const [tone] = USE[item.use] || ['n'];
     const p = detail.preview;
-    const meta = [SOURCE_TAG[item.source] === '本机' ? '本机已装' : `来自${SOURCE_TAG[item.source]}`, item.version ? `v${item.version}` : ''].filter(Boolean).join(' · ');
+    const badge = cardBadge(item);
+    const sources = (item.mergedSources || []).length > 1 ? item.mergedSources.join(' · ') : SOURCE_TAG[item.source] || item.source;
+    const altName = item.friendlyTitle && item.displayName !== item.friendlyTitle && item.displayName !== item.name ? item.displayName : '';
+    const meta = [altName, sources === '本机' ? '本机已装' : `来自${sources}`, item.version ? `v${item.version}` : '',
+      badge?.text, Number(item.downloads) > 0 ? `${popText(item.downloads)} 下载${item.statDate ? ' · ' + item.statDate : ''}` : ''].filter(Boolean).join(' · ');
     let body = `<p class="spz-dd">${esc(item.description || '没有描述')}</p>`;
     if (item.use === 'delegate') {
       const why = (item.deps || []).filter(d => d.key === 'inner-browser').map(() => '它要用员工助手内嵌的浏览器脚本办事，HUB-H 里没有同样的浏览器');
@@ -494,7 +501,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
       if ((item.skills || []).length) body += `<h3>会一起带上的内置技能</h3><p class="spz-dd">${esc(item.skills.join('、'))}</p>`;
       if ((item.installedIn || []).length > 1) body += `<h3>已装到</h3><p class="spz-dd">${esc(item.installedIn.map(targetLabel).join('、'))}</p>`;
     } else if (item.source === 'cloud') {
-      body += `<p class="spz-muted">来自全公司官方市场${item.downloads ? `，${esc(popText(item.downloads))} 次下载` : ''}。点「一键安装」会用官方命令行装进本机各家 AI，首次会先在后台装官方组件（约 1 分钟）。</p>`;
+      body += `<p class="spz-muted">点「一键安装」会用官方命令行装进本机各家 AI，首次会先在后台装官方组件（约 1 分钟）。</p>`;
     } else {
       body += '<p class="spz-muted">来自 AgentCenter 插件市场，装给 CodeAgent 用。</p>';
     }
@@ -508,7 +515,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
       if (chips) body += `<h3>装到</h3><div class="spz-chips">${chips}</div>`;
     }
     const line = detail.note ? `<div class="spz-line${detail.note.ok ? ' ok' : ' bad'}" title="${esc(detail.note.text)}"><span>${esc(detail.note.text)}</span>${detail.note.retry ? `<button type="button" class="spz-btn s" data-spz="retry"${busy ? ' disabled' : ''}>重试</button>` : ''}</div>` : '';
-    dr.innerHTML = `<div class="spz-dh"><div><h2>${esc(item.displayName || item.name)}<span class="spz-use ${tone}">${esc(useLabel(item))}</span>${item.companyOnly ? '<span class="spz-co">仅公司</span>' : ''}</h2><p>${esc(meta)}${item.displayName && item.displayName !== item.name ? ` · <code>${esc(item.name)}</code>` : ''}</p></div>`
+    dr.innerHTML = `<div class="spz-dh"><div><h2>${esc(item.friendlyTitle || item.displayName || item.name)}<span class="spz-use ${tone}">${esc(useLabel(item))}</span>${item.companyOnly ? '<span class="spz-co">仅公司</span>' : ''}</h2><p>${esc(meta)}${(item.friendlyTitle || item.displayName || item.name) !== item.name ? ` · <code>${esc(item.name)}</code>` : ''}</p></div>`
       + `<button type="button" class="spz-x" data-spz="close-detail" aria-label="关闭详情">×</button></div><div class="spz-db">${body}</div><div class="spz-da">${line}<div class="spz-dbtn">${drawerAction(item)}</div></div>`;
   }
   // 按钮上的进行中文字：动作 + 已用秒数（每秒由 armTicker 刷新）

@@ -1,42 +1,74 @@
 'use strict';
 
+const { t } = require('../core/i18n');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function createStickers(invoke, notify) {
   let catalog;
   try { catalog = require('./assets/welink-stickers/catalog.json'); }
   catch { return {html:()=>'<div class="wbb-emptybox">本版本尚未附带表情图片。已有 WeLink 功能不受影响。</div>', click:()=>{}, change:()=>{} }; }
   const pick = new Set();
-  const sets = [...new Set(catalog.map(x=>x.pack))];
+  const byId = new Map(catalog.map(item=>[item.id,item]));
+  const featureIds = [
+    '22-04','23-04','24-04','22-01','23-05','24-01',
+    '22-05','23-09','24-06','22-06','23-12','24-09',
+    '22-08','23-14','24-07','22-20','23-18','24-15',
+    '22-13','23-17','24-22','22-22','23-24','24-23'
+  ];
+  const featured = featureIds.map(id=>byId.get(id)).filter(Boolean);
+  const heroes = [...new Set(featured.map(item=>item.pack))];
+  const classic = [...new Set(catalog.map(item=>item.pack))].filter(p=>!heroes.includes(p));
+  const sets = [...heroes,...classic];
   const number = 12;
-  let active = sets[0], page = 0, selectedOnly = false, status = '', busy = false, launching = false, failed = false, location = '', epoch = 0;
+  // A selection spans packs. The featured list points at the original records.
+  let active = featured.length ? '' : sets[0], page = 0, selectedOnly = false, status = '', busy = false, launching = false, failed = false, location = '', epoch = 0;
   let progressText = '', exporting = false, cancellable = false, cancelling = false;
-  const current = () => catalog.filter(x => selectedOnly ? pick.has(x.id) : x.pack === active);
+  const current = () => selectedOnly ? catalog.filter(x=>pick.has(x.id)) : active ? catalog.filter(x=>x.pack===active) : featured;
+  function choices() {
+    const shortcut = (pack,inner) => '<button type="button" class="wbst-cover" data-wbst-feature="'+esc(pack)+'" aria-pressed="'+(!selectedOnly&&active===pack)+'"'+(busy?' disabled':'')+'>'+inner+'</button>';
+    const portraits = ['22','23','24'].map(id=>'<img src="./assets/welink-stickers/hero-'+id+'.webp" alt="">').join('');
+    const cards = heroes.map(pack=>{
+      const key=featured.find(item=>item.pack===pack).id.slice(0,2);
+      const [model,name]=pack.split(' · ');
+      return shortcut(pack,'<img class="wbst-art" src="./assets/welink-stickers/hero-'+key+'.webp" alt="">'+
+        '<span class="wbst-identity"><small>'+esc(model)+'</small><b>'+esc(name)+'</b></span>');
+    }).join('');
+    return '<div class="wbst-feature">'+shortcut('','<span class="wbst-identity"><small><span aria-hidden="true">✦ </span><span>推荐</span></small><b>日常精选</b></span><span class="wbst-fan" aria-hidden="true">'+portraits+'</span>')+cards+'</div>';
+  }
   function html() {
     const list = current(), total = Math.max(1,Math.ceil(list.length/number));
     page = Math.min(Math.max(0,page),total-1);
     const rows = list.slice(page*number, (page+1)*number);
     const chosen = list.length>0 && list.every(x=>pick.has(x.id));
     const btn = (id,word,off=false,css='') => '<button type="button" class="wbb-btn '+css+'" data-wbst-'+id+(off||busy?' disabled':'')+'>'+word+'</button>';
-    return '<section class="wbb-stickers"><div class="wbst-line"><b>AI HUB-H 表情小队 <small>v1.2</small></b>'+
-      '<select aria-label="角色套装" data-wbst-set'+(busy?' disabled':'')+'>'+sets.map(p=>'<option '+(!selectedOnly&&active===p?'selected ':'')+'value="'+esc(p)+'">'+esc(p)+'</option>').join('')+
-      '<option value="" '+(selectedOnly?'selected':'')+'>全部已选</option></select>'+
-      (selectedOnly?btn('back','返回选图'):btn('all',chosen?'取消整套':'整套选中'))+
-      btn('review','已选 '+pick.size+' 张',selectedOnly||!pick.size)+
+    const options = names=>names.map(p=>'<option '+(!selectedOnly&&active===p?'selected ':'')+'value="'+esc(p)+'">'+esc(p)+'</option>').join('');
+    const preview = [...pick].slice(-3).map(id=>'<img alt="" src="./assets/welink-stickers/'+esc(id)+'.webp">').join('');
+    return '<section class="wbb-stickers">'+choices()+
+      '<div class="wbst-line wbst-tools"><b>表情小队</b><small>v2.0</small>'+
+      '<select aria-label="角色套装" data-wbst-set'+(busy?' disabled':'')+'>'+
+        '<option value="" '+(!selectedOnly&&!active?'selected ':'')+'>日常精选</option>'+
+        '<optgroup label="'+esc(t('开场搭档'))+'">'+options(heroes)+'</optgroup><optgroup label="'+esc(t('经典套装'))+'">'+options(classic)+'</optgroup>'+
+        (selectedOnly?'<option value="picked" selected disabled>全部已选</option>':'')+'</select>'+
+      '<span class="wbst-size">'+list.length+' 张表情</span>'+
+      (selectedOnly?btn('back','返回选图'):btn('all',chosen?(active?'取消整套':'取消精选'):active?'整套选中':'选中精选'))+
       '<span class="wbst-gap"></span>'+btn('prev','上一页',page===0)+'<span>'+(page+1)+' / '+total+'</span>'+btn('next','下一页',page+1>=total)+'</div>'+
-      '<div class="wbst-grid">'+rows.map(x=>'<button type="button" data-wbst-item="'+esc(x.id)+'" aria-pressed="'+pick.has(x.id)+'" '+(busy?'disabled':'')+' title="'+esc(x.pack)+' · '+esc(x.text)+'"><img src="./assets/welink-stickers/'+esc(x.id)+'.webp" alt="'+esc(x.text)+'"><span>'+esc(x.text)+'</span><i aria-hidden="true">'+(pick.has(x.id)?'✓':'+')+'</i></button>').join('')+
+      '<div class="wbst-grid">'+rows.map(x=>'<button type="button" data-wbst-item="'+esc(x.id)+'" aria-pressed="'+pick.has(x.id)+'" '+(busy?'disabled':'')+' title="'+esc(x.pack)+' · '+esc(x.text)+'"><img src="./assets/welink-stickers/'+esc(x.id)+'.webp" alt=""><span>'+esc(x.text)+'</span><i aria-hidden="true">'+(pick.has(x.id)?'✓':'+')+'</i></button>').join('')+
       (!rows.length?'<p>还没选图，返回后点喜欢的表情。</p>':'')+'</div>'+
-      '<div class="wbst-line"><div class="wbst-text"><strong data-wbst-status role="status">'+esc(status||'首次保存按套从内源下载原图，再次使用可离线保存。')+'</strong>'+
+      '<div class="wbst-line wbst-footer"><div class="wbst-text"><strong data-wbst-status role="status">'+esc(status||'首次保存按套从内源下载原图，再次使用可离线保存。')+'</strong>'+
       (location?'<div class="wbst-path" title="'+esc(location)+'">'+esc(location)+'</div>':'')+
       '<div>在 WeLink 自定义表情中选取 PNG。保存不会发消息，也不会改动已有收藏。</div></div>'+
+      (busy||location?'':'<span class="wbst-preview" aria-hidden="true">'+preview+'</span>')+
+      btn('review','已选 '+pick.size+' 张',selectedOnly||!pick.size)+
       (location ? btn('launch',launching?'正在打开…':'打开 WeLink') : '')+
       (busy&&cancellable?'<button type="button" class="wbb-btn" data-wbst-cancel '+(cancelling?'disabled':'')+'>'+(cancelling?'正在取消…':'取消下载')+'</button>':'')+btn('export',exporting?'正在准备…':failed?'重试':'保存并打开文件夹',pick.size===0,'p')+'</div></section>';
   }
   function reset(){status='';failed=false;location=''}
+  function showPack(pack) {
+    if (pack!==''&&!sets.includes(pack)) return;
+    active=pack;selectedOnly=false;page=0;notify();
+  }
   function change(e){
     const el=e.target;
-    if(!el?.matches?.('[data-wbst-set]')||busy)return;
-    selectedOnly=!el.value;if(!selectedOnly)active=el.value;
-    page=0;notify()
+    if(el?.matches?.('[data-wbst-set]')&&!busy)showPack(el.value);
   }
   function click(e) {
     const el=e.target.closest('.wbb-stickers button');
@@ -44,6 +76,7 @@ function createStickers(invoke, notify) {
     if('wbstCancel' in el.dataset){void cancel();return}
     if(busy)return;
     const a=el.dataset;
+    if('wbstFeature' in a){showPack(a.wbstFeature);return}
     if(a.wbstItem){const id=a.wbstItem;pick.has(id)?pick.delete(id):pick.add(id);reset()}
     else if('wbstPrev' in a)page--;
     else if('wbstNext' in a)page++;

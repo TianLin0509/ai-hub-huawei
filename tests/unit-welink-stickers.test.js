@@ -38,7 +38,7 @@ test('未取得 WeLink 状态仍可打开本地图库，并能回到总览重试
     assert.match(pageHtml(viewModel(null,state)),/data-wbb-tab="stickers"/);
     const html=pageHtml(viewModel(null,{...state,tab:'stickers'}),local);
     assert.match(html,/data-wbb-tab="overview"/);
-    assert.match(html,/data-wbst-item="01-01"/);
+    assert.match(html,/data-wbst-item="22-04"/);
     assert.doesNotMatch(html,/wbb-emptybox/);
   }
 });
@@ -111,4 +111,83 @@ test('失败可重试，重复点击不会重入，成功只显示已保存',asy
  complete({ok:true,opened:true,count:1,dir:'local'});
  await new Promise(r=>setImmediate(r));assert.match(lib.html(),/已保存 1 张/);
  assert.doesNotMatch(lib.html(),/导入成功/);
+});
+
+test('首屏推荐三位开场角色，切套与查看已选时不丢跨套选择',async()=>{
+  let saved;
+  const lib=createStickers(async (action,{ids})=>{saved=ids;return {ok:true,count:ids.length,opened:true}},()=>{});
+  const click=dataset=>lib.click({target:{closest:()=>({dataset})}});
+  const ids=()=>[...lib.html().matchAll(/data-wbst-item="([^"]+)"/g)].map(m=>m[1]);
+  const change=value=>lib.change({target:{matches:s=>s==='[data-wbst-set]',value}});
+  assert.equal(data.length,576);
+  assert.equal(new Set(data.map(x=>x.id)).size,576);
+  assert.equal(new Set(data.map(x=>x.pack)).size,24);
+  assert.equal((lib.html().match(/data-wbst-feature=/g)||[]).length,4);
+  const first=ids();
+  assert.deepEqual(first.slice(0,3),['22-04','23-04','24-04']);
+  click({wbstNext:''});
+  const chosen=first.concat(ids());
+  assert.equal(new Set(chosen).size,24);
+  for(const id of ['22','23','24']) {
+    assert.equal(chosen.filter(k=>k.startsWith(id+'-')).length,8);
+    await fs.access(path.join(root,'hero-'+id+'.webp'));
+  }
+  click({wbstAll:''});
+  assert.match(lib.html(),/已选 24 张/);
+  for(const key of ['22','23','24']){
+    const pack=data.find(x=>x.id.startsWith(key+'-')).pack;
+    click({wbstFeature:pack});
+    assert.equal(ids()[0],key+'-01');
+  }
+  change(data[0].pack);
+  assert.equal(ids()[0],'01-01');
+  click({wbstItem:'01-01'});
+  click({wbstReview:''});
+  assert.match(lib.html(),/已选 25 张/);
+  click({wbstBack:''});
+  click({wbstFeature:''});
+  assert.deepEqual(ids(),first);
+  click({wbstAll:''});
+  assert.match(lib.html(),/已选 1 张/);
+  click({wbstItem:'22-04'});
+  click({wbstExport:''});
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(saved,['01-01','22-04']);
+});
+test('新旧表情同时保存只访问各自版本，保留原来 21 套的缓存文件名',async()=>{
+  const observed=[];
+  const download=async({version,openx,expect,dest})=>{
+    observed.push([version,openx.release,expect.file,path.basename(dest)]);
+    return observed.length===3?{ok:false,attempts:[{reason:'offline'}]}:{ok:true};
+  };
+  const r=await prepareStickers({ids:['22-04','01-01','22-05','24-03']},{root,cache:root,download});
+  assert.equal(r.ok,false);
+  assert.match(r.error,/offline/);
+  assert.equal(r.count,0);
+  assert.deepEqual(observed,[['22','1.1.0'],['01','1.0.0'],['24','1.1.0']].map(([k,v])=>{
+    const file='hubh-welink-stickers-'+k+'-'+v+'.zip';
+    return [v,'welink-stickers-'+v,file,file];
+  }));
+  const {packs,version}=require('../renderer/assets/welink-stickers/packs.json');
+  for(const [id,pack] of Object.entries(packs)){
+    const expected=Number(id)<=21?'1.0.0':'1.1.0';
+    assert.equal(pack.version||version,expected);
+    assert.equal(pack.file,'hubh-welink-stickers-'+id+'-'+expected+'.zip');
+  }
+});
+
+test('英文界面能识别两组名称、当前数量和精选的两个操作',()=>{
+  const i18n=require('../core/i18n');
+  const before=i18n.getLanguage();
+  try{
+    i18n.setLanguage('en');
+    const lib=createStickers(()=>{},()=>{});
+    const html=lib.html();
+    assert.match(html,/optgroup label="Opening characters"/);
+    assert.match(html,/optgroup label="Classic packs"/);
+    const size=html.match(/class="wbst-size">([^<]+)/)[1];
+    assert.equal(i18n.translate(size),'24 stickers');
+    assert.equal(i18n.translate('选中精选'),'Select all picks');
+    assert.equal(i18n.translate('取消精选'),'Deselect picks');
+  }finally{i18n.setLanguage(before)}
 });

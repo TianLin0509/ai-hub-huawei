@@ -191,6 +191,26 @@ test('移除排队消息后显示未发出，停止排队消息也不会中断�
   f.requests[0].resolve({ stopReason: 'end_turn' });
 });
 
+test('停止超时后接回群聊，结果不明也能结束等待，无需完成通知', { timeout: 3000 }, async t => {
+  const f = fixture(t);
+  const pending = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '停止后核对' });
+  await until(() => f.requests.length === 1);
+  f.native.acknowledge();
+  await until(() => f.dispatcher.getActiveWatchers().has(f.sid));
+  const { id } = f.native.active;
+  f.native.groupRecoveryPending = true;
+  f.native.apply({ type: 'disconnect', reason: '停止超时' });
+  f.native.apply({ type: 'submission', submission: { ...f.native.runtime.submission, status: 'unknown' } });
+  await until(() => f.orch().getAttempt(id).status === 'recovering');
+  f.native.active = null;
+  f.native.runtime = { ...f.native.runtime, connection: 'connected', turnId: null };
+  f.native.groupRecoveryPending = false;
+  f.native.emit('group-recovery');
+  const result = (await pending).results[0];
+  assert.equal(result.failure.code, 'submission_unknown');
+  assert.equal(f.dispatcher.getActiveWatchers().has(f.sid), false);
+});
+
 test('serve 自动恢复期间保留群聊 watcher，恢复后只收本轮完整回答', async t => {
   const f = fixture(t);
   const pending = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '断线后继续' });

@@ -287,5 +287,11 @@
   "图包和目录不匹配，请检查更新后重试。": "The pack does not match the catalog. Check for an update and try again.",
   "检查本机图包": "Checking cached packs",
   "获取图包": "Getting sticker pack",
-  "约余 {0} 秒": "About {0} seconds remaining"
+  "约余 {0} 秒": "About {0} seconds remaining",
+  "日常精选": "Daily picks",
+  "开场搭档": "Opening characters",
+  "经典套装": "Classic packs",
+  "选中精选": "Select all picks",
+  "取消精选": "Deselect picks",
+  "{0} 张表情": "{0} stickers"
 }
