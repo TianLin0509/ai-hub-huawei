@@ -1565,6 +1565,19 @@ function createTeamService(deps) {
     delete own.leadDeletedAt; save(own);
     return { ok: true, changed: true };
   }
+  // 用户改了会话名（main/session-title-service.js 回调）：它在某队在队时，把团队记录里的成员名一起改掉并落盘，
+  // 负责人提示、hub-team 状态、赛马、召回都读这份；给负责人留一条不唤醒的说明，免得还按旧名派活（#1684）。
+  function onSessionRenamed(rawSid, rawTitle) {
+    if (frozen) return { ok: false, reason: 'frozen' };
+    const sid = String(rawSid || ''), title = String(rawTitle || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const up = sid && title ? teamOfMember(sid) : null;
+    if (!up || up.member.title === title) return { ok: true, changed: false };
+    const old = up.member.title;
+    up.member.title = title;
+    save(up.team);
+    if (up.member.memberId !== LEAD) enqueue(up.team, 'hub', LEAD, `${up.member.memberId} 已由用户改名：「${old || up.member.role || ''}」→「${title}」，之后按新名称呼它。`, { wake: false, passive: true });
+    return { ok: true, changed: true, leadSid: up.team.leadSid, memberId: up.member.memberId };
+  }
   function detachSession(args = {}) {
     if (frozen) throw Error('Hub 正在关闭');
     const sid = String(args.sid || args.sessionId || '');
@@ -2753,7 +2766,7 @@ function createTeamService(deps) {
     const target = team && memberById(team, String(memberId || ''));
     return target && target.memberId !== LEAD ? enqueue(team, 'hub', target.memberId, String(text || ''), { wake: true }) : null;
   }
-  return { start, stop, invoke, attachSessions, detachSession, onSessionDeleted, onSessionRestored, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
+  return { start, stop, invoke, attachSessions, detachSession, onSessionDeleted, onSessionRestored, onSessionRenamed, createParent, teamTree, setBriefer, treeDepthOf: sid => tree.depthOf(sid), movedOut: sid => TeamTree.LEFT_REASONS.includes(latestDismissed(sid)?.member.dismissReason), everInTree: sid => !!(teamOfMember(sid) || latestDismissed(sid)), leftDepthOf, treeOf: () => tree, decide, accounts, listTeams, attachMember, adoptHubChild, isHubSeat, releaseHubSeat, leadOptions, memberKinds, teamOfLead, teamOfMember, setMemberGuard, notifyLead, notifyMember, flush: lead => { const t = teamOfLead(lead); return t ? flush(t) : null; },
     tick, freeze: () => { frozen = true; }, unfreeze: () => { frozen = false; }, watch: () => { lastWatch = 0; watch(); } };
 }
 

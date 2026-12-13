@@ -135,10 +135,42 @@ function countLine(key, list) {
 
 // 返回 null 表示不改（非 MCP 工具），否则
 // { title, subject, tone: ok|warn|bad|'', statusText, lines[] }
+// DSH 沙箱拦截（W2 C 项，2026-12-12）：只认 DSH 的两句固定原文（326 真包绿区实测取回），认不出的不猜、保持原样。
+//   ① 只读档下写文件被拦：「[sandbox: file access denied under read-only mode]」
+//   ② 用户在审批里点了拒绝：「the user rejected escalating this operation」
+const SANDBOX_DENIED = /\[sandbox: file access denied under read-only mode\]/;
+const SANDBOX_REJECTED = /the user rejected escalating this operation/;
+function sandboxBlockKind(result) {
+  const text = String(result || '').slice(0, 4000);
+  if (SANDBOX_REJECTED.test(text)) return 'rejected';
+  if (SANDBOX_DENIED.test(text)) return 'denied';
+  return '';
+}
+// 被拦的是哪次写入 / 哪条命令：DSH 卡片的工具对象 input 带 path / command（title 是工具名，不能拿来当主题）。
+function sandboxSubject(activity) {
+  const input = activity.input && typeof activity.input === 'object' ? activity.input : {};
+  for (const key of ['command', 'file_path', 'path', 'target_path']) {
+    const v = input[key];
+    if (typeof v === 'string' && v.trim()) return clip(v.trim(), 120);
+  }
+  const detail = typeof activity.detail === 'string' ? activity.detail.trim() : '';
+  return detail && detail !== activity.name ? clip(detail, 120) : '';
+}
+// 只认失败的工具（审查 W2-C P1-2：成功读到含这两句字样的文件不算）。
+function sandboxHuman(activity) {
+  if (!activity || !(activity.status === 'failed' || activity.isError === true)) return null;
+  const kind = sandboxBlockKind(activity.result);
+  if (!kind) return null;
+  const base = { title: String(activity.name || '工具'), subject: sandboxSubject(activity), tone: 'bad' };
+  if (kind === 'rejected') return { ...base, statusText: '你没放行', lines: ['这次放行没有被批准，DSH 没有执行这一步。', '需要的话再让它做一次，弹出审批时点「允许一次」。'] };
+  // 只读沙箱 = DSH 的「编辑前确认」档（core/permission-modes.js）：工作目录内外的写入都要先批准（审查 W2-C P1-1）
+  return { ...base, statusText: '被沙箱拦下', lines: ['当前是「编辑前确认」档（只读沙箱），这次写入先被 DSH 拦下了。', 'DSH 通常会接着申请放行：看到审批点「允许一次」就能继续。想让它在工作目录里直接写，可以把权限档换成「自动编辑」。'] };
+}
+
 function toolHumanSummary(activity) {
   if (!activity) return null;
   const parsedName = parseToolName(activity.name);
-  if (!parsedName) return null;
+  if (!parsedName) return sandboxHuman(activity); // MCP 工具走下面自己的人话，不认沙箱（审查 W2-C P1-2）
   const { server, tool } = parsedName;
   const label = TOOL_LABELS[tool] || tool.replace(/_/g, ' ');
   const serverLabel = Object.prototype.hasOwnProperty.call(SERVER_LABELS, server) ? SERVER_LABELS[server] : server;
@@ -278,7 +310,7 @@ function humanFields(object, { max = 12 } = {}) {
 }
 const humanFieldsText = (object, options) => humanFields(object, options).map(([k, v]) => `${k}：${v}`).join('\n');
 
-module.exports = { parseJsonResult, humanError, humanErrorText, toolHumanSummary, humanFields, humanFieldsText };
+module.exports = { parseJsonResult, humanError, humanErrorText, toolHumanSummary, humanFields, humanFieldsText, sandboxBlockKind };
 
 // Codex 原生命令（/status /mcp /hooks /usage …）的结果：先给几行人话，原始 JSON 放在后面的代码块里备查。
 function humanCommandOutput(result) {

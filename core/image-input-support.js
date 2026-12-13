@@ -12,7 +12,8 @@ const NON_VISION_KINDS = new Set(['deepseek', 'deepseek-acp', 'deepseek-claude']
 const OWN_MODEL = /claude|opus|sonnet|haiku|fable|gpt|^o\d|codex|gemini|^default$|^auto$/i;
 
 function modelLacksVision(model) {
-  return NON_VISION_MODEL.test(String(model || '').trim());
+  // 公司线路的模型名带线路前缀（hub-company/、company-proxy/），先剥掉再认（Issue #191 复审 P1-1）；其他线路前缀不动。
+  return NON_VISION_MODEL.test(String(model || '').trim().replace(/^(?:hub-company|company-proxy)\//, ''));
 }
 
 // 返回 true（能看图）、false（看不了）、null（不确定，不标）。

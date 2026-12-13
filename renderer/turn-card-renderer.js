@@ -897,9 +897,14 @@ function renderTurnCardContent(turn, context = {}) {
   const failedActivities = (turn.toolCalls || []).map(normalizeToolActivity).filter(a => a.status === 'failed' || a.isError === true);
   // 授权提示没人点、CLI 等到超时报错的：单独说清「没人授权，已超时」，免得只看到「失败」当成故障。
   const permissionTimeouts = failedActivities.filter(a => isPermissionTimeout(a.result)).length;
-  const processFailures = failedActivities.length - permissionTimeouts;
+  let sandboxKindOf = () => '';
+  if (/^deepseek/.test(String(turn.kind || ''))) { try { const fn = require('../core/human-readable').sandboxBlockKind; if (typeof fn === 'function') sandboxKindOf = fn; } catch { /* 旧版没有就不分 */ } }
+  const sandboxKinds = failedActivities.filter(a => !isPermissionTimeout(a.result)).map(a => sandboxKindOf(a.result));
+  const sandboxBlocked = sandboxKinds.filter(k => k === 'denied').length;
+  const sandboxRejected = sandboxKinds.filter(k => k === 'rejected').length;
+  const processFailures = failedActivities.length - permissionTimeouts - sandboxBlocked - sandboxRejected;
   const processHtml = isSimple && (toolHtml || (!isUser && _renderMetaPills(turn)))
-    ? `<details class="chat-process" data-copy-exclude><summary title="展开本轮工具结果与用量">工具${processCount ? ` ${processCount} 条` : ''}${processFailures ? `<span class="chat-process-warning"> · ${processFailures} 项失败</span>` : ''}${permissionTimeouts ? `<span class="chat-process-warning"> · ${permissionTimeouts} 项没人授权，已超时</span>` : ''}</summary><div class="chat-process-body">${toolHtml}${_renderMetaPills(turn)}</div></details>` : '';
+    ? `<details class="chat-process" data-copy-exclude><summary title="展开本轮工具结果与用量">工具${processCount ? ` ${processCount} 条` : ''}${processFailures ? `<span class="chat-process-warning"> · ${processFailures} 项失败</span>` : ''}${permissionTimeouts ? `<span class="chat-process-warning"> · ${permissionTimeouts} 项没人授权，已超时</span>` : ''}${sandboxBlocked ? `<span class="chat-process-warning"> · ${sandboxBlocked} 项被沙箱拦下</span>` : ''}${sandboxRejected ? `<span class="chat-process-warning"> · ${sandboxRejected} 项没放行</span>` : ''}</summary><div class="chat-process-body">${toolHtml}${_renderMetaPills(turn)}</div></details>` : '';
   // 结束后的统计行（renderer/turn-live-status.js renderFootMeta）：卡片头画了「工具 N 条」明细时，底部给可点的「▸ 工具 N 条」，点了展开那份明细。
   const footHtml = live ? liveView.renderFootMeta(live, escapeHtml, { toolCount: processHtml && toolHtml ? processCount : 0, failures: processFailures, time: ts }) : '';
 

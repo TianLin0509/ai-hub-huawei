@@ -9,7 +9,20 @@ function publicSettings(config) {
   return { nodePath: value.nodePath || '', baseURL: value.baseURL || PLAN_BASE_URL,
     apiKeySet: !!value.apiKey, providers: value.providers || {} };
 }
-function registerAcpIpc(ipcMain, {sessionManager} = {}) {
+function registerAcpIpc(ipcMain, {sessionManager, companyProxy = () => null, getConfig: readConfig = getConfig} = {}) {
+  // 公司版 Hub 线路工具查状态前先拉起本机反代（core/hub-route-proxy.js）；拉不起来时在模型清单里给一条带原因、不可选的项，
+  // 那条不可选项（id 为空）给读清单的调用方看；启动中心的下拉按 id 过滤掉它，原因与按钮由 companyRoute 驱动的提示行显示（复审 P2-1）。
+  const hubRoute = require('../../core/hub-route-proxy');
+  // background：打开启动中心时的顺带预查（renderer loadPrimaryModelCatalogs）；工具没装等情况不为它拉反代。
+  const withCompanyRoute = async (kind, compute, { background = false } = {}) => {
+    const config = readConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
+    const before = background ? compute(config, dataDir) : null;
+    const installed = !before || before.diagnosis?.state !== 'none';
+    const route = await hubRoute.prepareForStatus(kind, config, companyProxy(), { dataDir, background, installed });
+    const status = before && route.ok && hubRoute.skipBackgroundPull(config, { installed }) ? before : compute(config, dataDir);
+    if (route.ok) return status;
+    return { ...status, models: [hubRoute.problemOption(route), ...(status.models || [])], companyRoute: route };
+  };
   ipcMain.handle('acp:queue', (_event, {sessionId,id,action,epoch,withAttachments} = {}) => {
     const session=sessionManager?.getNativeSession(sessionId);
     if(session?.isCliProvider)throw new Error('请在 CLI 中管理待发送消息');
@@ -49,48 +62,43 @@ function registerAcpIpc(ipcMain, {sessionManager} = {}) {
   });
   ipcMain.handle('acp:settings:get', () => publicSettings(getConfig()));
   // pi（r39）：装没装、能用哪些模型线路。只读文件，不起进程；钥匙不出主进程。
-  ipcMain.handle('pi:status', () => {
+  ipcMain.handle('pi:status', (_event, request = {}) => withCompanyRoute('pi', (config, dataDir) => {
     const pi = require('../../core/pi-cli-profile');
-    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
     return { diagnosis: pi.diagnosePi(process.env), models: pi.piModelOptions(config, process.env, { dataDir }),
       defaultModel: pi.defaultPiModel(config, process.env, { dataDir }),
       routes: pi.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: pi.routeLabel(route) })) };
-  });
+  }, { background: !!request?.background }));
   // opencode（2026-11-26）：装没装、能用哪些模型线路（一键安装走 cli-tools:install，只从内源下载）。钥匙不出主进程。
   // Hermes（2026-11-28）：装没装、能用哪些模型线路（一键安装走 cli-tools:install，只从内源下载）。钥匙不出主进程。
-  ipcMain.handle('hermes:status', () => {
+  ipcMain.handle('hermes:status', (_event, request = {}) => withCompanyRoute('hermes', (config, dataDir) => {
     const hm = require('../../core/hermes-cli-profile');
-    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
     return { diagnosis: hm.diagnoseHermes(process.env), models: hm.hermesModelOptions(config, process.env, { dataDir }),
       defaultModel: hm.defaultHermesModel(config, process.env, { dataDir }),
       routes: hm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: hm.routeLabel(route) })) };
-  });
+  }, { background: !!request?.background }));
   // Kimi Code（2026-12-08）：装没装、Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）。钥匙不出主进程。
-  ipcMain.handle('kimi:status', () => {
+  ipcMain.handle('kimi:status', (_event, request = {}) => withCompanyRoute('kimi', (config, dataDir) => {
     const km = require('../../core/kimi-acp-profile');
-    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
     const native = require('../../core/model-options').MODEL_OPTIONS_BY_KIND?.kimi || [];
     const hub = km.kimiRouteModelOptions(config, process.env, { dataDir });
     return { diagnosis: km.diagnoseKimi(process.env), // 公司版有 Hub 线路时只列 Hub 线路（公司内网用不了 Kimi 自己的登录），默认就是公司线路；个人版 Kimi 自己的模型在前。
-    models: config.companyCli ? (hub.length ? hub : native) : [...native, ...hub],
+    models: config.companyCli ? hub : [...native, ...hub], // 公司版不退回 Kimi 自带模型（内网用不了，选了会静默落到自带登录）
       defaultModel: km.defaultKimiModel(config, process.env, { dataDir }),
       routes: km.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: km.routeLabel(route) })) };
-  });
+  }, { background: !!request?.background }));
   // Qwen Code（2026-12-08）：装没装、Hub 模型线路（只走 Hub 线路，qwen 自己的登录已被官方移除）。钥匙不出主进程。
-  ipcMain.handle('qwen:status', () => {
+  ipcMain.handle('qwen:status', (_event, request = {}) => withCompanyRoute('qwen', (config, dataDir) => {
     const qm = require('../../core/qwen-acp-profile');
-    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
     return { diagnosis: qm.diagnoseQwen(process.env), models: qm.qwenModelOptions(config, process.env, { dataDir }),
       defaultModel: qm.defaultQwenModel(config, process.env, { dataDir }),
       routes: qm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: qm.routeLabel(route) })) };
-  });
-  ipcMain.handle('opencode:status', () => {
+  }, { background: !!request?.background }));
+  ipcMain.handle('opencode:status', (_event, request = {}) => withCompanyRoute('opencode', (config, dataDir) => {
     const oc = require('../../core/opencode-cli-profile');
-    const config = getConfig(), dataDir = require('../../core/data-dir').getHubDataDir();
     return { diagnosis: oc.diagnoseOpencode(process.env), models: oc.opencodeModelOptions(config, process.env, { dataDir }),
       defaultModel: oc.defaultOpencodeModel(config, process.env, { dataDir }),
       routes: oc.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: oc.routeLabel(route) })) };
-  });
+  }, { background: !!request?.background }));
   // pi 会话存的模型这次能不能用（r39 审查 P1）：缺钥匙时返回线路和要补的 Key，界面就地给输入框。不返回钥匙本身。
   ipcMain.handle('pi:route-check', (_event, { model, profileId } = {}) => {
     const pi = require('../../core/pi-cli-profile');

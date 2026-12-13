@@ -8,6 +8,11 @@ const persistedKind = s => !!s && (!!s.meetingId || isAiKind(s.kind) || (typeof 
 function createTitleService(deps) {
   const { sessionManager, meetingManager, sessionStore, meetingStore, stateStore, sendToRenderer = () => {} } = deps;
   const queues = new Map();
+  // 改名已落定后通知订阅方（组队把团队记录里的成员名同步过去，#1684）；订阅方出错不影响改名本身。
+  const notifyRenamed = (id, title) => {
+    try { deps.onSessionRenamed?.(id, title); }
+    catch (error) { console.warn('[title] 改名后通知失败：', error?.message || error); }
+  };
   async function commit({ type, id, title }) {
     if (!['session', 'meeting'].includes(type) || typeof id !== 'string' || !/^[\w-]{1,128}$/.test(id)) throw new Error('会话或群聊标识无效');
     title = validateUserTitle(title);
@@ -21,6 +26,7 @@ function createTitleService(deps) {
     if (type === 'session' && live && !persistedKind(live)) {
       const renamed = sessionManager.renameSession?.(id, title, { userRenamed: true }) || { ...live, title, userRenamed: true };
       sendToRenderer('session-updated', { session: { ...renamed, id } });
+      notifyRenamed(id, renamed.title);
       return { ok: true, record: { id, title: renamed.title, userRenamed: true } };
     }
     const store = type === 'session' ? sessionStore : meetingStore;
@@ -57,6 +63,7 @@ function createTitleService(deps) {
         ? rows.map(row => (row.hubId || row.id) === id ? { ...row, ...patch } : row)
         : [...rows, { ...record, hubId: id }]);
       sendToRenderer('session-updated', { session: { ...(sessionManager.getSession(id) || record), ...patch, id } });
+      notifyRenamed(id, record.title || title);
     } else {
       meetingManager.updateMeeting(id, patch);
       deps.setLastPersistedMeetings(deps.getLastPersistedMeetings().map(row => row.id === id ? { ...row, ...patch } : row));

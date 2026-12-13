@@ -110,6 +110,22 @@ function tokenPlanModels() {
 }
 // 每个模型都写 input（反馈 03243735）：pi 读模型时直接调 model.input.includes("image")，registerProvider 这条路不补默认值，缺了就报 reading 'includes'。
 // 本次可用的线路，按默认优先顺序。company 只在公司版、且反代端点在时出现。
+// 公司线路这次为什么算不出来（反代端点没有等），给提示用；算得出来返回空串。
+function companyRouteProblem(config = {}, { dataDir, sessionId } = {}) {
+  if (!config.companyCli) return '';
+  try {
+    const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
+    require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway });
+    return '';
+  } catch (error) { return String(error?.message || error || '').replace(/[。.]\s*$/, ''); }
+}
+function companyImageModels(dataDir, ids) {
+  try {
+    const known = require('./company-model-proxy').companyModels(dataDir);
+    const { seesImages } = require('./company-proxy/model-catalog.cjs');
+    return ids.filter(id => seesImages(known, id));
+  } catch { return []; }
+}
 function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } = {}) {
   const routes = [];
   if (config.companyCli) {
@@ -118,12 +134,14 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } 
       // 以前这里不看网关设置，一律走 CodeAgent 那条公司上游：没装 CodeAgent 的网关用户一发消息就报错（2026-11-20 同事反馈）。
       const gateway = config.dshBackend === 'proxy' && config.dshUpstream === 'gateway';
       const route = require('./company-model-proxy').dshRoute({ dataDir, sessionId: sessionId || 'pi-catalog', model: config.dshApiModel, gateway });
-      routes.push({ id: 'company', provider: route.providerId, keyEnv: route.keyEnv, key: route.key, gateway,
+      // 账号模型目录声明能收图片的公司模型（Issue #191）：input 带 image，pi 的读图工具才会把图发出去；网关线路不声明（行为不变）。
+      const imageModels = gateway ? [] : companyImageModels(dataDir, route.providerConfig.models.map(m => m.id));
+      routes.push({ id: 'company', imageModels, provider: route.providerId, keyEnv: route.keyEnv, key: route.key, gateway,
         providerConfig: { name: gateway ? 'API 网关' : '公司模型', baseUrl: route.baseURL, api: 'openai-completions', apiKey: '$' + route.keyEnv,
-          models: route.providerConfig.models.map(m => ({ id: m.id, name: m.id, reasoning: true, input: ['text'], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
+          models: route.providerConfig.models.map(m => ({ id: m.id, name: m.id, reasoning: true, input: imageModels.includes(m.id) ? ['text', 'image'] : ['text'], contextWindow: m.contextWindow, maxTokens: m.maxTokens,
             compat: m.compat, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })) },
         models: route.providerConfig.models.map(m => m.id), defaultModel: route.model });
-    } catch (_) { /* 反代没配好：公司版这条线不可用，下面的线路照常 */ }
+    } catch (_) { /* 反代没起：公司线路这次不列；原因由 companyRouteProblem 报给启动中心和新建会话，不静默落到自带模型 */ }
   }
   const deepseekKey = String(config.deepseekApiKey || '').trim() || envGet(env, 'DEEPSEEK_API_KEY').trim();
   if (deepseekKey) routes.push({ id: 'deepseek', provider: 'deepseek', keyEnv: 'DEEPSEEK_API_KEY', key: deepseekKey,
@@ -218,6 +236,11 @@ function preparePiLaunch(kind, opts, config = {}, dataDir, baseEnv = process.env
   const problem = model ? savedRouteProblem(model, routes, source) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'PI_ROUTE_KEY_MISSING', piRoute: problem });
   if (!model && routes[0]) { route = routes[0]; provider = route.provider; id = route.defaultModel; model = `${provider}/${id}`; }
+  // 公司版一条 Hub 线路都没有（多半是本机反代还没起）：不再不带 --provider 起到 pi 自带的模型（一发消息就报缺 Key），当场说原因。
+  if (!model && !routes.length && config.companyCli) {
+    throw Object.assign(new Error(`公司模型暂不可用：${companyRouteProblem(config, { dataDir, sessionId: opts.id }) || '本机模型通道还没准备好'}。`
+      + 'Hub 没有改用 pi 自带的模型。等左下角公司模型就绪（或在启动中心点「重新启动模型通道」）后再新建会话。'), { code: 'PI_COMPANY_ROUTE_NOT_READY' });
+  }
   // 公司线路换了上游（CodeAgent 公司模型 ↔ API 网关）：会话存的模型在这边不存在，原样交给 pi 只会报找不到模型。
   // 和 DSH 一样改用这条线路的默认模型（标题栏的模型名会跟着变，看得见）。线路本身（计费来源）没变，只是同一条线路上模型表换了。
   if (route?.id === 'company' && id && !route.models.includes(id)) { id = route.defaultModel; model = `${provider}/${id}`; }

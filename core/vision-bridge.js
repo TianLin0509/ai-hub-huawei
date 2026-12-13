@@ -28,6 +28,15 @@ const VISION_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}(?:-VL|-vl|VL-[A-Za-z0
 const nonChat = id => !!require('./api-gateway-catalog').nonChatKind(id);
 const VISION_NAME = { test: name => VISION_NAME_RE.test(String(name || '')) && !nonChat(name) };
 const BRIDGE_KINDS = new Set(['claude', 'codex', 'deepseek-acp']);
+// Qwen / Kimi / pi / OpenCode 走公司线路时没有 companyRoute 标记（Issue #191 统一图片）：线路记在模型名前缀上
+// （pi 是 company-proxy/，其余是 hub-company/），卡片只报裸模型名时看 acpProfileId 是否为 <kind>:company。
+const CLI_KINDS = new Set(['qwen', 'kimi', 'pi', 'opencode']);
+// 按后端精确认前缀（复审 P2-1）：pi 的公司线路叫 company-proxy，其余三个叫 hub-company。
+const companyProviderOf = kind => (kind === 'pi' ? 'company-proxy' : 'hub-company');
+// 公司线路上能把原图直接交给模型的后端：CLI 已声明多模态模型能收图、反代也保留图片。只有这些后端遇到目录声明能看图的模型才直发，
+// 其余一律先读图转述（宁可看文字版，也不发一张模型收不到的图）。
+// Qwen、OpenCode、DSH 的声明字段在本机查不实（没装或宿主未公开），声明错了可能起不来，暂只转述。
+const DIRECT_KINDS = new Set(['codex', 'claude', 'pi', 'kimi']);
 const SYSTEM = [
   '你是读图助手。另一个看不见图片的模型要根据你的文字回答用户，所以请把图片内容完整、准确地转成文字。',
   '1. 先逐字转录图中所有可见文字（保留原有换行；表格用 Markdown 表格；代码、命令、日志、报错原样放进代码块）。',
@@ -43,6 +52,7 @@ const deps = {
   gatewayCatalog: () => require('./api-gateway-catalog'),
   // 设置里停用了默认 API 源：读图也不用它。
   sourceEnabled: dataDir => { try { return require('./api-sources').get(dataDir, 'default')?.enabled !== false; } catch { return true; } },
+  hubConfig: () => { try { return require('./hub-config').getConfig(); } catch { return null; } },
   companyReady: () => { try { return require('./feature-agent-choice').proxyStatus()?.state === 'running'; } catch { return false; } },
   readFile: file => fs.readFileSync(file),
   stat: file => fs.statSync(file),
@@ -102,14 +112,35 @@ function companySeesImages(model) {
   } catch { return false; }
 }
 // 这个会话要不要转述；返回 null（不管）或 { upstream: 'company'|'gateway', model }。
+// Qwen / Kimi / pi / OpenCode：是公司线路（不是网关上游、自有接口、套餐、自带登录）就返回去掉线路前缀的模型名，否则 null。
+function cliCompanyModel(session) {
+  const kind = baseKind(session.kind);
+  let raw = '';
+  try { raw = String(require('./session-capabilities').sessionModelId(session) || '').trim(); } catch { raw = ''; }
+  const at = raw.indexOf('/');
+  const provider = at > 0 ? raw.slice(0, at) : '';
+  const model = at > 0 ? raw.slice(at + 1) : raw;
+  const company = provider ? provider === companyProviderOf(kind) : String(session.acpProfileId || '') === `${kind}:company`;
+  if (!company) return null;
+  const config = deps.hubConfig();
+  if (!config || !config.companyCli) return null;
+  if (config.dshBackend === 'proxy' && config.dshUpstream === 'gateway') return null; // 这几个后端走网关上游时行为不变
+  return model;
+}
 function sessionRoute(session) {
+  if (session && CLI_KINDS.has(baseKind(session.kind))) {
+    const model = cliCompanyModel(session);
+    if (model === null) return null;
+    if (DIRECT_KINDS.has(baseKind(session.kind)) && companySeesImages(model)) return null;
+    return { upstream: 'company', model };
+  }
   if (!session || session.companyRoute !== 'proxy' || !BRIDGE_KINDS.has(baseKind(session.kind))) return null;
   const gateway = session.companyUpstream === 'gateway';
   if (gateway && session.companyGatewayId && session.companyGatewayId !== 'default') return null; // 命名 API 源可能在公司外
   let model = '';
   try { model = require('./session-capabilities').sessionModelId(session) || ''; } catch { model = ''; }
-  // Codex 选了目录声明能收图片的公司模型：反代把原图交给模型（Issue #191），不再先转述。
-  if (!gateway && baseKind(session.kind) === 'codex' && companySeesImages(model)) return null;
+  // 已接通直发的后端选了目录声明能收图片的公司模型：反代把原图交给模型（Issue #191），不再先转述。
+  if (!gateway && DIRECT_KINDS.has(baseKind(session.kind)) && companySeesImages(model)) return null;
   if (gateway) {
     if (!gatewayView()) return null;
     if (VISION_NAME.test(model) || gatewayVisionModels().includes(model)) return null; // 网关上本来就是看图模型
@@ -261,9 +292,17 @@ function failureMessage(f) {
 }
 
 // 消息里带读图转述块时，给卡片下灰字用的一行说明；没有返回 ''。
+// 卡片发送时用：这个会话的模型会自己读原图（已接通直发的后端 + 目录声明能看图的公司模型），不需要「当前模型不读图片」的提示。
+function readsImagesDirectly(kind, model) {
+  const k = baseKind(kind);
+  if (!DIRECT_KINDS.has(k)) return false;
+  const raw = String(model || '').trim(), at = raw.indexOf('/');
+  if (CLI_KINDS.has(k) && (at <= 0 || raw.slice(0, at) !== companyProviderOf(k))) return false;
+  return companySeesImages(at > 0 ? raw.slice(at + 1) : raw);
+}
 function bridgedNote(text) {
   const m = /\n\[读图转述\] (?:当前模型不能直接看图，)?下面是 (\S+) 把图片转成的文字/.exec(String(text || ''));
   return m ? `图片已由 ${m[1]} 转成文字交给当前模型` : '';
 }
 
-module.exports = { bridgedNote, configure, deps, reset, prepare, imagePathsIn, sessionRoute, candidates, intranetUrl, bridgedText, VISION_NAME, KNOWN_COMPANY_VISION, MAX_IMAGES };
+module.exports = { bridgedNote, readsImagesDirectly, configure, deps, reset, prepare, imagePathsIn, sessionRoute, candidates, intranetUrl, DIRECT_KINDS, CLI_KINDS, bridgedText, VISION_NAME, KNOWN_COMPANY_VISION, MAX_IMAGES };

@@ -12,6 +12,9 @@
   "重命名群聊": "Rename group chat",
   "重命名负责人（团队）": "Rename lead (team)",
   "重命名会话": "Rename session",
+  "重命名成员（{0}）": "Rename member ({0})",
+  "重命名成员（回车保存，Esc 取消）": "Rename member (Enter to save, Esc to cancel)",
+  "改名没保存：{0}，可改后再按回车重试，Esc 放弃": "Name not saved: {0}. Edit and press Enter to retry, or Esc to discard",
   "重启": "Restart",
   "唤醒并继续该休眠会话": "Wake and continue this sleeping session",
   "重启并继续当前会话": "Restart and continue this session",
@@ -1565,5 +1568,7 @@
   "这是文件夹不是文件，可以点「所在文件夹」打开": "This is a folder, not a file. Click \"Show in folder\" to open it.",
   "选的不是本机上的文件（文件夹和网络共享不能固定）": "The selection isn't a file on this computer (folders and network shares can't be pinned)",
   "没打开：{0} 文件直接打开会被系统执行，文件库不替你运行；需要时点「所在文件夹」自己处理": "Did not open: opening a {0} file would make the system run it, so File Library won't open it. Click \"Show in folder\" to handle it yourself.",
-  "脚本生成": "Script output"
+  "脚本生成": "Script output",
+  "在这个目录新建会话": "New session in this folder",
+  "在目录 {0} 新建会话": "New session in folder {0}"
 }

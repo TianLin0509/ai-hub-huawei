@@ -1669,6 +1669,11 @@
       // 顺手把三个 field 也归位，免得 hidden 属性停在上一个 kind 的状态。
       const staleNote = document.getElementById('new-session-tuning-note');
       if (staleNote) { staleNote.hidden = true; staleNote.textContent = ''; }
+      // F1 布局把模型下拉挪出了 grid：只藏 grid 时下拉还显示上一个工具（如 CodeAgent）的选项。这里清空并藏起来，有模型时下面会再显示。
+      // 连选项缓存签名一起清掉（复审 P0-1）：否则 CodeAgent → 没有模型的工具 → 切回 CodeAgent，签名没变就不重建，下拉永久为空。
+      modelSelect.replaceChildren(); delete modelSelect.dataset.builtFor;
+      const staleModelField = document.getElementById('new-session-model-field');
+      if (staleModelField) staleModelField.hidden = true;
       for (const id of [
         'new-session-effort-field',
         'new-session-mcp-field',
@@ -1945,6 +1950,58 @@
   }
 
   // pi 没装：就地给「一键安装 pi」；装好了说明这次走哪条模型线路（开箱即用：先用 Hub 已有的钥匙）。
+  // 正在准备时几秒后自动再查一次（main/ipc/acp-handlers.js 查状态会先拉起反代）。
+  // 自动重查最多 20 次（约 60 秒）：到点仍在准备就落终态，露出按钮，绝不留永远的「正在准备…」。关弹窗、切工具时停掉。
+  const HUB_ROUTE_RECHECK_MAX = 20;
+  const HUB_ROUTE_TOOL_KINDS = ['pi', 'opencode', 'hermes', 'kimi', 'qwen'];
+  let hubRouteRetrying = false, hubRouteRecheck = null, hubRouteRecheckKind = '', hubRouteRechecks = 0, hubRouteRestartError = '';
+  function stopHubRouteRecheck() {
+    if (hubRouteRecheck) clearTimeout(hubRouteRecheck);
+    hubRouteRecheck = null; hubRouteRecheckKind = ''; hubRouteRechecks = 0;
+  }
+  function paintHubRouteNote() {
+    const note = document.getElementById('new-session-hubroute-note');
+    if (!note) return;
+    if (hubRouteRecheckKind && hubRouteRecheckKind !== selectedKind) stopHubRouteRecheck();
+    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus }[selectedKind];
+    const route = status?.companyRoute;
+    note.hidden = !route || route.ok !== false;
+    if (note.hidden) { stopHubRouteRecheck(); hubRouteRestartError = ''; return; }
+    const gaveUp = !!route.pending && hubRouteRechecks >= HUB_ROUTE_RECHECK_MAX;
+    const pending = !!route.pending && !gaveUp && !hubRouteRestartError;
+    note.dataset.state = pending || hubRouteRetrying ? 'info' : 'error';
+    const text = document.getElementById('new-session-hubroute-note-text');
+    if (text) text.textContent = hubRouteRetrying ? '正在重新启动模型通道…'
+      : hubRouteRestartError ? `重新启动模型通道没成功：${hubRouteRestartError}。可以再点一次，或到设置里查看公司模型。`
+        : gaveUp ? '公司模型通道等了约 60 秒还没准备好。点「重新启动模型通道」再试；Hub 不会改用工具自带的模型。'
+          : pending ? '公司模型通道正在准备，好了会自动出现公司模型（通常 10–20 秒）。'
+            : `公司模型暂不可用：${route.message}。Hub 不会改用工具自带的模型。`;
+    const retry = document.getElementById('new-session-hubroute-retry');
+    if (retry) { retry.hidden = pending && !hubRouteRetrying; retry.disabled = hubRouteRetrying; retry.textContent = hubRouteRetrying ? '重启中…' : '重新启动模型通道'; }
+    if (pending && !hubRouteRecheck) {
+      hubRouteRecheckKind = selectedKind;
+      const kind = selectedKind;
+      hubRouteRecheck = setTimeout(() => {
+        hubRouteRecheck = null;
+        if (hubRouteRecheckKind !== kind || selectedKind !== kind || menuEl?.style.display === 'none') { stopHubRouteRecheck(); return; }
+        hubRouteRechecks++;
+        void loadModelCatalog(kind).then(paint).catch(() => {});
+      }, 3000);
+    }
+  }
+  async function restartHubRouteProxy() {
+    if (hubRouteRetrying) return;
+    hubRouteRetrying = true; hubRouteRestartError = ''; stopHubRouteRecheck(); paintHubRouteNote();
+    const kind = selectedKind;
+    try {
+      // 失败时返回 { ok:false, error }，不抛错（config-handlers.js company-proxy:restart）：就地写原因，不再白等一次查状态。
+      const result = await ipcRenderer.invoke('company-proxy:restart');
+      if (result?.ok === false) hubRouteRestartError = String(result.error || '模型通道没有启动');
+    } catch (error) { hubRouteRestartError = String(error?.message || error || '模型通道没有启动'); }
+    finally { hubRouteRetrying = false; }
+    if (!hubRouteRestartError) await loadModelCatalog(kind).catch(() => {});
+    paint();
+  }
   function paintPiNote() {
     const note = document.getElementById('new-session-pi-note');
     if (!note) return;
@@ -2221,6 +2278,7 @@
     paintHermesNote();
     paintKimiNote();
     paintQwenNote();
+    paintHubRouteNote();
     paintLaunchLayout();
     const existingRow = document.getElementById('new-session-existing-path');
     menuEl.querySelectorAll('[data-project-path]').forEach(button => {
@@ -2564,6 +2622,7 @@
   let handoffDraft = '';
   function closeNewSessionModal() {
     if (menuEl) menuEl.style.display = 'none';
+    stopHubRouteRecheck();
     setError('');
     window.dispatchEvent(new CustomEvent('launch-center:closed'));
   }
@@ -2593,6 +2652,8 @@
     const revision = ++modalRevision;
     // 「负责人」下拉：右键负责人「创建子会话…」进来时预选它，普通打开回到「无（独立会话）」。
     window.LaunchLeadPicker?.reset(options.leadSid);
+    // 「侧栏目录」：从侧栏目录标题行「＋」进来时预选那个目录，普通打开回到「不放目录」（#1824）。
+    window.LaunchFolderPicker?.reset(options.sidebarFolderId);
     claudeAccountTouched = false;
     loadClaudeRanking(revision);
     tuningMemory.clear();
@@ -2849,28 +2910,28 @@
       });
     }
     // Qwen Code：Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。没有线路时保留原来的模型清单，由提示说明缺什么。
-    if (base === 'qwen') return ipcRenderer.invoke('qwen:status').then(status => {
+    if (base === 'qwen') return ipcRenderer.invoke('qwen:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id));
       qwenStatus = status || null;
       return status;
     }).catch(error => { console.warn('[qwen-status]', error.message); qwenStatus = null; return null; });
     // Kimi Code：Kimi 自己的模型 + Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。
-    if (base === 'kimi') return ipcRenderer.invoke('kimi:status').then(status => {
+    if (base === 'kimi') return ipcRenderer.invoke('kimi:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('kimi', status.models.filter(m => m.id));
       kimiStatus = status || null;
       return status;
     }).catch(error => { console.warn('[kimi-status]', error.message); kimiStatus = null; return null; });
-    if (base === 'hermes') return ipcRenderer.invoke('hermes:status').then(status => {
+    if (base === 'hermes') return ipcRenderer.invoke('hermes:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('hermes', (status?.models || []).filter(m => m.id));
       hermesStatus = status || null;
       return status;
     }).catch(error => { console.warn('[hermes-status]', error.message); hermesStatus = null; return null; });
-    if (base === 'opencode') return ipcRenderer.invoke('opencode:status').then(status => {
+    if (base === 'opencode') return ipcRenderer.invoke('opencode:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('opencode', (status?.models || []).filter(m => m.id));
       opencodeStatus = status || null;
       return status;
     }).catch(error => { console.warn('[opencode-status]', error.message); opencodeStatus = null; return null; });
-    if (base === 'pi') return ipcRenderer.invoke('pi:status').then(status => {
+    if (base === 'pi') return ipcRenderer.invoke('pi:status', { background: !!options.background }).then(status => {
       setRuntimeModelOptions('pi', (status?.models || []).filter(m => m.id));
       piStatus = status || null;
       return status;
@@ -2906,7 +2967,11 @@
   }
 
   function loadPrimaryModelCatalogs(options = {}) {
-    if (companyApi.isCompany()) return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent', 'pi', 'opencode', 'hermes', 'kimi', 'qwen'].map(kind => loadModelCatalog(kind)));
+    if (companyApi.isCompany()) {
+      // Hub 线路工具的状态查询可能要等本机反代（最多 15 秒）：单独后台查、各自查完再刷新，不拖慢 CodeAgent / Claude / Codex 的主目录绘制。
+      HUB_ROUTE_TOOL_KINDS.forEach(kind => { void loadModelCatalog(kind, { background: true }).then(() => paint()).catch(() => {}); });
+      return Promise.all(['claude', 'codex', 'deepseek-acp', 'codeagent'].map(kind => loadModelCatalog(kind)));
+    }
     return Promise.all([
       loadClaudeModelCatalog(options),
       loadCodexTuningCatalog(options),
@@ -3094,6 +3159,7 @@
       // session-created 事件，也算建成；之后的附属步骤没成只给一行提示，不再报「创建失败」。
       // 点「创建会话」这一刻选的负责人（创建要等几秒，期间改下拉不影响这一次）。
       const leadChoice = window.LaunchLeadPicker?.selection() || null;
+      const folderChoice = window.LaunchFolderPicker?.selection() || null;
       // F1：这次实际用的这组配置（含已建好的目录），建成后交给「最近配置」和初始指令。
       const launchRecord = { ...launchSnapshot(), workspaceMode, workspace: workspaceMode === 'existing' ? workspace : null, workspacePath: workspace?.path || '' };
       const createRequestId = createOutcome.newCreateRequestId(window.crypto);
@@ -3120,6 +3186,8 @@
       } catch (error) { followup = followup || { step: 'remember', error }; }
       // 选了负责人：作为成员挂到它名下（失败只提示，不影响已建好的会话）。
       if (leadChoice && session?.id) { if (submit) submit.textContent = '加入负责人团队…'; await window.LaunchLeadPicker.attach(session, leadChoice); }
+      // 选了侧栏目录：建好后放进去（失败只提示，不影响已建好的会话）。
+      if (folderChoice && session?.id) { if (submit) submit.textContent = '放进侧栏目录…'; await window.LaunchFolderPicker.attach(session, folderChoice, { lead: leadChoice }); }
       if (!followup && session && session.createWarning) {
         followup = { step: session.createWarning.step || 'launch', error: new Error(session.createWarning.message || String(session.createWarning)) };
       }
@@ -3290,6 +3358,7 @@
       });
     });
     document.getElementById('new-session-pi-install')?.addEventListener('click', () => { void installPiFromLaunch(); });
+    document.getElementById('new-session-hubroute-retry')?.addEventListener('click', () => { void restartHubRouteProxy(); });
     document.getElementById('new-session-opencode-install')?.addEventListener('click', () => { void installOpencodeFromLaunch(); });
     document.getElementById('new-session-hermes-install')?.addEventListener('click', () => { void installHermesFromLaunch(); });
     document.getElementById('new-session-kimi-install')?.addEventListener('click', () => { void installKimiFromLaunch(); });

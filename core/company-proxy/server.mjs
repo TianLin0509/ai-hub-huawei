@@ -51,10 +51,12 @@ const GATEWAY_SUFFIX = '__gw';
 // 读图转述的会话标识（Hub feature-runtime 用 feature-<功能 id>）。
 // 只认 feature-vision（Hub 读图转述）和 feature-vision-probe（scripts/probe-vision-models.mjs 实测探针）。
 export const VISION_TAG = /^feature-vision(?:$|-probe$)/;
-// Codex 会话把图片原样交给上游（Issue #191）：只限公司线路、且账号模型目录声明能收图片的模型；网关会话、纯文字模型照旧换占位文字。
-export function codexKeepsImages(models, model, { gateway = false } = {}) {
+// 把图片原样交给上游（Issue #191，Claude / Codex / DSH 三个入口同一处判断）：只限公司线路、且账号模型目录声明能收图片的模型；
+// 网关会话、纯文字模型照旧换占位文字。Qwen / Kimi / pi / OpenCode 都走 /v1/chat/completions，即 DSH 入口。
+export function keepsImages(models, model, { gateway = false } = {}) {
   return !gateway && modelCatalog.seesImages(models, model);
 }
+export const codexKeepsImages = keepsImages; // Q2 的旧名字，单测仍在用
 // 看图模型（CodeAgent 自己的 vlModel 位用的就是这类，账号目录里未必列出）：只给读图转述会话放行目录外的这类模型。
 // 名字带 VL 的向量、重排、生图、语音模型（qwen3-vl-embedding-8b 等）不放行：非对话类别与网关目录同一套规则（api-gateway-catalog nonChatKind）。
 const VISION_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}(?:-VL|-vl|VL-[A-Za-z0-9._-]+|-Vision|-vision)(?:-[A-Za-z0-9._]+)*$/;
@@ -669,8 +671,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   const common = { maxTokensCap: opts.maxTokensCap, defaultModel: modelCatalog.defaultModel(catalog.models).id,
     // 网关会话但源不在（已删、没配 key）：模型名原样放过去，到 gated.complete 再说人话，不当成公司模型名校验失败。
     resolve: name => { if (!als.getStore()?.gateway) return resolveCompanyModel(name); const g = gatewayConfigNow(); return g ? gatewayModel(g, name) : (String(name || '').trim() || 'unknown'); } };
-  const claude = createClaudeAdapter(common), codex = createCodexAdapter({ ...common, companyImages: true,
-    keepImages: model => codexKeepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway }) }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(),
+  const imagesFor = model => keepsImages(catalog.models, model, { gateway: !!als.getStore()?.gateway });
+  const claude = createClaudeAdapter({ ...common, companyImages: imagesFor }), codex = createCodexAdapter({ ...common, companyImages: true,
+    keepImages: imagesFor }), dsh = createDshAdapter({ ...common, keepTemplateKwargs: () => !!gatewayConfigNow(), companyImages: imagesFor,
     keepImages: () => VISION_TAG.test(als.getStore()?.sessionTag || '') });
   // Claude 会话 + 网关目录声明支持 anthropic 的模型：请求体只改模型名和输出上限，原样直通网关 /v1/messages，回包也原样交回。
   const claudeRoute = adapter => ({

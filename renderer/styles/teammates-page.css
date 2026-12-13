@@ -77,6 +77,14 @@
 .hub-mate-pop .hub-slash-empty{padding:18px 14px;text-align:center;font-size:13px;color:var(--fg-muted)}
 .hub-mate-pop .hub-slash-foot{display:flex;justify-content:space-between;gap:10px;padding:7px 14px;border-top:1px solid var(--border-subtle);font-size:11.5px;color:var(--fg-faint)}
 .hub-mate-pop .hub-slash-foot kbd{margin-right:2px;padding:0 4px;font-family:inherit;font-size:11.5px;color:var(--fg-muted);background:var(--surface-canvas);border:1px solid var(--border-mid);border-bottom-width:2px;border-radius:4px}
+.hub-mate-pop .hub-slash-group{position:sticky;top:-4px;z-index:1;display:flex;gap:6px;padding:8px 8px 4px;background:var(--hw-surface);color:var(--fg-faint);font-size:11.5px}
+.hub-mate-pop .hub-slash-group b{font-weight:400;color:var(--fg-muted)}
+.hub-mate-pop .hub-file-row .hub-mate-name{font-family:var(--font-mono,"Cascadia Mono",Consolas,monospace);font-size:12.5px}
+.hub-mate-pop .hub-file-note{padding:12px 14px;font-size:12.5px}
+.hub-mate-pop .hub-file-note.is-error{color:var(--danger,var(--hw-red));text-align:left}
+/* 「@ 引用文件」标签块（#2225）：文字是完整绝对路径（font-size:0 藏起来），看到的「@文件名」来自 data-label，悬停看完整路径。 */
+.fi-file-chip{display:inline-block;font-size:0;line-height:0;vertical-align:baseline;margin:0 2px;padding:1px 7px;border:1px solid var(--border-mid);border-radius:6px;background:var(--surface-sunken);color:var(--fg-strong);cursor:default;user-select:all;white-space:nowrap}
+.fi-file-chip::before{content:attr(data-label);font:12px/1.6 var(--font-mono,"Cascadia Mono",Consolas,monospace)}
 .hub-mate-dot{width:7px;height:7px;border-radius:50%;background:var(--fg-faint)}
 .hub-mate-dot.on{background:var(--status-success)}
 

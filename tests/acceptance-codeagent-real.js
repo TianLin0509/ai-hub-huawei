@@ -14,6 +14,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
+const { findNativeClaudeHistory } = require('../core/claude-native-history');
 
 const argv = process.argv.slice(2);
 const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
@@ -151,6 +152,34 @@ async function quit() {
   if (c) { try { c.close(); } catch {} c = null; }
   if (hub) { try { report.facts['exit-' + hub.label] = await gracefulQuit(hub); } catch (error) { report.facts['exitError-' + hub.label] = error.message; } hub = null; }
 }
+// 公司模型族：启动画面上显示的模型名（1.2615 起欢迎画面在版本号后显示，如 1.2615.02.05DeepSeek-V4.1-Flash-1017）。
+const MODEL_FAMILY = /(?:GLM|DeepSeek|MiniMax|Qwen|Kimi|Pangu|PanGu)-[A-Za-z0-9.]+?(?:-[A-Za-z0-9.]+?)*?(?=Anything|信息由|$|[^A-Za-z0-9.-])/i;
+// 这次启动实际用的模型：终端里的 --model、Hub 启动记录（logs/codeagent-model.log）的 settings/model 字段、
+// Hub 写的 --settings 文件，最后是沿用的 CodeAgent 配置目录 settings.json。
+function launchedModel(sid, typed) {
+  const flag = typed.match(/--model([A-Za-z0-9.-]+?)(?=--|$)/);
+  if (flag) return { source: '--model', model: flag[1] };
+  const dataDir = path.join(root, 'data');
+  try {
+    const lines = fs.readFileSync(path.join(dataDir, 'logs', 'codeagent-model.log'), 'utf8').split('\n')
+      .filter(l => l.includes('event=launch') && l.includes('session=' + String(sid).slice(0, 8)));
+    const last = lines[lines.length - 1] || '';
+    const field = k => (last.match(new RegExp('(?:^| )' + k + '=(\\S+)')) || [])[1];
+    const settings = field('settings'), model = field('model');
+    if (settings && settings !== '-') return { source: '启动记录 settings', model: settings };
+    if (model && model !== '(inherit)') return { source: '启动记录 model', model };
+  } catch { /* 没有启动记录：往下找 */ }
+  try {
+    const file = path.join(dataDir, 'codeagent-launch', String(sid).replace(/[^A-Za-z0-9_-]/g, '_') + '.json');
+    const m = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')).model;
+    if (m) return { source: '--settings 文件', model: m };
+  } catch { /* 没写设置文件：沿用 CodeAgent 自己的模型 */ }
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(configDir, 'settings.json'), 'utf8').replace(/^﻿/, '')).model;
+    if (m) return { source: '配置目录 settings.json（沿用）', model: m };
+  } catch { /* 读不到 */ }
+  return { source: '无', model: '' };
+}
 function transcriptUserTexts(file) {
   const texts = [];
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -206,9 +235,35 @@ async function main() {
     await until(`!!document.querySelector('.session-item[data-session-id="${ctx.a}"]')`, '侧栏出现会话', 30000);
     await waitTui(ctx.a, '首次启动');
     const typed = await normalCompact(ctx.a);
-    if (!/--disable-update--skip-safe-check--modelGLM-5\.2-WX-Auto--effortlow--permission-modebypassPermissions/.test(typed)) throw new Error('终端里没找到预期的启动参数：' + typed.slice(-300));
+    // 模型不再写死（2026-12-12 C26）：Hub 现在用 --settings 文件或沿用 CodeAgent 当前模型，不传 --model；
+    // 逐项核对固定参数，模型按「启动记录 → 设置文件 → 配置目录」取实际值，再和会话显示的模型、启动画面对上。
     if (/--session-id/.test(typed)) throw new Error('启动命令里出现了 --session-id');
-    note('启动参数正确：--disable-update --skip-safe-check --model GLM-5.2-WX-Auto --effort low --permission-mode bypassPermissions');
+    // 两种运行方式（2026-12-13 C26 绿区 r4）：终端方式在 PowerShell 里敲启动命令，参数看得见；
+    // 卡片 serve 方式由 Hub 直接拉起 serve 和接它的 TUI（core/codeagent-serve-session.js terminalArgs），终端里没有命令行，
+    // 认法：终端里没有敲过启动命令，且 Hub 有这个会话的启动记录（logs/codeagent-model.log 的 event=launch，首轮前就有）
+    // 或 serve 存档（acp-history/<sha256(会话 id)>.json[.sqlite]，首轮后才写，绿区 r5 实测）。serve 方式改核模型与就绪画面。
+    const storeBase = path.join(root, 'data', 'acp-history', require('crypto').createHash('sha256').update(String(ctx.a)).digest('hex') + '.json');
+    const launchLogged = () => { try { return fs.readFileSync(path.join(root, 'data', 'logs', 'codeagent-model.log'), 'utf8').split('\n').some(l => l.includes('event=launch') && l.includes('session=' + String(ctx.a).slice(0, 8))); } catch { return false; } };
+    const typedLaunch = typed.includes('--disable-update');
+    const serveMode = !typedLaunch && (launchLogged() || fs.existsSync(storeBase) || fs.existsSync(storeBase + '.sqlite'));
+    const flags = ['--disable-update', '--skip-safe-check', '--effortlow', '--permission-modebypassPermissions'];
+    if (!serveMode) {
+      const missingFlags = flags.filter(f => !typed.includes(f));
+      if (missingFlags.length) throw new Error('终端里没找到预期的启动参数 ' + missingFlags.join(' ') + '（也不是卡片 serve 会话）：' + typed.slice(-300));
+    }
+    const launched = launchedModel(ctx.a, typed);
+    const shown = created.currentModel && created.currentModel.id || '';
+    const screen = (await c.eval(bufferExpr(ctx.a, 'active'))).replace(/\s+/g, '');
+    const version = (screen.match(/1\.26\d\d(?:\.\d+)*/) || typed.match(/1\.26\d\d(?:\.\d+)*/) || [''])[0];
+    const onScreen = (screen.match(MODEL_FAMILY) || [''])[0];
+    note(`${serveMode ? '卡片 serve 方式（启动参数不经终端，改核模型与就绪画面）' : '终端方式，启动参数正确：' + flags.join(' ')}；模型来源 ${launched.source}=${launched.model || '(无)'}；会话显示 ${shown || '(无)'}；启动画面 CodeAgent ${version || '(未显示版本)'}${onScreen ? '，画面模型 ' + onScreen : ''}`);
+    const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+    if (launched.model && shown && !same(launched.model, shown)) throw new Error(`实际启动的模型 ${launched.model}（${launched.source}）与会话显示的 ${shown} 不一致`);
+    if (onScreen && (launched.model || shown) && !same(onScreen, launched.model || shown)) throw new Error(`启动画面显示的模型 ${onScreen} 与预期 ${launched.model || shown} 不一致`);
+    if (!launched.model && !shown && !onScreen) throw new Error('无法确定这次启动用的模型（启动记录、设置文件、配置目录、会话、启动画面都没有）');
+    // serve 方式没有命令行可核，至少要两个独立来源对上模型，避免空过。
+    if (serveMode && [launched.model, shown, onScreen].filter(Boolean).length < 2) throw new Error('卡片 serve 会话只拿到一个模型来源，无法交叉核对');
+    ctx.model = launched.model || shown || onScreen;
   }, { needs: ['hub'] });
 
   await step('04', '第一轮：卡片显示回答并进入完成状态，原生会话身份正确绑定', async note => {
@@ -217,9 +272,15 @@ async function main() {
     const info = await sessionInfo(ctx.a);
     note(`原生会话 ${info.cc}；记录 ${info.transcript}`);
     if (!/^[0-9a-f-]{36}$/.test(String(info.cc))) throw new Error('没有绑定原生会话 ID');
-    if (!info.transcript || path.basename(info.transcript, '.jsonl') !== info.cc) throw new Error('记录文件名与原生会话 ID 不一致');
-    if (!fs.existsSync(info.transcript)) throw new Error('记录文件不存在');
-    ctx.cc = info.cc; ctx.transcript = info.transcript; ctx.turn1 = true;
+    // 卡片（serve）方式的 CodeAgent 会话 Hub 只绑原生会话 ID、不记 transcriptPath（renderer 也按 ccSessionId 认），
+    // 这时按 CLI 的命名规则 <配置目录>/projects/<工作目录 slug>/<原生会话 ID>.jsonl 自己找（绿区 1.2615.02.05 12-12 实测即此规则；与 Hub 恢复用的 core/claude-native-history 同一规则）。
+    if (info.transcript && path.basename(info.transcript, '.jsonl') !== info.cc) throw new Error('记录文件名与原生会话 ID 不一致：' + path.basename(info.transcript));
+    const transcript = info.transcript || findNativeClaudeHistory(info.cc, { cwd: workA, env: { CLAUDE_CONFIG_DIR: configDir } });
+    if (!transcript || !fs.existsSync(transcript)) throw new Error(`配置目录里找不到原生会话 ${info.cc} 的记录文件 ${info.cc}.jsonl`);
+    note(`记录文件 ${info.transcript ? '（Hub 记录）' : '（按原生会话 ID 在配置目录找到）'}${transcript}`);
+    const userTexts = transcriptUserTexts(transcript);
+    if (!userTexts.some(t => t.includes('ACCEPT-1'))) throw new Error('记录文件里没有第一轮发送的内容，文件不是这次会话的');
+    ctx.cc = info.cc; ctx.transcript = transcript; ctx.turn1 = true;
   }, { needs: ['a'] });
 
   await step('05', '卡片视图重新加载：切到别的会话再切回、终端视图与卡片视图来回切换', async note => {

@@ -34,7 +34,13 @@ function claudeTextBlocks(content){
   if(!Array.isArray(content))return '';
   return content.map(b=>b?.type==='text'?{type:'text',text:String(b.text??'')}:{type:'text',text:placeholder(b?.type||'unknown')});
 }
-function normalizeClaudeMessages(messages){
+// images（Issue #191）：公司线路的多模态模型保留用户贴的 image 块和 tool_result 里的图，其余照旧换占位文字。
+const claudeImage=b=>b?.type==='image'&&object(b.source)?{type:'image',source:{type:b.source.type,media_type:b.source.media_type,data:b.source.data}}:null;
+function claudeToolContent(content,images){
+  if(!images||!Array.isArray(content)||!content.some(b=>b?.type==='image'))return claudeTextBlocks(content);
+  return content.map(b=>b?.type==='text'?{type:'text',text:String(b.text??'')}:claudeImage(b)||{type:'text',text:placeholder(b?.type||'unknown')});
+}
+function normalizeClaudeMessages(messages,images=false){
   const out=[];
   for(const msg of Array.isArray(messages)?messages:[]){
     if(!object(msg))continue;
@@ -44,7 +50,8 @@ function normalizeClaudeMessages(messages){
       if(!object(b))continue;
       if(b.type==='text')blocks.push({type:'text',text:String(b.text??'')});
       else if(b.type==='tool_use'&&msg.role==='assistant')blocks.push({type:'tool_use',id:b.id,name:b.name,input:object(b.input)?b.input:{}});
-      else if(b.type==='tool_result'&&msg.role==='user')blocks.push({type:'tool_result',tool_use_id:b.tool_use_id,is_error:b.is_error===true,content:claudeTextBlocks(b.content??'')});
+      else if(b.type==='tool_result'&&msg.role==='user')blocks.push({type:'tool_result',tool_use_id:b.tool_use_id,is_error:b.is_error===true,content:claudeToolContent(b.content??'',images)});
+      else if(images&&b.type==='image'&&msg.role==='user'&&claudeImage(b))blocks.push(claudeImage(b));
       else if(b.type==='thinking'&&msg.role==='assistant'){if(b.signature===REPLAY_MARKER)blocks.push({type:'thinking',thinking:String(b.thinking??''),signature:REPLAY_MARKER});}
       else if(['redacted_thinking','server_tool_use','web_search_tool_result'].includes(b.type))continue;
       else blocks.push({type:'text',text:placeholder(b.type||'unknown')});
@@ -56,12 +63,13 @@ function normalizeClaudeMessages(messages){
 // 客户端选的思考档位照传给上游（2026-11-27 黄区实测：CodeAgent --effort low 比 high 输出少约 30%、同任务通过；以前一律改成 high，
 // 用户在 Claude Code / DSH 里调低档位不生效）。上游认 low / medium / high，更高的档位都按 high。
 export function upstreamEffort(value){const v=String(value||'').toLowerCase();return v==='low'||v==='medium'?v:'high';}
-export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{}}){
+export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},companyImages=()=>false}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
       const thinkingOn=object(body.thinking)&&body.thinking.type!=='disabled';
-      const clean={model:body.model,messages:normalizeClaudeMessages(body.messages),stream:true};
+      const images=companyImages(body.model)===true;
+      const clean={model:body.model,messages:normalizeClaudeMessages(body.messages,images),stream:true};
       if(body.system!==undefined)clean.system=claudeTextBlocks(body.system);
       if(Array.isArray(body.tools)){
         const tools=body.tools.filter(t=>object(t)&&(!t.type||t.type==='custom')&&typeof t.name==='string');
@@ -72,7 +80,8 @@ export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=3276
       if(Array.isArray(body.stop_sequences)&&body.stop_sequences.length)clean.stop_sequences=body.stop_sequences;
       if(thinkingOn)clean.thinking={type:'enabled'};
       const effort=upstreamEffort(object(body.output_config)?body.output_config.effort:'');
-      const converted=convertMessagesRequest(clean,{mapThinking:()=>({thinking:{type:'enabled'},reasoning_effort:effort})});
+      const converted=convertMessagesRequest(clean,{mapThinking:()=>({thinking:{type:'enabled'},reasoning_effort:effort}),...(images?{images:true}:{})});
+      if(images)converted.messages=budgetChatImages(converted.messages);
       for(const m of converted.messages)if(m.content===null&&!m.tool_calls)m.content='';
       converted.messages=converted.messages.filter(m=>!(m.role==='assistant'&&m.content===''&&!m.tool_calls&&!m.reasoning_content));
       if(converted.messages.length===0)throw refused('Request has no forwardable messages',400);
@@ -146,6 +155,29 @@ function budgetCompanyImages(input){
     const next=new Array(parts.length);
     for(let j=parts.length-1;j>=0;j--)next[j]=parts[j]?.type==='input_image'?fit(parts[j]):parts[j];
     out[i]={...item,[key]:mergeTexts(next)};
+  }
+  return out;
+}
+// 同一套预算用在 chat 消息上（Claude、DSH 入口，Issue #191 统一图片）：只看 user 消息里的 image_url 段。
+// 图全被降级的消息改回一段文字（公司上游的 user 多段内容必须至少有一张图）。
+const TOOL_PICS=Symbol('toolPics');
+function budgetChatImages(messages){
+  let kept=0,total=0;
+  const fit=part=>{
+    const chars=String(part.image_url?.url||'').length;
+    if(chars>COMPANY_MAX_IMAGE_CHARS)return {type:'text',text:tooLarge(chars)};
+    if(kept>=COMPANY_MAX_IMAGES||total+chars>COMPANY_MAX_IMAGE_TOTAL)return {type:'text',text:placeholder('image_url')};
+    kept++;total+=chars;return {type:'image_url',image_url:{url:part.image_url.url}};
+  };
+  const out=messages.slice();
+  for(let i=out.length-1;i>=0;i--){
+    const m=out[i];
+    if(m.role!=='user'||!Array.isArray(m.content)||!m.content.some(p=>p?.type==='image_url'))continue;
+    const next=new Array(m.content.length);
+    for(let j=m.content.length-1;j>=0;j--)next[j]=m.content[j]?.type==='image_url'?fit(m.content[j]):m.content[j];
+    const merged=[];
+    for(const p of next){const last=merged[merged.length-1];if(p.type==='text'&&last?.type==='text')merged[merged.length-1]={type:'text',text:last.text+'\n'+p.text};else merged.push(p);}
+    out[i]={...m,content:merged.some(p=>p.type==='image_url')?merged:merged.map(p=>p.text).join('\n')};
   }
   return out;
 }
@@ -239,7 +271,7 @@ function templateKwargs(value){
   const out={};for(const [k,v] of Object.entries(value))if(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)&&(typeof v==='boolean'||Number.isFinite(v)||(typeof v==='string'&&v.length<=64)))out[k]=v;
   return Object.keys(out).length?out:undefined;
 }
-export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false,keepImages=()=>false}){
+export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,onRequest=()=>{},keepTemplateKwargs=()=>false,keepImages=()=>false,companyImages=()=>false}){
   return {
     convertRequest(body){
       body.model=resolve?resolve(body.model):resolveModel(body.model,defaultModel);
@@ -250,8 +282,10 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
       const maxTokens=capTokens(clean.max_tokens,maxTokensCap);if(maxTokens)clean.max_tokens=maxTokens;else delete clean.max_tokens;
       const thinkingOn=(object(body.thinking)&&body.thinking.type!=='disabled')||(typeof body.reasoning_effort==='string'&&!object(body.thinking));
       if(thinkingOn){clean.thinking={type:'enabled'};clean.reasoning_effort=upstreamEffort(body.reasoning_effort);}
-      const images=keepImages()===true;
-      clean.messages=(Array.isArray(body.messages)?body.messages:[]).filter(object).map(m=>{
+      // keepImages：读图转述自己的请求，图片原样保留、不走预算。companyImages（Issue #191）：公司线路的多模态模型，
+      // user 图照留，tool 消息里的图（Qwen / pi / OpenCode 等读图工具返回的）补成紧随的 user 消息，再按预算裁剪。
+      const legacyImages=keepImages()===true,company=!legacyImages&&companyImages(clean.model)===true,images=legacyImages||company;
+      let messages=(Array.isArray(body.messages)?body.messages:[]).filter(object).map(m=>{
         const role=m.role==='developer'?'system':m.role;
         const out={role,content:chatText(m.content,images&&role==='user')};
         if(out.content===null&&!(role==='assistant'&&Array.isArray(m.tool_calls)))out.content='';
@@ -259,8 +293,22 @@ export function createDshAdapter({defaultModel,resolve=null,maxTokensCap=32768,o
         else if(out.content===null)out.content='';
         if(role==='tool'&&typeof m.tool_call_id==='string')out.tool_call_id=m.tool_call_id;
         if(role==='assistant'&&typeof m.reasoning_content==='string'&&m.reasoning_content)out.reasoning_content=m.reasoning_content;
+        if(company&&role==='tool'&&Array.isArray(m.content)&&m.content.some(chatImageUrl)){
+          const pics=m.content.map(chatImageUrl).filter(Boolean).map(url=>({type:'image_url',image_url:{url}}));
+          const words=m.content.filter(p=>!chatImageUrl(p)).map(p=>p?.type==='text'&&typeof p.text==='string'?p.text:placeholder(p?.type||'unknown')).join('\n');
+          out.content=(words?words+'\n':'')+`[${pics.length} image(s) attached in the next message]`;
+          Object.defineProperty(out,TOOL_PICS,{value:pics,enumerable:false});
+        }
         return out;
       });
+      if(company){
+        const withPics=[];let pending=[];
+        const flushPics=()=>{if(pending.length){withPics.push({role:'user',content:[{type:'text',text:'Image(s) returned by the tool call above:'},...pending]});pending=[];}};
+        for(const m of messages){if(m.role!=='tool')flushPics();withPics.push(m);if(m[TOOL_PICS])pending.push(...m[TOOL_PICS]);}
+        flushPics();
+        messages=budgetChatImages(withPics);
+      }
+      clean.messages=messages;
       if(Array.isArray(clean.tools))clean.tools=clean.tools.filter(t=>t?.type==='function'&&object(t.function)).map(t=>({type:'function',function:{name:t.function.name,
         ...(typeof t.function.description==='string'?{description:t.function.description}:{}),parameters:object(t.function.parameters)?t.function.parameters:{type:'object',properties:{}}}}));
       onRequest({kind:'dsh',model:clean.model,thinking:thinkingOn});

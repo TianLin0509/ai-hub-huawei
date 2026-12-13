@@ -487,6 +487,9 @@
 #new-session-pi-note:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 0; padding: 8px 12px; font-size: 12px; line-height: 1.6; }
 #new-session-pi-note[data-state='error'] { color: #c2410c; }
 #new-session-pi-note #new-session-pi-install { flex: none; }
+#new-session-hubroute-note:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0 0; padding: 8px 12px; font-size: 12px; line-height: 1.6; }
+#new-session-hubroute-note[data-state='error'] { color: var(--status-warning); }
+#new-session-hubroute-note #new-session-hubroute-retry { flex: none; }
 /* 启动中心「权限模式」（core/permission-modes.js）：占满一行放下 4–5 档分段按钮；说明一行，选完全放开时带风险提示。 */
 /* 权限模式在任何工具、任何布局下都独占整行（Codex 是 6 列网格，2026-11-20 负责人返工），说明紧接在下一行。 */
 .session-config-section .session-tuning-grid[data-kind] > :is(.session-permission-field,.session-permission-note) { grid-column: 1 / -1; }
@@ -517,6 +520,15 @@ html[lang="en"] body #session-sidebar #btn-global-search span { overflow: hidden
 .new-session-menu .session-lead-inline :is(select, input):focus-visible { outline: 2px solid var(--brand-text); outline-offset: 2px; }
 .new-session-menu .session-lead-inline .session-lead-note { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
 .new-session-menu .session-lead-inline .session-lead-note[hidden] { display: none; }
+/* 侧栏目录（#1824，renderer/launch-folder-picker.js）：样式同负责人下拉。 */
+.new-session-menu .session-folder-inline { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto; }
+.new-session-menu .session-folder-inline[hidden] { display: none; }
+.new-session-menu .session-folder-inline label { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
+.new-session-menu .session-folder-inline select { height: 34px; width: 180px; min-width: 0; padding: 0 10px; border: 1px solid var(--border-mid); border-radius: 6px; background: var(--surface-card); color: var(--fg-strong); font-size: 12px; font-family: inherit; }
+.new-session-menu .session-folder-inline.active select { border-color: var(--brand-text); color: var(--brand-text); }
+.new-session-menu .session-folder-inline select:focus-visible { outline: 2px solid var(--brand-text); outline-offset: 2px; }
+.new-session-menu .session-folder-inline .session-folder-note { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
+.new-session-menu .session-folder-inline .session-folder-note[hidden] { display: none; }
 .new-session-menu .new-session-option[data-lead-locked] { opacity: .45; cursor: not-allowed; }
 /* 创建会话进度行（workspace-controller.js startCreateProgress） */
 .session-create-progress { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; padding: 8px 12px; border-radius: 8px; background: var(--brand-tint); color: var(--fg-default); font-size: 12.5px; }

@@ -244,7 +244,8 @@ function kimiConfigToml(route, modelId, rules = '') {
   for (const id of route.models) {
     lines.push('', `[models.${tomlString(`${provider}/${id}`)}]`, `provider = ${tomlString(provider)}`, `model = ${tomlString(id)}`,
       `max_context_size = ${Math.max(8192, Number(route.contextOf(id)) || 128000)}`,
-      `capabilities = [ "tool_use"${route.thinking ? ', "thinking"' : ''} ]`);
+      // 目录声明能收图片的公司模型加 image_in（Issue #191；kimi 自己按 declared.has("image_in") 判断能否看图）。
+      `capabilities = [ "tool_use"${route.thinking ? ', "thinking"' : ''}${(route.imageModels || []).includes(id) ? ', "image_in"' : ''} ]`);
   }
   // 不写 [workspace] require_trust = false：那样每个目录都算受信，项目里的 .kimi-code/local.toml 规则和 mcp.json 不问就加载（审查 P1-1）。
   // 卡片（kimi acp 无头运行）不信任工作目录，项目级配置不加载；终端第一次进目录的信任提示见 terminalPrelude。
@@ -282,6 +283,8 @@ function resolveRoute(opts = {}, config = {}, dataDir, baseEnv = process.env, su
   dataDir = dataDir || require('./data-dir').getHubDataDir();
   let model = String(opts.model || '').trim();
   const hub = model ? isHubModel(model) : !!defaultKimiModel(config, baseEnv, { dataDir, sessionId: opts.id });
+  // 公司版用不了 Kimi 自己的登录（公司内网）：一条 Hub 线路都没有时报原因，不静默落到它自带的模型。
+  if (!model && !hub && config.companyCli) throw require('./hub-route-proxy').noRouteError('Kimi Code', 'KIMI_COMPANY_ROUTE_NOT_READY');
   if (!hub) return { route: null, model: model && nativeModelConfigured(model, baseEnv) ? model : '', env: {}, secrets: [], profileId: 'kimi:native', home: null };
   const routes = availableRoutes(config, baseEnv, { dataDir, sessionId: opts.id });
   const problem = model ? savedRouteProblem(model, routes) : null;

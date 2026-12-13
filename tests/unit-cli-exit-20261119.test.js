@@ -108,7 +108,7 @@ test('② pi：Hub 注入的每个模型都带 input，pi 不再报 reading incl
   const routes = pi.availableRoutes({ acp: { apiKey: 'k' } }, {}, {});
   for (const route of routes) for (const model of (route.providerConfig?.models || [])) assert.deepEqual(model.input, ['text'], route.id + '/' + model.id);
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'pi-cli-profile.js'), 'utf8');
-  assert.equal((src.match(/reasoning: true, input: \['text'\]/g) || []).length, 2, '公司模型与 Token Plan 两处都写');
+  assert.equal((src.match(/reasoning: true, input: (?:\['text'\]|imageModels\.includes)/g) || []).length, 2, '公司模型与 Token Plan 两处都写');
 });
 
 test('③ 签名初始化：CodeAgent 起来几秒就以非 0 退出、没写日志 → 说成账号问题，主按钮个人账号重新登录', async () => {

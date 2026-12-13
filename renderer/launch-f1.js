@@ -133,7 +133,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const title = el('div', 'lc-f1-title'); title.id = 'lc-f1-title';
   const status = el('div', 'lc-f1-status', { role: 'status', 'aria-live': 'polite' }); status.id = 'lc-f1-status';
   const notes = el('div', 'lc-f1-notes'); notes.id = 'lc-f1-notes';
-  for (const id of ['new-session-pi-note', 'new-session-hermes-note', 'new-session-kimi-note', 'new-session-qwen-note', 'new-session-opencode-note']) { const n = $(id); if (n) notes.append(n); }
+  for (const id of ['new-session-pi-note', 'new-session-hermes-note', 'new-session-kimi-note', 'new-session-qwen-note', 'new-session-opencode-note', 'new-session-hubroute-note']) { const n = $(id); if (n) notes.append(n); }
   // 账号不可用原因、一键登录、默认模型失效等提示放在主区（原在「更多设置」里，弹层收着时看不到，审查 P1-5）。
   const accountNotes = el('div', 'lc-f1-notes lc-f1-acct-notes'); accountNotes.id = 'lc-f1-acct-notes';
   for (const id of ['new-session-tuning-warning', 'new-session-account-note', 'new-session-codeagent-account-note', 'new-session-company-account-note']) { const n = $(id); if (n) accountNotes.append(n); }
@@ -149,6 +149,10 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const dirRow = row('dir', '工作目录');
   const dirButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); dirButton.id = 'lc-f1-dir';
   dirRow.c.append(dirButton);
+  // 侧栏目录（#1824，renderer/launch-folder-picker.js）：建好后放进侧栏哪个目录；没有自建目录时整行不显示。
+  const folderRow = row('folder', '侧栏目录');
+  folderRow.r.hidden = true;
+  try { window.LaunchFolderPicker?.mount(folderRow.c, { row: folderRow.r }); } catch (error) { errors.push('folder: ' + error.message); folderRow.r.hidden = true; }
   // 「运行在」（CodeAgent 远程 SSH）：本机 / 服务器 / 添加服务器…，紧挨工作目录；控件由 codeagent-remote-panel.js 画，这里只挪进来。
   const whereRow = row('where', '运行在');
   whereRow.r.hidden = true;

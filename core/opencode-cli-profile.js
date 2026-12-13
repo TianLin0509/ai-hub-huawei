@@ -91,7 +91,7 @@ function availableRoutes(config = {}, env = process.env, { dataDir, sessionId } 
     if (!baseURL) continue;
     const contextOf = id => r.providerConfig?.models?.find(m => m.id === id)?.contextWindow || 128000;
     routes.push({ id: r.id, provider, keyEnv: r.id === 'company' ? r.keyEnv : 'AI_HUB_OPENCODE_' + r.id.toUpperCase() + '_KEY', key: r.key,
-      gateway: !!r.gateway, baseURL, models: r.models.slice(), defaultModel: r.defaultModel, contextOf, thinking: r.id === 'company' });
+      gateway: !!r.gateway, baseURL, models: r.models.slice(), imageModels: (r.imageModels || []).slice(), defaultModel: r.defaultModel, contextOf, thinking: r.id === 'company' });
   }
   // 公司版 DSH 选了「自有接口」：同一组地址、Key、模型也给 opencode 用（反代不在时它也能用）。
   if (config.companyCli && config.dshBackend === 'api') {
@@ -172,6 +172,7 @@ function prepareOpencodeLaunch(kind, opts, config, dataDir, baseEnv, { card = fa
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'OPENCODE_ROUTE_MISSING', route: problem });
   if (!model && routes[0]) model = `${routes[0].provider}/${routes[0].defaultModel}`;
+  if (!model && !routes.length && config.companyCli) throw require('./hub-route-proxy').noRouteError('opencode', 'OPENCODE_COMPANY_ROUTE_NOT_READY');
   let { provider, id } = splitModel(model);
   const route = routes.find(r => r.provider === provider);
   // 公司线路换了上游（CodeAgent ↔ API 网关）后存的模型不在表里：改用这条线路的默认模型（和 pi / DSH 一致）。

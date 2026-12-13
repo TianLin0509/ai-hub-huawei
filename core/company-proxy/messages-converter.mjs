@@ -7,7 +7,37 @@ function textContent(content){
  if(!Array.isArray(content))throw fail('Expected text content');
  return content.map(x=>{if(x.type!=='text')throw fail(`Unsupported content block: ${x.type}`);return x.text;}).join('\n');
 }
-export function convertMessagesRequest(body,{mapThinking,mapOutputConfig}={}){
+// 带图的 user 消息（images 打开时，Issue #191：公司线路的多模态模型）：用户贴的 image 块转成 chat 的 image_url；
+// tool_result 里的图（Claude Code 读图工具返回的）放不进只收文字的 tool 消息，等这一批工具结果排完补一条 user 消息带上。
+const IMAGE_MEDIA=/^image\/(png|jpe?g|webp|gif)$/,BASE64=/^[A-Za-z0-9+/=]+$/;
+function imageUrlOf(b){const s=b?.source;return b?.type==='image'&&s?.type==='base64'&&IMAGE_MEDIA.test(String(s.media_type||''))&&typeof s.data==='string'&&BASE64.test(s.data)?`data:${s.media_type};base64,${s.data}`:'';}
+const hasImage=content=>Array.isArray(content)&&content.some(b=>b?.type==='image'||(b?.type==='tool_result'&&Array.isArray(b.content)&&b.content.some(x=>x?.type==='image')));
+function convertUserWithImages(msg,messages){
+ let parts=[],pics=[];
+ const pushPics=()=>{if(pics.length){messages.push({role:'user',content:[{type:'text',text:'Image(s) returned by the tool call above:'},...pics]});pics=[];}};
+ const pushParts=()=>{if(parts.length){messages.push({role:'user',content:parts.some(p=>p.type==='image_url')?parts:parts.map(p=>p.text).join('\n')});parts=[];}};
+ const imagePart=b=>{const url=imageUrlOf(b);return url?{type:'image_url',image_url:{url}}:{type:'text',text:'[image 内容未转发：图片格式不支持]'};};
+ for(const b of msg.content){
+  if(b?.type==='tool_result'){
+   pushParts();
+   const inner=Array.isArray(b.content)?b.content:null;
+   const words=inner?inner.filter(x=>x?.type!=='image').map(x=>{if(x?.type!=='text')throw fail(`Unsupported content block: ${x?.type}`);return x.text;}):[textContent(b.content??'')];
+   const imgs=inner?inner.filter(x=>x?.type==='image').map(imagePart):[];
+   const urls=imgs.filter(p=>p.type==='image_url');
+   const notes=imgs.filter(p=>p.type==='text').map(p=>p.text);
+   messages.push({role:'tool',tool_call_id:b.tool_use_id,content:(b.is_error?'[Tool execution error]\n':'')+[...words,...notes].join('\n')+(urls.length?`${words.length||notes.length?'\n':''}[${urls.length} image(s) attached in the next message]`:'')});
+   pics.push(...urls);
+  }else{
+   // 工具返回的图和这条里随后的文字合进同一条 user 消息（Claude Code 常在 tool_result 后附 system-reminder），不出现两条连续 user（复审 P2-3）。
+   if(pics.length){parts.push({type:'text',text:'Image(s) returned by the tool call above:'},...pics);pics=[];}
+   if(b?.type==='text')parts.push({type:'text',text:b.text});
+   else if(b?.type==='image')parts.push(imagePart(b));
+   else throw fail(`Unsupported user content block: ${b?.type}; refusing silent loss`);
+  }
+ }
+ pushPics();pushParts();
+}
+export function convertMessagesRequest(body,{mapThinking,mapOutputConfig,images=false}={}){
  if(!body||typeof body.model!=='string'||!Array.isArray(body.messages))throw fail('model and messages are required',400);
  const messages=[];
  if(body.system)messages.push({role:'system',content:textContent(body.system)});
@@ -20,6 +50,7 @@ export function convertMessagesRequest(body,{mapThinking,mapOutputConfig}={}){
   if(!['user','assistant','system'].includes(msg.role))throw fail(`Unsupported role: ${msg.role}`);
   if(typeof msg.content==='string'){messages.push({role:msg.role,content:msg.content});continue;}
   if(!Array.isArray(msg.content))throw fail('Message content must be a string or blocks',400);
+  if(images&&msg.role==='user'&&hasImage(msg.content)){convertUserWithImages(msg,messages);continue;}
   let text=[],calls=[],reasoning=[];
   const flush=()=>{if(text.length||calls.length||reasoning.length){const m={role:msg.role,content:text.join('\n')||null};if(calls.length)m.tool_calls=calls;if(reasoning.length)m.reasoning_content=reasoning.join('');messages.push(m);text=[];calls=[];reasoning=[];}};
   for(const b of msg.content){

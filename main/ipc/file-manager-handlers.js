@@ -30,6 +30,8 @@ function registerFileManagerIpc(ipcMain, deps = {}) {
     return Promise.all([...new Set(p.paths)].map(value => checkedPath(p.root, value)));
   }
   handle('scan', async p => {
+    // 输入框「@ 引用文件」（#2225）：模糊匹配、限条数、限时，大目录也在 1.5 秒内回话。
+    if (p.purpose === 'composer-ref') return require('../../core/composer-file-ref').searchComposerFiles({ root: p.root, query: p.query, walkFiles });
     const result = await walkFiles(p.root, { query: String(p.query || '') });
     // since：只回传该时刻之后修改的文件（「本会话改动」），避免把整棵树搬过 IPC。
     if (Number.isFinite(p.since) && p.since > 0) result.entries = result.entries.filter(entry => entry.mtimeMs >= p.since);

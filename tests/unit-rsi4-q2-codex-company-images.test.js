@@ -107,7 +107,9 @@ test('#191 读图转述：Codex 选了多模态公司模型不再转述（由模
   try {
     assert.equal(bridge.sessionRoute({ id: 'a', kind: 'codex', companyRoute: 'proxy', currentModel: VL }), null);
     assert.deepEqual(bridge.sessionRoute({ id: 'b', kind: 'codex', companyRoute: 'proxy', currentModel: TEXT }), { upstream: 'company', model: TEXT });
-    assert.deepEqual(bridge.sessionRoute({ id: 'c', kind: 'claude', companyRoute: 'proxy', currentModel: VL }), { upstream: 'company', model: VL });
+    // 统一图片（Q2u）：Claude 也接通了直发，多模态模型不再转述；DSH 未接通直发，仍先转述。
+    assert.equal(bridge.sessionRoute({ id: 'c', kind: 'claude', companyRoute: 'proxy', currentModel: VL }), null);
+    assert.deepEqual(bridge.sessionRoute({ id: 'd', kind: 'deepseek-acp', companyRoute: 'proxy', currentModel: VL }), { upstream: 'company', model: VL });
   } finally {
     if (before === undefined) delete process.env.CLAUDE_HUB_DATA_DIR; else process.env.CLAUDE_HUB_DATA_DIR = before;
     bridge.configure({ dataDir: () => require('../core/data-dir').getHubDataDir(), companyCatalog: d => { try { return modelCatalog.readCache(d); } catch { return null; } } });

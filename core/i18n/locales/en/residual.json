@@ -1,4 +1,10 @@
 {
+  "公司模型通道等了约 60 秒还没准备好。点「重新启动模型通道」再试；Hub 不会改用工具自带的模型。": "The company model channel still is not ready after about 60 seconds. Click Restart model channel to try again; Hub will not switch to the tool's own model.",
+  "重新启动模型通道": "Restart model channel",
+  "重启中…": "Restarting…",
+  "正在重新启动模型通道…": "Restarting model channel…",
+  "公司模型通道正在准备，好了会自动出现公司模型（通常 10–20 秒）。": "The company model channel is getting ready; company models will appear automatically (usually 10–20 seconds).",
+  "公司模型通道正在准备…": "The company model channel is getting ready…",
   "会议": "Meeting",
   "门户": "Portal",
   "社区": "Community",

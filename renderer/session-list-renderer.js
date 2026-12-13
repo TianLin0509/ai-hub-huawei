@@ -179,6 +179,8 @@ function sidebarGroupTitle(title, userRenamed = false) {
 function createSessionListRenderer(options = {}) {
   const { detailsHtml } = require('./session-details.js');
   const doc = options.document || document;
+  // 侧栏目录标题行「＋」的悬停说明（#1824）。
+  const FOLDER_NEW_TIP = '在这个目录新建会话';
   const softNotice = message => {
     if (options.notify) return options.notify(message);
     const win = doc.defaultView || globalThis.window;
@@ -1037,6 +1039,22 @@ function _sessionWarningText(session) {
     event.preventDefault();
     event.stopPropagation();
     if (!duplicate) activateNavigationIntent(intent);
+  });
+
+  // 组队成员行：双击名字就地改名（#1684，原来只有右键菜单一个入口）。负责人、普通会话的双击照旧不做事。
+  sessionListEl.addEventListener('dblclick', event => {
+    // 第一下单击会打开这个会话、侧栏随即重建这一行，双击事件就落到列表本身上；按鼠标位置找回现在那个名字（隔离 Hub 实测）。
+    const hit = event.target?.closest?.('.sl-title') ? event.target : doc.elementFromPoint?.(event.clientX, event.clientY);
+    const title = hit?.closest?.('.sl-title');
+    const row = title?.closest?.('.session-item');
+    const id = row?.dataset?.sessionId;
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    const member = id && teamUi?.memberInfo?.(id);
+    const session = id ? getSessions().get(id) : null;
+    if (!member || member.status === 'dismissed' || !session || session.readOnly || typeof options.renameSession !== 'function') return;
+    event.preventDefault(); event.stopPropagation();
+    require('./sidebar-inline-rename').openSidebarInlineRename({ document: doc, anchor: title, value: session.title || '',
+      save: next => options.renameSession(id, next), onError: message => softNotice(message) });
   });
 
 sessionListEl.addEventListener('keydown', event => {
@@ -2170,15 +2188,18 @@ sessionListEl.addEventListener('keydown', event => {
           appendFolderRows(key, items, body);
           continue;
         }
+        // 目录名用系统原生提示（data-no-hub-tip）：Hub 悬停卡浮在名字右侧，会盖住同一行的「＋ / 改名 / 删除」（#1824 实测）。
         const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
-        header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span>' + (s2 ? '' : '<span class="sidebar-folder-count">' + items.length + '</span>') + '</button>'
+        header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '" data-no-hub-tip><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span>' + (s2 ? '' : '<span class="sidebar-folder-count">' + items.length + '</span>') + '</button>'
           + (hasToday ? '<button type="button" class="sidebar-folder-action" data-folder-action="archive" title="' + FOLDER_SLEEP_TIP + '" aria-label="' + escapeHtml(`休眠目录 ${folder.name} 里的会话`) + '">' + FOLDER_SLEEP + '</button>' : '')
+          + (folder.id && options.newSessionInFolder ? '<button type="button" class="sidebar-folder-action sidebar-folder-new" data-folder-action="new-session" title="' + FOLDER_NEW_TIP + '" aria-label="' + escapeHtml(`在目录 ${folder.name} 新建会话`) + '">＋</button>' : '')
           + (folder.id ? '<button type="button" class="sidebar-folder-action" data-folder-action="rename" title="重命名目录" aria-label="重命名目录 ' + escapeHtml(folder.name) + '">改名</button><button type="button" class="sidebar-folder-action" data-folder-action="remove" title="删除目录，里面的条目回未分类" aria-label="删除目录 ' + escapeHtml(folder.name) + '">删除</button>' : '');
         header.addEventListener('click', event => {
           const action = event.target?.closest?.('[data-folder-action]')?.dataset.folderAction;
           if (!action) return; event.preventDefault(); event.stopPropagation();
           if (action === 'toggle') sidebarFolders.toggle(folder.id);
           else if (action === 'archive') void archiveToday(folder.id);
+          else if (action === 'new-session') options.newSessionInFolder?.(folder.id);
           else if (action === 'rename') void sidebarFolders.showRename(folder.id);
           else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
             softNotice('删除目录失败：' + error.message);
@@ -2299,12 +2320,14 @@ sessionListEl.addEventListener('keydown', event => {
       const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder'; wrapper.dataset.sidebarFolder = key;
       wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
       const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
-      header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '"><span aria-hidden="true">' + (collapsed ? '▸' : '▾') + '</span><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span><span class="sidebar-folder-count">' + count + '</span></button>'
+      header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="folder:' + escapeHtml(key) + '" aria-expanded="' + !collapsed + '" title="' + escapeHtml(folder.name) + '" data-no-hub-tip><span aria-hidden="true">' + (collapsed ? '▸' : '▾') + '</span><span class="sidebar-folder-name">' + escapeHtml(folder.name) + '</span><span class="sidebar-folder-count">' + count + '</span></button>'
+        + (folder.id && options.newSessionInFolder ? '<button type="button" class="sidebar-folder-action sidebar-folder-new" data-folder-action="new-session" title="' + FOLDER_NEW_TIP + '" aria-label="' + escapeHtml(`在目录 ${folder.name} 新建会话`) + '">＋</button>' : '')
         + (folder.id ? '<button type="button" class="sidebar-folder-action" data-folder-action="rename" title="重命名目录" aria-label="重命名目录 ' + escapeHtml(folder.name) + '">改名</button><button type="button" class="sidebar-folder-action" data-folder-action="remove" title="删除目录，里面的条目回未分类" aria-label="删除目录 ' + escapeHtml(folder.name) + '">删除</button>' : '');
       header.addEventListener('click', event => {
         const action = event.target?.closest?.('[data-folder-action]')?.dataset.folderAction;
         if (!action) return; event.preventDefault(); event.stopPropagation();
         if (action === 'toggle') sidebarFolders.toggle(folder.id);
+        else if (action === 'new-session') options.newSessionInFolder?.(folder.id);
         else if (action === 'rename') void sidebarFolders.showRename(folder.id);
         else if (action === 'remove') sidebarFolders.showRemove(folder.id, archivedFolderKeys()).catch(error => {
           softNotice('删除目录失败：' + error.message);

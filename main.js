@@ -3107,6 +3107,11 @@ async function ensureSessionLaunchAuth(kind, opts = {}) {
     // API 网关会话只要本机反代在跑；公司上游（CodeAgent）准备没准备好与它无关。网关自身的问题在对话里用白话报。
     const status = await companyProxyService.ensureRunning();
     if (status.state === 'failed' || status.state === 'stopped') throw new Error(status.message || '本机反代没有启动，API 网关会话暂时开不了');
+  } else if (!featureGateway && require('./core/hub-route-proxy').needsProxy(kind, getHubConfig(), { dataDir: getHubDataDir() })) {
+    // 公司版 pi / Kimi / Qwen / opencode / Hermes 的公司线路也靠本机反代：以前只有 Claude/Codex/DSH 会拉起它，
+    // 新开 Hub 第一个就开 pi 时公司线路算不出来，pi 静默起到自带模型。现在走公司线路就先等反代就绪，没就绪报原因、不建会话。
+    await require('./core/hub-route-proxy').prepareForLaunch(kind, opts || {}, getHubConfig(), companyProxyService,
+      { dataDir: getHubDataDir(), readyFailureMessage: require('./main/company-proxy-service').readyFailureMessage });
   } else if (!featureGateway && require('./core/company-model-proxy').usesProxy(kind, getHubConfig())) {
     if (lanPoolService.client()?.enabled) {
       const shared = await lanPoolService.snapshot({ force: true });
@@ -4684,7 +4689,7 @@ try {
   softCompact.start();
 } catch (error) { console.error('[soft-compact] unavailable:', error.message); }
 registerClaudeQuotaIpc(ipcMain, claudeQuotaResume);
-require('./main/ipc/acp-handlers').registerAcpIpc(ipcMain, {sessionManager});
+require('./main/ipc/acp-handlers').registerAcpIpc(ipcMain, {sessionManager, companyProxy: () => companyProxyService});
 
 ipcMain.handle('debug:get-managed-launch-audit', (_event, request = {}) => {
   const sessionId = request && typeof request.sessionId === 'string' ? request.sessionId : null;
@@ -5066,6 +5071,7 @@ titleService = require('./main/session-title-service').createTitleService({
   setLastPersistedSessions: rows => { lastPersistedSessions = rows; _lastPersistedSessionIds = new Set(rows.map(row => row.hubId)); },
   getLastPersistedMeetings: () => lastPersistedMeetings,
   setLastPersistedMeetings: rows => { lastPersistedMeetings = rows; },
+  onSessionRenamed: (id, title) => global.__teamService?.onSessionRenamed?.(id, title),
 });
 ipcMain.handle('session:rename-title', (_event, request) => titleService.rename(request));
 

@@ -1171,5 +1171,15 @@
   "· Hub 小工具 {0}": "· Hub tools {0}",
   "Hub 小工具 不加载": "Hub tools off",
   "该 Agent 使用自身的 MCP 配置；Hub 小工具（w3、OneBox、邮件等）默认不加载，可在这里勾选。": "This agent uses its own MCP setup; Hub tools (w3, OneBox, mail, etc.) are off by default and can be ticked here.",
-  "当前会话已改变。请重新打开设置，再确认需要通知的会话。": "The current session has changed. Reopen Settings and confirm which session to notify."
+  "当前会话已改变。请重新打开设置，再确认需要通知的会话。": "The current session has changed. Reopen Settings and confirm which session to notify.",
+  "侧栏目录": "Sidebar folder",
+  "放到": "Put in",
+  "不放目录": "No folder",
+  "建好后放进侧栏目录「{0}」": "After creation, put it in sidebar folder \"{0}\"",
+  "建好后放在侧栏「未分类」；也可以在这里直接选一个目录": "After creation it goes to \"Unsorted\" in the sidebar; you can also pick a folder here",
+  "选了负责人时，新会话跟随负责人所在目录": "With a lead selected, the new session follows the lead's folder",
+  "所选目录": "the selected folder",
+  "新会话已作为负责人的成员，跟随负责人所在目录，没有另放进「{0}」": "The new session joined the lead's team and follows the lead's folder; it was not put in \"{0}\"",
+  "会话已建好，但没放进目录「{0}」：{1}。可在会话上右键「移动到目录…」再放": "Session created, but not put in folder \"{0}\": {1}. Right-click the session and choose \"Move to folder…\" to try again",
+  "放进侧栏目录…": "Putting in sidebar folder…"
 }

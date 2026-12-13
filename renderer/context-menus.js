@@ -118,7 +118,10 @@ function createSessionContextMenuController({
     if (renameBtn) {
       renameBtn.style.display = requestRename && (session || meeting) ? '' : 'none';
       renameBtn.disabled = !!(session || meeting)?.readOnly;
-      renameBtn.textContent = meeting ? '重命名群聊' : window.__teamUi?.isLead(sessionId) ? '重命名负责人（团队）' : '重命名会话';
+      const teamMember = !meeting && window.__teamUi?.memberInfo?.(sessionId);
+      // 组队成员行写明「成员」和编号，和负责人行对齐；成员还可以双击名字直接改（#1684）。
+      renameBtn.textContent = meeting ? '重命名群聊' : window.__teamUi?.isLead(sessionId) ? '重命名负责人（团队）'
+        : teamMember && teamMember.status !== 'dismissed' ? `重命名成员（${teamMember.memberId}）` : '重命名会话';
     }
     const scheduleBtn = contextMenuEl.querySelector('[data-action="schedule"]');
     if (scheduleBtn) scheduleBtn.style.display = openSchedule && schedulable(session, meeting) ? '' : 'none';

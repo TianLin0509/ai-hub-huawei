@@ -114,6 +114,7 @@ function buildHermesOptions(kind, opts, config = {}, dataDir, baseEnv = process.
   const problem = model ? savedRouteProblem(model, routes) : null;
   if (problem) throw Object.assign(new Error(problem.message), { code: 'HERMES_ROUTE_MISSING', route: problem });
   if (!model && routes[0]) model = `${routes[0].provider}/${routes[0].defaultModel}`;
+  if (!model && !routes.length && config.companyCli) throw require('./hub-route-proxy').noRouteError('Hermes', 'HERMES_COMPANY_ROUTE_NOT_READY');
   let { provider, id } = splitModel(model);
   const route = routes.find(r => r.provider === provider);
   // 公司线路换了上游（CodeAgent ↔ API 网关）后存的模型不在表里：改用这条线路的默认模型（和 opencode 一致）。

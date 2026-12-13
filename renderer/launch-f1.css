@@ -179,6 +179,9 @@
 .lc-f1-lead-slot:empty { display: none; }
 .lc-f1-lead-slot .session-lead-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .lc-f1-lead-slot .session-lead-inline[hidden] { display: none; }
+/* 「侧栏目录」一行：行首已写「侧栏目录」，控件里的「放到」不重复显示。 */
+.lc-f1 .lc-f1-cell > .session-folder-inline label { display: none; }
+.lc-f1 .lc-f1-cell > .session-folder-inline select { min-height: 34px; width: 240px; border-radius: 10px; }
 
 /* 底部 */
 .lc-f1 .session-create-footer.lc-f1-footer { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 16px; min-height: 64px; margin: 0 -26px -6px; padding: 10px 26px 12px; border-top: 0; background: var(--surface-card); }

@@ -26,13 +26,17 @@ function validName(name) {
   return name;
 }
 
-async function walkFiles(root, { query = '', limit = 10000, maxEntries = 50000, excluded = EXCLUDED } = {}) {
+// match(rel, name, type)：自定义匹配（不传就按 query 子串匹配相对路径）；includeDirectories：匹配的目录也列出；
+// deadline：到点就停，返回已找到的部分并标 timedOut（输入框 @ 引用文件用，见 core/composer-file-ref.js）。
+async function walkFiles(root, { query = '', limit = 10000, maxEntries = 50000, excluded = EXCLUDED, match = null, includeDirectories = false, deadline = 0, now = Date.now } = {}) {
   await checkedPath(root, root);
   const entries = [];
   const skipped = [];
   const pending = [root];
   let visited = 0;
   let truncated = false;
+  let timedOut = false;
+  const matches = match || (rel => rel.toLowerCase().includes(query.toLowerCase()));
   while (pending.length && !truncated) {
     const directory = pending.pop();
     let children;
@@ -40,13 +44,20 @@ async function walkFiles(root, { query = '', limit = 10000, maxEntries = 50000, 
     catch (error) { skipped.push({ path: directory, reason: error.code }); continue; }
     for (const child of children) {
       if (++visited > maxEntries) { truncated = true; break; }
+      if (deadline && now() > deadline) { truncated = true; timedOut = true; break; }
       const full = path.join(directory, child.name);
       if (child.isSymbolicLink() || excluded.has(child.name)) {
         skipped.push({ path: full, reason: child.isSymbolicLink() ? 'link' : 'excluded' });
         continue;
       }
-      if (child.isDirectory()) pending.push(full);
-      if (!child.isFile() || !path.relative(root, full).toLowerCase().includes(query.toLowerCase())) continue;
+      if (child.isDirectory()) {
+        pending.push(full);
+        if (includeDirectories && matches(path.relative(root, full), child.name, 'directory')) {
+          entries.push({ name: child.name, path: full, type: 'directory', size: 0, mtimeMs: 0, extension: '', hidden: child.name.startsWith('.') });
+          if (entries.length >= limit) { truncated = true; break; }
+        }
+      }
+      if (!child.isFile() || !matches(path.relative(root, full), child.name, 'file')) continue;
       try {
         const s = await fs.promises.lstat(full);
         if (!s.isFile()) continue;
@@ -56,7 +67,7 @@ async function walkFiles(root, { query = '', limit = 10000, maxEntries = 50000, 
       if (entries.length >= limit) { truncated = true; break; }
     }
   }
-  return { ok: true, entries, skipped, truncated, visited };
+  return { ok: true, entries, skipped, truncated, visited, ...(timedOut ? { timedOut } : {}) };
 }
 
 async function fileOperation(payload, shell) {

@@ -1279,6 +1279,10 @@ const sessionListRenderer = createSessionListRenderer({
   sidebarFolders: sidebarFoldersController,
   sidebarArchive: sidebarArchiveController,
   notifyInfo: message => showToast(message, 'info'),
+  // 成员行双击就地改名（#1684）：和标题栏、右键改名同一条保存路径。
+  renameSession: (id, title) => window.__renameHubSession(id, title),
+  // 侧栏目录标题行的「＋」：打开启动中心并预选这个目录，建好后自动放进去（#1824）。
+  newSessionInFolder: folderId => window.LaunchCenter?.open('session', { sidebarFolderId: folderId }),
   getLowOverhead: () => lowOverheadStore.get(),
   // 会话 logo 右下角的订阅账号序号：与底栏额度的 1/2 同一顺序；只有一个账号时不显示。
   subscriptionAccount: s => {
@@ -5541,7 +5545,7 @@ require('./visible-interval.js').visibleInterval(() => {
 // remember=false 用于「按会话恢复视图」这种回放场景：那不是用户在表达偏好，
 // 不该反过来覆盖记忆。用户点切换按钮走默认的 remember=true。
 function applyViewMode(mode, { remember = true, skipPreviousCardCapture = false } = {}) {
-  if (mode !== 'card') for (const bar of document.querySelectorAll('.floating-input-bar')) { bar._codeagentSkills?.close(); bar._slashPicker?.close(); }
+  if (mode !== 'card') for (const bar of document.querySelectorAll('.floating-input-bar')) { bar._codeagentSkills?.close(); bar._slashPicker?.close(); bar.querySelector('.floating-input-box')?._matePicker?.close(); }
   sessionSplit?.leaveBackstage();
   // A native Claude session has a read-only backstage like Codex: engine output
   // is delivered to its terminal, input still goes through the composer
@@ -7120,6 +7124,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   });
   bar._slashPicker = slashPicker;
   // 「@队友」两级选择框（团队 tab v2）：标签块的文字就是发给 Agent 的完整标记，sendInput 发送前再按 data 属性写回一次。
+  // 同一个弹框也列工作目录下的文件（#2225，队友在前、文件在后），文件标签块的文字是完整绝对路径。
   const matePicker = require('./composer-mate-picker').mountMatePicker({
     document, window, input: inputBox, anchor: composer, ipcRenderer, getSession: () => sessions.get(sessionId),
     saveDraft: () => saveFloatingInputDraft(sessionId, inputBox), isOtherOpen: () => !!(slashPicker?.isOpen() || codeagentSkills?.isOpen?.()),
@@ -7517,6 +7522,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   }
   // opts.fromQueue：排队的这条到点自动发（renderer/composer-deferred-send.js）——不抢焦点、不重复进历史。
   function sendInput(overrideText, opts = {}) {
+    inputBox._matePicker?.close();
     const override = typeof overrideText === 'string' && overrideText.trim() ? overrideText : null;
     const fromQueue = opts?.fromQueue === true;
     const queueAttempt = fromQueue ? opts.queueAttempt : null;
@@ -8570,8 +8576,9 @@ function requestSessionRename(id) {
   const target = meetings[id] || sessions.get(id);
   if (!target || target.readOnly) return;
   const isLead = window.__teamUi?.isLead(id);
+  const member = !meetings[id] && !isLead && window.__teamUi?.memberInfo?.(id);
   return require('./name-editor').openNameEditor({
-    document, title: meetings[id] ? '重命名群聊' : isLead ? '重命名负责人（团队）' : '重命名会话',
+    document, title: meetings[id] ? '重命名群聊' : isLead ? '重命名负责人（团队）' : member && member.status !== 'dismissed' ? `重命名成员（${member.memberId}）` : '重命名会话',
     value: target.title, save: title => sessionRenamer.rename(id, title),
     notify: message => showToast(message, 'warning'),
   });
@@ -8587,7 +8594,7 @@ async function selectSession(id, opts = {}) {
   if (activeSessionId && activeSessionId !== id) liveHookRerenders().flushGroup(activeSessionId);
   // 点开了这个会话：桌宠小圆点里它的「已完成」就拿掉（2026-11-09）。
   try { ipcRenderer.send('hub-pet:session-seen', String(id || '')); } catch (_) {}
-  for (const bar of document.querySelectorAll('.floating-input-bar')) { bar._codeagentSkills?.close(); bar._slashPicker?.close(); }
+  for (const bar of document.querySelectorAll('.floating-input-bar')) { bar._codeagentSkills?.close(); bar._slashPicker?.close(); bar.querySelector('.floating-input-box')?._matePicker?.close(); }
   window.hubWorkspaces?.close();
   if (!opts.splitBypass && sessionSplit?.routesSelection()) return sessionSplit.route(id, undefined, opts);
   sessionSplit?.usePrimary();
@@ -8824,6 +8831,9 @@ window.LaunchCenter = launchCenter;
 // 启动中心「负责人」下拉：新建会话可挂到负责人名下当成员（renderer/launch-center-lead-picker.js）。
 try { window.LaunchLeadPicker = require('./launch-center-lead-picker.js').createLaunchLeadPicker({ document, ipcRenderer, notify: (message, level) => showToast(message, level) }); }
 catch (error) { console.warn('[launch-center] 负责人下拉未启用：', error && error.message); }
+// 启动中心「侧栏目录」：新建会话时就选好放进侧栏哪个目录（renderer/launch-folder-picker.js，#1824）。
+try { window.LaunchFolderPicker = require('./launch-folder-picker.js').createLaunchFolderPicker({ document, folders: sidebarFoldersController, notify: (message, level) => showToast(message, level) }); }
+catch (error) { console.warn('[launch-center] 侧栏目录下拉未启用：', error && error.message); }
 // 启动中心「新建会话」F1 终版布局（renderer/launch-f1.js，2026-12-09）：左右分栏、快速启动、最近配置、连接管理。
 try { require('./launch-f1.js').installLaunchF1({ document, window, ipcRenderer, launchCenter, toast: (message, level) => showToast(message, level) }); }
 catch (error) { console.warn('[launch-center] F1 布局未启用：', error && error.message); (window.__f1Errors = window.__f1Errors || []).push('install: ' + (error && error.message)); }
@@ -13782,7 +13792,7 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
         return {
           resize,
           setMode(mode, visible) {
-            if (mode !== 'card' || !visible) { host.querySelector('.floating-input-bar')?._codeagentSkills?.close(); host.querySelector('.floating-input-bar')?._slashPicker?.close(); }
+            if (mode !== 'card' || !visible) { host.querySelector('.floating-input-bar')?._codeagentSkills?.close(); host.querySelector('.floating-input-bar')?._slashPicker?.close(); host.querySelector('.floating-input-box')?._matePicker?.close(); }
             if (visible && mode === 'card' && viewMode !== 'card') void host.querySelector('.floating-input-bar')?._codeagentSkills?.refresh();
             viewMode = mode; shown = visible;
             cached._codexBackstage?.setVisible(visible && mode === 'pty');
