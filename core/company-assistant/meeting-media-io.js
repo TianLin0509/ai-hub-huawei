@@ -53,4 +53,12 @@ async function replace(file, build) {
     await fs.rename(temp, file); return size;
   } finally { await input?.close().catch(() => {}); await output?.close().catch(() => {}); await fs.unlink(temp).catch(() => {}); }
 }
-module.exports = { read, write, copy, replace, checkSpace, cleanup };
+function toBytes(data) {
+  if (!data) return Buffer.alloc(0);
+  if (Buffer.isBuffer(data)) return data;
+  if (ArrayBuffer.isView(data)) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return Buffer.from(data);
+  if (typeof data === 'string') return Buffer.from(data, 'base64');
+  return Buffer.alloc(0);
+}
+module.exports = { read, write, copy, replace, checkSpace, cleanup, toBytes };

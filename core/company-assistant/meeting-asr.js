@@ -5,6 +5,7 @@
 // 每个分片 16 MB 单独核 SHA-256，下好的不再下：公司代理下老服务器约 170 KB/s，断一次不用从头来。期望值随程序发布（meeting-speech-pack.json），
 // 服务器上的文件被换掉也装不进去。已经装好旧引擎（Whisper）的机器在新包装好前继续用旧的。
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -20,6 +21,7 @@ const SOURCES = Object.freeze([]);
 const WORKER = path.join(__dirname, '../../scripts/meeting-speech-worker.py');
 const LEGACY_WORKER = path.join(__dirname, '../../scripts/meeting-asr-worker.py');
 const READY_TIMEOUT_MS = 120000;
+const BACKLOG_WARN_THRESHOLD = 3;
 
 const sha256File = file => new Promise((resolve, reject) => {
   const h = createHash('sha256'); fs.createReadStream(file).on('error', reject).on('data', b => h.update(b)).on('end', () => resolve(h.digest('hex')));
@@ -38,8 +40,10 @@ async function renameDirPatiently(from, to, { tries = 40, delayMs = 500, rename 
 const minutes = sec => sec == null ? '' : sec < 90 ? `约 ${Math.max(1, Math.round(sec))} 秒` : `约 ${Math.round(sec / 60)} 分钟`;
 
 class MeetingAsr {
-  constructor(root, { pack = PACK, sources = SOURCES, fetchImpl, spawnImpl = spawn, worker = WORKER, threads = 2 } = {}) {
-    Object.assign(this, { root, pack, sources, fetchImpl, spawnImpl, worker, threads });
+  // 默认 1 线程（2026-12-12 录制减负）：SenseVoice int8 单线程处理 30.6 秒音频约 3.4 秒（快于实时约 9 倍），
+  // 启动后设为低于正常优先级让路会议软件；积压超过 3 段只在状态里提示「转写排队 N 段」，不升线程。
+  constructor(root, { pack = PACK, sources = SOURCES, fetchImpl, spawnImpl = spawn, setPriorityImpl = os.setPriority, worker = WORKER, threads = 1 } = {}) {
+    Object.assign(this, { root, pack, sources, fetchImpl, spawnImpl, setPriorityImpl, worker, threads });
     this.phase = ''; this.progress = null; this.error = ''; this.blocked = false; this.child = null; this.pending = new Map(); this.queue = []; this.seq = 0;
   }
   get home() { return path.join(this.root, 'sv', this.pack.version); }
@@ -49,10 +53,19 @@ class MeetingAsr {
   // 旧引擎：Hub 5.5.31 及以前用 pip 装的 Whisper。新包没装好前继续能用。
   get legacyPython() { const portable = path.join(this.root, 'python', 'python.exe'); return fs.existsSync(path.join(this.root, 'portable-ready')) ? portable : path.join(this.root, 'venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'); }
   engine() { return fs.existsSync(this.readyFile) ? 'sensevoice' : fs.existsSync(path.join(this.root, 'ready.json')) ? 'whisper' : ''; }
+  workerPid() { return Number(this.child?.pid) > 0 ? Number(this.child.pid) : null; }
+  queuedCount() {
+    let n = 0;
+    for (const j of this.queue) if (!j.caption) n++;
+    for (const q of this.pending.values()) if (!q.caption) n++;
+    return n;
+  }
   status() {
-    const engine = this.engine();
+    const engine = this.engine(), queued = this.queuedCount();
+    const queueText = queued > BACKLOG_WARN_THRESHOLD ? `转写排队 ${queued} 段` : '';
     return { ready: !!engine, engine, phase: this.phase, progress: this.progress, error: this.error, blocked: this.blocked, sizeText: fmtBytes(this.total),
-      upgrade: engine === 'whisper', voiceprint: engine === 'sensevoice' && fs.existsSync(path.join(this.home, 'model', 'voiceprint.onnx')) };
+      upgrade: engine === 'whisper', voiceprint: engine === 'sensevoice' && fs.existsSync(path.join(this.home, 'model', 'voiceprint.onnx')),
+      queued, queueText };
   }
   // 新包装好之前，旧引擎照常可用；install() 总是装新包（「重新安装」也走这里）。
   install() {
@@ -146,6 +159,13 @@ class MeetingAsr {
     return this.spawnImpl(path.join(home, 'python', 'python.exe'), ['-u', '-I', script, path.join(home, 'model')],
       { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MEETING_ASR_THREADS: String(threads), OMP_NUM_THREADS: String(threads) }, stdio: ['pipe', 'pipe', 'pipe'] });
   }
+  // 子进程起来后设为低于正常优先级，避免与视频会议软件抢 CPU；平台不支持或已退出时静默跳过。
+  lowerPriority(p) {
+    const pid = p?.pid;
+    if (!Number.isInteger(pid) || pid <= 0 || typeof this.setPriorityImpl !== 'function') return false;
+    const prio = os.constants?.priority?.PRIORITY_BELOW_NORMAL ?? 10;
+    try { this.setPriorityImpl(pid, prio); return true; } catch { return false; }
+  }
   ensureWorker(threads = this.threads) {
     if (this.child) return;
     const engine = this.engine();
@@ -154,8 +174,9 @@ class MeetingAsr {
     if (engine === 'sensevoice') p = this.spawnWorker(this.home, threads);
     else {
       const script = path.join(this.root, 'worker.py'); fs.copyFileSync(LEGACY_WORKER, script);
-      p = this.spawnImpl(this.legacyPython, ['-u', script, path.join(this.root, 'model')], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', OMP_NUM_THREADS: '2' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      p = this.spawnImpl(this.legacyPython, ['-u', script, path.join(this.root, 'model')], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', OMP_NUM_THREADS: String(threads) }, stdio: ['pipe', 'pipe', 'pipe'] });
     }
+    this.lowerPriority(p);
     this.child = p; this.childEngine = engine; this.childThreads = engine === 'sensevoice' ? threads : this.threads;
     // 换引擎时旧进程晚一步退出：只收拾它自己的请求，不碰新进程上正在跑的那条。
     const rejectAll = e => { if (this.child && this.child !== p) return; this.child = null; for (const q of this.pending.values()) { clearTimeout(q.timer); q.reject(e); } this.pending.clear(); this.pump(); };

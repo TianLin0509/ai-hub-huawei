@@ -15,7 +15,6 @@ function fixture(t, terminals = { codeagent: true, claude: [GLM] }) {
     meetingAsr: { status: () => ({ ready: false }), close() {} }, getSession: id => sessions.get(id),
     createSession: async (kind, opts) => { created.push({ kind, ...opts }); sessions.set(opts.id, opts); }, closeSession: async id => sessions.delete(id) };
   const c = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, deps: { dataDir: root } }, deps);
-  c.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => { c.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const m = c.create({ audio: [] }); clearInterval(c.timer); c.timer = 1;
   return { c, m, created };
@@ -67,7 +66,6 @@ test('自动档一场会只定一次：清单暂时变空、推荐变了也不�
     meetingAsr: { status: () => ({ ready: false }), close() {} }, getSession: id => sessions.get(id),
     createSession: async (kind, opts) => { created.push({ kind, ...opts }); sessions.set(opts.id, opts); }, closeSession: async id => sessions.delete(id) };
   const c = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, deps: { dataDir: root } }, deps);
-  c.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => { c.close(); fs.rmSync(root, { recursive: true, force: true }); });
   t.mock.method(choice, 'resolve', () => ({ choice: null, selected: null, warning: '' }));
   const m = c.create({ audio: [] }); clearInterval(c.timer); c.timer = 1;

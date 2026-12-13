@@ -19,8 +19,7 @@ function temp(t) {
 function companion(t, deps = {}, root = temp(t)) {
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, {
     powerSaveBlocker: false, getSession: () => ({}), meetingAsr: { status: () => ({ ready: false }), close() {} }, ...deps,
-  });
-  m.tools = { start: async () => {}, bind() {}, close() {} }; t.after(() => m.close()); return m;
+  }); t.after(() => m.close()); return m;
 }
 function captureFixture(error, system = true) {
   const video = { stop() {} }, audio = { stop() {} }, notices = [], tracks = [];
@@ -162,7 +161,7 @@ test('页面就地显示安装入口，旧错误码也显示中文；开录后�
   for (const [key, value] of Object.entries({ x: 0, y: 0, w: 100, h: 100 })) node(`[data-crop="${key}"]`).value = value;
   class Capture {
     async open(_source, audio) { audio.mic = false; this.warning = '没找到麦克风，本场只录电脑声音'; this.video = { srcObject: {} }; }
-    start() { this.running = true; } displayMs() { return 0; }
+    start() { this.running = true; } displayMs() { return 0; } drawStill() {} // 2026-12-12 预览默认静态：页面会画一张静态画面
   }
   const code = fs.readFileSync(path.join(__dirname, '../renderer/company-meeting-page.js'), 'utf8').replace('return { open, close:', 'return { message, action, questionCard: q => chatCardHtml(q), configure: (r, s) => { root = r; state = s; }, open, close:');
   vm.runInNewContext(code, { module, Buffer, require: name => name === './meeting-capture' ? { MeetingCapture: Capture } : require(name.startsWith('./') ? '../renderer/' + name.slice(2) : name) });

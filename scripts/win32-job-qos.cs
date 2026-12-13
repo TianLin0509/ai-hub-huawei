@@ -70,6 +70,20 @@ public static class HubWin32JobQos {
     }
     [StructLayout(LayoutKind.Sequential)]
     struct PROCESS_POWER_THROTTLING_STATE { public uint Version; public uint ControlMask; public uint StateMask; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROCESS_MEMORY_COUNTERS_EX {
+        public uint cb;
+        public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize;
+        public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
+        public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
+        public UIntPtr QuotaNonPagedPoolUsage;
+        public UIntPtr PagefileUsage;
+        public UIntPtr PeakPagefileUsage;
+        public UIntPtr PrivateUsage;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct PROCESSENTRY32W {
         public uint dwSize; public uint cntUsage; public uint th32ProcessID; public IntPtr th32DefaultHeapID;
@@ -81,6 +95,7 @@ public static class HubWin32JobQos {
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr process, out long creation, out long exit, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool K32GetProcessMemoryInfo(IntPtr process, ref PROCESS_MEMORY_COUNTERS_EX counters, uint size);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
@@ -266,8 +281,18 @@ public static class HubWin32JobQos {
             PROCESS_POWER_THROTTLING_STATE state = new PROCESS_POWER_THROTTLING_STATE();
             state.Version = 1;
             bool read = GetProcessInformation(process, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf(typeof(PROCESS_POWER_THROTTLING_STATE)));
-            return string.Format(CultureInfo.InvariantCulture, "{{\"pid\":{0},\"open\":true,\"startMs\":{1},\"priorityClass\":{2},\"throttleRead\":{3},\"controlMask\":{4},\"stateMask\":{5}}}",
-                pid, StartMs(process), GetPriorityClass(process), read ? "true" : "false", state.ControlMask, state.StateMask);
+            long creation, exit, kernel, user;
+            bool hasTimes = GetProcessTimes(process, out creation, out exit, out kernel, out user);
+            long startMs = hasTimes ? (creation - EPOCH_FILETIME) / 10000 : 0;
+            string cpuJson = hasTimes ? ((kernel + user) / 10000).ToString(CultureInfo.InvariantCulture) : "null";
+            PROCESS_MEMORY_COUNTERS_EX mem = new PROCESS_MEMORY_COUNTERS_EX();
+            uint memSize = (uint)Marshal.SizeOf(typeof(PROCESS_MEMORY_COUNTERS_EX));
+            mem.cb = memSize;
+            bool hasMem = K32GetProcessMemoryInfo(process, ref mem, memSize);
+            string wsJson = hasMem ? mem.WorkingSetSize.ToUInt64().ToString(CultureInfo.InvariantCulture) : "null";
+            string privJson = hasMem ? mem.PrivateUsage.ToUInt64().ToString(CultureInfo.InvariantCulture) : "null";
+            return string.Format(CultureInfo.InvariantCulture, "{{\"pid\":{0},\"open\":true,\"startMs\":{1},\"priorityClass\":{2},\"throttleRead\":{3},\"controlMask\":{4},\"stateMask\":{5},\"workingSet\":{6},\"privateBytes\":{7},\"cpuMs\":{8}}}",
+                pid, startMs, GetPriorityClass(process), read ? "true" : "false", state.ControlMask, state.StateMask, wsJson, privJson, cpuJson);
         } finally { CloseHandle(process); }
     }
 

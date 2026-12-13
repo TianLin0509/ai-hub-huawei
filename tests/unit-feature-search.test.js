@@ -79,8 +79,8 @@ test('功能索引与界面代码同步（改了设置要重跑 tools/help-manua
 test('设置目录每项只有一个归属，搜索路径与点开后的分组一致', () => {
   const { GROUPS, TABS, ACTIONS, pathFor } = require('../renderer/settings-navigation');
   assert.equal(GROUPS.length, 6);
-  assert.equal(new Set(TABS.map(t => t.id)).size, 17);
-  assert.equal(TABS.length, 17);
+  assert.equal(new Set(TABS.map(t => t.id)).size, 18);
+  assert.equal(TABS.length, 18);
   for (const action of ACTIONS) assert.ok(TABS.some(t => t.id === action.tab), action.id);
   for (const [q, tab] of Object.entries({
     '回车换行':'display', '字太小':'appearance', '改到 D 盘':'files', '精简侧栏':'general', '导航显示文字':'general',

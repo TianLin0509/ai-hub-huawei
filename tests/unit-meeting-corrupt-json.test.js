@@ -10,7 +10,6 @@ const { MeetingCompanion } = require('../core/company-assistant/meeting');
 function mk() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-corrupt-'));
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, { meetingAsr: { status: () => ({ ready: false }), close() {} } });
-  m.tools.start = async () => {}; m.tools.bind = () => {}; m.tools.close = () => {};
   return { root, m };
 }
 
@@ -23,7 +22,6 @@ test('空文件和缺文件的会议被跳过，其余会议照常 list/start/ow
   fs.writeFileSync(path.join(root, 'meetings', badId, 'meeting.json'), '');
   fs.mkdirSync(path.join(root, 'meetings', emptyId), { recursive: true }); // 磁盘满留下的空目录
   const fresh = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, { meetingAsr: { status: () => ({ ready: false }), close() {} } });
-  fresh.tools.start = async () => {};
   assert.deepEqual(fresh.list().map(x => x.id), [good.id]);
   assert.doesNotThrow(() => fresh.start());
   assert.equal(fresh.ownsSession('nope'), false);

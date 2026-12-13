@@ -86,6 +86,62 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   ui.closed = ui.closed || {}; ui.more = ui.more || {};
   const saveUi = () => { try { window.localStorage?.setItem(LS_KEY, JSON.stringify(ui)); } catch { /* 存不了就算了 */ } };
   const isOpen = () => !!page && !page.hidden;
+  let overview = null;
+  function showOverview(roster=data) {
+    if (!roster?.me?.id || offline!==!!roster.localOnly || !isOpen()) return;
+    if (!overview) {
+      const host = document.createElement('div');
+      host.className = 'tm-overview';
+      host.hidden = true;
+      const storage = window.localStorage;
+      overview = require('./teammates-overview').createOverview({
+        host, storage, call, goChat,
+        syncTokens: () => ipcRenderer.invoke('token-usage:sync'),
+        copy: text => require('electron').clipboard.writeText(text),
+      });
+      page.append(host);
+      ipcRenderer.on('token-usage-changed', (_event, value) => overview.onTokens(value));
+    }
+    menuOpen = false;
+    overview.show(roster);
+    root.hidden = true;
+    ui.overview = true; saveUi();
+  }
+  function hideOverview() {
+    overview?.hide();
+    root.hidden = false;
+    ui.overview = false; saveUi();
+  }
+  let localRoster=null;
+  async function showLocalWeekly(button) {
+    if (button) { button.disabled=true; button.textContent='正在打开…'; }
+    try {
+      const roster=localRoster || await call('local-roster');
+      if (!offline || !isOpen()) return;
+      localRoster=roster;
+      if (overview?.active()) overview.update(roster);
+      else showOverview(roster);
+    } catch (e) {
+      hideOverview();
+      render();
+      showMessage('本机周报暂时打不开，请重试。'+e.message);
+    } finally {
+      if (button) { button.disabled=false; button.textContent='打开本机周报'; }
+    }
+  }
+  async function goChat(action, mateId, conv) {
+    hideOverview();
+    if (action === 'follow' && mateOf(mateId)) {
+      ui.closed[mateId] = false;
+      if (conv) return openConv(mateId, conv);
+      view = { kind: 'new', mateId, avatarId: mateOf(mateId)?.avatars?.[0]?.id || '' };
+    }
+    if (action === 'me') view = { kind: 'me' };
+    render();
+    if (action === 'invite') return makeInvite();
+    if (action === 'join') { root.querySelector('[data-act="join"]')?.click(); return; }
+    await refresh({ force: true });
+  }
   async function call(op, payload = {}) {
     const r = await ipcRenderer.invoke('teammates:' + op, payload);
     if (!r || r.ok === false) throw new Error((r && r.error) || '没有收到结果，请重试');
@@ -125,11 +181,23 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   }
   async function refresh({ force = false } = {}) {
     const r = await ipcRenderer.invoke('teammates:snapshot').catch(e => ({ ok: false, error: e.message }));
-    if (r && r.ok !== false) { data = r; error = ''; offline = false; }
+    if (r && r.ok !== false) { data = r; error = ''; offline = false; localRoster=null; }
     else if (r && r.state === 'disabled') { offline = true; error = ''; }
     else error = (r && r.error) || '没有收到结果，请重试';
     paintBadge();
     if (!isOpen()) return;
+    if (offline) {
+      if (ui.overview) return showLocalWeekly();
+      render();
+      return;
+    }
+    if (notifyMate) {
+      if (ui.overview || overview?.active()) hideOverview();
+    } else if (ui.overview && data?.me?.id) {
+      if (overview?.active()) overview.update(data);
+      else showOverview();
+      return;
+    }
     if (notifyMate && data) {
       ui.closed[notifyMate] = false;
       const c = convsOf(notifyMate)[0];
@@ -143,7 +211,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     if (modal && modal.kind === 'multi-ask' && modal.sent) void refreshMultiAsk();
     // 正开着的对话来了新回复：看着就算读过，不留红点。
     const c = view.kind === 'conv' ? convOf(view.mateId, view.conv) : null;
-    if (c && c.unread && !markingRead) {
+    if (c && c.unread && !markingRead && !overview?.active() && isOpen()) {
       markingRead = true;
       try { await call('mark-read', { mateId: view.mateId, conv: c.id }); } catch { /* 下次再记 */ } finally { markingRead = false; }
       scheduleRefresh();
@@ -262,7 +330,8 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
         ${askable.length ? `<div class="tmx-mt sep">小组协作</div><button type="button" class="tmx-menu-multi" data-act="multi-ask"><span>👥 同时问多位队友</span><small>小组会诊</small></button>` : ''}
         <div class="tmx-mt sep">还没有的同事</div><button type="button" data-act="invite">＋ 邀请队友</button><button type="button" data-act="join">粘贴邀请加入</button></div>` : '';
     const empty = !mates().length ? '<p class="tmx-hint">还没有队友。点下方「邀请」生成一行邀请发给同事，或把同事发来的邀请粘贴到「加入」。</p>' : '';
-    el.innerHTML = `<div class="tmx-newrow"><button type="button" class="tmx-newbtn" data-act="newmenu" aria-haspopup="menu" aria-expanded="${menuOpen}"><span>＋ 问队友</span><i aria-hidden="true">▾</i></button>${menu}</div>
+    el.innerHTML = `<div class="tmx-view-switch"><span>对话</span><button type="button" data-act="overview">团队总览</button></div>
+      <div class="tmx-newrow"><button type="button" class="tmx-newbtn" data-act="newmenu" aria-haspopup="menu" aria-expanded="${menuOpen}"><span>＋ 问队友</span><i aria-hidden="true">▾</i></button>${menu}</div>
       <div class="tmx-summary"><span>${waitingN ? `${waitingN} 个问题在等回复` : '没有在等的回复'}</span><span>今天往来 ${today} 次</span></div>
       <div class="tmx-sec">队友<span class="tmx-beta">Beta</span></div>
       <div class="tmx-tree">${folders}${legacyHtml}${empty}</div>
@@ -655,7 +724,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       region('side').innerHTML = '';
       region('head').innerHTML = '<h2>团队</h2>';
       region('banners').innerHTML = '';
-      region('stream').innerHTML = '<div class="tmx-lock"><b>本机开着纯离线模式，团队收发已暂停</b><span>队友发来的消息不会收，你的发问也不会发出（已排队的会保留）。要用团队功能，请到「设置 › 高级 › 隐私」关掉纯离线模式，这里会自动恢复。</span></div>';
+      region('stream').innerHTML = '<div class="tmx-lock"><b>纯离线模式下，团队收发已暂停</b><span>可以继续写周报、开组会、复制正文。要恢复收发，请到「设置 › 高级 › 隐私」关闭纯离线模式，已排队的消息会保留。</span><button type="button" class="tmx-btn p" data-act="local-weekly">打开本机周报</button></div>';
       region('composer').innerHTML = ''; composerKey = '';
       region('info').innerHTML = ''; lastInfo = '';
       const st = region('stream'); st.__html = ''; st.dataset.view = '';
@@ -826,6 +895,8 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
       const a = btn.dataset.act, id = btn.dataset.id;
       if (busy && ['stop-visitor', 'cancel-ask', 'retry-ask', 'open-firewall', 'poll-now', 'reset-thread', 'invite-revoke'].includes(a)) { showMessage(`上一个操作（${busy}）还在进行，请稍等`); return undefined; }
       if (a === 'newmenu') { menuOpen = !menuOpen; return renderSide(); }
+      if (a === 'overview') return showOverview();
+      if (a === 'local-weekly') return showLocalWeekly(btn);
       if (a === 'me') { view = { kind: 'me' }; return render(); }
       if (a === 'rp') { ui.rpCollapsed = !ui.rpCollapsed; saveUi(); lastInfo = ''; return render(); }
       if (a === 'send') return sendAsk();
@@ -1030,11 +1101,13 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     composerKey = ''; lastInfo = '';
     render();
     await refresh({ force: true });
-    void call('poll-now').then(() => refresh()).catch(() => {});
+    if (!offline) void call('poll-now').then(() => refresh()).catch(() => {});
   }
   function close() {
     if (!page) return;
     page.hidden = true; modal = null; menuOpen = false;
+    overview?.hide();
+    root.hidden = false;
     if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
     if (root) region('modal').innerHTML = '';
     document.body.classList.remove('teammates-page-open');

@@ -47,7 +47,6 @@ function companion(t, snapshot) {
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null, snapshot: () => snapshot }, {
     now: () => now, powerSaveBlocker: false, getSession: () => ({}), closeSession: async () => {}, meetingAsr: { status: () => ({ ready: false }), close() {} },
   });
-  m.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} };
   m.start = () => {}; m.tick = async () => {};
   t.after(() => m.close());
   return { m, setNow: v => { now = v; } };

@@ -50,7 +50,7 @@ test('真实会议create→ensureLane：自动推荐、理解与问答会话都�
     createSession: async (kind, opts) => { created.push({ kind, ...opts }); sessions.set(opts.id, { kind, ...opts }); },
     closeSession: async id => sessions.delete(id) };
   const companion = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false }, deps);
-  companion.timer = 1; companion.tools = { start: async () => {}, bind() {}, close() {} };
+  companion.timer = 1;
   try {
     for (const speed of ['fast', 'normal', 'deep']) {
       const m = companion.create({ speed, audio: [] });
@@ -84,7 +84,7 @@ test('新数据根没有模型菜单：已确认的账号默认仍胜过Claude G
     createSession: async (kind, opts) => { created.push({ kind, ...opts }); sessions.set(opts.id, { kind, ...opts }); },
     closeSession: async id => sessions.delete(id) };
   const c = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false }, deps);
-  c.timer = 1; c.tools = { start: async () => {}, bind() {}, close() {} };
+  c.timer = 1;
   try {
     assert.deepEqual(require('../core/company-assistant/meeting-context').modelOptions(deps), []);
     const m = c.create({ audio: [] });
@@ -151,7 +151,6 @@ test('会议用挑中的终端建会话；改选后换会话；深入档写全�
     getMeetingAskAside: () => ({ askMeeting: r => { asks.push(r); return { id: randomUUID(), status: 'queued' }; }, meetingResult: () => null }),
     sendPrompt: async (id, prompt) => { prompts.push({ id, prompt }); return { ok: true }; } };
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: id => finals.get(id) }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} };
   const done = (sid, text) => finals.set(sid, { id: randomUUID(), text: text + `\n[会议回执:${m.load(first.id).job.token}]` });
   const first = m.create({ speed: 'deep' }); clearInterval(m.timer); m.timer = 1;
   try {

@@ -81,7 +81,6 @@ function meeting(t, rt) {
     getMeetingAskAside: () => ({ askMeeting: () => ({ id: randomUUID() }), meetingResult: () => null }),
     sendPrompt: async (id, prompt) => { prompts.push(prompt); return { ok: true }; }, meetingAsr: { status: () => ({ ready: false }), close() {} } };
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} };
   const mt = m.create({ speed: 'normal' }); clearInterval(m.timer); m.timer = 1;
   const say = (text, slide) => { const s = m.load(mt.id); s.autoUnderstand = false; s.requested = true; m.event(s, 'transcript', { at: 1000, end: 2000, track: 'mic', text }); if (slide) m.event(s, 'slide', { at: 1500, end: 1500 }); m.save(s); };
   return { m, mt, sessions, prompts, say };

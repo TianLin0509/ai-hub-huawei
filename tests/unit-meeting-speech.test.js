@@ -147,7 +147,6 @@ test('转写落盘：带发言人、按词库替换并保留原听写', async t 
     meetingAsr: { status: () => ({ ready: true }), close() {}, transcribe: async (_f, o) => { assert.equal(o.voiceprint, true); return [
       { start: 0, end: 2, text: '把欧亚调小', voice: Array.from({ length: 192 }, (_, i) => Math.sin(i)) },
       { start: 2.2, end: 2.8, text: '对' }]; } } });
-  companion.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => companion.close());
   companion.glossary.save('欧亚=OLLA');
   const m = companion.create({ title: '发言人会议', audio: ['system'] }); clearInterval(companion.timer); companion.timer = null;

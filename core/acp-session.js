@@ -502,6 +502,8 @@ class AcpSession extends EventEmitter {
     this.apply({ type: 'request', threadId: this.threadId, request: { ...message,
       params: { ...p, threadId: this.threadId, turnId: this.active.turnId, reason: p.toolCall?.title || '原生工具请求权限' } } });
   }
+  // 按哪个模型判断能不能看图：默认是会话当前模型；CodeAgent 卡片自己把图交给看图模型，见 codeagent-serve-session.js。
+  get imageModel() { return this.currentModel; }
   // 图片附件从不拦消息（2026-12-04）：不读图或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
   _planAttachments(text,options) {
     if(options.imagesPlanned)return options;
@@ -510,7 +512,7 @@ class AcpSession extends EventEmitter {
     const bridged=bridge.bridgedNote(text);
     if(bridged)return {...options,attachments:[],imageNote:bridged,imagesPlanned:true};
     const A=require('./acp-attachments');
-    const plan=A.planImages(options.attachments || A.imagePaths(text),this.currentModel,this.capabilities);
+    const plan=A.planImages(options.attachments || A.imagePaths(text),this.imageModel,this.capabilities);
     // 模型自己读图（直发后端 + 公司多模态模型，如 pi 用读图工具）：不显示「当前模型不读图片」这句反话（复审 P2-2）。
     const note=!plan.attach.length && plan.note && bridge.readsImagesDirectly(this.options?.kind,this.currentModel) ? '' : plan.note;
     return {...options,attachments:plan.attach,imageNote:note || options.imageNote || '',imagesPlanned:true};
@@ -739,7 +741,10 @@ class AcpSession extends EventEmitter {
       .map(card => ({ ...card, source: BACKEND, kind: this.options.kind,
         ...(card.role==='assistant' ? (()=>{
           const turn=turnById.get(card.providerTurnId),context=turn?.contextUsage;
-          return {...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{})};
+          // 已结束的轮带上只含最终回答的 answerText（调工具前后的独白不算），后台功能读终态时优先用它（core/feature-agent-finals.js）。
+          const answer=turn && TERMINAL.has(turn.status) ? (typeof turn.answerText==='string' ? turn.answerText : answerFromItems(turn.items || [])) : null;
+          return {...(turn?.model ? {model:turn.model}:{}),...(context ? {usage:{...card.usage,context_tokens:context.used,context_window:context.size}}:{}),
+            ...(typeof answer==='string' && answer.trim() ? {answerText:answer}:{})};
         })():{}),
         ...(card.toolCalls ? {toolCalls:card.toolCalls.map(tool=>{
           const shown={...(options.toolPreviews && tool.input.type==='acpTool'

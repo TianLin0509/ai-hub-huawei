@@ -310,7 +310,7 @@ test('Blob读取迟到时close超时不提前finish，重试按同key连续offse
       assert.equal(chunks.length, start.full ? 3 : 1, 'all data requests remain attached to the original key');
       let offset = 0;
       for (const chunk of chunks) {
-        assert.equal(chunk.offset, offset); const bytes = Buffer.from(chunk.data, 'base64');
+        assert.equal(chunk.offset, offset); const bytes = typeof chunk.data === 'string' ? Buffer.from(chunk.data, 'base64') : Buffer.from(chunk.data);
         assert.deepEqual(bytes, fixture()); offset += bytes.length;
       }
       assert.equal(records.filter(record => record.kind === 'recording-finish').length, 1);

@@ -2085,7 +2085,15 @@ class ChannelController extends EventEmitter {
     } })();
     const started = this.now();
     try {
-      await withTimeout(st.adapter.ready(ctx, channel), timeoutMs, message);
+      try { await withTimeout(st.adapter.ready(ctx, channel), timeoutMs, message); } catch (error) {
+        // #2314：就绪失败时留下当时屏幕末尾约 12 行（截断 600 字），远程才能定因。只写本机诊断，不进一键反馈。
+        let screenTail = '';
+        try { screenTail = String(ctx.screenText?.({ lastLines: 12 }) || '').slice(-600); } catch { screenTail = ''; }
+        const failedAt = this.now();
+        this._diag(st, 'terminal-ready-failed', { channel, waitMs: failedAt - started, elapsedMs: failedAt - startedAt,
+          error: String(error?.message || error).slice(0, 200), screenTail });
+        throw error;
+      }
       const readyAt = this.now();
       this._diag(st, 'terminal-ready', { channel, waitMs: readyAt - started, elapsedMs: readyAt - startedAt,
         remainingMs: Number.isFinite(deadline) ? Math.max(0, deadline - readyAt) : null });

@@ -74,8 +74,7 @@ function companion(t, deps = {}) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, {
     powerSaveBlocker: false, getSession: () => ({}), meetingAsr: { status: () => ({ ready: false }), close() {} }, ...deps,
-  });
-  m.tools = { start: async () => {}, bind() {}, close() {} }; t.after(() => m.close()); return m;
+  }); t.after(() => m.close()); return m;
 }
 const residual = { ok: false, notSent: true, code: 'codeagent-input-residual', error: 'codeagent-input-residual', message: '终端输入框未能清空' };
 

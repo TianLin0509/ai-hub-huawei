@@ -261,7 +261,9 @@ function installChatFixture() {
     await c.eval(`m3Fixture.current.agent={state:'error',error:'CodeAgent 启动异常：spawn ENOENT'}`);
     await until(`!${q('[data-m="lane-alert"]')}.hidden && ${q('[data-m="lane-alert"]')}.textContent.includes('spawn ENOENT')`, 'lane alert');
     await shot('lane-alert-1440x900');
-    await click('[data-act-local="lane-engine"]'); await until(`${q('[data-m="more"]')}.open`, 'engine menu opened');
+    // 2026-12-12：会议 AI / 快速档模型挪到设置页「会议」分组，「换引擎」打开设置并切到这一页。
+    await click('[data-act-local="lane-engine"]'); await until(`!document.getElementById('config-modal').classList.contains('hidden') && window.__hubSettingsTabs.active==='meeting' && !!document.querySelector('#cfg-meeting-section [data-m="fast-model"]')`, 'meeting settings opened for engine pick');
+    await click('#config-close'); await until(`document.getElementById('config-modal').classList.contains('hidden')`, 'settings closed');
     await assertLayout('lane alert');
     result.checks.push('engine failure shows a prominent alert at the top of 助手对话 with 换引擎 / 看后台');
     await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await c.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });

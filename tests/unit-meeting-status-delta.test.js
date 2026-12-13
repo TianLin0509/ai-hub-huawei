@@ -13,8 +13,7 @@ const ipc = x => JSON.parse(JSON.stringify(x)); // 过 IPC 等于一次结构化
 function companion(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-delta-')); t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null },
-    { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} }, flushMs: 60000 });
-  m.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} }; m.start = () => {}; m.tick = async () => {};
+    { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} }, flushMs: 60000 }); m.start = () => {}; m.tick = async () => {};
   t.after(() => { if (!m.closed) m.close(); });
   return m;
 }
@@ -125,7 +124,7 @@ test('复审 P2-1：会议页隐藏时任何入口都不发 meeting-status（含
   for (let i = 0; i < 5; i++) assert.equal(await puller.pull('m1', () => state), null);
   assert.equal(f.calls.length, 1, '隐藏期间没有再发请求');
   const src = fs.readFileSync(path.join(__dirname, '../renderer/company-meeting-page.js'), 'utf8');
-  assert.match(src, /async function refresh\(\) \{\s*if \(!root\?\.isConnected \|\| root\.hidden\) return;/, 'refresh 入口统一拦住隐藏状态（推送详情刷新、模型清单更新都走 refresh）');
+  assert.match(src, /async function refresh\(\) \{\s*if \(!root \|\| !\(\(root\.isConnected && !root\.hidden\) \|\| settingsOpen\(\)\)\) return;/, 'refresh 入口统一拦住隐藏状态（推送详情刷新、模型清单更新都走 refresh）；唯一例外是设置弹窗正显示「会议」分组（2026-12-12）');
 });
 
 test('复审 P2-2：增量请求在途时切走再切回，切回后的那次一定是全量；请求失败时全量标记还回去', async () => {

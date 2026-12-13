@@ -438,6 +438,8 @@ function registerAppUtilityIpc(ipcMain, deps) {
     }
     return deps.acknowledgeNetworkEgressChange();
   });
+
+  return { cpuUtility };
 }
 
 module.exports = {

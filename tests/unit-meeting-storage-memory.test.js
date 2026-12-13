@@ -12,8 +12,7 @@ const { compactEvents, similar } = require('../core/company-assistant/meeting-co
 const temp = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-mem-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 function companion(t, root = temp(t), deps = {}, a = {}) {
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null, ...a },
-    { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} }, flushMs: 60000, ...deps });
-  m.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} }; m.start = () => {}; m.tick = async () => {};
+    { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} }, flushMs: 60000, ...deps }); m.start = () => {}; m.tick = async () => {};
   t.after(() => { if (!m.closed) m.close(); });
   return { m, root };
 }
@@ -42,10 +41,12 @@ test('合并落盘按时触发：flushMs 到了自动写', async t => {
 });
 
 test('心跳只改内存、不排落盘、不广播；退出时刷盘', t => {
-  let changed = 0; const { m, root } = companion(t, undefined, {}, { changed() { changed++; } });
-  const meeting = m.create(); m.flush(); changed = 0; const before = fs.statSync(path.join(m.dir(meeting.id), 'meeting.json')).mtimeMs;
+  let assistantChanged = 0, meetingChanged = 0;
+  const { m, root } = companion(t, undefined, {}, { changed() { assistantChanged++; }, meetingChanged() { meetingChanged++; } });
+  const meeting = m.create(); m.flush(); assistantChanged = 0; meetingChanged = 0;
+  const before = fs.statSync(path.join(m.dir(meeting.id), 'meeting.json')).mtimeMs;
   for (let i = 1; i <= 10; i++) m.capture(meeting.id, { kind: 'heartbeat', at: i * 1000 });
-  assert.equal(m.flushTimer, null); assert.equal(changed, 0);
+  assert.equal(m.flushTimer, null); assert.equal(assistantChanged, 0); assert.equal(meetingChanged, 0);
   assert.equal(fs.statSync(path.join(m.dir(meeting.id), 'meeting.json')).mtimeMs, before);
   assert.equal(m.load(meeting.id).capturedMs, 10000);
   mark(m, meeting.id, 11000);
@@ -142,14 +143,26 @@ test('删除会议时丢掉内存正本，合并落盘不会把文件夹写回�
   assert.equal(fs.existsSync(dir), false);
 });
 
-test('变更广播节流：连续保存最多每秒一次（结尾补发一次），状态切换立即发', async t => {
-  let changed = 0; const { m } = companion(t, undefined, {}, { changed() { changed++; } });
-  const meeting = m.create(); assert.equal(changed, 1, '新建立即广播');
+test('变更广播减负：会议通知走独立通道并节流，绝不触发助理广播', async t => {
+  let assistantChanged = 0; const events = [];
+  const { m } = companion(t, undefined, {}, { changed() { assistantChanged++; }, meetingChanged(d) { events.push(d); } });
+  const meeting = m.create(); assert.equal(events.length, 1, '新建立即发会议通知'); assert.equal(assistantChanged, 0, '不触发助理广播');
   for (let i = 1; i <= 30; i++) mark(m, meeting.id, i * 1000);
-  assert.equal(changed, 1, '一秒内的保存不逐次广播');
+  assert.equal(events.length, 1, '一秒内的保存不逐次广播');
   await new Promise(r => setTimeout(r, 1100));
-  assert.equal(changed, 2, '结尾补发一次');
-  m.control(meeting.id, 'pause'); assert.equal(changed, 3, '暂停立即广播');
+  assert.equal(events.length, 2, '结尾补发一次');
+  m.control(meeting.id, 'pause'); assert.equal(events.length, 3, '暂停立即发会议通知'); assert.equal(events.at(-1).stateChanged, true);
+  m.control(meeting.id, 'stop'); assert.equal(events.length, 4, '结束立即发会议通知');
+  await m.remove(meeting.id); assert.equal(events.at(-1).removed, true);
+  assert.equal(assistantChanged, 0, '全生命周期从不触发助理 company-assistant:changed');
+
+  // 验证 CompanyAssistant.meetingChanged 与 main.js 接线隔离
+  const { CompanyAssistant } = require('../core/company-assistant/service');
+  let bb = 0, onA = 0, onM = 0;
+  CompanyAssistant.prototype.meetingChanged.call({ blackboard: { notify() { bb++; } }, deps: { onChanged() { onA++; }, onMeetingChanged() { onM++; } } }, { id: 'x' });
+  assert.equal(onM, 1); assert.equal(onA, 0); assert.equal(bb, 0);
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(mainSrc, /onMeetingChanged:.*sendToRenderer\('company-assistant:meeting-changed'/);
 });
 
 test('读截图不复制、不读整份会议', t => {
@@ -157,7 +170,7 @@ test('读截图不复制、不读整份会议', t => {
   const jpg = Buffer.alloc(64, 7); jpg[0] = 0xff; jpg[1] = 0xd8;
   m.capture(meeting.id, { kind: 'slide', at: 1000, data: jpg.toString('base64') });
   const load = t.mock.method(m, 'load'), readFile = t.mock.method(fs, 'readFileSync');
-  const s = m.slide(meeting.id, 1);
+  const s = m.asset(meeting.id, 1);
   assert.equal(Buffer.from(s.data, 'base64').length, 64);
   assert.equal(load.mock.callCount(), 0);
   assert.ok(readFile.mock.calls.every(c => !String(c.arguments[0]).endsWith('meeting.json')), '没读 meeting.json');
@@ -281,7 +294,7 @@ test('合并窗口里重新扫描改选了另一份目录：采集中的正本�
   mark(m, meeting.id, 3000); m.flush();
   assert.equal(JSON.parse(fs.readFileSync(path.join(copy, 'meeting.json'), 'utf8')).title, '另一份', '另一份没被覆盖');
   assert.equal(JSON.parse(fs.readFileSync(path.join(home, 'meeting.json'), 'utf8')).events.length, 3);
-  assert.equal(Buffer.from(m.slide(meeting.id, 1).data, 'base64').length, 64, '截图从原目录读');
+  assert.equal(Buffer.from(m.asset(meeting.id, 1).data, 'base64').length, 64, '截图从原目录读');
   m.control(meeting.id, 'stop'); m.scan();
   assert.equal(m.load(meeting.id).title, '另一份', '结束、落盘后才按扫描结果换到另一份');
 });
@@ -389,8 +402,7 @@ test('复核 #144-3：退出时同步 EIO 不吞：记日志、写进会议，�
   m.close();
   assert.ok(warn.mock.calls.some(c => /退出时录像没能同步到磁盘/.test(c.arguments[0])));
   assert.match(disk(m, meeting.id).recording.syncError.error, /EIO/, '写进会议');
-  const again = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } });
-  again.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} }; again.tick = async () => {}; t.after(() => again.close());
+  const again = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } }); again.tick = async () => {}; t.after(() => again.close());
   again.start();
   assert.match(again.status(meeting.id).recordingError, /上次退出时录像没能同步到磁盘.*仍失败/);
   broken = false; again.recovered = false; again.stop(); again.start(); // 包1#F：start 以 running 为准（会议 tick 有活才转）
@@ -426,4 +438,51 @@ test('复核 #182：drain 第一次 EIO 保留错误码 → 补索引按瞬时�
   for (let i = 0; i < 100 && m.load(meeting.id).recording.full.seekIndexVersion !== 1; i++) { await new Promise(r => setTimeout(r, 20)); await m.recording.repairs.get(meeting.id); }
   const done = m.load(meeting.id).recording.full;
   assert.equal(done.seekIndexVersion, 1); assert.equal(done.status, 'ready'); assert.equal(done.repairFailure, undefined);
+});
+
+test('主进程内存治理：连开 6 场会议结束后内存正本不超 2 场且各跟踪表归零', async t => {
+  const { mp4Fixture } = require('./helpers/meeting-media-fixtures');
+  const { MeetingCaption, activeCount } = require('../core/company-assistant/meeting-caption');
+  const root = temp(t);
+  const a = { dir: root, workspace: root, changed() {}, meetingChanged() {}, sessionBusy: () => false, lastFinal: () => null };
+  const deps = { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } };
+  const m = new MeetingCompanion(a, deps);
+  m.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} };
+  m.tick = async () => {};
+  t.after(() => m.close());
+  const mp4 = mp4Fixture();
+  const ids = [];
+  for (let i = 0; i < 6; i++) {
+    const cur = m.create({ title: `连续会议-${i + 1}`, autoUnderstand: false });
+    ids.push(cur.id);
+    (m.owners ||= new Map()).set(cur.id, 100 + i);
+    (m.allFileTo ||= new Map()).set(cur.id, 20);
+    const key = randomUUID();
+    await m.captureAsync(cur.id, { kind: 'recording-start', key, at: 0, full: true, mime: 'video/mp4;codecs=avc1.640028,mp4a.40.2', width: 1280, height: 720 });
+    await m.captureAsync(cur.id, { kind: 'recording-chunk', key, at: 1000, offset: 0, data: mp4, durationMs: 2000 });
+    for (let j = 0; j < 20; j++) m.capture(cur.id, { kind: 'mark', at: (j + 1) * 100, text: `要点 ${j}` });
+    await m.captureAsync(cur.id, { kind: 'recording-finish', key, at: 2000, durationMs: 2000 });
+    await m.recording.repairs.get(cur.id);
+    m.control(cur.id, 'stop');
+    assert.equal(m.owners.size, 0, '结束后应立即清掉 owners');
+    // 模拟会后最终复核完成（finalRequested 归 false）
+    const finished = m.load(cur.id);
+    finished.finalRequested = false;
+    finished.primeRequested = false;
+    m.save(finished);
+    assert.ok(m.mem.size <= 2, `第 ${i + 1} 场结束后 mem 应不超过 2 场，实际 ${m.mem.size}`);
+    assert.equal(m.owners.size, 0, '结束后应清掉 owners');
+    assert.equal(m.allFileTo.size, 0, '最终复核完成后应清掉 allFileTo');
+    assert.equal(m.recording.syncedAt.size, 0, '补索引并结束后 syncedAt 应清理');
+    assert.equal(m.recording.attempted.size, 0, '补索引成功后 attempted 应清理');
+  }
+
+  // MeetingCaption.close() 释放模块级实例引用与内部缓存
+  const cap = new MeetingCaption(m, { send() {} });
+  cap.live.set(ids[0], { inflight: new Set(), history: [] });
+  assert.ok(activeCount() >= 1);
+  cap.close();
+  assert.equal(cap.live.size, 0);
+  assert.equal(cap.opening.size, 0);
+  assert.equal(activeCount(), 0);
 });

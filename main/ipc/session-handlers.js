@@ -624,9 +624,9 @@ function registerSessionIpc(ipcMain, deps) {
     }
     // 恢复路径按会话元数据决定运行方式，所以先标成终端；终端没起来就按原样改回（界面、名册不报一个没起来的终端）。
     // 改回用的是「真改之前那一刻」现读的值，只有真改过（mutated）才改回；队列里的回落在轮到时才读、才改。
-    const restoreOf = info => ({ codeagentRunMode: info?.codeagentRunMode || 'serve', codeagentLiteFeature: info?.codeagentLiteFeature === true, codeagentMemberCard: info?.codeagentMemberCard === true });
+    const restoreOf = info => ({ codeagentRunMode: info?.codeagentRunMode || 'serve', codeagentLiteFeature: info?.codeagentLiteFeature === true, codeagentMemberCard: info?.codeagentMemberCard === true, meetingLane: info?.meetingLane || null });
     let restore = null, mutated = false;
-    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, codeagentServeFallbackReason: String(reason || '').slice(0, 300) };
+    const fallbackMeta = { codeagentRunMode: 'pty', codeagentLiteFeature: false, codeagentMemberCard: false, meetingLane: null, codeagentServeFallbackReason: String(reason || '').slice(0, 300) };
     // 留在 serve 待发队列里、等你确认的消息不自动重发，回执里如实报数。
     const pending = Array.isArray(event.pendingPrompts) ? event.pendingPrompts.length : 0;
     const head = sessionManager.sessions?.get?.(sessionId)?.info || sessionManager.getSession?.(sessionId);
@@ -813,7 +813,7 @@ function registerSessionIpc(ipcMain, deps) {
     const opts = { ...base, codeagentRunMode: 'pty' };
     if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
     if (old.memberReadOnly === true) opts.memberReadOnly = true; else delete opts.memberReadOnly;
-    for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
+    for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'meetingLane', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
     for (const key of Object.keys(opts)) if (opts[key] === undefined) delete opts[key];
     // 号池会话回到原来那个号，不重新挑号。
     if (old.codeagentPoolAccount && !opts.codeagentPoolAccount) opts.codeagentPoolAccount = old.codeagentPoolAccount;

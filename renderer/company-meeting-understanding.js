@@ -36,7 +36,7 @@ function understandingAlert(status, { live = false } = {}) {
       : `已自动重试 ${retry.count}/${retry.max || 3} 次${why}${Number.isFinite(retry.nextInMs) ? `，${waitText(retry.nextInMs)}后再试` : ''}`);
   }
   if (close) {
-    subs.push(close.text || (close.gaveUp ? `旧理解会话关不掉，已试 ${close.attempts || 0} 次后停手（旧终端还占着内存）` : `旧理解会话关不掉，后台第 ${close.attempts || 1} 次重试中`));
+    subs.push(close.text || (close.gaveUp ? `旧理解会话关不掉，已试 ${close.attempts || 0} 次后停手（旧会话还占着内存）` : `旧理解会话关不掉，后台第 ${close.attempts || 1} 次重试中`));
     if ((close.gaveUp || close.rotationPaused) && !ops.some(o => o.op === 'close-old-sessions')) ops.push({ op: 'close-old-sessions', label: OP_LABEL['close-old-sessions'] });
   }
   if (life?.removing) subs.push('正在删除这场会议，关会话最长约 25 秒');

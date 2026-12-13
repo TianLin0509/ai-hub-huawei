@@ -73,7 +73,6 @@ require('node:test')('安装就绪后已有待转写音频自动继续，最终�
     dataDir: root, getSession: () => ({ id: 'fixture' }), sendPrompt: async (_id, prompt) => { prompts.push(prompt); return { ok: true }; },
     meetingAsr: { status: () => ({ ready }), close() {}, transcribe: async () => { transcriptions++; return [{ start: 0, end: 2, text: '下周复核实验结果' }]; } },
   });
-  companion.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => { companion.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const saved = companion.create({ title: '待转写会议', audio: ['system'] });
   clearInterval(companion.timer); companion.timer = null;

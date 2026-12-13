@@ -14,6 +14,7 @@ const RESUME_META_FIELDS = [
   'codeagentRunMode',
   'codeagentLiteFeature',
   'codeagentMemberCard',
+  'meetingLane',
   'memberReadOnly',
   'memberMcpScope',
   'memberMcpRoots',
@@ -437,6 +438,9 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     // 运行方式、Lite 标记与功能选型以主进程为准（渲染层漏带时 Hub 重启后会被当成 PTY 会话或选型已变）。
     if (authoritative?.codeagentRunMode === 'serve') session.codeagentRunMode = 'serve';
     if (authoritative?.codeagentLiteFeature === true) session.codeagentLiteFeature = true;
+    // 会议伴侣卡片标记只在主进程定：渲染层漏带时以主进程为准；主进程已没有（改回终端）时不落渲染层残留的。
+    if (authoritative?.meetingLane) session.meetingLane = authoritative.meetingLane;
+    else if (authoritative) delete session.meetingLane;
     if (authoritative?.codeagentMemberCard === true) session.codeagentMemberCard = true;
     else if (authoritative) delete session.codeagentMemberCard; // 主进程那边已不是卡片成员（改回终端等）：渲染层残留的标记不落盘（AG P1-7）
     // 旧讨论群的只读标记 E7 起不再落盘（群聊成员一律可写）。

@@ -2,6 +2,8 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { MeetingCompanion } = require('../core/company-assistant/meeting');
+// 这些用例测独立问答（会议会话按终端建时的问答线）；2026-12-12 起会议默认卡片，这里把运行方式固定成终端。
+{ const hubConfig = require('../core/hub-config'), realConfig = hubConfig.getConfig; hubConfig.getConfig = () => ({ ...realConfig(), codeagentRunMode: 'pty' }); }
 const { compactEvents, selectedModel, similar } = require('../core/company-assistant/meeting-context');
 const turn = () => new Promise(r => setImmediate(r));
 async function main() {
@@ -20,7 +22,6 @@ async function main() {
     getMeetingAskAside: () => aside,
     sendPrompt: async (id, prompt, token) => { prompts.push({ id, prompt, token }); if (id === blockedSid) await new Promise(r => { release = r; }); if (rejectQuestion && /用户在会议中提问/.test(prompt)) return { notSent: true, error: 'test send failure' }; return { ok: true }; }, meetingAsr: { status: () => ({ ready: false }), close() {} } };
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: id => finals.get(id) }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} };
   try {
     const first = m.create({ speed: 'fast' }); clearInterval(m.timer); m.timer = 1;
     async function finish(slot, text = '总结 [事件 1]') { const state = m.load(first.id), job = state[slot]; if (slot === 'questionJob') Object.assign(asideResults.get(job.requestId), { status: 'done', a: text }); else finals.set(job.sessionId, { id: randomUUID(), text: `${text}\n[会议回执:${job.token}]` }); await m.collect(m.load(first.id), slot); }
@@ -71,7 +72,6 @@ async function main() {
       m.save(old); endedIds.add(old.id);
     }
     const restarted = new MeetingCompanion(m.a, { ...deps, meetingAsr: { status: () => ({ ready: true }), close() {} } });
-    restarted.tools = { start: async () => {}, bind() {}, close() {} };
     try {
       restarted.start(); clearInterval(restarted.timer); restarted.timer = 1;
       const load = restarted.load.bind(restarted), reads = [];
@@ -102,7 +102,7 @@ function asideMeetingFixture(t, run) {
     closeSession: async id => { closed.push(id); sessions.delete(id); },
     sendPrompt: async (...args) => { prompts.push(args); return { ok: true }; }, meetingAsr: { status: () => ({ ready: false }), close() {} } };
   const owner = { dir: root, workspace: root, changed() {}, sessionBusy: () => true, lastFinal: id => finals.get(id) };
-  const makeCompanion = () => { const m = new MeetingCompanion(owner, deps); m.tools = { start: async () => {}, bind() {}, close() {} }; return m; };
+  const makeCompanion = () => new MeetingCompanion(owner, deps);
   const m = makeCompanion(), first = m.create({ title: '后台会议测试' }); clearInterval(m.timer); m.timer = 1;
   sessions.set(first.sessionId, { kind: 'codeagent', cwd: root, ccSessionId: randomUUID(), currentModel: { id: 'fixture-model' } });
   first.primeRequested = false; first.autoUnderstand = false; m.save(first);

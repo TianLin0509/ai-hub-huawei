@@ -28,7 +28,7 @@ async function makeNode(t, name, opts = {}) {
   let svc = null;
   let crews = opts.crews || [];
   const server = lanHttp.createCrewHttpServer({ host: '127.0.0.1', port: opts.port || 0, authLookup: () => null, inviteLookup: () => null,
-    mateHandler: opts.old ? null : () => (req => svc.handle(req)), logger: { warn() {} } });
+    mateHandler: () => opts.old ? null : (req => svc.handle(req)), logger: { warn() {} } });
   await server.start();
   const bridge = {
     ready: async () => server.status(), listening: () => server.status().listening,
@@ -196,14 +196,15 @@ test('离线排队：对方不在线时已排队，回来后自动送达；7 天
 });
 
 test('旧版本：对方没有队友层（/mate/v1 404）时当场标版本过旧', async t => {
-  const A = await makeNode(t, '甲'), B = await makeNode(t, '乙');
+  const version = { old: false };
+  const A = await makeNode(t, '甲'), B = await makeNode(t, '乙', version);
   await befriend(A, B);
-  const Old = await makeNode(t, '旧', { old: true });
-  // 把乙的地址换成旧版节点：模拟对方降级回旧版
-  A.svc._state().mates[0].port = Old.port();
+  // 同一地址降级，真实请求返回 404。直接改甲的端口会被刚配对的握手写回。
+  version.old = true;
   const r = await A.svc.send({ fromSessionId: 's', to: '乙', text: 'hi' });
   assert.equal(r.state, 'old');
-  await assert.rejects(A.svc.handlers.join({ text: `地址 http://127.0.0.1:${Old.port()} 邀请码 ABCD-EFGH-JKLM` }), /版本过旧/);
+  assert.equal(B.visits.length, 0);
+  await assert.rejects(A.svc.handlers.join({ text: `地址 http://127.0.0.1:${B.port()} 邀请码 ABCD-EFGH-JKLM` }), /版本过旧/);
 });
 
 test('接待限额与勿扰：超出给明确状态，不起会话', async t => {

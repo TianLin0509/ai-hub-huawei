@@ -1,7 +1,10 @@
 'use strict';
 const { MeetingCapture, releaseStale } = require('./meeting-capture');
+const { probeHardwareEncode, HW_ENCODE_LABELS } = require('./meeting-recorder');
 const lowOverheadChoice = require('./meeting-low-overhead');
-const { meetingTemplate } = require('./company-meeting-template');
+const { meetingTemplate, meetingSettingsTemplate } = require('./company-meeting-template');
+const meetingHealth = require('./company-meeting-health');
+const { openMeetingSettings } = require('./company-meeting-settings');
 const { flowEntries, flowStamp, entryVersion, meetingNavigation } = require('./company-meeting-flow');
 const { meetingAsrState } = require('./company-meeting-asr-state');
 const { createScrollGuard, scrollWithin, nearBottom } = require('./company-meeting-scroll-guard');
@@ -24,13 +27,20 @@ const backstageJump = require('./backstage-jump');
 function createCompanyMeetingPage({ document, window, call, markdown, openSession, openBackstage }) {
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
-  let root, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
+  let root, settingsBlock = null, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
   let captionToggle = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, autoStopTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
-  const puller = createStatusPuller({ call, hidden: () => !root || root.hidden }); // 隐藏不拉、切回全量的规则都在这里
+  const puller = createStatusPuller({ call, hidden: () => !root || (root.hidden && !settingsOpen()) }); // 隐藏不拉、切回全量的规则都在这里；设置弹窗开着「会议」分组时照常拉
   const EXCLUSIVE_ACTS = new Set(['start', 'start-without-asr', 'continue', 'release-retry', 'pause', 'stop', 'new', 'delete-meeting', 'delete-video', 'cancel-record-only', 'retry-save']);
   const running = new Set();
   let lastStartOp = '';
+  let lowOverheadSource = 'default';
+  // 开录前探测显卡编码（同窗口周期缓存一次，避免每次重复询问驱动）。
+  let hwProbePromise = null, hwProbeResult = null;
+  function ensureHwProbe() {
+    if (hwProbeResult) return Promise.resolve(hwProbeResult);
+    return hwProbePromise ||= probeHardwareEncode(window).then(r => { hwProbeResult = r; return r; }, () => { hwProbeResult = { hwEncode: 'unknown', label: HW_ENCODE_LABELS.unknown, method: 'none', mime: '', powerEfficient: null }; return hwProbeResult; });
+  }
   // 右栏 tab、聊天列表、角标、后台抽屉（2026-11-24）。
   let asideTab = 'minutes', chatReveal = false, chatFollow = true, chatTimer = null, backstage = null, backstageUnsupported = false, pushBound = false;
   const chatBadge = createChatBadge();
@@ -54,6 +64,14 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const helpBox = root.querySelector('[data-m="agent-help"]');
     if (helpBox.dataset.html !== help) { helpBox.innerHTML = help; helpBox.dataset.html = help; }
   }
+  // 设置页「会议」分组（2026-12-12 返工 r1）：设置弹窗盖在会议页上面，会议页的提示条看不见——
+  // 分组里的操作结果（改成了、没改成已恢复、开始安装）写在分组自己的状态行里。
+  const settingsOpen = () => !!settingsBlock?.isConnected && !root?.contains(settingsBlock) && !document.getElementById('config-modal')?.classList.contains('hidden');
+  function settingsNote(text, tone = '') {
+    const box = settingsBlock?.querySelector('[data-m="settings-status"]'); if (!box) return;
+    box.hidden = !text; box.dataset.tone = tone; if (box.textContent !== text) box.textContent = text;
+  }
+  function fail(text) { message(text); if (settingsOpen()) settingsNote(String(text || ''), 'error'); }
   function dismissMessage() {
     dismissedMessage = root.querySelector('[data-m="message"]').textContent;
     root.querySelector('[data-m="message"]').textContent = '';
@@ -104,22 +122,53 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     }
   }
   const shortDate = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
-  const el = name => root.querySelector(`[data-m="${name}"]`);
+  // 设置页「会议」分组的控件建在会议页里、挪进设置弹窗后不在 root 下：按名字找时两处都找。
+  const el = name => root.querySelector(`[data-m="${name}"]`) || settingsBlock?.querySelector(`[data-m="${name}"]`);
+  const one = sel => root.querySelector(sel) || settingsBlock?.querySelector(sel);
+  const all = sel => [...root.querySelectorAll(sel), ...(settingsBlock && !root.contains(settingsBlock) ? settingsBlock.querySelectorAll(sel) : [])];
   const recordingInterrupted = () => !!capture?.running && !!(capture.ending || capture.released || capture.recorder?.full?.recorder.state === 'inactive');
   function updateLiveStatus() {
-    const status = recordingInterrupted() ? '已中断' : capture?.paused ? '已暂停' : capture?.lowOverhead ? '实时 · 低开销，每 2 秒刷新' : '实时';
+    const still = root.querySelector('.meeting-stage').dataset.still === 'true', every = capture?.profile?.frameEvery || (capture?.lowOverhead ? 2 : 1);
+    const status = recordingInterrupted() ? '已中断' : capture?.paused ? '已暂停' : !still ? '实时' : `静态画面 · 每 ${every} 秒刷新${capture?.lowOverhead ? ' · 低开销' : ''}${liveWanted && !foreground() ? ' · 窗口不在前台' : ''}`;
     const stage = root.querySelector('.meeting-stage');
     stage.dataset.liveStatus = status;
     el('live').setAttribute('aria-label', '共享画面 · ' + status); el('live-still').setAttribute('aria-label', '共享画面 · ' + status);
     if (stage.dataset.view === 'live') el('viewer-label').textContent = '共享画面 · ' + status;
   }
-  // 采集画面接到页面：正常档播实时视频；低开销档改为每 2 秒画一张静态画面（meeting-capture.js drawStill），省 GPU 和渲染。
-  async function attachPreview(c) {
-    const stage = root.querySelector('.meeting-stage');
-    // 先清空画布：上一场低开销会议留下的最后一帧不在新会议的第一张画上来之前闪出来。
-    if (c?.lowOverhead) { el('live').srcObject = null; const still = el('live-still'); still.width = 0; still.height = 0; c.stillCanvas = still; stage.dataset.still = 'true'; c.drawStill(); return; }
-    delete stage.dataset.still; el('live').srcObject = c.video.srcObject; await el('live').play();
+  // 采集画面接到页面（2026-12-12 会议第 1 期「预览默认静态」）：两档都默认画定时刷新的静态画面（复用低开销档的 meeting-capture.js drawStill，
+  // 随采集心跳每 frameEvery 秒一张），省显卡和渲染进程；点「看实时」才播实时视频。
+  // 窗口不在前台、最小化或会议页被切走时自动回到静态画面：HUB-H 关了后台节流（backgroundThrottling:false），
+  // 最小化时 document.visibilityState 仍是 visible，靠不住；窗口失焦（含最小化、切到别的程序）在渲染进程必定收到 blur，回前台收到 focus，
+  // 不用新加主进程通知。会议页切走（root.hidden）时连静态画面也不画。
+  let liveWanted = false;
+  const foreground = () => !!root && !root.hidden && document.hasFocus();
+  function syncPreview() {
+    if (!root) return;
+    const c = capture, stage = root.querySelector('.meeting-stage'), video = el('live'), toggle = root.querySelector('[data-act-local="live-toggle"]');
+    toggle.hidden = !c?.running || !c.video || stage.dataset.view !== 'live'; // 回看出处、录像时不显示
+    toggle.setAttribute('aria-pressed', String(liveWanted)); toggle.textContent = liveWanted ? '看静态' : '看实时';
+    if (!c?.running || !c.video) return;
+    const live = liveWanted && foreground() && stage.dataset.view === 'live';
+    if (live) {
+      c.stillCanvas = null; delete stage.dataset.still;
+      if (video.srcObject !== c.video.srcObject) video.srcObject = c.video.srcObject;
+      if (video.paused) void video.play().catch(() => {});
+    } else {
+      if (video.srcObject) { video.pause(); video.srcObject = null; }
+      stage.dataset.still = 'true';
+      const was = c.stillCanvas; c.stillCanvas = root.hidden ? null : el('live-still');
+      if (c.stillCanvas && !was) c.drawStill(); // 切回静态或回到会议页时先补一张，不等下一次心跳
+    }
+    updateLiveStatus();
   }
+  async function attachPreview(c) {
+    // 先清空画布：上一场会议留下的最后一帧不在新会议的第一张画上来之前闪出来。
+    const still = el('live-still'); still.width = 0; still.height = 0; c.stillCanvas = null;
+    liveWanted = false; syncPreview();
+  }
+  const onWindowFocus = () => syncPreview();
+  window.addEventListener('focus', onWindowFocus);
+  window.addEventListener('blur', onWindowFocus);
   function view(mode, label) {
     root.querySelector('.meeting-viewer > .meeting-ppt-results')?.remove();
     root.querySelector('.meeting-stage').dataset.view = mode;
@@ -129,6 +178,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     el('viewer-label').textContent = label || ({ live:'共享画面 · 实时', replay:'会议录像回放', evidence:'会议出处', empty:'共享画面' })[mode];
     updateLiveStatus();
     root.querySelector('[data-act="live"]').hidden = !capture?.running || mode === 'live';
+    syncPreview();
     if (mode !== 'replay') el('player').pause();
     if (mode !== 'evidence') el('evidence').querySelector('audio')?.pause();
   }
@@ -177,14 +227,15 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     else if (anchor?.isConnected) list.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     updateFollowButton();
   }
-  // ---------- 右栏两个 tab：「会议理解」「助手对话」（2026-11-24 用户反馈：问答别淹没在纪要和时间流里） ----------
+  // ---------- 右栏页签：「会议理解」「助手对话」（2026-11-24 用户反馈：问答别淹没在纪要和时间流里）、「本场」（2026-12-12：发言人、词库、会话入口） ----------
   function switchTab(name) {
-    asideTab = name === 'chat' ? 'chat' : 'minutes';
+    asideTab = ['chat', 'room'].includes(name) ? name : 'minutes';
     root.dataset.asideTab = asideTab;
     root.querySelectorAll('[data-aside-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.asideTab === asideTab)));
     root.querySelectorAll('[data-aside-panel]').forEach(p => { p.hidden = p.dataset.asidePanel !== asideTab; });
     if (asideTab === 'chat') { const list = el('chat-list'); if (chatFollow) list.scrollTop = list.scrollHeight; }
     else closeBackstage();
+    if (asideTab !== 'chat') el('quick-menu').open = false;
     syncBadge(state?.meeting);
     scrollGuard.check(root);
   }
@@ -287,6 +338,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const wait = Math.max(0, 400 - (Date.now() - detailAt));
     detailTimer = setTimeout(() => { detailTimer = null; detailAt = Date.now(); void refresh().catch(e => message(e.message, { fromPoll: true })); }, wait);
   }
+  // 会议独立变更通知（不再借 company-assistant:changed）：页面隐藏时忽略，可见且状态/列表切换时及时补拉。
+  function onMeetingChanged(_event, payload) {
+    if (!root || root.hidden) return;
+    if (payload?.stateChanged || payload?.removed) scheduleDetailRefresh();
+  }
   // ---------- 看后台：右栏内抽屉 ----------
   function openBackstageFor(qid) {
     backstage = { id: qid, log: null, error: '', fallback: !!backstageUnsupported, loading: false, wasInFlight: isInFlight(findQuestion(qid)) };
@@ -341,6 +397,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   }
   function renderNavigation(meeting) {
     const nav = meetingNavigation(meeting), box = el('topics');
+    // 会中两栏（2026-12-12）：议题做成右栏纪要上方一排小标签（复用会后页的议题标签行）；还没整理出议题时会中不显示这一行（时间流就在左边）。
+    root.dataset.navKind = nav.kind === 'topics' && nav.items.length ? 'topics' : 'time';
     const stamp = JSON.stringify([id, nav]);
     if (box.dataset.stamp !== stamp) {
       el('topics-label').textContent = nav.kind === 'topics' ? '议题' : '时间定位';
@@ -396,7 +454,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (el('storage-note').textContent !== note) { el('storage-note').textContent = note; el('storage-note').hidden = !note; }
   }
   async function refresh() {
-    if (!root?.isConnected || root.hidden) return; // 隐藏时任何入口都不拉，切回时 open() 全量补齐
+    if (!root || !((root.isConnected && !root.hidden) || settingsOpen())) return; // 会议页隐藏且设置弹窗没开时任何入口都不拉，切回时 open() 全量补齐
     if (refreshing) { refreshAgain = true; return; }
     refreshing = true; refreshAgain = false;
     try {
@@ -420,15 +478,16 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       renderStorage(state.storage);
       renderResume(state.lastInterrupted);
       if (el('history').dataset.html !== history) { el('history').innerHTML = history; el('history').dataset.html = history; }
-      el('asr').textContent = asr.error || (asr.progress ? '正在安装本地转写组件，可以先录音，装好后自动补转写。' : asr.phase) || (asr.upgrade ? `本地转写可用（旧引擎，较慢）。升级到新引擎更快、中文更准，约 ${asr.sizeText}。` : asr.ready ? `本地转写已就绪 · ${asr.voiceprint ? '自动区分发言人 · ' : ''}CPU 模式` : `首次使用需下载本地转写组件（约 ${asr.sizeText || '300 MB'}，断了可续）；未安装也可先录音，之后补转写。`);
+      const asrQueue = asr.queueText || '';
+      el('asr').textContent = asr.error || (asr.progress ? '正在安装本地转写组件，可以先录音，装好后自动补转写。' : asr.phase) || (asr.upgrade ? `本地转写可用（旧引擎，较慢）。升级到新引擎更快、中文更准，约 ${asr.sizeText}。` : asr.ready ? `本地转写已就绪 · ${asr.voiceprint ? '自动区分发言人 · ' : ''}CPU 模式${asrQueue ? ' · ' + asrQueue : ''}` : `首次使用需下载本地转写组件（约 ${asr.sizeText || '300 MB'}，断了可续）；未安装也可先录音，之后补转写。`);
       asrBar(asr.progress);
       const speech = meetingAsrState(asr, m);
       el('setup-asr').textContent = speech.setupText;
       el('setup-asr-install').hidden = !speech.install;
       el('setup-asr-install').textContent = speech.installLabel;
       // r58：本地转写包的内源状态，最多每分钟刷新一次（render 很频繁）。
-      if (!(Date.now() - Number(root.dataset.dlSourceAt || 0) < 60000)) { root.dataset.dlSourceAt = String(Date.now()); void require('./download-source-view').fill(root).catch(() => {}); }
-      root.querySelectorAll('[data-act="install"]').forEach(button => { button.disabled = speech.installing; });
+      if (!(Date.now() - Number(root.dataset.dlSourceAt || 0) < 60000)) { root.dataset.dlSourceAt = String(Date.now()); void require('./download-source-view').fill(root).catch(() => {}); if (settingsBlock && !root.contains(settingsBlock)) void require('./download-source-view').fill(settingsBlock).catch(() => {}); }
+      all('[data-act="install"]').forEach(button => { button.disabled = speech.installing; });
       if (asr.ready) el('record-only-confirm').hidden = true;
       const phase = m ? recordingInterrupted() ? '已中断' : ({ recording: capture?.paused ? '已暂停' : '采集中', paused:'已暂停', ended:'已结束', interrupted:'采集已中断' })[m.state] : '尚未开始';
       el('record-label').textContent = phase;
@@ -451,7 +510,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       if (!root.querySelector('.meeting-rename-input')) el('session-title').textContent = m?.title || '准备开始一场会议';
       el('rename-title').hidden = !m;
       el('source-label').textContent = m ? m.sourceName || '本地会议记录' : '选择共享窗口，让会议内容有据可查';
-      el('progress').textContent = m ? `${phase} · 已采集 ${time(m.capturedMs)} · 转写至 ${time(m.transcribedMs)} · 理解至 ${time(m.understoodMs)}` : '尚未开始采集 · 先选窗口和音源';
+      el('progress').textContent = m ? `${phase} · 已采集 ${time(m.capturedMs)} · 转写至 ${time(m.transcribedMs)}${asrQueue ? '（' + asrQueue + '）' : ''} · 理解至 ${time(m.understoodMs)}` : '尚未开始采集 · 先选窗口和音源';
       for (const name of ['pause','stop']) root.querySelector(`[data-act="${name}"]`).disabled = !capture?.running;
       const cannotResume = capture?.paused && recordingInterrupted();
       const pauseButton = root.querySelector('[data-act="pause"]');
@@ -460,13 +519,14 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.querySelector('[data-act="pause"]').classList.toggle('is-paused', !!capture?.paused);
       captionToggle?.render();
       for (const name of ['mark','snap']) root.querySelector(`[data-act="${name}"]`).disabled = !capture?.running || capture.paused;
-      for (const name of ['understand','ask','export','retry-asr']) root.querySelector(`[data-act="${name}"]`).disabled = !m;
+      for (const name of ['understand','ask','export']) root.querySelector(`[data-act="${name}"]`).disabled = !m;
+      all('[data-act="retry-asr"]').forEach(b => { b.disabled = !m; });
       root.querySelector('[data-act="start"]').disabled = !!capture?.running || !el('record-only-confirm').hidden;
       root.querySelector('[data-act="pause"] span').textContent = capture?.paused ? '继续' : '暂停';
       root.querySelector('[data-act="retry-save"]').hidden = !(capture?.saveError || capture?.recorder?.error || capture?.recorder?.lifecycleError || capture?.recorder?.queue.length || capture?.queue.length);
       el('history').disabled = busy || !!capture?.running;
       for (const name of ['source','title','system','mic','low-overhead']) el(name).disabled = !!capture?.running;
-      root.querySelectorAll('[data-crop]').forEach(input => { input.disabled = !!capture?.running; });
+      all('[data-crop]').forEach(input => { input.disabled = !!capture?.running; });
       const rec = m?.recording, replayable = canReplayFull(rec) || !!rec?.segments.some(replay.playable);
       for (const op of ['open-full','save-video']) root.querySelector(`[data-act="${op}"]`).disabled = !canReplayFull(rec);
       for (const op of ['play','extract']) root.querySelector(`[data-act="${op}"]`).disabled = !replayable;
@@ -476,6 +536,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       // 录像补索引（m6）：进行中/等待/失败都写清，别让人以为「保存视频」「完整录像」卡死。
       const repair = understandingView.repairText(rec?.full);
       el('recording-status').textContent = rec?.deleted ? '录像已删除，纪要、转写和截图都保留' : rec ? `本地录像已保存至 ${time(rec.savedThrough)} · ${(rec.bytes / 1024 / 1024).toFixed(1)} MB${rec.full?.status === 'writing' ? ' · 保存中' : ''}${repair ? ' · ' + repair : ''}` : m ? '此会议没有录像，仍可查看截图与录音' : '材料仅保存到本机';
+      el('recording-status').title = m?.hwEncode ? `显卡编码：${HW_ENCODE_LABELS[m.hwEncode] || HW_ENCODE_LABELS.unknown}` : '';
       for (const op of ['open-full', 'save-video']) root.querySelector(`[data-act="${op}"]`).title = repair;
       el('gaps').textContent = [...(rec?.gaps || []), ...(rec?.openGap ? [{...rec.openGap,end:null}] : [])].map(g => `${time(g.at)}—${g.end==null || g.open ? '未恢复' : time(g.end)} ${g.reason}`).join('；');
       const waited = m?.job?.sentAt ? Math.max(0, Math.round((Date.now() - m.job.sentAt) / 1000)) : 0;
@@ -511,12 +572,17 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const who = aiName; /* 底栏也用实际引擎名（engineLabel → engineCurrent），不硬写 CodeAgent */
       agentBox.querySelector('span').textContent = route?.interface ? route.footer(m, !!(m?.job && m.job.state !== 'error')) : !m ? `${who} 未启动` : agent === 'starting' ? `${who} 预热中` : agent === 'error' ? `${who} 启动异常` : m.job && m.job.state !== 'error' ? `${who} 工作中` : `${who} 已就绪`;
       agentBox.title = m?.engineLabel ? '会议 AI：' + m.engineLabel : '';
+      // 会议伴侣此刻的状态收进体检面板顶部；有体检圆点时状态行只在出错时还显示它（样式按 footer[data-health]）。
+      lastCompanion = m ? { text: agentBox.querySelector('span').textContent, sub: jobText || '' } : null;
+      syncHealth(); renderHealth();
       // 跳转后台（renderer/backstage-jump.js）：底栏 AI 状态旁的「后台」看会议理解会话；状态点读会话表，不新增 IPC 和定时器。
       const bsSlot = el('bs-slot'), bsId = m?.sessionId || '';
       if (bsSlot && bsSlot.dataset.sid !== bsId) { bsSlot.dataset.sid = bsId; bsSlot.innerHTML = backstageJump.backstageButtonHtml({ sessionId: bsId, from: 'meeting' }); }
       root.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === (m?.speed || 'normal'); b.setAttribute('aria-checked', String(on)); b.disabled = !m; });
       if (document.activeElement !== el('interval')) el('interval').value = String(m ? (m.autoUnderstand === false ? 0 : (m.autoIntervalMin ?? 1)) : 3);
       el('interval').disabled = !m;
+      const settingsLine = m ? `当前会议：${m.title || '未命名会议'}` : '没有打开的会议时，理解间隔和模型不能改；先在会议页打开或开始一场会议。';
+      if (el('settings-meeting').textContent !== settingsLine) el('settings-meeting').textContent = settingsLine;
       root.querySelector('[data-act-local="open-agent"]').disabled = !m?.sessionId || !openSession;
       // 会议 AI（2026-11-08）：本机装了、接上了模型的终端都列出来，自动 = 按评测排出的推荐；能选时旧的「快速档模型」收起来。
       const engines = state.engines || [], engineSelect = el('engine');
@@ -552,6 +618,47 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       scrollGuard.check(root);
     } finally { refreshing = false; if (refreshAgain) { refreshAgain = false; void refresh().catch(e => message(e.message)); } }
   }
+  // ---------- 会议体检（2026-12-12 会议第 1 期）：底部状态行的小圆点 + 点开的小面板（renderer/company-meeting-health.js） ----------
+  // 录制中、会议页在前台时每 10 秒读一次 company-assistant:meeting-health；会后换到哪场就读一次（后台留下的峰值与结论）。
+  // 后端没有这个 IPC 或返回空：圆点不显示、不报错；没有这个 IPC 时本次运行不再读。
+  const HEALTH_MS = 10000;
+  let health = null, healthFor = null, healthTimer = null, healthMissing = false, healthBusy = false, healthAgain = false, healthWasLive = false, lastCompanion = null;
+  async function loadHealth() {
+    if (healthMissing || !root || root.hidden || !id) return;
+    if (healthBusy) { healthAgain = true; return; } // 读的路上换了会议：读完再按新场读一次，不丢
+    const meetingId = id; healthBusy = true; healthAgain = false;
+    try { const r = await call('meeting-health', { id: meetingId }); if (meetingId === id) health = meetingHealth.validHealth(r) ? r : null; }
+    catch (error) { if (isMissingHandler(error)) { healthMissing = true; stopHealth(); } if (meetingId === id) health = null; }
+    finally { healthBusy = false; }
+    renderHealth();
+    if (healthAgain) { healthAgain = false; void loadHealth(); }
+  }
+  function syncHealth() {
+    const live = !!capture?.running && !!root && !root.hidden && !healthMissing;
+    if (live && !healthTimer) { healthTimer = setInterval(() => { void loadHealth(); }, HEALTH_MS); healthFor = id; void loadHealth(); }
+    else if (!live) { stopHealth(); if (healthWasLive && healthFor === id) void loadHealth(); } // 刚结束：补读一次，拿本场峰值小结
+    healthWasLive = live;
+    if (healthFor !== id) { healthFor = id; health = null; renderHealth(); if (id && !live && !root?.hidden) void loadHealth(); }
+  }
+  function stopHealth() { if (healthTimer) { clearInterval(healthTimer); healthTimer = null; } }
+  function renderHealth() {
+    if (!root) return;
+    const dot = el('health-dot'), panel = el('health-panel'), v = meetingHealth.healthDot(health, { ended: !capture?.running });
+    dot.hidden = !v; root.querySelector('.meeting-footer').dataset.health = v ? 'on' : '';
+    if (!v) { if (!panel.hidden) toggleHealthPanel(false); return; }
+    if (dot.dataset.level !== v.level) dot.dataset.level = v.level;
+    if (dot.title !== v.title) dot.title = v.title;
+    if (!panel.hidden) paintHealthPanel();
+  }
+  function paintHealthPanel() {
+    const panel = el('health-panel'), html = meetingHealth.healthPanelHtml(health, { companion: lastCompanion, ended: !capture?.running });
+    if (panel.dataset.html !== html) { panel.innerHTML = html; panel.dataset.html = html; }
+  }
+  function toggleHealthPanel(open) {
+    const panel = el('health-panel'), dot = el('health-dot'), show = open ?? panel.hidden;
+    panel.hidden = !show || dot.hidden; dot.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) paintHealthPanel();
+  }
   // 意外中断后的一行提示（R51）：最近一场会议录制中途闪退、界面崩溃或重新载入时，顶部提示已保存到哪，给「继续录制」「查看记录」。
   function renderResume(li) {
     const box = el('resume'), show = !!li && !capture?.running;
@@ -575,12 +682,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       throw new Error(`原来共享的窗口「${m.sourceName || '未记录'}」现在找不到了，请在下面选好要共享的窗口，再点一次「继续录制」`);
     }
     const selected = select.value; if (!selected) throw new Error('先刷新并选择共享窗口');
-    const crop = {}; for (const k of ['x', 'y', 'w', 'h']) crop[k] = Number(root.querySelector(`[data-crop="${k}"]`).value) / 100;
+    const crop = {}; for (const k of ['x', 'y', 'w', 'h']) crop[k] = Number(one(`[data-crop="${k}"]`).value) / 100;
     if (Object.values(crop).some(v => !Number.isFinite(v)) || crop.x < 0 || crop.y < 0 || crop.w <= 0 || crop.h <= 0 || crop.x + crop.w > 1 || crop.y + crop.h > 1) throw new Error('截图区域应在画面范围内');
     const tracks = Array.isArray(m.audio) ? m.audio : [], audio = { system: tracks.includes('system'), mic: tracks.includes('mic') };
     const meetingId = li.id;
     // 先打开共享窗口和声音，再把会议改回「采集中」：设备打不开时这一场仍是「已中断」，什么都不动。
-    const next = new MeetingCapture({ document, window, save: x => call('meeting-capture', { id: meetingId, ...x }), status: message, segment: true, lowOverhead: m.lowOverhead === true, keep: [capture?.running && capture] });
+    const next = new MeetingCapture({ document, window, save: x => call('meeting-capture', { id: meetingId, ...x }), status: message, segment: true, lowOverhead: m.lowOverhead === true, hwEncode: m.hwEncode || hwProbeResult?.hwEncode || 'unknown', keep: [capture?.running && capture] });
     // 打不开时记住「正在挑窗口」，「释放并重试」接着用这次选的窗口；打开成功才清掉。
     root.dataset.resumePick = li.id;
     await openDevices(next, selected, audio, 'continue');
@@ -653,7 +760,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       if (firstLoad) grid.innerHTML = '<p class="meeting-source-loading" role="status">正在列出可共享的窗口…</p>';
       let r; try { r = await call('meeting-sources'); } catch (error) { if (firstLoad && grid.querySelector('.meeting-source-loading')) grid.innerHTML = ''; throw error; }
       const select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
-    if (op === 'install') { await call('meeting-asr-install'); await refresh(); return; }
+    if (op === 'install') { if (settingsOpen()) settingsNote('正在开始安装本地转写组件…'); await call('meeting-asr-install'); if (settingsOpen()) settingsNote('已开始安装本地转写组件，进度见下方；可以关掉设置，装好后自动补转写。'); await refresh(); return; }
     if (op === 'autoname') {
       message('正在补名…');
       const r = await call('meeting-autoname');
@@ -670,15 +777,18 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       }
       if (op === 'start-without-asr' && el('record-only-confirm').hidden && !retry) return;
       el('record-only-confirm').hidden = true;
-      const crop = {}; for (const k of ['x', 'y', 'w', 'h']) crop[k] = Number(root.querySelector(`[data-crop="${k}"]`).value) / 100;
+      const crop = {}; for (const k of ['x', 'y', 'w', 'h']) crop[k] = Number(one(`[data-crop="${k}"]`).value) / 100;
       if (Object.values(crop).some(v => !Number.isFinite(v)) || crop.x < 0 || crop.y < 0 || crop.w <= 0 || crop.h <= 0 || crop.x + crop.w > 1 || crop.y + crop.h > 1) throw new Error('截图区域应在画面范围内');
       const audio = { system: root.querySelector('[data-m="system"]').checked, mic: root.querySelector('[data-m="mic"]').checked };
-      const lowOverhead = el('low-overhead').checked; lowOverheadChoice.saveChoice(window.localStorage, lowOverhead, globalLowOverhead());
+      const hwInfo = await ensureHwProbe();
+      // 非用户手选时在开录前按当前剩余物理内存与显卡探测结果再算一次，避免打开页面后内存变紧没跟上。
+      if (lowOverheadSource !== 'user') applyLowOverhead();
+      const lowOverhead = el('low-overhead').checked; lowOverheadChoice.saveChoice(window.localStorage, lowOverhead, globalLowOverhead(), lowOverheadSource === 'user' ? 'user' : 'auto');
       let captureId;
-      const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message, lowOverhead, keep: [capture?.running && capture] });
+      const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message, lowOverhead, hwEncode: hwInfo.hwEncode, keep: [capture?.running && capture] });
       await openDevices(next, selected, audio, op);
       root.querySelector('[data-m="mic"]').checked = audio.mic;
-      try { const r = await call('meeting-start', { title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 5 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
+      try { const r = await call('meeting-start', { title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), hwEncode: hwInfo.hwEncode, ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 2 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
       catch (e) {
         let cleanupError;
         try { await next.dispose(); } catch (error) { cleanupError = error; }
@@ -740,7 +850,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     await refresh();
   }
   function preview() {
-    const s = sourceList.find(s => s.id === root.querySelector('[data-m="source"]').value); root.querySelector('[data-m="preview"]').src = s?.thumbnail || '';
+    const s = sourceList.find(s => s.id === root.querySelector('[data-m="source"]').value); el('preview').src = s?.thumbnail || '';
     root.querySelectorAll('[data-source-id]').forEach(b => { const on = b.dataset.sourceId === s?.id; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', String(on)); });
   }
   // 共享窗口缩略图网格：只是原下拉框的另一种选法，选中后同步下拉框（2026-11-04 定稿 C）。
@@ -759,7 +869,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     const ops = (alert?.ops || []).map(o => `<button type="button" class="ca-btn" data-und-op="${esc(o.op)}">${esc(o.label)}</button>`).join('');
     if (el('und-alert-ops').dataset.html !== ops) { el('und-alert-ops').innerHTML = ops; el('und-alert-ops').dataset.html = ops; }
   }
-  function pickEngine() { el('more').open = true; const pick = el('engine-field').hidden ? el('fast-model') : el('engine'); pick.focus({ preventScroll: true }); scrollGuard.check(root); }
+  // 换引擎：会议 AI / 快速档模型在设置页「会议」分组（2026-12-12 拆「…」面板）。打开设置并聚焦那个下拉框；设置弹窗不在（单测、裁剪版）时提示去哪改。
+  function pickEngine() {
+    ensureSettings(document.querySelector('#cfg-meeting-section [data-meeting-settings-host]'));
+    const pick = el('engine-field').hidden ? el('fast-model') : el('engine');
+    void openMeetingSettings({ window, focus: pick }).then(ok => { if (!ok) message('会议 AI 和快速档模型在「设置 › 模型与账号 › 会议功能」里换。'); }).catch(err => message(err.message));
+  }
   // 会后大卡片的头部：会议名、版本与时长等真实读数（纯展示）。
   function renderReviewHero(m) {
     const box = el('review-hero'); if (!box) return;
@@ -778,19 +893,33 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
   }
   const globalLowOverhead = () => window.__hubLowOverhead?.isEnabled?.() === true;
-  async function open(parent) {
-    if (!root) {
+  function applyLowOverhead() {
+    if (!root || capture?.running) return;
+    const metrics = lowOverheadChoice.readMachineMetrics({ hwEncode: hwProbeResult?.hwEncode || 'unknown' });
+    const decision = lowOverheadChoice.resolveLowOverhead(lowOverheadChoice.readChoice(window.localStorage), globalLowOverhead(), metrics);
+    el('low-overhead').checked = decision.on;
+    lowOverheadSource = decision.source;
+    const reasonEl = el('low-overhead-reason');
+    if (reasonEl) { reasonEl.textContent = decision.reason || ''; reasonEl.hidden = !decision.reason; }
+  }
+  // 建页面（只建一次）：会议页第一次打开、或设置弹窗第一次打开（要挂「会议」分组的控件）时建。
+  // 没挂进文档时轮询、刷新都不跑（refresh 先看 root.isConnected），建了也不多花开销。
+  function build() {
+    if (root) return;
+    {
       root = document.createElement('section'); root.className = 'company-meeting'; root.dataset.phase = 'idle'; root.innerHTML = meetingTemplate();
-      root.addEventListener('click', e => {
+      const holder = document.createElement('div'); holder.innerHTML = meetingSettingsTemplate(); settingsBlock = holder.firstElementChild;
+      const onClick = e => {
         const button = e.target.closest('[data-act]'); if (button && !button.disabled) {
           // 提问、截图、记重点等各自防重，不被别的按钮没跑完挡掉（以前点了会被静默丢弃）；录制生命周期类操作互斥。
           const act = button.dataset.act, exclusive = EXCLUSIVE_ACTS.has(act);
           if (!(exclusive && busy) && !running.has(act)) {
             running.add(act); if (exclusive) { busy = true; el('history').disabled = true; } button.disabled = true;
-            void action(act).catch(e => message(e.message)).finally(() => { running.delete(act); if (exclusive) busy = false; button.disabled = false; void refresh().catch(e => message(e.message)); });
+            void action(act).catch(e => fail(e.message)).finally(() => { running.delete(act); if (exclusive) busy = false; button.disabled = false; void refresh().catch(e => message(e.message)); });
           }
         }
         if (!e.target.closest('.meeting-more')) el('more').open = false;
+        if (!e.target.closest('.meeting-quick-menu') && el('quick-menu').open) el('quick-menu').open = false;
         if (e.target.closest('[data-act-local="dismiss"]')) dismissMessage();
         if (e.target.closest('[data-act-local="view-interrupted"]') && state?.lastInterrupted && !capture?.running) selectMeeting(state.lastInterrupted.id);
         if (e.target.closest('[data-act-local="dismiss-resume"]') && state?.lastInterrupted) { const mid = state.lastInterrupted.id; el('resume').hidden = true; void call('meeting-control', { id: mid, op: 'dismiss-interruption' }).then(() => refresh()).catch(err => message(err.message)); }
@@ -798,6 +927,9 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         if (e.target.closest('[data-act-local="add-hints"]')) addGlossaryHints();
         const transcriptToggle = e.target.closest('[data-act-local="toggle-transcript"]');
         if (transcriptToggle) { const hide = root.dataset.hideTranscripts !== 'true'; root.dataset.hideTranscripts = String(hide); transcriptToggle.setAttribute('aria-pressed', String(hide)); transcriptToggle.textContent = hide ? '显示时间流中的原话' : '隐藏时间流中的原话'; }
+        if (e.target.closest('[data-act-local="health"]')) toggleHealthPanel();
+        else if (!e.target.closest('.meeting-health-panel') && root.contains(e.target)) toggleHealthPanel(false);
+        if (e.target.closest('[data-act-local="live-toggle"]')) { liveWanted = !liveWanted; syncPreview(); }
         if (e.target.closest('[data-act-local="expand-viewer"]')) setViewerExpanded(!root.querySelector('.meeting-viewer').classList.contains('is-expanded'));
         if (e.target.closest('[data-act-local="latest"]')) el('timeline').scrollTop = el('timeline').scrollHeight;
         if (e.target.closest('[data-act-local="open-agent"]') && state?.meeting?.sessionId && openSession) void openSession(state.meeting.sessionId).catch(err => message(err.message));
@@ -830,7 +962,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const findImage = e.target.closest('[data-find-image]'); if (findImage) void lookupPpt(findImage.dataset.findImage).catch(err => message(err.message));
         const openPpt = e.target.closest('[data-ppt-open]'); if (openPpt) void call('ppt-open', { id: openPpt.dataset.pptOpen }).then(r => { if (r.pageFocused === false) message('原文件已打开，请手动切到候选页面。'); }).catch(err => message(err.message));
         const speedButton = e.target.closest('[data-speed]'); if (speedButton && id && !speedButton.disabled) void call('meeting-control', { id, op: 'speed', value: speedButton.dataset.speed }).then(() => refresh()).catch(err => message(err.message));
-        const quick = e.target.closest('[data-quick]'); if (quick) { el('more').open = false; switchTab('chat'); el('question').value = quick.dataset.quick; el('question').focus({ preventScroll: true }); const ask = root.querySelector('[data-act="ask"]'); if (!ask.disabled) ask.click(); }
+        const quick = e.target.closest('[data-quick]'); if (quick) { el('quick-menu').open = false; switchTab('chat'); el('question').value = quick.dataset.quick; el('question').focus({ preventScroll: true }); const ask = root.querySelector('[data-act="ask"]'); if (!ask.disabled) ask.click(); }
         const event = e.target.closest('[data-event]'); if (event) {
           const seq = Number(event.dataset.event), entry = state.meeting?.events.find(x => x.seq === seq);
           if (event.dataset.topic) { const row = el('timeline').querySelector(`:scope > [data-flow-key="event-${seq}"]`); scrollWithin(el('timeline'), row, 'center'); scrollGuard.check(root); }
@@ -839,16 +971,32 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         }
         const sourceTile = e.target.closest('[data-source-id]'); if (sourceTile && !capture?.running) { const select = el('source'); select.value = sourceTile.dataset.sourceId; select.dispatchEvent(new window.Event('change', { bubbles: true })); }
         const frame=e.target.closest('[data-play-at]');if(frame)void playAt(Number(frame.dataset.playAt),true).catch(e=>message(e.message));
-      });
+      };
+      root.addEventListener('click', onClick); settingsBlock.addEventListener('click', onClick);
       root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
-      // 「低开销」录制开关：打开页面时按上次选择和全局低开销模式定默认值；全局模式切换时没在录就跟着改（meeting-low-overhead.js）。
-      const applyLowOverhead = () => { if (!capture?.running) el('low-overhead').checked = lowOverheadChoice.initialLowOverhead(lowOverheadChoice.readChoice(window.localStorage), globalLowOverhead()); };
-      applyLowOverhead(); window.__hubLowOverhead?.onChange?.(applyLowOverhead);
-      el('low-overhead').addEventListener('change', e => lowOverheadChoice.saveChoice(window.localStorage, e.target.checked, globalLowOverhead()));
-      root.addEventListener('keydown', e => { if (e.key === 'Escape' && el('more').open) { el('more').open = false; el('more').querySelector('summary').focus({ preventScroll: true }); } });
+      // 「低开销」录制开关：打开页面时按上次选择、全局低开销模式和本机状态（显卡编码 / 可用物理内存 / 核数）定默认值；
+      // 全局模式切换或探测完成时没在录就跟着刷新；用户手动改过就尊重（meeting-low-overhead.js）。
+      applyLowOverhead();
+      void ensureHwProbe().then(() => applyLowOverhead());
+      window.__hubLowOverhead?.onChange?.(applyLowOverhead);
+      el('low-overhead').addEventListener('change', e => {
+        lowOverheadSource = 'user';
+        lowOverheadChoice.saveChoice(window.localStorage, e.target.checked, globalLowOverhead(), 'user');
+        const reasonEl = el('low-overhead-reason');
+        if (reasonEl) { reasonEl.textContent = ''; reasonEl.hidden = true; }
+      });
+      root.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && el('more').open) { el('more').open = false; el('more').querySelector('summary').focus({ preventScroll: true }); }
+        if (e.key === 'Escape' && el('quick-menu').open) { el('quick-menu').open = false; el('quick-menu').querySelector('summary').focus({ preventScroll: true }); }
+        if (e.key === 'Escape' && !el('health-panel').hidden) { toggleHealthPanel(false); el('health-dot').focus({ preventScroll: true }); }
+      });
       el('timeline').addEventListener('scroll', updateFollowButton, { passive: true });
       el('chat-list').addEventListener('scroll', () => { chatFollow = nearBottom(el('chat-list')); }, { passive: true });
-      if (ipcRenderer && !pushBound) { pushBound = true; ipcRenderer.on('company-assistant:meeting-question', onQuestionPush); }
+      if (ipcRenderer && !pushBound) {
+        pushBound = true;
+        ipcRenderer.on('company-assistant:meeting-question', onQuestionPush);
+        ipcRenderer.on('company-assistant:meeting-changed', onMeetingChanged);
+      }
       if (ipcRenderer && !captionToggle) {
         // 字幕开关走采集对象：开成功后采集开始切短句送识别；ok:false 原样交回开关显示原因（不经 call，call 会把 ok:false 变成异常丢掉原因）。
         const raw = (channel, payload) => ipcRenderer.invoke('company-assistant:' + channel, payload);
@@ -860,12 +1008,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       void call('meeting-glossary', {}).then(r => { if (document.activeElement !== el('glossary')) el('glossary').value = r.text || ''; }).catch(() => {});
       el('glossary').addEventListener('change', e => { void call('meeting-glossary-save', { text: e.target.value }).then(r => message(`专业词库已保存：${r.terms.length} 个词${r.fixes.length ? `，${r.fixes.length} 条替换（对之后的转写生效）` : ''}`)).catch(err => message(err.message)); });
       el('speakers').addEventListener('change', e => { const sid = e.target.dataset?.speaker; if (id && sid) void call('meeting-control', { id, op: 'speaker-name', value: { id: Number(sid), name: e.target.value } }).then(() => refresh()).catch(err => message(err.message)); });
-      el('interval').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'interval', value: Number(e.target.value) }).then(() => refresh()).catch(err => message(err.message)); });
-      el('engine').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'engine', value: e.target.value }).then(() => refresh()).catch(err => message(err.message)); });
+      settingControl('interval', 'interval', Number); settingControl('engine', 'engine', String);
       el('engine').addEventListener('focus', () => { readCatalog(); });
       el('install-codeagent').addEventListener('click', () => { try { window.__hubAccountsOpenSetup?.(); } catch (e) { message(e.message); } });
       el('model-catalog-retry').addEventListener('click', () => { void modelSync.retry(); });
-      el('fast-model').addEventListener('change', e => { if (id) void call('meeting-control', { id, op: 'fast-model', value: e.target.value }).then(() => refresh()).catch(err => message(err.message)); });
+      settingControl('fast-model', 'fast-model', String);
       el('note').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); root.querySelector('[data-act="mark"]').click(); } });
       el('question').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); root.querySelector('[data-act="ask"]').click(); } });
       const player = el('player'), playIcon = () => root.querySelector('.meeting-play').classList.toggle('is-playing', !player.paused);
@@ -877,13 +1024,36 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       el('rate').addEventListener('change',e=>{const rate=Number(e.target.value);player.defaultPlaybackRate=rate;player.playbackRate=rate;});
       player.addEventListener('ended',()=>{if(!playback)return;const next=replay.nextSegment(state.meeting?.recording,playback.segment);if(next){if(next.at>playback.segment.end+1000)message(`跳过未录制时段 ${time(playback.segment.end)}—${time(next.at)}`);void playAt(Math.max(next.at,playback.segment.end),true).catch(e=>message(e.message));}});
       poll = setInterval(() => {
-        if (root.hidden) return; // 隐藏时不拉：采集和问答推送都不依赖它，切回时 open() 立即全量刷新
+        if (root.hidden && !settingsOpen()) return; // 隐藏时不拉：采集和问答推送都不依赖它，切回时 open() 立即全量刷新；设置弹窗开着「会议」分组时照常拉
         const slow = window.__hubLowOverhead?.isEnabled?.() === true, now = Date.now();
         if (slow && now - lastPollAt < POLL_LOW_OVERHEAD_MS - 100) return;
         lastPollAt = now; void refresh().catch(e => message(e.message, { fromPoll: true }));
       }, POLL_MS);
     }
-    if (!root.isConnected) parent.append(root); root.hidden = false; puller.markFull(); restoreScroll(); await refresh(); readCatalog(); if (!sourceList.length) await action('sources');
+  }
+  // 设置页「会议」分组的下拉框：改了马上发给当前会议；成功写「已生效」，失败把下拉框恢复成这场会议原来的值并写明原因。
+  const SETTING_NOW = { interval: m => String(m.autoUnderstand === false ? 0 : (m.autoIntervalMin ?? 1)), engine: m => m.engine || '', 'fast-model': m => m.fastModel || '' };
+  function settingControl(name, op, cast) {
+    const select = el(name);
+    select.addEventListener('change', () => {
+      const meetingId = id, m = state?.meeting; if (!meetingId) return;
+      const before = m && m.id === meetingId ? SETTING_NOW[name](m) : '', label = select.selectedOptions[0]?.textContent || select.value;
+      select.disabled = true; settingsNote(`正在改为「${label}」…`);
+      void call('meeting-control', { id: meetingId, op, value: cast(select.value) })
+        .then(() => { settingsNote(`已改为「${label}」，已生效。`); return refresh(); })
+        .catch(err => { if (meetingId === id) select.value = before; message(err.message); settingsNote(`没改成：${err.message}。已恢复为原来的设置。`, 'error'); })
+        .finally(() => { select.disabled = !state?.meeting; });
+    });
+  }
+  // 设置弹窗打开时把「会议」分组的控件挂进去（renderer/company-meeting-settings.js）。
+  function ensureSettings(host) {
+    build();
+    if (host && settingsBlock.parentElement !== host) host.append(settingsBlock);
+    if (settingsOpen()) { settingsNote(''); void refresh().catch(e => fail(e.message)); }
+  }
+  async function open(parent) {
+    build();
+    if (!root.isConnected) parent.append(root); root.hidden = false; applyLowOverhead(); puller.markFull(); restoreScroll(); syncPreview(); await refresh(); readCatalog(); if (!sourceList.length) await action('sources');
   }
   const SCROLLERS = ['timeline', 'summary-scroll', 'chat-list'];
   const scroller = name => name === 'summary-scroll' ? root.querySelector('.meeting-summary-scroll') : el(name);
@@ -917,7 +1087,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (!sessionId) { tell('这场会议还没有理解会话，会议 AI 起来后才有后台可看。'); return; }
     try {
       const r = openBackstage ? await openBackstage(sessionId) : await window.__hubOpenBackstage?.(sessionId);
-      if (!r?.ok) tell('理解会话已休眠或已关闭，后台打不开。点「会议理解」tab 的「更新」或下一轮自动理解会重新建会话；也可在「更多 › 打开理解会话」重开。');
+      if (!r?.ok) tell('理解会话已休眠或已关闭，后台打不开。点「会议理解」tab 的「更新」或下一轮自动理解会重新建会话；也可在右栏「本场」点「打开理解会话」重开。');
     } catch (error) { tell('理解会话没打开：' + error.message); }
   }
   function addPptLookup(file) {
@@ -952,18 +1122,18 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     void refresh().catch(e => message(e.message));
   }
   // 回放优先走整场录像；只有 5.5.0 之前的老会议才退回分段。
-  // 发言人：按声音自动区分，名字在「更多」里改（core/company-assistant/meeting-speakers.js）。
+  // 发言人：按声音自动区分，名字在右栏「本场」里改（core/company-assistant/meeting-speakers.js）。
   function speakerOf(e){return (state?.meeting?.speakers?.list||[]).find(x=>x.id===e.speaker);}
   function speakerName(e){const s=speakerOf(e);return s?meetingSpeakers.display(s):e.track==='mic'?'麦克风':'系统声音';}
   function speakerGuessed(s){return !!s&&!s.name&&!!s.gender;}
   // 会后复核给的「词库建议」：词库里已有的不再提示；点一下追加进词库并保存。
   function pendingHints(m){const have=el('glossary').value;return (m?.glossaryHints||[]).filter(h=>!have.split(/\r?\n/).some(l=>l.replace(/\s/g,'')===h.replace(/\s/g,'')));}
-  function renderGlossaryHints(m){const hints=pendingHints(m),box=el('glossary-hints');box.hidden=!hints.length;el('glossary-hint-text').textContent=hints.length?`本场常听错：${hints.join('、')}`:'';if(hints.length&&box.dataset.shown!==m.id){box.dataset.shown=m.id;message(`本场发现 ${hints.length} 个常听错的专业词，可在「更多 › 专业词库」一键加入`);}}
+  function renderGlossaryHints(m){const hints=pendingHints(m),box=el('glossary-hints');box.hidden=!hints.length;el('glossary-hint-text').textContent=hints.length?`本场常听错：${hints.join('、')}`:'';if(hints.length&&box.dataset.shown!==m.id){box.dataset.shown=m.id;message(`本场发现 ${hints.length} 个常听错的专业词，可在右栏「本场」一键加入词库`);}}
   function addGlossaryHints(){const hints=pendingHints(state?.meeting);if(!hints.length)return;const box=el('glossary');box.value=(box.value.replace(/\s+$/,'')+'\n'+hints.join('\n')).replace(/^\n/,'')+'\n';void call('meeting-glossary-save',{text:box.value}).then(r=>{message(`已加入词库，之后的转写会自动改对（共 ${r.fixes.length} 条替换）`);renderGlossaryHints(state?.meeting);}).catch(err=>message(err.message));}
   function renderSpeakers(m){
-    const box=el('speakers'),list=m?.speakers?.list||[],key=(m?.id||'')+':'+list.map(s=>`${s.id}/${s.name}/${s.n}/${meetingSpeakers.autoLabel(s)}`).join(',');
+    const box=el('speakers'),list=m?.speakers?.list||[];el('speakers-empty').hidden=!!list.length;const key=(m?.id||'')+':'+list.map(s=>`${s.id}/${s.name}/${s.n}/${meetingSpeakers.autoLabel(s)}`).join(',');
     if(box.dataset.key===key||box.contains(document.activeElement))return; box.dataset.key=key; box.hidden=!list.length;
-    box.innerHTML=list.length?`<p>发言人（按声音自动区分；改名后时间流和纪要都用新名字，同一人被分成两位时改成同一个名字）</p>`+list.map(s=>`<label><span>${esc(s.track==='mic'?'麦克风':'系统声音')} · ${s.n} 句${speakerGuessed(s)?` <i class="meeting-speaker-hint" title="${GUESS_HINT}">ⓘ</i>`:''}</span><input data-speaker="${s.id}" maxlength="40" value="${esc(s.name)}" placeholder="${esc(meetingSpeakers.autoLabel(s))}"${speakerGuessed(s)?` title="${GUESS_HINT}"`:''}></label>`).join(''):'';
+    box.innerHTML=list.length?`<p>按声音自动区分；改名后时间流和纪要都用新名字，同一人被分成两位时改成同一个名字。</p>`+list.map(s=>`<label><span>${esc(s.track==='mic'?'麦克风':'系统声音')} · ${s.n} 句${speakerGuessed(s)?` <i class="meeting-speaker-hint" title="${GUESS_HINT}">ⓘ</i>`:''}</span><input data-speaker="${s.id}" maxlength="40" value="${esc(s.name)}" placeholder="${esc(meetingSpeakers.autoLabel(s))}"${speakerGuessed(s)?` title="${GUESS_HINT}"`:''}></label>`).join(''):'';
   }
   // 路线说明行、CodeAgent 安装提示（只有确实要用 CodeAgent 会话且缺它时才出，按钮就地打开「账号 → 连接与安装」）、准备卡说明。
   function renderRoute(route) {
@@ -998,7 +1168,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (!root) return;
     if (!asrBusSub && ipcRenderer) asrBusSub = require('./download-progress-view').subscribe('meeting-asr', p => asrBar(p), ipcRenderer);
     const html = progress ? require('./download-progress-view').html(progress, { title: '下载本地转写组件' }) : '';
-    root.querySelectorAll('[data-asr-dlp]').forEach(host => { if (host.dataset.html !== html) { host.innerHTML = html; host.dataset.html = html; } });
+    all('[data-asr-dlp]').forEach(host => { if (host.dataset.html !== html) { host.innerHTML = html; host.dataset.html = html; } });
   }
   // 纪要条目编号（[D2] 等）只给模型对齐用，界面不显示（core/company-assistant/meeting-minutes.js）。
   function plainMinutes(s){return String(s||'').replace(/^(\s*[-*]\s*)\[[TFDAQ]\d{1,3}\]\s*/gm,'$1');}
@@ -1038,7 +1208,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     saveLimitMs: () => window.__hubMeetingQuitLimitMs, // 只给隔离测试调短用；不设就是 60 秒
   });
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); } }, dispose: () => { unwireQuit(); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); if (pushBound) ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 // 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
 // 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。

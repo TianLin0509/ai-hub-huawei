@@ -418,6 +418,8 @@ function createResumeSessionHandler(deps) {
         && !(meta.codeagentMemberCard === true && require('../../core/codeagent-run-mode').normalizeMemberRunMode(require('../../core/hub-config').getConfig()?.memberRunMode) === 'pty') ? { codeagentRunMode: 'serve',
         // 功能选了 CodeAgent-Lite 的后台会话：恢复时仍走共享 serve。
         ...(meta.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
+        // 会议伴侣卡片会话：恢复后附图层仍按会议会话放开（不按主模型名单丢图、拒收去图重发）。
+        ...(meta.meetingLane ? { meetingLane: String(meta.meetingLane) } : {}),
         // 组队、群聊的卡片成员：恢复时仍回卡片（codeagent-run-mode.js memberCardOpts）。
         ...(meta.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
       ...(meta.cardRunMode === 'card' && /^(?:claude|deepseek-acp)(?:-resume)?$/.test(meta.kind) ? { cardRunMode: 'card',

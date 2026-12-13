@@ -3488,7 +3488,7 @@ if (!phoneService) {
 let appUpdateControllerRef = null;
 function companyHubAdmin() { return null; }
 // 公司版「助理」（2026-10-16）：每日简报 + 对话 + 6 条提醒，只读 WeLink，数据只留在本机 Hub 数据目录。
-let companyAssistantService = null, askAsideService = null;
+let companyAssistantService = null, askAsideService = null, sharedCpuUtility = null;
 let avatarService = null;
 // 会议正本合并落盘（core/company-assistant/meeting.js）：正常收尾在 close() 里已刷盘；这里兜底没走完正常收尾的退出，把内存里还没写下的会议同步写盘。
 app.on('will-quit', () => { try { companyAssistantService?.meetings?.flush({ force: true }); } catch (_) { /* 退出时写不了就算了，下次启动按 .tmp/.bak 恢复 */ } });
@@ -3939,8 +3939,15 @@ try {
       createSession: (kind, opts) => sessionOperations.createSession({ kind, opts }),
       closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
       renameSession: (id, title) => { const updated = sessionManager.updateSessionMeta(id, { title }); if (updated) { sessionStore.markDirty(id, updated); sendToRenderer('session-updated', { session: updated }); } },
-      sendPrompt: (sessionId, text, clientSubmissionId) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true }),
-      // 卡片方式的助理会话（每会话专用 serve）不报原生记录位置：按原生会话号补上，接口报错识别、计量照旧按记录读（2026-12-11）。
+      // options.attachments：会议卡片会话随消息附的截图（core/company-assistant/meeting.js slideDelivery）。带图时卡片改回终端不自动重发原文
+      // （原文说了附图，终端收不到图），由会议自己等改建完成后发不带图的版本。
+      sendPrompt: (sessionId, text, clientSubmissionId, options) => promptOperations.submitPrompt(null, { sessionId, text, clientSubmissionId, waitForCliReady: true,
+        ...(Array.isArray(options?.attachments) && options.attachments.length ? { attachments: options.attachments, noServeFallbackRetry: true } : {}) }),
+      waitServeFallback: id => (sessionManager.serveFallbackPending?.(id) ? sessionManager.waitServeFallback(id).catch(() => false) : Promise.resolve(true)),
+      // 会议卡片会话附图被 serve 拒收、已去图重发（core/codeagent-serve-session.js images-rejected）的时刻。
+      imagesDroppedAt: id => sessionManager.getNativeSession?.(id)?.imagesDroppedAt || 0,
+      // 卡片方式的会议 / 助理会话（每会话专用 serve）不报原生记录位置：按原生会话号补上（core/codeagent-serve-transcript.js），
+      // Hub 重启或会话休眠后仍能从盘上读到已落盘的回复和接口报错，计量照旧按记录读。
       getSession: id => assistantMeta(sessionManager.getSession(id)),
       getSessionMetadata: id => assistantMeta(loadMeta(id)),
       resumeSession: async id => { const meta = require('./core/session-store').loadSessionFile(id, { strict: true }); return meta ? resumeSession({ ...meta, hubId: id }) : null; },
@@ -3984,6 +3991,7 @@ try {
       },
       nodeExecutable: process.execPath,
       onChanged: () => { sendToRenderer('company-assistant:changed', {}); avatarService?.onAuthChanged(); },
+      onMeetingChanged: (detail = {}) => { sendToRenderer('company-assistant:meeting-changed', detail); },
       // 手机对话（2026-10-18，core/company-assistant/phone.js 与 hub-tools.js）：助理用这些看会话、推进会话、卡住时替用户按键。
       getAllSessions: () => sessionManager.getAllSessions(),
       listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
@@ -4014,6 +4022,10 @@ try {
       },
       // 电脑前有没有人：键盘鼠标多少秒没动（「其他会话卡住」只在人不在电脑前时推到手机）。
       systemIdleSeconds: () => require('electron').powerMonitor.getSystemIdleTime(),
+      // 会议体检后台只读采集（core/company-assistant/meeting-health.js）：复用底栏整机 CPU 采样器与 sessionManager 进程归因。
+      getAppMetrics: () => app.getAppMetrics(),
+      getCpuUtility: () => sharedCpuUtility,
+      inspectSessionProcess: id => sessionManager.inspectSessionProcess(id),
       // 会议室组件（77MB）第一次用时才下载：走 Electron 的网络栈，系统代理/PAC 才生效
       // （Node 内置 fetch 不读代理，公司网络里直连 GitHub 会 10 秒后失败；2026-09-23 实测）。
       roomFetch: (...args) => net.fetch(...args),
@@ -5107,7 +5119,7 @@ const hubRestart = require('./main/ipc/hub-restart-handlers').registerHubRestart
 });
 
 const imageDir = require('./core/data-dir.js').getHubImageDir();
-registerAppUtilityIpc(ipcMain, {
+sharedCpuUtility = registerAppUtilityIpc(ipcMain, {
   clipboard,
   crypto,
   fs,
@@ -5122,7 +5134,7 @@ registerAppUtilityIpc(ipcMain, {
   vpnTrafficDir: path.join(getHubDataDir(), 'traffic'),
   // 底栏「分享」（2026-12-09）：分享配置从内源 Pages 读，缓存放数据目录。
   hubShare: { dataDir: getHubDataDir(), fetchImpl: (...args) => require('electron').net.fetch(...args) },
-});
+})?.cpuUtility || null;
 
 // 全机残留回收。多个 Hub 实例共用同一个数据目录，所以任何一个实例打开这张卡片
 // 看到的都是「整台电脑」的情况，而不只是自己名下那点进程。
@@ -6565,7 +6577,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           })();
           const lastFinal = id => { const meta = metaOf(id); try { const list = meta ? require('./core/feature-agent-finals').read(meta, sessionManager, finalsCache) || [] : []; return list.length ? list[list.length - 1] : null; } catch { return null; } };
           teammatesRef = require('./main/teammates-service').createTeammatesMain({
-            dataDir: getHubDataDir(), crew: () => crew, isEnabled: () => optionalFeatures.get('community'),
+            dataDir: getHubDataDir(), crew: () => crew, isEnabled: () => optionalFeatures.get('community'), tokenUsage,
             appVersion: app.getVersion(), profile: () => crew.profile(), getConfig: getHubConfig, sendToRenderer, sidebarFolderStore,
             hubCli: () => global.__hubCli || null,
             onNotice: notice => {

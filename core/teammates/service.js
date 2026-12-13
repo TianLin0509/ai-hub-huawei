@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const mc = require('./crypto');
 const { pickAvatar } = require('./picker');
+const { CAP: USAGE_CAP, createUsageExchange } = require('./usage');
 
 const MSG_PATH = '/mate/v1/msg';
 // 正向识别新版：对方明确回 { proto: 'hub-mate-v1' } 才算支持队友层；旧版对不认识的路由回 403 或 404，一律当旧版。
@@ -25,7 +26,7 @@ const RECORD_TTL_MS = 30 * 24 * 3600 * 1000;
 const TEXT_MAX = 20000;
 const DEFAULT_DAILY = 20;
 const VISITOR_PURPOSE = 'teammate-visitor';
-const CAPS = ['mate1', 'thread1', 'progress1'];
+const CAPS = ['mate1', 'thread1', 'progress1', USAGE_CAP];
 // 团队页多对话（2026-12-08）：发问方给每个对话一个编号，接待方按「队友:分身#对话」分别复用来访会话；不带编号的（旧版、主页会话里 @ 的）照旧按「队友:分身」。
 const THREAD_RE = /^[0-9a-f]{12,32}$/;
 const threadKey = (mateId, avatarId, thread = '') => `${mateId}:${avatarId}${thread ? '#' + thread : ''}`;
@@ -102,6 +103,7 @@ function createTeammatesService({
   crewSeal = require('../community-crew/seal'),
   intranetOk = ip => require('../intranet-address').acceptableIPv4(ip),
   profile = () => ({}),
+  tokenUsage = null,
   emit = () => {},
   // 来访会话执行器：({ mid, mate, avatar, sessionId, title, prompt, wantReply, onSession }) => Promise<{ sessionId, text }>
   runVisitor = null,
@@ -129,6 +131,10 @@ function createTeammatesService({
   let tickTimer = null, helloTimer = null, migrateTimer = null, ticking = false;
   const keyCache = new Map();
   const onlineAt = new Map(); // 队友最近一次应答时间，只放内存（心跳不写盘、不触发界面刷新）
+  const usage = createUsageExchange({
+    tokenUsage, now, dayKey, enabled: () => isEnabled() && !stopping && load().usageSharing === true,
+    notify: () => emit('update', {}),
+  });
   const legacyProbe = new Map(); // 旧团队成员地址上跑的是不是新版：'old' 旧版 / 'new' 新版（仍需邀请）
   const chains = new Map();
   const sendingNow = new Set();
@@ -570,7 +576,10 @@ function createTeammatesService({
   }
   async function processEnvelope(m, env) {
     switch (env.type) {
-      case 'mate-hello': if (applyHello(m, env)) changed(); return { ok: true, ...helloPayload(m.id) };
+      case 'mate-hello': {
+        if (applyHello(m, env)) changed();
+        return { ok: true, ...helloPayload(m.id), ...usage.answer(m, env) };
+      }
       case 'mate-ask': case 'mate-tell': return acceptIncoming(m, env);
       case 'mate-status': return applyStatus(m, env);
       case 'mate-reply': return applyReply(m, env);
@@ -999,10 +1008,16 @@ function createTeammatesService({
   async function helloOne(m) {
     const before = mateSig(m);
     try {
-      const r = await postEnvelope(m, { type: 'mate-hello', mid: mc.newMid(), ...helloPayload(m.id) });
-      if (r.status === 200) { applyHello(m, r.resp); for (const it of load().outbox) if (it.to === m.id) it.nextAt = 0; armTick(); }
-      else if (r.status === 404) m.unsupported = true;
-      else if (r.status === 403) m.rejectedMe = true;
+      const query = usage.query(m);
+      const r = await postEnvelope(m, { type: 'mate-hello', mid: mc.newMid(), ...helloPayload(m.id), ...query });
+      if (mateOf(m.id) !== m || stopping || !isEnabled()) return false;
+      if (r.status === 200) {
+        applyHello(m, r.resp);
+        usage.accept(m, query, r.resp);
+        for (const it of load().outbox) if (it.to === m.id) it.nextAt = 0;
+        armTick();
+      } else if (r.status === 404) { m.unsupported = true; usage.forget(m); }
+      else if (r.status === 403) { m.rejectedMe = true; usage.forget(m); }
     } catch { /* 不在线 */ }
     return mateSig(m) !== before;
   }
@@ -1376,6 +1391,7 @@ function createTeammatesService({
       for (const [r, v] of recBefore) Object.assign(r, v);
       throw new Error('移除失败：未能写入磁盘');
     }
+    usage.forget(m);
     for (const sid of sids) {
       stoppedForDowngrade.set(sid, why);
       try { stopSessionNow?.(sid); } catch (e) { logger.warn?.('[teammates] 移除队友停来访会话出错：' + (e && e.message)); }
@@ -1814,6 +1830,7 @@ function createTeammatesService({
     for (const r of load().records) if (r.dir === 'in' && again.includes(r.mid) && !recDone(r)) schedule(r);
   }
   function stop() {
+    usage.reset();
     if (progressEmitTimer) { timers.clearTimeout(progressEmitTimer); progressEmitTimer = null; }
     stopping = true;
     started = false;
@@ -1831,8 +1848,34 @@ function createTeammatesService({
   }
   const wantsListen = () => load().mates.length > 0 || load().invites.some(v => !v.used && v.exp > now());
 
+  function setUsageSharing({ enabled } = {}) {
+    if (typeof enabled !== 'boolean') throw new Error('请选择是否共享用量');
+    const s = load();
+    const wasOn = s.usageSharing === true;
+    s.usageSharing = enabled;
+    if (!save()) {
+      s.usageSharing = false;
+      usage.reset();
+      if (!enabled && started) void helloAll();
+      throw new Error(enabled ? '未能保存设置，共享未开启，请检查磁盘后重试' : '本次运行已停止共享，但未能保存设置，请检查磁盘并在重启前重试');
+    }
+    if (wasOn !== enabled) {
+      usage.reset();
+      emit('update', {});
+      if (started) void helloAll();
+    }
+    return usage.snapshot(s.mates);
+  }
+
   const handlers = {
     snapshot: () => snapshot(),
+    // 写周报仅用本机身份和配对目录。不要走 snapshot 的端点探测、分身或会话逻辑。
+    'local-roster': () => ({
+      localOnly: true, me: { id: me().id, nick: myNick() },
+      mates: load().mates.map(m => ({ id: m.id, name: displayName(m) })),
+    }),
+    usage: () => usage.snapshot(load().mates),
+    'usage-share': req => setUsageSharing(req),
     'invite-create': () => inviteCreate(),
     'invite-revoke': req => inviteRevoke(req),
     join: req => join(req),

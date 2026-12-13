@@ -32,7 +32,6 @@ function boot(t, defaultDir) {
   const a = { defaultDir, dir: storage.dir, dataRootError: storage.error, workspace: path.join(storage.dir, 'workspace'), changed() {}, sessionBusy: () => false };
   a.meetingRootCandidates = CompanyAssistant.prototype.meetingRootCandidates.bind(a);
   const m = new MeetingCompanion(a, { powerSaveBlocker: false, getSession: () => null, closeSession: async () => {}, meetingAsr: { status: () => ({ ready: false }), close() {} } });
-  m.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} };
   t.after(() => m.close());
   return { m, storage };
 }

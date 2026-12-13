@@ -6,7 +6,7 @@ const { createVisitorRunner } = require('./teammates-visitor');
 
 const FOLDER_NAME = '团队';
 
-function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion = '', profile = () => ({}), getConfig = () => ({}),
+function createTeammatesMain({ dataDir, crew, tokenUsage = null, isEnabled = () => true, appVersion = '', profile = () => ({}), getConfig = () => ({}),
   sendToRenderer = () => {}, sidebarFolderStore = null, hubCli = () => null, sessionDeps = {}, onNotice = () => {}, pickDir = null, logger = console } = {}) {
   let folderId = '';
   async function ensureFolder() {
@@ -42,7 +42,7 @@ function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion
     return { kind, cwd: s.cwd || info.cwd || '', title: s.title || '', opts };
   }
   const svc = createTeammatesService({
-    dataDir, appVersion, logger, isEnabled, profile, onNotice,
+    dataDir, appVersion, logger, isEnabled, profile, onNotice, tokenUsage,
     bridge: () => (crew() && crew().mateBridge) || null,
     emit: (type, data) => { try { sendToRenderer('teammates:' + type, data); } catch { /* 窗口没开 */ } },
     runVisitor: req => visitor.run(req),
@@ -58,7 +58,7 @@ function createTeammatesMain({ dataDir, crew, isEnabled = () => true, appVersion
   function registerIpc(ipcMain) {
     for (const [name, fn] of Object.entries(svc.handlers)) {
       ipcMain.handle('teammates:' + name, async (_e, req = {}) => {
-        if (!isEnabled()) return { ok: false, state: 'disabled', error: '已开启纯离线模式' };
+        if (!isEnabled() && name !== 'local-roster') return { ok: false, state: 'disabled', error: '已开启纯离线模式' };
         try {
           if (name === 'snapshot') void ensureFolder();
           const r = await fn(req || {});

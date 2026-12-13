@@ -89,3 +89,9 @@ test('本题手选了引擎（preferInterface=false）或运行时给的不是�
   b.svc.askMeeting(request()); await b.svc.drain();
   assert.equal(b.ifaceCalls.length, 0); assert.equal(b.runs.length, 1);
 });
+
+test('会中问答链卡片在前（2026-12-12）：会议已判定走接口（只有部门 API）时，运行时首选是卡片也按接口答', async t => {
+  const fx = fixture(t, { mode: 'card', iface: { ok: true, text: '接口答 [事件 1]' } });
+  fx.svc.askMeeting(request()); await fx.svc.drain();
+  assert.equal(fx.ifaceCalls.length, 1); assert.equal(fx.runs.length, 0);
+});

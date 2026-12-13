@@ -22,8 +22,7 @@ const freePort = () => new Promise(resolve => { const s = net.createServer(); s.
     const defaultDir = path.join(dataDir, 'company-assistant'), custom = path.join(root, '会议资料 D');
     // 用真实的会议服务按旧版本的写法生成一场已结束的会议，再写上纪要和录像大小。
     const { MeetingCompanion } = require('../core/company-assistant/meeting');
-    const maker = new MeetingCompanion({ dir: custom, workspace: path.join(custom, 'workspace'), changed() {}, sessionBusy: () => false }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } });
-    maker.tools = { start: async () => {}, bind() {}, close() {}, unbind() {} }; maker.start = () => {}; maker.tick = async () => {};
+    const maker = new MeetingCompanion({ dir: custom, workspace: path.join(custom, 'workspace'), changed() {}, sessionBusy: () => false }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } }); maker.start = () => {}; maker.tick = async () => {};
     const made = maker.create({ title: '上周方案评审（旧版本）' }); maker.control(made.id, 'stop'); const id = made.id;
     const old = maker.load(id); old.summary = '## 决定\n- 旧纪要还在'; old.startedAt = Date.parse('2026-11-12T02:00:00Z'); maker.save(old); maker.close();
     // 同一场在默认目录也有一份较旧的副本（迁移复制过）：页面要显示自定义目录里较新的那份，并提示另一份。

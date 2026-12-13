@@ -54,7 +54,8 @@ function control(companion, m, op, value) {
     if (op === 'ask') {
       const request = value && typeof value === 'object' ? value : { q: value }, text = String(request.q || '').trim();
       if (!text || text.length > 10000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) throw Error('请输入不超过一万字的问题');
-      const q = { id: randomUUID(), q: text }; reset(companion, m, q, request, false); delete q.retriedAt; m.answers.push(q); return true;
+      // atMs：提问时刻的会议时间，卡片问答据此附上这之前最近的一张截图。
+      const q = { id: randomUUID(), q: text, atMs: m.capturedMs || 0 }; reset(companion, m, q, request, false); delete q.retriedAt; m.answers.push(q); return true;
     }
     if (op === 'reanswer' || op === 'retry-question') {
       const request = op === 'reanswer' ? value || {} : { id: value };
@@ -70,6 +71,8 @@ function control(companion, m, op, value) {
         return 'service'; // Its callback owns cancellation state; never save this stale meeting snapshot.
       }
       phase(companion, m, q, 'cancelled', '已取消。', { error: '已取消', ...errorInfo({ cancelled: true }), at: companion.now() });
+      // 卡片问答正在答这题：真中断这一轮，免得旧题续跑把问答会话占着、新题一直等（会话忙时不发新题）。
+      if (job?.questionId === q.id && job.engine === 'card' && job.sessionId) Promise.resolve().then(() => companion.deps.interruptSession?.(job.sessionId)).catch(() => {});
       if (job?.questionId === q.id) m.questionJob = null;
       return true;
     }

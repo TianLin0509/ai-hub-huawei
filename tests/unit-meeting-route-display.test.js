@@ -14,7 +14,8 @@ const cfg = require('../core/company-api-config');
 const gw = require('../core/assistant-gateway-route'), api = require('../core/api-gateway'), proxy = require('../core/company-model-proxy');
 
 const PROFILES = [
-  { name: '①CodeAgent 公司用户', avail: { company: true, gateway: false }, mode: 'interface', label: '公司模型接口', models: ['Glm-5.3', 'deepseek-v4.1-flash'] },
+  // 2026-12-12 起会议默认走卡片会话，接口只留给没有 CodeAgent 的人或手动指定「接口」时。
+  { name: '①CodeAgent 公司用户', avail: { company: true, gateway: false }, mode: 'session' },
   { name: '②部门 API key 用户', avail: { company: false, gateway: true }, mode: 'interface', label: '部门 API key 接口', models: ['glm-5.3-flash'] },
   { name: '③都没有', avail: { company: false, gateway: false }, mode: 'session' },
 ];
@@ -46,7 +47,8 @@ for (const p of PROFILES) {
       assert.match(view.line, new RegExp(`走${p.label}`)); assert.match(view.line, new RegExp(`可用模型 ${p.models.length} 个`)); assert.match(view.line, /⚙ 功能使用的 Agent/);
       assert.equal(view.footer(null, false), `${p.label} 已就绪`); assert.match(view.setupText, new RegExp(`${p.label}只读取提炼后的图文`));
     } else {
-      assert.equal(route.needsCodeAgent, true); assert.match(view.installHint, /没找到可用的 CodeAgent/);
+      assert.equal(route.needsCodeAgent, !p.avail.company);
+      if (p.avail.company) assert.equal(view.installHint, ''); else assert.match(view.installHint, /没找到可用的 CodeAgent/);
       assert.equal(view.needCodeAgentCatalog, true);
     }
   });

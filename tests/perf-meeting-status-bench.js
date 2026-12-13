@@ -32,7 +32,6 @@ const ms = fn => { const t0 = process.hrtime.bigint(); const v = fn(); return [N
   for (let i = 0; i < 20; i++) put(gen(i < 5 ? 3000 : 800));
   const live = gen(3000, 'recording'); put(live);
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null, sessionGone: () => '' }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} }, getSession: () => ({}) });
-  m.tools.start = async () => {}; m.tools.bind = () => {}; m.tools.close = () => {};
   const r = { version: require('../package.json').version, liveMeetingBytes: fs.statSync(path.join(dir, live.id, 'meeting.json')).size, history: 20 };
   m.status(live.id); // 预热（启动时本来就会做一次全量）
   const wav = (() => { const b = Buffer.alloc(64); b.write('RIFF', 0, 'ascii'); b.write('WAVE', 8, 'ascii'); return b.toString('base64'); })();

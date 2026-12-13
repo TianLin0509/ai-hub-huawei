@@ -14,8 +14,7 @@ function fixture(t, { sendPrompt, busy = () => false } = {}) {
   const deps = { dataDir: root, now: () => clock.t, powerSaveBlocker: false, notReadyRetryMs: 1, meetingModels: () => [], meetingAsr: { status: () => ({ ready: false }), close() {} },
     getSession: id => sessions.get(id), createSession: async (_k, o) => { sessions.set(o.id, o); }, closeSession: async id => { sessions.delete(id); },
     sendPrompt: async (sid, prompt, ...rest) => { prompts.push({ sid, prompt }); return sendPrompt ? sendPrompt(sid, prompt, ...rest) : { ok: true }; } };
-  const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: id => busy(id), lastFinal: id => finals.get(id) }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} }; m.tick = async () => {};
+  const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: id => busy(id), lastFinal: id => finals.get(id) }, deps); m.tick = async () => {};
   t.after(() => { m.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const meeting = m.create({ title: '卡住写清' }); clearInterval(m.timer); m.timer = 1;
   Object.assign(meeting, { primeRequested: false, agent: { state: 'ready', at: clock.t }, autoUnderstand: false, requested: true, engineLabel: 'DeepSeek 快速' });
@@ -31,7 +30,7 @@ test('发 prompt 遇终端没就绪：状态是「等终端就绪」并带已等
   fx.clock.t += 20000;
   const label = fx.m.load(fx.id).engineLabel; assert.ok(label);
   fx.m.save(Object.assign(fx.m.load(fx.id), { engineLabel: 'DeepSeek 快速' })); // 界面用实际引擎名，不硬写 CodeAgent
-  let st = fx.stage(); assert.equal(st.stage, 'waiting-cli-ready'); assert.match(st.text, /等 DeepSeek 快速 终端就绪（已等 20 秒/);
+  let st = fx.stage(); assert.equal(st.stage, 'waiting-cli-ready'); assert.match(st.text, /等 DeepSeek 快速 启动就绪（已等 20 秒/);
   release({ ok: true }); await run;
   st = fx.stage(); assert.equal(st.stage, 'running'); assert.match(st.text, /DeepSeek 快速 正在整理/);
   assert.equal(fx.m.load(fx.id).job.cliWaitSince, undefined);

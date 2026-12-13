@@ -293,6 +293,7 @@ function set(dataDir, id, choice, options) {
 // 没选过后端时默认走卡片（共享 serve）的功能（2026-12-11 用户定：要工具、多轮的功能会话默认卡片，终端只在兜底链里）。
 // 分身（只读工作目录，终端方式也禁掉全部 MCP）、论坛汇总与文字任务（零工具文字活）走共享 serve；
 // 助理（电脑 / 手机 / 简报 / 团队关注）与会议（2026-12-11 用户定）：会话工具是 Hub 按会话挂的 MCP，
+// （会议伴侣 2026-12-12 起不挂会议回查工具，材料和截图每轮随消息给；照样走助理专用 serve 与外发守卫）
 // 卡片方式下每会话一个专用后台进程，会话工具随会话带上，与终端方式等价。
 // PPT 工具集（ppt / pptMake / pptImgtext）不在其列，照旧终端。
 // 全局运行方式写成终端（runtime.codeagentRunMode = "pty"）时一律不切；用户在设置里明确选了 CodeAgent（终端）照旧终端；
@@ -538,9 +539,9 @@ function modeRow(dataDir, id) {
     const runtime = require('./feature-runtime');
     const values = runtime.userModesOf(id);
     if (!values.length) return {};
-    const rows = require('./feature-runtime/catalog').featuresOfSetting(id);
+    const catalog = require('./feature-runtime/catalog'), rows = catalog.featuresOfSetting(id);
     const chain = rows.length === 1 ? rows[0].modes.map(m => runtime.MODE_LABELS[m === 'toolloop' ? 'interface' : m]).filter((v, i, a) => a.indexOf(v) === i).join(' → ') : '按功能';
-    return { mode: { current: routes.featureMode(dataDir, id) || '', auto: '自动', autoTitle: rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种', fixed: values.length === 1,
+    return { mode: { current: routes.featureMode(dataDir, id) || '', auto: '自动', autoTitle: catalog.AUTO_NOTES?.[id] || (rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种'), fixed: values.length === 1,
       options: values.map(value => ({ value, label: runtime.MODE_LABELS[value] })) } };
   } catch { return {}; }
 }

@@ -1,6 +1,8 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {MeetingCompanion}=require('../core/company-assistant/meeting');
+// 这些用例测独立问答（会议会话按终端建时的问答线）；2026-12-12 起会议默认卡片，这里把运行方式固定成终端。
+{ const hubConfig = require('../core/hub-config'), realConfig = hubConfig.getConfig; hubConfig.getConfig = () => ({ ...realConfig(), codeagentRunMode: 'pty' }); }
 const {createAskAsideService,runAsk}=require('../main/ask-aside/service');
 const {freshTarget}=require('../main/ask-aside/fresh-target');
 const {EventEmitter}=require('node:events'),{PassThrough}=require('node:stream');
@@ -10,8 +12,7 @@ function fixture(t,{run,kind='codeagent',applyGatewayEnv}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'m2-q-flow-')),cfg=path.join(root,'cfg');fs.mkdirSync(cfg);const sessions=new Map(),entries=new Map(),events=[],calls=[];
  let service;const deps={dataDir:root,powerSaveBlocker:false,meetingModels:()=>[{id:'model',label:'model'}],meetingTerminals:()=>({codeagent:true,claude:[{id:'model',label:'model'}]}),
   meetingAsr:{status:()=>({ready:false}),close(){}},getSession:id=>sessions.get(id),getSessionMetadata:id=>sessions.get(id),getMeetingAskAside:()=>service};
- const m=new MeetingCompanion({dir:root,workspace:root,deps:{dataDir:root},changed(){},sessionBusy:()=>false,lastFinal:()=>null},deps);
- m.tools={start:async()=>{},bind(){},close(){}};m.tick=async()=>{};
+ const m=new MeetingCompanion({dir:root,workspace:root,deps:{dataDir:root},changed(){},sessionBusy:()=>false,lastFinal:()=>null},deps);m.tick=async()=>{};
  const meeting=m.create({title:'question test',speed:'deep'});clearInterval(m.timer);m.timer=1;
  Object.assign(meeting,{autoUnderstand:false,primeRequested:false,agent:{state:'error'},summary:'纪要：由小王周五前完成。',engine:kind+'|model'});m.event(meeting,'transcript',{at:0,end:100,text:'小王负责，周五前。',track:'system'});m.save(meeting);
  const source={id:meeting.sessionId,kind,cwd:root,agentRuntime:'pty',currentModel:{id:'model'}};sessions.set(source.id,source);

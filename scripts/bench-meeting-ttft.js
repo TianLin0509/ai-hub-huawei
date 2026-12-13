@@ -128,7 +128,6 @@ function installBenchMain(repo, seed) {
   const meeting = new MeetingCompanion(shell, { getMeetingAskAside: () => aside, getSession: id => id === session.id ? session : null,
     getSessionMetadata: id => id === session.id ? session : null, meetingModels: () => [], meetingTerminals: () => ({ claude: [{ id: seed.model, label: seed.model }] }),
     meetingAsr: { status: () => ({ ready: true }), close() {} }, sendToRenderer: send });
-  meeting.tools.start = async () => {}; meeting.tools.close = () => {};
   let benchMode;
   const answer = meeting.answer.bind(meeting);
   meeting.answer = (m, q) => { q.mode = benchMode; return answer(m, q); };

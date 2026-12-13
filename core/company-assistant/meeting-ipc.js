@@ -7,18 +7,31 @@ function createMeetingHandlers(service) {
   const caption = () => (m.caption ||= new (require('./meeting-caption').MeetingCaption)(m));
   return {
     'meeting-status': r => { m.start(); return m.status(r.id, r.since || null); }, // since：页面手里那一版，对得上只回增量
+    'meeting-health': r => m.health.snapshot(r?.id),
     // 采集类请求记下发起页面：页面崩溃、关闭或整页重新载入时，这场会议收成「已中断」，重开会议页能接着录或查看（R51）。
     'meeting-start': async (r, event) => { const meeting = m.create(r); m.bindOwner(meeting.id, event?.sender); return { ok: true, meeting, diskWarning: await m.recording.diskWarning() }; },
     'meeting-rename': r => ({ ok: true, meeting: m.rename(r.id, r.title) }),
     'meeting-autoname': () => ({ ok: true, ...m.autoNameAll() }),
-    'meeting-capture': (r, event) => { const result = m.capture(r.id, r); if (event?.sender && m.owners?.get(r.id) !== event.sender.id) m.bindOwner(r.id, event.sender); return result; },
-    'meeting-control': (r, event) => { const result = m.control(r.id, r.op, r.value); if (r.op === 'continue') m.bindOwner(r.id, event?.sender); if (r.op === 'stop' || r.op === 'pause') m.caption?.off(String(r.id || '')); /* 暂停、结束都收字幕 */ return result; },
+    'meeting-capture': async (r, event) => { const result = await m.captureAsync(r.id, r); if (event?.sender && m.owners?.get(r.id) !== event.sender.id) m.bindOwner(r.id, event.sender); return result; },
+    'meeting-control': (r, event) => {
+      const finish = () => {
+        const result = m.control(r.id, r.op, r.value);
+        if (r.op === 'continue') m.bindOwner(r.id, event?.sender);
+        if (r.op === 'stop' || r.op === 'pause') m.caption?.off(String(r.id || '')); /* 暂停、结束都收字幕 */
+        return result;
+      };
+      const hasInflight = ['pause', 'stop', 'continue'].includes(r.op)
+        && (m.captureQueues?.has(r.id) || m.recording?.writeQueues?.has(r.id));
+      return hasInflight ? m.drainCapture(r.id).then(finish) : finish();
+    },
     // 实时字幕：开关（{ meetingId, enabled } → { ok, reason? }）与会议页切好的短句（{ meetingId, track, at, end, data }）。
     // 结果经 meeting-caption:line / meeting-caption:status 推给所有窗口。
     'meeting-caption:set': r => caption().set(r),
     'meeting-caption:audio': r => caption().audio(r),
     'meeting-question-log': r => require('./meeting-questions').log(m, r),
     'meeting-search': r => require('./meeting-search').searchMeetings(m, r),
+    // 会议按天统计（Issue #2223）：打开「统计」页签时现算，只读本机会议记录和助理已取到的日程。
+    'meeting-stats': r => require('./meeting-stats').meetingStats(m, r || {}),
     'meeting-asset': r => ({ ok: true, ...m.asset(r.id, r.seq) }),
     'meeting-recording': r => ({ ok: true, ...m.recording.index(r.id) }),
     'meeting-playback': r => ({ ok: true, ...m.recording.locate(r.id, r.at) }),

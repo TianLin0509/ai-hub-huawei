@@ -1,12 +1,103 @@
 'use strict';
 // One recorder writes the one video people watch. Time-slice blobs are appended to it, never kept as separate videos.
-// MP4 first: it opens in ordinary players. WebM stays as the fallback for machines whose encoder refuses MP4.
-const MIMES = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm'];
+// MP4 first: High -> Main -> Baseline (High/Main are far more likely to hit hardware H.264 encoders in Chromium).
+// WebM stays as the fallback for machines whose encoder refuses MP4.
+const MIMES = Object.freeze([
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
+  'video/mp4;codecs=avc1.4D0028,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E01F,mp4a.40.2',
+  'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp8',
+  'video/webm',
+]);
+// 明确无显卡编码（hwEncode === 'no'）时，软件编码优先 Baseline（avc1.42E01F），避免先试 High/Main 软编。
+// 「是」或「未知」维持 High -> Main -> Baseline -> WebM。
+const MIMES_NO_HW = Object.freeze([MIMES[2], MIMES[0], MIMES[1], ...MIMES.slice(3)]);
+const orderedMimes = hwEncode => (hwEncode === 'no' ? MIMES_NO_HW : MIMES);
+function chunkHasVideo(bytes, mime) {
+  const b = Buffer.isBuffer(bytes) ? bytes : bytes instanceof ArrayBuffer ? Buffer.from(bytes) : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (/^video\/mp4/i.test(mime || '')) return b.includes('vide') || b.includes('avc1') || b.includes('avcC');
+  if (/^video\/webm/i.test(mime || '')) return b.includes('V_VP8') || b.includes('V_VP9') || b.includes('V_MPEG4');
+  return false;
+}
+// Chromium media_recorder_handler.cc treats pixel rates <= 1280*720*30 as unconditionally powerEfficient=true,
+// so hardware-encode probing must query 1080p@30fps (above that threshold).
+const HW_PROBE_CONFIG = Object.freeze({ width: 1920, height: 1080, bitrate: 2500000, framerate: 30 });
+const HW_ENCODE_LABELS = Object.freeze({ yes: '是', no: '否', unknown: '未知' });
+
+function videoCodec(mime) {
+  const m = /codecs=([^;]+)/i.exec(String(mime || ''));
+  if (!m) return '';
+  return m[1].replace(/^["']|["']$/g, '').split(',')[0].trim();
+}
+function videoContentType(mime) {
+  const s = String(mime || '').trim();
+  const base = s.split(';')[0].trim();
+  const codec = videoCodec(s);
+  return codec ? `${base};codecs=${codec}` : base;
+}
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([
+    Promise.resolve().then(() => promise),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('probe timeout')), ms); }),
+  ]).finally(() => clearTimeout(timer));
+}
+async function probeHardwareEncode(win, { mimes = MIMES, timeoutMs = 1500 } = {}) {
+  const unknown = (mime = '') => ({ hwEncode: 'unknown', label: HW_ENCODE_LABELS.unknown, method: 'none', mime, powerEfficient: null });
+  if (!win) return unknown();
+  const MR = win.MediaRecorder;
+  const supportedMimes = typeof MR?.isTypeSupported === 'function' ? mimes.filter(x => { try { return MR.isTypeSupported(x); } catch { return false; } }) : [...mimes];
+  const mp4Mimes = supportedMimes.filter(x => /^video\/mp4/i.test(x));
+  const candidates = mp4Mimes.length ? mp4Mimes : supportedMimes.filter(x => videoCodec(x));
+  if (!candidates.length) return typeof MR?.isTypeSupported === 'function'
+    ? { hwEncode: 'no', label: HW_ENCODE_LABELS.no, method: 'none', mime: '', powerEfficient: false }
+    : unknown();
+
+  const mc = win.navigator?.mediaCapabilities;
+  if (typeof mc?.encodingInfo === 'function') {
+    let typeUnsupported = false, sawFalse = false, falseMime = '';
+    for (const mime of candidates) {
+      const contentType = videoContentType(mime);
+      if (!contentType) continue;
+      try {
+        const info = await withTimeout(mc.encodingInfo({ type: 'record', video: { contentType, ...HW_PROBE_CONFIG } }), timeoutMs);
+        if (info && info.supported === true) {
+          if (info.powerEfficient === true) return { hwEncode: 'yes', label: HW_ENCODE_LABELS.yes, method: 'mediaCapabilities', mime, powerEfficient: true };
+          if (info.powerEfficient === false) return { hwEncode: 'no', label: HW_ENCODE_LABELS.no, method: 'mediaCapabilities', mime, powerEfficient: false };
+          return unknown(mime);
+        }
+        if (info && info.supported === false) { sawFalse = true; falseMime ||= mime; }
+      } catch (e) {
+        if (e && e.name === 'TypeError' && /record|MediaEncodingType/i.test(String(e.message || ''))) { typeUnsupported = true; break; }
+      }
+    }
+    if (!typeUnsupported && sawFalse) return { hwEncode: 'no', label: HW_ENCODE_LABELS.no, method: 'mediaCapabilities', mime: falseMime, powerEfficient: false };
+  }
+
+  // Fallback for Chromium/Electron builds where MediaCapabilities MediaEncodingType excludes 'record'
+  // (verified on Electron 41.2.0 / Chromium 146: VideoEncoder.isConfigSupported accurately reflects hardware encoder availability).
+  const VE = win.VideoEncoder;
+  if (typeof VE?.isConfigSupported === 'function') {
+    const primary = candidates[0], codec = videoCodec(primary);
+    if (codec) {
+      try {
+        const info = await withTimeout(VE.isConfigSupported({ codec, ...HW_PROBE_CONFIG, hardwareAcceleration: 'prefer-hardware' }), timeoutMs);
+        if (info && typeof info.supported === 'boolean') {
+          return info.supported
+            ? { hwEncode: 'yes', label: HW_ENCODE_LABELS.yes, method: 'videoEncoder', mime: primary, powerEfficient: true }
+            : { hwEncode: 'no', label: HW_ENCODE_LABELS.no, method: 'videoEncoder', mime: primary, powerEfficient: false };
+        }
+      } catch { /* fall through to unknown */ }
+    }
+  }
+  return unknown(candidates[0] || '');
+}
 class MeetingRecorder {
   // segment：「继续录制」时新录的画面存成这一场的续录片段（整场录像只有一份，已录到中断那一刻）。
-  // videoBitsPerSecond：录像码率，低开销档 0.8 Mbps（meeting-capture.js 的 CAPTURE_PROFILES）。
-  constructor({ window, streams, elapsed, save, onError, waitMs = 10000, segment = false, videoBitsPerSecond = 2500000 }) {
-    Object.assign(this, { w: window, streams, elapsed, save, onError, waitMs, segment, videoBitsPerSecond }); this.active = new Set(); this.mimes = []; this.queue = []; this.pending = Promise.resolve(); this.error = ''; this.running = false;
+  // videoBitsPerSecond：录像码率，正常档 1.2 Mbps、低开销档 0.5 Mbps（meeting-capture.js 的 CAPTURE_PROFILES）。
+  constructor({ window, streams, elapsed, save, onError, waitMs = 10000, segment = false, videoBitsPerSecond = 1200000, hwEncode = 'unknown' }) {
+    Object.assign(this, { w: window, streams, elapsed, save, onError, waitMs, segment, videoBitsPerSecond, hwEncode: hwEncode || 'unknown' }); this.active = new Set(); this.mimes = []; this.queue = []; this.pending = Promise.resolve(); this.error = ''; this.running = false;
   }
   async wait(promise, message, progressAt) {
     let timer;
@@ -26,7 +117,7 @@ class MeetingRecorder {
   progressAt(stage) { return Math.max(stage?.at || 0, stage?.phase === 'saving' ? this.lastSavedAt || 0 : 0); }
   async open() {
     const MR = this.w.MediaRecorder;
-    this.mimes = MIMES.filter(x => MR?.isTypeSupported(x)); this.mime = this.mimes[0];
+    this.mimes = orderedMimes(this.hwEncode).filter(x => MR?.isTypeSupported(x)); this.mime = this.mimes[0];
     if (!this.mime) throw new Error('本机不支持会议视频编码，无法开始连续录制');
     const tracks = this.streams[0].getVideoTracks();
     this.ctx = new this.w.AudioContext(); this.destination = this.ctx.createMediaStreamDestination(); this.sources = [];
@@ -53,23 +144,40 @@ class MeetingRecorder {
   // still fall back to the next format without leaving a file of the wrong type behind.
   // MP4 only reaches disk at key frames. Without a short interval a still slide stays in memory until stop,
   // so a crash would lose it; 2 s keeps the possible loss near 2 s (measured on a still window).
-  part() {
+  canFallback(part, durationMs = 0) {
+    if (!part.hasData) return true;
+    // 视频编码器起不来但音频已经吐出数据：仅限开录前 30 秒内允许回退替换，避免开会很久后报错把整段音频录像删掉。
+    if (this.stream?.getVideoTracks?.().length > 0 && !part.hasVideo && durationMs <= 30000) return true;
+    return part.chunks <= 3 && durationMs <= 10000;
+  }
+  part({ replaceKey = '' } = {}) {
     const recorder = new this.w.MediaRecorder(this.stream, { mimeType: this.mime, videoBitsPerSecond: this.videoBitsPerSecond, audioBitsPerSecond: 96000, videoKeyFrameIntervalDuration: 2000 });
-    const key = this.w.crypto.randomUUID(), at = this.elapsed(), mime = this.mime; let offset = 0, finish, announced = false;
+    const key = this.w.crypto.randomUUID(), at = this.elapsed(), mime = this.mime; let offset = 0, finish;
     const settings = this.stream.getVideoTracks()[0].getSettings();
     const whole = !this.segment;
-    const part = { recorder, full: whole, key, mediaMs: 0, resumedAt: at, done: new Promise(r => { finish = r; }) }; this.active.add(part);
+    const part = { recorder, full: whole, key, mediaMs: 0, resumedAt: at, announced: false, chunks: 0, hasVideo: false, replaceKey: replaceKey || '', done: new Promise(r => { finish = r; }) }; this.active.add(part);
     const duration = () => part.mediaMs + (part.resumedAt == null ? 0 : Math.max(0, this.elapsed() - part.resumedAt));
-    const announce = () => { if (!announced) { announced = true; this.push({ kind: 'recording-start', key, full: whole, at, mime, width: settings.width, height: settings.height }); } };
+    const announce = () => { if (!part.announced) { part.announced = true; this.push({ kind: 'recording-start', key, full: whole, at, mime, width: settings.width, height: settings.height, ...(part.replaceKey ? { replaceKey: part.replaceKey } : {}) }); } };
     recorder.ondataavailable = event => {
       if (part.abandoned) return;
       const end = this.elapsed();
       const durationMs = duration();
-      if (event.data.size) part.hasData = true;
-      this.pending = this.pending.then(async () => { if (event.data.size) { const b = Buffer.from(await event.data.arrayBuffer()); announce(); this.push({ kind: 'recording-chunk', key, at: end, durationMs, offset, data: b.toString('base64') }); offset += b.length; } }).catch(e => this.fail(e));
+      if (event.data.size) { part.hasData = true; part.chunks++; }
+      this.pending = this.pending.then(async () => {
+        if (part.abandoned) return;
+        if (event.data.size) {
+          const raw = await event.data.arrayBuffer();
+          if (part.abandoned) return;
+          const data = raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+          if (!part.hasVideo && chunkHasVideo(data, mime)) part.hasVideo = true;
+          announce();
+          this.push({ kind: 'recording-chunk', key, at: end, durationMs, offset, data });
+          offset += data.byteLength;
+        }
+      }).catch(e => this.fail(e));
     };
     recorder.onerror = e => {
-      if (!part.hasData && this.fallback(part)) return;
+      if (this.canFallback(part, duration()) && this.fallback(part)) return;
       this.fail(new Error(e.error?.message || '视频编码失败'));
     };
     recorder.onstop = () => {
@@ -84,15 +192,16 @@ class MeetingRecorder {
   fallback(part) {
     const next = this.mimes[this.mimes.indexOf(this.mime) + 1];
     if (!next || this.full !== part) return false;
+    const replaceKey = part.announced ? part.key : part.replaceKey;
     part.abandoned = true; part.paused?.();
     try { if (part.recorder.state !== 'inactive') part.recorder.stop(); } catch {}
     this.mime = next;
-    try { this.full = this.firstPart(); } catch (e) { this.fail(e); }
+    try { this.full = this.firstPart({ replaceKey }); } catch (e) { this.fail(e); }
     return true;
   }
-  firstPart() {
+  firstPart(opts = {}) {
     for (;;) {
-      try { return this.part(); }
+      try { return this.part(opts); }
       catch (e) { const next = this.mimes[this.mimes.indexOf(this.mime) + 1]; if (!next) throw e; this.mime = next; }
     }
   }
@@ -189,4 +298,4 @@ class MeetingRecorder {
     if (error) throw error;
   }
 }
-module.exports = { MeetingRecorder };
+module.exports = { MeetingRecorder, MIMES, MIMES_NO_HW, orderedMimes, chunkHasVideo, HW_PROBE_CONFIG, HW_ENCODE_LABELS, videoCodec, videoContentType, probeHardwareEncode };

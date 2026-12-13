@@ -6,6 +6,31 @@ const {prepareStickers}=require('../main/ipc/welink-stickers');
 const {createStickers}=require('../renderer/welink-stickers');
 const data=require('../renderer/assets/welink-stickers/catalog.json');
 const root=path.join(__dirname,'../renderer/assets/welink-stickers');
+test('表情下载失败保留套名与原因，保存和启动提示跟随界面语言', async () => {
+  const i18n = require('../core/i18n');
+  const {userReason} = require('../core/app-update/openx-source');
+  const before = i18n.getLanguage();
+  const fail = async reason => (await prepareStickers({ids:[data[0].id]}, {
+    root, cache:root, download:async()=>({ok:false,attempts:reason?[{reason}]:[]})
+  })).error;
+  try {
+    i18n.setLanguage('zh');
+    const zh = await fail();
+    assert.equal(zh,data[0].pack+' 下载失败。请检查公司网络后重试。');
+    i18n.setLanguage('en');
+    const en = await fail();
+    assert.equal(en,'Could not download '+data[0].pack+'. Check your company network connection and try again.');
+    assert.equal(i18n.translate(zh),en);
+    assert.equal(i18n.translate('没有保存成功，请重试。'),'Could not save the stickers. Try again.');
+    assert.equal(i18n.translate('请从开始菜单打开 WeLink。'),'Open WeLink from the Start menu.');
+    for (const n of [0,2]) {
+      const raw = '下载中断'+(n?'（已自动续传 2 次仍断开）':'');
+      const msg = await fail(userReason(raw,{file:'sample.zip'}));
+      assert.ok(msg.includes('sample.zip') && msg.includes('Download interrupted'));
+      if (n) assert.ok(msg.includes('2 retries'));
+    }
+  } finally { i18n.setLanguage(before); }
+});
 test('未取得 WeLink 状态仍可打开本地图库，并能回到总览重试',()=>{
   const {viewModel,pageHtml}=require('../renderer/welink-blackboard-page');
   const local = createStickers(()=>{throw new Error('浏览本地图片无需 IPC')},()=>{}).html();

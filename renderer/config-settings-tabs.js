@@ -4,6 +4,7 @@
 const { GROUPS, TABS } = require('./settings-navigation');
 const RULES = [
   ['resources', '#cfg-background-section'],
+  ['meeting', '#cfg-meeting-section'],
   ['agents', '#cfg-feature-agents'],
   ['shared', '.hub-feature-search, .cfg-tabs'],
   ['pet', '#cfg-hub-pet'],

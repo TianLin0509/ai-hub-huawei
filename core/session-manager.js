@@ -739,7 +739,7 @@ function singleCodeAgentMcpConfig(id, paths, hubDataDir) {
 }
 // 交互式 CodeAgent 的插件由它派生的 serve 子进程启动，serve 只收 --host/--port/--config-dir，接不到 --mcp-config
 // （2026-10-26 公司真机 Q-1026-08 第 2–3 轮：--mcp-config 单份两份都 0 个进程；工作目录 .mcp.json 能拉起，且不弹信任询问）。
-// 所以 Hub 给的工具（助理的会话工具、会议回查工具）再写一份到工作目录的 .mcp.json。只写 Hub 数据目录里的工作目录，
+// 所以 Hub 给的工具（助理的会话工具）再写一份到工作目录的 .mcp.json。只写 Hub 数据目录里的工作目录，
 // 不碰用户自己的项目；旁边留标记文件，没有 Hub 工具时只删自己写过的那份。--mcp-config 照传，无头运行仍认它。
 // 同目录几个会话不再互相覆盖身份。返回要合进会话环境的变量。
 function syncCodeAgentProjectMcp(cwd, hubConfigFile, hubDataDir) {
@@ -1061,6 +1061,8 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     ...(permissionGate && typeof beforeSend === 'function' ? { beforeSend } : {}),
     // 纯群聊成员（不是组队成员）：群里没有负责人，被守卫拦下时只把原因交给模型，不挂「等负责人放行」、不补发一轮（审查 P1-3）。
     ...(permissionGate && opts.meetingId && !opts.hubTeamMember ? { guardNoLeader: true } : {}),
+    // 会议伴侣的理解 / 问答会话（core/company-assistant/meeting.js）：附图不按主模型名单拦，见 codeagent-serve-session.js imageModel。
+    ...(opts.meetingLane && !remote ? { meetingLane: String(opts.meetingLane) } : {}),
     title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
@@ -3813,6 +3815,7 @@ class SessionManager extends EventEmitter {
       completionNotificationEnabled: opts.completionNotificationEnabled === true,
       ...(opts.purpose ? { purpose: String(opts.purpose) } : {}),
       ...(opts.featureAgent ? { featureAgent: opts.featureAgent, featureAgentChoice: opts.featureAgentChoice } : {}),
+      ...(opts.meetingLane ? { meetingLane: String(opts.meetingLane) } : {}),
       ...(gatewayRoute ? { apiGatewayRoute: true } : {}),
       ...(writingContextWarning ? { writingContextWarning } : {}),
       ...(hubRulesSystem ? { hubRulesSystem: SessionManager.hubRulesRecord(hubRulesSystem) } : {}),
@@ -4811,6 +4814,33 @@ class SessionManager extends EventEmitter {
   ptyJobKey(sessionId) {
     const pty = this.sessions.get(sessionId)?.pty;
     return (pty && this._ptyJobKeys.get(pty)) || '';
+  }
+  // 只读：给会议体检后台（core/company-assistant/meeting-health.js）查会话的运行方式、进程盒键与进程号，不改会话状态。
+  inspectSessionProcess(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    if (!entry || entry.confirmedExit || !entry.pty) return null;
+    const info = entry.info || {}, pty = entry.pty, host = pty.host;
+    const isServe = info.codeagentRunMode === 'serve' || info.acpProfileId === 'codeagent-serve' || !!host;
+    if (isServe) {
+      if (host?.remote) return { sessionId, mode: 'remote', pid: null, jobKey: '', shared: true, terminalPid: Number(pty.terminal?.pid) || null };
+      const pid = Number(host?.pid || pty.pid) || null;
+      const jobKey = String(host?.jobKey || '');
+      const shared = info.codeagentMemberCard !== true && host?.idleCloseMs !== 0;
+      return { sessionId, mode: 'serve', pid, jobKey, shared, serveKey: host?.key || (pid ? `pid:${pid}` : ''), terminalPid: Number(pty.terminal?.pid) || null };
+    }
+    const pid = Number(pty.pid || pty.proc?.pid || pty.client?.proc?.pid) || null;
+    let shared = false, serveKey = '', jobKey = this.ptyJobKey(sessionId);
+    if (pid) {
+      try {
+        const matched = require('./codeagent-serve-host').listHosts().find(h => Number(h.pid) === pid);
+        if (matched) {
+          shared = true;
+          serveKey = matched.key || `pid:${pid}`;
+          if (matched.jobKey) jobKey = String(matched.jobKey);
+        }
+      } catch {}
+    }
+    return { sessionId, mode: shared ? 'serve' : 'pty', pid, jobKey, shared, ...(serveKey ? { serveKey } : {}) };
   }
   // 低开销模式 EcoQoS 即时唤醒（main/low-overhead-controller.js 装）：切到会话、向它输入时同步调用。
   setEcoWake(fn) { this._ecoWake = typeof fn === 'function' ? fn : null; }
@@ -6631,6 +6661,7 @@ ${treeKill}
       ...(info.purpose ? { purpose: info.purpose } : {}),
       ...(info.hubTeamMember ? { hubTeamMember: true } : {}),
       ...(info.featureAgent ? { featureAgent: info.featureAgent, featureAgentChoice: info.featureAgentChoice } : {}),
+      ...(info.meetingLane ? { meetingLane: info.meetingLane } : {}),
       ...(info.apiGatewayRoute ? { apiGatewayRoute: true } : {}),
       writingContextWarning: info.writingContextWarning || null,
       userContextWarning: info.userContextWarning || null,

@@ -183,6 +183,8 @@ function buildSessionResumeMeta(session, overrides = {}) {
     ...(session.codeagentRunMode ? { codeagentRunMode: session.codeagentRunMode } : {}),
     ...(session.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),
     ...(session.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+    // 会议伴侣卡片会话（附图层按它放开）：重启、恢复后仍是会议卡片；改回终端的不带。
+    ...(session.meetingLane && session.codeagentRunMode === 'serve' ? { meetingLane: String(session.meetingLane) } : {}),
     ...(session.memberReadOnly === true ? { memberReadOnly: true } : {}),
     ...(session.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(session.memberMcpRoots) && session.memberMcpRoots.length ? { memberMcpRoots: session.memberMcpRoots.slice(0, 8).map(String) } : {}),
     // 远程会话（SSH 试点）重启 / 恢复：带上远程目标，仍走远程，不落本机。

@@ -139,3 +139,24 @@ test('RSI #149：升级前的 CodeAgent 读屏旧行（认不出输入框但照�
   assert.equal(errs.length, 1);
   assert.equal(errs[0].count, 1);
 });
+
+test('#2224：自动休眠的正常理由（idle-timeout）不算报错；休眠失败和真正的超时报错照收', () => {
+  const p = parseLine(`${iso(10)} suspended {"session":"abcd1234","kind":"claude","lite":false,"reason":"idle-timeout","minIdleMin":60,"idleMin":61}`);
+  assert.equal(p.ignore, true);
+  const { dir, logs } = logsWith({ 'session-suspend.log': [
+    `${iso(20)} suspended {"session":"abcd1234","kind":"claude","lite":false,"reason":"idle-timeout","minIdleMin":60,"idleMin":61}`,
+    `${iso(21)} suspended {"session":"ef567890","kind":"codex","lite":false,"reason":"idle-timeout","minIdleMin":60,"idleMin":75}`,
+    `${iso(22)} suspend-failed {"session":"abcd1234","kind":"claude","reason":"idle-timeout","error":"kill-failed"}`,
+  ], 'example-service.log': [`${iso(23)} [example] request timeout after 30000ms`] });
+  const errs = keyErrors({ logsDir: logs, dataDir: dir, now: NOW, redactOpts: OPTS });
+  const suspend = errs.filter(e => e.label === 'session-suspend');
+  assert.equal(suspend.length, 1, JSON.stringify(errs));
+  assert.match(suspend[0].text, /kill-failed/);
+  assert.ok(errs.some(e => /request timeout/.test(e.text)), '真正的超时报错仍计入');
+});
+
+test('#2224 复审 P2-4：suspended 行本身标了失败（level:error 或 ok:false）的仍算报错', () => {
+  assert.equal(parseLine(`${iso(10)} suspended {"session":"abcd1234","reason":"idle-timeout","level":"error"}`).ignore, false);
+  assert.equal(parseLine(`${iso(10)} suspended {"session":"abcd1234","reason":"idle-timeout","ok":false}`).ignore, false);
+  assert.equal(parseLine(`${iso(10)} suspended {"session":"abcd1234","reason":"idle-timeout"}`).ignore, true);
+});

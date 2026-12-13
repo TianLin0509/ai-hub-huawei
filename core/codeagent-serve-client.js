@@ -454,8 +454,10 @@ function toolTitle(part) {
 }
 
 class CodeAgentServeClient extends EventEmitter {
-  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false }) {
+  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, dropImagesOnReject = false }) {
     super();
+    // 会议伴侣会话：serve 拒收图片时本轮去掉图片重发一次（见 prompt）；其他会话照旧报错。
+    this.dropImagesOnReject = dropImagesOnReject === true;
     // guardChildren：true = 这台 serve 只给本会话用（卡片成员），别的会话都算它的子 Agent；
     // 'tracked' = 多个会话共用一台 serve，只把按父子关系认出来的子 Agent（含孙一级）归到本会话。
     this.guardChildren = guardChildren === true || guardChildren === 'tracked';
@@ -943,7 +945,7 @@ class CodeAgentServeClient extends EventEmitter {
         pending.submitted = true;
         // 思考强度：模型清单标明不支持思考的不发（审查 P1-4）；发了被 serve 以 4xx 拒收就去掉它重发一次，并记住这个模型不支持。
         const thinking = this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null;
-        const post = withThinking => this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/prompt_async${this.query}`, { parts,
+        const post = (withThinking, body = parts) => this.call('POST', `/api/v2/session/${encodeURIComponent(sessionId)}/prompt_async${this.query}`, { parts: body,
           permission_mode: this.permissionMode, ...(this.systemPrompt ? { append_system_prompt: this.systemPrompt } : {}),
           ...(withThinking ? { thinking_config: withThinking } : {}),
           ...(this.model && this.provider ? { model: { providerID: this.provider, modelID: this.model } } : {}) }, 30000);
@@ -955,6 +957,17 @@ class CodeAgentServeClient extends EventEmitter {
               this.thinkingSupported = false;
               this.emit('thinking-rejected', { model: this.model, status: res.status });
             }
+            return retry;
+          });
+        }).then(res => {
+          // 会议伴侣：serve 因图片拒收（400/406/415/422 或回复里明说图片）时，本轮去掉图片、补一句说明重发一次；不做别的兜底。
+          const images = parts.filter(part => part.type === 'file').length;
+          if (!this.dropImagesOnReject || !images || !res || this.pending !== pending || this.closed) return res;
+          if (![400, 406, 415, 422].includes(res.status) && !(res.status >= 400 && res.status < 500 && /image|图片|mime|vision/i.test(String(res.text || '')))) return res;
+          const textOnly = parts.filter(part => part.type !== 'file').concat({ type: 'text',
+            text: `（上面说的 ${images} 张截图没能附上：CodeAgent 拒收了图片（${res.status}），已按文字发送。涉及截图的内容按材料里的截图文件名说明「见截图，未读」。）` });
+          return post(this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null, textOnly).then(retry => {
+            if (retry.status >= 200 && retry.status < 300) this.emit('images-rejected', { status: res.status, count: images });
             return retry;
           });
         });

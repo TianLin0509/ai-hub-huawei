@@ -24,13 +24,14 @@ const PLAN = {
   crewAnswer: ['interface', 'print'],        // 团队来信
   distill: ['interface', 'print'],           // 蒸馏自己
   pptMap: ['interface', 'print'],            // PPT 库地图
-  meetingAsk: ['interface', 'print'],        // 会中「问一下」
-  meetingUnderstand: ['interface', 'card'],  // 会议理解（文字档）
+  meetingAsk: ['card', 'card'],              // 会中「问一下」（2026-12-12 与会议理解同链；只有部门 API 的人由 meeting.js 判定走接口）
+  meetingUnderstand: ['card', 'card'],       // 会议理解（2026-12-12 卡片在前；只有部门 API 的人由 meeting.js 改走接口）
   teamFocus: ['interface', 'card'],          // 团队关注分析
   avatar: ['interface', 'card'],             // 数字分身
   pptFind: ['toolloop', 'card'],             // PPT 找页
   pptMake: ['toolloop', 'card'],             // PPT 做页
 };
+const MEETING_CHAIN = new Set(['meetingAsk', 'meetingUnderstand']);
 // 设置页「功能使用的 Agent」里挂了运行时功能的行（会议行写「会议所选」，单独断言）。
 const ROWS = ['help', 'assistant', 'text', 'forum', 'crew', 'distill', 'pptMap', 'avatar', 'ppt', 'pptMake'];
 
@@ -70,7 +71,9 @@ for (const p of PROFILES) {
       assert.equal(plan.source, p.source, `${id} 模型来源`);
       assert.equal(plan.manual, false, `${id} 没手动指定方式`);
       if (p.source) assert.ok(plan.chain.length > 0, `${id} 接口失败有兜底`);
-      assert.ok(plan.chain.every(m => !['interface', 'toolloop'].includes(m)) || id === 'avatar' || id === 'brief', `${id} 兜底链只剩原路径`);
+      // 会议两项（2026-12-12 r1）：链是「卡片 → 终端 → 接口」（catalog.js），卡片、终端都不行时才用接口兜底。
+      if (MEETING_CHAIN.has(id)) assert.deepEqual(plan.chain.filter(m => m !== plan.mode), ['pty', ...(p.source ? ['interface'] : [])].filter(m => m !== plan.mode), `${id} 兜底链：卡片 → 终端 → 接口（没有接口来源时只到终端）`);
+      else assert.ok(plan.chain.every(m => !['interface', 'toolloop'].includes(m)) || id === 'avatar' || id === 'brief', `${id} 兜底链只剩原路径`);
     }
   });
 

@@ -175,7 +175,7 @@ function laneAlert(status, meeting) {
   if (!meeting) return null;
   const who = String(meeting.engineLabel || 'CodeAgent').split(' · ')[0];
   const lane = status?.questionLaneError || meeting.questionLaneError;
-  if (status?.engineError) return { kind: 'engine', text: `${cleanError(status.engineError)}问答也要等它，可以在「更多」里换个会议 AI。` };
+  if (status?.engineError) return { kind: 'engine', text: `${cleanError(status.engineError)}问答也要等它，可以在「设置 › 模型与账号 › 会议功能」里换个会议 AI（点「换引擎」直接打开）。` };
   if (meeting.agent?.state === 'error') return { kind: 'engine', text: `会议 AI（${who}）没起来：${cleanError(meeting.agent.error || meeting.error || '启动异常')}问答和纪要都要等它，可以换个引擎，或打开后台看原因。` };
   if (lane?.text) return { kind: 'lane', text: `问答这条线出了异常：${cleanError(lane.text)}可以换个引擎，或打开后台看原因。` };
   // 新后端：单题失败/取消只在那张卡上；顶部红条只认整条问答线异常（questionLaneError）。老后端没有这个字段才看 questionError。

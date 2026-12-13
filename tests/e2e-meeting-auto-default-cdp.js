@@ -29,7 +29,7 @@ async function fixture(repo, root) {
     getSession: id => sessions.get(id), createSession: async (kind, opts) => { created.push({ kind, model: opts.model }); sessions.set(opts.id, { kind, ...opts }); },
     closeSession: async id => sessions.delete(id),
   });
-  m.timer = 1; m.tools = { start: async () => {}, bind() {}, close() {} }; m.keepAwake = () => {};
+  m.timer = 1; m.keepAwake = () => {};
   const first = m.create({ title: '会议默认模型验证（模拟客户端）', audio: [] });
   await m.ensureLane(first.id, 'job');
   const saved = m.load(first.id); saved.state = 'ended'; saved.primeRequested = false; saved.questionPrimeRequested = false; m.save(saved);
@@ -90,12 +90,14 @@ async function fixture(repo, root) {
     result.initial = await c.eval('(' + fixture.toString() + ')(' + JSON.stringify(repo) + ',' + JSON.stringify(root) + ')');
     assert.equal(result.initial.preferred, 'codeagent|deepseek-v4.1-flash-1017');
     await click('#btn-company-meeting');
-    await until('!!document.querySelector("[data-m=engine]")?.options.length');
     await click('[data-m=more] > summary');
     await c.eval(`(()=>{const e=document.querySelector('[data-m=history]');e.value=meetingDefaultFixture.id;e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await until('document.querySelector("[data-m=history]").value === meetingDefaultFixture.id');
-    // 选择历史会议会收起“更多”，交互前重新展开，不能点击折叠区域的零尺寸坐标。
-    if (!await c.eval('document.querySelector("[data-m=more]").open')) await click('[data-m=more] > summary');
+    // 2026-12-12：会议 AI 选择挪到设置页「会议」分组（renderer/company-meeting-settings.js）。
+    await c.eval('void window.__hubOpenConfigModal()');
+    await until('!!document.querySelector("#cfg-meeting-section [data-m=engine]")');
+    await c.eval(`window.__hubSettingsTabs.activate('meeting')`);
+    await until('!!document.querySelector("[data-m=engine]")?.options.length');
     result.autoLabel = await c.eval('document.querySelector("[data-m=engine]").options[0].textContent');
     assert.match(result.autoLabel, /自动.*CodeAgent.*deepseek/);
     await until('meetingDefaultFixture.stats().reads > 0');
@@ -115,7 +117,6 @@ async function fixture(repo, root) {
     result.catalogSync = await c.eval('meetingDefaultFixture.stats()');
     assert.equal(result.catalogSync.retries, 1);
     assert.equal(await c.eval('meetingDefaultFixture.configuredDefault()'), 'deepseek-v4.1-flash-1017');
-    if (!await c.eval('document.querySelector("[data-m=more]").open')) await click('[data-m=more] > summary');
     fs.writeFileSync(path.join(out, 'meeting-auto.png'), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
     await c.eval(`(()=>{const e=document.querySelector('[data-m=engine]');e.value='claude|GLM-5.2-WX';e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await until('meetingDefaultFixture.created.at(-1).kind === "claude"');

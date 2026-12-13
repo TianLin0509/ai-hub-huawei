@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { toBytes } = require('./meeting-media-io');
 
 const TIMEOUT_MS = 6000;          // 一句翻译最多等 6 秒，超时就只显示英文
 const PER_MINUTE = 20;            // 自限速：每分钟最多 20 次翻译请求
@@ -184,7 +185,7 @@ class MeetingCaption {
     for (const c of s.inflight) c.abort();
     this.status('off');
   }
-  close() { for (const id of [...this.live.keys()]) this.off(id); }
+  close() { for (const id of [...this.live.keys()]) this.off(id); this.opening.clear(); this.sent = []; instances.delete(this); }
   enabled(id) { return this.live.has(String(id || '')); }
   // 渲染 → 主：meeting-caption:audio { meetingId, track, at, end, data(WAV base64) }。识别完英文就回，翻译在后台继续。
   async audio({ meetingId, track, at, end, data } = {}) {
@@ -196,7 +197,7 @@ class MeetingCaption {
     const file = path.join(this.tmpDir, `cap-${randomUUID()}.wav`);
     let heard;
     try {
-      fs.writeFileSync(file, Buffer.from(String(data || ''), 'base64'));
+      await fs.promises.writeFile(file, toBytes(data));
       heard = await this.companion.asr.transcribe(file, { caption: true, ...(m.lowOverhead ? { threads: 1 } : {}) });
     } catch (e) {
       this.log(`caption asr ${e.code || 'ERROR'}`);

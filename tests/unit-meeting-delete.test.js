@@ -15,7 +15,6 @@ function companion(t, deps = {}) {
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, {
     powerSaveBlocker: false, getSession: sid => (gone.has(sid) ? null : {}), closeSession: async sid => { gone.add(sid); }, meetingAsr: { status: () => ({ ready: false }), close() {} }, ...deps,
   });
-  m.tools = { start: async () => {}, bind() {}, close() {}, unbind(x) { (m.unbound ||= []).push(x.id); } };
   m.start = () => {}; m.tick = async () => {}; // 不起后台定时器和理解轮次，只测删除本身
   t.after(() => m.close());
   return m;
@@ -35,7 +34,6 @@ test('删除一场会议：只删它自己的文件夹、关它自己的会话�
   assert.equal(m.load(b.id).title, '评审会');
   assert.ok(fs.existsSync(glossary), '会议目录外的文件不受影响');
   assert.deepEqual(closed, [a.sessionId], '只关这一场自己的理解会话');
-  assert.deepEqual(m.unbound, [a.id]);
   assert.equal(m.pending.has(a.id), false);
   await assert.rejects(() => m.remove(a.id), /会议不存在/);
 });
@@ -154,7 +152,6 @@ test('关闭会议会话失败：不删文件，如实报错，之后可重试',
   assert.ok(fs.existsSync(m.dir(a.id)), '文件夹还在');
   assert.equal(m.load(a.id).sessionId, a.sessionId, '会议与会话的关联保留，供重试');
   assert.deepEqual(m.list().map(x => x.id), [a.id]);
-  assert.deepEqual(m.unbound || [], [], '工具口令没收回');
   // 关闭「返回了」但会话其实还在，同样不删
   m.deps.closeSession = async () => ({ ok: true });
   await assert.rejects(() => m.remove(a.id), /会话仍在运行/);

@@ -4,8 +4,9 @@
 // 免得 hub session read / --watch 在绑定前读不到它的回复（2026-12-07）。
 const doneCard = card => card.role === 'assistant' && card.stopReason === 'completed';
 // 完成时间统一写进 timestamp（和落盘记录同名）：原生卡片只有开始 ts / 完成 tsEnd，取完成时刻，会议等按「本轮发送之后完成」判归属
+// 卡片会话（ACP / CodeAgent serve）的终态优先取 answerText：只含最终回答，不含调用工具前后的过程话（core/acp-session.js readTranscript）。
 const finalOf = card => ({ ...card, timestamp: Number.isFinite(card.tsEnd) ? card.tsEnd : card.timestamp,
-  text: card.text || (card.blocks || []).filter(b => b.type === 'text').map(b => b.text).join('\n') });
+  text: (typeof card.answerText === 'string' && card.answerText.trim() ? card.answerText : '') || card.text || (card.blocks || []).filter(b => b.type === 'text').map(b => b.text).join('\n') });
 function read(meta, manager, live) {
   if (!meta) return [];
   const id = meta.id || meta.hubId;

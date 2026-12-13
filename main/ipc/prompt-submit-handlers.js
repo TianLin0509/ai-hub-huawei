@@ -374,6 +374,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       options = { ...options, literal: true };
     }
     if (request.userInput === true && !channelManaged(sessionId) && sessionManager.getNativeClaude?.(sessionId)) options = { ...options, userInput: true };
+    // 调用方自己处理「卡片改回终端」（会议带图的消息）：改建时不自动用原文重发，原样报 SERVE_FALLBACK_HANDOVER。
+    if (request.noServeFallbackRetry === true && request.memoryIndex !== true) options = { ...options, serveFallbackOuterRetry: true, serveFallbackNoResend: true };
     if (request.memoryIndex !== true || !memory) return groupChatWatcher.sendToPty(sessionId, text, kind, options);
     const once = opts => memory.withIndex(sessionId, text, kind, opts, body => groupChatWatcher.sendToPty(sessionId, body, kind, opts));
     try { return await once({ ...options, serveFallbackOuterRetry: true }); }
@@ -385,16 +387,20 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     }
   }
   // 会话正从 CodeAgent-Lite 改回终端：先等改建完成，再按新会话做终端预检、建发送回执（等不到也照常往下走，由后面报错）。
-  async function awaitServeFallback(sessionId) {
-    if (!sessionId || !sessionManager.serveFallbackPending?.(sessionId)) return;
+  // 调用方自己处理「卡片改回终端」的（会议带图的消息，noServeFallbackRetry）：正在改建就不等、不往下发，直接报 SERVE_FALLBACK_HANDOVER 交回调用方，
+  // 由它等改建完成后改发不带图的版本（复核 R1b P1-3：等完再往下走会把「附了图」的原文发进终端）。返回值非空即应原样返回。
+  async function awaitServeFallback(sessionId, request = {}) {
+    if (!sessionId || !sessionManager.serveFallbackPending?.(sessionId)) return null;
+    if (request.noServeFallbackRetry === true) return { ok: false, notSent: true, sendStatus: 'rejected', code: 'SERVE_FALLBACK_HANDOVER', error: 'serve-fallback-handover', message: '这个会话正在改回终端方式，消息没有发出' };
     try { await sessionManager.waitServeFallback?.(sessionId); } catch { /* 照常往下走 */ }
+    return null;
   }
 
   const sendPrompt = async (_event, request = {}) => {
     const sessionId = typeof request.sessionId === 'string' ? request.sessionId : '';
     let text = typeof request.text === 'string' ? request.text : '';
     if (!sessionId || !text) return { ok: false, notSent: true, error: 'bad-request' };
-    await awaitServeFallback(sessionId);
+    { const handover = await awaitServeFallback(sessionId, request); if (handover) return handover; }
     const refused = sessionManager.channelSendRefusal?.(sessionId);
     if (refused) return refused;
     const kind = resolveKind(sessionId);
@@ -582,7 +588,7 @@ function registerPromptSubmitIpc(ipcMain, deps) {
       try { deps.onUserPrompt?.({ sessionId: request.sessionId, text: request.text }); }
       catch (error) { logger.warn?.('[prompt-submit] early title failed:', error && error.message); }
     }
-    await awaitServeFallback(request.sessionId);
+    { const handover = await awaitServeFallback(request.sessionId, request); if (handover) return handover; }
     if (event && channelManaged(request.sessionId)) request = { ...request, channelSource: 'user' };
     // 不受管的原生 Claude：只标「本人亲手输入」（停止时排着的原话放回输入框用），不改 channelSource（那会改变插话等行为）。
     else if (event && sessionManager.getNativeClaude?.(request.sessionId)) request = { ...request, userInput: true };

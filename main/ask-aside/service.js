@@ -225,7 +225,14 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
     // 只认主进程注入（对象或取运行时的函数）；没注入 = 旧路径。
     let rt = null; try { rt = typeof featureRuntime === 'function' ? featureRuntime() : featureRuntime || null; } catch { rt = null; }
     if (!rt) return null;
-    try { const plan = rt.resolveRuntime('meetingAsk', { dataDir: getHubDataDir() }); return plan && plan.mode === 'interface' ? { rt, plan } : null; } catch { return null; }
+    // preferInterface 由会议伴侣判定（core/company-assistant/meeting.js interfacePlan：只有部门 API、或手动指定接口）。
+    // 会中问答的链是卡片在前（catalog.js），会议已判定走接口时、只要有接口来源就按接口答。
+    try {
+      const plan = rt.resolveRuntime('meetingAsk', { dataDir: getHubDataDir() });
+      if (!plan) return null;
+      if (plan.mode === 'interface') return { rt, plan };
+      return !plan.manual && plan.source && ['card', 'pty'].includes(plan.mode) ? { rt, plan: { ...plan, mode: 'interface', chain: [] } } : null;
+    } catch { return null; }
   }
   const cache = new Map(), chains = new Map(), jobs = new Set();
   const requests = new Map();

@@ -24,7 +24,6 @@ function harness(t, { source = 'gateway', mode = 'interface', manual = false, re
     getMeetingAskAside: () => ({ askMeeting: () => ({ id: randomUUID() }), meetingResult: () => null }),
     sendPrompt: async (id, p) => { prompts.push(p); return { ok: true }; }, meetingAsr: { status: () => ({ ready: false }), close() {} } };
   const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} };
   const mt = m.create({ speed: 'normal' }); clearInterval(m.timer); m.timer = 1;
   // 旧会议：会议记录里存着 CodeAgent 自动引擎
   const s = m.load(mt.id); s.autoEngine = { key: 'codeagent|GLM-5.2-WX', harness: 'codeagent', model: 'GLM-5.2-WX', label: 'CodeAgent' }; m.save(s);

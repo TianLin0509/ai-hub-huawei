@@ -84,12 +84,13 @@ function installFixture() {
     if (op === 'meeting-capture') {
       if (fixture.failSave) throw Error('保存失败夹具');
       if (args.kind === 'recording-start') { const part = {key:args.key,at:args.at,end:args.at,status:'writing',bytes:0,chunks:[],full:args.full,mime:args.mime}; fixture.parts.set(args.key,part); if(args.full)m.recording.full=part;else m.recording.segments.push(part); }
-      else if (args.kind === 'recording-chunk') { const p=fixture.parts.get(args.key);p.chunks.push(Buffer.from(args.data,'base64'));p.bytes+=Buffer.byteLength(args.data,'base64');m.recording.bytes+=Buffer.byteLength(args.data,'base64');m.recording.savedThrough=args.at;p.end=args.at; }
+      else if (args.kind === 'recording-chunk') { const p=fixture.parts.get(args.key), buf=typeof args.data==='string'?Buffer.from(args.data,'base64'):ArrayBuffer.isView(args.data)?Buffer.from(args.data.buffer,args.data.byteOffset,args.data.byteLength):Buffer.from(args.data); p.chunks.push(buf);p.bytes+=buf.length;m.recording.bytes+=buf.length;m.recording.savedThrough=args.at;p.end=args.at; }
       else if (args.kind === 'recording-finish') { const p=fixture.parts.get(args.key);p.end=args.at;p.status='ready';p.url=URL.createObjectURL(new Blob(p.chunks,{type:p.mime})); }
       else if (['mark','slide'].includes(args.kind)) m.events.push({ ...args, seq:Math.max(...m.events.map(e=>e.seq))+1 });
       return {ok:true,meeting:m};
     }
     if (op === 'meeting-control') {
+      if (fixture.failControl === args.op) throw Error('改不了（测试夹具）');
       if (args.op === 'pause') m.state='paused';
       if (args.op === 'resume') m.state='recording';
       if (args.op === 'stop') { m.state='ended';m.job=null;m.questionJob=null; }
@@ -101,6 +102,7 @@ function installFixture() {
       if (args.op === 'retry-question') {const q=m.answers.find(q=>q.id===args.value);q.state='done';q.answer='王工负责补测方案 B。 [事件 5]';q.error='';m.questionJob=null;}
       return {ok:true,meeting:m};
     }
+    if (op === 'meeting-health') return fixture.meetingHealth ? { ...fixture.meetingHealth, at: Date.now() } : {ok:true};
     if (op === 'meeting-asset') return {ok:true,data:image,path:'D:/fixture/meeting-slide.jpg'};
     if (op === 'meeting-frames') return {ok:true,frames:[{at:args.timesMs[0],data:image,path:'D:/fixture/extracted.jpg'}]};
     if (op === 'meeting-playback') {const segment=m.recording.full;if(segment?.status!=='ready')throw Error('没有可播放录像');return {ok:true,segment,spans:[{at:segment.at,mediaAt:0}],url:segment.url,offsetMs:100};}
@@ -251,6 +253,30 @@ function installFixture() {
     await click('[data-act-local=dismiss]');await until('document.querySelectorAll("[data-topic]").length===2','topics');await noOverflow();await shot('02-live');
     assert.ok(await c.eval(`document.querySelector('.company-meeting').dataset.recording==='true'`));
     result.checks.push('idle/live states and grounded topic links at 1440px');
+    // 会议第 1 期（2026-12-12）：会中两栏、议题标签在右栏上方；预览默认静态、「看实时」切换；体检圆点 + 面板。
+    const layout=await c.eval(`(()=>{const r=document.querySelector('.company-meeting'),pane=document.querySelector('.meeting-topic-pane').getBoundingClientRect(),notes=document.querySelector('.meeting-understanding').getBoundingClientRect(),evid=document.querySelector('.meeting-evidence-pane').getBoundingClientRect();return {navKind:r.dataset.navKind,topicsAboveNotes:pane.bottom<=notes.top+1&&Math.abs(pane.left-notes.left)<2,evidLeft:evid.left<pane.left,still:document.querySelector('.meeting-stage').dataset.still,toggle:document.querySelector('[data-act-local=live-toggle]').textContent,toggleShown:document.querySelector('[data-act-local=live-toggle]').getBoundingClientRect().width>0,liveSrc:!!document.querySelector('[data-m=live]').srcObject};})()`);
+    assert.deepEqual(layout,{navKind:'topics',topicsAboveNotes:true,evidLeft:true,still:'true',toggle:'看实时',toggleShown:true,liveSrc:false},'two-column live layout and static preview: '+JSON.stringify(layout));
+    await click('[data-act-local=live-toggle]');
+    assert.equal(await c.eval(`document.querySelector('[data-act-local=live-toggle]').getAttribute('aria-pressed')`),'true','live toggle pressed');
+    result.liveToggle=await c.eval(`({focus:document.hasFocus(),still:document.querySelector('.meeting-stage').dataset.still||'',label:document.querySelector('.meeting-stage').dataset.liveStatus})`);
+    await click('[data-act-local=live-toggle]');await until(`document.querySelector('.meeting-stage').dataset.still==='true'&&!document.querySelector('[data-m=live]').srcObject`,'back to static preview');
+    assert.ok(await c.eval(`document.querySelector('[data-m=health-dot]').hidden`),'no health data: dot hidden');
+    await c.eval(`m3Fixture.meetingHealth={level:'ok',reason:'内存和 CPU 都宽裕',system:{memTotalGb:16,memUsedPct:62,memFreeGb:6.1,cpuPct:28},meeting:{memMb:860,cpuCores:0.55},parts:[{key:'hub-main',label:'Hub 主进程',memMb:120,cpuCores:0.12,note:''},{key:'hub-ui',label:'界面',memMb:180,cpuCores:0.1,note:''},{key:'gpu',label:'显卡进程',memMb:90,cpuCores:0.08,note:''},{key:'asr',label:'本地转写',memMb:310,cpuCores:0.2,note:''},{key:'companion',label:'会议伴侣',memMb:160,cpuCores:0.05,note:'共享后台进程，含本场 2 个会话'}],peak:{at:Date.now()-60000,memMb:920,sysMemUsedPct:64,topKey:'asr',topLabel:'本地转写'},summary:'本场最高多占 0.9 GB，主要来自本地转写'}`);
+    await until(`!document.querySelector('[data-m=health-dot]').hidden&&document.querySelector('[data-m=health-dot]').dataset.level==='ok'`,'health dot ok');
+    assert.match(await c.eval(`document.querySelector('[data-m=health-dot]').title`),/内存和 CPU 都宽裕/,'hover shows reason');
+    assert.ok(await c.eval(`getComputedStyle(document.querySelector('.meeting-footer .meeting-agent-state')).display==='none'`),'companion state moves into the health panel');
+    await noOverflow();await shot('m4-01-live-health-green');
+    await click('[data-act-local=health]');await until(`!document.querySelector('[data-m=health-panel]').hidden`,'health panel');
+    const panel=await c.eval(`(()=>{const p=document.querySelector('[data-m=health-panel]'),r=p.getBoundingClientRect();return {text:p.innerText,fits:p.scrollHeight<=p.clientHeight+1&&r.top>=0&&r.bottom<=innerHeight};})()`);
+    assert.ok(panel.fits,'health panel fits on screen');for(const t of ['会议伴侣','整机内存','剩余 6.1 GB','这场会多背了','860 MB','本地转写','本场峰值','多占 920 MB','主要来自本地转写'])assert.ok(panel.text.includes(t),'health panel shows '+t+': '+panel.text);
+    assert.ok(!panel.text.includes('设置 › 模型与账号 › 会议功能'),'no next step at ok');assert.ok(!panel.text.includes('本场最高多占'),'peak and summary merged into one line');await shot('m4-03-health-panel');
+    await c.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await c.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await until(`document.querySelector('[data-m=health-panel]').hidden`,'health panel closes on Escape');
+    await c.eval(`Object.assign(m3Fixture.meetingHealth,{level:'warn',reason:'内存紧：剩余 2.1 GB，会议伴侣占 1.4 GB',system:{memTotalGb:16,memUsedPct:87,memFreeGb:2.1,cpuPct:64},parts:m3Fixture.meetingHealth.parts.map(p=>p.key==='companion'?{...p,memMb:1400}:p)})`);
+    await until(`document.querySelector('[data-m=health-dot]').dataset.level==='warn'`,'health dot warn');await shot('m4-02-live-health-yellow');
+    await click('[data-act-local=health]');await until(`document.querySelector('[data-m=health-panel]').innerText.includes('设置 › 模型与账号 › 会议功能')`,'warn next step');await shot('m4-03b-health-panel-warn');
+    await click('[data-act-local=health]');await until(`document.querySelector('[data-m=health-panel]').hidden`,'health panel toggles closed');
+    result.checks.push('two-column live layout with topic chips above the minutes; static preview by default with 看实时 toggle; health dot (hidden without data, ok/warn colours, reason tooltip, panel with companion state, parts, peak, next step)');
     await until('!!document.querySelector(".company-meeting .ca-link[data-event]")','summary citations');
     const cite=await c.eval(`(()=>{const root=document.querySelector('.company-meeting'),b=root.querySelector('.ca-link[data-event="2"]');const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);const raw=[];for(let n;(n=w.nextNode());)if(/\\[事件\\s*\\d+\\]/.test(n.textContent))raw.push((n.parentElement.className||n.parentElement.tagName)+'|'+(n.parentElement.closest('[data-m]')?.dataset.m||'')+'|'+n.textContent.slice(0,60));return {text:b?.textContent,tip:b?.title||b?.dataset.hubTip,raw:raw.length,where:raw}})()`);
     assert.equal(cite.text,'事件 2','citation reads as a capsule without brackets');assert.match(cite.tip,/^跳到 \d{2}:\d{2}$/,'hover shows the time point');assert.equal(cite.raw,0,'no raw [事件 N] text left in the meeting page: '+JSON.stringify(cite.where));
@@ -278,17 +304,49 @@ function installFixture() {
     await click('[data-act=export]');await until('m3Fixture.calls.filter(x=>x.channel==="company-assistant:meeting-export").length===1','live export');
     result.checks.push('prewarm stays static; only real minutes work animates the minutes lane; separate questions do not animate minutes; errors stop animation; live export retained');
     await click('[data-m=more] > summary');await shot('03-more');
+    // 「…」只留历史会议、打开材料文件夹、刷新共享窗口列表、隐藏原话，一屏放下不滚动。
+    const more=await c.eval(`(()=>{const p=document.querySelector('.meeting-more-panel');return {fits:p.scrollHeight<=p.clientHeight+1&&p.getBoundingClientRect().bottom<=innerHeight,items:[...p.querySelectorAll('select,button')].filter(e=>e.getBoundingClientRect().width>0).map(e=>e.dataset.m||e.dataset.act||e.dataset.actLocal)};})()`);
+    assert.ok(more.fits,'more panel fits without scrolling');assert.deepEqual(more.items,['history','open-folder','sources','toggle-transcript'],'more panel keeps four items');
+    await click('[data-m=more] > summary');
+    await click('[data-aside-tab=room]');await until(`!document.querySelector('[data-aside-panel=room]').hidden`,'本场 tab');await noOverflow();await shot('m4-04-room-tab');
     // 男女标注：未改名的按声音推测为「发言人男1」并带悬停说明；用户改过名的（王工）用用户名、不带说明。
     assert.ok(await c.eval(`(()=>{const b=[...document.querySelectorAll('.meeting-event b')].find(x=>x.textContent==='发言人男1');return !!b&&/按声音高低推测/.test(b.title)&&![...document.querySelectorAll('.meeting-event b')].some(x=>x.textContent==='王工'&&x.title);})()`),'gender label and hint in timeline');
     assert.ok(await c.eval(`(()=>{const box=document.querySelector('[data-m=speakers]'),hints=box.querySelectorAll('.meeting-speaker-hint');return !box.hidden&&hints.length===1&&box.querySelector('input[data-speaker="1"]').placeholder==='发言人男1'&&/可点名字改/.test(hints[0].title);})()`),'gender hint in speaker panel');
-    for(const [name,value] of [['interval','5'],['fast-model','fixture-fast']])await c.eval(`(()=>{const e=document.querySelector('[data-m=${name}]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    assert.ok(await c.eval('m3Fixture.current.autoIntervalMin===5 && m3Fixture.current.fastModel==="fixture-fast"'));
+    assert.ok(await c.eval(`(()=>{const h=document.querySelector('[data-m=glossary-hints]');return !h.hidden&&h.textContent.includes('欧拉=OLLA')&&!!document.querySelector('[data-aside-panel=room] [data-act-local=open-agent]');})()`),'glossary hints and session entries live in 本场');
+    await click('[data-aside-tab=minutes]');
+    // 设置页「会议」分组：理解间隔、快速档模型、截图区域、本地转写，作用于当前会议；一屏不滚动。
+    await c.eval('void window.__hubOpenConfigModal()');await until(`!document.getElementById('config-modal').classList.contains('hidden')&&!!document.querySelector('#cfg-meeting-section [data-m=interval]')`,'settings meeting group mounted');
+    await c.eval(`window.__hubSettingsTabs.activate('meeting')`);await until(`document.querySelector('[data-cfg-tab-btn=meeting]').getAttribute('aria-selected')==='true'`,'meeting settings tab');
+    const settings=await c.eval(`(()=>{const b=document.querySelector('#config-modal .config-modal-body');const sec=document.getElementById('cfg-meeting-section').getBoundingClientRect(),box=b.getBoundingClientRect();return {fits:b.scrollHeight<=b.clientHeight+1&&sec.bottom<=box.bottom+1&&[...document.querySelectorAll('#cfg-meeting-section .meeting-settings-col')].every(c=>c.scrollHeight<=c.clientHeight+1&&c.getBoundingClientRect().bottom<=box.bottom+1),current:document.querySelector('#cfg-meeting-section [data-m=settings-meeting]').textContent,crop:document.querySelectorAll('#cfg-meeting-section [data-crop]').length,install:!!document.querySelector('#cfg-meeting-section [data-act=install]')};})()`);
+    assert.deepEqual(settings,{fits:true,current:'当前会议：界面验收夹具 · 算法评审',crop:4,install:true},'meeting settings group: '+JSON.stringify(settings));
+    const tabsRow=await c.eval(`(()=>{const tops=[...document.querySelectorAll('#cfg-tabs [data-cfg-tab-btn]')].filter(b=>!b.hidden).map(b=>Math.round(b.getBoundingClientRect().top));const v=document.getElementById('config-main-view');const m=document.querySelector('[data-cfg-tab-btn=meeting]');return {tabs:tops.length,meeting:!!m&&!m.hidden,rows:new Set(tops).size,mainScroll:v.scrollHeight-v.clientHeight};})()`);
+    // 328 起设置按组分页：只渲染当前组「模型与账号」的子页（接入与默认模型、日常功能、PPT 功能、会议功能）
+    assert.ok(tabsRow.tabs>=4&&tabsRow.meeting&&tabsRow.rows===1&&tabsRow.mainScroll<=1,'settings tabs on one row and #config-main-view does not scroll: '+JSON.stringify(tabsRow));
+    assert.match(await c.eval(`document.querySelector('#cfg-meeting-section .config-section-label').textContent`),/不需要点保存/,'meeting group says changes apply without Save');
+    await shot('m4-05-settings-meeting');
+    const setSelect=(name,value)=>c.eval(`(()=>{const e=document.querySelector('#cfg-meeting-section [data-m=${name}]');e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    for(const [name,value] of [['interval','5'],['fast-model','fixture-fast']])await setSelect(name,value);
+    await until('m3Fixture.current.autoIntervalMin===5 && m3Fixture.current.fastModel==="fixture-fast"','settings controls act on the current meeting');
+    await until(`(()=>{const b=document.querySelector('#cfg-meeting-section [data-m=settings-status]');return !b.hidden&&b.textContent.includes('已生效')&&!b.dataset.tone;})()`,'settings status says applied');
+    await c.eval(`m3Fixture.failControl='interval'`);await setSelect('interval','10');
+    await until(`(()=>{const b=document.querySelector('#cfg-meeting-section [data-m=settings-status]');return b.dataset.tone==='error'&&b.textContent.includes('改不了')&&document.querySelector('#cfg-meeting-section [data-m=interval]').value==='5';})()`,'failed change is reported in place and rolled back');
+    assert.equal(await c.eval('m3Fixture.current.autoIntervalMin'),5,'failed change leaves the meeting unchanged');
+    await c.eval(`delete m3Fixture.failControl`);await shot('m4-05b-settings-meeting-error');
+    await c.eval(`window.m3PrevTheme=document.documentElement.dataset.theme||'';document.documentElement.dataset.theme='dark'`);await _waitMs(300);
+    assert.ok(await c.eval(`(()=>{const e=document.querySelector('#cfg-meeting-section [data-m=interval]'),bg=getComputedStyle(e).backgroundColor.match(/[0-9]+/g).map(Number);return bg[0]+bg[1]+bg[2]<3*128;})()`),'dark theme: meeting settings select uses a dark background');
+    await shot('m4-05c-settings-meeting-dark');
+    await c.eval(`if(window.m3PrevTheme)document.documentElement.dataset.theme=window.m3PrevTheme;else delete document.documentElement.dataset.theme`);
+    await click('#config-close');await until(`document.getElementById('config-modal').classList.contains('hidden')`,'settings closed');
+    await click('[data-m=more] > summary');await until(`document.querySelector('[data-m=more]').open`,'more reopened');
     await click('[data-act-local=toggle-transcript]');assert.ok(await c.eval(`document.querySelector('.company-meeting').dataset.hideTranscripts==='true'`));
     await click('[data-act-local=toggle-transcript]');await c.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await c.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
     assert.ok(await c.eval(`!document.querySelector('[data-m=more]').open`));
     await click('[data-speed=fast]');await until('m3Fixture.current.speed==="fast"','speed');await click('[data-speed=normal]');await click('[data-speed=deep]');
     await click('[data-act=understand]');await until('document.querySelector(".company-meeting").dataset.thinking==="true"','thinking');
-    await click('[data-aside-tab=chat]');await c.eval(`document.querySelector('[data-m=question]').value='下一步谁负责？'`);await click('[data-act=ask]');await until('!!document.querySelector("[data-m=chat-list] [data-answer]")','question in chat tab');await shot('04-thinking');
+    await click('[data-aside-tab=chat]');
+    await click('[data-m=quick-menu] > summary');await until(`document.querySelector('[data-m=quick-menu]').open`,'quick menu open');await click('.meeting-chat-speed > span');await until(`!document.querySelector('[data-m=quick-menu]').open`,'quick menu closes on outside click');
+    await click('[data-m=quick-menu] > summary');await until(`document.querySelector('[data-m=quick-menu]').open`,'quick menu reopen');await c.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await c.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});await until(`!document.querySelector('[data-m=quick-menu]').open`,'quick menu closes on Escape');
+    await c.eval(`document.querySelector('[data-m=question]').value='下一步谁负责？'`);await click('[data-act=ask]');await until('!!document.querySelector("[data-m=chat-list] [data-answer]")','question in chat tab');await shot('04-thinking');
     assert.equal(await c.eval('document.querySelectorAll("[data-m=timeline] [data-answer]").length'),0,'questions stay out of the timeline');
     assert.ok(await c.eval('m3Fixture.current.job.kind==="understand" && m3Fixture.current.questionJob.kind==="question"'));
     await c.eval(`m3Fixture.current.answers[0].state='error';m3Fixture.current.answers[0].error='回答失败夹具';m3Fixture.current.questionJob.state='error';`);
@@ -307,9 +365,16 @@ function installFixture() {
     await click('[data-aside-tab=minutes]');
     await click('[data-act=pause]');await until('document.querySelector(".company-meeting").dataset.recording==="false"','pause animation');await shot('05-paused');
     await click('[data-act=pause]');await until('document.querySelector(".company-meeting").dataset.recording==="true"','resume animation');
+    await c.eval(`Object.assign(m3Fixture.meetingHealth,{level:'warn',system:{memTotalGb:16,memUsedPct:null,memFreeGb:null,cpuPct:null},meeting:{memMb:null,cpuCores:null},parts:m3Fixture.meetingHealth.parts.map(p=>({...p,memMb:null,cpuCores:null}))})`);
     await click('[data-act=stop]');await until('document.querySelector(".company-meeting").dataset.phase==="review"','review');await click('[data-act-local=dismiss]');
     if(await c.eval(`document.querySelector('.meeting-viewer').classList.contains('is-expanded')`))await click('[data-act-local=expand-viewer]');
     await shot('06-review');await noOverflow();
+    assert.ok(await c.eval(`(()=>{const v=document.querySelector('.meeting-footer [data-act=delete-video]'),m=document.querySelector('.meeting-footer [data-act=delete-meeting]');return v.getBoundingClientRect().width>0&&m.getBoundingClientRect().width>0&&!m.disabled&&m.getBoundingClientRect().bottom<=innerHeight;})()`),'delete actions sit at the bottom of the review page');
+    await shot('m4-06-review-footer');
+    await until(`!document.querySelector('[data-m=health-dot]').hidden`,'review health dot');await click('[data-act-local=health]');await until(`!document.querySelector('[data-m=health-panel]').hidden`,'review health panel');
+    const ended=await c.eval(`document.querySelector('[data-m=health-panel]').innerText`);
+    assert.ok(ended.includes('本场峰值小结')&&ended.includes('多占 920 MB')&&ended.includes('会议已结束')&&!ended.includes('—')&&!ended.includes('每 10 秒'),'review health panel shows the peak summary only: '+ended);
+    await shot('m4-07-review-health-panel');await click('[data-act-local=health]');await until(`document.querySelector('[data-m=health-panel]').hidden`,'review health panel closed');
     await c.eval(`m3Fixture.current.events.push({seq:901,kind:'audio',asr:'pending'},{seq:902,kind:'audio',asr:'error'});m3Fixture.current.finalRequested=true;`);
     await until(`document.querySelector('[data-m=review-hero]').textContent.includes('还有 2 段语音')`,'pending speech');
     assert.ok(!await c.eval(`document.querySelector('[data-m=review-hero]').textContent.includes('纪要已生成')`),'draft cannot mask pending transcription');

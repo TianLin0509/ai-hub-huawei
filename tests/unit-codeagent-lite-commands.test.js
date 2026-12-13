@@ -68,6 +68,7 @@ class FakeServe extends EventEmitter {
       if (p.endsWith('/prompt_async')) {
         if (this.rejectAll) return json(400, { error: { code: 'invalid_request', message: 'bad request' } });
         if (this.rejectThinking && body.thinking_config) return json(400, { error: { code: 'invalid_request', message: 'thinking not supported' } });
+        if (this.rejectImages && (body.parts || []).some(x => x.type === 'file')) return json(this.rejectImages, { error: { code: 'invalid_request', message: 'image input not supported' } });
         json(202, { status: 'accepted' }); setImmediate(() => this.onPrompt(body)); return;
       }
       if (p.endsWith('/revert')) { this.revertedId = body.messageID; return json(200, { id: SID, revert: { messageID: body.messageID } }); }
@@ -491,4 +492,26 @@ test('用户本来就开着后台终端：代输入后不把它设成到点收�
   assert.equal(session.terminalTimer, null, '没设收起计时');
   assert.equal(terminals[0].killed, undefined);
   assert.deepEqual(terminals[0].written, ['\x15', '/init', '\r']);
+});
+
+// ---- 会议伴侣附图（2026-12-12 M1 返工 r1）----
+test('会议会话附图被 serve 拒收（415）：本轮去掉图片补一句说明重发一次，卡片提示「这一轮截图没能附上」；非会议会话不放开主模型拦图', async t => {
+  const img = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lite-img-')), 'page-1.jpg');
+  fs.writeFileSync(img, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  const { serve, session } = await setup(t, { meetingLane: 'job' });
+  assert.equal(session.imageModel, '', '会议会话不按主模型名单拦图');
+  const notices = []; session.on('action-error', m => notices.push(m));
+  serve.rejectImages = 415;
+  serve.onPrompt = () => { serve.busy(); serve.reply('收到'); serve.idle(); };
+  await session.send('看图', { attachments: [{ type: 'localImage', path: img }] });
+  await until(() => prompts(serve).length === 2, '去图重发');
+  const [first, second] = prompts(serve);
+  assert.ok(first.body.parts.some(x => x.type === 'file'));
+  assert.equal(second.body.parts.some(x => x.type === 'file'), false);
+  assert.match(second.body.parts.map(x => x.text || '').join(' '), /截图没能附上[\s\S]*415/);
+  await until(() => session.imagesDroppedAt > 0, '记下去图时刻');
+  assert.ok(notices.includes('这一轮截图没能附上，已按文字发送'));
+  const plain = await setup(t);
+  assert.equal(plain.session.imageModel, plain.session.currentModel, '普通卡片会话照旧按主模型判断');
+  assert.equal(plain.session.client.dropImagesOnReject, false);
 });

@@ -19,6 +19,18 @@ function createMeetingLayout({ document, window, ipcRenderer, closeOtherPanels, 
     return r;
   };
   const meeting = require('./company-meeting-page').createCompanyMeetingPage({ document, window, call, markdown, openSession: openAgent, openBackstage });
+  // 设置页「会议」分组：理解间隔、模型、截图区域、本地转写（2026-12-12 从「…」面板挪出）。
+  try { require('./company-meeting-settings').mountMeetingSettings({ document, window, ensure: target => meeting.ensureSettings(target) }); }
+  catch (error) { console.warn('[meeting-settings] 设置页会议分组未挂上：', error.message); }
+  // 「会议 | 统计」页签（Issue #2223）：统计在自己的页签里，一屏看完；切走时会议页照常在后台录。
+  const stats = require('./company-meeting-stats').createMeetingStats({ document, call, onGoMeeting: () => { void showTab('meeting').catch(e => showMessage(e.message)); } });
+  let pageTab = 'meeting';
+  async function showTab(next) {
+    pageTab = next === 'stats' ? 'stats' : 'meeting';
+    host?.querySelectorAll('[data-page-tab]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pageTab === pageTab)));
+    if (pageTab === 'stats') { meeting.close(); stats.open(host); }
+    else { stats.close(); await meeting.open(host); }
+  }
   const nav = document.createElement('button');
   nav.type = 'button'; nav.id = 'btn-company-meeting'; nav.className = 'btn-shell-nav';
   nav.title = '会议 · 采集、回放与会议理解'; nav.setAttribute('aria-label', '会议');
@@ -35,19 +47,24 @@ function createMeetingLayout({ document, window, ipcRenderer, closeOtherPanels, 
     host.style.bottom = `${footer?.height || 0}px`;
   }
   async function open() {
-    if (!host) { host = document.createElement('section'); host.id = 'company-meeting-page'; host.className = 'company-meeting-page'; host.hidden = true; document.body.append(host); }
+    if (!host) {
+      host = document.createElement('section'); host.id = 'company-meeting-page'; host.className = 'company-meeting-page has-page-tabs'; host.hidden = true;
+      host.innerHTML = require('./company-meeting-stats').tabsHtml(pageTab);
+      host.addEventListener('click', e => { const tab = e.target.closest('[data-page-tab]'); if (tab && tab.dataset.pageTab !== pageTab) void showTab(tab.dataset.pageTab).catch(err => showMessage(err.message)); });
+      document.body.append(host);
+    }
     closeOtherPanels();
     for (const key of [
     '__companyRoomsHide',
     '__companyAssistantHide','__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__profileHide','__assistantHide','__teamHide','__avatarHide', '__teammatesHide','__cloudHide','__wirelessHide','__rulesHide','__writingHide','__xresearchHide','__studyHide','__ranHide']) window[key]?.();
     host.hidden = false; document.body.classList.add('company-meeting-page-open'); nav.classList.add('active');
     place(); window.addEventListener('resize', place);
-    await meeting.open(host);
+    await showTab('meeting'); // 从别处进会议页一律先到「会议」页签（录制、回放的入口不变）
   }
   function close() {
     if (!host) return;
     // 先让会议页记下各列表的滚动位置，再隐藏外壳（隐藏后读到的 scrollTop 都是 0）。
-    meeting.close(); host.hidden = true;
+    meeting.close(); stats.close(); host.hidden = true;
     document.body.classList.remove('company-meeting-page-open'); nav.classList.remove('active');
     window.removeEventListener('resize', place);
   }
@@ -64,10 +81,10 @@ function createMeetingLayout({ document, window, ipcRenderer, closeOtherPanels, 
       const noEngine = Array.isArray(st?.engines) && st.engines.length === 0;
       return { error: alert?.text || '', area: 'codeagent', capability: noEngine ? { codeagent: false, api: false } : {},
         codeagentOnly: true, noSessionRestart: true, recording: ['recording', 'paused'].includes(m?.state),
-        hint: '会议自己的修复在会议页：「更多」里换引擎，或「会议理解」页签点「更新」重新理解；单题点题目卡上的「重试」或「用 X 重答」。' };
+        hint: '会议自己的修复在会议页：「设置 › 模型与账号 › 会议功能」里换引擎，或「会议理解」页签点「更新」重新理解；单题点题目卡上的「重试」或「用 X 重答」。' };
     },
     emptyText: '这场会议还没有理解会话：会议 AI 起来后才有后台可看。',
-    closedText: '理解会话已休眠或已关闭，后台打不开。点「会议理解」页签的「更新」或等下一轮自动理解，会重新建会话；也可在「更多 › 打开理解会话」重开。',
+    closedText: '理解会话已休眠或已关闭，后台打不开。点「会议理解」页签的「更新」或等下一轮自动理解，会重新建会话；也可在会议页右栏「本场」点「打开理解会话」重开。',
     reopen: () => open(),
   });
   document.addEventListener('click', e => {

@@ -87,6 +87,9 @@ function parseLine(raw) {
         // 升级后 3 天内的旧行仍会被当报错、一攒几百条占满 Issue 的近期报错（RSI #149：×273）。这类旧行不算报错。
         if (obj.event === 'input-read-failed' && obj.reason === 'frame-unrecognized' && obj.sendBlocked === false) ignore = true;
         const prefix = s.slice(0, brace).trim();
+        // 休眠留痕（logs/session-suspend.log，行首是事件名）：「suspended」是正常休眠，理由 idle-timeout 等含 timeout 字样，
+        // 不算报错（#2224）；suspend-failed / suspend-refused 和带 error 的照收。
+        if ((prefix === 'suspended' || obj.event === 'suspended') && !failed && !errorText(obj.error) && !errorText(obj.err)) ignore = true;
         s = [prefix, ...bits].filter(Boolean).join(' · ') || s;
       }
     } catch { /* 不是整行 JSON，按原文 */ }

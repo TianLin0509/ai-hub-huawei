@@ -187,7 +187,9 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     codeagentConfigDir: typeof data.codeagentConfigDir === 'string' ? data.codeagentConfigDir : null,
     // memberReadOnly（旧讨论群只读标记）E7 起不再读回（群聊成员一律可写，复审 P1-2）。
     ...(data.memberMcpScope === 'full' ? { memberMcpScope: 'full' } : {}), ...(Array.isArray(data.memberMcpRoots) && data.memberMcpRoots.length ? { memberMcpRoots: data.memberMcpRoots.slice(0, 8).map(String) } : {}),
-    ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(data.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}) } : {}),
+    ...(data.codeagentRunMode === 'serve' && data.channelPrimary !== 'structured' ? { codeagentRunMode: 'serve', ...(data.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}), ...(data.codeagentMemberCard === true ? { codeagentMemberCard: true } : {}),
+      // 会议伴侣卡片会话（理解 job / 问答 questionJob）：附图层据此放开主模型名单、拒收去图重发；只随卡片方式落盘，改回终端即不再带。
+      ...(typeof data.meetingLane === 'string' && /^[A-Za-z]{1,16}$/.test(data.meetingLane) ? { meetingLane: data.meetingLane } : {}) } : {}),
     // 远程 CodeAgent（SSH 试点）：服务器地址与远端目录（不含密码），恢复时重新拨 ssh 接回原对话。
     ...(data.codeagentRunMode === 'serve' && data.codeagentRemote && require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).ok
       ? { codeagentRemote: require('./codeagent-remote-host').normalizeRemote(data.codeagentRemote).remote } : {}),

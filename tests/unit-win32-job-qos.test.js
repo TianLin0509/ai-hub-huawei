@@ -875,3 +875,39 @@ test('Office 例外 r3：Hub 退出前 spareOfficeBeforeExit 限时查一次，�
   await sleep(800);
   assert.ok(alive(r.pids.ping), '持有者（代替 Hub）退出后 PING 仍在');
 });
+
+test('Describe 只读扩展：describe 与 inspect 附带 workingSet、privateBytes、cpuMs，且不改变原有字段与已退出回包', { skip: !WIN }, async t => {
+  const holder = spawnHolder(t);
+  const qos = makeQos(t, holder);
+  const r = spawnRoot(t);
+  await until(() => r.kids.length >= 1);
+  const key = qos.assign('pty:mem-describe', r.pid, { expectedStartMs: r.startedAt });
+  assert.equal((await settle(qos, key)).state, 'active');
+
+  const descRes = await qos.request('describe', { pid: r.pid });
+  assert.equal(descRes.ok, true);
+  const p = descRes.process;
+  assert.equal(p.pid, r.pid);
+  assert.equal(p.open, true);
+  assert.ok(p.startMs > 0);
+  assert.ok(p.priorityClass > 0);
+  assert.equal(typeof p.throttleRead, 'boolean');
+  assert.ok(Number.isFinite(p.workingSet) && p.workingSet > 0, `workingSet 应为正字节数（${p.workingSet}）`);
+  assert.ok(Number.isFinite(p.privateBytes) && p.privateBytes > 0, `privateBytes 应为正字节数（${p.privateBytes}）`);
+  assert.ok(Number.isFinite(p.cpuMs) && p.cpuMs >= 0, `cpuMs 应为非负毫秒（${p.cpuMs}）`);
+
+  const rows = await rowsOf(qos, key);
+  assert.ok(rows.length >= 2, '盒内根与孙进程都被 inspect 列出');
+  for (const row of rows) {
+    assert.ok(Number.isFinite(row.workingSet) && row.workingSet > 0, `inspect 进程 ${row.pid} 带 workingSet`);
+    assert.ok(Number.isFinite(row.privateBytes) && row.privateBytes > 0, `inspect 进程 ${row.pid} 带 privateBytes`);
+    assert.ok(Number.isFinite(row.cpuMs) && row.cpuMs >= 0, `inspect 进程 ${row.pid} 带 cpuMs`);
+  }
+
+  const closedProc = new Promise(resolve => r.proc.once('close', resolve));
+  await qos.terminate(key);
+  await closedProc;
+  assert.ok(await until(() => !alive(r.pid), 8000));
+  const nonexistent = (await qos.request('describe', { pid: 0x7ffffffc })).process;
+  assert.deepEqual(nonexistent, { pid: 0x7ffffffc, open: false }, '不存在进程回包保持不变');
+});

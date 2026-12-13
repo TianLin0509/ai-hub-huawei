@@ -37,7 +37,6 @@ const installFake = repoDir => `(() => {
 const wireFake = `(() => {
   const inst = globalThis.__m5; if (!inst) throw new Error('会议伴侣实例还没建');
   const sessions = new Map(), finals = new Map(), log = globalThis.__m5log = { closes: [], creates: [], prompts: 0 };
-  inst.tools = { start: async () => {}, bind() {}, close() {}, entry() { return null; } };
   Object.assign(inst.deps, {
     getSession: id => sessions.get(id), getSessionMetadata: () => null, resumeSession: async () => {},
     createSession: async (_k, opts) => { log.creates.push({ id: opts.id, at: Date.now() }); await new Promise(r => setTimeout(r, 300)); sessions.set(opts.id, { id: opts.id }); return { ok: true }; },

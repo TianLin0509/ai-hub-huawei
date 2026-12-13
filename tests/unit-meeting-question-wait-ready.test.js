@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { MeetingCompanion } = require('../core/company-assistant/meeting');
+// 这些用例测独立问答（会议会话按终端建时的问答线）；2026-12-12 起会议默认卡片，这里把运行方式固定成终端。
+{ const hubConfig = require('../core/hub-config'), realConfig = hubConfig.getConfig; hubConfig.getConfig = () => ({ ...realConfig(), codeagentRunMode: 'pty' }); }
 const { createAskAsideService } = require('../main/ask-aside/service.js');
 
 function make({ aside, clock }) {
@@ -13,7 +15,6 @@ function make({ aside, clock }) {
   const shell = { dir, workspace: path.join(dir, 'workspace'), changed() {}, sessionBusy: () => false, lastFinal: () => null };
   const m = new MeetingCompanion(shell, { now: () => clock.t, meetingModels: () => [], meetingAsr: { status: () => ({ ready: true }), close() {} }, getMeetingAskAside: () => aside,
     createSession: async () => ({}), getSession: () => null, getSessionMetadata: () => null, sendPrompt: async () => ({ ok: true }) });
-  m.tools.start = async () => {}; m.tools.bind = () => {}; m.tools.close = () => {};
   const meeting = m.create({ title: 'Q', audio: [] }); clearInterval(m.timer);
   return { m, id: meeting.id };
 }

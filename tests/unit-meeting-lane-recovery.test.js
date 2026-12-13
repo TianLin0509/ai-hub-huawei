@@ -17,8 +17,7 @@ function fixture(t, { closeFails = () => true, createFails = () => false } = {})
     createSession: async (_kind, opts) => { creates.push(opts.id); if (createFails()) throw new Error('CodeAgent 会话创建失败'); sessions.set(opts.id, opts); },
     closeSession: async id => { closes.push(id); if (closeFails(id)) throw new Error('CodeAgent 任务会话尚未关闭'); sessions.delete(id); },
     sendPrompt: async (sid, prompt) => { prompts.push({ sid, prompt }); return { ok: true }; } };
-  const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: id => finals.get(id) }, deps);
-  m.tools = { start: async () => {}, bind() {}, close() {} }; m.tick = async () => {}; // 由测试逐步驱动 runLane
+  const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: id => finals.get(id) }, deps); m.tick = async () => {}; // 由测试逐步驱动 runLane
   t.after(() => { m.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const meeting = m.create({ title: '理解不死' }); clearInterval(m.timer); m.timer = 1;
   // 已经理解过 3 轮、预热完成的会话：下一轮必然轮换。

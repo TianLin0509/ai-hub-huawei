@@ -659,6 +659,7 @@ function serveFallbackRetryOptions(options = {}, sid = '') {
   const next = { ...options, serveFallbackRetried: true, requireReady: true,
     ...(id ? { clientSubmissionId: `${String(id).slice(0, 140)}-pty` } : {}) };
   delete next.serveFallbackOuterRetry;
+  delete next.serveFallbackNoResend;
   return next;
 }
 
@@ -715,6 +716,8 @@ function sendToPty(sid, prompt, kind, options = {}) {
       (text, opts) => sendToPty(sid, text, kind, { ...opts, [CHANNEL_ROUTED]: true }));
   }
   if (!options.serveFallbackRetried && manager?.serveFallbackPending?.(sid)) {
+    // 调用方自己改发（会议带图的消息，serveFallbackNoResend）：不等改建后用原文发进终端，原样交回 SERVE_FALLBACK_HANDOVER（复核 R1b P1-3）。
+    if (options.serveFallbackNoResend) return Promise.reject(Object.assign(new Error('这个会话正在改回终端方式，消息没有发出'), { code: SERVE_HANDOVER, notSent: true }));
     return submitAfterServeFallback(manager, sid, prompt, kind, options);
   }
   const task = sendToPtyOnce(sid, prompt, kind, options);

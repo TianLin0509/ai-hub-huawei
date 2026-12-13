@@ -1,3 +1,4 @@
+@import url("./teammates-overview.css");
 /* 「团队」页（Beta，团队 tab v2）。布局沿用主页：左队友列表、中分身卡片与会话列表、右队友信息与接待设置。一屏，不出纵向滚动条；配色只用 hw-tokens。 */
 .teammates-page-open #session-sidebar,.teammates-page-open #toolbar-actions,.teammates-page-open #toolbar-crumb,.teammates-page-open #btn-expand-sidebar{visibility:hidden}
 .teammates-page{position:fixed;left:0;right:0;top:44px;bottom:0;z-index:880;background:var(--hw-bg);color:var(--hw-text-1);font:13.5px/1.6 var(--font-ui,"Microsoft YaHei",system-ui,sans-serif)}

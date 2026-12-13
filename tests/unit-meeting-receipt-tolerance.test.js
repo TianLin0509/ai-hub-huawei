@@ -19,7 +19,6 @@ function fixture(t) {
     dataDir: root, getSession: () => ({ id: 'fixture' }), sendPrompt: async (_id, prompt) => { st.prompts.push(prompt); return { ok: true }; },
     meetingAsr: { status: () => ({ ready: true }), close() {}, transcribe: async () => [{ start: 0, end: 2, text: '下周三前完成外场测试报告' }] } });
   c.now = () => st.now;
-  c.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => { c.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const m = c.create({ title: '回执容错', audio: ['system'] });
   clearInterval(c.timer); c.timer = null;

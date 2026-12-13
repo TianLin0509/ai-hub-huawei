@@ -5,7 +5,7 @@ const GROUPS = [
   ['look', '界面与侧栏', { general:'侧栏与主页', appearance:'字体与阅读', theme:'主题与动画' }],
   ['sessions', '会话与文件', { display:'输入与会话', files:'文件位置', advanced:'组队与隐私' }],
   ['alerts', '通知与桌宠', { notify:'消息提醒', pet:'桌宠' }],
-  ['models', '模型与账号', { accounts:'接入与默认模型', agents:'日常功能', ppt:'PPT 功能' }],
+  ['models', '模型与账号', { accounts:'接入与默认模型', agents:'日常功能', ppt:'PPT 功能', meeting:'会议功能' }],
   ['system', '性能与组件', { resources:'运行负载', background:'后台功能', components:'功能与组件', server:'服务器监控' }],
   ['support', '更新与帮助', { updates:'版本更新', help:'反馈与帮助' }],
 ].map(([id, label, pages]) => ({ id, label, pages }));
@@ -63,6 +63,7 @@ const TARGETS = [
   ['accounts','cfg-model-unavailable-policy','会话原模型不可用时',['模型下线','换模型']],
   ['agents','cfg-feature-agents','功能使用的 Agent',['功能模型','助理模型']],
   ['resources','cfg-background-section','低开销模式',['省内存','卡顿','风扇','性能档位']],
+  ['meeting','cfg-meeting-section','会议功能',['会议','会议 AI','本地转写','理解间隔','截图区域']],
 ];
 function settingsIndex(items) {
   const indexed = new Map(TARGETS.map(t => ['#' + t[1], t]));

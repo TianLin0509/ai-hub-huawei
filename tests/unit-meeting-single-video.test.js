@@ -4,7 +4,6 @@ const test = require('node:test');
 const { randomUUID } = require('node:crypto');
 const { MeetingCompanion } = require('../core/company-assistant/meeting');
 const { MeetingRecorder } = require('../renderer/meeting-recorder');
-const { MeetingTools } = require('../core/company-assistant/meeting-tools');
 
 const mp4 = require('./helpers/meeting-media-fixtures').mp4Fixture();
 const webm = Buffer.from('1a45dfa3801853806701ffffffffffffff1549a966872ad7b1830f42401f43b67584a3820102', 'hex');
@@ -127,22 +126,10 @@ test('MP4 录制器创建失败时直接用 WebM', async () => {
   assert.match(h.saved.find(r => r.kind === 'recording-start').mime, /^video\/webm/);
 });
 
-test('伴侣只能读已存截图，读不到录像', async t => {
-  const { m, id } = setup(t);
-  const cur = m.load(id); cur.sessionId = randomUUID(); m.save(cur);
-  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-  m.capture(id, { kind: 'slide', at: 2000, data: jpeg.toString('base64'), forced: true });
-  const slide = m.load(id).events.find(e => e.kind === 'slide');
-  const tools = new MeetingTools(m), call = (name, args) => tools.invoke({ name, arguments: args, callerSessionId: cur.sessionId });
-  const r = await call('meeting_slides', { seqs: [slide.seq] });
-  assert.equal(r.content[1].type, 'image'); assert.equal(r.content[1].data, jpeg.toString('base64'));
-  await assert.rejects(call('meeting_frames', { timesMs: [1000] }), /未知会议工具/);
-  await assert.rejects(call('meeting_slides', { seqs: [1, 2, 3, 4, 5] }), /1至4/);
-  await assert.rejects(call('meeting_slides', { seqs: [99999] }), /不是截图/);
-  const index = JSON.parse((await call('meeting_index', {})).content[0].text);
-  assert.equal(index.recording.segments, undefined);
+test('会议伴侣不挂回查工具（2026-12-12）：技能里不提回查工具，也不提录像', () => {
   const skill = fs.readFileSync(path.join(__dirname, '../core/company-assistant/meeting-companion-skill.md'), 'utf8');
-  assert.ok(!skill.includes('meeting_frames'));
+  for (const name of ['meeting_index', 'meeting_read', 'meeting_slides', 'meeting_frames']) assert.ok(!skill.includes(name), name);
+  assert.ok(!fs.existsSync(path.join(__dirname, '../core/company-assistant/meeting-tools.js')), '回查工具代码已删');
 });
 
 test('删录像只删视频，纪要和截图保留，再删提示没有录像', async t => {

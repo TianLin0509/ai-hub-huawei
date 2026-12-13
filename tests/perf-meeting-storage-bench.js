@@ -41,7 +41,6 @@ const ms = fn => { const t0 = process.hrtime.bigint(); fn(); return Number(proce
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-perf-'));
 const { live, metas, bytes } = seed(root);
 const m = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false, lastFinal: () => null }, { powerSaveBlocker: false, meetingAsr: { status: () => ({ ready: false }), close() {} } });
-m.tools.start = async () => {}; m.tools.bind = () => {}; m.tools.close = () => {};
 const r = { version: require('../package.json').version, liveMeetingBytes: bytes, historyMeetings: metas.length - 1, ownsSessionColdMs: +ms(() => m.ownsSession(randomUUID())).toFixed(3) };
 const wav = (() => { const b = Buffer.alloc(64); b.write('RIFF', 0, 'ascii'); b.write('WAVE', 8, 'ascii'); return b.toString('base64'); })();
 const jpg = i => { const b = Buffer.alloc(2048, i % 251); b[0] = 0xff; b[1] = 0xd8; return b.toString('base64'); };

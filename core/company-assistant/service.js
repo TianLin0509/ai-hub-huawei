@@ -617,6 +617,8 @@ class CompanyAssistant {
     return D.briefWithoutIgnored(brief, s, convs);
   }
   changed() { this.blackboard?.notify(); try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
+  // 会议独立通知：只发给会议订阅方，不触发助理整页重算、黑板或分身登录检查。
+  meetingChanged(detail = {}) { try { this.deps.onMeetingChanged?.(detail); } catch { /* 界面没开 */ } }
   // 用户指定的路径还在就用它；不在了（被卸载 / 移动）或没指定，用自动发现选中的那份（多个版本时默认最新）；再不行走原来的快速查找。
   cli() {
     const s = this.settings(), configured = s.cliPath;
@@ -1057,7 +1059,8 @@ class CompanyAssistant {
   // 不等本机接口开始监听（v3.1.1）：mcp.js 每次调用工具时才读接口文件，挂载时用不到地址。以前要求地址已有，
   // 会话若先于接口建好（启动时恢复、或接口还没开始监听），这一整个会话都不带会话工具，也没有任何提示。
   sessionPlan({ opts = {}, id } = {}) {
-    if (this.meetings.ownsSession(opts.id || id)) return { mcp: this.meetings.tools.entry(opts.id || id) };
+    // 会议会话不挂任何会话工具（2026-12-12 去掉会议回查工具）：空计划同时挡住回落到助理工具。
+    if (this.meetings.ownsSession(opts.id || id)) return {};
     // Team sessions only read their explicitly provided local evidence file.
     if (Object.values(this.state().teamSessionIds || {}).includes(opts.id || id)) return {};
     if (opts.purpose !== PURPOSE || !this.tools) return null;

@@ -77,24 +77,33 @@ function installLifecycleFixture() {
       return originalPause.call(this);
     };
   };
-  f.failLivePlayWithHeldSave = () => {
-    const live = document.querySelector('[data-m="live"]'), originalPlay = live.play;
-    const held = f.startSave = { blocked: 0, released: false, live, originalPlay };
+  f.failPreviewWithHeldSave = () => {
+    // Since meeting UI phase 1 (M4) start no longer awaits <video>.play(): attachPreview -> syncPreview draws the first still
+    // synchronously (drawStill). Fail that first draw of the new capture, so start enters its catch at the same point as the
+    // old rejected play: meeting created, recorder started. A synchronous throw comes before any encoder output, so the
+    // catch's first dispose waits for real encoded bytes and blocks this full recording's finish save before really closing.
+    const { MeetingCapture } = require('../renderer/meeting-capture'), proto = MeetingCapture.prototype, originalDraw = proto.drawStill;
+    const held = f.startSave = { blocked: 0, released: false, restore: () => { proto.drawStill = originalDraw; } };
     held.pending = new Promise(resolve => { held.release = resolve; });
-    live.play = async function () {
-      live.play = originalPlay;
-      // Wait for actual encoder output before rejecting only the page preview's play call.
-      for (const end = performance.now() + 10000; performance.now() < end;) {
-        if (f.current?.recording.full?.bytes > 0) {
-          held.id = f.current.id; held.bytesBeforeFailure = f.current.recording.full.bytes;
-          held.enabled = true; throw Error('预览播放拒绝夹具');
+    proto.drawStill = function (...args) {
+      if (this !== window.lifecycleCapture || !this.running) return originalDraw.apply(this, args);
+      proto.drawStill = originalDraw;
+      const capture = this, dispose = proto.dispose;
+      capture.dispose = async function (...disposeArgs) {
+        delete capture.dispose;
+        for (const end = performance.now() + 10000; performance.now() < end;) {
+          if (f.current?.recording.full?.bytes > 0) {
+            held.id = f.current.id; held.bytesBeforeFailure = f.current.recording.full.bytes;
+            held.enabled = true; return dispose.apply(this, disposeArgs);
+          }
+          await new Promise(resolve => setTimeout(resolve, 30));
         }
-        await new Promise(resolve => setTimeout(resolve, 30));
-      }
-      throw Error('start failure fixture did not receive real encoded bytes');
+        throw Error('start failure fixture did not receive real encoded bytes');
+      };
+      throw Error('预览出图拒绝夹具');
     };
   };
-  f.releaseStartSave = () => { if (f.startSave) { f.startSave.released = true; f.startSave.release(); f.startSave.live.play = f.startSave.originalPlay; } };
+  f.releaseStartSave = () => { if (f.startSave) { f.startSave.released = true; f.startSave.release(); f.startSave.restore(); } };
   f.lifecycleSnapshot = () => {
     const capture = window.lifecycleCapture, recorder = capture?.recorder, m = f.current;
     const part = p => p ? { key: p.key, bytes: p.bytes, status: p.status, full: p.full, mime: p.mime } : null;
@@ -144,12 +153,15 @@ function installLifecycleFixture() {
     if (channel === 'company-assistant:meeting-start') {
       const reply = await original(channel, args), m = reply.meeting;
       delete f.meetings[m.id]; m.id = 'lifecycle-' + ++f.sequence; m.title = '生命周期会议 ' + f.sequence;
+      // A just-created meeting has no glossary suggestions yet (they come from a minutes round); the flow template's hints
+      // would pop a one-time toast on this meeting's first refresh and race the exact lifecycle messages asserted below.
+      m.glossaryHints = [];
       f.meetings[m.id] = m; f.current = m; return reply;
     }
     if (channel === 'company-assistant:meeting-capture') {
       if (args.kind === 'recording-start') f.partOwners.set(args.key, args.id);
       const expected = args.key ? f.partOwners.get(args.key) : args.id;
-      f.saveOwners.push({ id: args.id, expected, key: args.key, kind: args.kind, at: args.at, bytes: args.data ? Buffer.byteLength(args.data, 'base64') : 0 });
+      f.saveOwners.push({ id: args.id, expected, key: args.key, kind: args.kind, at: args.at, bytes: !args.data ? 0 : typeof args.data === 'string' ? Buffer.byteLength(args.data, 'base64') : args.data.byteLength || 0 });
       if (expected !== args.id) throw Error('capture crossed meeting ownership: ' + args.key);
       if (f.startSave?.enabled && !f.startSave.released && args.id === f.startSave.id && args.kind === 'recording-finish') {
         f.startSave.blocked++; await f.startSave.pending;
@@ -231,7 +243,7 @@ function installLifecycleFixture() {
     const liveCopy = async (header, status) => {
       await until(`${q('[data-m="record-label"]')}.textContent===${JSON.stringify(header)}`, 'recording header ' + header);
       const actual = await c.eval(`(()=>{const stage=${q('.meeting-stage')};return {header:${q('[data-m="record-label"]')}.textContent,title:${q('[data-m="viewer-label"]')}.textContent,badge:getComputedStyle(stage,'::after').content,dot:getComputedStyle(stage,'::before').content,view:stage.dataset.view};})()`);
-      assert.deepEqual(actual, { header, title: '共享画面 · ' + status, badge: JSON.stringify(status), dot: status === '实时' ? '""' : 'none', view: 'live' });
+      assert.deepEqual(actual, { header, title: '共享画面 · ' + status, badge: JSON.stringify(status), dot: header === '采集中' ? '""' : 'none', view: 'live' });
       (result.liveStateCopy ||= []).push(actual); record();
     };
     const snap = async (label, widths = [1440, 1280]) => {
@@ -248,7 +260,7 @@ function installLifecycleFixture() {
       await c.eval(`${q('[data-m="system"]')}.checked=false;${q('[data-m="mic"]')}.checked=false;`);
       await click('[data-act="start"]'); await until('window.lifecycleCapture?.running && m3Fixture.current.recording.full?.bytes>0', 'native full recording writes bytes');
       await until(`${q('.company-meeting')}.dataset.phase==='live'`, 'live UI');
-      await liveCopy('采集中', '实时');
+      await liveCopy('采集中', '静态画面 · 每 1 秒刷新'); // M4: preview defaults to a still refreshed every frameEvery s
       if (await c.eval(`${q('[data-act-local="dismiss"]')}.offsetWidth>0`)) await click('[data-act-local="dismiss"]');
       const state = await captureState();
       assert.ok(state.bytes > 0, 'start requires a real saved full recording chunk');
@@ -271,16 +283,16 @@ function installLifecycleFixture() {
     result.waitPreflight = { undefinedRejected: true, comparison: 'strict true' }; record();
 
     // Run this regression first so a targeted start-catch mutation fails at its own invariant.
-    await c.eval(`${q('[data-m="system"]')}.checked=false;${q('[data-m="mic"]')}.checked=false;m3Fixture.failLivePlayWithHeldSave();`);
+    await c.eval(`${q('[data-m="system"]')}.checked=false;${q('[data-m="mic"]')}.checked=false;m3Fixture.failPreviewWithHeldSave();`);
     await click('[data-act="start"]');
-    await until(`m3Fixture.startSave.blocked>0&&lifecycleCapture.released&&lifecycleCapture.testTracks.every(t=>t.readyState==='ended')&&(m3Fixture.calls.some(x=>x.channel==='company-assistant:meeting-control'&&x.args.id===m3Fixture.startSave.id&&x.args.op==='stop')||${q('[data-m="message"]')}.textContent.includes('会议没能开始：预览播放拒绝夹具'))`, 'failed preview settles while its real recording save remains blocked');
+    await until(`m3Fixture.startSave.blocked>0&&lifecycleCapture.released&&lifecycleCapture.testTracks.every(t=>t.readyState==='ended')&&(m3Fixture.calls.some(x=>x.channel==='company-assistant:meeting-control'&&x.args.id===m3Fixture.startSave.id&&x.args.op==='stop')||${q('[data-m="message"]')}.textContent.includes('会议没能开始：预览出图拒绝夹具'))`, 'failed preview settles while its real recording save remains blocked');
     await diagnostic('start-catch-save-blocked');
     const startFailed = await captureState();
     const prematureStops = await c.eval(`m3Fixture.calls.filter(x=>x.channel==='company-assistant:meeting-control'&&x.args.id===m3Fixture.startSave.id&&x.args.op==='stop').length`);
     assert.equal(prematureStops, 0, 'start catch must not stop backend while original recording save is pending');
     assert.equal(startFailed.id, await c.eval('m3Fixture.startSave.id')); assert.equal(startFailed.backendState, 'recording');
     assert.equal(startFailed.running, true); assert.equal(startFailed.paused, true); assert.ok(startFailed.bytes > 0); assert.ok(startFailed.tracks.every(x => x === 'ended'));
-    assert.equal(await message(), '会议没能开始：预览播放拒绝夹具。请先点「重试保存」，再点「结束会议」。');
+    assert.equal(await message(), '会议没能开始：预览出图拒绝夹具。请先点「重试保存」，再点「结束会议」。');
     await settled(); assert.ok(await c.eval(`${q('[data-m="history"]')}.disabled`)); assert.equal(await c.eval(`${q('[data-act="new"]')}.getBoundingClientRect().width`), 0);
     await snap('07-start-failure-save-owned');
     await c.eval(`${q('[data-act="new"]')}.click()`); await until(`${q('[data-m="message"]')}.textContent==='请先点「结束会议」，没存完的内容会留在这一场里。'`, 'start failure cannot move to new meeting'); await settled();
@@ -307,6 +319,9 @@ function installLifecycleFixture() {
     result.normal = { before: normal, resumed, playable: normalFull }; result.checks.push('normal pause/retry/resume/stop retains one full recorder; encoded full opens and decodes'); record();
 
     const failed = await next();
+    // M2 (meeting-recorder canFallback): an encoder error within the first 3 chunks / 10 s, or before any video, swaps codec
+    // and replaces the file by design. Inject the native death only once this full recording is past that window.
+    await until('lifecycleCapture.recorder.full.chunks>3&&lifecycleCapture.recorder.full.hasVideo', 'full recording past the early codec-fallback window');
     await c.eval(`lifecycleCapture.recorder.full.recorder.stop();`); await until('lifecycleCapture.recorder.full.finished', 'native full stop completes');
     await c.eval(`lifecycleCapture.recorder.full.recorder.onerror({error:new Error('原生整场录像错误夹具')});`);
     await until('lifecycleCapture.paused&&!!lifecycleCapture.recorder.error', 'native error pauses capture'); await settled();

@@ -85,28 +85,29 @@ function installAsideFixture() {
     const initialSessions=await c.eval(`ipcRenderer.invoke('get-sessions')`);
     await click('#btn-company-meeting');await until(`${q('[data-m="source"]')}?.options.length===1`,'fixture source');
     const questionEntry='[data-act-local="open-question-agent"]';
+    let idle=true;
     const assertQuestionEntry=async(hidden,label)=>{
       await until(`(()=>{const e=${q(questionEntry)};return e&&e.hidden===${hidden}&&${hidden ? 'e.getBoundingClientRect().width===0' : '!e.disabled&&e.getBoundingClientRect().width>0'};})()`,label);
-      const entry=await c.eval(`(()=>{const e=${q(questionEntry)},r=e.getBoundingClientRect();return {hidden:e.hidden,disabled:e.disabled,width:r.width,height:r.height,menuOpen:${q('[data-m="more"]')}.open};})()`);
-      assert.equal(entry.menuOpen,true,'inspect question-session entry in the open More menu');
+      const entry=await c.eval(`(()=>{const e=${q(questionEntry)},r=e.getBoundingClientRect();return {hidden:e.hidden,disabled:e.disabled,width:r.width,height:r.height,roomOpen:!${q('[data-aside-panel="room"]')}.hidden};})()`);
+      if(!idle)assert.equal(entry.roomOpen,true,'inspect question-session entry in the open 本场 tab');
       assert.equal(entry.hidden,hidden);assert.equal(entry.disabled,hidden);
       if(hidden)assert.equal(entry.width,0,'hidden question-session entry takes no layout width');
       else assert.ok(entry.width>0,'legacy question-session entry is actually visible');
       (result.questionSessionEntry ||= []).push({label,...entry});
     };
-    await click('[data-m="more"] > summary');await assertQuestionEntry(true,'idle meeting has no question session entry');
-    await click('[data-m="more"] > summary');
+    await assertQuestionEntry(true,'idle meeting has no question session entry');
     await c.eval(`${q('[data-m="system"]')}.checked=false;${q('[data-m="mic"]')}.checked=false;`);
     await click('[data-act="start"]');await until(`${q('.company-meeting')}?.dataset.phase==='live'`,'recording');
     if(await c.eval(`${q('[data-act-local="dismiss"]')}?.offsetWidth>0`))await click('[data-act-local="dismiss"]');
     const legacyQuestionSessionId=await c.eval('m3Fixture.current.questionSessionId');
     assert.ok(legacyQuestionSessionId,'legacy fixture provides a question session id');
-    await click('[data-m="more"] > summary');await assertQuestionEntry(false,'legacy question session visible and enabled');
+    idle=false;await click('[data-aside-tab="room"]');await assertQuestionEntry(false,'legacy question session visible and enabled');
     await c.eval('m3Fixture.current.questionSessionId=null');await assertQuestionEntry(true,'new meeting without question session hides entry');
     for(const width of [1440,1280]){await resize(width);await assertQuestionEntry(true,'new meeting menu at '+width);await shot('00-new-meeting-menu-'+width);}
     await resize(1440);
     await c.eval(`m3Fixture.current.questionSessionId=${JSON.stringify(legacyQuestionSessionId)}`);await assertQuestionEntry(false,'restoring legacy question session restores entry');
-    await click('[data-m="more"] > summary');
+    await click('[data-aside-tab="minutes"]');
+    assert.ok(await c.eval(`${q('[data-m="health-dot"]')}.hidden`),'backend without meeting-health: no health dot, no placeholder');
     result.checks.push('question-session entry is hidden with zero layout width for idle/new meetings; legacy session id restores a visible enabled entry; no session-opening click issued');
     assert.equal(await c.eval(`${q('[data-m="question"]')}.placeholder`),'问一下这场会议，不打断纪要');
     await click('[data-act="understand"]');

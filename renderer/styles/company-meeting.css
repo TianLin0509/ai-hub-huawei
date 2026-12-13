@@ -107,13 +107,9 @@
 .meeting-menu-field select{width:100%}
 .meeting-speakers{display:grid;gap:6px;margin-bottom:10px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
 .meeting-speakers p{margin:0}
-.meeting-menu-field textarea{width:100%;min-height:72px;resize:vertical;font:inherit;font-size:var(--hw-fs-12)}
 .meeting-speakers label{display:grid;grid-template-columns:120px 1fr;align-items:center;gap:8px}
 .meeting-speakers input{height:26px;min-width:0}
 .meeting-speaker-hint{font-style:normal;color:var(--hw-text-3,var(--hw-text-2));cursor:help}
-.meeting-video-usage{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;margin-bottom:10px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
-.meeting-video-usage>span{flex:1 1 auto;min-width:0}
-.meeting-video-usage .meeting-delete-btn:not(:disabled){color:var(--hw-red)}
 .meeting-storage{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
 .meeting-storage>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
 .meeting-storage>.ca-btn{flex:none}
@@ -122,13 +118,6 @@
 .meeting-menu-actions{display:flex;flex-direction:column;gap:2px;border-top:1px solid var(--hw-line);padding-top:10px;margin-top:12px}
 .meeting-menu-actions>.ca-btn{justify-content:flex-start;background:transparent;border-radius:var(--hw-r-sm);font-weight:400}
 .meeting-menu-actions>.ca-btn:hover:not(:disabled){background:var(--hw-surface-2)}
-.meeting-advanced{margin-top:12px;font-size:var(--hw-fs-12);color:var(--hw-text-2)}
-.meeting-advanced>summary{cursor:pointer;padding:4px 0}
-.meeting-advanced>summary:hover{color:var(--hw-brand)}
-.meeting-region-row{display:flex;flex-direction:column;gap:8px;padding-top:8px}
-.meeting-region-row img{width:100%;max-height:140px;object-fit:contain;border-radius:var(--hw-r-sm);background:var(--hw-surface-2)}
-.meeting-region-row img:not([src]),.meeting-region-row img[src=""]{display:none}
-.meeting-crop{display:grid;grid-template-columns:1fr 1fr;gap:8px}.meeting-crop label{display:flex;align-items:center;gap:6px}.company-meeting .meeting-crop input{width:64px;height:28px}
 .meeting-asr{padding:8px 0;line-height:1.7}
 .meeting-quick{display:flex;flex-direction:column;gap:6px;padding-top:6px}
 .meeting-quick button{padding:6px 12px;border:0;border-radius:var(--hw-r-sm);background:var(--hw-surface-2);color:var(--hw-text-2);font-size:var(--hw-fs-12);text-align:left}
@@ -174,6 +163,8 @@
 .meeting-field>span:first-child{font-size:var(--hw-fs-13);color:var(--hw-text-2)}
 .company-meeting .meeting-field input:not([type=checkbox]){height:40px;font-size:var(--hw-fs-14);max-width:520px}
 .meeting-inline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.meeting-low-overhead-reason{font-size:var(--hw-fs-12);color:var(--hw-text-2);line-height:1.4}
+.meeting-low-overhead-reason[hidden]{display:none}
 .meeting-chip{display:inline-flex;align-items:center;gap:6px;height:36px;padding:0 16px;border-radius:var(--hw-r-pill);font-size:var(--hw-fs-13);color:var(--hw-text-2);background:var(--hw-surface-3);cursor:pointer;white-space:nowrap;transition:background var(--hw-t-fast),color var(--hw-t-fast)}
 .meeting-chip input{position:absolute;opacity:0;pointer-events:none}
 .meeting-chip:has(input:checked){color:var(--hw-brand);background:var(--hw-brand-soft)}
@@ -561,3 +552,153 @@
 .meeting-caption-reason{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--hw-fs-12);color:var(--hw-red)}
 .meeting-caption-info{font-size:var(--hw-fs-13);color:var(--hw-text-3);cursor:help}
 .company-meeting:not([data-phase=live]) .meeting-caption-toggle{display:none}
+
+/* ---------- 会议第 1 期界面（2026-12-12） ---------- */
+/* 会中两栏：左边画面 + 时间流，右边纪要 / 助手对话 / 本场；议题做成右栏上方一排小标签（与会后页的议题标签行同一套样式） */
+.company-meeting[data-phase=live] .meeting-columns{grid-template-columns:minmax(0,1fr) 400px;grid-template-rows:auto minmax(0,1fr);grid-template-areas:"evid topics" "evid notes"}
+.company-meeting[data-phase=live]:not([data-nav-kind=topics]) .meeting-columns{grid-template-rows:minmax(0,1fr);grid-template-areas:"evid notes"}
+.company-meeting[data-phase=live]:not([data-nav-kind=topics]) .meeting-topic-pane{display:none}
+.company-meeting[data-phase=live] .meeting-topic-pane{display:flex;align-items:center;gap:6px;flex-wrap:wrap;max-height:96px;padding:8px 12px;border-radius:var(--hw-r-md)}
+.company-meeting[data-phase=live] .meeting-topic-pane>h3{padding:0 4px;font-size:var(--hw-fs-13)}
+.company-meeting[data-phase=live] .meeting-topic-hint{display:none}
+.company-meeting[data-phase=live] [data-m=topics]{display:contents}
+.company-meeting[data-phase=live] .meeting-topic{display:inline-flex;align-items:baseline;gap:6px;width:auto;max-width:100%;margin:0;padding:3px 10px;border-radius:var(--hw-r-pill);background:var(--hw-surface-2);font-size:var(--hw-fs-13)}
+.company-meeting[data-phase=live] .meeting-topic small{margin:0}
+.company-meeting[data-phase=live] .meeting-topic.is-active{background:var(--hw-brand-soft)}
+@media(max-width:1360px){.company-meeting[data-phase=live] .meeting-columns{grid-template-columns:minmax(0,1fr) 360px}}
+@media(max-width:1100px){.company-meeting[data-phase=live] .meeting-columns{grid-template-columns:minmax(0,1fr) 300px}}
+
+/* 预览默认静态：「看实时」切换 */
+.meeting-section-heading>.meeting-live-toggle{color:var(--hw-text-2)}
+.meeting-section-heading>.meeting-live-toggle[aria-pressed=true]{color:var(--hw-brand);background:var(--hw-brand-soft)}
+
+/* 右栏「本场」页签：发言人改名、专业词库、本场常听错、会议伴侣会话入口。只有这一块自己滚，外层不滚 */
+.meeting-room-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:12px 18px 14px;scrollbar-width:thin;display:flex;flex-direction:column;gap:16px}
+.meeting-room-block>h4{display:flex;align-items:baseline;gap:8px;margin:0 0 8px;font-size:var(--hw-fs-13);font-weight:600;color:var(--hw-text-1)}
+.meeting-room-block>h4>small{font-weight:400;font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+.meeting-room-block .meeting-speakers{margin:0}
+.meeting-room-block textarea{width:100%;min-height:84px;resize:vertical;font:inherit;font-size:var(--hw-fs-12)}
+.meeting-room-block .meeting-glossary-hints{margin:8px 0 0}
+.meeting-room-empty{font-size:var(--hw-fs-12);color:var(--hw-text-3);line-height:1.6}
+.meeting-room-sessions .ca-btn{height:28px}
+
+/* 助手对话里的「常用问题」（原在「…」面板） */
+.meeting-quick-menu{position:relative;flex:none;margin-left:auto}
+.meeting-quick-menu>summary{list-style:none;cursor:pointer;padding:0 6px;border-radius:var(--hw-r-pill);color:var(--hw-brand);white-space:nowrap}
+.meeting-quick-menu>summary::-webkit-details-marker{display:none}
+.meeting-quick-menu>summary:hover{background:var(--hw-brand-soft)}
+.meeting-quick-menu>.meeting-quick{position:absolute;right:0;bottom:26px;z-index:5;width:300px;padding:8px;border-radius:var(--hw-r-md);background:var(--hw-surface);box-shadow:var(--hw-e3)}
+
+/* 会后页底部：删除这场的录像 / 删除这场会议（原在「…」面板） */
+.meeting-footer-delete{display:inline-flex;align-items:center;gap:6px;flex:none}
+.meeting-footer-delete>.ca-btn{height:24px;padding:0 10px;font-size:var(--hw-fs-12);font-weight:400;background:transparent;color:var(--hw-text-2)}
+.meeting-footer-delete>.ca-btn:hover:not(:disabled){background:var(--hw-surface-3)}
+.meeting-footer-delete>.meeting-delete-btn:not(:disabled){color:var(--hw-red)}
+.meeting-footer-delete>[data-m=video-total]:empty{display:none}
+
+/* 会议体检：状态行的小圆点 + 小面板 */
+.meeting-footer{position:relative}
+.meeting-health-dot{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;margin-left:-10px;padding:0;border:0;border-radius:50%;background:transparent;cursor:pointer}
+.meeting-health-dot:hover,.meeting-health-dot[aria-expanded=true]{background:var(--hw-surface-3)}
+.meeting-health-dot>i{width:9px;height:9px;border-radius:50%;background:var(--hw-line-strong)}
+.meeting-health-dot[data-level=ok]>i{background:var(--hw-green)}
+.meeting-health-dot[data-level=warn]>i{background:var(--hw-amber)}
+.meeting-health-dot[data-level=bad]>i{background:var(--hw-red)}
+.meeting-footer[data-health=on] .meeting-agent-state:not([data-state=error]){display:none}
+.meeting-health-panel{position:absolute;left:16px;bottom:34px;z-index:20;width:480px;max-height:min(560px,calc(100vh - 220px));overflow:auto;padding:14px 16px;border-radius:var(--hw-r-md);background:var(--hw-surface);box-shadow:var(--hw-e3);color:var(--hw-text-1);white-space:normal;font-size:var(--hw-fs-12);line-height:1.6;scrollbar-width:thin}
+.meeting-health-companion{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--hw-line)}
+.meeting-health-companion>b{font-size:var(--hw-fs-13)}
+.meeting-health-companion>small{flex-basis:100%;color:var(--hw-text-2)}
+.meeting-health-level{display:flex;align-items:baseline;gap:8px;font-size:var(--hw-fs-13)}
+.meeting-health-level>i{flex:none;width:9px;height:9px;border-radius:50%;align-self:center;background:var(--hw-green)}
+.meeting-health-level[data-level=warn]>i{background:var(--hw-amber)}
+.meeting-health-level[data-level=bad]>i{background:var(--hw-red)}
+.meeting-health-level>span{color:var(--hw-text-2)}
+.meeting-health-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.meeting-health-facts>div{padding:8px 10px;border-radius:var(--hw-r-item);background:var(--hw-surface-2)}
+.meeting-health-facts dt{color:var(--hw-text-3)}
+.meeting-health-facts dd{margin:2px 0 0;font-size:var(--hw-fs-14);font-weight:600;font-family:var(--hw-font-num);font-variant-numeric:tabular-nums}
+.meeting-health-facts dd>small{display:block;font-size:var(--hw-fs-12);font-weight:400;color:var(--hw-text-2)}
+.meeting-health-parts{width:100%;border-collapse:collapse;margin-bottom:8px}
+.meeting-health-parts th,.meeting-health-parts td{padding:4px 6px;text-align:left;border-bottom:1px solid var(--hw-line);font-weight:400}
+.meeting-health-parts thead th{color:var(--hw-text-3)}
+.meeting-health-parts td:nth-child(2),.meeting-health-parts td:nth-child(3){font-family:var(--hw-font-num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.meeting-health-parts td:last-child{color:var(--hw-text-2)}
+.meeting-health-peak,.meeting-health-summary{margin:6px 0 0;color:var(--hw-text-2)}
+.meeting-health-summary{color:var(--hw-text-1)}
+.meeting-health-next{margin:8px 0 0;padding:8px 10px;border-radius:var(--hw-r-item);background:var(--hw-amber-soft);color:var(--hw-text-1)}
+.meeting-health-at{display:block;margin-top:8px;color:var(--hw-text-3)}
+
+/* 设置页「会议」分组（renderer/company-meeting-settings.js）：两列，一屏放下 */
+#cfg-meeting-section [hidden]{display:none!important}
+#cfg-meeting-section .meeting-settings-note{margin:2px 0 8px;font-size:12px;color:var(--hw-text-2,#6b7080)}
+#cfg-meeting-section .meeting-settings-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+#cfg-meeting-section .meeting-settings-col{padding:10px 14px;border:1px solid var(--hw-line,#e4e6ec);border-radius:10px;min-width:0;font-size:13px}
+#cfg-meeting-section h4{margin:0 0 8px;font-size:13px;font-weight:600}
+#cfg-meeting-section .meeting-settings-col>h4:not(:first-child){margin-top:10px}
+#cfg-meeting-section .meeting-menu-field{display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center;gap:8px;margin-bottom:10px;font-size:12px;color:var(--hw-text-2,#6b7080)}
+#cfg-meeting-section .meeting-menu-field select{width:100%;height:28px}
+#cfg-meeting-section .meeting-settings-sub,#cfg-meeting-section .meeting-route-line,#cfg-meeting-section .meeting-model-catalog{margin:0 0 8px;font-size:12px;color:var(--hw-text-2,#6b7080);line-height:1.6}
+#cfg-meeting-section .meeting-region-row{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--hw-text-2,#6b7080)}
+#cfg-meeting-section .meeting-region-row img{width:100%;max-height:72px;object-fit:contain;border-radius:6px;background:var(--hw-surface-2,#f4f5f7)}
+#cfg-meeting-section .meeting-region-row img:not([src]),#cfg-meeting-section .meeting-region-row img[src=""]{display:none}
+#cfg-meeting-section .meeting-crop{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#cfg-meeting-section .meeting-crop label{display:flex;align-items:center;gap:6px}
+#cfg-meeting-section .meeting-crop input{width:64px;height:26px}
+#cfg-meeting-section .meeting-asr{margin:0 0 6px;font-size:12px;line-height:1.6;color:var(--hw-text-2,#6b7080)}
+#cfg-meeting-section .meeting-tools{display:flex;gap:6px;flex-wrap:wrap}
+#cfg-meeting-section [data-dl-source]:empty{display:none}
+/* 设置页「会议」分组的下拉框和输入框跟设置页其他字段同一套主题色（深色主题不露白框；取色同 .config-field） */
+#cfg-meeting-section select,#cfg-meeting-section input{padding:0 8px;background:var(--surface-card);border:1px solid var(--border-mid);color:var(--fg-strong);border-radius:var(--radius-sm);font:inherit;font-size:13px;box-sizing:border-box;outline:none}
+#cfg-meeting-section select:focus,#cfg-meeting-section input:focus{border-color:var(--link)}
+#cfg-meeting-section select:disabled,#cfg-meeting-section input:disabled{opacity:.56;cursor:not-allowed;background:var(--surface-sunken)}
+/* 分组里的就地状态行：改动成功、失败（已改回原值）、安装进度，都写在这里（设置弹窗盖住了会议页的提示条） */
+#cfg-meeting-section .meeting-settings-status{margin:0 0 8px;padding:6px 10px;border-radius:6px;font-size:12px;line-height:1.6;background:var(--hw-surface-2,var(--surface-sunken));color:var(--fg-strong)}
+#cfg-meeting-section .meeting-settings-status[data-tone=error]{background:var(--hw-red-soft,rgba(220,53,69,.12));color:var(--hw-red,#d23)}
+/* 矮窗（如 1366×768 缩放 125%）会中打开「看后台」抽屉：议题标签行让出高度给右栏，免得抽屉底部「打开理解会话后台」等按钮被裁 */
+@media(max-height:720px){
+  .company-meeting[data-phase=live]:has(.meeting-backstage:not([hidden])) .meeting-columns{grid-template-rows:minmax(0,1fr);grid-template-areas:"evid notes"}
+  .company-meeting[data-phase=live]:has(.meeting-backstage:not([hidden])) .meeting-topic-pane{display:none}
+}
+/* 「会议 | 统计」页签与统计页（Issue #2223）：页签条 34px，下面会议页 / 统计页各占满一屏 */
+.meeting-page-tabs{position:absolute;top:0;left:0;right:0;height:34px;display:flex;align-items:flex-end;gap:2px;padding:0 20px;border-bottom:1px solid var(--hw-line);background:var(--hw-bg);font-family:var(--hw-font);z-index:5}
+.meeting-page-tabs>button{height:30px;padding:0 16px;border:0;border-bottom:2px solid transparent;background:none;color:var(--hw-text-2);font-size:var(--hw-fs-13);cursor:pointer}
+.meeting-page-tabs>button:hover{color:var(--hw-text-1)}
+.meeting-page-tabs>button[aria-selected=true]{color:var(--hw-text-1);font-weight:600;border-bottom-color:var(--hw-brand)}
+.company-meeting-page.has-page-tabs>.company-meeting{top:34px}
+.company-meeting-page.has-page-tabs .meeting-topbar{margin-top:4px}
+.meeting-stats{position:absolute;inset:34px 0 0 0;display:flex;flex-direction:column;gap:12px;padding:14px 24px 12px;overflow:clip;color:var(--hw-text-1);background:var(--hw-bg);font-family:var(--hw-font);font-size:var(--hw-fs-14)}
+.meeting-stats[hidden]{display:none!important}
+.meeting-stats *{box-sizing:border-box}
+.mst-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex:none}
+.mst-title{display:flex;align-items:baseline;gap:12px}.mst-title h3{margin:0;font-size:18px}.mst-title span{color:var(--hw-text-3);font-size:var(--hw-fs-13)}
+.mst-range{display:flex;align-items:center;gap:8px}.mst-range input{height:30px;padding:0 8px;border:1px solid var(--hw-line-strong);border-radius:var(--hw-r-sm);background:var(--hw-surface);color:var(--hw-text-1);font:inherit}
+.mst-status{display:flex;align-items:center;gap:10px;min-height:0;color:var(--hw-text-2);font-size:var(--hw-fs-13)}.mst-status:empty{display:none}
+.mst-error{color:var(--hw-red)}
+.mst-spin{width:14px;height:14px;border:2px solid var(--hw-line-strong);border-top-color:var(--hw-brand);border-radius:50%;animation:mst-spin .8s linear infinite}
+@keyframes mst-spin{to{transform:rotate(360deg)}}
+.mst-facts{display:flex;align-items:flex-end;gap:36px;flex:none;flex-wrap:wrap}.mst-facts>div{display:flex;flex-direction:column}.mst-facts b{font-family:var(--hw-font-num);font-size:24px;line-height:1.2}.mst-facts small{color:var(--hw-text-3);font-size:var(--hw-fs-12)}
+.mst-upcoming{margin:0;color:var(--hw-text-2);font-size:var(--hw-fs-13)}
+.mst-days{display:flex;flex-direction:column;flex:none;border:1px solid var(--hw-line);border-radius:var(--hw-r-md);background:var(--hw-surface);overflow:clip}
+.mst-row{display:grid;grid-template-columns:150px 70px 110px 1fr;align-items:center;gap:12px;height:40px;padding:0 16px;border-top:1px solid var(--hw-line);cursor:pointer}
+.mst-row:first-child{border-top:0}.mst-row:hover{background:var(--hw-surface-2)}.mst-row.is-selected{background:var(--hw-brand-soft)}.mst-row.is-empty{color:var(--hw-text-3)}
+.mst-axis{height:28px;cursor:default;color:var(--hw-text-3);font-size:var(--hw-fs-12)}.mst-axis:hover{background:none}
+.mst-date{display:flex;align-items:baseline;gap:8px}.mst-date b{font-family:var(--hw-font-num)}.mst-date small{color:var(--hw-text-3)}.mst-date em{font-style:normal;font-size:var(--hw-fs-12);color:var(--hw-brand)}
+.mst-count,.mst-total{font-family:var(--hw-font-num);font-size:var(--hw-fs-13)}
+.mst-strip,.mst-ticks{position:relative;height:16px}
+.mst-strip{border-radius:var(--hw-r-xs);background:var(--hw-surface-3)}
+.mst-ticks i{position:absolute;top:2px;transform:translateX(-50%);font-style:normal;white-space:nowrap}
+.mst-block{position:absolute;top:0;bottom:0;border-radius:var(--hw-r-xs)}
+.mst-block.is-rec{background:var(--hw-brand)}.mst-block.is-agenda{background:var(--hw-brand-soft);box-shadow:inset 0 0 0 1px var(--hw-brand)}
+.mst-detail{flex:1;min-height:0;overflow:clip}
+.mst-detail h4{display:flex;align-items:center;gap:12px;margin:0 0 8px;font-size:var(--hw-fs-14)}
+.mst-pager{margin-left:auto;display:inline-flex;align-items:center;gap:8px;font-weight:400;color:var(--hw-text-2);font-size:var(--hw-fs-13)}
+.mst-detail ul{margin:0;padding:0;list-style:none}
+.mst-detail li{display:grid;grid-template-columns:110px minmax(0,1fr) 110px 220px;align-items:center;gap:12px;height:36px;padding:0 16px;border-bottom:1px solid var(--hw-line)}
+.mst-time,.mst-len{font-family:var(--hw-font-num);font-size:var(--hw-fs-13);color:var(--hw-text-2)}
+.mst-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.mst-name em{margin-left:8px;font-style:normal;font-size:var(--hw-fs-12);color:var(--hw-red)}
+.mst-tags{display:flex;gap:6px}.mst-tag{padding:1px 8px;border-radius:var(--hw-r-pill);font-style:normal;font-size:var(--hw-fs-12);background:var(--hw-surface-3);color:var(--hw-text-2)}.mst-tag.is-record{background:var(--hw-brand);color:var(--hw-text-on)}
+.mst-none{margin:0;color:var(--hw-text-3)}
+.mst-empty{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:20px;border:1px dashed var(--hw-line-strong);border-radius:var(--hw-r-md)}.mst-empty p{margin:0;color:var(--hw-text-2)}.mst-empty strong{font-size:var(--hw-fs-14)}
+.mst-note{flex:none;margin:0;color:var(--hw-text-3);font-size:var(--hw-fs-12)}
+.mst-warn{color:var(--hw-amber)}

@@ -2,6 +2,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { downloadWithFallback } = require('../../core/app-update/downloader');
+const { t } = require('../../core/i18n');
 
 async function prepareStickers(request, {
   root, cache, pictures, openFolder, download = downloadWithFallback,
@@ -48,7 +49,7 @@ async function prepareStickers(request, {
     if (signal?.aborted || result?.cancelled) return stop();
     if (!result?.ok) {
       const why = result?.attempts?.at(-1)?.reason || '请检查公司网络后重试。';
-      return {ok:false,count:0,error:items[0].pack+' 下载失败。'+why};
+      return {ok:false,count:0,error:t('{0} 下载失败。{1}', items[0].pack, why)};
     }
     files.push({dest,items});
   }

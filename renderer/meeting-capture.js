@@ -2,10 +2,19 @@
 const { MeetingRecorder } = require('./meeting-recorder');
 const { CaptionSplitter } = require('./meeting-caption-splitter');
 const { createSoundClock, shouldAutoStop, AUTO_STOP_QUIET_MS, LONG_QUIET_MS } = require('./meeting-auto-stop');
-function wav(samples, rate) {
-  const b = Buffer.alloc(44 + samples.length * 2); b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40);
+function wavBuffer(samples, rate) {
+  const ab = new ArrayBuffer(44 + samples.length * 2), b = Buffer.from(ab);
+  b.write('RIFF'); b.writeUInt32LE(b.length - 8, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(samples.length * 2, 40);
   for (let i = 0; i < samples.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767), 44 + i * 2);
-  return b.toString('base64');
+  return ab;
+}
+function wav(samples, rate) {
+  return Buffer.from(wavBuffer(samples, rate)).toString('base64');
+}
+async function canvasToJpegBuffer(canvas) {
+  const blob = await new Promise((resolve, reject) => canvas.toBlob(b => (b ? resolve(b) : reject(new Error('截图编码失败'))), 'image/jpeg', 0.9));
+  const raw = await blob.arrayBuffer();
+  return raw instanceof ArrayBuffer ? raw : raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
 }
 function distance(a, b) { if (!a || !b || a.length !== b.length) return Infinity; let sum = 0; for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]); return sum / a.length; }
 // 同一页上的小变化（PPT 逐条出现、批注、高亮）：变化像素少于 3%、平均差也小，服务端会用它覆盖上一张而不是新增（2026-10-25）。
@@ -17,13 +26,14 @@ function changed(a, b) { if (!a || !b) return true; let pixels = 0; for (let i =
 // 采集上限 1920×1080（2026-11-30 实测）：4K 屏原样采集时整套 Hub 录制占 1.2 个核、多 830 MB 内存，H.264 编码走的是软件编码；
 // 加上限后同一台机器同一屏降到 0.5 个核、多 400 MB。只给上限不给下限：按比例缩小、不放大、不加黑边，1080p 及以下的屏和窗口不变。
 const CAPTURE_MAX = Object.freeze({ maxWidth: 1920, maxHeight: 1080 });
-// 录制档位（2026-11-30）：开始前选，录制中不换，续录沿用原档。
-// low「低开销」：画面 720p 上限、每秒 5 帧、录像码率 0.8 Mbps，精选画面每 2 秒比一次（正常档每秒一次）；声音和转写不受影响。
+// 录制档位（2026-11-30；2026-12-12 降帧减负）：开始前选，录制中不换，续录沿用原档。
+// normal：1080p 上限、每秒 5 帧、1.2 Mbps，精选画面每秒比一次；
+// low「低开销」：画面 720p 上限、每秒 2 帧、录像码率 0.5 Mbps，精选画面每 2 秒比一次；声音和转写不受影响。
 // 低开销档的页面预览不播实时视频，改成每 2 秒画一张静态画面（drawStill）：同轮对比实时预览要多占 GPU 和渲染进程 15～20 个点。
 // frameEvery：每几秒（心跳几次）比一次画面、刷一次静态预览，心跳本身仍每秒一次。
 const CAPTURE_PROFILES = Object.freeze({
-  normal: Object.freeze({ ...CAPTURE_MAX, maxFrameRate: 15, videoBitsPerSecond: 2500000, frameEvery: 1 }),
-  low: Object.freeze({ maxWidth: 1280, maxHeight: 720, maxFrameRate: 5, videoBitsPerSecond: 800000, frameEvery: 2 }),
+  normal: Object.freeze({ ...CAPTURE_MAX, maxFrameRate: 5, videoBitsPerSecond: 1200000, frameEvery: 1 }),
+  low: Object.freeze({ maxWidth: 1280, maxHeight: 720, maxFrameRate: 2, videoBitsPerSecond: 500000, frameEvery: 2 }),
 });
 const captureProfile = lowOverhead => lowOverhead ? CAPTURE_PROFILES.low : CAPTURE_PROFILES.normal;
 const CUT_MIN_S = 8, CUT_MAX_S = 20;
@@ -54,7 +64,7 @@ function cutHere(n, buffer, rate) {
 }
 class MeetingCapture {
   // offsetMs / segment：「继续录制」中断的会议时，时间轴从已保存的那一刻往后接，画面存成续录片段（R51）。
-  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false, keep = [], openTimeoutMs = OPEN_TIMEOUT_MS, now = Date.now, autoStopQuietMs = AUTO_STOP_QUIET_MS, longQuietMs = LONG_QUIET_MS }) { this.now = now; this.autoStopQuietMs = autoStopQuietMs; this.longQuietMs = longQuietMs; this.sound = createSoundClock(); this.lowOverhead = !!lowOverhead; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.keep = keep.filter(Boolean); this.openTimeoutMs = openTimeoutMs; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
+  constructor({ document, window, save, status, waitMs = 10000, offsetMs = 0, segment = false, lowOverhead = false, hwEncode = 'unknown', keep = [], openTimeoutMs = OPEN_TIMEOUT_MS, now = Date.now, autoStopQuietMs = AUTO_STOP_QUIET_MS, longQuietMs = LONG_QUIET_MS }) { this.now = now; this.autoStopQuietMs = autoStopQuietMs; this.longQuietMs = longQuietMs; this.sound = createSoundClock(); this.lowOverhead = !!lowOverhead; this.hwEncode = hwEncode || 'unknown'; this.profile = captureProfile(this.lowOverhead); this.d = document; this.w = window; this.save = save; this.status = status; this.waitMs = waitMs; this.offsetMs = Math.max(0, Math.round(offsetMs) || 0); this.segment = !!segment; this.keep = keep.filter(Boolean); this.openTimeoutMs = openTimeoutMs; this.streams = []; this.nodes = []; this.queue = []; this.levels = {}; }
   async wait(promise, message, progressAt) {
     let timer;
     const startedAt = performance.now();
@@ -121,7 +131,11 @@ class MeetingCapture {
       this.video = this.d.createElement('video'); this.video.muted = true; this.video.srcObject = stream;
       // 画面一直不出图（窗口最小化、来源已失效）时 play() 会一直等：限时，超时按「读不到画面」收尾并释放设备，不把按钮卡在「开始中」。
       { let timer; const done = this.openProgress('play'); try { await Promise.race([this.video.play(), new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('共享画面没有出图'), { code: 'MEETING_OPEN_TIMEOUT', phase: 'play' })), this.openTimeoutMs); })]); } finally { clearTimeout(timer); done(); } }
-      for (const t of stream.getVideoTracks()) t.onended = () => { this.markDisconnected(); void this.pause('共享画面断开').catch(e => this.status(e.message)); this.status(`共享画面已断开。会开完了就点「结束会议」；之后 ${Math.round(this.autoStopQuietMs / 60000)} 分钟没有声音会自动停止并保存`); };
+      for (const t of stream.getVideoTracks()) {
+        // 标注为屏幕细节内容，让编码器优先保清晰度而非帧率。
+        try { t.contentHint = 'detail'; } catch (_) {}
+        t.onended = () => { this.markDisconnected(); void this.pause('共享画面断开').catch(e => this.status(e.message)); this.status(`共享画面已断开。会开完了就点「结束会议」；之后 ${Math.round(this.autoStopQuietMs / 60000)} 分钟没有声音会自动停止并保存`); };
+      }
       if (audio.system) this.audio(stream, 'system');
       if (audio.mic) {
         let mic;
@@ -134,7 +148,7 @@ class MeetingCapture {
         }
         if (mic) this.audio(mic, 'mic');
       }
-      this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, videoBitsPerSecond: this.profile.videoBitsPerSecond, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
+      this.recorder = new MeetingRecorder({ window: this.w, streams: this.streams, elapsed: () => this.elapsed(), save: this.save, waitMs: this.waitMs, segment: this.segment, videoBitsPerSecond: this.profile.videoBitsPerSecond, hwEncode: this.hwEncode, onError: message => { void this.pause('录屏保存异常').catch(() => {}); this.status('录像出错：' + message + '。已录的内容都在，请先点「重试保存」。'); } });
       // 录像编码器准备（AudioContext 启动）也限时：卡住时同样释放设备，不让设备一直被这次没开成的采集占着。
       { let timer; try { await Promise.race([this.recorder.open(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('录像编码器准备超时，请重试')), this.openTimeoutMs); })]); } finally { clearTimeout(timer); } }
     } catch (e) {
@@ -189,7 +203,7 @@ class MeetingCapture {
   }
   captionClip(n, clip, send) {
     if (!send) return;
-    try { void Promise.resolve(send({ track: n.track, at: clip.at, end: clip.end, forced: clip.forced, data: wav(clip.samples, clip.rate) })).catch(() => {}); } catch (_) { /* 字幕失败不影响录制 */ }
+    try { void Promise.resolve(send({ track: n.track, at: clip.at, end: clip.end, forced: clip.forced, data: wavBuffer(clip.samples, clip.rate) })).catch(() => {}); } catch (_) { /* 字幕失败不影响录制 */ }
   }
   // 自动停止（#2253）：共享画面或声音来源断开时记下时刻；各路音量喂给有声时钟；页面每隔几秒问一次 autoStopDue。
   markDisconnected(at = this.now()) { this.disconnected = true; if (this.disconnectedAt == null) this.disconnectedAt = at; }
@@ -228,7 +242,7 @@ class MeetingCapture {
   flush(n) {
     if (!n.length) return;
     const samples = new Float32Array(n.length); let i = 0; for (const b of n.samples) { samples.set(b, i); i += b.length; }
-    this.enqueue({ kind: 'audio', track: n.track, at: n.at, end: n.at + Math.round(n.length / n.ctx.sampleRate * 1000), data: wav(samples, n.ctx.sampleRate) });
+    this.enqueue({ kind: 'audio', track: n.track, at: n.at, end: n.at + Math.round(n.length / n.ctx.sampleRate * 1000), data: wavBuffer(samples, n.ctx.sampleRate) });
     n.samples = []; n.length = 0; n.at = null;
   }
   async frame(force = false) {
@@ -242,7 +256,10 @@ class MeetingCapture {
       const stable = distance(sig, this.previous) < 1.5; this.previous = sig;
       if (!force && (!stable || !changed(sig, this.saved))) return;
       const canvas = this.d.createElement('canvas'); canvas.width = Math.round(width); canvas.height = Math.round(height); canvas.getContext('2d').drawImage(v, x, y, width, height, 0, 0, width, height);
-      this.enqueue({ kind: 'slide', at: this.elapsed(), data: canvas.toDataURL('image/jpeg', 0.9).split(',')[1], forced: force, minor: !force && minorChange(sig, this.saved) }); this.saved = sig;
+      const minor = !force && minorChange(sig, this.saved);
+      const data = await canvasToJpegBuffer(canvas);
+      if (this.paused || this.released || this.ending) return;
+      this.enqueue({ kind: 'slide', at: this.elapsed(), data, forced: force, minor }); this.saved = sig;
     } finally { this.drawing = false; }
   }
   // 静态预览：把当前画面缩到不超过 960×540 画进页面给的 canvas（stillCanvas）；没给就什么都不做。
@@ -317,4 +334,4 @@ class MeetingCapture {
     if (error) throw error;
   }
 }
-module.exports = { MeetingCapture, releaseStale, liveCount, isBusy, wav, distance, changed, minorChange, cutHere, CAPTURE_MAX, CAPTURE_PROFILES, captureProfile };
+module.exports = { MeetingCapture, releaseStale, liveCount, isBusy, wav, wavBuffer, canvasToJpegBuffer, distance, changed, minorChange, cutHere, CAPTURE_MAX, CAPTURE_PROFILES, captureProfile };

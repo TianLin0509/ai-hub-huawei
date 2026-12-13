@@ -20,7 +20,7 @@ import sherpa_onnx
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stdin.reconfigure(encoding="utf-8")
 ROOT = sys.argv[1]
-THREADS = int(os.environ.get("MEETING_ASR_THREADS", "2"))
+THREADS = int(os.environ.get("MEETING_ASR_THREADS", "1"))
 recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
     model=os.path.join(ROOT, "model.int8.onnx"), tokens=os.path.join(ROOT, "tokens.txt"),
     num_threads=THREADS, use_itn=True, language="auto")

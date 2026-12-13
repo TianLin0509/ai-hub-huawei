@@ -89,7 +89,6 @@ test('转写落盘到导出：识别结果带 f0 时显示名按男女，导出�
     meetingAsr: { status: () => ({ ready: true }), close() {}, transcribe: async () => [
       { start: 0, end: 5, text: '先看上行吞吐', voice, f0: 118 },
       { start: 5.5, end: 10, text: '周三给结论', voice, f0: 122 }] } });
-  companion.tools = { start: async () => {}, bind() {}, close() {} };
   t.after(() => companion.close());
   const m = companion.create({ title: '男女标注', audio: ['system'] }); clearInterval(companion.timer); companion.timer = null;
   const saved = companion.load(m.id); companion.event(saved, 'audio', { at: 0, end: 10000, track: 'system', file: 'system-1.wav', asr: 'pending' }); companion.save(saved);
@@ -113,7 +112,7 @@ test('理解在途时定了性别或改了名：写回的纪要、回答按当�
   assert.equal(speakers.canonical(m, ''), '');
   const src = fs.readFileSync(path.join(__dirname, '../core/company-assistant/meeting.js'), 'utf8');
   assert.equal((src.match(/m\.summary = speakers\.canonical\(m, /g) || []).length, 2, '纪要两条写回路径都经过统一');
-  assert.match(src, /q\.answer = speakers\.canonical\(m, text\)/, '问答回答同样统一');
+  assert.match(src, /answer: speakers\.canonical\(m, text\)/, '问答回答同样统一');
   assert.match(src, /question\.answer = speakers\.canonical\(latest, result\.a\)/, '会中问答失败保留的部分回答同样统一');
   assert.match(src, /answer: speakers\.canonical\(latest, result\.a\)/, '会中问答完成的回答同样统一');
 });

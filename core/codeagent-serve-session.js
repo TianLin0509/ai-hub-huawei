@@ -153,10 +153,14 @@ const { RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } =
 
 // 后台忙标记最长安静多久仍算忙（#139 审查 P1）。
 const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
+const IMAGES_DROPPED_NOTICE = '这一轮截图没能附上，已按文字发送';
 
 class CodeAgentServeSession extends AcpSession {
   // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
   get reportsTokenDetails() { return true; }
+  // 会议伴侣会话（options.meetingLane）附图不按主模型名单拦：2026-12-12 绿区探针卡片会话主模型为 DeepSeek-V4.1-Flash、
+  // GLM-5.3、账号默认时都原样读出图中文字「会议验收 7391」（CodeAgent 自己交给看图模型）。其余卡片会话照旧按主模型判断。
+  get imageModel() { return this.options?.meetingLane ? '' : this.currentModel; }
   constructor(options) {
     super(options);
     // serve 断线后会自己重连并核对这一轮（recover），不按「后端已退出」直接收尾。
@@ -199,10 +203,13 @@ class CodeAgentServeSession extends AcpSession {
     this.options.clientFactory = () => {
       const client = new CodeAgentServeClient({ host: this.host, cwd: options.cwd, model: options.model || '', provider: options.provider || '',
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
-        guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false });
+        guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
+        dropImagesOnReject: !!options.meetingLane });
       this.applyEffort(client);
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
       client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
+      // 会议会话附图被拒、已去图重发：卡片上说一声，会议页按 imagesDroppedAt 在状态行写「这一轮截图没能附上」。
+      client.on('images-rejected', () => { if (this.client !== client) return; this.imagesDroppedAt = Date.now(); this.notice(IMAGES_DROPPED_NOTICE); });
       client.on('activity', ({ visible, step } = {}) => {
         if (this.client !== client) return;
         const now = Date.now();

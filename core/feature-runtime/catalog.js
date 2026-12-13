@@ -27,18 +27,24 @@ const FEATURES = [
   { id: 'crewAnswer', label: '团队来信作答', settingId: 'crew', modes: ['interface', 'print'], priority: 'normal' },
   { id: 'distill', label: '蒸馏自己', settingId: 'distill', modes: ['interface', 'print'], priority: 'normal' },
   { id: 'pptMap', label: 'PPT 库地图', settingId: 'pptMap', modes: ['interface', 'print'], priority: 'batch' },
-  { id: 'meetingAsk', label: '会中「问一下」', settingId: 'meeting', modes: ['interface', 'print'], priority: 'interactive', timeoutMs: 60000 },
+  // 会中「问一下」（2026-12-12 与会议理解对齐）：卡片 → 终端 → 接口；只有部门 API 的人由 meeting.js 判定走接口。
+  { id: 'meetingAsk', label: '会中「问一下」', settingId: 'meeting', modes: ['card', 'pty', 'interface'], priority: 'interactive', timeoutMs: 60000 },
   // 分身：没挂资料走 interface；挂了资料调用方用 prefer:'toolloop'（只读两工具）。
   { id: 'avatar', label: '数字分身', settingId: 'avatar', modes: ['interface', 'toolloop', 'card', 'pty'], priority: 'interactive', readOnly: true },
   { id: 'brief', label: '每日简报', settingId: 'assistant', modes: ['interface', 'toolloop', 'card', 'pty'], priority: 'normal' },
   { id: 'desk', label: '电脑助理', settingId: 'assistant', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'phone', label: '手机助理', settingId: 'assistant', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
-  { id: 'meetingUnderstand', label: '会议理解（文字档）', settingId: 'meeting', modes: ['interface', 'card', 'pty'], priority: 'normal' },
+  // 会议理解（2026-12-12）：卡片在前；没有 CodeAgent、只有部门 API 的人由 meeting.js 改走接口（interfacePlan），不按这条链。
+  { id: 'meetingUnderstand', label: '会议理解', settingId: 'meeting', modes: ['card', 'pty', 'interface'], priority: 'normal' },
   { id: 'pptFind', label: 'PPT 找页', settingId: 'ppt', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'pptMake', label: 'PPT 做页', settingId: 'pptMake', modes: ['toolloop', 'card', 'pty'], priority: 'interactive' },
   { id: 'teamFocus', label: '团队关注分析', settingId: null, modes: ['interface', 'card', 'pty'], priority: 'normal' },
   { id: 'vision', label: '读图转述', settingId: null, modes: ['interface'], noFallback: true, priority: 'interactive', timeoutMs: 90000 },
 ];
+// 设置页「方式」选「自动」时的说明：一行挂了几个功能、各走各的链，通用说法讲不清的，在这里写这一行的实际做法。
+const AUTO_NOTES = {
+  meeting: '自动：有 CodeAgent 时会议理解和「问一下」用卡片会话（和其他卡片会话共用一个后台进程），后台进程起不来时改用终端；没有 CodeAgent、只有部门 API key 时用接口。英译中字幕始终走接口',
+};
 const DEFAULT_TIMEOUT = { caption: 6000, interactive: 90000, normal: 120000, batch: 120000 };
 
 function featureOf(id) {
@@ -50,4 +56,4 @@ const timeoutOf = f => f.timeoutMs || DEFAULT_TIMEOUT[f.priority] || 120000;
 // 某设置行下挂的运行时功能（界面逐个列「方式」）。
 const featuresOfSetting = settingId => FEATURES.filter(f => f.settingId === settingId);
 
-module.exports = { MODES, MODE_LABELS, PROXY_MODES, PRIORITY, FEATURES, featureOf, timeoutOf, featuresOfSetting };
+module.exports = { MODES, MODE_LABELS, PROXY_MODES, PRIORITY, FEATURES, AUTO_NOTES, featureOf, timeoutOf, featuresOfSetting };

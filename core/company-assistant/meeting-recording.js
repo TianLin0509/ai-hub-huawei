@@ -5,7 +5,7 @@ const { pathToFileURL } = require('node:url');
 const { createHash } = require('node:crypto');
 const { fixWebmDuration } = require('./meeting-webm-duration');
 const { fixMp4Index } = require('./meeting-mp4-index');
-const { cleanup } = require('./meeting-media-io');
+const { cleanup, toBytes, read: readExact, write: writeExact } = require('./meeting-media-io');
 const LOW_DISK_BYTES = 3 * 1024 ** 3;
 const SYNC_MS = 10000;
 const syncFile = async file => { const h = await fs.promises.open(file, 'r+'); try { await h.sync(); } finally { await h.close(); } }; // 出错如实抛出，由调用方记录并重试
@@ -27,18 +27,55 @@ class MeetingRecording {
   constructor(meetings) {
     this.m = meetings; this.repairs = new Map(); this.errors = new Map(); this.attempted = new Set();
     this.retryTimers = new Map(); this.failures = new Map(); this.retryDelays = [30000, 120000, 600000]; this.startedAt = Date.now();
-    this.syncs = new Map(); this.syncedAt = new Map();
+    this.syncs = new Map(); this.syncedAt = new Map(); this.writeQueues = new Map();
+  }
+  // 按会议编号串行化异步录像写盘，保证 chunk 偏移顺序严格不乱，且 drain(id) 能等在途写完再 fsync。
+  enqueueWrite(id, fn) {
+    const prev = (this.writeQueues.get(id) || Promise.resolve()).catch(() => {});
+    const next = prev.then(fn);
+    this.writeQueues.set(id, next);
+    const settle = () => { if (this.writeQueues.get(id) === next) this.writeQueues.delete(id); };
+    next.then(settle, settle);
+    return next;
   }
   // 录像块落盘（2026-11-24 主进程性能）：原来每块都在主线程 fsyncSync，录像越大、杀毒扫描时越卡事件循环。
   // 现在块照常同步追加（写进系统缓存，进程崩溃不丢），同步到磁盘改成后台线程做、同一文件最多每 SYNC_MS 一次，最后一块之后也会补一次；
   // 只有整机断电时可能丢最近约 10 秒录像。
   // syncs：文件 → { id, timer, inflight 在途同步, again 期间又有新块, failures, error }。同步成功且没有新块才移除；上次同步时间单独记在 syncedAt，限频不因移除而失效。
   syncLater(file, id) {
+    if (this.syncedAt.size > 32) {
+      const cutoff = Date.now() - SYNC_MS * 2;
+      for (const [k, at] of this.syncedAt) if (!this.syncs.has(k) && at < cutoff) this.syncedAt.delete(k);
+    }
     const s = this.syncs.get(file) || { id, timer: null, inflight: null, again: false, failures: 0, error: '' }; this.syncs.set(file, s);
     if (s.timer || s.inflight) { s.again = true; return; }
     const backoff = s.failures ? Math.min(60000, 1000 * 2 ** (s.failures - 1)) : 0;
     const wait = Math.max(backoff, (this.syncedAt.get(file) || 0) + SYNC_MS - Date.now(), 0);
     s.timer = setTimeout(() => { s.timer = null; void this.runSync(file, s).catch(() => {}); }, wait); s.timer.unref?.();
+  }
+  // 会议结束或删除后清掉不再有在途同步的 syncedAt 限频记录，避免每场会议残留路径条目。
+  pruneSyncedAt(id) {
+    if (!id || !this.syncedAt.size) return;
+    const sep1 = id + path.sep, sep2 = id + '/';
+    for (const file of [...this.syncedAt.keys()]) {
+      if (!this.syncs.has(file) && (file.includes(sep1) || file.includes(sep2))) this.syncedAt.delete(file);
+    }
+  }
+  // 删除会议或删除录像后清理与该场相关的内存跟踪状态与重试定时器。
+  cleanupMeeting(id) {
+    if (!id) return;
+    clearTimeout(this.retryTimers.get(id)); this.retryTimers.delete(id);
+    this.errors.delete(id);
+    const prefix = id + ':';
+    for (const k of [...this.failures.keys()]) if (k.startsWith(prefix)) this.failures.delete(k);
+    for (const k of [...this.attempted]) if (k.startsWith(prefix)) this.attempted.delete(k);
+    this.pruneSyncedAt(id);
+  }
+  close() {
+    for (const timer of this.retryTimers.values()) clearTimeout(timer);
+    for (const s of this.syncs.values()) clearTimeout(s.timer);
+    this.retryTimers.clear(); this.syncs.clear(); this.syncedAt.clear();
+    this.attempted.clear(); this.failures.clear(); this.errors.clear(); this.writeQueues.clear();
   }
   // 做一次同步（后台低频和 drain 共用同一个在途 Promise）。失败：记进状态、按退避再试；成功：清掉自己记下的错误。
   runSync(file, s) {
@@ -80,6 +117,23 @@ class MeetingRecording {
     try { const fd = fs.openSync(file, 'r+'); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); } this.syncedAt.set(file, Date.now()); if (!s.inflight && !s.draining) this.syncs.delete(file); }
     catch { this.syncLater(file, s.id); } // 失败：按原逻辑排后台重试，drain 会如实报错
   }
+  // 分段结束（异步路径）：非阻塞把该分段同步到磁盘；成功且无在途同步时移除 syncs 条目并返回 true，
+  // 失败则退回 syncLater，由后续 repair() → drain() 捕获原始错误码并排重试。
+  async syncNowAsync(file) {
+    const s = this.syncs.get(file);
+    if (!s) return true;
+    clearTimeout(s.timer); s.timer = null; s.again = false;
+    try {
+      if (s.inflight) await s.inflight;
+      await syncFile(file);
+      this.syncedAt.set(file, Date.now());
+      if (!s.inflight && !s.draining && !s.again && this.syncs.get(file) === s) this.syncs.delete(file);
+      return true;
+    } catch {
+      this.syncLater(file, s.id);
+      return false;
+    }
+  }
   // 启动恢复：上次退出时没同步成功的录像，再同步一次；仍失败就在状态里提示。返回是否已解决。
   recoverSync(m) {
     const bad = m.recording?.syncError; if (!bad) return true;
@@ -94,6 +148,9 @@ class MeetingRecording {
   // 取消排着的低频同步，等在途的那次结束，再对每个文件 open→sync→close 一次；全程记录不移除，并发的 drain 共用同一个在途同步。
   // 任一文件同步失败就 reject（调用方：删除时提示、补索引时不补），失败的记录留着按退避重试。
   async drain(id) {
+    // 先等这场会议在途的异步写盘全部落入系统缓存，再统一 fsync。
+    const writing = this.writeQueues.get(id);
+    if (writing) await writing.catch(() => {});
     const files = [...this.syncs].filter(([, s]) => s.id === id).map(([f]) => f); // 按记录里的会议编号筛：目录改选后原目录的待同步录像也算（复核 #144）
     const results = await Promise.allSettled(files.map(file => {
       const s = this.syncs.get(file); if (!s) return null;
@@ -120,72 +177,175 @@ class MeetingRecording {
     if (!keyOK(segment.key) || !nameOK(segment)) throw new Error('录制文件无效');
     return path.join(this.m.dir(id), segment.file);
   }
-  accept(m, r) {
-    const rec = this.state(m), at = this.m.time(r.at);
-    if (r.kind === 'recording-gap-open') { rec.openGap = { at, reason: String(r.reason || '暂停').slice(0,250) }; return; }
+  discardSync(file) {
+    if (!file) return null;
+    const s = this.syncs.get(file);
+    if (s) { clearTimeout(s.timer); s.timer = null; s.again = false; this.syncs.delete(file); }
+    this.syncedAt.delete(file);
+    return s?.inflight || null;
+  }
+  // 校验与规划（纯只读、不写盘、不改传入对象）：同步 accept 与异步 prepareAsync 共用一套业务规则。
+  planAccept(m, r) {
+    const rec = m.recording || { segments: [], gaps: [], bytes: 0, savedThrough: 0 }, at = this.m.time(r.at);
+    if (r.kind === 'recording-gap-open') return { kind: r.kind, at, reason: String(r.reason || '暂停').slice(0, 250) };
     if (r.kind === 'recording-gap') {
       const end = this.m.time(r.end); if (end < at) throw new Error('缺口时间无效');
-      rec.gaps.push({ at, end, reason: String(r.reason || '暂停').slice(0, 250) }); delete rec.openGap; return;
+      return { kind: r.kind, at, end, reason: String(r.reason || '暂停').slice(0, 250) };
     }
     if (!keyOK(r.key)) throw new Error('录制分段编号无效');
-    let segment = rec.full?.key === r.key ? rec.full : rec.segments.find(s => s.key === r.key);
+    const segment = rec.full?.key === r.key ? rec.full : (rec.segments || []).find(s => s.key === r.key);
     if (r.kind === 'recording-start') {
-      if (segment) return;
+      if (segment) return { kind: 'noop', at };
       if (!/^video\/webm(?:;codecs=(?:vp8|vp9)(?:,opus)?)?$|^video\/mp4;codecs=avc1\.[0-9a-fA-F]{6},mp4a\.40\.2$/.test(r.mime)) throw new Error('录制编码不支持');
-      if (r.full && rec.full) throw new Error('本场会议已有完整录像');
-      segment = { key: r.key, full: !!r.full, at, end: at, mime: r.mime, bytes: 0, status: 'writing', width: r.width, height: r.height }; segment.file = fileName(segment);
-      const file = this.file(m.id, segment);
-      if (fs.existsSync(file)) { if (fs.statSync(file).size !== 0) throw new Error('录制分段已有未登记内容'); }
-      else fs.writeFileSync(file, Buffer.alloc(0), { flag: 'wx' }); if (r.full) rec.full = segment; else rec.segments.push(segment); return;
+      const replaceFull = !!(r.full && r.replaceKey && rec.full?.key === r.replaceKey && rec.full.status === 'writing');
+      const replaceSeg = !r.full && r.replaceKey ? (rec.segments || []).find(s => s.key === r.replaceKey && s.status === 'writing') : null;
+      if (r.full && rec.full && !replaceFull) throw new Error('本场会议已有完整录像');
+      const next = { key: r.key, full: !!r.full, at, end: at, mime: r.mime, bytes: 0, status: 'writing', width: r.width, height: r.height };
+      next.file = fileName(next);
+      const replaceFile = replaceFull ? this.file(m.id, rec.full) : replaceSeg ? this.file(m.id, replaceSeg) : '';
+      return { kind: r.kind, at, segment: next, file: this.file(m.id, next), replaceKey: replaceFile ? r.replaceKey : '', replaceFile };
     }
     if (!segment) throw new Error('录制分段尚未开始');
     if (r.kind === 'recording-chunk') {
-      const bytes = Buffer.from(String(r.data || ''), 'base64');
+      const bytes = toBytes(r.data);
       if (!bytes.length || bytes.length > 32 * 1024 * 1024 || !Number.isSafeInteger(r.offset) || r.offset < 0) throw new Error('录制数据无效');
-      const file = this.file(m.id, segment), size = fs.statSync(file).size;
-      if (size >= r.offset && size < r.offset + bytes.length) {
-        if (segment.status !== 'writing') throw new Error('录制分段已结束');
-        // MediaRecorder may split the 4-byte EBML magic across its first blobs (seen: a 1-byte first chunk).
-        if (!headerOK(segment, r.offset, bytes)) throw new Error('缺少视频文件头');
-        const written = size - r.offset;
-        if (written) {
-          const fd=fs.openSync(file,'r'),prefix=Buffer.alloc(written);try{fs.readSync(fd,prefix,0,written,r.offset);}finally{fs.closeSync(fd);}
-          if(!prefix.equals(bytes.subarray(0,written)))throw new Error('录制部分写入内容不一致');
-        }
-        const fd = fs.openSync(file, 'a'); try { fs.writeFileSync(fd, bytes.subarray(written)); } finally { fs.closeSync(fd); }
-        this.syncLater(file, m.id);
-      } else if (size >= r.offset + bytes.length) {
-        // A save acknowledgement can be lost after durable append. Retry must not duplicate bytes.
-        const fd = fs.openSync(file, 'r'), old = Buffer.alloc(bytes.length);
-        try { fs.readSync(fd, old, 0, old.length, r.offset); } finally { fs.closeSync(fd); }
-        if (hash(old) !== hash(bytes)) throw new Error('录制重试数据不一致');
-      } else throw new Error('录制数据顺序不连续');
-      segment.bytes = fs.statSync(file).size; segment.end = Math.max(segment.end, at);
-      if (segment.full && r.durationMs != null) segment.durationMs = this.m.time(r.durationMs);
-      rec.bytes = rec.segments.reduce((n, s) => n + s.bytes, rec.full?.bytes || 0);
-      rec.savedThrough = Math.max(rec.savedThrough, at); return;
+      return { kind: r.kind, key: r.key, at, offset: r.offset, bytes, durationMs: r.durationMs, file: this.file(m.id, segment), segment };
     }
     if (r.kind === 'recording-finish') {
       if (at < segment.at) throw new Error('录制分段未完整保存');
-      this.syncNow(this.file(m.id, segment)); // 分段结束时就地同步一次（每段一次），收尾链路里的 drain 就不用再等后台线程
-      if (segment.full) {
-        segment.end = at; segment.durationMs = this.m.time(r.durationMs ?? segment.durationMs ?? at - segment.at);
-        // accept/capture stay synchronous. The registered Promise includes drain,
-        // final metadata and repair; open/save waits for that same Promise.
-        this.repair(m.id, { finishKey: segment.key }); return;
-      }
-      if (!segment.bytes) {
-        // 编码器一个字节都没吐出就结束（刚切分段、刚开始就停）：重试多少次都不会变，不能卡死结束流程。
-        // 标记为 empty（不进回放列表），记一条缺口，正常结束。
-        segment.end = at; segment.status = 'empty'; rec.savedThrough = Math.max(rec.savedThrough, at);
-        rec.gaps.push({ at: segment.at, end: Math.max(at, segment.at), reason: segment.full ? '完整录像没有录到内容' : '该分段没有录到内容' });
-        return;
-      }
-      segment.end = at; segment.status = 'ready'; rec.savedThrough = Math.max(rec.savedThrough, at);
-      if (isMp4(segment)) this.repairSegment(m.id, segment.key);
-      return;
+      return { kind: r.kind, key: r.key, at, durationMs: r.durationMs, file: this.file(m.id, segment), full: !!segment.full };
     }
     throw new Error('录制操作无效');
+  }
+  // 将已完成的写盘结果合并回最新的会议副本 m（不在 await 前抓旧对象），返回需要在 save(m) 后触发的收尾回调。
+  applyAccept(m, plan, io = {}) {
+    if (plan.kind === 'noop') return null;
+    const rec = this.state(m);
+    if (plan.kind === 'recording-gap-open') { rec.openGap = { at: plan.at, reason: plan.reason }; return null; }
+    if (plan.kind === 'recording-gap') { rec.gaps.push({ at: plan.at, end: plan.end, reason: plan.reason }); delete rec.openGap; return null; }
+    if (plan.kind === 'recording-start') {
+      if (plan.replaceKey) {
+        if (plan.segment.full && rec.full?.key === plan.replaceKey) rec.full = null;
+        else if (!plan.segment.full) rec.segments = rec.segments.filter(s => s.key !== plan.replaceKey);
+      }
+      const existing = rec.full?.key === plan.segment.key ? rec.full : rec.segments.find(s => s.key === plan.segment.key);
+      if (!existing) { if (plan.segment.full) rec.full = { ...plan.segment }; else rec.segments.push({ ...plan.segment }); }
+      rec.bytes = rec.segments.reduce((n, s) => n + s.bytes, rec.full?.bytes || 0);
+      return null;
+    }
+    const segment = rec.full?.key === plan.key ? rec.full : rec.segments.find(s => s.key === plan.key);
+    if (!segment) return null;
+    if (plan.kind === 'recording-chunk') {
+      segment.bytes = io.bytes; segment.end = Math.max(segment.end, plan.at);
+      if (segment.full && plan.durationMs != null) segment.durationMs = this.m.time(plan.durationMs);
+      rec.bytes = rec.segments.reduce((n, s) => n + s.bytes, rec.full?.bytes || 0);
+      rec.savedThrough = Math.max(rec.savedThrough, plan.at);
+      return null;
+    }
+    if (plan.kind === 'recording-finish') {
+      if (segment.full) {
+        segment.end = plan.at; segment.durationMs = this.m.time(plan.durationMs ?? segment.durationMs ?? plan.at - segment.at);
+        if (io.synced) {
+          segment.bytes = io.bytes; segment.status = segment.bytes ? 'ready' : 'empty';
+          rec.savedThrough = Math.max(rec.savedThrough || 0, plan.at);
+          if (!segment.bytes) rec.gaps.push({ at: segment.at, end: plan.at, reason: '完整录像没有录到内容' });
+        }
+        return () => this.repair(m.id, { finishKey: segment.key });
+      }
+      if (!segment.bytes) {
+        // 编码器一个字节都没吐出就结束：标记为 empty 并记缺口，不卡死结束流程。
+        segment.end = plan.at; segment.status = 'empty'; rec.savedThrough = Math.max(rec.savedThrough, plan.at);
+        rec.gaps.push({ at: segment.at, end: Math.max(plan.at, segment.at), reason: '该分段没有录到内容' });
+        return null;
+      }
+      segment.end = plan.at; segment.status = 'ready'; rec.savedThrough = Math.max(rec.savedThrough, plan.at);
+      return isMp4(segment) ? () => this.repairSegment(m.id, segment.key) : null;
+    }
+    return null;
+  }
+  runIoSync(id, plan) {
+    if (plan.kind === 'recording-start') {
+      if (plan.replaceFile) { this.discardSync(plan.replaceFile); fs.rmSync(plan.replaceFile, { force: true }); }
+      if (fs.existsSync(plan.file)) { if (fs.statSync(plan.file).size !== 0) throw new Error('录制分段已有未登记内容'); }
+      else fs.writeFileSync(plan.file, Buffer.alloc(0), { flag: 'wx' });
+      return {};
+    }
+    if (plan.kind === 'recording-chunk') {
+      const { file, offset, bytes, segment } = plan, size = fs.statSync(file).size;
+      if (size >= offset && size < offset + bytes.length) {
+        if (segment.status !== 'writing') throw new Error('录制分段已结束');
+        if (!headerOK(segment, offset, bytes)) throw new Error('缺少视频文件头');
+        const written = size - offset;
+        if (written) {
+          const fd = fs.openSync(file, 'r'), prefix = Buffer.alloc(written);
+          try { fs.readSync(fd, prefix, 0, written, offset); } finally { fs.closeSync(fd); }
+          if (!prefix.equals(bytes.subarray(0, written))) throw new Error('录制部分写入内容不一致');
+        }
+        const fd = fs.openSync(file, 'a'); try { fs.writeFileSync(fd, bytes.subarray(written)); } finally { fs.closeSync(fd); }
+        this.syncLater(file, id);
+      } else if (size >= offset + bytes.length) {
+        const fd = fs.openSync(file, 'r'), old = Buffer.alloc(bytes.length);
+        try { fs.readSync(fd, old, 0, old.length, offset); } finally { fs.closeSync(fd); }
+        if (hash(old) !== hash(bytes)) throw new Error('录制重试数据不一致');
+      } else throw new Error('录制数据顺序不连续');
+      return { bytes: fs.statSync(file).size };
+    }
+    if (plan.kind === 'recording-finish') { this.syncNow(plan.file); return { synced: false }; }
+    return {};
+  }
+  async runIoAsync(id, plan) {
+    if (plan.kind === 'recording-start') {
+      if (plan.replaceFile) {
+        const inflight = this.discardSync(plan.replaceFile);
+        if (inflight) await inflight.catch(() => {});
+        await fs.promises.rm(plan.replaceFile, { force: true });
+      }
+      let exists = null;
+      try { exists = await fs.promises.stat(plan.file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      if (exists) { if (exists.size !== 0) throw new Error('录制分段已有未登记内容'); }
+      else await fs.promises.writeFile(plan.file, Buffer.alloc(0), { flag: 'wx' });
+      return {};
+    }
+    if (plan.kind === 'recording-chunk') {
+      const { file, offset, bytes, segment } = plan, size = (await fs.promises.stat(file)).size;
+      if (size >= offset && size < offset + bytes.length) {
+        if (segment.status !== 'writing') throw new Error('录制分段已结束');
+        if (!headerOK(segment, offset, bytes)) throw new Error('缺少视频文件头');
+        const written = size - offset;
+        if (written) {
+          const rh = await fs.promises.open(file, 'r');
+          try { if (!(await readExact(rh, offset, written)).equals(bytes.subarray(0, written))) throw new Error('录制部分写入内容不一致'); }
+          finally { await rh.close(); }
+        }
+        const wh = await fs.promises.open(file, 'a');
+        try { await writeExact(wh, bytes.subarray(written)); } finally { await wh.close(); }
+        this.syncLater(file, id);
+      } else if (size >= offset + bytes.length) {
+        const rh = await fs.promises.open(file, 'r');
+        try { if (hash(await readExact(rh, offset, bytes.length)) !== hash(bytes)) throw new Error('录制重试数据不一致'); }
+        finally { await rh.close(); }
+      } else throw new Error('录制数据顺序不连续');
+      return { bytes: (await fs.promises.stat(file)).size };
+    }
+    if (plan.kind === 'recording-finish') {
+      const synced = await this.syncNowAsync(plan.file);
+      return { synced, bytes: synced && plan.full ? (await fs.promises.stat(plan.file)).size : 0 };
+    }
+    return {};
+  }
+  accept(m, r) {
+    const plan = this.planAccept(m, r);
+    const io = this.runIoSync(m.id, plan);
+    const after = this.applyAccept(m, plan, io);
+    after?.();
+  }
+  // 异步有序写盘（2026-12-12 录制减负）：只做磁盘写入，不在 await 前抓旧对象；写完返回 apply 回调由调用方合并到最新正本。
+  prepareAsync(id, r) {
+    return this.enqueueWrite(id, async () => {
+      const plan = this.planAccept(this.view(id), r);
+      const io = await this.runIoAsync(id, plan);
+      return { at: plan.at, apply: latest => this.applyAccept(latest, plan, io) };
+    });
   }
   recover(m) {
     const rec = this.state(m);
@@ -228,7 +388,9 @@ class MeetingRecording {
         if (options.finishKey && full.key === options.finishKey) {
           full.bytes = fs.statSync(this.file(id, full)).size; full.status = full.bytes ? 'ready' : 'empty';
           initial.recording.savedThrough = Math.max(initial.recording.savedThrough || 0, full.end);
-          if (!full.bytes) initial.recording.gaps.push({ at: full.at, end: full.end, reason: '完整录像没有录到内容' });
+          if (!full.bytes && !initial.recording.gaps.some(g => g.at === full.at && g.end === full.end && g.reason === '完整录像没有录到内容')) {
+            initial.recording.gaps.push({ at: full.at, end: full.end, reason: '完整录像没有录到内容' });
+          }
           this.m.save(initial);
         }
         if (!full.bytes || full.status === 'writing') return;
@@ -243,7 +405,9 @@ class MeetingRecording {
         const file = this.file(id, full), bytes = isMp4(full) ? await fixMp4Index(file) : await fixWebmDuration(file, full.durationMs || full.end - full.at);
         const latest = this.m.load(id); if (latest.recording?.full?.key !== full.key) return;
         Object.assign(latest.recording.full, { bytes, durationFixed: true, seekIndexVersion: 1, durationError: '' });
-        for (const field of ['repairing', 'repairPending', 'repairFailure']) delete latest.recording.full[field]; this.failures.delete(id + ':' + full.key);
+        for (const field of ['repairing', 'repairPending', 'repairFailure']) delete latest.recording.full[field];
+        this.failures.delete(id + ':' + full.key); this.attempted.delete(id + ':' + full.key);
+        if (!this.syncs.has(file)) this.syncedAt.delete(file);
         latest.recording.bytes = latest.recording.segments.reduce((n, s) => n + s.bytes, bytes); this.m.save(latest); this.errors.delete(id);
       }
       catch (e) {
@@ -300,6 +464,7 @@ class MeetingRecording {
     if (!files.length) throw new Error('这场会议没有录像');
     for (const s of files) fs.rmSync(this.file(id, s), { force: true });
     const freed = rec.bytes; rec.full = null; rec.segments = []; rec.bytes = 0; rec.deleted = { at: Date.now(), bytes: freed };
+    this.cleanupMeeting(id);
     this.m.save(m); return { freed };
   }
   // A warning, not a gate: a meeting that cannot be recorded in full is still worth recording.
