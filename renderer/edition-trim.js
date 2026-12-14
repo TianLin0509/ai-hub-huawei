@@ -53,6 +53,7 @@
       strong.after(badge);
     }
   }
+  // 公司版简化（2026-10-30 用户：同事多数只用简单操作）：个人版才用得上的入口都不显示，各项见 target.json 的 features。
   const hide = [];
   if (!featureEnabled('launchEffort')) {
     // 副标题和文案同一开关：公司版不讲「提供方」「工作根」。
@@ -71,7 +72,8 @@
     setText('#btn-global-search span', '搜索历史');
     setText('#session-search-title', '搜索历史');
     document.getElementById('btn-global-search')?.setAttribute('title', '搜索历史 (Ctrl+Shift+F)');
-    document.getElementById('btn-rail-memo')?.setAttribute('title', '回顾 · 备忘与搜索历史');
+    // 回顾按钮提示由 hub-workspaces.syncRailTitle 按布局设置（浮层版「回顾 · 备忘」，旧版「回顾 · 备忘与搜索历史」）。
+    window.hubWorkspaces?.syncRailTitle?.();
   }
   if (!featureEnabled('projectLibrary')) hide.push('.session-projects');
   // 筛选控件从页面上去掉，侧栏就按「全部」显示，升级前选过的筛选也不会留下来挡住会话。
@@ -97,6 +99,7 @@
   }
   if (require('../core/distribution').target === 'company') {
     // 公司版「Token」页（2026-12-09，原「账号」）：模型来源与用量，放在左下「个人」下方、「主题」上方。
+    // 复用原按钮（id btn-rail-accounts 不变，别处会程序化点击它）；个人版保留规则组内的账号中心。
     const button = document.getElementById('btn-rail-accounts');
     const theme = document.querySelector('#scene-rail .rail-utilities .rail-theme-wrapper');
     if (button && theme) theme.before(button);

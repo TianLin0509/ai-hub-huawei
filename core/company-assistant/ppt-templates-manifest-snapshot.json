@@ -1,7 +1,8 @@
 {
  "kind": "ppt-templates",
- "version": "1.0.0",
+ "version": "1.1.0",
  "schema": 1,
+ "minHub": "5.6.330",
  "count": 27,
  "categories": {
   "问题与价值": 4,
@@ -14,180 +15,180 @@
  },
  "files": {
   "index.json": {
-   "hash": "47a9a94c661d39d5648f5e974bee58183eb8125015cc80baa7c05d0dcb23e72b",
-   "size": 17825
+   "hash": "07d9528d58390325e10762fc941e6f287e53764ae8fe038ae89ebefadff891cd",
+   "size": 18135
   },
   "cards/R03.json": {
-   "hash": "f3ca89ac0d4f81ac4accc152121ac86632893308abc5ccc46d7017a9a2f3d64b",
+   "hash": "789a684918677d33f0dec651365e49412e6c543cd81984b0cf14a1c4fd5f1995",
    "size": 2703
   },
   "cards/R05.json": {
-   "hash": "bcfc4f527b49efdde7c4b34cd7b9ce5f4e4abd5fa52cace32730b35fa3ef7eb3",
+   "hash": "4d7266855f2fb1b5b494159151356d6fc5f41d5cd1a34e6f5a6416ce650c4a99",
    "size": 3075
   },
   "cards/R06.json": {
-   "hash": "033eddbd1d3949d808e3e0358d6c459b7d8f4dab8a4fe94578ec1b5527f4eb06",
+   "hash": "144110bfbed69b2c706cd59f01f397c7b0b5c0704c90053a1733b56b8262ac16",
    "size": 2839
   },
   "cards/R07.json": {
-   "hash": "d2e7cb9026603b15eab74fc67be4c224d0b26fca7384d015996a66eab73f921a",
+   "hash": "c1fc5fc373dc3dbc16c33dd7bad4d24229c5cde4094df295facaf9b4bc34b349",
    "size": 2910
   },
   "cards/R11.json": {
-   "hash": "8d1a9658eb43a82f4df8bef141e5cd4229a180957d11d41f293c673a022b1f9f",
-   "size": 3016
+   "hash": "e77a7ee873434da03f4087fbb199e8eaa4db2f2468e7936038e0f2de7c915c0a",
+   "size": 1885
   },
   "cards/R12.json": {
-   "hash": "ceeb3a5ab159cc3b4e24f327a28933bc606cd59e83542dd62a01f068abfb8d96",
+   "hash": "e02e8b52808809862cdb5e9739c6e985edb4fe4ef4076a9df70f82c782c00018",
    "size": 3536
   },
   "cards/R14.json": {
-   "hash": "f3633b5006c4c3f16c776405ec6cd61b7343b1a42484cfa51d6ff3cef0ad6f0c",
-   "size": 2672
+   "hash": "d25ac45418587864f0739a63c5d4fe21601ce9b496a46ef15866a8653d58101c",
+   "size": 2222
   },
   "cards/R16.json": {
-   "hash": "e5f6151ef8e3e0cc4c89a7f2fee50cb55bbeda3f10c77e05a8edd424fcf84f41",
-   "size": 2340
+   "hash": "4e4959d050a7fac4ea1ab73f955e9aa252692e7b1bcf020bd74fbb4878e46926",
+   "size": 2454
   },
   "cards/R17.json": {
-   "hash": "c9f290fa2021c4604a047405daca623ec0cf450ab67277323af646f76482f10d",
+   "hash": "6f7164c7278c7896f8b9fd281b150febbca21d030e9d91b1cc371bbdaab672b2",
    "size": 3887
   },
   "cards/R23.json": {
-   "hash": "979c13a1c7dd876d132708c5745f717a6b1785772d2c02f046edd103eb30d718",
-   "size": 3621
+   "hash": "96d92eb9dcaad0e33d6c01c8f9e1a083ccfae47414762af3d0f399f1dcedddd2",
+   "size": 3630
   },
   "cards/R24.json": {
-   "hash": "68ec0a629b06078eec8fbaa5f6af96b475127d50d98380569033a017ba38d1f0",
+   "hash": "d84bc27897d9b897df3464652e035a580f469631ab612211e969d9cf4bfba682",
    "size": 2538
   },
   "cards/R26.json": {
-   "hash": "8741f60d7c747cdb126de2c9a99d729e49aa9d4a351c9bca441dbe742493a9d3",
-   "size": 3243
+   "hash": "c8d21a089a1afd379f8e99dfee42e72919849afc51e615400f4e50672ad135f7",
+   "size": 3255
   },
   "cards/R28.json": {
-   "hash": "791b4a769916c3e3d7a5a3d77ef1438bf908f371b60d1448de1f03f45f23d435",
+   "hash": "fb681c1b7ad1bbf62395c228db3ff04698009f8395edfc66c4f68c1066b460cd",
    "size": 2800
   },
   "cards/R30.json": {
-   "hash": "fe9b37906b3d013b61e4262934a0d4a9c6d310a5e85de1f83bfe07ef7543320c",
-   "size": 1623
+   "hash": "5b55462f38606307002082a8c4bbb53b01b272e4ce6653f790b05074d40f4886",
+   "size": 1741
   },
   "cards/R31.json": {
-   "hash": "1e8590108e2a3a83e783f6a1c6536834466f5b3f928140bb6985800ce3959144",
-   "size": 4061
+   "hash": "7a81c1b47ef136f37d9429dd0a0992adbdb6469af5527d0a58f70a07b04b8b4d",
+   "size": 2197
   },
   "cards/R32.json": {
-   "hash": "c684289aac4524e86b5f7b76dfc7a48afb4afdf528cf3c673dce314e45d8e8af",
-   "size": 2346
+   "hash": "9af9dd146b497c018642963929ebec4023322bcb4432d12bca00ba56fb0f6c04",
+   "size": 2225
   },
   "cards/R34.json": {
-   "hash": "5c6bd7470e085727df67b0c8b82a62cdf75651dd4b6235be93c87fdd3ce94490",
+   "hash": "44567bf7d5c2d73c107047f8fc7ff04f5c0b1b15bbef8eaf9de19ce6baa95d94",
    "size": 3431
   },
   "cards/R35.json": {
-   "hash": "22ebd99c6cbaf46a87e185cbe9bd8fc33e14e585d2c0891d3f1b2d296320f57b",
+   "hash": "120856179d67afc9c9b03b19a805c86f0a5d36f9ba4031370ba8846267deda71",
    "size": 2148
   },
   "cards/R36.json": {
-   "hash": "bf253d7826699f3ae641c192eb4d0bb7483e0e010008d8c89efb93acdd4b9079",
+   "hash": "8c1da8b9a30a8e286da06e9081c20f3230202192f5ba35652ce8238f46acd33c",
    "size": 3254
   },
   "cards/S01.json": {
-   "hash": "e5f9f024cb72e67ed07d41a8d2575a325df421749df34a0e5001ef33b5b62732",
+   "hash": "65f32384acd5bb01ab80a2de8f4cdacecfb218210831e2ae2b887d042240e635",
    "size": 1142
   },
   "cards/S02.json": {
-   "hash": "795b2734810948691378d0cdf2f41e0666b469566c7b0f7f45252205e4581cc4",
+   "hash": "ac9053f5025e109be28a972ad2b85fbc3c824c419c1bcaa9642f10fd73905dee",
    "size": 1200
   },
   "cards/U01.json": {
-   "hash": "1065bac0db7b80c5e429b34a7fe83cc2ed6a542cd8c191b86e3a04c0fca3004e",
-   "size": 2338
+   "hash": "8eeb27fc3b9fa4f27ecd780f2f5a80fcad6428daac70c8d35b7566d18d6e78ea",
+   "size": 2408
   },
   "cards/U02.json": {
-   "hash": "93beaa05c6e745f92164f59f3e3df6c3cfe3243543af2acc202ace4d5899eb5b",
+   "hash": "7ff23a654af3f47abc9f848382ce2e650fdaf00df848fd2a4de5965949c55ef4",
    "size": 1406
   },
   "cards/U03.json": {
-   "hash": "11cc7605c3f0b349359f6b8b1475d0223d13e29a7ce69c7417539a109ecdc116",
+   "hash": "6f0e891c2cffcdd7f2171792f8a9d21ecce5710d92602adc833b0bee87b0be0d",
    "size": 2719
   },
   "cards/U04.json": {
-   "hash": "16f493315f250e59e7f61fba37ec30ae6700185c0ed15ece021f8569d79b12b5",
-   "size": 2565
+   "hash": "a3150216ec028e57260f8bec350a116955573e8b4919148aae90dc56a80bbff4",
+   "size": 2592
   },
   "cards/U05.json": {
-   "hash": "5f92992221fe07ae021100ca56c520ac72cc16062bb8407b78f23c6e07e92bd4",
+   "hash": "3c13202efe62093c0ab46fe5af8ad35073ff90eb2bca534289ad7dccc06ac2dd",
    "size": 2621
   },
   "cards/U06.json": {
-   "hash": "a7b2df6a10987a81795a547b8a43e7661bb69934ce85265e47cac9b87cf0aa82",
+   "hash": "a28390e8ebe3579cdd6a967b1f499ae6fb97b395512095476a62be996bae0689",
    "size": 2093
   },
   "previews/R03.png": {
-   "hash": "932e4c14e00bf0eccc938342b69752374e14707a2a518259f844b3d32c4c231c",
-   "size": 78122
+   "hash": "16a7516f8ecf1c9c672a001b14b56d24a41d6a622fed8e3e961d91fdafb72b5e",
+   "size": 77886
   },
   "previews/R05.png": {
    "hash": "0c451d694d718a28e05743be4e9a53c4e000d8d4ff985aba8a2e7f9dddfc906f",
    "size": 68217
   },
   "previews/R06.png": {
-   "hash": "115497f45d9c4a734c839cfb3005d0995ba9a322de17e4198c2f51641b0f2976",
-   "size": 78192
+   "hash": "b01b26ff6380098983bf3256b0b3db2e7864725dea69b934f89297becf141109",
+   "size": 78202
   },
   "previews/R07.png": {
-   "hash": "5d003fce41a01c3e9a9306cd4bfb2f1864863abb6785c1bb683c1cab2c51f29b",
-   "size": 73489
+   "hash": "095e768fad2c0968c3180a88b1d1d7d42b76d7b0eee1928b9fec7c7c84fee007",
+   "size": 72838
   },
   "previews/R11.png": {
-   "hash": "0b7d4b0b6b4798538337b5dfd0ad6068ade368b3fead023a6c31961e6d8718d2",
-   "size": 62669
+   "hash": "d8499ae45fffe5455a60be5a252b39b2f0efbe0e1f6b1d1a11e388bbe6d768df",
+   "size": 82827
   },
   "previews/R12.png": {
-   "hash": "08d8add4464325d53bb4b4358ce49cd465e810d7c1ba4912e2573d35a946fbaf",
-   "size": 90803
+   "hash": "f0c730bf3243bd08285ec1af69345fe896b643d118e1a45afc94f3193a207346",
+   "size": 88384
   },
   "previews/R14.png": {
-   "hash": "6cfc056e4dd0bb93a0e603e4118c2e9178dcd6031289868fc66a9b88c3db1bcd",
-   "size": 82176
+   "hash": "07918e74c603ed2ccd0246bef7084e9e333b168773d1876158c56248c2ae74e9",
+   "size": 87166
   },
   "previews/R16.png": {
-   "hash": "5c1b2353c89e57b8ab1d20b0d7d9f396b59dd8e0841ef8d3d7b2fe98d7d39367",
-   "size": 76032
+   "hash": "cbdb1c66d344b62b99cf8f96d0328e317abca60c99f42090d30172825a49db23",
+   "size": 78319
   },
   "previews/R17.png": {
-   "hash": "e4248e970e0ff1f83739c1f3b4d58cfe4532b1e4511edfa253fb8fd3cd91d1b9",
-   "size": 70937
+   "hash": "86e904968c674b34f736e2e5d444e65a33788b3dfeb3ab2a05a98a4ca6c33baa",
+   "size": 70516
   },
   "previews/R23.png": {
    "hash": "7deacbd318890caad97dead37d09a87fda78f4c2ddab5df8d8667a69cbdf2e92",
    "size": 91190
   },
   "previews/R24.png": {
-   "hash": "dbdacadc68ada3db24dd560c5b458fb6c6e9e482cbac796a893b4c9712365254",
-   "size": 76753
+   "hash": "32a7bd380c66c01b85346de7041b6c5120d4a7461fbb4450863f895e86d439d8",
+   "size": 76486
   },
   "previews/R26.png": {
    "hash": "36f8337ec8069261929cd1092adecf24fb74dfb6bd6d92d57d725c23539270a2",
    "size": 110205
   },
   "previews/R28.png": {
-   "hash": "2c2058aa800f2c71b8f0202f687c123abecbb6102456cd0d3508470b45bdc6ac",
-   "size": 87296
+   "hash": "cd3507b5d757b8a441d3498f3b0a1ded9480ff976a12a3a3182cb9b525b0e1b3",
+   "size": 87009
   },
   "previews/R30.png": {
    "hash": "bfb22f1245aaed31a9fc36bf78ea99eb6bd622968920242418e294356cb462b9",
    "size": 75173
   },
   "previews/R31.png": {
-   "hash": "ff4b5460d3baec65b5dac78491adb32dee894011e1869572c494e6c78c061692",
-   "size": 102624
+   "hash": "65e736ec739e8d218b35716c40e9bc4dce925011262dd64987108fdf296a6960",
+   "size": 77532
   },
   "previews/R32.png": {
-   "hash": "daa040c4b22b21d2eb4b4276180409933b6ca6ea15d682f391253152e6751e9b",
-   "size": 69909
+   "hash": "24b544adfd5555367ef8cf6a84916276114d3a247af9cecf781cc2d9833002e0",
+   "size": 65593
   },
   "previews/R34.png": {
    "hash": "0c07c71e8e967c405c49fb23b6c77073cb1a0589047901f979c013652c629a38",
@@ -218,16 +219,16 @@
    "size": 44505
   },
   "previews/U03.png": {
-   "hash": "d07b69d81fe82ad9e15ed81c92f71f25f3e0c94c374972006def2e3cc5951e8d",
-   "size": 50823
+   "hash": "6691a4aa833cdfc94b454aecd696b43f6c9428e095008c208696c708f5d369e0",
+   "size": 50808
   },
   "previews/U04.png": {
    "hash": "b47ffd6d220f92bcccfb8d88f91b369f205c48293afbe875202db90f9a46ff54",
    "size": 53555
   },
   "previews/U05.png": {
-   "hash": "458130e9eba27dd245d09de9f77989d99c4421f888b67bcb0401523df5f2da95",
-   "size": 84599
+   "hash": "ba67862b972c5fa1b9c6d375fe7493a88a8c50df2a88a021b310142c8200cea9",
+   "size": 84653
   },
   "previews/U06.png": {
    "hash": "dd86b2bc4f89826f75d66c5152a78b0c4085918616d8c537a0b6831156850916",
@@ -250,20 +251,20 @@
    "size": 2436
   },
   "specs/R11.json": {
-   "hash": "1752c49d5fc5bb0b6ebc787260d173ab3e3589c7a6bf51d2734b826d90940db8",
-   "size": 2267
+   "hash": "54c9bcfd38a409c4d8d2db6a54d81a7a8aa0899857b4d280411bdee88e74b650",
+   "size": 1497
   },
   "specs/R12.json": {
    "hash": "7a9a6035cb9daff8f4803ba1062883645958c2a48f9bef88e4137d926dad9dd9",
    "size": 4205
   },
   "specs/R14.json": {
-   "hash": "aad23275b17c809e0f58885b35572a208cd6a71aae68d2985f8f1cc69945215d",
-   "size": 3561
+   "hash": "2f98d81845cc4a87010b0df1baa46e5ba29165db656e6ba0118509cf4668d9c6",
+   "size": 2747
   },
   "specs/R16.json": {
-   "hash": "488d619ecf68ea300ba647848d19ce10594d78163a4f3536e0ca48b27e4d8a2a",
-   "size": 1611
+   "hash": "5add146f8878e710700868109c35e4dc5e66fe9b49310bc3d3f2d7d7d63d7799",
+   "size": 1700
   },
   "specs/R17.json": {
    "hash": "691d570b23d6e18ebbfc7cc5e920bdd9bfd13e2464a7fe662390a6999a8cfca8",
@@ -290,12 +291,12 @@
    "size": 1393
   },
   "specs/R31.json": {
-   "hash": "ce674e2f075590199b878e212a02e8ff1974a58410e0c6fdadfeb6f5615a087c",
-   "size": 4239
+   "hash": "3e3b9a440f81552b3f1ddc1eb9e86eddfa86b80072ced6b9cbfbb65e5c2174bd",
+   "size": 1875
   },
   "specs/R32.json": {
-   "hash": "5395b16b366c96f73383fa0db66cb923b2984f47e5118f10aeb2f9dbdb74579e",
-   "size": 2455
+   "hash": "c6e0819b57f70467e15b7ca1404609388afdde25c314f34867cdbf57092fec1d",
+   "size": 1186
   },
   "specs/R34.json": {
    "hash": "141cec0fc2cd7babefb1e7b1133cc1acfb3639c0b6e5f890d85438d241890fb9",
@@ -342,117 +343,117 @@
    "size": 2111
   },
   "templates/R03.pptx": {
-   "hash": "27be685dda008a21caca738977aad4a4ce4e3d42f7cdcf47a7f924df2a639ed0",
-   "size": 8346
+   "hash": "5d83ca2f4914c95d6832fc9076b46327815791e2d507616bcc9520f4fe324e8d",
+   "size": 8266
   },
   "templates/R05.pptx": {
-   "hash": "232557be789a13dc6c4a0dc083ca7fc07cd3cb53780c52b2364806a3371f9a31",
-   "size": 8465
+   "hash": "e4bafd125e744f28f00bfa212d16af09afe3b0ed3b4707cdee5d574b54dcb469",
+   "size": 8469
   },
   "templates/R06.pptx": {
-   "hash": "908098bb73bb48d2764f709ada45e44fc23b553f0218bbc77daf95bd6b082a97",
-   "size": 8332
+   "hash": "9e5dc37e5461754fc316af8077819debd074f367bd0d181c62fb079f3462f493",
+   "size": 8319
   },
   "templates/R07.pptx": {
-   "hash": "963a1ea584ac9caaad789813aff7124719dd966e0a1c0a3281b7a0d855dbe5b2",
-   "size": 8402
+   "hash": "c4be112edda45840184cdd681729955c234c0c2c2ae34c42e0e7375769a3dd45",
+   "size": 8331
   },
   "templates/R11.pptx": {
-   "hash": "c28f866e1693a07c66dfb295e98ea134691631c280d38240b5dbae6ce5941548",
-   "size": 7950
+   "hash": "a8fed2e8c7f2fee014df098a9758286035f5fcd98136dee70a04a32e3e1051aa",
+   "size": 8276
   },
   "templates/R12.pptx": {
-   "hash": "7f0b49cd25c2e8545ab1333e188e98a21b85326a34e5f75c442db4a1abac1a4b",
-   "size": 8673
+   "hash": "228cd84fbf4b24b5eacbe1ec82b053afd85f5d214a68a079d0379003dcb307ee",
+   "size": 8619
   },
   "templates/R14.pptx": {
-   "hash": "0f33bb29847fb6625316cf1853972109098f38f1b423db1a1ba807e1cc48998f",
-   "size": 8325
+   "hash": "dd05b8b6aace15758e8f0210de164b16bce46bea713247fb4866b8a73a70b779",
+   "size": 8769
   },
   "templates/R16.pptx": {
-   "hash": "fc10c4fc1bf941e27fb7d49d624efc7efa7aa060427b5b3266ad29034e5e493f",
-   "size": 8280
+   "hash": "b8add74c942c17890191e6a830c1f7927cff52dcc56e1d2b68129479bba80ad1",
+   "size": 8421
   },
   "templates/R17.pptx": {
-   "hash": "02b1fefb568f6206a24a69b6c925fc803904a9a0d6e33e5f2f58c38c7a64a344",
-   "size": 8958
+   "hash": "b8b6c819cbb2b5a06cec5a7b4ff99658a4f941ec6b1357dfab729805311f01d1",
+   "size": 8882
   },
   "templates/R23.pptx": {
-   "hash": "411eb7c450c8a7229e785175d0d2c7f76aadaf5a0c54985dda54459795b0b31e",
-   "size": 9027
+   "hash": "26d9b4136cd0e8e68cbcfe18671be5ae27e1fe151055679066a13d6f39761998",
+   "size": 9078
   },
   "templates/R24.pptx": {
-   "hash": "465c58938b70e613c6b6a2f49869fea32054a05666ee5f3fbfb17d1e233f53ea",
-   "size": 8320
+   "hash": "cb25de75e6c8f96f14911e42fb6d727c7759ddf4f22041ce7b18c56a62f08659",
+   "size": 8242
   },
   "templates/R26.pptx": {
-   "hash": "331638a37c9d967e62eac1694492c1678eec8d19026cfcae0c4e5883a6be7f4f",
-   "size": 8955
+   "hash": "d4468b24b0e5933347e6d7a0f96a891eb2f2598b8b1e9a3b8e5a0c9dbc87ac5d",
+   "size": 8987
   },
   "templates/R28.pptx": {
-   "hash": "271404b0858178be0edbff14d1e811df5f0e1c4839da15e9b49303c90f64ec8c",
-   "size": 8908
+   "hash": "e4fc7825ef49a6207590f31d6d191b296a20b6c20621f3c37da2fb73b9526a17",
+   "size": 8845
   },
   "templates/R30.pptx": {
-   "hash": "5657edf7cef84e199e89104000ed170e4400d4b40996479a4daa1ccbaca88dea",
-   "size": 7874
+   "hash": "46c4224ebb625bce069b953a259e83482a805e901c8fbb1c2e0766a7982a4d23",
+   "size": 7868
   },
   "templates/R31.pptx": {
-   "hash": "ed44b60a0220c18affcbbade13fc4e35361e16110ded0cbe83ac8c760c39bccd",
-   "size": 8274
+   "hash": "82419d09ea1b01974ad2897e7094a0424ef19e4bd40d74e0aa2b3a7d661a3051",
+   "size": 7972
   },
   "templates/R32.pptx": {
-   "hash": "8664cec940fce18c2e9dd5f707bffc6fbbccde5e06ff9aa59a868347444478bf",
-   "size": 8332
+   "hash": "9b3ff589df507c12fbefea99c15fbf7730d3b782e9ca86afa0caeeb6ef1ae211",
+   "size": 8429
   },
   "templates/R34.pptx": {
-   "hash": "cf024cc470f6e7b15d6fb51396c09ff1c594b3ec5439be8e7aca22e8dc904e99",
-   "size": 8156
+   "hash": "0b281770d56c0e857642e81dacfcde1675f8b4ba3aec12997811fe08aa9b9df4",
+   "size": 8160
   },
   "templates/R35.pptx": {
-   "hash": "345cd360d93cac5a7c9e82a4947a78fd300eff4e089a023c7972af407b1354d0",
-   "size": 8412
+   "hash": "4759c5e97a283020466e3c3319d2d442e57c818731625068c929475e5c0077b2",
+   "size": 8421
   },
   "templates/R36.pptx": {
-   "hash": "f37f8f30714829fa5c180610b1ea3b5bbe91b8925bb31580626e0501ed375760",
-   "size": 8005
+   "hash": "4fc87cb57c75e78aa0dafac5d55821baef7bc33d4ea013dccd1d5fddee18604a",
+   "size": 7988
   },
   "templates/S01.pptx": {
-   "hash": "058441ff7ea8cd8b9abbb7fb63d2f05eb1d7fbe64f13b9382e909d41dfa47259",
-   "size": 7161
+   "hash": "a20360c52ddf979c4398d1cbc403dc0abe5ec445596d59ad9b3c0fdc9fc67094",
+   "size": 7118
   },
   "templates/S02.pptx": {
-   "hash": "1b271d47edc7096b78587156a21634854669c769c1adeff974a72d49d378ac66",
-   "size": 7318
+   "hash": "e684975da5cf937c3672f0966232c2afcdedb159aa8b97260b81c2074e5b7a59",
+   "size": 7283
   },
   "templates/U01.pptx": {
-   "hash": "43f20ceadd473fa188821d147d88ca31499d35460e213ebdbb13918a382e52d9",
-   "size": 7891
+   "hash": "1d7caafeae7fb89cd4d9f6b61beebcaca6d291761d695befa1dceb46057754f9",
+   "size": 7865
   },
   "templates/U02.pptx": {
-   "hash": "057284029be5381ad8667d35ffba70e9d91ead59c174798874c997ac339c4910",
-   "size": 7564
+   "hash": "2fb9a20ac538fc8a48feb1355bc475dcc9c715f0d84abe746d1424ab87bd1783",
+   "size": 7535
   },
   "templates/U03.pptx": {
-   "hash": "b85fc7a69d9bc4abe674e8ed78f2608af363480ccbc0ac742e0e21d23257a93e",
-   "size": 7963
+   "hash": "287eb01db74bb87bc49b721707ef513762259ef896c9511b7ac1da19920c9a4e",
+   "size": 7957
   },
   "templates/U04.pptx": {
-   "hash": "b90a6bad6c56d98dc756ddca1b641e085d92398f406ff2932c404931f3e69df1",
-   "size": 7882
+   "hash": "e278d2e35bfa6b62c8f46139dd9ac0688cc8ce1da2053e70f2cebf513ad117ce",
+   "size": 7894
   },
   "templates/U05.pptx": {
-   "hash": "9366fb8684f833bf9c14176d34f25d610a9dd85e0bfed6f41c633b95b38e8a44",
-   "size": 8201
+   "hash": "9fa8bed30106b6b8274aaca99b7bf550fa40c70f3a969ff626c81910ca34e1d8",
+   "size": 8097
   },
   "templates/U06.pptx": {
-   "hash": "c1af51df2ef86d98051ad93bd677824b70805a2c27343b4c2d6628e695b9870e",
-   "size": 8349
+   "hash": "2eb94297402da4c1d347c815c63611c039979cd586fc4a00c46c3184eb0f3710",
+   "size": 8348
   }
  },
  "archive": {
   "name": "component.zip",
-  "hash": "155082239355854416a60091c302891e85d7c0256e3ae53d0afe51eb4581d4f2",
-  "size": 2170718
+  "hash": "4247dcbe4bb031c0e9b081330875d6d3a1b0fe8bc6dfcf37f56549ccfedbd5e3",
+  "size": 2164411
  }
 }

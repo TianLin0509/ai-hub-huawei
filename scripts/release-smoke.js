@@ -34,6 +34,9 @@ const PATHS = [
   { id: 'crash-recovery', name: '界面进程崩了自动重新载入、会话还在', script: 'tests/e2e-renderer-crash-recovery-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   // 群聊加千问收一轮（12-12 总负责人 #796）：没装千问或没 key 记「跳过：原因」；HUB_SMOKE_EXE 给了就用安装包跑。
   { id: 'group-qwen', name: '群聊加千问收一轮（没装或没 key 时跳过并写明原因）', script: 'tests/e2e-release-smoke-qwen-group-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
+  // 搜索历史浮层（12-14 HUB-H 总负责人要求进核心冒烟）：Ctrl+Shift+F 与标题栏入口弹浮层、同会话合并、Tab 切命中、双击定位、公司版文字；
+  // 设 HUBH_E2E_CODEAGENT=1（绿区真 CodeAgent）时再验号池账号失效的会话只读打开与草稿保留。
+  { id: 'search-palette', name: '搜索历史浮层：弹出、同会话合并、Tab 切命中、双击定位到原话、回顾只剩备忘', script: 'tests/e2e-yesterday-palette-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'ppt-fill', name: 'PPT 做页「按模板填」：选模板勾页看缩略图、贴材料开始、进度、结果卡片与报告、失败重试', script: 'tests/e2e-ppt-fill-cdp.js', outEnv: 'PPT_UI_OUT', timeoutMs: STEP_TIMEOUT_MS },
 ];
 

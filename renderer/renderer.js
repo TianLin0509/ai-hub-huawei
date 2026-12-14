@@ -1853,6 +1853,8 @@ async function selectMeeting(meetingId, opts = {}) {
   window.hubWorkspaces?.close();
   void savePreviewState({ nonBlocking: true });
   activeSessionId = null;
+  // 进群聊也算「点了别处」：唤醒中、正在打开的会话完成后不再把人拉回来（启动早期序号还没初始化时跳过）。
+  try { sessionOpenIntent += 1; } catch (_) { /* 启动早期 */ }
   suspendInactiveTerminalRenderers(null);
   if (typeof cardMultiSelectController !== 'undefined') cardMultiSelectController.setVisible(false);
   activeMeetingId = meetingId;
@@ -1866,7 +1868,7 @@ async function selectMeeting(meetingId, opts = {}) {
   if (terminalPanelEl) terminalPanelEl.classList.remove('home-active');
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -2800,7 +2802,7 @@ const APP_TOOLBAR_VIEWS = [
 function getReadingSurface() {
   // Detached full-page tabs are above the session stage. Keep their mounted
   // controls and content instead of copying them into a fullscreen shell.
-  for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'skill-plaza-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel', ...APP_TOOLBAR_VIEWS.map(v => v.id)]) {
+  for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel', ...APP_TOOLBAR_VIEWS.map(v => v.id)]) {
     const panel = document.getElementById(id);
     if (panelIsVisible(panel)) return panel;
   }
@@ -2830,6 +2832,7 @@ function paintAppToolbarForView(label) {
   if (label !== '分身') window.__avatarHide?.();
   if (label !== '员工助手') window.__weclawHide?.();
   if (label !== 'WeLink') window.__welinkBlackboardHide?.();
+  if (label !== '轻舟') window.__qingzhouHide?.();
   if (label !== '技能广场') window.__skillPlazaHide?.();
   if (label !== 'AI 网页') window.__webSessionHide?.();
   if (label !== '网页圆桌') window.__webRoundtableHide?.();
@@ -3134,7 +3137,7 @@ function paintCrumbTeammateVisitor(session) {
 }
 
 function currentAppToolbarView() {
-  for (const [id, label] of [['web-session-panel', 'AI 网页'], ['web-roundtable-panel', '网页圆桌'], ['team-page', '团队'], ['avatar-page', '分身'], ['weclaw-page', '员工助手'], ['skill-plaza-page', '技能广场'], ['welink-blackboard-page', 'WeLink'], ['cloud-page', '云端'], ['assistant-page', '助理'], ['wireless-page', '无线'], ['account-page', '账号'], ['hub-workspace', '资源与回顾'], ['memo-panel', '速记']]) {
+  for (const [id, label] of [['web-session-panel', 'AI 网页'], ['web-roundtable-panel', '网页圆桌'], ['team-page', '团队'], ['avatar-page', '分身'], ['weclaw-page', '员工助手'], ['qingzhou-page', '轻舟'], ['skill-plaza-page', '技能广场'], ['welink-blackboard-page', 'WeLink'], ['cloud-page', '云端'], ['assistant-page', '助理'], ['wireless-page', '无线'], ['account-page', '账号'], ['hub-workspace', '资源与回顾'], ['memo-panel', '速记']]) {
     if (panelIsVisible(document.getElementById(id))) return label;
   }
   for (const view of APP_TOOLBAR_VIEWS) {
@@ -3181,7 +3184,7 @@ if (typeof MutationObserver === 'function') {
   // These tabs mount outside app-body. Watch only their own visibility, never
   // streamed text or every descendant mutation.
   const watchReadingTabs = () => {
-    for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel']) {
+    for (const id of ['team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'welink-blackboard-page', 'cloud-page', 'assistant-page', 'wireless-page', 'account-page', 'hub-workspace', 'memo-panel']) {
       const el = document.getElementById(id);
       if (el) _appToolbarObserver.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
     }
@@ -3519,7 +3522,9 @@ function showTerminal(sessionId, opts = { focus: true }) {
   if (cached._floatingInput) { try { cached._floatingInput.dispose(); } catch {} cached._floatingInput = null; }
   cached._floatingInput = session.readOnly
     ? null
-    : mountFloatingInput(sessionId, termContainer, cached.terminal);
+    : isAccountLocked(sessionId, session)
+      ? mountAccountLockedBar(sessionId, termContainer)
+      : mountFloatingInput(sessionId, termContainer, cached.terminal);
   updateFloatingBarState();
   if (_wakeRefocus.delete(sessionId)) {
     const box = cached._floatingInput?.inputBox || [...document.querySelectorAll('.floating-input-bar')].find(b => b.dataset.sessionId === sessionId)?.querySelector('.floating-input-box');
@@ -8632,7 +8637,7 @@ async function selectSession(id, opts = {}) {
   }
   if (window.__xresearchHide) window.__xresearchHide(); // 2026-07-23 投研面板互斥
   if (window.__studyHide) window.__studyHide(); // 2026-09-01 学习面板互斥
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -8678,6 +8683,15 @@ async function selectSession(id, opts = {}) {
   // CLI restart never looks like a dropped click.
   if (session.status === 'dormant') {
     if (opts.inspectOnly) return;
+    // 账号用不了：只画历史卡片和只读条，不再尝试唤醒（每次都会被同一个原因拦下）。
+    // 占位页上的「重试」：先清掉旧的账号锁再唤醒；仍是账号问题会重新上锁（移植审查 P1-3）。
+    if (opts.resumeRetry) accountLockedSessions.delete(id);
+    if (isAccountLocked(id, session)) {
+      ipcRenderer.send('focus-session', { sessionId: null });
+      if (!showDormantWakeCard(id, { focus: false })) showDormantResumePlaceholder(session, new Error(accountLockedSessions.get(id)));
+      scheduleSessionListRender();
+      return;
+    }
     if (opts.resumeRetry) {
       // 防止按钮状态过期或连续点击；确认完成前不重置超时时钟。
       let retryStatus;
@@ -8725,7 +8739,9 @@ async function selectSession(id, opts = {}) {
     let opening;
     try { opening = await ipcRenderer.invoke('session:open-status', id, { reconcile: opts.resumeRetry === true }); }
     catch (error) { opening = { available: false, message: error.message || String(error) }; }
-    if (intent !== sessionOpenIntent || activeSessionId !== id) {
+    // 只弹出面板（桌面整理、备忘等）不算走开，唤醒照常发起；同一会话又被点了一次（有更新的检查接手）时这次退出（第 6 轮核对）。
+    const openStatusIntent = sessions.get(id)?._openStatusIntent ?? session._openStatusIntent;
+    if (activeSessionId !== id || (intent !== sessionOpenIntent && (userLeftSession(id) || openStatusIntent !== intent))) {
       clearChecking();
       // 没有后继检查或唤醒接手时收掉这次的「检查中」，免得状态行一直挂着、发的话一直排队（排队的按没发出结算、原文放回）。
       if (!_pendingDormantResumes.has(id) && (activeSessionId !== id || !sessions.get(id)?._openStatusIntent)) wakeSurface.clear(id);
@@ -8760,7 +8776,8 @@ async function selectSession(id, opts = {}) {
     scheduleSessionListRender();
     void startDormantWake(id, { ...opts, selectIntent: intent }, { wakeCard }).catch((error) => {
       // 卡片在时失败原因和「重试」写在状态行；没有卡片时整屏占位给原因和恢复按钮。过期请求不能打断新选择。
-      if (!wakeCard && activeSessionId === id && intent === sessionOpenIntent && sessions.get(id)?.status === 'dormant') showDormantResumePlaceholder(session, error);
+      // 账号用不了：startDormantWake 已换成卡片 + 只读条，这里不再盖整屏占位（移植审查 P1-2）。
+      if (!wakeCard && !isAccountLocked(id) && activeSessionId === id && (intent === sessionOpenIntent || !userLeftSession(id)) && sessions.get(id)?.status === 'dormant') showDormantResumePlaceholder(session, error);
     });
     return;
   }
@@ -8956,48 +8973,68 @@ async function waitForRendererSession(sessionId, timeoutMs = 3000) {
   return sessions.get(sessionId) || null;
 }
 
-function focusOrdinarySearchHit(hit, preview) {
-  const overlay = document.getElementById('msg-overlay');
-  if (!overlay) return false;
+// 昨日之我跳转定位（2026-12-14）：只滚到命中的那张卡片并闪框，不再往页面里插一段命中原文。
+// 命中在首屏卡片之外（更早的历史）时，按需补载更早的卡片再定位；按事件 id 找不到（命中来自同一会话
+// 换号/恢复前的旧记录）就按原话文字找卡片；都找不到只在右下角提示一句。
+function searchHitCardText(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+function findSearchHitCard(overlay, hit, text, { byText = true } = {}) {
   const eventId = hit && hit.bestMatch && hit.bestMatch.eventId;
-  let card = null;
   if (eventId && eventId !== 'title') {
-    try { card = overlay.querySelector(`.turn-card[data-turn-id="${CSS.escape(String(eventId))}"]`); }
-    catch {}
+    let card = null;
+    try { card = overlay.querySelector(`.turn-card[data-turn-id="${CSS.escape(String(eventId))}"]`); } catch {}
     // Claude history exposes each assistant message under the parser's display
     // ID, while the search index retains the underlying transcript entry ID.
     if (!card && hit.nativeFamily === 'claude') {
-      card = overlay.querySelector(`.turn-card[data-turn-id="${CSS.escape('claude-message-' + String(eventId))}"]`);
+      try { card = overlay.querySelector(`.turn-card[data-turn-id="${CSS.escape('claude-message-' + String(eventId))}"]`); } catch {}
     }
+    if (card) return card;
   }
-  if (card) {
-    cardFollowScroll.pause();
-    card.classList.add('global-search-focus');
-    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    setTimeout(() => { if (card.isConnected) card.classList.remove('global-search-focus'); }, 1500);
-    return true;
-  }
+  if (!byText) return null;
+  const needle = searchHitCardText(text).slice(0, 48);
+  if (needle.length < 6) return null;
+  return [...overlay.querySelectorAll('.turn-card')].find(card => searchHitCardText(card.textContent).includes(needle)) || null;
+}
 
+let searchFocusSeq = 0;
+async function focusOrdinarySearchHit(hit, preview, targetId = activeSessionId, focusSeq = ++searchFocusSeq) {
+  const overlay = document.getElementById('msg-overlay');
+  // 打开途中用户切到了别的会话：不在别的会话里补载、定位或提示（审查 P1-4）。
+  if (!overlay || targetId !== activeSessionId) return false;
   const match = preview && Array.isArray(preview.context)
     ? (preview.context.find(item => item && item.isMatch) || preview.context[0])
     : null;
   const text = match && match.text || hit && hit.bestMatch && hit.bestMatch.text || '';
-  if (!text) return false;
-  const existing = overlay.querySelector('.global-search-history-focus');
-  if (existing) existing.remove();
-  const notice = document.createElement('section');
-  notice.className = 'global-search-history-focus';
-  const title = document.createElement('strong');
-  title.textContent = eventId === 'title'
-    ? '昨日之我 · 命中会话标题'
-    : '昨日之我 · 命中较早历史（当前卡片窗口之外）';
-  const body = document.createElement('p');
-  body.textContent = text;
-  notice.append(title, body);
-  cardFollowScroll.pause();
-  overlay.prepend(notice);
-  notice.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  return true;
+  const eventId = hit && hit.bestMatch && hit.bestMatch.eventId;
+  const sid = targetId;
+  // 先按事件 id 精确找，必要时补载更早的卡片；补载到头仍没有，才按原话文字找（审查 P1-3：同样的话近处也有时，文字匹配会抢先定位错）。
+  let card = findSearchHitCard(overlay, hit, text, { byText: false });
+  // 每次把窗口放大 4 倍（8→32→128→512→2048→8192 张），最多 6 次；切走会话、补载没有进展就停（审查 P2-2）。
+  for (let round = 0; !card && eventId && eventId !== 'title' && round < 6; round += 1) {
+    const state = cardHistoryPager.get(sid);
+    if (!state.more || sid !== activeSessionId) break;
+    const before = state.limit;
+    await cardHistoryPager.more(sid, overlay, Math.max(state.limit * 4, state.limit + cardHistoryPager.PAGE_CARDS));
+    if (sid !== activeSessionId || focusSeq !== searchFocusSeq) return false;
+    card = findSearchHitCard(overlay, hit, text, { byText: false });
+    if (!card && cardHistoryPager.get(sid).limit <= before) break;
+  }
+  if (sid !== activeSessionId || focusSeq !== searchFocusSeq) return false;
+  // 只有整段历史都已载入、按事件 id 仍找不到时才按文字找；还没载完（达到上限、补载失败）就不猜（复审第 5 条）。
+  if (!card && !cardHistoryPager.get(sid).more) card = findSearchHitCard(overlay, hit, text);
+  if (card) {
+    cardFollowScroll.pause();
+    card.classList.remove('global-search-focus');
+    void card.offsetWidth;
+    card.classList.add('global-search-focus');
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setTimeout(() => { if (card.isConnected) card.classList.remove('global-search-focus'); }, 2400);
+    return true;
+  }
+  if (!eventId || eventId === 'title' || hit?.bestMatch?.scope === 'title') return false;
+  require('./ui-feedback').showHubNotice({ key: 'search-hit-not-found', level: 'info', title: '没找到原话所在的卡片', text: '会话已打开；这句可能在更早的记录里，可以往上翻或用 Ctrl+F 找。' });
+  return false;
 }
 
 async function createSessionFromSearchHit(hit) {
@@ -9012,7 +9049,26 @@ async function createSessionFromSearchHit(hit) {
   return ipcRenderer.invoke('create-session', request);
 }
 
+// 唤醒、搜索打开期间用户是不是真的走开了：当前已不是这个会话，或主页、团队页、工具整页盖在上面。
+// 只弹出面板（桌面整理、备忘、记忆等）不算，会话照常在底下醒来（第 5 轮核对：只看打开序号会把面板误判成走开，卡在唤醒占位）。
+function userLeftSession(id) {
+  return activeSessionId !== id || document.body.classList.contains('team-page-open')
+    || !!terminalPanelEl?.classList.contains('home-active') || coveringPageOpen();
+}
+// 盖住会话区的整页（定时、远程、群聊、投研……）。备忘、资源与回顾、账号是叠在上面的面板，关掉就回到会话，不算走开（第 6 轮核对）。
+function coveringPageOpen() {
+  if (!currentAppToolbarView()) return false;
+  return !['memo-panel', 'hub-workspace', 'account-page'].some(panelId => panelIsVisible(document.getElementById(panelId)));
+}
 async function openGlobalSearchHit(hit, opts = {}) {
+  // 搜索打开的序号从这里起，贯穿整条异步链：再次打开或切走后，旧的这次不再动界面（复审第 6 条）。
+  const navSeq = ++searchFocusSeq;
+  // 这次搜索打开本身也算一次新的打开：前一次还在唤醒的搜索打开或侧栏唤醒随之作废（第 3 轮审查：连续搜开两个休眠会话）。
+  const intentAtStart = ++sessionOpenIntent;
+  // 唤醒、登记期间用户又点了别的会话或又搜了一次：这次不再切会话（移植审查 P0：否则唤醒完会把人拉回来，接着打字会发错会话）。
+  // 打开序号变了还不一定是用户走开：会话醒来时内部会再选它一次（序号也加一）。只有当前已不是它、或团队页、主页、工具页盖在上面，
+  // 才算走开（第 4 轮审查：刚点开休眠会话就搜里面的话，原先会被自己判作废、不定位到原话）。
+  const superseded = () => navSeq !== searchFocusSeq || (sessionOpenIntent !== intentAtStart && userLeftSession(target?.id));
   if (!hit) return null;
   if (hit.provider === 'meeting' || hit.meetingId) {
     const meetingId = hit.meetingId;
@@ -9039,8 +9095,10 @@ async function openGlobalSearchHit(hit, opts = {}) {
   }
 
   let target = findExistingSessionForSearchHit(hit);
-  if (target && target.status === 'dormant') {
-    await resumeDormantSession(target.id, { forceScrollBottom: false });
+  if (target && target.status === 'dormant' && !isAccountLocked(target.id, target)) {
+    // 账号用不了（会员到期等）不再整个打不开：记下原因，下面按只读打开，照样定位到命中的那张卡片。
+    try { await resumeDormantSession(target.id, { forceScrollBottom: false, selectIntent: intentAtStart }); }
+    catch (error) { if (!lockSessionForAccount(target.id, error)) throw error; }
     target = sessions.get(target.id) || target;
   }
   if (!target) {
@@ -9049,8 +9107,11 @@ async function openGlobalSearchHit(hit, opts = {}) {
     target = await waitForRendererSession(created.id) || created;
   }
   if (!target || !target.id) throw new Error('会话记录已不存在');
+  if (superseded()) return { type: 'session', id: target.id, superseded: true };
   await selectSession(target.id, { forceScrollBottom: !opts.focus });
-  const recorded = await ipcRenderer.invoke('session:record-history-open', { sessionId: target.id });
+  // 只读打开（账号用不了、没唤醒）的会话主进程里没有活的记录，不记「刚打开」，侧栏时间也不动。
+  const readOnlyOpen = isAccountLocked(target.id);
+  const recorded = readOnlyOpen ? { ok: true, at: 0 } : await ipcRenderer.invoke('session:record-history-open', { sessionId: target.id });
   if (!recorded?.ok) throw new Error(recorded?.message || '会话已打开，但侧栏活动时间保存失败');
   const openedSession = sessions.get(target.id);
   if (openedSession) {
@@ -9059,7 +9120,7 @@ async function openGlobalSearchHit(hit, opts = {}) {
   }
   // 群聊成员仍从原群聊入口进入，避免复制成一个普通会话。
   const parentId = openedSession?.meetingId || Object.values(meetings).find(m => m.subSessions?.includes(target.id))?.id;
-  if (parentId && meetings[parentId]) {
+  if (parentId && meetings[parentId] && !readOnlyOpen) {
     const saved = await ipcRenderer.invoke('update-meeting-sync', { meetingId: parentId, fields: { lastMessageTime: recorded.at } });
     if (!saved) throw new Error('会话已打开，但所属群聊的活动时间保存失败');
     meetings[parentId].lastMessageTime = recorded.at;
@@ -9068,13 +9129,15 @@ async function openGlobalSearchHit(hit, opts = {}) {
   sessionListRenderer.revealSearchItem(parentId || target.id, target.id);
 
   if (opts.focus) {
+    if (activeSessionId !== target.id || navSeq !== searchFocusSeq) return { type: 'session', id: target.id };
     // 搜索命中要在卡片视图里看，但这是导航副作用而非用户的视图偏好，不写记忆。
     // 停掉「定位到最新提问」：这次要看的是搜索命中，不让定位或补载在命中后把视图拉走。
     cardFollowScroll.pause();
     applyViewMode('card', { remember: false });
     const loaded = await loadSessionHistoryToOverlay(target.id, { forceScrollBottom: false });
+    if (activeSessionId !== target.id || navSeq !== searchFocusSeq) return { type: 'session', id: target.id };
     if (loaded && loaded.mounted > 0) _cardHistoryHydratedSid = target.id;
-    focusOrdinarySearchHit(hit, opts.preview);
+    await focusOrdinarySearchHit(hit, opts.preview, target.id, navSeq);
   }
   return { type: 'session', id: target.id };
 }
@@ -12049,10 +12112,12 @@ const shellController = createShellController({
   suspendTerminalRenderer: (cached) => unloadGpuRenderer(cached),
 });
 function escapeToHome() {
+  // 回主页也算「点了别处」：唤醒中、正在打开的会话完成后不再把人拉回来（第 3 轮审查）。
+  try { sessionOpenIntent += 1; } catch (_) { /* 启动早期 */ }
   window.hubWorkspaces?.close();
   if (window.__xresearchHide) window.__xresearchHide();
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -12420,7 +12485,7 @@ document.getElementById('btn-team')?.remove();
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -12444,7 +12509,7 @@ document.getElementById('btn-team')?.remove();
     document, window, ipcRenderer, selectSession: id => selectSession(id, { forceScrollBottom: true }),
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -12459,7 +12524,7 @@ document.getElementById('btn-team')?.remove();
     document, window, ipcRenderer,
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyPptHide', '__communityHide', '__companyW3Hide', '__profileHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -12470,13 +12535,14 @@ document.getElementById('btn-team')?.remove();
     if (state?.missing) weclawButton.remove(); else { weclawButton.hidden = false; weclawButton.style.display = ''; }
   }).catch(() => weclawButton?.remove());
 }
+document.getElementById('btn-qingzhou')?.remove();
 // 技能广场（2026-11-27）：左栏「规则」组里的「广场」。员工助手、AgentCenter、本机各家 AI 的技能一处找、一处装。
 {
   const skillPlaza = require('./skill-plaza-page').createSkillPlazaPage({
     document, window, ipcRenderer,
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();
-      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__companyPptHide', '__profileHide', '__communityHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
+      for (const key of ['__teamHide', '__avatarHide', '__weclawHide', '__qingzhouHide', '__cloudHide', '__assistantHide', '__companyAssistantHide', '__companyMeetingHide', '__companyRoomsHide', '__companyForumHide', '__companyAttendanceHide', '__companyW3Hide', '__companyPptHide', '__profileHide', '__communityHide', '__wirelessHide', '__writingHide', '__rulesHide', '__xresearchHide', '__studyHide', '__ranHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__teammatesHide']) window[key]?.();
     },
     showMessage: message => showToast(message),
   });
@@ -12651,7 +12717,8 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   const pendingResume = _pendingDormantResumes.get(session.id) || null;
   // 用户点开休眠会话后在唤醒期间又切走（别的会话、主页、团队页）：唤醒完成只刷新侧栏，不把人拽回来。
   // 只管「点侧栏唤醒」这一条路：搜索结果「继续会话」、右键重启等入口发起时本来就要打开它，不记 selectIntent，照旧切过去。
-  const resumeAbandoned = pendingResume?.selectIntent != null && (pendingResume.selectIntent !== sessionOpenIntent
+  // 序号变了只说明点过别处；只弹出面板（桌面整理等）时会话照常醒来，真的换了会话或被整页盖住才放弃（第 5 轮核对）。
+  const resumeAbandoned = pendingResume?.selectIntent != null && ((pendingResume.selectIntent !== sessionOpenIntent && userLeftSession(session.id))
     || (typeof document !== 'undefined' && document.body.classList.contains('team-page-open'))
     || (typeof terminalPanelEl !== 'undefined' && !!terminalPanelEl?.classList?.contains('home-active')));
   const wasDormant = !!pendingResume || !!(existing && existing.status === 'dormant');
@@ -12718,12 +12785,12 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   }
   // 公司助理的简报和团队分析会在后台创建会话；成员页输入与团队导航保持原位。
   if (session.purpose === 'company-assistant' || session.purpose === 'company-ai') {
-    if (wasDormant && activeSessionId === session.id && !document.body.classList.contains('team-page-open')) await selectSession(session.id, { forceScrollBottom: pendingResume?.forceScrollBottom === true });
+    if (wasDormant && activeSessionId === session.id && !resumeAbandoned && !document.body.classList.contains('team-page-open')) await selectSession(session.id, { forceScrollBottom: pendingResume?.forceScrollBottom === true });
     scheduleSessionListRender();
     return;
   }
   if (session.purpose === 'wireless-proposal') {
-    if (wasDormant && activeSessionId === session.id) await selectSession(session.id, { forceScrollBottom: pendingResume?.forceScrollBottom === true });
+    if (wasDormant && activeSessionId === session.id && !resumeAbandoned) await selectSession(session.id, { forceScrollBottom: pendingResume?.forceScrollBottom === true });
     scheduleSessionListRender();
     return;
   }
@@ -12777,7 +12844,7 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
   // 2026-09-02：session-created 会直接亮出终端面板，但此前只隐藏了群聊面板。
   // 主区是 flex 容器，学习面板若还开着就会和终端并排各占一半。
   if (window.__studyHide) window.__studyHide();
-  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+  if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
@@ -13599,10 +13666,58 @@ function focusSessionComposer(id) {
   setTimeout(apply, 0);
 }
 
+// 账号用不了（会员到期、风控封禁、登录过期、账号已删）的休眠会话：只读看历史，不起进程，输入框换成只读条（2026-12-14）。
+// 只记在本窗口内存里：账号恢复后点只读条上的「重试」，或重开 Hub，就照常唤醒；会话一旦活了就不再看这张表。
+const accountLockedSessions = new Map();
+// 会话活过来了（任何入口唤醒成功）：账号锁作废，下次休眠后点开照常唤醒（审查 P2-1）。
+ipcRenderer.on('session-created', (_e, data) => { const id = data && data.session && data.session.id; if (id) accountLockedSessions.delete(id); });
+function accountUnavailableReason(error) {
+  const text = String((error && error.message) || error || '');
+  return error?.code === 'account_blocked' || /账号已标记|账号配置不存在|登录凭据已过期|需要重新登录|已移出号池|需要号主重新登录/.test(text) ? text : '';
+}
+function lockSessionForAccount(id, error) {
+  // 主进程抛回来的错误带「Error invoking remote method 'resume-session': Error: 」前缀，只留给人看的那句。
+  const reason = accountUnavailableReason(error).replace(/^Error invoking remote method '[^']*':\s*(?:\w*Error:\s*)?/, '');
+  if (!id || !reason) return false;
+  accountLockedSessions.set(id, reason);
+  return true;
+}
+function isAccountLocked(id, session = sessions.get(id)) {
+  return !!session && session.status === 'dormant' && accountLockedSessions.has(id);
+}
+function mountAccountLockedBar(sessionId, termContainer) {
+  const bar = document.createElement('div');
+  bar.className = 'account-locked-bar';
+  bar.dataset.sessionId = sessionId;
+  bar.innerHTML = '<div class="alb-inner"><span class="alb-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
+    + '<div class="alb-text"><b>只读查看</b><span class="alb-reason"></span><small>记录完整可看、可复制；账号恢复后点「重试」接着聊，原记录不动。</small></div>'
+    + '<button type="button" class="alb-copy" hidden>复制没发出的话</button><button type="button" class="alb-retry">重试</button></div>';
+  bar.querySelector('.alb-reason').textContent = accountLockedSessions.get(sessionId) || '这段对话所属的账号现在用不了';
+  // 有没发出的草稿：提示一句并能复制（草稿本身也留着，重试后回到输入框）。
+  const draft = floatingInputDrafts.get(sessionId) || '';
+  if (draft) {
+    const copy = bar.querySelector('.alb-copy');
+    copy.hidden = false;
+    bar.querySelector('.alb-text small').textContent = '你没发出的话已存为草稿，账号恢复后点「重试」会放回输入框；也可以先复制走。';
+    copy.addEventListener('click', () => { void clipboardController.copyText(draft, { source: 'account-locked-draft' }).then(result => { copy.textContent = result?.ok === false ? '复制失败' : '已复制'; }); });
+  }
+  bar.querySelector('.alb-retry').addEventListener('click', () => {
+    accountLockedSessions.delete(sessionId);
+    if (activeSessionId === sessionId) showDormantWakeCard(sessionId, { focus: true });
+    void wakeDormantChecked(sessionId);
+  });
+  const panel = termContainer.closest('.terminal-panel');
+  (panel || termContainer).appendChild(bar);
+  // 和输入框一样占住底部：卡片层按 --fi-bar-h 让出这条的高度，不盖住它。
+  const chrome = observeTerminalPanelChrome(panel, bar);
+  return { element: bar, dispose() { try { chrome?.disconnect?.(); } catch {} bar.remove(); } };
+}
+
 function showDormantWakeCard(id, { keepOptimistic = false, focus = true } = {}) {
   const session = sessions.get(id);
   if (!session || session.status !== 'dormant' || session.readOnly || session.kind === 'powershell') return false;
-  if (selectionViewModeForSession(id, session) !== 'card') return false;
+  // 账号用不了的会话起不了终端：不管上次停在哪种视图，都按卡片只读显示（Antigravity 审查 P1-7）。
+  if (selectionViewModeForSession(id, session) !== 'card' && !isAccountLocked(id, session)) return false;
   try {
     applyViewMode('card', { remember: false, skipPreviousCardCapture: true });
     showTerminal(id, { focus, forceScrollBottom: true, keepOptimistic });
@@ -13625,6 +13740,19 @@ async function startDormantWake(id, opts = {}, { wakeCard = false } = {}) {
   } catch (error) {
     console.warn('[resume-session] dormant wake failed:', error);
     wakeSurface.fail(id, error);
+    // 账号用不了：状态行的「唤醒没有成功」换成输入框位置的只读条（写明原因、可重试）。
+    if (lockSessionForAccount(id, error)) {
+      wakeSurface.clear(id);
+      // 唤醒期间打的字、排队的话：等它们退回输入框后存成草稿，再换成只读条；账号恢复后点「重试」输入框回来，草稿也在（Antigravity 审查 P0）。
+      setTimeout(() => {
+        const box = [...document.querySelectorAll('.floating-input-bar')].find(bar => bar.dataset.sessionId === id)?.querySelector('.floating-input-box');
+        if (box) saveFloatingInputDraft(id, box);
+        if (activeSessionId === id && sessions.get(id)?.status === 'dormant' && isAccountLocked(id) && !showDormantWakeCard(id, { focus: false, keepOptimistic: true })) {
+          const session = sessions.get(id);
+          if (session) showDormantResumePlaceholder(session, error);
+        }
+      }, 0);
+    }
     throw error;
   }
 }
@@ -13752,7 +13880,7 @@ async function resumeDormantSession(hubId, opts = {}) {
   if (s) scheduleSessionListRender();
   // IPC 回包先于推送时也接回当前会话，移除等待/超时占位（保住唤醒期间排队的气泡与正在打的字）。
   if (s?.status === 'dormant' && activeSessionId === hubId
-      && (pendingResume.selectIntent == null || pendingResume.selectIntent === sessionOpenIntent)) {
+      && (pendingResume.selectIntent == null || pendingResume.selectIntent === sessionOpenIntent || !userLeftSession(hubId))) {
     preserveWakeComposer(hubId);
     void selectSession(hubId, { forceScrollBottom: pendingResume.forceScrollBottom });
   }
@@ -14662,7 +14790,7 @@ if (process && process.env && process.env.CLAUDE_HUB_E2E === '1') {
           currentView = 'card';
           _cardHistoryHydratedSid = sessionId;
           if (window.__studyHide) window.__studyHide();   // 同上：别和学习面板并排
-          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
+          if (window.__assistantHide) window.__assistantHide(); window.__wirelessHide?.(); window.__cloudHide?.(); window.__teamHide?.(); window.__avatarHide?.(); window.__weclawHide?.(); window.__qingzhouHide?.(); window.__skillPlazaHide?.(); window.__communityHide?.(); window.__welinkBlackboardHide?.(); window.__teammatesHide?.(); window.__webSessionHide?.(); window.__webRoundtableHide?.();
           if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
           window.__companyRoomsHide?.();
           window.__rulesHide?.(); // 独立页面互斥

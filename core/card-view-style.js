@@ -96,6 +96,7 @@ const FUNCTION_ENTRIES = Object.freeze([
   { id: 'avatar', label: '分身', selector: '#btn-avatar', group: 'rail', icon: 'user2' },
   { id: 'teammates', label: '队友', selector: '#btn-teammates', group: 'rail', icon: 'team' },
   { id: 'weclaw', label: 'WeClaw', selector: '#btn-weclaw', group: 'rail', icon: 'chat' },
+  { id: 'qingzhou', label: '轻舟', selector: '#btn-qingzhou', group: 'rail', icon: 'swap' },
   { id: 'memory', label: '记忆', selector: '#btn-rail-memory', group: 'rail', icon: 'doc' },
   { id: 'community', label: '社区', selector: '#btn-community', group: 'rail', icon: 'bars' },
   { id: 'welink', label: 'WeLink', selector: '#btn-welink-blackboard', group: 'rail', icon: 'chat' },

@@ -7,6 +7,7 @@ const { isBlockingModalOpen } = require('./modal-layer-guard.js');
 const { sinceTimestamp } = require('../core/session-search-index');
 const { projectPathKey, projectFilterFor, projectForCwd, matchesProjectFilter } = require('../core/session-search-projects');
 const { AGENT_SESSION_GROUPS, agentGroupOf, getSidebarSearchEntries } = require('./session-list-renderer.js');
+const { isPaletteLayout, setSearchLayout, foldSessionHits } = require('./search-palette.js');
 
 const FACET_STORAGE_KEY = 'hub.search.facets';
 // 默认搜「全部内容 + 最近 7 天」，标题和 AI 回答也能找到；用户已选的范围和时间继续沿用。
@@ -298,6 +299,144 @@ function createGlobalSessionSearch(options) {
     sortSelect.title=empty?'未输入关键词，按字段浏览；输入后恢复上次搜索排序。':'';
     directionSelect.disabled=sortSelect.value==='relevance';
   }
+  // 浮层命令面板（默认）：底部「命中原话」预览 + 一键切回旧版整页。
+  let paletteMode = isPaletteLayout(window.localStorage);
+  let peekMatches = [], peekIndex = 0, peekSequence = 0, peekLoading = false, peekQuery = '', peekTruncated = false;
+  const peekRoot = document.createElement('section');
+  peekRoot.id = 'session-search-peek'; peekRoot.className = 'session-search-peek'; peekRoot.hidden = true;
+  peekRoot.setAttribute('aria-label', '命中原话'); peekRoot.setAttribute('aria-live', 'polite');
+  document.querySelector('#search-modal .session-search-workspace-panes')?.after(peekRoot);
+  const footerRoot = document.querySelector('#search-modal .session-search-footer');
+  const classicFooter = footerRoot ? footerRoot.innerHTML : '';
+  function paintFooter() {
+    if (!footerRoot) return;
+    if (!paletteMode) {
+      footerRoot.innerHTML = classicFooter;
+      footerRoot.lastElementChild?.insertAdjacentHTML('beforeend', '　<button type="button" class="session-search-layout-switch" data-search-layout="palette" title="改用浮层命令面板">新版浮层</button>');
+      return;
+    }
+    footerRoot.innerHTML = '<span><kbd>Enter</kbd> / 双击 进入并定位　<kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Tab</kbd> 切换命中处　<kbd>Esc</kbd> 关闭</span><span>本地索引 · 不上传　<button type="button" class="session-search-layout-switch" data-search-layout="classic" title="回到整页版">旧版</button></span>';
+  }
+  function applyLayout() {
+    overlay.classList.toggle('palette', paletteMode);
+    peekRoot.hidden = !paletteMode || !results.length || !peekRoot.childElementCount;
+    paintFooter();
+  }
+  function peekLabel(item) {
+    if (item.role === 'user') return '我';
+    if (item.role === 'assistant') return item.speaker || 'AI';
+    return resultScopeLabel(item.scope);
+  }
+  function renderPeek() {
+    if (!paletteMode) return;
+    const hit = results[activeIndex];
+    peekRoot.hidden = !hit;
+    if (!hit) { peekRoot.replaceChildren(); return; }
+    const head = document.createElement('div'); head.className = 'session-search-peek-head';
+    const left = document.createElement('span');
+    const total = peekMatches.length;
+    left.textContent = total ? `${peekTruncated ? `已读到这个会话的 ${total} 处命中（还有更多）` : `这个会话的 ${total} 处命中`} · 第 ${peekIndex + 1}/${total} 处`
+      : (peekLoading ? '正在读取命中原话…' : queryInput.value.trim() ? '最相关的一句' : '最近的一句');
+    const right = document.createElement('span');
+    if (total > 1) right.innerHTML = '<kbd>Tab</kbd> 下一处';
+    head.append(left, right);
+    const body = document.createElement('div'); body.className = 'session-search-peek-body';
+    const item = peekMatches[peekIndex];
+    const text = item ? item.text : (hit.bestMatch?.text || hit.questionExcerpt || '');
+    if (text) {
+      const bubble = document.createElement('div');
+      bubble.className = 'session-search-peek-bubble' + (item?.role === 'user' ? ' user' : '');
+      if (item) { const who = document.createElement('span'); who.className = 'session-search-peek-who'; who.textContent = peekLabel(item); bubble.append(who); }
+      const para = document.createElement('p');
+      appendHighlightedText(document, para, peekExcerpt(String(text), queryInput.value), queryInput.value);
+      bubble.append(para);
+      bubble.title = '双击进入会话并定位到这里';
+      bubble.addEventListener('dblclick', () => { void openSelectedHit({ focus: true }); });
+      body.append(bubble);
+    }
+    peekRoot.replaceChildren(head, body);
+  }
+  // 读选中会话（含合并进来的同会话其他记录）的全部命中处；每处记下来自哪条记录，进会话时按那处定位。
+  async function loadPeek(hit) {
+    const seq = ++peekSequence;
+    peekMatches = []; peekIndex = 0; peekTruncated = false;
+    const searchable = hit && queryInput.value.trim() && !(hit.titleOnly && !hit.indexed);
+    peekLoading = !!searchable; renderPeek();
+    if (!searchable) return;
+    // 全部合并进来的记录都读；每份按页（每页 20 处）接着读，最多 10 页 = 200 处，防止极端长会话拖慢（审查 P1-1）。
+    // 同一个原生 id 的几份记录（Hub 记录和原生记录）内容相同，只读第一份；不按正文去重，免得吞掉开头相同的不同消息（复审 P1-1）。
+    const seenNative = new Set();
+    const sources = (Array.isArray(hit.foldedHits) && hit.foldedHits.length ? hit.foldedHits : [hit]).filter(source => {
+      if (!source.nativeSessionId) return true;
+      if (seenNative.has(source.nativeSessionId)) return false;
+      seenNative.add(source.nativeSessionId);
+      return true;
+    });
+    const query = queryInput.value.trim();
+    const lists = await Promise.all(sources.map(async source => {
+      if (!source.sessionKey || (source.titleOnly && !source.indexed)) return [];
+      const items = [];
+      let after = null;
+      try {
+        for (let page = 0; page < 10; page += 1) {
+          const preview = await ipcRenderer.invoke('get-session-search-preview', { sessionKey: source.sessionKey, query,
+            filters: { scopes: lastRequest?.scopes, time: lastRequest?.time }, mode: 'hits', ...(after ? { afterEventId: after } : {}) });
+          if (seq !== peekSequence) return items;
+          items.push(...(preview?.context || []).filter(item => item && item.scope !== 'title').map(item => ({ ...item, source })));
+          after = preview?.afterCursor || null;
+          if (!after) break;
+        }
+        if (after && seq === peekSequence) peekTruncated = true;
+      } catch { if (seq === peekSequence) peekTruncated = true; /* 读到一半出错：已读的照常列出，标为不完整，不拿它改行上的总数（复审 P1-2）。 */ }
+      return items;
+    }));
+    if (seq !== peekSequence || !isOpen() || !sameSession(results[activeIndex], hit)) return;
+    peekLoading = false;
+    peekQuery = query;
+    const seenMessage = new Set();
+    peekMatches = lists.flat().filter(item => {
+      if (!item.eventId) return true;
+      const id = `${item.source?.sessionKey || ''}|${item.eventId}`;
+      if (seenMessage.has(id)) return false;
+      seenMessage.add(id);
+      return true;
+    });
+    // 先放最相关那一处（列表第二行显示的就是它），其余按记录顺序。
+    const best = hit.bestMatch?.eventId;
+    const at = best ? peekMatches.findIndex(item => item.eventId === best) : -1;
+    if (at > 0) peekMatches.unshift(...peekMatches.splice(at, 1));
+    // 最相关那一处不在已读的页里（超过 200 处）：仍放在第一处，回车照样去它。
+    else if (at < 0 && best && best !== 'title' && hit.bestMatch?.text) peekMatches.unshift({ eventId: best, text: hit.bestMatch.text, scope: hit.bestMatch.scope, role: hit.bestMatch.scope === 'user' ? 'user' : 'assistant', source: hit });
+    // 行上的「N 处」按索引统计，会把标题命中也算进去；选中后以底部实际列出的原话处数为准，两处数字对得上。
+    const title = resultsRoot.querySelector(`[data-result-index="${activeIndex}"] .session-search-palette-title`);
+    if (title && peekMatches.length && !peekTruncated) {
+      let count = title.querySelector('.session-search-palette-count');
+      if (peekMatches.length < 2) count?.remove();
+      else { if (!count) { count = document.createElement('span'); count.className = 'session-search-palette-count'; title.append(count); } count.textContent = ` · ${peekMatches.length} 处`; }
+    }
+    renderPeek();
+  }
+  // 长回答里命中在中后部时，从命中词前 80 字开始显示，不让 4 行预览只剩开头（审查 P2-3）。
+  function peekExcerpt(text, query) {
+    const lower = text.normalize('NFKC').toLowerCase();
+    const at = normalizeTerms(query).map(term => lower.indexOf(term)).filter(index => index >= 0).sort((a, b) => a - b)[0];
+    const start = at > 120 ? at - 80 : 0;
+    return (start ? '…' : '') + text.slice(start, start + 1200);
+  }
+  function cyclePeek(step) {
+    if (peekMatches.length < 2) return false;
+    peekIndex = (peekIndex + step + peekMatches.length) % peekMatches.length;
+    renderPeek();
+    return true;
+  }
+  // 进会话时按底部当前那一处定位：换成那处所在的原生记录与事件。
+  function hitForOpen(hit) {
+    const item = paletteMode ? peekMatches[peekIndex] : null;
+    if (!item || !item.source) return hit;
+    return { ...item.source, title: hit.title || item.source.title,
+      bestMatch: { ...(item.source.bestMatch || {}), eventId: item.eventId, text: item.text, scope: item.scope } };
+  }
+
   const newResults = document.createElement('button');
   newResults.type='button';newResults.className='session-search-new-results';newResults.hidden=true;
   newResults.textContent='内容已更新 · 刷新结果';
@@ -558,7 +697,51 @@ function createGlobalSessionSearch(options) {
     return SCOPE_LABELS[scope] || scope || '内容';
   }
 
+  function createPaletteRow(hit, index) {
+    const row = document.createElement('div');
+    row.className = 'session-search-result session-search-palette-row';
+    row.dataset.resultIndex = String(index);
+    row.tabIndex = -1;
+    row.setAttribute('role', 'option');
+    row.setAttribute('aria-selected', String(index === activeIndex));
+    const meta = providerMeta(hit.provider);
+    const dot = document.createElement('span'); dot.className = `provider-dot ${meta.className}`; dot.setAttribute('aria-hidden', 'true');
+    const title = document.createElement('div'); title.className = 'session-search-palette-title';
+    appendHighlightedText(document, title, hit.title || '未命名会话', queryInput.value);
+    const count = queryInput.value.trim() ? Number(hit.matchCount) || 0 : 0;
+    if (count > 1) { const c = document.createElement('span'); c.className = 'session-search-palette-count'; c.textContent = ` · ${count} 处`; title.append(c); }
+    const side = document.createElement('div'); side.className = 'session-search-palette-meta';
+    const timestamp = lastRequest?.sort === 'conversationTime' ? hit.lastConversationAt : (hit.newestMatchedEventAt || hit.lastConversationAt);
+    const project = projectForCwd(projectLibrary, hit.cwd)?.name;
+    side.textContent = [meta.label, project, timestamp ? formatSearchTime(timestamp) : null].filter(Boolean).join(' · ');
+    if (timestamp) side.title = new Date(timestamp).toLocaleString('zh-CN');
+    const hiddenId = hit.hubSessionId || hit.meetingId;
+    if (hiddenId && window.__homeSidebar?.isHidden?.(hiddenId)) {
+      const hiddenTag = document.createElement('span');
+      hiddenTag.className = 'session-search-result-hidden'; hiddenTag.dataset.hiddenSession = hiddenId; hiddenTag.textContent = ' · 已隐藏';
+      side.append(hiddenTag);
+    }
+    const line = document.createElement('p'); line.className = 'session-search-palette-line';
+    // 第二行要给标题之外的信息：最相关的是标题本身时，改用命中的提问或回答。
+    const best = hit.bestMatch && hit.bestMatch.scope !== 'title' ? hit.bestMatch.text : '';
+    const lineText = [best, hit.questionExcerpt, hit.answerExcerpt].find(text => text && String(text).trim() && String(text).trim() !== String(hit.title || '').trim()) || '';
+    appendHighlightedText(document, line, lineText, queryInput.value);
+    row.append(dot, title, side);
+    if (lineText) row.append(line);
+    row.title = '双击进入会话并定位到命中的那句';
+    // 点行不抢输入框的焦点：点完照样能按回车、上下键、Tab（Antigravity 审查 P1-1）。
+    row.addEventListener('mousedown', event => { if (event.button === 0) event.preventDefault(); });
+    row.addEventListener('click', () => {
+      // 先动过筛选下拉框再点结果：焦点回到输入框，回车、上下键、Tab 照常（复审第 9 条）。
+      if (document.activeElement !== queryInput) queryInput.focus({ preventScroll: true });
+      if (activeIndex !== index || (!peekMatches.length && !peekLoading)) void selectResult(index);
+    });
+    row.addEventListener('dblclick', () => { void openSelectedHit({ focus: true }); });
+    return row;
+  }
+
   function createResultRow(hit, index) {
+    if (paletteMode) return createPaletteRow(hit, index);
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'session-search-result';
@@ -691,7 +874,8 @@ function createGlobalSessionSearch(options) {
     // indexed titles itself, under exactly the same scope/time/ranking contract.
     const indexedResults=Array.isArray(response.results)?response.results:[];
     const preliminary=response.pendingFullText || (response.indexing && !indexedResults.length);
-    results=preliminary?lastTitleHits.slice():indexedResults;
+    // 合并只在浮层做：旧版阅读层只读代表记录，合并了会让同会话其他记录的命中看不到（审查 P1-2）。
+    results=paletteMode?foldSessionHits(preliminary?lastTitleHits.slice():indexedResults):(preliminary?lastTitleHits.slice():indexedResults);
     const total=Number(response.totalSessions)||results.length;
     const partial=response.state==='partial'||response.pendingFullText||response.indexing;
     summaryRoot.firstElementChild.textContent=`${queryInput.value.trim()?'搜索结果':'最近的对话'} · ${partial?'至少 ':''}${total}${partial?' · 继续检索中':''}`;
@@ -710,6 +894,7 @@ function createGlobalSessionSearch(options) {
     }
     if(!results.length) {
       activeIndex=-1;activePreview=null;
+      if(paletteMode) {peekSequence+=1;peekMatches=[];peekLoading=false;peekRoot.hidden=true;}
       resultsRoot.replaceChildren(createStaticEmpty(document,{title:partial?'正在检索其余记录':'当前条件下没有匹配',detail:partial?'已找到的结果会陆续出现。':'试试明确的关键词、项目名或标题；时间和内容范围已应用。',busy:partial}));
       previewRoot.replaceChildren(createStaticEmpty(document,{title:'选中会话，查看相关问答',detail:'问题、答复、命中位置和产物会在这里显示。'}));
       return;
@@ -759,16 +944,26 @@ function createGlobalSessionSearch(options) {
     }
     resultsRoot.replaceChildren(fragment);
     if(groups && activeIndex>=0 && !resultsRoot.querySelector(`[data-result-index="${activeIndex}"]`)) activeIndex=-1;
-    if(activeIndex>=0 && previousPreview) {
+    if(activeIndex>=0 && (previousPreview || paletteMode)) {
       activePreview=previousPreview;
       resultsRoot.querySelector(`[data-result-index="${activeIndex}"]`)?.classList.add('active');
       const current=results[activeIndex];
-      if((!selected.indexed && current.indexed) || selected.bestMatch?.eventId!==current.bestMatch?.eventId) void loadPreview(current);
-    } else void selectResult(activeIndex<0?firstVisibleIndex():activeIndex);
+      const changed=(!selected.indexed && current.indexed) || selected.bestMatch?.eventId!==current.bestMatch?.eventId || (current.foldedHits?.length||1)!==(selected.foldedHits?.length||1);
+      // 浮层：底部预览是空的（刚重新打开、上次读取被新搜索作废）也要重读，否则会一直空着、Tab 无效。
+      if(paletteMode) { if(changed || peekQuery!==queryInput.value.trim() || (!peekMatches.length && !peekLoading)) void loadPeek(current); }
+      else if(changed) void loadPreview(current);
+    } else {
+      const target=activeIndex<0?firstVisibleIndex():activeIndex;
+      if(target<0 && paletteMode) {peekSequence+=1;peekMatches=[];peekIndex=0;peekLoading=false;peekRoot.replaceChildren();peekRoot.hidden=true;}
+      void selectResult(target);
+    }
     announce(`${partial?'至少':''}${total} 个会话，条件已生效`);
   }
 
   function renderSearchError(error) {
+    // 出错时上一次的结果不能再被回车打开（Antigravity 审查 P1-6）。
+    results = []; activeIndex = -1; peekSequence += 1; peekMatches = []; peekLoading = false;
+    if (peekRoot) { peekRoot.replaceChildren(); peekRoot.hidden = true; }
     summaryRoot.firstElementChild.textContent = '搜索失败';
     summaryRoot.lastElementChild.textContent = '';
     resultsRoot.replaceChildren(createStaticEmpty(document, {
@@ -905,6 +1100,7 @@ function createGlobalSessionSearch(options) {
       row.classList.toggle('active',active);row.setAttribute('aria-selected',String(active));
       if(active) {row.scrollIntoView({block:'nearest'});if(focusRow) row.focus();}
     }
+    if(paletteMode && !read) { await loadPeek(results[index]); return; }
     if(read) {
       reader.hidden=false;
       overlay.classList.add('reading');
@@ -949,7 +1145,7 @@ function createGlobalSessionSearch(options) {
   async function copyReference(hit, preview, button) {
     const match = (preview.context || []).find(item => item.isMatch) || preview.context[0] || {};
     const text = [
-      `【昨日之我 · ${providerMeta(hit.provider).label}】${hit.title || '未命名会话'}`,
+      `【搜索历史 · ${providerMeta(hit.provider).label}】${hit.title || '未命名会话'}`,
       match.timestamp ? formatAbsolute(match.timestamp) : '',
       match.text || hit.bestMatch && hit.bestMatch.text || '',
     ].filter(Boolean).join('\n');
@@ -965,9 +1161,10 @@ function createGlobalSessionSearch(options) {
   }
 
   async function openSelectedHit({ focus }) {
-    const hit = results[activeIndex];
-    if (!hit) return;
-    const preview = activePreview;
+    const selected = results[activeIndex];
+    if (!selected) return;
+    const hit = hitForOpen(selected);
+    const preview = paletteMode ? null : activePreview;
     close({ restoreFocus: false });
     try {
       await openHit(hit, { focus: !!focus, preview });
@@ -991,6 +1188,7 @@ function createGlobalSessionSearch(options) {
     activeIndex = -1;
     activePreview = null;
     lastResponse = null;
+    peekSequence += 1; peekMatches = []; peekIndex = 0; peekLoading = false;
     // 以前这里会先铺一屏「正在搜索」转圈，等 160ms 防抖 + IPC 回来才有内容。
     // 现在 performSearch 会**同步**先把标题层结果画出来，再去跑全文，
     // 所以不需要这个中间态 —— 转圈本身就是用户抱怨的「感觉很慢」。
@@ -1022,8 +1220,16 @@ function createGlobalSessionSearch(options) {
   // 2026-08-27：允许带查询词打开——工作台的「常用搜索」点一下要直接搜，
   // 不能只把面板弹出来让人重敲一遍。
   function open({ query, scope, embedded = false } = {}) {
-    if (!embedded && window.hubWorkspaces) return window.hubWorkspaces.open('review', 'history', { query, scope });
+    paletteMode = isPaletteLayout(window.localStorage);
+    if (!embedded && !paletteMode && window.hubWorkspaces) return window.hubWorkspaces.open('review', 'history', { query, scope });
     if (!overlay) return;
+    // 浮层版从任何页面直接弹出；回顾页开着就先收起，避免两处同时出现。
+    if (paletteMode && window.hubWorkspaces?.isOpen?.()) window.hubWorkspaces.close();
+    // 审查 P0：上次的结果和选中行不留到这次。否则新结果回来前按回车，会打开上一次搜索的会话。
+    results = []; activeIndex = -1; activePreview = null; lastResponse = null;
+    peekSequence += 1; peekMatches = []; peekIndex = 0; peekLoading = false;
+    resultsRoot.replaceChildren();
+    applyLayout();
     searchSequence += 1;
     previewSequence += 1;
     if (searchTimer) { clearTimeoutFn(searchTimer); searchTimer = null; }
@@ -1038,7 +1244,9 @@ function createGlobalSessionSearch(options) {
       : launchButton;
     overlay.style.display = 'flex';
     closeReader({restoreFocus:false});newResults.hidden=true;
-    advanced.hidden=!(scope==='dormant' || scope==='pinned');
+    advanced.hidden=!(scope==='dormant' || scope==='pinned'
+      || (paletteMode && (activeAgent!=='all' || !['all','dialogue'].includes(activeScope) || !!projectSelect.value
+        || (timeField && timeField.value!=='eventTime') || ['deepseek','kimi','gemini'].includes(activeProvider))));
     filterToggle.setAttribute('aria-expanded',String(!advanced.hidden));
     renderRecentSearches();
     // 每次打开重建一次即时标题索引：期间可能新建/改名/关闭过会话。
@@ -1059,6 +1267,8 @@ function createGlobalSessionSearch(options) {
     if (!overlay) return;
     closeReader({restoreFocus:false});
     overlay.style.display = 'none';
+    peekSequence += 1; peekMatches = []; peekIndex = 0; peekLoading = false;
+    peekRoot.replaceChildren(); peekRoot.hidden = true;
     projectLoadSequence += 1;
     searchSequence += 1;
     previewSequence += 1;
@@ -1084,6 +1294,15 @@ function createGlobalSessionSearch(options) {
     }
     if (event.key === 'Enter' && results.length) {
       event.preventDefault();
+      if (paletteMode) {
+        if (activeIndex >= 0) { void openSelectedHit({ focus: true }); return; }
+        const seq = searchSequence;
+        // 归档目录全部收起时没有可见行：回车不打开藏起来的会话（移植审查 P1-4）。
+        const first = firstVisibleIndex();
+        if (first < 0) return;
+        void selectResult(first).then(() => { if (isOpen() && seq === searchSequence) void openSelectedHit({ focus: true }); });
+        return;
+      }
       if (event.ctrlKey || event.metaKey) { if (activeIndex >= 0) void openSelectedHit({ focus: true }); }
       else { const target = activeIndex < 0 ? firstVisibleIndex() : activeIndex; if (target >= 0) void selectResult(target, { read: true }); }
     }
@@ -1116,6 +1335,15 @@ function createGlobalSessionSearch(options) {
   sortSelect.addEventListener('change',()=>{directionSelect.value=sortSelect.value==='title'?'asc':'desc';directionSelect.disabled=sortSelect.value==='relevance';});
   directionSelect.addEventListener('change',()=>scheduleSearch());
   closeButton.addEventListener('click', close);
+  footerRoot?.addEventListener('click', event => {
+    const button = event.target.closest('[data-search-layout]');
+    if (!button) return;
+    setSearchLayout(window.localStorage, button.dataset.searchLayout);
+    window.hubWorkspaces?.syncRailTitle?.();
+    const query = queryInput.value;
+    close({ restoreFocus: false });
+    open({ query });
+  });
   if (launchButton) launchButton.addEventListener('click', open);
   statusButton.addEventListener('click', showIndexDetails);
   readerClose.addEventListener('click',()=>closeReader());
@@ -1125,6 +1353,14 @@ function createGlobalSessionSearch(options) {
     filterToggle.setAttribute('aria-expanded',String(!advanced.hidden));
   });
   overlay.addEventListener('mousedown', event => { if (event.target === overlay) close(); });
+  // 浮层开着时，焦点被程序挪到浮层外（例如刚打开的会话随后自动聚焦它的输入框），拉回搜索框，免得回车、打字落进会话里
+  // （2026-12-14 e2e 实测：刚打开会话就按 Ctrl+Shift+F，回车落进了会话输入框）。用户自己点浮层外会直接关掉浮层，
+  // Tab 也锁在浮层里，所以不需要按时间放行；上面又叠了别的弹窗（确认框、设置页）时让给它（第 3 轮审查）。
+  document.addEventListener('focusin', event => {
+    if (!paletteMode || !isOpen() || overlay.contains(event.target)) return;
+    if (isBlockingModalOpen(document, { exceptIds: ['search-modal'] })) return;
+    queryInput.focus({ preventScroll: true });
+  }, true);
   document.addEventListener('keydown', (event) => {
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && String(event.key).toLowerCase() === 'f') {
       if (isBlockingModalOpen(document, { exceptIds: ['search-modal'] })) return;
@@ -1134,10 +1370,18 @@ function createGlobalSessionSearch(options) {
       return;
     }
     if (event.key === 'Escape' && isOpen()) {
+      // 浮层上面叠着确认框等弹窗：Esc 交给它，不先关掉底下的浮层（第 4 轮审查）。
+      if (event.isComposing || isBlockingModalOpen(document, { exceptIds: ['search-modal'] })) return;
       event.preventDefault();
       event.stopImmediatePropagation?.();
       if(!reader.hidden) closeReader();
       else close();
+      return;
+    }
+    // 只有单按 Tab（焦点在输入框或结果行上）切换命中处；Shift+Tab、按钮和下拉框上的 Tab 照常移动焦点（审查 P1-5）。
+    if (event.key === 'Tab' && isOpen() && paletteMode && !event.shiftKey && !event.ctrlKey && !event.altKey
+      && (document.activeElement === queryInput || document.activeElement?.classList?.contains('session-search-palette-row')) && cyclePeek(1)) {
+      event.preventDefault();
       return;
     }
     if (event.key === 'Tab' && isOpen() && (!overlay.classList.contains('hw-embedded') || !reader.hidden)) {
@@ -1179,6 +1423,8 @@ function createGlobalSessionSearch(options) {
         totalSessions: lastResponse && lastResponse.totalSessions || 0,
         totalMatches: lastResponse && lastResponse.totalMatches || 0,
         previewTitle: previewRoot.querySelector('h3')?.textContent || '',
+        palette: paletteMode,
+        peek: { index: peekIndex, total: peekMatches.length, eventId: peekMatches[peekIndex]?.eventId || null },
       }),
     };
   }

@@ -258,7 +258,7 @@
     if (nav) { if (visible) nav.setAttribute('aria-current', 'page'); else nav.removeAttribute('aria-current'); }
     if (visible) {
       const home = document.getElementById('btn-home'); home?.classList.remove('active'); home?.removeAttribute('aria-current');
-      window.__xresearchHide?.(); window.__studyHide?.(); window.__writingHide?.(); window.__rulesHide?.();
+      window.__xresearchHide?.(); window.__studyHide?.(); window.__writingHide?.(); window.__rulesHide?.(); window.__qingzhouHide?.();
       for (const id of ['terminal-panel', 'meeting-room-panel']) { const el = document.getElementById(id); if (el) el.style.display = 'none'; }
       void refresh();
       renderBoard();

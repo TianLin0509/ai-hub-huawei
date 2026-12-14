@@ -81,7 +81,6 @@
  "w3 暂时登不上：几种登录方式都没成功": "Can't sign in to w3 right now: none of the sign-in methods worked",
  "已有一个浏览器登录在进行中，请先在浏览器里完成或取消": "A browser sign-in is already in progress; finish or cancel it in the browser first",
  "用日常浏览器登录": "Sign in with your everyday browser",
- "打开后点「登录 w3」时在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 小窗": "When on, \"Sign in to w3\" uses your everyday browser (instant if already signed in); when off, HUB-H opens a small Edge window",
  "新": "New",
  "请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒": "Finish w3 sign-in in your browser; HUB-H picks it up automatically · {0}s elapsed",
  "浏览器已登录，正在确认 · 已用 {0} 秒": "Signed in in the browser, confirming · {0}s elapsed",
@@ -158,5 +157,18 @@
  "命令行账号与电脑 WeLink 不一致，需重新登录": "The CLI account differs from WeLink on this PC. Please sign in again",
  "已退出 WeLink 登录，需要时点此重新登录": "Signed out of WeLink. Click here to sign in again when needed",
  "WeLink 登录、重登与检查都在这里完成": "Sign in, sign in again and check WeLink here",
- "启动 WeLink 登录失败": "Couldn't start WeLink sign-in"
+ "启动 WeLink 登录失败": "Couldn't start WeLink sign-in",
+ "用 Chrome 登录": "Sign in with Chrome",
+ "用 Edge 浏览器登录": "Sign in with Edge",
+ "用 Firefox 登录": "Sign in with Firefox",
+ "用默认浏览器登录": "Sign in with your default browser",
+ "浏览器登录": "Sign in in a window",
+ "默认浏览器": "your default browser",
+ "{0} 登过 w3 的一点就过": "One click if you're already signed in to w3 in {0}",
+ "切换中": "Switching",
+ "{0} 里登过 w3 的点一下就好；没登过就在 {0} 里输密码，登好自动回到 HUB-H": "One click if you're signed in to w3 in {0}; otherwise sign in with your password in {0} and you'll be brought back to HUB-H",
+ "请在 {0} 里完成 w3 登录，登好会自动回到 HUB-H · 已用 {1} 秒": "Finish signing in to w3 in {0}; you'll be brought back to HUB-H · {1}s",
+ "打开后，各功能里点「登录」时先在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 窗口": "When on, Sign in from any feature uses your everyday browser first (one click if already signed in). When off, HUB-H opens an Edge window",
+ "默认浏览器里登过 w3 的点一下就好；没登过就在默认浏览器里输密码，登好自动回到 HUB-H": "One click if you're signed in to w3 in your default browser; otherwise sign in there with your password and you'll be brought back to HUB-H",
+ "默认浏览器登过 w3 的一点就过": "One click if you're already signed in to w3 in your default browser"
 }

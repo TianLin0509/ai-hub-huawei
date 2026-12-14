@@ -16,7 +16,7 @@
    描边外再垫一圈 1px 画布色：盖住压在下面的主区描边，缝里不出双线、不出半截线。 */
 :root[data-hw-shell]:not([data-display-mode="phone"]) body :is(
   #company-assistant-page, #company-meeting-page, #company-ppt-page, #company-rooms-page, #company-attendance-page, #company-forum-page,
-  #weclaw-page, #teammates-page, #avatar-page, #team-page, #community-page, #welink-blackboard-page, #profile-page,
+  #weclaw-page, #qingzhou-page, #teammates-page, #avatar-page, #team-page, #community-page, #welink-blackboard-page, #profile-page,
   #codeagent-accounts-page, #account-page, #skill-plaza-page, #cloud-page, #wireless-page, #hub-workspace, #assistant-page
 ):not(.session-immersive) {
   left: max(var(--hw-page-gap), var(--hub-rail-slot)) !important;
@@ -91,6 +91,7 @@
   :is(#company-attendance-page, #company-forum-page) .of-gate-box,
   #hub-workspace :is(.memo-input-row, .memo-item, .session-search-command),
   #weclaw-page :is(.wcx-hero, .wcx-step, .wcx-card),
+  #qingzhou-page :is(.qzp-hero, .qzp-card, .qzp-foot),
   #community-page .cmy-emptybox,
   #welink-blackboard-page :is(.wbb-metric, .wbb-card, .wbb-caller),
   #profile-page .pf-card,

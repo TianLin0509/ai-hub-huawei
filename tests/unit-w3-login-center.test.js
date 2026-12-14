@@ -2272,3 +2272,183 @@ test('包3#3 返工：w3 登录中心确认登录后仅在内存提供同根域 
     h.cleanup();
   }
 });
+
+// ---------- 「用 Chrome 登录」按钮（2026-12-14 mock v2） ----------
+test('Chrome 按钮：开关没打开也走默认浏览器；成功后自动打开开关、不再显示说明、仍是主按钮', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], enable: false });
+  try {
+    const st0 = h.center.status();
+    assert.deepEqual([st0.browserLogin, st0.browserPrimary, st0.browserUsed], [false, true, false]);
+    h.center.login({ via: 'browser' });
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.lastMethod], ['ok', 'browser']);
+    assert.equal(h.calls.length, 1, '点了 Chrome 按钮就走默认浏览器，不看开关');
+    const st = h.center.status();
+    assert.deepEqual([st.browserLogin, st.browserPrimary, st.browserUsed], [true, true, true]);
+    const saved = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'settings.json'), 'utf8'));
+    assert.deepEqual([saved.browserLogin, saved.browserLoginAuto, saved.browserFails], [true, true, 0]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮：「浏览器登录」直接开 Edge 窗口，开关打开着也不先走默认浏览器', async () => {
+  const h = browserHarness(async () => { throw new Error('不该调用'); }, { script: [W3_PAGE] });
+  try {
+    assert.equal(h.center.login({ via: 'edge' }).reason, 'opening-edge');
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.rec.launches[0].visible, true);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮：环境原因连续失败 2 次不再当主按钮，自动打开的开关关回；超时不算失败', async () => {
+  let mode = 'ok';
+  const h = browserHarness(async () => (mode === 'ok' ? { ok: true, outcome: 'ok', cookies: [SSO] }
+    : mode === 'timeout' ? { ok: false, reason: 'timeout', fallback: false } : { ok: false, outcome: 'error', reason: 'cb-no-cookie', fallback: true }),
+  { script: [W3_PAGE, W3_PAGE, W3_PAGE, W3_PAGE, W3_PAGE], enable: false });
+  try {
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    assert.equal(h.center.status().browserLogin, true, '成功一次后自动打开');
+    await h.center.logout();
+    mode = 'timeout';
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    assert.equal(h.center.status().browserPrimary, true, '超时不算环境失败');
+    mode = 'fail';
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    await h.center.logout();
+    assert.deepEqual([h.center.status().browserPrimary, h.center.status().browserLogin], [true, true], '失败 1 次仍是主按钮');
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    const st = h.center.status();
+    assert.deepEqual([st.browserPrimary, st.browserLogin, st.browserLoginAvailable], [false, false, true], '失败 2 次：降为次按钮、自动打开的开关关回，按钮仍在');
+    assert.deepEqual([h.center.setBrowserLogin(true).browserPrimary, h.center.status().browserLogin], [true, true], '用户自己打开开关：计数清零');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮：用户自己打开的开关，失败 2 次也不替他关；显式关掉的，成功后也不替他打开', async () => {
+  const f = browserHarness(async () => ({ ok: false, outcome: 'error', reason: 'cb-dns', fallback: true }), { script: [W3_PAGE, W3_PAGE, W3_PAGE] });
+  try {
+    for (let i = 0; i < 2; i++) { f.center.login({ via: 'browser' }); await f.center._loginPromise(); await f.center.logout(); }
+    assert.deepEqual([f.center.status().browserPrimary, f.center.status().browserLogin], [false, true]);
+  } finally { await f.center.stop(); f.cleanup(); }
+  const o = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE] });
+  try {
+    o.center.setBrowserLogin(false);
+    o.center.login({ via: 'browser' }); await o.center._loginPromise();
+    assert.deepEqual([o.center.status().state, o.center.status().browserLogin, o.center.status().browserUsed], ['ok', false, true]);
+  } finally { await o.center.stop(); o.cleanup(); }
+});
+
+test('Chrome 按钮：按默认浏览器起名字——启动后读一次，读到推状态；读不出用通用说法', async () => {
+  const h = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE], centerOpts: { detectDefaultBrowser: async () => 'chrome' } });
+  try {
+    assert.equal(h.center.status().defaultBrowser, '');
+    h.center.start();
+    await until(() => h.center.status().defaultBrowser === 'chrome');
+  } finally { await h.center.stop(); h.cleanup(); }
+  const u = browserHarness(async () => ({ ok: true, cookies: [SSO] }), { script: [W3_PAGE], centerOpts: { detectDefaultBrowser: async () => '360SE' } });
+  try {
+    u.center.start();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(u.center.status().defaultBrowser, '');
+  } finally { await u.center.stop(); u.cleanup(); }
+});
+
+// ---------- 复审 Codex r1 回归（2026-12-14）：每条在 7019c1c86 上都会失败 ----------
+test('Chrome 按钮 r1 P0-1：没点新按钮的首启登录用浏览器登上，不改开关；下次普通登录照旧开 Edge 窗口', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE, W3_PAGE], enable: false });
+  try {
+    h.center.login({ source: 'onboarding', skipSilent: true });
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.lastMethod], ['ok', 'browser'], '首启来源默认走浏览器（原有行为）');
+    const saved = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'settings.json'), 'utf8'));
+    assert.equal(saved.browserLogin, undefined, '原有入口登成功不写开关');
+    assert.equal(h.center.status().browserUsed, true, '仍记下用成功过（只影响说明小字）');
+    await h.center.logout();
+    assert.equal(h.center.login().reason, 'opening-edge', '下次普通登录与基线一致：直接开 Edge 窗口');
+    await h.center._loginPromise();
+    assert.equal(h.calls.length, 1);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮 r1 P1-2：自动打开 → 失败 2 次退回「没设置过」→ 修好后点按钮成功，再次自动打开；手动关的成功后仍关', async () => {
+  let mode = 'ok';
+  const h = browserHarness(async () => (mode === 'ok' ? { ok: true, outcome: 'ok', cookies: [SSO] } : { ok: false, outcome: 'error', reason: 'cb-no-cookie', fallback: true }),
+    { script: [W3_PAGE, W3_PAGE, W3_PAGE, W3_PAGE], enable: false });
+  try {
+    h.center.login({ via: 'browser' }); await h.center._loginPromise(); await h.center.logout();
+    mode = 'fail';
+    for (let i = 0; i < 2; i++) { h.center.login({ via: 'browser' }); await h.center._loginPromise(); await h.center.logout(); }
+    let saved = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'settings.json'), 'utf8'));
+    assert.deepEqual([saved.browserLogin, saved.browserLoginAuto], [undefined, false], '自动关不写成 false');
+    mode = 'ok';
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    saved = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'w3-login', 'settings.json'), 'utf8'));
+    assert.deepEqual([saved.browserLogin, saved.browserLoginAuto, h.center.status().browserPrimary], [true, true, true], '修好后成功一次：恢复自动打开、主按钮');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮 r1：没点新按钮、开关也不是自动打开的，原有入口走浏览器失败不计数', async () => {
+  const h = browserHarness(async () => ({ ok: false, outcome: 'error', reason: 'cb-dns', fallback: true }), { script: [W3_PAGE, W3_PAGE, W3_PAGE] });
+  try {
+    for (let i = 0; i < 2; i++) { h.center.login(); await h.center._loginPromise(); await h.center.logout(); }
+    assert.equal(h.center.status().browserPrimary, true, '用户自己开的开关、原有入口失败不降级按钮');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 复审 Codex r2 回归（2026-12-14）：在 47e758692 上会失败 ----------
+test('Chrome 按钮 r2 P1-3：登录还在排队就点「浏览器登录」，出队后跳过浏览器步、直接开 Edge 窗口', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], enable: false });
+  try {
+    const st = h.center.login({ via: 'browser' });
+    assert.equal(st.chain?.nextStep, 'edge');
+    h.center.advance(); // 浏览器步还没开始（链控制尚未建立）
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+    assert.equal(h.calls.length, 0, '切换请求没丢：默认浏览器一次都没打开');
+    assert.equal(h.rec.launches[0].visible, true, '直接开 Edge 窗口');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('Chrome 按钮 r2 P1-1：点按钮时先等一次新的默认浏览器结果，再打开浏览器', async () => {
+  let name = 'chrome';
+  const detect = () => new Promise(r => setTimeout(() => r(name), 60));
+  let seenAtOpen = '';
+  let h;
+  h = browserHarness(async () => { seenAtOpen = h.center.status().defaultBrowser; return { ok: true, outcome: 'ok', cookies: [SSO] }; },
+    { script: [W3_PAGE], enable: false, centerOpts: { detectDefaultBrowser: detect } });
+  try {
+    h.center.start();
+    await until(() => h.center.status().defaultBrowser === 'chrome');
+    name = 'edge'; // 运行中改了默认浏览器
+    h.center.login({ via: 'browser' });
+    await h.center._loginPromise();
+    assert.equal(seenAtOpen, 'edge', '打开浏览器时已按新结果更新名字');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 复审 Antigravity r2 回归（2026-12-14）：在 f03851458 上会失败 ----------
+test('Chrome 按钮 r2-agy P1-4：已降级后用户关掉开关，不把 Chrome 重新提回主按钮；再打开才清零', async () => {
+  const h = browserHarness(async () => ({ ok: false, outcome: 'error', reason: 'cb-no-cookie', fallback: true }), { script: [W3_PAGE, W3_PAGE, W3_PAGE] });
+  try {
+    for (let i = 0; i < 2; i++) { h.center.login({ via: 'browser' }); await h.center._loginPromise(); await h.center.logout(); }
+    assert.equal(h.center.status().browserPrimary, false);
+    assert.equal(h.center.setBrowserLogin(false).browserPrimary, false, '关开关保留失败计数');
+    assert.equal(h.center.setBrowserLogin(true).browserPrimary, true, '用户重新打开：清零');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 复审 Antigravity r3 回归（2026-12-14）：在 c6668c65f 上会失败 ----------
+test('Chrome 按钮 r3-agy P1：等默认浏览器识别期间点取消，立刻结束、不打开浏览器（不干等 3.5 秒）', async () => {
+  const h = browserHarness(async () => { throw new Error('不该打开浏览器'); },
+    { script: [W3_PAGE], enable: false, centerOpts: { detectDefaultBrowser: () => new Promise(() => {}) } });
+  try {
+    h.center.login({ via: 'browser' });
+    await new Promise(r => setTimeout(r, 50));
+    const t0 = Date.now();
+    h.center.cancel();
+    const r = await h.center._loginPromise();
+    assert.ok(Date.now() - t0 < 1500, `取消后 ${Date.now() - t0} ms 才结束`);
+    assert.equal(r.state, 'need-login');
+    assert.equal(h.calls.length, 0);
+  } finally { await h.center.stop(); h.cleanup(); }
+});

@@ -90,3 +90,8 @@
 .w3-card.fail { border-left: 3px solid #a85000; }
 .w3-card-text { flex: 1; min-width: 0; }
 .w3-panel { -webkit-app-region: no-drag; }
+/* 「用 Chrome 登录」按钮（2026-12-14 mock v2）：外跳箭头、首次说明小字、卡片里的补充一行。 */
+.w3-btn.w3-ext::after { content: "\2197"; font-size: 11px; margin-left: 1px; opacity: .85; }
+.w3-row-pair { grid-template-columns: 32px 1fr; align-items: start; row-gap: 8px; }
+.w3-row-pair .w3-row-act { grid-column: 2; }
+.w3-card-text small { display: block; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 12px; margin-top: 2px; }

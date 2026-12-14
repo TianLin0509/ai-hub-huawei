@@ -18,7 +18,7 @@ const OFFICE_TILES = Object.freeze([
   { target: 'btn-company-attendance', title: '考勤', desc: '打卡和异常一眼看清', icon: '<svg viewBox="0 0 24 24"><path d="M4 5h16v15H4zM4 9h16M8 3v4M16 3v4M9 14l2 2 4-4"/></svg>' },
 ]);
 // 尝鲜（Beta）入口：第一次点开时记一笔，供心跳的「三大类用没用过」。
-const BETA_IDS = Object.freeze(['btn-avatar', 'btn-teammates', 'btn-weclaw', 'btn-community', 'btn-welink-blackboard']);
+const BETA_IDS = Object.freeze(['btn-avatar', 'btn-teammates', 'btn-weclaw', 'btn-community', 'btn-welink-blackboard', 'btn-qingzhou']);
 const UTILITY_HIDE = Object.freeze(['btn-desktop-organizer']);
 const CACHE_KEY = 'hub.homeLayout';
 // 侧栏偏好独立于首页，默认沿用各个首页原来的布局。只记入口，不改功能开关。

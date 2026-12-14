@@ -508,7 +508,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   async function open(crewTarget = null, opts = null) {
     const myOpen = ++openSeq;
     build(); closeOtherPanels();
-    for (const name of ['__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
+    for (const name of ['__teamHide', '__avatarHide', '__teammatesHide', '__weclawHide', '__qingzhouHide', '__skillPlazaHide', '__cloudHide', '__webSessionHide', '__webRoundtableHide', '__welinkBlackboardHide', '__profileHide', '__companyRoomsHide', '__companyMeetingHide', '__assistantHide', '__wirelessHide', '__companyAssistantHide', '__companyForumHide', '__companyPptHide', '__companyAttendanceHide', '__companyW3Hide', '__rulesHide', '__writingHide', '__xresearchHide', '__studyHide', '__ranHide']) window[name]?.();
     page.hidden = false; document.body.classList.add('community-page-open'); place();
     nav()?.classList.add('active');
     void invoke('set-page-open', { open: true }).catch(() => {});

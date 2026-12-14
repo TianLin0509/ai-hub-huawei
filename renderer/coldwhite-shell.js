@@ -22,11 +22,11 @@ function installColdwhiteShell(doc = globalThis.document) {
   app.append(footer);
   require('./status-footer-layout').installStatusFooterLayout(doc);
   installHwShell(doc);
-  const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
+  const panelIds = ['team-page', 'teammates-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'skill-plaza-page', 'cloud-page', 'hub-workspace', 'rules-panel', 'writing-panel', 'account-page', 'codeagent-accounts-page', 'xresearch-panel', 'study-panel', 'progress-panel', 'community-page', 'welink-blackboard-page'];
   const watched = new Set();
   const navigation = ['btn-home','btn-file-library','btn-rules','btn-assistant','btn-company-assistant','btn-company-meeting','btn-company-ppt',
     'btn-company-rooms',
-    'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-skill-plaza','btn-rail-accounts','btn-writing'];
+    'btn-company-forum','btn-company-attendance','btn-profile','btn-community','btn-welink-blackboard','btn-research','btn-study','btn-progress','btn-wireless','btn-rail-memo','btn-rail-capabilities','btn-cloud','btn-team','btn-teammates','btn-avatar','btn-weclaw','btn-qingzhou','btn-skill-plaza','btn-rail-accounts','btn-writing'];
   let scheduled = false;
   const sync = () => {
     scheduled = false;
@@ -48,6 +48,8 @@ function installColdwhiteShell(doc = globalThis.document) {
       current = 'btn-avatar';
     } else if (isVisible('weclaw-page')) {
       current = 'btn-weclaw';
+    } else if (isVisible('qingzhou-page')) {
+      current = 'btn-qingzhou';
     } else if (isVisible('skill-plaza-page')) {
       current = 'btn-skill-plaza';
     } else if (isVisible('cloud-page')) {

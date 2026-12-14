@@ -39,6 +39,8 @@ async function route({ active, home = false, team = false, selectIntent = 7, cur
     assistantPanel: { isOpen: () => false }, Date,
     document: { body: { classList: { contains: c => team && c === 'team-page-open' } } },
     terminalPanelEl: { classList: { contains: c => home && c === 'home-active' } } };
+  // 与产品 userLeftSession 同口径：当前已不是该会话，或团队页 / 主页盖住（本夹具没有其他整页）。
+  ctx.userLeftSession = id => ctx.activeSessionId !== id || team || home;
   vm.runInNewContext(registration, ctx);
   await handler(null, { session });
   return ctx.activated;

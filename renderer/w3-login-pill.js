@@ -151,15 +151,21 @@
     // Edge 兼容设置：卡片按钮与文案一致——当前用户的设置给「一键取消」，整台电脑的设置给手动步骤 +「重试」（实测 m4 P2-1）。
     const compat = !ok && s.reason === 'edge-compat';
     const compatAdmin = compat && s.compatWhere === 'hklm';
-    const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试') : (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上'));
+    const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试')
+      : (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上'));
+    // 登录没成功（不是 Edge 兼容设置、内存不足这类要先修环境的）：给「用 Chrome 登录」（2026-12-14 mock v2 图②）。
+    const offerBrowser = !ok && !!s.enabled && !EDGE_BLOCK.has(s.reason) && !!s.browserLoginAvailable;
+    const browserBtn = offerBrowser ? `<button type="button" class="w3-btn ${s.browserPrimary ? 'pri w3-ext' : 'ghost w3-ext'}" data-w3c="browser">${esc(browserBtnLabel())}</button>` : '';
+    const hint = offerBrowser && s.browserPrimary && !s.browserUsed ? `<small>${esc(s.defaultBrowser ? t('{0} 登过 w3 的一点就过', browserNameText()) : t('默认浏览器登过 w3 的一点就过'))}</small>` : '';
     const failBtn = compat && !compatAdmin
       ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>`
-      : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>`;
+      : offerBrowser && s.browserPrimary ? `<button type="button" class="w3-btn ghost" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`
+        : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`;
     // 这次是手动输密码登上的、免密没确认开启：附一行推广 +「如何开启」（2026-12-08 定，推同事开 xGate 免密；审查 m6 P0-2）。
     const promo = ok && s.lastMethod === 'manual' && s.xgate !== 'on';
     card.innerHTML = ok
       ? `<span class="w3-card-text">${esc(t('w3 已登录，门户、会议室、考勤、内源都能用了'))}${promo ? `<b class="w3-promo">${esc(t('开启 xGate 免密：以后不用再输密码，Hub 自动保持登录'))}</b>` : ''}</span>${promo ? `<button type="button" class="w3-btn pri" data-w3c="howto">${esc(t('如何开启'))}</button>` : ''}<button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`
-      : `<span class="w3-card-text">${esc(failText)}</span>${failBtn}<button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`;
+      : `<span class="w3-card-text">${esc(failText)}${hint}</span>${failBtn}<button type="button" class="w3-x" data-w3c="close" aria-label="${esc(t('关闭'))}">×</button>`;
     const r = pill.getBoundingClientRect();
     card.style.top = `${Math.round(r.bottom + 8)}px`;
     card.style.right = `${Math.max(12, Math.round(window.innerWidth - r.right))}px`;
@@ -185,6 +191,13 @@
         return;
       }
       if (b.dataset.w3c === 'howto') { closeCard(); stepsOpen = true; openPanel(); return; }
+      if (b.dataset.w3c === 'browser') {
+        const clickedCard = ev.currentTarget;
+        b.disabled = true;
+        b.textContent = t('打开中') + '…';
+        ipcRenderer.invoke('w3-login:login', { via: 'browser' }).catch(() => {}).finally(() => { if (card === clickedCard) closeCard(); });
+        return;
+      }
       if (b.dataset.w3c === 'retry') {
         const clickedCard = ev.currentTarget;
         const checking = s.retryAction === 'check';
@@ -204,8 +217,32 @@
     if (busy[action]) return `<button type="button" class="w3-btn sec" disabled><span class="w3-spin"></span>${esc(busyLabel)}… ${esc(t('{0} 秒', secs(busy[action])))}</button>`;
     return `<button type="button" class="w3-btn ${kind}" data-w3="${action}">${esc(label)}</button>`;
   }
-  function row(icon, cls, name, st, stCls, detail, detailCls, act) {
-    return `<div class="w3-row"><span class="w3-ico ${cls}">${esc(icon)}</span><div class="w3-row-main"><div class="w3-row-title">${esc(name)}<span class="w3-st ${stCls}">${stCls === 'run' ? '<span class="w3-spin"></span>' : ''}${esc(st)}</span></div><div class="w3-row-detail ${detailCls || ''}">${esc(detail)}</div></div><div class="w3-row-act">${act}</div></div>`;
+  function row(icon, cls, name, st, stCls, detail, detailCls, act, extraCls = '') {
+    return `<div class="w3-row${extraCls ? ' ' + extraCls : ''}"><span class="w3-ico ${cls}">${esc(icon)}</span><div class="w3-row-main"><div class="w3-row-title">${esc(name)}<span class="w3-st ${stCls}">${stCls === 'run' ? '<span class="w3-spin"></span>' : ''}${esc(st)}</span></div><div class="w3-row-detail ${detailCls || ''}">${esc(detail)}</div></div><div class="w3-row-act">${act}</div></div>`;
+  }
+
+  // 「用 Chrome 登录」按钮（2026-12-14 mock v2）：名字跟着默认浏览器走；能用时和「浏览器登录」（HUB-H 打开的 Edge 窗口）成对出现，
+  // 平时 Chrome 是主按钮，这台电脑连续走不通 2 次后换成「浏览器登录」当主按钮。
+  // 与主进程 EDGE_BLOCK 一致：这些情况登录状态写不进 Edge 资料，浏览器登录必然失败，不推荐（复审 Codex r2 P1-2）。
+  const EDGE_BLOCK = new Set(['no-edge', 'pipe-unsupported', 'low-memory', 'edge-compat']);
+  function browserBtnLabel() {
+    const b = status?.defaultBrowser;
+    return b === 'chrome' ? t('用 Chrome 登录') : b === 'edge' ? t('用 Edge 浏览器登录') : b === 'firefox' ? t('用 Firefox 登录') : t('用默认浏览器登录');
+  }
+  // 成对按钮放在标题下一行（并排放右侧会把标题挤成两行），主按钮在最左。
+  function loginPair(edgeLabel) {
+    const ext = btn('login-browser', browserBtnLabel(), status.browserPrimary ? 'pri w3-ext' : 'sec w3-ext', t('打开中'));
+    const edge = btn('login-edge', edgeLabel || t('浏览器登录'), status.browserPrimary ? 'sec' : 'pri', t('打开中'));
+    return status.browserPrimary ? ext + edge : edge + ext;
+  }
+  function browserNameText() {
+    return status?.defaultBrowser === 'chrome' ? 'Chrome' : status?.defaultBrowser === 'edge' ? 'Edge' : status?.defaultBrowser === 'firefox' ? 'Firefox' : t('默认浏览器');
+  }
+  // 第一次（还没用默认浏览器登成功过）把说明行换成怎么用；不另加一块，免得面板变高。
+  function browserHint() {
+    if (!status?.browserLoginAvailable || !status.browserPrimary || status.browserUsed) return '';
+    if (!status.defaultBrowser) return t('默认浏览器里登过 w3 的点一下就好；没登过就在默认浏览器里输密码，登好自动回到 HUB-H');
+    return t('{0} 里登过 w3 的点一下就好；没登过就在 {0} 里输密码，登好自动回到 HUB-H', browserNameText());
   }
 
   function rowW3() {
@@ -215,10 +252,12 @@
       const detail = s.reason === 'network' ? t('门户暂时打不开，请在 Edge 窗口刷新重试')
         : s.reason === 'opening-edge' ? t('正在打开 Edge · 已用 {0} 秒', secs(s.busySince))
           : s.reason === 'xgate-trying' ? t('正在免密登录 · 已用 {0} 秒', secs(s.busySince))
-          : s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting' ? t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince))
+          : s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting' ? (s.defaultBrowser ? t('请在 {0} 里完成 w3 登录，登好会自动回到 HUB-H · 已用 {1} 秒', browserNameText(), secs(s.busySince)) : t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince)))
             : s.reason === 'browser-importing' ? t('浏览器已登录，正在确认 · 已用 {0} 秒', secs(s.busySince))
           : t('在弹出的 Edge 窗口里完成 · 已用 {0} 秒', secs(s.busySince));
-      return row('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', btn('cancel', t('取消'), 'sec', t('取消中')));
+      // 等默认浏览器回传时给「浏览器登录」：改开 HUB-H 的 Edge 窗口（链的下一步），Chrome 卡住时随时换。
+      const toEdge = (s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting') && s.chain?.nextStep === 'edge' ? btn('advance', t('浏览器登录'), 'ghost', t('切换中')) : '';
+      return row('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', toEdge + btn('cancel', t('取消'), 'sec', t('取消中')), toEdge ? 'w3-row-pair' : '');
     }
     if (s.state === 'checking' || busy.check) return row('w3', 'w3', t('w3 单点登录'), t('检查中…'), 'run', t('正在后台确认登录 · 已用 {0} 秒', secs(s.busySince || busy.check)), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
     if (s.bgChecking && k !== 'ok') return row('w3', 'w3', t('w3 单点登录'), t('确认中…'), 'run', t('正在后台确认登录，不用等'), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
@@ -244,6 +283,10 @@
     }
     if (s.state === 'unknown') return row('w3', 'w3', t('w3 单点登录'), t('待确认'), '', t('还没确认登录状态'), '', btn('check', t('检查'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中')));
     const failed = s.reason === 'cancelled' || s.reason === 'timeout';
+    if (s.browserLoginAvailable) {
+      return row('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
+        (['', 'not-logged-in', 'expired'].includes(s.reason || '') && browserHint()) || reason || t('登录一次，门户、会议室、考勤、内源都能用'), '', loginPair(), 'w3-row-pair');
+    }
     return row('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
       reason || t('登录一次，门户、会议室、考勤、内源都能用'), '', btn('login', failed ? t('重试') : s.reason === 'expired' ? t('重新登录') : t('登录 w3'), 'pri', t('打开中')));
   }
@@ -414,7 +457,7 @@
       ${rowW3()}${rowOpenx()}${wlHtml}${rowCodeagent()}
       <div class="w3-bottom">
         <div class="w3-toggle"><div class="w3-grow">${esc(t('用到 w3 时自动确认登录'))}<small>${esc(t('只在打开相关页面或取数时确认，登录未过期不开浏览器；失效了只把右上角变灰'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.silentCheck ? 'true' : 'false'}" data-w3="silent" aria-label="${esc(t('用到 w3 时自动确认登录'))}"></button></div>
-        ${status.browserLoginAvailable ? `<div class="w3-toggle"><div class="w3-grow">${esc(t('用日常浏览器登录'))}<b class="w3-new">${esc(t('新'))}</b><small>${esc(t('打开后点「登录 w3」时在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 小窗'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.browserLogin === true ? 'true' : 'false'}" data-w3="browser-login" aria-label="${esc(t('用日常浏览器登录'))}"></button></div>` : ''}
+        ${status.browserLoginAvailable ? `<div class="w3-toggle"><div class="w3-grow">${esc(t('用日常浏览器登录'))}<small>${esc(t('打开后，各功能里点「登录」时先在你常用的浏览器里登，已登录秒过；关着用 HUB-H 打开的 Edge 窗口'))}</small></div><button type="button" class="w3-switch" role="switch" aria-checked="${status.browserLogin === true ? 'true' : 'false'}" data-w3="browser-login" aria-label="${esc(t('用日常浏览器登录'))}"></button></div>` : ''}
         ${xgateBlock()}
         <div class="w3-foot"><span class="w3-lock" aria-hidden="true">🔒</span><span class="w3-grow">${esc(busy.logout ? t('退出中') : status.logoutIncomplete ? t('退出没完成：登录资料正被占用（可能会议室正在预订），稍后再点一次') : t('HUB-H 不接触你的密码，登录在公司官方页面完成'))}</span>${logoutBtn}</div>
       </div>`;
@@ -426,6 +469,7 @@
     markJustOpened();
     if (panel) return;
     closeCard();
+    void refresh(); // 取最新状态：默认浏览器改了，按钮名字跟着变（复审 Codex r2 P1-1）
     ensureWelinkStyle();
     panel = document.createElement('div');
     panel.className = 'w3-panel'; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', t('登录状态'));
@@ -495,6 +539,9 @@
     if (a === 'close') return closePanel();
     if (a === 'steps') { stepsOpen = b.getAttribute('aria-expanded') !== 'true'; return renderPanel(); }
     if (a === 'login') return run('login', () => ipcRenderer.invoke('w3-login:login'));
+    if (a === 'login-browser') return run('login-browser', () => ipcRenderer.invoke('w3-login:login', { via: 'browser' }));
+    if (a === 'login-edge') return run('login-edge', () => ipcRenderer.invoke('w3-login:login', { via: 'edge' }));
+    if (a === 'advance') return run('advance', () => ipcRenderer.invoke('w3-login:advance'));
     if (a === 'fix-edge-compat') return run('fix-edge-compat', async () => {
       let r = null;
       try { r = await ipcRenderer.invoke('w3-login:fix-edge-compat'); } catch (e) { r = { ok: false, error: e?.message }; }

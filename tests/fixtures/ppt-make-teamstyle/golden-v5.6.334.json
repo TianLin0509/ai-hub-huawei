@@ -1,0 +1,492 @@
+{
+ "tag": "v5.6.334",
+ "commit": "2bb390efe9a647e1bb83f3cab7e7dfd3c75e9519",
+ "engineFile": "core/company-assistant/ppt-make-engine.js",
+ "engineSha256": "5469262a9f3fbc52f70cbce45724d97a0bc8d1f01eda583c61d50dfb9d9f35bf",
+ "skeletons": 23,
+ "node": "v24.14.0",
+ "zlib": "1.3.1-e00f703",
+ "generatedAt": "2026-12-14",
+ "golden": {
+  "architecture-layers:示意": {
+   "all": "eae32a782987746a88b186f88be513e0c0ed9b787e4c6abf308d39e22dd6189e",
+   "bytes": "28a68492442aadd51738361a8b8723c463b167409f841ef56e6265f2d2c68273",
+   "slides": [
+    "785c982fb0ffdec7991f957a6f2174c2"
+   ],
+   "reports": "e26ad481593b48bfd79feda6ca7ab8c6474b8e00f18d7fce6aebcdb46088d47e"
+  },
+  "architecture-layers:交付": {
+   "all": "eae32a782987746a88b186f88be513e0c0ed9b787e4c6abf308d39e22dd6189e",
+   "bytes": "28a68492442aadd51738361a8b8723c463b167409f841ef56e6265f2d2c68273",
+   "slides": [
+    "785c982fb0ffdec7991f957a6f2174c2"
+   ],
+   "reports": "e26ad481593b48bfd79feda6ca7ab8c6474b8e00f18d7fce6aebcdb46088d47e"
+  },
+  "cause-analysis:示意": {
+   "all": "c17b9bb795565f3018330f54f76433e138456da54abcac7daab15a18c454d97e",
+   "bytes": "2c47546aa45d16a7744837b60f9566fa0d466b021c9de67de11f10e534f045e0",
+   "slides": [
+    "0e019883f17c497071cc6972be401066"
+   ],
+   "reports": "5e69be42f4a39b27820fde1e16e76ff777c202c454ebd9a4cc6919cae82827ca"
+  },
+  "cause-analysis:交付": {
+   "all": "7c72daac7ff37317d88eca2fedf45b6a1af720d34695fac616bdd4f301baefa7",
+   "bytes": "c1d7e8f9d7b6c1c812be90265106d575e8f7d3a5afee098fa217419cf4a5080d",
+   "slides": [
+    "49c42e77f00cca01b05e1ec34ed41db4"
+   ],
+   "reports": "05275f2202e2aef919b5dc059be94d76b0bd00b557ab7ac68d22f9bd05550481"
+  },
+  "compare-asis-tobe:示意": {
+   "all": "77d93ad766bac83d0286c8abcf444322b4bba768b47a70889cb5ba2ae332ad6f",
+   "bytes": "9cfa1f7eda0f707ab79d7c93144b3bb49682462cde1bd29f9d3781f1c4b31828",
+   "slides": [
+    "88657b4823b78936a64775b3f3f43c84"
+   ],
+   "reports": "ac7b1732203e244c9479ab0da9007df7016fbb930e15ce3179dc7b313eddc55e"
+  },
+  "compare-asis-tobe:交付": {
+   "all": "85ca9dd7fd2826cd0872664bd5366dc07919656e435462e2e944535d60a35feb",
+   "bytes": "54696e65a5d59d93493333cfd2d5c5f0bb39c5bbb32bbdbc7960d6429ccd43df",
+   "slides": [
+    "9b512fd4e55cb2384acc966d1d4dfd5c"
+   ],
+   "reports": "b5a2c2bf4bd4918ff654af6cf8ebecebc73bc39fa7cf80c6edbee3051f570912"
+  },
+  "compare-table:示意": {
+   "all": "c9a024468498b091e88662fcebb7590091e3b14cd734257e722b4f6e368d71b2",
+   "bytes": "a7497b71cb2b0eedbd961b83c83d754b80d63bea866276b14a5b4f4fb095d176",
+   "slides": [
+    "e69cecdd89aecd473e14811714233fac"
+   ],
+   "reports": "072911be39e5e21c01537c13821b6d576ff5eb7d12d87a57ea32f8983ebaf70f"
+  },
+  "compare-table:交付": {
+   "all": "c9a024468498b091e88662fcebb7590091e3b14cd734257e722b4f6e368d71b2",
+   "bytes": "a7497b71cb2b0eedbd961b83c83d754b80d63bea866276b14a5b4f4fb095d176",
+   "slides": [
+    "e69cecdd89aecd473e14811714233fac"
+   ],
+   "reports": "072911be39e5e21c01537c13821b6d576ff5eb7d12d87a57ea32f8983ebaf70f"
+  },
+  "experiment-result:示意": {
+   "all": "27b9ac4031061f69614ad635f2cd810120e60011f70f8c30f431fdf5fe4cafc0",
+   "bytes": "eb599ba13bc31c120e06e4558d09bfb1edfabef2585a3d0856e83bc3384f8460",
+   "slides": [
+    "bf3871eb1650e9fc812ef9f98d3e821a"
+   ],
+   "reports": "f009a56f7bf5a0c3f75bfe001e33930fe0ef4a84c419255a2299258f741c7ca9"
+  },
+  "experiment-result:交付": {
+   "all": "27b9ac4031061f69614ad635f2cd810120e60011f70f8c30f431fdf5fe4cafc0",
+   "bytes": "eb599ba13bc31c120e06e4558d09bfb1edfabef2585a3d0856e83bc3384f8460",
+   "slides": [
+    "bf3871eb1650e9fc812ef9f98d3e821a"
+   ],
+   "reports": "f009a56f7bf5a0c3f75bfe001e33930fe0ef4a84c419255a2299258f741c7ca9"
+  },
+  "four-grid:示意": {
+   "all": "80f4e3cd7fdd99985b729fbb5aeb4172da1857a8712f2043b866943306e08b40",
+   "bytes": "4004fb4930b2458c16c0c915871bedc8b58fd75f1d3d0fa4800b6051aae369c9",
+   "slides": [
+    "6696f1290113310008ea04afe9684065"
+   ],
+   "reports": "d334240efc7fcc7379297b74a0af0a69033b75b1e2f5b35b8d0433d3cf3ef3c8"
+  },
+  "four-grid:交付": {
+   "all": "f8d82bc84e89704ea4106eb889b1e0481a97d46e9cbb28cddaf5109dd403bdde",
+   "bytes": "7dbe2a6c62560358156a8d80a895bc9b5ea1eb6ec50903a8e72b21029ac45582",
+   "slides": [
+    "e5443ae6f844314079fcdb8c71febbf7"
+   ],
+   "reports": "a463182531d47ccd83dc2e4a3dc69862303a9f7b487b84357c37ade5f83917a2"
+  },
+  "gain-steps:示意": {
+   "all": "b258e1c4c613793deb793c47df0c3f3dc002ab464cbf86c03cef2097cf0d1c08",
+   "bytes": "3b46b1613005e3014651972e4035d39db680d282c8304b6503e13bd02bf0d631",
+   "slides": [
+    "f9a77d3c431ee2d3a9398d3e741d5df3"
+   ],
+   "reports": "2af248fc09c01dbd2f164df4f6ab0f007ed90dab6be08c378d34b5e6bea29ff9"
+  },
+  "gain-steps:交付": {
+   "all": "b258e1c4c613793deb793c47df0c3f3dc002ab464cbf86c03cef2097cf0d1c08",
+   "bytes": "3b46b1613005e3014651972e4035d39db680d282c8304b6503e13bd02bf0d631",
+   "slides": [
+    "f9a77d3c431ee2d3a9398d3e741d5df3"
+   ],
+   "reports": "2af248fc09c01dbd2f164df4f6ab0f007ed90dab6be08c378d34b5e6bea29ff9"
+  },
+  "kpi-dashboard:示意": {
+   "all": "34afc52e014934394a4957cab84e6a9bc181889ed16d471ae2e436366a72560e",
+   "bytes": "d0bbd9f436fca5d59516e740f985ac76ae0eaf915ad0a84d9c6098842d9eca42",
+   "slides": [
+    "c53dbce37c6cf4381e86c20658452c07"
+   ],
+   "reports": "39cafd1e51eda71f374ebb7132950e8f3c9ddd561a581720167559de1b04c288"
+  },
+  "kpi-dashboard:交付": {
+   "all": "c4f78618e63a74a78dfb41b45523126680fc339e96be24bce1d9574f7b0afdb9",
+   "bytes": "7c774c92d42987a1e6eb443211980e349ac8497f9f0656bb3747c65a96246c3b",
+   "slides": [
+    "4b2989b8030c072431f3d386a7ea31b5"
+   ],
+   "reports": "0661b0b99fb3ff51f47f5abfa63a663a8909b11071d4299b27c8b0ac6d901995"
+  },
+  "method-steps:示意": {
+   "all": "4a07902e8f248834183378e18d14a528f21c89478ed74986239fc1ebd9206708",
+   "bytes": "bd8a7a3971ab4f32bee4fa8daad548e99cad595e9a44c717ac10d2c2a763e633",
+   "slides": [
+    "e0064ea775a12751c3a7bca159f577f4"
+   ],
+   "reports": "48c6bcd104c9d9ee810c0e084c94233b8ab57eaa82eeb692858a0668a83dda2c"
+  },
+  "method-steps:交付": {
+   "all": "e1ec07fa4d7c3e3332ce66cb549b148649c4b8b6f455e91af872da939a363bdc",
+   "bytes": "6edee07292dfa5aac4a69af21834e3fba181996c64f1dfe14e290d73290bbfd7",
+   "slides": [
+    "c3512f2ceb0350026a2e24d7b7267923"
+   ],
+   "reports": "68cf4a0886c362b53ab962fd82a8e221df94e5d171e7bc59fc60d2407dde0bd5"
+  },
+  "milestone-history:示意": {
+   "all": "d54757dd724792b9111385ef9caec854f90a5ad10e2d04e431cf582e1489b358",
+   "bytes": "998d1d96ad6d1e66de1df5fc129fa2d1d5350c181e9bc5a0ca0826118c5676d3",
+   "slides": [
+    "f40c8343267c723a8e8a921ff9a17829"
+   ],
+   "reports": "37f8abf481d9116b16d022f6b52db4bb96bd18a6efe2f39ac448ea08c3ec31f6"
+  },
+  "milestone-history:交付": {
+   "all": "069a4e26cb95c6e61efd9a3aa3fba6d4ff2abb796e3775e450dfdd4a4cd53e70",
+   "bytes": "fc9107aa84dd0e3cb4be5f3ff61c7717bc3055adddf6ef0127f1524237a7769b",
+   "slides": [
+    "0c0059f3b1585375ee051d3982b13558"
+   ],
+   "reports": "dfe9457d2a4c2610441f2272e58be778d6731fc068382d8918d39c914c96a078"
+  },
+  "overview-matrix:示意": {
+   "all": "4829cc9c2977f30b1269f9b9bfd4d0f93c49611a09bdd3bf96b033353c5b2c5d",
+   "bytes": "4f648a887b560b346989673902eb14a77967beab2f0a0da8aadccded79ff8166",
+   "slides": [
+    "fa7bc5bd40f034fa6916a0d73f60ae06"
+   ],
+   "reports": "8723debf136a7b2789317f5f35f02c9c0b2de42d464dd1026d8bbc883e1b7b1d"
+  },
+  "overview-matrix:交付": {
+   "all": "4829cc9c2977f30b1269f9b9bfd4d0f93c49611a09bdd3bf96b033353c5b2c5d",
+   "bytes": "4f648a887b560b346989673902eb14a77967beab2f0a0da8aadccded79ff8166",
+   "slides": [
+    "fa7bc5bd40f034fa6916a0d73f60ae06"
+   ],
+   "reports": "8723debf136a7b2789317f5f35f02c9c0b2de42d464dd1026d8bbc883e1b7b1d"
+  },
+  "plan-timeline:示意": {
+   "all": "0ab282899bbf6b033bdb84efe7f4ddd2511eb05a3fe9debd9b1ad843cb7f796a",
+   "bytes": "afff44adbe0401fa06a624005ba39ad1343751d4e6509962fc5a8d38d7073ed9",
+   "slides": [
+    "be4382af8c1a955d66a5586985019456"
+   ],
+   "reports": "b0fbbc4cf43a57f384c6dc085b0989cb05422a40ecc2d47bb4b4c331468e8744"
+  },
+  "plan-timeline:交付": {
+   "all": "0ab282899bbf6b033bdb84efe7f4ddd2511eb05a3fe9debd9b1ad843cb7f796a",
+   "bytes": "afff44adbe0401fa06a624005ba39ad1343751d4e6509962fc5a8d38d7073ed9",
+   "slides": [
+    "be4382af8c1a955d66a5586985019456"
+   ],
+   "reports": "b0fbbc4cf43a57f384c6dc085b0989cb05422a40ecc2d47bb4b4c331468e8744"
+  },
+  "problem-solution-effect:示意": {
+   "all": "cbdefda6da8121c8602b9290d14c9602abdd8e4389fe3e48a885ad93307474c4",
+   "bytes": "7fe9c6aea18e589416f0d67bbd17c05430191ae3bc9d676010988d9cd8b7b171",
+   "slides": [
+    "fe9524f65ca9540c61bfad8a591448f4"
+   ],
+   "reports": "a1cf1b0b1756013cc6cb0447dde9c51653a6747e995821147d8b83af1010e618"
+  },
+  "problem-solution-effect:交付": {
+   "all": "e459969e5712056884a6e149be73e478556d303a1f793cb5f22cc5000a3d59b2",
+   "bytes": "c960fbcf283556c87788119771ff3c7081145bae56c0427fc63ab107e6b045d4",
+   "slides": [
+    "30b6021753bd1bcfe4c1f4bcb6e4ef53"
+   ],
+   "reports": "32e7e8f07f7f65ee1cfaa14383ce35f575d5d455b1030af39d0c817a1e95d1b1"
+  },
+  "problem-top-two:示意": {
+   "all": "581e0f694bf797de093edd6729836b2cfda8e9a0716c6a0039f37b43b0fdcf31",
+   "bytes": "5b266b9bc12ae25d2ce0a9009f6322760608279fe02ed74af5f5336bfd37b8e5",
+   "slides": [
+    "13d0c92328c755bc3dcf8a518960bfc8"
+   ],
+   "reports": "cd5bb9a904715eddc1497d0330f1247df3ee501f240f82cd2d5e5c49847471ca"
+  },
+  "problem-top-two:交付": {
+   "all": "4dac3b504a29a5193ab17fa39b1fd551f453eb9d8b2d23450218ba2f51d1f56e",
+   "bytes": "a29e3e40633b92381a7c8d689699cc8d4e8ee5b8ebda8440b1ac02bcddea6285",
+   "slides": [
+    "91ee326c1d5b58ffc33b1edd4cb95c78"
+   ],
+   "reports": "6266611a5e2572906b52e609928aefc5252fc80cb935e17eb1a808d8b4b4ad33"
+  },
+  "pyramid-goal:示意": {
+   "all": "9789c11da70b0ab3dd257a34f528dc69117db7c5270c846826ef87d7251e0d5f",
+   "bytes": "2eac5e8aea8b750dbe234e56060141eb30399275185c215e93a153ed0f2bf566",
+   "slides": [
+    "ad936fe4f1d7b73b0999f58eafd58944"
+   ],
+   "reports": "b8cb9a1771eb70ac291454eb88200a2f2b20b609da183f5f69847b47b7895eec"
+  },
+  "pyramid-goal:交付": {
+   "all": "ed053e89413d4f461c11ac06136bbfca35fad3a73d258a45af55ea26d07cc1aa",
+   "bytes": "5018290d77be7756c0e3dd005b5b34fcca69712cd9234c81d6737dacda70c511",
+   "slides": [
+    "246d05ada311d0762b56af4cd12a8874"
+   ],
+   "reports": "11dc2be41ae8a625a1b741ea7f055ca60ddf826975863a2faedba2ee6f3b3c51"
+  },
+  "risk-table:示意": {
+   "all": "5df94e2e35b953baa83111b015c58f88d8f7962ae38c11a31b82d2cb9e910052",
+   "bytes": "3aa8bf9f5728debd451f2142474f080784805ad3b78c41ccc61001cb1c5b5045",
+   "slides": [
+    "14ab250328a225cd8a88b1f925665a44"
+   ],
+   "reports": "78e64767c4397db17c14520ceeb2b7de32ce1f3958d2504c82c5e8c8ccaa3694"
+  },
+  "risk-table:交付": {
+   "all": "5df94e2e35b953baa83111b015c58f88d8f7962ae38c11a31b82d2cb9e910052",
+   "bytes": "3aa8bf9f5728debd451f2142474f080784805ad3b78c41ccc61001cb1c5b5045",
+   "slides": [
+    "14ab250328a225cd8a88b1f925665a44"
+   ],
+   "reports": "78e64767c4397db17c14520ceeb2b7de32ce1f3958d2504c82c5e8c8ccaa3694"
+  },
+  "roadmap-grid:示意": {
+   "all": "b15bffaea240bd23788536db451646f7ceba267c7f1882f8d33a75dbcb50f65f",
+   "bytes": "35fa74c3fb45288ad5835d3ea8622b67dd3215b5b7086fd5b0df8cf45eeba227",
+   "slides": [
+    "7f62d843bb3bfc7194359a3dd6a1b254"
+   ],
+   "reports": "b722bcb89bf8ed2f2b8a459c5c08a3f105a9da320e5aae73bff0a71d939c594e"
+  },
+  "roadmap-grid:交付": {
+   "all": "b15bffaea240bd23788536db451646f7ceba267c7f1882f8d33a75dbcb50f65f",
+   "bytes": "35fa74c3fb45288ad5835d3ea8622b67dd3215b5b7086fd5b0df8cf45eeba227",
+   "slides": [
+    "7f62d843bb3bfc7194359a3dd6a1b254"
+   ],
+   "reports": "b722bcb89bf8ed2f2b8a459c5c08a3f105a9da320e5aae73bff0a71d939c594e"
+  },
+  "solution-formula:示意": {
+   "all": "461074651cface28bc7639482ce66a896f614e6dcd9a7cdefd6632a99b2605f2",
+   "bytes": "419a4dce90fbf89fa590e4a0a042ba58a150fb75b19386db3120c2376ad6ad75",
+   "slides": [
+    "abeddc3d9b5b7bf578b729e430e9b965"
+   ],
+   "reports": "df7c9883ffe1fe43ff96a954ada5104350f92c756944321d174be1cc1d5544f4"
+  },
+  "solution-formula:交付": {
+   "all": "461074651cface28bc7639482ce66a896f614e6dcd9a7cdefd6632a99b2605f2",
+   "bytes": "419a4dce90fbf89fa590e4a0a042ba58a150fb75b19386db3120c2376ad6ad75",
+   "slides": [
+    "abeddc3d9b5b7bf578b729e430e9b965"
+   ],
+   "reports": "df7c9883ffe1fe43ff96a954ada5104350f92c756944321d174be1cc1d5544f4"
+  },
+  "summary-next:示意": {
+   "all": "8d59a8f8ed1283e4fc5514231a5d45f65c8dd841d90715e47592cba96384eb2c",
+   "bytes": "407436866f88a3dc1651addc66e1c8fe74a82bf10207718efa570958f8fa4306",
+   "slides": [
+    "5ee986c74bbcd28e136b4d8cbfb811a5"
+   ],
+   "reports": "496defbdb1dedc1a7429c5a51ee931ccfe1ffa44f52a39f357fa9b68cfaacee1"
+  },
+  "summary-next:交付": {
+   "all": "8d59a8f8ed1283e4fc5514231a5d45f65c8dd841d90715e47592cba96384eb2c",
+   "bytes": "407436866f88a3dc1651addc66e1c8fe74a82bf10207718efa570958f8fa4306",
+   "slides": [
+    "5ee986c74bbcd28e136b4d8cbfb811a5"
+   ],
+   "reports": "496defbdb1dedc1a7429c5a51ee931ccfe1ffa44f52a39f357fa9b68cfaacee1"
+  },
+  "three-cards:示意": {
+   "all": "5e37acfe36c643480e12edeb6d6308acd70e7b8eb38986b6e1c43e10b4382afd",
+   "bytes": "964f732e8d7df2bc28af24bb045a0c07d237aa47c3775d1683a2cdd0f2dc678e",
+   "slides": [
+    "5e4bade8be5c0f28c7dc3f2feb3ab521"
+   ],
+   "reports": "0cd24f8a0c7cbed83dd2ea70f041e2fce88a982c2a42f47f569ce63ae85399c1"
+  },
+  "three-cards:交付": {
+   "all": "62fde9ee3bf6c5d61d0486fcafa272d144577242f7bef393ffbbac9f6ecb4f7e",
+   "bytes": "ba25c5f9ca5f448c1e1b1a61d4882c9ade3b88267ebc56cd714645c030d5295c",
+   "slides": [
+    "c2c774b518576aa404db79a13605a1fa"
+   ],
+   "reports": "3e473b685f56edf5c4de03675374b99041d302b083a544b62caa0d5ccb4b199f"
+  },
+  "trend-funnel:示意": {
+   "all": "e31fd7508c70519354b0071e85227ccec52d1acda21717a9c56e4cfa573677d5",
+   "bytes": "5a9bb8db8cda21d111fb8e6b9c68a0fd111930d4c3c918a3551cfdaf842765ba",
+   "slides": [
+    "ae27543c49164135323b6dd062653173"
+   ],
+   "reports": "8da0199a0e17d86f923944e3bd33fd89a224b58bce10eb8d3da402daa077cc62"
+  },
+  "trend-funnel:交付": {
+   "all": "560c33dcb31c049c801da3c1db235d7ce341067f21577723a57b7de15bfec956",
+   "bytes": "0814869d36517b83db025149bfbccb595b08389c359b9e21c217d42f512f078b",
+   "slides": [
+    "fbe1fc4a4c415a2f9ce8bdab3fde1b93"
+   ],
+   "reports": "137695df4e1edc53b7e331d83675ff26eb203bd265f4e5b0a161a7271473f751"
+  },
+  "two-column-detail:示意": {
+   "all": "466976e7a4bce538eb028590d43a4f2b18fa7c2437b21df567c44c437d559527",
+   "bytes": "31c929cbd7578499fef5a6943e8789ccafbd9a3fa8a0a5680f19747e2b3b4c75",
+   "slides": [
+    "4c3a16b69d6b61fa739a640ab0856138"
+   ],
+   "reports": "6574c10c649ddf7b4c3780dd992cae804d441f301226fca5205e75d3f5e7332e"
+  },
+  "two-column-detail:交付": {
+   "all": "640bc3dd63d5b67a340df3bad6a83a9c63e0af730207d4bd4dc3285d9e92aa1f",
+   "bytes": "0b80b7287667c6d5d741e26cdafd80b0ca2bfcfc2b2c6916bfbc0943df193d5a",
+   "slides": [
+    "e216bfcf3d145c0911819a9b0b13c747"
+   ],
+   "reports": "99b8297be4840320fa9d2dcde54fcd8b09417a644f59b0aae7bcfb4610a87919"
+  },
+  "weekly-progress:示意": {
+   "all": "418fb7b6e0cc5becf20155bd1e8c281d0f59623cda1e8005c955d1ad69f346b1",
+   "bytes": "c1db7ee16e4b57a34a2cf4333d879b2f0f280b06e4b24375a4d8a5be8b8b2f37",
+   "slides": [
+    "6e14158926d475c143510e0f72a124ee"
+   ],
+   "reports": "16cf5275f450fa6dda5216507b00fa82c5b462ffffe9394a2ce046a0a7263043"
+  },
+  "weekly-progress:交付": {
+   "all": "418fb7b6e0cc5becf20155bd1e8c281d0f59623cda1e8005c955d1ad69f346b1",
+   "bytes": "c1db7ee16e4b57a34a2cf4333d879b2f0f280b06e4b24375a4d8a5be8b8b2f37",
+   "slides": [
+    "6e14158926d475c143510e0f72a124ee"
+   ],
+   "reports": "16cf5275f450fa6dda5216507b00fa82c5b462ffffe9394a2ce046a0a7263043"
+  },
+  "整套23页:交付": {
+   "all": "cd87afa313b4f3a1f9d8d687f7a4bb206334c3b3b718613446adde5e7287bf28",
+   "bytes": "7e5d511fd8a6532cddb8011dbf5c8da76d6092e04352b9627788689edfce1c3c",
+   "slides": [
+    "785c982fb0ffdec7991f957a6f2174c2",
+    "0c0059f3b1585375ee051d3982b13558",
+    "fa7bc5bd40f034fa6916a0d73f60ae06",
+    "be4382af8c1a955d66a5586985019456",
+    "30b6021753bd1bcfe4c1f4bcb6e4ef53",
+    "91ee326c1d5b58ffc33b1edd4cb95c78",
+    "246d05ada311d0762b56af4cd12a8874",
+    "14ab250328a225cd8a88b1f925665a44",
+    "7f62d843bb3bfc7194359a3dd6a1b254",
+    "abeddc3d9b5b7bf578b729e430e9b965",
+    "5ee986c74bbcd28e136b4d8cbfb811a5",
+    "49c42e77f00cca01b05e1ec34ed41db4",
+    "c2c774b518576aa404db79a13605a1fa",
+    "fbe1fc4a4c415a2f9ce8bdab3fde1b93",
+    "e216bfcf3d145c0911819a9b0b13c747",
+    "6e14158926d475c143510e0f72a124ee",
+    "9b512fd4e55cb2384acc966d1d4dfd5c",
+    "e69cecdd89aecd473e14811714233fac",
+    "bf3871eb1650e9fc812ef9f98d3e821a",
+    "e5443ae6f844314079fcdb8c71febbf7",
+    "f9a77d3c431ee2d3a9398d3e741d5df3",
+    "4b2989b8030c072431f3d386a7ea31b5",
+    "c3512f2ceb0350026a2e24d7b7267923"
+   ],
+   "reports": "fe140743ec640d57d2426e7a6e75f708c2077fc4aee0b5f7d7cf91750e349759"
+  },
+  "oldFields:交付": {
+   "all": "6065ae16fd252070c8a46bda79a3d8ed3c444fe7da0eca18b815073db52a2334",
+   "bytes": "9ffb80141e45a95a242877686a4ba8b71f090bd09b7316394d434fb7ba1446d6",
+   "slides": [
+    "5fd2033b2e1ae20e89ca5256be6e9aaf"
+   ],
+   "reports": "516662e2c4f1beb7c5a7e6718b11ecc179c81401ea0a85247848a7df36a1428b"
+  },
+  "userCombo:交付": {
+   "all": "231dd4dfe69415ee1b3e890aaea4eca721ee1b3586dfef930ddb7eadcb06d9c1",
+   "bytes": "028a415e3beccf893abc80e87337277afc0b1664d5a57d3495f9f0429d27d15c",
+   "slides": [
+    "cb3d1d7c6f0dbc6eb272c2aa41c35bc4"
+   ],
+   "reports": "df7112286416e0d9981b55d53e7bc4a6ccaccdf72d393fd3679130f6d3c10eee"
+  },
+  "themedMix:交付": {
+   "all": "a15a3f31050770da065c67181849ec745af82a5fb5eb961a3ff6911ea57d7116",
+   "bytes": "97c751abfe6bc5e52309f9308eed81a5162c9fd5dca8915c67cbcac313252fc3",
+   "slides": [
+    "229a5a65c7d62215e0079b184f39b50c",
+    "43cb25c758d0deee3f3a1230ac442e9b"
+   ],
+   "reports": "ebca4b433807fa999ed8dc09d9d7fec1f5974291c1bd8f9087b59d90ce93c2f8"
+  }
+ },
+ "pure": {
+  "all": "27e63b539087734bb8f2ff781348b9dd693b66e0198e8207d52ba665df0d82b4",
+  "bytes": "2ac30f1a79aaeda7c99ce744cf0a6804fbffe8075b670f9911bf5f16d8a05606",
+  "slides": [
+   "75453e5e0935247edc8308b3892ff412"
+  ],
+  "reports": "2eff53a947d046f8c8ef8c8db089f7d87dcddb4139fee33502d2974527041ba0"
+ },
+ "prompts": {
+  "提问:architecture-layers": "d311a7f422f765bd046b2501ecaad5bbeba89f45e8c509220a136d032a030531",
+  "取骨架:architecture-layers": "6e676320aa0a8b0ccdc8ae6ab6093dbe10d7a0914c5de4ee1f7646fb17cc86f3",
+  "提问:cause-analysis": "3d237b5694f206f9cee83e406828107667e012a30d3c95ed2397206ac43ce3e1",
+  "取骨架:cause-analysis": "463a07338653f0ba81273c08fcb8deb0a1395d3230471c72c2d51d827b205043",
+  "提问:compare-asis-tobe": "d62fcef2a05387e406d4d4d3641fff18658f6f24c302524205010b45338f0263",
+  "取骨架:compare-asis-tobe": "1568b45683b18092934c4a26dc3ed6003c7bd324ca62ad1958332f926b8ff3fb",
+  "提问:compare-table": "930a0ef3ec320e7176622dca02b1bbf8011246db1a330c43c5e9e3fbcb3b82cb",
+  "取骨架:compare-table": "e35bc72f7e370529c6e949b72f188ca13ee174037eb16f0f3765c3b8dfd71839",
+  "提问:experiment-result": "fe35f3d8bd3e1165c22dafb1f664c0d7a813a78f60f30fef325ce5cd1fa63497",
+  "取骨架:experiment-result": "d2dda64c5f2872cc75c99218b956efbb75bbe912cf633a2d8211b44ae584c6d7",
+  "提问:four-grid": "051de66d9d4d066bbb8c6d169be83ecd3082c46a63c21f74b476ab734d72e533",
+  "取骨架:four-grid": "a7c48e889439c7136db4a7c5f145bb1d91f000831a9ab42911abf2c29ea395c0",
+  "提问:gain-steps": "ca5fa0bf6267fbf15a18489461250bbefe346f283f2eab92f4314df49105f79e",
+  "取骨架:gain-steps": "6232b266f839f5c6712da10a097e90989159d4d85d5223f2a3ab54f74fc8696b",
+  "提问:kpi-dashboard": "024ab3ef6dfb2cd9977385d5d1f063bbd367ca99df94bdac12f521da59fcc23b",
+  "取骨架:kpi-dashboard": "0ffdbcbb598d5c86469e3f5e19a6ef1ad170df1820c66621e3c7f94034a70f6b",
+  "提问:method-steps": "aa0941e041f13d4abac8a33f65f6b32a749d2decefffcf475d308c909e0c2aa2",
+  "取骨架:method-steps": "4657af558bde030fe5349d1142cbcd5ed35cbdc4074598da324f84a0183cb233",
+  "提问:milestone-history": "153364c6a9c4a63fbfecd09c20c5b8dad5e1bf9d3ae11269e8b68a6e917c5adb",
+  "取骨架:milestone-history": "aa0024c2536ed5581bc49a41cd7d57bb31b5c33067d443f4b6a81aa613579ac7",
+  "提问:overview-matrix": "603ce20eec78d28382cc4d3f8aec1ce89e61982e74d5026a15bd8d6e6ca85f2d",
+  "取骨架:overview-matrix": "06a34fecc2f8cc7dd7ee0d42d2d235ce07e544a56b3f09e151be9a63de29c7ee",
+  "提问:plan-timeline": "aa26da339529174b857ac86f4c4f3d23a2103953f42a4377a51403eaddf45f98",
+  "取骨架:plan-timeline": "208b481ab71ee7a9e078a24fb56f0b984202673f229780aabed24ff77b8ffeb4",
+  "提问:problem-solution-effect": "7c9b43ff6d544491b3188fbe163e5b501afbc8a42ea2a060dacff55a22d3c259",
+  "取骨架:problem-solution-effect": "7db896aecc4e948189b1eb434c40f97da1ed7b94125ce6cceb6ac4a731d80be0",
+  "提问:problem-top-two": "180a3b3fdcc84b77d87f9863c551b52687442715ee963485bc69b9ae2fbcd62e",
+  "取骨架:problem-top-two": "3211dacd41511746e644b8a1739cbdf5b4607a945fb1f414b068450c84f6b7ab",
+  "提问:pyramid-goal": "f74db8f76edeb1ea4897a4b7e21ea135189b0683dbaa7fbb2f8112756e018d18",
+  "取骨架:pyramid-goal": "451138708c80e9af9c54853b4b790ed6c12e0373f6bcb3096868d5acd2a1a4f4",
+  "提问:risk-table": "afbf8e02358e24a4cd23a268bb96ffe99839ef919a1fca671d6d344937fb9687",
+  "取骨架:risk-table": "0d20999d1e13d64e738af573a08fc46dc687eaa393ab04deaaf3ccd5c6f6cc0c",
+  "提问:roadmap-grid": "bbe2f292c385f4ca35f4a8bdb04988cf309406587d1ad873fce4cecee1f28d02",
+  "取骨架:roadmap-grid": "c803f98e24b343c846ff509cff3e71ebee40de221a99bc26652d26c8f0b192ae",
+  "提问:solution-formula": "bbf3219821495fe9b0394889527d5b053f46412693d16ce34f003d46e7c9ce9a",
+  "取骨架:solution-formula": "2d9d0096f4c3a18bc307d730197a6d36d6bf2584bd793d502c726d69491d323c",
+  "提问:summary-next": "eab6b3bde30654af1dffb8783de345e54b9a0a7797402923022425a43fbfd6f1",
+  "取骨架:summary-next": "574cbcadc4fc0408f33f70994a21f5d7b08f968bf2a8c3d602b10141cc51658a",
+  "提问:three-cards": "fc4181853cd8db877790fe602a0d00823d67fbddc7ad2cd7342e68a2a80b2bcd",
+  "取骨架:three-cards": "6175abf00b55cf87d1581ae1717a86c5f52f3c8b0e944d4aa608bec9d889e77f",
+  "提问:trend-funnel": "61cf03899c09e25261dcea54d7242b936ac520b3ee980ea54648fc2d2b937732",
+  "取骨架:trend-funnel": "a318521d3354aff4717b77aae93b1172208c52daa3644a1912be3676ef93fb5a",
+  "提问:two-column-detail": "48ece4d7d20fa810cf9907aa2ee53f1c9408500c4665eee3ef2da6ac3ecd64f5",
+  "取骨架:two-column-detail": "a6c6814cd1a627f6765a169e05203d4c2c7df9c769b1ff75d9abb42dcd2e5f6c",
+  "提问:weekly-progress": "fccb4342647d88bdf755ec0983aff4133873ec200a51244fe3be3edf8f13e4c0",
+  "取骨架:weekly-progress": "c5610ba97fce6e4d0dab51939e5a2ea4b01fbc69ebb331dbeb704f20463c1712",
+  "自动出3版": "b81d9c6090acccec9b292434d329cf52ecc1d15ddaa02b7f9f5956cbe45c067c"
+ }
+}

@@ -97,6 +97,8 @@ async function main() {
       HUB_SESSION_SEARCH_KIMI_ROOTS: roots[2], HUB_SESSION_SEARCH_GEMINI_ROOTS: roots[3],
     } });
     client = await connectFirstPage(hub);
+    // 2026-12-14 起默认是浮层命令面板；本用例覆盖旧版整页（回顾 → 搜索历史），显式切到旧版。
+    await client.eval(`localStorage.setItem('hub.search.layout','classic')`);
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('renderer', () => client.eval('!!window.__hubE2E?.globalSessionSearch'));
     await until('fixtures indexed', async () => (await invoke('search-past-sessions', { query: 'OLDMARK', scopes: ['user'] })).totalSessions === 1

@@ -45,7 +45,10 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
     root.querySelector('h1').textContent = resource ? '资源' : '回顾';
     root.querySelector('.hw-head p').textContent = resource ? '工具、记忆，以及当前会话的使用证据。' : '记下当下，找回聊过的事。';
     root.setAttribute('aria-label', resource ? '资源' : '回顾');
-    const options = resource ? [['tools', '工具'], ['memory', '记忆'], ['context', '当前会话']] : [['memo', '备忘'], ['history', '昨日之我']];
+    // 2026-12-14：搜索改成独立浮层，不再和备忘放在一起；切回旧版时恢复第二个页签。
+    const palette = require('./search-palette.js').isPaletteLayout(window.localStorage);
+    const options = resource ? [['tools', '工具'], ['memory', '记忆'], ['context', '当前会话']] : palette ? [['memo', '备忘']] : [['memo', '备忘'], ['history', '搜索历史']];
+    root.querySelector('.hw-tabs').hidden = options.length < 2;
     root.querySelector('.hw-tabs').innerHTML = options.map(([key, name]) => `<button type="button" data-hw-tab="${key}" aria-pressed="${section === key}">${name}</button>`).join('');
     const secondary = root.querySelector('.hw-context-tabs');
     secondary.hidden = section !== 'context';
@@ -59,7 +62,15 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
   }
   function open(nextArea, nextSection, options = {}) {
     if (!['resources', 'review'].includes(nextArea)) return;
-    nextSection = nextSection || last[nextArea];
+    const palette = nextArea === 'review' && require('./search-palette.js').isPaletteLayout(window.localStorage);
+    // 浮层版里点「回顾」只回备忘，不因为上次停在旧版的昨日之我页签就弹浮层。
+    nextSection = nextSection || (palette && last[nextArea] === 'history' ? 'memo' : last[nextArea]);
+    // 浮层版：回顾里没有昨日之我页签，任何「回顾 → 昨日之我」的入口都改为直接弹浮层。
+    if (palette && nextSection === 'history') {
+      if (!root.hidden) close();
+      search.open({ ...options, embedded: true });
+      return;
+    }
     const name = nextArea === 'review' ? (nextSection === 'memo' ? 'memo' : 'search')
       : nextSection === 'tools' ? 'capabilities' : nextSection === 'context' && options.runtime ? 'capabilities' : 'memory';
     // Do not tear down a page just because its selected rail entry is clicked.
@@ -72,6 +83,7 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
       memo.close(); memory.close(); capabilities.close();
       area = nextArea; section = nextSection; last[area] = section;
       current = name;
+      window.__qingzhouHide?.();
       document.body.classList.add('hub-workspace-open');
       root.hidden = false;
       paint();
@@ -136,7 +148,13 @@ function createHubWorkspaces({ document, window, memory, capabilities, memo, sea
     document.documentElement.style.setProperty('--hw-top', `${top}px`);
   };
   position(); window.addEventListener('resize', position);
-  return { open, close, panelClosed, isOpen: () => !root.hidden };
+  // 回顾按钮的提示跟着布局走：浮层版只有备忘，旧版整页还有搜索历史（启动时和切换布局后各同步一次）。
+  function syncRailTitle() {
+    const palette = require('./search-palette.js').isPaletteLayout(window.localStorage);
+    document.getElementById('btn-rail-memo')?.setAttribute('title', palette ? '回顾 · 备忘' : '回顾 · 备忘与搜索历史');
+  }
+  syncRailTitle();
+  return { open, close, panelClosed, syncRailTitle, isOpen: () => !root.hidden };
 }
 
 module.exports = { createHubWorkspaces };

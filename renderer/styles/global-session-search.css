@@ -233,10 +233,10 @@
 .global-search-history-focus strong { display: block; margin-bottom: 6px; color: var(--fg-strong); }
 .global-search-history-focus p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn-card.global-search-focus,
-.mr-gc-msg.global-search-focus { animation: global-search-focus-flash 1.35s ease-out; }
+.mr-gc-msg.global-search-focus { animation: global-search-focus-flash 2.4s ease-out; }
 @keyframes global-search-focus-flash {
-  0%, 30% { box-shadow: 0 0 0 3px rgba(var(--rgb-success), .5); }
-  100% { box-shadow: 0 0 0 0 rgba(var(--rgb-success), 0); }
+  0%, 40% { box-shadow: 0 0 0 3px rgba(var(--rgb-brand), .55); }
+  100% { box-shadow: 0 0 0 0 rgba(var(--rgb-brand), 0); }
 }
 
 /* 深色两套皮肤（深色、冷杉）：历史会话页跟随宿主主题。
@@ -293,8 +293,100 @@
 :root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay :where(.session-search-box:focus-within) { box-shadow:inset 0 -2px var(--brand); }
 :root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay .session-search-preview-tabs .session-search-action.active { color:var(--brand-text);box-shadow:inset 0 -2px var(--brand); }
 
-.session-search-archive-group-header {display:flex;align-items:center;gap:8px;width:100%;padding:9px 24px;border:0;border-bottom:1px solid var(--border-subtle,#f1edf5);background:var(--surface-sunken,#faf8fd);color:var(--text-secondary,#5d5470);font-size:12px;font-weight:600;text-align:left;cursor:pointer;}
-.session-search-archive-group-header:hover {background:var(--surface-raised,#f3eef9);}
+.session-search-archive-group-header {display:flex;align-items:center;gap:8px;width:100%;padding:9px 24px;border:0;border-bottom:1px solid var(--border-subtle);background:var(--surface-sunken);color:var(--text-secondary);font-size:12px;font-weight:600;text-align:left;cursor:pointer;}
+.session-search-archive-group-header:hover {background:var(--surface-raised);}
 .session-search-archive-group-name {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.session-search-archive-group-note {color:var(--text-muted,#a08bb3);font-size:10px;font-weight:400;}
-.session-search-archive-group-count {margin-left:auto;color:var(--text-muted,#8a7f97);font-size:11px;font-weight:400;}
+.session-search-archive-group-note {color:var(--text-muted);font-size:10px;font-weight:400;}
+.session-search-archive-group-count {margin-left:auto;color:var(--text-muted);font-size:11px;font-weight:400;}
+
+/* E · 浮层命令面板（2026-12-14 选定）：任何页面 Ctrl+Shift+F 弹出居中浮层，不占整页。
+   旧版整页（.palette 不在时）样式原样保留，页脚「旧版」可一键切回。 */
+.session-search-overlay.palette {
+  background:rgba(0,0,0,.20); /* theme-ok 遮罩恒为暗色压暗背景 */backdrop-filter:blur(1.5px);
+  align-items:flex-start;justify-content:center;
+}
+.session-search-overlay.palette .session-search-dialog {width:auto;height:auto;overflow:visible;display:flex;justify-content:center;}
+.session-search-overlay.palette .session-search-home {height:auto;overflow:visible;padding:0;}
+.session-search-overlay.palette :is(.session-search-nav,.session-search-intro,.session-search-suggestions,.session-search-index-details) {display:none !important;}
+.session-search-overlay.palette .session-search-advanced {grid-column:1/-1;padding:4px 20px 10px;border-top:1px solid var(--border-subtle);}
+.session-search-overlay.palette .session-search-project-note {grid-column:1/-1;padding:0 20px 6px;}
+.session-search-overlay.palette .session-search-filter-toggle {font-size:12.5px;}
+.session-search-overlay.palette .session-search-command {
+  width:min(820px,calc(100vw - 48px));margin:7vh auto 0;max-height:min(760px,calc(100vh - 7vh - 32px));
+  display:flex;flex-direction:column;border:0;border-radius:16px;
+  box-shadow:0 24px 60px rgba(0,0,0,.22),0 0 0 1px var(--border-subtle); /* theme-ok 投影恒为暗色 */
+}
+.session-search-overlay.palette .session-search-header {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;flex:none;}
+.session-search-overlay.palette .session-search-box {grid-column:1/-1;height:58px;padding:0 20px;border-bottom:1px solid var(--border-subtle);}
+.session-search-overlay.palette .session-search-box:focus-within {box-shadow:none;}
+.session-search-overlay.palette .session-search-box input {font-size:17px;color:var(--fg-strong);}
+.session-search-overlay.palette .session-search-key {display:none;}
+.session-search-overlay.palette .session-search-provider-filters {padding:9px 20px;gap:4px;border:0;background:transparent;}
+.session-search-overlay.palette .session-search-chip {border:0;background:transparent;padding:3px 8px;font-size:12.5px;color:var(--fg-muted);box-shadow:none;}
+.session-search-overlay.palette .session-search-chip .provider-dot {display:none;}
+.session-search-overlay.palette .session-search-chip.active {color:var(--brand-text);font-weight:600;background:var(--brand-tint);border-radius:6px;}
+.session-search-overlay.palette .session-search-chip b {font-weight:400;color:var(--fg-faint);}
+.session-search-overlay.palette .session-search-toolbar {padding:0 16px 0 0;border:0;background:transparent;gap:8px;}
+.session-search-overlay.palette .session-search-result-summary {display:none;}
+.session-search-overlay.palette .session-search-quick-filters .session-search-filter>span {display:none;}
+.session-search-overlay.palette .session-search-quick-filters select {border:0;background:transparent;color:var(--fg-muted);font-size:12.5px;}
+.session-search-overlay.palette .session-search-widen {font-size:12px;color:var(--brand-text);}
+.session-search-overlay.palette .session-search-progress {grid-column:1/-1;padding:0 20px 8px;}
+.session-search-overlay.palette .session-search-workspace-panes {flex:1 1 auto;min-height:0;overflow:auto;border-top:1px solid var(--border-subtle);}
+.session-search-overlay.palette .session-search-results-pane {overflow:visible;}
+.session-search-overlay.palette .session-search-results {padding:6px 8px;}
+.session-search-palette-row {
+  display:grid !important;grid-template-columns:14px minmax(0,1fr) auto;gap:3px 10px;align-items:center;
+  width:100%;padding:9px 12px !important;border:0 !important;border-radius:10px;background:transparent;cursor:default;text-align:left;min-height:0 !important;
+}
+.session-search-palette-row:hover {background:var(--surface-hover) !important;}
+.session-search-palette-row.active {background:var(--brand-tint) !important;box-shadow:none !important;}
+.session-search-palette-row .provider-dot {width:7px;height:7px;border-radius:50%;}
+.session-search-palette-title {font-size:14px;font-weight:600;color:var(--fg-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.session-search-palette-count {font-weight:400;color:var(--fg-faint);font-size:12.5px;}
+.session-search-palette-meta {font-size:12.5px;color:var(--fg-faint);white-space:nowrap;}
+.session-search-palette-line {grid-column:2/-1;margin:0;font-size:13px;color:var(--fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}
+.session-search-overlay.palette mark,.session-search-peek mark {color:inherit;background:rgba(var(--rgb-brand),.18);border-radius:3px;padding:0 1px;}
+.session-search-overlay.palette .session-search-load-more {margin:6px 12px 10px;}
+.session-search-peek {flex:none;border-top:1px solid var(--border-subtle);background:var(--surface-sunken);padding:10px 20px 12px;max-height:180px;overflow:auto;}
+.session-search-peek[hidden] {display:none;}
+.session-search-peek-head {display:flex;justify-content:space-between;gap:12px;font-size:12.5px;color:var(--fg-faint);margin-bottom:6px;}
+.session-search-peek-bubble {border:1px solid var(--brand-tint-border);background:var(--surface-raised);border-radius:12px;padding:8px 12px;box-shadow:0 0 0 3px rgba(var(--rgb-brand),.08);font-size:13px;line-height:1.7;color:var(--fg-default);max-width:100%;}
+.session-search-peek-bubble.user {background:var(--surface-sunken);}
+.session-search-peek-who {display:block;font-size:11.5px;color:var(--fg-faint);}
+.session-search-peek-bubble p {margin:0;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word;}
+.session-search-overlay.palette .session-search-footer {flex:none;font-size:12px;color:var(--fg-faint);padding:9px 20px;background:var(--surface-raised);border-top:1px solid var(--border-subtle);}
+.session-search-overlay.palette .session-search-footer kbd {font-size:11px;color:var(--fg-muted);border-color:var(--border-subtle);}
+.session-search-layout-switch {border:0;background:transparent;color:var(--fg-faint);font-size:12px;padding:0 0 0 8px;text-decoration:underline dotted;}
+.session-search-layout-switch:hover {color:var(--brand-text);}
+
+/* 账号用不了的休眠会话：输入框位置换成只读条（2026-12-14，配合昨日之我只读打开）。 */
+.account-locked-bar {position:relative;z-index:51;flex:none;border-top:1px solid var(--border-subtle);background:var(--surface-raised);padding:12px 22px;}
+.account-locked-bar .alb-inner {max-width:900px;margin:0 auto;display:flex;align-items:center;gap:12px;font-size:13px;color:var(--fg-default);}
+.account-locked-bar .alb-icon {width:30px;height:30px;border-radius:8px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--hw-amber);background:var(--hw-amber-soft);}
+.account-locked-bar .alb-text {flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;}
+.account-locked-bar .alb-text b {color:var(--fg-strong);font-weight:600;}
+.account-locked-bar .alb-reason {min-width:0;overflow-wrap:anywhere;}
+.account-locked-bar .alb-text small {flex-basis:100%;color:var(--fg-muted);font-size:12px;}
+.account-locked-bar :is(.alb-retry,.alb-copy) {flex:none;height:30px;padding:0 14px;border-radius:8px;border:1px solid var(--border-mid);background:var(--surface-card);color:var(--fg-default);cursor:pointer;}
+.account-locked-bar :is(.alb-retry,.alb-copy):hover {border-color:var(--brand);color:var(--brand);}
+
+/* 公司版深色、冷杉皮肤：浮层跟随宿主主题（搜索面板在公司版本来就跟皮肤走，见上面「深色两套皮肤」段）。 */
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette {background:rgba(0,0,0,.45);color:var(--fg-default);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-command {background:var(--surface-raised);box-shadow:0 24px 60px rgba(0,0,0,.5),0 0 0 1px var(--border-subtle);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette :is(.session-search-box,.session-search-workspace-panes,.session-search-footer,.session-search-peek) {border-color:var(--border-subtle);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-box input,
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-palette-title {color:var(--fg-strong);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette :is(.session-search-chip,.session-search-chip b,.session-search-quick-filters select,.session-search-palette-meta,.session-search-palette-count,.session-search-palette-line,.session-search-peek-head,.session-search-peek-who,.session-search-footer,.session-search-footer kbd,.session-search-layout-switch) {color:var(--fg-muted);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-chip.active {color:var(--brand-text);background:var(--brand-tint);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-palette-row:hover {background:var(--surface-sunken) !important;}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-palette-row.active {background:var(--brand-tint) !important;}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette :is(.session-search-footer,.session-search-results-pane,.session-search-results) {background:var(--surface-raised);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-peek {background:var(--surface-sunken);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-peek-bubble {background:var(--surface-raised);color:var(--fg-default);border-color:var(--brand-tint-border);}
+:root:is([data-theme='dark'],[data-theme='frost']) :is(.session-search-overlay.palette mark,.session-search-peek mark) {color:var(--fg-strong);background:rgba(var(--rgb-brand),.32);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-advanced {border-color:var(--border-subtle);background:var(--surface-raised);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-widen {color:var(--brand-text);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-overlay.palette .session-search-footer kbd {border-color:var(--border-subtle);background:var(--surface-sunken);}
+:root:is([data-theme='dark'],[data-theme='frost']) .session-search-layout-switch:hover {color:var(--brand-text);}
+:root:is([data-theme='dark'],[data-theme='frost']) .account-locked-bar :is(.alb-retry,.alb-copy) {background:var(--surface-sunken);border-color:var(--border-subtle);color:var(--fg-default);}

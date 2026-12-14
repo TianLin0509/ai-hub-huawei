@@ -20,7 +20,7 @@ const REMOVABLE = new Set(['weclaw', 'community', 'remote']);
 const USE = { ok: ['g', '直接用'], fix: ['w', '需改写'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'], unavailable: ['n', '需员工助手'] };
 // 别的整页面板：body 上的类名，以及只改自己显隐的面板节点。
 const OTHER_OPEN = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
-const PANEL_IDS = ['writing-panel', 'xresearch-panel', 'study-panel', 'progress-panel', 'cloud-page', 'team-page', 'avatar-page', 'weclaw-page', 'account-page', 'codeagent-accounts-page', 'rules-panel', 'wireless-panel', 'meeting-room-panel'];
+const PANEL_IDS = ['writing-panel', 'xresearch-panel', 'study-panel', 'progress-panel', 'cloud-page', 'team-page', 'avatar-page', 'weclaw-page', 'qingzhou-page', 'account-page', 'codeagent-accounts-page', 'rules-panel', 'wireless-panel', 'meeting-room-panel'];
 // 对照表第一列：头字段名换成中文，界面不出现字段代号。
 const FIELD = { name: '名字', description: '描述与触发词', license: '许可', version: '版本', metadata: '其他头字段', files: '文件' };
 const CARD_MIN_W = 320, CARD_H = 138, GAP = 12;

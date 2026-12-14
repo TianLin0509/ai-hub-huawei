@@ -1022,6 +1022,8 @@ test('dormant selection executes the original open-status and resume path with e
       // 唤醒即可打字：卡片画不出时走原占位路径；唤醒仍经 startDormantWake → resumeDormantSession。
       wakeSurface: { begin: noop, clear: noop, fail: noop, settle: noop, paint: noop }, showDormantWakeCard: () => false,
       startDormantWake: async id => { calls.push(['resume', id]); },
+      // 搜索历史浮层引入的只读打开与「用户是否走开」判断：这里账号可用、用户停在该会话。
+      accountLockedSessions: new Map(), isAccountLocked: () => false, userLeftSession: id => id !== HUB,
       require: () => { throw Error('Unexpected experimental history open'); }, console };
     await require('node:vm').runInNewContext(code, context);
     assert.deepEqual(calls, [['session:open-status', HUB], ['resume', HUB]]);

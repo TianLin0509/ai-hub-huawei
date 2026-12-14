@@ -1570,5 +1570,12 @@
   "没打开：{0} 文件直接打开会被系统执行，文件库不替你运行；需要时点「所在文件夹」自己处理": "Did not open: opening a {0} file would make the system run it, so File Library won't open it. Click \"Show in folder\" to handle it yourself.",
   "脚本生成": "Script output",
   "在这个目录新建会话": "New session in this folder",
-  "在目录 {0} 新建会话": "New session in folder {0}"
+  "在目录 {0} 新建会话": "New session in folder {0}",
+  "没找到原话所在的卡片": "Could not find the card with that message",
+  "会话已打开；这句可能在更早的记录里，可以往上翻或用 Ctrl+F 找。": "Session opened. The line may be in earlier history; scroll up or use Ctrl+F to find it.",
+  "只读查看": "Read-only",
+  "记录完整可看、可复制；账号恢复后点「重试」接着聊，原记录不动。": "The full history can be viewed and copied. Once the account is available again, click \"Retry\" to continue; the history stays unchanged.",
+  "复制没发出的话": "Copy unsent message",
+  "这段对话所属的账号现在用不了": "The account this conversation belongs to is unavailable",
+  "你没发出的话已存为草稿，账号恢复后点「重试」会放回输入框；也可以先复制走。": "Your unsent message was saved as a draft. Click \"Retry\" once the account is available to put it back in the input box, or copy it now."
 }

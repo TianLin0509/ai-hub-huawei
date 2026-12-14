@@ -35,6 +35,8 @@ function installRailBetaGroup(doc = globalThis.document) {
     if (rail?.classList.contains('rail-editing')) return;
     const entries = [...list.children].filter(el => el.classList.contains('btn-shell-nav'));
     const betas = entries.filter(el => isShown(el) && el.querySelector(':scope > .rail-beta'));
+    const qzIdx = betas.findIndex(el => el.id === 'btn-qingzhou');
+    if (qzIdx >= 0 && qzIdx !== betas.length - 1) betas.push(...betas.splice(qzIdx, 1));
     for (const el of entries) if (!betas.includes(el)) { el.classList.remove(MEMBER, FIRST, LAST); setOrder(el, ''); }
     if (!betas.length) { label.remove(); return; }
     // 已经连在一起并排在所有可见普通入口之后就不动，避免和观察器互相触发。

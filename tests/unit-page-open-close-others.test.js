@@ -15,7 +15,13 @@ const hooksIn = name => {
   return new Set(list[1].split(',').map(s => s.trim().replace(/'/g, '')));
 };
 
-for (const name of ['avatar-page', 'weclaw-page', 'skill-plaza-page']) {
+const PAGES = [
+  'avatar-page',
+  'weclaw-page',
+  'skill-plaza-page',
+];
+
+for (const name of PAGES) {
   test(`${name} 打开时会关掉社区、PPT、门户等整页`, () => {
     const hooks = hooksIn(name);
     for (const h of ['__communityHide', '__companyPptHide', '__companyW3Hide', '__companyForumHide', '__companyAttendanceHide', '__welinkBlackboardHide']) {

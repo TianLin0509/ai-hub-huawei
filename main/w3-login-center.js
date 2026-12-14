@@ -27,6 +27,8 @@ const NEWBIE_BUDGET_MS = 3 * 60000;
 const BROWSER_SOFT_MS = 60000;
 const BROWSER_ADVANCE_MS = 90000;
 const EXTEND_MS = 2 * 60000;
+// 「用 Chrome 登录」连续失败几次后不再当主按钮（自动打开的开关也一并关回），2026-12-14 mock v2。
+const BROWSER_FAIL_LIMIT = 2;
 const EXTEND_MAX = 2; // 「继续等」最多点 2 次：新手链最长 3 + 2×2 = 7 分钟（复审 r1 P1-1）
 const SILENT_EVERY_MS = 60 * 60000;
 const LOW_MEMORY_RETRY_MS = 60000;
@@ -102,7 +104,7 @@ function createW3LoginCenter({
   now = Date.now, timers = { setTimeout, clearTimeout, setInterval, clearInterval },
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
-  openExternal = null, browserLogin = null, edgePrecheck = null,
+  openExternal = null, browserLogin = null, edgePrecheck = null, detectDefaultBrowser = null,
   newbieBudgetMs = NEWBIE_BUDGET_MS, browserSoftMs = BROWSER_SOFT_MS, browserAdvanceMs = BROWSER_ADVANCE_MS, extendMs = EXTEND_MS,
 } = {}) {
   const files = P.paths(dataDir);
@@ -143,6 +145,7 @@ function createW3LoginCenter({
   // 隔离开关模拟的管道已坏：状态与真机两次启动失败后一致（胶囊显示「已改用原来的登录方式」而不是消失）；state/reason 不落盘。
   if (pipeBroken && !status.paused) status = { ...status, state: 'error', reason: 'pipe-unsupported' };
   let settings = { silentCheck: true, enabled: true, ...(P.readJson(path.join(files.root, 'settings.json'), {}) || {}) };
+  let defaultBrowser = '';     // 默认浏览器类别（chrome / edge / firefox / ''），只用来给按钮起名字
   let queue = Promise.resolve();
   let live = null;            // 当前开着的 Edge：{ browser, conn, lock, visible, sessions, idleTimer, defaultContext }
   let pendingClose = null;
@@ -273,7 +276,11 @@ function createW3LoginCenter({
     let pending = null;
     try { pending = openxPending(); } catch { pending = null; }
     const p = pending && typeof pending === 'object' ? pending : { count: pending };
-    return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), pipeUnsupported: pipeBroken, silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable: !!browserLoginSupportedDomain(), testHooks: !!(testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_PIPE === 'broken')),
+    const browserLoginAvailable = !!browserLoginSupportedDomain();
+    return { ...status, hasSession: hasSession(), lastMethod, compatWhere: status.reason === 'edge-compat' ? compatWhere : '', enabled: enabled(), pipeUnsupported: pipeBroken, silentCheck: settings.silentCheck !== false, browserLogin: browserLoginOn(), browserLoginAvailable,
+      // 「用 Chrome 登录」按钮（2026-12-14 mock v2）：能用时给按钮；连续失败 2 次后不再当主按钮；用成功过就不再显示说明小字。
+      browserPrimary: browserLoginAvailable && (Number(settings.browserFails) || 0) < BROWSER_FAIL_LIMIT, browserUsed: (Number(settings.browserOkAt) || 0) > 0, defaultBrowser,
+      testHooks: !!(testHooks && (blockXgate || loginHeadless || env.AI_HUB_W3_TEST_PIPE === 'broken')),
       openxPending: Number.isFinite(p.count) ? p.count : null, openxReconciling: !!p.reconciling, tone: W.pillTone(status, now()) };
   }
   function setStatus(next, { restored = false } = {}) {
@@ -799,8 +806,40 @@ function createW3LoginCenter({
     if (r.outcome === 'ok') await captureSsoCookies(ctx);
     return r;
   }
+  // 记下这台电脑「用默认浏览器登录」走不走得通（2026-12-14 mock v2；复审 Codex P0-1、P1-2 返工）：
+  //   只有用户点了「用 Chrome 登录」（explicit）才可能改登录路径：成功且开关从没设置过 → 自动打开，以后「登录」先走浏览器。
+  //   原有入口（首启、各功能、环境变量强制开）登成功只清失败计数、记成功时间，不碰开关——不改变没点新按钮的用户的下次登录。
+  //   环境原因失败（解析不到本机回调地址、凭据没带回、写不进登录资料等，不含取消和超时）：用户点的、或开关是自动打开的才计数；
+  //   连续 BROWSER_FAIL_LIMIT 次后不再当主按钮；自动打开的开关退回「没设置过」（不写成 false，免得和用户手动关混同，
+  //   修好后点按钮成功可再自动打开）。用户显式设置（面板开关）一律不动。
+  function noteBrowserResult(ok, { explicit = false } = {}) {
+    const fails = Number(settings.browserFails) || 0;
+    const unset = settings.browserLogin !== true && settings.browserLogin !== false;
+    if (ok) {
+      settings = { ...settings, browserFails: 0, browserOkAt: now() };
+      if (explicit && unset) settings = { ...settings, browserLogin: true, browserLoginAuto: true };
+    } else {
+      if (!explicit && settings.browserLoginAuto !== true) return;
+      const next = fails + 1;
+      settings = { ...settings, browserFails: next };
+      if (next >= BROWSER_FAIL_LIMIT && settings.browserLoginAuto === true) {
+        const { browserLogin: _drop, ...rest } = settings;
+        settings = { ...rest, browserLoginAuto: false };
+      }
+    }
+    saveSettings();
+    log(`browser result ${ok ? 'ok' : 'fail'}${explicit ? ' explicit' : ''} fails=${Number(settings.browserFails) || 0} on=${settings.browserLogin === true}`);
+  }
   // 返回 { done:true }：已出结论（成功、取消、超时）；{ done:false, reason }：交给链的下一步（走不通，或用户点了「改用小窗」）。
-  async function loginViaBrowser(domain, signal, advanced = () => false, timeoutMs = loginMaxMs) {
+  async function loginViaBrowser(domain, signal, advanced = () => false, timeoutMs = loginMaxMs, explicit = false) {
+    if (explicit && !signal.aborted) {
+      let tid = null, onAbort = null;
+      await Promise.race([refreshDefaultBrowser(true), new Promise(r => { tid = timers.setTimeout(r, 3500); }),
+        new Promise(r => { onAbort = r; signal.addEventListener('abort', r, { once: true }); })]).catch(() => {});
+      timers.clearTimeout(tid);
+      signal.removeEventListener('abort', onAbort);
+      if (signal.aborted) { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
+    }
     setStatus({ ...status, reason: 'browser-waiting' });
     const run = browserLogin || (o => require('../core/w3-login/local-callback').startLocalCallbackLogin(o));
     const b = await run({ userInitiated: true, domain, openExternal, signal, timeoutMs, log: line => log(line) });
@@ -808,7 +847,7 @@ function createW3LoginCenter({
     if (!b.ok) {
       if (advanced()) return { done: false, reason: 'advance' };
       if (signal.aborted && signal.reason === 'budget') { apply({ type: 'result', outcome: 'need-login', reason: 'newbie-timeout' }); return { done: true }; }
-      if (b.fallback) { log(`browser login fallback ${b.reason}`); return { done: false, reason: b.reason || 'fallback' }; }
+      if (b.fallback) { log(`browser login fallback ${b.reason}`); noteBrowserResult(false, { explicit }); return { done: false, reason: b.reason || 'fallback' }; }
       if (b.reason === 'cb-busy') apply({ type: 'result', outcome: 'error', reason: 'browser-busy' });
       else apply({ type: 'result', outcome: 'need-login', reason: b.reason === 'timeout' ? 'timeout' : 'browser-cancelled' });
       return { done: true };
@@ -827,8 +866,9 @@ function createW3LoginCenter({
     // 刚好在总期限到点时登好了：照常算登上，不白丢（只有 3 分钟到点这一种中止例外）。
     if (signal.aborted && !(signal.reason === 'budget' && r.outcome === 'ok')) { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
     if (!closed) { apply({ type: 'result', outcome: 'error', reason: 'close-incomplete' }); return { done: true }; }
-    if (r.outcome !== 'ok') { log(`browser cookies not accepted ${r.reason || ''}`); return { done: false, reason: 'not-accepted' }; }
+    if (r.outcome !== 'ok') { log(`browser cookies not accepted ${r.reason || ''}`); noteBrowserResult(false, { explicit }); return { done: false, reason: 'not-accepted' }; }
     lastMethod = 'browser';
+    noteBrowserResult(true, { explicit });
     try { require('../core/w3-login/method-stats').bump(dataDir, 'browser', { now: now() }); } catch { /* 统计失败不影响登录 */ }
     // 浏览器回传说明不了免密开没开：不传 xgate，保留原结论。
     apply({ type: 'result', outcome: 'ok', reason: '' });
@@ -874,8 +914,10 @@ function createW3LoginCenter({
     apply({ type: 'result', outcome: 'error', reason: block });
   }
   let chainCtl = null; // 进行中的链：{ stepAc, hasNext }
+  let pendingAdvance = false; // 登录还在排队、浏览器步没开始时用户点了「浏览器登录」：出队后直接跳过浏览器步（复审 Codex r2 P1-3）
   // 链内切步（v2 §1）：中止当前步，进入下一步；同一个登录任务内完成，不发 login-failed，不打断「登录并继续」的等待者。
   function advance() {
+    if (loginJob && !chainCtl && status.chain?.nextStep) { pendingAdvance = true; log('chain advance (queued)'); return publicStatus(); }
     if (!loginJob || !chainCtl || !chainCtl.hasNext) return publicStatus();
     log('chain advance');
     chainCtl.stepAc.abort('advance');
@@ -890,11 +932,15 @@ function createW3LoginCenter({
     const source = ['onboarding', 'feature'].includes(opts?.source) ? opts.source : 'pill';
     const ac = new AbortController();
     if (signOut.signal.aborted) signOut = new AbortController();
-    const viaBrowser = browserLoginDomain(source);
+    // via：'browser' = 用户点了「用 Chrome 登录」（不看开关，这台电脑能用就走浏览器，走不通照旧交回 Edge 窗口）；
+    //      'edge' = 点了「浏览器登录」（HUB-H 打开的 Edge 窗口），直接开窗口，不先走默认浏览器（2026-12-14 mock v2）。
+    const via = ['browser', 'edge'].includes(opts?.via) ? opts.via : '';
+    pendingAdvance = false;
+    const viaBrowser = via === 'edge' ? '' : via === 'browser' ? browserLoginSupportedDomain() : browserLoginDomain(source);
     const chainOn = settings.chain !== false && env.AI_HUB_W3_CHAIN !== '0';
     let steps = [];
     // 第 ① 步跳过条件（v2 §1）：调用方刚判过没登录（skipSilent）、免密确认过没开 / 没有 xGate；状态未知照样先试（全新用户就是未知）。
-    if (source === 'onboarding' && !opts?.skipSilent && !['off', 'no-xgate'].includes(status.xgate)) steps.push('xgate');
+    if (source === 'onboarding' && !via && !opts?.skipSilent && !['off', 'no-xgate'].includes(status.xgate)) steps.push('xgate');
     if (viaBrowser) steps.push('browser');
     steps.push('edge');
     if (opts?.startStep && steps.includes(opts.startStep)) steps = steps.slice(steps.indexOf(opts.startStep));
@@ -945,6 +991,7 @@ function createW3LoginCenter({
       try {
         for (let i = 0; i < steps.length - 1 || (i === steps.length - 1 && steps[i] !== 'edge'); i += 1) {
           const step = steps[i];
+          if (step === 'browser' && pendingAdvance && i < steps.length - 1) { pendingAdvance = false; stepLog.push({ step, outcome: 'next', reason: 'advance', ms: 0 }); continue; }
           const block = edgeBlocked() || (step === 'browser' ? precheckEdge() : '');
           if (block) { stepLog.push({ step, outcome: 'blocked', reason: block, ms: 0 }); chain.nextStep = null; finishEdgeBlocked(block); return publicStatus(); }
           if (i > 0) enterStep(i, step === 'browser' ? 'browser-waiting' : 'xgate-trying');
@@ -974,7 +1021,7 @@ function createW3LoginCenter({
           }
           let res;
           try {
-            res = step === 'browser' ? await loginViaBrowser(viaBrowser, sig, () => stepAc.signal.aborted && !ac.signal.aborted, innerMax)
+            res = step === 'browser' ? await loginViaBrowser(viaBrowser, sig, () => stepAc.signal.aborted && !ac.signal.aborted, innerMax, via === 'browser')
               : await loginViaXgate(sig).catch(e => { if (ac.signal.aborted) throw e; return { done: false, reason: e?.code === 'CHILD_LOW_MEMORY' ? (noteEdgeBlock('low-memory', e), 'low-memory') : errorReason(e) }; });
           } finally { timers.clearTimeout(soft); timers.clearTimeout(auto); }
           if (!res.done && autoAdvanced && res.reason === 'advance') res = { ...res, reason: 'auto-advance' };
@@ -1190,7 +1237,8 @@ function createW3LoginCenter({
   // 登录小窗是否用应用窗口（--app，无地址栏）。普通窗口里 Edge 一定会提示「保存密码」，--app 窗口不一定；
   // 默认保持 --app，实测 --app 不弹保存密码时把 appWindow 关掉即可（2026-12-08 定：密码完全交给 Edge，Hub 不读写）。
   function appWindow() { return env.AI_HUB_W3_APP_WINDOW === '0' ? false : env.AI_HUB_W3_APP_WINDOW === '1' ? true : settings.appWindow !== false; }
-  function setBrowserLogin(on) { settings = { ...settings, browserLogin: !!on }; saveSettings(); log(`browser login ${on ? 'on' : 'off'}`); setStatus(status); return publicStatus(); }
+  // 面板开关是用户的显式选择：清掉「自动打开」标记；打开时清失败计数，关掉时保留（复审 Antigravity r2 P1-4）。
+  function setBrowserLogin(on) { settings = { ...settings, browserLogin: !!on, browserLoginAuto: false, ...(on ? { browserFails: 0 } : {}) }; saveSettings(); log(`browser login ${on ? 'on' : 'off'}`); setStatus(status); return publicStatus(); }
   function setAppWindow(on) { settings = { ...settings, appWindow: !!on }; saveSettings(); log(`app window ${on ? 'on' : 'off'}`); return publicStatus(); }
   function saveSettings() { try { P.writeJsonAtomic(path.join(files.root, 'settings.json'), settings); } catch { /* 下次再存 */ } }
   function setSilent(on) {
@@ -1422,8 +1470,23 @@ function createW3LoginCenter({
   // 会议室组件的共享资料开关文件（设计 v2 §4，由会议室接线时注入实现）。
   function setRoomBridge(bridge) { writeRoomFlag = bridge?.write || null; roomAck = bridge?.ack || null; roomQuiet = bridge?.quiet || null; try { writeRoomFlag?.(); } catch { /* 组件目录未就绪 */ } }
 
+  // 认默认浏览器只为按钮起名字：后台读注册表，变了才推一次状态；失败就用通用说法。
+  // 启动时读一次；面板取状态时按需再读（5 秒节流）；点「用 Chrome 登录」时先等一次新结果再开浏览器，等待提示写的就是实际打开的那个（复审 Codex P1-1、r2 P1-1）。
+  let browserDetectAt = -Infinity, browserDetecting = null;
+  function refreshDefaultBrowser(force = false) {
+    if (stopping) return Promise.resolve(defaultBrowser);
+    if (browserDetecting) return browserDetecting;
+    if (!force && now() - browserDetectAt < 5000) return Promise.resolve(defaultBrowser);
+    browserDetectAt = now();
+    browserDetecting = Promise.resolve().then(() => (detectDefaultBrowser || require('../core/w3-login/default-browser').detectDefaultBrowser)())
+      .then(name => { const v = ['chrome', 'edge', 'firefox'].includes(name) ? name : ''; if (v !== defaultBrowser && !stopping) { defaultBrowser = v; setStatus(status); } return defaultBrowser; })
+      .catch(() => defaultBrowser /* 认不出就沿用上次 */)
+      .finally(() => { browserDetecting = null; });
+    return browserDetecting;
+  }
   function start() {
     promoteFromCookie();
+    refreshDefaultBrowser(true);
     if (status.paused && status.logoutIncomplete) void logout();
     return publicStatus();
   }
@@ -1444,10 +1507,10 @@ function createW3LoginCenter({
   }
 
   function registerIpc(ipcMain) {
-    ipcMain.handle('w3-login:status', () => publicStatus());
+    ipcMain.handle('w3-login:status', () => { refreshDefaultBrowser(); return publicStatus(); });
     ipcMain.handle('w3-login:check', (_e, req) => check({ reason: req?.reason === 'panel' ? 'panel' : 'user' }));
     ipcMain.handle('w3-login:ensure', (_e, req) => ensureFresh({ reason: typeof req?.page === 'string' ? req.page.slice(0, 20) : 'page' }));
-    ipcMain.handle('w3-login:login', (_e, req) => login({ source: req?.source === 'onboarding' ? 'onboarding' : 'pill', startStep: typeof req?.startStep === 'string' ? req.startStep : '' }));
+    ipcMain.handle('w3-login:login', (_e, req) => login({ source: req?.source === 'onboarding' ? 'onboarding' : 'pill', startStep: typeof req?.startStep === 'string' ? req.startStep : '', via: typeof req?.via === 'string' ? req.via : '' }));
     ipcMain.handle('w3-login:advance', () => advance());
     ipcMain.handle('w3-login:extend', () => extendWait());
     ipcMain.handle('w3-login:cancel', () => cancel());

@@ -141,6 +141,72 @@ async function main() {
     assert.ok(await c.eval(`document.querySelector('#help-ask-panel').textContent.includes('已收到说明书')`), '答疑没带上使用说明书');
     pass(step);
 
+    // 5. 轻舟未开启态零子进程（公司版显示 #btn-qingzhou 时，点进轻舟 Tab 确认默认关闭且 0 轻舟 PowerShell 子进程）
+    const hasQingzhouBtn = await c.eval(`(()=>{const b=document.getElementById('btn-qingzhou');return !!b&&!b.hidden&&b.getBoundingClientRect().width>0})()`);
+    if (hasQingzhouBtn) {
+      step = '5 轻舟未开启态零子进程';
+      await click('#btn-qingzhou');
+      await until(`!!document.querySelector('#qingzhou-page .qzp-hero')`, '轻舟页打开', 15000);
+      const qzSt = await c.eval(`ipcRenderer.invoke('qingzhou:status', {})`);
+      assert.equal(Boolean(qzSt && qzSt.enabled), false, '轻舟默认必须关闭');
+      assert.equal(Boolean(qzSt && qzSt.running), false, '轻舟未开启时不得运行宿主');
+      assert.equal(Number(qzSt && qzSt.pid) || 0, 0, '轻舟未开启时宿主 PID 必须为 0');
+      if (process.platform === 'win32') {
+        if (!hub.pid) throw new Error('轻舟进程查询失败：缺少 Hub 主进程 PID');
+        const { spawnSync } = require('node:child_process');
+        // 只统计轻舟拉起的 PowerShell（含脱离父作业的 qingzhou-worker-boot.ps1、带 QINGZHOU_PS_MARKER 的注册表脚本及 -Command - 宿主），
+        // 不误算第 3 步新建会话拉起的 Hub 常驻辅助进程；查询错误、超时、非零退出码一律 fail-closed 判「轻舟进程查询失败」。
+        const psScript = [
+          '$ErrorActionPreference = "Stop"',
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          '$selfPid = $PID',
+          '$procs = @(Get-CimInstance Win32_Process -Filter "Name = \'powershell.exe\'" -ErrorAction Stop)',
+          '$qz = @()',
+          'foreach ($p in $procs) {',
+          '  if ($p.ProcessId -eq $selfPid) { continue }',
+          '  $c = [string]$p.CommandLine',
+          `  $hit = ($c -match 'qingzhou-worker-boot\\.ps1|QINGZHOU_PS_MARKER') -or ($p.ParentProcessId -eq ${Number(hub.pid)} -and $c -match '\\s-Command\\s+-\\s*$')`,
+          '  if (-not $hit -and $c -match "-EncodedCommand\\s+([A-Za-z0-9+/=]+)") {',
+          '    try {',
+          '      $dec = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))',
+          '      if ($dec -match "QINGZHOU_PS_MARKER|qingzhou-worker-boot\\.ps1") { $hit = $true }',
+          '    } catch {}',
+          '  }',
+          '  if ($hit) { $qz += [int]$p.ProcessId }',
+          '}',
+          'Write-Output ("QINGZHOU_PS_OK:" + ($qz -join ","))',
+        ].join('\n');
+        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+        const psProbe = spawnSync('powershell.exe', [
+          '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded,
+        ], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+        if (psProbe.error) {
+          const isTimeout = psProbe.error.code === 'ETIMEDOUT' || /timed?\s*out/i.test(psProbe.error.message || '');
+          throw new Error(`轻舟进程查询失败（${isTimeout ? '查询超时' : '启动异常'}: ${psProbe.error.code || psProbe.error.message}）`);
+        }
+        if (psProbe.signal) {
+          throw new Error(`轻舟进程查询失败（被信号终止: ${psProbe.signal}）`);
+        }
+        if (psProbe.status !== 0) {
+          const detail = String(psProbe.stderr || psProbe.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 240);
+          throw new Error(`轻舟进程查询失败（非零退出码 ${psProbe.status}${detail ? ': ' + detail : ''}）`);
+        }
+        const markerLine = String(psProbe.stdout || '').split(/\r?\n/).map(l => l.trim()).find(l => l.startsWith('QINGZHOU_PS_OK:'));
+        if (!markerLine) {
+          const rawOut = String(psProbe.stdout || '').trim().replace(/\s+/g, ' ').slice(0, 240);
+          throw new Error(`轻舟进程查询失败（未返回有效探针标记${rawOut ? ': ' + rawOut : ''}）`);
+        }
+        const csv = markerLine.slice('QINGZHOU_PS_OK:'.length).trim();
+        const qzPids = csv ? csv.split(',').map(x => Number(x.trim())).filter(n => Number.isInteger(n) && n > 0) : [];
+        if (csv && qzPids.length === 0) {
+          throw new Error(`轻舟进程查询失败（无法解析返回的 PID 列表: ${csv}）`);
+        }
+        assert.deepEqual(qzPids, [], `点开轻舟页未开启分流时发现轻舟 PowerShell 子进程（PID: ${qzPids.join(',')}）`);
+      }
+      await click('#btn-home');
+      pass(step);
+    }
+
     assert.deepEqual(report.rendererErrors, [], '走完核心路径后界面脚本有报错');
     report.ok = true;
   } catch (error) {

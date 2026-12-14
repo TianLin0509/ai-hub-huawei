@@ -641,10 +641,16 @@ class PptMake {
     return shapes.get(name);
   }
 
+  // 第二期装好了没有：和第二期状态页同一口径（materials2.status()）。没装、安装记录损坏、读状态出错都算没装；不读素材包文件
+  team2Ready() {
+    try { const st = this.ppt.materials2?.status?.(); return Boolean(st && st.installed && !st.broken); } catch { return false; }
+  }
+  // 装了第二期时，屋顶栏头和两端渐隐栏头用团队素材款（引擎内置样式）；没装时选项与原来逐字相同
   buildOptions() {
     return {
       materials: n => this.material(n),
       allowedImageDirs: [this.attachmentsDir()],
+      ...(this.team2Ready() ? { teamRoof: true, teamBand: true } : {}),
     };
   }
 

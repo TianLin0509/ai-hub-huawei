@@ -224,8 +224,9 @@ function sp(ctx, o) {
     const r = { x: num(o.x, 0), y: num(o.y, 0), w: num(o.w, 0), h: num(o.h, 0) };
     const words = o.paras ? o.paras.map(p => (p.runs || []).map(x => x.t).join('')).join('').trim() : '';
     const light = fillIsLight(o.fill);
-    if (words) ctx.audit.texts.push(Object.assign({ words, light }, r));
-    else if (light && r.w * r.h > 400) ctx.audit.fills.push(r);
+    if (words) ctx.audit.texts.push(Object.assign({ words, light }, r, o.auditPass ? { pass: o.auditPass } : {}));
+    // 放行名单里的样式（如团队素材款屋顶栏头）没有文字时也不登记成浅色底区域；别的浅色底照常登记
+    else if (light && r.w * r.h > 400 && !(o.auditPass && AUDIT_PASS.has(o.auditPass))) ctx.audit.fills.push(r);
   }
   ctx.out.push(`<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${esc(o.name || 'shape')} ${id}"/><p:cNvSpPr${o.paras && !o.fill && !o.line ? ' txBox="1"' : ''}/><p:nvPr/></p:nvSpPr><p:spPr>${xf}${g}${fillXml(o.fill)}${lineXml(o.line)}${o.shadow ? SHADOW : ''}</p:spPr>${tx}</p:sp>`);
   return id;
@@ -245,10 +246,39 @@ function lineSeg(ctx, x1, y1, x2, y2, l) {
   const id = ctx.id++;
   ctx.out.push(`<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${id}" name="线 ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm${x2 < x1 ? ' flipH="1"' : ''}${y2 < y1 ? ' flipV="1"' : ''}><a:off x="${e(x)}" y="${e(y)}"/><a:ext cx="${e(w)}" cy="${e(h)}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>${lineXml(l)}</p:spPr></p:cxnSp>`);
 }
+// 屋顶栏头的「团队素材款」：取自团队素材库第一期 v1.2.0 的「灰渐变屋顶栏头·红字」——梯形，线性渐变上 D0D0D0、下 FFFFFF
+// （角度 5400000，即 90°），无描边，无阴影。它是样式，不是插入的素材：不读素材包，也不登记素材名。
+// 自定义主题页的屋顶栏头原来就用同一组渐变（GRAD.roof 直接引用这里的填充）。
+const TEAM_ROOF = Object.freeze({ fill: Object.freeze({ stops: Object.freeze([Object.freeze([0, 'D0D0D0']), Object.freeze([100, 'FFFFFF'])]), ang: 90 }), line: 'none' });
+// 两端渐隐栏头的「团队素材款」：取自团队素材库第二期 v1.0.0 的「灰色梯形标题带」「蓝色梯形标题带」「红色梯形标题带」——
+// 梯形（常规单行栏头调节值 60000，斜边收进量按 bandAdj 只看栏宽和栏头高收敛），纵向线性渐变（90°），无描边，带轻外阴影（用引擎现成的阴影）。
+// 灰款配深灰字，蓝、红款白字；行内强调一律压成底色字（和原生渐隐一样）。
+const TEAM_BAND = Object.freeze({
+  geom: 'trapezoid', adj: 60000,
+  'fade-gray': Object.freeze({ fill: Object.freeze({ stops: Object.freeze([Object.freeze([0, 'E3E3E3']), Object.freeze([100, 'A6A6A6'])]), ang: 90 }), text: '262626', pass: 'teamBandGray' }),
+  'fade-blue': Object.freeze({ fill: Object.freeze({ stops: Object.freeze([Object.freeze([0, '3A6EA5']), Object.freeze([100, '163A5C'])]), ang: 90 }), text: 'FFFFFF' }),
+  'fade-red': Object.freeze({ fill: Object.freeze({ stops: Object.freeze([Object.freeze([0, 'E0323C']), Object.freeze([100, '8E0008'])]), ang: 90 }), text: 'FFFFFF' }),
+});
+// 梯形标题带的调节值：只看栏宽和栏头高，不读栏名、不读字号。预设梯形每侧收进 = 调节值 / 100000 × min(宽, 高)，
+// 每侧收进取三项里最小的：① 0.6 × min(宽, 高)（预设梯形 60000 的原样）；② 0.6 × 28 = 16.8 像素（单行默认栏头高 28 时的量，
+// 栏头变高不放大）；③ 栏宽的 12%。于是顶边至少是栏宽的 76%、底边是整栏宽，全是实色。原生两端渐隐只有两个端点全透明，
+// 12% 和 88% 处已是不透明的浅色，中间连续过渡到 35%–65% 的实色；梯形顶边不窄于原生 12%–88% 这一段。
+// ① 最小时直接取 60000（常规栏头与原先逐字节相同），其余向下取整；宽或高不是有限正数时取 0。
+const BAND_CAP = 28 * 0.6;
+function bandAdj(w, hh) {
+  if (!(Number.isFinite(w) && w > 0 && Number.isFinite(hh) && hh > 0)) return 0;
+  const ss = Math.min(w, hh), full = ss * 0.6, inset = Math.min(full, BAND_CAP, w * 0.12);
+  return inset >= full ? TEAM_BAND.adj : Math.floor(inset / ss * 100000);
+}
+// 体检放行名单：按原因跳过「文字下垫浅色底」的样式（以后加样式要在这里写明原因才放行）
+const AUDIT_PASS = new Map([
+  ['teamRoof', '团队素材款屋顶栏头是浅灰渐变底配红色粗体字，取自公司评审胶片的标准页签样式，不按「文字下垫浅色底」报'],
+  ['teamBandGray', '团队素材款灰色梯形标题带是浅灰渐变底配深灰粗体字，取自公司评审胶片的标准页签样式，不按「文字下垫浅色底」报'],
+]);
 const GRAD = {
   blue: { stops: [[0, '9DC3E6'], [100, '2E75B6']], ang: 90 }, gray: { stops: [[0, 'E7E6E6'], [100, 'AFABAB']], ang: 90 },
   red: { stops: [[0, 'E3666C'], [100, 'C7000B']], ang: 90 }, orange: { stops: [[0, 'F8CBAD'], [100, 'ED7D31']], ang: 90 },
-  roof: { stops: [[0, 'D0D0D0'], [100, 'FFFFFF']], ang: 90 }, panel: { stops: [[0, 'F2F2F2'], [100, 'FFFFFF']], ang: 90 }, // 仅显式 frame:soft 时用
+  roof: TEAM_ROOF.fill, panel: { stops: [[0, 'F2F2F2'], [100, 'FFFFFF']], ang: 90 }, // 仅显式 frame:soft 时用
   fadeRed: { stops: [[0, 'FFFFFF', 0], [12, 'F4B6B6'], [35, 'C7000B'], [65, 'C7000B'], [88, 'F4B6B6'], [100, 'FFFFFF', 0]], ang: 0 },
   fadeBlue: { stops: [[0, 'FFFFFF', 0], [12, 'BDD7EE'], [35, '1F4E79'], [65, '1F4E79'], [88, 'BDD7EE'], [100, 'FFFFFF', 0]], ang: 0 },
   fadeGray: { stops: [[0, 'FFFFFF', 0], [12, 'D9D9D9'], [35, '595959'], [65, '595959'], [88, 'D9D9D9'], [100, 'FFFFFF', 0]], ang: 0 },
@@ -375,10 +405,17 @@ COMP.panel = (ctx, n, b) => {
   else if (frame === 'soft') sp(ctx, Object.assign({ name: '面板底', fill: n.fill || (P.dark ? P.soft : GRAD.panel), line: 'none' }, fb));
   else if (frame === 'shadow') sp(ctx, Object.assign({ name: '面板底', fill: n.fill || (P.dark ? P.soft : C.white), line: { color: P.dark ? P.line : 'E7E6E6', w: 0.5 }, shadow: true }, fb));
   else if (frame === 'fill') sp(ctx, Object.assign({ name: '面板底', fill: n.fill || P.soft, line: 'none', geom: n.round ? 'roundRect' : 'rect', adj: n.round ? [2400] : [] }, fb));
-  if (head) drawHead(ctx, head, hs, b, hh, frame === 'round');
-  const pad = n.pad == null ? (frame === 'round' ? 14 : 10) : n.pad;
-  const inner = { x: b.x + pad, y: bodyTop + (hs === 'line' ? 2 : hs === 'bar' ? 4 : pad * 0.4), w: b.w - 2 * pad, h: b.y + b.h - bodyTop - pad * (hs === 'line' ? 0.8 : 1.2) };
-  if (n.body) layout(ctx, n.body, inner);
+  // 面板自己写了底色（fill 有值且不是 none）：这层和里面各层的两端渐隐栏头都不换团队素材款（只记账，不影响输出）
+  const ownFill = Boolean(n.fill) && n.fill !== 'none';
+  if (ownFill) ctx.fillDepth = (ctx.fillDepth || 0) + 1;
+  try {
+    if (head) drawHead(ctx, head, hs, b, hh, frame === 'round');
+    const pad = n.pad == null ? (frame === 'round' ? 14 : 10) : n.pad;
+    const inner = { x: b.x + pad, y: bodyTop + (hs === 'line' ? 2 : hs === 'bar' ? 4 : pad * 0.4), w: b.w - 2 * pad, h: b.y + b.h - bodyTop - pad * (hs === 'line' ? 0.8 : 1.2) };
+    if (n.body) layout(ctx, n.body, inner);
+  } finally {
+    if (ownFill) ctx.fillDepth--;
+  }
 };
 function drawHead(ctx, head, hs, b, hh, insideRound = false) {
   const P = ctx.pal || C;
@@ -395,10 +432,15 @@ function drawHead(ctx, head, hs, b, hh, insideRound = false) {
     sp(ctx, { name: '栏名', x: b.x + padX + 10, y: topY - 2, w: b.w - padX * 2 - 10, h: hh, paras: [{ runs: headRuns(head, head.color === 'accent' ? P.red : P.text, P), align: 'l' }], sz, anchor: 'ctr' });
   } else if (hs === 'roof') {
     const w = Math.min(b.w, Math.max(tw + 90, b.w * 0.62)), x = b.x + (b.w - w) / 2;
-    sp(ctx, { name: '屋顶栏头', x, y: b.y, w, h: hh, geom: 'trapezoid', adj: [Math.round(hh / w * 100000 * 0.9)], fill: P.dark ? P.head : (P.custom ? GRAD.roof : 'none'), line: P.dark || P.custom ? 'none' : { color: P.line, w: 1 }, paras: [{ runs: headRuns(head, head.color === 'black' ? P.text : P.red, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
+    // 团队素材款：调用方打开、栏头不带编号、这页是默认配色时，只换填充和描边；几何、宽度、位置、文字、字号都用原生的
+    const team = ctx.teamRoof && head.num == null && !P.custom && !P.dark;
+    sp(ctx, { name: '屋顶栏头', x, y: b.y, w, h: hh, geom: 'trapezoid', adj: [Math.round(hh / w * 100000 * 0.9)], fill: team ? TEAM_ROOF.fill : P.dark ? P.head : (P.custom ? GRAD.roof : 'none'), line: team ? TEAM_ROOF.line : P.dark || P.custom ? 'none' : { color: P.line, w: 1 }, ...(team ? { auditPass: 'teamRoof' } : {}), paras: [{ runs: headRuns(head, head.color === 'black' ? P.text : P.red, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
   } else if (hs === 'fade-red' || hs === 'fade-blue' || hs === 'fade-gray') {
     const g = P.custom && hs === 'fade-red' ? P.red : hs === 'fade-red' ? GRAD.fadeRed : hs === 'fade-blue' ? GRAD.fadeBlue : GRAD.fadeGray;
-    sp(ctx, { name: '两端渐隐色条', x: b.x, y: b.y, w: b.w, h: hh, fill: g, line: 'none', paras: [{ runs: headRuns(head, C.white, P), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
+    // 团队素材款：调用方打开、这页是默认配色时换成梯形标题带；框的位置、宽高、文字、字号、对齐不变（带编号的也换，编号和字同色可读）
+    // 所在面板或外层面板自己写了底色时不换（梯形两个上角不盖底，灰款深灰字可能落在深色底上）
+    const band = ctx.teamBand && !ctx.fillDepth && !P.custom && !P.dark ? TEAM_BAND[hs] : null;
+    sp(ctx, { name: '两端渐隐色条', x: b.x, y: b.y, w: b.w, h: hh, ...(band ? { geom: TEAM_BAND.geom, adj: [bandAdj(b.w, hh)], shadow: true, ...(band.pass ? { auditPass: band.pass } : {}) } : {}), fill: band ? band.fill : g, line: 'none', paras: [{ runs: headRuns(head, band ? band.text : C.white, P, Boolean(band)), align: 'ctr' }], sz, anchor: 'ctr', wrap: 'none' });
   } else if (hs === 'solid-red' || hs === 'solid-blue' || hs === 'gray') {
     const grayDark = !P.custom; // 默认调色板下灰栏头改深灰白字，不在文字下垫浅灰
     const f = hs === 'solid-red' ? P.red : hs === 'solid-blue' ? P.dblue : (P.dark ? P.head : grayDark ? C.dgray : 'D9D9D9');
@@ -412,10 +454,11 @@ function drawHead(ctx, head, hs, b, hh, insideRound = false) {
     lineSeg(ctx, b.x, b.y + hh - 1, b.x + b.w, b.y + hh - 1, { color: P.red, w: 1 });
   }
 }
-function headRuns(head, color, pal) {
+// flat：行内强调（红、蓝）一律压成 color（团队素材款梯形标题带用；白字时原本就压平）
+function headRuns(head, color, pal, flat = false) {
   const P = pal || C;
   const pre = head.num != null ? [{ t: circled(head.num) + ' ', color, b: true }] : [];
-  return pre.concat(parseRuns(head.text, { color, b: true }, P).map(r => (r.hl ? r : Object.assign(r, { color: r.color === P.red || r.color === C.red || r.color === C.dblue || r.color === P.dblue ? (color === C.white ? C.white : r.color) : color }))));
+  return pre.concat(parseRuns(head.text, { color, b: true }, P).map(r => (r.hl ? r : Object.assign(r, { color: r.color === P.red || r.color === C.red || r.color === C.dblue || r.color === P.dblue ? (color === C.white || flat ? color : r.color) : color }))));
 }
 const circled = n => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
 
@@ -1212,7 +1255,8 @@ function auditStyle(ctx) {
     ctx.warn.push(`用了调色板以外的颜色（${list}${odd.size > 4 ? '等' : ''}），汇报页只用红（结论、关键数字）、深蓝（对照、变化）、黑灰（结构）三类颜色`);
   }
   const inside = (t, f) => { const cx = t.x + t.w / 2, cy = t.y + t.h / 2; return cx > f.x && cx < f.x + f.w && cy > f.y && cy < f.y + f.h; };
-  const hit = ctx.audit.texts.filter(t => t.light || ctx.audit.fills.some(f => inside(t, f)));
+  // 放行名单里的样式只跳过它自己的浅色底；它若落在别的浅色底上照报
+  const hit = ctx.audit.texts.filter(t => (t.light && !(t.pass && AUDIT_PASS.has(t.pass))) || ctx.audit.fills.some(f => inside(t, f)));
   if (hit.length) {
     const sample = hit[0].words.replace(/\s+/g, '').slice(0, 10);
     ctx.warn.push(`有 ${hit.length} 处文字下面垫了浅色底（如「${sample}」），文字下不垫底色：面板和卡片改成细线框（frame 写 "line"）或去掉底色`);
@@ -1220,10 +1264,11 @@ function auditStyle(ctx) {
 }
 
 // ---------- 整页 ----------
-function buildSlide(spec, opts, cap) {
+// teamRoof、teamBand：build() 读好的两个布尔开关（屋顶栏头、两端渐隐栏头用团队素材款），不传就是原来的画法
+function buildSlide(spec, opts, cap, teamRoof = false, teamBand = false) {
   const pal = resolveTheme(spec);
   const ctx = { pal, bodyCap: cap, bodyFits: [], id: 2, out: [], media: [], warn: [], sizes: [], motifs: new Set(), hl: 0, chars: 0, images: 0, slots: [], hiddenSlots: [], notices: [], usedMaterials: [], matIdx: new Set(), materials: opts.materials, allowedImageDirs: opts.allowedImageDirs, resolveImagePath: opts.resolveImagePath,
-    delivery: !!opts.delivery, audit: pal.custom ? null : { texts: [], fills: [] } };
+    delivery: !!opts.delivery, audit: pal.custom ? null : { texts: [], fills: [] }, teamRoof: teamRoof === true, teamBand: teamBand === true };
   const M = 30; let y = 14;
   const title = spec.title || '';
   if (!title) ctx.warn.push('缺标题');
@@ -1299,7 +1344,7 @@ function buildSlide(spec, opts, cap) {
     if (body) layout(ctx, body, { x: M, y, w: W - 2 * M, h: bottom - y });
   }
   // 第一遍只为量字号：正文统一到「放得下的最小字号」（不低于 12），再正式画一遍
-  if (cap == null && ctx.bodyFits.length > 1) { const m = Math.max(12, Math.min.apply(null, ctx.bodyFits)); if (m < 16) return buildSlide(spec, opts, m); }
+  if (cap == null && ctx.bodyFits.length > 1) { const m = Math.max(12, Math.min.apply(null, ctx.bodyFits)); if (m < 16) return buildSlide(spec, opts, m, teamRoof, teamBand); }
   // 自查
   const small = ctx.sizes.filter(s => s <= 10).length;
   if (small > 2) ctx.warn.push(`有 ${small} 处文字被缩到 10pt，内容偏多，建议删字或拆页`);
@@ -1351,10 +1396,15 @@ const OFFICE_OOXML_PARTS = Object.freeze({
 // specs: 一页或多页说明；opts.materials(name) -> {xml,w,h,media}
 function build(specs, opts) {
   opts = opts || {}; specs = Array.isArray(specs) ? specs : (specs.pages || [specs]);
+  // 屋顶栏头团队素材款的开关：只读一次，读取出错当作没开；原来的选项对象原样往下传（不展开、不改）
+  let teamRoof = false, teamBand = false;
+  try { teamRoof = opts.teamRoof === true; } catch { teamRoof = false; }
+  // 两端渐隐栏头团队素材款的开关：读法同上，两个开关各管各的
+  try { teamBand = opts.teamBand === true; } catch { teamBand = false; }
   const files = [], reports = []; let mediaN = 0; const exts = new Set();
   let ct = '', prs = '', prels = '';
   specs.forEach((spec, i) => {
-    const r = buildSlide(spec, opts); const k = i + 1; let rels = `<Relationship Id="rId1" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`;
+    const r = buildSlide(spec, opts, undefined, teamRoof, teamBand); const k = i + 1; let rels = `<Relationship Id="rId1" Type="${REL}/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>`;
     let xml = r.xml;
     r.media.forEach((m, j) => { mediaN++; const fn = `image${mediaN}.${m.name.split('.').pop()}`; exts.add(fn.split('.').pop()); files.push({ name: `ppt/media/${fn}`, data: m.buf }); rels += `<Relationship Id="rIdM${j + 1}" Type="${REL}/image" Target="../media/${fn}"/>`; });
     files.push({ name: `ppt/slides/slide${k}.xml`, data: xml }, { name: `ppt/slides/_rels/slide${k}.xml.rels`, data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>` });
