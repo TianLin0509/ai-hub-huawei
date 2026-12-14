@@ -42,4 +42,14 @@ function parseGroupTargets(userInput, members, participants, requireAllMentions 
   return { targets: selectedMembers, mentions: [] };
 }
 
-module.exports = { MENTION_ALL, CJK, memberMentionKeys, resolveMention, parseGroupTargets };
+// 卡片和成员菜单上显示的默认名带空格（「成员 1」），照着打「@成员 1」时 @ 后的字到空格就断了，只剩「成员」认不出，
+// 消息按勾选的头像发出（用户反馈「@ 没有作用」）。点名规则不改（预览和派发各有一份成员名单，改认法容易让两边认出不同的人），
+// 只在输入框里提示用户换成能认出的写法。引用块（> 开头的行）和代码里的不算。
+function spacedMemberMention(text) {
+  const lines = String(text || '').split(/\r\n|[\n\r\u2028\u2029]/).filter(line => !/^\s*>/.test(line));
+  const plain = lines.join('\n').replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, ' ');
+  const m = /(?:^|[^A-Za-z0-9_])@成员[ \t\u00a0\u3000]+([1-9]\d?)(?![\dA-Za-z_]|[.．\-][\dA-Za-z])/.exec(plain);
+  return m ? { position: Number(m[1]), suggestion: '@成员' + m[1] } : null;
+}
+
+module.exports = { MENTION_ALL, CJK, memberMentionKeys, resolveMention, parseGroupTargets, spacedMemberMention };

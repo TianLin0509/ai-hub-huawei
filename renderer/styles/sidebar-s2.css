@@ -251,6 +251,8 @@
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="dorm"], .s2-gone) .sl-kind { filter: grayscale(1); opacity: .45; }
 /* 群聊：两个成员 logo 叠放，合起来同样 26px 宽 */
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { width: 26px; flex: none; display: inline-flex; gap: 0; }
+/* 叠放头像位左右不留外边距（sidebar-v2.css 的 margin-inline: 3.5px 会漏进来，群聊标题因此比别的行右挪约 7px，2026-12-14 用户反馈） */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { margin-left: 0 !important; margin-right: 0 !important; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind { margin: 0 !important; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind + .sl-kind { margin-left: -10px !important; box-shadow: 0 0 0 1.5px var(--hw-surface) !important; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.dormant .sl-group-logos .sl-kind { filter: grayscale(1); opacity: .45; }
@@ -403,3 +405,6 @@
 .s2-legend-b .s2-slot[data-slot="err"] { color: var(--hw-red); }
 .s2-legend-b .s2-slot[data-slot="unread"] { color: var(--hw-brand); font-weight: 700; }
 .s2-legend-b .s2-ok { width: 11px; height: 11px; fill: none; stroke: var(--hw-green); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* 行尾账号小号：只在清爽（不画 logo）时显示，经典由 logo 右下角角标表示（2026-12-14） */
+:root[data-sidebar-s2] #session-list .s2-acct { display: none; }

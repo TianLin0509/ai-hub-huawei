@@ -139,6 +139,50 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is(.running, .need-wait, .runtime-error, [data-s2-state="work"], [data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"]) .sl-time { opacity: 1; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim.child,
 :root[data-card-style="clean"] body #app-container #session-sidebar .sidebar-group-children .session-item.slim { padding-left: 24px !important; font-size: 12.5px !important; height: 26px !important; min-height: 26px !important; }
+/* 标题对齐（2026-12-14 用户：带折叠键的行标题被推到右边一大段空白）：清爽下不画 logo，
+   行首只有一个 10px 的「状态位」——普通行放状态点，负责人 / 群聊行把折叠键放进同一个位里（折叠键按状态着色，代替状态点），
+   所以带不带折叠键，标题都从行内 16px 起（与改前普通行同位，不加左边留白）；群聊的叠放头像框里只有被隐藏的 logo，整个框不占位。子会话再缩进 16px。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row { padding-left: 0 !important; padding-right: 6px !important; gap: 6px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 { gap: 6px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row::before { margin: 0 1px 0 3px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row :is(.sl-kind, .sl-group-logos) { display: none !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:has(> .s2-car, > .sl-line1 > .s2-car)::before { display: none !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-car { width: 12px !important; margin: 0 -2px 0 0 !important; align-self: stretch; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { width: 12px !important; height: 28px !important; line-height: 28px !important; font-size: 11px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="work"], .running) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-brand) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], .need-wait) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-amber-2) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.runtime-error, .disconnected, [data-s2-state="stuck"]) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-red) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .sidebar-group-children { padding-left: 14px !important; }
+/* 行高 30 → 28，同屏多放约 7% 的会话；子会话仍 26。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:not(.child):not(.s2-has-pg):not(.has-details) { height: 28px !important; min-height: 28px !important; }
+/* 行尾平时不显示的相对时间（「3 天」）不再占 38px 空位：浮在行尾，悬停时标题末尾淡出让给它；
+   在跑、等你、出错、未读、完结这类带状态的行尾照旧占位常显。行尾还有标签 / 置顶钉 / 账号小号的行不浮（免得盖住）。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row { position: relative; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:not(:has(.s2-tags, .sl-pin, .tree-rollup, .s2-acct:not([data-default]))) .sl-time.s2-slot:not([data-slot]) { position: absolute !important; right: 8px; top: 50%; transform: translateY(-50%); pointer-events: none; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:not(:has(.s2-tags, .sl-pin, .tree-rollup, .s2-acct:not([data-default]))):has(.sl-time.s2-slot:not([data-slot])):is(:hover, .running, .need-wait, .runtime-error, [data-s2-state="work"], [data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"]) .sl-title { -webkit-mask-image: linear-gradient(to left, transparent 0, transparent 40px, #000 54px); mask-image: linear-gradient(to left, transparent 0, transparent 40px, #000 54px); }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list :is(.session-item.slim.s2-row.child, .sidebar-group-children .session-item.slim.s2-row) { padding-left: 2px !important; }
+/* 第一行包在 .sl-line1 里的行（选中且有进展、打开会话详情时是上下两行；群聊行）：状态点画在第一行里，和单行同位；
+   两行的行高随内容，浮动时间按第一行居中（审查 P1）。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:has(> .sl-line1)::before { display: none !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 { position: relative; min-height: 28px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1:not(:has(> .s2-car))::before { content: ""; display: block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; margin: 0 1px 0 3px; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="work"], .running) > .sl-line1::before { background: var(--cp-brand); }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"], .need-wait) > .sl-line1::before { background: var(--cp-amber-2); }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.runtime-error, .disconnected) > .sl-line1::before { background: var(--cp-red); }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.s2-has-pg, .has-details) { height: auto !important; min-height: 28px !important; max-height: none !important; padding-bottom: 4px !important; }
+/* 带状态的行尾（未读蓝点、完结绿勾、在跑计时等）清爽下也常显；平时隐藏的只有纯相对时间（审查 P2）。浮动时间限宽 40px，和标题末尾淡出区等宽。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot] { opacity: 1 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot:not([data-slot]) { max-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-pgb { padding-left: 16px !important; font-weight: 400 !important; }
+/* 复审 P2：.sl-line1 里的浮动时间与单行同位（行右内边距已在外层）；卡住与出错同用红点；两行的行纵向不留 6px 行距、详情行不跟选中加粗。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 .sl-time.s2-slot:not([data-slot]) { right: 2px !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="stuck"]::before,
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="stuck"] > .sl-line1::before { background: var(--cp-red) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.s2-has-pg, .has-details) { gap: 0 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-details { font-weight: 400 !important; }
+/* 账号角标（订阅账号 1/2、号池号）：清爽不画 logo，改在行尾写一个灰色小号，不占左边；只写例外（默认的第 1 个订阅账号不写）；写了号的行，相对时间不浮动（照常占位），号始终看得见、悬停可看全文（复审 P1）。 */
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-acct { display: inline-grid; place-items: center; flex: none; min-width: 14px; height: 14px; padding: 0 3px; box-sizing: border-box; border-radius: 4px; background: var(--cp-hover2, rgba(24,36,49,.06)); color: var(--cp-t3); font: 500 10px/14px var(--cp-font); font-variant-numeric: tabular-nums; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-acct[data-default] { display: none; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .sidebar-folder-more { font-size: 12px !important; color: var(--cp-t3) !important; padding: 6px 8px !important; text-align: left !important; background: transparent !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .cp-all-sessions { display: block; flex: none; text-align: left; font-size: 12px; color: var(--cp-t3); padding: 6px 8px; background: none; border: 0; cursor: pointer; font-family: var(--cp-font); }
 :root[data-card-style="clean"] body #app-container #session-sidebar .cp-all-sessions:hover { color: var(--cp-t1); }

@@ -6824,6 +6824,14 @@ if (typeof document !== 'undefined') (function () {
       } else {
         // 输入框里 @ 点了名：发送时只发给被点名的成员，「目标」跟着改成点名人数。
         const named = raw.includes('@') ? _gcMentionTargets(raw, current, slots) : null;
+        // 照卡片上的名字打「@成员 1」（带空格）认不出，会按头像发：发送前就地提示换成能认出的写法。
+        const spaced = raw.includes('@') ? require('../core/group-mentions').spacedMemberMention(raw) : null;
+        if (spaced) {
+          const exists = slots.some(sl => sl && sl.slotIndex + 1 === spaced.position);
+          chips.push(_renderInputChip('点名', exists
+            ? `「@成员 ${spaced.position}」带空格不生效，写 ${spaced.suggestion} 或从 @ 菜单选`
+            : `「@成员 ${spaced.position}」没有点到人，从 @ 菜单选成员`, 'warn'));
+        }
         if (named) {
           chips.push(_renderInputChip('目标', `${named.length}/${slots.length} · 点名`, 'accent'));
           panelDetail = `点名发送给 ${named.slice(0, 3).join(' / ')}${named.length > 3 ? ` 等 ${named.length} 位` : ''}`;
@@ -8305,6 +8313,9 @@ if (typeof document !== 'undefined') (function () {
     const items = [];
     const subSids = (meeting && Array.isArray(meeting.subSessions)) ? meeting.subSessions : [];
     const isGroupChat = !!(meeting && meeting.groupChat);
+    // 说明文字不作「只发给」的承诺：普通群聊里 @ 混着认不出的名字时，主进程按已选头像发（预览按点到的人显示，两边口径不同是老问题，
+    // 336 复审 P1）；串行、编排、开发群聊和小队模式的收件人另有规则。都用「点名」这类中性说法。
+    const specialMode = !!(meeting && (meeting.orchestration?.enabled || meeting.serialWorkflow?.enabled || meeting.scene === 'dev' || SquadUI.enabled(meeting)));
     const sidKind = {};
     const kindCount = {};
     for (const sid of subSids) {
@@ -8326,7 +8337,7 @@ if (typeof document !== 'undefined') (function () {
       items.push({
         value: isGroupChat ? `@${memberId}` : `@slot${i + 1}`,
         label: isGroupChat ? `${memberId} · ${title}` : `Slot ${i + 1}${kindLabel ? ' · ' + kindLabel : ''}`,
-        hint: isGroupChat ? 'group target' : 'private ask',
+        hint: isGroupChat ? (specialMode ? '点名成员' : '点名 TA') : '单独问',
         sid,
         kind: k,
         slotIndex: i,
@@ -8339,13 +8350,14 @@ if (typeof document !== 'undefined') (function () {
         items.push({
           value: `@${k}`,
           label: _KIND_LABELS[k] || k,
-          hint: 'private ask · 别名',
+          hint: '单独问 · 别名',
           sid, kind: k,
         });
       }
     }
     if (isGroupChat) {
-      items.unshift({ value: '@all', label: '@all · 全体成员', hint: 'group target' });
+      // 普通群聊里 @all 不改收件人（主进程按已选头像发），提示照实说；特殊模式用中性说法。
+      items.unshift({ value: '@all', label: '@all · 全体成员', hint: specialMode ? '全体成员' : '按已选头像发送' });
     } else {
     }
     return items;

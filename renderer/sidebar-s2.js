@@ -145,6 +145,8 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
   const parts = [
     info.role ? `<span>${escapeHtml(info.role)}</span>${info.roleNote ? `<span>${escapeHtml(info.roleNote)}</span>` : ''}` : '',
     info.model ? `<span data-i18n-skip>${escapeHtml(info.model)}</span>` : '',
+    // 账号说明是 Hub 自己的句式「账号 {0}（{1}）」，英文界面要能翻，不加 data-i18n-skip（复审 P2）。
+    info.account ? `<span>${escapeHtml(info.account)}</span>` : '',
     info.when ? `<span>${escapeHtml(info.when)}</span>` : '',
   ].filter(Boolean);
   const meta = parts.length ? '<span class="s2-meta"><span class="s2-dot">·</span>' + parts.join('<span class="s2-dot">·</span>') + '</span>' : '';

@@ -1,0 +1,10 @@
+{
+  "点名 TA": "Mention",
+  "点名成员": "Mention member",
+  "全体成员": "All members",
+  "按已选头像发送": "Sends to the selected avatars",
+  "单独问": "Ask privately",
+  "单独问 · 别名": "Ask privately · alias",
+  "「@成员 {0}」带空格不生效，写 {1} 或从 @ 菜单选": "\"@member {0}\" with a space is not recognized; type {1} or pick from the @ menu",
+  "「@成员 {0}」没有点到人，从 @ 菜单选成员": "\"@member {0}\" matches no member; pick one from the @ menu"
+}

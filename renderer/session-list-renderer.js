@@ -1811,20 +1811,26 @@ sessionListEl.addEventListener('keydown', event => {
       // 行尾已经写了「出错」就不再在名字后多画一颗 ⚠（审查 P2-4）；其余告警（目录失效等）照旧。
       const tags = _warningHtml(kindB === 'err' ? '' : anyWarning) + bridgeHtml + stallHtml + welinkHtml;
       void timeSlot;
+      // 账号角标（订阅账号 1/2、号池号、CodeAgent 账号字母）：经典画在 logo 右下角；清爽不画 logo，改在行尾写一个小号（2026-12-14 总负责人：有信息量的角标不能跟着 logo 消失）。
+      const acctNo = logoAccount && String(logoAccount.no ?? '').trim() ? String(logoAccount.no).trim().slice(0, 2) : '';
+      const acctTip = logoAccount ? (logoAccount.tip || `账号 ${logoAccount.no}（${logoAccount.label}）`) : ''; // 与 logo 角标同一句式（已有英文词条）
+      // 清爽只说例外：用订阅的第 1 个账号（默认号）不写，换了号（2、3…）或号池 / CodeAgent 账号才写；全文在悬停卡片里。
+      const acctDefault = !companyBound && acctNo === '1' && !account;
+      const acctHtml = acctNo ? `<span class="s2-acct"${acctDefault ? ' data-default="1"' : ''} title="${escapeHtml(acctTip)}" aria-label="${escapeHtml(acctTip)}">${escapeHtml(acctNo)}</span>` : '';
       const line1 = s2.caretHtml(parts.toggle) + logoHtml
         + (preTags ? '<span class="s2-pre">' + preTags + '</span>' : '')
         // 选中行不弹悬停浮层（原地已展开），保留 title 看被截断的全名；其余行由浮层给全文，不挂 title 免得两张卡叠在一起。
         + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(displayTitle) + '"' : '') + '>' + escapeHtml(rowTitle || (memberTag ? KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '成员' : displayTitle)) + '</span>'
         + (tags ? '<span class="s2-tags">' + tags + '</span>' : '')
         // 负责人树收起时保留「卡住 N · 决策 N」角标（三三制五态，只在有这两类时出现）。
-        + (collapsed ? rollupHtml : '') + pinHtml + slotB;
+        + (collapsed ? rollupHtml : '') + pinHtml + acctHtml + slotB;
       const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';
       const waitReason = showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '') : '';
       const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback || (tree ? tree.remote.oneLine || '' : ''), prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || waitReason,
         role: agg ? (teamMember ? `成员 ${teamMember.memberId} · ` : '') + `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
         // 悬停浮层：树上的会话补一句五态 · 细分 · 一句话（同非 S2 的图标悬停）。
         ...(tree ? { tree: { state: STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''), detail: STATUS_LABELS[tree.remote.detail] || '', note: tree.remote.waitNote || '', line: tree.remote.oneLine || '' } } : {}),
-        model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '' };
+        model: route ? route.text : modelTxt || KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '', account: acctTip };
       if (teamMember?.status === 'dismissed' && !agg) { info.roleNote = '（已离队）'; div.className += ' s2-gone'; }
       if (agg) info.who = `小队 ${agg.count} 人`;
       s2Info.set(s.id, info);
