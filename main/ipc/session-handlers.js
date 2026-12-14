@@ -2575,7 +2575,8 @@ function registerSessionIpc(ipcMain, deps) {
         // closeTerminal：用户点了「关掉后台终端并切换」（Issue #1005），只关这个会话自己的后台终端。
         const result = await sessionManager.getNativeSession(sessionId).setPermissionMode(plan.mode, { closeTerminal: request.closeTerminal === true });
         saved(result.permissionMode);
-        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'next-turn', ...(result.terminalClosed ? { terminalClosed: true } : {}) };
+        return { ok: true, mode: result.permissionMode, route: plan.route, appliesOn: 'next-turn', ...(result.terminalClosed ? { terminalClosed: true } : {}),
+          ...(result.autoAllowed ? { autoAllowed: result.autoAllowed } : {}), ...(result.autoAllowFailed ? { autoAllowFailed: result.autoAllowFailed } : {}) };
       }
       // 终端会话：按新档冷重启，恢复后核对新进程真的带着新档。
       const previousMode = require('../../core/session-permission-switch').currentMode(session);

@@ -47,14 +47,21 @@ function stepCode(entry = {}) {
   if (copy?.shared) parts.push('W3');
   else if (copy) parts.push('P' + profile, copy.cookies ? 'C1' : 'C0' + (copy.cookiesError ? ':' + copy.cookiesError : ''));
   const kind = entry.kind || failureKind(entry);
-  parts.push(({ login: entry.needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
+  parts.push(({ login: entry.needsLogin ? 'L1' : 'L2', 'w3-url': 'N2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
   // （B 段的类型码见下）
   const kindCode = (k, needsLogin) => ({ login: needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[k] || 'X';
   if (entry.blankTried) parts.push(entry.blankTried === 'ok' ? 'B1' : 'B0' + (entry.blankKind ? ':' + kindCode(entry.blankKind, entry.blankNeedsLogin) : ''));
   return parts.join('-');
 }
+// 门户站点根本没打开（解析不到、连不上、超时），区别于停在登录页、查询出错。
+function unreachableResult(r = {}) {
+  if (r.needsLogin) return false;
+  if (/^(DNS_PROBE|ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED|ERR_CONNECTION_|ERR_ADDRESS_UNREACHABLE|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT)/.test(String(r.netError || ''))) return true;
+  return /页面没有打开|ERR_NAME_NOT_RESOLVED|ERR_CONNECTION_|ENOTFOUND|EAI_AGAIN|ETIMEDOUT/.test(String(r.error || ''));
+}
 function failureKind(r = {}) {
   if (r.needsDomain) return 'domain';
+  if (r.needsW3Url) return 'w3-url';
   const e = String(r.error || '');
   if (r.needsLogin || /页面还没登录好|没有返回账号/.test(e)) return 'login';
   if (/没有找到 Edge/.test(e)) return 'no-edge';
@@ -88,19 +95,29 @@ class CompanyW3 {
     this.syncing = null;
   }
   file(name) { return path.join(this.dir, name + '.json'); }
-  read(name, fallback) { try { return JSON.parse(fs.readFileSync(this.file(name), 'utf8')); } catch { return fallback; } }
+  read(name, fallback) { try { const v = JSON.parse(fs.readFileSync(this.file(name), 'utf8')); return v == null ? fallback : v; } catch { return fallback; } }
   write(name, value) { fs.mkdirSync(this.dir, { recursive: true }); writeFileAtomic(fs, this.file(name), JSON.stringify(value, null, 1)); }
   now() { return this.deps.now ? this.deps.now() : new Date(); }
 
+  // 门户域名按 w3 专用规则取（#1092）：合作方员工走合作方 w3 站点，其余同考勤、论坛（core/company-domain.js knownW3Domain）。
   settings() {
     const s = this.read('settings', {});
-    const own = companyDomain.siteDomain(s.domain || '');
-    const known = own ? null : companyDomain.knownDomain(this.deps.dataDir);
-    return { domain: own || known.domain, domainFrom: own ? 'settings' : known.from, auto: s.auto !== false, remind: s.remind !== false };
+    const known = companyDomain.knownW3Domain(this.deps.dataDir, this.deps.accountEnv ? { env: this.deps.accountEnv } : {});
+    return { domain: known.domain, domainFrom: known.from, auto: s.auto !== false, remind: s.remind !== false };
   }
   setSettings(patch = {}) {
     const s = this.read('settings', {});
-    if (patch.domain !== undefined) s.domain = normalizeDomain(String(patch.domain).includes('@') ? String(patch.domain).split('@').pop() : patch.domain);
+    // 接受邮箱、域名或整段 w3 地址（https://w3.<域名>/…）：都存成域名；手填的值优先于自动回退记下的。
+    if (patch.domain !== undefined) {
+      const raw = String(patch.domain).trim();
+      const host = raw.includes('@') ? raw.split('@').pop() : normalizeDomain(raw);
+      const isUrl = /^https?:\/\//i.test(raw);
+      // 整段地址但主机不是 w3. 开头：门户地址固定是 w3.<域名>，拼成 w3.<主机> 一定不对，这次不改域名（界面已先拦住并提示）。
+      if (!(isUrl && !/^w3\./i.test(host))) {
+        s.domain = isUrl || /^w3\./i.test(host) ? normalizeDomain(String(host).replace(/^w3\./i, '')) : normalizeDomain(host);
+        delete s.autoDomain; delete s.autoFrom;
+      }
+    }
     if (patch.auto !== undefined) s.auto = !!patch.auto;
     if (patch.remind !== undefined) s.remind = !!patch.remind;
     this.write('settings', s);
@@ -179,12 +196,30 @@ class CompanyW3 {
             try { return await this.deps.edgeRun({ ...edgeOptions, ...options }); }
             catch (e) { return { ok: false, error: e.message }; }
           };
+          let target = { url, readyUrl: readyUrlOf(url) };
           r = await runEdge({ tag: 'hub-w3' });
+          // 合作方 w3 站点打不开（解析不到 / 连不上 / 超时）：自动换主域名再试一次；通了就记下，之后都走主域名（#1092）。
+          const tried = this.settings();
+          if (!r.ok && !r.needsLogin && !r.paused && unreachableResult(r) && !this.closed && !this.abort.signal.aborted
+            && tried.domain === companyDomain.PARTNER_W3_DOMAIN && companyDomain.DEFAULT_DOMAIN && tried.domain !== companyDomain.DEFAULT_DOMAIN) {
+            const mainUrl = portalUrl(companyDomain.DEFAULT_DOMAIN);
+            // 界面显示这一步（复审 P2）：「合作方站点打不开，正在改用主域名…」。
+            this.syncStep = 'fallback'; this.changed();
+            const alt = await runEdge({ tag: 'hub-w3-main', url: mainUrl, readyUrl: readyUrlOf(mainUrl) });
+            if (alt?.ok || (alt?.needsLogin && !unreachableResult(alt))) {
+              // 之后的「空白配置再试」也打主域名门户（第三轮复审 P1-2：显式传地址与 readyUrl，不靠继承）。
+              target = { url: mainUrl, readyUrl: readyUrlOf(mainUrl) };
+              const s = this.read('settings', {});
+              if (!normalizeDomain(s.domain)) { s.autoDomain = companyDomain.DEFAULT_DOMAIN; s.autoFrom = 'fallback'; this.write('settings', s); }
+              r = { ...alt, fellBack: companyDomain.DEFAULT_DOMAIN, tookMs: (r.tookMs || 0) + (alt.tookMs || 0) };
+            } else if (unreachableResult(alt || {})) r = { ...r, needsW3Url: true, triedHosts: ['w3.' + tried.domain, 'w3.' + companyDomain.DEFAULT_DOMAIN], tookMs: (r.tookMs || 0) + (alt?.tookMs || 0) };
+          }
           // 已授权的 Edge 路线仍停在登录页时，试一次全新资料，让 xGate 独立完成单点登录。
           if (!r.ok && r.needsLogin && !r.paused && !this.closed && !this.abort.signal.aborted) {
-            const blank = await runEdge({ tag: 'hub-w3-blank', copyLoginState: false });
+            this.syncStep = 'blank'; this.changed(); // 界面显示「正在不带登录状态再试…」
+            const blank = await runEdge({ tag: 'hub-w3-blank', copyLoginState: false, url: target.url, readyUrl: target.readyUrl });
             if (blank?.paused) r = blank;
-            else if (blank?.ok) r = { ...blank, blankTried: 'ok', loginCopy: r.loginCopy || null };
+            else if (blank?.ok) r = { ...blank, blankTried: 'ok', loginCopy: r.loginCopy || null, ...(r.fellBack ? { fellBack: r.fellBack } : {}), tookMs: (r.tookMs || 0) + (blank.tookMs || 0) };
             else r = { ...r, blankTried: 'failed', blankKind: failureKind(blank || {}), blankNeedsLogin: !!blank?.needsLogin, tookMs: (r.tookMs || 0) + (blank?.tookMs || 0) };
           }
         }
@@ -202,7 +237,9 @@ class CompanyW3 {
           if (r.blankTried) { entry.blankTried = r.blankTried; entry.via = 'edge-blank'; }
           if (complete) st.lastSuccessAt = at;
           else st.lastPartialAt = at;
+          if (r.fellBack) entry.fellBack = r.fellBack;
         } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: safeDiagnostic(r.error || '门户没有返回账号信息'),
+          ...(r.needsW3Url ? { needsW3Url: true, triedHosts: r.triedHosts } : {}), ...(r.fellBack ? { fellBack: r.fellBack } : {}),
           finalHost: safeDiagnostic(r.finalHost || ''), netError: safeDiagnostic(r.netError || ''), loginCopy: r.loginCopy || null,
           ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin } : {}) };
         if (hubTried && entry) entry.hubTried = safeDiagnostic(hubTried);
@@ -215,7 +252,7 @@ class CompanyW3 {
       st.lastResult = entry;
       this.write('state', st);
       return entry;
-    })().finally(() => { this.syncing = null; this.changed(); });
+    })().finally(() => { this.syncing = null; this.syncStep = undefined; this.changed(); });
     return this.syncing;
   }
 
@@ -240,8 +277,9 @@ class CompanyW3 {
     const snap = this.snapshot();
     const now = this.now().getTime();
     const withAge = (list) => (list || []).map((x) => ({ ...x, ageDays: model.ageDays(x.time, now) }));
+    const settings = this.settings(); // 一次状态查询只算一次（界面可见时每 20 秒查一次）
     return {
-      ok: true, syncing: !!this.syncing, settings: this.settings(), url: portalUrl(this.settings().domain),
+      ok: true, syncing: !!this.syncing, syncStep: this.syncing ? this.syncStep : undefined, settings, url: portalUrl(settings.domain),
       lastResult: st.lastResult || null, lastSuccessAt: st.lastSuccessAt || null, lastAttemptAt: st.lastAttemptAt || null, log: (st.log || []).slice(0, 10),
       me: snap?.me ? { name: snap.me.name, deptCode: snap.me.deptCode, area: snap.me.area } : null,
       counts: snap?.counts || null, todo: withAge(snap?.todo), apply: withAge(snap?.apply), docs: snap?.docs || {}, docLabels: model.DOC_LABELS,
@@ -267,4 +305,4 @@ class CompanyW3 {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 }
 
-module.exports = { CompanyW3, portalUrl, readyUrlOf, failureKind, stepCode, scrubPaths, DAY_START_HOUR, LOGIN_DONE_SCRIPT };
+module.exports = { CompanyW3, portalUrl, readyUrlOf, failureKind, unreachableResult, stepCode, scrubPaths, DAY_START_HOUR, LOGIN_DONE_SCRIPT };

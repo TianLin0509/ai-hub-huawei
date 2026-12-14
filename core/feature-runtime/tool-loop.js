@@ -164,6 +164,9 @@ async function runToolLoop(o = {}) {
         // 动作超时也计入已做：可能已经生效。
         if (action) actions.push({ name, args, ok: res.ok, ...(res.timedOut ? { timedOut: true } : {}) });
         reply(res.out);
+        // 工具要求就此收尾（转交写文件会话，C31b 复审 r3 P1-2）：同一步后面的工具不再执行，也不再多问一轮模型。
+        // 只认登记了 allowStopLoop 的工具，别的工具回包里碰巧有 stopLoop 也不截断（C31b 复审 P2-2）。
+        if (tool.allowStopLoop === true && res.ok && res.out && res.out.stopLoop === true) return done({ ok: true, text: '', handedOff: true, model: r.model || route.model, source, messages });
       }
     }
     throw failure.fail('steps', `超过 ${maxSteps} 步仍未给出答复`);

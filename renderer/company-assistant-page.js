@@ -614,7 +614,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const typingDomain = typing && active.matches('[data-w3-domain]');
     const sel = typing ? [active.selectionStart, active.selectionEnd] : null;
     // 翻页不进签名：同一展开组各页共用同一档每页条数，翻页不跳项。
-    const sig = [todayUi.tab, todayUi.exp, todayUi.more, todayUi.pastOpen, todayUi.doneOpen, todayUi.lowOpen, window.innerHeight, isFolded(), (data.brief?.sections || []).map(s => s.items?.length).join(','), (data.notices || []).length, (data.todos?.today || []).length, !!awaitingUndo, w3ui.busy?.kind || '', w3ui.st?.lastResult?.at || '', w3ui.st?.lastResult?.ok, !!w3ui.st, w3ui.domainErr, (data.portalItems || []).length].join('|');
+    const sig = [todayUi.tab, todayUi.exp, todayUi.more, todayUi.pastOpen, todayUi.doneOpen, todayUi.lowOpen, window.innerHeight, isFolded(), (data.brief?.sections || []).map(s => s.items?.length).join(','), (data.notices || []).length, (data.todos?.today || []).length, !!awaitingUndo, w3ui.busy?.kind || '', w3ui.st?.syncStep || '', w3ui.st?.lastResult?.at || '', w3ui.st?.lastResult?.ok, !!w3ui.st, w3ui.domainErr, (data.portalItems || []).length].join('|');
     if (sig !== todayUi.sig) { todayUi.sig = sig; todayUi.k = 0; }
     for (; todayUi.k < 6; todayUi.k++) {
       setHtml('today', todayHtml());
@@ -672,7 +672,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       } else if (c.state === 'error') {
         // 部门 API key（网关）报错另给「打开网关设置 / 换个模型」（core/assistant-gateway-route.js 的 actions），不套 CodeAgent 修复卡。
         const why = c.stopped ? esc(c.error || '已停止这一问') : `没答上：${esc(c.error || '原因未知')}`; // 关助理停下的写明原因（R66）
-        answer = `<div class="ca-turn-error${c.stopped ? ' is-stopped' : ''}"><span>${why}</span>${c.providerRepair ? c.providerRepair.canUseManual ? `<button type="button" class="ca-btn small" data-ca="repair-provider:${esc(id)}">改用手动会话在用的供应商</button>` : '<button type="button" class="ca-btn small" data-ca="settings-tab:model">选择模型与供应商</button>' : ''}${(c.gatewayError?.actions || []).includes('gateway-settings') ? '<button type="button" class="ca-btn small" data-ca="gateway-settings">打开网关设置</button>' : ''}${(c.gatewayError?.actions || []).includes('model') ? '<button type="button" class="ca-btn small" data-ca="gateway-model">换个模型</button>' : ''}<button type="button" class="ca-btn small" data-ca="retry:${esc(id)}">重问</button>${c.stopped ? '' : backstage.backstageLinkHtml({ sessionId: data.session?.id || '', from: 'assistant' })}</div>${!c.stopped && !c.gatewayError && window.HubErrorCard ? window.HubErrorCard.knownHtml({ area: 'codeagent', title: c.error || '助理没答上', details: c.error || '' }) : ''}`;
+        answer = `<div class="ca-turn-error${c.stopped ? ' is-stopped' : ''}"><span>${why}</span>${c.providerRepair ? c.providerRepair.canUseManual ? `<button type="button" class="ca-btn small" data-ca="repair-provider:${esc(id)}">改用手动会话在用的供应商</button>` : '<button type="button" class="ca-btn small" data-ca="settings-tab:model">选择模型与供应商</button>' : ''}${(c.gatewayError?.actions || []).includes('gateway-settings') ? '<button type="button" class="ca-btn small" data-ca="gateway-settings">打开网关设置</button>' : ''}${(c.gatewayError?.actions || []).includes('model') ? '<button type="button" class="ca-btn small" data-ca="gateway-model">换个模型</button>' : ''}${c.handoffConfirm ? `<button type="button" class="ca-btn small" data-ca="handoff:${esc(id)}">确认后交给${esc(c.handoffConfirm.label || '会话')}</button>` : ''}<button type="button" class="ca-btn small" data-ca="retry:${esc(id)}">重问</button>${c.stopped ? '' : backstage.backstageLinkHtml({ sessionId: data.session?.id || '', from: 'assistant' })}</div>${!c.stopped && !c.gatewayError && window.HubErrorCard ? window.HubErrorCard.knownHtml({ area: 'codeagent', title: c.error || '助理没答上', details: c.error || '' }) : ''}`;
         answer += runtimeLine(c);
         meta = c.askedAt ? `<time>${when(c.askedAt)}</time>` : '';
       } else {
@@ -803,7 +803,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       // 先校验再存：不合法就在输入框旁就地提示，不发起读取，已填的草稿留着改（后台会把不合法的值静默存成空）。
       const box = page.querySelector('[data-w3-domain]');
       const v = String(box?.value || w3ui.draft || '').trim();
-      const chk = PT.checkDomain(v);
+      const chk = PT.checkDomain(v, { w3: box?.getAttribute('data-w3-domain') === 'w3' });
       if (chk.error) { w3ui.draft = v; w3ui.domainErr = chk.error; render(); page.querySelector('[data-w3-domain]')?.focus(); return; }
       const r = await ipcRenderer.invoke('company-w3:set-settings', { domain: chk.domain });
       if (r && r.ok === false) { w3ui.draft = v; w3ui.domainErr = '没保存上：' + (r.error || '原因未知'); render(); return; }
@@ -1031,6 +1031,13 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'outlook-drawer') { openOutlookDrawer(); return; }
     if (verb === 'outlook-open' || verb === 'outlook-extract' || verb === 'outlook-draft') return outlookUi().cardAction(verb, arg, button, { chats: data.chat, call, showMessage });
     if (verb === 'retry') { await call('retry-chat', { id: arg }); await load(); return; }
+    // 「确认后交给会话」（C32）：点了立刻变「正在交给会话…」；失败时按钮回到可点的「重试交给会话」，原因由外层写进页内提示（复审 P1-1）。
+    if (verb === 'handoff') {
+      button.disabled = true; button.textContent = '正在交给会话…';
+      try { await call('handoff-chat', { id: arg }); }
+      catch (error) { button.disabled = false; button.textContent = '重试交给会话'; throw error; }
+      await load(); return;
+    }
     if (verb === 'remind-at' || verb === 'remind-skip') {
       const input = page.querySelector(`[data-remind-at="${CSS.escape(arg)}"]`);
       if (verb === 'remind-at' && !input?.value) { showMessage?.('先选一个提醒时间'); input?.focus(); return; }

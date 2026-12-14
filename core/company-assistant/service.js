@@ -147,7 +147,7 @@ const TOOL_STEP_LABELS = Object.freeze({ welink_find: '找消息', welink_inbox:
   welink_mail: '查邮件', meeting_search: '搜会议记录', portal_todo: '看门户待办', assistant_memory: '记忆', pet_remind: '提醒', running_overview: '看在跑一览', list_sessions: '列会话',
   read_session: '看会话', send_session: '给会话发话', create_session: '新开会话', watch_session: '盯会话', press_keys: '按键', stop_session: '停会话',
   ppt_find: '检索 PPT', ppt_read: '读页', ppt_library: '核对引用', ppt_materials: '查素材库', ppt_make: '生成页面', ppt_make_skeleton: '取骨架', ppt_fill: '按模板填',
-  list_dir: '看目录', read_file: '读文件', search_files: '搜文件' });
+  list_dir: '看目录', read_file: '读文件', search_files: '搜文件', need_write_session: '转交写文件会话' });
 // 工具计时汇总：每个工具调了几次、总耗时、最长一次、被放弃（超时或取消）几次、还没返回几次。只含工具名与数字。
 function toolTimingSummary(list = []) {
   const by = new Map();
@@ -2363,7 +2363,7 @@ class CompanyAssistant {
     if (auth.state !== 'online' || auth.login?.ok !== true || auth.login.uid !== job.teamOwner)
       throw new Error('团队分析绑定的 WeLink 账号已退出或改变，请用当前账号重新采集分析。');
   }
-  ask(text, { via = '', entry = '', teamOwner = '', taskTitle = '', featureAgent = '', attachments = null } = {}) {
+  ask(text, { via = '', entry = '', teamOwner = '', taskTitle = '', featureAgent = '', attachments = null, handoff = false, carryTaint = false } = {}) {
     if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
     const q = String(text || '').trim();
     if (!q) throw new Error('问题是空的');
@@ -2373,18 +2373,20 @@ class CompanyAssistant {
     const attSig = validAttachments.map(a => a.path).join('|');
     // 同一句话 3 秒内从同一入口又来一次（回车与按钮同时触发、界面重发），还在排队或在答：当成同一问，不再记第二条、不再发第二遍。
     // 附带不同本地图片/文件的连续消息（例如连发两张无配文截图）不合并。上一条已失败或已答完时照常再问（「重问」不受影响）。
-    const twin = [...this.chat()].reverse().find(c => c.q === q && (c.via || '') === (via === 'phone' || via === 'pet' ? via : '') && (c.entry || '') === (entry === 'ppt' ? entry : '')
+    // 「确认后交给会话」（C32）不并：并进去就成了还在走接口 + 工具的那条重问（复审 P1-2）；防连点靠一次性的 handoffConfirm。
+    const twin = handoff ? null : [...this.chat()].reverse().find(c => c.q === q && (c.via || '') === (via === 'phone' || via === 'pet' ? via : '') && (c.entry || '') === (entry === 'ppt' ? entry : '')
       && (c.teamOwner || '') === (teamOwner || '') && (Array.isArray(c.attachments) ? c.attachments.map(a => a.path).join('|') : '') === attSig
       && this.now() - (c.askedAt || 0) < SAME_ASK_MS && !['error', 'done'].includes(c.state));
     if (twin) return twin;
     const feature = entry === 'ppt' && ['pptMake', 'pptImgtext'].includes(featureAgent) ? { featureAgent } : {};
     const attField = validAttachments.length ? { attachments: validAttachments } : {};
-    const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), ...feature, ...attField, ...(via === 'phone' || via === 'pet' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(taskTitle ? { taskTitle } : {}) };
+    const item = { id: randomUUID(), q, state: 'queued', askedAt: this.now(), ...feature, ...attField, ...(via === 'phone' || via === 'pet' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(taskTitle ? { taskTitle } : {}), ...(carryTaint ? { carryTaint: true } : {}) };
     this.saveChat([...this.chat(), item]);
     const notes = via === 'phone' ? (this.phone?.askNote?.() || PHONE_NOTE) : '';
     const attBlock = validAttachments.length ? WM.formatAttachmentsPromptBlock(validAttachments) : '';
     const promptBody = attBlock ? `${q}\n\n${attBlock}` : q;
-    this.enqueue({ type: 'chat', chatId: item.id, ...feature, ...attField, prompt: notes ? notes + '\n\n' + promptBody : promptBody, ...(via === 'phone' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}) });
+    // question：用户原话，判断要不要写文件只看它，不看 Hub 拼的手机前缀（完整风格里有「分段写，不用表格」，C31 复审 r3 P1-3）。
+    this.enqueue({ type: 'chat', chatId: item.id, question: q, ...feature, ...attField, prompt: notes ? notes + '\n\n' + promptBody : promptBody, ...(via === 'phone' ? { via } : {}), ...(entry === 'ppt' ? { entry } : {}), ...(teamOwner ? { teamOwner } : {}), ...(handoff ? { handoff: true } : {}), ...(carryTaint ? { carryTaint: true } : {}) });
     // PPT 页、团队分析不归助理开关管：助理关着（没有定时收答）时也要有收答器（R66 审查 P1-1）。
     if (entry === 'ppt' || teamOwner) this.startPptCollector();
     this.changed();
@@ -2501,7 +2503,27 @@ class CompanyAssistant {
     if (!item) throw new Error('这条对话已经不在了');
     // 用户已经重问：旧卡保持失败，不再等它的迟到回答，免得同一问题突然多出第二份回答。
     this.dropLateAnswer(id);
-    return this.ask(item.q, { via: item.via, entry: item.entry, teamOwner: item.teamOwner, taskTitle: item.taskTitle, featureAgent: item.featureAgent });
+    // 上一轮读过外部内容、动作被拒过（出错卡带「确认后交给会话」或记着没执行的动作）：重问时继承这一状态——
+    // 新一轮即使没再读外部内容，转交会话、发话等动作照样要确认，失败也不自动降级（335 第二家复审 P1）。
+    // 依据：失败卡和工具输出不带进下一轮上下文，但用户这句话本身指向那份外部内容（如「照周工交代的办」），
+    // 免确认转交后，权限更大的会话会自己去读它并照做；宁可多确认一次。
+    // 新卡上也记着（item.carryTaint）：这一轮又失败（超时、手动指定模式失败等）再重问，照样继承（复审 2612140307 P1-1）。
+    const carryTaint = !!(item.handoffConfirm || item.declinedAction || item.carryTaint);
+    return this.ask(item.q, { via: item.via, entry: item.entry, teamOwner: item.teamOwner, taskTitle: item.taskTitle, featureAgent: item.featureAgent, carryTaint });
+  }
+  // 「确认后交给会话」（C32）：读过外部内容、动作被拒后没自动降级的那一问，用户确认后重问一次，直接走会话。
+  handoffChat(id) {
+    const item = this.chat().find(c => c.id === id);
+    if (!item) throw new Error('这条对话已经不在了');
+    if (!item.handoffConfirm || item.state !== 'error' || item.stopped) throw new Error('这一问已经处理过了');
+    if (this.closed) throw new Error('Hub 正在关闭，重新打开后再点「确认后交给会话」');
+    if (this.paused && this.pausable({ type: 'chat', entry: item.entry, teamOwner: item.teamOwner, via: item.via })) throw new Error('助理已关闭，开启助理后再点「确认后交给会话」');
+    // 先起新的一问，成功了才清掉旧卡上的按钮：起不来（抛错）时按钮还在，用户可以再点（复审 P1-1）。
+    const next = this.ask(item.q, { via: item.via, entry: item.entry, teamOwner: item.teamOwner, taskTitle: item.taskTitle, featureAgent: item.featureAgent, handoff: true });
+    this.patchChat(id, { handoffConfirm: null });
+    this.dropLateAnswer(id);
+    this.changed();
+    return next;
   }
   laneOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? (job.featureAgent === 'pptImgtext' ? 'pptImgtext' : 'ppt') : 'chat'; }
   toolsetOf(job) { return job.type === 'brief' || job.type === 'reply-review' ? 'brief' : job.entry === 'ppt' ? 'ppt' : job.via === 'phone' ? 'phone' : 'desk'; }
@@ -2914,6 +2936,7 @@ class CompanyAssistant {
   // 最近两轮问答（像 OpenClaw 的「闲置就开新对话 + 裁掉旧工具结果」，但由 Hub 来做）：只带问题、回答前 400 字和查询范围一行；
   // 上一问答完超过 30 分钟、或过了凌晨 4 点，就不带。
   recentHistory(job) {
+    job.historyExternal = false;
     if (job.type !== 'chat' || job.teamOwner || job.groupId) return '';
     const now = this.now(), four = D.zonedAt(D.dayKey(now), '04:00:00'), boundary = now >= four ? four : four - 86400000;
     // 手机上发过 /new：那之前的问答不再带（phone.js command）。
@@ -2926,6 +2949,9 @@ class CompanyAssistant {
     const last = done[done.length - 1];
     if (!last || now - last.answeredAt > HISTORY_IDLE_MS) return '';
     const picked = done.slice(-2).filter(c => last.answeredAt - c.answeredAt <= HISTORY_IDLE_MS * 2);
+    // 带进来的回答里可能回显了外部原文（消息、邮件、文件……）：这一轮按读过外部内容算，动作要确认（C31b 复审 P1-1，跨轮提示词注入）。
+    // 只有工具循环里明确没读过外部内容的回答（external === false）才不算；会话路径的回答、旧记录一律按读过算。
+    job.historyExternal = picked.some(c => c.external !== false);
     const answer = c => String(c.a || '').replace(/^> \*\*Hub 核实的查询范围\*\*[\s\S]*?\n\n/, '');
     return ['最近的对话（Hub 附上，方便你接着上一问回答；里面的事实可能已过时，要用请重新查）：',
       ...picked.map(c => `问（${D.clock(c.askedAt)}）：${D.short(c.q, 300)}\n答：${D.short(answer(c), 400)}${c.coverage?.line ? '\n查询范围：' + c.coverage.line : ''}`)].join('\n');
@@ -2956,7 +2982,9 @@ class CompanyAssistant {
     const sessions = this.sessionsBlock(job.prompt);
     // 内联的会话现状含会话标题和等待文本（别的会话写的），同样算外部内容（发布前审查 2）。
     if (sessions) job.inlinedExternal = true;
-    const parts = [specific, (toolset === 'desk' || toolset === 'phone') && this.outlookEnabled() ? OUTLOOK_RULE : '', `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, toolloop ? '' : this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, sessions, this.recentHistory(job)].filter(Boolean);
+    const history = this.recentHistory(job);
+    if (job.historyExternal) job.inlinedExternal = true;
+    const parts = [specific, (toolset === 'desk' || toolset === 'phone') && this.outlookEnabled() ? OUTLOOK_RULE : '', `当前时间（${D.ZONE_WORD}）：${D.displayTime(now)}`, toolloop ? '' : this.workDirLine(), job.teamOwner ? '' : this.selfStyle(), this.memory.context(job.prompt), material.text, sessions, history].filter(Boolean);
     if (toolloop) return { system: [TL.systemFor(feature, { instructions: this.instructions(toolset), workDir }), general].join('\n\n'), user: [...parts, '---', job.prompt].join('\n\n') };
     return [this.instructions(toolset), general, '---', ...parts, '---', job.prompt].join('\n\n');
   }
@@ -3081,6 +3109,14 @@ class CompanyAssistant {
       // 「接口 + 工具」（2026-12-05）：助理、PPT 找页、做页先走 Hub 自写的工具循环，不开 CodeAgent 会话；
       // 失败且没做过动作时按兜底链落回下面原来的会话路径（卡片或终端，由「功能使用的 Agent」决定）。
       if (TL.featureOf(job) && (await this.tryToolLoop(job, lane, laneName, TL.featureOf(job))) === 'done') return;
+      // 读过外部内容且动作被拒过的那一问重问过来（carryTaint）：除非用户点了「确认后交给会话」（handoff），
+      // 或工具循环里用户确认了转交（toolLoopLegacy，未确认的转交 / 降级在工具循环里已被 C32 门禁拦下），一律不自动进会话——
+      // 运行方式被别的请求降级成会话、写文件说法直接走会话、附件改走会话等出口都在这里统一拦（335 第二家补审 P1-2）。
+      if (job.carryTaint && !job.handoff && !job.toolLoopLegacy && job.type === 'chat') {
+        this.patchChat(job.chatId, { handoffConfirm: { runtime: null, label: '会话' } });
+        this.failJob(job, '这一问涉及外部内容，上一轮其中的动作你没有确认，没有自动交给会话；需要你确认后再交给会话');
+        return;
+      }
       const toolset = job.teamOwner ? null : this.toolsetOf(job);
       const id = job.teamOwner ? await this.ensureTeamSession(job.teamOwner) : await this.takeSession(toolset, job.featureAgent);
       if (this.closed) throw new Error('Hub 正在关闭，请重新打开后重试');
@@ -3146,11 +3182,15 @@ class CompanyAssistant {
     try { rt = FR.resolveRuntime(feature, { dataDir: this.deps.dataDir }); } catch { return 'legacy'; }
     if (!rt || rt.mode !== 'toolloop' || !this.tools) return 'legacy';
     if (TL.SESSION_FIRST.has(feature) && !rt.manual) return 'legacy';
+    if (job.handoff) { this.patchChat(job.chatId, { runtimeNotice: '已按你的确认交给会话' }); return 'legacy'; }
+    // 这一问的工具循环已经决定改走会话（转交写文件、失败降级）：会话没起来 / 没送进去由 resendOrFail 换新会话重发时，
+    // 只换会话、不再从头跑工具循环——免得白耗一轮、多做一次动作，也免得残留的「要写文件」抢在 C32 门禁前放行（335 交叉复审 P1）。
+    if (job.toolLoopLegacy) return 'legacy';
     if (job.attachments?.length) {
       this.patchChat(job.chatId, { runtimeNotice: '这一问附带了图片或文件，改用支持看图的助理会话' });
       return 'legacy';
     }
-    if ((feature === 'desk' || feature === 'phone') && TL.needsWrite(job.prompt)) {
+    if ((feature === 'desk' || feature === 'phone') && TL.needsWrite(job.question ?? job.prompt)) {
       this.patchChat(job.chatId, { runtimeNotice: '这一问要写文件，改用 CodeAgent 会话' });
       return 'legacy';
     }
@@ -3165,7 +3205,17 @@ class CompanyAssistant {
       this.query.beginTask(job.id, callerId);
       const { system, user } = this.composeToolLoop(job, toolset, feature, workDir);
       const tools = TL.buildTools({ feature, hubTools: this.tools, callerId, workDir, question: job.prompt, now: this.now(), nowText: `${D.displayTime(this.now())}（${D.ZONE_WORD}）`,
-        onMissingTime: r => { job.missingTimeReminder = r; } }).map(t => (!['ppt_make', 'ppt_fill'].includes(t.name) ? t : {
+        onMissingTime: r => { job.missingTimeReminder = r; }, canNeedWrite: () => !job.toolLoopActed, onNeedWrite: reason => { if (job.toolLoopActed) return false; job.toolLoopNeedWrite = reason || true; return true; } })
+        // 记下本轮真正执行过的别的动作（转交写文件要看它，复审 r3 P1-1）。
+        // 先判再执行：同一轮重复的动作执行后会判成 none（去重），要按执行前的判定记。
+        .map(t => (t.name === 'need_write_session' ? t : { ...t, run: async (args, ctx) => {
+          let effect = t.sideEffect; if (typeof effect === 'function') { try { effect = effect(args); } catch { effect = 'action'; } }
+          // 超时或中途取消的动作可能已经生效，工具循环照样记进已做清单：这里同口径记为执行过（C31b 复审 P2-1）。
+          const mark = () => { job.toolLoopActed = true; };
+          if (effect === 'action') ctx?.signal?.addEventListener?.('abort', mark, { once: true });
+          try { const out = await t.run(args, ctx); if (effect === 'action') mark(); return out; }
+          finally { ctx?.signal?.removeEventListener?.('abort', mark); } } }))
+        .map(t => (!['ppt_make', 'ppt_fill'].includes(t.name) ? t : {
         ...t, run: async (args, ctx) => { const r = await t.run(args, ctx); if (r && r.path) job.toolLoopSubmitted += 1; return r; } })).map(t => this.timedTool(job, t));
       job.sentAt = this.now();
       this.patchChat(job.chatId, { runtime: 'toolloop', answeringAt: this.now(), toolStep: '', runtimeNotice: null,
@@ -3173,8 +3223,12 @@ class CompanyAssistant {
       this.changed();
       const started = this.now();
       const lim = TL.loopLimits(feature, job.prompt);
+      // 本问是否读过外部内容：内联过消息 / 邮件，或调过读外部的工具。每次进工具循环都按它算 tainted——
+      // 追问那一轮带着上一轮的工具输出，不能从「没读过」重新起算（C32 复审 P0）。
+      const externalTools = new Set(tools.filter(t => t.readsExternal).map(t => t.name));
+      const readExternal = () => !!job.inlinedExternal || !!job.carryTaint || (job.toolTimings || []).some(rec => externalTools.has(rec.name));
       const loop = (messages, { maxSteps = lim.maxSteps, timeoutMs = lim.timeoutMs } = {}) => FR.runToolLoop({ feature, system, messages, tools,
-        maxSteps, maxActions: 2, tainted: !!job.inlinedExternal, timeoutMs, signal: abort.signal, ...(lim.maxTokens ? { maxTokens: lim.maxTokens } : {}), ...('thinking' in lim ? { thinking: lim.thinking } : {}),
+        maxSteps, maxActions: 2, tainted: readExternal(), timeoutMs, signal: abort.signal, ...(lim.maxTokens ? { maxTokens: lim.maxTokens } : {}), ...('thinking' in lim ? { thinking: lim.thinking } : {}),
         ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}),
         confirmAction: call => this.confirmToolAction(job, call),
         onStep: step => this.toolLoopStep(job, step) });
@@ -3187,10 +3241,24 @@ class CompanyAssistant {
       }
       // 已做动作只记真正执行了的（失败的尝试不算；超时或中途取消的可能已生效，照算）；另记每一步模型耗时与输出量，排查「卡在哪一步」。
       const doneActions = (r.actions || []).filter(a => a.ok !== false || a.timedOut || a.aborted);
-      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: doneActions.map(a => TL.describeAction(a.name, a.args)), tools: toolTimingSummary(job.toolTimings),
+      const stats = { steps: (r.steps || []).length, ms: this.now() - started, usage: sumUsage(r.steps), actions: doneActions.filter(a => a.name !== 'need_write_session').map(a => TL.describeAction(a.name, a.args)), tools: toolTimingSummary(job.toolTimings),
         stepMs: (r.steps || []).filter(x => x && Number.isFinite(x.ms)).map(x => x.ms), stepOut: (r.steps || []).filter(x => x && Number.isFinite(x.ms)).map(x => x.usage?.completion_tokens ?? x.usage?.output_tokens ?? null) };
       job.toolLoopStats = stats;
+      job.toolLoopExternal = readExternal();
       if (job.stopped || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
+      // 模型判断这一问要写文件（调了 need_write_session，C31）：没执行过别的动作就改由 CodeAgent 会话来做，不回「没有写入工具」；
+      // 不记 30 分钟降级（不是接口出错，下一问照常先走接口 + 工具）。已经执行过动作的照下面的失败口径，免得重复执行。
+      const otherDone = doneActions.filter(a => a.name !== 'need_write_session');
+      if (job.toolLoopNeedWrite && (feature === 'desk' || feature === 'phone') && !otherDone.length && !job.toolLoopSubmitted) {
+        this.query.finishAnswer(job.id, '', callerId);
+        const legacy = (rt.chain || []).find(m => ['card', 'pty', 'print'].includes(m));
+        // 手机助理、手动指定「接口 + 工具」时兜底链是空的（resolveRuntime chain=[]）：runtime 也得清掉 toolloop，
+        // 否则会话路径答完后收答器按「工具循环」跳过，这一问永远在跑、后面的提问全卡住（复审 r3 P0-1）。
+        this.patchChat(job.chatId, { runtime: legacy || null, runtimeFeature: feature, answeringAt: null, toolStep: '', pendingAction: null, runtimeNotice: '这一问要写文件，改用 CodeAgent 会话' });
+        Object.assign(job, { sessionId: null, sentAt: null, runtime: legacy || null, toolLoopLegacy: true });
+        this.changed();
+        return 'legacy';
+      }
       if (r.ok && String(r.text || '').trim()) {
         await this.deliverAnswer(job, laneName, this.pptMakeNote(job, String(r.text).trim()), { toolStep: '', pendingAction: null, toolLoop: stats, ...(job.missingTimeReminder ? { pendingReminder: job.missingTimeReminder } : {}) });
         return 'done';
@@ -3230,6 +3298,13 @@ class CompanyAssistant {
         this.failJob(job, failure.message + (rt.manual ? '（设置里指定了「接口 + 工具」，没有自动换方式；可在「功能使用的 Agent」里改）' : ''));
         return 'done';
       }
+      // 读过外部内容、动作又被拒过（或无法确认）：不自动降级到会话（C32）。会话权限更大、没有逐个动作的确认，
+      // 外部内容里的提示词可借「步数用完 / 失败 → 降级」绕过用户的拒绝；改为如实说明，由用户点按钮确认后再交给会话。
+      if (job.toolLoopExternal && (job.carryTaint || (r.steps || []).some(x => x && x.gate && x.approved === false))) {
+        this.patchChat(job.chatId, { handoffConfirm: { runtime: legacy, label: FR.MODE_LABELS?.[legacy] || legacy } }); // 先挂按钮，failJob 一次广播（复审 P2-3）
+        this.failJob(job, `${failure.message}。这一问涉及外部内容，其中的动作你没有确认，没有自动交给会话；需要你确认后再交给会话`);
+        return 'done';
+      }
       // 降级：落回原来的会话路径；页面一行写明改用了什么、为什么。
       this.query.finishAnswer(job.id, '', callerId);
       if (toolset === 'ppt') { this.ppt.takeTaskReport?.(job.id); this.ppt.takeTaskResult?.(job.id); this.patchChat(job.chatId, { sessionId: null }); }
@@ -3239,7 +3314,7 @@ class CompanyAssistant {
       const notice = { feature, from: '接口 + 工具', to: legacy, reason: failure.message, text: `已改用${FR.MODE_LABELS?.[legacy] || legacy}，原因：${failure.message}` };
       try { FR.noteFallback?.(notice); } catch { /* 提示出口不可用只影响全局提示 */ }
       this.patchChat(job.chatId, { runtime: legacy, runtimeFeature: feature, answeringAt: null, runtimeNotice: notice.text });
-      Object.assign(job, { sessionId: null, sentAt: null, runtime: legacy });
+      Object.assign(job, { sessionId: null, sentAt: null, runtime: legacy, toolLoopLegacy: true });
       this.changed();
       return 'legacy';
     } catch (error) {
@@ -3269,7 +3344,8 @@ class CompanyAssistant {
   // 工具循环提前收尾时要不要接着追问一次：返回 { messages, limits } 或 null。
   // 只在模型自己停下（空回答、做页少交了版本、把调用写进正文、步数用完）且没执行过动作时追问；代理、鉴权、超时类失败不追问。
   toolLoopFollowUp(job, feature, r, user, elapsed) {
-    if (job.followedUp || (r.actions || []).length) return null;
+    if (job.followedUp || job.toolLoopNeedWrite || (r.actions || []).length) return null; // 已转交写文件会话的不追问（复审 r3 P1-2）
+    if ((r.steps || []).some(x => x && x.gate && x.approved === false)) return null; // 动作被拒过：不再给模型续步重弹确认（C32 复审 P0）
     const left = (TL.loopLimits(feature, job.prompt).timeoutMs || TL.TIMEOUT_MS[feature] || 120000) - elapsed;
     // 做页一步要写整页说明，常要几十秒：剩不到 60 秒就不追问（实机：追问只剩 94 秒，又超时）。
     if (left < (feature === 'pptMake' ? 60000 : 30000)) return null;
@@ -3509,7 +3585,7 @@ class CompanyAssistant {
       // 邮件出处卡（2026-12-10）：只收这一问的会话里查到过、回答里又引用了的本机 Outlook 邮件；检索服务没加载过就是空。
       let mailCards = [];
       try { const gate = this.deps.outlookMailGate?.(); if (gate?.loaded?.()) mailCards = gate.service().takeCards(job.sessionId, answer.text); } catch { mailCards = []; }
-      this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, coverage, queryCoverage: answer.lines, sources, mailCards, ...(phoneText ? { phoneText } : {}),
+      this.patchChat(job.chatId, { state: 'done', a: answer.text, agentText: final.text, external: job.runtime === 'toolloop' ? !!job.toolLoopExternal : true, coverage, queryCoverage: answer.lines, sources, mailCards, ...(phoneText ? { phoneText } : {}),
         answeredAt: this.now(), pptResults: isPpt ? (givenPptResults ? (this.ppt.takeTaskResult?.(job.id), givenPptResults) : this.ppt.takeTaskResult?.(job.id, pptReport ? '' : final.text) || []) : [], ...extra });
     } else if (job.type === 'reply-review') this.finishReplyReview(job, final.text, null);
     else this.finishBrief(job, final.text, null);

@@ -151,7 +151,9 @@ function mountPermissionChip({ composer, tuningControls, before, getSession, ses
     const request = { sessionId: session?.id || sessionId, mode, ...(closeTerminal ? { closeTerminal: true } : {}) };
     const result = await runBusy({ mode, label, restart }, () => (invokeSwitch || (req => ipcRenderer.invoke('session:set-permission-mode', req)))(request));
     if (result?.ok) {
-      const when = result.unchanged ? '本来就是这一档' : result.appliesOn === 'next-turn' ? '从下一条消息起生效' : result.route === 'restart' ? '会话已按新档重启，聊天记录接着用' : '已生效';
+      // 切到完全放行时屏上挂着的确认由后端代答：说清放行了几项（autoAllowed）、没送到几项（autoAllowFailed，按钮还在，手点重试），不再说「从下一条消息起」。
+      const pendingNote = [result.autoAllowed ? `屏上 ${result.autoAllowed} 项确认已自动放行，之后不再问` : '', result.autoAllowFailed ? `${result.autoAllowFailed} 项确认没送到，请在卡片上手点「允许」` : ''].filter(Boolean).join('；');
+      const when = result.unchanged ? '本来就是这一档' : pendingNote || (result.appliesOn === 'next-turn' ? '从下一条消息起生效' : result.route === 'restart' ? '会话已按新档重启，聊天记录接着用' : '已生效');
       notify(`${result.terminalClosed ? '已关掉后台终端，' : ''}权限已切到「${label}」：${when}`, 'success');
     } else if (result?.error === 'terminal-open' && !closeTerminal && !disposed) {
       // 后台终端开着：就地在选择框里给一键「关掉后台终端并切换」，不只丢一句让用户自己去找终端在哪。

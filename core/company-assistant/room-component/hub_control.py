@@ -23,9 +23,14 @@ WEEKDAY_SLOT_KEYS = ('开始时间', '时长小时', '时长分钟')
 # 上限经 status 的 advanceDaysMax 报给 Hub，Hub 据此判断这版组件能抢多少天后的会议室。
 ADVANCE_DAYS_MIN, ADVANCE_DAYS_MAX = 1, 120
 
+# 提交失败后的重试（2026-12-13 #1158）：间隔不少于 500 毫秒、最多 5 次，免得对预订系统连点过密。
+# 旧配置或 Hub 下发的值超出范围时收回到边界（不报错）；原默认 200 毫秒也随之变成 500。
+RETRY_LIMITS = {'最大重试次数': (1, 5), '重试间隔毫秒': (500, 3000)}
+RETRY_DEFAULTS = {'最大重试次数': 5, '重试间隔毫秒': 500}
+
 GROUPS = {
-    '抢订设置': {'开放时间': 'clock', '提前填表秒数': (5, 600), '最大重试次数': (1, 30),
-                 '重试间隔毫秒': (50, 3000), '抢不到换下一间': bool,
+    '抢订设置': {'开放时间': 'clock', '提前填表秒数': (5, 600), '最大重试次数': RETRY_LIMITS['最大重试次数'],
+                 '重试间隔毫秒': RETRY_LIMITS['重试间隔毫秒'], '抢不到换下一间': bool,
                  '登录预检提前分钟': (0, 180), '校准服务器时间': bool, '提前天数': (ADVANCE_DAYS_MIN, ADVANCE_DAYS_MAX)},
     '会后动作': {'模式': ['不动作', '通知模式', '自动释放'], '小鲁班ID': str, '提醒提前分钟': (1, 60)},
     '系统': {'守护时阻止睡眠': bool},
@@ -44,6 +49,26 @@ def ensure_area(cfg):
     cfg['地域'] = {**AREA_DEFAULT, **({k: v for k, v in area.items() if k in AREA_DEFAULT and isinstance(v, str)}
                                        if isinstance(area, dict) else {})}
     return cfg
+
+
+def clamp_retry(values):
+    """把「抢订设置」里的重试次数与间隔收回到 RETRY_LIMITS；返回是否改动。不是整数的值换成默认值。"""
+    changed = False
+    for key, (low, high) in RETRY_LIMITS.items():
+        if key not in values:
+            continue
+        value = values[key]
+        fixed = min(max(value, low), high) if type(value) is int else RETRY_DEFAULTS[key]
+        if fixed != value or type(value) is not int:
+            values[key] = fixed
+            changed = True
+    return changed
+
+
+def ensure_retry(cfg):
+    """旧配置（含原默认 200 毫秒）里超出新范围的重试设置收回到边界；其他字段不动。返回是否改动。"""
+    booking = cfg.get('抢订设置')
+    return clamp_retry(booking) if isinstance(booking, dict) else False
 
 
 def advance_days(cfg):
@@ -127,6 +152,8 @@ def validate_patch(patch):
                 valid = type(value) is bool
             elif rule is str:
                 valid = isinstance(value, str) and len(value) <= 2048
+            elif isinstance(rule, tuple) and group == '抢订设置' and key in RETRY_LIMITS:
+                valid = type(value) is int  # 越界在下面收回到边界，不报错
             elif isinstance(rule, tuple):
                 valid = type(value) is int and rule[0] <= value <= rule[1]
             elif isinstance(rule, list):
@@ -140,6 +167,8 @@ def validate_patch(patch):
             if not valid:
                 raise ValueError(key + '的值或范围不正确')
         result[group] = copy.deepcopy({k: v.strip() for k, v in values.items()} if group == '地域' else values)
+        if group == '抢订设置':
+            clamp_retry(result[group])
     if has_slots:
         result['分日时段'] = validate_weekday_slots(slots)
     return result
@@ -165,9 +194,27 @@ class HubControl(base.HubControl):
         self.read_result = {'state': 'idle', 'names': [], 'error': ''}
         self.test_result = {'state': 'idle', 'error': ''}
         ensure_area(window.cfg)
+        retry_fixed = ensure_retry(window.cfg)
         super().__init__(window)
         install_advance_days(window)
         install_weekday_slots()
+        if retry_fixed:
+            self.save_retry_fix()
+
+    def save_retry_fix(self):
+        """把收回后的重试设置写回 config.json，并同步隐藏界面的输入框（否则界面改动会把旧值写回去）。"""
+        w = self.w
+        s = w.cfg['抢订设置']
+        try:
+            C.save_config(w.cfg)
+        except OSError as exc:
+            w.log(f'重试设置已按新范围使用，但写回配置失败：{exc}', 'bad')
+        w._loading = True
+        try:
+            w._load_into_ui()
+        finally:
+            w._loading = False
+        w.log(f'重试设置超出新范围，已收回为 {s["最大重试次数"]} 次、间隔 {s["重试间隔毫秒"]} 毫秒', 'info')
 
     def status(self):
         while not self.results.empty():

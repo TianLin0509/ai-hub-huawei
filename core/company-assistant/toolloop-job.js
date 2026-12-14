@@ -188,7 +188,18 @@ function inlineIntents(question, classify) {
 }
 
 // 工具循环这种方式写不了用户的文件：问题明显要写文件、改代码时直接走 CodeAgent 会话。
-const WRITE_INTENT = /(写|存|保存|导出|生成|输出)(到|进|成)?.{0,12}(文件|文档|表格|\.md|\.txt|\.xlsx|\.csv|\.docx)|改.{0,6}代码|修改.{0,8}(文件|脚本)|新建.{0,6}文件/;
+// 要写文件的问题（C31，2026-12-13）：命中后不走「接口 + 工具」（那里没有写入工具），落回能写文件的 CodeAgent 会话。
+// 写的动作在前、写到哪在后，同一句里（不跨句号、问号、换行）相隔不超过 40 个字；目标是文件 / 文件夹 / 目录 / 文档 / 表格 / 脚本 / 桌面 / 本地 / 盘符路径，
+// 或扩展名（txt、md、docx… 带不带点都认；脚本、配置类要带点：.py、.ps1、.env…）。
+// 只读的不算：动作后面紧跟了 / 的 / 着 / 过 / 在哪 / 什么（写了什么、生成的文件在哪）；前面是否定或提问（不用生成、有没有新建、是不是保存在）；
+// 单字「写」「存」只认动词用法（拼写、读写、内存、缓存、存储不算）；名词用法（生成式、输出目录、导出日志、保存路径）不算。
+// 这里只做「明显要写」的快速分流，不追满分；正则漏认的兜底另单做（C31b）（负责人 12-13 定，复审 r2 过拟合教训）：动作定长分支，不靠可选后缀（写入? 会回退绕过排除，复审 r1 P1-1）；
+// 不做整句否决、不按逗号切句、不排除「的」前缀，也不加复制、更新、替换这类常出现在只读句里的泛化动词。
+// 以前只允许相隔 12 个字、扩展名必须带点，「写到工作目录里的 c30-check.txt 文件」「存成 txt」都认不出（C30 实测 5 个说法漏 3 个）。
+const WRITE_PRE_DENY = /(?<!不用|不要|不需要|无需|别|没有|有没有|没|未|是否|是不是|能否|能不能|支持|查看|查一下|检查|读一下|看看|那个|这个)/.source;
+const WRITE_VERB = `${WRITE_PRE_DENY}(?:(?<![拼小读手缩听描特抄书])(?:写入|写(?!入|完|明|清|作|法|字))|(?<!保)存(?:到|进|入|成|为|一下|一份|一个|个|下来)|保存(?!目录|路径|记录|机制|在[^。！？!?\\n]{0,20}(?:吗|哪))|另存为|另存(?!为)|导出(?!目录|日志|记录)|生成(?!式|目录|日志)|输出(?!目录|日志|结果)|整理[成到]|汇总成|转成|转换成|记录到|记到|放到(?!.{0,24}(?:在哪|吗))|放进(?!.{0,24}(?:在哪|吗))|新建|创建|建一?个|修改|编辑|追加|删除|删掉|重命名)(?!了|的|着|过|得|在哪|在什么|哪|什么|时间|记录)`;
+const WRITE_TARGET = /(?:文件夹?|目录|文档|表格|脚本|桌面|本地|\b[A-Za-z]:[\\/]|\b[A-Za-z] ?盘|\.?\b(?:md|markdown|txt|docx?|word|xlsx?|excel|csv|pptx?|json|ya?ml|xml|html?|pdf|log)\b|\.(?:py|js|ts|jsx|tsx|sh|ps1|bat|sql|ini|toml|env|css|conf|cfg)\b)/.source;
+const WRITE_INTENT = new RegExp(`${WRITE_VERB}[^。！？!?\\n]{0,40}?${WRITE_TARGET}|(?<!谁|有没有|是否)改(?!了|的|着|过|什么|哪).{0,6}代码`, 'i');
 const needsWrite = text => WRITE_INTENT.test(String(text || ''));
 
 // ---- 用户工作目录的只读工具（评审要求：走工具循环时补只读的读、找、列，限定在用户的工作目录） ----
@@ -262,7 +273,7 @@ function abortedGuard(ctx) { if (ctx?.signal?.aborted) throw Object.assign(new E
  * @param {string} o.callerId   本问临时登记的调用方编号（只绑这一组工具，用完注销）
  * @param {string} [o.workDir]  用户工作目录：有就加 3 个只读文件工具（只给助理）
  */
-function buildTools({ feature, hubTools, callerId, workDir = '', question = '', nowText = '', now = null, onMissingTime = null }) {
+function buildTools({ feature, hubTools, callerId, workDir = '', question = '', nowText = '', now = null, onMissingTime = null, onNeedWrite = null, canNeedWrite = null }) {
   const names = FEATURE_TOOLS[feature];
   if (!names) throw new Error('这个功能不走工具循环：' + feature);
   const defs = allTools.filter(t => names.includes(t.name));
@@ -338,8 +349,24 @@ function buildTools({ feature, hubTools, callerId, workDir = '', question = '', 
     const impl = fileTools(workDir);
     for (const t of FILE_TOOLS) tools.push({ name: t.name, description: t.description, parameters: t.inputSchema, sideEffect: 'none', readsExternal: true, run: async (args, ctx) => { abortedGuard(ctx); return impl[t.name](args || {}); } });
   }
+  // 要写文件时的出口（C31b）：正则没认出的写文件说法，由模型判断后调这个工具，这一问改由能写文件的 CodeAgent 会话来做，不回「没有写入工具」。
+  // 按「动作」算（复审 r3 P0-2）：读过外部内容后要你确认才转交，外部消息里的提示词诱导不了它去开能写文件的会话；没读过外部内容时不弹确认。
+  // 能不能转交由服务判定（onNeedWrite 返回 true 才算转交）：本轮已经执行过别的动作就不转交，如实告诉模型（复审 r3 P1-1）；
+  // 转交成功返回 stopLoop，工具循环当场收尾，不再多问一轮模型、也不执行同一步后面的工具（复审 r3 P1-2）。
+  if (feature === 'desk' || feature === 'phone') tools.push({ name: NEED_WRITE_TOOL.name, description: NEED_WRITE_TOOL.description, parameters: NEED_WRITE_TOOL.parameters,
+    // 转交不了（本轮已执行过别的动作）时按只读算：不弹确认、不占动作名额、不记进已做清单，只如实告诉模型。
+    sideEffect: () => (typeof canNeedWrite === 'function' && !canNeedWrite() ? 'none' : 'action'), readsExternal: false, allowStopLoop: true,
+    run: async (args, ctx) => {
+      abortedGuard(ctx);
+      const ok = typeof onNeedWrite === 'function' && onNeedWrite(String(args?.reason || '').slice(0, 200)) === true;
+      if (!ok) return { ok: false, handedOff: false, error: '这一问已经执行过别的动作，为免重复执行不能整体转交；请向用户说明刚才已经做了什么，并请用户单独再问一次要写的文件。' };
+      return { ok: true, handedOff: true, stopLoop: true };
+    } });
   return tools;
 }
+const NEED_WRITE_TOOL = Object.freeze({ name: 'need_write_session',
+  description: '这一问要在我的电脑上创建、写入、修改、保存、导出、删除或重命名文件，而你这里没有写文件的工具时调用（不要回答「没有写入工具」，也不要只把内容贴出来让我自己存）。Hub 会把这一问交给能写文件的 CodeAgent 会话来做。只是查看、读取、总结文件时不要调用。',
+  parameters: { type: 'object', properties: { reason: { type: 'string', description: '一句话：要写什么文件' } }, additionalProperties: false } });
 
 // ---- 提醒丢时间（实机诊断）：用户原话带了时间，模型却没把它换算进 at ----
 // 原话里的时间词：明早、下午 3 点、半小时后、周五、10:30 等。
@@ -393,6 +420,7 @@ function stableJson(v) {
 // 确认卡和手机上显示的一句人话：要做什么、对谁。
 function describeAction(name, args = {}) {
   const s = (v, n = 60) => { const t = String(v ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
+  if (name === 'need_write_session') return `改由 CodeAgent 会话写文件${args.reason ? '（' + s(args.reason, 40) + '）' : ''}`;
   if (name === 'send_session') return `给会话 ${s(args.sessionId, 12)} 发话：「${s(args.text)}」`;
   if (name === 'create_session') return `新开会话「${s(args.title, 30)}」并交代任务：「${s(args.text)}」${args.cwd ? '（目录 ' + s(args.cwd, 60) + '）' : ''}`;
   if (name === 'press_keys') return `在会话 ${s(args.sessionId, 12)} 上按键：${(Array.isArray(args.keys) ? args.keys : [args.keys]).join(' ')}`;
@@ -424,8 +452,10 @@ function systemFor(feature, { instructions = '', workDir = '' } = {}) {
       '要做多版时，同一步里并行调用：先一次取齐要用的骨架（多个 ppt_make_skeleton），再一次提交各版（多个 ppt_make），少走来回。',
       '提问是「按模板填任务」时：按提问里的位置、容量和规则写填写方案，用 ppt_fill(jobId, plan) 提交；返回 tooLong 时缩写后再交一次，最后用两三句话说明填了什么、哪些材料没放下。', TOOLLOOP_NOTE].join('\n');
   }
-  const files = workDir ? `\n要看我工作目录（${workDir}）里的文件时用 list_dir、search_files、read_file（只读）；这种方式不能写文件，需要写文件时告诉我改用 CodeAgent 会话。` : '';
-  return instructions + '\n' + TOOLLOOP_NOTE + files;
+  const files = workDir ? `\n要看我工作目录（${workDir}）里的文件时用 list_dir、search_files、read_file（只读）；这种方式不能写文件。` : '';
+  // 写文件的出口（C31b）：要写文件时调 need_write_session，Hub 改由 CodeAgent 会话来做（以前只会回「改用 CodeAgent 会话」让用户自己去开）。
+  const write = feature === 'desk' || feature === 'phone' ? '\n要在我电脑上创建、写入、修改、保存文件时，调用 need_write_session 交给能写文件的会话来做，不要回答没有写入工具。' : '';
+  return instructions + '\n' + TOOLLOOP_NOTE + files + write;
 }
 
-module.exports = { MAX_TOKENS, THINKING, FILL_INTENT, loopLimits, hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };
+module.exports = { MAX_TOKENS, THINKING, FILL_INTENT, loopLimits, hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, NEED_WRITE_TOOL, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };

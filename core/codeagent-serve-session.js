@@ -1474,7 +1474,41 @@ class CodeAgentServeSession extends AcpSession {
     }
     this.options.permissionMode = value;
     if (this.client) this.client.permissionMode = value;
-    return { permissionMode: value, appliesOn: 'next-turn', ...(terminalClosed ? { terminalClosed: true } : {}) };
+    const pending = value === 'bypassPermissions' ? await this.allowPendingForBypass() : null;
+    return { permissionMode: value, appliesOn: 'next-turn', ...(terminalClosed ? { terminalClosed: true } : {}),
+      ...(pending?.allowed ? { autoAllowed: pending.allowed } : {}), ...(pending?.failed ? { autoAllowFailed: pending.failed } : {}) };
+  }
+  // 屏上已经挂着工具授权时切到「完全放行」：按本人刚选的档代答「允许一次」，不让人切完还得再点一次（2026-12-14 体检真机：
+  // 确认中切完全放行，同一轮里后来的请求已自动放行，屏上这条却一直挂着）。提问（要本人回答的题）照旧留在卡片上。
+  // 只代答 client 待答表里还在的：本人刚点过（回复在途）或已留给终端的不碰、不计数（复审 r1 P1-2）。只用「允许一次」，不让 serve 记住「始终允许」。
+  // 代答在途时本人再点这条的按钮先挡住（见下面 reply），免得两边一起答、手点那次被当成已答收起卡片（复审 r2 P1）。
+  // 没送到（超时、断线、serve 报错）且这一轮、这条连接都还在、卡片上还挂着：待答记录由 client 放回（这里再兜一次），按钮仍能手点重试，并单独报数（复审 r1 P1-1）。
+  // 是否还在只看状态，不看错误文案（复审 r2 P2：服务端回的正文可能恰好带「已失效」「旧连接」）。
+  async allowPendingForBypass() {
+    const client = this.client, epoch = this.runtime?.epoch;
+    let allowed = 0, failed = 0;
+    for (const request of [...(this.runtime?.requests || [])]) {
+      if (request?.method !== 'session/request_permission' || request.params?.toolCall?._meta?.qwenQuestions) continue;
+      if (!client || this.client !== client || this.runtime.epoch !== epoch || this.closed) break;
+      const asked = client.incoming?.get(request.id);
+      const allow = (request.params?.options || []).find(o => o.kind === 'allow_once');
+      if (!asked || !allow) continue;
+      (this.autoAllowing ||= new Set()).add(request.id);
+      try { await this.reply(request.id, { outcome: { outcome: 'selected', optionId: allow.optionId } }, epoch); allowed += 1; }
+      catch {
+        const live = this.client === client && this.runtime.epoch === epoch && !this.closed && !!this.active && !this.active.cancelling
+          && this.active.turnId === request.params?.turnId && this.runtime.requests.some(r => r.id === request.id);
+        if (live) { if (!client.incoming.has(request.id)) client.incoming.set(request.id, asked); failed += 1; }
+      } finally { this.autoAllowing.delete(request.id); }
+    }
+    return { allowed, failed };
+  }
+  // 同一条确认同一时刻只送一个回复（自动放行或本人手点、连点两下）：后到的那次在 client 里找不到待答记录，会被当成已答收起卡片，
+  // 先到的那次若没送到就再也点不了（复审 r2 P1、r3 P1）。后到的直接挡回，界面在按钮旁显示这句。
+  async reply(requestId, result, epoch) {
+    if (this.replying?.has(requestId)) throw new Error(this.autoAllowing?.has(requestId) ? '这条确认正在按「完全放行」自动放行，请稍候' : '这条确认正在提交，请稍候');
+    (this.replying ||= new Set()).add(requestId);
+    try { return await super.reply(requestId, result, epoch); } finally { this.replying.delete(requestId); }
   }
 
   // 换权限档前收掉后台终端（见 setPermissionMode）。保温中且没在跑命令：自动收；否则要用户点过 closeTerminal 才收。

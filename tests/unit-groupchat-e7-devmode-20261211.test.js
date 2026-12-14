@@ -372,7 +372,7 @@ test('复审三 P1-5：真机脚本 S41-① 的结果真的计入（parts.push(r
 const { CodeAgentServeSession } = require('../core/codeagent-serve-session.js');
 
 test('复审四 P0-1：卡片成员不能切到不发权限请求的档位（完全放行、自动接受编辑），默认与计划可以；普通会话不受限', async () => {
-  const fake = gate => ({ options: { permissionGate: gate }, client: {}, releaseTerminalForSwitch: async () => false, start: async () => {} });
+  const fake = gate => ({ options: { permissionGate: gate }, client: {}, releaseTerminalForSwitch: async () => false, start: async () => {}, allowPendingForBypass: async () => null });
   const card = fake(async () => ({ decision: 'allow' }));
   await assert.rejects(() => CodeAgentServeSession.prototype.setPermissionMode.call(card, 'bypassPermissions'), /全部权限/);
   await assert.rejects(() => CodeAgentServeSession.prototype.setPermissionMode.call(card, 'acceptEdits'));

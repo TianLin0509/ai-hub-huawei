@@ -98,7 +98,11 @@ class FakeServe extends EventEmitter {
         if (!this.silentAbort) setImmediate(() => { this.send('session.error', { error: { name: 'MessageAbortedError', message: 'Request was aborted.' }, result: 'aborted' }); this.idle(); });
         return;
       }
-      if (/\/(permission|question)\/.+\/(reply|reject)$/.test(url.pathname)) return json(200, true);
+      if (/\/(permission|question)\/.+\/(reply|reject)$/.test(url.pathname)) {
+        if (this.replyFail > 0) { this.replyFail -= 1; return json(500, this.replyFailBody || { error: 'boom' }); }
+        if (this.deferReply) return this.deferReply((status = 200) => json(status, status === 200 ? true : { error: 'boom' }));
+        return json(200, true);
+      }
       json(404, {});
     });
   }
@@ -232,6 +236,145 @@ test('终端里已回答的权限，卡片按钮自动收起', async t => {
   serve.send('permission.replied', { requestID: 'perm_2', reply: 'once' });
   await until(() => session.runtime.requests.length === 0, '按钮收起');
   assert.equal(serve.calls.some(c => c.path.includes('/permission/perm_2/reply')), false);
+});
+
+// 确认中切到「完全放行」（2026-12-14 体检真机）：同一轮后来的请求已自动放行，屏上已挂着的那条却要切完再手点一次。
+test('确认中切到「完全放行」：屏上这条授权当场代答允许一次，本轮接着完成', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_bp', permission: 'Write', metadata: { filepath: 'C:\\a.txt' }, tool: { callID: 'call-bp' } }); };
+  await session.send('写文件');
+  await until(() => session.runtime.requests[0], '权限请求');
+  const result = await session.setPermissionMode('bypassPermissions');
+  assert.equal(result.autoAllowed, 1);
+  assert.deepEqual(serve.calls.find(c => c.path === '/api/v1/permission/perm_bp/reply').body, { reply: 'once' });
+  assert.equal(session.runtime.requests.length, 0, '屏上的确认收起');
+  serve.reply('已写'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '本轮完成');
+});
+
+test('确认中切到别的档、或屏上是提问：不代答，照旧等本人', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('permission.asked', { id: 'perm_ae', permission: 'Write', metadata: { filepath: 'C:\\b.txt' }, tool: { callID: 'call-ae' } });
+    serve.send('question.asked', { id: 'q_bp', questions: [{ question: '选 A 还是 B？', header: '选择', options: [{ label: 'A' }, { label: 'B' }], multiSelect: false }], tool: { callID: 'call-q' } });
+  };
+  await session.send('写文件再问我');
+  await until(() => session.runtime.requests.length === 2, '授权和提问都在');
+  const r1 = await session.setPermissionMode('acceptEdits');
+  assert.equal(r1.autoAllowed, undefined);
+  assert.equal(session.runtime.requests.length, 2, '切到自动编辑不代答');
+  const r2 = await session.setPermissionMode('bypassPermissions');
+  assert.equal(r2.autoAllowed, 1, '只代答授权');
+  assert.equal(session.runtime.requests.length, 1);
+  assert.equal(session.runtime.requests[0].params.toolCall.title, 'CodeAgent 需要你的回答', '提问留给本人');
+  assert.equal(serve.calls.some(c => c.path.includes('/question/q_bp/')), false);
+});
+
+test('确认中切完全放行时代答没送到：卡片上的确认还在、手点仍能放行，并单独报没送到的数（复审 r1 P1-1）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_fail', permission: 'Write', metadata: { filepath: 'C:\\c.txt' }, tool: { callID: 'call-f' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  serve.replyFail = 1;
+  serve.replyFailBody = { error: 'ACP 权限来自旧连接（服务端正文恰好带这几个字，不能据此当成失效，复审 r2 P2）' };
+  const result = await session.setPermissionMode('bypassPermissions');
+  assert.equal(result.autoAllowed, undefined);
+  assert.equal(result.autoAllowFailed, 1);
+  assert.equal(session.runtime.requests.length, 1, '按钮还在');
+  await session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  assert.equal(serve.calls.filter(c => c.path === '/api/v1/permission/perm_fail/reply').length, 2, '手点又真的发了一次');
+  assert.equal(session.runtime.requests.length, 0);
+  serve.reply('已写'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '本轮完成');
+});
+
+test('本人刚点了拒绝、回复还在路上时切到完全放行：不代答、不计数（复审 r1 P1-2）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_race', permission: 'Write', metadata: { filepath: 'C:\\d.txt' }, tool: { callID: 'call-r' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  let release;
+  serve.deferReply = done => { release = done; };
+  const manual = session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'reject' } }, session.runtime.epoch);
+  await until(() => release, '拒绝已发出、回复压着');
+  const result = await session.setPermissionMode('bypassPermissions');
+  assert.equal(result.autoAllowed, undefined);
+  assert.equal(result.autoAllowFailed, undefined);
+  const sent = serve.calls.filter(c => c.path === '/api/v1/permission/perm_race/reply');
+  assert.deepEqual(sent.map(c => c.body), [{ reply: 'reject' }], '只发了本人的拒绝');
+  serve.deferReply = null; release();
+  await manual;
+});
+
+test('代答在途时本人又点了按钮：先挡住、提示稍候；代答没送到时按钮恢复可点（复审 r2 P1）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_rev', permission: 'Write', metadata: { filepath: 'C:\\e.txt' }, tool: { callID: 'call-v' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  let release;
+  serve.deferReply = done => { release = done; };
+  const switching = session.setPermissionMode('bypassPermissions');
+  await until(() => release, '代答已发出、回复压着');
+  await assert.rejects(session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'reject' } }, session.runtime.epoch), /正在按「完全放行」自动放行/);
+  assert.equal(session.runtime.requests.length, 1, '手点被挡住，卡片还在');
+  serve.deferReply = null; release(500);
+  const result = await switching;
+  assert.equal(result.autoAllowFailed, 1);
+  assert.equal(session.runtime.requests.length, 1, '代答没送到：按钮还在');
+  await session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  assert.equal(serve.calls.filter(c => c.path === '/api/v1/permission/perm_rev/reply').length, 2, '手点重试真的发出');
+  assert.equal(session.runtime.requests.length, 0);
+});
+
+test('自动放行没送到、手点重试又没送到：按钮一直可点，第三次真的放行（复审 r3 P1）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_twice', permission: 'Write', metadata: { filepath: 'C:\\f.txt' }, tool: { callID: 'call-t' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  serve.replyFail = 2;
+  const result = await session.setPermissionMode('bypassPermissions');
+  assert.equal(result.autoAllowFailed, 1);
+  await assert.rejects(session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch), /回复 CodeAgent 失败：500/);
+  assert.equal(session.runtime.requests.length, 1, '手点重试也没送到：按钮还在');
+  await session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  assert.equal(serve.calls.filter(c => c.path === '/api/v1/permission/perm_twice/reply').length, 3, '三次都真的发出');
+  assert.equal(session.runtime.requests.length, 0);
+});
+
+test('本人连点两下：第二下先挡住；第一下没送到时按钮仍可点，再点真的发出', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_dbl', permission: 'Write', metadata: { filepath: 'C:\\g.txt' }, tool: { callID: 'call-d' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  let release;
+  serve.deferReply = done => { release = done; };
+  const first = session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  await until(() => release, '第一下已发出、回复压着');
+  await assert.rejects(session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch), /正在提交/);
+  serve.deferReply = null; release(500);
+  await assert.rejects(first, /回复 CodeAgent 失败：500/);
+  assert.equal(session.runtime.requests.length, 1, '按钮还在');
+  await session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  assert.equal(serve.calls.filter(c => c.path === '/api/v1/permission/perm_dbl/reply').length, 2);
+  assert.equal(session.runtime.requests.length, 0);
+});
+
+test('回复在途时 serve 先推了「已答」、随后这次回复失败：卡片收起，待答表不留孤儿记录（复审 r4 P2）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_orphan', permission: 'Write', metadata: { filepath: 'C:\\h.txt' }, tool: { callID: 'call-o' } }); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '权限请求');
+  let release;
+  serve.deferReply = done => { release = done; };
+  const manual = session.reply(request.id, { outcome: { outcome: 'selected', optionId: 'once' } }, session.runtime.epoch);
+  await until(() => release, '回复已发出、压着');
+  serve.send('permission.replied', { requestID: 'perm_orphan', reply: 'once' });
+  await until(() => session.runtime.requests.length === 0, '卡片按「已答」收起');
+  serve.deferReply = null; release(500);
+  await assert.rejects(manual, /回复 CodeAgent 失败：500/);
+  assert.equal(session.client.incoming.has(request.id), false, '不放回已答的记录');
+  assert.equal(session.runtime.requests.length, 0);
 });
 
 async function stopWithoutConfirmation(t, extra = {}, sendOptions, prepare) {

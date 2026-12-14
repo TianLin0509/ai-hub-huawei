@@ -1093,22 +1093,34 @@ class CodeAgentServeClient extends EventEmitter {
     const value = beforeWrite ? beforeWrite(result) : result;
     this.incoming.delete(id);
     let res;
-    if (asked.kind === 'permission') {
-      const option = value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject';
-      // 拒绝时附原因（卡片成员守卫，core/member-card-gate.js）：serve 认 message 就交给模型，不认也不影响拒绝本身。
-      const message = option === 'reject' && typeof value?.message === 'string' && value.message ? { message: value.message.slice(0, 2000) } : {};
-      res = await this.call('POST', `/api/v1/permission/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { reply: option, ...message });
-    } else if (value?.outcome?.outcome === 'selected' && value.answers) {
-      const answers = asked.questions.map((question, index) => {
-        const answer = String(value.answers[String(index)] || '').trim();
-        return question.multiSelect ? answer.split(/[,，]\s*/).filter(Boolean) : [answer];
-      });
-      res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { answers });
-    } else {
-      res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reject${this.query}`, {});
-    }
-    if (res.status >= 300 || !res.status) throw new Error(`回复 CodeAgent 失败：${res.status} ${res.text.slice(0, 120)}`);
+    try {
+      if (asked.kind === 'permission') {
+        const option = value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject';
+        // 拒绝时附原因（卡片成员守卫，core/member-card-gate.js）：serve 认 message 就交给模型，不认也不影响拒绝本身。
+        const message = option === 'reject' && typeof value?.message === 'string' && value.message ? { message: value.message.slice(0, 2000) } : {};
+        res = await this.call('POST', `/api/v1/permission/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { reply: option, ...message });
+      } else if (value?.outcome?.outcome === 'selected' && value.answers) {
+        const answers = asked.questions.map((question, index) => {
+          const answer = String(value.answers[String(index)] || '').trim();
+          return question.multiSelect ? answer.split(/[,，]\s*/).filter(Boolean) : [answer];
+        });
+        res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reply${this.query}`, { answers });
+      } else {
+        res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reject${this.query}`, {});
+      }
+    } catch (error) { this.restoreAsked(id, asked); throw error; }
+    if (res.status >= 300 || !res.status) { this.restoreAsked(id, asked); throw new Error(`回复 CodeAgent 失败：${res.status} ${res.text.slice(0, 120)}`); }
     return { sent: true, reply: asked.kind === 'permission' ? (value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject') : 'answer' };
+  }
+
+  // 回复没送到（断线、超时、serve 报错）：放回待答表，卡片按钮再点能真的重发。不放回的话再点会找不到记录、被当成已答收起卡片，
+  // serve 却还在等这条（2026-12-14 复审 r3 P1）。期间别处已经放回或重新登记的不覆盖；期间 serve 已推「已答」的不放回（复审 r4 P2）。
+  restoreAsked(id, asked) { if (!this.incoming.has(id) && !this.resolvedIds?.has(id)) this.incoming.set(id, asked); }
+  // serve 推来的「已答」按待答表的键记下（只留最近 200 条），供 restoreAsked 判断。
+  noteResolved(type, requestId) {
+    if (!requestId) return;
+    (this.resolvedIds ||= new Set()).add((type === 'permission.replied' ? 'permission:' : 'question:') + requestId);
+    if (this.resolvedIds.size > 200) this.resolvedIds.delete(this.resolvedIds.values().next().value);
   }
 
   update(update) { this.emit('notification', { method: 'session/update', params: { sessionId: this.sessionId, update } }); }
@@ -1205,7 +1217,7 @@ class CodeAgentServeClient extends EventEmitter {
       case 'message.part.updated': this.onPart(p.part); break;
       case 'permission.asked': this.onPermission(p); break;
       case 'question.asked': this.onQuestion(p); break;
-      case 'permission.replied': case 'question.replied': this.emit('request-resolved', p.requestID); break;
+      case 'permission.replied': case 'question.replied': this.noteResolved(event.type, p.requestID); this.emit('request-resolved', p.requestID); break;
       default: break;
     }
   }

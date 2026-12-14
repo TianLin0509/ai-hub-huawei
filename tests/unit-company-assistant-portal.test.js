@@ -46,7 +46,7 @@ test('读取中：显示在做哪一步和已用秒数，不给重复点的按�
   assert.match(line, /正在读取门户/);
   assert.match(line, /data-w3-elapsed="\d+">已用 3 秒/);
   assert.doesNotMatch(line, /data-ca="w3p:/);
-  assert.match(PT.portalStatus({ st: st(null), busy: { kind: 'relogin', at } }, esc).line, /最长约 2 分 45 秒/);
+  assert.match(PT.portalStatus({ st: st(null), busy: { kind: 'relogin', at } }, esc).line, /每一步最长约 2 分钟/);
 });
 
 test('步骤码翻成人话，不带路径或账号', () => {

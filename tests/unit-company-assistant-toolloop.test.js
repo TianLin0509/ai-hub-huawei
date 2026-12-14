@@ -63,7 +63,10 @@ test('工具表：每个功能只给自己的固定工具，动作与读外部�
   assert.deepEqual(TL.FEATURE_TOOLS.pptMake, ['ppt_make', 'ppt_make_skeleton', 'ppt_materials', 'ppt_fill']);
   const hub = { invoke: async r => r };
   const desk = TL.buildTools({ feature: 'desk', hubTools: hub, callerId: 'c1' });
-  assert.equal(desk.length, 18);
+  // 18 个固定工具 + 写文件出口 need_write_session（C31：要写文件时交给 CodeAgent 会话）
+  assert.equal(desk.length, 19);
+  assert.equal(desk.at(-1).name, 'need_write_session');
+  assert.equal(desk.at(-1).sideEffect({}), 'action', '转交按动作算：读过外部内容后要确认（C31b 复审 r3 P0-2）');
   assert.ok(desk.every(x => x.parameters && x.parameters.type === 'object' && typeof x.run === 'function'));
   const se = (name, args) => desk.find(x => x.name === name).sideEffect(args);
   assert.equal(se('send_session', {}), 'action');
@@ -94,7 +97,7 @@ test('工作目录只读工具：只能读工作目录里面，越界和写都�
   fs.mkdirSync(path.join(dir, 'sub'));
   fs.writeFileSync(path.join(dir, 'sub', 'plan.md'), '第一行\nSRS 周期 20ms\n第三行\n', 'utf8');
   const tools = TL.buildTools({ feature: 'desk', hubTools: { invoke: async () => ({}) }, callerId: 'c', workDir: dir });
-  assert.equal(tools.length, 21);
+  assert.equal(tools.length, 22, '18 个固定工具 + 3 个只读文件工具 + 写文件出口');
   const run = (n, a) => tools.find(x => x.name === n).run(a);
   assert.deepEqual((await run('list_dir', {})).items, ['sub/']);
   assert.match((await run('read_file', { path: 'sub/plan.md' })).text, /SRS 周期 20ms/);
@@ -116,7 +119,7 @@ test('电脑助理问今天的会：不开 CodeAgent 会话，材料按意图内
   assert.equal(o.tainted, true, '提问里内联了 WeLink 材料');
   assert.match(o.system, /本问由 Hub 直接调用你/);
   assert.match(o.messages[0].content, /SRS 周期配置评审/);
-  assert.equal(o.tools.length, 18);
+  assert.equal(o.tools.length, 19, '18 个固定工具 + 写文件出口 need_write_session');
   const c = f.chat(item.id);
   assert.equal(c.state, 'done');
   assert.match(c.a, /SRS 周期配置评审/);
@@ -220,6 +223,45 @@ test('要写文件的问题直接走 CodeAgent 会话（工具循环写不了文
   assert.equal(f.calls.length, 0);
   assert.equal(f.sessions.size, 1);
   assert.match(f.chat(item.id).runtimeNotice, /要写文件/);
+});
+
+test('C31 复审 r3 P1-3：手机完整风格（前缀含「分段写，不用表格」）问只读问题，照常走工具循环，不误判成写文件', async t => {
+  const f = fixture(t, { script: async () => ({ ok: true, text: '15:00 B203', steps: [{}], actions: [] }) });
+  const base = f.a.phone.settings.bind(f.a.phone);
+  f.a.phone.settings = () => ({ ...base(), style: 'full' });
+  const item = f.a.ask('今天有哪些会', { via: 'phone' }); await f.settle();
+  assert.equal(f.calls.length, 1, '走了工具循环');
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.chat(item.id).state, 'done');
+  assert.match(f.calls[0].messages[0].content, /分段写，不用表格/, '前缀照常带给模型');
+});
+
+test('C31：正则没认出的写文件说法，模型调 need_write_session 后这一问改由 CodeAgent 会话来做，不回「没有写入工具」、不记降级', async t => {
+  const f = fixture(t, { script: async opts => {
+    assert.ok(tool(opts, 'need_write_session'), '电脑助理有写文件出口');
+    assert.match(opts.system, /need_write_session/);
+    await tool(opts, 'need_write_session').run({ reason: '写 c30.txt' }, {});
+    return { ok: true, text: '已转交', steps: [{}], actions: [] };
+  } });
+  const q = '帮我把 c30.txt 写一下，内容是 1073';
+  assert.equal(TL.needsWrite(q), false, '倒装句正则认不出，靠兜底');
+  const item = f.a.ask(q); await f.settle();
+  assert.equal(f.calls.length, 1, '先走了工具循环');
+  assert.equal(f.sessions.size, 1, '改开了 CodeAgent 会话');
+  assert.match(f.prompts[0].text, /c30\.txt 写一下/);
+  assert.match(f.chat(item.id).runtimeNotice, /要写文件，改用 CodeAgent 会话/);
+  assert.notEqual(f.chat(item.id).a, '已转交', '不把「已转交」当答案交给用户');
+  assert.doesNotMatch(f.chat(item.id).runtimeNotice, /已改用/, '不是接口出错的降级，不记 30 分钟降级');
+});
+
+test('C31：已经执行过动作再要写文件，不改走会话（免得重复执行），照常交答案', async t => {
+  const f = fixture(t, { script: async opts => {
+    await tool(opts, 'need_write_session').run({}, {});
+    return { ok: true, text: '提醒已设好；文件需要你另开会话写', steps: [{}, {}], actions: [{ name: 'pet_remind', args: { op: 'add', title: '交周报', at: '2026-11-06T09:00:00+08:00' }, ok: true }] };
+  } });
+  const item = f.a.ask('明早 9 点提醒我交周报'); await f.settle();
+  assert.equal(f.sessions.size, 0);
+  assert.match(String(f.chat(item.id).a || ''), /提醒已设好/);
 });
 
 test('PPT 找页走 4 个找页工具，PPT 做页走 3 个做页工具；做页提交认临时调用方', async t => {

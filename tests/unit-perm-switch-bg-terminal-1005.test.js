@@ -213,3 +213,47 @@ test('界面：选择框已拆掉（输入栏重建、切会话）后迟到的 t
   await pending;
   assert.equal(menu.hidden, true);
 });
+
+// 确认中切到「完全放行」（2026-12-14 体检）：主进程把代答了几项原样回界面，提示说清，不再说「从下一条消息起生效」。
+test('主进程：切完全放行时后端代答了屏上的确认，回报 autoAllowed；没代答时不带这个字段', async () => {
+  const s = fakeServe({ terminal: false });
+  // 走真实的 AcpSession.reply（代答不经子类 reply 的「在途先挡」），只把 client.respond 换成记账。
+  s.runtime = { epoch: 1, connection: 'connected', requests: [{ id: 'permission:p1', method: 'session/request_permission', params: { turnId: 'u1', toolCall: { title: 'Write · a.txt' }, options: [{ optionId: 'once', kind: 'allow_once' }, { optionId: 'reject', kind: 'reject_once' }] } },
+    { id: 'question:q1', method: 'session/request_permission', params: { turnId: 'u1', toolCall: { title: 'CodeAgent 需要你的回答', _meta: { qwenQuestions: [{}] } }, options: [{ optionId: 'answer', kind: 'allow_once' }] } }] };
+  s.active = { turnId: 'u1' }; s.threadId = 'ses1'; s.closed = false; s.options.kind = 'codeagent';
+  s.cancelResponse = () => ({ outcome: { outcome: 'cancelled' } });
+  s.apply = x => { if (x.type === 'resolved') s.runtime.requests = s.runtime.requests.filter(r => r.id !== x.requestId); };
+  s.client.incoming = new Map([['permission:p1', { kind: 'permission', requestId: 'p1' }], ['question:q1', { kind: 'question', requestId: 'q1' }]]);
+  const replied = [];
+  s.client.respond = async (id, result, error, beforeWrite) => { const value = beforeWrite ? beforeWrite(result) : result; s.client.incoming.delete(id); replied.push({ id, option: value.outcome.optionId, epoch: s.runtime.epoch }); return { sent: true, reply: value.outcome.optionId }; };
+  const r = await ipcHarness(s).invoke({ sessionId: 'sv1', mode: 'bypassPermissions' });
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.autoAllowed, 1);
+  assert.deepEqual(replied, [{ id: 'permission:p1', option: 'once', epoch: 1 }], '只代答授权，提问不动');
+  const plain = await ipcHarness(fakeServe({ terminal: false })).invoke({ sessionId: 'sv1', mode: 'bypassPermissions' });
+  assert.equal(plain.ok, true);
+  assert.equal(plain.autoAllowed, undefined);
+});
+
+test('界面：切完全放行时屏上的确认已代答，提示写「屏上 N 项确认已自动放行」', async () => {
+  const doc = makeDoc();
+  const composer = doc.createElement('div'), tuning = doc.createElement('div');
+  const session = { id: 'perm-bp', kind: 'codeagent', runtimeBackend: 'acp', codeagentRunMode: 'serve', acpProfileId: 'codeagent-serve', permissionMode: 'default' };
+  const notes = [];
+  const chip = mountPermissionChip({ composer, tuningControls: tuning, getSession: () => session, sessionId: session.id, ipcRenderer: null,
+    storage: { getItem: () => '1', setItem() {} }, notify: (text, tone) => notes.push({ text, tone }), setTimer: () => 0, clearTimer() {},
+    invokeSwitch: async () => { session.permissionMode = 'bypassPermissions'; return { ok: true, mode: 'bypassPermissions', route: 'live-serve', appliesOn: 'next-turn', autoAllowed: 1 }; } });
+  await chip.apply('bypassPermissions');
+  await new Promise(r => setImmediate(r));
+  assert.equal(notes.at(-1).tone, 'success');
+  assert.match(notes.at(-1).text, /权限已切到「完全放行」：屏上 1 项确认已自动放行，之后不再问/);
+  chip.dispose();
+  const notes2 = [];
+  const chip2 = mountPermissionChip({ composer: doc.createElement('div'), tuningControls: doc.createElement('div'), getSession: () => ({ ...session, permissionMode: 'default' }), sessionId: session.id, ipcRenderer: null,
+    storage: { getItem: () => '1', setItem() {} }, notify: (text, tone) => notes2.push({ text, tone }), setTimer: () => 0, clearTimer() {},
+    invokeSwitch: async () => ({ ok: true, mode: 'bypassPermissions', route: 'live-serve', appliesOn: 'next-turn', autoAllowFailed: 1 }) });
+  await chip2.apply('bypassPermissions');
+  await new Promise(r => setImmediate(r));
+  assert.match(notes2.at(-1).text, /权限已切到「完全放行」：1 项确认没送到，请在卡片上手点「允许」/, '没送到的如实说');
+  chip2.dispose();
+});

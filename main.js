@@ -4066,7 +4066,7 @@ try {
     }).catch(() => {});
     sessionManager.setExtraMcpProvider(request => companyAssistantService.sessionPlan(request)
       || companyAssistantService.tools.outlookSessionPlan(request, companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null)));
-    require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService);
+    require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService, { fromMainWindowFrame });
   }
 } catch (error) { console.error('[company-assistant] 公司助理未启动：', error.message); }
 try {
@@ -4310,7 +4310,7 @@ try {
     const { w3TestHooksEnabled } = require('./core/w3-login/test-isolation');
     const w3DataDir = getHubDataDir();
     const w3TestHooks = w3TestHooksEnabled({ dataDir: w3DataDir });
-    const w3PortalUrl = () => require('./core/company-w3/service').portalUrl(require('./core/company-domain').knownDomain(w3DataDir).domain, w3TestHooks ? process.env : {});
+    const w3PortalUrl = () => require('./core/company-w3/service').portalUrl(require('./core/company-domain').knownW3Domain(w3DataDir).domain, w3TestHooks ? process.env : {});
     w3LoginCenter = require('./main/w3-login-center').createW3LoginCenter({
       dataDir: w3DataDir, sendToRenderer, logger: console,
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
@@ -4323,6 +4323,8 @@ try {
       openExternal: url => (require('./core/w3-login/local-callback').isCallbackUrl(url, require('./core/w3-login/local-callback').portalDomain(w3PortalUrl()))
         ? shell.openExternal(url) : Promise.reject(new Error('not a w3 callback url'))),
     });
+    // #1092：合作方员工的 w3 站点解析不到时自动回退主域名（只查 DNS，后台不等结果）；门户、登录都跟着走。
+    void require('./core/company-domain').checkW3Fallback(w3DataDir).catch(() => {});
     w3LoginCenter.on('login-ok', () => {
       try { require('./main/openx-credential').sharedCredential().resetCooldown(); } catch { /* 无内源 */ }
       try {

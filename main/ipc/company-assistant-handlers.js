@@ -8,7 +8,9 @@ function meetingDomain(service) {
   try { return domain.companyDomainOf(service.settings?.()?.email || '') || ''; } catch { return ''; }
 }
 
-function registerCompanyAssistantIpc(ipcMain, service) {
+// 用户授权类的入口（确认动作、确认后交给会话）只认主窗口主页面（C32 复审 P2-1，同 quit-guard 的口径）。
+const MAIN_FRAME_ONLY = new Set(['confirm-action', 'handoff-chat']);
+function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = null } = {}) {
   // 后台 welink-cli 用助理目录下的凭据副本，和用户终端里的 welink-cli 互不顶号（welink-home.js）。
   try { if (service?.dir) require('../../core/company-assistant/welink-home').configure({ dir: service.dir }); } catch (error) { console.warn('[welink-home] 未启用：', error && error.message); }
   // 提醒卡、今天栏挑入会链接用的公司域名，和 open-meeting 校验用同一个取法。
@@ -24,6 +26,8 @@ function registerCompanyAssistantIpc(ipcMain, service) {
     'brief-now': async request => { await service.generateBrief(request?.auto === true ? { background: true } : { force: true }); return service.status(); },
     ask: request => ({ ok: true, item: service.ask(String(request?.text || ''), { entry: request?.entry === 'ppt' ? 'ppt' : '' }) }),
     'retry-chat': request => ({ ok: true, item: service.retryChat(String(request?.id || '')) }),
+    // 读过外部内容、动作被拒后没自动降级的一问：用户确认后交给会话（C32）。
+    'handoff-chat': request => ({ ok: true, item: service.handoffChat(String(request?.id || '')) }),
     // 「停止这一问」（审计 A3-17）：只结束这一问，其他队列照常。
     'stop-chat': async request => ({ ok: true, item: await service.stopChat(String(request?.id || '')) }),
     // 工具循环里要用户确认的动作（读过外部材料后的会话控制、提醒、记忆写入）：「执行 / 不执行」。
@@ -197,6 +201,7 @@ function registerCompanyAssistantIpc(ipcMain, service) {
   for (const [name, handler] of Object.entries(handlers)) {
     ipcMain.handle('company-assistant:' + name, async (event, request = {}) => {
       // 第二个参数是发起的页面（会议采集要记下是哪个页面在录，页面崩溃时把会议收成「已中断」）。
+      if (MAIN_FRAME_ONLY.has(name) && fromMainWindowFrame && !fromMainWindowFrame(event)) return { ok: false, error: '只有主窗口能确认' };
       try { return await handler(request, event); } catch (error) { return { ok: false, error: error.message }; }
     });
   }

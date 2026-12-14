@@ -69,3 +69,9 @@ python scripts/build-room-control.py --check
 - Hub：组件报了 `weekday-slots` 才在「抢订计划」显示「每个星期的时段不一样」开关；旧组件下界面与保存内容与原来一致。
 
 验证：`python tests/room-weekday-slots-test.py`、`node --test tests/unit-company-rooms-weekday-slots.test.js`。签名后再跑 `python scripts/build-room-control.py --check` 与公司「测试填表（不提交）」。
+
+## 2026-12-13：收紧提交失败后的重试（#1158，组件 2.2.2）
+
+- 「设置 · 抢订节奏 · 整点连点」：次数 1–5（原 1–30），间隔 500–3000 毫秒（原 50–3000）；默认 5 次 / 500 毫秒（原 200 毫秒）。
+- 旧配置超出范围的，组件接上时收回到边界并写回 config.json，界面显示收回后的值；保存越界值也收回到边界，不报错。其他字段不动。
+- Hub 页面保存前按同一范围收回（`clampRetry`），旧组件还在运行时下发的也是新范围内的值。

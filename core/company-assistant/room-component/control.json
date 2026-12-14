@@ -1,15 +1,15 @@
 {
   "app": "mishu-terminator",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "shell": 1,
-  "date": "2026-12-06",
+  "date": "2026-12-13",
   "notes": [
-    "共享登录资料短等后回退，登录后只重试尚未提交的立即预订，退出保留仍被占用的资料"
+    "提交失败后的重试最多 5 次、间隔不少于 500 毫秒，旧设置超出自动收回；按星期分别设时段"
   ],
   "code": {
-    "file": "msz-code-2.2.1.zip",
-    "size": 91496,
-    "sha256": "576b80bdfd9ce243711a5c257e12a89d5666134ff01c053cb130370b8350dbcc"
+    "file": "msz-code-2.2.2.zip",
+    "size": 93517,
+    "sha256": "4ffa62ffe76385027923d1269bd91607d9a969c22858276774bad58a4cba8e28"
   },
-  "signature": "590fd2742ed137f222c550f0301808588dc06e0b7375055cf982bc7cd24402a6e6088e0252a12b50d987862f9bd2fa2d3210f523fda86ba8a06e9369e192ea07"
+  "signature": "4d545a199b20c2ab4ab103c1a3ae50034c1371a074a30f092e389bf8bd537dccab45a2bb5f0559abb4fbf7060a4d407ca878ba8b1a9d917ce0845fa268c44d07"
 }

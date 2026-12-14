@@ -1,5 +1,13 @@
 # Secretary control component
 
+2026-12-13 (#1158): current signed control package is **2.2.2** (adds the
+weekday-slot sources from 2026-12-11). Retries after a failed submission are
+limited to 1–5 attempts with an interval of 500–3000 ms (was 1–30 / 50–3000).
+Out-of-range values are clamped, not rejected: on attach the adapter clamps the
+loaded config (including the base package's old 200 ms default), writes it back
+and reloads the hidden GUI; `configure` clamps the two fields the same way.
+Tests: `python tests/room-retry-limits-test.py`.
+
 2026-12-06: current signed control package is **2.2.1**. Booking can use the
 HUB-H w3 login center's Edge profile: Hub writes `hub-control/shared-profile.json`
 (enabled, paused, generation, 45-minute lease, hubPid, profile/lock paths, no

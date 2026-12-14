@@ -3,12 +3,14 @@
 // 读不到门户时说清原因和下一步，就地给按钮：重试、重试免密登录、登录 w3、在浏览器打开门户、一键反馈；缺域名就地填。
 // 原因分类沿用后台 core/company-w3/service.js 的 failureKind；文案沿用原门户页（renderer/company-w3-page.js，已删）。
 const { normalizeDomain } = require('../core/company-forum/sites');
-const { PUBLIC_MAIL } = require('../core/company-domain');
+const { PUBLIC_MAIL, PARTNER_W3_DOMAIN } = require('../core/company-domain');
 const FAILURES = {
   domain: { title: '没找到公司域名', why: () => '门户地址要用公司域名拼出来，这台电脑的助理、帖子设置里都没找到。', next: '在下面填公司邮箱或域名，点「保存并继续」。', acts: ['domain'] },
   'no-edge': { title: '这台电脑没找到 Edge 浏览器', why: () => '门户是在后台用无头 Edge 读的（不弹窗），没有 Edge 就读不了。', next: '安装或修复 Microsoft Edge 后点「重试」。', acts: ['retry', 'feedback'] },
   edge: { title: '后台浏览器没起来', why: r => '这次后台的无头 Edge 没能启动或中途断开（' + (r.error || '') + '）。', next: '点「重试」；连着几次都这样，点「一键反馈」，会带上门户日志。', acts: ['retry', 'feedback'] },
   login: { title: '门户停在登录页，没能免密登录', why: r => (r.loginHint?.text || '后台 Edge 借用你本机 Edge 的登录状态和公司 xGate 免密登录；这次等了 45 秒仍停在' + (r.finalHost ? ' ' + r.finalHost : '登录页') + '。'), next: '在 xGate 里打开「w3 免密登录」，再点「重试免密登录」。', acts: ['relogin', 'portal', 'feedback'] },
+  // #1092：合作方 w3 站点和主域名门户都没打开（已自动换着试过），就地填本人能打开的 w3 地址。
+  'w3-url': { title: 'w3 门户地址打不开', why: r => '已自动试过 ' + ((r.triedHosts || []).join(' 和 ') || '默认门户地址') + '，都没打开。' + (netWhy(r) ? netWhy(r) : ''), next: '在下面填你平时登录 w3 用的地址（w3. 开头的地址或公司域名），点「保存并继续」；或检查网络、VPN 后点「重试」。', acts: ['w3url', 'retry', 'feedback'] },
   unreachable: { title: '门户页面没打开', why: r => netWhy(r) || '后台浏览器停在' + (r.finalHost && !/^chromewebdata$/.test(r.finalHost) ? ' ' + r.finalHost : '空白页') + '，多半是公司网络、VPN 或代理这会儿连不上门户。', next: '点「在浏览器打开门户」看能不能打开：能打开就回来点「重试」，打不开先检查网络。', acts: ['retry', 'portal', 'feedback'] },
   timeout: { title: '门户打开了，但读待办超时', why: () => '门户这会儿响应慢，查询没在 2 分钟内返回。', next: '过一两分钟点「重试」；连着几次都这样，点「一键反馈」。', acts: ['retry', 'feedback'] },
   query: { title: '门户的查询出错了', why: r => r.error || '', next: '点「重试」；连着几次都这样，点「一键反馈」，门户可能改版了。', acts: ['retry', 'feedback'] },
@@ -59,7 +61,10 @@ function portalStatus(ui, esc) {
   const busy = ui.busy || (st.syncing ? { kind: 'sync', at: 0 } : null);
   const sec = busy?.at ? Math.round((Date.now() - busy.at) / 1000) : 0;
   if (busy) {
-    const what = busy.kind === 'relogin' ? '正在用 Edge 免密登录门户…（停在登录页会换空白配置再试一次，最长约 2 分 45 秒）' : '正在读取门户…（一般 10 秒左右，最长约 2 分钟）';
+    // 按阶段显示当前这一步（第三轮复审 P2）：后台读取可能串行多次、还要排队，不承诺总上限，只说每一步最长多久。
+    const STEP = { fallback: '合作方站点打不开，正在改用主域名门户再读…（这一步最长约 2 分钟）', blank: '还停在登录页，正在不带登录状态再试…（只靠 xGate 免密，这一步最长约 2 分钟）' };
+    const what = STEP[st.syncStep] || (busy.kind === 'relogin' ? '正在用 Edge 免密登录门户…（停在登录页会换空白配置再试一次，每一步最长约 2 分钟）'
+      : st.settings?.domain === PARTNER_W3_DOMAIN ? '正在读取门户…（一般 10 秒左右；合作方站点打不开会改用主域名再读，每一步最长约 2 分钟）' : '正在读取门户…（一般 10 秒左右，最长约 2 分钟）');
     return { head: '', line: `<div class="ca-w3-line run" data-w3-state="busy" role="status"><span class="ca-w3-spin" aria-hidden="true"></span><span>${what}</span>${busy.at ? `<em data-w3-elapsed="${busy.at}">已用 ${sec} 秒</em>` : ''}</div>` };
   }
   const r = st.lastResult;
@@ -76,6 +81,7 @@ function portalStatus(ui, esc) {
     w3login: `<button type="button" class="ca-w3-btn pri" data-ca="w3p:w3login"${w3Busy ? ' disabled aria-busy="true"' : ''}>${w3Busy ? '正在登录 w3…' : '登录 w3'}</button>`,
     portal: st.url ? `<button type="button" class="ca-w3-btn" data-ca="w3p:open">在浏览器打开门户</button>` : '',
     feedback: `<button type="button" class="ca-w3-btn" data-ca="w3p:feedback">一键反馈</button>`,
+    w3url: `<span class="ca-w3-domain"><input type="text" data-w3-domain="w3" placeholder="w3. 开头的地址或公司域名，如 https://w3.corp.com/" aria-label="w3. 开头的地址或公司域名"${ui.domainErr ? ' aria-invalid="true"' : ''}><button type="button" class="ca-w3-btn pri" data-ca="w3p:save-domain">保存并继续</button></span>${ui.domainErr ? `<em class="ca-w3-err" data-w3-domain-err role="alert">${esc(ui.domainErr)}</em>` : ''}`,
     domain: `<span class="ca-w3-domain"><input type="text" data-w3-domain placeholder="公司邮箱或域名" aria-label="公司邮箱或域名"${ui.domainErr ? ' aria-invalid="true"' : ''}><button type="button" class="ca-w3-btn pri" data-ca="w3p:save-domain">保存并继续</button></span>${ui.domainErr ? `<em class="ca-w3-err" data-w3-domain-err role="alert">${esc(ui.domainErr)}</em>` : ''}`,
   };
   const step = stepText(r);
@@ -97,11 +103,16 @@ function feedbackText(r = {}) {
 // 缺域名时就地填的值：先在界面上校验，不合法就就地提示、不发起读取、草稿保留（后台会把不合法的值静默存成空，审查 P1）。
 // 接受公司邮箱或域名；拦住格式不对的、公共邮箱的域名、多带了 w3. 前缀的。返回 { domain } 或 { error }。
 const DOMAIN_EXAMPLE = '例如 corp.com';
-function checkDomain(raw) {
+// w3: true 时（w3 地址打不开那张卡）还接受整段 w3 地址或带 w3. 的主机名，去掉 w3. 存成域名。
+function checkDomain(raw, { w3 = false } = {}) {
   let v = String(raw || '').trim().toLowerCase();
-  if (!v) return { error: `先填公司邮箱或域名，${DOMAIN_EXAMPLE}` };
+  if (!v) return { error: w3 ? '先填 w3 地址，例如 https://w3.corp.com/' : `先填公司邮箱或域名，${DOMAIN_EXAMPLE}` };
   if (v.includes('@')) v = v.split('@').pop();
-  const d = normalizeDomain(v);
+  let d = normalizeDomain(v);
+  if (w3 && /^w3\./.test(d)) d = normalizeDomain(d.slice(3)); // 去掉 w3. 后至少还要两段（https://w3.com/ 不算）
+  // 不是 w3. 开头的完整网址（https://portal.…）：门户固定拼 w3.<域名>，照填会拼成 w3.portal.…，直接拦住说清楚；
+  // 合法的多级裸域名（a.b.com）照常放行（第三轮复审 P2）。
+  else if (w3 && d && /:\/\//.test(v)) return { error: '要填 w3. 开头的地址（如 https://w3.corp.com/）或公司域名（如 corp.com）' };
   if (!d) return { error: `格式不对，${DOMAIN_EXAMPLE}` };
   if (/^w3\./.test(d)) return { error: `不用带「w3.」，只填后面的公司域名，${DOMAIN_EXAMPLE}` };
   const pub = d.split('.').map((_, i, a) => a.slice(i).join('.')).find(x => PUBLIC_MAIL.test(x));

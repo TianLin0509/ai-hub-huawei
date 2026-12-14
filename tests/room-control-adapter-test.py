@@ -40,16 +40,16 @@ class AdapterTests(unittest.TestCase):
         w.cfg['高级']['无界面'] = True
         w.cfg['高级']['等待倍率'] = 0.35
         with patch('msz.config.save_config') as save:
-            c.invoke('configure', {'抢订设置': {'最大重试次数': 6}, '系统': {'守护时阻止睡眠': False}})
+            c.invoke('configure', {'抢订设置': {'最大重试次数': 4}, '系统': {'守护时阻止睡眠': False}})
         self.assertEqual(w.cfg['抢订设置']['开放时间'], '12:00:00')
-        self.assertEqual(w.cfg['抢订设置']['最大重试次数'], 6)
+        self.assertEqual(w.cfg['抢订设置']['最大重试次数'], 4)
         self.assertEqual(w.cfg['高级']['等待倍率'], 0.35)
         self.assertTrue(w.cfg['高级']['无界面'])
         save.assert_called_once()
 
     def test_invalid_fields_and_ranges(self):
         for values in [{'高级': {'无界面': False}}, {'系统': {'开机自动启动守护': True}},
-                       {'抢订设置': {'最大重试次数': 31}}, {'抢订设置': {'最大重试次数': True}},
+                       {'抢订设置': {'最大重试次数': True}}, {'抢订设置': {'重试间隔毫秒': '500'}},
                        {'抢订设置': {'开放时间': '24:00:00'}}, {'高级': {'网址': 'file:///a'}},
                        {'会后动作': {'模式': 'unknown'}}, {'会后动作': {'提醒提前分钟': 0}},
                        {'系统': {'守护时阻止睡眠': 1}}, {'高级': []}]:

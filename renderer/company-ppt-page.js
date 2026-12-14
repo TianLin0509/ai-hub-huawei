@@ -282,7 +282,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const head = running
       ? `<header class="pptw-ai-head">${mark}<div><h3>AI 正在帮你找<span class="pptw-dots" aria-hidden="true"><i></i><i></i><i></i></span></h3><small>「${esc(ai.query)}」 · 已用 <b data-ppt-elapsed>${elapsed}</b>，公司模型要逐页读原文核对，通常 5–15 分钟；下面的关键词命中可以先看</small></div></header>`
       : ai.state === 'error'
-        ? `<header class="pptw-ai-head">${mark}<div><h3>AI 这次没找完</h3><small>${esc(ai.error || '助理检索未完成')}${backstage.backstageLinkHtml({ sessionId: ai.chat?.sessionId || '', from: 'ppt' })}</small></div><button type="button" class="pptw-btn sec sm" data-ppt="ai-retry">再让 AI 找一次</button></header>`
+        ? `<header class="pptw-ai-head">${mark}<div><h3>AI 这次没找完</h3><small>${esc(ai.error || '助理检索未完成')}${backstage.backstageLinkHtml({ sessionId: ai.chat?.sessionId || '', from: 'ppt' })}</small></div>${ai.chat?.handoffConfirm ? `<button type="button" class="pptw-btn pri sm" data-ppt="ai-handoff">确认后交给${esc(ai.chat.handoffConfirm.label || '会话')}</button>` : ''}<button type="button" class="pptw-btn sec sm" data-ppt="ai-retry">再让 AI 找一次</button></header>`
         : noSearch
           ? `<header class="pptw-ai-head">${mark}<div><h3>本轮未完成检索<span class="pptw-ai-warn">助理未调用检索工具</span></h3><small>「${esc(ai.query)}」 · 用时 ${elapsed} · 可直接重试或先看下方关键词命中</small></div><div class="pptw-ai-head-acts"><button type="button" class="pptw-btn pri sm" data-ppt="ai-retry">再让 AI 找一次</button></div></header>`
           : `<header class="pptw-ai-head">${mark}<div><h3>AI 推荐 ${picks.length} 页<span class="pptw-ai-ok">${picks.length && picks.every(c => c.unverified) ? '已读原文，建议对照原稿核对' : '已逐页读原文核对'}</span></h3><small>「${esc(ai.query)}」 · 用时 ${elapsed}${queries.length ? ` · 试了 ${queries.length} 种说法、读了 ${readPages.length} 页` : ''}</small></div></header>`;
@@ -437,6 +437,17 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     }
     if (name === 'refresh') return renderStatus((await call('ppt-status')).ppt);
     if (name === 'ask' || name === 'ai-retry') return search(true);
+    // 读过外部内容、动作被拒后没有自动交给会话（C32）：用户确认后重问一次，直接走会话；失败时按钮回到可点的「重试交给会话」并写明原因。
+    if (name === 'ai-handoff') {
+      const id = ai?.chatId; if (!id || !ai.chat?.handoffConfirm) return;
+      button.disabled = true; button.textContent = '正在交给会话…';
+      try {
+        const r = await call('handoff-chat', { id });
+        chatId = r.item.id; ai = { query: ai.query, state: 'running', startedAt: Date.now(), chat: r.item, trace: null, chatId };
+        aiSignature = ''; drawResults(); poll();
+      } catch (error) { button.disabled = false; button.textContent = '重试交给会话'; notice(`没有交给会话：${error.message}。可以点「重试交给会话」再试`); }
+      return;
+    }
     if (name === 'action-ok' || name === 'action-no') {
       const id = ai?.chatId; if (!id) return;
       button.disabled = true; button.textContent = name === 'action-ok' ? '执行中…' : '已取消';

@@ -70,11 +70,22 @@ function roomReadiness(rules = {}, status = {}) {
 // Page subtitles follow the frozen CDCCBCC design; the data shown below stays the real helper state.
 const SUBTITLES = { overview: '秘书终结者，每天自动抢订', plan: '定好抢什么，按优先顺序自动尝试', post: '散会后做什么', history: '历史记录', logs: '运行日志', settings: '设置' };
 const DEFAULTS = { 主题: '日常会议', 开始时间: '14:00', 时长小时: 2, 时长分钟: 0, 优先会议室: [], 抢订日: [1, 2, 3, 4, 5, 6, 7],
-  抢订设置: { 开放时间: '12:00:00', 提前填表秒数: 60, 最大重试次数: 5, 重试间隔毫秒: 200, 抢不到换下一间: true, 登录预检提前分钟: 15, 校准服务器时间: true },
+  抢订设置: { 开放时间: '12:00:00', 提前填表秒数: 60, 最大重试次数: 5, 重试间隔毫秒: 500, 抢不到换下一间: true, 登录预检提前分钟: 15, 校准服务器时间: true },
   会后动作: { 模式: '不动作', 小鲁班ID: '', 提醒提前分钟: 5 }, 系统: { 守护时阻止睡眠: true },
   高级: { 网址: '', 浏览器: '自动', 自动标定网格: true, 网格起点X: 472, 格子宽度: 30, 网格起始时间: '08:30', 'welink-cli路径': '' },
   // 会议室所在地域（2026-11-22）：对应预订弹窗的三级下拉；都空＝沿用网页上次的选择，与原来一致。
   地域: { '国家/地区': '', 城市: '', 楼宇: '' } };
+// 提交失败后的重试（#1158）：最多 5 次、间隔不少于 500 毫秒，与组件 hub_control.RETRY_LIMITS 一致；越界保存时收回到边界，不报错。
+const RETRY_LIMITS = { 最大重试次数: [1, 5], 重试间隔毫秒: [500, 3000] };
+function clampRetry(values = {}) {
+  const out = { ...values };
+  for (const [key, [low, high]] of Object.entries(RETRY_LIMITS)) {
+    if (!(key in out)) continue;
+    const n = Math.round(Number(out[key]));
+    out[key] = Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : DEFAULTS.抢订设置[key];
+  }
+  return out;
+}
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 // Stroke icons from the CDCCBCC design set (24×24, currentColor).
 const ICONS = {
@@ -302,7 +313,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
       <section>${head('待执行', '<span class="cr-n cr-num" data-cr-slot="pending-n"></span>')}<div class="cr-items" data-cr-slot="pending"></div><p class="cr-hint">关闭页面后仍会继续执行；电脑关机错过的提醒会自动作废。</p></section>`;
   }
   function settings() {
-    return `<nav class="cr-seg cr-settings-tabs" aria-label="会议室设置分类">${[['booking', '抢订节奏'], ['computer', '电脑'], ['page', '页面适配'], ['data', '本机数据']].map(([id, label]) => `<button type="button" data-cr-settings-tab="${id}" aria-pressed="${settingsTab === id}">${label}</button>`).join('')}</nav><section data-cr-settings-panel="booking">${head('抢订节奏')}<div class="cr-sets">${setRow('开放时间', escape('预订系统每天放号的时刻 · ' + sourceLabel()), input('抢订设置.开放时间', '开放时间', 'time', 'step="1"'))}${setRow('提前天数', escape('抢几天后的会议室 · ' + sourceLabel()), `<input class="cr-input" data-cr-sched-field="advanceDays" type="number" min="1" max="${maxDays()}" step="1" value="${escape(schedDraft.advanceDays)}" aria-label="提前天数">`)}${setRow('提前填表 · 秒', '开放前把表单填好，只差提交', input('抢订设置.提前填表秒数', '提前填表秒数', 'number', 'min="5" max="600"'))}${setRow('整点连点', '开放那一刻连续提交：次数 / 间隔毫秒', `${input('抢订设置.最大重试次数', '整点连点次数', 'number', 'min="1" max="30"')}${input('抢订设置.重试间隔毫秒', '连点间隔毫秒', 'number', 'min="50" max="3000" step="50"')}`)}${setRow('登录预检 · 提前分钟', '发现登录过期会提醒你', input('抢订设置.登录预检提前分钟', '登录预检提前分钟', 'number', 'min="0" max="180"'))}${setRow('按 WeLink 服务器时间对齐整点', '本机时间不准也不影响', toggle('抢订设置.校准服务器时间', '按 WeLink 服务器时间对齐整点'))}</div></section>
+    return `<nav class="cr-seg cr-settings-tabs" aria-label="会议室设置分类">${[['booking', '抢订节奏'], ['computer', '电脑'], ['page', '页面适配'], ['data', '本机数据']].map(([id, label]) => `<button type="button" data-cr-settings-tab="${id}" aria-pressed="${settingsTab === id}">${label}</button>`).join('')}</nav><section data-cr-settings-panel="booking">${head('抢订节奏')}<div class="cr-sets">${setRow('开放时间', escape('预订系统每天放号的时刻 · ' + sourceLabel()), input('抢订设置.开放时间', '开放时间', 'time', 'step="1"'))}${setRow('提前天数', escape('抢几天后的会议室 · ' + sourceLabel()), `<input class="cr-input" data-cr-sched-field="advanceDays" type="number" min="1" max="${maxDays()}" step="1" value="${escape(schedDraft.advanceDays)}" aria-label="提前天数">`)}${setRow('提前填表 · 秒', '开放前把表单填好，只差提交', input('抢订设置.提前填表秒数', '提前填表秒数', 'number', 'min="5" max="600"'))}${setRow('整点连点', '开放那一刻连续提交：最多 5 次 / 间隔不少于 500 毫秒', `${input('抢订设置.最大重试次数', '整点连点次数', 'number', 'min="1" max="5"')}${input('抢订设置.重试间隔毫秒', '连点间隔毫秒', 'number', 'min="500" max="3000" step="50"')}`)}${setRow('登录预检 · 提前分钟', '发现登录过期会提醒你', input('抢订设置.登录预检提前分钟', '登录预检提前分钟', 'number', 'min="0" max="180"'))}${setRow('按 WeLink 服务器时间对齐整点', '本机时间不准也不影响', toggle('抢订设置.校准服务器时间', '按 WeLink 服务器时间对齐整点'))}</div></section>
       <section data-cr-settings-panel="computer">${head('电脑')}<div class="cr-sets">${setRow('守护期间阻止电脑自动睡眠', '合上笔记本仍可能睡眠', toggle('系统.守护时阻止睡眠', '守护期间阻止电脑自动睡眠'))}</div><p class="cr-hint">启动与更新由 AI Hub 统一管理，会议室组件不另设开机启动和自动更新。</p></section>
       <section data-cr-settings-panel="page">${head('页面适配')}<p class="cr-hint cr-hint-top">页面改版时再调整；先用总览里的「测试填表」核对。</p><div class="cr-sets">${setRow('预订页地址', '', input('高级.网址', '预订页地址', 'url'), true)}${setRow('浏览器', '', choice('高级.浏览器', '浏览器', ['自动', 'Edge', 'Chrome', '内置Chromium']))}${setRow('welink-cli 路径', '留空自动查找', input('高级.welink-cli路径', 'welink-cli 路径'), true)}${setRow('自动标定时间网格', '关闭后使用下面的手动标定', toggle('高级.自动标定网格', '自动标定时间网格'))}${setRow('手动标定', '起点 X / 格子宽度 / 首格时间', `${input('高级.网格起点X', '手动标定起点 X', 'number', 'min="0" max="3000"')}${input('高级.格子宽度', '格子宽度', 'number', 'min="10" max="100"')}${input('高级.网格起始时间', '首格时间', 'time')}`, true)}</div></section>
       <section data-cr-settings-panel="data">${head('本机数据')}<div class="cr-sets">${setRow('数据目录', `<span class="cr-path">${escape(state.home || '')}</span>`, button('folder-data', icon('folder', 14) + '打开数据目录', 'sec', 'cr-btn-sm') + button('pick-home', '更换位置…', 'ghost', 'cr-btn-sm'))}</div><p class="cr-hint">配置、历史和登录资料保留在本机。组件随 Hub 更新。数据目录搬到别处后，点「更换位置…」指到新位置即可。</p></section>`;
@@ -553,7 +564,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     if (!draft.抢订日.length) throw Error('至少选择一个抢订日');
     const own = cleanDaySlots(draft);
     for (const [d, s] of Object.entries(own)) { const bad = slotProblem(s); if (bad) throw Error(`周${DAY_NAMES[d - 1]}：${bad}`); }
-    return { ...copy(draft), 主题: topic, 优先会议室: rooms, 分日时段: own };
+    return { ...copy(draft), 主题: topic, 优先会议室: rooms, 分日时段: own, 抢订设置: clampRetry(draft.抢订设置) };
   }
   async function save() {
     if (draft.会后动作.模式 !== '不动作' && !draft.高级['welink-cli路径']) {
@@ -702,4 +713,4 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
   document.addEventListener('click', e => { if (e.target.closest('#scene-rail button:not(#btn-company-rooms)')) close(); });
   return { open, close };
 }
-module.exports = { createCompanyRoomsPage, roomReadiness, planSummary, roomPickerHtml, slotOf, cleanDaySlots, planSpanText, slotProblem, daySlotsFollow };
+module.exports = { createCompanyRoomsPage, roomReadiness, clampRetry, planSummary, roomPickerHtml, slotOf, cleanDaySlots, planSpanText, slotProblem, daySlotsFollow };

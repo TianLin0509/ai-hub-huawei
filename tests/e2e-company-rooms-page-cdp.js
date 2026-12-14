@@ -60,8 +60,8 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
     assert.deepEqual(await bookings(), []); result.checks.push('rules -> independent room tab, signed ' + SIGNED + ' ready, no booking on open, login unknown is not valid');
     await shot('01-overview');
     await click('[data-cr-tab="settings"]');
-    await fill('[data-cr-field="抢订设置.最大重试次数"]', '7'); await click('[data-cr-op="save"]');
-    await until(() => persisted().抢订设置.最大重试次数 === 7, 'first-use settings with zero rooms');
+    await fill('[data-cr-field="抢订设置.最大重试次数"]', '4'); await click('[data-cr-op="save"]');
+    await until(() => persisted().抢订设置.最大重试次数 === 4, 'first-use settings with zero rooms');
     assert.deepEqual(persisted().优先会议室, []);
     result.checks.push('first use: settings save with zero rooms; no placeholder room required');
     await click('[data-cr-tab="plan"]');
@@ -89,8 +89,8 @@ const until = async (fn, label, ms = 90000) => { const end = Date.now() + ms; wh
     await shot('02-plan');
     await click('[data-cr-tab="post"]'); await shot('03-post');
     await click('[data-cr-tab="settings"]');
-    await fill('[data-cr-field="抢订设置.最大重试次数"]', '6'); await click('[data-cr-op="save"]');
-    await until(() => persisted().抢订设置.最大重试次数 === 6, 'advanced settings saved');
+    await fill('[data-cr-field="抢订设置.最大重试次数"]', '3'); await click('[data-cr-op="save"]');
+    await until(() => persisted().抢订设置.最大重试次数 === 3, 'advanced settings saved');
     assert.equal(persisted().高级.无界面, true); assert.equal(persisted().系统.开机自动启动守护, false);
     await shot('04-settings');
     result.checks.push('advanced settings persist; runtime headless and Hub lifecycle settings remain intact');

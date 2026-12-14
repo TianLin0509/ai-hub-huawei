@@ -180,7 +180,9 @@ async function main() {
         return prev(ch,a)}})()`);
     await click('[data-ppt-tab="find"]');
     await c.eval('document.querySelector(\'[data-ppt="refresh"]\').click()');
-    await sleep(500);
+    // 等替身状态真正落到页面（素材索引可用、12 页）再搜。原来固定等 0.5 秒：真实 ppt-status 一慢，搜索就撞上旧状态，
+    // 只给「还没有素材索引」提示、不发 AI 检索，确认卡永远不出（12-14 绿区 334/335 实测，失败截图右上角随后才变成 12 页）。
+    await wait('(()=>{const s=document.querySelector("[data-ppt-status]");return !!s&&(s.dataset.state==="ready"||/12\\s*页/.test(s.textContent||""))})()', 'stub status applied', 20000);
     await c.eval(`(()=>{const q=document.querySelector('[data-ppt-query]');q.value=${j('按 D:\\资料\\示例模板.pptx 第 2 页填')};})()`);
     await click('[data-ppt-search]');
     await wait('!!document.querySelector(".pptw-ai-confirm [data-ppt=action-ok]")', 'confirm card', 15000);

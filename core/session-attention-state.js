@@ -214,7 +214,8 @@ function applyReplyCompleted(session, event = {}) {
   if (clock.lastPromptAt > 0 && at < clock.lastPromptAt) {
     return { applied: false, reason: 'stale-completion-time', at, turnId };
   }
-  if (turnId && clock.activeTurnId && turnId !== clock.activeTurnId) {
+  // 留下的，不是同一套轮次编号，不能拿来判这一轮过期；判重和先后仍按完成键、轮次和时间。
+  if (turnId && clock.activeTurnId && turnId !== clock.activeTurnId && event.promptUntracked !== true) {
     return { applied: false, reason: 'stale-completion-turn', at, turnId };
   }
   if (clock.lastCompletionAt > 0 && at < clock.lastCompletionAt) {

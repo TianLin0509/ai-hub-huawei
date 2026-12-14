@@ -19,7 +19,7 @@ if (process.env.CLAUDE_HUB_E2E_FAKE_CLIPBOARD_ACTIVE === '1') {
 const fs = require('fs');
 const { isCodexSession, isNativeSession, acceptNativeSnapshot } = require('../core/codex-native-runtime.js');
 const { isNativeAgent } = require('../core/native-agent-runtime.js');
-const { isPtyAgentSession } = require('../core/agent-runtime-mode.js');
+const { isPtyAgentSession, isStructuredBackend } = require('../core/agent-runtime-mode.js');
 const { installHiddenRenderGuard } = require('./xterm-hidden-render-guard.js');
 const { setBehindCardsPaused } = require('./xterm-card-pause.js');
 const { installSharedWidthCache } = require('./xterm-shared-width-cache.js');
@@ -11324,12 +11324,14 @@ function onReplyCompleteFromTranscriptEvent(payload) {
   const preview = buildReplyReadyPreview(text, `${cardWorkingLabel(session)} 回复完成，等你继续`);
   const sig = `${turnId || ''}:${completedAt || ''}:${preview}`;
   if (session._lastTranscriptReadySig === sig) return;
-  if (isClaudeTranscriptRuntime && session.runtimeBackend !== 'claude-stream-json') {
+  if (isClaudeTranscriptRuntime && !isStructuredBackend(session)) {
     // Legacy PTY Claude closes attention/unread through Stop. The authoritative
     // terminal transcript is an independent runtime fallback: it must close a
     // stuck "running" state without replaying applyReplyCompleted and double
-    // counting unread when Stop arrives as well. Native stream-json has no Stop
-    // hook and must use the ordered completion reducer below.
+    // counting unread when Stop arrives as well. Structured backends have no Stop
+    // hook and must use the ordered completion reducer below: native stream-json,
+    // and CodeAgent card sessions (serve over ACP, kind still Claude family).
+    // 卡片视图的 CodeAgent 以前落进这一支，后台答完不记「有新回复」（无蓝点、主页待阅读不计）。
     const at = normalizeEventTime(completedAt, Date.now());
     // 多个后台任务或代理工作仍保持活跃；单个常驻 shell 不阻止前台回复收尾。
     if (claudeBackgroundKeepsRunning(session._claudeBackgroundTasks)) {
@@ -11378,6 +11380,9 @@ function onReplyCompleteFromTranscriptEvent(payload) {
   // A group member can be prompted directly in its CLI without a dispatcher
   // round. Membership alone is not proof that its reply was read. Meeting
   // badges union member IDs, so the later dispatcher event cannot double it.
+  // 与 onPromptSubmittedFromTranscriptEvent 的过滤同一口径：这些来源的提问也进 reducer，轮次编号成对。
+  // 卡片 CodeAgent（serve/ACP）的提问不进 reducer，时钟里的「当前轮次」只可能是终端阶段留下的，不拿它判这轮过期。
+  const promptTracked = isTranscriptCliKind(kind) || session.runtimeBackend === 'claude-stream-json';
   const transition = applyReplyCompleted(session, {
     completedAt,
     turnId,
@@ -11385,6 +11390,7 @@ function onReplyCompleteFromTranscriptEvent(payload) {
     seenByUser: backgroundActive || seenByUser,
     incrementUnread: !backgroundActive,
     keepRunning: backgroundActive,
+    promptUntracked: !promptTracked,
   });
   if (!transition.applied) return;
   clearSessionConnectionIssue(session, { render: false });
