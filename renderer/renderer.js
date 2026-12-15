@@ -7011,6 +7011,56 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
 
   // 2026-07-19 maintainer · 方案C：ctx chip（发送前看到成本）+ 运行中红色中断钮（发 \x03=SIGINT）
   const speedChip = document.createElement('button');
+  const taskChip = document.createElement('button');
+  taskChip.type = 'button';
+  taskChip.className = 'composer-chip composer-task-mode';
+  taskChip.hidden = true;
+  taskChip.addEventListener('click', async event => {
+    event.stopPropagation();
+    if (taskChip.disabled || taskChip.hidden) return;
+    const taskMode = taskChip.dataset.mode === 'lean' ? 'standard' : 'lean';
+    taskChip.disabled = true;
+    try {
+      const result = await ipcRenderer.invoke('session:set-task-mode', { sessionId, taskMode });
+      if (!result?.ok) throw new Error(result?.message || '任务模式切换失败，请重试。');
+      const session = sessions.get(sessionId);
+      if (session) {
+        session.taskMode = result.taskMode;
+        scheduleFloatingBarState();
+        schedulePersist();
+      }
+      showToast('下次发送使用' + (taskMode === 'lean' ? '精简' : '标准') + '模式，当前任务保持原设置。');
+    } catch (error) { showToast(error.message, 'error'); }
+    finally { taskChip.disabled = false; }
+  });
+  const nativeChip = document.createElement('button');
+  nativeChip.type = 'button';
+  nativeChip.className = 'composer-chip composer-codeagent-native';
+  nativeChip.hidden = true;
+  nativeChip.textContent = '另开原生';
+  nativeChip.title = '在同目录打开本机 CodeAgent，沿用 CLI 账号、模型和权限。原会话保留，不转发对话和草稿。';
+  const canOpenNative = session => isCodeAgentKind(session?.kind) && !!session.cwd &&
+    !session.codeagentRemote && !session.hubTeamMember && !session.codeagentMemberCard &&
+    !session.meetingId && !session.purpose && !session.workspaceGuard && !session.readOnly;
+  nativeChip.addEventListener('click', async event => {
+    event.stopPropagation();
+    const session = sessions.get(sessionId);
+    if (nativeChip.hidden || nativeChip.disabled || !canOpenNative(session)) return;
+    nativeChip.disabled = true;
+    nativeChip.textContent = '启动中…';
+    try {
+      const preflight = window.__hubMemoryPressureBar?.confirmBeforeCreate;
+      if (typeof preflight === 'function') {
+        const choice = await preflight({ kind: 'codeagent', runMode: 'pty' });
+        if (!choice || choice.proceed === false) return;
+      }
+      if (!canOpenNative(sessions.get(sessionId))) return;
+      await ipcRenderer.invoke('create-session', { kind: 'codeagent', opts: {
+        taskMode: 'native', cwd: session.cwd, workspaceLabel: session.workspaceLabel,
+      } });
+    } catch (error) { showToast(error.message || '原生 CodeAgent 启动失败，请重试。', 'error'); }
+    finally { nativeChip.disabled = false; nativeChip.textContent = '另开原生'; }
+  });
   speedChip.type = 'button';
   speedChip.className = 'composer-chip composer-speed';
   speedChip.addEventListener('click',event=>{
@@ -7129,7 +7179,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   secondaryActions.append(bridgeToolbar);
   const tuningControls = document.createElement('div');
   tuningControls.className = 'composer-tuning-controls';
-  tuningControls.append(secondaryActions, composerAgentTag, modelChip, actualModelLabel, thinkingChip, speedChip);
+  tuningControls.append(secondaryActions, composerAgentTag, modelChip, actualModelLabel, thinkingChip, taskChip, nativeChip, speedChip);
   const codeagentSkills = require('./composer-codeagent-skills').mountCodeAgentSkillPicker({
     document, window, input: inputBox, host: tuningControls, before: speedChip, sessionId,
     getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -7468,6 +7518,15 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     }
 
     const speed = speedControl(session,window.WorkspaceController?.codexModelTuning(session?.currentModel?.id));
+    const currentTask = !webRoute ? require('../core/task-mode').composerModeFor(session) : '';
+    const hideNative = !!webRoute || !canOpenNative(session);
+    if (nativeChip.hidden !== hideNative) nativeChip.hidden = hideNative;
+    if (taskChip.hidden !== !currentTask) taskChip.hidden = !currentTask;
+    if (currentTask && taskChip.dataset.mode !== currentTask) {
+      taskChip.dataset.mode = currentTask;
+      taskChip.textContent = '任务 · ' + (currentTask === 'lean' ? '精简' : '标准');
+      taskChip.title = '点击切换到' + (currentTask === 'lean' ? '标准' : '精简') + '模式，下次发送生效';
+    }
     const speedHidden = !!webRoute || !speed.visible;
     if (speedChip.hidden !== speedHidden) speedChip.hidden = speedHidden;
     // 值变了才写：这里每秒随时钟重画一次，照写会让工具条让位逻辑每秒重测（比较记下的中文原文，英文界面 textContent 已被翻译）。
@@ -7491,7 +7550,14 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   bar._paintComposer = paintComposer;
   bar._paintComposerClock = (session,now) => paintComposer(session,now,true);
   paintComposer(sessions.get(sessionId));
+  let prepareRequested = false;
   inputBox.addEventListener('input', () => {
+    const current = sessions.get(sessionId);
+    if (!prepareRequested && current?.codeagentRunMode === 'serve' &&
+        current.nativeRuntime?.connection === 'unstarted' && contenteditableHasText(inputBox)) {
+      prepareRequested = true;
+      ipcRenderer.send('codeagent:prepare-on-input', sessionId);
+    }
     const hintHidden = stopBtn.classList.contains('visible') || !contenteditableHasText(inputBox);
     if (sendHint.hidden !== hintHidden) sendHint.hidden = hintHidden;
   });
@@ -13191,6 +13257,11 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (!sessions.has(session.id)) return;
   const local = sessions.get(session.id);
   // 讨论群只读标记双向跟主进程（整份会话资料才算数，局部更新不动；复核 d6be230b3 P0-3）。
+  if (session.taskMode && session.taskMode !== local.taskMode && require('../core/task-mode').modeFor(session)) {
+    local.taskMode = session.taskMode;
+    scheduleFloatingBarState();
+    schedulePersist();
+  }
   if (require('../core/session-permission-switch').syncReadOnlyFlag(local, session)) scheduleFloatingBarState();
   // 结构化会话的卡片实况：运行态里影响实况的部分（阶段、批准请求、当前轮）变了就重画那张卡（其他会话不算）。
   const liveSigBefore = local.channelPrimary === 'structured' ? require('./turn-live-status').runtimeLiveSignature(local.nativeRuntime) : null;
@@ -13539,6 +13610,8 @@ function persistWorkscene(flush = false, forceFull = false) {
         permissionMode: s.permissionMode || null,
         fastMode: typeof s.fastMode === 'boolean' ? s.fastMode : null,
         codexSpeedTier: s.codexSpeedTier || null,
+        ...(s.taskMode && require('../core/task-mode').modeFor(s) ? { taskMode: s.taskMode } : {}),
+        ...(['none', 'all'].includes(s.codeagentTools) ? { codeagentTools: s.codeagentTools } : {}),
         geminiChatId: s.geminiChatId || null,
         geminiProjectHash: s.geminiProjectHash || null,
         geminiProjectRoot: s.geminiProjectRoot || null,
@@ -14194,6 +14267,8 @@ function dormantSessionFromMeta(meta) {
     permissionMode: meta.permissionMode || null,
     fastMode: typeof meta.fastMode === 'boolean' ? meta.fastMode : null,
     codexSpeedTier: meta.codexSpeedTier || null,
+    ...(meta.taskMode && require('../core/task-mode').modeFor(meta) ? { taskMode: meta.taskMode } : {}),
+    ...(['none', 'all'].includes(meta.codeagentTools) ? { codeagentTools: meta.codeagentTools } : {}),
     geminiChatId: meta.geminiChatId || null,
     geminiProjectHash: meta.geminiProjectHash || null,
     geminiProjectRoot: meta.geminiProjectRoot || null,

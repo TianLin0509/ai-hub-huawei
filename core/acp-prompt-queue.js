@@ -16,7 +16,8 @@ class AcpPromptQueue {
     s.runtime={...s.runtime,queued:this.snapshot(),revision:s.runtime.revision+1};
     s.emit('state',s.runtime);
   }
-  save() { this.session.persist();this.publish(); }
+  // Queuing a user intent changes pendingPrompts, not any recorded turn.
+  save() { this.session.persist({ metadataOnly: true });this.publish(); }
   hold(reason) {
     if(!this.records.length)return;
     const queued = this.records.filter(record => record.status !== 'held');

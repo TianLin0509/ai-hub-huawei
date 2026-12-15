@@ -39,10 +39,35 @@ function registerPrefixForkIpc(ipcMain, deps) {
   const sourceHistory = source => {
     if (!isNativeSessionId(source.ccSessionId) || !source.cwd) return { ok: false, reason: 'native-identity-missing', message: '会话尚未绑定有效的原生记录' };
     const runtime = sessionManager.sessions?.get(source.id)?.info || source;
-    const configDir = runtime.codeagentPrefixFork?.configDir || sessionConfigDir(runtime, { dataDir });
-    if (!configDir) return { ok: false, reason: 'account-directory-missing', message: '未找到该会话的账号目录' };
-    const file = findNativeClaudeHistory(source.ccSessionId, { cwd: source.cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: configDir } });
-    if (!file || !source.transcriptPath || !sameWorkDir(file, source.transcriptPath)) {
+    const accountDir = runtime.codeagentPrefixFork?.configDir || sessionConfigDir(runtime, { dataDir });
+    if (!accountDir) return { ok: false, reason: 'account-directory-missing', message: '未找到该会话的账号目录' };
+    const findIn = dir => (dir ? findNativeClaudeHistory(source.ccSessionId, { cwd: source.cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: dir } }) : null);
+    // 精简 / 标准卡片会话的记录可能在独立配置目录里（core/codeagent-card-home.js）：先把最全的一份放进账号目录，
+    // 分支、占用登记、新会话都照旧只认账号目录（Gemini 复核 P0-2：不能把独立目录当成账号目录）。
+    const configDir = accountDir;
+    let peer = '';
+    let synced = '';
+    let syncFailed = false;
+    try {
+      const cardHome = require('../../core/codeagent-card-home');
+      try { synced = cardHome.ensureResumable({ configDir: accountDir, runDir: accountDir, cwd: source.cwd, sessionId: source.ccSessionId, dataDir }); }
+      catch { syncFailed = true; }
+      peer = cardHome.peerDirOf(accountDir, { dataDir });
+    } catch { /* 拿不到就按账号目录原样找 */ }
+    const file = findIn(accountDir);
+    // 会话记的记录路径在独立目录里时，按同一相对位置换到账号目录再核对。
+    const mapped = (() => {
+      if (!peer || !source.transcriptPath) return '';
+      const rel = path.relative(path.join(peer, 'projects'), String(source.transcriptPath));
+      return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? path.join(accountDir, 'projects', rel) : '';
+    })();
+    // 用户看到的是独立目录里那份，却没能把它放进账号目录（两份各自续写过，或复制失败）：账号目录那份不是同一条线，不从它分支（Gemini 第二轮 P1-2）。
+    if (mapped && (syncFailed || synced === 'diverged')) {
+      return syncFailed
+        ? { ok: false, reason: 'source-history-sync-failed', message: '整理这个会话的记录没有成功（文件可能正被占用），请稍后重试' }
+        : { ok: false, reason: 'source-history-diverged', message: '这个会话在卡片和终端里各自续写过，两份记录不一致，暂不能从这里分支' };
+    }
+    if (!file || !source.transcriptPath || !(sameWorkDir(file, source.transcriptPath) || (mapped && sameWorkDir(file, mapped)))) {
       return { ok: false, reason: 'source-history-missing', message: '源会话记录不在该账号的原生历史目录中' };
     }
     const read = readStableTranscript(file, { fsModule: prefixFs });

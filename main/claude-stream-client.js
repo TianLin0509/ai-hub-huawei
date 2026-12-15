@@ -19,14 +19,15 @@ const OPTIONAL_FLAGS = Object.freeze(['--forward-subagent-text', '--include-hook
 // 探测失败（超时、无输出）记 5 分钟：这段时间内的新会话直接不加可选参数，不用每次都多等 15 秒；过期后再问。
 const FAILED_PROBE_TTL_MS = 5 * 60 * 1000;
 const flagSupport = new Map();   // 可执行文件 + 前置参数 → { promise, expiresAt }
-function supportedOptionalFlags(executable, env, runner = execFile, now = Date.now(), commandArgs = []) {
+function supportedOptionalFlags(executable, env, runner = execFile, now = Date.now(), commandArgs = [], { preflight = false } = {}) {
   const prefix = Array.isArray(commandArgs) ? commandArgs.map(String) : [];
   const key = JSON.stringify([String(executable), ...prefix]);
   const cached = flagSupport.get(key);
-  if (cached && cached.expiresAt <= now) flagSupport.delete(key);
+  // 提前探测失败时，正式启动仍有机会用会话自己的环境再查一次。
+  if (cached && (cached.expiresAt <= now || (!preflight && cached.preflightFailed))) flagSupport.delete(key);
   if (!flagSupport.has(key)) {
-    const entry = { expiresAt: Infinity, promise: null };
-    const failed = () => { entry.expiresAt = now + FAILED_PROBE_TTL_MS; };
+    const entry = { expiresAt: Infinity, promise: null, preflight };
+    const failed = () => { entry.expiresAt = now + FAILED_PROBE_TTL_MS; entry.preflightFailed = preflight; };
     flagSupport.set(key, entry);
     entry.promise = new Promise(resolve => {
       try {
@@ -34,14 +35,22 @@ function supportedOptionalFlags(executable, env, runner = execFile, now = Date.n
         const child = runner(executable, [...prefix, '--help'], { windowsHide: true, timeout: 15000, env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout = '') => {
           const help = String(stdout || '');
           // 探测失败：这一次不加可选参数保证能起来，失败结果只记 5 分钟。
-          if (error) failed();
+          if (error || !help.trim()) failed();
           resolve(OPTIONAL_FLAGS.filter(flag => new RegExp('(^|\\s)' + flag + '(\\s|$)', 'm').test(help)));
         });
         try { child?.stdin?.end(); } catch {}
       } catch { failed(); resolve([]); }
     });
   }
-  return flagSupport.get(key).promise;
+  const entry = flagSupport.get(key);
+  // A launch may join before the speculative probe has reported failure.
+  // All joiners then share one normal launch probe with the session environment.
+  if (!preflight && entry.preflight) {
+    return entry.promise.then(flags => entry.preflightFailed
+      ? supportedOptionalFlags(executable, env, runner, now, prefix)
+      : flags);
+  }
+  return entry.promise;
 }
 
 function streamArgs(launchArgs = [], optionalFlags = []) {

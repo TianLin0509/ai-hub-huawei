@@ -86,14 +86,51 @@ function routeLiteSlash(text, { engine = [], engineKnown = true } = {}) {
   return { ...base, action: 'unknown', near: nearCommands(name, engine) };
 }
 
-function helpText(engine = []) {
+// gatewayMcp：这个会话的工具经 Hub 按需启动（工具按需网关）——/mcp 在卡片里直接看工具状态，不再列进「后台终端」一组。
+function helpText(engine = [], { gatewayMcp = false } = {}) {
   const items = (Array.isArray(engine) ? engine : []).filter(item => item && item.name);
   const line = (n, d) => `/${n}  ${d}`;
+  const hub = gatewayMcp ? { ...HUB, mcp: '本机工具状态（运行中、按需、起不来的原因；/mcp retry 工具名 立即重试）' } : HUB;
+  const terminal = gatewayMcp ? Object.fromEntries(Object.entries(TERMINAL).filter(([n]) => n !== 'mcp')) : TERMINAL;
   const engineLines = items.slice(0, 60).map(item => line(item.name, String(item.description || '').replace(/\s+/g, ' ').slice(0, 60) || 'skill / 自定义命令'));
-  return ['在卡片里直接用：', ...Object.entries(HUB).map(([n, d]) => line(n, d)),
+  return ['在卡片里直接用：', ...Object.entries(hub).map(([n, d]) => line(n, d)),
     '', `技能与自定义命令（${items.length} 个，照常发给 CodeAgent 执行）：`, ...(engineLines.length ? engineLines : ['（这次没读到清单）']),
     ...(items.length > 60 ? [`……另有 ${items.length - 60} 个，输入 / 可补全`] : []),
-    '', '会自动在后台终端打开（结果在「后台」里看）：', ...Object.entries(TERMINAL).map(([n, d]) => line(n, d))].join('\n');
+    '', '会自动在后台终端打开（结果在「后台」里看）：', ...Object.entries(terminal).map(([n, d]) => line(n, d))].join('\n');
+}
+
+// 工具按需网关下卡片里的 /mcp（2026-12-13）：CodeAgent 自己的 /mcp 只看得到「连着网关」，看不到工具进程真实情况；
+// 这里按网关此刻的状态列：运行中、按需（用到才起）、起不来（原因 + 怎么修 + 多久后再试）。
+// 起不来的原因只认几类常见报错给建议，认不出就原样给最后一行，不猜。
+function fixHint(error) {
+  const text = String(error || '');
+  let m;
+  if ((m = text.match(/spawn (\S+) ENOENT/i)) || (m = text.match(/'([^']+)'\s*(?:不是内部或外部命令|is not recognized)/i))) return `找不到命令 ${m[1]}：装好它，或在 .cac.json 里把命令写成完整路径`;
+  if (/ENOENT|not found on PATH|找不到/i.test(text)) return '找不到启动命令：装好它，或在 .cac.json 里把命令写成完整路径';
+  if ((m = text.match(/No module named '?([\w.]+)'?/))) return `Python 缺模块 ${m[1]}：在这个工具用的 Python 里装上它`;
+  if (/UnicodeDecodeError: 'gbk'/i.test(text)) return '读文件时按 GBK 解码出错（文件多半是 UTF-8）：可在这个工具的 env 里加 PYTHONUTF8=1';
+  if (/ECONNREFUSED|ETIMEDOUT|timed out|getaddrinfo/i.test(text)) return '连不上它要访问的服务：检查网络、代理或服务地址';
+  if (/没完成握手|握手被拒/.test(text)) return '启动了但没按 MCP 协议应答：可能启动太慢，或这个命令不是 MCP 服务';
+  const last = text.split(/[\r\n；]+/).map(s => s.trim()).filter(Boolean).pop() || '';
+  return last.length > 120 ? last.slice(0, 120) + '…' : last;
+}
+function toolStatusText(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '这个会话没有经 Hub 按需启动的本机工具（.cac.json 里没有登记 stdio 类 MCP）。';
+  const tag = r => r.name + (r.tools != null ? `（${r.tools} 个工具）` : '') + (r.isolate ? '·每会话一份' : '');
+  const running = list.filter(r => r.running > 0 || r.starting);
+  const failing = list.filter(r => r.coolSec > 0);
+  const idle = list.filter(r => !(r.running > 0 || r.starting) && !(r.coolSec > 0));
+  const out = [`本机工具 ${list.length} 个，由 Hub 按需启动：用到才起、多个卡片会话共用、闲置自动收。`];
+  if (running.length) out.push('', `运行中（${running.length}）：` + running.map(r => tag(r) + (r.starting && !r.running ? '·启动中' : r.running > 1 ? `·${r.running} 份` : '')).join('、'));
+  if (idle.length) out.push('', `按需（${idle.length}，用到时再起）：` + idle.map(r => tag(r) + (r.startMs ? `·上次启动 ${(r.startMs / 1000).toFixed(1)} 秒` : '')).join('、'));
+  if (failing.length) {
+    out.push('', `起不来（${failing.length}）：`);
+    for (const r of failing) out.push(`· ${r.name}：${fixHint(r.error)}（${r.coolSec} 秒后再试）`);
+    out.push('想马上再试：/mcp retry 工具名');
+  }
+  out.push('', '关掉不用的工具：资源页的 MCP 开关。CodeAgent 自己的 /mcp 管理界面：点「后台」后在终端里输入 /mcp。');
+  return out.join('\n');
 }
 
 function unknownText(route) {
@@ -114,7 +151,7 @@ function contextText(c) {
   return lines.join('\n');
 }
 
-module.exports = { routeLiteSlash, helpText, unknownText, contextText, thinkingConfigFor, effortConfigOptions, EFFORTS, EFFORT_VALUES, EFFORT_BUDGET, HUB, TERMINAL, BLOCKED };
+module.exports = { routeLiteSlash, helpText, unknownText, contextText, fixHint, toolStatusText, thinkingConfigFor, effortConfigOptions, EFFORTS, EFFORT_VALUES, EFFORT_BUDGET, HUB, TERMINAL, BLOCKED };
 
 // 输入框旧的「技能菜单」拦截（composer-codeagent-skills，读屏时代给 PTY 用）：Lite 开了 slashRoute 时只留 /skills 与不带参数的 /model
 // 打开选择框，其余斜杠命令交给 liteSlash（否则 /compact /context /help /undo 会被它截走并强切后台，审查 P1-1）。

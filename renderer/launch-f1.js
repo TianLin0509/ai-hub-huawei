@@ -4,10 +4,11 @@
 // 这里只把它们重排成左右分栏，并补上 F1 新增的几件事：
 //   - 顶部 Tab 条（新建会话 / AI 群聊 / AI 网页 / 恢复会话，Alt+1～4）；
 //   - 左栏 Agent 列表（已安装 / 一键安装）+ 左下角「连接管理」；
-//   - 右栏：快速启动条（按上次配置一键启动，Ctrl+Shift+N）、Agent 标题与状态行、模型 / 工作目录 / 运行方式 / 权限模式 / MCP 工具 /
+//   - 右栏：快速启动条（按上次配置一键启动，Ctrl+Shift+N）、Agent 标题与状态行、模型 / 任务模式 / 工作目录 / 运行方式 / 权限模式 / MCP 工具 /
 //     最近配置 / 初始指令；
 // 关掉 F1：localStorage 'hub.launch.f1' = 'off'（回到原布局，不需重装）。
 const history = require('./launch-f1-history.js');
+const { mountTaskMode, taskModeLabel } = require('./launch-task-mode');
 
 const OFF_KEY = 'hub.launch.f1';
 const KIND_META = {
@@ -33,6 +34,22 @@ const PERMISSION_TEXT = {
   auto: ['自动判断', '由安全分类器自动批准或拒绝操作，危险操作会被拦截。'],
   bypassPermissions: ['完全放行', '修改文件与执行命令均不再确认，仅建议在隔离环境中使用（高风险）。'],
 };
+// 思考深度（2026-12-13）：档位越高想得越久、第一个字出来越慢。CodeAgent 精简默认「低」，标准默认「高」。
+const EFFORT_TEXT = {
+  off: ['关', '不思考，出字最快。'],
+  minimal: ['最低', '几乎不思考。'],
+  low: ['低', '想得少、出字快；精简模式默认。'],
+  medium: ['中', '速度与深度折中。'],
+  high: ['高', '想得更透，第一个字更慢；标准模式默认。'],
+  xhigh: ['很高', '比「高」想得更久。'],
+  max: ['最高', '想得最久，适合难题。'],
+  ultra: ['极高', '模型支持的最高档。'],
+};
+// 外接工具两档：[取值, 按钮字, 悬停说明, 行内说明]。精简默认「不加载」，标准默认「用到才加载」。
+const TOOLS_CHOICES = [
+  ['none', '不加载', '不起你配的 MCP 工具，内存最省、启动最快；读公司加密文件的 read-KIA 保留。', '最省内存；要用外接工具时选「用到才加载」。'],
+  ['all', '用到才加载', '你配的 MCP 工具都能用：调用时才启动，多个会话共用一份，闲置自动关。', '工具都能用，调用时才启动、多个会话共用。'],
+];
 const RUN_TEXT = {
   serve: ['卡片视图', '以卡片呈现对话，工具调用与文件改动折叠显示。'],
   pty: ['终端视图', '原生命令行界面，显示完整输出。'],
@@ -146,6 +163,23 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const cardsWrap = $('new-session-model-cards-wrap');
   modelRow.c.append(modelButton);
   if (modelField) modelRow.c.append(modelField);
+  const paintTaskMode = mountTaskMode(row('task', '任务模式'), mode => wc().selectTaskMode(mode));
+  // 思考深度（2026-12-13 产品负责人：启动中心要能选，精简默认低档）：原有的思考强度下拉挪进这一行、画成分段按钮；显不显示仍由 workspace-controller 定。
+  const effortRow = row('effort', '思考深度');
+  const effortFieldEl = $('new-session-effort-field');
+  if (effortFieldEl) effortRow.c.append(effortFieldEl);
+  // 外接工具（2026-12-13 产品负责人：精简默认不加载、老用户在这里选加载）：只对本机 CodeAgent 卡片显示，取值由 workspace-controller 定。
+  const toolsRow = row('tools', '外接工具');
+  const toolsSeg = el('div', 'lcc-seg lc-f1-seg', { role: 'radiogroup', 'aria-label': '外接工具' });
+  toolsSeg.innerHTML = TOOLS_CHOICES.map(([value, text, tip]) => `<button type="button" role="radio" aria-checked="false" data-f1-tools="${value}" title="${esc(tip)}">${esc(text)}</button>`).join('');
+  toolsSeg.addEventListener('click', event => {
+    const button = event.target.closest('[data-f1-tools]');
+    if (!button || button.disabled) return;
+    event.stopPropagation();
+    wc().selectCodeagentTools?.(button.dataset.f1Tools);
+  });
+  const toolsNote = el('span', 'tm-note lc-f1-tools-note');
+  toolsRow.c.append(toolsSeg, toolsNote);
   const dirRow = row('dir', '工作目录');
   const dirButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); dirButton.id = 'lc-f1-dir';
   dirRow.c.append(dirButton);
@@ -171,6 +205,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const promptRow = row('prompt', '初始指令');
   const prompt = el('textarea', 'lc-f1-prompt', { rows: '2', maxlength: '8000', 'aria-label': '初始指令' }); prompt.id = 'lc-f1-prompt';
   promptRow.c.append(prompt);
+  const nativeHelp = row('native', '原生终端');
+  nativeHelp.r.hidden = true;
+  const nativeText = el('span', 'lc-f1-native-note', { 'aria-live': 'polite' });
+  nativeHelp.c.append(nativeText);
+  prompt.addEventListener('input', () => { if (!nativeHelp.r.hidden) paintPrompt({ taskMode: 'native' }); });
   const errorEl = $('new-session-error');
   // 「管理 Token ›」放在标题右侧常驻（CodeAgent 等没有模型按钮的 Agent 也能点到，审查 P1-5）。
   const titleBar = el('div', 'lc-f1-titlebar'); titleBar.id = 'lc-f1-titlebar';
@@ -524,6 +563,19 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   }
   function paintRunPerm(snap) {
     const ps = snap.kind === 'powershell';
+    effortRow.r.hidden = ps || snap.taskMode === 'native' || !(effortFieldEl && !effortFieldEl.hidden);
+    if (!effortRow.r.hidden) renderSeg('new-session-effort', EFFORT_TEXT);
+    toolsRow.r.hidden = ps || !snap.codeagentTools;
+    if (!toolsRow.r.hidden) {
+      const busyNow = !!wc().isSubmitting?.();
+      for (const b of toolsSeg.querySelectorAll('[data-f1-tools]')) {
+        const on = String(b.dataset.f1Tools === snap.codeagentTools);
+        if (b.getAttribute('aria-checked') !== on) b.setAttribute('aria-checked', on);
+        if (b.disabled !== busyNow) b.disabled = busyNow;
+      }
+      const note = TOOLS_CHOICES.find(([value]) => value === snap.codeagentTools)?.[3] || '';
+      if (toolsNote.textContent !== note) toolsNote.textContent = note;
+    }
     const runVisible = !!(runField && !runField.hidden) || !!(runNote && !runNote.hidden && runNote.dataset.structuredRun);
     runRow.r.hidden = ps || !runVisible;
     renderSeg('new-session-run-mode', RUN_TEXT);
@@ -590,6 +642,18 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (!state.quickBusy) { go.disabled = !!wc().isSubmitting?.(); go.textContent = '立即启动'; }
   }
   function paintPrompt(snap) {
+    const raw = snap.taskMode === 'native';
+    nativeHelp.r.hidden = !raw;
+    promptRow.r.hidden = raw && !prompt.value.trim();
+    if (raw) {
+      const note = prompt.value.trim()
+        ? '草稿不会发到终端。请清空后启动，或切回精简、标准继续编辑。'
+        : 'CodeAgent 读取本机配置和项目规则，Hub 不追加指令或工具。启动和重开都进入新终端，原对话另行保留。';
+      if (nativeText.textContent !== note) nativeText.textContent = note;
+      promptRow.l.textContent = '待处理草稿';
+      prompt.placeholder = '原生终端不代发初始指令';
+      return;
+    }
     const ps = snap.kind === 'powershell';
     promptRow.l.textContent = ps ? '启动命令' : '初始指令';
     prompt.placeholder = ps ? '可选。打开后执行的命令，如 git status' : '可选。启动后自动发送';
@@ -602,6 +666,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const dirSame = (def.workspaceMode || 'default') === snap.workspaceMode
       && (snap.workspaceMode !== 'existing' || !def.workspace?.path || def.workspace.path === snap.workspace?.path);
     return (def.permission || '') === (snap.permission || '') && (def.mcpProfile || '') === (snap.mcpProfile || '') && (def.effort || '') === (snap.effort || '')
+      && (def.taskMode || '') === (snap.taskMode || '')
       && (!def.model || def.model === snap.model) && dirSame
       && (!def.runMode || !snap.runMode || def.runMode === snap.runMode)
       && (!lead || (def.leadSid || '') === (lead.value || ''));
@@ -616,9 +681,10 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const acct = ['new-session-account', 'new-session-codeagent-account', 'new-session-company-account'].map(id => [$(id), $(id + '-field')])
       .filter(([s, f]) => s && f && !f.hidden && s.selectedOptions && s.selectedOptions[0] && s.value).map(([s]) => s)[0];
     const effortField = $('new-session-effort-field');
-    const effort = effortField && !effortField.hidden ? $('new-session-effort')?.selectedOptions?.[0]?.textContent?.split(' · ')[0] : '';
+    const effortSel = $('new-session-effort');
+    const effort = effortField && !effortField.hidden ? (EFFORT_TEXT[effortSel?.value]?.[0] || effortSel?.selectedOptions?.[0]?.textContent?.split(' · ')[0] || '') : '';
     const parts = ps ? [] : [`负责人：${leadText}`, acct ? (acct.selectedOptions[0].textContent || '').split(' · ')[0].slice(0, 24) : '', effort ? `思考 ${effort}` : ''].filter(Boolean);
-    const text = parts.join(' · ');
+    const text = snap.taskMode === 'native' ? '本机 CLI 默认账号、模型和权限 · 启动后在终端输入' : parts.join(' · ');
     if (summary.textContent !== text) summary.textContent = text;
     if (submit && !wc().isSubmitting?.()) {
       // WC 空闲时写 data-idle=1；排队文字由这里写并打标记。都不比对可见文字（英文界面会被翻译）。
@@ -648,6 +714,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     paintTitle(snap);
     paintStatus(snap);
     paintModel(snap);
+    if (snap.taskMode === 'native' && state.pop && !['dir', 'folder'].includes(state.pop)) closePops();
+    right.classList.toggle('lc-f1-native-ca', snap.taskMode === 'native');
+    paintTaskMode(snap);
     paintDir(snap);
     paintMcpChip(snap);
     paintRunPerm(snap);
@@ -664,6 +733,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
 
   // 新用户（没有任何启动记录、暂无可用模型）第一次打开：自动开始配置免费模型，期间可填写指令，点启动会排队。
   function maybeAutoClaim(snap) {
+    if (snap.taskMode === 'native') return;
     if (state.claimTried || !snap.modelCards || snap.modelState !== 'suggest' || history.list(storage).length) return;
     const conn = connView();
     if (!conn || typeof conn.claim !== 'function') return;
@@ -680,7 +750,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     notice.innerHTML = `<span>${esc(text)}</span>${undo ? '<button type="button" class="lc-f1-link" id="lc-f1-undo">撤销</button>' : ''}<button type="button" class="lc-f1-x" data-f1-act="notice-x" aria-label="关闭提示">×</button>`;
     setNotice.timer = setTimeout(() => { notice.hidden = true; }, undo ? 8000 : 6000);
   }
-  function readDefaults() { try { return JSON.parse(storage.getItem('hub.launch.f1Defaults.v1') || '{}') || {}; } catch { return {}; } }
+  const readDefaults = () => history.readDefaults(storage);
+  const modeNotice = snap => snap.taskMode ? ' · ' + taskModeLabel(snap.taskMode) : '';
   function defaultRecord(kind) {
     const saved = readDefaults()[kind];
     if (saved) return saved;
@@ -714,7 +785,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const result = await applyRecord(def, { quiet: true });
     const after = wc().launchSnapshot();
     const keep = def.model && after.model !== def.model ? '（默认模型当前不可用，保留当前模型）' : '';
-    setNotice(`已恢复默认：${after.modelLabel || '默认模型'}${keep} · ${after.permissionLabel ? (PERMISSION_TEXT[after.permission]?.[0] || after.permissionLabel) : '—'} · MCP ${MCP_TEXT[after.mcpProfile]?.[0] || '—'}${result.notes?.length ? '；' + result.notes.join('；') : ''}`, '', true);
+    setNotice(`已恢复默认：${after.modelLabel || '默认模型'}${keep}${modeNotice(after)} · ${after.permissionLabel ? (PERMISSION_TEXT[after.permission]?.[0] || after.permissionLabel) : '—'} · MCP ${MCP_TEXT[after.mcpProfile]?.[0] || '—'}${result.notes?.length ? '；' + result.notes.join('；') : ''}`, '', true);
   }
   async function undoReset() {
     const snap = state.undo;
@@ -725,11 +796,12 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   }
   async function saveDefault() {
     const snap = wc().launchSnapshot();
+    if (snap.taskMode === 'native') { closePops(); return; }
     const all = readDefaults();
     all[snap.kind] = history.clean({ ...snap, leadSid: $('new-session-lead')?.value || '' });
-    try { storage.setItem('hub.launch.f1Defaults.v1', JSON.stringify(all)); } catch { /* ignore */ }
+    try { storage.setItem(history.DEFAULTS_KEY, JSON.stringify(all)); } catch { /* ignore */ }
     closePops();
-    setNotice(`已设为默认：${snap.modelLabel || '默认模型'} · ${PERMISSION_TEXT[snap.permission]?.[0] || '—'} · MCP ${MCP_TEXT[snap.mcpProfile]?.[0] || '—'}`);
+    setNotice(`已设为默认：${snap.modelLabel || '默认模型'}${modeNotice(snap)} · ${PERMISSION_TEXT[snap.permission]?.[0] || '—'} · MCP ${MCP_TEXT[snap.mcpProfile]?.[0] || '—'}`);
     schedulePaint();
     let saved = null;
     try { saved = await wc().saveLaunchDefaults?.(); } catch (error) { saved = { ok: false, error: error.message }; }
@@ -786,6 +858,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     closePops();
     const claim = state.connStatus?.claim;
     const snap = wc().launchSnapshot();
+    if (snap.taskMode === 'native') { unqueue(); pass(); return; }
     if (claim?.phase === 'run' && snap.modelCards && snap.modelState !== 'ready') {
       queue(snap.kind);
       setNotice('已加入队列，模型就绪后自动启动');
@@ -856,6 +929,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   window.addEventListener('launch-center:created', event => {
     const { session, record } = event.detail || {};
     state.createdCount += 1;
+    // PowerShell 的初始指令会作为命令执行，绝不能转发原生终端的 AI 草稿。
+    if (record?.taskMode === 'native') return;
     const labels = {
       permissionLabel: record?.permission ? (PERMISSION_TEXT[record.permission]?.[0] || record.permissionLabel) : '',
       mcpLabel: record?.mcpProfile ? `MCP ${MCP_TEXT[record.mcpProfile]?.[0] || record.mcpLabel}` : '',

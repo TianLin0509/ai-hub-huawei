@@ -31,11 +31,18 @@ const warn = line => { try { console.warn('[office-safe-kill]', line); } catch {
 // - 结束前用 Get-Process 再核一次：出生时间与枚举时一致（±1 秒）、映像名不是 Office，才 Kill；
 // - 整机枚举失败（CIM 为空）时不按树，只结束根本身。
 // seeds：已结束的树成员 [{ pid, birth（毫秒）}]——它们留下的孩子（PPID 仍指向它们、出生不早于它们）照样找出来结束。
-function treeKillStatements(rootsExpr, images = OFFICE_IMAGES, seeds = []) {
+// live: true 的种子是「身份已知、可能还活着」：还活着且身份一致（出生时间 ±1 秒、不是 Office）就一并结束；
+// 进程号已被别的进程用上（出生时间对不上）既不结束也不顺着找（工具按需网关保守回收根进程，2026-12-13 复核八）。
+// retries：整机枚举拿到空表时，每隔 0.5 秒再取、最多再取几次（后台复查用，等一等不碍事；复核十一：只带种子时一次取空就会漏收后代）。
+// 重试后仍是空表：根照旧只按映像名放过 Office 后结束；身份已知的成员（种子、前几轮认出的）逐个用 Get-Process 核对出生时间（±1 秒）、不是 Office 才结束。
+function treeKillStatements(rootsExpr, images = OFFICE_IMAGES, seeds = [], { retries = 0 } = {}) {
   const re = `^(?:${images.map(n => String(n).replace(/[^A-Za-z0-9_-]/g, '')).join('|')})\\.exe$`;
+  const list = '@(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate)';
+  const again = Math.max(0, Math.min(10, Number(retries) | 0));
   const round = [
-    '$oall = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate)',
-    'if ($oall.Count -eq 0) { foreach ($or in $oroots) { $og = Get-Process -Id ([int]$or); if ($og -and -not (($og.ProcessName + \'.exe\') -match $ore)) { $og.Kill() } }; break }',
+    `$oall = ${list}` + (again ? `; for ($ot = 0; $oall.Count -eq 0 -and $ot -lt ${again}; $ot++) { Start-Sleep -Milliseconds 500; $oall = ${list} }` : ''),
+    'if ($oall.Count -eq 0) { foreach ($or in $oroots) { $og = Get-Process -Id ([int]$or); if ($og -and -not (($og.ProcessName + \'.exe\') -match $ore)) { $og.Kill() } }; '
+      + 'foreach ($ok in @($oknown.Keys)) { $okid = [int]$ok; if ($odone.ContainsKey($okid)) { continue }; $og = Get-Process -Id $okid; if ($og -and [math]::Abs(($og.StartTime - $oknown[$okid]).TotalMilliseconds) -le 1000 -and -not (($og.ProcessName + \'.exe\') -match $ore)) { try { $og.Kill(); $odone[$okid] = 1 } catch { } } }; break }',
     '$oby = @{}; $okids = @{}',
     'foreach ($op in $oall) { $oid = [int]$op.ProcessId; $oby[$oid] = $op; $opp = [int]$op.ParentProcessId; if (-not $okids.ContainsKey($opp)) { $okids[$opp] = New-Object System.Collections.ArrayList }; [void]$okids[$opp].Add($op) }',
     'if ($oround -eq 0) { foreach ($or in $oroots) { $ori = [int]$or; if ($oby.ContainsKey($ori)) { if ($oby[$ori].Name -match $ore) { $oskip[$ori] = 1 } else { $oknown[$ori] = $oby[$ori].CreationDate; if (-not $oknown[$ori]) { $og = Get-Process -Id $ori; if ($og) { $oknown[$ori] = $og.StartTime } } } } } }',
@@ -52,7 +59,7 @@ function treeKillStatements(rootsExpr, images = OFFICE_IMAGES, seeds = []) {
     `$ore = '${re}'`,
     '$oknown = @{}; $oskip = @{}; $odone = @{}',
     ...seeds.filter(x => Number(x.pid) > 0 && Number(x.birth) > 0)
-      .map(x => `$oknown[${Number(x.pid) | 0}] = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(Number(x.birth))}).LocalDateTime; $odone[${Number(x.pid) | 0}] = 1`),
+      .map(x => `$oknown[${Number(x.pid) | 0}] = [DateTimeOffset]::FromUnixTimeMilliseconds(${Math.floor(Number(x.birth))}).LocalDateTime` + (x.live ? '' : `; $odone[${Number(x.pid) | 0}] = 1`)),
     `for ($oround = 0; $oround -lt 3; $oround++) { ${round} }`,
   ];
 }
@@ -95,16 +102,28 @@ function remember(rows) {
   return null;
 }
 const failing = () => failedUntil > now();
-function snapshotSync({ maxAge = SNAP_TTL_MS, timeoutMs = SNAP_SYNC_TIMEOUT_MS, run = spawnSync } = {}) {
-  const hit = cachedRows(maxAge);
-  if (hit) return hit;
-  if (failing()) return null;
+// fresh：强制现取（不用缓存、不认 30 秒失败记忆），给「必须看到此刻进程」的调用方（工具按需网关决定整树结束前，2026-12-13）。
+function snapshotSync({ maxAge = SNAP_TTL_MS, timeoutMs = SNAP_SYNC_TIMEOUT_MS, run = spawnSync, fresh = false } = {}) {
+  if (!fresh) {
+    const hit = cachedRows(maxAge);
+    if (hit) return hit;
+    if (failing()) return null;
+  }
   try {
     const r = run(powershell(), encoded(SNAP_SCRIPT), { windowsHide: true, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: psEnv() });
     return remember(r && r.status === 0 ? parseSnapshot(r.stdout) : null);
   } catch { return remember(null); }
 }
-function snapshot({ maxAge = SNAP_TTL_MS, timeoutMs = SNAP_ASYNC_TIMEOUT_MS, run = execFile } = {}) {
+function snapshot({ maxAge = SNAP_TTL_MS, timeoutMs = SNAP_ASYNC_TIMEOUT_MS, run = execFile, fresh = false } = {}) {
+  // fresh：另起一次枚举，不复用别人早先发起、可能在目标进程打开 Office 之前就枚举完的在途结果（复核五 P1）。
+  if (fresh) {
+    return new Promise(resolve => {
+      try {
+        run(powershell(), encoded(SNAP_SCRIPT), { windowsHide: true, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, env: psEnv() },
+          (error, stdout) => resolve(remember(error ? null : parseSnapshot(stdout))));
+      } catch { resolve(remember(null)); }
+    });
+  }
   const hit = cachedRows(maxAge);
   if (hit) return Promise.resolve(hit);
   if (failing()) return Promise.resolve(null);
@@ -171,7 +190,7 @@ function followUpInBackground({ roots = [], seeds = [], images = OFFICE_IMAGES, 
   if (process.platform !== 'win32') return false;
   const ids = roots.map(Number).filter(n => n > 0).map(n => n | 0);
   if (!ids.length && !seeds.length) return false;
-  const script = [...treeKillStatements(ids.join(','), images, seeds), rootsAliveStatement()].join('\n');
+  const script = [...treeKillStatements(ids.join(','), images, seeds, { retries: 4 }), rootsAliveStatement()].join('\n');
   try { spawnImpl(powershell(), encoded(script), { windowsHide: true, stdio: 'ignore', detached: false, env: psEnv() }).unref(); return true; } catch { return false; }
 }
 function killTreeSparingOfficeInBackground(pid, options = {}) { return Number(pid) > 0 && followUpInBackground({ ...options, roots: [pid] }); }

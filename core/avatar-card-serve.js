@@ -19,7 +19,8 @@ function accountTag(configDir) {
 }
 
 // 只清自己账号的旧镜像（叠加设置变过留下的），在用的不动；延后执行，不拖慢建会话。
-function sweepOldMirrors(dataDir, tag, keepSid, { delayMs = 15_000, card = require('./member-card-serve'), listHosts = null } = {}) {
+// prefix：镜像种类（avatar 分身；lazymcp 工具按需网关的共享后台，core/codeagent-lazy-mcp.js）。
+function sweepOldMirrors(dataDir, tag, keepSid, { delayMs = 15_000, card = require('./member-card-serve'), listHosts = null, prefix = 'avatar' } = {}) {
   const timer = setTimeout(() => {
     let names = [];
     try { names = fs.readdirSync(path.join(dataDir, 'member-card-settings')); } catch { return; }
@@ -29,7 +30,7 @@ function sweepOldMirrors(dataDir, tag, keepSid, { delayMs = 15_000, card = requi
     try { inUse = new Set((listHosts || require('./codeagent-serve-host').listHosts)().filter(h => !h.stopped).map(h => path.resolve(String(h.host?.env?.USERPROFILE || '')).toLowerCase())); } catch { return; }
     for (const name of names) {
       // -kept-*：清不干净、改名留存的（里面有别人新建的内容），不再反复扫（复审 S3）。
-      if (!name.startsWith('home-avatar-' + tag + '-') || name === keep || name.endsWith('.owner') || /-kept-\d+$/.test(name)) continue;
+      if (!name.startsWith('home-' + prefix + '-' + tag + '-') || name === keep || name.endsWith('.owner') || /-kept-\d+$/.test(name)) continue;
       const dir = path.join(dataDir, 'member-card-settings', name);
       if (inUse.has(path.resolve(dir).toLowerCase())) continue;
       let ownerPid = 0;

@@ -14,11 +14,13 @@ class AcpHistoryStore {
     this.db = new DatabaseSync(this.file);
     try {
       this.db.exec(`PRAGMA busy_timeout=100; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+        BEGIN;
         CREATE TABLE IF NOT EXISTS metadata (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS migration (id INTEGER PRIMARY KEY CHECK(id=1), source TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, ordinal INTEGER UNIQUE NOT NULL, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS items (turn_id TEXT NOT NULL, id TEXT NOT NULL, ordinal INTEGER NOT NULL,
-          value TEXT NOT NULL, PRIMARY KEY(turn_id,id), UNIQUE(turn_id,ordinal));`);
+          value TEXT NOT NULL, PRIMARY KEY(turn_id,id), UNIQUE(turn_id,ordinal));
+        COMMIT;`);
       this.setMeta = this.db.prepare('INSERT OR REPLACE INTO metadata VALUES(1,?)');
       this.setTurn = this.db.prepare('INSERT INTO turns VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value');
       this.setItem = this.db.prepare('INSERT INTO items VALUES(?,?,?,?) ON CONFLICT(turn_id,id) DO UPDATE SET value=excluded.value');
@@ -44,7 +46,44 @@ class AcpHistoryStore {
       return JSON.stringify([stat.size, stat.mtimeMs, stat.ctimeMs]);
     } catch (error) { if (error.code === 'ENOENT') return 'absent'; throw error; }
   }
-  read(validate = () => {}) {
+  // Resolve in reverse chronological order, just like the in-memory findLast.
+  // Keep the id comparison in JS: client ids may contain JSON escapes, and
+  // external prompts or a tool echoing a clientId are not user submissions.
+  submissionTurnId(clientId) {
+    const rows = this.db.prepare(`SELECT t.id,i.value FROM turns t CROSS JOIN items i
+      WHERE i.turn_id=t.id AND instr(i.value,'"clientId"')>0 ORDER BY t.ordinal DESC`);
+    for (const row of rows.iterate()) {
+      const item = JSON.parse(row.value);
+      if (item.type === 'userMessage' && !item.externalPrompt && item.clientId === clientId) return row.id;
+    }
+    return null;
+  }
+  // A fresh, disposable reader can select the same candidate turns as
+  // readTranscript before decoding large tool outputs. A writer still needs
+  // every turn's ordinal, even when it only hydrates recent items.
+  archiveRows({ turnId, latestTurn, limit, fromTail, submissionId }) {
+    if (limit === 0) return [];
+    if (typeof submissionId === 'string') {
+      turnId = this.submissionTurnId(submissionId);
+      if (!turnId) return [];
+    }
+    if (turnId) return this.db.prepare('SELECT * FROM turns WHERE id=?').all(turnId);
+    if (latestTurn) return this.db.prepare('SELECT * FROM turns ORDER BY ordinal DESC LIMIT 1').all();
+    if (Number.isSafeInteger(limit) && limit > 0) {
+      if (fromTail === false) return this.db.prepare('SELECT * FROM turns ORDER BY ordinal LIMIT ?').all(limit);
+      return this.db.prepare('SELECT * FROM turns ORDER BY ordinal DESC LIMIT ?').all(limit).reverse();
+    }
+    return this.db.prepare('SELECT * FROM turns ORDER BY ordinal').all();
+  }
+  // Used only for an evicted turn. Do not reset the live writer's indexes.
+  readTurn(id) {
+    if (this.sourceStamp !== this.legacyStamp()) throw new Error('旧版 Hub 的 ACP 历史在迁移后发生变化；两份记录均已保留，请核对后恢复');
+    const row = this.db.prepare('SELECT value FROM turns WHERE id=?').get(id);
+    if (!row) return null;
+    const items = this.db.prepare('SELECT value FROM items WHERE turn_id=? ORDER BY ordinal').all(id);
+    return { ...JSON.parse(row.value), items:items.map(item => JSON.parse(item.value)) };
+  }
+  read(validate = () => {}, selectTurns, archive) {
     let row = this.db.prepare('SELECT value FROM metadata WHERE id=1').get();
     // One check at open, never an output-time filesystem poll. An older Hub
     // must not silently change the JSON after this database becomes authoritative.
@@ -60,18 +99,28 @@ class AcpHistoryStore {
       row = { value:this.meta };
     }
     if (!row) return null;
-    validate(JSON.parse(row.value));
+    const metadata = JSON.parse(row.value);
+    validate(metadata);
     this.meta = row.value;
     this.turns.clear(); this.items.clear();
-    const turns = this.db.prepare('SELECT * FROM turns ORDER BY ordinal').all().map(row => {
-      this.turns.set(row.id, { ordinal:row.ordinal, signature:row.value });
-      const items = this.db.prepare('SELECT * FROM items WHERE turn_id=? ORDER BY ordinal').all(row.id).map(item => {
-        this.items.set(row.id + '\0' + item.id, item.ordinal);
+    // Keep the complete ordinal index for sync(), but hydrate only the items
+    // needed by a resumed session. Archive reads and forks request every turn.
+    const headers = new Map();
+    const rows = archive ? this.archiveRows(archive) : this.db.prepare('SELECT * FROM turns ORDER BY ordinal').all();
+    for (const turn of rows) {
+      this.turns.set(turn.id, { ordinal:turn.ordinal, signature:turn.value });
+      headers.set(turn.id, JSON.parse(turn.value));
+    }
+    selectTurns?.(headers);
+    const loadItems = this.db.prepare('SELECT id,ordinal,value FROM items WHERE turn_id=? ORDER BY ordinal');
+    const turns = Array.from(headers, ([id, fields]) => {
+      const items = loadItems.all(id).map(item => {
+        this.items.set(id + '\0' + item.id, item.ordinal);
         return JSON.parse(item.value);
       });
-      return { ...JSON.parse(row.value), items };
+      return { ...fields, items };
     });
-    return { ...JSON.parse(row.value), turns };
+    return { ...metadata, turns };
   }
   putItem(turnId, item) {
     if (!this.turns.has(turnId)) throw new Error('ACP 历史缺少所属轮次');

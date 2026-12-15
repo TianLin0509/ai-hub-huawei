@@ -126,4 +126,19 @@ test('scanPaths：不顺着目录联接/符号链接扫出去', t => {
   assert.deepStrictEqual(scanPaths([path.join(root, 'mirror')]), []);
 });
 
+test('scanPaths：硬链接的文件不扫（镜像用户目录、卡片独立配置目录里的都是用户真实文件的硬链接，2026-12-15 黄区误报）', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warn-scan-hardlink-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const userHome = path.join(root, 'user'), mirror = path.join(root, 'data', 'member-card-settings', 'home-x');
+  fs.mkdirSync(userHome, { recursive: true }); fs.mkdirSync(mirror, { recursive: true });
+  // 用户主目录里别的软件留下的 GBK 文本（按 UTF-8 解就是一串 U+FFFD）
+  fs.writeFileSync(path.join(userHome, 'license.txt'), Buffer.from([0xc8, 0xed, 0xbc, 0xfe, 0xd0, 0xed, 0xbf, 0xc9, 0xd0, 0xad, 0xd2, 0xe9, 0x0a]));
+  try { fs.linkSync(path.join(userHome, 'license.txt'), path.join(mirror, 'license.txt')); }
+  catch { t.skip('建不了硬链接'); return; }
+  assert.deepStrictEqual(scanPaths([path.join(root, 'data')]), [], '镜像里的硬链接不扫');
+  // 这次运行自己写的文件照样扫
+  fs.writeFileSync(path.join(root, 'data', 'run.log'), '\uFFFD\uFFFD\uFFFD 坏字\n');
+  assert.strictEqual(scanPaths([path.join(root, 'data')]).length, 1);
+});
+
 function crypto() { return require('node:crypto'); }

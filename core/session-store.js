@@ -164,6 +164,10 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     // inherit is an explicit choice. Dropping it would make a resumed Codex
     // session fall back to Hub's Standard default and silently change speed.
     codexSpeedTier: data.codexSpeedTier || null,
+    ...(data.kind === 'powershell' && data.nativeCodeAgent === true ? { nativeCodeAgent: true } : {}),
+    ...(data.taskMode && require('./task-mode').modeFor(data) ? { taskMode: data.taskMode } : {}),
+    // 精简「不加载外接工具」随会话记下，重启、唤醒照旧用不带工具的后台（2026-12-13）。
+    ...(['none', 'all'].includes(data.codeagentTools) ? { codeagentTools: data.codeagentTools } : {}),
     antigravityProfile: data.antigravityProfile || null,
     antigravityProfileLabel: data.antigravityProfileLabel || null,
     antigravityProfileHome: data.antigravityProfileHome || null,

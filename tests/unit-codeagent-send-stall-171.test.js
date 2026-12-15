@@ -149,5 +149,5 @@ test('新会话建好后放草稿：输入框没建好先存着，已有内容�
 test('新建会话窗口：只在这次打开带了原文、且会话建成时放草稿，用完即清', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
   assert.match(src, /if \(!options\.preserveDraft\) handoffDraft = typeof options\.handoffDraft === 'string' \? options\.handoffDraft : '';/);
-  assert.match(src, /if \(session\?\.id && handoffDraft\) \{ try \{ window\.__hubPrefillDraft\?\.\(session\.id, handoffDraft\); \}[^\n]*handoffDraft = ''; \}/);
+  assert.match(src, /if \((?:!native && )?session\?\.id && handoffDraft\) \{ try \{ window\.__hubPrefillDraft\?\.\(session\.id, handoffDraft\); \}[^\n]*handoffDraft = ''; \}/);
 });

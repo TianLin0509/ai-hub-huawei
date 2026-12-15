@@ -68,6 +68,7 @@ class FakeServe extends EventEmitter {
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
       this.calls.push({ method: req.method, path: url.pathname, body });
       const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+      if (url.pathname === '/api/v2/config/providers' && this.catalog) return json(200, this.catalog);
       if (url.pathname === '/api/v2/event') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write('data: {"type":"server.connected","properties":{}}\n\n');
@@ -120,8 +121,9 @@ class FakeServe extends EventEmitter {
   }
 }
 
-async function setup(t, extra = {}) {
+async function setup(t, extra = {}, { autoStart = true, refs = 0 } = {}) {
   const serve = new FakeServe();
+  serve.refs = refs;
   await serve.listen();
   const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'serve-session-'));
   const terminals = [];
@@ -135,9 +137,142 @@ async function setup(t, extra = {}) {
     }, ...extra });
   session.on('action-error', () => {});
   t.after(async () => { try { session.kill(); } catch {} await serve.close(); fs.rmSync(storeDir, { recursive: true, force: true }); });
-  await session.start();
+  if (autoStart) await session.start();
   return { serve, session, terminals };
 }
+
+const prepare = { prepareOnInput: true, prefetchProvider: true };
+test('保留未输入的空卡不占用共享后台，直接关闭也不多释放一次', async t => {
+  const { serve, session } = await setup(t, { ...prepare,
+    acquireSharedHost: () => assert.fail('关闭空卡不应启动后台'),
+  }, { autoStart: false, refs: 2 });
+  assert.equal(serve.refs, 1);
+  session.kill();
+  await session.prepareOnInput();
+  assert.equal(serve.refs, 1);
+  assert.equal(serve.calls.length, 0);
+});
+test('草稿只唤醒后台，输入合并且不会借住后台或创建会话', async t => {
+  let calls = 0, resolve;
+  const waiting = new Promise(done => { resolve = done; });
+  const { serve, session } = await setup(t, { ...prepare, acquireSharedHost: () => {
+    serve.refs++;
+    return serve;
+  } }, { autoStart: false, refs: 2 });
+  serve.ensure = () => { calls++; return waiting; };
+  const a = session.prepareOnInput(), b = session.prepareOnInput();
+  assert.equal(calls, 1);
+  assert.equal(serve.refs, 2);
+  resolve();
+  await Promise.all([a, b]);
+  assert.equal(serve.refs, 1);
+  assert.equal(serve.calls.length, 0);
+  assert.equal(session.runtime.connection, 'unstarted');
+  session.kill();
+  assert.equal(serve.refs, 1);
+});
+test('草稿预热失败释放引用，直接发送仍能正常重新连接', async t => {
+  const { serve, session } = await setup(t, { ...prepare, acquireSharedHost: () => {
+    serve.refs++;
+    return serve;
+  } }, { autoStart: false, refs: 2 });
+  const original = serve.ensure;
+  serve.ensure = async () => { throw new Error('cold failure'); };
+  await assert.rejects(session.prepareOnInput(), /cold failure/);
+  assert.equal(serve.refs, 1);
+  serve.ensure = original;
+  serve.onPrompt = () => { serve.busy(); serve.reply('收到'); serve.idle(); };
+  await session.send('直接问');
+  await until(() => session.runtime.state === 'completed', '连接成功');
+  assert.equal(serve.promptCount, 1);
+  session.kill();
+  assert.equal(serve.refs, 1);
+});
+test('最后一张在用卡关闭后，空卡首次输入和直接发送共用重新取得的后台', async t => {
+  const next = new FakeServe();
+  next.refs = 0;
+  await next.listen();
+  const { serve, session } = await setup(t, { ...prepare, acquireSharedHost: () => {
+    next.refs++;
+    return next;
+  } }, { autoStart: false, refs: 2 });
+  t.after(() => next.close());
+  serve.release();
+  assert.equal(serve.refs, 0);
+  next.onPrompt = () => { next.busy(); next.reply('接上了'); next.idle(); };
+  await Promise.all([session.prepareOnInput(), session.send('恢复后发送')]);
+  await until(() => session.runtime.state === 'completed', '恢复后完成');
+  assert.equal(agentText(session), '接上了');
+  assert.equal(serve.calls.length, 0);
+  assert.equal(next.refs, 1);
+  assert.equal(next.promptCount, 1);
+  await session.reconnect();
+  assert.equal(next.refs, 1);
+  session.kill();
+  assert.equal(next.refs, 0);
+});
+test('空卡按需准备：第一张、恢复、非个人卡仍按原流程启动', async t => {
+  for (const [extra, refs] of [[prepare, 1], [{ ...prepare, resumeId: 'old' }, 2],
+    [{ ...prepare, restoredRuntime: { epoch: 1 } }, 2], [{ ...prepare, prefetchProvider: false }, 2],
+    [{ ...prepare, permissionGate: () => {} }, 2], [{}, 3]]) {
+    const { session } = await setup(t, extra, { refs, autoStart: false });
+    assert.equal(session.runtime.connection, 'connecting');
+  }
+});
+
+test('空卡按需准备：首个输入只建一次，紧跟发送不重复，草稿不会送出', async t => {
+  const { serve, session } = await setup(t, prepare, { autoStart: false, refs: 2 });
+  assert.equal(session.runtime.connection, 'unstarted');
+  assert.equal(serve.calls.length, 0);
+  serve.onPrompt = () => { serve.busy(); serve.reply('收到'); serve.idle(); };
+  const warm = session.prepareOnInput();
+  assert.equal(session.runtime.connection, 'connecting');
+  await Promise.all([warm, session.prepareOnInput(), session.send('实际问题')]);
+  await until(() => session.runtime.state === 'completed', '首轮完成');
+  assert.equal(agentText(session), '收到');
+  assert.equal(serve.calls.filter(c => c.path === '/api/v2/session' && c.method === 'POST').length, 1);
+  assert.equal(serve.promptCount, 1);
+  assert.equal(session.runtime.connection, 'connected');
+});
+test('空卡按需准备：不打字直接发送也能启动，一份回复', async t => {
+  const { serve, session } = await setup(t, prepare, { autoStart: false, refs: 2 });
+  serve.onPrompt = () => { serve.busy(); serve.reply('完成'); serve.idle(); };
+  await session.send('直接提交');
+  await until(() => session.runtime.state === 'completed', '完成');
+  assert.equal(agentText(session), '完成');
+  assert.equal(serve.promptCount, 1);
+});
+test('空卡按需准备：只输入后启动时不发模型请求', async t => {
+  const { serve, session } = await setup(t, prepare, { autoStart: false, refs: 2 });
+  await session.prepareOnInput();
+  assert.equal(session.runtime.connection, 'connected');
+  assert.equal(serve.promptCount, 0);
+});
+test('空卡按需准备：先切模型再输入，后台只建一个会话且发给新模型', async t => {
+  const { serve, session } = await setup(t, prepare, { autoStart: false, refs: 2 });
+  serve.catalog = { providers: [{ id: 'w3', status: 'available', models: {
+    'second-model': { id: 'second-model', display_name: 'second-model', max_context_tokens: 32000 }
+  } }] };
+  await session.configure({ model: 'second-model', provider: 'w3' });
+  assert.equal(session.client.model, 'second-model');
+  assert.equal(serve.promptCount, 0);
+  await session.prepareOnInput();
+  serve.onPrompt = () => { serve.busy(); serve.reply('已换'); serve.idle(); };
+  await session.send('新模型问题');
+  await until(() => session.runtime.state === 'completed', '完成');
+  assert.equal(serve.calls.filter(c => c.method === 'POST' && c.path === '/api/v2/session').length, 1);
+  assert.equal(serve.promptCount, 1);
+  assert.ok(serve.calls.some(c => c.method === 'POST' && c.path !== '/api/v2/session' && JSON.stringify(c.body || {}).includes('second-model')));
+});
+test('空卡按需准备：已开始后重连不再等待键盘输入', async t => {
+  const { serve, session } = await setup(t, prepare, { autoStart: false, refs: 2 });
+  await session.prepareOnInput();
+  const id = session.threadId;
+  await session.reconnect();
+  assert.equal(session.runtime.connection, 'connected');
+  assert.equal(session.threadId, id);
+  assert.equal(serve.promptCount, 0);
+});
 // 退路开关：按旧的固定期限判「结果不明」（runtime.liteParity.activityTimeout = false）。
 const LEGACY_TIMEOUT = { liteParity: { activityTimeout: false } };
 const lastTurn = session => [...session.history.values()].at(-1);

@@ -222,6 +222,24 @@ function registerHandlers(manager, { resumeSession = null } = {}) {
   return sent;
 }
 
+test('CodeAgent 启动回落同时保留刚切换的任务档位与小工具选择', async () => {
+  for (const remembered of [true, false]) {
+    const id = remembered ? 'mode-selected' : 'mode-empty';
+    const { manager, created } = realManager();
+    const launchOpts = remembered ? { cwd:'D:/w', taskMode:'standard', hubTools:['w3'] } : null;
+    const info = liteEntry(manager, id, { launchOpts, info:{ taskMode:'lean', hubTools:[] } });
+    const sent = registerHandlers(manager);
+    manager._beginServeFallback(id, info);
+    manager.emit('codeagent-serve-fallback', { sessionId:id, reason:'unknown command "serve"', phase:'startup', hasThread:false, pendingPrompts:[] });
+    await untilTrue(() => sent.some(s => s.channel === 'session-notice'), '回落通知');
+    assert.equal(created.length, 1);
+    const opts = created[0].opts;
+    assert.equal(opts.codeagentRunMode, 'pty');
+    assert.deepEqual(opts.hubTools, []);
+    assert.equal(opts.taskMode, 'lean');
+  }
+});
+
 test('首轮未建原生会话就回退：不报 native-session-id-missing；同一会话 ID、原参数（去掉打开预约）原地改建 PTY，界面不收「会话被删除」', async () => {
   const { manager, created, suspended } = realManager();
   const launchOpts = { cwd: 'D:/w', title: '助理', model: 'm1', fixedModel: 'm1', permissionMode: 'default', purpose: 'company-assistant', featureAgent: 'assistant',

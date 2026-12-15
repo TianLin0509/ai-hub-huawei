@@ -1,6 +1,37 @@
 'use strict';
 // 单次纯文字任务复用答疑的只读参数和隐藏进程，不把功能任务变成编码权限。
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+
+// 功能问答只需要 CLI 支持的开关。每种后端只保留最近一次成功探测的开关名，
+// 不保存帮助正文、环境或登录状态。脚本和裸命令不能确认最终程序，每次照常查。
+const lastHelp = new Map();
+function probeKey(command, cwd, env) {
+  if (!path.isAbsolute(command) || !/\.exe$/i.test(command)) return '';
+  try {
+    const s = fs.statSync(command, { bigint: true });
+    if (!s.isFile()) return '';
+    return crypto.createHash('sha256').update(JSON.stringify([command, cwd, env,
+      String(s.dev), String(s.ino), String(s.size), String(s.mtimeNs), String(s.ctimeNs)])).digest('hex');
+  } catch { return ''; } // 不确定是否升级时，走正常探测并由调用方报告启动错误。
+}
+
+async function featureHelp(kind, runOnce, spec) {
+  // Codex 固定使用只读沙箱和临时会话，组参不依赖帮助输出。
+  if (kind === 'codex') return '';
+  const { command, cwd, env, signal } = spec;
+  const key = probeKey(command, cwd, env);
+  const hit = lastHelp.get(kind);
+  if (key && hit?.key === key && hit.runOnce === runOnce) return hit.flags;
+  const r = await runOnce({ ...spec, args: ['--help'] });
+  if (r.aborted || signal?.aborted) throw new Error('已取消');
+  const text = String(r.stdout || '') + String(r.stderr || '');
+  if (key && r.code === 0 && !r.timedOut && /(?:^|\s)--tools\b/.test(text) && probeKey(command, cwd, env) === key) {
+    const flags = [...new Set(text.match(/--[a-z][a-z0-9-]*/g))].join(' ');
+    lastHelp.set(kind, { key, runOnce, flags });
+  }
+  return text;
+}
+
 async function run(selected, prompt, { dataDir, signal, timeoutMs = 60000, env = process.env, crew = false,
   runOnce = require('./company-assistant/ppt-map-model').runOnce,
   findCommand = require('./community-setup').findCommand, onActivity = () => {} } = {}) {
@@ -34,9 +65,9 @@ async function run(selected, prompt, { dataDir, signal, timeoutMs = 60000, env =
   }
   if (kind === 'codex' && !launchEnv.CODEX_HOME) launchEnv.CODEX_HOME = require('./codex-usage-scope')
     .resolveCodexUsageScope(require('./hub-config').getConfig(), { hubDataDir: dataDir }).home;
-  const helpResult = await runOnce({ command, args: kind === 'codex' ? ['exec', '--help'] : ['--help'], cwd, env: launchEnv, signal, timeoutMs, onActivity });
-  if (helpResult.aborted || signal?.aborted) throw new Error('已取消');
-  const help = String(helpResult.stdout || '') + String(helpResult.stderr || '');
+  if (signal?.aborted) throw new Error('已取消');
+  const help = await featureHelp(kind, runOnce, { command, cwd, env: launchEnv, signal, timeoutMs, onActivity });
+  if (signal?.aborted) throw new Error('已取消');
   const out = path.join(cwd, `${crypto.randomUUID()}.txt`);
   try {
     let args;

@@ -1039,7 +1039,7 @@ function codeAgentServeDisabledMcp({ dataDir }) {
 }
 
 // CodeAgent ACP 试点的会话对象：账号和模型沿用 PTY 启动算好的结果，只是不再常驻终端。
-function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir, permissionGate = null, beforeSend = null }) {
+function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir, freshLaunch, permissionGate = null, beforeSend = null }) {
   const serve = require('./codeagent-serve');
   // 先算好终端环境再取 serve：取到之后到 try 之前抛错会让专用 serve 的引用计数漏掉、永不关闭。
   const terminalEnv = serve.serveEnv(env, { configDirEnv: config.configDirEnv, configDir: config.configDir });
@@ -1048,11 +1048,23 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   const remote = opts.codeagentRemote || null;
   const bridgeCard = false, assistantCard = false, bridgeSession = null;
   // 分身镜像本来就不带 MCP，也不叠加；分身退回共享 serve 时照常带这份名单。
-  const serveMcpOff = remote || permissionGate ? [] : codeAgentServeDisabledMcp({ dataDir });
+  // 精简「不加载外接工具」（2026-12-13 产品负责人定，启动中心「外接工具」一行）：这类会话借一台禁用了全部 MCP（白名单 read-KIA 除外）的共享后台；
+  // 名单与资源页关掉的合在一起，名单不同的后台不混用（codeagent-serve-host 按禁用名单分份）。
+  const toolsOff = !remote && !permissionGate && require('./codeagent-tools-off').normalizeTools(opts.codeagentTools) === 'none';
+  const serveMcpOff = remote || permissionGate ? [] : require('./codeagent-market-mcp').serveDisabledMcp([...codeAgentServeDisabledMcp({ dataDir }),
+    ...(toolsOff ? require('./codeagent-tools-off').toolsOffList({ realHome: env.USERPROFILE || env.HOME || require('os').homedir(), configDir: config.configDir }) : [])]);
   // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
-  const sharedHost = () => require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-    disabledMcp: serveMcpOff,
+  // cardHome（2026-12-14 方案 A）：精简、标准的共享后台用独立配置目录，会话记录单独放，CodeAgent 每条命令不再扫全部历史（core/codeagent-card-home.js）。
+  const plainSharedHost = () => require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+    disabledMcp: serveMcpOff, cardHome: true, dataDir,
     settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
+  // 工具按需（2026-12-13）：精简、标准两档的个人共享后台经 MCP 网关按需起工具进程，同账号会话共用、闲置自动收（core/codeagent-lazy-mcp.js）；
+  // 不适用（关了开关、没登记 stdio MCP、读不懂 .cac.json）时就是原来的共享后台。原生档不经这里。
+  const sharedHost = () => require('./codeagent-lazy-mcp').acquireLazyMcpHost({ config, env, dataDir, disabledMcp: serveMcpOff,
+    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), shared: plainSharedHost });
+  // 只有个人共享卡能延后借用后台。专用卡的账号、镜像及权限沿用各自的创建路径。
+  const prepareOnInput = freshLaunch && opts.prepareOnInput === true && !opts.nativeRuntime && !opts.autonomous &&
+    !remote && !permissionGate && !bridgeSession && !require('./avatar-card-serve').isAvatarCard('codeagent', opts);
   const host = remote ? require('./codeagent-remote-host').createRemoteHost({ ...remote, env })
     : permissionGate ? require('./member-card-serve').acquireMemberCardHost({ sid: id, config, env, dataDir, readOnly: opts.memberReadOnly === true,
       cwd, addDirs: [...(opts.addDirs || []), ...(Array.isArray(opts.memberMcpRoots) ? opts.memberMcpRoots : [])], fullMcp: opts.memberMcpScope === 'full' })
@@ -1083,7 +1095,12 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     ...(permissionGate && opts.meetingId && !opts.hubTeamMember ? { guardNoLeader: true } : {}),
     // 会议伴侣的理解 / 问答会话（core/company-assistant/meeting.js）：附图不按主模型名单拦，见 codeagent-serve-session.js imageModel。
     ...(opts.meetingLane && !remote ? { meetingLane: String(opts.meetingLane) } : {}),
-    title: opts.title || '', systemPrompt, profileId: 'codeagent-serve', effort: opts.effort || '', resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
+    // 没带思考档的建会话路径（快捷新建、恢复等）：精简档按低档（2026-12-13 产品负责人定），其余沿用后台默认。
+    title: opts.title || '', systemPrompt, profileId: 'codeagent-serve',
+    effort: opts.effort || require('./session-creation-defaults').taskModeEffort('codeagent', require('./task-mode').modeFor({ ...opts, kind: 'codeagent' })),
+    resumeId: opts.resumeCCSessionId || opts.acpSid || undefined,
+    prepareOnInput, ...(prepareOnInput ? { acquireSharedHost: sharedHost } : {}),
+    prefetchProvider: !remote && !permissionGate && !!require('./task-mode').modeFor({ ...opts, kind: 'codeagent' }),
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
     spawnTerminal: ({ args, cols, rows, cwd: terminalCwd }) => require('./pty-host').spawnPty(ptyModule, 'cmd.exe',
@@ -2677,6 +2694,12 @@ class SessionManager extends EventEmitter {
     else if (this.memoryService?.hubRules?.isSystemPromptFile(opts.appendSystemPromptFile)) opts = { ...opts, appendSystemPromptFile: undefined };
     const id = opts.id || uuid();
     const freshLaunch = require('./session-history-state').isFreshLaunch(kind, opts);
+    // 精简默认不加载外接工具（2026-12-13 产品负责人定；Codex 复核 P1）：在主进程统一定，启动中心以外的新建入口（快捷新建、命令行等）同样生效。
+    // 明确选过的（none / all）照选的；新建、没选、任务档是精简 → none；恢复、改建等路径各自带回原值（旧会话没有记录的按「加载」，与改动前一样）。
+    if (isCodeAgentKind(kind)) {
+      const tools = require('./codeagent-tools-off').effectiveTools(opts, { kind, freshLaunch });
+      if (tools !== (opts.codeagentTools || '')) opts = { ...opts, codeagentTools: tools || undefined };
+    }
     // 下面一切照原逻辑。结构化会话不带旧试点标记（卡片接力 / Lite），免得旧处理器接手它的「后台」与回退。
     // 新建会话在默认打开结构化开关时，若当前环境里的 Claude / Codex 只是自定义 .cmd/.ps1 外壳脚本（无法不经 shell 直接拉起），
     // 自动退回真实终端启动，不让新建普通会话直接报错。
@@ -3225,7 +3248,8 @@ class SessionManager extends EventEmitter {
     }
 
     const accountLogin = kind === 'powershell' && opts[require('./account-login-terminal').AUTH_TERMINAL];
-    const shellArgs = accountLogin ? accountLogin.args : isAgent ? ['-NoProfile', '-NoLogo'] : [];
+    const nativeCodeAgent = kind === 'powershell' && opts[require('./codeagent-native-terminal').NATIVE_TERMINAL];
+    const shellArgs = nativeCodeAgent ? nativeCodeAgent.args : accountLogin ? accountLogin.args : isAgent ? ['-NoProfile', '-NoLogo'] : [];
     if (accountLogin) {
       // Replace, not merge: a subscription login must never inherit another account or API key.
       for (const key of Object.keys(sessionEnv)) delete sessionEnv[key];
@@ -3252,6 +3276,7 @@ class SessionManager extends EventEmitter {
       }
     }
     if (!spawnCwd) {
+      if (nativeCodeAgent) throw new Error('工作目录不可用，请重新选择本机目录。');
       spawnCwd = process.env.USERPROFILE || process.env.HOME || '.';
       if (cwdFellBack) {
         console.warn(`[cwd] 会话 ${id} 的 cwd 已失效，回落到 ${spawnCwd}：${cwdFellBack}`);
@@ -3514,6 +3539,15 @@ class SessionManager extends EventEmitter {
       try { require('./codeagent-cli-notify').applyCliNotifyEnv(sessionEnv); } catch (error) { console.warn('[codeagent] 完成提醒开关读取失败：' + error.message); }
       // CLI 的 --resume 只看当前工作目录对应的记录桶。回落、启动自愈、归档都会复制记录，同一个号于是有几份、各自增长：
       // 续接前把最新的那份放到这个桶（旧的改名备份），否则会"有记录却恢复失败"（A1-15），或接到停在回落那天的旧上下文（R57）。
+      // 精简 / 标准卡片会话的记录可能只在卡片后台的独立配置目录里（core/codeagent-card-home.js）：续接、改回终端、普通分支前，
+      // 先把最全的一份放进账号目录，下面按账号目录的续接核对与终端 --resume 才认得它（Gemini 复核 P1：否则改回终端成了空会话、续接号被清掉）。
+      if (!remoteCodeAgent) {
+        const nativeId = opts.resumeCCSessionId || opts.forkCCSessionId;
+        if (nativeId) {
+          try { require('./codeagent-card-home').ensureResumable({ configDir: codeagentConfig.configDir, runDir: codeagentConfig.configDir, cwd: spawnCwd, sessionId: nativeId, dataDir: getHubDataDir() }); }
+          catch (error) { console.warn('[codeagent] 续接前准备卡片会话记录失败：' + (error?.code || error?.message)); }
+        }
+      }
       opts = { ...opts, ...syncResumeTranscript({ id, kind, opts, cwd: spawnCwd, configDir: codeagentConfig.configDir, cwdFellBack }) };
       // 远程会话：不跑本机 CodeAgent 的参数探测与模型钉选（本机可能没装、模型清单也不是服务器那台的），只带上要接回的对话 ID。
       if (remoteCodeAgent) codeagentLaunch = { sessionId: opts.resumeCCSessionId || opts.acpSid || null, fixedModel: '', model: '', settingsModel: '', requiresMenu: false, remote: true };
@@ -3582,7 +3616,7 @@ class SessionManager extends EventEmitter {
     if (isCodex && opts.codexAccountAttempt) sessionEnv.CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT = opts.codexAccountAttempt;
     let ptyProcess;
     try { ptyProcess = isCodeAgentServe
-      ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(),
+      ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(), freshLaunch,
         permissionGate: opts.codeagentMemberCard === true ? this._memberCardGate(id, { ...opts, cwd: spawnCwd }) : null,
         beforeSend: opts.codeagentMemberCard === true ? () => this._memberCardSelfcheckSettled(id) : null })
       : structuredAcpCli
@@ -3642,7 +3676,7 @@ class SessionManager extends EventEmitter {
       cols: 120,
       rows: 30,
       cwd: spawnCwd,
-      env: sessionEnv,
+      env: nativeCodeAgent ? nativeCodeAgent.env : sessionEnv,
       useConpty: true,
       // With no renderer terminal, cursor inheritance stalls ConPTY at ESC[6n.
       // CodeAgent cards/resumes also start without xterm; enforce this here so
@@ -3849,6 +3883,9 @@ class SessionManager extends EventEmitter {
       ...(gatewayRoute ? { apiGatewayRoute: true } : {}),
       ...(writingContextWarning ? { writingContextWarning } : {}),
       ...(hubRulesSystem ? { hubRulesSystem: SessionManager.hubRulesRecord(hubRulesSystem) } : {}),
+      ...(nativeCodeAgent ? { nativeCodeAgent: true } : {}),
+      ...(require('./task-mode').modeFor({ ...opts, kind }) ? { taskMode: opts.taskMode } : {}),
+      ...(isCodeAgentKind(kind) && ['none', 'all'].includes(opts.codeagentTools) ? { codeagentTools: opts.codeagentTools } : {}),
       ...(opts.researchSessionId ? { researchSessionId: String(opts.researchSessionId) } : {}),
       ...(opts.hiddenFromSidebar ? { hiddenFromSidebar: true } : {}),
       ...(opts.openInBackground ? { openInBackground: true } : {}),
@@ -4312,7 +4349,7 @@ class SessionManager extends EventEmitter {
       return this._toPublic(info);
     }
 
-    if (kind === 'powershell' && !accountLogin) {
+    if (kind === 'powershell' && !accountLogin && !nativeCodeAgent) {
       ptyProcess.write('Set-PSReadLineOption -PredictionViewStyle ListView 2>$null; clear\r\n');
     }
 
@@ -6593,6 +6630,9 @@ ${treeKill}
     info = require('./session-channel-wiring').channelMetaView(info);
     return {
       ...require('./session-model-pin').modelPinFields(info),
+      ...(info.nativeCodeAgent === true ? { nativeCodeAgent: true } : {}),
+      ...(require('./task-mode').modeFor(info) ? { taskMode: info.taskMode } : {}),
+      ...(['none', 'all'].includes(info.codeagentTools) ? { codeagentTools: info.codeagentTools } : {}),
       // 千问 / GLM 走终端时没有 runtimeBackend，卡片提示（如 Token Plan 改道说明）也要随更新送到界面。
       ...(isAcpKind(info.kind) ? {cliRuntime:info.cliRuntime||null,nativeActionError:info.nativeActionError || null} : {}),
       ...(isCodeAgentKind(info.kind) ? { codeagentRunMode: info.codeagentRunMode === 'serve' ? 'serve' : 'pty',

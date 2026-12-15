@@ -180,6 +180,8 @@ function buildSessionResumeMeta(session, overrides = {}) {
     pinned: !!session.pinned,
     bottomed: !!session.bottomed && !session.pinned,
     ccSessionId: session.ccSessionId || null,
+    // 任务档（精简 / 标准）：重启、恢复按会话当前的档（三档补审：以前只靠退出前落盘兜住）。
+    ...(require('./task-mode').modeFor(session) ? { taskMode: session.taskMode } : {}),
     ...(session.codeagentRunMode ? { codeagentRunMode: session.codeagentRunMode } : {}),
     ...(session.codeagentRunMode !== 'serve' && session.codeagentServeFallbackReason ? { codeagentServeFallbackReason: String(session.codeagentServeFallbackReason).slice(0, 300) } : {}),
     ...(session.codeagentLiteFeature === true ? { codeagentLiteFeature: true } : {}),

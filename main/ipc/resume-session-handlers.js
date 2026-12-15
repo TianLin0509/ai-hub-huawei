@@ -502,6 +502,10 @@ function createResumeSessionHandler(deps) {
       ...(meta.visitorAccess ? { visitorAccess: meta.visitorAccess } : {}),
       ...(meta.visitorFp ? { visitorFp: meta.visitorFp } : {}),
       ...(meta.codexSpeedTier ? { codexSpeedTier: meta.codexSpeedTier } : {}),
+      ...(saved?.nativeCodeAgent === true && meta.kind === 'powershell'
+        ? require('../../core/codeagent-native-terminal').reopenTerminal({ ...saved, cwd: meta.cwd }) : {}),
+      ...(require('../../core/task-mode').modeFor(meta) ? { taskMode: meta.taskMode } : {}),
+      ...(/^codeagent(?:-resume)?$/.test(String(meta.kind || '')) ? { codeagentTools: meta.codeagentTools === 'none' ? 'none' : 'all' } : {}),
       geminiChatId: isGemini ? (meta.geminiChatId || null) : null,
       ...(isGemini ? {antigravityProfile:meta.antigravityProfile || null,
         antigravityProfileLabel:meta.antigravityProfileLabel || null,

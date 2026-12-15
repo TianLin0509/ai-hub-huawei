@@ -197,15 +197,33 @@ class CodeAgentServeSession extends AcpSession {
     this.liteParity = normalizeLiteParity(options.liteParity);
     // 开关随状态一起给界面（Esc 停止、排队序号等界面侧的退路也读这里）。
     this.runtime = { ...this.runtime, liteParity: this.liteParity };
+    // 首卡照常预热。后续个人新卡只预热后台，直到发送或实际使用会话功能才建立工具会话。
+    // prefetchProvider 只对可切档的独立卡片开启。恢复、远程和有守卫的卡片仍立即连接。
+    if (options.prepareOnInput && options.prefetchProvider && options.host?.refs > 1 && !options.host.remote &&
+        !options.resumeId && !options.restoredRuntime && !options.permissionGate) {
+      Object.assign(this.runtime, { state: 'idle', connection: 'unstarted', lazyStart: true, connectingSince: 0,
+        reason: '开始输入后准备 CodeAgent，也可以直接发送' });
+    }
     this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
     // 思考强度（Lite 体验补齐 effort）：启动中心选的档位按 thinking_config 预算随每条消息传给 serve；没选过就不传，沿用 serve 默认。
     this.effort = this.liteParity?.effort && liteCommands.EFFORTS.includes(options.effort) ? options.effort : null;
     this.options.clientFactory = () => {
+      // 原后台可能已经空闲退出。首次发送、直接使用会话功能和重连都走同一个工厂。
+      if (!this.host && options.acquireSharedHost) {
+        if (this.closed) throw new Error('会话已关闭');
+        this.host = options.host = options.acquireSharedHost();
+      }
+      const explicitId = this.options.resumeId, savedId = this.saved?.sessionId;
+      // 和 AcpSession 的会话归属校验保持一致。身份冲突时不做任何会话预读。
+      const resumeId = explicitId && savedId && explicitId !== savedId
+        ? null : explicitId || (this.freshStart ? null : savedId);
       const client = new CodeAgentServeClient({ host: this.host, cwd: options.cwd, model: options.model || '', provider: options.provider || '',
+        resumeId, prefetchProvider: options.prefetchProvider === true && !explicitId,
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
         guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
         dropImagesOnReject: !!options.meetingLane });
       this.applyEffort(client);
+      client.personalCard = !!options.acquireSharedHost && !options.permissionGate && !this.host?.remote;
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
       client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
       // 会议会话附图被拒、已去图重发：卡片上说一声，会议页按 imagesDroppedAt 在状态行写「这一轮截图没能附上」。
@@ -223,7 +241,7 @@ class CodeAgentServeSession extends AcpSession {
       });
       client.on('prompt-accepted', () => {
         if (this.client !== client || !this.active || this.closed || !this.notePromptDelivered()) return;
-        try { this.persist(); }
+        try { this.persist({ onlyTurn: this.active.turnId }); }
         catch (error) { this.emit('action-error', '群聊送达回执保存失败：' + error.message); }
       });
       client.on('subtasks', list => { if (this.client === client) this.publishLite({ liteSubtasks: liteSubtasksView(list) }); });
@@ -291,7 +309,7 @@ class CodeAgentServeSession extends AcpSession {
         const turn = this.history.get(this.active.turnId);
         if (!turn?.requireTranscriptIdentity) return;
         Object.assign(turn, binding);
-        try { this.persist(); }
+        try { this.persist({ onlyTurn: turn.id }); }
         catch (error) { this.emit('action-error', '群聊记录身份保存失败：' + error.message); }
       });
       const recover = error => {
@@ -323,6 +341,11 @@ class CodeAgentServeSession extends AcpSession {
       });
       return client;
     };
+    // 未输入的卡片没有工具会话，不应阻止最后一张在用卡关闭后的空闲回收。
+    if (this.runtime.connection === 'unstarted' && options.acquireSharedHost) {
+      this.host.release();
+      this.host = options.host = null;
+    }
   }
   print() { /* 后台显示的是真实终端，结构化输出只进卡片 */ }
 
@@ -818,7 +841,7 @@ class CodeAgentServeSession extends AcpSession {
 
   async settleRecoveredGroupTurn(turnId, stop) {
     const client = this.client;
-    const configDir = client?.host?.configDir;
+    const configDir = client?.host?.runConfigDir || client?.host?.configDir;
     const idleMs = configDir ? this.options.groupRecoveryRecordIdleMs ?? GROUP_RECOVERY_RECORD_IDLE_MS : 0;
     const tentativeMs = this.options.groupRecoveryTentativeMs ?? GROUP_RECOVERY_TENTATIVE_MS;
     const name = `${client?.sessionId}.jsonl`;
@@ -917,9 +940,24 @@ class CodeAgentServeSession extends AcpSession {
       return { ...recorded, status: 'completed', answerText: verdict.answerText, text: verdict.answerText, error: undefined,
         message: undefined, errorInfo: undefined, recoveryReason: undefined, promptDelivered: true };
     }
-    const recovered = await readStoredCodeAgentOutcome({ configDir: this.host?.configDir, cwd: this.options.cwd, sessionId: this.threadId, turn });
+    const recovered = await readStoredCodeAgentOutcome({ configDir: this.host?.runConfigDir || this.host?.configDir, cwd: this.options.cwd, sessionId: this.threadId, turn });
     if (recovered?.status !== 'completed') return recorded;
     return { ...recorded, ...recovered, recoveryReason: undefined, promptDelivered: true };
+  }
+
+  async prepareOnInput() {
+    if (this.closed || this.runtime.connection !== 'unstarted') return;
+    if (!this.options.acquireSharedHost) return this.start();
+    // 输入、粘贴、清空草稿都不应创建工具进程。输入时先唤醒共享服务；
+    // 紧跟的发送会从同一后台取得已在进行的 ensure，草稿不会长期持有引用。
+    if (!this.draftWarm) {
+      const host = this.options.acquireSharedHost();
+      this.draftWarm = (async () => {
+        try { await host.ensure(); }
+        finally { host.release(); }
+      })().finally(() => { this.draftWarm = null; });
+    }
+    await this.draftWarm;
   }
 
   // 首次连接（或重连）失败：记进账号冷却账本，请 Hub 无感改回终端方式；错误照原样抛给直接调用方。
@@ -927,6 +965,10 @@ class CodeAgentServeSession extends AcpSession {
     // 已经请 Hub 改回终端（守卫要求）：不再新建 serve 会话（终审 4：自检结论先于会话就绪到达的竞态）。
     if (this.guardReleased || this.startBlockedReason) throw serveHandoverError(this.fallbackReason || this.startBlockedReason);
     const cancelSeq = this.startCancelSeq || 0;
+    if (this.runtime.connection === 'unstarted') {
+      this.publishLite({ state: 'unknown', connection: 'connecting', lazyStart: false,
+        connectingSince: Date.now(), reason: '正在准备 CodeAgent' });
+    }
     try {
       const result = await super._start();
       this.everConnected = true;
@@ -1290,12 +1332,15 @@ class CodeAgentServeSession extends AcpSession {
   async refreshContextUsage() {
     const client = this.client;
     if (!this.liteParity?.contextUsage || this.closed || !client?.sessionId || client.closed) return null;
+    // 查询期间可能已有下一轮发出，不把前一轮的用量写进它。
+    const currentId = this.runtime.turnId;
+    const turn = this.history.get(currentId) || [...this.history.values()].at(-1);
     let usage;
     try { usage = await client.readContext(); } catch { return null; }
     if (this.closed || this.client !== client || usage.used == null || !usage.size) return null;
-    const turn = [...(this.history?.values?.() || [])].at(-1);
+    if (this.runtime.turnId !== currentId || (turn && this.history.get(turn.id) !== turn)) return null;
     // 写完让卡片重读一次：这一轮的统计行要立刻带上上下文百分比，不等下一次刷新。
-    if (turn) { turn.contextUsage = { used: usage.used, size: usage.size }; try { this.changed(); } catch { /* 记录保存失败另有提示 */ } }
+    if (turn) { turn.contextUsage = { used: usage.used, size: usage.size }; try { this.changed(null, { onlyTurn: turn.id }); } catch { /* 记录保存失败另有提示 */ } }
     this.emit('usage', { last: { totalTokens: usage.used }, modelContextWindow: usage.size });
     return usage;
   }
@@ -1308,10 +1353,22 @@ class CodeAgentServeSession extends AcpSession {
     const done = commandOutput => ({ ok: true, mode: 'acp-command', sendStatus: 'ok', commandOutput });
     const refuse = (message, code) => { throw Object.assign(new Error(message), { notSent: true, ...(code ? { code } : {}) }); };
     if (route.action !== 'undo') this.undoArmed = null;
+    // 工具按需网关后台（core/codeagent-lazy-mcp.js）：/mcp 在卡片里直接列工具的真实状态——CodeAgent 自己的 /mcp 只看得到「连着网关」。
+    const gatewayMcp = !!this.host?.lazyMcp;
+    if (route.action === 'terminal' && route.name === 'mcp' && gatewayMcp) {
+      const gw = require('./codeagent-mcp-gateway').peekGateway();
+      const acct = this.host.configDir;
+      const retry = /^retry\s+(\S.*)$/i.exec(route.args || '');
+      if (retry) {
+        const name = retry[1].trim();
+        return done(gw && gw.retryTool(acct, name) ? `已清掉 ${name} 的失败记忆，下次调用会立即重新启动它。` : `${name} 现在没在冷却（或没有这个工具），下次调用会照常启动。`);
+      }
+      return done(liteCommands.toolStatusText(gw ? gw.toolStatus(acct) : []));
+    }
     switch (route.action) {
       case 'blocked': return refuse(`/${route.name} 没有执行：它${route.reason}。`);
       case 'unknown': return refuse(liteCommands.unknownText(route), 'lite-unknown-command');
-      case 'help': return done(liteCommands.helpText(engine));
+      case 'help': return done(liteCommands.helpText(engine, { gatewayMcp }));
       case 'context': {
         await this.start();
         if (!this.threadId) return refuse('会话还没建好，先发一句话再看上下文用量');
@@ -1423,7 +1480,19 @@ class CodeAgentServeSession extends AcpSession {
   // serve 正忙着不是卡片发起的一轮（后台终端里的命令、serve 自己续跑）：等它空闲再发，最多等 10 分钟，之后照常发。
   async waitServeIdle(maxMs = SERVE_IDLE_WAIT_MS) {
     const until = Date.now() + maxMs;
-    while (Date.now() < until && !this.closed && this.client?.busyWithoutPrompt) await new Promise(resolve => setTimeout(resolve, 300));
+    while (Date.now() < until && !this.closed && this.client?.busyWithoutPrompt) {
+      // 后台命令结束立即唤醒，重连替换了 client 时仍按原周期复查。
+      const client = this.client;
+      await new Promise(resolve => {
+        const wake = () => {
+          clearTimeout(timer);
+          client.off?.('serve-idle', wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, Math.min(300, until - Date.now()));
+        client.once?.('serve-idle', wake);
+      });
+    }
   }
   // 用户点了「已核对，继续」：断线、结果不明的旧提示一并收起，不再挂到下一轮答完（审查 P1-3）。
   reviewUnknownSubmission(...args) {
@@ -1559,7 +1628,7 @@ class CodeAgentServeSession extends AcpSession {
       this.effort = value;
       this.options.effort = value;
       this.applyEffort();
-      if (!starting && this.client && this.client.thinkingSupported == null) await this.client.checkThinking?.().catch(() => null);
+      if (!starting && !model && this.client && this.client.thinkingSupported == null) await this.client.checkThinking?.().catch(() => null);
     }
     let resolved = null;
     if (model) {
@@ -1575,8 +1644,7 @@ class CodeAgentServeSession extends AcpSession {
       this.currentModel = this.client.model;
       this.options.model = this.client.model;
       this.options.provider = this.client.provider;
-      // 换了模型：重新确认它支不支持思考。
-      if (this.liteParity?.effort && this.client) { this.client.thinkingSupported = null; void this.client.checkThinking?.().catch(() => {}); }
+      // 启动时由 _start 统一查一次。中途切换由 switchModel 同步采用本次模型清单。
     }
     if (!this.bootstrapping) this.emit('bound', { threadId: this.threadId, model: this.currentModel, configOptions: this.liteParity?.effort ? liteCommands.effortConfigOptions(this.effort) : [] });
     this.persist();
@@ -1996,6 +2064,9 @@ class CodeAgentServeSession extends AcpSession {
   }
   kill() {
     if (this.closed) return;
+    // 只登记已闲置、明确关闭的个人卡。后台终端、审批、改道、休眠或正在执行的轮次均不碰。
+    if (this.client?.personalCard && !this.closeReason && !this.active && !this.terminal && !this.terminalStarting &&
+        !this.terminalCommandBusy && !this.recovering && !this.fellBack && !this.turnStuck()) this.client.retirement?.offer(this.client);
     // 关闭 Lite 会话时先让后台停下本轮（Lite 体验补齐 abortOnClose）：不然共享 serve 里这一轮会继续改文件、耗额度。
     // 只发一次中断、不等回音；关闭照常进行。只在真关闭时发：休眠、改回终端是 Hub 自己收会话，不替用户中断（closeReason='suspend'）。
     const client = this.client;
@@ -2011,7 +2082,7 @@ class CodeAgentServeSession extends AcpSession {
     if (this.onRemoteReconnecting) this.host.off?.('reconnecting', this.onRemoteReconnecting);
     if (this.onRemoteGaveUp) this.host.off?.('exit', this.onRemoteGaveUp);
     try { super.kill(); }
-    finally { this.host.release(); }
+    finally { this.host?.release(); }
   }
 }
 

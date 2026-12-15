@@ -97,6 +97,28 @@ function registerSessionIpc(ipcMain, deps) {
   const claudeModelPreferenceGuards = new Map();
   let claudeFastQueue = Promise.resolve();
 
+  // Only affects the next new user submission. Never restart a process or replay a turn.
+  ipcMain.on('codeagent:prepare-on-input', (_event, id) => {
+    const driver = sessionManager.sessions?.get(id)?.pty;
+    if (driver?.runtime?.connection !== 'unstarted' || !driver.prepareOnInput) return;
+    driver.prepareOnInput().catch(error => console.warn('[codeagent] prepare on input failed:', id, error.message));
+  });
+
+  ipcMain.handle('session:set-task-mode', (_event, payload = {}) => {
+    const { composerModeFor, normalizeTaskMode } = require('../../core/task-mode');
+    const sessionId = payload?.sessionId, taskMode = normalizeTaskMode(payload?.taskMode);
+    const session = sessionManager.getSession(sessionId);
+    if (!taskMode || !composerModeFor(session)) {
+      return { ok: false, message: '当前会话无法切换任务模式，请从启动中心新建。' };
+    }
+    const updated = sessionManager.updateSessionMeta(sessionId, { taskMode });
+    if (!updated) return { ok: false, message: '没有保存成功，请重新打开会话后再试。' };
+    // 当场落盘（与切模型一致）：不等界面防抖存盘，进程先退出或 Hub 崩溃后重启也是新档（三档补审）。
+    try { const saved = sessionManager.getSession(sessionId); if (saved) require('../../core/session-store').saveSessionFile(sessionId, saved); }
+    catch (error) { console.warn('[task-mode] 切档后落盘失败：' + error.message); }
+    return { ok: true, taskMode };
+  });
+
   ipcMain.handle('session:set-fast', (_event, payload = {}) => {
     const task = async () => {
       const {sessionId,enabled} = payload;
@@ -264,12 +286,25 @@ function registerSessionIpc(ipcMain, deps) {
     } catch {}
   }
   ipcMain.handle('session:prepare-launch-auth', async (_event, request = {}) => {
+    // 公司 Claude 卡片只提前读可选参数。执行体由主进程定位，不做登录或通用命令探测。
+    if (request.capabilitiesOnly === true) {
+      if (request.kind === 'claude') setImmediate(() => {
+        void require('../claude-preflight').prepareClaudeCapabilities().catch(() => {});
+      });
+      return { ok: true };
+    }
     void require('../../core/codeagent-capabilities').prepareForKind(request.kind);
     await prepareLaunchAuth?.(request.kind, { launchProfile: request.launchProfile });
     return { ok: true };
   });
   // 卡片成员标记只由 Hub 建成员时加（组队、群聊），界面层传来的不认（终审 4 建议）。
   ipcMain.handle('create-session', (_e, arg) => {
+    // 原生入口早于模型策略、工具勾选和规则注入。个人 CLI 从自己的配置读取账号和权限。
+    if (arg?.opts?.taskMode === 'native') {
+      if (arg.kind !== 'codeagent') throw new Error('只有本机 CodeAgent 可选择原生终端。');
+      require('../../core/company-ai-policy').assertKind(arg.kind);
+      return createSession(require('../../core/codeagent-native-terminal').nativeTerminal(arg.opts));
+    }
     if (arg && typeof arg === 'object' && arg.opts && typeof arg.opts === 'object' && 'codeagentMemberCard' in arg.opts) {
       arg = { ...arg, opts: { ...arg.opts } };
       delete arg.opts.codeagentMemberCard;
@@ -310,6 +345,8 @@ function registerSessionIpc(ipcMain, deps) {
         // 照常通知界面，并把没成的一步带回，由界面给一行提示（renderer/session-create-outcome.js）。
         // createRequestId 是新建弹窗这次请求的标识，不交给会话本身，只随 session-created 事件带回，界面据此认出「这次建的那个」。
         const { createRequestId, ...sessionOpts } = launchOpts;
+        // 只给用户从启动中心打开的新卡。后台任务、重启和恢复无需等待用户输入。
+        if (createRequestId && runtimeKind === 'codeagent') sessionOpts.prepareOnInput = true;
         const created = session => {
           let createWarning = null;
           try {
@@ -717,6 +754,8 @@ function registerSessionIpc(ipcMain, deps) {
       purpose: old.purpose, autonomous: old.autonomous, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true,
       pinned: old.pinned, bottomed: old.bottomed, meetingId: old.meetingId || undefined, mcpProfile: require('../../core/claude-mcp-profile').carriedMcpProfile(old.kind, old), contextMax: old.contextMax,
       completionNotificationEnabled: old.completionNotificationEnabled === true,
+      ...(old.taskMode ? { taskMode: old.taskMode } : {}),
+      ...(/^codeagent(?:-resume)?$/.test(String(old.kind || '')) ? { codeagentTools: old.codeagentTools === 'none' ? 'none' : 'all' } : {}),
       codeagentRunMode: old.codeagentRunMode, codeagentPoolAccount: old.codeagentPoolAccount, companyProxyAccount: old.companyProxyAccount,
       deepseekRoute: old.deepseekRoute, ...require('../../core/codeagent-model-choice').routeFields(old),
       // 点名了 API 源的会话（R2）：改建后仍走同一个源，口径同 resume-session-handlers 的恢复（没有源 id 的老网关会话 = 默认源）。
@@ -735,6 +774,8 @@ function registerSessionIpc(ipcMain, deps) {
     const opts = launch ? overlayLaunchConfig(base, old) : { ...base };
     // Hub 小工具勾选以会话当前记下的为准（包2 第二版），原地重建不退回全挂。
     if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
+    if (old.taskMode && require('../../core/task-mode').modeFor(old)) opts.taskMode = old.taskMode;
+    if (/^codeagent(?:-resume)?$/.test(String(old.kind || ''))) opts.codeagentTools = old.codeagentTools === 'none' ? 'none' : 'all';
     // 运行方式以会话当前值为准（serve 回落后已标成 pty，不能被旧启动参数里的 serve 带回去）。
     if (old.codeagentRunMode) opts.codeagentRunMode = old.codeagentRunMode;
     for (const key of ['resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id', 'launchConfigPending']) delete opts[key];
@@ -803,6 +844,7 @@ function registerSessionIpc(ipcMain, deps) {
       cwd: old.cwd, title: old.title, model: sessionModelId(old), permissionMode: old.permissionMode, workspaceGuard: old.workspaceGuard === true, purpose: old.purpose, visitorAccess: old.visitorAccess, visitorFp: old.visitorFp,
       featureAgent: old.featureAgent, featureAgentChoice: old.featureAgentChoice, autonomous: old.autonomous, noInheritCursor: old.noInheritCursor,
       openInBackground: old.openInBackground, addDirs: old.addDirs, workspaceLabel: old.workspaceLabel, hubTeamMember: old.hubTeamMember === true, pinned: old.pinned, codeagentPoolAccount: old.codeagentPoolAccount,
+      ...(/^codeagent(?:-resume)?$/.test(String(old.kind || '')) ? { codeagentTools: old.codeagentTools === 'none' ? 'none' : 'all' } : {}),
       // 群聊卡片成员改回终端仍留在原群聊里（组队成员靠 hubTeamMember 与名册认回）。
       ...(old.meetingId ? { meetingId: old.meetingId } : {}),
       ...(old.meetingId && old.groupChatMember === true ? { groupChatMember: true } : {}),
@@ -811,6 +853,8 @@ function registerSessionIpc(ipcMain, deps) {
       ...require('../../core/codeagent-model-choice').routeFields(old),
     };
     const opts = { ...base, codeagentRunMode: 'pty' };
+    // 启动等待期间用户可能切过档，以当前会话为准。
+    if (require('../../core/task-mode').modeFor(old)) opts.taskMode = old.taskMode;
     if (Array.isArray(old.hubTools)) opts.hubTools = old.hubTools.slice();
     if (old.memberReadOnly === true) opts.memberReadOnly = true; else delete opts.memberReadOnly;
     for (const key of ['codeagentLiteFeature', 'codeagentMemberCard', 'meetingLane', 'explicitCodeagentLite', 'lowOverheadServe', 'resumeCCSessionId', 'acpSid', 'nativeRuntime', '_openLeaseNonce', 'id']) delete opts[key];
@@ -1517,6 +1561,8 @@ function registerSessionIpc(ipcMain, deps) {
       require('../../core/codeagent-quit-cleanup').runQuitSteps([
         ['dsh-card-hosts', () => require('../../core/dsh-card-host').shutdownDshCardHosts()],
         ['serve-hosts', () => require('../../core/codeagent-serve-host').shutdownHosts()],
+        // 工具按需网关拉起的 MCP 进程（core/codeagent-mcp-gateway.js）：serve 之后收，免得还在答的调用先断。
+        ['mcp-gateway', () => require('../../core/codeagent-mcp-gateway').shutdownGatewaySync()],
         ['remote-hosts', () => require('../../core/codeagent-remote-host').shutdownRemoteHosts()],
         ['temp-serves', () => { temp = require('../../core/codeagent-serve').shutdownTempServes(); }],
       ]);
@@ -2503,6 +2549,10 @@ function registerSessionIpc(ipcMain, deps) {
     return sessionManager.getSessionBuffer(sessionId);
   });
 
+  // 测试用（2026-12-13 工具按需网关安装包实测，tests/20261213-hubh-package-lazymcp-claude.js）：这个会话实际挂在哪个 CodeAgent 后台上。
+  // 只回：是不是共享后台、后台是否启用了工具按需网关且准备成功、后台进程号。
+  ipcMain.handle('debug:get-session-backend', (_e, sessionId) => require('../../core/codeagent-lazy-mcp').sessionBackendInfo(sessionManager.sessions?.get?.(sessionId)));
+
   ipcMain.handle('get-session-buffer-snapshot', (_e, sessionId) => {
     if (typeof sessionManager.getSessionBufferSnapshot === 'function') {
       return sessionManager.getSessionBufferSnapshot(sessionId);
@@ -2855,6 +2905,11 @@ function registerSessionIpc(ipcMain, deps) {
     }
 
     if (overrides) return { ok: false, error: 'restart-overrides-unsupported', message: '该会话没有可恢复的原生历史，不能按新模型重启' };
+    let reopen = {};
+    if (old.nativeCodeAgent === true) {
+      try { reopen = require('../../core/codeagent-native-terminal').reopenTerminal(old); }
+      catch (error) { return { ok: false, error: 'native-codeagent-unavailable', message: error.message }; }
+    }
     // PowerShell has no provider-native thread.  Restarting it intentionally
     // creates a fresh shell while retaining the Hub card's UX metadata.
     // 先按要沿用的线路核一次能否启动（如点名的 API 源已被删除）：不行就保留旧卡片、说清原因，不先关掉再建失败让卡片消失。
@@ -2864,6 +2919,7 @@ function registerSessionIpc(ipcMain, deps) {
     sessionManager.closeSession(sessionId, { rebuild: true });
     // 登记打开时遇到「进程身份核对中」会等后台查完再试（retryWhenOwnershipBusy，审查 P1-4）。
     const createFresh = () => require('../../core/session-open-ownership').retryWhenOwnershipBusy(() => sessionManager.createSession(old.kind, {
+      ...reopen,
       id: old.id,
       ...(old.title ? { title: old.title } : {}),
       cwd: old.cwd,
@@ -2885,6 +2941,8 @@ function registerSessionIpc(ipcMain, deps) {
       ...(old.permissionMode ? { permissionMode: old.permissionMode } : {}),
       ...(old.workspaceGuard === true ? { workspaceGuard: true } : {}),
       ...(old.fastMode === false ? { fastMode: false } : {}),
+      ...(old.taskMode ? { taskMode: old.taskMode } : {}),
+      ...(/^codeagent(?:-resume)?$/.test(String(old.kind || '')) ? { codeagentTools: old.codeagentTools === 'none' ? 'none' : 'all' } : {}),
       ...(old.codexSpeedTier ? { codexSpeedTier: old.codexSpeedTier } : {}),
       ...(typeof old.contextMax === 'number' ? { contextMax: old.contextMax } : {}),
       // 后台自动会话没人守在终端前：重启后仍按自动档（权限旁路等）启动，和休眠恢复一致。
@@ -2900,6 +2958,13 @@ function registerSessionIpc(ipcMain, deps) {
     };
     // 远程会话（SSH 试点）的会话对象要异步收尾（断开 ssh、收远端 serve），立刻按同一 ID 新建会撞上「会话仍然存在」，
     // 会话就此消失；先等旧对象真正退出再建（同上面休眠恢复的做法）。
+    // 原生终端的 ConPTY 也会异步退出。不要与尚未释放的旧 ID 抢占同一标签。
+    if (old.nativeCodeAgent === true) {
+      return waitForSessionGone(sessionManager, sessionId).then(gone => {
+        if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '原生终端还在退出，请稍后重新打开。' };
+        return Promise.resolve(createFresh()).then(announce);
+      }).catch(error => ({ ok: false, error: 'restart-failed', message: error.message }));
+    }
     if (old.codeagentRemote) {
       return waitForSessionGone(sessionManager, sessionId).then(gone => {
         if (!gone) return { ok: false, error: 'restart-exit-timeout', message: '重新连接失败：旧连接迟迟没有关闭，请稍后再点「核对连接」' };

@@ -3,7 +3,10 @@
 // 记录只存可安全套回的选择（AI、模型、思考强度、MCP、权限、运行方式、工作目录、负责人），不存账号、key 或远程地址。
 // 纯函数 + localStorage 读写，单测见 tests/unit-launch-f1-history.test.js。
 
+const { normalizeTaskMode, supportsTaskMode } = require('../core/task-mode');
+const { taskModeLabel } = require('./launch-task-mode');
 const STORAGE_KEY = 'hub.launch.f1History.v1';
+const DEFAULTS_KEY = 'hub.launch.f1Defaults.v1';
 const LIMIT = 50;
 const FIELDS = ['kind', 'kindLabel', 'model', 'modelLabel', 'modelSource', 'modelTouched', 'companyPick', 'codeagentRoute', 'codeagentFollowCli',
   'effort', 'mcpProfile', 'mcpLabel', 'fastMode', 'codexSpeedTier', 'deepseekRoute', 'permission', 'permissionLabel', 'runMode',
@@ -25,6 +28,8 @@ function clean(record) {
     }
     out[key] = typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value;
   }
+  const taskMode = normalizeTaskMode(record.taskMode);
+  if (taskMode && supportsTaskMode(record.kind)) out.taskMode = taskMode;
   // 远程（SSH）只管一次，不记成可重放的运行方式。
   if (out.runMode === 'remote') delete out.runMode;
   out.at = Number.isFinite(record.at) ? record.at : Date.now();
@@ -36,7 +41,7 @@ function signature(record) {
   if (!record) return '';
   const pick = record.companyPick ? [record.companyPick.source, record.companyPick.gatewayId, record.companyPick.profileId, record.companyPick.model].join('/') : '';
   const dir = record.workspaceMode === 'existing' ? String(record.workspace?.path || '').toLowerCase() : record.workspaceMode || '';
-  return [record.kind, record.model || '', pick, record.effort || '', record.permission || '', record.runMode || '', record.mcpProfile || '', dir, record.leadSid || ''].join('|');
+  return [record.kind, record.model || '', pick, record.effort || '', record.permission || '', record.runMode || '', record.mcpProfile || '', dir, record.leadSid || '', normalizeTaskMode(record.taskMode)].join('|');
 }
 
 function parse(raw) {
@@ -48,6 +53,10 @@ function parse(raw) {
 
 function list(storage) {
   try { return parse(storage && storage.getItem(STORAGE_KEY)); } catch { return []; }
+}
+
+function readDefaults(storage) {
+  try { return JSON.parse(storage.getItem(DEFAULTS_KEY) || '{}') || {}; } catch { return {}; }
 }
 
 function add(storage, record) {
@@ -87,14 +96,16 @@ function describe(record, { full = false } = {}) {
   const model = record.modelLabel || record.model || '默认模型';
   const run = RUN_LABELS[record.runMode] || '';
   const mcp = record.mcpLabel || '';
+  const mode = taskModeLabel(record.taskMode);
   if (!full) {
-    return [record.kindLabel || record.kind, model, folderName(record), run, record.permissionLabel || '', mcp].filter(Boolean).join(' · ');
+    return [record.kindLabel || record.kind, model, mode, folderName(record), run, record.permissionLabel || '', mcp].filter(Boolean).join(' · ');
   }
   const when = record.at ? new Date(record.at) : null;
   const pad = n => String(n).padStart(2, '0');
   const lines = [
     `Agent：${record.kindLabel || record.kind}`,
     `模型：${model}${record.modelSource ? `（${record.modelSource}）` : ''}`,
+    mode ? `任务模式：${mode}` : '',
     `工作目录：${record.workspaceMode === 'existing' ? (record.workspace?.path || record.workspacePath || '') : folderName(record)}`,
     run ? `运行方式：${run}` : '',
     record.permissionLabel ? `权限模式：${record.permissionLabel}` : '',
@@ -108,7 +119,7 @@ function describe(record, { full = false } = {}) {
 // 最近配置的小标签：模型 · 目录名 · 权限，短到一行能放 2–3 个。
 function chipText(record) {
   if (!record) return '';
-  return [record.modelLabel || record.kindLabel || record.kind, folderName(record), record.permissionLabel || ''].filter(Boolean).join(' · ');
+  return [record.modelLabel || record.kindLabel || record.kind, taskModeLabel(record.taskMode), folderName(record), record.permissionLabel || ''].filter(Boolean).join(' · ');
 }
 
-module.exports = { STORAGE_KEY, LIMIT, clean, signature, list, add, last, clear, describe, chipText, folderName, shortPath, RUN_LABELS };
+module.exports = { STORAGE_KEY, DEFAULTS_KEY, readDefaults, LIMIT, clean, signature, list, add, last, clear, describe, chipText, folderName, shortPath, RUN_LABELS };

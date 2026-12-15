@@ -29,11 +29,29 @@ function websocketVersionSupported(version) {
   const match=String(version).match(/\b(\d+)\.(\d+)\.(\d+)\b/);
   return !!match && (Number(match[1])>0 || Number(match[2])>=171);
 }
+// Structured cards use a separate server per writer, but --version describes
+// the executable alone. Retain one successful native probe (or its in-flight
+// promise), never a server, launch environment, wrapper or account response.
+let lastVersionProbe;
 async function probeVersion(launch,options) {
   if(options.versionProbe)return options.versionProbe(launch);
   if(launch.env?.CLAUDE_HUB_DATA_DIR && launch.env?.CLAUDE_HUB_CODEX_APP_SERVER_FIXTURE)return '0.171.0';
-  return new Promise((resolve,reject)=>execFile(launch.command,[...launch.args,'--version'],
+  const run = () => new Promise((resolve,reject)=>execFile(launch.command,[...launch.args,'--version'],
     {env:launch.env,windowsHide:true,timeout:8000},(error,stdout)=>error ? reject(error) : resolve(stdout.trim())));
+  const path = require('node:path');
+  if (launch.args.length || !path.isAbsolute(launch.command)
+      || !/^codex(?:\.exe)?$/i.test(path.basename(launch.command))) return run();
+  let stat;
+  try { stat = await require('node:fs/promises').stat(launch.command,{bigint:true}); }
+  catch { return run(); }
+  const key = [launch.command,stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].join('\0');
+  if (lastVersionProbe?.key === key) return lastVersionProbe.promise;
+  const entry = lastVersionProbe = {key,promise:run()};
+  let version;
+  try { return version = await entry.promise; }
+  finally {
+    if (lastVersionProbe === entry && !websocketVersionSupported(version)) lastVersionProbe = null;
+  }
 }
 
 function transportSafeArgs(args = []) {

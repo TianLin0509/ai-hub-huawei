@@ -79,9 +79,7 @@ function tuiAt(root) {
   return { root, modules, name, dir, version: pkg.version || '', peers: pkg.peerDependencies || {} };
 }
 // Node 解析包的规矩：从包自己的真实目录往上，每层的 node_modules 里找。界面包要的同代插件必须这样能找到。
-function resolveFrom(dir, name) {
-  let cur = dir;
-  try { cur = fs.realpathSync(dir); } catch (_) {}
+function resolveFrom(cur, name) {
   for (;;) {
     const file = path.join(cur, 'node_modules', name, 'package.json');
     if (fs.existsSync(file)) return { version: readJson(file)?.version || '' };
@@ -108,12 +106,16 @@ function peerCheck(tui, core) {
   try { semver = require('semver'); } catch (_) {}
   const fits = (v, range) => !semver || !v || !semver.valid(v) || semver.satisfies(v, String(range), { includePrerelease: true });
   const missing = [], wrong = [];
-  let coreFits = true;
+  let coreFits = true, pluginDir;
   for (const [name, range] of Object.entries(tui.peers || {})) {
     if (!(name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'))) continue;
     if (core && core.version && !fits(core.version, range)) coreFits = false;
     if (name === '@deepseek-ai/dsh') continue;
-    const hit = resolveFrom(tui.dir, name);
+    // 所有插件从同一个界面包目录向上找。只在这次检查中复用，重装或换链接后下次重新解析。
+    if (!pluginDir) {
+      try { pluginDir = fs.realpathSync(tui.dir); } catch (_) { pluginDir = tui.dir; }
+    }
+    const hit = resolveFrom(pluginDir, name);
     if (!hit) missing.push(name);
     else if (!fits(hit.version, range)) wrong.push(`${name}@${hit.version}`);
   }
@@ -160,14 +162,13 @@ function programsRoots(env) {
   return names.map(n => path.join(programs, n)).filter(d => fs.existsSync(path.join(d, 'node_modules')));
 }
 
-function candidateRoots(env) {
-  const list = [];
-  const push = (root, source) => { if (root && path.isAbsolute(root) && !list.some(c => sameDir(c.root, root))) list.push({ root, source }); };
+// 先看记录和全局 npm。只在前面的目录不配套时才扫描定位中心、PATH 等后续来源。
+function* candidateRoots(env) {
   try {
     const file = path.join(os.homedir(), '.dsh', 'hub-cli-runtime.json');
-    if (fs.existsSync(file)) push(readJson(file)?.root, 'recorded');
+    if (fs.existsSync(file)) yield { root: readJson(file)?.root, source: 'recorded' };
   } catch (_) {}
-  if (env.APPDATA) push(path.join(env.APPDATA, 'npm'), 'npm-global');
+  if (env.APPDATA) yield { root: path.join(env.APPDATA, 'npm'), source: 'npm-global' };
   // 2026-11-20：定位中心以命令为准找到的 dsh（解析 dsh.cmd / dsh.ps1 命令壳、npm link 的源码自建版、注册表最新 PATH、fnm / volta 等），
   // 它们的核心所在的全局目录也当候选；核心包不在 node_modules 里（内源版、源码自建）时按包自己的目录。
   try {
@@ -175,12 +176,11 @@ function candidateRoots(env) {
       const f = c.form;
       if (!f || f.kind !== 'node' || !f.pkg || c.source === 'hub-managed') continue;
       const m = /^(.*?)[\\/]node_modules[\\/]@deepseek-ai[\\/]dsh[\\/]/i.exec(f.script);
-      if (m) push(m[1], 'user');
+      if (m) yield { root: m[1], source: 'user' };
     }
   } catch (_) { /* 定位中心不可用时只看下面原来的目录 */ }
-  for (const r of userInstalledRoots(env)) push(r, 'user');
-  for (const r of programsRoots(env)) push(r, 'programs');
-  return list;
+  for (const root of userInstalledRoots(env)) yield { root, source: 'user' };
+  for (const root of programsRoots(env)) yield { root, source: 'programs' };
 }
 
 // 一句话讲清「在哪找到了什么、缺什么」，体检、报错卡、会话错误都用它。
@@ -201,39 +201,55 @@ function describeRuntimeIssue(d) {
   }
 }
 
-function diagnoseDshRuntime(entry = {}, env = process.env) {
-  const explicit = entry.cliRoot || env.AI_HUB_DSH_CLI_ROOT;
-  const desktop = findDshDesktop(env);
-  let userOwn = null;
-  const result = (state, core, tui, extra = {}) => ({ state, core: core || null, tui: tui || null, desktop, missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra });
-  const runtimeOf = (core, tui) => ({ root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
-  let managed = null;
+function managedPair(env) {
   try {
     const dir = require('./cli-tools/registry').managedDshRoot(env);
     const core = dir && coreAt(dir), tui = dir && tuiAt(dir);
-    if (core && tui) managed = { core: { ...core, source: 'hub' }, tui: { ...tui, source: 'hub' } };
+    if (core && tui) return { core: { ...core, source: 'hub' }, tui: { ...tui, source: 'hub' } };
   } catch (_) {}
+  return null;
+}
+
+function diagnoseDshRuntime(entry = {}, env = process.env, { forLaunch = false } = {}) {
+  const explicit = entry.cliRoot || env.AI_HUB_DSH_CLI_ROOT;
+  let userOwn = null;
+  const result = (state, core, tui, extra = {}) => {
+    // 桌面版只能用于诊断。正常启动不扫它，完整体检、启动失败仍给出原来的提示。
+    const desktop = forLaunch && extra.runtime ? null : findDshDesktop(env);
+    return { state: state === 'none' && desktop ? 'desktop-only' : state, core: core || null, tui: tui || null,
+      desktop, missing: [], wrong: [], userRoot: userOwn ? userOwn.root : null, ...extra };
+  };
+  const runtimeOf = (core, tui) => ({ root: core.root, modules: core.modules, entryPath: core.entryPath, tuiPackage: tui.name });
   if (explicit) {
     const core = path.isAbsolute(explicit) ? coreAt(explicit) : null, tui = path.isAbsolute(explicit) ? tuiAt(explicit) : null;
     if (core && tui) return result('ready', core, tui, { source: 'configured', runtime: runtimeOf(core, tui) });
     const message = `DSH CLI 终端运行环境不完整（设置里指定的目录 ${explicit} ${core ? '缺终端界面包（TUI）' : tui ? '缺 DSH 核心' : '里没有 DSH'}）`;
     // 指定目录不完整、Hub 自管的已装好：改用自管的。默认「一键补齐」只装 Hub 自管目录，装好要能立即生效（r26a 审查）。
+    const managed = managedPair(env);
     if (managed) return result('ready', managed.core, managed.tui, { source: 'hub', runtime: runtimeOf(managed.core, managed.tui),
       configured: explicit, configuredIssue: message });
     return result('configured-incomplete', core, tui, { source: 'configured', configured: explicit, message });
   }
-  const cores = [], tuis = [];
-  for (const c of candidateRoots(env)) {
-    const core = coreAt(c.root), tui = tuiAt(c.root);
-    if (core) cores.push({ ...core, source: c.source });
-    if (tui) tuis.push({ ...tui, source: c.source });
+  const cores = [], tuis = [], seen = new Set();
+  let incomplete = null;
+  for (const { root, source } of candidateRoots(env)) {
+    if (typeof root !== 'string' || !path.isAbsolute(root)) continue;
+    const key = path.resolve(root).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const core = coreAt(root), tui = tuiAt(root);
+    if (core) { core.source = source; cores.push(core); }
+    if (tui) { tui.source = source; tuis.push(tui); }
+    if (!core || !tui) continue;
+    // 一键补齐的目标仍是首个同时有核心和界面包的用户目录，即使缺插件。
+    userOwn ||= core;
+    const check = peerCheck(tui, core);
+    if (check.ok) return result('ready', core, tui, { source, runtime: runtimeOf(core, tui) });
+    incomplete ||= { core, tui, check };
   }
-  // 用户自己装的那份（哪怕 Hub 装的排在前面）：「装到我的全局 npm」要补的就是它。
-  userOwn = (cores.find(c => tuis.some(t => sameDir(t.root, c.root))) || cores[0] || tuis[0] || null);
-  // 1. 用户自己装的、同一目录、齐全配套 → 直接用（用户的优先）。
-  const same = cores.map(core => ({ core, tui: tuis.find(t => sameDir(t.root, core.root)) })).filter(p => p.tui);
-  for (const p of same) if (peerCheck(p.tui, p.core).ok) return result('ready', p.core, p.tui, { source: p.core.source, runtime: runtimeOf(p.core, p.tui) });
+  userOwn ||= cores[0] || tuis[0] || null;
   // 2. Hub 一键安装的（签名整合包）排在用户「半成品」前面：点「一键补齐」后马上能用，不被缺插件的那份挡住。
+  const managed = managedPair(env);
   if (managed) return result('ready', managed.core, managed.tui, { source: 'hub', runtime: runtimeOf(managed.core, managed.tui) });
   // 3. 核心在 A、界面包在 B：界面包那边同代插件齐、和 A 的核心配套，就由 Hub 接起来（见 pairedModules）。
   for (const core of cores) for (const tui of tuis) {
@@ -242,10 +258,10 @@ function diagnoseDshRuntime(entry = {}, env = process.env) {
       runtime: { root: tui.root, modules: tui.modules, entryPath: core.entryPath, tuiPackage: tui.name, split: { coreRoot: core.root, tuiRoot: tui.root } } });
   }
   // 4. 同一目录但缺插件或不配套：照旧交给它启动（以前就是这样，有的缺了也能跑），体检和报错卡讲清缺什么、给一键补齐。
-  if (same.length) {
-    const p = same[0], chk = peerCheck(p.tui, p.core);
-    return result(chk.coreFits && !chk.wrong.length ? 'incomplete' : 'mismatch', p.core, p.tui,
-      { source: p.core.source, missing: chk.missing, wrong: chk.wrong, runtime: runtimeOf(p.core, p.tui) });
+  if (incomplete) {
+    const { core, tui, check } = incomplete;
+    return result(check.coreFits && !check.wrong.length ? 'incomplete' : 'mismatch', core, tui,
+      { source: core.source, missing: check.missing, wrong: check.wrong, runtime: runtimeOf(core, tui) });
   }
   if (cores.length && tuis.length) {
     const chk = peerCheck(tuis[0], cores[0]);
@@ -253,12 +269,11 @@ function diagnoseDshRuntime(entry = {}, env = process.env) {
   }
   if (cores.length) return result('core-no-tui', cores[0], null);
   if (tuis.length) return result('tui-no-core', null, tuis[0]);
-  if (desktop) return result('desktop-only', null, null);
   return result('none', null, null);
 }
 
 function resolveDshCliRuntime(entry = {}, env = process.env) {
-  const d = diagnoseDshRuntime(entry, env);
+  const d = diagnoseDshRuntime(entry, env, { forLaunch: true });
   if (d.runtime) return d.runtime;
   const text = d.state === 'configured-incomplete' ? `${d.message}。${DSH_REPAIR_HINT}`
     : `请先安装 DSH CLI 终端运行环境：${describeRuntimeIssue(d)}。${DSH_REPAIR_HINT}`;

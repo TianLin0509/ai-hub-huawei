@@ -95,8 +95,8 @@ class DshCardSession extends AcpSession {
     return super.finish(active, status, error, nativeResult);
   }
 
-  loadHistory() {
-    super.loadHistory();
+  loadHistory(options) {
+    super.loadHistory(options);
     const file = this.options.terminalLog;
     if (!file) return;
     let stat;

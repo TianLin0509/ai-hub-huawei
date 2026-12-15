@@ -44,15 +44,21 @@ async function endProcess(proc, port, token, endJob, { recorded = token } = {}) 
   } finally { if (entry) pendingKills.delete(entry); }
 }
 const JOB_END_WAIT_MS = 3000;
+const CARD_SYNC_MS = 60_000;
 
 class ServeHost extends EventEmitter {
   // key：登记名（共享 serve 按账号配置目录；卡片成员专用 serve 按会话，core/member-card-serve.js）。
   // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
   constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
     key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false, settingsOptional = false,
-    disabledMcp = [], mcpFlagSupport = null }) {
+    disabledMcp = [], mcpFlagSupport = null, beforeStart = null, cardHome = false, dataDir = '' }) {
     super();
     this.setMaxListeners(0);
+    // cardHome：精简 / 标准卡片共享后台用独立配置目录（会话记录单独放，core/codeagent-card-home.js）；dataDir 定它放在哪。
+    // runConfigDir：这一代后台实际用的配置目录（独立目录没启用或没建成时就是账号配置目录）。
+    this.cardHome = cardHome === true;
+    this.dataDir = dataDir || '';
+    this.runConfigDir = configDir;
     // settingsOptional：共享 serve 的 PowerPoint 拦截设置（core/powerpoint-guard.js）是加固项，
     // 这一版 serve 带 --settings 起不来时去掉它重起一次，不让卡片整体退回终端；成员 serve 的设置是守卫本身，不去掉。
     Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity, settingsOptional });
@@ -63,6 +69,11 @@ class ServeHost extends EventEmitter {
     this.mcpFlagSupport = mcpFlagSupport;
     this.mcpFlagBroken = false; // 带禁用参数起不来、去掉后起来了：这个 serve 之后都不带
     this.mcpFlagUsed = false;
+    // beforeStart：真正拉起进程前的异步准备（工具按需网关建镜像用户目录，core/codeagent-lazy-mcp.js），返回 { env } 换掉启动环境。
+    // 每个主机只准备一次（换代重启沿用）；准备失败照原环境起（与改动前一样，只记一行原因）。
+    this.beforeStart = typeof beforeStart === 'function' ? beforeStart : null;
+    this.prepared = false;
+    this.prepareIssue = '';
     this.key = key || hostKey(configDir);
     this.jobKey = '';
     this.lastActivityAt = Date.now();
@@ -112,6 +123,12 @@ class ServeHost extends EventEmitter {
     this.mcpFlagUsed = false;
     const disabledMcp = await this._mcpOffList();
     if (this.stopped) return this;
+    if (this.beforeStart && !this.prepared) {
+      try { const extra = await this.beforeStart(this); if (extra && extra.env) this.env = extra.env; }
+      catch (error) { this.prepareIssue = String(error && error.message || error).slice(0, 200); logLifecycle('serve-prepare-failed', this, { error: this.prepareIssue.slice(0, 120) }); }
+      this.prepared = true;
+      if (this.stopped) return this;
+    }
     this.mcpFlagUsed = disabledMcp.length > 0;
     const port = await serve.freePort();
     if (this.stopped) return this; // 等端口期间被停掉：不再起进程
@@ -119,10 +136,15 @@ class ServeHost extends EventEmitter {
     const cwd = this.cwd || this.configDir;
     fs.mkdirSync(cwd, { recursive: true });
     const spawnServe = this.spawnImpl || serve.spawnServe;
+    // 后台换代时旧实例已不存在，不把旧会话编号交给新进程。
+    if (this.personalShared) this.retirement = new (require('./codeagent-serve-retirement').SessionRetirement)();
+    const runDir = this._runConfigDir();
+    if (this.stopped) return this;
+    this.runConfigDir = runDir;
     const spawnedFrom = Date.now();
-    const proc = spawnServe({ command: this.command, port, token, configDir: this.configDir, cwd, ...(this.settingsFile ? { settingsFile: this.settingsFile } : {}),
+    const proc = spawnServe({ command: this.command, port, token, configDir: runDir, cwd, ...(this.settingsFile ? { settingsFile: this.settingsFile } : {}),
       ...(disabledMcp.length ? { disabledMcp } : {}),
-      env: serve.serveEnv(this.env || process.env, { configDirEnv: this.configDirEnv, configDir: this.configDir, keepHubIdentity: this.keepHubIdentity }) });
+      env: serve.serveEnv(this.env || process.env, { configDirEnv: this.configDirEnv, configDir: runDir, keepHubIdentity: this.keepHubIdentity }) });
     let exited = false, spawnError = '';
     proc.once('error', error => { exited = true; spawnError = error?.message || String(error); });
     // 出生时间窗：spawn 前 1 秒到 spawn 返回后 2 秒，号码被复用的别的进程不会被认成它。
@@ -131,6 +153,7 @@ class ServeHost extends EventEmitter {
     if (jobKey) this.jobKey = jobKey;
     proc.once('exit', () => {
       exited = true;
+      if (this.proc === proc) this._stopCardSync();
       // 根进程退出：结束这一代的盒子，收掉脱离父进程的 bun / MCP 子进程（stop/restart 已结束过则不再重复调）。
       if (jobKey && this.jobKey === jobKey) this._endJob(jobKey);
       if (this.proc !== proc) return;
@@ -144,13 +167,45 @@ class ServeHost extends EventEmitter {
     const deadline = Date.now() + this.readyTimeoutMs;
     while (Date.now() < deadline && !exited) {
       const res = await serve.request(port, token, serve.HEALTH_PATH, { timeoutMs: 2000 });
-      if (res.status && res.status < 500) { logLifecycle('serve-started', this); return this; }
+      if (res.status && res.status < 500) { logLifecycle('serve-started', this); this._startCardSync(proc); return this; }
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     if (this.proc === proc) this.proc = null;
     await endProcess(exited ? null : proc, port, token, () => (jobKey && this.jobKey === jobKey ? this._endJob(jobKey, JOB_END_WAIT_MS) : null));
     throw Object.assign(new Error(spawnError ? `启动 CodeAgent serve 失败：${spawnError}` : 'CodeAgent serve 未能就绪'), { serveExited: exited });
   }
+  // 这一代后台用哪个配置目录：卡片共享后台按 core/codeagent-card-home.js 准备独立目录（每条命令省掉扫会话记录的约 2 秒）；
+  // 没启用、没建成都回到账号配置目录（与改动前一样），只记一行原因。不自动归档旧记录（2026-12-15）。
+  _runConfigDir() {
+    if (!this.cardHome || !this.dataDir) return this.configDir;
+    try {
+      const prep = require('./codeagent-card-home').prepareCardConfigDir({ configDir: this.configDir, dataDir: this.dataDir });
+      if (prep.issue) logLifecycle('serve-card-dir', this, { used: !!prep.dir, issue: String(prep.issue).slice(0, 80) });
+      return prep.dir || this.configDir;
+    } catch (error) {
+      logLifecycle('serve-card-dir', this, { used: false, issue: String(error?.message || error).slice(0, 80) });
+      return this.configDir;
+    }
+  }
+  // 用着独立配置目录时，运行中每分钟核对一次链接（Hub 写设置是先写临时文件再改名，硬链接会断；复核 P1-4）：断了就重新链回，
+  // 让在跑的后台读到新设置。登录文件分叉、关键文件链不上只记一行（这台后台继续用它已加载的登录，下一代后台按启动前的核对决定）。
+  // 登录文件分叉当场记下「整个替换过」：之后真实目录再续期也抹不掉这个结论，下一代后台不再用独立目录（Gemini 第二轮 P1-3）。
+  _startCardSync(proc) {
+    this._stopCardSync();
+    if (!this.cardHome || !this.runConfigDir || this.runConfigDir === this.configDir) return;
+    const timer = setInterval(() => {
+      if (this.proc !== proc || this.stopped) { this._stopCardSync(); return; }
+      try {
+        const cardHome = require('./codeagent-card-home');
+        const r = cardHome.syncCardDir({ configDir: this.configDir, dir: this.runConfigDir });
+        if (r.credNewerInCard) cardHome.markReplaced({ configDir: this.configDir, dataDir: this.dataDir });
+        if (!r.ok) logLifecycle('serve-card-dir', this, { used: true, issue: String(r.issue).slice(0, 80) });
+      } catch { /* 下一分钟再核对 */ }
+    }, CARD_SYNC_MS);
+    timer.unref?.();
+    this.cardSyncTimer = timer;
+  }
+  _stopCardSync() { if (this.cardSyncTimer) { clearInterval(this.cardSyncTimer); this.cardSyncTimer = null; } }
   _qos() { try { return (typeof this.jobQos === 'function' ? this.jobQos() : this.jobQos) || null; } catch { return null; } }
   // timeoutMs：关闭路径最多等这么久，超时照常走原来的进程树 + 端口结束兜底（盒子在后台继续收）。
   _endJob(key = this.jobKey, timeoutMs = 0) {
@@ -195,6 +250,7 @@ class ServeHost extends EventEmitter {
     if (!this.stopped && this.proc) logLifecycle('serve-stopped', this, { reason });
     this.stopped = true;
     clearTimeout(this.idleTimer);
+    this._stopCardSync();
     if (hosts.get(this.key) === this) hosts.delete(this.key);
     const proc = this.proc, port = this.port, token = this.token, jobKey = this.jobKey;
     this.proc = null;
@@ -233,6 +289,7 @@ function acquireHost(options) {
     else logLifecycle('serve-settings-stale', host, { want: options.settingsFile ? 'on' : 'off' });
   }
   if (!host || host.stopped) { host = new ServeHost({ ...options, key }); hosts.set(key, host); }
+  host.personalShared = true;
   host.retain();
   return host;
 }

@@ -106,7 +106,7 @@ test('launch center wiring: account field for company kinds on the company card,
   const source = fs.readFileSync(path.join(__dirname, '../renderer/workspace-controller.js'), 'utf8').replace(/\r\n/g, '\n');
   assert.match(source, /const companyAccountShown = \(kind = selectedKind\) => companyApiKind\(kind\) && !companyProxyStatus\?\.shared\n\s+&& \(companyPick\[kind\] \? companyPick\[kind\]\.source === 'company'/);
   assert.match(source, /if \(companyAccountShown\(\)\) Object\.assign\(opts, companyProxyAccountView\.launchOpts\(companyProxyChoice\)\);/);
-  assert.match(source, /if \(companyAccountShown\(\) && companyAccountState\(\)\.unavailable\) throw new Error/);
+  assert.match(source, /if \((?:!native && )?companyAccountShown\(\) && companyAccountState\(\)\.unavailable\) throw new Error/); // 原生档不查公司账号（本机独立原生终端）
   assert.match(source, /paintCodeagentAccount\(\);\n\s+paintCompanyAccount\(\);/);
   const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
   assert.match(html, /id="new-session-company-account-field"/);

@@ -340,15 +340,26 @@ function parseClaudeTranscriptEntries(entries, opts = {}) {
     && entry.isQueuedSupplement !== true;
   const turnOwner = [];
   if (opts.messageIdsOwnTurnOnly) {
-    const groups = (opts.excludeGroups || []).map(g => ({ entryIds: new Set(g.entryIds || []), messageIds: new Set(g.messageIds || []) }));
+    // 反查一次实际命中的记录，避免每读一帧都扫描全部实况轮次。
+    // 同一 uuid 可能归属多条记录；空消息号集合也是有效归属。
+    const groupsByEntry = new Map();
+    for (const group of opts.excludeGroups || []) {
+      const ids = new Set(group.messageIds || []);
+      for (const uuid of new Set(group.entryIds || [])) {
+        if (!groupsByEntry.has(uuid)) groupsByEntry.set(uuid, []);
+        groupsByEntry.get(uuid).push(ids);
+      }
+    }
     let start = 0, seenUser = false;
     const close = end => {
       // 一轮里可能有多条记录（正常提问 + 吸收进来的插话），命中的记录的消息号合在一起用。
-      let owned = null;
+      const matched = new Set();
       for (let i = start; i < end; i++) {
-        for (const g of groups) if (list[i] && g.entryIds.has(list[i].uuid)) { owned ||= new Set(); for (const id of g.messageIds) owned.add(id); }
+        const groups = list[i] && groupsByEntry.get(list[i].uuid);
+        if (groups) for (const group of groups) matched.add(group);
       }
-      const ids = owned || (seenUser ? null : excludeMessageIds);
+      const ids = matched.size ? new Set() : (seenUser ? null : excludeMessageIds);
+      for (const group of matched) for (const id of group) ids.add(id);
       for (let i = start; i < end; i++) turnOwner[i] = ids;
     };
     for (let i = 0; i < list.length; i++) if (isTurnStart(list[i])) { close(i); start = i; seenUser = true; }

@@ -4,6 +4,7 @@
 // Model IDs remain in models.defaults for existing callers and older configurations.
 const { MODEL_OPTIONS_BY_KIND } = require('./model-options');
 const { withDefaultModelInJson } = require('./default-model-preference');
+const { normalizeTaskMode, supportsTaskMode } = require('./task-mode');
 const EFFORT = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
@@ -29,6 +30,7 @@ function normalizeLaunchDefaults(kind, value, { strict = false } = {}) {
     take('effort', v => EFFORT[base].includes(v));
     take('mcpProfile', v => MCP.includes(v));
   }
+  if (supportsTaskMode(base)) take('taskMode', v => !!normalizeTaskMode(v));
   if (base === 'claude') take('fastMode', v => typeof v === 'boolean');
   if (base === 'codex' || base === 'deepseek') take('codexSpeedTier', v => SPEED.includes(v));
   // Ignore legacy account snapshots, including payloads from an older dialog.

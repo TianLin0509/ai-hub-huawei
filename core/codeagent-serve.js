@@ -187,6 +187,21 @@ function serveEnv(env, { configDirEnv, configDir, keepHubIdentity = false }) {
     if (/^CODEAGENT_HUB_/.test(key) || (!keepHubIdentity && /^CLAUDE_HUB_(?:SESSION_ID|PORT|TOKEN|TEAM_TOKEN|HOOK_AUTH|TEAM_AUTH)$/.test(key))) delete childEnv[key];
   }
   if (!keepHubIdentity) require('./project-mcp-neutral').stripHoisted(childEnv);
+  applyFastShellEnv(childEnv);
+  return childEnv;
+}
+
+// 卡片 CodeAgent 每条命令提速（2026-12-13 黄区 1.2616.01 五轮实测定因）：CodeAgent 会话第一次执行命令时用登录式 Git Bash
+// 抓一份 shell 快照，之后每条命令执行前都先 source 它。登录式 Git Bash 会加载 Git 自带的命令补全与提示符（51 个函数），
+// 快照把每个函数写成「eval $(echo … | base64 -d)」，Windows 上每还原一个函数就起 2 个进程，source 一次约 2.5 秒。
+// Git 自带的 /etc/profile.d/git-prompt.sh 认 WINELOADERNOEXEC：设了就不跑 git、不加载补全，快照里只剩 2 个函数（48,991 → 2,337 字节）。
+// 实测每条命令 5.1～5.3 秒 → 2.3～2.9 秒，首条 9.6 → 3.9 秒；补全和提示符只在人手动敲命令时有用，模型执行命令用不上。
+// 只加在 serve（卡片：精简、标准）环境里，原生终端不动；用户自己设了这个变量就不碰；AI_HUB_CODEAGENT_FAST_SHELL=0 关掉。
+function applyFastShellEnv(childEnv, { platform = process.platform } = {}) {
+  const off = Object.keys(childEnv).some(key => key.toUpperCase() === 'AI_HUB_CODEAGENT_FAST_SHELL' && childEnv[key] === '0');
+  if (platform !== 'win32' || process.env.AI_HUB_CODEAGENT_FAST_SHELL === '0' || off) return childEnv;
+  // Windows 的环境变量名不分大小写：用户设过任何大小写的写法都算设过，不再补一个（Codex 复核 P2）。
+  if (!Object.keys(childEnv).some(key => key.toUpperCase() === 'WINELOADERNOEXEC')) childEnv.WINELOADERNOEXEC = '1';
   return childEnv;
 }
 
@@ -633,5 +648,5 @@ function tempServePids() { return [...activeServes.keys()]; }
 // 选模型、启动传参仍跟 serveEnabled 走，不受这里影响。
 function quotaReadEnabled(env = process.env) { return env.AI_HUB_CODEAGENT_SERVE !== '0'; }
 
-module.exports = { SERVE_EMPTY_MODELS, liveTokens, killByToken, killByTokenInBackground, killByTokensInBackground, killByTokensSync, finishTokensSync, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
+module.exports = { SERVE_EMPTY_MODELS, liveTokens, killByToken, killByTokenInBackground, killByTokensInBackground, killByTokensSync, finishTokensSync, tempServeJobKeys: () => [...tempServeJobs.values()], spawnServe, serveEnv, applyFastShellEnv, prepareShadowHome, applyShadowHome, stripMcpServers, withAccountServe, tempServePids, SHADOW_DIR_NAME, killServeSync, killTree, serveEnabled, quotaReadEnabled, shutdownTempServes, resumeTempServes, resetTempServeShutdownForTest, withTempServe, request, getJson, freePort, portOwner, HEALTH_PATH, parseProviders, parseQuota, readAccount, toUsageSnapshot };
 Object.assign(module.exports, { SERVE_DISABLED_MCP_MIN_VERSION, serveDisabledMcpVersionOk, serveDisabledMcpSupported });

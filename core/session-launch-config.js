@@ -7,7 +7,7 @@
 //   只覆盖 model 会被快照里旧的 fixedModel 反压回去；供应商不跟着换会把新模型配到旧供应商上。
 // 「要不要按当前配置重建」不在这里比对：由成员详细配置保存时落的「启动配置待生效」标记（launchConfigPending）决定。
 
-const VALUE_KEYS = ['permissionMode', 'effort', 'mcpProfile', 'codexSpeedTier', 'contextMax', 'deepseekRoute', 'codeagentPoolAccount', 'companyProxyAccount'];
+const VALUE_KEYS = ['permissionMode', 'effort', 'mcpProfile', 'codexSpeedTier', 'contextMax', 'deepseekRoute', 'codeagentPoolAccount', 'companyProxyAccount', 'taskMode'];
 const BOOL_KEYS = ['workspaceGuard', 'fastMode'];
 const MODEL_PIN_KEYS = ['fixedModel', 'codeagentUserModel', 'modelPinSource'];
 const ROUTE_KEYS = ['codeagentModelProvider', 'codeagentModelProviderLabel', 'codeagentModelMenuLabel', 'codeagentRouteModel'];

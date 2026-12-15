@@ -572,12 +572,28 @@ class CodexNativeSession extends EventEmitter {
   readTranscript(options = {}) {
     const history=options.turnId ? [this.history.get(options.turnId)].filter(Boolean)
       : options.latestTurn ? [...this.history.values()].slice(-1) : [...this.history.values()];
-    const turns = history.map(t=>t.id === this.runtime.turnId
-      ? {...t,items:[...this.items.values()]} : t);
-    let cards = require('./codex-native-transcript').nativeTranscriptTurns(this.threadId,turns);
-    if(options.toolPreviews)cards=require('./codex-tool-details').compactCodexTools(cards,{hubSessionId:this.options.id,threadId:this.threadId});
+    const {nativeTranscriptTurns} = require('./codex-native-transcript');
+    const project = turns => nativeTranscriptTurns(this.threadId,turns.map(t=>t.id === this.runtime.turnId
+      ? {...t,items:[...this.items.values()]} : t));
     const limit = options.limit == null ? 50 : options.limit;
-    return Number.isFinite(limit) && limit >= 0 ? (options.fromTail === false ? cards.slice(0,limit) : cards.slice(-limit)) : cards;
+    let cards;
+    // A turn can contribute zero, one or several cards. Project the requested
+    // end in batches, stopping only when we have enough actual cards.
+    if (Number.isSafeInteger(limit) && limit > 0 && history.length > limit) {
+      const tail = options.fromTail !== false;
+      const batch = Math.ceil(limit / 2);
+      const pages = [];
+      for (let offset=0, count=0; offset<history.length && count<limit; offset+=batch) {
+        const end = history.length - offset;
+        const page = project(tail ? history.slice(Math.max(0,end-batch),end) : history.slice(offset,offset+batch));
+        pages.push(page);
+        count += page.length;
+      }
+      cards = (tail ? pages.reverse() : pages).flat();
+    } else cards = project(history);
+    if (Number.isFinite(limit) && limit >= 0) cards = options.fromTail === false ? cards.slice(0,limit) : cards.slice(-limit);
+    if(options.toolPreviews)cards=require('./codex-tool-details').compactCodexTools(cards,{hubSessionId:this.options.id,threadId:this.threadId});
+    return cards;
   }
   readToolResult(reference) {
     return require('./codex-tool-details').toolResult(this.readTranscript({turnId:reference.turnId,limit:Infinity}),reference,this.threadId);

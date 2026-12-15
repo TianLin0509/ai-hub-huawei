@@ -89,7 +89,8 @@ function removeMemberSettings(dataDir, sid, fsModule = fs) {
 //   根下只有一个名字的文件（链接数 1：成员在 ~ 下新建的、或「写临时文件再改名」替换掉的配置）不删，留在原处并写日志，
 //   清理报告「没清干净」；Hub 自己写的 .cac.json 照常删。
 // 多开（几个 Hub 窗口共用数据目录）：每个镜像旁边记一个 .owner（建它的 Hub 进程号与启动时间），清旧镜像只清进程已不在的。
-const MIRROR_SKIP = /^(\.cac\.json|ntuser.*|nul)$/i;
+// .cac.json 的备份、临时文件也不链：CodeAgent 原地写备份会经硬链接改到真实用户目录里那份（2026-12-13 工具按需网关复核）。
+const MIRROR_SKIP = /^(\.cac\.json.*|ntuser.*|nul)$/i;
 // 账号凭据与别的 AI 工具的配置不透传进镜像（AG P1-6③）：CodeAgent 账号凭据走 --config-dir 显式给，不经 ~；
 // 研发要用的 .gitconfig、.git-credentials、.npmrc、.ssh、.pip、AppData 照旧透传（负责人 12-05 定：保留真实 git/npm/ssh 配置）。
 const MIRROR_SKIP_DIRS = new Set(['.cac', '.claude', '.codex', '.claude-session-hub', '.aws', '.azure', '.kube', '.docker', '.gnupg', '.netrc', '.gemini']);
@@ -174,7 +175,7 @@ function clearMirror(dir, fsModule = fs) {
     try { st = fsModule.lstatSync(p); } catch { continue; }
     try {
       if (st.isSymbolicLink()) { try { fsModule.rmdirSync(p); } catch { fsModule.unlinkSync(p); } }
-      else if (st.isFile() && (name.toLowerCase() === '.cac.json' || Number(st.nlink) > 1)) fsModule.unlinkSync(p);
+      else if (st.isFile() && (/^\.cac\.json(\..*)?$/i.test(name) || Number(st.nlink) > 1)) fsModule.unlinkSync(p);
       // CodeAgent 自己在镜像用户目录里建的运行目录（镜像时特意不链 .cac，见 MIRROR_SKIP_DIRS）：真实目录，里面没有联接才整体删，
       // 不当成「成员新建的内容」留存（复审 S3：否则每次冷起都留下一份 -kept-*）。
       else if (st.isDirectory() && name.toLowerCase() === '.cac' && !hasLinkInside(p, fsModule)) {
@@ -190,23 +191,27 @@ function clearMirror(dir, fsModule = fs) {
 }
 // servers：调用方已选好的 MCP（对象，例如分身给空表）；给了就不需要成员 MCP 筛选模块，成员版、公开版都能建镜像；不给就按成员口径（与工作目录相关的 + read-KIA）选。
 // noProjectMcp：连项目 .mcp.json 的批准记录（enabledMcpjsonServers、enableAllProjectMcpServers）一起去掉（分身：工作目录换到代码仓库时也不拉起仓库里的 MCP）。
-function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', servers: presetServers = null, noProjectMcp = false, fsModule = fs }) {
+// fullBody：调用方已写好的整份 .cac.json（工具按需网关，core/codeagent-lazy-mcp.js）；给了就不再读真实 .cac.json、不筛 MCP。
+// linkAll：本人自己的共享后台用，除 Hub 数据目录外用户目录全部链进镜像（含 .cac、.claude 等），行为与直接用真实用户目录一致；
+//   成员、分身、联动不用它（那些镜像特意不带本人的账号与别的 AI 工具配置）。
+function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process.env, configDir = '', servers: presetServers = null, noProjectMcp = false, fullBody = null, linkAll = false, fsModule = fs }) {
   const realHome = env.USERPROFILE || env.HOME || os.homedir();
   if (!realHome) return { dir: '', issue: '找不到用户目录' };
   let state = {};
   let raw = null;
-  try { raw = fsModule.readFileSync(path.join(realHome, '.cac.json'), 'utf8'); } catch { raw = null; }
+  const given = fullBody && typeof fullBody === 'object' && !Array.isArray(fullBody) ? fullBody : null;
+  if (!given) { try { raw = fsModule.readFileSync(path.join(realHome, '.cac.json'), 'utf8'); } catch { raw = null; } }
   if (raw != null) {
     try { state = JSON.parse(raw.replace(/^﻿/, '')); } catch { return { dir: '', issue: '读不懂用户目录里的 .cac.json' }; }
     if (!state || typeof state !== 'object' || Array.isArray(state)) return { dir: '', issue: '读不懂用户目录里的 .cac.json' };
   }
-  let servers = presetServers && typeof presetServers === 'object' && !Array.isArray(presetServers) ? presetServers : null;
+  let servers = given ? {} : presetServers && typeof presetServers === 'object' && !Array.isArray(presetServers) ? presetServers : null;
   if (!servers) {
     // 调用方没给现成的 MCP：按成员口径筛。公开版没有成员 MCP 筛选模块（codeagent-member-mcp 只在成员版）：不建镜像，
     // 返回原因，调用方让这名成员改走终端（P2 同一路径）。调用方给了现成的（分身给空表）两版都照常建镜像。
     return { dir: '', issue: '公开版不带成员 MCP 筛选，这名成员改用终端方式运行' };
   }
-  const body = { ...require('./codeagent-serve').stripMcpServers(state), mcpServers: servers || {} };
+  const body = given || { ...require('./codeagent-serve').stripMcpServers(state), mcpServers: servers || {} };
   if (noProjectMcp) dropProjectMcpApprovals(body);
   const dir = homePath(dataDir, sid);
   // 硬链接不能跨盘：数据目录和用户目录不在同一个盘时，普通文件会全部链不上，提前说明并回退（终审 4 建议）。
@@ -233,7 +238,7 @@ function prepareMemberHome({ dataDir, sid, cwd = '', addDirs = [], env = process
   const missed = [];
   // 不把 Hub 自己的数据目录链进镜像：否则镜像里会出现指回自身祖先的循环联接，成员经 ~ 绕过「不改 Hub 数据」与读密钥的规则（终审 4）。
   // 跳过 .ai-hub-community，以及数据目录在用户目录下时它所在的顶层目录。成员的 hub / hub-team 命令用的是绝对路径与环境变量，不经 ~。
-  const skipTop = new Set(['.ai-hub-community', ...MIRROR_SKIP_DIRS]);
+  const skipTop = new Set(['.ai-hub-community', ...(linkAll ? [] : MIRROR_SKIP_DIRS)]);
   // 字面路径与真实路径（realpath：短名、junction、别名都解开）各算一次，取并集（AG P1-6①）。
   const realOr = p => { try { return fsModule.realpathSync.native(p); } catch { return path.resolve(p); } };
   for (const [h, d] of [[path.resolve(realHome), path.resolve(dataDir)], [realOr(realHome), realOr(dataDir)]]) {

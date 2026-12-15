@@ -126,9 +126,12 @@ async function main() {
     await click('#terminal-panel .floating-input-box');
     await c.send('Input.insertText', { text: ping });
     await enter();
-    for (const end = Date.now() + 30000; !traceText().includes('prompt: ' + ping);) { if (Date.now() > end) throw Error('回车后 CLI 没收到这句（输入框按回车没发出去）'); await sleep(300); }
+    // 精简 / 标准任务档的会话首句前面带 Hub 规则回执（<ai-hub-rules …>…</ai-hub-rules>）：允许有这一段，紧接着必须是原话。
+    const RECEIPT = '(?:<ai-hub-rules\\b[\\s\\S]*?</ai-hub-rules>\\s*)?';
+    const sent = new RegExp('prompt: ' + RECEIPT + ping);
+    for (const end = Date.now() + 30000; !sent.test(traceText());) { if (Date.now() > end) throw Error('回车后 CLI 没收到这句（输入框按回车没发出去）'); await sleep(300); }
     await until(`!${composer}.textContent.trim()`, '发送后输入框清空', 10000);
-    await until(`document.querySelector('#terminal-panel')?.textContent.includes(${j('FAKE-REPLY: ' + ping)})`, '回复显示在会话里', 45000);
+    await until(`new RegExp(${j('FAKE-REPLY: ' + RECEIPT + ping)}).test(document.querySelector('#terminal-panel')?.textContent || '')`, '回复显示在会话里', 45000);
     pass(step);
 
     step = '4 问问 Hub';
@@ -161,9 +164,15 @@ async function main() {
           '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
           '$selfPid = $PID',
           '$procs = @(Get-CimInstance Win32_Process -Filter "Name = \'powershell.exe\'" -ErrorAction Stop)',
+          // 只算被测 Hub 启动之后创建的进程：绿区等共享机上别的测试残留的轻舟宿主（早于被测 Hub）不算，
+          // 查不到被测 Hub 的创建时间同样 fail-closed（2026-12-15 338 冒烟误报：残留宿主早 45 分钟起、父进程已退出）。
+          `$hubProc = @(Get-CimInstance Win32_Process -Filter "ProcessId = ${Number(hub.pid)}" -ErrorAction Stop)`,
+          'if ($hubProc.Count -ne 1 -or -not $hubProc[0].CreationDate) { throw "hub process not found" }',
+          '$hubStart = $hubProc[0].CreationDate',
           '$qz = @()',
           'foreach ($p in $procs) {',
           '  if ($p.ProcessId -eq $selfPid) { continue }',
+          '  if ($p.CreationDate -and $p.CreationDate -lt $hubStart) { continue }',
           '  $c = [string]$p.CommandLine',
           `  $hit = ($c -match 'qingzhou-worker-boot\\.ps1|QINGZHOU_PS_MARKER') -or ($p.ParentProcessId -eq ${Number(hub.pid)} -and $c -match '\\s-Command\\s+-\\s*$')`,
           '  if (-not $hit -and $c -match "-EncodedCommand\\s+([A-Za-z0-9+/=]+)") {',

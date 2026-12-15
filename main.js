@@ -2972,6 +2972,8 @@ transcriptTap.on('progress-update', event => {
 const sessionSuspendLogWrite = require('./core/window-keep-rendering.js').createWindowEventLog(path.join(getHubDataDir(), 'logs', 'session-suspend.log'), { logger: {} });
 sessionManager.on('suspend-audit', row => { const { event, ...detail } = row || {}; sessionSuspendLogWrite(event || 'suspend-audit', detail); });
 require('./core/codeagent-serve-host').setLifecycleLog((event, detail) => sessionSuspendLogWrite(event, detail));
+// 工具按需网关（2026-12-13）的工具起停、起不来、冷却同样留痕，排查「某个工具用不了」时看这一份。
+require('./core/codeagent-mcp-gateway').setGatewayLog((event, detail) => sessionSuspendLogWrite('gateway-' + event, detail));
 sessionAutoSuspendScheduler = createSessionAutoSuspendScheduler({
   sessionManager,
   // 内存紧张提前休眠（2026-11-12）：休眠了哪些会话用提示告诉用户；助理的后台会话不列名字。

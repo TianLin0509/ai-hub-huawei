@@ -78,6 +78,8 @@ function readHead(file) {
 
 // paths：文件或目录（递归）；只读 .log/.txt/.json/.jsonl/.md，单文件读前 4 MB；跳过 node_modules、Chromium 二进制存储目录、
 // 符号链接和目录联接（卡片成员的镜像用户目录全是联接，不能顺着扫到真实用户目录）。读不了的文件跳过。
+// 硬链接（链接数 > 1）的文件同样跳过：镜像用户目录里的文件、卡片独立配置目录里的登录与设置文件都是用户真实文件的硬链接，
+// 内容是用户自己的（例如主目录里别的软件留下的 GBK 文本），不是这次运行的输出（2026-12-15 338 黄区网关包级测 garbled 11 处误报）。
 function scanPaths(paths, { onFile = null } = {}) {
   const hits = [];
   const visited = new Set();
@@ -98,7 +100,7 @@ function scanPaths(paths, { onFile = null } = {}) {
       for (const name of names.sort()) visit(path.join(abs, name), depth + 1, false);
       return;
     }
-    if (!st.isFile() || !EXTS.has(path.extname(abs).toLowerCase())) return;
+    if (!st.isFile() || !EXTS.has(path.extname(abs).toLowerCase()) || Number(st.nlink) > 1) return;
     let buf;
     try { buf = readHead(abs); } catch { return; }
     files += 1;

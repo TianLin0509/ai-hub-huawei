@@ -494,6 +494,37 @@ test('用户本来就开着后台终端：代输入后不把它设成到点收�
   assert.deepEqual(terminals[0].written, ['\x15', '/init', '\r']);
 });
 
+
+// 工具按需网关后台（2026-12-13 自审）：/mcp 在卡片里直接列工具真实状态，不开后台终端、不发给模型；/help 把 /mcp 列在卡片一组。
+test('工具按需网关后台：/mcp 在卡片里列工具状态、/mcp retry 清失败记忆；不开后台终端、不发给模型', async t => {
+  const G = require('../core/codeagent-mcp-gateway');
+  G.resetGatewayForTest();
+  const gwDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lite-mcp-'));
+  const gw = G.getGateway({ dataDir: gwDir });
+  t.after(() => { G.resetGatewayForTest(); fs.rmSync(gwDir, { recursive: true, force: true }); });
+  gw.register({ name: 'web-tool', config: { command: 'node', args: ['x.js'] }, cwd: gwDir, acct: 'acct-lite', baseEnv: {}, realHome: os.homedir() });
+  gw.register({ name: 'ssh-remote', config: { command: 'node', args: ['y.js'] }, cwd: gwDir, acct: 'acct-lite', baseEnv: {}, realHome: os.homedir() });
+  const { serve, session, terminals } = await setup(t);
+  serve.lazyMcp = true; serve.configDir = 'acct-lite';
+  const status = await session.send('/mcp');
+  assert.equal(status.mode, 'acp-command');
+  assert.match(status.commandOutput, /本机工具 2 个，由 Hub 按需启动/);
+  assert.match(status.commandOutput, /按需（2，用到时再起）：ssh-remote·每会话一份、web-tool/);
+  const retry = await session.send('/mcp retry web-tool');
+  assert.match(retry.commandOutput, /web-tool 现在没在冷却/);
+  const help = await session.send('/help');
+  assert.match(help.commandOutput, /在卡片里直接用：[\s\S]*\/mcp  本机工具状态[\s\S]*会自动在后台终端打开/);
+  assert.doesNotMatch(help.commandOutput.split('会自动在后台终端打开')[1], /\/mcp  /, '后台终端一组不再列 /mcp');
+  assert.equal(terminals.length, 0, '没开后台终端');
+  assert.equal(prompts(serve).length, 0, '没发给模型');
+});
+
+test('不经网关的卡片后台：/mcp 照旧开后台终端', async t => {
+  const { session, terminals } = await setup(t);
+  await session.send('/mcp');
+  assert.equal(terminals.length, 1, '普通共享后台：交给后台终端里的 CodeAgent /mcp');
+});
+
 // ---- 会议伴侣附图（2026-12-12 M1 返工 r1）----
 test('会议会话附图被 serve 拒收（415）：本轮去掉图片补一句说明重发一次，卡片提示「这一轮截图没能附上」；非会议会话不放开主模型拦图', async t => {
   const img = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lite-img-')), 'page-1.jpg');

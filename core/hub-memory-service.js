@@ -34,7 +34,7 @@ const { skipsHubRules, PREAMBLE: HUB_RULES_PREAMBLE } = require('./hub-rules');
 const withEnvelope = (record, prompt) => record.prefix != null ? record.prefix + prompt : prompt + record.appendix;
 // A context drop below half of its observed peak means the runtime compacted.
 // The same judgement is shared with group-chat rules (core/context-compaction.js).
-const { checkCompaction } = require("./context-compaction");
+const { checkCompaction, COMPACTION_MIN_PEAK } = require("./context-compaction");
 const contextIdentity = (s) =>
   [
     s.codexSid || s.ccSessionId || s.acpSid || s.id,
@@ -128,6 +128,11 @@ class HubMemoryService {
     this.sendToRenderer?.("memory:changed", {});
   }
   project(cwd) {
+    const p = this.projectLocation(cwd);
+    return { ...p, roots: readProjectSearchRoots(p.cwd).roots };
+  }
+  // 发送只需要当前项目的记忆位置。其他工作树的登记只在跨目录查找时读取。
+  projectLocation(cwd) {
     if (!cwd || !path.isAbsolute(cwd))
       throw new Error("请先选择一个有工作目录的 session");
     const base = projectRoot(cwd);
@@ -135,7 +140,6 @@ class HubMemoryService {
     return {
       id,
       cwd: base,
-      roots: readProjectSearchRoots(base).roots,
       dir: path.join(this.root, id),
       label: path.basename(base),
     };
@@ -158,8 +162,7 @@ class HubMemoryService {
   pointer(p) {
     return readJSON(path.join(p.dir, "current.json"), null);
   }
-  versionDir(p) {
-    const pointer = this.pointer(p);
+  versionDir(p, pointer = this.pointer(p)) {
     if (!pointer) return null;
     if (!/^[\w-]+$/.test(pointer.version)) throw new Error("记忆版本无效");
     return path.join(p.dir, "versions", pointer.version);
@@ -382,10 +385,10 @@ class HubMemoryService {
         send,
       );
     }
-    const p = this.project(s.cwd),
+    const p = this.projectLocation(s.cwd),
       pointer = this.pointer(p);
     if (!pointer) return send(prompt);
-    const file = path.join(this.versionDir(p), "DREAM_INDEX.md");
+    const file = path.join(this.versionDir(p, pointer), "DREAM_INDEX.md");
     const content = fs.readFileSync(file, "utf8");
     if (content.length > 16000)
       throw new Error("梦境索引超过上下文上限，请重新整理");
@@ -396,7 +399,7 @@ class HubMemoryService {
         r.version === pointer.version &&
         r.identity === identity,
     );
-    if (delivered && !this.compactedSince(delivered, s, receiptFile))
+    if (delivered && !this.compactedSince(delivered, s, receiptFile, history))
       return send(prompt);
     const id = submissionId || randomUUID();
     if (!/^[\w-]+$/.test(id)) throw new Error("提交编号无效");
@@ -436,16 +439,25 @@ class HubMemoryService {
     if(retry){if(retry.identity!==contextIdentity(s))throw new Error('同一提交编号的原生会话已变化，请重新提交');if(retry.userFingerprint!==hash(prompt))throw new Error('同一提交编号的规则消息已变化');return this.submitIndex(sid,withEnvelope(retry,prompt),options,retry,receiptFile,send);}
     let rules=null;
     try{rules=this.hubRules.injection();}catch(error){this.logger.error('[hub-rules] 读取规则失败：',error);}
+    const identity=contextIdentity(s);
+    const delivered=history.find(r=>r.status==='sent'&&r.identity===identity);
+    const context=checkCompaction(delivered?.peakContext,s.contextUsed);
+    // 未报告用量的客户端无法证明旧规则仍在，切档时保留完整规则。
+    const reuseBase = Number.isFinite(s.contextUsed) && s.contextUsed > 0 && !context.compacted;
+    rules=require('./task-mode').taskRules(s,rules,reuseBase ? delivered?.baseVersion : undefined);
     if(!rules)return send(prompt);
     // Claude 启动时已把同一版写进系统提示（session-manager 的 hubRulesSystemPrompt），压缩后也还在，不再随消息送。
     if(s.hubRulesSystem?.version===rules.version)return send(prompt);
-    const identity=contextIdentity(s),content=rules.content,version=rules.version;
-    const delivered=history.find(r=>r.status==='sent'&&r.identity===identity);
-    if(delivered?.version===version&&!this.compactedSince(delivered,s,receiptFile))return send(prompt);
+    const {content,version}=rules;
+    if(delivered?.version===version&&!this.compactedSince(delivered,s,receiptFile,history))return send(prompt);
     if(!/^[\w-]+$/.test(id))throw new Error('提交编号无效');
-    const prefix=`<ai-hub-rules ref="${id}">\n${HUB_RULES_PREAMBLE(rules.label)}\n${content}\n</ai-hub-rules>\n\n`;
+    const prefix=`<ai-hub-rules ref="${id}">\n${require('./task-mode').ruleIntro(rules,HUB_RULES_PREAMBLE)}\n${content}\n</ai-hub-rules>\n\n`;
     const record={id,kind:'hub-rules',label:rules.label,content,version,identity,createdAt:Date.now(),status:'pending',
       prefix,userFingerprint:hash(prompt),fingerprint:hash(prefix+prompt),reason:delivered?(delivered.version===version?'compacted':'changed'):'new'};
+    if (rules.baseVersion) {
+      record.baseVersion=rules.baseVersion;
+      if (rules.modeOnly) record.peakContext=context.peak;
+    }
     history.unshift(record);atomicJSON(receiptFile,this.trimReceipts(history));
     return this.submitIndex(sid,prefix+prompt,options,record,receiptFile,send);
   }
@@ -472,7 +484,7 @@ class HubMemoryService {
     if(!sources.length)return send(prompt);
     const content=sources.map(f=>`来源：${f.path}\n${f.content}`).join('\n\n'),version=hash(content),identity=contextIdentity(s);
     const delivered=history.find(r=>r.status==='sent'&&r.identity===identity);
-    if(delivered?.version===version&&!this.compactedSince(delivered,s,receiptFile))return send(prompt);
+    if(delivered?.version===version&&!this.compactedSince(delivered,s,receiptFile,history))return send(prompt);
     if(!/^[\w-]+$/.test(id))throw new Error('提交编号无效');
     const prefix=`<ai-hub-workspace-rules ref="${id}">\n以下为当前工作目录适用的共享规则，保持原有路径范围，不覆盖用户本次明确要求。\n${content}\n</ai-hub-workspace-rules>\n\n`;
     const record={id,kind:'workspace',label:'共享工作区规则',path:sources[0].path,content,version,identity,createdAt:Date.now(),status:'pending',
@@ -482,13 +494,15 @@ class HubMemoryService {
   }
   // Runtimes compact without a shared signal; a large context drop is the
   // provider-neutral evidence that an earlier index may no longer be present.
-  compactedSince(record, s, receiptFile) {
+  compactedSince(record, s, receiptFile, history) {
     const previous = record.peakContext || 0;
     const { compacted, peak } = checkCompaction(previous, s.contextUsed);
     if (compacted) return true;
-    if (peak > previous) {
+    // 低于压缩判据的峰值不会影响后续判断。高于阈值仍同步落盘，沿用本次同步读取的同一个数组。
+    if (peak >= COMPACTION_MIN_PEAK && peak > previous) {
       record.peakContext = peak;
-      this.saveReceipt(receiptFile, record);
+      if (history) atomicJSON(receiptFile, this.trimReceipts(history));
+      else this.saveReceipt(receiptFile, record);
     }
     return false;
   }

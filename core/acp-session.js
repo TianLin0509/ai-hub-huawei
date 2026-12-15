@@ -68,9 +68,13 @@ function acpTurnUsage(options, threadId, nativeResult, startedAt, completedAt, {
     let raw = '';
     try { raw = fs.readFileSync(path.join(options.home, '.qwen', 'usage', `token-usage-${month}.jsonl`), 'utf8'); } catch { continue; }
     for (const line of raw.split('\n')) {
+      // The monthly file is shared by many sessions. An escaped JSON string
+      // may not contain the literal id, so only reject unambiguous misses.
+      if (typeof threadId === 'string' && !line.includes(threadId) && !line.includes('\\')) continue;
       let row; try { row = JSON.parse(line); } catch { continue; }
+      if (row.sessionId !== threadId || (row.source && row.source !== 'main')) continue;
       const at = Date.parse(row.timestamp);
-      if (row.sessionId !== threadId || (row.source && row.source !== 'main') || !(at >= startedAt && at <= completedAt + 1000)) continue;
+      if (!(at >= startedAt && at <= completedAt + 1000)) continue;
       if (!Number.isSafeInteger(row.outputTokens) || !Number.isFinite(row.apiDurationMs)) return {};
       inputTokens += Number.isSafeInteger(row.inputTokens) ? row.inputTokens : 0;
       outputTokens += row.outputTokens; activeMs += row.apiDurationMs; calls++;
@@ -175,36 +179,46 @@ class AcpSession extends EventEmitter {
     if (!this.storePath) return null;
     return this._historyStore ||= new (require('./acp-history-store').AcpHistoryStore)(this.storePath);
   }
-  loadHistory() {
+  loadHistory({ recent = false, archive } = {}) {
+    let omitted = 0;
     const saved = this.historyStore()?.read(saved => {
       // 套餐线路与 DeepSeek 备用线路是同一个会话换计费来源，视为同一配置域（core/token-plan-fallback.js）。
       if (saved.backend !== BACKEND || saved.kind !== this.options.kind
           || !require('./token-plan-fallback').sameProfileDomain(saved.profileId, this.options.profileId)
           || path.resolve(saved.cwd) !== path.resolve(this.options.cwd)) throw new Error('ACP 历史配置域不匹配');
-    });
+    }, recent ? headers => {
+      omitted = require('./native-history-cap').trimTurnMap(headers, { skip: this.active?.turnId || this.runtime.turnId });
+    } : undefined, archive);
     if (!saved) return;
     this.saved = saved;
     this.history = new Map(saved.turns.map(turn => [turn.id, turn]));
-    this.trimmedTurns = 0; this.trimHistory();
+    this.trimmedTurns = omitted;
+    // A disposable archive reader already has the exact requested window.
+    // Trimming it first would make a full export immediately reload it.
+    if (!archive) this.trimHistory();
     this.receipts = new Map(saved.receipts || []);
     if (saved.submission) this.runtime.submission = saved.submission;
     this.promptQueue.restore(saved.pendingPrompts);
   }
-  persist() {
+  persist({ onlyTurn, metadataOnly = false } = {}) {
     if (!this.storePath || !this.threadId) return;
     const current = this.history.get(this.runtime.turnId);
     if (current) current.items = [...this.items.values()];
+    // Normal send, acknowledgement, usage and completion only mutate one
+    // turn. Keep the complete metadata and the same synchronous commit here.
+    // Reconciliation, startup and history import still scan all live turns.
+    const changed = onlyTurn && this.history.get(onlyTurn);
     try { this.historyStore().sync({ backend: BACKEND, kind: this.options.kind,
       profileId: this.options.profileId, cwd: this.options.cwd, sessionId: this.threadId,
       submission: this.runtime.submission, configOptions:this.configOptions,
       pendingPrompts:this.promptQueue.records,
-      receipts: [...this.receipts], turns: [...this.history.values()] }); }
+      receipts: [...this.receipts], turns: metadataOnly ? [] : changed ? [changed] : [...this.history.values()] }); }
     catch (error) { this.storageError = error; throw error; }
   }
   async _start() {
     this.bootstrapping = true;
     try {
-      this.loadHistory();
+      this.loadHistory({ recent: true });
       const epoch = this.runtime.epoch;
       this.client = this.options.clientFactory ? this.options.clientFactory() : new AcpClient({ ...this.options.launch,
         capabilities: { elicitation: { form: {} } } });
@@ -381,16 +395,16 @@ class AcpSession extends EventEmitter {
     const result = { ok: true, sendStatus: 'ok', mode: BACKEND, acknowledgementSource: BACKEND,
       threadId: this.threadId, turnId: active.turnId, acknowledgementTurnId: active.turnId, clientSubmissionId: active.id, enterAttempts: 0 };
     this.receipts.set(active.id, { digest: active.digest, result });
-    this.persist();
+    this.persist({ onlyTurn: active.turnId });
     this.lifecycle('prompt-submitted', { text: active.text, clientSubmissionId: active.id, submittedAt: active.at });
     this.lifecycle('turn-start', { startedAt: active.at });
     active.resolve(result);
   }
-  changed(item) {
+  changed(item, persistence) {
     this.contentRevision++;
     try {
       if (item) this.historyStore()?.saveItem(this.active.turnId, item);
-      else this.persist();
+      else this.persist(persistence);
     } catch (error) { this.storageError = error; throw error; }
     // Consumers request the latest content on their existing coalesced path.
     this.emit('items');
@@ -442,7 +456,7 @@ class AcpSession extends EventEmitter {
     } else if (update.sessionUpdate === 'usage_update') {
       const turn=this.history.get(this.active.turnId);
       if(Number.isFinite(update.used) && update.used>=0 && Number.isFinite(update.size) && update.size>0) {
-        turn.contextUsage={used:update.used,size:update.size};this.persist();
+        turn.contextUsage={used:update.used,size:update.size};this.persist({ onlyTurn: this.active.turnId });
       }
       this.emit('usage', { last: { totalTokens: update.used }, modelContextWindow: update.size });
       return;
@@ -623,7 +637,7 @@ class AcpSession extends EventEmitter {
     // The RPC is in flight even before the first model delta. Keep Stop
     // available during long prefill; the separate receipt remains submitting.
     this.apply({ type:'started',threadId:this.threadId,turn:{id:turnId} });
-    try {this.persist();}
+    try {this.persist({ onlyTurn: turnId });}
     catch(error) {
       error.notSent=true;
       this.active=null;this.history.delete(turnId);
@@ -678,7 +692,7 @@ class AcpSession extends EventEmitter {
       answerText,
       ...acpTurnUsage(this.options, this.threadId, nativeResult, active.at, completedAt, { tokenDetails: this.reportsTokenDetails === true }) };
     this.history.set(active.turnId, turn);
-    try { this.persist(); }
+    try { this.persist({ onlyTurn: active.turnId }); }
     catch (storageError) {
       // Recovery must keep the unfinished turn visible; never publish completion
       // before its durable record exists.
@@ -693,7 +707,8 @@ class AcpSession extends EventEmitter {
       { text: this.finalText(), answerText, clientSubmissionId: active.id,
         externalPrompt: active.externalPrompt, completedAt, finality: 'provider_final', message: error, durationMs: completedAt - active.at });
     this.active = null;
-    this.changed();
+    // The completed turn was committed above, before notifying listeners.
+    this.changed(null, { metadataOnly: true });
     if(status!=='completed')this.promptQueue.hold('上一轮未正常完成，请确认后发送');
     else this.promptQueue.schedule();
   }
@@ -701,12 +716,21 @@ class AcpSession extends EventEmitter {
   answerText() { return answerFromItems(this.items.values()); }
   submissionTurnId(clientSubmissionId) {
     if (!clientSubmissionId) return null;
-    return this.fullHistory().findLast(turn => turn.items?.some(item =>
-      item.type === 'userMessage' && !item.externalPrompt && item.clientId === clientSubmissionId))?.id || null;
+    const matches = turn => turn.items?.some(item =>
+      item.type === 'userMessage' && !item.externalPrompt && item.clientId === clientSubmissionId);
+    const recent = [...this.history.values()].findLast(matches);
+    if (!this.trimmedTurns || (recent && (recent.status !== 'inProgress' || recent.id === this.active?.turnId))) return recent?.id || null;
+    return this.fullHistory().findLast(matches)?.id || null;
+  }
+  recordedTurn(turnId) {
+    const live = this.history.get(turnId);
+    if (live || !this.trimmedTurns) return live;
+    try { return this.historyStore()?.readTurn(turnId); }
+    catch { return this.fullHistory().find(turn => turn.id === turnId); }
   }
   async readOutcome(turnId) {
     if (!turnId) return null;
-    const turn = this.history.get(turnId) || (this.trimmedTurns ? this.fullHistory().find(item => item.id === turnId) : null);
+    const turn = this.recordedTurn(turnId);
     const user = turn?.items?.find(item => item.type === 'userMessage');
     const result = this.completed.get(turnId) || (turn && TERMINAL.has(turn.status) ? {
       text: (turn.items || []).filter(i=>i.type==='agentMessage').map(i=>i.text || '').join('\n\n'),
@@ -728,7 +752,20 @@ class AcpSession extends EventEmitter {
     const needFull = (this.trimmedTurns || 0) > 0 && !options.latestTurn && (
       options.turnId ? !this.history.has(options.turnId)
         : (!Number.isFinite(options.limit) || options.fromTail === false || options.limit > this.history.size));
-    const sourceTurns = needFull ? this.fullHistory() : [...this.history.values()];
+    let sourceTurns;
+    if (!needFull) sourceTurns = [...this.history.values()];
+    else if (options.turnId) sourceTurns = [this.recordedTurn(options.turnId)].filter(Boolean);
+    else if (options.fromTail === false && Number.isSafeInteger(options.limit) && options.limit > 0 &&
+        options.limit < this.history.size && this._historyStore?.turns.size >= options.limit) {
+      // The writer's ordinal index spans all turns, including evicted ones.
+      sourceTurns = [];
+      for (const id of this._historyStore.turns.keys()) {
+        const turn = this.recordedTurn(id);
+        if (!turn) { sourceTurns = this.fullHistory(); break; }
+        sourceTurns.push(turn);
+        if (sourceTurns.length === options.limit) break;
+      }
+    } else sourceTurns = this.fullHistory();
     const turnById = needFull ? new Map(sourceTurns.map(turn => [turn.id, turn])) : this.history;
     let turns = options.turnId ? [turnById.get(options.turnId)].filter(Boolean)
       : options.latestTurn ? sourceTurns.slice(-1) : sourceTurns;
@@ -757,10 +794,7 @@ class AcpSession extends EventEmitter {
   }
   readToolResult({threadId,turnId,itemId}) {
     if(threadId!==this.threadId)throw new Error('工具详情不属于当前原生会话');
-    let turn = turnId === this.active?.turnId ? null : this.history.get(turnId);
-    if (turnId !== this.active?.turnId && !turn && (this.trimmedTurns || 0) > 0) {
-      turn = this.fullHistory().find(t => t.id === turnId) || null;
-    }
+    const turn = turnId === this.active?.turnId ? null : this.recordedTurn(turnId);
     const item=turnId===this.active?.turnId ? this.items.get(itemId)
       : turn?.items.find(item=>item.id===itemId);
     if(!item || item.type!=='acpTool')throw new Error('工具详情不存在，请重新载入会话');
@@ -1112,13 +1146,13 @@ class AcpSession extends EventEmitter {
 // 休眠会话（进程没起）读 Hub 自己存的 ACP 历史（Hermes 用；审查 P1-1）。配置域对不上或没存过时返回 null。
 // throwOnError（引用会话用）：只有「记录不存在」返回 null，锁库、损坏、配置域对不上都抛出，调用方给人话原因；
 // 默认（卡片视图）照旧读不到就返回 null。
-function withStoredAcpSession({ id, kind, cwd, profileId, storeDir, throwOnError = false }, read) {
+function withStoredAcpSession({ id, kind, cwd, profileId, storeDir, throwOnError = false }, read, archive = {}) {
   if (!id || !storeDir || !cwd) return null;
   const file = path.join(storeDir, createHash('sha256').update(id).digest('hex') + '.json');
   if (!fs.existsSync(file + '.sqlite') && !fs.existsSync(file)) return null;
   const reader = new AcpSession({ id, kind, cwd, profileId, storeDir });
   try {
-    try { reader.loadHistory(); } catch (error) { if (throwOnError) throw error; return null; }
+    try { reader.loadHistory({ archive }); } catch (error) { if (throwOnError) throw error; return null; }
     if (!reader.saved) return null;
     reader.threadId = reader.saved.sessionId || null;
     return read(reader);
@@ -1126,7 +1160,8 @@ function withStoredAcpSession({ id, kind, cwd, profileId, storeDir, throwOnError
 }
 
 function readStoredAcpTranscript(config, options = {}) {
-  return withStoredAcpSession(config, reader => reader.readTranscript(options));
+  const { turnId, latestTurn, limit, fromTail } = options;
+  return withStoredAcpSession(config, reader => reader.readTranscript(options), { turnId, latestTurn, limit, fromTail });
 }
 
 function readStoredAcpSubmission(config, clientSubmissionId, readUnfinished) {
@@ -1146,7 +1181,7 @@ function readStoredAcpSubmission(config, clientSubmissionId, readUnfinished) {
       ? readUnfinished?.({ sessionId: reader.threadId, turn }) : null;
     return Promise.all([archived, recovered]).then(([previous, outcome]) => ({ turnId: turn.id, outcome: outcome
       ? { ...outcome, turnId: turn.id, clientSubmissionId, signalSource: BACKEND } : previous }));
-  });
+  }, { submissionId:clientSubmissionId });
 }
 
 module.exports = { dshModelOf, dshRouteOf, acpReplayTurns, AcpSession, BACKEND, acpTurnUsage, answerFromItems, readStoredAcpTranscript, readStoredAcpSubmission, unknownSubmissionIds };

@@ -52,6 +52,9 @@ const RESUME_META_FIELDS = [
   'visitorAccess',
   'visitorFp',
   'codexSpeedTier',
+  'taskMode', 'nativeCodeAgent',
+  // 精简「不加载外接工具」（2026-12-13）：休眠恢复、重启都带回，不悄悄变回带工具的后台。
+  'codeagentTools',
   'geminiChatId',
   'antigravityProfile',
   'antigravityProfileLabel',
@@ -418,6 +421,12 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     if (!session || !session.hubId) continue;
     const authoritative = deps.sessionManager?.getSession(session.hubId);
     Object.assign(session, require('../../core/session-model-pin').modelPinFields(authoritative || {}));
+    // A queued renderer snapshot can predate a completed mode switch.
+    const source = authoritative || previousSessionsById.get(session.hubId);
+    if (source?.kind === 'powershell' && source.nativeCodeAgent === true) session.nativeCodeAgent = true;
+    else delete session.nativeCodeAgent;
+    if (authoritative?.taskMode && require('../../core/task-mode').modeFor(authoritative)) session.taskMode = authoritative.taskMode;
+    if (['none', 'all'].includes(authoritative?.codeagentTools)) session.codeagentTools = authoritative.codeagentTools;
     if (authoritative?.runtimeBackend === 'claude-stream-json') {
       session.runtimeBackend = authoritative.runtimeBackend;
       session.nativeRuntime = authoritative.nativeRuntime;

@@ -35,6 +35,19 @@ function fakeIpc() {
   return { handlers: new Map(), listeners: new Map(), handle(c, fn) { this.handlers.set(c, fn); }, on(c, fn) { this.listeners.set(c, fn); } };
 }
 
+test('任务模式切换后，迟到的界面快照不会把主进程已确认的选择改回去', () => {
+  const ipc = fakeIpc(), deps = createDeps();
+  deps.sessionManager = { ...deps.sessionManager,
+    getSession: id => id === 'active' ? {id, kind:'claude', taskMode:'lean'} : undefined };
+  registerPersistenceIpc(ipc, deps);
+  const old = { hubId:'active', kind:'claude', taskMode:'standard', lastMessageTime:5 };
+  const asleep = { ...old, hubId:'closed' };
+  ipc.listeners.get('persist-sessions')({ sender:{id:7, send(){}} }, [old, asleep], [], {seq:1});
+  const byId = new Map(deps.getLastPersistedSessions().map(s=>[s.hubId,s.taskMode]));
+  assert.equal(byId.get('active'),'lean');
+  assert.equal(byId.get('closed'),'standard');
+});
+
 test('主进程：增量包拼回的工作现场与整份一致；序号不符、条目缺失要求重发整份', () => {
   const row = (id, extra = {}) => ({ hubId: id, kind: 'codeagent', title: id, cwd: 'C:\\w', lastMessageTime: 5, ...extra });
   const first = [row('keep'), row('b'), row('c')];

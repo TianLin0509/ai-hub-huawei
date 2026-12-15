@@ -81,6 +81,8 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
   if (sourceModel) opts.model = sourceModel;
   // 分支必须继承 effort，否则从 low/medium 会话拉分支会被打回默认 max。
   if (source.effort) opts.effort = source.effort;
+  // 任务档（精简 / 标准）也跟着分支走：不带的话分支里不再注入档位规则，输入框旁的档位按钮也会消失（三档补审）。
+  if (!meeting && require('./task-mode').modeFor(source)) opts.taskMode = source.taskMode;
   if (source.codexApprovalPolicy) opts.approvalPolicy = source.codexApprovalPolicy;
   if (source.codexSandbox) opts.sandbox = source.codexSandbox;
   // 同理：MCP 档位和 fast 开关也要跟着分支走，否则从 Lean/关 fast 的会话
@@ -113,6 +115,8 @@ function planSessionFork({ source, siblingPool = [], meeting = null, rendererTit
     kind = isDeepSeek ? 'deepseek' : sourceKind.startsWith('deepseek-claude') ? 'deepseek-claude' : sourceKind.startsWith('codeagent') ? 'codeagent' : 'claude';
     // 模型元数据随分支展示，CLI 的当前模型由原生分支恢复，不再次自动操作 /model。
     if (kind === 'codeagent') opts.codeagentModelPick = false;
+    // 外接工具选择（不加载 / 用到才加载）也跟着分支走：分支不算全新启动，不带就按加载处理（338 合车审查 P1-1）；老会话没有这个字段就不带，保持原行为。
+    if (kind === 'codeagent' && (source.codeagentTools === 'none' || source.codeagentTools === 'all')) opts.codeagentTools = source.codeagentTools;
     // 号池会话的历史在那个号的目录里，分支也留在同一个号。
     if (kind === 'codeagent' && source.codeagentPoolAccount) opts.codeagentPoolAccount = source.codeagentPoolAccount;
     // DeepSeek on Claude Code 的分支沿用同一条接入方式。
