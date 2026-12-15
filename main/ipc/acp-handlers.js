@@ -93,6 +93,15 @@ function registerAcpIpc(ipcMain, {sessionManager, companyProxy = () => null, get
       defaultModel: qm.defaultQwenModel(config, process.env, { dataDir }),
       routes: qm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: qm.routeLabel(route) })) };
   }, { background: !!request?.background }));
+  // ZCode 公司版（2026-12-12）：装没装、公司线路的模型。enabled=false 时（非公司版或开关关着）界面按原来的 ZCode 处理。钥匙不出主进程。
+  // 公司线路同样靠本机反代：和 pi / Kimi / Qwen / opencode / Hermes 一样先拉起反代再算线路（core/hub-route-proxy.js 对公司版 ZCode 的 glm 生效）。
+  ipcMain.handle('zcode:status', (_event, request = {}) => {
+    const zm = require('../../core/zcode-acp-profile');
+    if (!zm.enabled()) return { enabled: false };
+    return withCompanyRoute('glm', (config, dataDir) => ({ enabled: true, diagnosis: zm.diagnoseZcode(process.env), models: zm.zcodeModelOptions(config, process.env, { dataDir }),
+      defaultModel: zm.defaultZcodeModel(config, process.env, { dataDir }),
+      routes: zm.availableRoutes(config, process.env, { dataDir }).map(route => ({ id: route.id, label: zm.routeLabel(route) })) }), { background: !!request?.background });
+  });
   ipcMain.handle('opencode:status', (_event, request = {}) => withCompanyRoute('opencode', (config, dataDir) => {
     const oc = require('../../core/opencode-cli-profile');
     return { diagnosis: oc.diagnoseOpencode(process.env), models: oc.opencodeModelOptions(config, process.env, { dataDir }),

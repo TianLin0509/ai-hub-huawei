@@ -312,7 +312,8 @@ function _kindAvailable(kind) {
   return HARNESS_PROBE_KINDS.includes(kind) && _harnessProbed.has(kind) ? false : null;
 }
 // Kimi、千问装没装要问一次主进程（启动中心「新建会话」页打开时才会问）：建群面板自己发起，查完重画左栏。
-const HARNESS_PROBE_KINDS = ['kimi', 'qwen'];
+// ZCode 只在公司版且开关开着时走一键安装（core/zcode-acp-profile.js enabled）；其他情况仍是原来的 ZCode，不在这里查。
+const HARNESS_PROBE_KINDS = ['kimi', 'qwen', ...((() => { try { return require('../core/zcode-acp-profile').enabled(); } catch { return false; } })() ? ['glm'] : [])];
 const _harnessProbed = new Set();
 const _harnessProbing = new Set();
 function _probeHarnessKinds() {
@@ -651,7 +652,7 @@ function _installKind(kind) {
   _goSessionTab();
   const f1Kind = kind === 'deepseek-acp' ? 'deepseek' : kind;
   // 「新建会话」页可能还没画完：最多等 3 秒找「安装」按钮；一直没有（例如关了新版新建页）就直接调同一个安装（审查 P1-2）。
-  const direct = { kimi: 'installKimiFromLaunch', qwen: 'installQwenFromLaunch' }[f1Kind];
+  const direct = { kimi: 'installKimiFromLaunch', qwen: 'installQwenFromLaunch', glm: 'installZcodeFromLaunch' }[f1Kind];
   const startedAt = Date.now();
   const tryClick = () => {
     const install = document.querySelector(`[data-f1-install="${f1Kind}"]`);

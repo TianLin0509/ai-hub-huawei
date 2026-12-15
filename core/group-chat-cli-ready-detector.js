@@ -39,6 +39,8 @@ const MARKERS = {
   kimi: ['context:'],
   // Qwen Code 0.29.6（2026-12-08 真机读屏）：底栏「➜ <目录> · <模型>」各档都有，输入框占位「输入您的消息 / Type your message」。
   qwen: [/➜\s+[^\n·]+·\s*\S/, '输入您的消息', 'Type your message'],
+  // ZCode 0.18.4（2026-12-12 真机读屏）：底栏「◈ <线路>/<模型> ─ ◉ <模式>」，输入框就绪后才出现。
+  glm: [/◈\s*\S+\/\S+\s*─\s*◉\s*[a-z]+/],
   // 公司 Code Agent（opentui 界面，2026-10-08 公司实测录屏）：空闲输入框占位 "Anything I can assist you with?"，
   // 底栏 "Bypass (Cycle shift+tab) | <模型>"。保留 Claude 的标记，测试替身跑的是真 Claude 界面。
   codeagent: ['Anything I can assist you with', 'Cycle shift+tab', 'shift+tab', '? for shortcuts', 'bypass permissions', 'Try "', 'mode on', 'for agents'],
@@ -187,6 +189,8 @@ const BLOCKERS = {
   claude: [...CHOICE_DIALOG_BLOCKERS],
   // Qwen：目录信任对话框、选认证方式都挡输入（Hub 写 DO_NOT_TRUST 后正常不会出现，出现就别当成就绪）。
   qwen: [/Do you trust this folder\?/i, /How would you like to authenticate|Select Auth Method/i, ...CHOICE_DIALOG_BLOCKERS],
+  // ZCode：登录选择（智谱账号）挡输入。Hub 只走公司线路，正常不会出现。
+  glm: [/Choose (?:Z\.AI|BigModel)|Sign in through browser/i, ...CHOICE_DIALOG_BLOCKERS],
   codeagent: [require('./codeagent-model-probe').NEEDS_LOGIN, ...CODEAGENT_DIALOG_BLOCKERS, ...CHOICE_DIALOG_BLOCKERS],
   codex: [/Do you trust the contents of this directory/i, /Booting MCP server/i, /esc to interrupt/i, ...CHOICE_DIALOG_BLOCKERS],
   kimi: [

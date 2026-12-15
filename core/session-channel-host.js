@@ -105,6 +105,7 @@ function createChannelHost(manager) {
         get env() { return session(sessionId)?.channelLaunch?.env || null; },
         get dataDir() { return require('./data-dir').getHubDataDir(); },
         stopCurrent: (o = {}) => manager.stopSessionForChannel(sessionId, o),
+        precheckLaunch: channel => manager.precheckChannelLaunch?.(sessionId, channel),
         // 带上控制器给的交接代号，作废的交接不再启动、启动了也会自己停掉。
         relaunchStructured: (o = {}) => manager.switchSessionChannel(sessionId, 'structured', { ...o, channelToken: ctx.channelToken }),
         // 统一入口：relaunchPty({resumeId, attach, command|args, env, remoteUrl}) 与 startPty 同义。

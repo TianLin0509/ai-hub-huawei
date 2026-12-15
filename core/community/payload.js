@@ -61,7 +61,15 @@ function nickOf(state, iid, petName) {
 // usage：本机作息（core/community/usage-hours.js）{ hd: 今天（北京时间）, hrs: 今天的作息位, turns: 今天 AI 答完轮数, yh: { d, h } 前一天 }；
 // dept：部门原文（关掉「上报部门」或查不到时传空）。
 // trn：今天（北京时间，复审 P2-3）HUB-H 会话里 AI 答完的轮数按 0 / 1–5 / 6–20 / 21–50 / 50+ 分档；hd 标明 hrs 与 trn 是哪一天的（复审 P1-4）。
-function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null, usage = null, dept = '' }) {
+// 助理本机的「等你回复」提醒统计 → 两个数：有结果的提醒（回了 / 标了处理 / 24 小时没动静）几条、其中回了或标了处理的几条。
+// 还没到 24 小时、结果未定的不算；一条有结果的都没有就不带。
+function awaitPair(st) {
+  if (!st || typeof st !== 'object') return {};
+  const int = v => (Number.isInteger(v) && v > 0 ? v : 0);
+  const good = int(st.replied) + int(st.done), settled = good + int(st.none);
+  return settled > 0 ? { arp: Math.min(999, settled), arr: Math.min(999, good) } : {};
+}
+function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null, usage = null, dept = '', awaitStats = null }) {
   const s = state || {}, days = s.days || {}, pet = petOf(petRole);
   const raw = {
     v: 1, iid, ed: edition === 'public' ? 'public' : 'member', ver: String(version || ''),
@@ -79,6 +87,7 @@ function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastAc
     ...(usage && usage.hd && usage.hrs ? { hrs: usage.hrs } : {}),
     ...(usage && usage.yh ? { yh: usage.yh } : {}),
     ...(dept ? { dpt: dept } : {}),
+    ...awaitPair(awaitStats),
   };
   // 发出去之前也过一遍白名单与钳制：发送端和接收端看到的是同一份。
   return sanitizePulse(raw);

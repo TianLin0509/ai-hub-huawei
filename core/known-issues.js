@@ -97,7 +97,8 @@ const KNOWN_ISSUES = [
   // 千问、Kimi 起不来（2026-12-11 D3：缺 Qwen Code / Node.js 22，或没装 Kimi Code、版本太旧）：报错旁边一键补装，装 Hub 自管的一份。
   // 原文：core/qwen-acp-profile.js QWEN_MISSING / QWEN_NO_NODE，core/kimi-acp-profile.js「没有找到 Kimi Code」/ KIMI_OUTDATED。
   { id: 'harness-missing',
-    test: /没有找到 (Qwen Code|Kimi Code)|(Qwen Code) 需要 Node\.js 22|(Kimi Code) 卡片和 Hub 模型线路要 2\.x 版本/,
+    // 2026-12-12：公司版 ZCode 也走这里（core/zcode-acp-profile.js ZCODE_MISSING / ZCODE_NO_NODE）。
+    test: /没有找到 (Qwen Code|Kimi Code|ZCode)|(Qwen Code|ZCode) 需要 Node\.js 22|(Kimi Code) 卡片和 Hub 模型线路要 2\.x 版本/,
     title: m => `${m[1] || m[2] || m[3]} 没装好，会话起不来`,
     fix: m => {
       const name = m[1] || m[2] || m[3];
@@ -105,9 +106,10 @@ const KNOWN_ISSUES = [
     },
     action: m => {
       const name = m[1] || m[2] || m[3];
-      return { label: `一键补装 ${name}`, act: `known:cli-install:${name === 'Qwen Code' ? 'qwen' : 'kimi'}` };
+      return { label: `一键补装 ${name}`, act: `known:cli-install:${{ 'Qwen Code': 'qwen', ZCode: 'zcode' }[name] || 'kimi'}` };
     } },
-  // 智谱 ZCode：还没有可一键安装的组件包，只能在「原生 Harness」设置里填本机装好的路径（2026-12-11 D3，一键安装下一版）。
+  // 智谱 ZCode（非公司版的老路）：还没有可一键安装的组件包，只能在「原生 Harness」设置里填本机装好的路径。
+  // 公司版的 ZCode 走上面的 harness-missing（一键补装，2026-12-12）。
   { id: 'zcode-missing',
     test: /缺少原生 ZCode 后端路径/,
     title: '智谱 ZCode 还没配置好',

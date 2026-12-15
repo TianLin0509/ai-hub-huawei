@@ -47,6 +47,32 @@ for (const [kind, prefix] of [['pi', 'company-proxy/'], ['kimi', 'hub-company/']
   }));
 }
 
+// 公司版 ZCode（会话种类 glm）的公司线路同样靠本机反代：合入 v5.6.338 主线时接上（原来 zcode:status 不拉反代，新开 Hub 先开 ZCode 只看到「公司模型还没准备好」）。
+test('公司版 ZCode：zcode:status 先拉起反代再算线路；反代拉不起来给带原因的一项；新建会话等反代就绪；开关关着时 glm 照旧不经反代', () => withDataDir(async dir => {
+  const zm = require('../core/zcode-acp-profile');
+  if (!zm.enabled()) return; // 只在公司版仓库里有意义
+  const service = fakeService(dir);
+  const status = await handlers(COMPANY, service)('zcode:status');
+  assert.equal(status.enabled, true);
+  assert.ok(service.calls.includes('running'), '查状态会拉起反代');
+  assert.ok(status.models.length && status.models.every(m => m.source === 'zcode-company'), JSON.stringify(status.models));
+  const bad = fakeService(dir, { state: 'failed', message: '端口被占用' });
+  const failed = await handlers(COMPANY, bad)('zcode:status');
+  assert.deepEqual(failed.companyRoute, { ok: false, pending: false, message: '端口被占用' });
+  assert.ok(failed.models.some(m => m.source === 'company-proxy-problem' && m.disabled));
+  const hr = require('../core/hub-route-proxy');
+  const launch = fakeService(dir);
+  await hr.prepareForLaunch('glm', { model: 'GLM-5.2-WX' }, COMPANY, launch, { dataDir: dir });
+  assert.deepEqual(launch.calls, ['ready'], 'ZCode 模型名不带线路前缀，也按公司线路等反代');
+  const policy = require.cache[require.resolve('../core/company-ai-policy')];
+  const saved = policy.exports.ZCODE_COMPANY_ENABLED;
+  policy.exports = { ...policy.exports, ZCODE_COMPANY_ENABLED: false };
+  try {
+    assert.equal(hr.needsProxy('glm', COMPANY, { dataDir: dir }), false, '开关关着时 glm 是原来的 Token Plan 老路');
+    assert.deepEqual(await handlers(COMPANY, fakeService(dir))('zcode:status'), { enabled: false });
+  } finally { policy.exports = { ...policy.exports, ZCODE_COMPANY_ENABLED: saved }; }
+}));
+
 test('非公司版：查状态不拉起反代，行为不变', () => withDataDir(async dir => {
   const service = fakeService(dir);
   const status = await handlers({ companyCli: false }, service)('pi:status');
@@ -220,3 +246,36 @@ test('P2-3 点「重新启动模型通道」失败（返回 ok:false）时就地
   assert.ok(fn.includes('result?.ok === false'));
   assert.ok(fn.includes('hubRouteRestartError'));
 });
+
+// 审查 P1-1（2026-12-15）：群聊加成员不经 ensureSessionLaunchAuth，以前不准备反代，反代停着时 ZCode 成员直接报「公司模型还没准备好」。
+// 走真实的 createMeetingSubAdder，prepareLaunchRoute 用与 main.js 同一接法（hub-route-proxy.prepareRouteLaunch + 反代服务）。
+test('群聊加 ZCode 成员：反代停着时先准备反代、没就绪报原因且不建成员；千问同样先准备（同一入口）', () => withDataDir(async dir => {
+  if (!require('../core/zcode-acp-profile').enabled()) return;
+  const hr = require('../core/hub-route-proxy');
+  const created = [];
+  const deps = (service) => ({
+    fs, path, logger: { warn() {}, log() {} }, getHookPort: () => 0, getHubDataDir: () => dir, getMeetingWorkspaceDir: () => dir,
+    getSlotPromptName: () => 'x', groupchat: {}, hookToken: 't', isClaudeFamily: () => false, isCodexBaseKind: () => false, isIsolatedHub: () => true,
+    kindLabels: {}, scenes: {}, slotIds: [], sendToRenderer() {}, registerSessionForTap() {}, workspaceService: null,
+    meetingManager: { getMeeting: () => ({ id: 'm1', groupChat: true, subSessions: [], workspace: dir }), addSubSession: () => null },
+    sessionManager: { createSession: async (kind) => { created.push(kind); throw new Error('CREATED'); }, closeSession() {} },
+    ensureLaunchAuth: async () => {},
+    prepareLaunchRoute: (kind, opts) => hr.prepareRouteLaunch(kind, opts, COMPANY, service, { dataDir: dir }),
+  });
+  const stopped = fakeService(dir, { state: 'stopped', message: '本机模型通道没有启动（测试）' });
+  const add = require('../main/ipc/meeting-create-handlers').createMeetingSubAdder(deps(stopped));
+  await assert.rejects(add('m1', 'glm', {}), /本机模型通道没有启动（测试）/);
+  assert.deepEqual(stopped.calls, ['ready'], '先按公司线路准备反代');
+  assert.deepEqual(created, [], '反代没就绪不建成员');
+  // 反代就绪：照常往下建（这里的建会话是假的，只看走到了）。
+  const ok = fakeService(dir);
+  await assert.rejects(require('../main/ipc/meeting-create-handlers').createMeetingSubAdder(deps(ok))('m1', 'glm', {}), /CREATED/);
+  assert.deepEqual(created, ['glm']);
+  // 千问成员：同一入口也先准备反代（2026-12-15 起 Hub 线路工具在群聊入口一律补上，详见 unit-hubroute-prep-entrypoints）。
+  const q = fakeService(dir);
+  await assert.rejects(require('../main/ipc/meeting-create-handlers').createMeetingSubAdder(deps(q))('m1', 'qwen', {}), /CREATED/);
+  assert.deepEqual(q.calls, ['ready']);
+  // 建群的成员预检也带上。
+  const src = fs.readFileSync(path.join(__dirname, '..', 'main', 'ipc', 'meeting-create-handlers.js'), 'utf8');
+  assert.match(src, /map\(slot => prepareLaunchRoute\(slot\.kind, \{ model: slot\.model \}\)\)/);
+}));

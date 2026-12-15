@@ -144,7 +144,7 @@ test('设置开关读取：get-hub-config / -raw 都带四家开关（归一化�
   const registry = require('../core/channel/registry.js');
   for (const fn of [toEditableConfig, toMaskedConfig]) {
     const out = fn({ structuredPrimaryByKind: { claude: true, codeagent: 'true' } });
-    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true, pi: true, qwen: true });
+    assert.deepEqual(out.structuredPrimaryByKind, { claude: true, codeagent: false, dsh: true, codex: true, opencode: true, kimi: true, pi: true, qwen: true, glm: true });
     assert.deepEqual(out.structuredPrimaryAvailable, { ...registry.STRUCTURED_AVAILABLE });
   }
 });

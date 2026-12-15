@@ -275,7 +275,7 @@ test('运行方式矩阵 · 卡片试点（Claude Code / DSH）只给公司反�
     assert.equal(card.usesCardDriver(kind, { cardRunMode: 'card' }, proxy), false, `${kind} 不走旧卡片试点`);
   }
   // kimi / qwen / pi / opencode 的卡片走 ACP 族（结构化），Hermes 只有卡片，PowerShell 只有终端。
-  assert.deepEqual(families.kinds().slice().sort(), ['kimi', 'opencode', 'pi', 'qwen']);
+  assert.deepEqual(families.kinds().slice().sort(), ['glm', 'kimi', 'opencode', 'pi', 'qwen']);  // glm：公司版 ZCode（开关开时）
   for (const kind of ['hermes', 'powershell', 'claude', 'codex', 'codeagent']) assert.equal(families.isAcpCliKind(kind), false, kind);
 });
 

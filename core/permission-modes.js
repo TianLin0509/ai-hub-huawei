@@ -28,6 +28,7 @@ const CONSERVATIVE = Object.freeze(['default', 'acceptEdits', 'auto', 'plan', 'b
 const BYPASS_RISK = 'AI 执行命令、改删文件前不再问你。只在愿意交给 AI 的文件夹里用；公司手册提醒不要只为少点确认而选它。';
 const UNSUPPORTED_NOTE = '暂不支持切换';
 
+function zcodeCompanyOn() { try { return require('./zcode-acp-profile').enabled(); } catch (_) { return false; } }
 const SUPPORTED = Object.freeze({
   claude: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
   codex: Object.freeze(['bypassPermissions', 'default']),
@@ -45,6 +46,9 @@ const SUPPORTED = Object.freeze({
   pi: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
   // Qwen Code（2026-12-08 读 qwen 0.29.6 的 --help 与 ACP 模式）：approval-mode 的 yolo / auto-edit / default / plan 四档，见 core/qwen-acp-profile.js。
   qwen: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']),
+  // ZCode（2026-12-12 读 zcode 0.18.4 的 --help 与 ACP 模式）：yolo / edit / build / plan，见 core/zcode-acp-profile.js。
+  // 只在公司版且开关开着时可选档；其他发行版的 ZCode 仍是 Token Plan 老路（固定完全放开），不给选了也不生效的档。
+  ...(zcodeCompanyOn() ? { glm: Object.freeze(['bypassPermissions', 'acceptEdits', 'default', 'plan']) } : {}),
 });
 const SWITCHABLE_KINDS = Object.freeze(Object.keys(SUPPORTED));
 
@@ -65,6 +69,16 @@ const REASONS = Object.freeze({
 });
 const GENERIC_AUTO = '自动判断是 CodeAgent 的公司安全分类器，这个工具没有。';
 
+// 终端方式进不去的档（审查 P0-1，2026-12-15）：ZCode 终端启动参数 --mode 只认 build / edit / guarded / yolo，「只读」（plan）要进终端后手动输入 /plan，
+// 启动时没法保证只读。终端方式（启动中心选了终端、群聊成员、卡片切到终端）下这一档灰掉、不启动，卡片方式照常可选。
+const TERMINAL_BLOCKED = Object.freeze({
+  glm: Object.freeze({ plan: 'ZCode 的终端方式启动时进不了「只读」：请改用卡片方式，或换一档权限。' }),
+});
+function terminalBlockedReason(kind, mode) {
+  const table = Object.hasOwn(TERMINAL_BLOCKED, baseKind(kind)) ? TERMINAL_BLOCKED[baseKind(kind)] : null;
+  return table && Object.hasOwn(table, mode) && modesFor(kind).includes(mode) ? table[mode] : '';
+}
+
 // 已开的会话怎么换档：这里改的只影响之后新建的会话。
 const LIVE_SWITCH = Object.freeze({
   claude: '已开的会话不受影响：要当场换档，点进终端按 Shift+Tab 轮换（不用重启）；Hub 恢复或重启这个会话时回到启动时选的档。',
@@ -73,6 +87,7 @@ const LIVE_SWITCH = Object.freeze({
   kimi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   pi: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用）。',
   qwen: '卡片方式的会话可以在输入框下方的「权限」里当场换档（收紧时按原会话重启几秒，聊天记录接着用）；终端里按 Shift+Tab 轮换，Hub 恢复或重启这个会话时回到选的档。',
+  glm: '卡片方式的会话可以在输入框下方的「权限」里当场换档；终端会话换档会按新档重启（几秒，聊天记录接着用），终端里也可以输入 /mode 切换。',
   'deepseek-acp': '卡片方式的会话可以在输入框下方的「权限」里换档：按新档重启这个会话（几秒，聊天记录接着用）；以保守档启动的终端会话点进终端按 Shift+Tab 在「编辑前确认 / 自动编辑 / 只读」间轮换（不用重启）。注意：只约束 DSH 默认的标准预设；在终端用 /preset 换成别的预设（如梁神模式）后工具不受这里约束。',
 });
 
@@ -122,11 +137,13 @@ function unsupportedReason(kind, mode) {
 function liveSwitchNote(kind) { return LIVE_SWITCH[baseKind(kind)] || '这里改的只影响之后新建的会话；已开的会话要换档，请新建一个。'; }
 
 // 下拉选项：五档全列，按保守在前排序；不支持的带 disabled 和原因。userDefault 是这个工具当前的默认档，标「（默认）」。
-function optionsFor(kind, { userDefault = launchDefault(kind) } = {}) {
+// terminal：这次按终端方式启动（终端进不去的档也灰掉，见 TERMINAL_BLOCKED）。
+function optionsFor(kind, { userDefault = launchDefault(kind), terminal = false } = {}) {
   const list = modesFor(kind);
   return ORDER.map(id => {
-    const supported = list.includes(id);
-    return { id, supported, desc: supported ? describe(kind, id) : unsupportedReason(kind, id),
+    const blocked = terminal ? terminalBlockedReason(kind, id) : '';
+    const supported = list.includes(id) && !blocked;
+    return { id, supported, desc: supported ? describe(kind, id) : blocked || unsupportedReason(kind, id),
       label: MODES[id].label + (supported && id === userDefault ? '（默认）' : supported ? '' : '（不支持）') };
   });
 }
@@ -156,4 +173,4 @@ function codexPermissionArgs(mode) {
 }
 
 module.exports = { DEFAULT_MODE, MODES, ORDER, BYPASS_RISK, UNSUPPORTED_NOTE, SWITCHABLE_KINDS, baseKind, modesFor, supportsSwitch, launchDefault,
-  normalize, optionsFor, describe, unsupportedReason, liveSwitchNote, codexPermissionArgs, dshPermission };
+  normalize, optionsFor, describe, unsupportedReason, terminalBlockedReason, liveSwitchNote, codexPermissionArgs, dshPermission };

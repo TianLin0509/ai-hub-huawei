@@ -20,7 +20,7 @@
 //   interruptBeforeStop  去终端前先停下卡片里在跑的一轮、等它收尾再结束卡片进程（让 CLI 把这一轮写进会话记录）
 const FAMILIES = Object.freeze({
   opencode: Object.freeze({ kind: 'opencode', label: 'opencode', profile: './opencode-cli-profile', acpBuild: 'buildOpencodeAcpOptions',
-    structuredDefault: true, available: true, unsupportedInCard: /^\/(?:login|logout|connect|share|unshare|editor|exit|quit|themes?)\b/i }),
+    structuredDefault: true, available: true, unsupportedInCard: /^\/(?:login|logout|connect|share|unshare|editor|exit|quit|themes?)\b/i, precheckHandoff: true }),
   // Kimi Code（2026-12-08）：终端侧是 kimi 自己的 TUI（kimi --session <id>，会话编号同时记在 kimiSid），按屏幕判就绪、
   // 处理「信任这个目录」提示、切走前先停下在跑的一轮（判定与按键在 core/kimi-acp-profile.js）。
   kimi: Object.freeze({ kind: 'kimi', label: 'Kimi Code', profile: './kimi-acp-profile', acpBuild: 'buildKimiAcpOptions',
@@ -28,19 +28,28 @@ const FAMILIES = Object.freeze({
     nativeId: info => info?.kimiSid || info?.acpSid || null,
     terminalReady: text => require('./kimi-acp-profile').terminalReady(text),
     prelude: text => require('./kimi-acp-profile').terminalPrelude(text),
-    screenLines: 40, interruptBeforeStop: true }),
+    screenLines: 40, interruptBeforeStop: true, precheckHandoff: true }),
   // （core/pi-cli-session.js，pi --session-id 同一个编号）。pi 本身没有权限确认，两侧都由 Hub 的权限关卡（core/pi-hub-gate.mjs）按档把关。
   // 只在 pi 交互界面里才有的命令（登录、会话树、设置等）卡片里做不了，到终端里做。
   pi: Object.freeze({ kind: 'pi', label: 'pi', profile: './pi-cli-profile', acpBuild: 'buildPiAcpOptions',
     structuredDefault: true, available: true,
     unsupportedInCard: /^\/(?:login|logout|tree|fork|clone|resume|new|settings|hotkeys|share|export|copy|scoped-models|theme|reload|trust|quit|exit|changelog|session|name|mcp)\b/i,
-    interruptBeforeStop: true }),
+    interruptBeforeStop: true, precheckHandoff: true }),
   // Qwen Code（2026-12-08）：终端侧是 qwen 自己的 TUI（qwen --resume <id>，编号就是 acpSid），按屏幕判就绪、工作目录在信任清单里记成不信任（不弹信任提示、不用代按键）、切走前先停下在跑的一轮
   // （判定在 core/qwen-acp-profile.js）。只走 Hub 模型线路（qwen 自己的登录已被官方移除）。
   qwen: Object.freeze({ kind: 'qwen', label: 'Qwen Code', profile: './qwen-acp-profile', acpBuild: 'buildQwenAcpOptions',
     structuredDefault: true, available: true, unsupportedInCard: /^\/(?:auth|login|logout|quit|exit|editor|theme|vim|terminal-setup)\b/i,
     terminalReady: text => require('./qwen-acp-profile').terminalReady(text),
-    screenLines: 40, interruptBeforeStop: true }),
+    screenLines: 40, interruptBeforeStop: true, precheckHandoff: true }),
+  // ZCode（2026-12-12，只在公司版且开关开着时有这一行，core/company-ai-policy.js ZCODE_COMPANY_ENABLED）：卡片是官方 ACP 桥（zcode-acp-server），
+  // 终端是 zcode 自己的界面（zcode --resume sess_…）。原生编号是 sess_…：卡片的 ACP 编号经桥的对应表换算，新开终端的从钩子记录里找
+  // （core/zcode-acp-profile.js nativeIdFor）。只走公司线路；登录类命令（智谱账号）卡片里不做。其他发行版的 ZCode 仍是原来的 Token Plan 老路。
+  ...(require('./zcode-acp-profile').enabled() ? { glm: Object.freeze({ kind: 'glm', label: 'ZCode', profile: './zcode-acp-profile', acpBuild: 'buildZcodeAcpOptions',
+    structuredDefault: true, available: true, unsupportedInCard: /^\/(?:login|logout|quota|exit|quit|theme|plugins?|expert|dwf|workflow)\b/i,
+    nativeId: info => require('./zcode-acp-profile').nativeIdFor(info),
+    sameSession: (expected, actual, info) => require('./zcode-acp-profile').sameSession(expected, actual, info),
+    terminalReady: text => require('./zcode-acp-profile').terminalReady(text),
+    screenLines: 40, interruptBeforeStop: true, precheckHandoff: true }) } : {}),
 });
 
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');

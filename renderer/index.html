@@ -322,6 +322,7 @@
                     <div class="session-tuning-note" id="new-session-hermes-note" role="status" hidden><span id="new-session-hermes-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-hermes-install" hidden>一键安装 Hermes</button></div>
                     <div class="session-tuning-note" id="new-session-kimi-note" role="status" hidden><span id="new-session-kimi-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-kimi-install" hidden>一键安装 Kimi Code</button></div>
                     <div class="session-tuning-note" id="new-session-qwen-note" role="status" hidden><span id="new-session-qwen-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-qwen-install" hidden>一键安装 Qwen Code</button></div>
+                    <div class="session-tuning-note" id="new-session-glm-note" role="status" hidden><span id="new-session-glm-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-glm-install" hidden>一键安装 ZCode</button></div>
                     <div class="session-tuning-note" id="new-session-opencode-note" role="status" hidden><span id="new-session-opencode-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-opencode-install" hidden>一键安装 opencode</button></div>
                     <div class="session-tuning-note" id="new-session-hubroute-note" role="status" hidden><span id="new-session-hubroute-note-text"></span> <button type="button" class="tuning-default-btn" id="new-session-hubroute-retry">重新启动模型通道</button></div>
                     <section class="session-config-section" id="new-session-config-section" aria-labelledby="new-session-tuning-label">
@@ -1179,6 +1180,7 @@
               <label for="cfg-structured-primary-kimi"><input type="checkbox" id="cfg-structured-primary-kimi" data-structured-kind="kimi">Kimi Code<span class="config-structured-note"></span></label>
               <label for="cfg-structured-primary-pi"><input type="checkbox" id="cfg-structured-primary-pi" data-structured-kind="pi">pi<span class="config-structured-note"></span></label>
               <label for="cfg-structured-primary-qwen"><input type="checkbox" id="cfg-structured-primary-qwen" data-structured-kind="qwen">Qwen Code<span class="config-structured-note"></span></label>
+              <label for="cfg-structured-primary-glm" hidden><input type="checkbox" id="cfg-structured-primary-glm" data-structured-kind="glm">ZCode<span class="config-structured-note"></span></label>
             </span>
             <small class="config-structured-hint">Claude Code、DSH、Codex、opencode、Kimi Code、pi、Qwen Code 默认开（卡片里逐字流式，点「后台」可开真实终端）；只影响之后新建的会话；出问题自动回终端；CodeAgent 在真实终端里发的话按终端自身的权限档（完全放行）；DSH 结构化会话降版到旧版 HUB-H 后可能无法续接。</small>
           </div>

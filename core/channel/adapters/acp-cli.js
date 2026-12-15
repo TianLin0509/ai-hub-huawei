@@ -87,12 +87,14 @@ function forFamily(familyName) {
     else { try { card.kill(); } catch (_) {} }
     return { sourceConfirmedStopped: true };
   };
+  if (family.precheckHandoff === true) hooks.precheck = (ctx, to) => (typeof ctx?.precheckLaunch === 'function' ? ctx.precheckLaunch(to) : undefined);
   return {
     kind: family.kind, hotAttach: false, sharedHost: false, terminalWritesWhenAttached: false, serverSerialized: false,
     ptyReadyTimeoutMs: PTY_READY_TIMEOUT_MS, structuredReadyTimeoutMs: STRUCTURED_READY_TIMEOUT_MS,
     ...(hooks.prelude ? { prelude: hooks.prelude } : {}),
     ...(hooks.screenLines ? { screenLines: hooks.screenLines } : {}),
     ...(hooks.stopStructured ? { stopStructured: hooks.stopStructured } : {}),
+    ...(hooks.precheck ? { precheck: hooks.precheck } : {}),
     nativeId,
     structuredPids(ctx) { return pidOf(cardOf(ctx)); },
     ptyPids(ctx) { return pidOf(terminalOf(ctx)); },
@@ -114,7 +116,9 @@ function forFamily(familyName) {
         throw new Error(`${family.label} ${channel === 'structured' ? '卡片' : '终端'}未就绪：` + (handle.runtime?.reason || handle.runtime.connection));
       }
       const id = nativeId(ctx?.info);
-      if (id && handle.threadId && handle.threadId !== id) throw mismatch(family, channel === 'structured' ? '卡片' : '终端');
+      // 族可自定「同一会话」的判法（ZCode：卡片按 ACP 编号接回、交接按 sess_… 记，换成同一个再比）。
+      const same = typeof family.sameSession === 'function' ? family.sameSession(id, handle.threadId, ctx?.info) : handle.threadId === id;
+      if (id && handle.threadId && !same) throw mismatch(family, channel === 'structured' ? '卡片' : '终端');
     },
     async transcriptCursor(ctx) {
       const counts = {};

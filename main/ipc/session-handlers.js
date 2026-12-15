@@ -66,6 +66,8 @@ function registerSessionIpc(ipcMain, deps) {
     // 终端会话换权限档冷重启后，等新 CLI 真正能接收输入（单测可替换；缺省用首句发送同一套就绪判定）。
     permissionRestartReady = (sessionId, kind, maxMs) => require('../../core/group-chat-watcher').waitCliReady(sessionId, kind, maxMs),
     permissionRestartReadyMs = 45000,
+    // 启动中心选中 CodeAgent 时预热卡片共享 serve（单测可替换）
+    codeagentServePrewarm = options => require('../../core/codeagent-serve-prewarm').prewarm(options),
   } = deps;
   require('./codex-backstage-handlers').registerCodexBackstageIpc(ipcMain, { sessionManager });
   require('./session-export-handlers').registerSessionExportIpc(ipcMain);
@@ -295,6 +297,8 @@ function registerSessionIpc(ipcMain, deps) {
     }
     void require('../../core/codeagent-capabilities').prepareForKind(request.kind);
     await prepareLaunchAuth?.(request.kind, { launchProfile: request.launchProfile });
+    // 选中 CodeAgent：后台预热卡片共享 serve（core/codeagent-serve-prewarm.js），不等它、失败静默。
+    if (request.kind === 'codeagent') Promise.resolve().then(() => codeagentServePrewarm({ kind: request.kind, hints: request.codeagentHints, sessionManager })).catch(() => {});
     return { ok: true };
   });
   // 卡片成员标记只由 Hub 建成员时加（组队、群聊），界面层传来的不认（终审 4 建议）。

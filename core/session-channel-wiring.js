@@ -43,6 +43,14 @@ const methods = {
   hasChannelController() { return !!this._channelController; },
   isChannelManaged(sessionId) { return !!this._channelController?.has(sessionId); },
   setChannelRelauncher(fn) { this._channelRelauncher = typeof fn === 'function' ? fn : null; },
+  setChannelPrecheck(fn) { this._channelPrecheck = typeof fn === 'function' ? fn : null; },
+  async precheckChannelLaunch(sessionId, channel) {
+    if (!this._channelPrecheck) return;
+    const s = this.sessions.get(sessionId);
+    const meta = s && !s.channelDetached ? require('./session-capabilities').buildSessionResumeMeta({ ...s.info })
+      : this._channelResumeMeta?.get(sessionId) || require('./session-capabilities').buildSessionResumeMeta(require('./session-store').loadSessionFile(sessionId) || { id: sessionId });
+    if (meta) await this._channelPrecheck(meta, channel);
+  },
 
   /**
    *

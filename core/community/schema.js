@@ -34,6 +34,7 @@ const MAX_BODY_BYTES = 2048;
 // 全站动态的四个字段（2026-12-10）。
 const HRS_MAX = 0xffffff;
 const TRN_MAX = 4;
+const ARP_MAX = 999;
 const DPT_MAX = 80;
 const isIntIn = (v, lo, hi) => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 const MAX_SMALL_BODY_BYTES = 512;
@@ -140,6 +141,9 @@ function sanitizePulse(body) {
   const yh = cleanYh(body.yh);
   if (yh) out.yh = yh;
   if (isIntIn(body.trn, 0, TRN_MAX)) out.trn = body.trn;
+  // 「等你回复」提醒准不准（2026-12-12 少打扰）：近 7 天有结果的提醒几条（arp）、其中本人随后回了或标了处理的几条（arr）。
+  // 只有这两个整数，不带会话、对方和内容；两个都对得上才收（arr 不能比 arp 大）。
+  if (isIntIn(body.arp, 1, ARP_MAX) && isIntIn(body.arr, 0, body.arp)) { out.arp = body.arp; out.arr = body.arr; }
   if (realDay(str(body.hd))) out.hd = str(body.hd);
   const dpt = cleanDept(body.dpt);
   if (dpt) out.dpt = dpt;

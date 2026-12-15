@@ -14,6 +14,7 @@
 //       --pi-version 1.5.2（pi 终端 Agent，--only 里写 pi 才打）
 //       --hermes-version 0.19.0（Hermes Agent，--only 里写 hermes 才打；本机要有 uv：装独立 Python 3.12 再 pip 装 hermes-agent[acp]，整包打成 tgz）
 //       --qwen-version 0.29.6（Qwen Code，--only 里写 qwen 才打；npm 装 @qwen-code/qwen-code 整包打成运行环境 tgz，和 pi 同一做法，要 Node 22+）
+//       --zcode-version 4.2.0-53 --zcode-acp-version 0.116.3（ZCode，--only 里写 zcode 才打；npm 装 zcode-app-cli + zcode-acp-server 打成一个运行环境 tgz，要 Node 22.19+）
 //       --kimi-version 2.9.1（Kimi Code，--only 里写 kimi 才打；官方 code.kimi.com 的 win32-x64 压缩包原样转存，解开后和官方清单核对 kimi.exe 的 sha256）
 //       --opencode-version 1.19.6（opencode 终端 Agent，--only 里写 opencode 才打；npm 上的 opencode-windows-x64 原包，单个 exe）
 //       --mirror-claude（Claude Code 也放一份到自家源，默认只写官方地址；许可见报告）
@@ -33,7 +34,8 @@ const catalogLib = require('../core/cli-tools/catalog');
 
 const DEFAULTS = { registry: 'https://registry.npmmirror.com', claude: 'latest', codex: 'latest', dsh: '0.2.1-rc.2', dshTui: '0.16.1', node: '22', git: 'latest',
   pi: require('../core/pi-cli-profile').PI_VERSION, opencode: require('../core/opencode-cli-profile').OPENCODE_VERSION, hermes: require('../core/hermes-cli-profile').HERMES_VERSION,
-  kimi: require('../core/kimi-acp-profile').KIMI_VERSION, qwen: require('../core/qwen-acp-profile').QWEN_VERSION };
+  kimi: require('../core/kimi-acp-profile').KIMI_VERSION, qwen: require('../core/qwen-acp-profile').QWEN_VERSION,
+  zcode: require('../core/zcode-acp-profile').ZCODE_VERSION, zcodeAcp: require('../core/zcode-acp-profile').ZCODE_ACP_VERSION };
 const KIMI_BINARIES = 'https://code.kimi.com/kimi-code/binaries';
 const GIT_MIRROR = 'https://registry.npmmirror.com/-/binary/git-for-windows';
 const GIT_RELEASES = 'https://api.github.com/repos/git-for-windows/git/releases/tags';
@@ -60,6 +62,8 @@ function parseArgs(argv) {
     else if (a === '--hermes-version') o.hermes = next();
     else if (a === '--kimi-version') o.kimi = next();
     else if (a === '--qwen-version') o.qwen = next();
+    else if (a === '--zcode-version') o.zcode = next();
+    else if (a === '--zcode-acp-version') o.zcodeAcp = next();
     else if (a === '--git-version') o.git = next();
     else if (a === '--registry') o.registry = next().replace(/\/+$/, '');
     else if (a === '--mirror-claude') o.mirrorClaude = true;
@@ -302,17 +306,37 @@ async function planQwen(o) {
     preferOfficial: false, mirror: true, official: [],
     install: { requires: ['node'], minNode: 22, versionArgs: ['--version'], check: ['node_modules/' + QWEN_ENTRY] } };
 }
-// pi、Qwen Code 共用：npm 装成运行环境（node_modules 整包）再打 tgz。
+// ZCode（2026-12-12，公司版）：两个 npm 包装进同一个运行环境——zcode-app-cli（终端界面 + zcode 运行时 vendor/zcode.cjs；
+// 运行时 Apache-2.0，外壳 MIT）和 zcode-acp-server（官方 ACP 桥，Apache-2.0，卡片用）。
+// 为什么不自己从源码构建：源码是整套 pnpm 单仓 + Electron 桌面端，构建链长、跟版难；npm 包里的运行时就是官方桌面版发布物里取出的同一份，
+// 包内带 SHA-512 完整性，本机 Node 22/24 实测能跑、自带 Windows 支持。
+// 装完删掉卡片和终端都用不到的大件（约 360 MB）：桥只在它自己的终端模式里才加载的 zcode-acp-martty*（及其依赖 @deepseek-ai、@openma），
+// 语音识别 sherpa-onnx*。Hub 的终端用 zcode 自己的界面，不用桥的终端模式。
+// 删哪些、给上游包补哪几处 windowsHide（独立进程不藏窗口会弹黑框）都在 scripts/zcode-runtime-patch.js，绿区预装同一份；补丁对不上整个打包失败。
+const { ZCODE_PRUNE, patchZcodeRuntime } = require('./zcode-runtime-patch');
+async function planZcode(o) {
+  const zp = require('../core/zcode-acp-profile');
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(String(o.zcode || '')) || !/^\d+\.\d+\.\d+$/.test(String(o.zcodeAcp || ''))) throw new Error('ZCode 版本请写成 x.y.z（--zcode-version / --zcode-acp-version）');
+  return { id: 'zcode', name: 'ZCode（智谱）', version: o.zcode, pkg: zp.ZCODE_PACKAGE, deps: { [zp.ZCODE_PACKAGE]: o.zcode, [zp.ZCODE_ACP_PACKAGE]: o.zcodeAcp },
+    prune: ZCODE_PRUNE, patch: root => patchZcodeRuntime(path.join(root, 'node_modules')), file: `zcode-runtime-${o.zcode}.tgz`, license: 'Apache-2.0（zcode 运行时、zcode-acp-server）+ MIT（zcode-app-cli 外壳）；依赖各自许可',
+    preferOfficial: false, mirror: true, official: [],
+    install: { requires: ['node'], minNode: 22, versionArgs: ['--version'], check: ['node_modules/' + zp.ZCODE_ENTRY, 'node_modules/' + zp.ZCODE_RUNTIME, 'node_modules/' + zp.ZCODE_ACP_ENTRY] } };
+}
+// pi、Qwen Code、ZCode 共用：npm 装成运行环境（node_modules 整包）再打 tgz。
 async function buildPi(p, dir, staging, o) {
   const root = path.join(staging, p.id + '-runtime');
   fs.rmSync(root, { recursive: true, force: true });
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: `ai-hub-${p.id}-runtime`, private: true, dependencies: { [p.pkg]: p.version } }, null, 2));
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: `ai-hub-${p.id}-runtime`, private: true, dependencies: p.deps || { [p.pkg]: p.version } }, null, 2));
   const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
   if (!fs.existsSync(npmCli)) throw new Error('找不到 npm：' + npmCli);
-  log(`npm install ${p.pkg}@${p.version}（${o.registry}）…`);
+  log(`npm install ${Object.entries(p.deps || { [p.pkg]: p.version }).map(([k, v]) => `${k}@${v}`).join(' ')}（${o.registry}）…`);
   await run(process.execPath, [npmCli, 'install', '--omit=dev', '--no-audit', '--no-fund', '--registry', o.registry], { cwd: root });
   for (const rel of p.install.check) if (!fs.existsSync(path.join(root, ...rel.split('/')))) throw new Error(`${p.name} 运行环境不完整：` + rel);
+  // 先裁掉用不到的大件再试跑：裁剪弄坏了启动，打包时就报出来，不等同事装完才发现。
+  for (const name of p.prune || []) fs.rmSync(path.join(root, 'node_modules', ...name.split('/')), { recursive: true, force: true });
+  if (typeof p.patch === 'function') log(`${p.name} 运行环境补丁：改了 ${p.patch(root).length} 个文件`);
+  for (const rel of p.install.check) if (!fs.existsSync(path.join(root, ...rel.split('/')))) throw new Error(`${p.name} 裁剪后运行环境不完整：` + rel);
   p.probeVersion = await run(process.execPath, [path.join(root, ...p.install.check[0].split('/')), '--version']);
   const entries = listTree(path.join(root, 'node_modules'), 'node_modules');
   for (const name of ['package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, name))) entries.push({ name, file: path.join(root, name) });
@@ -491,7 +515,7 @@ async function main() {
     const partial = catalogLib.IDS.some(id => !o.only.includes(id));
     if (partial && !previous.length && !o.fresh) throw new Error('只打部分组件（' + o.only.join(',') + '）却没有底目录，会丢掉其他组件；请加 --base <线上 components.json>，或确认要新目录时加 --fresh');
   }
-  const planners = { claude: planClaude, codex: planCodex, dsh: planDsh, node: planNode, git: planGit, pi: planPi, opencode: planOpencode, hermes: planHermes, kimi: planKimi, qwen: planQwen };
+  const planners = { claude: planClaude, codex: planCodex, dsh: planDsh, node: planNode, git: planGit, pi: planPi, opencode: planOpencode, hermes: planHermes, kimi: planKimi, qwen: planQwen, zcode: planZcode };
   const plans = [];
   for (const id of o.only) plans.push(await planners[id](o));
   log('计划：');
@@ -510,7 +534,7 @@ async function main() {
     const dir = p.mirror ? path.join(outRoot, p.id, p.version) : path.join(o.out, 'official-only', p.id, p.version);
     fs.mkdirSync(dir, { recursive: true });
     log(`== ${p.name} ${p.version}`);
-    const built = p.id === 'dsh' ? await buildDsh(p, dir, staging, o) : (p.id === 'pi' || p.id === 'qwen') ? await buildPi(p, dir, staging, o) : p.id === 'hermes' ? await buildHermes(p, dir, staging, o) : p.id === 'kimi' ? await buildKimi(p, dir, staging) : p.id === 'node' ? await buildNode(p, dir, staging)
+    const built = p.id === 'dsh' ? await buildDsh(p, dir, staging, o) : (p.id === 'pi' || p.id === 'qwen' || p.id === 'zcode') ? await buildPi(p, dir, staging, o) : p.id === 'hermes' ? await buildHermes(p, dir, staging, o) : p.id === 'kimi' ? await buildKimi(p, dir, staging) : p.id === 'node' ? await buildNode(p, dir, staging)
       : p.id === 'git' ? await buildGit(p, dir, staging) : await buildNpmTarball(p, dir, staging);
     const rel = `${p.id}/${p.version}/${p.file}`;
     // 不放自家源的组件（默认 Claude Code）：文件仍留在输出目录方便核对，但不进目录的 url，也不用上传。

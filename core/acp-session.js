@@ -276,7 +276,9 @@ class AcpSession extends EventEmitter {
       // freshStart：零轮收紧后的重启，存盘里那个还没落盘的会话编号不用（新开，绑定后存盘随之更新）。
       const resumeId = this.options.resumeId || (this.freshStart ? null : this.saved?.sessionId);
       this.freshStart = false;
-      if (this.options.resumeId && this.saved?.sessionId && this.options.resumeId !== this.saved.sessionId) throw new Error('ACP 原生会话与显示历史身份不匹配');
+      // adoptResumeWhenEmpty：显示历史一轮都没有时（如 ZCode 卡片没聊过就切去终端、在终端里开了新会话），按要接回的编号接，存盘随之更新。
+      const emptySaved = this.options.adoptResumeWhenEmpty === true && !(this.saved?.turns || []).length;
+      if (this.options.resumeId && this.saved?.sessionId && this.options.resumeId !== this.saved.sessionId && !emptySaved) throw new Error('ACP 原生会话与显示历史身份不匹配');
       const method = resumeId ? this.capabilities.loadSession ? 'session/load'
         : this.capabilities.sessionCapabilities?.resume ? 'session/resume' : null : 'session/new';
       if (!method) throw new Error('该 Harness 未提供跨进程恢复，未新建会话替代');
@@ -1005,7 +1007,8 @@ class AcpSession extends EventEmitter {
         const flat = (option.options || []).flatMap(o => o.options || [o]);
         const choice = flat.find(o => o.value === value || (category === 'model' && (
           (this.options.kind === 'qwen' && o.name === value)
-          || (this.options.kind === 'glm' && o.value === 'hub-token-plan\\' + value)
+          // ZCode 的模型选项值是「<线路>\<模型>」：老路是 hub-token-plan，公司版是 hub-company（core/zcode-acp-profile.js PROVIDER_ID）。
+          || (this.options.kind === 'glm' && (o.value === 'hub-token-plan\\' + value || o.value === 'hub-company\\' + value))
           || (this.options.kind === 'deepseek-acp' && dshModelOf(o.value) === value && dshRouteOf(o.value) === dshRouteOf(option.currentValue)))))
           || (category === 'model' && this.options.kind === 'deepseek-acp' && !dshRouteOf(option.currentValue) ? flat.find(o => dshModelOf(o.value) === value) : null);
         if (!choice) throw new Error('Harness 未提供配置值：' + value);

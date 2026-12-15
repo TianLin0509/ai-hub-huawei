@@ -458,9 +458,9 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       return settled(await reopenAfterInstall(button, { doc, win, ipcRenderer }) || '已装好，请重新新建会话');
     }
     // 找不到 Claude Code / Codex（core/known-issues.js cli-missing）、千问 / Kimi 缺依赖（harness-missing）：装一份 Hub 自管的，不动用户已有的安装。
-    if (/^known:cli-install:(claude|codex|qwen|kimi)$/.test(act)) {
+    if (/^known:cli-install:(claude|codex|qwen|kimi|zcode)$/.test(act)) {
       const id = act.split(':')[2];
-      const name = { claude: 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', kimi: 'Kimi Code' }[id];
+      const name = { claude: 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', kimi: 'Kimi Code', zcode: 'ZCode' }[id];
       clearInstallLeftovers();
       say('正在安装（约 1 分钟）…');
       const host = progressHost();
@@ -472,7 +472,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       if (!result?.ok) return installFailed(button, result);
       installNote(button, '');
       // 启动中心、建群面板里的安装状态跟着刷新（装好后「未安装」那一栏自动挪走）。
-      if (id === 'qwen' || id === 'kimi') { try { await win?.WorkspaceController?.loadModelCatalog?.(id); } catch { /* 刷新不了只是那边晚点更新 */ } }
+      if (id === 'qwen' || id === 'kimi' || id === 'zcode') { try { await win?.WorkspaceController?.loadModelCatalog?.(id === 'zcode' ? 'glm' : id); } catch { /* 刷新不了只是那边晚点更新 */ } }
       return settled(await reopenAfterInstall(button, { doc, win, ipcRenderer }) || '已装好，请重新创建会话或在会话上点「重启」');
     }
     if (act === 'known:open-acp-settings') {

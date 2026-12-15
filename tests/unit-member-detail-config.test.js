@@ -327,7 +327,9 @@ test('member detail options equal the launch center options for every group memb
         assert.equal(byKey.permissionMode.disabled, true, 'codex permission greyed out this phase');
         assert.match(byKey.permissionMode.hint, /Codex 适配阶段/);
       } else if (permissionModes.supportsSwitch(kind)) {
-        const launch = permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE });
+        // 群聊 ZCode 成员是终端（ZCode 终端会话类），与启动中心选终端方式时同一份选项：终端进不了的「只读」灰掉（审查 P0-1）。
+        const terminal = kind === 'glm' && require('../core/zcode-acp-profile').enabled();
+        const launch = permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE, terminal });
         assert.deepEqual(byKey.permissionMode.options.slice(1).map(o => [o.value, o.label, !!o.disabled]), launch.map(o => [o.id, o.label, !o.supported]), kind + ' permission');
         assert.equal(byKey.permissionMode.options[0].value, '');
         assert.equal(byKey.permissionMode.value, '', 'default: not set');

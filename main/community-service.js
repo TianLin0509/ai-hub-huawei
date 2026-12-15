@@ -153,6 +153,7 @@ function createDiagCounter(file, now) {
 function createCommunityService({ dataDir, edition, version, profileController, receiverAddress, isEnabled, setEnabledFlag, getHost = () => null,
   onHostPaused = () => {},
   getLiveStatus = null,
+  getAwaitStats = null,
   deptProbe = null,
   onLiveStatusChange = null,
   onGreetNotice = null,
@@ -222,13 +223,15 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     try { const o = require('../core/onboarding'); return o.pulseFields({ state: o.readState(dataDir), features: c.profile.state.features || {} }); } catch { return null; }
   };
   // withDept：只有真要发出去的心跳才取部门（取部门可能触发当天第一次 AD 查询）；设置页读昵称等不触发（零开销红线）。
+  // 「等你回复」提醒准不准的两个数（助理本机统计，只取计数）；助理没开、读不到就不带。
+  const awaitStatsNow = () => { try { return typeof getAwaitStats === 'function' ? getAwaitStats() || null : null; } catch { return null; } };
   const payload = ({ withDept = false } = {}) => {
     const c = pc();
     if (!c) return null;
     gateUsage();
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
       lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c),
-      usage: usageNow(c), dept: withDept ? deptNow() : '' });
+      usage: usageNow(c), dept: withDept ? deptNow() : '', awaitStats: awaitStatsNow() });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {

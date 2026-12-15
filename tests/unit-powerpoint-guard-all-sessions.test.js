@@ -109,7 +109,11 @@ test('用例 5：共享 serve 的叠加设置文件：内容是 deny、重复调
   assert.equal(guard.serveSettingsFile(dir, { env: { AI_HUB_PPT_HOOK: '0' } }), '');
   assert.equal(guard.serveSettingsFile('', { env: {} }), '');
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
-  assert.match(src, /codeagent-serve-host'\)\.acquireHost\(\{[^)]*settingsFile: require\('\.\/powerpoint-guard'\)\.serveSettingsFile\(dataDir/);
+  // 个人共享后台统一由 personalSharedServe 取（预热共用同一入口）：普通后台和按需网关两条路都带 PowerPoint 叠加设置，建会话走这个入口。
+  const fn = src.slice(src.indexOf('function personalSharedServe'), src.indexOf('return { disabledMcp, acquire }'));
+  assert.match(fn, /const plain = \(\) => acquireHost\(\{[^)]*settingsFile: require\('\.\/powerpoint-guard'\)\.serveSettingsFile\(dataDir/);
+  assert.match(fn, /acquireLazyMcpHost\(\{[^)]*settingsFile: require\('\.\/powerpoint-guard'\)\.serveSettingsFile\(dataDir/);
+  assert.match(src, /personalSharedServe\(\{ opts, config, env, dataDir,/);
 });
 
 test('用例 6：卡片成员专用 serve 不叠加 PowerPoint deny（成员守卫逐条精判，负责人可放行）', () => {

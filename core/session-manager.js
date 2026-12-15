@@ -1043,6 +1043,32 @@ function codeAgentServeDisabledMcp({ dataDir }) {
   }
 }
 
+// 个人共享后台（精简、标准卡片）的取用入口：建会话（createCodeAgentServeDriver）与启动中心预热（core/codeagent-serve-prewarm.js）共用，
+// 两边算出同一份禁用名单、同一个登记名，预热起的后台才会被正式会话复用（2026-12-15 审查 P1：预热曾只用资源页名单、绕过工具按需网关）。
+// 返回 { disabledMcp, acquire }：acquire() 才真正取后台（叠加设置文件在取的那一刻写），算名单本身不起进程。
+// mcpFilter=false（远程、卡片成员）：禁用名单为空，与原来一样。
+//   分身镜像本来就不带 MCP，也不叠加；分身退回共享 serve 时照常带这份名单。
+// - 精简「不加载外接工具」（2026-12-13 产品负责人定，启动中心「外接工具」一行）：这类会话借一台禁用了全部 MCP（白名单 read-KIA 除外）的共享后台；
+//   名单与资源页关掉的合在一起，名单不同的后台不混用（codeagent-serve-host 按禁用名单分份）。
+// - 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
+// - cardHome（2026-12-14 方案 A）：精简、标准的共享后台用独立配置目录，会话记录单独放，CodeAgent 每条命令不再扫全部历史（core/codeagent-card-home.js）。
+// - 工具按需（2026-12-13）：精简、标准两档的个人共享后台经 MCP 网关按需起工具进程，同账号会话共用、闲置自动收（core/codeagent-lazy-mcp.js）；
+//   不适用（关了开关、没登记 stdio MCP、读不懂 .cac.json）时就是原来的共享后台。原生档不经这里。
+// acquireHost / acquireLazyMcpHost 只给预热单测换替身；默认在取用那一刻才查模块（单测改模块导出照样生效）。
+function personalSharedServe({ opts = {}, config, env, dataDir, mcpFilter = true,
+  acquireHost = options => require('./codeagent-serve-host').acquireHost(options),
+  acquireLazyMcpHost = options => require('./codeagent-lazy-mcp').acquireLazyMcpHost(options) }) {
+  const toolsOff = mcpFilter && require('./codeagent-tools-off').normalizeTools(opts.codeagentTools) === 'none';
+  const disabledMcp = !mcpFilter ? [] : require('./codeagent-market-mcp').serveDisabledMcp([...codeAgentServeDisabledMcp({ dataDir }),
+    ...(toolsOff ? require('./codeagent-tools-off').toolsOffList({ realHome: env.USERPROFILE || env.HOME || require('os').homedir(), configDir: config.configDir }) : [])]);
+  const plain = () => acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+    disabledMcp, cardHome: true, dataDir,
+    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
+  const acquire = () => acquireLazyMcpHost({ config, env, dataDir, disabledMcp,
+    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), shared: plain });
+  return { disabledMcp, acquire };
+}
+
 // CodeAgent ACP 试点的会话对象：账号和模型沿用 PTY 启动算好的结果，只是不再常驻终端。
 function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyModule, dataDir, freshLaunch, permissionGate = null, beforeSend = null }) {
   const serve = require('./codeagent-serve');
@@ -1052,21 +1078,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // 卡片成员（有成员守卫）：每成员一个 serve，带本成员身份变量与 deny 叠加设置（core/member-card-serve.js）。
   const remote = opts.codeagentRemote || null;
   const bridgeCard = false, assistantCard = false, bridgeSession = null;
-  // 分身镜像本来就不带 MCP，也不叠加；分身退回共享 serve 时照常带这份名单。
-  // 精简「不加载外接工具」（2026-12-13 产品负责人定，启动中心「外接工具」一行）：这类会话借一台禁用了全部 MCP（白名单 read-KIA 除外）的共享后台；
-  // 名单与资源页关掉的合在一起，名单不同的后台不混用（codeagent-serve-host 按禁用名单分份）。
-  const toolsOff = !remote && !permissionGate && require('./codeagent-tools-off').normalizeTools(opts.codeagentTools) === 'none';
-  const serveMcpOff = remote || permissionGate ? [] : require('./codeagent-market-mcp').serveDisabledMcp([...codeAgentServeDisabledMcp({ dataDir }),
-    ...(toolsOff ? require('./codeagent-tools-off').toolsOffList({ realHome: env.USERPROFILE || env.HOME || require('os').homedir(), configDir: config.configDir }) : [])]);
-  // 共享 serve 叠加 PowerPoint 拦截（permissions.deny，core/powerpoint-guard.js）：serve 下终端那条 hook 不执行，靠它补。
-  // cardHome（2026-12-14 方案 A）：精简、标准的共享后台用独立配置目录，会话记录单独放，CodeAgent 每条命令不再扫全部历史（core/codeagent-card-home.js）。
-  const plainSharedHost = () => require('./codeagent-serve-host').acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-    disabledMcp: serveMcpOff, cardHome: true, dataDir,
-    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
-  // 工具按需（2026-12-13）：精简、标准两档的个人共享后台经 MCP 网关按需起工具进程，同账号会话共用、闲置自动收（core/codeagent-lazy-mcp.js）；
-  // 不适用（关了开关、没登记 stdio MCP、读不懂 .cac.json）时就是原来的共享后台。原生档不经这里。
-  const sharedHost = () => require('./codeagent-lazy-mcp').acquireLazyMcpHost({ config, env, dataDir, disabledMcp: serveMcpOff,
-    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), shared: plainSharedHost });
+  // 个人共享后台（禁用名单、工具按需网关、独立配置目录、PowerPoint 拦截）统一由 personalSharedServe 定，预热走同一个入口（审查 P1）。
+  // 远程、卡片成员不带禁用名单（与原来一样，它们也不借共享后台）。
+  const { acquire: sharedHost } = personalSharedServe({ opts, config, env, dataDir, mcpFilter: !remote && !permissionGate });
   // 只有个人共享卡能延后借用后台。专用卡的账号、镜像及权限沿用各自的创建路径。
   const prepareOnInput = freshLaunch && opts.prepareOnInput === true && !opts.nativeRuntime && !opts.autonomous &&
     !remote && !permissionGate && !bridgeSession && !require('./avatar-card-serve').isAvatarCard('codeagent', opts);
@@ -2370,6 +2384,9 @@ class SessionManager extends EventEmitter {
 
   // Codex 走固定挂载（不受 MCP 档位影响）；Claude 把它并进 --mcp-config 的那份配置。
   setExtraMcpProvider(provider) { this.extraMcpProvider = typeof provider === 'function' ? provider : null; }
+  // 只读探测（卡片 serve 预热）：普通 CodeAgent 会话挂上提供者后会多哪些会话环境变量名。提供者自己注册，
+  // 必须无副作用（不签发通行证、不起本机接口、不解包），返回名字数组。只有会往会话环境加变量的提供者需要注册。
+  setSessionEnvProbe(probe) { this.sessionEnvProbe = typeof probe === 'function' ? probe : null; }
   _withExtraMcp(kind, opts) {
     if (!this.extraMcpProvider) return opts;
     let plan = null;
@@ -2755,7 +2772,14 @@ class SessionManager extends EventEmitter {
     const qwenGroupHubRoute = qwenPlan.groupHubCli;
     const qwenTerminal = qwenPlan.terminal;
     let qwenLaunch = null;
-    const isAcp = (isAcpKind(kind) && !qwenTerminal) || isCodeAgentServe || structuredKimi;
+    // ZCode 公司版（2026-12-12，core/zcode-acp-profile.js）：和千问同一套——卡片走 ACP 卡片一族（structuredAcpCli）、
+    // 终端是 zcode 自己的界面在 PowerShell 里跑（zcodeTerminal）、群聊成员是 ZCode 终端会话类（zcodeGroupHubRoute，钩子判回合）。
+    // 开关关着或非公司版时 launchPlan 返回 legacy，下面照旧走原来的 ZCode（Token Plan 老路）。
+    const zcodePlan = require('./zcode-acp-profile').launchPlan(kind, opts, channelPlan);
+    const zcodeGroupHubRoute = zcodePlan.groupHubCli;
+    const zcodeTerminal = zcodePlan.terminal;
+    let zcodeLaunch = null;
+    const isAcp = (isAcpKind(kind) && !qwenTerminal && !zcodeTerminal) || isCodeAgentServe || structuredKimi;
     const isDshCli = kind.replace(/-resume$/, '') === 'deepseek-acp';
     // Claude Code、DSH 卡片试点（core/card-run-mode.js）：cardTerminal 表示这次接力到真实终端，走下面现有的 PTY 启动。
     const cardRunMode = require('./card-run-mode');
@@ -2777,7 +2801,7 @@ class SessionManager extends EventEmitter {
     const isHermes = kind.replace(/-resume$/, '') === 'hermes';
     // ACP 卡片一族（core/acp-cli-families.js：opencode 等）的卡片侧：CLI 的 `acp` 子命令 + 通用 AcpSession；终端侧仍是各家终端会话类。
     const structuredAcpCli = require('./acp-cli-families').isAcpCliKind(kind) && channelPlan.runtime === 'structured';
-    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && !structuredAcpCli && !qwenTerminal && require('./agent-runtime-mode').agentRuntimeMode() !== 'native') || qwenGroupHubRoute;
+    const isProviderCli = (isDshCli && !isDshCard && !structuredDshCard) || (isPiCli && !structuredAcpCli) || (isOpencodeCli && !structuredAcpCli) || (['qwen','glm'].includes(kind.replace(/-resume$/, '')) && !structuredAcpCli && !qwenTerminal && !zcodeTerminal && require('./agent-runtime-mode').agentRuntimeMode() !== 'native') || qwenGroupHubRoute || zcodeGroupHubRoute;
     const isClaude = kind === 'claude' || kind === 'claude-resume';
     const isGemini = kind === 'gemini' || kind === 'gemini-resume';
     const isDeepSeek = kind === 'deepseek' || kind === 'deepseek-resume';
@@ -2799,7 +2823,7 @@ class SessionManager extends EventEmitter {
       : require('./agent-runtime-mode').usesNativeAgentRuntime(kind) || (isClaude && usesCardDriver);
     const isNativeCodex = isCodex && nativeAgentRuntime;
     // Qwen 终端也记成 PTY 里的 Agent（agentRuntime='pty'）：休眠、按新档重启、交接都按 acpSid 认原生会话（core/session-capabilities.js）。
-    const isPtyAgent = isProviderCli || qwenTerminal || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
+    const isPtyAgent = isProviderCli || qwenTerminal || zcodeTerminal || (isCodeAgent && !isCodeAgentServe) || isDeepSeekClaude || ((isClaude || isCodex) && !nativeAgentRuntime) || (isDeepSeek && !isDeepSeekLegacy);
     const webRoute = isCodex && !getLaunchValues().COMPANY_CLI && require('./chatgpt-web-models').chatgptWebRoute(opts.model);
     const followsGlobalAccount = isCodex && !webRoute && !getLaunchValues().COMPANY_CLI && !isCodexApiBackend(getLaunchValues());
     let globalAccount = null;
@@ -2836,7 +2860,7 @@ class SessionManager extends EventEmitter {
     }
     const isCodexRuntime = isCodex || (isDeepSeek && !isDeepSeekLegacy);
     const isKimi = isKimiCliKind(kind);
-    const isAgent = isClaude || isGemini || isCodexRuntime || isDeepSeekLegacy || isDeepSeekClaude || isKimi || isAcp || isCodeAgent || qwenTerminal;
+    const isAgent = isClaude || isGemini || isCodexRuntime || isDeepSeekLegacy || isDeepSeekClaude || isKimi || isAcp || isCodeAgent || qwenTerminal || zcodeTerminal;
     const title = require('./session-default-title').defaultSessionTitle(this, kind, opts, isAgent || !!webRoute);
 
     const sessionEnv = { ...process.env };
@@ -3295,6 +3319,12 @@ class SessionManager extends EventEmitter {
       for (const key of Object.keys(sessionEnv)) delete sessionEnv[key];
       Object.assign(sessionEnv, qwenLaunch.env);
     }
+    if (zcodeTerminal) {
+      // 线路、会话目录、钩子都按这次的档写好；会话环境整份换成清理过的（会改模型、地址、登录的 ZCODE_* / OPENAI_* 等不带进去）。
+      zcodeLaunch = require('./zcode-acp-profile').terminalLaunch({ ...opts, id, cwd: spawnCwd }, getConfig(), getHubDataDir(), sessionEnv);
+      for (const key of Object.keys(sessionEnv)) delete sessionEnv[key];
+      Object.assign(sessionEnv, zcodeLaunch.env);
+    }
 
     // Claude 与旧 DeepSeek-Claude 的入口从这里把 cwd 的
     // memory 桶链到规范记忆库，否则每个 _scratch\inbox-* 都是零记忆开局。
@@ -3653,7 +3683,7 @@ class SessionManager extends EventEmitter {
         // 群聊成员（含 Hub 重启后恢复）：首句保护、撞写锁快败、启动失败按没发出退回（core/dsh-cli-session.js groupTerminal）。
         ...(opts.meetingId ? {groupTerminal:true} : {})})
       : isAcp
-      ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)((qwenGroupHubRoute ? require('./qwen-acp-profile').buildQwenCliOptions : buildAcpOptions)(kind,
+      ? new (isProviderCli ? (kind.replace(/-resume$/, '') === 'qwen' ? require('./qwen-cli-session').QwenCliSession : zcodeGroupHubRoute ? require('./zcode-cli-session').ZcodeCliSession : require('./martty-cli-session').MarttyCliSession) : require('./acp-session').AcpSession)((qwenGroupHubRoute ? require('./qwen-acp-profile').buildQwenCliOptions : zcodeGroupHubRoute ? require('./zcode-acp-profile').buildZcodeCliOptions : buildAcpOptions)(kind,
         {...opts,id,cwd:spawnCwd},dshLaunchConfig(),getHubDataDir(),sessionEnv))
       : isNativeCodex
       ? new CodexSessionClass({id,cwd:spawnCwd,env:sessionEnv,exclusiveSession:true,restoredRuntime:opts.nativeRuntime,
@@ -3766,6 +3796,11 @@ class SessionManager extends EventEmitter {
       currentModel = { id: mid, displayName: require('./opencode-cli-profile').splitModel(mid).id || mid };
     } else if (qwenTerminal) {
       currentModel = { id: qwenLaunch.model, displayName: qwenLaunch.modelId };
+    } else if (zcodeGroupHubRoute || (structuredAcpCli && kind.replace(/-resume$/, '') === 'glm')) {
+      const mid = ptyProcess.options.hubModel || '';
+      currentModel = { id: mid, displayName: mid };
+    } else if (zcodeTerminal) {
+      currentModel = { id: zcodeLaunch.model, displayName: zcodeLaunch.modelId };
     } else if (isKimi) {
       const mid = opts.model || DEFAULT_MODEL_BY_KIND.kimi;
       currentModel = { id: mid, displayName: mid === 'kimi-code/k3' || mid === 'k3' ? 'Kimi K3' : mid };
@@ -3844,6 +3879,8 @@ class SessionManager extends EventEmitter {
       ...(structuredDsh ? { dshScope: dshScopeLaunch.dshScope, ...(dshTerminalLog ? { dshTerminalLog } : {}) } : {}),
       // Qwen 终端：编号在启动前就定好（新开用 --session-id，接回用 --resume），卡片接回时按它 session/load。
       ...(qwenTerminal ? { acpSid: qwenLaunch.sid, acpProfileId: qwenLaunch.profileId, ...(qwenLaunch.notice ? { nativeActionError: qwenLaunch.notice } : {}) } : {}),
+      // ZCode 终端：接着聊的用 sess_…；新开的编号要等第一条消息后由钩子给出（交接时 nativeIdFor 去找），这里先不写。
+      ...(zcodeTerminal ? { ...(zcodeLaunch.sid ? { acpSid: zcodeLaunch.sid } : {}), acpProfileId: zcodeLaunch.profileId, ...(zcodeLaunch.notice ? { nativeActionError: zcodeLaunch.notice } : {}) } : {}),
       ...(isAcp ? {runtimeBackend:'acp',nativeRuntime:ptyProcess.runtime,acpSid:opts.acpSid || opts.resumeCCSessionId || null,
         cliRuntime:isProviderCli?{...ptyProcess.runtime,source:'provider-cli',observedAt:Date.now()}:null,
         acpProfileId:ptyProcess.options.profileId,acpCapabilities:{},acpConfigOptions:[]} : {}),
@@ -4072,6 +4109,8 @@ class SessionManager extends EventEmitter {
       ...(qwenTerminal ? {qwenEnv:{...sessionEnv}} : {}),
       // Kimi 终端同理：原地重启用这个终端的环境（KIMI_CODE_HOME、Hub 线路钥匙）拼命令和判模型（审查 P2-3）。只在内存里。
       ...(isKimi && !structuredKimi ? {kimiEnv:{...sessionEnv}} : {}),
+      // ZCode 终端：原地重启按这个终端当初的环境（会话目录、运行环境位置）重拉；node-pty 的终端对象上读不到 env（审查 P1-4）。只在内存里。
+      ...(zcodeTerminal ? {zcodeEnv:{...sessionEnv}} : {}),
       // 问一下：Claude Code / Codex 终端会话在后台分叉作答，要用和终端同一套环境（公司模型代理、会话 Key、配置目录）。只在内存里，不落盘。
       ...((isClaude || isCodex) && isPtyAgent ? {askAsideEnv:{...sessionEnv}} : {}),
       codexEditorInput,
@@ -4687,9 +4726,9 @@ class SessionManager extends EventEmitter {
       }
     }
 
-    if (qwenTerminal) {
-      // PowerShell 就绪后敲 qwen 的启动命令（和 Kimi 终端同一做法）；目录信任提示由交接控制器按适配器的 prelude 处理。
-      const cmd = require('./qwen-acp-profile').terminalCommand(qwenLaunch) + '\r\n';
+    if (qwenTerminal || zcodeTerminal) {
+      // PowerShell 就绪后敲 qwen / zcode 的启动命令（和 Kimi 终端同一做法）；目录信任提示由交接控制器按适配器的 prelude 处理。
+      const cmd = (zcodeTerminal ? require('./zcode-acp-profile').terminalCommand(zcodeLaunch) : require('./qwen-acp-profile').terminalCommand(qwenLaunch)) + '\r\n';
       let sent = false;
       let debounceTimer = null;
       const send = () => { if (sent) return; sent = true; watcher.dispose(); if (debounceTimer) clearTimeout(debounceTimer); const s = this.sessions.get(id); if (s) s.pty.write(cmd); };
@@ -6572,6 +6611,21 @@ ${treeKill}
       }
       if (!s.info.acpSid) s.info.acpSid = launch.sid;
       cmd = require('./qwen-acp-profile').terminalCommand(launch) + '\r\n';
+    } else if (baseKind === 'glm' && String(s.info?.acpProfileId || '').startsWith('zcode:') && !s.info.runtimeBackend) {
+      // ZCode 终端：按会话记录的档与编号原地重拉 zcode --resume（同一会话目录；线路配置文件按这次的公司线路重写）。
+      const zcodeProfile = require('./zcode-acp-profile');
+      const oldEnv = s.zcodeEnv || s.pty?.options?.env || process.env;
+      let launch;
+      try {
+        const acpSid = s.info.acpSid || zcodeProfile.nativeIdFor({ id: sessionId, cwd: s.info.cwd }, getHubDataDir()) || undefined;
+        launch = zcodeProfile.terminalLaunch({ id: sessionId, cwd: s.info.cwd, model: s.info.fixedModel || modelId, permissionMode: s.info.permissionMode, autonomous, acpSid }, getConfig(), getHubDataDir(), oldEnv);
+      } catch (error) { this.emit('session-notice', { sessionId, level: 'warning', message: 'ZCode 没能重新启动：' + error.message }); return false; }
+      if (['HOME', 'ZCODE_HOME'].some(k => launch.env[k] !== oldEnv[k])) {
+        this.emit('session-notice', { sessionId, level: 'warning', message: 'ZCode 的会话目录变了，请先休眠这个会话再恢复' });
+        return false;
+      }
+      if (!s.info.acpSid && launch.sid) s.info.acpSid = launch.sid;
+      cmd = zcodeProfile.terminalCommand(launch) + '\r\n';
     } else if (isKimiCliKind(kind)) {
       // 和新建、恢复同一套：按会话记录的权限档和模型线路、会话自己的环境（Hub 线路的 KIMI_CODE_HOME），接回原会话（审查 P2-5）。
       // 命令和模型判定用建会话时记下的终端环境（node-pty 的终端对象上没有 options，原来读不到，审查 P2-3）；线路按 Hub 自己的环境算，同建会话。
@@ -7125,6 +7179,7 @@ module.exports = {
     claudeLaunchEffortPlan,
     claudeEffortDowngradeNotice,
     codeAgentServeDisabledMcp,
+    personalSharedServe,
     applyCompanyOwnApiEnv,
     recordedClaudeMcpProfile,
     carriedCodeAgentMcp,

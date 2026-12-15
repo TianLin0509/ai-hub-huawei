@@ -97,6 +97,8 @@ function viewModel(data, board = 'level') {
     versions: versions.map(v => ({ ...v, pct: Math.round(v.n / vMax * 100) })),
     daily: (d.daily || []).slice(-30),
     host: host ? { paused: !!host.paused, pulsesToday: host.pulsesToday, stored: host.stored } : null,
+    // 「等你回复」提醒准不准（只有收件机本机有这份汇总）：几台电脑、有结果的提醒几条、其中回了或标了处理的几条
+    awaitAgg: d.awaitAgg && d.awaitAgg.devices > 0 ? { devices: Number(d.awaitAgg.devices) || 0, pushed: Number(d.awaitAgg.pushed) || 0, replied: Number(d.awaitAgg.replied) || 0 } : null,
   };
 }
 
@@ -152,10 +154,12 @@ function hostHtml(vm) {
   if (!vm.isHost) return '';
   const h = vm.host;
   const status = h ? `<div class="cmy-priv cmy-hoststat"><span>收件机状态：${h.paused ? '已暂停' : '正常'}</span>${h.pulsesToday != null ? ` · <span>今日收到心跳 ${num(h.pulsesToday)} 次</span>` : ''}${h.stored != null ? ` · <span>存储 ${num(h.stored)} 台</span>` : ''} · <button type="button" class="cmy-edit" data-cmy="host-pause">${h.paused ? '恢复收集' : '暂停收集'}</button></div>` : '';
+  const a = vm.awaitAgg;
+  const awaitLine = a ? `<div class="cmy-priv cmy-hoststat" title="各台电脑本机统计后只报这两个数，不带会话和内容；按各台最近一次上报的近 7 天统计相加；提醒后 24 小时内结果未定的不算"><span>助理「等你回复」提醒（近 7 天，${num(a.devices)} 台）：有结果的 ${num(a.pushed)} 条，其中随后回了或标了处理 ${num(a.replied)} 条</span></div>` : '';
   return `<div class="cmy-host">
     <div class="cmy-card"><h3><span>近 30 天</span> <span class="cmy-tag">仅收件机本机可见</span><span class="cmy-legend"><span class="l1">日活</span><span class="l2">当天真正在用</span></span></h3>${trendSvg(vm.daily)}</div>
     <div class="cmy-card"><h3><span>近几小时在线的版本</span> <span class="cmy-tag">仅收件机本机可见</span></h3>${vm.versions.map(v => `<div class="cmy-vbar"><span class="n">${esc(v.v)}</span><span class="b"><i style="width:${v.pct}%"></i></span><span class="c">${num(v.n)}</span></div>`).join('')}
-      ${status}</div></div>`;
+      ${status}${awaitLine}</div></div>`;
 }
 
 function rowHtml(p) {

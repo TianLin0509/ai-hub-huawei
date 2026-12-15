@@ -512,6 +512,28 @@ test('回复在途时 serve 先推了「已答」、随后这次回复失败：�
   assert.equal(session.runtime.requests.length, 0);
 });
 
+test('代答进行中别处切回受限档：剩下的确认不再代答，照旧等本人（335 复审 P2）', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => {
+    serve.busy();
+    serve.send('permission.asked', { id: 'perm_m1', permission: 'Write', metadata: { filepath: 'C:\\m1.txt' }, tool: { callID: 'call-m1' } });
+    serve.send('permission.asked', { id: 'perm_m2', permission: 'Write', metadata: { filepath: 'C:\\m2.txt' }, tool: { callID: 'call-m2' } });
+  };
+  await session.send('写两个文件');
+  await until(() => session.runtime.requests.length === 2, '两条确认都在');
+  let release;
+  serve.deferReply = done => { release = done; };
+  const switching = session.setPermissionMode('bypassPermissions');
+  await until(() => release, '第一条代答已发出、回复压着');
+  await session.setPermissionMode('default');
+  serve.deferReply = null; release();
+  const result = await switching;
+  assert.equal(result.autoAllowed, 1, '只代答了切回之前那一条');
+  assert.equal(serve.calls.filter(c => /\/api\/v1\/permission\/perm_m[12]\/reply$/.test(c.path)).length, 1, '第二条没发代答');
+  assert.equal(session.runtime.requests.length, 1, '第二条留给本人');
+  assert.match(session.runtime.requests[0].params.toolCall.title, /m2\.txt/);
+});
+
 async function stopWithoutConfirmation(t, extra = {}, sendOptions, prepare) {
   const { serve, session } = await setup(t, { cancelTimeoutMs: 50, ...extra });
   const threadId = session.threadId, client = session.client, notices = [];

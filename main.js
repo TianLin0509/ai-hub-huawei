@@ -2587,6 +2587,7 @@ function updateSessionTranscriptBinding(hubSessionId, fields = {}) {
 const { addMeetingSubInternal } = registerMeetingCreateIpc(ipcMain, {
   requestModelConfirmation: sessionModelCreationConfirmation.request,
   ensureLaunchAuth:async(kind,opts)=>{await launchAuth.ensure(kind,opts);await ensureCodexAccountNamespace(kind,opts);},
+  prepareLaunchRoute: prepareHubRoute,
   fs,
   getOrchestrationService: () => global.__orchestrationService || null,
   getHookPort: () => hookPort,
@@ -3101,6 +3102,12 @@ registerTranscriptIpc(ipcMain, transcriptIpcDeps);
 // build-injection IPC 历史用于 blackboard 用户输入合成注入子会话(meeting-blackboard.js)。
 // Module C 后 blackboard 已删除,该 handler 不再被任何前端代码调用,清理。
 
+// 群聊成员、建群预检、卡片 ⇄ 终端交接不经 ensureSessionLaunchAuth：公司版 ZCode 与 pi / Kimi / Qwen / opencode / Hermes 在这几个入口
+// 补上本机反代准备（同一入口 hub-route-proxy.prepareRouteLaunch，2026-12-15）；非 Hub 线路工具不做事。
+function prepareHubRoute(kind, opts) {
+  return require('./core/hub-route-proxy').prepareRouteLaunch(kind, opts || {}, getHubConfig(), companyProxyService,
+    { dataDir: getHubDataDir(), readyFailureMessage: require('./main/company-proxy-service').readyFailureMessage });
+}
 // 新建与休眠恢复共用的启动前检查（2026-11-24 复审：恢复路径以前只查登录，部门 API key 会话恢复时不会拉起本机反代）。
 // 函数声明会提升；里面用到的 companyProxyService / lanPoolService / claudeAccountBroker 在调用时才读，届时都已初始化。
 async function ensureSessionLaunchAuth(kind, opts = {}) {
@@ -3344,6 +3351,8 @@ const sessionOperations = registerSessionIpc(ipcMain, {
 });
 
 // 开关全关时控制器里没有会话，这两项注册只是挂上，不会被调用。
+// 其他种类不做事（审查 P0-1 / P1-1）。只有声明了交接前检查的适配器才会调到这里（core/acp-cli-families.js precheckHandoff）。
+sessionManager.setChannelPrecheck((meta, channel) => require('./core/hub-route-proxy').precheckHandoff(meta, channel, prepareHubRoute));
 sessionManager.setChannelRelauncher((meta, channel, opts = {}) => {
   const overrides = require('./core/session-channel-host').channelLaunchOverrides(channel, opts);
   return resumeSession({ ...meta, launchOverrides: overrides }, { skipLaunchAuth: true, channelSwap: true });
@@ -6448,6 +6457,8 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             } catch { /* 借不到走兜底 */ }
             return null;
           },
+          // 2026-12-12 少打扰：助理本机统计的「等你回复」提醒条数（只取计数，不带会话和内容），随心跳报两个数。
+          getAwaitStats: () => { try { return companyAssistantService?.awaitStats?.() || null; } catch { return null; } },
           // 2026-12-09 广场 v2 实时状态识别：结合会议 / 专注 / AI Hub 会话 / 前台应用进程名（绝不读窗口标题或内容），仅产出固定枚举。
           getLiveStatus: () => {
             try {

@@ -97,6 +97,11 @@ function routeFor(session, { nativeClaude, serve, acpCard, mode } = {}) {
   // ACP 卡片一族（opencode 等）：卡片侧当场切；终端侧（有 cliRuntime 的 provider CLI 终端）按新档冷重启，CLI 按新档的配置启动。
   // 旧版千问（Token Plan 老路的终端会话类 / 原生卡片）没有按档启动参数：不开放换档（审查 P1-4）。新 Qwen 会话的编号前缀是 qwen:。
   if (kind === 'qwen' && !String(session.acpProfileId || '').startsWith('qwen:')) return { route: 'unsupported', reason: '这是旧版千问会话，中途换不了权限档；请新建一个 Qwen Code 会话。' };
+  if (kind === 'glm' && !String(session.acpProfileId || '').startsWith('zcode:')) return { route: 'unsupported', reason: '这个 ZCode 会话中途换不了权限档；请新建一个 ZCode 会话。' };
+  // ZCode 终端（启动中心终端方式、群聊成员、卡片切过去的终端）启动时进不了「只读」：不按这一档重启（重启会被拒、会话停下），回卡片再切。
+  if (kind === 'glm' && mode && modes.terminalBlockedReason(kind, mode) && !(session.runtimeBackend === 'acp' && !session.cliRuntime)) {
+    return { route: 'unsupported', reason: modes.terminalBlockedReason(kind, mode) };
+  }
   if (session.runtimeBackend === 'acp' && require('./acp-cli-families').isAcpCliKind(kind)) {
     if (session.cliRuntime) return { route: 'restart' };
     if (acpCard === false) return { route: 'unsupported', reason: '卡片连接还没就绪，稍后再试。' };
@@ -121,9 +126,10 @@ function menuFor(session, { isMember = null } = {}) {
   const current = currentMode(session);
   const supported = modes.modesFor(kind);
   const options = modes.ORDER.map(id => {
-    const ok = supported.includes(id);
+    const blocked = kind === 'glm' && routeFor(session, { mode: id }).route === 'unsupported' ? modes.terminalBlockedReason(kind, id) : '';
+    const ok = supported.includes(id) && !blocked;
     return { id, label: modes.MODES[id].label + (id === 'bypassPermissions' ? '（bypass）' : ''),
-      desc: ok ? modes.describe(kind, id) : modes.unsupportedReason(kind, id), supported: ok, current: id === current };
+      desc: ok ? modes.describe(kind, id) : blocked || modes.unsupportedReason(kind, id), supported: ok, current: id === current };
   });
   const note = route.route === 'live-claude' ? '选了当场生效（AI 正在回答时要等这轮结束再切）。'
       + (bypassNeedsRestart(session) ? '切到「完全放行」要按新档重启这个会话，几秒钟，聊天记录接着用。' : '')

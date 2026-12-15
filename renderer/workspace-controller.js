@@ -205,6 +205,10 @@
   // Qwen Code（2026-12-08）：qwen:status 的结果（装没装、哪些 Hub 模型线路）；qwenInstalling 时按钮显示进度。
   let qwenStatus = null;
   let qwenInstalling = false;
+  // ZCode 公司版（2026-12-12）：zcode:status 的结果（装没装、公司线路的模型）；只在公司版且开关开着时有（ZCODE_ON）。
+  const ZCODE_ON = (() => { try { return require('../core/distribution').target === 'company' && require('../core/company-ai-policy').ZCODE_COMPANY_ENABLED === true; } catch { return false; } })();
+  let zcodeStatus = null;
+  let zcodeInstalling = false;
   let piInstalling = false;
   let deepseekRouteTouched = false;
   function panelKind(kind) {
@@ -376,6 +380,8 @@
   let codeagentCardSelectedThisTime = false;
   let codeagentRunModeExplicit = false;
   let codeagentRunModeSaving = false;
+  // 设置里的运行方式读到没有（get-hub-config 返回过一次，或用户亲手改过）：读到前上面的 'serve' 只是占位。
+  let codeagentRunModeLoaded = false;
   let codeagentCardEffort = true;
   // 群聊、组队 CodeAgent 成员运行方式开关（runtime.memberRunMode）：card 默认 / pty 全局关停。
   let memberRunMode = 'card';
@@ -398,6 +404,12 @@
     if (!codeagentRunModeExplicit && guardRemembered()) return 'pty';
     return codeagentRunMode;
   };
+  // 给预热的运行方式提示：设置还没读到时，占位的 'serve' 不算数（传 undefined，主进程读真实设置）；
+  // 走终端（组队成员、记住了守卫）和这次明确选卡片照传。
+  const prewarmRunModeHint = () => {
+    const mode = effectiveCodeagentRunMode();
+    return codeagentRunModeLoaded || mode === 'pty' || codeagentCardOnce ? mode : undefined;
+  };
   const codeagentRemoteSelected = () => selectedKind === 'codeagent' && remotePanel.isRemote() && !codeagentTeamMember();
   const codeagentCardMode = () => selectedKind === 'codeagent' && (effectiveCodeagentRunMode() === 'serve' || codeagentRemoteSelected());
   const codeagentEffortAvailable = () => !codeagentCardMode() || (!codeagentRemoteSelected() && codeagentCardEffort);
@@ -410,8 +422,8 @@
   let structuredSaving = false;
   // 按当前选中的模型卡实时判断（不等点「创建」后才写盘），运行方式下拉直接读写 structuredSwitches[家]。
   // 后面几家是 ACP 卡片一族（core/acp-cli-families.js）：不分线路，卡片 / 终端两种运行方式都能用，新接一家在两处各加一项。
-  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi', 'qwen']);
-  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi', qwen: 'qwen' });
+  const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi', 'qwen', ...(ZCODE_ON ? ['glm'] : [])]);
+  const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi', qwen: 'qwen', ...(ZCODE_ON ? { glm: 'glm' } : {}) });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
   const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
     && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
@@ -438,6 +450,7 @@
       if (!codeagentRunModeSaving) {
         codeagentRunMode = config?.codeagentRunMode === 'pty' ? 'pty' : 'serve';
         codeagentRunModeExplicit = config?.codeagentRunModeExplicit === true;
+        codeagentRunModeLoaded = true;
       }
       codeagentCardEffort = config?.codeagentCardEffort !== false;
       memberRunMode = config?.memberRunMode === 'pty' ? 'pty' : 'card';
@@ -1494,9 +1507,13 @@
   const permissionModes = require('../core/permission-modes');
   const lastPermission = require('./launch-last-permission');
   let permissionPick = Object.create(null);
+  // ZCode 这次按终端方式启动（运行方式选了终端，或组队成员）：终端启动时进不了「只读」（审查 P0-1），这一档灰掉。
+  const zcodeTerminalRun = (kind = selectedKind) => ZCODE_ON && kind === 'glm' && (structuredSwitches.glm === false || codeagentTeamMember());
   function currentPermissionMode(kind = selectedKind) {
     if (!permissionModes.supportsSwitch(kind)) return permissionModes.DEFAULT_MODE;
-    return permissionModes.normalize(kind, permissionPick[kind]) || lastPermission.recall(localStorage, kind);
+    const picked = permissionModes.normalize(kind, permissionPick[kind]) || lastPermission.recall(localStorage, kind);
+    // 终端进不去的档（ZCode 终端的只读）不带去启动：落回这个工具的保守默认档，下拉与说明行如实显示。
+    return zcodeTerminalRun(kind) && permissionModes.terminalBlockedReason(kind, picked) ? permissionModes.launchDefault(kind) : picked;
   }
   // 「只允许 AI 改工作目录内的文件」（core/workspace-guard.js，R34）：Claude / CodeAgent 终端会话能挂拦截，记住上次勾选；
   // Codex、Lite 等拦不住的只显示一行小字，不给勾选框。
@@ -1538,7 +1555,7 @@
     const supported = permissionModes.supportsSwitch(selectedKind);
     const userDefault = supported ? lastPermission.recall(localStorage, selectedKind) : permissionModes.DEFAULT_MODE;
     // 五档全列：不支持的灰掉、悬停看原因（公司版下拉 launch-select-popover.js 认 disabled 与 title）。
-    const options = permissionModes.optionsFor(selectedKind, { userDefault });
+    const options = permissionModes.optionsFor(selectedKind, { userDefault, terminal: zcodeTerminalRun() });
     const signature = selectedKind + '|' + userDefault + '|' + options.map(option => option.id + (option.supported ? '' : '-')).join(',');
     if (select.dataset.builtFor !== signature) {
       select.innerHTML = options.map(option => `<option value="${escapeHtml(option.id)}"${option.supported ? '' : ' disabled'} title="${escapeHtml(option.desc)}">${escapeHtml(option.label)}</option>`).join('');
@@ -1599,7 +1616,7 @@
     if (structuredRunEligible() && !teamMember) {
       const family = STRUCTURED_KIND_FAMILY[selectedKind];
       const card = structuredSwitches[family] === true;
-      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code', pi: 'pi', qwen: 'Qwen Code' }[family];
+      const name = { claude: 'Claude Code', dsh: 'DSH', codex: 'Codex', opencode: 'opencode', kimi: 'Kimi Code', pi: 'pi', qwen: 'Qwen Code', glm: 'ZCode' }[family];
       if (note && note.dataset.structuredRun) delete note.dataset.structuredRun;
       if (note) note.removeAttribute('title');
       field.hidden = false;
@@ -2000,7 +2017,8 @@
   // 正在准备时几秒后自动再查一次（main/ipc/acp-handlers.js 查状态会先拉起反代）。
   // 自动重查最多 20 次（约 60 秒）：到点仍在准备就落终态，露出按钮，绝不留永远的「正在准备…」。关弹窗、切工具时停掉。
   const HUB_ROUTE_RECHECK_MAX = 20;
-  const HUB_ROUTE_TOOL_KINDS = ['pi', 'opencode', 'hermes', 'kimi', 'qwen'];
+  // 公司版 ZCode（会话种类 glm）开关开着时也走公司线路（core/hub-route-proxy.js）。
+  const HUB_ROUTE_TOOL_KINDS = ['pi', 'opencode', 'hermes', 'kimi', 'qwen', ...(ZCODE_ON ? ['glm'] : [])];
   let hubRouteRetrying = false, hubRouteRecheck = null, hubRouteRecheckKind = '', hubRouteRechecks = 0, hubRouteRestartError = '';
   function stopHubRouteRecheck() {
     if (hubRouteRecheck) clearTimeout(hubRouteRecheck);
@@ -2010,7 +2028,7 @@
     const note = document.getElementById('new-session-hubroute-note');
     if (!note) return;
     if (hubRouteRecheckKind && hubRouteRecheckKind !== selectedKind) stopHubRouteRecheck();
-    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus }[selectedKind];
+    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus, glm: ZCODE_ON ? zcodeStatus : null }[selectedKind];
     const route = status?.companyRoute;
     note.hidden = !route || route.ok !== false;
     if (note.hidden) { stopHubRouteRecheck(); hubRouteRestartError = ''; return; }
@@ -2192,6 +2210,47 @@
       install.textContent = qwenInstalling ? '安装中…' : '一键安装 Qwen Code';
     }
   }
+  // ZCode（公司版）：没装就地给「一键安装 ZCode」；装好了说明卡片 / 终端和模型线路（只走公司线路）。
+  function paintZcodeNote() {
+    const note = document.getElementById('new-session-glm-note');
+    if (!note) return;
+    const routeProblem = zcodeStatus?.companyRoute?.ok === false && !(zcodeStatus.routes || []).length && zcodeStatus.diagnosis?.state === 'ready';
+    note.hidden = !ZCODE_ON || selectedKind !== 'glm' || routeProblem;
+    if (note.hidden) return;
+    const text = document.getElementById('new-session-glm-note-text');
+    const install = document.getElementById('new-session-glm-install');
+    const diagnosis = zcodeStatus?.diagnosis;
+    const ready = diagnosis?.state === 'ready';
+    const routes = (zcodeStatus?.routes || []).map(route => route.label).join('、');
+    note.dataset.state = !zcodeStatus || (ready && routes) ? 'info' : 'error';
+    const [headline, detail] = !zcodeStatus ? ['正在检查 ZCode…', '']
+      : zcodeInstalling ? ['正在安装 ZCode…', '从公司内源下载（约 70 MB），装进 Hub 自己的目录，约 1–2 分钟；没有 Node.js 22.19 以上时顺带装好。']
+      : diagnosis?.state === 'none' ? ['这台电脑还没有 ZCode，点右边「一键安装 ZCode」。', '从公司内源下载（约 70 MB），装进 Hub 自己的目录，约 1–2 分钟。']
+      : !ready ? [diagnosis?.message || 'ZCode 还不能用', '']
+      : !routes ? ['ZCode 已装好，但公司模型还没准备好。', '公司模型反代启动后（通常几秒）再新建；一直不行请在设置里检查公司模型接入。']
+      : [`ZCode ${diagnosis.version || ''} 已就绪，在公司版走公司模型线路。`,
+        structuredSwitches.glm === false ? `运行方式选了终端：对话在真实终端里进行。模型线路：${routes}。` : `对话默认在卡片里进行，点「后台」可切到真实终端接着聊。模型线路：${routes}。`];
+    fieldHint.setLabelText(text, headline);
+    fieldHint.setIconHint(text, detail);
+    if (install) {
+      install.hidden = !zcodeStatus || ready;
+      install.disabled = zcodeInstalling;
+      install.textContent = zcodeInstalling ? '安装中…' : '一键安装 ZCode';
+    }
+  }
+  async function installZcodeFromLaunch() {
+    if (zcodeInstalling) return;
+    zcodeInstalling = true; paintZcodeNote();
+    const button = document.getElementById('new-session-glm-install');
+    let host = document.querySelector('[data-glm-dlp]');
+    if (!host && button) { button.insertAdjacentHTML('afterend', '<div data-glm-dlp></div>'); host = document.querySelector('[data-glm-dlp]'); }
+    const unmount = require('./download-progress-view').mount(host, 'cli:zcode', { title: '安装 ZCode', ipcRenderer });
+    try {
+      const result = await ipcRenderer.invoke('cli-tools:install', { id: 'zcode' });
+      if (!result?.ok) setError(result?.cancelled ? '已取消安装 ZCode，可再点「安装」继续' : '安装 ZCode 没有成功：' + require('./hub-error-card').installFailureText(result?.error));
+    } catch (error) { setError('安装 ZCode 没有成功：' + error.message); }
+    finally { zcodeInstalling = false; setTimeout(unmount, 7000); await loadModelCatalog('glm'); paint(); }
+  }
   async function installQwenFromLaunch() {
     if (qwenInstalling) return;
     qwenInstalling = true; paintQwenNote();
@@ -2326,6 +2385,7 @@
     paintKimiNote();
     paintQwenNote();
     paintHubRouteNote();
+    paintZcodeNote();
     paintLaunchLayout();
     const existingRow = document.getElementById('new-session-existing-path');
     menuEl.querySelectorAll('[data-project-path]').forEach(button => {
@@ -2419,7 +2479,7 @@
   }
   // F1 左栏分组：Kimi / Qwen / pi / opencode / Hermes 的安装状态（没查过返回 unknown，版本不够的 Kimi 算未就绪）。
   function harnessInstallState(kind) {
-    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus }[kind];
+    const status = { pi: piStatus, opencode: opencodeStatus, hermes: hermesStatus, kimi: kimiStatus, qwen: qwenStatus, ...(ZCODE_ON ? { glm: zcodeStatus } : {}) }[kind];
     if (!status) return 'unknown';
     const diagnosis = status.diagnosis;
     return diagnosis?.state === 'ready' && !diagnosis.outdated ? 'ok' : 'missing';
@@ -2696,6 +2756,10 @@
     void ipcRenderer.invoke('session:prepare-launch-auth', {
       kind: selectedKind,
       launchProfile: selectedKind === 'gemini' ? antigravityAccountId : selectedKind === 'codex' ? codexAccountId : undefined,
+      // 只给主进程判断要不要预热卡片 serve（core/codeagent-serve-prewarm.js），不进建会话路径。
+      // 任务档与外接工具选择决定共享后台的禁用名单（审查 P1）：原生档、任务档未定时主进程不预热。
+      ...(selectedKind === 'codeagent' ? { codeagentHints: { codeagentRunMode: prewarmRunModeHint(), codeagentAccount, codeagentRemote: codeagentRemoteSelected(),
+        taskMode: currentTaskMode(), codeagentTools: codeagentToolsValue() } } : {}),
     }).catch(() => {});
   }
 
@@ -2708,7 +2772,7 @@
     window.__codeagentAccountsHide?.();
     if (!menuEl) return;
     if (options.preserveDraft) {
-      submitting = false; setError(''); paint(); menuEl.style.display = 'flex';
+      setError(''); paint(); menuEl.style.display = 'flex';
       window.dispatchEvent(new CustomEvent('launch-center:session-opened',{detail:{preserveDraft:true}}));
       prepareLaunchAuth();
       return;
@@ -2772,7 +2836,7 @@
       });
     }
     void loadPreparedProjects();
-    submitting = false;
+    // 不在这里清 submitting：上一次创建还在途时关掉又重开，按钮要照旧显示进度、不能放第二次提交（由提交函数的 finally 收尾；审查 P1-1，12-16）。
     selectedModel = resolveDefaultModel(selectedKind, defaultModelConfig());
     applyTuningMemory(selectedKind);
     // 配置可能在别处被改过（设置面板、手改 config.json）。重读一次再决定预选值。
@@ -2983,6 +3047,12 @@
         return chatgptCatalog;
       });
     }
+    // ZCode（公司版）：公司线路的模型；装没装也在这里拿。
+    if (base === 'glm' && ZCODE_ON) return ipcRenderer.invoke('zcode:status', { background: !!options.background }).then(status => {
+      if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('glm', status.models.filter(m => m.id));
+      zcodeStatus = status?.enabled ? status : null;
+      return status;
+    }).catch(error => { console.warn('[zcode-status]', error.message); zcodeStatus = null; return null; });
     // Qwen Code：Hub 模型线路（公司版公司线路排最前）；装没装也在这里拿。没有线路时保留原来的模型清单，由提示说明缺什么。
     if (base === 'qwen') return ipcRenderer.invoke('qwen:status', { background: !!options.background }).then(status => {
       if (Array.isArray(status?.models) && status.models.length) setRuntimeModelOptions('qwen', status.models.filter(m => m.id));
@@ -3459,6 +3529,7 @@
     document.getElementById('new-session-hermes-install')?.addEventListener('click', () => { void installHermesFromLaunch(); });
     document.getElementById('new-session-kimi-install')?.addEventListener('click', () => { void installKimiFromLaunch(); });
     document.getElementById('new-session-qwen-install')?.addEventListener('click', () => { void installQwenFromLaunch(); });
+    document.getElementById('new-session-glm-install')?.addEventListener('click', () => { void installZcodeFromLaunch(); });
     document.getElementById('new-session-deepseek-route')?.addEventListener('change', event => {
       setError('');
       void saveDeepseekRoute(event.target.value).then(paint);
@@ -3629,10 +3700,12 @@
         const previous = codeagentRunMode;
         const previousExplicit = codeagentRunModeExplicit;
         const previousOnce = codeagentCardOnce;
+        const previousLoaded = codeagentRunModeLoaded;
         codeagentCardOnce = false;
         codeagentRunModeSaving = true;
         codeagentRunModeExplicit = true;
         codeagentRunMode = runModeSelect.value === 'serve' ? 'serve' : 'pty';
+        codeagentRunModeLoaded = true;
         paint();
         const result = await ipcRenderer.invoke('session:set-codeagent-run-mode', { mode: codeagentRunMode }).catch(error => ({ ok: false, error: error.message }));
         codeagentRunModeSaving = false;
@@ -3640,6 +3713,7 @@
           codeagentRunMode = previous;
           codeagentRunModeExplicit = previousExplicit;
           codeagentCardOnce = previousOnce;
+          codeagentRunModeLoaded = previousLoaded;
           setError(`保存运行方式失败：${result?.error || '未知错误'}`);
         } else {
           codeagentCardSelectedThisTime = codeagentRunMode === 'serve';
@@ -3802,7 +3876,8 @@
         : `群聊默认 · ${permissionModes.MODES[permissionModes.DEFAULT_MODE].label}`;
       add({ key: 'permissionMode', scope: 'detail', group: 'run', type: 'select', label: '权限模式',
         options: [{ value: '', label: defaultLabel },
-          ...permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE }).map(option => ({ value: option.id,
+          // 群聊 ZCode 成员是终端（ZCode 终端会话类）：终端进不去的「只读」灰掉、悬停看原因。
+          ...permissionModes.optionsFor(kind, { userDefault: permissionModes.DEFAULT_MODE, terminal: ZCODE_ON && kind === 'glm' }).map(option => ({ value: option.id,
             label: option.label, title: option.desc, ...(option.supported ? {} : { disabled: true }) }))],
         value: codeagentCardRun ? '' : chosen,
         // CodeAgent 卡片成员（每成员一个专用 serve）由成员守卫在进程内作答，不看权限档、不弹审批。
@@ -3937,6 +4012,7 @@
     harnessInstallState,
     installKimiFromLaunch,
     installQwenFromLaunch,
+    installZcodeFromLaunch,
     saveLaunchDefaults,
     pickModelCardById,
     applyGatewayPick,

@@ -1587,5 +1587,7 @@
   "原生 CodeAgent 启动失败，请重试。": "Native CodeAgent failed to start. Please try again.",
   "任务 ·": "Task ·",
   "点击切换到": "Click to switch to ",
-  "模式，下次发送生效": " mode; takes effect on the next send"
+  "模式，下次发送生效": " mode; takes effect on the next send",
+  "各台电脑本机统计后只报这两个数，不带会话和内容；按各台最近一次上报的近 7 天统计相加；提醒后 24 小时内结果未定的不算": "Each computer counts locally and reports only these two numbers, with no sessions or content; sums each computer's latest 7-day report; reminders still undecided within 24 hours are not counted",
+  "助理「等你回复」提醒（近 7 天，{0} 台）：有结果的 {1} 条，其中随后回了或标了处理 {2} 条": "Assistant \"waiting for your reply\" reminders (last 7 days, {0} computers): {1} with an outcome, {2} of them later replied to or marked handled"
 }

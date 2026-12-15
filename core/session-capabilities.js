@@ -72,6 +72,8 @@ function supportsForkSession(session) {
   // 关开关或启动中心选终端直建的 Qwen 终端没有 channelPrimary，按 acpProfileId（qwen: 开头）认。
   if (session.agentRuntime === 'pty' && sessionProviderFamily(session) === 'acp') return ['qwen', 'deepseek-acp'].includes(session.kind.replace(/-resume$/, '')) && !((session.channelPrimary || String(session.acpProfileId || '').startsWith('qwen:')) && session.kind.replace(/-resume$/, '') === 'qwen');
   if (session.runtimeBackend === 'acp' && session.kind.replace(/-resume$/, '') === 'qwen' && session.channelPrimary) return false;
+  // 公司版 ZCode（2026-12-12）：卡片、终端、群聊成员都在 Hub 的会话目录里，分叉要另建目录，还没接，不提供。
+  if (session.kind.replace(/-resume$/, '') === 'glm' && String(session.acpProfileId || '').startsWith('zcode:')) return false;
   if (session.runtimeBackend === 'acp') return session.kind === 'qwen' || !!session.acpCapabilities?.sessionCapabilities?.fork;
   // Antigravity clones its native conversation (core/antigravity-fork.js); old
   // Gemini CLI history has no conversation store to clone.

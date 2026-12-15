@@ -1514,6 +1514,8 @@ class ChannelController extends EventEmitter {
       st.epoch += 1;
       coldLive = this._token(st, ctx);
       bounded = this._budgeted(st, started + budgetMs, budgetMs);
+      // 适配器可选的交接前检查（公司版 ZCode：终端进不了只读、公司线路的本机反代没就绪）：在打断回合、停来源之前做，
+      if (typeof st.adapter.precheck === 'function') await bounded(Promise.resolve(st.adapter.precheck(ctx, to)), budgetMs, '交接前检查超时');
       // 退出前 Hub 记录的回合状态（自动兜底时进程已死，记录的是死前最后一次状态）。
       const turnWasActive = !!(this.host.isTurnActive?.(st.sessionId) || this.host.wasTurnActive?.(st.sessionId));
       // 修订 4 第 2 条：停来源之前先把移交状态落盘（重启后能核对）。

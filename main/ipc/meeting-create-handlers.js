@@ -279,6 +279,7 @@ function createMeetingSubAdder(deps) {
     slotIds,
     workspaceService,
     ensureLaunchAuth,
+    prepareLaunchRoute,
     requestModelConfirmation,
   } = deps;
 
@@ -397,6 +398,8 @@ function createMeetingSubAdder(deps) {
       // E7（2026-12-11）：群聊不再分讨论群 / 开发模式，卡片成员一律可写（不设 memberReadOnly）；红线、公司外发等守卫照旧。
     }
     if (ensureLaunchAuth) await ensureLaunchAuth(kind,sessionOpts);
+    // 公司线路要的本机反代（公司版 ZCode 与 pi / Kimi / Qwen / opencode / Hermes，hub-route-proxy.prepareRouteLaunch）：没就绪报原因、不建成员（审查 P1-1）；非 Hub 线路工具这里不做事。
+    if (prepareLaunchRoute) await prepareLaunchRoute(kind, sessionOpts);
     await require('../../core/codeagent-capabilities').prepareForKind(kind);
     const session = await require('../session-model-creation').createSessionWithModelPolicy({ kind, opts: sessionOpts,
       contextLabel: `群聊 ${meeting?.title || meetingId} / ${sessionOpts.title || kind}`,
@@ -455,6 +458,7 @@ function createMeetingSubAdder(deps) {
 function registerMeetingCreateIpc(ipcMain, deps) {
   const {
     ensureLaunchAuth,
+    prepareLaunchRoute,
     getHubDataDir,
     groupchat,
     logger = console,
@@ -479,6 +483,9 @@ function registerMeetingCreateIpc(ipcMain, deps) {
       await Promise.all((Array.isArray(devSlots)?devSlots:[])
         .filter(slot => slot?.kind)
         .map(slot => ensureLaunchAuth(slot.kind,{model:slot.model})));
+    }
+    if (prepareLaunchRoute) {
+      await Promise.all((Array.isArray(devSlots)?devSlots:[]).filter(slot => slot?.kind).map(slot => prepareLaunchRoute(slot.kind, { model: slot.model })));
     }
     for (const slot of (Array.isArray(devSlots) ? devSlots : [])) {
       require('../../core/community-provider').assertProviderAvailable(slot && slot.kind);

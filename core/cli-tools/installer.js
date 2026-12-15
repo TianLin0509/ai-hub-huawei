@@ -18,7 +18,7 @@ const registry = require('./registry');
 const { extractTgz } = require('./tar');
 
 const CATALOG_TTL_MS = 10 * 60 * 1000;
-const NAMES = { claude: 'Claude Code', codex: 'Codex', dsh: 'DSH 运行环境', node: 'Node.js 运行环境', git: 'Git for Windows', pi: 'pi 终端 Agent', opencode: 'opencode 终端 Agent', hermes: 'Hermes Agent（含 Python）', kimi: 'Kimi Code', qwen: 'Qwen Code（千问）' };
+const NAMES = { claude: 'Claude Code', codex: 'Codex', dsh: 'DSH 运行环境', node: 'Node.js 运行环境', git: 'Git for Windows', pi: 'pi 终端 Agent', opencode: 'opencode 终端 Agent', hermes: 'Hermes Agent（含 Python）', kimi: 'Kimi Code', qwen: 'Qwen Code（千问）', zcode: 'ZCode（智谱）' };
 const gitBash = require('../git-bash');
 
 function resolveFetch(fetchImpl) {
@@ -49,12 +49,14 @@ async function pathNodeUsable(env, minNode, run = runVersion, name = 'DSH') {
     return local.versionAtLeast(out, minNode) ? { ok: true, file, version: out } : { ok: false, reason: `本机 Node.js 版本是 ${out}，${name} 需要 ${minNode} 或更新` };
   } catch { return { ok: false, reason: '本机的 Node.js 启动不了' }; }
 }
-// 组件要求的最低 Node：组件目录里写的是大版本（老版本 Hub 只认整数），pi 另按包里 engines 的完整版本（22.19.0）核。
+// 组件要求的最低 Node：组件目录里写的是大版本（老版本 Hub 只认整数），pi、ZCode 另按包里 engines 的完整版本（22.19.0）核，
+// 和建会话时找 Node 的门槛一致（审查 P1-1：ZCode 漏了，本机 22.0–22.18 时不顺带装 Node、试跑又找不到够新的 Node，补装必败）。
+const FULL_MIN_NODE = Object.freeze({ pi: () => require('../pi-cli-profile').PI_MIN_NODE, zcode: () => require('../zcode-acp-profile').ZCODE_MIN_NODE });
 function requiredNode(component) {
   const min = component.install?.minNode || 22;
-  if (component.id !== 'pi') return min;
-  const pi = require('../pi-cli-profile').PI_MIN_NODE;
-  return require('../local-node').versionAtLeast(String(min), pi) ? min : pi;
+  const full = Object.hasOwn(FULL_MIN_NODE, component.id) ? FULL_MIN_NODE[component.id] : null;
+  if (!full) return min;
+  return require('../local-node').versionAtLeast(String(min), full()) ? min : full();
 }
 
 const BUSY_CODES = ['EPERM', 'EBUSY', 'EACCES'];
@@ -343,13 +345,14 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
       // DSH 没有自己的 exe：用它将来要用的 node（Hub 刚装的，或本机 PATH 上的）跑一次入口脚本。
       let probe = null;
       if (component.install.versionArgs && component.install.bin) probe = [path.join(unpack, ...component.install.bin.split('/')), component.install.versionArgs];
-      else if (component.install.versionArgs && ['dsh', 'pi', 'qwen'].includes(component.id)) {
-        // Qwen Code（2026-12-08）和 pi 一样是 Node 入口脚本，要 Node 22+：用将来建会话时同一份 Node 试跑 --version。
+      else if (component.install.versionArgs && ['dsh', 'pi', 'qwen', 'zcode'].includes(component.id)) {
+        // Qwen Code（2026-12-08）、ZCode（2026-12-12）和 pi 一样是 Node 入口脚本，要 Node 22+：用将来建会话时同一份 Node 试跑 --version。
         const node = component.id === 'pi' ? require('../pi-cli-profile').nodeFor(env)
           : component.id === 'qwen' ? require('../qwen-acp-profile').nodeFor(env)
+          : component.id === 'zcode' ? require('../zcode-acp-profile').nodeFor(env)
           : registry.managedBin('node', env) || require('../local-node').findNode({ env });
-        if (!node && ['pi', 'qwen'].includes(component.id)) throw new Error(`${component.name}需要 Node.js ${requiredNode(component)} 或更新版本，本机没有找到，没有登记为装好`);
-        const entry = component.id === 'pi' ? require('../pi-cli-profile').PI_ENTRY : component.id === 'qwen' ? require('../qwen-acp-profile').QWEN_ENTRY : registry.DSH_RUNTIME_FILES[0];
+        if (!node && ['pi', 'qwen', 'zcode'].includes(component.id)) throw new Error(`${component.name}需要 Node.js ${requiredNode(component)} 或更新版本，本机没有找到，没有登记为装好`);
+        const entry = component.id === 'pi' ? require('../pi-cli-profile').PI_ENTRY : component.id === 'qwen' ? require('../qwen-acp-profile').QWEN_ENTRY : component.id === 'zcode' ? require('../zcode-acp-profile').ZCODE_ENTRY : registry.DSH_RUNTIME_FILES[0];
         if (node) probe = [node, [path.join(unpack, 'node_modules', ...entry.split('/')), ...component.install.versionArgs]];
       }
       if (probe) {
@@ -557,4 +560,4 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
   return { snapshot, install, refreshGit, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog };
 }
 
-module.exports = { createCliInstaller, runVersion, pathNodeUsable, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK, cliCatalogUrl, fetchPagesCatalog };
+module.exports = { createCliInstaller, runVersion, pathNodeUsable, requiredNode, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK, cliCatalogUrl, fetchPagesCatalog };

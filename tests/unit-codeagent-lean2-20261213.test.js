@@ -115,7 +115,9 @@ test('不加载外接工具：本机 stdio 工具全在禁用名单里时不走�
 
 test('不加载外接工具：建会话、记录、对外形态都带 codeagentTools；启动中心精简默认不加载、标准默认加载', () => {
   const sm = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
-  assert.match(sm, /const toolsOff = !remote && !permissionGate && require\('\.\/codeagent-tools-off'\)\.normalizeTools\(opts\.codeagentTools\) === 'none';/);
+  // 2026-12-15 审查 P1：个人共享后台的取用抽成 personalSharedServe（建会话与预热共用），远程、卡片成员仍不带禁用名单。
+  assert.match(sm, /const toolsOff = mcpFilter && require\('\.\/codeagent-tools-off'\)\.normalizeTools\(opts\.codeagentTools\) === 'none';/);
+  assert.match(sm, /const \{ acquire: sharedHost \} = personalSharedServe\(\{ opts, config, env, dataDir, mcpFilter: !remote && !permissionGate \}\);/);
   assert.match(sm, /isCodeAgentKind\(kind\) && \['none', 'all'\]\.includes\(opts\.codeagentTools\) \? \{ codeagentTools: opts\.codeagentTools \}/);
   assert.match(sm, /\['none', 'all'\]\.includes\(info\.codeagentTools\) \? \{ codeagentTools: info\.codeagentTools \}/);
   assert.match(sm, /const tools = require\('\.\/codeagent-tools-off'\)\.effectiveTools\(opts, \{ kind, freshLaunch \}\);/, '主进程统一定默认值');

@@ -1558,7 +1558,8 @@ class CodeAgentServeSession extends AcpSession {
     let allowed = 0, failed = 0;
     for (const request of [...(this.runtime?.requests || [])]) {
       if (request?.method !== 'session/request_permission' || request.params?.toolCall?._meta?.qwenQuestions) continue;
-      if (!client || this.client !== client || this.runtime.epoch !== epoch || this.closed) break;
+      // 每项代答前复核：连接、会话代次都没变，档位也还是完全放行（代答之间有异步等待，别的入口可能已切回受限档，335 复审 P2）。
+      if (!client || this.client !== client || this.runtime.epoch !== epoch || this.closed || this.options.permissionMode !== 'bypassPermissions') break;
       const asked = client.incoming?.get(request.id);
       const allow = (request.params?.options || []).find(o => o.kind === 'allow_once');
       if (!asked || !allow) continue;

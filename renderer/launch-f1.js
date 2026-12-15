@@ -25,6 +25,23 @@ const KIND_META = {
   glm: { name: '智谱 ZCode', sub: '智谱 CLI Agent' },
   powershell: { name: 'PowerShell', sub: '系统终端' },
 };
+// 公司版 ZCode（与 workspace-controller.js 的 ZCODE_ON 同一条件）：开关关着时 glm 是原来的 Token Plan 老路，不进安装重查与首次预查（审查 P2-1）。
+const ZCODE_ON = (() => { try { return require('../core/distribution').target === 'company' && require('../core/company-ai-policy').ZCODE_COMPANY_ENABLED === true; } catch { return false; } })();
+const PROBE_KINDS = Object.freeze(['kimi', 'qwen', ...(ZCODE_ON ? ['glm'] : []), 'pi', 'opencode', 'hermes']);
+// 启动锁（点「创建」后防连点）这一刻还该不该挡点击：每次现算，不靠 100 毫秒一跳的定时器。
+// 定时器在隐藏或后台窗口会被节流，上一次已经建完、定时器还没跳到时重开启动中心点「创建」，
+// 旧写法照旧按「锁着」把这次点击静默吞掉，按钮毫无反应（12-15 发版冒烟 launch-early 首败）。
+// 返回 'held'（还在这一次启动里，挡）、'release'（这次已结束或超时，放开）、'free'（没上锁）。
+const LAUNCH_LOCK_GRACE_MS = 1500;
+const LAUNCH_LOCK_MAX_MS = 180000;
+function launchLockState(lock, isBusy, at) {
+  if (!lock) return 'free';
+  if (isBusy) lock.seenBusy = true;
+  const age = at - lock.started;
+  if ((lock.seenBusy && !isBusy) || (!lock.seenBusy && age > LAUNCH_LOCK_GRACE_MS) || age > LAUNCH_LOCK_MAX_MS) return 'release';
+  return 'held';
+}
+
 const KIND_ORDER = ['claude', 'codex', 'codeagent', 'deepseek', 'kimi', 'qwen', 'opencode', 'pi', 'hermes', 'gemini', 'glm', 'powershell'];
 // 权限与运行方式按正式口吻显示（文案口吻规范 12-09）；取值不变。
 const PERMISSION_TEXT = {
@@ -150,7 +167,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const title = el('div', 'lc-f1-title'); title.id = 'lc-f1-title';
   const status = el('div', 'lc-f1-status', { role: 'status', 'aria-live': 'polite' }); status.id = 'lc-f1-status';
   const notes = el('div', 'lc-f1-notes'); notes.id = 'lc-f1-notes';
-  for (const id of ['new-session-pi-note', 'new-session-hermes-note', 'new-session-kimi-note', 'new-session-qwen-note', 'new-session-opencode-note', 'new-session-hubroute-note']) { const n = $(id); if (n) notes.append(n); }
+  for (const id of ['new-session-pi-note', 'new-session-hermes-note', 'new-session-kimi-note', 'new-session-qwen-note', 'new-session-glm-note', 'new-session-opencode-note', 'new-session-hubroute-note']) { const n = $(id); if (n) notes.append(n); }
   // 账号不可用原因、一键登录、默认模型失效等提示放在主区（原在「更多设置」里，弹层收着时看不到，审查 P1-5）。
   const accountNotes = el('div', 'lc-f1-notes lc-f1-acct-notes'); accountNotes.id = 'lc-f1-acct-notes';
   for (const id of ['new-session-tuning-warning', 'new-session-account-note', 'new-session-codeagent-account-note', 'new-session-company-account-note']) { const n = $(id); if (n) accountNotes.append(n); }
@@ -828,7 +845,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 其余几家（Kimi、Qwen 等）没有就地安装按钮：安装状态还在检查时说明并重查；Antigravity 等没有一键安装的给出原因（审查 P1-6）。
     const name = (KIND_META[kind] || {}).name || kind;
     if (inline && inline.disabled) { setNotice(`${name} 正在安装，请稍候`); return; }
-    if (['kimi', 'qwen', 'pi', 'opencode', 'hermes'].includes(kind)) {
+    if (PROBE_KINDS.includes(kind)) {
       setNotice(`正在检查 ${name} 的安装状态…`);
       void Promise.resolve(wc().loadModelCatalog?.(kind)).then(() => {
         const again = $(`new-session-${kind}-install`);
@@ -842,19 +859,24 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
 
   // 启动：先关弹层；免费模型配置中就排队，就绪后自动启动。
   const busy = () => !!(wc().isBusy ? wc().isBusy() : wc().isSubmitting?.());
+  // 忙过又闲了 → 这次已结束；一直没忙起来（如校验没过、停在面板上）1.5 秒后放开。定时器只负责到点重画，挡不挡点击看 lockHeld() 现算。
+  function releaseLock() { if (!state.lock) return; clearInterval(state.lock.timer); state.lock = null; schedulePaint(); }
+  function lockHeld() {
+    const verdict = launchLockState(state.lock, busy(), Date.now());
+    if (verdict === 'release') releaseLock();
+    return verdict === 'held';
+  }
   function lockLaunch() {
     if (state.lock) return;
-    const started = Date.now();
-    let seenBusy = false;
-    state.lock = setInterval(() => {
-      if (busy()) seenBusy = true;
-      // 忙过又闲了 → 这次已结束；一直没忙起来（如校验没过、停在面板上）1.5 秒后放开。
-      if ((seenBusy && !busy()) || (!seenBusy && Date.now() - started > 1500) || Date.now() - started > 180000) { clearInterval(state.lock); state.lock = null; schedulePaint(); }
-    }, 100);
+    const lock = state.lock = { started: Date.now(), seenBusy: busy(), timer: null };
+    lock.timer = setInterval(lockHeld, 100);
+    // 这次点击派发完（提交函数已同步跑完第一段）就看一眼：忙起来了记下；没忙起来（校验没过、同步早退）立刻放锁，
+    // 免得接下来 1.5 秒内改好再点被静默吞掉（审查 P1，12-16）。用 setTimeout 而不是微任务：微任务会在冒泡阶段的提交函数之前跑。
+    setTimeout(() => { if (state.lock !== lock) return; if (busy()) lock.seenBusy = true; else releaseLock(); }, 0);
   }
   function pass() { state.passThrough = true; try { submit?.click(); } finally { state.passThrough = false; } }
   async function launch() {
-    if (busy() || state.lock) return;
+    if (busy() || lockHeld()) return;
     closePops();
     const claim = state.connStatus?.claim;
     const snap = wc().launchSnapshot();
@@ -900,7 +922,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const last = history.last(storage);
     if (!last) { toast('暂无上次配置，首次启动后可用', 'info'); return null; }
     // 一串连按只算一次：上次快速启动 2 秒内的再次触发忽略（会话可能已建好、启动锁已放开）。
-    if (state.quickBusy || state.lock || busy() || Date.now() - (state.quickAt || 0) < 2000) return null;
+    if (state.quickBusy || lockHeld() || busy() || Date.now() - (state.quickAt || 0) < 2000) return null;
     state.quickAt = Date.now();
     state.quickBusy = true;
     const go = $('lc-f1-quick-go');
@@ -1029,7 +1051,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   // 启动按钮：免费模型配置中排队；其余交给原逻辑。捕获阶段拦一次，防止连点重复建。
   submit?.addEventListener('click', event => {
     // 同一次启动还没结束：吞掉这次点击（防连点、Enter 与快捷键叠加重复建）。
-    if (state.lock || busy()) { event.stopImmediatePropagation(); return; }
+    if (lockHeld() || busy()) { event.stopImmediatePropagation(); return; }
     if (state.passThrough) { lockLaunch(); return; }
     const claim = state.connStatus?.claim;
     const snap = wc().launchSnapshot?.();
@@ -1099,6 +1121,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
 
   window.addEventListener('launch-center:session-opened', () => { void hubTools.refresh(); });
   window.addEventListener('launch-center:session-opened', event => {
+    // 重开启动中心：上一次启动已经不忙了就放开启动锁，重开后的第一下点击一定算数（12-15 launch-early 首败）。
+    if (state.lock && !busy()) releaseLock();
+    else if (state.lock) state.lock.seenBusy = true;
     state.view = 'start'; main.hidden = false; connHost.hidden = true; connLink.classList.remove('on');
     closePops(); setNotice('');
     unqueue();
@@ -1108,7 +1133,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 连接管理：打开时读一次来源状态，点亮左下角状态灯与右栏状态行（不渲染、不发请求以外的动作）。
     try { const conn = connView(); if (conn && typeof conn.load === 'function') void conn.load().then(st => { state.connStatus = st; schedulePaint(); }).catch(() => {}); } catch { /* 无连接管理 */ }
     // 没有徽标的几家（Kimi、Qwen、pi）开面板时查一次安装状态，左栏分组才准（只查一次，各自主进程有缓存）。
-    if (!state.probed) { state.probed = true; for (const kind of ['kimi', 'qwen', 'pi', 'opencode', 'hermes']) { if (menu.querySelector(`.new-session-option[data-kind="${kind}"]`)) void Promise.resolve(wc().loadModelCatalog?.(kind)).then(schedulePaint, () => {}); } }
+    if (!state.probed) { state.probed = true; for (const kind of PROBE_KINDS) { if (menu.querySelector(`.new-session-option[data-kind="${kind}"]`)) void Promise.resolve(wc().loadModelCatalog?.(kind, ...(kind === 'glm' ? [{ background: true }] : []))).then(schedulePaint, () => {}); } }
     schedulePaint();
   });
   // 关窗：收起连接管理、清掉本次打开期间的定时器与安装进度监视（怠速零开销，审查 P1-7）。
@@ -1145,4 +1170,4 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   return api;
 }
 
-module.exports = { installLaunchF1, KIND_META, PERMISSION_TEXT, RUN_TEXT, MCP_TEXT, OFF_KEY };
+module.exports = { installLaunchF1, launchLockState, PROBE_KINDS, KIND_META, PERMISSION_TEXT, RUN_TEXT, MCP_TEXT, OFF_KEY };

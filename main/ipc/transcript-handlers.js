@@ -373,6 +373,12 @@ async function parseProviderTranscript(args = {}, deps) {
       if (!file) return { turns: [], transcriptPath: null, source: 'provider-cli', error: null };
       return { turns: qwen.readChatTranscript(file, record.acpSid, parseOpts), transcriptPath: file, source: 'provider-cli', error: null };
     }
+    // 公司版 ZCode 停在真实终端（2026-12-12）：读会话目录里的钩子记录（提问与回答）；还没聊过时显示空白、不报错。
+    if (record && String(record.kind || inKind).replace(/-resume$/, '') === 'glm' && String(record.acpProfileId || '').startsWith('zcode:')
+      && !record.meetingId && ((record.channelPrimary === 'structured' && record.channel === 'pty') || !record.channelPrimary)) {
+      const turns = require('../../core/zcode-acp-profile').readHookTranscript(deps.dataDir || require('../../core/data-dir').getHubDataDir(), hubSessionId, record.acpSid, record.cwd, parseOpts);
+      return { turns, transcriptPath: null, source: 'provider-cli', error: null };
+    }
     // ACP 卡片一族（opencode 等，core/acp-cli-families.js）最后停在卡片侧：读 Hub 的 ACP 历史库（和 Hermes 同一处）；读不到再按终端快照读。
     if (record && record.channelPrimary === 'structured' && record.channel !== 'pty' && require('../../core/acp-cli-families').isAcpCliKind(record.kind || inKind)) {
       const turns = require('../../core/acp-session').readStoredAcpTranscript({ id: hubSessionId, kind: String(record.kind || inKind).replace(/-resume$/, ''), cwd: record.cwd,
