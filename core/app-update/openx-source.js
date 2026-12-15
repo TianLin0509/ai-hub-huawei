@@ -925,8 +925,8 @@ const MANIFEST_BUDGET_MS = 8000;
 const MANUAL_MANIFEST_BUDGET_MS = 20000;
 // 查清单只需要最近几个程序版本：只取列表第 1 页（接口按发布时间从新到旧），并留作第 1 页缓存给探测和下载复用。
 // 给用户看的两种平静说明（R44）：不在公司网络 / 在公司但内源慢。
-const OFFLINE_TEXT = '现在不在公司网络，查不了更新。连上公司内网或 VPN 后 Hub 会自动再查，不用操作';
-const OFFLINE_PROXY_TEXT = '现在不在公司网络（或本机代理没放行公司内网），查不了更新。连上公司内网或 VPN 后 Hub 会自动再查，不用操作';
+const OFFLINE_TEXT = '现在不在公司网络，查不了更新。连上公司内网或 VPN 后再点「检查更新」';
+const OFFLINE_PROXY_TEXT = '现在不在公司网络（或本机代理没放行公司内网），查不了更新。连上公司内网或 VPN 后再点「检查更新」';
 const slowText = sec => `公司内源响应太慢，${sec} 秒内没查完版本信息（内源可能正忙），稍后点旁边的「重试」再查一次`;
 async function fetchManifest({ fetchImpl, validate, signal, currentVersion, publicKey, api = DEFAULT_API, projectId = PROJECT_ID, env = process.env,
   timeoutMs = MANIFEST_BUDGET_MS, now = Date.now, allowLogin = true } = {}) {

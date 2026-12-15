@@ -132,9 +132,10 @@ function createCommunityClient({
   };
   function setLast(state, note = '') { last = { state, note, at: now() }; summary(state); }
 
-  async function addressInfo() {
+  // 2026-12-15：后台心跳只用本机缓存的收件地址（不读内源）；用户打开社区页（user）照常取（10 分钟内复用），点「刷新」（force）真的重取。
+  async function addressInfo({ force = false, user = false } = {}) {
     try {
-      const a = receiverAddress ? await receiverAddress.resolve() : null;
+      const a = receiverAddress ? await receiverAddress.resolve(force ? { force: true } : user ? {} : { background: true }) : null;
       const pulseWebhooks = a && Array.isArray(a.pulseWebhooks) ? a.pulseWebhooks : [];
       const pulseCloudDoc = a && a.pulseCloudDoc && typeof a.pulseCloudDoc === 'object' ? a.pulseCloudDoc : null;
       hooksKnown = pulseWebhooks.length > 0;
@@ -411,7 +412,7 @@ function createCommunityClient({
     const my = epoch;
     const myDirect = directSeq;
     const boardOpts = { acquire: force || !cached, interactive: force };
-    const { urls, boardReleaseId, openxReachable } = await addressInfo();
+    const { urls, boardReleaseId, openxReachable } = await addressInfo({ force, user: true });
     // 等地址期间关了开关或收到刹车：不发榜单请求（复审 P2）。
     if (!stillWanted(my)) return isEnabled() ? empty('paused') : empty('disabled');
     if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
@@ -543,7 +544,8 @@ function createCommunityClient({
       return r && r.ok ? { ...r, mode: 'local' } : (r || { ok: false, error: '发送未成功' });
     }
     const my = epoch;
-    const { urls, openxReachable, pulseCloudDoc, pulseWebhooks } = await addressInfo();
+    // 用户点「问候」：没有缓存地址时也照常去取（审查 Antigravity P1-4）。
+    const { urls, openxReachable, pulseCloudDoc, pulseWebhooks } = await addressInfo({ user: true });
     if (!stillWanted(my)) return { ok: false, error: '已取消' };
     if (urls.length && !isolatedAt) {
       const r = await requestAny(urls, GREET_PATH, {

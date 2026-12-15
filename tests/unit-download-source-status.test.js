@@ -79,9 +79,17 @@ test('IPC：登记过的下载点按编号查；没登记的显示缺包（不�
   require('../main/download-source-ipc').registerDownloadSourceIpc(ipcMain, { fetchImpl: net.fetchImpl, env });
   points.register('room-runtime', async () => ({ items: [{ file: 'msz.exe', release: 'room-runtime-2.1.0' }] }));
   points.register('cli:', async point => ({ items: [{ file: point.slice(4) + '.tgz', release: 'cli-' + point.slice(4) + '-1' }] }));
-  assert.equal((await handlers['download-source:status'](null, { point: 'room-runtime' })).status, 'ok');
-  assert.equal((await handlers['download-source:status'](null, { point: 'cli:codex' })).status, 'missing');
-  const none = await handlers['download-source:status'](null, { point: 'unknown-point' });
+  // 2026-12-15：界面打开时自动来问（不带 fresh）不连内源，回 idle；用户点「检查」（fresh）才真的查，之后自动来问回上次结果。
+  const before = net.calls.length;
+  const idle = await handlers['download-source:status'](null, { point: 'room-runtime' });
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.point, 'room-runtime');
+  assert.equal(net.calls.length, before, '没点就不连网');
+  assert.equal((await handlers['download-source:status'](null, { point: 'room-runtime', fresh: true })).status, 'ok');
+  assert.ok(net.calls.length > before);
+  assert.equal((await handlers['download-source:status'](null, { point: 'room-runtime' })).status, 'ok', '自动来问回上次点「检查」的结果');
+  assert.equal((await handlers['download-source:status'](null, { point: 'cli:codex', fresh: true })).status, 'missing');
+  const none = await handlers['download-source:status'](null, { point: 'unknown-point', fresh: true });
   assert.equal(none.status, 'missing');
   assert.match(none.reason, /还没登记/);
 });
@@ -111,6 +119,8 @@ test('界面：标识一行带「内源」字样与状态，编号写在 data �
   assert.match(slot, /内源 · 检查中/);
   assert.match(view.html({ status: 'ok', text: '公司内源 · 可用' }), /内源 · 可用.*来源：公司内源 · 可用/);
   assert.match(view.html({ status: 'missing', text: 'x' }), /内源 · 缺包/);
+  // 2026-12-15：没查过（idle）只给一个「检查」，点了才连内源。
+  assert.match(view.html({ status: 'idle', text: '公司内源（点「检查」查看这个包能不能下）' }), /data-dl-act="retest">检查</);
   view._known.set('cli:codex', { status: 'ok', text: '公司内源 · 可用' });
   assert.match(view.slotHtml('cli:codex'), /data-status="ok"/);
 });

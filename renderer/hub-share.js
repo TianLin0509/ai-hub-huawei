@@ -266,8 +266,7 @@ function attachHubShare({ document: doc, ipcRenderer, onOpen, timers = globalThi
   }, true);
   doc.addEventListener('keydown', event => { if (event.key === 'Escape' && state.open) { close(); button()?.focus(); } });
   doc.defaultView?.addEventListener('resize', position);
-  // 启动后空闲时先读一次配置，点按钮时多半已就绪。
-  timers.setTimeout(() => { void loadConfig(); }, 3000);
+  // 2026-12-15（公司要求，后台不连内源）：不再启动 3 秒后预读分享配置，用户点「分享」时才读（share 里有兜底等待）。
   return { open, close, share, copy, isOpen: () => state.open, panel, loadConfig };
 }
 

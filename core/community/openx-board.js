@@ -415,6 +415,8 @@ async function readBlackboard({ releaseId, config = openxConfig, fetchImpl, read
     if (viaPages.ok) return viaPages;
     if (signal && signal.aborted) return { ok: false, error: '已取消' };
   }
+  // 2026-12-15（公司要求）：后台只读 Pages 上的静态黑板；改读内源发布页（可能借登录）只在用户点「刷新」时做。
+  if (!interactive) return { ok: false, error: '后台只读 Pages 黑板' };
   const id = cleanBoardReleaseId(releaseId) || cleanBoardReleaseId(config && config.boardReleaseId);
   if (!id) return { ok: false, error: '未配置黑板发布编号' };
   if (!config || !config.api || typeof fetchImpl !== 'function') return { ok: false, error: '缺少内源配置' };

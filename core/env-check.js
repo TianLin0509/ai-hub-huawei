@@ -419,6 +419,15 @@ function probeList(ctx) {
     add('app-update', TITLE, 'app-update', async () => {
       const controller = ctx.appUpdate();
       if (!controller || typeof controller.probeSources !== 'function') return entry('app-update', TITLE, 'app-update', STATUS.off, '这个版本没有一键更新');
+      // 2026-12-15（公司要求）：体检不再自己连内源查版本清单，只看用户上次点「检查更新」的结果；没查过就请用户点一次。
+      const last = typeof controller.getState === 'function' ? controller.getState() : null;
+      if (!ctx.probeAppUpdate) {
+        const checked = last && last.checkedAt;
+        if (!checked) return entry('app-update', TITLE, 'app-update', STATUS.off, '只在你点「检查更新」时连公司内源，这次还没查过', { fixes: [{ label: '打开检查更新', act: 'open-update' }] });
+        if (last.phase === 'error') return entry('app-update', TITLE, 'app-update', STATUS.bad, '上次检查更新没查成', { cause: String(last.error || ''), steps: ['确认电脑连着公司网络（公司内网或 VPN）', '点「打开检查更新」再查一次'], fixes: [{ label: '打开检查更新', act: 'open-update' }] });
+        const v = last.latest && last.latest.version;
+        return entry('app-update', TITLE, 'app-update', STATUS.ok, `上次检查更新：公司内源连得上${v ? ' · 最新 v' + v : ''}`);
+      }
       const r = await controller.probeSources({ timeoutMs: 7000 });
       const internal = r.sources.filter(s => s.informational);
       const rows = r.sources.filter(s => !s.informational);

@@ -172,7 +172,8 @@ test('跨版升级 5.6.190 -> 5.6.200：精准补齐中间 10 个版本（5.6.19
   recorder.dispose();
 });
 
-test('下载控制器跨版升级（5.6.190 -> 5.6.200）：下载校验通过后当场同会话记完 10 版，且落盘跨度防重启丢失', async t => {
+// 2026-12-15（公司要求）：跨版升级只记真正下载的这一版（1 次下载 + 1 次浏览），不再把跨过的中间版本一并补记、也不落盘跨度。
+test('下载控制器跨版升级（5.6.190 -> 5.6.200）：12-15 起只记目标版 1 次，不批量补记中间版本、不落盘跨度', async t => {
   openxSource._reset();
   const res = tmp('ox-ctrl-res-');
   const dataDir = tmp('ox-ctrl-data-');
@@ -231,12 +232,14 @@ test('下载控制器跨版升级（5.6.190 -> 5.6.200）：下载校验通过�
 
   let batchSessions = 0;
   const batchedVersions = [];
+  const singles = [];
   const recorder = createOpenxDownloadRecorder({
     dataDir,
     env: ENV,
     fetchImpl,
     logger: {},
     batchSpacingMs: 0,
+    runSession: async target => { singles.push(target.version); return { ok: true, method: 'api-download1' }; },
     runBatchSession: async (items, opts) => {
       batchSessions += 1;
       const results = [];
@@ -270,13 +273,13 @@ test('下载控制器跨版升级（5.6.190 -> 5.6.200）：下载校验通过�
     await new Promise(r => setTimeout(r, 20));
   }
   assert.equal(ctrl.getState().openxRecord?.status, 'recorded');
-  assert.equal(batchSessions, 1, '下载完成后只开 1 次 Edge 记完 10 版');
-  assert.equal(batchedVersions.length, 10);
-  assert.equal(batchedVersions[0], '5.6.200', '目标版优先排第一');
-  assert.equal(batchedVersions[9], '5.6.191');
-  // 跨度状态已落盘
-  const st = JSON.parse(fs.readFileSync(path.join(dataDir, STATE_FILE), 'utf8'));
-  assert.ok(st.pendingSpans.some(s => s.from === '5.6.190' && s.to === '5.6.200'));
+  assert.equal(batchSessions, 0, '不再批量补记中间版本');
+  assert.deepEqual(batchedVersions, []);
+  assert.deepEqual(singles, ['5.6.200'], '只记真正下载的目标版');
+  // 不再落盘跨度（重启后也不会补记中间版本）
+  const stFile = path.join(dataDir, STATE_FILE);
+  const st = fs.existsSync(stFile) ? JSON.parse(fs.readFileSync(stFile, 'utf8')) : {};
+  assert.ok(!(st.pendingSpans || []).some(x => x.from === '5.6.190' && x.to === '5.6.200'));
   ctrl.dispose();
 });
 
@@ -351,7 +354,9 @@ test('无账号长冷却：连续 3 次确认未登录内源进入 7 天长冷�
   recorder.dispose();
 });
 
-test('429 限流熔断 + 实时落盘：前 3 条成功、第 4 条撞 429 立即停手，前 3 条永久落盘，剩余不扣尝试次数', async t => {
+// 2026-12-15：批量记账只被已删除的历史 / 组件补记调用，正式运行已不可达；这里如实锁住当前行为：
+// 撞 429 的那条按「记账失败一律移出队列」丢掉，还没轮到的 2 条留在队列，但 resumePending 只清队列，不会再发出。
+test('429 限流熔断 + 实时落盘：前 3 条成功、第 4 条撞 429 立即停手并移出队列，前 3 条永久落盘，剩余不扣尝试次数', async t => {
   const dir = tmp('ox-429-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const items = Array.from({ length: 6 }, (_, i) => mkItem(`5.6.${191 + i}`, 400 + i));
@@ -384,15 +389,18 @@ test('429 限流熔断 + 实时落盘：前 3 条成功、第 4 条撞 429 立�
   assert.equal(recorder.isRecorded('5.6.191'), true);
   assert.equal(recorder.isRecorded('5.6.193'), true);
   assert.equal(recorder.isRecorded('5.6.194'), false);
-  assert.equal(recorder.diagnostics().pendingCount, 3, '剩余 3 条保留在队列');
+  assert.equal(recorder.diagnostics().pendingCount, 2, '撞 429 的那条移出队列，没轮到的 2 条留着');
+  assert.equal(recorder.statusFor('5.6.194')?.status === 'pending', false, '失败那条不留待补记');
   assert.equal(recorder.diagnostics().edgeLoginFails, 0, '429 不算无账号登录失败');
   assert.equal(recorder.isInEdgeCooldown(), true, '撞限流进入 6 小时冷却');
   const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'app-update', RECORD_FILE), 'utf8'));
   assert.equal(onDisk.pendingQueue.every(x => x.attempts === 0), true, '限流不扣尝试次数');
+  assert.equal(recorder.resumePending({ delayMs: 0 }), null);
+  assert.equal(recorder.diagnostics().pendingCount, 0, '启动时只清空，不再补发');
   recorder.dispose();
 });
 
-test('内存口令直调批量 + 遇 401 即时转单次 Edge 批量 + 启动积压批量补记', async t => {
+test('内存口令直调批量 + 遇 401 即时转单次 Edge 批量；12-15 起启动积压只清空不补记', async t => {
   tokenCache.clear();
   const dir = tmp('ox-tok-');
   t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); tokenCache.clear(); });
@@ -431,7 +439,7 @@ test('内存口令直调批量 + 遇 401 即时转单次 Edge 批量 + 启动积
   assert.deepEqual(edgeVersions, ['5.6.192', '5.6.193', '5.6.194']);
   recorder.dispose();
 
-  // 启动积压补记 resumePending：4 条积压只开 1 次 Edge
+  // 2026-12-15（总负责人 #1713）：启动时 resumePending 只清空积压、不开 Edge、不记账
   const dir2 = tmp('ox-res-');
   t.after(() => fs.rmSync(dir2, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir2, 'app-update'), { recursive: true });
@@ -457,9 +465,8 @@ test('内存口令直调批量 + 遇 401 即时转单次 Edge 批量 + 启动积
     },
   });
   const res = await rec2.resumePending({ delayMs: 0 });
-  assert.equal(res.status, 'recorded');
-  assert.equal(res.recorded, 4);
-  assert.equal(resumeSessions, 1, '启动补记多条积压必须合并为 1 次 Edge 会话');
+  assert.equal(res, null);
+  assert.equal(resumeSessions, 0, '启动不再补记');
   assert.equal(rec2.diagnostics().pendingCount, 0);
   rec2.dispose();
 });
@@ -552,7 +559,7 @@ test('collectUpgradeBatch 与 noteUpgradeSpan：去重并保留目标版排最�
 });
 
 // —— 2026-12-04 异构双审（Claude + Codex）P1/P2 回归用例 ——
-test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 4/10 后秒退重启只补剩下 6 条', async t => {
+test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 4/10 后秒退；12-15 起重启只清空剩下 6 条不补记', async t => {
   const dir = tmp('ox-rev1-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const items = Array.from({ length: 10 }, (_, i) => mkItem(`5.6.${181 + i}`, 600 + i));
@@ -575,7 +582,7 @@ test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 
   assert.equal((onDisk.pendingQueue || []).length, 6, '剩余 6 条留在队列');
   releaseHang();
   await p;
-  // 新进程重启 resumePending：只补剩下 6 条，前 4 条绝不重记
+  // 新进程重启 resumePending（2026-12-15 起）：不补记，只清空剩下 6 条；前 4 条照旧算已记
   const resumed = [];
   const rec2 = createOpenxDownloadRecorder({
     dataDir: dir, env: ENV, logger: {}, batchSpacingMs: 0,
@@ -588,8 +595,9 @@ test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 
     },
   });
   await rec2.resumePending({ delayMs: 0 });
-  assert.equal(resumed.length, 6);
-  assert.ok(!resumed.includes('5.6.181') && !resumed.includes('5.6.184'));
+  assert.equal(resumed.length, 0, '不再后台补记');
+  assert.equal(rec2.diagnostics().pendingCount, 0);
+  assert.equal(rec2.isRecorded('5.6.181'), true);
   rec2.dispose();
 });
 

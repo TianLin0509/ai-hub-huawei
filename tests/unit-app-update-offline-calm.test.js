@@ -88,7 +88,8 @@ test('控制器：手动检查给 20 秒、后台给 8 秒；不在公司网络 
   } finally { c.dispose(); }
 });
 
-test('后台自动检查失败：不进 error、不标红，稍后静默再查一次', async () => {
+// 2026-12-15（公司要求）：查不成后不再在后台定时再查（30 分钟再查已去掉），等用户再点。
+test('静默检查失败：不进 error、不标红，也不在后台再查', async () => {
   let calls = 0;
   openx.fetchManifest = async () => { calls += 1; return row({ reason: '内源连不上：ENOTFOUND', offline: true }); };
   const c = makeController({ AI_HUB_UPDATE_RECHECK_MS: '40' });
@@ -97,7 +98,7 @@ test('后台自动检查失败：不进 error、不标红，稍后静默再查�
     assert.equal(s.phase, 'idle');
     assert.equal(s.silentFailure, true);
     await new Promise(r => setTimeout(r, 150));
-    assert.ok(calls >= 2, '静默再查过');
+    assert.equal(calls, 1, '没有后台再查');
     assert.equal(c.getState().phase, 'idle');
     const html = await render(s);
     assert.doesNotMatch(html, /au-msg bad|ENOTFOUND|连不上/);

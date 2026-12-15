@@ -192,6 +192,11 @@ function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
     CLAUDE_HUB_E2E_WINDOW_MODE: windowMode,
   };
   if (windowMode === 'hidden') env.CLAUDE_HUB_E2E = '1';
+  // 2026-12-15（总负责人 #1737）：测试实例默认关掉内源下载记账与两项历史补记，防止升级验收、冒烟里的老版本 Hub
+  // 用测试机上的内源登录去记下载量 / 浏览量。要测记账本身的用例在 extraEnv 里显式传（传空串即按产品默认）。
+  for (const k of ['AI_HUB_OPENX_RECORD', 'AI_HUB_OPENX_HISTORY_BACKFILL', 'AI_HUB_OPENX_COMPONENT_BACKFILL']) {
+    if (!Object.prototype.hasOwnProperty.call(extraEnv, k)) env[k] = '0';
+  }
   // 2026-11-16：后台/隐藏实例触发更新替换时，替换脚本另开的升级进度小窗（core/app-update/progress-ui.js，置顶）会弹到桌面。
   // 非可见模式默认关掉它；调用方在 extraEnv 里显式传了 AI_HUB_UPDATE_PROGRESS_UI 就照传的来。
   if (windowMode !== 'visible' && !Object.prototype.hasOwnProperty.call(extraEnv, 'AI_HUB_UPDATE_PROGRESS_UI')) env.AI_HUB_UPDATE_PROGRESS_UI = '0';

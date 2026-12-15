@@ -30,7 +30,9 @@ function makePayload(res, version) {
   return fs.readFileSync(gzPath);
 }
 
-function setup({ current = '5.6.280', quietDelivery = true, recorder = null } = {}) {
+// 2026-12-15（公司要求）：后台不再检查、不再静默下载/换包，正式运行 quietDelivery 恒 false；这里默认按正式运行。
+// 已下好待重启时换成更新的版本，只在用户再点「检查更新」时发生（upgradeByUser）。
+function setup({ current = '5.6.280', quietDelivery = false, recorder = null } = {}) {
   const res = tmp('stup-res-');
   fs.writeFileSync(path.join(res, 'app.asar'), crypto.randomBytes(2048));
   fs.mkdirSync(path.join(res, 'app.asar.unpacked'), { recursive: true });
@@ -66,10 +68,10 @@ function setup({ current = '5.6.280', quietDelivery = true, recorder = null } = 
   return ctx;
 }
 
-// 280 运行，后台静默下好 282（未重启）。
+// 280 运行，用户点「检查更新」下好 282（未重启）。
 async function staged282(opts) {
   const ctx = setup(opts);
-  await ctx.c.check({ silent: true });
+  await ctx.c.checkByUser();
   await settle(() => ctx.c.getState().phase === 'ready');
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   assert.equal(ctx.planVersion(), '5.6.282');
@@ -77,10 +79,20 @@ async function staged282(opts) {
   return ctx;
 }
 
-test('暂存 282 → 内源发布 285：后台直接换成 285，计划文件指向 285，旧的 282 解包目录清掉', async () => {
+// 用户再点一次「检查更新」：查清单，有更新的版本就在后台把暂存换掉；这里等换包结束（换成或没换成）。
+async function upgradeByUser(ctx) {
+  await ctx.c.check({ silent: false });
+  await settle(() => !ctx.c.getState().stagedUpgrade);
+  await new Promise(r => setTimeout(r, 20));
+}
+
+test('暂存 282 → 内源发布 285：用户再点检查更新就换成 285，计划文件指向 285，旧的 282 解包目录清掉；后台检查不换', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   await ctx.c.check({ silent: true });
+  assert.equal(ctx.c.getState().latest.version, '5.6.282', '后台检查不换包');
+  assert.equal(ctx.gzRequests('5.6.285'), 0);
+  await upgradeByUser(ctx);
   const s = ctx.c.getState();
   assert.equal(s.phase, 'ready');
   assert.equal(s.latest.version, '5.6.285');
@@ -92,7 +104,7 @@ test('暂存 282 → 内源发布 285：后台直接换成 285，计划文件指
   assert.ok(fs.existsSync(path.join(plan.newDir, 'app.asar')));
   assert.ok(fs.readFileSync(path.join(plan.newDir, 'app.asar'), 'latin1').startsWith('asar-5.6.285'));
   assert.ok(!fs.existsSync(ctx.dir282), '282 的解包目录已清掉');
-  assert.equal(ctx.c.applyOnQuit(), true, '关 Hub 时换上的就是 285');
+  assert.equal(ctx.c.applyOnQuit(), false, '12-15：关 Hub 时不自动换上，点「立即重启」换的就是 285');
 });
 
 test('用户自己点下载的 282（非静默）也会换成 285；重启一次直达 285', async () => {
@@ -102,7 +114,7 @@ test('用户自己点下载的 282（非静默）也会换成 285；重启一次
   assert.equal(ctx.c.getState().phase, 'ready');
   assert.ok(!ctx.c.getState().quiet);
   ctx.manifest = ctx.mk('5.6.285');
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.285');
   ctx.c.apply();
   assert.equal(ctx.spawned.length, 1, '启动了一次替换脚本');
@@ -122,11 +134,11 @@ test('用户手动点「检查更新」：只等查清单，下载在后台进�
   assert.equal(ctx.planVersion(), '5.6.285');
 });
 
-test('285 下载失败：保留 282 不受损，同一目标版本本次运行不再重下', async () => {
+test('285 下载失败：保留 282 不受损，后台检查不重下', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   ctx.fileHook = async name => (name.includes('5.6.285') ? { ok: false, status: 500, headers: { get: () => '' }, text: async () => '' } : null);
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   const s = ctx.c.getState();
   assert.equal(s.phase, 'ready');
   assert.equal(s.latest.version, '5.6.282');
@@ -136,7 +148,7 @@ test('285 下载失败：保留 282 不受损，同一目标版本本次运行�
   const n = ctx.gzRequests('5.6.285');
   await ctx.c.check({ silent: true });
   assert.equal(ctx.gzRequests('5.6.285'), n, '不每次检查都重下');
-  assert.equal(ctx.c.applyOnQuit(), true, '照常可以换上 282');
+  assert.equal(ctx.c.getState().phase, 'ready', '照常可以重启换上 282');
 });
 
 test('285 校验失败（sha256 对不上）：保留 282', async () => {
@@ -144,7 +156,7 @@ test('285 校验失败（sha256 对不上）：保留 282', async () => {
   const m = ctx.mk('5.6.285');
   m.incremental = { ...m.incremental, sha256: '0'.repeat(64) };
   ctx.manifest = m;
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   assert.equal(ctx.planVersion(), '5.6.282');
   assert.ok(fs.existsSync(path.join(ctx.dir282, 'app.asar')));
@@ -157,11 +169,11 @@ test('285 下载校验通过但解包失败（包内容损坏）：保留 282，
   ctx.files[m.incremental.file] = bad;
   m.incremental = { ...m.incremental, bytes: bad.length, sha256: sha(bad) };
   ctx.manifest = m;
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   assert.equal(ctx.planVersion(), '5.6.282');
   assert.ok(fs.existsSync(path.join(ctx.dir282, 'app.asar')), '282 解包文件还在');
-  assert.equal(ctx.c.applyOnQuit(), true);
+  assert.equal(ctx.c.getState().phase, 'ready');
 });
 
 test('重启竞态：285 还在下载时用户点「立即重启」——按 282 重启，285 下好也不替换', async () => {
@@ -169,13 +181,14 @@ test('重启竞态：285 还在下载时用户点「立即重启」——按 282
   ctx.manifest = ctx.mk('5.6.285');
   let release; const gate = new Promise(r => { release = r; });
   ctx.fileHook = async name => { if (name.includes('5.6.285')) await gate; return null; };
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
   ctx.c.apply();
   assert.equal(ctx.c.getState().phase, 'applying');
   assert.ok(!ctx.c.getState().stagedUpgrade);
   release();
   await bg;
+  await new Promise(r => setTimeout(r, 100));
   assert.equal(ctx.planVersion(), '5.6.282', '替换脚本读的计划仍是 282');
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   assert.ok(fs.existsSync(path.join(ctx.dir282, 'app.asar')));
@@ -184,7 +197,7 @@ test('重启竞态：285 还在下载时用户点「立即重启」——按 282
 test('换好 285 后再检查：同一目标版本不再下载', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.285');
   const n = ctx.gzRequests();
   await ctx.c.check({ silent: true });
@@ -201,7 +214,7 @@ test('差量包基线是 284（不是当前运行的 280）：改下完整更新
     requires: [{ path: 'app.asar', sha256: '3'.repeat(64) }, { path: 'app.asar.unpacked/core/app-update/asar-delta-capability.json', sha256: '4'.repeat(64) }],
     resultAsar: { sha256: '2'.repeat(64), bytes: 4096 } };
   ctx.manifest = m;
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.285');
   assert.equal(ctx.c.getState().plan.variant, 'complete');
   assert.ok(!ctx.requests.some(u => u.includes('update-delta')), '没去下对不上基线的差量包');
@@ -214,8 +227,9 @@ test('下载计数：替换下载计一次 285，不重复计', async () => {
     resumePending: async () => {}, setEnabled: () => true, diagnostics: () => ({}), dispose() {} };
   const ctx = await staged282({ recorder });
   ctx.manifest = ctx.mk('5.6.285');
+  await upgradeByUser(ctx);
   await ctx.c.check({ silent: true });
-  await ctx.c.check({ silent: true });
+  await ctx.c.check({ silent: false });
   await new Promise(r => setTimeout(r, 100));
   assert.deepEqual(calls.filter(c => c[0] === 'record').map(c => c[1]), ['5.6.282', '5.6.285']);
 });
@@ -256,7 +270,7 @@ test('审查 P1-1：后台换 285 途中固定当前版本——下载被中止�
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   const release = gate285(ctx);
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
   ctx.c.pinCurrent();
   assert.ok(!ctx.c.getState().stagedUpgrade, '固定后立刻不显示正在下载');
@@ -269,7 +283,7 @@ test('审查 P1-1：后台换 285 途中点「回到最新版」——最终停�
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   const release = gate285(ctx);
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
   const back = ctx.c.returnToLatest();
   await new Promise(r => setTimeout(r, 50));
@@ -282,55 +296,46 @@ test('审查 P1-1：后台换 285 途中点「回到最新版」——最终停�
   assert.ok(fs.existsSync(path.join(JSON.parse(fs.readFileSync(ctx.planFile, 'utf8')).newDir, 'app.asar')), '285 解包文件完整');
 });
 
-test('审查 P1-1：后台换 285 途中换通道——回到空闲，无残留', async () => {
-  const ctx = await staged282();
-  ctx.manifest = ctx.mk('5.6.285');
-  const release = gate285(ctx);
-  const bg = ctx.c.check({ silent: true });
-  assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
-  ctx.c.useConfig({ sources: [SRC] });
-  release(); await bg;
-  await new Promise(r => setTimeout(r, 100));
-  assert.equal(ctx.c.getState().phase, 'idle');
-  assert.ok(!ctx.c.getState().stagedUpgrade);
-});
-
 test('审查 P1-3：后台正在下 285 时用户手动点「检查更新」——马上返回，不等整段下载', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   const release = gate285(ctx);
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
   const quick = await Promise.race([ctx.c.check({ silent: false }).then(() => 'returned'), new Promise(r => setTimeout(() => r('blocked'), 1000))]);
   release(); await bg;
   assert.equal(quick, 'returned');
 });
 
-test('审查 P1-3：设置菜单「检查更新」在已下好待重启时也会真的去查', () => {
+test('审查 P1-3（2026-12-15 #1738 改）：菜单只打开更新窗不自动查；已下好待重启时窗里仍有「检查更新」，用户点了才查', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app-update.js'), 'utf8');
   const handler = src.slice(src.indexOf("item.addEventListener('click'"), src.indexOf('menu.appendChild(item)'));
-  assert.match(handler, /phase === 'ready'\)\) void ipcRenderer\.invoke\('app-update:check'\)/);
+  assert.doesNotMatch(handler, /ipcRenderer\.invoke\('app-update:check'\)/);
+  assert.match(src, /canRecheck \? '<button class="au-btn" data-au="retry" data-au-recheck>检查更新<\/button>'/);
+  assert.match(src, /action === 'retry'\) \{ await ipcRenderer\.invoke\('app-update:check'\)/);
 });
 
 test('审查 P1-4：换 285 被取消后，用户手动检查仍会重新下载 285', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   const release = gate285(ctx);
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
   ctx.c.cancel();
   await bg;
+  await settle(() => !ctx.c.getState().stagedUpgrade);
+  await new Promise(r => setTimeout(r, 20));
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   ctx.fileHook = null; release();
   await ctx.c.check({ silent: false });
   assert.ok(await settle(() => ctx.c.getState().latest.version === '5.6.285'), '手动检查重新换成 285');
 });
 
-test('审查 P1-4：后台下 285 失败一次后，用户手动检查可以重试', async () => {
+test('审查 P1-4：下 285 失败一次后，用户再点检查更新可以重试', async () => {
   const ctx = await staged282();
   ctx.manifest = ctx.mk('5.6.285');
   ctx.fileHook = async name => (name.includes('5.6.285') ? { ok: false, status: 500, headers: { get: () => '' }, text: async () => '' } : null);
-  await ctx.c.check({ silent: true });
+  await upgradeByUser(ctx);
   assert.equal(ctx.c.getState().latest.version, '5.6.282');
   ctx.fileHook = null;
   await ctx.c.check({ silent: false });
@@ -382,7 +387,7 @@ test('#579 手动检查网络失败：落到「没查成 + 原因」终态，已
   assert.equal(s.stagedCheck.status, 'failed');
   assert.ok(s.stagedCheck.reason && s.stagedCheck.reason.length > 4, s.stagedCheck.reason);
   assert.equal(s.latest.version, '5.6.282');
-  assert.equal(ctx.c.applyOnQuit(), true);
+  assert.equal(ctx.planVersion(), '5.6.282');
 });
 
 test('#579 手动检查触发的替换下载失败：显示失败原因；再点一次检查更新会真的重试', async () => {
@@ -410,7 +415,7 @@ test('#579 后台静默检查不写「检查结果」这一行（界面不打扰
   assert.ok(!ctx.c.getState().stagedCheck);
 });
 
-test('#579 复审 P2-1：后台开始换包、或换阶段时，清掉上一次「检查更新」的结果行', async () => {
+test('#579 复审 P2-1：开始换包、或固定版本时，清掉上一次「检查更新」的结果行', async () => {
   const ctx = await staged282();
   ctx.manifestDown = true;
   await ctx.c.check({ silent: false });
@@ -419,17 +424,17 @@ test('#579 复审 P2-1：后台开始换包、或换阶段时，清掉上一次�
   ctx.manifest = ctx.mk('5.6.285');
   let hold;
   ctx.fileHook = name => (name.includes('5.6.285') ? new Promise(r => { hold = r; }) : null);
-  const run = ctx.c.check({ silent: true });
+  const run = ctx.c.check({ silent: false });
   assert.ok(await settle(() => !!ctx.c.getState().stagedUpgrade));
-  assert.equal(ctx.c.getState().stagedCheck, null, '后台静默开始换包时，旧的「没查成」不再挂着');
+  assert.equal(ctx.c.getState().stagedCheck, null, '开始换包时，旧的「没查成」不再挂着');
   hold(null);
   await run;
+  await settle(() => !ctx.c.getState().stagedUpgrade);
   ctx.manifestDown = true;
   await ctx.c.check({ silent: false });
   assert.equal(ctx.c.getState().stagedCheck.status, 'failed');
   ctx.c.pinCurrent();
-  assert.notEqual(ctx.c.getState().phase, 'ready');
-  assert.equal(ctx.c.getState().stagedCheck, null, '固定版本离开「已就绪」时，结果行随之清掉');
+  assert.equal(ctx.c.getState().stagedCheck, null, '固定版本时，结果行随之清掉');
 });
 
 test('#579 复审 P1-3：已下好待重启、又固定了版本 → 手动「检查更新」落到「已固定」终态，不查不换', async () => {
@@ -508,7 +513,7 @@ test('合 C20 复审 P1-1：差量包下载失败前已被固定 → 不再回�
   let release; const gate = new Promise(r => { release = r; });
   // 差量包：等放行后回 404（不理会取消，模拟服务器慢、取消没传到）。
   ctx.fileHook = async name => (name.includes('update-delta') ? (await gate, { ok: false, status: 404, headers: { get: () => '' }, text: async () => '' }) : null);
-  const bg = ctx.c.check({ silent: true });
+  const bg = ctx.c.check({ silent: false });
   assert.ok(await settle(() => ctx.requests.some(u => u.includes('update-delta'))), '先去下差量包');
   ctx.c.pinCurrent();
   release(); await bg;
@@ -527,16 +532,6 @@ test('合 C20 复审 P1-2：待重启复查在途时点「回到最新版」→ 
   await back; await run.catch(() => {});
   assert.ok(await settle(() => ctx2.c.getState().phase === 'ready' && ctx2.c.getState().latest && ctx2.c.getState().latest.version === '5.6.285'),
     '回到最新版后应当下好 285，实际 ' + JSON.stringify({ phase: ctx2.c.getState().phase, latest: ctx2.c.getState().latest && ctx2.c.getState().latest.version }));
-});
-
-test('合 C20 复审 P2-3：换好 285 后固定版本回到空闲 → 「已替换」那一行不再挂着', async () => {
-  const ctx = await staged282();
-  ctx.manifest = ctx.mk('5.6.285');
-  await ctx.c.check({ silent: true });
-  assert.ok(ctx.c.getState().stagedReplaced);
-  ctx.c.pinCurrent();
-  assert.notEqual(ctx.c.getState().phase, 'ready');
-  assert.equal(ctx.c.getState().stagedReplaced, null);
 });
 
 test('合 C20 复审 P2-3：复查在途时点「立即重启」又被取消 → 旧复查回来不再换包、不写结果行', async () => {

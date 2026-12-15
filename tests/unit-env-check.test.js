@@ -44,7 +44,7 @@ test('全都装好：各项为正常，版本和路径写进说明', async () =>
     codeagentVersion: async () => '1.2616.0.0', codeagentCommand: () => 'codeagent',
     resolveDsh: () => ({ root: 'C:\\dsh', modules: 'C:\\dsh\\node_modules' }),
     proxy: () => ({ enabled: true, status: { state: 'running', port: 18080 } }),
-    appUpdate: () => ({ probeSources: async () => ({ sources: [{ id: 'openx-manifest', name: '公司内源', ok: true, version: '5.5.24' }] }) }),
+    probeAppUpdate: true, appUpdate: () => ({ probeSources: async () => ({ sources: [{ id: 'openx-manifest', name: '公司内源', ok: true, version: '5.5.24' }] }) }),
   });
   const by = Object.fromEntries(r.items.map(i => [i.id, i]));
   for (const id of ['codeagent', 'claude', 'codex', 'dsh', 'git-bash', 'node', 'company-proxy', 'app-update', 'disk', 'data-dir']) assert.ok(by[id], '缺少 ' + id);
@@ -119,7 +119,7 @@ test('WeLink 与 PPT Doctor：没找到是红、登录过期是黄、PPT Doctor 
 
 test('一键更新只看公司内源：读不到清单是红并提示查公司网络，读到是绿；反代各状态', async () => {
   const run = (sources, proxyStatus) => envCheck.runEnvCheck({ platform: 'linux', kindAllowed: () => false, setup: fakeSetup({ node: '/n' }), runVersion: async () => ({ ok: true, version: '22.0.0' }),
-    appUpdate: () => ({ probeSources: async () => ({ sources }) }), proxy: () => proxyStatus });
+    probeAppUpdate: true, appUpdate: () => ({ probeSources: async () => ({ sources }) }), proxy: () => proxyStatus });
   let r = await run([{ id: 'openx-manifest', name: '公司内源', ok: false, reason: '连接超时' }], { enabled: false, status: { state: 'stopped' } });
   let by = Object.fromEntries(r.items.map(i => [i.id, i]));
   assert.equal(by['app-update'].status, 'bad'); assert.match(by['app-update'].cause, /公司网络/);
@@ -200,10 +200,27 @@ test('PPT Doctor 识别组件过旧（r54）：PPT 项显示「识别组件需�
 
 test('R55 审查 P2-6：内源要求登录时，一键更新的步骤改为手动下载 + 反馈，不再让用户查网络、重测', async () => {
   const r = await envCheck.runEnvCheck({ platform: 'linux', kindAllowed: () => false, setup: fakeSetup({ node: '/n' }), runVersion: async () => ({ ok: true, version: '22.0.0' }),
-    appUpdate: () => ({ probeSources: async () => ({ sources: [{ id: 'openx-manifest', name: '公司内源', ok: false, reason: '内源要求登录（接口返回 401 未认证的请求）' }] }) }),
+    probeAppUpdate: true, appUpdate: () => ({ probeSources: async () => ({ sources: [{ id: 'openx-manifest', name: '公司内源', ok: false, reason: '内源要求登录（接口返回 401 未认证的请求）' }] }) }),
     proxy: () => ({ enabled: false, status: { state: 'stopped' } }) });
   const item = r.items.find(i => i.id === 'app-update');
   assert.equal(item.status, 'bad');
   assert.match(item.cause, /要求登录.*不是网络问题/);
   assert.deepEqual(item.steps, ['在浏览器里打开内源项目页，手动下载安装包', '点「一键反馈」告诉维护人']);
+});
+
+// 2026-12-15（公司要求，只在用户点「检查更新」时连内源）：体检默认不再探内源版本清单，只读上次手动检查的结果。
+test('体检默认不连内源：没查过给「打开检查更新」，查过按上次结果显示', async () => {
+  let probes = 0;
+  const run = st => envCheck.runEnvCheck({ platform: 'linux', kindAllowed: () => false, setup: fakeSetup({}), runVersion: async () => ({ ok: false }),
+    appUpdate: () => ({ probeSources: async () => { probes += 1; return { sources: [] }; }, getState: () => st }) });
+  let it = (await run({ phase: 'idle' })).items.find(i => i.id === 'app-update');
+  assert.equal(it.status, 'off');
+  assert.match(it.detail, /点「检查更新」/);
+  assert.ok((it.fixes || []).some(f => f.act === 'open-update'));
+  it = (await run({ phase: 'none', checkedAt: '2026-12-15T00:00:00Z', latest: { version: '5.6.339' } })).items.find(i => i.id === 'app-update');
+  assert.equal(it.status, 'ok');
+  assert.match(it.detail, /5\.6\.339/);
+  it = (await run({ phase: 'error', checkedAt: '2026-12-15T00:00:00Z', error: '现在不在公司网络' })).items.find(i => i.id === 'app-update');
+  assert.equal(it.status, 'bad');
+  assert.equal(probes, 0, '体检没有调用 probeSources（不连内源）');
 });

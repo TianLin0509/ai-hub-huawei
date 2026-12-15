@@ -116,7 +116,7 @@ test('环境体检：内源在单独一行，成员版不误报故障，内源�
     [{ status: 'missing', version }, true, 'ok'],
     [{ status: 'ok', ok: true, version }, false, 'bad'],
   ]) {
-    const r = await runEnvCheck({ platform: 'linux', kindAllowed: () => false,
+    const r = await runEnvCheck({ platform: 'linux', kindAllowed: () => false, probeAppUpdate: true,
       appUpdate: () => ({ probeSources: async () => ({ sources: [
         { id: 'openx', name: '内源（公司内网）', informational: true, ok: false, ...internal },
         { id: 'external', name: '外网源', ok: externalOk, version: externalOk ? version : null, reason: '网络不通' },

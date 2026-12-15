@@ -70,11 +70,11 @@ function createOpenxFollowService({ env = process.env, logsDir = '', enabled = (
     try { await open(PROJECT_PAGE); log({ event: 'open-page' }); return { ok: true }; } catch { return { ok: false }; }
   }
 
-  return { state: () => core.state(), follow, openPage };
+  return { state: opts => core.state(opts || {}), follow, openPage };
 }
 
 function registerOpenxFollowIpc(ipcMain, service) {
-  ipcMain.handle('hub-follow:state', async () => { try { return await service.state(); } catch (e) { return { enabled: false, followed: null }; } });
+  ipcMain.handle('hub-follow:state', async (_e, opts) => { try { return await service.state({ local: !!(opts && opts.local) }); } catch (e) { return { enabled: false, followed: null }; } });
   ipcMain.handle('hub-follow:follow', async (_e, payload) => { try { return await service.follow(payload || {}); } catch (e) { return { ok: false, action: 'failed', followed: false }; } });
   ipcMain.handle('hub-follow:open-page', async () => { try { return await service.openPage(); } catch (e) { return { ok: false }; } });
 }

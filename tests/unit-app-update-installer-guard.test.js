@@ -81,7 +81,8 @@ test('完整安装包：静默参数启动、隐藏窗口、装完重开；计�
   assert.equal(quits(), 1);
 });
 
-test('完整安装包：后台查到自动下载，退出时静默安装且不重开', async () => {
+// 2026-12-15（公司要求）：后台不再自动下载、关闭时不再自动安装；用户点「检查更新」= 查 + 下载，装由用户点「立即安装」。
+test('完整安装包（12-15 改）：后台检查不下载；用户点检查后下好，退出时不自动装，点安装才装', async () => {
   const res = tmp('quiet-full-res-');
   fs.writeFileSync(path.join(res, 'app.asar'), crypto.randomBytes(1024));
   const inst = crypto.randomBytes(2048);
@@ -92,11 +93,16 @@ test('完整安装包：后台查到自动下载，退出时静默安装且不�
     isPackaged: true, resourcesPath: res, env: { AI_HUB_UPDATE_RESOURCES: res }, logger: { warn() {} }, prepareLaunch: () => null,
     spawnImpl: (file, args, opts) => { calls.push({ file, args, opts }); const ch = new EventEmitter(); ch.unref = () => {}; return ch; } });
   await c.check({ silent: true });
+  assert.equal(c.getState().phase, 'available');
+  await c.checkByUser();
   for (let i = 0; i < 50 && c.getState().phase !== 'ready'; i++) await wait(20);
-  assert.equal(c.getState().phase, 'ready'); assert.equal(c.getState().quiet, true);
-  assert.equal(c.applyOnQuit(), true);
-  assert.deepEqual(calls[0].args, ['/S', '--updated', '/currentuser']);
+  assert.equal(c.getState().phase, 'ready'); assert.ok(!c.getState().quiet);
+  assert.equal(c.applyOnQuit(), false);
+  assert.equal(calls.length, 0, '关闭 Hub 时不自动安装');
+  c.apply();
+  assert.deepEqual(calls[0].args, ['/S', '--updated', '/currentuser', '--force-run']);
   assert.equal(calls[0].opts.windowsHide, true);
+  c.dispose();
 });
 
 // r34b：老的 NSIS 3.0.4.1 自带 System 插件在部分办公电脑上崩溃（System.dll 0xc0000005 偏移 0x1581）：

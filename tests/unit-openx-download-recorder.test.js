@@ -163,7 +163,8 @@ test('检查更新永不触发内源下载记录；真正下载大版本（5.7.0
   c.dispose();
 });
 
-test('小版本静默更新（5.6.106 → 5.6.107）同样计入内源下载，同版本不重复计数', async () => {
+// 2026-12-15：后台静默下载已去掉；小版本由用户点「检查更新」下载，同样计 1 次（manual-update），同版本不重复。
+test('小版本（5.6.106 → 5.6.107）用户点检查更新下载：计入内源下载一次，同版本不重复计数', async () => {
   const fx = makeFixture({ currentVersion: '5.6.106', targetVersion: '5.6.107' });
   const calls = [];
   const recorder = createOpenxDownloadRecorder({
@@ -191,12 +192,15 @@ test('小版本静默更新（5.6.106 → 5.6.107）同样计入内源下载，�
   });
 
   await c.check({ silent: true, quietAllowed: true });
+  assert.notEqual(c.getState().phase, 'ready', '后台检查不再下载');
+  assert.equal(calls.length, 0);
+  await c.checkByUser();
   assert.equal(await settle(() => c.getState().phase === 'ready'), true);
-  assert.equal(c.getState().quiet, true);
+  assert.notEqual(c.getState().quiet, true);
   assert.equal(await settle(() => c.getState().openxRecord?.status === 'recorded'), true);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].version, '5.6.107');
-  assert.equal(calls[0].kind, 'quiet-update');
+  assert.equal(calls[0].kind, 'manual-update');
 
   // 同一版本再次调用 record：命中去重缓存，不再拉起无头浏览器。
   const dup = await recorder.record({ version: '5.6.107', file: fx.file });
@@ -206,7 +210,8 @@ test('小版本静默更新（5.6.106 → 5.6.107）同样计入内源下载，�
   c.dispose();
 });
 
-test('秒点立即重启中断后台记录：pending 落盘，新版启动后延迟补记成功', async () => {
+// 2026-12-15（总负责人 #1713）：取消后台补记——新版启动时 resumePending 只清空队列、不连网。
+test('秒点立即重启中断后台记录：pending 落盘；12-15 起新版启动不再补记，只清空队列', async () => {
   const dataDir = tmp('oxrec-resume-');
   let started = false;
   let releaseFirst;
@@ -235,7 +240,7 @@ test('秒点立即重启中断后台记录：pending 落盘，新版启动后延
   assert.equal(onDisk.pending.version, '5.6.108', '退出中断后 pending 必须保留在磁盘供新版补记');
   assert.equal(onDisk.stats.failed, 0, '退出中断不计入失败');
 
-  // 新版本启动：resumePending 补记成功并清理 pending。
+  // 新版本启动：resumePending 只清空 pending，不调用记账会话。
   const resumedCalls = [];
   const secondRun = createOpenxDownloadRecorder({
     dataDir,
@@ -248,11 +253,11 @@ test('秒点立即重启中断后台记录：pending 落盘，新版启动后延
     },
   });
   const res = await secondRun.resumePending({ delayMs: 20 });
-  assert.equal(res.status, 'recorded');
-  assert.equal(resumedCalls.length, 1);
-  assert.equal(resumedCalls[0].version, '5.6.108');
+  assert.equal(res, null);
+  assert.equal(resumedCalls.length, 0);
   assert.equal(secondRun.diagnostics().pending, null);
-  assert.equal(secondRun.isRecorded('5.6.108'), true);
+  assert.equal(secondRun.diagnostics().pendingCount, 0);
+  assert.equal(secondRun.isRecorded('5.6.108'), false);
   secondRun.dispose();
 });
 
@@ -291,7 +296,9 @@ test('后台无头记录失败（未登录 / Edge 缺失 / 超时）：静默降
   assert.equal(diag.stats.succeeded, 0);
   assert.equal(diag.stats.failed, 1);
   assert.equal(diag.stats.lastReason, '需要登录');
-  assert.equal(diag.pending.attempts, 1, '临时失败保留一次补记机会');
+  // 2026-12-15（总负责人 #1713）：没记成就算了，不留待补记、不再重试。
+  assert.equal(diag.pending, null, '临时失败也不留待补记');
+  assert.equal(diag.pendingCount, 0);
   c.dispose();
 });
 
@@ -406,8 +413,10 @@ test('界面渲染源码守卫：仅 recorded 显示感谢文案，失败静默�
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app-update.js'), 'utf8');
   assert.match(src, /rec && rec\.status === 'recorded'/);
   assert.match(src, /data-au-openx-recorded/);
-  assert.match(src, /data-au="openx-record"/);
-  assert.match(src, /app-update:set-openx-record/);
+  // 2026-12-15（#1738）：「下载后自动计入内源下载量」勾选项已从更新窗删掉，不再给用户可开关的后台行为。
+  assert.doesNotMatch(src, /<input type="checkbox" data-au="openx-record"/);
+  assert.doesNotMatch(src, /<input type="checkbox" data-au="quiet"/);
+  assert.doesNotMatch(src, /补回了/);
 });
 
 test('组件推广：downloadWithFallback 校验通过后触发组件记账钩子，校验失败或钩子抛错绝不影响下载', async () => {
@@ -473,7 +482,7 @@ test('组件推广：downloadWithFallback 校验通过后触发组件记账钩�
   }
 });
 
-test('组件去重与多条待补记队列：同版本号不同组件互不冲突，同组件多文件去重，退出中断后两条都补记', async () => {
+test('组件去重与多条待补记队列：同版本号不同组件互不冲突，同组件多文件去重，退出中断后两条进队；12-15 起重启只清空不补记', async () => {
   const dataDir = tmp('oxcomp-queue-');
   const seen = [];
   const rec = createOpenxDownloadRecorder({
@@ -519,7 +528,7 @@ test('组件去重与多条待补记队列：同版本号不同组件互不冲�
   });
   assert.equal(next.diagnostics().pendingCount, 2);
   await next.resumePending({ delayMs: 15 });
-  assert.deepEqual(resumed, ['cli-dsh-1.2.3', 'cli-node-22.0.0']);
+  assert.deepEqual(resumed, [], '不再后台补记');
   assert.equal(next.diagnostics().pendingCount, 0);
   next.dispose();
 });
@@ -613,9 +622,9 @@ test('single endpoint throttling never falls through to Edge or spends a pending
   try {
     for (let i = 0; i < 3; i += 1) assert.equal((await recorder.record(target)).rateLimited, true);
     assert.equal(limited, 3);
-    assert.equal(recorder.diagnostics().pendingCount, 1);
-    assert.equal(recorder.diagnostics().pending.attempts, 0);
-    assert.equal(recorder.statusFor(target).status, 'pending');
+    // 2026-12-15：限流也不留待补记（不再有后台补记）。
+    assert.equal(recorder.diagnostics().pendingCount, 0);
+    assert.notEqual(recorder.statusFor(target)?.status, 'pending');
   } finally { recorder.dispose(); }
 });
 

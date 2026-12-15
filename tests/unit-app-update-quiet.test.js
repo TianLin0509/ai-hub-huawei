@@ -21,7 +21,8 @@ const respFile = buf => ({ ok: true, status: 200, headers: { get: k => (k === 'c
   body: { getReader() { let sent = false; return { read: async () => (sent ? { done: true } : (sent = true, { done: false, value: buf })), cancel: async () => {} }; } } });
 const settle = async (c, phases) => { for (let i = 0; i < 200; i++) { if (phases.includes(c.getState().phase)) return; await new Promise(r => setTimeout(r, 20)); } };
 
-function setup({ currentVersion = '5.5.13', version = '5.5.14', fail = false, quietDelivery = true } = {}) {
+// 2026-12-15（公司要求）：后台静默下载与关闭时自动换上已去掉，正式运行 quietDelivery 恒为 false；这里默认按正式运行。
+function setup({ currentVersion = '5.5.13', version = '5.5.14', fail = false, quietDelivery = false } = {}) {
   const res = tmp('quiet-res-');
   fs.writeFileSync(path.join(res, 'app.asar'), crypto.randomBytes(4096));
   fs.mkdirSync(path.join(res, 'app.asar.unpacked'), { recursive: true });
@@ -46,39 +47,37 @@ function setup({ currentVersion = '5.5.13', version = '5.5.14', fail = false, qu
   return { c, dataDir, requests, spawned, setManifest: extra => Object.assign(m, extra), setOffline: v => { offline = v; }, res };
 }
 
-test('只改末位：后台查到就自动下载好，退出时隐藏启动替换脚本且不重开', async () => {
-  const { c, dataDir, spawned } = setup();
+test('12-15：后台检查不下载、关 Hub 不换；用户点「检查更新」= 查 1 次 + 下载 1 次', async () => {
+  const { c, requests, spawned } = setup();
   await c.check({ silent: true });
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(c.getState().phase, 'available');
+  assert.ok(!requests.some(u => u.endsWith('.gz')), '后台检查没有下载');
+  assert.equal(c.getState().quietPending, false);
+  const before = requests.length;
+  await c.checkByUser();
   await settle(c, ['ready']);
   const state = c.getState();
   assert.equal(state.phase, 'ready');
-  assert.equal(state.quiet, true);
-  assert.equal(state.latest.notify, false, '界面仍按不提醒处理');
-  assert.equal(spawned.length, 0, '下载好之后还不动程序');
-  assert.equal(c.applyOnQuit(), true);
-  assert.equal(spawned.length, 1);
-  assert.match(spawned[0].args[0], /-WindowStyle Hidden/);
-  const plan = JSON.parse(fs.readFileSync(path.join(dataDir, 'app-update', 'plan.json'), 'utf8'));
-  assert.equal(plan.relaunch, false, '退出时替换不重开程序');
-  assert.equal(plan.quiet, true);
-  assert.equal(c.applyOnQuit(), false, '只替换一次');
+  assert.notEqual(state.quiet, true);
+  assert.equal(state.latest.notify, false, '只改末位仍按不弹窗提醒处理');
+  const after = requests.slice(before);
+  assert.equal(after.filter(u => u.endsWith('latest.json')).length, 1);
+  assert.equal(after.filter(u => u.endsWith('.gz')).length, 1);
+  assert.equal(c.applyOnQuit(), false, '关 Hub 时不自动换上');
+  assert.equal(spawned.length, 0);
 });
 
-// O①（2026-11-20）：用户自己点「下载更新」、下好后点「稍后」或叉掉更新窗，以前关 Hub 时这个包被丢掉，
-// 下次打开这一版已提醒过、红点也消了，就再也不提醒（群友：叉掉小窗后不再自动升）。现在关 Hub 时一样换上、不重开。
-test('用户自己下好、没点重启：关 Hub 时照样换上，不重开（O①）', async () => {
-  const { c, dataDir, spawned } = setup();
+// O①（2026-11-20）曾让用户下好没点重启的包在关 Hub 时自动换上；2026-12-15 起不在后台换，等用户点「立即重启」。
+test('12-15：用户自己下好、没点重启：关 Hub 时不自动换上', async () => {
+  const { c, spawned } = setup();
   await c.check({ silent: false });
   assert.equal(c.getState().phase, 'available');
   await c.download();
   assert.equal(c.getState().phase, 'ready');
   assert.ok(!c.getState().quiet);
-  assert.equal(c.applyOnQuit(), true);
-  assert.equal(spawned.length, 1);
-  const plan = JSON.parse(fs.readFileSync(path.join(dataDir, 'app-update', 'plan.json'), 'utf8'));
-  assert.equal(plan.relaunch, false);
-  assert.equal(plan.quiet, true, '不弹进度窗、不拦用户紧接着的打开');
-  assert.equal(c.applyOnQuit(), false, '只替换一次');
+  assert.equal(c.applyOnQuit(), false);
+  assert.equal(spawned.length, 0);
 });
 
 test('用户关掉自动更新：自己下好没重启的包关 Hub 时不换', async () => {
@@ -108,19 +107,16 @@ test('清单里写 quiet:false 时所有人停止后台下载（远程总开关�
   assert.ok(!requests.some(u => u.endsWith('.gz')));
 });
 
-test('用户关掉自动更新后不下载，打开后下次检查才下载', async () => {
+test('12-15：老用户的自动更新开关打不开——setQuietEnabled(true) 后仍是关，后台检查不下载', async () => {
   const { c, requests } = setup();
-  assert.equal(c.getState().quietEnabled, true);
-  c.setQuietEnabled(false);
+  assert.equal(c.getState().quietEnabled, false);
+  assert.equal(c.getState().quietFeature, false);
+  c.setQuietEnabled(true);
   assert.equal(c.getState().quietEnabled, false);
   await c.check({ silent: true });
   await new Promise(r => setTimeout(r, 100));
   assert.equal(c.getState().phase, 'available');
   assert.ok(!requests.some(u => u.endsWith('.gz')));
-  c.setQuietEnabled(true);
-  await c.check({ silent: true });
-  await settle(c, ['ready']);
-  assert.equal(c.getState().phase, 'ready');
 });
 
 test('静默下载失败：回到有新版可下载，不显示错误，同一版本不反复试', async () => {
@@ -158,81 +154,55 @@ test('替换脚本在 relaunch=false 时真实替换文件、写结果、不重�
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-async function readyQuiet(options) {
+// 用户点「检查更新」下好、还没重启的包（2026-12-15 起唯一的下载途径）。
+async function readyByUser(options) {
   const ctx = setup(options);
-  await ctx.c.check({ silent: true });
+  await ctx.c.checkByUser();
   await settle(ctx.c, ['ready']);
-  assert.equal(ctx.c.getState().quiet, true);
+  assert.equal(ctx.c.getState().phase, 'ready');
+  assert.notEqual(ctx.c.getState().quiet, true);
   return { ...ctx, planFile: path.join(ctx.dataDir, 'app-update', 'plan.json') };
 }
 
-test('已经下好后用户关掉开关：退出时不替换', async () => {
-  const { c, spawned } = await readyQuiet();
-  c.setQuietEnabled(false);
+test('12-15：用户下好后关 Hub：不自动换上', async () => {
+  const { c, spawned } = await readyByUser();
   assert.equal(c.applyOnQuit(), false);
   assert.equal(spawned.length, 0);
 });
 
-test('已经下好后远程写 quiet:false：下一次定时检查丢掉旧包，退出时不替换', async () => {
-  const { c, spawned, setManifest } = await readyQuiet();
-  setManifest({ quiet: false });
-  await c.check({ silent: true });
-  assert.equal(c.getState().phase, 'available');
-  assert.equal(c.getState().quiet, false);
-  assert.equal(c.applyOnQuit(), false);
-  assert.equal(spawned.length, 0);
-});
-
-test('已经下好后又发了新版：丢掉旧包，自动换成新版', async () => {
-  const { c, setManifest, planFile } = await readyQuiet();
+test('已经下好后又发了新版：用户再点「检查更新」就换成新版（后台不换）', async () => {
+  const { c, setManifest, planFile, requests } = await readyByUser();
   setManifest({ version: '5.5.15' });
+  const gzBefore = requests.filter(u => u.endsWith('.gz')).length;
   await c.check({ silent: true });
-  await settle(c, ['ready']);
+  await new Promise(r => setTimeout(r, 100));
+  assert.equal(c.getState().latest.version, '5.5.14', '后台检查不换包');
+  assert.equal(requests.filter(u => u.endsWith('.gz')).length, gzBefore);
+  await c.checkByUser();
+  for (let i = 0; i < 200 && c.getState().latest.version !== '5.5.15'; i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(c.getState().phase, 'ready');
   assert.equal(c.getState().latest.version, '5.5.15');
-  assert.equal(c.applyOnQuit(), true);
   assert.equal(JSON.parse(fs.readFileSync(planFile, 'utf8')).version, '5.5.15');
 });
 
-test('已经下好后复查连不上清单：保持原样，退出时照常替换', async () => {
-  const { c, setOffline, spawned } = await readyQuiet();
+test('已经下好后复查连不上清单：保持原样，结果行说没查成', async () => {
+  const { c, setOffline, spawned } = await readyByUser();
   setOffline(true);
-  await c.check({ silent: true });
+  await c.checkByUser();
   assert.equal(c.getState().phase, 'ready');
-  assert.equal(c.applyOnQuit(), true);
-  assert.equal(spawned.length, 1);
+  assert.equal(c.getState().stagedCheck && c.getState().stagedCheck.status, 'failed');
+  assert.equal(spawned.length, 0);
 });
 
-test('用户手动检查不影响已下好的静默包', async () => {
-  const { c, setManifest } = await readyQuiet();
+test('用户手动检查不影响已下好的包（清单 quiet:false 只管后台）', async () => {
+  const { c, setManifest } = await readyByUser();
   setManifest({ quiet: false });
   await c.check({ silent: false });
   assert.equal(c.getState().phase, 'ready');
 });
 
-test('后台静默包不挡换通道', async () => {
-  const { c, spawned } = await readyQuiet();
-  c.useConfig({ sources: [SRC] });
-  assert.equal(c.getState().phase, 'idle');
-  assert.equal(c.applyOnQuit(), false);
-  assert.equal(spawned.length, 0);
-});
-
-test('多开：计划文件是别的窗口写的新版本就不动；版本相同时等的是自己', async () => {
-  let ctx = await readyQuiet();
-  let written = JSON.parse(fs.readFileSync(ctx.planFile, 'utf8'));
-  fs.writeFileSync(ctx.planFile, JSON.stringify({ ...written, version: '9.9.9' }));
-  assert.equal(ctx.c.applyOnQuit(), false);
-  assert.equal(ctx.spawned.length, 0);
-
-  ctx = await readyQuiet();
-  written = JSON.parse(fs.readFileSync(ctx.planFile, 'utf8'));
-  fs.writeFileSync(ctx.planFile, JSON.stringify({ ...written, pid: 999999 }));
-  assert.equal(ctx.c.applyOnQuit(), true);
-  assert.equal(JSON.parse(fs.readFileSync(ctx.planFile, 'utf8')).pid, process.pid);
-});
-
 test('app.asar 排在最后换：中途断掉时版本号还是旧的，下次还能更新', async () => {
-  const { planFile } = await readyQuiet();
+  const { planFile } = await readyByUser();
   const files = JSON.parse(fs.readFileSync(planFile, 'utf8')).files.map(f => f.path);
   assert.ok(files.length >= 2, files.join());
   assert.equal(files[files.length - 1], 'app.asar');
@@ -317,12 +287,15 @@ test('替换脚本：文件被占用时重试，放开后换上', winOnly, async
   k.done();
 });
 
-test('静默送达默认开（2026-11-20 K），AI_HUB_QUIET_UPDATE=0 整体关掉', async () => {
+test('12-15：静默送达固定关，AI_HUB_QUIET_UPDATE=1 与老用户数据目录（没有关闭标记）都打不开', async () => {
   const mk = env => createAppUpdateController({ app: { quit() {} }, config: { sources: [SRC], releasePage: '' }, dataDir: tmp('quiet-def-'), currentVersion: '5.5.13',
     fetchImpl: async () => { throw new Error('offline'); }, isPackaged: true, resourcesPath: tmp('quiet-def-res-'), env, logger: { warn() {} }, prepareLaunch: () => null });
-  assert.equal(mk({}).getState().quietFeature, true);
-  assert.equal(mk({}).getState().quietEnabled, true);
-  assert.equal(mk({ AI_HUB_QUIET_UPDATE: '0' }).getState().quietFeature, false);
+  for (const env of [{}, { AI_HUB_QUIET_UPDATE: '1' }, { AI_HUB_QUIET_UPDATE: '0' }]) {
+    const c = mk(env);
+    assert.equal(c.getState().quietFeature, false);
+    assert.equal(c.getState().quietEnabled, false);
+    c.dispose();
+  }
 });
 
 test('关掉静默送达时：只提醒、不后台下载，设置里也不显示勾选', async () => {
@@ -426,19 +399,7 @@ test('审查 P1：清单写 quiet:false 时，用户下好没重启的包关 Hub
   assert.equal(c.applyOnQuit(), false);
 });
 
-test('审查 P2-2：上一个替换脚本还占着锁（点过立即重启又被取消）时，关 Hub 不再启动替换', async () => {
-  const guard = require('../core/app-update/launch-guard.js');
-  const { c, spawned } = setup();
-  await c.check({ silent: false });
-  await c.download();
-  const real = guard.lockHeld;
-  guard.lockHeld = () => true;
-  try { assert.equal(c.applyOnQuit(), false); assert.equal(spawned.length, 0); }
-  finally { guard.lockHeld = real; }
-  assert.equal(c.applyOnQuit(), true, '锁放开后照常换');
-});
-
-test('审查 P2-3：后台静默下载被公司放行页拦住时，不弹可见的放行窗口', async () => {
+test('审查 P2-3（12-15 改）：后台检查不再下载，不弹可见的放行窗口、不标后台送达', async () => {
   const res = tmp('quiet-block-res-');
   fs.writeFileSync(path.join(res, 'app.asar'), crypto.randomBytes(2048));
   const m = { schema: 1, version: '5.5.14', notes: [], runtime: { electron: '41.2.0', native: {} },
@@ -448,7 +409,7 @@ test('审查 P2-3：后台静默下载被公司放行页拦住时，不弹可见
     : { ok: true, status: 200, headers: { get: k => (k === 'content-type' ? 'text/html' : k === 'content-length' ? String(html.length) : '') },
       text: async () => html.toString(), arrayBuffer: async () => html.buffer.slice(html.byteOffset, html.byteOffset + html.length), body: { getReader() { let sent = false; return { read: async () => (sent ? { done: true } : (sent = true, { done: false, value: html })), cancel: async () => {} }; } } };
   let interactive = 0;
-  const c = createAppUpdateController({ quietDelivery: true, app: { quit() {} }, config: { sources: [SRC], releasePage: '' }, dataDir: tmp('quiet-block-data-'), currentVersion: '5.5.13', fetchImpl,
+  const c = createAppUpdateController({ app: { quit() {} }, config: { sources: [SRC], releasePage: '' }, dataDir: tmp('quiet-block-data-'), currentVersion: '5.5.13', fetchImpl,
     isOwnUrl: () => true, unblockInteractive: async () => { interactive += 1; },
     isPackaged: true, resourcesPath: res, env: { AI_HUB_UPDATE_RESOURCES: res }, logger: { warn() {} }, prepareLaunch: () => null });
   await c.check({ silent: true });
@@ -458,15 +419,14 @@ test('审查 P2-3：后台静默下载被公司放行页拦住时，不弹可见
   assert.equal(c.getState().quietPending, false, '送不到：界面会挂点');
 });
 
-test('审查 P2-4：后台下载失败后 quietPending=false，界面据此挂点', async () => {
-  const { c } = setup({ fail: true });
-  await c.check({ silent: true });
-  await new Promise(r => setTimeout(r, 300));
-  assert.equal(c.getState().phase, 'available');
-  assert.equal(c.getState().quietPending, false);
-  const { c: ok } = setup();
-  await ok.check({ silent: true });
-  assert.equal(ok.getState().quietPending, true, '会后台送达的版本标 true');
+test('审查 P2-4（12-15 改）：不再有后台送达，quietPending 恒为 false', async () => {
+  for (const fail of [true, false]) {
+    const { c } = setup({ fail });
+    await c.check({ silent: true });
+    await new Promise(r => setTimeout(r, 100));
+    assert.equal(c.getState().phase, 'available');
+    assert.equal(c.getState().quietPending, false);
+  }
 });
 
 test('2026-12-05：紧急更新（清单 urgent:true）只改末位也不走静默下载，latest 带 urgent、按要提醒处理', async () => {

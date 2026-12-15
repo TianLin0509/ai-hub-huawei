@@ -413,15 +413,16 @@ test('审查 #5：is_login_w3 回网关确认页（200 HTML）→ 不算记上�
 });
 
 // —— 2026-11-29 负责人 #33：复制 Edge 登录态没登上 → 全新空白配置再试一次 ——
-test('记账补记：第二次起用全新空白配置', async () => {
+test('记账补记（12-15 改）：没记上的那次留在队列，之后的补记只清空、不再开 Edge', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-blank-'));
   const blanks = [];
   try {
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, getToken: () => '', resumeDelayMs: 0,
       runSession: async (_t, opts) => { blanks.push(!!opts.blankProfile); return blanks.length === 1 ? { ok: false, transient: true, reason: '需要登录' } : { ok: true, method: 'api-download1' }; } });
     await recorder.record({ version: '5.6.151', releaseId: 1, packageId: 2, pageUrl: SITE.origin + '/demo-project/download' });
-    await recorder.resumePending({ delayMs: 0 });
-    assert.deepEqual(blanks, [false, true]);
+    assert.equal(await recorder.resumePending({ delayMs: 0 }), null);
+    assert.deepEqual(blanks, [false]);
+    assert.equal(recorder.diagnostics().pendingCount, 0);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -526,7 +527,7 @@ test('借登录查列表：口令统一向凭证要，带 Bearer 在主进程查
   tokenCache.clear();
 });
 
-test('按需：「别处拿到口令」触发的补记和后台静默检查都不开 Edge；拿不到口令的待补记留在队列、不算失败次数', async () => {
+test('按需：「别处拿到口令」触发的补记和后台静默检查都不开 Edge；12-15 起待补记直接清空', async () => {
   tokenCache.clear();
   const edge = fakeEdge({ copyOk: true });
   const c = mkCred(edge);
@@ -537,9 +538,9 @@ test('按需：「别处拿到口令」触发的补记和后台静默检查都�
       pendingQueue: [{ version: '5.6.151', releaseVersion: 'v5.6.151', releaseId: 1, packageId: 2, pageUrl: SITE.origin + '/x/download', queuedAt: Date.now(), attempts: 0 }] }));
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: c, tokenFetchImpl: async () => UNAUTH() });
     const r = await recorder.resumePending({ delayMs: 0, acquire: false });
-    assert.equal(r.status, 'failed');
-    assert.equal(recorder.statusFor('5.6.151').status, 'pending');
-    assert.equal(recorder.diagnostics().pending.attempts, 0);
+    assert.equal(r, null);
+    assert.equal(recorder.diagnostics().pendingCount, 0);
+    assert.equal(edge.runs.length, 0);
     recorder.dispose();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   fresh({ pagesUrl: '' });
@@ -549,7 +550,7 @@ test('按需：「别处拿到口令」触发的补记和后台静默检查都�
   assert.equal(edge.runs.length, 0);
 });
 
-test('PPT Doctor 下载：Pages 拿地址 → 匿名下载 → 后台记账（拿不到口令先进队列，之后别处拿到口令就补记）', async () => {
+test('PPT Doctor 下载：Pages 拿地址 → 匿名下载 → 当次记账（12-15 起拿不到口令就不计，不进待补记队列、之后也不补）', async () => {
   fresh();
   tokenCache.clear();
   const zip = Buffer.from('ppt-doctor-zip-content');
@@ -587,11 +588,13 @@ test('PPT Doctor 下载：Pages 拿地址 → 匿名下载 → 后台记账（�
     const first = await recorder.record(item);
     assert.equal(first.status, 'failed');
     assert.equal(sessions, 1);                                                               // 当次在 Edge 下载页记，没登上
-    assert.equal(recorder.statusFor(item).status, 'pending');
+    assert.notEqual(recorder.statusFor(item)?.status, 'pending', '记账失败不留待补记');
+    assert.equal(recorder.diagnostics().pendingCount, 0);
     await mkCred(fakeEdge({ copyOk: true })).getToken();
     const later = await recorder.resumePending({ delayMs: 0 });
-    assert.equal(later.status, 'recorded');
-    assert.ok(recorded.some(x => /download1\?releaseId=12880&packageId=34700/.test(x.url) && /^Bearer /.test(x.auth)));
+    assert.equal(later, null);
+    assert.ok(!recorded.some(x => /download1/.test(x.url)), '没有后台补记');
+    assert.equal(recorder.diagnostics().pendingCount, 0);
     recorder.dispose();
   } finally { off(); fs.rmSync(dir, { recursive: true, force: true }); tokenCache.clear(); }
 });
@@ -691,7 +694,7 @@ test('评审 #4：force 重取只清自己用过的旧口令，别人刚取到�
   tokenCache.clear();
 });
 
-test('评审 #5：启动补记里没有附件 id 的待补记项，没有口令就留队、不走旧 Edge 会话；手动完整包记账并上附件编号', async () => {
+test('评审 #5（12-15 改）：启动时待补记项不走 Edge 会话、直接清空；手动完整包记账并上附件编号', async () => {
   tokenCache.clear();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-noid-'));
   let edge = 0;
@@ -703,7 +706,7 @@ test('评审 #5：启动补记里没有附件 id 的待补记项，没有口令�
       runSession: async () => { edge += 1; return { ok: true }; } });
     await recorder.resumePending({ delayMs: 0 });
     assert.equal(edge, 0);
-    assert.equal(recorder.statusFor('5.6.150').status, 'pending');
+    assert.equal(recorder.diagnostics().pendingCount, 0);
     recorder.dispose();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   const { mergeManualMeta } = require('../main/app-update-controller');
@@ -743,35 +746,7 @@ test('评审 #6（11-30 改）：内存口令没发出去就失败（登录确�
   }
 });
 
-test('评审 #7：补记队列在真正开始时才取快照（用最新的尝试次数）', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-snap-'));
-  const profiles = [];
-  const firstStarted = Promise.withResolvers();
-  const finishFirst = Promise.withResolvers();
-  try {
-    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {},
-      runSession: async (_target, { blankProfile }) => {
-        profiles.push(blankProfile);
-        if (profiles.length === 1) {
-          firstStarted.resolve();
-          await finishFirst.promise;
-        }
-        // 浏览器在发送写请求前失败，可以留在待补队列。写入后收到 500 的待核验分支由上一用例覆盖。
-        return { ok: false, sent: false, transient: true, reason: 'Edge 启动超时' };
-      } });
-    const item = { version: '5.6.151', releaseId: 12892, packageId: 34813, pageUrl: SITE.origin + '/x/download' };
-    const p1 = recorder.record(item);
-    await firstStarted.promise;
-    const p2 = recorder.resumePending({ delayMs: 0 });
-    await new Promise(resolve => setTimeout(resolve, 0)); // 补记已排队，首次尝试还未结算。
-    finishFirst.resolve();
-    await p1; await p2;
-    // 第一次失败后 attempts=1；补记读到最新的 1，再失败到 2（11-30 起上限 3 次，仍留队）。旧做法用快照里的 0 重跑，会停在 1。
-    assert.deepEqual(profiles, [false, true], '补记读到第一次失败后的次数，改用空白资料重试');
-    assert.equal(recorder.diagnostics().pending.attempts, 2);
-    recorder.dispose();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
+// 评审 #7（补记队列开跑时取快照）随 12-15 取消后台补记删除：resumePending 不再补记。
 
 test('评审 #8：回退列表的 20 秒从列表取完后起算；loadList 在途去重区分是否允许登录', async () => {
   fresh({ pagesUrl: '' });

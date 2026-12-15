@@ -464,7 +464,7 @@ test('放行（R35）：下载服务器不再参与放行和心跳，首次准�
 test('环境体检：只走内源且内源读不到时，说内源和公司网络，不提「所有下载源」或放行', async () => {
   const { probeList } = require('../core/env-check');
   const c = makeController(appNet({ down: true }).fetchImpl);
-  const probe = probeList({ appUpdate: () => c }).find(p => p.id === 'app-update');
+  const probe = probeList({ appUpdate: () => c, probeAppUpdate: true }).find(p => p.id === 'app-update');
   const item = await probe.run();
   assert.equal(item.status, 'bad');
   assert.match(item.detail, /公司内源/);

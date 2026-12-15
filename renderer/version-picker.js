@@ -112,9 +112,12 @@
     if (phase === 'downloading') return bar(`下载 v${upd.latest.version} 的完整更新包`) + '<button class="vp-btn" data-vp="cancel">取消</button>';
     if (phase === 'ready') return `<span class="vp-msg">v${esc(upd.latest.version)} 已下载并校验好，重启后生效；设置和数据库已做一致备份</span><button class="vp-btn" data-vp="latest" ${busy ? 'disabled' : ''}>取消回退</button><button class="vp-btn primary" data-vp="apply" ${busy ? 'disabled' : ''}>立即重启回退</button>`;
     if (phase === 'applying') return '<span class="vp-msg">正在重启并换上旧版…</span>';
-    if (upd && upd.phase === 'ready' && !pinned()) return `<span class="vp-msg">最新版 v${esc(upd.latest?.version)} 已下载好</span><button class="vp-btn primary" data-vp="apply">${upd.plan && upd.plan.kind === 'full' ? '立即安装最新版' : '立即重启到最新版'}</button>`;
-    if (upd && upd.phase === 'downloading' && !pinned()) return bar(`下载最新版${upd.latest && upd.latest.version ? ' v' + upd.latest.version : ''}`);
     const canRoll = i && !i.current && !newer(i) && !busy;
+    // 2026-12-15：检查更新后新版自动下好时，仍可选一个旧版改为回退（会丢掉这次下好的新版）。
+    if (upd && upd.phase === 'ready' && !pinned()) return `<span class="vp-msg">最新版 v${esc(upd.latest?.version)} 已下载好</span>`
+      + (canRoll ? `<button class="vp-btn" data-vp="ask">改为回退到 v${esc(i.version)}</button>` : '')
+      + `<button class="vp-btn primary" data-vp="apply">${upd.plan && upd.plan.kind === 'full' ? '立即安装最新版' : '立即重启到最新版'}</button>`;
+    if (upd && upd.phase === 'downloading' && !pinned()) return bar(`下载最新版${upd.latest && upd.latest.version ? ' v' + upd.latest.version : ''}`);
     return `<span class="vp-msg">${esc(humanizeNetError(message || (upd && upd.phase === 'error' && upd.error) || ''))}</span>`
       + (retry && message ? `<button class="vp-btn" data-vp="retry" ${busy ? 'disabled' : ''}>重试</button>` : '')
       + (pinned() ? `<button class="vp-btn" data-vp="latest" ${busy ? 'disabled' : ''}>回到最新版</button>` : '')

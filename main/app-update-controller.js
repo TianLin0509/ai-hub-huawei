@@ -15,10 +15,9 @@ const launchGuard = require('../core/app-update/launch-guard');
 const manualPackage = require('../core/app-update/manual-package');
 const { createManualPackageWatcher } = require('../core/app-update/manual-package-watch');
 
-const STARTUP_CHECK_DELAY_MS = 20000;
-const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000;
-// R44：不在公司网络或内源太慢而没查成时，30 分钟后在后台静默再查一次（不弹窗、不标红）；连上公司网络后自然查到。
-const OFFLINE_RECHECK_MS = 30 * 60 * 1000;
+// 2026-12-15（公司要求，用户定）：取消一切后台自动检查与后台下载——启动、定时、查不成后的再查、静默下载都去掉，
+// 免得在内源产生虚假的浏览量和下载量。只有用户亲手点「检查更新」才连内源：点一次 = 查一次 +（有新版时）下载一次，
+// 下载校验通过后在内源计 1 次浏览、1 次下载（openx-download-recorder.js）。
 // 小版本静默送达：只改末位的版本不打扰用户（不弹窗、不挂红点），但也要真的送到。后台下载校验，用户下次关闭 Hub 时隐藏替换、不重开，
 // 下次打开就是新版，并由更新日志告诉用户多了什么。装在受保护目录（要管理员授权）的不静默，仍走设置菜单。用户可以在更新窗口里关掉。
 const QUIET_OFF_FILE = 'quiet-updates-off.flag';
@@ -27,7 +26,6 @@ const STALE_UPGRADE_MS = 10 * 60 * 1000;
 const openxSource = require('../core/app-update/openx-source');
 const catalogLib = require('../core/app-update/version-catalog');
 const { createOpenxDownloadRecorder } = require('./openx-download-recorder');
-const { noteUpgradeSpan, collectUpgradeBatch } = require('./openx-history-backfill');
 const { createOpenxLoginLister, createOpenxAuthJson, loginListEnabled } = require('./openx-login-list');
 
 function mergeManualMeta(raw, fullPackageMeta, statePkg) {
@@ -82,7 +80,8 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   helperStartWaitMs = Number(env.AI_HUB_UPDATE_HELPER_WAIT_MS) || 15000,
   // 小版本静默送达：11-07 定先不上线；2026-11-20（第三批 K / 第四批 O）改为默认开——只改末位的版本后台下好，
   // 设置图标挂小点、底栏一行「已就绪，重启生效」，关 Hub 时换上、下次打开生效；更新窗里可关。设 AI_HUB_QUIET_UPDATE=0 整体关掉。
-  quietDelivery = env.AI_HUB_QUIET_UPDATE !== '0',
+  // 2026-12-15 起固定关闭：不再后台下载、不在关闭 Hub 时自动换上；老用户数据目录里的开关状态和 AI_HUB_QUIET_UPDATE 都不再生效。
+  quietDelivery = false,
   // 本机是不是免安装版（zip 解压即用，目录里没有卸载程序）：完整安装包会装到另一处，原目录仍是旧版（O②）。测试可注入。
   portableCopy = null,
   // 内源无感下载记录器（2026-11-25）：真正下载并校验通过后在后台同步计入内源社区下载量；测试可注入。
@@ -105,12 +104,9 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   const probeInternalSource = async (version, file, timeoutMs) => openxSource.probe({ version, file, fetchImpl: resolveFetch(fetchImpl), env, timeoutMs,
     ...(openxSource.EDITION_ON ? {} : { strict: true, release: version ? openxSource.memberReleaseName(version) : undefined }) });
   let state = { phase: 'idle', current: currentVersion, sourceEdition, internalSource: initialInternalSource(), canApply: isPackaged || env.AI_HUB_UPDATE_FORCE_APPLY === '1' };
-  let manifest = null, plan = null, abort = null, checkAbort = null, staged = null, checking = null, checkingSilent = false, lastResult = null, timer = null, recheckTimer = null;
-  const scheduleRecheck = () => {
-    if (recheckTimer) return;
-    recheckTimer = setTimeout(() => { recheckTimer = null; void check({ silent: true }); }, Number(env.AI_HUB_UPDATE_RECHECK_MS) || OFFLINE_RECHECK_MS);
-    recheckTimer.unref?.();
-  };
+  let manifest = null, plan = null, abort = null, checkAbort = null, staged = null, checking = null, checkingSilent = false, lastResult = null;
+  // 本次运行用户有没有亲手发起过更新操作（检查、下载、回到最新版）：没有就不在后台替用户找完整安装包（2026-12-15）。
+  let userStarted = false;
   const quietTried = new Set();
   let skipQuitApply = false;
   const quietOffFile = () => path.join(stagingPaths(dataDir).root, QUIET_OFF_FILE);
@@ -272,8 +268,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 更新窗和失败提示据此给「下载完整安装包」按钮。没找到不报错，1 分钟内不重找。
   let fullLookup = null, fullTriedAt = 0;
   // 不在公司网络（errorKind offline）时内源根本连不上，不白找、也不占掉 1 分钟的重找冷却（R44 审查 P2-6）。
-  function needsFullPackage(s) { return !s.fullPackage && ((s.phase === 'error' && !['offline', 'auth'].includes(s.errorKind)) || (s.phase === 'none' && !!s.pending) || !!(s.lastResult && !s.lastResult.ok)); }
+  function needsFullPackage(s) { return userStarted && !s.fullPackage && ((s.phase === 'error' && !['offline', 'auth'].includes(s.errorKind)) || (s.phase === 'none' && !!s.pending) || !!(s.lastResult && !s.lastResult.ok)); }
   function lookupFullPackage() {
+    // 一次用户操作只找一次（审查 P2-01，第 2 轮：冷却期内也先消费掉）：之后的状态广播不再触发，等用户下一次点。
+    userStarted = false;
     if (fullLookup || Date.now() - fullTriedAt < 60 * 1000) return;
     fullTriedAt = Date.now();
     fullLookup = openxSource.findLatestFull({ fetchImpl: resolveFetch(fetchImpl), portable: isPortable(), currentVersion, env, login: false })
@@ -299,7 +297,9 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   }
   if (needsFullPackage(state)) lookupFullPackage();
 
-  async function check({ silent = false, quietAllowed = silent } = {}) {
+  // 2026-12-15：后台不再静默下载，quietAllowed 只留给旧调用方，恒不生效（下面 quietAllowed && willQuiet 恒假）。
+  async function check({ silent = false, quietAllowed = false } = {}) {
+    if (!silent) userStarted = true;
     // 已下好待重启、正在后台换成更新的版本（upgradeStaged）：手动检查不等整段下载，界面已显示「正在后台下载」（审查 P1-3）。
     if (!silent && state.phase === 'ready' && staged && upgrading) return state;
     // R44 审查 P1-1：后台静默检查（8 秒）还在跑时用户点了「检查更新 / 重试」：中断静默的那次，按手动重查（显示「正在查询」、给 20 秒）。
@@ -317,8 +317,6 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       emit({ stagedCheck: { status: 'pinned', version: pinned.version, rollback: !!(pinned.pending || state.rollback), at: Date.now() } });
       return state;
     }
-    // 马上要真的查一次，30 分钟后的静默再查就不用了（失败会重新排）。
-    if (recheckTimer) { clearTimeout(recheckTimer); recheckTimer = null; }
     // 已下好待重启：再看一眼清单，有更新的版本就直接换成它（refreshStaged）。后台检查等它做完；
     // 用户手动点「检查更新」只等查清单，下载在后台进行，换好后界面自己刷新成新版本。
     if (state.phase === 'ready' && staged) {
@@ -360,10 +358,9 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       // 清单都没查成时不再另探一次内源（R44）：结果一样是连不上，只会让用户多等 3 秒、界面再重复一遍同一句话。
       if (!best && !olderRow && !pendingRow) {
         const row = results.find(r => r && r.id === 'openx-manifest');
-        // R44：不在公司网络（快判）→ 平静说明、不催重试；在公司但内源慢 → 一句话 + 旁边一个「重试」；两种都在 30 分钟后静默再查。
-        // R55：内源连得上、但版本查询接口要求登录（auth）——单独一类：不说连不上、不催查网络，30 分钟后静默再查。
+        // R44：不在公司网络（快判）→ 平静说明；在公司但内源慢 → 一句话 + 旁边一个「重试」。
+        // R55：内源连得上、但版本查询接口要求登录（auth）——单独一类：不说连不上、不催查网络。2026-12-15 起都不在后台再查，由用户再点。
         const errorKind = !only() ? 'error' : row && row.auth ? 'auth' : row && row.offline ? 'offline' : row && row.slow ? 'slow' : 'error';
-        if (errorKind !== 'error') scheduleRecheck();
         // 后台静默检查失败时，用户正看着的错误说明不刷回「点检查更新」（R44 审查 P1-1）。
         if (silent && state.phase === 'error') return state;
         const error = errorKind === 'offline' ? (row && row.proxy ? openxSource.OFFLINE_PROXY_TEXT : openxSource.OFFLINE_TEXT)
@@ -712,44 +709,17 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         file: ox.file || asset.file,
         kind: state.quiet ? 'quiet-update' : 'manual-update',
       };
-      const isUpgrade = compareVersions(m.version, currentVersion) > 0;
-      if (isUpgrade && dataDir) {
-        try { noteUpgradeSpan({ dataDir, fromVersion: currentVersion, toVersion: m.version }); } catch (_) {}
-      }
-      // 异步拉取索引前先把主目标同步落盘 pending，确保 3 秒内秒点重启也不会漏记目标版本。
-      if (typeof recorder.enqueuePending === 'function') {
-        try { recorder.enqueuePending(primaryTarget); } catch (_) {}
-      }
+      // 2026-12-15：只记真正下载的这一版（1 次下载 + 1 次浏览）；不再把跨过的中间版本一并补记（那些版本用户并没有下载）。
+      // 2026-12-15：不再预登记待补记（待补记队列已取消，秒点重启没记上的这一次不补）。
       void (async () => {
-        let batch = null;
-        if (isUpgrade && typeof recorder.recordBatch === 'function') {
-          try {
-            const pages = await openxSource.loadPages({ fetchImpl: resolveFetch(fetchImpl), env, timeoutMs: 3000 });
-            const items = collectUpgradeBatch({
-              pages,
-              fromVersion: currentVersion,
-              toVersion: m.version,
-              targetItem: primaryTarget,
-              projectName: primaryTarget.projectName,
-              recorder,
-            });
-            if (items.length >= 2) batch = items;
-          } catch (_) { /* 索引不可用时静默回落单条记账，剩余跨度由重启后补记 */ }
-        }
-        if (batch) {
-          const br = await recorder.recordBatch(batch);
-          const primaryKey = openxSource.normVersion(m.version);
-          const hit = (Array.isArray(br && br.results) ? br.results : []).find(r => r && openxSource.normVersion(r.version) === primaryKey);
-          applyOpenxRecordChange(hit || { version: primaryKey, status: br && br.status === 'recorded' ? 'recorded' : 'failed' });
-        } else {
-          const r = await recorder.record(primaryTarget);
-          applyOpenxRecordChange(r);
-        }
+        const r = await recorder.record(primaryTarget);
+        applyOpenxRecordChange(r);
       })().catch(() => {});
     }
   }
 
   async function download(_afterRecheck = false) {
+    userStarted = true;
     if (!manifest || !plan || plan.kind === 'none') throw new Error('还没有可下载的新版本，请先检查更新');
     if (state.phase === 'downloading') return state;
     if (plan.portable) return emit({ phase: 'error', attempts: [], error: plan.reason });
@@ -857,6 +827,22 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   }
   // 回退：先备份小文件，再从公司内源下载目标版的完整更新包（不走差量），按签名清单的大小和 sha256 核对；下载好后由用户点「立即重启」换上。
   async function rollbackTo(version) {
+    // 2026-12-15（审查 P1-11）：点「检查更新」后新版自动下好、待重启时，用户仍可改为回退：先丢掉这次下好的新版（用户自己的手动更新包原件不动）。
+    if (state.phase === 'ready' && staged && !rollbackPinPending()) {
+      // 第 2 轮审查 P1-新01：已安排「等答完再重启」时不换目标，先请用户取消等待。
+      let waiting = null; try { waiting = restartWait(); } catch (_) {}
+      if (waiting) throw new Error('已安排「等答完再重启」，先在更新窗里取消等待，再回退');
+      refreshGen += 1;
+      if (checkAbort) checkAbort.abort();
+      stopStagedUpgrade();
+      if (checking) await checking.catch(() => {});
+      if (upgrading) await upgrading.catch(() => {});
+      if (state.phase === 'ready') {
+        if (staged && staged.installer) dropDownloaded(staged.installer);
+        staged = null; manifest = null; plan = null;
+        emit({ phase: 'idle', latest: null, plan: null, error: null, stagedCheck: null, stagedReplaced: null });
+      }
+    }
     if (checking || ['downloading', 'ready', 'applying'].includes(state.phase)) throw new Error('正在检查或下载别的版本，先完成或取消再回退');
     if (!versionList || !versionList.some(v => v.version === version)) await listVersions();
     const entry = (versionList || []).find(v => v.version === version);
@@ -882,8 +868,11 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     }
     return view();
   }
+  // 已下好的是回退包（固定版本待重启）时不走上面的「丢掉新版」：回退包要用「取消回退」。
+  function rollbackPinPending() { return !!(pinned && pinned.pending); }
   // 回到最新版：清掉固定，照常检查并下载最新版；下载好后用户点「立即重启」。
   async function returnToLatest() {
+    userStarted = true;
     if (['downloading', 'applying'].includes(state.phase)) throw new Error('正在下载，先完成或取消');
     // 待重启时的复查还在途：先中止并等它收尾，下面的 check() 才会真的重查，不会复用旧复查的结果停在空闲（合 C20 复审 P1-2）。
     refreshGen += 1;
@@ -1018,19 +1007,27 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     manifest = null; plan = null;
     return emit({ phase: 'idle', internalSource: initialInternalSource(), checks: [], attempts: [], latest: null, plan: null, error: null });
   }
+  // 启动时只做本机的事（2026-12-15 起不再定时查更新）：看一眼「下载」等目录里有没有用户自己下的手动更新包；
+  // 上次用户亲手下载后马上重启、没来得及记上的那一次下载，照常补记（只补用户自己点过的下载，见 openx-download-recorder.js）。
   function startBackgroundChecks() {
     void scanManualPackages();
-    if (recorder.isEnabled()) void recorder.resumePending();
-    if (!sources.length && !only()) return;
-    timer = setTimeout(function tick() {
-      void check({ silent: true });
-      timer = setTimeout(tick, PERIODIC_CHECK_MS);
-      timer.unref?.();
-    }, Number(env.AI_HUB_UPDATE_STARTUP_DELAY_MS || STARTUP_CHECK_DELAY_MS));
-    timer.unref?.();
+    // 清掉旧版本留在本机的待补记队列（不连网；关了记账的老用户也清）。
+    try { void recorder.resumePending(); } catch (_) {}
   }
 
   function dismissLastResult() { delete state.lastResult; return state; }
+
+  // 用户点「检查更新」（2026-12-15）：查一次；查到可装的新版就接着下载这一次，不用再点「下载」。
+  // 下载在后台进行（界面显示进度），这里查完就返回，不让界面等整段下载。
+  // 不自动下载的情形：已是最新 / 没查成 / 免安装版遇到完整安装包（要用户自己去下免安装包）/ 回退后固定在旧版。
+  async function checkByUser() {
+    const checked = await check({ silent: false });
+    if (checked && checked.phase === 'available' && !pinned && plan && ['incremental', 'full'].includes(plan.kind) && !plan.portable) {
+      void download().catch(error => { logger.warn?.('[app-update] 检查后下载出错：', error.message); emit({ phase: 'error', error: `下载更新失败：${error.message}` }); });
+      return view();
+    }
+    return checked;
+  }
 
   // 环境体检用（5.5.24）：只看内源连不连得上、清单读不读得出，不改更新状态、不触发下载、不弹放行窗口。
   async function probeSources({ timeoutMs = 7000 } = {}) {
@@ -1085,15 +1082,16 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       return entry && entry.incremental ? spec(version, entry.incremental.file) : null;
     });
   }
-  return { scanManualPackages, watchManualPackages, prepareManualPackage, check, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, noteOpenxThanks, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
-    dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearTimeout(timer); clearTimeout(recheckTimer); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); if (upgradeAbort) upgradeAbort.abort(); recorder.dispose?.(); } };
+  return { scanManualPackages, watchManualPackages, prepareManualPackage, check, checkByUser, probeSources, listVersions, rollbackTo, returnToLatest, restoreBackup, pinCurrent, download, cancel, apply, applyCancelled, applyOnQuit, setQuietEnabled, setOpenxRecordEnabled, recordManualDownload, openxRecordDiagnostics, noteOpenxThanks, openxRecorder: recorder, getState: () => state, view, startBackgroundChecks, useConfig, dismissLastResult, lastResult: () => lastResult,
+    dispose: () => { manualWatcher.dispose(); app?.removeListener?.('browser-window-focus', onManualFocus); clearInterval(applyWatch); if (abort) abort.abort(); if (checkAbort) checkAbort.abort(); if (upgradeAbort) upgradeAbort.abort(); recorder.dispose?.(); } };
 }
 
 // { mode:'auto' } 有在途问题时回 needsConfirm；'wait' 答完再重启；'now' 立即重启（在途的记下、重启后接着做）；'cancel' 取消等待。
 // localGate（Issue #24，main/app-update-local-gate.js）：没有公司关口时，本机先看有没有会话在回答。
 function registerAppUpdateIpc(ipcMain, controller, { gate = null, localGate = null } = {}) {
   ipcMain.handle('app-update:get-state', () => (controller.view ? controller.view() : controller.getState()));
-  ipcMain.handle('app-update:check', () => controller.check({ silent: false }));
+  // 2026-12-15：用户点「检查更新」= 查一次 +（有新版时）下载一次（checkByUser）；单测替身没有它时退回只查。
+  ipcMain.handle('app-update:check', () => (typeof controller.checkByUser === 'function' ? controller.checkByUser() : controller.check({ silent: false })));
   ipcMain.handle('app-update:download', () => controller.download());
   ipcMain.handle('app-update:cancel', () => controller.cancel());
   ipcMain.handle('app-update:watch-manual', () => controller.watchManualPackages().then(() => controller.view()));

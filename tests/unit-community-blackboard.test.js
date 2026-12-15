@@ -47,7 +47,8 @@ test('openx-board：序列化剥离 me/daily/host，解析校验版本名与标�
 
 test('readBlackboard：校验 release 版本名必须是 community-board，防止读错版本', async () => {
   const desc = ob.serializeBoard(mock.board());
-  const okRes = await ob.readBlackboard({
+  // 2026-12-15：读内源发布页只在用户点「刷新」（interactive）时做，这里按用户刷新测版本名校验。
+  const okRes = await ob.readBlackboard({ interactive: true,
     releaseId: 12900,
     config: { api: 'https://openx.example.invalid/openxApi/project/version/release/query/', boardReleaseId: 0 },
     fetchImpl: async url => {
@@ -58,7 +59,7 @@ test('readBlackboard：校验 release 版本名必须是 community-board，防�
   assert.equal(okRes.ok, true);
   assert.equal(okRes.board.online, mock.board().online);
 
-  const wrongVer = await ob.readBlackboard({
+  const wrongVer = await ob.readBlackboard({ interactive: true,
     releaseId: 12787,
     config: { api: 'https://openx.example.invalid/openxApi/project/version/release/query/' },
     fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: '0', data: { id: 12787, version: 'hub-index', description: desc } }) }),
@@ -204,7 +205,8 @@ test('黄区黑板发布器：非收件机跳过；无变化不重开 Edge；有
   assert.equal(vmRes.verified, true);
 });
 
-test('全新绿区客户端集成：无旧地址缓存、by_id 全部 401 时仍走通 Edge 黑板读取', async () => {
+// 2026-12-15（公司要求，后台不读内源发布页）：后台心跳不再改读发布页、不借 Edge 登录；用户点「刷新」社区页时照旧走通。
+test('全新绿区客户端集成：无旧地址缓存、by_id 全部 401 时，后台心跳不读发布页，用户刷新仍走通 Edge 黑板读取', async () => {
   const dir = tmp();
   const sample = { ...mock.board(), at: WED };
   const desc = ob.serializeBoard(sample);
@@ -224,8 +226,9 @@ test('全新绿区客户端集成：无旧地址缓存、by_id 全部 401 时仍
     receiverAddress: ra,
     buildPayload: () => ({ v: 1, iid: 'a'.repeat(32) }),
     fetchImpl: fetch401,
-    readBlackboard: ({ boardReleaseId, signal }) => ob.readBlackboard({
+    readBlackboard: ({ boardReleaseId, signal, interactive }) => ob.readBlackboard({
       releaseId: boardReleaseId,
+      interactive,
       config: { api: 'https://openx.example.invalid/openxApi/project/version/release/query/', boardReleaseId: 12887 },
       fetchImpl: fetch401,
       signal,
@@ -237,12 +240,12 @@ test('全新绿区客户端集成：无旧地址缓存、by_id 全部 401 时仍
     }),
   });
 
-  const pr = await client.pulse();
-  assert.equal(pr.state, 'ok');
-  assert.equal(pr.boardReadOnly, true);
+  await client.pulse();
+  assert.equal(loginCalls, 0, '后台心跳不借 Edge 登录读发布页');
   const br = await client.getBoard({ force: true });
   assert.equal(br.state, 'ok');
   assert.equal(br.boardReadOnly, true);
+  assert.ok(loginCalls >= 1, '用户刷新时借登录读到');
   assert.equal(br.online, sample.online);
   assert.ok(loginCalls >= 1);
 });
@@ -357,7 +360,7 @@ test('审查 P2：过期或刷新失败的只读缓存优先显示失联/过期�
 test('readBlackboard：by_id 返回 401 时走 readViaLogin（Edge 登录读取）', async () => {
   const desc = ob.serializeBoard(mock.board());
   let loginCalled = 0;
-  const res = await ob.readBlackboard({
+  const res = await ob.readBlackboard({ interactive: true,
     releaseId: 12887,
     config: { api: 'https://openx.example.invalid/openxApi/project/version/release/query/', boardReleaseId: 12887 },
     fetchImpl: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: 401, message: '未登陆' }) }),
@@ -456,4 +459,18 @@ test('审查 P1：客户端关闭开关/stop/brake 时中止黑板请求且绝�
   const res = await p;
   assert.equal(res.state, 'disabled');
   assert.equal(summaries.at(-1).state, 'disabled', '黑板延迟返回不能覆盖 disabled 状态');
+});
+
+// 2026-12-15（公司要求）：后台（非用户刷新）读黑板只读 Pages 静态文件，Pages 读不到时不改读内源发布页、不借登录。
+test('readBlackboard：后台调用只读 Pages，读不到不改读发布页、不借 Edge 登录', async () => {
+  const urls = []; let login = 0;
+  const res = await ob.readBlackboard({
+    releaseId: 12887,
+    config: { api: 'https://openx.example.invalid/openxApi/project/version/release/query/', boardReleaseId: 12887 },
+    fetchImpl: async url => { urls.push(String(url)); return { ok: true, status: 200, text: async () => '{}' }; },
+    readViaLogin: async () => { login += 1; return { ok: false }; },
+  });
+  assert.equal(res.ok, false);
+  assert.ok(!urls.some(u => u.includes('by_id')), '没有读发布页');
+  assert.equal(login, 0);
 });

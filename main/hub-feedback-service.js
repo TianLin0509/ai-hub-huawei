@@ -179,8 +179,9 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   }
 
   // 依次试内源上发布的每个收件地址，有一个收下就算送到。
-  async function sendIntranet(body) {
-    const addr = await resolveAddress();
+  // background（2026-12-15）：后台定时补发只用本机缓存的地址，不连内源；用户点发送 / 重试时照常取地址。
+  async function sendIntranet(body, { background = false } = {}) {
+    const addr = await resolveAddress(background ? { background: true } : undefined);
     if (!addr || !addr.urls || !addr.urls.length) {
       const why = lastAddress && lastAddress.reason ? `：${lastAddress.reason}` : '';
       lastDelivery = { at: now(), ok: false, step: 'address', reason: `还没拿到维护人电脑的地址${why}` };
@@ -305,13 +306,14 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
 
   // 补发一轮：送到的删掉，超过 30 天的放弃（「下载」里那份还在），其余记下次数和原因等下一轮。
   let flushing = null;
-  function flushOutbox() {
+  function flushOutbox({ background = false } = {}) {
     if (flushing) return flushing;
     flushing = (async () => {
       const result = { sent: 0, expired: 0, left: 0 };
       const items = outboxItems();
       if (!items.length || !receiverAddress) { result.left = items.length; return result; }
-      await resolveAddress({ force: true });
+      // 2026-12-15（公司要求）：后台补发不为取地址去读内源（版本索引、发布附件），只用缓存；用户点重试时才强制重取。
+      await resolveAddress(background ? { background: true } : { force: true });
       for (let k = 0; k < items.length; k++) {
         const file = items[k];
         let item = null;
@@ -327,7 +329,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
           item.body = { ...item.body, submitId: newSubmitId() };
           try { writeFileAtomic(fs, file, JSON.stringify(item) + '\n'); } catch { /* 写不回也照发，下轮再补 */ }
         }
-        const r = await sendIntranet(item.body);
+        const r = await sendIntranet(item.body, { background });
         if (r.ok) {
           try { fs.rmSync(file, { force: true }); } catch { /* 下次再删 */ }
           result.sent++; logEvent({ via: 'outbox', sent: path.basename(file), id: r.id });
@@ -401,7 +403,7 @@ function createHubFeedbackService({ endpoint, info, logsDir, fetchImpl, download
   let retryTimer = null, firstTimer = null;
   function startRetry({ intervalMs = OUTBOX_RETRY_MS, firstDelayMs = 60 * 1000 } = {}) {
     if (retryTimer || !receiverAddress) return;
-    const tick = () => { flushOutbox().catch(error => logger.warn?.('[hub-feedback] 补发出错：', error.message)); };
+    const tick = () => { flushOutbox({ background: true }).catch(error => logger.warn?.('[hub-feedback] 补发出错：', error.message)); };
     firstTimer = setTimeout(tick, firstDelayMs); firstTimer.unref?.();
     retryTimer = setInterval(tick, intervalMs); retryTimer.unref?.();
   }

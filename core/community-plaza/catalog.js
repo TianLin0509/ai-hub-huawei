@@ -511,12 +511,13 @@ async function loadCatalog({
     };
   }
 
-  if (!refresh && cached && cached.fetchedAt && now() - cached.fetchedAt < CACHE_TTL_MS) {
+  // 2026-12-15（公司要求，打开页面不自动连内源；两家审查 P1）：平时只用本机缓存或随包精选，用户点「刷新」（refresh）才去内源取最新目录。
+  if (!refresh) {
     return {
       items: mergeCatalog(cachedValid),
       remoteStatus: cachedValid.length ? 'cached' : 'builtin-only',
       remoteCount: cachedValid.length,
-      updatedAt: cached.fetchedAt,
+      updatedAt: (cached && cached.fetchedAt) || 0,
     };
   }
 

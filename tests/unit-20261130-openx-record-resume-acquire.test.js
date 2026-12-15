@@ -19,28 +19,30 @@ const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, 
 const UNAUTH = () => json({ code: '401', message: '未认证的请求', data: null });
 const fakeCred = () => ({ getToken: async () => { throw new Error('记账不该再向凭证要口令'); }, failure: () => ({ reason: '' }), onToken: () => () => {} });
 const item = (v, rid, ageMs = 0) => ({ version: v, releaseVersion: 'v' + v, releaseId: rid, packageId: rid + 1000,
-  pageUrl: SITE.origin + '/demo-project/download', queuedAt: Date.now() - ageMs, attempts: 0, kind: 'quiet-update' });
+  pageUrl: SITE.origin + '/demo-project/download', queuedAt: Date.now() - ageMs, attempts: 0, kind: 'manual-update' });
+// 2026-12-15：只补记用户亲手下载的那一次（manual-update）；后台条目见文末用例。
 function seed(dir, queue) {
   fs.mkdirSync(path.join(dir, 'app-update'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'app-update', 'openx-download-record.json'), JSON.stringify({ version: 1, recorded: {}, pendingQueue: queue }));
 }
 const sessionOk = calls => async target => { calls.push(target.version); return { ok: true, method: 'api-download1', apiPaths: ['/openxApi/project/release_id/download1'] }; };
 
-test('启动补记：新进程没有口令 → 在 Edge 下载页里补，积压的每个版本各记一次（157/158/161/164 → 4 次）', async () => {
+// 2026-12-15（公司要求，总负责人 #1713）：取消一切后台补记。resumePending 只清空待补记队列（任何 kind 都不发、不连网），
+// 只有用户亲手下载、校验通过的那一次当场记账。原「启动补记各版本各记一次」改为核对：队列被清空、没有调用记账会话。
+test('12-15：启动补记不再发出——队列（含用户下载、后台补记各类条目）被清空，不调用记账会话', async () => {
   tokenCache.clear();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-acq-'));
   try {
-    seed(dir, [item('5.6.157', 1, 2 * DAY), item('5.6.158', 2, 2 * DAY), item('5.6.161', 3, DAY), item('5.6.164', 4)]);
+    const kinds = ['manual-update', 'manual-full', 'component', 'history-backfill', 'upgrade-span', 'quiet-update', 'manual-installer'];
+    seed(dir, kinds.map((kind, i) => ({ ...item('5.6.' + (150 + i), 1 + i, i * DAY), kind })));
     const calls = [];
     const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: fakeCred(), runSession: sessionOk(calls) });
-    await recorder.resumePending({ delayMs: 0 });
-    assert.deepEqual(calls, ['5.6.157', '5.6.158', '5.6.161', '5.6.164']);
-    for (const v of calls) assert.equal(recorder.statusFor(v).status, 'recorded');
+    assert.equal(await recorder.resumePending({ delayMs: 0 }), null);
+    assert.equal(await recorder.resumePending({ delayMs: 0, acquire: false }), null);
+    assert.deepEqual(calls, []);
     assert.equal(recorder.diagnostics().pendingCount, 0);
-    // 已记过的版本再记不重复
-    await recorder.record(item('5.6.164', 4));
-    await recorder.resumePending({ delayMs: 0 });
-    assert.equal(calls.length, 4);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'app-update', 'openx-download-record.json'), 'utf8'));
+    assert.equal((saved.pendingQueue || []).length, 0, '清空已落盘');
     recorder.dispose();
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
@@ -61,92 +63,17 @@ test('主进程带口令被内源拒（401）→ 作废口令，当次改在 Edg
   } finally { fs.rmSync(dir, { recursive: true, force: true }); tokenCache.clear(); }
 });
 
-test('启动补记：Edge 没登上 → 这一轮停下（只开一次），全部留在队列，下次启动再补', async () => {
+test('用户下载记账没记上：不进待补记队列（12 次失败后队列仍为 0）', async () => {
   tokenCache.clear();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-acq-fail-'));
-  try {
-    seed(dir, [item('5.6.161', 3), item('5.6.164', 4)]);
-    let sessions = 0;
-    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: fakeCred(),
-      runSession: async () => { sessions += 1; return { ok: false, transient: true, reason: '需要登录（停在 login）' }; } });
-    const r = await recorder.resumePending({ delayMs: 0 });
-    assert.equal(r.status, 'failed');
-    assert.equal(sessions, 1);
-    assert.equal(recorder.diagnostics().pendingCount, 2);
-    recorder.dispose();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('「别处拿到口令」触发的补记不开 Edge', async () => {
-  tokenCache.clear();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-noacq-'));
-  try {
-    seed(dir, [item('5.6.164', 4)]);
-    let sessions = 0;
-    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: fakeCred(), runSession: async () => { sessions += 1; return { ok: true }; } });
-    await recorder.resumePending({ delayMs: 0, acquire: false });
-    assert.equal(sessions, 0);
-    assert.equal(recorder.statusFor('5.6.164').status, 'pending');
-    assert.equal(recorder.diagnostics().pending.attempts, 0);
-    recorder.dispose();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('队列保留：10 天前的待补记照补，超过 30 天的才丢；默认启动 3 分钟后才补；最多 12 个版本', async () => {
-  tokenCache.clear();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-age-'));
-  try {
-    seed(dir, [item('5.6.150', 1, 31 * DAY), item('5.6.157', 2, 10 * DAY)]);
-    const calls = [];
-    const recorder = createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: fakeCred(), runSession: sessionOk(calls) });
-    await recorder.resumePending({ delayMs: 0 });
-    assert.deepEqual(calls, ['5.6.157']);
-    assert.equal(recorder.statusFor('5.6.150'), null);
-    recorder.dispose();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-q12-'));
   try {
     const recorder = createOpenxDownloadRecorder({ dataDir: dir2, env: ENV, logger: {}, credential: fakeCred(),
       runSession: async () => ({ ok: false, transient: true, reason: '需要登录' }) });
     for (let i = 0; i < 12; i += 1) await recorder.record(item('5.6.' + (150 + i), 10 + i));
-    assert.equal(recorder.diagnostics().pendingCount, 12);
+    assert.equal(recorder.diagnostics().pendingCount, 0);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir2, 'app-update', 'openx-download-record.json'), 'utf8'));
+    assert.equal((saved.pendingQueue || []).length, 0, '磁盘上也没有待补记');
     recorder.dispose();
-  } finally { fs.rmSync(dir2, { recursive: true, force: true }); }
-  const src = fs.readFileSync(path.join(__dirname, '..', 'main', 'openx-download-recorder.js'), 'utf8');
-  assert.match(src, /DEFAULT_RESUME_DELAY_MS = 3 \* 60 \* 1000/);
-});
-
-test('评审 Anti #2/#3：Edge 下载页没记上 → 6 小时内启动补记不再开 Edge（跨重启）；缺附件编号的待补记计失败次数、3 次出队', async () => {
-  tokenCache.clear();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-backoff-'));
-  let t = Date.now();
-  try {
-    seed(dir, [item('5.6.164', 4)]);
-    let sessions = 0;
-    const mk = ok => createOpenxDownloadRecorder({ dataDir: dir, env: ENV, logger: {}, credential: fakeCred(), now: () => t,
-      runSession: async () => { sessions += 1; return ok ? { ok: true, method: 'api-download1' } : { ok: false, transient: true, reason: '需要登录' }; } });
-    const r1 = mk(false); await r1.resumePending({ delayMs: 0 }); r1.dispose();
-    assert.equal(sessions, 1);
-    t += 60 * 60 * 1000;                                   // 1 小时后重启：不开 Edge
-    const r2 = mk(true); await r2.resumePending({ delayMs: 0 }); r2.dispose();
-    assert.equal(sessions, 1);
-    t += 6 * 60 * 60 * 1000;                               // 再过 6 小时：开 Edge，记上
-    const r3 = mk(true); await r3.resumePending({ delayMs: 0 });
-    assert.equal(sessions, 2);
-    assert.equal(r3.statusFor('5.6.164').status, 'recorded');
-    r3.dispose();
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-rec-noid2-'));
-  try {
-    seed(dir2, [{ version: '5.6.150', releaseVersion: 'v5.6.150', pageUrl: SITE.origin + '/x/download', queuedAt: Date.now(), attempts: 0 }]);
-    for (let i = 0; i < 3; i += 1) {
-      const r = createOpenxDownloadRecorder({ dataDir: dir2, env: ENV, logger: {}, credential: fakeCred(), runSession: async () => { throw new Error('不该开 Edge'); } });
-      await r.resumePending({ delayMs: 0 }); r.dispose();
-    }
-    const r = createOpenxDownloadRecorder({ dataDir: dir2, env: ENV, logger: {}, credential: fakeCred(), runSession: async () => ({ ok: true }) });
-    r.resumePending({ delayMs: 0 });
-    assert.equal(r.diagnostics().pendingCount, 0);
-    r.dispose();
   } finally { fs.rmSync(dir2, { recursive: true, force: true }); }
 });
 
@@ -169,3 +96,4 @@ test('评审 Anti r2：页面里记账请求已发出但失败（5xx / 异常）
   const src = fs.readFileSync(path.join(__dirname, '..', 'main', 'openx-download-recorder.js'), 'utf8');
   assert.match(src, /if \(!apiRes \|\| \(apiRes\.sent && !apiRes\.ok\)\) \{\s*\n?\s*return \{ ok: false, transient: false, sent: true/);
 });
+

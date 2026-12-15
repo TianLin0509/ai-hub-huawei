@@ -123,29 +123,17 @@ function controllerFixture({ quietDelivery = false, latestVersion = '5.6.34', la
 }
 const settle = async (c, phases) => { for (let i = 0; i < 300; i++) { if (phases.includes(c.getState().phase)) return; await new Promise(r => setTimeout(r, 10)); } };
 
-test('P2-4 已暂存的静默包：固定当前版本后丢弃，退出时不替换', async () => {
-  const f = controllerFixture({ quietDelivery: true });
+// 2026-12-15（公司要求）：后台静默下载已去掉——原「P2-4 静默包固定后丢弃」两条改为核对：后台检查不再下载，
+// 用户点「检查更新」下好的包在固定当前版本后，关闭 Hub 时也不自动换上。
+test('P2-4（12-15 改）后台检查不下载；用户点检查下好的包固定后，退出时不替换', async () => {
+  const f = controllerFixture();
   await f.c.check({ silent: true });
+  assert.equal(f.c.getState().phase, 'available');
+  assert.ok(!f.requests.some(u => u.endsWith('.gz')), '后台检查没有下载');
+  await f.c.checkByUser();
   await settle(f.c, ['ready']);
-  assert.equal(f.c.getState().phase, 'ready'); assert.equal(f.c.getState().quiet, true);
+  assert.equal(f.c.getState().phase, 'ready'); assert.ok(!f.c.getState().quiet);
   f.c.pinCurrent();
-  assert.equal(f.c.getState().phase, 'idle');
-  assert.equal(f.c.applyOnQuit(), false);
-  assert.equal(f.spawned.length, 0);
-  f.c.dispose();
-});
-
-test('P2-4 静默下载途中固定：下载被取消/下好也丢弃，退出时不替换', async () => {
-  let release;
-  const f = controllerFixture({ quietDelivery: true, gate: () => new Promise(r => { release = r; }) });
-  await f.c.check({ silent: true });
-  await settle(f.c, ['downloading']);
-  for (let i = 0; i < 100 && !release; i++) await new Promise(r => setTimeout(r, 10));
-  f.c.pinCurrent();
-  release();
-  await settle(f.c, ['idle', 'available']);
-  await new Promise(r => setTimeout(r, 50));
-  assert.notEqual(f.c.getState().phase, 'ready');
   assert.equal(f.c.applyOnQuit(), false);
   assert.equal(f.spawned.length, 0);
   f.c.dispose();

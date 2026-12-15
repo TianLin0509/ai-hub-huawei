@@ -313,7 +313,7 @@ test('记账器单条与关闭开关：浏览失败不进重试队列且不清�
   offRec.dispose();
 });
 
-test('批量记账与待补记恢复（口令路径）：下载成功条数与浏览次数严格一一对应，遇 429 中止不多调', async t => {
+test('批量记账（口令路径）：下载成功条数与浏览次数严格一一对应，遇 429 中止不多调；12-15 起待补记不再恢复', async t => {
   const dir = tmp('oxview-batch-tok-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -356,7 +356,7 @@ test('批量记账与待补记恢复（口令路径）：下载成功条数与�
   assert.equal(viewSeq.length, 2, '仅 2 条下载成功 -> 精确调 2 次浏览');
   rec.dispose();
 
-  // 待补记队列 3 条恢复（resumePending -> executeBatch -> 3 次下载配 3 次浏览）
+  // 2026-12-15（总负责人 #1713）：待补记队列 3 条在启动时只清空，0 次下载 0 次浏览
   const dirResume = tmp('oxview-resume-batch-');
   t.after(() => fs.rmSync(dirResume, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dirResume, 'app-update'), { recursive: true });
@@ -388,9 +388,9 @@ test('批量记账与待补记恢复（口令路径）：下载成功条数与�
     runBatchSession: async () => { throw new Error('有口令时不应开 Edge'); },
   });
   const rr = await rec2.resumePending({ delayMs: 0 });
-  assert.equal(rr.recorded, 3);
-  assert.equal(resumeDls, 3);
-  assert.equal(resumeViews, 3, '待补记批量 3 条下载 -> 精确配 3 次浏览');
+  assert.equal(rr, null);
+  assert.equal(resumeDls, 0);
+  assert.equal(resumeViews, 0, '不再后台补记下载与浏览');
   assert.equal(rec2.diagnostics().pendingCount, 0);
   rec2.dispose();
 });

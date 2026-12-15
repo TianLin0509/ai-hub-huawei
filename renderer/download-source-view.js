@@ -23,7 +23,7 @@ function ensureCss(doc = typeof document === 'undefined' ? null : document) {
   const style = doc.createElement('style'); style.textContent = CSS; doc.head.appendChild(style); cssDone = true;
 }
 
-const TAG = { ok: '内源 · 可用', partial: '内源 · 部分', missing: '内源 · 缺包', down: '内源 · 连不上', auth: '内源 · 需登录', nolist: '清单 · 读不到', checking: '内源 · 检查中', off: '内源 · 未生效', internal: '内源 · 公司官方' };
+const TAG = { idle: '内源', ok: '内源 · 可用', partial: '内源 · 部分', missing: '内源 · 缺包', down: '内源 · 连不上', auth: '内源 · 需登录', nolist: '清单 · 读不到', checking: '内源 · 检查中', off: '内源 · 未生效', internal: '内源 · 公司官方' };
 
 const TROUBLE = new Set(['down', 'auth', 'nolist', 'missing', 'partial']);
 
@@ -31,7 +31,9 @@ const TROUBLE = new Set(['down', 'auth', 'nolist', 'missing', 'partial']);
 function html(status, point = '', label = '') {
   const s = status && status.status ? status : { status: 'checking', text: '公司内源 · 正在检查…' };
   // r60：没走成内源时（连不上 / 清单读不到 / 缺包）行内给「重测」「复制排错信息」，一步就能重试或把原因发给维护人。
-  const acts = TROUBLE.has(s.status) ? '<button type="button" class="dl-src-act" data-dl-act="retest">重测</button><button type="button" class="dl-src-act" data-dl-act="copy">复制排错信息</button>' : '';
+  // 2026-12-15：打开页面不自动连内源（idle），旁边给一个「检查」，用户点了才查。
+  const acts = s.status === 'idle' ? '<button type="button" class="dl-src-act" data-dl-act="retest">检查</button>'
+    : TROUBLE.has(s.status) ? '<button type="button" class="dl-src-act" data-dl-act="retest">重测</button><button type="button" class="dl-src-act" data-dl-act="copy">复制排错信息</button>' : '';
   return `<span class="dl-src-tag">${esc(TAG[s.status] || TAG.checking)}</span><span class="dl-src-text">${label ? esc(label) + ' ' : ''}来源：${esc(s.text)}</span>${acts}`;
 }
 
@@ -66,7 +68,7 @@ function bindActions(slot, ipcRenderer) {
     if (!btn || !slot.contains(btn)) return;
     event.preventDefault(); event.stopPropagation();
     if (btn.dataset.dlAct === 'retest') {
-      btn.disabled = true; btn.textContent = '重测中…';
+      btn.disabled = true; btn.textContent = btn.textContent === '检查' ? '检查中…' : '重测中…';
       slot.dataset.status = 'checking';
       await fill(slot, { ipcRenderer, fresh: true });
       return;

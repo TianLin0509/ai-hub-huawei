@@ -3,7 +3,8 @@
 // - 默认勾选，可取消；取消过就记在本机（下次打开仍是不勾），重新勾上也记住。
 // - 勾选框旁注一句「会用你的内源账号关注项目」（2026-12-10）：开销很小（每次提交最多关注一次），保持默认勾选，只把用哪个账号说清楚。
 // - 提交成功后才调关注（主进程先查、没关注才关注）；失败不弹任何提示，只在主进程写日志。关注成功后勾选框收起。
-const OPT_OUT_KEY = 'hub:followAiHub:optOut';   // '1' = 用户取消过勾选
+const OPT_OUT_KEY = 'hub:followAiHub:optOut';   // 旧键（默认勾选时代「取消过勾选」），2026-12-15 起只清理
+const OPT_IN_KEY = 'hub:followAiHub:checked';   // '1' = 用户自己勾选过（2026-12-15 起默认不勾）
 const DONE_KEY = 'hub:followAiHub:followed';    // '1' = 已确认关注过
 const LABEL = '同时关注 AI HUB 项目';
 const HINT = '会用你的内源账号关注项目';
@@ -40,21 +41,23 @@ function mount(root) {
   const input = inputOf(root);
   if (!input || input.dataset.bound) return;
   input.dataset.bound = '1';
-  input.addEventListener('change', () => set(OPT_OUT_KEY, input.checked ? null : '1'));
+  input.addEventListener('change', () => set(OPT_IN_KEY, input.checked ? '1' : null));
 }
 
 // 打开窗口时调：先按本机记录画，再问主进程。
 async function refresh(root) {
   const box = boxOf(root), input = inputOf(root);
   if (!box || !input) return;
-  input.checked = get(OPT_OUT_KEY) !== '1';
+  // 2026-12-15（公司要求）：默认不勾，用户自己勾过才勾上；旧版「取消过勾选」的记录不再需要。
+  input.checked = get(OPT_IN_KEY) === '1';
+  set(OPT_OUT_KEY, null);
   set('hub:followAiHub:optIn', null); // 清掉内测第一版留下、已不再读取的键
   box.hidden = true;
   if (get(DONE_KEY) === '1') return;
   const r = ipc();
   if (!r) return;
   let st = null;
-  try { st = await r.invoke('hub-follow:state'); } catch { st = null; }
+  try { st = await r.invoke('hub-follow:state', { local: true }); } catch { st = null; }
   if (!st || !st.enabled) { box.hidden = true; return; }
   if (st.followed === true) { set(DONE_KEY, '1'); box.hidden = true; return; }
   box.hidden = false;

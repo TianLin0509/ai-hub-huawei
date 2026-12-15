@@ -27,7 +27,19 @@ function registerDownloadSourceIpc(ipcMain, { fetchImpl, env = process.env, open
     specs.set(point, entry);
     return entry.promise;
   }
+  // 2026-12-15（公司要求，后台不连内源）：打开页面时界面自动来问（fresh=false）只回上次用户点「检查」的结果，
+  // 没查过就回 idle，不连网；用户点「检查 / 重测」（fresh=true）才真的去内源查。
+  const lastByPoint = new Map();
   async function status(point, { fresh = false } = {}) {
+    if (!fresh) {
+      const last = lastByPoint.get(String(point || ''));
+      return last || { ...sourceStatus.view('idle'), point: String(point || '') };
+    }
+    const value = await statusNow(point, { fresh });
+    if (value && value.status) lastByPoint.set(String(point || ''), value);
+    return value;
+  }
+  async function statusNow(point, { fresh = false } = {}) {
     const pending = specOf(String(point || ''), fresh);
     if (!pending) return sourceStatus.view('missing', { reason: '这个下载点还没登记内源' });
     let spec;

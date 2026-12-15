@@ -307,16 +307,17 @@ class RoomBooking {
   }
   async discover() { return this.status(); }
   async install() { return this.ensure({ user: true }); }
-  async reconnect() {
+  // background（2026-12-15，公司要求后台不从内源下载）：空闲时自动换新版只用本机已有的运行时；本机没有就不换，等用户在会议室页点。
+  async reconnect({ background = false } = {}) {
     const helper = this.helper(), live = this.status();
     const desired = component.manifest(path.join(this.deps.roomBundle || path.join(__dirname, 'room-component'), 'control.json'));
     if (live.connected && helper?.version !== desired.version) {
       const versionNumber = v => String(v || '').split('.').map(Number).reduce((n, x) => n * 1000 + x, 0);
       if (versionNumber(helper.version) > versionNumber(desired.version)) throw new Error('本机会议室组件较新，请升级 Hub 后继续，现有组件已保留');
-      const runtime = await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: this.runtimeDownloader() });
+      const runtime = await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: background ? null : this.runtimeDownloader() });
       await component.stopManagedHelper(helper, runtime.exe);
     }
-    return this.ensure({ user: true });
+    return this.ensure({ user: !background });
   }
   useExecutable(exePath) {
     if (!/\.exe$/i.test(exePath) || !fs.existsSync(exePath)) throw new Error('请选择已安装的秘书终结者 exe');
@@ -441,8 +442,9 @@ class RoomBooking {
     if (this.off) throw new Error('会议室已在「可选功能」里关闭；在会议室页点「开启会议室」后再用');
     if (this.starting) return this.starting;
     this.starting = (async () => {
+      // 2026-12-15：只有用户点的（user）才允许从内源下载运行时；后台定时启动、自动重试用本机已有的，没有就报错等用户点。
       const runtime = this.deps.roomCommand ? null
-        : await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: this.runtimeDownloader() });
+        : await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: user ? this.runtimeDownloader() : null });
       const command = this.deps.roomCommand || [runtime.exe];
       if (!command[0] || !fs.existsSync(command[0])) throw new Error('会议室组件不可用，请修复 Hub 安装包');
       if (!this.deps.roomCommand) {
@@ -613,6 +615,9 @@ class RoomBooking {
     if (minute >= win.from - 15 && minute < win.to + 15) return;
     if (live.loginBusy || this.loginBusyHere() || helper.controlBusy || (live.running && live.mode !== 'daemon')) return;
     if ((Array.isArray(helper.pending) && helper.pending.length) || this.offlineRetry.active()) return;
+    // 第 2 轮审查 P1-新02：后台不下载新版运行时；本机没有就不动正在守护的旧组件（不暂停），等用户在会议室页点更新。
+    try { await component.prepareRuntime(this.a, { bundle: this.deps.roomBundle, downloader: null }); }
+    catch { this.lastUpgrade = now; return; }
     const resume = !!(live.running && this.settings().enabled);
     this.upgrading = true; this.lastUpgrade = now;
     try {
@@ -622,7 +627,7 @@ class RoomBooking {
         const end = Date.now() + 15000;
         while (this.helper()?.running && Date.now() < end) await new Promise(r => setTimeout(r, 300));
       }
-      await this.reconnect();
+      await this.reconnect({ background: true });
       console.log(`[company-assistant] 会议室组件已自动从 ${helper.version} 换到 ${desired}`);
     } catch (e) {
       console.warn('[company-assistant] 会议室组件自动换新版没做成：', e.message);

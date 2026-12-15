@@ -6301,39 +6301,10 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           void appUpdate.openxRecorder.record({ ...evt, kind: 'component' }).catch(() => {});
         }
       });
-      // 首次安装补记（2026-11-30）：从免登录下载页「直链」下载安装的这一版，启动 3 分钟后在后台查一次、补记一次（main/openx-first-install.js）。
-      setTimeout(() => {
-        try {
-          if (!appUpdate.openxRecorder) return;
-          void require('./main/openx-first-install').checkFirstInstall({ version: app.getVersion(), recorder: appUpdate.openxRecorder,
-            openxSource: require('./core/app-update/openx-source'), fetchImpl: (...args) => require('electron').net.fetch(...args),
-            dataDir: getHubDataDir() }).catch(() => {});
-        } catch (_) { /* 补记失败不影响启动 */ }
-      }, 3 * 60 * 1000).unref?.();
-      // 历史下载量补记（2026-12-01）：当前版本之前紧挨着的 10 个版本里没记上的各补一次，每台只做一轮、后台无感（main/openx-history-backfill.js）。
-      try { appUpdate.noteOpenxThanks?.(require('./main/openx-history-backfill').thanksCount(getHubDataDir())); } catch (_) { /* 致谢可有可无 */ }
-      setTimeout(() => {
-        try {
-          if (!appUpdate.openxRecorder) return;
-          const hb = require('./main/openx-history-backfill');
-          void hb.backfillHistory({ version: app.getVersion(), recorder: appUpdate.openxRecorder,
-            openxSource: require('./core/app-update/openx-source'), fetchImpl: (...args) => require('electron').net.fetch(...args),
-            dataDir: getHubDataDir() }).catch(() => {}).finally(() => { try { appUpdate.noteOpenxThanks?.(hb.thanksCount(getHubDataDir())); } catch (_) {} });
-        } catch (_) { /* 补记失败不影响启动 */ }
-      }, 6 * 60 * 1000).unref?.();
-      // 历史组件下载量补记（2026-12-01）：本机由 Hub 装好、留有落盘凭据的组件，在内源上没记过的各补一次；每台只做一轮，
-      // 启动 8 分钟后跑（和上面 6 分钟的程序版本补记错开），AI_HUB_OPENX_COMPONENT_BACKFILL=0 关闭（main/openx-component-backfill.js）。
-      const componentBackfillTimer = setTimeout(() => {
-        try {
-          if (!appUpdate.openxRecorder) return;
-          const cb = require('./main/openx-component-backfill');
-          void cb.backfillComponents({ recorder: appUpdate.openxRecorder, openxSource: require('./core/app-update/openx-source'),
-            fetchImpl: (...args) => require('electron').net.fetch(...args), dataDir: getHubDataDir(),
-            scan: cb.defaultScan({ dataDir: getHubDataDir(), assistant: companyAssistantService }) }).catch(() => {});
-        } catch (_) { /* 补记失败不影响启动 */ }
-      }, 8 * 60 * 1000);
-      componentBackfillTimer.unref?.();
-      app.once('will-quit', () => clearTimeout(componentBackfillTimer));
+      // 2026-12-15（公司要求，用户定）：去掉启动后的三项后台补记——首次安装补记（3 分钟）、历史版本下载量补记（6 分钟）、
+      // 历史组件下载量补记（8 分钟）。它们在用户没点任何东西时连内源、并给用户没下载过的版本记下载量。
+      // 下载量只在用户亲手下载、校验通过后记 1 次（app-update-controller.js recordDownloaded / 上面的组件下载钩子）。
+      // 「补回 N 次」致谢也一并去掉（#1738）。
       // CLI 一键安装（2026-11-07）：组件从公司内源下载。
       try {
         const { createCliInstaller } = require('./core/cli-tools/installer');

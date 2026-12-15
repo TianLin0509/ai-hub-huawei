@@ -2435,10 +2435,18 @@ function createHubPetController({
       text: `新版里${name}改成在线下载了，刚才自动下载没成功。网络好的时候，在「助理 → 设置 → 桌宠」里点「下载」就能换回${name}。` });
     return autoRole;
   }
+  // 2026-12-15（公司要求，后台不再从内源下载）：记住的形象没装时不在后台自动下载，先由小猫陪着，
+  // 说一声去哪里点「下载」（本次运行只说一次）；用户点了才从内源下。
   function scheduleRoleRestore() {
-    if (autoRoleTimer || autoRole.phase !== 'idle' || !rememberedMissingRole()) return;
-    autoRoleTimer = setTimeout(() => { autoRoleTimer = null; void restoreRememberedRole(); }, autoRoleDelayMs);
-    autoRoleTimer.unref?.();
+    if (autoRoleTimer || autoRole.phase !== 'idle') return;
+    const want = rememberedMissingRole();
+    if (!want) return;
+    autoRole = { phase: 'manual', id: want, error: null };
+    const name = (ROLES.find(r => r.id === want) || {}).name || '你选的形象';
+    try {
+      onNotice({ id: `pet-role-missing-${want}`, kind: 'pet-role', title: `${name}还没下载，先由小猫陪你`,
+        text: `在「助理 → 设置 → 桌宠」里点「下载」就能换回${name}。` });
+    } catch (_) {}
   }
 
   // ---------- 生命周期 ----------

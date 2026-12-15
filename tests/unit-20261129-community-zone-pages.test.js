@@ -50,7 +50,7 @@ test('客户端：先匿名读 Pages 黑板；读到就不再请求要登录的�
   assert.equal(calls[0].init.cache, 'no-store');
 });
 
-test('客户端：Pages 太旧、404、格式不对或地址不在内源站点时，改走原来的内源发布', async () => {
+test('客户端：Pages 太旧、404、格式不对或地址不在内源站点时，用户刷新改走原来的内源发布（后台不改走）', async () => {
   const fresh = ob.serializeBoardJson({ ...mock.board(), at: T });
   const stale = ob.serializeBoardJson({ ...mock.board(), at: T - ob.PAGES_MAX_AGE_MS - 1 });
   assert.equal((await ob.readPagesBoard({ config: CONFIG, fetchImpl: pagesFetch(stale), now: () => T })).error, 'Pages 黑板太旧');
@@ -60,7 +60,9 @@ test('客户端：Pages 太旧、404、格式不对或地址不在内源站点�
   // 太旧 → 落到 by_id
   const seen = [];
   const desc = ob.serializeBoard({ ...mock.board(), at: T, online: 9 });
-  const r = await ob.readBlackboard({ config: CONFIG, now: () => T, fetchImpl: async url => {
+  const bg = await ob.readBlackboard({ config: CONFIG, now: () => T, fetchImpl: async url => { seen.push(url); return { ok: true, status: 200, text: async () => stale }; } });
+  assert.equal(bg.ok, false); assert.equal(seen.length, 1, '后台只读 Pages'); seen.length = 0;
+  const r = await ob.readBlackboard({ config: CONFIG, interactive: true, now: () => T, fetchImpl: async url => {
     seen.push(url);
     if (url.includes('community-board.json')) return { ok: true, status: 200, text: async () => stale };
     return { ok: true, status: 200, text: async () => JSON.stringify({ code: '0', data: { version: 'community-board', description: desc } }) };

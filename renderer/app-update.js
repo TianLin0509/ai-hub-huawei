@@ -243,15 +243,16 @@
         + (!showManual ? `<div class="au-plan"><b>${plan.kind === 'incremental' ? '程序更新（不含运行库）' : '完整安装包'} · ${mb(plan.bytes)}</b>${esc(plan.reason)}</div>` : '') : '')
       + '</div>';
     let body = versions, foot = '';
-    const quietBox = s.quietFeature ? `<label class="au-quiet"><input type="checkbox" data-au="quiet"${s.quietEnabled === false ? '' : ' checked'}> 自动更新：小版本在后台下好；下好的更新在关闭 Hub 时换上，下次打开生效，不打断工作</label>` : '';
-    const openxRecordBox = s.openxRecordFeature ? `<label class="au-quiet"><input type="checkbox" data-au="openx-record"${s.openxRecordEnabled === false ? '' : ' checked'}> 更新下载后自动计入内源社区下载量（后台无感完成，不影响下载速度）</label>` : '';
+    // 2026-12-15（公司要求，总负责人 #1738）：「自动更新」「下载后自动计入内源下载量」两个勾选项删掉——已改为手动检查更新，
+    // 只在用户点「检查更新」并下载时记 1 次下载 + 1 次浏览，不再给用户可开关的后台行为。
+    const quietBox = '', openxRecordBox = '';
     if (s.phase === 'checking') {
       body += '<div class="au-msg info">正在向公司内源查询最新版本…</div>';
       foot = '<button class="au-btn" data-au="close">关闭</button>';
     } else if (s.phase === 'none' && s.pending) {
       // 2026-11-25：内源连得上、新版还在准备——平静一行，不让用户重试或反馈；有更新的完整安装包时给下载按钮。
       const manualP = manualDownload();
-      body += `<div class="au-msg info" data-au-pending>暂时没有可安装的新版本，Hub 会自动定时再查，不用操作。</div>${fullPackageLine()}`;
+      body += `<div class="au-msg info" data-au-pending>暂时没有可安装的新版本，稍后再点「检查更新」即可。</div>${fullPackageLine()}`;
       foot = `${manualP ? `<button class="au-btn" data-au="manual">${esc(manualP.label)}</button>` : ''}<button class="au-btn" data-au="close">好的</button>`;
     } else if (s.phase === 'none') {
       body += `<div class="au-msg ok">已是最新版本 v${esc(s.current)}。</div>${sourceLine()}`;
@@ -373,8 +374,7 @@
       }
     }
     if (s.manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(s.manualError)}</div>`;
-    // 2026-12-01：历史下载量补记完成后致谢（补回了几次，14 天内显示）。
-    if (Number(s.openxThanks) > 0) body += `<div class="au-msg ok" data-au-thanks>感谢你支持 AI HUB！这次升级在后台帮我们在内源补回了 ${Number(s.openxThanks)} 次之前没记上的下载量。</div>`;
+    // 2026-12-15：历史补记已取消，「补回 N 次」的致谢整条不再显示（#1738）。
     if (manualError) body += `<div class="au-msg bad" data-au-manual-error>${esc(manualError)}</div>`;
     dialog.innerHTML = `<div class="au-head"><img src="../claude-wx.ico" alt=""><div class="au-title"><strong>软件更新</strong><span>${esc(subtitle)}</span></div>`
       + '<button class="au-close" data-au="close" aria-label="关闭">×</button></div>'
@@ -625,9 +625,7 @@
       // 从菜单点开只算「看过」（清红点、不再自动弹）；不设 revealed——那是升级没成专用的，设了会把末位版的左上角、底栏、侧栏又点亮（2026-12-05 审查 P2-1）。
       if (version) { writeKey(SEEN_KEY, version); writeKey(PROMPTED_KEY, version); renderUnread(); }
       openDialog();
-      // 已经查到新版本、正在下载就直接看它；否则现查一次。已下好待重启时也查：内源若又发了更新的版本，
-      // 后台直接换成它（关了自动更新的人只有这一个入口，2026-12-12 审查 P1-3）。
-      if (!version || (state && state.phase === 'ready')) void ipcRenderer.invoke('app-update:check');
+      // 2026-12-15（总负责人 #1738）：打开窗口不自动查；窗口里显示「检查更新」按钮，用户点了才连内源查 +（有新版时）下载。
     });
     menu.appendChild(item);
   }

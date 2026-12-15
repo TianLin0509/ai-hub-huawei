@@ -34,9 +34,11 @@ function createOpenxFollow({ getJson, apiBase = API_BASE, projectName = PROJECT_
     return { followed: d.followed, reason: '' };
   }
 
-  async function state() {
+  // local（2026-12-15，公司要求后台不调计浏览的接口）：底栏启动时只看开关和内存，不连内源；打开反馈 / 调研窗口时才真的查。
+  async function state({ local = false } = {}) {
     if (!enabled()) return { enabled: false, followed: null };
     if (known === true) return { enabled: true, followed: true };
+    if (local) return { enabled: true, followed: known };
     try {
       const r = await query({ acquire: false });
       return { enabled: true, followed: r.followed };

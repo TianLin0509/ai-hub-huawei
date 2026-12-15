@@ -1,5 +1,6 @@
 'use strict';
 // 底栏「☆ 关注内源」（2026-12-09）：公司版用户一键用自己的内源账号关注 AI HUB 项目，轻量、不常驻。
+// - 启动后问一次主进程 hub-follow:state（2026-12-15 起只看本机开关与记录，不连内源）；
 //   不是公司版、或已确认关注过，就不显示；本机记过「已关注」的，下次启动连问都不问。
 // - 点一下立刻变「关注中…」并计秒；成功变「✓ 已关注内源」，2.5 秒后收起；
 // 与一键反馈 / 用户调研里的「同时关注 AI HUB 项目」勾选框共用同一条主进程通路（main/openx-follow-service.js）和本机记录。
@@ -44,7 +45,8 @@ function createFooterOpenxFollow({ ipcRenderer, onChange = () => {}, toast = () 
     if (!ipcRenderer || getDone()) { if (phase !== 'hidden') set('hidden'); return phase; }
     if (phase === 'busy' || phase === 'done') return phase;
     let st = null;
-    try { st = await ipcRenderer.invoke('hub-follow:state'); } catch { st = null; }
+    // 2026-12-15：底栏只看本机（local），不连内源查关注状态（那个接口会记浏览）；用户点「关注」时才连。
+    try { st = await ipcRenderer.invoke('hub-follow:state', { local: true }); } catch { st = null; }
     if (!st || !st.enabled) { if (phase !== 'hidden') set('hidden'); return phase; }
     if (st.followed === true) { setDone(); if (phase !== 'hidden') set('hidden'); return phase; }
     if (phase === 'hidden') set('idle');

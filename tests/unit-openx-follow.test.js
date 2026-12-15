@@ -85,6 +85,14 @@ test('打开窗口查状态：只用已有口令（acquire=false）；没开启�
   assert.equal(off.calls.length, 0);
 });
 
+// 2026-12-15（公司要求，后台不调会记浏览的接口）：local 时只看开关与内存，不发请求。
+test('查状态 local：不连内源，只回本机已知的结论', async () => {
+  const getJson = fakeGetJson({ [STATE]: stateBody(false) });
+  const f = createOpenxFollow({ getJson });
+  assert.deepEqual(await f.state({ local: true }), { enabled: true, followed: null });
+  assert.equal(getJson.calls.length, 0);
+});
+
 // ---------- 主进程接线 ----------
 function fakeCred(tokens) {
   const calls = [];
@@ -188,7 +196,9 @@ function fakeIpc(replies) {
   return { calls, invoke: async (ch, payload) => { calls.push([ch, payload]); return replies[ch]; } };
 }
 
-test('勾选框：默认勾选；没关注时显示；提交后调关注，成功后收起并记住', () => withStorage(async store => {
+// 2026-12-15（公司要求）：「同时关注 AI HUB」默认不勾；用户自己勾上（本机记 hub:followAiHub:checked=1）才在提交后关注。
+const CHECKED_KEY = 'hub:followAiHub:checked';
+test('勾选框：默认不勾；没勾就不关注；用户勾上后提交才调关注，成功后收起并记住', () => withStorage(async store => {
   const FB = require('../renderer/hub-follow-box');
   // 2026-12-10：勾选框旁注明用哪个账号关注
   assert.match(FB.boxHtml(), /同时关注 AI HUB 项目<\/span><span class="hub-follow-hint">会用你的内源账号关注项目<\/span>/);
@@ -197,8 +207,14 @@ test('勾选框：默认勾选；没关注时显示；提交后调关注，成�
   const root = fakeRoot();
   FB.mount(root);
   await FB.refresh(root);
-  assert.equal(root.input.checked, true);
+  assert.equal(root.input.checked, false, '默认不勾');
   assert.equal(root.box.hidden, false);
+  const r0 = await FB.afterSubmit(root, 'feedback');
+  assert.equal(r0.skipped, true);
+  assert.equal(ipc.calls.filter(c => c[0] === 'hub-follow:follow').length, 0, '没勾不关注');
+  root.input.checked = true;
+  root.input.listeners.change();
+  assert.equal(store.get(CHECKED_KEY), '1');
   await FB.afterSubmit(root, 'feedback');
   assert.deepEqual(ipc.calls.at(-1), ['hub-follow:follow', { via: 'feedback' }]);
   assert.equal(root.box.hidden, true);
@@ -206,22 +222,30 @@ test('勾选框：默认勾选；没关注时显示；提交后调关注，成�
   FB._setIpc(null);
 }));
 
-test('勾选框：取消勾选 → 不调关注，且本机记住下次仍不勾', () => withStorage(async store => {
+test('勾选框：勾过的下次仍勾；取消勾选后下次不勾；旧版「取消过勾选」的记录被清掉', () => withStorage(async store => {
   const FB = require('../renderer/hub-follow-box');
   const ipc = fakeIpc({ 'hub-follow:state': { enabled: true, followed: null } });
   FB._setIpc(ipc);
+  store.set(FB.OPT_OUT_KEY, '1');
   const root = fakeRoot();
   FB.mount(root);
   await FB.refresh(root);
-  root.input.checked = false;
-  root.input.listeners.change();
-  const r = await FB.afterSubmit(root, 'survey');
+  assert.equal(root.input.checked, false);
+  assert.equal(store.has(FB.OPT_OUT_KEY), false, '旧键已清理');
+  store.set(CHECKED_KEY, '1');
+  const root2 = fakeRoot();
+  FB.mount(root2);
+  await FB.refresh(root2);
+  assert.equal(root2.input.checked, true, '用户勾过就记住');
+  root2.input.checked = false;
+  root2.input.listeners.change();
+  assert.equal(store.has(CHECKED_KEY), false);
+  const r = await FB.afterSubmit(root2, 'survey');
   assert.equal(r.skipped, true);
   assert.equal(ipc.calls.filter(c => c[0] === 'hub-follow:follow').length, 0);
-  assert.equal(store.get(FB.OPT_OUT_KEY), '1');
-  const root2 = fakeRoot();
-  await FB.refresh(root2);
-  assert.equal(root2.input.checked, false);
+  const root3 = fakeRoot();
+  await FB.refresh(root3);
+  assert.equal(root3.input.checked, false);
   FB._setIpc(null);
 }));
 
@@ -244,6 +268,7 @@ test('关注失败不影响反馈：afterSubmit 吞掉异常', () => withStorage
   FB._setIpc({ invoke: async ch => { if (ch === 'hub-follow:state') return { enabled: true, followed: false }; throw new Error('ipc down'); } });
   const root = fakeRoot();
   await FB.refresh(root);
+  root.input.checked = true;   // 12-15 起默认不勾：用户勾上后提交
   const r = await FB.afterSubmit(root, 'feedback');
   assert.equal(r.ok, false);
   assert.equal(root.box.hidden, false);
@@ -270,6 +295,7 @@ test('底栏关注：没关注 → 显示「☆ 关注内源」；点击立即�
   const f = createFooterOpenxFollow({ ipcRenderer: ipc, timers, doc: null, onChange: () => seen.push(f.view() && f.view().text) });
   assert.equal(f.view(), null, '查到状态前不显示');
   await f.refresh();
+  assert.deepEqual(calls.find(c => c[0] === 'hub-follow:state')[1], { local: true }, '12-15：底栏只问本机，不连内源');
   assert.equal(f.view().text, '☆ 关注内源');
   const pending = f.click();
   assert.equal(f.view().text, '关注中…', '点下去立刻有变化');

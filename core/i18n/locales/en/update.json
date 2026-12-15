@@ -1156,5 +1156,14 @@
   "没查到最新版本": "Could not check for the latest version",
   "{0}。已下好的 v{1} 不受影响，照常可以重启升级。": "{0}. The downloaded v{1} is not affected; you can still restart to upgrade.",
   "，已完成 {0}%": ", {0}% done",
-  "发现更新的版本 v{0}，正在后台下载{1}。下载并校验完成后，重启一次即可直接升级到 v{2}；此时重启将先升级到 v{3}。": "Found a newer version v{0}, downloading in the background{1}. Once downloaded and verified, one restart upgrades you straight to v{2}; restarting now upgrades to v{3} first."
+  "发现更新的版本 v{0}，正在后台下载{1}。下载并校验完成后，重启一次即可直接升级到 v{2}；此时重启将先升级到 v{3}。": "Found a newer version v{0}, downloading in the background{1}. Once downloaded and verified, one restart upgrades you straight to v{2}; restarting now upgrades to v{3} first.",
+  "只在你点「检查更新」时连公司内源，这次还没查过": "Hub only contacts the company source when you click \"Check for updates\"; not checked yet this session",
+  "上次检查更新没查成": "The last update check did not complete",
+  "点「打开检查更新」再查一次": "Click \"Open update check\" to check again",
+  "上次检查更新：公司内源连得上{0}": "Last update check: company source reachable{0}",
+  "暂时没有可安装的新版本，稍后再点「检查更新」即可。": "No new version to install yet. Click \"Check for updates\" again later.",
+  "改为回退到 v{0}": "Roll back to v{0} instead",
+  "现在不在公司网络，查不了更新。连上公司内网或 VPN 后再点「检查更新」": "Not on the company network, so updates cannot be checked now. Connect to the company intranet or VPN, then click \"Check for updates\" again",
+  "现在不在公司网络（或本机代理没放行公司内网），查不了更新。连上公司内网或 VPN 后再点「检查更新」": "Not on the company network (or the local proxy is not letting the company intranet through), so updates cannot be checked now. Connect to the company intranet or VPN, then click \"Check for updates\" again",
+  "公司内源（点「检查」查看这个包能不能下）": "Company source (click \"Check\" to see whether this package is available)"
 }

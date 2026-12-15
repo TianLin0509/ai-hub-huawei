@@ -1746,15 +1746,16 @@ function createOpenxDownloadRecorder({
     }
     const signOut = require('./w3-login-route').signOutSignal();
     const signedOut = () => isSignedOut(signOut);
-    const paused = { version: item.version, key, status: 'pending', reason: '已退出 w3 登录，自动登录已暂停' };
-    if (signedOut()) return paused;
+    // 2026-12-15（第 3 轮审查）：已退出 w3 登录时这次不记，也不留待补记（待补记已取消，界面不再提示「登录后自动补记」）。
+    const paused = () => { removePending(key); persist(); return { version: item.version, key, status: 'skipped', reason: '已退出 w3 登录，这次下载不计入' }; };
+    if (signedOut()) return paused();
 
     // 解析下载页地址：优先用已保存的 pageUrl，否则从匿名 by_project_id 现取 data.name。
     let pageUrl = item.pageUrl;
     if (!pageUrl && fetchImpl) {
       pageUrl = await openxSource.resolveDownloadPageUrl({ fetchImpl, env, now });
     }
-    if (signedOut()) return paused;
+    if (signedOut()) return paused();
     if (!pageUrl) {
       store.stats.attempted += 1;
       store.stats.failed += 1;
@@ -1830,7 +1831,7 @@ function createOpenxDownloadRecorder({
       if (res?.sent && res.transient === false) return settleBatchItem(item, res, { fromPending, ranEdge });
       return { version: item.version, key, status: 'skipped', reason: '进程退出待下次补记' };
     }
-    if (signedOut() && !res?.ok && !res?.sent && !res?.rateLimited) return paused;
+    if (signedOut() && !res?.ok && !res?.sent && !res?.rateLimited) return paused();
 
     const atIso = new Date(now()).toISOString();
     store.stats.attempted += 1;
@@ -1876,9 +1877,9 @@ function createOpenxDownloadRecorder({
       store.ambiguous = store.ambiguous || {};
       store.ambiguous[key] = { at: atIso, version: item.version, releaseVersion: item.releaseVersion, reason };
       removePending(key);
-    } else if (res?.transient !== false && nextAttempts < MAX_PENDING_ATTEMPTS && !disposed && isEnabled()) {
-      upsertPending({ ...nextPending, attempts: nextAttempts });
     } else {
+      // 2026-12-15（总负责人 #1713）：没记成就算了，不留待补记、不再重试（nextAttempts 只留给统计口径）。
+      void nextAttempts;
       removePending(key);
     }
     if (ranEdge || res?.rateLimited) {
@@ -1938,9 +1939,9 @@ function createOpenxDownloadRecorder({
       store.ambiguous[key] = { at: atIso, version: item.version, releaseVersion: item.releaseVersion, reason };
       removePending(key);
       persist();
-    } else if (res?.transient !== false && keepAttempts < MAX_PENDING_ATTEMPTS && !disposed && isEnabled()) {
-      upsertPending({ ...item, queuedAt: (prev && prev.queuedAt) || item.queuedAt || now(), attempts: keepAttempts });
     } else {
+      // 2026-12-15：同上，不留待补记。
+      void keepAttempts;
       removePending(key);
     }
     const out = { version: item.version, key, status: 'failed', reason, ranEdge, needsLogin: isLoginFailRes(res), rateLimited: !!res?.rateLimited, sent: !!res?.sent };
@@ -2286,7 +2287,21 @@ function createOpenxDownloadRecorder({
   }
 
   // 启动补记：若上次更新或组件下载后立即退出导致后台记录中断，延迟一段时间补记（支持单会话批量补完）。
-  function resumePending({ delayMs = resumeDelayMs, acquire: wantEdge = true } = {}) {
+  // 2026-12-15（公司要求，总负责人 #1713）：取消一切后台补记。待补记队列不再发出：老用户本机排着的条目（历史版本、跨版中间版本、
+  // 静默下载、首次安装、组件补记，以及没记完的下载）升级后第一次调用就清空。只有用户亲手点下载、校验通过的那一次当场记 1 次下载 + 1 次浏览。
+  function resumePending() {
+    clearTimeout(resumeTimer);
+    resumeTimer = null;
+    if ((store.pendingQueue || []).length || store.pending) {
+      store.pendingQueue = [];
+      syncPendingHead();
+      persist();
+    }
+    return null;
+  }
+  // 以下是旧的后台补记实现，已不再被调用（保留只为不动批量记账的内部函数；下一版可整段删除）。
+  // eslint-disable-next-line no-unused-vars
+  function resumePendingLegacy({ delayMs = resumeDelayMs, acquire: wantEdge = true } = {}) {
     // 退避冷却中（常规 6 小时；连续 3 次确认未登录内源后 7 天长冷却）：这次启动补记不开 Edge。
     const acquire = !!wantEdge && !isInEdgeCooldown();
     clearTimeout(resumeTimer);

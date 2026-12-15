@@ -261,7 +261,16 @@ function createReceiverAddress({ dataDir, fetchImpl, config = openxConfig(), now
   }
 
   // 10 分钟内复用结果；同一时刻只查一次。force 用于补发前重新取地址。
-  async function resolve({ force = false } = {}) {
+  // background（2026-12-15，公司要求后台不再读内源的版本索引与发布附件）：社区心跳等后台调用只用本机缓存，
+  // 不连内源、不借登录；缓存里没有地址就先不发，等用户点一键反馈、入群等操作取到地址后再用。
+  async function resolve({ force = false, background = false } = {}) {
+    if (background && !force) {
+      if (memo) return memo.value;
+      const cache = readCache(dataDir);
+      return { urls: cache.urls, boardReleaseId: cache.boardReleaseId || cleanBoardReleaseId(config && config.boardReleaseId), pulseWebhooks: cache.pulseWebhooks,
+        ...(cache.pulseCloudDoc ? { pulseCloudDoc: cache.pulseCloudDoc } : {}), from: cache.urls.length ? 'cache' : 'none',
+        openxReachable: cache.urls.length > 0, reason: cache.urls.length ? '' : '后台不读内源，等用户操作时再取收件地址' };
+    }
     if (!force && memo && now() - memo.at < MEMO_MS) return memo.value;
     if (!pending) pending = lookup().then(value => { memo = { at: now(), value }; maybeLoginRefresh(value); return value; }).finally(() => { pending = null; });
     return pending;
