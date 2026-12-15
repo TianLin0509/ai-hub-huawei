@@ -13,10 +13,14 @@ const STICKY_WHILE_STREAMING = ['st-typing'];
 // 长文折叠（postProcessLongTextFold）挂在正文上的 body-foldable / folded：新卡里没有，挂进页面后才加；对齐时保留，
 // 免得每次刷新摘掉再加、折叠按钮重建（2026-12-04 复审 P2）。
 const STICKY_FOLD = ['body-foldable', 'folded'];
+// 清爽卡片视图挂上的 cp- 类与 data-cp- 属性（思考折叠 cp-folded、展开 cp-think-open、标签 data-cp-label 等）：渲染器从不产出，
+// 对齐时保留，否则流式期间每次更新都被抹掉、思考块反复展开收起（#2654）。经典视图卡片里没有这些，行为不变。
+const cleanClasses = target => (target.getAttribute('class') || '').split(/\s+/).filter(name => name.startsWith('cp-'));
+const isCleanAttr = name => name.startsWith('data-cp-');
 function classValue(target, source) {
   const value = source.getAttribute('class');
   if (!target.classList) return value;
-  const sticky = [...(source.hasAttribute('data-stream-typer') ? STICKY_WHILE_STREAMING : []), ...(source.classList?.contains('turn-body') ? STICKY_FOLD : [])];
+  const sticky = [...(source.hasAttribute('data-stream-typer') ? STICKY_WHILE_STREAMING : []), ...(source.classList?.contains('turn-body') ? STICKY_FOLD : []), ...cleanClasses(target)];
   if (!sticky.length) return value;
   const keep = sticky.filter(name => target.classList.contains(name) && !source.classList.contains(name));
   return keep.length ? [value || '', ...keep].join(' ').trim() : value;
@@ -29,7 +33,7 @@ function syncAttributes(target, source) {
     if (target.getAttribute(attribute.name) !== value) target.setAttribute(attribute.name, value);
   }
   for (const attribute of Array.from(target.attributes || [])) {
-    if (!names.has(attribute.name)) target.removeAttribute(attribute.name);
+    if (!names.has(attribute.name) && !isCleanAttr(attribute.name)) target.removeAttribute(attribute.name);
   }
 }
 
@@ -117,9 +121,10 @@ function syncRootAttributes(existing, newCard, keep) {
   const names = new Set(keep);
   for (const attribute of Array.from(newCard.attributes || [])) {
     names.add(attribute.name);
-    if (existing.getAttribute(attribute.name) !== attribute.value) existing.setAttribute(attribute.name, attribute.value);
+    const value = attribute.name === 'class' ? classValue(existing, newCard) : attribute.value;
+    if (existing.getAttribute(attribute.name) !== value) existing.setAttribute(attribute.name, value);
   }
-  for (const attribute of Array.from(existing.attributes || [])) if (!names.has(attribute.name)) existing.removeAttribute(attribute.name);
+  for (const attribute of Array.from(existing.attributes || [])) if (!names.has(attribute.name) && !isCleanAttr(attribute.name)) existing.removeAttribute(attribute.name);
 }
 
 function morphCardChildren(existing, newCard, skip) {

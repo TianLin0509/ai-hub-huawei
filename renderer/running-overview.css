@@ -84,3 +84,26 @@
 /* 侧栏「疑似停住」小标：活着却停在一轮中间，点开一览里点「续跑」。 */
 .rs-stall-badge { display: inline-block; flex: 0 0 auto; margin-right: 4px; padding: 0 4px; border-radius: 3px; font-size: 10.5px; line-height: 15px;
   color: var(--accent-orange); border: 1px solid currentColor; vertical-align: 1px; }
+/* 自动续跑倒计时（W5，renderer/auto-resume-countdown.js）：右下角一条，只在有倒计时或刚有结果时出现。
+   位置、底色沿用右下角小提示（styles/ui-polish.css 的 .hub-notice-stack）：有输入栏时抬到输入栏上方，不压发送键；层级低于小提示。 */
+.rs-auto-badge { color: var(--brand-text, var(--brand)); }
+.auto-resume-bar { position: fixed; right: 18px; bottom: calc(var(--hub-footer-height, 36px) + 10px); z-index: 9000;
+  width: min(420px, calc(100vw - 36px)); max-height: 40vh; overflow-y: auto; box-sizing: border-box;
+  display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: var(--radius-md, 8px);
+  background: var(--surface-overlay, var(--surface-card, #fff)); color: var(--fg-strong, var(--fg-default, #303b4b));
+  border: 1px solid var(--border-subtle, #e5e9ee); box-shadow: var(--shadow-sm, 0 1px 2px rgba(20, 20, 20, .06)); font: 12px/1.6 var(--font-sans, "Microsoft YaHei", sans-serif); }
+body:has(.floating-input-bar.visible) .auto-resume-bar { bottom: var(--hub-input-lift, 176px); }
+.auto-resume-bar[hidden] { display: none; }
+.auto-resume-bar .arc-row { display: flex; flex-direction: column; gap: 4px; }
+.auto-resume-bar .arc-row + .arc-row { border-top: 1px solid var(--border-subtle, #e5e9ee); padding-top: 6px; }
+.auto-resume-bar .arc-text b { color: var(--brand-text, var(--brand)); }
+.auto-resume-bar .arc-reason { opacity: .75; }
+.auto-resume-bar .arc-actions { display: flex; gap: 6px; align-items: center; }
+.auto-resume-bar .arc-btn { font-size: 12px; padding: 1px 10px; line-height: 18px; border-radius: 4px; cursor: pointer;
+  background: transparent; color: inherit; border: 1px solid var(--border-subtle, #e5e9ee); }
+.auto-resume-bar .arc-primary { color: var(--brand-text, var(--brand)); border-color: var(--brand); }
+.auto-resume-bar .arc-link { border-color: transparent; opacity: .8; margin-left: auto; }
+.auto-resume-bar .arc-btn:disabled { opacity: .45; cursor: default; }
+.auto-resume-bar .arc-ok .arc-text { color: var(--accent-green, inherit); }
+.auto-resume-bar .arc-fail .arc-text { color: var(--accent-orange, inherit); }
+.auto-resume-bar .arc-more { opacity: .7; }

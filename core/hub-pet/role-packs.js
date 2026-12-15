@@ -19,7 +19,8 @@ const FILE = /^(?:idle|typing|happy|sleep|seq-[a-z][a-z-]{0,23})\.webp$/;
 const POSE_NAMES = new Set(['idle', 'typing', 'happy', 'sleep']);
 // 下载只走公司内源（openx）；内源不生效时（纯 Node 单测）由调用方注入源，默认不提供外网源。
 const SOURCES = Object.freeze([]);
-const DEFAULT_ROLE = '01-cat';
+// 新装默认形象（2026-12-11 三期改为随程序自带的鲸鱼娘；老用户设置里记着的形象不动）。
+const DEFAULT_ROLE = '19-whale-maid';
 
 function isWebp(buf) {
   return Buffer.isBuffer(buf) && buf.length >= 16 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP';
@@ -127,6 +128,9 @@ function createRolePackStore({ assetsDir, dataDir, sources = SOURCES, fetchImpl 
   try { bundledManifest = JSON.parse(fs.readFileSync(path.join(assetsDir, 'manifest.json'), 'utf8')); } catch (error) { logger.warn?.('[hub-pet] manifest missing:', error.message); }
   let catalog = null;
   try { catalog = validateCatalog(readJson(catalogFile, 128 * 1024)); } catch (_) {}
+  // 老用户升级后，本地缓存的还是旧目录（如 1.2.0）、程序自带的快照更新（1.3.0）：换成快照，设置页一打开就有新形象的大小、署名和「有新版本」，
+  // 不用先点「检查新形象」（三期审查 P2-2）。没缓存过的照旧等检查。
+  if (catalog) { try { const snap = validateCatalog(readJson(snapshotFile, 128 * 1024)); if (compareVersion(snap.version, catalog.version) > 0) catalog = snap; } catch (_) {} }
   let state = { phase: 'idle', activeId: null, progress: null, error: null, checks: [], attempts: [], failedId: null };
   let checking = null, downloading = null, abort = null;
   const notify = patch => { state = { ...state, ...patch }; try { emit('hub-pet:roles-state', snapshot()); } catch (_) {} return state; };
@@ -159,6 +163,7 @@ function createRolePackStore({ assetsDir, dataDir, sources = SOURCES, fetchImpl 
 
   function listRoles() {
     const ids = new Map(ROLES.map(r => [r.id, r.name]));
+    const known = new Set(ids.keys());
     for (const p of catalog?.packs || []) if (!ids.has(p.id)) ids.set(p.id, p.name);
     try { for (const d of fs.readdirSync(root)) if (ID.test(d) && !ids.has(d)) { const info = downloadedInfo(d); if (info) ids.set(d, info.name); } } catch (_) {}
     return [...ids.entries()].map(([id, name]) => {
@@ -170,7 +175,8 @@ function createRolePackStore({ assetsDir, dataDir, sources = SOURCES, fetchImpl 
       // 署名：装好的用包里的全文；没装的先给目录里的一句话，下载后再看全文。
       const credit = src?.meta?.credit ? { ...src.meta.credit, full: true } : entry?.credit ? { summary: entry.credit, full: false } : null;
       return {
-        id, name: src?.name || name, bundled: src?.kind === 'bundled', installed: !!src, version: src?.version || (src?.kind === 'bundled' ? 'bundled' : null),
+        // 已知形象按程序里的显示名（三期改名去掉「娘」字，旧版本下载的包里还写着旧名）。
+        id, name: known.has(id) ? name : (src?.name || name), bundled: src?.kind === 'bundled', installed: !!src, version: src?.version || (src?.kind === 'bundled' ? 'bundled' : null),
         bytes: src ? (src.kind === 'downloaded' ? dirBytes(src.dir) : null) : (entry ? entry.bytes : null),
         available: !!entry, update, preview, credit,
         // preview 相对 renderer/hub-pet/ 写的；主窗口（renderer/index.html）用 previewMain / assetBaseMain。

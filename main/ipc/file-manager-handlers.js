@@ -8,6 +8,7 @@ const { promisify } = require('util');
 const crypto = require('crypto');
 const { checkedPath, walkFiles, fileOperation } = require('../../core/file-manager-service');
 const { createFolderActivityService } = require('../../core/file-manager-activity');
+const { TYPE_GROUPS } = require('../../core/file-type-groups');
 // 社区版不附带中转工具；交付目标保留同一接口，调用时如实报告不可用。
 const unavailable = { ok: false, error: '社区版未包含这个交付工具' };
 const runChatgptBridge = async () => unavailable;
@@ -32,7 +33,16 @@ function registerFileManagerIpc(ipcMain, deps = {}) {
   handle('scan', async p => {
     // 输入框「@ 引用文件」（#2225）：模糊匹配、限条数、限时，大目录也在 1.5 秒内回话。
     if (p.purpose === 'composer-ref') return require('../../core/composer-file-ref').searchComposerFiles({ root: p.root, query: p.query, walkFiles });
-    const result = await walkFiles(p.root, { query: String(p.query || '') });
+    // 「最近修改」页签（带 limit、不带 since，#2670）：限时 3 秒扫整个目录（不在数到 1 万个文件时按遍历顺序停下），
+    // 按修改时间只回最新的 limit 条；只截条数不算「扫描达到上限」，超时或超过 5 万项才标 truncated。
+    const recentTab = p.recent && !(p.since > 0) && Number.isInteger(p.limit) && p.limit > 0;
+    const result = await walkFiles(p.root, { query: String(p.query || ''), ...(recentTab ? { limit: Infinity, deadline: Date.now() + 3000 } : {}) });
+    if (recentTab) {
+      // 界面的类型筛选与隐藏项开关要在截条数之前做，否则最新 limit 条全是别的类型时筛出来是空的。
+      const group = TYPE_GROUPS[p.type];
+      if (group || p.showHidden === false) result.entries = result.entries.filter(e => (!group || group.test(e.name)) && (p.showHidden !== false || !e.hidden));
+      result.entries = result.entries.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, p.limit); return result;
+    }
     // since：只回传该时刻之后修改的文件（「本会话改动」），避免把整棵树搬过 IPC。
     if (Number.isFinite(p.since) && p.since > 0) result.entries = result.entries.filter(entry => entry.mtimeMs >= p.since);
     if (p.recent) result.entries.sort((a, b) => b.mtimeMs - a.mtimeMs);

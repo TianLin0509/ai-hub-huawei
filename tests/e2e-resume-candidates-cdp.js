@@ -33,6 +33,8 @@ async function main() {
   const deadPid = 999991;
   fs.writeFileSync(path.join(DATA, 'auto-resume', `live-${deadPid}.json`), JSON.stringify({ pid: deadPid, writtenAt: Date.now() - 60000,
     sessions: [{ id: 'old-1', kind: 'codeagent', title: '回归测试', transcriptPath: tx }] }));
+  // 本驱动测「手动认领」：关掉 W5 自动续跑（默认开），免得倒计时到点自己认领、和手动步骤抢跑。
+  fs.writeFileSync(path.join(DATA, 'optional-features.json'), JSON.stringify({ autoResume: false }));
   const result = { checks: [], ok: false };
   let hub, client;
   try {

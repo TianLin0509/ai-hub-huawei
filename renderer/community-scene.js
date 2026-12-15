@@ -6,7 +6,7 @@
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // 静态内置兜底：随安装包自带完整姿态与序列帧的形象；其余已下载形象由 registerRolePacks() 运行时注册。
-const BUNDLED_ROLES = new Set(['01-cat', '03-penguin']);
+const BUNDLED_ROLES = new Set(['01-cat', '03-penguin', '19-whale-maid']);
 let bundledManifest = null;
 function getBundledManifest() {
   if (bundledManifest) return bundledManifest;
@@ -48,7 +48,7 @@ function packOf(id) {
 
 let roleIds = null;
 function roleId(pet) {
-  if (!roleIds) { try { roleIds = require('../core/hub-pet/state').ROLES.map(r => r.id); } catch { roleIds = ['01-cat', '03-penguin']; } }
+  if (!roleIds) { try { roleIds = require('../core/hub-pet/state').ROLES.map(r => r.id); } catch { roleIds = ['01-cat', '03-penguin', '19-whale-maid']; } }
   const p = String(pet || '');
   return roleIds.find(r => r === p || r.replace(/^\d+-/, '') === p) || '01-cat';
 }

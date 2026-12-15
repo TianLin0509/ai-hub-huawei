@@ -15,6 +15,14 @@ async function accountCommand(ipcRenderer, action, { id, note, dir, hours } = {}
   if (!result || result.ok === false) throw new Error(result?.error || '账号操作没有完成');
   return result;
 }
+// 重新获取模型权限后：新建会话、会话内切模型、群聊读的公司模型清单是本机反代的模型目录，让它也重拉一次（#2603）。
+// 反代没在跑不为此拉起它（下次启动本来会拉）；个人版没有这组入口、共享模型客户端返回 ok:false，都安静忽略。
+async function refreshCompanyModels(ipcRenderer) {
+  try {
+    if ((await ipcRenderer.invoke('company-proxy:status'))?.proxy?.state !== 'running') return false;
+    return (await ipcRenderer.invoke('company-proxy:refresh-models'))?.ok === true;
+  } catch { return false; }
+}
 function createCodeagentAccountsPage({ document, window = document.defaultView, ipcRenderer, configModal, closeOtherPanels = () => {}, openSession = () => {}, notify = () => {} }) {
   const setup = require('./codeagent-setup').createCodeAgentSetup({ document, ipcRenderer });
   // 本机装了多个版本的 CodeAgent（2026-11-07）：页头下方一行提示，点开是版本选择器（renderer/tool-version-picker.js）。
@@ -221,6 +229,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       catch (error) { errors.push(`${id === 'personal' ? '个人账号' : pool?.accounts?.find(a => a.id === id)?.note || '号池账号'}：${error.message}`); }
       finally { state.probing.delete(id); state.completed++; render(); }
     }
+    if (!disposed && ids.length > errors.length) void refreshCompanyModels(ipcRenderer);
     if (!disposed) message(errors.length ? '部分模型权限未获取：' + errors.join('；') : ids.length ? '模型权限已更新' : '先登录账号，再获取模型权限');
   }
   async function act(action, element) {
@@ -521,4 +530,4 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     document.removeEventListener('click', onNav); page?.remove();
   }, whenIdle: () => pending || Promise.resolve(), tokenWizard: () => wizardRef };
 }
-module.exports = { createCodeagentAccountsPage, accountCommand };
+module.exports = { createCodeagentAccountsPage, accountCommand, refreshCompanyModels };

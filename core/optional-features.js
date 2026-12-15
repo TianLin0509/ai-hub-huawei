@@ -29,6 +29,8 @@ const CATALOG = Object.freeze({
   // settingsOnly：不在「可选功能」里列出，开关放在设置 › 高级 › 隐私 的「纯离线模式」（反着存：纯离线开＝本项关）。
   community: { settingsOnly: true, name: '参与社区统计', desc: '每小时匿名报一次等级、本周经验与 Token 合计等几个数，用于左侧「社区」页的在线人数和排行榜；不含姓名、工号、对话和文件', cost: '极低：每小时 1 次匿名内网心跳（<1 KB，3 秒超时，失败不重试），每 30 分钟查一次轻问候；前台程序识别仅在打开社区页或开启桌宠时按需运行（社区页关掉 5 分钟后自动停止）；跨区上报优先复用已有登录口令，借不到时每 24 小时最多起一次无头浏览器换票' },
   quotaRefresh: { name: 'CodeAgent 多账号额度自动刷新', desc: '有两个以上 CodeAgent 账号时，每 15 分钟把各号的剩余额度读一遍', cost: '每读一个号临时起一个 CodeAgent 后台进程（约 0.5 GB 内存），读完即关。关着时额度面板里手动刷新照样能用' },
+  // 自动续跑（W5，2026-12-12）：会打扰用户的新功能要能关（12-10 原则）；默认值见下方 AUTO_RESUME_DEFAULT_ON。
+  autoResume: { name: '中断后自动续跑', desc: '会话因 Hub 重启或升级、网络或服务端报错、回复写到一半、命令行进程意外结束等原因断掉时，卡片倒计时 60 秒后自动发「继续」，倒计时里可以取消，也能对单个会话关掉。你按了停止、在等你拍板或授权、输入框有草稿、登录失效、额度用完时不会自动发', cost: '没有额外的后台开销：沿用已有的每分钟一次续跑巡检' },
   oneboxWrite: { name: 'OneBox 在线表格写入', desc: '允许 Agent 会话修改或追加 OneBox 在线表格内容（默认仅开启只读读取）', cost: '没有后台开销，只在会话主动写入表格时生效' },
 });
 
@@ -38,6 +40,9 @@ const BACKGROUND_IDS = Object.freeze(['assistant', 'forum', 'attendance', 'w3', 
 const RESTORE_ON_STANDARD = Object.freeze(['liveMeter', 'searchIndex', 'quotaRefresh']);
 // 文件里记的新装 / 升级判定版本：没有这个标记就还没判定过。
 const LOW_OVERHEAD_VERSION = 1;
+// 自动续跑默认开（W5，负责人 12-12 #599：续的是用户自己发起、被外壳或 Hub 打断的活；卡片倒计时可取消、这里能关）。
+// 总负责人若改为默认关，只改这一个值（用户亲手开关过的照旧按文件里记的）。
+const AUTO_RESUME_DEFAULT_ON = true;
 const DEFAULT_KEEP_ALIVE = 2;
 function clampKeepAlive(value) {
   const n = Math.round(Number(value));
@@ -79,6 +84,7 @@ function createOptionalFeatures({ dataDir, logger = console, defaults = {}, dete
     rooms: defaults.rooms !== false, tray: defaults.tray === true, multiOpen: defaults.multiOpen !== false,
     liveMeter: defaults.liveMeter !== false, searchIndex: defaults.searchIndex !== false, quotaRefresh: defaults.quotaRefresh !== false,
     community: defaults.community !== false, oneboxWrite: defaults.oneboxWrite === true,
+    autoResume: typeof defaults.autoResume === 'boolean' ? defaults.autoResume : AUTO_RESUME_DEFAULT_ON,
   };
   // 用户亲手关掉（或在「还没开启」页点了「不用，收起入口」）的功能，左侧导航不再显示它（2026-11-18 用户反馈）。
   // 只认用户自己的这一下：默认关着、从没碰过的功能照旧显示入口，点进去是说明页，新用户不会因为默认关着就找不到。
@@ -258,4 +264,4 @@ async function switchLowOverhead({ features, list, apply, on }) {
   return { handled: targets.length, failed, partial: failed.length > 0, message };
 }
 
-module.exports = { switchLowOverhead, CATALOG, FILE, BACKGROUND_IDS, RESTORE_ON_STANDARD, LOW_OVERHEAD_VERSION, createOptionalFeatures, registerActive, backgroundOn, lowOverheadOn, slowedMs, hasHubHistory };
+module.exports = { switchLowOverhead, CATALOG, FILE, BACKGROUND_IDS, RESTORE_ON_STANDARD, LOW_OVERHEAD_VERSION, AUTO_RESUME_DEFAULT_ON, createOptionalFeatures, registerActive, backgroundOn, lowOverheadOn, slowedMs, hasHubHistory };

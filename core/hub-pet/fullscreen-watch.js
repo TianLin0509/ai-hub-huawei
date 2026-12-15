@@ -4,6 +4,49 @@
 // 脚本用 -EncodedCommand 传入，兼容 app.asar；窗口与显示器都读物理像素，兼容多屏缩放。
 const { spawn } = require('child_process');
 
+// 开会时自动安静（2026-12-11）：顺带看哪些程序正在用麦克风（WASAPI 录音会话里「正在用」的那几个的进程名），
+// 会议软件在用麦克风就当在开会——会议软件退到后台、前台在投 PPT 或别的窗口时也算。不录音、不读任何内容，只读进程名。
+// 只在 foreground 模式（桌宠自己的这一路）里做；接口调不通时整段跳过，不影响全屏判断。
+const MEETING_APPS = Object.freeze(new Set([
+  'welink', 'welinkmeeting', 'cloudlink', 'cloudlinkmeeting', 'wemeetapp', 'tencentmeeting',
+  'teams', 'ms-teams', 'zoom', 'lync', 'skype', 'feishu', 'lark', 'feishumeeting', 'dingtalk', 'dingtalkmeeting',
+  'webex', 'webexhost', 'ciscowebexstart', 'atmgr', 'ciscojabber',
+]));
+const MIC_TYPE = [
+  'using System; using System.Runtime.InteropServices; using System.Text;',
+  'namespace HubPetMic {',
+  '  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom {}',
+  '  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IMMDeviceEnumerator { [PreserveSig] int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices); }',
+  '  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IMMDeviceCollection { [PreserveSig] int GetCount(out uint count); [PreserveSig] int Item(uint index, out IMMDevice device); }',
+  '  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IMMDevice { [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }',
+  '  [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IAudioSessionManager2 { [PreserveSig] int GetAudioSessionControl(IntPtr a, int b, out IntPtr c); [PreserveSig] int GetSimpleAudioVolume(IntPtr a, int b, out IntPtr c); [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e); }',
+  '  [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IAudioSessionEnumerator { [PreserveSig] int GetCount(out int n); [PreserveSig] int GetSession(int i, [MarshalAs(UnmanagedType.IUnknown)] out object s); }',
+  '  [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  '  interface IAudioSessionControl2 { [PreserveSig] int GetState(out int state); [PreserveSig] int GetDisplayName(IntPtr p); [PreserveSig] int SetDisplayName(IntPtr a, IntPtr b);',
+  '    [PreserveSig] int GetIconPath(IntPtr p); [PreserveSig] int SetIconPath(IntPtr a, IntPtr b); [PreserveSig] int GetGroupingParam(IntPtr p); [PreserveSig] int SetGroupingParam(IntPtr a, IntPtr b);',
+  '    [PreserveSig] int RegisterAudioSessionNotification(IntPtr p); [PreserveSig] int UnregisterAudioSessionNotification(IntPtr p);',
+  '    [PreserveSig] int GetSessionIdentifier(IntPtr p); [PreserveSig] int GetSessionInstanceIdentifier(IntPtr p); [PreserveSig] int GetProcessId(out uint pid); }',
+  '  public static class Mic {',
+  '    public static string ActivePids() {',
+  '      var sb = new StringBuilder(); object enumObj = new MMDeviceEnumeratorCom(); var en = (IMMDeviceEnumerator)enumObj; IMMDeviceCollection col;',
+  '      if (en.EnumAudioEndpoints(1, 1, out col) != 0 || col == null) { Marshal.ReleaseComObject(enumObj); return ""; }',
+  '      uint n; col.GetCount(out n); Guid iid = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");',
+  '      for (uint i = 0; i < n; i++) { IMMDevice dev; if (col.Item(i, out dev) != 0 || dev == null) continue; object o = null;',
+  '        try { if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) continue; IAudioSessionEnumerator se;',
+  '          if (((IAudioSessionManager2)o).GetSessionEnumerator(out se) != 0 || se == null) continue; int c; se.GetCount(out c);',
+  '          for (int k = 0; k < c; k++) { object so; if (se.GetSession(k, out so) != 0 || so == null) continue;',
+  '            try { var ctl = (IAudioSessionControl2)so; int st; ctl.GetState(out st); uint pid; ctl.GetProcessId(out pid); if (st == 1 && pid != 0) sb.Append(pid).Append(\' \'); }',
+  '            finally { Marshal.ReleaseComObject(so); } }',
+  '          Marshal.ReleaseComObject(se); }',
+  '        finally { if (o != null) Marshal.ReleaseComObject(o); Marshal.ReleaseComObject(dev); } }',
+  '      Marshal.ReleaseComObject(col); Marshal.ReleaseComObject(enumObj); return sb.ToString().Trim(); } } }',
+];
+
 function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -26,6 +69,12 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
     ].join(' ') + "'",
     'try { if (-not [HubPet.Fg]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][HubPet.Fg]::SetProcessDPIAware() } } catch { try { [void][HubPet.Fg]::SetProcessDPIAware() } catch {} }',
     "$lastW = ''",
+    ...(foreground ? [
+      "$micOk = $true; $lastM = ''",
+      "try { Add-Type -TypeDefinition @'",
+      ...MIC_TYPE,
+      "'@ } catch { $micOk = $false }",
+    ] : []),
     'while ($true) {',
     '  if (-not (Get-Process -Id ' + Number(parentPid) + ' -ErrorAction SilentlyContinue)) { exit 0 }',
     '  $f = "F unknown"; $w = "W unknown"',
@@ -63,6 +112,12 @@ function buildScript(parentPid, intervalSec, { foreground = false } = {}) {
     // 每轮都有全屏读数，主进程能判断常驻进程是否失去响应。
     '  [Console]::Out.WriteLine($f); [Console]::Out.Flush()',
     ...(foreground ? ['  if ($w -ne $lastW) { [Console]::Out.WriteLine($w); [Console]::Out.Flush(); $lastW = $w }'] : []),
+    // M 行：正在用麦克风的进程名（小写、去重、空格隔开），变了才报；接口调不通报 M ?。
+    ...(foreground ? [
+      '  $m = "M ?"',
+      '  if ($micOk) { try { $names = @(); foreach ($p in ([HubPetMic.Mic]::ActivePids() -split " ")) { if ($p) { try { $names += (Get-Process -Id ([int]$p) -ErrorAction Stop).ProcessName.ToLowerInvariant() } catch {} } }; $m = ("M " + (($names | Sort-Object -Unique) -join " ")).TrimEnd() } catch { $m = "M ?" } }',
+      '  if ($m -ne $lastM) { [Console]::Out.WriteLine($m); [Console]::Out.Flush(); $lastM = $m }',
+    ] : []),
     '  Start-Sleep -Seconds ' + Number(intervalSec),
     '}',
   ].join('\n');
@@ -85,7 +140,7 @@ function encode(script) { return Buffer.from(script, 'utf16le').toString('base64
 
 function createFullscreenWatch({ onChange, onSample, platform = process.platform, spawnFn = spawn, intervalSec = 3, logger = console, foreground = false,
   setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
-  let child = null, fullscreen = false, fg = null, stopped = true, staleTimer = null, lastRect = null;
+  let child = null, fullscreen = false, fg = null, stopped = true, staleTimer = null, lastRect = null, mic = null;
   function setFullscreen(next, monitorRect = null) {
     const changed = next !== fullscreen;
     fullscreen = next;
@@ -95,9 +150,14 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
     } catch (error) { logger.warn?.('[hub-pet] fullscreen handler', error.message); }
   }
   function clearStale() { if (staleTimer !== null) clearTimeoutFn(staleTimer); staleTimer = null; }
-  function reset() { clearStale(); fg = null; lastRect = null; setFullscreen(false); }
+  function reset() { clearStale(); fg = null; lastRect = null; mic = null; setFullscreen(false); }
   function handleLine(line) {
     const text = String(line).trim();
+    if (text === 'M' || text.startsWith('M ')) {
+      const rest = text.slice(1).trim();
+      mic = rest === '?' ? null : rest.split(/\s+/).filter(n => /^[\w.\- ]{1,64}$/.test(n)).map(n => n.toLowerCase());
+      return;
+    }
     if (text.startsWith('W ')) {
       const p = text.split(/\s+/);
       if (p[1] === 'win' && p.length === 6) {
@@ -112,7 +172,7 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
     else { const monitorRect = fullscreenMonitorRect(text); lastRect = monitorRect; setFullscreen(monitorRect !== null, monitorRect); }
     if (child) {
       clearStale();
-      staleTimer = setTimeoutFn(() => { staleTimer = null; fg = null; setFullscreen(false); }, Math.max(15000, intervalSec * 3000));
+      staleTimer = setTimeoutFn(() => { staleTimer = null; fg = null; mic = null; setFullscreen(false); }, Math.max(15000, intervalSec * 3000));
       staleTimer?.unref?.();
     }
   }
@@ -152,7 +212,11 @@ function createFullscreenWatch({ onChange, onSample, platform = process.platform
     reset();
   }
 
-  return { start, stop, isFullscreen: () => fullscreen, isRunning: () => !!child, foreground: () => (fg ? { ...fg, ...(fg.rect ? { rect: { ...fg.rect } } : {}) } : null), _handleLine: handleLine };
+  return { start, stop, isFullscreen: () => fullscreen, isRunning: () => !!child,
+    // 正在用麦克风的进程名（小写）；读不到（没在跑、接口调不通）为空数组。
+    micApps: () => (mic ? mic.slice() : []),
+    // 有会议软件在用麦克风：当在开会。
+    micMeeting: () => !!mic && mic.some(n => MEETING_APPS.has(n)), foreground: () => (fg ? { ...fg, ...(fg.rect ? { rect: { ...fg.rect } } : {}) } : null), _handleLine: handleLine };
 }
 
-module.exports = { buildScript, createFullscreenWatch, encode, isFullscreenLine };
+module.exports = { MEETING_APPS, buildScript, createFullscreenWatch, encode, isFullscreenLine };

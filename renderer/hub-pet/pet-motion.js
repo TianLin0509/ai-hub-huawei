@@ -173,8 +173,12 @@
       sound: incoming.sound && typeof incoming.sound === 'object' && (incoming.sound.touch === true || incoming.sound.alert === true) ? incoming.sound : null,
       // peekWhy（躲边原因）同理：只在躲着时带，省略＝清空（复审 P2-3）。
       peekWhy: typeof incoming.peekWhy === 'string' ? incoming.peekWhy : '',
+      // tuck（贴边收起，2026-12-11）同理：只在收起着（贴在整块桌面左右外侧边）时带，省略＝没收起，身体当场滑回来。
+      tuck: incoming.tuck && typeof incoming.tuck === 'object' && (incoming.tuck.side === 'left' || incoming.tuck.side === 'right') ? incoming.tuck : null,
       // locked（锁屏、睡眠）与 away（人走开了）同理：只在为真时带，省略＝没有（2026-12-05 G13）。
       locked: incoming.locked === true, away: incoming.away === true,
+      // walkFaces（走路序列朝向，2026-12-11）同理：只有正面走的形象才带，省略＝朝左，换形象后不残留。
+      walkFaces: incoming.walkFaces === 'front' ? 'front' : '',
       // liveStatus（实时工作状态，2026-12-09）：只在有有效状态时带，省略＝清空。
       liveStatus: incoming.liveStatus && typeof incoming.liveStatus === 'object' && incoming.liveStatus.status ? incoming.liveStatus : null };
   }
@@ -185,7 +189,10 @@
   // 低开销与软件渲染一样停掉无限循环的装饰动画（pet.css 的 body.soft-gpu）。
   const decorStill = ({ softGpu = false, lowPower = false } = {}) => softGpu === true || lowPower === true;
 
-  const api = { AWAY_FPS, BUSY_SESSIONS, IDLE_MOVES, SOFT_GPU_FPS, typingFrameMs, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
+  // 三期动作序列每帧停留毫秒（2026-12-11）：庆祝、叹气、挥手、思考播一次；睡觉来回慢放；拎起来、走路循环。
+  const SEQ_MS = Object.freeze({ happy: 140, tired: 140, sleep: 220, drag: 120, walk: 100, wave: 150, think: 150 });
+
+  const api = { AWAY_FPS, BUSY_SESSIONS, IDLE_MOVES, SEQ_MS, SOFT_GPU_FPS, typingFrameMs, approach, breathStep, calmDelay, decorStill, mergeMainState, clamp, crouchAt, easeInOut, easeOutBack, easeOutCubic, frameRange, gesturePlaylist, hopAt, pendulumStep, pingPong, pivotOffset, playlistFrame, sheetPosition, squashAt, walkGait };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.HubPetMotion = api;
 })(typeof window !== 'undefined' ? window : globalThis);

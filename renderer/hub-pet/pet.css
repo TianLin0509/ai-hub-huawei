@@ -562,6 +562,21 @@ body.soft-gpu .lamp.run, body.soft-gpu .busy i { animation: none; }
 @keyframes lamp-lit { 0% { transform: scale(1); } 40% { transform: scale(1.9); } 100% { transform: scale(1); } }
 .lamps:hover { box-shadow: 0 2px 10px var(--pet-ask-shadow), 0 0 0 1px var(--pet-blue-halo); }
 body.peeking .lamps { display: none; }
+body.peek-hide #body, body.peek-hide #shadow, body.peek-hide #dot { visibility: hidden; }
+/* 2026-12-11 清爽二期·挂件收敛：成长装饰和只有「在跑」的会话灯平时收起；鼠标停在身上（reveal）、升级进化时（growth-flash）淡入。
+   用 visibility 收（看不见也点不到），opacity 只做 0.2 秒淡入淡出。 */
+#halo, #evolve-aura, #evolve-wheel, #evolve-wings, #evolve-head, #evolve-spirit, .lv, #sparks, .lamps.only-run {
+  transition: opacity .2s ease, visibility 0s linear .2s; }
+body:not(.reveal):not(.growth-flash) #halo, body:not(.reveal):not(.growth-flash) #evolve-aura, body:not(.reveal):not(.growth-flash) #evolve-wheel,
+body:not(.reveal):not(.growth-flash) #evolve-wings, body:not(.reveal):not(.growth-flash) #evolve-head, body:not(.reveal):not(.growth-flash) #evolve-spirit,
+body:not(.reveal):not(.growth-flash) .lv, body:not(.reveal):not(.growth-flash) #sparks, body:not(.reveal) .lamps.only-run { opacity: 0; visibility: hidden; animation-play-state: paused; }
+body.reveal #halo, body.reveal #evolve-aura, body.reveal #evolve-wheel, body.reveal #evolve-wings, body.reveal #evolve-head, body.reveal #evolve-spirit,
+body.reveal .lv, body.reveal #sparks, body.reveal .lamps.only-run, body.growth-flash #halo, body.growth-flash #evolve-aura, body.growth-flash #evolve-wheel,
+body.growth-flash #evolve-wings, body.growth-flash #evolve-head, body.growth-flash #evolve-spirit, body.growth-flash .lv, body.growth-flash #sparks { transition: opacity .2s ease, visibility 0s; }
+/* 2026-12-11 贴边收起：缩进去时挂件都收起来，只留半个身子和未读角标；探出来再显示 */
+body.tucked .lamps, body.tucked .lamp-pop, body.tucked #busy, body.tucked #status-cloud, body.tucked #sparks, body.tucked #halo,
+body.tucked .lv, body.tucked #evolve-aura, body.tucked #evolve-spirit, body.tucked #dizzy, body.tucked .size-tag, body.tucked .mute,
+body.tucked .focus-pill, body.tucked #shadow { display: none; }
 @media (prefers-reduced-motion: reduce) { #props *, .lamp.lit { animation: none !important; } }
 
 /* ---------- 悬停快捷钮（2026-11-17 r27f） ----------

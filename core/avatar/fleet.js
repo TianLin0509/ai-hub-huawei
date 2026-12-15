@@ -90,7 +90,7 @@ class FleetService {
     if (!previous) return;
     this.accountEpoch += 1;
     this.live = new Map(); this.running = new Set(); this.sending = new Set(); this.recovered = new Set();
-    this.memo = null; this.mergedSnap = null; this.snapCache = null; this.ticking = false;
+    this.memo = null; this.mergedSnap = null; this.mergedSelf = null; this.snapCache = null; this.ticking = false;
     this.hotAt = 0; this.wideAt = 0; this.timerAt = 0;
     this.wideConvs = null; this.wideOrder = null; this.widePinned = 0; this.widePinAt = -1;
     this.widePending = []; this.wideDead = new Map(); this.wideFails = new Map();
@@ -174,6 +174,11 @@ class FleetService {
           : unusable ? `分身「${unusable.name}」的账号或模型不可用`
             : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? '卡片模式' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : '尚未找到可用的模型账号';
       agent = { ok, source: usable ? 'codeagent' : 'none', label, configured: !!choice?.choice, selected: ok, ...(unusable ? { avatarId: unusable.id } : {}) };
+    }
+    // 正式起草先走接口（draftRoute）：不需要本机 Claude Code / CodeAgent 会话、也不核勾选表。会话口径判不可用时按实际路线再判一次（#2695）。
+    if (!agent.ok) {
+      let plan = null; try { plan = this.featureRuntime()?.resolveRuntime?.('avatar', { dataDir: this.d.dataDir }); } catch { plan = null; }
+      if (plan && ['interface', 'toolloop'].includes(plan.mode) && plan.source) agent = { ok: true, source: plan.source, label: `接口（${plan.source === 'gateway' ? '部门 API key' : '公司模型'}${plan.model ? ' · ' + plan.model : ''}）`, configured: true, selected: true };
     }
     let snap = this.snapshot();
     if ((!snap?.conversations?.length || snap.login?.uid && snap.login.uid !== owner) && this.targetSnapshot?.login.uid === owner) snap = this.targetSnapshot;
@@ -325,6 +330,8 @@ class FleetService {
   }
   newId() { return 'v' + crypto.randomBytes(5).toString('hex'); }
   myName() { try { return this.assistant()?.settings?.().myName || ''; } catch { return ''; } }
+  // 本人账号：登录账号 + 助理设置里「额外属于我的账号」（换工号、另一账号发的也算本人，与助理侧 convRows 同口径，#2678）。
+  selfIds(owner) { let s = {}; try { s = this.assistant()?.settings?.() || {}; } catch { s = {}; } return D.selfIdList([owner, ...D.ownExtraIds(s, owner)]); }
   defaultPrefix() { const n = this.myName(); return F.prefixOf(n ? `${n}的数字分身` : '我的数字分身'); }
   today() { return D.dayKey(this.now()); }
   count(st, key, n = 1) { const day = this.today(); if (st.stats.day !== day) st.stats = { day, read: 0, model: 0, ready: 0, remind: 0, sent: 0 }; st.stats[key] = (st.stats[key] || 0) + n; }
@@ -487,6 +494,14 @@ class FleetService {
     return rows;
   }
   messages(id) { return [...(this.live.get(id)?.values() || [])]; }
+  // 「额外属于我的账号」运行中改了（#2678 审查）：已读进来的消息按新名单重认本人。删掉的号发的改回别人，加上的号发的补认本人。
+  remarkSelf(self, prev, myName) {
+    for (const [convId, map] of this.live.entries()) {
+      const rows = D.markSelf([...map.values()].map(m => m?.mine && prev.length && D.isSelfAccount(m.account, prev) && !D.isSelfAccount(m.account, self)
+        ? { ...m, mine: false, sender: Identity.formatContactName(m.account, { seed: m.senderName || '' }).text } : m), self, myName);
+      this.live.set(convId, new Map(rows.map(m => [m.key, m])));
+    }
+  }
   hotIds(fleet) { return new Set(fleet.avatars.filter(v => v.enabled && v.kind === 'pick').flatMap(v => v.targets.filter(t => t.action !== 'watch').map(t => t.id))); }
   // 指定的群和人轮流增量读，每轮最多 6 个；被限流就停在这一轮。
   async readHot(owner, fleet, convs) {
@@ -590,7 +605,7 @@ class FleetService {
         beforeRun: () => { if (!this.current(owner, epoch)) throw new Error('登录账号已改变，已停止旧查询'); } }), raw = welink.parseJsonBig(r.stdout);
       if (!this.current(owner, epoch)) return 'stop';
       checkReadResult(r, raw, D.messageRecords(raw));
-      const messages = D.messages(raw, conv, owner, { myName: this.myName(), names });
+      const messages = D.messages(raw, conv, this.selfIds(owner), { myName: this.myName(), names });
       this.merge(conv.id, messages); this.readSucceeded(); this.stage('read', 'ok', `读到 ${messages.length} 条消息`, { silent: true });
       return 'ok';
     } catch (e) {
@@ -615,7 +630,10 @@ class FleetService {
       fleet = this.fleet(owner); if (fleet.paused) return;
       const snap = this.snapshot();
       // 快照没换（同一份解析结果）就不再逐条并入：并入是幂等的，重做只是白费。
-      if (snap !== this.mergedSnap) { if (!snap?.login?.uid || snap.login.uid === owner) for (const [id, list] of Object.entries(snap?.messages || {})) this.merge(id, list); this.mergedSnap = snap; }
+      const self = this.selfIds(owner), myName = this.myName();
+      // 本人名单变了：已并入的消息重认一遍，快照也按新名单重新并入（快照没换时以前会整轮跳过）。
+      if (self.join(' ') !== (this.mergedSelf || []).join(' ')) { if (this.mergedSelf) { this.remarkSelf(self, this.mergedSelf, myName); this.mergedSnap = null; } this.mergedSelf = self; }
+      if (snap !== this.mergedSnap) { if (!snap?.login?.uid || snap.login.uid === owner) { for (const [id, list] of Object.entries(snap?.messages || {})) this.merge(id, D.markSelf(list, self, myName)); } this.mergedSnap = snap; }
       await this.readHot(owner, fleet, this.conversationsOf(snap, fleet));
       if (!this.current(owner, epoch)) return;
       if (this.wideKinds(fleet).size) await this.readWide(owner, fleet, this.hotIds(fleet));
@@ -1128,7 +1146,8 @@ class FleetService {
     if (item.externalTwin) throw new Error('群分身转交事项只支持本地纠正，不改配或发送');
     if (action === 'not_for_me') { item.state = 'dropped'; this.note(st, item, 'not_for_me', '不是问我的，已忽略'); }
     else if (action === 'retarget') {
-      const snap = this.snapshot(), recent = [...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)];
+      // 先用已并入（已认过本人）的消息；快照原始行也先按本人名单标好，免得本人额外账号发的被当成别人（#2678 审查）。
+      const snap = this.snapshot(), recent = D.markSelf([...this.messages(item.conv), ...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : [])], this.selfIds(owner), this.myName()); // 合并后整体按当前名单再认一遍：分身全暂停时后台不重标，缓存可能是旧标记
       const message = recent.find(m => targetMsgKey != null && targetMsgKey !== '' && D.sameMsgKey(m.key, targetMsgKey));
       if (!item.group || !message || message.mine || !message.text || message.contentType && !/TEXT/i.test(message.contentType)) throw new Error('请选择本群近期的一条文字消息');
       Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, account: message.account || '', sender: message.sender || '', text: F.safeText(message.text, 1200), snippet: F.safeText(message.text, 120), at: message.at || 0 },
@@ -1143,7 +1162,7 @@ class FleetService {
   replyTargets(item, snap, owner, names = null, duplicates = null) {
     if (!item.group || item.externalTwin) return {};
     const rows = new Map();
-    for (const m of [...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)]) if (m.key != null) rows.set(String(m.key), m);
+    for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.myName())) if (m.key != null) rows.set(String(m.key), m);
     const target = [...rows.values()].find(m => D.sameMsgKey(m.key, item.lastKey));
     const fmt = (acct, seed) => Identity.formatContactName(acct || '', { seed, names, duplicates });
     const view = m => {

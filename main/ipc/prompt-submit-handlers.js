@@ -649,6 +649,8 @@ function registerPromptSubmitIpc(ipcMain, deps) {
   // 新同事首次引导第 3 步「发第一句话」（core/first-steps.js）：任何一句真正提交成功后记一次；之后整个进程不再碰文件。
   ipcMain.handle('session:send-prompt', async (event, request) => {
     const session = sessionManager.getSession(request?.sessionId);
+    // 用户从输入框亲手发：自动续跑据此认「用户在操作」并撤掉这个会话的倒计时（W5 审查 r1 P0-4；卡片 / 原生会话没有终端输入时刻）。
+    if (request?.fromComposer === true) { try { global.__resumeCandidates?.noteUserInput(request.sessionId); } catch { /* 只影响自动续跑 */ } }
     // 续跑类发送（错误提示「重启并重发」等，2-2 统一认领）：带 resumeLease 的先取会话短租约，
     const claims = request?.resumeLease ? require('../../core/auto-resume/claims') : null;
     const unlockKey = request?.fromComposer === true && !request.resumeLease && request.clientSubmissionId

@@ -445,6 +445,8 @@ function registerSessionIpc(ipcMain, deps) {
     const result = await sessionManager.closeSessionRecoverably(sessionId, { reason: 'user-close' });
     if (result?.error === 'session-not-found') sessionManager.cancelRebuilds?.(sessionId, 'closed');
     if (result && result.ok) lastResizeBySid.delete(sessionId);
+    // 用户关掉的会话不再被自动续跑唤醒（W5 审查 r1 P1-3）。
+    if (result && result.ok) { try { global.__resumeCandidates?.forgetSession(sessionId); } catch { /* 只影响自动续跑 */ } }
     return result;
   });
 
@@ -469,6 +471,7 @@ function registerSessionIpc(ipcMain, deps) {
       try { require('../../core/native-draft-store').forgetSessionDraft(sessionId); }
       catch (error) { console.warn('[native-draft] 删除会话草稿失败：', error.message); }
       afterSessionDeleted(sessionId);
+      try { global.__resumeCandidates?.forgetSession(sessionId, { deleted: true }); } catch { /* 只影响自动续跑 */ }
     }
     return result;
   });

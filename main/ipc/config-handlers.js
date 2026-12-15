@@ -619,7 +619,8 @@ function registerConfigIpc(ipcMain, deps) {
     ipcMain.handle('company-proxy:refresh-models', async () => {
       if (deps.lanPoolService?.client()?.enabled) return { ok: false, error: '共享模型的清单由主机那台电脑管理' };
       if (!companyProxyService) return { ok: false, error: '反代服务不可用' };
-      try { const r = await companyProxyService.refreshModels(); if (r?.ok !== false) require('../../core/feature-agent-choice').bumpBackends(); return { ok: r?.ok !== false, error: r?.error, catalog: r?.modelCatalog || null, changed: !!r?.changed }; }
+      // 成功后广播 company-api:changed：启动中心、会议、助理等已打开的页面按新目录重读（#2603）。
+      try { const r = await companyProxyService.refreshModels(); if (r?.ok !== false) backendsChanged({ reason: 'models' }); return { ok: r?.ok !== false, error: r?.error, catalog: r?.modelCatalog || null, changed: !!r?.changed }; }
       catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('company-proxy:set-zone', async (_event, request = {}) => {

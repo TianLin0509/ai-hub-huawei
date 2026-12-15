@@ -35,6 +35,14 @@ function textOf(content) {
   if (!Array.isArray(content)) return '';
   return content.map(part => part && part.type === 'text' ? String(part.text || '') : '').filter(Boolean).join('\n');
 }
+// 「[Request interrupted by user…]」及不带 by user 的「[Request interrupted for tool use]」。
+const INTERRUPT_RE = /^\[Request interrupted(?: by user)?\b/;
+function isUserStopResult(part) {
+  if (!part || part.type !== 'tool_result') return false;
+  const t = toolResultText(part).trim();
+  if (INTERRUPT_RE.test(t)) return true;
+  return part.is_error === true && /doesn't want to proceed with this tool use|tool use was rejected|user rejected permission/i.test(t);
+}
 function toolResultText(part) {
   const c = part && part.content;
   if (typeof c === 'string') return c;
@@ -85,17 +93,22 @@ function kindOf(entry) {
     return { kind: 'partial-reply', text, cutOff: ABNORMAL_STOP.has(msg && msg.stop_reason) };
   }
   if (entry.type === 'user') {
-    if (entry.isMeta) return null;
+    // CodeAgent 后台终端按停止写的是 isMeta 中断行，照样算用户中断（复审 af00c0e4 P1-1）。
+    if (entry.isMeta) return INTERRUPT_RE.test(textOf(msg && msg.content).trim()) ? { kind: 'interrupted', text: textOf(msg && msg.content).trim() } : null;
     const content = msg && msg.content;
     const parts = Array.isArray(content) ? content : [];
-    if (parts.some(p => p && p.type === 'tool_result')) return { kind: 'tool-result-unanswered', text: parts.map(toolResultText).join('\n').slice(0, 400) };
+    if (parts.some(p => p && p.type === 'tool_result')) {
+      const text = parts.map(toolResultText).join('\n').slice(0, 400);
+      if (parts.some(isUserStopResult)) return { kind: 'interrupted', text };
+      return { kind: 'tool-result-unanswered', text };
+    }
     const text = textOf(content).trim();
     if (!text) return null;
     if (text.startsWith('<local-command-caveat>') || /^<local-command-stdout><\/local-command-stdout>$/.test(text)) return null;
     if (text.startsWith('<task-notification>')) return { kind: 'notification-unanswered', text: text.slice(0, 600) };
     if (/<command-name>\/compact|Compacted \(ctrl\+o/.test(text) || text.startsWith('This session is being continued from a previous conversation')) return { kind: 'compact', text: text.slice(0, 200) };
     if (text.startsWith('<command-name>') || text.startsWith('<local-command-stdout>')) return { kind: 'local-command', text: text.slice(0, 200) };
-    if (/^\[Request interrupted by user/.test(text)) return { kind: 'interrupted', text };
+    if (INTERRUPT_RE.test(text)) return { kind: 'interrupted', text };
     if (text.startsWith('<system-reminder>')) return null;
     return { kind: 'message-unanswered', text: text.slice(0, 200), prompt: true };
   }

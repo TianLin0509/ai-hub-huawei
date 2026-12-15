@@ -1392,6 +1392,8 @@ transcriptTap.on('turn-aborted', (ev) => {
   // 原生会话的中断只带 status + completedAt：补上 abortedAt，免得被记成「正常答完」（巡检判停据此认答完）。
   sessionManager.noteAgentTurnFinished(ev.hubSessionId, { ...ev, abortedAt: ev.abortedAt != null ? ev.abortedAt : (ev.completedAt != null ? ev.completedAt : Date.now()) });
   completionNotifier.noteTurnAborted(ev);
+  // 自动续跑（W5 审查 r1 P1-2）：用户按停止 / 本轮中止——清掉旧失败、撤掉这个会话的倒计时。
+  try { resumeCandidates?.noteTurnAborted(ev.hubSessionId); } catch { /* 只影响自动续跑 */ }
   const session = sessionManager.getSession(ev.hubSessionId);
   try {
     sendToRenderer('turn-aborted-event', {
@@ -1420,6 +1422,8 @@ transcriptTap.on('turn-error', (ev) => {
   // 桌宠只认本回合的失败：上一轮迟到的失败（旧回合标识或早于本回合开始）不弹卡、不亮橙灯（r27e）。
   const petCurrent = accepted || sessionManager.isCurrentAgentTurnEvent(ev.hubSessionId, { ...ev, failedAt });
   completionNotifier.noteTurnFailed(ev);
+  // 自动续跑（W5）：Codex / DSH 不读记录，凭这条结构化失败事件判因（只记本回合的，迟到的旧失败不算）。
+  if (petCurrent) { try { resumeCandidates?.noteTurnFailed(ev.hubSessionId, { at: failedAt, message: ev.message || ev.reason || ev.error || '' }); } catch { /* 只影响自动续跑 */ } }
   void codexAccountSwitch.onFailure(codexAccountTurnEvent(ev)).catch(error => console.error('[codex-account]',error.message));
   const session = sessionManager.getSession(ev.hubSessionId);
   try {
@@ -3648,6 +3652,7 @@ function optionalFeatureList() {
   // 社区统计不在可选功能里列出（2026-11-24）：开关在设置 › 高级 › 隐私 的「纯离线模式」，走 community:set-enabled。
   if (trayController) out.push({ id: 'tray', ...CATALOG.tray, on: optionalFeatures.get('tray') });
   out.push({ id: 'multiOpen', ...CATALOG.multiOpen, on: optionalFeatures.get('multiOpen') });
+  if (resumeCandidates) out.push({ id: 'autoResume', ...CATALOG.autoResume, on: optionalFeatures.get('autoResume') });
   const { BACKGROUND_IDS } = require('./core/optional-features');
   for (const item of out) item.background = BACKGROUND_IDS.includes(item.id);
   return out;
@@ -3731,6 +3736,10 @@ async function applyOptionalFeature(id, on) {
       trayController.sync();
     } else if (id === 'multiOpen') {
       optionalFeatures.set('multiOpen', on);
+    } else if (id === 'autoResume' && resumeCandidates) {
+      // 关掉：倒计时中的卡当场改回只提醒（到点时 prepare 也会再核一次开关）。
+      optionalFeatures.set('autoResume', on);
+      resumeCandidates.service.autoSwitchChanged();
     } else if (id === 'oneboxWrite' && oneboxMcp) {
       optionalFeatures.set('oneboxWrite', on);
     } else if (id === 'community' && communityServiceRef) {
@@ -4561,15 +4570,24 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   require('./main/ipc/team-handlers').registerTeamIpc(ipcMain, () => global.__teamService);
   global.__teamService.start();
 } catch (error) { console.error('[team] service unavailable:', error.message); }
-// 一键续跑候选（2-2）：Hub 退出时没做完的、活着却停住的会话，只提醒、点了才续（main/resume-candidates-service.js）。
-let resumeCandidates = null;
+// 一键续跑候选（2-2）：Hub 退出时没做完的、活着却停住的会话（main/resume-candidates-service.js）。
+// 外壳或 Hub 自己断的（W5 白名单）倒计时 60 秒后自动续，开关在「可选功能 › 自动续跑」（默认值见 core/optional-features.js）；其余只提醒、点了才续。
+var resumeCandidates = null;
 try {
   resumeCandidates = require('./main/resume-candidates-service').createResumeCandidatesService({
     ipcMain, dataDir: getHubDataDir(), sessionManager, sendToRenderer,
     lowOverhead: () => optionalFeatures.lowOverhead() === true,
+    autoEnabled: () => optionalFeatures.get('autoResume') === true,
+    // 等授权 / 等选择：和桌宠「等你」灯同一口径（审查 r1 P1-2）。
+    extraNeedsInput: (id, entry) => sessionNeedsUserInput(entry?.info || {}) === true || (!!entry?.agentTurnActive && !!hubPetPtyWait.get(id))
+      || entry?.info?.runtimeTruth?.state === 'waiting',
+    compacting: id => softCompact?.isCompacting?.(id) === true,
+    draftOf: id => { try { return require('./core/native-draft-store').sharedDraftStore().read(id).text || ''; } catch { return ''; } },
     teamRole: id => global.__teamService?.teamOfLead?.(id) ? 'lead' : global.__teamService?.teamOfMember?.(id) ? 'member' : null,
   });
   resumeCandidates.start();
+  // 会话关闭 / 删除、输入框发出（main/ipc/session-handlers.js、prompt-submit-handlers.js）经这里告知自动续跑（W5 审查 r1）。
+  global.__resumeCandidates = resumeCandidates;
 } catch (error) { console.error('[resume] service unavailable:', error.message); }
 // 命令装在 <数据目录>/team/hub.cmd，会话环境变量 CLAUDE_HUB_CLI 指向它；走 /api/hub，与组队同一套会话身份。
 try {

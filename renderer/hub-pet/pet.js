@@ -46,6 +46,7 @@
   let hops = [];              // [{ start, dur, height, crouch? }]：crouch 毫秒的下蹲之后才起跳（r27f）
   let script = null;          // 一段编排好的动作：{ start, dur, fn(t) -> { rot, y, sx, sy }, done() }
   let nextGestureAt = 0;
+  let tuckK = 0, tuckSide = 1, lastTuckKey = '';   // 贴边收起：0＝探出，1＝缩进去；往哪边缩（2026-12-11）
   let nextRareAt = 0;
   let nextYawnAt = 0;
   let nextHappyHopAt = 0;
@@ -79,6 +80,8 @@
   let visual = null;          // { spec, key, role, start, shown, thenFired }
   let pendingSwap = null;     // { start, spec }：压一下再换的那 80ms
   let applyToken = 0;
+  // 正在等解码的那张画面（按需解码的新序列第一次用到时要等几十到几百毫秒）；解码完落地或被取消时清空（三期审查 P1-1）。
+  let applyingKey = '';
 
   function preload(url) {
     if (ready.has(url)) return Promise.resolve(true);
@@ -92,19 +95,26 @@
     }
     return loading.get(url);
   }
+  // 常用的序列先解码；三期新增的动作序列（庆祝、叹气、拎起、走路等）第一次用到时再解码，
+  // 一张 5×5 序列图解码后约 16 MB，9 张全预解码太占内存（2026-12-11）。
+  const EAGER_SEQ = new Set(['typing', 'idle-life', 'dock-right', 'stretch']);
   function preloadRole() {
     for (const p of ['idle', 'typing', 'happy', 'sleep']) preload(asset(p));
-    for (const s of state.sequences) preload(sheetAsset(s));
+    for (const s of state.sequences) if (EAGER_SEQ.has(s)) preload(sheetAsset(s));
   }
   function urlOf(spec) { return spec.sheet ? sheetAsset(spec.sheet) : asset(spec.img); }
-  function specKey(spec) { return (spec.sheet ? 'seq:' + spec.sheet + ':' + spec.list.map(x => x.f).join(',') + (spec.loop ? 'L' : '') : 'img:' + spec.img); }
+  function specKey(spec) { return (spec.sheet ? 'seq:' + spec.sheet + ':' + spec.list.map(x => x.f).join(',') + (spec.loop ? 'L' : '') : 'img:' + spec.img) + (spec.flipLeft ? ':flip' : ''); }
   const clip = name => (state.clipped && Array.isArray(state.clipped[name]) ? state.clipped[name] : []);
+  // 眼前在演、或正在等解码的是不是这段序列（拎起、走路收尾时两种都要收回来，三期审查 P1-1）。
+  const sheetNow = name => !!(visual && visual.spec.sheet === name) || applyingKey.startsWith('seq:' + name + ':');
 
   function applyVisual(spec) {
     const url = urlOf(spec);
     const token = ++applyToken;
+    applyingKey = specKey(spec);
     const commit = () => {
       if (token !== applyToken) return;
+      applyingKey = '';
       cel.style.backgroundImage = 'url("' + url + '")';
       cel.classList.toggle('sheet', !!spec.sheet);
       visual = { spec, key: specKey(spec), role: state.role, url, start: now(), shown: -1, thenFired: false };
@@ -118,7 +128,12 @@
   // transition：'cut' 直接换（同一段动作里的帧、外观相近的画面）；'pop' 压一下再换（换姿态）。
   function show(spec, { transition = 'pop' } = {}) {
     if (!spec) return;
-    if (!spec.restart && visual && visual.key === specKey(spec) && visual.role === state.role && visual.url === urlOf(spec) && !pendingSwap) return;
+    if (!spec.restart && visual && visual.key === specKey(spec) && visual.role === state.role && visual.url === urlOf(spec) && !pendingSwap) {
+      // 要的就是眼前这张，但还有别的画面在等解码（比如刚拎起就松手，拎起序列还没解完）：取消那张，免得解完把它盖上来（三期审查 P1-1）。
+      if (applyingKey) { ++applyToken; applyingKey = ''; }
+      return;
+    }
+    if (!spec.restart && applyingKey && applyingKey === specKey(spec) && !pendingSwap) return;   // 同一张已在解码，解完自会落地
     if (pendingSwap && specKey(pendingSwap.spec) === specKey(spec)) return;
     if (transition === 'pop' && visual) { pendingSwap = { start: now(), spec }; preload(urlOf(spec)); wake(); return; }
     pendingSwap = null;
@@ -144,7 +159,26 @@
   // ---------- 姿态 → 怎么演 ----------
   const each = (frames, ms) => frames.map(f => ({ f, ms }));
   const typingTempo = () => M.typingFrameMs({ running: state.running, still: stillMode(), soft: softGpu() });
+  // ---------- 三期动作序列（2026-12-11）：形象包带了就用，没带照旧 ----------
+  // happy 庆祝播一次、tired 叹气播到最低落那帧停住、sleep 小憩来回慢放、drag 拎起来时循环、walk 走路循环、
+  // wave 点一下挥手、think 有会话等你批准时的待机小动作。每帧毫秒数见 M.SEQ_MS；帧数少于 25 的空格由 meta.clipped 标出。
+  const seqFrames = name => (has(name) ? M.frameRange(0, 24, clip(name)) : []);
+  const seqOk = name => seqFrames(name).length >= 3;
+  function actionSpec(name) {
+    if (!seqOk(name)) return null;
+    const frames = seqFrames(name), ms = M.SEQ_MS[name] || 140;
+    if (name === 'sleep' || name === 'drag') return { sheet: name, list: M.pingPong(frames, ms), loop: true, base: true };
+    if (name === 'walk') {
+      // 走路序列默认画的是朝左走（ai-pet-7in1）；往右走时左右翻过来。正面横着走的（鲸鱼娘螃蟹步）不翻。
+      const flip = !!(walking && walking.dir > 0 && state.walkFaces !== 'front');
+      return { sheet: 'walk', list: each(frames, ms), loop: true, base: true, flipLeft: flip };
+    }
+    return { sheet: name, list: each(frames, ms), loop: false };
+  }
   function baseSpec(p) {
+    // 拎起来、走路时：有对应动作就演动作（躲边、睡觉时不换）。
+    if (lifted && p !== 'peek') { const s = actionSpec('drag'); if (s) return s; }
+    if (walking && !lifted && p !== 'peek' && p !== 'sleep') { const s = actionSpec('walk'); if (s) return s; }
     if (p === 'typing') {
       // 打字只循环第一行 5 帧：这几帧身体不动、只有爪子在动（WorkMate 也是「身体锁定、只动爪子」）。
       const frames = M.frameRange(0, 4, clip('typing'));
@@ -153,10 +187,17 @@
       return has('typing') && frames.length >= 3 ? { sheet: 'typing', list: M.pingPong(frames, tempo), loop: true, base: true, tempo } : { img: 'typing', base: true };
     }
     if (p === 'happy') return { img: 'happy', base: true };
-    if (p === 'sleep') return { img: 'sleep', base: true };
+    if (p === 'sleep') return actionSpec('sleep') || { img: 'sleep', base: true };
+    // 累了：叹气动作播一次，停在最后一帧（最低落的那一刻），不循环、不额外摇晃。
+    if (p === 'tired' && seqOk('tired')) return { ...actionSpec('tired'), base: true };
     if (p === 'peek') {
+      // 从屏幕底边探头（多屏时左右两边都挨着别的屏，2026-12-11）：用站姿露出上半身，不用扒边的动作。
+      // 原地隐身也用站姿：全屏结束时直接现身，不在原地倒放扒边动作（审查 P1-2）。
+      if (state.dock === 'bottom' || state.dock === 'hide') return { img: 'idle', base: true };
+      // 躲在左边：贴图记下「左右翻转」，退出时倒放扒边动作也照样翻着，不在半途瞬间转回朝右（审查 P2-3）。
+      const flipLeft = state.dock === 'left';
       const frames = M.frameRange(20, 24, clip('dock-right'));
-      return has('dock-right') && frames.length >= 3 ? { sheet: 'dock-right', list: each(frames, 110), loop: false, base: true } : { img: 'idle', base: true };
+      return has('dock-right') && frames.length >= 3 ? { sheet: 'dock-right', list: each(frames, 110), loop: false, base: true, flipLeft } : { img: 'idle', base: true, flipLeft };
     }
     // 待机：有小动作序列的角色就停在序列第 0 帧，小动作从这一帧起、演完回到这一帧，接缝处画面一致。
     return has('idle-life') && clip('idle-life').indexOf(0) < 0 ? { sheet: 'idle-life', list: [{ f: 0, ms: 1 }], loop: false, base: true } : { img: 'idle', base: true };
@@ -194,7 +235,7 @@
         const k = M.easeInOut((s - 2.9) / 1.8);
         return { rot: -2 + 8 * k, y: -3 + 7 * k, sx: 1, sy: 1.015 - 0.035 * k };
       },
-      done: () => { if (pose === 'sleep') show({ img: 'sleep', base: true }); },
+      done: () => { if (pose === 'sleep') show(baseSpec('sleep')); },
     };
   }
 
@@ -208,12 +249,15 @@
     if (prev === 'sleep') { wakeUpThen(next); return; }
     if (prev === 'peek' && visual && visual.spec.sheet === 'dock-right') {
       const back = visual.spec.list.map(x => x.f).reverse();
-      show({ sheet: 'dock-right', list: each(back, 110), loop: false, restart: true, then: () => baseSpec(pose), thenTransition: 'pop' }, { transition: 'cut' });
+      show({ sheet: 'dock-right', list: each(back, 110), loop: false, restart: true, then: () => baseSpec(pose), thenTransition: 'pop', flipLeft: !!visual.spec.flipLeft }, { transition: 'cut' });
       return;
     }
-    show(baseSpec(next), { transition: now() < quietEvolutionUntil ? 'cut' : 'pop' });
+    // 开心：形象带庆祝动作的，庆祝一次后停在开心图，不再额外跳（三期，2026-12-11）。
+    const cheerSeq = next === 'happy' && now() >= quietEvolutionUntil && !lifted && !walking ? actionSpec('happy') : null;
+    if (cheerSeq) show({ ...cheerSeq, restart: true, then: () => baseSpec(pose), thenTransition: 'pop' });
+    else show(baseSpec(next), { transition: now() < quietEvolutionUntil ? 'cut' : 'pop' });
     // 开口时跳两下就安静下来（原来每 2.6 秒跳一次，看久了晃眼）。
-    if (next === 'happy' && now() >= quietEvolutionUntil) hops.push({ start: now() + 80, dur: 420, height: 14 }, { start: now() + 600, dur: 360, height: 8 });
+    if (next === 'happy' && !cheerSeq && now() >= quietEvolutionUntil) hops.push({ start: now() + 80, dur: 420, height: 14 }, { start: now() + 600, dur: 360, height: 8 });
     scheduleIdle();
   }
 
@@ -227,8 +271,9 @@
   // ---------- 待机更活（2026-11-17 r27f） ----------
   // 小动作间隔从 28–45 秒加密到 8–20 秒，新增 6 种不用画图的动作（pet-motion.js 的 IDLE_MOVES）；鼠标靠近时侧身看你、轻跳；
   // 起跳前先下蹲。动得太勤会分心：安静档、开会、躲边、系统「减少动态效果」时一律照旧（28–45 秒、不看鼠标）。
-  const lively = () => state.mode !== 'quiet' && !state.peeking && state.meeting !== true && !reducedMotion.matches;
-  const gestureGap = () => (lively() ? rand(8000, 20000) : rand(28000, 45000));
+  const lively = () => state.mode !== 'quiet' && !state.peeking && !(state.tuck && state.tuck.in) && state.meeting !== true && !reducedMotion.matches;
+  // 2026-12-11 清爽：业界好评产品 20–40 秒一次，按用户「少打扰」放慢到 30–60 秒，不活跃时 60–120 秒。
+  const gestureGap = () => (lively() ? rand(30000, 60000) : rand(60000, 120000));
   let lastMove = '';
   function playMove(t, move, dir) {
     lastMove = move.name;
@@ -249,6 +294,8 @@
       script = { start: t, dur: 1600, fn: s => { const k = Math.sin(Math.PI * s); return { sy: 1 + 0.05 * k, sx: 1 - 0.03 * k, rot: 0, y: -2 * k }; } };
       return;
     }
+    // 有会话在等你批准：形象带「思考冒泡」的，待机小动作就演它（提醒你那边有事，又不出声）。
+    if (state.waiting > 0 && seqOk('think')) { show({ ...actionSpec('think'), restart: true, then: () => baseSpec(pose) }, { transition: 'cut' }); return; }
     // 活泼时：有小动作序列的形象一半用序列、一半用新动作；只有静态图的下载形象全用新动作。
     if (lively() && (!has('idle-life') || Math.random() < 0.5)) { newMove(t); return; }
     if (has('idle-life')) {
@@ -290,15 +337,15 @@
     }
 
     // 姿态自带的身形
-    if (pose === 'tired') {
+    if (pose === 'tired' && !(visual && visual.spec.sheet === 'tired')) {
       rot += 2.5; y += 2; sy *= 0.98;
       if (t >= nextYawnAt) { script = script || { start: t, dur: 1400, fn: s => ({ rot: -1.5 * Math.sin(Math.PI * s), y: 0, sx: 1, sy: 1 + 0.035 * Math.sin(Math.PI * s) }) }; nextYawnAt = t + rand(12000, 20000); }
     } else if (pose === 'peek' && !(visual && visual.spec.sheet === 'dock-right')) {
-      rot -= 6;
+      if (state.dock !== 'bottom') rot -= 6;
     } else if (pose === 'typing' && !(visual && visual.spec.sheet === 'typing')) {
       // 没有打字序列的角色：轻轻点头，1.6 次/秒（原来 3.2 次/秒加左右摆，看久了晃眼）
       y -= 1.2 * Math.abs(Math.sin(Math.PI * 1.6 * t / 1000));
-    } else if (pose === 'idle' && !script && !pendingSwap && !walking && !hugging && isBase('idle') && t >= nextGestureAt) {
+    } else if (pose === 'idle' && !script && !pendingSwap && !walking && !lifted && !hugging && isBase('idle') && t >= nextGestureAt) {
       nextGestureAt = t + gestureGap();
       idleGesture(t);
     }
@@ -313,8 +360,10 @@
 
     // 走路（r27f）：主进程在挪窗口，这里一颠一颠地迈步；坐在窗口边上时身子矮一点、往窗口那边靠。
     if (walking) {
+      // 形象自带走路动作时腿已经在迈，身子只轻轻颠一下，不再左右摇。
       const g = M.walkGait((t - walking.start) / 1000, walking.dir);
-      y += g.y; rot += g.rot; sy *= g.sy;
+      if (visual && visual.spec.sheet === 'walk') y += 0.4 * g.y;
+      else { y += g.y; rot += g.rot; sy *= g.sy; }
       busy = true;
     }
     sitK = M.approach(sitK, sitting ? 1 : 0, dt, 160);
@@ -346,6 +395,8 @@
     if (crouch) { sy *= 1 - 0.08 * crouch; sx *= 1 + 0.05 * crouch; }
     y -= height;
 
+    // 甩出去途中被打断（进全屏隐身、锁屏时主进程停了动画、不再发 land）：飞行时长过了就当落地，免得一直满帧（审查 P2-4）。
+    if (flying && t - flying.start > flying.dur + 200) flying = null;
     if (squash) {
       const q = M.squashAt((t - squash.start) / 1000, squash.power);
       if (t - squash.start > 1200) squash = null; else busy = true;
@@ -370,6 +421,19 @@
     const ls = 1 + 0.04 * lift;
     sx *= ls; sy *= ls;
     y -= 6 * lift;
+    // 躲在左边（2026-12-11）：整个形象左右翻过来，扒边的动作朝向屏幕外侧边。
+    if (visual && visual.spec.flipLeft) { sx = -sx; rot = -rot; x = -x; }
+    // 贴边收起（2026-12-11）：窗口不动，身体往屏幕外平移，只露 tuck.visible（半身）；探出、缩回约 0.2 秒。
+    const tk = state.tuck && typeof state.tuck === 'object' ? state.tuck : null;
+    if (tk) tuckSide = tk.side === 'left' ? -1 : 1;
+    const tuckWant = tk && tk.in && !lifted ? 1 : 0;
+    tuckK = M.approach(tuckK, tuckWant, dt, 45);
+    if (Math.abs(tuckK - tuckWant) < 0.004) tuckK = tuckWant; else busy = true;
+    if (tuckK > 0) {
+      const bpx = Math.round(150 * (Number(state.scale) || 1));
+      const vis = Math.min(1, Math.max(0.2, Number(tk && tk.visible) || 0.5));
+      x += tuckSide * tuckK * bpx * (1 - box.left - box.right) * (1 - vis);
+    }
 
     bodyEl.style.transform = 'translate(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px) rotate(' + rot.toFixed(2) + 'deg) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')';
     const air = M.clamp((height + 6 * lift) / 24, 0, 1);
@@ -383,6 +447,8 @@
     if (raf || timer || document.visibilityState === 'hidden') return;
     // 锁屏、睡眠（2026-12-05 G13）：没人看得见，一帧都不排；被拎着、飞着、按住时照常（锁屏前一刻的交互收尾）。解锁时主进程推状态，wake() 再起。
     if (locked() && !lifted && !flying && !pressing) return;
+    // 全屏时原地隐身（2026-12-11）：看不见，不排帧；现身时主进程推状态，wake() 再起。
+    if (document.body.classList.contains('peek-hide') && !lifted && !flying && !pressing) return;
     if (busy) {
       // 人走开了：待机小动作、打哈欠这类非交互的忙帧同样封顶 10 帧/秒；鼠标一回来主进程撤掉 away，当场恢复。
       // 只管空闲类姿态：开心、打字的换姿态弹跳和欢呼连跳，以及走动，照常满帧（r2f 复审 P2-1）。
@@ -695,6 +761,12 @@
     const cx = side + body * (1 + box.left - box.right) / 2; // 看得见的身体的水平中心
     // 小圆点：身体右上角，出了可见段就挪回来
     let dotLeft = side + body * 0.807;
+    // 贴左边缩进去时，角标跟着露出来的那半截走，挂在它右上角（异构审查 P1-2：以前悬在右边 40–70 像素的空白处）。
+    const tkd = state.tuck && state.tuck.in ? state.tuck : null;
+    if (tkd && tkd.side === 'left') {
+      const vis = Math.min(1, Math.max(0.2, Number(tkd.visible) || 0.5));
+      dotLeft = side + body * (1 - box.left) - body * (1 - box.left - box.right) * (1 - vis) - (dotEl.offsetWidth || 24) * 0.6;
+    }
     if (!dotEl.hidden) {
       const dw = dotEl.offsetWidth || 24;
       dotLeft = clampNum(dotLeft, visL, visR - dw);
@@ -958,6 +1030,8 @@
     lampPrev.clear();
     for (const l of lampList) lampPrev.set(l.id, l.st);
     lampsEl.hidden = !lampList.length;
+    // 只有「在跑」的灯：平时收起（敲键盘的姿态已经说明在干活），鼠标停上来再显示（2026-12-11 清爽二期）。
+    lampsEl.classList.toggle('only-run', lampList.length > 0 && lampList.every(l => l.st === 'run'));
   }
   function clickLamp(target) {
     const lamp = target && target.closest && target.closest('[data-lamp]');
@@ -1240,7 +1314,7 @@
     if (evolutionRun && t - evolutionRun.start >= 1200) finishEvolution(true);
     const g = state.growth, e = evolutionRun ? evolutionRun.from : g && g.evolution;
     const stage = Number(e && e.n) || 1;
-    const hide = !g || !e || stage < 2 || state.peeking || pose === 'sleep' || pose === 'peek' || (visual && (visual.spec.img === 'sleep' || visual.spec.sheet === 'dock-right'));
+    const hide = !g || !e || stage < 2 || state.peeking || pose === 'sleep' || pose === 'peek' || (visual && (visual.spec.img === 'sleep' || visual.spec.sheet === 'sleep' || visual.spec.sheet === 'dock-right'));
     // 旧贴头皇冠与僵硬横条翅膀不再视觉叠放，统一由动态光环 + 肩旁伴生星灵承接。
     headEl.hidden = true;
     wingsEl.hidden = true;
@@ -1281,6 +1355,7 @@
     if (pendingEvolutionBubble) { showBubble(pendingEvolutionBubble); pendingEvolutionBubble = null; }
   }
   function evolve(m) {
+    flashGrowth();
     finishEvolution(false);
     if (reducedMotion.matches) {
       // 通知会把姿态切到开心；减少动态效果时也要抑制这次切姿态附带的连跳。
@@ -1312,6 +1387,12 @@
     if (!g) finishEvolution(false);
     renderEvolution(now());
     document.body.classList.toggle('peeking', !!state.peeking);
+    // 多屏时没有一条边能躲而不落到别的屏上：全屏期间原地藏起来（2026-12-11）。
+    document.body.classList.toggle('peek-hide', !!state.peeking && state.dock === 'hide');
+    // 贴边收起时，会话灯、在跑条、状态云这些挂件一起收起来（探出来再显示）。
+    document.body.classList.toggle('tucked', !!(state.tuck && state.tuck.in));
+    const tuckKey = state.tuck && state.tuck.in ? state.tuck.side : '';
+    if (tuckKey !== lastTuckKey) { lastTuckKey = tuckKey; layoutOverlays(); }   // 缩进去 / 探出来：角标跟着挪
     // 躲边时悬停露出的那一截，系统提示写清为什么躲（2026-12-05）；不躲时清掉，平时悬停不冒提示。
     const why = state.peeking && typeof state.peekWhy === 'string' ? state.peekWhy : '';
     if (bodyEl.title !== why) bodyEl.title = why;
@@ -1323,6 +1404,7 @@
   }
   // 撒花：从身体两侧往上喷一把彩纸，同时连跳三下
   function celebrate(big) {
+    flashGrowth();
     if (reducedMotion.matches) return;
     const t = now();
     hops.push({ start: t + 40, dur: 380, height: 22 }, { start: t + 460, dur: 420, height: big ? 34 : 28 }, { start: t + 920, dur: 360, height: 16 });
@@ -1380,6 +1462,12 @@
   // 单击逗它（r27f）：压一下之外，随机回一个小反应（下蹲小跳、歪头、抖一抖）。躲边、减少动态效果时只压一下。
   function pokeReact() {
     if (reducedMotion.matches || state.peeking || walking) return;
+    // 形象带「元气挥手」的：待机时点一下就挥挥手，挥完回到待机（三期，2026-12-11）。
+    if (pose === 'idle' && !lifted && !hugging && seqOk('wave') && (isBase('idle') || (visual && visual.spec.sheet === 'idle-life'))) {
+      script = null;
+      show({ ...actionSpec('wave'), restart: true, then: () => baseSpec(pose) }, { transition: 'cut' });
+      return;
+    }
     const t = now(), pick = Math.floor(Math.random() * 3), dir = Math.random() < 0.5 ? -1 : 1;
     if (pick === 0) hops.push({ start: t + 60, dur: 300, height: 9, crouch: 100 });
     else if (pick === 1) script = { start: t, dur: 900, fn: s => { const k = Math.sin(Math.PI * s); return { x: 1.5 * dir * k, y: 0, rot: 8 * dir * k, sx: 1, sy: 1 }; } };
@@ -1523,7 +1611,21 @@
     tipEl.style.left = left.toFixed(1) + 'px';
     tipEl.style.top = (below ? r.bottom + 6 : Math.max(4, r.top - 6 - h)).toFixed(1) + 'px';
   }
+  // 挂件收敛（2026-12-11 清爽二期）：成长装饰（法阵、光环、伴灵、等级牌）和「在跑」的会话灯平时收起，
+  // 鼠标停在桌宠、快捷钮、灯上时淡入，离开 0.8 秒后再收；升级、进化时亮 8 秒。要你处理的灯（等你确认、答完、出错）一直显示。
+  let revealTimer = 0, growthFlashTimer = 0;
+  function setReveal(on) {
+    clearTimeout(revealTimer); revealTimer = 0;
+    if (on) { document.body.classList.add('reveal'); return; }
+    if (document.body.classList.contains('reveal')) revealTimer = setTimeout(() => { revealTimer = 0; document.body.classList.remove('reveal'); }, 800);
+  }
+  function flashGrowth() {
+    clearTimeout(growthFlashTimer);
+    document.body.classList.add('growth-flash');
+    growthFlashTimer = setTimeout(() => { growthFlashTimer = 0; document.body.classList.remove('growth-flash'); }, 8000);
+  }
   function hoverSeen(kind) {
+    setReveal(!!kind);
     lampPopHover(kind);
     const nextHover = kind === 'pet';
     if (nextHover !== hoverPet) {
@@ -1743,6 +1845,8 @@
       if (first) applyPose(state.pose, true);
       else { pose = state.pose; show(baseSpec(state.pose), { transition: 'pop' }); hops.push({ start: now() + 80, dur: 360, height: 10 }); }
     } else applyPose(state.pose, false);
+    // 躲着时换了躲的方向（躲边中改大小，2026-12-11 复审 P3-2）：姿态还是 peek，按新方向换贴图（扒边 / 底边站姿）。
+    if (!roleChanged && prevDock !== state.dock && state.peeking && pose === 'peek' && state.pose === 'peek') show({ ...baseSpec('peek'), restart: true }, { transition: 'cut' });
     // 敲键盘时在跑的会话数跨过 3 个（或切了安静档、低开销）：换成对应节奏，不等下一次换姿态。
     if (!roleChanged && pose === 'typing' && visual && visual.spec.sheet === 'typing' && visual.spec.tempo && visual.spec.tempo !== typingTempo()) show({ ...baseSpec('typing'), restart: true }, { transition: 'cut' });
     if (evolutionRun && state.bubble && /^evolve-[2-6]$/.test(state.bubble.art || '')) pendingEvolutionBubble = state.bubble;
@@ -1771,10 +1875,10 @@
   api.onMotion(m => {
     if (!m) return;
     { const k = motionSound(m); if (k) beep(k); }
-    if (m.phase === 'lift') { swingPeak = 0; lifted = true; bodyEl.classList.add('dragging'); script = null; walking = null; sitting = false; hugging = false; swingVx = drag.vx; }
+    if (m.phase === 'lift') { swingPeak = 0; lifted = true; bodyEl.classList.add('dragging'); script = null; walking = null; sitting = false; hugging = false; swingVx = drag.vx; if (seqOk('drag') || sheetNow('walk')) show(baseSpec(pose), { transition: 'cut' }); }
     else if (m.phase === 'drag') { drag.vx = M.approach(drag.vx, m.vx || 0, 16, 30); drag.vy = M.approach(drag.vy, m.vy || 0, 16, 30); }
     // 主进程替用户松手（按着时锁屏，r2f 复审 P1-2）：鼠标抬起的事件可能永远不来，按住状态一并清掉，免得锁屏时还在排帧、解锁后悬停失灵。
-    else if (m.phase === 'release') { lifted = false; bodyEl.classList.remove('dragging'); if (m.forced) pressing = false; }
+    else if (m.phase === 'release') { lifted = false; bodyEl.classList.remove('dragging'); if (m.forced) pressing = false; if (sheetNow('drag')) show(baseSpec(pose)); }
     // 甩出去（r27f）：飞的时候身子继续晃，落地压扁回弹；摔得重压得更扁。
     else if (m.phase === 'fly') { flying = { start: now(), dur: Number(m.durationMs) || 600 }; }
     else if (m.phase === 'land') { flying = null; squash = { start: now(), power: 0.06 + 0.1 * M.clamp(m.impact || 0, 0, 1) }; }
@@ -1786,7 +1890,12 @@
       else squash = { start: now(), power: 0.06 };
     }
     // 走动（r27f）：开始迈步 / 停下；坐在窗口边上（往窗口那边靠）。
-    else if (m.phase === 'walk') { walking = m.on === true ? { start: now(), dir: m.dir < 0 ? -1 : 1 } : null; if (m.on === true) sitDir = m.dir < 0 ? -1 : 1; else squash = { start: now(), power: 0.03 }; }
+    else if (m.phase === 'walk') {
+      walking = m.on === true ? { start: now(), dir: m.dir < 0 ? -1 : 1 } : null;
+      if (m.on === true) sitDir = m.dir < 0 ? -1 : 1; else squash = { start: now(), power: 0.03 };
+      // 形象带走路动作的：迈步时换成走路序列，停下回到当前姿态（三期，2026-12-11）。
+      if (seqOk('walk') && (walking || sheetNow('walk'))) show(baseSpec(pose), { transition: 'cut' });
+    }
     else if (m.phase === 'sit') sitting = m.on === true;
     else if (m.phase === 'celebrate') celebrate(m.big === true);
     else if (m.phase === 'evolve') evolve(m);

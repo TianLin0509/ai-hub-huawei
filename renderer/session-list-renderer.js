@@ -1761,7 +1761,12 @@ sessionListEl.addEventListener('keydown', event => {
     // 进展卡状态点 / 待拍板标签（2026-10-27，renderer/progress-view.js）：没有进展卡的会话不显示。悬停标题能看到白话现状。
     const progress = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(s.id) : null;
     // 一键续跑（2-2）：活着却停在一轮中间的会话标「疑似停住」，点开在跑一览里点「续跑」才发（Hub 退出时断了的那类已有「上轮未完成」，不重复标）。
-    const stallHtml = s.resumeCandidate && s.resumeCandidate.source === 'stall' && !isDormant
+    // 自动续跑（W5）：倒计时中的卡（含 Hub 退出时断了的）标「将自动续跑」；刚自动续上的标 10 秒「已自动续跑」。
+    const autoJustResumed = typeof window !== 'undefined' && window.__hubAutoResume?.recentlyResumed?.(s.id);
+    const stallHtml = s.resumeCandidate && s.resumeCandidate.auto
+      ? `<span class="rs-stall-badge rs-auto-badge" title="${escapeHtml(`${s.resumeCandidate.reason || s.resumeCandidate.label || '外壳或 Hub 中断'}。右下角倒计时结束会自动发「继续」，可以取消`)}">将自动续跑</span>`
+      : autoJustResumed ? '<span class="rs-stall-badge rs-auto-badge" title="外壳或 Hub 中断后已自动发「继续」">已自动续跑</span>'
+      : s.resumeCandidate && s.resumeCandidate.source === 'stall' && !isDormant
       ? `<span class="rs-stall-badge" title="${escapeHtml(`${s.resumeCandidate.reason || '疑似停住'}。打开「在跑一览」点「续跑」才会发「继续」`)}">疑似停住</span>` : '';
     const welinkHtml = s.welinkLinked === true && !isDormant ? '<span class="wl-linked-badge" title="已连上 WeLink 个人助手：手机可以直接找它，不会被闲置休眠">WeLink</span>' : '';
     const bridgeHtml = bridge && bridge.role === 'restart' ? `<span class="bt-badge" data-state="${escapeHtml(bridge.state)}" data-role="${escapeHtml(bridge.role || '')}" title="${escapeHtml(bridge.sub)}">${escapeHtml(bridge.chip)}</span>` : '';

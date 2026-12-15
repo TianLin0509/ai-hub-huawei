@@ -379,7 +379,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         <div class="att-hero-cap">${capBar()}<div class="att-hero-sub">${shortLine} · ${recon}${owe ? ' · ' + owe : ''}</div></div></div>
       <div class="att-kpis">${
       kpi('平均离开', m.avgLeave != null ? A.fmtClock(m.avgLeave) : '—', '', m.avgLeave != null ? vm.work.flex ? `平均 ${A.fmtClock(m.avgArrive)} 到 · ${m.late22} 天过了 22 点` : `比 ${vm.work.workTime.eveningFrom} 晚 ${hm(Math.max(0, m.avgLeave - vm.work.pmStart))} · ${m.late22} 天过了 22 点` : '本月还没有工作日记录')}${
-      kpi('折算日均工时', h1(m.convertedDaily), '小时', `规定 8 小时 + 日均净加班 ${h1(m.avgNetPerWorkday)}`)}${
+      kpi('折算日均工时', h1(m.convertedDaily), '小时', `规定 ${vm.work.flex ? vm.work.flexSettings.dailyHours : 8} 小时 + 日均净加班 ${h1(m.avgNetPerWorkday)}`)}${
       m.leftWorkdays && m.perDayAllowance >= 14 * 60
         ? kpi('守住 80 小时', '基本不会超', '', `剩 ${m.leftWorkdays} 个工作日 · 还能净加班 ${h1(m.budget)}h`)
         : m.leftWorkdays && m.leaveBy != null && m.perDayAllowance >= 0

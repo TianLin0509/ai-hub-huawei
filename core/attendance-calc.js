@@ -383,22 +383,25 @@ function completedDays(days, todayKey) {
   return todayKey ? days.filter((x) => x.date < todayKey) : days;
 }
 
-function summarize(days) {
-  const r = { days: days.length, workdays: 0, restDays: 0, span: 0, am: 0, pm: 0, rest: 0, gross: 0, owe: 0, net: 0, late22: 0, leaveSum: 0, arriveSum: 0, worked: 0, coreMiss: 0, singlePunchDays: 0, formDays: 0 };
+// required：班次或弹性制规定的每日工时（分钟），折算日均工时以它为底；不传按 8 小时（标准工时制）。
+function summarize(days, required = 0) {
+  const r = { days: days.length, workdays: 0, avgDays: 0, restDays: 0, span: 0, am: 0, pm: 0, rest: 0, gross: 0, owe: 0, net: 0, late22: 0, leaveSum: 0, arriveSum: 0, worked: 0, coreMiss: 0, singlePunchDays: 0, formDays: 0 };
   for (const x of days) {
     if (x.forms && isWorkKind(x.kind)) r.formDays += 1;
     r.span += x.span; r.am += x.otAm; r.pm += x.otPm; r.rest += x.otRest; r.gross += x.ot; r.owe += x.owe;
     if (isWorkKind(x.kind)) {
-      r.workdays += 1; r.leaveSum += x.leave; r.arriveSum += x.arrive;
+      r.workdays += 1;
+      // 缺卡日（只打了一次卡、页面写「缺卡未计」，#2638）不进平均：净加班记 0、唯一那次卡也不是离开时刻。
+      if (!(x.flex && x.singlePunch)) { r.avgDays += 1; r.leaveSum += x.leave; r.arriveSum += x.arrive; }
       if (x.leave >= 22 * 60) r.late22 += 1;
       if (x.flex) { r.worked += x.worked || 0; if (x.coreLate || x.coreEarly) r.coreMiss += 1; if (x.singlePunch) r.singlePunchDays += 1; }
     } else r.restDays += 1;
   }
   r.net = r.gross - r.owe;
-  r.avgLeave = r.workdays ? r.leaveSum / r.workdays : null;
-  r.avgArrive = r.workdays ? r.arriveSum / r.workdays : null;
-  r.avgNetPerWorkday = r.workdays ? r.net / r.workdays : 0;
-  r.convertedDaily = r.workdays ? 8 * 60 + r.avgNetPerWorkday : 0;
+  r.avgLeave = r.avgDays ? r.leaveSum / r.avgDays : null;
+  r.avgArrive = r.avgDays ? r.arriveSum / r.avgDays : null;
+  r.avgNetPerWorkday = r.avgDays ? r.net / r.avgDays : 0;
+  r.convertedDaily = r.avgDays ? (required || 8 * 60) + r.avgNetPerWorkday : 0;
   r.equivalentDays = r.net / 480;
   return r;
 }
@@ -407,7 +410,7 @@ function summarize(days) {
 function monthReport(days, ym, todayKey, opts = {}) {
   const rules = { ...DEFAULT_RULES, ...(opts.rules || {}) };
   const list = completedDays(days, todayKey).filter((x) => x.date.slice(0, 7) === ym);
-  const s = summarize(list);
+  const s = summarize(list, rules.flex ? rules.dailyRequired : 0);
   const [y, m] = ym.split('-').map(Number);
   const total = monthWorkdays(y, m - 1, opts);
   const isCurrent = todayKey && todayKey.slice(0, 7) === ym;
@@ -444,7 +447,7 @@ function yearReport(days, year, todayKey, opts = {}) {
     const estDays = md.filter((x) => x.estimated).length;
     months.push({ ym, month: m, hasData: true, net: s.net, gross: s.gross, workdays: s.workdays, coveredDays: md.length, estDays, over: !estDays && s.net > rules.monthCap });
   }
-  const s = summarize(list);
+  const s = summarize(list, rules.flex ? rules.dailyRequired : 0);
   const withData = months.filter((m) => m.hasData);
   const peak = withData.reduce((a, m) => (!a || m.net > a.net ? m : a), null);
   const latest = list.reduce((a, x) => (!a || x.leave > a.leave ? x : a), null);

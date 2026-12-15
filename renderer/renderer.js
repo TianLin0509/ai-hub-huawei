@@ -788,6 +788,8 @@ function saveFloatingInputDraft(sessionId, inputBox) {
   else rawComposerDrafts.delete(sessionId);
   if (text) floatingInputDrafts.set(sessionId, text);
   else floatingInputDrafts.delete(sessionId);
+  // 倒计时中在这个会话的输入框打字：自动续跑改回只提醒（W5 审查 r1 P0-4）。
+  if (text && typeof cancelAutoResumeForTyping === 'function') cancelAutoResumeForTyping(sessionId);
   // 休眠会话同样落盘：主进程草稿库按会话 id 存，不要求会话在线（core/agent-runtime-mode.draftStoreAccepts）。
   attachNativeDraft(sessionId, inputBox)?.change(text);
 }
@@ -2149,6 +2151,7 @@ function getOrCreateTerminal(sessionId) {
     if (!isTerminalProtocolReply(data)) {
       if (data) clearSessionWaitingState(sessionId);
       trackPtyPromptInput(sessionId, data);
+      if (data) cancelAutoResumeForTyping(sessionId);
     }
     ipcRenderer.send('terminal-input', { sessionId, data });
   });
@@ -2553,6 +2556,15 @@ const codeagentCardHint = require('../core/distribution').kindAllowed('codeagent
   getActiveSessionId: () => activeSessionId,
   clickBackstage: () => backstageButton?.click(),
 }) : null;
+// C30b：卡片方式没起来、已改用终端继续的 CodeAgent 会话，卡片视图顶部给一句人话和脱敏后的原因（renderer/codeagent-fallback-notice.js）。
+const codeagentFallbackNotice = require('../core/distribution').kindAllowed('codeagent') ? require('./codeagent-fallback-notice').createFallbackNotice({
+  document, storage: localStorage, isCodeAgentKind, t: require('../core/i18n').t,
+}) : null;
+function syncFallbackNotice(visible = !!activeSessionId && !currentAppToolbarView()) {
+  codeagentFallbackNotice?.sync({ session: activeSessionId ? sessions.get(activeSessionId) : null, view: currentView, visible });
+}
+// 切界面语言时正在显示的提示条当场换语言（整条标了 data-i18n-skip，DOM 翻译器不碰它，复审 r3 P2-1）。
+if (codeagentFallbackNotice) require('../core/i18n').onLanguageChange(() => syncFallbackNotice());
 const backstageMatrix = require('./backstage-session-matrix');
 // 「⋯ 收起真实终端」后回卡片（C29）：立即交回马上切；登记延后的，等这一轮结束、交回真正完成（phase=active 且
 // channel=structured）时再切；交接中、失败、回滚都不切（renderer/channel-handback-view.js）。
@@ -2780,6 +2792,7 @@ function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessi
   backstageButton.classList.toggle('has-channel-dot', structuredPlan && visible && mode !== 'pty'
     && channelUi.statusFor(planSession, { runtime: deriveSessionRuntimeStatus(planSession, { isRunning: isSessionCardWorking(planSession) }) }).backstageDot);
   codeagentCardHint?.sync({ session: planSession, view: mode, visible });
+  syncFallbackNotice(visible); // 跟着这里的 visible 走（syncBackstageButton(false) 时收起，复审 r3 P2-2）
   backstageMenu.sync(visible);
   syncServeTerminal();
   turnSpeedDisplay.paint(visible);
@@ -5423,6 +5436,7 @@ function _updateStreamingIndicator(sessionId) {
   const sess = sessions.get(sessionId);
   const trustedRepo = require('./codeagent-trusted-repo');
   trustedRepo.renderNotice(document, overlay, sess, () => trustedRepo.openSession(window));
+  syncFallbackNotice();
   // CodeAgent 首次准备还没做完（等用户点信任框可能超过「启动中」的 15 秒有效期）时，指示条照样留着并每秒刷新。
   const isRunning = !trustedRepo.isBlocked(sess) && (isSessionCardWorking(sess) || !!(sess && sess.codeagentLaunchPhase && sess.codeagentLaunchPhase.label));
   // 多方审查 P1 (DeepSeek + Claude 共识)：querySelector 不带 dataset 过滤会拿到
@@ -8503,7 +8517,7 @@ const _resumeAutoDismissed = new Set();
 function applyResumeCandidates(cards) {
   if (Array.isArray(cards)) _resumeCards = cards;
   const byId = new Map();
-  for (const c of _resumeCards) if (c && c.sessionId && !byId.has(c.sessionId)) byId.set(c.sessionId, { key: c.key, source: c.source, label: c.label || '', reason: c.reason || '' });
+  for (const c of _resumeCards) if (c && c.sessionId && !byId.has(c.sessionId)) byId.set(c.sessionId, { key: c.key, source: c.source, label: c.label || '', reason: c.reason || '', ...(c.autoAt && !c.claimedBy ? { auto: true } : {}) });
   let dirty = false;
   for (const s of sessions.values()) {
     const next = byId.get(s.id) || null;
@@ -8519,6 +8533,8 @@ function applyResumeCandidates(cards) {
     dirty = true;
   }
   if (dirty) scheduleSessionListRender();
+  // 自动续跑（W5）：带倒计时的卡交给调度器（已归档、悄悄忽略掉的不续）。
+  try { _autoResume.scheduler.sync(_resumeCards.filter(c => c && !_resumeAutoDismissed.has(c.key))); } catch (error) { console.warn('[auto-resume] sync failed:', error && error.message); }
 }
 function acknowledgeUnfinishedFor(sessionId) {
   const s = sessions.get(sessionId);
@@ -8527,13 +8543,16 @@ function acknowledgeUnfinishedFor(sessionId) {
   rememberUnfinishedTurnAck(s.id, s.unfinishedTurn);
   scheduleSessionListRender();
 }
-async function runResumeCandidate(key) {
-  // 会话已从侧栏删掉：续不了，直接撤掉这条提醒（审查建议）。
-  if (sessions.size && !sessions.has(String(key).split('|')[0])) {
+// auto：自动续跑倒计时到点（或点了「现在续」）——把输入框有没有草稿带给主进程再核一次，发出后按自动续跑记次数。
+// immediate：用户点了倒计时条上的「现在续」（显式确认，不等倒计时）。
+async function runResumeCandidate(key, { auto = false, immediate = false } = {}) {
+  // 会话已从侧栏删掉（含删掉的是最后一个会话，审查 r1 P1-3）：续不了，直接撤掉这条提醒。
+  if (!sessions.has(String(key).split('|')[0])) {
     await ipcRenderer.invoke('resume:dismiss', { key }).catch(() => {});
     return { ok: false, message: '会话已关闭，这条提醒已撤掉' };
   }
-  const prep = await ipcRenderer.invoke('resume:prepare', { key });
+  const draftPending = auto && hasUnsentDraft(String(key).split('|')[0]);
+  const prep = await ipcRenderer.invoke('resume:prepare', auto ? { key, auto: true, draftPending, immediate } : { key });
   if (!prep || !prep.ok) {
     if (prep && prep.code === 'resolved') acknowledgeUnfinishedFor(String(key).split('|')[0]);
     return { ok: false, message: (prep && prep.message) || '续跑准备失败' };
@@ -8551,11 +8570,55 @@ async function runResumeCandidate(key) {
   const why = (sent && sent.message) || ({ 'no-session': '会话的终端没在运行', 'bad-request': '请求不完整' })[sent && sent.error] || (sent && sent.error) || '原因不明';
   const failText = `没发出去：${why}，可以再点一次`;
   await ipcRenderer.invoke('resume:settle', { key, token: prep.token,
-    result: { ok: !!(sent && sent.ok !== false), notSent, message: notSent ? failText : '' } }).catch(() => {});
+    result: { ok: !!(sent && sent.ok !== false), notSent, message: notSent ? failText : '', ...(auto ? { auto: true } : {}) } }).catch(() => {});
   if (notSent) return { ok: false, message: failText };
   acknowledgeUnfinishedFor(sessionId);
   return { ok: true, message: sent.unconfirmed ? '已发出「继续」，送达待确认' : '已发出「继续」' };
 }
+// 自动续跑倒计时（W5，renderer/auto-resume-countdown.js）：右下角一条「N 秒后自动续跑 · 原因」，可现在续、取消、对这个会话关掉。
+// 这个会话有没有没发出去的草稿（审查 r1 P0-4）：内存里的、在屏输入框里的、本地存着还没加载进内存的（Hub 重启后没切过去的会话），
+// 主进程草稿库那份由 prepare 自己查。
+function hasUnsentDraft(sessionId) {
+  if (String(floatingInputDrafts.get(sessionId) || '').trim()) return true;
+  try {
+    for (const box of document.querySelectorAll('.floating-input-bar')) {
+      if (box.dataset.sessionId !== sessionId) continue;
+      const input = box.querySelector('.floating-input-box');
+      if (input && String(input.textContent || '').trim()) return true;
+    }
+  } catch { /* 读不到在屏输入框按没有 */ }
+  for (const prefix of ['codex-native-draft:', 'hub.claude-native.draft.v1:', DEFERRED_RETURNED_PREFIX]) {
+    try { if (String(localStorage.getItem(prefix + sessionId) || '').trim()) return true; } catch { /* 本地存储读不了按没有 */ }
+  }
+  try { if (String(require('./composer-codeagent-skills').readSkillDraft(localStorage, sessionId, sessions.get(sessionId))?.text || '').trim()) return true; } catch { /* 同上 */ }
+  return false;
+}
+// 倒计时中用户在这个会话里打字 / 敲终端：本地立即撤掉倒计时并告诉主进程改回只提醒（审查 r1 P0-4）。
+function cancelAutoResumeForTyping(sessionId) {
+  try {
+    if (!sessionId || !window.__hubAutoResume?.hasPendingFor(sessionId)) return;
+    window.__hubAutoResume.dropSession(sessionId);
+    void ipcRenderer.invoke('resume:cancel-session-auto', { sessionId }).catch(() => {});
+  } catch { /* 只影响自动续跑 */ }
+}
+const _autoResume = (() => {
+  const mod = require('./auto-resume-countdown');
+  let bar = null;
+  const scheduler = mod.createAutoResumeScheduler({
+    run: (key, _card, opts = {}) => runResumeCandidate(key, { auto: true, immediate: !!opts.immediate }),
+    onChange: () => { try { bar?.paint(); } catch { /* 只影响界面 */ } scheduleSessionListRender(); },
+  });
+  bar = mod.mountAutoResumeBar({ document, scheduler,
+    onCancel: key => ipcRenderer.invoke('resume:cancel-auto', { key }),
+    onSessionOff: sessionId => ipcRenderer.invoke('resume:set-session-auto', { sessionId, on: false }).then(r => {
+      if (r && r.ok) showToast('这个会话之后断了只提醒、不自动续跑（设置 › 可选功能 里可以整体开关）', 'info', { sessionId });
+    }) });
+  return { scheduler, bar };
+})();
+window.__hubAutoResume = { view: () => _autoResume.scheduler.view(), recentlyResumed: id => _autoResume.scheduler.recentlyResumed(id),
+  hasPendingFor: id => _autoResume.scheduler.hasPendingFor(id), dropSession: id => _autoResume.scheduler.dropSession(id),
+  // 「这个会话不自动续」之后恢复（在跑一览续跑行上的按钮，审查 r1 P2-1）。
+  setSessionAuto: (sessionId, on) => ipcRenderer.invoke('resume:set-session-auto', { sessionId, on: on !== false }) };
 async function dismissResumeCandidate(key) {
   const r = await ipcRenderer.invoke('resume:dismiss', { key });
   if (r && r.ok) acknowledgeUnfinishedFor(String(key).split('|')[0]);
@@ -12825,6 +12888,8 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
         bottomed: !!existing.bottomed && !existing.pinned, lastOutputPreview: existing.lastOutputPreview } : {}) });
   }
   const createdRuntimeSession = sessions.get(session.id);
+  // C30b：{...旧, ...新} 合并会粘留旧回落原因；以新会话对象为准（复审 P1-3）。
+  if (require('../renderer/codeagent-fallback-notice').applyRunModeFields(createdRuntimeSession, session, require('../core/ai-kinds').isCodeAgentKind, { full: true }) && session.id === activeSessionId && typeof syncFallbackNotice === 'function') syncFallbackNotice();
   // 讨论群只读标记以主进程为准：主进程撤掉后（用户放开可写、成员重建）不带这个键，合并时别留着本地的旧值（复核 d6be230b3 P0-3）。
   if (createdRuntimeSession && require('../core/session-permission-switch').syncReadOnlyFlag(createdRuntimeSession, session)) scheduleFloatingBarState();
   if (createdRuntimeSession) {
@@ -13172,6 +13237,8 @@ ipcRenderer.on('session-closed', (_e, { sessionId, exitInfo, requested }) => {
 function finishClosedSession(sessionId) {
   // 收起「正在唤醒…已用 N 秒」读秒（含 checking / connecting 阶段的 250ms 定时器）。
   wakeSurface.clear(sessionId);
+  // 关掉 / 删掉的会话：自动续跑倒计时一并撤（W5 审查 r1 P1-3；主进程那头由 close-session / delete-session 撤卡）。
+  try { window.__hubAutoResume?.dropSession(sessionId); } catch { /* 只影响自动续跑 */ }
   dropPreviewContext(`session:${sessionId}`);
   if (window._cardLoadSeqBySid) window._cardLoadSeqBySid.delete(sessionId);
   clearCardLiveRefreshState(sessionId);
@@ -13384,6 +13451,11 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
   if (session.codeagentActualModel) local.codeagentActualModel = session.codeagentActualModel;
   if (session.codeagentRequestedModel) local.codeagentRequestedModel = session.codeagentRequestedModel;
   if (session.codeagentLaunchModel) local.codeagentLaunchModel = session.codeagentLaunchModel;
+  // C30b：运行中卡片改回终端（replaceServeWithPty 的 updateSessionMeta）、回落失败改回卡片时，运行方式与回落原因随这条更新过来：
+  // 以主进程为准（不带原因就删掉旧的），正看着这个会话就当场同步提示条（上面的 _updateStreamingIndicator 跑在补拷之前，复审 P1-2）。
+  // 这三处都就地 require（路径按 ../renderer 写，在 tests 目录下也能解析）、用 typeof 判 syncFallbackNotice：有单测把这些处理函数单独抽进 vm 跑，
+  // 拿不到 renderer 顶层的函数。syncFallbackNotice 是顶层函数声明，在真实渲染进程里必在；接线由 C30b 单测按源码核对。
+  if (require('../renderer/codeagent-fallback-notice').applyRunModeFields(local, session, require('../core/ai-kinds').isCodeAgentKind) && session.id === activeSessionId && typeof syncFallbackNotice === 'function') syncFallbackNotice();
   Object.assign(local, require('../core/session-model-pin').modelPinFields(session));
   if (typeof session.codeagentModelPick === 'boolean') local.codeagentModelPick = session.codeagentModelPick;
   if (session.codeagentForkSourceSessionId) local.codeagentForkSourceSessionId = session.codeagentForkSourceSessionId;
@@ -13949,6 +14021,8 @@ async function resumeDormantSession(hubId, opts = {}) {
       transcriptPath: resumed.transcriptPath || s.transcriptPath,
       lastOutputPreview: s.lastOutputPreview,
     });
+    // C30b：同 session-created，以恢复出来的会话对象为准同步回落原因（复审 P1-3）。
+    if (require('../renderer/codeagent-fallback-notice').applyRunModeFields(sessions.get(hubId), resumed, require('../core/ai-kinds').isCodeAgentKind, { full: true }) && hubId === activeSessionId && typeof syncFallbackNotice === 'function') syncFallbackNotice();
   }
   if (s) scheduleSessionListRender();
   // IPC 回包先于推送时也接回当前会话，移除等待/超时占位（保住唤醒期间排队的气泡与正在打的字）。

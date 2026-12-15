@@ -33,7 +33,7 @@ function rig(t) {
 test('设成没下载的形象：形象不换，返回 roleMissing，设置页写出原因和「下载」这一步', t => {
   const r = rig(t);
   const res = r.set({ role: '07-shiba' });
-  assert.equal(res.settings.role, '01-cat', '没装上的形象不换');
+  assert.equal(res.settings.role, '19-whale-maid', '没装上的形象不换（新装默认是随程序自带的鲸鱼娘，2026-12-11）');
   assert.equal(res.roleMissing.id, '07-shiba');
   const text = saveFailureText(res, null);
   assert.match(text, /还没下载，形象没换/);

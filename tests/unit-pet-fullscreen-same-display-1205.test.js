@@ -39,7 +39,7 @@ function setup(t, settings = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOON });
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pet-fullscreen-'));
   const home = { x: 1000, y: 200 };
-  fs.writeFileSync(path.join(dataDir, 'hub-pet.json'), JSON.stringify({ enabled: true, introduced: true, position: home, ...settings }));
+  fs.writeFileSync(path.join(dataDir, 'hub-pet.json'), JSON.stringify({ enabled: true, introduced: true, position: home, fullscreenStyle: 'peek', walk: true, calmV: 1, ...settings }));
   const child = new EventEmitter();
   child.stdout = new EventEmitter();
   child.stderr = new EventEmitter();
@@ -96,7 +96,9 @@ test('混合缩放双屏：副屏全屏时主屏照常，全屏窗换到同屏�
   f.sample(PRIMARY_FULL);
   assert.deepEqual(f.state(), [true, true]);
   f.advance(450);
-  assert.ok(f.win.getBounds().x + 140 >= SECONDARY.bounds.x, '露头时身体中心可跨过交界线');
+  // 2026-12-11：主屏右边是和副屏的交界线，改为往主屏左外侧边躲，身体不伸进副屏（以前骑在交界上，Issue #578）。
+  const px = f.win.getBounds().x;
+  assert.ok(px + 140 <= PRIMARY.bounds.x && px + 215 <= SECONDARY.bounds.x, '露头时往左外侧边躲、不进副屏：' + px);
   f.sample(PRIMARY_FULL);
   assert.deepEqual(f.state(), [true, true], '露头位置不造成下一轮误恢复');
   f.sample(SECONDARY_FULL);
@@ -150,9 +152,9 @@ test('从边缘拖回同一屏后，同一轮全屏内保持禁言和展开，�
   const f = setup(t);
   f.sample(PRIMARY_FULL);
   f.advance(450);
-  f.moveCursor(1880);
+  f.moveCursor(40);     // 躲在主屏左外侧边（2026-12-11 起不再躲到和副屏的交界线上）
   f.press();
-  f.moveCursor(1360);
+  f.moveCursor(560);
   f.advance(240);
   f.release();
   f.advance(450);

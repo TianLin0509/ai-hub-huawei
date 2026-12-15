@@ -308,6 +308,10 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container .floating-input-bar { background: var(--cp-bg, #fff) !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-resize-handle { display: none !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .fi-content-stack { width: min(720px, calc(100% - 32px)) !important; max-width: 720px !important; margin: 0 auto !important; padding: 0 0 14px !important; }
+/* 输入框随内容长高（最高 180px）：放开经典固定栏锁的内容栈高度，贴栏底往上长，提交键始终在栏底（#2667） */
+:root[data-card-style="clean"] body #app-container .floating-input-bar.geometry-locked > .fi-content-stack { height: auto !important; background: var(--cp-bg, #fff) !important; }
+/* 窄窗、分屏、开文件栏时底栏排成多排（composer-fit 3 级）：经典视图把内容栈改回文档流、整栏最高 240px，清爽输入框最高 180px 会撑破栏底挤掉提交键；清爽视图各级都贴栏底往上长（#2667） */
+:root[data-card-style="clean"] body #app-container .terminal-panel .floating-input-bar.visible.geometry-locked:has(.composer[data-fit='3']) > .fi-content-stack { position: absolute !important; bottom: 8px !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer { background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; border-radius: 0 !important; display: flex !important; flex-direction: column !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-status { order: 0; margin: 0 0 8px !important; padding: 0 0 0 2px !important; font-size: 12.5px !important; color: var(--cp-t2) !important; min-height: 20px !important; background: transparent !important; border: 0 !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-status-action { color: inherit !important; text-decoration: underline !important; text-underline-offset: 2px !important; background: transparent !important; border: 0 !important; padding: 0 !important; font-size: 12.5px !important; }

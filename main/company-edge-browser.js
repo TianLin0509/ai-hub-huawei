@@ -215,8 +215,33 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
       return { ...p, needsLogin: onLogin(p, base), json: page.out.slice(0, 20), via: 'edge' };
     }));
   }
+  // 在已登录的站点页面里跑一段异步脚本（头版第 2 期取跟帖，2026-12-12）：脚本自己串行调站点接口、在页面里脱敏，只回精简结果。
+  // 单条调试命令 8 秒就超时，所以脚本放到页面里后台跑，结果写进 window 变量，这里每 2 秒看一次，最多 maxMs。
+  // 返回 { ok, value, needsLogin, error, via:'edge' }。
+  function query({ url, base = '', script, maxMs = 240000 }) {
+    return serial(() => withPage(/(?!)/, async page => {
+      await page.send('Page.navigate', { url });
+      await settle(page, { maxMs: 20000 });
+      let p = await page.run(DETAIL_SCRIPT);
+      const since = Date.now();
+      while (onLogin(p, base) && Date.now() - since < 40000) { await delay(2000); p = await page.run(DETAIL_SCRIPT); }
+      if (onLogin(p, base)) return { ok: false, value: null, needsLogin: true, error: '需要登录', via: 'edge' };
+      await page.run(`window.__hubQ=null;window.__hubPart=null;Promise.resolve(${script}).then(v=>{window.__hubQ={v}},e=>{window.__hubQ={e:String(e&&e.message||e)}});0`);
+      const t0 = Date.now();
+      while (Date.now() - t0 < maxMs) {
+        await delay(2000);
+        const r = await page.run('window.__hubQ');
+        if (r && 'v' in r) return { ok: true, value: r.v, needsLogin: false, error: '', via: 'edge' };
+        if (r && r.e) return { ok: false, value: null, needsLogin: false, error: String(r.e).slice(0, 120), via: 'edge' };
+      }
+      // 超时：脚本边取边把已脱敏的结果放在 window.__hubPart，拿回已取到的部分，不整批丢掉（复审 P1-5）。
+      const part = await page.run('window.__hubPart');
+      if (part && typeof part === 'object') return { ok: true, partial: true, value: part, needsLogin: false, error: '页面里的查询超时，只取到一部分', via: 'edge' };
+      return { ok: false, value: null, needsLogin: false, error: '页面里的查询超时', via: 'edge' };
+    }));
+  }
   function close() { return stop(); }
-  return { capture, detail, close, closeSync: stopSync };
+  return { capture, detail, query, close, closeSync: stopSync };
 }
 
 module.exports = { createEdgeBrowser, sweepStale, STALE_PREFIXES };

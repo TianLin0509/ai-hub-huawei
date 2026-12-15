@@ -46,7 +46,8 @@ function findCommand(command, env = process.env, platform = process.platform) {
   if (platform === 'win32' && LOCATOR_IDS[command]) {
     try {
       const list = require('./harness-locator').quickAll(LOCATOR_IDS[command], { env, platform });
-      const hit = list.find(c => /\.(?:exe|cmd|bat)$/i.test(c.path));
+      // 命令壳转发的程序不在（安装中断、被隔离，#2633）的不算：拿它启动必然「不是内部或外部命令」。
+      const hit = list.find(c => /\.(?:exe|cmd|bat)$/i.test(c.path) && !(c.form && c.form.brokenTarget));
       return hit ? hit.path : null;
     } catch (error) { console.warn('[community-setup] 定位中心不可用，改用旧的查找：' + error.message); }
   }

@@ -14,6 +14,7 @@ function fleetCtx(fail) {
     recordFailure(e) { this.readError = String(e && e.message || e); },
     messages: () => [], hotIds: FleetService.prototype.hotIds, readOne: FleetService.prototype.readOne,
     readFrom: () => '', // H2 起 readOne 先问增量游标；替身没有游标即从头读
+    selfIds: FleetService.prototype.selfIds, // #2678 起 readOne 按 登录账号 + 额外工号 认本人（替身没有设置，即只认登录账号）
     resumed: FleetService.prototype.resumed, // H2 起读成功后要收口追读断层（替身没有断层，直接返回）；缺了它读成功也会被当成出错停在这一轮
     assistant: () => ({ welink: async (args) => {
       const id = args[3]; calls.push(id);

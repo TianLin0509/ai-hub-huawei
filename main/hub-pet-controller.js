@@ -6,10 +6,10 @@ const fs = require('fs');
 const path = require('path');
 const { ASSISTANT_ACTIONS, LIVE_MENU_STATUSES, LIVE_STATUS_LABELS, LIVE_WORK_STATUSES, MODES, ROLES, SpeechQueue, chatterFor, decidePose, localDateKey, petLiveView, speakGate, weeklyNudge } = require('../core/hub-pet/state');
 const { applyReply, cleanName, noteSpoken, normalizePrefs, pickLine } = require('../core/hub-pet/talk');
-const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
+const { allowedRange, clampRest, clampTo, restRange, cubicOut, dockOf, flingPlan, flyAt, isThrow, peekSide, releasePlan, walkIntervals, walkPlan } = require('../core/hub-pet/motion');
 const { CLICK_MODES, DBL_MODES, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, isQuietNotice, isUrgentNotice, parseBox, parseScale } = require('../core/hub-pet/settings');
 const { DEFAULT_ROLE, createRolePackStore } = require('../core/hub-pet/role-packs');
-const { createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
+const { MEETING_APPS, createFullscreenWatch } = require('../core/hub-pet/fullscreen-watch');
 const { createDiskWatch } = require('../core/hub-pet/disk-watch');
 const { THEME_IDS, isLightTheme } = require('../core/theme-config');
 const { createTodoCard } = require('./hub-pet-todo-card');
@@ -29,6 +29,11 @@ const HEAD_ROOM = WIN_H - BODY;          // 身体上方留给气泡、提醒列
 const MARGIN = 24;
 const EDGE_CUT_MAX = 120;                // 告诉渲染端「窗口伸出屏幕」的宽度上限，见 edgeCut
 const PEEK_VISIBLE = 0.42;               // 躲边时露出身体的比例
+// 贴边收起（2026-12-11 用户定）：拖到整块桌面的外侧边（左右）松手就缩进去只露半身；鼠标停在露出的半截上 0.15 秒探出来，
+// 离开 0.6 秒缩回去；有话要说、菜单或卡片开着时探出来，说完再缩回。两屏交界处不缩（那里本来就不吸边，见 motion.js edgeInfo）。
+const TUCK_VISIBLE = 0.5;
+const TUCK_OUT_MS = 150;
+const TUCK_BACK_MS = 600;
 // 躲边时告诉用户为什么躲（2026-12-05 同事反馈「有时候出现，有时候又不见了」，以前看不出原因）：悬停露出的那一截、右键菜单状态行都写这句。
 const PEEK_WHY = '检测到全屏，先躲在边上（拖出来这次就不躲）';
 const PEEK_MENU = '全屏中先躲着，拖出来就不躲';   // 右键菜单状态行（宽 160px、最多两行）用短句，悬停露出的那一截仍用完整一句
@@ -53,6 +58,7 @@ const AWAY_FAR_DIP = 300;
 // （盖住一整个 4 秒巡视间隔，r2f 复审 P1-1）。巡视在跑本身说明电脑醒着，所以「睡眠」也一并解除。
 const LOCK_GRACE_MS = 10000;
 const UNLOCK_ACTIVE_SEC = 5;
+const UNLOCK_PEEK_GRACE_MS = 5000;       // 解锁后这么久内，读到的「全屏」不让桌宠开始躲边（锁屏界面正在退场，Issue #578）
 const CLICK_SLOP = 4;
 const MODE_LABELS = { lively: '活泼', gentle: '温和', quiet: '安静' };
 const MODE_HINTS = { lively: '提醒之外，早上问候、久坐提醒', gentle: '只说助理的提醒', quiet: '不说话，只亮小圆点' };
@@ -118,7 +124,7 @@ function createHubPetController({
 } = {}) {
   // now 是「现在几点」（可在单测里固定）；窗口移动的动画计时一律用真实时钟 Date.now()。
   if (typeof BrowserWindow !== 'function') throw new Error('BrowserWindow is required');
-  // 形象：程序自带的（公司版只带小猫、企鹅）+ 在线下载到数据目录的（core/hub-pet/role-packs.js）。
+  // 形象：程序自带的（小猫、企鹅、鲸鱼娘）+ 在线下载到数据目录的（core/hub-pet/role-packs.js）。
   const roles = createRolePackStore({ assetsDir, dataDir, logger, fetchImpl, ...(roleSources ? { sources: roleSources } : {}),
     emit: (channel, payload) => { try { sendToRenderer?.(channel, payload); } catch (_) {} } });
   // r58：桌宠形象包的下载源标识，和 role-packs.js download() 查内源的版本名、文件名一致（pet-role-<包版本>）。
@@ -162,6 +168,8 @@ function createHubPetController({
   let screenFull = false;        // 桌宠所在屏是否有前台全屏（关了躲边也照样不说话）
   let foregroundFullscreen = false; // 浮窗可以在另一块屏，因此它也要感知其它屏的前台全屏
   let peekFrom = null;           // 躲边前的位置，全屏结束后回去
+  let peekAt = 'right';          // 躲在哪：right / left / bottom / hide（2026-12-11，见 peekTarget）
+  let tuckOut = false, tuckHoverAt = 0, tuckLeaveAt = 0;   // 贴边收起：探出来了没有、鼠标停上来 / 离开的时刻（2026-12-11，见 tuckTick）
   let dock = null;
   let pettedAt = 0;
   let lastRelease = null;       // 最近一次松手的速度与计划（隔离测试读）
@@ -235,8 +243,8 @@ function createHubPetController({
   // 存的位置不在现在的任何屏幕上（副屏拔了），窗口被拉回最近的屏幕时为 true：这时不拿窗口的位置覆盖存的副屏位置，
   // 只有用户真的拖过才写（2026-10-18 审核）。
   let savedDetached = false;
-  function defaultPosition(g = geom()) {
-    const area = screen.getPrimaryDisplay().workArea;
+  function defaultPosition(g = geom(), display = null) {
+    const area = (display || screen.getPrimaryDisplay()).workArea;
     return { x: area.x + area.width - WIN_W + g.inset.right - MARGIN, y: area.y + area.height - g.h + INSET.bottom - 8 };
   }
   function initialPosition() {
@@ -354,15 +362,32 @@ function createHubPetController({
   let fitPending = false;
   function fitDisplays() {
     if (!alive()) return false;
-    if (drag || excursion || fullscreen || moveTimer) { fitPending = true; return false; }
+    if (drag || excursion || fullscreen || moveTimer) {
+      fitPending = true;
+      // 全屏让开期间屏幕变了（插拔显示器、改缩放）：按现在的屏幕重新让一次，免得停在新出现的交界线上或已经没有的屏上（审查 P2-2）。
+      // 全屏结束后照旧按存的位置补摆。
+      if (fullscreen && peekFrom && !drag && !moveTimer && alive()) {
+        const home = clampHome(peekFrom);
+        const t = peekTarget(home);
+        peekAt = t.side;
+        place(t.side === 'hide' ? home : t);
+        lastSent = '';
+        evaluate();
+      }
+      return false;
+    }
     fitPending = false;
     const saved = settings.get().position;
     const want = saved ? clampHome(saved) : defaultPosition();
     savedDetached = !!saved && (want.x !== saved.x || want.y !== saved.y);
     const cur = currentPos();
-    if (want.x === cur.x && want.y === cur.y) return false;
-    place(want);
-    dock = dockOf({ position: want, ...restCtx(want) });
+    // 位置没变也要重算贴哪条边（异构审查 P1-1）：贴右边收起时在右边插上一块屏，那条边就成了交界线，要当场取消收起；
+    // 拔掉后又回到外侧边，再缩回去。
+    const nextDock = dockOf({ position: want, ...restCtx(want) });
+    const moved = want.x !== cur.x || want.y !== cur.y;
+    if (!moved && nextDock === dock) return false;
+    if (moved) place(want);
+    dock = nextDock;
     lastSent = '';
     evaluate();
     return true;
@@ -447,6 +472,9 @@ function createHubPetController({
   function meetingNow() {
     if (typeof overrides.meeting === 'boolean') return overrides.meeting;
     try { if (inMeeting() === true) return true; } catch (_) {}
+    // 会议软件正在用麦克风（2026-12-11）：会议软件退到后台、前台在投 PPT 或别的窗口时也算开会（同事反馈汇报时怕弹窗）。
+    if (Array.isArray(overrides.mic)) { if (overrides.mic.some(n => MEETING_APPS.has(String(n).toLowerCase()))) return true; }
+    else { try { if (fsWatch.micMeeting()) return true; } catch (_) {} }
     const live = liveStatusNow();
     return !!(live && live.status === 'meeting');
   }
@@ -538,11 +566,15 @@ function createHubPetController({
     if (noticeHintWanted && isNoticeHint(speech.current)) noticeHintWanted = false;   // 说出来了：照常说完再待几秒才躲
     const snap = speech.snapshot();
     pose = decidePose({ ...ctxBase, speaking: !!snap.bubble, speakingTone: snap.bubble && snap.bubble.tone, speakingKind: snap.bubble && snap.bubble.kind });
+    // 贴边收起：没在说话、没开菜单卡片、鼠标没停在身上时缩进去，姿态用扒边（渲染端按 tuck 把身体往屏幕外平移半身）。
+    const tSide = tuckSide();
+    const tuckIn = !!tSide && !tuckOut && !snap.bubble && !tuckUiOpen();
+    if (tuckIn) pose = 'peek';
     const s = settings.get();
     const role = currentRole();
     const state = {
       growth: growthView(),
-      pose, role, roleVersion: (typeof roles.version === 'function' && roles.version(role)) || null, assetBase: roles.assetBase(role), mode: s.mode, dock: fullscreen ? 'right' : excursion ? null : dock, peeking: fullscreen, scale: scaleNow(),
+      pose, role, roleVersion: (typeof roles.version === 'function' && roles.version(role)) || null, assetBase: roles.assetBase(role), mode: s.mode, dock: fullscreen ? peekAt : excursion ? null : dock, peeking: fullscreen, ...(tSide ? { tuck: { side: tSide, in: tuckIn, visible: TUCK_VISIBLE } } : {}), scale: scaleNow(),
       // 躲边原因（2026-12-05）：只在躲着时带，平时状态逐字节不变。
       ...(fullscreen ? { peekWhy: PEEK_WHY } : {}),
       // r27f：悬停快捷钮里「问」能不能就地提问（没接助理时改为打开助理页）；单击是逗它还是打开；正在走动。
@@ -561,6 +593,8 @@ function createHubPetController({
       // 等你确认的会话数（2026-12-05）：没在说话时身上冒「…」招手；只有大于 0 才带，平时状态逐字节不变。
       ...(waitingList.length ? { waiting: waitingList.length } : {}),
       dots: snap.dots, quiet: !gate([]).ok, sequences: (roles.meta(role) && roles.meta(role).sequences) || [], clipped: (roles.meta(role) && roles.meta(role).clipped) || {},
+      // 走路序列朝向（2026-12-11 三期）：只有正面横着走的形象（鲸鱼娘）才带，平时状态逐字节不变。
+      ...(roles.meta(role) && roles.meta(role).walkFaces === 'front' ? { walkFaces: 'front' } : {}),
       night: pose === 'sleep', edge: edgeCut(),
       // 软件渲染（启动时关了硬件加速）：渲染端据此降帧、停无限循环动画（2026-11-23 开销优化）。
       softGpu: softGpu() === true,
@@ -1073,15 +1107,51 @@ function createHubPetController({
     foregroundFullscreen = !!value;
     screenFull = next;
     if (!screenFull) peekPulledOut = false; // 全屏结束：下次再全屏照常躲边
-    const shouldPeek = screenFull && settings.get().peekOnFullscreen !== false && !peekPulledOut;
+    // 锁屏界面本身就是铺满整屏的前台窗口，会被读成「全屏」（Issue #578：每次锁屏解锁后卡在两屏中间，2026-12-11）。
+    // 锁着时、解锁后几秒内不因此开始躲边；已经在躲的照旧。之后真全屏的，下一次读数（3 秒一次）照常躲。
+    // 锁屏界面可能比锁屏通知先到前台，这时直接问一次系统（只在「要开始躲」的那一刻问，平时不花开销；审查 P2-1）；
+    // 时钟往回拨时差值为负，不当成还在宽限期里。
+    const sinceUnlock = now() - unlockedAt;
+    const lockQuiet = !fullscreen && !!screenFull && (screenLocked || (sinceUnlock >= 0 && sinceUnlock < UNLOCK_PEEK_GRACE_MS) || systemLocked() === true);
+    const shouldPeek = screenFull && settings.get().peekOnFullscreen !== false && !peekPulledOut && !lockQuiet;
     // 拖住时仍按屏幕禁言，松手后由下一次巡检决定是否躲边。
     if (!drag && shouldPeek !== fullscreen) setFullscreen(shouldPeek);
     else if (changed) evaluate();
   }
+  // 躲到哪（2026-12-11）：from 是躲之前的位置（按它的身体中心认屏）。返回 { x, y, side }，side 是 right / left / bottom / hide。
+  // 多屏时只往「伸出去的那一截不会落到别的屏上」的边躲（core/hub-pet/motion.js 的 peekSide）；往左躲时渲染端把形象左右翻过来。
   function peekTarget(from, g = geom()) {
-    const area = areaFor(from, g);
-    const visible = g.body * (1 - bodyBox.left - bodyBox.right);
-    return { x: area.x + area.width - g.inset.left - Math.round(visible * PEEK_VISIBLE), y: area.y + area.height - g.h + INSET.bottom };
+    // 全屏时默认原地藏起来（2026-12-11 用户定，最清爽）；设置里 fullscreenStyle 为 peek 才躲到边上露个头。
+    if (settings.get().fullscreenStyle !== 'peek') return { x: from.x, y: from.y, side: 'hide' };
+    const home = petDisplayFor(from, g);
+    const area = home.workArea;
+    const b = g.body, side = (WIN_W - b) / 2;
+    const visW = b * (1 - bodyBox.left - bodyBox.right);
+    const visH = b * (1 - bodyBox.top - bodyBox.bottom);
+    const y = area.y + area.height - g.h + INSET.bottom;   // 脚踩工作区底边
+    const range = allowedRange(area, g.size, g.inset);
+    const prefer = from.x + WIN_W / 2 < area.x + area.width / 2 ? 'left' : 'right';
+    const feet = area.y + area.height;
+    const displays = allDisplays();
+    // 从底边探头时贴哪个角：先试离得近的角，那一段底下挨着别的屏就换另一个角（复审 P3-1：按身体实际占的横向范围判，不按整屏宽度）。
+    let s = 'hide', corner = prefer;
+    for (const c of prefer === 'left' ? ['left', 'right'] : ['right', 'left']) {
+      const x1 = (c === 'left' ? range.minX : range.maxX) + g.inset.left;
+      s = peekSide({ home, displays, span: { x1, x2: x1 + visW, y1: feet - visH, y2: feet }, overX: visW * (1 - PEEK_VISIBLE), prefer });
+      corner = c;
+      if (s !== 'hide') break;
+    }
+    if (s === 'right') return { x: area.x + area.width - g.inset.left - Math.round(visW * PEEK_VISIBLE), y, side: 'right' };
+    // 左边：形象左右翻过来，看得见的右缘按翻过来后的透明边算（原来左边的透明边跑到右边）。
+    if (s === 'left') return { x: area.x + Math.round(visW * PEEK_VISIBLE) - (WIN_W - side) + Math.round(bodyBox.left * b), y, side: 'left' };
+    if (s === 'bottom') {
+      // 从屏幕底边探头：贴着离得近的那个角，露出身体上面一截（全屏时任务栏被盖住，按整块屏幕的底边算）。
+      const bottom = home.bounds.y + home.bounds.height;
+      // 渲染端把身体往下挪了脚底透明边那么多（pet.css 的 --feet），看得见的脚底就在窗口底边上方 INSET.bottom 处，
+      // 看得见的头顶再往上 visH（2026-12-11 异构审查 P1-1：以前漏算这一截，小猫只露出 24%）。
+      return { x: corner === 'left' ? range.minX : range.maxX, y: Math.round(bottom - (g.h - INSET.bottom) + visH * (1 - PEEK_VISIBLE)), side: 'bottom' };
+    }
+    return { x: from.x, y: from.y, side: 'hide' };
   }
   function setFullscreen(value) {
     if (value === fullscreen) return;
@@ -1093,13 +1163,21 @@ function createHubPetController({
         abortExcursion();
         peekFrom = home || currentPos();
         const pos = currentPos();
-        const to = peekTarget(pos);
-        animateTo([{ from: pos, to, durationMs: 420 }], () => send('hub-pet:motion', { phase: 'land', impact: 0.2 }));
+        const t = peekTarget(peekFrom);
+        peekAt = t.side;
+        const to = { x: t.x, y: t.y };
+        // 原地隐身：先停掉还在跑的滑行、归位动画，窗口放回家（走动中被打断的回到它原来的家），全屏结束时原地现身（审查 P1-2）。
+        if (t.side === 'hide') { stopMove(); place(peekFrom); }
+        else animateTo([{ from: pos, to, durationMs: 420 }], () => send('hub-pet:motion', { phase: 'land', impact: 0.2 }));
       } else if (peekFrom) {
         // 躲边期间屏幕可能变了（拔投影、改分辨率）：回去的位置先收进现有屏幕。
         const back = clampHome(peekFrom);
         peekFrom = null;
-        animateTo([{ from: currentPos(), to: back, durationMs: 420 }], () => { send('hub-pet:motion', { phase: 'land', impact: 0.4 }); evaluate(); });
+        const cur = currentPos();
+        // 原地藏起来的（没挪过窗口）：直接现身，不做落地动作（2026-12-11 复审 P3-3）。
+        // 躲边动画刚开始、还没挪动就结束全屏时，也要先停掉那段动画，不然它会接着把桌宠挪到边上。
+        if (cur.x === back.x && cur.y === back.y) { stopMove(); evaluate(); }
+        else animateTo([{ from: cur, to: back, durationMs: 420 }], () => { send('hub-pet:motion', { phase: 'land', impact: 0.4 }); evaluate(); });
       }
     }
     evaluate();
@@ -1147,13 +1225,36 @@ function createHubPetController({
     const cx = b.x + WIN_W / 2 + (bodyBox.left - bodyBox.right) * g.body / 2;
     const cy = b.y + b.height - INSET.bottom - g.body / 2;
     const dx = c.x - cx, dy = c.y - cy, r = g.body / 2 + NEAR_PAD;
-    const near = !fullscreen && !drag && dx * dx + dy * dy < r * r;
+    const near = !fullscreen && !drag && !(tuckSide() && !tuckOut) && dx * dx + dy * dy < r * r;   // 缩在边上时不侧身看鼠标（审查 P2-2）
     const key = near ? (dx >= 0 ? 'right' : 'left') : '';
     if (key === nearKey) return;
     // 鼠标凑近桌宠时当场抬回最前（2026-12-05）：被别的置顶窗盖住时不用等每 6 秒一次的复查，伸手去找它就出来；只在进入时抬一次。
     if (key && !nearKey) applyTop(true);
     nearKey = key;
     send('hub-pet:near', { near, side: dx >= 0 ? 1 : -1 });
+  }
+  // ---------- 贴边收起（2026-12-11） ----------
+  // 窗口不动（还停在贴边的「家」），只让渲染端把身体往屏幕外平移半身：拔屏、改大小、躲边、记位置都照旧按家算，不多出一个窗口位置。
+  function tuckSide() {
+    const side = settings.get().tuck;
+    if ((side !== 'left' && side !== 'right') || side !== dock || fullscreen || excursion || drag) return null;
+    return side;
+  }
+  const tuckUiOpen = () => askOpen || panelOpen || !!inboxCard.getWindow() || todoCardOpen() || (menuAlive() && menuWin.isVisible());
+  // 跟着光标巡视（每 100ms）：渲染端说鼠标在身体或气泡、快捷钮上（ignoring === false）就算停在身上。
+  function tuckTick() {
+    if (!tuckSide()) { tuckHoverAt = tuckLeaveAt = 0; return; }
+    const t = Date.now();
+    let next = tuckOut;
+    if (ignoring === false) {
+      tuckLeaveAt = 0;
+      if (!tuckHoverAt) tuckHoverAt = t;
+      if (t - tuckHoverAt >= TUCK_OUT_MS) next = true;
+    } else {
+      tuckHoverAt = 0;
+      if (tuckOut) { if (!tuckLeaveAt) tuckLeaveAt = t; if (t - tuckLeaveAt >= TUCK_BACK_MS) next = false; }
+    }
+    if (next !== tuckOut) { tuckOut = next; tuckLeaveAt = 0; evaluate(); }
   }
   function hoverTick() {
     if (!alive()) return;
@@ -1163,6 +1264,7 @@ function createHubPetController({
     const c = cursor(), b = winBounds();
     nearTick(c, b);
     awayTick(c, b);
+    tuckTick();
     const inside = c.x >= b.x && c.x < b.x + b.width && c.y >= b.y && c.y < b.y + b.height;
     if (!inside) { lastProbe = ''; if (ignoring === false) setIgnore(true); return; }
     if (ignoring === false) return; // 已接住：离开身体由渲染端的 mousemove / mouseleave 报
@@ -1284,7 +1386,9 @@ function createHubPetController({
     if (plan.fling) send('hub-pet:motion', { phase: 'fly', durationMs: plan.steps[0].durationMs, vx: plan.vx });
     lastRelease = { speed: Math.round(plan.speed), samples: d.samples.length, steps: plan.steps.map(st => st.kind), dock: plan.dock, fling: !!plan.fling, final: plan.final };
     // 先存落点再播动画：滑行、贴边途中恰好进全屏躲边时动画会被打断，落点照样记住（复审 P2-3）。
-    settings.update({ position: plan.final });
+    // 松手贴到整块桌面的外侧边（左右）就收起；拖离边缘就不收（2026-12-11）。刚松手时鼠标还在身上，先不缩，移开 0.6 秒再缩进去。
+    settings.update({ position: plan.final, tuck: plan.dock === 'left' || plan.dock === 'right' ? plan.dock : null });
+    tuckOut = true; tuckHoverAt = 0; tuckLeaveAt = 0;
     savedDetached = false;
     animateTo(plan.steps, () => {
       place(plan.final); // 没有动画步骤但限位改了位置时，窗口也要落到保存的那个位置
@@ -1306,7 +1410,7 @@ function createHubPetController({
     if (d.moved && alive()) {
       const position = currentPos();
       const plan = releasePlan({ samples: [{ t: Date.now(), x: position.x, y: position.y }], position, ...restCtx(position) });
-      settings.update({ position: plan.final });
+      settings.update({ position: plan.final, tuck: plan.dock === 'left' || plan.dock === 'right' ? plan.dock : null });
       savedDetached = false;
       place(plan.final);
       dock = plan.dock;
@@ -1584,7 +1688,7 @@ function createHubPetController({
   // 锁屏期间也停掉每 100ms 的光标巡视和每 6 秒的置顶复查，并告诉渲染端不排帧（2026-12-05 G13）：锁着时没人看得见，也够不着鼠标。
   // 每 4 秒的巡视（提醒、等你确认）照常跑，锁屏期间到的提醒照常排进去，解锁后看得到。
   // 锁屏和睡眠分开记（复审 P2-1）：锁屏后再睡眠、醒来时仍停在锁屏界面，不能因为 resume 就当成已解锁；两样都解除才恢复。
-  let lockedScreen = false, sleeping = false, lockedAt = 0;
+  let lockedScreen = false, sleeping = false, lockedAt = 0, unlockedAt = -Infinity;
   // 系统此刻是否在锁屏界面：true / false；拿不到（老版本、测试替身）为 null。
   function systemLocked() {
     if (typeof overrides.sysLocked === 'boolean') return overrides.sysLocked;
@@ -1616,6 +1720,7 @@ function createHubPetController({
       stopHover(); stopTopWatch();
       if (!quiet && started && alive()) evaluate();
     } else {
+      unlockedAt = now();
       speech.postpone(now() - lockedAt);
       scheduleWalk(WALK_RETRY);
       if (started) { startHover(); startTopWatch(); }
@@ -1660,6 +1765,7 @@ function createHubPetController({
     if (rendererPrefs.reducedMotion) return 'reduced-motion';
     if (screenLocked) return 'locked';
     if (drag || moveTimer || excursion) return 'moving';
+    if (tuckSide()) return 'tucked';   // 贴边收起着：不出来散步（2026-12-11）
     if ((menuAlive() && menuWin.isVisible()) || askOpen || inboxCard.getWindow()) return 'menu';
     if (pose !== 'idle') return 'pose';
     if (speech.snapshot().bubble) return 'speaking';
@@ -1667,7 +1773,7 @@ function createHubPetController({
     return '';
   }
   // force（隔离测试）：跳过「在说话、人走开、频率」这类软条件，但关掉、安静、开会、全屏、减少动态效果照样不走。
-  const HARD_BLOCKS = new Set(['hidden', 'off', 'quiet', 'meeting', 'fullscreen', 'reduced-motion', 'locked', 'moving']);
+  const HARD_BLOCKS = new Set(['hidden', 'off', 'quiet', 'meeting', 'fullscreen', 'reduced-motion', 'locked', 'moving', 'tucked']);
   // 走动途中（出去、坐着、回来）随时要停下的：这些一出现就立即停、直接回原处，不再慢慢走回去。
   const STOP_NOW = new Set(['hidden', 'off', 'quiet', 'meeting', 'fullscreen', 'reduced-motion', 'locked']);
   const sameArea = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
@@ -2134,7 +2240,7 @@ function createHubPetController({
       if (req.op === 'reply') return reply(speech.current && speech.current.id, String(req.choice || ''));
       if (req.op === 'disk-check') return diskWatch ? diskWatch.check() : [];
       if (req.op === 'override') {
-        for (const k of ['idleSec', 'sysLocked', 'busy', 'fullscreen', 'nowShift', 'running', 'meeting', 'sessions', 'known', 'edge', 'waiting', 'hubFocused']) if (k in req) overrides[k] = req[k];
+        for (const k of ['mic', 'idleSec', 'sysLocked', 'busy', 'fullscreen', 'nowShift', 'running', 'meeting', 'sessions', 'known', 'edge', 'waiting', 'hubFocused']) if (k in req) overrides[k] = req[k];
         // r27f：前台窗口（DIP，{ kind:'win', rect } / { kind:'desk' } / null）；传 'real' 改回真实读数。
         if ('virtual' in req) { overrides.virtual = req.virtual === true; if (overrides.virtual && alive()) place(initialPosition()); }
         if ('foreground' in req) { if (req.foreground === 'real') delete overrides.foreground; else overrides.foreground = req.foreground; }
@@ -2178,6 +2284,7 @@ function createHubPetController({
     if (typeof patch.role === 'string' && roles.installed(patch.role)) clean.role = patch.role;
     if (MODE_SET.has(patch.mode)) clean.mode = patch.mode;
     if (typeof patch.peekOnFullscreen === 'boolean') clean.peekOnFullscreen = patch.peekOnFullscreen;
+    if (patch.fullscreenStyle === 'hide' || patch.fullscreenStyle === 'peek') clean.fullscreenStyle = patch.fullscreenStyle;
     if (NOTIFY_MODES.includes(patch.notifyMode)) clean.notifyMode = patch.notifyMode;
     if (typeof patch.notifyMinor === 'boolean') clean.notifyMinor = patch.notifyMinor;
     if (typeof patch.followSessions === 'boolean') clean.followSessions = patch.followSessions;
@@ -2196,7 +2303,15 @@ function createHubPetController({
     if (typeof patch.quietHour === 'boolean') clean.quietUntil = patch.quietHour ? t + 3600000 : 0;
     if (typeof patch.focus === 'boolean') clean.focusUntil = patch.focus ? t + FOCUS_MS : 0;
     if (typeof patch.silentToday === 'boolean') clean.silentDate = patch.silentToday ? localDateKey(t) : '';
-    if (patch.resetPosition === true) clean.position = null;
+    // 「回到当前屏右下角」（2026-12-11，多屏时回到鼠标所在的那块屏，以前总回主屏）：同时取消贴边收起。
+    const reset = patch.resetPosition === true;
+    if (reset) {
+      let display = null;
+      try { display = displayFor(cursor()); } catch (_) { display = null; }
+      clean.position = display && display.id !== screen.getPrimaryDisplay()?.id ? defaultPosition(geom(), display) : null;
+      clean.tuck = null;
+      tuckOut = false; tuckHoverAt = tuckLeaveAt = 0;
+    }
     // 起名（2026-11-17 r27g）：空串＝不起名；「忘掉我的回应」清空回应偏好和说过的句子。
     let renamed = '';
     if (typeof patch.petName === 'string') { clean.petName = cleanName(patch.petName); if (clean.petName && clean.petName !== settings.get().petName) renamed = clean.petName; }
@@ -2212,7 +2327,7 @@ function createHubPetController({
     const prevShow = settings.get().showMode;
     settings.update(clean, { persist: !live });
     if ('showMode' in clean) hintNoticeMode(prevShow);
-    if (clean.position === null) savedDetached = false;
+    if (reset || clean.position === null) savedDetached = false;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
     if (live && settings.isDirty()) {
       // 滚轮调大小时由渲染端停手 600ms 后发最后一次来写盘；这里只留一个兜底（渲染端没发来时 1.5 秒后也写上）。
@@ -2220,13 +2335,13 @@ function createHubPetController({
       flushTimer.unref?.();
     }
     if ('scale' in clean && excursion) abortExcursion({ snapHome: true });
-    if (clean.position === null && excursion) abortExcursion();
+    if ((reset || clean.position === null) && excursion) abortExcursion();
     // 关掉走动：和安静档一样，由 evaluate 里的 guardExcursion 当场停下放回原处。
     if ('scale' in clean) refitWindow(g0);
     if ('peekOnFullscreen' in clean) setFullscreen(screenFull && clean.peekOnFullscreen);
     if ('alwaysTop' in clean) topChanged();
-    if (clean.position === null && alive() && !drag) {
-      // 「回到右下角」：滑回默认位置。
+    if ((reset || clean.position === null) && alive() && !drag) {
+      // 「回到当前屏右下角」：滑过去。
       const to = initialPosition();
       animateTo([{ from: currentPos(), to, durationMs: 420 }], () => {
         dock = dockOf({ position: to, ...restCtx(to) });
@@ -2248,7 +2363,10 @@ function createHubPetController({
     const base = placedBounds();
     if (fullscreen) {
       if (peekFrom) peekFrom = { x: peekFrom.x, y: peekFrom.y + g0.h - g1.h };
-      place(peekTarget({ x: base.x, y: base.y + base.height - g1.h }, g1));
+      // 按躲之前的位置认屏（躲着时身体中心可能已经越过本屏边线，按现在的位置会认成隔壁屏）。
+      const t = peekTarget(peekFrom || { x: base.x, y: base.y + base.height - g1.h }, g1);
+      peekAt = t.side;
+      place(t);
     } else if (!settings.get().position) {
       const pos = defaultPosition(g1);
       place(pos);
@@ -2353,6 +2471,7 @@ function createHubPetController({
     started = false;
     try { onEnabledChange?.(false); } catch (_) {}
     waitSince.clear();   // 关掉再开：按那时的等待重新计时，不沿用旧的「说过」
+    tuckOut = false; tuckHoverAt = tuckLeaveAt = 0;   // 关掉再开：贴边收起从缩着开始（审查 P2-1）
     approveStreak.clear();
     for (const timer of approveTimers) clearTimeout(timer);
     approveTimers.clear();

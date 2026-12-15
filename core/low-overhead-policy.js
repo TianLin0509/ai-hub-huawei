@@ -196,6 +196,8 @@ const BACKGROUND_LINES = [
 function strategyHint() {
   return ['低开销模式（切换立即生效，关掉即恢复原样）', ...BACKGROUND_LINES,
     ...STRATEGY_LINES.map((line, i) => `会话节能 ${i + 1}：${line}`),
+    // 自动续跑（W5，负责人 12-12 #604 定）：只停周期巡检，Hub 重启 / 更新后接上被打断的会话照做（启动时一次，不轮询）。
+    '中断后自动续跑：不再每分钟巡检「疑似停住」；Hub 重启或更新时正在跑的会话，重新打开后照样倒计时续跑',
     '新装默认打开；老用户升级不改任何开关'].join('\n');
 }
 

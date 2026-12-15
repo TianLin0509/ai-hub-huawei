@@ -53,7 +53,7 @@ function rig(t, { area = { x: 0, y: 0, width: 1600, height: 1000 } } = {}) {
   const dbg = req => handles['hub-pet:debug']({ sender: main.webContents }, req);
   const state = () => sent.filter(x => x.channel === 'hub-pet:state').map(x => x.payload).pop();
   const motions = phase => sent.filter(x => x.channel === 'hub-pet:motion' && x.payload.phase === phase).map(x => x.payload);
-  c.setSettings({ enabled: true, introduced: true });
+  c.setSettings({ enabled: true, introduced: true, walk: true, fullscreenStyle: 'peek' });   // 2026-12-11 起默认不散步、全屏隐身；这里测散步
   return { c, ipcMain, pet, dbg, state, motions, power, display };
 }
 const bx = r => r.c.getWindow().getBounds().x;

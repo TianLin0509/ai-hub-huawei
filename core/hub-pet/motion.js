@@ -7,7 +7,7 @@
 const SAMPLE_WINDOW_MS = 180;
 const MIN_SPEED = 260;
 const MAX_SLIDE = 52;
-const SNAP_DISTANCE = 28;
+const SNAP_DISTANCE = 40;   // 2026-12-11：28 → 40，贴边（左右外侧边贴上就收起）更好触发（用户反馈「缩进去的灵敏度要稍微高一些」）
 const SNAP_MS = 190;
 
 function cubicOut(t) { const u = 1 - Math.min(1, Math.max(0, t)); return 1 - u * u * u; }
@@ -343,6 +343,39 @@ function makeWalk(position, toX, sit, rnd) {
   };
 }
 
+// ---------- 全屏躲边往哪条边躲（2026-12-11） ----------
+// 躲边时身体有一大半伸出本屏工作区。以前固定往右躲：三屏横排时左屏、中屏的右边都是交界线，伸出去的那一截显示在隔壁屏上，
+// 看起来就是桌宠「自己跳到两块屏中间」（2026-12-11 用户反馈，三块屏）。现在按「伸出去的那一截会不会落到别的屏上」挑边：
+// 先挑离身体近的左右边，不行换另一边，再不行从屏幕底边探头；都不行返回 'hide'（原地藏起来，全屏结束再出来）。
+// 单屏或认不出本屏时只按远近挑左右，不往别处躲。
+// home：本屏（screen.getAllDisplays() 的一项，带 bounds、workArea）；span：身体可见部分停在工作区里时的范围 { x1, x2, y1, y2 }；
+// overX：往左右躲时伸出工作区边线的宽度；prefer：'left' | 'right'（离得近的那边）。
+function neighborTouches(home, displays, side, lo, hi) {
+  const b = home.bounds;
+  return displays.some(d => {
+    if (!d || d === home || !d.bounds || sameRect(d.bounds, b)) return false;
+    const o = d.bounds;
+    if (side === 'left' || side === 'right') {
+      const touch = side === 'left' ? Math.abs(o.x + o.width - b.x) <= EDGE_TOL : Math.abs(o.x - (b.x + b.width)) <= EDGE_TOL;
+      return touch && Math.min(hi, o.y + o.height) > Math.max(lo, o.y);
+    }
+    const touch = side === 'top' ? Math.abs(o.y + o.height - b.y) <= EDGE_TOL : Math.abs(o.y - (b.y + b.height)) <= EDGE_TOL;
+    return touch && Math.min(hi, o.x + o.width) > Math.max(lo, o.x);
+  });
+}
+function peekSide({ home, displays, span, overX, prefer }) {
+  const sides = prefer === 'left' ? ['left', 'right'] : ['right', 'left'];
+  if (!home || !home.bounds || !Array.isArray(displays) || displays.length < 2) return sides[0];
+  const a = home.workArea || home.bounds, b = home.bounds;
+  for (const side of sides) {
+    // 工作区边和屏幕边之间隔着任务栏：伸出去的那一截还在任务栏那一条里（本屏），不会落到别的屏。
+    const gap = side === 'right' ? (b.x + b.width) - (a.x + a.width) : a.x - b.x;
+    if (overX <= gap + 0.5 || !neighborTouches(home, displays, side, span.y1, span.y2)) return side;
+  }
+  if (!neighborTouches(home, displays, 'bottom', span.x1, span.x2)) return 'bottom';
+  return 'hide';
+}
+
 // 判断某个位置贴在哪条边（启动恢复位置、躲边后回来时用）。
 // 多屏时交界线不算边：传了 displays、那条边在身体这一段被隔壁屏盖住，就不算贴边。
 function dockOf({ position, area, size, inset, displays, body }) {
@@ -353,4 +386,4 @@ function dockOf({ position, area, size, inset, displays, body }) {
   return null;
 }
 
-module.exports = { THROW_SPEED, isThrow, EDGE_TOL, edgeInfo, relaxedRange, restRange, clampRest, FLING_SPEED, GRAVITY, MIN_SPEED, MAX_SLIDE, SNAP_DISTANCE, SNAP_MS, WALK_MAX, WALK_MIN, WALK_SPEED, allowedRange, clampTo, cubicOut, dockOf, flingPlan, flyAt, releasePlan, releaseVelocity, walkIntervals, walkPlan };
+module.exports = { peekSide, THROW_SPEED, isThrow, EDGE_TOL, edgeInfo, relaxedRange, restRange, clampRest, FLING_SPEED, GRAVITY, MIN_SPEED, MAX_SLIDE, SNAP_DISTANCE, SNAP_MS, WALK_MAX, WALK_MIN, WALK_SPEED, allowedRange, clampTo, cubicOut, dockOf, flingPlan, flyAt, releasePlan, releaseVelocity, walkIntervals, walkPlan };

@@ -78,7 +78,7 @@ function warningsOf({ busy, card, outAt, now }) {
  */
 function resumeOf(c) {
   return { key: c.key, source: c.source, action: c.action || '', claimedBy: c.claimedBy || null, claimedLabel: c.claimedLabel || '',
-    reason: one(c.reason || '', 80) };
+    reason: one(c.reason || '', 80), ...(c.autoAt && !c.claimedBy ? { autoAt: Number(c.autoAt) } : {}), ...(c.autoOffCode ? { autoOffCode: c.autoOffCode } : {}) };
 }
 function buildRunningOverview({ sessions = [], cards = [], teams = [], resume = [], now = Date.now(), facts = () => ({}) } = {}) {
   const cardOf = new Map((cards || []).map(c => [c.sessionId, c]));

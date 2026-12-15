@@ -88,7 +88,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
         <div><b>大小与位置</b><small>拖动滑块调大小，脚的位置不动；拖到哪里就记住哪里。</small></div>
         <div class="pet-tab-size"><input type="range" min="${SIZE_MIN}" max="${SIZE_MAX}" step="1" value="${sizePct(s.scale)}" data-pet-size aria-label="桌宠大小"><span data-pet-size-label>${sizePct(s.scale)}%</span>
           <button type="button" class="pet-tab-mini" data-pet="sizeReset"${sizePct(s.scale) === 100 ? ' disabled' : ''}>原大小</button>
-          <button type="button" class="pet-tab-mini" data-pet="resetPosition"${s.enabled ? '' : ' disabled'}>回到右下角</button></div>
+          <button type="button" class="pet-tab-mini" data-pet="resetPosition"${s.enabled ? '' : ' disabled'}>回到当前屏右下角</button></div>
       </div>
       <div class="pet-tab-row">
         <div><b>说话频率</b><small>${esc(MODE_NOTES[s.mode] || '')}；提醒每小时最多开口 3 次，通知卡片不受限。</small></div>
@@ -126,11 +126,11 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
           <label class="pet-tab-switch"><input type="checkbox" data-pet="followSessions"${s.followSessions !== false ? ' checked' : ''}><span></span></label>
         </div>
         <div class="pet-tab-half">
-          <div><b>显示成长与伴生星灵</b><small>展示等级铭牌、星盘光环与伴生小灵；偏爱极简办公可关掉。</small></div>
+          <div><b>显示成长与伴生星灵</b><small>鼠标停在桌宠上、升级时才露出等级牌、星盘光环与伴生小灵；关掉就一直不显示。</small></div>
           <label class="pet-tab-switch"><input type="checkbox" data-pet="showGrowth"${s.showGrowth !== false ? ' checked' : ''}><span></span></label>
         </div>
         <div class="pet-tab-half">
-          <div><b>全屏时躲到屏幕边</b><small>演示、看视频时缩到右边只露一点。</small></div>
+          <div><b>全屏时藏起来</b><small>演示、看视频时先藏起来，结束自动回来；期间的提醒攒着等你看。</small></div>
           <label class="pet-tab-switch"><input type="checkbox" data-pet="peekOnFullscreen"${s.peekOnFullscreen !== false ? ' checked' : ''}><span></span></label>
         </div>
       </div>
@@ -144,7 +144,7 @@ function mountPetSettingsTab(container, { ipcRenderer, window, document }) {
           <label class="pet-tab-switch"><input type="checkbox" data-pet="dblTodo"${s.dblClick !== 'assistant' ? ' checked' : ''}><span></span></label>
         </div>
         <div class="pet-tab-half">
-          <div><b>偶尔在任务栏上走走</b><small>十来分钟踱几步，只走桌面空白处。</small></div>
+          <div><b>偶尔在任务栏上走走</b><small>默认关；打开后十来分钟踱几步，只走桌面空白处。</small></div>
           <label class="pet-tab-switch"><input type="checkbox" data-pet="walk"${s.walk !== false ? ' checked' : ''}><span></span></label>
         </div>
       </div>

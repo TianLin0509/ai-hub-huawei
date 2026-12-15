@@ -11,7 +11,13 @@ function registerCompanyForumIpc(ipcMain, service, { shell, browser } = {}) {
     'check-docs': async () => { await service.sync({ sites: ['w3'], reason: 'docs' }); return service.status(); },
     summarize: () => service.summarize(service.status().day),
     login: request => service.login(String(request?.site || '')),
-    'set-settings': request => ({ ok: true, settings: service.setSettings(request || {}) }),
+    // 改了保留天数会删旧存档：等删完再回，页面据此重排的头版就是删后的（复审 P2-1）。
+    'set-settings': async request => {
+      if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('设置格式不对');
+      const settings = service.setSettings(request);
+      await service.pruning;
+      return { ok: true, settings };
+    },
     'open-url': async request => {
       const url = String(request?.url || '');
       if (!service.allowedUrl(url)) throw new Error('只能打开这几个公司站点的网址');
@@ -19,6 +25,11 @@ function registerCompanyForumIpc(ipcMain, service, { shell, browser } = {}) {
       return { ok: true };
     },
     'clear-login': async () => { await browser?.clearLogin?.(); return { ok: true }; },
+    // 今日看点头版（第 1 期）：某天的头版（不给日子就是最新一期；markRead 时顺手记「今天看过」）、关注词增删。
+    // 入参由 service 校验：日子只认 YYYY-MM-DD，关注词只认字符串数组，不合格就拒绝、原值不动（复审 P1-1）。
+    frontpage: request => service.frontpage(request?.day ?? '', { markRead: request?.markRead === true }),
+    'set-watch-words': request => ({ ok: true, watchWords: service.setWatchWords(request?.words) }),
+    'mark-read': () => ({ ok: true, readDays: service.markRead() }),
     'open-session': async () => ({ ok: true, sessionId: await service.ensureSession() }),
   };
   for (const [name, handler] of Object.entries(handlers)) {

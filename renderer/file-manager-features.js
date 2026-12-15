@@ -21,6 +21,12 @@ const ICON = {
 };
 const svg = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
 
+// 「最近修改」只要最新的 RECENT_LIMIT 条（#2670）：主进程限时扫描、按修改时间截断，界面不再一次画上万行。其他页签请求不变。
+const RECENT_LIMIT = 200;
+// 类型筛选与隐藏项开关随请求带给主进程，先筛再截条数；分类表在 core/file-type-groups.js，两边共用。
+const scanPayload = (mode, root, query, view = {}) => ({ root, query, recent: mode === 'recent',
+  ...(mode === 'recent' ? { limit: RECENT_LIMIT, type: view.type || 'all', showHidden: view.showHidden !== false } : {}) });
+
 // 选择、右键菜单、批量操作、交付记录、自动刷新；视图偏好与根目录下拉分别在
 // file-manager-view-options.js 与 file-manager-root-menu.js。
 function createFileManagerFeatures(o) {
@@ -289,7 +295,7 @@ function createFileManagerFeatures(o) {
     const id = ++scanVersion; const root = state.root; const query = state.query;
     results = null; o.renderTree();
     try {
-      const result = await invoke('scan', { root, query, recent: view.mode === 'recent' });
+      const result = await invoke('scan', scanPayload(view.mode, root, query, view));
       if (id !== scanVersion || root !== state.root || !o.isOpen()) return;
       results = result;
     } catch (error) { if (id !== scanVersion) return; results = { error: error.message }; }
@@ -532,6 +538,7 @@ function createFileManagerFeatures(o) {
           loadView();
           return;
         }
+        if (next.mode === 'recent' && (next.type !== before.type || next.showHidden !== before.showHidden)) { void scan(); return; }
         o.renderTree();
       },
     });
@@ -628,4 +635,4 @@ function createFileManagerFeatures(o) {
   };
 }
 
-module.exports = { createFileManagerFeatures, formatSize };
+module.exports = { createFileManagerFeatures, formatSize, scanPayload };

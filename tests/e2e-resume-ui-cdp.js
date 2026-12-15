@@ -44,6 +44,8 @@ async function main() {
   const deadPid = 999992;
   fs.writeFileSync(path.join(DATA, 'auto-resume', `live-${deadPid}.json`), JSON.stringify({ pid: deadPid, writtenAt: Date.now() - 60000,
     sessions: [{ id: 'old-1', kind: 'codeagent', title: '夜里的回归测试', transcriptPath: tx }] }));
+  // 本驱动测的是「手点续跑」：关掉 W5 自动续跑（默认开），免得预放的卡 60 秒后自己续、和手点抢跑。自动续跑另见 e2e-w5-auto-resume-real-cdp.js。
+  fs.writeFileSync(path.join(DATA, 'optional-features.json'), JSON.stringify({ autoResume: false }));
   const result = { checks: [], screenshots: [], ok: false };
   let hub, client;
   const shot = async name => {

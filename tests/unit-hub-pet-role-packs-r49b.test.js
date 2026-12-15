@@ -2,6 +2,8 @@
 // r49b：拟人形象（鲸鱼娘、Claude 娘、GPT 娘）下载包。发布前核对：目录与包的字节数、SHA-256；包能过客户端校验；
 // 四姿态 400 像素；有动画的两个带打字 5 帧与 5 段待机小动作；每个包带完整署名（作者、协议、作者原话、改动说明、协议全文）；
 // 设置页卡片显示「形象来源与授权」，装好前给一句话、装好后给全文。
+// 2026-12-11 三期：目录升到 1.3.0（鲸鱼娘改为随程序自带，Claude、GPT 换成补全动作的新包，见 unit-hub-pet-avatars-p3-1211）；
+// 这里改为核对 1.2.0 旧包文件原样保留——内源上的旧版本不删，还没升级的客户端照旧按自己带的 1.2.0 目录下载。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -15,9 +17,12 @@ const { mountPetSettingsTab } = require('../renderer/hub-pet/pet-settings-tab');
 const DIR = path.join(__dirname, '..', 'tools', 'hub-pet-packs');
 const FRAME = 400;
 const PACKS = {
-  '19-whale-maid': { name: '鲸鱼娘', anim: true, authors: ['上善无形', 'ZipZipPipe', 'PC2005-cloud / dsh-pet'] },
-  '21-claude-girl': { name: 'Claude 娘', anim: true, authors: ['ZipZipPipe', 'ApprenTice', 'Houraiji9 / ai-pet-7in1'] },
-  '23-gpt-girl': { name: 'GPT 娘', anim: false, authors: ['ZipZipPipe', 'ZipZipPipe-character-pack'] },
+  '19-whale-maid': { name: '鲸鱼娘', anim: true, authors: ['上善无形', 'ZipZipPipe', 'PC2005-cloud / dsh-pet'],
+    bytes: 1199696, sha256: '5a7d600683481efdb603d92576bfab142d517c96825bfd488da1943c23b36ab2' },
+  '21-claude-girl': { name: 'Claude 娘', anim: true, authors: ['ZipZipPipe', 'ApprenTice', 'Houraiji9 / ai-pet-7in1'],
+    bytes: 1389616, sha256: 'ac9cb65685cd4f0761850a0be0a8803786a9ba7fd07738bac7b2f6811733957f' },
+  '23-gpt-girl': { name: 'GPT 娘', anim: false, authors: ['ZipZipPipe', 'ZipZipPipe-character-pack'],
+    bytes: 182088, sha256: 'a4c3a317b87cf466a5e4d153cc3e8e4604c0a2e4d5dff7a68e6027f922989529' },
 };
 
 function webpSize(buf) {
@@ -27,27 +32,18 @@ function webpSize(buf) {
   if (kind === 'VP8L') { const b = buf.readUInt32LE(21); return [1 + (b & 0x3fff), 1 + ((b >> 14) & 0x3fff)]; }
   throw new Error('未知 WebP 头 ' + kind);
 }
-const catalog = JSON.parse(fs.readFileSync(path.join(DIR, 'catalog.json'), 'utf8'));
-
-test('三个拟人形象列在内置角色清单与在线目录里，目录顶层为 1.2.0、带一句话署名，并各有缩略图', () => {
-  const c = R.validateCatalog(catalog);
-  assert.equal(c.version, '1.2.0');
-  for (const [id, want] of Object.entries(PACKS)) {
-    assert.equal(ROLES.find(r => r.id === id)?.name, want.name, id);
-    const entry = c.packs.find(p => p.id === id);
-    assert.equal(entry?.version, '1.2.0', id);
-    assert.match(entry.credit, /ZipZipPipe/);
-    assert.match(entry.credit, /CC BY-NC-SA 4\.0/);
+test('三个拟人形象仍在内置角色清单里，并各有缩略图（显示名三期起去掉「娘」字）', () => {
+  for (const id of Object.keys(PACKS)) {
+    assert.ok(ROLES.some(r => r.id === id), id);
     assert.ok(fs.existsSync(path.join(__dirname, '..', 'renderer', 'assets', 'hub-pet', 'thumbs', id + '.webp')), id + ' 缩略图');
   }
 });
 
 for (const [id, want] of Object.entries(PACKS)) {
-  test(`${id}：字节数与哈希对得上，四姿态 400 像素，署名完整`, () => {
-    const entry = catalog.packs.find(p => p.id === id);
-    const raw = fs.readFileSync(path.join(DIR, entry.file));
-    assert.equal(raw.length, entry.bytes);
-    assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), entry.sha256);
+  test(`${id} 1.2.0 旧包：原样保留（字节数与哈希不变），四姿态 400 像素，署名完整`, () => {
+    const raw = fs.readFileSync(path.join(DIR, `${id}-1.2.0.json`));
+    assert.equal(raw.length, want.bytes);
+    assert.equal(crypto.createHash('sha256').update(raw).digest('hex'), want.sha256);
     assert.ok(raw.length <= 1.6 * 1024 * 1024, '单包不超过约 1.6 MB');
     const p = R.validatePack(JSON.parse(raw.toString('utf8')));
     assert.equal(p.name, want.name);

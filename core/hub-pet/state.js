@@ -15,10 +15,15 @@ const ROLES = Object.freeze([
   { id: '07-shiba', name: '柴犬' },
   { id: '09-hamster', name: '仓鼠' },
   { id: '11-cockatiel', name: '玄凤' },
-  // 拟人形象（2026-11-18 r49b）：在线下载，包里带形象来源与授权全文，设置页卡片上可点开看。
+  // 拟人形象（2026-11-18 r49b）：包里带形象来源与授权全文，设置页卡片上可点开看。
+  // 2026-12-11 三期：鲸鱼娘随程序自带并做新装默认形象；其余在线下载，补全动作，新增 Gemini / Kimi / GLM / Grok，显示名去掉「娘」字。
   { id: '19-whale-maid', name: '鲸鱼娘' },
-  { id: '21-claude-girl', name: 'Claude 娘' },
-  { id: '23-gpt-girl', name: 'GPT 娘' },
+  { id: '21-claude-girl', name: 'Claude' },
+  { id: '23-gpt-girl', name: 'GPT' },
+  { id: '25-gemini', name: 'Gemini' },
+  { id: '27-kimi', name: 'Kimi' },
+  { id: '29-glm', name: 'GLM' },
+  { id: '31-grok', name: 'Grok' },
 ]);
 
 const SHOW_MS = 8000;           // 气泡停留 8 秒后收成小圆点

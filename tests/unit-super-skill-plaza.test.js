@@ -139,7 +139,7 @@ test('一键装齐新人必装：已装的自动跳过、装不了的单列原�
 test('官方命令行参数：只拼白名单，编号与目标带特殊字符一律拒绝', () => {
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'skill', id: 'mr-reviewer', client: 'claudecode' }), ['skill', 'add', 'mr-reviewer', '--client', 'claudecode', '-g', '-f']);
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'mcp', id: 'Codehub-Mcp-Server', client: 'codeAgent' }), ['mcp', 'add', 'Codehub-Mcp-Server', '--client', 'codeAgent', '-g', '--force']);
-  assert.deepEqual(scenes.buildAgcArgs({ kind: 'cli', id: 'wiki-cli', client: 'claudecode' }), ['install', 'wiki-cli', '-t', 'cli', '--client', 'claudecode']);
+  assert.deepEqual(scenes.buildAgcArgs({ kind: 'cli', id: 'wiki-cli', client: 'claudecode' }), ['cli', 'add', 'wiki-cli']);
   for (const id of ['a&calc', 'x;rm', '../x', 'a b', '-g', 'a|b', 'a"b', 'a`b', '%PATH%', 'x\nY', '']) {
     assert.throws(() => scenes.buildAgcArgs({ kind: 'skill', id, client: 'claudecode' }), /不允许|编号/, `拒绝 ${JSON.stringify(id)}`);
   }

@@ -812,5 +812,7 @@
   "目录较大，只找了一部分，暂未找到「{0}」；继续打字缩小范围或重新查找": "Large folder, only part was searched and \"{0}\" was not found yet; keep typing to narrow it down or search again",
   "目录较大，只找了一部分，暂未列到文件；继续打字缩小范围或重新查找": "Large folder, only part was searched and no files were listed yet; keep typing to narrow it down or search again",
   "· {0} 项被沙箱拦下": "· {0} blocked by sandbox",
-  "· {0} 项没放行": "· {0} not allowed"
+  "· {0} 项没放行": "· {0} not allowed",
+  "卡片方式这次没起来，已自动改用终端继续，对话不受影响，一般不用处理。": "Card mode did not start this time, so the session switched to the terminal automatically. The conversation is unaffected; usually nothing needs to be done. ",
+  "原因：": "Reason: "
 }

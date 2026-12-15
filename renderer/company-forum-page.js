@@ -23,7 +23,10 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     active: () => page && !page.hidden && !!data?.sites?.some(s => s.login === 'waiting'),
     tick: () => page.querySelectorAll('[data-cf-elapsed]').forEach(x => { const t0 = Number(x.dataset.cfElapsed) || 0; if (t0) x.textContent = `已用 ${Math.max(0, Math.round((Date.now() - t0) / 1000))} 秒`; }),
   });
-  let source = 'w3';     // 当前来源页签：站点 id 或 'overview'
+  let source = 'front';  // 当前来源页签：'front'（今日看点头版，默认第一个）、站点 id 或 'overview'（AI 看点）
+  // 今日看点头版（2026-12-11 第 1 期）：fp = 主进程算好的那一期；fpDay 空 = 最新一期；翻页时先动画再换版。
+  // fpSeq：每次取头版编号，只认最新一次的结果（新请求覆盖旧的，不丢）；fpFlipping：翻页动画期间定时刷新不重画版面；fpVer：取这期时的存档版本，存档变了就重排。
+  let fp = null, fpDay = '', fpErr = '', fpLoading = false, fpFlip = '', fpVer = -1, fpSeq = 0, fpFlipping = false, wordsEdit = false, fightOpen = false;
   let perPage = 10;      // 一列一页放几条（按高度算）
   const pageNo = {};     // 每个榜翻到第几页：'站点|榜' → 0 起
   const ORDER = ['w3', 'xinsheng', 'jx'];
@@ -120,11 +123,12 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
   }
   const isNew = (p, siteId) => !!p.firstSeen && data.now - p.firstSeen < NEW_MS && !(siteId && seen[seenKey(siteId, p)] && fresh(seen[seenKey(siteId, p)]));
   function sourcesHtml() {
-    const tabs = sites().map(s => {
+    const tabs = [`<button type="button" role="tab" class="cf-source${source === 'front' ? ' on' : ''}" data-cf="source" data-source="front">今日看点</button>`];
+    tabs.push(...sites().map(s => {
       const entry = entryOf(s.id), fresh = (entry?.lists || []).flatMap(l => l.posts).filter(p => isNew(p, s.id)).length;
       const mark = entry?.needsLogin ? '<i class="cf-dot warn" title="没能自动登录"></i>' : entry && !entry.ok ? '<i class="cf-dot warn" title="没取到"></i>' : fresh ? `<i class="cf-new-n" title="24 小时内新出现、还没点开看过的发文">${fresh} 新</i>` : '';
       return `<button type="button" role="tab" class="cf-source${source === s.id ? ' on' : ''}" data-cf="source" data-source="${s.id}" title="${esc(s.name)}">${esc(s.short)}${mark}</button>`;
-    });
+    }));
     const n = (data.snapshot?.overview || []).length;
     tabs.push(`<button type="button" role="tab" class="cf-source${source === 'overview' ? ' on' : ''}" data-cf="source" data-source="overview">AI 看点${n ? `<i class="cf-n">${n}</i>` : ''}</button>`);
     const cur = entryOf(source);
@@ -144,8 +148,141 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     const items = (snap.overview || []).map(o => `<li>${esc(o.text)}${(o.refs || []).map(r => `<button type="button" class="cf-ref" data-cf="jump" data-key="${esc(postKey(r.site, r.title))}" title="${esc(r.title)}">${esc(refLabel(r))}</button>`).join('')}</li>`).join('');
     const note = snap.summaryNote && !snap.summarizing ? `<p class="cf-note">${esc(snap.summaryNote)}</p>` : '';
     const redo = !snap.summarizing && !data.job && (snap.picked || []).length ? '<button type="button" class="cf-link" data-cf="summarize">重新整理</button>' : '';
-    return notice + `<article class="cf-overview"><div class="cf-ov-head"><b>今日看点</b>${snap.summaryAt ? `<span class="cf-time">AI 整理于 ${when(snap.summaryAt)}</span>` : ''}<span class="cf-sp"></span>${redo}</div>
+    return notice + `<article class="cf-overview"><div class="cf-ov-head"><b>AI 看点</b>${snap.summaryAt ? `<span class="cf-time">AI 整理于 ${when(snap.summaryAt)}</span>` : ''}<span class="cf-sp"></span>${redo}</div>
       ${items ? `<ol>${items}</ol>` : snap.summarizing ? '<p class="cf-note run">AI 正在读帖子、写看点…</p>' : '<p class="cf-note">还没有 AI 看点。</p>'}${note}</article>`;
+  }
+  // ---------- 今日看点头版（数据全由主进程 core/company-forum/frontpage.js 算好，这里只排版） ----------
+  const dayOf = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const shortDay = k => `${Number(k.slice(5, 7))} 月 ${Number(k.slice(8, 10))} 日`;
+  function issueLabel(day) {
+    const y = new Date(`${fp.today}T12:00:00`); y.setDate(y.getDate() - 1);
+    return { n: fp.issueDays.indexOf(day) + 1, name: day === dayOf(y) ? '昨天' : shortDay(day) };
+  }
+  const keepOptions = cur => [[30, '30 天'], [90, '90 天'], [365, '365 天'], [0, '永久']]
+    .concat([30, 90, 365, 0].includes(Number(cur)) ? [] : [[Number(cur), `${cur} 天`]])
+    .map(([v, t]) => `<option value="${esc(v)}"${Number(cur) === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  const link = (url, title, cls = '') => url ? `<a href="#" class="${cls}" data-cf="open" data-url="${esc(url)}" title="${esc(title)}（点开用系统浏览器打开原文）">${esc(title)}</a>` : `<span class="${cls}">${esc(title)}</span>`;
+  // 「重试免密登录」按钮：和各站页签里的同一个（data-cf="login"），登录中显示已用秒数。
+  function loginButton(site) {
+    const waiting = site.login === 'waiting';
+    return `<button type="button" class="cf-btn primary" data-cf="login" data-site="${esc(site.id)}"${waiting ? ' disabled' : ''}>${waiting ? `${site.loginWindow ? '登录窗口已打开…' : '免密登录中…'} <span data-cf-elapsed="${Number(site.loginSince) || 0}">已用 ${Math.max(0, Math.round((Date.now() - (Number(site.loginSince) || Date.now())) / 1000))} 秒</span>` : `重试${esc(site.short || site.name)}免密登录`}</button>`;
+  }
+  const loginSites = () => sites().filter(s => entryOf(s.id)?.needsLogin);
+  // 没登录以外的原因没取到的站（打不开、页面改版等）：今天同步过才算。
+  const failedSites = () => (data.today ? sites().filter(s => { const e = entryOf(s.id); return e && !e.ok && !e.needsLogin; }) : []);
+  // 头版上方的提示条（复审 P1-2，开箱即用）：同步出错、还不知道域名、某站没登上，就地给原因和按钮，和各站页签的提示一致。
+  function frontNoticeHtml() {
+    const parts = [];
+    if (data.syncError) parts.push(`<span class="bad">${esc(data.syncError)}</span>`);
+    if (!data.domain && !data.syncing) parts.push('<span class="bad">还不知道公司站点的域名，取不到今天的内容。</span><button type="button" class="cf-btn primary" data-cf="settings">填写域名</button>');
+    const need = loginSites();
+    if (need.length) parts.push(`<span class="bad">${esc(need.map(s => s.short || s.name).join('、'))}没能自动登录，今天这几个站的内容没取到。</span>${need.map(loginButton).join('')}`);
+    const failed = failedSites();
+    if (failed.length && !data.syncing) parts.push(`<span class="bad">${esc(failed.map(s => s.short || s.name).join('、'))}今天没取到（点对应页签看原因）。</span><button type="button" class="cf-btn" data-cf="sync">重新取</button>`);
+    return parts.length ? `<div class="cf-fp-notice" role="alert">${parts.join('')}</div>` : '';
+  }
+  function frontHtml() {
+    if (!fp) return fpErr ? `<p class="cf-note bad pad" role="alert">头版没排出来：${esc(fpErr)} <button type="button" class="cf-link" data-cf="fp-retry">重试</button></p>` : '<p class="cf-note run pad">正在排今天的头版…</p>';
+    const p = fp.page;
+    if (!p) {
+      // 还没有任何一期：没域名、待登录、同步出错时和原来的默认页签一样就地给按钮，不只给「刷新」。
+      if (!data.domain && !data.syncing) return emptyHtml();
+      const need = loginSites();
+      if (need.length && !data.syncing) {
+        const notice = data.syncError ? `<p class="cf-note bad" role="alert">${esc(data.syncError)}</p>` : '';
+        return notice + need.map(s => { const e = entryOf(s.id), hint = e.weclawHint === 'open' ? require('./weclaw-hint').hintHtml('data-cf', 'cf-btn') : ''; return `<div class="cf-login"><p>${esc(s.loginError || e.error)}</p>${loginButton(s)}${hint}</div>`; }).join('') + '<p class="cf-note pad">站点域名不对？<button type="button" class="cf-link" data-cf="settings">检查域名设置</button></p>';
+      }
+      // 同步过但一个站都没取到：逐站写原因（如打不开、页面改版），给「重新取」和「设置」（域名可能不对）。
+      const failed = failedSites();
+      if (failed.length && !data.syncing) {
+        const bad = data.syncError ? `<p class="cf-note bad" role="alert">${esc(data.syncError)}</p>` : '';
+        return bad + `<div class="cf-login">${failed.map(s => `<p>${esc(entryOf(s.id).error || `${s.name}没取到`)}</p>`).join('')}<button type="button" class="cf-btn primary" data-cf="sync">重新取</button> <button type="button" class="cf-btn" data-cf="settings">检查域名设置</button></div>`;
+      }
+      const why = data.syncing ? '正在取今天的内容，取到后自动排成第 1 期。' : data.snapshot ? '存档里还没有取到内容的日子。点「刷新」重新取一次。' : '还没有存档。点「刷新」取今天的内容，取到后这里就是第 1 期。';
+      const bad = data.syncError ? `<p class="cf-note bad" role="alert">${esc(data.syncError)}</p>` : '';
+      return bad + `<article class="cf-overview empty">${esc(why)}${data.syncing ? '' : '<button type="button" class="cf-btn primary" data-cf="sync">刷新</button>'}</article>`;
+    }
+    const isToday = p.day === fp.today, latest = fp.issueDays[fp.issueDays.length - 1];
+    const prev = p.prevIssue ? issueLabel(p.prevIssue) : null;
+    const nav = (prev ? `<button type="button" class="cf-fp-btn" data-cf="fp-go" data-day="${esc(p.prevIssue)}">‹ 往期：翻到${prev.name === '昨天' ? '' : ' '}${esc(prev.name)} 第 ${prev.n} 期</button>` : '')
+      + (p.day !== latest ? `<button type="button" class="cf-fp-btn" data-cf="fp-go" data-day="">${latest === fp.today ? '回到今天' : '回到最新'} 第 ${fp.issueDays.length} 期 ›</button>` : '');
+    // 报头：右侧是心声情绪天气（模型打类别、程序数占比，带样本数）；没有就空着。
+    const M = p.mood;
+    const moodHtml = M ? `<div class="r mood"><small>心声情绪天气</small><b>${esc(M.sky)}</b><span>${M.rows.map(r => `${esc(r.name)} 约 ${r.share}%`).join(' · ')}（${M.total} 条跟帖）</span></div>` : '<div class="r"></div>';
+    const mast = `<div class="cf-mast"><div class="l"><b>第 ${p.issue} 期</b><br>${esc(p.year)} 年 ${esc(p.dateText)} · ${esc(p.weekday)}<br>${isToday ? '今天' : '这天'}读了 ${p.readCount} 篇正文${p.replyCount ? `、${p.replyCount} 条跟帖` : ''}</div>
+      <div class="t"><h2>今日看点</h2><div>帖子早报</div></div>${moodHtml}</div><div class="cf-rule2"></div>`;
+    const words = p.watchWords || [];
+    const wordsHtml = wordsEdit
+      ? `<span class="cf-fp-edit">与你有关：<input data-f="fp-words" value="${esc(words.join('、'))}" placeholder="用顿号分开，例如 部门名、城市" aria-label="关注词"><button type="button" class="cf-fp-btn" data-cf="fp-words-save">保存</button><button type="button" class="cf-link" data-cf="fp-words-cancel">取消</button></span>`
+      : `与你有关：<span class="kw">${words.length ? esc(words.join('、')) : '还没有关注词'}</span><button type="button" class="cf-link" data-cf="fp-words">${words.length ? '改' : '添加'}</button>`;
+    const toc = [`今日要闻 ${p.toc.lead}`, p.toc.shen ? `神评 ${p.toc.shen}` : '', p.toc.official ? `对照 ${p.toc.official}` : '', `数字 ${p.toc.numbers}`, `待办 ${p.toc.todo}`].filter(Boolean).join(' · ');
+    const strip = `<div class="cf-strip"><span>${toc}</span><span class="cf-fp-words">${wordsHtml}</span><span class="cf-sp"></span>${isToday ? '' : `<span class="cf-fp-past">正在看往期</span>`}<button type="button" class="cf-fp-btn" data-cf="fp-copy" title="复制标题和数字（纯文字，不含任何跟帖原话）">复制成文字</button>${nav}</div>`;
+    const L = p.lead, F = p.fight;
+    // 吵架现场的条：按楼层口径的占比（「约」+ 样本数），点「看吵架现场」在下方展开各派原话。
+    const bar = F ? `<div class="cf-fbar"><span class="bars">${F.groups.map((g, i) => `<i class="g${g.id === 0 ? 0 : i + 1}" style="width:${g.share}%"></i>`).join('')}</span><span class="lg">${F.groups.map(g => `${esc(g.name)} 约 ${g.share}%`).join(' · ')}</span><button type="button" class="cf-link" data-cf="fp-fight">${fightOpen ? '收起吵架现场 ↑' : '看吵架现场 ↓'}</button></div>` : '';
+    const lead = L ? `<div class="cf-lead"><div class="kicker">头条 <span>${L.rule === 'replies' ? '· 全站回复最多' : '· 跨榜出现最多'}</span>${L.aiTitle ? `<span class="orig">原帖：${link(L.url, L.title)}</span>` : ''}</div>
+      ${link(L.url, L.aiTitle || L.title, 'hl')}<div class="deck">${L.facts.map(esc).join('<i>·</i>')}</div>${bar}</div>` : '';
+    const S = p.shen;
+    const shen = S ? `<aside class="cf-shen"><h3>今日神评<span>全站最高赞</span></h3><blockquote>「${esc(S.first.text)}」</blockquote>
+      <div class="src">${esc(S.first.siteName)}《${link(S.first.url, S.first.title)}》${S.first.floor ? ` · ${S.first.floor} 楼` : ''} · 赞 <b>${S.first.likes}</b></div>
+      ${S.second ? `<div class="second"><span>亚军</span>「${esc(S.second.text)}」 赞 ${S.second.likes}</div>` : ''}</aside>` : '';
+    const top = `<div class="cf-toprow${shen ? ' two' : ''}">${lead}${shen}</div>`;
+    const cols = (p.official ? [officialHtml(p.official), numbersHtml(p.numbers), dueHtml(p.deadlines)] : [numbersHtml(p.numbers), dueHtml(p.deadlines), boardsHtml(p.boards)]).filter(Boolean);
+    const lower = F && fightOpen ? fightHtml(F) : `<div class="cf-lower" style="grid-template-columns:${cols.map(c => c.w).join(' ') || '1fr'}">${cols.map(c => c.html).join('')}</div>`;
+    const streak = Number(fp.streak) || 0;
+    const editor = p.fight || p.official || p.mood || L?.aiTitle ? '<span class="ed">本期 AI 只做归类和挑原句：发文只摘原句，跟帖只取原话，占比由程序数。</span>' : '';
+    const foot = `<div class="cf-fp-foot"><span class="end">读完了，约 ${p.minutes} 分钟。</span>${editor}<span class="cf-sp"></span>${streak ? `<span>连续看了 ${streak} 天</span><span class="dots">${[0, 1, 2, 3, 4].map(i => `<i class="${i < Math.min(streak, 5) ? '' : 'o'}"></i>`).join('')}</span>` : ''}</div>`;
+    const flip = fpFlip; fpFlip = '';
+    return `<div class="cf-paper${flip ? ' flip-' + flip : ''}">${frontNoticeHtml()}${mast}${strip}${top}${lower}${foot}</div>`;
+  }
+  // 今日数字：反差最大的一条做大数字（带本期 / 对比两根条），其余小字；存档不够的写「存档满 X 天后出现」。
+  function numbersHtml(n) {
+    if (!n) return null;
+    const big = n.items.find(x => x.key === n.big), rest = n.items.filter(x => x !== big);
+    let top = '';
+    if (big) {
+      const has = big.prev !== null && big.prev !== undefined, max = Math.max(big.value, big.prev || 0, 1);
+      const bars = has ? `<div class="cmp"><span>${big.key === 'appoint' ? '本月' : '这一期'}</span><i style="width:${Math.round(big.value / max * 100)}%"></i><b>${big.value}</b><span>${esc(big.prevLabel || '上一期')}</span><i class="g" style="width:${Math.round(big.prev / max * 100)}%"></i><b>${big.prev}</b></div>` : '';
+      top = `<div class="bign">${big.value}<small>${esc(big.unit)}</small></div><div class="numtxt">${esc(big.text)}</div>${bars}`;
+    }
+    const mini = rest.length ? `<div class="mini${big ? '' : ' first'}">${rest.map(x => `<div>${esc(x.text)}</div>`).join('')}</div>` : '';
+    return { w: '1.15fr', html: `<section class="cf-fcol"><h3>今日数字<span>程序算的</span></h3>${top}${mini}</section>` };
+  }
+  // 官方说·大家说：左边发文原句（模型挑、逐字核对过），右边标题对得上的论坛帖里赞最高的跟帖原话。只引用、不评论。
+  function officialHtml(list) {
+    if (!list || !list.length) return null;
+    const rows = list.map(o => `<div class="ofr"><div><span class="who">官方说</span>「${esc(o.quote)}」</div><div><span class="who">大家说</span>「${esc(o.reply.text)}」 <small>赞 ${o.reply.likes}</small></div>
+      <div class="meta">${link(o.docUrl, o.docTitle)} · ${esc(o.siteName)}《${link(o.postUrl, o.postTitle)}》${o.reply.floor ? ` ${o.reply.floor} 楼` : ''}</div></div>`).join('');
+    return { w: '1.25fr', html: `<section class="cf-fcol"><h3>官方说 · 大家说<span>原句对照，不加评论</span></h3>${rows}</section>` };
+  }
+  // 吵架现场（点头条下的「看吵架现场」展开，盖住下面三栏）：各派约占比（按楼层；另给按赞加权）、每派赞最高的 2–3 条原话。
+  function fightHtml(F) {
+    const cols = F.groups.map((g, i) => `<section class="cf-fg g${g.id === 0 ? 0 : i + 1}"><div class="pct">约 ${g.share}%<b>${esc(g.name)}</b><small>${g.n} 条 · 按赞加权约 ${g.wshare}%</small></div><i class="bar" style="width:${g.share}%"></i>
+      ${g.quotes.slice(0, 3).map(q => `<blockquote>「${esc(q.text)}」<small>${q.floor ? `${q.floor} 楼 · ` : ''}赞 ${q.likes}</small></blockquote>`).join('')}</section>`).join('');
+    return `<div class="cf-fight"><div class="hd"><b>吵架现场</b><span>读了点赞前 ${F.read} 条跟帖（全帖约 ${F.total} 楼${F.skipped ? `，不便引用的 ${F.skipped} 条已略过` : ''}），按观点归类，只引用、不评判</span><span class="cf-sp"></span><button type="button" class="cf-fp-btn" data-cf="fp-fight">收起 ↑</button></div>
+      <div class="cols" style="grid-template-columns:repeat(${F.groups.length},minmax(0,1fr))">${cols}</div></div>`;
+  }
+  function dueHtml(list) {
+    if (!list || !list.length) return null;
+    const rows = list.map(x => `<li class="${x.left <= 3 ? 'hot' : ''}"><span class="d">${Number(x.date.slice(5, 7))}/${Number(x.date.slice(8, 10))}</span><span class="tt">${link(x.url, x.title)}${x.me ? '<span class="me">与你有关</span>' : ''}</span><span class="w">${esc(x.label)}</span></li>`).join('');
+    return { w: '1fr', html: `<section class="cf-fcol"><h3>别错过<span>从发文里抽的日期</span></h3><ul class="dl">${rows}</ul></section>` };
+  }
+  function boardsHtml(b) {
+    if (!b || !b.lists.length) return null;
+    const lists = b.lists.map(l => `<div class="bd"><div class="bn">${esc(l.name)}</div><ol>${l.rows.map(r => `<li><span class="rk">${r.rank}</span><span class="tt">${link(r.url, r.title)}</span>${r.badges.map(x => `<i class="bg ${esc(x.kind)}">${esc(x.text)}</i>`).join('')}</li>`).join('')}</ol></div>`).join('');
+    return { w: '1.1fr', html: `<section class="cf-fcol"><h3>榜单速览<span>${b.compared ? '对比上一期' : '下一期起有升降对比'}</span></h3>${lists}</section>` };
+  }
+  // 取某一期头版；quiet = 后台重排，不先清空当前版面。看最新一期时顺手记一笔「今天看过」（主进程只在那期就是今天时记，一次调用）。
+  // 每次请求编号，只采用最新一次的结果：定时刷新和保存关注词撞在一起时后发的生效，不会被丢掉（复审 P2-1）。
+  async function loadFront({ day = fpDay, quiet = false } = {}) {
+    const seq = ++fpSeq;
+    fpLoading = true;
+    try {
+      const r = await call('frontpage', { day, markRead: !day });
+      if (seq !== fpSeq) return;
+      fp = r; fpDay = day; fpErr = ''; fpVer = r.archiveVer;
+    } catch (e) { if (seq !== fpSeq) return; fpErr = e.message; if (!quiet) fp = null; } finally { if (seq === fpSeq) fpLoading = false; }
+    render();
   }
   function siteShort(id) { return (data.sites.find(s => s.id === id) || {}).short || id; }
   // 出处标签：「稼先 1」= 稼先热点第 1 名；心声在回复榜的写「心声回复 3」；发文写栏目名「政策讲话 2」。
@@ -200,6 +337,7 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
       <label><input type="checkbox" data-f="enabled"${s.enabled ? ' checked' : ''}> 工作日自动同步，时间 <input type="time" data-f="syncTime" value="${esc(s.syncTime)}"></label>
       <label>公司发文每 <input type="number" min="0" max="240" data-f="docsEveryMin" value="${s.docsEveryMin}"> 分钟再看一次（0 为只在早上看）<input type="checkbox" data-f="docsNotify"${s.docsNotify ? ' checked' : ''}> 有新发文时提醒我</label>
       <label>每个榜取 <input type="number" min="5" max="30" data-f="perList" value="${s.perList}"> 条，AI 摘要写前 <input type="number" min="0" max="20" data-f="summarize" value="${s.summarize}"> 条</label>
+      <label>每天的存档保留 <select data-f="keepDays">${keepOptions(s.keepDays)}</select><span class="cf-note">往期头版从存档里翻；超过天数的最旧存档自动删掉。</span></label>
       <div class="cf-row"><button type="button" class="cf-btn primary" data-cf="save">保存</button><button type="button" class="cf-btn" data-cf="close-panel">取消</button><span class="cf-sp"></span><button type="button" class="cf-link" data-cf="open-session">打开整理会话</button><button type="button" class="cf-link" data-cf="clear-login" title="清掉 Hub 自己浏览器窗口里的登录状态（不影响 Edge）">退出登录</button></div></div>`;
   }
   // 一列一页能放几条：量出内容区高度，减去列头，除以一条的高度。
@@ -210,10 +348,11 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
   }
   function render() {
     if (!page || !data) return;
-    if (source !== 'overview' && !data.sites.some(s => s.id === source)) source = sites()[0]?.id || 'overview';
+    if (source !== 'overview' && source !== 'front' && !data.sites.some(s => s.id === source)) source = 'front';
     page.querySelector('[data-slot="status"]').innerHTML = statusHtml();
     const foot = page.querySelector('[data-slot="foot"]'), footLine = footText(data);
     if (foot && foot.textContent !== footLine) foot.textContent = footLine;
+    if (foot) foot.hidden = source === 'front';
     // 跳转后台：写摘要用的整理会话（还没整理过就是灰点，点了就地说明）。
     const bsSlot = page.querySelector('[data-slot="backstage"]'), bsId = data.session || '';
     if (bsSlot && bsSlot.dataset.sid !== bsId) { bsSlot.dataset.sid = bsId; bsSlot.innerHTML = backstage.backstageButtonHtml({ sessionId: bsId, from: 'forum' }); }
@@ -223,11 +362,19 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     if (!panelOpen) { panel.innerHTML = ''; panel.dataset.open = ''; }
     page.querySelector('[data-slot="sources"]').innerHTML = sourcesHtml();
     perPage = measure();
-    page.querySelector('[data-slot="pane"]').innerHTML = source === 'overview' ? overviewHtml() : siteHtml(data.sites.find(s => s.id === source));
+    const pane = page.querySelector('[data-slot="pane"]');
+    pane.classList.toggle('front', source === 'front');
+    // 正在改关注词时不被 15 秒一次的自动刷新冲掉输入；翻页动画期间也不重画，免得动画被打断、按钮被重新点亮。
+    if (!(source === 'front' && ((wordsEdit && pane.querySelector('[data-f="fp-words"]')) || fpFlipping))) pane.innerHTML = source === 'front' ? frontHtml() : source === 'overview' ? overviewHtml() : siteHtml(data.sites.find(s => s.id === source));
     page.querySelector('[data-cf="sync"]').disabled = !!data.syncing;
     ticker.sync();
   }
-  async function load() { data = await call('status'); render(); return data; }
+  async function load() {
+    data = await call('status'); render();
+    // 存档变了（同步、定时重看发文、删了旧存档）：头版按最新数据静默重排；在看往期就重排那一期（那期被删了会落到最新一期）。
+    if (source === 'front' && fp && !fpLoading && !fpFlipping && (data.archiveVer ?? 0) !== fpVer) void loadFront({ quiet: true });
+    return data;
+  }
 
   async function action(name, el) {
     if (name === 'sync') { el.disabled = true; data = { ...data, syncing: true, progress: '正在同步…' }; render(); await call('sync'); await load(); return; }
@@ -235,12 +382,50 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     if (name === 'close-panel') { panelOpen = false; render(); return; }
     if (name === 'save') {
       const panel = page.querySelector('[data-slot="panel"]'), v = k => panel.querySelector(`[data-f="${k}"]`);
-      await call('set-settings', { domain: v('domain').value, enabled: v('enabled').checked, syncTime: v('syncTime').value, perList: Number(v('perList').value), summarize: Number(v('summarize').value), docsEveryMin: Number(v('docsEveryMin').value), docsNotify: v('docsNotify').checked });
+      await call('set-settings', { domain: v('domain').value, enabled: v('enabled').checked, syncTime: v('syncTime').value, perList: Number(v('perList').value), summarize: Number(v('summarize').value), docsEveryMin: Number(v('docsEveryMin').value), docsNotify: v('docsNotify').checked, keepDays: Number(v('keepDays').value) });
       panelOpen = false; await load(); showMessage?.('帖子设置已保存');
+      if (source === 'front') void loadFront({ quiet: true });
       if (data.domain && !data.today && !data.syncing) void call('ensure-today').then(load).catch(() => {});
       return;
     }
-    if (name === 'source') { source = el.dataset.source; render(); return; }
+    // 切回头版页签：按最新存档静默重排一次（缓存命中时几毫秒）。
+    if (name === 'source') { source = el.dataset.source; render(); if (source === 'front') void loadFront({ quiet: !!fp }); return; }
+    if (name === 'fp-retry') { fpErr = ''; render(); await loadFront(); return; }
+    // 往期翻页：点下去立刻变「正在翻…」并开始翻页动画，取到那一期后整版换掉；取不到就退回原样并说原因。
+    if (name === 'fp-go') {
+      if (fpFlipping) return;
+      const day = el.dataset.day || '', seq = ++fpSeq;
+      page.querySelectorAll('[data-cf="fp-go"]').forEach(b => { b.disabled = true; });
+      el.textContent = '正在翻…';
+      const paper = page.querySelector('.cf-paper');
+      paper?.classList.add('flip-out');
+      fpFlipping = true;
+      try {
+        const [r] = await Promise.all([call('frontpage', { day, markRead: !day }), new Promise(res => setTimeout(res, 380))]);
+        if (seq === fpSeq) { fp = r; fpDay = day; fpFlip = 'in'; fpVer = r.archiveVer; wordsEdit = false; fightOpen = false; }
+      } catch (e) { showMessage?.('没翻过去：' + e.message); paper?.classList.remove('flip-out'); } finally { fpFlipping = false; if (seq === fpSeq) fpLoading = false; }
+      render();
+      return;
+    }
+    if (name === 'fp-fight') { fightOpen = !fightOpen; render(); return; }
+    if (name === 'fp-copy') {
+      const text = fp?.copy || '';
+      if (!text) { showMessage?.('这一期还没有可复制的内容'); return; }
+      try { await window.navigator.clipboard.writeText(text); } catch { require('electron').clipboard.writeText(text); }
+      el.textContent = '已复制'; setTimeout(() => { if (el.isConnected) el.textContent = '复制成文字'; }, 1600);
+      return;
+    }
+    if (name === 'fp-words') { wordsEdit = true; render(); page.querySelector('[data-f="fp-words"]')?.focus(); return; }
+    if (name === 'fp-words-cancel') { wordsEdit = false; render(); return; }
+    if (name === 'fp-words-save') {
+      const words = String(page.querySelector('[data-f="fp-words"]')?.value || '').split(/[、,，;；\s]+/).filter(Boolean);
+      el.disabled = true; el.textContent = '保存中…';
+      try { await call('set-watch-words', { words }); } catch (e) { el.disabled = false; el.textContent = '重试'; throw e; }
+      wordsEdit = false;
+      await loadFront({ quiet: true });
+      showMessage?.(words.length ? '关注词已保存，头版已按新词重排' : '关注词已清空');
+      return;
+    }
     if (name === 'page') { pageNo[el.dataset.key] = Math.max(0, Number(el.dataset.to) || 0); render(); return; }
     if (name === 'open') {
       const key = el.closest('.cf-post')?.dataset.seen;
@@ -297,6 +482,8 @@ function createCompanyForumPage({ document, window, ipcRenderer, closeOtherPanel
     void ipcRenderer.invoke('w3-login:ensure', { page: 'forum' }).catch(() => {});
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 15000);
     try { data = await call('ensure-today'); render(); } catch (error) { showMessage?.('帖子状态读取失败：' + error.message); }
+    // 每次打开回到最新一期。
+    fpDay = ''; wordsEdit = false; fightOpen = false; void loadFront({ quiet: !!fp });
   }
   function close() {
     if (!page || page.hidden) return;

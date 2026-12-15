@@ -9,12 +9,7 @@ const STORAGE_KEY = 'hub-file-manager-v2';
 const MODES = [['conversation', '对话文件'], ['recent', '最近修改'], ['tree', '目录树'], ['search', '项目搜索']];
 const SORTS = [['name', '名称'], ['mtime', '修改时间'], ['size', '大小']];
 const TYPES = [['all', '全部'], ['image', '图片'], ['document', '文档'], ['slide', '演示'], ['code', '代码']];
-const TYPE_GROUPS = {
-  image: /\.(png|jpe?g|gif|webp|bmp|svg)$/i,
-  document: /\.(md|txt|pdf|docx?|xlsx?|csv)$/i,
-  slide: /\.(pptx?|odp)$/i,
-  code: /\.(js|ts|jsx|tsx|py|go|rs|json|html|css|ps1|ya?ml|cpp|h)$/i,
-};
+const { TYPE_GROUPS } = require('../core/file-type-groups');
 const SORT_LABELS = Object.fromEntries(SORTS);
 
 function createPrefs(w) {

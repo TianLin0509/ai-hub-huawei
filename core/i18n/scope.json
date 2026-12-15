@@ -34,6 +34,7 @@
    "renderer/edge-resize.js",
    "renderer/memory-pressure-bar.js",
    "renderer/session-list-renderer.js",
+   "renderer/auto-resume-countdown.js",
    "renderer/guide-blogs-ui.js",
    "renderer/session-renaming.js",
    "renderer/shell-controller.js",
@@ -142,6 +143,7 @@
    "renderer/quit-guard-banner.js"
   ],
   "session": [
+   "renderer/codeagent-fallback-notice.js",
    "core/session-actual-model.js",
    "renderer/card-detail-controls.js",
    "renderer/card-history-pager.js",

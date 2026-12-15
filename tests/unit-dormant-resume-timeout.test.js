@@ -52,7 +52,9 @@ function rendererFixture() {
   // 使用产品里的回调，核对超时确实停止侧栏等待并就地显示出路。
   const start = source.indexOf('const dormantResumeWatch = ');
   const end = source.indexOf("\nipcRenderer.on('session-created'", start);
-  ctx.require = () => ({ createDormantResumeWatch: opts => createDormantResumeWatch({ ...opts, setTimer: time.setTimer, clearTimer: time.clearTimer }) });
+  // 休眠恢复回包合并后会就地 require 回落提示模块与 ai-kinds（C30b）：这两个用真的，其余照旧给等待器桩。
+  ctx.require = id => (/codeagent-fallback-notice|ai-kinds/.test(String(id)) ? require(String(id).replace(/^\.\.\/(renderer|core)\//, '../$1/'))
+    : { createDormantResumeWatch: opts => createDormantResumeWatch({ ...opts, setTimer: time.setTimer, clearTimer: time.clearTimer }) });
   vm.runInNewContext(source.slice(start, end) + '\nthis.dormantResumeWatch = dormantResumeWatch;\n'
     + section('async function resumeDormantSession(', 'window.resumeDormantSession ='), ctx);
   const selectStart = source.indexOf("  if (session.status === 'dormant') {", source.indexOf('async function selectSession('));

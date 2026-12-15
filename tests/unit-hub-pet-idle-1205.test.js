@@ -71,7 +71,7 @@ function rig(t, { act = { running: 0, sessions: [] } } = {}) {
   const pet = () => ({ sender: c.getWindow().webContents });
   const dbg = req => handles['hub-pet:debug']({ sender: main.webContents }, req);
   const state = () => sent.filter(x => x.channel === 'hub-pet:state').map(x => x.payload).pop();
-  c.setSettings({ enabled: true, introduced: true });
+  c.setSettings({ enabled: true, introduced: true, walk: true });   // 2026-12-11 起散步默认关；这里测散步与降频
   const far = { x: 200, y: 200 };   // 离桌宠（右下角）很远
   dbg({ op: 'cursor', pos: far });
   return { c, ipcMain, pet, dbg, state, power, far, sent, moveTops: () => moveTops };

@@ -1,7 +1,8 @@
 'use strict';
 // 桌宠设置存在 Hub 数据目录的 hub-pet.json。两个版本都默认关，用户在「可选功能」里自己开（2026-10-30 用户：公司版原来默认开，
 // 不用的人也白付开销）。公司版老用户升级时统一关一次（optInV 记已关过），之后以用户自己的选择为准。
-// 角色合不合法看 roleOk（2026-10-17 起形象可在线下载：以「这台电脑上装没装」为准，没装的回落小猫）。
+// 角色合不合法看 roleOk（2026-10-17 起形象可在线下载：以「这台电脑上装没装」为准，没装的回落默认形象）。
+// 新装默认形象：2026-12-11 三期起是随程序自带的鲸鱼娘（和 role-packs.js 的 DEFAULT_ROLE 一致）；老用户文件里记着的形象照旧。
 const fs = require('fs');
 const path = require('path');
 const { MODES, ROLES } = require('./state');
@@ -29,16 +30,22 @@ const DBL_MODES = Object.freeze(['todo', 'assistant']);
 // 轻音效（内源 #162，2026-12-05）：音量三档，默认中（35%）。
 const SOUND_VOLUMES = Object.freeze(['low', 'mid', 'high']);
 const OPT_IN_V = 1;
+// 2026-12-11 清爽默认（用户按推荐拍板）：散步默认关；老用户升级时统一关一次（calmV 记已关过），之后以用户自己的选择为准。
+const CALM_V = 1;
+// 全屏时怎么让开：hide＝原地藏起来（默认，最清爽，提醒攒成角标）；peek＝躲到整块桌面的外侧边露个头（旧做法）。
+const FULLSCREEN_STYLES = Object.freeze(['hide', 'peek']);
 function defaults() {
-  return { enabled: false, role: '01-cat', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', notifyMinor: false, followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
+  return { enabled: false, role: '19-whale-maid', mode: 'gentle', position: null, quietUntil: 0, focusUntil: 0, silentDate: '', peekOnFullscreen: true, notifyMode: 'pet', notifyMinor: false, followSessions: true, showGrowth: true, introduced: false, scale: 1, bodyBoxes: {}, petName: '', talkPrefs: normalizePrefs(null), talkRecent: [],
     // 2026-11-17 r27f：单击＝逗它（play，双击才打开助理）或旧习惯单击打开（open）；第一次单击提示过没有；偶尔在任务栏上走动。
-    clickMode: 'play', clickHinted: false, walk: true, dblClick: 'todo', showMode: 'always',
+    clickMode: 'play', clickHinted: false, walk: false, dblClick: 'todo', showMode: 'always', fullscreenStyle: 'hide',
     // 2026-12-04：总在最前（默认开）。关掉后桌宠是普通窗口，会被别的程序盖住。
     alwaysTop: true,
     // 2026-12-05 轻音效（#162）：办公室友好，两个开关都默认关。摸它时有声音 / 等你确认时响一声 / 音量。
     soundTouch: false, soundAlert: false, soundVolume: 'mid', inboxBounds: null,
     // 2026-12-05 今日小结（G10）：今天自动举过的日期；在桌宠上批准、勾掉待办的当天计数 { date, approve, todo }（日期变了按 0 算）。
-    recapDate: '', recapCounts: null };
+    recapDate: '', recapCounts: null,
+    // 2026-12-11 贴边收起：拖到整块桌面左右外侧边松手时记下哪一边（left / right），拖离边缘清空。
+    tuck: null };
 }
 
 // 大小（2026-10-18）：身体是原大小的 0.6–1.6 倍，按 0.01 取整。认数字和「数字样子的字符串」（手改文件时常见），
@@ -66,6 +73,7 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (typeof raw.role === 'string' && roleOk(raw.role)) out.role = raw.role;
   if (MODES.includes(raw.mode)) out.mode = raw.mode;
   if (typeof raw.peekOnFullscreen === 'boolean') out.peekOnFullscreen = raw.peekOnFullscreen;
+  if (FULLSCREEN_STYLES.includes(raw.fullscreenStyle)) out.fullscreenStyle = raw.fullscreenStyle;
   // 2026-11-09：通知交给桌宠说（关掉就照旧弹右下角通知卡）；会话在跑时陪着敲键盘。
   if (NOTIFY_MODES.includes(raw.notifyMode)) out.notifyMode = raw.notifyMode;
   else if (raw.notifyViaPet === false) out.notifyMode = 'popup';   // 11-11 前的开关：关＝照旧弹右下角
@@ -80,6 +88,7 @@ function normalize(raw, base, roleOk = builtinRole) {
   if (typeof raw.walk === 'boolean') out.walk = raw.walk;
   if (SHOW_MODES.includes(raw.showMode)) out.showMode = raw.showMode;
   if (typeof raw.alwaysTop === 'boolean') out.alwaysTop = raw.alwaysTop;
+  if (raw.tuck === null || raw.tuck === 'left' || raw.tuck === 'right') out.tuck = raw.tuck;
   if (typeof raw.soundTouch === 'boolean') out.soundTouch = raw.soundTouch;
   if (typeof raw.soundAlert === 'boolean') out.soundAlert = raw.soundAlert;
   if (SOUND_VOLUMES.includes(raw.soundVolume)) out.soundVolume = raw.soundVolume;
@@ -125,6 +134,9 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   // 公司版以前默认开：没经过这次改动的设置文件，开着的一律关一次。
   const migrate = company && raw && typeof raw === 'object' && raw.optInV !== OPT_IN_V;
   if (migrate) value = { ...value, enabled: false };
+  // 清爽默认（2026-12-11）：没经过这次改动的设置文件，散步一律关一次。
+  const calm = raw && typeof raw === 'object' && raw.calmV !== CALM_V;
+  if (calm) value = { ...value, walk: false };
 
   // 最近一次写盘失败的原因（2026-11-21）：以前只记日志，设置页上开关看着变了、重启后又回去。成功写一次就清空。
   let saveError = null;
@@ -133,7 +145,7 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
     try {
       fs.mkdirSync(dataDir, { recursive: true });
       const tmp = file + '.' + process.pid + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ ...value, optInV: OPT_IN_V }, null, 1) + '\n', 'utf8');
+      fs.writeFileSync(tmp, JSON.stringify({ ...value, optInV: OPT_IN_V, calmV: CALM_V }, null, 1) + '\n', 'utf8');
       fs.renameSync(tmp, file);
       saveError = null;
     } catch (error) {
@@ -142,7 +154,7 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
     }
   }
 
-  if (migrate) save();
+  if (migrate || calm) save();
   return {
     file,
     get: () => ({ ...value, inboxBounds: value.inboxBounds && { ...value.inboxBounds }, bodyBoxes: { ...value.bodyBoxes }, talkPrefs: normalizePrefs(value.talkPrefs), talkRecent: value.talkRecent.slice(), recapCounts: value.recapCounts && { ...value.recapCounts } }),
@@ -160,4 +172,4 @@ function createSettingsStore({ dataDir, company = false, logger = console, roleO
   };
 }
 
-module.exports = { CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isQuietNotice, isUrgentNotice, normalize, noticeLevel, parseBox, parseScale };
+module.exports = { FULLSCREEN_STYLES, CLICK_MODES, DBL_MODES, FILE, NOTIFY_MODES, SHOW_MODES, SOUND_VOLUMES, SCALE_MAX, SCALE_MIN, createSettingsStore, defaults, isQuietNotice, isUrgentNotice, normalize, noticeLevel, parseBox, parseScale };

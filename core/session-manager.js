@@ -551,10 +551,15 @@ function claudeSessionConfigDir(env) {
 // PTY 里启动 Claude Code 用的程序：与首页检测同一套查找（PATH → npm 全局 → ~\.local\bin → Hub 一键安装的）。
 function claudePtyExecutable(env, platform = process.platform) {
   if (platform !== 'win32') return null;
+  let broken = null;
   try {
     const found = require('./community-setup').findCommand('claude', env, platform);
-    return found && path.isAbsolute(found) ? found : null;
+    if (found && path.isAbsolute(found)) return found;
+    // 只剩坏的命令壳（#2633）：裸命令 claude 经 PATH 也会撞上它，起会话前就说清楚，不起一个必然退出的 PowerShell。
+    broken = require('./harness-locator').quickAll('claude', { env, platform }).find(c => c.form && c.form.brokenTarget);
   } catch { return null; }
+  if (broken) throw Object.assign(new Error(`本机的 Claude Code 安装不完整：${broken.path} 指向的 ${broken.form.brokenTarget} 不在了（安装中断或被安全软件隔离）。请重新安装 Claude Code（npm install -g @anthropic-ai/claude-code，或在安装中心一键安装）后再开会话。`), { code: 'CLAUDE_INSTALL_BROKEN' });
+  return null;
 }
 
 function canDirectLaunchStructured(kind, opts = {}, baseEnv = process.env) {

@@ -3,7 +3,7 @@
 //   2) 取数走真实链路：默认经无头 Edge（借本机 Edge 登录状态，--route hub 时只用 Hub 窗口），假发文站先显示 6 秒登录页再跳回；
 //   3) 截「发文 / 心声 / 稼先 / AI 看点 / 设置」各一屏，核对 1440×900 下没有纵向滚动、翻页可用；
 //   4) 假发文站多出一条后只重看发文：出现「新」标和页签上的新条数，并发出一条提醒。
-// 用法：node tests/capture-posts-cdp.js --out <新目录> [--route hub]
+// 用法：node tests/capture-posts-cdp.js --out <新目录> [--exe <打包出来的 exe，真包实测用>] [--route hub]
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net'), http = require('node:http');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
 const { connectFirstPage } = require('./helpers/cdp-client');
@@ -58,11 +58,11 @@ async function run() {
   const evidence = { route, steps: [], rendererErrors: [], screens: {} };
   let hub, c;
   try {
-    hub = await launchIsolatedHub({ entryPath: REPO, cwd: REPO, dataDir: data, port: await freePort(), windowMode: 'hidden', label: 'posts-capture', extraEnv: {
+    hub = await launchIsolatedHub({ entryPath: REPO, cwd: REPO, ...(arg('--exe', '') ? { executablePath: path.resolve(arg('--exe', '')) } : {}), dataDir: data, port: await freePort(), windowMode: 'hidden', label: 'posts-capture', extraEnv: {
       CLAUDE_HUB_COMPANY_FORUM: '1', CLAUDE_HUB_FORUM_TIMER: '0', CLAUDE_HUB_FORUM_SITES: JSON.stringify(bases), CLAUDE_HUB_FORUM_EDGE: route === 'edge' ? '1' : '0',
       CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_ATTENDANCE_TIMER: '0', HUB_SESSION_SEARCH_DISABLE_NATIVE: '1',
     } });
-    c = await connectFirstPage(hub);
+    c = await connectFirstPage(hub, t => t.type === 'page' && /renderer[\\/]index\.html/i.test(t.url || ''));
     c.ws.on('message', raw => { try { const m = JSON.parse(raw); if (m.method === 'Runtime.exceptionThrown') evidence.rendererErrors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); } catch { /* */ } });
     await c.send('Runtime.enable');
     await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -96,6 +96,10 @@ async function run() {
     evidence.sync = { seconds: Math.round((Date.now() - t0) / 1000), route: st.route, sites: st.snapshot.sites.map(s => ({ id: s.id, ok: s.ok, via: s.via, needsLogin: s.needsLogin, error: s.error, lists: s.lists.map(l => `${l.label}×${l.posts.length}(${l.from})`) })) };
     if (!st.snapshot.sites.every(s => s.ok)) throw Error('有站点没取到：' + JSON.stringify(evidence.sync.sites));
     if (route === 'edge' && !st.snapshot.sites.every(s => s.via === 'edge')) throw Error('没有走 Edge 通道：' + JSON.stringify(evidence.sync.sites));
+    // 默认页签是「今日看点」头版：同步完自动排成第 1 期（没有往期），先截一张，再切到发文页签。
+    await wait(`!!document.querySelector('${P} .cf-paper .cf-mast')`, 'front page', 20000);
+    await shot('03a-今日看点');
+    await click(`${P} [data-source="w3"]`);
     await wait(`document.querySelectorAll('${P} .cf-col').length===3`, 'docs columns');
     await shot('03-发文');
     evidence.pager = { before: await c.eval(`document.querySelector('${P} .cf-pager span')?.textContent`) };

@@ -67,6 +67,7 @@
   "想让会话答完、会议室抢到这类消息在桌面角落提醒你时": "When you want answer-ready or room-booked alerts in a corner of your desktop",
   "经常要从大量历史会话里搜内容，想搜得更快时": "When you often search a large session history and want faster results",
   "有好几个 CodeAgent 账号，想随时知道哪个号还有额度时": "When you have several CodeAgent accounts and want to know which still has quota",
+  "会话常因重启、断网或报错停住，想让它自己接着干时": "When sessions often stop on restarts, network drops or errors and you want them to carry on by themselves",
   "想让 AI 直接修改或追加 OneBox 在线表格，而不只是读取时": "When you want AI to edit or append to OneBox online sheets, not just read them",
   "电脑变卡、内存紧张，想关掉后台功能只留会话时": "When your PC is slow or low on memory and you want only sessions running",
   "想让 AI 回答时引用你电脑上的 Word、PDF、PPT 等工作资料时": "When you want AI answers to cite Word, PDF, PPT and other work files on your PC",

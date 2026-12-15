@@ -110,15 +110,16 @@ test('多屏与缩放 100%/150%/225%：每块屏按自己的工作区（DIP）�
 });
 
 // ---------- 设置 ----------
-test('设置：默认单击只逗它、会走动；旧数据与非法值兜底', () => {
+test('设置：默认单击只逗它、不散步（2026-12-11 清爽默认）；旧数据与非法值兜底', () => {
   const d = defaults();
   assert.equal(d.clickMode, 'play');
-  assert.equal(d.walk, true);
+  assert.equal(d.walk, false);
   assert.equal(d.clickHinted, false);
   assert.deepEqual(CLICK_MODES, ['play', 'open']);
   assert.equal(normalize({ clickMode: 'open', walk: false, clickHinted: true }, d).clickMode, 'open');
   assert.equal(normalize({ clickMode: 'bogus', walk: 'yes' }, d).clickMode, 'play');
-  assert.equal(normalize({ walk: 'yes' }, d).walk, true);
+  assert.equal(normalize({ walk: 'yes' }, d).walk, false);
+  assert.equal(normalize({ walk: true }, d).walk, true);
   assert.equal(normalize({}, d).clickHinted, false);
 });
 
@@ -211,7 +212,7 @@ function rig(t, opts = {}) {
 
 test('单击只逗它（第一次说一句新玩法）、400ms 内连点两下打开助理；设置可改回单击打开', async t => {
   const r = rig(t);
-  r.c.setSettings({ enabled: true });
+  r.c.setSettings({ enabled: true, walk: true, fullscreenStyle: 'peek' });   // 2026-12-11 起默认不散步、全屏隐身；这里测散步
   r.click('pet');
   assert.equal(r.toHub.filter(x => x.channel === 'hub-pet:open-assistant').length, 0, '单击不打开');
   assert.equal(r.motions('poke').at(-1).play, true, '逗一下');
@@ -240,7 +241,7 @@ test('单击只逗它（第一次说一句新玩法）、400ms 内连点两下�
 
 test('按住 0.6 秒是抱抱：冒爱心、记一次亲密度，松手不算单击；旧习惯下按住不抱', async t => {
   const r = rig(t);
-  r.c.setSettings({ enabled: true });
+  r.c.setSettings({ enabled: true, walk: true, fullscreenStyle: 'peek' });   // 2026-12-11 起默认不散步、全屏隐身；这里测散步
   r.press('pet');
   await sleep(750);
   assert.equal(r.motions('hug').at(-1)?.on, true, '按住变抱抱');
@@ -259,7 +260,7 @@ test('按住 0.6 秒是抱抱：冒爱心、记一次亲密度，松手不算单
 
 test('快捷钮：问＝问助理（没接助理时打开助理页）、信＝翻没看的消息、摸＝摸摸它', t => {
   const r = rig(t);
-  r.c.setSettings({ enabled: true });
+  r.c.setSettings({ enabled: true, walk: true, fullscreenStyle: 'peek' });   // 2026-12-11 起默认不散步、全屏隐身；这里测散步
   assert.equal(r.dbg({ op: 'quick', type: 'ask' }), true);
   assert.equal(r.toHub.at(-1).channel, 'hub-pet:open-assistant', '没接助理 → 打开助理页');
   r.c.notify({ sessionId: 'a', title: '会话 A', completedAt: 1 });
@@ -275,7 +276,7 @@ test('快捷钮：问＝问助理（没接助理时打开助理页）、信＝�
 
 test('走动：安静、开会、全屏、关掉、减少动态效果时不走；拿不到前台窗口不走；能走时走完回原处、不改存的位置', async t => {
   const r = rig(t);
-  r.c.setSettings({ enabled: true });
+  r.c.setSettings({ enabled: true, walk: true, fullscreenStyle: 'peek' });   // 2026-12-11 起默认不散步、全屏隐身；这里测散步
   const home = { ...r.c.getWindow().getBounds() };
   const area = { x: 0, y: 0, width: 1600, height: 1000 };
   assert.ok(Math.abs(home.y - floorY(area)) <= 12, `默认站在任务栏上（${home.y} vs ${floorY(area)}）`);

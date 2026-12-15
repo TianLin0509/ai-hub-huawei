@@ -286,7 +286,9 @@ function buildAgcArgs({ kind, id, client }) {
   if (!Object.values(AGC_CLIENTS).includes(client)) throw new Error('不支持的安装目标');
   if (kind === 'skill') return ['skill', 'add', id, '--client', client, '-g', '-f'];
   if (kind === 'mcp') return ['mcp', 'add', id, '--client', client, '-g', '--force'];
-  return ['install', id, '-t', kind, '--client', client];
+  // #2677：`install <包>` 是按项目清单 agcpm.json 装依赖，空目录必报「agcpm.json文件不存在」；市场单装走各自的 add 子命令。
+  if (kind === 'extension') return ['extension', 'add', id, '--client', client, '-g', '-f'];
+  return ['cli', 'add', id];
 }
 
 module.exports = {

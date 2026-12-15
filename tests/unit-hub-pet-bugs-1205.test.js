@@ -43,7 +43,7 @@ function rig(t, { area = { x: 0, y: 0, width: 1920, height: 1040 }, extra = {}, 
   const list = () => (displays ? displays() : [display]);
   const near = p => list().find(d => p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width && p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height) || list()[0];
   const screen = Object.assign(new EventEmitter(), { getPrimaryDisplay: () => list()[0], getDisplayNearestPoint: near, getDisplayMatching: r => near(r), getAllDisplays: list, getCursorScreenPoint: () => ({ x: 0, y: 0 }) });
-  if (saved) fs.writeFileSync(path.join(root, 'hub-pet.json'), JSON.stringify({ enabled: true, introduced: true, position: saved }));
+  if (saved) fs.writeFileSync(path.join(root, 'hub-pet.json'), JSON.stringify({ enabled: true, introduced: true, position: saved, fullscreenStyle: 'peek', walk: true, calmV: 1 }));
   const power = new EventEmitter(); power.getSystemIdleTime = () => 0;
   const main = { webContents: {}, isDestroyed: () => false };
   const c = createHubPetController({ BrowserWindow: FakeWindow, ipcMain, noticeBus: new NoticeBus({ now: () => NOON }), dataDir: root,
@@ -55,7 +55,7 @@ function rig(t, { area = { x: 0, y: 0, width: 1920, height: 1040 }, extra = {}, 
   const pet = () => ({ sender: c.getWindow().webContents });
   const dbg = req => handles['hub-pet:debug']({ sender: main.webContents }, req);
   const state = () => sent.filter(x => x.channel === 'hub-pet:state').map(x => x.payload).pop();
-  c.setSettings({ enabled: true, introduced: true });
+  c.setSettings({ enabled: true, introduced: true, fullscreenStyle: 'peek', walk: true });   // 2026-12-11 起默认全屏隐身、不散步；这里测的是躲边与散步
   return { c, ipcMain, pet, dbg, state, sent, screen, setBounds: () => setBoundsCalls, moveTops: () => moveTops };
 }
 const clock = t => {

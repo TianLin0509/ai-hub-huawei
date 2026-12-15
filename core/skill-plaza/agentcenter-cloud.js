@@ -18,6 +18,8 @@ const SEARCH_TTL_MS = 10 * 60 * 1000;
 const PAGE_WAIT_MS = 20000;
 const AGC_TIMEOUT_MS = 180000;
 const NPM_TIMEOUT_MS = 300000;
+// 官方命令行（cli add）要下载再 npm 全局安装，实测超过 4 分钟（#2677）。
+const AGC_CLI_TIMEOUT_MS = 600000;
 const MAX_Q = 40;
 // 搜索结果内存缓存上限：合计 ≤200 张精简卡片、≤256 KB，超了按最久未用先淘汰（LRU）
 const MEM_MAX_ITEMS = 200;
@@ -476,9 +478,11 @@ class AgcInstaller {
     if (!clients.length) return { ok: false, installed: [], skipped: [], error: kind === 'skill' ? '这台电脑上没找到 Claude、CodeAgent、Codex 任何一家' : '连接器和命令行只能装进 Claude 或 CodeAgent，这台电脑上都没找到' };
     const installed = [], skipped = [];
     let claudeOk = false;
+    let cliRun = null; // 命令行工具装一次全机可用，不分 Claude / CodeAgent（#2677）
     for (const c of clients) {
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
-      const r = await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS });
+      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS });
+      if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
         if (c.target === 'claude') claudeOk = true;
         if (!c.viaOnly) installed.push({ target: c.target });

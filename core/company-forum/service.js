@@ -11,11 +11,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const S = require('./sites');
+const R = require('./replies');
 const X = require('./extract');
 const M = require('./summary');
 
 const PURPOSE = 'company-forum';
-const DEFAULT_SETTINGS = Object.freeze({ enabled: true, syncTime: '08:30', workdays: [1, 2, 3, 4, 5], domain: '', perList: 20, summarize: 10, docsEveryMin: 60, docsNotify: true });
+const DEFAULT_SETTINGS = Object.freeze({ enabled: true, syncTime: '08:30', workdays: [1, 2, 3, 4, 5], domain: '', perList: 20, summarize: 10, docsEveryMin: 60, docsNotify: true, keepDays: 365, replyPosts: 20 });
 const INSTRUCTIONS = [
   '你在公司电脑上帮我整理公司发文和内部论坛（稼先社区、心声社区）今天的内容。请遵守：',
   '1. 只依据提问里给出的帖子标题和正文摘录写，不调用工具、不访问网络、不在当前目录以外写文件。',
@@ -24,7 +25,9 @@ const INSTRUCTIONS = [
 ].join('\n');
 const JOB_TIMEOUT_MS = 10 * 60000;
 const EXCERPT_CHARS = 3000;
-const KEEP_DAYS = 7;
+// 存档保留天数（2026-12-11 头版第 1 期）：默认 365 天，设置里可改 30 / 90 / 365 / 永久（0）。
+// 旧版写死 7 天；升级后设置里没有这一项就取默认 365，不会删掉任何已有存档。
+const KEEP_CHOICES = [30, 90, 365, 0];
 const SEEN_KEEP = 600;
 const ROUTE_NAME = { edge: 'Edge', hub: 'Hub 窗口', weclaw: '员工助手' };
 const pad = n => String(n).padStart(2, '0');
@@ -38,6 +41,19 @@ function failuresFor(self) { return (self.launchFailures ||= require('../feature
 function apiErrorId(self, id) {
   const meta = id && (self.deps.getSession?.(id) || self.deps.getSessionMetadata?.(id));
   try { return (self.deps.readTurnApiError ? self.deps.readTurnApiError(meta || {}) : require('../company-assistant/turn-api-error').lastApiError(meta?.transcriptPath))?.id || null; } catch { return null; }
+}
+
+const FETCH_FAIL_KEEP = new Set(['已退出 w3 登录，不取跟帖', '没有可用的浏览器通道', '没取到']);
+// 页面脚本传回的报错只存固定类别（复审 P0）：接口返回的原文（JSON 解析报错片段、业务状态里的详情）可能带姓名工号，不落盘。
+function errorKind(x) {
+  const m = String(x || '');
+  const http = /^HTTP (\d{3})$/.exec(m);
+  if (http) return 'HTTP ' + http[1];
+  if (/abort/i.test(m)) return '超时';
+  const st = /^status(?: (\d{1,5}))?$/.exec(m);   // 业务码只留 1–5 位数字（6 位以上像工号，不留）
+  if (st) return st[1] ? '接口报错 ' + st[1] : '接口报错';
+  if (/JSON|Unexpected|token/i.test(m)) return '返回格式不对';
+  return '其他错误';
 }
 
 class CompanyForum {
@@ -62,11 +78,25 @@ class CompanyForum {
   write(name, value) {
     fs.mkdirSync(this.dir, { recursive: true });
     const tmp = this.file(name) + '.' + process.pid + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(value, null, 1), 'utf8');
+    fs.writeFileSync(tmp, /^replies-/.test(name) ? JSON.stringify(value) : JSON.stringify(value, null, 1), 'utf8');
     fs.renameSync(tmp, this.file(name));
+    const m = /^(?:forum|replies)-(\d{4}-\d\d-\d\d)\.json$/.exec(name);
+    if (m) this.archiveChanged(m[1]);
+  }
+  // 存档变了（写入或删掉某天）：头版的内存缓存作废，status 带出的 archiveVer 变化让页面重排（复审 P1-3 / P2-1）。
+  archiveChanged(day) {
+    this.archiveVer = (this.archiveVer || 0) + 1;
+    if (this.fpCache) { this.fpCache.snaps.delete(day); this.fpCache.pages.clear(); this.fpCache.list = null; }
   }
   settings() { return { ...DEFAULT_SETTINGS, ...this.read('settings.json', {}) }; }
   setSettings(patch = {}) {
+    // 保留天数会触发删档，入参从严：只认 0（永久）或 7–3650 的整数，别的一律拒绝、什么都不改（复审 P1-1）。
+    let keepNext = null;
+    if ('keepDays' in patch) {
+      const v = patch.keepDays, n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : NaN;
+      if (!Number.isInteger(n) || !(n === 0 || (n >= 7 && n <= 3650))) throw new Error('存档保留天数只能是 0（永久）或 7–3650 天');
+      keepNext = n;
+    }
     const next = { ...this.settings() };
     if ('enabled' in patch) next.enabled = !!patch.enabled;
     if (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(patch.syncTime || ''))) next.syncTime = String(patch.syncTime);
@@ -74,8 +104,11 @@ class CompanyForum {
     if ('domain' in patch) { const d = S.normalizeDomain(patch.domain); if (patch.domain && !d) throw new Error('域名格式不对，例如 corp.example.com'); next.domain = d; }
     if ('docsNotify' in patch) next.docsNotify = !!patch.docsNotify;
     if ('docsEveryMin' in patch && Number.isFinite(Number(patch.docsEveryMin))) { const n = Math.round(Number(patch.docsEveryMin)); next.docsEveryMin = n <= 0 ? 0 : Math.min(240, Math.max(15, n)); }
-    for (const [k, lo, hi] of [['perList', 5, 30], ['summarize', 0, 20]]) if (k in patch && Number.isFinite(Number(patch[k]))) next[k] = Math.min(hi, Math.max(lo, Math.round(Number(patch[k]))));
+    const keepWas = next.keepDays;
+    if (keepNext !== null) next.keepDays = keepNext;
+    for (const [k, lo, hi] of [['perList', 5, 30], ['summarize', 0, 20], ['replyPosts', 0, 40]]) if (k in patch && Number.isFinite(Number(patch[k]))) next[k] = Math.min(hi, Math.max(lo, Math.round(Number(patch[k]))));
     this.write('settings.json', next);
+    if (next.keepDays !== keepWas) this.pruning = this.prune();
     this.changed();
     return next;
   }
@@ -247,11 +280,11 @@ class CompanyForum {
     const now = this.now(), day = dayKey(now), s = this.settings(), bases = this.bases(), prev = this.snapshot(day);
     // 只重看发文（reason=docs）不算一次整体同步：同步时间、重试次数、AI 看点都沿用当天已有的。
     const light = reason === 'docs' && !!prev;
-    const snap = { day, at: light ? prev.at : now, reason: light ? prev.reason : reason, extractionVersion: X.EXTRACTION_VERSION, attempts: light ? prev.attempts || 1 : (prev?.attempts || 0) + 1, domain: this.domain(), sites: [], overview: prev?.overview || [],
+    const snap = { day, at: light ? prev.at : now, reason: light ? prev.reason : reason, extractionVersion: X.EXTRACTION_VERSION, attempts: light ? prev.attempts || 1 : (prev?.attempts || 0) + 1, domain: this.domain(), sites: [], overview: prev?.overview || [], ...(prev?.frontAi ? { frontAi: prev.frontAi, frontModel: prev.frontModel } : {}),
       summaryNote: light ? prev.summaryNote || '' : '', summarizing: light ? !!prev.summarizing : false, ...(light && prev.summaryAt ? { summaryAt: prev.summaryAt } : {}) };
     const haveRoute = this.routes().length > 0;
     const fresh = [];
-    let loginHint = null;
+    let loginHint = null, xgateAbsent = false;
     for (const site of S.SITES) {
       const old = prev?.sites?.find(x => x.id === site.id);
       if (only && !only.includes(site.id) && old) {
@@ -264,7 +297,13 @@ class CompanyForum {
       if (!base) { entry.error = '还不知道公司站点的域名：在「设置」里填一次（一般就是公司邮箱 @ 后面那段）。'; snap.sites.push(entry); continue; }
       if (!haveRoute) { entry.error = '浏览器窗口不可用'; snap.sites.push(entry); continue; }
       const viaWeclaw = site.weclaw?.prefer && await this.applyWeclaw(site, base, s.perList, entry, fresh);
-      if (!viaWeclaw) {
+      // 前面的站已停在登录页、且明确检测到 xGate 没在运行：这个站免密也登不上，不再打开空等（每站约 65 秒），直接标「需要登录」；
+      // 页面上照样有这个站的「重试免密登录」。体检结果不是「没运行」（未知、已运行）时照常打开。
+      if (!viaWeclaw && xgateAbsent) {
+        Object.assign(entry, { needsLogin: true, loginHint, skippedWait: true, error: `${site.name}没能免密登录：` + loginHint.text });
+        if (site.weclaw && !site.weclaw.prefer) await this.applyWeclaw(site, base, s.perList, entry, fresh);
+        if (entry.ok) { delete entry.skippedWait; delete entry.loginHint; } else entry.weclawHint = this.weclawHint();
+      } else if (!viaWeclaw) {
         this.setProgress(`正在打开${site.name}…`);
         try {
           const cap = await this.open('capture', { url: S.entryUrl(site, base, snap.domain.domain, this.deps.env || process.env), base, clickText: site.clickText, clickUnless: site.clickUnless || null, sections: site.lists.map(l => l.heading), api: site.api, loginGraceMs: 25000, until: site.docsApi || null });
@@ -279,6 +318,9 @@ class CompanyForum {
             entry.needsLogin = true;
             // 体检本机 xGate（每次同步只查一次），提醒是没运行还是没打开 w3 免密登录。
             loginHint = loginHint || await (this.deps.diagnoseLogin || require('../company-xgate').diagnoseLogin)().catch(() => null);
+            // 只有「走的是 Edge、页面打开了（没有网络错误）、停在公司统一登录页、体检明确 xGate 没运行」四条都成立，才让后面的站跳过等待（复核 P1-4）。
+            const loginPage = (() => { try { return /^login\./i.test(new URL(String(cap.finalUrl || '')).host); } catch { return false; } })();
+            if (loginHint?.xgate === 'absent' && cap.via === 'edge' && !cap.navError && !cap.edgeError && Number(cap.textLength) > 0 && loginPage) xgateAbsent = true;
             if (loginHint) entry.loginHint = loginHint;
             entry.error = `${site.name}没能免密登录：` + (loginHint?.text || '确认 xGate 里打开了「w3 免密登录」，再点「重试免密登录」。');
           }
@@ -342,8 +384,10 @@ class CompanyForum {
     }
     snap.picked = picked.map(x => ({ source: x.source, site: x.site, title: x.post.title }));
     this.write(`forum-${day}.json`, snap);
-    this.prune();
+    this.pruning = this.prune();
     this.notifyDocs(fresh);
+    // 头版第 2 期：取跟帖（全天一次；失败只记日志，不影响上面已存好的快照和第 1 期栏目）。
+    if (!this.deps.noReplies) await this.fetchReplies(snap).catch(error => console.warn('[company-forum] replies', error.message));
     if (picked.length) this.summarize(day, picked); else this.changed();
     return snap;
   }
@@ -378,11 +422,247 @@ class CompanyForum {
         json: (cap.json || []).map(r => ({ url: String(r.url).replace(/\?.*$/, ''), status: r.status, keys: keys(r.json), arrays: X.postArrays(r.json).map(a => a.length) })) });
     } catch { /* 诊断写不了不要紧 */ }
   }
-  prune() {
+  // ---- 头版第 2 期：跟帖 ----
+  // 在已登录的站点页面里跑脚本：和取首页一样先过公司统一登录入口（心声直开只有游客视图、拿不到令牌，复审 P1-4）；
+  async queryPage(siteId, base, script) {
+    const site = S.siteById(siteId);
+    const url = S.entryUrl(site, base, this.domain().domain, this.deps.env || process.env);
+    let last = '', edgeLogin = false;
+    for (const [name, browser] of this.routes()) {
+      if (this.deps.w3Paused?.()) throw new Error('已退出 w3 登录，不取跟帖');
+      try {
+        if (name === 'edge' && typeof browser.query === 'function') {
+          const r = await browser.query({ url, base, script, maxMs: 180000 });
+          if (r && r.ok) return { value: r.value, partial: !!r.partial };
+          edgeLogin = !!r?.needsLogin; last = r?.error || '没取到';
+        } else if (name === 'hub' && typeof browser.evaluate === 'function' && !edgeLogin) {
+          const host = new URL(base).host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const r = await browser.evaluate({ url, readyUrl: new RegExp('^https?://' + host + '(/|$)', 'i'), script, maxMs: 180000, loginGraceMs: 30000 });
+          if (r && r.ok) return { value: r.value, partial: false };
+          last = r?.error || '没取到';
+        }
+      } catch (error) { last = short(error.message, 80); }
+    }
+    throw new Error(last || '没有可用的浏览器通道');
+  }
+  // 当天热榜前 N 帖（心声、稼先）的跟帖和讲话、制度类发文的正文，存 replies-YYYY-MM-DD.json；请求数、耗时、存档大小写日志。
+  // 全天一次（复审 P1-5）：某站当天已经取成功就不再取；只补取失败或还没取的站，已有的好数据不会被空结果或失败覆盖。
+  // 任免类帖子和发文一律不取（标题里常带人名，复审 P1-1）。
+  async fetchReplies(snap) {
+    const n = Math.max(0, Math.min(40, Number(this.settings().replyPosts) || 0));
+    if (!n || !this.routes().length) return null;
+    const FP = require('./frontpage');
+    const old = this.read(`replies-${snap.day}.json`, null);
+    const file = old && old.day === snap.day ? { ...old, posts: { ...(old.posts || {}) }, docs: { ...(old.docs || {}) }, log: [...(old.log || [])] } : { day: snap.day, at: this.now(), posts: {}, docs: {}, log: [] };
+    const done = new Set(file.log.filter(x => !x.error && x.requests > 0 && (x.got || 0) > 0).map(x => x.site));
+    const pick = (siteId, lists, max) => {
+      const e = snap.sites.find(x => x.id === siteId && x.ok);
+      if (!e) return [];
+      const seen = new Set(), out = [];
+      for (const l of e.lists) if (!lists || lists.includes(l.key)) for (const p of l.posts) {
+        if (out.length >= max) return out;
+        const key = R.postKey(p), id = R.postIdOf(siteId, p);
+        if (!key || !id || seen.has(key) || FP.isAppoint({ title: p.title, listLabel: l.label }) || !R.titleSafe(p.title)) continue;
+        seen.add(key); out.push({ key, id, p, base: e.base, listKey: l.key });
+      }
+      return out;
+    };
+    // 稼先：只有回复最多的那一帖（头条候选）翻满 6 页，其余每帖 1 页（200 条）。
+    const jx = pick('jx', null, n);
+    const top = jx.slice().sort((a, b) => (Number(b.p.replies) || 0) - (Number(a.p.replies) || 0))[0];
+    for (const x of jx) x.pages = x === top ? 6 : 1;
+    // 发文：讲话、制度各取前 3（复审 P2-1：以前前 6 篇被讲话占满）。
+    const jobs = { xinsheng: pick('xinsheng', null, n), jx, w3: [...pick('w3', ['policy'], 3), ...pick('w3', ['corporate'], 3)] };
+    const todo = Object.entries(jobs).filter(([siteId, list]) => list.length && !done.has(siteId));
+    if (!todo.length) return old && old.day === snap.day ? old : null; // 全都取过或没有要取的：不重写存档
+    for (const [siteId, list] of todo) {
+      const t0 = this.now();
+      this.setProgress(`正在读${S.siteById(siteId)?.name || siteId}的跟帖（${list.length} 帖）…`);
+      const entry = { site: siteId, posts: list.length, at: t0 };
+      try {
+        const jobsOf = list.map(x => ({ key: x.key, id: x.id, ...(x.pages ? { pages: x.pages } : {}) }));
+        const script = siteId === 'xinsheng' ? R.xsScript(jobsOf) : siteId === 'jx' ? R.jxScript(jobsOf) : R.w3Script(jobsOf);
+        const q = await this.queryPage(siteId, list[0].base, script), v = q.value;
+        let got = 0;
+        if (siteId === 'w3') { for (const x of list) if (v?.docs?.[x.key]) { file.docs[x.key] = { title: x.p.title, url: x.p.url || '', list: x.listKey || '', text: R.quotableSentences(v.docs[x.key]).slice(0, 4000) }; got += 1; } }
+        // 页面脚本已脱敏；这里再按白名单过一遍再落盘（只留正文、赞、楼层、时间），每帖最多 100 条、每条楼中楼最多 5 条。
+        else for (const x of list) {
+          const g = v?.posts?.[x.key];
+          if (!g || !Array.isArray(g.list)) continue;
+          const byLike = (a, b) => b.l - a.l || a.t - b.t;
+          let dropped = 0;
+          const keep = t => { const y = R.safeText(t); if (!y) dropped += 1; return y; };
+          const list = g.list.map(c => ({ f: Number(c.f) || 0, l: Number(c.l) || 0, t: Number(c.t) || 0, x: keep(c.x), s: (Array.isArray(c.s) ? c.s : []).map(r => ({ l: Number(r.l) || 0, t: Number(r.t) || 0, x: keep(r.x) })).filter(r => r.x).sort(byLike).slice(0, 5) })).filter(c => c.x).sort(byLike).slice(0, 100);
+          file.posts[x.key] = { site: siteId, title: x.p.title, url: x.p.url || '', total: Number(g.total) || 0, skipped: (Number(g.skipped) || 0) + dropped, list };
+          got += 1;
+        }
+        Object.assign(entry, { got, requests: Number(v?.requests) || 0, ms: Number(v?.ms) || (this.now() - t0), bytes: Number(v?.bytes) || 0, errors: (Array.isArray(v?.errors) ? v.errors : []).slice(0, 5).map(errorKind) });
+        if (!got) entry.error = '一帖都没取到';
+        else if (q.partial || v?.stopped) entry.error = q.partial ? '超时，只取到一部分' : '登录失效，只取到一部分';
+      } catch (error) { Object.assign(entry, { got: 0, requests: 0, ms: this.now() - t0, error: FETCH_FAIL_KEEP.has(error.message) ? error.message : '浏览器查询失败' }); }
+      file.log = file.log.filter(x => x.site !== siteId).concat(entry);
+    }
+    // 存档上限 2 MB（按 UTF-8 字节，复核 P1-2）：超了先去掉楼中楼，再把每帖的跟帖从低赞往下砍（100 → 50 → 20 → 10 条）；
+    // 头条候选（回复最多的那一帖）留到最后才砍，吵架现场要用它。
+    const bytes = () => Buffer.byteLength(JSON.stringify(file), 'utf8');
+    const leadKey = jx.concat(jobs.xinsheng).slice().sort((a, b) => (Number(b.p.replies) || 0) - (Number(a.p.replies) || 0))[0]?.key;
+    const steps = [() => { for (const p of Object.values(file.posts)) for (const c of p.list) c.s = []; }]
+      .concat([50, 20, 10].map(k => () => { for (const [key, p] of Object.entries(file.posts)) if (key !== leadKey) p.list = p.list.slice(0, k); }))
+      .concat([() => { for (const p of Object.values(file.posts)) p.list = p.list.slice(0, 20); }])
+      .concat([() => { for (const p of Object.values(file.posts)) p.list = p.list.slice(0, 5); }])
+      .concat([() => { for (const p of Object.values(file.posts)) for (const c of p.list) c.x = String(c.x).slice(0, 120); }])
+      .concat([() => { const keys = Object.keys(file.posts).filter(k => k !== leadKey); while (bytes() > 2e6 && keys.length) delete file.posts[keys.pop()]; }]);
+    for (const step of steps) { if (bytes() <= 2e6) break; step(); }
+    file.at = this.now();
+    this.write(`replies-${snap.day}.json`, file);
+    let size = 0;
+    try { size = fs.statSync(this.file(`replies-${snap.day}.json`)).size; } catch { /* 拿不到大小不要紧 */ }
+    console.log(`[company-forum] 跟帖：${file.log.map(x => `${x.site} ${x.posts} 帖 ${x.requests} 次请求 ${Math.round((x.ms || 0) / 1000)} 秒${x.error ? '（' + x.error + '）' : ''}`).join('；')}；存档 ${Math.round(size / 1024)} KB`);
+    return file;
+  }
+  // 交给模型的头版材料（只在每天那一次摘要调用里带上）。头条按和头版同样的规则选（带上之前 10 天的存档，复审 P2-2）；
+  // 任免类发文、帖子不进模型（复审 P1-1）。
+  frontInputFor(snap) {
+    const rf = this.read(`replies-${snap.day}.json`, null);
+    if (!rf || rf.day !== snap.day) return null;
+    const FP = require('./frontpage');
+    let prior = [];
+    try { prior = fs.readdirSync(this.dir).map(f => /^forum-(\d{4}-\d\d-\d\d)\.json$/.exec(f)).filter(Boolean).map(m => m[1]).filter(d => d < snap.day && d >= dayKey(new Date(`${snap.day}T12:00:00`).getTime() - 62 * 86400000)).sort(); } catch { /* 没有往期就只看当天 */ }
+    const snaps = {};
+    for (const d of prior) { const x = this.snapshot(d); if (x && FP.hasContent(x)) snaps[d] = x; }
+    const lead = FP.pickLead(snap, { days: Object.keys(snaps).sort(), snaps });
+    const leadKey = lead ? lead.key : '';
+    const leadList = leadKey ? R.leadListOf(rf, leadKey) : [];
+    const moodList = Object.entries(rf.posts || {}).filter(([, x]) => x.site === 'xinsheng' && !FP.isAppoint({ title: x.title })).flatMap(([key]) => R.leadListOf(rf, key)).sort((a, b) => b.l - a.l || a.t - b.t);
+    // 讲话、制度交替排（复核 P2-1：以前讲话排满前 3，制度一篇也进不了模型）。
+    const all = Object.entries(rf.docs || {}).filter(([, d]) => !FP.isAppoint({ title: d.title }) && R.titleSafe(d.title)).map(([key, d]) => ({ key, title: d.title, text: R.quotableSentences(d.text), policy: d.list === 'policy' })).filter(d => d.text);
+    const pol = all.filter(d => d.policy), cor = all.filter(d => !d.policy), docs = [];
+    while (pol.length || cor.length) { if (pol.length) docs.push(pol.shift()); if (cor.length) docs.push(cor.shift()); }
+    const f = R.frontInput({ lead: lead ? { title: lead.title, facts: lead.facts.filter(x => !/^在榜第/.test(x)) } : null, leadList, moodList, docs });
+    return f ? { ...f, leadKey } : null;
+  }
+
+  // 超过保留天数的存档自动删最旧的；保留天数为 0（永久）时不删。异步 I/O，不卡主进程；某个文件删不掉（被占用）跳过它接着删别的。
+  async prune() {
+    const days = Number(this.settings().keepDays);
+    if (!(days > 0)) return 0;
+    const keep = dayKey(this.now() - days * 86400000);
+    let names = [];
+    try { names = await fs.promises.readdir(this.dir); } catch { return 0; }
+    let n = 0;
+    for (const f of names) {
+      const m = /^(forum|replies)-(\d{4}-\d\d-\d\d)\.json$/.exec(f);
+      if (!m || m[2] >= keep) continue;
+      try { await fs.promises.unlink(this.file(f)); if (m[1] === 'forum') n += 1; this.archiveChanged(m[2]); } catch { /* 这个删不掉，下次再删 */ }
+    }
+    return n;
+  }
+
+  // ---- 今日看点头版（core/company-forum/frontpage.js 纯计算；这里只管读存档和本机记录） ----
+  // 内存缓存（复审 P1-3）：存档日子列表、每天有没有内容、读过的快照、算好的头版。存档写入或删除时（archiveChanged）作废。
+  // 每天有没有内容另存一份 frontpage-index.json（按文件修改时间失效），Hub 重启后不必重读一年的存档。
+  cache() { return (this.fpCache ||= { list: null, index: null, snaps: new Map(), pages: new Map() }); }
+  async archiveDays() {
+    const c = this.cache();
+    let names = [];
+    try { names = await fs.promises.readdir(this.dir); } catch { return []; }
+    const days = names.map(f => /^forum-(\d{4}-\d\d-\d\d)\.json$/.exec(f)).filter(Boolean).map(m => m[1]).sort();
+    // 别处（如手工拷进来的存档）改了文件集合：缓存一并作废。
+    if (c.list && c.list.join() !== days.join()) { c.list = null; c.pages.clear(); }
+    return days;
+  }
+  async readSnap(day) {
+    const c = this.cache();
+    if (c.snaps.has(day)) { const v = c.snaps.get(day); c.snaps.delete(day); c.snaps.set(day, v); return v; }
+    let v = null;
+    try { v = JSON.parse(await fs.promises.readFile(this.file(`forum-${day}.json`), 'utf8')); } catch { v = null; }
+    c.snaps.set(day, v);
+    while (c.snaps.size > 120) c.snaps.delete(c.snaps.keys().next().value);
+    return v;
+  }
+  // 有看点的日子（编期号、往期翻页用）。
+  async issueDays() {
+    const c = this.cache();
+    const days = await this.archiveDays();
+    if (c.list && c.list.join() === days.join()) return c.list.filter(d => c.index[d]?.c);
+    const FP = require('./frontpage');
+    let idx = c.index || this.read('frontpage-index.json', {});
+    if (!idx || typeof idx !== 'object' || Array.isArray(idx)) idx = {}; // 索引文件坏了（null、数组）：重建
+    const next = {};
+    let dirty = false;
+    const stats = await Promise.all(days.map(d => fs.promises.stat(this.file(`forum-${d}.json`)).then(s => s.mtimeMs, () => null)));
+    for (let i = 0; i < days.length; i++) {
+      const day = days[i], mtime = stats[i];
+      if (mtime === null) continue;
+      const was = idx[day];
+      if (was && typeof was === 'object' && was.m === mtime) { next[day] = was; continue; }
+      next[day] = { m: mtime, c: FP.hasContent(await this.readSnap(day)) };
+      dirty = true;
+    }
+    if (dirty || Object.keys(idx).length !== Object.keys(next).length) { try { this.write('frontpage-index.json', next); } catch { /* 索引写不了下次重算 */ } }
+    c.index = next; c.list = days.filter(d => next[d]);
+    return c.list.filter(d => next[d].c);
+  }
+  // 关注词：第一次取时自动带上本机部门（社区「全站动态」已从公司域账号读到并缓存）；所在地暂无可靠来源，找不到就空着。
+  watchWords() {
+    const st = this.state();
+    if (Array.isArray(st.watchWords)) return st.watchWords;
+    const auto = [];
     try {
-      const keep = dayKey(this.now() - KEEP_DAYS * 86400000);
-      for (const f of fs.readdirSync(this.dir)) { const m = /^forum-(\d{4}-\d\d-\d\d)\.json$/.exec(f); if (m && m[1] < keep) fs.unlinkSync(this.file(f)); }
-    } catch { /* 清理失败不要紧 */ }
+      const dpt = String(JSON.parse(fs.readFileSync(path.join(this.deps.dataDir, 'community', 'department.json'), 'utf8')).dpt || '');
+      const first = dpt.split(/[,，]/)[0].trim();
+      if (first) auto.push(first.slice(0, 30));
+    } catch { /* 没查到部门就空着 */ }
+    this.saveState({ watchWords: auto });
+    return auto;
+  }
+  // 只收字符串数组（逐项去空白、限 30 字、去重、最多 12 个）；别的入参一律拒绝，已有关注词不动（复审 P1-1）。
+  setWatchWords(words) {
+    if (!Array.isArray(words) || words.some(w => typeof w !== 'string')) throw new Error('关注词格式不对：要一组文字');
+    const list = [...new Set(words.map(w => w.replace(/\s+/g, ' ').trim().slice(0, 30)).filter(Boolean))].slice(0, 12);
+    this.saveState({ watchWords: list });
+    this.cache().pages.clear();
+    return list;
+  }
+  // 打开今天的看点记一笔（连续看了 N 天用），只留最近 400 天。
+  markRead(day = dayKey(this.now())) {
+    const st = this.state();
+    const days = new Set(st.readDays || []);
+    if (!days.has(day)) { days.add(day); this.saveState({ readDays: [...days].sort().slice(-400) }); }
+    return [...days].sort().slice(-400);
+  }
+  // 某一天的头版：读那天和之前 62 天内的存档（够算「上月同期」和连续在榜），交给纯函数算。
+  // day 空 = 最新一期；markRead = 打开的是今天这期就顺手记一笔「看过」（和取数合成一次调用，复审 P1-3）。
+  async frontpage(day = '', { markRead = false } = {}) {
+    if (day == null) day = '';
+    if (typeof day !== 'string' || (day && !/^\d{4}-\d\d-\d\d$/.test(day))) throw new Error('日期格式不对，要 YYYY-MM-DD');
+    const FP = require('./frontpage');
+    const issues = await this.issueDays();
+    const today = dayKey(this.now());
+    const target = day && issues.includes(day) ? day : issues[issues.length - 1] || null;
+    if (markRead && target === today) this.markRead(today);
+    const watchWords = this.watchWords();
+    const readDays = this.state().readDays || [];
+    const streak = FP.readStreak(readDays, today, this.settings().workdays);
+    if (!target) return { ok: true, page: null, issueDays: issues, today, watchWords, streak, archiveVer: this.archiveVer || 0 };
+    const c = this.cache(), key = [target, issues.length, watchWords.join('|'), streak].join('#');
+    const ver = this.archiveVer || 0; // 读盘期间存档若变了（写入、清理），算出来的这版不进缓存，也报旧版号，界面会再取一次
+    let built = c.pages.get(key);
+    if (!built) {
+      const from = dayKey(new Date(`${target}T12:00:00`).getTime() - 62 * 86400000);
+      const want = issues.filter(d => d >= from && d <= target); // 用本次取到的列表：并发清理会把缓存列表置空
+      const snaps = await Promise.all(want.map(d => this.readSnap(d)));
+      const snapshots = {};
+      want.forEach((d, i) => { if (snaps[i]) snapshots[d] = snaps[i]; });
+      const replies = await fs.promises.readFile(this.file(`replies-${target}.json`), 'utf8').then(JSON.parse, () => null);
+      const page = FP.buildFrontPage({ day: target, snapshots, issueDays: issues, watchWords, streak, replies });
+      built = { page, copy: page ? FP.copyText(page) : '' };
+      if ((this.archiveVer || 0) === ver) {
+        c.pages.set(key, built);
+        while (c.pages.size > 60) c.pages.delete(c.pages.keys().next().value);
+      }
+    }
+    return { ok: true, page: built.page, issueDays: issues, today, watchWords, streak, copy: built.copy, archiveVer: ver };
   }
 
   // ---- 摘要（CodeAgent） ----
@@ -395,7 +675,11 @@ class CompanyForum {
     const posts = new Map(snap.sites.flatMap(x => x.lists.flatMap(l => l.posts.map(p => [x.id + '|' + p.title, p]))));
     const items = list.map(x => ({ ...x, post: posts.get(x.site + '|' + x.post.title) || x.post }));
     this.write(`forum-${day}.json`, { ...snap, summarizing: true, summaryNote: 'AI 正在写摘要，先看热帖列表。' });
-    this.job = { id: randomUUID(), day, picked: items.map(x => ({ source: x.source, site: x.site, title: x.post.title })), prompt: M.summaryPrompt(items, { day }) };
+    // 头版要模型做的几件小事并进这一次调用（不另开调用）：头条标题、头条跟帖归派、心声跟帖打情绪、发文挑原句。
+    let front = null;
+    try { front = this.frontInputFor(snap); } catch (error) { console.warn('[company-forum] front input', error.message); }
+    const prompt = M.summaryPrompt(items, { day }) + R.frontPrompt(front);
+    this.job = { id: randomUUID(), day, picked: items.map(x => ({ source: x.source, site: x.site, title: x.post.title })), prompt, front };
     this.changed();
     void this.pump();
     return { ok: true };
@@ -500,6 +784,13 @@ class CompanyForum {
     if (!snap) { this.changed(); return; }
     const parsed = error ? null : M.parseSummary(text, job.picked);
     const next = { ...snap, summarizing: false };
+    // 头版：模型给的归派、情绪、标题、原句（逐字核对过）；交给模型的字数和调用次数记下来。
+    if (job.front) {
+      const fa = error ? null : R.parseFront(M.jsonIn(text), job.front);
+      next.frontModel = { chars: job.prompt.length, calls: 1, ok: !!fa, at: this.now() };
+      if (fa) next.frontAi = { leadKey: job.front.leadKey, ...(fa.title ? { title: fa.title } : {}), ...(fa.factions ? { factions: fa.factions } : {}), ...(fa.mood ? { mood: R.moodOf(fa.mood) } : {}), ...(fa.quotes ? { quotes: fa.quotes } : {}) };
+      console.log(`[company-forum] 头版模型：交给模型 ${job.prompt.length} 字，1 次调用，${fa ? '结果可用' : '没读出头版结果'}`);
+    }
     if (parsed) {
       const bySource = new Map(job.picked.map(x => [x.source, x]));
       for (const site of next.sites) for (const list of site.lists) for (const p of list.posts) {
@@ -607,10 +898,10 @@ class CompanyForum {
     const s = this.settings(), snap = this.latest(), dom = this.domain();
     return { ok: true, now: this.now(), day: dayKey(this.now()), settings: s, domain: dom.domain, domainFrom: dom.from,
       sites: S.SITES.map(x => ({ id: x.id, name: x.name, short: x.short, base: this.bases()[x.id] || '', login: this.logins[x.id] || null, loginSince: this.loginSince?.[x.id] || 0, loginWindow: !!this.loginWindow?.[x.id], loginError: this.loginErrors[x.id] || '' })),
-      snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && (snap.extractionVersion !== X.EXTRACTION_VERSION || this.domainMoved(snap))), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError,
+      snapshot: snap, today: !!(snap && snap.day === dayKey(this.now())), needsRefresh: !!(snap && snap.day === dayKey(this.now()) && (snap.extractionVersion !== X.EXTRACTION_VERSION || this.domainMoved(snap))), syncing: !!this.syncing, progress: this.progress, syncError: this.syncError, archiveVer: this.archiveVer || 0,
       route: this.state().route || '', aiRoute: this.aiRoute(), job: this.job ? { sentAt: this.job.sentAt || null } : null, nextSyncAt: this.nextSyncAt(s), session: this.state().sessionId || null,
       weclaw: (() => { try { return this.deps.weclaw ? this.deps.weclaw.status() : null; } catch { return null; } })() };
   }
 }
 
-module.exports = { CompanyForum, PURPOSE, DEFAULT_SETTINGS, INSTRUCTIONS, dayKey };
+module.exports = { CompanyForum, PURPOSE, DEFAULT_SETTINGS, INSTRUCTIONS, KEEP_CHOICES, dayKey };

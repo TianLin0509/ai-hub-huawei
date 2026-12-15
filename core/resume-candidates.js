@@ -7,11 +7,14 @@
 //   停住的：有进程、空闲超过判停线的会话（core/auto-resume/patrol-judge.js），隔一轮再判一次还停着才出卡。
 // 群聊成员不进清单（由群聊、小队自己的续作处理）；CLI 已退回终端的会话不进清单（错误提示上的「重启并重发」负责）。
 // 续跑本身由界面发起：prepare 现读重判并认领 → 界面唤醒、经 session:send-prompt 提交闭环发出 → settle 按结果收尾。
+// 自动续跑（W5，2026-12-12）：白名单里的原因（外壳或 Hub 自己断的，见 auto-resume/decide.js autoResumeDecision）卡上带 autoAt，
+// 界面倒计时 60 秒（可取消、可对单个会话关掉）到点走同一条 prepare → 发送 → settle；同一会话连续自动续 3 次还没正常答完就只提醒。
+// Codex / DSH 等非 Claude 后端不读记录：心跳带上「本轮在跑」和最近一次失败事件，巡逻用 judgeStructured 判。
 const fs = require('node:fs');
 const path = require('node:path');
 const { summarize, readTailEntries } = require('./auto-resume/transcript-state');
-const { judgeStall } = require('./auto-resume/patrol-judge');
-const { patrolResumeText } = require('./auto-resume/decide');
+const { judgeStall, judgeStructured, LABEL } = require('./auto-resume/patrol-judge');
+const { patrolResumeText, autoResumeDecision, AUTO_DELAY_MS, MAX_AUTO_IN_A_ROW } = require('./auto-resume/decide');
 const claims = require('./auto-resume/claims');
 const { countPendingBackground } = require('./background-tasks-pending');
 const { locateTranscript } = require('./unfinished-turn');
@@ -20,6 +23,13 @@ const { isClaudeFamily } = require('./ai-kinds');
 const LIVE_PREFIX = 'live-';
 const DAY = 24 * 3600_000;
 const OWNER = 'user-button';
+// 连续自动续的计数 6 小时没再涨就作废（低开销模式不巡逻、看不到「正常答完」时，计数也不会永久卡在上限）。
+const AUTO_COUNT_TTL_MS = 6 * 3600_000;
+// 这几种判定说明会话已正常往下走（答完一轮、在等拍板、用户按了停止），连续自动续的计数清零。
+// 「用户最近操作过」「之后又开工了」不算：自动续跑发出的「继续」本身就会刷新输入时刻、开出新回合，算了上限就永远到不了。
+const RESET_CODES = new Set(['delivered', 'asking-user', 'user-stop']);
+// 自动发出后这么久以内的输入时刻视为自动续跑自己写进去的，不当用户接手。
+const AUTO_SEND_SLACK_MS = 15_000;
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');
@@ -50,6 +60,7 @@ const STEP_TEXT = {
 // 或最后一次心跳（崩溃、被强杀时只有每分钟的心跳）之后：Hub 一退出，CLI 失去父进程、自己收尾，顺手写下这句（Issue #24：
 // CLI 日志 orphan_detected_win32_ppid 后 1–2 秒）。用户在 Hub 退出前按的 Esc 早于这个时刻，仍按用户主动停处理。
 const HUB_EXIT_SLACK_MS = 3000;
+const IN_FLIGHT_SLACK_MS = 2 * 60_000;
 function interruptedByHubExit(state, hub = {}) {
   if (!state || state.lastKind !== 'interrupted' || state.lastAt == null) return false;
   const since = Number(hub.quitStartedAt) || Number(hub.writtenAt) || 0;
@@ -62,15 +73,126 @@ function stepOf(state, verdict) {
 
 class ResumeCandidates {
   constructor({ dataDir, pid = process.pid, isAlive = alive, now = Date.now, fsModule = fs,
-    listSessions = () => [], factsOf = () => ({}), enabled = () => true, onChange = () => {} } = {}) {
+    listSessions = () => [], factsOf = () => ({}), enabled = () => true, autoEnabled = () => false, draftOf = () => '', onChange = () => {} } = {}) {
     if (!dataDir) throw new Error('续跑候选缺少数据目录');
-    Object.assign(this, { dataDir, pid, isAlive, now, fs: fsModule, listSessions, factsOf, enabled, onChange });
+    // enabled：周期巡逻判停（低开销模式下关；Hub 退出时断了的卡照出，事件触发、不轮询）；
+    // autoEnabled：自动续跑全局开关（设置 › 可选功能，默认值见 core/optional-features.js）；
+    // draftOf：主进程草稿库里这个会话的草稿（Hub 重启后界面还没加载进内存的草稿也算，审查 r1 P0-4）。
+    Object.assign(this, { dataDir, pid, isAlive, now, fs: fsModule, listSessions, factsOf, enabled, autoEnabled, draftOf, onChange });
+    this.ownSends = new Map();   // sessionId -> { from, to }：自动续跑自己写进会话的时间窗（这段里的输入时刻不算用户操作）
     this.dir = path.join(dataDir, 'auto-resume');
     this.cards = new Map();      // key -> card
     this.pendingStall = new Map(); // sessionId -> since（第一次判停的停顿时刻）
     this.dismissed = new Set();  // key
     this.interruptedFile = path.join(this.dir, 'interrupted.json');
+    this.autoFile = path.join(this.dir, 'auto.json');
+    this.autoOff = new Set();    // 单独关了自动续跑的会话
+    this.autoCounts = {};        // sessionId -> { n, at }：连续自动续了几次
+    this._loadAuto();
     this._loadInterrupted();
+  }
+
+  // —— 自动续跑：单会话开关与连续次数（auto-resume/auto.json） ——
+  _loadAuto() {
+    try {
+      const data = JSON.parse(this.fs.readFileSync(this.autoFile, 'utf8'));
+      for (const id of Array.isArray(data.off) ? data.off : []) if (typeof id === 'string') this.autoOff.add(id);
+      if (data.counts && typeof data.counts === 'object') this.autoCounts = data.counts;
+    } catch { /* 第一次没有 */ }
+  }
+  _saveAuto() { try { this._write(this.autoFile, { off: [...this.autoOff], counts: this.autoCounts }); } catch { /* 只影响重启后是否记得 */ } }
+  _autoCount(sessionId) {
+    const c = this.autoCounts[sessionId];
+    return c && this.now() - (Number(c.at) || 0) < AUTO_COUNT_TTL_MS ? Number(c.n) || 0 : 0;
+  }
+  _resetAutoCount(sessionId) {
+    if (!this.autoCounts[sessionId]) return;
+    delete this.autoCounts[sessionId]; this._saveAuto();
+  }
+  // 这个输入时刻是不是自动续跑自己写进去的（终端会话发「继续」会刷新输入时刻）。
+  isOwnInput(sessionId, at) {
+    const w = this.ownSends.get(sessionId);
+    const t = Number(at) || 0;
+    if (!w) return false;
+    // 没收尾（界面在 settle 前重载等）的时间窗最多算到会话短租约到期（审查 r2 P2-2），不会一直吞掉之后的真实敲键。
+    const end = w.to || Math.min(this.now(), w.from + claims.LEASE_TTL_MS);
+    return t >= w.from - 1000 && t <= end + AUTO_SEND_SLACK_MS;
+  }
+  // 计数清零的依据：正常答完一轮（Claude 记录判 delivered / 在等拍板 / 用户停；Codex / DSH 看最后一次自动发之后收到回合完成事件），
+  // 或用户在最后一次自动发之后亲手发过东西（自动发自己写进去的输入时刻已在 factsOf 里排除）。
+  _maybeResetAutoCount(sessionId, verdict, facts = {}, structured = false) {
+    const c = this.autoCounts[sessionId];
+    if (!c) return;
+    const sentAt = Number(c.at) || 0;
+    const userAfter = Number(facts.userInputAt) > sentAt && !this.isOwnInput(sessionId, facts.userInputAt);
+    const doneAfter = structured ? Number(facts.turnCompletedAt) > sentAt : RESET_CODES.has(verdict && verdict.code);
+    if (userAfter || doneAfter) this._resetAutoCount(sessionId);
+  }
+  // 给卡片定自动续跑：白名单原因 + 全局开 + 会话没关 + 没到连续上限 → autoAt = 现在 + 60 秒；否则记下为什么只提醒。
+  _withAuto(card, verdict, { waiting = false } = {}) {
+    let decision;
+    try { decision = autoResumeDecision(verdict, { enabled: !!this.autoEnabled(), sessionOff: this.autoOff.has(card.sessionId), count: this._autoCount(card.sessionId) }); }
+    catch { decision = { auto: false, code: 'error', reason: '自动续跑判定出错，只提醒' }; }
+    // Hub 退出那一刻停在等授权 / 等选择上（审查 r1 P1-2）：重开后只提醒，不替用户点「继续」。
+    if (decision.auto && waiting) decision = { auto: false, code: 'needs-input', reason: 'Hub 退出时在等你授权或选择' };
+    if (decision.auto) { card.autoAt = this.now() + AUTO_DELAY_MS; card.autoReason = decision.reason; delete card.autoOffReason; }
+    else { delete card.autoAt; card.autoOffReason = decision.reason; card.autoOffCode = decision.code; }
+    return card;
+  }
+  autoSettings(sessionId) { return { enabled: !!this.autoEnabled(), sessionOn: !this.autoOff.has(sessionId), count: this._autoCount(sessionId), max: MAX_AUTO_IN_A_ROW }; }
+  _stripAuto(card, code, reason) {
+    if (!card || !card.autoAt) return false;
+    delete card.autoAt; card.autoOffReason = reason; card.autoOffCode = code;
+    return true;
+  }
+  // 倒计时里点「取消」：这张卡改回只提醒（续跑按钮照旧可点）。
+  cancelAuto(key) {
+    const card = this.cards.get(key);
+    if (!card) return { ok: false, message: '这条提醒已经没了' };
+    delete card.autoAt; card.autoOffReason = '已取消这次自动续跑'; card.autoOffCode = 'cancelled';
+    this._saveInterrupted(); this._emit();
+    return { ok: true };
+  }
+  // 这个会话的倒计时一律改回只提醒：用户按了停止、在输入框打字 / 在终端敲键（审查 r1 P0-4、P1-2）。
+  cancelSessionAuto(sessionId, code = 'user-active', reason = '倒计时期间你在这个会话里操作过') {
+    let changed = false;
+    for (const card of this.cards.values()) if (card.sessionId === sessionId && this._stripAuto(card, code, reason)) changed = true;
+    if (changed) { this._saveInterrupted(); this._emit(); }
+    return { ok: true, changed };
+  }
+  // 会话被关闭（休眠）或永久删除（审查 r1 P1-3）：这个会话的卡全撤，不再把用户刚关掉的会话唤醒；永久删除连带清掉开关与计数。
+  forgetSession(sessionId, { deleted = false } = {}) {
+    if (!sessionId) return { ok: false };
+    let changed = false;
+    for (const card of [...this.cards.values()]) if (card.sessionId === sessionId) { this.cards.delete(card.key); changed = true; }
+    this.pendingStall.delete(sessionId);
+    this.ownSends.delete(sessionId);
+    if (deleted) { this.autoOff.delete(sessionId); delete this.autoCounts[sessionId]; this._saveAuto(); }
+    if (changed) { this._saveInterrupted(); this._emit(); }
+    return { ok: true, changed };
+  }
+  // 全局开关被关掉：倒计时中的卡当场改回只提醒（打开时不给已有的卡补倒计时，只管之后新出的）。
+  autoSwitchChanged() {
+    if (this.autoEnabled()) return;
+    let changed = false;
+    for (const card of this.cards.values()) if (card.autoAt) { delete card.autoAt; card.autoOffReason = '设置里关了自动续跑'; card.autoOffCode = 'global-off'; changed = true; }
+    if (changed) { this._saveInterrupted(); this._emit(); }
+  }
+  // 单个会话的自动续跑开关；关掉时这个会话倒计时中的卡一并改回只提醒。
+  setSessionAuto(sessionId, on) {
+    if (!sessionId) return { ok: false, message: '缺少会话' };
+    if (on) this.autoOff.delete(sessionId); else this.autoOff.add(sessionId);
+    this._saveAuto();
+    let changed = false;
+    for (const card of this.cards.values()) {
+      if (card.sessionId !== sessionId) continue;
+      if (!on && card.autoAt) { delete card.autoAt; card.autoOffReason = '这个会话关了自动续跑'; card.autoOffCode = 'session-off'; changed = true; }
+      // 恢复：已有卡上「这个会话关了」的标记一并清掉，在跑一览的「恢复自动续跑」按钮随之消失（审查 r2 P1-2）。
+      if (on && card.autoOffCode === 'session-off') { delete card.autoOffCode; delete card.autoOffReason; changed = true; }
+    }
+    if (changed) { this._saveInterrupted(); }
+    this._emit();
+    return { ok: true, on: !!on };
   }
 
   // —— 存取 ——
@@ -83,7 +205,17 @@ class ResumeCandidates {
   _loadInterrupted() {
     try {
       const data = JSON.parse(this.fs.readFileSync(this.interruptedFile, 'utf8'));
-      for (const card of Array.isArray(data.cards) ? data.cards : []) if (card && card.key && this.now() - (card.createdAt || 0) < 7 * DAY) this.cards.set(card.key, card);
+      for (const card of Array.isArray(data.cards) ? data.cards : []) {
+        if (!card || !card.key || this.now() - (card.createdAt || 0) >= 7 * DAY) continue;
+        // 上一个 Hub 留下的倒计时：先按现在的开关与连续上限复核（审查 r1 P1-4），还能续的重新给满 60 秒，别一启动就发。
+        if (card.autoAt) {
+          if (!this.autoEnabled()) this._stripAuto(card, 'global-off', '设置里关了自动续跑');
+          else if (this.autoOff.has(card.sessionId)) this._stripAuto(card, 'session-off', '这个会话关了自动续跑');
+          else if (this._autoCount(card.sessionId) >= MAX_AUTO_IN_A_ROW) this._stripAuto(card, 'max', `已连续自动续了 ${MAX_AUTO_IN_A_ROW} 次还没接上，改为提醒`);
+          else card.autoAt = this.now() + AUTO_DELAY_MS;
+        }
+        this.cards.set(card.key, card);
+      }
       for (const key of Array.isArray(data.dismissed) ? data.dismissed : []) this.dismissed.add(key);
     } catch { /* 第一次没有 */ }
   }
@@ -102,14 +234,31 @@ class ResumeCandidates {
     this.writeHeartbeat({ final: true });
   }
 
-  // 本 Hub 开着哪些会话（只记 Claude 家族、非群聊、非内部会话、没休眠的），下一个 Hub 据此找「断了的」。
+  // 本 Hub 开着哪些会话（非群聊、非内部会话、没休眠的），下一个 Hub 据此找「断了的」。
+  // Claude 家族下一个 Hub 读记录判；其余后端（Codex、DSH 等）不读记录，只记「这一刻本轮在跑」和还没接上的失败事件（W5）。
   writeHeartbeat({ final = false } = {}) {
     if (this.quitStartedAt && !final) return;
     const sessions = [];
     for (const s of this.listSessions()) {
-      if (!s || s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar || !isClaudeFamily(baseKind(s.kind))) continue;
-      sessions.push({ id: s.id, kind: s.kind, title: String(s.title || '').slice(0, 60), transcriptPath: s.transcriptPath || '',
-        ccSessionId: s.ccSessionId || '', cwd: s.cwd || '', codeagentConfigDir: s.codeagentConfigDir || '', codeagentPoolAccount: s.codeagentPoolAccount || '' });
+      if (!s || s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar) continue;
+      const row = { id: s.id, kind: s.kind, title: String(s.title || '').slice(0, 60), transcriptPath: s.transcriptPath || '',
+        ccSessionId: s.ccSessionId || '', cwd: s.cwd || '', codeagentConfigDir: s.codeagentConfigDir || '', codeagentPoolAccount: s.codeagentPoolAccount || '' };
+      let facts = {};
+      try { facts = this.factsOf(s.id) || {}; } catch { facts = {}; }
+      // 这一刻停在等授权 / 等选择上：下一个 Hub 出卡只提醒、不自动续（审查 r1 P1-2）。
+      if (facts.needsInput) row.waiting = true;
+      // 用户按过停止：下一个 Hub 不替他续（审查 b803f0e8 P0-2）。
+      if (facts.intent) row.stopped = true;
+      if (isClaudeFamily(baseKind(s.kind)) && facts.turnActive) row.turnActive = true;
+      if (!isClaudeFamily(baseKind(s.kind))) {
+        const failure = facts.lastFailure && Number(facts.lastFailure.at) > Math.max(Number(facts.turnStartedAt) || 0, Number(facts.turnCompletedAt) || 0) ? facts.lastFailure : null;
+        if (!facts.turnActive && !failure) continue;
+        row.structured = true;
+        row.turnActive = !!facts.turnActive;
+        if (facts.turnActive) row.turnStartedAt = Number(facts.turnStartedAt) || 0;
+        if (failure) row.lastFailure = { at: Number(failure.at), message: String(failure.message || '').slice(0, 300), word: failure.word || null };
+      }
+      sessions.push(row);
     }
     const data = { pid: this.pid, writtenAt: this.now(), sessions, ...(this.quitStartedAt ? { quitStartedAt: this.quitStartedAt } : {}) };
     try { this._write(path.join(this.dir, `${LIVE_PREFIX}${this.pid}.json`), data); } catch { /* 下一轮再写 */ }
@@ -158,23 +307,49 @@ class ResumeCandidates {
   }
 
   _judgeInterrupted(meta, interruption, hub = {}) {
+    if (meta.structured || !isClaudeFamily(baseKind(meta.kind))) return this._judgeStructuredInterrupted(meta, interruption, hub);
     let state;
     try { state = readState(meta, this.fs); } catch { state = null; }
     if (!state || state.lastAt == null) return null;
     const hubExitInterrupt = interruptedByHubExit(state, hub);
+    // 「Hub 退出时正停在这一步上」：心跳记着本轮在跑，或最后一条记录紧挨着退出 / 最后一次心跳；已写回合结束标记的不算（审查 b803f0e8 P1-1）。
+    const since = Number(hub.quitStartedAt) || Number(hub.writtenAt) || 0;
+    const hubExitInFlight = !state.turnEndSignal && (meta.turnActive === true || (since > 0 && state.lastAt >= since - IN_FLIGHT_SLACK_MS));
     // 进程确定没了：不等判停线（判停线是给活着的会话防误报的），按停在哪一步直接判。
-    const verdict = judgeStall(state, { now: state.lastAt + DAY, kind: baseKind(meta.kind), processAlive: false, interruption: 'hub-restart', hubExitInterrupt });
+    const verdict = judgeStall(state, { now: state.lastAt + DAY, kind: baseKind(meta.kind), processAlive: false, interruption: 'hub-restart',
+      hubExitInterrupt, hubExitInFlight, intent: meta.stopped ? 'stop' : null });
     if (!verdict.stalled) return null;
     return this._card(meta, { source: 'hub', interruption, verdict, lastAt: state.lastAt, step: hubExitInterrupt ? '回答到一半' : stepOf(state, verdict),
       reason: hubExitInterrupt ? 'Hub 退出时这一轮正在回答，命令行被一起结束（记录里的「用户中断」不是你按的）' : 'Hub 退出时没做完（更新、重启或异常退出）' });
   }
 
+  // 非 Claude 后端随上一个 Hub 断掉：心跳里记着「本轮在跑」就是被 Hub 退出带走的；没在跑但有没接上的失败事件，按失败判。
+  _judgeStructuredInterrupted(meta, interruption, hub = {}) {
+    let verdict;
+    if (meta.turnActive) {
+      verdict = { stalled: true, action: 'remind', cause: 'hub-restart', label: LABEL['hub-restart'], evidence: 'Hub 退出时这一轮正在跑', structured: true };
+    } else if (meta.lastFailure) {
+      verdict = judgeStructured({ now: Number(meta.lastFailure.at) + DAY, lastFailure: meta.lastFailure, processAlive: false });
+    }
+    if (!verdict || !verdict.stalled) return null;
+    const since = meta.turnActive ? (Number(hub.quitStartedAt) || Number(hub.writtenAt) || this.now()) : Number(meta.lastFailure.at);
+    return this._card({ ...meta }, { source: 'hub', interruption, verdict, lastAt: since, step: meta.turnActive ? '回答到一半' : verdict.label,
+      reason: meta.turnActive ? 'Hub 退出时这一轮正在跑（更新、重启或异常退出）' : `Hub 退出前这一轮失败了：${verdict.evidence}` });
+  }
+
   _card(meta, { source, interruption, verdict, lastAt, reason, step = '' }) {
-    return { key: `${meta.id}|${interruption}`, sessionId: meta.id, kind: meta.kind, title: meta.title || '', source, interruption,
+    const card = { key: `${meta.id}|${interruption}`, sessionId: meta.id, kind: meta.kind, title: meta.title || '', source, interruption,
       cause: verdict.cause, label: verdict.label, step: step || verdict.label, action: verdict.action, evidence: verdict.evidence, reason,
-      since: lastAt, createdAt: this.now(),
+      since: lastAt, createdAt: this.now(), ...(verdict.structured ? { structured: true } : {}),
       meta: { transcriptPath: meta.transcriptPath || '', ccSessionId: meta.ccSessionId || '', cwd: meta.cwd || '',
         codeagentConfigDir: meta.codeagentConfigDir || '', codeagentPoolAccount: meta.codeagentPoolAccount || '' } };
+    return this._withAuto(card, verdict, { waiting: !!meta.waiting });
+  }
+
+  // 非 Claude 后端的卡还算不算数：之后又开工 / 答完、用户接手了就撤（不读记录）。
+  _structuredResolved(card, facts = {}) {
+    const after = Math.max(Number(facts.turnStartedAt) || 0, Number(facts.turnCompletedAt) || 0, Number(facts.userInputAt) || 0);
+    return after > Math.max(Number(card.since) || 0, Number(card.createdAt) || 0);
   }
 
   // 每分钟：写心跳；对活着的会话判停（低开销模式下只写心跳）；断了的卡在出现新回合后自动撤掉。
@@ -186,29 +361,44 @@ class ResumeCandidates {
     for (const card of [...this.cards.values()]) {
       const s = byId.get(card.sessionId);
       if (!s && card.source === 'stall') { this.cards.delete(card.key); changed = true; continue; }
+      if (card.structured) {
+        let facts = {};
+        try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+        if (this._structuredResolved(card, facts)) { this.cards.delete(card.key); this.pendingStall.delete(card.sessionId); changed = true; }
+        continue;
+      }
       let state = null;
       try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs); } catch { state = null; }
       if (state && state.lastAt != null && state.lastAt > card.since) { this.cards.delete(card.key); this.pendingStall.delete(card.sessionId); changed = true; }
     }
-    if (this.enabled()) {
-      for (const s of sessions) {
-        if (s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar || !isClaudeFamily(baseKind(s.kind))) { this.pendingStall.delete(s.id); continue; }
-        if ([...this.cards.values()].some(c => c.sessionId === s.id && c.source === 'hub')) continue;
-        const facts = { ...(this.factsOf(s.id) || {}) };
-        // 正在干活、进程活着：不读记录（减负）；CLI 已退回终端：交给错误提示的「重启并重发」，同一会话只出一种提示。
-        if ((facts.turnActive && facts.processAlive !== false) || facts.cliExitedToShell) { changed = this._dropStall(s.id) || changed; continue; }
-        let state = null;
+    // 周期巡逻判停只在 enabled 时做（低开销模式下停，负责人 12-12 #604 定）；Hub 退出时断了的卡照出（启动时一次，事件触发）。
+    const patrol = this.enabled();
+    for (const s of patrol ? sessions : []) {
+      const structured = !isClaudeFamily(baseKind(s.kind));
+      if (s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar) { this.pendingStall.delete(s.id); continue; }
+      if ([...this.cards.values()].some(c => c.sessionId === s.id && c.source === 'hub')) continue;
+      const facts = { ...(this.factsOf(s.id) || {}) };
+      // 正在干活、进程活着：不读记录（减负）；CLI 已退回终端：交给错误提示的「重启并重发」，同一会话只出一种提示。
+      if ((facts.turnActive && facts.processAlive !== false) || facts.cliExitedToShell) { changed = this._dropStall(s.id) || changed; continue; }
+      let state = null, verdict;
+      if (structured) verdict = judgeStructured({ ...facts, now: this.now(), kind: baseKind(s.kind) });
+      else {
         try { state = readState(s, this.fs); } catch { state = null; }
-        const verdict = state ? judgeStall(state, { ...facts, now: this.now(), kind: baseKind(s.kind) }) : { stalled: false };
-        if (!verdict.stalled) { changed = this._dropStall(s.id) || changed; continue; }
-        const interruption = `stall-${state.lastAt}`;
-        const key = `${s.id}|${interruption}`;
-        if (this.cards.has(key)) continue;
-        if (this.pendingStall.get(s.id) !== state.lastAt) { this.pendingStall.set(s.id, state.lastAt); changed = this._dropStall(s.id, true) || changed; continue; }
-        this.cards.set(key, this._card(s, { source: 'stall', interruption, verdict, lastAt: state.lastAt, step: stepOf(state, verdict), reason: `疑似停住：${verdict.label}，停了 ${verdict.idleText}` }));
-        changed = true;
+        verdict = state ? judgeStall(state, { ...facts, now: this.now(), kind: baseKind(s.kind) }) : { stalled: false };
       }
-    } else {
+      this._maybeResetAutoCount(s.id, verdict, facts, structured);
+      if (!verdict.stalled) { changed = this._dropStall(s.id) || changed; continue; }
+      const since = structured ? verdict.since : state.lastAt;
+      const interruption = `stall-${since}`;
+      const key = `${s.id}|${interruption}`;
+      if (this.cards.has(key)) continue;
+      // 这次停顿已经被续过（认领还在）：记录还没落下新消息前别重建卡（审查 r1 P1-5，否则侧栏挂幽灵「将自动续跑」）。
+      if (claims.peekClaim(this.dataDir, s.id, interruption)) continue;
+      if (this.pendingStall.get(s.id) !== since) { this.pendingStall.set(s.id, since); changed = this._dropStall(s.id, true) || changed; continue; }
+      this.cards.set(key, this._card(s, { source: 'stall', interruption, verdict, lastAt: since, step: structured ? verdict.label : stepOf(state, verdict), reason: `疑似停住：${verdict.label}，停了 ${verdict.idleText}` }));
+      changed = true;
+    }
+    if (!patrol) {
       for (const card of [...this.cards.values()]) if (card.source === 'stall') { this.cards.delete(card.key); changed = true; }
       this.pendingStall.clear();
     }
@@ -238,18 +428,68 @@ class ResumeCandidates {
   }
 
   // 点「续跑」第一步：现读重判（期间开出了新回合就不续）→ 按中断认领 → 取会话短租约。返回续跑语和提交编号。
-  prepare(key) {
+  // auto：界面倒计时到点发起的自动续跑——再核一遍「卡还在倒计时、开关都开着、没到连续上限、用户没在这期间操作或留草稿」，
+  // draftPending 由界面带来（在屏输入框和本地存的草稿），主进程再查草稿库（draftOf）。
+  // immediate：用户点了「现在续」（显式确认），不等倒计时（审查 r1 P0-1），其余核验照做、照样记次数。
+  prepare(key, { auto = false, draftPending = false, immediate = false } = {}) {
     const card = this.cards.get(key);
     if (!card) return { ok: false, code: 'gone', message: '这条提醒已经没了' };
     const s = this.listSessions().find(x => x && x.id === card.sessionId) || null;
-    let state = null;
-    try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs); } catch { state = null; }
-    if (state && state.lastAt != null && state.lastAt > card.since) {
-      this.cards.delete(key); this._saveInterrupted(); this._emit();
-      return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };
+    if (card.structured) {
+      let facts = {};
+      try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+      if (this._structuredResolved(card, facts)) {
+        this.cards.delete(key); this._saveInterrupted(); this._emit();
+        return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };
+      }
+    } else {
+      let state = null;
+      try { state = readState({ ...card.meta, ...(s || {}), kind: (s && s.kind) || card.kind }, this.fs); } catch { state = null; }
+      if (state && state.lastAt != null && state.lastAt > card.since) {
+        this.cards.delete(key); this._saveInterrupted(); this._emit();
+        return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };
+      }
     }
     if (card.action === 'login') return { ok: false, code: 'login', message: '停在登录失效上，先重新登录再发「继续」' };
     if (card.action === 'quota') return { ok: false, code: 'quota', message: '停在额度用尽上，等额度恢复或换号后再发「继续」' };
+    if (auto) {
+      const stop = (code, reason) => {
+        delete card.autoAt; card.autoOffReason = reason; card.autoOffCode = code;
+        this._saveInterrupted(); this._emit();
+        return { ok: false, code, message: `没有自动续跑：${reason}` };
+      };
+      if (!card.autoAt) return { ok: false, code: card.autoOffCode || 'not-auto', message: card.autoOffReason || '这张卡不自动续跑' };
+      if (!immediate && card.autoAt > this.now() + 1000) return { ok: false, code: 'early', message: '倒计时还没到' };
+      if (!this.autoEnabled()) return stop('global-off', '设置里关了自动续跑');
+      if (this.autoOff.has(card.sessionId)) return stop('session-off', '这个会话关了自动续跑');
+      if (this._autoCount(card.sessionId) >= MAX_AUTO_IN_A_ROW) return stop('max', `已连续自动续了 ${MAX_AUTO_IN_A_ROW} 次还没接上，改为提醒`);
+      let stored = '';
+      try { stored = String(this.draftOf(card.sessionId) || '').trim(); } catch { stored = ''; }
+      if (draftPending || stored) return stop('draft', '输入框里有没发出去的内容');
+      let facts = {};
+      try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+      if (facts.closed) return stop('closed', '会话已关闭');
+      if (facts.intent) return stop('user-stop', '你按了停止');
+      if (facts.cliExitedToShell) return stop('cli-exited', '命令行已退回系统终端，请用错误提示上的「重启并重发」');
+      if (facts.compacting) return stop('compacting', '正在压缩上下文，压缩完会自己接着做');
+      if (Number(facts.userInputAt) > Number(card.createdAt)) return stop('user-active', '倒计时期间你在这个会话里操作过');
+      if (facts.needsInput) return stop('needs-input', '会话在等授权或选择');
+      if (facts.turnActive && facts.processAlive !== false) {
+        this.cards.delete(key); this._saveInterrupted(); this._emit();
+        return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };
+      }
+      const claim = claims.claimResume(this.dataDir, card.sessionId, card.interruption, OWNER, { now: this.now() });
+      if (!claim.ok) return stop('claimed', `这次中断已由${claims.ownerLabel(claim.by)}处理，不重复续`);
+      const lease = claims.claimSession(this.dataDir, card.sessionId, OWNER, { now: this.now(), note: card.interruption });
+      if (!lease.ok) {
+        claims.releaseClaim(this.dataDir, card.sessionId, card.interruption, OWNER);
+        return stop('busy', `${claims.ownerLabel(lease.by)}正在给这个会话发消息`);
+      }
+      // 记下自动续跑自己写进会话的时间窗：终端会话发「继续」会刷新输入时刻，这段里的不算用户操作。
+      this.ownSends.set(card.sessionId, { from: this.now(), to: 0 });
+      return { ok: true, sessionId: card.sessionId, token: lease.token, text: patrolResumeText(card.label),
+        clientSubmissionId: `resume:${card.interruption}:${card.sessionId}` };
+    }
     const claim = claims.claimResume(this.dataDir, card.sessionId, card.interruption, OWNER, { now: this.now() });
     if (!claim.ok) return { ok: false, code: 'claimed', by: claim.by, message: `这次中断已由${claims.ownerLabel(claim.by)}处理，不重复续` };
     const lease = claims.claimSession(this.dataDir, card.sessionId, OWNER, { now: this.now(), note: card.interruption });
@@ -266,13 +506,22 @@ class ResumeCandidates {
     const card = this.cards.get(key);
     const sessionId = card ? card.sessionId : String(key || '').split('|')[0];
     const interruption = card ? card.interruption : String(key || '').split('|').slice(1).join('|');
+    const own = this.ownSends.get(sessionId);
+    if (own && !own.to) own.to = this.now();
     if (result && result.notSent) {
       claims.releaseClaim(this.dataDir, sessionId, interruption, OWNER);
       claims.releaseSession(this.dataDir, sessionId, token);
+      // 自动续跑没发出去：改回只提醒（审查 r1 P0-2），不留过期倒计时被界面每分钟重放；用户可以手点「续跑」再试。
+      if (result.auto && card && this._stripAuto(card, 'send-failed', `自动续跑没发出去：${result.message || '原因不明'}`)) { this._saveInterrupted(); this._emit(); }
       return { ok: false, retry: true, message: result.message || '没发出去，可以再点一次' };
     }
+    // 自动续跑发出（含送达待确认）：这个会话连续自动续的次数 +1，正常答完一轮后清零（tick 里按 RESET_CODES）。
+    if (result && result.auto) {
+      this.autoCounts[sessionId] = { n: this._autoCount(sessionId) + 1, at: this.now() };
+      this._saveAuto();
+    }
     if (card) { this.cards.delete(key); this.pendingStall.delete(sessionId); this._saveInterrupted(); this._emit(); }
-    return { ok: true, unconfirmed: !(result && result.ok) };
+    return { ok: true, unconfirmed: !(result && result.ok), ...(result && result.auto ? { auto: true, label: card ? card.label : '' } : {}) };
   }
 }
 

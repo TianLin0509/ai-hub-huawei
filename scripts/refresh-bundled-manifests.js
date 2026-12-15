@@ -127,7 +127,10 @@ async function componentCatalog(root, { mod, file, label, rel }) {
   return { file, content: lf(bestText), label: `${label} ${best.version}` };
 }
 const appearanceCatalog = root => componentCatalog(root, { mod: 'core/appearance-packs', file: APPEARANCE_FILE, label: '外观包目录', rel: 'hub-update/appearance/catalog.json' });
-const petCatalog = root => componentCatalog(root, { mod: 'core/hub-pet/role-packs', file: PET_FILE, label: '桌宠形象目录', rel: 'hub-update/hub-pet/catalog.json' });
+// 2026-12-11 桌宠三期：形象目录在仓库里先升到 1.3.0（包由发版时的组件同步传到内源），镜像上的目录可能还是旧版，
+// 所以和 PPT Doctor 一样只升不降：镜像读到的比现有快照旧就保留现有快照。
+const petCatalog = root => componentCatalog(root, { mod: 'core/hub-pet/role-packs', file: PET_FILE, label: '桌宠形象目录', rel: 'hub-update/hub-pet/catalog.json' })
+  .then(item => (item ? { ...item, rank: versionRank } : item));
 const bootSplashCatalog = root => componentCatalog(root, { mod: 'core/boot-splash', file: BOOT_SPLASH_FILE, label: '开场动画目录', rel: 'hub-update/boot-splash/catalog-v3.json' });
 
 async function ocrManifest(root) {

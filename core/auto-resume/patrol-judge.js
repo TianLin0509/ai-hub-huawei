@@ -1,5 +1,5 @@
 'use strict';
-// 只凭会话记录的结构 + 运行事实判；靠末句语义的两类（说了等结果、阶段汇报后停）也只是提醒，不会自动发。
+// 只凭会话记录的结构 + 运行事实判；能不能自动续由 decide.js autoResumeDecision 按原因白名单定（W5），靠末句语义的几类只提醒。
 //
 // 输入：state（transcript-state.summarize 的结果）+ facts（运行事实，线上由主进程填；回放里能推的推、推不了的留空）：
 //   now, role('lead'|'member'|null), kind（后端）, processAlive(true/false/null), interruption('hub-restart'|'cli-reopen'|null),
@@ -8,7 +8,7 @@
 // 输出：{ stalled:false, code, reason } 或
 //       { stalled:true, action:'remind'|'login'|'quota', cause, label, evidence, thresholdMs, since }
 //       action=remind 给「续跑」按钮；login 只提醒重新登录；quota 只显示「等额度」（交给已有额度续跑 / 换号）。
-const { looksLikeAskingUser } = require('./decide');
+const { looksLikeAskingUser, classifyFailure } = require('./decide');
 
 const VERSION = 'patrol-v1';
 const MIN = 60_000;
@@ -53,6 +53,8 @@ function judgeStall(state = {}, facts = {}) {
   const kind = String(facts.kind || 'claude').replace(/-resume$/, '');
   if (facts.closed) return no('closed', '会话已关闭');
   if (facts.autoResumeDisabled) return no('session-disabled', '这个会话关了自动续跑');
+  // 软压缩进行中（main/soft-compact-controller.js 压完会自己发「继续」）：不判停，免得两边各发一次（审查 r1 P2-2）。
+  if (facts.compacting) return no('compacting', '正在压缩上下文');
   // hubExitInterrupt：「[Request interrupted by user]」是 Hub 退出那一刻 CLI 自己收尾时写的（父进程没了、CLI 跟着退出），
   // 不是用户按的停止（Issue #24）。由断了的会话判定（core/resume-candidates.js）按 Hub 退出时刻核对后传入。
   if (facts.intent || (state.lastKind === 'interrupted' && !facts.hubExitInterrupt)) return no('user-stop', '用户主动停的（按了 Esc 或主动关闭）');
@@ -91,8 +93,13 @@ function judgeStall(state = {}, facts = {}) {
     case 'tool-pending':
       if (!exited) return no('tool-running', '工具还在执行');
       cause = where; group = 'exited'; evidence = '工具调用没返回，CLI 进程已退出'; break;
-    case 'tool-result-unanswered': cause = 'not-started'; evidence = '工具结果回来了，之后没有下文'; break;
-    case 'message-unanswered': cause = 'not-started'; evidence = '消息送达了，没开出新回合'; break;
+    // Hub 退出时进程确定没了：结果 / 消息刚到、AI 还没来得及接，是被 Hub 退出带走的，按 Hub 中断判（绿区真包 E 用例 12-13）。
+    case 'tool-result-unanswered':
+      if (exited && where === 'hub-restart' && facts.hubExitInFlight && !state.turnEndSignal) { cause = where; group = 'exited'; evidence = '工具结果刚回来、AI 还没接着回复时 Hub 退出，命令行随之结束'; break; }
+      cause = 'not-started'; evidence = '工具结果回来了，之后没有下文'; break;
+    case 'message-unanswered':
+      if (exited && where === 'hub-restart' && facts.hubExitInFlight && !state.turnEndSignal) { cause = where; group = 'exited'; evidence = '消息刚送达、还没开出新回合时 Hub 退出，命令行随之结束'; break; }
+      cause = 'not-started'; evidence = '消息送达了，没开出新回合'; break;
     case 'notification-unanswered':
       if (state.orphanExit) { cause = where; group = 'exited'; evidence = '后台任务随上一个 Claude 进程退出，通知来了没人接'; }
       else { cause = 'wait-lost'; evidence = '后台任务的结果通知来了，没有回应'; }
@@ -132,7 +139,38 @@ function judgeStall(state = {}, facts = {}) {
   const thresholdMs = thresholdFor(group, role);
   const idle = now - lastAt;
   if (idle < thresholdMs) return no('below-threshold', `停了 ${fmt(idle)}，还没到 ${fmt(thresholdMs)} 的判停线`);
-  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION };
+  // 自动续跑（W5）要用的两样：报错属于哪一类、回复半截是不是被截断 / 拒答（这两种原样续跑还会停在同一处）。
+  const extra = cause === 'api-error' ? { failureClass: classifyFailure(state.errorText) } : cause === 'partial-reply' ? { cutOff: !!state.cutOff } : {};
+  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION, ...extra };
 }
 
-module.exports = { judgeStall, VERSION, THRESHOLD, LABEL, WAIT_RE, CONT_RE };
+// Codex / DSH 等非 Claude 后端（W5）：不读会话记录，只凭 Hub 收到的结构化事件判——
+//   facts.lastFailure = { at, message, word }：最近一次「本轮失败」事件（Codex 的 task_complete 报错、DSH 的 turn/end 失败等，
+//   主进程在广播 turn-failed-event 时记下；word 是对话结果计数的失败固定词）；
+//   facts.turnStartedAt / turnCompletedAt：本会话最近一次开工 / 答完的时刻，晚于失败就说明之后又跑起来了。
+// 进程退出（CLI 退回系统终端）由错误提示上的「重启并重发」负责，这里不判（W5 第二步再接）。
+function judgeStructured(facts = {}) {
+  const now = facts.now ?? Date.now();
+  if (facts.closed) return no('closed', '会话已关闭');
+  if (facts.autoResumeDisabled) return no('session-disabled', '这个会话关了自动续跑');
+  // 软压缩进行中（main/soft-compact-controller.js 压完会自己发「继续」）：不判停，免得两边各发一次（审查 r1 P2-2）。
+  if (facts.compacting) return no('compacting', '正在压缩上下文');
+  if (facts.intent) return no('user-stop', '用户主动停的');
+  const f = facts.lastFailure;
+  const at = Number(f && f.at) || 0;
+  if (!at) return no('no-failure', '没有收到失败事件');
+  if (facts.userInputAt && (now - facts.userInputAt < USER_QUIET_MS || facts.userInputAt > at)) return no('user-active', '用户最近在这个会话里操作过');
+  if (facts.draftPending) return no('draft', '输入框里有没发出去的内容');
+  if (facts.needsInput) return no('needs-input', '在等授权或选择');
+  if (facts.turnActive && facts.processAlive !== false) return no('working', '正在干活');
+  if (Number(facts.turnStartedAt) > at + END_SLACK_MS || Number(facts.turnCompletedAt) > at + END_SLACK_MS) return no('resolved', '失败之后又跑起来了');
+  const cls = classifyFailure(f.message, f.word);
+  const action = cls === 'login' ? 'login' : cls === 'quota' ? 'quota' : 'remind';
+  const cause = action === 'remind' ? 'api-error' : action;
+  const idle = now - at;
+  if (idle < THRESHOLD.fault) return no('below-threshold', `停了 ${fmt(idle)}，还没到 ${fmt(THRESHOLD.fault)} 的判停线`);
+  return { stalled: true, action, cause, label: LABEL[cause], evidence: `本轮失败：${String(f.message || '').slice(0, 80)}`, thresholdMs: THRESHOLD.fault,
+    since: at, idleMs: idle, idleText: fmt(idle), version: VERSION, structured: true, failureClass: cls };
+}
+
+module.exports = { judgeStall, judgeStructured, VERSION, THRESHOLD, LABEL, WAIT_RE, CONT_RE };
