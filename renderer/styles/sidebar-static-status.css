@@ -15,6 +15,14 @@
   mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Ccircle cx='7' cy='7' r='5' fill='none' stroke='%23000' stroke-opacity='.35' stroke-width='1.6'/%3E%3Cpath d='M7 2a5 5 0 0 1 5 5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'/%3E%3Ccircle cx='7' cy='7' r='2.4'/%3E%3C/svg%3E");
 }
 
+/* S2 侧栏行尾「在跑 / 唤醒中」小转圈、雷达条「在跑」胶囊：同样静止，画成淡环 + 中心实心点（和行首在跑图标一致），
+   不留一段停住的弧；在跑靠旁边每秒走字的计时表达（#2731）。 */
+.s2-spin {
+  animation: none !important;
+  border-color: color-mix(in srgb, currentColor 35%, transparent) !important;
+  background: radial-gradient(circle, currentColor 0 1.6px, transparent 2px);
+}
+
 /* V3 侧栏：右侧时间槽的在跑蓝点（旁边计时每秒走字，本身已表明在跑） */
 #session-list .sl-time.sl-state .sl-state-dot {
   animation: none !important;

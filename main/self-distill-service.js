@@ -24,7 +24,7 @@ const listeners = new Set();
 function onChanged(fn) { if (typeof fn === 'function') listeners.add(fn); return () => listeners.delete(fn); }
 
 function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRenderer = () => {}, runModel = null, resolveBackend = null,
-  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null, interfaceRuntime = null } = {}) {
+  findCommand = null, runFeature = null, companyOnly, now = Date.now, logger = console, home = null, interfaceRuntime = null, findTrustedCwd = null } = {}) {
   const store = SD.createStore({ dataDir, now });
   let running = false, epoch = 0, lastEmpty = null, backfill = null;
   const rejected = new Set(); // 本人点过「不是我」的候选（owner|账号），本进程内不再问
@@ -129,7 +129,19 @@ function createSelfDistillService({ dataDir, getAssistant = () => null, sendToRe
     if (b.run?.kind === 'interface') throw new Error('公司模型接口这次没调通，本机也没有 CodeAgent 可以兜底；请稍后重试，或到「设置 › 自有 API › API 网关」检查密钥');
     // 公司版只放行 CodeAgent（原来不分后端一律拦，黄区点「蒸馏自己」秒回 model-failed）。companyOnly 只给测试注入。
     require('../core/company-ai-policy').assertFeatureKindAllowed(b.run?.kind, companyOnly);
-    const call = run => (runFeature || require('../core/feature-agent-run').run)(run, prompt, { dataDir, timeoutMs: 300000, crew: true });
+    const invoke = (run, cwd) => (runFeature || require('../core/feature-agent-run').run)(run, prompt, { dataDir, timeoutMs: 300000, crew: true, ...(cwd ? { cwd } : {}) });
+    // Issue #923：被公司外部模型管控拦下（按启动目录判定）时，和分身一样换到本人在主页开过 CodeAgent 的公司代码仓库再试一次
+    // （core/avatar/trusted-cwd.js；crew 已关闭全部工具，只读不改仓）。换过就沿用，后面的默认模型重试也在那里跑。
+    let trustedCwd = '';
+    const call = async run => {
+      try { return await invoke(run, trustedCwd); } catch (e) {
+        if (trustedCwd || !findTrustedCwd || require('../core/avatar/trusted-cwd').dirPolicyKind(e) !== 'external') throw e;
+        try { trustedCwd = (await findTrustedCwd()) || ''; } catch { trustedCwd = ''; }
+        if (!trustedCwd) throw e;
+        emit({ step: 'model', text: '部门管控了外部模型，改在公司代码仓库目录里再试一次' });
+        return invoke(run, trustedCwd);
+      }
+    };
     try { return await call(b.run); }
     catch (e) {
       // Issue #48：没亲手选模型时沿用助理的模型（如 GLM-5.3-CodeAgent-Auto · w3），这条线路没开通或调不通时整次蒸馏直接失败。

@@ -214,5 +214,25 @@ async function checkW3Fallback(dataDir, { env = process.env, lookup = require('d
   return { ...knownW3Domain(dataDir, { env }), changed: false, state: 'both-down' };
 }
 
-module.exports = { checkW3Fallback, knownDomain, resolveDomain, companyDomainOf, siteDomain, gitGlobalEmail, PUBLIC_MAIL, PARTNER_MAIL, DEFAULT_DOMAIN,
+// #2728：启动时还没采到合作方邮箱（判为 n/a），运行中才采到的，之前不再检查，登录窗停在解析不到的合作方站点上。
+// 打开门户前补查：按「推出的 w3 域名 + 依据」记下查过的，身份或邮箱变了再查一次；没连内网（both-down）不记，下次再查。
+const ensured = new Map();
+function ensureW3Domain(dataDir, opts = {}) {
+  const d = knownW3Domain(dataDir, { env: opts.env || process.env, ignoreAuto: true });
+  if (d.from === 'settings' || d.domain !== PARTNER_W3_DOMAIN || !DEFAULT_DOMAIN) return Promise.resolve(null);
+  const sig = `${d.domain}|${d.from}`, hit = ensured.get(dataDir);
+  if (hit && hit.sig === sig) return hit.done ? Promise.resolve(null) : hit.p;
+  const entry = { sig, done: false };
+  entry.p = checkW3Fallback(dataDir, opts).then(r => { entry.done = r.state !== 'both-down'; if (!entry.done && ensured.get(dataDir) === entry) ensured.delete(dataDir); return r; },
+    e => { if (ensured.get(dataDir) === entry) ensured.delete(dataDir); throw e; });
+  ensured.set(dataDir, entry);
+  return entry.p;
+}
+// #2728：登录窗打开合作方 w3 站点报「解析不到」时，按同一套检查决定是否回退主域名（记成可撤销的 dns-fallback）；返回是否已回退。
+async function fallbackOnUnresolved(dataDir, host, opts = {}) {
+  if (!PARTNER_W3_DOMAIN || String(host || '').toLowerCase() !== 'w3.' + PARTNER_W3_DOMAIN) return false;
+  return (await checkW3Fallback(dataDir, opts)).state === 'fallback';
+}
+
+module.exports = { checkW3Fallback, ensureW3Domain, fallbackOnUnresolved, knownDomain, resolveDomain, companyDomainOf, siteDomain, gitGlobalEmail, PUBLIC_MAIL, PARTNER_MAIL, DEFAULT_DOMAIN,
   PARTNER_W3_DOMAIN, PARTNER_W3_MAIL, isPartnerStaffId, w3Domain, knownW3Domain, knownStaffIds };

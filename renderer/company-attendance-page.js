@@ -330,7 +330,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const rests = (w.restBreaks || []).map(([a, b]) => `${A.fmtClock(a)}–${A.fmtClock(b)}`).join('、');
       return `<span class="att-info att-rules" tabindex="0" role="button" aria-label="加班怎么算（按公司班次，和公司考勤系统同一算法）"><i aria-hidden="true">i</i><span class="att-pop" role="tooltip"><b>加班怎么算（按公司班次，和公司考勤系统同一算法）</b><p class="att-pop-lead">数据只留在这台电脑，不上传。</p><ul>
       <li>班次自动读取：${shiftLine(status.shift)}。在「设置」里可以改成自己设定的时间。</li>
-      <li>工作日：首次到末次打卡的时长，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
+      <li>工作日：首次到末次打卡的时长${w.workFrom != null ? `（从首次打卡算起，早于班次开始 ${A.fmtClock(w.workFrom)} 的部分不计）` : ''}，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
       <li>请假、公干按单据计入：按时段请的，那段算在岗；整天的单据当天按满 ${w.flexSettings.dailyHours} 小时算。只有一次打卡又没有单据的日子标「缺卡」，不计不扣。</li>
       <li>周末、节假日在岗都算加班，同样扣班次休息段；月末周六是正常上班日。一天从 05:00 算起。统计只到昨天。</li>
       <li>大数字旁的「对账」里是公司考勤系统本月给出的请假、公干、已批加班和欠工时，可以拿来核对。</li></ul></span></span>`;

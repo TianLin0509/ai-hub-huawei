@@ -27,6 +27,8 @@ function createFolderActivityTracker(options = {}) {
   const now = options.now || Date.now;
   const results = new Map();
   const pending = new Set();
+  // 在途时被手动刷新（force）点到的文件夹：当前查询结束后补发一次强制刷新（Issue #2255），不让手动刷新被吞、继续显示旧缓存。
+  const forceAgain = new Map();
   let version = 0;
 
   const key = value => String(value || '').toLowerCase();
@@ -38,7 +40,7 @@ function createFolderActivityTracker(options = {}) {
     if (!root || !ipcRenderer) return;
     const run = version;
     const todo = [...new Set((directories || []).filter(Boolean))].filter((directory) => {
-      if (pending.has(key(directory))) return false;
+      if (pending.has(key(directory))) { if (force) forceAgain.set(key(directory), directory); return false; }
       const known = results.get(key(directory));
       return force || !known || now() - known.at > ttlMs;
     });
@@ -62,7 +64,8 @@ function createFolderActivityTracker(options = {}) {
             || { ok: false, directory, error: response && response.error || '子树活动查询失败' };
           const previous = results.get(key(directory));
           if (!previous || previous.ok !== item.ok || previous.latestMs !== item.latestMs
-            || previous.latestPath !== item.latestPath || previous.incomplete !== item.incomplete) changed = true;
+            || previous.latestPath !== item.latestPath || previous.incomplete !== item.incomplete
+            || previous.error !== item.error || String(previous.reasons || '') !== String(item.reasons || '')) changed = true;
           results.set(key(directory), { ...item, at: now() });
           pending.delete(key(directory));
         }
@@ -70,7 +73,11 @@ function createFolderActivityTracker(options = {}) {
         if (changed) onUpdate();
       }
     } finally {
-      if (run === version) todo.forEach(directory => pending.delete(key(directory)));
+      if (run === version) {
+        todo.forEach(directory => pending.delete(key(directory)));
+        const again = [...forceAgain].filter(([k]) => !pending.has(k)).map(([k, directory]) => { forceAgain.delete(k); return directory; });
+        if (again.length) void request(again, { force: true });
+      }
     }
   }
 
@@ -78,6 +85,7 @@ function createFolderActivityTracker(options = {}) {
     version += 1;
     results.clear();
     pending.clear();
+    forceAgain.clear();
   }
 
   // 文件夹按 max(自身 mtime, 子树最近改动) 排序和显示；文件直接用自身 mtime。

@@ -36,6 +36,7 @@ const WIDE_MS = 120000, WIDE_PER_TICK = 4, WIDE_LIST = 50, WIDE_PENDING_MAX = WI
 // 建议起点多给几个候选：页面去掉本人不看的之后取前 3 个（R64）。
 const SUGGEST_POOL = 8;
 const KEEP_AUTO_LOG = 100;
+const BATCH_MAX = 200; // 待确认批量处理一次最多这么多条（页面按页勾选，远到不了）
 const TICK_MS = 30000, BATCH = 5, LOOKBACK_MS = 2 * 3600000, HOT_PER_TICK = 6, MAX_PARALLEL = 2, DAILY_ITEMS = 150, KEEP_LOG = 200, KEEP_LIVE = 200, HISTORY_DAYS = 90, MEMORY_TTL_MS = 86400000;
 const OPEN = new Set(['new', 'drafting', 'ready', 'remind']), INBOX = new Set(['ready', 'remind']);
 const TEXT_FILE = /\.(?:md|txt|csv|json|log)$/i;
@@ -1190,6 +1191,45 @@ class FleetService {
     return { ok: true, text, context: text };
   }
   finish(avatarId, itemId, state, result, why = '') { const owner = this.need(), { st, item } = this.item(owner, avatarId, itemId); if (!OPEN.has(item.state)) throw new Error('这条已经处理过了'); item.state = state; this.note(st, item, state === 'dropped' ? 'dropped' : 'done', result, why); this.saveState(owner, avatarId, st); return this.status(); }
+  // 待确认批量处理（#2256）：逐条套用单条的同一套逻辑，一条失败不影响其余，结果逐条返回（页面据此写「成功几条、失败几条和原因」）。
+  // send：逐条走 send()（收信方仍取自事项记录、同样的发送前检查）；回上级的应承话不在批量里发出，标 needAck 留给单条确认。
+  // drop / done：同 finish()，同一分身的状态只读一次、只存一次盘。
+  async finishMany(action, list) {
+    const owner = this.need(), all = Array.isArray(list) ? list : [];
+    if (!all.length) throw new Error('没有选中要处理的条目');
+    // 超限直接报错，不静默只处理前 200 条。
+    if (all.length > BATCH_MAX) throw new Error(`一次最多批量处理 ${BATCH_MAX} 条，请分几次处理`);
+    const rows = all.map(x => ({ avatarId: String(x?.avatarId || ''), itemId: String(x?.itemId || ''), text: x?.text }));
+    const spec = { drop: ['dropped', '已丢弃'], done: ['done', '已处理'] }[action];
+    if (action !== 'send' && !spec) throw new Error('不认识的批量操作：' + short(action, 20));
+    const results = [];
+    if (action === 'send') {
+      for (const { avatarId, itemId, text } of rows) {
+        try {
+          const { item } = this.item(owner, avatarId, itemId);
+          // 提醒类没有草稿：标 noDraft，页面不把它算进「重试没成功的」。
+          if (item.state === 'remind') { results.push({ avatarId, itemId, ok: false, noDraft: true, error: '这条只是提醒，没有草稿可发；不用回就选「忽略」' }); continue; }
+          const r = await this.send(avatarId, itemId, text === undefined || text === null ? item.draft : String(text));
+          results.push(r?.needAck ? { avatarId, itemId, ok: false, needAck: true, error: '回上级的这句话在应承一件事，请点开这条单独确认发送' } : { avatarId, itemId, ok: true, canRecall: !!r?.canRecall });
+        } catch (e) { results.push({ avatarId, itemId, ok: false, error: e.message }); }
+      }
+    } else {
+      const states = new Map(), dirty = new Set();
+      for (const { avatarId, itemId } of rows) {
+        try {
+          if (!states.has(avatarId)) { this.find(owner, avatarId); states.set(avatarId, this.state(owner, avatarId)); }
+          const st = states.get(avatarId), item = st.items[itemId];
+          if (!item || !OPEN.has(item.state)) throw new Error('这条已经处理过了');
+          if (this.sending.has(itemId)) throw new Error('这条正在发送，没有改动');
+          item.state = spec[0]; this.note(st, item, spec[0] === 'dropped' ? 'dropped' : 'done', spec[1]); dirty.add(avatarId);
+          results.push({ avatarId, itemId, ok: true });
+        } catch (e) { results.push({ avatarId, itemId, ok: false, error: e.message }); }
+      }
+      for (const id of dirty) this.saveState(owner, id, states.get(id));
+    }
+    const succeeded = results.filter(r => r.ok).length;
+    return { ...this.status(), ok: true, action, total: results.length, succeeded, failed: results.length - succeeded, results };
+  }
   drop(avatarId, itemId) { return this.finish(avatarId, itemId, 'dropped', '已丢弃'); }
   done(avatarId, itemId) { return this.finish(avatarId, itemId, 'done', '已处理'); }
   confirmAnswered(avatarId, itemId) { return this.finish(avatarId, itemId, 'answered', '你已确认这条有人回答'); }

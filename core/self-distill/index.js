@@ -62,6 +62,8 @@ const FAIL_REASONS = [
   [e => /只使用 CodeAgent|不支持此会话类型/.test(e.message), '公司版策略拦下了所选后端'],
   [e => /当前不可用|未找到|ENOENT/.test(e.message) || e.code === 'ENOENT', '没找到所选模型的命令行程序'],
   [e => /不能关闭工具|不支持团队来信的精简隔离|不支持单次指定供应商|模型来源不可用/.test(e.message), '当前 CodeAgent 版本不支持所需参数'],
+  // Issue #923：「部门已启用外部模型管控，外部模型不可用」不是没开通，在模型没开通之前单独归类（判定同分身，core/avatar/trusted-cwd.js）。
+  [e => require('../avatar/trusted-cwd').dirPolicyKind(e) === 'external', '部门管控了外部模型，所选模型被拦下：请换成内部模型，或先在主页用 CodeAgent 打开一个公司代码仓库'],
   [e => require('../help-ask/model-choice').modelUnavailable(e), '所选模型没开通或已下线'],
   [e => e.timedOut || /超时/.test(e.message), '模型回答超时'],
   [e => e.aborted || /已取消/.test(e.message), '已取消'],

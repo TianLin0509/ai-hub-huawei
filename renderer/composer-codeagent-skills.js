@@ -237,7 +237,8 @@ function mountCodeAgentSkillPicker({ document, window, input, host, before, sess
   function stopPolling() { if (pollTimer !== null) clearTimer(pollTimer); pollTimer = null; }
   function schedulePoll() {
     stopPolling();
-    if (!opened || disposed || commandsProbe?.state !== 'reading' || now() >= pollUntil) return;
+    // 只有「/」模式要等命令清单；「技能 ▾」按钮模式只列技能，轮询重建会把滚动位置每秒拉回顶部（#2698）。
+    if (!opened || disposed || mode !== 'slash' || commandsProbe?.state !== 'reading' || now() >= pollUntil) return;
     pollTimer = setTimer(() => {
       pollTimer = null;
       if (opened && !disposed && commandsProbe?.state === 'reading' && now() < pollUntil) void refresh({ poll: true });

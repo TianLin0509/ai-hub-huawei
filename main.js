@@ -4135,6 +4135,11 @@ if (webSessions) {
   } catch (error) { console.error('[web-roundtable] 网页圆桌未启动：', error.message); }
 }
 let companyWebAi = null;
+// 被「外部模型管控 / 不在可信仓」拦下时，沿用本人在主页开过 CodeAgent 的公司代码仓库作启动目录（core/avatar/trusted-cwd.js）；分身和蒸馏共用。
+const trustedCwdSessions = () => [...sessionManager.getAllSessions(), ...(() => { try { return lastPersistedSessions; } catch { return []; } })()];
+const findTrustedAgentCwd = () => require('./core/avatar/trusted-cwd').findTrustedCwd(trustedCwdSessions());
+// 蒸馏用异步版本：逐个目录异步查 git、每个查询限时，不阻塞主进程；候选与判定同上。
+const findTrustedAgentCwdAsync = () => require('./core/avatar/trusted-cwd').findTrustedCwdAsync(trustedCwdSessions());
 // 分身 Beta（接替「替身」，2026-11-19 起公开版也带）：每个分身一个常驻 CodeAgent 会话，提醒和起草，本人点了才发；数据只在本机。
 try {
   if (companyAssistantService) {
@@ -4151,8 +4156,7 @@ try {
       lastFinal: id => { const meta = sessionManager.getSession(id); return meta ? require('./core/feature-agent-finals').read({ ...meta, id }, sessionManager, avatarHistory).at(-1) || null : null; },
       readTerminalScreen: id => ({ text: sessionManager.getSessionBuffer(id) || '' }),
       screenError: id => codeagentScreenErrors.get(id) || null,
-      // 被「外部模型管控 / 不在可信仓」拦下时，沿用本人在主页开过 CodeAgent 的公司代码仓库作启动目录（core/avatar/trusted-cwd.js）。
-      findTrustedCwd: () => require('./core/avatar/trusted-cwd').findTrustedCwd([...sessionManager.getAllSessions(), ...(() => { try { return lastPersistedSessions; } catch { return []; } })()]),
+      findTrustedCwd: findTrustedAgentCwd,
       getSession: id => sessionManager.getSession(id),
       closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
       listBackends: () => avatarIpc.listAvatarBackends({ dataDir: getHubDataDir(), sessionManager }),
@@ -4169,7 +4173,7 @@ try {
 let selfDistillService = null;
 try {
   selfDistillService = require('./main/self-distill-service').createSelfDistillService({ dataDir: getHubDataDir(), getAssistant: () => companyAssistantService, sendToRenderer,
-    interfaceRuntime: require('./core/interface-first').loadRuntime }); // 蒸馏先走本机公司模型接口
+    interfaceRuntime: require('./core/interface-first').loadRuntime, findTrustedCwd: findTrustedAgentCwdAsync }); // 蒸馏先走本机公司模型接口
   selfDistillService.registerIpc(ipcMain);
   // 画像保存、开关、删除后桌宠立即换话，不等 5 分钟缓存过期。
   require('./main/self-distill-service').onChanged(() => { try { hubPetController?.selfLikeChanged?.(); } catch { /* 桌宠没开 */ } });
@@ -4327,6 +4331,9 @@ try {
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
       testHooks: w3TestHooks,
       portalUrl: () => w3PortalUrl(),
+      // #2728：运行中才采到合作方邮箱时打开门户前补查回退；合作方站点解析不到时改用主域名重开一次（记成可撤销的自动回退）。
+      beforeVisit: () => require('./core/company-domain').ensureW3Domain(w3DataDir),
+      onUnresolved: host => require('./core/company-domain').fallbackOnUnresolved(w3DataDir, host),
       // 面板内源行：待补记数与是否正在补记（只读记账器诊断，不改口径）。
       openxPending: () => { const d = appUpdateControllerRef?.openxRecorder?.diagnostics?.(); return d ? { count: d.pendingCount, reconciling: !!d.reconciling } : null; },
       // 默认浏览器回传登录（2026-12-09）：只允许打开本次的本机回调地址——http、localhost.<当前门户的公司域>、1024–65535 端口、
@@ -4335,7 +4342,7 @@ try {
         ? shell.openExternal(url) : Promise.reject(new Error('not a w3 callback url'))),
     });
     // #1092：合作方员工的 w3 站点解析不到时自动回退主域名（只查 DNS，后台不等结果）；门户、登录都跟着走。
-    void require('./core/company-domain').checkW3Fallback(w3DataDir).catch(() => {});
+    void require('./core/company-domain').ensureW3Domain(w3DataDir).catch(() => {});
     w3LoginCenter.on('login-ok', () => {
       try { require('./main/openx-credential').sharedCredential().resetCooldown(); } catch { /* 无内源 */ }
       try {

@@ -41,9 +41,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复若干细节问题"
+    "修复若干细节问题",
+    "【功能与体验】问题修复与稳定性优化",
+    "【结构化会话】问题修复与稳定性优化"
   ],
-  "version": "5.6.340",
+  "version": "5.6.341",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -94,6 +94,8 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     done: (s, r) => r?.action === 'confirm-answered' ? s.confirmAnswered(id(r), item(r)) : s.done(id(r), item(r)),
     'remind-only': (s, r) => s.remindOnly(id(r), item(r)),
     redraft: (s, r) => s.redraft(id(r), item(r)),
+    // 待确认批量处理（#2256）：action = send | drop | done，items = [{ avatarId, itemId, text? }]，逐条返回结果。
+    'finish-many': (s, r) => s.finishMany(String(r?.action || ''), Array.isArray(r?.items) ? r.items : []),
     relogin: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     recheck: (s, r) => s.recheckLogin({ retryTick: r?.retryTick === true, avatarId: id(r), itemId: item(r) }),
     session: (s, r) => s.sessionOf(id(r)),

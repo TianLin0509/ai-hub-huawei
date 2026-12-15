@@ -102,7 +102,8 @@ function filterItems(items, { kind = 'all', query = '', folder = '', range = 'al
   return (items || []).filter(it => (kind === 'all' || it.kind === kind)
     && (!folderKey || String(it.cwd || '').toLowerCase() === folderKey)
     && (!since || it.mtime >= since)
-    && (!q || `${it.title} ${it.cwd} ${it.model} ${(KIND_INFO[it.kind] || {}).name || ''}`.toLowerCase().includes(q)));
+    // 会话 ID 也能搜（Issue #2265），输前几位即可。
+    && (!q || `${it.title} ${it.cwd} ${it.model} ${(KIND_INFO[it.kind] || {}).name || ''} ${it.raw?.sessionId || ''}`.toLowerCase().includes(q)));
 }
 
 function pageOf(list, page, size = PAGE_SIZE) {
@@ -269,7 +270,7 @@ function installLaunchF4Resume({ document, window, ipcRenderer, pastSessions, la
   function listBody(v) {
     const folders = [...new Map(state.items.filter(i => i.cwd).map(i => [i.cwd.toLowerCase(), i.cwd])).values()].sort((a, b) => a.localeCompare(b));
     const filters = `<div class="lc-f34-filters">
-        <label class="lc-f34-search"><span aria-hidden="true">🔍</span><input type="search" data-f4-search data-f4-key="search" placeholder="按提问内容、文件夹或模型搜索…" value="${esc(state.query)}" aria-label="搜索历史会话"></label>
+        <label class="lc-f34-search"><span aria-hidden="true">🔍</span><input type="search" data-f4-search data-f4-key="search" placeholder="按提问、文件夹、模型或会话 ID 搜索…" value="${esc(state.query)}" aria-label="搜索历史会话"></label>
         <select class="lc-f34-folder" data-f4-folder data-f4-key="folder" aria-label="按文件夹筛选"><option value="">全部文件夹</option>${folders.map(f => `<option value="${esc(f)}"${f.toLowerCase() === state.folder.toLowerCase() ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select>
         <div class="lc-f34-seg" role="radiogroup" aria-label="时间">${TIME_RANGES.map(([k, label]) => `<button type="button" role="radio" aria-checked="${state.range === k}" data-f4-range="${k}" data-f4-key="range-${k}">${label}</button>`).join('')}</div>
       </div>`;

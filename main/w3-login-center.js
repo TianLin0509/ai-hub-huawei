@@ -105,6 +105,8 @@ function createW3LoginCenter({
   openxPending = () => null, pollMs = 500, judgeOpts = {}, lockOpts = {},
   loginMaxMs = LOGIN_MAX_MS, loginAutomaticMs = LOGIN_AUTOMATIC_MS,
   openExternal = null, browserLogin = null, edgePrecheck = null, detectDefaultBrowser = null,
+  // #2728：打开门户前补做一次 w3 站点回退检查（beforeVisit）；门户主机解析不到时问一次能否回退（onUnresolved(host) → 是否已改地址）。
+  beforeVisit = null, onUnresolved = null,
   newbieBudgetMs = NEWBIE_BUDGET_MS, browserSoftMs = BROWSER_SOFT_MS, browserAdvanceMs = BROWSER_ADVANCE_MS, extendMs = EXTEND_MS,
 } = {}) {
   const files = P.paths(dataDir);
@@ -567,16 +569,20 @@ function createW3LoginCenter({
   }
 
   // 在默认上下文里打开门户并判定。anyTab=true（登录小窗）时监视默认上下文的所有标签，等用户在官方页完成。
-  async function visitPortal(ctx, { budgetMs, signal, anyTab, automaticUntil = Infinity }) {
+  async function visitPortal(ctx, { budgetMs, signal, anyTab, automaticUntil = Infinity }, retried = false) {
+    if (!retried && beforeVisit) { try { await untilAbort(signal, () => beforeVisit()); } catch (e) { if (e?.code === 'ABORT_ERR') throw e; } }
     const url = portalUrl();
     if (!url) return { outcome: 'error', reason: 'network' };
     const observation = { loginHosts: C.scopeForPortal(url)?.loginHosts || [], requests: new Map(), xgateOk: false, manualInput: false,
       attempts: 0, failures: [], browserBlocked: false, lastHost: '', sawPwd: false, pendingSince: new Map(), responded: new Set() };
     ctx.observation = observation;
-    try { return await monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil }); }
+    let r;
+    try { r = await monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil, retried }); }
     finally { ctx.observation = null; }
+    // #2728：门户主机解析不到、已改用回退地址 → 换新地址重开一次（只一次），不停在错误页占着后台 Edge。
+    return r?.retryFallback ? visitPortal(ctx, { budgetMs, signal, anyTab, automaticUntil }, true) : r;
   }
-  async function monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil }) {
+  async function monitorPortal(ctx, { url, budgetMs, signal, anyTab, observation, automaticUntil, retried = false }) {
     const send = (...args) => untilAbort(signal, () => ctx.conn.send(...args));
     const portalHost = hostOf(url);
     const portalOrigin = originOf(url);
@@ -596,6 +602,12 @@ function createW3LoginCenter({
       needsWindow = true;
       if (status.state === 'logging-in' && status.reason !== 'network') setStatus({ ...status, reason: 'network' });
     };
+    if (!retried && onUnresolved && /ERR_NAME_NOT_RESOLVED/.test(nav?.result?.errorText || '')) {
+      let moved = false;
+      try { moved = await untilAbort(signal, () => onUnresolved(portalHost)); } catch (e) { if (e?.code === 'ABORT_ERR') throw e; }
+      let next = ''; try { next = portalUrl() || ''; } catch { next = ''; }
+      if (moved && next && next !== url) { log(`portal unresolved host=${portalHost}, retry fallback`); return { retryFallback: true }; }
+    }
     if (nav?.result?.errorText && /ERR_(NAME|CONNECTION|ADDRESS|INTERNET|TIMED_OUT|NETWORK|PROXY|TUNNEL)/.test(nav.result.errorText)) {
       if (!anyTab) return { outcome: 'error', reason: 'network' };
       showNetworkProblem();
@@ -841,6 +853,13 @@ function createW3LoginCenter({
       if (signal.aborted) { if (advanced()) return { done: false, reason: 'advance' }; throw abortError(); }
     }
     setStatus({ ...status, reason: 'browser-waiting' });
+    // #2728：浏览器步启动前等同一次访问前补查（运行中才采到合作方邮箱时可能刚回退主域名），再按最新门户地址取回调域名；
+    // 回调地址的校验（main.js openExternal）仍按当前门户域，不放宽。
+    if (beforeVisit) {
+      try { await untilAbort(signal, () => beforeVisit()); }
+      catch (e) { if (e?.code === 'ABORT_ERR') { if (advanced()) return { done: false, reason: 'advance' }; throw e; } }
+      domain = browserLoginSupportedDomain() || domain;
+    }
     const run = browserLogin || (o => require('../core/w3-login/local-callback').startLocalCallbackLogin(o));
     const b = await run({ userInitiated: true, domain, openExternal, signal, timeoutMs, log: line => log(line) });
     if (stopping || status.paused) return { done: true };
@@ -1378,6 +1397,8 @@ function createW3LoginCenter({
       if (!enabled() || logoutJob || opSignal.aborted) return aborted();
       const beforeOpen = earlyResult();
       if (beforeOpen) return beforeOpen;
+      // #2728：已登录态下运行中才采到合作方邮箱时，先等同一次访问前补查，再按最新门户域名搬 Cookie（不然会漏搬主域名单点 Cookie）。
+      if (beforeVisit) { try { await untilAbort(opSignal, () => beforeVisit()); } catch (e) { if (e?.code === 'ABORT_ERR') return aborted(); } }
       let ctx, contextId = '', r, pageStarted = false;
       try { ctx = await openEdge({ visible: false, signal: opSignal, waitMs: FEATURE_LOCK_WAIT_MS }); } catch (e) {
         if (opSignal.aborted || e.code === 'ABORT_ERR') return aborted();

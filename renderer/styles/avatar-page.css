@@ -56,7 +56,7 @@ button.avx-ch{border:0;cursor:pointer;font:inherit;font-size:12px}
 .avx-c3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;height:100%;min-height:0}
 .avx-stack{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
 .avx-card{min-height:0;padding:12px 14px;background:var(--sf);border:1px solid var(--ln);border-radius:10px;overflow:hidden}
-.avx-card.ls{padding:0;overflow:auto}.avx-card.scroll{overflow:auto}.avx-card.grow,.avx-ta.grow{flex:1}.avx-card.col{display:flex;flex-direction:column}.avx-card.fill{flex:1}.avx-card.flat{padding:0}.avx-card.tint{background:color-mix(in srgb,var(--hw-brand-soft) 45%,var(--hw-surface))}
+.avx-card.ls{padding:0;overflow:hidden;display:flex;flex-direction:column}.avx-card.scroll{overflow:auto}.avx-card.grow,.avx-ta.grow{flex:1}.avx-card.col{display:flex;flex-direction:column}.avx-card.fill{flex:1}.avx-card.flat{padding:0}.avx-card.tint{background:color-mix(in srgb,var(--hw-brand-soft) 45%,var(--hw-surface))}
 .avx-card h3{margin:0 0 7px;font-size:13.5px}.avx-card h3 small{margin-left:6px;color:var(--t3);font-size:12px;font-weight:400}.avx-card p{margin:0 0 5px}
 .avx-it{display:block;width:100%;padding:8px 12px;border:0;border-bottom:1px solid var(--ln2);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .avx-it:hover{background:var(--sf2)}.avx-it.on{background:var(--bs)}
@@ -204,3 +204,12 @@ button.avx-ch{border:0;cursor:pointer;font:inherit;font-size:12px}
 /* 首屏自检三枚状态胶囊（2026-12-06 Wave 3b）：原来三等分且总宽封顶 880px，宽屏两侧大片留白时「模型账号 8c1a****f9（…）」仍被截断。
    改成按内容分配：短的胶囊只占自己的宽度，余下空间给长的；总宽放到 1120px，窄屏仍按省略号收缩、不溢出。 */
 .avx-pf{grid-template-columns:repeat(3,minmax(0,auto));max-width:min(1120px,100%)}
+/* 待确认翻页与批量（#2256）：批量栏在上、翻页栏在下，中间列表按屏幕高度分页，不出纵向滚动条。 */
+.avx-ilist{flex:1;min-height:0;overflow:auto}
+.avx-itw{display:flex;align-items:flex-start;border-bottom:1px solid var(--ln2)}.avx-itw .avx-it{flex:1;min-width:0;border-bottom:0;padding-left:4px}.avx-itw.pk{background:color-mix(in srgb,var(--bs) 55%,transparent)}
+.avx-pick{flex:none;margin:11px 0 0 10px;cursor:pointer}
+.avx-bbar{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ln2);background:var(--sf2);font-size:13px}.avx-bbar>.avx-line{justify-content:space-between;gap:6px}.avx-bbar label{gap:4px;cursor:pointer}
+.avx-bbar.run{flex-direction:row;align-items:center;justify-content:space-between}.avx-bprog{display:flex;align-items:center;gap:6px;font-weight:600}.avx-bprog .avx-dot{animation:avx-pulse 1.2s infinite}
+.avx-bres{padding:8px 10px;border-bottom:1px solid var(--ln2);font-size:12px}.avx-bres.w{background:color-mix(in srgb,var(--hw-amber) 12%,var(--hw-surface))}.avx-bres.g{background:color-mix(in srgb,var(--hw-brand-soft) 45%,var(--hw-surface))}
+.avx-bres ul{margin:4px 0;padding-left:16px;color:var(--t2)}.avx-bres li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.avx-bres .avx-line{gap:6px}
+.avx-pager{display:flex;align-items:center;gap:6px;padding:6px 10px;border-top:1px solid var(--ln2)}.avx-pager .avx-m{flex:1;font-size:12px}

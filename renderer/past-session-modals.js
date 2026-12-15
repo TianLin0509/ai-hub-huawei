@@ -272,7 +272,7 @@ function createPastSessionModals({
     const q = resumeFilterEl.value.trim().toLowerCase();
     if (!q) { renderResumeList(resumeItems); return; }
     const filtered = resumeItems.filter(it => {
-      const hay = ((it.firstUserMessage || '') + ' ' + (it.cwd || '') + ' ' + (it.model || '')).toLowerCase();
+      const hay = ((it.firstUserMessage || '') + ' ' + (it.cwd || '') + ' ' + (it.model || '') + ' ' + (it.sessionId || '')).toLowerCase();
       return hay.includes(q);
     });
     renderResumeList(filtered);

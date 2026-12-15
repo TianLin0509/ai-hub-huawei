@@ -36,6 +36,8 @@ function paginate(list, page, size) {
   const pages = Math.max(1, Math.ceil(list.length / size)), at = Math.min(Math.max(0, page), pages - 1);
   return { rows: list.slice(at * size, at * size + size), at, pages };
 }
+// 待确认每页条数（#2256）：按窗口高度估一行约 70 像素，扣掉页头、批量栏和翻页栏；画出来若仍放不下，fitInbox() 再按实测收。
+function inboxSize(height) { return Math.min(30, Math.max(3, Math.floor(((Number(height) || 0) - 320) / 70))); }
 function scopeText(a) {
   if (a.kind === 'all') return a.atOnly ? '私聊和群里 @我' : '全部会话';
   if (a.kind === 'groups') return a.atOnly ? '群里 @我' : '全部群';
@@ -97,6 +99,10 @@ const { createSelfPortrait } = require('./self-portrait');
 function createAvatarPage({ document, window, ipcRenderer, closeOtherPanels = () => {}, showMessage = () => {}, selectSession = () => {} }) {
   let page, root, data = null, targets = null, sel = 'all', tab = 'inbox', error = '', busy = '', wiz = null, confirmBox = null, notice = null, logFilter = 'all', logPage = 0, logPick = -1, noticeTimer = null;
   const itemSel = {}, edits = {}, ack = {}, ackNote = {}, rawOpen = {};
+  // 待确认翻页与批量（#2256）：inboxPg 按视图记页码；picked 是勾选的事项键（跨页保留）；batch 是正在跑或刚跑完的批量（进度、逐条失败原因）；
+  // inboxFit 是按实测收过的每页条数（窗口改大小后重算）。
+  const inboxPg = {}, picked = new Set();
+  let batch = null, inboxFit = 0, lastProgN = 0;
   // 第 3 批：fixes 按「分身|事项」存就地纠偏的进度（切分身、切页签不丢、不串）；retargetOpen：改配消息的候选列表是否展开；learned：每个分身「它学到的」。
   const fixes = {}, retargetOpen = {}, learned = {};
   const learnOf = id => (learned[id] ||= { loaded: false, loading: false, error: '', cards: [], examplesCount: null, persona: '', memoryLines: null, page: 0, pick: '', busy: '' });
@@ -285,12 +291,13 @@ ${data?.reason || ''}`);
     // 「原始报错」展开后，后台刷新重画时保持展开。
     page.addEventListener('toggle', event => { const d = event.target; if (d?.dataset?.raw) rawOpen[d.dataset.raw] = d.open; }, true);
     page.addEventListener('change', event => { void onChange(event).catch(e => { error = e.message; render(); }); });
-    window.addEventListener('resize', place);
+    window.addEventListener('resize', onResize);
     // 其他全屏页各有各的打开路径，不一定都会来关这一页：看到别的页打开就自己让开。
     if (window.MutationObserver) new window.MutationObserver(() => {
       if (isOpen() && [...document.body.classList].some(c => c !== 'avatar-page-open' && /-page-open$/.test(c))) close();
     }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   }
+  function onResize() { inboxFit = 0; place(); if (isOpen() && !typing()) render(); }
   function place() {
     if (!isOpen()) return;
     const rail = document.getElementById('scene-rail'), toolbar = document.getElementById('app-toolbar');
@@ -308,12 +315,16 @@ ${data?.reason || ''}`);
     // 页头按钮组内容没变时沿用原来的元素（2026-12-04 实测）：页面刚打开时状态每几百毫秒刷新一次、整页重画，
     // 鼠标按下和松开之间按钮被换成新元素，这一下点击就丢了（点了没反应）。按钮组原样保留，点击不会丢。
     const prevAct = root.querySelector('.avx-head .avx-hact');
+    // 待确认的批量栏和翻页栏（#2256）同理：内容没变就沿用原元素，「上一页 / 下一页 / 确认发送」不会因后台刷新丢点击。
+    const prevKeep = new Map([...root.querySelectorAll('[data-keep]')].map(e => [e.dataset.keep, e]));
     root.innerHTML = head() + banners() + health() + main() + (wiz ? wizard() : '') + (confirmBox ? confirmDialog() : '') + (autoBox ? autoDialog() : '');
     const nextAct = root.querySelector('.avx-head .avx-hact');
     if (nextAct) { const html = nextAct.outerHTML; if (prevAct && prevAct.__avxHtml === html) nextAct.replaceWith(prevAct); else nextAct.__avxHtml = html; }
+    root.querySelectorAll('[data-keep]').forEach(e => { const old = prevKeep.get(e.dataset.keep), html = e.outerHTML; if (old && old.__avxHtml === html) e.replaceWith(old); else e.__avxHtml = html; });
     root.querySelectorAll('[data-sc]').forEach(e => { if (keep[e.dataset.sc]) e.scrollTop = keep[e.dataset.sc]; });
     applyFocus();
     placeCliInstallProgress();
+    fitInbox();
   }
   // 顶栏的模型徽标只认自检里「实际生效」的那一项（和 R45 账号卡的 selected 同源）：不可用时写「模型不可用」，不亮绿灯。
   function modelChip() {
@@ -479,26 +490,121 @@ ${data?.reason || ''}`);
     // 空态给一个醒目的试答入口：新建完不用干等真实消息，先挑几道题看看分身怎么答。「全部」视图只有一个分身时直达它。
     const tryTo = a ? `<button class="avx-btn p" data-av="tab" data-k="try">先试答几道题看看效果</button>` : data.avatars.length === 1 ? `<button class="avx-btn p" data-av="try-go" data-id="${esc(data.avatars[0].id)}">先试答几道题看看效果</button>` : '';
     if (!rows.length) return `<div class="avx-empty"><h2>没有待确认的消息</h2><p>${prog ? '下面这些正在处理，好了会出现在这里；写不出也会说明原因。' : a?.working ? `分身正在处理 ${a.working} 条，好了会出现在这里。` : '新的草稿和提醒会出现在这里。'}</p>${prog ? `<div class="avx-card ls avx-progbox">${prog}</div>` : ''}${tryTo ? `<div class="avx-try-cta">${tryTo}<span class="avx-m">挑近期真实问题或示例题，看分身会怎么答；试答不会发到群里。</span></div>` : ''}</div>`;
-    const it = rows.find(r => keyOf(r) === itemSel[scopeKey]) || rows[0]; itemSel[scopeKey] = keyOf(it);
+    const progN = (data.inProgress || []).filter(p => !a || p.avatarId === a.id).length;
+    if (progN !== lastProgN) { lastProgN = progN; inboxFit = 0; }
+    const pg = paginate(rows, inboxPg[scopeKey] || 0, pageSizeOf(a)); inboxPg[scopeKey] = pg.at;
+    const it = rows.find(r => keyOf(r) === itemSel[scopeKey]) || pg.rows[0] || rows[0]; itemSel[scopeKey] = keyOf(it);
     const dups = findDuplicateNames(own.map(r => [r.account || (!r.group ? r.conv : ''), r.who]));
     const isDupRow = r => Boolean(!r.external && (r.whoDuplicate || dups.has(r.who)));
     const key = keyOf(it), text = edits[key] ?? it.draft ?? '', leader = (it.flags || []).some(f => f === 'leader' || f === 'leader-present'), remind = it.state === 'remind', fx = fixes[key];
     const rowBtn = r => `<button class="avx-it ${keyOf(r) === key ? 'on' : ''}${r.external ? ' ext' : ''}" data-av="item" data-k="${esc(scopeKey)}" data-id="${esc(keyOf(r))}"><b><span${dupTitleAttr(r.who, r.account || (!r.group ? r.conv : ''), isDupRow(r))}>${esc(r.who)}</span>${(r.flags || []).includes('leader') ? '<span class="avx-ch r">上级</span>' : ''}${r.external ? `<span class="avx-ch w">${esc(r.kind === 'promise' ? '承诺待回收' : `把握 ${r.confidence || 0}`)}</span>` : r.failure ? '<span class="avx-ch w">没写成</span>' : r.lowConfidenceFallback ? '<span class="avx-ch w">依据不足</span>' : ''}${r.correctedCardId || r.resolved ? '<span class="avx-ch b">已纠错</span>' : ''}<em>${when(r.at)}</em></b><span>${esc(r.text)}</span><small>${r.external ? esc(r.convName) + ' · 群分身转交' : `${esc(r.avatarName)} · ${r.state === 'remind' ? '提醒' : '起草'}`} · ${waited(r.since || r.at)}</small></button>`;
-    const listHtml = ext.length ? `<div class="avx-grp">群分身转交<em>${ext.length}</em></div>${ext.map(rowBtn).join('')}${own.length || prog ? '<div class="avx-grp">分身待确认</div>' : ''}${prog}${own.map(rowBtn).join('')}` : prog + own.map(rowBtn).join('');
+    // 自己分身的条目可勾选批量处理；群分身转交（ext|）只在本机纠正，不进批量。
+    const pickRow = r => r.external ? rowBtn(r) : `<div class="avx-itw${picked.has(keyOf(r)) ? ' pk' : ''}"><input type="checkbox" class="avx-pick" data-ipick="${esc(keyOf(r))}" ${picked.has(keyOf(r)) ? 'checked' : ''} ${batch?.running ? 'disabled' : ''} aria-label="选中这条">${rowBtn(r)}</div>`;
+    const pExt = pg.rows.filter(r => r.external), pOwn = pg.rows.filter(r => !r.external);
+    const listHtml = pExt.length ? `<div class="avx-grp">群分身转交<em>${ext.length}</em></div>${pExt.map(pickRow).join('')}${pOwn.length || prog ? '<div class="avx-grp">分身待确认</div>' : ''}${prog}${pOwn.map(pickRow).join('')}` : prog + pOwn.map(pickRow).join('');
+    const pager = pg.pages > 1 ? `<div class="avx-pager" data-keep="pager"><span class="avx-m">第 ${pg.at + 1} / ${pg.pages} 页，共 ${rows.length} 条</span><button class="avx-btn s" data-av="inbox-page" data-k="${esc(scopeKey)}" data-d="-1" ${pg.at ? '' : 'disabled'}>上一页</button><button class="avx-btn s" data-av="inbox-page" data-k="${esc(scopeKey)}" data-d="1" ${pg.at < pg.pages - 1 ? '' : 'disabled'}>下一页</button></div>` : '';
     const head = `<div class="avx-line"><h3${dupTitleAttr(it.who, it.account || (!it.group ? it.conv : ''), isDupRow(it))}>${esc(it.who)}</h3><span class="avx-m">${esc(it.group ? it.convName : '私聊')} · ${when(it.at)} · ${it.external ? '群分身转交' : `来自「${esc(it.avatarName)}」`}</span>${it.external ? `<span class="avx-ch w">${esc(extTag(it))}</span>` : ''}${(it.flags || []).includes('leader') ? '<span class="avx-ch r">回上级</span>' : (it.flags || []).includes('leader-present') ? '<span class="avx-ch r">群里有上级</span>' : ''}${it.external ? '' : it.lowConfidenceFallback ? '<span class="avx-ch w">依据不足，转你处理</span>' : it.confidence ? `<span class="avx-ch">把握 ${it.confidence}</span>` : ''}</div>`;
     const extra = it.external ? '' : `${reassignLine(it, key)}${maybeLine(it)}${failureBox(it.failure, 'it:' + key, true)}`;
     const why = (it.why ? `<p class="avx-m"><b>为什么交给你：</b>${esc(it.why)}</p>` : '') + (it.autoHeld ? `<p class="avx-m"><b>没自动发：</b>${esc(it.autoHeld)}</p>` : '');
     const basis = it.basis ? `<p class="avx-m"><b>依据：</b>${markCards(esc(it.basis))}</p>` : '';
+    // 批量进行中右侧单条按钮全部禁用，结束即恢复（不和批量并发处理同一批条目）。
+    const lock = busy || batch?.running ? ' disabled' : '', lockNote = batch?.running ? '<span class="avx-m">批量处理进行中，完成后再单独操作</span>' : '';
     let foot;
     if (fx) foot = fixPanel(it, key, fx, text);
     else if (it.external) foot = `${it.draft ? `<label class="avx-lb">群分身在群里的草稿</label><div class="avx-q dim">${esc(it.draft)}</div>` : `<div class="avx-note"><span>${it.kind === 'promise' ? '群分身在群里答应了「确认后再回」，等你给出正确说法。' : '群分身没写出草稿。'}</span></div>`}
       <div class="avx-line act"><button class="avx-btn p" data-av="fix-open" data-key="${esc(key)}">答错了，这样改</button><span class="avx-m">纠正只记在本地，不自动替群分身发群。</span></div>`;
-    else if (remind) foot = `<div class="avx-line act"><button class="avx-btn p" data-av="done" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">知道了</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">让分身起草一条</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">不用管</button></div>`;
-    else foot = `<label class="avx-lb" for="avx-draft">草稿，可以直接改</label><textarea id="avx-draft" class="avx-ta" rows="5" data-edit="${esc(key)}">${esc(text)}</textarea>
+    else if (remind) foot = `<div class="avx-line act"><button class="avx-btn p" data-av="done" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>知道了</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>让分身起草一条</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>不用管</button>${lockNote}</div>`;
+    else foot = `<label class="avx-lb" for="avx-draft">草稿，可以直接改</label><textarea id="avx-draft" class="avx-ta" rows="5" data-edit="${esc(key)}"${batch?.running ? ' readonly title="批量处理进行中，完成后再改"' : ''}>${esc(text)}</textarea>
       <p class="avx-hint" id="avx-risk">${ack[key] ? esc(ackNote[key] || '这句话在向上级应承一件事。确认无误就点「确认发送」。') : leader && COMMIT_HINT.test(text) ? '这句话可能在向上级应承一件事，请确认后再发。' : ''}</p>
-      <div class="avx-line act"><button class="avx-btn p" data-av="send" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-key="${esc(key)}" ${busy ? 'disabled' : ''}>${ack[key] ? '确认发送' : busy === '正在发送' ? '正在发送…' : '发送'}</button><button class="avx-btn fixb" data-av="fix-open" data-key="${esc(key)}">答错了，这样改</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">让分身重写</button><button class="avx-btn" data-av="remind-only" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">改成只提醒</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}">丢弃</button><span class="avx-m">${it.prefixed ? `发出时带「🤖【${esc(it.prefix)}】」` : '以你本人名义发出，不带前缀'}</span></div>`;
-    return `<div class="avx-split"><div class="avx-card ls" data-sc="il">${listHtml}</div>
+      <div class="avx-line act"><button class="avx-btn p" data-av="send" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}" data-key="${esc(key)}"${lock}>${ack[key] ? '确认发送' : busy === '正在发送' ? '正在发送…' : '发送'}</button><button class="avx-btn fixb" data-av="fix-open" data-key="${esc(key)}"${lock}>答错了，这样改</button><button class="avx-btn" data-av="redraft" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>让分身重写</button><button class="avx-btn" data-av="remind-only" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>改成只提醒</button><button class="avx-btn" data-av="drop" data-a="${esc(it.avatarId)}" data-i="${esc(it.id)}"${lock}>丢弃</button><span class="avx-m">${batch?.running ? '批量处理进行中，完成后再单独操作' : it.prefixed ? `发出时带「🤖【${esc(it.prefix)}】」` : '以你本人名义发出，不带前缀'}</span></div>`;
+    return `<div class="avx-split"><div class="avx-card ls" data-sc="il">${batchBar(own, pOwn, scopeKey)}<div class="avx-ilist" data-inbox-rows>${listHtml}</div>${pager}</div>
       <div class="avx-card scroll" data-sc="id">${head}<div class="avx-q">${esc(it.text)}</div>${extra}${fx ? '' : why + basis}${foot}</div></div>`;
+  }
+  // 每页条数：正在处理的进度行也占列表位置，扣掉它们（最少 3 条）。
+  const pageSizeOf = a => Math.max(3, (inboxFit || inboxSize(window.innerHeight)) - (data?.inProgress || []).filter(p => !a || p.avatarId === a.id).length);
+  // 批量栏（#2256）：全选本页 + 已选几条 + 「确认发送 / 忽略」；跑的时候原地变进度（发送可停），跑完写成功几条、失败几条和原因，失败的一键重试。
+  const BATCH_VERB = { send: ['正在发送', '已发送'], drop: ['正在忽略', '已忽略'] };
+  function batchBar(own, pageOwn, scopeKey) {
+    if (!own.length) return '';
+    if (batch?.running) return `<div class="avx-bbar run" data-keep="bbar-run"><span class="avx-bprog"><i class="avx-dot b"></i>${BATCH_VERB[batch.op][0]} ${batch.at} / ${batch.total}…</span>${batch.op === 'send' && batch.total > 1 ? `<button class="avx-btn s" data-av="batch-stop" ${batch.stop ? 'disabled' : ''}>${batch.stop ? '这条发完就停' : '停止'}</button>` : ''}</div>`;
+    const n = own.filter(r => picked.has(keyOf(r))).length, all = pageOwn.length > 0 && pageOwn.every(r => picked.has(keyOf(r)));
+    let res = '';
+    if (batch && batch.scope === scopeKey) {
+      const retry = batch.fails.filter(retryable).length, noDraft = batch.fails.filter(f => f.noDraft).length, other = batch.fails.filter(f => !f.noDraft);
+      const why = other.slice(0, 2).map(f => `<li>${esc(f.who || '这条')}：${esc(f.error)}</li>`).join('') + (other.length > 2 ? `<li>等 ${other.length} 条，没成功的还留在列表里</li>` : '') + (noDraft ? `<li>提醒 ${noDraft} 条没有草稿，需单独处理（点开选「知道了」或「不用管」）</li>` : '');
+      res = `<div class="avx-bres ${batch.fails.length ? 'w' : 'g'}" data-keep="bres"><b>${BATCH_VERB[batch.op][1]} ${batch.ok} 条${batch.fails.length ? `，${batch.fails.length} 条没成功` : ''}</b>${why ? `<ul>${why}</ul>` : ''}<span class="avx-line">${retry ? `<button class="avx-btn s" data-av="batch-retry">重试没成功的 ${retry} 条</button>` : ''}<button class="avx-btn s" data-av="batch-close">知道了</button></span></div>`;
+    }
+    return `${res}<div class="avx-bbar" data-keep="bbar"><span class="avx-line"><label class="avx-line"><input type="checkbox" data-ipick-all="${esc(scopeKey)}" ${all ? 'checked' : ''} ${pageOwn.length ? '' : 'disabled title="这一页都是群分身转交，不能批量处理"'}> 全选本页</label><span class="avx-m">${n ? `已选 ${n} 条` : '勾选后可批量处理'}</span></span>
+      <span class="avx-line"><button class="avx-btn s p" data-av="batch" data-op="send" ${n && !busy ? '' : 'disabled'}>确认发送</button><button class="avx-btn s" data-av="batch" data-op="drop" ${n && !busy ? '' : 'disabled'}>忽略</button></span></div>`;
+  }
+  // 「全选本页」：和 inbox() 同样的切页口径，只取本页自己分身的条目。
+  function pageRowsOf(scopeKey) {
+    const a = scopeKey === 'all' ? null : avatar(scopeKey), ext = a ? [] : [...extList(), ...extKept()], own = (data?.items || []).filter(i => !a || i.avatarId === a.id);
+    return paginate([...ext, ...own], inboxPg[scopeKey] || 0, pageSizeOf(a)).rows.filter(r => !r.external).map(keyOf);
+  }
+  // 当前视图里勾选的、还在待确认里的条目（处理掉的自动不算）。
+  function pickedRows() {
+    const a = sel === 'all' ? null : cur();
+    return (data?.items || []).filter(i => (!a || i.avatarId === a.id) && picked.has(keyOf(i)));
+  }
+  // 可重试：回上级的应承话（要单条确认）、点了停止的、提醒类（没有草稿）都不算。
+  const retryable = f => !f.needAck && !f.stopped && !f.noDraft;
+  const batchItem = r => ({ key: keyOf(r), avatarId: r.avatarId, itemId: r.id, who: r.who, ...(edits[keyOf(r)] !== undefined ? { text: String(edits[keyOf(r)]).trim() } : {}) });
+  // 忽略一次调用批量接口；发送逐条调用，才能报「正在发送 x / n」，中途能停。每条都有结果，整批必有终态。
+  async function runBatch(op, list) {
+    if (!list.length || batch?.running) return;
+    batch = { op, scope: sel === 'all' ? 'all' : sel, total: list.length, at: 0, ok: 0, fails: [], running: true, stop: false }; error = '';
+    const chunks = op === 'send' ? list.map(x => [x]) : [list];
+    try {
+      for (const chunk of chunks) {
+        if (batch.stop) { for (const x of chunk) batch.fails.push({ ...x, stopped: true, error: '你点了停止，没有发' }); continue; }
+        batch.at += chunk.length; render();
+        try {
+          const r = await call('finish-many', { action: op, items: chunk.map(x => ({ avatarId: x.avatarId, itemId: x.itemId, ...(x.text !== undefined ? { text: x.text } : {}) })) });
+          accept(r);
+          for (const x of chunk) {
+            const got = (r.results || []).find(y => y.avatarId === x.avatarId && y.itemId === x.itemId) || { ok: false, error: '没有收到这条的结果，请重试' };
+            if (got.ok) { batch.ok += 1; picked.delete(x.key); delete edits[x.key]; delete ack[x.key]; delete ackNote[x.key]; continue; }
+            batch.fails.push({ ...x, error: got.error || '没处理成功', needAck: !!got.needAck, noDraft: !!got.noDraft });
+            // 回上级的应承话：和单条发送一样，按钮原地变「确认发送」，本人点开看过再发。
+            if (got.needAck) { ack[x.key] = true; ackNote[x.key] = got.error || ''; }
+          }
+        } catch (e) { for (const x of chunk) batch.fails.push({ ...x, error: e.message }); }
+      }
+    } finally {
+      batch.running = false;
+      // 全部成功：一句提示就够，不留结果框。
+      if (!batch.fails.length) { flash(`${BATCH_VERB[batch.op][1]} ${batch.ok} 条`); batch = null; }
+      render();
+    }
+  }
+  // 批量发送的二次确认正文：按收信方汇总「发给谁几条」（超过 5 个收口），再写明混进来的提醒、不在当前页的、回上级的各几条。
+  function sendSummary(rows) {
+    const to = new Map(), reminds = rows.filter(r => r.state === 'remind').length;
+    for (const r of rows) { if (r.state === 'remind') continue; const k = r.group ? r.convName || '群聊' : `${r.who || '对方'}（私聊）`; to.set(k, (to.get(k) || 0) + 1); }
+    const list = [...to.entries()], here = new Set(pageRowsOf(sel === 'all' ? 'all' : sel)), away = rows.filter(r => !here.has(keyOf(r))).length;
+    const leaders = rows.filter(r => r.state !== 'remind' && (r.flags || []).some(f => f === 'leader' || f === 'leader-present')).length;
+    return [list.length ? `将发给：${list.slice(0, 5).map(([k, c]) => `${k}${/）$/.test(k) ? '' : ' '}${c} 条`).join('、')}${list.length > 5 ? ` 等 ${list.length} 个会话` : ''}。` : '选中的都是提醒，没有可发的草稿。',
+      reminds ? `其中 ${reminds} 条是提醒，没有草稿，不会发出。` : '', away ? `其中 ${away} 条不在当前页（之前翻页时勾的），请确认也要发。` : '',
+      leaders ? `其中 ${leaders} 条是回上级的，带应承语气的不会批量发出，留给你单独确认。` : ''].join('');
+  }
+  function startBatch(op) {
+    const rows = pickedRows(), list = rows.map(batchItem), n = list.length, sendable = rows.filter(r => r.state !== 'remind').length;
+    if (!n) return;
+    // 确认按钮写真正会发的条数；勾的全是提醒就不弹确认，直接说清楚。
+    if (op === 'send' && !sendable) { flash('选中的都是提醒，没有草稿可发；不用回就点「忽略」'); render(); return; }
+    confirmBox = op === 'send'
+      ? { title: `发送选中的 ${n} 条草稿？`, body: sendSummary(rows) + '每条按各自的草稿（你改过的按改后的）发给原来的提问人，和单条点「发送」做同样的发送前检查。', yes: `发送 ${sendable} 条`, run: () => runBatch('send', list) }
+      : { title: `忽略选中的 ${n} 条？`, body: '忽略后不再出现在待确认里，运行记录里还能看到；不会给任何人发消息。', yes: `忽略 ${n} 条`, run: () => runBatch('drop', list) };
+    render();
+  }
+  // 按实测收每页条数：列表区真出了纵向滚动，就少放一条再画（最少 3 条）。
+  function fitInbox() {
+    const box = root?.querySelector?.('[data-inbox-rows]');
+    if (!box || !(box.clientHeight > 0) || box.scrollHeight <= box.clientHeight + 1) return;
+    const size = inboxFit || inboxSize(window.innerHeight);
+    if (size <= 3 || pageSizeOf(sel === 'all' ? null : cur()) <= 3) return;
+    inboxFit = size - 1; render();
   }
   // 回复对象：「回的是哪条」+「改成回别的消息」「不是问我的，忽略」。候选是同群近期别的提问（主进程给就列，没给就友好说明）。
   const candOf = it => (Array.isArray(it.targetCandidates) ? it.targetCandidates : Array.isArray(it.candidates) ? it.candidates : []).filter(c => c && (c.msgKey || c.key));
@@ -509,8 +615,8 @@ ${data?.reason || ''}`);
     const dups = findDuplicateNames([...(rt ? [[rt.account || it.account, rt.sender || it.who]] : []), ...cands.map(c => [c.account, c.sender])]);
     const rtName = rt ? (rt.sender || it.who) : '', rtAcct = rt ? (rt.account || it.account) : '';
     const who = rt ? `<span${dupTitleAttr(rtName, rtAcct, rt.senderDuplicate || dups.has(rtName))}>${esc(rtName)}</span> ${rt.at ? when(rt.at) : ''} 这条「${esc(String(rt.snippet || '').slice(0, 60))}」` : '上面这条提问';
-    const pick = open ? `<div class="avx-cands">${cands.map((c, n) => `<button class="avx-it" data-av="retarget-pick" data-key="${esc(key)}" data-n="${n}"><b><span${dupTitleAttr(c.sender, c.account, c.senderDuplicate || dups.has(c.sender))}>${esc(c.sender || '同事')}</span><em>${c.at ? when(c.at) : ''}</em></b><span>${esc(c.text || c.snippet || '')}</span></button>`).join('')}<div class="avx-line"><span class="avx-m">点一条，分身改回那条并重新起草</span><button class="avx-btn s avx-push" data-av="retarget-close" data-key="${esc(key)}">收起</button></div></div>` : '';
-    return `<div class="avx-tgt"><span class="avx-m"><b>回的是：</b>${who}</span><span class="avx-tgt-a"><button class="avx-lk" data-av="retarget-open" data-key="${esc(key)}">改成回别的消息</button><button class="avx-lk" data-av="not-me" data-key="${esc(key)}">不是问我的，忽略</button></span></div>${pick}`;
+    const pick = open ? `<div class="avx-cands">${cands.map((c, n) => `<button class="avx-it" data-av="retarget-pick" data-key="${esc(key)}" data-n="${n}"${batch?.running ? ' disabled' : ''}><b><span${dupTitleAttr(c.sender, c.account, c.senderDuplicate || dups.has(c.sender))}>${esc(c.sender || '同事')}</span><em>${c.at ? when(c.at) : ''}</em></b><span>${esc(c.text || c.snippet || '')}</span></button>`).join('')}<div class="avx-line"><span class="avx-m">点一条，分身改回那条并重新起草</span><button class="avx-btn s avx-push" data-av="retarget-close" data-key="${esc(key)}">收起</button></div></div>` : '';
+    return `<div class="avx-tgt"><span class="avx-m"><b>回的是：</b>${who}</span><span class="avx-tgt-a"><button class="avx-lk" data-av="retarget-open" data-key="${esc(key)}"${batch?.running ? ' disabled' : ''}>改成回别的消息</button><button class="avx-lk" data-av="not-me" data-key="${esc(key)}"${batch?.running ? ' disabled' : ''}>不是问我的，忽略</button></span></div>${pick}`;
   }
   function maybeLine(it) {
     const ma = it.maybeAnswered;
@@ -962,7 +1068,7 @@ ${data?.reason || ''}`);
     if (r && done) flash(done);
     return r;
   }
-  function confirmDialog() { return `<div class="avx-ov"><div class="avx-md sm"><div class="avx-mh"><h2>${esc(confirmBox.title)}</h2></div><div class="avx-mb">${esc(confirmBox.body)}</div><div class="avx-mf"><button class="avx-btn" data-av="confirm-no">取消</button><button class="avx-btn dd" data-av="confirm-yes">${esc(confirmBox.yes)}</button></div></div></div>`; }
+  function confirmDialog() { return `<div class="avx-ov" data-keep="confirm"><div class="avx-md sm"><div class="avx-mh"><h2>${esc(confirmBox.title)}</h2></div><div class="avx-mb">${esc(confirmBox.body)}</div><div class="avx-mf"><button class="avx-btn" data-av="confirm-no">取消</button><button class="avx-btn dd" data-av="confirm-yes">${esc(confirmBox.yes)}</button></div></div></div>`; }
   function wizard() {
     if (wiz.step === 'run') {
       const p = data?.prep, steps = p?.steps || ['准备中'], at = p?.at ?? 0;
@@ -1030,16 +1136,32 @@ ${data?.reason || ''}`);
     if (op === 'self-back') { selfView = false; render(); return; }
     if (op.startsWith('sd-')) { await portrait.act(op, b.dataset); return; }
     if (op === 'sel') {
-      selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; render(); return;
+      selfView = false; sel = b.dataset.id; tab = 'inbox'; logPage = 0; logPick = -1; scopePage = 0; inboxFit = 0; render(); return;
     }
     if (op === 'tab') {
-      selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; autoPage = 0; if (['scope', 'ctx', 'auto'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return;
+      selfView = false; tab = b.dataset.k; logPage = 0; logPick = -1; scopePage = 0; autoPage = 0; inboxFit = 0; if (['scope', 'ctx', 'auto'].includes(tab)) void loadTargets(); if (tab === 'try' && cur()) void loadTryout(sel); if (tab === 'learn' && cur()) void loadLearned(sel, true); render(); return;
     }
     if (op === 'try-go') {
       selfView = false; sel = b.dataset.id; tab = 'try'; logPage = 0; logPick = -1; scopePage = 0; void loadTryout(sel); render(); return;
     }
     if (op.startsWith('try-')) { await tryAct(op, b); return; }
     if (op === 'item') { itemSel[b.dataset.k] = b.dataset.id; render(); return; }
+    if (op === 'inbox-page') { const k = b.dataset.k || (sel === 'all' ? 'all' : sel); inboxPg[k] = Math.max(0, (inboxPg[k] || 0) + Number(b.dataset.d || 0)); delete itemSel[k]; render(); return; }
+    if (op === 'batch') { startBatch(b.dataset.op === 'send' ? 'send' : 'drop'); return; }
+    if (op === 'batch-stop') { if (batch?.running) { batch.stop = true; render(); } return; }
+    if (op === 'batch-retry') {
+      if (!batch || batch.running) return;
+      const live = new Set((data?.items || []).map(keyOf));
+      const list = batch.fails.filter(f => retryable(f) && live.has(f.key)).map(({ key, avatarId, itemId, who, text }) => {
+        const t = edits[key] !== undefined ? String(edits[key]).trim() : text;
+        return { key, avatarId, itemId, who, ...(t !== undefined ? { text: t } : {}) };
+      });
+      if (!list.length) { batch = null; inboxFit = 0; flash('没有需要重试的了，已被处理'); render(); return; }
+      await runBatch(batch.op, list);
+      return;
+    }
+    if (op === 'batch-close') { batch = null; inboxFit = 0; render(); return; }
+    if (batch?.running && ['send', 'done', 'drop', 'remind-only', 'redraft', 'answered', 'fix-open'].includes(op)) { flash('批量处理进行中，完成后再单独操作这条'); render(); return; }
     if (op.startsWith('fix-') || op.startsWith('retarget-') || op === 'not-me' || op.startsWith('learn-')) { await fixAct(op, b); return; }
     if (op === 'targets-retry') { void loadTargets(false, { force: b.dataset.force === '1' }); return; }
     if (op === 'new') { startWizard(); return; }
@@ -1193,7 +1315,8 @@ ${data?.reason || ''}`);
   function onInput(event) {
     const t = event.target;
     if (t.dataset.fixText !== undefined && fixes[t.dataset.fixText]) { const fx = fixes[t.dataset.fixText]; fx.text = t.value; const pv = document.getElementById('avx-fix-pv'); if (pv) pv.textContent = fixPreview(fx); const sv = root?.querySelector('[data-av="fix-save"]'); if (sv) sv.disabled = !!fx.saving || !fx.reason || !t.value.trim(); }
-    if (t.dataset.edit) {
+    // 批量发送进行中草稿只读（复审 P1）：防止改了却按批量开始时的旧稿发出、又被成功分支清掉。
+    if (t.dataset.edit && !batch?.running) {
       edits[t.dataset.edit] = t.value; delete ack[t.dataset.edit];
       const it = data.items.find(x => keyOf(x) === t.dataset.edit), risk = document.getElementById('avx-risk');
       if (risk && it) risk.textContent = (it.flags || []).some(f => f === 'leader' || f === 'leader-present') && COMMIT_HINT.test(t.value) ? '这句话可能在向上级应承一件事，请确认后再发。' : '';
@@ -1207,6 +1330,8 @@ ${data?.reason || ''}`);
   }
   async function onChange(event) {
     const t = event.target, c = t.dataset.chg, av = cur();
+    if (t.dataset.ipick !== undefined) { if (t.checked) picked.add(t.dataset.ipick); else picked.delete(t.dataset.ipick); render(); return; }
+    if (t.dataset.ipickAll !== undefined) { for (const k of pageRowsOf(t.dataset.ipickAll)) { if (t.checked) picked.add(k); else picked.delete(k); } render(); return; }
     if (c === 'sd-apply') { await portrait.change(c, t); return; }
     if (t.dataset.save && av) { if (t.dataset.save === 'persona' && t.value.trim()) delete personaNotes[av.id]; if (t.value !== av[t.dataset.save]) { t.blur(); await save({ [t.dataset.save]: t.value }); flash('已保存'); render(); } return; }
     if (!c) return;
@@ -1243,13 +1368,13 @@ ${data?.reason || ''}`);
   const hasUnresolvedTargets = () => Array.isArray(targets?.people) && targets.people.some(p => p && p.id && (!p.name || p.name === p.id || looksLikeAccount(p.name)));
   // 正在装 welink-cli 时不跟着通知重查重画（装的过程会连发状态变化，重画会打断进度显示）；装完自己会重查一次。
   const onChanged = () => {
-    if (!isOpen() || busy || cliInstall?.busy) return;
+    if (!isOpen() || busy || batch?.running || cliInstall?.busy) return;
     void load({ soft: true });
     if (!targetsLoading && hasUnresolvedTargets()) void loadTargets();
   };
   // 助理那边登录状态或姓名缓存更新了：跟着软刷新；登录状态不对时自动重新检查一次；蒸馏页因未登录停住时也顺手刷新。
   const onAssistantChanged = () => {
-    if (!isOpen() || cliInstall?.busy) return;
+    if (!isOpen() || cliInstall?.busy || batch?.running) return;
     void loadWelinkAuth();
     if (selfView && portrait.st.status?.reason && /登录/.test(portrait.st.status.reason)) void portrait.load();
     if (!busy && data && !data.missing && (!data.available || welinkNeedsLogin())) { void runAny('', RECHECK).catch(() => {}); return; }
@@ -1277,7 +1402,7 @@ ${data?.reason || ''}`);
   ipcRenderer.on?.('feature-agents:changed', onChanged);
   return { open, close, isOpen, destroy() {
     close(); portrait.destroy();
-    window.removeEventListener('resize', place); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); page?.remove(); page = null;
+    window.removeEventListener('resize', onResize); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); page?.remove(); page = null;
   } };
 }
 
@@ -1299,4 +1424,4 @@ function bulkPick(chosen, rows, mode) {
   return [...keep, ...pickedIn.map(x => prior.get(x.id) || { id: x.id, name: x.name || x.id, type: x.type })];
 }
 
-module.exports = { bulkPick, accountSwitchChoice, createAvatarPage, paginate, waited, scopeText, modeText, scopeSummary, humanScanError, tryoutLow, externalRows, markCards, cardNo };
+module.exports = { bulkPick, accountSwitchChoice, createAvatarPage, paginate, inboxSize, waited, scopeText, modeText, scopeSummary, humanScanError, tryoutLow, externalRows, markCards, cardNo };

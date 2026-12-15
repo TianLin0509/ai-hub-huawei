@@ -11,24 +11,26 @@ const path = require('node:path');
 
 const CODEHUB = /codehub/i;
 const MAX_CHECK = 12;
+const GIT_TIMEOUT_MS = 4000;
 
+// 同步、异步两种执行方式共用：git 参数、输出解析、是否公司代码平台、候选目录。
+const remoteArgs = dir => ['-C', dir, 'config', '--get-regexp', 'remote\\..*\\.url'];
+const parseRemotes = out => String(out || '').split(/\r?\n/).map(line => line.trim().split(/\s+/)[1] || '').filter(Boolean);
+const hasCompanyRemote = urls => urls.some(url => CODEHUB.test(url));
 function gitRemotes(dir, run = defaultRun) {
-  try {
-    const out = run('git', ['-C', dir, 'config', '--get-regexp', 'remote\\..*\\.url']);
-    return String(out || '').split(/\r?\n/).map(line => line.trim().split(/\s+/)[1] || '').filter(Boolean);
-  } catch { return []; }
+  try { return parseRemotes(run('git', remoteArgs(dir))); } catch { return []; }
 }
 function defaultRun(cmd, args) {
-  return require('node:child_process').execFileSync(cmd, args, { encoding: 'utf8', timeout: 4000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  return require('node:child_process').execFileSync(cmd, args, { encoding: 'utf8', timeout: GIT_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
 }
 const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 // 这个目录是不是公司代码平台上的仓库（或在仓库里面）。
 function isCompanyRepo(dir, { run = defaultRun, exists = isDir } = {}) {
   if (!dir || !exists(dir)) return false;
-  return gitRemotes(dir, run).some(url => CODEHUB.test(url));
+  return hasCompanyRemote(gitRemotes(dir, run));
 }
 // 本人手动开的 CodeAgent 会话（不含分身、助理这些后台会话）用过的目录，按最近使用排在前面；第一个是公司代码仓库的就用它。
-function findTrustedCwd(sessions, { run = defaultRun, exists = isDir, exclude = [] } = {}) {
+function candidateDirs(sessions, exclude = []) {
   const skip = new Set((exclude || []).filter(Boolean).map(p => path.resolve(p).toLowerCase()));
   const seen = new Set(), dirs = [];
   for (const s of Array.isArray(sessions) ? sessions : []) {
@@ -38,7 +40,31 @@ function findTrustedCwd(sessions, { run = defaultRun, exists = isDir, exclude = 
     seen.add(key); dirs.push(String(s.cwd));
     if (dirs.length >= MAX_CHECK) break;
   }
-  return dirs.find(dir => isCompanyRepo(dir, { run, exists })) || '';
+  return dirs;
+}
+function findTrustedCwd(sessions, { run = defaultRun, exists = isDir, exclude = [] } = {}) {
+  return candidateDirs(sessions, exclude).find(dir => isCompanyRepo(dir, { run, exists })) || '';
+}
+// 异步版本（蒸馏用，跑在 Electron 主进程）：逐个目录异步查 git，每个查询单独限时，卡住的目录跳过，不阻塞界面。
+// 候选和判定与同步版本共用；分身仍用同步版本，行为不变。execFile 可注入，便于测试。
+const isDirAsync = p => fs.promises.stat(p).then(st => st.isDirectory(), () => false);
+function gitRemotesAsync(dir, { execFile = require('node:child_process').execFile, timeoutMs = GIT_TIMEOUT_MS } = {}) {
+  return new Promise(resolve => {
+    let child = null, done = false;
+    const finish = urls => { if (done) return; done = true; clearTimeout(timer); resolve(urls); };
+    const timer = setTimeout(() => { try { child?.kill?.(); } catch { /* 已退出 */ } finish([]); }, timeoutMs);
+    try {
+      child = execFile('git', remoteArgs(dir), { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+        (err, stdout) => finish(err ? [] : parseRemotes(stdout)));
+    } catch { finish([]); }
+  });
+}
+async function findTrustedCwdAsync(sessions, { execFile, exists = isDirAsync, exclude = [], timeoutMs = GIT_TIMEOUT_MS } = {}) {
+  for (const dir of candidateDirs(sessions, exclude)) {
+    if (!(await exists(dir))) continue;
+    if (hasCompanyRemote(await gitRemotesAsync(dir, { execFile, timeoutMs }))) return dir;
+  }
+  return '';
 }
 // 屏幕报错是不是「启动目录 / 外部模型管控」这一类（见 core/codeagent-screen-error.js 的真实样本）。
 function dirPolicyKind(err) {
@@ -47,4 +73,4 @@ function dirPolicyKind(err) {
   return /外部模型管控|不允许使用外部模型|外部模型不可用/.test(String(err.message || '')) ? 'external' : '';
 }
 
-module.exports = { findTrustedCwd, isCompanyRepo, gitRemotes, dirPolicyKind };
+module.exports = { findTrustedCwd, findTrustedCwdAsync, isCompanyRepo, gitRemotes, dirPolicyKind };

@@ -32,7 +32,8 @@ async function featureHelp(kind, runOnce, spec) {
   return text;
 }
 
-async function run(selected, prompt, { dataDir, signal, timeoutMs = 60000, env = process.env, crew = false,
+// cwd：可选的启动目录（被外部模型管控拦下后换到的公司代码仓库，见 core/avatar/trusted-cwd.js）；临时文件仍放 Hub 数据目录。
+async function run(selected, prompt, { dataDir, cwd: launchCwd = '', signal, timeoutMs = 60000, env = process.env, crew = false,
   runOnce = require('./company-assistant/ppt-map-model').runOnce,
   findCommand = require('./community-setup').findCommand, onActivity = () => {} } = {}) {
   const engine = require('./help-ask/engine'), kind = selected.kind;
@@ -100,7 +101,7 @@ async function run(selected, prompt, { dataDir, signal, timeoutMs = 60000, env =
         args.push('--settings', providerFile);
       }
     }
-    const r = await runOnce({ command, args, input: prompt, cwd, env: launchEnv, signal, timeoutMs, onActivity, ...(kind === 'codeagent' ? { lifecycle: 'feature-agent' } : {}) });
+    const r = await runOnce({ command, args, input: prompt, cwd: launchCwd || cwd, env: launchEnv, signal, timeoutMs, onActivity, ...(kind === 'codeagent' ? { lifecycle: 'feature-agent' } : {}) });
     if (r.aborted || signal?.aborted) throw new Error('已取消');
     if (r.timedOut) throw Object.assign(new Error('所选模型回答超时'), { timedOut: true });
     const raw = kind === 'codex' && fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : r.stdout;

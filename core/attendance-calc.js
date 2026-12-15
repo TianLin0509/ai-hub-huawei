@@ -109,6 +109,8 @@ function rulesFromShift(shift) {
     flex: true, company: true, shiftCode: shift.code || '', shiftType: shift.type || '', flexible: !!shift.flexible,
     flexSettings: { on: true, coreStart: clockText(coreStart), coreEnd: clockText(coreEnd), dailyHours: required / 60, dinnerBreak },
     coreStart, coreEnd, dailyRequired: required, breaks: rests, formWindow: [start, end],
+    // 固定班次：公司考勤系统对班次上班时间之前的到岗不计工时（#2222）；弹性班次照旧从首次打卡算。
+    ...(shift.flexible ? {} : { workFrom: start }),
   };
 }
 // 计算用的口径子集（界面和后台红线提醒共用，免得两处各拼一份漏掉弹性字段）。
@@ -117,6 +119,7 @@ function calcRules(r = {}) {
   if (Array.isArray(r.restBreaks)) out.restBreaks = r.restBreaks;
   if (r.flex) Object.assign(out, { flex: true, coreStart: r.coreStart, coreEnd: r.coreEnd, dailyRequired: r.dailyRequired, breaks: r.breaks || [] });
   if (r.company) out.company = true;
+  if (r.company && Number.isFinite(r.workFrom)) out.workFrom = r.workFrom;
   if (Array.isArray(r.formWindow)) out.formWindow = r.formWindow;
   return out;
 }
@@ -306,11 +309,12 @@ function buildDays(records, opts = {}) {
     const last = x.segs[x.segs.length - 1];
     const singlePunch = x.segs.length === 1 && first.a === first.b;
     const flexDay = !!rules.flex && isWorkKind(kind);
+    const from = rules.company && Number.isFinite(rules.workFrom) ? rules.workFrom : -Infinity;
     let span = 0, otAm = 0, otPm = 0, otRest = 0, worked = 0;
     for (const s of x.segs) {
       span += s.b - s.a;
       if (!isWorkKind(kind)) otRest += countedMinutes(s.a, s.b, rules.restBreaks);
-      else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(s.a, s.b, rules.breaks); }
+      else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(Math.max(s.a, from), s.b, rules.breaks); }
       else {
         otAm += overlap(s.a, s.b, rules.dayStart, rules.amEnd);
         otPm += overlap(s.a, s.b, rules.pmStart, rules.dayStart + 1440);
@@ -318,7 +322,7 @@ function buildDays(records, opts = {}) {
     }
     // 有按时段的请假、公干单据：和打卡在岗段合并后再扣休息段（官方「按打卡、公干、请假自动统计」）。
     if (flexDay && fm.segs.length) {
-      const merged = unionSegs([...x.segs.filter((s) => s.b > s.a).map((s) => [s.a, s.b]), ...fm.segs]);
+      const merged = unionSegs([...x.segs.filter((s) => s.b > s.a).map((s) => [Math.max(s.a, from), s.b]), ...fm.segs]);
       for (const [a, b] of merged) worked += countedMinutes(a, b, rules.breaks);
     }
     const formFull = flexDay && fm.allDay;
@@ -424,7 +428,9 @@ function monthReport(days, ym, todayKey, opts = {}) {
   if (rules.flex && leaveBy != null) {
     const todayRec = isCurrent ? (days || []).find((x) => x.date === todayKey) : null;
     const arrive = todayRec ? todayRec.arrive : s.avgArrive;
-    leaveBy = arrive == null ? null : leaveAfterCounted(arrive, rules.dailyRequired + perDay, rules.breaks);
+    // 公司固定班次：早于班次上班时间的到岗不计工时（#2222），倒推起点取到岗和上班时间中较晚的；到岗显示仍用实际打卡。
+    const from = arrive != null && rules.company && Number.isFinite(rules.workFrom) ? Math.max(arrive, rules.workFrom) : arrive;
+    leaveBy = arrive == null ? null : leaveAfterCounted(from, rules.dailyRequired + perDay, rules.breaks);
   }
   return {
     ym, ...s, monthWorkdays: total, leftWorkdays: left, projected, cap: rules.monthCap,

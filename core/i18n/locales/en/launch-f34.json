@@ -77,6 +77,7 @@
  "接着 {0} 最近一次会话": "Continue the latest {0} session",
  "在命令行选择器里选 {0} 的历史": "Pick {0} history in the command-line picker",
  "按提问内容、文件夹或模型搜索…": "Search by prompt, folder or model…",
+ "按提问、文件夹、模型或会话 ID 搜索…": "Search by prompt, folder, model or session ID…",
  "按文件夹筛选": "Filter by folder",
  "全部文件夹": "All folders",
  "正在读取各文件夹的聊天记录…": "Reading chat history from all folders…",
