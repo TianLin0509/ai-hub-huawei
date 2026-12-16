@@ -9,6 +9,15 @@
   const FOLLOW = require('../renderer/hub-follow-box.js'); // 「同时关注 AI HUB」勾选框（只在内源 Issue 模式显示）
   const { createAttachments } = require('./hub-feedback-attach'); // 附图（#927）：粘贴、拖拽、截当前窗口，最多 3 张
   let shots = null;
+  // 一键反馈前先查版本（2026-12-16）：版本落后先提示升级；「仍要反馈」或查不到时，versionGate 随载荷交给主进程写进正文。
+  const versionGate = require('./hub-feedback-version-gate').createVersionGate({
+    invoke: channel => ipcRenderer.invoke(channel),
+    toast: text => window.__hubToast?.(text),
+    // 和设置里「检查更新」同一路：打开更新窗并检查，有新版就下载（记 1 次浏览 + 1 次下载，与手动检查更新一致）。
+    openUpdate: () => { window.__appUpdate?.open?.(); void ipcRenderer.invoke('app-update:check').catch(() => null); },
+  });
+  let gateInfo = null;
+  let openSid = null;
 
   let dialog = null, sending = false, contactEdited = false, via = '', lastText = '';
   let wl = null;
@@ -70,6 +79,11 @@
   .hub-feedback-dialog .hf-title-row { margin-bottom: 8px; }
   .hub-feedback-dialog .hf-err-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
   .hub-feedback-dialog .hf-err-row .hf-group { margin-top: 0; }
+  .app-update-dialog.hf-vgate { width: min(440px, calc(100vw - 48px)); max-width: 440px; }
+  .hf-vgate .hf-vg-line { font-size: 14px; font-weight: 600; color: var(--fg-default); }
+  .hf-vgate .hf-vg-sub { margin-top: 6px; font-size: 13px; color: var(--fg-muted); }
+  .hf-vgate .au-foot { align-items: center; gap: 8px; }
+  .hf-vgate .hf-vg-anyway { flex: none; margin-right: auto; padding: 0; border: none; background: transparent; color: var(--fg-muted); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
   .hub-feedback-dialog .hf-link-btn { flex: none; padding: 0; border: none; background: transparent; color: var(--brand); font: inherit; font-size: 12px; cursor: pointer; text-decoration: underline; }
   .hub-feedback-dialog .hf-preview-box { margin-top: 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--surface-sunken); color: var(--fg-default); font-size: 12px; max-height: 130px; overflow: auto; }
   .hub-feedback-dialog .hf-preview-box[hidden] { display: none; }
@@ -345,8 +359,20 @@
   // prefill.description：从错误卡「一键反馈」进来时预填现象、功能区和原始报错，用户可以改了再发。
   async function open(prefill) {
     ensureDialog();
+    // 点击那一刻的页面、会话类型和会话（审查 P1-5）：等版本检查期间用户可能切到别的会话，诊断要归到点反馈时的那个。
+    let clickCtx;
+    try { clickCtx = window.__hubFeedbackContext?.() || {}; } catch { clickCtx = {}; }
+    const clickSid = window.__hubFeedbackSessionId?.() || null;
+    // 反馈窗没开着、也不在发送中时才查版本（已开着时从报错卡等入口追加内容，不再拦）。
+    if (!dialog.open && !sending) {
+      const gate = await versionGate.run();
+      if (!gate.proceed) return;
+      gateInfo = gate.versionGate || null;
+    }
     const seq = ++openSeq;
-    try { ctx = window.__hubFeedbackContext?.() || {}; } catch { ctx = {}; }
+    ctx = clickCtx;
+    openSid = clickSid;
+    if (gateInfo) ctx = { ...ctx, versionGate: gateInfo };
     // 调用方指明出问题的页面（如首启遮罩 view:'onboarding'，遮罩上读不到工具栏页面）：以它为准（复审 P1-5）。
     if (prefill && typeof prefill.view === 'string' && prefill.view.trim()) ctx = { ...ctx, view: prefill.view.trim(), kind: '' }; // 遮罩上的问题不归当前会话类型
     if (!sending) {
@@ -391,9 +417,9 @@
     // 停在会话上时，附本会话开发者指标给维护人（缓存读写、命中率、按模型调用、最近报错指纹；renderer/session-health-view.js）。
     // 不阻塞：附带清单先按没有指标显示，指标读到后（最多 2 秒）补进 ctx 再刷新清单；发送时 ctx 里有就带上。
     // 只进给维护人的精简反馈，不进公开 Issue。
-    const devSid = ctx.kind ? window.__hubFeedbackSessionId?.() || null : null;
+    const devSid = ctx.kind ? openSid : null;
     const devTask = devSid && window.__sessionHealth?.devMetrics ? window.__sessionHealth.devMetrics(devSid, { timeoutMs: 2000 }).catch(() => '') : Promise.resolve('');
-    const askPreview = () => ipcRenderer.invoke('hub-feedback:preview', { sessionId: window.__hubFeedbackSessionId?.() || null, description: desc.value, ...ctx });
+    const askPreview = () => ipcRenderer.invoke('hub-feedback:preview', { sessionId: openSid, description: desc.value, ...ctx });
     const previewTask = askPreview()
       .then(async p => {
         if (seq !== openSeq) return;

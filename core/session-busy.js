@@ -10,16 +10,19 @@ const { sessionRuntimeIsActive } = require('./session-runtime-truth');
 const baseKind = kind => String(kind || '').replace(/-resume$/, '');
 const short = (text, n) => { const s = String(text || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 
-function sessionIsAnswering(session, { isAgentTurnActive, hasPendingPrompt, isBusy } = {}) {
+// hasBackgroundWork：回合结束后还挂着后台任务（run_in_background 等，#2718）也算忙，等它跑完再重启 / 退出；
+// 计数由调用方给（SessionManager.hasBackgroundWork，与自动休眠同一份）。
+function sessionIsAnswering(session, { isAgentTurnActive, hasPendingPrompt, isBusy, hasBackgroundWork } = {}) {
   if (!session || !session.id || session.status === 'dormant' || !isAiKind(baseKind(session.kind))) return false;
   try {
-    if (typeof isBusy === 'function') return !!isBusy(session.id, session);
-    return !!isAgentTurnActive?.(session.id) || sessionRuntimeIsActive(session) || session.status === 'running' || !!hasPendingPrompt?.(session.id);
+    const busy = typeof isBusy === 'function' ? !!isBusy(session.id, session)
+      : !!isAgentTurnActive?.(session.id) || sessionRuntimeIsActive(session) || session.status === 'running' || !!hasPendingPrompt?.(session.id);
+    return busy || !!hasBackgroundWork?.(session.id, session);
   } catch { return false; }
 }
 
 // 返回 [{ sessionId, kind, title }]，按会话顺序。
-function answeringSessions({ listSessionIds = () => [], getSession = () => null, isAgentTurnActive, hasPendingPrompt, isBusy } = {}) {
+function answeringSessions({ listSessionIds = () => [], getSession = () => null, isAgentTurnActive, hasPendingPrompt, isBusy, hasBackgroundWork } = {}) {
   const out = [], seen = new Set();
   let ids = [];
   try { ids = [...(listSessionIds() || [])]; } catch { ids = []; }
@@ -29,7 +32,7 @@ function answeringSessions({ listSessionIds = () => [], getSession = () => null,
     let session = null;
     try { session = getSession(id); } catch { session = null; }
     if (session && !session.id) session = { ...session, id };
-    if (sessionIsAnswering(session, { isAgentTurnActive, hasPendingPrompt, isBusy })) {
+    if (sessionIsAnswering(session, { isAgentTurnActive, hasPendingPrompt, isBusy, hasBackgroundWork })) {
       out.push({ sessionId: id, kind: baseKind(session.kind), title: short(session.title, 40) || null });
     }
   }

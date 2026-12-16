@@ -1165,5 +1165,12 @@
   "改为回退到 v{0}": "Roll back to v{0} instead",
   "现在不在公司网络，查不了更新。连上公司内网或 VPN 后再点「检查更新」": "Not on the company network, so updates cannot be checked now. Connect to the company intranet or VPN, then click \"Check for updates\" again",
   "现在不在公司网络（或本机代理没放行公司内网），查不了更新。连上公司内网或 VPN 后再点「检查更新」": "Not on the company network (or the local proxy is not letting the company intranet through), so updates cannot be checked now. Connect to the company intranet or VPN, then click \"Check for updates\" again",
-  "公司内源（点「检查」查看这个包能不能下）": "Company source (click \"Check\" to see whether this package is available)"
+  "公司内源（点「检查」查看这个包能不能下）": "Company source (click \"Check\" to see whether this package is available)",
+  "先升级再反馈": "Update before reporting",
+  "你在用 {0}，最新是 {1}。": "You are on {0}; the latest is {1}.",
+  "新版可能已经修好了你要反馈的问题。": "The issue you want to report may already be fixed in the new version.",
+  "仍要反馈": "Report anyway",
+  "先升级": "Update first",
+  "正在确认是否最新版…": "Checking whether you are on the latest version…",
+  "版本检查失败": "Version check failed"
 }

@@ -5166,6 +5166,17 @@ ${treeKill}
     } catch { return 0; }
   }
 
+  // 回合结束后还挂着后台任务（#2718）：「立即重启」、关 Hub 前的判忙用（core/session-busy.js），与自动休眠同一套计数。
+  // 原生运行时只认连着的（断开后的记录可能过时，免得重启一直等）。
+  hasBackgroundWork(sessionId) {
+    const session = this.sessions.get(sessionId);
+    if (!session) return false;
+    if (typeof session.pty?.backgroundBusy === 'function' && session.pty.backgroundBusy() === true) return true;
+    const runtime = session.info?.nativeRuntime;
+    if (runtime?.connection === 'connected' && (runtime.backgroundTasks?.length || runtime.backgroundActivities?.length)) return true;
+    return this._pendingBackgroundTasks(session.info) > 0;
+  }
+
   // 按电脑配置分档（2026-12-03）：轻载 / 标准档下，群聊成员闲置满 meetingMemberIdleMs、调用方判定没有在途回合，
   // 才和普通会话一样参与自动休眠。没给这两个参数（默认、高配档）= 原来的「群聊成员一律不收」。
   _meetingMemberMayRest(sessionId, session, options = {}) {

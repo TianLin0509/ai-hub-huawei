@@ -339,8 +339,9 @@ test('一键反馈：主进程对开发者指标再脱敏一遍（渲染端漏�
 
 test('公开 Issue 不带开发者指标；接线点都在；反馈打开不等指标', () => {
   const svc = fs.readFileSync(path.join(__dirname, '..', 'main', 'hub-feedback-service.js'), 'utf8');
-  assert.match(svc, /function buildIssue\(\{ title = '', description = '', category = '', includeErrors = false, kind = '', view = '' \} = \{\}\)/);
-  assert.match(svc, /slim\(description, contact, \{ kind, view, wantGroup, devMetrics \}, i\)/);
+  // 2026-12-16 一键反馈前查版本：两处多了 versionNote（版本检查备注）；开发者指标仍不进公开 Issue。
+  assert.match(svc, /function buildIssue\(\{ title = '', description = '', category = '', includeErrors = false, kind = '', view = '', versionNote = '' \} = \{\}\)/);
+  assert.match(svc, /slim\(description, contact, \{ kind, view, wantGroup, devMetrics, versionNote \}, i\)/);
   const fb = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'hub-feedback.js'), 'utf8');
   assert.match(fb, /const previewTask = askPreview\(\)/);
   assert.match(fb, /void devTask\.then/);

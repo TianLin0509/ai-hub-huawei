@@ -394,6 +394,8 @@ function buildPublicIssue({
   const envParts = [publicProductVersion(info), friendlyPlatform(info.platform)];
   if (where) envParts.push(`页面：${sanitizeForPublicIssue(where, redactOpts)}`);
   if (cat === 'question') envParts.push(`类型：${catLabel}`);
+  // 一键反馈前查版本（2026-12-16）：版本落后仍反馈 / 版本检查失败，写进环境行给维护人分诊；不进标题和指纹，不影响去重。
+  if (ctx.versionNote) envParts.push(`版本检查：${sanitizeForPublicIssue(String(ctx.versionNote).replace(/[\r\n]+/g, ' ').slice(0, 200), redactOpts)}`);
   const envLine = `> 环境：${envParts.join(' · ')}`;
 
   const blocks = cleanDesc ? [cleanDesc, '', '---', envLine] : ['---', envLine];

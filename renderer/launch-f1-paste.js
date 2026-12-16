@@ -11,6 +11,7 @@ const MODEL_LABEL = '(?:OPENAI_MODEL|ANTHROPIC_MODEL|model[_-]?name|model|模型
 const SEP = '(?:\\s*["\']?\\s*(?:[:=]|是|为)\\s*["\']?\\s*|["\']?\\s+["\']?)';
 const MODEL_FAMILY = /\b((?:GLM|glm|DeepSeek|deepseek|Qwen|qwen|QwQ|Kimi|kimi|MiniMax|minimax|gpt|claude|gemini|ERNIE|ernie|Doubao|doubao|Hunyuan|hunyuan|Pangu|pangu)[\w.:/-]*)/;
 const TRAIL = /[.,;:!?'"`)\]}>]+$/;
+const URL_RE = /https?:\/\/[^\s"'<>`()[\]{}\u0080-\uffff]+/gi;
 
 function defaultGatewayHost() {
   try { return new URL(require('../core/api-gateway').DEFAULT_BASE_URL).host.toLowerCase(); } catch { return ''; }
@@ -45,12 +46,30 @@ function findKeys(text) {
     if (/^https?:/i.test(v) || /^Bearer$/i.test(v)) continue;
     if (!found.some(x => x.value === v || v.includes(x.value) || x.value.includes(v))) add(v);
   }
+  // 整段只有一串像 Key 的令牌（不带 sk-、没有标签）也认（#2733）；地址和「地址：」标签不算在内。
+  // 要求 20 位以上、字母数字都有、不含斜杠，且不以「.字母」结尾（排除域名、文件名），普通文字、路径不会命中。
+  if (!found.length) {
+    // 地址标签（含 OPENAI_BASE_URL=、base_url = 这类写法）、单独的 = / :、不带 http 的「标签:主机/路径」也不算在内。
+    const urlLabel = new RegExp(`^${URL_LABEL}$`, 'i'), labeledAddr = new RegExp(`^${URL_LABEL}[:=]\\S+$`, 'i');
+    const tokens = text.replace(URL_RE, ' ').split(/\s+/).filter(Boolean);
+    const rest = tokens.filter(raw => { const w = cleanToken(raw); return w && !/^[:=]+$/.test(w)
+      && !urlLabel.test(w.replace(/[:=]+$/, '')) && !labeledAddr.test(w) && !/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?\/\S*$/.test(w); });
+    // 打码判断用清洗尾部标点之前的原样（末尾的 ... 会被当句号清掉）。
+    const raw = rest.length === 1 ? rest[0].replace(/^["'`]+/, '').replace(/["'`,;)\]}>]+$/, '') : '';
+    const w = raw && (/\.{3}|\*{2,}/.test(raw) ? raw : cleanToken(raw));
+    // 模型名（claude-3-5-…、Qwen3-…）和 X=Y 配置赋值不当 Key（末尾 = 填充的 Key 照认）。
+    const isModel = w.match(MODEL_FAMILY)?.[1] === w, isAssign = /^[A-Za-z_][\w.-]*=[^=]/.test(w);
+    const keyish = !isModel && !isAssign && /[A-Za-z]/.test(w) && /\d/.test(w) && !/\.[A-Za-z]{2,}$/.test(w);
+    // 打码的裸 Key（含 ... 或 **）按打码提示走，不当可用 Key。
+    if (keyish && /^[A-Za-z0-9._~+=*-]{16,}$/.test(w) && /\.{3}|\*{2,}/.test(w)) add(w, true);
+    else if (keyish && /^[A-Za-z0-9._~+=-]{20,}$/.test(w) && !/\.\./.test(w)) add(w);
+  }
   return found;
 }
 
 function findUrls(text) {
   const out = [];
-  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`()[\]{}\u0080-\uffff]+/gi)) {
+  for (const m of text.matchAll(URL_RE)) {
     const v = m[0].replace(TRAIL, '');
     if (!out.includes(v)) out.push(v);
   }

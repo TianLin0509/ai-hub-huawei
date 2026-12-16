@@ -130,6 +130,7 @@
    "renderer/hub-error-card.js",
    "renderer/hub-feedback.js",
    "renderer/hub-feedback-attach.js",
+   "renderer/hub-feedback-version-gate.js",
    "renderer/hub-follow-box.js",
    "renderer/issue-reward.js",
    "renderer/feature-survey.js",

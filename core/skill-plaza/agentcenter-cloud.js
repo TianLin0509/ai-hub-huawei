@@ -330,7 +330,27 @@ function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, ...opts } = {}) {
     timer.unref?.();
   });
 }
-const shortReason = s => String(s || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean).slice(-2).join('；').slice(0, 200);
+// Node 崩溃时末两行固定是「}」和「Node.js v24.x」，真正原因在前面（#2668）：有版本行、括号行、堆栈行这类噪声时，
+// 跳过噪声优先取报错行；没有噪声的普通输出照旧取末两行。地址、主机名、路径换成占位，不把源地址和用户目录贴到界面。
+// 崩溃处的源码行（如 Error.captureStackTrace(err);）也是噪声：只是调用语句，没有「: 消息」。
+const NOISE_LINE = /^(?:[{}()[\]^,;]+|at\s.*|node:internal\b.*|Node\.js v\d.*|[\w$.]+\s*\([^:]*\)\s*;?)$/;
+const hideAddr = t => t.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, '<地址>')
+  .replace(/(['"])(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\/)[^'"]*\1/g, '<路径>') // 带引号的完整路径（目录名可含空格）
+  .replace(/(?:\b[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?:Users|home|root)\/)(?:[^\\/'"；]*[\\/])*[^\s'"；]*/g, '<路径>')
+  .replace(/(getaddrinfo\s+[A-Z_]+\s+)[^\s'"；]+/g, '$1<地址>')
+  .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '<地址>')
+  .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\.[a-z][a-z0-9-]*(?::\d+)?\b/gi, '<地址>'); // 三段以上的主机名
+function shortReason(s) {
+  const all = String(s || '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const lines = all.filter(x => !NOISE_LINE.test(x));
+  // 逐行去敏后再拼接：行尾的地址、路径不会连「；」和下一行的建议一起吞掉。
+  if (lines.length === all.length) return lines.slice(-2).map(hideAddr).join('；').slice(0, 200);
+  const hits = lines.filter(x => /error|ERR!|失败/i.test(x));
+  let text = (hits.length ? hits.slice(0, 2) : lines.slice(-2)).map(hideAddr).join('；');
+  const code = lines.map(x => x.match(/^code:\s*'([A-Z0-9_]+)'/)?.[1]).filter(Boolean).pop();
+  if (code && !text.includes(code)) text += `（${code}）`;
+  return text.slice(0, 200);
+}
 
 /** npm 从内网源装官方命令行的参数（域名动态拼，不改全局 strict-ssl）。 */
 function npmInstallArgs(domain) {

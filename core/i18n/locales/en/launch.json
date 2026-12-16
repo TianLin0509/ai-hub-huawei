@@ -1206,5 +1206,9 @@
   "待处理草稿": "Pending draft",
   "原生终端不代发初始指令": "The native terminal does not send an initial instruction",
   "本机 CLI 默认账号、模型和权限 · 启动后在终端输入": "Local CLI default account, model and permissions · type in the terminal after it starts",
-  "任务模式：{0}": "Task mode: {0}"
+  "任务模式：{0}": "Task mode: {0}",
+  "当前配置还不能启动，请按提示处理后再点「创建」": "The current settings can't start yet. Follow the hint, then click \"Create\".",
+  "运行方式或账号还在保存，请稍候再按快速启动": "The run mode or account is still saving. Wait a moment, then use Quick start again.",
+  "运行方式或账号还在保存，请稍候再点「创建」": "The run mode or account is still saving. Wait a moment, then click \"Create\".",
+  "没能切回上次的运行方式，本次未启动；请检查运行方式后再点「创建」": "Couldn't switch back to the last run mode, so nothing was started. Check the run mode, then click \"Create\"."
 }

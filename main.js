@@ -6405,7 +6405,13 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
                 // 按电脑配置分档（2026-12-03）：档位、来源、保活数、活会话与休眠会话数（只进一键反馈，不进心跳）。
                 + ` · ${tierSnapshotText(list)}`;
             } catch (e) { return '读取失败：' + e.message; } })() }) });
-        registerHubFeedbackIpc(ipcMain, feedbackService);
+        const feedbackVersionCheck = feedbackEdition ? require('./core/hub-feedback-version-check').createVersionCheck({
+          currentVersion: distribution.editionVersion || app.getVersion(),
+          loadPages: () => require('./core/app-update/openx-source').loadPages({ fetchImpl: (...args) => net.fetch(...args) }),
+        }) : null;
+        // 内源整体关掉（AI_HUB_OPENX=0）时不查，反馈照常、不写「检查失败」。
+        const feedbackVersionCheckOn = feedbackVersionCheck && require('./core/app-update/openx-source').enabled() ? feedbackVersionCheck : null;
+        registerHubFeedbackIpc(ipcMain, feedbackService, { versionCheck: feedbackVersionCheckOn });
         // 「同时关注 AI HUB」（2026-12-08）：反馈 / 调研提交成功后用本人内源账号关注项目；只在公司版（走内源 Issue）开启，失败只记日志。
         try {
           const { createOpenxFollowService, registerOpenxFollowIpc, mockBaseUrl } = require('./main/openx-follow-service');
@@ -7636,6 +7642,7 @@ function answeringHubSessions() {
       getSession: id => sessionManager.getSession(id),
       isAgentTurnActive: id => sessionManager.isAgentTurnActive?.(id),
       hasPendingPrompt: id => promptOperations?.isAssistantSubmissionPending?.(id),
+      hasBackgroundWork: id => sessionManager.hasBackgroundWork?.(id), // 回合结束后还在跑的后台任务（#2718）
     });
   } catch (error) { console.warn('[session-busy] 读不出正在回答的会话：', error && error.message); return []; }
 }

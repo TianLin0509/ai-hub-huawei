@@ -3278,11 +3278,13 @@
 
     if (native !== (currentTaskMode() === 'native')) { setError('任务模式已改变，请核对后再启动。'); return null; }
     submitting = true;
-    paint();
     const submit = document.getElementById('new-session-submit');
-    if (submit) submit.textContent = native ? '准备原生终端…' : '读取模型…';
-    const progress = startCreateProgress(submit);
+    let progress = null;
+    // 打开启动中心不再清 submitting（防在途重开重复建），所以上锁后的每一步都要在 try 里，任何异常都能在 finally 解锁（审查 P1，12-16）。
     try {
+      paint();
+      if (submit) submit.textContent = native ? '准备原生终端…' : '读取模型…';
+      progress = startCreateProgress(submit);
       // 模型卡选的来源和保存的不同：先写回「自有 API」里这个工具的设置（反代随之启动），下次打开默认就是它。
       if (companyApiKind(selectedKind)) {
         const request = modelCards.saveRequest(selectedKind, companyProvider[selectedKind], companyPick[selectedKind]);
@@ -3373,8 +3375,8 @@
       setError(createOutcome.classifyCreateOutcome({ error }).message);
       return null;
     } finally {
-      progress.stop();
       submitting = false;
+      try { progress?.stop(); } catch { /* 进度条收不了尾不影响解锁 */ }
       if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
       if (submit) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
       paint();
@@ -4018,6 +4020,8 @@
     applyGatewayPick,
     isSubmitting: () => submitting,
     isBusy: () => submitting || checkingCodeagent || memoryPreflighting || remoteSubmitChecking,
+    // 运行方式、用量账号正在异步保存（保存期间「创建」按钮禁用）：快速启动套回上次配置后要等它们存完再点（launch-f1.js quickStart）。
+    isSettling: () => accountSaving || codeagentRunModeSaving || structuredSaving,
     // F1 布局用：选了服务器时隐藏本机工作目录行、不报本机目录问题。
     codeagentRemoteSelected,
     // 弹窗当前会送给 create-session 的 opts。暴露出来让 E2E 能断言"到底传了什么"，

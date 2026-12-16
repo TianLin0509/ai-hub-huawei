@@ -860,7 +860,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   // 启动：先关弹层；免费模型配置中就排队，就绪后自动启动。
   const busy = () => !!(wc().isBusy ? wc().isBusy() : wc().isSubmitting?.());
   // 忙过又闲了 → 这次已结束；一直没忙起来（如校验没过、停在面板上）1.5 秒后放开。定时器只负责到点重画，挡不挡点击看 lockHeld() 现算。
-  function releaseLock() { if (!state.lock) return; clearInterval(state.lock.timer); state.lock = null; schedulePaint(); }
+  function releaseLock() { if (!state.lock) return; clearInterval(state.lock.timer); state.lock = null; state.sentPrompt = null; schedulePaint(); }
   function lockHeld() {
     const verdict = launchLockState(state.lock, busy(), Date.now());
     if (verdict === 'release') releaseLock();
@@ -869,12 +869,19 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   function lockLaunch() {
     if (state.lock) return;
     const lock = state.lock = { started: Date.now(), seenBusy: busy(), timer: null };
+    // 点「创建」这一刻就把初始指令定下来：创建途中关掉重开、在新面板里写了下一条，也不会把新写的发给这一个会话、或把这一条丢掉（审查，12-16；原有问题）。
+    state.sentPrompt = { text: prompt.value.trim(), gen: state.panelGen, kind: wc().launchSnapshot?.()?.kind || '' };
     lock.timer = setInterval(lockHeld, 100);
     // 这次点击派发完（提交函数已同步跑完第一段）就看一眼：忙起来了记下；没忙起来（校验没过、同步早退）立刻放锁，
     // 免得接下来 1.5 秒内改好再点被静默吞掉（审查 P1，12-16）。用 setTimeout 而不是微任务：微任务会在冒泡阶段的提交函数之前跑。
     setTimeout(() => { if (state.lock !== lock) return; if (busy()) lock.seenBusy = true; else releaseLock(); }, 0);
   }
-  function pass() { state.passThrough = true; try { submit?.click(); } finally { state.passThrough = false; } }
+  // 按钮禁用时浏览器不派发点击：说一声，不静默没反应（审查 P1-2，12-16）。
+  function pass() {
+    if (submit?.disabled) { setNotice('当前配置还不能启动，请按提示处理后再点「创建」', 'warn'); schedulePaint(); return false; }
+    state.passThrough = true; try { submit?.click(); } finally { state.passThrough = false; }
+    return true;
+  }
   async function launch() {
     if (busy() || lockHeld()) return;
     closePops();
@@ -930,6 +937,13 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     try {
       if (menu.style.display === 'none') launchCenter?.open?.('session');
       else launchCenter?.selectIntent?.('session', { focus: false });
+      // 这一次快速启动只对当前这一面板有效：等待期间用户关掉、重开启动中心、切到别的页签或换了 Agent，就不再替他点「创建」（审查 P1，12-16）。
+      const gen = state.panelGen;
+      const stale = () => state.panelGen !== gen || menu.style.display === 'none';
+      const settle = async () => { for (const end = Date.now() + 10000; wc().isSettling?.() && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 50)); return !wc().isSettling?.(); };
+      // 用户刚手动改了运行方式还没存完：先等它存完，否则下拉框禁用、套不回上次的运行方式。
+      if (!await settle()) { setNotice('运行方式或账号还在保存，请稍候再按快速启动', 'warn'); return null; }
+      if (stale()) return null;
       const result = await applyRecord(last, { quiet: true });
       if (!result.ok) {
         if (result.needConn) showView('conn');
@@ -937,6 +951,16 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
         return null;
       }
       if (result.notes?.length) toast(result.notes.join('；'), 'warn');
+      // 套回配置时运行方式、账号可能还在异步保存，期间「创建」按钮禁用、点了不生效：等存完再启动，最多 10 秒（审查 P1-2，12-16）。
+      const settled = await settle();
+      if (stale() || wc().launchSnapshot().kind !== last.kind) return null;
+      if (!settled) { setNotice('运行方式或账号还在保存，请稍候再点「创建」', 'warn'); return null; }
+      // 保存失败会回滚成原来的运行方式：不能按回滚后的方式悄悄建会话，留住报错让用户决定（审查 P1，12-16）。
+      const runSel = $('new-session-run-mode');
+      if (last.runMode && last.runMode !== 'remote' && runField && !runField.hidden && runSel && runSel.value !== last.runMode) {
+        setNotice('没能切回上次的运行方式，本次未启动；请检查运行方式后再点「创建」', 'error');
+        return null;
+      }
       const before = state.createdCount;
       await launch();
       return before;
@@ -959,8 +983,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       kindLabel: (KIND_META[record?.kind === 'deepseek-acp' ? 'deepseek' : record?.kind] || {}).name || record?.kindLabel,
     };
     try { history.add(storage, { ...record, ...labels, at: Date.now() }); } catch (error) { errors.push('history: ' + error.message); }
-    const text = prompt.value.trim();
-    prompt.value = '';
+    const frozen = state.sentPrompt; state.sentPrompt = null;
+    // 冻结的指令只发给点「创建」时选的那个 Agent：途中换成 PowerShell 等别的 Agent，绝不能把 AI 指令当命令执行（复核 P0，12-16）。
+    const text = frozen ? ((frozen.kind === 'powershell') !== (session?.kind === 'powershell') ? '' : frozen.text) : prompt.value.trim();
+    // 只清这一次的面板；用户已经重开、在新面板里写的下一条留着。
+    if (!frozen || frozen.gen === state.panelGen || prompt.value.trim() === frozen.text) prompt.value = '';
     if (session?.id && text) void sendInitial(session, text);
   });
   async function sendInitial(session, text) {
@@ -1120,7 +1147,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   }, true);
 
   window.addEventListener('launch-center:session-opened', () => { void hubTools.refresh(); });
+  // 面板代次：每次打开、关闭、切离「新建会话」页签都换一代，让在途的快速启动作废（审查 P1，12-16）。
+  state.panelGen = 0;
+  window.addEventListener('launch-center:intent', event => { if (event?.detail?.intent !== 'session') state.panelGen++; });
   window.addEventListener('launch-center:session-opened', event => {
+    state.panelGen++;
     // 重开启动中心：上一次启动已经不忙了就放开启动锁，重开后的第一下点击一定算数（12-15 launch-early 首败）。
     if (state.lock && !busy()) releaseLock();
     else if (state.lock) state.lock.seenBusy = true;
@@ -1138,6 +1169,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   });
   // 关窗：收起连接管理、清掉本次打开期间的定时器与安装进度监视（怠速零开销，审查 P1-7）。
   window.addEventListener('launch-center:closed', () => {
+    state.panelGen++; // 在途的快速启动作废（审查 P1，12-16）
     closePops();
     unqueue();
     clearTimeout(setNotice.timer); setNotice.timer = null;
