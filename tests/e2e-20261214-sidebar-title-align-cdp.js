@@ -82,7 +82,7 @@ const MEASURE = `(() => {
       const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
       first = { ch: tn.nodeValue[i], left: Math.round(b.left * 10) / 10, inside: b.left >= tr.left - 0.5, hitTitle: !!hit && (hit === t || t.contains(hit)), hit: hit ? (hit.className || hit.tagName) : null }; }
     return { id, child: row.classList.contains('child') || !!row.closest('.sidebar-group-children'), meeting: row.classList.contains('meeting'),
-      parts: [...line.children].map(e => { const r = e.getBoundingClientRect(); return (e.className || e.tagName).toString().split(' ')[0] + ':' + Math.round(r.left) + '+' + Math.round(r.width); }).join(' '), text: t.textContent.trim(), leadLeft, titleLeft: Math.round(tr.left * 10) / 10, titleRight: Math.round(tr.right), rowRight: Math.round(row.getBoundingClientRect().right), plainTime: !!row.querySelector('.sl-time.s2-slot:not([data-slot])'), hasTail: !!row.querySelector('.s2-tags, .sl-pin, .tree-rollup, .s2-acct:not([data-default])'), acctW: (() => { const e = row.querySelector('.s2-acct'); return e && e.getClientRects().length ? Math.round(e.getBoundingClientRect().width) + 6 : 0; })(), caretRight: cr ? Math.round(cr.right * 10) / 10 : null,
+      parts: [...line.children].map(e => { const r = e.getBoundingClientRect(); return (e.className || e.tagName).toString().split(' ')[0] + ':' + Math.round(r.left) + '+' + Math.round(r.width); }).join(' '), text: t.textContent.trim(), leadLeft, titleLeft: Math.round(tr.left * 10) / 10, titleRight: Math.round(tr.right), rowRight: Math.round(row.getBoundingClientRect().right), plainTime: !!row.querySelector('.sl-time.s2-slot:not([data-slot])'), hasTail: !!row.querySelector('.s2-tags, .sl-pin, .tree-rollup, .s2-more, .s2-acct:not([data-default])'), acctW: (() => { const e = row.querySelector('.s2-acct'); return e && e.getClientRects().length ? Math.round(e.getBoundingClientRect().width) + 6 : 0; })(), caretRight: cr ? Math.round(cr.right * 10) / 10 : null,
       caretLeft: cr ? Math.round(cr.left * 10) / 10 : null, rowLeft: Math.round(row.getBoundingClientRect().left), h: Math.round(row.getBoundingClientRect().height),
       ellipsis: getComputedStyle(t).textOverflow, overflow: t.scrollWidth > t.clientWidth + 1, first };
   });
@@ -134,8 +134,10 @@ async function main() {
         check(`${key}：一级行标题左缘差 ≤2 px`, spread <= 2, `差 ${spread.toFixed(1)} px（${top.map(r => r.text.slice(0, 6) + '@' + r.titleLeft).join('，')}）`);
         // 清爽不画 logo：折叠键直接挨着标题（4–8 px）；经典行首是 logo，折叠键到 logo（含 logo 自带 4px 留白）≤10 px。
         const carGaps = top.filter(r => r.caretRight != null).map(r => +(r.leadLeft - r.caretRight).toFixed(1));
-        const [gLo, gHi] = style === 'clean' ? [4, 6] : [0, 10];
-        check(`${key}：折叠键到紧随内容 ${gLo}–${gHi} px`, carGaps.length > 0 && carGaps.every(g => g >= gLo && g <= gHi), `间距 ${carGaps.join(' / ')} px`);
+        if (style === 'clean') check(`${key}：折叠键到紧随内容 4–6 px`, carGaps.length > 0 && carGaps.every(g => g >= 4 && g <= 6), `间距 ${carGaps.join(' / ')} px`);
+        // 经典：2026-12-16 起折叠键不占行首一列，排到标题后面，所以改核「折叠键在标题左缘之后」。
+        else { const pos = top.filter(r => r.caretLeft != null).map(r => [r.id, r.caretLeft, r.titleLeft]);
+          check(`${key}：折叠键在标题后面（行首不另占一列）`, pos.length > 0 && pos.every(([, l, t]) => l > t), JSON.stringify(pos)); }
         const kids = rows.filter(r => !r.noTitle && r.child);
         const base = Math.min(...top.map(r => r.leadLeft));
         const kidIndent = kids.map(r => +(r.leadLeft - base).toFixed(1));

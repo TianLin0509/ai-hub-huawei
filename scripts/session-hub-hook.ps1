@@ -88,6 +88,8 @@ if ($HookEvent -eq 'upload-guard') {
 
 $sessionId = $env:CLAUDE_HUB_SESSION_ID
 if (-not $sessionId -or $HookEvent -eq 'tool-use') { exit 0 }
+# Structured (stream-json) Claude sessions: the Hub only uses instructions-loaded; everything else is dropped (2026-12-16).
+if ($env:CLAUDE_HUB_NATIVE_PROTOCOL -eq '1' -and $HookEvent -ne 'instructions-loaded') { exit 0 }
 
 try {
   $port = $env:CLAUDE_HUB_PORT

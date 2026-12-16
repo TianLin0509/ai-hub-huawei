@@ -1,6 +1,11 @@
 'use strict';
 // Functional skeleton. Final visual refinements follow the approved m5 layout.
 const backstage = require('./backstage-jump');
+// 找页大图浮层（#2684）：右侧详情栏宽度不变，点预览看大图；复用做页「参考原页大图」的浮层样式（.pptk-ref-modal）。
+// inner 是已转义的预览 HTML（截图 <img> 或版式 SVG）；drawn=true 表示是按版式绘制，不是截图。
+function zoomCardHtml({ id, name, pageNo, inner, drawn, esc }) {
+  return `<div class="pptk-pop-card pptk-ref-modal pptw-zoom-card" tabindex="-1" role="dialog" aria-modal="true" aria-label="第 ${esc(pageNo)} 页大图"><header><b title="${esc(name)}">${esc(name)} · 第 ${esc(pageNo)} 页</b><button type="button" class="pptk-x" data-ppt="zoom-close" aria-label="关闭">×</button></header><div class="pptk-ref-big" data-ppt-thumb="${esc(id)}">${inner}</div>${drawn ? '<p class="pptw-hint">按原稿版式绘制（不是截图），以打开原稿为准。</p>' : ''}<div class="pptw-zoom-acts"><button type="button" class="pptw-btn pri" data-ppt="open" data-id="${esc(id)}">打开到第 ${esc(pageNo)} 页</button></div></div>`;
+}
 function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasSession = () => true, closeOtherPanels = () => {}, showMessage }) {
   const { pathToFileURL } = require('node:url');
   let page, status, timer, conversionId, lastConversionJob = null, chatId, md, searching = false, converting = false, candidates = [], selectedId = '', searched = false;
@@ -66,7 +71,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       <section class="pptg" data-ppt-map-panel hidden></section>
       <section class="pptm" data-ppt-materials-panel hidden></section>
       <section class="pptk" data-ppt-make-panel hidden></section>
-      </div></div>`;
+      </div></div><div class="pptk-pop" data-ppt-zoom hidden></div>`;
     document.body.append(page);
     page.querySelector('.pptw-settings')?.addEventListener('toggle', event => { if (event.currentTarget.open) void sourceView.fill(event.currentTarget, { ipcRenderer }); });
     materials = require('./company-ppt-materials').createPptMaterials({ root: page.querySelector('[data-ppt-materials-panel]'), ipcRenderer, notice, doctorState: () => status?.state || '' });
@@ -100,6 +105,11 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     page.querySelector('.pptw-tabs').addEventListener('click', e => { const t = e.target.closest('[data-ppt-tab]'); if (t) tab(t.dataset.pptTab); });
     page.querySelector('[data-ppt-form]').addEventListener('submit', e => { e.preventDefault(); void search(true); }); // 回车与「AI 找页」：AI 检索 + 关键词即时命中
     page.querySelector('[data-ppt-folder]').addEventListener('change', () => { drawResults(); if (page.querySelector('[data-ppt-query]').value.trim()) void search(false); });
+    page.querySelector('[data-ppt-zoom]').addEventListener('click', e => { if (e.target === e.currentTarget) zoom(''); });
+    page.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !page.querySelector('[data-ppt-zoom]').hidden) { e.preventDefault(); zoom(''); }
+      else if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset?.ppt === 'zoom') { e.preventDefault(); zoom(e.target.dataset.id); }
+    });
     page.addEventListener('click', e => { const b = e.target.closest('[data-ppt]'); if (b) { e.preventDefault(); void action(b.dataset.ppt, b).catch(err => notice(err.message)); } });
     const drop = page.querySelector('[data-ppt-drop]');
     drop.addEventListener('dragover', e => { e.preventDefault(); drop.dataset.drag = 'over'; });
@@ -309,7 +319,14 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     if (!c) { panel.innerHTML = `<p class="pptw-empty">${ai?.state === 'running' ? 'AI 找到后会在这里显示推荐理由；也可以先点左边的关键词命中。' : '选中一页，查看出处与可用操作。'}</p>`; return; }
     const ref = c.ref || c, pageNo = ref.page ?? c.page, dir = require('node:path').dirname(ref.path || c.path || ''), image = fileUrl(thumbOf(c));
     const isAi = aiItems.some(a => a.id === c.id), kw = candidates.find(k => k.id === c.id) || c;
-    panel.innerHTML = `<div class="pptw-preview" data-ppt-thumb="${esc(c.id)}">${previewHtml(c, `选中的第${pageNo}页`)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(pageNo)} 页</span>${isAi ? `<span class="pptw-tag ai"${c.unverified ? ' title="助理已读取原页内容，建议打开原稿核对关键数字"' : ''}>AI 推荐</span>` : '<span class="pptw-tag">关键词命中</span>'}</div><h2>${esc(ref.name || c.name)}</h2>${isAi && c.reason ? `<div class="pptw-why"><b>为什么推荐</b><p>${esc(c.reason)}</p></div>` : ''}${kw.snippet ? `<div class="pptw-why plain"><b>命中原文</b><p>${marked(kw.snippet, kw)}</p></div>` : ''}<dl><dt>文件</dt><dd>${esc(ref.name || c.name)}</dd><dt>目录</dt><dd>${esc(dir)}</dd></dl>${image ? '' : '<p class="pptw-hint">预览按原稿版式绘制（不是截图），图表与特殊字体可能有出入，以打开原稿为准。</p>'}</div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-ppt="open" data-id="${esc(c.id)}">打开到第 ${esc(pageNo)} 页</button><div class="pptw-row"><button type="button" class="pptw-btn sec" data-ppt="copy" data-id="${esc(c.id)}">复制到当前 PPT</button><button type="button" class="pptw-btn sec" data-ppt="to-make" data-id="${esc(c.id)}">以此页去做页</button></div><button type="button" class="pptw-btn ghost" data-ppt="show-folder" data-id="${esc(c.id)}">所在文件夹</button></div>`;
+    panel.innerHTML = `<div class="pptw-preview pptw-zoomable" data-ppt-thumb="${esc(c.id)}" data-ppt="zoom" data-id="${esc(c.id)}" role="button" tabindex="0" title="点击看大图" aria-label="看第 ${esc(pageNo)} 页大图">${previewHtml(c, `选中的第${pageNo}页`)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">第 ${esc(pageNo)} 页</span>${isAi ? `<span class="pptw-tag ai"${c.unverified ? ' title="助理已读取原页内容，建议打开原稿核对关键数字"' : ''}>AI 推荐</span>` : '<span class="pptw-tag">关键词命中</span>'}</div><h2>${esc(ref.name || c.name)}</h2>${isAi && c.reason ? `<div class="pptw-why"><b>为什么推荐</b><p>${esc(c.reason)}</p></div>` : ''}${kw.snippet ? `<div class="pptw-why plain"><b>命中原文</b><p>${marked(kw.snippet, kw)}</p></div>` : ''}<dl><dt>文件</dt><dd>${esc(ref.name || c.name)}</dd><dt>目录</dt><dd>${esc(dir)}</dd></dl>${image ? '' : '<p class="pptw-hint">预览按原稿版式绘制（不是截图），图表与特殊字体可能有出入，以打开原稿为准。</p>'}</div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-ppt="open" data-id="${esc(c.id)}">打开到第 ${esc(pageNo)} 页</button><div class="pptw-row"><button type="button" class="pptw-btn sec" data-ppt="copy" data-id="${esc(c.id)}">复制到当前 PPT</button><button type="button" class="pptw-btn sec" data-ppt="to-make" data-id="${esc(c.id)}">以此页去做页</button></div><button type="button" class="pptw-btn ghost" data-ppt="show-folder" data-id="${esc(c.id)}">所在文件夹</button></div>`;
+  }
+  function zoom(id) {
+    const box = page.querySelector('[data-ppt-zoom]'), c = id && (allItems().find(x => x.id === id) || traceItems().find(x => x.id === id));
+    box.hidden = !c; if (!c) { box.innerHTML = ''; return; }
+    const ref = c.ref || c;
+    box.innerHTML = zoomCardHtml({ id: c.id, name: ref.name || c.name || '', pageNo: ref.page ?? c.page, inner: previewHtml(c, '大图'), drawn: !fileUrl(thumbOf(c)), esc });
+    box.querySelector('[data-ppt="zoom-close"]')?.focus();
   }
   async function keywordSearch(query) {
     keywordState = 'loading'; keywordError = ''; candidates = []; drawResults();
@@ -498,7 +515,10 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
       } finally { button.disabled = false; }
       return;
     }
+    if (name === 'zoom') { zoom(button.dataset.id); return; }
+    if (name === 'zoom-close') { zoom(''); return; }
     if (name === 'open') {
+      if (button.closest('[data-ppt-zoom]')) zoom(''); // 关掉浮层，让下面的进度提示看得见
       button.disabled = true; notice('正在打开原稿并定位页码，首次启动 PowerPoint 可能需要约一分钟。');
       try { const r = await call('ppt-open', { id: button.dataset.id }); notice(r.pageFocused === false ? `已打开文件，请手动查看第${r.page}页；当前环境未能自动跳页。` : `已打开到第${r.page}页。`); }
       finally { button.disabled = false; }
@@ -590,8 +610,8 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     page.hidden = false; document.body.classList.add('company-ppt-page-open'); nav()?.classList.add('active'); window.setShellNavActive?.('company-ppt'); place(); window.addEventListener('resize', place);
     try { renderStatus((await call('ppt-status')).ppt); poll(); } catch (error) { notice(error.message); }
   }
-  function close() { if (!page) return; materials?.hide(); make?.hide(); libraryMap?.hide(); page.hidden = true; document.body.classList.remove('company-ppt-page-open'); nav()?.classList.remove('active'); clearTimeout(timer); window.removeEventListener('resize', place); }
+  function close() { if (!page) return; zoom(''); materials?.hide(); make?.hide(); libraryMap?.hide(); page.hidden = true; document.body.classList.remove('company-ppt-page-open'); nav()?.classList.remove('active'); clearTimeout(timer); window.removeEventListener('resize', place); }
   nav(); document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-ppt)')) close(); });
   return { open, close, isOpen: () => !!page && !page.hidden, tab: name => { build(); tab(name); } };
 }
-module.exports = { createCompanyPptPage };
+module.exports = { createCompanyPptPage, zoomCardHtml };

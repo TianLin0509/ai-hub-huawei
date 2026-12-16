@@ -661,8 +661,10 @@ function registerConfigIpc(ipcMain, deps) {
     // 源 id 不合法直接报错（core/api-gateway.js scope），不悄悄改去默认源。
     const sourceScope = id => gateway.scope(gatewayDir(), id == null || id === '' ? apiSources.DEFAULT_ID : String(id));
     const sourcesView = () => { try { return apiSources.list(gatewayDir()); } catch { return []; } };
+    // claudeRoutes：每个模型 Claude 实际走哪条接口（没体检过、能力表按模型名临时建行时用，12-16 复核）。
+    const claudeRoutes = () => { try { const view = gateway.read(gatewayDir()), route = gateway.claudeRouteOf(gatewayDir(), view); return Object.fromEntries([...new Set([...view.models, ...view.customModels])].map(id => [id, route(id)])); } catch { return {}; } };
     const gatewayPayload = () => ({ gateway: companyApi.gatewayView(), proxyGateway: proxyStatus()?.gateway || null, providers: companyApi.settings(readConfigJsonForUpdate()),
-      health: gateway.healthView(gatewayDir()), catalog: gateway.catalogSummary(gatewayDir()), sources: sourcesView() });
+      claudeRoutes: claudeRoutes(), health: gateway.healthView(gatewayDir()), catalog: gateway.catalogSummary(gatewayDir()), sources: sourcesView() });
     // 某个源的详情（设置页右侧勾选面板用）：全部对话模型带体检结果、被隐藏的非对话模型、勾选。
     const sourcePayload = id => {
       let scope;
@@ -869,6 +871,20 @@ function registerConfigIpc(ipcMain, deps) {
         gateway.setThinking(gatewayDir(), String(request.model || ''), request.enabled !== false);
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
         return { ok: true, ...gatewayPayload() };
+      } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
+    });
+    // 能力表「改回转 chat / 恢复直通」（2026-12-16）：Claude 会话对这个模型走不走 /v1/messages，按模型存、立即热更新给反代。
+    ipcMain.handle('api-gateway:set-claude-native', async (_event, request = {}) => {
+      try {
+        const model = String(request.model || ''), enabled = request.enabled !== false;
+        gateway.setClaudeNative(gatewayDir(), model, enabled);
+        // 「恢复原生 / 再试原生」同时清掉反代记下的「这个模型不支持直通」（24 小时记忆），下一条请求就再试。
+        // 热更新没送到（反代忙、没在跑）时如实告诉界面：已保存、还没生效（12-16 审查）。
+        const applied = companyProxyService
+          ? await Promise.resolve(companyProxyService.applyGatewayChange(enabled ? { forgetNative: [model] } : {})).catch(() => ({ gatewayStale: true }))
+          : null;
+        const warning = !applied?.gatewayStale ? '' : enabled ? '本机反代正忙，这次没收到，还没生效；请稍后再点一次' : '已保存，但本机反代没收到新设置，重启 Hub 后生效';
+        return { ok: true, ...(warning ? { warning } : {}), ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
     // ---------- 多个命名 API 源（R2） ----------

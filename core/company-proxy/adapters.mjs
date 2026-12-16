@@ -95,15 +95,17 @@ export function createClaudeAdapter({defaultModel,resolve=null,maxTokensCap=3276
 export async function collectAnthropicMessage(response){
   // 也收网关原生 /v1/messages 直通的流（gateway-provider NATIVE_MESSAGES）：可能 \r\n 分帧、末尾带 [DONE]、流内 error 帧；
   // 用量 input/缓存在 message_start、output 在 message_delta，两处合并（11-27 Antigravity 审查 P1）。
-  const text=(await response.text()).replace(/\r\n/g,'\n');const content=[];let message=null,stopReason=null,usage={input_tokens:0,output_tokens:0};
-  const partial=new Map();
+  const text=(await response.text()).replace(/\r\n/g,'\n');const content=[];let message=null,stopReason=null,usage={input_tokens:0,output_tokens:0},stopped=false;
+  const partial=new Map(),open=new Set();
   for(const frame of text.split(/\n\n/)){
     const line=frame.split('\n').find(x=>x.startsWith('data:'));if(!line)continue;
     const payload=line.slice(5).trim();if(!payload||payload==='[DONE]')continue;
     const e=JSON.parse(payload);
     if(e.type==='error')throw refused(String(e.error?.message||'Upstream stream error').slice(0,300),502);
     if(e.type==='message_start'){message=e.message;usage={...usage,...(e.message?.usage||{})};}
-    else if(e.type==='content_block_start'){content[e.index]={...e.content_block};if(e.content_block.type==='tool_use')partial.set(e.index,'');}
+    else if(e.type==='content_block_start'){content[e.index]={...e.content_block};open.add(e.index);if(e.content_block.type==='tool_use')partial.set(e.index,'');}
+    else if(e.type==='content_block_stop')open.delete(e.index);
+    else if(e.type==='message_stop')stopped=true;
     else if(e.type==='content_block_delta'){
       const b=content[e.index];
       if(e.delta.type==='text_delta')b.text+=e.delta.text;
@@ -112,8 +114,11 @@ export async function collectAnthropicMessage(response){
       else if(e.delta.type==='input_json_delta')partial.set(e.index,partial.get(e.index)+e.delta.partial_json);
     }else if(e.type==='message_delta'){stopReason=e.delta.stop_reason;usage={...usage,...(e.usage||{})};}
   }
-  for(const [index,json] of partial){let input={};if(json&&json.trim()){try{input=JSON.parse(json);}catch{input={};}}content[index].input=input;}
   if(!message)throw refused('Upstream produced no message',502);
+  // 残缺的流（12-16 审查 P0，原生直通也会遇到）：没收到 message_stop、有内容块没关、工具参数 JSON 不完整，都报错，
+  // 不把半截回答或 {} 工具参数当成功交回（chat 路径的转换器在结尾同样校验，见 messages-converter.mjs）。
+  if(!stopped||open.size)throw refused('Upstream stream ended before the message was complete',502);
+  for(const [index,json] of partial){let input={};if(json&&json.trim()){try{input=JSON.parse(json);}catch{throw refused('Upstream tool arguments were incomplete',502);}}if(!input||Array.isArray(input)||typeof input!=='object')throw refused('Upstream tool input must be an object',502);content[index].input=input;}
   return {...message,content:content.filter(Boolean),stop_reason:stopReason,usage};
 }
 

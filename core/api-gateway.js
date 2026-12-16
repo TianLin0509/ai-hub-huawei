@@ -129,6 +129,8 @@ function read(dataDir) {
     groupExact: raw.groupExact === true,
     // 用户「对这个模型关闭思考」的模型（本机代理给它们的请求注入 chat_template_kwargs.enable_thinking=false）。
     noThinking: cleanModels(raw.noThinking),
+    // 用户在能力表对这个模型点了「改回转 chat」（2026-12-16）：Claude 会话不走自动直通 /v1/messages，也不走目录声明的直通。
+    claudeChatOnly: cleanModels(raw.claudeChatOnly),
     // 用户手填、连通检测通过的模型（key 的模型表里没列、网关实际能用，例如带日期后缀的版本）。
     customModels,
     nonChatModels,
@@ -418,8 +420,49 @@ async function healthcheck(dataDir, { safeStorage, fetchImpl = globalThis.fetch,
 function healthView(dataDir) {
   const h = healthStore().read(cacheRoot(dataDir));
   if (!h) return null;
-  const rows = read(dataDir).models.map(id => ({ ...(h.results[id] || { id, pending: true }), context: h.results[id]?.context || contextOf(dataDir, id) }));
+  const view = read(dataDir);
+  const route = claudeRouteOf(dataDir, view);
+  // 手填模型（customModels，体检同样会测）也进表：之前不列，它们的「Claude 走哪条接口」没有入口（12-16 复核）。
+  const rows = [...new Set([...view.models, ...view.customModels])].map(id => ({ ...(h.results[id] || { id, pending: true }), context: h.results[id]?.context || contextOf(dataDir, id), claudeChatOnly: view.claudeChatOnly.includes(id), claude: route(id) }));
   return { at: h.at, ms: h.ms, group: h.group, rows };
+}
+// Claude 会话对这个模型实际走哪条接口（能力表显示用，和本机反代 server.mjs claudeRoute 的判断一致，2026-12-16）：
+//   chat-manual 用户改回 chat；native 目录声明 / 整源支持；off 自动直通被环境变量整体关了；chat-nothink 关了思考（自动直通不接）；
+//   chat-auto 网关不支持、已自动转 chat（retryAt 之后再试）；native-ok 自动直通成功过；auto 还没试过（第一条带工具的请求先试）。
+// 自动直通的记忆由反代写在 <数据目录>/company-model-proxy/gateway-native.json（core/company-proxy/native-probe.mjs），这里只读。
+const NATIVE_NO_TTL_MS = 24 * 60 * 60 * 1000;
+// 反代没在跑时「恢复原生」：直接删记忆文件里默认源这些模型的「不支持」条目（反代在跑时经 /admin/gateway 由反代自己删，免得两边同时写）。
+function forgetNativeMemory(dataDir, models) {
+  const f = path.join(rootOf(dataDir), 'company-model-proxy', 'gateway-native.json');
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return false; }
+  if (!raw?.entries || typeof raw.entries !== 'object') return false;
+  let host = '';
+  try { host = new URL(read(dataDir).baseURL).host.toLowerCase(); } catch { host = ''; }
+  let changed = false;
+  for (const m of models || []) { const k = `${DEFAULT_ID}|${host}|${m}`; if (raw.entries[k]?.ok === false) { delete raw.entries[k]; changed = true; } }
+  if (changed) { const tmp = f + '.hub.tmp'; fs.writeFileSync(tmp, JSON.stringify(raw)); fs.renameSync(tmp, f); }
+  return changed;
+}
+function claudeRouteOf(dataDir, view = read(dataDir)) {
+  const isDefault = sourceIdOf(dataDir) === DEFAULT_ID;
+  let declared = new Set();
+  try { declared = new Set(nativeMessages(dataDir)); } catch { declared = new Set(); }
+  let entries = {};
+  if (isDefault) { try { entries = JSON.parse(fs.readFileSync(path.join(rootOf(dataDir), 'company-model-proxy', 'gateway-native.json'), 'utf8'))?.entries || {}; } catch { entries = {}; } }
+  let host = '';
+  try { host = new URL(view.baseURL).host.toLowerCase(); } catch { host = ''; }
+  const auto = isDefault && process.env.AI_HUB_API_GATEWAY_NATIVE_AUTO !== '0';
+  return id => {
+    if (view.claudeChatOnly.includes(id)) return { route: 'chat-manual' };
+    if (declared.has(id)) return { route: 'native' };
+    if (!auto) return { route: 'off' };
+    if (view.noThinking.includes(id)) return { route: 'chat-nothink' };
+    const e = entries[`${DEFAULT_ID}|${host}|${id}`];
+    if (e && e.ok === false && Date.now() - (Number(e.at) || 0) < NATIVE_NO_TTL_MS) return { route: 'chat-auto', retryAt: (Number(e.at) || 0) + NATIVE_NO_TTL_MS };
+    if (e && e.ok === true) return { route: 'native-ok' };
+    return { route: 'auto' };
+  };
 }
 // 对某个模型关闭 / 恢复思考（按模型存，各工具共用）。
 function setThinking(dataDir, model, enabled) {
@@ -429,6 +472,16 @@ function setThinking(dataDir, model, enabled) {
   const list = cleanModels(raw.noThinking).filter(x => x !== id);
   if (!enabled) list.push(id);
   writeRaw(dataDir, { ...raw, noThinking: list });
+  return read(dataDir);
+}
+// 能力表「改回转 chat / 恢复直通」（2026-12-16）：按模型存，只影响 Claude 会话走不走 /v1/messages（Codex、DSH 一直是 chat）。
+function setClaudeNative(dataDir, model, enabled) {
+  const raw = readRaw(dataDir);
+  const id = String(model || '');
+  if (!cleanModels([id]).length) throw new Error('模型名不对');
+  const list = cleanModels(raw.claudeChatOnly).filter(x => x !== id);
+  if (!enabled) list.push(id);
+  writeRaw(dataDir, { ...raw, claudeChatOnly: list });
   return read(dataDir);
 }
 function setModel(dataDir, model) {
@@ -448,4 +501,4 @@ function clear(dataDir) {
 
 module.exports = { DEFAULT_BASE_URL, PREFERRED_MODEL, DEFAULT_ID, ENABLE_ALL_MAX, ENABLE_DEFAULT_COUNT, scope, cacheRoot, sourceIdOf, file, read, readRaw, writeRaw, configured, decryptKey, resolveModel, modelChoices,
   normalizeBaseUrl, normalizeKey, cleanModels, defaultEnabled, explainHttp, probe, probeAnthropic, usage, save, setModel, setThinking, setEnabledModels, setFastModel, clear, allModels, shownModels,
-  addCustomModel, removeCustomModel, contextOf, nativeMessages, firstTokenMs, chatOnly, catalogSummary, refreshCatalog, healthcheck, healthView };
+  addCustomModel, removeCustomModel, contextOf, nativeMessages, setClaudeNative, forgetNativeMemory, claudeRouteOf, firstTokenMs, chatOnly, catalogSummary, refreshCatalog, healthcheck, healthView };

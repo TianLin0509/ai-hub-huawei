@@ -5,7 +5,9 @@
 //   自有接口（companyRoute=api）→ 它的模型表。
 // 返回 null：不是公司版线路（订阅），由引擎 initialize 报的模型表核对。
 // 返回数组（可能为空）：公司版线路，读不到目录时为空数组——自动投递的 /model 只认目录里有的和 Claude 别名，不再放行（窄审 r2）。
-function routeModelIds(kind, session = {}) {
+// allGateway：API 网关 / 命名 API 源取这个源放行的全部模型（反代按 allModels 放行），不只是启动中心勾选展示的几个。
+// 核对回答里的模型决定下次启动模型时用（G1 复审：终端 /model 切到已放行但没勾选的模型，不能判成对不回、重启回弹）。
+function routeModelIds(kind, session = {}, { allGateway = false } = {}) {
   const base = String(kind || session.kind || '').replace(/-resume$/, '');
   if (base !== 'claude') return null;
   const route = session.companyRoute;
@@ -16,7 +18,7 @@ function routeModelIds(kind, session = {}) {
     let ids = [];
     if (route === 'proxy') {
       const proxy = require('./company-model-proxy');
-      ids = session.companyUpstream === 'gateway' ? proxy.gatewayShownIds(dataDir(), session.companyGatewayId) : proxy.MODEL_IDS;
+      ids = session.companyUpstream === 'gateway' ? (allGateway ? proxy.gatewayModelIds : proxy.gatewayShownIds)(dataDir(), session.companyGatewayId) : proxy.MODEL_IDS;
     } else if (session.cliApiProfileId) {
       const profiles = require('./cli-api-profiles');
       const profile = profiles.readConnection(base, session, dataDir());

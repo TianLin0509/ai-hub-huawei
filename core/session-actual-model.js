@@ -27,7 +27,40 @@ async function readActualModel(session, { file = session?.transcriptPath, parser
   return last && models.isSafeModelId(last.model) ? last : null;
 }
 
-function actualModelFields(session, id, target = id) {
+// 没给对回结果时（main.js 对 Claude 等非 CodeAgent 会话）按本线路模型表核对回答里的模型名。
+// 公司版线路（自有接口 / 公司模型 / 网关 / 本机配置）的回答可能报上游内部名（2026-12-16 绿区 G1：自有接口
+// deepseek-v4.1-flash 回报 dsv41），对不回模型表就只记实际在用，不改固定模型——拿它启动会被网关拒绝。
+// 订阅线路（routeModelIds 返回 null）照旧跟随，终端里 /model 换的模型由 CLI 自己的名字报回。
+function routeIdsFor(session) {
+  try { return require('./claude-route-models').routeModelIds(session?.kind, session || {}, { allGateway: true }); } catch { return []; }
+}
+
+// 回答里的模型名对回本线路模型表（决定下次启动模型，比界面提示用的 sameModelId 严）：
+// 完整相等 → 忽略大小写唯一 → 再去掉上下文后缀（如 [1m]）唯一 → 再去掉线路前缀（deepseek/…）唯一；对不回或有歧义返回 ''（G1 复审 P1-3：
+// 表里同时有 opus 与 opus[1m]、或大小写不同的两项时，不能把用户选的那项换成另一项）。
+function matchRouteModel(ids, id) {
+  const wanted = String(id || '').trim();
+  if (!wanted || !Array.isArray(ids)) return '';
+  const list = ids.map(item => String(item || '').trim()).filter(Boolean);
+  if (list.includes(wanted)) return wanted;
+  const unique = key => {
+    const hits = [...new Set(list.filter(item => key(item) === key(wanted)))];
+    return hits.length === 1 ? hits[0] : hits.length > 1 ? null : '';
+  };
+  for (const key of [item => item.toLowerCase(), modelKey, item => modelKey(item).split('/').pop()]) {
+    const hit = unique(key);
+    if (hit !== '') return hit || '';
+  }
+  return '';
+}
+
+function followTargetFor(session, id) {
+  const ids = routeIdsFor(session);
+  if (!Array.isArray(ids)) return id;
+  return matchRouteModel(ids, id);
+}
+
+function actualModelFields(session, id, target = followTargetFor(session, id)) {
   const fields = {};
   const previous = session.actualModel;
   const launchModel = previous?.launchModel || session.fixedModel || session.currentModel?.id || id;
@@ -66,4 +99,4 @@ function actualModelHint(session) {
   return typeof reason === 'string' ? reason.slice(0, 300) : '';
 }
 
-module.exports = { transcriptKind, readActualModel, actualModelFields, actualModelStatus, actualModelHint };
+module.exports = { transcriptKind, readActualModel, actualModelFields, actualModelStatus, actualModelHint, matchRouteModel, routeIdsFor };

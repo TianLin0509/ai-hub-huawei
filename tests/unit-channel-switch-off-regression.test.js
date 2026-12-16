@@ -26,6 +26,11 @@ const ROOT = path.join(__dirname, '..');
 //   （claude-mcp-profile 对非 full 档一律加 strict，只认这份文件；与它 2026-08-29 定的默认档 none 对齐，用户在新建面板
 //   选了档位的仍按所选档位）；Hub 会话工具改为新建面板勾选后挂载。
 //   CodeAgent（codeagent 例）仍是 full，群聊成员（meetingId）仍按 full，不在此列。
+//   2026-12-16 提速 ②（356dc6fe4 / 87d97d0b6 / ee20a3a56「终端直启」）——Claude 终端（新建、带 id、claude-resume、带 effort/model/权限、
+//   卡片试点标记，共 5 例）不再先起交互 PowerShell 等首屏安静再敲命令，改为同一 PowerShell 参数后加 -NoExit -EncodedCommand 直接执行
+//   同一条命令：args 多出这三项（采集脚本把 Base64 解码规整成 <ENCODED>+命令原文），onData 3→2（不再挂「等安静再敲」的监听），
+//   writes 为空（命令不再由主进程写入 PTY）。更新时逐条核对 <ENCODED> 里的命令与旧基线敲入的命令逐字相同、其余字段全等
+//   （核对脚本留在作者任务目录 probe/20261216-switchoff-rebase.js）；开关全关时不直启的其他工具（PowerShell、Codex、CodeAgent、DeepSeek）不变。
 const BASELINE = path.join(__dirname, 'fixtures', 'channel-switch-off-baseline.json');
 const CAPTURE = path.join(__dirname, 'fixtures', 'channel-switch-off-capture.js');
 
@@ -107,7 +112,9 @@ test('runtime: no controller, no channel fields, main process never answers term
     for (const rec of c.spawns) {
       if (rec.mode !== 'pty') continue;
       // 每个 PTY 只有启动时敲入的一条（PowerShell 初始化或 CLI 命令）；DA1 / 光标位置查询没有被主进程代答。
-      assert.equal(rec.writes.length, 1, `${c.kind}: ${rec.writes.join(' | ')}`);
+      // Claude 终端直启（2026-12-16 提速 ②）：命令随 PowerShell 启动参数（-EncodedCommand）执行，主进程一条都不写。
+      const direct = (rec.args || []).includes('-EncodedCommand');
+      assert.equal(rec.writes.length, direct ? 0 : 1, `${c.kind}: ${rec.writes.join(' | ')}`);
       assert.ok(!rec.writes.some(w => /\\u001b\[\??\d*(;\d+)*[cR]/.test(w)), `${c.kind}: terminal reply written by main process`);
     }
   }

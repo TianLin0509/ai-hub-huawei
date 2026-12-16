@@ -45,7 +45,10 @@
     "file": "<POWERSHELL>",
     "args": [
      "-NoProfile",
-     "-NoLogo"
+     "-NoLogo",
+     "-NoExit",
+     "-EncodedCommand",
+     "<ENCODED>\"claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-2-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\""
     ],
     "cwd": "<TMP>\\work",
     "envKeys": [
@@ -74,10 +77,8 @@
      "CLAUDE_HUB_SESSION_ID": "case-2",
      "CLAUDE_HUB_SOFT_COMPACT": "1"
     },
-    "onData": 3,
-    "writes": [
-     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-2-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
-    ]
+    "onData": 2,
+    "writes": []
    }
   ],
   "error": null,
@@ -95,7 +96,10 @@
     "file": "<POWERSHELL>",
     "args": [
      "-NoProfile",
-     "-NoLogo"
+     "-NoLogo",
+     "-NoExit",
+     "-EncodedCommand",
+     "<ENCODED>\"claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-3-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\""
     ],
     "cwd": "<TMP>\\work",
     "envKeys": [
@@ -124,10 +128,8 @@
      "CLAUDE_HUB_SESSION_ID": "case-3",
      "CLAUDE_HUB_SOFT_COMPACT": "1"
     },
-    "onData": 3,
-    "writes": [
-     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-3-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
-    ]
+    "onData": 2,
+    "writes": []
    }
   ],
   "error": null,
@@ -145,7 +147,10 @@
     "file": "<POWERSHELL>",
     "args": [
      "-NoProfile",
-     "-NoLogo"
+     "-NoLogo",
+     "-NoExit",
+     "-EncodedCommand",
+     "<ENCODED>\"claude --resume <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-4-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\""
     ],
     "cwd": "<TMP>\\work",
     "envKeys": [
@@ -174,10 +179,8 @@
      "CLAUDE_HUB_SESSION_ID": "case-4",
      "CLAUDE_HUB_SOFT_COMPACT": "1"
     },
-    "onData": 3,
-    "writes": [
-     "\" claude --resume <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-4-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
-    ]
+    "onData": 2,
+    "writes": []
    }
   ],
   "error": null,
@@ -197,7 +200,10 @@
     "file": "<POWERSHELL>",
     "args": [
      "-NoProfile",
-     "-NoLogo"
+     "-NoLogo",
+     "-NoExit",
+     "-EncodedCommand",
+     "<ENCODED>\"claude --session-id <UUID> --model claude-opus-4-8 --effort high --permission-mode acceptEdits --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-5-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\""
     ],
     "cwd": "<TMP>\\work",
     "envKeys": [
@@ -228,10 +234,8 @@
      "CLAUDE_HUB_SESSION_ID": "case-5",
      "CLAUDE_HUB_SOFT_COMPACT": "1"
     },
-    "onData": 3,
-    "writes": [
-     "\" claude --session-id <UUID> --model claude-opus-4-8 --effort high --permission-mode acceptEdits --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-5-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
-    ]
+    "onData": 2,
+    "writes": []
    }
   ],
   "error": null,
@@ -250,7 +254,10 @@
     "file": "<POWERSHELL>",
     "args": [
      "-NoProfile",
-     "-NoLogo"
+     "-NoLogo",
+     "-NoExit",
+     "-EncodedCommand",
+     "<ENCODED>\"claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-6-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\""
     ],
     "cwd": "<TMP>\\work",
     "envKeys": [
@@ -279,10 +286,8 @@
      "CLAUDE_HUB_SESSION_ID": "case-6",
      "CLAUDE_HUB_SOFT_COMPACT": "1"
     },
-    "onData": 3,
-    "writes": [
-     "\" claude --session-id <UUID> --effort low --permission-mode bypassPermissions --settings <TMP>\\\\data\\\\native-agent-settings\\\\case-6-<UUID>.json --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-none-none.json --strict-mcp-config --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs\\r\\n\""
-    ]
+    "onData": 2,
+    "writes": []
    }
   ],
   "error": null,

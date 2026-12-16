@@ -507,3 +507,8 @@
 .company-ppt-page .pptg-top .pptw-bar.pptg-search:focus-within{box-shadow:0 0 0 3px var(--hw-brand-soft)}
 .company-ppt-page .pptg-top .pptw-bar.pptg-search .pptw-bar-ico{width:16px;height:16px}
 .company-ppt-page .pptg-top .pptw-bar.pptg-search input{font-size:var(--hw-fs-13)}
+/* 找页大图浮层（#2684）：右侧详情栏仍是 360px，点预览弹出大图；卡片复用做页的 .pptk-ref-modal，这里只把它放大到窗口放得下的尺寸。 */
+.company-ppt-page .pptw-zoomable{cursor:zoom-in}
+.company-ppt-page .pptw-zoomable:focus-visible{outline:2px solid var(--hw-brand);outline-offset:2px}
+.company-ppt-page .pptk-pop-card.pptk-ref-modal.pptw-zoom-card{width:min(1100px,94vw,calc((100vh - 220px) * 16 / 9));min-width:min(480px,94vw);align-self:center;outline:none}
+.company-ppt-page .pptw-zoom-acts{display:flex;justify-content:flex-end}

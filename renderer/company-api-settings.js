@@ -482,6 +482,16 @@
         paintAside();
         status().textContent = enabled ? `已恢复 ${id} 的思考。` : `已对 ${id} 关闭思考：之后的新请求直接回答，不再先想。点「一键体检」可以看关掉后的首字时间。`;
       },
+      // Claude Code 走不走网关原生接口（2026-12-16）：默认自动直通、网关不支持时自动转 chat；这里是按模型的「改回转 chat / 恢复直通」。
+      setClaudeNative: async (id, enabled) => {
+        if (!id) return;
+        const r = await ipcRenderer.invoke('api-gateway:set-claude-native', { model: id, enabled }).catch(error => ({ ok: false, error: error.message }));
+        if (!r?.ok) { status().textContent = '没改成：' + (r?.error || '未知原因'); return; }
+        adopt(r); // 回包里的体检表已按新设置和反代记忆重算了「Claude 实际走哪条接口」
+        paintAside();
+        if (r.warning) { status().textContent = `${id}：${r.warning}`; return; }
+        status().textContent = enabled ? `${id}：Claude Code 下一条请求起优先走网关原生接口（网关不支持时自动转 chat）。` : `${id}：Claude Code 改回转 chat 接口（旧做法），下一条请求起生效。`;
+      },
       pickModel: (id, from) => {
         if (!id) { status().textContent = '体检里还没有能用的模型，先点「一键体检」看看各模型的情况。'; return; }
         form.elements.model.value = id;
@@ -498,6 +508,7 @@
       if (!r) return;
       if (r.gateway) snapshot = { ...snapshot, gateway: r.gateway, providers: r.providers || snapshot?.providers };
       if ('health' in r) gwExtra.health = r.health;
+      if (r.claudeRoutes) gwExtra.claudeRoutes = r.claudeRoutes;
       if ('catalog' in r) gwExtra.catalog = r.catalog;
       gwExtra.loaded = true;
       const select = form.isConnected ? form.elements.model : null;
@@ -556,6 +567,7 @@
         form.elements.model.innerHTML = optionsHtml(snapshot.gateway, r.model);
         form.elements.model.value = r.model; lastPick = r.model;
         customBox.hidden = true; input.value = '';
+        adopt(r); paintAside(); // 能力表加上这个手填模型的一行
         status().textContent = `${r.already ? '模型表里已经有' : '已测通并加入'} ${r.model}，已选为默认模型；点「保存配置」生效。`;
       } catch (error) { status().textContent = '没加上：' + error.message; }
       finally { customCheck.disabled = false; }
@@ -590,7 +602,7 @@
         const fresh = await ipcRenderer.invoke('company-api:get');
         if (fresh?.ok) snapshot = fresh;
         gwSrc.sources = null; // 源列表（已勾 K / M）跟着刷新
-        gwExtra = { health: r.health ?? gwExtra.health, catalog: r.catalog ?? gwExtra.catalog, loaded: true, running: false, for: dialog };
+        gwExtra = { health: r.health ?? gwExtra.health, catalog: r.catalog ?? gwExtra.catalog, claudeRoutes: r.claudeRoutes ?? gwExtra.claudeRoutes, loaded: true, running: false, for: dialog };
         render(kind);
         dialog.querySelector('form [role="status"]').textContent = `已保存。新建 ${kinds.map(k => LABELS[k]).join('、')} 会话走网关（${snapshot?.gateway?.model || form.elements.model.value}）；进行中的会话保持原线路。`;
         // 保存只拉模型表，不自动测速（R2）；主进程还在跑上一轮测速时接上显示进度。

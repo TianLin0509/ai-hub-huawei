@@ -6,6 +6,12 @@
 
 /* ---- overflow menu: hidden in session view ---- */
 #app-toolbar:has(#toolbar-crumb[data-mode="session"]) #toolbar-more-wrap { display: none; }
+/* #2647 窄窗：放不下的控件收进「⋯」（renderer/toolbar-overflow.js），此时「⋯」出现、菜单里只列收起的控件。 */
+#app-toolbar .tb-collapsed { display: none !important; }
+#app-toolbar.tb-overflowing:has(#toolbar-crumb:not([data-mode="view"])) #toolbar-more-wrap { display: block; }
+#app-toolbar.tb-overflowing:has(#toolbar-crumb[data-mode="session"]) #toolbar-more-actions > :not(#toolbar-more-overflow) { display: none !important; }
+#toolbar-more-overflow > button svg { width: 14px; height: 14px; flex: none; }
+#toolbar-more-overflow > button:disabled { cursor: default; color: var(--text-muted, var(--fg-muted)); }
 
 /* ---- composer tool row: session actions ---- */
 .composer-session-actions {

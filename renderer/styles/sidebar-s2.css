@@ -241,20 +241,33 @@
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:hover { background: var(--hw-surface-2, var(--hw-surface-3)); }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected,
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.selected:hover { background: var(--hw-brand-soft); }
-/* 折叠键槽 14px；没有折叠键的行，logo 往右让 20px（14 + 间距 6），上下对齐 */
+/* 折叠键不占列（2026-12-16 用户反馈：左边一整条空白太丑）。原来给折叠键留 14px 槽、没有折叠键的行把 logo 往右推 20px 对齐，
+   结果每一行都空出一条列。现在（经典风格）：行首只有图标，折叠键排到标题后面（收起时先写淡色「+N」再跟 ▸）；
+   不盖在图标上——群聊叠放的成员头像本身可点、直达成员会话（审查 P1-1）。标题优先被截，标签与折叠键保持完整。
+   清爽风格不画 logo、折叠键和状态点共用 10px 状态位，另见 clean-paper.css，这里不改它的位置。 */
 :root[data-sidebar-s2] #session-list .s2-car { width: 14px; }
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-kind:first-child,
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 > .sl-kind:first-child { margin-left: 24px !important; }
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 > .sl-group-logos:first-child { margin-left: 20px !important; }
+:root[data-sidebar-s2]:not([data-card-style="clean"]) body #session-sidebar #session-list .session-item.slim.s2-row .s2-car { order: 1; width: 18px; height: 20px; margin: 0 auto 0 -3px; }
+:root[data-sidebar-s2]:not([data-card-style="clean"]) body #session-sidebar #session-list .session-item.slim.s2-row .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { width: 18px; height: 20px; line-height: 20px; font-size: 11px; }
+:root[data-sidebar-s2]:not([data-card-style="clean"]) body #session-sidebar #session-list .session-item.slim.s2-row:has(> .s2-car) > .sl-title ~ :not(.s2-tags, .s2-more, .s2-car),
+:root[data-sidebar-s2]:not([data-card-style="clean"]) body #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1:has(> .s2-car) > .sl-title ~ :not(.s2-tags, .s2-more, .s2-car) { order: 2; }
+/* 收起时的「+N」：紧跟标题，淡色小号 */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .s2-more { flex: none; margin: 0 0 0 -2px; font: 11px/16px var(--hw-font-num); color: var(--hw-text-3); white-space: nowrap; }
+:root[data-card-style="clean"][data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .s2-more { margin-right: auto; }
+/* 标题后面还跟着「+N」或折叠键时，标题按内容宽、但最先被截（收缩系数远大于标签），标签不会被裁半个字（审查 P1-4） */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:has(> .s2-more, > .sl-line1 > .s2-more) .sl-title,
+:root[data-sidebar-s2]:not([data-card-style="clean"]) body #session-sidebar #session-list .session-item.slim.s2-row:has(> .s2-car, > .sl-line1 > .s2-car) .sl-title { flex: 0 1000 auto; }
 /* logo：全彩 18px，占 26px 宽的头像位；休眠、离队去色 */
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-kind { width: 18px !important; height: 18px !important; margin: 0 4px !important; border-radius: 5px; filter: none; opacity: 1; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="dorm"], .s2-gone) .sl-kind { filter: grayscale(1); opacity: .45; }
-/* 群聊：两个成员 logo 叠放，合起来同样 26px 宽 */
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { width: 26px; flex: none; display: inline-flex; gap: 0; }
+/* 群聊：两个成员 logo 叠放，合起来同样 26px 宽（2026-12-16：两个 15px 错开 5px 正好占满，不再左右探出单图标位；
+   叠放时不画各自的账号角标——两三个角标挤在一起看不清，展开后成员行照常显示） */
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { width: 26px; flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 0; }
 /* 叠放头像位左右不留外边距（sidebar-v2.css 的 margin-inline: 3.5px 会漏进来，群聊标题因此比别的行右挪约 7px，2026-12-14 用户反馈） */
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos { margin-left: 0 !important; margin-right: 0 !important; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind { margin: 0 !important; }
-:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind + .sl-kind { margin-left: -10px !important; box-shadow: 0 0 0 1.5px var(--hw-surface) !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind { width: 15px !important; height: 15px !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind + .sl-kind { margin-left: -5px !important; box-shadow: 0 0 0 1.5px var(--hw-surface) !important; }
+:root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-group-logos .sl-kind[data-account]::after { display: none; }
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row.dormant .sl-group-logos .sl-kind { filter: grayscale(1); opacity: .45; }
 /* 名字 */
 :root[data-sidebar-s2] body #session-sidebar #session-list .session-item.slim.s2-row .sl-title { font-size: var(--display-session-title-font, 13px); font-weight: 500; color: var(--hw-text-1); min-width: 2.2em; }

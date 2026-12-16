@@ -90,7 +90,7 @@ async function startGateway() {
 async function startProxy(t, gatewayOrigin, extraEnv = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'gw-proxy-'));
   const key = 'a'.repeat(48);
-  const env = { AI_HUB_COMPANY_PROXY_KEY: key, AI_HUB_API_GATEWAY_URL: gatewayOrigin + '/v1', AI_HUB_API_GATEWAY_KEY: GOOD_KEY,
+  const env = { AI_HUB_COMPANY_PROXY_KEY: key, AI_HUB_API_GATEWAY_URL: gatewayOrigin + '/v1', AI_HUB_API_GATEWAY_KEY: GOOD_KEY, AI_HUB_API_GATEWAY_NATIVE_AUTO: '0', /* 本测试锁的是转 chat 路径；12-16 起默认源会先试直通，模拟网关只有 chat */
     AI_HUB_API_GATEWAY_MODELS: MODELS.join(','), AI_HUB_API_GATEWAY_MODEL: 'deepseek-v4.1-flash', ...extraEnv };
   const running = main(['--data-dir', dataDir, '--port', '0', '--mock-upstream'], { env });
   const stateFile = join(dataDir, 'company-model-proxy', 'proxy-state.json');

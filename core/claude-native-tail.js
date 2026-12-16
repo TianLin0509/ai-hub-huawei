@@ -132,8 +132,11 @@ function latestRuntime(rows) {
 }
 // 切回结构化时的模型：同一家族（opus/sonnet/haiku/fable）保留原写法（如 opus[1m] 的 1M 上下文）；
 // 终端里换了家族（/model）才用记录里的实际模型。
-function resumeModel(current, observed) {
+// routeIds：公司版线路（自有接口 / 公司模型 / 网关 / 本机配置）的模型表（claude-route-models，订阅线路为 null）。
+// 有表时只认能唯一对回表里一项的名字，对不回（如网关回报的内部名 dsv41）保留原启动模型（G1 复审 P1-1）。
+function resumeModel(current, observed, { routeIds = null } = {}) {
   if (!observed) return current;
+  if (Array.isArray(routeIds)) return require('./session-actual-model').matchRouteModel(routeIds, observed) || current;
   const a = FAMILY_RE.exec(String(current || ''));
   const b = FAMILY_RE.exec(String(observed));
   if (a && b && a[1].toLowerCase() === b[1].toLowerCase()) return current;

@@ -110,9 +110,10 @@ test('真实反代：名单里的模型，Claude 请求原样直通 /v1/messages
   assert.equal(sent.body.max_tokens, 32768, '输出上限按反代统一上限截');
 });
 
-test('真实反代：不在名单的模型、Codex / DSH 入口照旧转 chat；Claude 后台 haiku 名落到默认模型也转 chat', async t => {
+// 2026-12-16 起默认「自动直通」（unit-gateway-native-auto.test.mjs）；关掉开关（AI_HUB_API_GATEWAY_NATIVE_AUTO=0）就是这里的老行为。
+test('真实反代（自动直通关）：不在名单的模型、Codex / DSH 入口照旧转 chat；Claude 后台 haiku 名落到默认模型也转 chat', async t => {
   const gw = await startGateway(); t.after(() => gw.server.close());
-  const p = await startProxy(t, gw.origin);
+  const p = await startProxy(t, gw.origin, { AI_HUB_API_GATEWAY_NATIVE_AUTO: '0' });
   const ds = await claudeAsk(p, 's2', { model: 'deepseek-v4.1-flash', max_tokens: 64, stream: true, messages: [{ role: 'user', content: 'hi' }] });
   assert.equal(ds.status, 200); assert.match(await ds.text(), /CHAT/);
   assert.equal(gw.seen.at(-1).path, '/v1/chat/completions');

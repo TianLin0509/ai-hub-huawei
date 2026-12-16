@@ -1646,6 +1646,7 @@ sessionListEl.addEventListener('keydown', event => {
           + '<span class="sl-group-logos" data-state="' + dotCls + '" aria-label="群聊 · ' + STATUS_LABELS[dotCls] + '">'
           + (logos || `<svg class="sl-kind sl-group-icon" data-state="${dotCls}" role="img" aria-label="群聊" viewBox="0 0 24 24"><path d="M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 5a3 3 0 0 1 0 6m1 3a4 4 0 0 1 4 4v2"/></svg>`) + '</span>'
           + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(s.title) + '"' : '') + '>' + escapeHtml(sidebarGroupTitle(s.title, meeting.userRenamed === true)) + '</span>'
+          + (toggle && !expanded ? s2.moreHtml(memberIds.length - (memberIds.includes(getActiveSessionId()) ? 1 : 0), { escapeHtml }) : '')
           // 2026-12-10 极简：不再画「群聊」标签（叠放的成员 logo 已说明是群聊），只留告警和负责人模式标签。
           + (warning || meeting.orchestration?.enabled === true ? '<span class="s2-tags">' + _warningHtml(warning)
           + (meeting.orchestration?.enabled === true ? '<span class="sl-orch-tag" title="负责人模式：用户只和负责人对话">负责人</span>' : '') + '</span>' : '')
@@ -1827,6 +1828,7 @@ sessionListEl.addEventListener('keydown', event => {
         // 选中行不弹悬停浮层（原地已展开），保留 title 看被截断的全名；其余行由浮层给全文，不挂 title 免得两张卡叠在一起。
         + '<span class="sl-title"' + (isActive ? ' title="' + escapeHtml(displayTitle) + '"' : '') + '>' + escapeHtml(rowTitle || (memberTag ? KIND_LABELS[String(s.kind || '').replace(/-resume$/, '')] || '成员' : displayTitle)) + '</span>'
         + (tags ? '<span class="s2-tags">' + tags + '</span>' : '')
+        + (parts.toggle && parts.hidden ? s2.moreHtml(parts.hidden, { escapeHtml }) : '')
         // 负责人树收起时保留「卡住 N · 决策 N」角标（三三制五态，只在有这两类时出现）。
         + (collapsed ? rollupHtml : '') + pinHtml + acctHtml + slotB;
       const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';

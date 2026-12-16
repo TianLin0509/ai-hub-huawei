@@ -26,7 +26,12 @@ import { readPoolAccessToken } from './pool-token.mjs';
 import { createAccountRouter, PERSONAL } from './account-router.mjs';
 import { resolveUpstreamProfile, loadSigner, ProfileError, zoneFromLetter } from './upstream-profile.mjs';
 import { KIND, createClaudeAdapter, createCodexAdapter, createDshAdapter, collectAnthropicMessage } from './adapters.mjs';
-import { createGatewayProvider, NATIVE_MESSAGES } from './gateway-provider.mjs';
+import { createGatewayProvider, NATIVE_MESSAGES, NATIVE_AUTO, NATIVE_FALLBACK_HEADER } from './gateway-provider.mjs';
+import { createNativeProbe, nativeProbeKey, nativeUnsupported, ENDPOINT_STATUS } from './native-probe.mjs';
+// 自动直通的回落（只在本文件内用）：TO_CHAT = 把同一条 Claude 请求转成 chat 的函数；FELL_BACK = 实际重发出去的 chat 请求体。
+const TO_CHAT = Symbol('gateway-native-to-chat');
+const FELL_BACK = Symbol('gateway-native-fell-back');
+const CHAT_DONE = Symbol('gateway-native-chat-done'); // 回落后 chat 回答完整收尾时调（记「不支持直通」）
 import { completeWithRetry } from './upstream-retry.mjs';
 // 公司模型目录（和 CodeAgent 同一个目录接口，按账号拉）：CommonJS，Hub 主进程也用同一份解析与匹配规则。
 const modelCatalog = createRequire(import.meta.url)('./model-catalog.cjs');
@@ -105,7 +110,12 @@ export function gatewayFromEnv(env = process.env) {
   // 后台轻任务快模型（R2）：不带工具的后台小请求（起标题等）改用它；不在模型表里就不用。
   const fast = String(env.AI_HUB_API_GATEWAY_FAST || '').trim();
   const fastModel = fast && (models.includes(fast) || !models.length) && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(fast) ? fast : '';
-  return { baseURL, apiKey, models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages, fastModel };
+  // 自动直通（2026-12-16）：目录没声明的模型也先试 /v1/messages，不支持就自动转 chat 并记住（native-probe.mjs）。
+  // AI_HUB_API_GATEWAY_NATIVE_AUTO=0 整体关掉（回到「只有目录声明的才直通」）；chatOnly = 用户在能力表里对这个模型点了「改回转 chat」，
+  // 目录声明了也不直通。
+  const nativeAuto = String(env.AI_HUB_API_GATEWAY_NATIVE_AUTO ?? '1').trim() !== '0';
+  const chatOnly = String(env.AI_HUB_API_GATEWAY_CHAT_ONLY || '').split(',').map(x => x.trim()).filter(x => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(x));
+  return { baseURL, apiKey, models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages, fastModel, nativeAuto, chatOnly };
 }
 // Hub 给的一个源（对象形式：POST /admin/gateway 的载荷、环境变量 AI_HUB_API_GATEWAY_SOURCES 里的一项）→ 反代内部配置。
 export function gatewayFromSource(b, headerTimeoutEnv) {
@@ -116,6 +126,9 @@ export function gatewayFromSource(b, headerTimeoutEnv) {
     AI_HUB_API_GATEWAY_NO_THINK: Array.isArray(b.noThinking) ? b.noThinking.join(',') : '',
     AI_HUB_API_GATEWAY_NATIVE: Array.isArray(b.nativeMessages) ? b.nativeMessages.join(',') : '',
     AI_HUB_API_GATEWAY_FAST: typeof b.fastModel === 'string' ? b.fastModel : '',
+    // 自动直通只给默认源（部门网关）：命名源保存时已探测过 /v1/messages（supportsAnthropic），支持的整源直通，不支持的就该转 chat。
+    AI_HUB_API_GATEWAY_NATIVE_AUTO: b.nativeAuto === true || (b.nativeAuto === undefined && (!b.id || b.id === DEFAULT_GATEWAY_ID)) ? '1' : '0',
+    AI_HUB_API_GATEWAY_CHAT_ONLY: Array.isArray(b.chatOnly) ? b.chatOnly.join(',') : '',
     AI_HUB_API_GATEWAY_HEADER_TIMEOUT_MS: headerTimeoutEnv });
 }
 // 环境变量里的其他源（JSON 数组，每项带 id）→ [[id, config]]。坏的项跳过。
@@ -139,6 +152,11 @@ export function fastRoute(config, body, { kind = 'claude', sessionTag = '' } = {
   try { size = JSON.stringify({ s: body.system, m: body.messages }).length; } catch { size = Infinity; }
   if (size >= FAST_MAX_CHARS) return null;
   return config.fastModel;
+}
+// 请求里有没有图片 / 文档块（用户消息或工具结果里）：自动直通只接纯文字请求（12-16 审查：网关会话的图片在 chat 路径换占位文字）。
+export function hasMedia(body) {
+  const scan = content => Array.isArray(content) && content.some(b => b && (b.type === 'image' || b.type === 'document' || (b.type === 'tool_result' && scan(b.content))));
+  return Array.isArray(body?.messages) && body.messages.some(m => scan(m?.content));
 }
 // 网关会话的模型名：网关表里有就原样用；别的名字（Claude Code 后台的 haiku 名、旧的公司模型名）落到默认模型。
 export function gatewayModel(gateway, name) {
@@ -292,6 +310,27 @@ export function loginNeededMessage({ personal = false, poolAccounts = 0 } = {}) 
 // onEnd receives { chunks, firstMs, lastMs } (ms since the body was handed over): lets the log show whether the
 // upstream streamed (many chunks spread over time) or answered in one burst at the end (2026-11-17 feedback:
 // "DSH 回答不是流式的，执行完才一次显示").
+// 回落的 chat 回答转成 Anthropic 后完整收尾才回调（12-16 审查：HTTP 200 不等于答完）。判断用 chat→Anthropic 转换器的输出：
+// 它把 [DONE]、结束原因、工具参数都校验过才发 message_stop，出错发 error 事件（messages-converter.mjs），两边同一套完成标准。
+export function onAnthropicCompleted(response, onDone) {
+  if (!response?.ok) return response;
+  const fire = () => { try { onDone(); } catch { /* bookkeeping only */ } };
+  if (!response.body || !String(response.headers.get('content-type') || '').includes('text/event-stream')) { fire(); return response; }
+  const decoder = new TextDecoder();
+  let tail = '', done = false;
+  const body = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      if (!done) {
+        const text = tail + decoder.decode(chunk, { stream: true });
+        if (/(?:^|\n)event:\s*error\s*(?:\n|$)|(?:^|\n)data:\s*\{"type"\s*:\s*"error"/.test(text)) done = true;
+        else if (/(?:^|\n)event:\s*message_stop\s*(?:\n|$)|(?:^|\n)data:\s*\{"type"\s*:\s*"message_stop"/.test(text)) { done = true; fire(); }
+        tail = text.slice(-64);
+      }
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
 export function releaseOnEnd(response, onEnd) {
   const reader = response.body.getReader();
   const began = Date.now();
@@ -563,6 +602,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // 当前请求所属源的配置 / provider（会话标识里的 __gw / __gw_<id> 决定，见 parseTag）。
   const gatewayEntry = () => { const s = als.getStore(); return s?.gateway ? gateways.get(s.gatewayId || DEFAULT_GATEWAY_ID) || null : null; };
   const gatewayConfigNow = () => gatewayEntry()?.config || null;
+  // 自动直通的记忆（native-probe.mjs）：哪些「源 + 网关 + 模型」试过直通不行，24 小时内直接转 chat。
+  const nativeProbe = createNativeProbe({ dataDir: opts.dataDir, log });
+  const nativeKeyNow = model => nativeProbeKey(als.getStore()?.gatewayId || DEFAULT_GATEWAY_ID, gatewayConfigNow()?.baseURL, model);
   // 换 key / 模型 / 地址时 Hub 经 POST /admin/gateway 热更新，不重启反代：同一反代上的公司会话和正在回答的网关请求都不受影响
   // （在途请求继续用旧的 provider 跑完）。11-19 换模型审查发现原来的「重启反代」会打断别的会话。
   const configureGateway = (config, why = 'start', id = DEFAULT_GATEWAY_ID) => {
@@ -618,10 +660,26 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
           // 会议实时字幕（会话标识 meeting-caption）同理：每句一次短请求，不进排队提示，也不补「想太久」那句——补了会被当成译文显示，
           // 字幕要的是失败后换备选快模型（core/company-assistant/meeting-caption.js）。
           const track = !(kind === 'claude' && !(Array.isArray(body.tools) && body.tools.length)) && sessionTag !== 'meeting-caption';
-          const response = await gatewayProvider.complete(body, { signal, sessionTag, track });
+          let response = await gatewayProvider.complete(body, { signal, sessionTag, track });
+          if (body[NATIVE_AUTO] === true) {
+            const probeKey = nativeKeyNow(body.model);
+            if (response.headers.get(NATIVE_FALLBACK_HEADER) === '1') {
+              // 网关不认直通：同一条请求当场转 chat 重发。记不记「这个模型不支持直通」见 native-probe.mjs 开头：
+              // 只有「接口 / 模型不支持」类拒绝、这个模型没直通成功过（或网关撤了接口）、且 chat 回答完整读到结尾才记；参数类 400 只回落这一条。
+              const nativeStatus = response.status;
+              const nativeText = await response.text().catch(() => '');
+              const remember = nativeUnsupported(nativeStatus, nativeText) && (!nativeProbe.everOk(probeKey) || ENDPOINT_STATUS.has(nativeStatus));
+              const chatBody = body[TO_CHAT]();
+              body[FELL_BACK] = chatBody;
+              log(`${kind} ${body.model} -> gateway messages HTTP ${nativeStatus}, falling back to chat${remember ? '' : ' (this request only)'}`);
+              if (signal?.aborted) throw signal.reason || new Error('aborted');
+              response = await gatewayProvider.complete(chatBody, { signal, sessionTag, track });
+              if (remember && response.ok) body[CHAT_DONE] = () => nativeProbe.markNo(probeKey, nativeStatus); // 回包转换完整收尾才记（convertResponse）
+            } else if (response.ok) nativeProbe.markOk(probeKey);
+          }
           const firstMs = Date.now() - started;
           if (response.ok) { stats.ok++; stats.gateway.ok++; stats.gateway.lastFirstMs = firstMs; } else { stats.failed++; stats.gateway.failed++; stats.lastError = `gateway HTTP ${response.status}`; }
-          log(`${kind} ${body.model} -> gateway${body[NATIVE_MESSAGES] ? ' messages' : ''} HTTP ${response.status} in ${firstMs}ms`);
+          log(`${kind} ${body.model} -> gateway${body[NATIVE_MESSAGES] && !body[FELL_BACK] ? ' messages' : ''}${body[NATIVE_AUTO] ? (body[FELL_BACK] ? ' (auto, fell back)' : ' (auto)') : ''} HTTP ${response.status} in ${firstMs}ms`);
           if (!response.ok || !response.body) return response;
           handed = true;
           return releaseOnEnd(response, timing => {
@@ -684,9 +742,27 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       const fast = fastRoute(gatewayConfig, body, { kind: 'claude', sessionTag: als.getStore()?.sessionTag || '' });
       if (fast) { log(`claude background request ${body.model} -> fast model ${fast}`); body = { ...body, model: fast }; }
       const model = gatewayModel(gatewayConfig, body.model);
-      if (!gatewayConfig.nativeMessages.includes(model)) return adapter.convertRequest(body);
+      // 直通的三种情况：目录声明了（老规则）；或自动直通开着、这个模型没被认定「不支持」（第一次试，或之前试过可以）。
+      // 用户在能力表对这个模型点了「改回转 chat」（chatOnly）一律转 chat。
+      const chatOnly = (gatewayConfig.chatOnly || []).includes(model);
+      const declared = gatewayConfig.nativeMessages.includes(model);
+      // 自动直通只接「和 chat 路径发出去的东西一样」的请求（12-16 审查）：
+      //   - 带工具的正式请求：后台小请求（不带工具：起标题、判断话题、压缩）chat 路径会关思考、按原上限发，直通没有对等写法，照旧转 chat；
+      //   - 这个模型没被用户「关闭思考」（关思考在直通上只有 GLM 实测过的小预算写法，没声明的模型不套）；
+      //   - 不带图片（网关会话的图片在 chat 路径换成占位文字，不往网关传原图，见 keepsImages）。
+      const autoFits = Array.isArray(body.tools) && body.tools.length > 0 && (als.getStore()?.sessionTag || '') !== 'meeting-caption'
+        && !gatewayConfig.noThinking.includes(model) && !hasMedia(body);
+      const auto = !declared && autoFits && gatewayConfig.nativeAuto !== false && nativeProbe.shouldTry(nativeKeyNow(model));
+      if (chatOnly || (!declared && !auto)) return adapter.convertRequest(body);
+      const original = body; // 回落转 chat 时用（已按快模型改过模型名）
       const out = { ...body, model, stream: true };
       if (!Number.isSafeInteger(out.max_tokens) || out.max_tokens <= 0 || out.max_tokens > opts.maxTokensCap) out.max_tokens = opts.maxTokensCap;
+      if (auto) {
+        // 自动直通不套下面 GLM 的小预算写法：上限、思考照调用方原样发，只守协议（思考预算要小于输出上限）。
+        if (out.thinking && out.thinking.type === 'enabled' && !(Number(out.thinking.budget_tokens) < out.max_tokens)) {
+          if (out.max_tokens > 1024) out.thinking = { ...out.thinking, budget_tokens: Math.max(1024, Math.floor(out.max_tokens / 2)) }; else delete out.thinking;
+        }
+      } else {
       // 用户在能力表对这个模型「关闭思考」：直通也照办；思考预算要小于输出上限（截过上限后可能不再成立，网关会拒收）。
       // 关思考用「小预算」写法：11-27 黄区实测 glm-5.3-flash 的 /v1/messages 对 disabled、不传、chat_template_kwargs 都照样思考（12/12），
       // 只有 enabled + budget_tokens 1024 不出思考（3/3，首答快约一半）；网关以后改语义也只是少量思考，不会报错。
@@ -698,11 +774,26 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       } else if (out.max_tokens <= 1024) delete out.thinking;
       else if (gatewayConfig.noThinking.includes(model)) out.thinking = { type: 'enabled', budget_tokens: 1024 };
       else if (out.thinking && Number(out.thinking.budget_tokens) >= out.max_tokens) out.thinking = { ...out.thinking, budget_tokens: Math.max(1024, Math.floor(out.max_tokens / 2)) };
+      }
       Object.defineProperty(out, KIND, { value: 'claude', enumerable: false });
       Object.defineProperty(out, NATIVE_MESSAGES, { value: true, enumerable: false });
+      if (auto) {
+        // 自动直通：网关不认时由 gated.complete 转 chat 重发（toChat），重发用的 chat 请求体记在 FELL_BACK，回包按它转换。
+        Object.defineProperty(out, NATIVE_AUTO, { value: true, enumerable: false });
+        Object.defineProperty(out, TO_CHAT, { value: () => adapter.convertRequest(original), enumerable: false });
+        Object.defineProperty(out, FELL_BACK, { value: null, enumerable: false, writable: true });
+        Object.defineProperty(out, CHAT_DONE, { value: null, enumerable: false, writable: true });
+      }
       return out;
     },
-    convertResponse(response, options) { return options?.upstreamRequest?.[NATIVE_MESSAGES] ? response : adapter.convertResponse(response, options); },
+    async convertResponse(response, options) {
+      const up = options?.upstreamRequest;
+      if (up?.[FELL_BACK]) {
+        const out = await adapter.convertResponse(response, { ...options, upstreamRequest: up[FELL_BACK] });
+        return up[CHAT_DONE] ? onAnthropicCompleted(out, up[CHAT_DONE]) : out;
+      }
+      return up?.[NATIVE_MESSAGES] ? response : adapter.convertResponse(response, options);
+    },
   });
   let claudeGateway = null; // 等 logged 定义后赋值（流式、非流式两个入口共用）
   const logged = (name, adapter) => ({ ...adapter, convertRequest(body) {
@@ -762,6 +853,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
         } else {
           configureGateway(b?.baseURL ? gatewayFromSource(b, gatewayTimeoutEnv) : null, 'updated by Hub');
           if (!b?.baseURL) configureSources([], 'updated by Hub');
+        }
+        // 能力表「再试原生 / 恢复原生」：清掉默认源这些模型「不支持直通」的记忆（native-probe.mjs），下一条请求就再试直通。
+        if (Array.isArray(b?.forgetNative)) {
+          const base = gateways.get(DEFAULT_GATEWAY_ID)?.config?.baseURL;
+          for (const m of b.forgetNative.slice(0, 50)) if (typeof m === 'string' && m) nativeProbe.forget(nativeProbeKey(DEFAULT_GATEWAY_ID, base, m));
         }
         return json(res, 200, { ok: true, gateway: status().gateway });
       }

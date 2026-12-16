@@ -93,7 +93,7 @@ async function startProxy(t, gatewayOrigin) {
   const dataDir = await mkdtemp(join(tmpdir(), 'r49-proxy-'));
   const key = 'b'.repeat(48);
   const running = main(['--data-dir', dataDir, '--port', '0', '--mock-upstream'], { env: { AI_HUB_COMPANY_PROXY_KEY: key,
-    AI_HUB_API_GATEWAY_URL: gatewayOrigin + '/v1', AI_HUB_API_GATEWAY_KEY: KEY, AI_HUB_API_GATEWAY_MODELS: MODELS.join(','), AI_HUB_API_GATEWAY_MODEL: 'qwen-aw-35b' } });
+    AI_HUB_API_GATEWAY_URL: gatewayOrigin + '/v1', AI_HUB_API_GATEWAY_KEY: KEY, AI_HUB_API_GATEWAY_NATIVE_AUTO: '0', /* 本测试锁的是转 chat 路径；12-16 起默认源会先试直通，模拟网关只有 chat */ AI_HUB_API_GATEWAY_MODELS: MODELS.join(','), AI_HUB_API_GATEWAY_MODEL: 'qwen-aw-35b' } });
   let port = 0;
   for (let i = 0; i < 100 && !port; i++) { try { port = JSON.parse(await readFile(join(dataDir, 'company-model-proxy', 'proxy-state.json'), 'utf8')).port; } catch { await new Promise(r => setTimeout(r, 50)); } }
   assert.ok(port, 'proxy listening');

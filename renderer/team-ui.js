@@ -181,9 +181,9 @@
       const collapsed = this.isCollapsed(id);
       const toggle = count ? `<button type="button" class="team-collapse-toggle" data-team-toggle="${esc(id)}" data-sidebar-control="team:${esc(id)}" aria-expanded="${!collapsed}" aria-label="${collapsed ? '展开' : '折叠'} ${count} 个团队成员" title="负责人：${collapsed ? '展开' : '折叠'} ${count} 个成员（不影响后台工作）">${collapsed ? '▸' : '▾'}</button>` : '';
       const plan = pendingPlan(id);
-      if (plan) return { toggle, tags: `<button type="button" class="team-pending-badge" data-team-approve="${esc(id)}" title="负责人提交了招人计划（${plan.members.length} 人），点开批准或驳回">待批准</button>` };
+      if (plan) return { toggle, hidden: count && collapsed ? count : 0, tags: `<button type="button" class="team-pending-badge" data-team-approve="${esc(id)}" title="负责人提交了招人计划（${plan.members.length} 人），点开批准或驳回">待批准</button>` };
       // 中层负责人：S2 行里同样带它在上级队里的编号（mN）。
-      if (count || (teams.get(id)?.members || []).some(m => !left(m))) return { toggle, tags: this.memberTagHtml(id) };
+      if (count || (teams.get(id)?.members || []).some(m => !left(m))) return { toggle, tags: this.memberTagHtml(id), hidden: count && collapsed ? count : 0 };
       const m = this.memberInfo(id);
       return { toggle: '', tags: m ? `<span class="team-member-tag${m.status === 'dismissed' ? ' dismissed' : ''}" title="${esc(m.role)}${m.status === 'dismissed' ? '（已离队）' : ''}">${esc(m.memberId)}</span>${m.status === 'dismissed' ? '<span class="team-member-tag dismissed" title="已离队">已离队</span>' : ''}${m.sharedNote && m.status !== 'dismissed' ? `<span class="team-member-tag shared" title="${esc(m.sharedNote)}">共用</span>` : ''}` : '' };
     },

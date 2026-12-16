@@ -121,9 +121,17 @@ function folderNoteB(states, { collapsed = false, total = 0, escapeHtml = defaul
   return collapsed && total ? `<span class="s2-fnote">${escapeHtml(`共 ${total} 个`)}</span>` : '';
 }
 
-// 只有负责人 / 群聊有折叠键；其余行不放空槽，靠 CSS 给状态图形让出同样宽度（少一个节点，几百行时省重画）。
+// 只有负责人 / 群聊有折叠键；其余行不放空槽。经典风格下折叠键浮在图标位上、悬停或键盘聚焦才显示，不再为它留一整列空白（2026-12-16）。
 function caretHtml(buttonHtml) {
   return buttonHtml ? `<span class="s2-car">${buttonHtml}</span>` : '';
+}
+
+// 收起的负责人 / 群聊：标题后写淡色「+N」，平时不悬停也看得出下面藏了几个成员（折叠键不再常显后补的常驻提示）。
+function moreHtml(hidden, { escapeHtml = defaultEsc } = {}) {
+  const n = Math.floor(Number(hidden) || 0);
+  if (n <= 0) return '';
+  const tip = `${n} 个成员已收起`;
+  return `<span class="s2-more" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">+${n}</span>`;
 }
 
 function stateName(state) { return (STATES[state] || STATES.idle).name; }
@@ -564,4 +572,4 @@ function createS2TeamActions({ document: doc = globalThis.document, ipcRenderer,
   return { canDrop, drop, attachAll, openMultiMenu, startLeadForSelection, pending: () => pending };
 }
 
-module.exports = { slotB, progressLineB, folderNoteB, PREF_KEY, STATES, RANK, isEnabled, stateOf, worst, glyphHtml, unreadHtml, aggHtml, caretHtml, stateName, detailLineHtml, installSidebarS2, showMiniMenu, showLegend, createS2TeamActions };
+module.exports = { slotB, progressLineB, folderNoteB, PREF_KEY, STATES, RANK, isEnabled, stateOf, worst, glyphHtml, unreadHtml, aggHtml, caretHtml, moreHtml, stateName, detailLineHtml, installSidebarS2, showMiniMenu, showLegend, createS2TeamActions };

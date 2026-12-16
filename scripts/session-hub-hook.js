@@ -91,6 +91,8 @@ async function uploadGuard() {
 async function relay() {
   const sessionId = process.env.CLAUDE_HUB_SESSION_ID;
   if (!sessionId || event === 'tool-use') return;
+  // 结构化（stream-json）Claude 会话：Hub 只收 instructions-loaded，别的转发收到也丢弃（外壳里通常已先退出，这里兜住旧写法的钩子）。
+  if (process.env.CLAUDE_HUB_NATIVE_PROTOCOL === '1' && event !== 'instructions-loaded') return;
   const port = Number(process.env.CLAUDE_HUB_PORT);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
   const body = await readStdin();

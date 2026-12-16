@@ -49,8 +49,30 @@ function modelPinFields(session = {}) {
   return fields;
 }
 
+// 自愈（G1 复审 P1-2）：5.6.82 起 Claude 公司版线路会把回答里的上游内部名（如自有接口网关回报的 dsv41）
+// 当成终端里换了模型写进固定模型，恢复时拿它启动被网关拒绝。只在能确认原选择时改回原启动模型：
+// Claude 公司线路、固定模型来源 cli、线路模型表非空且固定模型对不回、实际模型就是这个固定模型、原启动模型能对回表。
+// 已按坏值重启过（launchModel 也被重写成内部名）的确认不了原选择，不动，由用户重新选模型。
+function repairBackendNamePin(session, fields) {
+  if (String(session.kind || '').replace(/-resume$/, '') !== 'claude' || fields.modelPinSource !== 'cli' || !fields.fixedModel) return null;
+  // 只在模型表完整可信的线路上自愈（自有接口、公司模型 / API 网关）：本机配置和命名 API 账号的表可能不全，
+  // 用户终端里 /model 换到表外的真实模型时不能被改回去（G1 复核 P1）。
+  if (!['api', 'proxy'].includes(session.companyRoute) || session.cliApiProfileId) return null;
+  const actual = require('./session-actual-model');
+  const ids = actual.routeIdsFor(session);
+  if (!Array.isArray(ids) || !ids.length || actual.matchRouteModel(ids, fields.fixedModel)) return null;
+  if (fields.actualModel?.id !== fields.fixedModel) return null;
+  const launch = actual.matchRouteModel(ids, fields.actualModel.launchModel);
+  if (!launch) return null;
+  return { fixedModel: launch, modelPinSource: 'repaired-launch', modelChange: null,
+    actualModel: { id: fields.actualModel.id, launchModel: launch },
+    currentModel: { id: launch, displayName: models.modelLabel(launch) } };
+}
+
 function migrateModelPin(session = {}) {
   const fields = modelPinFields(session);
+  const repaired = repairBackendNamePin(session, fields);
+  if (repaired) return { ...fields, ...repaired };
   // codeagentModelPick also marks a startup menu still in flight when the
   // session is suspended. Only an explicit modelConfirmationRequired pauses it.
   if (fields.fixedModel) return fields;

@@ -439,7 +439,11 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
         const tail = require('./claude-native-tail');
         const seen = tail.latestRuntime(tail.readTail(file, 256 * 1024));
         const terminalMode = require('./claude-native-launch').CLAUDE_NATIVE_PERMISSION_MODES.has(seen.permissionMode) ? seen.permissionMode : null;
-        opts = { ...opts, model: tail.resumeModel(opts.model, seen.model),
+        // 公司版线路（自有接口等）按本线路模型表核对：回答里的上游内部名（如 dsv41）对不回就保留原启动模型（G1 复审 P1-1）。
+        // 线路按这次启动实际走的（launchRoute），会话信息与启动参数兜底；订阅线路返回 null，沿用原家族规则。
+        const route = { ...claudeRouteFields(opts, opts.routeInfo?.()), ...(typeof opts.launchRoute === 'function' ? opts.launchRoute() : {}) };
+        const routeIds = require('./claude-route-models').routeModelIds(kind, route, { allGateway: true });
+        opts = { ...opts, model: tail.resumeModel(opts.model, seen.model, { routeIds }),
           ...(terminalMode ? { permissionMode: terminalMode } : {}) };
       }
     } catch (error) { console.warn('[channel] 读取终端里的模型与权限失败，按会话设置启动：' + error.message); }
@@ -495,7 +499,10 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
     && !require('./claude-native-history').findNativeClaudeHistory(opts.resumeCCSessionId, { cwd, env });
   const compatibleArgs = require('./cli-capabilities').filterArgs('claude', launchArgs).args;
   require('./claude-connection-settings').assertSettingsSupport(connection, compatibleArgs);
-  const driver = new ClaudeNativeSession({ id, kind, cwd, env, launchArgs: compatibleArgs, settingsFile, hubDataDir, journalSessionId:id,
+  // CLAUDE_HUB_NATIVE_PROTOCOL：Hub 对结构化会话的钩子转发只收 instructions-loaded（main.js native-protocol-authority），
+  // 其余钩子在外壳里直接退出（core/hook-runner.js），每轮省两个同步、每次工具省两个异步的 .cmd + Electron 进程。
+  const driverEnv = { ...env, CLAUDE_HUB_NATIVE_PROTOCOL: '1' };
+  const driver = new ClaudeNativeSession({ id, kind, cwd, env: driverEnv, launchArgs: compatibleArgs, settingsFile, hubDataDir, journalSessionId:id,
     hubPid:process.pid,hubVersion:require('../package.json').version,
     fastMode: !legacy && shouldUseClaudeFastSettings(cv, opts),
     ownership: true, exclusiveSession:true, nativeProvider: 'claude', lazyStart: opts.lazyStart === true,
@@ -514,7 +521,7 @@ function createNativeClaudeDriver(id, kind, opts, cwd, env, legacy) {
       permissionMode: (opts.autonomous === true ? null : claudeSessionPermission(opts)) || 'bypassPermissions' } : {}),
     ...(fixture ? { executable: process.execPath,
       commandArgs: [fixture, '--fixture=' + (process.env.CLAUDE_HUB_CLAUDE_FIXTURE_MODE || 'normal')],
-      env: { ...env, ELECTRON_RUN_AS_NODE: '1' } } : {}),
+      env: { ...driverEnv, ELECTRON_RUN_AS_NODE: '1' } } : {}),
   });
   driver.claudeConnectionNotice = connection.notice;
   return driver;
@@ -587,6 +594,22 @@ function canDirectLaunchStructured(kind, opts = {}, baseEnv = process.env) {
     } catch { return false; }
   }
   return true;
+}
+
+// 终端方式启动 Claude Code（含跑在 Claude Code 上的 DeepSeek：deepseek-claude / deepseek-claude-resume 共用 claudePtyLaunch；2026-12-16 提速 ②）：以前先起交互 PowerShell、等首屏安静 200 ms（兜底 3 秒）再把命令敲进去；
+// 现在同一个 PowerShell（同样 -NoProfile -NoLogo、同样的环境变量、工作目录）用 -NoExit -EncodedCommand 直接执行同一条命令，
+// 省掉等交互提示符（含加载 PSReadLine）和安静等待；-NoExit 让 Claude 退出后照样留在 PowerShell 里，与以前一致。
+// 要逐字回到旧做法：环境变量 AI_HUB_CLAUDE_PTY_TYPED_LAUNCH=1。带启动前复核（visitorRecheck）的不走这条，复核必须在敲命令之前做。
+// 只在 Windows（PowerShell 外壳）用；编码后整条命令行超过 Windows 上限（约 32767 字，留余量按 30000 算，原命令约 11000 字以上，
+// 例如附加目录特别多）时也走旧路（12-16 审查）。
+const CLAUDE_PTY_DIRECT_MAX_CHARS = 30000;
+function claudePtyShellArgs(shellArgs, launch, env = process.env, platform = process.platform) {
+  if (platform !== 'win32' || !launch || !launch.cmd || launch.visitorRecheck || env.AI_HUB_CLAUDE_PTY_TYPED_LAUNCH === '1') return shellArgs;
+  const encoded = Buffer.from(String(launch.cmd).trim(), 'utf16le').toString('base64');
+  const args = [...shellArgs, '-NoExit', '-EncodedCommand', encoded];
+  if (args.join(' ').length + 300 > CLAUDE_PTY_DIRECT_MAX_CHARS) return shellArgs; // 300：powershell.exe 全路径与引号余量
+  launch.direct = true;
+  return args;
 }
 
 function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
@@ -2870,6 +2893,8 @@ class SessionManager extends EventEmitter {
     }
     delete sessionEnv.CLAUDE_HUB_CLAUDE_PROFILE;
     delete sessionEnv.CLAUDE_HUB_CLAUDE_SCOPE;
+    // 卡片会话标记只由 createNativeClaudeDriver 给结构化 Claude 写入；Hub 自己带着（从卡片会话里启动的 Hub）也不往别的会话传（12-16 审查）。
+    for (const key of Object.keys(sessionEnv)) if (key.toUpperCase() === 'CLAUDE_HUB_NATIVE_PROTOCOL') delete sessionEnv[key];
     // Hub 自己的进程环境里若带着（例如从某个会话里启动了测试 Hub），不能原样传给每个新会话，否则新会话会顶着别人的身份（2026-10-20）。
     for (const key of Object.keys(sessionEnv)) if (/^HUB_(?:BRIDGE|W3_READER|ONEBOX_MCP|LOCAL_DOCS)_/i.test(key) || require('./project-mcp-neutral').PER_SESSION_KEY.test(key)) delete sessionEnv[key];
     // Hub 一键安装的 Claude Code / Codex（core/cli-tools）：本机没有用户自己的安装时，把它们的目录放到这个会话 PATH 最前面，
@@ -2920,6 +2945,17 @@ class SessionManager extends EventEmitter {
       }
       opts = { ...opts, companyProxyPick: undefined, companyProxyAccount: companyProxyPin ? companyProxyPin.id : undefined };
     }
+    // 这次启动实际走的线路（会话信息里的 companyRoute 等）：建会话写会话信息、结构化交接核对终端里的模型共用（G1 复审 P1-1）。
+    const companyRouteFields = () => {
+      const cv = getLaunchValues();
+      if (!cv.COMPANY_CLI) return {};
+      // 点名了 API 源的会话：线路、源 id 原样记下（恢复、侧栏标签、会话内切模型都按这个源）。
+      if (apiSource) return require('./api-source-route').sessionFields(apiSource);
+      const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(dshLaunchConfig().dshBackend) ? dshLaunchConfig().dshBackend : null) : null;
+      const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : dshLaunchConfig().dshUpstream) : '';
+      return ['proxy', 'api', 'local'].includes(route) ? { companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
+        ...(route === 'proxy' && companyProxyPin ? { companyProxyAccount: companyProxyPin.id, companyProxyLabel: companyProxyPin.label } : {}) } : {};
+    };
     // DSH 家目录范围：号已固定，按它算（指定不同 CodeAgent 账号的会话不串同一个共享宿主）。
     if (isCardSession && isDshCli) dshCardScope = opts.cardScope || cardRunMode.dshCardScope(dshLaunchConfig(), opts);
     if (structuredDsh) {
@@ -3360,7 +3396,7 @@ class SessionManager extends EventEmitter {
 
     if (isClaude) {
       const cv = getLaunchValues();
-      opts.model = resolveClaudeLaunchModel(cv, opts.model);
+      opts.model = resolveClaudeLaunchModel(cv, opts.model, apiSourceId); // 命名 API 源按它自己的模型表解析（G1 复核）
     }
 
     let codexSessionsRoot = null;
@@ -3704,9 +3740,9 @@ class SessionManager extends EventEmitter {
         ...(getLaunchValues().COMPANY_CLI ? { effortAdvisory: true } : {}),
         ...(structuredCodex ? { transport: 'ws' } : {})})
       : isNativeClaude ? createNativeClaudeDriver(id, kind, structuredClaude ? { ...opts, channelStructured: true,
-        routeInfo: () => this.sessions.get(id)?.info || null,
+        routeInfo: () => this.sessions.get(id)?.info || null, launchRoute: companyRouteFields,
         ...(opts.channelRuntime === 'structured' ? { nativeRuntime: this._channelRestoredRuntime(id, opts.nativeRuntime) } : {}) } : opts, spawnCwd, sessionEnv, isDeepSeekLegacy)
-      : require('./pty-host').spawnPty(pty, windowsPowerShellPath(), shellArgs, {
+      : require('./pty-host').spawnPty(pty, windowsPowerShellPath(), claudePtyShellArgs(shellArgs, claudePtyLaunch), {
       name: 'xterm-256color',
       cols: 120,
       rows: 30,
@@ -3758,7 +3794,7 @@ class SessionManager extends EventEmitter {
     if (isClaude) {
       // 默认走 DEFAULT_MODEL_BY_KIND.claude（当前 Opus 5 1M）；
       // AI 群聊 Modal 选 sonnet-4.5 等时透传 opts.model。
-      const mid = resolveClaudeLaunchModel(getLaunchValues(), opts.model);
+      const mid = resolveClaudeLaunchModel(getLaunchValues(), opts.model, apiSourceId);
       currentModel = mid ? { id: mid, displayName: mid } : null;
     } else if (isGemini) {
       const mid = opts.model || require('./antigravity-config').DEFAULT_MODEL;
@@ -3936,16 +3972,7 @@ class SessionManager extends EventEmitter {
       ...(apiLaunch && isClaude ? { claudeConfigDir: apiLaunch.home } : {}),
       // Company edition: where this session's model calls go - proxy (公司模型), api (自有接口) or local (CLI 默认).
       // Session card and title bar show it; the pool account per session comes from the proxy status.
-      ...((() => {
-        const cv = getLaunchValues();
-        if (!cv.COMPANY_CLI) return {};
-        // 点名了 API 源的会话：线路、源 id 原样记下（恢复、侧栏标签、会话内切模型都按这个源）。
-        if (apiSource) return require('./api-source-route').sessionFields(apiSource);
-        const route = isClaude ? cv.CLAUDE_BACKEND : isCodex ? cv.CODEX_BACKEND : isDshCli ? (['proxy', 'api'].includes(dshLaunchConfig().dshBackend) ? dshLaunchConfig().dshBackend : null) : null;
-        const upstream = route === 'proxy' ? (isClaude ? cv.CLAUDE_UPSTREAM : isCodex ? cv.CODEX_UPSTREAM : dshLaunchConfig().dshUpstream) : '';
-        return ['proxy', 'api', 'local'].includes(route) ? { companyRoute: route, ...(upstream === 'gateway' ? { companyUpstream: 'gateway' } : {}),
-          ...(route === 'proxy' && companyProxyPin ? { companyProxyAccount: companyProxyPin.id, companyProxyLabel: companyProxyPin.label } : {}) } : {};
-      })()),
+      ...companyRouteFields(),
       ...(typeof opts.contextPct === 'number' ? { contextPct: opts.contextPct } : {}),
       ...(typeof opts.contextUsed === 'number' ? { contextUsed: opts.contextUsed } : {}),
       ...(opts.sessionUsage ? { sessionUsage: opts.sessionUsage } : {}),
@@ -4549,6 +4576,8 @@ class SessionManager extends EventEmitter {
 
       // 与 8c5c6928 之前的 PTY 时代同一套投递：PowerShell 首屏安静 200ms 后敲入命令，
       // 3 秒安全兜底。所有参数都是启动前确定的，与原生后端同源。
+      // 命令已随 PowerShell 启动参数执行（claudePtyShellArgs 直启）时整段不挂：不注册输出监听和 3 秒兜底（12-16 审查 P2）。
+      if (!agentPtyLaunch.direct) {
       const cmd = agentPtyLaunch.cmd;
       let sent = false;
       let debounceTimer = null;
@@ -4576,6 +4605,7 @@ class SessionManager extends EventEmitter {
         debounceTimer = setTimeout(launch, 200);
       });
       pendingTimers.push(setTimeout(launch, 3000));
+      }
       if (agentPtyLaunch.sessionId) queueMicrotask(() => { try { this._refreshOpenIdentity(id); } catch (error) { console.error('[session-owner] PID binding failed:', error.message); } });
       // CodeAgent 交互模式不认 --model（2026-10-13 公司真机），明确选了模型就在它的 /model 菜单里再选一次。
       // 同步发出：监听方马上登记闸门，渲染进程随后发来的第一条消息会等它做完。
@@ -6579,7 +6609,7 @@ ${treeKill}
       if (s.info) s.info.hubRulesSystem = SessionManager.hubRulesRecord(relaunchRules);
       const rulesFlag = relaunchRules ? supportedClaudeFragment('--append-system-prompt-file', ` --append-system-prompt-file "${relaunchRules.file}"`) : '';
       const addDirFlag = supportedClaudeFragment('--add-dir', claudeNativeAddDirs(s.info && s.info.addDirs, { hubDirs: !(s.purpose === 'teammate-visitor' || (s.info && s.info.purpose === 'teammate-visitor')) }).map(dir => ` --add-dir "${dir}"`).join(''));
-      const claudeModel = resolveClaudeLaunchModel(relaunchValues(), modelId);
+      const claudeModel = resolveClaudeLaunchModel(relaunchValues(), modelId, relaunchSource?.gatewayId || '');
       cmd = ` claude${claudeModel ? supportedClaudeFragment('--model', ' --model ' + quotePowerShellLiteral(claudeModel)) : ''}${effortFlag}${relaunchPermissionFlag}${supportedClaudeFragment('--settings', fastFlag)}${mcpFlag}${addDirFlag}${rulesFlag}${this._sceneRelaunchFlags(s, 'claude')}${supportedClaudeFragment('--settings', isolation)}\r\n`;
     } else if (deepseekClaude.isDeepSeekClaudeKind(kind)) {
       // PTY 的环境变量（接入端点、Key、模型名、配置目录）在会话创建时已经写好，原地重拉只需同一套参数。
@@ -7205,6 +7235,7 @@ module.exports = {
     recordedResumeMcpProfile,
     recordedHubTools,
     claudePtyExecutable,
+    claudePtyShellArgs,
     buildNativeCodexOptions,
     pinLocalRoute,
     sharedCodexRuntimeEnabled,

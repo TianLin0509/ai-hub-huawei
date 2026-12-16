@@ -66,7 +66,10 @@ function newRecord(mode, file, args, opts = {}) {
     const base = baseEnv[k] || (k.toUpperCase() === 'PATH' ? baseEnv.PATH || baseEnv.Path : '');
     env[k] = normalize(base && String(v).includes(base) ? String(v).split(base).join('<BASE>') : v);
   }
-  const rec = { mode, file: normalize(file), args: (args || []).map(normalize), cwd: normalize(opts.cwd),
+  // 终端直启（2026-12-16 提速 ②，core/session-manager.js claudePtyShellArgs）：-EncodedCommand 后面是 UTF-16LE Base64 的启动命令，
+  // 里面的会话 id、临时目录每次都变；解码后按 PTY 写入的同一规则规整（JSON 串 + 占位符），记成 <ENCODED>+命令原文，可直接和旧的「敲入命令」对照。
+  const argList = (args || []).map((a, i, all) => (i > 0 && all[i - 1] === '-EncodedCommand' ? '<ENCODED>' + normalize(JSON.stringify(Buffer.from(String(a), 'base64').toString('utf16le'))) : normalize(a)));
+  const rec = { mode, file: normalize(file), args: argList, cwd: normalize(opts.cwd),
     envKeys: Object.keys(env).sort(), env, onData: 0, writes: [], dataListeners: [] };
   (current ? current.spawns : records).push(rec);
   return rec;

@@ -45,7 +45,7 @@ function run(command, args, input, env, options = {}) {
 const runJs = (event, input, env) => run(process.execPath, [JS, event], input, env);
 const baseEnv = extra => {
   const env = { ...process.env, ...extra };
-  for (const k of ['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'AI_HUB_NO_CHOICE', 'AI_HUB_NO_CHOICE_TOOLS', 'AI_HUB_NO_CHOICE_REASON', 'CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT']) if (!(k in extra)) delete env[k];
+  for (const k of ['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_NATIVE_PROTOCOL', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'AI_HUB_NO_CHOICE', 'AI_HUB_NO_CHOICE_TOOLS', 'AI_HUB_NO_CHOICE_REASON', 'CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT']) if (!(k in extra)) delete env[k];
   return env;
 };
 
@@ -179,7 +179,7 @@ test('配置：社区版用 electron 时命令改指 .cmd 并生成入口；回�
   assert.ok(r.scriptsUpdated.includes('session-hub-hook.cmd'));
   assert.ok(fs.existsSync(path.join(dir, 'scripts', 'session-hub-hook.js')) && fs.existsSync(path.join(dir, 'scripts', 'session-hub-hook.ps1')), '两份脚本都在：在跑的旧会话照样能用');
   s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
-  assert.match(hubStop(s).command, /^\[ -n "\$CLAUDE_HUB_SESSION_ID" \] \|\| exit 0; ".*session-hub-hook\.cmd" stop$/);
+  assert.match(hubStop(s).command, /^\[ -n "\$CLAUDE_HUB_SESSION_ID" \] && \[ "\$\{CLAUDE_HUB_NATIVE_PROTOCOL:-\}" != 1 \] \|\| exit 0; ".*session-hub-hook\.cmd" stop$/);
   assert.equal(hubStop(s).timeout, 5);
   const toolStart = s.hooks.PreToolUse.flatMap(g => g.hooks).find(h => /tool-start$/.test(h.command));
   assert.equal(toolStart.async, true, '异步标记保留');
@@ -296,12 +296,12 @@ test('没有 Git Bash：settings 写 PowerShell 写法；有 Git Bash 时换回 
   let s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
   const stop = hubHooks(s, 'Stop');
   assert.equal(stop.length, 1);
-  assert.match(stop[0].command, /^if \(-not \$env:CLAUDE_HUB_SESSION_ID\) \{ exit 0 \}; & '.*\\scripts\\session-hub-hook\.cmd' stop; exit \$LASTEXITCODE$/);
+  assert.match(stop[0].command, /^if \(-not \$env:CLAUDE_HUB_SESSION_ID -or \$env:CLAUDE_HUB_NATIVE_PROTOCOL -eq '1'\) \{ exit 0 \}; & '.*\\scripts\\session-hub-hook\.cmd' stop; exit \$LASTEXITCODE$/);
   assert.doesNotMatch(stop[0].command, /\\\\/, 'PowerShell 单引号里反斜杠不双写');
   process.env.CLAUDE_HUB_HOOK_SHELL = 'bash';
   assert.equal(ensureClaudeHookIntegration(opts).settingsUpdated, true);
   s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
-  assert.match(hubHooks(s, 'Stop')[0].command, /^\[ -n "\$CLAUDE_HUB_SESSION_ID" \] \|\| exit 0; ".*session-hub-hook\.cmd" stop$/);
+  assert.match(hubHooks(s, 'Stop')[0].command, /^\[ -n "\$CLAUDE_HUB_SESSION_ID" \] && \[ "\$\{CLAUDE_HUB_NATIVE_PROTOCOL:-\}" != 1 \] \|\| exit 0; ".*session-hub-hook\.cmd" stop$/);
   assert.equal(hubHooks(s, 'Stop').length, 1, '换写法不重复登记');
   assert.match(hubHooks(s, 'PreToolUse').find(h => /tool-start/.test(h.command)).command, /tool-start$/);
 });

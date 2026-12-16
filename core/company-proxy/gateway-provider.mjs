@@ -48,6 +48,14 @@ const STRIP_FIELDS = new Set(['thinking', 'reasoning_effort']); // 公司上游�
 // 2026-11-27 黄区实测 glm-5.3-flash：同一时段同 5 个真实任务，直通比转 chat 快约 25%，提示缓存命中 98%（chat 接口命中 0），
 // 计费输入 token 中位从 10.4 万降到 4.3 万；新 key 所在分组的 chat 接口每轮要等约 52 秒才出第一块，直通边想边推不再卡。
 export const NATIVE_MESSAGES = Symbol('gateway-native-messages');
+// 「自动直通」（2026-12-16）：目录没声明 anthropic、也没被认定不支持的模型，Claude 请求先试 /v1/messages。
+// 打了这个标记的直通请求，网关回「不认这个接口 / 这个模型不能走这个接口」（NATIVE_FALLBACK_STATUS）时，provider 不把它变成报错，
+// 而是原样交回并带 NATIVE_FALLBACK_HEADER，由 server.mjs 转成 chat 重发一次（重发成功才记住「这个模型不支持直通」）。
+export const NATIVE_AUTO = Symbol('gateway-native-auto');
+export const NATIVE_FALLBACK_HEADER = 'x-hub-native-fallback';
+// 400 / 422：网关对不支持 messages 的渠道常回参数错误；404 / 405 / 501：接口不存在；415：内容类型不认。
+// 401 / 403（key）、429（限流）、5xx（服务端）不回落：换接口也解决不了，照原样报。
+export const NATIVE_FALLBACK_STATUS = new Set([400, 404, 405, 415, 422, 501]);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // system 只能出现在第一条（R49，11-26 反馈「网关原话：System message must be at the beginning.」）。
@@ -245,6 +253,8 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
           // 只重试网关自己说「可重试」的（分类见 core/api-gateway-errors.js：服务端错误、限流）；key、额度、模型不存在这类不重试。
           // 11-28 夜里实测 GLM 渠道约 3 成请求 500：一轮任务约 15 次请求，只重试 1 次整轮仍多半失败，所以单独给 3 次、退避 1.5/3/6 秒（不占排队超时的重试次数）。
           const status = result.response && !result.response.ok ? result.response.status : 0;
+          // 自动直通被网关拒（501 等「接口不支持」）：不进 5xx 重试和错误分类，直接交回 server.mjs 转 chat（12-16 审查：501 原先先退避重试 10.5 秒）。
+          if (status && native && body[NATIVE_AUTO] === true && NATIVE_FALLBACK_STATUS.has(status)) break;
           if (status && serverRetries < SERVER_RETRIES && (status >= 500 || status === 429)) {
             const ra = String(result.response.headers.get('retry-after') || '').trim();
             const raSec = /^\d+$/.test(ra) ? Number(ra) : (Date.parse(ra) - Date.now()) / 1000;
@@ -276,6 +286,10 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
         const { response } = result;
         if (!response.ok) {
           const text = await response.text().catch(() => '');
+          if (native && body[NATIVE_AUTO] === true && NATIVE_FALLBACK_STATUS.has(response.status)) {
+            log(`gateway messages HTTP ${response.status} for ${requestedModel}: native not accepted, handing back for chat fallback`);
+            return new Response(text, { status: response.status, headers: { 'content-type': 'application/json; charset=utf-8', [NATIVE_FALLBACK_HEADER]: '1' } });
+          }
           // 去掉字段重发一次；只有重发成功才记住「这个网关不认」，别的原因的 400（模型名错、不支持图片等）不会误关关思考能力。
           // 并发的几条请求各自重发，不因别人先撞到就不重发。
           if (sentTemplateKwargs && (response.status === 400 || response.status === 422) && TEMPLATE_KWARGS_REJECTED.test(text)) {

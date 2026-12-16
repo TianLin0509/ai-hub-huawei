@@ -2548,6 +2548,8 @@ require('./toolbar-more').initToolbarMore({
     runHtml: () => exportSessionHtml(activeSessionId),
   },
 });
+// 会话顶栏窄窗时把次要控件收进「⋯ 更多操作」（#2647）。
+require('./toolbar-overflow').initToolbarOverflow({ document, window });
 const backstageButton = document.getElementById('btn-backstage');
 // CodeAgent 卡片视图顶部提示条（renderer/codeagent-card-hint.js，2026-12-02）：首句前提示「异常先点后台」，有回答自动消失。
 const codeagentCardHint = require('../core/distribution').kindAllowed('codeagent') ? require('./codeagent-card-hint').createCodeAgentCardHint({

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "publishedAt": "2026-12-08T20:37:34.348Z",
+  "publishedAt": "2026-12-16T10:30:50.703Z",
   "components": [
     {
       "id": "claude",
@@ -286,7 +286,37 @@
           "node_modules/@qwen-code/qwen-code/cli.js"
         ]
       }
+    },
+    {
+      "id": "zcode",
+      "name": "ZCode（智谱）",
+      "version": "4.2.0-53",
+      "kind": "tgz",
+      "license": "Apache-2.0（zcode 运行时、zcode-acp-server）+ MIT（zcode-app-cli 外壳）；依赖各自许可",
+      "preferOfficial": false,
+      "files": [
+        {
+          "name": "zcode-runtime-4.2.0-53.tgz",
+          "bytes": 59839328,
+          "sha256": "b7a22c0242dc4e281c15cab54b7e60da9fa472a0e1a9ebaa72b76d5b92453c05",
+          "url": "zcode/4.2.0-53/zcode-runtime-4.2.0-53.tgz"
+        }
+      ],
+      "install": {
+        "requires": [
+          "node"
+        ],
+        "minNode": 22,
+        "versionArgs": [
+          "--version"
+        ],
+        "check": [
+          "node_modules/zcode-app-cli/bin/zcode.js",
+          "node_modules/zcode-app-cli/vendor/zcode.cjs",
+          "node_modules/zcode-acp-server/dist/cli.js"
+        ]
+      }
     }
   ],
-  "signature": "c0c1085089f419118af9d004b4a030db6d5a47898c111c4e1cb91fd48e3431d89d2106e7a75ef28e16c9ce106b36483bc5d7074f942e08036ba76eb377799a0d"
+  "signature": "5a72da1e718649082481762095c96db199af3fa5a8269254a08b102e7855cddd495b1cbfee9fbd6e4f4777c10a1809c9d6234b1077bb14b6c1e3793eebd3a308"
 }

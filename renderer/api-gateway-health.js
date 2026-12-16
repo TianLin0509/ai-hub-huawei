@@ -44,9 +44,27 @@ function actionButtons(actions = []) {
   return actions.filter(a => ACTIONS[a] && a !== 'compact').map(a => `<button type="button" data-api-gw-act="${esc(a)}">${esc(ACTIONS[a])}</button>`).join('');
 }
 
+// Claude Code 实际走哪条接口（2026-12-16；状态由 core/api-gateway.js claudeRouteOf 按设置和本机反代的记忆算）：
+// 默认优先原生 /v1/messages（能用网关提示缓存），网关不支持时本机代理自动转 chat 并记 24 小时；用户可按模型改回 chat、一键恢复或立刻再试。
+const CHAT_BTN = '<button type="button" data-api-gw-act="claude-chat" title="改回旧做法：Claude Code 的请求一律转成 chat 接口">改回 chat</button>';
+function claudeNativeCell(r) {
+  const c = r?.claude || { route: r?.claudeChatOnly ? 'chat-manual' : 'auto' };
+  const line = (text, btn = '') => `<div class="api-gw-dim">Claude：${text}${btn ? ' ' + btn : ''}</div>`;
+  if (c.route === 'chat-manual') return line('转 chat', '<button type="button" data-api-gw-act="claude-native" title="Claude Code 优先走网关原生接口（更快、能用提示缓存），网关不支持时自动转 chat">恢复原生</button>');
+  if (c.route === 'native') return line('原生（网关声明支持）', CHAT_BTN);
+  if (c.route === 'native-ok') return line('原生', CHAT_BTN);
+  if (c.route === 'off') return line('转 chat（自动直通已整体关闭）');
+  if (c.route === 'chat-nothink') return line('转 chat（已关思考）');
+  if (c.route === 'chat-auto') {
+    const hours = Math.max(1, Math.ceil((Number(c.retryAt) - Date.now()) / 3600000));
+    return line(`网关不支持原生，已自动转 chat（约 ${hours} 小时后再试）`, '<button type="button" data-api-gw-act="claude-native" title="清掉这条记录，下一条请求就再试原生接口">现在再试</button>');
+  }
+  return line('优先原生', CHAT_BTN);
+}
+
 function rowHtml(r, running) {
   if (!r || r.pending) {
-    return `<tr data-api-gw-row="${esc(r?.id)}"><th>${esc(r?.id)}</th><td colspan="5" class="api-gw-dim">${running ? '体检中…' : '还没体检'}</td><td>${ctxText(r?.context)}</td></tr>`;
+    return `<tr data-api-gw-row="${esc(r?.id)}"><th>${esc(r?.id)}</th><td colspan="5" class="api-gw-dim">${running ? '体检中…' : '还没体检'}${r?.id ? claudeNativeCell(r) : ''}</td><td>${ctxText(r?.context)}</td></tr>`;
   }
   if (!r.ok) {
     const e = r.error || {};
@@ -67,11 +85,12 @@ function rowHtml(r, running) {
     : '<span class="api-gw-yes">✓ 能用</span>';
   return `<tr data-api-gw-row="${esc(r.id)}" data-api-gw-state="${r.thinkOnly ? 'slow' : 'ok'}"><th>${esc(r.id)}</th><td>${state}</td>`
     + `<td class="api-gw-nowrap">${first}</td><td>${yesNo(r.tools, '会', '不调用')}</td><td class="api-gw-nowrap">${thinkCell}</td>`
-    + `<td>${esc(endpointText(r.endpoints))}</td><td>${ctxText(r.context)}</td></tr>`;
+    + `<td>${esc(endpointText(r.endpoints))}${claudeNativeCell(r)}</td><td>${ctxText(r.context)}</td></tr>`;
 }
 
 function tableHtml(payload, running) {
-  const rows = payload?.health?.rows || (payload?.gateway?.models || []).map(id => ({ id, pending: true }));
+  // 没体检过：目录模型 + 手填模型（claudeRoutes 由主进程按两者给出）都建行，显示 Claude 实际走哪条接口
+  const rows = payload?.health?.rows || [...new Set([...(payload?.gateway?.models || []), ...Object.keys(payload?.claudeRoutes || {})])].map(id => ({ id, pending: true, claude: payload?.claudeRoutes?.[id] }));
   const at = payload?.health?.at ? new Date(payload.health.at) : null;
   const when = at ? `上次体检 ${at.getMonth() + 1}-${at.getDate()} ${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}` : '还没体检';
   return '<section class="api-gw-health" data-api-gw-health>'
@@ -105,6 +124,7 @@ function bind(target, payload, hooks) {
       if (act === 'rekey') return hooks.focusKey?.();
       if (act === 'retry') return hooks.rerun?.();
       if (act === 'no-think' || act === 'think') return hooks.setThinking?.(row, act === 'think');
+      if (act === 'claude-native' || act === 'claude-chat') return hooks.setClaudeNative?.(row, act === 'claude-native');
       if (act === 'group-help') {
         const details = target.querySelector('[data-api-gw-groups]');
         if (details) details.open = true;

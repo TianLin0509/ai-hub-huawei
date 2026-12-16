@@ -72,9 +72,12 @@ function prefilterPasses(raw) {
 
 test('生成的命令：bash / PowerShell 两种写法都先短路；Codex 的 cmd 写法与 powershell -File 不变；事件名照样认得出', () => {
   const file = 'C:\\\\Users\\\\a b\\\\scripts\\\\session-hub-hook.cmd';
+  // 2026-12-16：结构化 Claude 会话（CLAUDE_HUB_NATIVE_PROTOCOL）只放行 instructions-loaded（tests/unit-hook-native-protocol.test.js）
   for (const ev of RELAY) {
-    assert.equal(hookCommand(BASH, file, ev), `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; "${file}" ${ev}`);
-    assert.equal(hookCommand(PS, file, ev), `if (-not $env:CLAUDE_HUB_SESSION_ID) { exit 0 }; & 'C:\\Users\\a b\\scripts\\session-hub-hook.cmd' ${ev}; exit $LASTEXITCODE`);
+    const native = ev === 'instructions-loaded' ? '' : ' && [ "${CLAUDE_HUB_NATIVE_PROTOCOL:-}" != 1 ]';
+    const psNative = ev === 'instructions-loaded' ? '' : ' -or $env:CLAUDE_HUB_NATIVE_PROTOCOL -eq \'1\'';
+    assert.equal(hookCommand(BASH, file, ev), `[ -n "$CLAUDE_HUB_SESSION_ID" ]${native} || exit 0; "${file}" ${ev}`);
+    assert.equal(hookCommand(PS, file, ev), `if (-not $env:CLAUDE_HUB_SESSION_ID${psNative}) { exit 0 }; & 'C:\\Users\\a b\\scripts\\session-hub-hook.cmd' ${ev}; exit $LASTEXITCODE`);
   }
   assert.equal(hookCommand(BASH, file, 'ask-gate'), `[ "$AI_HUB_NO_CHOICE" = 1 ] || exit 0; "${file}" ask-gate`);
   assert.equal(hookCommand(PS, file, 'ask-gate'), `if ($env:AI_HUB_NO_CHOICE -ne '1') { exit 0 }; & 'C:\\Users\\a b\\scripts\\session-hub-hook.cmd' ask-gate; exit $LASTEXITCODE`);
@@ -138,7 +141,7 @@ function bashRun(command, input, env) {
 }
 const cleanEnv = extra => {
   const env = { ...process.env, ...extra };
-  for (const k of ['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'AI_HUB_NO_CHOICE', 'AI_HUB_NO_CHOICE_TOOLS', 'AI_HUB_NO_CHOICE_REASON']) if (!(k in extra)) delete env[k];
+  for (const k of ['CLAUDE_HUB_SESSION_ID', 'CLAUDE_HUB_NATIVE_PROTOCOL', 'CLAUDE_HUB_PORT', 'CLAUDE_HUB_TOKEN', 'AI_HUB_NO_CHOICE', 'AI_HUB_NO_CHOICE_TOOLS', 'AI_HUB_NO_CHOICE_REASON']) if (!(k in extra)) delete env[k];
   return env;
 };
 function standIn(t) {

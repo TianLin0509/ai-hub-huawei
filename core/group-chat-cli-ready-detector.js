@@ -252,6 +252,11 @@ function afterLastScreenClear(raw) {
 }
 
 const MIN_BUF_LEN = 500;
+// Claude Code 终端改成 PowerShell -EncodedCommand 直接启动（2026-12-16 提速 ②）后，缓冲里没有提示符和逐字回显的启动命令，
+// 真实首屏（tests/fixtures/claude-pty-startup 去掉回显）只有约 460–500 字，卡在 500 门槛上：首句白等 20 秒、群聊 60 秒后报没就绪（12-16 审查 P1）。
+// 500 门槛防的是「加载阶段假命中」，而 Claude 的就绪标记（底栏、输入框占位）只在 TUI 画好后出现，启动命令也不再回显，
+// 所以 Claude 只要求 120 字（Logo + 一条输入框边线就超过）；静默期、阻断词、选择框检查照旧。其他工具不变。
+const MIN_BUF_LEN_BY_KIND = { claude: 120 };
 const STABLE_MS = 1500;
 
 // 2026-05-04 gemini-equiv Bug 1 修复：强 marker kind 跳过静默期。
@@ -341,7 +346,7 @@ function isReady(sessionId, kind, buf, options = {}) {
   const markerHit = markerAt >= 0;
   const noMarker = need.length === 0;
   if (!(markerHit || noMarker)) return false;
-  if (buf.length < MIN_BUF_LEN) return false;
+  if (buf.length < (MIN_BUF_LEN_BY_KIND[kind] ?? MIN_BUF_LEN)) return false;
   // gemini 强信号 marker fast-path：marker 命中 + buf ≥ MIN 立即 ready
   if (markerHit && _STRONG_MARKER_KINDS.has(kind)) {
     _onceTrue.add(sessionId);

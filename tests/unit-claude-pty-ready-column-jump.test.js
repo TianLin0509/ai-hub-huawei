@@ -27,6 +27,27 @@ test('免批准档照旧能判就绪', () => {
   detector.cleanup('t-bypass');
 });
 
+// 2026-12-16 提速 ②（终端直接启动，不再回显启动命令）审查 P1：同两份真实录制去掉 PowerShell 提示符与命令回显（首个换行之前），
+// 剩下的就是直启时的真实首屏（约 460–500 字），原来 500 字门槛判不出就绪。
+const CRLF = String.fromCharCode(13, 10), LF = String.fromCharCode(10);
+for (const [name, raw] of [['手动审批档', manual], ['免批准档', bypass]]) {
+  test(`直启（无命令回显）的${name}首屏能判就绪`, () => {
+    const direct = raw.slice(raw.indexOf(CRLF));
+    assert.doesNotMatch(detector.terminalText(direct), /PS [A-Z]:|--session-id/, '确实去掉了回显');
+    assert.equal(detector.isReady('t-direct-' + name, 'claude', direct, { lastOutputAt: Date.now() - 5000 }), true);
+    detector.cleanup('t-direct-' + name);
+  });
+}
+
+test('直启的短门槛只给 Claude：其他工具照旧 500 字；Claude 刚出 Logo、没有就绪标记时仍判未就绪', () => {
+  const short = 'x' + LF + 'y'.repeat(198) + '? for shortcuts';
+  assert.equal(detector.isReady('t-ds', 'deepseek', short, { lastOutputAt: Date.now() - 5000 }), false);
+  detector.cleanup('t-ds');
+  const logoOnly = bypass.slice(bypass.indexOf(CRLF), bypass.indexOf('Claude Code v2.1.322') + 40);
+  assert.equal(detector.isReady('t-logo', 'claude', logoOnly, { lastOutputAt: Date.now() - 5000 }), false);
+  detector.cleanup('t-logo');
+});
+
 test('宿主 Shell 检测的文本还原也认跳列', () => {
   if (typeof stripAnsi !== 'function') return;
   assert.match(stripAnsi('a\x1b[5Gb'), /a b/);

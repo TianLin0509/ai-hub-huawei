@@ -118,6 +118,9 @@ function hookRunner(env = process.env, options = {}) {
 // 2026-12-11 免起进程（HUB-H CodeAgent 提速，公司真机实测每个 hook 冷起 Electron 约 0.26–0.36 秒）：bash / PowerShell 两种写法在
 // 外壳里先用内建判断，用不上时直接 exit 0，不起 .cmd 与 Electron：
 //   - 转发类事件（除 ask-gate、upload-guard 外）：没有 CLAUDE_HUB_SESSION_ID 就退出——脚本自己也是这样立即退出的
+//   - 结构化（stream-json 卡片）Claude 会话（CLAUDE_HUB_NATIVE_PROTOCOL=1，2026-12-16 提速 ③）：Hub 对它们的转发一律 202 丢弃
+//     （main.js native-protocol-authority，状态以 stream-json 协议为准），只有 instructions-loaded 有用（记忆规则加载凭据），
+//     其余转发类事件在外壳里直接退出，不再起 .cmd + Electron、不发 HTTP；
 //   - ask-gate：AI_HUB_NO_CHOICE 不是 1 就退出（脚本 askGate 同样不读 stdin 直接返回）；
 //   - upload-guard：只 bash 写法加「超集预筛」，见 UPLOAD_PREFILTER；PowerShell 写法不预筛、每条都判。
 // 命令仍以「<事件>」或「<事件>; exit $LASTEXITCODE」结尾，hookEventOf 照样认出是哪条：老配置里的旧写法被 Hub 核对时按事件名
@@ -133,7 +136,8 @@ function hookCommand(runner, scriptPath, arg) {
       const call = `& '${p}' ${arg}; exit $LASTEXITCODE`;
       if (arg === 'upload-guard') return call;
       if (arg === 'ask-gate') return `if ($env:AI_HUB_NO_CHOICE -ne '1') { exit 0 }; ${call}`;
-      return `if (-not $env:CLAUDE_HUB_SESSION_ID) { exit 0 }; ${call}`;
+      if (arg === 'instructions-loaded') return `if (-not $env:CLAUDE_HUB_SESSION_ID) { exit 0 }; ${call}`;
+      return `if (-not $env:CLAUDE_HUB_SESSION_ID -or $env:CLAUDE_HUB_NATIVE_PROTOCOL -eq '1') { exit 0 }; ${call}`;
     }
     const call = `"${scriptPath}" ${arg}`;
     if (arg === 'upload-guard') {
@@ -143,7 +147,8 @@ function hookCommand(runner, scriptPath, arg) {
         + `[[ $q =~ $re || $p =~ webfetch ]] || exit 0; printf '%s' "$p" | ${call}`;
     }
     if (arg === 'ask-gate') return `[ "$AI_HUB_NO_CHOICE" = 1 ] || exit 0; ${call}`;
-    return `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; ${call}`;
+    if (arg === 'instructions-loaded') return `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; ${call}`;
+    return `[ -n "$CLAUDE_HUB_SESSION_ID" ] && [ "\${CLAUDE_HUB_NATIVE_PROTOCOL:-}" != 1 ] || exit 0; ${call}`;
   }
   return `${runner.prefix} "${scriptPath}" ${arg}`;
 }

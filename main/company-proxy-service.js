@@ -254,7 +254,7 @@ class CompanyProxyService {
     this.proxy().applyNoProxy(env);
     // API 网关（部门 API key）：地址、模型表和解密后的 Key 只经环境变量交给反代进程，不写文件、不进日志。
     for (const name of ['AI_HUB_API_GATEWAY_URL', 'AI_HUB_API_GATEWAY_KEY', 'AI_HUB_API_GATEWAY_MODELS', 'AI_HUB_API_GATEWAY_MODEL',
-      'AI_HUB_API_GATEWAY_FIRST_MS', 'AI_HUB_API_GATEWAY_GROUP', 'AI_HUB_API_GATEWAY_NO_THINK', 'AI_HUB_API_GATEWAY_NATIVE', 'AI_HUB_API_GATEWAY_FAST',
+      'AI_HUB_API_GATEWAY_FIRST_MS', 'AI_HUB_API_GATEWAY_GROUP', 'AI_HUB_API_GATEWAY_NO_THINK', 'AI_HUB_API_GATEWAY_NATIVE', 'AI_HUB_API_GATEWAY_FAST', 'AI_HUB_API_GATEWAY_CHAT_ONLY',
       'AI_HUB_API_GATEWAY_SOURCES']) delete env[name];
     const g = this.gatewaySettings();
     // 首字时间（一键体检测的）与分组：反代据此定各模型的首包等待上限、把「分组下没有渠道」讲成人话。
@@ -262,6 +262,7 @@ class CompanyProxyService {
       AI_HUB_API_GATEWAY_MODELS: g.models.join(','), AI_HUB_API_GATEWAY_MODEL: g.model,
       AI_HUB_API_GATEWAY_FIRST_MS: JSON.stringify(g.firstTokenMs || {}), AI_HUB_API_GATEWAY_GROUP: g.group || '',
       AI_HUB_API_GATEWAY_NO_THINK: (g.noThinking || []).join(','), AI_HUB_API_GATEWAY_NATIVE: (g.nativeMessages || []).join(','),
+      AI_HUB_API_GATEWAY_CHAT_ONLY: (g.chatOnly || []).join(','), AI_HUB_API_GATEWAY_NATIVE_AUTO: g.nativeAuto === false ? '0' : '1',
       AI_HUB_API_GATEWAY_FAST: g.fastModel || '' });
     // 其他命名 API 源（R2）：一并经环境变量交给反代（含解密后的 Key，反代读进内存后立刻从环境里删掉）。
     const allSources = g?.sources || this.gatewaySources();
@@ -425,7 +426,10 @@ class CompanyProxyService {
         if (!apiKey) continue;
         out.push({ id, baseURL: view.baseURL, apiKey, models: gateway.allModels(scope), model: view.model,
           firstTokenMs: gateway.firstTokenMs(scope), group: view.group || '', noThinking: view.noThinking || [],
-          nativeMessages: gateway.nativeMessages(scope), fastModel: view.fastModel || '' });
+          nativeMessages: gateway.nativeMessages(scope), fastModel: view.fastModel || '',
+          // Claude 会话自动直通 /v1/messages（2026-12-16）：能力表「改回转 chat」的模型名单；自动直通只给默认源（命名源保存时已探测过整源支不支持），
+          // 整体开关只认环境变量 AI_HUB_API_GATEWAY_NATIVE_AUTO=0（应急切回老路径）。
+          chatOnly: view.claudeChatOnly || [], nativeAuto: id === 'default' && process.env.AI_HUB_API_GATEWAY_NATIVE_AUTO !== '0' });
       } catch (error) { this.logger.warn?.(`[company-proxy] API source ${id} unreadable: ` + error.message); }
     }
     return out;
@@ -441,7 +445,8 @@ class CompanyProxyService {
 
   // API 网关的 Key / 地址 / 模型表改了：反代在跑就热更新（不重启，不打断别的会话）；没在跑按配置决定要不要起。
   // 返回值里 gatewayStale=true 表示反代在跑但没收到新设置（新模型表要等反代下次启动才生效），调用方据此提示用户。
-  async applyGatewayChange() {
+  // extra.forgetNative：要清掉「不支持直通」记忆的模型（能力表「恢复原生」）；反代没在跑时直接改记忆文件（反代下次启动读到的就是清过的）。
+  async applyGatewayChange(extra = {}) {
     let gatewayStale = false;
     // 反代正在启动（例如刚把某个功能切到部门 key）：等它起好再热更新，免得把「还没起好」误报成要重启 Hub。
     if (this.starting) await this.starting.catch(() => {});
@@ -452,12 +457,14 @@ class CompanyProxyService {
       const nextIds = new Set((settings?.sources || []).map(x => x.id));
       const removedAny = !!(this._activeSourceIds && [...this._activeSourceIds].some(id => !nextIds.has(id)));
       try {
-        await this.request('/admin/gateway', { method: 'POST', body: settings || {} });
+        await this.request('/admin/gateway', { method: 'POST', body: { ...(settings || {}), ...(extra.forgetNative ? { forgetNative: extra.forgetNative } : {}) } });
         this._activeSourceIds = nextIds;
       } catch (error) {
         this.logger.warn?.('[company-proxy] gateway hot update failed: ' + error.message);
         if (!settings || removedAny) await this.restart(); else gatewayStale = true;
       }
+    } else if (Array.isArray(extra.forgetNative) && extra.forgetNative.length) {
+      try { require('../core/api-gateway').forgetNativeMemory(this.dataDir, extra.forgetNative); } catch (error) { this.logger.warn?.('[company-proxy] native memory not cleared: ' + error.message); }
     }
     const status = await this.syncWithConfig();
     return gatewayStale ? { ...status, gatewayStale } : status;
