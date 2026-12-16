@@ -420,8 +420,22 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (p.phase === 'run') return;
     p.text = String(text ?? p.text);
     const r = paste.parsePastedSource(p.text, { defaultHost });
-    if (overrideUrl != null) { r.url = String(overrideUrl).trim(); r.kind = !r.url || hostOf(r.url) === defaultHost ? (r.key ? 'dept' : null) : (r.key ? 'own' : null); }
-    p.parsed = r; p.ok = ''; p.fixes = [];
+    const askUrl = (error, url) => { p.phase = 'bad'; p.error = error; p.fixes = ['repaste']; p.editUrl = true; p.url = url; render(); host?.querySelector('[data-cn-url]')?.focus(); };
+    if (overrideUrl != null) {
+      const raw = String(overrideUrl).trim();
+      r.url = paste.baseOf(raw);
+      // 粘的地址写错、地址框又留空：仍就地要地址，不按 sk- 前缀回落部门网关（#2733 二审核对 P1-4）。
+      if (!raw && r.problems.some(x => x.code === 'url_invalid')) { p.parsed = r; p.ok = ''; askUrl(paste.PROBLEM_TEXT.url_invalid, ''); return; }
+      // 地址框里填的无协议、非法地址：就地提示，保留输入，不发请求（审查 P1-2）。
+      if (raw && !paste.isHttpUrl(r.url)) { p.parsed = r; p.ok = ''; askUrl(paste.PROBLEM_TEXT.url_invalid, raw); return; }
+      // Key 本身有问题（被截断等）时地址框不能把它洗成可用（#2733 第二家审查 P1-2）。
+      r.kind = r.problems.some(x => x.code === 'key_short') ? null : paste.kindOf(r.key, r.url, defaultHost);
+    }
+    p.parsed = r; p.ok = ''; p.fixes = []; p.urlKey = r.key;
+    // 只有 Key、看不出归属（#2733），或粘的地址写错了：就地展开地址输入框，填上地址再连。
+    if (!r.kind && r.key && !r.url && r.problems.every(x => ['need_url', 'multiple_keys', 'url_invalid'].includes(x.code))) {
+      askUrl((r.problems.find(x => x.code === 'url_invalid') ? paste.PROBLEM_TEXT.url_invalid : paste.PROBLEM_TEXT.need_url), ''); return;
+    }
     if (!r.kind) {
       p.phase = 'bad'; p.error = (r.problems[0]?.message) || '未识别到可用的 API Key。'; p.fixes = ['repaste', 'examples'];
       render(); return;
@@ -443,7 +457,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (Array.isArray(res?.sources)) state.sources = res.sources;
     if (res?.ok) {
       const id = res.sourceId || 'default';
-      const src = id === 'default' ? (res.gateway || state.gateway) : (res.source || (state.sources || []).find(s => s && s.id === id));
+      // 本次返回的来源优先：首次自建服务会占用默认来源，这时 state.gateway 还是旧网关（#2733 第二家审查 P1-5）。
+      const src = res.source || (id === 'default' ? (res.gateway || state.gateway) : (state.sources || []).find(s => s && s.id === id));
       const models = src?.enabledModels || src?.models || [];
       const model = r.model && (models.includes(r.model) || !models.length) ? r.model : (src?.model || models[0] || '');
       state.tails[id] = r.key.slice(-4);
@@ -464,6 +479,19 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   }
 
   // ---------- 事件 ----------
+  // 地址框开着、填了地址，而粘贴的文本里没有地址：主按钮和 Ctrl+Enter 也带上这个地址（审查 P1-1）。
+  // 地址只跟当初要地址的那串 Key 走：换了 Key 就不带，免得新 Key 被发到旧地址（#2733 第二家审查 P1-1）。
+  function boxUrl(text) {
+    const u = state.paste.editUrl ? String(host?.querySelector('[data-cn-url]')?.value || '').trim() : '';
+    if (!u) return {};
+    const r = paste.parsePastedSource(text, { defaultHost });
+    return !r.url && r.key && r.key === state.paste.urlKey ? { url: u } : {};
+  }
+  // 地址框里的「重新测试连接」和回车：上框的 Key 已换掉时同样不带旧地址，按新粘贴重新识别（#2733 二审核对 P1-1）。
+  function retryUrl(u) {
+    const text = state.paste.text, r = paste.parsePastedSource(text, { defaultHost });
+    return connect(text, r.key && r.key !== state.paste.urlKey ? {} : { url: u });
+  }
   function onClick(event) {
     const b = event.target.closest?.('[data-cn]');
     if (!b || !host?.contains(b) || b.disabled) return;
@@ -485,12 +513,12 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (act === 'adopt') { void adopt(id); return; }
     if (act === 'test-own') { void testOwn(id); return; }
     if (act === 'setdef') { setDefault(id); return; }
-    if (act === 'connect') { void connect(host.querySelector('[data-cn-paste]')?.value); return; }
+    if (act === 'connect') { const v = host.querySelector('[data-cn-paste]')?.value; void connect(v, boxUrl(v)); return; }
     if (act === 'repaste') { Object.assign(state.paste, { text: '', phase: 'idle', error: '', fixes: [], editUrl: false }); render(); host.querySelector('[data-cn-paste]')?.focus(); return; }
     if (act === 'examples') { if (state.paste.ex.open) state.paste.ex.open = false; else pickExample(state.paste.ex.pick || examples.EXAMPLES[0].id); render(); return; }
     if (act === 'ex-pick') { pickExample(id); render(); return; }
     if (act === 'editurl') { state.paste.editUrl = true; render(); host.querySelector('[data-cn-url]')?.focus(); return; }
-    if (act === 'retry-url') { void connect(state.paste.text, { url: host.querySelector('[data-cn-url]')?.value ?? state.paste.url }); return; }
+    if (act === 'retry-url') { void retryUrl(host.querySelector('[data-cn-url]')?.value ?? state.paste.url); return; }
     if (act === 'advanced') { if (!openAdvanced()) toast('高级设置暂不可用：设置模块尚未加载'); }
   }
   function onPaste(event) {
@@ -506,8 +534,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     } else if (event.target?.matches?.('[data-cn-url]')) state.paste.url = event.target.value;
   }
   function onKey(event) {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.target?.matches?.('[data-cn-paste]')) { event.preventDefault(); void connect(event.target.value); }
-    if (event.key === 'Enter' && event.target?.matches?.('[data-cn-url]')) { event.preventDefault(); void connect(state.paste.text, { url: event.target.value }); }
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.target?.matches?.('[data-cn-paste]')) { event.preventDefault(); void connect(event.target.value, boxUrl(event.target.value)); }
+    if (event.key === 'Enter' && event.target?.matches?.('[data-cn-url]')) { event.preventDefault(); void retryUrl(event.target.value); }
   }
 
   // ---------- 对外 ----------

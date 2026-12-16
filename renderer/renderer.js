@@ -5819,7 +5819,10 @@ function measureFloatingBarVisualHeight(bar) {
   let bottom = barRect.bottom;
   for (const child of floatingBarChromeParts(bar)) {
     // 唤醒进度已写进输入框状态行（2026-12-07 起不再另浮唤醒条），这里不再有要跳过的浮层；重发条照旧计入。
-    if (getComputedStyle(child).display === 'none') continue;
+    const style = getComputedStyle(child);
+    if (style.display === 'none') continue;
+    // 收起后悬浮在终端右下角的「展开输入框」（#2795）不占栏位，卡片层 / 跳到最新不为它让位。
+    if (child.classList?.contains('composer-expand') && style.position === 'absolute') continue;
     const rect = child.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     top = Math.min(top, rect.top);
@@ -6065,7 +6068,8 @@ function syncHubInputLift() {
 window.__syncHubInputLift = syncHubInputLift;
 
 function lockFloatingInputBarGeometry(bar) {
-  if (!bar) return 0;
+  // 收起时量到的是矮栏或 0 高（#2795），不能当展开态的锁定高度；展开时由收起控件的 onResize 补锁（#2667）。
+  if (!bar || bar.classList.contains('composer-is-collapsed')) return 0;
   const height = Math.ceil(bar.getBoundingClientRect().height || bar.offsetHeight || 0);
   if (height <= 0) return 0;
   bar.style.setProperty('--fi-layout-h', `${height}px`);
@@ -7337,7 +7341,10 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 别处往输入框里写字（引用、回复、继续）时只把这个输入框临时展开。语音、整理 Prompt、大输入框不恢复。
   const composerCollapse = require('./composer-collapse').mountComposerCollapse({ document, window, host: bar, before: sendBtn, input: inputBox,
     storage: localStorage, persistKey: require('./composer-collapse').SESSION_COMPOSER_KEY, revealOnInput: true,
-    onResize: () => { composerSize.apply(); refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize(); } });
+    onResize: () => {
+      if (!bar.classList.contains('composer-is-collapsed') && !bar.classList.contains('geometry-locked')) lockFloatingInputBarGeometry(bar);
+      composerSize.apply(); refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize();
+    } });
   bar._composerCollapse = composerCollapse;
 
   // composer 上所有随会话状态变化的东西都在这里画完一遍：状态行、快捷答复、

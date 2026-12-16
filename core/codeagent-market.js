@@ -86,7 +86,10 @@ async function readMarketplace(configDir, { fsModule = fs } = {}) {
     }
   }
   if (invalidJson) throw invalidJson;
-  throw Error('本机还没有 AI 市场副本，先在 CodeAgent 里运行一次 /plugin 或更新 CodeAgent，再点刷新');
+  const missing = Error('本机还没有 AI 市场副本，先在 CodeAgent 里运行一次 /plugin 或更新 CodeAgent，再点刷新');
+  // 只有市场目录本身不存在才算「还没同步」的正常状态；目录在但清单缺，仍按读取失败报
+  try { await fsModule.stat(root); } catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) missing.code = 'MARKET_MISSING'; }
+  throw missing;
 }
 
 function isMarketInstalled(item, rows, configDir) {
@@ -164,7 +167,7 @@ class CodeAgentMarket {
       const config = this.config(), items = await readMarketplace(config.configDir), catalog = await this.catalog();
       return { available: true, rows: items.map(item => ({ ...item, installed: isMarketInstalled(item, catalog.rows, config.configDir) })),
         reason: '' };
-    } catch (error) { return { available: true, rows: [], reason: error.message }; }
+    } catch (error) { return { available: true, rows: [], reason: error.message, ...(error.code === 'MARKET_MISSING' ? { code: error.code } : {}) }; }
   }
   async install(id) {
     if (typeof id !== 'string') throw Error('请选择市场条目');

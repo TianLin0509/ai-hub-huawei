@@ -74,8 +74,26 @@ body.session-immersive-active #app-toolbar { visibility: hidden; }
   padding-bottom: 5px;
 }
 :root body .floating-input-bar.composer-is-collapsed > .fi-content-stack { position: static !important; flex: 1 1 auto; background: transparent; }
-:root body .floating-input-bar.composer-is-collapsed > .fi-content-stack > .composer { display: none !important; }
+:root body .floating-input-bar.composer-is-collapsed > .fi-content-stack > .composer,
+:root body #app-container .floating-input-bar.composer-is-collapsed > .fi-content-stack > .composer { display: none !important; }
+/* 清爽视图收起：clean-paper 把内容栈留底 14px、刷白底，窄窗/分屏（composer-fit 3 级）还钉成 absolute 贴栏底，会变成一条白条压住「展开输入框」吞点击；收起时一律回文档流、透明、无内边距（#2795） */
+:root[data-card-style="clean"] body #app-container .terminal-panel .floating-input-bar.visible.geometry-locked.composer-is-collapsed:has(.composer[data-fit='3']) > .fi-content-stack,
+:root[data-card-style="clean"] body #app-container .floating-input-bar.visible.composer-is-collapsed > .fi-content-stack { position: static !important; bottom: auto !important; padding: 0 !important; background: transparent !important; }
 .floating-input-bar > .composer-expand { margin-left: auto; flex: none; }
+/* 后台终端视图（非卡片视图）收起、且没有提问 / 授权 / 选线程块时（#2795）：整栏高度为 0，终端占满到底；
+   「展开输入框」悬浮在右下角 ▲▼ 翻页按钮左边，小而半透明，悬停或键盘聚焦时不透明。
+   有这些块（它们绝对定位浮在栏顶之上）或卡片视图时仍是上面的矮栏，按钮在栏内，不压作答按钮。 */
+:root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) {
+  position: relative; height: 0 !important; padding: 0 !important; border: 0 !important; overflow: visible !important;
+}
+:root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) > .fi-content-stack { padding: 0 !important; }
+:root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) > .composer-expand {
+  position: absolute; bottom: 10px; right: 78px; z-index: 75; margin: 0;
+  padding: 2px 8px; font-size: 11.5px; line-height: 1.4; opacity: .55; box-shadow: 0 2px 8px #0002; /* theme-ok 阴影各主题都取深色 */ transition: opacity .15s;
+}
+:root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) > .composer-expand:is(:hover, :focus-visible) { opacity: 1; }
+@media (hover: none) { :root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) > .composer-expand { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) { :root body #app-container .terminal-panel:not(.card-view-active) > .floating-input-bar.visible.composer-is-collapsed:not(:has(> .fi-content-stack > .codex-native-controls:not([hidden]), form.codex-native-request[data-request-id], form.native-quiet-request[data-request-id], [data-strip="threads-folded"], [data-strip="request-folded"], [data-strip="unknown-result"], [data-strip="unknown-folded"], .codex-native-threads)) > .composer-expand { transition: none; } }
 :root body #mr-input-row.composer-is-collapsed,
 :root body .ap-composer.composer-is-collapsed,
 :root body .wb-basket.composer-is-collapsed {

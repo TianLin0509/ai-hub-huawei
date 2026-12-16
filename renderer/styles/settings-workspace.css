@@ -102,3 +102,10 @@
  #cfg-sections{padding-inline:6px}
  #cfg-sections button{padding-inline:9px;gap:7px;font-size:13px}
 }
+/* #2757 窗口矮（≤810px）又不够宽时，上面那条把设置主表顶到距窗口顶 15px，右上角 ✕ 正好落进
+   Windows 自己画的最小化 / 最大化 / 关闭按钮区（titleBarOverlay，右上约 136×44，永远盖在网页之上），
+   点 ✕ 实际点到的是系统按钮。这时整块往下让出工具栏高度；够宽（✕ 本来就在系统按钮左边）或够高时外观不变。 */
+@media(max-height:810px) and (max-width:1500px){
+ #config-modal:has(#cfg-sections):has(#config-main-view:not(.hidden)){padding-top:var(--app-toolbar-h,44px)}
+ #config-modal .config-modal-content:has(#cfg-sections):has(#config-main-view:not(.hidden)){height:calc(100vh - var(--app-toolbar-h,44px) - 16px);max-height:calc(100vh - var(--app-toolbar-h,44px) - 16px)}
+}

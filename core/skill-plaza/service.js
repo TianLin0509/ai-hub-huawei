@@ -219,6 +219,8 @@ class SkillPlazaService {
         `读 AgentCenter 超过 ${Math.round(this.sourceTimeoutMs / 1000)} 秒没读完`);
     } catch (error) { return { present: true, items: [], error: error.message || '读取 AgentCenter 失败' }; }
     if (!res?.available) return { present: false, items: [], reason: res?.reason || '这台电脑没装 CodeAgent，AgentCenter 的技能暂时用不了' };
+    // 还没同步过 AI 市场是正常状态（#2812）：不算失败，只在来源旁就地说明去哪弄
+    if (res.code === 'MARKET_MISSING') return { present: true, items: [], reason: '还没同步 AI 市场：在 CodeAgent 里运行一次 /plugin，再刷新' };
     // CodeAgent 在、但市场清单读失败（list 把原因放在 reason 里）：按失败就地报，不当成「没有技能」
     if (!(res.rows || []).length && res.reason) return { present: true, items: [], error: res.reason };
     // 公司真机（Q-1209-02）aimarket 清单里的研发技能以 plugin 套件形式发布（如 codebase-win / developer-test-agent），
@@ -337,7 +339,7 @@ class SkillPlazaService {
         ...(c.weclaw.error ? { error: c.weclaw.error } : {}), ...(c.weclaw.reason ? { reason: c.weclaw.reason } : {}) },
         local: { count: c.local.length, ...(c.localError ? { error: c.localError } : {}) },
         agentcenter: { present: c.market.present, count: c.market.items.length, ...(c.market.error ? { error: c.market.error } : {}),
-          ...(c.market.present ? {} : { reason: c.market.reason }) },
+          ...(!c.market.present || (!c.market.items.length && c.market.reason) ? { reason: c.market.reason } : {}) },
         community: { present: true, count: c.community.items.length },
         'codeagent-expert': { present: experts.present, count: experts.items.length, ...(experts.error ? { error: experts.error } : {}), ...(experts.reason ? { reason: experts.reason } : {}) },
         cloud: { ...cloud, count: extra.length, agc: !!(this.agc && safePresent(this.agc)) } },

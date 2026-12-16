@@ -14,7 +14,7 @@ test('只粘一串不带 sk- 的 Key 也能识别', () => {
     const r = parsePastedSource(k, OPT);
     assert.equal(r.key, k.trim().replace(/"/g, ''), k);
     assert.ok(!codes(r).includes('no_key'), k);
-    assert.equal(r.kind, 'dept', '没写地址时维持现有默认归类');
+    assert.equal(r.kind, null, '没写地址、又不是 sk- 开头：不再默认当部门网关（12-16 需求，见 unit-20261216-bare-key-need-url-2733）');
   }
 });
 

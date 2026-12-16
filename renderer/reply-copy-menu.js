@@ -148,18 +148,21 @@ const CHROME = ['button', 'script', 'style', 'link', 'iframe', 'object', 'embed'
   '.code-copy', '.code-toggle', '.body-fold-toggle', '.mr-gc-code-copy', '.mr-ft-cursor', '.mr-truncated-hint', '.conversation-entry-head',
   '.conversation-long-preview', '.stream-cursor', '.reply-copy', '[data-copy-exclude]'].join(',');
 // 导出 HTML 的内联样式是给外部软件（聊天软件、邮件、Word）用的固定浅色，不随 Hub 主题变。
+// Word、OneNote 导入剪贴板 HTML 时表格不继承外层字号（回落到默认字号），正文块各自写同一套字体字号；用 pt（10.5pt = 14px）。
+const BASE_FONT = "font-family:'Microsoft YaHei','Segoe UI',sans-serif;font-size:10.5pt;";
 const STYLE = {
-  TABLE: 'border-collapse:collapse;margin:6px 0;',
-  TH: 'border:1px solid #c8ccd2;padding:4px 8px;background:#f2f4f7;font-weight:bold;text-align:left;', // theme-ok 导出给外部软件的固定浅色
-  TD: 'border:1px solid #c8ccd2;padding:4px 8px;', // theme-ok 导出给外部软件的固定浅色
+  TABLE: BASE_FONT + 'border-collapse:collapse;margin:6px 0;',
+  TH: BASE_FONT + 'border:1px solid #c8ccd2;padding:4px 8px;background:#f2f4f7;font-weight:bold;text-align:left;', // theme-ok 导出给外部软件的固定浅色
+  TD: BASE_FONT + 'border:1px solid #c8ccd2;padding:4px 8px;', // theme-ok 导出给外部软件的固定浅色
+  LI: BASE_FONT,
   PRE: 'background:#f6f8fa;border:1px solid #e1e4e8;border-radius:4px;padding:8px 10px;font-family:Consolas,Menlo,monospace;font-size:12px;white-space:pre-wrap;', // theme-ok 导出用
   CODE: 'font-family:Consolas,Menlo,monospace;background:#f2f4f7;padding:0 3px;border-radius:3px;', // theme-ok 导出用
   BLOCKQUOTE: 'margin:6px 0;padding:2px 10px;border-left:3px solid #c8ccd2;color:#555;', // theme-ok 导出用
   H1: 'font-size:20px;margin:10px 0 6px;', H2: 'font-size:18px;margin:10px 0 6px;', H3: 'font-size:16px;margin:8px 0 4px;',
-  H4: 'font-size:15px;margin:8px 0 4px;', P: 'margin:4px 0;', UL: 'margin:4px 0;padding-left:22px;', OL: 'margin:4px 0;padding-left:22px;',
+  H4: 'font-size:15px;margin:8px 0 4px;', P: BASE_FONT + 'margin:4px 0;', UL: 'margin:4px 0;padding-left:22px;', OL: 'margin:4px 0;padding-left:22px;',
   HR: 'border:0;border-top:1px solid #d0d4da;margin:8px 0;', // theme-ok 导出用
 };
-const WRAP_STYLE = "font-family:'Microsoft YaHei','Segoe UI',sans-serif;font-size:14px;line-height:1.6;color:#1f2328;"; // theme-ok 导出用
+const WRAP_STYLE = BASE_FONT + 'line-height:1.6;color:#1f2328;'; // theme-ok 导出用
 const KEEP_ATTRS = { A: ['href'], IMG: ['src', 'alt', 'width', 'height'], OL: ['start'], TD: ['colspan', 'rowspan', 'align'], TH: ['colspan', 'rowspan', 'align'] };
 
 // 地址白名单：先去掉控制字符和空白（java\tscript: 这类写法），再看协议。

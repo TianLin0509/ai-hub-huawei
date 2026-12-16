@@ -73,6 +73,13 @@ function findUrls(text) {
     const v = m[0].replace(TRAIL, '');
     if (!out.includes(v)) out.push(v);
   }
+  // 协议写坏的地址（https:/host、https:host）也取出来，交给后面的格式检查报错，免得被当成没写地址（#2733 二审核对 P1-4）。
+  if (!out.length) {
+    // 冒号后必须紧跟主机名：带点的域名，或后接端口 / 路径的短主机名（localhost:8000、gpu01/v1），
+    // 免得把通知里的「启用 HTTPS：是」当成坏地址（#2733 第三、四轮核对）。
+    const bad = text.match(/\bhttps?:\/?(?!\/)[A-Za-z0-9-]+(?:(?:\.[A-Za-z0-9-]+)+|(?=[:/]))[^\s"'<>`]*/i);
+    if (bad) out.push(bad[0].replace(TRAIL, ''));
+  }
   // 有标签但没写 http(s):// 的地址（「地址 models.example.com/v1」）
   if (!out.length) {
     const re = new RegExp(`${URL_LABEL}${SEP}([A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+(?::\\d+)?(?:/[^\\s"'<>,;]*)?)`, 'i');
@@ -110,11 +117,28 @@ const PROBLEM_TEXT = {
   key_short: 'API Key 长度不足，可能复制时被截断。请检查后重新粘贴。',
   multiple_keys: '识别到多个 API Key，已使用第一个。如需使用其他 Key，请只粘贴对应的一段。',
   url_invalid: '接口地址格式不正确，应以 http:// 或 https:// 开头。',
+  need_url: '这串 Key 不是部门网关格式（部门网关 Key 以 sk- 开头），请在下方填上它的接口地址（通常以 /v1 结尾）再连接。',
 };
 const problem = code => ({ code, message: PROBLEM_TEXT[code] });
 
+// 归属：地址是部门默认网关、或没写地址但 Key 是部门网关格式（sk- 开头）→ dept；其他地址 → own；
+// 没写地址、Key 又不是 sk- 开头 → null（无法判定归属，界面就地要地址，不再默认当部门网关去连，#2733）。
+// 地址必须是完整的 http(s):// 地址；无协议、拼错的一律不算（审查 P1-2）。
+// 先看原文：必须是 http:// 或 https:// 加主机名；https:/host 这类少一个斜杠的 URL 构造器会放过，这里拦下（#2733 第二家审查 P1-3）。
+function isHttpUrl(url) {
+  const u = String(url || '').trim();
+  if (!/^https?:\/\/[^/\s?#]/i.test(u)) return false;
+  try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; }
+}
+function kindOf(key, url, defaultHost = defaultGatewayHost()) {
+  const u = String(url || '').trim();
+  if (!key) return null;
+  if (!u) return String(key).startsWith('sk-') ? 'dept' : null;
+  if (!isHttpUrl(u)) return null;
+  return defaultHost && new URL(u).host.toLowerCase() === defaultHost ? 'dept' : 'own';
+}
+
 // 识别整段文本 → { key, url, model, kind: 'dept'|'own'|null, problems: [{ code, message }] }
-// kind：没有地址或地址是部门默认网关 → dept；其他地址 → own；没识别到可用 key → null。
 function parsePastedSource(text, { defaultHost = defaultGatewayHost() } = {}) {
   const t = normalizeText(text);
   const problems = [];
@@ -130,13 +154,14 @@ function parsePastedSource(text, { defaultHost = defaultGatewayHost() } = {}) {
   else problems.push(problem('no_key'));
 
   let url = baseOf(pickUrl(findUrls(t), t));
-  if (url) { try { new URL(url); } catch { problems.push(problem('url_invalid')); url = ''; } }
+  if (url && !isHttpUrl(url)) { problems.push(problem('url_invalid')); url = ''; }
   const model = findModel(t);
   let kind = null;
-  if (key && !problems.some(p => p.code === 'key_short')) {
-    let host = '';
-    try { host = url ? new URL(url).host.toLowerCase() : ''; } catch { host = ''; }
-    kind = !url || (defaultHost && host === defaultHost) ? 'dept' : 'own';
+  // 粘的地址写错了：不回落成部门网关（sk- Key 也不行），界面就地要地址（#2733 第二家审查 P1-4）。
+  if (key && !problems.some(p => p.code === 'key_short' || p.code === 'url_invalid')) {
+    kind = kindOf(key, url, defaultHost);
+    // 地址写错了就只报地址格式（界面同样就地展开地址框），不再叠一句「请填地址」（审查 P1-3）。
+    if (!kind && !problems.some(p => p.code === 'url_invalid')) problems.unshift(problem('need_url'));
   }
   return { key, url, model, kind, problems };
 }
@@ -147,4 +172,4 @@ function maskKey(key) {
   return k ? (k.startsWith('sk-') ? 'sk-…' : '…') + k.slice(-4) : '';
 }
 
-module.exports = { parsePastedSource, maskKey, normalizeText, PROBLEM_TEXT };
+module.exports = { parsePastedSource, kindOf, isHttpUrl, baseOf, maskKey, normalizeText, PROBLEM_TEXT };

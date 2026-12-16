@@ -13,7 +13,8 @@ test('唤醒浮条已并入状态行：量输入栏高度不再有要跳过的�
   assert.ok(!src.includes('FLOATING_BAR_OVERLAY_STRIPS'));
   assert.ok(!src.includes('wake-status-strip'));
   const fn = src.slice(src.indexOf('function measureFloatingBarVisualHeight'), src.indexOf('function measureFloatingBarVisualHeight') + 900);
-  assert.ok(fn.includes("if (getComputedStyle(child).display === 'none') continue;"));
+  // #2795 起先取 style 再判 display（顺带跳过收起后悬浮的「展开输入框」）。
+  assert.ok(fn.includes("const style = getComputedStyle(child);") && fn.includes("if (style.display === 'none') continue;"));
 });
 
 test('输入栏子元素增删时重量卡片层底边，断开时一并断开', () => {

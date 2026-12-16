@@ -49,6 +49,15 @@
 .au-msg.bad:hover .hub-err-assist, .au-msg.bad:focus-within .hub-err-assist { opacity: 1; }
 .hub-sticky-notice:hover .hub-err-assist, .hub-sticky-notice:focus-within .hub-err-assist { opacity: 1; }
 .hub-sticky-notice .hub-err-assist-host { display: flex; margin-top: 4px; }
+/* #2758 右上角报错浮条是一行（nowrap）：「已知解法」块和看不见的求助按钮原先也排在这一行里，
+   报错原文被挤成 0 宽、解法冲出窗口右边，悬停前还白占 200 多 px。报错级改成可换行：
+   原文独占第一行（仍是一行省略、悬停看全文），解法另起一行正常换行，求助按钮悬停 / 聚焦时才在下一行出现。 */
+.hub-sticky-notice[data-level="error"] .hub-sticky-notice-text { flex-wrap: wrap; }
+.hub-sticky-notice[data-level="error"] .hub-sticky-notice-line { flex: 1 1 0; }
+.hub-sticky-notice[data-level="error"] .hub-err-known { order: 1; flex: 1 1 100%; white-space: normal; }
+.hub-sticky-notice[data-level="error"] .hub-err-assist-host { order: 2; flex: 1 1 100%; justify-content: flex-end; margin-top: 2px; }
+/* 平时只做视觉隐藏、不用 display:none：键盘 Tab 仍能按顺序走到求助按钮，聚焦即回到正常位置（审查 P1）。 */
+@media (hover: hover) { .hub-sticky-notice[data-level="error"]:not(:hover):not(:focus-within) .hub-err-assist-host { position: absolute; left: 0; top: 0; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); pointer-events: none; } }
 #new-session-error .hub-err-card { margin: 0; }
 #new-session-error:has(.hub-err-card) { padding: 0; border: 0; background: transparent; }
 

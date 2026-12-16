@@ -41,6 +41,12 @@ function sourceNotices(sources = {}) {
   return out;
 }
 
+/** 来源为空时在来源名下就地给的灰色说明（纯函数，单测用）：目前只有「还没同步 AI 市场」。 */
+function sourceHint(key, sources = {}) {
+  const s = key === 'agentcenter' ? sources.agentcenter : null;
+  return s && s.present && !s.count && !s.error && s.reason ? s.reason : '';
+}
+
 /** 卡片上那颗按钮：随档位与来源变（纯函数，单测用）。 */
 function cardAction(item) {
   if (item.use === 'installed') return REMOVABLE.has(item.source) ? { op: 'remove', label: '移除' } : item.source === 'codeagent-expert' ? { op: 'detail', label: '详情' } : { op: 'manage', label: '管理' };
@@ -396,7 +402,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
     }).join('');
     const srcs = visibleSources().map(k => {
       const n = (data.items || []).filter(i => i.source === k).length;
-      return `<label class="spz-src"><input type="checkbox" data-spz-source="${k}"${enabled.has(k) ? ' checked' : ''}><span>${esc(SOURCES[k])}</span><em>${n}</em></label>`;
+      const hint = n ? '' : sourceHint(k, data.sources);
+      return `<label class="spz-src"><input type="checkbox" data-spz-source="${k}"${enabled.has(k) ? ' checked' : ''}><span>${esc(SOURCES[k])}</span><em>${n}</em></label>`
+        + (hint ? `<div class="spz-sn">${esc(hint)}</div>` : '');
     }).join('');
     side.innerHTML = `<div class="spz-cats">${cats}</div><div class="spz-sh">来源</div><div class="spz-srcs">${srcs}</div>`;
   }
@@ -591,4 +599,4 @@ function importDepsNote(skippedDirs) {
   return names.length ? `；没有带上 ${names.join('、')} 这类依赖目录，用之前在技能目录里按说明安装一次依赖` : '';
 }
 
-module.exports = { createSkillPlazaPage, cardAction, filterItems, sourceNotices, importDepsNote, cardBadge, withCloudResults };
+module.exports = { createSkillPlazaPage, cardAction, filterItems, sourceNotices, sourceHint, importDepsNote, cardBadge, withCloudResults };
