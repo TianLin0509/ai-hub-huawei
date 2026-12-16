@@ -214,7 +214,9 @@ test('snapshot health, lockHolder and red-zone advice derive from shared state',
 test('enabled IPC includes sticker actions, confirmed logout, event-driven summary dedupe and persistent policy', async t => {
   const { board } = fixture(t); let logouts = 0;
   const app = ipc(board, { service: { blackboard: board, logout: async () => { logouts++; return { ok: true }; } } });
-  assert.equal(app.handlers.size, 13);
+  assert.equal(app.handlers.size, 15);
+  assert.ok(app.handlers.has('welink-blackboard:add-stickers'));
+  assert.ok(app.handlers.has('welink-blackboard:open-sticker-folder'));
   assert.ok(app.handlers.has('welink-blackboard:prepare-stickers'));
   assert.ok(app.handlers.has('welink-blackboard:cancel-stickers'));
   assert.ok(app.handlers.has('welink-blackboard:open-sticker-client'));
@@ -428,6 +430,8 @@ test('P2-4/P2-5/P2-7: managed cli.source preserved, AUTH_FAILURE & --version sta
   assert.equal(handlers.has('welink-blackboard:prepare-stickers'), false);
   assert.equal(handlers.has('welink-blackboard:cancel-stickers'), false);
   assert.equal(handlers.has('welink-blackboard:open-sticker-client'), false);
+  assert.equal(handlers.has('welink-blackboard:add-stickers'), false);
+  assert.equal(handlers.has('welink-blackboard:open-sticker-folder'), false);
   assert.equal((await handlers.get('welink-blackboard:snapshot')(null, {})).ok, false);
   reg.dispose();
   // Passing no blackboard at all with enabled=false also does not throw or read disk.

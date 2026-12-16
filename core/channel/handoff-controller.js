@@ -968,11 +968,10 @@ class ChannelController extends EventEmitter {
     if (okResult(r)) { st.outbox.markConfirmed(entry.id); this._emit(st); return r; }
     // W-E 回合中插话：已写进引擎但引擎还没读到（要等当前工具结束）。条目保持「已发未确认」，
     // 等会话回显后由宿主调 confirmSubmitted() 确认；回显前断线则按会话记录对账、必要时补发。
-    if (r.ok !== false && r.sendStatus === 'steered') {
-      if (r.userMessageId) st.outbox.note(entry.id, { userMessageId: r.userMessageId });
-      this._emit(st);
-      return r;
-    }
+    // 2026-12-15：CLI 正在跑工具时，CodeAgent / DSH 卡片把新消息收进自己的排队（sendStatus=queued），
+    // 本轮结束才开新回合写进会话记录。它和插话一样是「写入方已收下、等回显」，不是结果不明：
+    // 记下「已收下」，对账时同一连接还活着就继续等回显，不翻成「可能没送到」（虚警根治）。
+    if (this._noteAccepted(st, entry, r, false)) { this._emit(st); return r; }
     if (r.userMessageId) st.outbox.note(entry.id, { userMessageId: r.userMessageId });
     if (r.notSent) {
       // 写入方已经死了：不报错，留在待发箱交给兜底策略。
@@ -1015,12 +1014,52 @@ class ChannelController extends EventEmitter {
     return true;
   }
 
+  /**
+   * 写入方亲口收下了（原生排队 queued / 插话 steered）：只记在内存里、只对当前这条连接有效（复审 P1-1）——
+   * Hub 重启后内存清空、结构化重连（_reconnect）时清掉：原生队列可能已随旧连接丢失，这时没有证据，照旧交给人核对。
+   * flushed=true：经待发箱放行发出的，界面还没收到这条的结算，回显时补发送达结算（复审 P1-2）。
+   */
+  _noteAccepted(st, e, r, flushed) {
+    if (!e || !r || r.ok === false || !['queued', 'steered'].includes(r.sendStatus)) return false;
+    (st.accepted ||= new Map()).set(e.id, { via: r.sendStatus });
+    // 「还欠界面一次送达结算」单独记：原生队列暂停只撤销「已收下」证据，不撤这一条（复审第二轮 P1）。
+    if (flushed) (st.settleOnEcho ||= new Set()).add(e.id);
+    // 调用方没带提交号时用原生会话生成的那个回填，回显才对得上号（复审 Antigravity P1-4）。
+    const fill = { ...(r.userMessageId ? { userMessageId: r.userMessageId } : {}),
+      ...(!e.clientSubmissionId && r.clientSubmissionId ? { clientSubmissionId: r.clientSubmissionId } : {}) };
+    if (Object.keys(fill).length) st.outbox.note(e.id, fill);
+    return true;
+  }
+
+  /** 原生排队把这条暂停或派发失败（queue-held / queue-dispatch-failed）：不再算「已收下」，之后按原规则对账、交给人。 */
+  unacceptSubmitted(sessionId, clientSubmissionId) {
+    const st = this.states.get(sessionId);
+    if (!st || !clientSubmissionId || !st.accepted?.size) return false;
+    const e = st.outbox.list().find(x => x.clientSubmissionId === clientSubmissionId && x.state === 'sent');
+    if (!e || !st.accepted.delete(e.id)) return false;
+    this._diag(st, 'unaccepted', { id: e.id });
+    return true;
+  }
+
   confirmSubmitted(sessionId, clientSubmissionId) {
     const st = this.states.get(sessionId);
     if (!st || !clientSubmissionId) return false;
-    const e = st.outbox.list().find(x => x.clientSubmissionId === clientSubmissionId && x.state === 'sent');
+    const e = st.outbox.list().find(x => x.clientSubmissionId === clientSubmissionId && (x.state === 'sent' || x.state === 'unsure'));
     if (!e) return false;
+    const wasUnsure = e.state === 'unsure';
+    st.accepted?.delete(e.id);
+    const owed = !!st.settleOnEcho?.delete(e.id);
     st.outbox.markConfirmed(e.id);
+    // 已被标成「可能没送到」的，或经放行发出后进了原生排队的：回显证明送到了，补一次送达结算，
+    // 界面据此收起「可能没送到」卡和重发条、补上送达小标（2026-12-15）。
+    if (wasUnsure || owed) {
+      const r = { ok: true, sendStatus: 'ok', lateConfirmed: true };
+      this._diag(st, 'late-confirmed', { id: e.id, wasUnsure });
+      this._settleWaiter(st, e.id, r);
+      this._settled(st, e, 'delivered', r);
+      try { this.emit('outbox-delivered', { sessionId: st.sessionId, outboxId: e.id, clientSubmissionId: e.clientSubmissionId || null,
+        source: e.source, replay: false, result: { ok: true, sendStatus: 'ok', unconfirmed: false, error: null } }); } catch {}
+    }
     this._emit(st);
     return true;
   }
@@ -1584,6 +1623,7 @@ class ChannelController extends EventEmitter {
         : auto && to === 'pty' ? `已转到终端继续 · 原因：${reason || '结构化通道失败'}` : null;
       this._setChannel(st);
       step(9);
+      st.accepted?.clear(); // 冷交接换了写入方：旧连接收下的排队不再作为「已收下」的证据（复审 Antigravity P1-2）
       if (!userAction) await this._flush(st, { sourceExited });
       // 冲刷期间被强制出口取代 / 会话关闭：交接标记与状态归新操作，不清、不改。
       if (!coldLive()) return this._superseded(st, Object.assign(new Error('冷接已被取代'), { code: 'SUPERSEDED' }), to);
@@ -1758,6 +1798,7 @@ class ChannelController extends EventEmitter {
     this.host.persistHandoff?.(st.sessionId, null);
     this._diag(st, 'force-terminal-done', { from, ms: this.now() - started, sourceExited });
     this._emit(st);
+    st.accepted?.clear(); // 强制打开终端：结构化写入方已停或被取代（复审 Antigravity P1-2）
     await this._flush(st, { sourceExited });
     return { ok: true, channel: 'pty' };
   }
@@ -2191,7 +2232,14 @@ class ChannelController extends EventEmitter {
       for (const e of sent.sort((a, b) => (a.sentAt || 0) - (b.sentAt || 0))) {
         const tail = bySince.get(JSON.stringify(e.cursor ?? null));
         const verdict = Outbox.judge(e, tail.userEntries, used, { cleanText: this.host.cleanUserText });
-        if (verdict === 'confirmed') st.outbox.markConfirmed(e.id);
+        if (verdict === 'confirmed') {
+          st.outbox.markConfirmed(e.id);
+          st.accepted?.delete(e.id);
+          if (st.settleOnEcho?.delete(e.id)) this._settled(st, e, 'delivered', { ok: true, sendStatus: 'ok', lateConfirmed: true });
+        }
+        // 写入方亲口收下了（原生排队 / 插话），只是这一轮还没结束、会话记录里还没有：来源活着就继续等回显
+        // （回显时 confirmSubmitted 结清），不打扰用户；来源死了才按下面的规则补发或交给人。
+        else if (st.accepted?.has(e.id) && !sourceExited) this._diag(st, 'awaiting-echo', { id: e.id, accepted: st.accepted.get(e.id).via, verdict });
         // 自动补发只限「来源确认已死 + 对账完整 + 确实缺这一条」；其余交给人。
         else if (verdict === 'missing' && sourceExited && tail.complete === true && (e.replayCount || 0) < MAX_REPLAYS
             && autoReplayAllowed(e)) {
@@ -2260,6 +2308,7 @@ class ChannelController extends EventEmitter {
         try { claimed = st.outbox.markSent(e.id, { cursor }); }
         catch (error) { this._diag(st, 'outbox-write-failed', { id: e.id, error: error.message }); break; }
         if (!claimed) continue;
+        st.accepted?.delete(e.id); st.settleOnEcho?.delete(e.id); // 补发 / 重发是新的一次尝试，上一次的标记不沿用
         this._diag(st, 'release', { id: e.id, replay, ...(typed ? { via: 'terminal' } : {}) });
         const opts = { ...(e.payload || {}), ...(e.clientSubmissionId ? { clientSubmissionId: e.clientSubmissionId } : {}) };
         if (typed) st.typing = true;
@@ -2287,6 +2336,14 @@ class ChannelController extends EventEmitter {
         }
       } finally { st.inflightSends = Math.max(0, (st.inflightSends || 1) - 1); }
       if (okResult(r)) st.outbox.markConfirmed(e.id);
+      // 放行后原生会话收进自己的排队 / 插话（复审 P1-2）：等回显再结算送达（confirmSubmitted 补发），这里不报「已送达」；
+      // 等结果的调用方（群聊 / 组队）照旧拿到这次回执。
+      else if (this._noteAccepted(st, e, r, true)) {
+        this._settleWaiter(st, e.id, r);
+        this._emit(st);
+        if (typed) { if (st.outbox.pendingCount() > 0) this._watchAttachedRelease(st); break; }
+        continue;
+      }
       else if (r?.notSent) {
         // 打进 TUI 时被拒（输入框突然有了草稿、遮挡出现）：本人的话不丢，留在待发箱，等终端再次空闲时重来。
         if (typed && e.source === 'user') {
@@ -2435,6 +2492,7 @@ class ChannelController extends EventEmitter {
   }
 
   async _reconnect(st, reason) {
+    st.accepted?.clear(); // 换了连接：旧连接收下的排队不再作为「已收下」的证据（复审 P1-1）
     const ctx = this._ctx(st);
     let live = () => true;
     const check = () => { if (!live()) throw Object.assign(new Error('重连已被取代'), { code: 'SUPERSEDED' }); };

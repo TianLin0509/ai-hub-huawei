@@ -2401,7 +2401,10 @@ function createGroupChatDispatcher(deps) {
           const wakingQueued = !!_roomQueueMessageId && awakeMembers.length < (meeting.subSessions?.length || 0);
           if (wakingQueued) markRoomQueueWaking(meetingId, _roomQueueMessageId, true);
           try {
-            woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent,
+            // 正文点名能否盖过头像快照：与下方正式路由同一个判断（编排房、工作流等不盖），唤醒只叫醒真正的收件人。
+            const mentionOverride = recipientSids !== undefined && !silent && !workflowRun && !meeting.orchestration?.enabled
+              && !meeting.serialWorkflow?.enabled && !DevFile.enabled(meeting) && !DevDiscuss.isDiscussing(meeting);
+            woken = await prepareTurnTargets(meeting, { targetMemberIds, recipientSids, userInput, silent, mentionOverride,
               restartCardSids, awakeMembers, isInterrupted: interruptedSinceStart });
           } finally { if (wakingQueued) markRoomQueueWaking(meetingId, _roomQueueMessageId, false); }
         } catch (error) { warn('[groupchat] wake dormant members failed:', error && error.message); }

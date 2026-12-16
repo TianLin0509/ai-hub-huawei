@@ -221,6 +221,15 @@
 .wbb-stickers .wbst-preview img{width:42px;height:42px;object-fit:contain}
 .wbb-stickers .wbst-preview img+img{margin-left:-10px}
 .wbb-stickers .wbst-footer{padding-top:9px;border-top:1px solid var(--hw-line)}
+.wbb-stickers .wbst-wait{flex:1;min-width:0;background:var(--hw-brand-soft);border-radius:var(--hw-r-sm);padding:8px 14px;color:var(--hw-text-2);line-height:1.6}
+.wbb-stickers .wbst-steps{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--hw-text-1);font-size:var(--hw-fs-14)}
+.wbb-stickers .wbst-k{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--hw-brand);color:var(--hw-text-on);font-size:12px;font-weight:600}
+.wbb-stickers .wbst-k.ok{background:var(--hw-green)}
+.wbb-stickers .wbst-arr{color:var(--hw-text-3);margin:0 4px}
+.wbb-stickers .wbst-cd{margin-left:8px;font-variant-numeric:tabular-nums;color:var(--wbb-info)}
+.wbb-stickers .wbst-text strong.wbst-ok{color:var(--wbb-ok)}
+.wbb-stickers .wbst-text strong.wbst-warn{color:var(--wbb-warn)}
+.wbb-stickers .wbb-btn.wbst-add{padding:6px 16px;font-size:var(--hw-fs-14)}
 .wbb-stickers .wbst-grid>p{grid-column:1/-1;align-self:center;text-align:center;color:var(--hw-text-2)}
 @media(max-width:1100px){
   .wbb-stickers .wbst-grid{grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(3,minmax(0,1fr))}

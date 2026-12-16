@@ -8,15 +8,14 @@
 //   - 只唤醒「档位允许成员休眠」或「本来就是被自动休眠收走」的成员：高配档、从没被自动休眠过的群聊，行为与原来逐字相同。
 
 const { parseGroupTargets } = require('../../core/group-mentions');
-const { isAcpCard } = require('../../core/groupchat-native-member');
 
 const WAKE_TIMEOUT_MS = 60 * 1000;
 // 被自动休眠收走的原因（闲置巡检、内存紧张）：高配档里群聊成员从不会因这两条被收，见到就说明是档位收的，切回高配后也要唤醒。
 const AUTO_SUSPEND_REASONS = new Set(['idle-timeout', 'memory-pressure']);
 // 因 Hub 关闭 / 重启而休眠的原因（关机收尾、进程意外退出、没记原因的旧记录）；用户手动休眠是 'user-suspend'，不在其中。
 const RESTART_SUSPEND_REASONS = new Set(['', 'shutdown-cancelled', 'process-exit']);
-// 用户在群里点名或群发时要先唤醒，否则这条话发不出去。终端成员不在此列（行为同原来）。
-// DSH / Claude 只在群聊发版开关打开时算（开关关时它们按终端恢复，同 main，core/card-run-mode.js groupChatMembersEnabled）。
+// prepareTurn 不再按它筛选；留着给别处判断「这名成员按原生方式恢复」用。
+// DSH / Claude 只在群聊发版开关打开时算（开关关时它们按终端恢复，core/card-run-mode.js groupChatMembersEnabled）。
 function nativeGroupMember(meta, config) {
   if (!meta) return false;
   const acpCard = meta.runtimeBackend === 'acp' && meta.channel !== 'pty' && !meta.cardTerminal
@@ -37,7 +36,8 @@ function reasonText(error) {
 
 // 纯函数：按派发器同一套规则（dispatcher runGroupChatTurn 的 targetMemberIds / recipientSids / @点名）解出这轮目标 sid。
 // roster：醒着的成员（groupMembersForMeeting）+ 休眠成员的替身（sid、index、memberId、标题）。
-function resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput } = {}, roster = []) {
+// mentionOverride：正文点名能否盖过头像快照（派发器按房型算好传进来；编排房、工作流等为 false）。没传按 true（旧调用方）。
+function resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput, mentionOverride = true } = {}, roster = []) {
   const subs = Array.isArray(meeting && meeting.subSessions) ? meeting.subSessions : [];
   let ids = targetMemberIds;
   if (recipientSids !== undefined) {
@@ -47,7 +47,7 @@ function resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput 
   let routed = explicit.length
     ? { targets: roster.filter(m => explicit.includes(String(m.memberId || '').toLowerCase())), mentions: explicit }
     : parseGroupTargets(userInput || '', roster, meeting && meeting.participants);
-  if (recipientSids !== undefined) {
+  if (recipientSids !== undefined && mentionOverride !== false) {
     const mentioned = parseGroupTargets(userInput || '', roster, meeting && meeting.participants, true);
     if (mentioned.mentions.length && !mentioned.mentions.includes('all')) routed = mentioned;
   }
@@ -88,24 +88,24 @@ function createTierMemberWake({
 
   // 派发器开跑前调。返回 null = 不用管（同原来）；{ abort, reason } = 目标全都发不出去，本轮直接返回这句原因；
   // 其余返回 { woke, failed, interrupted }，interrupted 表示唤醒期间用户点了停止。
-  async function prepareTurn(meeting, { targetMemberIds, recipientSids, userInput, awakeMembers = [], restartCardSids = [],
+  async function prepareTurn(meeting, { targetMemberIds, recipientSids, userInput, mentionOverride = true, awakeMembers = [], restartCardSids = [],
     isInterrupted = () => false } = {}) {
     if (!meeting || !meeting.groupChat) return null;
     const dormant = dormantRoster(meeting);
     if (!dormant.length) return null;
     const tierOn = enabled();
-    let config = null;
-    const configOf = () => { if (!config) { try { config = getConfig() || {}; } catch { config = {}; } } return config; };
     // 档位没开、也没有被自动休眠收走的成员：一个都不碰（高配档默认路径）。
-    // 例外：Hub 关闭时还在答的卡片成员（A 线 restartCardSids）、因 Hub 重启而休眠的原生群成员（624a4711b），被点名或群发时先唤醒；手动休眠仍按档位规则。
+    // 例外：因 Hub 关闭 / 重启而休眠的成员，被点名或群发时先唤醒再派发，手动休眠（user-suspend）仍按档位规则。
+    //   原生成员（卡片、结构化）见 624a4711b；终端成员（#827，2026-12-16）同样唤醒——以前它们不在此列，
+    //   重启后群发整条落成「当前没有在线成员，消息未发出」，要用户再点「唤醒并重发」；那个按钮走的也是同一个 resumeSession，
+    //   唤醒后首条消息由 core/group-chat-watcher.js waitCliReady 等终端就绪再贴（含 Kimi 信任框等）。
     const wakeable = dormant.filter(d => {
       const reason = String(d.meta && d.meta.suspendReason || '');
       return tierOn || AUTO_SUSPEND_REASONS.has(reason)
-        || (restartCardSids.includes(d.sid) && RESTART_SUSPEND_REASONS.has(reason) && isAcpCard(d.meta))
-        || (RESTART_SUSPEND_REASONS.has(reason) && nativeGroupMember(d.meta, configOf()));
+        || (RESTART_SUSPEND_REASONS.has(reason) && !!d.meta);
     });
     if (!wakeable.length) return null;
-    const targets = resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput }, [...awakeMembers, ...dormant]);
+    const targets = resolveTargetSids(meeting, { targetMemberIds, recipientSids, userInput, mentionOverride }, [...awakeMembers, ...dormant]);
     const asleep = wakeable.filter(d => targets.includes(d.sid));
     if (!asleep.length) return null;
     const meetingId = meeting.id;
@@ -125,7 +125,9 @@ function createTierMemberWake({
     const done = { meetingId, phase: 'done', count: asleep.length, woke, reachable, interrupted, failed: failed.map(f => ({ label: f.label, reason: f.reason })) };
     emit('groupchat-member-wake', done);
     logger?.log?.(`[hardware-tier] 群聊 ${String(meetingId).slice(0, 8)} 派发前唤醒休眠成员 ${asleep.length} 位，失败 ${failed.length} 位${interrupted ? '，期间用户已停止' : ''}`);
-    if (reachable === 0 && !interrupted) return { abort: true, reason: bannerText(done).text, woke, failed };
+    // 目标一个都发不出去：群里还有醒着的成员时不整轮失败，交回派发器按「休眠目标」逐个结算（卡片写原因、给「恢复后重发」，#885）；
+    // 全群都没人醒着才整轮返回这句原因。
+    if (reachable === 0 && !interrupted && !awakeMembers.length) return { abort: true, reason: bannerText(done).text, woke, failed };
     return { woke, failed, interrupted };
   }
 

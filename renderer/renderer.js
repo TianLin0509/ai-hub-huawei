@@ -5960,6 +5960,11 @@ ipcRenderer.on('channel-submission-settled', (_event, payload = {}) => {
   const status = payload.outcome === 'delivered'
     ? (result.unconfirmed ? 'unconfirmed' : result.ok === false ? 'failed' : 'confirmed') : 'not-sent';
   session.channelDelivered = { ...(session.channelDelivered || {}), [id]: status };
+  // 送达（含「可能没送到」之后回显迟到确认）：收起这一提交挂着的重发条，会话在后台时记着的也删掉。
+  if (status === 'confirmed') {
+    require('./composer-resend-strip').forgetConfirmed(composerResendPending, payload.sessionId, id);
+    for (const bar of document.querySelectorAll('.floating-input-bar')) if (bar.dataset.sessionId === payload.sessionId) bar._resendStrip?.clearIfSubmission(id);
+  }
   const sel = `.turn-card.user[data-submission-id="${CSS.escape(String(id))}"], .turn-card.user[data-client-submission-id="${CSS.escape(String(id))}"]`;
   const cards = [...document.querySelectorAll(sel)].filter(card => card.dataset.sessionId === String(payload.sessionId));
   for (const card of cards) {

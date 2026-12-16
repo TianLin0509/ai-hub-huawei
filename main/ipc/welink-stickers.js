@@ -3,6 +3,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { downloadWithFallback } = require('../../core/app-update/downloader');
 const { t } = require('../../core/i18n');
+const { writeScript, runFill } = require('./welink-sticker-fill');
+const FILL_WAIT_SEC = 60;
 
 async function prepareStickers(request, {
   root, cache, pictures, openFolder, download = downloadWithFallback,
@@ -86,13 +88,19 @@ async function prepareStickers(request, {
 
 function registerStickers(ipcMain) {
   const jobs = new Map();
+  const lastDir = new WeakMap();
+  ipcMain.handle('welink-blackboard:open-sticker-folder', async event => {
+    const dir = lastDir.get(event.sender);
+    if (!dir) return { ok:false };
+    try { return { ok: (await require('electron').shell.openPath(dir)) === '' }; } catch { return { ok:false }; }
+  });
   ipcMain.handle('welink-blackboard:cancel-stickers', event => {
     const job = jobs.get(event.sender);
     if (!job || job.saving) return false;
     job.controller.abort();
     return true;
   });
-  ipcMain.handle('welink-blackboard:open-sticker-client', async () => {
+  async function openWelink() {
     const { app, shell } = require('electron');
     if (!app.isPackaged && process.env.WELINK_BLACKBOARD_STUB_FILE) {
       return { ok:false, error:'当前处于离线预览，可在 WeLink 中手动选择图片。' };
@@ -104,9 +112,12 @@ function registerStickers(ipcMain) {
     } catch {
       return { ok:false, error:'暂时无法打开 WeLink，请从开始菜单打开。' };
     }
-  });
-  ipcMain.handle('welink-blackboard:prepare-stickers', async (event, request) => {
-    const {app, shell} = require('electron');
+  }
+  ipcMain.handle('welink-blackboard:open-sticker-client', () => openWelink());
+  // Shared by "save to folder" and "add to WeLink": one job per window, cancellable,
+  // with an overall deadline so the renderer always reaches a final state.
+  async function runJob(event, deadlineMs, work) {
+    const {app} = require('electron');
     const sender = event.sender;
     if (jobs.has(sender)) return {ok:false,error:'上次操作还在进行，请稍后重试。'};
     const job = {controller:new AbortController(),saving:false};
@@ -114,24 +125,25 @@ function registerStickers(ipcMain) {
     const cancel = () => job.controller.abort();
     sender.once('destroyed',cancel);
     let expired = false;
-    const timer = setTimeout(()=>{expired=true;cancel()}, 300000);
+    const timer = setTimeout(()=>{expired=true;cancel()}, deadlineMs);
+    const send = value => { if (!sender.isDestroyed()) sender.send('welink-blackboard:sticker-progress',value); };
     try {
       const sandbox = process.env.HUBH_STICKER_E2E_DIR;
       const isolated = !app.isPackaged && sandbox && process.env.HUB_E2E_ROOT &&
         path.dirname(path.resolve(sandbox)) === path.resolve(process.env.HUB_E2E_ROOT) &&
         process.env.WELINK_BLACKBOARD_STUB_FILE === path.join(sandbox, 'stub.json');
-      const result = await prepareStickers(request, {
-        root: path.join(__dirname, '..', '..', 'renderer', 'assets', 'welink-stickers'),
-        cache:path.join(isolated ? sandbox : app.getPath('userData'),'welink-stickers'),
-        pictures: isolated ? sandbox : app.getPath('pictures'),
-        openFolder: isolated ? async () => 'test' : folder => shell.openPath(folder),
-        signal:job.controller.signal,
-        progress:value=>{
-          job.saving=!!value.saving;
-          if (!sender.isDestroyed()) sender.send('welink-blackboard:sticker-progress',value);
-        }
-      });
+      const base = isolated ? sandbox : app.getPath('userData');
+      const result = await work({job, send, isolated, sandbox, base,
+        prepare: (request, openFolder) => prepareStickers(request, {
+          root: path.join(__dirname, '..', '..', 'renderer', 'assets', 'welink-stickers'),
+          cache:path.join(base,'welink-stickers'),
+          pictures: isolated ? sandbox : app.getPath('pictures'),
+          openFolder,
+          signal:job.controller.signal,
+          progress:value=>{ job.saving=!!value.saving; send(value); }
+        })});
       if (expired && result.cancelled) return {ok:false,error:'内源下载超时，请检查公司网络后重试。'};
+      if (expired && result.fill?.e === 'cancelled') return {...result, fill:{e:'timeout'}};
       return result;
     } catch {
       return {ok:false,count:0,error:'暂时读不到本机表情包，请检查安装目录后重试。'};
@@ -140,6 +152,39 @@ function registerStickers(ipcMain) {
       sender.removeListener('destroyed',cancel);
       jobs.delete(sender);
     }
-  });
+  }
+  ipcMain.handle('welink-blackboard:prepare-stickers', (event, request) => runJob(event, 300000, async ({isolated, prepare}) => {
+    const {shell} = require('electron');
+    return prepare(request, isolated ? async () => 'test' : folder => shell.openPath(folder));
+  }));
+  ipcMain.handle('welink-blackboard:add-stickers', (event, request) => runJob(event, 300000 + (FILL_WAIT_SEC + 45) * 1000, async ({job, send, isolated, base, prepare}) => {
+    const saved = await prepare(request, async () => 'skip');
+    if (!saved.ok) return saved;
+    lastDir.set(event.sender, saved.dir);
+    const out = {...saved, opened:false};
+    if (process.platform !== 'win32') return {...out, fill:{e:'error', why:'platform'}};
+    job.saving = false;
+    // Opening WeLink must not hold the flow: give it 12 s like the old button.
+    const launched = await Promise.race([openWelink(), new Promise(r => setTimeout(() => r({ok:false}), 12000))]);
+    if (job.controller.signal.aborted) return {...out, fill:{e:'cancelled'}};
+    let script;
+    try { script = await writeScript(path.join(base, 'welink-stickers')); }
+    catch { return {...out, fill:{e:'error', why:'script'}}; }
+    const waiting = deadline => send({waiting:true, deadline, count:saved.count, launched:!!launched.ok});
+    if (isolated && !process.env.HUBH_STICKER_E2E_FILL_PROC) {
+      waiting(Date.now() + FILL_WAIT_SEC * 1000);
+      return {...out, fill:{e:'filled', count:saved.count, sent:true, closed:true, ms:0}};
+    }
+    // The hint and countdown appear only once the helper is really watching.
+    const fill = await runFill({
+      dir:saved.dir, script, waitSec:FILL_WAIT_SEC, signal:job.controller.signal,
+      proc: isolated ? process.env.HUBH_STICKER_E2E_FILL_PROC : 'WeLinkPC',
+      onEvent: value => {
+        if (value.e === 'ready') waiting(Number(value.deadline) || Date.now() + FILL_WAIT_SEC * 1000);
+        else if (value.e === 'found') send({filling:true});
+      }
+    });
+    return {...out, fill};
+  }));
 }
 module.exports={ prepareStickers, registerStickers };

@@ -645,9 +645,10 @@ function createInputDroppedNotes({ holdMs = INPUT_DROPPED_HOLD_MS, now = () => D
   };
 }
 
-// 用户自己撤回的排队气泡（dropped + cancelled）不是「没发出」：不画回执、不放回输入框。
+// 用户自己决定不发的（撤回排队气泡 cancelled；「可能没送到」卡上点「不发」dropped）不是「没发出」：
+// 不画回执、不放回输入框、不挂重发条（2026-12-15：后者曾挂出「消息没发出去：dropped」虚警）。
 function settledWithdrawn(payload) {
-  return payload?.outcome === 'dropped' && payload?.result?.error === 'cancelled';
+  return payload?.outcome === 'dropped' && ['cancelled', 'dropped'].includes(payload?.result?.error);
 }
 
 module.exports = {

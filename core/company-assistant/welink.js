@@ -236,7 +236,10 @@ const LOGIN_NEEDED = /EXPIRED|INVALID|REVOKED|credentials\s+corrupted|failed\s+t
 // 返工 r2：正常自动续期还会打「Token expired, refreshing...」「Token refreshed successfully」「Token refresh successful」，
 // 其中的「Token expired」会误中 AUTH_FAILURE，把续期成功的查询当成登录失效。一并当进度行去掉
 // （「Token expired and refresh token invalid」「Token refresh failed」不是进度行，照旧保留）。
-const PROGRESS_LINE = /^.*(?:sign\s+data\s+expired|obtaining\s+sign|token\s+refresh(?:ed|ing)?\s+complete|refreshing\s+token|token\s+will\s+auto-refresh|token\s+expired,\s*refreshing|token\s+refresh(?:ed)?\s+success).*$/gim;
+// 2026-12-15：续期后校验失败的那一行（「Token refresh completed but verification failed: Response missing required fields …
+// Please run: welink-cli auth login」）以 Token refresh completed 开头，以前被整行当进度行去掉，凭据写坏时认不出要重新登录；
+// 含 fail / auth login 的行不算进度行（不用 missing：正常进度行「Sign data expired or missing, obtaining sign…」含这个词）。
+const PROGRESS_LINE = /^(?!.*(?:fail|auth\s+login)).*(?:sign\s+data\s+expired|obtaining\s+sign|token\s+refresh(?:ed|ing)?\s+complete|refreshing\s+token|token\s+will\s+auto-refresh|token\s+expired,\s*refreshing|token\s+refresh(?:ed)?\s+success).*$/gim;
 // 测「要重新登录」前先去掉续期进度行（AuthKeeper、取数重放、调用统计共用）。
 const authFailed = text => AUTH_FAILURE.test(String(text || '').replace(PROGRESS_LINE, ''));
 // Issue #21（2026-12-01，公司电脑 welink-cli 1.0.20 实测 + exe 字符串）：用户令牌只有约 30 分钟（实测「valid (expires in 24m7s)」），

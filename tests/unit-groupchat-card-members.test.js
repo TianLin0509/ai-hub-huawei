@@ -2265,17 +2265,20 @@ for (const [label, key] of [['CodeAgent 卡片', 'codeagent'], ['DSH 卡片', 'd
   });
 }
 
-test('#514 手动休眠的原生成员不被顺手叫醒；终端成员、开关关时的 DSH / Claude 与 main 一样不碰；唤醒失败有人话原因', async () => {
+test('#514 手动休眠的原生成员不被顺手叫醒；重启休眠的终端成员、开关关时的 DSH / Claude 也先唤醒（#827）；唤醒失败有人话原因', async () => {
   for (const key of ['codeagent', 'dsh', 'claude']) {
     const manual = restartWakeRig(RESTART_META[key], { reason: 'user-suspend' });
     assert.equal(await manual.prepare({ userInput: '大家好' }), null, key + ' 手动休眠：档位关时不唤醒');
     assert.deepEqual(manual.resumed, []);
   }
   const term = restartWakeRig(RESTART_META.terminal);
-  assert.equal(await term.prepare({ userInput: '大家好' }), null, '终端成员不走这里');
+  assert.equal((await term.prepare({ userInput: '大家好' })).woke, 1, '终端成员重启休眠：群发先唤醒（#827）');
+  assert.deepEqual(term.resumed, ['sb']);
+  const termManual = restartWakeRig(RESTART_META.terminal, { reason: 'user-suspend' });
+  assert.equal(await termManual.prepare({ userInput: '大家好' }), null, '终端成员手动休眠：档位关时不唤醒');
   for (const key of ['dsh', 'claude']) {
     const off = restartWakeRig(RESTART_META[key], { config: { groupChatCardMembers: { dsh: false, claude: false } } });
-    assert.equal(await off.prepare({ userInput: '大家好' }), null, key + ' 开关关：同 main');
+    assert.equal((await off.prepare({ userInput: '大家好' })).woke, 1, key + ' 开关关（按终端恢复）：重启休眠同样先唤醒');
   }
   assert.equal(tierWake.nativeGroupMember({ ...RESTART_META.dsh, cardTerminal: true }, { groupChatCardMembers: { dsh: true } }), false, '卡片记录按终端跑的不算');
   assert.equal(tierWake.nativeGroupMember({ ...RESTART_META.claude, channel: 'pty' }, { groupChatCardMembers: { claude: true } }), false, '结构化成员已接管到终端的不算');

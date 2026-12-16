@@ -186,6 +186,7 @@ class Outbox {
       const e = next.find(x => x.id === id);
       if (!e) return false;
       for (const k of ['userMessageId']) if (fields[k]) e[k] = String(fields[k]);
+      if (fields.clientSubmissionId && !e.clientSubmissionId) e.clientSubmissionId = String(fields.clientSubmissionId);
       // W-B：交回失败后把卡片排队的话改为送进终端（payload.viewOrigin 改 terminal）。
       if (fields.payload && typeof fields.payload === 'object') e.payload = { ...(e.payload || {}), ...fields.payload };
       return true;

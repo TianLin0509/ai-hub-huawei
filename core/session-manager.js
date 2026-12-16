@@ -4346,6 +4346,14 @@ class SessionManager extends EventEmitter {
       ptyProcess.on('migration-draft', text => { info.nativeMigrationDraft=text; publish(); });
       ptyProcess.on('renamed', name => { if (!info.userRenamed) info.title = name; publish(); });
       ptyProcess.on('lifecycle', event => {
+        // 用户在原生排队里删掉的（queue-removed）没有发出，从待发箱拿掉（2026-12-15 虚警根治）。
+        if (event?.clientSubmissionId && this.sessions.get(id)?.pty === ptyProcess && this.isChannelManaged?.(id)) {
+          try {
+            if (event.type === 'prompt-submitted') this.getChannelController?.()?.confirmSubmitted?.(id, event.clientSubmissionId);
+            else if (event.type === 'queue-removed') this.getChannelController?.()?.withdrawSubmitted?.(id, event.clientSubmissionId);
+            else if (event.type === 'queue-held' || event.type === 'queue-dispatch-failed') this.getChannelController?.()?.unacceptSubmitted?.(id, event.clientSubmissionId);
+          } catch { /* 记账失败不影响事件转发 */ }
+        }
         this.emit('codex-lifecycle',event);
       });
       let contentTimer=null;

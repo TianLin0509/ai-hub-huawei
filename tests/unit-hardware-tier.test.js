@@ -343,14 +343,17 @@ test('群聊唤醒③：部分失败给原因并照常派发；目标全失败�
   const done = part.events.find(e => e.phase === 'done');
   assert.deepEqual(done.failed, [{ label: '成员B', reason: '没有恢复成功' }, { label: 'm3', reason: '找不到它的会话记录' }]);
   assert.match(tmw.bannerText(done).text, /成员B（没有恢复成功）、m3（找不到它的会话记录） 没唤醒，这条已照常发给其余成员/);
+  // 单选的 B 没醒、A 醒着：不整轮失败，交回派发器把 B 结算成「没唤醒、这条没发给它」+「恢复后重发」（#827 审查 P1，同 #885）；
+  // 横幅照样写明 B 为什么没醒、这条没有发出去。全群没人醒着时才整轮返回原因（见 tests/unit-groupchat-card-members.test.js #514）。
   const all = wakeRig({ fail: { sb: 'throw' } });
   const out2 = await all.prepare({ recipientSids: ['sb'] });
-  assert.equal(out2.abort, true, '单选的 B 没醒：本轮不派发');
-  assert.match(out2.reason, /成员B（唤醒出错：PTY 起不来） 没唤醒，这条没有发出去/);
+  assert.equal(out2.abort, undefined, '有醒着的成员：交给派发器逐个结算');
+  assert.equal(out2.woke, 0);
+  assert.match(tmw.bannerText(all.events.find(e => e.phase === 'done')).text, /成员B（唤醒出错：PTY 起不来） 没唤醒，这条没有发出去/);
   const hang = wakeRig({ hang: ['sc'] });
   const out3 = await hang.prepare({ targetMemberIds: ['m3'] });
-  assert.equal(out3.abort, true);
-  assert.match(out3.reason, /唤醒超过 60 秒没完成/);
+  assert.equal(out3.abort, undefined);
+  assert.match(tmw.bannerText(hang.events.find(e => e.phase === 'done')).text, /唤醒超过 60 秒没完成/);
 });
 
 test('群聊唤醒④：唤醒期间点「停止本轮」→ 不派发，横幅说明；高配档只唤醒被自动休眠收走的，其余与原来一样不碰', async () => {
