@@ -89,7 +89,10 @@ function rulesFromWorkTime(w, flexIn) {
  * 请假、公干按单据时段计入工时，整天的单据当天按满标准工时算。周末、节假日在岗整段算加班，同样扣班次休息段。
  * 例：班次休息 12:30–14:00、17:30–18:00，打卡 08:00–21:48 → 计工时 13h48 − 1h30 − 0h30 = 11h48，比 8 小时多 3h48。
  * 和弹性制共用一套逐日算法（按时长算），只是参数全部来自班次，不用用户填。 */
-function rulesFromShift(shift) {
+// 个人选项「下班后加班时段」（#2222，默认关）：固定班次工作日，下班后 1 小时内不计、21:00 后不计。
+// 不计段按班次下班时间推（下班 + 1 小时，最晚到 21:00 为止）；截止写死 21:00；下班不早于 21:00 的班次不生效。
+const OT_CUTOFF = 21 * 60;
+function rulesFromShift(shift, opts = {}) {
   if (!shift || !shift.start || !shift.end || !Number.isFinite(Number(shift.duration))) return null;
   const start = toMinutes(shift.start), end = toMinutes(shift.end);
   if (start == null || end == null || end <= start || Number(shift.duration) < 1 || Number(shift.duration) > 16) return null;
@@ -104,11 +107,14 @@ function rulesFromShift(shift) {
     pmEnd: clockText(end), eveningFrom: clockText(dinner ? dinner[1] : Math.min(1439, end + 30)),
   };
   const dinnerBreak = !!dinner;
+  const win = opts.otWindow && !shift.flexible && end < OT_CUTOFF;
+  const breaks = win ? unionSegs([...rests, [end, Math.min(end + 60, OT_CUTOFF)]]) : rests;
+  if (win) workTime.eveningFrom = clockText(Math.min(end + 60, OT_CUTOFF));
   return {
     amEnd: start, pmStart: dinner ? dinner[1] : Math.min(1439, end + 30), owePerWorkday: 0, ratedMinutes: required, restBreaks: rests, workTime,
     flex: true, company: true, shiftCode: shift.code || '', shiftType: shift.type || '', flexible: !!shift.flexible,
     flexSettings: { on: true, coreStart: clockText(coreStart), coreEnd: clockText(coreEnd), dailyHours: required / 60, dinnerBreak },
-    coreStart, coreEnd, dailyRequired: required, breaks: rests, formWindow: [start, end],
+    coreStart, coreEnd, dailyRequired: required, breaks, formWindow: [start, end], ...(win ? { workTo: OT_CUTOFF } : {}),
     // 固定班次：公司考勤系统对班次上班时间之前的到岗不计工时（#2222）；弹性班次照旧从首次打卡算。
     ...(shift.flexible ? {} : { workFrom: start }),
   };
@@ -120,6 +126,7 @@ function calcRules(r = {}) {
   if (r.flex) Object.assign(out, { flex: true, coreStart: r.coreStart, coreEnd: r.coreEnd, dailyRequired: r.dailyRequired, breaks: r.breaks || [] });
   if (r.company) out.company = true;
   if (r.company && Number.isFinite(r.workFrom)) out.workFrom = r.workFrom;
+  if (r.company && Number.isFinite(r.workTo)) out.workTo = r.workTo;
   if (Array.isArray(r.formWindow)) out.formWindow = r.formWindow;
   return out;
 }
@@ -310,11 +317,12 @@ function buildDays(records, opts = {}) {
     const singlePunch = x.segs.length === 1 && first.a === first.b;
     const flexDay = !!rules.flex && isWorkKind(kind);
     const from = rules.company && Number.isFinite(rules.workFrom) ? rules.workFrom : -Infinity;
+    const to = rules.company && Number.isFinite(rules.workTo) ? rules.workTo : Infinity;
     let span = 0, otAm = 0, otPm = 0, otRest = 0, worked = 0;
     for (const s of x.segs) {
       span += s.b - s.a;
       if (!isWorkKind(kind)) otRest += countedMinutes(s.a, s.b, rules.restBreaks);
-      else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(Math.max(s.a, from), s.b, rules.breaks); }
+      else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(Math.max(s.a, from), Math.min(s.b, to), rules.breaks); }
       else {
         otAm += overlap(s.a, s.b, rules.dayStart, rules.amEnd);
         otPm += overlap(s.a, s.b, rules.pmStart, rules.dayStart + 1440);
@@ -322,7 +330,7 @@ function buildDays(records, opts = {}) {
     }
     // 有按时段的请假、公干单据：和打卡在岗段合并后再扣休息段（官方「按打卡、公干、请假自动统计」）。
     if (flexDay && fm.segs.length) {
-      const merged = unionSegs([...x.segs.filter((s) => s.b > s.a).map((s) => [Math.max(s.a, from), s.b]), ...fm.segs]);
+      const merged = unionSegs([...x.segs.filter((s) => s.b > s.a).map((s) => [Math.max(s.a, from), Math.min(s.b, to)]), ...fm.segs]);
       for (const [a, b] of merged) worked += countedMinutes(a, b, rules.breaks);
     }
     const formFull = flexDay && fm.allDay;
@@ -432,10 +440,13 @@ function monthReport(days, ym, todayKey, opts = {}) {
     const from = arrive != null && rules.company && Number.isFinite(rules.workFrom) ? Math.max(arrive, rules.workFrom) : arrive;
     leaveBy = arrive == null ? null : leaveAfterCounted(from, rules.dailyRequired + perDay, rules.breaks);
   }
+  // 开了「下班后加班时段」：截止后不再计工时。截止前凑不满额度就说明工作日怎么待都不会超，不给「几点前离开」（审查 P1）。
+  const workdayCapped = leaveBy != null && rules.flex && rules.company && Number.isFinite(rules.workTo) && leaveBy >= rules.workTo;
+  if (workdayCapped) leaveBy = null;
   return {
     ym, ...s, monthWorkdays: total, leftWorkdays: left, projected, cap: rules.monthCap,
     over: s.net > rules.monthCap, willExceed: projected > rules.monthCap,
-    budget, perDayAllowance: perDay, leaveBy, days: list,
+    budget, perDayAllowance: perDay, leaveBy, days: list, ...(workdayCapped ? { workdayCapped: true } : {}),
   };
 }
 

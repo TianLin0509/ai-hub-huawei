@@ -243,7 +243,7 @@ function truncatedRows(rows, label) {
 }
 // 搜索与翻页用：名字完全相同（不分大小写）优先，其次唯一命中的截断名。
 function locateLabel(rows, label, route = {}) {
-  if (route.provider) return findTarget({ rows }, label, route);
+  if (route.pinned || route.provider) return findTarget({ rows }, label, route);
   const exact = (rows || []).filter(row => exactLabel(row.label, label));
   if (exact.length) return findTarget({ rows }, label);
   const aliases = aliasRows(rows, label);
@@ -269,7 +269,12 @@ function defaultGroup(picker) {
   return groups.length === 1 ? groups[0] : '';
 }
 
-function findTarget(picker, label, { provider = '', providerLabel = '' } = {}) {
+function findTarget(picker, label, { provider = '', providerLabel = '', pinned = '' } = {}) {
+  // 放宽规则已认定的那一行（截断名原样）：之后翻页、搜索、再读光标都按这行原文找，不再按名字前缀重猜（复审 P1）。
+  if (pinned) {
+    const hits = (picker?.rows || []).map((row, index) => exactLabel(row.label, pinned) ? index : -1).filter(index => index >= 0);
+    return hits.length === 1 ? hits[0] : -1;
+  }
   if (provider) {
     const indexed = picker?.rows.map((row, index) => ({ row, index })).filter(({ row }) => groupMatches(row, provider, providerLabel)) || [];
     const target = findTarget({ rows: indexed.map(item => item.row) }, label);
@@ -777,6 +782,7 @@ async function findOffscreenTarget({ picker, screen, manager, sid, label, route 
     // 以前这里对不上就按 Esc 清搜索，新版 CodeAgent 上清不掉、重开菜单也失败（2026-11-25 同事日志 switch-search result=clear-failed）。
     // Search results often carry no group heading: a single same-name row is taken and the route follows its group.
     // 搜索结果总是「过滤过」，看不出有没有被滚走的行：只在账号清单里这个模型最多一个供应商时放宽（allSeen=false）。
+    const routeBefore = { ...route };
     if (!(found >= 0) && route.provider && searched.value && relaxUnique) {
       const relaxed = relaxUnique(searched.value, { allSeen: false, stage: 'search' });
       if (relaxed >= 0) found = relaxed;
@@ -800,6 +806,9 @@ async function findOffscreenTarget({ picker, screen, manager, sid, label, route 
         log({ event: 'switch-search', result: 'found' }); return { picker, target: picker.cursor };
       }
     }
+    // 搜索里的放宽选择没确认就放弃：线路恢复成放宽前的，后面翻页仍按原线路找（复审 P1）。
+    for (const k of Object.keys(route)) delete route[k];
+    Object.assign(route, routeBefore);
     // Focused empty search boxes omit their placeholder. Read the box contents,
     // not the placeholder; never scroll a list which may still be filtered.
     manager.writeToSession(sid, '\x1b');
@@ -961,16 +970,34 @@ async function pickModel({ manager, sid, kind, modelId, provider = '', providerL
   // unambiguous (no truncated lookalike, its group is not another known provider, rows fully seen or at most one known provider).
   const relaxUnique = (menu, { allSeen = false, stage = 'menu' } = {}) => {
     const rows = menu?.rows || [];
-    const same = rows.map((row, index) => exactLabel(row.label, label) ? index : -1).filter(index => index >= 0);
-    if (same.length !== 1) return -1;
     // 截断名带着别家「供应商/」前缀的（如 Custom 组的 cannbotprovider/deepseek-v4.1-f…）是另一条线路，不算「也像它」（R53 审查 P0）。
     const foreign = row => { const prefix = String(row?.label || '').split('/').slice(0, -1).join('/'); return !!prefix && !groupMatches(row, provider, providerLabel); };
+    let same = rows.map((row, index) => exactLabel(row.label, label) ? index : -1).filter(index => index >= 0);
+    // 菜单名字栏约 22 个字符宽，超长的名字显示成「GLM-5.3-Auto(Volcano-…」：没有完全同名的行时，唯一一条（不算别家线路的）截断行就是它。
+    // 以前这里只认完全同名，带线路选超长名字（带括号的线路名几乎都超长）一律判「菜单没对上」（2026-12-16 同事反馈，v5.6.343）。
+    // 截断行只证明「名字以这段开头」：已知的别的模型名（上次读全的菜单、账号清单的 id 与显示名）也能截成这一行时就分不清，不选（审查 P1：
+    // 如 DeepSeek-V4.1-Flash-1017 与 DeepSeek-V4.1-Flash-1017-CodeAgent，另一条可能在下一屏）。菜单没看全又不知道别的名字时也不选。
+    if (!same.length) {
+      const cutRows = truncatedRows(rows, label).filter(index => !foreign(rows[index]));
+      if (cutRows.length === 1) {
+        const cut = rows[cutRows[0]].label;
+        const others = [...knownMenuNames(), ...catalogRows().map(row => row.id)].filter(name => name && !exactLabel(name, label) && !exactLabel(name, modelId));
+        const { truncatedNameMatches } = require('./codeagent-usage-menu');
+        const rival = others.some(name => truncatedNameMatches(cut, name) || truncatedNameMatches(bareLabel(cut), bareLabel(name)));
+        // 菜单没看全（滚动、搜索过滤）时只认账号的完整清单（serve 读到的）：菜单缓存可能也不全，凭它说「没有别的同前缀名字」不可靠（审查 P0）。
+        const listed = catalogRows().some(row => [row.id, row.label].some(name => exactLabel(name, label) || exactLabel(name, modelId)));
+        if (!rival && (allSeen || listed)) same = cutRows;
+        else log({ event: 'group-relax-skipped', stage, reason: rival ? 'truncated-rival' : 'truncated-unseen', label: cut });
+      }
+    }
+    if (same.length !== 1) return -1;
     if (truncatedRows(rows, label).some(index => !same.includes(index) && !foreign(rows[index]))) return -1;
     const row = rows[same[0]], known = knownProviders(label), wanted = squash(provider), group = squash(row.group);
     if (group && [...known].some(id => squash(id) === group && squash(id) !== wanted)) return -1;
     if (!allSeen && known.size > 1) return -1;
     log({ event: 'group-relaxed', stage, provider, group: row.group || '(无)', label: row.label, known: known.size });
     route.provider = row.group || ''; route.providerLabel = '';
+    if (!exactLabel(row.label, label)) route.pinned = row.label;
     return same[0];
   };
   // retry：Hub 自己重开菜单时保留输入行里的草稿（有字就不发、不清），不能像首次那样先清输入行。

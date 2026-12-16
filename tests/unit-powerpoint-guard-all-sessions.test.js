@@ -111,8 +111,10 @@ test('用例 5：共享 serve 的叠加设置文件：内容是 deny、重复调
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   // 个人共享后台统一由 personalSharedServe 取（预热共用同一入口）：普通后台和按需网关两条路都带 PowerPoint 叠加设置，建会话走这个入口。
   const fn = src.slice(src.indexOf('function personalSharedServe'), src.indexOf('return { disabledMcp, acquire }'));
-  assert.match(fn, /const plain = \(\) => acquireHost\(\{[^)]*settingsFile: require\('\.\/powerpoint-guard'\)\.serveSettingsFile\(dataDir/);
-  assert.match(fn, /acquireLazyMcpHost\(\{[^)]*settingsFile: require\('\.\/powerpoint-guard'\)\.serveSettingsFile\(dataDir/);
+  // 2026-12-17：设置改由 core/serve-guard-settings.js 出（不受限、没配对时就是这份 PowerPoint 设置；受限时再加上传拦截）。
+  assert.match(fn, /const settings = \(\) => require\('\.\/serve-guard-settings'\)\.sharedServeSettings\(dataDir, \{ env \}\);/);
+  assert.ok(fn.includes('const plain = () => { const s = settings(); return acquireHost({') && fn.includes('disabledMcp, cardHome: true, dataDir, settingsFile: s.file, settingsOptional: !s.required,'));
+  assert.ok(fn.includes('acquireLazyMcpHost({ config, env, dataDir, disabledMcp,') && fn.includes('settingsFile: s.file, settingsOptional: !s.required, shared: plain });'));
   assert.match(src, /personalSharedServe\(\{ opts, config, env, dataDir,/);
 });
 
@@ -126,7 +128,12 @@ test('用例 7：系统提示告诉模型卡片里退出 PowerPoint 会被拦、
   assert.ok(guard.PROMPT_TEXT.includes('会被 Hub 直接拦下'));
   assert.ok(guard.PROMPT_TEXT.includes('只关闭自己打开的那一份'));
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
-  assert.match(src, /serveSettingsFile\(dataDir, \{ env \}\), settingsOptional: true \}/);
+  // 只有 PowerPoint 拦截时可去掉；带上传拦截（受限电脑）时不可去掉（core/serve-guard-settings.js required）。
+  assert.ok(src.includes('settingsFile: s.file, settingsOptional: !s.required,'));
+  const { sharedServeSettings } = require('../core/serve-guard-settings');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ppt-guard-opt-'));
+  try { assert.deepEqual(sharedServeSettings(dir, { env: {}, uploadDeny: () => [] }), { file: guard.serveSettingsFile(dir, { env: {} }), required: false }); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 // 共享 serve：设置变了且空闲 → 换新；还有会话在用 → 沿用；带设置起不来 → 去掉设置重起一次（成员 serve 不去掉）。
@@ -147,9 +154,13 @@ test('用例 8：共享 serve 按叠加设置换新与兜底', async t => {
   const b = acquireHost({ command: 'codeagent', configDir, settingsFile: 'S1' });
   assert.notEqual(a, b, '空闲时设置变了换新');
   assert.ok(a.stopped);
+  // 2026-12-17 起：还有会话在用时旧 serve 改名留给它们，新会话起新 serve（审查 P0-2：配对后新卡片不能借到没有上传拦截的旧后台）。
   const c = acquireHost({ command: 'codeagent', configDir, settingsFile: '' });
-  assert.equal(c, b, '还有会话在用时沿用');
-  c.release(); c.release(); await c.stop();
+  assert.notEqual(c, b, '还有会话在用：新会话起新 serve');
+  assert.ok(!b.stopped, '旧 serve 留给在用的会话');
+  assert.match(b.key, /#retired-\d+$/);
+  assert.equal(acquireHost({ command: 'codeagent', configDir, settingsFile: '' }), c, '同设置照常共用');
+  c.release(); c.release(); await c.stop(); b.release(); await b.stop();
   const opt = new ServeHost({ command: 'codeagent', configDir, settingsFile: 'S2', settingsOptional: true });
   opt.failWith = true;
   await opt.ensure();

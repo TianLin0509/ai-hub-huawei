@@ -51,7 +51,7 @@ class ServeHost extends EventEmitter {
   // settingsFile / keepHubIdentity：卡片成员专用 serve 的叠加设置与身份变量（core/codeagent-serve.js）。
   constructor({ command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs = IDLE_CLOSE_MS, readyTimeoutMs = READY_TIMEOUT_MS, jobQos = defaultJobQos,
     key = '', settingsFile = '', settingsKey = '', keepHubIdentity = false, settingsOptional = false,
-    disabledMcp = [], mcpFlagSupport = null, beforeStart = null, cardHome = false, dataDir = '' }) {
+    disabledMcp = [], mcpFlagSupport = null, beforeStart = null, cardHome = false, dataDir = '', startBlocker = '' }) {
     super();
     this.setMaxListeners(0);
     // cardHome：精简 / 标准卡片共享后台用独立配置目录（会话记录单独放，core/codeagent-card-home.js）；dataDir 定它放在哪。
@@ -63,6 +63,9 @@ class ServeHost extends EventEmitter {
     // 这一版 serve 带 --settings 起不来时去掉它重起一次，不让卡片整体退回终端；成员 serve 的设置是守卫本身，不去掉。
     Object.assign(this, { command, configDir, configDirEnv, cwd, env, spawnImpl, idleCloseMs, readyTimeoutMs, jobQos, settingsFile, settingsKey, keepHubIdentity, settingsOptional });
     this.settingsWanted = settingsFile; // 去掉设置重起后仍按原请求比对，免得每次取用都停掉重起
+    // startBlocker：必须带的叠加设置没准备成（上传拦截设置写不进去，core/serve-guard-settings.js）：不起进程，按启动失败报出，
+    // 会话照「serve 起不来」改走终端（终端有 upload-guard hook）并记冷却，不在没有拦截的情况下起后台。
+    this.startBlocker = String(startBlocker || '');
     // 按用户 MCP 档位与资源页开关要禁用的 MCP（任务 D）：空表时启动命令与原来逐字一致。
     // 资源页关掉的 MCP（任务 D）：空表时启动命令与原来逐字一致。mcpFlagSupport：判定这台 serve 认不认禁用参数（单测替身用）。
     this.disabledMcp = require('./codeagent-market-mcp').serveDisabledMcp(disabledMcp);
@@ -120,6 +123,7 @@ class ServeHost extends EventEmitter {
     try { return (await supported(this.command)) ? this.disabledMcp : []; } catch { return []; }
   }
   async _startOnce() {
+    if (this.startBlocker) throw Object.assign(new Error(this.startBlocker), { serveBlocked: true });
     this.mcpFlagUsed = false;
     const disabledMcp = await this._mcpOffList();
     if (this.stopped) return this;
@@ -279,14 +283,24 @@ function sharedHostKey(configDir, disabledMcp) {
   const list = require('./codeagent-market-mcp').serveDisabledMcp(disabledMcp);
   return hostKey(configDir) + (list.length ? '|mcp-off:' + crypto.createHash('sha1').update(list.join(',')).digest('hex').slice(0, 12) : '');
 }
+let sharedGeneration = 0;
 function acquireHost(options) {
   const key = sharedHostKey(options.configDir, options.disabledMcp);
   let host = hosts.get(key);
-  // 叠加设置变了（PowerPoint 拦截开关、设置文件写失败后恢复，core/powerpoint-guard.js）：空闲的旧 serve 停掉换新；
-  // 还有会话在用就先沿用，记一行，等它空闲退出后下一次按新设置起（不打断在跑的会话）。
-  if (host && !host.stopped && options.settingsFile !== undefined && (host.settingsWanted || '') !== (options.settingsFile || '')) {
+  // 叠加设置变了（PowerPoint 拦截开关、配对后多了上传拦截，core/serve-guard-settings.js）：空闲的旧 serve 停掉换新；
+  // 还有会话在用：旧 serve 改名留给它们用完自然退出，新会话起新 serve（同 acquireMirrorHost；2026-12-17 起，
+  // 原来沿用旧 serve，配对后新开的卡片会借到没有上传拦截的旧后台，审查 P0-2）。
+  // 上次因上传拦截设置没写成而挡住启动的（startBlocker）：这次写成了就同样换新，不一直沿用挡住的那台。
+  if (host && !host.stopped && ((options.settingsFile !== undefined && (host.settingsWanted || '') !== (options.settingsFile || ''))
+    || (host.startBlocker || '') !== String(options.startBlocker || ''))) {
     if (!host.refs) { host.stop('settings-changed').catch(() => {}); host = null; }
-    else logLifecycle('serve-settings-stale', host, { want: options.settingsFile ? 'on' : 'off' });
+    else {
+      logLifecycle('serve-settings-stale', host, { want: options.settingsFile ? 'on' : 'off', retired: true });
+      hosts.delete(key);
+      host.key = key + '#retired-' + (++sharedGeneration);
+      hosts.set(host.key, host);
+      host = null;
+    }
   }
   if (!host || host.stopped) { host = new ServeHost({ ...options, key }); hosts.set(key, host); }
   host.personalShared = true;

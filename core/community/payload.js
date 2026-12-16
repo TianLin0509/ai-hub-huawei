@@ -69,7 +69,9 @@ function awaitPair(st) {
   const good = int(st.replied) + int(st.done), settled = good + int(st.none);
   return settled > 0 ? { arp: Math.min(999, settled), arr: Math.min(999, good) } : {};
 }
-function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null, usage = null, dept = '', awaitStats = null }) {
+// hideFromBoards（#2577「不上榜」）：五个榜的数值按最低值报（等级 1、其余 0），收件机按「数值 > 0 才上榜」自然排除，
+// 旧版收件机无需改动；下一次计入的心跳覆盖旧数值，已上过的榜随之撤下。
+function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastActiveAt = 0, now = new Date(), diag = null, zone = '', status = '', greets = null, onboarding = null, usage = null, dept = '', awaitStats = null, hideFromBoards = false }) {
   const s = state || {}, days = s.days || {}, pet = petOf(petRole);
   const raw = {
     v: 1, iid, ed: edition === 'public' ? 'public' : 'member', ver: String(version || ''),
@@ -88,6 +90,7 @@ function buildPayload({ iid, edition, version, state, petRole, dayTokens, lastAc
     ...(usage && usage.yh ? { yh: usage.yh } : {}),
     ...(dept ? { dpt: dept } : {}),
     ...awaitPair(awaitStats),
+    ...(hideFromBoards ? { lv: 1, ach: 0, wxp: 0, wtok: 0, streak: 0 } : {}),
   };
   // 发出去之前也过一遍白名单与钳制：发送端和接收端看到的是同一份。
   return sanitizePulse(raw);

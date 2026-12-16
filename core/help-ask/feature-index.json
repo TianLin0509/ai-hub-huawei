@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.341",
+ "version": "5.6.348",
  "items": [
   {
    "id": "f001",
@@ -1224,6 +1224,22 @@
   },
   {
    "id": "f072",
+   "kind": "config",
+   "name": "不上榜",
+   "where": "设置 → 会话与文件 → 组队与隐私",
+   "desc": "默认关。开启后社区各榜单不再显示你（下次同步、约 1 小时内撤下），广场与其他社区功能照常。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-community-hide-boards"
+    }
+   ]
+  },
+  {
+   "id": "f073",
    "kind": "optional",
    "name": "助理",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1242,7 +1258,7 @@
    ]
   },
   {
-   "id": "f073",
+   "id": "f074",
    "kind": "optional",
    "name": "帖子",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1261,7 +1277,7 @@
    ]
   },
   {
-   "id": "f074",
+   "id": "f075",
    "kind": "optional",
    "name": "考勤",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1280,7 +1296,7 @@
    ]
   },
   {
-   "id": "f075",
+   "id": "f076",
    "kind": "optional",
    "name": "门户待办",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1301,7 +1317,7 @@
    "when": "想集中看门户上的待办和申请，拖久了、卡住了有人提醒时"
   },
   {
-   "id": "f076",
+   "id": "f077",
    "kind": "optional",
    "name": "会议室",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1320,7 +1336,7 @@
    ]
   },
   {
-   "id": "f077",
+   "id": "f078",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1341,7 +1357,7 @@
    "when": "想关掉窗口后 AI 会话仍在后台继续跑时"
   },
   {
-   "id": "f078",
+   "id": "f079",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1362,7 +1378,7 @@
    "when": "经常不小心开出两个 Hub 窗口时"
   },
   {
-   "id": "f079",
+   "id": "f080",
    "kind": "optional",
    "name": "桌宠",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1383,7 +1399,7 @@
    "when": "想让会话答完、会议室抢到这类消息在桌面角落提醒你时"
   },
   {
-   "id": "f080",
+   "id": "f081",
    "kind": "optional",
    "name": "后台会话搜索索引",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1404,7 +1420,7 @@
    "when": "经常要从大量历史会话里搜内容，想搜得更快时"
   },
   {
-   "id": "f081",
+   "id": "f082",
    "kind": "optional",
    "name": "CodeAgent 多账号额度自动刷新",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1425,7 +1441,7 @@
    "when": "有好几个 CodeAgent 账号，想随时知道哪个号还有额度时"
   },
   {
-   "id": "f082",
+   "id": "f083",
    "kind": "optional",
    "name": "中断后自动续跑",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1446,7 +1462,7 @@
    "when": "会话常因重启、断网或报错停住，想让它自己接着干时"
   },
   {
-   "id": "f083",
+   "id": "f084",
    "kind": "optional",
    "name": "OneBox 在线表格写入",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1467,7 +1483,7 @@
    "when": "想让 AI 直接修改或追加 OneBox 在线表格，而不只是读取时"
   },
   {
-   "id": "f084",
+   "id": "f085",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
    "where": "设置 → 性能与组件 → 运行负载",
@@ -1491,7 +1507,7 @@
    ]
   },
   {
-   "id": "f085",
+   "id": "f086",
    "kind": "page",
    "name": "本地资料夹",
    "where": "规则 → 本地资料夹",
@@ -1508,7 +1524,7 @@
    "when": "想让 AI 回答时引用你电脑上的 Word、PDF、PPT 等工作资料时"
   },
   {
-   "id": "f086",
+   "id": "f087",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1539,7 +1555,7 @@
    ]
   },
   {
-   "id": "f087",
+   "id": "f088",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1570,7 +1586,7 @@
    ]
   },
   {
-   "id": "f088",
+   "id": "f089",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1601,7 +1617,38 @@
    ]
   },
   {
-   "id": "f089",
+   "id": "f090",
+   "kind": "page-setting",
+   "name": "下班后加班时段：下班后 1 小时内和 21:00 以后不算工时",
+   "where": "考勤 → 设置",
+   "desc": "只对固定班次工作日生效",
+   "steps": [
+    {
+     "click": "#btn-company-attendance"
+    },
+    {
+     "click": "#company-attendance-page [data-att=\"settings\"]",
+     "unless": "#company-attendance-page .att-settings"
+    },
+    {
+     "highlight": "#company-attendance-page [data-f=\"otWindow\"]"
+    }
+   ],
+   "optional": "attendance",
+   "fallback": [
+    {
+     "click": "#options-optional-features"
+    },
+    {
+     "highlight": {
+      "selector": ".optional-features-dialog .of-item",
+      "text": "考勤"
+     }
+    }
+   ]
+  },
+  {
+   "id": "f091",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",
@@ -1632,7 +1679,7 @@
    ]
   },
   {
-   "id": "f090",
+   "id": "f092",
    "kind": "page-setting",
    "name": "用园区门禁补齐 8 天前的历史和今日到岗",
    "where": "考勤 → 设置",

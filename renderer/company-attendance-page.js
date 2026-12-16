@@ -205,12 +205,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const t = status?.hicampus?.today;
     if (!t || t.date !== vm.today) return '';
     const h = t.need % 60 ? (t.need / 60).toFixed(1) : String(t.need / 60);
-    const at = t.fullAt >= 1440 ? '次日 ' + A.fmtClock(t.fullAt) : A.fmtClock(t.fullAt);
+    const at = t.fullAt == null ? '' : t.fullAt >= 1440 ? '次日 ' + A.fmtClock(t.fullAt) : A.fmtClock(t.fullAt);
     const v = status?.hicampus?.calib?.inMedian;
     const bias = v == null ? '' : `<span class="bias">${v >= 0 ? `门禁首卡通常比正式到岗晚约 ${estMins(v)} 分钟` : `门禁首卡通常比正式到岗早约 ${estMins(v)} 分钟`}</span>`;
     const last = t.last != null ? `<span>最近一次刷卡 ${clk(t.last)}</span>` : '';
     const sub = [bias, last].filter(Boolean).join('<span class="sep">·</span>');
-    return `<div class="att-today" title="考勤页还没有今天的记录，先按园区门禁的今日首次刷卡推算；正式记录出来后自动以它为准"><div class="att-today-main"><span>今日 <b>${A.fmtClock(t.arrive)}</b> 门禁首卡</span><span class="sep">·</span><span>预计 <b>${at}</b> 满 ${h} 小时</span></div>${sub ? `<div class="att-today-sub">${sub}</div>` : ''}</div>`;
+    return `<div class="att-today" title="考勤页还没有今天的记录，先按园区门禁的今日首次刷卡推算；正式记录出来后自动以它为准"><div class="att-today-main"><span>今日 <b>${A.fmtClock(t.arrive)}</b> 门禁首卡</span><span class="sep">·</span><span>${at ? `预计 <b>${at}</b> 满 ${h} 小时` : `${A.fmtClock(vm.work.workTo)} 后不计，今天满不了 ${h} 小时`}</span></div>${sub ? `<div class="att-today-sub">${sub}</div>` : ''}</div>`;
   }
   function kpi(label, value, unit, note, cls = '') { return `<div class="att-kpi"><div class="l">${label}</div><div class="v ${cls}">${value}<small>${unit}</small></div><div class="n">${note}</div></div>`; }
   // 本月每天：固定 8 列；行高随可用高度自适应（64–110px），行数少时整体在卡内居中，不挤在上面。
@@ -330,7 +330,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const rests = (w.restBreaks || []).map(([a, b]) => `${A.fmtClock(a)}–${A.fmtClock(b)}`).join('、');
       return `<span class="att-info att-rules" tabindex="0" role="button" aria-label="加班怎么算（按公司班次，和公司考勤系统同一算法）"><i aria-hidden="true">i</i><span class="att-pop" role="tooltip"><b>加班怎么算（按公司班次，和公司考勤系统同一算法）</b><p class="att-pop-lead">数据只留在这台电脑，不上传。</p><ul>
       <li>班次自动读取：${shiftLine(status.shift)}。在「设置」里可以改成自己设定的时间。</li>
-      <li>工作日：首次到末次打卡的时长${w.workFrom != null ? `（从首次打卡算起，早于班次开始 ${A.fmtClock(w.workFrom)} 的部分不计）` : ''}，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
+      <li>工作日：首次到末次打卡的时长${w.workFrom != null ? `（从首次打卡算起，早于班次开始 ${A.fmtClock(w.workFrom)} 的部分不计）` : ''}${w.workTo != null ? `，下班后 ${t.pmEnd}–${t.eveningFrom} 和 ${A.fmtClock(w.workTo)} 以后不计（设置里的「下班后加班时段」）` : ''}，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
       <li>请假、公干按单据计入：按时段请的，那段算在岗；整天的单据当天按满 ${w.flexSettings.dailyHours} 小时算。只有一次打卡又没有单据的日子标「缺卡」，不计不扣。</li>
       <li>周末、节假日在岗都算加班，同样扣班次休息段；月末周六是正常上班日。一天从 05:00 算起。统计只到昨天。</li>
       <li>大数字旁的「对账」里是公司考勤系统本月给出的请假、公干、已批加班和欠工时，可以拿来核对。</li></ul></span></span>`;
@@ -380,7 +380,9 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       <div class="att-kpis">${
       kpi('平均离开', m.avgLeave != null ? A.fmtClock(m.avgLeave) : '—', '', m.avgLeave != null ? vm.work.flex ? `平均 ${A.fmtClock(m.avgArrive)} 到 · ${m.late22} 天过了 22 点` : `比 ${vm.work.workTime.eveningFrom} 晚 ${hm(Math.max(0, m.avgLeave - vm.work.pmStart))} · ${m.late22} 天过了 22 点` : '本月还没有工作日记录')}${
       kpi('折算日均工时', h1(m.convertedDaily), '小时', `规定 ${vm.work.flex ? vm.work.flexSettings.dailyHours : 8} 小时 + 日均净加班 ${h1(m.avgNetPerWorkday)}`)}${
-      m.leftWorkdays && m.perDayAllowance >= 14 * 60
+      m.leftWorkdays && m.workdayCapped
+        ? kpi('守住 80 小时', '工作日不会超', '', `剩 ${m.leftWorkdays} 个工作日 · ${A.fmtClock(vm.work.workTo)} 后不计 · 周末别来`)
+        : m.leftWorkdays && m.perDayAllowance >= 14 * 60
         ? kpi('守住 80 小时', '基本不会超', '', `剩 ${m.leftWorkdays} 个工作日 · 还能净加班 ${h1(m.budget)}h`)
         : m.leftWorkdays && m.leaveBy != null && m.perDayAllowance >= 0
         ? kpi('守住 80 小时', A.fmtClock(m.leaveBy), '前离开', `剩 ${m.leftWorkdays} 个工作日 · 每天净加班 ≤ ${h1(m.perDayAllowance)}h`, m.willExceed ? 'red' : '')
@@ -501,6 +503,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       ${status.shift ? `<h3 class="att-group">计算口径</h3>
       <div class="att-field"><label class="att-check"><input type="radio" name="att-mode" data-f="modeAuto" ${s.shiftMode !== 'manual' ? 'checked' : ''}> 按公司班次自动算（推荐，和公司考勤系统同一算法）</label>
         <div class="att-hint">已读到：${shiftLine(status.shift)}</div>
+        <label class="att-check"><input type="checkbox" data-f="otWindow" ${s.otWindow ? 'checked' : ''}> 下班后加班时段：下班后 1 小时内和 21:00 以后不算工时（只对固定班次工作日生效）</label>
         <label class="att-check"><input type="radio" name="att-mode" data-f="modeManual" ${s.shiftMode === 'manual' ? 'checked' : ''}> 按自己设定的时间算</label></div>
       <details class="att-manual" data-att-manual ${s.shiftMode === 'manual' ? 'open' : ''}><summary>自己设定的时间（选「按自己设定的时间算」时用）</summary>` : `<div class="att-hint">还没读到你的公司班次：读到后自动按公司班次算（和公司考勤系统同一算法），在那之前按下面的时间算。</div><div>`}
       <h3 class="att-group att-group-sep">标准工时制</h3>
@@ -593,7 +596,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const reminders = rem.length ? Object.fromEntries([...rem].map(i => [i.dataset.r, i.checked])) : undefined;
       const manual = chk('[data-f="modeManual"]');
       await call('set-settings', { domain: val('[data-f="domain"]'), autoDaily: chk('[data-f="autoDaily"]'), ...(page.querySelector('[data-f="hicampus"]') ? { hicampus: chk('[data-f="hicampus"]') } : {}), page: val('[data-f="page"]'),
-        workTime: hasWork ? workTime : undefined, flex, reminders, shiftMode: manual === undefined ? undefined : manual ? 'manual' : 'auto' });
+        workTime: hasWork ? workTime : undefined, flex, reminders, otWindow: chk('[data-f="otWindow"]'), shiftMode: manual === undefined ? undefined : manual ? 'manual' : 'auto' });
       panelOpen = false; await load(); showMessage?.('考勤设置已保存'); return;
     }
     if (name === 'open-weclaw') { try { await require('./weclaw-hint').openWeclaw(); showMessage?.('已打开员工助手；登录后再点「现在读取」'); } catch (e) { showMessage?.(e.message); } return; }

@@ -376,6 +376,8 @@
 .mr-gc-wordcount { color: var(--mr-gc-muted, var(--fg-muted)); font-size: 10.5px; opacity: 0.85; }
 /* 2026-06-28 maintainer [改进5]：AI 名字品牌色（快速辨认发言者） */
 .mr-gc-name { font-weight: 600; }
+/* 成员改过名时在名字旁标工具名（gc-kind-tag.js） */
+.mr-gc-kind-tag { font-size: 10.5px; font-weight: 500; color: var(--fg-muted); background: var(--surface-overlay); padding: 0 6px; border-radius: var(--radius-md); white-space: nowrap; }
 .ai-name-claude   { color: var(--mark-red); }
 .ai-name-deepseek { color: var(--mark-indigo); }
 .ai-name-codex    { color: var(--mark-teal); }

@@ -42,7 +42,10 @@ function fullTimeOf(day, rules) {
   if (!day || day.arrive == null) return null;
   const need = Number(rules.dailyRequired) > 0 ? Number(rules.dailyRequired) : 480;
   const breaks = Array.isArray(rules.breaks) && rules.breaks.length ? rules.breaks : (rules.restBreaks || []);
-  return { at: calc.leaveAfterCounted(day.arrive, need, breaks), need };
+  const at = calc.leaveAfterCounted(day.arrive, need, breaks);
+  // 开了「下班后加班时段」：截止后不计工时，截止前满不了就是今天满不了，不报满工时（审查 P1）。
+  if (rules.company && Number.isFinite(rules.workTo) && at > rules.workTo) return null;
+  return { at, need };
 }
 
 // 从 today 之后找下一个连休：假期日历里落在工作日的法定假，往前并上相连的周末，回溯到连休真正的第一天。

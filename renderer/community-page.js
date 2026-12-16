@@ -65,8 +65,9 @@ function viewModel(data, board = 'level') {
   const deco = e => { const r = rankOf(Number(e.lv) || 1); return { ...e, thumb: petThumb(e.pet), text: entryValue(cur.id, e), big: cur.id === 'level' ? 'Lv.' + num(e.lv) : entryValue(cur.id, e), rankN: r.n, rankShort: String(r.name || '').replace(/驾驭者$/, ''), rankName: r.name || '' }; };
   const meRanks = (d.me && d.me.ranks) || {};
   const vals = (d.me && d.me.values) || {};
-  const me = d.me ? deco({ ...d.me, wxp: vals.wxp, value: cur.id === 'level' ? vals.lv : vals[cur.id], me: true }) : null;
-  const pending = !me && d.mePending && typeof d.mePending === 'object' ? deco({ ...d.mePending, me: true }) : null;
+  const hiddenSelf = !!d.hiddenSelf;
+  const me = d.me && !hiddenSelf ? deco({ ...d.me, wxp: vals.wxp, value: cur.id === 'level' ? vals.lv : vals[cur.id], me: true }) : null;
+  const pending = !me && !hiddenSelf && d.mePending && typeof d.mePending === 'object' ? deco({ ...d.mePending, me: true }) : null;
   const meRank = meRanks[cur.id];
   const total = Number(d.total) || 0;
   const meRow = me && meRank && !list.some(e => e.me) ? { ...me, rank: meRank } : null;
@@ -92,7 +93,7 @@ function viewModel(data, board = 'level') {
     stats: { online: num(d.online), activeNow: num(d.activeNow), today: num(d.today), week: num(d.week), todayDelta: delta(d.todayDelta), weekDelta: delta(d.weekDelta),
       zones: zoneParts(d.zones, 'online'), zonesToday: zoneParts(d.zones, 'today') },
     podium: list.slice(0, 3).map(deco), rows: list.slice(3).map(deco), meRow,
-    me, mePending: pending, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
+    me, mePending: pending, hiddenSelf, ranks: BOARDS.map(b => ({ id: b.id, name: b.name, rank: meRanks[b.id] || null })),
     beat: total && meRanks.level ? Math.max(0, total - meRanks.level) : null,
     versions: versions.map(v => ({ ...v, pct: Math.round(v.n / vMax * 100) })),
     daily: (d.daily || []).slice(-30),
@@ -182,15 +183,15 @@ function meHtml(vm) {
   const emptyMe = vm.boardReadOnly
     ? (vm.uplinked ? '匿名数据已上报，等待每小时榜单汇总后显示名次' : vm.uplinkReady ? '已接入定时匿名汇总，首次上报并汇总后显示名次' : '当前所在网络暂无法上报个人数据（只读模式）')
     : '第一次同步后显示';
-  const top = me
+  const top = vm.hiddenSelf ? '' : me
     ? `<div class="cmy-mctop">${petImg(me.thumb, me.nick, 'pet')}<div><div class="nm" data-i18n-skip>${esc(me.nick)}</div><div class="lv">${badge(me.rankN)}<span>Lv.${num(me.lv)}</span> · <span>${esc(me.rankName)}</span></div></div></div>`
     : pending
       ? `<div class="cmy-mctop">${petImg(pending.thumb, pending.nick, 'pet')}<div><div class="nm" data-i18n-skip>${esc(pending.nick)}</div><div class="lv">${badge(pending.rankN)}<span>Lv.${num(pending.lv)}</span> · <span>${esc(pending.rankName)}</span></div></div></div><p class="cmy-empty">${emptyMe}</p>`
       : `<p class="cmy-empty">${emptyMe}</p>`;
   return `<div class="cmy-card cmy-mecard"><h3>我的位置</h3>${top}
-      <div class="cmy-ranks">${vm.ranks.map(r => `<div data-cmy-board="${r.id}"><span>${esc(r.name)}</span><b>${r.rank ? `第 ${num(r.rank)} 名` : '未上榜'}</b></div>`).join('')}</div>
-      ${vm.beat != null ? `<div class="cmy-beat"><span>等级超过了</span> <b>${num(vm.beat)}</b> <span>位同事（共 ${num(vm.total)} 人）</span></div>` : ''}
-      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>部门只用于全站汇总，不显示在你的名字旁。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想参与：设置 › 高级 › 隐私 › 纯离线模式。</span></div></div>`;
+      ${vm.hiddenSelf ? '<p class="cmy-empty">已设为不上榜：下次同步（约 1 小时内）起各榜单不再显示你。</p>' : `<div class="cmy-ranks">${vm.ranks.map(r => `<div data-cmy-board="${r.id}"><span>${esc(r.name)}</span><b>${r.rank ? `第 ${num(r.rank)} 名` : '未上榜'}</b></div>`).join('')}</div>`}
+      ${vm.beat != null && !vm.hiddenSelf ? `<div class="cmy-beat"><span>等级超过了</span> <b>${num(vm.beat)}</b> <span>位同事（共 ${num(vm.total)} 人）</span></div>` : ''}
+      <div class="cmy-priv"><span>上榜只用昵称和桌宠，不显示真名、工号、部门。</span><br><span>部门只用于全站汇总，不显示在你的名字旁。</span><br><span>每小时匿名同步一次，不含任何对话和文件。</span><br><span>不想上榜或完全不参与：设置 › 高级 › 隐私 › 不上榜 / 纯离线模式。</span></div></div>`;
 }
 
 // 各子页共用的「没有数据」几种情形；有数据返回空串。
@@ -556,7 +557,9 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
     box.dataset.bound = '1';
     // 「上报部门（只用于全站汇总）」（2026-12-10）：默认开；纯离线时灰掉（本来就什么都不发）。
     const dept = document.getElementById('cfg-community-dept');
-    const syncDept = s => { if (dept) { dept.checked = !(s && s.shareDept === false); dept.disabled = box.checked; } };
+    // 「不上榜」（#2577）：默认关；纯离线时同样灰掉。
+    const hide = document.getElementById('cfg-community-hide-boards');
+    const syncDept = s => { if (dept) { dept.checked = !(s && s.shareDept === false); dept.disabled = box.checked; } if (hide) { hide.checked = !!(s && s.hideFromBoards === true); hide.disabled = box.checked; } };
     const sync = () => invoke('get-settings').then(s => { field.hidden = !(s && s.available); box.checked = !!(s && s.available && s.enabled === false); syncDept(s); }).catch(() => { field.hidden = true; });
     void sync();
     dept?.addEventListener('change', async () => {
@@ -564,6 +567,12 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
       dept.disabled = true;
       try { const r = await invoke('set-live-prefs', { shareDept: want }); dept.checked = r && r.ok !== false ? r.shareDept !== false : !want; }
       catch { dept.checked = !want; } finally { dept.disabled = box.checked; }
+    });
+    hide?.addEventListener('change', async () => {
+      const want = hide.checked;
+      hide.disabled = true;
+      try { const r = await invoke('set-live-prefs', { hideFromBoards: want }); hide.checked = r && r.ok !== false ? r.hideFromBoards === true : !want; if (page && !page.hidden) await load({ cachedOnly: true }); }
+      catch { hide.checked = !want; } finally { hide.disabled = box.checked; }
     });
     field.addEventListener('toggle', () => { if (field.open) void sync(); });
     box.addEventListener('change', async () => {
@@ -575,7 +584,7 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
         if (box.checked) { data = { state: 'disabled' }; setSub('board'); render(); paintSummary({ state: 'disabled', online: null, at: 0 }); paintUnread(0); }
         else { data = null; const r = await invoke('get-board', { cachedOnly: true }).catch(() => null); if (r && r.state) paintSummary({ state: r.state, online: r.online, at: r.at }); }
         if (page && !page.hidden) { if (box.checked) render(); else await load(); }
-      } catch { box.checked = !offline; } finally { box.disabled = false; if (dept) dept.disabled = box.checked; }
+      } catch { box.checked = !offline; } finally { box.disabled = false; if (dept) dept.disabled = box.checked; if (hide) hide.disabled = box.checked; }
     });
   }
 

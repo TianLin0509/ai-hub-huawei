@@ -68,8 +68,15 @@ function acquireAvatarCardHost({ config, env, dataDir, shared, acquire = null, p
   // 有 1 个以上就坚持独立的无 MCP 镜像：分身处理外部消息，又在免确认档，一个高权限 MCP 也不给。
   const userMcp = typeof mcpCount === 'function' ? mcpCount(env) : userMcpCount(env);
   if (userMcp === 0) return { host: shared(), mirror: false, issue: '', noMcp: true };
-  let settingsFile = '';
-  try { settingsFile = (settingsFileOf || (() => require('./powerpoint-guard').serveSettingsFile(dataDir, { env })))() || ''; } catch { settingsFile = ''; }
+  // 叠加设置与普通共享 serve 同一份（PowerPoint 拦截 + 受限电脑上的上传拦截，core/serve-guard-settings.js）；带上传拦截时不许去掉设置硬起。
+  let settingsFile = '', settingsRequired = false;
+  try {
+    const got = (settingsFileOf || (() => require('./serve-guard-settings').sharedServeSettings(dataDir, { env })))();
+    // 上传拦截设置没写成：不起分身镜像，借普通共享后台（它同样带 startBlocker 起不来，会话改走终端；审查 P0-3）。
+    if (got && typeof got === 'object' && got.failed) return { host: shared(), mirror: false, issue: String(got.failed) };
+    if (got && typeof got === 'object') { settingsFile = String(got.file || ''); settingsRequired = !!got.required && !!settingsFile; }
+    else settingsFile = String(got || '');
+  } catch { settingsFile = ''; settingsRequired = false; }
   let settingsBody = '';
   try { settingsBody = settingsFile ? fs.readFileSync(settingsFile, 'utf8') : ''; } catch { settingsBody = ''; }
   const settingsKey = crypto.createHash('sha256').update(JSON.stringify({ avatar: 'no-mcp', settingsFile, settingsBody })).digest('hex').slice(0, 16);
@@ -89,7 +96,7 @@ function acquireAvatarCardHost({ config, env, dataDir, shared, acquire = null, p
   };
   const take = acquire || require('./codeagent-serve-host').acquireMirrorHost;
   const host = take('avatar', { command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-    settingsFile, settingsOptional: true, settingsKey }, prepare);
+    settingsFile, settingsOptional: !settingsRequired, settingsKey }, prepare);
   if (!host.mirrorIssue) return { host, mirror: true, issue: '' };
   // 镜像没建成：放掉这个空壳；没人用就当场摘掉（不在登记里挂 60 秒，复审 S2），下次建会话再试一次镜像；这次用共享 serve。
   const issue = host.mirrorIssue;

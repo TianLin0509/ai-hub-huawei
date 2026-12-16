@@ -1084,11 +1084,13 @@ function personalSharedServe({ opts = {}, config, env, dataDir, mcpFilter = true
   const toolsOff = mcpFilter && require('./codeagent-tools-off').normalizeTools(opts.codeagentTools) === 'none';
   const disabledMcp = !mcpFilter ? [] : require('./codeagent-market-mcp').serveDisabledMcp([...codeAgentServeDisabledMcp({ dataDir }),
     ...(toolsOff ? require('./codeagent-tools-off').toolsOffList({ realHome: env.USERPROFILE || env.HOME || require('os').homedir(), configDir: config.configDir }) : [])]);
-  const plain = () => acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-    disabledMcp, cardHome: true, dataDir,
-    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true });
-  const acquire = () => acquireLazyMcpHost({ config, env, dataDir, disabledMcp,
-    settingsFile: require('./powerpoint-guard').serveSettingsFile(dataDir, { env }), shared: plain });
+  // 叠加设置：PowerPoint 拦截，受限电脑上再加往我方服务器的上传拦截（core/serve-guard-settings.js，2026-12-17）；带上传拦截时不许去掉设置硬起。
+  const settings = () => require('./serve-guard-settings').sharedServeSettings(dataDir, { env });
+  // 上传拦截设置没写成（failed）：不走工具按需网关，普通后台带 startBlocker 起不来 → 会话按「serve 起不来」改走终端（审查 P0-3）。
+  const plain = () => { const s = settings(); return acquireHost({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+    disabledMcp, cardHome: true, dataDir, settingsFile: s.file, settingsOptional: !s.required, ...(s.failed ? { startBlocker: s.failed } : {}) }); };
+  const acquire = () => { const s = settings(); return s.failed ? plain() : acquireLazyMcpHost({ config, env, dataDir, disabledMcp,
+    settingsFile: s.file, settingsOptional: !s.required, shared: plain }); };
   return { disabledMcp, acquire };
 }
 
@@ -1120,6 +1122,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
   // Hub 按发起进程血缘核对（scripts/hub-identity.js、main/team/serve-claim.js）。远程会话的命令跑在服务器上、连不到本机 Hub，不加。
   // 卡片成员（专用 serve）自带本成员的身份变量，不需要也不该收到「没有身份变量」的说明（终审 4 建议）。
   if (!remote && !permissionGate && /^[\w-]{4,80}$/.test(String(id || ''))) systemPrompt += require('../scripts/hub-identity').promptSection(id);
+  const autoNoChoice = bridgeSession || remote || permissionGate ? '' : require('./auto-dispatch-rules').noChoiceReasonFor(opts.purpose);
   const head = /^[A-Za-z0-9_.-]+$/.test(config.command) ? config.command : `"${path.normalize(String(config.command).replace(/"/g, ''))}"`;
   const quote = value => (/^[A-Za-z0-9_.:\\/=-]+$/.test(value) ? value : `"${String(value).replace(/"/g, '')}"`);
   try { return new (require('./codeagent-serve-session').CodeAgentServeSession)({
@@ -1135,6 +1138,9 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     ...(permissionGate && typeof beforeSend === 'function' ? { beforeSend } : {}),
     // 纯群聊成员（不是组队成员）：群里没有负责人，被守卫拦下时只把原因交给模型，不挂「等负责人放行」、不补发一轮（审查 P1-3）。
     ...(permissionGate && opts.meetingId && !opts.hubTeamMember ? { guardNoLeader: true } : {}),
+    // 其余自动派活会话（论坛摘要、分身、团队委托等）走普通卡片时：CodeAgent 发来的选择题同样直接拒，不挂在没人看的卡片上
+    // （终端方式由 ask-gate hook 拒，口径同 core/auto-dispatch-rules.js applySessionEnv；2026-12-17）。
+    ...(autoNoChoice ? { noChoiceReason: autoNoChoice } : {}),
     // 会议伴侣的理解 / 问答会话（core/company-assistant/meeting.js）：附图不按主模型名单拦，见 codeagent-serve-session.js imageModel。
     ...(opts.meetingLane && !remote ? { meetingLane: String(opts.meetingLane) } : {}),
     // 没带思考档的建会话路径（快捷新建、恢复等）：精简档按低档（2026-12-13 产品负责人定），其余沿用后台默认。

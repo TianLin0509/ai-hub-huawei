@@ -474,8 +474,47 @@ function toolTitle(part) {
   return hint ? `${part.tool} · ${String(hint).slice(0, 120)}` : String(part.tool || '工具');
 }
 
+// 按 serve 模型清单认一个模型名（启动与中途换模型共用）：同一 id 挂多条线路时按 id 去重（取清单里靠前的那条），
+// 先按 id、再按显示名做精确、规范化、目录别名、等价写法匹配；allowSimilar 时再退到同版本相近名。
+// 返回 { entries, found, near, hit }：found.index 指向 entries，hit 是认出的清单条目（认不出为 null）。
+function matchCatalogModel(models, want, { allowSimilar = false } = {}) {
+  let name = String(want || '').trim();
+  const key = value => String(value || '').toLowerCase();
+  let list = Array.isArray(models) ? models.filter(m => m && m.id) : [];
+  // 「供应商/名字」写法（菜单 Custom 组的样子）：前缀是清单里真有的线路时，先限定到这条线路再认，免得同一 id 挂多条线路时去重后落到别的线路（审查 P1）。
+  const slash = name.lastIndexOf('/');
+  if (slash > 0) {
+    const prefix = key(name.slice(0, slash));
+    const routed = list.filter(m => key(m.provider) === prefix || key(m.provider).split('/')[0] === prefix);
+    if (routed.length && !list.some(m => key(m.id) === key(name))) { list = routed; name = name.slice(slash + 1); }
+  }
+  const entries = list.filter((m, i) => list.findIndex(x => key(x.id) === key(m.id)) === i);
+  const match = require('./model-name-match');
+  const catalog = entries.map(m => ({ id: m.id, label: m.label }));
+  const ids = entries.map(m => m.id), labels = entries.map(m => m.label || m.id);
+  // 先在 id 与显示名里找完全相同（不分大小写）的唯一一条，再走规范化、别名、等价写法：不让 id 的规范化命中盖过显示名的精确命中（审查 P1）。
+  const exactIn = names => { const hits = names.map((n, i) => key(n) === key(name) ? i : -1).filter(i => i >= 0); return hits.length === 1 ? hits[0] : -1; };
+  let found = { index: -1, kind: 'none' };
+  for (const names of [ids, labels]) {
+    const index = exactIn(names);
+    if (index >= 0) { found = { index, name: names[index], kind: 'exact' }; break; }
+  }
+  if (found.index < 0) found = match.resolveName(name, ids, { catalog });
+  if (found.index < 0) found = match.resolveName(name, labels, { catalog });
+  let near = null;
+  if (found.index < 0 && allowSimilar) {
+    near = match.resolveName(name, ids, { catalog, allowSimilar: true });
+    if (near.index < 0 && near.kind !== 'ambiguous') {
+      const byLabel = match.resolveName(name, labels, { catalog, allowSimilar: true });
+      if (byLabel.index >= 0 || byLabel.kind === 'ambiguous') near = byLabel;
+    }
+    if (near.index >= 0) found = near;
+  }
+  return { entries, found, near, hit: found.index >= 0 ? entries[found.index] : null };
+}
+
 class CodeAgentServeClient extends EventEmitter {
-  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, prefetchProvider = false, resumeId = null, dropImagesOnReject = false }) {
+  constructor({ host, cwd, model = '', provider = '', permissionMode = 'bypassPermissions', title = '', systemPrompt = '', liteParity = null, guardChildren = false, childQuestions = false, prefetchProvider = false, resumeId = null, dropImagesOnReject = false }) {
     super();
     // 会议伴侣会话：serve 拒收图片时本轮去掉图片重发一次（见 prompt）；其他会话照旧报错。
     this.dropImagesOnReject = dropImagesOnReject === true;
@@ -483,11 +522,16 @@ class CodeAgentServeClient extends EventEmitter {
     // 'tracked' = 多个会话共用一台 serve，只把按父子关系认出来的子 Agent（含孙一级）归到本会话。
     this.guardChildren = guardChildren === true || guardChildren === 'tracked';
     this.guardTracked = guardChildren === 'tracked';
+    // childQuestions：无人值守的自动派活会话走普通卡片（没有成员守卫）：只把按父子关系认出来的子 Agent 的提问交本会话（会话直接拒），
+    // 不代答子 Agent 的工具权限；同台共享 serve 上别的会话不受影响（2026-12-17，审查 P1-2）。
+    this.childQuestions = childQuestions === true && !this.guardChildren;
     this.liteParity = require('./codeagent-lite-parity').normalizeLiteParity(liteParity);
     this.children = new Map();
     // 供应商可能带分组后缀（providerId/group）：serve 只认 providerId。
     // 远程主机（SSH 试点）的目录在服务器上：不做本机长路径转换，原样给 serve。
     Object.assign(this, { host, cwd: host?.remote ? String(cwd || '') : canonicalDir(cwd), model, provider: String(provider || '').split('/')[0], permissionMode, title, systemPrompt });
+    // 调用方给的原始模型名（可能是显示名）：_resolveProvider 认成 id 后 model 会变，启动时据此判断是否已按同一名字认过。
+    this.requestedModel = model;
     this.query = '?directory=' + encodeURIComponent(this.cwd);
     this.prefetchProvider = prefetchProvider;
     this.resumeId = resumeId;
@@ -829,19 +873,25 @@ class CodeAgentServeClient extends EventEmitter {
   }
   // 模型 id 在多个供应商下可能重名：优先用调用方给的供应商，否则取 serve 模型清单里第一个可用的。
   async _resolveProvider() {
-    if (!this.model || this.provider) return;
+    // 已定线路、名字又是普通 id 写法：照旧直接用。已定线路但名字像显示名（带括号、空格等）：在这条线路里按清单认成 id，
+    // 认不出就保持原样（与以前一致，由 serve 自己判）。
+    if (!this.model || this.provider && /^[A-Za-z0-9][A-Za-z0-9._-]{0,163}$/.test(this.model)) return;
+    const route = this.provider;
     const read = this.providerRead;
     this.providerRead = null;
+    // 与中途换模型（switchModel）同一套认名字：先认 id，再认显示名、线路前缀等写法（core/model-name-match.js），不做相近替代。
+    // 启动中心与终端菜单给的是显示名（如 GLM-5.3-Auto(Volcano-MaaS)），以前只按 id 原样比，显示名与 id 不同就认不出。
     const find = res => {
       if (!res || res.status < 200 || res.status >= 300 || !res.json) return null;
       const { models } = require('./codeagent-serve').parseProviders(res.json);
-      return models.find(item => item.id.toLowerCase() === this.model.toLowerCase());
+      const key = value => String(value || '').toLowerCase().split('/')[0];
+      return matchCatalogModel(route ? models.filter(m => key(m.provider) === key(route)) : models, this.model).hit;
     };
     // call() reports network errors as status 0. Treat an incomplete early
     // catalog as a cache miss and run the normal post-subscription lookup.
     let hit = read && find(await read);
     if (!hit) hit = find(await this.call('GET', '/api/v2/config/providers'));
-    if (!hit && this.prefetchProvider) throw new Error('CodeAgent 暂时无法确认选定模型，请刷新模型列表后重试。');
+    if (!hit && this.prefetchProvider && !route) throw new Error('CodeAgent 暂时无法确认选定模型，请刷新模型列表后重试。');
     if (hit) { this.model = hit.id; this.provider = String(hit.provider).split('/')[0]; }
   }
   // Lite 会话中途换模型：直接按 serve 自己的模型清单（/api/v2/config/providers）认名字，不读终端菜单。
@@ -867,22 +917,8 @@ class CodeAgentServeClient extends EventEmitter {
       if (!pool.length && !route.includes('/')) pool = all.filter(m => key(m.provider).split('/')[0] === key(route));
       if (!pool.length) throw Object.assign(new Error(`这个账号的 CodeAgent 这次没有报出线路 ${route}，模型没有切换，请换一个${optionText()}`), { code: 'model-route-unavailable' });
     }
-    // 同一个 id 挂在多条线路下时按 id 去重后再认名字；没指定线路就用清单里排在前面的那条（与启动时一致）。
-    const entries = pool.filter((m, i) => pool.findIndex(x => key(x.id) === key(m.id)) === i);
     const match = require('./model-name-match');
-    const catalog = entries.map(m => ({ id: m.id, label: m.label }));
-    const ids = entries.map(m => m.id), labels = entries.map(m => m.label || m.id);
-    let found = match.resolveName(name, ids, { catalog });
-    if (found.index < 0) found = match.resolveName(name, labels, { catalog });
-    let near = null;
-    if (found.index < 0) {
-      near = match.resolveName(name, ids, { catalog, allowSimilar: true });
-      if (near.index < 0 && near.kind !== 'ambiguous') {
-        const byLabel = match.resolveName(name, labels, { catalog, allowSimilar: true });
-        if (byLabel.index >= 0 || byLabel.kind === 'ambiguous') near = byLabel;
-      }
-      if (near.index >= 0) found = near;
-    }
+    const { entries, found, near } = matchCatalogModel(pool, name, { allowSimilar: true });
     if (found.index < 0) {
       // 与 PTY 菜单同一口径（core/model-name-match.js fallbackNote）：同版本几条分不清、或同家族只有别的版本时不替换，保留当前模型并说明一行。
       if (near && (near.kind === 'ambiguous' || (near.sameFamily || []).length)) {
@@ -922,6 +958,10 @@ class CodeAgentServeClient extends EventEmitter {
     // 等回复期间连接已被关掉（启动中取消）：不当接上（复核 adc0b1788 P1-1，S4b）。
     if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     if (!this.model && res.json?.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
+    // 接回已有会话时也按清单把显示名认成 id、补上线路（与新建会话 _create 一致；普通 id 且已有线路时直接返回，不多查）（审查 P1）。
+    // 认不出不在这里报错：启动时 configure 会按「显示名认不出线路」明说。
+    else if (this.model) { try { await this._resolveProvider(); } catch { /* 交给 configure */ } }
+    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     await this.seedKnownMessages(sessionId);
     if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     // 会话编号在预读完之后才设：预读期间推来的事件（sessionId 为空时一律不处理）不会绕过预载（复核 adc0b1788 P1-1，S1e）。
@@ -1223,11 +1263,12 @@ class CodeAgentServeClient extends EventEmitter {
     if (p.sessionID === this.sessionId && event.type === 'session.idle') { this.serveStatus = 'idle'; this.statusSeq = (this.statusSeq || 0) + 1; this.statusFresh = true; }
     if (p.sessionID !== this.sessionId) {
       // 子任务（子 Agent）的事件不混进主对话正文，只归到父卡片的进度里（Lite 体验补齐 subtasks）。
-      if (this.liteParity.subtasks || this.guardChildren) this.onChildEvent(event, p);
+      if (this.liteParity.subtasks || this.guardChildren || this.childQuestions) this.onChildEvent(event, p);
       // 卡片成员（core/member-card-serve.js）：这台 serve 只给这一名成员用，上面别的会话都是它派出的子 Agent（含孙一级）。
       // 子 Agent 的权限请求同样交守卫作答、工具执行同样进安全网，免得派个子任务就绕开守卫；不用再查归属。
       const childSid = p.sessionID || p.part?.sessionID;
       if (this.guardChildren && childSid && (!this.guardTracked || this.children.has(childSid))) this.onGuardedChildEvent(event, p);
+      else if (this.childQuestions && event.type === 'question.asked' && childSid && this.children.has(childSid)) this.onQuestion(p);
       return;
     }
     if (p.backgroundQuery === true) return;

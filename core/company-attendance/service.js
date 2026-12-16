@@ -200,7 +200,7 @@ class CompanyAttendance {
     const fromEmail = companyDomain.companyDomainOf((() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })());
     const known = own || fromEmail ? null : companyDomain.knownDomain(this.deps.dataDir);
     return { domain: own || fromEmail || known.domain, domainFrom: own ? 'settings' : fromEmail ? 'assistant-email' : known.from, autoDaily: s.autoDaily !== false, workTime: calc.normalizeWorkTime(s.workTime).workTime, flex: calc.normalizeFlex(s.flex).flex,
-      shiftMode: shiftModeOf(s), reminders: reminders.normalizeReminders(s.reminders), hicampus: s.hicampus !== false,
+      shiftMode: shiftModeOf(s), otWindow: s.otWindow === true, reminders: reminders.normalizeReminders(s.reminders), hicampus: s.hicampus !== false,
       page: normalizePage(s.page), lastPage: PAGES[s.lastPage] ? s.lastPage : '' };
   }
   // 设置里没有时自动找（内置默认、WeLink 账号），找到就记下，用户不用手填。
@@ -221,6 +221,7 @@ class CompanyAttendance {
     if (patch.autoDaily !== undefined) s.autoDaily = !!patch.autoDaily;
     if (patch.page !== undefined) s.page = normalizePage(patch.page);
     if (patch.hicampus !== undefined) s.hicampus = !!patch.hicampus;
+    if (patch.otWindow !== undefined) s.otWindow = !!patch.otWindow;
     if (patch.shiftMode !== undefined) s.shiftMode = patch.shiftMode === 'manual' ? 'manual' : 'auto';
     if (patch.workTime !== undefined) {
       if (patch.workTime === null) delete s.workTime;
@@ -334,7 +335,7 @@ class CompanyAttendance {
       const now = this.now(), minute = now.getHours() * 60 + now.getMinutes();
       if (told.day !== today) {
         notice = { ...base, id: 'attendance-redline:' + today, title: m.over ? '本月加班已过 80 小时红线' : `本月加班预计 ${projected} 小时，会超红线`,
-          text: leave ? `想守住 80 小时：剩 ${m.leftWorkdays} 个工作日，今天约 ${leave} 前走。` : '本月净加班已超过红线，后面几天尽量早点走、周末别来。' };
+          text: leave ? `想守住 80 小时：剩 ${m.leftWorkdays} 个工作日，今天约 ${leave} 前走。` : m.workdayCapped && !m.over ? `剩 ${m.leftWorkdays} 个工作日按 ${calc.fmtClock(r.workTo)} 截止算不会再超，周末别来。` : '本月净加班已超过红线，后面几天尽量早点走、周末别来。' };
         this.write('state', { ...st, redLineTold: { day: today, evening: false } });
       } else if (!told.evening && leave && m.leaveBy - minute <= 20 && m.leaveBy - minute >= 0) {
         notice = { ...base, id: 'attendance-leave:' + today, title: `该准备走了：约 ${leave} 前离开`, text: `按 80 小时红线算的今天离开时间；本月预计 ${projected} 小时。` };
@@ -408,7 +409,7 @@ class CompanyAttendance {
   }
   // 当前计算口径：自动（默认）且读到过班次 → 按公司班次；否则用设置里的核心工作时间 / 弹性制。
   rules(settings = this.settings(), shift = this.read('shift', null)) {
-    if (settings.shiftMode === 'auto' && shift) { const r = calc.rulesFromShift(shift); if (r) return r; }
+    if (settings.shiftMode === 'auto' && shift) { const r = calc.rulesFromShift(shift, { otWindow: settings.otWindow }); if (r) return r; }
     return calc.rulesFromWorkTime(settings.workTime, settings.flex);
   }
   // Hub 隐藏窗口以前登上过考勤（读成功过，或在 Hub 登录窗口里登过）：Edge 停在登录页时仍值得再试它（审查 P1-2，不丢旧登录）。

@@ -137,5 +137,7 @@
   "全站动态": "Site activity",
   "全站汇总，不显示任何个人": "Site-wide totals only, no individuals shown",
   "今天参与的设备不足 5 台，暂不显示全站汇总": "Fewer than 5 devices today, so site-wide totals are hidden for now",
-  "{0}；社区收件机升级到新版本后自动出现。": "{0}; this appears automatically once the community receiver is upgraded."
+  "{0}；社区收件机升级到新版本后自动出现。": "{0}; this appears automatically once the community receiver is upgraded.",
+  "已设为不上榜：下次同步（约 1 小时内）起各榜单不再显示你。": "You chose not to be ranked: from the next sync (within about an hour) leaderboards no longer show you.",
+  "不想上榜或完全不参与：设置 › 高级 › 隐私 › 不上榜 / 纯离线模式。": "To stay off the boards or opt out entirely: Settings › Advanced › Privacy › Hide me from leaderboards / Offline-only mode."
 }

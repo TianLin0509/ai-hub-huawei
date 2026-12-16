@@ -62,16 +62,22 @@ function gateMatcher(config = gateConfig()) {
   return config.enabled ? config.tools.join('|') : null;
 }
 // 会话终端的环境变量：先去掉继承来的（Hub 可能是从某个自动分配任务会话的进程树里启动的），再只给这三类会话设上。
+// 这类会话拒绝提问时交给模型的说明；不是自动派活会话、或强制层关了时返回 ''（卡片会话 noChoiceReason 与终端 ask-gate 同一口径）。
+function noChoiceReasonFor(purpose, config = gateConfig()) {
+  if (!config.enabled || !isAutoDispatchPurpose(purpose)) return '';
+  return TEXT_TASK_PURPOSES.includes(purpose) ? '这是无人值守的文字任务，请保留材料原有的不确定性并按指定格式直接输出结果。' : DENY_REASON;
+}
 function applySessionEnv(sessionEnv, purpose, config = gateConfig()) {
   for (const key of [ENV_FLAG, ENV_REASON, ENV_TOOLS]) delete sessionEnv[key];
-  if (!config.enabled || !isAutoDispatchPurpose(purpose)) return false;
+  const reason = noChoiceReasonFor(purpose, config);
+  if (!reason) return false;
   sessionEnv[ENV_FLAG] = '1';
-  sessionEnv[ENV_REASON] = TEXT_TASK_PURPOSES.includes(purpose) ? '这是无人值守的文字任务，请保留材料原有的不确定性并按指定格式直接输出结果。' : DENY_REASON;
+  sessionEnv[ENV_REASON] = reason;
   sessionEnv[ENV_TOOLS] = config.tools.join(',');
   return true;
 }
 
 module.exports = {
   AUTO_PURPOSES, isAutoDispatchPurpose, RULE_LABEL, NO_CHOICE_RULE, RULE_VERSION, autoRuleFor,
-  ENV_FLAG, ENV_REASON, ENV_TOOLS, DEFAULT_TOOLS, DENY_REASON, gateConfig, gateMatcher, applySessionEnv,
+  ENV_FLAG, ENV_REASON, ENV_TOOLS, DEFAULT_TOOLS, DENY_REASON, gateConfig, gateMatcher, noChoiceReasonFor, applySessionEnv,
 };

@@ -98,7 +98,7 @@ const PROCESS_TAG = (process.pid.toString(36) + crypto.randomBytes(2).toString('
 let mirrorGeneration = 0;
 
 // 取（或起）这个账号的工具按需共享后台；不适用时返回 shared()（原来的共享后台）。
-function acquireLazyMcpHost({ config, env, dataDir, disabledMcp = [], settingsFile = '', shared, acquire = null, gateway = null, prepareHome = null, platform = process.platform, fsModule = fs, log = null }) {
+function acquireLazyMcpHost({ config, env, dataDir, disabledMcp = [], settingsFile = '', settingsOptional = true, shared, acquire = null, gateway = null, prepareHome = null, platform = process.platform, fsModule = fs, log = null }) {
   if (!enabled(env, platform) || !dataDir || !config?.configDir) return shared();
   const gwModule = require('./codeagent-mcp-gateway');
   const home = realHomeOf(env);
@@ -137,7 +137,8 @@ function acquireLazyMcpHost({ config, env, dataDir, disabledMcp = [], settingsFi
   };
   const take = acquire || require('./codeagent-serve-host').acquireMirrorHost;
   const host = take(PREFIX, { command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-    disabledMcp: off, settingsFile, settingsOptional: true, settingsKey, cardHome: true, dataDir },
+    // settingsOptional=false：设置里有上传拦截（core/serve-guard-settings.js），serve 不接受就按启动失败处理，不去掉设置硬起。
+    disabledMcp: off, settingsFile, settingsOptional: settingsOptional !== false, settingsKey, cardHome: true, dataDir },
     () => ({ beforeStart: makeBeforeStart(`${PREFIX}-${tag}-${settingsKey.slice(0, 8)}-${PROCESS_TAG}${(++mirrorGeneration).toString(36)}`) }));
   try { host.personalShared = true; host.lazyMcp = true; } catch { /* 替身 */ }
   return host;

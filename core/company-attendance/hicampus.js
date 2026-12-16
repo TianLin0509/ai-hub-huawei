@@ -119,7 +119,7 @@ function todayEstimate(hcToday, rules = {}, todayKey, hrHasToday = false) {
   const f = require('./reminders').fullTimeOf({ arrive }, rules);
   let lastMin = calc.toMinutes(hcToday.last);
   if (lastMin != null && lastMin < arrive) lastMin += 1440;
-  return { date: todayKey, arrive, last: lastMin != null && lastMin !== arrive ? lastMin : null, fullAt: f.at, need: f.need, at: hcToday.at || null };
+  return { date: todayKey, arrive, last: lastMin != null && lastMin !== arrive ? lastMin : null, fullAt: f ? f.at : null, need: f ? f.need : (Number(rules.dailyRequired) > 0 ? Number(rules.dailyRequired) : 480), at: hcToday.at || null };
 }
 
 /* 本机对照：HR 与门禁都有的日子，门禁比 HR 晚多少（分钟，正 = 门禁更晚）。不足 3 天返回实测兜底 PROBE_CALIB。 */

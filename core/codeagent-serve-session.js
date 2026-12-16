@@ -221,6 +221,7 @@ class CodeAgentServeSession extends AcpSession {
         resumeId, prefetchProvider: options.prefetchProvider === true && !explicitId,
         permissionMode: options.permissionMode, title: options.title, systemPrompt: options.systemPrompt || '', liteParity: this.liteParity,
         guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
+        childQuestions: !!options.noChoiceReason && typeof options.permissionGate !== 'function',
         dropImagesOnReject: !!options.meetingLane });
       this.applyEffort(client);
       client.personalCard = !!options.acquireSharedHost && !options.permissionGate && !this.host?.remote;
@@ -1636,8 +1637,21 @@ class CodeAgentServeSession extends AcpSession {
       // 中途换只拦空值、控制字符和超长：显示名可能带括号或线路前缀，交给 switchModel 按清单认，解析出的 id 在那里再校验。
       if (typeof model !== 'string' || !model.trim() || model.length > 164 || /[\x00-\x1f\x7f]/.test(model)) throw new Error('模型名称无效');
       if (starting) {
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw new Error('模型名称无效');
-        if (this.client.model !== model) { this.client.model = model; this.client.provider = ''; await this.client._resolveProvider(); }
+        // 建会话与中途换同一口径：显示名（GLM-5.3-Auto(Volcano-MaaS)、带线路前缀等）先按 serve 清单认成 id，认出后再按 id 严格校验。
+        // 以前这里先拿只许字母数字 ._- 的规则卡原始显示名，带括号的模型一选就报「模型名称无效」、卡片回落终端（v5.6.80 起）。
+        // _create 已按同一请求名认过（client.model 换成了 id、provider 已定）时不再重查。
+        const client = this.client;
+        // 换了模型又没明确给线路：线路按清单重新认（与以前一致），不沿用上一个模型的线路（审查 P1）。
+        if (client.model !== model && !(client.provider && client.requestedModel === model)) {
+          client.model = model; client.requestedModel = model; client.provider = String(provider || '').split('/')[0];
+          await client._resolveProvider();
+        }
+        if (!require('./model-id').isSafeModelId(client.model)) throw new Error('模型名称无效');
+        // 显示名写法（带括号、空格等）却没能按清单认出线路（清单这次没读到或没有这个模型）：明说，不悄悄按服务端默认模型发（审查 P1）。
+        // 普通 id 写法认不出时照旧交给 serve 自己判（与以前一致）。
+        if (!client.provider && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,163}$/.test(client.model)) {
+          throw new Error(`CodeAgent 暂时无法确认选定的模型 ${model}，请刷新模型列表后重试`);
+        }
       } else {
         // 会话中途换：以 serve 的模型清单为准，认不出就报错、保留原模型（core/codeagent-serve-client.js switchModel）。
         resolved = await this.client.switchModel(model, provider);

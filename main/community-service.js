@@ -21,7 +21,8 @@ function createLivePrefsStore(file, now = Date.now) {
   // 2026-12-10 按需降开销（包3#1/#2）：新装与从未用过社区状态/招呼的升级用户（live-prefs.json 不存在）默认不开启自动状态分享、不弹招呼卡（仅侧栏红点）；
   // 已存在 live-prefs.json 的老用户沿用其盘上设置（缺少布尔字段时视作旧版默认 true）。
   // shareDept（2026-12-10）：「上报部门（只用于全站汇总）」，默认开（只在社区开着时随心跳带）。
-  const defaults = () => ({ shareStatus: false, receiveGreets: false, shareDept: true, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
+  // hideFromBoards（#2577）：「不上榜」，默认关＝照旧上榜；开了心跳里的榜单数值归零，下一次计入的心跳后从各榜撤下。
+  const defaults = () => ({ shareStatus: false, receiveGreets: false, shareDept: true, hideFromBoards: false, manualStatus: '', manualStatusUntil: 0, seenGreetIds: [] });
   function load() {
     if (state) return state;
     try {
@@ -32,6 +33,7 @@ function createLivePrefsStore(file, now = Date.now) {
         shareStatus: raw && typeof raw.shareStatus === 'boolean' ? raw.shareStatus : true,
         receiveGreets: raw && typeof raw.receiveGreets === 'boolean' ? raw.receiveGreets : true,
         shareDept: raw && typeof raw.shareDept === 'boolean' ? raw.shareDept : true,
+        hideFromBoards: !!(raw && raw.hideFromBoards === true),
         manualStatus: ms && until > now() ? ms : '',
         manualStatusUntil: ms && until > now() ? until : 0,
         seenGreetIds: Array.isArray(raw && raw.seenGreetIds) ? raw.seenGreetIds.filter(x => typeof x === 'string').slice(-SEEN_GREETS_MAX) : [],
@@ -55,13 +57,14 @@ function createLivePrefsStore(file, now = Date.now) {
     get: () => {
       const s = load();
       const manual = activeManual();
-      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, manualStatus: manual };
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, hideFromBoards: s.hideFromBoards === true, manualStatus: manual };
     },
     set(patch = {}) {
       const s = load();
       if (typeof patch.shareStatus === 'boolean') s.shareStatus = patch.shareStatus;
       if (typeof patch.receiveGreets === 'boolean') s.receiveGreets = patch.receiveGreets;
       if (typeof patch.shareDept === 'boolean') s.shareDept = patch.shareDept;
+      if (typeof patch.hideFromBoards === 'boolean') s.hideFromBoards = patch.hideFromBoards;
       if (typeof patch.manualStatus === 'string') {
         const next = patch.manualStatus.trim();
         if (!next) {
@@ -73,7 +76,7 @@ function createLivePrefsStore(file, now = Date.now) {
         }
       }
       save();
-      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, manualStatus: activeManual() };
+      return { shareStatus: s.shareStatus, receiveGreets: s.receiveGreets, shareDept: s.shareDept !== false, hideFromBoards: s.hideFromBoards === true, manualStatus: activeManual() };
     },
     isSeen: id => load().seenGreetIds.includes(String(id || '')),
     markSeen(ids = []) {
@@ -231,7 +234,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     gateUsage();
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
       lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c),
-      usage: usageNow(c), dept: withDept ? deptNow() : '', awaitStats: awaitStatsNow() });
+      usage: usageNow(c), dept: withDept ? deptNow() : '', awaitStats: awaitStatsNow(), hideFromBoards: livePrefs.get().hideFromBoards === true });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {
@@ -329,7 +332,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     const autoInfo = autoLiveInfo();
     return { ok: true, enabled: !!isEnabled(), available: !!edition, isHost, hostPaused: isHost ? h.store.readSettings().paused : false,
       nickname: cleanNick(pc()?.profile.state.nickname || ''), autoNick: auto, nick: auto,
-      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, shareDept: lp.shareDept !== false, myStatus: currentLiveStatus(),
+      shareStatus: lp.shareStatus, receiveGreets: lp.receiveGreets, shareDept: lp.shareDept !== false, hideFromBoards: lp.hideFromBoards === true, myStatus: currentLiveStatus(),
       autoStatus: autoInfo.status, autoReason: autoInfo.reason };
   }
   const outside = () => ({ ok: true, state: 'outside', note: '仅在公司内网可用', isHost: false, boards: { level: [], wxp: [], wtok: [], streak: [], ach: [] },
@@ -339,7 +342,8 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     // { force } 忽略 10 分钟缓存；{ cachedOnly } 只读内存或磁盘里的快照，绝不触网（启动时点亮底栏用）。
     'get-board': async (req = {}) => {
       if (!edition) return outside();
-      return client.getBoard({ force: req.force === true, cachedOnly: req.cachedOnly === true, iid: installId() });
+      const r = await client.getBoard({ force: req.force === true, cachedOnly: req.cachedOnly === true, iid: installId() });
+      return r && livePrefs.get().hideFromBoards === true ? { ...r, hiddenSelf: true } : r;
     },
     // 底栏用：读缓存，不触发网络。
     'get-online': () => (edition ? client.getOnline() : { ok: true, state: 'outside', online: null, at: 0 }),
@@ -395,11 +399,13 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       return { ok: true, unseenCount };
     },
     'set-live-prefs': (req = {}) => {
-      const before = livePrefs.get().shareDept !== false;
+      const prev = livePrefs.get(), before = prev.shareDept !== false;
       const next = livePrefs.set(req || {});
       syncLiveWatch();
       // 关掉「上报部门」：立即补发一次心跳（不带部门），收件机随即清掉旧部门；绿区再加急同步一次（复审 P2-1）。
-      if (before && next.shareDept === false && edition && isEnabled()) {
+      // 打开「不上榜」同理补发一次（榜单数值已归零）；收件机 30 分钟内的重复心跳不改数值，最晚下一次整点心跳撤下。
+      const hideOn = !prev.hideFromBoards && next.hideFromBoards === true;
+      if (((before && next.shareDept === false) || hideOn) && edition && isEnabled()) {
         try { client.pulseNow?.(); } catch { /* 下一次心跳照样不带 */ }
         if (typeof client.nudgeUplink === 'function') void client.nudgeUplink().catch(() => {});
       }
