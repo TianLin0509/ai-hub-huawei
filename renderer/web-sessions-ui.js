@@ -8,6 +8,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;
 const STATUS_TEXT = { dormant: '休眠', loading: '加载中', ready: '就绪', running: '回答中', error: '出错' };
 const ROUNDTABLE_SITES = ['deepseek', 'chatgpt', 'gemini', 'kimi', 'qwen', 'doubao'];
 const SITE_LABELS = { deepseek: 'DeepSeek', chatgpt: 'ChatGPT', gemini: 'Gemini', kimi: 'Kimi', qwen: '千问', doubao: '豆包' };
+const liteHint = require('../core/web-roundtable/lite-hint');
 const ICON = {
   back: '<path d="m15 18-6-6 6-6"/>',
   reload: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
@@ -181,12 +182,26 @@ function createWebSessionsUi({
     const msg = errText || (item.status === 'error' ? item.error : item.status === 'loading' ? (isDock ? '正在启动系统浏览器…' : '网页加载中…') : item.notice || '');
     if (!msg && !item.verificationRequired) return { show: false, bad: false, html: '' };
     const failed = !!errText || item.status === 'error' || !!item.noticeBad;
+    const googleFailed = failed && msg === item.notice && liteHint.googleLoginFailed(item);
     const html = failed
-      ? `<span>${esc(msg)}</span> <button type="button" data-ws-nav="reload">重试</button> <button type="button" data-ws-nav="external">在浏览器打开</button>`
+      ? `<span>${esc(msg)}</span> <button type="button" data-ws-nav="reload">重试</button> <button type="button" data-ws-nav="external">在浏览器打开</button>${googleFailed ? liteHintHtml() : ''}`
       : item.verificationRequired
-        ? `<span>网站的人机验证已持续超过 30 秒。可在系统浏览器中打开使用。</span> <button type="button" data-ws-nav="external">在系统浏览器打开</button>`
+        ? `<span>网站的人机验证已持续超过 30 秒。可在系统浏览器中打开使用。</span> <button type="button" data-ws-nav="external">在系统浏览器打开</button>${liteHintHtml()}`
         : `<span>${esc(msg)}</span>`;
     return { show: true, bad: failed, html };
+  }
+  // 失败互指（2026-12-13）：人机验证超时、谷歌登录交接没成时，另起一行指向 AI圆桌lite；配置里没有下载页地址就不出这一行。
+  function liteHintHtml() {
+    if (!liteHint.litePageUrl()) return '';
+    return `<span class="ws-lite-hint"><span>${esc(liteHint.HINT_TEXT)}</span> <button type="button" class="ws-lite-link" data-ws-lite>${esc(liteHint.LINK_TEXT)}</button></span>`;
+  }
+  function openLitePage() {
+    const url = liteHint.litePageUrl();
+    if (!url) return;
+    void Promise.resolve(ipcRenderer.invoke('open-external-url', url)).then(r => {
+      if (r && r.success === false) throw new Error('系统浏览器没能打开 AI圆桌lite 下载页，请稍后重试');
+      showToast('已在系统浏览器打开 AI圆桌lite 下载页');
+    }).catch(report);
   }
 
   function paintPanel() {
@@ -211,6 +226,7 @@ function createWebSessionsUi({
   panel.addEventListener('click', event => {
     const nav = event.target.closest('[data-ws-nav]'), act = event.target.closest('[data-ws-act]');
     if (!shownId) return;
+    if (event.target.closest('[data-ws-lite]')) { openLitePage(); return; }
     if (nav) {
       if (nav.dataset.wsNav === 'reload' && panelError) void open(shownId, { bypassSplit: true });
       else void call('web-sessions:navigate', { id: shownId, action: nav.dataset.wsNav }).then(accept).catch(report);
@@ -315,6 +331,7 @@ function createWebSessionsUi({
     const subTimer = setInterval(checkSubOcclusion, 300);
 
     wrap.addEventListener('click', ev => {
+      if (ev.target.closest('[data-ws-lite]')) { openLitePage(); return; }
       const act = ev.target.closest('[data-ws-act]');
       if (act?.dataset.wsAct === 'wake') { void mountNow(); return; }
       if (act?.dataset.wsAct === 'open-launch') { openLaunchCenter('web'); return; }

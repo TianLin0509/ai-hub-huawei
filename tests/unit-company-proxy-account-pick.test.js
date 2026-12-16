@@ -104,9 +104,11 @@ test('launch center: select values map to the launch option; auto sends nothing'
 
 test('launch center wiring: account field for company kinds on the company card, hidden for a shared pool, opts sent', () => {
   const source = fs.readFileSync(path.join(__dirname, '../renderer/workspace-controller.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(source, /const companyAccountShown = \(kind = selectedKind\) => companyApiKind\(kind\) && !companyProxyStatus\?\.shared\n\s+&& \(companyPick\[kind\] \? companyPick\[kind\]\.source === 'company'/);
-  assert.match(source, /if \(companyAccountShown\(\)\) Object\.assign\(opts, companyProxyAccountView\.launchOpts\(companyProxyChoice\)\);/);
-  assert.match(source, /if \((?:!native && )?companyAccountShown\(\) && companyAccountState\(\)\.unavailable\) throw new Error/); // 原生档不查公司账号（本机独立原生终端）
+  // 卡默认取当前窗口；建会话时用点「创建」时固定下来的卡和账号选择（复审第 1 项补充）。
+  assert.match(source, /const companyAccountShown = \(kind = selectedKind, pick = companyPick\[kind\]\) => companyApiKind\(kind\) && !companyProxyStatus\?\.shared\n\s+&& \(pick \? pick\.source === 'company'/);
+  assert.match(source, /if \(companyAccountShown\(kind, c\.companyPick\)\) Object\.assign\(opts, companyProxyAccountView\.launchOpts\(c\.companyProxyChoice\)\);/);
+  // 原生档不查公司账号（本机独立原生终端）。
+  assert.match(source, /const companyAccount = (?:!native && )?companyAccountShown\(plan\.kind, plan\.companyPick\) \? companyAccountState\(plan\.kind, plan\.companyPick, plan\.companyProxyChoice\) : null;\n\s+if \(companyAccount\?\.unavailable\) throw new Error/);
   assert.match(source, /paintCodeagentAccount\(\);\n\s+paintCompanyAccount\(\);/);
   const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
   assert.match(html, /id="new-session-company-account-field"/);

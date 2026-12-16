@@ -66,6 +66,10 @@ body.web-session-open #terminal-panel { visibility: hidden; }
 .ws-status[hidden] { display: none; }
 .ws-status.bad { color: var(--danger, var(--fg-default)); }
 .ws-status button { padding: 2px 8px; border: 1px solid var(--border-mid); border-radius: 5px; background: var(--surface-canvas); color: var(--fg-default); font-size: 12px; cursor: pointer; }
+/* 失败互指（2026-12-13）：只有出错横幅里带 AI圆桌lite 提示时才换行，提示另起一行、用链接样式，默认横幅不变。 */
+.ws-status:has(.ws-lite-hint) { flex-wrap: wrap; row-gap: 4px; }
+.ws-lite-hint { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--fg-muted); }
+.ws-status .ws-lite-link { padding: 0 2px; border: 0; background: transparent; color: var(--brand-text); text-decoration: underline; }
 .ws-slot { position: relative; flex: 1 1 auto; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
 .ws-dormant-placeholder { max-width: 360px; padding: 20px 24px; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--surface-card); text-align: center; color: var(--fg-default); }
 .ws-dormant-placeholder strong { display: block; margin-bottom: 6px; font-size: 14px; }
@@ -170,6 +174,8 @@ body.web-roundtable-open #terminal-panel { visibility: hidden; }
 .wrt-state { margin-left: auto; font-size: 12px; color: var(--fg-muted); }
 .wrt-tag { margin-left: 4px; padding: 1px 6px; border-radius: 4px; background: var(--brand-tint); color: var(--brand-text); font-style: normal; font-size: 11px; }
 .wrt-err { margin: 8px 12px 0; padding: 6px 10px; border-radius: 6px; background: var(--surface-overlay); color: var(--danger, var(--fg-default)); font-size: 12px; }
+.wrt-lite-hint { margin: 4px 12px 0; padding: 0 10px; color: var(--fg-muted); font-size: 12px; }
+.wrt-handoff-err { color: var(--danger, var(--fg-default)); }
 .wrt-md { flex: 1 1 auto; padding: 12px 14px; font-size: 13.5px; line-height: 1.68; overflow-x: auto; }
 .wrt-wait { color: var(--fg-muted); font-size: 12.5px; margin: 4px 0; }
 .wrt-card > footer { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-top: 1px solid var(--border-subtle); }

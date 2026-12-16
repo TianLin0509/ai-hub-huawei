@@ -4,12 +4,16 @@
 // - 主界面对齐 AI圆桌lite：左侧轮次时光机（支持搜索回看）、右侧三段阅读方式（单篇精读 / 双篇对读 / 全员索引）、
 //   下方「继续这场圆桌」操作区（左列成员实时状态卡，右列下一轮模式分段：同题提问/独立迭代、观点讨论[互挑错/取长补短]、互相激发、队长总结 + 可编辑预设提示词）。
 // - 回答区仅提供干净的「复制全文 / 引用到下一轮 / 打开原网页」及异常恢复按钮。
+// - 每轮标题行：「复制整轮」「交给 CodeAgent」（2026-12-13：打开新建会话窗口，本轮材料放进新会话输入框、不发送，见 core/web-roundtable/codeagent-handoff.js）。
+//   成员报错属于登录、人机验证、额度、网页打不开时，报错下面指向 AI圆桌lite（core/web-roundtable/lite-hint.js）。
 // - 同时支持主区打开与右分屏挂载（createSplitView）。
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ACTIVE = new Set(['queued', 'preparing', 'sending', 'sent', 'streaming', 'unconfirmed']);
 const SITE_ORDER = ['deepseek', 'chatgpt', 'gemini', 'kimi', 'qwen', 'doubao'];
 const SITE_NAMES = { deepseek: 'DeepSeek', chatgpt: 'ChatGPT', gemini: 'Gemini', kimi: 'Kimi', qwen: '千问', doubao: '豆包' };
 const { TEMPLATES } = require('../core/web-roundtable/hub-prompts');
+const liteHint = require('../core/web-roundtable/lite-hint');
+const codeagentHandoff = require('../core/web-roundtable/codeagent-handoff');
 
 let md = null;
 function markdown(text) {
@@ -35,12 +39,26 @@ function formatClock(ts) {
 function charCount(text) {
   return Array.from(String(text || '').trim()).length;
 }
+// 失败互指（2026-12-13）：成员报错属于登录、人机验证、额度、网页打不开时，在报错下面指向 AI圆桌lite；其他报错不出这一行。
+function liteHintRow(errorText) {
+  if (!liteHint.liteHintKind(errorText) || !liteHint.litePageUrl()) return '';
+  return `<p class="wrt-lite-hint">${esc(liteHint.HINT_TEXT)} <button type="button" class="wrt-link-btn" data-wrt-lite>${esc(liteHint.LINK_TEXT)}</button></p>`;
+}
+// 让「正在打开…」先画出来再干活：窗口可见时等两帧；后台或隐藏的窗口里帧回调不来，最多等 50 毫秒。
+function afterPaint(win) {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, 50);
+    try { win.requestAnimationFrame(() => win.requestAnimationFrame(() => { clearTimeout(timer); resolve(); })); } catch { /* 没有帧回调就靠计时 */ }
+  });
+}
 
 function createWebRoundtableUi({
   document, window, ipcRenderer,
   beforeShow = () => {}, afterShow = () => {}, afterLeave = () => {},
   openWebSession = () => {}, showToast = () => {}, copyText = null,
   onSessionClosed = null,
+  // 「交给 CodeAgent」：打开新建会话窗口（参数同 openNewSessionModal：kind、handoffDraft、handoffLocalOnly）；没给就不出这个按钮。
+  openNewSession = null,
 }) {
   let data = { tables: [], candidates: [] };
   const subscribers = new Set();
@@ -70,6 +88,14 @@ function createWebRoundtableUi({
     return result;
   }
   const report = e => showToast(e?.message || String(e));
+  function openLitePage() {
+    const url = liteHint.litePageUrl();
+    if (!url) return;
+    void Promise.resolve(ipcRenderer.invoke('open-external-url', url)).then(r => {
+      if (r && r.success === false) throw new Error('系统浏览器没能打开 AI圆桌lite 下载页，请稍后重试');
+      showToast('已在系统浏览器打开 AI圆桌lite 下载页');
+    }).catch(report);
+  }
   async function writeClipboard(text) {
     if (copyText) await copyText(text);
     else await window.navigator.clipboard.writeText(text);
@@ -109,6 +135,23 @@ function createWebRoundtableUi({
     }
     function memberOf(table, id) {
       return table.memberInfo.find(m => m.id === id) || { id, name: '已关闭的网页', exists: false, site: '' };
+    }
+    // 「交给 CodeAgent」：材料拼好（太长写成文件）后打开新建会话窗口，预选 CodeAgent，建好后材料进输入框、不发送。
+    const handoff = codeagentHandoff.createHandoffRunner({
+      prepare: ({ table, round }) => codeagentHandoff.prepareHandoff({
+        table, round, memberName: id => memberOf(table, id).name, dataDir: require('../core/data-dir').getHubDataDir(),
+      }),
+      // 材料写成了本机文件时只建本机会话（远程 CodeAgent 读不到本机路径），窗口里说明原因（newSessionOptions 带 handoffLocalOnly）。
+      open: prepared => openNewSession(codeagentHandoff.newSessionOptions(prepared)),
+      onChange: () => paint(),
+      afterPaint: () => afterPaint(window),
+    });
+    function handoffButtonHtml(round, doneCount) {
+      if (typeof openNewSession !== 'function' || !round || doneCount < 1) return '';
+      const view = codeagentHandoff.buttonView(handoff.state(), round.id);
+      return (view.error ? `<span class="wrt-handoff-err" role="alert">${esc(view.error)}</span>` : '')
+        + `<button type="button" class="wrt-link-btn" data-wrt="handoff-codeagent"${view.disabled ? ' disabled aria-busy="true"' : ''}`
+        + ` title="新建一个 CodeAgent 会话，把本轮的原问题和各成员的完整回答放进它的输入框（不会自动发送）">${esc(view.label)}</button>`;
     }
 
     function paintHeader(table) {
@@ -187,7 +230,7 @@ function createWebRoundtableUi({
       const words = charCount(job.text);
       return `<article class="wrt-card s-${esc(job.status)}" data-wrt-job-id="${esc(job.id)}">
         ${showHeader ? `<header>${logoHtml(m)}<strong>${esc(m.name)}</strong>${captainMark}${job.mode ? `<small>${esc(job.mode)}</small>` : ''}<span class="wrt-state">${esc(job.statusText)}${words ? ` · ${words} 字` : ''}</span></header>` : ''}
-        ${job.error ? `<p class="wrt-err">${esc(job.error)}</p>` : ''}
+        ${job.error ? `<p class="wrt-err">${esc(job.error)}</p>${liteHintRow(job.error)}` : ''}
         <div class="wrt-md">${job.text ? markdown(job.text) : `<p class="wrt-wait">${active ? '正在等待成员网页回答…' : job.status === 'skipped' ? '本轮已跳过' : '暂无正文'}</p>`}</div>
         <footer>${jobActionsHtml(table, job)}</footer>
       </article>`;
@@ -427,6 +470,7 @@ function createWebRoundtableUi({
                 <span>${esc(formatClock(activeRound.createdAt))}</span>
                 <span>${roundDoneCount} 份完整回答</span>
                 ${roundDoneCount > 1 ? '<button type="button" class="wrt-link-btn" data-wrt="copy-round">复制整轮</button>' : ''}
+                ${handoffButtonHtml(activeRound, roundDoneCount)}
                 <span class="wrt-spacer"></span>
                 <div class="wrt-seg small" role="group" aria-label="阅读方式">
                   <button type="button" class="${layout === 'a' ? 'on' : ''}" data-wrt-layout="a">单篇</button>
@@ -488,6 +532,7 @@ function createWebRoundtableUi({
 
     root.addEventListener('click', async event => {
       const t = event.target;
+      if (t.closest('[data-wrt-lite]')) { openLitePage(); return; }
       const layoutBtn = t.closest('[data-wrt-layout]');
       if (layoutBtn) {
         layout = layoutBtn.dataset.wrtLayout;
@@ -620,6 +665,14 @@ function createWebRoundtableUi({
         if (!table || !r) return;
         const out = r.jobs.filter(j => j.text).map(j => `【${memberOf(table, j.member).name}】\n${j.text}`).join('\n\n---\n\n');
         try { await writeClipboard(out); showToast('已复制本轮全部回答'); } catch (e) { report(e); }
+        return;
+      }
+      if (act === 'handoff-codeagent') {
+        const table = currentTable();
+        const r = table?.rounds.find(x => x.id === roundId) || table?.rounds.at(-1);
+        if (!table || !r || typeof openNewSession !== 'function') return;
+        // 成功时打开的新建会话窗口本身就是反馈，不另弹提示（右下角的提示会盖住窗口的「创建会话」按钮）；失败在按钮旁给原因和「重试」。
+        await handoff.run(r.id, { table, round: r });
         return;
       }
       if (act === 'toggle-preset') {

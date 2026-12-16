@@ -13,7 +13,6 @@
   const companyProvider = Object.create(null);
   const companyPick = Object.create(null);
   let companyProxyStatus = null;
-  let proxyWaitTimer = null; // 新建会话等公司模型就绪时刷新按钮秒数，只在等的这几十秒里有
   const companyPickModel = kind => pickModelOf(kind, companyPick[kind]);
   const pickModelOf = (kind, pick) => {
     if (!pick) return '';
@@ -33,8 +32,9 @@
     return modelCards.apiSources(companyProvider[kind]).find(s => s.id === pick.gatewayId)?.label || 'API 网关';
   };
   // 打开启动中心时默认选的卡（R49 审查 P1-2）：「设为默认」存下的模型在当前卡里就选它，否则用保存的来源和模型（上次选的）。
-  const companyDefaultPick = (kind, codeagentInstalled = require('./codeagent-preference').detectedInstalled()) =>
-    modelCards.defaultPick(kind, companyProvider[kind], { codeagentInstalled, preferred: tuningMemory.has(kind) ? '' : (hubDefaultModels[kind] || ''), status: companyProxyStatus });
+  // remembered：这个工具有没有「上次的选择」（有就不按 Hub 默认模型挑卡）；创建流程传点「创建」时固定下来的那份，不读当前窗口。
+  const companyDefaultPick = (kind, codeagentInstalled = require('./codeagent-preference').detectedInstalled(), remembered = tuningMemory.has(kind)) =>
+    modelCards.defaultPick(kind, companyProvider[kind], { codeagentInstalled, preferred: remembered ? '' : (hubDefaultModels[kind] || ''), status: companyProxyStatus });
   const accountRisk = require('./account-risk-state');
   // 字段说明：纯说明进标签旁的 ⓘ 悬停卡，要处理的提示才留在原位（renderer/launch-field-hint.js，2026-11-22）。
   const fieldHint = require('./launch-field-hint');
@@ -170,22 +170,24 @@
   // 自动挑号的候选：号池能用的号，再加能用的个人账号（排在最后，其他号都不可用时才轮到它；主进程 pickAutoChoice 定）。
   const personalAutoUsable = () => { const p = codeagentPool.personal || {}; return p.state === 'ready' && !p.avoid; };
   const autoCandidateCount = () => usablePoolAccounts().length + (personalAutoUsable() ? 1 : 0);
-  const codeagentPoolRequested = () => codeagentAccount === 'pool' || codeagentAccount === 'pool-manual';
-  const codeagentUsesPool = () => codeagentPoolRequested() && usablePoolAccounts().length > 0;
-  const codeagentManualPick = () => {
-    if (codeagentAccount !== 'pool-manual' || !codeagentUsesPool()) return '';
+  // 账号选择默认读当前窗口；创建流程传点「创建」时固定下来的那份（account、poolPick），号池状态仍按最新读到的算。
+  const codeagentPoolRequested = (account = codeagentAccount) => account === 'pool' || account === 'pool-manual';
+  const codeagentUsesPool = (account = codeagentAccount) => codeagentPoolRequested(account) && usablePoolAccounts().length > 0;
+  const codeagentManualPick = (account = codeagentAccount, poolPick = codeagentPoolPick) => {
+    if (account !== 'pool-manual' || !codeagentUsesPool(account)) return '';
     const list = usablePoolAccounts();
-    return (codeagentPoolPick ? list.find(a => a.id === codeagentPoolPick) : list[0])?.id || '';
+    return (poolPick ? list.find(a => a.id === poolPick) : list[0])?.id || '';
   };
-  const codeagentSelectionUnavailable = () => selectedKind === 'codeagent' && codeagentPoolRequested()
-    && (codeagentAccount === 'pool' ? autoCandidateCount() === 0 : !codeagentUsesPool() || !codeagentManualPick());
+  const codeagentSelectionUnavailable = (kind = selectedKind, account = codeagentAccount, poolPick = codeagentPoolPick) => kind === 'codeagent' && codeagentPoolRequested(account)
+    && (account === 'pool' ? autoCandidateCount() === 0 : !codeagentUsesPool(account) || !codeagentManualPick(account, poolPick));
   // 公司模型（经本机反代）的 Claude Code / Codex / DSH 也选账号（2026-11-07 用户：和 CodeAgent 一致）：自动挑号 / 个人账号 / 号 N，
   // 和 CodeAgent 的选择分开记（renderer/company-proxy-account-view.js）。团队共享主机上号由主机分配，不显示。
   const companyProxyAccountView = require('./company-proxy-account-view');
   let companyProxyChoice = (() => { try { return companyProxyAccountView.normalizeChoice(localStorage.getItem(companyProxyAccountView.STORAGE_KEY)); } catch { return 'auto'; } })();
-  const companyAccountShown = (kind = selectedKind) => companyApiKind(kind) && !companyProxyStatus?.shared
-    && (companyPick[kind] ? companyPick[kind].source === 'company' : companyApiBackend[kind] === 'proxy');
-  const companyAccountState = () => companyProxyAccountView.describe({ pool: codeagentPool, model: companyPickModel(selectedKind), choice: companyProxyChoice, escapeHtml });
+  const companyAccountShown = (kind = selectedKind, pick = companyPick[kind]) => companyApiKind(kind) && !companyProxyStatus?.shared
+    && (pick ? pick.source === 'company' : companyApiBackend[kind] === 'proxy');
+  const companyAccountState = (kind = selectedKind, pick = companyPick[kind], choice = companyProxyChoice) =>
+    companyProxyAccountView.describe({ pool: codeagentPool, model: pickModelOf(kind, pick), choice, escapeHtml });
   let codexBackend = companyApi.isCompany() ? 'api' : 'subscription';
   // DeepSeek 接入：上次选的方式（Hub 配置记住，默认 Token Plan）+ 两条线各自是否有 Key。
   let deepseekRoute = deepseekProfile.DEFAULT_ROUTE;
@@ -280,9 +282,10 @@
   }
   // CodeAgent 的思考档跟着任务档走（2026-12-13 产品负责人定「精简默认用低档」；标准沿用 AI 默认）：
   // 本轮面板里用户亲手改过思考强度就照手选的，返回 null；选项里没有这一档也返回 null，交给原有回落。
-  function codeagentModeEffort(options) {
-    if (selectedKind !== 'codeagent' || effortTouchedByUser) return null;
-    const want = defaultEffortFor('codeagent', { taskMode: currentTaskMode() || '' });
+  // kind、touched、taskMode 默认读当前窗口；建会话时传点「创建」时固定下来的那份（settleCreatePlan）。
+  function codeagentModeEffort(options, kind = selectedKind, touched = effortTouchedByUser, taskMode = currentTaskMode()) {
+    if (kind !== 'codeagent' || touched) return null;
+    const want = defaultEffortFor('codeagent', { taskMode: taskMode || '' });
     return (options || []).some(([value]) => value === want) ? want : null;
   }
   // 外接工具只对本机 CodeAgent 卡片（精简 / 标准）有这一项；没手动选时精简 = 不加载、标准 = 加载（用到才启动）。
@@ -397,6 +400,9 @@
     // 远程面板输入或检查连接后同步启动中心布局（F1 据此重排，审查 P0-3）。
     try { window.dispatchEvent(new CustomEvent('launch-center:painted')); } catch { /* 仅影响 F1 同步 */ }
   } });
+  // 这一次窗口带来的交接材料只能交给本机会话（网页圆桌材料太长、写成了本机文件，远程 CodeAgent 读不到，2026-12-13 审查第 2 项）：
+  // 非空时是给用户看的原因；「运行在」不出服务器选项，按本机建会话。随 handoffDraft 一起由 openNewSessionModal 设置、建成后清掉。
+  let handoffLocalOnly = '';
   const codeagentTeamMember = () => !!document.getElementById('new-session-lead')?.value;
   const effectiveCodeagentRunMode = () => {
     if (codeagentTeamMember()) return 'pty';
@@ -410,7 +416,7 @@
     const mode = effectiveCodeagentRunMode();
     return codeagentRunModeLoaded || mode === 'pty' || codeagentCardOnce ? mode : undefined;
   };
-  const codeagentRemoteSelected = () => selectedKind === 'codeagent' && remotePanel.isRemote() && !codeagentTeamMember();
+  const codeagentRemoteSelected = () => selectedKind === 'codeagent' && remotePanel.isRemote() && !codeagentTeamMember() && !handoffLocalOnly;
   const codeagentCardMode = () => selectedKind === 'codeagent' && (effectiveCodeagentRunMode() === 'serve' || codeagentRemoteSelected());
   const codeagentEffortAvailable = () => !codeagentCardMode() || (!codeagentRemoteSelected() && codeagentCardEffort);
   const canUseCodeagentCardOnce = () => selectedKind === 'codeagent' && !codeagentCardMode() && !codeagentTeamMember()
@@ -425,11 +431,12 @@
   const ACP_CLI_RUN_KINDS = new Set(['opencode', 'kimi', 'pi', 'qwen', ...(ZCODE_ON ? ['glm'] : [])]);
   const STRUCTURED_KIND_FAMILY = Object.freeze({ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi', qwen: 'qwen', ...(ZCODE_ON ? { glm: 'glm' } : {}) });
   // DSH 没配接口（本机配置）时没有可用线路，不显示运行方式。
-  const structuredRunEligible = (kind = selectedKind) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
-    && (companyPick[kind] ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(companyPick[kind].source)
+  // pick：选中的模型卡，默认读当前窗口；创建流程传点「创建」时固定下来的那张。
+  const structuredRunEligible = (kind = selectedKind, pick = companyPick[kind]) => !!STRUCTURED_KIND_FAMILY[kind] && (ACP_CLI_RUN_KINDS.has(kind) || companyApiKind(kind)
+    && (pick ? (kind === 'deepseek-acp' ? ['company', 'gateway', 'own', 'api'] : ['company', 'gateway', 'own', 'api', 'local']).includes(pick.source)
       : (kind === 'deepseek-acp' ? ['proxy', 'api'] : ['proxy', 'api', 'local']).includes(companyApiBackend[kind] || 'local')));
-  const cardRunEligible = (kind = selectedKind) => !structuredRunEligible(kind) && ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
-    && (companyPick[kind] ? ['company', 'gateway'].includes(companyPick[kind].source) : companyApiBackend[kind] === 'proxy');
+  const cardRunEligible = (kind = selectedKind, pick = companyPick[kind]) => !structuredRunEligible(kind, pick) && ['claude', 'deepseek-acp'].includes(kind) && companyApiKind(kind)
+    && (pick ? ['company', 'gateway'].includes(pick.source) : companyApiBackend[kind] === 'proxy');
   // CodeAgent 只有本次明确选了具体模型才打开原生 /model 菜单；
   // 调思考强度或 MCP 不表示选过模型，切换 AI 类型时这份意图也分别记忆。
   let modelTouchedByUser = false;
@@ -1509,9 +1516,22 @@
   let permissionPick = Object.create(null);
   // ZCode 这次按终端方式启动（运行方式选了终端，或组队成员）：终端启动时进不了「只读」（审查 P0-1），这一档灰掉。
   const zcodeTerminalRun = (kind = selectedKind) => ZCODE_ON && kind === 'glm' && (structuredSwitches.glm === false || codeagentTeamMember());
+  // 这次窗口里各工具的默认档：打开窗口时从「默认权限」读一次固定下来（pinLaunchDefaults，复审第 1 项补充 P1）。
+  // 别的窗口建成会话会把它那次的档写回默认；已经开着的这次窗口照旧显示、照旧使用打开时的默认档，免得用户看到的是一档、建出来是另一档。
+  // 只有这次窗口里自己的操作（设为默认、恢复默认、在这次窗口建成会话）才改它（adoptPermissionDefault）。
+  let permissionDefaults = Object.create(null);
+  function windowPermissionDefault(kind) {
+    const base = permissionModes.baseKind(kind);
+    if (!(base in permissionDefaults)) permissionDefaults[base] = lastPermission.recall(localStorage, kind);
+    return permissionDefaults[base];
+  }
+  function adoptPermissionDefault(kind) {
+    permissionDefaults[permissionModes.baseKind(kind)] = lastPermission.recall(localStorage, kind);
+    delete permissionPick[kind];
+  }
   function currentPermissionMode(kind = selectedKind) {
     if (!permissionModes.supportsSwitch(kind)) return permissionModes.DEFAULT_MODE;
-    const picked = permissionModes.normalize(kind, permissionPick[kind]) || lastPermission.recall(localStorage, kind);
+    const picked = permissionModes.normalize(kind, permissionPick[kind]) || windowPermissionDefault(kind);
     // 终端进不去的档（ZCode 终端的只读）不带去启动：落回这个工具的保守默认档，下拉与说明行如实显示。
     return zcodeTerminalRun(kind) && permissionModes.terminalBlockedReason(kind, picked) ? permissionModes.launchDefault(kind) : picked;
   }
@@ -1520,7 +1540,16 @@
   const workspaceGuard = require('../core/workspace-guard');
   const GUARD_STORAGE_KEY = 'hub.launch.workspaceGuard.v1';
   let guardPick = null;
-  function guardRemembered() { try { return localStorage.getItem(GUARD_STORAGE_KEY) === '1'; } catch { return false; } }
+  // 上次勾没勾也按窗口固定（同权限）：null 表示还没打开过窗口，照存的读。
+  let guardPinned = null;
+  const guardStored = () => { try { return localStorage.getItem(GUARD_STORAGE_KEY) === '1'; } catch { return false; } };
+  function guardRemembered() { return guardPinned === null ? guardStored() : guardPinned; }
+  // 打开新的一次窗口时调用：权限默认档、工作区守卫的「上次勾选」按此刻存的固定下来，之后只认这次窗口里的操作。
+  function pinLaunchDefaults() {
+    permissionDefaults = Object.create(null);
+    for (const kind of permissionModes.SWITCHABLE_KINDS) permissionDefaults[permissionModes.baseKind(kind)] = lastPermission.recall(localStorage, kind);
+    guardPinned = guardStored();
+  }
   function guardAvailable() {
     if (!workspaceGuard.supports(selectedKind)) return false;
     return !codeagentCardMode();
@@ -1553,7 +1582,7 @@
     if (note) note.hidden = !show;
     if (!show) return;
     const supported = permissionModes.supportsSwitch(selectedKind);
-    const userDefault = supported ? lastPermission.recall(localStorage, selectedKind) : permissionModes.DEFAULT_MODE;
+    const userDefault = supported ? windowPermissionDefault(selectedKind) : permissionModes.DEFAULT_MODE;
     // 五档全列：不支持的灰掉、悬停看原因（公司版下拉 launch-select-popover.js 认 disabled 与 title）。
     const options = permissionModes.optionsFor(selectedKind, { userDefault, terminal: zcodeTerminalRun() });
     const signature = selectedKind + '|' + userDefault + '|' + options.map(option => option.id + (option.supported ? '' : '-')).join(',');
@@ -1580,7 +1609,7 @@
     if (note) note.dataset.risk = bypass ? '1' : '';
     if (makeDefault) { makeDefault.hidden = !override; makeDefault.disabled = submitting; }
     if (reset) {
-      reset.hidden = !supported || override || !lastPermission.hasCustomDefault(localStorage, selectedKind);
+      reset.hidden = !supported || override || userDefault === permissionModes.launchDefault(selectedKind);
       reset.disabled = submitting;
       reset.title = supported ? `回到「${permissionModes.MODES[permissionModes.launchDefault(selectedKind)].label}」` : '';
     }
@@ -1601,9 +1630,9 @@
     const select = document.getElementById('new-session-run-mode');
     const note = document.getElementById('new-session-run-mode-note');
     if (!field || !select) return;
-    // 「运行在」（远程 SSH）只给普通 CodeAgent 会话：其他种类、组队成员不显示这一行。
+    // 「运行在」（远程 SSH）只给普通 CodeAgent 会话：其他种类、组队成员不显示这一行；交接材料只能给本机会话时也不显示（原因在提示区）。
     const teamMember = codeagentTeamMember();
-    const remotePossible = selectedKind === 'codeagent' && !teamMember;
+    const remotePossible = selectedKind === 'codeagent' && !teamMember && !handoffLocalOnly;
     // 只在还没挂进页面时挂一次：F1 会把它挪到「工作目录」下面的「运行在」行，这里每次重挂会把它搬回收起的「更多设置」里（审查 P0-3）。
     const whereRoot = document.getElementById('new-session-where');
     if (!whereRoot || !whereRoot.isConnected) remotePanel.mount(document.getElementById('new-session-tuning'));
@@ -1939,6 +1968,8 @@
       const notices = [];
       if (unavailable.length) notices.push(`${unavailable.join('、')}当前不可用，已显示可用选项，请确认后创建。`);
       if (selectedKind === 'codeagent' && codeagentUnavailableNote) notices.push(codeagentUnavailableNote);
+      // 交接材料只能给本机会话：就地说清为什么没有「运行在」服务器选项，以及要交给远程会话该怎么做。
+      if (selectedKind === 'codeagent' && handoffLocalOnly && !codeagentTeamMember()) notices.push(handoffLocalOnly);
       // 部门 key 已配好、CodeAgent 却没有可用模型（R45：v5.6.100「连上了对话不生效」那例）：CodeAgent 不走部门 key，就地说清并给一键改用。
       const gatewayHint = modelCards.codeagentGatewayHint({ selectedKind, gatewayReady: modelCards.gatewayModels(companyProvider.claude).length > 0,
         catalogState: codeagentCatalog?.state || null, usableCount: codeagentLiveUsable });
@@ -2427,9 +2458,10 @@
 
   // ---- F1 布局用的读写口（renderer/launch-f1.js）：读当前这组配置、按一条记录套回去、出厂默认。----
   // 记录只含能安全套回的选择；账号、远程（SSH）只管一次，不进记录。
-  function selectedModelView() {
-    if (companyApiKind(selectedKind) && companyProvider[selectedKind]) {
-      const cards = modelCards.cardsFor(selectedKind, companyProvider[selectedKind], companyProxyStatus, companyPick[selectedKind],
+  // kind、pick 默认读当前窗口；建会话时传点「创建」时固定下来的那张模型卡（launchRecordOf）。
+  function selectedModelView(kind = selectedKind, pick = companyPick[kind]) {
+    if (companyApiKind(kind) && companyProvider[kind]) {
+      const cards = modelCards.cardsFor(kind, companyProvider[kind], companyProxyStatus, pick,
         { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
       const picked = cards.find(card => card.checked && !['gw-setup', 'more'].includes(card.id));
       return picked ? { label: picked.name, source: picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.text || '', cards: true }
@@ -2506,6 +2538,10 @@
   async function applyLaunchRecord(record = {}, { keepWorkspace = false } = {}) {
     const notes = [];
     if (!record || !record.kind || submitting) return { ok: false, notes };
+    // 套回配置要等模型清单、查目录（异步）：等待期间用户关掉启动中心、又从别处（如负责人「创建子会话」）重开，
+    // 这次套回作废，不能回来覆盖新窗口里的负责人、目录和权限（345，m1 转 Codex 建议：写配置前先核对窗口代次）。
+    const revision = modalRevision;
+    const stale = () => revision !== modalRevision || !menuEl || menuEl.style.display === 'none';
     const { kindAllowed } = require('../core/distribution');
     if (!kindAllowed(record.kind) || !KIND_LABELS[panelKind(record.kind)] && !menuEl?.querySelector(`.new-session-option[data-kind="${CSS.escape(panelKind(record.kind))}"]`)) {
       return { ok: false, notes: [`「${record.kindLabel || record.kind}」在当前版本不可用`] };
@@ -2524,6 +2560,7 @@
     applyTuningMemory(kind);
     paint();
     await loadModelCatalog(kind).catch(() => {});
+    if (stale()) return { ok: false, stale: true, notes: [] };
     if (selectedKind !== kind) return { ok: false, notes };
     applyTuningMemory(kind);
     tuningTouchedByUser = true;
@@ -2556,6 +2593,7 @@
     if (!keepWorkspace) {
       if (record.workspaceMode === 'existing' && record.workspace && record.workspace.path) {
         const exists = await require('node:fs').promises.access(record.workspace.path).then(() => true, () => false);
+        if (stale()) return { ok: false, stale: true, notes: [] };
         if (exists) { workspaceMode = 'existing'; existingWorkspace = { ...record.workspace }; }
         else { workspaceMode = 'default'; existingWorkspace = null; notes.push(`工作目录「${compactPath(record.workspace.path, 40)}」已不存在，本次改用默认工作目录`); }
       } else if (record.workspaceMode === 'scratch' || record.workspaceMode === 'default') {
@@ -2569,7 +2607,7 @@
   function setLaunchPermissionDefault(kind, mode) {
     if (!permissionModes.supportsSwitch(kind) || !mode) return;
     lastPermission.setDefault(localStorage, kind, mode);
-    delete permissionPick[kind];
+    adoptPermissionDefault(kind);
   }
   // 「设为默认」：这组模型、思考强度、MCP 等写成该 AI 的上次记忆（下次打开即沿用），权限写成该 AI 的默认档。
   // 同时写主进程的默认模型（与模型区「设为默认」同一接口），助理、热帖整理等读 defaultModels 的入口口径一致（审查 P2）。
@@ -2767,6 +2805,7 @@
     gatewayAutoOpened = false; gatewayInline?.close();
     // 「改用 Claude Code 继续」带来的原文（#171）：只给这一次打开，建好会话后放进它的输入框；保留草稿重开时沿用。
     if (!options.preserveDraft) handoffDraft = typeof options.handoffDraft === 'string' ? options.handoffDraft : '';
+    if (!options.preserveDraft) handoffLocalOnly = typeof options.handoffLocalOnly === 'string' ? options.handoffLocalOnly : '';
     for (const key of Object.keys(modelCardsExpanded)) delete modelCardsExpanded[key];
     void codeagentSetup.refresh().catch(error => setError('安装检测失败：' + error.message));
     window.__codeagentAccountsHide?.();
@@ -2778,6 +2817,8 @@
       return;
     }
     const revision = ++modalRevision;
+    // 新的一次窗口：上一次还没建完的创建，进度行不带过来（那次建好后也只管它自己，见 submitNewSession）。
+    clearCreateProgress();
     // 「负责人」下拉：右键负责人「创建子会话…」进来时预选它，普通打开回到「无（独立会话）」。
     window.LaunchLeadPicker?.reset(options.leadSid);
     // 「侧栏目录」：从侧栏目录标题行「＋」进来时预选那个目录，普通打开回到「不放目录」（#1824）。
@@ -2808,6 +2849,7 @@
     modelTouchedByUser = false;
     permissionPick = Object.create(null);
     guardPick = null;
+    pinLaunchDefaults();
     const details = document.getElementById('new-session-tuning-details');
     if (details) details.open = false;
     const { kindAllowed } = require('../core/distribution');
@@ -2888,51 +2930,71 @@
     tuningMemory.set(kind, currentTuningRecord());
   }
 
-  function currentTuningRecord() {
+  // 模型那一组的本次选择（只读，不改状态）。
+  function readTuningChoices() {
+    return { model: selectedModel, modelTouched: modelTouchedByUser, effort: selectedEffort, mcpProfile: selectedMcpProfile,
+      fastMode: selectedFastMode, codexSpeedTier: selectedCodexTier, deepseekRoute, codeagentRoute: { ...selectedCodeagentRoute } };
+  }
+  // 「上次的选择」记录（renderer/launch-last-tuning.js）的形状。
+  function tuningRecordOf(kind, tuning) {
     return {
-      model: selectedModel,
-      modelTouchedByUser,
-      effort: selectedEffort,
-      mcpProfile: selectedMcpProfile,
-      fastMode: selectedFastMode,
-      codexSpeedTier: selectedCodexTier,
-      deepseekRoute,
-      ...(selectedKind === 'codeagent' ? selectedCodeagentRoute : {}),
+      model: tuning.model,
+      modelTouchedByUser: tuning.modelTouched,
+      effort: tuning.effort,
+      mcpProfile: tuning.mcpProfile,
+      fastMode: tuning.fastMode,
+      codexSpeedTier: tuning.codexSpeedTier,
+      deepseekRoute: tuning.deepseekRoute,
+      ...(kind === 'codeagent' ? tuning.codeagentRoute : {}),
     };
+  }
+  function currentTuningRecord() {
+    return tuningRecordOf(selectedKind, readTuningChoices());
   }
 
   // 会话建成后记下这次用的模型那一组：本次动过，或本来就是从上次记忆恢复的，才记（没动过的出厂默认不落盘，
   // 免得以后「设为默认」或设置页改了默认值还被旧记录盖住）。
-  function persistLastTuning(kind) {
-    if (!tuningTouchedByUser && !tuningMemory.has(kind)) return;
-    const record = currentTuningRecord();
-    tuningMemory.set(kind, record);
-    lastTuning.remember(localStorage, kind, record);
+  // plan：点「创建会话」时固定下来的那份（captureCreatePlan）；sameWindow：窗口还是那一次，才顺带改这次窗口里的记忆。
+  function persistLastTuning(plan, sameWindow) {
+    if (!plan.tuningTouched && !plan.savedTuning) return;
+    const record = tuningRecordOf(plan.kind, plan);
+    if (sameWindow) tuningMemory.set(plan.kind, record);
+    lastTuning.remember(localStorage, plan.kind, record);
+  }
+
+  // 按记忆（saved）和当前模型清单算出模型那一组（纯计算）；base 提供记忆管不到的几项（非 DeepSeek 的接入路线、非 CodeAgent 的模型路由）。
+  function tuningFromMemory(kind, saved = {}, base = readTuningChoices()) {
+    const tuning = resolveSessionTuning(kind, saved.model || '', saved);
+    // 记住的模型已不在清单里（被回落了）：不再当成「用户指定过」，免得回落值盖住 Hub 默认。
+    let modelTouched = saved.modelTouchedByUser === true && !!saved.model && tuning.model === saved.model;
+    let codeagentRoute = base.codeagentRoute;
+    if (kind === 'codeagent') {
+      // CodeAgent 的模型按「模型 + 供应商」认：清单里找得到同一项才沿用它的路由，找不到就回到跟随默认。
+      const savedProvider = saved.codeagentModelProvider || '';
+      const hit = modelTouched ? launchModelOptions('codeagent').find(option =>
+        String(option.id).toLowerCase() === String(saved.model).toLowerCase() && (option.provider || '') === savedProvider) : null;
+      if (!hit) modelTouched = false;
+      codeagentRoute = hit ? modelChoice.routeFields(hit) : {};
+    }
+    return { model: tuning.model, modelTouched, effort: tuning.effort, mcpProfile: tuning.mcpProfile, fastMode: tuning.fastMode,
+      codexSpeedTier: tuning.codexSpeedTier, deepseekRoute: DEEPSEEK_ROUTE_KINDS.has(kind) ? tuning.deepseekRoute : base.deepseekRoute, codeagentRoute };
   }
 
   function applyTuningMemory(kind) {
     const saved = tuningMemory.get(kind) || {};
-    const tuning = resolveSessionTuning(kind, saved.model || '', saved);
-    selectedModel = tuning.model;
-    // 记住的模型已不在清单里（被回落了）：不再当成「用户指定过」，免得回落值盖住 Hub 默认。
-    modelTouchedByUser = saved.modelTouchedByUser === true && !!saved.model && tuning.model === saved.model;
-    selectedEffort = tuning.effort;
-    selectedMcpProfile = tuning.mcpProfile;
-    selectedFastMode = tuning.fastMode;
-    selectedCodexTier = tuning.codexSpeedTier;
+    const next = tuningFromMemory(kind, saved);
+    selectedModel = next.model;
+    modelTouchedByUser = next.modelTouched;
+    selectedEffort = next.effort;
+    selectedMcpProfile = next.mcpProfile;
+    selectedFastMode = next.fastMode;
+    selectedCodexTier = next.codexSpeedTier;
     if (DEEPSEEK_ROUTE_KINDS.has(kind)) {
-      deepseekRoute = tuning.deepseekRoute;
+      deepseekRoute = next.deepseekRoute;
       // 记忆里有路线：别让随后读回的 config 默认路线把它冲掉。
       if (saved.deepseekRoute) deepseekRouteTouched = true;
     }
-    if (kind === 'codeagent') {
-      // CodeAgent 的模型按「模型 + 供应商」认：清单里找得到同一项才沿用它的路由，找不到就回到跟随默认。
-      const savedProvider = saved.codeagentModelProvider || '';
-      const hit = modelTouchedByUser ? launchModelOptions('codeagent').find(option =>
-        String(option.id).toLowerCase() === String(saved.model).toLowerCase() && (option.provider || '') === savedProvider) : null;
-      if (!hit) modelTouchedByUser = false;
-      selectedCodeagentRoute = hit ? modelChoice.routeFields(hit) : {};
-    }
+    if (kind === 'codeagent') selectedCodeagentRoute = next.codeagentRoute;
   }
 
   async function loadCompanyApiCatalog(kind) {
@@ -3129,68 +3191,178 @@
     ]);
   }
 
+  // 建会话参数要用的本次窗口选择（只读，不改状态）。tuningOpts() 不带参数时读当前窗口；创建流程用点「创建会话」时
+  // 固定下来的那份（captureCreatePlan），之后窗口关掉重开、改了什么都不影响这一次（2026-12-13 复审第 1 项补充）。
+  // 模型清单、号池状态、自有 API 设置这类随读取更新的数据不在这里：算参数时按最新的读。
+  function readLaunchChoices() {
+    const kind = selectedKind;
+    // CodeAgent 的思考档跟着任务档走（精简 = 低；本轮亲手改过思考强度就照手选的），与 paintTuning 同一口径。
+    const modeEffort = EFFORT_KINDS.has(kind) ? codeagentModeEffort(effortOptionsFor(kind, selectedModel)) : null;
+    return {
+      kind,
+      ...readTuningChoices(),
+      ...(modeEffort ? { effort: modeEffort } : {}),
+      // 任务档（精简 / 标准 / 原生）、外接工具、思考强度有没有亲手改过：都按点「创建」这一刻的窗口定。
+      taskMode: currentTaskMode(),
+      effortTouched: effortTouchedByUser,
+      codeagentTools: codeagentToolsValue(),
+      codeagentFollowCli,
+      claudeProfile: kind === 'claude' ? launchClaudeAccountId() : '',
+      permissionMode: permissionModes.supportsSwitch(kind) ? currentPermissionMode(kind) : '',
+      guardAvailable: guardAvailable(),
+      guard: guardChecked(),
+      codeagentRunMode: effectiveCodeagentRunMode(),
+      codeagentEffortAvailable: codeagentEffortAvailable(),
+      codeagentCardThisTime: codeagentCardOnce || codeagentCardSelectedThisTime,
+      cardRunMode: cardRunModes[kind] || '',
+      // 运行位置：选了服务器、不是负责人成员、交接材料也不限本机（长材料只给本机会话，审查第 2 项）时才是远程，这里按当时的限制算好。
+      remote: codeagentRemoteSelected() ? (remotePanel.value() || { invalid: true }) : null,
+      codeagentAccount,
+      codeagentPoolPick,
+      companyPick: companyPick[kind] ? { ...companyPick[kind] } : null,
+      companyProxyChoice,
+    };
+  }
+
   // Only send what the selected CLI understands: model for kinds with a model
   // list, effort/mcpProfile for the kinds whose CLI has the corresponding dial.
   // 省略等于沿用 session-manager 的默认值，所以只在"确实有这一档"时才传。
-  function tuningOpts() {
-    if (currentTaskMode() === 'native') return { taskMode: 'native' };
-    const modeEffort = codeagentModeEffort(EFFORT_KINDS.has(selectedKind) ? effortOptionsFor(selectedKind, selectedModel) : []);
-    if (modeEffort) selectedEffort = modeEffort;
-    const opts = buildSessionTuningOpts(selectedKind, selectedModel, {
-      effort: selectedEffort,
-      mcpProfile: selectedMcpProfile,
-      fastMode: selectedFastMode,
-      codexSpeedTier: selectedCodexTier,
+  // c：本次选择（readLaunchChoices 的形状），只从它读窗口里的选择。
+  function tuningOpts(c = readLaunchChoices()) {
+    const kind = c.kind;
+    // 原生档：本机独立原生终端，沿用 CLI 自己的账号、模型和权限，只带任务档。
+    if (c.taskMode === 'native') return { taskMode: 'native' };
+    const opts = buildSessionTuningOpts(kind, c.model, {
+      effort: c.effort,
+      mcpProfile: c.mcpProfile,
+      fastMode: c.fastMode,
+      codexSpeedTier: c.codexSpeedTier,
+      claudeProfile: c.claudeProfile,
     });
-    const taskMode = currentTaskMode();
-    if (taskMode) opts.taskMode = taskMode;
-    if (DEEPSEEK_ROUTE_KINDS.has(selectedKind) && !companyApiKind(selectedKind)) opts.deepseekRoute = deepseekRoute;
-    if (selectedKind === 'codeagent') opts.codeagentModelPick = modelTouchedByUser;
-    if (selectedKind === 'codeagent' && modelTouchedByUser) Object.assign(opts, selectedCodeagentRoute);
+    if (c.taskMode) opts.taskMode = c.taskMode;
+    if (DEEPSEEK_ROUTE_KINDS.has(kind) && !companyApiKind(kind)) opts.deepseekRoute = c.deepseekRoute;
+    if (kind === 'codeagent') opts.codeagentModelPick = c.modelTouched;
+    if (kind === 'codeagent' && c.modelTouched) Object.assign(opts, c.codeagentRoute);
     // 明确选了「跟随 CodeAgent」：主进程不套 Hub 默认模型；没点选时由主进程按 Hub 默认 / 账号默认定（和下拉显示同一口径）。
-    if (selectedKind === 'codeagent' && !modelTouchedByUser && codeagentFollowCli) opts.codeagentFollowCli = true;
-    if (permissionModes.supportsSwitch(selectedKind)) opts.permissionMode = currentPermissionMode();
-    if (guardChecked()) opts.workspaceGuard = true;
-    if (selectedKind === 'codeagent') {
-      opts.codeagentRunMode = effectiveCodeagentRunMode();
-      if (!codeagentEffortAvailable()) delete opts.effort;
-      const tools = codeagentToolsValue();
-      if (tools) opts.codeagentTools = tools;
-      // 本次手动选卡片时允许试连。保存的默认方式仍遵守账号冷却。
-      if ((codeagentCardOnce || codeagentCardSelectedThisTime) && opts.codeagentRunMode === 'serve') opts.explicitCodeagentLite = true;
+    if (kind === 'codeagent' && !c.modelTouched && c.codeagentFollowCli) opts.codeagentFollowCli = true;
+    if (permissionModes.supportsSwitch(kind)) opts.permissionMode = c.permissionMode;
+    if (c.guard) opts.workspaceGuard = true;
+    if (kind === 'codeagent') {
+      opts.codeagentRunMode = c.codeagentRunMode;
+      if (!c.codeagentEffortAvailable) delete opts.effort;
+      // 外接工具（精简默认不加载、标准默认加载）：点「创建」时按当时的任务档和手选算好（readLaunchChoices）。
+      if (c.codeagentTools) opts.codeagentTools = c.codeagentTools;
+      // 本次手动选卡片时允许试连（codeagentCardThisTime = codeagentCardOnce || codeagentCardSelectedThisTime）。保存的默认方式仍遵守账号冷却。
+      if (c.codeagentCardThisTime && opts.codeagentRunMode === 'serve') opts.explicitCodeagentLite = true;
     }
-    if (!structuredRunEligible() && cardRunEligible() && cardRunModes[selectedKind] === 'card') opts.cardRunMode = 'card';
+    if (!structuredRunEligible(kind, c.companyPick) && cardRunEligible(kind, c.companyPick) && c.cardRunMode === 'card') opts.cardRunMode = 'card';
     // 远程（SSH 试点）：带上检查通过的服务器与目录，主进程据此走远程 serve；不带低开销隐式标记。
     // 选了远程却没有检查通过的设置（检查后又改过输入等）：照样带上「必须远程」，主进程报错拦下，绝不悄悄建成本机会话。
-    if (codeagentRemoteSelected()) {
-      opts.codeagentRemote = remotePanel.value() || { invalid: true };
+    if (c.remote) {
+      opts.codeagentRemote = c.remote;
       opts.codeagentRemoteRequired = true;
       opts.codeagentRunMode = 'serve';
       delete opts.explicitCodeagentLite; delete opts.effort;
       // 本机选的模型、模型菜单、供应商对服务器上的 CodeAgent 没意义：不带（主进程也会再清一次）。
       delete opts.model; delete opts.codeagentModelPick; delete opts.codeagentModelProvider; delete opts.codeagentUserModel;
     }
-    if (selectedKind === 'codeagent' && !opts.codeagentRemote && codeagentPoolRequested()) {
+    if (kind === 'codeagent' && !opts.codeagentRemote && codeagentPoolRequested(c.codeagentAccount)) {
       opts.codeagentAccount = 'pool';
-      const pick = codeagentManualPick();
+      const pick = codeagentManualPick(c.codeagentAccount, c.codeagentPoolPick);
       if (pick) opts.codeagentPoolPick = pick;
     }
-    if (companyAccountShown()) Object.assign(opts, companyProxyAccountView.launchOpts(companyProxyChoice));
-    if (companyPick[selectedKind]?.source === 'api') opts.cliApiProfileId = companyPick[selectedKind].profileId;
+    if (companyAccountShown(kind, c.companyPick)) Object.assign(opts, companyProxyAccountView.launchOpts(c.companyProxyChoice));
+    if (c.companyPick?.source === 'api') opts.cliApiProfileId = c.companyPick.profileId;
     // 选的是某个 API 源的模型卡（R2）：建会话参数里直接带源标识，这个会话走该源，不改写全局接入方式。
-    if (companyApiKind(selectedKind) && companyPick[selectedKind]?.source === 'gateway') Object.assign(opts, modelCards.sourceLaunchOpts(companyPick[selectedKind]));
+    if (companyApiKind(kind) && c.companyPick?.source === 'gateway') Object.assign(opts, modelCards.sourceLaunchOpts(c.companyPick));
     return opts;
+  }
+
+  // 点「创建会话」、最后一次窗口代次检查通过时调用一次：把这次创建要用的配置全部读出来——工具、模型那一组、工作目录、
+  // 运行位置（已按交接限制算好）、负责人、侧栏目录、Hub 工具勾选、F1 看到的那条记录。之后的异步步骤、建会话参数、
+  // 记住偏好都只用它：创建要等几秒，期间窗口可能关掉又打开成新的一次（另一份草稿、另一组选择），那些归新窗口（2026-12-13 复审第 1 项补充）。
+  function captureCreatePlan(workspace) {
+    const kind = selectedKind;
+    const choices = readLaunchChoices();
+    return {
+      ...choices,
+      tuningTouched: tuningTouchedByUser,
+      savedTuning: tuningMemory.has(kind) ? { ...tuningMemory.get(kind) } : null,
+      workspaceMode,
+      workspace,
+      leadChoice: choices.taskMode === 'native' ? null : window.LaunchLeadPicker?.selection() || null,
+      folderChoice: window.LaunchFolderPicker?.selection() || null,
+      hubToolsOpts: window.LaunchHubTools?.createOpts?.(kind) || {},
+      shown: launchSnapshot(),
+    };
+  }
+  // 模型清单读到以后核对这次的模型那一组：只改 plan，不碰窗口。顺序和口径与以前在窗口上做的三步一致——
+  // ① 读清单时补默认卡、模型跟着卡走（loadCompanyApiCatalog）；② 本次没手动改过就按真清单套回上次的选择，免得用清单到之前的
+  // 回落值建会话、还把它记下来（applyTuningMemory）；③ 按清单回落（paintTuning 里核对选择的那几行，改那边的规则时这里一起改）。
+  function settleCreatePlan(plan) {
+    const kind = plan.kind;
+    const company = companyApiKind(kind);
+    if (company) {
+      if (!plan.companyPick) plan.companyPick = companyDefaultPick(kind, undefined, !!plan.savedTuning);
+      plan.model = pickModelOf(kind, plan.companyPick);
+    }
+    if (!plan.tuningTouched && plan.savedTuning) Object.assign(plan, tuningFromMemory(kind, plan.savedTuning, plan));
+    if (company && plan.companyPick) plan.model = pickModelOf(kind, plan.companyPick);
+    const options = launchModelOptions(kind);
+    if (!options.length && kind !== 'codeagent') return;
+    if (kind === 'codeagent' && plan.codeagentFollowCli && !plan.modelTouched) plan.model = '';
+    else if (!options.some(option => option.id === plan.model)) {
+      plan.model = company ? (options[0]?.id || '') : resolveDefaultModel(kind, defaultModelConfig(), options.map(option => option.id));
+    }
+    if (kind === 'codeagent' && !options.length) plan.model = '';
+    if (kind === 'codeagent') {
+      const accountDefault = codeagentDefaultModel && options.some(option => option.id.toLowerCase() === codeagentDefaultModel.toLowerCase()) ? codeagentDefaultModel : '';
+      const hubRaw = !plan.modelTouched && !plan.codeagentFollowCli ? codeagentHubDefaultOption(options) : null;
+      const hubPick = hubRaw && !(accountDefault && !hubRaw.provider && hubRaw.id.toLowerCase() === accountDefault.toLowerCase()) ? hubRaw : null;
+      if (hubPick) { plan.model = hubPick.id; plan.codeagentRoute = modelChoice.routeFields(hubPick); }
+      if (accountDefault && plan.modelTouched && !plan.codeagentRoute.codeagentModelProvider && String(plan.model || '').toLowerCase() === accountDefault.toLowerCase()) plan.modelTouched = false;
+    }
+    if (EFFORT_KINDS.has(kind) && effortPickerFor(kind) && plan.codeagentEffortAvailable) {
+      const efforts = effortOptionsFor(kind, plan.model);
+      // CodeAgent 思考档跟任务档（与 paintTuning 同序：先套任务档，再按清单回落）。
+      const modeEffort = codeagentModeEffort(efforts, kind, plan.effortTouched, plan.taskMode);
+      if (modeEffort) plan.effort = modeEffort;
+      if (!efforts.some(([value]) => value === plan.effort)) {
+        const kindDefault = defaultEffortFor(kind, { companyApi: company });
+        plan.effort = efforts.some(([value]) => value === kindDefault) ? kindDefault : (efforts[0] ? efforts[0][0] : kindDefault);
+      }
+    }
+    if (CODEX_TIER_KINDS.has(kind) && !codexTierOptionsFor(plan.model).some(([value]) => value === plan.codexSpeedTier)) plan.codexSpeedTier = defaultCodexSpeedFor(kind, plan.model);
+    if (MCP_KINDS.has(kind) && !mcpOptionsFor(kind).some(([value]) => value === plan.mcpProfile)) plan.mcpProfile = defaultMcpFor(kind);
+  }
+  // F1「最近配置」与建成后的处理用的那条记录：点「创建」时窗口里显示的那组，模型那一组换成核对后实际用的，目录换成实际建好的。
+  function launchRecordOf(plan) {
+    const shown = plan.shown;
+    const record = { ...shown, model: plan.model, modelTouched: plan.modelTouched, companyPick: plan.companyPick ? { ...plan.companyPick } : null,
+      codeagentRoute: plan.kind === 'codeagent' ? { ...plan.codeagentRoute } : null, effort: plan.effort,
+      mcpProfile: MCP_KINDS.has(plan.kind) ? plan.mcpProfile : '', fastMode: plan.fastMode, codexSpeedTier: plan.codexSpeedTier, deepseekRoute: plan.deepseekRoute };
+    if (companyApiKind(plan.kind) && companyProvider[plan.kind]) {
+      const view = selectedModelView(plan.kind, plan.companyPick);
+      Object.assign(record, { modelLabel: view.label, modelSource: view.source, modelState: view.state, modelTip: view.tip, modelCards: view.cards });
+    } else if (record.model !== shown.model) record.modelLabel = launchModelOptions(plan.kind).find(option => option.id === record.model)?.label || '';
+    if (record.mcpProfile !== shown.mcpProfile) record.mcpLabel = MCP_PROFILE_LABELS[record.mcpProfile] || record.mcpProfile;
+    return { ...record, workspaceMode: plan.workspaceMode, workspace: plan.workspaceMode === 'existing' ? plan.workspace : null, workspacePath: plan.workspace?.path || '' };
   }
 
   // 创建过程的进度行（绝不「没有响应」）：点下即显示当前步骤与已用秒数；超过 60 秒说明仍在进行，超过 3 分钟给出原因与下一步。
   // 定时器只在创建进行中存在，结束即清。
-  function startCreateProgress(submit) {
+  // active：这次创建是否还属于当前这一次窗口。窗口关掉又重开后，进度行归新窗口（打开时已清空），这次不再写它、也不去清它。
+  function startCreateProgress(submit, active = () => true) {
     let el = document.getElementById('new-session-progress');
     const anchor = document.getElementById('new-session-error');
     if (!el && anchor) { el = Object.assign(document.createElement('div'), { id: 'new-session-progress', className: 'session-create-progress' }); el.setAttribute('role', 'status'); el.setAttribute('aria-live', 'polite'); anchor.before(el); }
     const started = Date.now();
+    let timer = null;
+    let observer = null;
+    const release = () => { clearInterval(timer); observer?.disconnect(); };
     const tick = () => {
       if (!el) return;
+      if (!active()) { release(); return; }
       const sec = Math.floor((Date.now() - started) / 1000);
       // 按钮上公司模型等待文字自带「· 已等 N 秒」（company-proxy-wait-label.js），这里只取步骤名，秒数以本行为准，不重复计时。
       const step = String(submit?.textContent || '正在创建会话').split(/ · (?:已等|waited)/i)[0].replace(/[…。.]+$/, '');
@@ -3199,11 +3371,14 @@
       el.innerHTML = `<i class="scp-bar" aria-hidden="true"></i><span>${escapeHtml(step)}…（已用 ${sec} 秒）${sec >= 180 ? `已超过 3 分钟仍未完成：卡在「${escapeHtml(step)}」。可关闭启动中心，稍后在侧栏查看会话是否已建成；未建成时重新启动即可。` : sec >= 60 ? '仍在进行，通常 10–30 秒，首次使用公司模型可能更久。' : ''}</span>`;
     };
     tick();
-    const timer = setInterval(tick, 1000);
+    timer = setInterval(tick, 1000);
     // 按钮步骤一变就跟着改（不等下一秒，审查 P2：进度行慢一拍）；只在创建进行中观察，结束即断开。
-    let observer = null;
     try { if (submit && typeof MutationObserver === 'function') { observer = new MutationObserver(tick); observer.observe(submit, { childList: true, characterData: true, subtree: true }); } } catch { observer = null; }
-    return { stop() { clearInterval(timer); observer?.disconnect(); if (el) { el.hidden = true; el.innerHTML = ''; } } };
+    return { stop() { release(); if (el && active()) { el.hidden = true; el.innerHTML = ''; } } };
+  }
+  function clearCreateProgress() {
+    const el = document.getElementById('new-session-progress');
+    if (el) { el.hidden = true; el.innerHTML = ''; }
   }
   async function submitNewSession() {
     if (submitting || checkingCodeagent || accountSaving || (selectedKind === 'codex' && accountReadError)) return null;
@@ -3213,9 +3388,15 @@
       else document.getElementById('lc-f1-prompt')?.focus();
       return null;
     }
-    // 点「创建」到真正开建之间要等几步（重查 CodeAgent、检查远程、检查内存）：这期间用户关掉或重开了启动中心，就不再拿这次点击去建会话。
+    // 这次创建属于点「创建会话」时的这一次窗口（窗口代次 modalRevision，每次重新打开加一）：交接草稿和代次一起记下（2026-12-13 审查第 1 项）。
+    // 两道判断各管一段：
+    // · abandoned()：开建之前（重查 CodeAgent、检查远程、检查内存、选目录）用户关掉或重开了启动中心，就不再拿这次点击去建会话；
+    // · ownWindow()：开建以后照常建完，但只有窗口还是这一次才清草稿、关窗口、复原按钮、写报错；换成新的一次就不碰它（新草稿、新选择归新窗口）。
     const revision = modalRevision;
+    const ticket = { revision, draft: handoffDraft };
+    const ownWindow = () => ticket.revision === modalRevision;
     const abandoned = () => revision !== modalRevision || !menuEl || menuEl.style.display === 'none';
+    // 下面每等完一步都先看窗口还是不是这一次：关掉或换成新的一次就停，不拿新窗口的选择替这次做检查、弹说明（复审第 1 项补充）。
     if (selectedKind === 'codeagent') {
       checkingCodeagent = true;
       // 点下去立刻显示「检查 CodeAgent…」，慢了带已用秒数，有等待上限（renderer/codeagent-recheck.js；2026-12-13 体检：刚就绪就点创建，按钮 30 秒不动）。
@@ -3245,7 +3426,8 @@
       if (submitEl) { submitEl.textContent = '检查远程连接…'; submitEl.disabled = true; submitEl.dataset.idle = ''; }
       let remoteOk = null;
       try { remoteOk = await remotePanel.ensureChecked(); }
-      finally { remoteSubmitChecking = false; if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = false; submitEl.dataset.idle = beforeIdle; } paint(); }
+      // 按钮只复原给这一次窗口：窗口换过，按钮已归新窗口（随后的 paint() 按新窗口的状态重画）。
+      finally { remoteSubmitChecking = false; if (submitEl && ownWindow()) { submitEl.innerHTML = before; submitEl.disabled = false; submitEl.dataset.idle = beforeIdle; } paint(); }
       if (abandoned()) return null;
       if (!remoteOk) { setError('远程连接没通过检查，按上方提示处理后再创建。'); return null; }
     }
@@ -3265,7 +3447,7 @@
         choice = await preflight({ kind: selectedKind, runMode: native ? 'pty' : selectedKind === 'codeagent' ? effectiveCodeagentRunMode() : '' }).catch(() => ({ proceed: true }));
       } finally {
         memoryPreflighting = false;
-        if (submitEl) { submitEl.innerHTML = before; submitEl.disabled = beforeDisabled; submitEl.dataset.idle = beforeIdle; }
+        if (submitEl && ownWindow()) { submitEl.innerHTML = before; submitEl.disabled = beforeDisabled; submitEl.dataset.idle = beforeIdle; }
         paint();
       }
       if (abandoned() || !choice || choice.proceed === false) return null;
@@ -3275,21 +3457,30 @@
       workspace = await chooseExistingPath();
       if (!workspace) return null;
     }
+    // 上面几步要等（安装检测、远程连接、内存预估、选目录）：期间窗口已关掉或换成新的一次，就不拿新窗口的配置替那次点击建会话。
+    if (abandoned()) return null;
 
     if (native !== (currentTaskMode() === 'native')) { setError('任务模式已改变，请核对后再启动。'); return null; }
     submitting = true;
     const submit = document.getElementById('new-session-submit');
     let progress = null;
+    // 等公司模型就绪时刷新按钮秒数的定时器：每次创建各管各的，不和窗口重开后的另一次创建共用一个变量。
+    let waitTimer = null;
     // 打开启动中心不再清 submitting（防在途重开重复建），所以上锁后的每一步都要在 try 里，任何异常都能在 finally 解锁（审查 P1，12-16）。
     try {
       paint();
-      if (submit) submit.textContent = native ? '准备原生终端…' : '读取模型…';
-      progress = startCreateProgress(submit);
+      // 这次创建要用的配置在这里一次性固定（复审第 1 项补充）：后面每一步都要等，等的时候窗口可能关掉又打开成新的一次、
+      // 换了工具 / 模型 / 目录 / 运行位置；从这里起只用 plan，不再读当前窗口。
+      const plan = captureCreatePlan(workspace);
+      // 按钮上的步骤文字：同一时刻只有一次创建在途（v5.6.342 起重开窗口不清「提交中」），途中关窗重开的新窗口按钮仍禁用，照常显示这次的步骤。
+      const showStep = text => { if (submit) submit.textContent = text; };
+      showStep(native ? '准备原生终端…' : '读取模型…');
+      progress = startCreateProgress(submit, ownWindow);
       // 模型卡选的来源和保存的不同：先写回「自有 API」里这个工具的设置（反代随之启动），下次打开默认就是它。
-      if (companyApiKind(selectedKind)) {
-        const request = modelCards.saveRequest(selectedKind, companyProvider[selectedKind], companyPick[selectedKind]);
+      if (companyApiKind(plan.kind)) {
+        const request = modelCards.saveRequest(plan.kind, companyProvider[plan.kind], plan.companyPick);
         if (request) {
-          if (submit) submit.textContent = '切换模型来源…';
+          showStep('切换模型来源…');
           const saved = await ipcRenderer.invoke('company-api:save', request);
           if (!saved || !saved.ok) throw new Error((saved && saved.error) || '模型来源保存失败');
         }
@@ -3298,71 +3489,82 @@
       // 避免快速点击把 fallback 中该模型不支持的 effort 送进 PTY。
       // Antigravity 的清单只增加可选模型，默认模型始终有效；`agy models` 要起完整服务、
       // 刷新登录（5–15 秒），创建会话不等它。
-      if (!native && selectedKind !== 'gemini') await loadModelCatalog(selectedKind);
-      // 清单刚到、这次没手动改过：先按真清单把上次的选择套回来，免得用清单到之前的回落值建会话、还把它记下来。
-      if (!native && !tuningTouchedByUser && tuningMemory.has(selectedKind)) applyTuningMemory(selectedKind);
-      if (!native && codeagentSelectionUnavailable() && !codeagentRemoteSelected()) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
-      if (!native && companyAccountShown() && companyAccountState().unavailable) throw new Error(companyAccountState().note);
-      paintTuning();
-      if (submit) submit.textContent = '准备目录…';
-      if (workspaceMode === 'scratch') workspace = await createScratch('未命名任务');
-      else if (workspaceMode === 'default') workspace = await createDefaultWorkspace('未命名任务');
-      if (submit) submit.textContent = '检查账号并启动…';
+      // 原生档不读模型清单、不核对模型与账号：它沿用 CLI 自己的账号、模型和权限。
+      if (!native && plan.kind !== 'gemini') await loadModelCatalog(plan.kind);
+      // 清单刚到：按真清单核对这次的模型那一组（只改 plan）。窗口还是这一次、工具也没换时，界面跟着显示核对后的这组（与以前一致）。
+      if (!native) settleCreatePlan(plan);
+      if (!native && ownWindow() && selectedKind === plan.kind && !tuningTouchedByUser && tuningMemory.has(plan.kind)) applyTuningMemory(plan.kind);
+      if (!native && codeagentSelectionUnavailable(plan.kind, plan.codeagentAccount, plan.codeagentPoolPick) && !plan.remote) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
+      const companyAccount = !native && companyAccountShown(plan.kind, plan.companyPick) ? companyAccountState(plan.kind, plan.companyPick, plan.companyProxyChoice) : null;
+      if (companyAccount?.unavailable) throw new Error(companyAccount.note);
+      if (ownWindow()) paintTuning();
+      showStep('准备目录…');
+      if (plan.workspaceMode === 'scratch') plan.workspace = await createScratch('未命名任务');
+      else if (plan.workspaceMode === 'default') plan.workspace = await createDefaultWorkspace('未命名任务');
+      showStep('检查账号并启动…');
       // 公司模型反代还没就绪（刚启动或首次签名初始化）：主进程会等它准备好再建会话，按钮上说一声。
       // 按钮每秒刷新「在做哪步 · 已等 N 秒」（renderer/company-proxy-wait-label.js），等满 90 秒主进程会报一张带「等它就绪后重试」的卡。
-      if (submit && companyApiKind(selectedKind) && companyPick[selectedKind]?.source === 'company' && companyProxyStatus?.state !== 'running') {
+      if (submit && companyApiKind(plan.kind) && plan.companyPick?.source === 'company' && companyProxyStatus?.state !== 'running') {
         const { waitLabel } = require('./company-proxy-wait-label');
         const waitFrom = Date.now();
         const tick = () => {
           if (!submitting) return;
           // 就绪了：切回下一步的文字并停表，不停在最后一句「已等 N 秒」（审查 1080e509 P2-2）。
-          if (companyProxyStatus?.state === 'running') { submit.textContent = '检查账号并启动…'; clearInterval(proxyWaitTimer); proxyWaitTimer = null; return; }
+          if (companyProxyStatus?.state === 'running') { submit.textContent = '检查账号并启动…'; clearInterval(waitTimer); waitTimer = null; return; }
           submit.textContent = waitLabel(companyProxyStatus, Date.now() - waitFrom);
         };
-        proxyWaitTimer = setInterval(tick, 1000);
+        waitTimer = setInterval(tick, 1000);
         tick();
       }
       // 会话建没建成以「拿到会话」为准（session-create-outcome.js）：创建调用报错、但已收到带本次请求标识的
       // session-created 事件，也算建成；之后的附属步骤没成只给一行提示，不再报「创建失败」。
-      // 点「创建会话」这一刻选的负责人（创建要等几秒，期间改下拉不影响这一次）。
-      if (native !== (currentTaskMode() === 'native')) throw new Error('任务模式已改变，请核对后再启动。');
-      const leadChoice = native ? null : window.LaunchLeadPicker?.selection() || null;
-      const folderChoice = window.LaunchFolderPicker?.selection() || null;
+      // 负责人、侧栏目录都是点「创建会话」这一刻选的（plan 里，创建要等几秒，期间改下拉不影响这一次；原生档不挂负责人）。
+      const { leadChoice, folderChoice } = plan;
       // F1：这次实际用的这组配置（含已建好的目录），建成后交给「最近配置」和初始指令。
-      const launchRecord = { ...launchSnapshot(), workspaceMode, workspace: workspaceMode === 'existing' ? workspace : null, workspacePath: workspace?.path || '' };
+      const launchRecord = launchRecordOf(plan);
       const createRequestId = createOutcome.newCreateRequestId(window.crypto);
       const createdEvents = [];
       const onCreated = (_event, payload) => { if (payload && payload.createRequestId === createRequestId) createdEvents.push(payload); };
       ipcRenderer.on('session-created', onCreated);
       let session, followup = null;
-      try { session = await createSession(selectedKind, { workspace, opts: native ? { taskMode: 'native', createRequestId } : { ...tuningOpts(), ...(window.LaunchHubTools?.createOpts?.(selectedKind) || {}), ...(window.LaunchLeadPicker?.memberCreateOpts?.(leadChoice) || {}), createRequestId } }); }
+      try { session = await createSession(plan.kind, { workspace: plan.workspace, opts: native ? { taskMode: 'native', createRequestId } : { ...tuningOpts(plan), ...plan.hubToolsOpts, ...(window.LaunchLeadPicker?.memberCreateOpts?.(leadChoice) || {}), createRequestId } }); }
       catch (error) {
         session = createOutcome.matchCreatedSession(createdEvents, createRequestId);
         if (!session) throw error;
         followup = { step: 'launch', error };
       } finally {
         ipcRenderer.removeListener('session-created', onCreated);
-        if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
+        if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
       }
+      // 记住的是这次实际用的（plan），不是此刻窗口里的。照常写回持久的默认值（下次打开就沿用）；
+      // 窗口换过时不碰新窗口：它显示、使用的是自己打开时固定的默认档和勾选（pinLaunchDefaults），也不清它的本次选择。
       try {
-        require('./codeagent-preference').rememberKind(selectedKind);
-        require('./launch-last-workspace').remember(localStorage, { mode: workspaceMode, workspace });
+        require('./codeagent-preference').rememberKind(plan.kind);
+        require('./launch-last-workspace').remember(localStorage, { mode: plan.workspaceMode, workspace: plan.workspace });
         // 模型那一组、权限模式也沿用上次（2026-12-02 同事需求：启动中心每个可选点都默认记住上次的选择）。
-        if (!native) persistLastTuning(selectedKind);
-        if (!native && permissionModes.supportsSwitch(selectedKind)) { lastPermission.setDefault(localStorage, selectedKind, currentPermissionMode()); delete permissionPick[selectedKind]; }
-        if (!native && guardAvailable()) { if (guardChecked()) localStorage.setItem(GUARD_STORAGE_KEY, '1'); else localStorage.removeItem(GUARD_STORAGE_KEY); }
+        // 原生档只管这一次启动：不改模型那一组、权限默认档和守卫勾选的记忆。
+        if (!native) persistLastTuning(plan, ownWindow());
+        if (!native && permissionModes.supportsSwitch(plan.kind)) { lastPermission.setDefault(localStorage, plan.kind, plan.permissionMode); if (ownWindow()) adoptPermissionDefault(plan.kind); }
+        if (!native && plan.guardAvailable) {
+          if (plan.guard) localStorage.setItem(GUARD_STORAGE_KEY, '1'); else localStorage.removeItem(GUARD_STORAGE_KEY);
+          if (ownWindow()) guardPinned = plan.guard;
+        }
       } catch (error) { followup = followup || { step: 'remember', error }; }
       // 选了负责人：作为成员挂到它名下（失败只提示，不影响已建好的会话）。
-      if (leadChoice && session?.id) { if (submit) submit.textContent = '加入负责人团队…'; await window.LaunchLeadPicker.attach(session, leadChoice); }
+      // 挂完才核对窗口代次（stillCurrent）：挂接要等，期间换成新的一次窗口时，不清新窗口里预选的负责人。
+      if (leadChoice && session?.id) { showStep('加入负责人团队…'); await window.LaunchLeadPicker.attach(session, leadChoice, { stillCurrent: ownWindow }); }
       // 选了侧栏目录：建好后放进去（失败只提示，不影响已建好的会话）。
-      if (folderChoice && session?.id) { if (submit) submit.textContent = '放进侧栏目录…'; await window.LaunchFolderPicker.attach(session, folderChoice, { lead: leadChoice }); }
+      if (folderChoice && session?.id) { showStep('放进侧栏目录…'); await window.LaunchFolderPicker.attach(session, folderChoice, { lead: leadChoice }); }
       if (!followup && session && session.createWarning) {
         followup = { step: session.createWarning.step || 'launch', error: new Error(session.createWarning.message || String(session.createWarning)) };
       }
-      if (!native && session?.id && handoffDraft) { try { window.__hubPrefillDraft?.(session.id, handoffDraft); } catch { /* 放不进去只是要用户自己粘贴 */ } handoffDraft = ''; }
-      closeNewSessionModal();
+      // 交接草稿只用点「创建会话」时记下的那份；代次没变才清草稿、关窗口（窗口已换成新的一次，就留给新窗口用）。原生档开头已拦下带草稿的创建。
+      const sameWindow = ownWindow();
+      if (!native && session?.id && ticket.draft) { try { window.__hubPrefillDraft?.(session.id, ticket.draft); } catch { /* 放不进去只是要用户自己粘贴 */ } }
+      if (sameWindow) { handoffDraft = ''; handoffLocalOnly = ''; closeNewSessionModal(); }
       if (session?.id) {
-        try { window.dispatchEvent(new CustomEvent('launch-center:created', { detail: { session, record: { ...launchRecord, leadSid: leadChoice?.leadSid || '' } } })); }
+        // staleWindow：窗口已换成新的一次，F1 的「初始指令」框里是新窗口的内容，不归这个会话（renderer/launch-f1.js）。
+        try { window.dispatchEvent(new CustomEvent('launch-center:created', { detail: { session, record: { ...launchRecord, leadSid: leadChoice?.leadSid || '' }, staleWindow: !sameWindow } })); }
         catch { /* 仅影响 F1 最近配置与初始指令 */ }
       }
       if (followup) {
@@ -3372,12 +3574,17 @@
       }
       return session;
     } catch (error) {
-      setError(createOutcome.classifyCreateOutcome({ error }).message);
+      const message = createOutcome.classifyCreateOutcome({ error }).message;
+      // 窗口已换成新的一次：报错不写进新窗口（那里还没点创建），改用右下角提示说清是之前那次没建成。
+      if (ownWindow()) setError(message);
+      else require('./ui-feedback').showHubAlert(`之前那次新建会话没有建成。${message}`, { document, title: '新建会话没有建成' });
       return null;
     } finally {
+      // 同一时刻只有一次创建在途（重开窗口不清 submitting，见 openNewSessionModal，审查 P1-1）：
+      // 这次收尾无论窗口换没换过都要放开「提交中」并复原按钮，否则途中关窗重开的新窗口点「创建」永远没反应（12-16 合 342 时定因）。
       submitting = false;
       try { progress?.stop(); } catch { /* 进度条收不了尾不影响解锁 */ }
-      if (proxyWaitTimer) { clearInterval(proxyWaitTimer); proxyWaitTimer = null; }
+      if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
       if (submit) { submit.textContent = '创建会话'; submit.dataset.idle = '1'; }
       paint();
     }
@@ -3747,7 +3954,7 @@
     if (permissionReset) {
       permissionReset.addEventListener('click', () => {
         lastPermission.forget(localStorage, selectedKind);
-        delete permissionPick[selectedKind];
+        adoptPermissionDefault(selectedKind);
         paint();
       });
     }
@@ -3755,7 +3962,7 @@
     if (permissionMakeDefault) {
       permissionMakeDefault.addEventListener('click', () => {
         lastPermission.setDefault(localStorage, selectedKind, currentPermissionMode());
-        delete permissionPick[selectedKind];
+        adoptPermissionDefault(selectedKind);
         paint();
       });
     }

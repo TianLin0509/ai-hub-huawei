@@ -265,6 +265,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       verificationRequired: !!l?.verificationRequired,
       notice: l?.notice || '',
       noticeBad: !!l?.noticeBad,
+      noticeReason: l?.noticeReason || '',
       googleLogin: !!l?.handoff,
       engine,
       engineName: engine === 'dock' ? (l?.browserName || item.browserName || '系统浏览器') : '内嵌页',
@@ -400,10 +401,11 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     Menu.buildFromTemplate(t).popup({ window: getWindow() || undefined });
   }
 
-  function setNotice(l, text, bad = false) {
+  // reason：出错提示的结构化原因（谷歌登录没成时取自 main/web-google-login.js 的 loginFailure），界面据此决定附不附 AI圆桌lite。
+  function setNotice(l, text, bad = false, reason = '') {
     clearTimeout(l.noticeTimer);
-    l.notice = text || ''; l.noticeBad = !!(text && bad);
-    if (l.notice && bad) { l.noticeTimer = setTimeout(() => { l.notice = ''; l.noticeBad = false; emit(); }, 30000); l.noticeTimer.unref?.(); }
+    l.notice = text || ''; l.noticeBad = !!(text && bad); l.noticeReason = l.noticeBad ? String(reason || '') : '';
+    if (l.notice && bad) { l.noticeTimer = setTimeout(() => { l.notice = ''; l.noticeBad = false; l.noticeReason = ''; emit(); }, 30000); l.noticeTimer.unref?.(); }
     emit();
   }
   async function importCookies(ses, cookies) {
@@ -420,7 +422,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     const site = SITES[item.site], wc = l.view.webContents;
     const mode = site.google ? 'cookies' : 'oauth';
     if (l.handedAt && now() - l.handedAt < 90000) {
-      setNotice(l, (mode === 'cookies' ? '谷歌没有接受同步过来的登录' : '网站没有接受这次谷歌登录') + '，网页仍要求登录。过一分半钟再点登录可重试。', true);
+      setNotice(l, (mode === 'cookies' ? '谷歌没有接受同步过来的登录' : '网站没有接受这次谷歌登录') + '，网页仍要求登录。过一分半钟再点登录可重试。', true, 'rejected');
       return;
     }
     const back = wc.getURL();
@@ -442,14 +444,15 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         await wc.loadURL(result.callbackUrl, options).catch(e => { if (e.code !== 'ERR_ABORTED') throw e; });
       } else {
         const written = await importCookies(wc.session, result.cookies);
-        if (!written) throw new Error('没有可写入的登录信息');
+        if (!written) throw googleLoginLib.loginError('rejected', '没有可写入的登录信息');
         l.handedAt = now();
         setNotice(l, '');
         await wc.loadURL(result.continueUrl || siteUrl(item.site, env)).catch(e => { if (e.code !== 'ERR_ABORTED') throw e; });
       }
     } catch (e) {
       if (wc.isDestroyed()) return;
-      setNotice(l, '谷歌登录没有完成：' + e.message, true);
+      // 带上结构化原因：用户关窗、取消、助手 Chrome 没起来时界面不推荐 AI圆桌lite（审查第 3 项）。
+      setNotice(l, '谷歌登录没有完成：' + e.message, true, googleLoginLib.failureReason(e));
       const home = /^https?:/i.test(back) ? back : item.url || siteUrl(item.site, env);
       void wc.loadURL(home).catch(() => {});
     } finally {

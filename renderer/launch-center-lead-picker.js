@@ -129,7 +129,9 @@ function createLaunchLeadPicker({ document, ipcRenderer, notify = () => {} }) {
   const memberCreateOpts = chosen => (chosen ? { hubTeamMember: true, memberGuard: true } : {});
 
   // 会话建好后调用：挂到所选负责人名下。失败不影响已建好的会话，只提示原因。
-  async function attach(session, chosen = selection()) {
+  // stillCurrent：建这个会话的那一次窗口还在不在（启动中心传窗口代次核对）。挂接要等，期间用户可能关窗又打开了新的一次、
+  // 预选了别的负责人：挂完再核对，换过就不清预选，留给新窗口（2026-12-14 复审第 1 项补充）。
+  async function attach(session, chosen = selection(), { stillCurrent = () => true } = {}) {
     if (!chosen || !session?.id) return null;
     // 起个看得懂的名字：有任务用任务，没任务用「负责人 · 子会话」。否则自动标题会拿第一条消息（组队说明）起名。
     const leadRow = options.find(o => o.sid === chosen.leadSid);
@@ -137,7 +139,7 @@ function createLaunchLeadPicker({ document, ipcRenderer, notify = () => {} }) {
     try {
       const result = await ipcRenderer.invoke('team:attach-member', { leadSid: chosen.leadSid, sessionId: session.id, task: chosen.task, title });
       if (!result?.ok) throw new Error(result?.error || '挂到负责人失败');
-      wanted = NONE;
+      if (stillCurrent()) wanted = NONE;
       await ipcRenderer.invoke('rename-session', { sessionId: session.id, title, userRenamed: false }).catch(() => {});
       return result.result;
     } catch (error) {

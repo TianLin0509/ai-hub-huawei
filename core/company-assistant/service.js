@@ -3668,7 +3668,7 @@ class CompanyAssistant {
     this.saveChat(this.chat().map(c => c.id === id ? { ...c, ...patch } : c));
     if (patch.state === 'done' || patch.state === 'error') {
       const item = this.chat().find(c => c.id === id);
-      if (item?.via === 'phone' || item?.via === 'phone-group') this.phone.settle(item, { silent: !!(item.stopped && (this.paused || this.closed)) }); // 关助理或关闭 Hub 停下的不往手机推（R66）
+      if (item?.via === 'phone' || item?.via === 'phone-group') this.phone.settle(item, { silent: !!(item.stopped && (this.paused || this.closed)), awaitLate: this.lateAnswers.has(id) }); // 关助理或关闭 Hub 停下的不往手机推（R66）
       // 在桌宠上问的（2026-11-09）：答完由桌宠举卡片说，点开到助理页看全文。用户自己问的，不占提醒的每小时名额。
       if (item?.via === 'pet' && !item.stopped) {
         const q = String(item.q || '').replace(/\s+/g, ' ').slice(0, 24);

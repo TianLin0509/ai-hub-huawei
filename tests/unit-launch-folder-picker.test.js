@@ -109,7 +109,10 @@ test('launch flow wiring: open option presets the picker, submit captures it bef
   const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const wc = read('renderer/workspace-controller.js');
   assert.match(wc, /window\.LaunchFolderPicker\?\.reset\(options\.sidebarFolderId\)/);
-  const pick = wc.indexOf('const folderChoice = window.LaunchFolderPicker?.selection()'), create = wc.indexOf('session = await createSession(selectedKind'), attach = wc.indexOf('window.LaunchFolderPicker.attach(session, folderChoice');
+  // 目录选择在点「创建」时随整组配置一起固定（captureCreatePlan，复审第 1 项补充），建好后再放进去。
+  const plan = wc.slice(wc.indexOf('function captureCreatePlan('), wc.indexOf('function settleCreatePlan('));
+  assert.match(plan, /folderChoice: window\.LaunchFolderPicker\?\.selection\(\) \|\| null,/);
+  const pick = wc.indexOf('const plan = captureCreatePlan(workspace);'), create = wc.indexOf('session = await createSession(plan.kind'), attach = wc.indexOf('window.LaunchFolderPicker.attach(session, folderChoice');
   assert.ok(pick > 0 && create > pick && attach > create, 'choice captured before create, filed after');
   const r = read('renderer/renderer.js');
   assert.match(r, /newSessionInFolder: folderId => window\.LaunchCenter\?\.open\('session', \{ sidebarFolderId: folderId \}\)/);

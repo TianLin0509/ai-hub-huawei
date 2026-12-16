@@ -267,7 +267,9 @@ test('L1 巡检时机：开启或调小保活数立即巡检一次，调大不�
 // ---------- L2 ----------
 test('L2：启动中心沿用用户选择，低开销切换不覆盖已保存的运行方式', () => {
   const js = read('renderer/workspace-controller.js');
-  assert.match(js, /opts\.codeagentRunMode = effectiveCodeagentRunMode\(\)/);
+  // 运行方式按用户这次的选择（effectiveCodeagentRunMode）：点「创建」时读进本次选择，参数从本次选择里取（复审第 1 项补充）。
+  assert.match(js, /codeagentRunMode: effectiveCodeagentRunMode\(\),/);
+  assert.match(js, /opts\.codeagentRunMode = c\.codeagentRunMode;/);
   assert.match(js, /codeagentRunModeExplicit = config\?\.codeagentRunModeExplicit === true/);
   assert.match(js, /const previousExplicit = codeagentRunModeExplicit;/);
   assert.match(js, /if \(!result\?\.ok\) \{\s*codeagentRunMode = previous;\s*codeagentRunModeExplicit = previousExplicit;/);

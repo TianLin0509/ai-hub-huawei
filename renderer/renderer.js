@@ -12595,6 +12595,13 @@ try {
       showToast: message => showToast(message),
       copyText: text => clipboardController.copyText(text),
       onSessionClosed: splitId => sessionSplit?.closed?.(splitId),
+      // 「交给 CodeAgent」（2026-12-13）：走现成的新建会话窗口（与「改用 Claude Code 继续」同一条路），建好后 handoffDraft 放进输入框、不发送。
+      openNewSession: options => {
+        if (!window.WorkspaceController?.openNewSessionModal) throw new Error('新建会话窗口还没准备好，请稍后重试');
+        launchCenter.open('session', options);
+        const menu = document.getElementById('new-session-menu');
+        if (!menu || menu.style.display === 'none') throw new Error('新建会话窗口没有打开，请稍后重试');
+      },
     });
     hubWebRoundtableUi.subscribe(() => {
       hubWebSessionsUi?.refreshList?.();

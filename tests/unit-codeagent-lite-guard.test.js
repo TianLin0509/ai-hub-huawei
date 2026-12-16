@@ -82,7 +82,8 @@ test('session-manager 接线：冷却短路在选号之后、决定走不走 ser
 
 test('启动中心：默认卡片遵守冷却，本次手动选卡片允许试连', () => {
   const src = read('renderer/workspace-controller.js');
-  assert.match(src, /\(codeagentCardOnce \|\| codeagentCardSelectedThisTime\) && opts\.codeagentRunMode === 'serve'\) opts\.explicitCodeagentLite = true;/);
+  assert.match(src, /codeagentCardThisTime: codeagentCardOnce \|\| codeagentCardSelectedThisTime,/);
+  assert.match(src, /if \(c\.codeagentCardThisTime && opts\.codeagentRunMode === 'serve'\) opts\.explicitCodeagentLite = true;/);
   assert.match(src, /else \{\s*codeagentCardSelectedThisTime = codeagentRunMode === 'serve';/);
 });
 

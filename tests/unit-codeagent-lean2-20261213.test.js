@@ -71,7 +71,9 @@ test('启动中心：CodeAgent 在公司版也给思考深度；思考档跟任�
   const wc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
   assert.match(wc, /const effortPickerFor = kind => EFFORT_PICKER \|\| kind === 'codeagent';/);
   assert.match(wc, /const showEffort = EFFORT_KINDS\.has\(selectedKind\) && effortPickerFor\(selectedKind\) && codeagentEffortAvailable\(\);/);
-  assert.match(wc, /function codeagentModeEffort\(options\) \{\r?\n    if \(selectedKind !== 'codeagent' \|\| effortTouchedByUser\) return null;/);
+  // 默认读当前窗口；建会话时按点「创建」时固定的那份核对（settleCreatePlan，网页圆桌交接复审第 1 项补充）。
+  assert.match(wc, /function codeagentModeEffort\(options, kind = selectedKind, touched = effortTouchedByUser, taskMode = currentTaskMode\(\)\) \{\r?\n    if \(kind !== 'codeagent' \|\| touched\) return null;/);
+  assert.match(wc, /const modeEffort = codeagentModeEffort\(efforts, kind, plan\.effortTouched, plan\.taskMode\);/);
   assert.match(wc, /effortTouchedByUser = true;\r?\n        selectedEffort = effortSelect\.value;/, '下拉 change 记为手动');
   const f1 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'launch-f1.js'), 'utf8');
   assert.match(f1, /const effortRow = row\('effort', '思考深度'\);/);
@@ -125,7 +127,9 @@ test('不加载外接工具：建会话、记录、对外形态都带 codeagentT
   assert.match(store, /\['none', 'all'\]\.includes\(data\.codeagentTools\) \? \{ codeagentTools: data\.codeagentTools \}/);
   const wc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
   assert.match(wc, /return codeagentToolsChoice \|\| \(currentTaskMode\(\) === 'lean' \? 'none' : 'all'\);/);
-  assert.match(wc, /const tools = codeagentToolsValue\(\);\r?\n      if \(tools\) opts\.codeagentTools = tools;/);
+  // 点「创建」时随整组配置一起固定（readLaunchChoices），建会话参数只从这份读。
+  assert.match(wc, /codeagentTools: codeagentToolsValue\(\),/);
+  assert.match(wc, /if \(c\.codeagentTools\) opts\.codeagentTools = c\.codeagentTools;/);
   const f1 = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'launch-f1.js'), 'utf8');
   assert.match(f1, /const toolsRow = row\('tools', '外接工具'\);/);
   assert.match(f1, /wc\(\)\.selectCodeagentTools\?\.\(button\.dataset\.f1Tools\)/);

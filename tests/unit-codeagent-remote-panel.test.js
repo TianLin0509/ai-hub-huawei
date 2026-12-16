@@ -72,7 +72,9 @@ test('界面源码约束：运行方式下拉不再有「远程」一档；密�
 
 test('创建会话参数：远程只带 target/dir/command/jump/auth，不带密码', () => {
   const src = read('renderer/workspace-controller.js');
-  assert.match(src, /opts\.codeagentRemote = remotePanel\.value\(\)/);
+  // 点「创建」时读进本次选择（复审第 1 项补充），参数从本次选择里取。
+  assert.match(src, /remote: codeagentRemoteSelected\(\) \? \(remotePanel\.value\(\) \|\| \{ invalid: true \}\) : null,/);
+  assert.match(src, /opts\.codeagentRemote = c\.remote;/);
   assert.match(src, /opts\.codeagentRemoteRequired = true/);
   const panel = read('renderer/codeagent-remote-panel.js');
   const value = panel.match(/value: \(\) => \(checked \? \{([^\n]+)\n/);

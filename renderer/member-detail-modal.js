@@ -333,4 +333,10 @@ function createMemberDetailModal({ document, ipcRenderer, controller, host }) {
   return { open, close: () => close(null), isOpen: () => !!state };
 }
 
-module.exports = { applyFieldValues, detailCount, changedKeys, fieldValues, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, decodeModelValue, sameDetail };
+// 已有卡片类成员（DSH）实际在走的运行方式：会话记录 cardRunMode 为 card 且没退回终端才算卡片；读不到记录返回空（不臆断）。
+function liveCardRunMode(live) {
+  if (!live || typeof live.cardRunMode !== 'string') return '';
+  return live.cardRunMode === 'card' && !live.cardTerminal && !live.cardFallback ? 'card' : 'pty';
+}
+
+module.exports = { liveCardRunMode, applyFieldValues, detailCount, changedKeys, fieldValues, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, decodeModelValue, sameDetail };

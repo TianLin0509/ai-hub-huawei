@@ -171,7 +171,9 @@ test('③ 落盘与恢复：dshScope / dshTerminalLog / 命名 API 账号写进�
 
 test('③ 启动中心与设置页：三家运行方式下拉按所选模型卡实时放行，读写结构化开关；设置页有 Codex 勾选', () => {
   const wc = read('renderer/workspace-controller.js');
-  assert.match(wc, /\['company', 'gateway', 'own', 'api', 'local'\]\)\.includes\(companyPick\[kind\]\.source\)/);
+  // 按所选模型卡判断：卡默认取当前窗口的 companyPick[kind]，建会话时传点「创建」时固定下来的那张（复审第 1 项补充）。
+  assert.match(wc, /const structuredRunEligible = \(kind = selectedKind, pick = companyPick\[kind\]\) =>/);
+  assert.match(wc, /\['company', 'gateway', 'own', 'api', 'local'\]\)\.includes\(pick\.source\)/);
   assert.match(wc, /ipcRenderer\.invoke\('session:set-structured-primary', \{ family, enabled \}\)/);
   assert.match(wc, /STRUCTURED_KIND_FAMILY = Object\.freeze\(\{ claude: 'claude', 'deepseek-acp': 'dsh', codex: 'codex', opencode: 'opencode', kimi: 'kimi', pi: 'pi', qwen: 'qwen', \.\.\.\(ZCODE_ON \? \{ glm: 'glm' \} : \{\}\) \}\)/);
   const html = read('renderer/index.html');

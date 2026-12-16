@@ -29,8 +29,8 @@ const GROUP_CHAT_CLAUDE_DEFAULT = true;
 // 两家的出厂默认分两行写、中间隔开：发版时可以只翻其中一家，单独合入或撤下互不冲突。
 // （Claude、DSH 各自过了真机验证再翻成开。）
 
-// DSH 群聊成员走卡片的出厂默认（没写开关时）。
-const GROUP_CHAT_DSH_DEFAULT = false;
+// DSH 群聊成员走卡片的出厂默认（没写开关时）：开（发版翻默认，负责人 #665）。
+const GROUP_CHAT_DSH_DEFAULT = true;
 
 const switchValue = (value, fallback) => (value === true ? true : value === false ? false : fallback);
 function normalizeGroupChatSwitches(value) {

@@ -71,5 +71,8 @@ module.exports = {
   downloadPage: 'https://openx.huawei.com/gitbook/project/7938/AI-Hub-Huawei_hub-pages/_book/',
   downloadPageByProject: {
     8214: 'https://openx.huawei.com/gitbook/project/8214/PPT-Doctor_hub-pages/_book/',
+    // 2026-12-13：AI圆桌lite（Chrome 扩展）的免登录下载页。AI 网页、网页圆桌遇到登录、人机验证、额度、网页打不开时，
+    // 出错提示旁的「获取 AI圆桌lite」用系统浏览器打开它（core/web-roundtable/lite-hint.js）。Pages 另一条线在开通，开通前可能 404。
+    8279: 'https://openx.huawei.com/gitbook/project/8279/AI-Roundtable-Lite_hub-pages/_book/',
   },
 };

@@ -32,6 +32,8 @@ const COMMANDS_HELP = ['可用命令：', '/new 开始新话题（不再带前�
 const GROUP_COMMANDS_HELP = ['群聊可用命令：', '/new（或 /clear）重置本群对话上下文（仅管理员，不影响私聊）', '/help 查看群聊可用命令'].join('\n');
 const GROUP_PRIVATE_CMD_DENIED = '该指令仅支持在私聊中使用。';
 const GROUP_PRIVATE_COMMANDS = new Set(['session', 'sessions', 'ok', 'no', 'model', 'dir']);
+// 判了没答上、后台稍后答完补发回 WeLink 时的开头（#2602）：中英各一句，说明这是迟到的答复。
+const LATE_REPLY_HEAD = '【迟到的答复 Late reply】前面报了没答上，后台稍后答完了。(The earlier attempt timed out; here is the answer.)';
 const WELCOME = '手机对话已接通。在这个群里直接跟我说话就行，例如「现在有哪些会话在跑？」「让某某会话接着做，做完告诉我」。会话做完或卡住时我也会在这里提醒你。';
 
 function normalizeExtraIds(value) {
@@ -85,6 +87,7 @@ class PhoneChannel {
   constructor(assistant, deps = {}) {
     this.a = assistant; this.deps = deps; this.now = assistant.now;
     this.timers = []; this.polling = false; this.watching = false; this.outbox = Promise.resolve(); this.backoffUntil = 0;
+    this.lateRoutes = new Map(); // 没答上、还在等后台迟到回答的手机提问：记下原回复路径，补回时按它补发一次（#2602，只在内存）
     // 2026-11-20 运行时风暴排查：每 6 秒起一次 welink-cli，开着手机对话就是每小时约 600 次。群里安静久了放慢：
     // 10 分钟没有新消息（谁发的都算）、Hub 也没往群里发，改 15 秒一查；30 分钟改 30 秒；一有新消息或 Hub 发了话立刻回到 6 秒。
     this.lastTalkAt = this.now(); this.lastPollStartAt = 0;
@@ -99,6 +102,9 @@ class PhoneChannel {
   transport(p = this.settings()) { return p.transport === 'bot' ? 'bot' : 'group'; }
   viaBot(p = this.settings()) { return this.transport(p) === 'bot'; }
   active() { const p = this.settings(); return !!(p.enabled && (this.viaBot(p) ? this.a.bot?.hasCred() : p.groupId)); }
+  // 收问时的接通方式与群号（#2602）：迟到答复补发前核对还是同一套，关了或换了群就不发。
+  bindKey(p = this.settings()) { return p.enabled ? (this.viaBot(p) ? 'bot' : 'group|' + (p.groupId || '')) : ''; }
+  origin(p = this.settings()) { return { bind: this.bindKey(p) }; }
   peekChannel(p = this.settings()) {
     if (!this.active()) return 'off';
     if (!this.viaBot(p)) return 'group';
@@ -244,7 +250,7 @@ class PhoneChannel {
         this.note('in', text);
         if (this.command(text, reply => this.send(reply, 'info', fallback ? p.groupId : ''), { group: fallback ? p.groupId : '' })) continue;
         const item = this.a.ask(text, { via: 'phone' });
-        added[item.id] = { at: now, acked: false, ...(fallback ? { group: p.groupId } : {}) };
+        added[item.id] = { at: now, acked: false, ...this.origin(p), ...(fallback ? { group: p.groupId } : {}) };
         this.update(cur => ({ pending: { ...cur.pending, ...added } }));
       }
       this.save({ cursor: top === null ? '' : String(top), cursorGroup: p.groupId, seen: [...seen].slice(-300), inbound, lastPollAt: now, lastOkAt: now, lastError: '' });
@@ -530,7 +536,7 @@ class PhoneChannel {
     // 接续交给助理用会话工具办（推进、盯着、做完推回手机），和直接说「让某某会话接着做」走同一条路。
     const item = this.a.ask(`请让会话「${r.title || r.id}」（会话编号 ${r.id}）接着做下面这件事，做完或卡住时告诉我：\n${n[2].trim()}`, { via: 'phone' });
     const now = this.now();
-    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}), ...(group ? { group } : {}) } } }));
+    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...this.origin(), ...(route ? { entry: route } : {}), ...(group ? { group } : {}) } } }));
     return true;
   }
 
@@ -566,7 +572,7 @@ class PhoneChannel {
   // 专属助手：私聊里的消息天然分得清谁发的，不用加「【助理】」前缀。助手只能回到对应对话，没说过话之前发不出去。
   sendBot(text, kind, entry = null, opts = {}) {
     const parts = chunks(plain(text));
-    const sendOpts = opts && typeof opts === 'object' ? opts : {};
+    const { noQueue = false, ...sendOpts } = opts && typeof opts === 'object' ? opts : {}; // noQueue：迟到答复发不出去就算了，不进离线队列（#2602）
     this.outbox = this.outbox.then(() => {
       for (let i = 0; i < parts.length; i += 1) {
         const body = (parts.length > 1 ? `（${i + 1}/${parts.length}）` : '') + parts[i];
@@ -574,7 +580,7 @@ class PhoneChannel {
         if (!this.a.bot?.reply(entry, body, partOpts)) {
           const bs = this.a.bot?.status() || {};
           // 私聊助理没连上：这条和后面几段排队，等恢复再发（不丢、不串到群里）。
-          if (bs.phase !== 'ready' && (entry || bs.talked)) {
+          if (!noQueue && bs.phase !== 'ready' && (entry || bs.talked)) {
             for (let j = i; j < parts.length; j += 1) {
               const qOpts = j === i ? partOpts : { ...sendOpts, quoteMessageId: '' };
               this.queueBot((parts.length > 1 ? `（${j + 1}/${parts.length}）` : '') + parts[j], kind, entry, qOpts);
@@ -594,17 +600,26 @@ class PhoneChannel {
   }
   // 手机问的那句答完（或没答上）：把回答发回原对话。
   // silent：关助理时停下的这一问只撤掉待回、不往手机发（R66）。
-  settle(item, { silent = false } = {}) {
-    const p = item && this.state().pending[item.id];
+  // awaitLate：这一问判了没答上、助理还在等后台的迟到回答；迟到回答补回（item.lateAnswer）时按同一路径补发一次，发过即删、不重试。
+  settle(item, { silent = false, awaitLate = false } = {}) {
+    let p = item && this.state().pending[item.id];
+    const late = !p && item?.state === 'done' && !!item.lateAnswer && this.lateRoutes.has(item.id);
+    if (late) { p = this.lateRoutes.get(item.id); this.lateRoutes.delete(item.id); }
     if (!p) return;
-    this.update(cur => { const pending = { ...cur.pending }; delete pending[item.id]; return { pending }; });
+    if (late && (!this.active() || p.bind !== this.bindKey())) { this.note('out', '迟到的答复没补发：手机对话已关闭或换了绑定', 'stale'); return; }
+    if (!late) this.update(cur => { const pending = { ...cur.pending }; delete pending[item.id]; return { pending }; });
     if (silent) return;
-    const text = item.state === 'done' ? item.phoneText || item.a : '这句没答上：' + short(item.error || '原因不明', 120) + '。可以再说一次。';
+    if (awaitLate && item.state === 'error') {
+      for (const [id, r] of this.lateRoutes) if (this.now() - r.failedAt > 31 * 60000) this.lateRoutes.delete(id); // 助理最多等 30 分钟
+      this.lateRoutes.set(item.id, { bind: this.bindKey(), ...p, failedAt: this.now() }); // 收问时没记绑定的（私聊）按此刻的算
+    }
+    const text = item.state === 'done' ? (late ? LATE_REPLY_HEAD + '\n\n' : '') + (item.phoneText || item.a) : '这句没答上：' + short(item.error || '原因不明', 120) + '。可以再说一次。';
     const kind = item.state === 'done' ? 'answer' : 'error';
+    const lateOpts = late ? { noQueue: true } : {};
     // 受控群聊问的只回原群（带 quoteMessageId），绝不回落到私聊或专用群。
     if (p.botGroup) {
       if (this.viaBot() && p.entry) {
-        const replyOpts = p.quoteMessageId ? { quoteMessageId: p.quoteMessageId } : {};
+        const replyOpts = { ...lateOpts, ...(p.quoteMessageId ? { quoteMessageId: p.quoteMessageId } : {}) };
         void this.sendBot(text, kind, p.entry, replyOpts);
       } else {
         this.note('out', text, 'failed');
@@ -612,7 +627,7 @@ class PhoneChannel {
       return;
     }
     // 私聊里问的只回私聊：答完前改回了专用群，这条不往群里发（群里的人看不到上下文，也可能不止本人），只记一行。
-    if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry); else this.note('out', text, 'failed'); return; }
+    if (p.entry) { if (this.viaBot()) void this.sendBot(text, kind, p.entry, lateOpts); else this.note('out', text, 'failed'); return; }
     // 回落期间在群里问的：回答回到群里（私聊助理这时多半还没恢复）。
     void this.send(text, kind, p.group || '');
   }
@@ -726,4 +741,4 @@ class PhoneChannel {
   }
 }
 
-module.exports = { POLL_MS, PhoneChannel, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };
+module.exports = { POLL_MS, PhoneChannel, LATE_REPLY_HEAD, DEFAULT_PHONE, PREFIX, PHONE_NOTE, PHONE_NOTE_FULL, NON_TEXT_HINT, GROUP_COMMANDS_HELP, GROUP_PRIVATE_CMD_DENIED, GROUP_PRIVATE_COMMANDS, WELCOME, plain, chunks, normalizeExtraIds, validateExtraIds, isOwnAccount };

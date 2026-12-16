@@ -1558,6 +1558,10 @@ async function _editMemberDetail(meeting, index) {
   if (live) {
     if (live.permissionMode && live.permissionMode !== 'bypassPermissions') detail.permissionMode = live.permissionMode; else delete detail.permissionMode;
     if (live.workspaceGuard === true) detail.workspaceGuard = true; else delete detail.workspaceGuard;
+    // DSH 成员如实显示它实际在走的运行方式：老用户升级前按默认建的终端成员，升级后（DSH 默认改卡片）仍走终端，
+    // 不能按新建成员的出厂默认显示成「跟随设置（当前：卡片模式）」（快审 P1，12-16）。会话记录口径见 core/session-manager.js 的 cardRunMode / cardTerminal / cardFallback。
+    const actualRun = kind === 'deepseek-acp' && !['card', 'pty'].includes(detail.cardRunMode) ? require('./member-detail-modal').liveCardRunMode(live) : '';
+    if (actualRun) detail.cardRunMode = actualRun;
   }
   // 会话实际走的线路（API 源）：模型只在同一线路、同一个源里换，账号页按它判断（换源要移除后重新添加）。
   // 成员已休眠（读不到会话）时按成员规格里记的线路（slotSpecs 存了 companyRoute / companyUpstream / companyGatewayId）。

@@ -147,7 +147,12 @@ test('新会话建好后放草稿：输入框没建好先存着，已有内容�
 });
 
 test('新建会话窗口：只在这次打开带了原文、且会话建成时放草稿，用完即清', () => {
+  // 交错创建时草稿归属、窗口与按钮归谁，由 tests/unit-20261213-handoff-flow.test.js 实际跑控制器验证；这里只留接线。
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace-controller.js'), 'utf8');
   assert.match(src, /if \(!options\.preserveDraft\) handoffDraft = typeof options\.handoffDraft === 'string' \? options\.handoffDraft : '';/);
-  assert.match(src, /if \((?:!native && )?session\?\.id && handoffDraft\) \{ try \{ window\.__hubPrefillDraft\?\.\(session\.id, handoffDraft\); \}[^\n]*handoffDraft = ''; \}/);
+  // 交接草稿与窗口代次一起记下（审查第 1 项）；原生档开头已拦下带草稿的创建，这里只给非原生会话放草稿。
+  assert.match(src, /const ticket = \{ revision, draft: handoffDraft \};/);
+  assert.match(src, /const ownWindow = \(\) => ticket\.revision === modalRevision;/);
+  assert.match(src, /if \((?:!native && )?session\?\.id && ticket\.draft\) \{ try \{ window\.__hubPrefillDraft\?\.\(session\.id, ticket\.draft\); \}/);
+  assert.match(src, /if \(sameWindow\) \{ handoffDraft = '';[^\n]*closeNewSessionModal\(\); \}/);
 });

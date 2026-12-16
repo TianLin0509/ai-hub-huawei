@@ -30,6 +30,19 @@ const START_HTML = `<!doctype html><meta charset="utf-8"><title>AI Hub · 谷歌
 <p id="hide-note" hidden>如果 Chrome 顶部出现黄色的「不受支持的命令行标记」提示，可以忽略：这是为了不让谷歌把这个窗口认成自动化程序加的开关。</p>
 <script>document.title = navigator.webdriver ? ${JSON.stringify(AUTOMATED_TITLE)} : ${JSON.stringify(START_TITLE)};
 if (location.hash === '#hide') document.getElementById('hide-note').hidden = false;</script></body>`;
+// 登录没成的原因（2026-12-13 审查第 3 项）：错误对象带 loginFailure，main/web-sessions.js 原样交给界面，
+// 界面据此决定要不要附「也可以在 Chrome 中使用 AI圆桌lite」，不再按报错文字猜（文字经上层包装后都带「谷歌登录」）。
+// canceled 取消（网页休眠或关闭、Hub 退出）| closed 用户关掉了登录窗口（提示里写明「关掉那个窗口即为取消」）
+// | launch 登录助手的 Chrome 没起来或连不上 | busy 已有登录窗口开着 | timeout 10 分钟没完成
+// | network 打不开谷歌登录页 | rejected 谷歌或网站没接受这次登录。没带原因的（意外报错）界面按「不附」处理。
+const LOGIN_FAILURES = Object.freeze(['canceled', 'closed', 'launch', 'busy', 'timeout', 'network', 'rejected']);
+function loginError(reason, message) { return Object.assign(new Error(message), { loginFailure: reason }); }
+function failureReason(error) { return LOGIN_FAILURES.includes(error?.loginFailure) ? error.loginFailure : ''; }
+// 已带原因的不改；没带的按出错阶段补上（如启动阶段一律算 launch）。
+function tagFailure(error, reason) {
+  if (error && typeof error === 'object' && !failureReason(error)) { try { error.loginFailure = reason; } catch { /* 冻结的对象原样抛出 */ } }
+  return error;
+}
 const DONE_HTML = `<!doctype html><meta charset="utf-8"><title>已交回 AI Hub</title>
 <body style="font:16px 'Microsoft YaHei',system-ui,sans-serif;padding:48px;color:#1f2937;background:#f5f7fa">
 <h2 style="margin:0 0 10px">✓ 谷歌登录已交回 AI Hub</h2><p>这个窗口会自动关闭，请回到 Hub 继续。</p></body>`;
@@ -181,10 +194,11 @@ class Cdp {
       }
       for (const fn of this.listeners) { try { fn(m); } catch {} }
     });
+    // 调试连接断开：助手 Chrome 已经关了（多半是用户关掉了窗口），按「关窗」算。
     const fail = () => {
       if (this.closed) return;
       this.closed = true;
-      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error('调试连接已断开')); }
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(loginError('closed', '调试连接已断开')); }
       this.pending.clear();
       for (const fn of this.listeners) { try { fn({ method: 'Hub.closed' }); } catch {} }
     };
@@ -202,7 +216,7 @@ class Cdp {
   }
   send(method, params = {}, sessionId) {
     return new Promise((resolve, reject) => {
-      if (this.closed || this.ws.readyState !== WebSocket.OPEN) { reject(new Error('调试连接已断开')); return; }
+      if (this.closed || this.ws.readyState !== WebSocket.OPEN) { reject(loginError('closed', '调试连接已断开')); return; }
       const id = ++this.seq;
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('浏览器没有响应：' + method)); }, 15000);
       this.pending.set(id, { resolve, reject, timer });
@@ -258,7 +272,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     if (running) return { ep: running, launched: false };
     const t1 = Date.now();
     while (profileBusy(profile) && Date.now() - t1 < 6000) await sleep(300);
-    if (profileBusy(profile)) throw new Error('谷歌登录 Chrome 还开着，请先关掉那个 Chrome 窗口再试');
+    if (profileBusy(profile)) throw loginError('busy', '谷歌登录 Chrome 还开着，请先关掉那个 Chrome 窗口再试');
     for (const f of [PORT_FILE, 'DevToolsActivePort']) { try { fs.unlinkSync(path.join(profile, f)); } catch {} }
     const port = await freePort();
     const exe = chromeExecutable(env);
@@ -268,13 +282,13 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     child.unref?.();
     const t0 = Date.now();
     for (;;) {
-      if (failed) throw new Error('真 Chrome 启动失败：' + failed.message);
+      if (failed) throw loginError('launch', '真 Chrome 启动失败：' + failed.message);
       const ep = await probe(port);
       if (ep) {
         fs.writeFileSync(path.join(profile, PORT_FILE), `${port}\n${new URL(ep.ws).pathname}\n`);
         return { ep, launched: true };
       }
-      if (Date.now() - t0 > 25000) throw new Error('真 Chrome 25 秒内没有启动完成');
+      if (Date.now() - t0 > 25000) throw loginError('launch', '真 Chrome 25 秒内没有启动完成');
       await sleep(250);
     }
   }
@@ -295,7 +309,8 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     return null;
   }
 
-  async function drive(job, { identity, mode, url, siteUrl }) {
+  // 准备阶段：起（或接上）助手 Chrome、连调试端口、开过渡页并检查自动化标记、接管登录页的请求。
+  async function prepare({ identity, mode }) {
     const profile = path.join(root, identity);
     await closing.get(identity)?.catch(() => {});
     fs.mkdirSync(profile, { recursive: true });
@@ -322,7 +337,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
         const verdict = automationVerdict({ automated, launched, hidden });
         if (verdict !== 'go') {
           await shutdown(cdp, profile);
-          if (verdict === 'fail' || round >= 2) throw new Error('这个 Chrome 会被谷歌认成自动化程序，登录会被拒，请把这条提示反馈给维护者');
+          if (verdict === 'fail' || round >= 2) throw loginError('rejected', '这个 Chrome 会被谷歌认成自动化程序，登录会被拒，请把这条提示反馈给维护者');
           if (verdict === 'relaunch-hidden') hidden = true;
           continue;
         }
@@ -333,28 +348,34 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
       } catch (e) { cdp.close(); throw e; }
       break;
     }
+    return { profile, cdp, targetId, sessionId };
+  }
+
+  async function drive(job, { identity, mode, url, siteUrl }) {
+    // 准备阶段出的错没带原因的（没找到 Chrome、调试端口连不上、浏览器没响应等），一律算「登录助手没起来」（launch）。
+    const { profile, cdp, targetId, sessionId } = await prepare({ identity, mode }).catch(error => { throw tagFailure(error, 'launch'); });
 
     const ctx = { mode, target: mode === 'oauth' ? redirectTarget(url) : null, doneOrigin: new URL(siteUrl).origin, env };
     const siteHost = new URL(siteUrl).hostname;
 
     return await new Promise((resolve, reject) => {
       let settled = false;
-      const timer = setTimeout(() => finish(new Error('10 分钟内没有完成，已取消')), TIMEOUT_MS);
+      const timer = setTimeout(() => finish(loginError('timeout', '10 分钟内没有完成，已取消')), TIMEOUT_MS);
       const off = cdp.on(m => { void handle(m).catch(e => finish(e)); });
-      job.cancel = reason => finish(new Error(reason || '已取消'));
+      job.cancel = reason => finish(loginError('canceled', reason || '已取消'));
       job.front = () => { if (sessionId) void cdp.send('Page.bringToFront', {}, sessionId).catch(() => {}); };
       void (async () => {
         try {
           const nav = await cdp.send('Page.navigate', { url }, sessionId);
-          if (nav.errorText && !/ERR_ABORTED/.test(nav.errorText)) finish(new Error('真 Chrome 打不开谷歌登录页（' + nav.errorText + '），请检查网络或代理'));
+          if (nav.errorText && !/ERR_ABORTED/.test(nav.errorText)) finish(loginError('network', '真 Chrome 打不开谷歌登录页（' + nav.errorText + '），请检查网络或代理'));
           else if (!headless()) job.front();
         } catch (e) { finish(e); }
       })();
       async function handle(m) {
         if (settled) return;
-        if (m.method === 'Hub.closed') return finish(new Error('登录窗口已关闭'));
-        if (m.method === 'Target.targetDestroyed' && m.params?.targetId === targetId) return finish(new Error('登录窗口已关闭'));
-        if (m.method === 'Target.detachedFromTarget' && m.params?.sessionId === sessionId) return finish(new Error('登录窗口已关闭'));
+        if (m.method === 'Hub.closed') return finish(loginError('closed', '登录窗口已关闭'));
+        if (m.method === 'Target.targetDestroyed' && m.params?.targetId === targetId) return finish(loginError('closed', '登录窗口已关闭'));
+        if (m.method === 'Target.detachedFromTarget' && m.params?.sessionId === sessionId) return finish(loginError('closed', '登录窗口已关闭'));
         if (m.method === 'Target.targetInfoChanged' && mode === 'cookies' && m.params?.targetInfo?.targetId === targetId) {
           let origin = ''; try { origin = new URL(m.params.targetInfo.url).origin; } catch {}
           if (origin === ctx.doneOrigin) return complete();
@@ -380,7 +401,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
         if (settled) return;
         const { cookies } = await cdp.send('Storage.getCookies', {});
         const picked = loginCookies(cookies, siteHost);
-        if (!hasGoogleLogin(picked)) return finish(new Error('没有检测到谷歌登录，请在 Chrome 窗口里完成登录'));
+        if (!hasGoogleLogin(picked)) return finish(loginError('rejected', '没有检测到谷歌登录，请在 Chrome 窗口里完成登录'));
         finish(null, { cookies: picked, continueUrl: continueUrl(url, siteUrl, env) });
       }
       function finish(err, value) {
@@ -404,7 +425,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     if (!/^(main|alt)$/.test(identity || '')) throw new Error('未知的身份');
     if (!['oauth', 'cookies'].includes(mode)) throw new Error('未知的登录方式');
     const busy = jobs.get(identity);
-    if (busy) { busy.front(); throw Object.assign(new Error('谷歌登录窗口已经开着，请先在那个 Chrome 窗口里完成，或关掉它再试'), { code: 'WEB_LOGIN_BUSY' }); }
+    if (busy) { busy.front(); throw Object.assign(loginError('busy', '谷歌登录窗口已经开着，请先在那个 Chrome 窗口里完成，或关掉它再试'), { code: 'WEB_LOGIN_BUSY' }); }
     const job = { cancel: () => {}, front: () => {} };
     jobs.set(identity, job);
     try { return await drive(job, request); } finally { jobs.delete(identity); }
@@ -414,4 +435,5 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
   return { run, cancel, dispose, busy: identity => jobs.has(identity), isSignInUrl: url => isSignInUrl(url, env), root };
 }
 
-module.exports = { createGoogleLogin, isSignInUrl, redirectTarget, continueUrl, decide, loginCookies, hasGoogleLogin, electronCookie, helperArgs, automationVerdict, signInOrigin, Cdp, freePort, GOOGLE_OWNED, NO_DEVICE_BINDING, HIDE_AUTOMATION, PORT_FILE, START_HTML, START_TITLE, AUTOMATED_TITLE };
+module.exports = { createGoogleLogin, isSignInUrl, redirectTarget, continueUrl, decide, loginCookies, hasGoogleLogin, electronCookie, helperArgs, automationVerdict, signInOrigin, Cdp, freePort, GOOGLE_OWNED, NO_DEVICE_BINDING, HIDE_AUTOMATION, PORT_FILE, START_HTML, START_TITLE, AUTOMATED_TITLE,
+  LOGIN_FAILURES, loginError, failureReason };

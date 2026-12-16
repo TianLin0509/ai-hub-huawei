@@ -258,8 +258,10 @@ test('启动中心：只有一个 CodeAgent 入口，默认卡片并允许切换
   assert.doesNotMatch(html, /class="new-session-option" data-kind="codeagent-lite"/);
   const js = read('renderer/workspace-controller.js');
   assert.match(js, /let codeagentRunMode = 'serve'/);
-  assert.match(js, /opts\.codeagentRunMode = effectiveCodeagentRunMode\(\)/);
-  assert.match(js, /rememberKind\(selectedKind\)/);
+  assert.match(js, /codeagentRunMode: effectiveCodeagentRunMode\(\),/);
+  assert.match(js, /opts\.codeagentRunMode = c\.codeagentRunMode;/);
+  // 建成后记住的是这次实际用的工具（点「创建」时固定下来的 plan），不是此刻窗口里的（复审第 1 项补充）。
+  assert.match(js, /rememberKind\(plan\.kind\)/);
 });
 
 test('启动中心默认：旧的卡片磁贴记录映射到统一的 CodeAgent 入口', () => {

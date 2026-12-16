@@ -800,6 +800,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     state.undo = { ...snap, at: Date.now() };
     const def = { ...defaultRecord(snap.kind), kind: snap.kind };
     const result = await applyRecord(def, { quiet: true });
+    // 等待期间关窗或重开：这次恢复作废，不在新窗口留旧窗口的撤销（345 复核 P1）。
+    if (result.stale) { state.undo = null; return; }
     const after = wc().launchSnapshot();
     const keep = def.model && after.model !== def.model ? '（默认模型当前不可用，保留当前模型）' : '';
     setNotice(`已恢复默认：${after.modelLabel || '默认模型'}${keep}${modeNotice(after)} · ${after.permissionLabel ? (PERMISSION_TEXT[after.permission]?.[0] || after.permissionLabel) : '—'} · MCP ${MCP_TEXT[after.mcpProfile]?.[0] || '—'}${result.notes?.length ? '；' + result.notes.join('；') : ''}`, '', true);
@@ -808,7 +810,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const snap = state.undo;
     state.undo = null;
     if (!snap) return;
-    await applyRecord({ ...snap, modelTouched: true }, { quiet: true });
+    const result = await applyRecord({ ...snap, modelTouched: true }, { quiet: true });
+    if (result?.stale) return;
     setNotice('已撤销恢复默认');
   }
   async function saveDefault() {
@@ -945,6 +948,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (!await settle()) { setNotice('运行方式或账号还在保存，请稍候再按快速启动', 'warn'); return null; }
       if (stale()) return null;
       const result = await applyRecord(last, { quiet: true });
+      if (result.stale || stale()) return null; // 窗口已关或重开：这次快速启动作废，不在新窗口里报错
       if (!result.ok) {
         if (result.needConn) showView('conn');
         setNotice(result.notes?.join('；') || '上次配置当前不可用，请检查后再启动', 'error');
@@ -984,10 +988,13 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     };
     try { history.add(storage, { ...record, ...labels, at: Date.now() }); } catch (error) { errors.push('history: ' + error.message); }
     const frozen = state.sentPrompt; state.sentPrompt = null;
+    // 没有点创建时冻结的指令（旧路径）且建好时窗口已换成新的一次：初始指令框里是新窗口的内容，不发给这个会话、也不清掉（2026-12-13）。
+    if (!frozen && event.detail?.staleWindow) return;
     // 冻结的指令只发给点「创建」时选的那个 Agent：途中换成 PowerShell 等别的 Agent，绝不能把 AI 指令当命令执行（复核 P0，12-16）。
     const text = frozen ? ((frozen.kind === 'powershell') !== (session?.kind === 'powershell') ? '' : frozen.text) : prompt.value.trim();
-    // 只清这一次的面板；用户已经重开、在新面板里写的下一条留着。
-    if (!frozen || frozen.gen === state.panelGen || prompt.value.trim() === frozen.text) prompt.value = '';
+    // 只清这一次的面板；用户已经重开、在新面板里写的下一条留着——哪怕和这次写的一字不差（审查 P1，12-16）。
+    // 窗口换没换以控制器给的 staleWindow 为准（建成时先关面板，panelGen 已变，不能拿它判断）。
+    if (!event.detail?.staleWindow) prompt.value = '';
     if (session?.id && text) void sendInitial(session, text);
   });
   async function sendInitial(session, text) {
@@ -1152,6 +1159,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   window.addEventListener('launch-center:intent', event => { if (event?.detail?.intent !== 'session') state.panelGen++; });
   window.addEventListener('launch-center:session-opened', event => {
     state.panelGen++;
+    // 撤销只属于打开它的那个窗口：重开后不能撤回成上个窗口的负责人、目录和权限（345 复核 P1）。
+    if (!event?.detail?.preserveDraft) state.undo = null;
     // 重开启动中心：上一次启动已经不忙了就放开启动锁，重开后的第一下点击一定算数（12-15 launch-early 首败）。
     if (state.lock && !busy()) releaseLock();
     else if (state.lock) state.lock.seenBusy = true;
