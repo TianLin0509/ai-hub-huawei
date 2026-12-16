@@ -69,6 +69,7 @@ async function main() {
   async function launch(label) {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label, extraEnv: env });
     cdp = await connectFirstPage(hub);
+    await cdp.send('Runtime.evaluate', { expression: "localStorage.setItem('hub.launch.f1.advOpen','1')" }); // 本用例要点高级区控件：先展开「高级设置」（12-16 精简后默认收起）
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   }
   async function quit() {

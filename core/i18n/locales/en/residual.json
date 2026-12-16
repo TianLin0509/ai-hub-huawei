@@ -368,5 +368,9 @@
   "去安装运行组件": "Install the runtime",
   "免费模型推荐用 Claude Code": "Claude Code is recommended for the free model",
   "一键安装 Claude Code（推荐，{0}）": "Install Claude Code (recommended, {0})",
-  "改装 DSH（{0}）": "Install DSH instead ({0})"
+  "改装 DSH（{0}）": "Install DSH instead ({0})",
+  "停止试答": "Stop tryout",
+  "已停止这次试答。": "Tryout stopped.",
+  "已停止这次试答": "Tryout stopped",
+  "已停止这次试答，但后台会话没能关闭": "Tryout stopped, but the background session could not be closed"
 }

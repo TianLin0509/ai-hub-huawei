@@ -48,7 +48,10 @@ class ToolDiscovery {
   register(id, adapter) {
     this.adapters.set(id, adapter);
     // 上次选中的那份还在就先用上（同步调用方马上能拿到），扫描完成后再按规则更新。
-    const last = this.store.last(id);
+    let last = this.store.last(id);
+    // 上次选中的不是入口（CodeAgent 旧版本手动选中了 codeagent-node.exe）：换成同一份安装的正确入口再用，找不到就不用（2026-12-16）。
+    const fix = last && adapter.correct ? adapter.correct(last) : null;
+    if (fix) { last = fix.file; this.store.setLast(id, last); }
     if (last && adapter.onPick && fs.existsSync(last)) adapter.onPick(last);
     return this;
   }
@@ -101,8 +104,12 @@ class ToolDiscovery {
   // 用户在选择器里选了一份：必须是能用的候选（不在扫描结果里的先单独校验一次）。
   async use(id, file) {
     const adapter = this.adapter(id);
-    const target = String(file || '').trim();
+    let target = String(file || '').trim();
     if (!target || !path.isAbsolute(target)) throw new Error('请选择一个完整路径');
+    // 选的是安装目录里的 Node 运行时 / 辅助程序：就地换成同一份安装的正确入口，并告诉用户换了什么；找不到入口就说该选哪个（2026-12-16）。
+    const fix = adapter.correct ? adapter.correct(target) : null;
+    if (fix && !fix.file) throw new Error(fix.text);
+    if (fix) target = fix.file;
     let candidates = this.state.get(id)?.decision?.candidates || [];
     const { realKey } = require('./candidates');
     if (!candidates.some(c => realKey(c.path) === realKey(target))) {
@@ -113,7 +120,7 @@ class ToolDiscovery {
     adapter.setConfigured(target, { manual: true });
     this.apply(id, candidates);
     this.onChanged(id);
-    return this.summary(id);
+    return fix ? { ...this.summary(id), notice: fix.text } : this.summary(id);
   }
   // 给界面看的摘要（不带内部字段）。needsPick：找到多个不同版本、用户还没选过，页面出「点此切换」的提示。
   summary(id) {

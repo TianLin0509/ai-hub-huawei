@@ -15,7 +15,16 @@ function popOfExpression(selector) {
   return `(()=>{const e=document.querySelector(${s});if(!e)return '';const p=e.closest('.lc-f1-pop');if(!p||!p.hidden)return '';return p.id||'';})()`;
 }
 
+// 「高级设置」（2026-12-16）收着时，高级区里的控件看不见：先点开关展开（展开状态记在本地，之后不用再点）。
+const advCollapsedExpression = selector => `(()=>{const e=document.querySelector(${JSON.stringify(selector)});const w=e&&e.closest('#lc-f1-adv');return !!(w&&w.hidden);})()`;
+
 async function revealLaunchControl(cdp, selector, click, { sleep = ms => new Promise(r => setTimeout(r, ms)), timeoutMs = 5000 } = {}) {
+  if (await cdp.eval(advCollapsedExpression(selector))) {
+    await click('#lc-f1-adv-toggle');
+    const deadline = Date.now() + timeoutMs;
+    while (await cdp.eval(advCollapsedExpression(selector))) { if (Date.now() > deadline) throw new Error('点「高级设置」后高级区没展开'); await sleep(100); }
+    return true;
+  }
   const pop = await cdp.eval(popOfExpression(selector));
   if (!pop) return false;
   const opener = OPENERS[pop];
@@ -30,4 +39,4 @@ async function revealLaunchControl(cdp, selector, click, { sleep = ms => new Pro
 }
 
 // 未安装的 Agent 行在「一键安装」列表（.lc-f1-missing）里，选择器 .new-session-option[data-kind=X] 照样能找到，不用改。
-module.exports = { OPENERS, popOfExpression, revealLaunchControl };
+module.exports = { OPENERS, popOfExpression, advCollapsedExpression, revealLaunchControl };

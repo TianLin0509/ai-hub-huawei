@@ -93,36 +93,42 @@ function pptDoctorAdapter(service, { env = process.env } = {}) {
 
 // ---- CodeAgent ----
 // 同一个目录里的 codeagent.exe / .cmd / .bat、旧名 cac 是同一份安装，只取一个（顺序与 codeagent-config.commandFile 一致）。
+const entryOf = file => (file && path.isAbsolute(file) ? require('../codeagent-entry').entryOrSelf(file) : file);
+// 命令名或完整路径：是 Node 运行时 / 辅助程序时按 PATH 找到文件再换成入口，找不到返回 ''（审查 P1）。
+const entryOfCommand = (command, env) => (command ? require('../codeagent-entry').entryOrSelf(command, { resolve: name => require('../codeagent-config').commandFile(name, env, { skipIde: false }) }) : command);
 const CA_NAMES = ['codeagent', 'cac'], CA_EXTS = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];
-function codeagentIn(dir) {
+// fsImpl：定位中心单测注入的文件系统（默认真文件系统）。
+function codeagentIn(dir, { fsImpl = fs } = {}) {
   if (!dir) return null;
   const cliPath = require('../company-proxy/codeagent-cli-path.cjs');
+  const has = file => { try { return fsImpl.statSync(file).isFile(); } catch { return false; } };
+  const ide = file => isIdeShell(file, fsImpl);
   const isBin = path.basename(dir).toLowerCase() === 'bin';
   const root = isBin ? path.dirname(dir) : dir;
-  const shellIn = d => { for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(d, name + ext); if (exists(f) && !isIdeShell(f)) return f; } return null; };
+  const shellIn = d => { for (const name of CA_NAMES) for (const ext of CA_EXTS) { const f = path.join(d, name + ext); if (has(f) && !ide(f)) return f; } return null; };
   // 2616 起的新结构（current.json / versions）：不管传安装目录还是 bin，都用新的官方入口壳 codeagentcli.bat（调启动器、设 custom\cert.pem）。
   // 升级残留的旧 codeagent.cmd 调的是顶层失效的旧 codeagentcli.exe，不用；没有新壳时直接用 versions 下的命令行（复审 P1-3）。
-  if (cliPath.isNewLayout(root)) {
-    const wrapper = cliPath.officialWrapper(root);
-    if (wrapper && /^codeagentcli\./i.test(path.basename(wrapper)) && !isIdeShell(wrapper)) return wrapper;
-    const hit = cliPath.resolveCodeAgentCli(root);
-    return hit.file && !isIdeShell(hit.file) ? hit.file : null;
+  if (cliPath.isNewLayout(root, { fsImpl })) {
+    const wrapper = cliPath.officialWrapper(root, { fsImpl });
+    if (wrapper && /^codeagentcli\./i.test(path.basename(wrapper)) && !ide(wrapper)) return wrapper;
+    const hit = cliPath.resolveCodeAgentCli(root, { fsImpl });
+    return hit.file && !ide(hit.file) ? hit.file : null;
   }
   // 旧版平铺：目录里的 codeagent / cac 入口壳优先；安装记录指向 bin 时，用上一层的入口壳，让证书和代理初始化照常运行。
   const own = shellIn(dir);
   if (own) return own;
   if (isBin) {
-    const wrapper = shellIn(root) || cliPath.officialWrapper(root);
-    if (wrapper && !isIdeShell(wrapper)) return wrapper;
+    const wrapper = shellIn(root) || cliPath.officialWrapper(root, { fsImpl });
+    if (wrapper && !ide(wrapper)) return wrapper;
   }
   for (const ext of CA_EXTS) {
     const main = path.join(dir, 'codeagentcli' + ext);
-    if (isBin || !exists(main) || isIdeShell(main)) continue;
+    if (isBin || !has(main) || ide(main)) continue;
     return main;
   }
   // 安装目录里的命令行（旧版平铺 bin\codeagentcli.exe）。它是命令行主程序本身，和以前一样直接用；IDE 壳的判断只针对入口文件。
-  const hit = cliPath.resolveCodeAgentCli(root);
-  return hit.file && (hit.layout === 'flat' || !isIdeShell(hit.file)) ? hit.file : null;
+  const hit = cliPath.resolveCodeAgentCli(root, { fsImpl });
+  return hit.file && (hit.layout === 'flat' || !ide(hit.file)) ? hit.file : null;
 }
 // 常见安装目录：%LOCALAPPDATA%\Programs、%ProgramFiles%、%ProgramFiles(x86)% 下名字里带 codeagent 的文件夹（本身和 bin 子目录）。
 function installDirs(env = process.env) {
@@ -138,15 +144,23 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
   const configuredCommand = () => {
     let provider = {};
     try { provider = providerConfig(); } catch { /* 没有 Hub 配置 */ }
-    const command = String(env.AI_HUB_CODEAGENT_COMMAND || provider.command || '').trim();
+    // 两处各自纠正后取第一个有效的（环境变量指向找不到入口的 Node 时回到设置，和 codeagent-config 一致）。
+    const command = [env.AI_HUB_CODEAGENT_COMMAND, provider.command].map(c => entryOfCommand(String(c || '').trim(), env)).find(Boolean) || '';
     return command ? require('../codeagent-config').commandFile(command, env) || (path.isAbsolute(command) ? command : '') : '';
+  };
+  // 记住的选择是 Node 运行时（codeagent-node.exe）、卸载程序这类「不是入口」的文件（旧版本手动选中的）：换成同一份安装的正确入口并写回，找不到就清掉（2026-12-16）。
+  const storedChoice = () => {
+    const file = store.choice('codeagent');
+    const fixed = entryOf(file);
+    if (fixed !== file) store.setChoice('codeagent', fixed);
+    return fixed;
   };
   return {
     label: 'CodeAgent',
     async list() {
       const out = [];
       // IDE 版的主程序或壳（含旧版本记住的选择）不进候选、不试跑 --version（Issue #119 #54）。
-      const add = (file, via) => { if (file && !isIdeShell(file)) out.push({ path: file, via }); };
+      const add = (file, via) => { file = entryOf(file); if (file && !isIdeShell(file)) out.push({ path: file, via }); };
       add(this.getConfigured(), 'manual');
       add(configuredCommand(), 'manual');
       for (const dir of await registryInstalls({ env })) {
@@ -161,6 +175,9 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
     probe(file) {
       // IDE 版主程序或壳：不起 --version（会把编辑器拉起来），直接判不能用。
       if (isIdeShell(file)) return Promise.resolve({ ok: false, version: null, reason: '这是编辑器（IDE 版）的主程序，不是 CodeAgent 命令行' });
+      // Node 运行时会把自己的 v24.x 当版本号回过来、卸载程序会弹界面：都不试跑。
+      const wrong = require('../codeagent-entry').correctEntry(file);
+      if (wrong) return Promise.resolve({ ok: false, version: null, reason: wrong.text });
       const probeEnv = { ...env };
       try {
         const config = require('../codeagent-config');
@@ -168,7 +185,9 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
       } catch { /* 读不到账号环境也照样读版本 */ }
       return probeVersion(file, { timeoutMs: 10000, env: probeEnv, parse: require('../codeagent-version-probe').parseCodeAgentVersion });
     },
-    getConfigured: () => store.choice('codeagent') || configuredCommand(),
+    getConfigured: () => storedChoice() || configuredCommand(),
+    // 手动选的文件不是入口时换成正确入口（ToolDiscovery.use / register 用）：null 表示不用换。
+    correct: file => require('../codeagent-entry').correctEntry(file),
     setConfigured: file => store.setChoice('codeagent', file),
     // 选定的路径交给 codeagent-config：之后建会话、查版本、开登录窗口都用它。
     onPick: file => {

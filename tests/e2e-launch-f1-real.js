@@ -110,6 +110,7 @@ async function withHub(label, prepare, body) {
       catch (error) { if (Date.now() > end || !/No matching CDP target/.test(error.message)) throw error; await sleep(1000); }
     }
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.send('Runtime.evaluate', { expression: "localStorage.setItem('hub.launch.f1.advOpen','1')" }); // 本用例要点高级区控件：先展开「高级设置」（12-16 精简后默认收起）
     log(`${label}：CDP 已连上`);
     const ui = makeUi(cdp, label);
     await ui.until('!!window.WorkspaceController && !!window.LaunchF1 !== undefined && !!document.querySelector("#home-create-session")', '主界面就绪', 120000);

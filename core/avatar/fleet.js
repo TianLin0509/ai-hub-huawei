@@ -170,9 +170,11 @@ class FleetService {
       });
       const usable = backends.rows.filter(row => !row.gateway && row.id !== 'auto' && row.usable).sort((a, b) => Number(!a.pool) - Number(!b.pool) || (a.activeSessions || 0) - (b.activeSessions || 0))[0];
       const ok = backends.codeagentAvailable !== false && !!usable && !unusable && !(choice?.choice && !choice.selected);
+      // 账号不可用时带上它自己的原因（如模型清单为空，#2765），用户知道下一步。
+      const why = unusable && backends.rows.find(row => !row.gateway && row.id !== 'auto' && !row.usable && row.reason && ['', 'auto', row.id].includes(unusable.backend?.account || ''))?.reason;
       const label = backends.codeagentAvailable === false ? '未找到 CodeAgent，请先安装'
         : choice?.choice && !choice.selected ? choice.warning || '所选模型或供应商不可用'
-          : unusable ? `分身「${unusable.name}」的账号或模型不可用`
+          : unusable ? `分身「${unusable.name}」的账号或模型不可用${why ? '：' + why : ''}`
             : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? '卡片模式' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : '尚未找到可用的模型账号';
       agent = { ok, source: usable ? 'codeagent' : 'none', label, configured: !!choice?.choice, selected: ok, ...(unusable ? { avatarId: unusable.id } : {}) };
     }
@@ -806,7 +808,7 @@ class FleetService {
   // 正式起草与试答共用的运行时分支。返回 { raw, route, notice }：raw 为模型原文（交 parseResults），null = 不走或已降级、改用分身会话；
   // route 是这次实际走的路线（给试答结果下方小字）；notice 是降级原因。登录失效、手动指定方式时失败直接抛错。
   // opts.material：试答自带的任务；opts.quiet：不改正式起草的阶段显示（试答用）。
-  async draftRoute(owner, av, pending, dir, { material: given = null, quiet = false } = {}) {
+  async draftRoute(owner, av, pending, dir, { material: given = null, quiet = false, signal = null } = {}) {
     const none = (notice = '') => ({ raw: null, route: '', notice });
     const rt = this.featureRuntime(); if (!rt) return none();
     const withSources = (av.sources || []).length > 0;
@@ -822,10 +824,11 @@ class FleetService {
       this.stage('draft', 'running', `用公司模型接口生成 ${pending.length} 条草稿${withSources ? '（可查阅挂的资料，只读）' : ''}`);
     }
     const via = plan.source === 'gateway' ? '部门 API key' : '公司模型';
-    const base = { feature: 'avatar', system, messages: [{ role: 'user', content: user }], ...(plan.model ? { model: plan.model } : {}), ...(plan.source ? { source: plan.source } : {}), timeoutMs: 120000 };
+    const base = { feature: 'avatar', system, messages: [{ role: 'user', content: user }], ...(plan.model ? { model: plan.model } : {}), ...(plan.source ? { source: plan.source } : {}), ...(signal ? { signal } : {}), timeoutMs: 120000 };
     let r;
     try { r = withSources ? await rt.runToolLoop({ ...base, tools: this.sourceTools(owner, av, dir), maxSteps: 6, maxActions: 0, readOnly: true }) : await rt.runInterface(base); }
     catch (error) { r = { ok: false, failure: { kind: 'other', fallback: true, message: String(error && error.message || error) } }; }
+    if (signal?.aborted) return none(); // 试答已停止（#2766）：不收结果、不记降级，由调用方按取消收尾
     if (r && r.ok) {
       const model = r.model || plan.model || '';
       const route = `${withSources ? '接口 + 只读资料工具' : '接口'}（${via}${model ? ' · ' + model : ''}，未启动 CodeAgent）`;
@@ -1064,6 +1067,7 @@ class FleetService {
   tryoutSamples(id) { return this.tryouts.samples(id); }
   runTryout(id, opts = {}) { return this.tryouts.run(id, opts); }
   rateTryout(id, opts = {}) { return this.tryouts.rate(id, opts); }
+  cancelTryout(id) { return this.tryouts.cancel(id); }
   regeneratePersona(id) {
     const owner = this.need(), { fleet, av } = this.find(owner, id); let texts = [];
     try { texts = this.legacy.myTexts(owner); } catch { return { ...this.status(), personaNote: '近期发言暂时读不到，可直接手写人设后继续使用' }; }

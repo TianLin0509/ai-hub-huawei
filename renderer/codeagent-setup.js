@@ -122,7 +122,11 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
         if (!r || r.canceled || !target?.isConnected) return;
         if (r.ok === false) throw new Error(r.error || '没能使用这个程序');
         lastScan = r; await refresh();
-        if (target.isConnected) { paintInstallButton(target); foundText(target); }
+        if (target.isConnected) {
+          paintInstallButton(target); foundText(target);
+          // 选的是 Node 运行时等「不是入口」的文件时，主进程已换成正确入口：把换了什么放在最前面说清。
+          if (r.notice) { const status = target.querySelector('[role="status"]'); status.textContent = `${r.notice}。${status.textContent}`; }
+        }
       } catch (error) { if (target?.isConnected) target.querySelector('[role="status"]').textContent = '手动选择没成功：' + error.message; }
     };
     dialog.querySelector('[data-setup="refresh"]').onclick = async event => {

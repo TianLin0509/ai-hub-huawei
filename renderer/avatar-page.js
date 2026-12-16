@@ -472,7 +472,7 @@ ${data?.reason || ''}`);
     if (sel === 'all') return `<section class="avx-detail"><div class="avx-dh line"><h2>全部待确认</h2><span class="avx-ch">${data.items.length + extList().length} 条</span></div><div class="avx-body">${inbox(null)}</div></section>`;
     const a = cur(), tabs = [['inbox', '待确认'], ['try', '试答'], ['learn', '它学到的'], ['log', '运行记录'], ['scope', '生效范围'], ['auto', '自动回复'], ['ctx', '上下文'], ['back', '后端与前缀']];
     const body = { inbox: () => inbox(a), try: () => tryTab(a), learn: () => learnTab(a), log: () => logs(a), scope: () => scope(a), auto: () => autoTab(a), ctx: () => context(a), back: () => backend(a) }[tab]();
-    return `<section class="avx-detail"><div class="avx-dh"><h2>${esc(a.name)}</h2><span class="avx-ch ${{ on: 'g', error: 'r', paused: 'r', waiting: 'w' }[a.state.code] || ''}">${esc(a.state.text)}</span><span class="avx-ch b">${esc(modeText(a))}</span>${a.autoSend?.on ? '<span class="avx-ch r" data-auto-on>自动回复中</span>' : ''}
+    return `<section class="avx-detail"><div class="avx-dh"><h2>${esc(a.name)}</h2><span class="avx-ch ${{ on: 'g', error: 'r', paused: 'r', waiting: 'w' }[a.state.code] || ''}">${esc(a.state.text)}</span><span class="avx-ch b">${esc(modeText(a))}</span>${a.autoSend?.on && !['paused', 'off'].includes(a.state.code) ? '<span class="avx-ch r" data-auto-on>自动回复中</span>' : ''}
       <div class="avx-right">${a.autoSend?.on ? '<button class="avx-btn s d" data-av="auto-off">关闭自动回复</button>' : ''}${backstage.backstageButtonHtml({ sessionId: a.session?.id || '', from: 'avatar' })}<button class="avx-btn s" data-av="toggle">${a.enabled ? '暂停这个分身' : '恢复'}</button><button class="avx-btn s d" data-av="remove">删除</button></div></div>
       ${a.state.failure ? failureBox(a.state.failure, 'av:' + a.id, true, a.session?.id || '') : a.state.error && !data.activeFailure ? `<div class="avx-bn r slim">${esc(a.state.error)}${backstage.backstageLinkHtml({ sessionId: a.session?.id || '', from: 'avatar' })}${a.state.providerRepair ? a.state.providerRepair.canUseManual ? `<button class="avx-btn s" data-av="repair-provider" data-account="${esc(a.state.providerRepair.account)}">改用手动会话在用的供应商</button>` : '<button class="avx-btn s" data-av="provider-settings">选择模型与供应商</button>' : ''}</div>` : ''}
       <nav class="avx-tabs">${tabs.map(([k, n]) => `<button class="${tab === k ? 'on' : ''}" data-av="tab" data-k="${k}">${n}${k === 'inbox' && a.pending ? `<em>${a.pending}</em>` : ''}</button>`).join('')}</nav><div class="avx-body ${tab === 'log' ? 'col' : ''}">${body}</div></section>`;
@@ -846,6 +846,9 @@ ${data?.reason || ''}`);
     if (op === 'try-ask') { const el = root.querySelector('[data-try-ask]'); if (el) t.ask = el.value; await runTryout(a.id, { question: t.ask, kind: 'own' }); return; }
     if (op === 'try-again') { if (t.lastQ) await runTryout(a.id, t.lastQ); return; }
     if (op === 'try-pick') { const h = t.history.find(x => x.id === b.dataset.id); if (h && !t.running) Object.assign(t, { pick: h.id, failure: null, hint: '', verdict: h.verdict || '', note: '', rateMsg: '', rateErr: '' }); render(); return; }
+    // 停止试答（#2766）：界面立即解锁并丢弃迟到结果，再让主进程关掉在途会话。
+    if (op === 'try-stop') { if (!t.running) return; t.seq++; Object.assign(t, { running: null, failure: null, hint: '已停止这次试答。' }); render(); const seq = t.seq; let r = null; try { r = await ipcRenderer.invoke('avatar:tryout-cancel', { avatarId: a.id }); } catch { /* 旧版本没有取消入口：迟到结果已被丢弃 */ }
+      if (r?.ok === false && r.error && seq === t.seq) { t.hint = r.error; render(); } return; }
     if (op === 'try-verdict') { t.verdict = b.dataset.k; t.rateMsg = ''; t.rateErr = ''; render(); return; }
     if (op === 'try-rate') { await rateTryout(a.id); }
   }
@@ -867,7 +870,7 @@ ${data?.reason || ''}`);
     const shown = t.history.find(h => h.id === t.pick), q = t.running || t.lastQ;
     const qline = x => `<div class="avx-line"><h3>试答</h3>${x.kind && TRY_TAG[x.kind] ? `<span class="avx-ch ${TRY_TAG[x.kind][1]}">${TRY_TAG[x.kind][0]}</span>` : x.kind === 'own' ? '<span class="avx-ch">自己问的</span>' : ''}${x.convName ? `<span class="avx-m">${esc(x.convName)}</span>` : ''}</div><div class="avx-q">${esc(x.question)}</div>`;
     let body, foot = '';
-    if (t.running) body = `${qline(t.running)}<div class="avx-bar" role="progressbar" aria-label="正在试答"><i></i></div><p class="avx-m">分身正在找依据、写答复 · 已用 <span data-since="${t.running.since}">${span(Date.now() - t.running.since) || '0 秒'}</span>，一般十几秒到半分钟。</p>`;
+    if (t.running) body = `${qline(t.running)}<div class="avx-bar" role="progressbar" aria-label="正在试答"><i></i></div><p class="avx-m">分身正在找依据、写答复 · 已用 <span data-since="${t.running.since}">${span(Date.now() - t.running.since) || '0 秒'}</span>，一般十几秒到半分钟。</p><div class="avx-line act"><button class="avx-btn" data-av="try-stop">停止试答</button></div>`;
     else if (t.failure) body = `${q ? qline(q) : ''}<div data-tryout="1">${failureBox({ ...t.failure, retryAfterMs: 0 }, 'try:' + a.id, true)}</div><div class="avx-line act"><button class="avx-btn" data-av="try-again">再试一次</button></div>`;
     else if (shown) {
       const low = tryoutLow(shown), conf = Number(shown.confidence) || 0, basis = (shown.basis || []).filter(Boolean);

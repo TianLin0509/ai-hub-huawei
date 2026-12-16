@@ -131,6 +131,7 @@ async function main() {
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'f1-stress', extraEnv: env });
     cdp = await connectFirstPage(hub, target => /renderer[\\/]index\.html/.test(target.url));
+    await cdp.send('Runtime.evaluate', { expression: "localStorage.setItem('hub.launch.f1.advOpen','1')" }); // 本用例要点高级区控件：先展开「高级设置」（12-16 精简后默认收起）
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.WorkspaceController && !!document.querySelector("#home-create-session")', '主界面就绪', 90000);
     if (await cdp.eval('!!document.querySelector("#first-run-prep .fr-go")').catch(() => false)) await cdp.eval('document.querySelector("#first-run-prep .fr-go").click()');

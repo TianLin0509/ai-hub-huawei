@@ -175,7 +175,10 @@
 
   // ---------- 弹层 ----------
   let pop = null;
+  let modalGuard = null; // 赋值在指令面板一节（modal-layer-guard.js）
   function closeAll() {
+    // 开别的弹层（≡、更多、指令面板）前先收工具浮层，免得后面 Esc 先关到看不见的那层（审查 r2 P1）
+    if (typeof closeToolPops === 'function') closeToolPops(null);
     if (pop) { pop.observer?.disconnect(); pop.el.remove(); pop = null; }
     closePalette();
     stopRailProxy();
@@ -212,7 +215,65 @@
     el.style.left = Math.max(8, Math.min(vw - w - 8, x)) + 'px';
     el.style.top = Math.max(50, Math.min(vh - h - 8, y)) + 'px';
   }
+  // 回答头部「工具 N 条」的明细在清爽下是浮层（styles/clean-paper.css）：点它以外的地方、按 Esc 就收起，不一直盖着正文。
+  // 宽度、方向、最大高度按所在会话区（.msg-overlay）的可见范围算（审查 P1-2：分屏、卡片靠底部时不出界）。
+  const openToolPops = () => $$('.turn-card .turn-head details.chat-process[open]');
+  const closeToolPops = except => {
+    if (!isClean()) return 0;
+    let n = 0;
+    for (const d of openToolPops()) if (d !== except) { d.open = false; n++; }
+    return n;
+  };
+  function placeToolPop(d) {
+    const body = d.querySelector(':scope > .chat-process-body');
+    const area = d.closest('.msg-overlay, #msg-overlay');
+    if (!body || !area) return;
+    const a = area.getBoundingClientRect(), s = d.getBoundingClientRect();
+    const pad = 12, gap = 6;
+    const maxw = Math.max(200, Math.min(620, a.right - a.left - 2 * pad));
+    // 左边对齐「工具 N 条」，放不下就往左挪，不出会话区
+    const left = Math.min(0, (a.right - pad) - (s.left + maxw));
+    const below = a.bottom - s.bottom - gap - pad, above = s.top - a.top - gap - pad;
+    const up = below < 220 && above > below;
+    const maxh = Math.max(120, Math.min(480, up ? above : below));
+    d.style.setProperty('--cp-tp-maxw', maxw + 'px');
+    d.style.setProperty('--cp-tp-left', Math.max(a.left + pad - s.left, left) + 'px');
+    d.style.setProperty('--cp-tp-maxh', maxh + 'px');
+    d.style.setProperty('--cp-tp-top', up ? 'auto' : `calc(100% + ${gap}px)`);
+    d.style.setProperty('--cp-tp-bottom', up ? `calc(100% + ${gap}px)` : 'auto');
+  }
+  // 卡片底部「▸ 工具 N 条」与卡头明细同步箭头和 aria-expanded（审查 P1-3：点外面 / Esc 收起后箭头不回位）
+  function syncFootTools(d) {
+    const btn = d.closest('.turn-card')?.querySelector('[data-foot-tools]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(d.open));
+    const arrow = btn.firstChild;
+    if (arrow && arrow.nodeType === 3) arrow.nodeValue = arrow.nodeValue.replace(/^[▸▾]/, d.open ? '▾' : '▸');
+  }
+  doc.addEventListener('toggle', e => {
+    const d = e.target;
+    if (!d || !d.matches || !d.matches('.turn-head details.chat-process')) return;
+    syncFootTools(d);
+    if (d.open && isClean()) placeToolPop(d);
+  }, true);
+  window.addEventListener('resize', () => { if (isClean()) openToolPops().forEach(placeToolPop); });
+  // Esc 先收起工具浮层，再交给会话全屏等其他 Esc（审查 P1-4：全屏的 Esc 在 document 捕获阶段，这里挂在更早的 window 捕获阶段）
+  // 前景层（指令面板、≡ / 更多弹层、查看全文对话框、右键菜单、启动中心等弹窗）开着时让它们先处理 Esc（审查 r2 P1）
+  const FG_LAYERS = 'dialog[open], #card-selection-context-menu, #path-link-context-menu, #context-menu, .fm-context-menu';
+  const foregroundOpen = () => !!(pal || pop || $$(FG_LAYERS).some(el => el.getClientRects().length && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden')
+    || (modalGuard && modalGuard(doc)));
+  window.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || e.isComposing || !isClean() || !openToolPops().length || foregroundOpen()) return;
+    closeToolPops(null);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
   doc.addEventListener('mousedown', e => {
+    const t = e.target;
+    // 点卡片底部「▸ 工具 N 条」由它自己的点击来开关（审查 P1-3：否则这里先收起、点击又打开，第二次点收不起）
+    const foot = t.closest && t.closest('[data-foot-tools]');
+    // 点在前景层（查看全文对话框、右键菜单）里不收背后的工具浮层
+    if (!(t.closest && t.closest(FG_LAYERS))) closeToolPops((t.closest && t.closest('.turn-head details.chat-process')) || (foot && foot.closest('.turn-card')?.querySelector('.turn-head details.chat-process')));
     if (pop && !pop.el.contains(e.target) && !e.target.closest('#cp-menu-btn,#cp-alert,.cp-more-btn,.cp-note-dot,#cp-side-more')) closeAll();
     // 浮起的底部状态栏：点它以外的地方就收起（审查 S4）
     if (doc.body.classList.contains('cp-footer-peek') && !e.target.closest('#hub-system-footer, #cp-pop, #cp-alert')) doc.body.classList.remove('cp-footer-peek');
@@ -669,6 +730,9 @@
     stats.cardPaints += 1;
     paintCardFiles(card);
     if (card.classList.contains('assistant')) { paintCardEnd(card); paintCardThinking(card); }
+    // 原位重画会清掉 <details> 上算好的位置变量、又把 open 恢复回来（不再触发 toggle）：补算一次（审查 r2 P1）
+    const tp = card.querySelector('.turn-head details.chat-process[open]');
+    if (tp && isClean()) placeToolPop(tp);
   }
 
   // ---------- 状态：上下文、资源告警、后台小点 ----------
@@ -972,7 +1036,6 @@
   function runPal(i) { const x = palShown[i]; closePalette(); if (x && typeof x.run === 'function') { try { x.run(); } catch (e) { console.warn('[clean-paper] 指令失败', e && e.message); } } }
 
   // 快捷键：Ctrl+Shift+L 两种视图互切（两种视图都可用；长按不反复切、弹窗开着不切）；清爽下 Ctrl+K 打开本面板（经典仍是原来的面板）。
-  let modalGuard = null;
   try { modalGuard = require('./modal-layer-guard.js').isBlockingModalOpen; } catch { modalGuard = null; }
   window.addEventListener('keydown', e => {
     const k = (e.key || '').toLowerCase();

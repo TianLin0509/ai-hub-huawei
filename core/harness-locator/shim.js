@@ -85,6 +85,9 @@ function resolveFile(file, { fs: fsImpl, platform = process.platform } = {}) {
     const paths = quotedPaths(text, dir);
     const js = paths.filter(p => JS_RE.test(p));
     const exes = paths.filter(p => /\.exe$/i.test(p) && !/[\\/]node\.exe$/i.test(p));
+    // 只有 .exe、没有脚本时才当「转发到原生程序」；改了名的 Node 运行时「某某-node.exe」不算（CodeAgent 的 codeagent.bat 里
+    // 有建 codeagent-node.exe 链接的行，当成转发目标会拿 Node 裸跑、进交互界面，2026-12-16）。
+    const natives = exes.filter(p => !/[\\/][\w.-]*[-_]node\.exe$/i.test(p));
     // 壳按绝对路径调另一个程序跑脚本（DSH 桌面版：用桌面程序自带的 Electron 当 Node）：原样运行，它自己知道怎么跑。
     if (exes.length && js.length) return { kind: ext === '.ps1' ? 'ps1' : 'cmd', file };
     if (js.length) {
@@ -92,8 +95,8 @@ function resolveFile(file, { fs: fsImpl, platform = process.platform } = {}) {
       if (isFile(fsImpl, script)) return nodeForm(fsImpl, script, dir);
       return { kind: ext === '.ps1' ? 'ps1' : 'cmd', file, brokenTarget: script };
     }
-    if (exes.length) {
-      const exe = exes[exes.length - 1];
+    if (natives.length) {
+      const exe = natives[natives.length - 1];
       if (isFile(fsImpl, exe)) return looksNative(fsImpl, exe) ? { kind: 'native', exe, via: file } : { kind: 'placeholder', file: exe, via: file };
       return { kind: ext === '.ps1' ? 'ps1' : 'cmd', file, brokenTarget: exe };
     }

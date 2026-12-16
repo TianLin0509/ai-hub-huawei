@@ -38,6 +38,8 @@ const PATHS = [
   // 设 HUBH_E2E_CODEAGENT=1（绿区真 CodeAgent）时再验号池账号失效的会话只读打开与草稿保留。
   { id: 'search-palette', name: '搜索历史浮层：弹出、同会话合并、Tab 切命中、双击定位到原话、回顾只剩备忘', script: 'tests/e2e-yesterday-palette-cdp.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', timeoutMs: STEP_TIMEOUT_MS },
   { id: 'ppt-fill', name: 'PPT 做页「按模板填」：选模板勾页看缩略图、贴材料开始、进度、结果卡片与报告、失败重试', script: 'tests/e2e-ppt-fill-cdp.js', outEnv: 'PPT_UI_OUT', timeoutMs: STEP_TIMEOUT_MS },
+  // 浮层透字、文字重叠、出界、截断无省略号（12-16 起：#134 工具浮层透字等 4 起都是单测抓不到、用户截图才发现）；只扫主页、会话卡片、设置，任一 P1 退出码 1
+  { id: 'ui-overlay', name: '界面浮层与文字重叠扫描：主页、会话卡片工具浮层（Esc / 点外面收起）、设置，浅色与深色', script: 'tests/e2e-20261216-ui-overlay-scan.js', outEnv: 'HUB_E2E_ARTIFACT_DIR', args: ['--smoke'], timeoutMs: STEP_TIMEOUT_MS },
 ];
 
 function stamp(d = new Date()) {
@@ -100,7 +102,7 @@ function runOnce(p, { entry, dir, attempt, children, find = findLeftovers, kill 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `hs-${p.id}-`));
   const log = path.join(out, `${p.id}-${attempt}.log`);
   const fd = fs.openSync(log, 'w');
-  const args = [path.join(entry, p.script), ...(p.outArg ? [p.outArg, out] : [])];
+  const args = [path.join(entry, p.script), ...(p.outArg ? [p.outArg, out] : []), ...(p.args || [])];
   const env = { HUB_TEST_TIMEOUT_SCALE: '3', ...process.env, TEMP: tmp, TMP: tmp, ...(p.outEnv ? { [p.outEnv]: out } : {}) };
   const started = Date.now();
   return new Promise(resolve => {

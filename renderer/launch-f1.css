@@ -244,3 +244,18 @@
 .lc-hub-tools-item small { color: var(--fg-muted); font-size: 12px; }
 .lc-hub-tools-item.off { opacity: .6; cursor: default; }
 .lc-hub-tools-item input { margin: 0; accent-color: var(--brand); }
+
+/* 「高级设置」折叠（2026-12-16）：开关和行标签对齐，改过的高级项在后面一行小字列出。 */
+.lc-f1-adv { display: flex; flex-direction: column; gap: 12px; }
+.lc-f1-adv[hidden] { display: none; }
+.lc-f1-adv-toggle {
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 6px; width: 100%; padding: 4px 0; border: 0;
+  background: transparent; color: var(--fg-muted); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+}
+.lc-f1-adv-toggle[hidden] { display: none; }
+.lc-f1-adv-toggle:hover, .lc-f1-adv-toggle:focus-visible { color: var(--brand-text, var(--brand)); outline: none; }
+.lc-f1-adv-label { font-weight: 600; white-space: nowrap; }
+.lc-f1-adv-chev { width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s ease; margin: 0 4px 0 2px; }
+.lc-f1-adv-toggle.open .lc-f1-adv-chev { transform: rotate(45deg); margin-top: -3px; }
+.lc-f1-adv-sum { min-width: 0; margin-left: 8px; color: var(--brand-text, var(--fg-muted)); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-f1-adv-sum:empty { display: none; }

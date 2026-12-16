@@ -814,5 +814,8 @@
   "· {0} 项被沙箱拦下": "· {0} blocked by sandbox",
   "· {0} 项没放行": "· {0} not allowed",
   "卡片方式这次没起来，已自动改用终端继续，对话不受影响，一般不用处理。": "Card mode did not start this time, so the session switched to the terminal automatically. The conversation is unaffected; usually nothing needs to be done. ",
-  "原因：": "Reason: "
+  "原因：": "Reason: ",
+  "等你授权时没人点，已超时": "Timed out waiting for your approval",
+  "被沙箱拦下（当前是编辑前确认档）": "Blocked by sandbox (current level: confirm before edits)",
+  "你没有放行这一步": "You did not allow this step"
 }

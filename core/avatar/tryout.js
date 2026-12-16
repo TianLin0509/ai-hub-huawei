@@ -70,7 +70,7 @@ class Tryouts {
     return { ok: false, error: failure.headline, failure };
   }
   async run(id, opts = {}) {
-    let ctx, session, sessionId, runner, dir, token;
+    let ctx, session, sessionId, runner, dir, token, live;
     try {
       ctx = this.context(id); const { owner, av, epoch, key } = ctx, f = this.f;
       if (this.running.has(key)) throw invalid('这道试答还在处理中，请等它完成', 'tryout_busy');
@@ -85,9 +85,9 @@ class Tryouts {
       if (R.sensitiveHit(question)) throw invalid('这道试题涉及敏感内容，请换一道题');
       const agent = f.preflight(owner, f.backends(), { only: av.id }).agent;
       if (!agent.ok) throw new Error(agent.label || '模型账号未就绪，请先选择可用账号');
-      token = randomUUID(); this.running.set(key, token);
+      token = randomUUID(); live = { cancelled: false, ctrl: new AbortController(), close: () => (sessionId && runner ? runner.close(sessionId) : true) }; this.running.set(key, live);
       const current = () => f.current(owner, epoch);
-      const check = () => { if (!current()) throw invalid('账号已切换，这次试答结果已丢弃', 'avatar_stale_owner'); if (!f.exists(owner, av.id)) throw invalid('分身已删除，这次试答已停止'); };
+      const check = () => { if (live.cancelled) throw invalid('已停止这次试答', 'tryout_cancelled'); if (!current()) throw invalid('账号已切换，这次试答结果已丢弃', 'avatar_stale_owner'); if (!f.exists(owner, av.id)) throw invalid('分身已删除，这次试答已停止'); };
       check();
       const item = { id: 'tryout-' + token, conv: selected?.convId || '', convName: selected?.convName || String(opts.convName || '自填试题'),
         group: selected ? selected.kind !== 'dm' : opts.kind !== 'dm', account: selected?._account || 'tryout-question', who: selected?.sender || '试题',
@@ -108,7 +108,7 @@ class Tryouts {
       // 先走正式起草同一条运行时分支（无资料纯接口 / 有资料只读两工具）；不走或可降级失败才开分身会话，并把原因写进路线。
       let started = f.now(), raw = null, route = '', notice = '';
       if (typeof f.draftRoute === 'function') {
-        const viaRt = await f.draftRoute(owner, av, [item], dir, { material, quiet: true });
+        const viaRt = await f.draftRoute(owner, av, [item], dir, { material, quiet: true, signal: live.ctrl.signal });
         check(); raw = viaRt.raw; route = viaRt.route; notice = viaRt.notice;
       }
       const deps = f.sessions.d;
@@ -116,7 +116,7 @@ class Tryouts {
       const askOnce = async () => {
         session = await runner.ensure({ ...av, id: av.id + ':tryout:' + token, name: av.name + ' [试答，不发送]' }, null, dir, f.runOptions(owner, dir));
         check();
-        return runner.ask(session, file, { isCurrent: current, dir });
+        return runner.ask(session, file, { isCurrent: () => !live.cancelled && current(), dir });
       };
       // 新建后先试答、巡检还没被拦过时，试答也可能先撞上外部模型管控：和巡检一样沿用主页的代码仓库，换目录重答一次（R64 审查 P1）。
       if (raw == null) {
@@ -143,12 +143,19 @@ class Tryouts {
         lowConfidenceFallback: !!applied.lowConfidenceFallback, verdict: '', note: '' };
       check(); this.save(owner, av.id, [...this.history(owner, av.id), entry]);
       return { ok: true, result: entry };
-    } catch (error) { return this.failure(error); }
+    } catch (error) { return this.failure(live?.cancelled ? invalid('已停止这次试答', 'tryout_cancelled') : error); }
     finally {
       const closed = sessionId ? await runner.close(sessionId) : true;
       if (closed && dir) try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 任务目录占用时保留 */ }
-      if (ctx && this.running.get(ctx.key) === token) this.running.delete(ctx.key);
+      if (ctx && live && this.running.get(ctx.key) === live) this.running.delete(ctx.key);
     }
+  }
+  // 停止试答（#2766）：标记取消、立即让出在途位（可马上再试答），并关掉试答会话，ask 循环下一拍就退出；接口路线的请求和工具循环随 signal 中止。
+  async cancel(id) {
+    const key = this.f.owner() + '|' + id, entry = this.running.get(key);
+    if (!entry) return { ok: true, cancelled: false };
+    entry.cancelled = true; this.running.delete(key); entry.ctrl.abort();
+    return (await entry.close()) ? { ok: true, cancelled: true } : { ok: false, cancelled: true, error: '已停止这次试答，但后台会话没能关闭' };
   }
   rate(id, { tryoutId, verdict, note = '' } = {}) {
     const { owner, av } = this.context(id);

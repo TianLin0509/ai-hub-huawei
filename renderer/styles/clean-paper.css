@@ -24,13 +24,13 @@ html[data-card-style="clean"] {
   --cp-e1: 0 1px 2px rgba(24,36,49,.04), 0 2px 8px rgba(24,36,49,.05);
   --cp-e3: 0 4px 12px rgba(24,36,49,.08), 0 24px 56px rgba(24,36,49,.18);
   --cp-font: "Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;
-  --cp-on: #fff; --cp-focus: rgba(10,89,247,.45);
+  --cp-on: #fff; --cp-focus: rgba(10,89,247,.45); --cp-pop-bg: #fff;
   --cp-fi-bg: #5B6675; --cp-fi-pptx: #C8553D; --cp-fi-xlsx: #2E7D4F; --cp-fi-docx: #2F5FB3; --cp-fi-pdf: #B3261E;
 }
 /* 深色纸面（2026-12-11 负责人定 (a)）：深色系皮肤（dark、frost，与 core/theme-config.js 的 DARK_THEME_IDS 一致）下换一套令牌，
    底色与文字直接取产品当前皮肤的变量，产品自带的出错帮助条、运行徽标等在纸面上照样可读。 */
 html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) {
-  --cp-bg: var(--surface-canvas, #0d1117); --cp-sf2: var(--surface-sunken, #14151a);
+  --cp-bg: var(--surface-canvas, #0d1117); --cp-sf2: var(--surface-sunken, #14151a); --cp-pop-bg: var(--surface-overlay, #1c2128);
   --cp-brand: #2F6BE0; --cp-brand-h: #3D78EA; --cp-brand-soft: rgba(88,140,255,.18); --cp-link: #7AA7FF;
   --cp-line: rgba(240,246,252,.09); --cp-line2: rgba(240,246,252,.16); --cp-line3: rgba(240,246,252,.26);
   --cp-hover: rgba(240,246,252,.07); --cp-hover2: rgba(240,246,252,.05); --cp-track: rgba(240,246,252,.16);
@@ -250,7 +250,12 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process > summary::before { content: "≡ "; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process > summary:hover,
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process[open] > summary { color: var(--cp-t2) !important; }
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process[open] > .chat-process-body { z-index: 20 !important; background: var(--cp-bg, #fff) !important; border-radius: 12px !important; box-shadow: var(--cp-e3) !important; border: 1px solid var(--cp-line) !important; }
+/* 「工具 N 条」明细浮层（2026-12-16 修透字）：原先只写了层级与底色、没有定位，明细作为普通块从 22px 高的头部行溢出，
+   底色画在正文文字下面，两层字叠在一起。现在以「工具 N 条」本身为定位参照（不动头部行，复制 / 引用按钮位置不变），
+   实色底（浅色白、深色取产品浮层色）、阴影；宽度、上下方向与最大高度由 renderer/clean-paper-view.js 按所在会话区的可见范围算好
+   写进 --cp-tp-*（分屏、靠底部时不出界），超高就在浮层里滚动；点外面或按 Esc 收起。 */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process[open] { position: relative !important; z-index: 30 !important; flex: 0 0 auto !important; order: 0 !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-head .chat-process[open] > .chat-process-body { position: absolute !important; top: var(--cp-tp-top, calc(100% + 6px)) !important; bottom: var(--cp-tp-bottom, auto) !important; left: var(--cp-tp-left, 0px) !important; z-index: 30 !important; box-sizing: border-box !important; width: max-content !important; min-width: min(320px, var(--cp-tp-maxw, 620px)) !important; max-width: var(--cp-tp-maxw, min(620px, calc(100vw - 320px))) !important; max-height: var(--cp-tp-maxh, min(60vh, 480px)) !important; overflow: auto !important; overscroll-behavior: contain; margin: 0 !important; padding: 10px 12px !important; background: var(--cp-pop-bg, #fff) !important; color: var(--cp-t1) !important; border-radius: 12px !important; box-shadow: var(--cp-e3) !important; border: 1px solid var(--cp-line2) !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-done-chip { display: none !important; }
 /* 进行中的实况条与安静行：一行灰字 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant :is(.turn-live, details.turn-live) { order: 3; margin: 10px 0 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }

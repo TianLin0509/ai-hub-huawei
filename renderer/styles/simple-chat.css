@@ -145,3 +145,12 @@ html.hub-answers-only:root :is(.mr-composer-answers-only, .mr-composer-answers-o
 /* 更窄时外面那颗收起，改用「工具」菜单里的同一个开关；宽时菜单里的不显示，免得重复。 */
 .mr-composer-answers-only-menu { display: none !important; }
 @media (max-width: 820px) { .mr-composer-answers-only { display: none !important; } .mr-composer-answers-only-menu { display: inline-flex !important; } }
+/* 「工具 N 条 · M 项失败」浮层顶部的失败清单（renderer/tool-failure-reason.js，2026-12-16） */
+.chat-process-failures { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(var(--rgb-danger, 207,10,44), .07); border: 1px solid rgba(var(--rgb-danger, 207,10,44), .18); font-size: 12.5px; line-height: 1.6; }
+.chat-process-failures .cpf-head { font-weight: 600; color: var(--status-danger); margin-bottom: 2px; }
+.chat-process-failures .cpf-list { margin: 0; padding: 0; list-style: none; }
+.chat-process-failures .cpf-item { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 6px; }
+.chat-process-failures .cpf-icon { color: var(--status-danger); grid-row: span 2; }
+.chat-process-failures .cpf-what { color: var(--fg-strong, inherit); font-weight: 600; overflow-wrap: anywhere; }
+.chat-process-failures .cpf-target { font-weight: normal; font-family: var(--font-mono, Consolas, monospace); color: var(--fg-muted); }
+.chat-process-failures .cpf-why { color: var(--fg-default); overflow-wrap: anywhere; }

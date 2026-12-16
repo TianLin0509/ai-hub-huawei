@@ -2492,6 +2492,8 @@
       codeagentRoute: selectedKind === 'codeagent' ? { ...selectedCodeagentRoute } : null,
       codeagentFollowCli,
       effort: selectedEffort,
+      // 用户本次手动点过思考深度（「高级设置」收起时据此列出「已改」；跟着任务模式自动变的档位不算改过）。
+      effortTouched: effortTouchedByUser,
       mcpProfile: MCP_KINDS.has(selectedKind) ? selectedMcpProfile : '',
       mcpLabel: MCP_KINDS.has(selectedKind) ? (MCP_PROFILE_LABELS[selectedMcpProfile] || selectedMcpProfile) : '',
       fastMode: selectedFastMode,

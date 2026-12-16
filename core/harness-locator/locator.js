@@ -112,7 +112,12 @@ class HarnessLocator {
       const raw = JSON.parse(this.fs.readFileSync(file, 'utf8'));
       if (raw && typeof raw === 'object') this.state = { manual: raw.manual || {}, nodePins: raw.nodePins || {}, results: raw.results || {} };
     } catch { /* 第一次用 */ }
-    for (const [id, r] of Object.entries(this.state.results)) if (r && IDS.includes(id)) this.cache.set(id, { ...r, fromDisk: true });
+    for (const [id, r] of Object.entries(this.state.results)) {
+      if (!r || !IDS.includes(id)) continue;
+      // 旧版本存下的 CodeAgent 结论选中的是 Node 运行时等「不是入口」的文件（会显示成 v24.x 能用）：丢掉，等首检重查（2026-12-16）。
+      if (id === 'codeagent' && r.chosen && require('../codeagent-entry').isNonEntry(r.chosen.path)) continue;
+      this.cache.set(id, { ...r, fromDisk: true });
+    }
   }
   // onlyIfChanged（定时复查用，2026-11-25 R40b）：和上次写盘的相比只差查找时刻、用时这类每次都变的字段时不写，
   // 原来每轮复查每个 CLI 各整份重写一次（一轮 6–9 次）。手动路径、Node 选择等用户操作照常立即写。
@@ -131,8 +136,20 @@ class HarnessLocator {
     } catch (error) { console.warn('[harness-locator] 保存失败：' + error.message); }
   }
   // 存过的手动路径。CodeAgent 的手动路径若是 IDE 版主程序或它的壳（旧版本可能自动选中写进来），当没设，回到自动查找（Issue #54）。
+  // 存的是安装目录里的 Node 运行时（codeagent-node.exe）或辅助程序（旧版本手动选中的，2026-12-16 同事反馈）：换成同一份安装的正确入口
+  // 并写回、同步给 CodeAgent 的启动配置；找不到入口就清掉，回到自动查找。不用同事自己改设置。
   savedManual(id) {
-    const file = this.state.manual[id] || '';
+    let file = this.state.manual[id] || '';
+    if (id === 'codeagent' && file) {
+      const fix = require('../codeagent-entry').correctEntry(file, { fsImpl: this.fs });
+      if (fix) {
+        file = fix.file;
+        if (file) this.state.manual[id] = file; else delete this.state.manual[id];
+        this.saveState();
+        console.warn(`[harness-locator] CodeAgent 手动路径不是入口（${fix.kind}），${file ? '已改用同一安装的入口' : '已清掉、回到自动查找'}`);
+        try { this.onManual && this.onManual(id, file); } catch { /* 同步失败不挡查找 */ }
+      }
+    }
     return id === 'codeagent' && file && isIdeShell(file, this.fs) ? '' : file;
   }
   // CodeAgent 原来的手动路径（tool-discovery.json 的 choices.codeagent）迁过来，不丢；原文件不动，旧的版本选择器照常可用。
@@ -140,7 +157,8 @@ class HarnessLocator {
     if (!this.dataDir || this.state.manual.codeagent) return;
     try {
       const old = JSON.parse(this.fs.readFileSync(path.join(this.dataDir, 'tool-discovery.json'), 'utf8'));
-      const file = old && old.choices && old.choices.codeagent;
+      let file = old && old.choices && old.choices.codeagent;
+      if (file && path.isAbsolute(file)) file = require('../codeagent-entry').entryOrSelf(file, { fsImpl: this.fs });
       if (file && path.isAbsolute(file) && !isIdeShell(file, this.fs)) { this.state.manual.codeagent = file; this.state.migrated = { codeagent: file }; this.saveState(); }
     } catch { /* 没有旧记录 */ }
   }
@@ -199,12 +217,21 @@ class HarnessLocator {
     const seen = new Map();
     const pathGroups = { path: { n: 0, hits: 0 }, 'registry-path': { n: 0, hits: 0 } };
     const skipIde = spec.id === 'codeagent';
+    const entry = skipIde ? require('../codeagent-entry') : null;
     const addCandidate = (file, place) => {
+      // CodeAgent：Node 运行时（codeagent-node.exe）、卸载 / 更新程序不当候选、不试跑；同一安装里有正确入口就换成它（2026-12-16）。
+      if (entry) {
+        const fix = entry.correctEntry(file, { fsImpl: this.fs });
+        if (fix && !fix.file) return { wrong: fix.text };
+        if (fix) file = fix.file;
+      }
       if (skipIde && isIdeShell(file, this.fs)) return { ide: true };
       const form = resolveFile(file, { fs: this.fs, platform: ctx.platform });
       const target = form.script || form.exe || form.file || file;
       // 壳本身不在编辑器目录、但指向编辑器主程序的，也跳过。
       if (skipIde && target !== file && isIdeShell(target, this.fs)) return { ide: true };
+      // 壳转发到的是 Node 运行时或卸载 / 更新程序（手改过的壳）：不拿它试跑。
+      if (entry && target !== file && entry.isNonEntry(target)) return { wrong: entry.correctEntry(target, { fsImpl: this.fs }).text };
       const key = keyOf(target, ctx.platform, this.fs);
       if (seen.has(key)) return { dup: seen.get(key) };
       const cand = { path: file, source: place.source, sourceLabel: place.label, form, order: candidates.length };
@@ -215,7 +242,7 @@ class HarnessLocator {
     for (const place of places) {
       if (place.kind === 'none') { checked.push({ label: place.label, path: '', result: 'missing', note: '没有一键安装记录' }); continue; }
       if (place.kind === 'file') {
-        if (isFile(this.fs, place.path)) { const r = addCandidate(place.path, place); checked.push({ label: place.label, path: place.path, result: r.ide ? 'missing' : 'found', note: r.ide ? IDE_SHELL_NOTE : r.dup ? '和前面找到的是同一份' : '' }); }
+        if (isFile(this.fs, place.path)) { const r = addCandidate(place.path, place); checked.push({ label: place.label, path: place.path, result: r.ide || r.wrong ? 'missing' : 'found', note: r.ide ? IDE_SHELL_NOTE : r.wrong ? r.wrong : r.dup ? '和前面找到的是同一份' : '' }); }
         else checked.push({ label: place.label, path: place.path, result: 'missing', note: '文件不在' });
         continue;
       }
@@ -242,7 +269,7 @@ class HarnessLocator {
           const file = path.join(place.path, command + ext);
           if (!isFile(this.fs, file)) continue;
           const r = addCandidate(file, place);
-          if (r.ide) { checked.push({ label: place.label, path: file, result: 'missing', note: IDE_SHELL_NOTE }); continue; }
+          if (r.ide || r.wrong) { checked.push({ label: place.label, path: file, result: 'missing', note: r.ide ? IDE_SHELL_NOTE : r.wrong }); continue; }
           found = true;
           checked.push({ label: place.label, path: file, result: 'found', note: r.dup ? '和前面找到的是同一份' : (place.note || '') });
         }
@@ -537,7 +564,7 @@ class HarnessLocator {
     const { candidates } = this.discover(spec, ctx);
     const cached = own ? this.cache.get(id) : null;
     // 旧缓存里选中的若是 IDE 版主程序或壳，不再顶到最前（Issue #54）。
-    if (cached && cached.chosen && isFile(this.fs, cached.chosen.path) && !(id === 'codeagent' && isIdeShell(cached.chosen.path, this.fs))) {
+    if (cached && cached.chosen && isFile(this.fs, cached.chosen.path) && !(id === 'codeagent' && (isIdeShell(cached.chosen.path, this.fs) || require('../codeagent-entry').isNonEntry(cached.chosen.path)))) {
       const k = keyOf(cached.chosen.path, plat, this.fs);
       const i = candidates.findIndex(c => keyOf(c.path, plat, this.fs) === k);
       // Hub 装的那份已换到别处（新版装到工作文件根目录）：旧路径文件还在也不再顶到最前（审查 P1-3）。
@@ -575,19 +602,25 @@ class HarnessLocator {
   // ---------- 手动路径 ----------
   async setManualPath(id, file) {
     const spec = specOf(id);
-    const target = String(file || '').trim().replace(/^"|"$/g, '');
+    let target = String(file || '').trim().replace(/^"|"$/g, '');
     if (!target || !path.isAbsolute(target)) {
       return { ...this.emptyResult(spec, 'manual'), verdict: 'not-found', reasonCode: 'manual-path-failed', reason: '请选择一个完整路径的程序文件' };
     }
+    // CodeAgent：选的是安装目录里的 Node 运行时（codeagent-node.exe，试跑会回 Node 自己的版本号被误放行）或卸载、更新程序（试跑会弹界面）：
+    // 不试跑它，就地换成同一份安装的正确入口（官方入口壳优先），manualNotice 告诉用户换了什么；找不到入口就说该选哪个（2026-12-16）。
+    const fix = id === 'codeagent' ? require('../codeagent-entry').correctEntry(target, { fsImpl: this.fs }) : null;
+    if (fix && !fix.file) return { ...this.emptyResult(spec, 'manual'), verdict: 'not-found', reasonCode: 'manual-path-failed', reason: fix.text, manualNotice: fix.text };
+    if (fix) target = fix.file;
+    const notice = fix ? { manualNotice: fix.text } : {};
     const trial = await this.locateNow(spec, { fresh: true, reason: 'manual', manualOverride: target });
     // 只在试跑结论是「能用」时保存（合同：setManualPath 只在 ok 时保存）；版本太低、Node 太旧时 CLI 根本没跑起来，不记。
     if (trial.verdict === 'ok') {
       this.state.manual[id] = target;
       this.saveState();
       this.onManual && this.onManual(id, target);
-      return this.commit(id, { ...trial, reasonTrigger: 'manual' });
+      return { ...this.commit(id, { ...trial, reasonTrigger: 'manual' }), ...notice };
     }
-    return { ...trial, reasonCode: 'manual-path-failed', reason: trial.reasonCode === 'manual-path-failed' ? trial.reason : `你选的 ${target} 没通过试跑：${trial.reason}`,
+    return { ...trial, ...notice, reasonCode: 'manual-path-failed', reason: trial.reasonCode === 'manual-path-failed' ? trial.reason : `你选的 ${target} 没通过试跑：${trial.reason}`,
       fixes: fixesFor(spec, { ...trial, reasonCode: 'manual-path-failed' }, { isCompany: this.isCompany() }) };
   }
   async clearManualPath(id) {

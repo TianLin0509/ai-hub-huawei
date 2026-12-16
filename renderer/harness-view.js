@@ -110,8 +110,11 @@ function panelHtml(result, { checkedOpen = false, rowActs = [] } = {}) {
 const pickSucceeded = result => !!(result && result.verdict === 'ok' && isManual(result));
 function pickMessage(result) {
   if (!result) return { text: '', bad: false };
+  // manualNotice：选的是 CodeAgent 安装目录里的 Node 运行时等「不是入口」的文件，主进程已换成正确入口（或说明该选哪个）。
+  const notice = String(result.manualNotice || '').replace(/[。.]$/, '');
   if (pickSucceeded(result)) {
     const c = result.chosen;
+    if (notice) return { text: `${notice}${c.version ? '（' + versionText(c.version) + '）' : ''}，试跑通过`, bad: false };
     return { text: `已改用你选的文件${c.version ? '（' + versionText(c.version) + '）' : ''}：${String(result.reason || '试跑通过').replace(/[。.]$/, '')}`, bad: false };
   }
   const why = String(result.reason || (result.chosen && result.chosen.reason) || '试跑没通过').replace(/[。.]$/, '');

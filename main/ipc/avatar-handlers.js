@@ -24,7 +24,9 @@ function listAvatarBackends({ dataDir, sessionManager, env = process.env }) {
     // 个人账号列全且都可选：分身会话开起来后在 /model 菜单里按会话选中，不改这个号的默认模型（R53b，撤掉方案 B 的置灰）。
     // 没探测过模型目录时按号自己读出的模型清单兜底，不只剩默认模型一个（老用户存过的非默认模型不被预检误判）。
     // Every personal model stays selectable; avatar sessions pick it per session via /model without changing the account default.
-    if (me) rows.push({ id: 'personal', label: '个人账号', usable: true, models: idsOf(models, me.models?.length ? me.models : (me.defaultModel ? [me.defaultModel] : [])), options: models, defaultModel: me.defaultModel || '', pool: false });
+    // 最新一次读到的模型清单是空的（多半没开通模型权限，#2765）：置不可用并写原因，试答不开会话空等。
+    const noModels = require('../../core/assistant-gateway-route').personalCatalogEmpty(dataDir, env);
+    if (me) rows.push({ id: 'personal', label: '个人账号', usable: !noModels, ...(noModels ? { reason: require('../../core/codeagent-model-probe').EMPTY_MODELS_HINT } : {}), models: idsOf(models, me.models?.length ? me.models : (me.defaultModel ? [me.defaultModel] : [])), options: models, defaultModel: me.defaultModel || '', pool: false });
   } catch { /* 个人账号没登录时不列 */ }
   for (const r of team.rows.filter(row => !row.personal)) {
     const options = optionsOf(r.id);
@@ -83,6 +85,7 @@ function registerAvatarIpc(ipcMain, getService, { dialog = null, getWindow = () 
     'tryout-samples': (s, r) => s.tryoutSamples(id(r)),
     'tryout-run': (s, r) => s.runTryout(id(r), r || {}),
     'tryout-rate': (s, r) => s.rateTryout(id(r), r || {}),
+    'tryout-cancel': (s, r) => s.cancelTryout(id(r)),
     'correct-item': (s, r) => s.correctItem(id(r), item(r), r || {}),
     'corrections-list': (s, r) => s.correctionsList(id(r)),
     'correction-toggle': (s, r) => s.correctionToggle(id(r), r || {}),

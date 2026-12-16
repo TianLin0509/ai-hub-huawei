@@ -227,6 +227,11 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const nativeText = el('span', 'lc-f1-native-note', { 'aria-live': 'polite' });
   nativeHelp.c.append(nativeText);
   prompt.addEventListener('input', () => { if (!nativeHelp.r.hidden) paintPrompt({ taskMode: 'native' }); });
+  // 「高级设置」折叠（2026-12-16）：第一眼只留模型、工作目录，其余行收进可折叠区，改过的在开关后一行列出。
+  const adv = require('./launch-f1-advanced.js').mountAdvanced({ document, storage, rows,
+    rowsByKey: { model: modelRow.r, task: rows.querySelector('[data-f1-row="task"]'), effort: effortRow.r, tools: toolsRow.r, dir: dirRow.r, folder: folderRow.r,
+      where: whereRow.r, run: runRow.r, perm: permRow.r, recent: recentRow.r, prompt: promptRow.r, native: nativeHelp.r },
+    onToggle: open => { if (!open) closePops(); schedulePaint(); } });
   const errorEl = $('new-session-error');
   // 「管理 Token ›」放在标题右侧常驻（CodeAgent 等没有模型按钮的 Agent 也能点到，审查 P1-5）。
   const titleBar = el('div', 'lc-f1-titlebar'); titleBar.id = 'lc-f1-titlebar';
@@ -697,10 +702,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const leadText = lead && lead.value && lead.selectedOptions[0] ? lead.selectedOptions[0].textContent : '独立会话';
     const acct = ['new-session-account', 'new-session-codeagent-account', 'new-session-company-account'].map(id => [$(id), $(id + '-field')])
       .filter(([s, f]) => s && f && !f.hidden && s.selectedOptions && s.selectedOptions[0] && s.value).map(([s]) => s)[0];
-    const effortField = $('new-session-effort-field');
-    const effortSel = $('new-session-effort');
-    const effort = effortField && !effortField.hidden ? (EFFORT_TEXT[effortSel?.value]?.[0] || effortSel?.selectedOptions?.[0]?.textContent?.split(' · ')[0] || '') : '';
-    const parts = ps ? [] : [`负责人：${leadText}`, acct ? (acct.selectedOptions[0].textContent || '').split(' · ')[0].slice(0, 24) : '', effort ? `思考 ${effort}` : ''].filter(Boolean);
+    // 正常状态（独立会话）不写；思考深度已是主区一行（收在「高级设置」里，改过会在开关后列出），这里不再重复（2026-12-16 精简）。
+    const parts = ps ? [] : [lead && lead.value ? `负责人：${leadText}` : '', acct ? (acct.selectedOptions[0].textContent || '').split(' · ')[0].slice(0, 24) : ''].filter(Boolean);
     const text = snap.taskMode === 'native' ? '本机 CLI 默认账号、模型和权限 · 启动后在终端输入' : parts.join(' · ');
     if (summary.textContent !== text) summary.textContent = text;
     if (submit && !wc().isSubmitting?.()) {
@@ -708,6 +711,26 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (state.queued) { if (submit.dataset.f1Queued !== '1') { submit.innerHTML = '就绪后自动启动 ✓'; submit.dataset.f1Queued = '1'; } }
       else if ((submit.dataset.idle === '1' && !submit.querySelector('small')) || submit.dataset.f1Queued === '1') { submit.innerHTML = '启动 <small>Enter</small>'; submit.dataset.f1Queued = ''; }
     }
+  }
+  // 每次打开启动中心重新记一次各 Agent 的运行方式（只用于「已改」摘要的比较）。
+  state.runBase = {};
+  window.addEventListener('launch-center:session-opened', () => { state.runBase = {}; });
+  function runBase(snap) {
+    if (!snap.runMode) return '';
+    if (!(snap.kind in state.runBase)) state.runBase[snap.kind] = snap.runMode;
+    return state.runBase[snap.kind];
+  }
+  function paintAdvanced(snap) {
+    const folderSel = folderRow.r.querySelector('select');
+    const folder = !folderRow.r.hidden && folderSel && folderSel.selectedIndex > 0 ? (folderSel.selectedOptions[0]?.textContent || '').trim() : '';
+    const mcpShown = !!(mcpField && !mcpField.hidden) && mcpProfiles().length > 0;
+    adv.paint(snap, defaultRecord(snap.kind), {
+      prompt: prompt.value, hubTools: hubTools.count(), folder,
+      // 运行方式的比较基准：CodeAgent 出厂是卡片；其他 Agent 没有出厂值，用这次打开启动中心时看到的值（审查 P1-4）。
+      runDefault: snap.kind === 'codeagent' ? 'serve' : runBase(snap), savedDefault: !!readDefaults()[snap.kind],
+      effortShown: !effortRow.r.hidden, toolsShown: !toolsRow.r.hidden, runShown: !runRow.r.hidden,
+      permShown: !!(permField && !permField.hidden), mcpShown,
+    });
   }
   function paintConnDot() {
     const s = state.connStatus;
@@ -741,6 +764,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     paintQuick();
     paintPrompt(snap);
     paintBottom(snap);
+    paintAdvanced(snap);
     paintConnDot();
     if (state.pop === 'mcp') paintMcp();
     if (state.pop) placePop(state.pop, popAnchor(state.pop));

@@ -100,6 +100,17 @@ function codeagentMissing(dataDir, { backends, findCommand = require('./communit
 //      这里不套 codeagent-models 的「清单里本来就有它就不置灰」豁免：那条豁免是给下拉显示用的，真实报错写入时 have 一定含这个模型。
 //   兜底：清单里能用的（含 CodeAgent 自配供应商的模型）一个都没有。
 // 清单还没读到过（新装、没登录过）按「有」处理，老用户的默认不变。
+// 个人号最新一次读到的模型清单确实为空（空清单标记比最近一次非空清单新），且 settings 没自配供应商模型。分身预检据此硬拦（#2765）；
+// 历史「模型配置报错」避让不在这里硬拦（权限恢复后靠到期试探解除）。
+function personalCatalogEmpty(dataDir, env = process.env) {
+  try {
+    const models = require('./codeagent-models');
+    if (models.settingsProviderModels(require('./codeagent-config').resolveCodeAgentConfig(env).configDir).length) return false;
+    const empty = require('./codeagent-model-probe').readEmptyCatalog(require('./codeagent-pool').personalModelsFile(dataDir));
+    const catalog = models.readModelCatalog(dataDir, { accountKey: 'personal' });
+    return !!empty && (!catalog || !(Date.parse(catalog.at) > Date.parse(empty.at)));
+  } catch { return false; }
+}
 function noCodeagentModels(dataDir, env = process.env) {
   try {
     if (require('./codeagent-pool').readRegistry(dataDir).accounts.length) return false;
@@ -167,4 +178,4 @@ function gatewayFailure(text) {
   return { line: `${LABEL}：${raw ? `网关报错（${raw}）` : 'Claude Code 没能连上部门网关'}，可以重试；仍不行请到设置 →「API 网关」检查 key。`, actions: ['retry'] };
 }
 
-module.exports = { KIND, LABEL, FEATURE_PURPOSES, FEATURE_IDS, ROUTE_SOURCES, launchValues, routeOf, routeAvailability, allowedSession, isGatewayChoice, isGatewaySession, resumeFields, availability, autoDefault, codeagentMissing, inUse, failure, gatewayFailure };
+module.exports = { KIND, LABEL, FEATURE_PURPOSES, FEATURE_IDS, ROUTE_SOURCES, launchValues, routeOf, routeAvailability, allowedSession, isGatewayChoice, isGatewaySession, resumeFields, availability, autoDefault, codeagentMissing, personalCatalogEmpty, inUse, failure, gatewayFailure };

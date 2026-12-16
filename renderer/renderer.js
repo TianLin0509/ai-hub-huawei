@@ -12257,6 +12257,7 @@ function escapeToHome() {
   if (window.__writingHide) window.__writingHide(); // 2026-09-30 写作面板互斥
   window.__companyRoomsHide?.(); window.__profileHide?.();
   window.__rulesHide?.(); // 独立页面互斥
+  window.__codeagentAccountsHide?.(); // Token 页也要收：Ctrl+Alt+Home、指令面板「回到主界面」、点会议通知回主页时它原来会盖在上面（12-16 浮层扫描）
   if (window.__ranHide) window.__ranHide(); // 2026-09-04 RAN 工作台面板互斥
   if (fileManagerPanel) fileManagerPanel.close();
   shellController.escapeToHome();

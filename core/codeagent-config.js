@@ -61,9 +61,10 @@ function configDirEnvName(env = process.env, provider = hubProviderConfig()) {
 // 注册表读不出来、出错时一律忽略：宁可落到 ~/.cac，也不回到号 1。
 // 变量名本身照旧用：启动 CodeAgent 时由 Hub 把真正的配置目录显式写进这个变量。
 function resolveCodeAgentConfig(env = process.env, provider = hubProviderConfig(), { decision = inheritedDecision, discovered = discoveredCommand } = {}) {
-  const envCommand = cleanString(env.AI_HUB_CODEAGENT_COMMAND);
+  // 指定的是安装目录里的 Node 运行时（codeagent-node.exe）或辅助程序：换成同一份安装的正确入口，找不到当没指定（2026-12-16）。
+  const envCommand = entryCommand(cleanString(env.AI_HUB_CODEAGENT_COMMAND), env);
   const isIde = file => path.isAbsolute(file) && require('./tool-discovery/ide-shell').isIdeShell(file);
-  const explicitCommand = [envCommand, cleanString(provider.command)].find(c => c && !isIde(c)) || '';
+  const explicitCommand = [envCommand, entryCommand(cleanString(provider.command), env)].find(c => c && !isIde(c)) || '';
   // 1.2605.01-IN（3.0 首版）的启动命令叫 cac，之后改名 codeagent（公司回执 Q-1028-06，FAQ 原文）。没指定命令、PATH 里没有 codeagent 但有 cac 时用 cac。
   const onPath = !commandOnPath(DEFAULT_COMMAND, env) && commandOnPath(LEGACY_COMMAND, env) ? LEGACY_COMMAND : DEFAULT_COMMAND;
   // 指定的是完整路径但文件已经不在（被卸载 / 移动）：不再一直报错，回到自动发现的结果（2026-11-07）。
@@ -291,8 +292,15 @@ function clearCommandCache() { pathLookups.clear(); }
 let discoveredCommand = null;
 function setDiscoveredCommand(file) { discoveredCommand = cleanString(file) || null; clearCommandCache(); }
 function getDiscoveredCommand() { return discoveredCommand; }
+// 完整路径是 Node 运行时、卸载程序这类「不是入口」的文件时换成同一份安装的正确入口（core/codeagent-entry.js），找不到返回 ''。
+// 旧版本存下的错误选择（手动选中了 codeagent-node.exe）升级后在这里自动纠正，不用同事自己改设置。
+// 只写命令名的（codeagent-node、cacu.bat）按 PATH 找到文件再纠正，找不到当没指定（审查 P1）。
+function entryCommand(command, env = process.env) {
+  if (!command) return command;
+  return require('./codeagent-entry').entryOrSelf(command, { resolve: name => commandFile(name, env, { skipIde: false }) });
+}
 function discoveredFor(discovered, onPath, env) {
-  const file = cleanString(discovered);
+  const file = entryCommand(cleanString(discovered), env);
   if (!file || !path.isAbsolute(file) || !commandFile(file, env)) return '';
   // 旧版本可能把 IDE 版的壳选中并记住了（Issue #54）：不用它，回到 PATH 与配置。
   if (require('./tool-discovery/ide-shell').isIdeShell(file)) return '';
