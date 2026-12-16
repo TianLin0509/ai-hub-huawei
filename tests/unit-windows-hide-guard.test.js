@@ -59,3 +59,46 @@ test('主进程的桌面卡、Windows toast、托盘气球共用关闭通知策�
   assert.match(source, /canShow: payload => desktopNoticesAllowed\(payload\)/);
   assert.match(source, /if \(desktopNoticesAllowed\(\{ tone: r.state[\s\S]*?new \(require\('electron'\).Notification\)/);
 });
+
+test('命令文本里的 Start-Process 要带 -WindowStyle Hidden（12-16 绿区实测：外壳方式起 ssh 会弹出标题为 ssh.exe 路径的终端窗口）', () => {
+  const { scanStartProcess } = require('../scripts/check-windows-hide');
+  const bad = "const ps = `Start-Process -FilePath '${ssh}' -ArgumentList $a -WindowStyle Normal`;\n";
+  assert.deepEqual(scanStartProcess(bad, 'core/x.js'), [{ file: 'core/x.js', line: 1, call: 'Start-Process' }]);
+  assert.deepEqual(scanStartProcess("const ps = \"Start-Process -FilePath git.exe -ArgumentList 'fetch'\";\n", 'main/y.js').length, 1);
+  assert.deepEqual(scanStartProcess("const ps = \"Start-Process -FilePath $f -WindowStyle Hidden\";\n", 'core/x.js'), []);
+  assert.deepEqual(scanStartProcess("const a = ['-Command', 'Start-Process powershell -WindowStyle','Hidden'];\n", 'core/x.js'), []);
+  assert.deepEqual(scanStartProcess('// AI 用 Start-Process 打开文稿时\n', 'core/x.js'), []);
+  // 故意可见的只认钉死的那几处，换个文件就不放行
+  const runAs = "const s = \"$p=Start-Process -FilePath $env:I -Verb RunAs -Wait\";\n";
+  assert.deepEqual(scanStartProcess(runAs, 'main/weclaw-link-service.js'), []);
+  assert.equal(scanStartProcess(runAs, 'core/other.js').length, 1);
+});
+
+test('Start-Process 按每次调用判定（第二轮核对：换行、内外层、同行两次、大小写、放行次数）', () => {
+  const { scanStartProcess } = require('../scripts/check-windows-hide');
+  const n = (src, file = 'core/x.js') => scanStartProcess(src, file).length;
+  // 隐藏参数续到下一行：不误报
+  assert.equal(n("const s = 'Start-Process -FilePath $f `\n  -WindowStyle Hidden';\n"), 0);
+  // 外层 PowerShell 隐藏、内层 Start-Process 不隐藏：要报
+  assert.equal(n("run('powershell.exe', ['-WindowStyle', 'Hidden', '-Command', 'Start-Process -FilePath ssh.exe']);\n"), 1);
+  // 同一行两次启动只隐藏一次：报一次
+  assert.equal(n("const s = 'Start-Process a.exe -WindowStyle Hidden; Start-Process b.exe';\n"), 1);
+  // 小写命令同样要报；嵌在别的词或正则列表里的不算
+  assert.equal(n("const s = 'start-process ssh.exe';\n"), 1);
+  assert.equal(n("const m = /CLI_MODE=(private-desktop-start-process|hidden)/;\nconst re = 'kill|start-process|spps';\n"), 0);
+  // JS 模板插值里的 } 不截断语句
+  assert.equal(n("const s = `$p = Start-Process -FilePath ${q(t)} -ArgumentList '/S' -WindowStyle Hidden`;\n"), 0);
+  // 放行有次数上限：同文件第二处 RunAs 要报
+  const runAs = "const s = \"Start-Process -FilePath $env:I -Verb RunAs -Wait\";\n";
+  assert.equal(n(runAs, 'main/weclaw-link-service.js'), 0);
+  assert.equal(n(runAs + runAs, 'main/weclaw-link-service.js'), 1);
+});
+
+test('Start-Process 引号内参数里的 ; 和 | 不截断语句（第三轮核对）', () => {
+  const { scanStartProcess } = require('../scripts/check-windows-hide');
+  const n = src => scanStartProcess(src, 'core/x.js').length;
+  assert.equal(n("const s = \"Start-Process powershell.exe -ArgumentList '-Command Write-Output 1; exit' -WindowStyle Hidden\";\n"), 0);
+  assert.equal(n("const s = \"Start-Process powershell.exe -ArgumentList '-Command Get-Date | Out-File x' -WindowStyle Hidden\";\n"), 0);
+  // 引号外的 ; 仍是语句结束：后面的 -WindowStyle Hidden 不算这次调用的
+  assert.equal(n("const s = \"Start-Process ssh.exe -ArgumentList 'a'; Write-Output -WindowStyle Hidden\";\n"), 1);
+});

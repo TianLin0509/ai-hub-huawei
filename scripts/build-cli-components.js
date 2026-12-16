@@ -406,6 +406,56 @@ async function buildNpmTarball(p, dir, staging) {
   return { file: dest, bytes: got.bytes, sha256: got.sha256 };
 }
 
+// 缺的必需 peer → 版本范围（同名取第一个声明的范围），用于补装。
+function missingPeerSpecs(nm) {
+  const out = {};
+  for (const g of missingPeers(nm, { detail: true })) if (!out[g.name]) out[g.name] = g.range;
+  return out;
+}
+
+// 包里每个包声明的必需 peer 依赖（peerDependenciesMeta 里没标 optional 的）都要能按 Node 解析规则找到（自己目录往上逐级 node_modules）。
+function missingPeers(nm, { detail = false } = {}) {
+  const gaps = [];
+  const pkgDirs = [];
+  const walk = dir => {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      if (n.startsWith('.')) continue;
+      const d = path.join(dir, n);
+      if (n.startsWith('@')) { walk(d); continue; }
+      if (fs.existsSync(path.join(d, 'package.json'))) { pkgDirs.push(d); const inner = path.join(d, 'node_modules'); if (fs.existsSync(inner)) walk(inner); }
+    }
+  };
+  walk(nm);
+  const resolvable = (from, name) => {
+    for (let d = from; d.startsWith(nm) || d === path.dirname(nm); d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, 'node_modules', ...name.split('/'), 'package.json'))) return true;
+      if (d === path.dirname(d)) break;
+    }
+    return fs.existsSync(path.join(nm, ...name.split('/'), 'package.json'));
+  };
+  for (const d of pkgDirs) {
+    let pj; try { pj = JSON.parse(fs.readFileSync(path.join(d, 'package.json'), 'utf8')); } catch { continue; }
+    const meta = pj.peerDependenciesMeta || {};
+    for (const name of Object.keys(pj.peerDependencies || {})) if (!meta[name]?.optional && !resolvable(d, name)) gaps.push(detail ? { name, range: pj.peerDependencies[name] || '*', by: pj.name } : `${pj.name} 要 ${name}`);
+  }
+  return gaps;
+}
+
+// 真起一次 app-boot：按 dsh 入口包的依赖把 @deepseek-ai/*app-boot* 动态 import 一遍（只加载模块、不跑会话），漏装依赖在这里就报出来。
+async function dshBootProbe(root) {
+  const scope = path.join(root, 'node_modules', '@deepseek-ai');
+  const boots = fs.existsSync(scope) ? fs.readdirSync(scope).filter(n => /app-boot/.test(n)) : [];
+  for (const b of boots) {
+    const code = `import(${JSON.stringify('@deepseek-ai/' + b)}).then(()=>console.log('boot-ok'),e=>{console.error(e&&e.code||'',e&&e.message);process.exit(3)})`;
+    const out = await run(process.execPath, ['--input-type=module', '-e', code], { cwd: root }).catch(error => { throw new Error(`DSH 运行环境试加载 @deepseek-ai/${b} 失败：${error.message}`); });
+    if (!/boot-ok/.test(String(out))) throw new Error(`DSH 运行环境试加载 @deepseek-ai/${b} 没有回报成功`);
+    log(`试加载 @deepseek-ai/${b}：通过`);
+  }
+  if (!boots.length) log('DSH 运行环境里没有 app-boot 包，跳过试加载');
+}
+
 async function buildDsh(p, dir, staging, o) {
   let root = o.dshFrom;
   if (!root) {
@@ -417,9 +467,25 @@ async function buildDsh(p, dir, staging, o) {
     const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     if (!fs.existsSync(npmCli)) throw new Error('找不到 npm：' + npmCli);
     log(`npm install @deepseek-ai/dsh@${p.dsh} @deepseek-harness-tui/dsh-tui@${p.tui}（${o.registry}）…`);
-    await run(process.execPath, [npmCli, 'install', '--omit=dev', '--no-audit', '--no-fund', '--registry', o.registry], { cwd: root });
+    // 12-16 DSH 0.3 坏包：legacy-peer-deps 跳过了 peer 依赖（dsh-app-boot 静态 import 的 cordis-plugin-group 没装），启动即 ERR_MODULE_NOT_FOUND。
+    // 不能直接关 legacy-peer-deps：npm 11 的 arborist 解析这棵树的 peer 时会崩（can-place-dep: Cannot read properties of null (reading 'children')）。
+    // 做法：照旧 legacy 装一遍，再把缺的必需 peer 按它声明的版本范围写成顶层依赖补装，最多补 3 轮。
+    const install = () => run(process.execPath, [npmCli, 'install', '--omit=dev', '--no-audit', '--no-fund', '--legacy-peer-deps', '--registry', o.registry], { cwd: root });
+    await install();
+    for (let round = 1; round <= 3; round++) {
+      const want = missingPeerSpecs(path.join(root, 'node_modules'));
+      if (!Object.keys(want).length) break;
+      log(`补装 peer 依赖（第 ${round} 轮）：${Object.entries(want).map(([k, v]) => `${k}@${v}`).join(' ')}`);
+      const pj = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+      pj.dependencies = { ...pj.dependencies, ...want };
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify(pj, null, 2));
+      await install();
+    }
   }
   for (const rel of p.install.check) if (!fs.existsSync(path.join(root, ...rel.split('/')))) throw new Error('DSH 运行环境不完整：' + rel);
+  const peerGaps = missingPeers(path.join(root, 'node_modules'));
+  if (peerGaps.length) throw new Error('DSH 运行环境缺 peer 依赖（启动会 ERR_MODULE_NOT_FOUND）：' + peerGaps.slice(0, 8).join('；'));
+  await dshBootProbe(root);
   const entries = listTree(path.join(root, 'node_modules'), 'node_modules');
   for (const name of ['package.json', 'package-lock.json']) if (fs.existsSync(path.join(root, name))) entries.push({ name, file: path.join(root, name) });
   log(`打包 DSH 运行环境：${entries.length} 个文件…`);
@@ -563,4 +629,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error('[cli-components] 失败：' + error.message); process.exit(1); });
-module.exports = { parseArgs, loadBase, resolveBase, mergeComponents, assertKept };
+module.exports = { parseArgs, loadBase, resolveBase, mergeComponents, assertKept, missingPeers, missingPeerSpecs, dshBootProbe };

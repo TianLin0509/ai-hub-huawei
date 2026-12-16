@@ -15,6 +15,9 @@ const HOST_SUMMARY_GAP_MS = 60 * 1000;
 const SEEN_GREETS_MAX = 200;
 const MANUAL_STATUS_TTL_MS = 2 * 60 * 60 * 1000;
 const PAGE_CLOSE_GRACE_MS = 5 * 60 * 1000;
+const PET_ROLE_PULSE_DEBOUNCE_MS = 10 * 1000;
+// 换形象补发之间至少隔 15 分钟：每小时最多 4 次补发 + 1 次例行，不碰收件机每来源每小时 6 次的限流。
+const PET_ROLE_PULSE_GAP_MS = 15 * 60 * 1000;
 
 function createLivePrefsStore(file, now = Date.now) {
   let state = null;
@@ -550,6 +553,25 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       ipcMain.handle('community:' + name, async (_e, req = {}) => { try { return await fn(req || {}); } catch (e) { return { ok: false, error: e.message }; } });
     }
   }
+  // 换桌宠形象（#2785）：去抖约 10 秒后补发一次心跳，榜单上的形象不用等下一次例行心跳；社区关着（未同意上报）绝不发。
+  // 两次补发至少隔 15 分钟，期间再换只记最后一次，到点只发最后选择；到点时形象与上次补发相同就不发。
+  let petRoleTimer = null, petRoleWant, petRoleSent, petRolePulsedAt = 0;
+  const pulseAllowed = () => !!(started && edition && isEnabled());
+  function notePetRoleChanged(role) {
+    if (!pulseAllowed()) return false;
+    petRoleWant = role;
+    if (petRoleTimer) timers.clearTimeout(petRoleTimer);
+    const gapLeft = petRolePulsedAt ? petRolePulsedAt + PET_ROLE_PULSE_GAP_MS - now() : 0;
+    petRoleTimer = timers.setTimeout(() => {
+      petRoleTimer = null;
+      if (!pulseAllowed() || (petRoleWant !== undefined && petRoleWant === petRoleSent)) return;
+      let sent = false;
+      try { sent = client.pulseNow?.() === true; } catch { /* 下一次例行心跳照样带上新形象 */ }
+      if (sent) { petRolePulsedAt = now(); petRoleSent = petRoleWant; }
+    }, Math.max(PET_ROLE_PULSE_DEBOUNCE_MS, gapLeft));
+    petRoleTimer?.unref?.();
+    return true;
+  }
   function start() {
     started = true;
     if (edition && isEnabled()) {
@@ -569,12 +591,13 @@ function createCommunityService({ dataDir, edition, version, profileController, 
       try { dept.stop?.(); } catch { /* 查询已结束 */ }
       if (hostTimer) { timers.clearTimeout(hostTimer); hostTimer = null; }
       if (statusWatchTimer) { timers.clearTimeout(statusWatchTimer); statusWatchTimer = null; }
+      if (petRoleTimer) { timers.clearTimeout(petRoleTimer); petRoleTimer = null; }
     },
-    setPageOpen, syncLiveWatch,
+    setPageOpen, syncLiveWatch, notePetRoleChanged,
     registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport, getLiveStatusInfo, setManualStatus,
     // 主进程已有事件上 +1（对话结果计数，core/turn-outcome.js）。
     diag,
   };
 }
 
-module.exports = { createCommunityService, formatGreetNotice, PAGE_CLOSE_GRACE_MS, _private: { createDiagCounter } };
+module.exports = { createCommunityService, formatGreetNotice, PAGE_CLOSE_GRACE_MS, PET_ROLE_PULSE_DEBOUNCE_MS, PET_ROLE_PULSE_GAP_MS, _private: { createDiagCounter } };

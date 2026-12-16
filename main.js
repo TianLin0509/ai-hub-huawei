@@ -2021,6 +2021,7 @@ function createWindow() {
         getLiveStatus: () => { try { communityServiceRef?.syncLiveWatch?.(); return communityServiceRef?.getLiveStatusInfo?.() || null; } catch { return null; } },
         setLiveStatus: st => { try { return communityServiceRef?.setManualStatus?.(st); } catch { return null; } },
         onEnabledChange: () => { try { communityServiceRef?.syncLiveWatch?.(); } catch (_) {} },
+        onRoleChange: role => { try { communityServiceRef?.notePetRoleChanged?.(role); } catch (_) {} },
         onPetted: () => { try { profileController?.notePet(); } catch { /* 个人页没启动 */ } },
         isAssistantBusy: () => {
           for (const s of sessionManager.sessions.values()) {

@@ -96,6 +96,61 @@ function scanSource(source, file = '') {
   return issues;
 }
 
+// PowerShell Start-Process inside command text. A console program started this way gets a fresh,
+// normally shown console; with Windows Terminal as the default terminal it pops up as a WT window
+// titled with the program path. On the green test machine (Win11 25H2, WT 1.18) this was the only
+// launch style that reproduced the 12-16 "C:\Windows\System32\OpenSSH\ssh.exe" window, while
+// Electron child_process launches (hidden or not, detached or not) never did. Require -WindowStyle
+// Hidden unless the visible window is the point (pinned below; widening needs review).
+// Each entry allows at most `max` visible launches in that file; a new one fails the guard.
+const VISIBLE_START_PROCESS = [
+  { file: 'main/weclaw-link-service.js', re: /-Verb\s+RunAs\b/, max: 1 }, // user-clicked upgrade: UAC prompt
+  { file: 'core/app-update/apply.js', re: /^\s*-FilePath\s+\$p\.exe\b/, max: 2 }, // relaunch Hub (GUI) after update
+  { file: 'core/company-assistant/service.js', re: /\bauth login\b/, max: 1 }, // WeLink sign-in: user scans the QR code here
+];
+// One invocation = from "Start-Process" to the end of its PowerShell statement (; | } or a line end
+// that is not continued with ` + , ( ), or the next Start-Process. Judged per invocation, so a
+// hidden outer PowerShell does not cover an unhidden inner Start-Process.
+function startProcessCalls(source) {
+  const text = source.split('\n').map(l => (/^\s*(?:\/\/|\/\*|\*(?!\*)|#)/.test(l) ? l.replace(/[^\n]/g, ' ') : l)).join('\n');
+  // A command token: not part of a longer word (private-desktop-start-process) or a regex list (|start-process|).
+  const starts = [...text.matchAll(/(?<![\w-])Start-Process(?=[ \t`])/gi)].map(m => m.index);
+  return starts.map((at, k) => {
+    const limit = Math.min(k + 1 < starts.length ? starts[k + 1] : text.length, at + 600);
+    let end = at + 'Start-Process'.length;
+    let quote = ''; // inside a quoted argument (-ArgumentList '-Command a; b | c'), ; and | are data
+    while (end < limit) {
+      const c = text[end];
+      if (c === '\n' && !/[`+,(]\s*$/.test(text.slice(at, end))) break;
+      if (quote) { if (c === quote) quote = ''; end++; continue; }
+      if (c === "'" || c === '"') { quote = c; end++; continue; }
+      if (c === '$' && (text[end + 1] === '{' || text[end + 1] === '(')) { // skip JS ${...} / PowerShell $(...) whole
+        let depth = 0;
+        for (end += 1; end < limit; end++) {
+          if ('{('.includes(text[end])) depth++;
+          else if ('})'.includes(text[end]) && --depth === 0) { end++; break; }
+        }
+        continue;
+      }
+      if (c === ';' || c === '|' || c === '}') break;
+      end++;
+    }
+    return { line: text.slice(0, at).split('\n').length, segment: text.slice(at, end) };
+  });
+}
+function scanStartProcess(source, file = '') {
+  const issues = [];
+  const used = new Map();
+  for (const { line, segment } of startProcessCalls(source)) {
+    if (/-W(?:indowStyle)?\W{0,4}Hidden\b/i.test(segment)) continue;
+    const args = segment.replace(/^Start-Process/i, '');
+    const allow = VISIBLE_START_PROCESS.find(a => a.file === file && a.re.test(args) && (used.get(a) || 0) < a.max);
+    if (allow) { used.set(allow, (used.get(allow) || 0) + 1); continue; }
+    issues.push({ file, line, call: 'Start-Process' });
+  }
+  return issues;
+}
+
 function scanTree(root) {
   const files = [];
   function walk(dir) {
@@ -108,7 +163,10 @@ function scanTree(root) {
   }
   for (const dir of ['main', 'core', 'scripts', 'renderer']) walk(path.join(root, dir));
   for (const name of fs.readdirSync(root)) if (/\.(?:c?js|mjs)$/.test(name)) files.push(path.join(root, name));
-  return files.flatMap(file => scanSource(fs.readFileSync(file, 'utf8'), path.relative(root, file).replace(/\\/g, '/')));
+  return files.flatMap(file => {
+    const source = fs.readFileSync(file, 'utf8'), rel = path.relative(root, file).replace(/\\/g, '/');
+    return [...scanSource(source, rel), ...(/^(?:main|core)\//.test(rel) ? scanStartProcess(source, rel) : [])];
+  });
 }
 
 function scanUnitTestSource(source, file = '') {
@@ -162,4 +220,4 @@ if (require.main === module) {
   console.log(JSON.stringify(issues, null, 2));
   process.exitCode = issues.length ? 1 : 0;
 }
-module.exports = { scanSource, scanTree, scanUnitTestSource, scanUnitTests };
+module.exports = { scanSource, scanStartProcess, scanTree, scanUnitTestSource, scanUnitTests };

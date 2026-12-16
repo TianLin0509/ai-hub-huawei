@@ -145,7 +145,8 @@ function registerStickers(ipcMain) {
       if (expired && result.cancelled) return {ok:false,error:'内源下载超时，请检查公司网络后重试。'};
       if (expired && result.fill?.e === 'cancelled') return {...result, fill:{e:'timeout'}};
       return result;
-    } catch {
+    } catch (err) {
+      console.error("[welink-stickers] job failed:", err && (err.stack || err.message));
       return {ok:false,count:0,error:'暂时读不到本机表情包，请检查安装目录后重试。'};
     } finally {
       clearTimeout(timer);

@@ -107,6 +107,8 @@ function createHubPetController({
   inMeeting = () => false,
   // 2026-12-09 实时工作状态联动：getLiveStatus() → { status, manual, reason }；setLiveStatus(status) → 同步更新广场手动状态（'' 恢复自动）。
   getLiveStatus = () => null, setLiveStatus = null, onEnabledChange = null,
+  // onRoleChange(role) → 形象真换了（#2785，社区据此尽快补发心跳，榜单形象不用等一小时）。
+  onRoleChange = null,
   // r27d：isQuotaLow() → 当前账号额度是否快用完（main.js 按账号用量读数判断，每次轮询都问，切号/重置后自动熄）。
   isQuotaLow = () => false,
   // softGpu() → 本次是否软件渲染：启动时关了硬件加速（core/gpu-mode.js 判定，main-bootstrap 记在 process 上），
@@ -2070,7 +2072,7 @@ function createHubPetController({
       sendMenuState();
       return;
     }
-    else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) settings.update({ role: a.role });
+    else if (a.type === 'role' && typeof a.role === 'string' && roles.installed(a.role)) updateSettings({ role: a.role });
     else return;
     evaluate();
     sendMenuState();
@@ -2275,6 +2277,13 @@ function createHubPetController({
     evaluate();
   }
 
+  // 换形象的两个入口（设置页 setSettings、右键菜单 menuAct）共用：形象真变了才通知（#2785）。
+  function updateSettings(patch, opts) {
+    const prevRole = settings.get().role;
+    settings.update(patch, opts);
+    const role = settings.get().role;
+    if ('role' in patch && role !== prevRole) { try { onRoleChange?.(role); } catch (_) {} }
+  }
   function setSettings(patch = {}) {
     // live：设置页正在拖大小滑块。只改内存、实时挪窗口，停下 300ms（或松手发来不带 live 的最后一次）再写一次盘（2026-10-18 审核：
     // 原来每 60ms 一次、每次写两遍盘）。
@@ -2325,7 +2334,7 @@ function createHubPetController({
       if (saved && !('position' in clean)) clean.position = convertSaved(saved, g0, geom(scale));
     }
     const prevShow = settings.get().showMode;
-    settings.update(clean, { persist: !live });
+    updateSettings(clean, { persist: !live });
     if ('showMode' in clean) hintNoticeMode(prevShow);
     if (reset || clean.position === null) savedDetached = false;
     if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
