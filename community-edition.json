@@ -42,10 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复若干细节问题",
-    "【功能与体验】新增功能与体验优化"
+    "修复若干细节问题"
   ],
-  "version": "5.6.346",
+  "version": "5.6.347",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
