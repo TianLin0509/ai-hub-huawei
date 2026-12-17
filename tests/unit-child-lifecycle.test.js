@@ -306,3 +306,18 @@ test('问一下：给了用途名就登记子进程，进程退出后注销', as
   assert.deepEqual(calls[0], ['reg', 'ask-aside', 'codeagent-print']);
   assert.ok(calls.some(c => c[0] === 'unreg'), '退出后注销：' + JSON.stringify(calls) + ' ' + (r && r.message));
 });
+
+test('用户点的登录（priority）排到后台取数前面；优先的之间按先来后到；超时文案不写「0 分钟」', async () => {
+  const lc = createChildLifecycle({ watchMs: 0, ...plenty, env: {} });
+  const r0 = await lc.acquire('edge', { purpose: '帖子取数' });
+  const order = [];
+  const take = (purpose, priority) => lc.acquire('edge', { purpose, priority, waitMs: 5000 }).then(rel => { order.push(purpose); return rel; });
+  const pA = take('考勤取数', false), pB = take('内源下载记录', false), pL1 = take('w3 登录 1', true), pL2 = take('w3 登录 2', true);
+  await new Promise(r => setTimeout(r, 10));
+  r0();
+  for (const p of [pL1, pL2, pA, pB]) (await p)();
+  assert.deepEqual(order, ['w3 登录 1', 'w3 登录 2', '考勤取数', '内源下载记录']);
+  const hold = await lc.acquire('edge');
+  await assert.rejects(lc.acquire('edge', { waitMs: 30 }), e => e.code === 'CHILD_QUEUE_TIMEOUT' && /1 秒/.test(e.message) && !/0 分钟/.test(e.message));
+  hold();
+});

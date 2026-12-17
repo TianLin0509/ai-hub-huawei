@@ -162,6 +162,77 @@ test('Edge 未登录 W3：打开 W3 登录 → 等待 → 登录成功后自动�
   assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0);
 });
 
+test('Edge 未登录 W3：「手动登录」不置灰、可连点，走 w3-login:manual，登好后自动重试领取', async () => {
+  let n = 0;
+  const t = setup({ handlers: {
+    'api-gateway:claim-free': () => (++n === 1 ? { ok: false, code: 'needs_login' } : { ok: true, target: 'default', gateway: { keySet: true, group: 'free', baseURL: GW, models: ['g'], model: 'g' } }),
+    'w3-login:manual': { state: 'logging-in', enabled: true } } });
+  await t.view.open(); await settle();
+  t.click('claim'); await settle();
+  assert.match(t.host.innerHTML, /data-cn="w3"[^>]*>打开 W3 登录<\/button><button type="button" class="lc-f1-conn-btn" data-cn="manual">手动登录</, '紧跟「打开 W3 登录」、次要样式');
+  t.click('manual'); await settle();
+  assert.equal(t.ipc.count('w3-login:manual'), 1);
+  assert.ok(t.toasts.some(x => /正在打开登录页/.test(x)), '点了立刻有提示');
+  assert.ok(!t.toasts.some(x => /已在默认浏览器打开/.test(x)), '真正打开前不说已打开（复审 Codex P1-4）');
+  assert.match(t.host.innerHTML, /等待 W3 登录…/);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn="manual"[^>]*disabled/, '等待中「手动登录」仍可点');
+  t.click('manual'); await settle();
+  assert.equal(t.ipc.count('w3-login:manual'), 2, '可连点，每次都交给主进程重开');
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 1, '只挂一个监听');
+  t.ipc.emit('w3-login:state', { state: 'ok' }); await settle();
+  assert.equal(n, 2, '登录成功自动重试');
+  assert.equal(t.view.status().free, 'ok');
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0);
+});
+
+async function manualCase(manualHandler, extraHandlers = {}) {
+  const t = setup({ handlers: { 'api-gateway:claim-free': { ok: false, code: 'needs_login' }, 'w3-login:manual': manualHandler, ...extraHandlers } });
+  await t.view.open(); await settle();
+  t.click('claim'); await settle();
+  t.click('manual'); await settle();
+  return t;
+}
+test('手动登录：IPC 抛异常时立即结束等待并清理监听', async () => {
+  const t = await manualCase(() => { throw new Error('boom'); });
+  assert.equal(t.view._state.w3Wait, false, '不再显示等待');
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0, '不残留监听');
+  assert.ok(t.toasts.some(x => /W3 登录未完成：w3 登录入口没有响应/.test(x)), t.toasts.join(' | '));
+  assert.doesNotMatch(t.host.innerHTML, /等待 W3 登录…/);
+});
+test('手动登录：主进程返回已暂停（不是 logging-in）时立即结束并说原因', async () => {
+  const paused = { state: 'need-login', paused: true, reason: 'signed-out', enabled: true };
+  const t = await manualCase(paused, { 'w3-login:status': paused });
+  assert.equal(t.view._state.w3Wait, false);
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0);
+  assert.ok(t.toasts.some(x => /W3 登录未完成：已退出 w3 登录/.test(x)), t.toasts.join(' | '));
+});
+test('手动登录：Edge 不支持登录通道（pipe-unsupported、enabled:false）就地说明，不打开模型网关网站', async () => {
+  const pipe = { state: 'error', reason: 'pipe-unsupported', enabled: false, pipeUnsupported: true };
+  const t = await manualCase(pipe, { 'w3-login:status': pipe });
+  assert.equal(t.sites.length, 0, '不另开网站');
+  assert.equal(t.view._state.w3Wait, false);
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0);
+  assert.ok(t.toasts.some(x => /Edge 不支持 HUB-H 的登录通道，HUB-H 没法保存 w3 登录/.test(x)), t.toasts.join(' | '));
+});
+test('手动登录：失败推送先于 IPC 旧回复到达时以推送为准，结束等待；浏览器等待时才说去浏览器里登', async () => {
+  let t;
+  const manual = () => {
+    t.ipc.emit('w3-login:state', { state: 'logging-in', reason: 'browser-waiting', enabled: true });
+    t.ipc.emit('w3-login:state', { state: 'error', reason: 'no-edge', parked: true, enabled: true });
+    return { state: 'logging-in', reason: 'browser-waiting', enabled: true }; // 返回那一刻生成的旧状态
+  };
+  t = setup({ handlers: { 'api-gateway:claim-free': { ok: false, code: 'needs_login' }, 'w3-login:manual': () => manual(),
+    'w3-login:status': { state: 'error', reason: 'no-edge', parked: true, enabled: true } } });
+  await t.view.open(); await settle();
+  t.click('claim'); await settle();
+  t.click('manual'); await settle();
+  assert.ok(t.toasts.some(x => /请在浏览器里完成 w3 登录/.test(x)), t.toasts.join(' | '));
+  assert.equal(t.view._state.w3Wait, false, '旧回复不把界面拉回等待');
+  assert.ok(t.toasts.some(x => /W3 登录未完成：本机没有找到 Edge/.test(x) && /重新确认/.test(x)), t.toasts.join(' | '));
+  assert.equal((t.ipc.listeners['w3-login:state'] || []).length, 0);
+  assert.equal(t.sites.length, 0);
+});
+
 test('W3 登录中心不可用：退回打开网站并提示', async () => {
   const t = setup({ handlers: { 'api-gateway:claim-free': { ok: false, code: 'needs_login' }, 'w3-login:login': { enabled: false } } });
   await t.view.open(); await settle();

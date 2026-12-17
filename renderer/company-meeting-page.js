@@ -19,7 +19,7 @@ const meetingSpeakers = require('../core/company-assistant/meeting-speakers');
 const GUESS_HINT = '按声音高低推测，可能不准，可点名字改';
 const { createStatusPuller } = require('./company-meeting-delta');
 const { createCaptionToggle } = require('./company-meeting-caption');
-const { rankSources, initialSource } = require('./meeting-source-pick');
+const { rankSources, initialSource, meetingRank } = require('./meeting-source-pick');
 // 会议页轮询（2026-11-25 后台开销）：显示时每 2.5 秒按版本增量拉（只回新增和改过的部分）；会议页隐藏时一律不拉，切回立即全量补齐；
 // 低开销模式下显示时放慢到 5 秒。录音、录屏、转写、理解、问答都在主进程和采集模块里跑，不靠这条轮询。
 const POLL_MS = 2500, POLL_LOW_OVERHEAD_MS = 5000;
@@ -675,6 +675,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     // 正在挑窗口（原窗口找不到后让人选的，或上次打开失败、点了「释放并重试」）：用当前选中的，不按名字覆回旧窗口。
     const picking = root.dataset.resumePick === li.id;
     if (!picking || !sourceList.length) await action('sources');
+    await protectionGate(''); // 加密会议先说清楚，不被「原窗口找不到」盖住
     const select = root.querySelector('[data-m="source"]'), same = !picking && sourceList.find(s => s.name && s.name === m.sourceName);
     if (same) { select.value = same.id; preview(); }
     else if (!picking) {
@@ -703,20 +704,68 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   // 并尽量说出是哪类程序在占用（只读进程名，从不结束别的程序）。
   async function openDevices(next, selected, audio, op) {
     el('release-retry').hidden = true;
+    await protectionGate(selected);
     message('正在打开共享画面…'); // 点下即有反馈；超过 2 秒由 MeetingCapture 报「已用 N 秒」，重试时报「正在释放并重试」
     try { await next.open(selected, audio); }
     catch (e) {
       if (e.code !== 'MEETING_DEVICE_BUSY') throw e;
       message('共享画面打不开，正在查看是哪类程序占着…');
-      let holders = [], timer;
+      let holders = [], guarded = false, timer, timer2;
+      // 同时核一次所选窗口是否刚被设了防录屏（列表是早先取的）。只对窗口核；查完占用程序后最多再等 1 秒，没结果就按原来的「被占用」说。
+      const asked = String(selected).startsWith('window:') ? Promise.resolve().then(() => call('meeting-protection-check', { ids: [selected] })).catch(() => null) : null;
       try { holders = (await Promise.race([call('meeting-device-holders'), new Promise(r => { timer = setTimeout(() => r(null), 4000); })]))?.holders || []; } catch (_) { /* 认不出就不写 */ }
       finally { clearTimeout(timer); }
+      if (asked) try { guarded = (await Promise.race([asked, new Promise(r => { timer2 = setTimeout(() => r(null), 1000); })]))?.results?.[selected] === true; } finally { clearTimeout(timer2); }
+      if (guarded) {
+        const src = sourceList.find(s => s.id === selected) || { id: selected, name: '' };
+        src.protected = true; src.recommended = false; renderSourceGrid(); preview();
+        throw protectedError(isMeetingWindow(src) ? PROTECTED_TEXT : PROTECTED_WINDOW_TEXT);
+      }
       // 原因写好了才亮出「释放并重试」：不出现「空提示条 + 按钮」，也不在查进程时就被点（那时整页还在忙）。
       lastStartOp = op; el('release-retry').hidden = false;
       // 程序名逐个翻译后再拼：整串「A、B」查不到词条，英文模式会露出中文；分隔符跟着界面语言走。
       const i18n = require('../core/i18n'), names = holders.map(h => i18n.translate(h)).join(i18n.isEnglish() ? ', ' : '、');
       throw new Error(holders.length ? `${e.message}。这台电脑上正开着：${names}，可以先关掉它的录屏或共享` : e.message);
     }
+  }
+  // 加密会议（会议发起人开了加密，会议软件给会议窗口设了系统级防录屏）：公司安全控制，Hub 不绕过。
+  // 12-17 定（B）：认出会议窗口开了防录屏就一律不录——画面和声音都不录，选屏幕也不录；只提示一句，不亮「释放并重试」。
+  // 别的（非会议）窗口开了防录屏：只是这个窗口录不了，换一个就行。
+  const PROTECTED_TEXT = '这场会议开了加密，HUB-H 不录制；请会后使用会议自带纪要';
+  const PROTECTED_WINDOW_TEXT = '所选窗口开了防录屏，HUB-H 不录制它的画面；请换一个窗口';
+  const isMeetingWindow = s => /^window:/.test(String(s?.id || '')) && meetingRank(s.name) < 2;
+  // encryptedSeen：上次核出「有加密会议」（含列表里没有的会议窗口）；只有再核明确「没有」才清掉，核不出来时仍按加密挡住。
+  let encryptedSeen = false;
+  const encryptedMeeting = () => sourceList.find(s => s.protected && isMeetingWindow(s)) || null;
+  function protectedError(text = PROTECTED_TEXT) {
+    el('release-retry').hidden = true;
+    return Object.assign(new Error(text), { code: 'MEETING_SOURCE_PROTECTED' });
+  }
+  // 开始 / 继续录制前按现状逐个核：列表里的云会议窗口和所选窗口（列表是早先取的，可能漏标或后来才开加密）。
+  // 有会议窗口开了防录屏 → 一律不录；只是所选的非会议窗口开了 → 这个窗口不录。都不去试打开设备。
+  // 已标了防录屏的：只有明确核出「没保护」才解除；核不出来（超时、出错）仍按防录屏挡住。没标的：核不出来就照原路。
+  // 核过且放行的结果 5 秒内复用（「开始」在转写确认前已核过，打开设备时不再核一遍）。
+  let gate = { key: '', at: 0 };
+  async function protectionGate(selected) {
+    // 选屏幕、列表里也没有会议窗口时同样要查：打开会议页后才进的加密会议不在列表里，只能靠枚举全部窗口认出。
+    const ids = [...new Set([...sourceList.filter(isMeetingWindow).map(s => s.id), ...(String(selected).startsWith('window:') ? [selected] : [])])];
+    const key = ids.join('|') || '-';
+    if (gate.key === key && Date.now() - gate.at < 5000 && !ids.some(id => sourceList.find(s => s.id === id)?.protected)) return;
+    if (ids.some(id => sourceList.find(s => s.id === id)?.protected)) message('正在确认会议是否开了加密…');
+    let timer;
+    const now = await Promise.race([Promise.resolve().then(() => call('meeting-protection-check', { ids })).catch(() => null), new Promise(r => { timer = setTimeout(() => r(null), 3000); })]).finally(() => clearTimeout(timer));
+    let changed = false;
+    for (const id of ids) {
+      const src = sourceList.find(s => s.id === id), v = now?.results?.[id];
+      if (typeof v !== 'boolean' || !src || !!src.protected === v) continue; // 核不出来：保留原标记
+      src.protected = v; src.recommended = rankSources([{ ...src, protected: v }])[0].recommended; changed = true;
+    }
+    if (changed) { renderSourceGrid(); preview(); }
+    if (now?.encrypted === true) encryptedSeen = true; else if (now?.encrypted === false) encryptedSeen = false;
+    if (encryptedSeen || encryptedMeeting()) throw protectedError();
+    const chosen = sourceList.find(s => s.id === selected);
+    if (chosen?.protected || (!chosen && now?.results?.[selected] === true)) throw protectedError(PROTECTED_WINDOW_TEXT);
+    gate = { key, at: Date.now() };
   }
   // 「释放并重试」：只停 Hub 自己还握着的采集（不在录的），再按上次的方式重新开始。
   async function releaseAndRetry() {
@@ -727,6 +776,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     // 选中的窗口编号失效（窗口关掉重开）时按原窗口名重找；找不到就让人重选，不静默退回列表第一项。
     const select = root.querySelector('[data-m="source"]'), keep = select.value, keepName = sourceList.find(s => s.id === keep)?.name || '';
     await action('sources');
+    await protectionGate(''); // 加密会议先说清楚，不被「原窗口找不到」盖住
     const again = sourceList.find(s => s.id === keep) || (keepName && sourceList.find(s => s.name === keepName));
     if (again) { select.value = again.id; renderSourceGrid(); preview(); }
     else if (keep) { lastStartOp = ''; throw new Error(`原来选的窗口「${keepName || '未记录'}」现在找不到了，请在下面重新选好要共享的窗口，再点开始`); }
@@ -755,11 +805,18 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (op === 'live') { evidenceRequest++; view('live'); return; }
     if (op === 'new') { if (capture?.running) throw new Error('请先点「结束会议」，没存完的内容会留在这一场里。'); selectMeeting(''); el('title').value = ''; el('title').focus({ preventScroll: true }); await action('sources'); return; }
     if (op === 'sources') {
+      if ([PROTECTED_TEXT, PROTECTED_WINDOW_TEXT].includes(root.querySelector('[data-m="message"]').textContent)) message(''); // 刷新后按新列表重新判断
       // 列表在独立小进程里取，第一次要 2–3 秒：网格还空着时先给一句进行中，失败时清掉（错误照常由外层提示）。
       const grid = el('source-grid'), firstLoad = !sourceList.length && grid && !grid.children.length;
       if (firstLoad) grid.innerHTML = '<p class="meeting-source-loading" role="status">正在列出可共享的窗口…</p>';
       let r; try { r = await call('meeting-sources'); } catch (error) { if (firstLoad && grid.querySelector('.meeting-source-loading')) grid.innerHTML = ''; throw error; }
-      const select = root.querySelector('[data-m="source"]'); sourceList = rankSources(r.sources); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview(); return; }
+      const select = root.querySelector('[data-m="source"]'), before = new Map(sourceList.map(s => [s.id, !!s.protected]));
+      // 这次没识别成：同一窗口沿用上次的防录屏标记，不当成「没保护」。
+      const unsure = new Set(r.protectionKnown === false ? (r.sources || []).map(s => s.id) : (r.unknownIds || []));
+      sourceList = rankSources((r.sources || []).map(s => unsure.has(s.id) && before.get(s.id) ? { ...s, protected: true } : s)); select.innerHTML = sourceList.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join(''); select.value = initialSource(sourceList, pickedSource); renderSourceGrid(); preview();
+      // 会议开了加密：刷新后就说一句（不自动换来源）。
+      if (!capture?.running) { if (encryptedMeeting()) { el('release-retry').hidden = true; message(PROTECTED_TEXT); } else if (sourceList.find(s => s.id === select.value)?.protected) { el('release-retry').hidden = true; message(PROTECTED_WINDOW_TEXT); } }
+      return; }
     if (op === 'install') { if (settingsOpen()) settingsNote('正在开始安装本地转写组件…'); await call('meeting-asr-install'); if (settingsOpen()) settingsNote('已开始安装本地转写组件，进度见下方；可以关掉设置，装好后自动补转写。'); await refresh(); return; }
     if (op === 'autoname') {
       message('正在补名…');
@@ -770,6 +827,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if (op === 'cancel-record-only') { el('record-only-confirm').hidden = true; const start = root.querySelector('[data-act="start"]'); start.disabled = false; start.focus({ preventScroll: true }); return; }
     if (op === 'start' || op === 'start-without-asr') {
       const selected = root.querySelector('[data-m="source"]').value; if (!selected) throw new Error('先刷新并选择共享窗口');
+      // 防录屏窗口在「只录不转写」确认之前就挡住，不先弹确认再报错。
+      try { await protectionGate(selected); } catch (e) { el('record-only-confirm').hidden = true; throw e; }
       if (op === 'start' && !state?.asr?.ready) {
         el('record-only-confirm').hidden = false;
         root.querySelector('[data-act="start-without-asr"]').focus({ preventScroll: true });
@@ -856,7 +915,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   // 共享窗口缩略图网格：只是原下拉框的另一种选法，选中后同步下拉框（2026-11-04 定稿 C）。
   const hasThumb = t => typeof t === 'string' && t.length > 0 && (!t.startsWith('data:') || (t.includes(',') && t.length > t.indexOf(',') + 8));
   function renderSourceGrid() {
-    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.name)}">${hasThumb(s.thumbnail) ? `<img src="${esc(s.thumbnail)}" alt="">` : '<span class="meeting-source-ph" aria-hidden="true"></span>'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : ''}${esc(s.name)}</span></button>`).join('');
+    el('source-grid').innerHTML = sourceList.map(s => `<button type="button" class="meeting-source" role="radio" data-source-id="${esc(s.id)}" title="${esc(s.protected ? `${s.name}：开了防录屏，画面不能被录制` : s.name)}">${hasThumb(s.thumbnail) ? `<img src="${esc(s.thumbnail)}" alt="">` : '<span class="meeting-source-ph" aria-hidden="true"></span>'}<span>${s.recommended ? '<em class="meeting-source-tag">推荐</em>' : s.protected ? '<em class="meeting-source-tag is-protected">防录屏</em>' : ''}${esc(s.name)}</span></button>`).join('');
   }
   // 「会议理解」tab 顶部：卡在哪、为什么、能点什么；会议 AI 用的是谁、来自哪里。
   function renderUnderstandingHealth(m) {
@@ -973,7 +1032,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const frame=e.target.closest('[data-play-at]');if(frame)void playAt(Number(frame.dataset.playAt),true).catch(e=>message(e.message));
       };
       root.addEventListener('click', onClick); settingsBlock.addEventListener('click', onClick);
-      root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
+      root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; if (root.querySelector('[data-m="message"]').textContent === PROTECTED_WINDOW_TEXT) message(''); preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
       // 「低开销」录制开关：打开页面时按上次选择、全局低开销模式和本机状态（显卡编码 / 可用物理内存 / 核数）定默认值；
       // 全局模式切换或探测完成时没在录就跟着刷新；用户手动改过就尊重（meeting-low-overhead.js）。
       applyLowOverhead();

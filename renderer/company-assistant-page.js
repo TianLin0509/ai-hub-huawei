@@ -790,6 +790,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (!busy && w3Ticker) { clearInterval(w3Ticker); w3Ticker = null; }
   }
   // 门户组的按钮：点下去立刻显示进行中，结束一定落到成功（刷新出数据）或失败（原因 + 下一步）。
+  let w3ManualRun = null; // 点过「手动登录」的那一次等待（再点就换成新的一次）
   async function w3Action(what, button) {
     if (what === 'open') { if (w3ui.st?.url) await ipcRenderer.invoke('open-external-url', w3ui.st.url); return; }
     if (what === 'feedback') { window.__hubFeedback?.open?.({ view: PT.FEEDBACK_VIEW, description: PT.feedbackText(w3ui.st?.lastResult || {}) }); return; }
@@ -797,6 +798,20 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       w3ui.w3 = { ...(w3ui.w3 || {}), state: 'logging-in' }; render();
       try { w3ui.w3 = await ipcRenderer.invoke('w3-login:login'); } catch { /* 结果以 w3-login:state 推送为准 */ }
       render(); return;
+    }
+    // 「手动登录」：和「登录 w3」同一条路（按钮转「正在登录 w3…」，结果走 w3-login:state 推送，登好后这里自动重读），只是改在默认浏览器里登。
+    // 进度与终态走共用的 w3-manual-login：状态以推送 / 最新 status 为准，不用 IPC 旧回复覆盖（复审 Codex P0-1、P1-4）。
+    if (what === 'w3manual') {
+      w3ui.w3 = { ...(w3ui.w3 || {}), state: 'logging-in' }; render();
+      w3ManualRun?.dispose();
+      const run = w3ManualRun = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => showMessage?.(text), onDone: async (s, info) => {
+        if (w3ManualRun === run) w3ManualRun = null;
+        if (!info.synthetic && s) w3ui.w3 = s;
+        else { try { w3ui.w3 = await ipcRenderer.invoke('w3-login:status'); } catch { /* 照旧 */ } }
+        if (!info.ok) showMessage?.(`w3 没有登录上：${info.text}`);
+        if (page && !page.hidden && data) render();
+      } });
+      return;
     }
     if (w3ui.busy) return;
     if (what === 'save-domain') {

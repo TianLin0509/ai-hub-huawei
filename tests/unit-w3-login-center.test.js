@@ -2452,3 +2452,339 @@ test('Chrome 按钮 r3-agy P1：等默认浏览器识别期间点取消，立刻
     assert.equal(h.calls.length, 0);
   } finally { await h.center.stop(); h.cleanup(); }
 });
+
+// ---------- 「手动登录」按钮（2026-12-17：w3 那一行永远在、永远能点） ----------
+test('手动登录：已登录也能点，直接用默认浏览器重登并回到已登录；IPC 有 w3-login:manual', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE, W3_PAGE], enable: false });
+  try {
+    h.center.login({ via: 'edge' }); await h.center._loginPromise();
+    assert.equal(h.center.status().state, 'ok');
+    const st = await h.center.manualLogin();
+    assert.deepEqual([st.state, st.reason], ['logging-in', 'browser-waiting'], '点了立刻显示当前步骤');
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.lastMethod], ['ok', 'browser']);
+    assert.equal(h.calls.length, 1, '开关没打开也走默认浏览器');
+    const imp = h.rec.launches[h.rec.launches.length - 1];
+    assert.deepEqual([imp.visible, imp.slotPriority, imp.slotWaitMs], [false, true, 180000], '写资料时排到后台取数前面、多等到 3 分钟');
+    const handlers = {};
+    h.center.registerIpc({ handle: (ch, fn) => { handlers[ch] = fn; } });
+    assert.equal(typeof handlers['w3-login:manual'], 'function');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录：正在登录时点，先停掉旧的一次再重开；不报失败，「登录并继续」等到新一次的结果', async () => {
+  let n = 0;
+  const h = browserHarness(o => {
+    n += 1;
+    if (n === 1) return new Promise(res => o.signal.addEventListener('abort', () => res({ ok: false, outcome: 'cancelled', reason: 'cancelled', fallback: false }), { once: true }));
+    return Promise.resolve({ ok: true, outcome: 'ok', cookies: [SSO] });
+  }, { script: [W3_PAGE] });
+  const fails = [], states = [];
+  h.center.on('login-failed', s => fails.push(s.reason));
+  h.center.on('state', s => states.push(s.state));
+  try {
+    const waiter = h.center.loginAndContinue('考勤', () => 'ran', { userInitiated: true });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(h.center.status().reason, 'browser-waiting');
+    states.length = 0;
+    const st = await h.center.manualLogin();
+    assert.equal(st.state, 'logging-in');
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+    assert.equal(h.calls.length, 2, '重新打开了一次默认浏览器');
+    assert.deepEqual(fails, [], '接管不算失败');
+    assert.ok(!states.includes('need-login'), '中间不闪「已取消」');
+    assert.deepEqual(await waiter, { ok: true, value: 'ran' });
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录：这台电脑用不了默认浏览器回传时改开 Edge 登录窗口，点击不落空', async () => {
+  const h = browserHarness(async () => { throw new Error('不该调用'); }, { script: [W3_PAGE], centerOpts: { openExternal: undefined } });
+  try {
+    const st = await h.center.manualLogin();
+    assert.deepEqual([st.state, st.reason], ['logging-in', 'opening-edge']);
+    const r = await h.center._loginPromise();
+    assert.equal(r.state, 'ok');
+    assert.equal(h.calls.length, 0);
+    assert.equal(h.rec.launches[0].visible, true);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录：Edge 不可用（兼容性设置）时照样开默认浏览器，就地给原因；凭据只暂存内存，修好后「重新确认」直接写进资料不用再登', async () => {
+  let block = 'edge-compat';
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  const fails = [];
+  h.center.on('login-failed', s => fails.push(s.reason));
+  try {
+    await h.center.manualLogin();
+    await h.center._loginPromise();
+    let r = h.center.status();
+    assert.equal(h.calls.length, 1, '照样打开了默认浏览器');
+    assert.deepEqual([r.state, r.reason, r.parked, r.edgeBlock], ['error', 'edge-compat', true, ''], '就地给原因，凭据已暂存');
+    assert.equal(h.rec.setCookies.length, 0, 'Edge 不可用时不写资料');
+    assert.ok(!fs.existsSync(path.join(h.dataDir, 'w3-login', 'parked.json')));
+    block = '';
+    await h.center.check({ reason: 'user' });
+    r = await (h.center._loginPromise() || Promise.resolve(h.center.status()));
+    assert.deepEqual([r.state, r.lastMethod, r.parked], ['ok', 'browser', false], '修好后重新确认：用暂存凭据登上');
+    assert.equal(h.calls.length, 1, '不用再开浏览器登一次');
+    assert.equal(fails.length, 1, '只有 Edge 不可用那次算失败');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录：等浏览器时已经修好 Edge（一键取消），带回后直接写进资料登上', async () => {
+  let block = 'edge-compat';
+  const h = browserHarness(async () => { block = ''; return { ok: true, outcome: 'ok', cookies: [SSO] }; }, { script: [W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  try {
+    await h.center.manualLogin();
+    const r = await h.center._loginPromise();
+    assert.deepEqual([r.state, r.lastMethod, r.parked], ['ok', 'browser', false]);
+    assert.equal(h.calls.length, 1);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录：Edge 不可用时暂存的凭据，退出登录立即清掉', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], centerOpts: { edgePrecheck: () => 'no-edge' } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, true);
+    await h.center.logout();
+    assert.equal(h.center.status().parked, false);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 「手动登录」复审修复（Codex r1 P0-2、P0-3、P1-1） ----------
+test('手动登录 r1 P0-3：免密收尾（关后台 Edge）期间被接管，旧的成功不触发等待者，结果由新的一次裁决', async () => {
+  let release = null, closing = null;
+  const gate = new Promise(r => { release = r; });
+  const startedClose = new Promise(r => { closing = r; });
+  const h = browserHarness(async o => new Promise(res => o.signal.addEventListener('abort', () => res({ ok: false, reason: 'cancelled', fallback: false }), { once: true })),
+    { script: [W3_PAGE, W3_PAGE], enable: false, beforeClose: ({ visible }) => { if (!visible && closing) { const c = closing; closing = null; c(); return gate; } } });
+  let ran = 0;
+  try {
+    const waiter = h.center.loginAndContinue('领取', () => { ran += 1; return 'ran'; }, { userInitiated: true, source: 'onboarding' });
+    await startedClose;
+    const pm = h.center.manualLogin();
+    await new Promise(r => setTimeout(r, 20));
+    release();
+    await pm;
+    assert.equal(h.center.status().state, 'logging-in', '新的一次在等浏览器');
+    assert.equal(ran, 0, '旧的免密成功不能触发后续业务');
+    h.center.cancel();
+    await h.center._loginPromise();
+    const w = await waiter;
+    assert.equal(w.ok, false);
+    assert.equal(ran, 0);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r1 P1-1：正在停旧的那次时点「取消」，不再拉起新的一次，只落一次「已取消」', async () => {
+  let release = null, closing = null;
+  const gate = new Promise(r => { release = r; });
+  const startedClose = new Promise(r => { closing = r; });
+  const h = browserHarness(async () => { throw new Error('不该调用'); },
+    { script: [W3_PAGE], beforeClose: () => { if (closing) { const c = closing; closing = null; c(); return gate; } } });
+  const fails = [];
+  h.center.on('login-failed', s => fails.push(s.reason));
+  try {
+    h.center.login({ via: 'edge' });
+    await new Promise(r => setTimeout(r, 30));
+    const pm = h.center.manualLogin();
+    assert.equal(h.center.status().reason, 'manual-switching');
+    h.center.cancel();
+    await startedClose.catch(() => {});
+    release();
+    const st = await pm;
+    assert.deepEqual([st.state, st.reason], ['need-login', 'cancelled']);
+    assert.equal(h.center._loginPromise(), null, '没有拉起新的登录');
+    assert.deepEqual(fails, ['cancelled'], '只通知一次失败');
+  } finally { release?.(); await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r1 P0-2：新手「登录并继续」被接管后按普通登录时长重排，不在旧期限到点时放弃', async () => {
+  const long = [];
+  const fake = { setTimeout(fn, ms) { if (ms >= 60000 + 300) { const id = { fn, ms, cleared: false, unref() {} }; long.push(id); return id; } return setTimeout(fn, ms); },
+    clearTimeout(id) { if (id && id.fn) { id.cleared = true; return; } clearTimeout(id); }, setInterval, clearInterval };
+  const h = browserHarness(o => new Promise(res => o.signal.addEventListener('abort', () => res({ ok: false, reason: 'cancelled', fallback: false }), { once: true })),
+    { script: [W3_PAGE], centerOpts: { newbieBudgetMs: 300, probeXgate: async () => 'absent', timers: fake } });
+  try {
+    let settled = null;
+    h.center.loginAndContinue('领取', () => 'ran', { userInitiated: true, source: 'onboarding', skipSilent: true }).then(r => { settled = r; });
+    await new Promise(r => setTimeout(r, 30));
+    const old = long.find(x => x.ms === 60000 + 300);
+    assert.ok(old, '新手等待者的兜底 = 期限 + 60 秒');
+    await h.center.manualLogin();
+    assert.equal(old.cleared, true, '接管时撤掉旧兜底');
+    const fresh = long.filter(x => !x.cleared && x.ms > 60000 + 300);
+    assert.ok(fresh.length >= 1, '按普通登录时长重排');
+    assert.equal(settled, null);
+    h.center.cancel();
+    await h.center._loginPromise();
+    await new Promise(r => setTimeout(r, 20));
+    assert.equal(settled && settled.ok, false, '新的一次取消后等待者收到失败');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// ---------- 「手动登录」复审 r2（Codex 2612170345）：暂存凭据只给「重新确认」用 ----------
+test('手动登录 r2 P0-1：暂存后再点「手动登录」作废旧暂存、重新开浏览器；暂存不被普通登录顺手用掉', async () => {
+  let block = 'edge-compat';
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE, W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, true);
+    block = '';
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.equal(h.calls.length, 2, '新的一次手动登录重新开浏览器（可能换账号），不导入旧暂存');
+    assert.deepEqual([h.center.status().state, h.center.status().parked], ['ok', false]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r2 P0-1：暂存期间用 Edge 窗口登上，旧暂存作废；之后「重新确认」不再导入它', async () => {
+  let block = 'no-edge';
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE, W3_PAGE, W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, true);
+    block = '';
+    h.center.login({ via: 'edge' }); await h.center._loginPromise();
+    assert.deepEqual([h.center.status().state, h.center.status().parked], ['ok', false]);
+    const sets = h.rec.setCookies.length;
+    await h.center.check({ reason: 'user' });
+    await (h.center._loginPromise() || Promise.resolve());
+    assert.equal(h.rec.setCookies.length, sets, '没有再导入旧暂存');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r2 P1-1/P1-5：暂存期间后台确认不覆盖「待重新确认」；首次暂存也能退出撤销', async () => {
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], centerOpts: { edgePrecheck: () => 'no-edge' } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    const before = h.center.status();
+    assert.deepEqual([before.state, before.reason, before.parked], ['error', 'no-edge', true]);
+    const launches = h.rec.launches.length;
+    await h.center.check({ reason: 'panel' });
+    await h.center.check({ reason: 'silent' });
+    const after = h.center.status();
+    assert.deepEqual([after.state, after.reason, after.parked], ['error', 'no-edge', true], '后台确认不改');
+    assert.equal(h.rec.launches.length, launches);
+    assert.equal(require('../core/w3-login/state').canLogout(after), true, '首次暂存也给「退出 w3 登录」');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r2 P1-2：重新确认时写资料排队超时，暂存保留，再点一次就能登上', async () => {
+  let block = 'edge-compat', failQueue = false;
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE, W3_PAGE], centerOpts: { edgePrecheck: () => block },
+    failIf: () => failQueue, failCode: 'CHILD_QUEUE_TIMEOUT' });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    block = ''; failQueue = true;
+    await h.center.check({ reason: 'user' }); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, true, '排队超时：暂存还在');
+    failQueue = false;
+    await h.center.check({ reason: 'user' }); await h.center._loginPromise();
+    assert.deepEqual([h.center.status().state, h.center.status().parked], ['ok', false]);
+    assert.equal(h.calls.length, 1, '始终只开过一次浏览器');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r2 P1-3：等浏览器期间已修好 Edge、但浏览器那边超时：报实际的超时，不再说 Edge 兼容性', async () => {
+  let block = 'edge-compat';
+  const h = browserHarness(async () => { block = ''; return { ok: false, reason: 'timeout', fallback: false }; }, { script: [W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    const st = h.center.status();
+    assert.deepEqual([st.state, st.reason, st.parked], ['need-login', 'timeout', false]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r3 P0-1：暂存 A 后业务登录换成 B、写资料失败，「重试」不会导入 A', async () => {
+  let block = 'no-edge', failImport = false;
+  const A = { ...SSO, value: 'A' }, B = { ...SSO, value: 'B' };
+  let who = A;
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [who] }), { script: [W3_PAGE, W3_PAGE], centerOpts: { edgePrecheck: () => block },
+    failIf: () => failImport, failCode: 'CHILD_QUEUE_TIMEOUT' });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, true);
+    block = ''; who = B; failImport = true;
+    h.center.login({ via: 'browser' }); await h.center._loginPromise();
+    assert.equal(h.center.status().parked, false, '新的一次登录开始即作废 A');
+    failImport = false;
+    await h.center.check({ reason: 'user' });
+    await (h.center._loginPromise() || Promise.resolve());
+    assert.ok(!h.rec.setCookies.some(c => c.cookies.some(x => x.value === 'A')), '从没把 A 写进资料');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+test('手动登录 r3 P1-3：Edge 已修好但浏览器那边失败（没带回凭据），照实说浏览器没登成，不说「已取消」', async () => {
+  let block = 'edge-compat';
+  const h = browserHarness(async () => { block = ''; return { ok: false, reason: 'cb-no-cookie', fallback: true }; }, { script: [W3_PAGE], centerOpts: { edgePrecheck: () => block } });
+  try {
+    await h.center.manualLogin(); await h.center._loginPromise();
+    assert.deepEqual([h.center.status().state, h.center.status().reason], ['error', 'browser-failed']);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
+// 2026-12-17 总负责人抽查：Edge 管道不可用的电脑上「手动登录」也要能用（照开默认浏览器，凭据暂存内存，修好后点「重新确认」写进）。
+async function breakPipe(h, clock) {
+  await h.center.check();
+  clock.now += 60000;
+  const st = await h.center.check();
+  assert.deepEqual([st.enabled, st.reason], [false, 'pipe-unsupported']);
+}
+test('手动登录：Edge 管道不可用时照样开默认浏览器，凭据暂存；修好后「重新确认」重试管道并直接写进资料', async () => {
+  const clock = { now: Date.now() };
+  let release = null;
+  const h = browserHarness(() => new Promise(r => { release = () => r({ ok: true, outcome: 'ok', cookies: [SSO] }); }), { script: [W3_PAGE], launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now, detectDefaultBrowser: async () => 'chrome' } });
+  try {
+    await breakPipe(h, clock);
+    const st = await h.center.manualLogin();
+    assert.deepEqual([st.state, st.reason], ['logging-in', 'browser-waiting'], '点了立刻有变化');
+    for (let i = 0; i < 1000 && !release; i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(h.center.status().edgeBlock, 'pipe-unsupported', '等浏览器时同时说明 Edge 不支持');
+    release();
+    await h.center._loginPromise();
+    let r = h.center.status();
+    assert.equal(h.calls.length, 1, '照样打开了默认浏览器');
+    assert.deepEqual([r.state, r.reason, r.parked, r.enabled], ['error', 'pipe-unsupported', true, false], '就地给原因，凭据已暂存');
+    assert.equal(h.rec.setCookies.length, 0, '管道不可用时不写资料');
+    const during = await h.center.check({ reason: 'user' });
+    assert.deepEqual([during.state, during.enabled], ['logging-in', false], '试管道期间对外仍算停用（会议室、功能页不误判）');
+    r = await (h.center._loginPromise() || Promise.resolve(h.center.status()));
+    assert.deepEqual([r.state, r.lastMethod, r.parked, r.enabled], ['ok', 'browser', false, true], '修好后重新确认：管道重试成功，用暂存凭据登上');
+    assert.equal(h.calls.length, 1, '不用再开浏览器登一次');
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+test('手动登录：管道仍不可用时「重新确认」照旧给原因，暂存凭据保留；后台确认不重试管道', async () => {
+  const clock = { now: Date.now() };
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 3, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
+  try {
+    await breakPipe(h, clock);
+    await h.center.manualLogin();
+    await h.center._loginPromise();
+    const launches = h.rec.launches.length;
+    await h.center.check({ reason: 'silent' });
+    assert.equal(h.rec.launches.length, launches, '后台确认不重试管道');
+    await h.center.check({ reason: 'user' });
+    const r = await (h.center._loginPromise() || Promise.resolve(h.center.status()));
+    assert.equal(h.rec.launches.length, launches + 1, '用户点重新确认：重试了一次管道');
+    assert.deepEqual([r.state, r.reason, r.parked, h.center.status().enabled], ['error', 'pipe-unsupported', true, false]);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+test('手动登录：管道不可用时「重新确认」后马上取消，登录中心仍停用、暂存保留、管道试运行权限收回', async () => {
+  const clock = { now: Date.now() };
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
+  try {
+    await breakPipe(h, clock);
+    await h.center.manualLogin();
+    await h.center._loginPromise();
+    const launches = h.rec.launches.length;
+    await h.center.check({ reason: 'user' });
+    h.center.cancel();
+    const r = await (h.center._loginPromise() || Promise.resolve(h.center.status()));
+    assert.deepEqual([r.state, r.reason, r.parked, r.enabled, r.pipeUnsupported], ['need-login', 'cancelled', true, false, true]);
+    const page = await h.center.withPage({}, async () => ({ ok: true }));
+    assert.equal(page.unavailable, true, '功能页仍按管道不可用处理');
+    assert.equal(h.rec.launches.length, launches, '取消后没有再试管道');
+  } finally { await h.center.stop(); h.cleanup(); }
+});

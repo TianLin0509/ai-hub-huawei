@@ -55,11 +55,13 @@ test('P1-2：装 Claude Code 时有下载进度和已用秒数，结束后监听
 
 test('P1-2：失败的下一步按钮与原因里说到的一致（没登录给 w3 登录窗口、领取失败给打开网站），原因做转义', () => {
   assert.ok(free.failureActions('needs_login').some(a => a.act === 'known:w3-login'));
+  assert.deepEqual(free.failureActions('needs_login').slice(0, 2).map(a => a.act), ['known:w3-login', 'known:w3-manual'], '「手动登录」紧跟 w3 登录窗口');
+  assert.ok(!free.failureActions('no_edge').some(a => a.act === 'known:w3-manual'), '不是没登录就不给手动登录');
   assert.ok(free.failureActions('no_edge').some(a => a.act === 'known:open-free-site'));
   const esc = v => String(v).replace(/</g, '&lt;');
   assert.match(free.failureHtml({ code: 'busy', error: '<b>占用</b>' }, esc), /&lt;b>占用/);
   const src = fs.readFileSync(path.join(root, 'renderer', 'hub-error-card.js'), 'utf8');
-  for (const act of ['known:w3-login', 'known:open-free-site', 'known:open-accounts', 'known:open-company-api']) assert.ok(src.includes(`act === '${act}'`), act + ' 有实现');
+  for (const act of ['known:w3-login', 'known:w3-manual', 'known:open-free-site', 'known:open-accounts', 'known:open-company-api']) assert.ok(src.includes(`act === '${act}'`), act + ' 有实现');
   assert.match(src, /say\('重试'\); button\.disabled = false;/, '失败后按钮立刻变「重试」并可点（复审 P2）');
 });
 

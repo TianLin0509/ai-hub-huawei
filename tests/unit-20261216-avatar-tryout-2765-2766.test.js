@@ -62,6 +62,16 @@ test('#2765 没有模型权限时试答立即失败给人话原因，不开 Code
   assert.ok(Date.now() - started < 3000);
 });
 
+test('#2765 补：功能模型显式选了 CodeAgent、个人号清单为空 → 预检提示带上原因', { timeout: 5000 }, t => {
+  const { dataDir, list } = personalFixture(t);
+  probe.writeEmptyCatalog(pool.personalModelsFile(dataDir));
+  const { f, world } = fleet(t, { featureRuntime: () => null });
+  const backends = { ...list(), codeagentAvailable: true, featureChoice: { choice: { kind: 'codeagent' }, selected: { kind: 'codeagent' } } };
+  const { agent } = f.preflight(world.owner, backends);
+  assert.equal(agent.ok, false);
+  assert.match(agent.label, /读不到任何可用模型/);
+});
+
 test('#2766 在途试答可取消：run 很快结束、会话关掉、在途位立即让出', { timeout: 5000 }, async t => {
   const { f, world, av } = fleet(t, { never: true });
   const running = f.runTryout(av.id, { question: '导出格式应该怎么选择？' });

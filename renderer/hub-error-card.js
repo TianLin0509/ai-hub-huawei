@@ -422,7 +422,24 @@ async function waitFor(fn, ms, step = 250) {
 }
 // 「改用免费模型继续」正在跑的那一趟（同一时间只跑一趟）。
 let freeModelRun = null;
+// 「手动登录」（主进程 w3-login:manual，正在登录就先停掉重开）：不参与统一禁用、不 8 秒置灰，可反复点，再点换成新的一次等待（复审 Codex 已知限制）。
+// 进度走共用的 w3-manual-login：真正打开前只说「正在打开登录页…」，浏览器 / Edge 窗口起来后再说去哪里登（复审 Codex P1-4）。
+const w3ManualRuns = new WeakMap();
+function runW3Manual(button, ipcRenderer) {
+  if (!button.dataset.w3Label) button.dataset.w3Label = button.textContent;
+  const label = button.dataset.w3Label;
+  const say = text => { if (button.isConnected) button.textContent = text; };
+  w3ManualRuns.get(button)?.dispose();
+  const run = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: say, onDone: (_s, info) => {
+    say(info.ok ? 'w3 已登录：点「重试」继续' : `w3 没有登录上：${info.text}`);
+    const t = setTimeout(() => { if (w3ManualRuns.get(button) === run) { w3ManualRuns.delete(button); say(label); } }, 8000);
+    t?.unref?.(); // 只为单测进程不被这 8 秒拖住；界面里无影响
+  } });
+  w3ManualRuns.set(button, run);
+  button.disabled = false;
+}
 async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlays }) {
+  if (act === 'known:w3-manual') return runW3Manual(button, ipcRenderer);
   const label = button.textContent;
   const say = text => { if (button.isConnected) button.textContent = text; };
   const done = (text, ms = 2600) => {
@@ -591,6 +608,7 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       const failed = r && (r.ok === false || r.state === 'error');
       return done(failed ? 'w3 登录窗口没打开：' + (r.reason || r.error || '未知原因') : '已打开：登录后点「重试」', 8000);
     }
+    // 「手动登录」见 runW3Manual（不走这里的统一禁用）。
     // CodeAgent 账号没有可用模型（core/known-issues.js codeagent-no-model）：打开「自有 API」，接部门网关或自己的接口。
     if (act === 'known:open-company-api') {
       if (typeof win?.__companyApiOpen !== 'function') return done('请到「设置 → 自有 API」接部门 API 网关或自己的接口', 6000);

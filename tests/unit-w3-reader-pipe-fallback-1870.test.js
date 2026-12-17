@@ -137,10 +137,11 @@ test('#1870 r11 P1-1: the isolated pipe switch shows the same status as a real b
     assert.equal(s.state, 'error');
     assert.equal(s.reason, 'pipe-unsupported');
     assert.equal(s.testHooks, true);
-    // 胶囊判据（renderer/w3-login-pill.js render()）：未启用且原因不是 pipe-unsupported 才移除胶囊。
+    // 胶囊判据（renderer/w3-login-pill.js render()）：未启用、原因不是 pipe-unsupported、也不是管道不可用（手动登录进行中原因会变）才移除胶囊。
     const src = fs.readFileSync(path.join(__dirname, '../renderer/w3-login-pill.js'), 'utf8');
-    assert.match(src, /if \(!status \|\| \(!status\.enabled && status\.reason !== 'pipe-unsupported'\)\) \{\s*pill\?\.remove\(\)/);
-    const removed = !s || (!s.enabled && s.reason !== 'pipe-unsupported');
+    assert.match(src, /if \(!status \|\| \(!status\.enabled && status\.reason !== 'pipe-unsupported' && !status\.pipeUnsupported\)\) \{\s*pill\?\.remove\(\)/);
+    assert.equal(s.pipeUnsupported, true);
+    const removed = !s || (!s.enabled && s.reason !== 'pipe-unsupported' && !s.pipeUnsupported);
     assert.equal(removed, false);
   } finally { await c.stop?.(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

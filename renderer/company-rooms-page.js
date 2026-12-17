@@ -446,7 +446,7 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     const w3Line = !w3 ? null
       : w3.state === 'logging-in' ? { text: retryLive ? '正在登录 w3（右上角的登录小窗）；登上后会自动再订一次。' : '正在登录 w3（右上角的登录小窗）。', tone: 'info', btn: cancelRetry }
         : retryLive ? { text: w3Retry.phase === 'booking' ? '已登录 w3，正在重试预订…' : w3Retry.phase === 'login' ? '等 w3 登录完成后自动再订一次（右上角胶囊可看登录进度）。' : '已登录 w3，正在准备重试预订…', tone: 'info', btn: cancelRetry }
-          : w3.needLogin ? { text: w3.paused ? 'w3 未登录（你在 HUB-H 里退出过），预订没成功。' : 'w3 未登录，预订没成功。', tone: 'warn', btn: button('login-w3', w3.retryable ? '登录 w3 并重试' : '登录 w3', 'pri', 'cr-btn-sm') }
+          : w3.needLogin ? { text: w3.paused ? 'w3 未登录（你在 HUB-H 里退出过），预订没成功。' : 'w3 未登录，预订没成功。', tone: 'warn', btn: button('login-w3', w3.retryable ? '登录 w3 并重试' : '登录 w3', 'pri', 'cr-btn-sm') + button('w3-manual', '手动登录', 'sec', 'cr-btn-sm') }
             : w3.netIssue && state.loginNeeded ? { text: '会议室网页没打开（内网或网络问题），不是登录问题；连上公司内网后再试。', tone: 'warn', btn: '' }
               : w3Recent ? { text: w3Retry.result + '。', tone: /成功/.test(w3Retry.result) ? 'info' : 'warn', btn: '' } : null;
     connection.hidden = !w3Line && !!state.connected && !state.error && !state.loginNeeded && !loginIssue && !loginOpen && state.capabilities?.includes('full-ui');
@@ -604,10 +604,22 @@ function createCompanyRoomsPage({ document, window, ipcRenderer, closeOtherPanel
     } catch (error) { slot('message').textContent = '自动查找没完成：' + error.message; }
     finally { busy = false; await refresh(); updateControls(); }
   }
+  let manualRun = null; // 点过「手动登录」的那一次等待（再点换成新的一次）
   async function act(op, b) {
     // w3 登录中心（2026-12-06）：预订用的是 HUB-H 的 w3 登录且它停在登录页时，页面上的「登录 / 检查登录」也走 w3 登录（登上后自动重试一次），不再开组件自己的登录窗。
     if (op === 'login' && state.connected && state.w3?.on && state.w3.needLogin) op = 'login-w3';
     if (op === 'cancel-w3-retry') { await call('room-w3-login', { cancel: true }); await refresh(); return; }
+    // 「手动登录」（复审 Codex P1-3）：只登录 w3，不自动重复预订——不经 room-w3-login，不新开预订重试授权（原有授权与防重复逻辑照旧）。
+    // 不受 busy 限制、不置灰，可反复点；进度写在提示行（真正打开前只说「正在打开登录页…」）。
+    if (op === 'w3-manual') {
+      manualRun?.dispose();
+      const run = manualRun = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => { slot('message').textContent = text; }, onDone: (_s, info) => {
+        if (manualRun === run) manualRun = null;
+        slot('message').textContent = info.ok ? 'w3 已登录；下次预订会用这份登录' : `w3 没有登录上：${info.text}`;
+        void refresh().then(() => updateControls()).catch(() => {});
+      } });
+      return;
+    }
     if (op === 'plan') { tab = 'plan'; render(); host.querySelector('[data-cr-new-room]')?.focus(); return; }
     if (busy && !['folder-data', 'folder-logs', 'folder-screenshots', 'clear-log'].includes(op)) return;
     if (op === 'find-cli') { await findCli(); return; }

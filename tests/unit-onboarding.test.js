@@ -439,11 +439,11 @@ test('新手兜底链界面（v2 §5）：第几步文案、浏览器那步满 2
   assert.deepEqual(ui.chainFixes({ chain: { active: false } }, 100000), []);
   // 失败后：取消过的给「换一种方式」（带下一步）；兼容层停驻给一键修复（整机级的不给）；都失败给一键反馈。
   const cancelled = ui.claimFixes('needs_login', { reason: 'browser-cancelled', chain: { active: false, nextStep: 'edge' } });
-  assert.deepEqual(cancelled.map(f => [f.act, f.step || '', !!f.alt]), [['w3-claim-next', 'edge', false], ['w3-claim', '', true]]);
-  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hkcu', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-fix-compat', 'w3-claim']);
-  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hklm', chain: { active: false } }).map(f => f.act), ['w3-claim']);
-  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'site', 'w3-feedback']);
-  assert.deepEqual(ui.claimFixes('w3_paused').map(f => f.act), ['w3-claim']);
+  assert.deepEqual(cancelled.map(f => [f.act, f.step || '', !!f.alt]), [['w3-claim-next', 'edge', false], ['w3-claim', '', true], ['w3-manual', '', true]]);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hkcu', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-fix-compat', 'w3-claim', 'w3-manual']);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'edge-compat', compatWhere: 'hklm', chain: { active: false } }).map(f => f.act), ['w3-claim', 'w3-manual']);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'w3-manual', 'site', 'w3-feedback']);
+  assert.deepEqual(ui.claimFixes('w3_paused').map(f => f.act), ['w3-claim', 'w3-manual']);
 });
 
 test('首页「先连上 AI」卡片：没登录给「登录 w3 并继续领取」；登录进行中给「改用小窗」「取消登录」', () => {
@@ -462,7 +462,7 @@ test('复审返工：写资料阶段文案与不给切步；⑤ 给打开网站�
   const imp = { state: 'logging-in', reason: 'browser-importing', chain: { active: true, steps: ['browser', 'edge'], step: 'browser', index: 0, nextStep: 'edge', stepStartedAt: 0 } };
   assert.equal(ui.chainLine(imp), '第 1/2 步 · 浏览器已登录，正在确认…');
   assert.deepEqual(ui.chainFixes(imp, 60000).map(f => f.act), ['w3-cancel'], '写资料时不给「改用小窗」');
-  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'site', 'w3-feedback']);
+  assert.deepEqual(ui.claimFixes('needs_login', { reason: 'chain-exhausted', chain: { active: false, nextStep: null } }).map(f => f.act), ['w3-claim', 'w3-manual', 'site', 'w3-feedback']);
   const hint = require('../renderer/home-connect-hint');
   const h = { mode: 'api-key' };
   const next = hint.hintHtml(h, { collapsed: true, claim: { available: true, error: 'x', code: 'needs_login', w3: { reason: 'browser-cancelled', chain: { active: false, nextStep: 'edge' } } } });
@@ -495,7 +495,7 @@ test('新手链 3 分钟上限界面：倒计时「最多再等 N 秒」、浏�
   assert.equal(ui.chainFixes(s, 100000)[0].label, '继续等');
   assert.equal(ui.chainLine({ ...s, chain: { ...s.chain, deadlineAt: 0 } }, 100000), '第 1/2 步 · 还在等你在浏览器里登录，登好会自动回来', '没期限不写倒计时');
   const timeout = ui.claimFixes('needs_login', { reason: 'newbie-timeout', chain: { active: false, nextStep: 'edge' } });
-  assert.deepEqual(timeout.map(f => f.act), ['w3-claim-next', 'w3-claim', 'site', 'w3-feedback']);
+  assert.deepEqual(timeout.map(f => f.act), ['w3-claim-next', 'w3-claim', 'w3-manual', 'site', 'w3-feedback']);
   const hint = require('../renderer/home-connect-hint');
   const busy = hint.hintHtml({ mode: 'api-key' }, { collapsed: true, claim: { available: true, busy: true, line: 'x', chainExtend: true, chainCancel: true } });
   assert.ok(busy.includes('data-home-connect="w3-extend">继续等<'));

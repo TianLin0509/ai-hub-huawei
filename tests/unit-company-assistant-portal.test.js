@@ -38,6 +38,9 @@ test('w3 登录中心开着时，没登录改成「登录 w3」', () => {
   const { line } = PT.portalStatus({ st: st({ ok: false, kind: 'login', needsLogin: true, at: new Date().toISOString() }), w3: { enabled: true } }, esc);
   assert.match(line, /门户需要先登录 w3/);
   assert.match(line, /data-ca="w3p:w3login"[^>]*>登录 w3</);
+  assert.match(line, /登录 w3<\/button><button type="button" class="ca-w3-btn" data-ca="w3p:w3manual">手动登录</, '「手动登录」紧跟「登录 w3」、次要样式');
+  const busy = PT.portalStatus({ st: st({ ok: false, kind: 'login', needsLogin: true, at: new Date().toISOString() }), w3: { enabled: true, state: 'logging-in' } }, esc).line;
+  assert.match(busy, /data-ca="w3p:w3manual">手动登录</, '正在登录时「手动登录」不置灰');
 });
 
 test('读取中：显示在做哪一步和已用秒数，不给重复点的按钮', () => {

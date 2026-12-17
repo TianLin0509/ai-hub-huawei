@@ -47,6 +47,10 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   const w3On = () => !!w3?.enabled;
   const w3Busy = () => w3?.state === 'logging-in';
   let w3Asked = false;
+  let manualRun = null; // 点过「手动登录」的那一次等待（再点就换成新的一次）
+  // 「手动登录」：默认浏览器打开 w3 登录页（正在登录就先停掉重开）；不置灰，可反复点。只跟在「登录 w3」和失败过的「测试免密登录」后面。
+  const w3ManualBtn = () => '<button type="button" class="att-btn" data-att="w3manual">手动登录</button>';
+  let loginTestFailed = false;
   const w3Fail = () => { let t = ''; try { t = require('../core/w3-login/state').reasonText(w3?.reason); } catch { t = ''; } return 'w3 没有登录上' + (t ? '：' + t : '，可点右上角 w3 查看原因'); };
   const elapsed = () => Math.max(0, Math.round((Date.now() - (busySince || Date.parse(status?.lastAttemptAt || '') || Date.now())) / 1000));
   // 每次重画后对一下：在读就走秒（包括打开页面时已经在读），读完或页面关掉就停（审查 P1-5）。
@@ -60,7 +64,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const r = status?.lastResult;
     if (!r || r.ok || !r.needsLogin || status.syncing || busySince) return '';
     if (w3On() && !r.edgeUnavailable) {
-      const b = `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>`;
+      const b = `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>${w3ManualBtn()}`;
       if (!compact) return '';
       if (dismissedAt && dismissedAt === r.at) return '';
       const head = status.lastSuccessAt ? `w3 登录已失效，数据停在 ${when(status.lastSuccessAt)}` : 'w3 未登录，考勤没读到';
@@ -359,7 +363,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         ${(status.lastResult?.needsDomain && !status.settings?.domain) || status.lastResult?.dnsFail ? domainRow() : ''}
         ${status.lastResult?.triedPages || (status.lastResult && !status.lastResult.ok && status.settings?.page && status.settings.page !== 'auto') ? `<div class="att-row"><span>考勤页</span>${pageSelect(status.settings?.page, 'quickPage')}<button type="button" class="att-btn primary" data-att="quick-page">保存并读取</button></div>` : ''}
         ${status.lastResult?.needsLogin && status.lastResult?.weclawHint === 'open' ? require('./weclaw-hint').hintHtml('data-att', 'att-btn', 'attendance') : ''}
-        <div class="att-row">${status.lastResult?.needsLogin && w3On() && !status.lastResult?.edgeUnavailable ? `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>` : status.lastResult?.needsLogin ? `<button type="button" class="att-btn primary" data-att="login"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '登录中…' : loginLabel()}</button>` + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : `<button type="button" class="att-btn primary" data-att="sync"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '读取中…' : '现在读取'}</button>`}</div></div>`;
+        <div class="att-row">${status.lastResult?.needsLogin && w3On() && !status.lastResult?.edgeUnavailable ? `<button type="button" class="att-btn primary" data-att="w3login"${w3Busy() ? ' disabled aria-busy="true"' : ''}>${w3Busy() ? '正在登录 w3…' : '登录 w3'}</button>${w3ManualBtn()}` : status.lastResult?.needsLogin ? `<button type="button" class="att-btn primary" data-att="login"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '登录中…' : loginLabel()}</button>` + require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin()) : `<button type="button" class="att-btn primary" data-att="sync"${status.syncing || busySince ? ' disabled aria-busy="true"' : ''}>${status.syncing || busySince ? '读取中…' : '现在读取'}</button>`}</div></div>`;
     }
     if (tab === 'calendar') return calendarHtml();
     if (tab === 'year') return yearHtml();
@@ -524,7 +528,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       <label class="att-field"><span>考勤页</span>${pageSelect(s.page, 'page')}</label>
       <p class="att-note">读取地址：${esc(status.url || '正在自动查找公司域名…')}${s.domainFrom && s.domainFrom !== 'settings' ? '（域名是自动找到的）' : ''}</p>
       ${status.records.length ? `<div class="att-row att-export-row"><span>导出全部打卡记录（${vm ? vm.days.length : 0} 天）</span><button type="button" class="att-btn" data-att="export" data-scope="all">导出 CSV</button></div>${exportResultHtml()}` : ''}
-      <div class="att-row"><button type="button" class="att-btn" data-att="login">测试免密登录</button>${require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin())}<span class="att-sp"></span><button type="button" class="att-btn" data-att="settings">取消</button><button type="button" class="att-btn primary" data-att="save">保存</button></div>
+      <div class="att-row"><button type="button" class="att-btn" data-att="login">测试免密登录</button>${loginTestFailed && w3On() ? w3ManualBtn() : ''}${require('./launch-field-hint').iconHintHtml(require('./credential-hints').attendanceLogin())}<span class="att-sp"></span><button type="button" class="att-btn" data-att="settings">取消</button><button type="button" class="att-btn primary" data-att="save">保存</button></div>
       ${status.log?.length ? (() => {
         // 读取记录默认收成一行摘要，点开再看最近 6 次（加了提醒开关后，设置面板要在一屏内放下）。
         const line = e => `<li><span>${when(e.at)}</span><span class="${e.ok ? 'ok' : 'bad'}">${e.ok ? '成功' : '失败'}</span><span>${e.ok ? `拿到 ${e.got} 天，新增 ${e.added}，更新 ${e.updated}${e.via === 'edge' ? '（无头 Edge）' : ''}${e.page === 'servicetime' ? '（OD 考勤页）' : ''}` : esc(e.error)}</span></li>`;
@@ -614,6 +618,18 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       render();
       return;
     }
+    // 「手动登录」：主进程 w3-login:manual 打开 w3 登录页（正在登录就先停掉重开），登好后主进程自动重读考勤。
+    // 进度与终态走共用的 w3-manual-login：w3 以推送 / 最新 status 为准，不用 IPC 旧回复覆盖（复审 Codex P0-1、P1-4）。
+    if (name === 'w3manual') {
+      w3Asked = false; manualRun?.dispose();
+      const run = manualRun = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => showMessage?.(text), onDone: (s, info) => {
+        if (manualRun === run) manualRun = null;
+        if (!info.synthetic && s) w3 = s;
+        showMessage?.(info.ok ? 'w3 已登录，正在重新读取考勤' : `w3 没有登录上：${info.text}`);
+        if (page && !page.hidden && status) render();
+      } });
+      return;
+    }
     if (name === 'login') {
       if (busySince) return;
       busySince = Date.now(); el.disabled = true; el.textContent = status?.lastResult?.edgeUnavailable ? '登录中…' : '免密登录中…';
@@ -621,6 +637,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       render();
       let r = null;
       try { r = await call('login'); } catch (e) { r = { ok: false, error: e.message }; } finally { busySince = 0; }
+      loginTestFailed = !r?.ok && !r?.viaWindow;
       await load().catch(() => {});
       if (r?.viaWindow) showMessage?.(r.ok ? `登录好了，读到 ${r.entry?.got ?? 0} 天打卡` : '没有登录成功：' + (r.error || '原因未知'));
       else showMessage?.(r?.ok ? `免密登录成功，读到 ${r.entry?.got ?? 0} 天打卡` : '没能免密登录：' + (r?.loginHint?.title || r?.error || '原因未知') + '，按页面提示处理后点「重试免密登录」');

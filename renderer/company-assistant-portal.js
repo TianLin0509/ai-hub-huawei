@@ -17,7 +17,7 @@ const FAILURES = {
   other: { title: '门户这次没读到', why: r => r.error || '', next: '点「重试」；连着几次都这样，点「一键反馈」，会带上门户日志。', acts: ['retry', 'feedback'] },
 };
 // w3 登录中心开着时，「没登录」引导右上角同一个 w3 登录（登一次门户、会议室、考勤、内源共用）。
-const W3_CENTER_LOGIN = { title: '门户需要先登录 w3', why: r => (r.loginHint?.text ? r.loginHint.text + ' ' : '') + 'w3 登录一次，门户、会议室、考勤、内源共用。', next: '点「登录 w3」，在弹出的公司官方登录页完成，登好后这里自动重读。', acts: ['w3login', 'retry', 'feedback'] };
+const W3_CENTER_LOGIN = { title: '门户需要先登录 w3', why: r => (r.loginHint?.text ? r.loginHint.text + ' ' : '') + 'w3 登录一次，门户、会议室、考勤、内源共用。', next: '点「登录 w3」，在弹出的公司官方登录页完成，登好后这里自动重读。', acts: ['w3login', 'w3manual', 'retry', 'feedback'] };
 
 function netWhy(r = {}) {
   const c = String(r.netError || '');
@@ -79,6 +79,8 @@ function portalStatus(ui, esc) {
     retry: `<button type="button" class="ca-w3-btn pri" data-ca="w3p:sync">重试</button>`,
     relogin: `<button type="button" class="ca-w3-btn pri" data-ca="w3p:relogin">重试免密登录</button>`,
     w3login: `<button type="button" class="ca-w3-btn pri" data-ca="w3p:w3login"${w3Busy ? ' disabled aria-busy="true"' : ''}>${w3Busy ? '正在登录 w3…' : '登录 w3'}</button>`,
+    // 「手动登录」：默认浏览器打开 w3 登录页（正在登录就先停掉重开），不置灰、可反复点。
+    w3manual: `<button type="button" class="ca-w3-btn" data-ca="w3p:w3manual">手动登录</button>`,
     portal: st.url ? `<button type="button" class="ca-w3-btn" data-ca="w3p:open">在浏览器打开门户</button>` : '',
     feedback: `<button type="button" class="ca-w3-btn" data-ca="w3p:feedback">一键反馈</button>`,
     w3url: `<span class="ca-w3-domain"><input type="text" data-w3-domain="w3" placeholder="w3. 开头的地址或公司域名，如 https://w3.corp.com/" aria-label="w3. 开头的地址或公司域名"${ui.domainErr ? ' aria-invalid="true"' : ''}><button type="button" class="ca-w3-btn pri" data-ca="w3p:save-domain">保存并继续</button></span>${ui.domainErr ? `<em class="ca-w3-err" data-w3-domain-err role="alert">${esc(ui.domainErr)}</em>` : ''}`,

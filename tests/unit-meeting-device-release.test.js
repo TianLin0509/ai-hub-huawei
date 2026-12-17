@@ -174,7 +174,7 @@ test('会议页：原因查完才亮「释放并重试」并清掉等待定时�
   const open = fn('openDevices');
   assert.ok(open.indexOf("call('meeting-device-holders')") < open.indexOf("el('release-retry').hidden = false"), '先查完占用程序再亮按钮');
   assert.match(open, /finally \{ clearTimeout\(timer\); \}/); assert.match(open, /message\('正在打开共享画面…'\)/);
-  assert.match(fn('selectMeeting'), /el\('release-retry'\)\.hidden = true; lastStartOp = '';/);
+  assert.match(fn('selectMeeting'), /el\('release-retry'\)\.hidden = true; (?:el\('use-screen'\)\.hidden = true; )?lastStartOp = '';/);
   assert.match(fn('releaseAndRetry'), /await action\('sources'\)/);
   const cont = fn('continueInterrupted');
   assert.match(cont, /same = !picking && sourceList\.find/, '续录重试不按名字覆回旧窗口');

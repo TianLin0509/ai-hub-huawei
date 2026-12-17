@@ -265,7 +265,9 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
 
   function slot(kind) { if (!slots.has(kind)) slots.set(kind, { used: 0, queue: [] }); return slots.get(kind); }
   // 申请一个名额：拿到返回 release()；排队超过 waitMs 或内存一直紧张时抛错（带 code，功能侧照常记一次失败、稍后自动重试）。
-  async function acquire(kind, { purpose = '', waitMs = 10 * 60000, memWaitMs = 120000, signal = null } = {}) {
+  // priority：用户亲手点的登录（2026-12-17，日志里后台 Edge 排队超时最多）：排到所有后台等待者前面（同为优先的按先来后到），
+  // 不抢正在用的实例，只是它一交还名额就轮到。
+  async function acquire(kind, { purpose = '', waitMs = 10 * 60000, memWaitMs = 120000, signal = null, priority = false } = {}) {
     const s = slot(kind), limit = lim[kind] || Infinity;
     const rejectLowMemory = error => {
       note({ pid: 0, kind, purpose }, '内存紧张，这次没开', { freeMB: error.freeMB });
@@ -275,14 +277,16 @@ function createChildLifecycle({ dataDir = '', env = process.env, limits = {}, no
       const error = lowMemoryError();
       if (error) rejectLowMemory(error);
     }
+    if (signal?.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' }); // 入队前已取消：不占队位（复审 Codex 限制）
     if (s.used >= limit) {
       const queued = new Promise((resolve, reject) => {
-        const waiter = { resolve, purpose, at: now() };
-        const timer = setTimeout(() => { s.queue.splice(s.queue.indexOf(waiter), 1); reject(Object.assign(new Error(`后台浏览器正被别的功能占用，排队超过 ${Math.round(waitMs / 60000)} 分钟，稍后自动重试`), { code: 'CHILD_QUEUE_TIMEOUT' })); }, waitMs);
+        const waiter = { resolve, purpose, at: now(), priority: !!priority };
+        const waited = waitMs >= 60000 ? `${Math.round(waitMs / 60000)} 分钟` : `${Math.max(1, Math.round(waitMs / 1000))} 秒`;
+        const timer = setTimeout(() => { s.queue.splice(s.queue.indexOf(waiter), 1); reject(Object.assign(new Error(`后台浏览器正被别的功能占用，排队超过 ${waited}，稍后自动重试`), { code: 'CHILD_QUEUE_TIMEOUT' })); }, waitMs);
         // 不 unref：排队是真实在等的事，要撑住事件循环（CI 上 unref 后进程提前结束、排队超时永不触发）
         waiter.resolve = () => { clearTimeout(timer); resolve(); };
         signal?.addEventListener?.('abort', () => { const i = s.queue.indexOf(waiter); if (i >= 0) { s.queue.splice(i, 1); clearTimeout(timer); reject(Object.assign(new Error('已取消'), { code: 'ABORT_ERR' })); } }, { once: true });
-        s.queue.push(waiter);
+        if (priority) { let i = 0; while (i < s.queue.length && s.queue[i].priority) i += 1; s.queue.splice(i, 0, waiter); } else s.queue.push(waiter);
       });
       // 先排上队再请闲着的实例收掉：它一交还名额，排在第一个的就拿到。
       closeIdle(`${purpose || kind} 在排队`);

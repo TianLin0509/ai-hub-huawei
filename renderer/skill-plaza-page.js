@@ -88,6 +88,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
   let pendingRefresh = false; // 扫描或操作进行中收到后台完成通知：记下，结束后补刷一次
   let raw = { plazaList: null, commCat: null }; // 两路原始目录，官方市场精品后到时重新合并
   let cloud = { enabled: false, loaded: false, loading: false, stats: null, items: [], needsLogin: false, stale: false, error: '' };
+  let w3ManualRun = null; // 点过「手动登录」：等这次登录落到终态（w3-manual-login），登好了重读官方市场
   let cloudSearch = null; // { query, loading, at, items, total, error, needsLogin }
   let busyAt = 0, busyTimer = null, pack = null; // pack: 一键装齐新人必装的进度 { total, done, current, at }
   const oneLine = t => String(t).split(/\r?\n/).map(x => x.trim()).filter(Boolean).join('；');
@@ -302,6 +303,16 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
         else if (op === 'w3-login') {
           b.disabled = true; b.textContent = '正在打开 w3 登录…';
           void ipcRenderer.invoke('w3-login:login').catch(() => {}).then(() => { cloudSearch = null; return loadCloud(true); }).then(() => { if (query.trim()) void runCloudSearch(); else renderGrid(); });
+        }
+        // 「手动登录」：默认浏览器打开 w3 登录页（主进程 w3-login:manual，正在登录就先停掉重开），不置灰、可反复点；登好后自动重读官方市场。
+        // 真正打开前只说「正在打开登录页…」，浏览器 / Edge 窗口起来后再说去哪里登；起不来就地给原因（复审 Codex P1-4）。
+        else if (op === 'w3-manual') {
+          w3ManualRun?.dispose();
+          const run = w3ManualRun = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => showMessage(text), onDone: (_s, info) => {
+            if (w3ManualRun === run) w3ManualRun = null;
+            if (info.ok) { cloudSearch = null; void loadCloud(true).then(() => { if (query.trim()) void runCloudSearch(); else renderGrid(); }); }
+            else showMessage(`w3 没有登录上：${info.text}`);
+          } });
         }
         else if (op === 'pack') void installPack();
         else if (op === 'share') { b.textContent = '正在打开…'; window.__communityOpenSkillShare?.(); }
@@ -541,7 +552,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, closeOtherPanels 
       const cs = cloudSearch && cloudSearch.query === q ? cloudSearch : null;
       if (!cs) html = `<span>本机和精选里没有想要的？</span><button type="button" class="spz-btn s p" data-spz="cloud-search">搜全公司官方市场「${esc(q)}」</button><em>回车也能搜</em>`;
       else if (cs.loading) html = `<span class="spz-spin" aria-hidden="true"></span><span>正在搜全公司官方市场「${esc(q)}」… 已用 <b data-spz-secs="${cs.at}">${secs(cs.at)} 秒</b>，通常 2–10 秒</span>`;
-      else if (cs.needsLogin) html = `<span>搜全公司官方市场要先登录 w3</span><button type="button" class="spz-btn s p" data-spz="w3-login">登录 w3</button>`;
+      else if (cs.needsLogin) html = `<span>搜全公司官方市场要先登录 w3</span><button type="button" class="spz-btn s p" data-spz="w3-login">登录 w3</button><button type="button" class="spz-btn s" data-spz="w3-manual">手动登录</button>`;
       else if (cs.error && !(cs.items || []).length) html = `<span class="bad">全公司官方市场这次没搜到：${esc(cs.error)}</span><button type="button" class="spz-btn s" data-spz="cloud-search" data-retry="1">重试</button>`;
       else html = `<span>全公司官方市场搜到 ${cs.total || (cs.items || []).length} 个，已并到下面${cs.total > (cs.items || []).length ? `（显示最相关的 ${(cs.items || []).length} 个）` : ''}</span><button type="button" class="spz-btn s" data-spz="cloud-search" data-retry="1">重新搜</button>`;
     } else if (category === 'newcomer' && !q && data) {

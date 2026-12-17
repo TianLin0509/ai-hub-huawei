@@ -372,5 +372,8 @@
   "停止试答": "Stop tryout",
   "已停止这次试答。": "Tryout stopped.",
   "已停止这次试答": "Tryout stopped",
-  "已停止这次试答，但后台会话没能关闭": "Tryout stopped, but the background session could not be closed"
+  "已停止这次试答，但后台会话没能关闭": "Tryout stopped, but the background session could not be closed",
+  "w3 登录页没打开：": "The w3 sign-in page didn't open: ",
+  "登录入口不可用": "sign-in entry unavailable",
+  "已在默认浏览器打开：登好后点「重试」": "Opened in your default browser. Sign in, then click Retry."
 }

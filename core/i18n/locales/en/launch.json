@@ -1211,5 +1211,6 @@
   "运行方式或账号还在保存，请稍候再按快速启动": "The run mode or account is still saving. Wait a moment, then use Quick start again.",
   "运行方式或账号还在保存，请稍候再点「创建」": "The run mode or account is still saving. Wait a moment, then click \"Create\".",
   "没能切回上次的运行方式，本次未启动；请检查运行方式后再点「创建」": "Couldn't switch back to the last run mode, so nothing was started. Check the run mode, then click \"Create\".",
-  "这串 Key 不是部门网关格式（部门网关 Key 以 sk- 开头），请在下方填上它的接口地址（通常以 /v1 结尾）再连接。": "This key isn't in the department gateway format (gateway keys start with sk-). Enter its API address below (usually ending in /v1), then connect."
+  "这串 Key 不是部门网关格式（部门网关 Key 以 sk- 开头），请在下方填上它的接口地址（通常以 /v1 结尾）再连接。": "This key isn't in the department gateway format (gateway keys start with sk-). Enter its API address below (usually ending in /v1), then connect.",
+  "已在默认浏览器打开 w3 登录页，登好会自动回到 HUB-H": "The w3 sign-in page is open in your default browser; HUB-H picks up automatically once you sign in"
 }

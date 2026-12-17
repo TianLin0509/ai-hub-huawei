@@ -66,10 +66,26 @@ function createMeetingHandlers(service) {
     // 画面被占用时的提示：只读进程名，认出常见录屏、投屏、远程控制软件；从不结束任何进程。
     'meeting-device-holders': async () => ({ ok: true, holders: await require('./meeting-device-holders').listHolders() }),
     // 在独立小进程里取，不让 desktopCapturer 把整个 Hub 卡住 1–6 秒（core/company-assistant/desktop-sources.js）。
+    // 同时并行查哪些窗口被会议软件设了防录屏（capture-protection.js），打上 protected 标记；查不到就不打标，和原来一样。
     'meeting-sources': async () => {
+      const protection = require('./capture-protection').readProtectedWindows();
       const { sources, via, helperError } = await desktopSources().read({ types: ['window', 'screen'], thumbnailSize: { width: 320, height: 180 } });
       if (helperError) console.warn('[meeting] 独立进程取窗口列表失败，改在主进程取：' + helperError);
-      return { ok: true, sources, via };
+      // 列表取好后最多再等 0.5 秒：识别还没好就先按没保护返回，不拖慢刷新（开始前和打不开时还会再核）。
+      let grace; const { map, error } = await Promise.race([protection, new Promise(r => { grace = setTimeout(() => r({ map: new Map(), error: '列表取好 0.5 秒后识别还没结果，本次不标' }), 500); })]).finally(() => clearTimeout(grace));
+      if (error) console.warn('[meeting] 防录屏识别没做成（不影响选窗口）：' + error);
+      // protectionKnown=false：这次没识别成，页面对同一窗口沿用上次的标记，不当成「没保护」。
+      // unknownIds：这次没读出保护值的窗口，同样沿用上次的标记。
+      return { ok: true, sources: require('./capture-protection').markProtected(sources, map), via, protectionKnown: !error, unknownIds: [...(map.failed || [])].map(h => `window:${h}:0`) };
+    },
+    // 开始前按现状核：①逐个核所选窗口和列表里的云会议窗口（{ ids: ['window:<句柄>:0', …] }）；②同时枚举全部窗口，
+    // 看有没有开了防录屏的会议窗口（覆盖打开会议页后才进的加密会议，列表里还没有它）。
+    // 返回 { results: { <编号>: true | false | null }, encrypted: true | false | null }：null 都是「核不出来」，由页面按原标记处理。
+    'meeting-protection-check': async r => {
+      const cp = require('./capture-protection'), ids = (Array.isArray(r?.ids) ? r.ids : []).map(String).filter(id => cp.hwndOf(id));
+      const [map, all] = await Promise.all([cp.readWindowsAffinity(ids.map(cp.hwndOf)), cp.readProtectedWindows()]);
+      return { ok: true, encrypted: all.error ? null : cp.hasProtectedMeeting(all.map),
+        results: Object.fromEntries(ids.map(id => { const x = map.get(cp.hwndOf(id)); return [id, x && !x.error ? x.affinity !== 0 : null]; })) };
     },
   };
 }

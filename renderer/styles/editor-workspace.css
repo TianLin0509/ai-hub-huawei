@@ -40,10 +40,15 @@
 :root body .terminal-panel .composer .composer-secondary-actions { border:0; padding:0; }
 :root body .terminal-panel .composer .composer-secondary-actions button { border-radius:5px; }
 :root body .terminal-panel .composer .floating-input-send { width:32px; height:32px; border-radius:6px; box-shadow:none; }
-.composer-tools-popover { position:absolute; left:10px; bottom:44px; z-index:150; display:flex; flex-direction:column; gap:4px; min-width:154px; padding:7px; border:1px solid var(--border-mid); border-radius:8px; background:var(--surface-overlay); box-shadow:0 6px 24px #0001; }
+/* #2824：整体弹在输入框外沿上方，不盖住正在写的问题（原来 bottom:44px 落在输入区里） */
+.composer-tools-popover { position:absolute; left:10px; bottom:calc(100% + 4px); z-index:150; display:flex; flex-direction:column; gap:4px; min-width:154px; padding:7px; border:1px solid var(--border-mid); border-radius:8px; background:var(--surface-overlay); box-shadow:0 6px 24px #0001; }
 .composer-tools-popover[hidden] { display:none; }
 .composer-tools-popover button { text-align:left; border:0; border-radius:5px; background:transparent; color:var(--fg-default); padding:9px 12px; font:12px var(--font-sans); cursor:pointer; }
 .composer-tools-popover button:hover { background:var(--surface-hover); }
+/* #2824 返工：弹层打开时解开输入栏内容层（.geometry-locked 时 z-index:1）的层叠锁，并把整条输入栏抬到 150，
+   让弹层（150）压过输入框上方的排队条/提问卡（.codex-native-controls 40）、命令回执（100）、分屏「回到最新」（68）。只在打开时生效。 */
+:root body .floating-input-bar:has(.composer-tools-popover:not([hidden])) { z-index:150; }
+:root body .floating-input-bar.geometry-locked:has(.composer-tools-popover:not([hidden])) > .fi-content-stack { z-index:auto; }
 :is(.btn-toggle-navigation,.session-range-tabs button,#nav-edit-done,.sidebar-mark-read):focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
 @media(max-width:700px) { :root body #scene-rail .rail-utilities { gap:6px; } }
 @media(prefers-reduced-motion:reduce) { #scene-rail .btn-shell-nav { transition:none; } }

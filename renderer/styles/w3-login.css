@@ -95,3 +95,9 @@
 .w3-row-pair { grid-template-columns: 32px 1fr; align-items: start; row-gap: 8px; }
 .w3-row-pair .w3-row-act { grid-column: 2; }
 .w3-card-text small { display: block; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 12px; margin-top: 2px; }
+/* 「手动登录」（2026-12-17）：w3 那一行按钮区下方固定一个描边次按钮（与「重新确认」同级，一眼能看到、不抢主按钮）；按钮在第二行的（w3-row-pair）接在末尾 */
+.w3-row.w3-stack .w3-row-act { flex-direction: column; align-items: flex-end; gap: 6px; }
+.w3-row-act .w3-act-main { display: flex; gap: 6px; }
+.w3-btn.w3-manual { background: var(--hw-surface); color: var(--hw-text-1); box-shadow: inset 0 0 0 1px rgba(var(--rgb-overlay), .28); }
+.w3-btn.w3-manual::after { content: "\2197"; font-size: 11px; margin-left: 1px; opacity: .85; }
+.w3-btn.w3-manual:hover { background: var(--hw-surface-2); box-shadow: inset 0 0 0 1px rgba(var(--rgb-overlay), .45); }

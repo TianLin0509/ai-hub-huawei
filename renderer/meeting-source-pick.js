@@ -12,7 +12,8 @@ function rankSources(list) {
   return (Array.isArray(list) ? list : [])
     .map((s, i) => ({ s, i, r: meetingRank(s?.name) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
-    .map(({ s, r }) => ({ ...s, recommended: r < RULES.length }));
+    // 开了防截屏的窗口（protected，加密会议，见 core/company-assistant/capture-protection.js）录不到画面：不标推荐、卡片改标「防截屏」；默认选择不变。
+    .map(({ s, r }) => ({ ...s, recommended: r < RULES.length && !s?.protected }));
 }
 // 刷新列表后该选谁：用户手动选过且还在 → 保留；否则第一项（有云会议窗口时就是它，没有时与原来的默认一致）。
 function initialSource(list, picked) {

@@ -10,7 +10,7 @@ const PHASES = ['启动后台浏览器', '打开模型网关', 'W3 登录并获�
 
 // 领取失败的 8 种原因 → 正式口吻「现象 + 原因 + 操作」，及给哪几个按钮。
 const CLAIM_FAIL = {
-  needs_login: { text: '免费模型获取失败：本机 Edge 未登录 W3。完成 W3 登录后将自动重试。', actions: ['w3', 'claim'] },
+  needs_login: { text: '免费模型获取失败：本机 Edge 未登录 W3。完成 W3 登录后将自动重试。', actions: ['w3', 'manual', 'claim'] },
   rate_limited: { text: '免费模型获取失败：模型网关请求过于频繁（限流）。请 1 分钟后重试。', actions: ['claim'] },
   no_sso: { text: '免费模型获取失败：未找到模型网关的 W3 登录入口，网关可能正在维护。可稍后重试，或打开网站手动获取 Key 后粘贴至下方。', actions: ['claim', 'site'] },
   create_failed: { text: '免费模型获取失败：W3 登录成功，但模型网关未允许创建免费令牌。可打开网站，在「API 密钥」中创建 free 分组的 Key 后粘贴至下方。', actions: ['site', 'claim'] },
@@ -37,7 +37,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   onLangChange = fn => require('../core/i18n').onLanguageChange(fn),
   defaultBaseURL = (() => { try { return require('../core/api-gateway').DEFAULT_BASE_URL; } catch { return ''; } })(),
   openAdvanced = () => { const w = document.defaultView; if (typeof w?.__hubTokenOpen === 'function') { void w.__hubTokenOpen('dept'); return true; } if (typeof w?.__companyApiOpen === 'function') { void w.__companyApiOpen('claude', undefined, { mode: 'gateway' }); return true; } return false; },
-  now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) } = {}) {
+  now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id),
+  manualFlow = require('./w3-manual-login').manualLogin } = {}) {
   const esc = escapeHtml || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const defaultHost = hostOf(defaultBaseURL);
   let host = null, opened = false, loadSeq = 0, langWatch = null;
@@ -106,6 +107,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       const f = CLAIM_FAIL[cl.code] || CLAIM_FAIL.failed;
       tone = 'bad'; sub = `<span role="alert">${esc(f.text)}</span>`;
       acts = f.actions.map((a, i) => a === 'w3' ? btn('w3', state.w3Wait ? '等待 W3 登录…' : '打开 W3 登录', { pri: true, disabled: state.w3Wait })
+        : a === 'manual' ? btn('manual', '手动登录')
         : a === 'claim' ? btn('claim', '重试', { pri: i === 0, disabled: busyAny() || state.w3Wait })
           : btn('site', '打开网站', { pri: i === 0 })).join('');
     } else if (c.free && state.quotaOut) {
@@ -326,6 +328,21 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       w3Off = () => { ipcRenderer.removeListener('w3-login:state', onState); w3Off = null; };
     }
   }
+  // 「手动登录」：主进程 w3-login:manual 打开登录页（正在登录就先停掉那次再重开）。不置灰，可反复点（再点就换成新的一次等待）；
+  // 进度与终态走共用的 w3-manual-login（推送为准、IPC 旧回复不覆盖），登好后自动重试领取。
+  let manualRun = null;
+  function manualW3() {
+    manualRun?.dispose(); w3Off?.();
+    state.w3Wait = true; render();
+    const run = manualRun = manualFlow({ ipcRenderer, setTimer, clearTimer, onStage: text => toast(text), onDone: (s, info) => {
+      if (manualRun === run) manualRun = null;
+      if (!state.w3Wait) return;
+      state.w3Wait = false;
+      if (info.ok) { void claim(); return; }
+      toast(`W3 登录未完成：${info.text}`);
+      render();
+    } });
+  }
   function finishW3(s) {
     if (!state.w3Wait || !s) return;
     if (s.state === 'logging-in' || s.state === 'checking' || s.state === 'unknown') return;
@@ -502,6 +519,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (act === 'back') { close(); onBack(); return; }
     if (act === 'claim' || act === 'usefree') { void claim(); return; }
     if (act === 'w3') { void loginW3(); return; }
+    if (act === 'manual') { void manualW3(); return; }
     if (act === 'site') { claimUi.openSite(); toast('已在浏览器中打开模型网关网站'); return; }
     if (act === 'swap') {
       const { free } = classify(), alt = altFreeModel(free);
@@ -559,7 +577,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   function close() {
     opened = false;
     if (host) host.hidden = true;
-    if (state.w3Wait || w3Off) { state.w3Wait = false; w3Off?.(); }
+    if (state.w3Wait || w3Off || manualRun) { state.w3Wait = false; w3Off?.(); manualRun?.dispose(); manualRun = null; }
   }
   // 启动中心在会话启动失败、确认是额度问题时调用，免费卡改为「额度已用尽」终态。
   function setQuotaOut(on = true) { state.quotaOut = !!on; render(); }

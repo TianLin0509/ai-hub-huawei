@@ -115,6 +115,8 @@ function claimFixes(code, w3 = null) {
     const next = w3 && w3.chain && !w3.chain.active ? w3.chain.nextStep : null;
     if (next && w3.reason !== 'edge-compat') fixes.push({ label: '换一种方式登录', act: 'w3-claim-next', step: next });
     fixes.push({ label: '登录 w3 并继续领取', act: 'w3-claim', alt: fixes.length > 0 });
+    // 「手动登录」（复审 Codex P1-3）：在默认浏览器 / Edge 窗口里自己登，登好后自动重领；不置灰、可反复点。
+    fixes.push({ label: '手动登录', act: 'w3-manual', alt: true });
     // ⑤ 都走不通：一键反馈 + 网页手动领 key 的替代路（v2 §1，复审 P2-4）。
     if (w3 && (['chain-exhausted', 'newbie-timeout'].includes(w3.reason) || ['no-edge', 'pipe-unsupported'].includes(w3.reason))) {
       fixes.push({ label: '打开网站', act: 'site', alt: true });
@@ -512,6 +514,7 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     if (prepSummary(new Map(plan.map(id => [id, rows.get(id) || { status: 'wait' }]))).all) enterTimer = setTimeout(() => close(), AUTO_ENTER_MS);
   }
 
+  const manualRuns = new Map(); // 行 id → 「手动登录」那一次等待（再点换成新的一次）
   async function onFix(act, id, button) {
     const row = rows.get(id);
     if (!row) return;
@@ -527,6 +530,18 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       close();
       if (win && typeof win.__hubAccountsOpenSetup === 'function') win.__hubAccountsOpenSetup();
       else doc.getElementById('btn-rail-accounts')?.click();
+      return;
+    }
+    // 「手动登录」：进度写在这一行（真正打开前只说「正在打开登录页…」），登好后自动重领；失败就地说原因，按钮一直可点。
+    if (act === 'w3-manual') {
+      manualRuns.get(id)?.dispose();
+      const run = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => { if (!closed && rows.get(id)?.status === 'bad') setRow(id, { detail: text }); }, onDone: (_s, info) => {
+        if (manualRuns.get(id) === run) manualRuns.delete(id);
+        if (closed || rows.get(id)?.status !== 'bad') return;
+        if (info.ok) { void onFix('retry', id); return; }
+        setRow(id, { detail: `w3 没有登录上：${info.text}` });
+      } });
+      manualRuns.set(id, run);
       return;
     }
     if (act === 'w3-claim' || act === 'w3-claim-next') {
@@ -671,6 +686,8 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
     closed = true;
     gen += 1;
     clearInterval(ticker); ticker = null; clearTimeout(enterTimer);
+    for (const r of manualRuns.values()) r.dispose();
+    manualRuns.clear();
     if (listening) {
       listening = false;
       doc.removeEventListener('keydown', onKey, true);

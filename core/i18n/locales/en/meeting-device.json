@@ -25,5 +25,10 @@
   "TeamViewer（远程控制）": "TeamViewer (remote control)",
   "AnyDesk（远程控制）": "AnyDesk (remote control)",
   "原来选的窗口「{0}」现在找不到了，请在下面重新选好要共享的窗口，再点开始": "The window you picked (\"{0}\") can no longer be found. Pick the window to share below, then click Start",
-  "未记录": "Not recorded"
+  "未记录": "Not recorded",
+  "防录屏": "Recording-protected",
+  "{0}：开了防录屏，画面不能被录制": "{0}: screen-recording protection is on, its picture can't be recorded",
+  "这场会议开了加密，HUB-H 不录制；请会后使用会议自带纪要": "This meeting is encrypted, so HUB-H will not record it. Please use the meeting's own minutes afterwards",
+  "所选窗口开了防录屏，HUB-H 不录制它的画面；请换一个窗口": "The selected window has screen-recording protection on, so HUB-H will not record it. Please pick another window",
+  "正在确认会议是否开了加密…": "Checking whether the meeting is encrypted…"
 }

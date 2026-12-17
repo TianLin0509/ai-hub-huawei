@@ -503,6 +503,7 @@ function createSquare({
   let skillExpanded = false;
   let skillQuery = '';
   let skillCloud = { enabled: false, loaded: false, loading: false, stats: null, items: [], needsLogin: false, stale: false, error: '' };
+  let skW3ManualRun = null; // 点过「手动登录」：等这次登录落到终态（w3-manual-login），登好了重读官方市场
   let skillCloudSearch = null; // { query, loading, items, total, error, needsLogin, stale, at }
   let skillAgcAsk = ''; // 等用户确认「先装官方市场组件」的卡片 id
   let skillDetailId = '';
@@ -854,7 +855,7 @@ function createSquare({
     const have = new Set(localItems.map(it => String(it.name || '').toLowerCase()));
     const fresh = (cs.items || []).filter(it => !have.has(String(it.name || '').toLowerCase()));
     const head = cs.needsLogin
-      ? `<div class="sq-sk-note warn">需要先登录 w3，才能搜全公司官方市场 <button class="sq-mini-btn" data-sq-act="skw3login">登录 w3</button></div>`
+      ? `<div class="sq-sk-note warn">需要先登录 w3，才能搜全公司官方市场 <button class="sq-mini-btn" data-sq-act="skw3login">登录 w3</button> <button class="sq-mini-btn ghost" data-sq-act="skw3manual">手动登录</button></div>`
       : cs.error && !fresh.length ? `<div class="sq-sk-note warn">${esc(cs.error)} <button class="sq-mini-btn ghost" data-sq-act="skcloudretry">重试</button></div>` : '';
     const title = fresh.length
       ? `<div class="sq-sk-cloudhd">全公司官方市场${cs.stale ? '（离线，来自上次缓存）' : ''}：找到约 ${num(cs.total || fresh.length)} 个，按相关度列前 ${fresh.length} 个</div>`
@@ -1304,7 +1305,7 @@ function createSquare({
             ? `<div class="sq-sk-notes">${skillSourceInfo.notes.slice(0, 2).map(n => `<div class="sq-sk-note ${esc(n.tone)}">${esc(n.text)}</div>`).join('')}</div>`
             : '';
           const headline = plazaHeadline({ stats: skillCloud.stats, cloudEnabled: skillCloud.enabled && (skillCloud.loading || !skillCloud.loaded || skillCloud.needsLogin), stale: skillCloud.stale, needsLogin: skillCloud.needsLogin });
-          const loginBtn = skillCloud.enabled && skillCloud.needsLogin && !skillCloud.stats ? ' <button class="sq-mini-btn ghost" data-sq-act="skw3login">登录 w3</button>' : '';
+          const loginBtn = skillCloud.enabled && skillCloud.needsLogin && !skillCloud.stats ? ' <button class="sq-mini-btn ghost" data-sq-act="skw3login">登录 w3</button> <button class="sq-mini-btn ghost" data-sq-act="skw3manual">手动登录</button>' : '';
           tipsEl.innerHTML = `<div class="sq-fpop-hd"><span>🧰 超级技能与办公插件广场</span><span class="sq-hd-acts"><button class="sq-mini-btn ghost" data-sq-act="openshare">＋ 分享</button><button class="sq-mini-btn ghost" data-sq-act="refreshskills" title="重新扫描本机、员工助手与官方市场"${skillLoading ? ' disabled' : ''}>${skillLoading ? '…' : '↻'}</button><button class="sq-pop-x" data-sq-act="closeoverlay" aria-label="关闭">×</button></span></div>
             <div class="sq-sk-headline">${esc(headline)}${loginBtn}</div>
             <div class="sq-sk-tools">
@@ -1618,6 +1619,17 @@ function createSquare({
       skillCloudSearch = null;
       await loadCloudOverview(true);
       if (skillQuery.trim()) void runCloudSearch();
+      return;
+    }
+    // 「手动登录」：默认浏览器打开 w3 登录页（主进程 w3-login:manual，正在登录就先停掉重开），不置灰、可反复点；登好后自动重读官方市场。
+    // 真正打开前只说「正在打开登录页…」，浏览器 / Edge 窗口起来后再说去哪里登；起不来就地给原因（复审 Codex P1-4）。
+    if (act === 'skw3manual') {
+      skW3ManualRun?.dispose();
+      const run = skW3ManualRun = require('./w3-manual-login').manualLogin({ ipcRenderer, onStage: text => toast?.(text), onDone: (_s, info) => {
+        if (skW3ManualRun === run) skW3ManualRun = null;
+        if (info.ok) { skillCloudSearch = null; void loadCloudOverview(true).then(() => { if (skillQuery.trim()) void runCloudSearch(); }); }
+        else toast?.(`w3 没有登录上：${info.text}`);
+      } });
       return;
     }
     if (act === 'openshare') {

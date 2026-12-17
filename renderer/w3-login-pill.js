@@ -111,7 +111,7 @@
   }
 
   function render() {
-    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported')) {
+    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported' && !status.pipeUnsupported)) {
       pill?.remove(); pill = null;
       if (!welinkOnly) { closePanel(); stopTicker(); return; }
       syncTicker(); renderPanel(); return;
@@ -151,15 +151,21 @@
     // Edge 兼容设置：卡片按钮与文案一致——当前用户的设置给「一键取消」，整台电脑的设置给手动步骤 +「重试」（实测 m4 P2-1）。
     const compat = !ok && s.reason === 'edge-compat';
     const compatAdmin = compat && s.compatWhere === 'hklm';
+    const offerPipe = !ok && !s.enabled && !!s.pipeUnsupported && !!s.browserLoginAvailable;
     const failText = compatAdmin ? t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试')
+      : offerPipe ? (s.reason && s.reason !== 'pipe-unsupported' && !s.parked ? (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上')) : t(s.parked ? PIPE_PARKED : PIPE_HINT))
       : (W.errorDetail(s, reason, whenOf, t) || t('这次没有登录上'));
     // 登录没成功（不是 Edge 兼容设置、内存不足这类要先修环境的）：给「用 Chrome 登录」（2026-12-14 mock v2 图②）。
-    const offerBrowser = !ok && !!s.enabled && !EDGE_BLOCK.has(s.reason) && !!s.browserLoginAvailable;
-    const browserBtn = offerBrowser ? `<button type="button" class="w3-btn ${s.browserPrimary ? 'pri w3-ext' : 'ghost w3-ext'}" data-w3c="browser">${esc(browserBtnLabel())}</button>` : '';
-    const hint = offerBrowser && s.browserPrimary && !s.browserUsed ? `<small>${esc(s.defaultBrowser ? t('{0} 登过 w3 的一点就过', browserNameText()) : t('默认浏览器登过 w3 的一点就过'))}</small>` : '';
-    const failBtn = compat && !compatAdmin
-      ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>`
-      : offerBrowser && s.browserPrimary ? `<button type="button" class="w3-btn ghost" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`
+    // 2026-12-17 起失败卡一律给「手动登录」（产品负责人：有 w3 登录失败提示的地方都给）；能走默认浏览器且是主路径时用主按钮样式。
+    const browserFit = !EDGE_BLOCK.has(s.reason) && !!s.browserLoginAvailable;
+    const offerBrowser = !ok && (!!s.enabled || (!!s.pipeUnsupported && !!s.browserLoginAvailable)); // 管道不可用也给（照开默认浏览器，凭据暂存）
+    const browserBtn = offerBrowser ? `<button type="button" class="w3-btn ${browserFit && s.browserPrimary ? 'pri w3-ext' : 'ghost w3-ext'}" data-w3c="browser">${esc(t('手动登录'))}</button>` : '';
+    const hint = offerBrowser && browserFit && s.browserPrimary && !s.browserUsed ? `<small>${esc(s.defaultBrowser ? t('{0} 登过 w3 的一点就过', browserNameText()) : t('默认浏览器登过 w3 的一点就过'))}</small>` : '';
+    const failBtn = offerPipe ? (s.parked ? `<button type="button" class="w3-btn pri" data-w3c="recheck">${esc(t('重新确认'))}</button><button type="button" class="w3-btn ghost w3-ext" data-w3c="browser">${esc(t('手动登录'))}</button>`
+        : `<button type="button" class="w3-btn pri w3-ext" data-w3c="browser">${esc(t('手动登录'))}</button>`)
+      : compat && !compatAdmin
+      ? `<button type="button" class="w3-btn pri" data-w3c="fix">${esc(t('一键取消'))}</button>${browserBtn}`
+      : offerBrowser && browserFit && s.browserPrimary ? `<button type="button" class="w3-btn ghost" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`
         : `<button type="button" class="w3-btn pri" data-w3c="retry">${esc(t('重试'))}</button>${browserBtn}`;
     // 这次是手动输密码登上的、免密没确认开启：附一行推广 +「如何开启」（2026-12-08 定，推同事开 xGate 免密；审查 m6 P0-2）。
     const promo = ok && s.lastMethod === 'manual' && s.xgate !== 'on';
@@ -195,7 +201,19 @@
         const clickedCard = ev.currentTarget;
         b.disabled = true;
         b.textContent = t('打开中') + '…';
-        ipcRenderer.invoke('w3-login:login', { via: 'browser' }).catch(() => {}).finally(() => { if (card === clickedCard) closeCard(); });
+        ipcRenderer.invoke('w3-login:manual').catch(() => {}).finally(() => { if (card === clickedCard) closeCard(); });
+        return;
+      }
+      if (b.dataset.w3c === 'recheck') {
+        const clickedCard = ev.currentTarget;
+        b.disabled = true;
+        b.textContent = t('确认中') + '…';
+        // 暂存已过期（超过 10 分钟）时主进程不会再起登录：就地换成「需重新登录」的卡，不让点了没反应（复审 r5 P2-1）。
+        ipcRenderer.invoke('w3-login:check', { reason: 'user' }).catch(() => null).then(r => {
+          if (card !== clickedCard) return;
+          closeCard();
+          if (r && r.state !== 'logging-in' && !r.parked && r.pipeUnsupported) showCard({ ...r, state: 'error', reason: 'pipe-unsupported' });
+        });
         return;
       }
       if (b.dataset.w3c === 'retry') {
@@ -225,13 +243,13 @@
   // 平时 Chrome 是主按钮，这台电脑连续走不通 2 次后换成「浏览器登录」当主按钮。
   // 与主进程 EDGE_BLOCK 一致：这些情况登录状态写不进 Edge 资料，浏览器登录必然失败，不推荐（复审 Codex r2 P1-2）。
   const EDGE_BLOCK = new Set(['no-edge', 'pipe-unsupported', 'low-memory', 'edge-compat']);
-  function browserBtnLabel() {
-    const b = status?.defaultBrowser;
-    return b === 'chrome' ? t('用 Chrome 登录') : b === 'edge' ? t('用 Edge 浏览器登录') : b === 'firefox' ? t('用 Firefox 登录') : t('用默认浏览器登录');
-  }
+  // Edge 不可用的一句话原因（手动登录那一行用；完整说明在失败卡和出错行里）。
+  const PIPE_HINT = '这台电脑的 Edge 启动后会断开 HUB-H 的安全通道，登好后暂时存不进 HUB-H。可点「手动登录」先在浏览器里登好，修好 Edge（如更新到最新版）后点「重新确认」';
+  const PIPE_PARKED = '浏览器里已登好，但这台电脑的 Edge 启动后会断开 HUB-H 的安全通道，暂时存不进 HUB-H。修好 Edge（如更新到最新版）后 10 分钟内点「重新确认」，不用再登一次';
+  const blockShort = r => ({ 'edge-compat': t('Edge 带了兼容性设置'), 'no-edge': t('没找到 Edge'), 'low-memory': t('电脑内存不足'), 'pipe-unsupported': t('这台电脑的 Edge 不支持') })[r] || t('Edge 暂时用不了');
   // 成对按钮放在标题下一行（并排放右侧会把标题挤成两行），主按钮在最左。
   function loginPair(edgeLabel) {
-    const ext = btn('login-browser', browserBtnLabel(), status.browserPrimary ? 'pri w3-ext' : 'sec w3-ext', t('打开中'));
+    const ext = btn('manual', t('手动登录'), status.browserPrimary ? 'pri w3-ext' : 'sec w3-ext', t('打开中'));
     const edge = btn('login-edge', edgeLabel || t('浏览器登录'), status.browserPrimary ? 'sec' : 'pri', t('打开中'));
     return status.browserPrimary ? ext + edge : edge + ext;
   }
@@ -245,25 +263,50 @@
     return t('{0} 里登过 w3 的点一下就好；没登过就在 {0} 里输密码，登好自动回到 HUB-H', browserNameText());
   }
 
+  // 「手动登录」（2026-12-17 产品负责人：w3 那一行永远在、永远能点）：每个状态都在按钮区下方放一个描边次按钮「手动登录 ↗」（与「重新确认」同级，2026-12-17 总负责人定），
+  // 点了用默认浏览器打开 w3 登录页（主进程 w3-login:manual：正在登录就先停掉那次再重开）。
+  // 已经有「手动登录」的（未登录的成对按钮）不重复放；按钮在第二行的（w3-row-pair）接在末尾。
+  function wrow(icon, cls, name, st, stCls, detail, detailCls, act, extraCls = '') {
+    if (/data-w3="manual"/.test(act || '')) return row(icon, cls, name, st, stCls, detail, detailCls, act, extraCls);
+    const manual = `<button type="button" class="w3-btn sec w3-manual" data-w3="manual">${esc(t('手动登录'))}</button>`;
+    if (/w3-row-pair/.test(extraCls)) return row(icon, cls, name, st, stCls, detail, detailCls, (act || '') + manual, extraCls);
+    return row(icon, cls, name, st, stCls, detail, detailCls, act ? `<span class="w3-act-main">${act}</span>${manual}` : manual, (extraCls ? extraCls + ' ' : '') + 'w3-stack');
+  }
   function rowW3() {
     const s = status, k = tone();
-    if (!s.enabled && s.reason === 'pipe-unsupported') return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t(W.reasonText(s.reason)), '', '');
+    // Edge 管道不可用（2026-12-17 总负责人抽查定）：照样给「手动登录」开默认浏览器；登好的凭据暂存内存，修好后点「重新确认」再写进。
+    // 管道仍不可用时，取消、超时、浏览器没登成也按这一套给按钮（普通的「登录 w3 / 浏览器登录 / 重试」此时点了无效，复审 r5 P1-3）。
+    if (!s.enabled && (s.reason === 'pipe-unsupported' || (s.pipeUnsupported && s.state !== 'logging-in'))) {
+      if (s.parked) return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t(PIPE_PARKED), '', btn('check', t('重新确认'), 'pri', t('确认中')));
+      const own = s.reason && s.reason !== 'pipe-unsupported' ? W.reasonText(s.reason, s, t) + '。' : '';
+      return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', own + (s.browserLoginAvailable ? t(PIPE_HINT) : t(W.reasonText('pipe-unsupported'))), '', '');
+    }
     if (s.state === 'logging-in') {
       const detail = s.reason === 'network' ? t('门户暂时打不开，请在 Edge 窗口刷新重试')
         : s.reason === 'opening-edge' ? t('正在打开 Edge · 已用 {0} 秒', secs(s.busySince))
+          : s.reason === 'manual-switching' ? t('正在停下当前这次登录，马上打开默认浏览器…')
           : s.reason === 'xgate-trying' ? t('正在免密登录 · 已用 {0} 秒', secs(s.busySince))
           : s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting' ? (s.defaultBrowser ? t('请在 {0} 里完成 w3 登录，登好会自动回到 HUB-H · 已用 {1} 秒', browserNameText(), secs(s.busySince)) : t('请在浏览器里完成 w3 登录，登好会自动回到 HUB-H · 已用 {0} 秒', secs(s.busySince)))
             : s.reason === 'browser-importing' ? t('浏览器已登录，正在确认 · 已用 {0} 秒', secs(s.busySince))
           : t('在弹出的 Edge 窗口里完成 · 已用 {0} 秒', secs(s.busySince));
+      // 「手动登录」遇到 Edge 不可用（2026-12-17 总负责人定）：照样开了默认浏览器，这一行同时给原因、修复按钮和「修好后点重新确认」。
+      if (s.edgeBlock) {
+        const fix = s.edgeBlock === 'edge-compat' && s.compatWhere !== 'hklm' ? btn('fix-edge-compat', t('一键取消'), 'pri', t('处理中')) : '';
+        return wrow('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', t('{0}，HUB-H 暂时用不了 Edge。浏览器里照常登录，修好后点「重新确认」', blockShort(s.edgeBlock)), 'warn', fix + btn('cancel', t('取消'), 'sec', t('取消中')));
+      }
       // 等默认浏览器回传时给「浏览器登录」：改开 HUB-H 的 Edge 窗口（链的下一步），Chrome 卡住时随时换。
       const toEdge = (s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting') && s.chain?.nextStep === 'edge' ? btn('advance', t('浏览器登录'), 'ghost', t('切换中')) : '';
-      return row('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', toEdge + btn('cancel', t('取消'), 'sec', t('取消中')), toEdge ? 'w3-row-pair' : '');
+      return wrow('w3', 'w3', t('w3 单点登录'), t('正在登录…'), 'run', detail, '', toEdge + btn('cancel', t('取消'), 'sec', t('取消中')), toEdge ? 'w3-row-pair' : '');
     }
-    if (s.state === 'checking' || busy.check) return row('w3', 'w3', t('w3 单点登录'), t('检查中…'), 'run', t('正在后台确认登录 · 已用 {0} 秒', secs(s.busySince || busy.check)), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
-    if (s.bgChecking && k !== 'ok') return row('w3', 'w3', t('w3 单点登录'), t('确认中…'), 'run', t('正在后台确认登录，不用等'), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
-    if (k === 'ok') return row('w3', 'w3', t('w3 单点登录'), t('已登录'), 'ok', t('上次确认 {0} · 门户、会议室、考勤、内源共用这一次', hhmm(s.lastConfirmedAt)), '', btn('check', t('重新确认'), 'ghost', t('确认中')));
-    if (s.state === 'ok') return row('w3', 'w3', t('w3 单点登录'), t('可能快失效'), 'warn', t('上次确认 {0}，已过 {1} 小时', hhmm(s.lastConfirmedAt), Math.floor((Date.now() - s.lastConfirmedAt) / 3600000)), '', btn('check', t('重新确认'), 'pri', t('确认中')));
+    if (s.state === 'checking' || busy.check) return wrow('w3', 'w3', t('w3 单点登录'), t('检查中…'), 'run', t('正在后台确认登录 · 已用 {0} 秒', secs(s.busySince || busy.check)), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
+    if (s.bgChecking && k !== 'ok') return wrow('w3', 'w3', t('w3 单点登录'), t('确认中…'), 'run', t('正在后台确认登录，不用等'), '', btn('login', t('登录 w3'), 'pri', t('打开中')));
+    if (k === 'ok') return wrow('w3', 'w3', t('w3 单点登录'), t('已登录'), 'ok', t('上次确认 {0} · 门户、会议室、考勤、内源共用这一次', hhmm(s.lastConfirmedAt)), '', btn('check', t('重新确认'), 'ghost', t('确认中')));
+    if (s.state === 'ok') return wrow('w3', 'w3', t('w3 单点登录'), t('可能快失效'), 'warn', t('上次确认 {0}，已过 {1} 小时', hhmm(s.lastConfirmedAt), Math.floor((Date.now() - s.lastConfirmedAt) / 3600000)), '', btn('check', t('重新确认'), 'pri', t('确认中')));
     const reason = W.reasonText(s.reason, s, t);
+    if (s.state === 'error' && s.parked && EDGE_BLOCK.has(s.reason)) {
+      const fix = s.reason === 'edge-compat' && !(s.compatWhere ? s.compatWhere === 'hklm' : !!compatFix?.needsAdmin) ? btn('fix-edge-compat', t('一键取消'), 'pri', t('处理中')) : '';
+      return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('浏览器里已登好；{0}，修好后点「重新确认」，不用再登一次', blockShort(s.reason)), '', fix + btn('check', t('重新确认'), fix ? 'sec' : 'pri', t('确认中')));
+    }
     if (s.state === 'error') {
       // Edge 带兼容性设置（如以管理员身份运行）：给「一键取消」（清掉当前用户下 Edge 的兼容性设置）；整台电脑的设置要管理员，改说手动步骤。
       if (s.reason === 'edge-compat') {
@@ -271,23 +314,23 @@
         // 一键取消失败：说清原因，按钮变「重试」再清一次；其余：「一键取消」。
         // 以主进程这次检测到的位置为准；主进程没给时才看上次一键取消的回报。
         const needsAdmin = s.compatWhere ? s.compatWhere === 'hklm' : !!compatFix?.needsAdmin;
-        if (needsAdmin) return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试'), '', btn('login', t('重试'), 'pri', t('打开中')));
-        if (compatFix && !compatFix.ok && !compatFix.needsAdmin) return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('没能清除：{0}', compatFix.error || t('原因未知')), '',
+        if (needsAdmin) return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('这是整台电脑的设置，需要管理员：Edge 图标右键 → 属性 → 兼容性 → 更改所有用户的设置，取消其中的勾选（如「以管理员身份运行此程序」）后点重试'), '', btn('login', t('重试'), 'pri', t('打开中')));
+        if (compatFix && !compatFix.ok && !compatFix.needsAdmin) return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', t('没能清除：{0}', compatFix.error || t('原因未知')), '',
           compatFix.noSetting ? btn('login', t('重试'), 'pri', t('打开中')) : btn('fix-edge-compat', t('重试'), 'pri', t('处理中')));
-        return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', reason, '', btn('fix-edge-compat', t('一键取消'), 'pri', t('处理中')));
+        return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', reason, '', btn('fix-edge-compat', t('一键取消'), 'pri', t('处理中')));
       }
       const retry = s.reason === 'low-memory'
         ? (s.retryAction === 'login' ? btn('login', t('重试'), 'pri', t('打开中')) : btn('check', t('重试'), 'pri', t('确认中')))
         : btn('check', t('重试'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中'));
-      return row('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', W.errorDetail(s, reason, whenOf, t) || t('还没确认登录状态'), '', retry);
+      return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), 'warn', W.errorDetail(s, reason, whenOf, t) || t('还没确认登录状态'), '', retry);
     }
-    if (s.state === 'unknown') return row('w3', 'w3', t('w3 单点登录'), t('待确认'), '', t('还没确认登录状态'), '', btn('check', t('检查'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中')));
+    if (s.state === 'unknown') return wrow('w3', 'w3', t('w3 单点登录'), t('待确认'), '', t('还没确认登录状态'), '', btn('check', t('检查'), 'ghost', t('确认中')) + btn('login', t('登录 w3'), 'pri', t('打开中')));
     const failed = s.reason === 'cancelled' || s.reason === 'timeout';
     if (s.browserLoginAvailable) {
-      return row('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
+      return wrow('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
         (['', 'not-logged-in', 'expired'].includes(s.reason || '') && browserHint()) || reason || t('登录一次，门户、会议室、考勤、内源都能用'), '', loginPair(), 'w3-row-pair');
     }
-    return row('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
+    return wrow('w3', 'w3', t('w3 单点登录'), s.reason === 'expired' ? t('已失效') : t('未登录'), s.reason === 'expired' ? 'warn' : '',
       reason || t('登录一次，门户、会议室、考勤、内源都能用'), '', btn('login', failed ? t('重试') : s.reason === 'expired' ? t('重新登录') : t('登录 w3'), 'pri', t('打开中')));
   }
 
@@ -518,7 +561,7 @@
     welinkCollapsed = false;
     welinkSessionOpen = true;
     side.welinkOn = true;
-    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported')) welinkOnly = true;
+    if (!status || (!status.enabled && status.reason !== 'pipe-unsupported' && !status.pipeUnsupported)) welinkOnly = true;
     openPanel({ skipW3Check: true });
     if (!focusOnly && side.welink?.cliFound !== false) await startWelinkLogin({ clean, restart });
     else await refreshSide();
@@ -540,6 +583,10 @@
     if (a === 'steps') { stepsOpen = b.getAttribute('aria-expanded') !== 'true'; return renderPanel(); }
     if (a === 'login') return run('login', () => ipcRenderer.invoke('w3-login:login'));
     if (a === 'login-browser') return run('login-browser', () => ipcRenderer.invoke('w3-login:login', { via: 'browser' }));
+    // 「手动登录」不进 busy（不变灰、不禁用，永远能点）：主进程立刻推「正在打开默认浏览器」，重复点 = 重开一次。
+    // 管道不可用但默认浏览器能用：照常走手动登录（凭据暂存，2026-12-17 总负责人抽查定）；连默认浏览器也用不了时就地弹卡说清原因，不让按钮「点了没反应」（复审 Antigravity P1-2）。
+    if (a === 'manual' && !status?.enabled && !(status?.pipeUnsupported && status?.browserLoginAvailable)) { closePanel(); showCard({ ...status, state: 'error', reason: status?.reason || 'pipe-unsupported' }); return; }
+    if (a === 'manual') { ipcRenderer.invoke('w3-login:manual').catch(() => {}).finally(() => refresh()); return; } // 不用 IPC 回复覆盖状态：期间可能已推送更新的终态（复审 Codex P0-1）
     if (a === 'login-edge') return run('login-edge', () => ipcRenderer.invoke('w3-login:login', { via: 'edge' }));
     if (a === 'advance') return run('advance', () => ipcRenderer.invoke('w3-login:advance'));
     if (a === 'fix-edge-compat') return run('fix-edge-compat', async () => {

@@ -156,7 +156,7 @@ async function useFreeModelDsh({ ipcRenderer, claimAvailable, onStep, claimUi, t
 // 失败时按钮旁的一行：人话原因 + 下一步按钮（提示里说到的按钮都要有）。原按钮立刻恢复可点，就是「重试」。
 function failureActions(code) {
   const acts = [];
-  if (code === 'needs_login') acts.push({ label: '打开 w3 登录窗口', act: 'known:w3-login' });
+  if (code === 'needs_login') acts.push({ label: '打开 w3 登录窗口', act: 'known:w3-login' }, { label: '手动登录', act: 'known:w3-manual' });
   if (['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed', 'claim'].includes(code)) acts.push({ label: '打开网站', act: 'known:open-free-site' });
   if (code === 'install' || code === 'install-unavailable') acts.push({ label: '去安装运行组件', act: 'known:open-accounts' });
   acts.push({ label: '打开自有 API', act: 'known:open-company-api' });

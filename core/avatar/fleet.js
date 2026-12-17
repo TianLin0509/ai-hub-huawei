@@ -172,10 +172,13 @@ class FleetService {
       const ok = backends.codeagentAvailable !== false && !!usable && !unusable && !(choice?.choice && !choice.selected);
       // 账号不可用时带上它自己的原因（如模型清单为空，#2765），用户知道下一步。
       const why = unusable && backends.rows.find(row => !row.gateway && row.id !== 'auto' && !row.usable && row.reason && ['', 'auto', row.id].includes(unusable.backend?.account || ''))?.reason;
+      // 功能模型里显式选了 CodeAgent 时不走上面的分身判定，没有可用账号也要带上账号自己的原因（#2765 补）。
+      const noneWhy = !usable && (backends.rows.find(row => !row.gateway && row.id !== 'auto' && !row.usable && row.reason && row.id === choice?.selected?.account)
+        || backends.rows.find(row => !row.gateway && row.id !== 'auto' && !row.usable && row.reason))?.reason;
       const label = backends.codeagentAvailable === false ? '未找到 CodeAgent，请先安装'
         : choice?.choice && !choice.selected ? choice.warning || '所选模型或供应商不可用'
           : unusable ? `分身「${unusable.name}」的账号或模型不可用${why ? '：' + why : ''}`
-            : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? '卡片模式' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : '尚未找到可用的模型账号';
+            : usable ? `${choice?.selected?.kind === 'codeagent-lite' ? '卡片模式' : usable.label} · ${choice?.selected?.model || usable.defaultModel || '账号默认模型'}（配置已确认，运行结果待核验）` : `尚未找到可用的模型账号${noneWhy ? '：' + noneWhy : ''}`;
       agent = { ok, source: usable ? 'codeagent' : 'none', label, configured: !!choice?.choice, selected: ok, ...(unusable ? { avatarId: unusable.id } : {}) };
     }
     // 正式起草先走接口（draftRoute）：不需要本机 Claude Code / CodeAgent 会话、也不核勾选表。会话口径判不可用时按实际路线再判一次（#2695）。

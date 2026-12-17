@@ -164,7 +164,7 @@ test('页面就地显示安装入口，旧错误码也显示中文；开录后�
     start() { this.running = true; } displayMs() { return 0; } drawStill() {} // 2026-12-12 预览默认静态：页面会画一张静态画面
   }
   const code = fs.readFileSync(path.join(__dirname, '../renderer/company-meeting-page.js'), 'utf8').replace('return { open, close:', 'return { message, action, questionCard: q => chatCardHtml(q), configure: (r, s) => { root = r; state = s; }, open, close:');
-  vm.runInNewContext(code, { module, Buffer, require: name => name === './meeting-capture' ? { MeetingCapture: Capture } : require(name.startsWith('./') ? '../renderer/' + name.slice(2) : name) });
+  vm.runInNewContext(code, { module, Buffer, setTimeout, clearTimeout, require: name => name === './meeting-capture' ? { MeetingCapture: Capture } : require(name.startsWith('./') ? '../renderer/' + name.slice(2) : name) });
   const window = { addEventListener() {}, HubErrorCard: require('../renderer/hub-error-card') };
   const page = module.exports.createCompanyMeetingPage({ document: {}, window, markdown: s => s, call: async (op, r) => { payloads.push([op, r]); return { meeting: { id: randomUUID() } }; } });
   page.configure(root, { asr: { ready: true } });
@@ -174,7 +174,8 @@ test('页面就地显示安装入口，旧错误码也显示中文；开录后�
   assert.match(card, /稍后点重试/); assert.doesNotMatch(card, /cli-not-ready/);
   assert.equal(node('[data-m="agent-help"]').innerHTML, '');
   await page.action('start');
-  assert.deepEqual(Array.from(payloads[0][1].audio), ['system']);
+  // 12-17 起开始前先查一次加密会议（meeting-protection-check），所以按名字找开始请求。
+  assert.deepEqual(Array.from(payloads.find(([op]) => op === 'meeting-start')[1].audio), ['system']);
   assert.equal(node('[data-m="mic"]').checked, false);
   assert.equal(node('[data-m="message"]').textContent, '没找到麦克风，本场只录电脑声音');
 });

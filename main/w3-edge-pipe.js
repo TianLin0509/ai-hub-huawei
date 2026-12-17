@@ -50,7 +50,7 @@ function pipeConnection(proc, { sendMs = 15000, onEvent = null } = {}) {
 }
 
 async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, windowSize = '520,760', purpose = 'w3 登录', owner = '', env = process.env, logger = console,
-  startWaitMs = 45000, maxLifeMs = 15 * 60000, gracefulMs = 8000, extraArgs = [], signal = null, slotWaitMs,
+  startWaitMs = 45000, maxLifeMs = 15 * 60000, gracefulMs = 8000, extraArgs = [], signal = null, slotWaitMs, slotPriority = false,
   lifecycle = null, spawnFn = spawn, edgePath = '', holds = null, findByDir = null, killTree = null, isAlive = null } = {}) {
   const eh = require('./edge-headless');
   const cl = require('../core/child-lifecycle');
@@ -59,7 +59,7 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
   if (!edge) throw new Error('本机没有找到 Edge');
   const browserHolds = holds || (dir => require('../core/w3-login/profile-lock').defaultBrowserHolds(dir));
   const findLeft = findByDir || (process.platform === 'win32' ? eh.findByUserDataDir : async () => []);
-  const release = await life.acquire('edge', { purpose, signal, waitMs: slotWaitMs, memWaitMs: 0 });
+  const release = await life.acquire('edge', { purpose, signal, waitMs: slotWaitMs, memWaitMs: 0, priority: !!slotPriority });
   let proc = null, regId = '', pid = 0, released = false, conn = null;
   let resolveClosed, retryTimer, closeJob;
   const whenClosed = new Promise(resolve => { resolveClosed = resolve; });

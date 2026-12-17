@@ -159,7 +159,8 @@ test('接线：启动入口最先分流到小进程；会议取列表走小进�
   assert.ok(branch > 0 && branch < boot.indexOf('configuredDataDir'), '分流在任何 Hub 初始化之前');
   assert.match(boot, /runHelper\(\);\s*\n\s*return;/);
   const ipc = fs.readFileSync(path.join(root, 'core', 'company-assistant', 'meeting-ipc.js'), 'utf8');
-  assert.match(ipc, /'meeting-sources': async \(\) => \{\s*\n\s*const \{ sources, via, helperError \} = await desktopSources\(\)\.read\(/);
+  // 12-17 起同一个处理里先并行起防录屏识别（capture-protection.js），再取列表。
+  assert.match(ipc, /'meeting-sources': async \(\) => \{\s*\n(?:\s*const protection = require\('\.\/capture-protection'\)\.readProtectedWindows\(\);\s*\n)?\s*const \{ sources, via, helperError \} = await desktopSources\(\)\.read\(/);
   assert.doesNotMatch(ipc, /desktopCapturer.getSources/);
   const page = fs.readFileSync(path.join(root, 'renderer', 'company-meeting-page.js'), 'utf8');
   assert.match(page, /正在列出可共享的窗口…/);

@@ -273,3 +273,40 @@ test('签名初始化错误在弹窗及会话提示里提供原有重启入口�
     assert.equal(card.knownHtml({ area, details: 'CodeAgent 未收到签名初始化所需的测试输入。后台进程还没确认结束，Hub 已停止重试' }), '');
   }
 });
+
+// 复审 Codex：报错卡「手动登录」不参与统一禁用、不 8 秒置灰、可反复点；真正打开前不说「已在默认浏览器打开」。
+test('报错卡「手动登录」：按钮一直可点，提示跟着推送走，旧回复不改结论', async () => {
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+  const listeners = [];
+  let manualCalls = 0;
+  const ipcRenderer = {
+    async invoke(ch) {
+      if (ch === 'w3-login:manual') { manualCalls += 1; return { state: 'logging-in', reason: 'manual-switching', enabled: true }; }
+      if (ch === 'w3-login:status') return { state: 'logging-in', reason: 'manual-switching', enabled: true };
+      throw new Error('no handler ' + ch);
+    },
+    on(ch, fn) { if (ch === 'w3-login:state') listeners.push(fn); },
+    removeListener(ch, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+  };
+  const emit = s => { for (const fn of [...listeners]) fn({}, s); };
+  const button = { textContent: '手动登录', disabled: false, isConnected: true, dataset: {} };
+  await card.runKnownAction('known:w3-manual', button, { doc: {}, win: {}, ipcRenderer, closeOverlays() {} });
+  assert.equal(button.disabled, false, '不置灰');
+  assert.equal(button.textContent, '正在打开登录页…');
+  await settle();
+  assert.equal(button.textContent, '正在打开登录页…', '还在停旧的那次：不提前说已打开');
+  assert.doesNotMatch(button.textContent, /已在默认浏览器打开/);
+  await card.runKnownAction('known:w3-manual', button, { doc: {}, win: {}, ipcRenderer, closeOverlays() {} });
+  await settle();
+  assert.equal(manualCalls, 2, '可反复点，每次都交给主进程');
+  assert.equal(button.disabled, false);
+  assert.equal(listeners.length, 1, '再点换成新的一次等待，只挂一个监听');
+  emit({ state: 'logging-in', reason: 'browser-waiting' });
+  assert.match(button.textContent, /请在浏览器里完成 w3 登录/);
+  emit({ state: 'logging-in', reason: 'opening-edge' });
+  assert.match(button.textContent, /请在弹出的 Edge 窗口里完成登录/);
+  emit({ state: 'error', reason: 'no-edge' });
+  assert.match(button.textContent, /w3 没有登录上：本机没有找到 Edge/);
+  assert.equal(button.disabled, false);
+  assert.equal(listeners.length, 0);
+});

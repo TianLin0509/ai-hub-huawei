@@ -305,11 +305,11 @@ function nodeRunEnv(env = process.env, dir = null) {
 /** 第一个有 node.exe 的目录（给 nodeRunEnv 用）。 */
 function firstNodeDir(env = process.env) { return nodeDirs(env)[0] || ''; }
 
-/** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。 */
-function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform } = {}) {
+/** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。input 非空时标准输入可写（runCmd 写入后关闭），否则不给输入。 */
+function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform, input = null } = {}) {
   if (/[\r\n"`$;&|<>%!?^]/.test(command)) throw new Error('命令路径包含不允许的字符');
   for (const a of args) if (/[\r\n"`$;&|<>%!?^\s]/.test(a)) throw new Error('命令参数包含不允许的字符');
-  const options = { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
+  const options = { env, windowsHide: true, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] };
   if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return spawnImpl(command, args, options);
   return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${args.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
 }
@@ -318,6 +318,7 @@ function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, ...opts } = {}) {
     let child, out = '', err = '', done = false;
     const finish = r => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
     try { child = launch(command, args, opts); } catch (e) { resolve({ code: -1, out: '', err: e.message }); return; }
+    if (opts.input != null && child.stdin) { child.stdin.on('error', () => { /* 子进程没读就退出：EPIPE 不影响结果 */ }); child.stdin.end(opts.input); }
     child.stdout?.setEncoding?.('utf8'); child.stderr?.setEncoding?.('utf8');
     child.stdout?.on('data', c => { out = (out + c).slice(-64 * 1024); });
     child.stderr?.on('data', c => { err = (err + c).slice(-64 * 1024); });
@@ -350,6 +351,23 @@ function shortReason(s) {
   const code = lines.map(x => x.match(/^code:\s*'([A-Z0-9_]+)'/)?.[1]).filter(Boolean).pop();
   if (code && !text.includes(code)) text += `（${code}）`;
   return text.slice(0, 200);
+}
+// 连接器（mcp）已装过再装，1.3.6 必问「是否进行差异性更新(保留本地设置的headers/env配置)」，--force 也不跳过（lib/mcp/add.js:67，
+// inquirer 单选，光标默认停在第一项「是」）。后台装时送一个回车选默认项：照常更新且保留本地 headers/env；没装过时不提问，回车没人读。
+// 其他类型不提问或已带 -f，标准输入保持关闭、行为不变。
+const AGC_STDIN = Object.freeze({ mcp: '\n' });
+// #2668：agentcenter 中途要在命令行里问一句（1.3.6 实测：连接器已装过再装，带 --force 也会问要不要更新），
+// Hub 后台没有输入，新版 Node 报 readline was closed、旧版只留提问行。给白话原因和同一组参数的手动命令。
+// cmd：本次实际调用的组件。装在 Hub 用户目录（不在 PATH 里）时传带引号的完整路径，否则用短名。
+function askReason(r, args, cmd = 'agentcenter') {
+  const text = `${r.err || ''}\n${r.out || ''}`.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '');
+  const asked = text.split(/\r?\n/).map(x => x.trim().match(/^\?\s+(.+)$/)?.[1]).filter(Boolean).pop();
+  const closed = /ERR_USE_AFTER_CLOSE|readline was closed/i.test(text);
+  if (!asked && !closed) return '';
+  // 只有行首问号、同时有明确的鉴权失败：按要登录处理，不说成要确认。
+  if (!closed && /\b(401|403)\b|Unauthorized|未登录|请先登录/i.test(text)) return '';
+  const q = asked ? hideAddr(asked.replace(/\s*\((?:Use\b[^)]*\)?|[YyNn]\/[YyNn]\))\s*$/, '').replace(/[：:]$/, '')).slice(0, 80) : '';
+  return `官方市场组件要在命令行里确认一步${q ? `（它在问：${q}）` : ''}，Hub 在后台装没法回答。请打开命令行运行 ${cmd} ${args.join(' ')} 手动安装`;
 }
 
 /** npm 从内网源装官方命令行的参数（域名动态拼，不改全局 strict-ssl）。 */
@@ -501,13 +519,13 @@ class AgcInstaller {
     let cliRun = null; // 命令行工具装一次全机可用，不分 Claude / CodeAgent（#2677）
     for (const c of clients) {
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
-      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS });
+      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
       if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
         if (c.target === 'claude') claudeOk = true;
         if (!c.viaOnly) installed.push({ target: c.target });
       }
-      else skipped.push({ target: c.target, reason: /login|登录|auth|401|403/i.test(r.err + r.out) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`) });
+      else skipped.push({ target: c.target, reason: askReason(r, args, agc === this.userCommand() ? `"${agc}"` : "agentcenter") || (/login|登录|auth|401|403/i.test(r.err + r.out) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`)) });
     }
     if (kind === 'skill' && agents && claudeOk) {
       const copied = this.copyToAgents(id, agents.dir);

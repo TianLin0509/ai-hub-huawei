@@ -60,6 +60,7 @@
    "renderer/overview-strip.js",
    "renderer/brief-bar.js",
    "renderer/w3-login-pill.js",
+   "renderer/w3-manual-login.js",
    "renderer/ui-feedback.js",
    "renderer/paste-text-encoding.js",
    "renderer/terminal-input-controller.js",

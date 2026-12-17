@@ -63,7 +63,7 @@ const CLAIM_SITE_CODES = Object.freeze(['no_sso', 'create_failed', 'key_failed',
 function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null } = {}) {
   const esc = escapeText;
   if (collapsed && claim && (claim.busy || claim.error || (hint.mode === 'api-key' && claim.available))) {
-    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.error : '可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。';
+    const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.manualNote || claim.error : '可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。';
     const failedNow = !!claim.error && !claim.busy;
     let html = '<span class="home-connect-dot" aria-hidden="true"></span>'
       + '<span class="home-connect-copy"><strong class="home-connect-title">尚未连接 AI 模型</strong>'
@@ -72,7 +72,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
     // 新手兜底链 v2 §4：没登录时一键「登录 w3 并继续领取」；登录进行中给「改用 HUB-H 登录小窗」（浏览器那步满 20 秒）和「取消」。
     // 失败后按原因给按钮，与一道题同一套（renderer/onboarding.js claimFixes）：换一种方式 / 一键取消兼容设置 / 打开网站 / 一键反馈（复审 P2-3）。
     if (failedNow && (claim.code === 'needs_login' || claim.code === 'w3_paused')) {
-      const HOME_ACT = { 'w3-claim': 'w3-login', 'w3-claim-next': 'w3-next', 'w3-fix-compat': 'w3-fix-compat', 'w3-feedback': 'w3-feedback', site: 'site' };
+      const HOME_ACT = { 'w3-claim': 'w3-login', 'w3-manual': 'w3-manual', 'w3-claim-next': 'w3-next', 'w3-fix-compat': 'w3-fix-compat', 'w3-feedback': 'w3-feedback', site: 'site' };
       for (const f of require('./onboarding').claimFixes(claim.code, claim.w3 || null)) {
         if (!HOME_ACT[f.act]) continue;
         const busyNow = claim.fixing && f.act === 'w3-fix-compat';
@@ -258,7 +258,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (state.claim.busy) return;
     const claimUi = require('./api-gateway-claim');
     const toolOnly = !!state.claim.keyDone;
-    state.claim = { ...state.claim, busy: true, error: '', code: '', stage: toolOnly ? 'tool' : 'key', line: toolOnly ? '正在准备运行组件 Claude Code…' : viaLogin ? '正在准备 w3 登录…' : '正在启动后台浏览器…' }; render();
+    state.claim = { ...state.claim, busy: true, error: '', manualNote: '', code: '', stage: toolOnly ? 'tool' : 'key', line: toolOnly ? '正在准备运行组件 Claude Code…' : viaLogin ? '正在准备 w3 登录…' : '正在启动后台浏览器…' }; render();
     try {
       if (!toolOnly) {
         const result = viaLogin ? await loginAndClaim(startStep)
@@ -299,6 +299,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   }
   function openW3Login() { return claimFree({ viaLogin: true }); }
 
+  let manualRun = null; // 点过「手动登录」的那一次等待（再点换成新的一次）
   function onClick(event) {
     const button = event.target && event.target.closest ? event.target.closest('[data-home-connect]') : null;
     if (!button || button.disabled) return;
@@ -307,6 +308,22 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (action === 'site') { event.preventDefault(); try { require('./api-gateway-claim').openSite(); } catch { /* 打不开就算了 */ } return; }
     if (action === 'w3-login') { event.preventDefault(); void openW3Login(); return; }
     if (action === 'w3-next') { event.preventDefault(); void claimFree({ viaLogin: true, startStep: button.dataset.step || '' }); return; }
+    // 「手动登录」（复审 Codex P1-3）：进度写在这一行（真正打开前只说「正在打开登录页…」），登好后自动重领；失败就地说原因，按钮一直可点。
+    if (action === 'w3-manual') {
+      event.preventDefault();
+      manualRun?.dispose();
+      const run = manualRun = require('./w3-manual-login').manualLogin({ ipcRenderer,
+        onStage: text => { if (state.claim.error && !state.claim.busy) { state.claim.manualNote = text; render(); } },
+        onDone: (_s, info) => {
+          if (manualRun === run) manualRun = null;
+          state.claim.manualNote = '';
+          if (!state.claim.error || state.claim.busy) { render(); return; }
+          if (info.ok) { state.claim.error = ''; void claimFree(); return; }
+          state.claim.manualNote = `w3 没有登录上：${info.text}`;
+          render();
+        } });
+      return;
+    }
     if (action === 'w3-extend') {
       event.preventDefault(); state.claim.extending = true; render();
       void ipcRenderer.invoke('w3-login:extend').catch(() => {}).then(() => { state.claim.extending = false; render(); });

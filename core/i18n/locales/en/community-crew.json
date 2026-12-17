@@ -1027,5 +1027,7 @@
  "想干什么？搜「会议纪要」「MR 检视」「差旅」…回车搜全公司": "What do you want to get done? Try \"meeting minutes\", \"MR review\", \"travel\"... press Enter to search all",
  "🧰 超级技能与办公插件广场": "🧰 Super Skill & Office Plugin Plaza",
  "已刷新技能广场": "Skill Plaza refreshed",
- "输入想干的活，回车搜全公司官方市场": "Type what you want to do and press Enter to search the official market"
+ "输入想干的活，回车搜全公司官方市场": "Type what you want to do and press Enter to search the official market",
+ "已在默认浏览器打开 w3 登录页，登好会自动回到 HUB-H": "The w3 sign-in page is open in your default browser; HUB-H picks up automatically once you sign in",
+ "w3 登录入口暂时不可用，请点「登录 w3」": "w3 sign-in entry is unavailable right now; click \"Sign in to w3\""
 }

@@ -27,6 +27,7 @@ const REASONS = {
   'signed-out': '已退出 w3 登录，自动登录已暂停',
   'pipe-retry': 'Edge 的安全通道暂未连上，请稍后重试',
   'browser-cancelled': '已取消浏览器登录',
+  'browser-failed': '默认浏览器那边没能完成登录（没打开、没带回登录或网络不通），可再点「手动登录」重试',
   'xgate-trying': '正在免密登录',
   'chain-exhausted': 'w3 暂时登不上：几种登录方式都没成功',
   'newbie-timeout': '3 分钟还没登上 w3：可以换一种方式登录，或改用部门 key / 网页领取',
@@ -179,7 +180,7 @@ function canLogout(s) {
   if (!s || s.state === 'logging-in') return false;
   if (s.logoutIncomplete) return true;
   if (s.paused) return false;
-  return s.state === 'ok' || !!s.lastConfirmedAt || !!s.hasSession; // hasSession：登录中心登上时写的标记还在（状态文件丢了也能退）
+  return s.state === 'ok' || !!s.lastConfirmedAt || !!s.hasSession || !!s.parked; // parked：浏览器里登好、暂存待写入（首次也能退出撤销，复审 r2 P1-5） // hasSession：登录中心登上时写的标记还在（状态文件丢了也能退）
 }
 // 出错那一行：登上过的先说上次确认的时间，再说这次为什么没能确认，不让「出错」和「已登录」互相打架。
 function errorDetail(s, reason, hhmm, translate = (str, ...v) => v.reduce((x, y, i) => x.replace(`{${i}}`, () => y), str)) {
