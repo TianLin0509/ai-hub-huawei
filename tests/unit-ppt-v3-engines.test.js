@@ -130,6 +130,7 @@ test('1) 智能拆素材引擎与素材收藏置顶持久化', () => {
 
     const lib = mockAssistant(path.join(dir, 'assistant'));
     const materials = new PptMaterials(lib, {
+      builtinIcons: false,
       pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'doctor-empty') },
       extractDir: () => path.join(dir, 'extracted'),
     });
@@ -530,6 +531,7 @@ test('9) v3.2 素材支持本机图片导入与文件夹批量扫描混合入库
 
     const lib = mockAssistant(path.join(dir, 'assistant'));
     const materials = new PptMaterials(lib, {
+      builtinIcons: false,
       pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'doctor-empty') },
       extractDir: () => path.join(dir, 'extracted'),
     });
@@ -694,7 +696,7 @@ test('15) v3.3 素材单条删除、重命名与分类拖拽排序持久化', ()
       },
       config: () => settings.ppt || {},
     };
-    const mats = new PptMaterials(lib, { extractDir: () => path.join(dir, 'extracted') });
+    const mats = new PptMaterials(lib, { builtinIcons: false, extractDir: () => path.join(dir, 'extracted') });
     mats.importImages({ files: [aPng], category: '分类甲' });
     mats.importImages({ files: [bPng], category: '分类乙' });
 
@@ -809,7 +811,7 @@ test('17) v3.4 素材去重：重复导入图片/PPT图形自动跳过，删除�
       },
       config: () => settings.ppt,
     };
-    const mats = new PptMaterials(lib, { extractDir: () => path.join(dir, 'extracted') });
+    const mats = new PptMaterials(lib, { builtinIcons: false, extractDir: () => path.join(dir, 'extracted') });
 
     // 首次导入签名1
     const r1 = mats.importImages({ files: [png1] });
@@ -898,7 +900,7 @@ test('18) v3.4 素材来源可读命名：磁盘时间戳取代 base36 乱码，
 
     const settings = { ppt: { materialsDir: path.join(dir, 'doc-empty'), materialPacks: [built.packFile] } };
     const lib = { a: { dir, setSettings() {} }, config: () => settings.ppt };
-    const mats = new PptMaterials(lib, { extractDir: () => outDir });
+    const mats = new PptMaterials(lib, { builtinIcons: false, extractDir: () => outDir });
     const listed = mats.list({ force: true });
     assert.equal(listed.items[0].sourceLabel, '自导入 · 图片素材（2张）');
     const pinfo = mats.packsInfo();
@@ -970,7 +972,7 @@ test('20) v3.5 素材单条删除不连坐且同步隐藏旧重复包副本；�
       a: { dir, setSettings(patch) { settings.ppt = { ...settings.ppt, ...(patch.ppt || {}) }; } },
       config: () => settings.ppt,
     };
-    const mats = new PptMaterials(lib, { extractDir: () => outDir });
+    const mats = new PptMaterials(lib, { builtinIcons: false, extractDir: () => outDir });
 
     // 同来源合并成 1 行：最新导入时间为 12/7 10:30，有效总数量为 3（A+B+C）
     const info = mats.packsInfo();
@@ -1549,7 +1551,7 @@ test('26) QA 热修回归：P0/P1 防复发（路径穿越/XML净化/重复rId1/
     fs.mkdirSync(matDir, { recursive: true });
     let matSettings = { ppt: { materialPacks: [] } };
     const matHost = { dir: matDir, settings: () => matSettings, setSettings: p => { matSettings = { ppt: { ...matSettings.ppt, ...(p.ppt || {}) } }; }, changed() {} };
-    const mats = new PptMaterials({ a: matHost, config: () => matSettings.ppt, previewScene: async () => ({}) }, { pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'doctor-empty') }, extractDir: () => path.join(matDir, 'ext') });
+    const mats = new PptMaterials({ a: matHost, config: () => matSettings.ppt, previewScene: async () => ({}) }, { builtinIcons: false, pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'doctor-empty') }, extractDir: () => path.join(matDir, 'ext') });
     const ipc = createPptHandlers({ ppt: { materials: mats, make: makeRev, map: null } });
     const pickRes = await ipc['ppt-material-pick-pack']({ file: outsidePptx });
     assert.equal(pickRes.ok, false);

@@ -77,23 +77,45 @@ async function main() {
     await wait('!!document.getElementById("btn-company-ppt")', 'PPT nav'); await click('#btn-company-ppt');
     await wait('document.querySelector("[data-ppt-status]")?.dataset.state === "ready"', 'Doctor status');
 
-    // 1) 全新用户：素材库空 → 就地引导，主按钮打开 Doctor 下载团队素材包
+    // 1) 全新用户：内置「现代图标」（160 个 Lucide 原生矢量）开箱即用，顶栏保留一键下载基础素材包与管理来源
     await click('[data-ppt-tab="materials"]');
-    await wait('!document.querySelector("[data-ppt-materials-panel]").hidden && !!document.querySelector(".pptm-guide")', 'empty guide');
+    await wait('!document.querySelector("[data-ppt-materials-panel]").hidden && document.querySelectorAll(".pptm-card").length>=8', 'builtin modern icons ready');
     assert.equal(await c.eval('document.querySelector("[data-ppt-search-panel]").hidden'), true, '素材 Tab 不显示找页面板');
-    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /导入素材/);
-    assert.match(await c.eval('document.querySelector(".pptm-guide").textContent'), /下载团队基础素材包/);
-    await shot('01-empty');
-    result.checks.push('空素材库：素材 Tab 就地显示引导卡，一键下载团队素材包 + 直接打开素材包文件');
+    assert.equal(await c.eval('document.querySelector(".pptm-cat-drag .pptm-cat-label")?.textContent?.trim()'), '现代图标', '默认提供「现代图标」分类');
+    assert.equal(await c.eval('document.querySelector("[data-pptm-team]").hidden'), false, '未装团队包时顶栏显示下载基础素材包');
+    await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb")].every(t=>t.querySelector("svg path[stroke-linecap=round]"))', 'lucide previews ready', 25000);
+    await oneScreen('内置现代图标首页');
+    await shot('01-builtin-modern-icons');
+    // 1a) 双语关键词搜索 + 来源管理展示 + 深色模式线条自动反色验证
+    await click('[data-pptm-query]');
+    await c.send('Input.insertText', { text: 'trending' });
+    await wait('[...document.querySelectorAll(".pptm-card .pptm-name")].some(el=>el.textContent.trim()==="趋势上升")', 'lucide english search');
+    await c.eval('(()=>{const i=document.querySelector("[data-pptm-query]");i.value="";i.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await wait('document.querySelectorAll(".pptm-card").length>=8', 'lucide search cleared');
+    await click('[data-pptm="packs"]');
+    await wait('!!document.querySelector(".pptm-packs-modal")', 'packs modal open');
+    assert.match(await c.eval('document.querySelector(".pptm-packs-modal")?.textContent || ""'), /内置现代图标（Lucide 开源）/, '来源管理弹窗列出内置现代图标');
+    assert.equal(await c.eval('!!document.querySelector(".pptm-packs-modal [data-pptm=open-doctor]")'), true, '装了 Doctor 时来源管理里保留「在 PPT Doctor 里管理」入口');
+    await click('[data-pptm="pop-close"]');
+    await wait('document.querySelector("[data-pptm-pop]").hidden', 'packs modal closed');
+    await c.eval('document.documentElement.dataset.theme="dark"');
+    await sleep(200);
+    const darkStroke = await c.eval('(()=>{const p=document.querySelector(".pptm-thumb.is-mono-icon svg path");return p?getComputedStyle(p).stroke:"";})()');
+    const dm = darkStroke.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+    assert.ok(dm && (Number(dm[1]) + Number(dm[2]) + Number(dm[3])) / 3 >= 160, `深色模式现代图标线条须自动反色：${darkStroke}`);
+    await shot('01b-builtin-modern-icons-dark');
+    await c.eval('document.documentElement.dataset.theme="light"');
+    await sleep(150);
+    result.checks.push('全新用户：素材 Tab 开箱即用内置 160 个「现代图标」（Lucide 原生矢量），支持中英文双语检索、深浅主题自动反色，顶栏同时提供导入素材与下载基础素材包');
 
     // 1b) 真实下载（PPT_TEAM_PACK_REAL=1 才跑，走公网发布源）：全新用户点一下 → 素材出现、分类齐全、一屏不滚动
     if (process.env.PPT_TEAM_PACK_REAL) {
       const t0 = Date.now();
-      await click('.pptm-guide [data-pptm="team-pack"]');
-      await wait('document.querySelectorAll(".pptm-card").length>0', 'team pack downloaded', 240000);
+      await click('[data-pptm-team]');
+      await wait('document.querySelectorAll(".pptm-cat").length>=10', 'team pack downloaded', 240000);
       const seconds = ((Date.now() - t0) / 1000).toFixed(1);
       const lib = (await c.eval(`ipcRenderer.invoke('company-assistant:ppt-materials',{limit:1})`)).library;
-      assert.ok(lib.total >= 400 && lib.teamPack.installed, '团队素材包已装好');
+      assert.ok(lib.total >= 500 && lib.teamPack.installed, '团队素材包已装好');
       assert.equal(await c.eval('document.querySelector("[data-pptm-team]").hidden'), true, '已是最新时顶栏不再显示下载按钮');
       await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb")].every(t=>!t.querySelector(".pptw-pv-loading"))', 'team pack previews', 30000);
       await oneScreen('真实团队素材包首页');
@@ -103,14 +125,28 @@ async function main() {
       return;
     }
 
-    // 2) 用户在 Doctor 里导入后（这里直接写进 Doctor 素材库目录），不用刷新，5 秒内自动出现
+    // 2) 用户在 Doctor 里导入后（这里直接写进 Doctor 素材库目录），不用刷新，5 秒内自动出现（Doctor 素材排在全部前面）
+    await click('.pptm-card:nth-child(1)');
+    await wait('!!document.querySelector("[data-pptm=rename-open]")', 'rename button');
+    await click('[data-pptm="rename-open"]');
+    await wait('!!document.querySelector("[data-pptm-rename-in]")', 'rename input');
+    await c.eval('document.querySelector("[data-pptm-rename-in]").value="改名中"');
+    await sleep(6500);
+    assert.equal(await c.eval('document.querySelector("[data-pptm-rename-in]")?.value'), '改名中', '只有内置图标时自动刷新不冲掉正在改的名字');
+    await click('[data-pptm="rename-cancel"]');
+    result.checks.push('只有内置图标时改名：等过一次自动刷新，输入框里的字不被冲掉');
+    await click('[data-pptm="packs"]');
+    await wait('!!document.querySelector(".pptm-packs-modal [data-pptm=open-doctor]")', 'packs modal with doctor entry');
     for (const name of fs.readdirSync(staging)) fs.renameSync(path.join(staging, name), path.join(materialsDir, name));
-    await wait('document.querySelectorAll(".pptm-card").length===3', 'doctor materials auto appear', 15000);
+    await sleep(6500);
+    await click('[data-pptm="pop-close"]');
+    await wait('document.querySelectorAll(".pptm-cat").length===6', 'doctor materials auto appear after popup', 15000);
     await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb")].every(t=>t.querySelector("svg path,svg polygon,svg rect+*"))', 'svg previews', 20000);
-    assert.equal(await c.eval('document.querySelectorAll(".pptm-cat").length'), 5, '全部 + 已收藏 + 3 个分类');
-    assert.match(await c.eval('document.querySelector("[data-pptm-detail]").textContent'), /PPT Doctor 素材库/);
+    assert.equal(await c.eval('document.querySelectorAll(".pptm-cat").length'), 6, '全部 + 已收藏 + 现代图标 + 3 个 Doctor 分类');
+    await click('.pptm-card:nth-child(1)');
+    await wait('/PPT Doctor 素材库/.test(document.querySelector("[data-pptm-detail]")?.textContent||"")', 'doctor detail');
     await shot('02-doctor-library');
-    result.checks.push('Doctor 素材库：导入后无需手动刷新，3 个素材按分类出现，读 material.pptx 画出形状预览');
+    result.checks.push('Doctor 素材库：在「管理来源」弹窗开着时导入，关掉弹窗后无需手动刷新，3 个素材按分类出现并排在全部前面，读 material.pptx 画出形状预览');
 
     // 3) 打开团队素材包（拖入同一入口），翻页、分类、筛选都在一屏内
     const added = await c.eval(`ipcRenderer.invoke('company-assistant:ppt-material-pick-pack',{file:${j(pack)}})`);

@@ -85,7 +85,7 @@ function fixture(t, { doctor = [], packs = [] } = {}) {
   const dir = tmp(t), lib = path.join(dir, 'materials'), settings = { ppt: {} }, calls = [];
   for (const m of doctor) { const d = path.join(lib, m.id); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'item.json'), JSON.stringify(m)); fs.writeFileSync(path.join(d, 'material.pptx'), 'x'); }
   const library = { config: () => settings.ppt, a: { dir: path.join(dir, 'assistant'), setSettings: patch => { settings.ppt = { ...settings.ppt, ...patch.ppt }; } }, previewScene: async (file, page) => ({ w: 960, h: 540, items: [], file, page }) };
-  const materials = new PptMaterials(library, { pptEnv: { PPTX_FINDER_DATA_DIR: dir }, pptMaterialTransfer: async (file, page, mode) => { calls.push({ file, page, mode }); return { ok: true, mode, target: '目标.pptx', page: 3, count: 1 }; } });
+  const materials = new PptMaterials(library, { builtinIcons: false, pptEnv: { PPTX_FINDER_DATA_DIR: dir }, pptMaterialTransfer: async (file, page, mode) => { calls.push({ file, page, mode }); return { ok: true, mode, target: '目标.pptx', page: 3, count: 1 }; } });
   const packFiles = packs.map((slides, i) => { const f = path.join(dir, `pack${i}.pptx`); makePack(f, slides); return f; });
   return { dir, lib, settings, materials, calls, packFiles };
 }
@@ -328,4 +328,134 @@ test('做页按名字取素材：有 60 条名字里带同一个词的高分素�
   const { PptMake } = require('../core/company-assistant/ppt-make');
   const make = new PptMake({ a: { dir: f.dir }, materials: f.materials, deps: {} });
   assert.ok(make.material('箭头'), '做页取得到');
+});
+
+test('内置现代图标（Lucide 开源）：开箱即用 160 条原生矢量、圆头线条预览、双语关键词检索、独立「现代图标」置顶与 OOXML 完整校验', async t => {
+  const dir = tmp(t);
+  const settings = { ppt: {} };
+  const calls = [];
+  const lib = {
+    config: () => settings.ppt,
+    a: { dir: path.join(dir, 'assistant'), setSettings: patch => { settings.ppt = { ...settings.ppt, ...patch.ppt }; } },
+    previewScene: async (file, page) => buildSlideScene(file, page),
+  };
+  // 默认开启 builtinIcons，验证全新空库开箱即用
+  const mats = new PptMaterials(lib, {
+    pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'no-doctor') },
+    pptMaterialTransfer: async (file, page, mode) => { calls.push({ file, page, mode }); return { ok: true, mode, target: 'demo.pptx', page: 1, count: 1 }; },
+  });
+
+  const listed = mats.list({ limit: 500 });
+  assert.equal(listed.total, 160, '默认内置 160 个 Lucide 现代矢量图标');
+  assert.deepEqual(listed.categories, [{ name: '现代图标', count: 160 }]);
+  assert.equal(listed.library.builtinIcons.source, 'Lucide');
+  assert.equal(listed.library.builtinIcons.count, 160);
+  assert.equal(listed.items[0].id, 'lucide:check');
+  assert.equal(listed.items[0].name, '对勾');
+  assert.equal(listed.items[0].mono, true);
+  assert.equal(listed.items[0].removable, false);
+  assert.equal(listed.items[0].source, 'builtin-lucide');
+  assert.equal(listed.items[0].sourceLabel, '内置现代图标（Lucide 开源）');
+
+  // 中英文双语关键词检索 & 做页按名取用
+  assert.ok(mats.list({ query: 'trending' }).items.some(i => i.id === 'lucide:trending-up' && i.name === '趋势上升'));
+  assert.ok(mats.list({ query: '增长' }).items.some(i => i.id === 'lucide:trending-up'));
+  assert.ok(mats.list({ query: 'wifi' }).items.some(i => i.id === 'lucide:wifi'));
+  assert.equal(mats.findByName('趋势上升')?.id, 'lucide:trending-up');
+
+  // 收藏与改名基于稳定 lucide:* 编号持久化；只读图标禁止单条删除
+  mats.toggleFavorite('lucide:trending-up');
+  mats.renameItem('lucide:check', '通过打勾');
+  const mats2 = new PptMaterials(lib, { pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'no-doctor') } });
+  const after = mats2.list({ limit: 10 });
+  assert.equal(after.items[0].id, 'lucide:trending-up', '收藏的现代图标应置顶第一位');
+  assert.equal(after.items.find(i => i.id === 'lucide:check')?.name, '通过打勾', '重命名应持久保留');
+  assert.throws(() => mats2.deleteItem('lucide:check'), /不支持单个删除/);
+
+  // 并入用户素材包时：默认左侧「现代图标」排首位，全部列表中用户素材排在内置图标前；自定义分类排序后按用户顺序
+  const userPack = path.join(dir, 'user-pack.pptx');
+  makePack(userPack, [{ shapes: SHAPES.hex, notes: meta({ name: '用户自制箭头', category: '箭头与流程' }) }]);
+  mats.addPack(userPack);
+  const merged = mats.list({ force: true, limit: 500 });
+  assert.equal(merged.total, 161);
+  assert.equal(merged.categories[0].name, '现代图标', '未自定义排序时「现代图标」置顶方便找到');
+  assert.equal(merged.items.find(i => !i.favorite)?.name, '用户自制箭头', '用户导入素材在全部中排在内置图标前');
+  mats.setCategoryOrder(['箭头与流程', '现代图标']);
+  assert.equal(mats.list({ force: true }).categories[0].name, '箭头与流程', '用户手动排序优先');
+
+  // packsInfo 暴露内置现代图标来源
+  const pinfo = mats.packsInfo();
+  assert.equal(pinfo.builtinIcons?.count, 160);
+
+  // 真实插入调用指向缓存的真实磁盘 .pptx 与准确页码
+  const tr = await mats.transfer('lucide:check', 'insert');
+  assert.equal(tr.ok, true);
+  assert.equal(calls.length, 1);
+  assert.ok(fs.existsSync(calls[0].file) && /\.pptx$/i.test(calls[0].file));
+  assert.equal(calls[0].page, 1);
+
+  // 全量 160 页 OOXML 与圆头线条 SVG 预览校验（含微点路径 wifi / triangle-alert 与多弧齿轮 settings）
+  const { openZip, readEntry } = require('../core/company-assistant/ppt-slide-preview');
+  const z = openZip(calls[0].file);
+  for (const part of ['ppt/notesMasters/notesMaster1.xml', 'ppt/presProps.xml', 'ppt/viewProps.xml', 'ppt/tableStyles.xml', 'docProps/core.xml', 'docProps/app.xml']) {
+    assert.ok(readEntry(z, part), `内置图标包必须包含标准 Office 部件 ${part}`);
+  }
+  for (let p = 1; p <= 160; p++) {
+    const sxml = readEntry(z, `ppt/slides/slide${p}.xml`).toString('utf8');
+    assert.match(sxml, /<a:custGeom><a:avLst\/><a:gdLst\/><a:ahLst\/><a:cxnLst\/><a:rect l="l" t="t" r="r" b="b"\/><a:pathLst><a:path w="24000" h="24000" fill="none" stroke="1">/, `第 ${p} 页 custGeom 子元素顺序必须严格合规`);
+    assert.match(sxml, /<a:noFill\/><a:ln w="50800" cap="rnd"><a:solidFill><a:srgbClr val="1F2329"\/><\/a:solidFill><a:round\/><\/a:ln>/);
+    assert.doesNotMatch(sxml, /NaN|Infinity/);
+  }
+  for (const slug of ['lucide:check', 'lucide:triangle-alert', 'lucide:wifi', 'lucide:settings']) {
+    const pv = await mats.preview(slug);
+    assert.equal(pv.scene.items.length, 1);
+    assert.equal(pv.scene.items[0].cap, 'round');
+    assert.equal(pv.scene.items[0].join, 'round');
+    const svg = sceneSvg(pv.scene, { fit: true, transparent: true });
+    assert.match(svg, /stroke-linecap="round"/, `${slug} 预览 SVG 必须带圆头线端`);
+    assert.match(svg, /stroke-linejoin="round"/, `${slug} 预览 SVG 必须带圆角折点`);
+    assert.match(svg, /<path d="M/);
+  }
+});
+
+test('内置现代图标许可证：ISC 与 Feather MIT 全文随程序附带，数据里的版本与声明一致', () => {
+  const dir = path.join(__dirname, '../core/company-assistant');
+  const lic = fs.readFileSync(path.join(dir, 'ppt-lucide-LICENSE.txt'), 'utf8');
+  assert.match(lic, /ISC License/);
+  assert.match(lic, /Lucide Icons and Contributors/);
+  assert.match(lic, /The MIT License/);
+  assert.match(lic, /Cole Bemis/);
+  const data = JSON.parse(fs.readFileSync(path.join(dir, 'ppt-lucide-icons.json'), 'utf8'));
+  assert.equal(data.source, 'Lucide');
+  assert.match(data.license, /ISC/);
+});
+
+// 2026-12-17 快审补：内置图标不能挤占用户素材上限、不能挡住用户导入同名素材
+function lucideFixture(t) {
+  const dir = tmp(t), settings = { ppt: {} };
+  const library = { config: () => settings.ppt, a: { dir: path.join(dir, 'assistant'), setSettings: patch => { settings.ppt = { ...settings.ppt, ...patch.ppt }; } }, previewScene: async () => ({ w: 960, h: 540, items: [] }) };
+  return { dir, settings, materials: new PptMaterials(library, { pptEnv: { PPTX_FINDER_DATA_DIR: path.join(dir, 'no-doctor') } }) };
+}
+
+test('内置现代图标：用户素材满 2000 条时 160 个图标照样全在，来源计数与可见条数一致', t => {
+  const f = lucideFixture(t), file = path.join(f.dir, '20261217-大素材包.pptx');
+  makePack(file, Array.from({ length: 2000 }, (_, i) => ({ shapes: SHAPES.hex, notes: meta({ id: 'big' + i, name: '素材' + i, category: '大包' }) })));
+  assert.equal(f.materials.addPack(file).added, 2000);
+  const all = f.materials.list({ limit: 2200 });
+  assert.equal(all.total, 2160);
+  assert.deepEqual(all.categories.find(c => c.name === '现代图标'), { name: '现代图标', count: 160 });
+  assert.equal(all.library.builtinIcons.count, 160);
+  assert.equal(all.items.filter(i => i.source === 'builtin-lucide').length, 160);
+  assert.equal(all.items[0].category, '大包', '用户素材仍排在内置图标前面');
+});
+
+test('内置现代图标：用户导入同分类同名（现代图标/对勾）的自制素材不被当成重复，且用户那份优先', t => {
+  const f = lucideFixture(t), file = path.join(f.dir, '20261217-自制图标.pptx');
+  makePack(file, [{ shapes: SHAPES.hex, notes: meta({ id: 'mine-check', name: '对勾', category: '现代图标' }) }]);
+  assert.equal(f.materials.addPack(file).added, 1);
+  const icons = f.materials.list({ category: '现代图标', limit: 500 });
+  const checks = icons.items.filter(i => i.name === '对勾');
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].source, 'pack');
+  assert.equal(icons.total, 160, '用户 1 个 + 内置 159 个');
 });

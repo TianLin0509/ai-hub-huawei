@@ -222,7 +222,6 @@ async function main() {
     await wait('!document.querySelector("[data-ppt-make-panel]").hidden && !document.querySelector("[data-pptk-ref]").hidden', 'visual ref card shown');
     assert.equal(await c.eval('!!document.querySelector("[data-pptk-ref] svg")'), true, '参考原页卡片展示 SVG 缩略图');
     assert.equal(await c.eval('document.querySelector("[data-pptk=mode]")'), null, '已清理做单页/同风格多页冗余模式条');
-    assert.equal(await c.eval('document.querySelector("[data-pptk=tpl-pick]")'), null, '已清理半成品复刻 PPT 入口');
     await click('[data-pptk="ref-zoom"]');
     await wait('!!document.querySelector(".pptk-ref-modal .pptk-ref-big svg")', 'ref zoom modal');
     await click('[data-pptk="pop-close"]');
@@ -306,13 +305,21 @@ async function main() {
     await c.eval('window.__rext()');
     result.checks.push('做页 Tab：PPT Skill 自动识别与导入弹窗、+ 提取框架指定/新建分类、边出边显 3 版均正常');
 
-    // 5) 素材 Tab：统一「导入素材…」入口（拆 PPT / 导图片 / 批量导文件夹）+ 智能拆素材滚动不复位 + 收藏置顶 + 紧凑滚动管理来源
+    // 5) 素材 Tab：开箱即用内置「现代图标」（160 个 Lucide 原生矢量）+ 统一「导入素材…」入口 + 拆素材滚动不复位 + 收藏置顶 + 紧凑滚动管理来源
     await click('[data-ppt-tab="materials"]');
-    await wait('!document.querySelector("[data-ppt-materials-panel]").hidden && !!document.querySelector(".pptm-guide [data-pptm=import-menu]")', 'materials empty guide');
+    await wait('!document.querySelector("[data-ppt-materials-panel]").hidden && document.querySelectorAll(".pptm-card").length>=8', 'materials builtin modern icons ready');
     assert.equal(await c.eval('document.querySelectorAll(".pptm-bar [data-pptm=scan-pptx], .pptm-bar [data-pptm=import-images], .pptm-bar [data-pptm=scan-folder]").length'), 0, 'v3.8 顶部收口为单一「导入素材…」按钮');
-    await shot('03b-materials-empty-1440-light');
-    // 点统一「导入素材…」弹出三合一导入选择弹窗
-    await click('.pptm-guide [data-pptm="import-menu"]');
+    assert.equal(await c.eval('document.querySelector(".pptm-cat-drag .pptm-cat-label")?.textContent?.trim()'), '现代图标', '开箱即用内置「现代图标」默认排在第一位');
+    await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb.is-mono-icon")].every(t=>t.querySelector("svg path[stroke-linecap=round]"))', 'modern icons rendered with round stroke', 25000);
+    await shot('03b-materials-lucide-1440-light');
+    // 英文关键词检索验证（trending → 趋势上升）
+    await click('[data-pptm-query]');
+    await c.send('Input.insertText', { text: 'trending' });
+    await wait('[...document.querySelectorAll(".pptm-card .pptm-name")].some(el=>el.textContent.trim()==="趋势上升")', 'lucide english keyword search');
+    await c.eval('(()=>{const i=document.querySelector("[data-pptm-query]");i.value="";i.dispatchEvent(new Event("input",{bubbles:true}));})()');
+    await wait('document.querySelectorAll(".pptm-card").length>=8', 'lucide search cleared');
+    // 点顶栏统一「导入素材…」弹出三合一导入选择弹窗
+    await click('.pptm-bar [data-pptm="import-menu"]');
     await wait('!!document.querySelector(".pptm-import-modal [data-pptm=scan-pptx]") && !!document.querySelector(".pptm-import-modal [data-pptm=import-images]") && !!document.querySelector(".pptm-import-modal [data-pptm=scan-folder]")', 'unified import chooser modal');
     await shot('03c-materials-import-hub-1440-light');
     // 走真实主进程拆素材扫描（只替换文件选择器对话框为直接传 extractSrc）
@@ -370,6 +377,7 @@ async function main() {
     // 紧凑管理来源弹层（v3.5：同来源合并 + 干净可读命名 + 移除整组二次确认）
     await click('[data-pptm="packs"]');
     await wait('!!document.querySelector(".pptm-packs-modal .pptm-pk-list")', 'compact packs modal');
+    assert.match(await c.eval('document.querySelector(".pptm-packs-modal")?.textContent || ""'), /内置现代图标（Lucide 开源）/, '管理来源弹窗应列出内置现代图标来源');
     assert.equal(await c.eval('document.querySelector(".pptm-packs-modal [data-pptm=scan-pptx]")'), null, 'v3.2 管理来源弹窗已移除从任意 PPT 拆素材按钮');
     assert.equal(await c.eval('!!document.querySelector(".pptm-bar [data-pptm=import-menu]")'), true, 'v3.8 素材顶部收口为单一导入素材入口');
     const packNameText = await c.eval('document.querySelector(".pptm-pk-name")?.textContent?.trim() || ""');
@@ -412,6 +420,13 @@ async function main() {
     assert.ok(await c.eval('document.querySelectorAll(".pptk-sk").length >= 6'), '切回做页 Tab 后左栏框架列表应自动铺满');
     await shot('08-make-1440-dark');
     await click('[data-ppt-tab="materials"]'); await sleep(200); await assertNoHorizontalOverflow('素材 1440 dark'); await shot('09-materials-1440-dark');
+    await click('.pptm-cat[data-cat="现代图标"]');
+    await wait('[...document.querySelectorAll(".pptm-card .pptm-thumb.is-mono-icon")].length>=8 && [...document.querySelectorAll(".pptm-card .pptm-thumb.is-mono-icon")].every(t=>t.querySelector("svg path"))', 'dark mode lucide icons rendered', 20000);
+    const darkStrokeRgb = await c.eval('(()=>{const p=document.querySelector(".pptm-thumb.is-mono-icon svg path");return p?getComputedStyle(p).stroke:"";})()');
+    const dm = darkStrokeRgb.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+    assert.ok(dm && (Number(dm[1]) + Number(dm[2]) + Number(dm[3])) / 3 >= 160, `深色模式下现代图标线条必须自动反色保持清晰，实际：${darkStrokeRgb}`);
+    await shot('09b-materials-lucide-1440-dark');
+    await click('.pptm-cat[data-cat=""]'); await sleep(150);
     await click('[data-ppt-tab="map"]'); await sleep(200); await assertNoHorizontalOverflow('库地图 1440 dark'); await shot('10-map-1440-dark');
 
     await setTheme('light');

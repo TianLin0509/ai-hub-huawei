@@ -116,8 +116,9 @@
   right: 4px;
 }
 
+/* 不从全透明开始：动画停在第一帧时展开条也看得见（同 rail.css rail-popover-in，2026-12-17）。 */
 @keyframes rail-group-dock-in {
-  from { opacity: 0; transform: translateX(-6px); }
+  from { transform: translateX(-6px); }
   to   { opacity: 1; transform: translateX(0); }
 }
 

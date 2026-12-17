@@ -234,9 +234,11 @@
   animation: rail-popover-in 160ms ease-out;
 }
 
+/* 2026-12-17：入场只做位移，不从全透明开始。窗口画面停刷时（Chromium 判成被遮挡、兼容渲染下偶发）动画会停在第一帧，
+   以前第一帧是 opacity:0——菜单其实已打开却看不见，用户以为「点了没反应」，切一次窗口才出来。 */
 @keyframes rail-popover-in {
-  from { opacity: 0; transform: translateX(-4px); }
-  to   { opacity: 1; transform: translateX(0); }
+  from { transform: translateX(-4px); }
+  to   { transform: translateX(0); }
 }
 
 /* 设置菜单最终是屏幕居中的弹窗（shell-sidebar-terminal.css 用 left/top:50% + transform 居中，!important 压过上面的贴边定位）。
@@ -246,8 +248,9 @@
 /* The centered menu must size to its contents. A remaining bottom anchor
    constrains it to half the viewport and clips the final feedback item. */
 .scene-rail .options-menu { bottom: auto !important; animation: rail-options-fade-in 160ms ease-out; }
+/* 2026-12-17：起点不再是全透明（同上 rail-popover-in）：动画停在第一帧时菜单也看得见。 */
 @keyframes rail-options-fade-in {
-  from { opacity: 0; }
+  from { opacity: .85; }
   to   { opacity: 1; }
 }
 

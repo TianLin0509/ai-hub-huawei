@@ -127,6 +127,7 @@ async function teamPackFromOpenx(fetch, manifest, opts = {}) {
   return null;
 }
 const MAX_ITEMS = 2000;
+const LIST_MAX = MAX_ITEMS + 200; // 用户素材 2000 条上限之外，另给内置图标留位
 const MAX_PACKS = 20;
 const CACHE_MS = 5000;
 const hashId = text => crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
@@ -238,8 +239,12 @@ function readPack(file, { withFingerprint = false } = {}) {
     if (!fp && extract) {
       try { fp = extract.computeSlideFingerprint(zip, slide); } catch { fp = ''; }
     }
+    const keywords = Array.isArray(meta.keywords)
+      ? meta.keywords.map(k => clean(k, 32)).filter(Boolean).slice(0, 12)
+      : [];
+    const metaId = clean(meta.id, 64);
     items.push({ id: `p:${fileKey}:${index + 1}`, name: clean(meta.name, 120) || '未命名素材', category: clean(meta.category, 80) || '未分类',
-      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1, ...(fp ? { fp } : {}), ...scoreFields(meta) });
+      created: 0, source: 'pack', pptx: path.resolve(file), page: index + 1, ...(fp ? { fp } : {}), ...(metaId ? { metaId } : {}), ...(keywords.length ? { keywords } : {}), ...(meta.mono ? { mono: true } : {}), ...scoreFields(meta) });
   });
   return items;
 }
@@ -257,6 +262,32 @@ class PptMaterials {
   }
   // 第二期素材包文件（由 PptMaterialsPack2 管下载与安装）；没装或模块不在返回空串。
   team2PackFile() { try { return this.lib.materials2?.packFile?.() || ''; } catch { return ''; } }
+  builtinLucideEnabled() {
+    if (this.deps.builtinIcons === false) return false;
+    if (String(this.env?.AI_HUB_PPT_BUILTIN_ICONS || '') === '0') return false;
+    return true;
+  }
+  builtinLucidePackFile() {
+    if (!this.builtinLucideEnabled()) return '';
+    try {
+      let cacheRoot = '';
+      try { cacheRoot = require('./ppt-work-dir').workDir(this.lib.a, { writable: true }); }
+      catch { cacheRoot = this.lib.a?.dir || ''; }
+      if (!cacheRoot) return '';
+      return require('./ppt-lucide-pack').ensureLucidePackFile(cacheRoot);
+    } catch {
+      return '';
+    }
+  }
+  builtinIconsInfo() {
+    if (!this.builtinLucideEnabled()) return null;
+    try {
+      const m = require('./ppt-lucide-pack').loadLucideMeta();
+      return m.count > 0 ? m : null;
+    } catch {
+      return null;
+    }
+  }
   teamPack2() {
     try {
       const s = this.lib.materials2?.status?.();
@@ -463,22 +494,57 @@ class PptMaterials {
       if (keptByIndex[i]?.length) doctor.push(...keptByIndex[i]);
     }
 
-    const items = doctor.slice(0, MAX_ITEMS).map(it => {
+    // 3. 内置 Lucide 开源现代矢量图标（只读、离线随 Hub 自带；放于个人/团队素材之后，绝不挤占用户导入素材，但左侧「现代图标」默认置顶方便即点即用）
+    let builtinIconsCount = 0, builtinKept = [];
+    const lucideFile = this.builtinLucidePackFile();
+    if (lucideFile) {
+      try {
+        const { LUCIDE_SOURCE_LABEL } = require('./ppt-lucide-pack');
+        const kept = [];
+        // 用户自己有同分类同名的素材时让位（带指纹的用户素材不在 seenCatName 里）
+        const userCatNames = new Set(doctor.map(i => i.category + '\0' + i.name));
+        // 图标包按内容哈希命名、只读，解析一次后复用（空库每 5 秒自动刷新时不重复解析 370 KB）
+        if (this.lucideItems?.file !== lucideFile) this.lucideItems = { file: lucideFile, items: readPack(lucideFile) };
+        for (const it of this.lucideItems.items) {
+          const stableId = it.metaId && it.metaId.startsWith('lucide:') ? it.metaId : it.id;
+          if (deleted.has(stableId)) continue;
+          const catName = it.category + '\0' + it.name;
+          if (seenCatName.has(catName) || userCatNames.has(catName)) continue;
+          seenCatName.add(catName);
+          kept.push({ ...it, id: stableId, source: 'builtin-lucide', removable: false, mono: true, sourceLabel: LUCIDE_SOURCE_LABEL });
+        }
+        builtinIconsCount = kept.length;
+        if (kept.length) {
+          packs.push({ file: lucideFile, count: kept.length });
+          builtinKept = kept;
+        }
+      } catch (error) { errors.push(`内置现代图标读不出来：${error.message}`); }
+    }
+
+    const items = doctor.slice(0, MAX_ITEMS).concat(builtinKept).map(it => {
       const customName = clean(renames[it.id], 80);
       return customName && customName !== it.name ? { ...it, name: customName } : it;
     });
     const counts = new Map();
     for (const it of items) counts.set(it.category, (counts.get(it.category) || 0) + 1);
     const order = this.categoryOrder();
+    const { LUCIDE_CATEGORY } = require('./ppt-lucide-pack');
     const rank = new Map(order.map((name, idx) => [name, idx]));
     const categories = [...counts].map(([name, count]) => ({ name, count }))
       .sort((a, b) => {
+        if (!order.length) {
+          if (a.name === LUCIDE_CATEGORY && b.name !== LUCIDE_CATEGORY) return -1;
+          if (b.name === LUCIDE_CATEGORY && a.name !== LUCIDE_CATEGORY) return 1;
+          return 0;
+        }
         const ra = rank.has(a.name) ? rank.get(a.name) : Number.MAX_SAFE_INTEGER;
         const rb = rank.has(b.name) ? rank.get(b.name) : Number.MAX_SAFE_INTEGER;
         return ra - rb;
       });
+    const builtinMeta = this.builtinIconsInfo();
+    const builtinIcons = builtinMeta && builtinIconsCount > 0 ? { ...builtinMeta, count: builtinIconsCount } : null;
     this.cache = { at: Date.now(), items, byId: new Map(items.map(i => [i.id, i])), categories,
-      dir: this.dir(), packs, packStatsByFile, errors, doctorCount: items.filter(i => i.source === 'doctor').length };
+      dir: this.dir(), packs, packStatsByFile, errors, doctorCount: items.filter(i => i.source === 'doctor').length, builtinIcons };
     return this.cache;
   }
   existingFingerprints() {
@@ -520,21 +586,26 @@ class PptMaterials {
     const favs = this.favoriteSet();
     const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
     const onlyFav = category === '__favorites__';
-    const hits = data.items.filter(i => (onlyFav ? favs.has(i.id) : (!category || i.category === category)) && words.every(w => (i.name + ' ' + i.category).toLowerCase().includes(w)));
+    const hits = data.items.filter(i => {
+      if (onlyFav ? !favs.has(i.id) : (category && i.category !== category)) return false;
+      if (!words.length) return true;
+      const hay = (i.name + ' ' + i.category + (i.keywords?.length ? ' ' + i.keywords.join(' ') : '')).toLowerCase();
+      return words.every(w => hay.includes(w));
+    });
     // 收藏置顶（保持各自相对顺序；无收藏时顺序 100% 不变）
     // 收藏组、其余组内各自按综合分稳定降序（没有分数时等于原顺序）。
     const ordered = favs.size ? [...byScore(hits.filter(i => favs.has(i.id))), ...byScore(hits.filter(i => !favs.has(i.id)))] : byScore(hits);
-    const start = Math.max(0, Number(offset) || 0), size = Math.max(1, Math.min(MAX_ITEMS, Number(limit) || 60));
+    const start = Math.max(0, Number(offset) || 0), size = Math.max(1, Math.min(LIST_MAX, Number(limit) || 60));
     const favoriteCount = favs.size ? data.items.reduce((n, i) => n + (favs.has(i.id) ? 1 : 0), 0) : 0;
     return { ok: true, total: ordered.length, offset: start, favoriteCount,
       items: ordered.slice(start, start + size).map(({ pptx, preview, ...rest }) => ({ ...rest, pptx, ...(preview ? { preview } : {}), ...(favs.has(rest.id) ? { favorite: true } : {}) })),
-      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, favoriteCount, teamPack: this.teamPack(), teamPack2: this.teamPack2() } };
+      categories: data.categories, library: { dir: data.dir, doctorCount: data.doctorCount, packs: data.packs, errors: data.errors, total: data.items.length, favoriteCount, teamPack: this.teamPack(), teamPack2: this.teamPack2(), ...(data.builtinIcons ? { builtinIcons: data.builtinIcons } : {}) } };
   }
   // 做页按名字取素材：先按精确名字找（顺序和 list 一致：收藏置顶、再按综合分），不受模糊筛选只取前若干条的限制。
   findByName(name) {
     const key = String(name || '');
     if (!key) return null;
-    return this.list({ query: key, limit: MAX_ITEMS }).items.find(it => it.name === key) || null;
+    return this.list({ query: key, limit: LIST_MAX }).items.find(it => it.name === key) || null;
   }
   get(id) {
     const item = this.load().byId.get(String(id || '')) || this.load({ force: true }).byId.get(String(id || ''));
@@ -578,7 +649,7 @@ class PptMaterials {
     const current = this.load({ force: true });
     const existingFps = new Set(current.items.map(i => i.fp).filter(Boolean));
     // 与 load() 保持一致：有内容指纹的条目按指纹去重，允许不同内容但同名的图片/图示共存；仅无指纹条目退回按分类+名称去重
-    const existingNoFpCatNames = new Set(current.items.filter(i => !i.fp).map(i => i.category + '\0' + i.name));
+    const existingNoFpCatNames = new Set(current.items.filter(i => !i.fp && i.source !== 'builtin-lucide').map(i => i.category + '\0' + i.name));
     let newCount = 0, skipped = 0;
     for (const it of items) {
       const catName = it.category + '\0' + it.name;
@@ -682,7 +753,7 @@ class PptMaterials {
       }
     }
     const sources = [...groupMap.values()];
-    return { ok: true, teamPack: team, teamPack2: this.teamPack2(), doctor: { dir: docDir, available: fs.existsSync(docDir), count: doctorCount }, packs, sources };
+    return { ok: true, teamPack: team, teamPack2: this.teamPack2(), builtinIcons: loaded.builtinIcons || null, doctor: { dir: docDir, available: fs.existsSync(docDir), count: doctorCount }, packs, sources };
   }
   removePack(fileOrFiles) {
     const rawList = Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles];

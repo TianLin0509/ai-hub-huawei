@@ -36,3 +36,12 @@ test('卡片真机：数据目录可放在 e2e 专用根（~/.hub-e2e-tmp 或 HU
   assert.deepEqual(_e2eRoots({ HUB_E2E_ROOT: home, MCARD_E2E_ROOT: path.parse(home).root }), [path.join(home, '.hub-e2e-tmp')], '用户目录、盘根不能当专用根');
   assert.throws(() => buildIsolatedHubEnv(path.join(home, 'Documents', 'data'), {}, { HUB_E2E_ROOT: home }), /OS temp/);
 });
+
+test('父进程的工作根变量（AI_HUB_WORKSPACE_ROOT 等）不进隔离 Hub；用例经 extraEnv 显式传的照传', () => {
+  const parent = { AI_HUB_WORKSPACE_ROOT: path.join(external, 'ws'), AI_HUB_LEGACY_WORKSPACE_ROOTS: path.join(external, 'old-ws'), AI_HUB_ARTIFACTS_ROOT: path.join(external, 'artifacts'), KEEP_FIXTURE: 'yes' };
+  const env = buildIsolatedHubEnv(data, {}, parent, { windowMode: 'hidden' });
+  for (const k of ['AI_HUB_WORKSPACE_ROOT', 'AI_HUB_LEGACY_WORKSPACE_ROOTS', 'AI_HUB_ARTIFACTS_ROOT']) assert.equal(env[k], undefined, k);
+  assert.equal(env.KEEP_FIXTURE, 'yes');
+  const explicit = path.join(path.dirname(data), 'ws');
+  assert.equal(buildIsolatedHubEnv(data, { AI_HUB_WORKSPACE_ROOT: explicit }, parent, { windowMode: 'hidden' }).AI_HUB_WORKSPACE_ROOT, explicit);
+});

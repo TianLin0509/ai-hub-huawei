@@ -460,7 +460,9 @@ function headRuns(head, color, pal, flat = false) {
   const pre = head.num != null ? [{ t: circled(head.num) + ' ', color, b: true }] : [];
   return pre.concat(parseRuns(head.text, { color, b: true }, P).map(r => (r.hl ? r : Object.assign(r, { color: r.color === P.red || r.color === C.red || r.color === C.dblue || r.color === P.dblue ? (color === C.white || flat ? color : r.color) : color }))));
 }
-const circled = n => (n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : String(n));
+// 编号可能被写成字符串（"3"）或小数：只认纯数字（idxOf），1–20 才换带圈数字，其余原样写文字（"1.0"、"+3" 不会被当成 1、3）。
+// 以前直接拿 n 做加法，"3" 会变成字符串拼接、写出生僻字符，"020" 和 3.5 直接抛错、整页出不来（12-14 实测）。
+const circled = n => { const v = idxOf(n); return v >= 1 && v <= 20 ? String.fromCodePoint(0x2460 + v - 1) : n !== null && typeof n === 'object' ? JSON.stringify(n) : String(n); };
 
 // 文字块：items 为字符串数组；"- " 开头是二级；bullet: ■ ● ✓ ➢ ◆ • none num（兼容 dot/disc/square/check/dash 英文别名）
 const BULLET_ALIAS = { dot: '●', disc: '●', circle: '●', square: '■', check: '✓', tick: '✓', dash: '–', arrow: '➢', diamond: '◆' };
@@ -573,7 +575,7 @@ COMP.chevrons = (ctx, n, b) => {
   ctx.motifs.add('chevrons');
   const it = n.items || [], k = it.length, ov = 10, w = (b.w + ov * (k - 1)) / k;
   it.forEach((s, i) => {
-    const o = typeof s === 'string' ? { t: s } : s; const now = n.now === i;
+    const o = typeof s === 'string' ? { t: s } : s; const now = idxOf(n.now) === i;
     // 当前步强调色底白字；其余步白底细线框，不垫浅色底（旧写法 color:yellow 按默认深蓝画）
     // 自带主题（尤其深色底）时其余步保留卡片底、字色跟调色板，避免深字落在深底上
     const fill = now ? P.red : P.custom ? P.head : 'none';
@@ -757,7 +759,7 @@ COMP.table = (ctx, n, b) => {
 COMP.formula = (ctx, n, b) => {
   const P = ctx.pal || C;
   // 公式是普通文字 run（不是 PowerPoint 公式对象），按全局规则用微软雅黑
-  const parts = (n.parts || []).map(p => (typeof p === 'string' ? { t: p } : p)); const sz = n.sz || 22, f = FONT;
+  const parts = (n.parts || []).map(p => (typeof p === 'string' ? { t: p } : p)); const sz = n.sz && (typeof n.sz === 'number' || typeof n.sz === 'string') ? num(n.sz, 22) : 22, f = FONT;
   const pw = (p, s) => textW(p.t, s) * 0.82 + (p.n != null ? 16 : 0);
   const tot = parts.reduce((a, p) => a + pw(p, sz), 0), s2 = Math.max(12, Math.floor(sz * Math.min(1, (b.w - 20) / tot)));
   const w2 = parts.map(p => pw(p, s2)), t2 = w2.reduce((a, c) => a + c, 0);
@@ -940,7 +942,7 @@ COMP.timeline = (ctx, n, b) => {
   const ay = b.y + Math.min(48, b.h * 0.42), cw = b.w / k;
   sp(ctx, { name: '时间轴', x: b.x, y: ay - 5, w: b.w, h: 10, geom: 'rightArrow', adj: [60000, 120000], fill: { stops: [[0, 'F2F2F2'], [100, 'A6A6A6']], ang: 0 }, line: 'none' });
   N.forEach((o, i) => {
-    const cx = b.x + cw * (i + 0.5); const now = n.now === i;
+    const cx = b.x + cw * (i + 0.5); const now = idxOf(n.now) === i;
     sp(ctx, { name: '节点标签', x: cx - 34, y: ay - 40, w: 68, h: 24, geom: 'roundRect', adj: [50000], fill: now ? (P.custom ? P.red : GRAD.pillR) : (P.custom ? P.dblue : GRAD.pillB), line: 'none', paras: [{ runs: [{ t: o.label, color: C.white, b: true }], align: 'ctr' }], sz: 13, anchor: 'ctr', wrap: 'none' });
     lineSeg(ctx, cx, ay - 16, cx, ay - 4, { color: now ? P.red : P.dblue, w: 1 });
     sp(ctx, { name: '节点', x: cx - 6, y: ay - 6, w: 12, h: 12, geom: 'ellipse', fill: P.red, line: { color: C.white, w: 1.5 } });
@@ -964,7 +966,7 @@ COMP.grid = (ctx, n, b) => {
     (r.cells || []).forEach((c, j) => {
       const x = cx0 + j * (cw + gap), star = /^★/.test(c), s = star ? c.slice(1).trim() : c; checkEnd(ctx, s);
       // 格子不垫浅色底：普通格细灰框，当前阶段深蓝框；自带主题（尤其深色底）时保留卡片底，字色跟调色板
-      sp(ctx, { name: '格', x, y: ry, w: cw, h: rh, fill: P.custom ? P.soft : 'none', line: j === n.now ? { color: P.dark ? P.red : P.dblue, w: 1.25 } : P.custom ? 'none' : { color: P.line, w: 0.75 } });
+      sp(ctx, { name: '格', x, y: ry, w: cw, h: rh, fill: P.custom ? P.soft : 'none', line: j === idxOf(n.now) ? { color: P.dark ? P.red : P.dblue, w: 1.25 } : P.custom ? 'none' : { color: P.line, w: 0.75 } });
       const segs = s.split('\n'), paras = segs.map((t, q) => ({ t, b: q === 0 && segs.length > 1 }));
       const sz = fitSize(paras, cw - 24, rh - 8, 14, { bullet: 'none', gapPt: 3 }); ctx.sizes.push(sz); ctx.chars += plain(s).length;
 

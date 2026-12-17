@@ -42,11 +42,12 @@
     "sources": []
   },
   "releaseNotes": [
-    "其他 Agent 切模型修复；扫码登录二维码到期自动换新码；运行中会话的后台终端不再被提前关闭",
+    "左下角弹层点了偶尔看不见的问题修复；PPT 做页编号与翻页修复；素材库图标显示修复；终端会话打开更快",
     "【功能与体验】问题修复与稳定性优化",
+    "【PPT 素材包】问题修复与稳定性优化",
     "【功能与体验】新增功能与体验优化"
   ],
-  "version": "5.6.356",
+  "version": "5.6.357",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -285,7 +285,7 @@ test('两期并存：都出现在 list()；第二期和第一期同名的去重�
   const c = component(), srv = await serve(c.served);
   const m2 = new Pack2.PptMaterialsPack2(a, { openx: false, urls: [srv.url], bus: { emit() {} } });
   const lib = library(a, m2);
-  const mats = new PptMaterials(lib, { pptEnv: { PPTX_FINDER_DATA_DIR: path.join(wd, 'no-doctor') } });
+  const mats = new PptMaterials(lib, { builtinIcons: false, pptEnv: { PPTX_FINDER_DATA_DIR: path.join(wd, 'no-doctor') } });
   lib.materials = mats;
   try {
     assert.deepEqual(mats.list().items.map(i => i.name), ['灰框缺口标题卡', '第一期蓝色光带'], '没装第二期时只有第一期，顺序不变');
@@ -476,7 +476,7 @@ test('装好立刻可见：按 ppt-library 的接线装第二期后，不强制�
   const c = component(), srv = await serve(c.served), a = assistant();
   const settings = { ppt: {} };
   const lib = { a: { ...a, setSettings: () => {} }, config: () => settings.ppt, previewScene: async () => ({}) };
-  const mats = new PptMaterials(lib, { pptEnv: { PPTX_FINDER_DATA_DIR: path.join(a.dir, 'none') } });
+  const mats = new PptMaterials(lib, { builtinIcons: false, pptEnv: { PPTX_FINDER_DATA_DIR: path.join(a.dir, 'none') } });
   lib.materials = mats;
   // 与 ppt-library.js 同样的接线：装好后清掉素材列表缓存
   lib.materials2 = new Pack2.PptMaterialsPack2(a, { openx: false, urls: [srv.url], bus: { emit() {} }, onInstalled: () => { mats.cache = null; } });

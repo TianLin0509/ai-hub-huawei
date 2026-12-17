@@ -218,7 +218,9 @@ function paintOf(it, defs) {
 function boxItem(it, defs) {
   const fill = paintOf(it, defs), stroke = safeColor(it.stroke);
   const da = dashArray(it.dash, it.lw || 0.75);
-  const strokeAttr = stroke ? ` stroke="${stroke}" stroke-width="${n(it.lw || 0.75)}"${da ? ` stroke-dasharray="${da}"` : ''}` : '';
+  const cap = /^(round|square)$/.test(String(it.cap || '')) ? ` stroke-linecap="${it.cap}"` : '';
+  const join = /^(round|bevel)$/.test(String(it.join || '')) ? ` stroke-linejoin="${it.join}"` : '';
+  const strokeAttr = stroke ? ` stroke="${stroke}" stroke-width="${n(it.lw || 0.75)}"${cap}${join}${da ? ` stroke-dasharray="${da}"` : ''}` : '';
   const paint = `fill="${fill}"${strokeAttr}${rotate(it)}`;
   // 自定义形状与预置多边形：在形状自身坐标里画，再平移到位置；翻转绕自身中心。
   const local = body => {

@@ -248,7 +248,12 @@ function lineOf(spPr, style, ctx) {
   if (ln) {
     if (kid(ln, 'noFill')) return null;
     const color = colorOf(kid(ln, 'solidFill'), ctx);
-    if (color) return { color, width: Math.max(0.5, num(ln.attrs.w, 9525) / EMU_PER_PT) };
+    if (color) {
+      const rawCap = ln.attrs.cap;
+      const cap = rawCap === 'rnd' ? 'round' : rawCap === 'sq' ? 'square' : '';
+      const join = kid(ln, 'round') ? 'round' : kid(ln, 'bevel') ? 'bevel' : '';
+      return { color, width: Math.max(0.5, num(ln.attrs.w, 9525) / EMU_PER_PT), ...(cap ? { cap } : {}), ...(join ? { join } : {}) };
+    }
   }
   const ref = kid(style, 'lnRef');
   if (ref && num(ref.attrs.idx) > 0) { const color = colorOf(ref, ctx); if (color) return { color, width: 0.75 }; }
@@ -498,7 +503,7 @@ class SceneBuilder {
       const cust = kid(spPr, 'custGeom') ? custPathOf(spPr, box) : null, grad = !blip && gradOf(spPr, ctx), adj = adjOf(spPr);
       this.push({ t: 'box', ...box, shape: /ellipse|oval|circle/i.test(prst) ? 'ellipse' : /round/i.test(prst) ? 'round' : /triangle/i.test(prst) ? 'tri' : /rightArrow|chevron|homePlate/i.test(prst) ? 'arrow' : 'rect',
         ...(kid(spPr, 'prstGeom') ? { prst } : {}), ...(adj ? { adj } : {}), ...(cust ? { path: cust } : {}), ...(grad ? { grad } : {}),
-        ...(x.flipH ? { flipH: true } : {}), ...(x.flipV ? { flipV: true } : {}), ...(fill ? { fill } : {}), ...(line ? { stroke: line.color, lw: line.width } : {}) });
+        ...(x.flipH ? { flipH: true } : {}), ...(x.flipV ? { flipV: true } : {}), ...(fill ? { fill } : {}), ...(line ? { stroke: line.color, lw: line.width, ...(line.cap ? { cap: line.cap } : {}), ...(line.join ? { join: line.join } : {}) } : {}) });
     }
     const fontRefColor = colorOf(kid(style, 'fontRef'), ctx);
     const fam = inh.info ? phFamily(inh.info.type) : '';

@@ -4229,6 +4229,7 @@ class SessionManager extends EventEmitter {
     });
 
     const channelDaFallback = channelPlan.primary === 'structured' && !isNativeClaude && !isNativeCodex && !isAcp;
+    if (channelDaFallback) { try { ptyProcess.hubStopStartupDa1?.(); } catch { /* 不是自带 ConPTY */ } }
     ptyProcess.onData((data) => {
       if (channelDaFallback) { try { require('./channel/da-fallback').onPtyOutput(ptyProcess, data); } catch (error) { console.warn('[channel] da-fallback failed:', id, error.message); } }
       const entry = this.sessions.get(id);

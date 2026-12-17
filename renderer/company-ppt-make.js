@@ -697,7 +697,7 @@ function createPptMake({ root, ipcRenderer, notice, openSession = null, hasSessi
       await generating(() => call('ppt-make-example', { skeletonId: selected }), '正在加载框架预览…');
       return;
     }
-    if (name === 'prev' || name === 'next') { listPage += name === 'next' ? 1 : -1; drawList(); return; }
+    if (name === 'prev' || name === 'next') { listPage += name === 'next' ? 1 : -1; shownIds = []; drawList(); return; } // 用户主动翻页：不再跳回选中项所在页
     if (name === 'example') {
       if (busyNow()) { notice('当前正在生成中，请等完成或点「停止生成」。'); return; }
       group = []; userPickedVariant = false; previewPage = 1; annos = []; annotating = false; annoDraft = null; filledSlots.clear();

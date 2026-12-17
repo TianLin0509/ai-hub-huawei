@@ -104,7 +104,9 @@ function buildPickerMarkup() {
   )).join('');
 }
 
-function createThemeController({ document, localStorage, terminalCache, openConfigModal, onThemeApplied = () => {} }) {
+function createThemeController({ document, localStorage, terminalCache, openConfigModal, onThemeApplied = () => {}, reportEvent: rawReportEvent = () => {} }) {
+  // 现场记录只是取证：上报本身出错不能影响按钮。
+  const reportEvent = (event, extra) => { try { rawReportEvent(event, extra); } catch {} };
   if (!document) throw new Error('document is required');
   if (!terminalCache) throw new Error('terminalCache is required');
   if (typeof openConfigModal !== 'function') throw new Error('openConfigModal is required');
@@ -225,6 +227,110 @@ function createThemeController({ document, localStorage, terminalCache, openConf
 
     if (!popovers.length) return;
 
+    // 现场记录 + 自愈（2026-12-17 同事反馈「主题、设置点了没反应，切走窗口再回来就好」）：
+    // 弹层打开后 1 秒，自己的入场动画还停在第 0 毫秒（画面这段时间没刷新），或没出过一帧，或不透明度不到一半，
+    // 就把这条入场动画跳到终态，并往 window-events.log 记一行 page-popover-unseen（是否失焦、是否出帧），用来定因。
+    // 每个弹层只留最近一次打开的观察（重开、关掉都作废旧的），只碰弹层自身的入场动画，不碰里面控件的动画。
+    const ENTRANCE = new Set(['rail-popover-in', 'rail-options-fade-in']);
+    const watchers = new Map();
+    function watchOpen(kind, el, isOpen) {
+      try {
+        const win = document.defaultView;
+        if (!win || !el || typeof win.setTimeout !== 'function') return;
+        const token = {};
+        if (watchers.has(kind)) win.clearTimeout(watchers.get(kind).timer);
+        const t0 = Date.now();
+        let framed = typeof win.requestAnimationFrame !== 'function';
+        try { win.requestAnimationFrame(() => { framed = true; }); } catch { framed = true; }
+        let entrance = [];
+        try { entrance = el.getAnimations().filter(a => ENTRANCE.has(a.animationName)); } catch {}
+        token.timer = win.setTimeout(() => {
+          try {
+            if (watchers.get(kind) !== token) return;
+            watchers.delete(kind);
+            if (!isOpen()) return;
+            const opacity = Number(win.getComputedStyle(el).opacity);
+            const stuck = entrance.filter(a => a.playState === 'running' && !a.currentTime);
+            if (framed && !(opacity < 0.5) && !stuck.length) return;
+            for (const a of stuck) { try { a.finish(); } catch {} }
+            const nativeHidden = (() => { try { return document.__hubRealVisibility ? !!document.__hubRealVisibility.nativeHidden() : !!document.hidden; } catch { return null; } })();
+            reportEvent('popover-unseen', { kind, framed, opacity, stuckAnimations: stuck.length, focused: !!document.hasFocus?.(), hidden: !!document.hidden, nativeHidden, ms: Date.now() - t0 });
+          } catch {}
+        }, 1000);
+        watchers.set(kind, token);
+      } catch {}
+    }
+    // 点击有没有进到处理函数：按下了主题 / 设置，松开后 800ms 处理函数还没跑，就记一行 page-rail-click-lost
+    // （松开没到、或松开到了但 click 没生成），区分「点击被吃掉」和「打开了但画面没刷新」。每次按下最多一行。
+    const handled = new WeakMap();
+    let settingsSeq = 0;
+    function watchPress(btn, kind) {
+      const lost = (press, retried) => {
+        try {
+          if (handled.get(btn) !== press) return;
+          handled.delete(btn);
+          reportEvent('rail-click-lost', { kind, pointerup: press.up, retried, focused: !!document.hasFocus?.(), hidden: !!document.hidden, ms: Date.now() - press.at });
+        } catch {}
+      };
+      btn.addEventListener('pointerdown', (e) => {
+        try {
+          if (e.button !== 0) return;
+          const win = document.defaultView;
+          // 上一次按下还没等到点击就又按了（用户觉得没反应、马上重点）：先把上一次记下，免得被这次覆盖掉。
+          const prev = handled.get(btn);
+          if (prev) lost(prev, true);
+          const press = { at: Date.now(), up: false };
+          handled.set(btn, press);
+          btn.addEventListener('pointerup', () => { press.up = true; try { win.setTimeout(() => lost(press, false), 800); } catch {} }, { once: true });
+          win.setTimeout(() => { if (!press.up) lost(press, false); }, 3000);
+        } catch {}
+      }, true);
+    }
+    // 左栏底部取证（2026-12-17 负责人 #2508）：document 捕获阶段看落在左栏底部（主题、设置所在的区域）的
+    // pointerdown / click：记命中的元素、最上层是不是按钮本身（被盖住）、页面是否有焦点；
+    // 按钮自己的点击处理入口另记一行 rail-click-handled。两种行对照即可分出「被盖住 / 没焦点吞掉首击 / 处理函数里提前返回」。
+    // 只写本地 window-events.log；不改任何交互。限频分两桶（快审 P1：共用一桶会把第二次点击的处理入口行挤掉，伪造「没进处理」）：
+    // 区域行每分钟 4 行、处理入口每分钟 2 行，合计最多 6 行，正好完整记下两次点击的三行对照。
+    const traceBuckets = { zone: [], handled: [] };
+    const TRACE_LIMIT = { zone: 4, handled: 2 };
+    function trace(event, extra) {
+      try {
+        const kind = event === 'rail-click-handled' ? 'handled' : 'zone';
+        const times = traceBuckets[kind];
+        const now = Date.now();
+        while (times.length && now - times[0] > 60000) times.shift();
+        if (times.length >= TRACE_LIMIT[kind]) return;
+        times.push(now);
+        reportEvent(event, extra);
+      } catch {}
+    }
+    const describe = el => {
+      if (!el || !el.tagName) return '';
+      const cls = typeof el.className === 'string' ? el.className : (el.getAttribute?.('class') || '');
+      return (el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (cls ? '.' + cls.trim().split(/\s+/).join('.') : '')).slice(0, 60);
+    };
+    const railZone = document.querySelector?.('#scene-rail .rail-utilities') || null;
+    if (railZone && typeof document.addEventListener === 'function') {
+      const onZone = (e) => {
+        try {
+          const r = railZone.getBoundingClientRect();
+          if (!r.width || !r.height) return;   // 左栏收起或被重绘替换：矩形全 0，键盘触发的 (0,0) click 不算
+          if (!(e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom)) return;
+          const top = document.elementFromPoint?.(e.clientX, e.clientY) || null;
+          const btn = top?.closest?.('#btn-theme, #btn-options') || e.target?.closest?.('#btn-theme, #btn-options') || null;
+          trace('rail-zone-' + e.type, {
+            target: describe(e.target), top: describe(top),
+            // covered：最上层既不是按钮、也不在左栏底部区域里（点在按钮间空隙不算被盖住）
+            covered: !!top && !btn && !railZone.contains(top), button: btn ? btn.id : '',
+            focused: !!document.hasFocus?.(), hidden: !!document.hidden, buttons: e.buttons, pointerType: e.pointerType || '',
+          });
+        } catch {}
+      };
+      for (const type of ['pointerdown', 'click']) document.addEventListener(type, onZone, { capture: true, passive: true });
+    }
+
+    const configModalOpen = () => { const m = document.getElementById('config-modal'); return !!m && !m.classList.contains('hidden') && m.getClientRects().length > 0; };
+
     function closeAll(except) {
       for (const p of popovers) {
         if (p === except) continue;
@@ -236,11 +342,25 @@ function createThemeController({ document, localStorage, terminalCache, openConf
     }
 
     for (const p of popovers) {
+      watchPress(p.btn, p.btn === themeBtn ? 'theme' : 'settings');
       p.btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        handled.delete(p.btn);
+        trace('rail-click-handled', { button: p.btn.id, cfgSections: !!document.getElementById('cfg-sections'), menuDisplay: p.menu.style.display, focused: !!document.hasFocus?.() });
         if (p.btn === optionsBtn && document.getElementById('cfg-sections')) {
           closeAll(null);
-          openConfigModal();
+          // 设置工作台要先读配置（异步）：真正显示出来以后再开始观察出帧；2 秒还没读完配置单独记一行（区分「配置读不出」和「画面没刷新」）。
+          const t0 = Date.now();
+          const seq = ++settingsSeq;
+          let settled = false;
+          const win = document.defaultView;
+          try { win?.setTimeout?.(() => { if (!settled && seq === settingsSeq) reportEvent('settings-open-slow', { focused: !!document.hasFocus?.(), ms: Date.now() - t0 }); }, 2000); } catch {}
+          Promise.resolve(openConfigModal()).then(() => {
+            settled = true;
+            if (seq !== settingsSeq) return;
+            if (configModalOpen()) watchOpen('settings', document.getElementById('config-modal'), configModalOpen);
+            else reportEvent('settings-not-opened', { focused: !!document.hasFocus?.(), ms: Date.now() - t0 });
+          }, () => { settled = true; if (seq === settingsSeq) reportEvent('settings-not-opened', { error: true, ms: Date.now() - t0 }); });
           return;
         }
         const open = p.menu.style.display === 'none';
@@ -249,6 +369,7 @@ function createThemeController({ document, localStorage, terminalCache, openConf
         if (typeof p.btn.setAttribute === 'function' && p.btn.getAttribute('aria-expanded') !== null) {
           p.btn.setAttribute('aria-expanded', String(open));
         }
+        if (open) watchOpen(p.btn === themeBtn ? 'theme' : 'options', p.menu, () => p.menu.style.display === 'block');
       });
 
       p.menu.addEventListener('mousedown', (e) => {

@@ -12737,6 +12737,7 @@ const themeController = createThemeController({
   terminalCache,
   openConfigModal,
   onThemeApplied: theme => ipcRenderer.send('hub:ui-theme', theme),
+  reportEvent: (event, extra) => { try { ipcRenderer.send('hub:page-window-event', { event, ...extra }); } catch {} },
 });
 
 const suspendIdleItem = document.getElementById('options-suspend-idle');

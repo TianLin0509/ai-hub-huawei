@@ -204,7 +204,8 @@ async function main() {
     await click('[data-pptm="pop-close"]');
     await wait('document.querySelectorAll(".pptm-card").length>0', 'grid filled', 15000);
     const list = await c.eval(`ipcRenderer.invoke('company-assistant:ppt-materials',{limit:5})`);
-    assert.equal(list.total, manifest.items);
+    const builtinCount = list.library?.builtinIcons?.count || 0;
+    assert.equal(list.total, manifest.items + builtinCount);
     const scores = list.items.map(i => i.score);
     assert.ok(scores.every((s, i) => i === 0 || scores[i - 1] >= s), '按综合分降序：' + scores.join(','));
     assert.ok(list.items.every(i => i.source === 'team2' && typeof i.score === 'number' && i.role), '带 score、role');

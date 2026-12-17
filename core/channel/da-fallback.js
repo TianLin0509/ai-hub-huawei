@@ -21,7 +21,8 @@ function defaultCursor(pty) {
   return screen.flush(pty).then(() => screen.cursorOf(pty));
 }
 
-function onPtyOutput(pty, data, { waitMs = 500, setTimer = setTimeout, onAnswer = () => {}, cursor = defaultCursor } = {}) {
+// da1Only：只代答 DA1（普通终端的启动兜底用，见 session-manager「启动 DA1 代答」），其余查询照旧交给 renderer。
+function onPtyOutput(pty, data, { waitMs = 500, setTimer = setTimeout, onAnswer = () => {}, cursor = defaultCursor, da1Only = false } = {}) {
   if (!pty || typeof data !== 'string' || !data) return;
   // 查询可能被拆在两块输出里（ESC 在上一块末尾）——带上上一块的尾巴一起找，只数结束在本块里的
   const tail = pty.hubDaTail || '';
@@ -29,8 +30,8 @@ function onPtyOutput(pty, data, { waitMs = 500, setTimer = setTimeout, onAnswer 
   pty.hubDaTail = text.slice(-12);
   if (!text.includes('\x1b')) return;
   const fresh = re => [...text.matchAll(re)].filter(m => m.index + m[0].length > tail.length);
-  const da = fresh(DA1_QUERY_RE).length, da2 = fresh(DA2_QUERY_RE).length, dsr = fresh(DSR_QUERY_RE).length;
-  const osc = fresh(OSC_QUERY_RE).map(m => m[1]);
+  const da = fresh(DA1_QUERY_RE).length, da2 = da1Only ? 0 : fresh(DA2_QUERY_RE).length, dsr = da1Only ? 0 : fresh(DSR_QUERY_RE).length;
+  const osc = da1Only ? [] : fresh(OSC_QUERY_RE).map(m => m[1]);
   if (!da && !da2 && !dsr && !osc.length) return;
   const st = state(pty);
   st.pendDa2 += da2;

@@ -85,6 +85,8 @@ function fakePty(rec) {
   let exitFn = null;
   return {
     pid: 4242, cols: 120, rows: 30,
+    // 只在专门的用例里（CAPTURE_BUNDLED_CONPTY=1）扮成自带 ConPTY（pty-host 会打这个标），见 tests/unit-pty-startup-da1.test.js
+    ...(process.env.CAPTURE_BUNDLED_CONPTY === '1' ? { hubBundledConpty: true } : {}),
     onData(fn) { rec.onData += 1; rec.dataListeners.push(fn); return { dispose() {} }; },
     onExit(fn) { exitFn = fn; return { dispose() {} }; },
     write(data) { rec.writes.push(normalize(JSON.stringify(String(data)))); },
@@ -102,7 +104,12 @@ req('core/company-api-config').assertLaunchConfigured = () => {};
 req('core/company-ai-policy').assertKind = () => {};
 // CodeAgent-Lite 的共享服务进程：记录参数后拒绝启动（不起真实 serve）。
 req('core/codeagent-serve-host').acquireHost = options => { newRecord('serve-host', options.command, [], { env: options.env, cwd: options.cwd }); throw new Error('serve host stubbed'); };
-req('core/pty-host').spawnPty = (_pty, file, args, opts) => fakePty(newRecord('pty', file, args, opts));
+// CAPTURE_BUNDLED_CONPTY=1（tests/unit-pty-startup-da1.test.js）：替身也像真的自带 ConPTY 一样包上启动 DA1 代答
+const realArmStartupDa1 = req('core/pty-host').armStartupDa1;
+req('core/pty-host').spawnPty = (_pty, file, args, opts) => {
+  const p = fakePty(newRecord('pty', file, args, opts));
+  return process.env.CAPTURE_BUNDLED_CONPTY === '1' && realArmStartupDa1 ? realArmStartupDa1(p) : p;
+};
 {
   const { EventEmitter } = require('events');
   const native = req('core/claude-native-session');

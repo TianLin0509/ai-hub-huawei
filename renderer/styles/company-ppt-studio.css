@@ -285,6 +285,10 @@
 .company-ppt-page .pptm :is(.pptm-thumb, .pptm-big) {
   background: var(--hw-surface-3);
 }
+/* 内置现代图标（Lucide 开源）：居中留白，并在 Hub 预览里随浅/深主题保持高对比度（插入 PPT 仍为深炭灰原生矢量） */
+.company-ppt-page .pptm .pptm-thumb.is-mono-icon { padding: 14px; }
+.company-ppt-page .pptm .pptm-big.is-mono-icon { padding: 36px; }
+.company-ppt-page .pptm :is(.pptm-thumb, .pptm-big).is-mono-icon svg path { stroke: var(--hw-text-1); }
 /* 居中导入报错弹窗（彻底解决被「素材都来自哪里」浮层遮挡） */
 .company-ppt-page .pptm-pop-card.pptm-err-modal {
   width: min(460px, 100%);

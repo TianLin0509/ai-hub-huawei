@@ -261,7 +261,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
         <div class="pptw-guide-actions"><button type="button" class="pptw-btn pri sm" data-pptm="pop-close">知道了</button><button type="button" class="pptw-btn sec sm" data-pptm="${esc(retryAction)}">${esc(retryText)}</button></div></div>`;
       return;
     }
-    const team = packs?.teamPack || {}, doc = packs?.doctor || {}, mine = packs?.sources || packs?.packs || [];
+    const team = packs?.teamPack || {}, doc = packs?.doctor || {}, builtin = packs?.builtinIcons || null, mine = packs?.sources || packs?.packs || [];
     const baseRow = (name, detail, extra = '') => `<div class="pptm-pk-base-row"><b>${name}</b><span>${detail}</span>${extra}</div>`;
     const formatDate = ts => {
       if (!ts) return '';
@@ -293,9 +293,10 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
       : '<li class="pptm-pk-empty">还没导入过个人素材；可点素材页顶部的「导入素材…」拆 PPT、导图片或批量导文件夹。</li>';
     box.innerHTML = `<div class="pptm-pop-card pptm-packs-modal" role="dialog" aria-modal="true" aria-label="素材来源管理"><header><b>素材来源管理</b><button type="button" class="pptm-x" data-pptm="pop-close" aria-label="关闭">×</button></header>
       <div class="pptm-pk-base">
+        ${builtin?.count ? baseRow('内置现代图标（Lucide 开源）', `v${esc(builtin.version || '1.91.0')} · ${Number(builtin.count) || 0} 个 · 原生矢量`) : ''}
         ${baseRow('团队基础素材包', team.installed ? `v${esc(team.installed)} · ${Number(team.items) || 0} 个` : '未下载', team.installed ? '' : '<button type="button" class="pptw-btn pri sm" data-pptm="team-pack">一键下载</button>')}
         ${m2Row()}
-        ${baseRow('PPT Doctor 素材库', doc.available ? `${Number(doc.count) || 0} 个` : '未检测到')}
+        ${baseRow('PPT Doctor 素材库', doc.available ? `${Number(doc.count) || 0} 个` : '未检测到', !doc.available || ['missing', 'upgrade'].includes(doctorState()) ? '' : '<button type="button" class="pptw-btn ghost sm" data-pptm="open-doctor">在 PPT Doctor 里管理</button>')}
       </div>
       <div class="pptm-pk-head"><b>我导入的素材来源</b><span>${mine.length} 个</span></div>
       <ul class="pptm-pk-list">${mineRows}</ul>
@@ -324,6 +325,8 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     drawCats(); drawAlert();
     if (pop !== 'scan') drawPop();
     const lib = data.library || {}, hasAny = lib.total > 0;
+    // 内置图标不算用户素材：用户自己的素材还没有时照旧每 5 秒自动看一次 Doctor 首批导入
+    const hasOwn = lib.total - (Number(lib.builtinIcons?.count) || 0) > 0;
     root.dataset.empty = hasAny ? '0' : '1';
     $('[data-pptm-count]').textContent = hasAny ? `${data.total} 个${category || query ? '符合' : ''}素材` : '';
     const team = lib.teamPack || {}, teamBtn = $('[data-pptm-team]');
@@ -334,12 +337,14 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
     const pages = Math.max(1, Math.ceil(data.total / pageSize));
     pageNo = Math.min(pageNo, pages - 1);
     const items = data.items.slice(pageNo * pageSize, pageNo * pageSize + pageSize);
-    $('[data-pptm-grid]').innerHTML = items.length ? items.map(it => `<div class="pptm-card${it.id === selectedId ? ' on' : ''}${it.favorite ? ' is-fav' : ''}" role="button" tabindex="0" data-pptm="pick" data-id="${esc(it.id)}" title="${esc(it.name)} · ${esc(it.category)}">${it.removable ? `<button type="button" class="pptm-del" data-pptm="del-item" data-id="${esc(it.id)}" aria-label="删除素材" title="从素材库删除这条导入的素材">×</button>` : ''}<button type="button" class="pptm-fav${it.favorite ? ' on' : ''}" data-pptm="fav" data-id="${esc(it.id)}" aria-label="${it.favorite ? '取消收藏' : '收藏置顶'}" title="${it.favorite ? '已收藏置顶（点击取消）' : '收藏并置顶'}">${it.favorite ? '★' : '☆'}</button><span class="pptm-thumb" data-pptm-thumb="${esc(it.id)}">${thumbHtml(it)}</span><span class="pptm-name">${esc(it.name)}</span></div>`).join('') : emptyHtml();
+    $('[data-pptm-grid]').innerHTML = items.length ? items.map(it => `<div class="pptm-card${it.id === selectedId ? ' on' : ''}${it.favorite ? ' is-fav' : ''}" role="button" tabindex="0" data-pptm="pick" data-id="${esc(it.id)}" title="${esc(it.name)} · ${esc(it.category)}">${it.removable ? `<button type="button" class="pptm-del" data-pptm="del-item" data-id="${esc(it.id)}" aria-label="删除素材" title="从素材库删除这条导入的素材">×</button>` : ''}<button type="button" class="pptm-fav${it.favorite ? ' on' : ''}" data-pptm="fav" data-id="${esc(it.id)}" aria-label="${it.favorite ? '取消收藏' : '收藏置顶'}" title="${it.favorite ? '已收藏置顶（点击取消）' : '收藏并置顶'}">${it.favorite ? '★' : '☆'}</button><span class="pptm-thumb${it.mono ? ' is-mono-icon' : ''}" data-pptm-thumb="${esc(it.id)}">${thumbHtml(it)}</span><span class="pptm-name">${esc(it.name)}</span></div>`).join('') : emptyHtml();
     if (!items.length) void require('./download-source-view').fill($('[data-pptm-grid]'), { ipcRenderer });
     $('[data-pptm-pager]').innerHTML = data.total > pageSize ? `<button type="button" class="pptw-btn ghost sm" data-pptm="prev"${pageNo ? '' : ' disabled'} aria-label="上一页">‹ 上一页</button><span>${pageNo + 1} / ${pages}</span><button type="button" class="pptw-btn ghost sm" data-pptm="next"${pageNo < pages - 1 ? '' : ' disabled'} aria-label="下一页">下一页 ›</button>` : '';
     detail();
     clearTimeout(emptyTimer);
-    if (!hasAny && shown && !pop) emptyTimer = setTimeout(() => { if (shown && !pop) void load({ force: true }); }, 5000);
+    // 弹窗开着或正在改名时不刷新（会关掉弹窗、冲掉输入），但定时继续，关掉后照样自动同步 Doctor 首批导入
+    const tick = () => { if (!shown) return; if (pop || renamingId) { emptyTimer = setTimeout(tick, 5000); return; } void load({ force: true }); };
+    if (!hasOwn && shown) emptyTimer = setTimeout(tick, 5000);
   }
   function detail() {
     const panel = $('[data-pptm-detail]'), it = itemOf(selectedId);
@@ -350,7 +355,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
       ? `<div class="pptm-rename-row"><input type="text" class="pptm-rename-in" data-pptm-rename-in value="${esc(it.name)}" maxlength="60" aria-label="修改素材名称"><div class="pptm-rename-acts"><button type="button" class="pptw-btn pri sm" data-pptm="rename-save" data-id="${esc(it.id)}">保存</button><button type="button" class="pptw-btn ghost sm" data-pptm="rename-cancel">取消</button></div></div>`
       : `<div class="pptm-title-row"><h2>${esc(it.name)}</h2><button type="button" class="pptw-btn ghost sm" data-pptm="rename-open" data-id="${esc(it.id)}" title="修改这条素材的显示名称">改名</button></div>`;
     const delBtn = it.removable ? `<button type="button" class="pptw-btn ghost pptm-detail-del" data-pptm="del-item" data-id="${esc(it.id)}">删除这条素材</button>` : '';
-    panel.innerHTML = `<div class="pptm-big" data-pptm-thumb="${esc(it.id)}">${thumbHtml(it)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">${esc(it.category)}</span><button type="button" class="pptw-btn ${it.favorite ? 'sec' : 'ghost'} sm pptm-detail-fav${it.favorite ? ' on' : ''}" data-pptm="fav" data-id="${esc(it.id)}">${it.favorite ? '★ 已收藏置顶' : '☆ 收藏置顶'}</button></div>${titleBlock}<dl><dt>来源</dt><dd title="${esc(it.pptx || source)}">${esc(source)}</dd></dl><p class="pptw-hint">插入会贴到 PowerPoint 当前打开文稿的当前页，保持原生可编辑形状；不会自动保存。</p></div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-pptm="insert" data-id="${esc(it.id)}">插入到当前 PPT</button><button type="button" class="pptw-btn sec" data-pptm="copy" data-id="${esc(it.id)}">复制形状（Ctrl+V 粘贴）</button>${delBtn}</div>`;
+    panel.innerHTML = `<div class="pptm-big${it.mono ? ' is-mono-icon' : ''}" data-pptm-thumb="${esc(it.id)}">${thumbHtml(it)}</div><div class="pptw-dt-body"><div class="pptw-tags"><span class="pptw-tag">${esc(it.category)}</span><button type="button" class="pptw-btn ${it.favorite ? 'sec' : 'ghost'} sm pptm-detail-fav${it.favorite ? ' on' : ''}" data-pptm="fav" data-id="${esc(it.id)}">${it.favorite ? '★ 已收藏置顶' : '☆ 收藏置顶'}</button></div>${titleBlock}<dl><dt>来源</dt><dd title="${esc(it.pptx || source)}">${esc(source)}</dd></dl><p class="pptw-hint">插入会贴到 PowerPoint 当前打开文稿的当前页，保持原生可编辑形状；不会自动保存。</p></div><div class="pptw-detail-actions"><button type="button" class="pptw-btn pri" data-pptm="insert" data-id="${esc(it.id)}">插入到当前 PPT</button><button type="button" class="pptw-btn sec" data-pptm="copy" data-id="${esc(it.id)}">复制形状（Ctrl+V 粘贴）</button>${delBtn}</div>`;
     if (renamingId === it.id) {
       const inp = panel.querySelector('[data-pptm-rename-in]');
       if (inp) { inp.focus(); inp.select(); }
@@ -359,7 +364,7 @@ function createPptMaterials({ root, ipcRenderer, notice, doctorState = () => '' 
   async function load({ force = false } = {}) {
     const mine = ++loadSeq;
     const job = (async () => {
-      const r = await call('ppt-materials', { query, category, limit: 2000, force });
+      const r = await call('ppt-materials', { query, category, limit: 2200, force });
       if (mine !== loadSeq) return;
       data = r;
       if (category && category !== '__favorites__' && !r.categories.some(c => c.name === category)) { category = ''; return load(); }
