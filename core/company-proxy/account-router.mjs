@@ -68,9 +68,25 @@ export function fileStamp(file, statSync) {
  * through options.statSync). A login cooldown ends as soon as it changes.
  */
 export function createAccountRouter({ listAccounts, makeProvider, now = Date.now, onEvent = () => {}, statSync = null,
-  credentialStamp = account => (statSync ? fileStamp(account?.credentialFile, statSync) : '') }) {
+  credentialStamp = account => (statSync ? fileStamp(account?.credentialFile, statSync) : ''), credentialFingerprint = null }) {
   if (typeof listAccounts !== 'function' || typeof makeProvider !== 'function') throw new Error('Account router needs listAccounts and makeProvider');
   const cooldowns = new Map(); // id -> { until, reason }（整号：登录失效）
+  // 公司拒绝了这个号的登录（12-17）：冷却 5 分钟就过期，但「这个号要重新登录」要一直告诉启动中心，直到换了一份登录或这个号成功一次。
+  // 只记公司明确拒绝（provider 报 reason 'rejected'）；读不出、解密超时只走上面的短冷却。
+  // 登录文件变了（size/mtime）不直接算重新登录：CodeAgent 会原样重存同一令牌。有 credentialFingerprint 时读出当前令牌的指纹核对，
+  // 指纹变了才清；核对期间和读不出时保留记号。没给 credentialFingerprint（单测、旧调用方）时文件一变就清。
+  const loginFailed = new Map(); // id -> { stamp, fingerprint, checking }
+  const recheckLogin = (account, entry, stamp) => {
+    if (!credentialFingerprint || !entry.fingerprint) { loginFailed.delete(account.id); return; }
+    if (entry.checking) return;
+    entry.checking = true;
+    Promise.resolve().then(() => credentialFingerprint(account)).then(fp => {
+      if (loginFailed.get(account.id) !== entry) return;
+      if (fp && fp !== entry.fingerprint) loginFailed.delete(account.id);
+      else entry.stamp = stamp; // 同一份登录（或读不出）：记号保留，到下次文件变化再核对
+    }, () => { if (loginFailed.get(account.id) === entry) entry.stamp = stamp; })
+      .finally(() => { entry.checking = false; });
+  };
   // 限流按「号 + 模型」冷却（2026-11-12 用户定）：CodeAgent 每个模型各有 Day/Hour/Min 配额，
   // DeepSeek 被 429 不该连带这个号的 GLM 也停用。没有模型名的请求按空串记，只挡同样没带模型的请求。
   const modelCooldowns = new Map(); // `${id}|${model}` -> { until, reason: 'rate_limit', model }
@@ -159,7 +175,11 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
         .sort((x, y) => x.fit - y.fit || x.load - y.load || x.index - y.index)[0].a;
     } else {
       const personal = list.find(a => a.id === PERSONAL);
-      if (personal && usable(personal, model) && !exclude.has(PERSONAL)) chosen = personal;
+      // 个人号的目录明确没有这个模型时，只在「号池里能用这个模型的号都没被放一边」时照旧交给它（上游自己会说模型未注册）；
+      // 有这样的号刚登录失效或在限流，就不转给个人号，让下面报真正的原因（那个号要重新登录 / 在限流），
+      // 不用个人号的「模型未注册」盖住（12-17 审查 P1：身份 401 换号路径会直接走到这里）。
+      const blocked = list.some(a => a.kind !== 'personal' && allowed(a) && (exclude.has(a.id) || cooling(a.id, now(), a, model)));
+      if (personal && usable(personal, model) && !exclude.has(PERSONAL) && (allowed(personal) || !blocked)) chosen = personal;
     }
     if (!chosen) return null;
     if (current !== chosen.id) {
@@ -205,8 +225,10 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
       }
       tried.add(account.id);
       count(account.id, 'requests');
-      let credentialFailed = false;
-      const provider = makeProvider(account, { sessionTag, kind, onCredentialFailure: () => { credentialFailed = true; } });
+      let credentialFailed = false, rejected = null;
+      const provider = makeProvider(account, { sessionTag, kind, onCredentialFailure: info => {
+        credentialFailed = true; if (info?.reason === 'rejected') rejected = info;
+      } });
       let response;
       try {
         response = await provider.complete(body, { signal });
@@ -214,6 +236,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
         if (credentialFailed && !signal?.aborted) {
           count(account.id, 'credentialFailures');
           cooldowns.set(account.id, { until: now() + CREDENTIAL_COOLDOWN_MS, reason: 'credential', stamp: stampOf(account) });
+          if (rejected) loginFailed.set(account.id, { stamp: stampOf(account), fingerprint: String(rejected.fingerprint || ''), checking: false });
           emit({ type: 'credential_failed', session: sessionTag, account: account.id });
           continue;
         }
@@ -230,7 +253,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
         continue;
       }
       if (lastRateLimited) { try { await lastRateLimited.body?.cancel(); } catch { /* cleanup only */ } }
-      if (response?.ok) count(account.id, 'ok');
+      if (response?.ok) { count(account.id, 'ok'); loginFailed.delete(account.id); }
       return response;
     }
   }
@@ -244,7 +267,9 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     const time = now();
     return {
       accounts: accounts().map(a => {
-        const c = cooling(a.id, time);
+        const c = cooling(a.id, time, a); // 带上号：重新登录后状态页立即不再显示「登录失效」
+        const failedLogin = loginFailed.get(a.id), stampNow = failedLogin ? stampOf(a) : '';
+        if (failedLogin && failedLogin.stamp !== stampNow) recheckLogin(a, failedLogin, stampNow);
         const limitedModels = [];
         for (const [key, entry] of modelCooldowns) {
           if (!key.startsWith(a.id + '|')) continue;
@@ -253,7 +278,7 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
         }
         return { id: a.id, kind: a.kind || 'pool', paused: !!a.paused, sessions: load(a.id),
           ...(Array.isArray(a.models) ? { models: a.models.slice(), modelsAuthoritative: a.modelsAuthoritative === true } : {}),
-          coolingUntil: c ? c.until : null, coolingReason: c ? c.reason : null,
+          coolingUntil: c ? c.until : null, coolingReason: c ? c.reason : null, ...(loginFailed.has(a.id) ? { loginFailed: true } : {}),
           ...(limitedModels.length ? { rateLimitedModels: limitedModels } : {}), ...(counters.get(a.id) || {}) };
       }),
       sessions: sticky.size,

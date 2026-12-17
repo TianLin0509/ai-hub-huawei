@@ -1807,6 +1807,101 @@ test('review 2: proxy process answers 401 with the login hint when every login i
   }
 });
 
+// 2026-12-17 yellow zone: the personal CodeAgent login was still "valid" in its local record but the company identity
+// service answered 401 "auth info expired". The proxy retried it as a transient fault and returned 502
+// "卡在身份校验…可以直接重试" every time, never asking for a new login and never moving the session to a working account.
+const identityRejected = async (control, run) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmp-proxy-'));
+  const key = 'i'.repeat(40);
+  fs.mkdirSync(path.join(dataDir, 'company-model-proxy'), { recursive: true });
+  if (control.pool) {
+    fs.mkdirSync(path.join(dataDir, 'codeagent-pool'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'codeagent-pool', 'pool.json'), JSON.stringify({ accounts: control.pool.map(id => ({ id })) }));
+    for (const id of control.pool) writeModels(dataDir, id, ['deepseek-v4.1-flash-1017']);
+  }
+  fs.writeFileSync(path.join(dataDir, 'company-model-proxy', 'mock-control.json'), JSON.stringify({ loginRejectedTokens: control.rejected.map(id => 'mock-token-' + id) }));
+  const { child, port } = await startProxy(dataDir, key);
+  const base = `http://127.0.0.1:${port}`;
+  const post = tag => fetch(base + '/v1/messages', { method: 'POST', headers: { 'x-api-key': `${key}.${tag}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'deepseek-v4.1-flash-1017', stream: true, max_tokens: 50, messages: [{ role: 'user', content: 'hi' }] }) });
+  const status = async () => (await fetch(base + '/admin/status', { headers: { authorization: `Bearer ${key}` } })).json();
+  try { await run({ post, status }); }
+  finally { await stopProxy(child, base, key); fs.rmSync(dataDir, { recursive: true, force: true }); }
+};
+
+test('identity 401 (login no longer accepted): only login left -> 401 with the re-login hint at once, not 502 "just retry"', { timeout: 60000 }, async () => {
+  await identityRejected({ rejected: ['personal'] }, async ({ post, status }) => {
+    const r = await post('t');
+    assert.equal(r.status, 401);
+    const body = await r.json();
+    assert.equal(body.error.type, 'authentication_error');
+    assert.match(body.error.message, /需要重新登录.*你自己的 CodeAgent 登录.*登录后会自动恢复/);
+    const s = await status();
+    assert.equal(s.mockUpstream.identityRejected, 1, 'one identity call, no retries of a rejected login');
+    assert.equal(s.mockUpstream.chat, 0);
+    assert.ok(s.router.events.some(e => e.type === 'credential_failed' && e.account === 'personal'));
+    const again = await post('t');
+    assert.equal(again.status, 401, 'still the re-login answer while the login is set aside');
+    assert.equal((await status()).mockUpstream.identityRejected, 1, 'no identity call while set aside');
+  });
+});
+
+test('identity 401 on the session\'s pinned personal account -> 401 re-login hint naming the pinned account', { timeout: 60000 }, async () => {
+  await identityRejected({ pool: ['aaaaaa1'], rejected: ['personal'] }, async ({ post, status }) => {
+    const r = await post('p1__pin_personal');
+    assert.equal(r.status, 401);
+    assert.match((await r.json()).error.message, /需要重新登录.*不会换号/);
+    const s = await status();
+    assert.equal(s.mockUpstream.identityRejected, 1);
+    assert.equal(s.mockUpstream.byToken['mock-token-aaaaaa1'] || 0, 0, 'pinned session never moves to another account');
+    // 启动中心要用的记号：经真实反代进程（provider 报指纹 → 路由器）记下，号池号不受影响
+    assert.equal(s.router.accounts.find(a => a.id === 'personal').loginFailed, true);
+    assert.equal(s.router.accounts.find(a => a.id === 'aaaaaa1').loginFailed, undefined);
+  });
+});
+
+test('identity 401 on a pool account -> the auto session moves to a working account and gets its answer', { timeout: 60000 }, async () => {
+  await identityRejected({ pool: ['aaaaaa1', 'bbbbbb2'], rejected: ['aaaaaa1'] }, async ({ post, status }) => {
+    const r = await post('auto9');
+    assert.equal(r.status, 200);
+    assert.match(await r.text(), /message_stop/);
+    const s = await status();
+    assert.ok(s.router.events.some(e => e.type === 'credential_failed' && e.account === 'aaaaaa1'));
+    assert.equal(s.router.assignments.auto9, 'bbbbbb2');
+    assert.equal(s.mockUpstream.byToken['mock-token-bbbbbb2'], 1);
+    assert.equal(s.mockUpstream.identityRejected, 1, 'the rejected account is not retried');
+  });
+});
+
+test('identity 401 on a pinned pool account -> 401 naming the pool login, no switch, no personal fallback', { timeout: 60000 }, async () => {
+  await identityRejected({ pool: ['aaaaaa1', 'bbbbbb2'], rejected: ['aaaaaa1'] }, async ({ post, status }) => {
+    const r = await post('p4__pin_aaaaaa1');
+    assert.equal(r.status, 401);
+    assert.match((await r.json()).error.message, /号池里 1 个号的登录.*不会换号/);
+    const s = await status();
+    assert.equal(s.mockUpstream.chat, 0);
+    assert.equal(s.mockUpstream.byToken['mock-token-personal'] || 0, 0);
+  });
+});
+
+test('review P1: pool login rejected, personal catalog lacks the model -> 401 for the pool login, personal not called', async () => {
+  const { createAccountRouter } = await load('account-router.mjs');
+  const used = [];
+  const accounts = [{ id: 'aaaaaa1', kind: 'pool', models: ['GLM-5.3'], modelsAuthoritative: true },
+    { id: 'personal', kind: 'personal', models: ['deepseek-v4.1-flash-1017'], catalogAuthoritative: true, modelsAuthoritative: true }];
+  const router = createAccountRouter({ listAccounts: () => accounts, makeProvider: (account, { onCredentialFailure }) => ({ complete: async () => {
+    used.push(account.id);
+    if (account.id === 'aaaaaa1') { onCredentialFailure(); throw Object.assign(new Error('rejected'), { code: 'L1_IDENTITY_FAILED' }); }
+    return new Response(null, { status: 200 });
+  } }) });
+  await assert.rejects(router.complete({ model: 'GLM-5.3' }, { sessionTag: 'x1' }), e => e.code === 'COMPANY_LOGIN_NEEDED' && e.poolAccounts === 1 && !e.personal);
+  assert.deepEqual(used, ['aaaaaa1']);
+  // Nothing set aside: a model only the personal catalog lacks still goes to personal as before (upstream names the problem).
+  const plain = createAccountRouter({ listAccounts: () => [accounts[1]], makeProvider: account => ({ complete: async () => { used.push(account.id); return new Response(null, { status: 200 }); } }) });
+  assert.equal((await plain.complete({ model: 'GLM-5.3' }, { sessionTag: 'x2' })).status, 200);
+  assert.deepEqual(used, ['aaaaaa1', 'personal']);
+});
+
 const sseOf = frames => new Response(new ReadableStream({ start(c) { for (const f of frames) c.enqueue(new TextEncoder().encode(f)); c.close(); } }),
   { status: 200, headers: { 'content-type': 'text/event-stream' } });
 const chunk = delta => `data: ${JSON.stringify({ id: 'c1', model: 'GLM-5.2-WX', choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`;

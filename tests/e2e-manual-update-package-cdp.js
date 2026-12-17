@@ -69,7 +69,7 @@ const ROOT = path.resolve(__dirname, '..');
     await c.eval(`require('electron').ipcRenderer.invoke('app-update:check')`);
     await wait(200);
     check('自动更新失败时出现浏览器手动下载卡片', await c.eval(`!!document.querySelector('[data-au-manual-help]') && !!document.querySelector('[data-au="manual-page"]')`));
-    check('下载指引对应内源的附件说明', await c.eval(`document.querySelector('[data-au-manual-help]').innerText.includes('手动更新包：自动更新不通时下载，Hub 自动认出并安装')`));
+    check('下载指引对应内源的附件说明', await c.eval(`document.querySelector('[data-au-manual-help]').innerText.includes('手动更新包') && document.querySelector('[data-au-manual-help]').innerText.includes('不用登录')`));
     const beforeAuth = await c.eval(`require('electron').ipcRenderer.invoke('manual-test:status')`);
     const authState = { ...beforeAuth.state, phase: 'error', errorKind: 'auth',
       error: '内源要求登录。可以先在浏览器里打开内源项目页手动下载安装；请在 Edge 里登录一次内源，再点「检查更新」' };

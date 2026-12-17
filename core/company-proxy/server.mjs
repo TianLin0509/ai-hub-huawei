@@ -20,7 +20,7 @@ import tls from 'node:tls';
 import { Readable } from 'node:stream';
 import { createProxy, OWN_RESPONSE_HEADER } from './transport.mjs';
 import { isContextOverflow, promptTooLongBody } from './failure-text.mjs';
-import { createCompanyPersonalProvider } from './signed-provider.mjs';
+import { createCompanyPersonalProvider, tokenFingerprint } from './signed-provider.mjs';
 import { readPersonalAccessToken } from './personal-token.mjs';
 import { readPoolAccessToken } from './pool-token.mjs';
 import { createAccountRouter, PERSONAL } from './account-router.mjs';
@@ -576,7 +576,11 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       try { return await readPoolAccessToken({ poolRoot: join(opts.dataDir, 'codeagent-pool'), accountId: account.id, minValidityMs: 120000, timeoutMs: 10000, signal }); }
       catch (e) { onCredentialFailure(); throw e; }
     };
+    // 身份接口回 401（公司不认这份登录，本机记录可能还显示没过期）：和读不出登录一样按「登录失效」处理，路由器把这个号放一边、
+    // 自动会话换号，固定这个号的会话回 401「请重新登录」（2026-12-17 黄区：个人号 401 被当成暂时故障重试后报 502「直接重试」）。
+    // 公司明确拒绝（带令牌指纹）和「读不出登录」分开报：只有前者让启动中心长期标「需重新登录」（12-17 审查 P1）。
     return createCompanyPersonalProvider({ signer: upstream.signer, readAccessToken, onDiagnostic: diag,
+      onLoginRejected: info => onCredentialFailure({ reason: 'rejected', fingerprint: info?.fingerprint || '' }),
       appId: p.appId, expectedVersion: p.codeagentVersion, identityUrl: p.identityUrl, chatUrl: p.chatUrl, credentialPath: p.personalCredential,
       identityAccountField: p.identityAccountField, identityDeptField: p.identityDeptField || '',
       ...(p.testOnlyIdentityPath ? { testOnlyIdentityPath: p.testOnlyIdentityPath } : {}),
@@ -584,7 +588,16 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       experimentalNativeThinking: true, experimentalCodexControls: kind === 'codex', modelMap: catalogModelMap, thinkingModel,
       ...(upstream.testOrigin ? { testOnlyLoopbackOrigin: upstream.testOrigin } : {}) });
   };
-  const router = createAccountRouter({ listAccounts: () => poolAccounts(opts.dataDir, Date.now(), upstream?.profile?.personalCredential, catalog.cache), makeProvider, statSync: opts.mock ? null : statSync,
+  // 登录文件变了时核对「是不是换了一份登录」：读出当前令牌只算指纹（CodeAgent 会原样重存同一令牌，文件时间变了不等于重新登录）。
+  const credentialFingerprint = async account => {
+    const p = upstream.profile;
+    const token = upstream.token ? await upstream.token(account)
+      : account.kind === 'personal'
+        ? await readPersonalAccessToken({ credentialPath: p.personalCredential, expiryUnit: 'milliseconds', minValidityMs: 0, timeoutMs: 10000 })
+        : await readPoolAccessToken({ poolRoot: join(opts.dataDir, 'codeagent-pool'), accountId: account.id, minValidityMs: 0, timeoutMs: 10000 });
+    return tokenFingerprint(token);
+  };
+  const router = createAccountRouter({ listAccounts: () => poolAccounts(opts.dataDir, Date.now(), upstream?.profile?.personalCredential, catalog.cache), makeProvider, statSync: opts.mock ? null : statSync, credentialFingerprint,
     onEvent: e => log(`account ${e.type} session=${String(e.session).slice(0, 8)} ${e.account || ''}${e.from ? ' from=' + e.from : ''}${e.to ? ' to=' + e.to : ''}${e.reason ? ' reason=' + e.reason : ''}`) });
 
   // ---------- request gate ----------

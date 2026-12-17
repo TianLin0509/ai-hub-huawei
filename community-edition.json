@@ -42,10 +42,11 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复检查更新不生效的问题；修复会话权限设置可能整份失效的问题",
+    "修复终端上传拦截、模型账号登录过期提示与检查更新窗口偶尔不出现的问题",
+    "【功能与体验】问题修复与稳定性优化",
     "【综合优化】问题修复与稳定性优化"
   ],
-  "version": "5.6.352",
+  "version": "5.6.353",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

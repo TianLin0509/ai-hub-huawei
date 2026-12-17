@@ -150,8 +150,15 @@ function hookCommand(runner, scriptPath, arg) {
     if (arg === 'instructions-loaded') return `[ -n "$CLAUDE_HUB_SESSION_ID" ] || exit 0; ${call}`;
     return `[ -n "$CLAUDE_HUB_SESSION_ID" ] && [ "\${CLAUDE_HUB_NATIVE_PROTOCOL:-}" != 1 ] || exit 0; ${call}`;
   }
-  return `${runner.prefix} "${scriptPath}" ${arg}`;
+  // 会拒绝的两条（ask-gate、upload-guard）末尾交回退出码（2026-12-17）：CLI 用 PowerShell 外壳执行 hook 时（机器上没有 Git Bash），
+  // 末尾是外部程序的命令以退出码 1 结束，脚本的退出码 2（拒绝）丢掉、拦不住。绿区真机（CodeAgent，无 Git Bash）三次实测这种写法的
+  // upload-guard 全没拦住；同 core/workspace-guard.js 的做法补「; exit $LASTEXITCODE」：PowerShell 里交回外部程序的退出码，
+  // bash 里 $LASTEXITCODE 为空、exit 交回上一条的退出码，同样是 2。其余事件只转发、不拒绝，写法不变（老配置不必重写）。
+  // Codex 的 hooks.json 不经外壳、也不登记这两条（core/codex-hook-integration.js），不受影响。
+  const call = `${runner.prefix} "${scriptPath}" ${arg}`;
+  return GATE_EVENTS.has(arg) ? `${call}; exit $LASTEXITCODE` : call;
 }
+const GATE_EVENTS = new Set(['ask-gate', 'upload-guard']);
 
 // upload-guard 的 bash 预筛（2026-12-11）：必须是 scripts/session-hub-hook.js 里 UPLOAD_RE 的严格超集——宁可多交给脚本判定，绝不漏判。
 // 脚本判的是 JSON.stringify(tool_input)，预筛看的是 CLI 送来的原始载荷里 "tool_input" 之后的部分，两者都是 JSON 文本，差别只在

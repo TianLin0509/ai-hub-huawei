@@ -187,7 +187,7 @@
   const companyAccountShown = (kind = selectedKind, pick = companyPick[kind]) => companyApiKind(kind) && !companyProxyStatus?.shared
     && (pick ? pick.source === 'company' : companyApiBackend[kind] === 'proxy');
   const companyAccountState = (kind = selectedKind, pick = companyPick[kind], choice = companyProxyChoice) =>
-    companyProxyAccountView.describe({ pool: codeagentPool, model: pickModelOf(kind, pick), choice, escapeHtml });
+    companyProxyAccountView.describe({ pool: codeagentPool, model: pickModelOf(kind, pick), choice, escapeHtml, proxy: companyProxyStatus });
   let codexBackend = companyApi.isCompany() ? 'api' : 'subscription';
   // DeepSeek 接入：上次选的方式（Hub 配置记住，默认 Token Plan）+ 两条线各自是否有 Key。
   let deepseekRoute = deepseekProfile.DEFAULT_ROUTE;
@@ -2678,7 +2678,7 @@
       const companySource = companyProxyStatus?.shared ? '共享号池' : '公司模型';
       const apiProfile = companyProvider[selectedKind]?.apiProfiles?.find(profile => profile.id === pick?.profileId);
       parts.push(apiProfile ? apiProfile.label : !pick ? (companyApiBackend[selectedKind] === 'proxy' ? companySource : '') : pick.source === 'company' ? companySource : pick.source === 'gateway' ? gatewaySourceLabel(selectedKind, pick) : own?.backend === 'api' ? '自有接口' : 'CLI 默认');
-      if (companyAccountShown() && companyProxyChoice !== 'auto') {
+      if (companyAccountShown() && companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus) !== 'auto') {
         const account = (codeagentPool.accounts || []).find(a => a.id === companyProxyChoice);
         parts.push(companyProxyChoice === 'personal' ? '个人账号' : account ? `指定账号 · ${account.note || account.accountLabel || '未备注账号'}` : '指定账号');
       }
@@ -3222,7 +3222,8 @@
       codeagentAccount,
       codeagentPoolPick,
       companyPick: companyPick[kind] ? { ...companyPick[kind] } : null,
-      companyProxyChoice,
+      // 个人账号的登录被公司拒了（反代记的）：这次按自动挑号建，不改记住的选择（12-17）。
+      companyProxyChoice: companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus),
     };
   }
 
@@ -3273,7 +3274,8 @@
       const pick = codeagentManualPick(c.codeagentAccount, c.codeagentPoolPick);
       if (pick) opts.codeagentPoolPick = pick;
     }
-    if (companyAccountShown(kind, c.companyPick)) Object.assign(opts, companyProxyAccountView.launchOpts(c.companyProxyChoice));
+    // 建会话途中个人号才被标「需重新登录」：提交前再按最新状态折一次（审查 12-17）。
+    if (companyAccountShown(kind, c.companyPick)) Object.assign(opts, companyProxyAccountView.launchOpts(companyProxyAccountView.effectiveChoice(c.companyProxyChoice, companyProxyStatus)));
     if (c.companyPick?.source === 'api') opts.cliApiProfileId = c.companyPick.profileId;
     // 选的是某个 API 源的模型卡（R2）：建会话参数里直接带源标识，这个会话走该源，不改写全局接入方式。
     if (companyApiKind(kind) && c.companyPick?.source === 'gateway') Object.assign(opts, modelCards.sourceLaunchOpts(c.companyPick));
@@ -4153,7 +4155,7 @@
     if (companyApiKind(kind) && !companyProxyStatus?.shared && companyApiBackend[kind] === 'proxy' && companyProvider[kind]?.upstream !== 'gateway' && !onGatewaySource) {
       const savedPick = typeof detail.companyProxyPick === 'string' && detail.companyProxyPick ? detail.companyProxyPick : 'auto';
       // 传入已选的号：号被删了也会画出「原账号不可用」占位，重开再保存不会悄悄丢掉。
-      const view = companyProxyAccountView.describe({ pool: codeagentPool, model: tuning.model, choice: savedPick, escapeHtml });
+      const view = companyProxyAccountView.describe({ pool: codeagentPool, model: tuning.model, choice: savedPick, escapeHtml, proxy: companyProxyStatus });
       const options = [...view.html.matchAll(/<option value="([^"]*)"([^>]*)>([^<]*)</g)]
         .filter(m => m[1] !== 'manage-accounts')
         .map(m => {

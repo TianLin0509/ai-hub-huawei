@@ -33,7 +33,9 @@ export async function startMockUpstream({controlFile}={}){
   const server=http.createServer(async(req,res)=>{
     const chunks=[];for await(const c of req)chunks.push(c);
     if(req.url===MOCK_IDENTITY_PATH){
-      stats.identity++;res.writeHead(200,{'content-type':'application/json'});
+      stats.identity++;
+      // "loginRejectedTokens": [...] -> identity answers like the real service for a login it no longer accepts (2026-12-17).
+      if((control(controlFile).loginRejectedTokens||[]).includes(String(req.headers['x-auth-token']||''))){stats.identityRejected=(stats.identityRejected||0)+1;res.writeHead(401,{'content-type':'application/json'});res.end(JSON.stringify({error_code:'MOCK_AUTH_EXPIRED',error_msg:'auth expired'}));return;}res.writeHead(200,{'content-type':'application/json'});
       res.end(JSON.stringify({data:{[MOCK_IDENTITY_FIELDS.account]:'mock-user',[MOCK_IDENTITY_FIELDS.dept]:'',region:'y'}}));return;
     }
     if(req.url!=='/api/v2/chat/completions'){res.writeHead(404);res.end();return;}

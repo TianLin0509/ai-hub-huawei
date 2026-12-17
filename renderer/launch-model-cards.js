@@ -45,16 +45,21 @@ function proxyBadge(status, model = '') {
   // 这张卡的模型被限流才算这个号用不了；没指定模型时看号上有没有任何限流。
   const limited = a => (a.rateLimitedModels || []).some(x => x && x.until > Date.now()
     && (!model || String(x.model || '').toLowerCase() === model.toLowerCase()));
-  const usable = a => !a.paused && !a.coolingUntil && !limited(a);
+  // loginFailed：公司拒绝过个人号的登录、还没重新登录（account-router，12-17）。冷却过了也不算可用；和账号下拉、主进程一样只看个人号。
+  const isPersonal = a => a.kind === 'personal' || a.id === 'personal';
+  const usable = a => !a.paused && !a.coolingUntil && !(a.loginFailed && isPersonal(a)) && !limited(a);
   const allowed = a => !model || !Array.isArray(a.models) || a.modelsAuthoritative !== true || a.models.some(m => String(m).toLowerCase() === model.toLowerCase());
   const pool = accounts.filter(a => a.kind !== 'personal');
-  const personal = accounts.find(a => a.kind === 'personal' || a.id === 'personal');
+  const personal = accounts.find(isPersonal);
   const poolOk = pool.filter(a => usable(a) && allowed(a));
-  if (accounts.length && !accounts.some(usable)) {
-    if (accounts.every(a => a.paused || a.coolingReason === 'credential')) {
+  // 只看能用这个模型的号（审查 12-17：号池号只有别的模型权限时，不能让这张卡亮「可用」）；一个都没有时沿用原来的判断。
+  const fit = accounts.filter(allowed);
+  const candidates = fit.length ? fit : accounts;
+  if (candidates.length && !candidates.some(usable)) {
+    if (candidates.every(a => a.paused || a.coolingReason === 'credential' || (a.loginFailed && isPersonal(a)))) {
       return { state: 'needs', text: '需要在 CodeAgent 登录', tip: '公司模型的账号登录都读不出来（可能过期）。请到 Hub「Token」页点击个人账号的「登录」，号池的号也在该页重新登录；登录后自动恢复。' };
     }
-    if (accounts.some(a => a.coolingReason === 'rate_limit' || limited(a))) return { state: 'busy', text: '号都在限流冷却', tip: '号池和个人号都被限流，冷却后自动恢复。' };
+    if (candidates.some(a => a.coolingReason === 'rate_limit' || limited(a))) return { state: 'busy', text: '号都在限流冷却', tip: '号池和个人号都被限流，冷却后自动恢复。' };
     return { state: 'needs', text: '号都已暂停', tip: 'Token 页里把号都暂停了，恢复一个号就能用。' };
   }
   if (poolOk.length) return { state: 'ready', text: `可用 · 号池 ${poolOk.length} 个号`, tip: '经本机反代，按会话分到号池里的号；号池用不了时退回你的个人号。' };

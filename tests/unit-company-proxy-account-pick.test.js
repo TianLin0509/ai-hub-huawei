@@ -106,7 +106,7 @@ test('launch center wiring: account field for company kinds on the company card,
   const source = fs.readFileSync(path.join(__dirname, '../renderer/workspace-controller.js'), 'utf8').replace(/\r\n/g, '\n');
   // 卡默认取当前窗口；建会话时用点「创建」时固定下来的卡和账号选择（复审第 1 项补充）。
   assert.match(source, /const companyAccountShown = \(kind = selectedKind, pick = companyPick\[kind\]\) => companyApiKind\(kind\) && !companyProxyStatus\?\.shared\n\s+&& \(pick \? pick\.source === 'company'/);
-  assert.match(source, /if \(companyAccountShown\(kind, c\.companyPick\)\) Object\.assign\(opts, companyProxyAccountView\.launchOpts\(c\.companyProxyChoice\)\);/);
+  assert.match(source, /if \(companyAccountShown\(kind, c\.companyPick\)\) Object\.assign\(opts, companyProxyAccountView\.launchOpts\(companyProxyAccountView\.effectiveChoice\(c\.companyProxyChoice, companyProxyStatus\)\)\);/);
   // 原生档不查公司账号（本机独立原生终端）。
   assert.match(source, /const companyAccount = (?:!native && )?companyAccountShown\(plan\.kind, plan\.companyPick\) \? companyAccountState\(plan\.kind, plan\.companyPick, plan\.companyProxyChoice\) : null;\n\s+if \(companyAccount\?\.unavailable\) throw new Error/);
   assert.match(source, /paintCodeagentAccount\(\);\n\s+paintCompanyAccount\(\);/);
@@ -207,4 +207,113 @@ test('session card shows the pinned account at once, before the first answer', (
   route.updateStatus({ shared: true, sessionAccounts: {} });
   assert.equal(route.routeInfo(s).alias, '', 'shared host: the host assigns accounts');
   route.updateStatus({ shared: false, sessionAccounts: {} });
+});
+
+// 12-17：个人账号本机凭证看着没过期，公司身份接口却回「认证过期」。启动中心要把「个人账号」标需重新登录、默认改自动挑号，
+// 新建会话不再固定到这个登录；已有会话不动（发消息时反代回 401 提示重登）。不改固定号不换号（11-07）。
+test('personal login rejected by the company: router keeps the mark past the cooldown until a new login or success', async () => {
+  const load = name => import(require('node:url').pathToFileURL(path.join(__dirname, '../core/company-proxy', name)).href);
+  const { createAccountRouter } = await load('account-router.mjs');
+  const tick = () => new Promise(r => setImmediate(r));
+  let time = 1_000_000, stamp = 's1', failure = 'rejected', current = 'fpA', fingerprintReads = 0;
+  const router = createAccountRouter({ now: () => time, credentialStamp: () => stamp,
+    credentialFingerprint: async () => { fingerprintReads++; return current; },
+    listAccounts: () => [{ id: 'personal', kind: 'personal' }],
+    makeProvider: (account, { onCredentialFailure }) => ({ complete: async () => {
+      if (failure === 'rejected') { onCredentialFailure({ reason: 'rejected', fingerprint: current }); throw new Error('login rejected'); }
+      if (failure === 'unreadable') { onCredentialFailure(); throw new Error('unreadable'); }
+      return new Response(null, { status: 200 });
+    } }) });
+  const personal = async () => { router.snapshot(); await tick(); await tick(); return router.snapshot().accounts.find(a => a.id === 'personal'); };
+  await assert.rejects(router.complete({}, { sessionTag: 'p1', pin: 'personal' }), e => e.status === 401);
+  assert.equal((await personal()).loginFailed, true);
+  time += 6 * 60_000; // 5 分钟登录冷却已过
+  assert.equal((await personal()).coolingReason, null);
+  assert.equal((await personal()).loginFailed, true, 'still needs relogin after the cooldown');
+  // CodeAgent 原样重存同一令牌：文件时间变了，令牌没变 -> 记号保留，且同一个 stamp 只核对一次
+  stamp = 's2';
+  assert.equal((await personal()).loginFailed, true, 'same token re-saved is not a new login');
+  assert.equal((await personal()).loginFailed, true);
+  assert.equal(fingerprintReads, 1);
+  // 真的重新登录：令牌变了 -> 清掉
+  stamp = 's3'; current = 'fpB';
+  assert.equal((await personal()).loginFailed, undefined, 'a new login clears the mark');
+  // 再被拒一次，之后成功一次 -> 清掉
+  await assert.rejects(router.complete({}, { sessionTag: 'p2', pin: 'personal' }), e => e.status === 401);
+  assert.equal((await personal()).loginFailed, true);
+  time += 6 * 60_000; failure = 'ok';
+  assert.equal((await router.complete({}, { sessionTag: 'p3', pin: 'personal' })).status, 200);
+  assert.equal((await personal()).loginFailed, undefined, 'a success clears the mark');
+  // 只是一次读不出 / 解密超时：只走 5 分钟冷却，不长期标「需重新登录」
+  failure = 'unreadable'; time += 1;
+  await assert.rejects(router.complete({}, { sessionTag: 'p4', pin: 'personal' }), e => e.status === 401);
+  assert.equal((await personal()).coolingReason, 'credential');
+  assert.equal((await personal()).loginFailed, undefined, 'a local read failure is not a company rejection');
+});
+
+test('model card status agrees with the account list: a rejected personal login is not "available"', () => {
+  const { proxyBadge } = require('../renderer/launch-model-cards');
+  const only = proxyBadge({ state: 'running', accounts: [{ id: 'personal', kind: 'personal', coolingUntil: null, loginFailed: true }] });
+  assert.equal(only.state, 'needs');
+  assert.match(only.text, /登录/);
+  const withPool = proxyBadge({ state: 'running', accounts: [{ id: 'personal', kind: 'personal', loginFailed: true }, { id: 'f06f9031', kind: 'pool' }] });
+  assert.equal(withPool.state, 'ready');
+  assert.match(withPool.text, /号池 1 个号/);
+  // 号池号只有另一个模型的权限：这个模型的卡不能亮「可用」，另一个模型照常可用（复核 P1-A）
+  const narrow = { state: 'running', accounts: [{ id: 'personal', kind: 'personal', loginFailed: true },
+    { id: 'f06f9031', kind: 'pool', models: ['DeepSeek-V4'], modelsAuthoritative: true }] };
+  assert.equal(proxyBadge(narrow, 'GLM-5').state, 'needs');
+  assert.match(proxyBadge(narrow, 'GLM-5').text, /登录/);
+  assert.equal(proxyBadge(narrow, 'DeepSeek-V4').state, 'ready');
+  // 号池号的 loginFailed 不在这次范围：和账号下拉、主进程一致，模型卡也不因它判不可用（复核 P1-B）
+  const poolMarked = proxyBadge({ state: 'running', accounts: [{ id: 'f06f9031', kind: 'pool', loginFailed: true }] });
+  assert.equal(poolMarked.state, 'ready');
+});
+
+test('launch center: rejected personal login is marked, not selectable, and the default falls back to auto', () => {
+  const pool = { personal: { state: 'ready', present: true }, accounts: [{ id: 'f06f9031', state: 'ready', accountLabel: 'A' }] };
+  const proxy = { state: 'running', accounts: [{ id: 'personal', kind: 'personal', loginFailed: true }, { id: 'f06f9031', kind: 'pool' }] };
+  const ok = view.describe({ pool, choice: 'personal' });
+  assert.equal(ok.value, view.selectValue('personal'));
+  assert.match(ok.html, /自动挑号（2 个可用号/);
+  const bad = view.describe({ pool, choice: 'personal', proxy });
+  assert.equal(bad.value, view.selectValue('auto'), 'remembered personal choice shows as auto');
+  assert.equal(bad.control.type, 'auto');
+  assert.equal(bad.unavailable, false);
+  assert.match(bad.note, /个人账号的登录被公司拒绝.*自动挑号/);
+  assert.match(bad.html, /<option value="personal"[^>]* disabled>个人账号 · 需重新登录/);
+  assert.match(bad.html, /自动挑号（1 个可用号/);
+  assert.equal(view.effectiveChoice('personal', proxy), 'auto');
+  assert.equal(view.effectiveChoice('personal', { accounts: [{ id: 'personal', kind: 'personal' }] }), 'personal');
+  assert.equal(view.effectiveChoice('f06f9031', proxy), 'f06f9031');
+  assert.deepEqual(view.launchOpts(view.effectiveChoice('personal', proxy)), {});
+  // 全新用户：什么都没记，默认就是自动挑号（不会落到没登录的个人号）
+  assert.equal(view.normalizeChoice(null), 'auto');
+  assert.equal(view.describe({ pool: { personal: { state: 'login-required' }, accounts: [] }, choice: view.normalizeChoice(null) }).control.type, 'auto');
+});
+
+test('main process refuses a new personal-pinned session after the company rejected the personal login', () => {
+  const base = { dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cpa-rej-')), shared: false, listAccounts: () => [] };
+  assert.deepEqual(resolveCompanyProxyAccount({ ...base, pick: 'personal', isPersonalRejected: () => false }), { id: 'personal', label: '个人' });
+  assert.throws(() => resolveCompanyProxyAccount({ ...base, pick: 'personal', isPersonalRejected: () => true }), /个人账号的登录被公司拒绝.*自动挑号/);
+  // 恢复、分支：照旧打开
+  assert.deepEqual(resolveCompanyProxyAccount({ ...base, stored: 'personal', isPersonalRejected: () => true }), { id: 'personal', label: '个人' });
+  assert.equal(resolveCompanyProxyAccount({ ...base, pick: 'auto', isPersonalRejected: () => true }), null);
+});
+
+test('a stopped, failed or shared proxy status never blocks the personal account; the main default reads the live status', () => {
+  const marked = [{ id: 'personal', kind: 'personal', loginFailed: true }];
+  for (const state of ['stopped', 'failed', 'draining', 'starting']) {
+    assert.equal(view.effectiveChoice('personal', { state, accounts: marked }), 'personal', state + ': stale snapshot ignored');
+  }
+  assert.equal(view.effectiveChoice('personal', { state: 'running', shared: true, accounts: marked }), 'personal');
+  assert.equal(view.effectiveChoice('personal', null), 'personal');
+  const choice = require('../core/feature-agent-choice');
+  const base = { dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'cpa-live-')), shared: false, listAccounts: () => [] };
+  try {
+    choice.setRuntime({ proxyStatus: () => ({ state: 'running', accounts: marked }) });
+    assert.throws(() => resolveCompanyProxyAccount({ ...base, pick: 'personal' }), /个人账号的登录被公司拒绝/);
+    choice.setRuntime({ proxyStatus: () => ({ state: 'stopped', accounts: marked }) });
+    assert.deepEqual(resolveCompanyProxyAccount({ ...base, pick: 'personal' }), { id: 'personal', label: '个人' });
+  } finally { choice.setRuntime({ proxyStatus: null }); }
 });

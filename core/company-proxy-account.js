@@ -27,6 +27,17 @@ function sharedClient(dataDir) {
   try { return !!require('./lan-pool').read(dataDir).client?.enabled; } catch { return false; }
 }
 
+// 反代记下的「个人账号登录被公司拒了」（account-router snapshot 的 loginFailed，12-17）。status 是反代状态
+// （company-proxy:status / feature-agent-choice.proxyStatus()）。只认正在运行的本机反代：停掉或出错后主进程留着上次的状态
+// （lastStatus 不清），重新登录后不能被旧记号拦住；共享主机的号由主机分配，不在这里拦。读不到状态时不拦。启动中心用同一个函数。
+function personalLoginFailed(status) {
+  if (!status || status.state !== 'running' || status.shared) return false;
+  return (Array.isArray(status.accounts) ? status.accounts : []).some(a => a && (a.kind === 'personal' || a.id === 'personal') && a.loginFailed === true);
+}
+function defaultPersonalLoginFailed() {
+  try { return personalLoginFailed(require('./feature-agent-choice').proxyStatus()); } catch { return false; }
+}
+
 function defaultAccounts(dataDir) {
   const pool = require('./codeagent-pool');
   let personalAccountId = '';
@@ -38,14 +49,18 @@ function defaultAccounts(dataDir) {
  * -> null（自动分配）| { id, label }。label 是代称（个人 / 号 N），不含工号和备注。
  * 新建时选的号不能用会抛错（错误信息直接给用户看）。
  */
-function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared = sharedClient(dataDir), listAccounts = defaultAccounts } = {}) {
+function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared = sharedClient(dataDir), listAccounts = defaultAccounts, isPersonalRejected = defaultPersonalLoginFailed } = {}) {
   // 团队共享主机：号由主机分配，这台电脑不固定号。
   if (shared) return null;
   const kept = proxy.normalizePin(stored);
   if (kept) return { id: kept, label: aliasOf(dataDir, kept) };
   const id = String(pick || '').trim();
   if (!id || id === 'auto') return null;
-  if (id === 'personal') return { id, label: '个人' };
+  if (id === 'personal') {
+    // 新建时才核对（恢复、分支走上面 stored，照旧打开，发消息时由反代回 401 提示重登）。
+    if (isPersonalRejected()) throw new Error('个人账号的登录被公司拒绝（认证已过期），未启动会话：请到左栏「Token」页给个人账号点「登录」，或选「自动挑号」');
+    return { id, label: '个人' };
+  }
   if (!proxy.normalizePin(id)) throw new Error('所选账号不认识，请重新选择');
   const alias = aliasOf(dataDir, id);
   const account = (listAccounts(dataDir) || []).find(a => a && a.id === id);
@@ -57,4 +72,4 @@ function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared 
   return { id, label: alias };
 }
 
-module.exports = { resolveCompanyProxyAccount, accountHasModel };
+module.exports = { resolveCompanyProxyAccount, accountHasModel, personalLoginFailed };

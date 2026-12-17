@@ -1,6 +1,11 @@
 import { isSignerVersion } from './version-format.mjs';
 import { readPersonalAccessToken } from './personal-token.mjs';
 import { createPersonalL1Provider } from './l1-provider.mjs';
+import { createHash } from 'node:crypto';
+
+// One-way short fingerprint of a login token: lets the account router tell "the same login re-saved" from "a new login"
+// without keeping the token. Kept in memory only, never logged or reported.
+export const tokenFingerprint = token => createHash('sha256').update(String(token)).digest('hex').slice(0, 16);
 
 // Upstream addresses, the identity answer's field names, the client id and the expected CodeAgent version are
 // resolved by upstream-profile.mjs from user configuration, a legacy adapter or reviewed product defaults.
@@ -39,10 +44,11 @@ function wire({ signer, readAccessToken = readPersonalAccessToken, fetchImpl = g
   onDiagnostic = event => process.stderr.write(event.code + '\n'), identityTimeoutMs = 10000,
   maxIdentityBytes = 128 * 1024, testOnlyLoopbackOrigin, experimentalNativeThinking = false, experimentalCodexControls = false,
   beforeGenerationDispatch, upstreamSessionId, identityAccountField, identityDeptField = '', testOnlyIdentityPath = '/identity', onIdentityRegion,
-  modelMap = null, thinkingModel = null } = {}) {
+  onLoginRejected, modelMap = null, thinkingModel = null } = {}) {
   requireFact(typeof identityAccountField === 'string' && FIELD.test(identityAccountField) && typeof identityDeptField === 'string' &&
     (identityDeptField === '' || FIELD.test(identityDeptField)), 'COMPANY_IDENTITY_FIELDS_UNCONFIGURED');
   requireFact(onIdentityRegion === undefined || typeof onIdentityRegion === 'function');
+  requireFact(onLoginRejected === undefined || typeof onLoginRejected === 'function');
   requireFact(object(signer) && typeof readAccessToken === 'function' && typeof fetchImpl === 'function' && typeof onDiagnostic === 'function');
   requireFact(beforeGenerationDispatch === undefined || typeof beforeGenerationDispatch === 'function');
   requireFact(typeof experimentalNativeThinking === 'boolean');
@@ -123,6 +129,19 @@ function wire({ signer, readAccessToken = readPersonalAccessToken, fetchImpl = g
       requireFact(response instanceof Response, 'COMPANY_IDENTITY_HTTP_FAILED');
       const status = response.status;
       state.identityStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+      // 401 = the company service no longer accepts this login, although the local record may still say it is valid
+      // (2026-12-17 yellow zone: CodeAgent's cached personal login answered 401 "auth info expired" hours before its
+      // recorded expiry, while CodeAgent's silent refresh kept re-saving the same token). Retrying cannot help: report it
+      // as a login failure so the account router sets this account aside until its login file changes and tells the
+      // user to log in again, instead of three retries and a generic "identity step failed, just retry" 502.
+      // Not reached after a cancel or the identity timeout: those keep their own codes and never mark the login.
+      // The router relies on this synchronous callback (it sets the account aside before the error is wrapped as the
+      // retryable L1_IDENTITY_FAILED by l1-provider); keep it synchronous.
+      requireFact(!controller.signal.aborted, timedOut ? 'COMPANY_IDENTITY_TIMEOUT' : 'COMPANY_IDENTITY_ABORTED');
+      if (status === 401) {
+        if (onLoginRejected) { try { onLoginRejected({ fingerprint: tokenFingerprint(token) }); } catch { /* observer only */ } }
+        throw failure('COMPANY_IDENTITY_LOGIN_REJECTED');
+      }
       requireFact(status === 200, 'COMPANY_IDENTITY_HTTP_FAILED');
       requireFact(response.body, 'COMPANY_IDENTITY_BODY_INVALID');
       reader = response.body.getReader();

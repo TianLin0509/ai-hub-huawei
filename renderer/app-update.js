@@ -385,11 +385,13 @@
 
   function openDialog() {
     if (!dialog) {
-      dialog = document.createElement('dialog');
-      dialog.className = 'app-update-dialog';
-      dialog.addEventListener('click', onClick);
-      dialog.addEventListener('close', () => { dialog.remove(); dialog = null; });
-      document.body.appendChild(dialog);
+      const el = dialog = document.createElement('dialog');
+      el.className = 'app-update-dialog';
+      el.addEventListener('click', onClick);
+      // close 事件是 Chromium 排到下一帧才派发的：关窗后、这一帧画出来前又点开（窗口不在前台不出帧时可隔几百毫秒），
+      // 迟到的 close 会把刚重新打开的同一个窗口移除——菜单「检查更新」点了窗口一闪就没（#2301 R2）。已重新打开就不拆。
+      el.addEventListener('close', () => { if (el.open) return; el.remove(); if (dialog === el) dialog = null; });
+      document.body.appendChild(el);
     }
     render();
     if (!dialog.open) dialog.showModal();
