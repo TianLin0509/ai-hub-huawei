@@ -69,6 +69,13 @@ const LOGIN_QR_GIVEUP_MS = 60000;
 const noQrCause = (title, text) => ({ id: 'no-qr', title, action: 'login', cli: true,
   next: '常见原因：这台电脑没连上公司网络或代理，或 WeLink 桌面端没开。确认后点下方按钮重新要二维码；仍不行，点「在命令行窗口里登录」，扫完回到这里点「扫完了，检测一下」。',
   line: welink.scrubLine(String(text || '').split(/\r\n|\n|\r/).map(l => l.trim()).filter(l => l && !/^[+|]/.test(l)).pop() || '').slice(0, 200) });
+// 二维码到期自动换新码（用户要求按最大宽容度给）：单张码 5 分钟是 welink-cli 定死的（见 welink.js
+// QR_SCAN_TIMEOUT_MS），Hub 到期自动再要一张，连续这么久没人扫才停，免得人走开后一直在后台要码。
+const LOGIN_RENEW_MAX_MS = 30 * 60000;
+// 登录命令的硬时限要比 CLI 自己的 5 分钟长：让 CLI 先报「QR code scan timeout」正常退出，Hub 按到期换码；
+// 以前 Hub 也是 5 分钟、从启动算，比 CLI 先到，于是界面显示「welink-cli 超过 300 秒没返回」。
+const LOGIN_PROC_MAX_MS = welink.QR_SCAN_TIMEOUT_MS + 90000;
+const qrIdleCause = () => ({ id: 'qr-idle', title: '30 分钟没扫，已停止换码', next: '需要时点「重新获取二维码」重新出码。', action: 'login' });
 const PREWARM_START_GRACE_MS = 90000;
 const PREWARM_BUSY_MAX_MS = 10 * 60000;
 // 「等你回复」提醒的事后统计：记录保留 30 天、最多 300 条；提醒后 24 小时内没在那个会话里说话记为没回。
@@ -3714,6 +3721,10 @@ class CompanyAssistant {
     const flow = { ...prev, ...extra, text: welink.scrubLine(text.slice(-4000)), qr: found && found.kind !== 'url' ? found : prev.qr || null,
       url: welink.loginUrlFromOutput(text) || prev.url || null, progress: welink.loginProgress(text) || prev.progress || null,
       cause: welink.loginDiagnosis(text) || null };
+    // 新码到了：记下出码时间和到期时间（面板倒计时用），「正在换新码」结束。
+    // CLI 刚报「码到期」、还没退出：面板直接显示「正在换新码」，不闪一下「登录没成功」（命令退出后由 startLogin 换码）。
+    if (!extra.state && welink.QR_SCAN_TIMEOUT.test(text) && !/Scan\s+successful/i.test(text)) return { ...flow, qr: null, progress: null, cause: null, renewing: true };
+    if (flow.qr && flow.qr.value !== prev.qr?.value) { flow.qrAt = this.now(); flow.qrExpiresAt = flow.qrAt + welink.QR_SCAN_TIMEOUT_MS; flow.renewing = false; }
     if (!flow.qr && !prev.garbled && welink.loginOutputGarbled(text)) {
       flow.garbled = true;
       try {
@@ -3727,7 +3738,7 @@ class CompanyAssistant {
     }
     return flow;
   }
-  async startLogin({ restart = false, clean = false } = {}) {
+  async startLogin({ restart = false, clean = false, renew = null } = {}) {
     // 输出里已经报超时/失败、进程却还没退时，「重新获取二维码」先结束这一次，再开新的。
     // 2026-11-19：二维码迟迟不出（等了 20 秒还没有）或本人点了「重新获取」，也结束这一次重开——以前会一直返回那个没有二维码的旧流程。
     if (this.loggingOut) await this.loggingOut.catch(() => {});
@@ -3743,7 +3754,9 @@ class CompanyAssistant {
     if (this.loginProc) await this.loginProc.catch(() => {});
     if (!mine()) return this.loginFlow;
     // queued：登录命令还没真正启动（等后台续期收尾、清除旧登录、等本机别的 WeLink 调用方放锁），启动时清掉——面板据此说「排队中」，点下去立刻有变化。
-    this.loginFlow = { state: 'waiting', startedAt: this.now(), queued: true, qr: null, url: null, progress: null, text: '' };
+    // sessionStartedAt / round：这一轮扫码从本人点下去算起，到期自动换码时沿用（30 分钟上限从这里算）；renewing 表示「旧码到期，正在换新码」。
+    this.loginFlow = { state: 'waiting', startedAt: this.now(), queued: true, qr: null, url: null, progress: null, text: '',
+      sessionStartedAt: renew?.sessionStartedAt || this.now(), round: renew?.round || 1, renewing: !!renew };
     this.changed();
     // 60 秒收尾从点下去就开始算（审查 P1-2）：等后台续期、清除旧登录、排队等锁都算在内。
     const giveUp = setTimeout(() => {
@@ -3753,9 +3766,17 @@ class CompanyAssistant {
       stop.abort();
     }, this.deps.loginQrGiveUpMs ?? LOGIN_QR_GIVEUP_MS);
     giveUp.unref?.();
+    // 30 分钟整轮截止（Codex 审查 P1-2）：从本人点下去算，到点还没扫就停，不等这张码自己到期。
+    const deadline = this.loginFlow.sessionStartedAt + (this.deps.loginRenewMaxMs ?? LOGIN_RENEW_MAX_MS);
+    const idleTimer = setTimeout(() => {
+      const g = this.loginFlow;
+      if (!mine() || g?.state !== 'waiting' || ['scanned', 'failed'].includes(g.progress?.phase)) return;
+      stop._idle = true; stop.abort();
+    }, Math.max(0, deadline - this.now()));
+    idleTimer.unref?.();
     const aborted = new Promise(r => stop.signal.addEventListener('abort', r, { once: true }));
     const failNoQr = () => {
-      clearTimeout(giveUp);
+      clearTimeout(giveUp); clearTimeout(idleTimer);
       if (!mine()) return this.loginFlow;
       if (this.loginStop === stop) this.loginStop = null;
       if (stop._noQr) { const g = this.loginFlow || {}; this.loginFlow = { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) }; this.changed(); }
@@ -3775,7 +3796,7 @@ class CompanyAssistant {
       if (stop.signal.aborted || !mine()) return failNoQr();
     }
     let shown; const shownOnce = new Promise(r => { shown = r; });
-    const proc = this.welink(['auth', 'login'], { allowSetup: true, timeoutMs: 5 * 60000, signal: stop.signal, beforeRun: () => {
+    const proc = this.welink(['auth', 'login'], { allowSetup: true, timeoutMs: this.deps.loginProcMaxMs ?? LOGIN_PROC_MAX_MS, signal: stop.signal, beforeRun: () => {
       if (mine() && this.loginFlow?.queued) { this.loginFlow = { ...this.loginFlow, queued: false, spawnedAt: this.now() }; this.changed(); }
     }, onData: text => {
       if (!mine()) return;
@@ -3783,19 +3804,26 @@ class CompanyAssistant {
       if (this.loginFlow.qr || this.loginFlow.garbled || this.loginFlow.progress?.phase === 'failed') shown();
       this.changed();
     } }).then(r => {
-      if (mine()) this.loginFlow = this.loginFlowFrom(r.stdout + r.stderr, { state: 'finished', code: r.code });
+      if (!mine()) return;
+      const out = r.stdout + r.stderr;
+      // 码到期、没人扫：不算失败，换一张（见 renewLogin）。扫过码之后出的超时不在此列，照常按失败核对。
+      if (welink.QR_SCAN_TIMEOUT.test(out) && !/Scan\s+successful/i.test(out)) { stop._renew = true; this.loginFlow = { ...this.loginFlow, state: 'waiting', renewing: true, qr: null, progress: null }; this.changed(); return; }
+      this.loginFlow = this.loginFlowFrom(out, { state: 'finished', code: r.code });
     }).catch(error => {
       if (stop._verifiedOnline || !mine()) return;
       const g = this.loginFlow || {};
+      if (stop._idle) { const cause = qrIdleCause(); this.loginFlow = { ...g, state: 'failed', renewing: false, queued: false, qr: null, error: cause.title, cause }; return; }
+      // CLI 卡住超过 Hub 的硬时限（出过码、没扫）：同样换一张，不报「超过 N 秒没返回」。
+      if (error?.code === 'WELINK_TIMEOUT' && !stop._noQr && (g.qr || g.renewing) && !['scanned', 'failed'].includes(g.progress?.phase)) { stop._renew = true; this.loginFlow = { ...g, state: 'waiting', renewing: true, qr: null, progress: null }; this.changed(); return; }
       this.loginFlow = stop._noQr ? { ...g, state: 'failed', queued: false, error: stop._noQr, cause: g.cause || noQrCause(stop._noQr, g.text) } : { ...g, state: 'failed', queued: false, error: error.message };
     })
-      .finally(() => { clearTimeout(giveUp); if (this.loginStop === stop) this.loginStop = null; if (this.loginProc === proc) this.loginProc = null; });
+      .finally(() => { clearTimeout(giveUp); clearTimeout(idleTimer); if (this.loginStop === stop) this.loginStop = null; if (this.loginProc === proc) this.loginProc = null; });
     this.loginProc = proc;
     const done = proc
       // 登录命令一退出就单查一次登录状态，成功马上显示，取数放后台（2026-11-06）；以前要等整轮刷新跑完（一两分钟）才显示成功。
       // 被取消、60 秒收尾或已失败的不再跑整轮核对（审查 P1-1：整轮核对会让后台续期再起一个最长 90 秒的 auth login，占着锁、卡住「在命令行窗口里登录」）。
       .then(async () => {
-        if (stop._verifiedOnline || !mine() || this.loginFlow?.state !== 'finished') return null;
+        if (stop._renew || stop._verifiedOnline || !mine() || this.loginFlow?.state !== 'finished') return null;
         try {
           const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 15000 });
           const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
@@ -3809,6 +3837,7 @@ class CompanyAssistant {
       .then(snap => {
         // 本人已经重开了新的一次（或改用命令行窗口、退出登录）：旧这次的核对结果不再改面板。
         if (!mine()) return;
+        if (stop._renew) { void this.renewLogin(this.loginFlow).catch(error => console.warn("[company-assistant] 自动换码没成功", error?.message)); return; }
         if (snap?.quick) { this.auth.manualSucceeded(snap.login); this.loginFlow = { ...this.loginFlow, state: 'ok' }; this.changed(); return; }
         // 命令结束、核对后仍没登录：转成失败并给出原因，面板才会出「重新获取二维码」，不停在「正在核对」。
         // 2026-11-19：认得出原因（桌面端没开、登录在另一台电脑、网络……）就说原因，认不出才说「没查到已登录」并附 CLI 最后一行。
@@ -3826,6 +3855,51 @@ class CompanyAssistant {
     await Promise.race([done, shownOnce, new Promise(r => { wait = setTimeout(r, 4000); })]);
     clearTimeout(wait);
     return this.loginFlow;
+  }
+  // 码到期自动换新码：本人不用点。连续 LOGIN_RENEW_MAX_MS 没扫就停（给原因和「重新获取二维码」）；
+  // 期间别处已经登上（桌面端续上、命令行窗口登录）就直接收尾。
+  async renewLogin(prev = {}) {
+    const started = prev.sessionStartedAt || prev.startedAt || this.now(), max = this.deps.loginRenewMaxMs ?? LOGIN_RENEW_MAX_MS;
+    const seq = this.loginSeq, still = () => this.loginSeq === seq && !this.closed && this.loginFlow?.state === 'waiting';
+    const idle = () => { const cause = qrIdleCause(); this.loginFlow = { ...this.loginFlow, state: 'failed', renewing: false, qr: null, error: cause.title, cause }; this.changed(); };
+    // 留 1 分钟余量：最后一张码要是只剩不到 1 分钟就到上限，不再开（整轮截止另有定时器兜底）。
+    if (this.now() - started >= max - 60000) return idle();
+    // 换码前查一次真实登录状态（Codex 审查 P1-1），不信缓存：别处已登上就收尾为成功；查不到按没登录继续换码。
+    try {
+      const st = await this.rawWelink(['auth', 'status'], { timeoutMs: 8000 });
+      if (!still()) return;
+      const login = { ...welink.loginState(st.stdout + '\n' + st.stderr), checkedAt: this.now() };
+      if (st.code === 0 && login.ok) { this.auth.manualSucceeded(login); this.loginFlow = { ...this.loginFlow, state: 'ok', renewing: false }; this.changed(); return; }
+    } catch { if (!still()) return; }
+    if (this.now() - started >= max - 60000) return idle();
+    void this.startLogin({ restart: true, renew: { sessionStartedAt: started, round: (prev.round || 1) + 1 } }).catch(error => console.warn('[company-assistant] 自动换码没成功', error?.message));
+  }
+  // 「保存图片」（2026-12-17）：把当前这张登录码存成 PNG（手机相册认 PNG），本人发到自己手机，在 WeLink 扫一扫里从相册识别。
+  // 只存当前在等扫的码；码本身 5 分钟内有效，到期换码后旧图作废，面板会提示重新保存。
+  saveLoginQr({ dir } = {}) {
+    const f = this.loginFlow, qr = f?.qr, fail = msg => Object.assign(new Error(msg), { publicMessage: msg });
+    if (!welink.qrSaveEnabled()) throw fail('这个版本没有开放保存二维码');
+    if (!f || f.state !== 'waiting' || !qr || ['scanned', 'failed'].includes(f.progress?.phase)) throw fail('现在没有可保存的二维码，请先点「登录 WeLink」出码');
+    if (f.qrExpiresAt && this.now() >= f.qrExpiresAt) throw fail('这张码已到期，正在换新码，出新码后再存');
+    let png = null;
+    if (qr.matrix) png = welink.qrPngBuffer(qr.matrix);
+    else if (qr.kind === 'data' && /^data:image\/png;base64,/i.test(qr.value || '')) png = Buffer.from(qr.value.split(',')[1], 'base64');
+    else if (qr.kind === 'file' && /\.png$/i.test(qr.value || '')) {
+      try { const st = fs.statSync(qr.value); if (st.isFile() && st.size < 2 * 1024 * 1024) { const b = fs.readFileSync(qr.value); if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) png = b; } } catch { png = null; }
+    }
+    if (!png) throw fail('这张二维码没法存成图片，请用「浏览器打开」');
+    if (!dir) throw fail('找不到下载文件夹');
+    const d = new Date(this.now()), p2 = n => String(n).padStart(2, '0');
+    const base = `WeLink登录二维码-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+    fs.mkdirSync(dir, { recursive: true });
+    // 独占创建，同一秒存两次不覆盖，自动加序号。
+    let name = '', file = '';
+    for (let i = 0; i < 50 && !file; i++) {
+      name = base + (i ? `-${i + 1}` : '') + '.png';
+      try { fs.writeFileSync(path.join(dir, name), png, { flag: 'wx' }); file = path.join(dir, name); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
+    if (!file) throw fail('下载文件夹里同名文件太多，没存上');
+    return { path: file, name, qrAt: f.qrAt || null, expiresAt: f.qrExpiresAt || null };
   }
   // 在命令行窗口里登录（2026-12-09；12-03 群聊：Hub 里一直出不来二维码，本人在命令行跑 welink-cli auth login 就登上了）：
   // 本人点了才做——结束 Hub 自己这次登录（只等进程退出）、让后台续期让路，再开一个可见的命令行窗口跑同一个 welink-cli；登完本人点「扫完了，检测一下」。

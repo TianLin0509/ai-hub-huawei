@@ -603,6 +603,10 @@ function canDirectLaunchStructured(kind, opts = {}, baseEnv = process.env) {
 // 只在 Windows（PowerShell 外壳）用；编码后整条命令行超过 Windows 上限（约 32767 字，留余量按 30000 算，原命令约 11000 字以上，
 // 例如附加目录特别多）时也走旧路（12-16 审查）。
 const CLAUDE_PTY_DIRECT_MAX_CHARS = 30000;
+// Claude 终端不继承 ConPTY 光标（见 spawnPty 处说明）；AI_HUB_CLAUDE_PTY_INHERIT_CURSOR=1 回到旧做法。
+function claudePtyInheritOff(launch, env = process.env) {
+  return !!launch && env.AI_HUB_CLAUDE_PTY_INHERIT_CURSOR !== '1';
+}
 function claudePtyShellArgs(shellArgs, launch, env = process.env, platform = process.platform) {
   if (platform !== 'win32' || !launch || !launch.cmd || launch.visitorRecheck || env.AI_HUB_CLAUDE_PTY_TYPED_LAUNCH === '1') return shellArgs;
   const encoded = Buffer.from(String(launch.cmd).trim(), 'utf16le').toString('base64');
@@ -3761,7 +3765,11 @@ class SessionManager extends EventEmitter {
       // Keep other providers' existing noInheritCursor policy.
       // Codex's TUI does dense cursor-addressed redraws; inheriting the host
       // cursor makes Windows ConPTY more prone to transient cursor ghosts.
-      conptyInheritCursor: (isCodexRuntime || isKimi || isCodeAgent) ? false : !opts.noInheritCursor,
+      // Claude 终端（含 DeepSeek-Claude，凡走 claudePtyLaunch 的）也不继承光标（2026-12-17）：继承时 ConPTY 一起来就发 ESC[6n，
+      // 收到应答前整个 PTY 卡住，Claude 要等渲染端 xterm 接上替它答——绿区 352 实测点新建后 3.7 s 才创建 claude.exe（卡片 0.5 s），
+      // 终端就绪 4.7 s vs 裸跑 1.0 s；本机探针：不应答 12 s 仍卡住，立刻应答或不继承都是 0.3 s。新开的 PTY 光标本来就在左上角，继承没有收益
+      // （4 月 MVP 起的默认值，只为「向后兼容」保留）；裸跑 claude 与其他工具都不继承。逐字回到旧做法：AI_HUB_CLAUDE_PTY_INHERIT_CURSOR=1。
+      conptyInheritCursor: (isCodexRuntime || isKimi || isCodeAgent || claudePtyInheritOff(claudePtyLaunch)) ? false : !opts.noInheritCursor,
     });
     } catch (error) { codexEditorInput?.dispose(); antigravityForkCleanup?.(); throw error; }
     if (isCodeAgentServe && opts.codeagentMemberCard === true) {
@@ -4344,7 +4352,8 @@ class SessionManager extends EventEmitter {
         }
         // Hermes 报的是 custom:<模型>，Hub 显示和恢复都用「线路名/模型」（审查 P1-2）。
         const boundModel = (ptyProcess.options?.kind === 'hermes' && ptyProcess.options.hubModel) || bound.model;
-        if (boundModel) info.currentModel = {id:boundModel,displayName:boundModel};
+        // Qwen 卡片报的是「hub-<线路>/<模型>」（和下拉项 id 一致，2026-12-17）：显示名去掉线路前缀。
+        if (boundModel) info.currentModel = {id:boundModel,displayName:ptyProcess.options?.kind === 'qwen' ? String(boundModel).replace(/^hub-[a-z]+\//, '') : boundModel};
         if (bound.reasoningEffort) info.effort = bound.reasoningEffort;
         if (bound.codexSpeedTier) info.codexSpeedTier = bound.codexSpeedTier;
         publish();
@@ -7242,6 +7251,7 @@ module.exports = {
     recordedHubTools,
     claudePtyExecutable,
     claudePtyShellArgs,
+    claudePtyInheritOff,
     buildNativeCodexOptions,
     pinLocalRoute,
     sharedCodexRuntimeEnabled,

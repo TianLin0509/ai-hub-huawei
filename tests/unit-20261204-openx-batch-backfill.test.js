@@ -173,7 +173,8 @@ test('跨版升级 5.6.190 -> 5.6.200：精准补齐中间 10 个版本（5.6.19
 });
 
 // 2026-12-15（公司要求）：跨版升级只记真正下载的这一版（1 次下载 + 1 次浏览），不再把跨过的中间版本一并补记、也不落盘跨度。
-test('下载控制器跨版升级（5.6.190 -> 5.6.200）：12-15 起只记目标版 1 次，不批量补记中间版本、不落盘跨度', async t => {
+// 2026-12-17（产品口径 12-17）：下载一次记 N 次下载量，N = 跨过的已发布版本数（191..200 共 10 个），各 1 次；仍不落盘跨度、不重启补记。
+test('下载控制器跨版升级（5.6.190 -> 5.6.200）：12-17 起跨过的 10 个已发布版本各记 1 次（单次批量），不落盘跨度', async t => {
   openxSource._reset();
   const res = tmp('ox-ctrl-res-');
   const dataDir = tmp('ox-ctrl-data-');
@@ -273,9 +274,9 @@ test('下载控制器跨版升级（5.6.190 -> 5.6.200）：12-15 起只记目�
     await new Promise(r => setTimeout(r, 20));
   }
   assert.equal(ctrl.getState().openxRecord?.status, 'recorded');
-  assert.equal(batchSessions, 0, '不再批量补记中间版本');
-  assert.deepEqual(batchedVersions, []);
-  assert.deepEqual(singles, ['5.6.200'], '只记真正下载的目标版');
+  assert.equal(batchSessions, 1, '跨过的版本在 1 次批量会话里记完');
+  assert.deepEqual([...batchedVersions].sort(), Array.from({ length: 10 }, (_, i) => `5.6.${191 + i}`).sort());
+  assert.deepEqual(singles, [], '不再只记目标版');
   // 不再落盘跨度（重启后也不会补记中间版本）
   const stFile = path.join(dataDir, STATE_FILE);
   const st = fs.existsSync(stFile) ? JSON.parse(fs.readFileSync(stFile, 'utf8')) : {};
@@ -389,7 +390,9 @@ test('429 限流熔断 + 实时落盘：前 3 条成功、第 4 条撞 429 立�
   assert.equal(recorder.isRecorded('5.6.191'), true);
   assert.equal(recorder.isRecorded('5.6.193'), true);
   assert.equal(recorder.isRecorded('5.6.194'), false);
-  assert.equal(recorder.diagnostics().pendingCount, 2, '撞 429 的那条移出队列，没轮到的 2 条留着');
+  // 2026-12-17（审查 P1-4）：本批跑完后没发出的也出队，不留残余误报「待补记」；后台不补记它们。
+  assert.equal(recorder.diagnostics().pendingCount, 0, '撞 429 的那条和没轮到的 2 条都出队');
+  assert.equal(r.unsent, 2);
   assert.equal(recorder.statusFor('5.6.194')?.status === 'pending', false, '失败那条不留待补记');
   assert.equal(recorder.diagnostics().edgeLoginFails, 0, '429 不算无账号登录失败');
   assert.equal(recorder.isInEdgeCooldown(), true, '撞限流进入 6 小时冷却');
@@ -601,7 +604,8 @@ test('审查回归 1：批量成功逐条落盘 + dispose 同步落盘，记成 
   rec2.dispose();
 });
 
-test('w3 sign-out stops a running token batch and leaves unsent items pending', async t => {
+// 2026-12-17（审查 P1-4）：退出 w3 时这次不记，没发出的不留待补记（与 12-15 单条口径一致）。
+test('w3 sign-out stops a running token batch and drops unsent items from the pending queue', async t => {
   const route = require('../main/w3-login-route');
   for (const stopDuring of ['login probe', 'first write']) {
     const dir = tmp('ox-batch-signout-');
@@ -631,9 +635,8 @@ test('w3 sign-out stops a running token batch and leaves unsent items pending', 
       assert.equal(probes, 1);
       assert.equal(writes, recorded);
       assert.equal(result.recorded, recorded);
-      assert.equal(rec.diagnostics().pendingCount, 2 - recorded);
-      assert.equal(rec.diagnostics().pending.attempts, 0);
-      assert.equal(rec.statusFor(items[1]).status, 'pending');
+      assert.equal(rec.diagnostics().pendingCount, 0);
+      assert.equal(rec.statusFor(items[1]), null);
     } finally { rec.dispose(); route.setCenter(null); }
   }
 });

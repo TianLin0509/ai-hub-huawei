@@ -38,7 +38,9 @@ let snapshot = null;
 function capture() {
   if (snapshot) return snapshot;
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-out-')), 'snapshot.json');
-  const r = spawnSync(process.execPath, [CAPTURE, ROOT, out], { cwd: ROOT, windowsHide: true, encoding: 'utf8', timeout: 120000 });
+  // 外层若带了专门用例的采集开关（CAPTURE_*，见 unit-claude-pty-no-inherit-cursor），基线里清掉，免得污染快照
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CAPTURE_(PTY_INHERIT|EXTRA_ENV|CASES)$/.test(k)));
+  const r = spawnSync(process.execPath, [CAPTURE, ROOT, out], { cwd: ROOT, windowsHide: true, encoding: 'utf8', timeout: 120000, env });
   assert.equal(r.status, 0, 'capture failed: ' + String(r.stderr || '').slice(-2000));
   snapshot = JSON.parse(fs.readFileSync(out, 'utf8'));
   fs.rmSync(path.dirname(out), { recursive: true, force: true });

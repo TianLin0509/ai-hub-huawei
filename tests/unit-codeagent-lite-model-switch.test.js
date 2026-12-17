@@ -124,7 +124,7 @@ test('Lite: 主进程换模型先分流到 serve，不再打开 /model 菜单读
 test('Lite: qwen 等 serve 清单里的模型不被「别的 CLI 模型」归一拦下；启动不留待选标记；首条消息与通道修复都走 serve', () => {
   const read = p => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
   const handlers = read('main/ipc/session-handlers.js');
-  assert.ok(handlers.includes('const modelId = serveRuntime ? requested : models.normalizeModel(requested)'));
+  assert.ok(handlers.includes('const modelId = serveRuntime || listedInMenu ? requested : models.normalizeModel(requested)'));
   assert.ok(handlers.includes('serveFix ? { ...serveFix, model: serveFix.model?.id || target }'));
   const serveFn = handlers.slice(handlers.indexOf('async function switchCodeAgentServeModel('), handlers.indexOf('async function switchCodeAgentModel('));
   assert.ok(serveFn.includes('recordReplacement(dataDir, pausedFrom, chosen)'), '暂停后选的替代模型要记下');

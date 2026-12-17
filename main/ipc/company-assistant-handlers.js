@@ -78,6 +78,9 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
     memory: request => service.memory.execute(request || { op: 'list' }, { fromSettings: true }),
     login: async request => ({ ok: true, flow: await service.login({ restart: !!request?.restart, clean: !!request?.clean }) }),
     'login-cli': async () => ({ ok: true, flow: await service.openCliLogin() }),
+    // 2026-12-17：把当前登录码存成 PNG 放进系统「下载」文件夹，本人发到自己手机、在 WeLink 扫一扫里从相册识别。
+    // 隔离测试用 AI_HUB_TEST_DOWNLOADS_DIR 指到临时目录，不往真「下载」里写。
+    'save-login-qr': () => ({ ok: true, ...service.saveLoginQr({ dir: process.env.AI_HUB_TEST_DOWNLOADS_DIR || require('electron').app.getPath('downloads') }) }),
     // 2026-11-19：设置里「退出 WeLink 登录」——清掉本机 welink-cli 凭据并停掉自动续期。
     'welink-logout': async () => ({ ok: true, ...(await service.logout()) }),
     'setup-calendar': request => service.setupCalendar(String(request?.email || '')),

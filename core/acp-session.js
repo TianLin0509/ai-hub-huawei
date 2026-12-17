@@ -346,7 +346,7 @@ class AcpSession extends EventEmitter {
       // CodeAgent serve 不回 configOptions：没设过模型时用连接上确定的模型，界面与旁问才读得到当前模型。
       if (!this.currentModel && this.options.profileId === 'codeagent-serve' && typeof client?.model === 'string' && client.model) this.currentModel = client.model;
       this.bootstrapping = false;
-      this.emit('bound', { threadId: sessionId, cwd: this.options.cwd, model: this.currentModel,
+      this.emit('bound', { threadId: sessionId, cwd: this.options.cwd, model: this.shownModel(),
         capabilities: this.capabilities, configOptions: this.configOptions });
       const context=[...this.history.values()].findLast(turn=>turn.contextUsage)?.contextUsage;
       if(context)this.emit('usage',{last:{totalTokens:context.used},modelContextWindow:context.size});
@@ -520,6 +520,14 @@ class AcpSession extends EventEmitter {
   }
   // 按哪个模型判断能不能看图：默认是会话当前模型；CodeAgent 卡片自己把图交给看图模型，见 codeagent-serve-session.js。
   get imageModel() { return this.currentModel; }
+  // 对外（会话记录、下拉、configure 返回）报的模型：Qwen 卡片带 Hub 线路前缀（hub-company/<模型>），和下拉项 id 同一写法，
+  // 否则连上 / 切思考档后会话记录变成裸名，下拉按线路过滤和当前项勾选都失效（2026-12-17 审查 P1-1）。其余 kind 原样。
+  shownModel() {
+    const model = this.currentModel;
+    if (this.options?.kind !== 'qwen' || !model || /^hub-[a-z]+\//.test(String(model))) return model;
+    const line = (/^(hub-[a-z]+)\//.exec(String(this.options.hubModel || '')) || [])[1];
+    return line ? line + '/' + model : model;
+  }
   // 图片附件从不拦消息（2026-12-04）：不读图或超上限的图片不作为附件，原文照常作为文字发出；说明挂在这条用户卡片下。
   _planAttachments(text,options) {
     if(options.imagesPlanned)return options;
@@ -992,6 +1000,16 @@ class AcpSession extends EventEmitter {
     if(this.configuring)throw new Error('正在确认上一项配置');
     this.configuring=true;
     try {
+    // Qwen Code 卡片：下拉项带 Hub 线路前缀（hub-company/<模型>，core/qwen-acp-profile.js qwenModelOptions），qwen 自己只认裸模型名；
+    // 同线路去掉前缀再下发，跨线路（qwen 进程里没有那条线路的模型）直接说明要新建会话（2026-12-17：以前一律「Harness 未提供配置值」）。
+    let wireModel = model;
+    if (model && this.options.kind === 'qwen' && /^hub-[a-z]+\//.test(model)) {
+      const at = model.indexOf('/');
+      const line = String(this.options.hubModel || '').split('/')[0];
+      if (line && model.slice(0, at) !== line) throw new Error('这个模型在另一条线路上：Qwen Code 会话里只能换同一线路的模型，要用它请新建会话');
+      wireModel = model.slice(at + 1);
+      if (!wireModel) throw new Error('请选择有效模型');
+    }
     if(configId) {
       const option=this.configOptions.find(o=>o.id===configId && ['mode','thought_level'].includes(o.category));
       const choice=option?.options?.flatMap(o=>o.options || [o]).find(o=>o.value===configValue);
@@ -1000,7 +1018,7 @@ class AcpSession extends EventEmitter {
       if(result.configOptions?.find(o=>o.id===configId)?.currentValue!==configValue)throw new Error('原生 Harness 未确认设置');
       this.configOptions=result.configOptions;
     }
-    for (const [category, value] of [['model', model], ['thought_level', effort]]) {
+    for (const [category, value, shown] of [['model', wireModel, model], ['thought_level', effort, effort]]) {
       if (!value) continue;
       const option = this.configOptions.find(o => o.category === category || o.id === (category === 'thought_level' ? 'reasoning_effort' : category));
       if (option) {
@@ -1020,15 +1038,26 @@ class AcpSession extends EventEmitter {
         // Older ACP model capability already reports the requested model.
       } else if (category === 'model' && this.models?.availableModels?.some(m => m.modelId === value)) {
         await this.client.request('session/set_model', { sessionId: this.threadId, modelId: value });
+        // 旧式协议：记下实际模型，A→B→A 时第二次不会被当成「已经是 A」跳过（2026-12-17 审查 P1-2）。
+        if (this.models) this.models.currentModelId = value;
       } else throw new Error('Harness 未声明可确认的配置：' + category);
-      if (category === 'model') this.currentModel = value;
+      if (category === 'model') {
+        // 内部（图片能力、fork、历史）一律用 qwen 认的裸名；对外报的带线路前缀见 shownModel()。
+        this.currentModel = value;
+        // Qwen：重连 / 换权限档重启后 _start 按 options.model 重新配置模型；切成功就同步，免得退回启动时的模型（审查 P1-1）。
+        if (this.options.kind === 'qwen') {
+          const line = (/^(hub-[a-z]+)\//.exec(String(this.options.hubModel || '')) || [])[1];
+          this.options.model = value;
+          this.options.hubModel = shown !== value ? shown : line ? line + '/' + value : this.options.hubModel;
+        }
+      }
       if (category === 'thought_level') this.currentEffort = value;
     }
     this.currentEffort=this.configOptions.find(o=>o.category==='thought_level')?.currentValue || null;
-    if(!this.bootstrapping)this.emit('bound', { threadId: this.threadId, model: this.currentModel, configOptions: this.configOptions });
+    if(!this.bootstrapping)this.emit('bound', { threadId: this.threadId, model: this.shownModel(), configOptions: this.configOptions });
     this.apply({type:'configuration',error:null});
     this.persist();
-    return { ok: true, modelId:this.currentModel,displayName:this.currentModel,effort:this.currentEffort || null,appliesOn:'next-turn' };
+    return { ok: true, modelId:this.shownModel(),displayName:this.currentModel,effort:this.currentEffort || null,appliesOn:'next-turn' };
     } catch(error) {
       if(error.uncertain)this.apply({type:'configuration',error:'原生配置结果不明，请重新连接核对后再发送'});
       throw error;

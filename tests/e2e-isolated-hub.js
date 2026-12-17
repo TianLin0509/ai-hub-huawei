@@ -130,7 +130,8 @@ async function prepareStage(stage) {
     const script = path.join(stage, 'unpack-asar.js'); fs.writeFileSync(script, UNPACK_JS);
     const out = await runExeAsNode(exe, script, [path.join(res, 'app.asar'), path.join(res, 'app')], 'unpack-asar');
     fs.rmSync(path.join(res, 'app.asar'), { force: true });
-    fs.rmSync(path.join(res, 'app.asar.unpacked'), { recursive: true, force: true });
+    // 保留 app.asar.unpacked：更新计划按 resources/app.asar.unpacked/node_modules 认本机原生依赖（core/app-update/manifest.js currentRuntime），
+    // 删掉后本机原生依赖读成空、与清单不一致，每次都被判成「要完整安装包」（12-17 计数真机第 10 项即此）。
     step('unpacked app.asar', { files: Number((out.match(/UNPACKED (\d+)/) || [])[1] || 0) });
   }
   const appDir = path.join(res, 'app');

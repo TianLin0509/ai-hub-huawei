@@ -194,5 +194,17 @@
  "w3 已登录；下次预订会用这份登录": "w3 signed in; the next booking will use this sign-in",
  "这台电脑的 Edge 启动后会断开 HUB-H 的安全通道，登好后暂时存不进 HUB-H。可点「手动登录」先在浏览器里登好，修好 Edge（如更新到最新版）后点「重新确认」": "Edge on this PC drops HUB-H's secure channel at startup, so a sign-in can't be saved into HUB-H for now. Click \"Sign in manually\" to sign in in your browser first; after fixing Edge (for example, updating it), click \"Recheck\".",
  "浏览器里已登好，但这台电脑的 Edge 启动后会断开 HUB-H 的安全通道，暂时存不进 HUB-H。修好 Edge（如更新到最新版）后 10 分钟内点「重新确认」，不用再登一次": "Signed in in your browser, but Edge on this PC drops HUB-H's secure channel at startup, so it can't be saved into HUB-H yet. Fix Edge (for example, update it) and click \"Recheck\" within 10 minutes; no need to sign in again.",
- "浏览器里已登好，但这台电脑的 Edge 暂时存不进 HUB-H；修好 Edge 后 10 分钟内点右上角 w3 的「重新确认」生效": "Signed in in your browser, but Edge on this PC can't save it into HUB-H yet. Fix Edge, then click \"Recheck\" under w3 in the top-right corner within 10 minutes to apply it"
+ "浏览器里已登好，但这台电脑的 Edge 暂时存不进 HUB-H；修好 Edge 后 10 分钟内点右上角 w3 的「重新确认」生效": "Signed in in your browser, but Edge on this PC can't save it into HUB-H yet. Fix Edge, then click \"Recheck\" under w3 in the top-right corner within 10 minutes to apply it",
+ "二维码到期，正在换新码…": "QR code expired, getting a new one…",
+ "不用操作，几秒后出新码（第 {0} 张）": "Nothing to do, a new code appears in a few seconds (code #{0})",
+ "{0} 后自动换新码 · 扫完自动接上": "New code in {0} · continues automatically after you scan",
+ "保存图片": "Save image",
+ "保存中": "Saving",
+ "已存到「下载」：{0}": "Saved to Downloads: {0}",
+ "打开文件夹": "Open folder",
+ "已换新码，刚才存的图作废；需要时再存一次": "The code was renewed, so the saved image no longer works. Save again if needed",
+ "手机扫不了屏幕：保存图片发到自己手机，在 WeLink 扫一扫里从相册选图。码 5 分钟内有效，保存后尽快在手机上识别": "Can't scan the screen with your phone? Save the image, send it to your own phone, then pick it from the album in WeLink Scan. The code is valid for 5 minutes, so scan it soon after saving",
+ "没存上：{0}": "Not saved: {0}",
+ "请重试": "Please try again",
+ "查看二维码": "Show QR code"
 }

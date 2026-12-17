@@ -24,7 +24,8 @@ const OFF_FLAG_FILE = 'openx-record-off.flag';
 const MAX_RECORDED_VERSIONS = 2000;
 const MAX_PENDING_ATTEMPTS = 3;
 // 2026-12-04：放宽待补记队列以承接跨版升级区间补齐，并支持单次无头 Edge 会话批量记账（温和间隔防限流、无账号长冷却）。
-const MAX_PENDING_QUEUE = 60;
+// 2026-12-17：队列只放用户亲手下载、还没记完的下载记账；跨度大时一次可达几十个版本，放宽到 200。
+const MAX_PENDING_QUEUE = 200;
 const MAX_BATCH_SIZE = 25;
 const DEFAULT_BATCH_SPACING_MS = 450;
 const PENDING_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -129,6 +130,7 @@ function loadStore(file) {
       edgeFailAt: Number(raw.edgeFailAt) || 0,
       edgeLoginFails: Math.max(0, Number(raw.edgeLoginFails) || 0),
       stats: { ...base.stats, ...(raw.stats && typeof raw.stats === 'object' ? raw.stats : {}) },
+      ...(raw.viewStats && typeof raw.viewStats === 'object' ? { viewStats: { ...raw.viewStats } } : {}),
     };
   } catch (_) {
     return emptyStore();
@@ -219,41 +221,52 @@ function buildViewApiPath(target = {}) {
   return '';
 }
 
-function buildViewRecordScript(target = {}) {
+function buildViewRecordScript(target = {}, { count = 1 } = {}) {
   const viewPath = buildViewApiPath(target);
   const viewApiPath = viewPath ? sanitizeApiPath(`https://openx.invalid${viewPath}`) : '';
-  const payload = JSON.stringify({ viewPath, viewApiPath });
+  // 2026-12-17：同一会话里记 count 次（合并排队中的多次「检查更新」）；401/403（HTTP 或业务码）按未登录返回，不算记上。
+  const payload = JSON.stringify({ viewPath, viewApiPath, count: Math.max(1, Math.min(50, Math.floor(Number(count) || 1))) });
   return `(async () => {
     const cfg = ${payload};
-    if (!cfg.viewPath) return { ok: false, attempted: false };
+    if (!cfg.viewPath) return { ok: false, attempted: false, count: 0 };
     let token = '';
     try { token = localStorage.getItem('token') || sessionStorage.getItem('token') || ''; } catch (_) {}
     const auth = token ? { Authorization: 'Bearer ' + token } : {};
-    const vac = typeof AbortController === 'function' ? new AbortController() : null;
-    const vt = vac && typeof setTimeout === 'function' ? setTimeout(() => { try { vac.abort(); } catch (_) {} }, ${VIEW_TIMEOUT_MS}) : null;
-    try {
-      const vr = await fetch(cfg.viewPath, {
-        headers: auth,
-        credentials: 'include',
-        cache: 'no-store',
-        redirect: 'error',
-        ...(vac ? { signal: vac.signal } : {}),
-      });
-      if (!vr || !vr.ok) return { ok: false, attempted: true, status: vr ? vr.status : 0 };
-      const vj = typeof vr.json === 'function' ? await vr.json().catch(() => null) : null;
-      const ok = !!(vj && (String(vj.code) === '0' || vj.code === 200));
-      return {
-        ok,
-        attempted: true,
-        status: vr.status,
-        viewApiPath: ok ? cfg.viewApiPath : '',
-        viewApiReq: ok ? ('GET ' + cfg.viewApiPath) : '',
-      };
-    } catch (_) {
-      return { ok: false, attempted: true };
-    } finally {
-      if (vt && typeof clearTimeout === 'function') clearTimeout(vt);
+    let n = 0, status = 0, attempted = false, needsLogin = false;
+    for (let i = 0; i < cfg.count; i += 1) {
+      if (i > 0) await new Promise(r => setTimeout(r, 300));
+      const vac = typeof AbortController === 'function' ? new AbortController() : null;
+      const vt = vac && typeof setTimeout === 'function' ? setTimeout(() => { try { vac.abort(); } catch (_) {} }, ${VIEW_TIMEOUT_MS}) : null;
+      try {
+        attempted = true;
+        const vr = await fetch(cfg.viewPath, {
+          headers: auth,
+          credentials: 'include',
+          cache: 'no-store',
+          redirect: 'error',
+          ...(vac ? { signal: vac.signal } : {}),
+        });
+        status = vr ? vr.status : 0;
+        if (vr && (vr.status === 401 || vr.status === 403)) { needsLogin = true; break; }
+        if (!vr || !vr.ok) break;
+        const vj = typeof vr.json === 'function' ? await vr.json().catch(() => null) : null;
+        if (vj && /^(401|403)$/.test(String(vj.code))) { needsLogin = true; break; }
+        if (vj && (String(vj.code) === '0' || vj.code === 200)) n += 1; else break;
+      } catch (_) {
+        break;
+      } finally {
+        if (vt && typeof clearTimeout === 'function') clearTimeout(vt);
+      }
     }
+    return {
+      ok: n > 0,
+      count: n,
+      attempted,
+      status,
+      needsLogin: needsLogin && n === 0,
+      viewApiPath: n ? cfg.viewApiPath : '',
+      viewApiReq: n ? ('GET ' + cfg.viewApiPath) : '',
+    };
   })()`;
 }
 
@@ -318,7 +331,8 @@ const AUTH_PAGE_STATE_SCRIPT = `(async () => {
 // 外链包（urlSource=0）走 POST /openxApi/report/project_version_download/log1。调用前用 is_login_w3 二次确认已实名登录。
 // 下载确认成功后再在同一会话、同一登录态下顺带调一次项目浏览接口（type=1），浏览失败静默跳过、绝不影响下载结果。
 function buildApiRecordScript(target = {}, { skipLoginCheck = false } = {}) {
-  const viewPath = buildViewApiPath(target);
+  // 2026-12-17：浏览量改为每点一次「检查更新」记 1 次（recordView），下载记账带 noView 时不再顺带计浏览。
+  const viewPath = target.noView ? '' : buildViewApiPath(target);
   const viewApiPath = viewPath ? sanitizeApiPath(`https://openx.invalid${viewPath}`) : '';
   const payload = JSON.stringify({
     projectId: target.projectId != null ? Number(target.projectId) : null,
@@ -721,6 +735,8 @@ async function defaultRunSession(target, {
   // 2026-11-29：补记的第二次起用全新空白配置（不复制 Edge 登录态），靠 Windows 域单点登录自动登上。
   blankProfile = false,
   listPages = null, // 2026-12-06：w3 登录中心临时页面（见 w3-login-route.pageAsEdge）时不经端口列页面
+  viewOnly = false, // 2026-12-17：只计项目浏览（用户点「检查更新」），不碰下载接口
+  viewCount = 1, // 只计浏览时这一趟要记几次（排队中的多次点击合并到同一会话）
 } = {}) {
   const started = Date.now();
   const pageUrl = String(target.pageUrl || '').trim();
@@ -836,7 +852,8 @@ async function defaultRunSession(target, {
 
     const canTryApi = target.releaseId != null && target.packageId != null;
     // 保证仅在下载记账真正成功后精准计 1 次浏览；缺附件编号回落 DOM 点击时再进下载页。
-    const initialNavUrl = canTryApi && targetOrigin ? `${targetOrigin}/` : pageUrl;
+    // 只计浏览时同样先开站点首页（首页不计本项目浏览），登录就绪后在页面里调 1 次浏览接口，保证正好 1 次。
+    const initialNavUrl = (canTryApi || viewOnly) && targetOrigin ? `${targetOrigin}/` : pageUrl;
     const nav = await cdp.send('Page.navigate', { url: initialNavUrl });
     let lastNetError = netCode(nav?.result?.errorText);
     let st = {};
@@ -848,6 +865,7 @@ async function defaultRunSession(target, {
     let ready = false;
     let failReason = '';
     let apiTried = false;
+    let viewRetryAt = 0;
 
     // 1. 等单点登录就绪；拿到实名登录态后优先走同源轻量接口（零大文件流量、不受分页与加载遮罩影响），
     //    若缺少附件标识或接口未确认，再等下载页列表就绪且加载遮罩消失后走 DOM 点击兜底。
@@ -898,6 +916,25 @@ async function defaultRunSession(target, {
           break;
         }
         continue;
+      }
+
+      if (viewOnly) {
+        if (Date.now() < viewRetryAt) continue;
+        const viewEval = await cdp.send('Runtime.evaluate', { expression: buildViewRecordScript(target, { count: viewCount }), returnByValue: true, awaitPromise: true });
+        const v = viewEval?.result?.result?.value || null;
+        if (v && v.count > 0) {
+          return { ok: true, method: 'edge-view', count: v.count, viewRecorded: true, apiPaths: [v.viewApiPath].filter(Boolean), apiRequests: [v.viewApiReq].filter(Boolean), loginCopy, tookMs: Date.now() - started };
+        }
+        if (v && v.needsLogin) {
+          anonSince = anonSince || Date.now();
+          if (Date.now() - anonSince < loginGraceMs) {
+            if (!clickedLogin) { clickedLogin = true; await cdp.send('Runtime.evaluate', { expression: CLICK_LOGIN_SCRIPT, returnByValue: true }); }
+            viewRetryAt = Date.now() + 4000;
+            continue;
+          }
+          return { ok: false, needsLogin: true, sent: false, transient: true, reason: '内源未完成实名登录（浏览接口拒绝）', loginCopy, tookMs: Date.now() - started };
+        }
+        return { ok: false, transient: false, sent: !!(v && v.attempted), reason: '浏览记账未成功' + (v && v.status ? `（HTTP ${v.status}）` : ''), loginCopy, tookMs: Date.now() - started };
       }
 
       // 优先通路（项目 2）：同源轻量接口直调（无需等列表渲染、无需翻页、不产生大文件下载流量）。
@@ -1043,7 +1080,7 @@ async function defaultRunSession(target, {
     }
 
     let viewRecorded = pageViewObserved;
-    if (!viewRecorded && !signal?.aborted && !cdp.closed && !edge.closed) {
+    if (!viewRecorded && !target.noView && !signal?.aborted && !cdp.closed && !edge.closed) {
       try {
         const viewEval = await cdp.send('Runtime.evaluate', { expression: buildViewRecordScript(target), returnByValue: true, awaitPromise: true });
         const viewRes = viewEval?.result?.result?.value || null;
@@ -1412,13 +1449,14 @@ async function recordViewWithToken({ fetchImpl, origin, token, viewPath, signal 
       headers: { Authorization: 'Bearer ' + token },
       signal: vac.signal,
     });
-    if (!r || !r.ok) return { ok: false };
+    if (!r || !r.ok) return { ok: false, unauth: !!r && tokenCache.isUnauth(r.status, null) };
     let body = null;
     try {
       if (typeof r.text === 'function') body = JSON.parse(String(await r.text()).trim());
       else if (typeof r.json === 'function') body = await r.json();
     } catch (_) {}
-    return { ok: !!(body && (String(body.code) === '0' || body.code === 200)) };
+    const ok = !!(body && (String(body.code) === '0' || body.code === 200));
+    return ok ? { ok } : { ok, unauth: tokenCache.isUnauth(r.status, body) };
   } catch (_) {
     return { ok: false };
   } finally {
@@ -1450,7 +1488,7 @@ async function recordWithTokenOnce(target, { fetchImpl, token, signal = null, ti
   const header = (r, name) => String((r && r.headers && typeof r.headers.get === 'function' && r.headers.get(name)) || '').toLowerCase();
   const finishWithView = async okOut => {
     if (ac.signal.aborted || signedOut()) return { ...okOut, viewRecorded: false };
-    const viewPath = buildViewApiPath(target);
+    const viewPath = target.noView ? '' : buildViewApiPath(target);
     if (!viewPath) return { ...okOut, viewRecorded: false };
     const view = await recordViewWithToken({
       fetchImpl,
@@ -1722,6 +1760,9 @@ function createOpenxDownloadRecorder({
       projectName,
       pageUrl,
       kind,
+      // 2026-12-17（产品口径 12-17）：每次下载都记，不按「这一版记过」去重（force）；下载不顺带计浏览（noView）。
+      ...(raw.force ? { force: true } : {}),
+      ...(raw.noView ? { noView: true } : {}),
     };
   }
 
@@ -1732,14 +1773,14 @@ function createOpenxDownloadRecorder({
     if (disposed) return { version: item.version, key, status: 'skipped', reason: '已停止' };
     if (!isEnabled()) return { version: item.version, key, status: 'skipped', reason: '已关闭' };
     if (!key) return { version: '', key: '', status: 'skipped', reason: '无版本或发布标识' };
-    if (isRecorded(item)) {
+    if (!item.force && isRecorded(item)) {
       removePending(key);
       persist();
       const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
       notify(rec);
       return rec;
     }
-    if (isAmbiguous(item)) {
+    if (!item.force && isAmbiguous(item)) {
       removePending(key);
       persist();
       return { ...statusFor(item), sent: true };
@@ -1954,8 +1995,24 @@ function createOpenxDownloadRecorder({
     if (!isEnabled()) return { status: 'skipped', reason: '已关闭', recorded: 0, cached: 0, failed: 0, results: [] };
     const signOut = require('./w3-login-route').signOutSignal();
     const signedOut = () => isSignedOut(signOut);
-    if (signedOut()) return { status: 'pending', reason: '已退出 w3 登录，自动登录已暂停', recorded: 0, cached: 0, failed: 0, results: [] };
+    if (signedOut()) {
+      for (const raw of (Array.isArray(rawItems) ? rawItems : [])) removePending(recordKeyOf(normalizeTarget(raw)));
+      persist();
+      return { status: 'pending', reason: '已退出 w3 登录，自动登录已暂停', recorded: 0, cached: 0, failed: 0, results: [] };
+    }
     const limit = Math.max(1, Math.min(MAX_BATCH_SIZE, Number(maxBatch) || MAX_BATCH_SIZE));
+    // 2026-12-17：本批跑完（非退出中断）还留在待补记里的条目＝没发出去（限流熔断、整场没登上等）：清掉并算失败，
+    // 不留残余误报「待补记」、不占队列。Hub 退出中断的保留，下次启动补记这批用户亲手下载的记账。
+    const dropUnsent = list => {
+      if (disposed) return 0;
+      let n = 0;
+      for (const item of list) {
+        const k = recordKeyOf(item);
+        if ((store.pendingQueue || []).some(x => recordKeyOf(x) === k)) { removePending(k); n += 1; }
+      }
+      if (n) persist();
+      return n;
+    };
     const seen = new Set();
     const cachedResults = [];
     const todo = [];
@@ -1964,13 +2021,13 @@ function createOpenxDownloadRecorder({
       const key = recordKeyOf(item);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      if (isRecorded(item)) {
+      if (!item.force && isRecorded(item)) {
         removePending(key);
         const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
         cachedResults.push(rec);
         continue;
       }
-      if (isAmbiguous(item)) {
+      if (!item.force && isAmbiguous(item)) {
         removePending(key);
         cachedResults.push({ version: item.version, key, status: 'ambiguous', at: store.ambiguous[key].at, sent: true });
         continue;
@@ -2014,8 +2071,10 @@ function createOpenxDownloadRecorder({
           if (effectiveAcquire && r.ranEdge) break;
         }
       }
+      const unsent = dropUnsent(todo);
+      failed += unsent;
       return { status: recorded > 0 || (failed === 0 && cachedResults.length > 0) ? 'recorded' : ((disposed || !isEnabled()) ? 'skipped' : 'failed'),
-        recorded, cached: cachedResults.length, failed, ranEdge, needsLogin, results: out };
+        recorded, cached: cachedResults.length, failed, unsent, ranEdge, needsLogin, results: out };
     }
 
     const settled = new Map();
@@ -2203,10 +2262,12 @@ function createOpenxDownloadRecorder({
       else if (r.status === 'failed') failed += 1;
     }
 
+    const unsent = dropUnsent(todo);
+    failed += unsent;
     const status = (recorded > 0 || (failed === 0 && cachedResults.length > 0))
       ? 'recorded'
       : ((disposed || !isEnabled()) ? 'skipped' : (signedOut() && !failed ? 'pending' : 'failed'));
-    return { status, recorded, cached: cachedResults.length, failed, ranEdge, needsLogin, rateLimited, results };
+    return { status, recorded, cached: cachedResults.length, failed, unsent, ranEdge, needsLogin, rateLimited, results };
   }
 
   // 同步预登记待补记项（供更新控制器在异步查索引前立刻把主版本落盘，防秒点重启丢失）。
@@ -2228,12 +2289,12 @@ function createOpenxDownloadRecorder({
     const item = normalizeTarget(rawTarget);
     const key = recordKeyOf(item);
     if (!key) return Promise.resolve({ version: '', key: '', status: 'skipped', reason: '无版本或发布标识' });
-    if (isRecorded(item)) {
+    if (!item.force && isRecorded(item)) {
       const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
       notify(rec);
       return Promise.resolve(rec);
     }
-    if (isAmbiguous(item)) return Promise.resolve({ ...statusFor(item), sent: true });
+    if (!item.force && isAmbiguous(item)) return Promise.resolve({ ...statusFor(item), sent: true });
     upsertPending({ ...item, queuedAt: now(), attempts: 0 }, { preserveMeta: true });
     persist();
     const run = () => executeRecord(item, { fromPending: false });
@@ -2258,12 +2319,12 @@ function createOpenxDownloadRecorder({
       const key = recordKeyOf(item);
       if (!key || seen.has(key)) continue;
       seen.add(key);
-      if (isRecorded(item)) {
+      if (!item.force && isRecorded(item)) {
         const rec = { version: item.version, key, status: 'recorded', at: store.recorded[key].at, cached: true };
         cachedResults.push(rec);
         continue;
       }
-      if (isAmbiguous(item)) {
+      if (!item.force && isAmbiguous(item)) {
         cachedResults.push({ version: item.version, key, status: 'ambiguous', at: store.ambiguous[key].at, sent: true });
         continue;
       }
@@ -2286,18 +2347,120 @@ function createOpenxDownloadRecorder({
     return p;
   }
 
+  // 2026-12-17（产品口径 12-17）：用户每点一次「检查更新」记 1 次项目浏览（type=1），不去重、不冷却合并。
+  // 在记账队列里排队，与下载记账不并发开 Edge；不阻塞检查本身。失败静默，只记统计。
+  // 还没轮到的浏览合并：排队期间又点了几次，到时在同一趟里一起记（每次点击仍各记 1 次），不为每次点击各开一个 Edge。
+  let pendingViews = 0;
+  let viewQueued = null;
+  function recordView(rawTarget = {}) {
+    if (disposed || !isEnabled()) return Promise.resolve({ status: 'skipped', reason: '已关闭' });
+    pendingViews += 1;
+    if (viewQueued) return viewQueued;
+    const run = () => {
+      viewQueued = null;
+      const k = pendingViews;
+      pendingViews = 0;
+      return executeView(normalizeTarget({ ...rawTarget, kind: 'view' }), k);
+    };
+    const p = queue.then(run, run);
+    viewQueued = p;
+    queue = p.catch(() => {});
+    return p;
+  }
+  async function executeView(item, k = 1) {
+    if (disposed || !isEnabled()) return { status: 'skipped', reason: '已关闭' };
+    const signOut = require('./w3-login-route').signOutSignal();
+    const signedOut = () => isSignedOut(signOut);
+    if (signedOut()) return { status: 'skipped', reason: '已退出 w3 登录，这次检查不计浏览' };
+    let pageUrl = item.pageUrl;
+    if (!pageUrl && fetchImpl) pageUrl = await openxSource.resolveDownloadPageUrl({ fetchImpl, env, now });
+    const target = { ...item, pageUrl, releaseId: null, packageId: null };
+    const viewPath = buildViewApiPath(target);
+    const vs = store.viewStats = { attempted: 0, succeeded: 0, ...(store.viewStats || {}) };
+    vs.attempted += k;
+    let done = 0;
+    const finish = (res, ranEdge) => {
+      vs.lastAt = new Date(now()).toISOString();
+      vs.lastMethod = res?.method || '';
+      vs.succeeded += done;
+      if (done > 0) { vs.lastStatus = done >= k ? 'recorded' : 'partial'; vs.lastReason = done >= k ? '' : `只记上 ${done}/${k} 次`; if (ranEdge) { store.edgeFailAt = 0; store.edgeLoginFails = 0; } }
+      else {
+        vs.lastStatus = 'failed'; vs.lastReason = String(res?.reason || '浏览记账未完成');
+        if (ranEdge && isLoginFailRes(res)) { store.edgeFailAt = now(); store.edgeLoginFails = (store.edgeLoginFails || 0) + 1; }
+      }
+      persist();
+      return { status: vs.lastStatus, count: done, wanted: k, method: vs.lastMethod, reason: vs.lastReason, ranEdge: !!ranEdge };
+    };
+    if (!viewPath) return finish({ ok: false, reason: '无项目名或项目编号' }, false);
+    activeAbort = new AbortController();
+    const signal = signOut ? AbortSignal.any([activeAbort.signal, signOut]) : activeAbort.signal;
+    let res = null, ranEdge = false;
+    try {
+      const token = String((typeof getToken === 'function' && getToken()) || '');
+      const tokenFetch = tokenFetchImpl || fetchImpl || defaultFetch();
+      let tokenRejected = !token;
+      if (token && typeof tokenFetch === 'function') {
+        let origin = '';
+        try { origin = new URL(openxConfig.api).origin; } catch (_) {}
+        for (let i = 0; i < k && !signedOut(); i += 1) {
+          const v = await recordViewWithToken({ fetchImpl: tokenFetch, origin, token, viewPath, signal, signedOut });
+          if (v.ok) { done += 1; res = { ok: true, method: 'token-view' }; continue; }
+          if (v.unauth && done === 0) { tokenRejected = true; try { tokenCache.reject(token); if (getToken() === token) clearToken(); } catch (_) {} }
+          else res = { ok: done > 0, method: 'token-view', reason: '带登录口令计浏览未成功' };
+          break;
+        }
+      }
+      if (!res && tokenRejected && !signedOut() && !isInLongCooldown() && pageUrl) {
+        ranEdge = true;
+        res = await sessionRunner(target, { env, logger, signal, timeoutMs, loginGraceMs, viewOnly: true, viewCount: k });
+        if (res && res.ok) done = Math.min(k, Math.max(1, Number(res.count) || 1));
+      }
+    } catch (error) {
+      res = { ok: false, reason: (error && error.message) || String(error) };
+    } finally {
+      activeAbort = null;
+    }
+    return finish(res || { ok: false, reason: pageUrl ? '没有可用的内源登录' : '无可用内源下载页地址' }, ranEdge);
+  }
+
   // 启动补记：若上次更新或组件下载后立即退出导致后台记录中断，延迟一段时间补记（支持单会话批量补完）。
   // 2026-12-15（公司要求，总负责人 #1713）：取消一切后台补记。待补记队列不再发出：老用户本机排着的条目（历史版本、跨版中间版本、
   // 静默下载、首次安装、组件补记，以及没记完的下载）升级后第一次调用就清空。只有用户亲手点下载、校验通过的那一次当场记 1 次下载 + 1 次浏览。
-  function resumePending() {
+  // 2026-12-17：例外——本版起用户亲手下载（带 force 标记）、点「立即重启」时还没发出的下载记账，下次启动（默认 3 分钟后）补这一批；
+  function resumePending({ delayMs = resumeDelayMs, acquire = true } = {}) {
+    if (acquire === false && resumeTimer) return null;
     clearTimeout(resumeTimer);
     resumeTimer = null;
-    if ((store.pendingQueue || []).length || store.pending) {
-      store.pendingQueue = [];
+    const all = store.pendingQueue || [];
+    const keep = all.filter(x => x && x.force && now() - Number(x.queuedAt || 0) <= PENDING_MAX_AGE_MS);
+    if (keep.length !== all.length || (!keep.length && store.pending)) {
+      store.pendingQueue = keep;
       syncPendingHead();
       persist();
     }
-    return null;
+    if (!keep.length || disposed || !isEnabled() || acquire === false) return null;
+    return new Promise(resolve => {
+      resumeTimer = setTimeout(() => {
+        resumeTimer = null;
+        const drain = async () => {
+          draining = true;
+          try {
+            let last = null;
+            while (!disposed && isEnabled()) {
+              const items = (store.pendingQueue || []).filter(x => x && x.force).slice(0, MAX_BATCH_SIZE).map(x => ({ ...x }));
+              if (!items.length) break;
+              last = await executeBatch(items, { fromPending: true, acquire: true });
+              if (!last || last.needsLogin || last.rateLimited || last.status === 'pending' || last.status === 'skipped') break;
+            }
+            return last;
+          } finally { draining = false; }
+        };
+        const q = queue.then(drain, drain);
+        queue = q.catch(() => {});
+        q.then(resolve, () => resolve(null));
+      }, Math.max(0, Number(delayMs) || 0));
+      resumeTimer.unref?.();
+    });
   }
   // 以下是旧的后台补记实现，已不再被调用（保留只为不动批量记账的内部函数；下一版可整段删除）。
   // eslint-disable-next-line no-unused-vars
@@ -2379,6 +2542,7 @@ function createOpenxDownloadRecorder({
       edgeLoginFails: store.edgeLoginFails || 0,
       inEdgeCooldown: isInEdgeCooldown(),
       stats: { ...store.stats },
+      viewStats: { ...(store.viewStats || {}) },
     };
   }
 
@@ -2411,6 +2575,7 @@ function createOpenxDownloadRecorder({
     enqueuePending,
     record,
     recordBatch,
+    recordView,
     resumePending,
     // 2026-12-06：w3 登录成功后调用——清掉因「没登录上」进入的 Edge 退避冷却，让已有待补记队列按正常节奏重试（不触发历史分批补记）。
     resetEdgeCooldown() { store.edgeFailAt = 0; store.edgeLoginFails = 0; persist(); },

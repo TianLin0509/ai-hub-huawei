@@ -83,7 +83,8 @@ test('检查更新失败（所有更新源都连不上）：后台补上内源�
 test('界面：没有版本信息时用内源完整包直接开浏览器；失败页有一行说明；要完整包的版本也给手动下载按钮', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app-update.js'), 'utf8');
   assert.match(src, /if \(!state\?\.latest && fullPackageUrl\(\)\) return \{ url: fullPackageUrl\(\)/);
-  assert.match(src, /if \(direct && direct\.direct\) \{ shell\.openExternal\(direct\.url\); return true; \}/);
+  assert.match(src, /if \(direct && direct\.direct\) return openFull\(\);/);
+  assert.match(src, /const openFull = async \(\) => \{.*await shell\.openExternal\(fullPackageUrl\(\)\)/);
   assert.match(src, /body \+= fullPackageLine\(\);/);
   assert.match(src, /plan\.portable \|\| plan\.protectedDir \|\| plan\.kind === 'full'\)\) \? manualDownload\(\)/);
 });

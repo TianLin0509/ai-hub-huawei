@@ -17,7 +17,7 @@ const { createManualPackageWatcher } = require('../core/app-update/manual-packag
 
 // 2026-12-15（公司要求，用户定）：取消一切后台自动检查与后台下载——启动、定时、查不成后的再查、静默下载都去掉，
 // 免得在内源产生虚假的浏览量和下载量。只有用户亲手点「检查更新」才连内源：点一次 = 查一次 +（有新版时）下载一次，
-// 下载校验通过后在内源计 1 次浏览、1 次下载（openx-download-recorder.js）。
+// 2026-12-17 起（产品口径 12-17）：每点一次「检查更新」计 1 次浏览；每次下载校验通过后计 N 次下载（跨过的每个已发布版本各 1 次）。
 // 小版本静默送达：只改末位的版本不打扰用户（不弹窗、不挂红点），但也要真的送到。后台下载校验，用户下次关闭 Hub 时隐藏替换、不重开，
 // 下次打开就是新版，并由更新日志告诉用户多了什么。装在受保护目录（要管理员授权）的不静默，仍走设置菜单。用户可以在更新窗口里关掉。
 const QUIET_OFF_FILE = 'quiet-updates-off.flag';
@@ -26,6 +26,7 @@ const STALE_UPGRADE_MS = 10 * 60 * 1000;
 const openxSource = require('../core/app-update/openx-source');
 const catalogLib = require('../core/app-update/version-catalog');
 const { createOpenxDownloadRecorder } = require('./openx-download-recorder');
+const { rangeReleases, allPublicReleases } = require('./openx-history-backfill');
 const { createOpenxLoginLister, createOpenxAuthJson, loginListEnabled } = require('./openx-login-list');
 
 function mergeManualMeta(raw, fullPackageMeta, statePkg) {
@@ -173,16 +174,20 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     if (state.openxRecord && state.openxRecord.version === info.version && state.openxRecord.status === info.status) return;
     if (info.status === 'recorded') {
       emit({ openxRecord: { version: info.version, status: 'recorded', at: info.at || new Date().toISOString() } });
+    } else if (info.status === 'partial') {
+      emit({ openxRecord: { version: info.version, status: 'partial', count: info.count || 0, at: new Date().toISOString() } });
     } else if (info.status === 'failed' || info.status === 'skipped') {
       emit({ openxRecord: { version: info.version, status: info.status } });
     }
   };
+  const batchingVersions = new Set();
   const recorder = openxRecorder || createOpenxDownloadRecorder({
     dataDir,
     env,
     fetchImpl: resolveFetch(fetchImpl),
     logger,
-    onChange: applyOpenxRecordChange,
+    // 2026-12-17：跨版批量记账进行中，目标版自己那条的成功不单独点亮「已计入」，等整批汇总（部分成功不报全成功）。
+    onChange: info => { if (!(info && batchingVersions.has(info.version))) applyOpenxRecordChange(info); },
   });
   // 只在公司版（内源生效）时挂上；每建一个控制器都重设一次，不留上一个的。
   openxSource.setLoginLister(!only() || openxLoginLister === null ? null
@@ -214,6 +219,10 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // #579：换阶段（下载、回退、固定、回到最新版、换配置…）时清掉上一次「检查更新」的结果行，不让旧结论挂在新状态上。
   // 待重启复查的代次：固定版本、回到最新版、点「立即重启」时加一，在途的旧复查回来后看到代次变了就什么都不做（合 C20 复审 P2-3）。
   let refreshGen = 0;
+  // 2026-12-17：用户手动检查真连上内源的次数（每次 +1 对应 1 次浏览）；最近一次下载记账排进队列的时刻。
+  let realQueries = 0;
+  let recordEnqueued = null;
+  const reachedOpenx = results => (results || []).some(r => r && (r.ok || r.older || r.pending || r.auth));
   const emit = patch => { state = { ...state, ...(patch && 'phase' in patch ? { pending: false, errorKind: null, stagedCheck: null, stagedReplaced: null } : {}), ...patch }; if (needsFullPackage(state)) lookupFullPackage(); try { sendToRenderer('app-update:state', view()); } catch (_) {} return state; };
   // 清单的产品名来自发行标记，可能与 Electron 内部 app.getName() 不同。
   const manualContext = () => ({ version: currentVersion, product: config?.productName || require('../core/distribution').productName || productName(),
@@ -350,6 +359,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       // R44：用户手动检查给内源 20 秒；后台检查仍按 8 秒。
       results = await withInternalManifest(results, checkAbort.signal, silent ? undefined : openxSource.MANUAL_MANIFEST_BUDGET_MS, !silent);
       if (checkAbort.signal.aborted) return quit();
+      if (!silent && reachedOpenx(results)) realQueries += 1;
       const checks = results.map(r => ({ id: r.id, name: r.name, ok: r.ok, version: r.ok ? r.manifest.version : null, reason: r.reason || null }));
       const best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
       // R29 审查 #4：内源上最新的有效清单比本机还旧（本机装了更新的包）——就是已是最新，不报错。
@@ -429,14 +439,14 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
     // 免安装版遇到完整安装包（O②）：安装程序会装到「本机程序」另一处，桌面快捷方式指向的免安装目录仍是旧版，
     // 用户看到的就是「下完重启还是旧版」。不走安装程序，就地给「下载新的免安装包」。
     const portableFull = p.kind === 'full' && isPortable();
-    if (portableFull) { unattended = false; p = { ...p, reason: '免安装版不能用安装程序原地升级（会装到另一处，原目录仍是旧版）。请下载新的免安装包，解压覆盖原目录' }; }
+    if (portableFull) { unattended = false; p = { ...p, fullReason: p.reason, reason: '免安装版不能用安装程序原地升级（会装到另一处，原目录仍是旧版）。请下载新的免安装包，解压覆盖原目录' }; }
     // 装在受保护目录（例如安装时选了「所有用户」→ Program Files，O③）：每次替换都要管理员授权；公司电脑常常没有，就永远升不上。
     let protectedDir = false;
     if (p.kind === 'incremental' && resDir && state.canApply) { try { protectedDir = !canWriteDir(resDir); } catch (_) { protectedDir = false; } }
     return { resDir, plan: { ...p, variant, asset, silent: unattended, ...(portableFull ? { portable: true } : {}), ...(protectedDir ? { protectedDir: true } : {}) } };
   }
   const planView = p => ({ kind: p.kind, variant: p.variant, reason: p.reason, silent: p.silent, bytes: p.asset ? p.asset.bytes : 0, file: p.asset ? p.asset.file : null,
-    ...(p.portable ? { portable: true } : {}), ...(p.protectedDir ? { protectedDir: true } : {}) });
+    ...(p.portable ? { portable: true } : {}), ...(p.fullReason ? { fullReason: p.fullReason } : {}), ...(p.protectedDir ? { protectedDir: true } : {}) });
   // 参数沿用 manifest 这个名字：tests/unit-20261205-update-notify-major 按源码核对提醒只经 shouldNotifyUpdate 这一处。
   const latestView = (manifest, sourceName) => ({ version: manifest.version, notes: manifest.notes, publishedAt: manifest.publishedAt, sourceName, installer: manifest.installer,
     notify: shouldNotifyUpdate(currentVersion, manifest.version, { urgent: manifest.urgent === true }), ...(manifest.urgent === true ? { urgent: true } : {}) });
@@ -500,6 +510,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
       results = only() ? await withInternalManifest([], checkAbort.signal, silent ? undefined : openxSource.MANUAL_MANIFEST_BUDGET_MS, !silent)
         : await checkManifests({ sources, fetchImpl: resolveFetch(fetchImpl), validate: validateManifest, signal: checkAbort.signal });
       best = results.filter(r => r.ok).sort((a, b) => compareVersions(b.manifest.version, a.manifest.version))[0];
+      if (!silent && reachedOpenx(results)) realQueries += 1;
     } catch (error) {
       logger.warn?.('[app-update] 复查已下好的更新失败：', error.message);
       // 复查途中被固定版本、回到最新版或「立即重启」中止：不写「没查成」，界面交给那个操作。
@@ -615,7 +626,7 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         emit({ phase: 'ready', stagedUpgrade: null, stagedCheck: null, stagedReplaced: { from: fromVersion, to: m.version }, applyCancelled: null, attempts: result.attempts,
           readySource: result.source.name, needsAdmin: !!nextStaged.needsAdmin, openxRecord: openxRecordInitFor(m.version),
           latest: latestView(m, best.name), plan: planView(cand) });
-        recordDownloaded(m, result, cand.asset);
+        recordDownloaded(m, result, cand.asset, fromVersion);
         return true;
       }
       if (state.stagedUpgrade) emit({ stagedUpgrade: null });
@@ -684,17 +695,63 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   function recordManualDownload(raw = {}) {
     const meta = mergeManualMeta(raw, fullPackageMeta, state.fullPackage);
     if (!meta || !meta.version || !recorder.isEnabled()) return Promise.resolve({ status: 'skipped' });
-    return recorder.record({ ...meta, kind: 'manual-full' });
+    // 2026-12-17 约定：完整安装包也是下载本体，同样按跨过的已发布版本各记 1 次，每次下载都记（force）。
+    return recordSpan({ ...meta, kind: 'manual-full', force: true, noView: true }, currentVersion, meta.version).catch(() => ({ status: 'failed', count: 0 }));
   }
   function openxRecordDiagnostics() { return recorder.diagnostics(); }
   // 历史下载量补记的致谢（main/openx-history-backfill.js）：补回了几次，检查更新界面感谢一句。
   function noteOpenxThanks(n) { const k = Math.max(0, Math.floor(Number(n) || 0)); if (k !== (state.openxThanks || 0)) emit({ openxThanks: k }); }
 
-  const openxRecordInitFor = version => (recorder.isEnabled() ? (recorder.statusFor(version) || { version: openxSource.normVersion(version), status: 'pending' }) : null);
+  // 记一次下载：N = fromVersion 之后到 toVersion 之间内源上实际发布过的版本数，各记 1 次；每 25 个一批依次记，遇限流或未登录停。
+  // 返回 { status: recorded | partial | failed, count }：索引读不全时如实给 partial + 记上的版本数。
+  async function recordSpan(primaryTarget, fromVersion, toVersion, enqueued = () => {}) {
+    const key = openxSource.normVersion(toVersion);
+    let items = [primaryTarget];
+    // 跨版时只有读到的索引既含目标版、又往回覆盖到本机当前版，才算「这一段每个发布过的版本都记上了」；否则如实按记了几版显示。
+    const fp = String(fromVersion || '').split('.').map(Number), tp = String(key).split('.').map(Number);
+    const adjacent = fp.length === 3 && tp.length === 3 && fp[0] === tp[0] && fp[1] === tp[1] && tp[2] === fp[2] + 1;
+    let spanComplete = adjacent || !(compareVersions(toVersion, fromVersion) > 0);
+    if (compareVersions(toVersion, fromVersion) > 0 && typeof recorder.recordBatch === 'function') {
+      try {
+        const pages = await openxSource.loadPages({ fetchImpl: resolveFetch(fetchImpl), env, timeoutMs: 3000 });
+        const own = Object.fromEntries(Object.entries(primaryTarget).filter(([, v]) => v != null && v !== ''));
+        const span = rangeReleases(pages, fromVersion, toVersion).map(({ releasedAt, ...x }) => (x.version === key ? { ...x, ...own }
+          : { ...x, projectName: primaryTarget.projectName, kind: 'upgrade-span', force: true, noView: true }));
+        const reachesFrom = allPublicReleases(pages).some(x => compareVersions(x.version, fromVersion) <= 0);
+        spanComplete = adjacent || (span.some(x => x.version === key) && reachesFrom);
+        if (!span.some(x => x.version === key)) span.unshift(primaryTarget);
+        items = span;
+      } catch (_) { /* 版本索引读不到：只记这一版 */ }
+    }
+    const results = [];
+    try {
+      if (items.length >= 2) {
+        // 按批依次记：前一批遇限流或未登录就不再派后续批次（未派的算没记上）。
+        for (let i = 0; i < items.length; i += 25) {
+          const call = recorder.recordBatch(items.slice(i, i + 25));
+          enqueued();
+          const r = await call;
+          results.push(r);
+          if (r && (r.rateLimited || r.needsLogin)) break;
+        }
+      } else {
+        const call = recorder.record(items[0]);
+        enqueued();
+        results.push(await call);
+      }
+    } finally { enqueued(); }
+    const flat = results.flatMap(r => (r && Array.isArray(r.results) ? r.results : [r]));
+    const ok = flat.filter(r => r && r.status === 'recorded').length;
+    return { status: ok >= items.length && spanComplete ? 'recorded' : ok > 0 ? 'partial' : 'failed', count: ok };
+  }
+  // 2026-12-17：每次下载都重新记，不沿用这一版上次的「已计入」。
+  const openxRecordInitFor = version => (recorder.isEnabled() ? { version: openxSource.normVersion(version), status: 'pending' } : null);
   // 双轨无感：大版本、小版本、后台静默更新在下载校验通过后异步同步内源下载量，不阻塞就绪状态。
   // 跨多版本升级（如 5.6.190 -> 5.6.200）时落盘跨度，并在同一次无头 Edge 批量会话里一并补记中间公开版本。
-  // 已暂存版本换成更新版（2026-12-09）同样只在真实下载校验通过后计一次；中间已记过的版本按记录器去重，不重复计。
-  function recordDownloaded(m, result, asset) {
+  // 已暂存版本换成更新版（2026-12-09）同样只在真实下载校验通过后记。
+  // 2026-12-17（产品口径 12-17）：每次下载记 N 次下载量，N = 起点版本之后到这一版之间内源上实际发布过的版本数（各记 1 次）；
+  // 起点是本机当前版本（已下好待重启又换成更新版时是原来下好的那版）。不按「记过」去重（force），下载不再顺带计浏览（noView）。
+  function recordDownloaded(m, result, asset, fromVersion = currentVersion) {
     if (recorder.isEnabled()) {
       const ox = result.openx || {};
       const primaryTarget = {
@@ -708,13 +765,18 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
         projectName: ox.projectName || openxSource.projectName() || '',
         file: ox.file || asset.file,
         kind: state.quiet ? 'quiet-update' : 'manual-update',
+        force: true,
+        noView: true,
       };
-      // 2026-12-15：只记真正下载的这一版（1 次下载 + 1 次浏览）；不再把跨过的中间版本一并补记（那些版本用户并没有下载）。
-      // 2026-12-15：不再预登记待补记（待补记队列已取消，秒点重启没记上的这一次不补）。
-      void (async () => {
-        const r = await recorder.record(primaryTarget);
-        applyOpenxRecordChange(r);
-      })().catch(() => {});
+      // 各批排进记账队列即落盘待补记：点「立即重启」时没发出的，下次启动补这一批。
+      const key = openxSource.normVersion(m.version);
+      let enqueued = null;
+      recordEnqueued = new Promise(r => { enqueued = r; });
+      batchingVersions.add(key);
+      // 全部记上且索引覆盖完整才算「已计入」；记上一部分时如实显示记了几版；一条没记上按失败。
+      void recordSpan(primaryTarget, fromVersion, m.version, () => enqueued())
+        .then(r => applyOpenxRecordChange({ version: key, status: r.status, count: r.count }))
+        .catch(() => {}).finally(() => { batchingVersions.delete(key); enqueued(); });
     }
   }
 
@@ -1020,15 +1082,27 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 用户点「检查更新」（2026-12-15）：查一次；查到可装的新版就接着下载这一次，不用再点「下载」。
   // 下载在后台进行（界面显示进度），这里查完就返回，不让界面等整段下载。
   // 不自动下载的情形：已是最新 / 没查成 / 免安装版遇到完整安装包（要用户自己去下免安装包）/ 回退后固定在旧版。
+  // 2026-12-17（产品口径 12-17）：每点一次记 1 次内源浏览量（不去重、不冷却合并），在记账队列里后台进行，不拖慢检查。
+  // 只有这次点击真的连上内源查了（不是并入在途的检查、不是下载中/待重启/固定版本直接返回、不是离线没连上）才记。
+  // 这次点击接着下载（或待重启时后台换成更新版）时，等下载记账排进队列后再记浏览，下载记账不被浏览堵住。
   async function checkByUser() {
+    const joined = !!checking && !checkingSilent;
+    const before = realQueries;
     const checked = await check({ silent: false });
+    const counted = !joined && realQueries > before;
+    let dl = null;
     // 本机已认出同版（或更新）的手动更新包：不再从网上重下一遍，窗口照旧给「安装并重启」（12-17 审查 P1）。
     const mp = state.manualPackage, hasLocal = !!(mp && mp.signatureValid && mp.kind === 'incremental' && checked?.latest?.version && compareVersions(mp.version, checked.latest.version) >= 0);
     if (checked && checked.phase === 'available' && !pinned && !hasLocal && plan && ['incremental', 'full'].includes(plan.kind) && !plan.portable) {
-      void download().catch(error => { logger.warn?.('[app-update] 检查后下载出错：', error.message); emit({ phase: 'error', error: `下载更新失败：${error.message}` }); });
-      return view();
+      dl = download().catch(error => { logger.warn?.('[app-update] 检查后下载出错：', error.message); emit({ phase: 'error', error: `下载更新失败：${error.message}` }); });
     }
-    return checked;
+    if (counted && typeof recorder.recordView === 'function') {
+      const go = () => { try { void recorder.recordView({}).catch(() => {}); } catch (_) {} };
+      const waitFor = dl || upgrading;
+      if (!waitFor) go();
+      else void Promise.resolve(waitFor).catch(() => {}).then(() => Promise.resolve(recordEnqueued).catch(() => {})).then(go);
+    }
+    return dl ? view() : checked;
   }
 
   // 环境体检用（5.5.24）：只看内源连不连得上、清单读不读得出，不改更新状态、不触发下载、不弹放行窗口。

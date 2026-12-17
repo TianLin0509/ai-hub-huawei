@@ -2006,9 +2006,24 @@ class CodeAgentServeSession extends AcpSession {
     this.stopTerminalWatch();
     if (!this.terminal) { if (this.terminalStarting) this.detachAfterOpen = { delayMs }; return; }
     clearTimeout(this.terminalTimer);
-    // 后台终端里代输入的命令（/init 等）还在跑（serve 忙、不是卡片这一轮）：到点不收，顺延，免得把正在执行的命令界面关掉（审查 P1-5）。
-    this.terminalTimer = setTimeout(() => (this.liteParity?.slashRoute && this.client?.busyWithoutPrompt ? this.detachTerminal({ delayMs }) : this.closeTerminal()), delayMs);
+    // 到点时这个会话还在跑（卡片发的这一轮、后台终端里打的提问或代输入的命令）：不收，顺延一个保温期，答完后再按保温期关。
+    // 以前只顺延斜杠命令（审查 P1-5），卡片在跑时用户点过「后台」再切走，3 分钟后终端被关、回来要重开，真机上还会打断这一轮（#2874）。
+    this.terminalTimer = setTimeout(() => (this.terminalKeepBusy() ? this.detachTerminal({ delayMs }) : this.closeTerminal()), delayMs);
     this.terminalTimer.unref?.();
+  }
+  // 后台终端保温到期时算不算「还在跑」（#2874）：卡片这一轮在途、终端里代输入的命令在跑（自带 2 分钟超时）、服务端报这个会话忙。
+  // 标记可能卡住的两种（审查 P1）：服务端忙标记漏了空闲事件、这一轮结果不明 / 断线收不到终态——都按最近一次事件算，
+  // 30 分钟（BACKGROUND_BUSY_MAX_QUIET_MS）没有动静就不再为它留终端；正常在跑的一轮不设上限。
+  terminalKeepBusy(now = Date.now()) {
+    if (this.closed) return false;
+    try {
+      if (this.terminalCommandBusy === true || this.backgroundBusy(now) === true) return true;
+      if (this.turnInFlight() !== true) return false;
+      if (this.turnStuck() !== true) return true;
+      const client = this.client;
+      const last = Math.max(Number(client?.lastEventAt) || 0, Number(client?.pending?.lastEventAt) || 0, Number(this.active?.at) || 0, Number(this.runtime?.startedAt) || 0);
+      return last > 0 && now - last < BACKGROUND_BUSY_MAX_QUIET_MS;
+    } catch { return false; }
   }
   closeTerminal() {
     this.stopTerminalWatch();

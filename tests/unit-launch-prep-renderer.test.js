@@ -61,7 +61,7 @@ function page(file, invoke, distribution = {}) {
   const ipcRenderer = { on: (name, callback) => { events[name] = callback; }, invoke: async (name, args) => { calls.push([name, args]); return invoke(name, args); } };
   const window = { addEventListener: (name, callback) => { focus[name] = callback; } };
   const localRequire = name => {
-    if (name === 'electron') return { ipcRenderer, shell: { openExternal: url => opened.push(url) } };
+    if (name === 'electron') return { ipcRenderer, shell: { openExternal: url => (distribution.openExternal ? distribution.openExternal(url) : opened.push(url)) } };
     if (name === '../core/distribution') return { community: true, target: 'company', featureEnabled: () => true, ...distribution };
     if (name === '../core/first-run-prep') return { ...require('../core/first-run-prep'), readState: () => distribution.prepState || null };
     if (name === '../core/data-dir') return { getHubDataDir: () => 'unused' };
@@ -250,10 +250,10 @@ test('首页安装失败就地提示，仍可重试', async () => {
 });
 
 // R35：完整安装包只从公司内源取，不再拼外网源直链、不再打开发布页。
-async function updatePage(over = {}, openResult = { ok: false, reason: '内源上没有' }) {
+async function updatePage(over = {}, openResult = { ok: false, reason: '内源上没有' }, dist = {}) {
   const state = { phase: 'error', current: '1.0.0', latest: { version: '1.0.1', installer: { file: 'Hub-Setup-1.0.1.exe', bytes: 50000, sha256: 'a'.repeat(64) } },
     plan: { kind: 'full', file: 'Hub-Setup-1.0.1.exe' }, error: '更新包下载没有完成：连不上公司内源', ...over };
-  const f = page('app-update.js', name => name === 'app-update:get-state' ? state : name === 'download-source:open' ? openResult : null, { updateConfig: { sources: [] } });
+  const f = page('app-update.js', name => name === 'app-update:get-state' ? state : name === 'download-source:open' ? openResult : null, { updateConfig: { sources: [] }, ...dist });
   await settled(); f.window.__appUpdate.open();
   f.dialog = f.body.querySelector('dialog');
   f.clickManual = () => f.dialog.listeners.click({ target: { closest: () => ({ dataset: { au: 'manual' } }) } });
@@ -271,6 +271,27 @@ test('内源上没有这一版的安装包：改开内源上最近的完整安�
   const f = await updatePage({ fullPackage: { url: 'https://openx.example.invalid/files/Hub-Setup-1.0.0.exe', file: 'Hub-Setup-1.0.0.exe', version: '1.0.0' } });
   await f.clickManual();
   assert.deepEqual(f.opened, ['https://openx.example.invalid/files/Hub-Setup-1.0.0.exe']);
+  // 2026-12-17：备用完整包打开后要按实际打开的包记一次下载（本体完整包按跨版各 +1）；此前这条漏记。
+  await settled();
+  const rec = f.calls.filter(([name]) => name === 'app-update:record-manual');
+  assert.equal(rec.length, 1, '打开备用完整包后记一次');
+  assert.equal(rec[0][1].version, '1.0.0');
+});
+test('免安装版要完整包：提示按实际原因写，不再写死「换运行库」', async () => {
+  const f = await updatePage({ phase: 'available', error: null, plan: { kind: 'full', file: 'Hub-Setup-1.0.1.exe', portable: true, fullReason: '终端组件等原生依赖有变化，需要完整安装包', reason: '免安装版不能用安装程序原地升级' } });
+  assert.match(f.dialog.innerHTML, /免安装版，这一版需要完整安装包（终端组件等原生依赖有变化）/);
+  assert.doesNotMatch(f.dialog.innerHTML, /换运行库/);
+});
+test('备用完整包浏览器打不开：不记下载', async () => {
+  const f = await updatePage({ fullPackage: { url: 'https://openx.example.invalid/files/Hub-Setup-1.0.0.exe', file: 'Hub-Setup-1.0.0.exe', version: '1.0.0' } },
+    undefined, { openExternal: async () => { throw new Error('no browser'); } });
+  await f.clickManual(); await settled();
+  assert.equal(f.calls.filter(([name]) => name === 'app-update:record-manual').length, 0);
+});
+test('内源命中由主进程打开并记账：界面不再另发 record-manual（不重复记）', async () => {
+  const f = await updatePage({}, { ok: true, via: 'openx' });
+  await f.clickManual(); await settled();
+  assert.equal(f.calls.filter(([name]) => name === 'app-update:record-manual').length, 0);
 });
 test('内源上都找不到：就地说明原因和下一步，不打开任何外网地址', async () => {
   const f = await updatePage();

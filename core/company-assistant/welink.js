@@ -491,12 +491,45 @@ function loginProgress(text) {
   return phase ? { phase, elapsed, reason } : null;
 }
 
+// 一张登录码能等多久（2026-12-17 绿区实测 welink-cli 1.0.20，隔离目录、不扫）：出码后等满 300 秒，CLI 自己打
+// 「QR code scan timeout, please try again」并以退出码 1 结束；auth login 只有 --env 一个参数，这个时长 Hub 改不了。
+// Hub 能做的是到期自动换新码（service.startLogin），并按它显示倒计时。
+const QR_SCAN_TIMEOUT_MS = 300000;
+// CLI 自己报的「这张码到期了」：换新码即可，不算登录失败。
+const QR_SCAN_TIMEOUT = /QR\s+code\s+(?:scan\s+|login\s+)?time[d\s-]*out/i;
+// 「保存图片」发到手机、在手机 WeLink 扫一扫里从相册识别（用户反馈的做法）。
+// 默认开（用户手机实测：WeLink 扫一扫从相册认出了这张图，提示「二维码已过期」，即能识别）。
+// 需要时设环境变量 HUB_WELINK_QR_SAVE=0 关掉；每次调用时读，不缓存。
+const qrSaveEnabled = (env = process.env) => env.HUB_WELINK_QR_SAVE !== '0';
+// 二维码矩阵 → PNG（手机相册认 PNG，不认 SVG）。灰度 8 位、不引依赖：签名 + IHDR + IDAT(zlib) + IEND。
+function qrPngBuffer(matrix, { cell = 10, margin = 4 } = {}) {
+  const zlib = require('node:zlib');
+  const n = matrix.length, w = matrix[0].length, W = (w + margin * 2) * cell, H = (n + margin * 2) * cell;
+  const raw = Buffer.alloc((W + 1) * H, 255);
+  for (let y = 0; y < H; y++) {
+    raw[y * (W + 1)] = 0; // 每行的过滤类型：无
+    const my = Math.floor(y / cell) - margin;
+    if (my < 0 || my >= n) continue;
+    for (let x = 0; x < W; x++) { const mx = Math.floor(x / cell) - margin; if (mx >= 0 && mx < w && matrix[my][mx]) raw[y * (W + 1) + 1 + x] = 0; }
+  }
+  const crcTable = qrPngBuffer.crc || (qrPngBuffer.crc = Array.from({ length: 256 }, (_, k) => { let c = k; for (let i = 0; i < 8; i++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }));
+  const crc = buf => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type, 'ascii'), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 0; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 // auth login 的二维码：半块字符画（真机格式，优先）→ data URI → 图片路径 → 网址。
 // kind:'url' 只说明输出里有登录网页；它不是图片，页面不会放进 <img>，扫码面板只把它当「在浏览器打开」的兜底链接。
 function qrFromLoginOutput(text) {
   const s = String(text || '');
   const matrix = qrMatrixFromBlocks(s);
-  if (matrix) { const svg = qrSvgDataUri(matrix); return { kind: 'blocks', value: svg.value, px: svg.px, modules: svg.modules }; }
+  if (matrix) {
+    const svg = qrSvgDataUri(matrix), qr = { kind: 'blocks', value: svg.value, px: svg.px, modules: svg.modules };
+    // 矩阵只给主进程「保存图片」用：不可枚举，不随状态经 IPC 发给页面、不进 JSON。
+    Object.defineProperty(qr, 'matrix', { value: matrix, enumerable: false });
+    return qr;
+  }
   const dataUri = s.match(/data:image\/(?:png|jpe?g|svg\+xml);base64,[A-Za-z0-9+/=]+/);
   if (dataUri) return { kind: 'data', value: dataUri[0] };
   const file = s.match(/[A-Za-z]:\\[^\r\n"<>|]*?\.(?:png|jpe?g|bmp|svg)/i) || s.match(/\/[^\s"<>|]+\.(?:png|jpe?g|svg)/i);
@@ -535,4 +568,4 @@ function friendlyError(error) {
 }
 
 module.exports = { READ_ONLY, SETUP, checkArgs, isCliFile, resolveCli, findCliDeep, npmPrefixes, cliUnder, run, parseJson, parseJsonBig, groupMessages, checkHistoryResponse, groupMembers, loginState, calendarNeedsSetup,
-  dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE, authFailed };
+  dropNoise, qrFromLoginOutput, qrMatrixFromBlocks, qrBlocksFromMatrix, qrSvgDataUri, loginOutputGarbled, loginUrlFromOutput, loginProgress, loginNeedsScan, loginDiagnosis, LOGIN_CAUSES, QR_SCAN_TIMEOUT_MS, QR_SCAN_TIMEOUT, qrSaveEnabled, qrPngBuffer, scrubLine, friendlyError, SPAWN_RETRY, AUTH_FAILURE, authFailed };

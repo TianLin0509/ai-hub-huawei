@@ -6686,7 +6686,8 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
 }
 // r58：所有下载点的「下载源：公司内源」标识（download-source:status），各组件在 core/app-update/download-points.js 登记。
 require('./main/download-points-register').registerStaticDownloadPoints({});
-require('./main/download-source-ipc').registerDownloadSourceIpc(ipcMain, { getOpenxRecorder: () => appUpdateControllerRef?.openxRecorder || null });
+require('./main/download-source-ipc').registerDownloadSourceIpc(ipcMain, { getOpenxRecorder: () => appUpdateControllerRef?.openxRecorder || null,
+  recordAppInstaller: meta => appUpdateControllerRef?.recordManualDownload?.(meta) });
 require('./main/ipc/capability-handlers').registerCapabilityIpc(ipcMain,
   capabilityService);
 // 技能广场（2026-11-27，core/skill-plaza/）：员工助手技能导入 + 本机已装 + AgentCenter 一个入口。不联网。

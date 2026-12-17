@@ -1023,13 +1023,16 @@ function registerSessionIpc(ipcMain, deps) {
     let modelId = typeof payload.modelId === 'string' ? payload.modelId.trim() : '';
     const session = sessionId ? sessionManager.getSession(sessionId) : null;
     if (!session) return { ok: false, error: 'session-not-found', message: '会话不存在或已经休眠' };
+    // pi / opencode 等 provider CLI 的终端会话：configure 由 CLI 确认后会发 bound 更新 currentModel，这里按原生会话核对 currentModel，
+    // 不再落到按 kind 的模型目录校验（以前报「该模型不属于当前 CLI 的会话模型目录」，CLI 其实已切换，2026-12-17）。
+    const cliProvider = session.agentRuntime === 'pty' && !!sessionManager.getNativeSession?.(sessionId)?.isCliProvider;
     if (['codex-app-server','acp'].includes(session.runtimeBackend)
-      || session.agentRuntime === 'pty' && /^deepseek-acp(?:-resume)?$/.test(session.kind)) {
+      || session.agentRuntime === 'pty' && /^deepseek-acp(?:-resume)?$/.test(session.kind) || cliProvider) {
       const current = session.currentModel || {};
       if (current.id !== modelId || (payload.effort && payload.effort !== session.effort)) {
         return {ok:false,message:'原生会话尚未确认该模型或思考档'};
       }
-      return {ok:true,model:current,effort:session.effort};
+      return {ok:true,model:current.id === modelId ? current : {id:modelId,displayName:typeof payload.displayName === 'string' && payload.displayName ? payload.displayName : modelId},effort:session.effort};
     }
     const kind = String(session.kind || '').replace(/-resume$/, '').toLowerCase();
     let routeModels;
@@ -2327,7 +2330,15 @@ function registerSessionIpc(ipcMain, deps) {
     // Lite（serve）会话的候选来自 serve 自己的清单，qwen、kimi 等也是 CodeAgent 线路上的真模型：不套「别的 CLI 模型」归一，
     // 只拦空值、控制字符和超长，名字交给 serve 清单去认（switchCodeAgentServeModel）。
     const serveRuntime = session.codeagentRunMode === 'serve' && !!sessionManager.getNativeSession?.(sessionId);
-    const modelId = serveRuntime ? requested : models.normalizeModel(requested);
+    // 终端会话：这个会话自己的模型下拉（codeagent:session-models 同一份清单）里列着的名字原样认。
+    // 以前一律套「别的 CLI 模型」归一，下拉里列出的 qwen / kimi（serve 清单内置 w3 组就带）一点就报「模型名不能用」（2026-12-17）。
+    const listedInMenu = !serveRuntime && !!requested && (() => {
+      try {
+        const list = codeagentModelList(session.codeagentPoolAccount ? { account: 'pool', poolAccount: session.codeagentPoolAccount } : { account: 'personal' }, { refresh: false });
+        return (list.options || []).some(option => option && option.id === requested && !option.unavailable);
+      } catch { return false; }
+    })();
+    const modelId = serveRuntime || listedInMenu ? requested : models.normalizeModel(requested);
     if (serveRuntime ? !requested || requested.length > 164 || /[\x00-\x1f\x7f]/.test(requested)
       : !requested || modelId.toLowerCase() !== requested.toLowerCase()) return { ok: false, error: 'invalid-model', message: `模型名不能用：${requested}` };
     const recovery = payload.recovery === true && sessionManager.isAgentTurnActive?.(sessionId) === false;
@@ -2390,7 +2401,7 @@ function registerSessionIpc(ipcMain, deps) {
     // 记住这个号上次手动切到的模型，下次新建会话默认用它（core/codeagent-launch-model.js）。
     try { if (result.mode !== 'settings-only' && !isAutomaticCodeAgent(session)) require('../../core/codeagent-launch-model').rememberModel(require('../../core/data-dir').getHubDataDir(), (session.info && session.info.codeagentPoolAccount) || session.codeagentPoolAccount || 'personal', chosen); }
     catch (error) { console.warn('[codeagent] 记住上次选的模型失败：' + error.message); }
-    models.expectModelSwitch(sessionId, chosen, { settingsOnly: result.mode === 'settings-only' });
+    models.expectModelSwitch(sessionId, chosen, { settingsOnly: result.mode === 'settings-only', verbatim: listedInMenu });
     if (pausedFrom) {
       try { require('../../core/codeagent-model-replacements').recordReplacement(require('../../core/data-dir').getHubDataDir(), pausedFrom, chosen); }
       catch (error) { console.warn('[codeagent] 记住替代模型失败：' + error.message); }

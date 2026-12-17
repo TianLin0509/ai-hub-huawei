@@ -15,6 +15,10 @@ for (const dir of [dataDir, home, cwd]) fs.mkdirSync(dir, { recursive: true });
 // 开关全关：Claude / DSH / Codex 的结构化默认开（R3），本回归套显式关掉四家，校验「全关 = 接线前」。
 fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ runtime: { structuredPrimaryByKind: { claude: false, codeagent: false, dsh: false, codex: false, kimi: false, qwen: false } } }));
 // 隔离：去掉从外层 Hub / CLI 继承的会话变量（账号目录、令牌等），快照只反映 Hub 自己设置的值。
+// 专门用例要带的开关（JSON，CAPTURE_EXTRA_ENV）：下面会清掉 AI_HUB_* 等，先存下，清完再放回
+const captureExtraEnv = process.env.CAPTURE_EXTRA_ENV ? JSON.parse(process.env.CAPTURE_EXTRA_ENV) : null;
+// 专门用例要换的会话清单（JSON，CAPTURE_CASES）：不给就用下面的基线清单
+const captureCases = process.env.CAPTURE_CASES ? JSON.parse(process.env.CAPTURE_CASES) : null;
 for (const key of Object.keys(process.env)) {
   if (/^(CLAUDE|CODEX|CODEAGENT|AI_HUB|HUB_|ANTHROPIC|OPENAI|DEEPSEEK|GEMINI|KIMI|QWEN)/i.test(key)) delete process.env[key];
 }
@@ -29,6 +33,7 @@ for (const key of Object.keys(process.env)) {
 const baseEnv = { ...process.env };
 Object.assign(process.env, { CLAUDE_HUB_DATA_DIR: dataDir, CLAUDE_HUB_HOME_DIR: home, USERPROFILE: home, HOME: home });
 for (const key of Object.keys(process.env)) if (/^(CLAUDE_HUB_AGENT_RUNTIME|AI_HUB_STRUCTURED|HUB_STRUCTURED)/.test(key)) delete process.env[key];
+if (captureExtraEnv) Object.assign(process.env, captureExtraEnv);
 
 const req = rel => require(path.join(repo, rel));
 const UUID = '11111111-2222-4333-8444-555555555555';
@@ -71,6 +76,8 @@ function newRecord(mode, file, args, opts = {}) {
   const argList = (args || []).map((a, i, all) => (i > 0 && all[i - 1] === '-EncodedCommand' ? '<ENCODED>' + normalize(JSON.stringify(Buffer.from(String(a), 'base64').toString('utf16le'))) : normalize(a)));
   const rec = { mode, file: normalize(file), args: argList, cwd: normalize(opts.cwd),
     envKeys: Object.keys(env).sort(), env, onData: 0, writes: [], dataListeners: [] };
+  // 只在专门的用例里记（CAPTURE_PTY_INHERIT=1）：PTY 是否继承 ConPTY 光标（tests/unit-claude-pty-no-inherit-cursor.test.js）；基线比对不带这一项
+  if (process.env.CAPTURE_PTY_INHERIT === '1' && mode === 'pty') rec.inheritCursor = opts.conptyInheritCursor;
   (current ? current.spawns : records).push(rec);
   return rec;
 }
@@ -112,7 +119,7 @@ req('core/pty-host').spawnPty = (_pty, file, args, opts) => fakePty(newRecord('p
   native.ClaudeNativeSession = FakeClaudeNative;
 }
 
-const CASES = [
+const CASES = captureCases || [
   ['powershell', {}],
   ['claude', {}],
   ['claude', { resumeCCSessionId: UUID }],

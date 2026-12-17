@@ -62,7 +62,8 @@ function createOpenxCredential(opts = {}) {
     logger = console,
     runInEdge = capture.runInEdge,
     findEdgeFn = findEdge,
-    pageUrl = () => openxSource.downloadPageUrl(),
+    // 「检查更新」借登录会和本次点击另记的那 1 次浏览重复（与下载记账会话同样先开首页）。
+    pageUrl = () => { const u = openxSource.downloadPageUrl(); try { return new URL(u).origin + '/'; } catch (_) { return u; } },
     enabled = () => defaultEnabled(env),
     now = Date.now,
     budgetMs = openxSource.LOGIN_BUDGET_MS,

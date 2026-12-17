@@ -311,6 +311,13 @@ function sessionLine(session) {
 // 多源（R2）：API 源会话只列它所属那个源的模型（没有 companyGatewayId 的老会话 = 默认源）。
 function optionsForSession(options, session) {
   const list = Array.isArray(options) ? options : [];
+  // Qwen Code 卡片：选项是「<Hub 线路>/<模型>」，qwen 进程只带着启动时那条线路的模型，会话内只列同线路的（2026-12-17）。
+  // currentModel 取不到线路再看 fixedModel；清单里一个带线路前缀的都没有（读目录失败时的静态裸名表）才保留原表，
+  // 有前缀项时只给同线路的，哪怕为空（跨线路点了也切不成，审查 P2-1/P2-2）。
+  const lineOf = value => (/^(hub-[a-z]+)\//.exec(String(value || '')) || [])[1] || '';
+  const qwenLine = /^qwen(?:-resume)?$/.test(String(session?.kind || '')) ? lineOf(session?.currentModel?.id) || lineOf(session?.fixedModel) : '';
+  const sameLine = qwenLine ? list.filter(o => o && typeof o.id === 'string' && o.id.startsWith(qwenLine + '/')) : [];
+  if (qwenLine && (sameLine.length || list.some(o => lineOf(o?.id)))) return sameLine;
   const route = sessionRoute(session);
   if (!route || !list.some(o => o && o.route)) return list;
   const gatewayId = session?.companyGatewayId || 'default';

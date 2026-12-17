@@ -722,7 +722,7 @@ function createModelUiController({
   function dismissOwnedCodexPicker(sessionId, pending) {
     if (!pending?.ownsCodexPicker) return;
     const screen = commandText(sessionId);
-    if (parseCodexModelPicker(screen, sessions.get(sessionId)?._localCliModelOptions?.map(option => option.id)) || parseCodexReasoningPicker(screen) || parseCodexAdvancedReasoningPicker(screen)) {
+    if (parseCodexModelPicker(screen, pending.codexKnownIds || sessions.get(sessionId)?._localCliModelOptions?.map(option => option.id)) || parseCodexReasoningPicker(screen) || parseCodexAdvancedReasoningPicker(screen)) {
       writeTerminal(sessionId, '\x1b');
     }
   }
@@ -759,14 +759,17 @@ function createModelUiController({
       throw new Error('Codex 输入框有未发送内容或当前不在主提示符；请先处理后再切换模型');
     }
     await submitSlashCommand(sessionId, '/model', 'codex-picker');
-    const modelStep = await waitForScreen(sessionId, screen => parseCodexModelPicker(screen,
-      session.companyRoute === 'local' || session.cliApiProfileId ? session._localCliModelOptions?.map(model => model.id) : undefined), '等待 Codex 模型面板');
-    if (session._modelSwitchPending) session._modelSwitchPending.ownsCodexPicker = true;
+    // 公司模型 / 网关 / 自有接口线路的模型名（GLM-5.2-WX、glm-5.3-flash…）不在 Codex 官方名正则里：按本会话下拉清单认（2026-12-17，以前等满超时）。
+    const knownIds = session.companyRoute === 'local' || session.cliApiProfileId ? session._localCliModelOptions?.map(model => model.id)
+      : ['proxy', 'api'].includes(session.companyRoute) ? [...new Set([...sessionModelOptions(session).map(model => model.id), option.id].filter(Boolean))] : undefined;
+    const modelStep = await waitForScreen(sessionId, screen => parseCodexModelPicker(screen, knownIds), '等待 Codex 模型面板');
+    if (session._modelSwitchPending) { session._modelSwitchPending.ownsCodexPicker = true; session._modelSwitchPending.codexKnownIds = knownIds; }
     const target = modelStep.value.entries.find(entry => entry.value.toLowerCase() === option.id.toLowerCase());
     if (!target) {
       throw new Error('Codex 原生面板未列出该模型，目录可能刚刚变化，请重新打开后重试');
     }
-    writeTerminal(sessionId, pickerNavigationInput(modelStep.value.highlighted.number, target.number) + '\r');
+    // 从面板真正的光标行数起（当前模型可能不在下拉展示清单里、认不出，highlighted 会落到第一个认出的行，审查 P1）。
+    writeTerminal(sessionId, pickerNavigationInput((modelStep.value.cursor || modelStep.value.highlighted).number, target.number) + '\r');
     const effortStep = await waitForScreen(
       sessionId,
       screen => parseCodexReasoningPicker(screen, option.id),
@@ -934,6 +937,10 @@ function createModelUiController({
           throw new Error(prepared && prepared.message || '无法保护 Claude 的全局默认模型');
         }
         preferencePrepared = true;
+      }
+      // Qwen Code / ZCode 的终端方式（关了卡片）：没有可接管的原生会话，Hub 切不了；直说去终端里 /model，不再报「该 Codex 会话尚未接管」（2026-12-17）。
+      if (strategy === 'acp-native' && /^(?:qwen|glm)(?:-resume)?$/.test(String(session.kind || '')) && session.agentRuntime === 'pty' && !session.runtimeBackend && !session.cliRuntime) {
+        throw new Error('终端方式的会话请在终端里输入 /model 切换模型（或在设置里打开卡片方式后在这里切）');
       }
       const switched = strategy === 'acp-native'
         ? await (async()=>{const r=await ipcRenderer.invoke('codex:native-action',{sessionId,action:'configure',model:option.id});

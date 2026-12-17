@@ -148,14 +148,16 @@ test('检查更新永不触发内源下载记录；真正下载大版本（5.7.0
 
   await c.download();
   assert.equal(c.getState().phase, 'ready');
-  assert.equal(await settle(() => c.getState().openxRecord?.status === 'recorded'), true);
+  // 2026-12-17：本夹具没有版本索引，5.6.106 → 5.7.0 之间发布过几版核不了，只记目标版并如实显示「记了 1 版」，不说全部计入。
+  assert.equal(await settle(() => c.getState().openxRecord?.status === 'partial'), true);
+  assert.equal(c.getState().openxRecord.count, 1);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].version, '5.7.0');
   assert.equal(calls[0].packageId, 103);
   assert.equal(calls[0].packageTag, fx.tag);
   assert.equal(calls[0].pageUrl, `https://${SITE}/${fx.projectName}/download`);
   assert.equal(calls[0].kind, 'manual-update');
-  assert.ok(sent.some(s => s.openxRecord && s.openxRecord.status === 'recorded' && s.openxRecord.version === '5.7.0'));
+  assert.ok(sent.some(s => s.openxRecord && s.openxRecord.status === 'partial' && s.openxRecord.version === '5.7.0'));
   const diag = c.openxRecordDiagnostics();
   assert.equal(diag.stats.attempted, 1);
   assert.equal(diag.stats.succeeded, 1);
@@ -163,16 +165,19 @@ test('检查更新永不触发内源下载记录；真正下载大版本（5.7.0
   c.dispose();
 });
 
-// 2026-12-15：后台静默下载已去掉；小版本由用户点「检查更新」下载，同样计 1 次（manual-update），同版本不重复。
-test('小版本（5.6.106 → 5.6.107）用户点检查更新下载：计入内源下载一次，同版本不重复计数', async () => {
+// 2026-12-15：后台静默下载已去掉；小版本由用户点「检查更新」下载，同样计 1 次（manual-update）。
+// 2026-12-17：这次点击另记 1 次浏览（viewOnly 会话）；不带 force 的调用方（组件、手动完整包）仍按版本去重。
+test('小版本（5.6.106 → 5.6.107）用户点检查更新下载：计入内源下载一次 + 浏览一次，不带 force 的同版本不重复计数', async () => {
   const fx = makeFixture({ currentVersion: '5.6.106', targetVersion: '5.6.107' });
   const calls = [];
+  const views = [];
   const recorder = createOpenxDownloadRecorder({
     dataDir: fx.dataDir,
     env: ENV,
     fetchImpl: fx.fetchImpl,
     logger: { info() {}, warn() {} },
-    runSession: async target => {
+    runSession: async (target, opts) => {
+      if (opts && opts.viewOnly) { views.push(target); return { ok: true, method: 'edge-view' }; }
       calls.push(target);
       return { ok: true, method: 'dom-click', tookMs: 90 };
     },
@@ -201,8 +206,9 @@ test('小版本（5.6.106 → 5.6.107）用户点检查更新下载：计入内�
   assert.equal(calls.length, 1);
   assert.equal(calls[0].version, '5.6.107');
   assert.equal(calls[0].kind, 'manual-update');
+  assert.equal(await settle(() => views.length === 1), true, '这次点击记 1 次浏览');
 
-  // 同一版本再次调用 record：命中去重缓存，不再拉起无头浏览器。
+  // 同一版本再次调用 record（不带 force）：命中去重缓存，不再拉起无头浏览器。
   const dup = await recorder.record({ version: '5.6.107', file: fx.file });
   assert.equal(dup.status, 'recorded');
   assert.equal(dup.cached, true);

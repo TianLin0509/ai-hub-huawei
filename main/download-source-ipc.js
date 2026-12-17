@@ -5,7 +5,9 @@
 const sourceStatus = require('../core/app-update/source-status');
 
 // 各下载点的 spec 由组件模块自己登记到 core/app-update/download-points.js（编号或以「:」结尾的前缀）。
-function registerDownloadSourceIpc(ipcMain, { fetchImpl, env = process.env, openxRecorder = null, getOpenxRecorder = null } = {}) {
+// recordAppInstaller：HUB-H 本体「下载完整安装包」的记账（主进程 app-update-controller.recordManualDownload，按跨过的已发布版本各记 1 次）。
+// 2026-12-17 负责人定：本体手动完整包与普通下载同口径（N 个版本各 +1）；PPT Doctor 等组件下载点不在这里记，照旧由组件补记各记 1。
+function registerDownloadSourceIpc(ipcMain, { fetchImpl, env = process.env, openxRecorder = null, getOpenxRecorder = null, recordAppInstaller = null } = {}) {
   const resolveRecorder = () => openxRecorder || (typeof getOpenxRecorder === 'function' ? getOpenxRecorder() : null);
   const lookup = point => require('../core/app-update/download-points').lookup(point);
   // r59：进度总线 → 所有窗口（界面按 point 认领自己的进度条）。
@@ -69,7 +71,7 @@ function registerDownloadSourceIpc(ipcMain, { fetchImpl, env = process.env, open
     await require('electron').shell.openExternal(hit.url);
     const recorder = resolveRecorder();
     if (point === 'app-installer' && recorder && typeof recorder.record === 'function' && recorder.isEnabled?.()) {
-      void recorder.record({
+      const meta = {
         version: item.version,
         releaseId: hit.releaseId != null ? hit.releaseId : null,
         releaseVersion: hit.releaseVersion || '',
@@ -78,7 +80,11 @@ function registerDownloadSourceIpc(ipcMain, { fetchImpl, env = process.env, open
         projectName: hit.projectName || '',
         file: item.file,
         kind: 'manual-installer',
-      }).catch(() => {});
+      };
+      // 有本体记账就按跨版记（N 版各 +1）；没接上（单测、旧装配）才退回只记这一版。
+      const spanned = typeof recordAppInstaller === 'function' ? recordAppInstaller(meta) : null;
+      const recorded = spanned || recorder.record(meta);
+      void Promise.resolve(recorded).catch(() => {});
     }
     return { ok: true, via: 'openx', url: hit.url };
   }

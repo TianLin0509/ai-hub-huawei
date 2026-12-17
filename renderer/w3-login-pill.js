@@ -14,6 +14,10 @@
 
   let status = null, pill = null, panel = null, stepsOpen = null, ticker = null, confirmLogout = 0, compatFix = null;
   let welinkCollapsed = false, welinkSessionOpen = false, welinkPoll = null, welinkOnly = false, justOpened = false, welinkLocalErr = '';
+  // 「保存图片」（2026-12-17）：存过哪张码（按出码时间认），存失败的原因。换了新码后旧图作废，提示重新保存。
+  let welinkSaved = null, welinkSaveErr = '';
+  let QR_SAVE = false;
+  try { QR_SAVE = require('../core/company-assistant/welink').qrSaveEnabled() === true; } catch { QR_SAVE = false; }
   const busy = {}; // 本地按钮忙碌：{ key: startedAt }
   const side = { welink: null, codeagent: null, welinkOn: false };
 
@@ -34,6 +38,10 @@
       '.w3-wl-qr-info b{display:block;font-size:12px;color:var(--hw-text-1,#182431);}',
       '.w3-wl-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}',
       '.w3-wl-acts .w3-btn{height:26px;padding:0 10px;font-size:11px;}',
+      '.w3-wl-tip{margin-top:6px;color:var(--hw-text-3,rgba(24,36,49,.64));font-size:11px;line-height:1.45;}',
+      '.w3-wl-saved{margin-top:6px;font-size:11px;color:#277a2e;line-height:1.45;word-break:break-all;}',
+      '.w3-wl-saved.stale,.w3-wl-saved.err{color:var(--hw-text-2,rgba(24,36,49,.74));}',
+      '.w3-wl-link{border:0;background:none;padding:0;margin-left:6px;color:var(--hw-brand,#1f5fbf);font-size:11px;cursor:pointer;}',
       '.w3-wl-raw{margin-top:6px;font-size:11px;color:var(--hw-text-3,rgba(24,36,49,.64));}',
       '.w3-wl-raw pre{margin:4px 0 0;padding:6px;border-radius:6px;background:#fff;max-height:84px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:11px;}',
     ].join('');
@@ -381,17 +389,23 @@
     const p = f.progress || {};
     const failed = f.state === 'failed' || p.phase === 'failed';
     const scanned = !failed && p.phase === 'scanned';
-    const noQrYet = f.state === 'waiting' && !failed && !scanned && !f.qr && !f.garbled && p.phase !== 'waiting';
+    // 旧码到期、Hub 正在自动换新码（service.renewLogin）：不算失败，也不用本人点。
+    // 倒计时归零还没换上新码（CLI 慢）：旧码当作已作废，不再显示、不给存（Codex 审查 P1-3）。
+    const expired = f.state === 'waiting' && !failed && !scanned && !!f.qr && Number(f.qrExpiresAt) > 0 && Date.now() >= Number(f.qrExpiresAt);
+    const renewing = f.state === 'waiting' && !failed && !scanned && ((!!f.renewing && !f.qr) || expired);
+    const noQrYet = f.state === 'waiting' && !failed && !scanned && !renewing && !f.qr && !f.garbled && p.phase !== 'waiting';
     let qrHtml = '';
-    if (!failed && !scanned) {
+    if (!failed && !scanned && !renewing) {
       if (f.qr?.kind === 'blocks' || f.qr?.kind === 'data') qrHtml = `<img class="w3-wl-qr" src="${esc(f.qr.value)}" alt="WeLink 登录二维码">`;
       else if (f.qr?.kind === 'file') qrHtml = `<img class="w3-wl-qr" src="${esc('file:///' + String(f.qr.value).replace(/\\/g, '/'))}" alt="WeLink 登录二维码">`;
     }
     const cause = failed ? f.cause : null;
     const he = failed ? humanWelinkError(cause ? cause.title : (p.phase === 'failed' ? p.reason : f.error)) : { head: '', raw: '' };
     const elapsedSec = p.phase === 'waiting' ? (Number(p.elapsed) || 0) : secs(f.startedAt || Date.now());
-    const head = failed ? (cause ? t('登录没成功：{0}', cause.title) : (he.head || t('登录没成功，请重新获取二维码')))
+    const left = qrHtml && Number(f.qrExpiresAt) ? Math.max(0, Math.round((Number(f.qrExpiresAt) - Date.now()) / 1000)) : null;
+    const head = failed ? (cause?.id === 'qr-idle' ? cause.title : cause ? t('登录没成功：{0}', cause.title) : (he.head || t('登录没成功，请重新获取二维码')))
       : scanned ? t('已扫码，正在登录…')
+      : renewing ? t('二维码到期，正在换新码…')
       : f.state === 'finished' ? t('正在核对登录状态…')
       : f.queued ? t('排队中，即将获取二维码…')
       : noQrYet ? t('正在向 WeLink 要二维码…')
@@ -400,17 +414,29 @@
     const sub = failed ? (cause?.next || t('确认本机 WeLink 桌面端已打开且登录同一账号后，点「重新获取二维码」再试'))
       : scanned ? t('请在手机上确认登录')
       : f.state === 'finished' ? t('登录命令已结束，马上完成确认')
+      : renewing ? t('不用操作，几秒后出新码（第 {0} 张）', Number(f.round) || 2)
+      : left !== null ? t('{0} 后自动换新码 · 扫完自动接上', `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`)
       : t('已用 {0} 秒 · 扫完自动接上', elapsedSec);
-    const urlBtn = !scanned && !failed && /^https:\/\//i.test(f.url || '') ? `<button type="button" class="w3-btn ghost" data-w3="welink-url">${esc(t('浏览器打开'))}</button>` : '';
+    const urlBtn = !scanned && !failed && !renewing && /^https:\/\//i.test(f.url || '') ? `<button type="button" class="w3-btn ghost" data-w3="welink-url">${esc(t('浏览器打开'))}</button>` : '';
     const needClean = failed && (cause?.action === 'relogin-clean' || d.auth?.state === 'account-mismatch');
     const retryBtn = failed
       ? (needClean
         ? `<button type="button" class="w3-btn pri" data-w3="welink-clean">${esc(t('清除旧登录并重新扫码'))}</button><button type="button" class="w3-btn sec" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button>`
         : `<button type="button" class="w3-btn pri" data-w3="welink-retry">${esc(t('重新获取二维码'))}</button>`)
+      : renewing ? ''
       : `<button type="button" class="w3-btn sec" data-w3="welink-retry">${esc(noQrYet ? t('重新获取二维码') : t('换一张码'))}</button>`;
     const cliBtn = (failed || noQrYet) ? btn('welink-cli', t('命令行窗口登录'), 'sec', t('正在打开')) : '';
+    // 手机扫不了屏幕时：存成图片发到自己手机，在手机 WeLink 扫一扫里从相册识别。
+    const canSave = QR_SAVE && !!qrHtml && (f.qr?.kind === 'blocks' || /^data:image\/png/i.test(f.qr?.value || '') || /\.png$/i.test(f.qr?.kind === 'file' ? f.qr.value : ''));
+    const saveBtn = canSave ? btn('welink-save-qr', t('保存图片'), 'sec', t('保存中')) : '';
+    const savedNow = canSave && welinkSaved && welinkSaved.qrAt === f.qrAt;
+    const savedHtml = !canSave ? ''
+      : welinkSaveErr ? `<div class="w3-wl-saved err">${esc(welinkSaveErr)}</div>`
+      : savedNow ? `<div class="w3-wl-saved" title="${esc(welinkSaved.path)}">✓ ${esc(t('已存到「下载」：{0}', welinkSaved.name))}<button type="button" class="w3-wl-link" data-w3="welink-open-saved">${esc(t('打开文件夹'))}</button></div>`
+      : welinkSaved ? `<div class="w3-wl-saved stale">${esc(t('已换新码，刚才存的图作废；需要时再存一次'))}</div>`
+      : `<div class="w3-wl-tip">${esc(t('手机扫不了屏幕：保存图片发到自己手机，在 WeLink 扫一扫里从相册选图。码 5 分钟内有效，保存后尽快在手机上识别'))}</div>`;
     const rawHtml = he.raw ? `<details class="w3-wl-raw"><summary>${esc(t('原始报错'))}</summary><pre>${esc(he.raw)}</pre></details>` : '';
-    return `<div class="w3-wl-box" data-wl-stage="${failed ? 'failed' : qrHtml ? 'qr' : 'waiting'}"><div class="w3-wl-qr-wrap">${qrHtml}<div class="w3-wl-qr-info"><b>${esc(head)}</b><div class="w3-wl-sub">${esc(sub)}</div>${rawHtml}<div class="w3-wl-acts">${retryBtn}${cliBtn}${urlBtn}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div></div></div></div>`;
+    return `<div class="w3-wl-box" data-wl-stage="${failed ? 'failed' : qrHtml ? 'qr' : 'waiting'}"><div class="w3-wl-qr-wrap">${qrHtml}<div class="w3-wl-qr-info"><b>${esc(head)}</b><div class="w3-wl-sub">${esc(sub)}</div>${rawHtml}<div class="w3-wl-acts">${retryBtn}${saveBtn}${cliBtn}${urlBtn}<button type="button" class="w3-btn ghost" data-w3="welink-collapse">${esc(t('收起'))}</button></div>${savedHtml}</div></div></div>`;
   }
 
   function rowWelink() {
@@ -441,13 +467,14 @@
     const stText = running ? t('登录中…') : t('要登录');
     const stCls = running ? 'run' : 'warn';
     const detail = running
-      ? t('正在进行 WeLink 扫码登录 · 已用 {0} 秒', secs(f?.startedAt || busyStart || Date.now()))
+      ? t('正在进行 WeLink 扫码登录 · 已用 {0} 秒', secs(f?.sessionStartedAt || f?.startedAt || busyStart || Date.now()))
       : d.auth?.state === 'account-mismatch' ? t('命令行账号与电脑 WeLink 不一致，需重新登录')
       : d.auth?.state === 'signed-out' ? t('已退出 WeLink 登录，需要时点此重新登录')
       : t('独立账号，不共用 w3 登录');
     const cleanAttr = d.auth?.state === 'account-mismatch' ? '1' : '';
+    // 收起后还在扫码：给「查看二维码」，直接展开当前这张码，不重新要码（Codex 审查 P1-4）。
     const act = running
-      ? btn('check-welink', t('检查'), 'ghost', t('检查中'))
+      ? (welinkCollapsed ? `<button type="button" class="w3-btn pri" data-w3="welink-expand">${esc(t('查看二维码'))}</button>` : '') + btn('check-welink', t('检查'), 'ghost', t('检查中'))
       : btn('check-welink', t('检查'), 'ghost', t('检查中')) + `<button type="button" class="w3-btn pri" data-w3="fix-welink" data-clean="${cleanAttr}">${esc(t('登录 WeLink'))}</button>`;
     return row('W', 'wl', 'WeLink', stText, stCls, detail, '', act) + welinkLoginBox(d, v);
   }
@@ -542,6 +569,7 @@
     welinkCollapsed = false;
     welinkSessionOpen = true;
     welinkLocalErr = '';
+    welinkSaved = null; welinkSaveErr = '';
     const prevFlow = side.welink?.loginFlow;
     if (side.welink && (restart || clean || !prevFlow || prevFlow.state === 'failed' || prevFlow.state === 'ok' || prevFlow.progress?.phase === 'failed')) {
       side.welink = { ...side.welink, loginFlow: null };
@@ -611,8 +639,18 @@
     if (a === 'welink-clean') return startWelinkLogin({ clean: true });
     if (a === 'welink-retry') return startWelinkLogin({ restart: true });
     if (a === 'welink-cli') return run('welink-cli', async () => { welinkCollapsed = false; await ipcRenderer.invoke('company-assistant:login-cli'); await refreshSide(); });
+    if (a === 'welink-save-qr') return run('welink-save-qr', async () => {
+      welinkSaveErr = '';
+      let r = null;
+      try { r = await ipcRenderer.invoke('company-assistant:save-login-qr'); } catch (e) { r = { ok: false, error: e?.message }; }
+      if (r?.ok && r.path) welinkSaved = { path: r.path, name: r.name, qrAt: r.qrAt };
+      else { welinkSaved = null; welinkSaveErr = t('没存上：{0}', r?.error || t('请重试')); }
+      await refreshSide();
+    });
+    if (a === 'welink-open-saved') { if (welinkSaved?.path) require('electron').shell.showItemInFolder(welinkSaved.path); return; }
     if (a === 'welink-url') { const url = side.welink?.loginFlow?.url || ''; if (/^https:\/\//i.test(url)) void require('electron').shell.openExternal(url); return; }
     if (a === 'install-welink') return run('install-welink', async () => { await ipcRenderer.invoke('company-assistant:install-cli'); await refreshSide(); });
+    if (a === 'welink-expand') { welinkCollapsed = false; welinkSessionOpen = true; renderPanel(); syncWelinkPoll(); return; }
     if (a === 'welink-collapse') { welinkCollapsed = true; welinkSessionOpen = false; renderPanel(); return; }
     if (a === 'fix-ca') return run('fix-ca', async () => { await ipcRenderer.invoke('codeagent-pool:personal-login'); await refreshSide(); });
   }

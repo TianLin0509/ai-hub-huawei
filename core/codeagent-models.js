@@ -273,9 +273,10 @@ function iconModelId(session) {
 // - 同一家（例如 Auto 在大小模型间分流）：保留用户选的，避免 Auto 被钉成某个具体模型。
 const pendingModelSwitches = new Map();
 const pendingSettingsOnly = new Map();
-function expectModelSwitch(sessionId, modelId, { settingsOnly = false } = {}) {
+function expectModelSwitch(sessionId, modelId, { settingsOnly = false, verbatim = false } = {}) {
   if (!sessionId) return;
-  const id = normalizeModel(modelId);
+  // verbatim：这个名字是会话下拉清单里列着的（含 qwen / kimi），原样核对，不再套「别的 CLI 模型」归一成默认 GLM（2026-12-17 审查 P1-3）。
+  const id = verbatim ? clean(modelId) : normalizeModel(modelId);
   if (settingsOnly) pendingSettingsOnly.set(sessionId, { model: id, after: Date.now() });
   else pendingSettingsOnly.delete(sessionId);
   // Auto permits backend routing, but its selection still needs a freshness
@@ -334,7 +335,7 @@ function observeModel(session, value, { at = Date.now(), resolveSwitch = null, f
   if (settingsOnly && (!Number.isFinite(at) || at < settingsOnly.after)) return null;
   // 回答记录可能补上线路前缀；账号清单唯一对回所选项时，不误报切换失败。
   const observedMatches = wanted => {
-    if (wanted.toLowerCase() === normalizeModel(id).toLowerCase()) return true;
+    if (wanted.toLowerCase() === id.toLowerCase() || wanted.toLowerCase() === normalizeModel(id).toLowerCase()) return true;
     if (wanted.split('/').pop().toLowerCase() !== id.split('/').pop().toLowerCase() || typeof resolveSwitch !== 'function') return false;
     try { return clean(resolveSwitch(id)).toLowerCase() === wanted.toLowerCase(); } catch { return false; }
   };

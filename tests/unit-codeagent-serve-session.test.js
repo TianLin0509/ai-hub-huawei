@@ -685,6 +685,61 @@ test('后台终端：按需打开，离开后保温，再回来复用，关闭�
   await until(() => session.runtime.state === 'completed', '终端关闭后继续');
 });
 
+// #2874：卡片这一轮在跑时点过「后台」再切去别的会话，保温到期（真机 3 分钟）不能把后台终端关掉——
+// 旧代码到点直接关（只顺延斜杠命令），用户回来要重开终端，真机上这一轮还会被打断。答完后照常按保温期关。
+test('#2874 后台终端保温到期时这一轮还在跑：不关，顺延到答完后再关', async t => {
+  const { serve, session, terminals } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('跑到一半'); };
+  await session.send('长任务').catch(() => {});
+  await until(() => agentText(session), '开始输出');
+  await session.attachTerminal({});
+  session.detachTerminal({ delayMs: 20 });
+  await wait(150);
+  assert.ok(!terminals[0].killed, '在跑时到点不能关后台终端');
+  assert.equal(session.turnInFlight(), true);
+  serve.reply('跑完了'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '本轮完成');
+  await until(() => terminals[0].killed, '答完后按保温期关闭', 3000);
+});
+
+test('#2874 后台终端里发起的活在跑（服务端报忙、不是卡片这一轮）：到点也不关', async t => {
+  const { serve, session, terminals } = await setup(t);
+  await session.attachTerminal({});
+  serve.busy();
+  await until(() => session.client?.busyWithoutPrompt === true, '服务端报忙');
+  session.detachTerminal({ delayMs: 20 });
+  await wait(150);
+  assert.ok(!terminals[0].killed, '服务端还在跑这个会话时不关');
+  serve.idle();
+  await until(() => terminals[0].killed, '空闲后关闭', 3000);
+});
+
+// 审查 P1（Codex）：忙标记卡住时不能让后台终端永久留着——结果不明的一轮、漏了空闲事件的服务端忙标记，30 分钟没动静就照常收。
+test('#2874 审查 P1-1：这一轮结果不明且 30 分钟没事件，到点照常关后台终端；不到 30 分钟仍留着', async t => {
+  const { serve, session, terminals } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('跑到一半'); };
+  await session.send('长任务').catch(() => {});
+  await until(() => agentText(session), '开始输出');
+  await session.attachTerminal({});
+  assert.equal(session.terminalKeepBusy(Date.now() + 31 * 60 * 1000), true, '正常在跑的长任务超过 30 分钟也照样留着');
+  session.client.pending.unknown = true;
+  assert.equal(session.turnInFlight(), true);
+  assert.equal(session.turnStuck(), true);
+  assert.equal(session.terminalKeepBusy(Date.now()), true, '刚卡住（有近事件）还留着');
+  const later = Date.now() + 31 * 60 * 1000;
+  assert.equal(session.terminalKeepBusy(later), false, '卡住 30 分钟没事件就不再为它留终端');
+});
+
+test('#2874 审查 P1-2：斜杠命令路由开着、服务端忙标记卡住 30 分钟没事件，不再无限顺延', async t => {
+  const { serve, session } = await setup(t);
+  await session.attachTerminal({});
+  session.liteParity = { ...(session.liteParity || {}), slashRoute: true };
+  serve.busy();
+  await until(() => session.client?.busyWithoutPrompt === true, '服务端报忙');
+  assert.equal(session.terminalKeepBusy(Date.now()), true, '刚报忙：顺延（保留斜杠命令原有行为）');
+  assert.equal(session.terminalKeepBusy(Date.now() + 31 * 60 * 1000), false, '忙标记卡住 30 分钟没事件：不再顺延');
+});
+
 test('R-03：仅事件流断线不清当前轮次，重连后的最终输出完整归档且不重发', async t => {
   const { serve, session } = await setup(t);
   const notices = [];

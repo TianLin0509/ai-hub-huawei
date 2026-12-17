@@ -147,11 +147,16 @@
   }
   // 「去内源下载完整包」（O④）：先按这一版的安装包名在内源上找（download-source:open），找不到用最近的内源完整包，再不行说明原因。
   async function openManual() {
+    // 计数（2026-12-17 负责人定：本体完整包按跨过的已发布版本各 +1）：内源命中由主进程 download-source:open 记；
+    // 界面自己打开最近完整包（直链或内源找不到时的备用包）时，打开后按实际打开的那个包记一次——此前备用包这条漏记。
+    // 等系统确认链接已打开再记；打不开（浏览器起不来）就抛给外层按钮的出错处理，不记。
+    const openFull = async () => { const pkg = state?.fullPackage ? { ...state.fullPackage } : null; await shell.openExternal(fullPackageUrl());
+      if (pkg) void ipcRenderer.invoke('app-update:record-manual', pkg).catch(() => {}); return true; };
     const direct = manualDownload();
-    if (direct && direct.direct) { shell.openExternal(direct.url); return true; }
+    if (direct && direct.direct) return openFull();
     const viaOpenx = await ipcRenderer.invoke('download-source:open', { point: 'app-installer' }).catch(() => null);
     if (viaOpenx && viaOpenx.ok) return true;
-    if (fullPackageUrl()) { shell.openExternal(fullPackageUrl()); return true; }
+    if (fullPackageUrl()) return openFull();
     // 2026-11-29：找不到具体安装包时也打开免登录下载页（上面列着最近的完整安装包），同时说明原因。
     const page = manualPackagePageUrl();
     if (page) shell.openExternal(page);
@@ -162,7 +167,7 @@
   // 受保护目录（Program Files）或免安装版时，说清为什么、下一步做什么（O②③）。
   function installHint(plan) {
     if (!plan) return '';
-    if (plan.portable) return '<div class="au-msg warn" data-au-hint="portable">这台电脑用的是免安装版，这一版要换运行库，安装程序会装到另一处、原来的目录仍是旧版。请点「下载新的免安装包」，解压覆盖原目录（数据不在程序目录里，不会丢）。</div>';
+    if (plan.portable) return `<div class="au-msg warn" data-au-hint="portable">这台电脑用的是免安装版，这一版需要完整安装包${plan.fullReason ? `（${esc(String(plan.fullReason).replace(/，需要完整安装包$/, ''))}）` : ''}，安装程序会装到另一处、原来的目录仍是旧版。请点「下载新的免安装包」，解压覆盖原目录（数据不在程序目录里，不会丢）。</div>`;
     if (plan.protectedDir) return '<div class="au-msg warn" data-au-hint="protected">程序装在受保护的目录（安装时选了「所有用户」，例如 Program Files），每次更新都要管理员授权。电脑没有管理员权限时更新会失败：请点下面的「下载完整安装包」重装一次，安装时选「仅为我安装」，以后就能自动更新（数据不会丢）。</div>';
     return '';
   }
@@ -306,6 +311,8 @@
       const rec = s.openxRecord;
       if (rec && rec.status === 'recorded' && (!latest || String(rec.version) === String(latest.version))) {
         body += '<div class="au-msg ok" data-au-openx-recorded>已为你同步计入内源社区下载记录，感谢支持 AI HUB！</div>';
+      } else if (rec && rec.status === 'partial' && rec.count > 0 && (!latest || String(rec.version) === String(latest.version))) {
+        body += `<div class="au-msg info" data-au-openx-partial>已为你同步计入 ${Number(rec.count) || 0} 个版本的内源社区下载记录。</div>`;
       }
       const manualR = s.needsAdmin ? manualDownload() : null;
       // #579：待重启时也能在更新窗里再「检查更新」（正在确认、正在换包、刚没查成——旁边已有「重试」——时不放）。
@@ -436,13 +443,7 @@
       }
       else if (action === 'manual') {
         // r58：在浏览器里打开公司内源上的安装包；内源没有或连不上时说明原因。
-        const target = manualDownload();
-        if (target) {
-          const opened = await openManual();
-          if (opened && target.direct && state?.fullPackage) {
-            void ipcRenderer.invoke('app-update:record-manual', state.fullPackage).catch(() => {});
-          }
-        }
+        if (manualDownload()) await openManual();
       }
     } catch (error) {
       state = { ...state, phase: 'error', error: error.message };
@@ -693,7 +694,7 @@
       const act = event.target.closest('[data-au-t]')?.dataset.auT;
       if (!act) return;
       el.remove();
-      if (act === 'manual') void openManual();
+      if (act === 'manual') void openManual().catch(() => {});
       else if (act === 'retry') { openDialog(); void ipcRenderer.invoke('app-update:check'); }
     });
     document.body.appendChild(el);
