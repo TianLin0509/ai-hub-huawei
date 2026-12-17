@@ -98,7 +98,8 @@ const ROOT = path.resolve(__dirname, '..');
     await c.send('Page.captureScreenshot', { format: 'png' }).then(r => fs.writeFileSync(path.join(shots, '20261129-manual-update-detected.png'), Buffer.from(r.data, 'base64')));
     for (const [name, online, manual, kind, useManual] of [
       ['在线版本更高时保留下载更新', '5.6.1001', version, 'incremental', false],
-      ['在线与手动同版本时保留下载更新', version, version, 'incremental', false],
+      // 12-17（84fcb3065）：同版时直接用本机已验签的包「安装并重启」，不再从网上重下一遍。
+      ['在线与手动同版本时用本机包安装', version, version, 'incremental', true],
       ['手动版本更高且可增量安装时才显示手动卡片', '5.6.998', version, 'incremental', true],
       ['手动版本更高但需完整安装包时仍保留在线更新', '5.6.998', '5.6.1000', 'full', false],
     ]) {

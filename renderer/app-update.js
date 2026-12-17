@@ -108,7 +108,8 @@
   function manualPackageVisible(s) {
     if (!s?.manualPackage || ['downloading', 'ready', 'applying'].includes(s.phase)) return false;
     if (s.phase !== 'available') return true;
-    try { return s.manualPackage.kind === 'incremental' && require('../core/app-update/manifest').compareVersions(s.manualPackage.version, s.latest?.version) > 0; }
+    // 同版也显示本机包（12-17）：检查更新查到的正是这一版时，直接用已验签的本机包安装，不另下。
+    try { return s.manualPackage.kind === 'incremental' && require('../core/app-update/manifest').compareVersions(s.manualPackage.version, s.latest?.version) >= 0; }
     catch (_) { return false; }
   }
 
@@ -253,10 +254,10 @@
       // 2026-11-25：内源连得上、新版还在准备——平静一行，不让用户重试或反馈；有更新的完整安装包时给下载按钮。
       const manualP = manualDownload();
       body += `<div class="au-msg info" data-au-pending>暂时没有可安装的新版本，稍后再点「检查更新」即可。</div>${fullPackageLine()}`;
-      foot = `${manualP ? `<button class="au-btn" data-au="manual">${esc(manualP.label)}</button>` : ''}<button class="au-btn" data-au="close">好的</button>`;
+      foot = `${manualP ? `<button class="au-btn" data-au="manual">${esc(manualP.label)}</button>` : ''}<button class="au-btn" data-au="retry" data-au-recheck>检查更新</button><button class="au-btn primary" data-au="close">好的</button>`;
     } else if (s.phase === 'none') {
       body += `<div class="au-msg ok">已是最新版本 v${esc(s.current)}。</div>${sourceLine()}`;
-      foot = '<button class="au-btn" data-au="close">好的</button>';
+      foot = '<button class="au-btn" data-au="retry" data-au-recheck>检查更新</button><button class="au-btn primary" data-au="close">好的</button>';
     } else if (s.phase === 'available') {
       if (latest && latest.notes && latest.notes.length) body += `<div class="au-section">本次更新</div>${notesHtml(latest)}`;
       body += installHint(plan);
@@ -625,7 +626,9 @@
       // 从菜单点开只算「看过」（清红点、不再自动弹）；不设 revealed——那是升级没成专用的，设了会把末位版的左上角、底栏、侧栏又点亮（2026-12-05 审查 P2-1）。
       if (version) { writeKey(SEEN_KEY, version); writeKey(PROMPTED_KEY, version); renderUnread(); }
       openDialog();
-      // 2026-12-15（总负责人 #1738）：打开窗口不自动查；窗口里显示「检查更新」按钮，用户点了才连内源查 +（有新版时）下载。
+      // 12-15 起不再后台定时查，若点菜单只开窗口，查过一次「已是最新」后界面会一直定格到重启（v5.6.340 起，#update-recheck）。
+      // 下载中 / 已就绪 / 正在应用时由主进程 check() 自己守住，不会打断。被动打开窗口（底栏版本号等）仍不自动查。
+      void ipcRenderer.invoke('app-update:check').catch(() => {});
     });
     menu.appendChild(item);
   }

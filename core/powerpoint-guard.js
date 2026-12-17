@@ -49,7 +49,7 @@ function denyRules() {
   }
   return [...out];
 }
-const DENY = Object.freeze(denyRules());
+const DENY = Object.freeze(require('./permission-rule-lint').keepValid(denyRules(), 'powerpoint-guard'));
 
 function enabled(env = process.env) { return String((env && env.AI_HUB_PPT_HOOK) ?? process.env.AI_HUB_PPT_HOOK ?? '') !== '0'; }
 

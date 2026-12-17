@@ -31,7 +31,8 @@ function sharedServeSettings(dataDir, { env = process.env, fsModule = fs, upload
   try { upload = uploadDeny() || []; } catch { upload = []; }
   if (!upload.length) return { file: ppt.serveSettingsFile(dataDir, { env, fsModule }), required: false };
   if (!dataDir) return { file: '', required: false };
-  const body = JSON.stringify({ permissions: { deny: [...(ppt.enabled(env) ? ppt.DENY : []), ...upload] } }, null, 2);
+  const deny = require('./permission-rule-lint').keepValid([...(ppt.enabled(env) ? ppt.DENY : []), ...upload], 'serve-guard');
+  const body = JSON.stringify({ permissions: { deny } }, null, 2);
   const file = path.join(dataDir, 'member-card-settings', PREFIX + crypto.createHash('sha256').update(body).digest('hex').slice(0, 12) + '.json');
   try {
     let same = false;

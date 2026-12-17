@@ -174,5 +174,7 @@ test('内源新版清单还没上来（pending）：一行平静提示，不红�
   const html = await render({ phase: 'none', pending: true, current: version, latest: null, plan: null, internalSource: row, checks: [row], attempts: [] }, true);
   assert.match(html, /data-au-pending/);
   assert.match(html, /暂时没有可安装的新版本/);
-  assert.doesNotMatch(html, /au-msg bad|一键反馈|data-au="retry"|已是最新版本|版本清单/);
+  // 12-17：文案说「稍后再点『检查更新』」，底栏就给「检查更新」按钮（不叫「重试」，不红）。
+  assert.doesNotMatch(html, /au-msg bad|一键反馈|>重试<|已是最新版本|版本清单/);
+  assert.match(html, /data-au="retry" data-au-recheck>检查更新</);
 });

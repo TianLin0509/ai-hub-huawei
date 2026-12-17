@@ -1022,7 +1022,9 @@ function createAppUpdateController({ app, config, dataDir, currentVersion, sendT
   // 不自动下载的情形：已是最新 / 没查成 / 免安装版遇到完整安装包（要用户自己去下免安装包）/ 回退后固定在旧版。
   async function checkByUser() {
     const checked = await check({ silent: false });
-    if (checked && checked.phase === 'available' && !pinned && plan && ['incremental', 'full'].includes(plan.kind) && !plan.portable) {
+    // 本机已认出同版（或更新）的手动更新包：不再从网上重下一遍，窗口照旧给「安装并重启」（12-17 审查 P1）。
+    const mp = state.manualPackage, hasLocal = !!(mp && mp.signatureValid && mp.kind === 'incremental' && checked?.latest?.version && compareVersions(mp.version, checked.latest.version) >= 0);
+    if (checked && checked.phase === 'available' && !pinned && !hasLocal && plan && ['incremental', 'full'].includes(plan.kind) && !plan.portable) {
       void download().catch(error => { logger.warn?.('[app-update] 检查后下载出错：', error.message); emit({ phase: 'error', error: `下载更新失败：${error.message}` }); });
       return view();
     }

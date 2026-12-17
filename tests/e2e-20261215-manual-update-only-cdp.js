@@ -4,7 +4,7 @@
 //         放着 WATCH_MS（默认 10 分钟）不动，对内源主机的请求数必须为 0。数据目录里预置老用户状态：
 //         自动更新开关没关过（默认开）、AI_HUB_QUIET_UPDATE=1、待补记队列里留着一条历史版本补记——都不能触发请求。
 //   B 段：把更新源换成本机假内源（AI_HUB_UPDATE_SOURCES），先放 IDLE_B_MS（默认 90 秒）确认 0 请求，
-//         再在真实界面点一次设置菜单「检查更新」：恰好 1 次查询（清单）+ 1 次下载（更新包），走到「已就绪」。
+//         再在真实界面点一次设置菜单「检查更新」：恰好 1 次查询（清单）+ 1 次下载（更新包），走到「已就绪」（12-17 起点菜单即查，不再经窗口按钮）。
 // 旧代码（v5.6.338 及以前）上：启动 20 秒自动查、3/6/8 分钟后台补记，A、B 段都会失败。
 // 用法：node tests/e2e-20261215-manual-update-only-cdp.js
 //   HUB_TEST_ENTRY=<另一份代码目录> 用别的代码跑（验证旧代码失败）；WATCH_MS / IDLE_B_MS 可缩短做冒烟（交付证据必须用默认 10 分钟）。
@@ -175,7 +175,8 @@ async function phaseB(root) {
   packPayload(fresh, gzFile);
   const gz = fs.readFileSync(gzFile);
   const installer = crypto.randomBytes(2048);
-  const electronVersion = JSON.parse(fs.readFileSync(path.join(REPO, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
+  // worktree 自身没有 node_modules 时按模块解析（NODE_PATH）找 electron 版本。
+  const electronVersion = (() => { try { return JSON.parse(fs.readFileSync(path.join(REPO, 'node_modules', 'electron', 'package.json'), 'utf8')).version; } catch (_) { return require('electron/package.json').version; } })();
   const manifest = { schema: 1, product: 'test', version: next, publishedAt: new Date().toISOString(), notes: ['测试小版本'],
     runtime: { electron: electronVersion, native: {} },
     incremental: { file: `H-${next}-update.gz`, bytes: gz.length, sha256: sha(gz) },
@@ -198,6 +199,13 @@ async function phaseB(root) {
     console.log(`[${stamp()}] B 段：隔离 Hub 已启动，先放 ${Math.round(IDLE_B_MS / 1000)} 秒不动…`);
     await sleep(IDLE_B_MS);
     check(`B：放着 ${Math.round(IDLE_B_MS / 1000)} 秒不点，对更新源的请求为 0`, reqs.length === 0, reqs.map(r => r.url).join(', ') || '0 个');
+    // 被动打开更新窗口（底栏版本号等入口用的 window.__appUpdate.open）：只开窗、不连更新源；看完关掉。
+    const passiveBefore = reqs.length;
+    const opened = await c.eval(`(() => { if (!window.__appUpdate) return false; window.__appUpdate.open(); return !!document.querySelector('dialog.app-update-dialog[open]'); })()`).catch(() => false);
+    await sleep(3000);
+    if (!process.env.HUB_TEST_ENTRY) check('B：被动打开更新窗口不连更新源', opened && reqs.length === passiveBefore, `窗口${opened ? '已开' : '没开'}，${reqs.length - passiveBefore} 个请求`);
+    await c.eval(`document.querySelector('dialog.app-update-dialog[open] [data-au="close"]')?.click()`).catch(() => {});
+    await sleep(500);
     const before = reqs.length;
     // 真实界面：设置菜单里的「检查更新」（renderer/app-update.js addMenuEntry）。
     let clicked = false;
@@ -206,16 +214,12 @@ async function phaseB(root) {
       if (!clicked) await sleep(500);
     }
     check('B：设置菜单里有「检查更新」并已点击', clicked);
-    // 新版（#1738）：从菜单打开更新窗口本身不查；窗口里有「检查更新」按钮，用户点了才查 +（有新版时）下载。
-    // 旧版点菜单就会查，所以这里窗口里若没有按钮（已经在查 / 已查到）就不再点。
+    // 12-17（#update-recheck）：菜单写的是「检查更新」，点了就真查一次（查 +（有新版时）下载），不用再点窗口里的按钮。
+    // （12-15 版本是「点菜单只开窗口、窗口里再点检查更新」，查过一次「已是最新」后界面会定格到重启，已改。）
     await sleep(3000);
-    await shot(c, '更新窗-刚打开');
-    const openOnly = reqs.length - before;
-    const btn = await c.eval(`(() => { const b = document.querySelector('dialog.app-update-dialog[open] [data-au="retry"]'); if (!b || !/检查更新/.test(b.textContent)) return false; b.click(); return true; })()`).catch(() => false);
-    if (!process.env.HUB_TEST_ENTRY) {
-      check('B：只打开更新窗口不连更新源', openOnly === 0, `${openOnly} 个`);
-      check('B：更新窗口里有「检查更新」按钮并已点击', btn);
-    }
+    await shot(c, '更新窗-点菜单后');
+    const viaMenu = reqs.length - before;
+    if (!process.env.HUB_TEST_ENTRY) check('B：点菜单「检查更新」就真连更新源查一次', viaMenu >= 1, `${viaMenu} 个`);
     let st = null;
     for (const end = Date.now() + 60000; Date.now() < end;) {
       st = await c.eval(`window.__appUpdate && window.__appUpdate.state()`).catch(() => null);

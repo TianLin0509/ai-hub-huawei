@@ -4,8 +4,10 @@
 // 起因：12-11 往 CodeAgent 注入了括号不配对的 permissions.deny，真实会话刷满「Invalid permission rule」「Mismatched parentheses」
 // （用户看到的是「后台大量乱码」），单测和替身冒烟都没拦住。判定规则统一用 scripts/release-warn-scan.js 的 scanText。
 //
-// 走产品真实的注入路径（不手写简化版 settings），三个会话各对应一种卡片会话：
-//   shared  普通卡片会话：共享 serve，叠加 PowerPoint 拦截设置（core/powerpoint-guard.js serveSettingsFile）+ 会话身份提示
+//   shared  普通卡片会话：共享 serve，叠加设置取法同产品（core/serve-guard-settings.js sharedServeSettings）：PowerPoint 拦截
+//           + 受限电脑上的上传拦截（这里固定注入 hub-probe.invalid 的上传规则，不论本机受不受限，让上传规则必定进 --settings；
+//           2026-12-17 起：此前只带 PowerPoint 拦截，349 的非法「:*」规则因此没被发版冒烟测到）
+//           公开版没有这个模块时跳过这一种
 //   member  组队/群聊卡片成员：成员专用 serve，镜像用户目录 + 成员 deny 叠加设置（core/member-card-serve.js acquireMemberCardHost），
 //           「每步确认」档由守卫作答（这里一律放行，本条只看告警）
 //   avatar  分身：无 MCP 镜像 serve（core/avatar-card-serve.js）；用户没登记 MCP 时产品就借共享 serve，这里同样
@@ -13,7 +15,7 @@
 //
 //   node tests/e2e-release-codeagent-warn-real.js [--command <codeagent 路径>] [--model deepseek-v4.1-flash-1017] [--provider w3]
 //        [--data-dir <Hub 数据目录，默认临时隔离目录>] [--timeout-sec 180]
-// 退出码：0 = 三个会话都回复了且没有命中；1 = 有命中、有会话没回复或出错。命中行逐条打印（WARNING 开头），
+// 退出码：0 = 各会话都回复了且没有命中；1 = 有命中、有会话没回复或出错。命中行逐条打印（WARNING 开头），
 // 最后一行是 JSON 摘要：{ ok, sessions, firstTokenSec, replied, hits, top }。
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -62,9 +64,24 @@ const base = (d => (fs.mkdirSync(d, { recursive: true }), fs.mkdtempSync(path.jo
 const dataDir = arg('--data-dir') ? path.resolve(arg('--data-dir')) : path.join(base, 'hub-data');
 fs.mkdirSync(dataDir, { recursive: true });
 
-// 三种卡片会话的 serve，取法与 core/session-manager.js createCodeAgentServeDriver 一致，只多了 spawnImpl（管道收输出）。
-const sharedHost = () => hostMod.acquireHost(withPipe({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
-  disabledMcp: [], settingsFile: require('../core/powerpoint-guard').serveSettingsFile(dataDir, { env }), settingsOptional: true }));
+// 各种卡片会话的 serve，取法与 core/session-manager.js createCodeAgentServeDriver 一致，只多了 spawnImpl（管道收输出）。
+const PROBE_HOSTS = ['upload.hub-probe.invalid'];
+let bridgeCard = null;
+const probeSettingsDir = path.join(base, 'probe-settings');
+// 设置文件里必须真的有探针主机的上传规则（被剔光、注入失败都算失败，审查 P1-3）。
+const mustCarryUpload = (file, label) => {
+  const deny = JSON.parse(fs.readFileSync(file, 'utf8')).permissions.deny || [];
+  const n = deny.filter(r => String(r).includes(PROBE_HOSTS[0])).length;
+  const want = bridgeCard.uploadDeny(PROBE_HOSTS).length;
+  if (n !== want) throw new Error(`${label} 设置里上传规则 ${n} 条，应为 ${want} 条：${file}`);
+  console.log(`SETTINGS ${label} ${path.basename(file)} deny=${deny.length} upload=${n}`);
+};
+const sharedSettings = () => require('../core/serve-guard-settings').sharedServeSettings(bridgeCard ? probeSettingsDir : dataDir, { env,
+  ...(bridgeCard ? { uploadDeny: () => bridgeCard.uploadDeny(PROBE_HOSTS) } : {}) });
+const sharedHost = () => { const s = sharedSettings(); if (s.failed) throw new Error(s.failed);
+  if (bridgeCard) { if (!s.required) throw new Error('共享 serve 设置没带上传拦截'); mustCarryUpload(s.file, 'shared'); }
+  return hostMod.acquireHost(withPipe({ command: config.command, configDir: config.configDir, configDirEnv: config.configDirEnv, cwd: config.configDir, env,
+    disabledMcp: [], settingsFile: s.file, settingsOptional: !s.required })); };
 const KINDS = {
   shared: sid => ({ host: sharedHost(), permissionMode: 'bypassPermissions', systemPrompt: require('../scripts/hub-identity').promptSection(sid) }),
   member: (sid, cwd) => ({
@@ -74,6 +91,15 @@ const KINDS = {
     host: require('../core/avatar-card-serve').acquireAvatarCardHost({ config, env, dataDir, shared: sharedHost,
       acquire: (prefix, options, prepare) => hostMod.acquireMirrorHost(prefix, withPipe(options), prepare) }).host,
     permissionMode: 'bypassPermissions', systemPrompt: require('../scripts/hub-identity').promptSection(sid) }),
+};
+if (bridgeCard) KINDS.bridge = (sid, cwd) => {
+  // 不传 allow / hubOff：按产品默认白名单精简 MCP（空数组在产品里表示不筛选，Antigravity 审查 P1-4）。
+  const host = bridgeCard.acquireBridgeCardHost({ config, env, dataDir: path.join(base, 'bridge-data'), cwd,
+    settingsFileOf: () => { const file = bridgeCard.writeSettings(probeSettingsDir, { env, hosts: PROBE_HOSTS }); mustCarryUpload(file, 'bridge'); return file; },
+    acquire: (options, prepare) => hostMod.acquireBridgeHost(withPipe(options), prepare) });
+  // 同 session-manager：取到主机就看镜像有没有建成，没建成不起这台 serve（产品改走终端）。
+  if (host.bridgeHomeIssue) throw new Error('通道卡片镜像没建成（产品会改走终端）：' + host.bridgeHomeIssue);
+  return { host, ...bridgeCard.sessionOptions({ gate: async () => ({ decision: 'allow' }) }), systemPrompt: '' };
 };
 
 async function runSession(kind) {
@@ -130,15 +156,18 @@ async function runSession(kind) {
 async function cleanup() {
   try { hostMod.shutdownHosts(); } catch { /* 尽力 */ }
   await sleep(2000);
-  if (arg('--data-dir')) return; // 用户指定的数据目录不删
   let clean = true;
-  const mirrorRoot = path.join(dataDir, 'member-card-settings');
-  let names = [];
-  try { names = fs.readdirSync(mirrorRoot); } catch { /* 没建镜像 */ }
-  for (const name of names) {
-    if (!/^home-/.test(name) || name.endsWith('.owner')) continue;
-    try { if (!cardServe.clearMirror(path.join(mirrorRoot, name))) clean = false; } catch { clean = false; }
+  const roots = [path.join(base, 'bridge-data', 'member-card-settings')];
+  if (!arg('--data-dir')) roots.push(path.join(dataDir, 'member-card-settings'));
+  for (const mirrorRoot of roots) {
+    let names = [];
+    try { names = fs.readdirSync(mirrorRoot); } catch { /* 没建镜像 */ }
+    for (const name of names) {
+      if (!/^home-/.test(name) || name.endsWith('.owner')) continue;
+      try { if (!cardServe.clearMirror(path.join(mirrorRoot, name))) clean = false; } catch { clean = false; }
+    }
   }
+  if (arg('--data-dir')) { if (!clean) console.log('通道镜像目录没摘干净，留着手动查看：' + base); return; }
   if (clean) { try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* 占用中的留着 */ } }
   else console.log('镜像目录没摘干净，临时目录留着手动查看：' + base);
 }
@@ -147,7 +176,7 @@ async function cleanup() {
   const kinds = Object.keys(KINDS);
   let results = [];
   try {
-    // 三个会话同时开（共享 serve 上的 shared、avatar 会复用同一台，和用户同时开几张卡一样）
+    // 各会话同时开（共享 serve 上的 shared、avatar 会复用同一台，和用户同时开几张卡一样）
     results = await Promise.all(kinds.map(runSession));
   } finally { await cleanup(); }
   for (const r of results) console.log('SESSION', JSON.stringify({ kind: r.kind, replied: r.replied, firstTokenSec: r.firstTokenSec, seconds: r.seconds, state: r.state,

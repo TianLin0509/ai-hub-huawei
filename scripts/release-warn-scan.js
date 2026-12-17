@@ -36,6 +36,8 @@ function latin1Garbled(line) {
 }
 const RULES = [
   { id: 'invalid-permission-rule', test: line => /Invalid permission rule/i.test(line) },
+  // 12-17：规则中间的「:*」——较严版本报 Invalid permission rule（上一条已认），较宽松的 Claude Code 只打这句告警、照用通配，也算坏信号
+  { id: 'colon-star-mid', test: line => /:\* (that )?is not at the end|The :\* pattern must be at the end|Files with errors are skipped entirely/i.test(line) },
   { id: 'mismatched', test: line => /Mismatched (parenthes|bracket|brace|quote)/i.test(line) },
   { id: 'settings-parse', test: line => /Failed to parse settings/i.test(line)
     || (/settings(\.[\w-]+)?\.json/i.test(line) && /parse error|SyntaxError|Unexpected token|解析失败/i.test(line)) },

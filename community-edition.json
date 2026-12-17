@@ -42,9 +42,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "修复若干细节问题"
+    "修复检查更新不生效的问题；修复会话权限设置可能整份失效的问题",
+    "【综合优化】问题修复与稳定性优化"
   ],
-  "version": "5.6.351",
+  "version": "5.6.352",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

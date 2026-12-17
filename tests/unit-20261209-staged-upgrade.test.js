@@ -307,10 +307,10 @@ test('审查 P1-3：后台正在下 285 时用户手动点「检查更新」—�
   assert.equal(quick, 'returned');
 });
 
-test('审查 P1-3（2026-12-15 #1738 改）：菜单只打开更新窗不自动查；已下好待重启时窗里仍有「检查更新」，用户点了才查', () => {
+test('审查 P1-3（12-17 改）：菜单「检查更新」点了就真查一次；已下好待重启时窗里仍有「检查更新」', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'app-update.js'), 'utf8');
   const handler = src.slice(src.indexOf("item.addEventListener('click'"), src.indexOf('menu.appendChild(item)'));
-  assert.doesNotMatch(handler, /ipcRenderer\.invoke\('app-update:check'\)/);
+  assert.match(handler, /ipcRenderer\.invoke\('app-update:check'\)/);
   assert.match(src, /canRecheck \? '<button class="au-btn" data-au="retry" data-au-recheck>检查更新<\/button>'/);
   assert.match(src, /action === 'retry'\) \{ await ipcRenderer\.invoke\('app-update:check'\)/);
 });

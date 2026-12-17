@@ -142,3 +142,8 @@ test('scanPaths：硬链接的文件不扫（镜像用户目录、卡片独立�
 });
 
 function crypto() { return require('node:crypto'); }
+
+test('12-17：宽松版本对中间「:*」只打告警，同样判坏', () => {
+  hit('Permission deny rule (x.json): Bash(*method:*post*h*) has a :* that is not at the end, so it is matched as a * wildcard', 'colon-star-mid');
+  hit('Files with errors are skipped entirely', 'colon-star-mid');
+});
