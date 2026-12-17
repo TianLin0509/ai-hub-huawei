@@ -133,7 +133,10 @@ function dualFormat({ key = 'k-dual-123456', models = ['m1', 'm2'], echoKey = fa
     if (path === '/v1/messages' || path === '/v1/chat/completions') {
       const body = JSON.parse(init.body);
       if (!models.includes(body.model)) return new Response(JSON.stringify({ error: { message: `model ${body.model} not found` } }), { status: 404 });
-      return new Response('{}', { status: 200 });
+      const reply = path.endsWith('/messages') ? { content: [{ type: 'text', text: 'ok' }] }
+        : path.endsWith('/responses') ? { output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }] }
+          : { choices: [{ message: { content: 'ok' } }] };
+      return new Response(JSON.stringify(reply), { status: 200 });
     }
     return new Response('{"detail":"Not Found"}', { status: 404 });
   };

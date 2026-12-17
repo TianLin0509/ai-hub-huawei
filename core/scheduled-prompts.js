@@ -19,6 +19,7 @@ const MAX_TRIES = 3;
 const TEXT_MAX = 8000;
 const MAX_TASKS = 200;
 const TICK_MS = 10000;
+const MAX_TIMES = 12; // 每天/每周一天里最多几个时刻
 
 const pad = n => String(n).padStart(2, '0');
 function parseHM(value) {
@@ -35,17 +36,24 @@ function parseLocalDateTime(date, time) {
   return at.getTime();
 }
 
+// 每天/每周的时刻列表：多个时刻存在 times 里（12-17 起）；老任务只有 time，视作一个时刻。
+function specTimes(spec) { return Array.isArray(spec.times) && spec.times.length ? spec.times : [spec.time]; }
+
 // 严格晚于 after 的下一次运行时间（本机时区）；一次性任务过了就返回 null。
 function nextRun(spec, after) {
   switch (spec.kind) {
     case 'once': return spec.at > after ? spec.at : null;
     case 'daily': case 'weekly': {
-      const { h, m } = parseHM(spec.time);
+      const hms = specTimes(spec).map(parseHM);
       const base = new Date(after);
       for (let i = 0; i <= 8; i++) {
-        const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, h, m, 0, 0);
-        if (cand.getTime() <= after) continue;
-        if (spec.kind === 'daily' || spec.weekdays.includes(cand.getDay())) return cand.getTime();
+        if (spec.kind === 'weekly' && !spec.weekdays.includes(new Date(base.getFullYear(), base.getMonth(), base.getDate() + i).getDay())) continue;
+        let best = null;
+        for (const { h, m } of hms) {
+          const t = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i, h, m, 0, 0).getTime();
+          if (t > after && (best === null || t < best)) best = t;
+        }
+        if (best !== null) return best;
       }
       return null;
     }
@@ -82,12 +90,20 @@ function normalizeSpec(input = {}, now = Date.now()) {
     if (at > now + 366 * DAY) throw Error('时间太远了（一年以内）');
     return { kind, at };
   }
-  if (kind === 'daily') { const { h, m } = parseHM(input.time); return { kind, time: `${pad(h)}:${pad(m)}` }; }
+  // 一个时刻时和老格式逐字相同（只有 time）；多个时刻另存 times，time 仍是第一个，旧版本读到也能按第一个时刻跑。
+  const timeFields = () => {
+    // 时刻框没填完（值为空）要报错，不能悄悄少一个时刻；只有没传 times 时才用 time（老调用方式）。
+    const raw = Array.isArray(input.times) && input.times.length ? input.times : [input.time];
+    const list = [...new Set(raw.map(v => { const { h, m } = parseHM(v); return `${pad(h)}:${pad(m)}`; }))].sort();
+    if (list.length > MAX_TIMES) throw Error(`一天最多 ${MAX_TIMES} 个时刻`);
+    return list.length > 1 ? { time: list[0], times: list } : { time: list[0] };
+  };
+  if (kind === 'daily') return { kind, ...timeFields() };
   if (kind === 'weekly') {
-    const { h, m } = parseHM(input.time);
+    const tf = timeFields();
     const weekdays = [...new Set((Array.isArray(input.weekdays) ? input.weekdays : []).map(Number))].filter(d => Number.isInteger(d) && d >= 0 && d <= 6).sort();
     if (!weekdays.length) throw Error('每周至少勾一天');
-    return { kind, time: `${pad(h)}:${pad(m)}`, weekdays };
+    return { kind, ...tf, weekdays };
   }
   const everyHours = Number(input.everyHours);
   if (!Number.isInteger(everyHours) || everyHours < 1 || everyHours > 168) throw Error('间隔请填 1 到 168 之间的整数小时');
@@ -106,8 +122,8 @@ function fmtTime(ms, now = Date.now()) {
 function describeSpec(spec, now = Date.now()) {
   switch (spec.kind) {
     case 'once': return `一次 · ${fmtTime(spec.at, now)}`;
-    case 'daily': return `每天 ${spec.time}`;
-    case 'weekly': return `每周${spec.weekdays.length === 7 ? '每天' : spec.weekdays.map(d => WEEK_LABELS[d].slice(1)).join('、')} ${spec.time}`;
+    case 'daily': return `每天 ${specTimes(spec).join('、')}`;
+    case 'weekly': return `每周${spec.weekdays.length === 7 ? '每天' : spec.weekdays.map(d => WEEK_LABELS[d].slice(1)).join('、')} ${specTimes(spec).join('、')}`;
     case 'interval': return `每隔 ${spec.everyHours} 小时`;
     default: return '';
   }
@@ -214,16 +230,22 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
   }
   function update(id, patch = {}) {
     const t = find(id);
-    if (patch.text !== undefined) t.text = checkText(patch.text);
-    if (patch.spec) { t.spec = normalizeSpec(patch.spec, now()); t.done = false; }
-    if (patch.enabled !== undefined) {
-      t.enabled = !!patch.enabled;
-      if (!t.enabled) t.pending = null;
-    }
-    if (patch.spec || patch.enabled) {
-      t.nextRunAt = nextRun(t.spec, now());
-      if (t.enabled && t.nextRunAt === null) { t.enabled = false; throw Error('这个时间已经过去了，请改一个以后的时间'); }
-    }
+    // 先全部校验再改：时间不对时文字也不动，不留下改了一半的任务。
+    const text = patch.text !== undefined ? checkText(patch.text) : undefined;
+    const spec = patch.spec ? normalizeSpec(patch.spec, now()) : t.spec;
+    const enabled = patch.enabled !== undefined ? !!patch.enabled : t.enabled;
+    const recalc = !!(patch.spec || patch.enabled);
+    const next = recalc ? nextRun(spec, now()) : t.nextRunAt;
+    if (recalc && enabled && next === null) throw Error('这个时间已经过去了，请改一个以后的时间');
+    // 只改了文字、时间等：已发次数、错过次数、上次结果都保留。
+    if (text !== undefined) t.text = text;
+    // 改了时间/频率：旧时间排着队等空闲的那次作废（不然改期后旧的那次仍会发出，一次性任务会发两次）；
+    // 记下改的时间，旧那次正在唤醒/发送、失败回来时也不再挂回队列（retry）。
+    // 只作废新计划里已经没有的那次（如 09:00 改成 18:00）；新计划仍保留这个时刻的（如 09:00 再加 18:00），排队的照发。
+    if (patch.spec) { t.spec = spec; t.done = false; t.specEditedAt = now(); if (t.pending && !keepsRun(spec, t.pending.dueAt)) t.pending = null; }
+    t.enabled = enabled;
+    if (!enabled) t.pending = null;
+    if (recalc) t.nextRunAt = next;
     save(); arm();
     return view(t);
   }
@@ -231,16 +253,22 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
 
   // 到点处理：不超过宽限的进入待发；超过宽限的（Hub 关着、睡眠）只记错过次数，按下一次继续。
   function advance(t) {
-    const due = t.nextRunAt, at = now();
+    let due = t.nextRunAt;
+    const at = now();
     if (!t.enabled || !Number.isFinite(due) || due > at) return;
     if (at - due > MISS_GRACE_MS) {
-      const missed = countRuns(t.spec, due, at);
+      // 只有过点超过宽限的才算错过；一天多个时刻时，最近那个还在宽限内的照常发（12-17：09:00 错过不该连带 12:00 也不发）。
+      const cutoff = at - MISS_GRACE_MS;
+      const recent = nextRun(t.spec, cutoff - 1);
+      const fresh = recent !== null && recent <= at;
+      const missed = countRuns(t.spec, due, cutoff - 1);
       t.missedTotal = (t.missedTotal || 0) + missed;
-      t.nextRunAt = nextRun(t.spec, at);
-      result(t, 'missed', `Hub 没开着，错过 ${missed} 次，没有补发${t.nextRunAt ? '；按下次时间继续' : ''}`, { missed });
+      t.nextRunAt = fresh ? recent : nextRun(t.spec, at);
+      result(t, 'missed', `Hub 没开着，错过 ${missed} 次，没有补发${fresh ? '；最近这次照常发' : t.nextRunAt ? '；按下次时间继续' : ''}`, { missed });
       if (t.nextRunAt === null) { t.enabled = false; t.done = true; }
-      deps.onNotice?.({ type: 'missed', task: view(t), message: `定时任务「${short(t.text)}」在 Hub 没开时错过 ${missed} 次，没有补发${t.nextRunAt ? '，按下次时间继续' : ''}` });
-      return;
+      deps.onNotice?.({ type: 'missed', task: view(t), message: `定时任务「${short(t.text)}」在 Hub 没开时错过 ${missed} 次，没有补发${fresh ? '，最近这次照常发' : t.nextRunAt ? '，按下次时间继续' : ''}` });
+      if (!fresh) return;
+      due = recent;
     }
     // 只有「还没发出去、在等空闲」的那次才合并；已经在发送中（比如群聊一轮还没答完）的不算，这次另排一次。
     if (t.pending) { t.mergedTotal = (t.mergedTotal || 0) + 1; result(t, 'waiting', '上一次还在等会话空闲，这次和它合并成一次发送'); }
@@ -264,7 +292,7 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
   function retry(t, p, error) {
     t.sending = null;
     p.tries += 1;
-    if (!alive(t)) { if (t.pending === p) t.pending = null; return; }
+    if (!alive(t) || (t.specEditedAt && p.dueAt < t.specEditedAt && !keepsRun(t.spec, p.dueAt))) { if (t.pending === p) t.pending = null; return; } // 删、停，或改期后新计划里已没有这次：作废
     if (p.tries >= MAX_TRIES) { if (t.pending === p) t.pending = null; return finish(t, 'failed', error.message); }
     // 发送期间已经又到点排了一次的，两次本来都没发出去，合并成那一次。
     if (t.pending && t.pending !== p) t.mergedTotal = (t.mergedTotal || 0) + 1;
@@ -338,6 +366,8 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
   return { list, create, update, remove, tick, start, stop, _file: file };
 }
 
+// 改期后，到点排队的那次（dueAt）是否仍在新计划里：一次性任务改了就算另一次；每天/每周/间隔看新规格在这一刻是否也要运行。
+const keepsRun = (spec, dueAt) => spec.kind !== 'once' && countRuns(spec, dueAt, dueAt) > 0;
 const short = (s, n = 20) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-module.exports = { createScheduledPromptsService, nextRun, countRuns, normalizeSpec, describeSpec, fmtTime, parseLocalDateTime, KINDS, MISS_GRACE_MS };
+module.exports = { createScheduledPromptsService, nextRun, countRuns, normalizeSpec, describeSpec, fmtTime, parseLocalDateTime, specTimes, KINDS, MISS_GRACE_MS, MAX_TIMES };

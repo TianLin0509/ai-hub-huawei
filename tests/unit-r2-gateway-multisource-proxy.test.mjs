@@ -129,3 +129,62 @@ test('真实反代：两个源同时启用，按会话标识各走各的上游�
   status = await (await fetch(p.origin + '/admin/status', { headers: { authorization: 'Bearer ' + p.key } })).json();
   assert.equal(status.gateway.configured, false);
 });
+
+test('自定义认证在本机代理启动、热更新和原生 Messages 直通时与来源绑定', async t => {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* 消费请求 */ }
+    calls.push({ path: req.url, h: req.headers });
+    if (req.url.endsWith('/messages')) {
+      sse(res, [{ type: 'message_stop' }]);
+    } else {
+      sse(res, [{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }, '[DONE]']);
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseURL = 'http://127.0.0.1:' + server.address().port + '/v1';
+  const replace = { name: 'X-codehub-token', mode: 'replace' };
+  const extra = { name: 'X-Team', mode: 'extra', value: 'local-extra' };
+  const named = { id: 'src_a', baseURL, apiKey: 'local-other', models: ['m'], headerAuth: extra };
+  const p = await startProxy(t, {
+    AI_HUB_API_GATEWAY_URL: baseURL, AI_HUB_API_GATEWAY_KEY: 'local-first', AI_HUB_API_GATEWAY_MODELS: 'm',
+    AI_HUB_API_GATEWAY_HEADER: JSON.stringify(replace), AI_HUB_API_GATEWAY_SOURCES: JSON.stringify([named]),
+  });
+  assert.equal(textOf(await (await chat(p, 's1__gw', 'm')).text()), 'ok');
+  assert.equal(calls[0].h.authorization, undefined);
+  assert.equal(calls[0].h['x-codehub-token'], 'local-first');
+  assert.equal(textOf(await (await chat(p, 's2__gw_src_a', 'm')).text()), 'ok');
+  assert.equal(calls[1].h['x-team'], 'local-extra');
+  assert.equal(calls[1].h.authorization, 'Bearer local-other');
+  const hot = await fetch(p.origin + '/admin/gateway', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + p.key },
+    body: JSON.stringify({ sources: [{ ...named, protocol: 'anthropic', headerAuth: null }] }) });
+  assert.equal(hot.status, 200);
+  const response = await fetch(p.origin + '/v1/messages', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': p.key + '.s3__gw_src_a' },
+    body: JSON.stringify({ model: 'm', stream: true, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.equal(calls[2].path, '/v1/messages');
+  assert.equal(calls[2].h['x-team'], undefined);
+  assert.equal(calls[2].h.authorization, undefined);
+  assert.equal(calls[2].h['x-api-key'], 'local-other');
+  assert.equal(calls[2].h['anthropic-version'], '2023-06-01');
+  assert.equal((await chat(p, 's2__gw_src_a', 'm')).status, 400);
+  assert.equal(calls.length, 3);
+  const migrated = await fetch(p.origin + '/admin/gateway', { method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + p.key },
+    body: JSON.stringify({ sources: [{ ...named, protocol: 'anthropic', bearer: true, headerAuth: null }] }) });
+  assert.equal(migrated.status, 200);
+  const legacy = await fetch(p.origin + '/v1/messages', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': p.key + '.s4__gw_src_a' },
+    body: JSON.stringify({ model: 'm', stream: true, max_tokens: 64, messages: [{ role: 'user', content: 'hi' }] }) });
+  assert.equal(legacy.status, 200);
+  await legacy.text();
+  assert.equal(calls[3].path, '/v1/messages');
+  assert.equal(calls[3].h.authorization, 'Bearer local-other');
+  assert.equal(calls[3].h['x-api-key'], undefined);
+  const status = await fetch(p.origin + '/admin/status', { headers: { authorization: 'Bearer ' + p.key } });
+  assert.doesNotMatch(await status.text(), /local-(first|other|extra)/);
+});

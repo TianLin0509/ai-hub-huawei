@@ -10,8 +10,8 @@ const { DEFAULT_BASE_URL } = require('../core/api-gateway');
 
 const GW_HOST = new URL(DEFAULT_BASE_URL).host;
 const EXPECT = {
-  notice: { keyMasked: 'sk-…1234', url: '', model: 'glm-4.6', kind: 'dept' },
-  key: { keyMasked: 'sk-…5678', url: '', model: '', kind: 'dept' },
+  notice: { keyMasked: 'sk-…1234', url: '', model: 'glm-4.6', kind: null },
+  key: { keyMasked: 'sk-…5678', url: '', model: '', kind: null },
   env: { keyMasked: 'sk-…9abc', url: 'https://api.example.com/v1', model: 'qwen3-coder-plus', kind: 'own' },
   curl: { keyMasked: 'sk-…def0', url: 'https://api.example.com/v1', model: 'deepseek-chat', kind: 'own' },
 };
@@ -29,7 +29,7 @@ for (const lang of ['zh', 'en']) {
       assert.equal(d.url, want.url);
       assert.equal(d.model, want.model);
       assert.equal(d.kind, want.kind);
-      assert.deepEqual(d.problems, []);
+      assert.deepEqual(d.problems.map(p => p.code), want.url ? [] : ['need_url']);
     });
   }
 }

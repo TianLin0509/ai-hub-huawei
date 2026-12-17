@@ -410,6 +410,7 @@ test('审查 P1-2：设置页给 DSH 明确选了模型（api-gateway:save 带 m
   realStorage(t);
   globalThis.fetch.mock.mockImplementation(async url => {
     if (/\/models$/.test(String(url))) return new Response(JSON.stringify({ data: ['glm-5.3-flash', 'deepseek-v4-pro'].map(id => ({ id })) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (String(url).endsWith('/chat/completions')) return Response.json({ choices: [{ message: { content: 'OK' } }] });
     return new Response('{}', { status: 404 });
   });
   const handlers = new Map();

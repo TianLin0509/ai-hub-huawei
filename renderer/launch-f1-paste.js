@@ -34,7 +34,7 @@ function findKeys(text) {
   for (const m of text.matchAll(/Bearer\s+([A-Za-z0-9._~+/=-]{12,})/gi)) add(m[1]);
   // 带 sk- 前缀的 key；截断或打码（sk-…abcd、sk-****abcd、sk-abc...）单独记下
   for (const m of text.matchAll(/\bsk-[A-Za-z0-9_-]*(?:\.{3}|…|\*{2,})[A-Za-z0-9_*-]*/g)) add(m[0], true);
-  for (const m of text.matchAll(/\bsk-[A-Za-z0-9_-]+/g)) {
+  for (const m of text.matchAll(/\bsk-[A-Za-z0-9_-]+(?:[.~+/=][A-Za-z0-9_-]+)*(?:={1,2})?/g)) {
     const after = text.slice(m.index + m[0].length, m.index + m[0].length + 3);
     if (/^(?:\.{3}|…|\*{2})/.test(after)) continue;
     add(m[0]);
@@ -44,7 +44,7 @@ function findKeys(text) {
   for (const m of text.matchAll(labeled)) {
     const v = cleanToken(m[1]);
     if (/^https?:/i.test(v) || /^Bearer$/i.test(v)) continue;
-    if (!found.some(x => x.value === v || v.includes(x.value) || x.value.includes(v))) add(v);
+    if (!found.some(x => x.masked && x.value.includes(v))) add(v);
   }
   // 整段只有一串像 Key 的令牌（不带 sk-、没有标签）也认（#2733）；地址和「地址：」标签不算在内。
   // 要求 20 位以上、字母数字都有、不含斜杠，且不以「.字母」结尾（排除域名、文件名），普通文字、路径不会命中。
@@ -89,15 +89,9 @@ function findUrls(text) {
   return out;
 }
 
-function pickUrl(urls, text) {
-  if (!urls.length) return '';
-  const labeled = urls.find(u => new RegExp(`${URL_LABEL}${SEP}${u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i').test(text));
-  return labeled || urls.find(u => /\/v\d+\/?$/.test(u)) || urls.find(u => !/\/(?:chat\/completions|messages|completions|responses)\/?$/.test(u)) || urls[0];
-}
-
 // 接口地址：去掉 curl 里常见的 /chat/completions 等尾巴，留到 /v1 为止。
 function baseOf(url) {
-  return String(url || '').replace(/\/(?:chat\/completions|completions|messages|responses|models)\/?$/i, '').replace(/\/+$/, '');
+  return String(url || '').replace(/\/(?:chat\/completions|completions|models)\/?$/i, '').replace(/\/+$/, '');
 }
 
 function findModel(text) {
@@ -115,25 +109,28 @@ const PROBLEM_TEXT = {
   no_key: '未识别到 API Key。请粘贴完整的 Key（通常以 sk- 开头），只有一串 Key 也可以直接粘贴；不确定格式时，点「看示例」对照。',
   key_masked: 'API Key 显示不完整（含 … 或 *），疑为打码后的预览。请从来源处复制完整的 Key 后重新粘贴。',
   key_short: 'API Key 长度不足，可能复制时被截断。请检查后重新粘贴。',
-  multiple_keys: '识别到多个 API Key，已使用第一个。如需使用其他 Key，请只粘贴对应的一段。',
-  url_invalid: '接口地址格式不正确，应以 http:// 或 https:// 开头。',
-  need_url: '这串 Key 不是部门网关格式（部门网关 Key 以 sk- 开头），请在下方填上它的接口地址（通常以 /v1 结尾）再连接。',
+  multiple_keys: '这段配置里有多把钥匙，请只粘贴要使用的那一组。',
+  multiple_urls: '识别到多个地址，请先选择接收钥匙的接口地址。',
+  url_invalid: '请填写完整的 http:// 或 https:// 接口地址，去掉账号、查询参数和 # 后的内容。',
+  need_url: '还缺接口地址。请填写部门提供的地址，或选择部门模型网关。',
 };
 const problem = code => ({ code, message: PROBLEM_TEXT[code] });
 
-// 归属：地址是部门默认网关、或没写地址但 Key 是部门网关格式（sk- 开头）→ dept；其他地址 → own；
-// 没写地址、Key 又不是 sk- 开头 → null（无法判定归属，界面就地要地址，不再默认当部门网关去连，#2733）。
+// 只有用户确认的地址能决定钥匙发往哪里，不能按前缀猜测。
 // 地址必须是完整的 http(s):// 地址；无协议、拼错的一律不算（审查 P1-2）。
 // 先看原文：必须是 http:// 或 https:// 加主机名；https:/host 这类少一个斜杠的 URL 构造器会放过，这里拦下（#2733 第二家审查 P1-3）。
 function isHttpUrl(url) {
   const u = String(url || '').trim();
   if (!/^https?:\/\/[^/\s?#]/i.test(u)) return false;
-  try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; }
+  if (/[\\\s?#]/.test(u)) return false;
+  try {
+    const parsed = new URL(u);
+    return !parsed.username && !parsed.password && !!parsed.hostname;
+  } catch { return false; }
 }
 function kindOf(key, url, defaultHost = defaultGatewayHost()) {
   const u = String(url || '').trim();
   if (!key) return null;
-  if (!u) return String(key).startsWith('sk-') ? 'dept' : null;
   if (!isHttpUrl(u)) return null;
   return defaultHost && new URL(u).host.toLowerCase() === defaultHost ? 'dept' : 'own';
 }
@@ -142,28 +139,29 @@ function kindOf(key, url, defaultHost = defaultGatewayHost()) {
 function parsePastedSource(text, { defaultHost = defaultGatewayHost() } = {}) {
   const t = normalizeText(text);
   const problems = [];
-  const keys = findKeys(t);
+  const withoutUrls = t.replace(URL_RE, ' ');
+  const keys = findKeys(withoutUrls);
   const usable = keys.filter(k => !k.masked);
   let key = '';
-  if (usable.length) {
+  if (usable.length > 1) problems.push(problem('multiple_keys'));
+  else if (usable.length) {
     key = usable[0].value;
     const body = key.startsWith('sk-') ? key.slice(3) : key;
     if (body.length < 12) problems.push(problem('key_short'));
-    if (usable.length > 1) problems.push(problem('multiple_keys'));
   } else if (keys.length) problems.push(problem('key_masked'));
   else problems.push(problem('no_key'));
 
-  let url = baseOf(pickUrl(findUrls(t), t));
-  if (url && !isHttpUrl(url)) { problems.push(problem('url_invalid')); url = ''; }
-  const model = findModel(t);
-  let kind = null;
-  // 粘的地址写错了：不回落成部门网关（sk- Key 也不行），界面就地要地址（#2733 第二家审查 P1-4）。
-  if (key && !problems.some(p => p.code === 'key_short' || p.code === 'url_invalid')) {
-    kind = kindOf(key, url, defaultHost);
-    // 地址写错了就只报地址格式（界面同样就地展开地址框），不再叠一句「请填地址」（审查 P1-3）。
-    if (!kind && !problems.some(p => p.code === 'url_invalid')) problems.unshift(problem('need_url'));
-  }
-  return { key, url, model, kind, problems };
+  const candidates = [...new Set(findUrls(t).map(baseOf))];
+  const urls = candidates.filter(u => isHttpUrl(u) && !keys.some(k => u.includes(k.value)));
+  const ambiguous = candidates.length > 1;
+  const url = ambiguous ? '' : (urls[0] || '');
+  if (candidates.length && !urls.length) problems.push(problem('url_invalid'));
+  else if (ambiguous) problems.push(problem('multiple_urls'));
+  else if (key && !url && !problems.length) problems.push(problem('need_url'));
+  // 钥匙片段或服务域名中也可能出现模型系列名，禁止当模型名回显或保存。
+  const model = findModel(keys.reduce((text, k) => text.replaceAll(k.value, ' '), withoutUrls));
+  const kind = problems.length ? null : kindOf(key, url, defaultHost);
+  return { key, url, urls, model, kind, problems };
 }
 
 // 界面上显示 key 只露末 4 位。

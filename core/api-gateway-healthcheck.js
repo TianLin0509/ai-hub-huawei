@@ -5,6 +5,7 @@
 // 也给出「首字等待上限」的算法：本机代理按体检（和最近真实请求）测到的首字时间自适应，替代原来固定的 150+150 秒。
 const fs = require('node:fs');
 const path = require('node:path');
+const { authHeaders, redactAuth } = require('./gateway-auth');
 const errors = require('./api-gateway-errors');
 
 const CONCURRENCY = 3;
@@ -46,7 +47,16 @@ async function readStream(body, { started, onFirst, signal } = {}) {
     let chunk; try { chunk = JSON.parse(payload); } catch { return; }
     stat.chunks++;
     if (chunk?.error) { stat.streamError = typeof chunk.error === 'string' ? chunk.error : JSON.stringify(chunk.error); return; }
-    for (const choice of Array.isArray(chunk?.choices) ? chunk.choices : []) {
+    let choices = Array.isArray(chunk?.choices) ? chunk.choices : [];
+    // 原生 Messages 将正文、思考和工具分别放在不同类型的事件里，统一后复用首字计时。
+    if (chunk?.type === 'content_block_start' || chunk?.type === 'content_block_delta') {
+      const block = chunk.content_block || chunk.delta || {};
+      choices = [{ delta: { content: block.text, reasoning: block.thinking,
+        tool_calls: block.type === 'tool_use' && block.name ? [{ function: { name: block.name } }] : undefined } }];
+    } else if (chunk?.type === 'message_delta') {
+      stat.finish = chunk.delta?.stop_reason === 'max_tokens' ? 'length' : (chunk.delta?.stop_reason || '');
+    }
+    for (const choice of choices) {
       const d = choice?.delta || choice?.message || {};
       let meaningful = false;
       if ((typeof d.reasoning === 'string' && d.reasoning) || (typeof d.reasoning_content === 'string' && d.reasoning_content)) {
@@ -86,11 +96,16 @@ async function readStream(body, { started, onFirst, signal } = {}) {
 
 // ---------- 单个模型 ----------
 // noThinking：用户对这个模型关了思考时，试跑也照样关（网关透传 chat_template_kwargs.enable_thinking，11-20 黄区实测有效）。
-async function probeModel({ baseURL, apiKey, model, fetchImpl = globalThis.fetch, firstTimeoutMs = FIRST_TIMEOUT_MS, totalTimeoutMs = TOTAL_TIMEOUT_MS, ctx = {}, noThinking = false }) {
-  const url = String(baseURL).replace(/\/+$/, '') + '/chat/completions';
-  const body = JSON.stringify({ model, stream: true, stream_options: { include_usage: true }, max_tokens: PROBE_MAX_TOKENS,
+async function probeModel({ baseURL, apiKey, headerAuth, protocol, bearer, signal, model, fetchImpl = globalThis.fetch, firstTimeoutMs = FIRST_TIMEOUT_MS, totalTimeoutMs = TOTAL_TIMEOUT_MS, ctx = {}, noThinking = false }) {
+  const native = protocol === 'anthropic';
+  const url = String(baseURL).replace(/\/+$/, '') + (native ? '/messages' : '/chat/completions');
+  const body = JSON.stringify(native ? { model, stream: true, max_tokens: PROBE_MAX_TOKENS,
+    messages: [{ role: 'user', content: PROBE_PROMPT }], tools: [{ name: PROBE_TOOL.function.name, description: PROBE_TOOL.function.description,
+      input_schema: PROBE_TOOL.function.parameters }], tool_choice: { type: 'auto' } }
+    : { model, stream: true, stream_options: { include_usage: true }, max_tokens: PROBE_MAX_TOKENS,
     messages: [{ role: 'user', content: PROBE_PROMPT }], tools: [PROBE_TOOL], tool_choice: 'auto', ...(noThinking ? { chat_template_kwargs: { enable_thinking: false } } : {}) });
   const controller = new AbortController();
+  const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   let phase = 'first';
   const firstTimer = setTimeout(() => { if (phase === 'first') controller.abort(new Error('first-timeout')); }, firstTimeoutMs);
   const totalTimer = setTimeout(() => controller.abort(new Error('total-timeout')), totalTimeoutMs);
@@ -99,22 +114,23 @@ async function probeModel({ baseURL, apiKey, model, fetchImpl = globalThis.fetch
   try {
     let res;
     try {
-      res = await fetchImpl(url, { method: 'POST', headers: { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json', accept: 'text/event-stream' },
-        body, signal: controller.signal, redirect: 'error' });
+      requestSignal.throwIfAborted();
+      res = await fetchImpl(url, { method: 'POST', headers: { ...authHeaders(apiKey, headerAuth, protocol, bearer), 'content-type': 'application/json', accept: 'text/event-stream' },
+        body, signal: requestSignal, redirect: 'error' });
     } catch {
       const timedOut = controller.signal.aborted;
       return fail(pick(errors.classify({ networkCode: timedOut ? 'timeout' : 'unreachable', model, waitedMs: Date.now() - started, ...ctx })));
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      return fail(pick(errors.classify({ status: res.status, body: text, model, ...ctx })), { status: res.status });
+      return fail(pick(errors.classify({ status: res.status, body: redactAuth(text, apiKey, headerAuth), model, ...ctx })), { status: res.status });
     }
     let stat;
-    try { stat = await readStream(res.body, { started, onFirst: () => { phase = 'stream'; }, signal: controller.signal }); }
+    try { stat = await readStream(res.body, { started, onFirst: () => { phase = 'stream'; }, signal: requestSignal }); }
     catch {
       return fail(pick(errors.classify({ networkCode: controller.signal.aborted ? 'timeout' : 'unreachable', model, waitedMs: Date.now() - started, ...ctx })));
     }
-    if (stat.streamError) return fail(pick(errors.classify({ status: 500, body: stat.streamError, model, ...ctx })));
+    if (stat.streamError) return fail(pick(errors.classify({ status: 500, body: redactAuth(stat.streamError, apiKey, headerAuth), model, ...ctx })));
     if (stat.firstMs === null) return fail({ code: 'empty', title: '没有回答', message: `「${model}」回了空的流，没有任何正文、思考或工具调用。`, actions: ['switch-model'], retry: true, detail: '' });
     // 被截断在思考中途、又没调工具：测不出工具能力，记「没测出」而不是「不会」。
     const tools = stat.tools ? true : stat.finish === 'length' ? null : false;
@@ -129,17 +145,17 @@ const pick = e => ({ code: e.code, title: e.title, message: e.message, actions: 
 
 // ---------- 全部模型 ----------
 // models：要测的对话模型；catalog：目录（取上下文、接口类型）。onProgress(result) 每测完一个回调一次。
-async function run({ baseURL, apiKey, models, catalog = null, group = '', fetchImpl, concurrency = CONCURRENCY, firstTimeoutMs, totalTimeoutMs, onProgress, noThinking = [] } = {}) {
+async function run({ baseURL, apiKey, headerAuth, protocol, bearer, signal, models, catalog = null, group = '', fetchImpl, concurrency = CONCURRENCY, firstTimeoutMs, totalTimeoutMs, onProgress, noThinking = [] } = {}) {
   const list = [...new Set(models || [])];
   const known = (catalog?.models || []).map(m => m.id);
   const meta = id => (catalog?.models || []).find(m => m.id === id) || null;
   const results = new Array(list.length);
   let next = 0;
   const worker = async () => {
-    while (next < list.length) {
+    while (!signal?.aborted && next < list.length) {
       const i = next++;
       const id = list[i];
-      const r = await probeModel({ baseURL, apiKey, model: id, fetchImpl, firstTimeoutMs, totalTimeoutMs, ctx: { group, usable: list, known }, noThinking: noThinking.includes(id) });
+      const r = await probeModel({ baseURL, apiKey, headerAuth, protocol, bearer, signal, model: id, fetchImpl, firstTimeoutMs, totalTimeoutMs, ctx: { group, usable: list, known }, noThinking: noThinking.includes(id) });
       const m = meta(id);
       results[i] = { ...r, context: m?.context || 0, endpoints: m?.endpoints || [] };
       onProgress?.(results[i]);

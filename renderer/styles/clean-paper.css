@@ -44,6 +44,10 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) {
 html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-pop,
 html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-pal { background: var(--surface-overlay, #1c2128); }
 :root[data-card-style="clean"] body { background: var(--cp-bg, #fff) !important; }
+/* 阅读栏宽度：默认 720；卡片宽度选「宽」「铺满」时跟着放宽（renderer/card-width.js，与经典视图同一个设置）。输入框仍守 720。 */
+:root[data-card-style="clean"] { --cp-col: 720px; }
+:root[data-card-style="clean"][data-card-width="wide"] { --cp-col: 1200px; }
+:root[data-card-style="clean"][data-card-width="fill"] { --cp-col: 100%; }
 
 /* ---------- 顶栏 46px ---------- */
 :root[data-card-style="clean"] body #app-container #app-toolbar { height: 46px !important; min-height: 46px !important; background: var(--cp-bg, #fff) !important; border-bottom: 1px solid var(--cp-line) !important; box-shadow: none !important; display: flex !important; align-items: center !important; padding: 0 !important; gap: 0 !important; }
@@ -51,7 +55,6 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #app-toolbar #toolbar-crumb,
 :root[data-card-style="clean"] body #app-container #app-toolbar #btn-toggle-navigation,
 :root[data-card-style="clean"] body #app-container #app-toolbar #btn-expand-sidebar,
-:root[data-card-style="clean"] body #app-container #app-toolbar #btn-card-width,
 :root[data-card-style="clean"] body #app-container #app-toolbar .hub-brand-logo,
 :root[data-card-style="clean"] body #app-container #app-toolbar .hub-new-instance,
 :root[data-card-style="clean"] body #app-container #app-toolbar #hub-pid { display: none !important; }
@@ -74,6 +77,10 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 .cp-ctx.warn .cp-meter i { background: var(--cp-amber-2); }
 :root[data-card-style="clean"] body #app-container #app-toolbar #cp-view-toggle { order: 5; margin: 0 52px 0 10px; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #session-layout-buttons { order: 6; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-card-width { order: 6; width: 30px !important; height: 30px !important; border-radius: 8px !important; color: var(--cp-t3) !important; background: transparent !important; border: 0 !important; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-card-width:hover { background: var(--cp-hover, rgba(24,36,49,.06)) !important; color: var(--cp-t1) !important; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-card-width[aria-pressed="true"] { color: var(--cp-brand) !important; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-card-width[hidden] { display: none !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar #btn-session-immersive { order: 7; margin-right: 8px !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar :is(#session-layout-buttons .session-layout-button, #btn-session-immersive) { width: 30px !important; height: 30px !important; border-radius: 8px !important; color: var(--cp-t3) !important; background: transparent !important; border: 0 !important; box-shadow: none !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar :is(#session-layout-buttons .session-layout-button, #btn-session-immersive):hover { background: var(--cp-hover, rgba(24,36,49,.06)) !important; color: var(--cp-t1) !important; }
@@ -197,12 +204,12 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container .session-workspace { position: relative !important; background: var(--cp-bg, #fff) !important; margin: 0 !important; padding: 0 !important; border-radius: 0 !important; box-shadow: none !important; border: 0 !important; }
 :root[data-card-style="clean"] body #app-container #terminal-panel { background: var(--cp-bg, #fff) !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; margin: 0 !important; }
 :root[data-card-style="clean"] body #app-container #card-question-nav { display: none !important; }
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b):not(.hidden) { background: var(--cp-bg, #fff) !important; padding: 44px max(16px, calc((100% - 720px) / 2)) 36px !important; display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 0 !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b):not(.hidden) { background: var(--cp-bg, #fff) !important; padding: 44px max(16px, calc((100% - var(--cp-col)) / 2)) 36px !important; display: flex !important; flex-direction: column !important; align-items: stretch !important; gap: 0 !important; }
 :root[data-card-style="clean"] body #app-container #msg-overlay.cp-has-turns::before { content: attr(data-cp-title); order: -2; display: block; font-size: 26px; font-weight: 700; line-height: 1.35; letter-spacing: .3px; color: var(--cp-t1); font-family: var(--cp-font); }
 :root[data-card-style="clean"] body #app-container #msg-overlay.cp-has-turns::after { content: attr(data-cp-sub); order: -1; display: block; font-size: 12.5px; color: var(--cp-t4); margin-top: 8px; margin-bottom: 0; font-family: var(--cp-font); }
 
 /* 卡片：无气泡、无头像 */
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card { position: relative !important; width: 100% !important; max-width: 720px !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; display: block !important; font-family: var(--cp-font) !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card { position: relative !important; width: 100% !important; max-width: var(--cp-col) !important; margin: 0 !important; padding: 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; display: block !important; font-family: var(--cp-font) !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-avatar { display: none !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-content { width: 100% !important; max-width: 100% !important; margin: 0 !important; padding: 0 !important; display: flex !important; flex-direction: row !important; flex-wrap: wrap !important; align-items: center !important; justify-content: flex-start !important; column-gap: 18px !important; row-gap: 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-content > * { flex: 0 0 100%; order: 5; }
@@ -226,6 +233,12 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-agent-badge { top: 42px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-speed { top: 62px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card:hover :is(.turn-who, .turn-meta, .turn-compose-btn, .chat-word-count, .turn-agent-badge, .turn-speed, .turn-prompt-receipt) { opacity: 1; }
+/* 卡片放宽后左页边放不下（cp-tight，见 clean-paper-view.js）：悬停信息改到卡片内右侧、让开右上角操作条，悬停才浮出；平时不挡正文点击 */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-tight:not(#cp-none):not(b) > .turn-card :is(.turn-who, .turn-meta, .turn-compose-btn, .chat-word-count, .turn-agent-badge, .turn-speed, .turn-prompt-receipt) { right: 0 !important; transform: translateY(30px); padding-left: 10px !important; background: var(--cp-bg, #fff) !important; z-index: 2; pointer-events: none; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-tight:not(#cp-none):not(b) > .turn-card:hover :is(.turn-who, .turn-meta, .turn-compose-btn, .chat-word-count, .turn-agent-badge, .turn-speed, .turn-prompt-receipt) { pointer-events: auto; }
+/* 提问卡片通常只有一行高，竖排的悬停信息会落到卡片外、鼠标移过去就丢了悬停：放宽后改成一行，放进卡片顶部分隔线与问题之间的 22px 留白（仍在卡片内） */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-tight:not(#cp-none):not(b) > .turn-card.user .turn-head { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 12px !important; height: 22px !important; margin: -22px 0 0 !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay).cp-tight:not(#cp-none):not(b) > .turn-card.user :is(.turn-who, .turn-meta, .turn-compose-btn, .chat-word-count, .turn-agent-badge, .turn-speed, .turn-prompt-receipt) { position: static !important; transform: none; top: auto !important; right: auto !important; max-width: none !important; padding-left: 0 !important; background: transparent !important; }
 /* 复制 / 引用 / 更多：右上角，悬停才出现 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card .turn-actions { position: absolute !important; right: 0 !important; top: 0 !important; opacity: 0; transition: opacity .12s; z-index: 3; background: var(--cp-bg, #fff); }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user .turn-actions { top: 18px !important; }
@@ -260,7 +273,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* 进行中的实况条与安静行：一行灰字 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant :is(.turn-live, details.turn-live) { order: 3; margin: 10px 0 0 !important; background: transparent !important; border: 0 !important; box-shadow: none !important; padding: 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-live-line { font-size: 12.5px !important; color: var(--cp-t3) !important; background: transparent !important; padding: 0 !important; border: 0 !important; }
-:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) .live-silence-line { max-width: 720px; font-size: 12.5px !important; color: var(--cp-t3) !important; background: transparent !important; border: 0 !important; padding: 6px 0 0 !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) .live-silence-line { max-width: var(--cp-col); font-size: 12.5px !important; color: var(--cp-t3) !important; background: transparent !important; border: 0 !important; padding: 6px 0 0 !important; }
 /* 授权：对话流内的浅橙卡 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-perm { order: 4; border-radius: 12px !important; background: var(--cp-amber-soft) !important; border: 0 !important; box-shadow: none !important; padding: 12px 14px !important; margin: 10px 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-perm-line { font-weight: 600 !important; font-size: 13.5px !important; color: var(--cp-amber-t, #7A3B00) !important; }
@@ -304,6 +317,8 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* ---------- 本会话目录（右页边） ---------- */
 :root[data-card-style="clean"] body #app-container #cp-toc { contain: layout style; display: block; position: absolute; top: 118px; left: calc(50% + 404px); width: 180px; z-index: 60; font-family: var(--cp-font); }
 :root[data-card-style="clean"] body #app-container #cp-toc[hidden] { display: none; }
+/* 卡片宽度「宽」：目录跟着阅读栏右移（半栏 600 + 44）；右页边不够时 clean-paper-view.js 收起目录 */
+:root[data-card-style="clean"][data-card-width="wide"] body #app-container #cp-toc { left: calc(50% + 644px); }
 :root[data-card-style="clean"] body #app-container #cp-toc h5 { font-size: 12px; color: var(--cp-t4); font-weight: 400; margin: 0 0 10px; }
 :root[data-card-style="clean"] body #app-container #cp-toc a { display: block; font-size: 12.5px; color: var(--cp-t3); padding: 5px 0 5px 12px; border-left: 2px solid var(--cp-line); line-height: 1.5; cursor: pointer; text-decoration: none; }
 :root[data-card-style="clean"] body #app-container #cp-toc a:hover { color: var(--cp-t1); }

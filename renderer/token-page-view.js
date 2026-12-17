@@ -261,13 +261,13 @@ function deptHtml(m) {
     const note = m.rowNote && m.rowNote.id === s.id ? m.rowNote.text : '';
     return `<div class="tkp-kr" data-source-row="${esc(s.id)}"><div class="tkp-krx"><b title="${esc(s.label)}">${esc(s.label || '未命名')}</b><small title="${esc(s.baseURL || '')}">${esc(hostOf(s.baseURL) || '本机网关')} · ${s.keySet ? 'Key 已加密保存' : 'Key 未保存'}${s.model ? ' · 默认 ' + esc(s.model) : ''}</small>${note ? `<small class="${m.rowNote.ok ? 'ok' : 'fail'}">${esc(note)}</small>` : ''}</div>`
       + `<span class="tkp-num tkp-gd">${(s.enabledModels || []).length}/${(s.models || []).length} 模型</span>${s.enabled === false ? tag('已停用') : tag('启用', 'green')}`
-      + `${busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}测试中…</button>` : btn('src-test', '测试连接', 'sm', `data-id="${esc(s.id)}"`)}${btn('src-manage', '管理', 'sm', `data-id="${esc(s.id)}"`)}${btn('src-remove', armed ? '确认删除' : '删除', armed ? 'sm danger' : 'sm', `data-id="${esc(s.id)}"`)}</div>`;
+      + `${busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}测试中…</button>` : btn('src-test', '测试连接', 'sm', `title="发送一条测试消息，可能消耗少量额度" data-id="${esc(s.id)}"`)}${btn('src-manage', '管理', 'sm', `data-id="${esc(s.id)}"`)}${btn('src-remove', armed ? '确认删除' : '删除', armed ? 'sm danger' : 'sm', `data-id="${esc(s.id)}"`)}</div>`;
   }).join('');
   const kinds = [['claude', 'Claude Code'], ['codex', 'Codex'], ['deepseek-acp', 'DSH']];
   const prov = (m.apiConfig && m.apiConfig.providers) || {};
   const tools = kinds.map(([k, n]) => { const p = prov[k]; return `<div class="tkp-tr"><b>${n}</b><span class="tkp-gd">${esc(MODE_TEXT(p))}${p && p.model ? ' · ' + esc(p.model) : ''}${p && (p.apiProfiles || []).length ? ` · ${p.apiProfiles.length} 个 API 账号` : ''}</span><span class="tkp-sp"></span>${btn('api-kind', '配置接入方式', 'sm', `data-kind="${k}"`)}</div>`; }).join('');
-  return `<div class="tkp-dept"><div class="tkp-dl"><section class="tkp-card tkp-keys"><div class="tkp-kh"><b>API Key</b><span class="tkp-gd">部门模型网关或自建服务；Key 加密保存在本机，保存时当场验证</span><span class="tkp-sp"></span>${btn('src-add', '添加 API Key', 'sm pri')}</div>`
-    + `<div class="tkp-kl">${m.deptLoaded ? rows || '<p class="tkp-empty">尚未接入部门 API Key。点击「添加 API Key」，网关地址已预填，粘贴 Key 即可。</p>' : `<p class="tkp-empty">${spin}正在读取 API 源…</p>`}</div>`
+  return `<div class="tkp-dept"><div class="tkp-dl"><section class="tkp-card tkp-keys"><div class="tkp-kh"><b>API Key</b><span class="tkp-gd">部门模型网关或自建服务；Key 加密保存在本机，保存时当场验证</span><span class="tkp-sp"></span>${btn('src-legacy', '原表单', 'sm')}${btn('src-add', '添加 API Key', 'sm pri')}</div>`
+    + `<div class="tkp-kl">${m.deptLoaded ? rows || '<p class="tkp-empty">点击「添加 API Key」，填地址和钥匙，或授权导入本机配置。</p>' : `<p class="tkp-empty">${spin}正在读取 API 源…</p>`}</div>`
     + `<p class="tkp-msg" role="status" aria-live="polite">${esc(m.deptMsg || '')}</p></section>`
     + `<section class="tkp-card tkp-tools"><div class="tkp-kh"><b>各工具接入方式</b><span class="tkp-gd">公司模型 / API 网关 / 自有接口；留空沿用 CLI 本机配置</span></div>${m.apiConfig ? tools : `<p class="tkp-empty">${spin}正在读取配置…</p>`}</section></div>`
     // 没有「连接与安装」模块的发行版不画空卡片（与旧版守卫一致）。

@@ -17,7 +17,7 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
     if (!state.open) { host.hidden = true; host.innerHTML = ''; return; }
     host.hidden = false;
     const g = state.gateway || {};
-    const found = (state.found || []).slice(0, 3);
+    const found = (state.found || []).slice(0, 1);
     if (state.notice) {
       host.innerHTML = `<div class="gw-inline-found"><div class="gw-inline-hit"><span role="status">${escapeHtml(state.notice)}</span><button type="button" data-gwi="dismiss">收起</button></div></div>`;
       host.querySelectorAll('[data-gwi]').forEach(b => { b.onclick = () => void act(b.dataset.gwi, b.dataset.id); });
@@ -25,15 +25,16 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
     }
     host.innerHTML = '<div class="gw-inline-head"><b>用部门 API key</b><span>没有 CodeAgent 账号也能用 Claude Code、Codex、DSH，key 只存在本机并用 Windows 账户加密。</span></div>'
       + (found.length ? '<div class="gw-inline-found">' + found.map(f =>
-        `<div class="gw-inline-hit"><span>检测到你在「${escapeHtml(f.source)}」里用过 API 网关 key <code>${escapeHtml(f.masked)}</code></span>`
-        + `<button type="button" class="primary" data-gwi="adopt" data-id="${escapeHtml(f.id)}"${locked() ? ' disabled' : ''}>用这个 key</button></div>`).join('') + '</div>' : '')
+        `<div class="gw-inline-hit"><span>发现本机配置，授权后可预览</span>`
+        + `<button type="button" class="primary" data-gwi="adopt" data-id="${escapeHtml(f.id)}"${locked() ? ' disabled' : ''}>打开连接管理</button></div>`).join('') + '</div>' : '')
       + claimHtml()
       + '<div class="gw-inline-form">'
       + `<label><span class="gw-inline-lab">网关地址${state.editAddr ? '' : ' <button type="button" class="gw-inline-link" data-gwi="addr">改地址</button>'}</span>`
       + `<input name="gwBaseURL" value="${escapeHtml(state.draft.baseURL ?? g.baseURL ?? '')}" ${state.editAddr ? '' : 'readonly'} spellcheck="false" autocomplete="off"></label>`
       + `<label><span class="gw-inline-lab">${found.length ? '或粘贴别的 key' : 'API key'}</span><input name="gwApiKey" type="password" value="${escapeHtml(state.draft.apiKey)}" placeholder="粘贴 sk- 开头的 key" spellcheck="false" autocomplete="off"></label>`
       + `<button type="button" class="primary" data-gwi="save"${locked() ? ' disabled' : ''}>${state.failed ? '重试' : '保存并继续'}</button></div>`
-      + `<p class="gw-inline-msg" role="status" aria-live="polite" data-state="${state.error ? 'error' : state.busy ? 'busy' : ''}">${escapeHtml(state.error || (state.busy ? '正在验证：向网关请求模型列表…' : ''))}</p>`;
+      + '<small>验证会发送一条测试消息，可能消耗少量额度。</small>'
+      + `<p class="gw-inline-msg" role="status" aria-live="polite" data-state="${state.error ? 'error' : state.busy ? 'busy' : ''}">${escapeHtml(state.error || (state.busy ? '正在等待模型回复，最多 60 秒…' : ''))}</p>`;
     host.querySelectorAll('[data-gwi]').forEach(b => { b.onclick = () => void act(b.dataset.gwi, b.dataset.id); });
     for (const input of host.querySelectorAll('input')) input.oninput = () => { state.draft[input.name === 'gwBaseURL' ? 'baseURL' : 'apiKey'] = input.value; };
     const key = host.querySelector('input[name="gwApiKey"]');
@@ -78,8 +79,11 @@ function createGatewayInline({ document, ipcRenderer, escapeHtml, onSaved = () =
     if (locked()) return;
     const useFor = state.gateway?.keySet ? [] : KINDS;
     let request;
-    if (what === 'adopt') request = ipcRenderer.invoke('api-gateway:adopt', { id, useFor });
-    else {
+    if (what === 'adopt') {
+      if (window.LaunchF1?.hasConn?.()) return window.LaunchF1.openConn();
+      state.error = '请在 Token 页添加接口。'; return render();
+    }
+    {
       const apiKey = state.draft.apiKey.trim();
       if (!apiKey) { state.error = '请先粘贴 API key。'; state.failed = false; return render(); }
       request = ipcRenderer.invoke('api-gateway:save', { baseURL: state.draft.baseURL ?? state.gateway?.baseURL, apiKey, useFor });

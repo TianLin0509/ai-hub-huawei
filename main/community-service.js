@@ -10,6 +10,7 @@ const { buildPayload } = require('../core/community/payload');
 const { createCommunityClient } = require('../core/community/client');
 const { cleanNick, LIVE_STATUSES, GREET_KINDS } = require('../core/community/schema');
 const { createStatusSmoother, LIVE_SOURCES } = require('../core/community/live-status-detector');
+const { createAnnounceInbox } = require('../core/community/announce-store');
 
 const HOST_SUMMARY_GAP_MS = 60 * 1000;
 const SEEN_GREETS_MAX = 200;
@@ -184,6 +185,8 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   // 零开销红线（2026-12-11）：作息只在社区开着时记（关着不记内存、不写文件）。
   const gateUsage = () => { try { pc()?.setUsageGate?.(() => !!(edition && isEnabled())); } catch { /* 个人页还没准备好，下次再接 */ } };
   gateUsage();
+  // 大厅公告本地记录（2026-11-28）：验签通过的清单与已读编号；有新内容就推 community:announce，界面去取 announce-pending。
+  const inbox = createAnnounceInbox({ dataDir, now });
   const installId = () => iid || (iid = ensureInstallId(dataDir));
   const smoother = createStatusSmoother({ confirmSamples: 2 });
   const rawAutoLiveInfo = () => {
@@ -237,18 +240,23 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     gateUsage();
     return buildPayload({ iid: installId(), edition, version, state: c.profile.state, petRole: c.petRole(), dayTokens: c.dayTokens(),
       lastActiveAt: c.lastUsedAt(), now: new Date(now()), diag: diag.current(), zone: zoneNow(), status: currentLiveStatus(), onboarding: onboardingNow(c),
-      usage: usageNow(c), dept: withDept ? deptNow() : '', awaitStats: awaitStatsNow(), hideFromBoards: livePrefs.get().hideFromBoards === true });
+      usage: usageNow(c), dept: withDept ? deptNow() : '', awaitStats: awaitStatsNow(), hideFromBoards: livePrefs.get().hideFromBoards === true, acks: inbox.ackedLive() });
   };
   // 收件机本机：暂停收集时自己的心跳也不记，但不把自己刹住（本机照样能看榜）。
   const host = {
     isHost: () => { const h = getHost(); return !!(h && h.isHost()); },
-    ingest: p => { const h = getHost(); if (h.store.readSettings().paused) return { counted: false }; return h.store.ingest(p); },
+    // 本机心跳时顺带把自己发的公告同步进本地记录（启动时收件端口可能还没就绪，见审查 P2）。
+    ingest: p => { const h = getHost(); try { syncHostNotice(); } catch { /* 公告出错不影响统计 */ } if (h.store.readSettings().paused) return { counted: false }; return h.store.ingest(p); },
     board: () => getHost().store.board(installId(), { includeDaily: true }),
     updateStatus: req => { const h = getHost(); if (!h || h.store.readSettings().paused || typeof h.store.updateStatus !== 'function') return { ok: false }; return h.store.updateStatus(req); },
     recordGreet: req => { const h = getHost(); if (!h || h.store.readSettings().paused || typeof h.store.recordGreet !== 'function') return { ok: false, error: '社区收集暂停中' }; return h.store.recordGreet(req); },
     inboxFor: id => { const h = getHost(); if (!h || typeof h.store.inboxFor !== 'function') return []; return h.store.inboxFor(id); },
   };
   const emit = summary => { try { sendToRenderer('community:summary', summary); } catch { /* 窗口没开 */ } };
+  const takeNotice = signed => { if (inbox.accept(signed)) { try { sendToRenderer('community:announce', {}); } catch { /* 窗口没开 */ } } };
+  const hostAnnounce = () => { const h = getHost(); return h && h.isHost() && h.announce ? h.announce : null; };
+  // 收件机本机不走网络：自己发的公告直接进自己的本地记录（发布、撤回后与启动时各同步一次）。
+  const syncHostNotice = () => { const a = hostAnnounce(); if (a) takeNotice(a.signed() || null); };
   const notifiedGreetIds = new Set();
   const handleIncomingGreets = (fresh, all) => {
     const unseen = (Array.isArray(all) ? all : []).filter(g => g && g.id && !livePrefs.isSeen(g.id));
@@ -309,6 +317,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     webhookUplink: clientOptions.webhookUplink !== undefined ? clientOptions.webhookUplink : webhookUplink,
     cloudDocUplink: clientOptions.cloudDocUplink !== undefined ? clientOptions.cloudDocUplink : cloudDocUplink,
     onGreets: handleIncomingGreets,
+    onNotice: takeNotice,
     // 带着前一天作息（yh）的心跳被收下：之后当天不再带。
     onPulseSent: p => { try { if (p && p.yh) pc()?.ackYesterday?.(p.yh.d); } catch { /* 下次再带 */ } },
     cacheFile: path.join(dataDir, 'community', 'board-cache.json'), onSummary: emit, ...clientOptions });
@@ -358,6 +367,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
         clearPageGrace();
       }
       syncLiveWatch();
+      try { sendToRenderer('community:announce', {}); } catch { /* 窗口没开 */ }
       return settings();
     },
     // 改昵称：复用「个人」页的昵称；黄区下一次心跳带上，绿区在隔离态按最小间隔（15 分钟）后台加急覆写一次云文档单格。返回 nick＝实际会上报的名字。
@@ -371,6 +381,23 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     },
     // 「后台」自检报一次原因（只记本机当天计数，不立刻发；随下一次心跳带上）。
     'diag-record': (req = {}) => ({ ok: diag.record(req.from, req.cause) }),
+    // 大厅公告·成员端：待弹的（没读过、没过期、没撤回）与确认已读。
+    // 纯离线（社区统计关）时不弹缓存的公告，也不记已读（审查 P1-3）；重新打开后从本地记录重查。
+    'announce-pending': () => ({ ok: true, items: edition && isEnabled() ? inbox.pending() : [] }),
+    'announce-ack': (req = {}) => ({ ok: edition && isEnabled() ? inbox.ack(String(req.id || '')) : false }),
+    'announce-host-list': () => { const a = hostAnnounce(); return a ? a.list() : { ok: false, error: '本机不是收件机' }; },
+    'announce-publish': (req = {}) => {
+      const a = hostAnnounce(); if (!a) return { ok: false, error: '本机不是收件机' };
+      const r = a.publish({ level: req.level, title: req.title, body: req.body, days: req.days, passphrase: req.passphrase });
+      if (r.ok) syncHostNotice();
+      return r;
+    },
+    'announce-revoke': (req = {}) => {
+      const a = hostAnnounce(); if (!a) return { ok: false, error: '本机不是收件机' };
+      const r = a.revoke({ id: String(req.id || ''), passphrase: req.passphrase });
+      if (r.ok) syncHostNotice();
+      return r;
+    },
     'set-host-paused': (req = {}) => {
       const h = getHost(); if (!h || !h.isHost()) return { ok: false, error: '本机不是收件机' };
       const s = h.store.setPaused(req.paused === true);
@@ -574,6 +601,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
   }
   function start() {
     started = true;
+    try { syncHostNotice(); } catch { /* 收件侧没准备好 */ }
     if (edition && isEnabled()) {
       gateUsage();
       client.start();
@@ -597,6 +625,7 @@ function createCommunityService({ dataDir, edition, version, profileController, 
     registerIpc, handlers, client, payload, installId, settings, notifyHost, webhookUplink, cloudDocUplink, cloudDocsTransport, getLiveStatusInfo, setManualStatus,
     // 主进程已有事件上 +1（对话结果计数，core/turn-outcome.js）。
     diag,
+    inbox,
   };
 }
 

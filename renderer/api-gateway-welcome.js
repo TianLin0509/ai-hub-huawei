@@ -1,7 +1,7 @@
 'use strict';
 // 首页「连接你的 AI」里的「用 API key 开始」（2026-11-19 定方案 A）：部门 API key 用户不装 CodeAgent 也能开会话。
 // 本机没有 CodeAgent、也还没配网关时醒目显示并标推荐；已有 CodeAgent 的用户只看到一行小字入口，默认行为不变。
-// 就地完成：网关地址已预填，粘 key →「保存并继续」当场验证（请求一次模型列表）→ 选默认模型。Key 只在主进程加密保存。
+// 就地完成：网关地址已预填，粘 key →「保存并继续」当场验证（试一条对话）→ 选默认模型。Key 只在主进程加密保存。
 (() => {
   const distribution = require('../core/distribution');
   if (distribution.target !== 'company') return;
@@ -62,17 +62,18 @@
       return bind();
     }
     const err = state.error;
-    const tag = state.found.length ? '推荐 · 检测到你用过 API key' : '推荐 · 本机没有 CodeAgent';
+    const tag = state.found.length ? '推荐 · 发现本机配置' : '推荐 · 本机没有 CodeAgent';
     box.innerHTML = `<div class="api-gw-card${recommended() ? ' rec' : ''}"><h3>用 API key 开始${recommended() ? ` <span class="api-gw-tag">${tag}</span>` : ''}</h3>`
       + '<p class="api-gw-note">适合部门发了 API key、没有 CodeAgent 账号的同事。Claude Code、Codex、DSH 会话都会走这个 key。也可以在「新建会话」的模型卡里点「用部门 API key」。</p>'
-      + (g.keySet ? '' : state.found.slice(0, 3).map(f => `<div class="api-gw-hit"><span>检测到你在「${esc(f.source)}」里用过 API 网关 key <code>${esc(f.masked)}</code></span>`
-        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${locked() ? ' disabled' : ''}>用这个 key</button></div>`).join(''))
+      + (g.keySet ? '' : state.found.slice(0, 1).map(f => `<div class="api-gw-hit"><span>发现本机配置，授权后可预览</span>`
+        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${locked() ? ' disabled' : ''}>打开连接管理</button></div>`).join(''))
       + (g.keySet ? '' : claimHtml())
       + `<label>网关地址 ${state.editAddr ? '' : '<span class="api-gw-tag gray">已预填</span> <button type="button" class="api-gw-link" data-gw="addr">改地址</button>'}`
       + `<input name="baseURL" value="${esc(state.draft.baseURL ?? g.baseURL)}" ${state.editAddr ? '' : 'readonly'} spellcheck="false" autocomplete="off"></label>`
       + `<label>API key <span class="api-gw-note-inline">只存在本机，用 Windows 账户加密</span>`
       + `<input name="apiKey" type="password" value="${esc(state.draft.apiKey)}" placeholder="${g.keySet ? '已保存；留空保留原 key' : '粘贴 sk- 开头的 key'}" spellcheck="false" autocomplete="off"${err?.code === 'bad_key' ? ' aria-invalid="true"' : ''}></label>`
-      + (state.busy ? '<p class="api-gw-msg busy" role="status">正在验证：向网关请求模型列表…（通常 1 秒内）</p>' : '')
+      + '<small>验证会发送一条测试消息，可能消耗少量额度。</small>'
+      + (state.busy ? '<p class="api-gw-msg busy" role="status">正在验证模型，最多 60 秒…</p>' : '')
       + (err ? `<div class="api-gw-err" role="alert"><span>${esc(err.message)}</span><button type="button" data-gw="save">${err.code === 'unreachable' ? '重试' : '重新验证'}</button>${err.code === 'unreachable' && !state.editAddr ? '<button type="button" data-gw="addr">改地址</button>' : ''}</div>` : '')
       + `<div class="api-gw-actions"><button type="button" class="primary" data-gw="save"${locked() ? ' disabled' : ''}>保存并继续</button>`
       + (g.keySet || !recommended() ? '<button type="button" data-gw="collapse">收起</button>' : '') + '<span class="api-gw-note-inline">点一下就会验证，不用去设置页</span></div></div>';
@@ -132,6 +133,10 @@
       return;
     }
     if (!['save', 'adopt'].includes(what) || locked()) return;
+    if (what === 'adopt') {
+      if (window.LaunchF1?.hasConn?.()) return window.LaunchF1.openConn();
+      state.error = { message: '请在 Token 页添加接口。' }; return render();
+    }
     const baseURL = box.querySelector('input[name="baseURL"]')?.value || state.gateway.baseURL;
     const apiKey = box.querySelector('input[name="apiKey"]')?.value || '';
     if (what === 'save' && !apiKey && !state.gateway.keySet) { state.error = { code: 'no_key', message: '请先粘贴 API key。' }; return render(); }
@@ -140,8 +145,7 @@
     try {
       // 第一次配：三种会话一起切到 API 网关（没有 CodeAgent 时它们本来就用不了公司模型）；之后只换 key 不动线路。
       const useFor = state.gateway.keySet ? [] : KINDS;
-      const result = what === 'adopt' ? await ipcRenderer.invoke('api-gateway:adopt', { id, useFor })
-        : await ipcRenderer.invoke('api-gateway:save', { baseURL, apiKey, useFor });
+      const result = await ipcRenderer.invoke('api-gateway:save', { baseURL, apiKey, useFor });
       if (result?.gateway) state.gateway = result.gateway;
       if (!result?.ok) { state.error = { code: result?.code || 'error', message: result?.error || '保存没成功，请重试。' }; return; }
       state.justSaved = true; state.expanded = false; state.editAddr = false; state.draft = { baseURL: null, apiKey: '' }; state.claimView = null; state.claimNote = '';

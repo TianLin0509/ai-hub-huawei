@@ -604,6 +604,15 @@
     if (ov.dataset.cpSub !== sub) ov.dataset.cpSub = sub;
     if (ov.classList.contains('cp-has-turns') !== qs > 0) ov.classList.toggle('cp-has-turns', qs > 0);
   }
+  // 卡片放宽后左页边放不下悬停信息（32px 间距 + 170px）→ 这一层加 cp-tight（clean-paper.css 把悬停信息挪进卡片内）。
+  // 每个卡片层各自算（分屏右侧也要）；标准档不加。
+  function paintTight() {
+    const widened = !!doc.documentElement.dataset.cardWidth;
+    for (const o of $$('.msg-overlay')) {
+      const tight = widened && o.clientWidth > 0 && (parseFloat(getComputedStyle(o).paddingLeft) || 0) < 202;
+      if (o.classList.contains('cp-tight') !== tight) o.classList.toggle('cp-tight', tight);
+    }
+  }
   // 本会话目录：文字只在问题列表变了时重画；当前项随滚动节流更新（二分查找，只读不写）
   let tocSig = '';
   function paintToc(ov) {
@@ -617,8 +626,16 @@
       tocSig = '';
     }
     const users = userCards(ov);
+    // 卡片宽度选了「宽」「铺满」：目录按它实际落的位置判断（挂在整个工作区上，中心 + 644px 起占 180px），
+    // 必须整段落在主会话右页边里（分屏时不压到右侧会话）；标准档不变。
+    let roomy = true;
+    if (doc.documentElement.dataset.cardWidth) {
+      const o = ov.getBoundingClientRect(), hr = host.getBoundingClientRect(), pr = parseFloat(getComputedStyle(ov).paddingRight) || 0;
+      const left = hr.left + hr.width / 2 + (doc.documentElement.dataset.cardWidth === 'wide' ? 644 : 404);
+      roomy = left >= o.right - pr && left + 180 <= o.right;
+    }
     // 右页边放得下 180px 目录才显示（窄窗、分屏下收起，问题目录仍可从「更多」与 Ctrl+K 打开）
-    const visible = !ov.classList.contains('hidden') && users.length > 1 && ov.clientWidth >= 1168;
+    const visible = !ov.classList.contains('hidden') && users.length > 1 && ov.clientWidth >= 1168 && roomy;
     if (toc.hidden !== !visible) toc.hidden = !visible;
     if (!visible) return;
     const sig = users.length + '|' + users.map(u => u.dataset.turnId || '').join(',');
@@ -1066,6 +1083,7 @@
     dirty.clear();
     const ov = $('#msg-overlay');
     if (ov) { paintOverlayHead(ov); paintAuth(ov, activeBar()); paintToc(ov); }
+    paintTight();
     // 问题列表只有主卡片层用；分屏右侧等其他卡片层的标记在这里清掉，免得空闲时每拍都刷、并长期引用已拆掉的节点
     for (const o of overlayDirty) if (o !== ov) overlayDirty.delete(o);
     stats.refreshes += 1; stats.refreshMs += performance.now() - t0;
@@ -1121,6 +1139,7 @@
     const ov = $('#msg-overlay');
     // 目录随卡片层宽度显隐（进出分屏、改窗口宽度时卡片不一定有变动，这里每拍核一次；文字没变不重画）
     if (ov) { paintAuth(ov, bar); paintToc(ov); }
+    paintTight();
     paintNotes(bar);
     paintStatus(bar);
     paintSidebar();

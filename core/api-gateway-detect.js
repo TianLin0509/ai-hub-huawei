@@ -1,104 +1,153 @@
 'use strict';
-// 自动识别「这台电脑的人是 API 用户」（2026-11-19）：同事多半已经在别的工具里配过部门 API key
-// （Claude Code / Codex 的设置、环境变量、Continue、OpenCode、CC Switch 等）。在这些常见位置找
-// 「API 网关地址 + 和它明确配对的 key」，找到就在 Hub 里给一键「用这个 key」，不用他再去翻 key。
-// 只认明确配对（同一个配置对象、同前缀的环境变量、Codex 当前供应商），别家供应商的 key 不取。
-// 只读本机小文件；key 只留在主进程内存里，界面只拿到来源和打码后的样子（sk-…abcd）。
+// 自动发现只看白名单中的文件是否存在、环境变量名称。用户明确允许后才读选中来源。
+// 不接触浏览器、账号凭据库、CLI 登录文件。明文留在主进程，预览只给一次性编号。
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-
-const KEY_RE = /\bsk-[A-Za-z0-9_-]{20,200}\b/g;
+const { normalizeBaseUrl, normalizeKey, cleanModels } = require('./api-gateway');
 const MAX_BYTES = 2 * 1024 * 1024;
-
-function hostOf(baseURL) { try { return new URL(baseURL).host.toLowerCase(); } catch { return ''; } }
+const groups = {
+  OPENAI: ['OPENAI_API_KEY'],
+  ANTHROPIC: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+  DEEPSEEK: ['DEEPSEEK_API_KEY'],
+  CLAUDE: ['CLAUDE_API_KEY'],
+};
+const supported = new Set(Object.values(groups).flat());
+const urlNames = prefix => [prefix + '_BASE_URL', prefix + '_API_BASE_URL', prefix + '_API_BASE'];
+const fileList = [
+  ['Claude Code 设置', '.claude/settings.json'],
+  ['Claude Code 本地设置', '.claude/settings.local.json'],
+  ['Codex 设置和对应的模型环境变量', '.codex/config.toml'],
+  ['Continue 插件', '.continue/config.json'],
+  ['OpenCode', '.config/opencode/opencode.json'],
+  ['CC Switch', '.cc-switch/config.json'],
+  ['VS Code 设置', 'Code/User/settings.json'],
+];
 function readSmall(file) {
-  try { const st = fs.statSync(file); if (!st.isFile() || st.size > MAX_BYTES) return ''; return fs.readFileSync(file, 'utf8'); } catch { return ''; }
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.size > MAX_BYTES) return '';
+    return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+  } catch { return ''; }
 }
-function mask(key) { return key.length > 10 ? key.slice(0, 3) + '…' + key.slice(-4) : '…'; }
+function mask(key) { return key.length > 10 ? '••••' + key.slice(-4) : '••••'; }
 
-// 只认「明确配对」：同一个 JSON 对象里既有网关地址、又恰好只有一个 key（Continue 的模型条目、Claude Code 的 env、
-// OpenCode 的 options 都是这样）；不是 JSON 的文件配不了对，不看。拿不准的一律不推荐（11-19 审查）。
-const KEY_ONE = new RegExp('^' + KEY_RE.source + '$');
-function pairedKeys(text, host) {
-  if (!text || !text.toLowerCase().includes(host)) return [];
-  let data;
-  try { data = JSON.parse(text); } catch { return []; }
+function pair(url, key, model, protocol = 'auto') {
+  if (typeof url !== 'string' || typeof key !== 'string' || !/^https?:\/\//i.test(url.trim()) || /[{}$]/.test(key) || /[^\x21-\x7e]/.test(key.trim())) return null;
+  try {
+    const baseURL = normalizeBaseUrl(url);
+    const apiKey = normalizeKey(key);
+    if (baseURL.includes(apiKey) || /[{}$\\]/.test(baseURL) || model === apiKey) return null;
+    return { baseURL, key: apiKey, model: cleanModels([model])[0] || '', protocol };
+  } catch { return null; }
+}
+
+function fromEnv(env, prefix) {
+  const urls = [...new Set(urlNames(prefix).map(n => env[n]).filter(Boolean))];
+  const keys = [...new Set(groups[prefix].map(n => env[n]).filter(Boolean))];
+  if (urls.length !== 1 || keys.length !== 1) return [];
+  return [pair(urls[0], keys[0], env[prefix + '_MODEL'], prefix === 'ANTHROPIC' && env.ANTHROPIC_API_KEY ? 'anthropic' : 'auto')].filter(Boolean);
+}
+function jsonPairs(text) {
+  let obj;
+  try { obj = JSON.parse(text); } catch { return []; }
   const out = [];
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    const values = Object.values(node);
-    const strings = values.filter(v => typeof v === 'string');
-    if (strings.some(v => v.toLowerCase().includes(host))) {
-      const keys = [...new Set(strings.filter(v => KEY_ONE.test(v.trim())).map(v => v.trim()))];
-      if (keys.length === 1 && !out.includes(keys[0])) out.push(keys[0]);
+  function walk(item, depth) {
+    if (!item || typeof item !== 'object' || depth > 15 || out.length >= 32) return;
+    for (const prefix of Object.keys(groups)) out.push(...fromEnv(item, prefix));
+    const values = re => [...new Set(Object.entries(item).filter(([k,v]) => re.test(k) && typeof v === 'string' && v.trim()).map(([,v]) => v))];
+    const urls = values(/^(apiBase|baseURL|base_url|apiBaseUrl|api_base_url|api_base|endpoint)$/i);
+    const keys = values(/^(apiKey|api_key|authToken|apiToken)$/i);
+    if (urls.length === 1 && keys.length === 1) {
+      const entry = pair(urls[0], keys[0], item.model);
+      if (entry) out.push(entry);
     }
-    for (const v of values) if (v && typeof v === 'object') walk(v);
-  };
-  walk(data);
-  return out;
-}
-
-// Codex：只看当前选中的供应商（model_provider = "x"）且它的 base_url 指向网关；key 取它 env_key 指定的环境变量，
-// 没写 env_key 才用 auth.json 的 OPENAI_API_KEY。
-// TOML 字符串：双引号或单引号。
-const tomlValue = (text, name) => { const m = new RegExp('^\\s*' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'm').exec(text); return m ? (m[1] ?? m[2]) : null; };
-function codexKey(toml, authText, env, host) {
-  const current = tomlValue(toml, 'model_provider');
-  if (!current) return '';
-  const section = new RegExp('^\\[model_providers\\.(?:"' + current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"|' + current.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')\\]\\s*$([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))', 'm').exec(toml)?.[1] || '';
-  if (!(tomlValue(section, 'base_url') || '').toLowerCase().includes(host)) return '';
-  // 写了 env_key 就只认那个环境变量（读不出、为空都不推荐）；没写 env_key 才用 auth.json。
-  let key = '';
-  if (/^\s*env_key\s*=/m.test(section)) {
-    const envKey = tomlValue(section, 'env_key');
-    if (!envKey) return '';
-    key = String(env?.[envKey] || '');
-  } else { try { key = String(JSON.parse(authText || '{}').OPENAI_API_KEY || ''); } catch { key = ''; } }
-  return KEY_ONE.test(key.trim()) ? key.trim() : '';
-}
-
-// 文件组：地址和 key 在同一个文件里的直接配对；Codex 的地址在 config.toml、key 在 auth.json 单独处理。
-function sources({ home = os.homedir(), appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming') } = {}) {
-  return [
-    { source: 'Claude Code 设置', files: [path.join(home, '.claude', 'settings.json'), path.join(home, '.claude', 'settings.local.json')] },
-    { source: 'Continue 插件', files: [path.join(home, '.continue', 'config.json')] },
-    { source: 'OpenCode', files: [path.join(home, '.config', 'opencode', 'opencode.json')] },
-    { source: 'CC Switch', files: [path.join(home, '.cc-switch', 'config.json')] },
-    { source: 'VS Code 设置', files: [path.join(appData, 'Code', 'User', 'settings.json')] },
-  ];
-}
-
-const found = new Map(); // id -> { key, baseURL }（只在内存；id 不复用，最多留 30 个）
-
-function detect(baseURL, { env = process.env, home = os.homedir(), appData } = {}) {
-  const host = hostOf(baseURL);
-  if (!host) return [];
-  const out = [], seen = new Set();
-  const add = (source, key) => {
-    if (seen.has(key)) return;
-    seen.add(key);
-    const id = crypto.randomUUID();
-    found.set(id, { key, baseURL });
-    while (found.size > 30) found.delete(found.keys().next().value);
-    out.push({ id, source, masked: mask(key) });
-  };
-  // 环境变量：值里有网关地址的变量（如 OPENAI_BASE_URL），只取同前缀（OPENAI_）变量里的 key。
-  const entries = Object.entries(env || {}).map(([k, v]) => [String(k), String(v || '')]);
-  for (const [name, value] of entries) {
-    if (!value.toLowerCase().includes(host)) continue;
-    const prefix = name.split('_')[0].toUpperCase() + '_';
-    for (const [other, v] of entries) if (other.toUpperCase().startsWith(prefix)) for (const k of v.match(KEY_RE) || []) add('环境变量', k);
+    for (const v of Object.values(item)) walk(v, depth + 1);
   }
-  for (const group of sources({ home, appData })) for (const file of group.files) for (const k of pairedKeys(readSmall(file), host)) add(group.source, k);
-  // Codex：当前供应商指向网关时才取。
-  const ck = codexKey(readSmall(path.join(home, '.codex', 'config.toml')), readSmall(path.join(home, '.codex', 'auth.json')), env, host);
-  if (ck) add('Codex 设置', ck);
+  walk(obj, 0);
   return out;
 }
+function tomlPair(text, env) {
+  const current = text.match(/^\s*model_provider\s*=\s*["']([A-Za-z0-9_-]+)["']/m)?.[1];
+  if (!current) return null;
+  const parts = text.split(/^\s*(?=\[)/m);
+  const section = parts.find(p => p.match(/^\[model_providers\.["']?([A-Za-z0-9_-]+)["']?\]/)?.[1] === current);
+  if (!section) return null;
+  const key = section.match(/^\s*env_key\s*=\s*["']([A-Z_]+)["']/m)?.[1];
+  if (!supported.has(key)) return null;
+  const url = section.match(/^\s*base_url\s*=\s*["']([^'"\r\n]+)["']/m)?.[1];
+  return pair(url, env[key], text.match(/^\s*model\s*=\s*["']([^'"]+)["']/m)?.[1]);
+}
 
-// 采用时用检测当时的网关地址；id 过期（Hub 重启或被挤出）返回空，界面提示重新检测。
-function take(id) { return found.get(String(id)) || null; }
+function createDetector({ env = process.env, home = os.homedir(), appData, now = Date.now } = {}) {
+  const locations = new Map(), grants = new Map();
+  const ownerOf = e => e?.sender?.id ?? 0;
+  function hold(map, event, entry) {
+    const id = crypto.randomUUID();
+    const timer = setTimeout(() => map.delete(id), 300000);
+    timer.unref();
+    map.set(id, { ...entry, owner: ownerOf(event), expires: now() + 300000, timer });
+    if (map.size > 128) remove(map, map.keys().next().value);
+    return id;
+  }
+  function remove(map, id) {
+    clearTimeout(map.get(id)?.timer);
+    map.delete(id);
+  }
+  function consume(map, event, id) {
+    const v = map.get(id);
+    if (!v || v.owner !== ownerOf(event)) return null;
+    remove(map, id);
+    return now() < v.expires ? v : null;
+  }
+  function detect(event) {
+    const out = [];
+    const offer = (source, entry, hintOnly = false) => out.push({ id: hold(locations, event, { ...entry, source }), source, ...(hintOnly ? { hintOnly } : {}) });
+    const names = new Set(Object.keys(env));
+    for (const [prefix, keys] of Object.entries(groups)) {
+      if (keys.some(n => names.has(n)) && urlNames(prefix).some(n => names.has(n))) offer(prefix + ' 环境变量', { prefix });
+    }
+    for (const [source, relative] of fileList) {
+      const root = relative.startsWith('Code/') ? appData || process.env.APPDATA || path.join(home, 'AppData/Roaming') : home;
+      const file = path.join(root, relative);
+      // 新用户启动时也可能由 Hub 自动生成通用设置文件。保留入口，无需中断手填。
+      if (fs.existsSync(file)) offer(source, { file }, relative.endsWith('settings.json'));
+    }
+    return out;
+  }
+  function preview(event, id) {
+    const selected = consume(locations, event, id);
+    if (!selected) return { ok: false, error: '发现结果已过期，请重新打开连接管理。' };
+    const { prefix, file, source } = selected;
+    let pairs;
+    if (prefix) pairs = fromEnv(env, prefix);
+    else {
+      const text = readSmall(file);
+      pairs = file.endsWith('.toml') ? [tomlPair(text, env)].filter(Boolean) : jsonPairs(text);
+    }
+    const choices = [];
+    const seen = new Set();
+    for (const item of pairs) {
+      const fingerprint = JSON.stringify(item);
+      if (seen.has(fingerprint)) continue;
+      seen.add(fingerprint);
+      const { key, baseURL, model, protocol } = item;
+      choices.push({ id: hold(grants, event, { item, source, batch: id }), source, baseURL, model, protocol, masked: mask(key) });
+    }
+    return choices.length ? { ok: true, choices } : { ok: false, error: '没有找到能配对的地址和 API Key。请改用手填，或粘贴部门提供的配置。' };
+  }
+  function take(event, id) {
+    const v = consume(grants, event, id);
+    if (!v) return null;
+    for (const [other, g] of grants) if (g.batch === v.batch) remove(grants, other);
+    return { ...v.item, source: v.source };
+  }
+  function discard(event, ids) {
+    if (Array.isArray(ids)) for (const id of ids) consume(grants, event, id);
+    return { ok: true };
+  }
+  return { detect, preview, take, discard };
+}
 
-module.exports = { detect, take, pairedKeys, codexKey, mask };
+module.exports = { createDetector, jsonPairs, tomlPair, mask };

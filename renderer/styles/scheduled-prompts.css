@@ -23,6 +23,11 @@
 .sched-when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sched-week { display: inline-flex; gap: 6px; margin-right: 6px; }
 .sched-week label { display: inline-flex; align-items: center; gap: 2px; }
+.sched-times { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sched-time { display: inline-flex; align-items: center; }
+.sched-time-x { margin-left: 2px; padding: 0 4px; border: 0; background: none; color: var(--fg-muted, #8a8a94); font-size: 15px; line-height: 1; cursor: pointer; }
+.sched-time-x:hover { color: var(--mark-red, #a52828); }
+.sched-time-add { padding: 4px 10px; border: 1px dashed var(--border-subtle, #e4e4ea); border-radius: 5px; background: none; color: var(--brand, #3478f6); font: inherit; cursor: pointer; }
 .sched-preview { margin: 4px 0 0 82px; color: var(--brand, #3478f6); }
 .sched-preview.bad { color: var(--mark-red, #a52828); }
 .sched-note { margin: 6px 0 0 82px; color: var(--fg-muted, #6b6b75); font-size: 12px; line-height: 1.6; }
@@ -37,7 +42,7 @@
 .sched-table th:nth-child(2) { width: 24%; }
 .sched-table th:nth-child(3) { width: 13%; }
 .sched-table th:nth-child(4) { width: 13%; }
-.sched-table th:nth-child(6) { width: 96px; }
+.sched-table th:nth-child(6) { width: 150px; }
 .sched-table td { padding: 9px 8px; border-bottom: 1px solid var(--border-subtle, #eeeef2); vertical-align: top; }
 .sched-table tr.off td { color: var(--fg-muted, #8a8a94); }
 .sched-target, .sched-cmd, .sched-msg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -47,6 +52,7 @@
 .sched-st-sent { color: var(--mark-green); }
 .sched-st-failed { color: var(--mark-red, #a52828); }
 .sched-st-missed, .sched-st-waiting, .sched-st-retrying, .sched-st-sending, .sched-st-interrupted { color: var(--mark-amber); }
+.sched-freq { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .sched-ops { white-space: nowrap; }
 .sched-ops button { padding: 2px 8px; margin-right: 4px; border: 1px solid var(--border-subtle, #e4e4ea); border-radius: 4px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 .sched-ops button.danger { color: var(--mark-red, #a52828); }

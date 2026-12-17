@@ -70,6 +70,7 @@ const PARENT_CONTROL_ENV_KEYS = new Set([
   'AI_HUB_WORKSPACE_ROOT',
   'AI_HUB_LEGACY_WORKSPACE_ROOTS',
   'AI_HUB_ARTIFACTS_ROOT',
+  'HUBH_ANNOUNCE_PASS',
 ]);
 
 function scrubParentControlEnv(baseEnv = {}) {

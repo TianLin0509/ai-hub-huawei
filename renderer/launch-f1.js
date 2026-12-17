@@ -308,7 +308,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     try {
       const mod = require('./launch-f1-conn.js');
       state.conn = mod.createConnView({ document, ipcRenderer, escapeHtml: esc, toast,
-        onPicked: pick => { void Promise.resolve(wc().applyGatewayPick?.(pick)).then(() => { schedulePaint(); if (state.queued) void runQueued(); }); },
+        onPicked: pick => { void Promise.resolve(wc().applyGatewayPick?.(pick)).then(applied => { schedulePaint(); if (applied !== false && state.queued) void runQueued(); }); },
         onBack: () => showView('start'),
         onStatus: s => { state.connStatus = s; schedulePaint(); if (s?.claim?.phase === 'bad' && state.queued) { unqueue(); setNotice(`排队的启动已取消：${s.claim.error || '免费模型配置失败'}`, 'error'); } } });
       state.conn.mount(connHost);
@@ -323,6 +323,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (state.pop !== 'model') { closePops(); openPop('model', modelButton); }
       return;
     }
+    if (view !== 'conn' && state.conn?.isOpen) state.conn.close();
     state.view = view;
     main.hidden = view === 'conn';
     connHost.hidden = view !== 'conn';
@@ -774,7 +775,10 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
 
   // 新用户（没有任何启动记录、暂无可用模型）第一次打开：自动开始配置免费模型，期间可填写指令，点启动会排队。
   function maybeAutoClaim(snap) {
-    if (snap.taskMode === 'native') return;
+    // 从首页或 Token 页直接进连接管理时，用户正在接自己的接口。保留主动领取和正常新建时的自动领取。
+    if (state.view === 'conn' || snap.taskMode === 'native') return;
+    // 已主动领过时保留结果（包括失败提示），让用户决定是否重试。
+    if ((state.connStatus?.claim?.phase || 'idle') !== 'idle') return;
     if (state.claimTried || !snap.modelCards || snap.modelState !== 'suggest' || history.list(storage).length) return;
     const conn = connView();
     if (!conn || typeof conn.claim !== 'function') return;
@@ -1188,6 +1192,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     // 重开启动中心：上一次启动已经不忙了就放开启动锁，重开后的第一下点击一定算数（12-15 launch-early 首败）。
     if (state.lock && !busy()) releaseLock();
     else if (state.lock) state.lock.seenBusy = true;
+    if (state.conn?.isOpen) state.conn.close();
     state.view = 'start'; main.hidden = false; connHost.hidden = true; connLink.classList.remove('on');
     closePops(); setNotice('');
     unqueue();

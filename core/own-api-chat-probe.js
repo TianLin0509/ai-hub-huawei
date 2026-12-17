@@ -7,6 +7,7 @@
 // 对不上时再试一次 OpenAI chat 格式，能通就告诉界面该怎么改（Claude Code → 改用 API 网关接入；Codex → 改用 chat 协议）。
 // Key 只放在请求头里，不写日志、不回给界面。
 
+const { validReply, readBounded, invalidReply } = require('./api-dialogue');
 const TIMEOUT_MS = 30_000;
 const errors = () => require('./api-gateway-errors');
 
@@ -21,11 +22,11 @@ function endpointOf(kind, baseURL, wireApi = 'responses') {
 function requestOf(protocol, apiKey, model) {
   const headers = { 'content-type': 'application/json', accept: 'application/json', authorization: 'Bearer ' + (apiKey || 'none') };
   if (protocol === 'anthropic') {
-    return { headers: { ...headers, 'x-api-key': apiKey || 'none', 'anthropic-version': '2023-06-01' },
-      body: { model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] } };
+    return { headers: { ...headers, 'anthropic-version': '2023-06-01' },
+      body: { model, max_tokens: 1024, messages: [{ role: 'user', content: 'Reply only OK' }] } };
   }
-  if (protocol === 'responses') return { headers, body: { model, input: 'ping', max_output_tokens: 16 } };
-  return { headers, body: { model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] } };
+  if (protocol === 'responses') return { headers, body: { model, input: 'Reply only OK', max_output_tokens: 1024 } };
+  return { headers, body: { model, max_tokens: 1024, messages: [{ role: 'user', content: 'Reply only OK' }] } };
 }
 
 async function send({ protocol, url, apiKey, model, fetchImpl, timeoutMs }) {
@@ -35,7 +36,10 @@ async function send({ protocol, url, apiKey, model, fetchImpl, timeoutMs }) {
   const started = Date.now();
   try {
     const response = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal, redirect: 'error' });
-    const text = await response.text();
+    const text = await readBounded(response);
+    if (response.ok && !validReply(text, protocol)) {
+      return { ok: false, status: response.status, invalid: invalidReply(text), ms: Date.now() - started };
+    }
     return { ok: response.ok, status: response.status, text, ms: Date.now() - started };
   } catch (error) {
     return { ok: false, status: 0, network: error?.name === 'AbortError' ? 'timeout' : 'unreachable', ms: Date.now() - started };
@@ -60,8 +64,9 @@ async function probeChat({ kind, baseURL, apiKey = '', model = '', wireApi = 're
   const passed = (res, extra = {}) => ({ ok: true, protocol, path, ms: res.ms, code: 'ok', fix: '', ...extra,
     message: `对话测试通过：${who} 用 ${LABEL[protocol]} 发一句话，${(res.ms / 1000).toFixed(1)} 秒有回复。` });
   // 原话里出现本次的 Key 时精确抹掉（审查 P2：自定义 Key 不一定长得像 sk-，通用打码认不出）。
-  const scrub = text => (String(apiKey || '').length >= 6 ? String(text || '').split(apiKey).join('<已隐去>') : String(text || ''));
+  const scrub = text => (String(apiKey || '').length > 0 ? String(text || '').split(apiKey).join('<已隐去>') : String(text || ''));
   let r = await send({ protocol, url, apiKey, model, fetchImpl, timeoutMs });
+  if (r.invalid) return { ok: false, protocol, path, status: r.status, code: 'invalid_reply', fix: '', message: r.invalid };
   if (r.ok) return passed(r);
   // Claude Code 自己拼 /v1/messages：地址以 /v1 结尾（多半是列模型时补上的）会拼成 /v1/v1/messages。
   // 这条路不存在时去掉末尾 /v1 再测一次；通了就把不带 /v1 的根地址交回去（审查 P1-1）。
@@ -70,6 +75,7 @@ async function probeChat({ kind, baseURL, apiKey = '', model = '', wireApi = 're
     const root = base.replace(/\/v1$/i, '');
     const again = await send({ protocol, url: endpointOf('claude', root).url, apiKey, model, fetchImpl, timeoutMs });
     const rootPath = endpointOf('claude', root).url.replace(/^https?:\/\/[^/]+/i, '');
+    if (again.invalid) return { ok: false, protocol, path: rootPath, code: 'invalid_reply', fix: '', message: again.invalid };
     if (again.ok) return passed(again, { baseURL: root, path: rootPath });
     // 根地址这条路是在的，只是回了排队 / 限流 / 模型不对这类业务错：按它说原因，地址仍交回根地址（R45-3 审查 P2-5）。
     if (!again.network && !routeMissing(again, model)) {

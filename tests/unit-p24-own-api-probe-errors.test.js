@@ -18,7 +18,9 @@ function anthropicOnly(root = '/anthropic', models = ['deepseek-chat']) {
     const path = new URL(url).pathname;
     calls.push({ path, method: init.method || 'GET' });
     if (path === root + '/v1/messages' && init.method === 'POST') {
-      if (init.headers?.['x-api-key'] !== KEY) return json(401, { error: { message: 'Authentication Fails' } });
+      // Claude Code 自有接口由 ANTHROPIC_AUTH_TOKEN 发 Bearer。原生 x-api-key 由部门来源单独覆盖。
+      assert.equal(init.headers?.['x-api-key'], undefined);
+      if (init.headers?.authorization !== 'Bearer ' + KEY) return json(401, { error: { message: 'Authentication Fails' } });
       const body = JSON.parse(init.body);
       if (!models.includes(body.model)) return json(400, { error: { message: `Model Not Exist: ${body.model}` } });
       return json(200, { content: [{ type: 'text', text: 'p' }] });

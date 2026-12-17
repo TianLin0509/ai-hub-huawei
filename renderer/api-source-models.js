@@ -31,12 +31,31 @@ function barHtml(sources, selectedId, adding = false) {
 }
 
 // 添加源的表单（名称、接口地址、Key）。
+function authHtml(source = {}) {
+  const header = source.headerAuth;
+  const select = (name, choices, selected) => `<select name="${name}">${choices.map(([v, title]) =>
+    `<option value="${v}"${selected === v ? ' selected' : ''}>${title}</option>`).join('')}</select>`;
+  return `<details class="api-src-auth"${header ? ' open' : ''}><summary>协议和自定义请求头</summary>`
+    + `<label>对话协议${select('protocol', [['auto', '自动识别'], ['chat', 'OpenAI Chat'], ['anthropic', 'Anthropic Messages']], source.protocol)}</label>`
+    + `<label>认证方式${select('authMode', [['', '默认'], ['replace', '使用自定义头替代默认认证'], ['extra', '保留默认认证并附加请求头']], header?.mode)}</label>`
+    + `<label>请求头名称<input name="headerName" value="${esc(header?.name || '')}" autocomplete="off" placeholder="如 X-Auth-Token"></label>`
+    + '<label>附加值<input name="headerValue" type="password" autocomplete="off" placeholder="仅附加时填写，原地址留空沿用"></label></details>'
+    + '<p class="company-api-note">验证会发送一条测试消息，可能消耗少量额度。</p>';
+}
+function authFields(form) {
+  const f = form.elements, mode = f.authMode?.value;
+  const headerAuth = mode ? { name: f.headerName.value.trim(), mode,
+    ...(mode === 'extra' ? { value: f.headerValue.value } : {}) } : null;
+  return { protocol: f.protocol?.value || 'auto', headerAuth };
+}
 function addFormHtml() {
   return '<form class="api-src-add-form" data-src-add-form>'
     + '<p class="company-api-note">添加后和已有的源同时可用：启动中心并排展示各个源已勾选的模型，新建会话时点哪张卡就走哪个源。</p>'
     + '<label>源名称<input name="label" maxlength="40" placeholder="例如：自建 vLLM、部门第二网关" autocomplete="off" spellcheck="false"></label>'
     + '<label>接口地址<input name="baseURL" placeholder="OpenAI 兼容地址，通常以 /v1 结尾" autocomplete="off" spellcheck="false"></label>'
     + '<label>API Key<input name="apiKey" type="password" placeholder="粘贴这个接口的 Key" autocomplete="off" spellcheck="false"></label>'
+    + '<label>模型名<input name="model" placeholder="自动识别，接口不提供列表时填写" autocomplete="off"></label>'
+    + authHtml()
     + '<p class="company-api-message" role="status" aria-live="polite"></p>'
     + '<footer><button type="button" data-src-action="cancel-add">取消</button><button type="submit" class="primary">验证并添加</button></footer></form>';
 }
@@ -50,6 +69,7 @@ function connectHtml(source) {
     + `<label>接口地址<input name="baseURL" value="${esc(source.baseURL)}" autocomplete="off" spellcheck="false"></label>`
     + `<label>API Key<input name="apiKey" type="password" placeholder="${source.keySet ? '已加密保存；留空保留原 Key' : '粘贴这个接口的 Key'}" autocomplete="off" spellcheck="false"></label>`
     + `<label>默认模型<select name="model">${models.length ? models.map(id => option(id, source.model)).join('') : option(source.model, source.model)}</select></label>`
+    + authHtml(source)
     + `<label class="company-api-check"><input type="checkbox" name="supportsAnthropic"${source.supportsAnthropic ? ' checked' : ''}> 接口原生支持 Anthropic /v1/messages（Claude Code 会话直通，能用上提示缓存）</label>`
     + '<p class="company-api-message" role="status" aria-live="polite"></p>'
     + `<footer><button type="button" data-src-action="remove">删除这个源</button><button type="button" data-src-action="refresh">重新拉取模型</button><button type="submit" class="primary">保存</button></footer></form>`;
@@ -109,4 +129,4 @@ function nextEnabled(action, source, choices, { id, checked } = {}) {
   return [...current];
 }
 
-module.exports = { PAGE_SIZE, healthTag, barHtml, addFormHtml, connectHtml, pickerHtml, nextEnabled };
+module.exports = { authHtml, authFields, PAGE_SIZE, healthTag, barHtml, addFormHtml, connectHtml, pickerHtml, nextEnabled };

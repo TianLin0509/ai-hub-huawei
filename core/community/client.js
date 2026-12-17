@@ -52,6 +52,8 @@ function createCommunityClient({
   cacheFile = '',
   // 每次心跳结果、开关变化后推一次 { state, online, at }（底栏与左栏绿点只靠它更新）。
   onSummary = () => {},
+  // 回复里带了大厅公告的签名清单就交给它（验签在 announce-store 里做）。
+  onNotice = () => {},
   // 只给隔离测试实例用：首次心跳与之后的间隔改成固定毫秒数（正式运行不传）。
   firstDelayMs = 0, periodMs = 0,
   // 可选（第二阶段）：绿区心跳上行器（core/community/webhook-uplink.js）。连不到收件机、内源通畅且下发了机器人地址时才用。
@@ -196,6 +198,7 @@ function createCommunityClient({
     }
   }
 
+  function takeNotice(n) { if (n && typeof n === 'object') { try { onNotice(n); } catch { /* 公告出错不影响榜单 */ } } }
   function remember(board, { at = now(), readOnly = false } = {}) {
     if (board && typeof board === 'object' && board.boards) {
       cached = { at: Number(at) > 0 ? Number(at) : now(), board, ...(readOnly ? { readOnly: true } : {}) };
@@ -323,6 +326,7 @@ function createCommunityClient({
     if (r.json.pause === true) { brake(); return { sent: true, state: 'paused' }; }
     try { onPulseSent(payload); } catch { /* 只影响下一次心跳带不带 yh */ }
     remember(r.json.board, { readOnly: false });
+    takeNotice(r.json.notice);
     setLast('ok');
     return { sent: true, state: 'ok' };
   }
@@ -445,7 +449,7 @@ function createCommunityClient({
     const r = await requestAny(urls, BOARD_PATH + (iid ? `?iid=${encodeURIComponent(iid)}` : ''), { method: 'GET' }, my);
     if (r.ok && r.json.pause === true) { brake(); return empty('paused'); }
     if (my !== epoch) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');
-    if (r.ok && r.json.boards) { markDirectOk(); remember(r.json, { readOnly: false }); summary('ok'); return fromCache(); }
+    if (r.ok && r.json.boards) { markDirectOk(); takeNotice(r.json.notice); const { notice, ...board } = r.json; remember(board, { readOnly: false }); summary('ok'); return fromCache(); }
     if (myDirect !== directSeq) return cached ? fromCache() : empty('offline');
     const bb = r.isolated && !triedBoard ? await tryBlackboard(my, boardReleaseId, boardOpts, myDirect) : null;
     if (!stillWanted(my)) return isEnabled() ? empty(paused ? 'paused' : 'offline') : empty('disabled');

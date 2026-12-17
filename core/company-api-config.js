@@ -25,8 +25,8 @@ function baseUrl(value) {
   const result = text(value, '接口地址').replace(/\/+$/, '');
   let url;
   try { url = new URL(result); } catch { throw new Error('接口地址必须是完整的 HTTP 或 HTTPS 地址'); }
-  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.hash) {
-    throw new Error('接口地址必须是 HTTP 或 HTTPS 地址，且不能包含账号、密码或片段');
+  if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) {
+    throw new Error('接口地址必须是 HTTP 或 HTTPS 地址，且不能包含账号、密码、参数或片段');
   }
   return result;
 }
@@ -106,7 +106,7 @@ function gatewayView() {
   try {
     const dir = dataDir(), view = gatewayStore().read(dir);
     const raw = gatewayStore().readRaw(dir);
-    return { ...view, ...(raw.label ? { label: String(raw.label) } : {}), enabled: raw.enabled !== false,
+    return { ...view, ...(view.protocol === 'anthropic' ? { anthropicOnly: true } : {}), ...(raw.label ? { label: String(raw.label) } : {}), enabled: raw.enabled !== false,
       choices: [...gatewayStore().modelChoices(dir), ...(view.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))] };
   }
   catch { return { baseURL: gatewayStore().DEFAULT_BASE_URL, keySet: false, models: [], model: gatewayStore().PREFERRED_MODEL, choices: [] }; }
@@ -120,7 +120,7 @@ function settings(raw = {}) {
     const common = { ...(own?.apiKeyNeedsInput ? { apiKeyNeedsInput: true,
       ownConnection: { baseURL: own.baseURL, model: own.model, wireApi: own.wireApi, apiKeyNeedsInput: true, ...(own.modelList?.length > 1 ? { ownModels: own.modelList } : {}) } } : {}), companyModels: proxyModels().MODELS.map(m => ({ ...m })), own: ownSource(raw, kind),
       // 网关配好了才带：启动中心据此显示「API 网关」模型卡（2026-11-19）。R2：只带勾选展示的模型；默认源停用时不带。
-      ...(gw.keySet && gw.enabled !== false ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })),
+      ...(gw.keySet && gw.enabled !== false && (!gw.anthropicOnly || kind === 'claude') ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })),
         ...(gw.label ? { gatewayLabel: gw.label } : {}) } : {}),
       // 其他已启用的命名 API 源（R2）：启动中心和默认源并排各出一组模型卡。
       ...(() => { const extra = apiSourceCards(kind); return extra.length ? { apiSources: extra } : {}; })(),
@@ -136,6 +136,12 @@ function settings(raw = {}) {
 }
 function anyProxy(raw = {}) { return KINDS.some(kind => connection(raw, kind).backend === 'proxy'); }
 function anyGateway(raw = {}) { return KINDS.some(kind => { const c = connection(raw, kind); return c.backend === 'proxy' && c.upstream === 'gateway'; }); }
+// 纯 Messages 来源不接受 Chat 请求。历史会话或手动指定来源也要在启动前给出换源提示。
+function assertGatewayProtocol(kind, id = 'default') {
+  if (baseKind(kind) !== 'claude' && require('./api-sources').get(dataDir(), id)?.anthropicOnly) {
+    throw Object.assign(new Error('这个来源只支持原生 Messages，请改用 Claude Code 或选择支持 Chat 的来源。'), { code: 'API_SOURCE_PROTOCOL', notSent: true });
+  }
+}
 function withSettings(raw, request = {}) {
   const kind = baseKind(request.kind);
   if (!KINDS.includes(kind)) throw new Error('不支持的 API 类型');
@@ -146,6 +152,7 @@ function withSettings(raw, request = {}) {
     // 「API 网关」也是经本机反代，只是上游换成网关；模型名按网关模型表解析，不套公司模型的名字。
     const gateway = request.backend === 'gateway';
     if (gateway && !gatewayStore().configured(dataDir())) throw new Error('请先在「API 网关」里粘贴 API key 并保存');
+    if (gateway) assertGatewayProtocol(kind);
     const model = gateway ? gatewayStore().resolveModel(dataDir(), request.model) : proxyModels().normalizeModel(request.model);
     const upstream = gateway ? { upstream: 'gateway' } : {};
     if (kind === 'deepseek-acp') {
@@ -251,6 +258,7 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   if (opts && opts.apiGatewayRoute === true && require('./assistant-gateway-route').allowedSession(kind, opts)) {
     const route = require('./assistant-gateway-route').routeOf(opts.featureAgentChoice);
     if (route?.source === 'gateway' && !gatewayStore().configured(dataDir())) throw Object.assign(new Error('部门 API key 已不在了：请先在「设置 → API 网关」保存部门 key，再重开这个功能。'), { code: 'API_GATEWAY_KEY_MISSING', notSent: true });
+    if (route?.source === 'gateway') assertGatewayProtocol(kind);
     // 自有接口 / 自有 API 账号：地址、Key 缺了在这里就说清（和启动中心同一句），不等会话起来再报连不上。
     if (route && ['own', 'api'].includes(route.source)) {
       try { require('./harness-route').connectionFor(route); }
@@ -266,12 +274,16 @@ function assertLaunchConfigured(kind, config, opts = {}) {
     let ready = false;
     try { ready = gatewayStore().configured(gatewayStore().scope(dataDir(), apiSource.gatewayId)); } catch { ready = false; }
     if (!ready) throw Object.assign(new Error('这个会话用的 API 源已被删除或还没保存 Key：请到「设置 → 自有 API → API 网关」重新添加或补填 Key，或换一个源新建会话。'), { code: 'API_SOURCE_KEY_MISSING', notSent: true });
+    assertGatewayProtocol(kind, apiSource.gatewayId);
     return;
   }
   // 固定在公司模型线路的会话（core/api-source-route.js companyPinned，2026-12-09）：不看全局接入方式——
   // 全局切到网关后删了 key、或切到没配完的自有接口，都不该把这个公司模型会话的重启 / 恢复拦死。公司上游是否就绪由启动前检查（ensureSessionLaunchAuth）负责。
   if (require('./api-source-route').companyPinned(kind, opts || {}, true)) return;
-  const gatewayReady = () => { if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。'); };
+  const gatewayReady = () => {
+    if (!gatewayStore().configured(dataDir())) throw new Error('API 网关还没配置好：请到「设置 → 自有 API → API 网关」粘贴 key 并保存。');
+    assertGatewayProtocol(kind);
+  };
   if (kind === 'deepseek-acp') {
     if (config.dshBackend === 'proxy') { if (config.dshUpstream === 'gateway') gatewayReady(); return; }
     if (config.dshBackend === 'api') {

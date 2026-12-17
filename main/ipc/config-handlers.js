@@ -694,12 +694,17 @@ function registerConfigIpc(ipcMain, deps) {
       return switched;
     };
     ipcMain.handle('api-gateway:get', () => { migrateSources(); return { ok: true, ...gatewayPayload() }; });
-    // 「检测到你在别的工具里用过 API 网关 key」：只回来源和打码样子，key 留在主进程（core/api-gateway-detect.js）。
-    const detector = require('../../core/api-gateway-detect');
-    ipcMain.handle('api-gateway:detect', () => {
-      try { return { ok: true, found: detector.detect(gateway.read(gatewayDir()).baseURL) }; }
-      catch (error) { return { ok: false, found: [], error: error.message }; }
+    // 自动发现不读取文件内容。只有用户选择了具体来源，才生成短期、绑定当前窗口的预览。
+    const detector = require('../../core/api-gateway-detect').createDetector();
+    ipcMain.handle('api-gateway:detect', event => {
+      try { return { ok: true, found: detector.detect(event) }; }
+      catch { return { ok: false, found: [] }; }
     });
+    ipcMain.handle('api-gateway:preview', (event, request = {}) => {
+      try { return detector.preview(event, request.id); }
+      catch { return { ok: false, error: '无法读取该配置。请改用手填或粘贴配置。' }; }
+    });
+    ipcMain.handle('api-gateway:discard', (event, request = {}) => detector.discard(event, request.ids));
     // 测速（一键体检）：逐个模型流式试跑一句，每测完一个推一次进度。同一个源同一时间只跑一轮，重复点直接等这一轮的结果。
     // 跑完把首字时间交给反代，首包等待上限随之自适应。
     // R2：只在用户点按钮时跑，且默认只测这个源已勾选的模型；保存 key、打开设置页都不再自动全量体检（对几十个模型连发请求会触发限流）。
@@ -721,30 +726,47 @@ function registerConfigIpc(ipcMain, deps) {
       healthRuns.set(id, run);
       return run;
     };
-    const saveGateway = async (request, apiKey, { origin } = {}) => {
+    const verifier = require('../../core/gateway-verification').createVerifier(safe);
+    ipcMain.handle('api-gateway:cancel', verifier.cancel);
+    // 验证期间如用户已清除或更换来源，迟到的结果不能复活旧配置。
+    const commitIfCurrent = (scope, fn) => {
+      const snapshot = gateway.readRaw(scope);
+      return (input, signal) => {
+        const current = gateway.readRaw(scope);
+        if (['baseURL', 'encryptedKey', 'checkedAt'].some(k => snapshot[k] !== current[k])) {
+          return { ok: false, code: 'changed', message: '接口设置已变化，请刷新后再试。' };
+        }
+        if (input.verified.protocol === 'anthropic' && gateway.read(scope).protocol !== 'anthropic' &&
+            (snapshot.encryptedKey || gateway.sourceIdOf(scope) === apiSources.DEFAULT_ID)) {
+          return { ok: false, code: 'claude_only', message: '这个接口仅支持 Claude Code。请在连接管理里添加为独立来源，保留其他工具的现有线路。' };
+        }
+        return fn(input, signal);
+      };
+    };
+    const saveGateway = async (request, apiKey, { origin, event } = {}) => {
       try {
         // 地址改了却没重新粘贴 Key：已保存的 Key 只发往原地址（和其他 API 源同一条规则）。
         const before = gateway.read(gatewayDir());
         if (!apiKey && before.keySet && request.baseURL && gateway.normalizeBaseUrl(request.baseURL) !== before.baseURL) {
           return { ok: false, code: 'key_needed', error: '网关地址改了：已保存的 key 只会发往原来的地址，请重新粘贴 key 再保存。', ...gatewayPayload() };
         }
-        const result = await gateway.save(gatewayDir(), { baseURL: request.baseURL, apiKey, model: request.model, origin }, { safeStorage: safe() });
-        if (!result.ok) return { ok: false, code: result.code, error: result.message, ...gatewayPayload() };
-        const kinds = Array.isArray(request.useFor) ? request.useFor.filter(k => companyApi.KINDS.includes(k)) : [];
+        const dir = gatewayDir();
+        const result = origin === FREE_ORIGIN
+          ? await gateway.save(dir, { baseURL: request.baseURL, apiKey, model: request.model, origin, headerAuth: null }, { safeStorage: safe() })
+          : await verifier.run(event, dir, { ...request, apiKey }, commitIfCurrent(dir,
+            (input, signal) => gateway.save(dir, input, { safeStorage: safe(), signal })));
+        if (!result.ok) return { ok: false, code: result.code, error: result.error || result.message, ...gatewayPayload() };
+        const protocol = gateway.read(dir).protocol;
+        const kinds = Array.isArray(request.useFor) ? request.useFor.filter(k => companyApi.KINDS.includes(k) && (protocol !== 'anthropic' || k === 'claude')) : [];
         const switched = kinds.length ? routeKindsToGateway(kinds, result.model, !!String(request.model || '').trim()) : [];
         if (companyProxyService) await companyProxyService.applyGatewayChange().catch(() => {});
-        // 不再在保存后自动全量体检（R2）：只拉了模型表和公开目录；要测速由用户点「测速已勾选模型」。
+        // 不再在保存后自动全量体检（R2）：手工接入只试选定的模型；要测速由用户点「测速已勾选模型」。
         // 网关模型表变了，启动中心等处要跟着刷新（审查 P2：useFor 为空时 routeKindsToGateway 不会广播）。
         if (!switched.length) backendsChanged({});
-        return { ok: true, switched, healthRunning: healthRuns.has(apiSources.DEFAULT_ID), ...gatewayPayload() };
+        return { ok: true, protocol, switched, healthRunning: healthRuns.has(apiSources.DEFAULT_ID), ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     };
-    ipcMain.handle('api-gateway:save', (_event, request = {}) => saveGateway(request, request.apiKey));
-    ipcMain.handle('api-gateway:adopt', (_event, request = {}) => {
-      const hit = detector.take(request.id);
-      if (!hit) return { ok: false, code: 'not_found', error: '这个检测结果已过期，请重新打开后再点，或手动粘贴 key。', ...gatewayPayload() };
-      return saveGateway({ useFor: request.useFor, baseURL: hit.baseURL }, hit.key);
-    });
+    ipcMain.handle('api-gateway:save', (_event, request = {}) => saveGateway(request, request.apiKey, { event: _event }));
     // 一键领取免费 key（2026-12-08）：无头 Edge 借 W3 登录态在网关上建 free 分组令牌（main/ascend-free-key.js），进度逐步推给界面。
     // 默认源还没有 key（含改过地址但没存 key）：一律写进默认源、地址回到公司默认网关，并按 useFor 切线路（与「用这个 key」、添加第一个源一致）；
     // 默认源已经存了别的 key：另存成「免费模型」源，原 key 和地址不动。
@@ -781,7 +803,7 @@ function registerConfigIpc(ipcMain, deps) {
         migrateSources();
         const existing = sourcesView().find(s => s && s.id !== apiSources.DEFAULT_ID && s.label === free.FREE_SOURCE_LABEL);
         const r = existing
-          ? await gateway.save(sourceScope(existing.id), { baseURL, apiKey: claimed.key, label: free.FREE_SOURCE_LABEL, origin: FREE_ORIGIN }, { safeStorage: safe() })
+          ? await gateway.save(sourceScope(existing.id), { baseURL, apiKey: claimed.key, label: free.FREE_SOURCE_LABEL, headerAuth: null, origin: FREE_ORIGIN }, { safeStorage: safe() })
           : await apiSources.add(gatewayDir(), { label: free.FREE_SOURCE_LABEL, baseURL, apiKey: claimed.key, origin: FREE_ORIGIN }, { safeStorage: safe() });
         if (!r.ok) return { ok: false, code: r.code, error: r.message, ...extra, ...gatewayPayload() };
         await sourcesChanged();
@@ -837,20 +859,27 @@ function registerConfigIpc(ipcMain, deps) {
         return { ok: true, model: r.model, already: !!r.already, firstMs: r.firstMs || null, ...gatewayPayload() };
       } catch (error) { return { ok: false, error: error.message, ...gatewayPayload() }; }
     });
-    ipcMain.handle('api-gateway:test', async () => {
-      const view = gateway.read(gatewayDir());
-      const key = gateway.decryptKey(gatewayDir(), safe());
-      if (!key) return { ok: false, code: 'no_key', error: '还没保存 API key', ...gatewayPayload() };
-      const started = Date.now();
-      const result = await gateway.probe({ baseURL: view.baseURL, apiKey: key });
-      return result.ok ? { ok: true, ms: Date.now() - started, models: result.models, ...gatewayPayload() }
-        : { ok: false, code: result.code, error: result.message, ...gatewayPayload() };
+    ipcMain.handle('api-gateway:test', async (event, request = {}) => {
+      try {
+        const scope = sourceScope(request.sourceId);
+        const view = gateway.read(scope);
+        const payload = () => request.sourceId && request.sourceId !== apiSources.DEFAULT_ID ? sourcePayload(request.sourceId) : gatewayPayload();
+        if (!view.keySet) return { ok: false, code: 'no_key', error: '还没保存 API key', ...payload() };
+        if (request.verifyChat === true) {
+          const result = await verifier.run(event, scope, { model: request.model || view.model, requestId: request.requestId, protocol: view.protocol });
+          return { ...result, ...payload() };
+        }
+        const started = Date.now();
+        const result = await gateway.probe(gateway.resolveConnection(scope, {}, safe()));
+        return result.ok ? { ok: true, ms: Date.now() - started, models: result.models, ...payload() }
+          : { ok: false, code: result.code, error: result.message, ...payload() };
+      } catch (error) { return { ok: false, error: error.message }; }
     });
     ipcMain.handle('api-gateway:usage', async () => {
-      const view = gateway.read(gatewayDir());
-      const key = gateway.decryptKey(gatewayDir(), safe());
-      if (!key) return { ok: false, code: 'no_key', error: '还没保存 API key' };
-      return gateway.usage({ baseURL: view.baseURL, apiKey: key });
+      try {
+        if (!gateway.read(gatewayDir()).keySet) return { ok: false, code: 'no_key', error: '还没保存 API key' };
+        return await gateway.usage(gateway.resolveConnection(gatewayDir(), {}, safe()));
+      } catch (error) { return { ok: false, error: error.message }; }
     });
     // 打开设置时刷新网关公开目录（不用 key、不耗额度，约 0.1 秒）；拿不到保留上一版。
     ipcMain.handle('api-gateway:catalog', async () => {
@@ -894,27 +923,37 @@ function registerConfigIpc(ipcMain, deps) {
       backendsChanged({});
     };
     const guard = fn => async (_event, request = {}) => {
-      try { return await fn(request || {}); }
+      try { return await fn(request || {}, _event); }
       catch (error) { return { ok: false, error: error.message, ...sourcePayload(request?.sourceId) }; }
     };
     ipcMain.handle('api-sources:list', guard(async () => { migrateSources(); return { ok: true, sources: sourcesView(), proxyGateway: proxyStatus()?.gateway || null }; }));
     ipcMain.handle('api-sources:get', guard(async request => ({ ok: true, ...sourcePayload(request.sourceId) })));
-    ipcMain.handle('api-sources:add', guard(async request => {
+    const addSource = async (request, event) => {
       migrateSources();
-      const r = await apiSources.add(gatewayDir(), { label: request.label, baseURL: request.baseURL, apiKey: request.apiKey, model: request.model }, { safeStorage: safe() });
-      if (!r.ok) return { ok: false, code: r.code, error: r.message, sources: sourcesView() };
+      const r = await verifier.run(event, null, request, (input, signal) =>
+        apiSources.add(gatewayDir(), { ...input, label: request.label }, { safeStorage: safe(), signal, named: input.verified.protocol === 'anthropic' || request.named === true }));
+      if (!r.ok) return { ok: false, code: r.code, error: r.error || r.message, sources: sourcesView() };
       await sourcesChanged();
-      return { ok: true, sourceId: r.id, ...sourcePayload(r.id) };
+      return { ok: true, sourceId: r.id, protocol: r.source?.protocol, ...sourcePayload(r.id) };
+    };
+    ipcMain.handle('api-gateway:adopt', guard(async (request, event) => {
+      const hit = detector.take(event, request.id);
+      if (!hit) return { ok: false, code: 'not_found', error: '授权已过期，请重新选择并预览。' };
+      // 只用此窗口明确预览的地址和钥匙，不接受界面更换地址，也不改其他工具的线路。
+      return addSource({ label: hit.source, baseURL: hit.baseURL, apiKey: hit.key,
+        model: request.model ?? hit.model, protocol: request.protocol || hit.protocol, requestId: request.requestId, named: true }, event);
     }));
+    ipcMain.handle('api-sources:add', guard(addSource));
     // 改名、换地址或 Key（Key 留空沿用原来的）：先验证再存；地址变了必须重新粘贴 Key（已存的 Key 只发往原地址）。
-    ipcMain.handle('api-sources:save', guard(async request => {
+    ipcMain.handle('api-sources:save', guard(async (request, event) => {
       const scope = sourceScope(request.sourceId);
       const before = gateway.read(scope);
       if (!request.apiKey && request.baseURL && gateway.normalizeBaseUrl(request.baseURL) !== before.baseURL) {
         return { ok: false, code: 'key_needed', error: '接口地址改了：已保存的 Key 只会发往原来的地址，请重新粘贴 Key 再保存。', ...sourcePayload(request.sourceId) };
       }
-      const r = await gateway.save(scope, { baseURL: request.baseURL || before.baseURL, apiKey: request.apiKey, model: request.model, label: request.label }, { safeStorage: safe() });
-      if (!r.ok) return { ok: false, code: r.code, error: r.message, ...sourcePayload(request.sourceId) };
+      const r = await verifier.run(event, scope, request, commitIfCurrent(scope,
+        (input, signal) => gateway.save(scope, { ...input, label: request.label }, { safeStorage: safe(), signal })));
+      if (!r.ok) return { ok: false, code: r.code, error: r.error || r.message, ...sourcePayload(request.sourceId) };
       await sourcesChanged();
       return { ok: true, ...sourcePayload(request.sourceId) };
     }));

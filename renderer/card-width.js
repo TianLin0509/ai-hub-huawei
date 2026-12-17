@@ -13,6 +13,7 @@ const TIPS = Object.freeze({
   fill: '卡片铺满整个卡片区',
 });
 const STANDARD_PX = 880;
+const CLEAN_STANDARD_PX = 720; // 清爽视图的标准档阅读栏（styles/clean-paper.css 的 --cp-col）
 const WIDE_PX = 1200;
 
 function normalizeCardWidth(value) {
@@ -50,9 +51,10 @@ function applyCardWidth(root, mode) {
 // 小屏、后台分屏、非会话页都不出现，不给界面加噪音。
 const ROOM_SLACK_PX = 160;
 const NEXT = Object.freeze({ standard: 'wide', wide: 'fill', fill: 'standard' });
-function quickButtonVisible({ sessionView, split, mode, available }) {
+function quickButtonVisible({ sessionView, split, mode, available, clean = false }) {
   if (!sessionView || split) return false;
-  return normalizeCardWidth(mode) !== 'standard' || (Number(available) || 0) >= STANDARD_PX + ROOM_SLACK_PX;
+  const base = clean ? CLEAN_STANDARD_PX : STANDARD_PX;
+  return normalizeCardWidth(mode) !== 'standard' || (Number(available) || 0) >= base + ROOM_SLACK_PX;
 }
 function quickButtonTitle(mode) {
   const m = normalizeCardWidth(mode);
@@ -80,6 +82,7 @@ function createQuickButton(doc, { get, set }) {
       split: anchor.dataset.layout === 'split',
       mode,
       available: o ? o.clientWidth : 0,
+      clean: doc.documentElement.dataset.cardStyle === 'clean',
     });
     if (btn.hidden === visible) btn.hidden = !visible;
     const title = quickButtonTitle(mode);
@@ -89,7 +92,11 @@ function createQuickButton(doc, { get, set }) {
   };
   const win = doc.defaultView;
   win?.addEventListener?.('resize', sync);
-  if (win?.MutationObserver) new win.MutationObserver(sync).observe(anchor, { attributes: true, attributeFilter: ['hidden', 'data-layout'] });
+  if (win?.MutationObserver) {
+    new win.MutationObserver(sync).observe(anchor, { attributes: true, attributeFilter: ['hidden', 'data-layout'] });
+    // 经典 ↔ 清爽切换时标准档宽度不同（880 / 720），按钮该不该出现要重算。
+    new win.MutationObserver(sync).observe(doc.documentElement, { attributes: true, attributeFilter: ['data-card-style'] });
+  }
   if (win?.ResizeObserver) {
     let watched = null;
     const ro = new win.ResizeObserver(sync);
@@ -143,7 +150,7 @@ function createCardWidthControl({ document: doc, storage, onChange = () => {} })
 }
 
 module.exports = {
-  STORAGE_KEY, MODES, LABELS, STANDARD_PX, WIDE_PX,
+  STORAGE_KEY, MODES, LABELS, STANDARD_PX, CLEAN_STANDARD_PX, WIDE_PX,
   normalizeCardWidth, cardColumnWidth, loadCardWidth, saveCardWidth, applyCardWidth, createCardWidthControl,
   quickButtonVisible, quickButtonTitle, ROOM_SLACK_PX,
 };

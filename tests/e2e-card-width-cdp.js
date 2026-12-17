@@ -149,21 +149,24 @@ const metrics = () => c.eval(`(()=>{
     mode: document.documentElement.dataset.cardWidth || 'standard' };
 })()`);
 const hasControl = () => c.eval(`!!document.querySelector('#card-width-switch [data-card-width]')`);
+// 宽度分段按钮 12-06 起在左下「主题」弹层里（原来在「⋯ 更多操作」，本测试 12-17 跟着改）。
+const themeMenuOpen = () => c.eval(`(()=>{const m=document.getElementById('theme-menu'); return !!m && getComputedStyle(m).display!=='none'})()`);
+async function openThemeMenu() {
+  if (!(await themeMenuOpen())) await clickSel('#btn-theme');
+  await waitFor('主题弹层展开', themeMenuOpen, 5000);
+  await sleep(150);
+}
+async function closeThemeMenu() {
+  if (await themeMenuOpen()) await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  if (await themeMenuOpen()) await clickSel('#btn-theme');
+  await mouse('mouseMoved', 5, 300);
+  await sleep(200);
+}
 async function pickWidth(mode) {
-  // 群聊页收起了工具栏动作区（「⋯」不显示）：设置是全局的，这里直接触发同一个按钮。
-  if (!(await c.eval(`(()=>{const b=document.getElementById('btn-toolbar-more'); return !!b && b.getBoundingClientRect().width>0})()`))) {
-    await c.eval(`document.querySelector('#card-width-switch [data-card-width="${mode}"]').click()`);
-    await sleep(200); await settle();
-    return;
-  }
-  await clickSel('#btn-toolbar-more');
-  await waitFor('更多菜单展开', () => c.eval(`!document.getElementById('toolbar-more-menu').hidden`), 5000);
+  await openThemeMenu();
   await clickSel(`#card-width-switch [data-card-width="${mode}"]`);
   await sleep(200); await settle();
-  // 收起菜单再拍照
-  if (await c.eval(`!document.getElementById('toolbar-more-menu').hidden`)) await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await mouse('mouseMoved', 5, 300); await mouse('mousePressed', 5, 300); await mouse('mouseReleased', 5, 300);
-  await sleep(200);
+  await closeThemeMenu();
 }
 async function openSession(id) {
   await c.eval(`selectSession(${JSON.stringify(id)})`);
@@ -231,7 +234,7 @@ async function main() {
       await shot(`default-${vp}`);
       if (BASELINE) continue;
 
-      check(await hasControl(), '「⋯ 更多操作」里有卡片宽度切换');
+      check(await hasControl(), '左下「主题」弹层里有卡片宽度切换');
       // Issue #142：卡片两侧有空位时，工具栏出现就近的卡片宽度按钮；点一下轮换 标准 → 宽 → 铺满 → 标准
       const quick = () => c.eval(`(()=>{const b=document.getElementById('btn-card-width'); if(!b) return null; const r=b.getBoundingClientRect(); return {shown:!b.hidden && r.width>0, x:r.left+r.width/2, y:r.top+r.height/2, title:b.title, mode:document.documentElement.dataset.cardWidth||'standard'};})()`);
       const q0 = await quick();
@@ -246,16 +249,12 @@ async function main() {
         check((await quick()).mode === 'standard', `${vp} 再点两下回到标准`);
       }
       if (w === 1440) {
-        await clickSel('#btn-toolbar-more');
-        await waitFor('更多菜单展开', () => c.eval(`!document.getElementById('toolbar-more-menu').hidden`), 5000);
-        await sleep(200);
+        await openThemeMenu();
         const file = path.join(OUT, `20261204-m2-menu-${vp}-${TAG}.png`);
         const r = await c.send('Page.captureScreenshot', { format: 'png' });
         fs.writeFileSync(file, Buffer.from(r.data, 'base64')); result.shots.push(file);
         check(await c.eval(`document.querySelector('#card-width-switch [data-card-width="standard"]').getAttribute('aria-pressed')==='true'`), '首次打开默认选中「标准」');
-        await c.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        await mouse('mouseMoved', 5, 300); await mouse('mousePressed', 5, 300); await mouse('mouseReleased', 5, 300);
-        await sleep(200);
+        await closeThemeMenu();
       }
       await pickWidth('wide');
       const mw = await metrics();

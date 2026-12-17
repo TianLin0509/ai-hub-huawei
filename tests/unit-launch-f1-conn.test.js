@@ -64,7 +64,8 @@ function setup({ handlers = {}, claimAvailable = true, sources, gateway, extra =
     toast: t => toasts.push(t), onPicked: p => picked.push(p), onStatus: s => statuses.push(s), claimUi, defaultBaseURL: DEFAULT_BASE_URL, ...extra });
   view.mount(host);
   const click = (act, id) => { const b = button(act, id); host.handlers.click({ target: b }); return b; };
-  return { ipc, host, view, toasts, picked, statuses, sites, click };
+  const input = (field, value) => host.handlers.input({ target: { value, matches: s => s === '[data-cn-' + field + ']' } });
+  return { ipc, host, view, toasts, picked, statuses, sites, click, input };
 }
 
 test('未配置：三张卡都是可选或一键获取，status 为 none', async () => {
@@ -253,125 +254,344 @@ test('免费额度用尽：写明重置时间，签到与改用其他免费模�
   assert.deepEqual(t.picked.at(-1), { source: 'gateway', gatewayId: 'default', model: 'GLM-5.2-WX' });
 });
 
-test('部门 Key 已保存：打开时自动测连接，显示连接正常与模型；测试连接与更换', async () => {
+test('部门 Key 已保存：打开时只查列表，明确点击才测试对话；测试连接与更换', async () => {
   const t = setup({ gateway: { keySet: true, group: 'default', baseURL: GW, models: ['GLM-5.2-WX'], model: 'GLM-5.2-WX' }, handlers: {
     'api-gateway:test': { ok: true, ms: 120, models: ['GLM-5.2-WX'] } } });
   await t.view.open(); await settle();
   assert.equal(t.ipc.count('api-gateway:test'), 1);
-  assert.match(t.host.innerHTML, /已保存 · 连接正常（120 ms） · GLM-5.2-WX/);
+  assert.deepEqual(t.ipc.last('api-gateway:test'), { sourceId: 'default' });
+  assert.match(t.host.innerHTML, /已保存 · 已找到模型 · GLM-5.2-WX/);
+  assert.doesNotMatch(t.host.innerHTML, /已收到模型回复|连接正常/);
   assert.match(t.host.innerHTML, /data-cn="test-dept"/); assert.match(t.host.innerHTML, /data-cn="replace"[^>]*>更换/);
   assert.deepEqual({ ...t.view.status(), claim: undefined }, { free: 'none', dept: true, own: false, text: '部门 API Key 已保存', claim: undefined });
   const b = t.click('test-dept');
   assert.equal(b.textContent, '正在测试…');
   await settle();
   assert.equal(t.ipc.count('api-gateway:test'), 2);
-  assert.ok(t.toasts.includes('连接正常'));
+  assert.equal(t.ipc.last('api-gateway:test').verifyChat, true);
+  assert.ok(t.toasts.includes('已收到模型回复'));
 });
 
 test('部门 Key 连接失败：红字原因，status.text 写连接异常', async () => {
   const t = setup({ gateway: { keySet: true, group: 'default', baseURL: GW, models: ['m'], model: 'm' }, handlers: {
     'api-gateway:test': { ok: false, code: 'unreachable', error: '连不上网关' } } });
   await t.view.open(); await settle();
-  assert.match(t.host.innerHTML, /连接测试失败：连不上网关/);
+  assert.match(t.host.innerHTML, /未取得模型列表：连不上网关/);
   assert.match(t.view.status().text, /部门 API Key 连接异常/);
 });
 
-test('检测到别处用过的 Key：使用此 Key → api-gateway:adopt，成功后选中模型', async () => {
-  const t = setup({ handlers: {
-    'api-gateway:detect': { ok: true, found: [{ id: 'h1', source: 'Cline', masked: 'sk-…1f2e' }] },
-    'api-gateway:adopt': { ok: true, gateway: { keySet: true, baseURL: GW, models: ['m'], model: 'm' } } } });
+const found = [{ id: 'f1', source: 'Claude Code' }, { id: 'f2', source: 'OpenCode' }];
+const choice = { id: 'handle1', source: 'Claude Code', masked: '…1f2e', baseURL: 'https://team.example/prefix/v1', model: 'm', protocol: 'chat' };
+const other = { ...choice, id: 'handle2', masked: '…5678', baseURL: 'https://other.example/v1' };
+
+function setupImports({ handlers = {}, ...options } = {}) {
+  return setup({ ...options, handlers: {
+    'api-gateway:detect': { ok: true, found },
+    'api-gateway:preview': { ok: true, choices: [choice] },
+    'api-gateway:adopt': { ok: true, sourceId: 'dept', source: { id: 'dept', model: 'current' } },
+    'api-gateway:discard': { ok: true },
+    ...handlers,
+  } });
+}
+
+test('启动只读 HUB 状态；打开只列工具；只允许所点来源预览，验证前不发请求', async () => {
+  const t = setupImports();
+  await t.view.load();
+  assert.equal(t.ipc.count('api-gateway:detect'), 0);
   await t.view.open(); await settle();
-  assert.match(t.host.innerHTML, /检测到「Cline」中使用过的 API Key/);
-  const b = t.click('adopt', 'h1');
-  assert.equal(b.textContent, '正在验证…');
-  await settle();
-  assert.deepEqual(t.ipc.last('api-gateway:adopt'), { id: 'h1', useFor: ['claude', 'codex', 'deepseek-acp'] });
-  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 'default', model: 'm' });
+  assert.match(t.host.innerHTML, /发现本机配置/);
+  assert.match(t.host.innerHTML, /Claude Code/);
+  assert.match(t.host.innerHTML, /OpenCode/);
+  assert.doesNotMatch(t.host.innerHTML, /team\.example|…1f2e/);
+  t.click('adopt', 'f1');
+  t.click('allow', 'not-found');
+  assert.equal(t.ipc.count('api-gateway:preview'), 0);
+  assert.equal(t.ipc.count('api-gateway:adopt'), 0);
+  t.click('allow', 'f1');
+  assert.match(t.host.innerHTML, /正在读取/);
+  t.click('allow', 'f2'); await settle();
+  assert.equal(t.ipc.count('api-gateway:preview'), 1);
+  assert.deepEqual(t.ipc.last('api-gateway:preview'), { id: 'f1' });
+  assert.equal(t.ipc.count('api-gateway:adopt') + t.ipc.count('api-gateway:test') + t.ipc.count('api-sources:add'), 0);
+  assert.ok(t.host.innerHTML.includes(choice.baseURL));
+  assert.match(t.host.innerHTML, /…1f2e/);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn-url|data-cn-key/);
+  assert.equal(t.host.querySelector('[data-cn-model]').value, 'm');
+  t.input('url', other.baseURL);
+  t.input('model', 'new');
+  t.input('protocol', 'anthropic');
+  assert.equal(t.view._state.importFlow.url, choice.baseURL);
+  t.click('adopt'); await settle();
+  const { requestId, ...args } = t.ipc.last('api-gateway:adopt');
+  assert.ok(requestId);
+  assert.deepEqual(args, { id: 'handle1', model: 'new', protocol: 'anthropic' });
+  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 'dept', model: 'current', protocol: 'anthropic' });
+  assert.deepEqual(t.ipc.last('api-gateway:discard'), { ids: ['handle1'] });
+  assert.equal(t.view._state.importFlow, null);
 });
 
-test('自建服务：列出非网关来源，测试连接走 api-sources:refresh，设为默认回调负责人', async () => {
+test('已有默认免费来源时，选中导入返回的命名来源，不携带默认线路参数', async () => {
+  const t = setupImports({ gateway: { keySet: true, group: 'free', baseURL: GW, model: 'free' } });
+  await t.view.open(); await settle();
+  t.click('allow', 'f1'); await settle();
+  t.click('adopt'); await settle();
+  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 'dept', model: 'current' });
+  assert.equal('useFor' in t.ipc.last('api-gateway:adopt'), false);
+});
+
+test('多组配置必须明确选择，支持重新选择，验证只带最后一次选中的引用', async () => {
+  const t = setupImports({ handlers: { 'api-gateway:preview': { ok: true, choices: [choice, other] } } });
+  await t.view.open(); t.click('allow', 'f1'); await settle();
+  assert.match(t.host.innerHTML, /确认钥匙发往哪里/);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn="adopt"/);
+  t.click('adopt'); t.click('choose-import', '0');
+  assert.ok(t.host.innerHTML.includes(choice.baseURL));
+  assert.ok(!t.host.innerHTML.includes(other.baseURL));
+  t.input('model', 'old');
+  t.click('reselect'); t.click('choose-import', '1');
+  assert.ok(!t.host.innerHTML.includes(choice.baseURL));
+  assert.ok(t.host.innerHTML.includes(other.baseURL));
+  assert.equal(t.ipc.count('api-gateway:adopt') + t.ipc.count('api-gateway:test'), 0);
+  t.click('adopt'); await settle();
+  assert.equal(t.ipc.last('api-gateway:adopt').id, 'handle2');
+  assert.equal(t.ipc.last('api-gateway:adopt').model, other.model);
+  assert.deepEqual(t.ipc.last('api-gateway:discard'), { ids: ['handle1', 'handle2'] });
+});
+
+test('放弃预览和关闭均释放同一来源的全部引用，不污染手填草稿', async () => {
+  const t = setupImports({ handlers: { 'api-gateway:preview': { ok: true, choices: [choice, other] } } });
+  await t.view.open();
+  t.click('manual-entry');
+  t.input('url', GW); t.input('key', KEY);
+  t.click('imports'); await settle(); t.click('allow', 'f1'); await settle();
+  t.click('choose-import', '1'); t.click('discard');
+  assert.equal(t.view._state.paste.url, GW);
+  assert.equal(t.view._state.paste.key, KEY);
+  assert.deepEqual(t.ipc.last('api-gateway:discard'), { ids: ['handle1', 'handle2'] });
+  t.click('imports'); await settle(); t.click('allow', 'f1'); await settle();
+  t.view.close();
+  assert.equal(t.ipc.count('api-gateway:discard'), 2);
+  assert.equal(t.ipc.count('api-gateway:adopt'), 0);
+  assert.equal(t.view._state.paste.key, '');
+});
+
+test('迟到的发现不打断手填，迟到的预览只释放不回显', async () => {
+  let detect, preview;
+  const t = setupImports({ handlers: {
+    'api-gateway:detect': () => new Promise(r => { detect = r; }),
+    'api-gateway:preview': () => new Promise(r => { preview = r; }),
+  } });
+  const opening = t.view.open();
+  t.input('key', KEY);
+  detect({ ok: true, found }); await opening;
+  assert.match(t.host.innerHTML, /data-cn-key/);
+  assert.equal(t.host.querySelector('[data-cn-key]').value, KEY);
+  t.click('imports'); detect({ ok: true, found }); await settle(); t.click('allow', 'f2'); t.view.close();
+  preview({ ok: true, choices: [choice, other] }); await settle();
+  assert.deepEqual(t.ipc.last('api-gateway:discard'), { ids: ['handle1', 'handle2'] });
+  assert.equal(t.view._state.importFlow, null);
+  assert.doesNotMatch(t.host.innerHTML, /team\.example|…1f2e/);
+});
+
+test('未配对地址和钥匙或者读取异常时可转手填，不回显底层异常路径', async () => {
+  for (const response of [{ ok: true, choices: [] }, { ok: true, choices: [{ ...choice, baseURL: 'https://bad.example?key=private' }] },
+    () => { throw new Error('private-file-path'); }]) {
+    const t = setupImports({ handlers: { 'api-gateway:preview': response } });
+    await t.view.open(); t.click('allow', 'f1'); await settle();
+    assert.match(t.host.innerHTML, /手动填写/);
+    assert.doesNotMatch(t.host.innerHTML, /private|data-cn="adopt"/);
+    t.click('manual-entry');
+    assert.match(t.host.innerHTML, /data-cn-url/);
+    assert.equal(t.ipc.count('api-gateway:adopt'), 0);
+  }
+});
+
+test('一次性导入失败不能复用旧引用；再次授权、取消后丢弃迟到的成功', async () => {
+  let n = 0, done;
+  const t = setupImports({ handlers: {
+    'api-gateway:detect': () => ({ ok: true, found: [{ id: 'f' + (++n), source: 'Claude Code' }] }),
+    'api-gateway:preview': req => ({ ok: true, choices: [req.id === 'f1' ? choice : other] }),
+    'api-gateway:adopt': req => req.id === 'handle1' ? { ok: false, code: 'model_needed' } : new Promise(r => { done = r; }),
+  } });
+  await t.view.open(); t.click('allow', 'f1'); await settle();
+  t.click('adopt'); await settle();
+  assert.match(t.host.innerHTML, /补充模型名/);
+  t.click('adopt');
+  assert.equal(t.ipc.count('api-gateway:adopt'), 1);
+  assert.equal(t.ipc.count('api-gateway:detect'), 2);
+  t.click('allow', 'f2'); await settle();
+  assert.deepEqual(t.ipc.last('api-gateway:preview'), { id: 'f2' });
+  t.input('model', 'chat-b');
+  t.click('adopt');
+  const req = t.ipc.last('api-gateway:adopt');
+  assert.equal(req.id, 'handle2');
+  assert.equal(req.model, 'chat-b');
+  t.click('cancel');
+  assert.deepEqual(t.ipc.last('api-gateway:cancel'), { requestId: req.requestId });
+  assert.deepEqual(t.ipc.last('api-gateway:discard'), { ids: ['handle2'] });
+  done({ ok: true, sourceId: 'old' }); await settle();
+  assert.deepEqual(t.picked, []);
+  assert.match(t.host.innerHTML, /需要重新授权/);
+});
+
+test('自建服务：列出非网关来源，测试连接走 api-gateway:test，用于新会话回调负责人', async () => {
   const sources = [{ id: 'default', keySet: false, baseURL: GW }, { id: 's1', label: '团队 Qwen', keySet: true, enabled: true, baseURL: 'https://qwen.team.example/v1', models: ['qwen3-coder-plus'], model: 'qwen3-coder-plus' }];
   let fail = false;
-  const t = setup({ sources, handlers: { 'api-sources:refresh': () => (fail ? { ok: false, error: '接口返回 401' } : { ok: true, sources }) } });
+  const t = setup({ sources, handlers: { 'api-gateway:test': () => (fail ? { ok: false, error: '接口返回 401' } : { ok: true, sources }) } });
   await t.view.open(); await settle();
   assert.match(t.host.innerHTML, /团队 Qwen/); assert.match(t.host.innerHTML, /qwen3-coder-plus/);
   assert.deepEqual({ ...t.view.status(), claim: undefined }, { free: 'none', dept: false, own: true, text: '自建服务 1 个', claim: undefined });
   t.click('test-own', 's1'); await settle();
-  assert.deepEqual(t.ipc.last('api-sources:refresh'), { sourceId: 's1' });
-  assert.match(t.host.innerHTML, /连接正常/);
+  assert.equal(t.ipc.last('api-gateway:test').sourceId, 's1');
+  assert.equal(t.ipc.last('api-gateway:test').verifyChat, true);
+  assert.match(t.host.innerHTML, /已收到模型回复/);
   fail = true; t.click('test-own', 's1'); await settle();
   assert.match(t.host.innerHTML, /连接测试失败：接口返回 401/);
   t.click('setdef', 's1');
   assert.deepEqual(t.picked.at(-1), { source: 'gateway', gatewayId: 's1', model: 'qwen3-coder-plus' });
 });
 
-test('粘贴部门通知 → api-gateway:save（地址、key、useFor、模型），成功后选中', async () => {
-  const t = setup({ handlers: { 'api-gateway:save': req => ({ ok: true, gateway: { keySet: true, baseURL: req.baseURL, models: ['GLM-5.2-WX', 'x'], model: 'x' } }) } });
+test('粘贴部门通知：本机预览，确认后另存，不改任何工具默认线路', async () => {
+  const t = setup({ handlers: { 'api-sources:add': req => ({ ok: true, sourceId: 'd1', source: { keySet: true, baseURL: req.baseURL, models: ['GLM-5.2-WX', 'x'], model: req.model } }) } });
   await t.view.open(); await settle();
-  await t.view.connect(`部门 API 已开通：\n地址：${GW}\nkey：${KEY}\n推荐模型 GLM-5.2-WX`);
-  assert.deepEqual(t.ipc.last('api-gateway:save'), { baseURL: GW, apiKey: KEY, useFor: ['claude', 'codex', 'deepseek-acp'], model: 'GLM-5.2-WX' });
-  assert.match(t.host.innerHTML, /✓ 连接成功，已加密保存至本机。已选择 GLM-5.2-WX/);
-  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 'default', model: 'GLM-5.2-WX' });
-  assert.doesNotMatch(t.host.innerHTML, new RegExp(KEY), '完整 key 不进界面');
-});
-
-test('只粘贴 key（无地址）按部门网关保存，地址用默认网关', async () => {
-  const t = setup({ handlers: { 'api-gateway:save': { ok: true, gateway: { keySet: true, baseURL: GW, models: ['m'], model: 'm' } } } });
-  await t.view.open(); await settle();
-  await t.view.connect(KEY);
-  assert.equal(t.ipc.last('api-gateway:save').baseURL, DEFAULT_BASE_URL);
-});
-
-test('粘贴自建服务 → api-sources:add（名称、地址、key、模型）', async () => {
-  const t = setup({ handlers: { 'api-sources:add': req => ({ ok: true, sourceId: 's9', source: { id: 's9', label: req.label, models: ['qwen3-coder-plus'], model: 'qwen3-coder-plus' } }) } });
-  await t.view.open(); await settle();
-  await t.view.connect(`团队自建 Qwen 服务\n地址：https://qwen.team.example/v1\nkey：${KEY}\n模型：qwen3-coder-plus`);
-  assert.deepEqual(t.ipc.last('api-sources:add'), { label: '自建服务 · qwen.team.example', baseURL: 'https://qwen.team.example/v1', apiKey: KEY, model: 'qwen3-coder-plus' });
+  t.click('paste');
+  t.input('paste', `部门 API 已开通：\n地址：${GW}\nkey：${KEY}\n推荐模型 GLM-5.2-WX`);
+  t.click('preview');
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  assert.ok(!t.host.innerHTML.includes(KEY), '完整 key 不进 HTML');
+  assert.equal(t.host.querySelector('[data-cn-key]').value, KEY);
+  t.click('connect'); await settle();
+  const { requestId, ...options } = t.ipc.last('api-sources:add');
+  assert.ok(requestId);
+  assert.deepEqual(options, { baseURL: GW, apiKey: KEY, label: '部门 API Key', model: 'GLM-5.2-WX', protocol: 'auto', headerAuth: null });
   assert.equal(t.ipc.count('api-gateway:save'), 0);
-  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 's9', model: 'qwen3-coder-plus' });
+  assert.match(t.host.innerHTML, /已收到模型回复/);
+  assert.match(t.host.innerHTML, /已加密保存至本机/);
+  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 'd1', model: 'GLM-5.2-WX' });
+  assert.ok(!JSON.stringify(t.view._state).includes(KEY));
 });
 
-test('默认源存的是免费 Key 时粘贴部门 Key：另存为来源，不覆盖', async () => {
+test('只粘贴 sk- 钥匙时不推定部门网关，明确选择后也须点击验证', async () => {
+  const t = setup();
+  await t.view.open();
+  t.view.preview(KEY);
+  await t.view.connect();
+  assert.match(t.host.innerHTML, /还缺接口地址/);
+  t.click('gateway');
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  await t.view.connect();
+  assert.equal(t.ipc.last('api-sources:add').baseURL, GW);
+});
+
+test('多地址须选择后确认，遇到多把钥匙不自动取第一把', async () => {
+  const t = setup();
+  await t.view.open();
+  t.view.preview(`https://docs.example/help\nhttps://api.example/v1\n${KEY}`);
+  assert.match(t.host.innerHTML, /多个地址/);
+  await t.view.connect();
+  t.click('choose', '1');
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  await t.view.connect();
+  assert.equal(t.ipc.last('api-sources:add').baseURL, 'https://api.example/v1');
+  t.view.preview(`https://docs.example/help\n${KEY}\n${KEY}b`);
+  await t.view.connect();
+  assert.match(t.host.innerHTML, /多把钥匙/);
+  assert.equal(t.ipc.count('api-sources:add'), 1);
+});
+
+test('地址与钥匙分栏，缺模型保留输入，补填模型后按返回协议和最终来源选中', async () => {
+  let n = 0;
+  const t = setup({ handlers: { 'api-sources:add': req => ++n === 1 ? { ok: false, code: 'model_needed' }
+    : { ok: true, sourceId: 's9', source: { id: 's9', label: req.label, model: req.model, protocol: 'anthropic' } } } });
+  await t.view.open();
+  t.input('url', 'https://qwen.team.example/v1');
+  t.input('key', KEY);
+  await t.view.connect();
+  assert.equal(t.ipc.last('api-sources:add').label, '自建服务 · qwen.team.example');
+  assert.match(t.host.innerHTML, /未取得模型列表/);
+  assert.match(t.host.innerHTML, /data-cn-model/);
+  t.input('model', 'qwen3-coder-plus');
+  await t.view.connect();
+  assert.equal(t.ipc.last('api-sources:add').apiKey, KEY);
+  assert.equal(t.ipc.count('api-gateway:save'), 0);
+  assert.match(t.host.innerHTML, /仅可用于 Claude Code/);
+  assert.deepEqual(t.picked[0], { source: 'gateway', gatewayId: 's9', model: 'qwen3-coder-plus', protocol: 'anthropic' });
+});
+
+test('默认源是免费 Key，粘贴部门 Key 时另存，不覆盖', async () => {
   const t = setup({ gateway: { keySet: true, group: 'free', baseURL: GW, models: ['f'], model: 'f' }, handlers: {
     'api-gateway:test': { ok: true, ms: 50 }, 'api-sources:add': { ok: true, sourceId: 'd2', source: { id: 'd2', models: ['m'], model: 'm' } } } });
   await t.view.open(); await settle();
-  await t.view.connect(KEY);
+  t.view.preview(`${GW}\n${KEY}`);
+  await t.view.connect();
   assert.equal(t.ipc.count('api-gateway:save'), 0);
   assert.equal(t.ipc.last('api-sources:add').label, '部门 API Key');
 });
 
-test('粘贴识别失败：就地红字 + 重新粘贴，不发请求', async () => {
+test('打码的 Key：就地红字 + 重新粘贴，不发请求', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect('已保存 · sk-…8f2a');
+  t.view.preview('已保存 · sk-…8f2a');
   assert.match(t.host.innerHTML, /API Key 显示不完整/);
   assert.match(t.host.innerHTML, /data-cn="repaste"/);
   assert.equal(t.ipc.count('api-gateway:save') + t.ipc.count('api-sources:add'), 0);
 });
 
-test('连接失败：红字 + 重新粘贴 / 修改地址 / 改用免费模型；修改地址后用新地址重试', async () => {
-  let n = 0;
-  const t = setup({ handlers: { 'api-sources:add': req => (++n === 1 ? { ok: false, error: '连不上接口地址' } : { ok: true, sourceId: 's2', source: { id: 's2', models: ['m'], model: 'm' } }) } });
-  await t.view.open(); await settle();
-  await t.view.connect(`地址 https://bad.team.example/v1\nkey ${KEY}`);
-  const html = t.host.innerHTML;
-  assert.match(html, /连接失败：连不上接口地址/);
-  assert.match(html, /data-cn="repaste"/); assert.match(html, /data-cn="editurl"/); assert.match(html, /data-cn="usefree"/);
-  t.click('editurl');
-  assert.match(t.host.innerHTML, /data-cn-url/);
-  t.host.stubs['[data-cn-url]'].value = 'https://good.team.example/v1';
-  t.click('retry-url'); await settle();
+test('连接失败：可重试、更换地址、改用免费模型，换地址不带旧凭据', async () => {
+  const extra = 'only-for-first-endpoint';
+  const t = setup({ handlers: { 'api-sources:add': { ok: false, code: 'bad_key', error: `接口拒绝了 ${extra}` } } });
+  await t.view.open();
+  t.view.preview(`地址 https://bad.team.example/v1\nkey ${KEY}`);
+  t.click('options');
+  t.input('header', 'X-codehub-token');
+  t.input('mode', 'extra');
+  await t.view.connect();
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  t.input('extra', extra);
+  await t.view.connect();
+  assert.deepEqual(t.ipc.last('api-sources:add').headerAuth, { name: 'X-codehub-token', mode: 'extra', value: extra });
+  assert.ok(!t.host.innerHTML.includes(extra));
+  assert.match(t.host.innerHTML, /连接失败/);
+  assert.match(t.host.innerHTML, /data-cn="repaste"/); assert.match(t.host.innerHTML, /data-cn="editheader"/); assert.match(t.host.innerHTML, /data-cn="usefree"/);
+  t.click('editheader');
+  t.input('url', 'https://good.team.example/v1');
+  assert.equal(t.view._state.paste.key, '');
+  assert.equal(t.view._state.paste.extra, '');
+  await t.view.connect();
+  assert.equal(t.ipc.count('api-sources:add'), 1);
+  t.input('key', 'new-key');
+  t.input('mode', 'replace');
+  t.input('protocol', 'chat');
+  await t.view.connect();
+  assert.equal(t.ipc.last('api-sources:add').protocol, 'chat');
+  assert.deepEqual(t.ipc.last('api-sources:add').headerAuth, { name: 'X-codehub-token', mode: 'replace' });
   assert.equal(t.ipc.last('api-sources:add').baseURL, 'https://good.team.example/v1');
-  assert.match(t.host.innerHTML, /连接成功/);
 });
 
-test('粘贴事件：Ctrl+V 后自动识别并连接', async () => {
-  const t = setup({ handlers: { 'api-gateway:save': { ok: true, gateway: { keySet: true, baseURL: GW, models: ['m'], model: 'm' } } } });
-  await t.view.open(); await settle();
-  const ta = { value: KEY, matches: s => s === '[data-cn-paste]' };
-  t.host.handlers.paste({ target: ta });
-  await new Promise(r => setTimeout(r, 5)); await settle();
-  assert.equal(t.ipc.count('api-gateway:save'), 1);
+test('粘贴事件不自动验证，取消和关闭后迟到的成功回复不会选中旧来源', async () => {
+  let done;
+  const t = setup({ handlers: { 'api-sources:add': () => new Promise(r => { done = r; }) } });
+  await t.view.open();
+  t.click('paste');
+  t.input('paste', `${GW}\n${KEY}`);
+  await settle();
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  t.click('preview'); t.click('connect');
+  assert.match(t.host.innerHTML, /取消验证/);
+  t.click('cancel');
+  assert.deepEqual(t.ipc.last('api-gateway:cancel'), { requestId: t.ipc.last('api-sources:add').requestId });
+  const old = done;
+  t.click('connect');
+  old({ ok: true, sourceId: 's1', model: 'm' });
+  await settle();
+  assert.match(t.host.innerHTML, /取消验证/);
+  t.view.close();
+  done({ ok: true, sourceId: 's2', model: 'm' });
+  await settle();
+  assert.equal(t.ipc.count('api-gateway:cancel'), 2);
+  assert.deepEqual(t.picked, []);
+  assert.ok(!JSON.stringify(t.view._state).includes(KEY));
+  assert.equal(t.host.querySelector('[data-cn-key]').value, '');
 });
 
 test('返回：关闭视图并回调 onBack；高级设置不可用时提示', async () => {
@@ -450,8 +670,9 @@ test('部门卡测试连接：部门 Key 另存为来源时按来源 id 测，�
   await t.view.open(); await settle();
   const before = t.ipc.count('api-gateway:test');
   t.click('test-dept'); await settle();
-  assert.equal(t.ipc.last('api-sources:refresh').sourceId, 'd2');
-  assert.equal(t.ipc.count('api-gateway:test'), before, '点部门卡不再测默认源');
+  assert.equal(t.ipc.last('api-gateway:test').sourceId, 'd2');
+  assert.equal(t.ipc.last('api-gateway:test').verifyChat, true);
+  assert.equal(t.ipc.count('api-gateway:test'), before + 1);
 });
 
 test('没有部门 Key、默认源是免费 Key：打开时的自动检测失败不显示在部门卡上', async () => {
@@ -493,7 +714,7 @@ test('粘贴示例：默认收起、只有一行「看示例」；点开才现�
   const t = setup();
   await t.view.open(); await settle();
   const before = t.ipc.calls.length;
-  assert.match(t.host.innerHTML, /只有一串 Key？直接粘进来就行/);
+  assert.match(t.host.innerHTML, /地址和钥匙/);
   assert.match(t.host.innerHTML, /看示例 ▾/);
   assert.doesNotMatch(t.host.innerHTML, /data-cn-ex>/);
   assert.equal(t.view._state.paste.ex.res, null); // 收起时不预先计算
@@ -501,7 +722,7 @@ test('粘贴示例：默认收起、只有一行「看示例」；点开才现�
   assert.match(t.host.innerHTML, /收起示例 ▴/);
   assert.match(t.host.innerHTML, /它会识别出：/);
   assert.match(t.host.innerHTML, /sk-…1234/);
-  assert.match(t.host.innerHTML, /未写，使用部门模型网关/);
+  assert.match(t.host.innerHTML, /未写，需补充或选择网关/);
   t.click('ex-pick', 'curl');
   assert.match(t.host.innerHTML, /https:\/\/api\.example\.com\/v1/);
   assert.match(t.host.innerHTML, /deepseek-chat/);
@@ -516,10 +737,10 @@ test('粘贴示例：默认收起、只有一行「看示例」；点开才现�
 test('识别不出 Key：说人话 + 重新粘贴 / 看示例，点「看示例」就地展开', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect('这里没有 key，只有一句话');
+  t.view.preview('这里没有 key，只有一句话');
   assert.match(t.host.innerHTML, /未识别到 API Key。请粘贴完整的 Key（通常以 sk- 开头）/);
   assert.match(t.host.innerHTML, /data-cn="repaste"/);
-  assert.match(t.host.innerHTML, /data-cn="examples">看示例</);
+  assert.match(t.host.innerHTML, /data-cn="examples"[^>]*>看示例/);
   t.click('examples');
   assert.match(t.host.innerHTML, /它会识别出：/);
   assert.equal(t.ipc.count('api-gateway:save') + t.ipc.count('api-sources:add'), 0);
@@ -543,4 +764,56 @@ test('粘贴示例（复审 P2-2）：展开着切界面语言，示例原文跟
   assert.match(t.host.innerHTML, /各位好，部门 API 已开通/);
   t.click('ex-pick', 'env'); t.click('ex-pick', 'notice');
   assert.equal(subs.length, 1); // 只挂一次
+});
+
+test('已存源测试缺模型，只给对应来源补模型，点击后可取消', async () => {
+  let blocked = false, reply;
+  const sources = ['a', 'b'].map(id => ({ id, keySet: true, baseURL: `https://${id}.example/v1` }));
+  const t = setup({ sources, handlers: { 'api-gateway:test': () => blocked ? new Promise(r => { reply = r; }) : { ok: false, code: 'model_needed', error: '请提供模型名' } } });
+  await t.view.open();
+  for (const { id } of sources) {
+    t.click('test-own', id); await settle();
+    t.host.handlers.input({ target: { dataset: { id }, value: 'model-' + id, matches: s => s === '[data-cn-retry]' } });
+  }
+  blocked = true;
+  t.click('test-own', 'b');
+  const req = t.ipc.last('api-gateway:test');
+  assert.equal(req.model, 'model-b');
+  assert.equal(req.sourceId, 'b');
+  assert.equal(req.verifyChat, true);
+  t.click('cancel');
+  assert.deepEqual(t.ipc.last('api-gateway:cancel'), { requestId: req.requestId });
+  reply({ ok: true, model: 'model-b' });
+  await settle();
+  assert.doesNotMatch(t.host.innerHTML, /已收到模型回复/);
+  assert.equal(t.picked.length, 0);
+});
+
+test('预览后换到另一份配置再切回，不沿用上次地址和钥匙', async () => {
+  const t = setup();
+  await t.view.open();
+  t.view.preview(`${GW}\n${KEY}`);
+  t.click('paste'); t.input('paste', '另一份配置'); t.click('fields');
+  await t.view.connect();
+  assert.equal(t.ipc.count('api-sources:add'), 0);
+  assert.equal(t.view._state.paste.url, '');
+  assert.equal(t.view._state.paste.key, '');
+});
+
+test('全新用户只有应用自动生成的设置文件时，手填表单优先，仍保留导入', async () => {
+  const t = setup({ handlers: { 'api-gateway:detect': { ok: true, found: [{ id: 'file', source: 'Claude Code 设置', hintOnly: true }] } } });
+  await t.view.open(); await settle();
+  assert.match(t.host.innerHTML, /data-cn-url/);
+  assert.match(t.host.innerHTML, /data-cn="imports"/);
+  assert.equal(t.ipc.count('api-gateway:preview'), 0);
+});
+test('用户指定的原生对话或 Responses 完整路径必须原样交给主进程判别', async () => {
+  for (const suffix of ['/messages', '/responses']) {
+    const t = setup();
+    await t.view.open(); await settle();
+    const url = 'https://api.example.invalid/team/v1' + suffix;
+    t.input('url', url); t.input('key', 'test-key-for-connection');
+    t.click('connect'); await settle();
+    assert.equal(t.ipc.last('api-sources:add').baseURL, url);
+  }
 });

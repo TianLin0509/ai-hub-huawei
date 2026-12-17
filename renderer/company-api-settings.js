@@ -16,7 +16,34 @@
   const PROXY_STATE = { running: '运行中', starting: '正在启动', 'not-ready': '已启动，公司上游未就绪', draining: '等在途请求结束后停下', failed: '启动失败', stopped: '未启动' };
   const esc = value => String(value || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  function close() { dialog?.close(); }
+  let verification;
+  function cancelVerification() {
+    if (!verification) return;
+    const requestId = verification;
+    verification = null;
+    void ipcRenderer.invoke('api-gateway:cancel', { requestId }).catch(() => {});
+  }
+  async function verifyForm(form, channel, params) {
+    cancelVerification();
+    const requestId = verification = require('crypto').randomUUID();
+    try {
+      const result = await ipcRenderer.invoke(channel, { ...params, requestId });
+      return verification === requestId && form.isConnected && dialog?.open ? result : null;
+    } finally {
+      if (verification === requestId) verification = null;
+    }
+  }
+  // 更换接口或钥匙时旧模型不一定可用；只有用户再次主动选择，才按指定模型验证。
+  function bindModel(form) {
+    const f = form.elements;
+    const reset = () => {
+      if (!f.model.querySelector('option[value=""]')) f.model.prepend(new Option('自动识别', ''));
+      f.model.value = '';
+    };
+    f.apiKey.addEventListener('input', reset);
+    f.baseURL.addEventListener('input', reset);
+  }
+  function close() { cancelVerification(); dialog?.close(); }
   function makeDialog() {
     if (dialog) return dialog;
     dialog = document.createElement('dialog');
@@ -27,6 +54,7 @@
     const settings = document.getElementById('config-modal');
     const backToSettings = !!settings && !settings.classList.contains('hidden');
     dialog.addEventListener('close', () => {
+      cancelVerification();
       dialog.remove(); dialog = null;
       if (backToSettings) settings.classList.remove('hidden');
     });
@@ -308,9 +336,10 @@
       event.preventDefault();
       const submit = form.querySelector('[type="submit"]'), status = form.querySelector('[role="status"]');
       submit.disabled = true; submit.textContent = '验证中…';
-      status.textContent = '正在验证：请求一次模型列表（通常 1 秒内），不跑测速、不耗额度…';
+      status.textContent = '正在核对模型并等待测试回复，最多 60 秒…';
       try {
-        const r = await ipcRenderer.invoke('api-sources:add', { label: form.elements.label.value, baseURL: form.elements.baseURL.value, apiKey: form.elements.apiKey.value });
+        const r = await verifyForm(form, 'api-sources:add', { label: form.elements.label.value, baseURL: form.elements.baseURL.value, apiKey: form.elements.apiKey.value, model: form.elements.model.value, ...srcView.authFields(form) });
+        if (!r) return;
         adoptSources(r);
         if (!r?.ok) { status.textContent = '没加上：' + (r?.error || '未知原因'); return; }
         Object.assign(gwSrc, { id: r.sourceId || 'default', adding: false, tab: 'models', page: 0, query: '' });
@@ -327,6 +356,7 @@
   function renderConnect(target, kind, detail) {
     target.insertAdjacentHTML('beforeend', `<div data-src-panel>${srcView.connectHtml(detail.source)}</div>`);
     const form = target.querySelector('[data-src-connect]'), status = () => form.querySelector('[role="status"]');
+    bindModel(form);
     form.elements.supportsAnthropic.onchange = async () => {
       const r = await ipcRenderer.invoke('api-sources:update', { sourceId: gwSrc.id, supportsAnthropic: form.elements.supportsAnthropic.checked }).catch(error => ({ ok: false, error: error.message }));
       adoptSources(r);
@@ -352,10 +382,11 @@
     form.onsubmit = async event => {
       event.preventDefault();
       const submit = form.querySelector('[type="submit"]'); submit.disabled = true;
-      status().textContent = '正在验证并保存…（请求一次模型列表，通常 1 秒内）';
+      status().textContent = '正在核对模型并等待测试回复，最多 60 秒…';
       try {
-        const r = await ipcRenderer.invoke('api-sources:save', { sourceId: gwSrc.id, label: form.elements.label.value, baseURL: form.elements.baseURL.value,
-          apiKey: form.elements.apiKey.value, model: form.elements.model.value });
+        const r = await verifyForm(form, 'api-sources:save', { sourceId: gwSrc.id, label: form.elements.label.value, baseURL: form.elements.baseURL.value,
+          apiKey: form.elements.apiKey.value, model: form.elements.model.value, ...srcView.authFields(form) });
+        if (!r) return;
         adoptSources(r);
         if (!r?.ok) { status().textContent = r?.error || '保存没成功'; return; }
         render(kind);
@@ -444,6 +475,7 @@
     const current = value.backend === 'proxy' && value.upstream === 'gateway' ? value.model : g.model;
     const others = KINDS.filter(k => k !== kind && !(snapshot?.providers?.[k]?.backend === 'proxy' && snapshot.providers[k].upstream === 'gateway'));
     const optionsHtml = (gw, chosen) => {
+      if (!gw.keySet) return '<option value="">自动识别</option>';
       const choices = gw.choices?.length ? gw.choices : [{ id: gw.model, label: gw.model, note: '' }];
       return choices.map(c => `<option value="${esc(c.id)}"${c.id === chosen ? ' selected' : ''}>${esc(c.id)}${c.note ? ' — ' + esc(c.note) : ''}</option>`).join('')
         + (gw.keySet ? '<option value="__custom__">手填模型名…</option>' : '');
@@ -455,11 +487,12 @@
       + `<label>网关地址<input name="baseURL" value="${esc(g.baseURL)}" spellcheck="false" autocomplete="off"></label>`
       + `<label><span>API key${require('./launch-field-hint').iconHintHtml(require('./credential-hints').gatewayKey())}</span><input name="apiKey" type="password" placeholder="${g.keySet ? '已加密保存；留空保留原 key' : '粘贴部门发的 key（通常以 sk- 开头）'}" spellcheck="false" autocomplete="off"></label>`
       + `<label>默认模型<select name="model">${optionsHtml(g, current)}</select></label>`
+      + srcView.authHtml(g)
       // 手填模型（R45）：表里没有、网关实际能用的模型（如带日期后缀的版本），先试跑一句测通再加进表。
       + '<div class="api-gw-custom" data-gw-custom hidden><input data-gw-custom-input maxlength="128" placeholder="模型名，例如 deepseek-v4.1-flash-1017" aria-label="手填模型名" spellcheck="false" autocomplete="off"><button type="button" data-api-action="gw-custom-check">检测并加入</button></div>'
       + (others.length ? `<label class="company-api-check"><input type="checkbox" name="alsoOthers"${g.keySet ? '' : ' checked'}> ${others.map(k => esc(LABELS[k])).join('、')} 也用网关</label>` : '')
       + `<div class="company-proxy-state" data-proxy-state="${g.keySet ? 'running' : 'stopped'}"><div><span class="company-proxy-dot" aria-hidden="true"></span><strong>${g.keySet ? `网关：key 已保存 · ${(g.models || []).length} 个对话模型${g.group ? ` · ${esc(g.group)} 分组` : ''}` : '网关：还没保存 key'}</strong></div>`
-      + '<p>Key 只存在本机，用 Windows 账户加密。保存时只请求一次模型列表验证，不自动测速；要看各模型首字快慢，点「测速已勾选模型」（只测已勾选的，免得被限流）。</p></div>'
+      + '<p>Key 只存在本机，用 Windows 账户加密。保存时不自动测速；要看各模型首字快慢，点「测速已勾选模型」（只测已勾选的，免得被限流）。</p></div>'
       + '<p class="company-api-message" role="status" aria-live="polite"></p><footer>'
       + `<button type="button" data-api-action="gw-health"${g.keySet ? '' : ' disabled'}>测速已勾选模型</button>`
       + (g.keySet ? '<button type="button" data-api-action="gw-clear">删除 key</button>' : '')
@@ -543,6 +576,7 @@
     target.querySelector('[data-api-action="gw-health"]').onclick = () => void runHealth();
     // 默认模型下拉选「手填模型名…」：展开输入框；检测通过就加进下拉并选中，不通在状态行写原因。
     const customBox = form.querySelector('[data-gw-custom]');
+    bindModel(form);
     let lastPick = form.elements.model.value;
     form.elements.model.addEventListener('change', () => {
       const picking = form.elements.model.value === '__custom__';
@@ -593,19 +627,21 @@
       const save = form.querySelector('[type="submit"]');
       const typedKey = form.elements.apiKey.value.trim();
       save.disabled = true;
-      status().textContent = '正在验证并保存…（请求一次模型列表，通常 1 秒内）';
+      status().textContent = '正在核对模型并等待测试回复，最多 60 秒…';
       try {
         const kinds = [kind, ...(form.elements.alsoOthers?.checked ? others : [])];
-        const r = await ipcRenderer.invoke('api-gateway:save', { baseURL: form.elements.baseURL.value, apiKey: form.elements.apiKey.value, model: form.elements.model.value, useFor: kinds });
+        const r = await verifyForm(form, 'api-gateway:save', { baseURL: form.elements.baseURL.value, apiKey: form.elements.apiKey.value, model: form.elements.model.value, ...srcView.authFields(form), useFor: kinds });
+        if (!r) return;
         if (r?.gateway) snapshot = { ...snapshot, gateway: r.gateway, providers: r.providers || snapshot.providers };
         if (!r?.ok) { status().textContent = r?.error || '保存没成功'; return; }
         const fresh = await ipcRenderer.invoke('company-api:get');
+        if (!form.isConnected || !dialog?.open) return;
         if (fresh?.ok) snapshot = fresh;
         gwSrc.sources = null; // 源列表（已勾 K / M）跟着刷新
         gwExtra = { health: r.health ?? gwExtra.health, catalog: r.catalog ?? gwExtra.catalog, claudeRoutes: r.claudeRoutes ?? gwExtra.claudeRoutes, loaded: true, running: false, for: dialog };
         render(kind);
         dialog.querySelector('form [role="status"]').textContent = `已保存。新建 ${kinds.map(k => LABELS[k]).join('、')} 会话走网关（${snapshot?.gateway?.model || form.elements.model.value}）；进行中的会话保持原线路。`;
-        // 保存只拉模型表，不自动测速（R2）；主进程还在跑上一轮测速时接上显示进度。
+        // 保存只测单个模型，不自动批量测速（R2）；主进程还在跑上一轮测速时接上显示进度。
         if (r.healthRunning) dialog.querySelector('[data-api-action="gw-health"]')?.click();
         else if (typedKey) dialog.querySelector('form [role="status"]').textContent += ' 要看各模型快慢，到「模型勾选」挑常用的，再点「测速已勾选模型」。';
         void refreshInstall().catch(() => {});
@@ -796,9 +832,11 @@
             }
             go.disabled = true; status.textContent = '正在改用 API 网关接入…';
             try {
-              const g = await ipcRenderer.invoke('api-gateway:save', { baseURL: form.elements.baseURL.value.trim(), apiKey: key, model: form.elements.model.value.trim(), useFor: [kind] });
+              const g = await verifyForm(form, 'api-gateway:save', { baseURL: form.elements.baseURL.value.trim(), apiKey: key, model: form.elements.model.value.trim(), useFor: [kind] });
+              if (!g) return;
               if (!g?.ok) { status.textContent = '没改成：' + (g?.error || '未知原因'); go.disabled = false; return; }
               const fresh = await ipcRenderer.invoke('company-api:get');
+              if (!form.isConnected || !dialog?.open) return;
               if (fresh?.ok) snapshot = fresh;
               viewMode[kind] = 'gateway';
               const chosen = form.elements.model.value.trim();
@@ -815,6 +853,7 @@
   // 可选模型输入框的初值：模型表有两个以上才写（只有默认模型时留空，看占位提示）。
   const ownListText = list => (Array.isArray(list) && list.length > 1 ? list.join(', ') : '');
   function render(kind) {
+    cancelVerification();
     const target = makeDialog();
     const value = snapshot?.providers?.[kind] || {};
     const mode = viewMode[kind] || (value.backend === 'proxy' ? (value.upstream === 'gateway' ? 'gateway' : 'proxy') : 'own');

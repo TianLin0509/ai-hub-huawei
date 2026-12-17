@@ -43,6 +43,8 @@ const MAX_SMALL_BODY_BYTES = 512;
 const DG_KEY_RE = /^[a-z][a-z-]{0,15}:[a-z][a-z-]{0,19}$/;
 const DG_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DG_MAX_KEYS = 24;
+const NK_RE = /^[a-z0-9]{12}$/;
+const NK_MAX = 5;
 
 // 只认字符串和数字：对象、数组一律当空值。对象可以自带坏掉的 toString（JSON 里写 {"toString":null}），
 // 直接 String()/Number() 会抛错（审查 P1，2026-11-24）。
@@ -147,6 +149,9 @@ function sanitizePulse(body) {
   if (realDay(str(body.hd))) out.hd = str(body.hd);
   const dpt = cleanDept(body.dpt);
   if (dpt) out.dpt = dpt;
+  // 大厅公告的已读编号（2026-11-28）：只有编号，最多 5 个，给收件机数「已读多少台」。
+  const nk = Array.isArray(body.nk) ? [...new Set(body.nk.filter(x => typeof x === 'string' && NK_RE.test(x)))].slice(0, NK_MAX) : [];
+  if (nk.length) out.nk = nk;
   return out;
 }
 

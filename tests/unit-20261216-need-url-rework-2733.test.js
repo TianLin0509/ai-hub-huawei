@@ -22,24 +22,23 @@ function setup() {
   const view = createConnView({ document: { activeElement: null, defaultView: {} }, ipcRenderer: ipc, toast() {}, onPicked() {}, onStatus() {}, defaultBaseURL: DEFAULT_BASE_URL,
     claimUi: { ...require('../renderer/api-gateway-claim'), claimAvailable: () => false } });
   view.mount(host);
+  const address = value => host.handlers.input({ target: { value, matches: s => s === '[data-cn-url]' } });
   const click = act => { const b = { dataset: { cn: act }, disabled: false, textContent: '' }; b.closest = () => b; host.handlers.click({ target: b }); };
   const sent = () => calls.filter(c => c.ch === 'api-gateway:save' || c.ch === 'api-sources:add');
-  return { view, host, stubs, stub, click, sent };
+  return { view, host, address, stubs, stub, click, sent };
 }
 
-test('P1-1：地址框填好后点「识别并连接」/ Ctrl+Enter，带上已填地址一起连接', async () => {
+test('P1-1：地址框填好后点「验证并使用」，含 Ctrl+Enter 预览后填写，带上已填地址一起连接', async () => {
   for (const how of ['click', 'ctrl-enter']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(BARE);
-    t.stubs['[data-cn-paste]'] = { ...t.stub('[data-cn-paste]'), value: BARE };
-    t.stubs['[data-cn-url]'].value = 'https://maas.team.example/v1';
-    if (how === 'click') t.click('connect');
+    if (how === 'click') t.view.preview(BARE);
     else t.host.handlers.keydown({ key: 'Enter', ctrlKey: true, preventDefault() {}, target: { value: BARE, matches: s => s === '[data-cn-paste]' } });
-    await settle();
+    assert.equal(t.sent().length, 0);
+    t.address('https://maas.team.example/v1'); t.click('connect'); await settle();
     assert.equal(t.sent().length, 1, how);
     assert.equal(t.sent()[0].req.baseURL, 'https://maas.team.example/v1', how);
-    assert.match(t.host.innerHTML, /连接成功/, how);
+    assert.match(t.host.innerHTML, /已收到模型回复/, how);
   }
 });
 
@@ -47,25 +46,25 @@ test('P1-2：地址框填无协议或非法地址，就地提示格式不对、�
   for (const bad of ['maas.team.example/v1', 'abc', 'ftp://maas.team.example/v1']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(BARE);
-    t.stubs['[data-cn-url]'].value = bad;
-    t.click('retry-url'); await settle();
+    await t.view.preview(BARE);
+    t.address(bad);
+    t.click('connect'); await settle();
     assert.equal(t.sent().length, 0, bad);
     assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)), bad);
-    assert.match(t.host.innerHTML, new RegExp(`data-cn-url value="${esc(bad)}"`), '保留刚填的地址');
+    assert.equal(t.stub('[data-cn-url]').value, bad, '保留刚填的地址');
   }
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect(BARE);
-  t.stubs['[data-cn-url]'].value = 'https://maas.team.example/v1/chat/completions';
-  t.click('retry-url'); await settle();
+  await t.view.preview(BARE);
+  t.address('https://maas.team.example/v1/chat/completions');
+  t.click('connect'); await settle();
   assert.equal(t.sent()[0].req.baseURL, 'https://maas.team.example/v1');
 });
 
 test('P1-3：粘贴「非法地址 + 裸 Key」：提示地址格式不对，并展开、聚焦地址框，不发请求', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect(`http://bad:port/v1\n${BARE}`);
+  await t.view.preview(`http://bad:port/v1\n${BARE}`);
   assert.equal(t.sent().length, 0);
   assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)));
   assert.match(t.host.innerHTML, /data-cn-url/);

@@ -337,9 +337,15 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     if (page && !page.hidden) render();
   }
   function channelsChanged(_event, snap) { if (snap && Array.isArray(snap.channels)) { state.channels = snap; wizard().adopt(snap); if (page && !page.hidden) render(); } }
+  function sourcesChanged() {
+    if (!page || page.hidden) return;
+    void loadDept();
+    void loadChannels(false);
+  }
   function subscribeChannels(on) {
     if (on === channelsSubscribed) return;
     channelsSubscribed = on;
+    if (on) ipcRenderer.on('company-api:changed', sourcesChanged); else ipcRenderer.removeListener('company-api:changed', sourcesChanged);
     if (on) ipcRenderer.on('token-channels:changed', channelsChanged); else ipcRenderer.removeListener('token-channels:changed', channelsChanged);
   }
   async function loadDept() {
@@ -422,7 +428,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       finally { clearInterval(timer); await holdBusy(started); state.balBusy = 0; render(); }
       return;
     }
-    if (action === 'src-add') { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return; }
+    if (action === 'src-add' && window.LaunchF1?.hasConn?.()) { window.LaunchF1.openConn(); return; }
+    if (action === 'src-add' || action === 'src-legacy') { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return; }
     if (action === 'src-manage') { openApiDialog('claude', undefined, { mode: 'gateway', sourceId: el.dataset.id || 'default' }); return; }
     if (action === 'api-kind') { openApiDialog(el.dataset.kind); return; }
     if (action === 'src-test') {
@@ -430,9 +437,9 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       if (state.testing.has(id)) return;
       state.testing.add(id); state.rowNote = null; render();
       try {
-        const r = await ipcRenderer.invoke('api-sources:refresh', { sourceId: id });
+        const r = await ipcRenderer.invoke('api-gateway:test', { sourceId: id, verifyChat: true });
         const src = (r?.sources || []).find(x => x.id === id) || r?.source;
-        state.rowNote = { id, ok: !!r?.ok, text: r?.ok ? `连接正常${src ? `：${(src.models || []).length} 个模型` : ''}` : '连接失败：' + (r?.error || '未知原因') };
+        state.rowNote = { id, ok: !!r?.ok, text: r?.ok ? `已收到模型回复 · ${r.model || src?.model || '当前模型'}` : '连接失败：' + (r?.error || '未知原因') };
         if (r?.sources) state.deptSources = r.sources;
       } catch (error) { state.rowNote = { id, ok: false, text: '连接失败：' + error.message }; }
       finally { await holdBusy(started); state.testing.delete(id); render(); }

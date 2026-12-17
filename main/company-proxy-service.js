@@ -255,10 +255,12 @@ class CompanyProxyService {
     // API 网关（部门 API key）：地址、模型表和解密后的 Key 只经环境变量交给反代进程，不写文件、不进日志。
     for (const name of ['AI_HUB_API_GATEWAY_URL', 'AI_HUB_API_GATEWAY_KEY', 'AI_HUB_API_GATEWAY_MODELS', 'AI_HUB_API_GATEWAY_MODEL',
       'AI_HUB_API_GATEWAY_FIRST_MS', 'AI_HUB_API_GATEWAY_GROUP', 'AI_HUB_API_GATEWAY_NO_THINK', 'AI_HUB_API_GATEWAY_NATIVE', 'AI_HUB_API_GATEWAY_FAST', 'AI_HUB_API_GATEWAY_CHAT_ONLY',
-      'AI_HUB_API_GATEWAY_SOURCES']) delete env[name];
+      'AI_HUB_API_GATEWAY_HEADER', 'AI_HUB_API_GATEWAY_PROTOCOL', 'AI_HUB_API_GATEWAY_SOURCES']) delete env[name];
     const g = this.gatewaySettings();
     // 首字时间（一键体检测的）与分组：反代据此定各模型的首包等待上限、把「分组下没有渠道」讲成人话。
     if (g?.baseURL) Object.assign(env, { AI_HUB_API_GATEWAY_URL: g.baseURL, AI_HUB_API_GATEWAY_KEY: g.apiKey,
+      AI_HUB_API_GATEWAY_HEADER: JSON.stringify(g.headerAuth), AI_HUB_API_GATEWAY_PROTOCOL: g.protocol,
+      AI_HUB_API_GATEWAY_BEARER: g.bearer ? '1' : '',
       AI_HUB_API_GATEWAY_MODELS: g.models.join(','), AI_HUB_API_GATEWAY_MODEL: g.model,
       AI_HUB_API_GATEWAY_FIRST_MS: JSON.stringify(g.firstTokenMs || {}), AI_HUB_API_GATEWAY_GROUP: g.group || '',
       AI_HUB_API_GATEWAY_NO_THINK: (g.noThinking || []).join(','), AI_HUB_API_GATEWAY_NATIVE: (g.nativeMessages || []).join(','),
@@ -422,14 +424,14 @@ class CompanyProxyService {
       try {
         const scope = gateway.scope(this.dataDir, id);
         const view = gateway.read(scope);
-        const apiKey = view.keySet && view.baseURL ? gateway.decryptKey(scope, this.safeStorage) : '';
-        if (!apiKey) continue;
-        out.push({ id, baseURL: view.baseURL, apiKey, models: gateway.allModels(scope), model: view.model,
+        if (!view.keySet || !view.baseURL) continue;
+        const connection = gateway.resolveConnection(scope, {}, this.safeStorage);
+        out.push({ id, ...connection, models: gateway.allModels(scope), model: view.model,
           firstTokenMs: gateway.firstTokenMs(scope), group: view.group || '', noThinking: view.noThinking || [],
           nativeMessages: gateway.nativeMessages(scope), fastModel: view.fastModel || '',
           // Claude 会话自动直通 /v1/messages（2026-12-16）：能力表「改回转 chat」的模型名单；自动直通只给默认源（命名源保存时已探测过整源支不支持），
           // 整体开关只认环境变量 AI_HUB_API_GATEWAY_NATIVE_AUTO=0（应急切回老路径）。
-          chatOnly: view.claudeChatOnly || [], nativeAuto: id === 'default' && process.env.AI_HUB_API_GATEWAY_NATIVE_AUTO !== '0' });
+          chatOnly: view.claudeChatOnly || [], nativeAuto: gateway.nativeAuto(scope, view) });
       } catch (error) { this.logger.warn?.(`[company-proxy] API source ${id} unreadable: ` + error.message); }
     }
     return out;

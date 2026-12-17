@@ -61,26 +61,28 @@ async function main() {
   const text = () => ev(`document.getElementById('lc-f1-conn').innerText`);
 
   try {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'paste-examples', extraEnv: env });
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'paste-examples', windowMode: 'hidden', extraEnv: env });
     cdp = await connectFirstPage(hub);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.LaunchCenter && !!window.LaunchF1', 'F1 mounted', 60000);
     await ev(`document.querySelectorAll('dialog[open]').forEach(d=>{try{d.close()}catch{}});1`);
     // 记下示例期间是否有人调保存类 IPC（示例只演示，不该有）。
-    await ev(`(()=>{const ipc=require('electron').ipcRenderer;window.__saves=[];const inv=ipc.invoke.bind(ipc);ipc.invoke=(ch,...a)=>{if(/api-gateway:save|api-sources:add|api-gateway:adopt/.test(ch))window.__saves.push(ch);return inv(ch,...a)};return 1})()`);
+    await ev(`(()=>{const ipc=require('electron').ipcRenderer;window.__saves=[];const inv=ipc.invoke.bind(ipc);ipc.invoke=(ch,...a)=>{if(/api-gateway:save|api-sources:add|api-gateway:adopt|api-gateway:preview/.test(ch))window.__saves.push(ch);return inv(ch,...a)};return 1})()`);
     await ev(`window.LaunchCenter.open('session');1`);
     await until(`document.getElementById('new-session-menu').style.display==='flex'`, 'launch center open');
     await sleep(600);
     await click('#lc-f1-conn-link');
-    await until(`window.LaunchF1.state().view==='conn' && !document.getElementById('lc-f1-conn').hidden && !!document.querySelector('[data-cn-paste]')`, 'conn view');
+    await until(`window.LaunchF1.state().view==='conn' && !document.getElementById('lc-f1-conn').hidden && !!document.querySelector('[data-cn-ready="true"]')`, 'conn view');
+    if (await ev(`!!document.querySelector('[data-cn="manual-entry"]')`)) await click('[data-cn="manual-entry"]');
     await sleep(1500);
 
-    check('默认收起：只有一行提示和「看示例 ▾」', (await text()).includes('只有一串 Key？直接粘进来就行') && (await text()).includes('看示例 ▾') && !(await html()).includes('data-cn-ex'));
+    await shot('00-first');
+    check('默认收起：只有一行提示和「看示例 ▾」', (await text()).includes('地址和钥匙') && (await text()).includes('看示例 ▾') && !(await ev("!!document.querySelector('[data-cn-ex]')")), (await text()).slice(0, 230));
     check('收起时一屏不滚动（浅色）', await ev(noScroll));
     await shot('01-默认收起-浅色');
 
-    await click('.lc-f1-conn-exbtn');
-    check('点「看示例」展开并显示部门通知的识别结果', (await text()).includes('它会识别出') && (await text()).includes('sk-…1234') && (await text()).includes('未写，使用部门模型网关'));
+    await click('[data-cn="examples"]');
+    check('点「看示例」展开并显示部门通知的识别结果', (await text()).includes('它会识别出') && (await text()).includes('sk-…1234') && (await text()).includes('未写，需补充或选择网关'));
     check('展开后一屏不滚动（浅色）', await ev(noScroll));
     await shot('02-展开示例-部门通知-浅色');
 
@@ -89,21 +91,22 @@ async function main() {
     check('点 curl 示例：地址、Key、模型都由识别函数现场得出', t3.includes('https://api.example.com/v1') && t3.includes('sk-…def0') && t3.includes('deepseek-chat'), t3.slice(-300));
     check('点 curl 示例后一屏不滚动（浅色）', await ev(noScroll));
     check('示例没有发起保存请求', (await ev('JSON.stringify(window.__saves)')) === '[]');
+    await click('[data-cn="paste"]');
     check('示例没有往粘贴框里填内容', (await ev(`document.querySelector('[data-cn-paste]').value`)) === '');
     await shot('03-点中curl示例-浅色');
 
-    // 识别失败：收起示例，粘一段没有 Key 的文字，按「识别并连接」。
-    await click('.lc-f1-conn-exbtn');
+    // 识别失败：收起示例，粘一段没有 Key 的文字，按「预览识别结果」。
+    await click('[data-cn="examples"]');
     await ev(`(()=>{const ta=document.querySelector('[data-cn-paste]');ta.focus();ta.value='这是部门群里转来的一句话，里面没有 Key';ta.dispatchEvent(new Event('input',{bubbles:true}));return 1})()`);
-    await click('[data-cn="connect"]');
+    await click('[data-cn="preview"]');
     await sleep(300);
     const t4 = await text();
-    check('识别失败：人话原因 + 重新粘贴 + 看示例', t4.includes('未识别到 API Key。请粘贴完整的 Key') && t4.includes('重新粘贴') && (await ev(`!!document.querySelector('.lc-f1-conn-msgrow [data-cn="examples"]')`)), t4.slice(-300));
+    check('识别失败：人话原因 + 重新粘贴 + 看示例', t4.includes('未识别到 API Key。请粘贴完整的 Key') && t4.includes('重新粘贴') && (await ev(`!!document.querySelector('[data-cn="examples"]')`)), t4.slice(-300));
     check('识别失败不发请求', (await ev('JSON.stringify(window.__saves)')) === '[]');
     check('识别失败一屏不滚动（浅色）', await ev(noScroll));
     await shot('04-识别失败提示-浅色');
 
-    await click('.lc-f1-conn-msgrow [data-cn="examples"]');
+    await click('[data-cn="examples"]');
     check('失败提示里点「看示例」就地展开', (await text()).includes('它会识别出'));
     check('失败 + 展开示例时一屏不滚动（浅色）', await ev(noScroll));
     await shot('05-识别失败后展开示例-浅色');

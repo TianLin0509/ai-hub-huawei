@@ -54,3 +54,25 @@ test('关掉启动中心：收起连接管理并清掉本次打开期间的定�
   for (const need of ['unqueue()', 'setNotice.timer', 'paintKinds.later', 'installWatches', 'state.conn.close()']) assert.ok(body.includes(need), '关窗时缺少：' + need);
   assert.match(src, /function unqueue\(\)[^\n]*clearTimeout\(state\.queueTimer\)/);
 });
+
+test('直接进连接管理不触发免费领取，正常新建会话仍自动领取一次', () => {
+  const src = read('launch-f1.js');
+  const start = src.indexOf('function maybeAutoClaim(');
+  const body = src.slice(start, src.indexOf('\n  }', start) + 4);
+  const state = { view: 'conn', claimTried: false };
+  let calls = 0;
+  const claim = new Function('state', 'history', 'storage', 'connView', body + ';return maybeAutoClaim;')(
+    state, { list: () => [] }, {}, () => ({ claim() { calls++; } }));
+  const fresh = { modelCards: true, modelState: 'suggest' };
+  claim(fresh);
+  assert.equal(calls, 0);
+  state.view = 'start';
+  for (const phase of ['bad', 'run', 'ok']) {
+    state.connStatus = { claim: { phase } };
+    claim(fresh);
+    assert.equal(calls, 0, '已主动领取，返回时不再自动重试 ' + phase);
+  }
+  state.connStatus = { claim: { phase: 'idle' } };
+  claim(fresh); claim(fresh);
+  assert.equal(calls, 1);
+});

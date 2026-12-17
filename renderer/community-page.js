@@ -154,7 +154,7 @@ function statsHtml(vm) {
 function hostHtml(vm) {
   if (!vm.isHost) return '';
   const h = vm.host;
-  const status = h ? `<div class="cmy-priv cmy-hoststat"><span>收件机状态：${h.paused ? '已暂停' : '正常'}</span>${h.pulsesToday != null ? ` · <span>今日收到心跳 ${num(h.pulsesToday)} 次</span>` : ''}${h.stored != null ? ` · <span>存储 ${num(h.stored)} 台</span>` : ''} · <button type="button" class="cmy-edit" data-cmy="host-pause">${h.paused ? '恢复收集' : '暂停收集'}</button></div>` : '';
+  const status = h ? `<div class="cmy-priv cmy-hoststat"><span>收件机状态：${h.paused ? '已暂停' : '正常'}</span>${h.pulsesToday != null ? ` · <span>今日收到心跳 ${num(h.pulsesToday)} 次</span>` : ''}${h.stored != null ? ` · <span>存储 ${num(h.stored)} 台</span>` : ''} · <button type="button" class="cmy-edit" data-cmy="host-pause">${h.paused ? '恢复收集' : '暂停收集'}</button> · <button type="button" class="cmy-edit" data-cmy="announce-admin">大厅公告</button></div>` : '';
   const a = vm.awaitAgg;
   const awaitLine = a ? `<div class="cmy-priv cmy-hoststat" title="各台电脑本机统计后只报这两个数，不带会话和内容；按各台最近一次上报的近 7 天统计相加；提醒后 24 小时内结果未定的不算"><span>助理「等你回复」提醒（近 7 天，${num(a.devices)} 台）：有结果的 ${num(a.pushed)} 条，其中随后回了或标了处理 ${num(a.replied)} 条</span></div>` : '';
   return `<div class="cmy-host">
@@ -417,6 +417,11 @@ function createCommunityPage({ document, window, ipcRenderer, closeOtherPanels =
   }
   const setLine = text => { const el = page && page.querySelector('[data-slot="line"]'); if (el) el.textContent = text || ''; };
   async function action(name, button) {
+    if (name === 'announce-admin') {
+      // 大厅公告的管理员面板（renderer/lobby-announce.js），极少使用，只放在收件机状态行里。
+      window.hubLobbyAnnounce?.open();
+      return;
+    }
     if (name === 'refresh') {
       button.disabled = true;
       try {

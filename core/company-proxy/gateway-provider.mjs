@@ -22,6 +22,7 @@ function hubModule(name) {
   }
   throw lastError;
 }
+const { authHeaders, redactAuth } = hubModule('../gateway-auth.js');
 const { withoutEmptyTools } = createRequire(import.meta.url)('./tool-fields.cjs');
 const gatewayErrors = hubModule('../api-gateway-errors.js');
 const { firstTokenTimeoutMs } = hubModule('../api-gateway-healthcheck.js');
@@ -179,13 +180,13 @@ export function explainGatewayError(status, text = '', ctx = {}) {
 
 // headerTimeoutMs：给了就固定用它（测试、或 Hub 用环境变量强制）；不给按模型自适应。
 // firstTokenMs：{ 模型名: 体检测到的首字毫秒 }；models / group：这把 key 能用的模型和所在分组，报错时说具体。
-export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.fetch, headerTimeoutMs = 0, retries = 1,
+export function createGatewayProvider({ baseURL, apiKey, headerAuth, protocol, bearer, fetchImpl = globalThis.fetch, headerTimeoutMs = 0, retries = 1,
   firstTokenMs = {}, models = [], group = '', noThinking = [], ownError, onWait = () => {}, log = () => {}, dispatcher } = {}) {
   if (typeof baseURL !== 'string' || !/^https?:\/\//.test(baseURL)) throw new Error('gateway baseURL is required');
   if (typeof apiKey !== 'string' || !apiKey) throw new Error('gateway apiKey is required');
   if (typeof ownError !== 'function') throw new Error('ownError is required');
   const base = baseURL.replace(/\/+$/, '');
-  const headers = { authorization: 'Bearer ' + apiKey, 'content-type': 'application/json', accept: 'text/event-stream' };
+  const headers = { ...authHeaders(apiKey, headerAuth, protocol, bearer), 'content-type': 'application/json', accept: 'text/event-stream' };
   const chatTarget = { url: base + '/chat/completions', headers };
   const messagesTarget = { url: base + '/messages', headers: { ...headers, 'anthropic-version': '2023-06-01' } };
   // 最近真实请求的首字时间（按模型，指数平均）：比体检那一刻更贴近当下的排队情况。
@@ -233,6 +234,7 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
     async complete(body, { signal, sessionTag = 'default', track = true, stripTemplateKwargs = false } = {}) {
       const requestedModel = body.model;
       const native = body[NATIVE_MESSAGES] === true;
+      if (!native && protocol === 'anthropic') return ownError(400, '这个来源只支持原生 Messages，请改用 Claude Code 或选择支持 Chat 的来源。');
       const target = native ? messagesTarget : chatTarget;
       // 直通 /v1/messages 也过同一道工具字段收口（Claude Code 起标题、压缩等不带工具的请求）。
       const upstreamBody = native ? withoutEmptyTools(body) : gatewayBody(body, { noThinking: noThinking.includes(requestedModel) || autoNoThinking(body, track), noTemplateKwargs: templateKwargsUnsupported || stripTemplateKwargs });
@@ -259,7 +261,7 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
             const ra = String(result.response.headers.get('retry-after') || '').trim();
             const raSec = /^\d+$/.test(ra) ? Number(ra) : (Date.parse(ra) - Date.now()) / 1000;
             const retryAfter = Math.min(30, Math.ceil(raSec > 0 ? raSec : 0));
-            const text = await result.response.text().catch(() => '');
+            const text = redactAuth(await result.response.text().catch(() => ''), apiKey, headerAuth);
             const e = explainGatewayError(status, text, { model: requestedModel, usable: models, group });
             if (!e.retry || !['server', 'rate_limited'].includes(e.kind)) {
               log(`gateway HTTP ${status} -> ${e.code}`);
@@ -285,7 +287,7 @@ export function createGatewayProvider({ baseURL, apiKey, fetchImpl = globalThis.
         }
         const { response } = result;
         if (!response.ok) {
-          const text = await response.text().catch(() => '');
+          const text = redactAuth(await response.text().catch(() => ''), apiKey, headerAuth);
           if (native && body[NATIVE_AUTO] === true && NATIVE_FALLBACK_STATUS.has(response.status)) {
             log(`gateway messages HTTP ${response.status} for ${requestedModel}: native not accepted, handing back for chat fallback`);
             return new Response(text, { status: response.status, headers: { 'content-type': 'application/json; charset=utf-8', [NATIVE_FALLBACK_HEADER]: '1' } });

@@ -112,8 +112,12 @@ async function main() {
 
   await withHub('hidden', async ({ cdp, dataDir }) => {
     await click(cdp, '#btn-theme');
-    await sleep(1600);
-    const log = (() => { try { return fs.readFileSync(path.join(dataDir, 'logs', 'window-events.log'), 'utf8'); } catch { return ''; } })();
+    // 隐藏窗口的定时器会被节流（测试机上 1 秒定时器实测约 1.9 秒才触发），轮询到 6 秒，记下后再等半秒看是否重复记。
+    const readB = () => { try { return fs.readFileSync(path.join(dataDir, 'logs', 'window-events.log'), 'utf8'); } catch { return ''; } };
+    const tB = Date.now();
+    while (Date.now() - tB < 6000 && !readB().includes('page-popover-unseen')) await sleep(250);
+    await sleep(500);
+    const log = readB();
     const line = log.split(/\r?\n/).find(l => l.includes('page-popover-unseen')) || '';
     check('B1 不出帧时记下 page-popover-unseen', /"kind":"theme"/.test(line), { line: line.slice(0, 240) });
     const n = log.split(/\r?\n/).filter(l => l.includes('page-popover-unseen')).length;

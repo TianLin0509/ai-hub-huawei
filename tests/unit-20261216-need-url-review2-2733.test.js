@@ -22,9 +22,10 @@ function setup() {
   const view = createConnView({ document: { activeElement: null, defaultView: {} }, ipcRenderer: ipc, toast() {}, onPicked() {}, onStatus() {}, defaultBaseURL: DEFAULT_BASE_URL,
     claimUi: { ...require('../renderer/api-gateway-claim'), claimAvailable: () => false } });
   view.mount(host);
+  const address = value => host.handlers.input({ target: { value, matches: s => s === '[data-cn-url]' } });
   const click = act => { const b = { dataset: { cn: act }, disabled: false, textContent: '' }; b.closest = () => b; host.handlers.click({ target: b }); };
   const sent = () => calls.filter(c => c.ch === 'api-gateway:save' || c.ch === 'api-sources:add');
-  return { view, host, stubs, stub, click, sent };
+  return { view, host, address, stubs, stub, click, sent };
 }
 
 
@@ -35,23 +36,24 @@ test('二审 P1-1：地址框是给旧 Key 填的，换成新 Key 后点主按�
   for (const how of ['click', 'ctrl-enter']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(BARE);
-    t.stubs['[data-cn-url]'].value = 'https://maas.team.example/v1';
-    t.stubs['[data-cn-paste]'] = { ...t.stub('[data-cn-paste]'), value: SK };
-    if (how === 'click') t.click('connect');
+    await t.view.preview(BARE);
+    t.address('https://maas.team.example/v1');
+    t.click('paste');
+    t.host.handlers.input({ target: { value: SK, matches: s => s === '[data-cn-paste]' } });
+    if (how === 'click') t.click('preview');
     else t.host.handlers.keydown({ key: 'Enter', ctrlKey: true, preventDefault() {}, target: { value: SK, matches: s => s === '[data-cn-paste]' } });
     await settle();
-    assert.equal(t.sent().length, 1, how);
-    assert.notEqual(t.sent()[0].req.baseURL, 'https://maas.team.example/v1', how + '：新 Key 不能发到旧 Key 的地址');
+    assert.equal(t.sent().length, 0, how);
+    assert.equal(t.stub('[data-cn-url]').value, '', '新 Key 不能发到旧 Key 的地址');
   }
 });
 
 test('二审 P1-2：截断的 Key 在地址框里重试，仍报 Key 不完整、不发请求', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect('sk-abc123');
-  t.stub('[data-cn-url]').value = 'https://maas.team.example/v1';
-  t.click('retry-url'); await settle();
+  await t.view.preview('sk-abc123');
+  t.address('https://maas.team.example/v1');
+  t.click('connect'); await settle();
   assert.equal(t.sent().length, 0);
   assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.key_short)));
 });
@@ -59,21 +61,21 @@ test('二审 P1-2：截断的 Key 在地址框里重试，仍报 Key 不完整�
 test('二审 P1-3：地址少写一个斜杠（https:/host），粘贴和地址框里都拦下、不发请求', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect(BARE);
-  t.stubs['[data-cn-url]'].value = 'https:/maas.team.example/v1';
-  t.click('retry-url'); await settle();
+  await t.view.preview(BARE);
+  t.address('https:/maas.team.example/v1');
+  t.click('connect'); await settle();
   assert.equal(t.sent().length, 0);
   assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)));
   const t2 = setup();
   await t2.view.open(); await settle();
-  await t2.view.connect('https:/maas.team.example/v1' + String.fromCharCode(10) + BARE);
+  await t2.view.preview('https:/maas.team.example/v1' + String.fromCharCode(10) + BARE);
   assert.equal(t2.sent().length, 0);
 });
 
 test('二审 P1-4：sk- Key 配写错的地址（非法端口），不回落部门网关，就地要地址', async () => {
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect('https://maas.team.example:99999/v1' + String.fromCharCode(10) + SK);
+  await t.view.preview('https://maas.team.example:99999/v1' + String.fromCharCode(10) + SK);
   assert.equal(t.sent().length, 0);
   assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)));
   assert.match(t.host.innerHTML, /data-cn-url/);
@@ -92,7 +94,8 @@ test('二审 P1-5：首次自建服务占用默认来源时，按本次返回的
     claimUi: { ...require('../renderer/api-gateway-claim'), claimAvailable: () => false } });
   view.mount(t.host);
   await view.open(); await settle();
-  await view.connect('https://maas.team.example/v1' + String.fromCharCode(10) + BARE);
+  view.preview('https://maas.team.example/v1' + String.fromCharCode(10) + BARE);
+  await view.connect();
   assert.equal(picked.at(-1)?.model, 'own-m');
 });
 
@@ -101,14 +104,16 @@ test('二审核对 P1-1：换成新 Key 后在地址框点「重新测试连接�
   for (const how of ['retry', 'enter']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(BARE);
-    t.stubs['[data-cn-url]'].value = 'https://maas.team.example/v1';
+    await t.view.preview(BARE);
+    t.address('https://maas.team.example/v1');
+    t.click('paste');
     t.host.handlers.input({ target: { value: SK, matches: s => s === '[data-cn-paste]' } });
-    if (how === 'retry') t.click('retry-url');
+    t.click('preview');
+    if (how === 'retry') t.click('connect');
     else t.host.handlers.keydown({ key: 'Enter', preventDefault() {}, target: { value: 'https://maas.team.example/v1', matches: s => s === '[data-cn-url]' } });
     await settle();
-    assert.equal(t.sent().length, 1, how);
-    assert.notEqual(t.sent()[0].req.baseURL, 'https://maas.team.example/v1', how + '：新 Key 不能发到旧 Key 的地址');
+    assert.equal(t.sent().length, 0, how);
+    assert.equal(t.stub('[data-cn-url]').value, '', '新 Key 不能发到旧 Key 的地址');
   }
 });
 
@@ -117,7 +122,7 @@ test('二审核对 P1-4a：整段粘贴里协议写坏（https:/、https:、带�
   for (const bad of ['https:/maas.team.example/v1', 'https:maas.team.example/v1', 'OPENAI_BASE_URL=https:/maas.team.example/v1']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(bad + NL + SK);
+    await t.view.preview(bad + NL + SK);
     assert.equal(t.sent().length, 0, bad);
     assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)), bad);
   }
@@ -127,13 +132,13 @@ test('二审核对 P1-4b：写错地址后地址框留空，点重试或回车�
   for (const how of ['retry', 'enter']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect('https://maas.team.example:99999/v1' + String.fromCharCode(10) + SK);
-    t.stubs['[data-cn-url]'].value = '';
-    if (how === 'retry') t.click('retry-url');
+    await t.view.preview('https://maas.team.example:99999/v1' + String.fromCharCode(10) + SK);
+    t.address('');
+    if (how === 'retry') t.click('connect');
     else t.host.handlers.keydown({ key: 'Enter', preventDefault() {}, target: { value: '', matches: s => s === '[data-cn-url]' } });
     await settle();
     assert.equal(t.sent().length, 0, how);
-    assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)), how);
+    assert.match(t.host.innerHTML, /接口地址/, how);
   }
 });
 
@@ -141,26 +146,33 @@ test('二审核对：正常用法不受影响——裸 Key 后在地址框重试
   for (const how of ['retry', 'enter']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(BARE);
-    t.stubs['[data-cn-url]'].value = 'https://maas.team.example/v1';
-    if (how === 'retry') t.click('retry-url');
+    await t.view.preview(BARE);
+    t.address('https://maas.team.example/v1');
+    if (how === 'retry') t.click('connect');
     else t.host.handlers.keydown({ key: 'Enter', preventDefault() {}, target: { value: 'https://maas.team.example/v1', matches: s => s === '[data-cn-url]' } });
     await settle();
+    if (how === 'enter') {
+      assert.equal(t.sent().length, 0, '回车不会在未确认时提交');
+      t.click('connect'); await settle();
+    }
     assert.equal(t.sent().length, 1, how);
     assert.equal(t.sent()[0].req.baseURL, 'https://maas.team.example/v1', how);
   }
 });
 
-test('三轮核对：通知里的「启用 HTTPS：是」不当坏地址，sk- Key 照常连部门网关、带标签的无协议地址照常识别', async () => {
+test('三轮核对：通知里的「启用 HTTPS：是」不当坏地址，sk- Key 需选择部门网关、带标签的无协议地址照常识别', async () => {
   const NL = String.fromCharCode(10);
   const t = setup();
   await t.view.open(); await settle();
-  await t.view.connect('启用 HTTPS：是' + NL + 'Key：' + SK);
+  await t.view.preview('启用 HTTPS：是' + NL + 'Key：' + SK);
+  assert.equal(t.sent().length, 0);
+  t.click('gateway'); t.click('connect'); await settle();
   assert.equal(t.sent().length, 1);
-  assert.equal(t.sent()[0].ch, 'api-gateway:save');
+  assert.equal(t.sent()[0].req.baseURL, GW);
   const t2 = setup();
   await t2.view.open(); await settle();
-  await t2.view.connect('启用 HTTPS：开启' + NL + '地址：maas.team.example/v1' + NL + 'Key：' + SK);
+  await t2.view.preview('启用 HTTPS：开启' + NL + '地址：maas.team.example/v1' + NL + 'Key：' + SK);
+  await t2.view.connect();
   assert.equal(t2.sent().length, 1);
   assert.equal(t2.sent()[0].req.baseURL, 'https://maas.team.example/v1');
 });
@@ -170,7 +182,7 @@ test('四轮核对：localhost、内网短主机名的地址少一个斜杠配 s
   for (const bad of ['https:/localhost:8000/v1', 'http:/gpu01:8000/v1', 'http:gpu01/v1', 'OPENAI_BASE_URL=http:/localhost:11434/v1']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(bad + NL + SK);
+    await t.view.preview(bad + NL + SK);
     assert.equal(t.sent().length, 0, bad);
     assert.match(t.host.innerHTML, new RegExp(esc(PROBLEM_TEXT.url_invalid)), bad);
   }
@@ -178,7 +190,8 @@ test('四轮核对：localhost、内网短主机名的地址少一个斜杠配 s
   for (const ok of ['启用 HTTPS：是', 'HTTPS: enabled', 'https:开启']) {
     const t = setup();
     await t.view.open(); await settle();
-    await t.view.connect(ok + NL + 'Key：' + SK);
-    assert.equal(t.sent().length, 1, ok);
+    await t.view.preview(ok + NL + 'Key：' + SK);
+    assert.equal(t.sent().length, 0, ok);
+    assert.match(t.host.innerHTML, /还缺接口地址/);
   }
 });

@@ -2,7 +2,7 @@
 // 主页「还没连上 AI」提示行与新用户的连接状态行（2026-11-27 主页工作台）。
 // 「连接你的 AI」大卡已挪到账号页「连接与安装」；主页只在真的没有能用的模型时出一行，就地粘 key 保存，
 // 配好后自动消失。判断「有没有能用的模型」复用新同事引导第二步的同一套逻辑（core/first-steps.js computeSteps），
-// 保存复用「用 API key 开始」同一个接口（api-gateway:save / api-gateway:adopt），不另起一套。
+// 保存复用「用 API key 开始」同一个接口（api-gateway:save），不另起一套。
 // 只在启动、相关配置变化、窗口回到前台时读一次，不加定时器。
 
 // 第一次配 key 时三种会话一起切到 API 网关（和 renderer/api-gateway-welcome.js 一致）。
@@ -93,7 +93,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
   // 点「去连接」就地展开输入框；同时主页活动卡先收起（样式见 styles/issue-reward.css），连上后提示消失、活动卡自动回来。
   if (collapsed) {
     // 文案口吻（2026-12-09）：正式的「现象 + 原因 + 操作」，入口指向 Token 页。
-    const sub = hint.mode === 'api-key' ? '未检测到可用的模型来源。可粘贴部门 API Key，或在 Token 页一键配齐免费模型。' : `未检测到可用的模型来源。${hint.detail || '点击「去连接」查看待完成的步骤。'}`;
+    const sub = hint.mode === 'api-key' ? '未检测到可用的模型来源。粘贴部门 API Key 后会发一条测试消息，可能消耗少量额度。也可在 Token 页领取免费模型。' : `未检测到可用的模型来源。${hint.detail || '点击「去连接」查看待完成的步骤。'}`;
     return '<span class="home-connect-dot" aria-hidden="true"></span>'
       + '<span class="home-connect-copy"><strong class="home-connect-title">尚未连接 AI 模型</strong>'
       + `<span class="home-connect-text">${esc(sub)}</span></span>`
@@ -104,9 +104,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
     html += `<span class="home-connect-info" tabindex="0" role="img" aria-label="${esc(hint.detail)}" title="${esc(hint.detail)}">ⓘ</span>`
       + `<input class="home-connect-key" type="password" name="home-api-key" placeholder="sk- 开头的 key" value="${esc(draft)}" spellcheck="false" autocomplete="off" aria-label="部门 API key"${error ? ' aria-invalid="true"' : ''}>`
       + `<button type="button" class="home-connect-save" data-home-connect="save"${busy ? ' disabled' : ''}>${busy ? '正在验证…' : failed ? '重试' : '保存并继续'}</button>`;
-    for (const f of hint.found) {
-      html += `<button type="button" class="home-connect-alt" data-home-connect="adopt" data-id="${esc(f.id)}"${busy ? ' disabled' : ''} title="检测到你在「${esc(f.source)}」里用过这个 key">用检测到的 key ${esc(f.masked || '')}</button>`;
-    }
+    html += `<button type="button" class="home-connect-alt" data-home-connect="connect"${busy ? ' disabled' : ''}>连接管理</button>`;
     html += '<button type="button" class="home-connect-more" data-home-connect="accounts">其他方式 ›</button>';
   } else {
     html += `<span class="home-connect-detail">${esc(hint.detail)}</span>`
@@ -173,11 +171,10 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   async function refresh() {
     if (refreshing) return refreshing;
     refreshing = (async () => {
-      const [setup, pool, gw, det] = await Promise.all([
+      const [setup, pool, gw] = await Promise.all([
         ipcRenderer.invoke('community:setup').catch(() => null),
         ipcRenderer.invoke('codeagent-pool:list').catch(() => null),
         isCompany ? ipcRenderer.invoke('api-gateway:get').catch(() => null) : null,
-        isCompany ? ipcRenderer.invoke('api-gateway:detect').catch(() => null) : null,
       ]);
       state.data = {
         providers: setup && Array.isArray(setup.providers) ? setup.providers : null,
@@ -185,7 +182,6 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
         poolKnown: !!pool && pool.ok !== false,
         gateway: gw && gw.gateway ? gw.gateway : null,
         gatewayKnown: !isCompany || !!(gw && gw.gateway),
-        found: det && Array.isArray(det.found) ? det.found : [],
         own: require('../core/onboarding').ownSources({ gw, pool }),
       };
       state.view = connectView({ ...state.data, isCompany, computeSteps });
@@ -208,9 +204,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       const gateway = state.data && state.data.gateway;
       if (action === 'save' && !(gateway && gateway.baseURL)) { state.error = '未读取到网关地址，请在 Token 页「部门 API」中填写。'; return; }
       const useFor = gateway && gateway.keySet ? [] : GATEWAY_KINDS.slice();
-      const result = action === 'adopt'
-        ? await ipcRenderer.invoke('api-gateway:adopt', { id, useFor })
-        : await ipcRenderer.invoke('api-gateway:save', { baseURL: gateway && gateway.baseURL, apiKey, useFor });
+      const result = await ipcRenderer.invoke('api-gateway:save', { baseURL: gateway && gateway.baseURL, apiKey, useFor });
       if (!result || !result.ok) { state.error = (result && result.error) || '保存没成功，请重试。'; state.failed = action === 'save'; return; }
       state.draft = '';
     } catch (error) {
@@ -360,7 +354,13 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
       if (input) input.focus();
       return;
     }
-    if (action === 'save' || action === 'adopt') { event.preventDefault(); void save(action, button.dataset.id); }
+    if (action === 'connect') {
+      event.preventDefault();
+      if (window.LaunchF1?.hasConn?.()) window.LaunchF1.openConn();
+      else void openAccounts('overview');
+      return;
+    }
+    if (action === 'save') { event.preventDefault(); void save(action, button.dataset.id); }
   }
   function onKeydown(event) {
     if (event.key === 'Enter' && event.target && event.target.classList && event.target.classList.contains('home-connect-key')) {

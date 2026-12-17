@@ -309,11 +309,14 @@ async function main() {
       report.sources.dept = await withHub('dept', async () => {}, async ({ ui, cdp }) => {
         await ui.openLauncher();
         await cdp.eval('LaunchF1.openConn(); 1');
-        await ui.until('!document.getElementById("lc-f1-conn").hidden', '连接管理打开', 10000);
+        await ui.until(`!document.getElementById('lc-f1-conn').hidden && !!document.querySelector('#lc-f1-conn [data-cn-ready="true"]')`, '连接管理打开', 10000);
+        if (await cdp.eval(`!!document.querySelector('#lc-f1-conn [data-cn="manual-entry"]')`)) await ui.click('#lc-f1-conn [data-cn="manual-entry"]');
         // 部门通知格式：地址、Key、模型名三行，整段粘贴。
         const notice = `API 地址：${claimed.baseURL}\nAPI Key：${claimed.key}\n模型：${claimed.model}`;
+        await ui.click('#lc-f1-conn [data-cn="paste"]');
         await ui.click('#lc-f1-conn [data-cn-paste]');
         await cdp.send('Input.insertText', { text: notice });
+        await ui.click('#lc-f1-conn [data-cn="preview"]');
         await ui.click('#lc-f1-conn [data-cn="connect"]');
         const st = await ui.until('(()=>{const s=LaunchF1.state().conn;const err=(document.querySelector("#lc-f1-conn .lc-f1-conn-err, #lc-f1-conn [data-cn-error]")||{}).innerText||"";const m=document.querySelector("#lc-f1-conn [data-cn-msg]");if(m&&m.querySelector(".is-ok"))return JSON.stringify({p:"ok",text:m.innerText});if(m&&m.querySelector(".is-bad"))return JSON.stringify({p:"bad",text:m.innerText});if(s&&s.dept)return JSON.stringify({p:/异常/.test(s.text)?"bad":"ok",text:s.text});return err&&JSON.stringify({p:"bad",text:err})})()', '部门 Key 保存并测通', 120000).catch(e => JSON.stringify({ p: 'timeout', text: e.message }));
         const saved = JSON.parse(st);

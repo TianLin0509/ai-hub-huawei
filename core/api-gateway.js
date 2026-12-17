@@ -24,6 +24,7 @@ const MAIN_MODEL_HINT = /deepseek|glm|qwen3|qwen-?max|qwen-?plus|kimi|claude|gpt
 const catalogStore = () => require('./api-gateway-catalog');
 const healthStore = () => require('./api-gateway-healthcheck');
 const errors = () => require('./api-gateway-errors');
+const { authHeaders, validateHeaderAuth, redactAuth } = require('./gateway-auth');
 const sourcesStore = () => require('./api-sources');
 const DEFAULT_ID = 'default';
 
@@ -49,7 +50,8 @@ function file(dataDir) { return path.join(dir(dataDir), 'gateway.json'); }
 
 function normalizeBaseUrl(value) {
   const text = String(value || '').trim().replace(/\/+$/, '');
-  if (!text) return DEFAULT_BASE_URL;
+  if (!text && !String(value || '').trim()) return DEFAULT_BASE_URL;
+  if (!/^https?:\/\/[^/\\]/i.test(text) || /[\\\s]/.test(text)) throw new Error('网关地址必须是完整的 http:// 或 https:// 地址');
   let url;
   try { url = new URL(text); } catch { throw new Error('网关地址必须是完整的 http:// 或 https:// 地址'); }
   if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.hash || url.search) {
@@ -103,6 +105,10 @@ function writeRaw(dataDir, value) {
 }
 
 // 给界面和启动用的视图：不含 Key。
+// 从旧版 Claude 自有接口迁移的来源原来使用 Messages + Bearer，直到更换地址都沿用。
+function migratedClaude(raw) {
+  return /^providers\.claude\b/.test(raw.migratedFrom || '') && !raw.supportsOpenAI && raw.supportsAnthropic === true;
+}
 function read(dataDir) {
   const raw = readRaw(dataDir);
   const models = cleanModels(raw.models);
@@ -118,6 +124,8 @@ function read(dataDir) {
     id: sourceIdOf(dataDir),
     // 非默认源的地址坏了或没有：给空串（之后请求一律失败），绝不回退到默认网关地址，免得把第三方 Key 发给默认网关。
     baseURL: sourceIdOf(dataDir) === DEFAULT_ID ? (raw.baseURL ? normalizeBaseUrlSafe(raw.baseURL) : DEFAULT_BASE_URL) : (() => { try { return raw.baseURL ? normalizeBaseUrl(raw.baseURL) : ''; } catch { return ''; } })(),
+    headerAuth: raw.headerAuth ? { name: raw.headerAuth.name, mode: raw.headerAuth.mode } : null,
+    protocol: raw.protocol === 'anthropic' || (!raw.protocol && migratedClaude(raw)) ? 'anthropic' : 'chat',
     keySet: typeof raw.encryptedKey === 'string' && raw.encryptedKey.length > 0,
     models,
     // 默认模型可以是手填测通的（R45）；都不在时退回推荐模型。
@@ -144,13 +152,44 @@ function read(dataDir) {
 }
 // 非默认源没有可用地址时的统一回答（绝不拿默认网关地址代替）。
 const NO_BASE = Object.freeze({ ok: false, code: 'bad_url', title: '接口地址不对', actions: ['rekey'], detail: '', message: '这个 API 源的接口地址不对或为空：请在「连接设置」里填完整的 http(s) 地址并重新粘贴 Key。' });
-function normalizeBaseUrlSafe(value) { try { return normalizeBaseUrl(value); } catch { return DEFAULT_BASE_URL; } }
+function normalizeBaseUrlSafe(value) { try { return normalizeBaseUrl(value); } catch { return ''; } }
 function configured(dataDir) { return read(dataDir).keySet; }
 
 function decryptKey(dataDir, safeStorage) {
   const raw = readRaw(dataDir);
   if (!raw.encryptedKey || !safeStorage) return '';
   try { return safeStorage.decryptString(Buffer.from(raw.encryptedKey, 'base64')); } catch { return ''; }
+}
+
+// 主进程内部使用。不能从界面传回的描述恢复秘密，只有同一个源、同一个完整地址才能复用本机密文。
+function resolveConnection(dataDir, { baseURL, apiKey, headerAuth, protocol } = {}, safeStorage) {
+  const view = dataDir ? read(dataDir) : null;
+  const requested = baseURL === undefined ? view?.baseURL : baseURL;
+  if (!String(requested || '').trim()) throw new Error(NO_BASE.message);
+  const base = normalizeBaseUrl(requested);
+  const same = base === view?.baseURL;
+  if (!apiKey && !same && view?.keySet) throw new Error('接口地址已变化，请重新粘贴 API key。');
+  const key = normalizeKey(apiKey || (same && decryptKey(dataDir, safeStorage)));
+  let header = headerAuth === undefined ? (same ? view.headerAuth : null) : headerAuth;
+  if (header?.mode === 'extra' && !header.value && same && view.headerAuth?.mode === 'extra'
+    && typeof header.name === 'string' && header.name.toLowerCase() === view.headerAuth.name.toLowerCase()) {
+    let value;
+    try { value = safeStorage.decryptString(Buffer.from(readRaw(dataDir).headerAuth.encryptedValue, 'base64')); } catch { /* 下方提示补填 */ }
+    header = { ...header, value };
+  }
+  const selected = !protocol || protocol === 'auto' ? (same && view.protocol) : protocol;
+  const bearer = same && selected === 'anthropic' && migratedClaude(readRaw(dataDir));
+  return { baseURL: base, apiKey: key, ...(bearer ? { bearer: true } : {}), headerAuth: validateHeaderAuth(header), protocol: selected === 'anthropic' ? 'anthropic' : 'chat' };
+}
+
+const cancelled = () => ({ ok: false, code: 'cancelled', message: '已取消验证。' });
+// 公开目录另有自己的超时。调用方取消时也应立即停止网络请求。
+function catalogFetch(fetchImpl = globalThis.fetch, signal) {
+  if (!signal) return fetchImpl;
+  return (url, init) => {
+    signal.throwIfAborted();
+    return fetchImpl(url, { ...init, signal: AbortSignal.any([signal, init.signal]) });
+  };
 }
 
 // 模型名：网关表里有就原样用；没有（例如别处带来的公司模型名、Claude Code 后台用的 haiku 名）落到默认模型。
@@ -174,7 +213,8 @@ function shownModels(dataDir) { return read(dataDir).enabledModels; }
 const CUSTOM_LIMIT = 20;
 // 首字等待不低于 150 秒：网关排队时首字可到十几秒以上（实测 0.9–11.3 秒，排队 12–31 秒），等短了会把能用的模型误判成不通。
 // 只验连通、不验工具能力（同一模型调不调工具一次测不准）。
-async function addCustomModel(dataDir, model, { safeStorage, fetchImpl = globalThis.fetch, firstTimeoutMs = 150_000, totalTimeoutMs = 180_000 } = {}) {
+async function addCustomModel(dataDir, model, { safeStorage, signal, fetchImpl = globalThis.fetch, firstTimeoutMs = 150_000, totalTimeoutMs = 180_000 } = {}) {
+  if (signal?.aborted) return cancelled();
   const id = String(model || '').trim();
   if (!cleanModels([id]).length) return { ok: false, code: 'bad_name', actions: [], message: '模型名格式不对：只能用字母、数字和 . _ : / -，不能有空格。' };
   const view = read(dataDir);
@@ -186,8 +226,9 @@ async function addCustomModel(dataDir, model, { safeStorage, fetchImpl = globalT
   if (!view.baseURL) return { ...NO_BASE };
   const key = decryptKey(dataDir, safeStorage);
   if (!key) return { ok: false, code: 'no_key', actions: ['rekey'], message: '还没保存部门 API key：先到设置里粘贴 key 并保存。' };
-  const r = await healthStore().probeModel({ baseURL: view.baseURL, apiKey: key, model: id, fetchImpl, firstTimeoutMs, totalTimeoutMs,
+  const r = await healthStore().probeModel({ ...resolveConnection(dataDir, { apiKey: key }, safeStorage), signal, model: id, fetchImpl, firstTimeoutMs, totalTimeoutMs,
     ctx: { usable: view.models, group: view.group }, noThinking: view.noThinking.includes(id) });
+  if (signal?.aborted || read(dataDir).baseURL !== view.baseURL) return cancelled();
   if (!r.ok) return { ok: false, code: r.error?.code || 'unknown', actions: r.error?.actions || [], message: r.error?.message || '这个模型没有连通。' };
   const raw = readRaw(dataDir);
   writeRaw(dataDir, { ...raw, customModels: cleanModels([...cleanModels(raw.customModels).filter(x => x !== id), id]).slice(-CUSTOM_LIMIT) });
@@ -269,27 +310,42 @@ async function fetchText(fetchImpl, url, init, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, { ...init, signal: controller.signal, redirect: 'error' });
+    const signal = init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal;
+    signal.throwIfAborted();
+    const response = await fetchImpl(url, { ...init, signal, redirect: 'error' });
     return { ok: response.ok, status: response.status, text: await response.text() };
   } finally { clearTimeout(timer); }
 }
 
 // 验证地址与 Key：请求一次模型列表（11-19 实测约 0.1 秒）。不发对话、不耗额度。
 // 返回 models（对话模型）、nonChatModels（按名字识别出的向量 / 语音 / 生图 / 审核模型，带原因）、keyModels（原始全表，不截断）。
-async function probe({ baseURL, apiKey, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+async function probe({ baseURL, apiKey, headerAuth, protocol, bearer, signal, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
   const base = normalizeBaseUrl(baseURL);
+  const authentication = authHeaders(apiKey, headerAuth, protocol, bearer);
   let response;
   try {
-    response = await fetchText(fetchImpl, base + '/models', { headers: { authorization: 'Bearer ' + apiKey, accept: 'application/json' } }, timeoutMs);
+    response = await fetchText(fetchImpl, base + '/models', { signal, headers: { ...authentication, accept: 'application/json' } }, timeoutMs);
   } catch (error) {
+    if (signal?.aborted) return cancelled();
     // 超时与连接被拒分开说：被拒是立刻失败，不能写成「N 秒内没有响应」。
     const timedOut = error?.name === 'AbortError';
     return { ok: false, code: 'unreachable', title: '连不上网关', actions: ['retry', 'tutorial'], detail: '', message: `连不上网关：${timedOut ? `${Math.round(timeoutMs / 1000)} 秒内没有响应` : '连接被拒绝或找不到地址'}。常见原因是电脑不在公司内网（例如在家没连 VPN），或网关地址不对。连上内网后点「重试」。` };
   }
+  if (signal?.aborted) return cancelled();
   const { text } = response;
-  if (!response.ok) return { ok: false, ...explainHttp(response.status, text) };
-  let keyModels = [];
-  try { keyModels = cleanModels((JSON.parse(text)?.data || []).map(m => m?.id)); } catch { keyModels = []; }
+  if (!response.ok) return { ok: false, status: response.status, ...explainHttp(response.status, redactAuth(text, apiKey, headerAuth)) };
+  let body;
+  try { body = JSON.parse(text); } catch { /* 网页、登录页或其他非 JSON 响应 */ }
+  if (body?.error || body?.success === false) {
+    const status = Number(body.error?.code || body.code);
+    return { ok: false, ...explainHttp(status >= 400 && status < 600 ? status : 400, redactAuth(text, apiKey, headerAuth)) };
+  }
+  const keyModels = Array.isArray(body?.data)
+    ? cleanModels(body.data.map(m => m?.id)).filter(id => id !== apiKey && id !== headerAuth?.value) : [];
+  if (!Array.isArray(body?.data) || (body.data.length && !keyModels.length)) {
+    return { ok: false, code: 'invalid_response', title: '返回内容不对', actions: ['retry'], detail: '',
+      message: '接口返回的不是模型列表。请确认填写的是 API 地址，并检查是否需要先登录。' };
+  }
   if (!keyModels.length) return { ok: false, code: 'no_models', title: '没有可用模型', actions: ['group-help', 'rekey'], detail: '', message: '网关连上了，但没有返回任何可用模型。请联系网关管理员确认这个 key 的模型权限。' };
   const { chatModels, nonChatModels } = catalogStore().partitionChatModels(keyModels);
   // 一个对话模型都认不出时保留全部，免得表变空。
@@ -298,10 +354,10 @@ async function probe({ baseURL, apiKey, fetchImpl = globalThis.fetch, timeoutMs 
 
 // 源是否原生支持 Anthropic /v1/messages（R2）：发一个不合法的极小请求（max_tokens 0），只看接口认不认这个路径。
 // 404 / 405 = 不支持；400 / 422 且是 anthropic 错误格式（type: error）= 支持。不发真实对话、不耗额度。
-async function probeAnthropic({ baseURL, apiKey, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+async function probeAnthropic({ baseURL, apiKey, headerAuth, protocol, bearer, signal, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
   try {
     const r = await fetchText(fetchImpl, normalizeBaseUrl(baseURL) + '/messages', { method: 'POST',
-      headers: { authorization: 'Bearer ' + apiKey, 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      signal, headers: { ...authHeaders(apiKey, headerAuth, protocol, bearer), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
       body: JSON.stringify({ model: '__probe__', max_tokens: 0, messages: [] }) }, timeoutMs);
     if ([404, 405, 501].includes(r.status)) return false;
     let body = null; try { body = JSON.parse(r.text); } catch { body = null; }
@@ -310,34 +366,72 @@ async function probeAnthropic({ baseURL, apiKey, fetchImpl = globalThis.fetch, t
 }
 
 // 用量（New API 的 /api/usage/token/，11-19 实测可用）。拿不到不算错，界面显示「暂时读不到」。
-async function usage({ baseURL, apiKey, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
-  const origin = new URL(normalizeBaseUrl(baseURL)).origin;
+async function usage({ baseURL, apiKey, headerAuth, protocol, bearer, signal, fetchImpl = globalThis.fetch, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  if (signal?.aborted) return cancelled();
+  if (normalizeBaseUrl(baseURL) !== DEFAULT_BASE_URL) return { ok: false, code: 'unsupported', message: '这个地址不支持查询用量，请到接口服务页面查看。' };
+  const origin = new URL(DEFAULT_BASE_URL).origin;
   try {
-    const response = await fetchText(fetchImpl, origin + '/api/usage/token/', { headers: { authorization: 'Bearer ' + apiKey, accept: 'application/json' } }, timeoutMs);
-    if (!response.ok) return { ok: false, ...explainHttp(response.status, response.text) };
+    const response = await fetchText(fetchImpl, origin + '/api/usage/token/', { signal, headers: { ...authHeaders(apiKey, headerAuth, protocol, bearer), accept: 'application/json' } }, timeoutMs);
+    if (signal?.aborted) return cancelled();
+    if (!response.ok) return { ok: false, ...explainHttp(response.status, redactAuth(response.text, apiKey, headerAuth)) };
     const data = JSON.parse(response.text)?.data || {};
     const num = v => (Number.isFinite(Number(v)) ? Number(v) : null);
     return { ok: true, used: num(data.total_used), granted: num(data.total_granted), available: num(data.total_available),
       unlimited: data.unlimited_quota === true, expiresAt: num(data.expires_at) || 0 };
-  } catch { return { ok: false, code: 'unreachable', message: '暂时读不到用量（网关没响应）。' }; }
+  } catch { return signal?.aborted ? cancelled() : { ok: false, code: 'unreachable', message: '暂时读不到用量（网关没响应）。' }; }
 }
 
-// 保存：先验证，通过才加密落盘（「保存并继续」一步完成）。apiKey 为空时沿用已存的 key（只改地址或默认模型）。
+// 保存：先验证，通过才加密落盘（「保存并继续」一步完成）。apiKey 为空时仅在地址没变时沿用已存的 key。
 // 只拉模型表和公开目录，不跑流式体检（R2：保存时自动全量体检会对几十个模型连发请求、触发限流）。
-async function save(dataDir, { baseURL, apiKey, model, label, origin } = {}, { safeStorage, fetchImpl = globalThis.fetch, detectAnthropic = sourceIdOf(dataDir) !== DEFAULT_ID } = {}) {
+async function save(dataDir, { baseURL, apiKey, model, label, origin, headerAuth, verified } = {}, { safeStorage, signal, fetchImpl = globalThis.fetch, detectAnthropic = sourceIdOf(dataDir) !== DEFAULT_ID } = {}) {
+  if (signal?.aborted) return cancelled();
   // 原生 Anthropic 探测只对新增的源做：默认源（部门网关）按公开目录逐模型声明，不改它的老行为。
   if (!safeStorage || !safeStorage.isEncryptionAvailable?.()) throw new Error('系统密钥加密不可用，无法保存 API key');
   // 非默认源必须给出自己的地址：空地址不能落到默认网关。
   if (sourceIdOf(dataDir) !== DEFAULT_ID && !String(baseURL || '').trim()) return { ...NO_BASE };
-  const base = normalizeBaseUrl(baseURL);
-  const key = apiKey ? normalizeKey(apiKey) : decryptKey(dataDir, safeStorage);
-  if (!key) throw new Error('请粘贴 API key');
-  const result = await probe({ baseURL: base, apiKey: key, fetchImpl });
-  if (!result.ok) return result;
-  // 同时读一次网关公开目录：去掉生图 / 语音等非对话模型、推出 key 所在分组。目录拿不到不影响保存。
-  const { catalog } = await catalogStore().refresh(cacheRoot(dataDir), { baseURL: base, fetchImpl });
+  const connection = resolveConnection(dataDir, { baseURL, apiKey, headerAuth, protocol: verified?.protocol }, safeStorage);
+  const { baseURL: base, apiKey: key, headerAuth: header } = connection;
+  const result = verified || await probe({ ...connection, fetchImpl, signal });
+  if (signal?.aborted) return cancelled();
+  if (!verified && !result.ok) return result;
+  if (verified && (!cleanModels([verified.model]).length || !['chat', 'anthropic'].includes(verified.protocol))) {
+    throw new Error('验证结果不完整，请重新试连模型。');
+  }
+  // 正式验证已经试过对话，不再拉目录或发探测请求。
+  const catalog = verified ? catalogStore().cached(cacheRoot(dataDir), base)
+    : (await catalogStore().refresh(cacheRoot(dataDir), { baseURL: base, fetchImpl: catalogFetch(fetchImpl, signal) })).catalog;
+  if (signal?.aborted) return cancelled();
   const raw = readRaw(dataDir);
-  const next = { ...raw, baseURL: base, ...modelFields(result.keyModels || result.models, catalog, raw, model), checkedAt: Date.now() };
+  const next = { ...raw, baseURL: base, checkedAt: Date.now() };
+  const changed = !!raw.baseURL && normalizeBaseUrlSafe(raw.baseURL) !== base;
+  if (changed) {
+    for (const field of ['protocol', 'supportsAnthropic', 'customModels', 'fastModel', 'noThinking', 'claudeChatOnly', 'enabledModels', 'models', 'migratedFrom']) delete next[field];
+  }
+  if (changed || apiKey) delete next.verifiedModel;
+  let ids = result.keyModels || result.models;
+  if (verified) {
+    next.protocol = verified.protocol;
+    // 同一自建服务可同时支持 Chat 和原生 Messages。仅改标签或钥匙不会取消原来的直通选择。
+    next.supportsAnthropic = verified.protocol === 'anthropic' ||
+      (!changed && raw.supportsAnthropic === true && read(dataDir).protocol !== 'anthropic');
+    next.verifiedModel = verified.model;
+    ids = cleanModels([...cleanModels(verified.models), ...cleanNonChat(verified.nonChatModels).map(x => x.id), verified.model]);
+  }
+  Object.assign(next, modelFields(ids, catalog, next, verified?.model || model));
+  if (verified) {
+    const nonChat = cleanNonChat(verified.nonChatModels).filter(m => m.id !== verified.model);
+    const excluded = new Set(nonChat.map(m => m.id));
+    next.nonChatModels = [...nonChat, ...next.nonChatModels.filter(m => !excluded.has(m.id))];
+    next.models = next.models.filter(id => !excluded.has(id));
+    if (next.enabledModels) {
+      next.enabledModels = next.enabledModels.filter(id => !excluded.has(id) || (!changed && raw.enabledModels?.includes(id)));
+      if (!next.enabledModels.includes(verified.model)) next.enabledModels.unshift(verified.model);
+    }
+  }
+  if (header) {
+    next.headerAuth = { name: header.name, mode: header.mode };
+    if (header.mode === 'extra') next.headerAuth.encryptedValue = safeStorage.encryptString(header.value).toString('base64');
+  } else delete next.headerAuth;
   if (typeof label === 'string' && label.trim()) next.label = label.trim().slice(0, 40);
   if (apiKey) next.encryptedKey = safeStorage.encryptString(key).toString('base64');
   // 来源标记只跟着 key 走：换了新 key 就按调用方给的重记（一键领取给 'ascend-free'；用户手贴的部门 key 不给 = 清掉），不让免费标记留在付费 key 上。
@@ -345,18 +439,21 @@ async function save(dataDir, { baseURL, apiKey, model, label, origin } = {}, { s
   // 换了 key 或地址、这次又拿不到目录（如自建网关没有目录接口）：旧分组推断不再可信，清掉，免得 'free' 残留被当成免费来源（审查 P2-1）。
   if (!catalog && (apiKey || raw.baseURL !== base)) { next.group = ''; next.groupExact = false; }
   // 原生 Anthropic 接口：目录里没声明时探一次（地址或 key 变了才重探）。
-  if (detectAnthropic && (apiKey || raw.baseURL !== base || raw.supportsAnthropic === undefined)) {
+  if (!verified && detectAnthropic && (apiKey || raw.baseURL !== base || raw.supportsAnthropic === undefined)) {
     const declared = (catalog?.models || []).some(m => (m.endpoints || []).some(e => /^anthropic$/i.test(e)));
-    next.supportsAnthropic = declared ? false : await probeAnthropic({ baseURL: base, apiKey: key, fetchImpl });
+    next.supportsAnthropic = declared ? false : await probeAnthropic({ ...connection, signal, fetchImpl });
   }
+  if (signal?.aborted) return cancelled();
   writeRaw(dataDir, next);
   return { ok: true, ...read(dataDir), choices: modelChoices(dataDir), catalog: catalogSummary(dataDir) };
 }
 // key 能用的模型（/v1/models）+ 目录 → 存盘字段：对话模型表、非对话模型、默认模型、分组、勾选。对话模型一个都没有时保留全部，免得表变空。
 function modelFields(keyModels, catalog, raw, wanted) {
+  // 实际已返回对话的模型优先于名字推断；部分网关允许调用未在目录公开的模型。
+  const confirmed = cleanModels([raw.verifiedModel]);
   const parts = catalogStore().partitionChatModels(keyModels, catalog);
-  const models = parts.chatModels.length ? parts.chatModels : cleanModels(keyModels);
-  const nonChatModels = parts.chatModels.length ? parts.nonChatModels : [];
+  const models = confirmed.length ? cleanModels([...parts.chatModels, ...confirmed]) : (parts.chatModels.length ? parts.chatModels : cleanModels(keyModels));
+  const nonChatModels = parts.chatModels.length || confirmed.length ? parts.nonChatModels.filter(x => !confirmed.includes(x.id)) : [];
   const custom = cleanModels(raw.customModels);
   const chosen = models.includes(wanted) || custom.includes(wanted) ? wanted : (models.includes(raw.model) || custom.includes(raw.model) ? raw.model : defaultModelOf(models));
   const inferred = catalog ? catalogStore().inferGroup(catalog, keyModels) : { group: raw.group || '', exact: raw.groupExact === true };
@@ -376,11 +473,12 @@ function catalogSummary(dataDir) {
   return { ...catalogStore().summarize(catalog, keyModelsOf(readRaw(dataDir))), at: catalog.at || 0 };
 }
 // 打开设置时：只刷新公开目录（不用 key、不耗额度）；拿不到保留上一版。
-async function refreshCatalog(dataDir, { fetchImpl } = {}) {
+async function refreshCatalog(dataDir, { fetchImpl, signal } = {}) {
   const view = read(dataDir);
   if (!view.baseURL) return { ok: false, stale: false, code: 'bad_url', catalog: null };
-  const r = await catalogStore().refresh(cacheRoot(dataDir), { baseURL: view.baseURL, fetchImpl });
-  if (r.ok && view.keySet) {
+  const r = await catalogStore().refresh(cacheRoot(dataDir), { baseURL: view.baseURL, fetchImpl: catalogFetch(fetchImpl, signal) });
+  if (signal?.aborted) return cancelled();
+  if (r.ok && view.keySet && read(dataDir).baseURL === view.baseURL) {
     const raw = readRaw(dataDir);
     const keyModels = keyModelsOf(raw);
     if (keyModels.length) writeRaw(dataDir, { ...raw, ...modelFields(keyModels, r.catalog, raw, raw.model) });
@@ -391,24 +489,29 @@ async function refreshCatalog(dataDir, { fetchImpl } = {}) {
 // 一键体检：刷新目录 → 用 key 读模型表 → 流式试跑一句 → 存能力表。
 // R2：默认只测已勾选的模型（勾选 + 手填），免得对几十个不用的模型连发请求被限流；all=true 才测全部对话模型。
 // 模型表拉取失败不覆盖旧表；单个模型失败只记在它那一行；没测的模型保留上一次的结果。
-async function healthcheck(dataDir, { safeStorage, fetchImpl = globalThis.fetch, onProgress, concurrency, firstTimeoutMs, totalTimeoutMs, all = false, models: only } = {}) {
+async function healthcheck(dataDir, { safeStorage, signal, fetchImpl = globalThis.fetch, onProgress, concurrency, firstTimeoutMs, totalTimeoutMs, all = false, models: only } = {}) {
   const view = read(dataDir);
   if (!view.baseURL) return { ...NO_BASE };
   const key = decryptKey(dataDir, safeStorage);
   if (!key) return { ok: false, code: 'no_key', title: '还没填 key', actions: ['rekey'], detail: '', message: '还没保存 API key：先粘贴 key 并保存，再点「测速已勾选模型」。' };
+  const connection = resolveConnection(dataDir, { apiKey: key }, safeStorage);
+  if (signal?.aborted) return cancelled();
   const started = Date.now();
-  const { catalog } = await catalogStore().refresh(cacheRoot(dataDir), { baseURL: view.baseURL, fetchImpl });
-  const listed = await probe({ baseURL: view.baseURL, apiKey: key, fetchImpl });
-  if (!listed.ok) return listed;
+  const { catalog } = await catalogStore().refresh(cacheRoot(dataDir), { baseURL: view.baseURL, fetchImpl: catalogFetch(fetchImpl, signal) });
+  const listed = await probe({ ...connection, fetchImpl, signal });
+  if (signal?.aborted || read(dataDir).baseURL !== view.baseURL) return cancelled();
   const raw = readRaw(dataDir);
-  const fields = modelFields(listed.keyModels || listed.models, catalog, raw, raw.model);
+  // 无列表的接口也能体检已实际试通的模型。认证等错误依然直接显示。
+  if (!listed.ok && !(raw.verifiedModel && (listed.code === 'no_models' || [404, 405].includes(listed.status)))) return listed;
+  const fields = modelFields(listed.keyModels || listed.models || keyModelsOf(raw), catalog, raw, raw.model);
   writeRaw(dataDir, { ...raw, ...fields, checkedAt: Date.now() });
   const after = read(dataDir);
   const pool = [...fields.models, ...after.customModels, ...after.nonChatModels.map(x => x.id).filter(id => after.enabledModels.includes(id))];
   const wanted = Array.isArray(only) && only.length ? cleanModels(only) : all ? fields.models : after.enabledModels;
   const targets = pool.filter(id => wanted.includes(id));
-  const results = await healthStore().run({ baseURL: view.baseURL, apiKey: key, models: targets, catalog, group: fields.group,
+  const results = await healthStore().run({ ...connection, signal, models: targets, catalog, group: fields.group,
     fetchImpl, onProgress, concurrency, firstTimeoutMs, totalTimeoutMs, noThinking: after.noThinking });
+  if (signal?.aborted || read(dataDir).baseURL !== view.baseURL) return cancelled();
   const previous = healthStore().read(cacheRoot(dataDir))?.results || {};
   const record = { schema: 1, at: Date.now(), ms: Date.now() - started, group: fields.group,
     results: { ...previous, ...Object.fromEntries(results.map(r => [r.id, r])) } };
@@ -444,6 +547,11 @@ function forgetNativeMemory(dataDir, models) {
   if (changed) { const tmp = f + '.hub.tmp'; fs.writeFileSync(tmp, JSON.stringify(raw)); fs.renameSync(tmp, f); }
   return changed;
 }
+function nativeAuto(dataDir, view = read(dataDir)) {
+  // 老网关按原规则自动直通。自建源已按指定协议试通，不再额外向另一路径试发对话。
+  return sourceIdOf(dataDir) === DEFAULT_ID && process.env.AI_HUB_API_GATEWAY_NATIVE_AUTO !== '0'
+    && (view.baseURL === DEFAULT_BASE_URL || !readRaw(dataDir).verifiedModel);
+}
 function claudeRouteOf(dataDir, view = read(dataDir)) {
   const isDefault = sourceIdOf(dataDir) === DEFAULT_ID;
   let declared = new Set();
@@ -452,8 +560,9 @@ function claudeRouteOf(dataDir, view = read(dataDir)) {
   if (isDefault) { try { entries = JSON.parse(fs.readFileSync(path.join(rootOf(dataDir), 'company-model-proxy', 'gateway-native.json'), 'utf8'))?.entries || {}; } catch { entries = {}; } }
   let host = '';
   try { host = new URL(view.baseURL).host.toLowerCase(); } catch { host = ''; }
-  const auto = isDefault && process.env.AI_HUB_API_GATEWAY_NATIVE_AUTO !== '0';
+  const auto = nativeAuto(dataDir, view);
   return id => {
+    if (view.protocol === 'anthropic') return { route: 'native' };
     if (view.claudeChatOnly.includes(id)) return { route: 'chat-manual' };
     if (declared.has(id)) return { route: 'native' };
     if (!auto) return { route: 'off' };
@@ -494,11 +603,12 @@ function setModel(dataDir, model) {
 }
 function clear(dataDir) {
   const raw = readRaw(dataDir);
-  delete raw.encryptedKey; delete raw.checkedAt;
+  if (raw.protocol === 'anthropic') delete raw.supportsAnthropic;
+  delete raw.encryptedKey; delete raw.headerAuth; delete raw.verifiedModel; delete raw.protocol; delete raw.checkedAt;
   writeRaw(dataDir, raw);
   return read(dataDir);
 }
 
-module.exports = { DEFAULT_BASE_URL, PREFERRED_MODEL, DEFAULT_ID, ENABLE_ALL_MAX, ENABLE_DEFAULT_COUNT, scope, cacheRoot, sourceIdOf, file, read, readRaw, writeRaw, configured, decryptKey, resolveModel, modelChoices,
+module.exports = { DEFAULT_BASE_URL, PREFERRED_MODEL, DEFAULT_ID, ENABLE_ALL_MAX, ENABLE_DEFAULT_COUNT, scope, cacheRoot, sourceIdOf, file, read, readRaw, writeRaw, configured, decryptKey, resolveConnection, resolveModel, modelChoices,
   normalizeBaseUrl, normalizeKey, cleanModels, defaultEnabled, explainHttp, probe, probeAnthropic, usage, save, setModel, setThinking, setEnabledModels, setFastModel, clear, allModels, shownModels,
-  addCustomModel, removeCustomModel, contextOf, nativeMessages, setClaudeNative, forgetNativeMemory, claudeRouteOf, firstTokenMs, chatOnly, catalogSummary, refreshCatalog, healthcheck, healthView };
+  addCustomModel, removeCustomModel, contextOf, nativeMessages, nativeAuto, setClaudeNative, forgetNativeMemory, claudeRouteOf, firstTokenMs, chatOnly, catalogSummary, refreshCatalog, healthcheck, healthView };

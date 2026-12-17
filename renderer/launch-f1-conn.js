@@ -1,7 +1,7 @@
 'use strict';
 // 启动中心 F1 · 连接管理（2026-12-09 定稿的终版原型「连接管理」视图）。
-// 右栏一屏管完三类模型来源：免费模型（W3 身份认证一键获取）、部门 API Key、自建服务；底部「添加来源」整段粘贴自动识别并当场测通。
-// 只用主进程已有的 IPC（api-gateway:* / api-sources:* / w3-login:*），Key 只在主进程加解密，这里只见打码后的末 4 位。
+// 右栏一屏管完三类模型来源：免费模型（W3 身份认证一键获取）、部门 API Key、自建服务；「添加来源」在本机预览，明确确认后才测试对话。
+// 只用主进程已有的 IPC（api-gateway:* / api-sources:* / w3-login:*），Key 只在主进程加解密，提交前的输入只保留在本次打开的表单里。
 // 启动中心左下角「连接管理」与状态行按钮进入（window.LaunchF1.openConn）；完整管理（含 CodeAgent 账号、部门 API 高级设置）在 Token 页。
 
 const KINDS = ['claude', 'codex', 'deepseek-acp'];
@@ -49,9 +49,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     w3Wait: false, quotaOut: false,
     dept: { phase: 'idle', ms: 0, error: '', models: 0 },
     own: {}, // id -> { phase, error, ms }
-    tails: {}, // 本会话内刚保存过的 key 末 4 位（主进程不回 key）
-    paste: { text: '', phase: 'idle', parsed: null, error: '', fixes: [], editUrl: false, url: '', ok: '', ex: { open: false, pick: '', res: null } },
-    adopting: '',
+    paste: emptyDraft(),
+    importFlow: null, manual: false,
   };
 
   // ---------- 来源分类 ----------
@@ -63,8 +62,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const keyed = srcs.filter(s => s && s.keySet);
     if (def?.keySet && !keyed.some(s => s.id === 'default')) keyed.unshift(def);
     const free = keyed.find(isFree) || null;
-    const dept = keyed.find(s => !isFree(s) && (s.id === 'default' || (defaultHost && hostOf(s.baseURL) === defaultHost))) || null;
-    const own = keyed.filter(s => !isFree(s) && s !== dept && s.id !== 'default' && !(defaultHost && hostOf(s.baseURL) === defaultHost));
+    const dept = keyed.find(s => !isFree(s) && (defaultHost && hostOf(s.baseURL) === defaultHost)) || null;
+    const own = keyed.filter(s => !isFree(s) && s !== dept);
     return { def, free, dept, own };
   }
 
@@ -92,7 +91,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   const btn = (act, label, { pri = false, disabled = false, data = '' } = {}) =>
     `<button type="button" class="lc-f1-conn-btn${pri ? ' is-pri' : ''}" data-cn="${act}"${data}${disabled ? ' disabled aria-disabled="true"' : ''}>${esc(label)}</button>`;
   const dot = tone => `<span class="lc-f1-conn-dot${tone ? ' is-' + tone : ''}" aria-hidden="true"></span>`;
-  const busyAny = () => state.claim.phase === 'run' || state.paste.phase === 'run' || state.dept.phase === 'run' || !!state.adopting;
+  const busyAny = () => state.claim.phase === 'run' || !!running || state.importFlow?.phase === 'reading';
 
   function freeCard(c) {
     const cl = state.claim, available = claimUi.claimAvailable();
@@ -129,55 +128,100 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     return `<section class="lc-f1-conn-card" data-cn-card="free">${dot(tone)}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">免费模型（W3 身份认证）</div><div class="lc-f1-conn-s" data-cn-free-line>${sub}</div>${extra}</div><div class="lc-f1-conn-acts">${acts}</div></section>`;
   }
 
-  function deptCard(c) {
-    const d = state.dept;
-    let tone = '', sub = '', acts = '', extra = '';
-    if (c.dept) {
-      const tail = state.tails[c.dept.id];
-      const health = d.phase === 'run' ? '正在测试连接…' : d.phase === 'ok' ? `连接正常（${d.ms} ms）` : d.phase === 'bad' ? '' : '';
-      tone = d.phase === 'bad' ? 'bad' : d.phase === 'run' ? 'run' : 'ok';
-      sub = esc(['已保存', health, c.dept.model, tail ? 'sk-…' + tail : ''].filter(Boolean).join(' · '));
-      if (d.phase === 'bad') sub += `<div class="lc-f1-conn-err" role="alert">${esc('连接测试失败：' + d.error)}</div>`;
-      acts = btn('test-dept', d.phase === 'run' ? '正在测试…' : '测试连接', { disabled: d.phase === 'run' }) + btn('replace', '更换');
-    } else {
-      sub = '可选。部门统一发放的 API Key，粘贴至下方「添加来源」即可。';
-      const found = (state.found || []).slice(0, 3);
-      if (found.length) {
-        extra = found.map(f => `<div class="lc-f1-conn-hit"><span>检测到「${esc(f.source)}」中使用过的 API Key <code>${esc(f.masked)}</code></span>${btn('adopt', state.adopting === f.id ? '正在验证…' : '使用此 Key', { pri: true, disabled: busyAny(), data: ` data-id="${esc(f.id)}"` })}</div>`).join('');
-      }
-    }
-    return `<section class="lc-f1-conn-card" data-cn-card="dept">${dot(tone)}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">部门 API Key</div><div class="lc-f1-conn-s">${sub}</div>${extra}</div><div class="lc-f1-conn-acts">${acts}</div></section>`;
+  // 打开时只查模型目录。只有用户主动测试，才向对应的已存来源发测试消息。
+  function sourceRow(s, dept) {
+    const t = dept ? state.dept : state.own[s.id] || {};
+    const data = ` data-id="${esc(s.id)}"`;
+    const tone = t.phase === 'bad' ? 'bad' : t.phase === 'run' ? 'run' : s.enabled === false ? '' : 'ok';
+    const health = t.phase === 'run' ? (t.silent ? '正在获取模型列表…' : '正在等待模型回复…')
+      : t.phase === 'ok' ? `已收到模型回复（${t.ms} ms）${t.override ? '，原模型未改变' : ''}`
+      : t.phase === 'list' ? (t.models ? '已找到模型' : '未取得模型列表') : '';
+    const line = [s.enabled === false ? '已停用' : '已保存', health, t.model || s.model, s.headerAuth?.name].filter(Boolean).join(' · ');
+    const test = t.phase === 'run' && !t.silent ? btn('cancel', '取消验证') : btn(dept ? 'test-dept' : 'test-own', '测试连接', { data, disabled: busyAny() || t.phase === 'run' });
+    const pick = btn('setdef', s.protocol === 'anthropic' ? '用于 Claude Code' : '用于新会话', { data, disabled: s.enabled === false });
+    const actions = dept ? test + btn('replace', '更换', { disabled: busyAny() }) : pick + test;
+    const retry = t.code === 'model_needed' ? `<label class="lc-f1-conn-field">模型名（仅本次测试）<input data-cn-retry data-id="${esc(s.id)}" autocomplete="off" placeholder="请填写后再点测试连接"></label>` : '';
+    const error = t.phase === 'bad' ? `<div class="lc-f1-conn-err" role="alert">${esc((t.silent ? '未取得模型列表：' : '连接测试失败：') + t.error)}</div>${retry}` : '';
+    return `<div class="lc-f1-conn-row"${dept ? ' data-cn-card="dept"' : ` data-cn-own="${esc(s.id)}"`}>${dot(tone)}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">${esc(dept ? '部门 API Key' : s.label || hostOf(s.baseURL) || s.id)}</div><div class="lc-f1-conn-s">${esc(line)}</div>${error}</div><div class="lc-f1-conn-acts">${actions}</div></div>`;
   }
 
-  function ownCard(c) {
-    if (!c.own.length) {
-      return `<section class="lc-f1-conn-card" data-cn-card="own">${dot('')}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">自建服务</div><div class="lc-f1-conn-s">可选。团队自行部署的 OpenAI 兼容服务，粘贴地址与 Key 至下方「添加来源」即可。</div></div><div class="lc-f1-conn-acts"></div></section>`;
+  function savedCard(c) {
+    const rows = (c.dept ? sourceRow(c.dept, true) : '') + c.own.slice(0, 3).map(s => sourceRow(s, false)).join('');
+    if (!rows) return '';
+    return `<section class="lc-f1-conn-card is-list" data-cn-card="own"><div class="lc-f1-conn-note">${rows ? '测试连接会发送一句测试消息，可能消耗少量额度。' : ''}${c.own.length > 3 ? `另有 ${c.own.length - 3} 个来源，可在 Token 页查看。` : ''}</div>${rows}</section>`;
+  }
+
+  function emptyDraft() {
+    return { tab: 'fields', text: '', phase: 'idle', error: '', note: '', choices: [],
+      url: '', key: '', model: '', protocol: 'auto', options: false, header: '', mode: 'replace', extra: '',
+      ex: { open: false, pick: '', res: null } };
+  }
+
+  const fields = ['url', 'key', 'model', 'header', 'mode', 'extra', 'protocol', 'paste'];
+  const field = name => host?.querySelector(`[data-cn-${name}]`);
+  const input = (name, label, hint, type = 'text') => `<label class="lc-f1-conn-field">${label}<input data-cn-${name} type="${type}" spellcheck="false" autocomplete="off" placeholder="${hint}"></label>`;
+  const link = (act, text, attrs = '') => `<button type="button" class="lc-f1-conn-exbtn" data-cn="${act}"${attrs}>${text}</button>`;
+  const select = (name, label, options) => `<label class="lc-f1-conn-field">${label}<select data-cn-${name}>${Object.entries(options).map(([key, val]) => `<option value="${key}">${val}</option>`).join('')}</select></label>`;
+
+  const protocolField = () => select('protocol', '接口协议', { auto: '自动识别', chat: 'OpenAI Chat', anthropic: 'Anthropic Messages' });
+
+  function importPanel(flow) {
+    const manual = btn('manual-entry', '手动填写');
+    const abandon = link('discard', '放弃导入');
+    const title = (text, action = '') => `<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">${text}</div><span class="lc-f1-conn-flex"></span>${action}</div>`;
+    const note = text => `<div class="lc-f1-conn-note">${text}</div>`;
+    if (flow.phase === 'discover') return title('发现本机配置', manual) + '<div role="status">正在查找本机配置…</div>';
+    if (flow.phase === 'reading') return title('发现本机配置', abandon)
+      + `<div class="lc-f1-conn-msgrow" role="status">${dot('run')}正在读取「${esc(flow.source)}」的配置…</div>`;
+    if (flow.phase === 'list') {
+      const rows = state.found.map(item => `<div class="lc-f1-conn-hit"><span>${esc(item.source)}</span>${btn('allow', '允许读取并预览', { disabled: busyAny(), data: ` data-id="${esc(item.id)}"` })}</div>`).join('');
+      const error = flow.error ? `<div class="lc-f1-conn-err" role="alert">${esc(flow.error)}</div>` : '';
+      return title('发现本机配置') + error + note('只读取你允许的来源中的接口地址、模型和钥匙。预览不会发送请求。')
+        + `<div class="lc-f1-conn-imports">${rows}</div><div class="lc-f1-conn-msgrow"><span class="lc-f1-conn-flex">也可直接填写部门接口信息。</span>${manual}</div>`;
     }
-    const rows = c.own.slice(0, 3).map(s => {
-      const t = state.own[s.id] || {};
-      const tone = t.phase === 'bad' ? 'bad' : t.phase === 'run' ? 'run' : s.enabled === false ? '' : 'ok';
-      const line = [s.enabled === false ? '已停用' : t.phase === 'ok' ? `连接正常（${t.ms} ms）` : t.phase === 'run' ? '正在测试连接…' : '已保存', s.model, state.tails[s.id] ? 'sk-…' + state.tails[s.id] : ''].filter(Boolean).join(' · ');
-      return `<div class="lc-f1-conn-row" data-cn-own="${esc(s.id)}">${dot(tone)}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">${esc(s.label || hostOf(s.baseURL) || s.id)}</div><div class="lc-f1-conn-s">${esc(line)}</div>${t.phase === 'bad' ? `<div class="lc-f1-conn-err" role="alert">${esc('连接测试失败：' + t.error)}</div>` : ''}</div><div class="lc-f1-conn-acts">${btn('setdef', '设为默认', { data: ` data-id="${esc(s.id)}"`, disabled: s.enabled === false })}${btn('test-own', t.phase === 'run' ? '正在测试…' : '测试连接', { data: ` data-id="${esc(s.id)}"`, disabled: t.phase === 'run' })}</div></div>`;
-    }).join('');
-    const more = c.own.length > 3 ? `<div class="lc-f1-conn-note">另有 ${c.own.length - 3} 个自建服务，可在高级设置中查看。</div>` : '';
-    return `<section class="lc-f1-conn-card is-list" data-cn-card="own"><div class="lc-f1-conn-main"><div class="lc-f1-conn-t">自建服务</div>${rows}${more}</div></section>`;
+    if (flow.phase === 'choose') {
+      const rows = flow.choices.map((choice, i) => `<div class="lc-f1-conn-hit"><span data-cn-target>${esc(choice.baseURL)} · ${esc(choice.masked)}${choice.model ? ' · ' + esc(choice.model) : ''}</span>${btn('choose-import', '使用这组配置', { data: ` data-id="${i}"` })}</div>`).join('');
+      return title('确认钥匙发往哪里', abandon) + note(`「${esc(flow.source)}」中有多组配置。请选择接口地址和对应的钥匙，选中后可以先核对。`)
+        + `<div class="lc-f1-conn-imports">${rows}</div>`;
+    }
+    return title(`预览 · ${esc(flow.source)}`, abandon)
+      + note('请确认接收钥匙的接口地址。要更换地址，请放弃导入后手动填写。')
+      + `<div class="lc-f1-conn-readonly"><div><span>接口地址</span><strong data-cn-target>${esc(flow.url)}</strong></div><div><span>API Key</span>${esc(flow.selected.masked)}</div></div>
+        <div class="lc-f1-conn-fields">${input('model', '模型名', '自动获取')}${protocolField()}</div>
+        <div class="lc-f1-conn-msgrow"><span class="lc-f1-conn-note lc-f1-conn-flex">验证会发送一句测试消息，可能消耗少量额度。通过后在本机加密保存。</span>
+        ${flow.choices.length > 1 ? link('reselect', '重新选择') : ''}${btn('adopt', '验证并使用', { pri: true, disabled: busyAny() })}</div>`;
+  }
+
+  function advancedFields(p) {
+    return `<div class="lc-f1-conn-fields">${input('model', '模型名', '自动获取')}${protocolField()}
+      ${input('header', '自定义请求头名称', '选填，例如 X-codehub-token')}${select('mode', '传递方式', { replace: '用已填钥匙替代默认认证', extra: '保留默认认证，另填一个值' })}
+      ${p.mode === 'extra' ? input('extra', '单独的请求头值', '只用于当前地址', 'password') : ''}</div>`;
   }
 
   function pasteBlock() {
-    const p = state.paste;
-    let msg = '';
-    if (p.phase === 'run') msg = `<span class="is-run">${esc(recognizedLine(p.parsed))}　正在测试连接…</span>`;
-    else if (p.phase === 'ok') msg = `<span class="is-ok">✓ ${esc(p.ok)}</span>`;
-    else if (p.phase === 'bad') msg = `<span class="is-bad" role="alert">${esc(p.error)}</span>`;
-    const fixes = p.phase === 'bad' ? p.fixes.map(f => f === 'repaste' ? btn('repaste', '重新粘贴')
-      : f === 'editurl' ? btn('editurl', '修改地址') : f === 'free' ? btn('usefree', '改用免费模型')
-        : f === 'examples' && !p.ex.open ? btn('examples', '看示例') : '').join('') : '';
-    const urlRow = p.editUrl ? `<div class="lc-f1-conn-urlrow"><label><span>接口地址</span><input data-cn-url value="${esc(p.url)}" spellcheck="false" autocomplete="off" placeholder="https://…/v1"></label>${btn('retry-url', '重新测试连接', { pri: true, disabled: p.phase === 'run' })}</div>` : '';
-    return `<section class="lc-f1-conn-add" data-cn-card="add"><label class="lc-f1-conn-lbl" for="lc-f1-conn-paste">添加来源：粘贴包含 API Key、地址与模型名的整段文本，将自动识别并测试连接</label>`
-      + `<div class="lc-f1-conn-hint"><span>只有一串 Key？直接粘进来就行。识别不出时，下方会说明缺了什么。</span><button type="button" class="lc-f1-conn-exbtn" data-cn="examples" aria-expanded="${p.ex.open}">${p.ex.open ? '收起示例 ▴' : '看示例 ▾'}</button></div>`
-      + (p.ex.open ? examplesPanel() : '')
-      + `<textarea id="lc-f1-conn-paste" class="lc-f1-conn-paste" data-cn-paste spellcheck="false" placeholder="Ctrl+V 粘贴。支持部门通知、环境变量、curl 命令、JSON 片段"${p.phase === 'run' ? ' readonly' : ''}>${esc(p.text)}</textarea>`
-      + `<div class="lc-f1-conn-msgrow">${btn('connect', p.phase === 'run' ? '正在测试连接…' : '识别并连接', { pri: true, disabled: p.phase === 'run' || !p.text.trim() })}${fixes}<span class="lc-f1-conn-msg" role="status" aria-live="polite" data-cn-msg>${msg}</span></div>${urlRow}</section>`;
+    const p = state.importFlow || state.paste, text = p.tab === 'paste';
+    const simple = !text && p.phase === 'idle' && !p.error && !p.ex.open && !p.options && !p.choices.length;
+    const section = html => `<section class="lc-f1-conn-add${simple ? ' is-simple' : ''}" data-cn-card="add">${html}</section>`;
+    const message = content => `<div class="lc-f1-conn-msg" role="status" aria-live="polite" data-cn-msg>${content}</div>`;
+    if (p.phase === 'ok') return section(`<div class="lc-f1-conn-t">已收到模型回复</div>${message(`<span class="is-ok">✓ ${esc(p.note)}</span>`)}
+      <div class="lc-f1-conn-msgrow">${link('new', '继续添加来源')}<span class="lc-f1-conn-flex"></span>${btn('back', '回到新建会话', { pri: true })}</div>`);
+    if (p.phase === 'run') return section(`<div class="lc-f1-conn-t">验证连接 · ${esc(hostOf(p.url))}</div>
+      <div class="lc-f1-conn-msgrow">${dot('run')}${message(`<span class="is-run">正在${p.model ? '验证指定模型' : '查找模型并验证对话'}，等待回复… <span data-cn-elapsed>通常需要几秒</span></span>`)}${btn('cancel', '取消验证')}</div>`);
+    if (state.importFlow) return section(importPanel(p));
+    const choices = p.choices.map((url, i) => `<div class="lc-f1-conn-hit"><span>${esc(url)}</span>${btn('choose', '使用此地址', { data: ` data-id="${i}"` })}</div>`).join('');
+    const fields = `<div class="lc-f1-conn-fields">${input('url', '接口地址', 'https://…/v1', 'url')}${input('key', 'API Key', '粘贴部门发放的钥匙', 'password')}</div>
+      <div class="lc-f1-conn-hint">${link('options', '高级设置 · 模型名、协议、请求头 ' + (p.options ? '▴' : '▾'), ` aria-expanded="${p.options}"`)}
+      <span class="lc-f1-conn-flex"></span>${defaultHost ? link('gateway', '使用部门模型网关') : ''}</div>
+      ${p.options ? advancedFields(p) : ''}`;
+    const submit = text ? btn('preview', '预览识别结果', { pri: true }) : btn('connect', p.retry ? '重新验证' : '验证并使用', { pri: true, disabled: busyAny() || !!choices });
+    const reason = p.error ? message(`<span class="is-bad" role="alert">${esc(p.error)}</span>`) : p.note ? message(esc(p.note)) : '';
+    return section(`<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">添加来源</div><span class="lc-f1-conn-flex"></span>${state.found.length ? link('imports', '导入已有配置') : ''}${link('examples', p.ex.open ? '收起示例 ▴' : '看示例 ▾', ` aria-expanded="${p.ex.open}"`)}</div>
+      <div class="lc-f1-conn-tabs">${link('fields', '地址和钥匙', ` aria-pressed="${!text}"`)}${link('paste', '整段粘贴', ` aria-pressed="${text}"`)}</div>
+      ${p.ex.open ? examplesPanel() : ''}
+      ${reason}${choices}
+      ${text ? '<label class="lc-f1-conn-field">部门提供的配置<textarea class="lc-f1-conn-paste" data-cn-paste spellcheck="false" autocomplete="off" placeholder="粘贴部门通知、环境变量、curl 命令或 JSON 片段"></textarea></label>' : fields}
+      ${p.error && !choices ? `<div class="lc-f1-conn-msgrow">${link('repaste', '重新粘贴')}${p.auth ? link('editheader', '设置请求头') : ''}${p.retry && claimUi.claimAvailable() ? link('usefree', '改用免费模型') : ''}</div>` : ''}
+      <div class="lc-f1-conn-msgrow"><span class="lc-f1-conn-note lc-f1-conn-flex">${text ? '只在本机识别文字，不执行命令。' : '向所填地址发送一句测试消息，可能消耗少量额度。通过后在本机加密保存。'}</span>${submit}</div>`);
   }
 
   // 粘贴示例：默认收起；点开或点某个示例时才现场识别一次（不预先计算、无定时器），只演示、不连接、不保存。
@@ -189,7 +233,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const item = (name, value, fallback) => `<span class="lc-f1-conn-exk">${esc(name)}</span>` + (value ? `<code data-i18n-skip>${esc(value)}</code>` : `<span class="lc-f1-conn-exnone">${esc(fallback)}</span>`);
     const body = r ? `<pre class="lc-f1-conn-exsrc" data-i18n-skip>${esc(r.text)}</pre>`
       + `<div class="lc-f1-conn-exres" data-cn-exres><span class="lc-f1-conn-exlead">它会识别出：</span>`
-      + item('地址', r.url, '未写，使用部门模型网关') + (r.kind === 'own' ? '<span class="lc-f1-conn-exnone">（自建服务）</span>' : '')
+      + item('地址', r.url, '未写，需补充或选择网关') + (r.kind === 'own' ? '<span class="lc-f1-conn-exnone">（自建服务）</span>' : '')
       + item('Key', r.keyMasked, '未识别到') + item('模型', r.model, '未写，使用该 Key 的默认模型') + '</div>' : '';
     return `<div class="lc-f1-conn-ex" data-cn-ex><div class="lc-f1-conn-exchips"><span class="lc-f1-conn-exlead">示例（假数据，只演示识别结果，不会连接或保存）：</span>${chips}</div>${body}</div>`;
   }
@@ -201,28 +245,34 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (!langWatch) { try { langWatch = onLangChange(() => { if (opened && state.paste.ex.open) render(); }) || true; } catch { langWatch = true; } }
   }
 
-  function recognizedLine(r) {
-    if (!r) return '';
-    return '已识别：Key ' + paste.maskKey(r.key) + (r.kind === 'own' ? ' · 自建服务地址 ' + hostOf(r.url) : ' · 部门模型网关') + (r.model ? ' · 模型 ' + r.model : '');
-  }
-
   function render() {
     emitStatus();
     if (!host) return;
-    const active = document.activeElement, focusPaste = active && host.contains(active) && active.matches?.('[data-cn-paste]');
-    const sel = focusPaste ? [active.selectionStart, active.selectionEnd] : null;
+    const active = document.activeElement;
+    const focused = active && host.contains(active) && fields.find(f => active.matches?.(`[data-cn-${f}]`));
     const c = classify();
-    const st = status();
-    host.innerHTML = `<div class="lc-f1-conn" data-cn-root>`
-      + `<header class="lc-f1-conn-head"><span class="lc-f1-conn-logo" aria-hidden="true">🔗</span><div><h2>连接管理</h2><div class="lc-f1-conn-sub">管理模型来源：免费模型、部门 API Key、自建服务。状态为打开时自动检测的结果。</div></div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回')}</header>`
+    const compactFree = !c.free && state.claim.phase === 'idle' && claimUi.claimAvailable();
+    const freeLink = compactFree ? `<span>其他入口</span><span class="lc-f1-conn-flex"></span><span>免费模型（W3 身份认证）</span>${btn('claim', '一键获取', { disabled: busyAny() })} / ` : '';
+    host.innerHTML = `<div class="lc-f1-conn" data-cn-root data-cn-ready="${!state.loading}">`
+      + `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">部门 API Key · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回新建会话')}</header>`
       + (state.loading ? '<div class="lc-f1-conn-note" role="status">正在读取连接状态…</div>' : '')
       + (state.loadError ? `<div class="lc-f1-conn-err" role="alert">${esc(state.loadError)}</div>` : '')
-      + `<div class="lc-f1-conn-cards" data-cn-status="${esc(st.free)}">${freeCard(c)}${deptCard(c)}${ownCard(c)}</div>`
       + pasteBlock()
-      + `<footer class="lc-f1-conn-foot"><span>高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。</span>${btn('advanced', '打开 Token 页 ›')}</footer></div>`;
-    if (focusPaste) {
-      const ta = host.querySelector('[data-cn-paste]');
-      if (ta) { ta.focus(); try { ta.setSelectionRange(sel[0], sel[1]); } catch { /* 只读时不支持 */ } }
+      + `<div class="lc-f1-conn-cards" data-cn-status="${status().free}">${savedCard(c)}${compactFree ? '' : freeCard(c)}</div>`
+      + `<footer class="lc-f1-conn-foot">${freeLink}${btn('advanced', '打开 Token 页 ›', { data: ' title="高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。"' })}</footer></div>`;
+    for (const el of host.querySelectorAll('[data-cn-retry]')) {
+      const id = el.dataset.id;
+      el.value = (c.dept?.id === id ? state.dept : state.own[id])?.retryModel || '';
+    }
+    // 只写入输入控件的当前值，钥匙和粘贴原文都不拼进 HTML。异步刷新保留输入和光标。
+    for (const f of fields) {
+      const el = field(f);
+      if (!el) continue;
+      el.value = (state.importFlow || state.paste)[f === 'paste' ? 'text' : f] || '';
+      if (f === focused) {
+        el.focus();
+        if (active.selectionStart != null) el.setSelectionRange(active.selectionStart, active.selectionEnd);
+      }
     }
   }
 
@@ -243,23 +293,28 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   // ---------- 读取 ----------
   async function refresh({ test = false } = {}) {
     const seq = ++loadSeq;
-    state.loading = !state.gateway; state.loadError = '';
+    state.loading = test || !state.gateway; state.loadError = '';
     render();
     const [gw, list, det] = await Promise.all([
       ipcRenderer.invoke('api-gateway:get').catch(e => ({ ok: false, error: e.message })),
       ipcRenderer.invoke('api-sources:list').catch(e => ({ ok: false, error: e.message })),
-      ipcRenderer.invoke('api-gateway:detect').catch(() => null),
+      test ? detectSources() : null,
     ]);
     if (seq !== loadSeq) return;
     state.loading = false;
     if (gw?.gateway) state.gateway = gw.gateway;
     if (Array.isArray(list?.sources)) state.sources = list.sources;
     else if (Array.isArray(gw?.sources)) state.sources = gw.sources;
-    state.found = Array.isArray(det?.found) ? det.found : [];
+    if (test && opened) {
+      state.found = det;
+      // 若用户已经开始手填，迟到的发现结果只补上导入入口。
+      if (state.found.some(s => !s.hintOnly) && !state.importFlow && !state.manual && state.paste.phase === 'idle'
+        && !document.activeElement?.closest?.('[data-cn-card="add"]')) state.importFlow = { phase: 'list' };
+    }
     if (!gw?.ok && !list?.ok) state.loadError = '连接状态读取失败：' + (gw?.error || list?.error || '主进程无响应') + '。请稍后点击「返回」后重新打开。';
     render();
     // 打开时自动检测一次默认源（部门 Key 或写在默认源里的免费 Key）：只请求模型列表，不耗额度。
-    if (test && state.gateway?.keySet) void testDept({ silent: true });
+    if (test && opened) void checkSaved();
   }
 
   // ---------- 免费模型 ----------
@@ -359,162 +414,248 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     return list.find(m => m !== src.model) || '';
   }
 
-  // ---------- 部门 Key ----------
-  // 测的是部门卡自己的来源：在默认源里就测默认网关，另存的来源按来源 id 重新拉模型列表（都不发对话、不耗额度）。
-  // 没有部门 Key、默认源里是免费 Key 时只静默测一次看额度，结果只进免费卡，不落到部门卡上。
-  async function testDept({ silent = false } = {}) {
-    if (state.dept.phase === 'run') return;
-    const c = classify();
-    if (!c.dept) {
-      if (c.free?.id !== 'default' || !state.gateway?.keySet) return;
-      let q;
-      try { q = await ipcRenderer.invoke('api-gateway:test'); } catch { q = null; }
-      if (q?.gateway) state.gateway = q.gateway;
-      state.quotaOut = q?.ok ? false : q?.code === 'quota';
-      render();
-      return;
+  // 只允许一次手动验证。取消后即使旧回复迟到，也不能改写新表单或选中来源。
+  let running = null;
+  function startVerification(target) {
+    target.phase = 'run';
+    const requestId = globalThis.crypto.randomUUID?.() || Array.from(globalThis.crypto.getRandomValues(new Uint32Array(4))).join('-');
+    const started = now();
+    function tick() {
+      if (running?.target !== target) return;
+      const elapsed = field('elapsed');
+      if (elapsed) elapsed.textContent = `已用 ${Math.round((now() - started) / 1000)} 秒`;
+      running.timer = setTimer(tick, 1000);
     }
-    const id = c.dept.id || 'default';
-    state.dept = { ...state.dept, phase: 'run', error: '' }; render();
-    let r;
-    const t0 = now();
-    try { r = id === 'default' ? await ipcRenderer.invoke('api-gateway:test') : await ipcRenderer.invoke('api-sources:refresh', { sourceId: id }); } catch (e) { r = { ok: false, error: e.message }; }
-    if (r?.gateway) state.gateway = r.gateway;
-    if (Array.isArray(r?.sources)) state.sources = r.sources;
-    if (r?.ok) {
-      state.dept = { phase: 'ok', ms: r.ms || (now() - t0), error: '', models: (r.models || []).length };
-      if (classify().free?.id === 'default') state.quotaOut = false;
-      if (!silent) toast('连接正常');
-    } else {
-      if (r?.code === 'quota' && classify().free?.id === 'default') state.quotaOut = true;
-      state.dept = { phase: 'bad', ms: 0, error: r?.error || '主进程无响应，请重试。', models: 0 };
-    }
+    running = { target, requestId, timer: setTimer(tick, 2000) };
+    render();
+    return requestId;
+  }
+  function finishVerification(requestId) {
+    if (!running || running.requestId !== requestId) return false;
+    clearTimer(running.timer);
+    running = null;
+    return true;
+  }
+  function cancelVerification() {
+    if (!running) return;
+    const { target, requestId } = running;
+    finishVerification(requestId);
+    void ipcRenderer.invoke('api-gateway:cancel', { requestId }).catch(() => {});
+    if (target === state.importFlow) resetImport(true, '已取消验证。再次导入需要重新授权。');
+    else Object.assign(target, { phase: 'idle', note: '已取消验证。', error: '' });
     render();
   }
-  async function adopt(id) {
-    if (busyAny()) return;
-    state.adopting = id; render();
+
+  async function testSource(source, { silent = false } = {}) {
+    if (!source || (!silent && busyAny())) return;
+    const id = source.id, dept = classify().dept?.id === id;
+    const prev = dept ? state.dept : state.own[id];
+    const model = prev?.code === 'model_needed' ? (prev.retryModel || '').trim() : '';
+    const t = { phase: 'run', silent, override: !!model, retryModel: model };
+    if (dept) state.dept = t;
+    else state.own[id] = t;
+    const req = { sourceId: id };
+    if (silent) render();
+    else Object.assign(req, { verifyChat: true, requestId: startVerification(t), ...(model ? { model } : {}) });
+    const t0 = now();
     let r;
-    try { r = await ipcRenderer.invoke('api-gateway:adopt', { id, useFor: state.gateway?.keySet ? [] : KINDS }); } catch (e) { r = { ok: false, error: e.message }; }
-    state.adopting = '';
-    if (r?.gateway) state.gateway = r.gateway;
-    if (Array.isArray(r?.sources)) state.sources = r.sources;
+    try { r = await ipcRenderer.invoke('api-gateway:test', req); } catch { r = null; }
+    if (!silent && !finishVerification(req.requestId)) return;
+    if (t !== (dept ? state.dept : state.own[id])) return;
     if (r?.ok) {
-      state.claimedDefault = false;
-      state.dept = { phase: 'ok', ms: 0, error: '', models: (r.gateway?.models || []).length };
-      toast('部门 API Key 已验证并保存');
-      onPicked({ source: 'gateway', gatewayId: 'default', model: r.gateway?.model || '' });
-      void refresh();
-    } else {
-      state.dept = { ...state.dept, phase: 'bad', error: '保存失败：' + (r?.error || '请重试。') };
+      Object.assign(t, { phase: silent ? 'list' : 'ok', ms: r.ms || now() - t0, models: r.models?.length || 0, model: r.model || model });
+      if (!silent) toast('已收到模型回复');
+    } else Object.assign(t, { phase: 'bad', code: r?.code, error: r?.error || '主进程无响应，请重试。' });
+    render();
+  }
+
+  async function checkSaved() {
+    const c = classify();
+    if (c.dept) return testSource(c.dept, { silent: true });
+    if (c.free?.id !== 'default' || !state.gateway?.keySet) return;
+    const q = await ipcRenderer.invoke('api-gateway:test').catch(() => null);
+    state.quotaOut = !q?.ok && q?.code === 'quota';
+    render();
+  }
+
+  // 发现只列来源名。授权结果是一次性引用，渲染进程不接收钥匙。
+  function discardIds(ids) {
+    if (ids?.length) void ipcRenderer.invoke('api-gateway:discard', { ids }).catch(() => {});
+  }
+  async function detectSources() {
+    const result = await ipcRenderer.invoke('api-gateway:detect').catch(() => null);
+    return result?.ok && Array.isArray(result.found) ? result.found.map(({ id, source, hintOnly }) => ({ id, source, hintOnly })) : [];
+  }
+  function resetImport(show = false, error = '') {
+    discardIds(state.importFlow?.ids);
+    state.importFlow = null;
+    if (!show || !opened) return;
+    // 点击预览后，该来源的发现编号也已消耗。再次提供授权按钮前，只重新列出来源名。
+    const flow = state.importFlow = { phase: 'discover', error };
+    void detectSources().then(found => {
+      if (!opened || state.importFlow !== flow) return;
+      state.found = found;
+      flow.phase = 'list';
+      if (!found.length && !flow.error) flow.error = '当前没有可导入的配置，请手动填写。';
       render();
+    });
+  }
+  function chooseImport(flow, choice) {
+    if (!choice) return;
+    Object.assign(flow, { phase: 'preview', selected: choice, url: choice.baseURL, model: choice.model || '', protocol: choice.protocol });
+    render();
+  }
+
+  async function allowPreview(id) {
+    if (busyAny() || state.importFlow?.phase !== 'list') return;
+    const found = state.found.find(f => f.id === id);
+    if (!found) return;
+    const flow = state.importFlow = { phase: 'reading', source: found.source };
+    render();
+    let r;
+    try { r = await ipcRenderer.invoke('api-gateway:preview', { id }); } catch { r = null; }
+    const choices = Array.isArray(r?.choices) ? r.choices.filter(c => c?.id) : [];
+    const ids = choices.map(c => c.id);
+    // 等待期间可能已关闭、放弃或重新授权。旧结果只释放，不覆盖新一轮。
+    if (!opened || state.importFlow !== flow) { discardIds(ids); return; }
+    flow.ids = ids;
+    flow.choices = choices.filter(c => paste.isHttpUrl(c.baseURL) && c.masked).map(c => ({
+      id: c.id, baseURL: c.baseURL, masked: c.masked, model: c.model,
+      protocol: ['chat', 'anthropic'].includes(c.protocol) ? c.protocol : 'auto',
+    }));
+    if (!r?.ok || !flow.choices.length) {
+      resetImport(true, r?.error || '没有找到能配对的接口地址和钥匙，请手动填写。');
+      render();
+    } else if (flow.choices.length === 1) chooseImport(flow, flow.choices[0]);
+    else { flow.phase = 'choose'; render(); }
+  }
+
+  async function adopt() {
+    const flow = state.importFlow;
+    if (busyAny() || flow?.phase !== 'preview' || !flow.selected) return;
+    const requestId = startVerification(flow);
+    const model = flow.model.trim();
+    let r;
+    try {
+      r = await ipcRenderer.invoke('api-gateway:adopt', { id: flow.selected.id, model, protocol: flow.protocol, requestId });
+    } catch { r = null; }
+    if (!finishVerification(requestId)) return;
+    if (!r?.ok || !r.sourceId) {
+      const message = r?.code === 'model_needed' ? '未取得模型列表。重新预览后请补充模型名。' : (r?.error || '没有收到验证结果。');
+      resetImport(true, message + ' 请重新授权或手动填写。');
+      render(); return;
     }
+    resetImport();
+    acceptSource(r, flow.url, model, flow.protocol);
   }
 
   // ---------- 自建服务 ----------
-  async function testOwn(id) {
-    if (state.own[id]?.phase === 'run') return;
-    state.own[id] = { phase: 'run' }; render();
-    const t0 = now();
-    let r;
-    // 重新请求一次模型列表（/models，不发对话、不耗额度），与设置页「重新拉取模型」同一入口。
-    try { r = await ipcRenderer.invoke('api-sources:refresh', { sourceId: id }); } catch (e) { r = { ok: false, error: e.message }; }
-    if (Array.isArray(r?.sources)) state.sources = r.sources;
-    state.own[id] = r?.ok ? { phase: 'ok', ms: now() - t0 } : { phase: 'bad', error: r?.error || '主进程无响应，请重试。' };
-    if (r?.ok) toast('连接正常');
-    render();
-  }
   function setDefault(id) {
     const s = (state.sources || []).find(x => x && x.id === id);
     if (!s) return;
-    onPicked({ source: 'gateway', gatewayId: id, model: s.model || (s.enabledModels || s.models || [])[0] || '' });
-    toast(`已设为新会话默认来源：${s.label || id}`);
+    onPicked({ source: 'gateway', gatewayId: id, model: s.model || (s.enabledModels || s.models || [])[0] || '', ...(s.protocol === 'anthropic' ? { protocol: s.protocol } : {}) });
+    toast(s.protocol === 'anthropic' ? '该来源仅可用于 Claude Code' : `已为本次新会话选中：${s.label || id}`);
   }
 
-  // ---------- 整段粘贴 ----------
-  async function connect(text, { url: overrideUrl } = {}) {
-    const p = state.paste;
-    if (p.phase === 'run') return;
-    p.text = String(text ?? p.text);
-    const r = paste.parsePastedSource(p.text, { defaultHost });
-    const askUrl = (error, url) => { p.phase = 'bad'; p.error = error; p.fixes = ['repaste']; p.editUrl = true; p.url = url; render(); host?.querySelector('[data-cn-url]')?.focus(); };
-    if (overrideUrl != null) {
-      const raw = String(overrideUrl).trim();
-      r.url = paste.baseOf(raw);
-      // 粘的地址写错、地址框又留空：仍就地要地址，不按 sk- 前缀回落部门网关（#2733 二审核对 P1-4）。
-      if (!raw && r.problems.some(x => x.code === 'url_invalid')) { p.parsed = r; p.ok = ''; askUrl(paste.PROBLEM_TEXT.url_invalid, ''); return; }
-      // 地址框里填的无协议、非法地址：就地提示，保留输入，不发请求（审查 P1-2）。
-      if (raw && !paste.isHttpUrl(r.url)) { p.parsed = r; p.ok = ''; askUrl(paste.PROBLEM_TEXT.url_invalid, raw); return; }
-      // Key 本身有问题（被截断等）时地址框不能把它洗成可用（#2733 第二家审查 P1-2）。
-      r.kind = r.problems.some(x => x.code === 'key_short') ? null : paste.kindOf(r.key, r.url, defaultHost);
+  // ---------- 整段粘贴、确认和验证 ----------
+  function preview(text) {
+    if (state.importFlow || state.paste.phase === 'run') return;
+    const r = paste.parsePastedSource(text, { defaultHost });
+    const problem = r.problems[0];
+    const p = state.paste = emptyDraft();
+    if (problem?.code === 'multiple_keys') {
+      p.tab = 'paste';
+    } else {
+      Object.assign(p, { url: r.url, key: r.key, bound: r.url, model: r.model, options: !!r.model });
+      if (r.urls.length && !r.url) p.choices = r.urls;
     }
-    p.parsed = r; p.ok = ''; p.fixes = []; p.urlKey = r.key;
-    // 只有 Key、看不出归属（#2733），或粘的地址写错了：就地展开地址输入框，填上地址再连。
-    if (!r.kind && r.key && !r.url && r.problems.every(x => ['need_url', 'multiple_keys', 'url_invalid'].includes(x.code))) {
-      askUrl((r.problems.find(x => x.code === 'url_invalid') ? paste.PROBLEM_TEXT.url_invalid : paste.PROBLEM_TEXT.need_url), ''); return;
-    }
-    if (!r.kind) {
-      p.phase = 'bad'; p.error = (r.problems[0]?.message) || '未识别到可用的 API Key。'; p.fixes = ['repaste', 'examples'];
-      render(); return;
-    }
-    p.phase = 'run'; p.error = ''; render();
-    let res;
-    const c = classify();
-    try {
-      if (r.kind === 'dept' && !(c.free?.id === 'default' && state.gateway?.keySet)) {
-        res = await ipcRenderer.invoke('api-gateway:save', { baseURL: r.url || defaultBaseURL, apiKey: r.key, useFor: state.gateway?.keySet ? [] : KINDS, ...(r.model ? { model: r.model } : {}) });
-        if (res?.ok) { res.sourceId = 'default'; state.claimedDefault = false; }
-      } else {
-        // 自建服务；或默认源里存的是免费 Key、又粘贴了部门 Key：另存为新来源，不覆盖已有 Key。
-        const label = r.kind === 'dept' ? '部门 API Key' : `自建服务 · ${hostOf(r.url)}`;
-        res = await ipcRenderer.invoke('api-sources:add', { label, baseURL: r.url || defaultBaseURL, apiKey: r.key, ...(r.model ? { model: r.model } : {}) });
-      }
-    } catch (e) { res = { ok: false, error: e.message }; }
-    if (res?.gateway) state.gateway = res.gateway;
-    if (Array.isArray(res?.sources)) state.sources = res.sources;
-    if (res?.ok) {
-      const id = res.sourceId || 'default';
-      // 本次返回的来源优先：首次自建服务会占用默认来源，这时 state.gateway 还是旧网关（#2733 第二家审查 P1-5）。
-      const src = res.source || (id === 'default' ? (res.gateway || state.gateway) : (state.sources || []).find(s => s && s.id === id));
-      const models = src?.enabledModels || src?.models || [];
-      const model = r.model && (models.includes(r.model) || !models.length) ? r.model : (src?.model || models[0] || '');
-      state.tails[id] = r.key.slice(-4);
-      p.phase = 'ok'; p.text = ''; p.editUrl = false;
-      const warn = r.model && model !== r.model ? `（模型 ${r.model} 不在该 Key 的模型列表中，已改用 ${model}）` : '';
-      p.ok = `连接成功，已加密保存至本机。已选择 ${model || '默认模型'}${warn}`;
-      toast('已识别并保存');
-      onPicked({ source: 'gateway', gatewayId: id, model });
-      render();
-      void refresh();
-      return;
-    }
-    p.phase = 'bad';
-    p.error = '连接失败：' + (res?.error || '主进程无响应，请重试。');
-    p.url = r.url || defaultBaseURL;
-    p.fixes = ['repaste', 'editurl', ...(claimUi.claimAvailable() ? ['free'] : [])];
+    if (problem) p.error = problem.message;
+    else p.note = '请核对接口地址和已隐藏的钥匙 ' + paste.maskKey(r.key) + '。确认前不会发送。';
     render();
+    (p.tab === 'paste' ? field('paste') : !p.url ? field('url') : field('key'))?.focus();
+  }
+
+  // 已预览或尝试过的地址发生变化，主钥匙和额外值必须重新输入。
+  function setAddress(value) {
+    const p = state.paste;
+    if ((p.key || p.extra) && p.bound && p.bound !== paste.baseOf(value.trim())) {
+      p.bound = p.key = p.extra = '';
+      for (const f of ['key', 'extra']) { const el = field(f); if (el) el.value = ''; }
+      p.note = '地址已变更，请重新填写钥匙。';
+      p.error = '';
+      const msg = field('msg');
+      if (msg) msg.textContent = p.note;
+      else toast(p.note);
+    }
+    p.url = value;
+  }
+
+  function fail(message, name) {
+    Object.assign(state.paste, { error: message, note: '', phase: 'bad' });
+    render();
+    field(name)?.focus();
+  }
+
+  async function connect() {
+    const p = state.paste;
+    if (state.importFlow || busyAny() || p.choices.length || p.tab !== 'fields') return;
+    const baseURL = paste.baseOf(p.url.trim()), apiKey = p.key.trim(), model = p.model.trim();
+    const name = p.header.trim();
+    if (!baseURL) return fail(paste.PROBLEM_TEXT.need_url, 'url');
+    if (!paste.isHttpUrl(baseURL)) return fail(paste.PROBLEM_TEXT.url_invalid, 'url');
+    if (!apiKey || /\s/.test(apiKey)) return fail('请只填写完整的 API Key。整段配置可以用「整段粘贴」识别。', 'key');
+    if (/…|\.{3}|\*{2}/.test(apiKey)) return fail(paste.PROBLEM_TEXT.key_masked, 'key');
+    if (apiKey.startsWith('sk-') && apiKey.length < 15) return fail(paste.PROBLEM_TEXT.key_short, 'key');
+    if (p.mode === 'extra' && (!name || !p.extra.trim())) {
+      p.options = true;
+      return fail('请填写请求头名称和单独的请求头值。', !name ? 'header' : 'extra');
+    }
+    const headerAuth = name ? { name, mode: p.mode, ...(p.mode === 'extra' ? { value: p.extra.trim() } : {}) } : null;
+    const label = hostOf(baseURL) === defaultHost ? '部门 API Key' : `自建服务 · ${hostOf(baseURL)}`;
+    p.bound = baseURL;
+    const requestId = startVerification(p);
+    let res;
+    try {
+      res = await ipcRenderer.invoke('api-sources:add', { baseURL, apiKey, model, label, protocol: p.protocol, headerAuth, requestId });
+    } catch { res = null; }
+    if (!finishVerification(requestId)) return;
+    if (!res?.ok || !res.sourceId) {
+      p.retry = true;
+      p.auth = ['bad_key', 'forbidden'].includes(res?.code);
+      if (res?.code === 'model_needed') {
+        p.options = true;
+        return fail('未取得模型列表。请填写部门提供的模型名，再验证能否对话。', 'model');
+      }
+      // 不回显底层异常或包含本次凭据的接口响应。
+      const error = String(res?.error || '连接服务没有响应，请稍后重试。');
+      const safeError = [apiKey, headerAuth?.value].some(v => v && error.includes(v)) ? '请核对地址和钥匙后重试。' : error;
+      return fail('连接失败：' + safeError, p.auth ? 'key' : 'url');
+    }
+    acceptSource(res, baseURL, model, p.protocol);
+  }
+
+  function acceptSource(res, baseURL, model, protocol) {
+    if (res.gateway) state.gateway = res.gateway;
+    if (Array.isArray(res.sources)) state.sources = res.sources;
+    const id = res.sourceId;
+    const src = res.source || state.sources.find(s => s.id === id) || (id === 'default' ? res.gateway : null);
+    const selected = res.model || src?.model || model || src?.enabledModels?.[0] || src?.models?.[0] || '';
+    const claudeOnly = (res.protocol || src?.protocol || protocol) === 'anthropic';
+    const note = `${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机，${claudeOnly ? '仅可用于 Claude Code' : '已为本次新会话选中'}。`;
+    state.paste = { ...emptyDraft(), phase: 'ok', note };
+    render();
+    toast('已收到模型回复');
+    onPicked({ source: 'gateway', gatewayId: id, model: selected, ...(claudeOnly ? { protocol: 'anthropic' } : {}) });
+    void refresh();
   }
 
   // ---------- 事件 ----------
-  // 地址框开着、填了地址，而粘贴的文本里没有地址：主按钮和 Ctrl+Enter 也带上这个地址（审查 P1-1）。
-  // 地址只跟当初要地址的那串 Key 走：换了 Key 就不带，免得新 Key 被发到旧地址（#2733 第二家审查 P1-1）。
-  function boxUrl(text) {
-    const u = state.paste.editUrl ? String(host?.querySelector('[data-cn-url]')?.value || '').trim() : '';
-    if (!u) return {};
-    const r = paste.parsePastedSource(text, { defaultHost });
-    return !r.url && r.key && r.key === state.paste.urlKey ? { url: u } : {};
-  }
-  // 地址框里的「重新测试连接」和回车：上框的 Key 已换掉时同样不带旧地址，按新粘贴重新识别（#2733 二审核对 P1-1）。
-  function retryUrl(u) {
-    const text = state.paste.text, r = paste.parsePastedSource(text, { defaultHost });
-    return connect(text, r.key && r.key !== state.paste.urlKey ? {} : { url: u });
-  }
   function onClick(event) {
     const b = event.target.closest?.('[data-cn]');
     if (!b || !host?.contains(b) || b.disabled) return;
     const act = b.dataset.cn, id = b.dataset.id;
     // 点下去立刻有可见变化：先改按钮文字并禁用，再交给对应动作重画。
-    const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', connect: '正在测试连接…', 'retry-url': '正在测试连接…', usefree: '正在获取…' };
+    const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', connect: '正在测试连接…', usefree: '正在获取…' };
     if (instant[act]) { b.textContent = instant[act]; b.disabled = true; }
     if (act === 'back') { close(); onBack(); return; }
     if (act === 'claim' || act === 'usefree') { void claim(); return; }
@@ -526,50 +667,109 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       if (alt) { state.quotaOut = false; onPicked({ source: 'gateway', gatewayId: free.id, model: alt }); toast('已切换至 ' + alt); render(); }
       return;
     }
-    if (act === 'test-dept') { void testDept(); return; }
-    if (act === 'replace') { state.paste.phase = 'idle'; render(); const ta = host.querySelector('[data-cn-paste]'); ta?.focus(); toast('请在「添加来源」中粘贴新的部门 API Key'); return; }
-    if (act === 'adopt') { void adopt(id); return; }
-    if (act === 'test-own') { void testOwn(id); return; }
+    const p = state.paste;
+    if (act === 'cancel') { cancelVerification(); return; }
+    if (act === 'test-dept') { void testSource(classify().dept); return; }
+    if (act === 'adopt') { void adopt(); return; }
+    if (act === 'allow') { void allowPreview(id); return; }
+    const flow = state.importFlow;
+    if (flow?.phase === 'run') return;
+    if (act === 'choose-import' && flow?.phase === 'choose') { chooseImport(flow, flow.choices[id]); return; }
+    if (act === 'reselect' && flow?.phase === 'preview') { flow.phase = 'choose'; render(); return; }
+    if (act === 'imports' && !flow && p.phase !== 'run') { resetImport(true); render(); return; }
+    if (act === 'manual-entry' || act === 'discard') {
+      resetImport(); state.manual = true; render(); field(p.tab === 'paste' ? 'paste' : 'url')?.focus(); return;
+    }
+    if (act === 'test-own') { void testSource(classify().own.find(s => s.id === id)); return; }
     if (act === 'setdef') { setDefault(id); return; }
-    if (act === 'connect') { const v = host.querySelector('[data-cn-paste]')?.value; void connect(v, boxUrl(v)); return; }
-    if (act === 'repaste') { Object.assign(state.paste, { text: '', phase: 'idle', error: '', fixes: [], editUrl: false }); render(); host.querySelector('[data-cn-paste]')?.focus(); return; }
-    if (act === 'examples') { if (state.paste.ex.open) state.paste.ex.open = false; else pickExample(state.paste.ex.pick || examples.EXAMPLES[0].id); render(); return; }
+    if (act === 'advanced') { if (!openAdvanced()) toast('高级设置暂不可用：设置模块尚未加载'); return; }
+    if (p.phase === 'run' || (flow && act !== 'replace')) return;
+    if (act === 'replace') resetImport();
+    state.manual = true;
+    if (act === 'connect') { void connect(); return; }
+    if (act === 'preview') { preview(p.text); return; }
+    if (act === 'new' || act === 'replace') {
+      state.paste = emptyDraft();
+      if (act === 'replace') {
+        const s = classify().dept;
+        state.paste.url = s?.baseURL || '';
+        state.paste.note = '验证通过后另存为新来源，已有会话仍用原钥匙。';
+      }
+      render(); field(act === 'replace' ? 'key' : 'url')?.focus(); return;
+    }
+    if (act === 'paste' || act === 'fields' || act === 'repaste') {
+      if (act === 'repaste') state.paste = emptyDraft();
+      state.paste.tab = act === 'fields' ? 'fields' : 'paste';
+      render(); field(act === 'fields' ? 'url' : 'paste')?.focus(); return;
+    }
+    if (act === 'choose' || act === 'gateway') {
+      const url = act === 'gateway' ? defaultBaseURL : p.choices[id];
+      if (!url) return;
+      p.choices = []; p.error = ''; p.note = '请核对接收钥匙的接口地址。';
+      setAddress(url);
+      p.bound = paste.baseOf(url);
+      render(); field(p.key ? 'url' : 'key')?.focus(); return;
+    }
+    if (act === 'examples') { if (p.ex.open) p.ex.open = false; else pickExample(p.ex.pick || examples.EXAMPLES[0].id); render(); return; }
     if (act === 'ex-pick') { pickExample(id); render(); return; }
-    if (act === 'editurl') { state.paste.editUrl = true; render(); host.querySelector('[data-cn-url]')?.focus(); return; }
-    if (act === 'retry-url') { void retryUrl(host.querySelector('[data-cn-url]')?.value ?? state.paste.url); return; }
-    if (act === 'advanced') { if (!openAdvanced()) toast('高级设置暂不可用：设置模块尚未加载'); }
-  }
-  function onPaste(event) {
-    if (!event.target?.matches?.('[data-cn-paste]')) return;
-    // 等浏览器把粘贴内容写进文本框后再识别。
-    setTimer(() => { const v = event.target.value; if (v.trim()) void connect(v); }, 0);
+    if (act === 'options' || act === 'editheader') {
+      p.options = act === 'editheader' || !p.options;
+      render(); if (act === 'editheader') field('header')?.focus(); return;
+    }
   }
   function onInput(event) {
-    if (event.target?.matches?.('[data-cn-paste]')) {
-      state.paste.text = event.target.value;
-      const go = host.querySelector('[data-cn="connect"]');
-      if (go && state.paste.phase !== 'run') go.disabled = !state.paste.text.trim();
-    } else if (event.target?.matches?.('[data-cn-url]')) state.paste.url = event.target.value;
+    const target = event.target, p = state.paste;
+    if (target?.matches?.('[data-cn-retry]')) {
+      const id = target.dataset.id, source = classify().dept?.id === id ? state.dept : state.own[id];
+      if (source) source.retryModel = target.value;
+      return;
+    }
+    const f = fields.find(f => target?.matches?.(`[data-cn-${f}]`));
+    if (!f || p.phase === 'run') return;
+    if (state.importFlow) {
+      if (state.importFlow.phase === 'preview' && (f === 'model' || f === 'protocol')) state.importFlow[f] = target.value;
+      return;
+    }
+    state.manual = true;
+    if (f === 'url') {
+      setAddress(target.value);
+      if (p.choices.length && p.url) { p.choices = []; p.error = ''; render(); }
+    }
+    else if (f === 'paste') {
+      if (!p.text) state.paste = { ...emptyDraft(), tab: 'paste', ex: p.ex };
+      state.paste.text = target.value;
+    }
+    else p[f] = target.value;
+    if (['key', 'extra'].includes(f) && paste.isHttpUrl(p.url)) p.bound = paste.baseOf(p.url.trim());
+    if (f === 'mode') {
+      if (p.mode !== 'extra') p.extra = '';
+      render();
+    }
   }
   function onKey(event) {
-    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && event.target?.matches?.('[data-cn-paste]')) { event.preventDefault(); void connect(event.target.value, boxUrl(event.target.value)); }
-    if (event.key === 'Enter' && event.target?.matches?.('[data-cn-url]')) { event.preventDefault(); void retryUrl(event.target.value); }
+    if (event.key !== 'Enter' || event.isComposing) return;
+    if (event.target?.matches?.('[data-cn-paste]')) {
+      event.stopPropagation?.();
+      if (event.ctrlKey || event.metaKey) { event.preventDefault(); preview(event.target.value); }
+    } else if (event.target?.matches?.('input')) {
+      event.stopPropagation?.();
+      event.preventDefault();
+    }
   }
 
   // ---------- 对外 ----------
   function mount(el) {
     if (host === el) return;
-    if (host) { host.removeEventListener('click', onClick); host.removeEventListener('paste', onPaste); host.removeEventListener('input', onInput); host.removeEventListener('keydown', onKey); }
+    if (host) { host.removeEventListener('click', onClick); host.removeEventListener('input', onInput); host.removeEventListener('keydown', onKey); }
     host = el || null;
     if (!host) return;
-    host.addEventListener('click', onClick); host.addEventListener('paste', onPaste); host.addEventListener('input', onInput); host.addEventListener('keydown', onKey);
+    host.addEventListener('click', onClick); host.addEventListener('input', onInput); host.addEventListener('keydown', onKey);
     host.hidden = !opened;
     if (opened) render();
   }
   function open() {
     opened = true;
     if (host) host.hidden = false;
-    if (state.paste.phase === 'ok') Object.assign(state.paste, { phase: 'idle', ok: '' });
     render();
     return refresh({ test: true });
   }
@@ -577,6 +777,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   function close() {
     opened = false;
     if (host) host.hidden = true;
+    cancelVerification();
+    resetImport(); state.found = []; state.manual = false;
+    state.paste = { ...emptyDraft(), ex: state.paste.ex };
+    render();
     if (state.w3Wait || w3Off || manualRun) { state.w3Wait = false; w3Off?.(); manualRun?.dispose(); manualRun = null; }
   }
   // 启动中心在会话启动失败、确认是额度问题时调用，免费卡改为「额度已用尽」终态。
@@ -584,7 +788,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   // 启动时只读状态、不画界面：给左栏状态灯用。
   async function load() { await refresh(); return status(); }
 
-  return { mount, open, close, refresh: () => refresh(), status, load, setQuotaOut, claim, connect, get isOpen() { return opened; }, _state: state };
+  return { mount, open, close, refresh: () => refresh(), status, load, setQuotaOut, claim, preview, connect, get isOpen() { return opened; }, _state: state };
 }
 
 module.exports = { createConnView, CLAIM_FAIL, QUOTA_TEXT, PHASES, phaseOf };

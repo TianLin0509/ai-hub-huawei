@@ -85,7 +85,7 @@ function view(dataDir, id) {
   const scope = gateway().scope(dataDir, id);
   const raw = gateway().readRaw(scope);
   const base = gateway().read(scope);
-  const anthropicOnly = raw.supportsAnthropic === true && /^providers\.claude\b/.test(String(raw.migratedFrom || '')) && !raw.supportsOpenAI;
+  const anthropicOnly = base.protocol === 'anthropic';
   return { ...base, id, label: String(raw.label || '').trim() || (id === DEFAULT_ID ? DEFAULT_LABEL : id), enabled: raw.enabled !== false,
     ...(raw.migratedFrom ? { migratedFrom: raw.migratedFrom } : {}), ...(anthropicOnly ? { anthropicOnly: true } : {}) };
 }
@@ -200,19 +200,21 @@ function decrypt(safeStorage, cipher) {
 // ---------- 增删改 ----------
 // 添加一个源：先验证（拉 /models），通过才落盘。默认源还空着时，第一个源就放进默认源（gateway.json），老入口照常认得。
 // named：一律另存成命名源、不占默认源（如网关 default 分组令牌按 1 倍率扣赠送额度，不该成为所有会话的默认线路）。
-async function add(dataDir, { label, baseURL, apiKey, model, origin } = {}, { safeStorage, fetchImpl, named = false } = {}) {
+async function add(dataDir, { label, baseURL, apiKey, model, origin, headerAuth, verified } = {}, { safeStorage, fetchImpl, signal, named = false } = {}) {
+  if (signal?.aborted) return { ok: false, code: 'cancelled', message: '已取消验证。' };
+  const settings = { baseURL, apiKey, model, origin, headerAuth, verified };
   const def = gateway().read(dataDir);
   const existing = ids(dataDir).length - 1;
   if (existing + 1 >= SOURCE_LIMIT) return { ok: false, code: 'too_many', message: `最多保存 ${SOURCE_LIMIT} 个 API 源，请先删掉不用的。` };
   if (!def.keySet && !named) {
-    const r = await gateway().save(dataDir, { baseURL, apiKey, model, label: label || DEFAULT_LABEL, origin }, { safeStorage, fetchImpl });
+    const r = await gateway().save(dataDir, { ...settings, label: label || DEFAULT_LABEL }, { safeStorage, fetchImpl, signal });
     if (r.ok) gateway().writeRaw(dataDir, { ...gateway().readRaw(dataDir), enabled: true });
     return r.ok ? { ...r, id: DEFAULT_ID, source: get(dataDir, DEFAULT_ID) } : r;
   }
   const id = newId();
   writeRawOf(dataDir, id, { label: String(label || '').trim().slice(0, 40) || '新的 API 源', enabled: true }, { create: true });
   try {
-    const r = await gateway().save(gateway().scope(dataDir, id), { baseURL, apiKey, model, label, origin }, { safeStorage, fetchImpl });
+    const r = await gateway().save(gateway().scope(dataDir, id), { ...settings, label }, { safeStorage, fetchImpl, signal });
     if (!r.ok) { removeRecord(dataDir, id); return r; }
     return { ...r, id, source: get(dataDir, id) };
   } catch (error) { removeRecord(dataDir, id); throw error; }

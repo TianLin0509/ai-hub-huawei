@@ -89,6 +89,9 @@ export function gatewayFromEnv(env = process.env) {
   const baseURL = String(env.AI_HUB_API_GATEWAY_URL || '').trim().replace(/\/+$/, '');
   const apiKey = String(env.AI_HUB_API_GATEWAY_KEY || '').trim();
   if (!/^https?:\/\//.test(baseURL) || !apiKey) return null;
+  let headerAuth;
+  try { headerAuth = JSON.parse(env.AI_HUB_API_GATEWAY_HEADER || 'null'); } catch { return null; }
+  const protocol = env.AI_HUB_API_GATEWAY_PROTOCOL === 'anthropic' ? 'anthropic' : 'chat';
   const models = String(env.AI_HUB_API_GATEWAY_MODELS || '').split(',').map(x => x.trim()).filter(x => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(x));
   const preferred = String(env.AI_HUB_API_GATEWAY_MODEL || '').trim();
   const defaultModel = models.includes(preferred) ? preferred : (models[0] || preferred || 'deepseek-v4.1-flash');
@@ -115,12 +118,14 @@ export function gatewayFromEnv(env = process.env) {
   // 目录声明了也不直通。
   const nativeAuto = String(env.AI_HUB_API_GATEWAY_NATIVE_AUTO ?? '1').trim() !== '0';
   const chatOnly = String(env.AI_HUB_API_GATEWAY_CHAT_ONLY || '').split(',').map(x => x.trim()).filter(x => /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(x));
-  return { baseURL, apiKey, models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages, fastModel, nativeAuto, chatOnly };
+  return { baseURL, apiKey, headerAuth, protocol, ...(env.AI_HUB_API_GATEWAY_BEARER === '1' ? { bearer: true } : {}), models, defaultModel, headerTimeoutMs, firstTokenMs, group, noThinking, nativeMessages, fastModel, nativeAuto, chatOnly };
 }
 // Hub 给的一个源（对象形式：POST /admin/gateway 的载荷、环境变量 AI_HUB_API_GATEWAY_SOURCES 里的一项）→ 反代内部配置。
 export function gatewayFromSource(b, headerTimeoutEnv) {
   if (!b || typeof b !== 'object' || !b.baseURL) return null;
   return gatewayFromEnv({ AI_HUB_API_GATEWAY_URL: b.baseURL, AI_HUB_API_GATEWAY_KEY: b.apiKey,
+    AI_HUB_API_GATEWAY_HEADER: JSON.stringify(b.headerAuth || null), AI_HUB_API_GATEWAY_PROTOCOL: b.protocol,
+    AI_HUB_API_GATEWAY_BEARER: b.bearer ? '1' : '',
     AI_HUB_API_GATEWAY_MODELS: Array.isArray(b.models) ? b.models.join(',') : '', AI_HUB_API_GATEWAY_MODEL: b.model,
     AI_HUB_API_GATEWAY_FIRST_MS: b.firstTokenMs && typeof b.firstTokenMs === 'object' ? JSON.stringify(b.firstTokenMs) : '', AI_HUB_API_GATEWAY_GROUP: b.group || '',
     AI_HUB_API_GATEWAY_NO_THINK: Array.isArray(b.noThinking) ? b.noThinking.join(',') : '',
@@ -622,7 +627,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   // （在途请求继续用旧的 provider 跑完）。11-19 换模型审查发现原来的「重启反代」会打断别的会话。
   const configureGateway = (config, why = 'start', id = DEFAULT_GATEWAY_ID) => {
     if (!config) { if (gateways.delete(id) && why !== 'start') log(`API gateway ${id} cleared (${why})`); return; }
-    const provider = createGatewayProvider({ baseURL: config.baseURL, apiKey: config.apiKey, headerTimeoutMs: config.headerTimeoutMs,
+    const provider = createGatewayProvider({ baseURL: config.baseURL, apiKey: config.apiKey, headerAuth: config.headerAuth, protocol: config.protocol, bearer: config.bearer, headerTimeoutMs: config.headerTimeoutMs,
       firstTokenMs: config.firstTokenMs, models: config.models, group: config.group, noThinking: config.noThinking,
       ownError: (...args) => errorResponse(...args), log,
       onWait: ({ request, sessionTag, waiting, since, attempt }) => { if (waiting) gatewayWaiting.set(request, { tag: sessionTag, since, attempt }); else gatewayWaiting.delete(request); } });
@@ -640,6 +645,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   configureSources(gatewaySourcesFromEnv(env), 'start');
   // Key 读进内存后就从环境里删掉，之后反代再起的子进程（如签名初始化用的 CodeAgent CLI）不会继承它。
   delete env.AI_HUB_API_GATEWAY_KEY; delete process.env.AI_HUB_API_GATEWAY_KEY;
+  delete env.AI_HUB_API_GATEWAY_HEADER; delete process.env.AI_HUB_API_GATEWAY_HEADER;
   delete env.AI_HUB_API_GATEWAY_SOURCES; delete process.env.AI_HUB_API_GATEWAY_SOURCES;
   const stats = { started: stamp(), requests: 0, ok: 0, failed: 0, retries: 0, inFlight: 0, queued: 0, byKind: { claude: 0, codex: 0, dsh: 0 }, byModel: {}, lastError: null,
     gateway: { requests: 0, ok: 0, failed: 0, inFlight: 0, lastFirstMs: null } };
@@ -757,8 +763,9 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       const model = gatewayModel(gatewayConfig, body.model);
       // 直通的三种情况：目录声明了（老规则）；或自动直通开着、这个模型没被认定「不支持」（第一次试，或之前试过可以）。
       // 用户在能力表对这个模型点了「改回转 chat」（chatOnly）一律转 chat。
-      const chatOnly = (gatewayConfig.chatOnly || []).includes(model);
-      const declared = gatewayConfig.nativeMessages.includes(model);
+      const nativeOnly = gatewayConfig.protocol === 'anthropic';
+      const chatOnly = !nativeOnly && (gatewayConfig.chatOnly || []).includes(model);
+      const declared = nativeOnly || gatewayConfig.nativeMessages.includes(model);
       // 自动直通只接「和 chat 路径发出去的东西一样」的请求（12-16 审查）：
       //   - 带工具的正式请求：后台小请求（不带工具：起标题、判断话题、压缩）chat 路径会关思考、按原上限发，直通没有对等写法，照旧转 chat；
       //   - 这个模型没被用户「关闭思考」（关思考在直通上只有 GLM 实测过的小预算写法，没声明的模型不套）；

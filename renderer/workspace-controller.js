@@ -1471,12 +1471,17 @@
     return gatewayInline;
   }
 
-  // 存好一个网关来源（就地配置、连接管理、一键领取都走这里）：Claude Code / Codex / DSH 都改用它，重读模型清单后选中。
+  // 新接入的来源只选给当前工具。刷新期间切走，不替别的工具选模型。
   function applyGatewayPick(pick) {
     if (!pick || !pick.source) return Promise.resolve(false);
-    for (const kind of ['claude', 'codex', 'deepseek-acp']) companyPick[kind] = { ...pick };
+    const kind = selectedKind;
+    if (pick.protocol === 'anthropic' && kind !== 'claude') {
+      setError('已保存。这个接口仅支持 Claude Code，请切换到 Claude Code 选择它。');
+      return Promise.resolve(false);
+    }
     return loadHubDefaultModels({ refreshAccount: true }).then(() => loadPrimaryModelCatalogs()).then(() => {
-      if (companyApiKind(selectedKind)) { companyPick[selectedKind] = { ...pick }; selectedModel = companyPickModel(selectedKind); modelTouchedByUser = true; tuningTouchedByUser = true; }
+      if (kind !== selectedKind || !companyApiKind(kind)) return false;
+      companyPick[kind] = { ...pick }; selectedModel = companyPickModel(kind); modelTouchedByUser = true; tuningTouchedByUser = true;
       paint();
       return true;
     }).catch(error => { setError(error.message); return false; });
