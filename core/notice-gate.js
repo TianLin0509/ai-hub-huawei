@@ -14,7 +14,7 @@ const SHOW_KINDS = new Set(['blocking', 'data-risk', 'user-action']);
 const MUTE_KINDS = new Set(['recovered', 'auto', 'probe', 'background', 'info']);
 
 // 文字归类（发出方没带 noticeKind 时）。先认「必须让用户知道」的，再认「可以静默」的；都不像的按级别：error 显示、其余静默。
-const BLOCKING_TEXT = /登录(?:已)?(?:过期|失效)|重新登录|未登录|需要登录|请登录|\b401\b|额度(?:已)?用完|额度不足|余额不足|quota exceeded|exceeded your .{0,20}quota|上下文太长|prompt is too long|\b413\b|请求太大|权限被拒|没有权限|无权限|拒绝访问|未发送|没发出去|还没发出|未发出|发送失败|没有发出|没能发出|未创建|请手动|撤销|启动失败|起不来|无法启动|打不开/i;
+const BLOCKING_TEXT = /登录(?:已)?(?:过期|失效)|重新登录|未登录|需要登录|请登录|\b401\b|额度(?:已)?用完|额度不足|余额不足|quota exceeded|exceeded your .{0,20}quota|上下文太长|prompt is too long|\b413\b|请求太大|权限被拒|没有权限|无权限|拒绝访问|未发送|没发出去|还没发出|未发出|发送失败|没有发出|没能发出|未创建|请手动|撤销|启动失败|起不来|无法启动|打不开|首次签名初始化没完成|签名初始化所需的测试输入|CodeAgent 认为没有可用的模型|CodeAgent 账号读不到任何可用模型/i;
 const DATA_RISK_TEXT = /保存失败|没保存|未保存|写入失败|会丢|丢失|数据(?:文件)?损坏|恢复失败/;
 const MUTE_TEXT = new RegExp([
   '自动重试', '正在重试', '重试中', '稍后自动', '正在重连', '重新连接中', '正在连接', '正在恢复',

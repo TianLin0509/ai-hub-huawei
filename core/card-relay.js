@@ -114,7 +114,9 @@ class CardRelay {
         if (this.sessions.getRaw(id)) this.sessions.updateMeta(id, { cardTerminal: previous });
         // 打开终端失败不自动重试，用户再点一次「后台」才重新尝试；切回卡片失败按保温周期再试。
         if (terminal) value.wantTerminal = previous;
-        this.notify(id, 'error', terminal ? `打开真实终端失败：${result?.message || '未知错误'}` : `切回卡片失败：${result?.message || '未知错误'}，会话继续留在终端。`);
+        // 打开终端是用户刚点的操作，标 user-action 照常显示（#2843：原因原文含「探测」曾被提示闸门当噪声静音）；自动切回卡片失败仍按文字归类、去重。
+        this.notify(id, 'error', terminal ? `打开真实终端失败：${result?.message || '未知错误'}` : `切回卡片失败：${result?.message || '未知错误'}，会话继续留在终端。`,
+          terminal ? { noticeKind: 'user-action' } : undefined);
         return { ok: false, notified: true, message: result?.message || '切换失败' };
       }
       return { ok: true, switched: true };

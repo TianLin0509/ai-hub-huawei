@@ -42,6 +42,7 @@ const PAGES = Object.freeze({
   attendance: { label: '正式员工考勤页', path: '/apps/attendanceflow/#/myAttendance' },
   servicetime: { label: 'OD 考勤页', path: '/apps/servicetimeflow/#/myServicetime' },
 });
+const PAGE_MISS_HINT = '考勤页打开了，但一直没出现打卡记录：多半是考勤系统临时出错或页面改了版，不是你的设置问题。过一会儿点「现在读取」再试；连着几次都这样，请在反馈里附上这条记录。';
 const PAGE_ORDER = Object.freeze(['attendance', 'servicetime']);
 const normalizePage = (v) => (PAGES[v] ? v : 'auto');
 
@@ -117,7 +118,7 @@ const API_WORDS = new Set(('api apis rest service services servicetime time time
   + 'report reports export sync check status type types dict dictionary enum enums org orgs dept department unit lang resource resources permission '
   + 'permissions role roles batch history absence exception exceptions abnormal rule rules result results view views init item items location area '
   + 'zone timezone team group project version upload file image log logs event events health ping refresh mobile web app front gateway open inner '
-  + 'internal external hr pc h5 by of for to in on all new my').split(' '));
+  + 'internal external hr pc h5 by of for to in on all new my apps micro').split(' '));
 const SHORT_OK = new Set(['hr', 'pc', 'h5', 'by', 'of', 'to', 'in', 'on', 'my']);
 const ID_NOUNS = new Set('user users profile profiles session sessions employee employees emp person persons people staff member members account accounts token tokens uid id ids key keys ticket tickets sid auth'.split(' '));
 const VERSION_SEG = /^v\d{1,2}$/i;
@@ -377,7 +378,7 @@ class CompanyAttendance {
       try { r = await this.deps.edgeCapture(alsoHicampus ? { url, alsoHicampus } : { url }); } catch (e) { r = { ok: false, error: e.message, unavailable: true }; }
       if (r.paused || r.busy) return r;
       if (r.ok) return r;
-      tries.push({ via: 'edge', needsLogin: !!r.needsLogin, unavailable: !!r.unavailable, transient: !!r.unavailable && transientEdgeError(r.error), error: r.error || (r.needsLogin ? '需要登录' : '失败') });
+      tries.push({ via: 'edge', needsLogin: !!r.needsLogin, unavailable: !!r.unavailable, transient: !!r.unavailable && transientEdgeError(r.error), pageMiss: !!r.pageMiss, error: r.error || (r.needsLogin ? '需要登录' : '失败') });
     } else if (this.deps.edgeBrowser && od) {
       let got = null;
       // 通用 Edge 抛错 = 没起来或连不上（拿到的页面结果都走返回值），按「没用上」算。
@@ -387,7 +388,7 @@ class CompanyAttendance {
     const pausedAfterEdge = paused();
     if (pausedAfterEdge) return pausedAfterEdge;
     const edge = tries.find((t) => t.via === 'edge');
-    const edgeNetFail = !!edge && !edge.needsLogin && (DNS_FAIL.test(edge.error) || NET_FAIL.test(edge.error));
+    const edgeNetFail = !!edge && !edge.needsLogin && !edge.pageMiss && (DNS_FAIL.test(edge.error) || NET_FAIL.test(edge.error));
     let hubAtLogin = false;
     if (this.deps.browser && !edgeNetFail && !(edge?.needsLogin && !hubKnown)) {
       let cap;
@@ -395,7 +396,7 @@ class CompanyAttendance {
       if (cap) { const got = fromCap(cap, 'hub'); if (got) return got; hubAtLogin = !!cap.needsLogin; }
     }
     const ran = tries.filter((t) => !t.unavailable);
-    return { ok: false, needsLogin: ran.length > 0 && ran.every((t) => t.needsLogin), edgeUnavailable: !!edge?.unavailable, edgeTransient: !!edge?.transient, hubAtLogin,
+    return { ok: false, needsLogin: ran.length > 0 && ran.every((t) => t.needsLogin), edgeUnavailable: !!edge?.unavailable, edgeTransient: !!edge?.transient, hubAtLogin, pageMiss: !!edge?.pageMiss,
       error: tries.map((t) => (t.via === 'hub' ? 'Hub 窗口：' : 'Edge：') + t.error).join('；') || '没有可用的取数方式' };
   }
   // 班次、请假公干单据、公司月度统计（extras.js）：各存一个文件；读不到的保留上次的，不清空。
@@ -439,7 +440,7 @@ class CompanyAttendance {
         let r, page;
         const fails = [];
         const hubKnown = this.hubKnown(st);
-        let hubAtLogin = false;
+        let hubAtLogin = false, pageMiss = false;
         // 园区门禁顺路取：HR 刚读成功时按这次读到的日期判断还缺什么，缺才让同一个 Edge 顺路去查（真机只起一次 Edge）。
         let hcReq = null;
         const alsoHicampus = (hr) => {
@@ -451,11 +452,17 @@ class CompanyAttendance {
         for (page of pagesToTry(this.settings())) {
           try { r = await this.capture(attendanceUrl(domain, process.env, page), page, { hubKnown, alsoHicampus }); } catch (e) { r = { ok: false, error: e.message }; }
           if (r.hubAtLogin) hubAtLogin = true;
+          // 前一页已登上但认不出打卡记录、这一页却停在登录页：不改口报「要登录」，两页的原话都留在详情里（审查 P2）。
+          if (!r.ok && r.needsLogin && pageMiss && !r.paused) { fails.push(`${PAGES[page].label}：${r.error || '需要登录'}`); r = { ...r, needsLogin: false }; break; }
+          if (r.pageMiss) pageMiss = true;
           // 要登录、或连不上网（断网、没连内网）时不换页：各页是同一个登录、同一个网络，换页只会再白等（审查 P0/P1-2）。
           if (r.ok || r.needsLogin || r.busy || DNS_FAIL.test(String(r.error || '')) || NET_FAIL.test(String(r.error || ''))) break;
           fails.push(`${PAGES[page].label}：${r.error || '失败'}`);
         }
         if (!r.ok && !r.needsLogin && fails.length > 1) r = { ...r, error: fails.join('；'), triedPages: true };
+        if (!r.ok && !r.needsLogin && !r.busy && pageMiss && !DNS_FAIL.test(String(r.error || '')) && !NET_FAIL.test(String(r.error || ''))) {
+          r = { ...r, error: `${PAGE_MISS_HINT}详情：${r.error || '失败'}` };
+        }
         // 地址解析不到（ERR_NAME_NOT_RESOLVED）：换哪个考勤页都没用，说清两种可能，界面就地给改域名的输入框。
         if (!r.ok && !r.needsLogin && DNS_FAIL.test(String(r.error || ''))) {
           r = { ...r, dnsFail: true, triedPages: false, error: `打不开 hr.${domain}（这个地址解析不到）：多半是这台电脑现在没连公司内网（在外面先连 VPN 或回到公司网络），或者公司域名不对。连上内网后点「现在读取」；域名不对就在下面改成公司主域名再读。` };
@@ -669,4 +676,4 @@ class CompanyAttendance {
   changed() { try { this.deps.onChanged?.(); } catch { /* 界面没开 */ } }
 }
 
-module.exports = { CompanyAttendance, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, scrubError, netFailMessage, shiftModeOf };
+module.exports = { CompanyAttendance, attendanceUrl, holidaysFrom, guessRecords, pagesToTry, apiPaths, maskPath, scrubError, netFailMessage, shiftModeOf };

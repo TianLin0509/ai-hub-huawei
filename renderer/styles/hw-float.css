@@ -107,7 +107,7 @@
 :root[data-hw-shell] body #app-container #app-toolbar #hub-version::after { content: attr(data-ver); font: 12px/18px var(--hw-font-num); font-variant-numeric: tabular-nums; }
 :root[data-hw-shell] body #app-container #app-toolbar #hub-version:is(:empty, [data-ver=""]) { display: none; }
 :root[data-hw-shell] body #app-container #app-toolbar #hub-version::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--hw-green); flex: none; }
-:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb[data-mode="view"] { display: flex !important; color: var(--hw-text-1); font-weight: 600; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb[data-mode="view"] { display: flex !important; color: var(--hw-text-1); font-weight: 600; flex: none; overflow: hidden; }
 :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb { max-width: none; flex: 0 1 auto; min-width: 0; }
 @media (max-width: 1279px) {
   :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { display: flex; }
@@ -209,6 +209,12 @@
    面包屑保底 140px，窄时先藏 Agent 标识，工作目录段截到 96px 并先于会话名收缩（Issue #1008：目录名一直看得见）。右侧按钮区不动。 ---------- */
 :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { flex: 0 1 auto; min-width: max-content; }
 :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity > * { flex: none; }
+/* 主页等整页视图（#2848）：品牌区原来不许收缩，窄窗时视图名被挤成 0 宽、文字压到搜索框底下。
+   窄窗（<1280）时也可收缩到自身内容宽度；宽屏不变，品牌区仍与「左栏 + 会话栏」对齐 */
+@media (max-width: 1279px) {
+  :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb[data-mode="view"]) #hub-identity { flex: 0 1 auto; min-width: max-content; }
+  :root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb[data-mode="view"]) #hub-identity > * { flex: none; }
+}
 :root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { max-width: none; min-width: 140px; flex: 0 1 auto; }
 @media (max-width: 1439px) {
   :root[data-hw-shell][data-hw-rail="wide"] body #app-container #app-toolbar #toolbar-crumb .crumb-agent { display: none; }

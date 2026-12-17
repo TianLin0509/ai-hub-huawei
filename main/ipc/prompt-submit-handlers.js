@@ -129,8 +129,11 @@ function registerPromptSubmitIpc(ipcMain, deps) {
 
   handleGated('claude-native:set-model', async (_event, request = {}) => {
     const native = sessionManager.getNativeClaude?.(request.sessionId);
-    if (!native || !require('../../core/model-options').isClaudeModelSelection(request.modelId)) {
-      return { ok: false, error: '无法为当前 Claude 会话选择该模型' };
+    if (!native) return { ok: false, error: '这个会话的 Claude 连接已断开，重开会话后再切换模型' };
+    // 公司版线路（API 网关、公司模型、自有接口、本机 CLI 配置）认线路模型表，与终端切换同一口径（core/session-route-models.js）；
+    // 原来只认 claude-* 名字，网关会话点 glm / qwen 一律被拒（2026-12-17）。
+    if (!require('../../core/session-route-models').claudeSwitchAllowed(sessionManager.getSession?.(request.sessionId), request.modelId)) {
+      return { ok: false, error: '无法为当前 Claude 会话选择该模型：它不在这个会话线路的模型表里' };
     }
     try {
       await native.setModel(request.modelId);

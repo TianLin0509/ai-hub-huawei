@@ -354,7 +354,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   }
   function bodyHtml() {
     if (!status.records.length) {
-      return `<div class="att-empty"><h2>还没有考勤数据</h2><p>${busySince && status.lastResult?.edgeUnavailable ? `登录窗口已打开：在窗口里登录好会自动关掉并读取考勤。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.syncing || busySince ? `正在用 Edge 免密打开考勤页读取最近 8 天，通常十几秒，最长约 3 分钟。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.lastResult?.needsLogin ? '' : esc(status.lastResult?.error || '开启后每天会在后台读一次；也可以现在就读。')}</p>
+      return `<div class="att-empty"><h2>还没有考勤数据</h2><p>${busySince && status.lastResult?.edgeUnavailable ? `登录窗口已打开：在窗口里登录好会自动关掉并读取考勤。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.syncing || busySince ? `正在用 Edge 免密打开考勤页读取最近 8 天，通常十几秒，最长约 5 分钟。<span data-att-elapsed>已用 ${elapsed()} 秒</span>` : status.lastResult?.needsLogin ? '' : esc(status.lastResult?.error || '开启后每天会在后台读一次；也可以现在就读。')}</p>
         ${loginHintHtml(false)}
         ${(status.lastResult?.needsDomain && !status.settings?.domain) || status.lastResult?.dnsFail ? domainRow() : ''}
         ${status.lastResult?.triedPages || (status.lastResult && !status.lastResult.ok && status.settings?.page && status.settings.page !== 'auto') ? `<div class="att-row"><span>考勤页</span>${pageSelect(status.settings?.page, 'quickPage')}<button type="button" class="att-btn primary" data-att="quick-page">保存并读取</button></div>` : ''}
@@ -558,7 +558,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   async function load() { status = await call('status'); render(); }
 
   async function action(name, el) {
-    if (name === 'sync') { el.disabled = true; showMessage?.('正在读取考勤，通常半分钟，最长约 3 分钟'); try { status = await call('sync'); render(); const r = status.lastResult; showMessage?.(r?.ok ? `读到 ${r.got} 天，新增 ${r.added}、更新 ${r.updated}` : '读取失败：' + (r?.error || '')); } finally { el.disabled = false; } return; }
+    if (name === 'sync') { el.disabled = true; showMessage?.('正在读取考勤，通常半分钟，最长约 5 分钟'); try { status = await call('sync'); render(); const r = status.lastResult; showMessage?.(r?.ok ? `读到 ${r.got} 天，新增 ${r.added}、更新 ${r.updated}` : '读取失败：' + (r?.error || '')); } finally { el.disabled = false; } return; }
     if (name === 'quick-domain') {
       const v = page.querySelector('[data-f="quickDomain"]').value.trim();
       if (!v) { showMessage?.('填一下公司邮箱或域名'); return; }

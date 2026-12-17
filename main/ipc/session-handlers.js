@@ -625,7 +625,7 @@ function registerSessionIpc(ipcMain, deps) {
   const cardRelay = new (require('../../core/card-relay').CardRelay)({
     sessions: { getRaw: id => sessionManager.sessions?.get(id), updateMeta: (id, fields) => sessionManager.updateSessionMeta(id, fields) },
     restart: id => restartAuthorizedSession(id, null, { relaunch: true, cardSwitch: true }),
-    notify: (sessionId, level, message) => sendToRenderer('session-notice', { sessionId, level, persistent: level === 'error', message }),
+    notify: (sessionId, level, message, extra) => sendToRenderer('session-notice', { sessionId, level, persistent: level === 'error', ...extra, message }),
     onSwitch: (sessionId, phase, terminal) => sendToRenderer('card-relay-switch', { sessionId, phase, terminal }),
     ...(Number(process.env.AI_HUB_CARD_TERMINAL_KEEP_MS) > 0 ? { keepMs: Number(process.env.AI_HUB_CARD_TERMINAL_KEEP_MS) } : {}),
   });
@@ -937,28 +937,8 @@ function registerSessionIpc(ipcMain, deps) {
 
   // 经本机反代的会话可切的模型：API 网关会话按网关模型表（2026-11-19），公司模型会话按公司模型表。
   // 多源（R2）：只列这个会话所属 API 源已勾选展示的模型（没有 companyGatewayId 的老会话 = 默认源）。
-  const proxyModelIds = session => session?.companyUpstream === 'gateway'
-    ? require('../../core/company-model-proxy').gatewayShownIds(require('../../core/data-dir').getHubDataDir(), session.companyGatewayId)
-    : require('../../core/company-model-proxy').MODEL_IDS;
-
-  // 自有接口（公司版 providers.<kind>.backend = api）的模型表：默认模型 + 可选模型（R45 起一个接口可配多个）。
-  // 全局线路此刻切到了公司模型 / 网关时，自有接口留在 own_api 里，ownSource 两种情况都读得到（R49 审查 P1-1）。
-  const ownApiModelIds = (kind = 'claude') => {
-    try {
-      const o = require('../../core/company-api-config').ownSource(require('../../core/hub-config').readConfigJsonForUpdate(), kind);
-      return [...new Set([o.model, ...(o.models || [])].filter(Boolean))];
-    } catch { return []; }
-  };
-  // 公司版会话在会话内能切到的模型（prepare 与 confirm 共用一个口径，R49 审查 P1-1）：
-  // 公司模型 / 网关 → 反代模型表；沿用本机 CLI 配置或命名 API 账号 → 本机目录 / 账号模型表；自有接口 → 它的模型表。
-  // 返回 null 表示不是公司版线路，按 CLI 官方模型名校验。
-  function companySwitchModels(session, kind) {
-    if (!session || !['codex', 'claude'].includes(kind)) return null;
-    if (session.companyRoute === 'proxy') return proxyModelIds(session);
-    if (session.companyRoute === 'local' || session.cliApiProfileId) return localCliModels(session).models.map(model => model.id);
-    if (session.companyRoute === 'api') return ownApiModelIds(kind);
-    return null;
-  }
+  // 公司版各线路的会话内模型表：与卡片（claude-native:set-model）共用 core/session-route-models.js。
+  const { companySwitchModels, localCliModels } = require('../../core/session-route-models');
 
   ipcMain.handle('prepare-session-model-switch', async (_event, payload = {}) => {
     const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : '';
@@ -1028,22 +1008,6 @@ function registerSessionIpc(ipcMain, deps) {
     return { ok: true, preference: await restoreClaudePreferenceGuard(sessionId, { waitForWrite: false }) };
   });
 
-  function localCliModels(session) {
-    const kind = String(session?.kind || '').replace(/-resume$/, '');
-    if ((session?.companyRoute !== 'local' && !session?.cliApiProfileId) || !['codex', 'claude'].includes(kind)) throw new Error('这个会话没有选择沿用本机 CLI 配置');
-    if (session.cliApiProfileId) {
-      const profiles = require('../../core/cli-api-profiles');
-      const profile = profiles.readConnection(kind, session, require('../../core/data-dir').getHubDataDir());
-      // 这个 API 账号配了多个模型：会话内模型菜单列全部（同一个接口地址才列，R45-3 审查 P2-1）。
-      let current = null;
-      try { current = profiles.profiles(require('../../core/hub-config').readConfigJsonForUpdate(), kind).find(p => p.id === profile.id); } catch { current = null; }
-      const ids = [...new Set([profile.model, ...(current && current.baseURL === profile.baseURL && Array.isArray(current.modelList) ? current.modelList : [])].filter(Boolean))];
-      return { ok: true, models: ids.map(id => ({ id, label: id })), defaultModel: profile.model };
-    }
-    const configDir = kind === 'codex' ? session.codexRuntimeHome || (session.codexSessionsRoot ? require('path').dirname(session.codexSessionsRoot) : undefined)
-      : session.claudeConfigDir || session.claudeRuntimeHome;
-    return require('../../core/local-cli-models').readLocalCliModels(kind, { configDir });
-  }
   ipcMain.handle('session:local-models', (_event, payload = {}) => {
     try {
       const session = sessionManager.getSession(payload.sessionId);

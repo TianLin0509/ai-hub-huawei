@@ -23,11 +23,13 @@ function bump(dataDir, feature, key) {
   } catch { /* 计数失败不影响功能 */ }
 }
 
-function canFallback(r, { readOnly = false } = {}) {
+// pageMiss（2026-12-17 考勤读取失败）：只读取数时页面打开了、不是登录页，却认不出要的数据（如考勤页等满 90 秒没出现「打卡记录」）。
+// 登录中心临时页只搬了门户与单点 Cookie，和本机 Edge 的完整登录态不同；只读可安全重试，所以换复制本机 Edge 登录态再读一次。
+function canFallback(r, { readOnly = false, pageMiss = false } = {}) {
   return !!r && !r.ok && !r.paused && !r.aborted && !r.uncertain && !r.sent && !r.netError
     && !r.evalInterrupted && r.writePhaseEntered !== true
     && (r.writePhaseEntered === false || readOnly)
-    && (r.needsLogin === true || r.launchFailed === true || (readOnly && r.busy === true));
+    && (r.needsLogin === true || r.launchFailed === true || (readOnly && (r.busy === true || (pageMiss && r.pageMiss === true))));
 }
 
 function pausedResult(center) {
@@ -45,7 +47,8 @@ async function routeW3({ center, feature, shared, legacy, readOnly = false, data
   }
   if (first?.ok) { bump(dataDir, feature, 'center'); return first; }
   // 只有「明确没登上」或「Edge 根本没起来」才兜底；写阶段已进入、结果未知、网络错误一律不重发（设计审 Codex ⑤、Antigravity P0-2.1）。
-  if (!canFallback(first, { readOnly })) {
+  const missOk = readOnly && feature === 'attendance';
+  if (!canFallback(first, { readOnly, pageMiss: missOk })) {
     bump(dataDir, feature, 'failed');
     if (!readOnly && first?.writePhaseEntered !== false && !first?.paused) return { ...first, ok: false, uncertain: true };
     return first;
@@ -55,9 +58,14 @@ async function routeW3({ center, feature, shared, legacy, readOnly = false, data
   if (pausedAfterClose) return pausedAfterClose;
   if (!closed) return first;
   let second = null;
-  try { second = await legacy(first.busy ? { edgeWaitMs: BUSY_EDGE_WAIT_MS } : undefined); } catch (e) { second = { ok: false, error: e.message }; }
+  const legacyOpts = first.busy ? { edgeWaitMs: BUSY_EDGE_WAIT_MS } : (missOk && first.pageMiss ? { timeoutMs: PAGE_MISS_RETRY_MS } : undefined);
+  try { second = await legacy(legacyOpts); } catch (e) { second = { ok: false, error: e.message }; }
   if (second?.ok) { bump(dataDir, feature, 'legacy'); return second; }
   bump(dataDir, feature, 'failed');
+  // 登录中心已登上、只是页面认不出数据（pageMiss），兜底那趟却停在登录页或没起来：报前一次（页面停在哪），不误报成「要登录」。
+  if (missOk && first.pageMiss && (!second || second.needsLogin || second.unavailable)) return first;
+  // 登录中心没登上、兜底那趟登上了却认不出打卡记录：报兜底那次（带页面诊断），不误报「要登录」、不挡自动换 OD 页（审查 P1-4）。
+  if (missOk && first.needsLogin && !first.paused && second?.pageMiss) return second;
   return first.needsLogin || first.busy ? first : (second || first);
 }
 
@@ -118,5 +126,8 @@ function pageAsEdge(page) {
     },
   };
 }
+
+// pageMiss 兜底那趟的取数期限：真机复制登录态 6–11 秒读到，45 秒留足余量，也不长时间占着无头 Edge 名额（审查 P1-3）。
+const PAGE_MISS_RETRY_MS = 45000;
 
 module.exports = { routeW3, canFallback, pausedResult, bump, setCenter, centerEnabled, centerRunInEdge, getCenter, signOutSignal, pageAsEdge, BUSY_EDGE_WAIT_MS };

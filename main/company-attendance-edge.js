@@ -41,7 +41,7 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 const LOGIN_GRACE_MS = 25000;
 const PAGE_STATE = `(() => { const t = document.body ? document.body.innerText : '';
   const errorPage = location.protocol === 'chrome-error:' || location.host === 'chromewebdata';
-  return { host: location.host, title: document.title.slice(0, 40), textLength: t.length, hasPassword: !!document.querySelector('input[type=password]'), hasQr: /扫码登录|二维码/.test(t.slice(0, 3000)), hasCardTab: t.includes('打卡记录'),
+  return { host: location.host, path: (location.pathname + location.hash).slice(0, 60), title: document.title.slice(0, 40), textLength: t.length, hasPassword: !!document.querySelector('input[type=password]'), hasQr: /扫码登录|二维码/.test(t.slice(0, 3000)), hasCardTab: t.includes('打卡记录'),
     errorPage, netError: errorPage ? ((t.match(/(?:^|[^A-Z_])((?:ERR|DNS_PROBE)_[A-Z_]+)/) || [])[1] || '') : '' }; })()`;
 // 停在 Edge 自己的「无法访问此页面」错误页（断网、没连内网、代理出错）：停够这么久就直接报网络原因，不再空等到 90 秒（审查 P1-2）。
 const ERROR_PAGE_MS = 8000;
@@ -56,6 +56,29 @@ function edgeReady(env = process.env, find = findEdge) {
   if (!['Local State', 'Default/Network/Cookies', 'Default/Preferences'].some((f) => fs.existsSync(path.join(src, f)))) return { ok: false, reason: '本机没有 Edge 用户资料' };
   return { ok: true };
 }
+// 超时没认出打卡记录时，留一份「页面停在哪」的摘要写进失败原因（2026-12-17 考勤页读取失败排查：以前只说「没有出现打卡记录」，
+// 看不出是停在登录页、空白页还是考勤页改版）。审查 P0：不输出页面原文——标题和标签只报命中了下面哪些固定界面词，
+// 路径只留纯字母段，接口只留纯字母的末两段，状态只留 3 位数字或固定错误名（不会带出姓名、工号、令牌）。
+const UI_WORDS = ['打卡记录', '我的考勤', '考勤', '登录', '扫码', '验证码', '二次验证', '无权限', '没有权限', '系统维护', '系统升级', '系统繁忙', '系统错误', '系统异常', '维护', '升级', '稍后', '网络', '超时',
+  '出错', '错误', '异常', '失败', '公告', '通知', '新版', '旧版', '刷新', '重试', '首页', '非雇员服务时长', '我的申请', '工作日历'];
+const PAGE_DIAG = `(() => { const words = ${JSON.stringify(UI_WORDS)};
+  const t = document.body ? document.body.innerText : ''; const title = document.title || '';
+  return { labels: words.filter((w) => t.includes(w)).slice(0, 10), titleWords: words.filter((w) => title.includes(w)).slice(0, 3) }; })()`;
+// 路径段复用考勤服务的 maskPath（复审 P0：纯字母的姓名拼音、令牌单看字符种类分不出）：只有能整段拆成常见接口用词的段原样保留，
+// 紧跟身份名词（user、session、profile…）的段和拆不开的段都换成 *。
+const maskSegs = (segs) => require('../core/company-attendance/service').maskPath(segs);
+const KNOWN_HOST = /^(hr|login|sso|uniportal|w3login|w3|kwe|portal)$/;
+const hostTag = (h) => { const first = String(h || '').split('.')[0].toLowerCase(); return KNOWN_HOST.test(first) ? first : '其他'; };
+// 页面路径：路径段 + 哈希路由（去掉 ? 之后的参数），逐段过 maskPath。
+const cleanPath = (p) => { const [pathPart, hash = ''] = String(p || '').split('#'); const segs = (v) => maskSegs(v.split('?')[0].split('/').filter(Boolean)).join('/');
+  return `/${segs(pathPart)}${hash ? '#/' + segs(hash) : ''}`.slice(0, 60); };
+const shortApi = (u) => { try { const x = new URL(u); return `${hostTag(x.host)}:${maskSegs(x.pathname.split('/').filter(Boolean)).slice(-2).join('/')}`; } catch { return '?'; } };
+// 页面明说系统出错、维护（复审 P1：登录主机返回 200 的维护页不能当成要登录）。
+// 复核 r3：只认明确的系统故障短语；二次验证页上常见的「稍后」「错误」不算（验证码已发送请稍后、验证码错误）。
+const SYS_WORDS = ['系统维护', '系统升级', '系统繁忙', '系统错误', '系统异常'];
+const subNetErr = (t) => { const m = String(t || '').match(/ERR_([A-Z_]{2,40})/); return m ? m[1].toLowerCase() : '失败'; };
+// 单点登录相关主机：连续停留够登录宽限期（且没有密码框：免密没走完或要二次验证）才算「要登录」。
+const LOGIN_HOST = /^(login|sso|uniportal|w3login)\./i;
 const CLICK_CARD = `(() => { const els = [...document.querySelectorAll('a,button,span,div,li')].filter(e => e.childElementCount === 0 && (e.innerText || '').trim() === '打卡记录');
   if (!els.length) return false; els[0].click(); return true; })()`;
 
@@ -84,16 +107,25 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
       if (!page) await delay(300);
     }
     if (!page) throw new Error('无头 Edge 没有启动');
-    const watch = new Map();
+    const watch = new Map(), xhr = new Map(), badApis = [];
+    let docStatus = 0;
+    const addBad = (x) => { if (badApis.length < 6 && !badApis.includes(x)) badApis.push(x); };
     let send = null, hcListen = null;
     cdp = await connect(page.webSocketDebuggerUrl, { onEvent: async (m) => {
       if (hcListen) hcListen(m);
       if (m.method === 'Network.requestWillBeSent') {
         const r = m.params.request || {};
+        if (/^(XHR|Fetch)$/.test(String(m.params.type || '')) && xhr.size < 400) xhr.set(m.params.requestId, String(r.url || ''));
         if (KEEP_API.test(String(r.url || '')) && r.postData) posts.set(m.params.requestId, String(r.postData).slice(0, 2000));
+      } else if (m.method === 'Network.loadingFailed' && xhr.has(m.params.requestId)) {
+        if (!m.params.canceled) addBad(`${shortApi(xhr.get(m.params.requestId))} ${subNetErr(m.params.errorText)}`);
+        xhr.delete(m.params.requestId);
       } else if (m.method === 'Network.responseReceived') {
         const u = String(m.params.response?.url || '');
         const code = Number(m.params.response?.status || 200);
+        if (xhr.has(m.params.requestId)) { if (code >= 400) addBad(`${shortApi(u)} ${code}`); xhr.delete(m.params.requestId); }
+        // 主文档（含单点登录页）的 HTTP 状态：5xx/4xx 时停在登录主机不算「要登录」，按系统出错报（审查 P2-1）。
+        if (m.params.type === 'Document') docStatus = code >= 400 ? code : 0;
         if (KEEP_API.test(u) && /json/i.test(m.params.response?.mimeType || '') && code >= 200 && code < 300) watch.set(m.params.requestId, u);
       } else if (m.method === 'Network.loadingFinished' && watch.has(m.params.requestId)) {
         const u = watch.get(m.params.requestId); watch.delete(m.params.requestId);
@@ -102,7 +134,11 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
         try {
           const text = b.result.base64Encoded ? Buffer.from(b.result.body, 'base64').toString('utf8') : b.result.body;
           const json = JSON.parse(text);
-          if (CARD_API.test(u)) result.records = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
+          if (CARD_API.test(u)) {
+            result.records = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
+            // 接口回了业务错误（没有逐日数组）：记下状态码，失败原因里能看出是考勤系统那边出错。
+            if (!result.records) addBad(`${shortApi(u)} 返回无数据${/^\d{3}$/.test(String(json?.status)) ? '（' + json.status + '）' : ''}`);
+          }
           if (HOLIDAY_API.test(u)) result.holidays = Array.isArray(json) ? json : (Array.isArray(json?.data) ? json.data : null);
           try { extras.collect(extra, u, json, post); } catch { /* 补充数据认不出不影响打卡记录 */ }
         } catch { /* 不是 JSON */ }
@@ -114,7 +150,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     const nav = await send('Page.navigate', { url });
     navigated = true;
     let netError = netCode(nav?.result?.errorText);
-    let st = {}, clicked = false, loginSince = 0, stuck = 0, errorSince = netError ? Date.now() : 0;
+    let st = {}, clicked = false, loginSince = 0, loginHostSince = 0, stuck = 0, errorSince = netError ? Date.now() : 0;
     // 域名解析不到（不在内网、域名不对）：导航当场就知道，等多久都一样，直接报（复审 P1）。
     if (/ERR_NAME_NOT_RESOLVED|ERR_NAME_RESOLUTION_FAILED/.test(netError)) { result.netError = netError; result.error = `考勤页没有打开（${netError}）`; }
     while (!result.error && Date.now() < deadline) {
@@ -133,6 +169,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
         continue;
       }
       errorSince = 0;
+      loginHostSince = LOGIN_HOST.test(String(st.host || '')) ? (loginHostSince || Date.now()) : 0;
       if (st.hasPassword || st.hasQr) {
         loginSince = loginSince || Date.now();
         if (Date.now() - loginSince >= loginGraceMs) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; break; }
@@ -156,8 +193,35 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     if (extra.shift || extra.forms.length || extra.stats.length) result.extras = extra;
     if (result.records) { result.ok = true; result.error = ''; }
     else if (result.error) { /* 已写明原因 */ }
-    else if (!result.needsLogin && loginSince) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; }
-    else if (!result.needsLogin) result.error = clicked ? '打开了打卡记录，但没收到数据' : '考勤页没有出现「打卡记录」';
+    else if (errorSince || st.errorPage) {
+      // 期限前不足 8 秒才落到 Edge 错误页：仍按「没打开」报网络原因，不算页面认不出（审查 P1-2）。
+      result.netError = netError || st.netError || 'ERR_FAILED';
+      result.error = `考勤页没有打开（停在 Edge 的错误页${netError ? '，' + netError : ''}）`;
+    } else if (!result.needsLogin && loginSince) { result.needsLogin = true; result.error = `需要登录（停在 ${st.host || '登录页'}）`; }
+    else if (!result.needsLogin) {
+      // 页面停在哪：只取固定界面词（3 秒上限，连接断了不取）。
+      let d = {};
+      if (!cdp.closed && !edge.closed && !signal?.aborted) {
+        try { d = (await Promise.race([send('Runtime.evaluate', { expression: PAGE_DIAG, returnByValue: true }), delay(3000).then(() => null)]))?.result?.result?.value || {}; } catch { /* 取不到就不带 */ }
+      }
+      const labels = Array.isArray(d.labels) ? d.labels.filter((w) => UI_WORDS.includes(w)) : [];
+      const titleWords = Array.isArray(d.titleWords) ? d.titleWords.filter((w) => UI_WORDS.includes(w)) : [];
+      const sysErr = [...labels, ...titleWords].some((w) => SYS_WORDS.includes(w));
+      if (loginHostSince && !docStatus && !sysErr && Date.now() - loginHostSince >= loginGraceMs) {
+        // 等满期限仍停在单点登录主机上（没有密码框：免密登录没走完、或要二次验证）：按「要登录」报，路由会换复制本机 Edge 登录态再试。
+        result.needsLogin = true; result.error = `需要登录（停在 ${st.host}，免密登录没有完成）`;
+      } else {
+      // 考勤页打开了但认不出打卡记录：带上页面停在哪，路由据 pageMiss 换复制本机 Edge 登录态再读一次（只读，可安全重试）。
+      const host = st.host ? hostTag(st.host) : '';
+      const path0 = host ? cleanPath(st.path) : '';
+      const where = [host ? `${host} ${path0}` : '', titleWords.length ? `标题含：${titleWords.join('、')}` : '',
+        docStatus ? `页面返回 ${docStatus}` : '', labels.length ? `页面上有：${labels.join('、')}` : (st.textLength === 0 ? '页面是空白的' : '页面上没有认得的界面词'),
+        badApis.length ? `出错的接口：${badApis.join('、')}` : ''].filter(Boolean).join('；');
+      result.pageMiss = true;
+      result.diag = { host, path: path0, titleWords, labels, badApis: badApis.slice() };
+      result.error = (clicked ? '打开了打卡记录，但没收到数据' : '考勤页没有出现「打卡记录」') + (where ? `（${where}）` : '');
+      }
+    }
     if (result.ok && alsoHicampus && !signal?.aborted) {
       let req = null;
       try { req = await alsoHicampus(result); } catch { /* 算不出就不顺路取 */ }
