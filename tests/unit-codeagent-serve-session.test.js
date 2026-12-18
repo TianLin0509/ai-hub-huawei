@@ -142,6 +142,118 @@ async function setup(t, extra = {}, { autoStart = true, refs = 0 } = {}) {
 }
 
 const prepare = { prepareOnInput: true, prefetchProvider: true };
+
+test('共享首问 202 后无开工事件：两次核空并等到停止才重发一次，未确认不补发', async t => {
+  const run = async scenario => {
+    const { session, serve } = await setup(t, { acquireSharedHost: () => serve }, { autoStart: false });
+    serve.retirement = new (require('../core/codeagent-serve-retirement').SessionRetirement)();
+    serve.messageList = true;
+    const notices = [];
+    session.on('state', s => { if (s.receiptProgress && notices.at(-1) !== s.receiptProgress) notices.push(s.receiptProgress); });
+    await session.start();
+    if (scenario === 'silent') serve.silentAbort = true;
+    if (['queued', 'stop'].includes(scenario)) serve.deferAbort = reply => { reply(); serve.idle(); };
+    if (scenario === 'record') serve.messages.set('u', { info: { role: 'user', id: 'u' } });
+    if (scenario === 'id') serve.promptResponse = { message_id: 'already-received' };
+    if (scenario === 'success') serve.onPrompt = () => {
+      if (serve.promptCount === 2) { serve.busy(); serve.reply('完成'); serve.idle(); }
+    };
+    const sent = session.send('检查本轮进度');
+    const prompts = () => serve.calls.filter(x => x.path.endsWith('/prompt_async'));
+    const stops = () => serve.calls.filter(x => x.path.endsWith('/abort'));
+    if (['record', 'id'].includes(scenario)) {
+      await wait(11000);
+      assert.notEqual(session.runtime.submission.status, 'unknown');
+      assert.equal(stops().length, 0);
+      serve.busy(); serve.reply('完成'); serve.idle();
+      assert.equal((await sent).ok, true);
+      return;
+    }
+    if (scenario === 'success') {
+      assert.equal((await sent).ok, true);
+      await until(() => !session.active, '第二次收到回答');
+      assert.equal(session.history.size, 1);
+      assert.equal(stops().length, 1);
+    } else if (scenario === 'missing') {
+      await assert.rejects(sent, { notSent: true, message: /两次都没收到/ });
+      assert.equal(session.active, null);
+      assert.equal(session.runtime.submission.status, 'rejected');
+      assert.equal(stops().length, 2);
+    } else {
+      await assert.rejects(sent, /核对后台记录/);
+      assert.equal(session.runtime.submission.status, 'unknown');
+      assert.equal(session.runtime.state, 'unknown');
+      assert.equal(stops().length, 1);
+      assert.equal(prompts().length, 1);
+      if (scenario === 'stop') {
+        await session.interrupt();
+        await until(() => !session.active, '用户要求停止后空闲确认');
+        assert.equal(session.runtime.state, 'interrupted');
+        return;
+      }
+      serve.busy(); serve.reply('迟到'); serve.idle();
+      await until(() => !session.active, '迟到结果仍可收尾');
+      assert.equal(session.runtime.state, 'completed');
+      assert.equal(prompts().length, 1, '迟到开工时原请求只执行一次');
+      return;
+    }
+    assert.equal(prompts().length, 2);
+    assert.deepEqual(prompts()[0].body, prompts()[1].body);
+    assert.equal(notices.filter(s => s.includes('正在重新发送一次')).length, 1);
+  };
+  await Promise.all(['success', 'missing', 'silent', 'queued', 'stop', 'record', 'id'].map(run));
+});
+
+test('共享后台第八张卡等候时停止或断流，不确认送达，不影响原终端事件', async t => {
+  const { session, serve } = await setup(t, { ackTimeoutMs: 50 }, { autoStart: false });
+  const { CodeAgentServeClient } = require('../core/codeagent-serve-client');
+  serve.retirement = new (require('../core/codeagent-serve-retirement').SessionRetirement)();
+  await session.start();
+  const clients = [];
+  t.after(() => clients.forEach(client => client.close()));
+  for (let i = 0; i < 7; i++) {
+    const c = new CodeAgentServeClient({ host: serve, cwd: process.cwd() });
+    clients.push(c);
+    await c.start();
+    c.sessionId = 'other-' + i;
+    c.request('session/prompt', { sessionId: c.sessionId, prompt: [] }).catch(() => {});
+  }
+  await until(() => serve.promptCount === 7, '前七路发出');
+  const original = session.client;
+  const send = () => session.send('请检查第八路').then(() => assert.fail('未发送却确认送达'), e => {
+    assert.equal(e.notSent, true);
+    assert.equal(!!e.uncertain, false);
+  });
+  const first = send();
+  await until(() => original.pending, '第八路等待');
+  assert.equal(session.runtime.receiptQueued, true);
+  assert.equal(session.runtime.receiptProgress, '排队中 · 前面 7 个在答');
+  await wait(165);
+  assert.notEqual(session.runtime.submission.status, 'unknown', '排队不能触发提交确认超时');
+  session.tickLiteWatch(Date.now() + 600000);
+  assert.equal(session.runtime.liteWatch ?? null, null);
+  const click = { epoch: session.runtime.epoch, turnId: session.runtime.turnId };
+  assert.equal((await session.cancelQueuedPrompt({ ...click, epoch: click.epoch - 1 })).ok, false);
+  assert.equal((await session.cancelQueuedPrompt({ ...click, turnId: 'other' })).ok, false);
+  assert.equal((await session.cancelQueuedPrompt(click)).ok, true);
+  await first;
+  assert.equal(session.runtime.receiptQueued, false);
+  assert.equal(session.runtime.submission.status, 'rejected');
+  assert.notEqual([...session.history.values()].at(-1).promptDelivered, true);
+  const seq = original.statusSeq || 0;
+  serve.idle();
+  await until(() => original.statusSeq > seq, '原事件流继续接收');
+  const second = send();
+  const pending = await until(() => original.pending, '再次等待');
+  assert.equal((await session.cancelQueuedPrompt(click)).ok, false);
+  assert.equal(pending.cancelled, false);
+  original.sse.destroy();
+  await second;
+  assert.equal(pending.transcriptTimer, undefined);
+  assert.equal(pending.recoveryTimer, undefined);
+  assert.equal(serve.promptCount, 7);
+  assert.equal(serve.calls.some(x => x.path.endsWith('/abort')), false);
+});
 test('保留未输入的空卡不占用共享后台，直接关闭也不多释放一次', async t => {
   const { serve, session } = await setup(t, { ...prepare,
     acquireSharedHost: () => assert.fail('关闭空卡不应启动后台'),

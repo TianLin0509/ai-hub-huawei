@@ -1269,12 +1269,14 @@ function createDshCardDriver({ id, kind, opts, cwd, env, scope }) {
   // 改了权限档再重启时，换到带新权限档启动的进程，历史目录不变（权限档是进程启动参数 DSH_PERMISSION_MODE）。完全放开的池名与以前相同。
   // 与启动环境的口径一致：自动会话（autonomous）不按所选权限档（acp-profiles dshPermission）。
   const permission = hosts.hostPermissionKey(opts.autonomous === true ? null : opts.permissionMode);
-  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
-    : hosts.acquireDshCardHost(scope + permission, { tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
+  const dataDir = getHubDataDir();
+  const assistantSessionId = opts.assistantMcpServers ? id : '';
+  const host = group ? hosts.acquireDshCardHost(hosts.groupChatHostScope(scope) + permission, { dataDir, assistantSessionId, capacity: 1, tagFor: index => `dshcard-${scope}-g${permission ? permission.slice(-1) : ''}${index}` })
+    : hosts.acquireDshCardHost(scope + permission, { dataDir, assistantSessionId, tagFor: index => `dshcard-${scope}-${permission ? permission.slice(-1) : ''}${index}` });
   try {
-    const tap = group ? path.join(getHubDataDir(), 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
+    const tap = group ? path.join(dataDir, 'acp', 'card-' + scope, `stream-${host.tag.replace(/[^\w.-]/g, '_')}.jsonl`) : null;
     const built = require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd, dshCardAcp: true, dshCardScope: scope, dshCardKeyTag: host.tag,
-      ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), getHubDataDir(), env);
+      ...(tap ? { dshStreamTap: tap } : {}) }, getConfig(), dataDir, env);
     host.setLaunch({ ...built.launch, cwd: built.home });
     // 原生 ACP 没有「权限模式」配置项；和终端方式一样的完全权限，由 permissionPolicy=bypass 逐次确认工具请求。
     return new (require('./dsh-card-session').DshCardSession)({ ...built, defaultMode: null, host, terminalLog: opts.dshTerminalLog || undefined,
@@ -3725,6 +3727,7 @@ class SessionManager extends EventEmitter {
         {...opts,id,cwd:spawnCwd},getConfig(),getHubDataDir(),sessionEnv))
       : structuredDshCard
       ? require('./channel/registry').structuredFactory(kind)({ scope: dshScopeLaunch.dshScope, dataDir: getHubDataDir(), terminalLog: dshTerminalLog || undefined,
+        assistantSessionId: opts.assistantMcpServers ? id : '',
         // 宿主按权限档分池（与旧卡片试点 createDshCardDriver 同口径；自动会话不按所选档）。
         permissionMode: opts.autonomous === true ? null : opts.permissionMode,
         buildOptions: extra => require('./dsh-cli-profile').buildDshCliOptions(kind, { ...opts, id, cwd: spawnCwd, ...extra }, dshLaunchConfig(), getHubDataDir(), sessionEnv) })

@@ -616,6 +616,28 @@ function registerConfigIpc(ipcMain, deps) {
       try { return { ok: true, proxy: await companyProxyService.restart() }; }
       catch (error) { return { ok: false, error: error.message, proxy: companyProxyService.status() }; }
     });
+    ipcMain.handle('company-proxy:verify-model', (_event, request) =>
+      require('./verify-source-model').verifySourceModel(request, companyProxyService, () => !!deps.lanPoolService?.client()?.enabled));
+    ipcMain.handle('company-proxy:personal-models', async () => {
+      if (deps.lanPoolService?.client()?.enabled) return { ok: false, code: 'shared' };
+      if (!companyProxyService) return { ok: false, code: 'not_ready' };
+      try {
+        const { configDir } = require('../../core/codeagent-config').resolveCodeAgentConfig(process.env);
+        if (!fs.existsSync(require('path').join(configDir, '.credentials.json'))) return { ok: false, code: 'login' };
+        const status = await companyProxyService.ensureReady({ timeoutMs: 60000 });
+        if (status?.state !== 'running') {
+          const pending = status?.state === 'starting' || status?.code === 'INITIALIZING';
+          return { ok: false, code: pending ? 'preparing' : 'not_ready' };
+        }
+        const r = await companyProxyService.request('/admin/personal-models', { method: 'POST', timeoutMs: 45000 });
+        if (!r?.ok) return { ok: false, code: r?.code || 'failed' };
+        const models = Array.isArray(r.models) ? r.models.filter(m => typeof m === 'string') : [];
+        if (!models.length) return { ok: false, code: 'empty' };
+        await companyProxyService.poll({ fresh: true });
+        clearSessionManagerConfigCache();
+        return { ok: true, models };
+      } catch { return { ok: false, code: 'failed' }; }
+    });
     ipcMain.handle('company-proxy:refresh-models', async () => {
       if (deps.lanPoolService?.client()?.enabled) return { ok: false, error: '共享模型的清单由主机那台电脑管理' };
       if (!companyProxyService) return { ok: false, error: '反代服务不可用' };

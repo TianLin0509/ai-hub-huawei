@@ -10,6 +10,39 @@ const { projectSlugOf } = require('./codeagent-transcript-dirs');
 const { parseAssistantContent, isClaudeTurnStopReasonTerminal } = require('./claude-transcript-parser');
 const { isSyntheticUserEntry } = require('./synthetic-user-filter');
 
+// 同一共享后台 8 张卡片一起起步时，最后一条可能只收到 202，没有消息编号，
+// 随后一直没有 busy，后台消息也为空。实测等到首答仍会丢，等一轮结束立即放下一条。
+// 以本代后台为界，不跨账号、进程或重启；不缓存正文、不重发。
+// 原包单后台连续提交 8 路，第 8 路超过 160 秒无后台记录；间隔 800ms、等 busy、
+// 等首答也都只有 7 份记录。等一轮结束再发，实测 8/8。只在此处调节同代在途上限。
+const SHARED_PROMPT_LIMIT = 7;
+const startingByHost = new WeakMap();
+function reservePromptStart(generation, pending) {
+  let pool = startingByHost.get(generation);
+  if (!pool) startingByHost.set(generation, pool = { active: 0, waiting: new Set() });
+  const take = () => {
+    pool.active++;
+    pending.releaseStart = () => {
+      pending.releaseStart = null;
+      pool.active--;
+      pool.waiting.values().next().value?.();
+    };
+  };
+  if (pool.active < SHARED_PROMPT_LIMIT) { take(); return null; }
+  pending.ahead = pool.active;
+  return new Promise(resolve => {
+    const leave = () => {
+      pending.ahead = 0;
+      pool.waiting.delete(admit);
+      pending.releaseStart = null;
+    };
+    const admit = () => { leave(); take(); resolve(true); };
+    const cancel = () => { leave(); resolve(false); };
+    pending.releaseStart = cancel;
+    pool.waiting.add(admit);
+  });
+}
+
 const PERMISSION_OPTIONS = [
   { optionId: 'once', name: '允许一次', kind: 'allow_once' },
   { optionId: 'always', name: '本会话都允许', kind: 'allow_always' },
@@ -664,8 +697,10 @@ class CodeAgentServeClient extends EventEmitter {
     // 缺口后的 delta 没有位置，只能等已证实的 SSE 全文事件重新建立起点。
     this.snapshotRequired = true;
     this.deltaReady.clear();
-    if (this.pending && !this.pending.recoveryTimer) this.armRecovery(this.pending);
-    if (this.pending) {
+    if (this.pending?.releaseStart && !this.pending.submitted) {
+      this.rejectBeforeSend('后台连接已断开，这条消息未发出。请重新连接后再发。');
+    } else if (this.pending) {
+      if (!this.pending.recoveryTimer) this.armRecovery(this.pending);
       // 断开前的出字不能证明新订阅在送内容：只认重订之后的。会话记录也只认断线之后新写的部分（aliveSize 起算）。
       this.pending.lastLiveAt = 0;
       this.pending.aliveNoted = false;
@@ -709,11 +744,11 @@ class CodeAgentServeClient extends EventEmitter {
     this.emit('turn-alive', { source });
   }
 
-  markUnknown(message = UNKNOWN_RESULT) {
+  markUnknown(message = UNKNOWN_RESULT, source) {
     if (!this.pending || this.pending.unknown) return;
     this.pending.unknown = true;
     // 保留 promise、轮次及 Stop，迟到终态仍归原轮；绝不把本地期限当服务端终态。
-    this.emit('turn-unknown', message);
+    this.emit('turn-unknown', message, source);
     // 结果不明期间继续看会话记录：后台答完了就按记录收尾（不是本地期限，是 CodeAgent 写下的终态）。
     if (this.pending) this.watchTranscript(this.pending);
   }
@@ -1005,7 +1040,18 @@ class CodeAgentServeClient extends EventEmitter {
   // 同一客户端只允许一个在途轮次。旧编号在本轮内只读，增量单独记，收尾才合入。
   // 避免每次追问都复制整个会话的历史，仍允许同一新消息分多段送达。
   rememberMessage(id) { (this.pending?.newMessages || this.messageIds).add(id); }
+  rejectBeforeSend(message, cancelled = false) {
+    const pending = this.pending;
+    if (!pending || pending.submitted) return;
+    this.releaseTurn();
+    clearTimeout(pending.timer);
+    clearTimeout(pending.recoveryTimer);
+    clearInterval(pending.transcriptTimer);
+    pending.reject(Object.assign(new Error(message), { notSent: true, cancelled }));
+  }
   releaseTurn() {
+    clearTimeout(this.pending?.receiptTimer);
+    this.pending?.releaseStart?.();
     if (this.pending?.newMessages) {
       for (const id of this.pending.newMessages) this.messageIds.add(id);
     }
@@ -1016,7 +1062,7 @@ class CodeAgentServeClient extends EventEmitter {
   _prompt({ sessionId, prompt, externalPrompt = false, requireTranscriptIdentity = false }) {
     if (this.pending) return Promise.reject(new Error('上一轮结果尚未确认，请在后台终端查看。'));
     return new Promise((resolve, reject) => {
-      const pending = { resolve, reject, round: ++this.round, sawBusy: false, error: null, cancelled: false, knownMessages: this.messageIds, newMessages: new Set(),
+      const pending = { resolve, reject, round: this.round, sawBusy: false, error: null, cancelled: false, knownMessages: this.messageIds, newMessages: new Set(),
         startedAt: Date.now(), promptText: '', lastLiveAt: 0, tokens: new Map(), requireTranscriptIdentity };
       this.pending = pending;
       this.snapshotRequired = false;
@@ -1049,8 +1095,6 @@ class CodeAgentServeClient extends EventEmitter {
         pending.sawBusy = true;
         pending.submitted = true;
         // 接管时不丢弃正在接收的终端事件；同一订阅重新绑定到本轮。
-        this.round -= 1;
-        pending.round = this.round;
         pending.adopted = true;
         pending.adoptedAt = adopting.at || 0;
         // 起点只在上一轮结束之后新写的那段里找：前几轮的同文提问读都读不到。
@@ -1058,14 +1102,34 @@ class CodeAgentServeClient extends EventEmitter {
         if (adopting.idle) setImmediate(() => this.finishTurn());
         return;
       }
-      // 发出前记下会话记录当时的长度：之后只在新写入的部分里找本轮提问，上一轮的问答再像也认不成本轮（审查 P1-2）。
-      pending.transcriptBase = this.transcriptSize();
-      if (requireTranscriptIdentity) this.emitTranscriptBinding(pending);
       const parts = (prompt || []).map((part, index) => (part.type === 'image'
         ? { type: 'file', mime: part.mimeType, filename: `image-${index}`, url: `data:${part.mimeType};base64,${part.data}` }
         : { type: 'text', text: part.text }));
-      // 新轮 POST 前切换订阅代次，旧连接队列里的回调不得作用于新轮。
-      this._subscribe(pending.round).then(() => {
+      // 等候时保留原订阅的代次，取消后终端仍能收到事件。执行超时从实际轮到时开始计算。
+      const wait = this.retirement && !externalPrompt && reservePromptStart(this.retirement, pending);
+      if (wait) {
+        clearTimeout(pending.timer);
+        this.emit('receipt-check', `排队中 · 前面 ${pending.ahead} 个在答`, true);
+      }
+      const subscribe = async () => {
+        if (wait) {
+          const admitted = await wait;
+          if (this.closed || this.pending !== pending) return;
+          if (!admitted) return this.rejectBeforeSend('已取消排队，这条消息未发出。', true);
+          pending.startedAt = pending.admittedAt = Date.now();
+          pending.timer = setTimeout(expire, this.pendingTimeoutMs);
+          pending.timer.unref?.();
+          this.emit('receipt-check', '');
+          if (this.serveStatus === 'busy') return this.rejectBeforeSend('后台终端正在处理其他消息，这条未发出。请稍后再发。');
+        }
+        // 发出前才记录起点并切换订阅，排队期间的终端提问不能认作本轮。
+        pending.transcriptBase = this.transcriptSize();
+        if (requireTranscriptIdentity) this.emitTranscriptBinding(pending);
+        if (this.closed || this.pending !== pending) return;
+        pending.round = ++this.round;
+        await this._subscribe(pending.round);
+      };
+      subscribe().then(() => {
         if (this.closed || this.pending !== pending) return null;
         pending.submitted = true;
         // 思考强度：模型清单标明不支持思考的不发（审查 P1-4）；发了被 serve 以 4xx 拒收就去掉它重发一次，并记住这个模型不支持。
@@ -1087,6 +1151,10 @@ class CodeAgentServeClient extends EventEmitter {
           });
         }).then(res => {
           // 会议伴侣：serve 因图片拒收（400/406/415/422 或回复里明说图片）时，本轮去掉图片、补一句说明重发一次；不做别的兜底。
+          if (res.status === 202 && !externalPrompt) {
+            const acceptedThinking = this.thinkingSupported === false ? null : thinking;
+            require('./codeagent-prompt-receipt').watchReceipt(this, pending, res, () => post(acceptedThinking));
+          }
           const images = parts.filter(part => part.type === 'file').length;
           if (!this.dropImagesOnReject || !images || !res || this.pending !== pending || this.closed) return res;
           if (![400, 406, 415, 422].includes(res.status) && !(res.status >= 400 && res.status < 500 && /image|图片|mime|vision/i.test(String(res.text || '')))) return res;
@@ -1209,6 +1277,10 @@ class CodeAgentServeClient extends EventEmitter {
   }
   async notify(method, params = {}) {
     if (method !== 'session/cancel') return;
+    if (this.pending?.releaseStart && !this.pending.submitted) {
+      this.rejectBeforeSend('已停止，这条消息未发出。', true);
+      return;
+    }
     if (this.pending) this.pending.cancelled = true;
     const res = await this.call('POST', `/api/v2/session/${encodeURIComponent(params.sessionId)}/abort${this.query}`, {});
     if (res.status >= 300 || !res.status) throw new Error(`停止失败：${res.status} ${res.text.slice(0, 120)}`);
@@ -1340,6 +1412,8 @@ class CodeAgentServeClient extends EventEmitter {
       case 'session.idle': this.onIdle(); break;
       case 'session.error':
         if (this.pending && !this.pending.staleTail) {
+          // 核对未收件时 Hub 主动要求后台停止。只在仍无执行证据、用户也没按停止时忽略其取消回显。
+          if ((p.error?.name === 'MessageAbortedError' || p.result === 'aborted') && this.pending.receiptStopping?.()) break;
           this.pending.sawBusy = true;
           if (p.error?.name === 'MessageAbortedError' || p.result === 'aborted') this.pending.cancelled = true;
           else {
@@ -1553,7 +1627,7 @@ class CodeAgentServeClient extends EventEmitter {
   }
   finishTurn() {
     const pending = this.pending;
-    if (!pending || !pending.sawBusy || pending.staleTail) return;
+    if (!pending || pending.staleTail || (!pending.sawBusy && !(pending.receiptUnconfirmed && pending.cancelled))) return;
     this.releaseTurn();
     this.idleSize = this.transcriptSize();
     // 主轮结束时还没收到结束信号的子任务一并收起，进度不一直挂着。
@@ -1576,6 +1650,7 @@ class CodeAgentServeClient extends EventEmitter {
     this.retirement?.forget(this);
     try { this.sse?.destroy(); } catch { /* 已断开 */ }
     const failure = error instanceof Error ? error : new Error(String(error));
+    if (this.pending?.releaseStart && !this.pending.submitted) this.rejectBeforeSend('后台连接已关闭，这条消息未发出。');
     const pending = this.pending;
     this.releaseTurn();
     clearTimeout(pending?.timer);

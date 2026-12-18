@@ -694,14 +694,22 @@ function registerPromptSubmitIpc(ipcMain, deps) {
     // 真机上模型拦截曾让 IPC 永不结束。期限覆盖输入检查、队列、选型及提交；
     // 超时同时撤销原提交，迟到的检查/确认不能再把原文补发出去。
     const timeout = new Promise(resolve => {
-      timer = setTimeout(() => {
+      const expire = () => {
+        // 共享卡片拿到空位后才会发请求，排队时不能提前向输入框返回「提交超时」。
+        // 只延长已交给这一轮的确认期，选型、输入检查和终端仍受原期限约束。
+        if (handedOff) {
+          const native = sessionManager.getNativeSession?.(request.sessionId);
+          const delay = native?.sharedQueueDelay?.(request.clientSubmissionId, CODEAGENT_SEND_TIMEOUT_MS);
+          if (delay > 0) { timer = setTimeout(expire, delay); return; }
+        }
         // 已交给 CLI 的只报「结果未知」，不撤销：撤销会补写粘贴结束符、停掉 Enter 重试，确认慢的消息反而留在输入框里没提交（Claude 审）。
         if (!handedOff) controller.abort();
         resolve({ ok: false, code: 'CODEAGENT_SEND_TIMEOUT', error: 'CODEAGENT_SEND_TIMEOUT',
           ...(handedOff ? { unconfirmed: true } : { notSent: true }),
           message: handedOff ? 'CodeAgent 提交确认超时，消息可能已收到；请先核对会话，避免重复发送。'
             : 'CodeAgent 在 120 秒内未能接收消息，本条未发送；请检查终端状态后重新发送。' + startScreenNote(request?.sessionId) });
-      }, CODEAGENT_SEND_TIMEOUT_MS);
+      };
+      timer = setTimeout(expire, CODEAGENT_SEND_TIMEOUT_MS);
     });
     try {
       return await Promise.race([timeout, submitPrompt(event, { ...request, waitForModelConfirmation: false,

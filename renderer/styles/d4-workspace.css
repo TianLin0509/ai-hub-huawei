@@ -18,7 +18,7 @@
   --fg-strong: #f3f5f7;
   --fg-default: #d4deea;
   --fg-muted: #97a8bb;
-  --fg-faint: #677b91;
+  --fg-faint: color-mix(in srgb, var(--fg-muted) 95%, var(--surface-canvas));
   --brand: #e3be85;
   --brand-hover: #f0d2a5;
   --brand-text: #f0d2a5;

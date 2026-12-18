@@ -251,6 +251,41 @@ test('personal login rejected by the company: router keeps the mark past the coo
   assert.equal((await personal()).loginFailed, undefined, 'a local read failure is not a company rejection');
 });
 
+test('personal catalog success clears only the previous personal rejection and credential cooldown', async () => {
+  const { createAccountRouter } = await import('../core/company-proxy/account-router.mjs');
+  let time = 1000000, reject = true;
+  const router = createAccountRouter({ now: () => time, credentialStamp: () => 'same',
+    listAccounts: () => [{ id: 'personal', kind: 'personal' }, { id: 'pool-a', kind: 'pool' }],
+    makeProvider: (account, { onCredentialFailure }) => ({ complete: async ({ model }) => {
+      if (model === 'limited') return new Response(null, { status: 429 });
+      if (reject) { onCredentialFailure({ reason: 'rejected' }); throw new Error('rejected'); }
+      return new Response(null, { status: 200 });
+    } }) });
+  const send = (pin = 'personal', model = 'chat') => router.complete({ model }, { pin, sessionTag: pin });
+  const failed = () => view.personalLoginFailed({ state: 'running', ...router.snapshot() });
+  await assert.rejects(send('personal', 'limited'), e => e.status === 429);
+  await assert.rejects(send('pool-a'), e => e.status === 401);
+  await assert.rejects(send(), e => e.status === 401);
+  assert.equal(failed(), true);
+  const confirm = router.beginPersonalCatalogCheck();
+  assert.equal(failed(), true, 'a pending or unsuccessful lookup must not clear the rejection');
+  reject = false;
+  confirm();
+  assert.equal(failed(), false);
+  assert.equal((await send()).status, 200);
+  await assert.rejects(send('pool-a'), e => e.status === 401);
+  await assert.rejects(send('personal', 'limited'), e => e.status === 429);
+  reject = true;
+  await assert.rejects(send(), e => e.status === 401);
+  const late = router.beginPersonalCatalogCheck();
+  time += 6 * 60000;
+  await assert.rejects(send(), e => e.status === 401);
+  late();
+  assert.equal(failed(), true, 'preserve a newer rejection');
+  reject = false;
+  await assert.rejects(send(), e => e.status === 401);
+});
+
 test('model card status agrees with the account list: a rejected personal login is not "available"', () => {
   const { proxyBadge } = require('../renderer/launch-model-cards');
   const only = proxyBadge({ state: 'running', accounts: [{ id: 'personal', kind: 'personal', coolingUntil: null, loginFailed: true }] });

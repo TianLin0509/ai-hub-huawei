@@ -18,6 +18,7 @@ const hubDataDir = () => { try { return require('./data-dir').getHubDataDir(); }
 function companyModels(dataDir = hubDataDir()) {
   const list = dataDir ? modelCatalog.modelsFor(dataDir) : modelCatalog.unionModels(null);
   return list.map(m => Object.freeze({ id: m.id, label: m.label || m.id, contextWindow: m.contextWindow > 0 ? m.contextWindow : null,
+    ...(m.routeOnly ? { routeOnly: true } : {}),
     ...(m.input ? { input: m.input } : {}), ...(m.output ? { output: m.output } : {}), thinking: !!m.thinking,
     // 目录声明能收图片的才算多模态（Issue #191）；旧缓存没这个字段、内置兜底都按纯文字。
     textOnly: m.textOnly !== false }));

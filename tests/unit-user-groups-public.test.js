@@ -19,7 +19,7 @@ function tmp(t) {
   return dir;
 }
 
-test('listGroups 丢掉不完整的配置项，方便以后加 3 群时写错也不出坏行', () => {
+test('listGroups 丢掉不完整的配置项，方便以后加新群时写错也不出坏行', () => {
   assert.deepEqual(mod.listGroups([{ name: ' 3 群 ', id: '1234567' }, { name: '', id: '1234567' }, { name: 'x', id: 'abc' }, null]), [{ name: '3 群', id: '1234567', full: false }]);
   assert.equal(mod.userGroupsButtonHtml({ groups: [] }), '');
 });
@@ -76,13 +76,15 @@ test('点按钮开弹层、点复制写剪贴板并提示，心跳重绘按钮�
   const panel = dom.nodes['welink-user-groups-panel'];
   assert.equal(panel.hidden, true);
   assert.equal(IDS.every(id => panel.innerHTML.includes(id)), true);
-  assert.equal((panel.innerHTML.match(/data-wug-copy=/g) || []).length, 3);
+  assert.equal((panel.innerHTML.match(/data-wug-copy=/g) || []).length, 4);
   const rows = panel.innerHTML.split('<div class="wug-row"').slice(1);
-  assert.match(rows[0], /用户群 3 群<span class="wug-tag wug-tag-recommended">推荐<\/span>/);
+  assert.match(rows[0], /用户群 4 群<span class="wug-tag wug-tag-recommended">推荐<\/span>/);
   assert.match(rows[1], /data-full="true"/);
-  assert.match(rows[1], /用户群 2 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
+  assert.match(rows[1], /用户群 3 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
   assert.match(rows[2], /data-full="true"/);
-  assert.match(rows[2], /用户群 1 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
+  assert.match(rows[2], /用户群 2 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
+  assert.match(rows[3], /data-full="true"/);
+  assert.match(rows[3], /用户群 1 群<span class="wug-tag wug-tag-full">已满 500 人<\/span>/);
   assert.ok(rows.every(row => /<span class="wug-action" data-wug-action hidden><\/span>/.test(row)), '每行预留隐藏的操作位');
   assert.ok(dom.nodes.style.textContent.includes('.strip-user-groups'));
 

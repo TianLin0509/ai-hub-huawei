@@ -318,3 +318,9 @@
 .us-d-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; flex: none; }
 .us-d-acts .fl-btn { height: 34px; padding: 0 14px; font-size: var(--hw-fs-13); }
 .us-d-snippet { flex: none; max-height: 420px; overflow: hidden; padding: 14px 16px; border-radius: var(--hw-r-md); background: var(--hw-surface-2); font-size: var(--hw-fs-14); line-height: 1.75; color: var(--hw-text-1); white-space: pre-wrap; word-break: break-word; }
+
+/* 文件类型文字与底色同源。深底上混入亮字色，空分类保留标签的弱化。 */
+:root:is([data-theme='dark'], [data-theme='frost']) {
+  & .fl-badge { color: color-mix(in srgb, var(--c) 45%, var(--hw-text-1)); }
+  & .fl-facet.is-zero .fl-badge { opacity: 1; }
+}

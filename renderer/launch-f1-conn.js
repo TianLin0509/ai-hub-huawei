@@ -33,6 +33,8 @@ const { isFreeSource } = require('../core/token-free-source');
 
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
   claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
+  applyPersonal = async () => false,
+  company = require('../core/distribution').target === 'company',
   uiLang = () => (require('../core/i18n').isEnglish() ? 'en' : 'zh'),
   onLangChange = fn => require('../core/i18n').onLanguageChange(fn),
   defaultBaseURL = (() => { try { return require('../core/api-gateway').DEFAULT_BASE_URL; } catch { return ''; } })(),
@@ -198,9 +200,79 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       ${p.mode === 'extra' ? input('extra', '单独的请求头值', '只用于当前地址', 'password') : ''}</div>`;
   }
 
+  const accountIssues = {
+    login: '个人账号尚未登录或授权已过期，请在 CodeAgent 登录后重新查询。',
+    forbidden: '个人账号没有模型权限，请向服务提供方申请开通。',
+    shared: '当前使用共享模型，请先在 Token 页切回本机账号。',
+    empty: '此账号的模型目录为空，请确认模型权限。',
+    not_ready: 'CodeAgent 还没准备好，请在 Token 页检查安装和登录状态。',
+    preparing: '首次准备还在进行，请稍后重新查询。',
+    storage: '已取得模型目录，但保存失败。请检查本机可用空间和写入权限后重试。',
+    failed: '没有取到个人模型目录，请检查内网连接后重试。',
+  };
+  function matePanel(p) {
+    const a = p.account || {}, expanded = p.explain;
+    const waiting = a.phase === 'waiting', activating = a.phase === 'activating';
+    const controls = waiting || activating
+      ? `<div class="lc-f1-conn-msgrow" role="status">${dot('run')}${esc(a.note)}${waiting ? link('mate-cancel', '取消等待') : ''}</div>`
+      : `<div class="lc-f1-conn-msgrow">${btn('mate-login', '登录 CodeAgent')}${btn('mate-discover', a.models ? '重新查询' : '查询我的模型', { pri: !a.models })}</div>`;
+    const choose = a.models ? `<div class="lc-f1-conn-msgrow"><label class="lc-f1-conn-field lc-f1-conn-flex"><span>个人账号模型 <b>${a.models.length}</b></span><select data-cn-account-model>${a.models.map(m => `<option${m === a.model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+      ${btn('mate-enable', '用于新会话', { pri: true, disabled: activating })}</div>` : '';
+    return `<div class="lc-f1-conn-t">你拿到的是哪一种？</div>
+      <div class="lc-f1-conn-imports">
+        <div class="lc-f1-conn-hit"><span><strong>接口地址和 API Key</strong><br>按提供的兼容协议验证，可指定请求头。</span>${btn('mate-fields', '填写接口', { pri: true })}</div>
+        <div class="lc-f1-conn-hit"><span><strong>需要账号授权</strong><br>由 CodeAgent 完成登录，HUB-H 不收集账号密码。</span>${link('account-info', expanded ? '收起说明' : '登录或查询', ` aria-expanded="${!!expanded}"`)}</div>
+      </div>
+      ${expanded ? `<div class="lc-f1-conn-note">使用本机 CodeAgent 个人账号。勿粘贴密码或登录票据。查询只获取模型目录，选好模型后再启用。</div>
+        ${controls}${a.error ? `<div class="lc-f1-conn-err" role="alert">${esc(a.error)}</div>` : ''}
+        ${!waiting && !activating && a.note ? `<div class="lc-f1-conn-note" role="status">${esc(a.note)}</div>` : ''}${choose}` : ''}`;
+  }
+  function resetAccount(p) {
+    if (p.account?.timer) clearTimer(p.account.timer);
+    p.account = null;
+  }
+  async function accountAction(p, act) {
+    if (!company || !p.explain || p.tab !== 'codemate' || state.importFlow) return;
+    if (act === 'mate-cancel') { resetAccount(p); render(); return; }
+    const old = p.account;
+    if (old?.phase === 'waiting' || old?.phase === 'activating') return;
+    const enable = act === 'mate-enable', login = act === 'mate-login';
+    if (enable && !old?.models?.includes(old.model)) return;
+    const a = p.account = enable
+      ? { ...old, phase: 'activating', note: '正在为当前工具选择模型…', error: '' }
+      : { phase: 'waiting', note: login ? '正在打开 CodeAgent 登录窗口…' : '正在验证个人账号并查询模型，首次准备可能需要约一分钟…' };
+    const current = () => opened && state.paste === p && p.account === a;
+    a.timer = setTimer(() => {
+      if (!current()) return;
+      resetAccount(p);
+      p.account = { error: '等待时间过长，请检查 CodeAgent 登录状态后重试。' };
+      render();
+    }, 130000);
+    render();
+    let result;
+    try {
+      result = enable ? await applyPersonal(a.model, current) : await ipcRenderer.invoke(login ? 'codeagent-pool:personal-login' : 'company-proxy:personal-models');
+    } catch { result = null; }
+    clearTimer(a.timer);
+    if (!current()) return;
+    if (enable) {
+      if (result === true) { close(); onBack(); return; }
+      p.account = { ...old, error: '请选用本机 Claude Code、Codex 或 DSH，确认个人账号已登录后重试。' };
+    } else if (login) {
+      p.account = result?.ok ? { note: '请在 CodeAgent 窗口完成登录，再点「查询我的模型」。' }
+        : { error: '登录窗口未打开，请到 Token 页检查 CodeAgent 是否安装。' };
+    } else {
+      const models = result?.ok && Array.isArray(result.models) ? result.models.filter(m => typeof m === 'string' && m) : [];
+      p.account = models.length ? { models, model: models[0], note: '已取得模型目录。选定后将使用个人账号，实际对话在启动时发送。' }
+        : { error: Object.hasOwn(accountIssues, result?.code) ? accountIssues[result.code] : accountIssues.failed };
+    }
+    render();
+  }
+
   function pasteBlock() {
     const p = state.importFlow || state.paste, text = p.tab === 'paste';
-    const simple = !text && p.phase === 'idle' && !p.error && !p.ex.open && !p.options && !p.choices.length;
+    const mate = company && p.tab === 'codemate';
+    const simple = !mate && !text && p.phase === 'idle' && !p.error && !p.ex.open && !p.options && !p.choices.length;
     const section = html => `<section class="lc-f1-conn-add${simple ? ' is-simple' : ''}" data-cn-card="add">${html}</section>`;
     const message = content => `<div class="lc-f1-conn-msg" role="status" aria-live="polite" data-cn-msg>${content}</div>`;
     if (p.phase === 'ok') return section(`<div class="lc-f1-conn-t">已收到模型回复</div>${message(`<span class="is-ok">✓ ${esc(p.note)}</span>`)}
@@ -215,8 +287,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       ${p.options ? advancedFields(p) : ''}`;
     const submit = text ? btn('preview', '预览识别结果', { pri: true }) : btn('connect', p.retry ? '重新验证' : '验证并使用', { pri: true, disabled: busyAny() || !!choices });
     const reason = p.error ? message(`<span class="is-bad" role="alert">${esc(p.error)}</span>`) : p.note ? message(esc(p.note)) : '';
-    return section(`<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">添加来源</div><span class="lc-f1-conn-flex"></span>${state.found.length ? link('imports', '导入已有配置') : ''}${link('examples', p.ex.open ? '收起示例 ▴' : '看示例 ▾', ` aria-expanded="${p.ex.open}"`)}</div>
-      <div class="lc-f1-conn-tabs">${link('fields', '地址和钥匙', ` aria-pressed="${!text}"`)}${link('paste', '整段粘贴', ` aria-pressed="${text}"`)}</div>
+    const header = `<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">添加来源</div><span class="lc-f1-conn-flex"></span>${state.found.length ? link('imports', '导入已有配置') : ''}${mate ? '' : link('examples', p.ex.open ? '收起示例 ▴' : '看示例 ▾', ` aria-expanded="${p.ex.open}"`)}</div>
+      <div class="lc-f1-conn-tabs">${link('fields', '地址和钥匙', ` aria-pressed="${!text && !mate}"`)}${link('paste', '整段粘贴', ` aria-pressed="${text}"`)}${company ? link('codemate', 'CodeMate（经 CodeAgent 账号）', ` aria-pressed="${mate}"`) : ''}</div>`;
+    if (mate) return section(header + matePanel(p));
+    return section(header + `
       ${p.ex.open ? examplesPanel() : ''}
       ${reason}${choices}
       ${text ? '<label class="lc-f1-conn-field">部门提供的配置<textarea class="lc-f1-conn-paste" data-cn-paste spellcheck="false" autocomplete="off" placeholder="粘贴部门通知、环境变量、curl 命令或 JSON 片段"></textarea></label>' : fields}
@@ -668,6 +742,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       return;
     }
     const p = state.paste;
+    if (p.tab === 'codemate' && !state.importFlow) {
+      if (['mate-login', 'mate-discover', 'mate-enable', 'mate-cancel'].includes(act)) { void accountAction(p, act); return; }
+      if (['account-info', 'fields', 'paste', 'mate-fields', 'imports', 'replace', 'codemate'].includes(act)) resetAccount(p);
+    }
     if (act === 'cancel') { cancelVerification(); return; }
     if (act === 'test-dept') { void testSource(classify().dept); return; }
     if (act === 'adopt') { void adopt(); return; }
@@ -678,7 +756,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (act === 'reselect' && flow?.phase === 'preview') { flow.phase = 'choose'; render(); return; }
     if (act === 'imports' && !flow && p.phase !== 'run') { resetImport(true); render(); return; }
     if (act === 'manual-entry' || act === 'discard') {
-      resetImport(); state.manual = true; render(); field(p.tab === 'paste' ? 'paste' : 'url')?.focus(); return;
+      resetImport(); state.manual = true;
+      if (p.tab === 'codemate') state.paste = emptyDraft();
+      else if (act === 'manual-entry') p.tab = 'fields';
+      render(); field(state.paste.tab === 'paste' ? 'paste' : 'url')?.focus(); return;
     }
     if (act === 'test-own') { void testSource(classify().own.find(s => s.id === id)); return; }
     if (act === 'setdef') { setDefault(id); return; }
@@ -688,7 +769,13 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     state.manual = true;
     if (act === 'connect') { void connect(); return; }
     if (act === 'preview') { preview(p.text); return; }
-    if (act === 'new' || act === 'replace') {
+    if (company && act === 'codemate') {
+      p.tab = 'codemate'; p.explain = false; render(); return;
+    }
+    if (company && p.tab === 'codemate' && act === 'account-info') {
+      p.explain = !p.explain; render(); return;
+    }
+    if (act === 'new' || act === 'replace' || (company && act === 'mate-fields')) {
       state.paste = emptyDraft();
       if (act === 'replace') {
         const s = classify().dept;
@@ -719,6 +806,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   }
   function onInput(event) {
     const target = event.target, p = state.paste;
+    if (target?.matches?.('[data-cn-account-model]')) {
+      if (p.account?.models?.includes(target.value)) p.account.model = target.value;
+      return;
+    }
     if (target?.matches?.('[data-cn-retry]')) {
       const id = target.dataset.id, source = classify().dept?.id === id ? state.dept : state.own[id];
       if (source) source.retryModel = target.value;
@@ -778,6 +869,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     opened = false;
     if (host) host.hidden = true;
     cancelVerification();
+    resetAccount(state.paste);
     resetImport(); state.found = []; state.manual = false;
     state.paste = { ...emptyDraft(), ex: state.paste.ex };
     render();

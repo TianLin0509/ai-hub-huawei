@@ -817,5 +817,7 @@
   "原因：": "Reason: ",
   "等你授权时没人点，已超时": "Timed out waiting for your approval",
   "被沙箱拦下（当前是编辑前确认档）": "Blocked by sandbox (current level: confirm before edits)",
-  "你没有放行这一步": "You did not allow this step"
+  "你没有放行这一步": "You did not allow this step",
+  "收起提示（不会停止发送）": "Hide notice (sending continues)",
+  "停止本轮": "Stop this turn"
 }

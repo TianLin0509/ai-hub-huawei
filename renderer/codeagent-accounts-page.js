@@ -382,6 +382,10 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   async function tokenAct(action, el) {
     const w = wizard();
     const started = Date.now();
+    if (action === 'sources') {
+      require('./model-source-picker').openSourcePicker({ document, ipcRenderer, manage: view => void go(view) });
+      return;
+    }
     if (action === 'nav') { await go(el.dataset.v); return; }
     if (action === 'start') { state.view = 'overview'; state.timeline = false; w.start(); render(); return; }
     if (action === 'retry') { w.retry(el.dataset.step); render(); return; }

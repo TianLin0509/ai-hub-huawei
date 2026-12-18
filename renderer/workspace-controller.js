@@ -186,7 +186,7 @@
   let companyProxyChoice = (() => { try { return companyProxyAccountView.normalizeChoice(localStorage.getItem(companyProxyAccountView.STORAGE_KEY)); } catch { return 'auto'; } })();
   const companyAccountShown = (kind = selectedKind, pick = companyPick[kind]) => companyApiKind(kind) && !companyProxyStatus?.shared
     && (pick ? pick.source === 'company' : companyApiBackend[kind] === 'proxy');
-  const companyAccountState = (kind = selectedKind, pick = companyPick[kind], choice = companyProxyChoice) =>
+  const companyAccountState = (kind = selectedKind, pick = companyPick[kind], choice = pick?.personalOnly ? 'personal' : companyProxyChoice) =>
     companyProxyAccountView.describe({ pool: codeagentPool, model: pickModelOf(kind, pick), choice, escapeHtml, proxy: companyProxyStatus });
   let codexBackend = companyApi.isCompany() ? 'api' : 'subscription';
   // DeepSeek 接入：上次选的方式（Hub 配置记住，默认 Token Plan）+ 两条线各自是否有 Key。
@@ -1406,12 +1406,13 @@
     const view = companyAccountState();
     if (select.dataset.built !== view.html) { select.innerHTML = view.html; select.dataset.built = view.html; }
     select.value = view.value;
-    select.disabled = submitting;
+    const pinned = !!(companyPick[selectedKind]?.once && companyPick[selectedKind]?.personalOnly);
+    select.disabled = submitting || pinned;
     if (control) {
       const content = renderAccountControl(view.control);
       if (control.innerHTML !== content) control.innerHTML = content;
-      control.disabled = submitting;
-      control.title = select.selectedOptions[0]?.textContent || '选择账号';
+      control.disabled = submitting || pinned;
+      control.title = pinned ? '本人模型已绑定个人账号。要改账号，请先恢复原设置。' : select.selectedOptions[0]?.textContent || '选择账号';
     }
     fieldHint.setFieldHint(note, codeagentPoolError ? `${codeagentPoolError}；仍可选「自动挑号」。` : view.note,
       { level: view.unavailable ? 'error' : codeagentPoolError ? 'warn' : 'info', label: fieldHint.fieldLabel(field) });
@@ -1472,6 +1473,70 @@
   }
 
   // 新接入的来源只选给当前工具。刷新期间切走，不替别的工具选模型。
+  async function applyPersonalModel(model, current, { once = false } = {}) {
+    const kind = selectedKind;
+    if (!companyApiKind(kind) || submitting || !model || !current()) return false;
+    if (!once) await loadCompanyApiCatalog(kind);
+    if (kind !== selectedKind || submitting || !current() || companyProxyStatus?.shared
+      || companyProxyAccountView.personalLoginFailed(companyProxyStatus)
+      || !modelCards.companyModels(companyProvider[kind]).some(item => item.id === model)) return false;
+    // 仅绑定当前工具的这次选择，保留其他工具的默认账号。
+    companyPick[kind] = { source: 'company', model, personalOnly: true, ...(once ? { once: true } : {}) };
+    selectedModel = companyPickModel(kind); modelTouchedByUser = true; tuningTouchedByUser = true;
+    paint();
+    return true;
+  }
+  // 「更多来源」只影响当前草稿。不复用普通模型卡的保存流程。
+  const previousSources = new Map();
+  function sourceAvailable(kind, pick) {
+    const provider = companyProvider[kind];
+    if (pick.source === 'company') return pick.personalOnly && !companyProxyStatus?.shared
+      && !companyProxyAccountView.personalLoginFailed(companyProxyStatus)
+      && modelCards.companyModels(provider).some(m => m.id === pick.model);
+    if (pick.source !== 'gateway') return false;
+    const models = pick.gatewayId === 'default' ? modelCards.gatewayModels(provider)
+      : modelCards.apiSources(provider).find(s => s.id === pick.gatewayId)?.models;
+    return !!models?.some(m => m.id === pick.model);
+  }
+  async function applySourcePick(kind, pick, current, launch) {
+    const revision = modalRevision, before = selectedKind;
+    if (!companyApiKind(kind) || submitting || !current()) return false;
+    await loadCompanyApiCatalog(kind);
+    if (revision !== modalRevision || submitting || !current() || !sourceAvailable(kind, pick)) return false;
+    if (!launch) openNewSessionModal({ kind });
+    else {
+      if (selectedKind !== before || menuEl.style.display === 'none') return false;
+      if (selectedKind !== kind) {
+        rememberTuning(selectedKind);
+        applyLaunchKind(kind);
+        modelTouchedByUser = false;
+        tuningTouchedByUser = false;
+        applyTuningMemory(kind);
+        prepareLaunchAuth();
+      }
+    }
+    if (selectedKind !== kind) return false;
+    if (!companyPick[kind]?.once) previousSources.set(kind, {
+      pick: companyPick[kind] || companyDefaultPick(kind), touched: modelTouchedByUser, tuning: tuningTouchedByUser,
+    });
+    if (pick.source === 'company') {
+      setError('');
+      return applyPersonalModel(pick.model, current, { once: true });
+    }
+    companyPick[kind] = { ...pick, once: true };
+    selectedModel = pick.model; modelTouchedByUser = tuningTouchedByUser = true;
+    setError(''); paint(); return true;
+  }
+  function restoreSourcePick() {
+    const prior = previousSources.get(selectedKind);
+    if (!companyPick[selectedKind]?.once || submitting) return;
+    companyPick[selectedKind] = prior?.pick || companyDefaultPick(selectedKind);
+    selectedModel = companyPickModel(selectedKind);
+    modelTouchedByUser = !!prior?.touched;
+    tuningTouchedByUser = !!prior?.tuning;
+    previousSources.delete(selectedKind);
+    setError(''); paint();
+  }
   function applyGatewayPick(pick) {
     if (!pick || !pick.source) return Promise.resolve(false);
     const kind = selectedKind;
@@ -2469,7 +2534,7 @@
       const cards = modelCards.cardsFor(kind, companyProvider[kind], companyProxyStatus, pick,
         { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
       const picked = cards.find(card => card.checked && !['gw-setup', 'more'].includes(card.id));
-      return picked ? { label: picked.name, source: picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.text || '', cards: true }
+      return picked ? { label: picked.name, source: pick?.once && pick.personalOnly ? 'CodeAgent · 本人' : picked.sourceText || '', state: picked.state || '', tip: picked.tip || '', text: picked.text || '', cards: true }
         : { label: '', source: '', state: cards.some(card => !['gw-setup', 'more'].includes(card.id) && ['ready', 'idle', 'busy'].includes(card.state)) ? 'loading'
           : cards[0]?.state === 'suggest' ? 'suggest' : '', tip: '', text: '', cards: true };
     }
@@ -2683,7 +2748,8 @@
       const companySource = companyProxyStatus?.shared ? '共享号池' : '公司模型';
       const apiProfile = companyProvider[selectedKind]?.apiProfiles?.find(profile => profile.id === pick?.profileId);
       parts.push(apiProfile ? apiProfile.label : !pick ? (companyApiBackend[selectedKind] === 'proxy' ? companySource : '') : pick.source === 'company' ? companySource : pick.source === 'gateway' ? gatewaySourceLabel(selectedKind, pick) : own?.backend === 'api' ? '自有接口' : 'CLI 默认');
-      if (companyAccountShown() && companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus) !== 'auto') {
+      if (pick?.personalOnly) parts.push('个人账号');
+      else if (companyAccountShown() && companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus) !== 'auto') {
         const account = (codeagentPool.accounts || []).find(a => a.id === companyProxyChoice);
         parts.push(companyProxyChoice === 'personal' ? '个人账号' : account ? `指定账号 · ${account.note || account.accountLabel || '未备注账号'}` : '指定账号');
       }
@@ -2845,6 +2911,7 @@
         storage: localStorage, defaults: () => history.readDefaults(localStorage), recent: history.list(localStorage), lastTuning: recalled,
       });
     }
+    previousSources.clear();
     for (const kind of Object.keys(companyPick)) delete companyPick[kind];
     accountNotice = '';
     tuningTouchedByUser = false;
@@ -2963,7 +3030,7 @@
   // 免得以后「设为默认」或设置页改了默认值还被旧记录盖住）。
   // plan：点「创建会话」时固定下来的那份（captureCreatePlan）；sameWindow：窗口还是那一次，才顺带改这次窗口里的记忆。
   function persistLastTuning(plan, sameWindow) {
-    if (!plan.tuningTouched && !plan.savedTuning) return;
+    if (plan.companyPick?.once || (!plan.tuningTouched && !plan.savedTuning)) return;
     const record = tuningRecordOf(plan.kind, plan);
     if (sameWindow) tuningMemory.set(plan.kind, record);
     lastTuning.remember(localStorage, plan.kind, record);
@@ -3228,7 +3295,7 @@
       codeagentPoolPick,
       companyPick: companyPick[kind] ? { ...companyPick[kind] } : null,
       // 个人账号的登录被公司拒了（反代记的）：这次按自动挑号建，不改记住的选择（12-17）。
-      companyProxyChoice: companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus),
+      companyProxyChoice: companyPick[kind]?.personalOnly ? 'personal' : companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus),
     };
   }
 
@@ -3280,7 +3347,11 @@
       if (pick) opts.codeagentPoolPick = pick;
     }
     // 建会话途中个人号才被标「需重新登录」：提交前再按最新状态折一次（审查 12-17）。
-    if (companyAccountShown(kind, c.companyPick)) Object.assign(opts, companyProxyAccountView.launchOpts(companyProxyAccountView.effectiveChoice(c.companyProxyChoice, companyProxyStatus)));
+    if (c.companyPick?.personalOnly) {
+      opts.companyProxyPick = 'personal';
+      if (c.companyPick.once) Object.assign(opts, { companyRoute: 'proxy', model: c.companyPick.model });
+    }
+    else if (companyAccountShown(kind, c.companyPick)) Object.assign(opts, companyProxyAccountView.launchOpts(companyProxyAccountView.effectiveChoice(c.companyProxyChoice, companyProxyStatus)));
     if (c.companyPick?.source === 'api') opts.cliApiProfileId = c.companyPick.profileId;
     // 选的是某个 API 源的模型卡（R2）：建会话参数里直接带源标识，这个会话走该源，不改写全局接入方式。
     if (companyApiKind(kind) && c.companyPick?.source === 'gateway') Object.assign(opts, modelCards.sourceLaunchOpts(c.companyPick));
@@ -3487,7 +3558,10 @@
       progress = startCreateProgress(submit, ownWindow);
       // 模型卡选的来源和保存的不同：先写回「自有 API」里这个工具的设置（反代随之启动），下次打开默认就是它。
       if (companyApiKind(plan.kind)) {
-        const request = modelCards.saveRequest(plan.kind, companyProvider[plan.kind], plan.companyPick);
+        if (plan.companyPick?.personalOnly && (companyProxyStatus?.shared || companyProxyAccountView.personalLoginFailed(companyProxyStatus))) {
+          throw new Error('本机个人账号不可用，请重新登录 CodeAgent 后再试。');
+        }
+        const request = plan.companyPick?.once ? null : modelCards.saveRequest(plan.kind, companyProvider[plan.kind], plan.companyPick);
         if (request) {
           showStep('切换模型来源…');
           const saved = await ipcRenderer.invoke('company-api:save', request);
@@ -3501,7 +3575,9 @@
       // 原生档不读模型清单、不核对模型与账号：它沿用 CLI 自己的账号、模型和权限。
       if (!native && plan.kind !== 'gemini') await loadModelCatalog(plan.kind);
       // 清单刚到：按真清单核对这次的模型那一组（只改 plan）。窗口还是这一次、工具也没换时，界面跟着显示核对后的这组（与以前一致）。
+      if (plan.companyPick?.once && !sourceAvailable(plan.kind, plan.companyPick)) throw new Error('来源已变更，请重新选择模型。');
       if (!native) settleCreatePlan(plan);
+      if (plan.companyPick?.once && plan.model !== plan.companyPick.model) throw new Error('该模型已不可用，请重新选择。');
       if (!native && ownWindow() && selectedKind === plan.kind && !tuningTouchedByUser && tuningMemory.has(plan.kind)) applyTuningMemory(plan.kind);
       if (!native && codeagentSelectionUnavailable(plan.kind, plan.codeagentAccount, plan.codeagentPoolPick) && !plan.remote) throw new Error('所选账号当前不可用，请到「Token」页登录或恢复使用后再试');
       const companyAccount = !native && companyAccountShown(plan.kind, plan.companyPick) ? companyAccountState(plan.kind, plan.companyPick, plan.companyProxyChoice) : null;
@@ -3765,6 +3841,8 @@
     });
     document.getElementById('new-session-company-account')?.addEventListener('change', event => {
       if (event.target.value === 'manage-accounts') { paint(); window.__codeagentAccountsOpen?.(); return; }
+      if (companyPick[selectedKind]?.once) { paintCompanyAccount(); return; }
+      if (companyPick[selectedKind]?.personalOnly) delete companyPick[selectedKind].personalOnly;
       companyProxyChoice = companyProxyAccountView.choiceFromSelect(event.target.value);
       try { localStorage.setItem(companyProxyAccountView.STORAGE_KEY, companyProxyChoice); } catch { /* 隐私模式 */ }
       setError('');
@@ -4233,7 +4311,7 @@
     installZcodeFromLaunch,
     saveLaunchDefaults,
     pickModelCardById,
-    applyGatewayPick,
+    applyGatewayPick, applyPersonalModel, applySourcePick, restoreSourcePick,
     isSubmitting: () => submitting,
     isBusy: () => submitting || checkingCodeagent || memoryPreflighting || remoteSubmitChecking,
     // 运行方式、用量账号正在异步保存（保存期间「创建」按钮禁用）：快速启动套回上次配置后要等它们存完再点（launch-f1.js quickStart）。

@@ -263,6 +263,16 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     for (const [tag, at] of lastUsed) if (at < limit) { lastUsed.delete(tag); sticky.delete(tag); }
   }
 
+  // 本人身份和目录均验证成功后，只撤销查询前已有的拒绝和登录冷却。
+  // 查询期间的新拒绝、其他账号和按模型的限流都不能被这次成功覆盖。
+  function beginPersonalCatalogCheck() {
+    const rejected = loginFailed.get(PERSONAL), cooldown = cooldowns.get(PERSONAL);
+    return () => {
+      if (rejected && loginFailed.get(PERSONAL) === rejected) loginFailed.delete(PERSONAL);
+      if (cooldown?.reason === 'credential' && cooldowns.get(PERSONAL) === cooldown) cooldowns.delete(PERSONAL);
+    };
+  }
+
   function snapshot() {
     const time = now();
     return {
@@ -288,5 +298,5 @@ export function createAccountRouter({ listAccounts, makeProvider, now = Date.now
     };
   }
 
-  return Object.freeze({ complete, pick, snapshot, forget, accountFor: tag => sticky.get(tag) || null });
+  return Object.freeze({ complete, pick, snapshot, forget, beginPersonalCatalogCheck, accountFor: tag => sticky.get(tag) || null });
 }

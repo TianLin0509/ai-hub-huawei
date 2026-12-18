@@ -105,6 +105,7 @@
     "组": "frame：session-list-renderer.js 拼句片段（「收起已休眠的 {0} 组」），整句在 frame.json 按句式翻；单字不进词典免误翻别处",
     "已休眠的": "frame：session-list-renderer.js 拼句片段，整句「已休眠的 {0} 组 · {1}」在 frame.json 按句式翻",
     "组 ·": "frame：session-list-renderer.js 拼句片段，整句「已休眠的 {0} 组 · {1}」在 frame.json 按句式翻",
-    "个没在跑": "frame：session-list-renderer.js 拼句片段，整句「{0} 个没在跑」在 frame.json 按句式翻"
+    "个没在跑": "frame：session-list-renderer.js 拼句片段，整句「{0} 个没在跑」在 frame.json 按句式翻",
+    "CodeAgent 两次都没收到这条消息": "session：composer-resend-strip.js 按发送失败原因的中文原文匹配，决定重试按钮文案，不显示给用户"
   }
 }

@@ -224,6 +224,26 @@ test('宿主重建 single-flight：崩溃后多个会话同时接回只起一个
   host.stop();
 });
 
+test('首次安装市场技能后新卡片不复用缺目录的进程，旧卡片不受影响', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-market-pool-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const acquire = () => acquireDshCardHost('test-market-pool', { dataDir });
+  const before = acquire();
+  t.after(() => before.stop());
+  fs.mkdirSync(require('../core/skill-plaza/dsh-target').dshSkillRoot(dataDir), { recursive: true });
+  const after = acquire();
+  t.after(() => after.stop());
+  assert.notEqual(after, before);
+  assert.notEqual(after.tag, before.tag);
+  assert.equal(before.stopped, false);
+  assert.equal(acquire(), after);
+  const assistant = acquireDshCardHost('test-market-pool', { dataDir, assistantSessionId: 'assistant-1' });
+  t.after(() => assistant.stop());
+  assert.notEqual(assistant, after);
+  assert.notEqual(assistant, before);
+  assert.equal(acquire(), after);
+});
+
 test('宿主空闲退出后交回：重新 acquire 拿到新宿主，旧宿主对象不再复用', async () => {
   const first = acquireDshCardHost('idle-scope', { createClient: () => new FakeAcp(), idleCloseMs: 5 });
   first.setLaunch({ command: 'x' });

@@ -489,7 +489,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
   };
   applyCatalog();
   const CATALOG_RETRY_MS = 60 * 1000;
-  const fetchAccountCatalog = async account => {
+  const fetchAccountCatalog = async (account, includeRoutes = false) => {
     const p = upstream.profile;
     const token = account.kind === 'personal'
       ? await readPersonalAccessToken({ credentialPath: p.personalCredential, expiryUnit: 'milliseconds', minValidityMs: 60000, timeoutMs: 10000 })
@@ -507,7 +507,7 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
     if (res.status !== 200) { await res.body?.cancel().catch(() => {}); throw Object.assign(new Error('catalog'), { code: `CATALOG_HTTP_${res.status}` }); }
     const raw = await res.text();
     if (raw.length > 2 * 1024 * 1024) throw Object.assign(new Error('catalog'), { code: 'CATALOG_TOO_LARGE' });
-    return modelCatalog.parseCatalog(JSON.parse(raw));
+    return modelCatalog.parseCatalog(JSON.parse(raw), { includeRoutes });
   };
   const refreshCatalog = why => {
     if (opts.mock || !upstream?.profile?.identityUrl) return Promise.resolve(false);
@@ -522,10 +522,15 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
       const failed = [];
       for (const account of accounts) {
         try {
-          const models = await fetchAccountCatalog(account);
-          if (models.length) next.accounts[account.id] = { at: Date.now(), models }; else failed.push(`${account.id}:EMPTY`);
+          const includeRoutes = account.id === PERSONAL && next.accounts[account.id]?.includeRoutes === true;
+          const models = await fetchAccountCatalog(account, includeRoutes);
+          if (models.length) next.accounts[account.id] = { at: Date.now(), models, ...(includeRoutes ? { includeRoutes } : {}) };
+          else failed.push(`${account.id}:EMPTY`);
         } catch (error) { failed.push(`${account.id}:${SAFE_CODE.test(String(error?.code || '')) ? error.code : (error?.name || 'FAILED')}`); }
       }
+      // 此轮刷新期间，个人账号可能已经单独拿到了更新的目录。
+      const current = catalog.cache?.accounts?.personal;
+      if (current && current.at >= next.at) next.accounts.personal = current;
       catalog.cache = next; applyCatalog();
       catalog.refreshedAt = stamp(); catalog.lastError = failed.length ? failed.join(' ') : null; catalog.lastOk = accounts.length - failed.length;
       const after = catalog.models.map(m => m.id).join(',');
@@ -880,6 +885,27 @@ export async function main(argv = process.argv.slice(2), { env = process.env } =
           for (const m of b.forgetNative.slice(0, 50)) if (typeof m === 'string' && m) nativeProbe.forget(nativeProbeKey(DEFAULT_GATEWAY_ID, base, m));
         }
         return json(res, 200, { ok: true, gateway: status().gateway });
+      }
+      if (req.method === 'POST' && path === '/admin/personal-models') {
+        // 只查本人，本次查询失败时绝不拿号池、内置或上次缓存的模型冒充。
+        if (opts.mock || !startup.ready || !upstream?.profile?.identityUrl) return json(res, 200, { ok: false, code: 'not_ready' });
+        try {
+          const confirmPersonalLogin = router.beginPersonalCatalogCheck();
+          const models = await fetchAccountCatalog({ id: PERSONAL, kind: 'personal' }, true);
+          if (!models.length) return json(res, 200, { ok: false, code: 'empty' });
+          const at = Date.now();
+          const next = { schema: 1, at, accounts: { ...(catalog.cache?.accounts || {}), personal: { at, models, includeRoutes: true } } };
+          try { modelCatalog.writeCache(opts.dataDir, next); }
+          catch { return json(res, 200, { ok: false, code: 'storage' }); }
+          catalog.cache = next; applyCatalog();
+          confirmPersonalLogin();
+          return json(res, 200, { ok: true, models: models.map(m => m.id) });
+        } catch (error) {
+          const reason = String(error?.code || '');
+          const code = /401|TOKEN|CREDENTIAL|PERSONAL_AUTH|UNVERIFIED/.test(reason) ? 'login'
+            : /403/.test(reason) ? 'forbidden' : 'failed';
+          return json(res, 200, { ok: false, code });
+        }
       }
       if (req.method === 'POST' && path === '/admin/refresh-models') {
         if (!opts.mock && !startup.ready) return json(res, 409, { ok: false, error: '公司模型还没准备好，稍后再刷新', modelCatalog: status().modelCatalog });

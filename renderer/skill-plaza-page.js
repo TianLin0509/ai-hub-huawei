@@ -564,7 +564,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
         }
         else if (op === 'background') close();
         else if (op === 'type') { type = b.dataset.kind; pageNo = 0; renderAll(); }
-        else if (op === 'help') showInstallInfo('点击卡片查看来源和安装位置。安装会写入本机支持的工具，已有同名文件请先核对。已装表示已写入，使用前请新建会话验证。DSH 需要 0.3.0 系列或更高版本，目前仅接入技能。Gemini、OpenCode 和 ZCode 未验证。');
+        else if (op === 'help') showInstallInfo('点击卡片查看来源和安装位置。安装会写入本机支持的工具，已有同名文件请先核对。已装表示已写入，使用前请新建会话验证。DSH 仅接入技能，支持启动中心提供的配套版本和 0.3.0 及以上版本。Gemini、OpenCode 和 ZCode 未验证。');
         else if (op === 'try-session') {
           const launcher = document.getElementById('btn-new');
           if (!launcher || launcher.disabled) showInstallInfo('启动中心暂时不可用。请稍后新建会话，再输入 / 查看技能或打开连接器列表。');
@@ -743,7 +743,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const button = (op, label, primary = false, disabled = !!busy, key = it.id) => '<button type="button" class="spz-btn' + (primary ? ' p' : '') + '" data-spz="' + op + '" data-id="' + esc(key) + '"' + (disabled ? ' disabled' : '') + '>' + esc(label) + '</button>';
     const labels = compatible(it, data.targets).map(k => {
       const ready = k !== 'dsh' || data.targets?.some(t => t.id === k && t.present);
-      const tip = ready ? tools[k][1] : 'DSH 可装此技能，需先安装或升级至 0.3.0 系列';
+      const tip = ready ? tools[k][1] : '请先在启动中心安装或修复 DSH，再重新扫描';
       return '<span class="spz-tool" title="' + tip + '" aria-label="' + tip + '">' + (ready ? tools[k][0] : 'D 可装') + '</span>';
     }).join('');
     const summary = it.plainLine || it.description || it.name;
@@ -865,7 +865,7 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       body += '<p class="spz-dd">' + esc(match.length ? '适用工具　' + match.join('、') : '按来源说明使用') + '</p>';
       if (result) body += '<p class="spz-dd">' + esc(result.line.text) + '</p>';
       if (!match.includes('DSH')) body += '<p class="spz-dd">DSH　' + (itemKind(item) === 'skill' ? '未检测到兼容版本或当前来源不支持' : '暂未接入此类型') + '</p>';
-      else if (!data.targets?.some(t => t.id === 'dsh' && t.present)) body += '<p class="spz-dd">DSH 可装此技能。本机未检测到兼容版本，本次不会写入 DSH。请先在启动中心安装或升级至 0.3.0 系列，再重新扫描。</p>';
+      else if (!data.targets?.some(t => t.id === 'dsh' && t.present)) body += '<p class="spz-dd">DSH 可装此技能。本机未检测到兼容版本，本次不会写入 DSH。请先在启动中心安装或修复 DSH，再重新扫描。</p>';
     }
     if (item.use === 'delegate') {
       const why = (item.deps || []).filter(d => d.key === 'inner-browser').map(() => '它要用员工助手内嵌的浏览器脚本办事，HUB-H 里没有同样的浏览器');

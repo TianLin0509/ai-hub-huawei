@@ -490,7 +490,7 @@ class SkillPlazaService {
       const chosen = targets == null ? available : available.filter(t => Array.isArray(targets) && targets.includes(t.id));
       if (!chosen.length) throw new Error('安装位置已变化，请重新扫描');
       if (!chosen.some(t => t.present && (scenes.AGC_CLIENTS[t.id] || (kind === 'skill' && ['agents', 'dsh'].includes(t.id))))) {
-        const clients = kind === 'skill' ? 'CodeAgent、Claude Code、DSH 0.3 及以上版本或 Codex' : 'CodeAgent 或 Claude Code';
+        const clients = kind === 'skill' ? 'CodeAgent、Claude Code、兼容版本的 DSH 或 Codex' : 'CodeAgent 或 Claude Code';
         throw new Error('没找到可用的安装位置。请在启动中心先打开一次 ' + clients + '，再回来重试');
       }
       return chosen;

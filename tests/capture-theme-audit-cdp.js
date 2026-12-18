@@ -23,6 +23,7 @@ function parseArgs(argv) {
     const k = argv[i].replace(/^--/, ''), v = argv[i + 1];
     if (k === 'themes' || k === 'states') opt[k] = v.split(',');
     else if (['width', 'height', 'crops'].includes(k)) opt[k] = Number(v);
+    else if (k === 'full') opt.full = v === '1'; // --full 1 --crops 0
     else if (k === 'probe') opt.probe = JSON.parse(fs.readFileSync(path.resolve(v), 'utf8')); // {"状态名":[[x,y],…],"*":[…]}
     else opt[k] = path.resolve(v);
   }
@@ -53,7 +54,7 @@ function probeAt(points) {
 }
 
 // ---------------------------------------------------------------- 页面内普查
-function census({ dark, state }) {
+function census({ dark, state, full }) {
   const lum = ([r, g, b]) => { const f = c => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
   const num = t => (t.endsWith('%') ? Number(t.slice(0, -1)) / 100 : Number(t));
   const parse = s => {
@@ -114,6 +115,7 @@ function census({ dark, state }) {
     for (const p of props) { const v = el.style && el.style.getPropertyValue(p); if (v) out.push({ src: 'inline-style', sel: short(el), prop: p, val: v.slice(0, 80) }); }
     for (let i = sheets.length - 1; i >= 0 && out.length < 4; i--) {
       const { r, href } = sheets[i];
+      if (full && !props.some(p => r.style.getPropertyValue(p))) continue;
       let hit = false; try { hit = el.matches(r.selectorText); } catch { hit = false; }
       if (!hit) continue;
       for (const p of props) { const v = r.style.getPropertyValue(p); if (v) out.push({ src: href, sel: r.selectorText.slice(0, 120), prop: p, val: v.trim().slice(0, 80) }); }
@@ -122,7 +124,8 @@ function census({ dark, state }) {
   };
   let n = 0;
   const tag = el => { if (!el.dataset.taId) el.dataset.taId = state + '-' + (++n); return el.dataset.taId; };
-  const findings = []; let checked = 0;
+  const samples = full ? [] : undefined;
+  const findings = []; let checked = 0, controls = 0, gradients = 0;
   const rect = el => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; };
   for (const el of document.querySelectorAll('body *')) {
     if (!vis(el)) continue;
@@ -134,9 +137,20 @@ function census({ dark, state }) {
     const isInput = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !['checkbox', 'radio', 'range', 'color', 'hidden'].includes(el.type);
     // 纯装饰的单个符号（面包屑分隔 ›、下拉小三角 ▾、圆点 ·）有意做淡，不计。
     const decorative = own && !isInput && /^[›‹»«▾▸▴▿·•|/]$/.test(el.textContent.trim());
-    if (!decorative && (own || (isInput && (el.value || el.textContent))) && onTop(el)) {
+    const placeholder = full && isInput && !el.value && el.placeholder;
+    if (full && el.matches('input,select,textarea,button') && onTop(el)) {
+      controls++;
+      const panel = lum(bgInfo(el.parentElement).col), surface = lum(bgInfo(el).col);
+      if (dark && panel < .2 && surface - panel > .35) {
+        findings.push({ kind: 'bright-control', lum: +surface.toFixed(3), panel: +panel.toFixed(3), el: short(el), id: tag(el),
+          rect: rect(el), bg: cs.backgroundColor, bgRule: who(el, ['background-color','background']) });
+      }
+    }
+    if (!decorative && (own || placeholder || (isInput && (el.value || el.textContent))) && onTop(el)) {
       checked++;
-      const fg0 = parse(cs.color); const b = bgInfo(el);
+      const ink = placeholder ? getComputedStyle(el, '::placeholder').color : cs.color;
+      const fg0 = parse(ink); const b = bgInfo(el);
+      if (b.uncertain) gradients++;
       if (fg0) {
         const op = opacityChain(el);
         if (op < 0.2) continue; // 悬停才显现的操作（父级 opacity:0），平时用户看不到
@@ -144,10 +158,11 @@ function census({ dark, state }) {
         const ratio = ratioOf(fg, bgEff);
         const size = parseFloat(cs.fontSize), bold = +cs.fontWeight >= 700, large = size >= 24 || (bold && size >= 18.66);
         const disabled = el.closest(':disabled,[aria-disabled="true"],.disabled,.is-disabled,.dim,.is-dim,[class*="-dim"],[class*="is-paused"]');
-        const failAt = disabled ? 1.8 : 3, warnAt = disabled ? 0 : (large ? 3 : 4.5);
+        const failAt = disabled && !full ? 1.8 : 3, warnAt = disabled && !full ? 0 : (large ? 3 : 4.5);
+        if (full && !b.uncertain) samples.push([short(el), +ratio.toFixed(2), !!placeholder, rect(el)]);
         if (!b.uncertain && (ratio < failAt || ratio < warnAt)) {
-          findings.push({ kind: ratio < failAt ? 'text-unreadable' : 'text-weak', ratio: +ratio.toFixed(2), text: (el.value || el.textContent).trim().slice(0, 30), el: short(el), id: tag(el), rect: rect(el),
-            fg: cs.color, bg: `rgb(${bgEff.slice(0, 3).map(Math.round)})`, opacity: +op.toFixed(2), bgFrom: short(b.source), disabled: !!disabled, size,
+          findings.push({ kind: ratio < failAt ? 'text-unreadable' : 'text-weak', ratio: +ratio.toFixed(2), placeholder: !!placeholder, text: (placeholder || (el.tagName === 'SELECT' ? el.selectedOptions[0]?.text : '') || el.value || el.textContent).trim().slice(0, 30), el: short(el), id: tag(el), rect: rect(el),
+            fg: ink, bg: `rgb(${bgEff.slice(0, 3).map(Math.round)})`, opacity: +op.toFixed(2), bgFrom: short(b.source), disabled: !!disabled, size,
             fgRule: who(el, ['color']), bgRule: who(b.source, ['background-color', 'background']) });
         }
       }
@@ -172,7 +187,7 @@ function census({ dark, state }) {
     }
   }
   document.querySelectorAll('[data-ta-checked]').forEach(e => delete e.dataset.taChecked);
-  return { checked, findings };
+  return { checked, controls, gradients, findings, samples };
 }
 
 // ---------------------------------------------------------------- 造数
@@ -273,7 +288,7 @@ async function run(opt) {
   const { data, claudeDir, work, personal, sessions } = seed(root, opt.entry);
   const result = { entry: opt.entry, commit: '', themes: opt.themes, startedAt: new Date().toISOString(), shots: [], errors: [] };
   try { result.commit = require('node:child_process').execFileSync('git', ['-C', opt.entry, 'rev-parse', '--short', 'HEAD'], { windowsHide: true }).toString().trim(); } catch { /* not git */ }
-  const save = () => fs.writeFileSync(path.join(opt.out, 'theme-audit.json'), JSON.stringify(result, null, 1));
+  const save = () => fs.writeFileSync(path.join(opt.out, 'theme-audit.json'), JSON.stringify(result, null, opt.full ? 0 : 1));
   let hub, c;
   try {
     hub = await launchIsolatedHub({ entryPath: opt.entry, cwd: opt.entry, dataDir: data, port: await freePort(), windowMode: 'background', label: 'theme-audit', extraEnv: {
@@ -281,6 +296,7 @@ async function run(opt) {
       AI_HUB_CODEAGENT_POOL_SCAN_ROOT: path.join(root, 'scan'), CODEAGENT_POOL_FAKE_LOG: path.join(root, 'fake.jsonl'), CLAUDE_CONFIG_DIR: claudeDir,
       CODEX_HOME: path.join(root, 'unused-codex'), HUB_SESSION_SEARCH_DISABLE_NATIVE: '1', CLAUDE_HUB_ASSISTANT_TIMER: '0', CLAUDE_HUB_FORUM_TIMER: '0',
     } });
+    console.log('isolated pid', hub.child.pid);
     c = await connectFirstPage(hub);
     const wait = async (expr, label, timeout = 30000) => {
       for (const end = Date.now() + timeout; Date.now() < end;) { try { const v = await c.eval(expr); if (v) return v; } catch { /* reload */ } await sleep(150); }
@@ -290,11 +306,23 @@ async function run(opt) {
     const mouseTo = async (x, y) => c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
     const ready = 'typeof selectSession === "function"';
     await wait(ready, 'renderer ready');
-    const all = baseStates(sessions).filter(s => !opt.states || opt.states.includes(s.name));
+    const states = baseStates(sessions);
+    if (opt.full) {
+      // 仅遍历展示入口。不触发检查更新、安装、登录等动作。
+      for (const s of states) delete s.items;
+      states.push({name:'w3-login-pill',open:click('#w3-login-pill'),close:ESC},
+        ...['file-library','skill-plaza','progress','rules','rail-memory','rail-memo','teammates'].map(id => ({ name:id, open:click('#btn-'+id), close:ESC })),
+        ...['shortcuts','scheduled-prompts','optional-features','feedback','whats-new','feature-guide'].map(id => ({ name:id, open:click('#options-'+id), close:ESC })),
+        { name:'right-click', open:"(()=>{const e=document.querySelector('.session-item[data-session-id]');if(!e)return 'missing';e.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,button:2,clientX:170,clientY:210}));})()", close:ESC },
+        { name:'terminal', open:states.find(s=>s.name==='session-cards').open, close:ESC },
+        { name:'toast', open:"void showToast('已自动缩放','info')", wait:300 },
+        { name:'notice', open:"void showToast('草稿未能保存：工作目录不可用','error')", wait:350 });
+    }
+    const all = states.filter(s => !opt.states || opt.states.includes(s.name));
     const snap = async (theme, name) => {
       const file = `${theme}-${name}.png`;
       fs.writeFileSync(path.join(opt.out, file), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
-      const stats = await c.eval(`(${census.toString()})(${JSON.stringify({ dark: DARK.has(theme), state: name })})`);
+      const stats = await c.eval(`(${census.toString()})(${JSON.stringify({ dark: DARK.has(theme), state: name, full:opt.full })})`);
       // 关键错配逐条截局部图（加红框），方便人工判断。
       const order = { 'light-block-on-dark': 0, 'dark-block-on-light': 0, 'text-unreadable': 1, 'icon-invisible': 2, 'text-weak': 3 };
       const top = stats.findings.slice().sort((a, b) => (order[a.kind] - order[b.kind]) || ((a.ratio || 0) - (b.ratio || 0))).slice(0, opt.crops);
@@ -309,7 +337,7 @@ async function run(opt) {
       }
       const pts = opt.probe && (opt.probe[name] || opt.probe['*']);
       const probe = pts ? await c.eval(`(${probeAt.toString()})(${JSON.stringify(pts)})`) : undefined;
-      result.shots.push({ theme, state: name, file, checked: stats.checked, findings: stats.findings, probe });
+      result.shots.push({ theme, state: name, file, ...stats, probe, visible: opt.full ? await c.eval("[...document.querySelectorAll('section[id],main[id],div[id*=modal],div[id*=menu],aside[id],.toast')].filter(e=>e.offsetWidth&&e.offsetHeight).map(e=>e.id||e.className)") : undefined });
       const k = stats.findings.reduce((m, f) => (m[f.kind] = (m[f.kind] || 0) + 1, m), {});
       console.log(theme.padEnd(6), name.padEnd(22), 'checked', String(stats.checked).padStart(4), JSON.stringify(k));
     };
@@ -320,16 +348,71 @@ async function run(opt) {
       await c.send('Emulation.setDeviceMetricsOverride', { width: opt.width, height: opt.height, deviceScaleFactor: 1, mobile: false });
       await sleep(1500);
       for (const st of all) {
+        if (opt.full && fs.existsSync(path.join(opt.out,'STOP'))) throw Error('STOP');
         try {
-          await c.eval(HOME); await mouseTo(700, 450); await sleep(300);
+          await c.eval(HOME); await mouseTo(opt.full ? 5 : 700,opt.full ? 4 : 450); await sleep(opt.full ? 120 : 300);
           const r = await c.eval(st.open);
           if (r === 'missing') { result.errors.push({ theme, state: st.name, error: 'entry missing' }); continue; }
           if (st.hover) {
             const pt = await c.eval(`(()=>{const e=document.querySelector(${JSON.stringify(st.hover)});if(!e)return null;const r=e.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`);
             if (pt) await mouseTo(pt[0], pt[1]);
           }
-          await sleep(st.wait || 1200);
+          await sleep(opt.full ? Math.min(1800, st.wait || 500) : st.wait || 1200);
+          if (opt.full && st.name === 'terminal') {
+            if (await c.eval("document.getElementById('terminal-panel').classList.contains('card-view-active')")) {
+              await c.eval(click('#btn-backstage')); await sleep(500);
+            }
+            await wait("!document.getElementById('terminal-panel').classList.contains('card-view-active')", 'terminal', 2500);
+          }
+          if (opt.full && st.name === 'session-cards') {
+            if (!await c.eval("document.getElementById('terminal-panel').classList.contains('card-view-active')")) {
+              await c.eval(click('#btn-backstage')); await sleep(500);
+            }
+            await wait("document.getElementById('terminal-panel').classList.contains('card-view-active')", 'cards', 2500);
+          }
+          if (opt.full && st.name === 'w3-login-pill') await wait("document.querySelector('.w3-panel')?.offsetWidth",'W3',2200);
+          if (opt.full && st.name === 'right-click') await wait("document.getElementById('context-menu')?.offsetWidth", 'context', 1800);
+          if (opt.full && st.name === 'settings') {
+            await wait("document.querySelector('.cfg-section')?.offsetWidth", 'sections', 3500);
+            for (const group of await c.eval("[...document.querySelectorAll('.cfg-section:not([hidden])')].map(e=>e.dataset.cfgSection)")) {
+              await c.eval(click('[data-cfg-section="'+group+'"]')); await sleep(150);
+              const ids = await c.eval("[...document.querySelectorAll('.cfg-tab:not([hidden])')].map(e=>e.dataset.cfgTabBtn)");
+              if (!ids.length) throw Error('empty group '+group);
+              for (const id of ids) {
+                const name = 'settings-'+id;
+                await c.eval(click('#cfg-tab-'+id)); await sleep(360);
+                await wait("document.querySelector('#cfg-tab-"+id+"[aria-selected=true]')?.offsetWidth", name, 2000);
+                const scroll = "(()=>{const e=[...document.querySelectorAll('#config-modal,#config-modal *')].find(n=>n.clientHeight>100 && n.scrollHeight>n.clientHeight+5 && /auto|scroll/.test(getComputedStyle(n).overflowY));";
+                await c.eval(scroll+"if(e)e.scrollTop=0})()"); await sleep(100);
+                await snap(theme,name);
+                for (let i=1; i<=30; i++) {
+                  if (!await c.eval(scroll+"if(!e)return false;const t=e.scrollTop;e.scrollTop+=e.clientHeight-32;return e.scrollTop>t+1})()")) break;
+                  await sleep(150); await snap(theme,name+'-'+i);
+                }
+              }
+            }
+            await c.eval(click('#config-close')); save(); continue;
+          }
+          if (opt.full && st.name === 'ppt') {
+            await wait("document.querySelector('.pptw-tabs [data-ppt-tab]')?.offsetWidth", 'PPT', 3000);
+            for (const id of await c.eval("[...document.querySelectorAll('.pptw-tabs [data-ppt-tab]')].map(e=>e.dataset.pptTab)")) {
+              await c.eval(click('[data-ppt-tab="'+id+'"]')); await sleep(700);
+              await wait("document.querySelector('[data-ppt-tab="+id+"].on')?.offsetWidth",id,2000);
+              await snap(theme,'ppt-'+id);
+            }
+            save(); continue;
+          }
+          if (opt.full && st.name === 'accounts') {
+            await wait("document.querySelector('.tkp-ni')?.offsetWidth", 'token', 3000);
+            for (const id of await c.eval("[...document.querySelectorAll('.tkp-ni')].map(e=>e.dataset.v)")) {
+              await c.eval(click('.tkp-ni[data-v="'+id+'"]')); await sleep(550);
+              await wait("document.querySelector('.tkp-ni.on[data-v="+id+"]')?.offsetWidth",id,2000);
+              await snap(theme,'token-'+id);
+            }
+            save(); continue;
+          }
           await snap(theme, st.name);
+          if (opt.full && st.name === 'terminal') { await c.eval(click('#btn-backstage')); await sleep(250); }
           // 子项：页签逐个点、菜单项逐个开。
           const subSel = st.tabs || st.items;
           if (subSel) {
@@ -338,16 +421,17 @@ async function run(opt) {
               if (st.items && i > 0) { await esc(); await esc(); await c.eval(HOME); await sleep(200); await c.eval(st.open); await sleep(500); }
               const label = await c.eval(`(()=>{const skip=${JSON.stringify(st.skip || '')};const l=[...document.querySelectorAll(${JSON.stringify(subSel)})].filter(e=>e.getClientRects().length&&!(skip&&new RegExp(skip).test(e.textContent.trim())));const e=l[${i}];if(!e)return null;const t=(e.dataset.tab||e.dataset.page||e.getAttribute('aria-label')||e.textContent||'').trim().replace(/[^\\w\\u4e00-\\u9fa5]+/g,'').slice(0,10);e.click();return t||'${i}';})()`);
               if (!label) continue;
-              await sleep(1300);
+              await sleep(opt.full ? 550 : 1300);
               await snap(theme, `${st.name}~${i}-${label}`);
             }
           }
           if (st.close === ESC) await esc(); else if (st.close) await c.eval(st.close);
-          await esc();
+          if (!opt.full || st.close !== ESC) await esc();
         } catch (error) { result.errors.push({ theme, state: st.name, error: error.message }); console.log(theme, st.name, 'ERROR', error.message); }
         save();
       }
     }
+    if (opt.full && result.errors.length) process.exitCode = 1;
     result.ok = true; result.complete = result.errors.length === 0; // ok 只表示流程跑完；complete 才表示每个状态都拍到了
   } catch (error) { result.error = error.stack; console.error(error.stack); process.exitCode = 1; }
   finally {

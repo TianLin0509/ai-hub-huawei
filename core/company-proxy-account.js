@@ -51,6 +51,9 @@ function defaultAccounts(dataDir) {
  */
 function resolveCompanyProxyAccount({ dataDir, pick, stored, model = '', shared = sharedClient(dataDir), listAccounts = defaultAccounts, isPersonalRejected = defaultPersonalLoginFailed } = {}) {
   // 团队共享主机：号由主机分配，这台电脑不固定号。
+  if (shared && (pick === 'personal' || stored === 'personal')) {
+    throw new Error('当前使用共享号池，无法固定本人账号。请先切回本机账号。');
+  }
   if (shared) return null;
   const kept = proxy.normalizePin(stored);
   if (kept) return { id: kept, label: aliasOf(dataDir, kept) };

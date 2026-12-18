@@ -58,7 +58,8 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
         ? `这条消息可能没送到：${why}。${where}，请先到终端看一眼是否已收到${more}`
         : `消息没发出去：${why}。${where}${more}`;
     msg.title = msg.textContent; // 一行放不下时省略，悬停看全文
-    retry.textContent = help?.primary || (entry.uncertain ? '确认没收到，重发' : '重发');
+    retry.textContent = help?.primary || (entry.uncertain ? '确认没收到，重发'
+      : why.includes('CodeAgent 两次都没收到这条消息') ? '重试' : '重发');
     alt.hidden = !(help?.alt && typeof onAlt === 'function');
     alt.textContent = alt.hidden ? '' : help.alt;
     strip.dataset.kind = entry.uncertain ? 'uncertain' : 'not-sent';

@@ -178,7 +178,17 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const modelButton = el('button', 'lc-f1-sel', { type: 'button', 'aria-haspopup': 'dialog' }); modelButton.id = 'lc-f1-model';
   const modelField = $('new-session-model-field');
   const cardsWrap = $('new-session-model-cards-wrap');
-  modelRow.c.append(modelButton);
+  const sourceButton = el('button', 'ms-link', { type: 'button', 'aria-haspopup': 'dialog' });
+  sourceButton.textContent = '更多选择';
+  sourceButton.addEventListener('click', () => {
+    closePops();
+    require('./model-source-picker').openSourcePicker({ document, ipcRenderer, kind: wc().launchSnapshot().kind, launch: true,
+      manage: view => { launchCenter?.close?.(); void window.__hubTokenOpen(view); } });
+  });
+  const restoreButton = el('button', 'ms-link', { type: 'button' });
+  restoreButton.textContent = '恢复原设置';
+  restoreButton.addEventListener('click', () => { closePops(); wc().restoreSourcePick(); });
+  modelRow.c.append(modelButton, sourceButton, restoreButton);
   if (modelField) modelRow.c.append(modelField);
   const paintTaskMode = mountTaskMode(row('task', '任务模式'), mode => wc().selectTaskMode(mode));
   // 思考深度（2026-12-13 产品负责人：启动中心要能选，精简默认低档）：原有的思考强度下拉挪进这一行、画成分段按钮；显不显示仍由 workspace-controller 定。
@@ -308,6 +318,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     try {
       const mod = require('./launch-f1-conn.js');
       state.conn = mod.createConnView({ document, ipcRenderer, escapeHtml: esc, toast,
+        applyPersonal: (model, current) => wc().applyPersonalModel?.(model, current),
         onPicked: pick => { void Promise.resolve(wc().applyGatewayPick?.(pick)).then(applied => { schedulePaint(); if (applied !== false && state.queued) void runQueued(); }); },
         onBack: () => showView('start'),
         onStatus: s => { state.connStatus = s; schedulePaint(); if (s?.claim?.phase === 'bad' && state.queued) { unqueue(); setNotice(`排队的启动已取消：${s.claim.error || '免费模型配置失败'}`, 'error'); } } });
@@ -520,6 +531,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const fieldShown = !!(modelField && !modelField.hidden);
     modelRow.r.hidden = ps || (!cards && !fieldShown);
     modelButton.hidden = !cards;
+    sourceButton.hidden = !cards || !['claude', 'codex', 'deepseek-acp'].includes(snap.kind);
+    restoreButton.hidden = sourceButton.hidden || !snap.companyPick?.once;
+    sourceButton.disabled = restoreButton.disabled = !!wc().isBusy?.();
     if (cards) {
       const label = snap.modelLabel || '选择模型';
       const html = `<b>${esc(label)}</b>${snap.modelSource ? `<span class="lc-f1-src" data-src="${esc(snap.modelSource)}">${esc(snap.modelSource)}</span>` : ''}<small>${esc(snap.modelState === 'ready' ? '' : snap.modelTip ? snap.modelTip.slice(0, 40) : '')}</small><span class="lc-f1-chev" aria-hidden="true">▾</span>`;

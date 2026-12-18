@@ -100,7 +100,7 @@ function checkinLine(m) {
 
 function headHtml(m) {
   const v = VIEWS.find(x => x.id === m.view) || VIEWS[0];
-  const extra = m.view === 'free' && !(m.wiz && m.wiz.running) && configured(m) && m.wiz && m.wiz.fails.length ? btn('start', `${ICON.bolt(13)}一键配齐`, 'sm pri') : '';
+  const extra = m.view === 'overview' ? btn('sources', '更多来源', 'sm') : m.view === 'free' && !(m.wiz && m.wiz.running) && configured(m) && m.wiz && m.wiz.fails.length ? btn('start', `${ICON.bolt(13)}一键配齐`, 'sm pri') : '';
   return `<header class="tkp-hd"><div class="tkp-hdt"><h1>${esc(v.title)}</h1><small>${esc(v.sub)}</small></div><span class="tkp-sp"></span>${extra}${checkinLine(m)}</header>`;
 }
 

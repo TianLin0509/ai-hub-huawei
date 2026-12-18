@@ -38,6 +38,58 @@ test('目录解析：-Auto 项取 large 主模型当上游名，显示名用菜�
   assert.throws(() => catalog.parseCatalog({ nope: 1 }), /CATALOG_SHAPE_INVALID/);
 });
 
+test('个人查询保留原菜单顺序，补齐重复分流下的实际模型，旧目录保持原样', () => {
+  const prior = catalog.parseCatalog(COLLEAGUE);
+  const all = catalog.parseCatalog(COLLEAGUE, { includeRoutes: true });
+  assert.deepEqual(all.slice(0, prior.length), prior);
+  assert.equal(all.length, prior.length + 1);
+  const extra = all.at(-1);
+  assert.equal(extra.id, REAL[0].routModels[1].modelId);
+  assert.equal(extra.menuId, extra.id);
+  assert.equal(catalog.resolveModel(extra.id, all).id, extra.id);
+  assert.equal(catalog.defaultModel(all).id, catalog.defaultModel(prior).id);
+  assert.deepEqual(catalog.parseCatalog(COLLEAGUE), prior);
+});
+
+test('个人目录多于五项时不截断，保留独立条目元数据，去掉菜单别名、非法和重复路由', () => {
+  const rows = Array.from({ length: 7 }, (_, i) => ({ modelId: 'model-' + i, input: 8192 + i }));
+  const menu = { modelId: 'group-Auto', routModels: [
+    { modelId: 'MODEL-6', modelLevel: 'small' }, { modelId: 'main-1', modelLevel: 'large' },
+    { modelId: 'other-2', context: 64000, modalities: { input: ['image'] } },
+    { modelId: 'other-2' }, { modelId: 'bad id' }, { modelId: 'nested-Auto' }, { modelId: '123' }, null,
+  ] };
+  const all = catalog.parseCatalog({ data: [menu, ...rows] }, { includeRoutes: true });
+  assert.deepEqual(all.map(m => m.id), ['main-1', ...rows.map(m => m.modelId), 'other-2']);
+  assert.equal(all[7].input, 8198);
+  assert.equal(all[8].contextWindow, 64000);
+  assert.equal(all[8].textOnly, false);
+});
+
+test('个人目录兼容嵌套路由和两种列表封装，缺失或损坏的别名不当真模型', () => {
+  const models = [
+    { name: 'group-Auto', customConfig: { route_models: JSON.stringify([
+      { model_id: 'leaf', model_level: 'small' }, { model_id: 'main', model_level: 'large' },
+    ]) } },
+    { modelId: 'invalid-Auto', customConfig: { route_models: '{' } },
+    { id: 'another' }, { name: 'display name' }, { id: 'LEAF' },
+  ];
+  for (const data of [models, { data: models }, { models }]) {
+    assert.deepEqual(catalog.parseCatalog(data, { includeRoutes: true }).map(x => x.id), ['main', 'another', 'LEAF']);
+  }
+  assert.throws(() => catalog.parseCatalog({ models }));
+  assert.deepEqual(catalog.parseCatalog(models), []);
+});
+
+test('新增分流项不改变默认选择，其他账号的独立菜单优先于分流项', () => {
+  const main = { id: 'main' }, side = { id: 'GLM-5.2-WX', routeOnly: true };
+  assert.equal(catalog.defaultModel([main, side]).id, main.id);
+  const union = catalog.unionModels({ accounts: {
+    personal: { models: [main, side] }, pool: { models: [{ id: side.id, label: 'independent' }] },
+  } });
+  assert.equal(union[1].label, 'independent');
+  assert.equal(catalog.defaultModel(union).id, side.id);
+});
+
 test('名字匹配：要 5.3 给 5.3、目录没有的版本明说、不认识的名字走默认、下线旧版本只升不降', () => {
   const list = catalog.parseCatalog(COLLEAGUE);
   const r = name => catalog.resolveModel(name, list);
@@ -99,8 +151,8 @@ function startProxy(dataDir, key) {
 test('反代进程：按目录列模型、新模型直接可用、Qwen 去掉思考参数、目录外版本回 422 不悄悄换成 5.2', { timeout: 60000 }, async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmc-proxy-'));
   const key = 'k'.repeat(40);
-  catalog.writeCache(dataDir, { schema: 1, at: Date.now(), accounts: { personal: { at: Date.now(), models: [
-    ...catalog.parseCatalog(COLLEAGUE), { id: 'Qwen3.6-27B-CodeAgent-VL', label: 'Qwen3.6', menuId: 'Qwen3.6-27B-CodeAgent-VL' }] } } });
+  catalog.writeCache(dataDir, { schema: 1, at: Date.now(), accounts: { personal: { at: Date.now(),
+    includeRoutes: true, models: catalog.parseCatalog(COLLEAGUE, { includeRoutes: true }) } } });
   const { child, port, log } = await startProxy(dataDir, key);
   const base = `http://127.0.0.1:${port}`;
   const auth = { authorization: `Bearer ${key}.s1`, 'content-type': 'application/json' };

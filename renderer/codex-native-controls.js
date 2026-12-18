@@ -409,6 +409,9 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       runtime?.emptyRecovery,
       runtime?.queued,
       runtime?.liteWatch,
+      runtime?.receiptProgress,
+      runtime?.receiptQueued,
+      runtime?.receiptTurn,
       runtime?.liteSubtasks,
       runtime?.liteParity,
     ]);
@@ -419,6 +422,17 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
     const keep = new Set(requests.map(r => JSON.stringify([runtime.epoch,r.id])));
     for (const key of [...forms.keys()]) if (!keep.has(key)) { forms.delete(key); folded.delete(key); foldedStrips.delete(key); }
     const children = [];
+    if (session.codeagentRunMode === 'serve' && runtime?.receiptProgress) {
+      const key = 'receipt:' + runtime.turnId + ':' + runtime.receiptProgress;
+      if (!isClosed(key)) {
+        const bar = strip({ kind: 'receipt', tone: 'info', tag: 'CodeAgent',
+          text: runtime.receiptProgress, closeTitle: '收起提示（不会停止发送）',
+          actions: runtime.receiptQueued ? [{ label: '取消', onClick: () => action({ action: 'interrupt', queuedOnly: true,
+            epoch: runtime.epoch, turnId: runtime.turnId }, bar.element, bar.error) }] : [],
+          onClose: () => { closedKeys.add(key); repaint(); } });
+        children.push(bar.element);
+      }
+    }
     // 结果不明的消息：之后已有新消息发出的旧消息记在 priorUnknown（列表，旧版是单个对象），加上当前提交本身不明的那条。
     // 每条各给一个标记和「已核对」按钮，按 ID 只收起自己那条。
     const priorList = (Array.isArray(runtime?.submission?.priorUnknown) ? runtime.submission.priorUnknown : [runtime?.submission?.priorUnknown]).filter(item => item && item.id);
@@ -438,7 +452,12 @@ function createCodexNativeControls({ sessionId, invoke, document: doc = document
       const actions = [{ label: '在后台终端查看', onClick: async () => { try { await openBackstage(); } catch (err) { bar.error.textContent = err.message; } } }];
       // 连接已恢复（例如后台服务退出后重新接上）：核对过后台终端里的结果，就能接着发下一句；不替用户重发上一轮。
       // 旧消息（prior）的「已核对」只收起它自己的标记，新一轮执行中也可以点。
-      if (runtime.connection === 'connected' && (prior || !['running', 'waiting'].includes(runtime.state))) {
+      // 首问收件不明时仍在接收迟到结果，原轮未结束不能直接放行队列。
+      if (!prior && runtime.connection === 'connected' && runtime.receiptTurn?.id &&
+          runtime.receiptTurn.id === runtime.turnId && runtime.receiptTurn.epoch === runtime.epoch) {
+        actions.push({ label: '停止本轮', disabled: !!runtime.cancellation,
+          onClick: () => action({ action: 'interrupt' }, bar.element, bar.error) });
+      } else if (runtime.connection === 'connected' && (prior || !['running', 'waiting'].includes(runtime.state))) {
         // 一键「继续发送」：被暂停的排队消息随「已核对」一起按原顺序发出（主进程 continueQueue 开关）。
         const heldCount = lastUnknown && unknownList.length === 1 && liteOn(session, 'continueQueue') ? (runtime.queued || []).filter(entry => entry.status === 'held').length : 0;
         actions.push({ label: heldCount ? `已核对，继续（${heldCount} 条）` : '已核对，继续', primary: true, data: { e2eReviewUnknown: '1' },

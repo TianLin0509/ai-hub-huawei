@@ -98,3 +98,9 @@
 :root:is([data-theme='dark'],[data-theme='frost']) #community-setup #api-gateway-start .api-gw-models button span { color:var(--hw-text-2) !important; }
 :root:is([data-theme='dark'],[data-theme='frost']) .api-gw-err { background:var(--hw-red-soft); color:var(--hw-text-1); }
 :root:is([data-theme='dark'],[data-theme='frost']) .api-gw-ok { background:var(--hw-green-soft); color:var(--hw-text-1); }
+
+:root:is([data-theme='dark'], [data-theme='frost']) .api-gw-hit {
+  background: var(--hw-brand-soft);
+  color: var(--hw-text-1);
+}
+:root:is([data-theme='dark'], [data-theme='frost']) .api-gw-hit code { background: var(--hw-surface-3); }

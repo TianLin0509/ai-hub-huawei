@@ -817,3 +817,96 @@ test('用户指定的原生对话或 Responses 完整路径必须原样交给主
     assert.equal(t.ipc.last('api-sources:add').baseURL, url);
   }
 });
+
+test('CodeMate 先区分接口和账号，查看说明不取票、不发请求，手填另开空表单', async () => {
+  const t = setup({ extra: { company: true } });
+  await t.view.open(); await settle();
+  t.input('url', GW); t.input('key', KEY);
+  assert.match(t.host.innerHTML, /data-cn="codemate"/);
+  t.click('codemate');
+  assert.match(t.host.innerHTML, /接口地址和 API Key/);
+  assert.match(t.host.innerHTML, /需要账号授权/);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn-key|data-cn-url|data-cn-paste/);
+  t.click('account-info');
+  assert.match(t.host.innerHTML, /勿粘贴密码或登录票据/);
+  t.click('mate-fields');
+  assert.match(t.host.innerHTML, /data-cn-url/);
+  assert.equal(t.view._state.paste.url, '');
+  assert.equal(t.view._state.paste.key, '');
+  for (const name of ['api-sources:add','api-gateway:claim-free','api-gateway:preview','api-gateway:test','codeagent-pool:login']) {
+    assert.equal(t.ipc.count(name), 0);
+  }
+  assert.equal(t.picked.length, 0);
+});
+test('其他版本不展示 CodeMate 授权指引', async () => {
+  const t = setup({ extra: { company: false } });
+  await t.view.open(); await settle();
+  assert.doesNotMatch(t.host.innerHTML, /CodeMate/);
+});
+
+test('CodeMate 转入导入，再手填或放弃，均回空白地址表单', async () => {
+  for (const action of ['manual-entry', 'discard']) {
+    const t = setupImports({ extra: { company: true } });
+    await t.view.open(); await settle();
+    t.click('manual-entry'); t.input('url', GW); t.input('key', KEY);
+    t.click('codemate'); t.click('imports'); await settle();
+    if (action === 'discard') { t.click('allow', 'f1'); await settle(); }
+    t.click(action);
+    assert.equal(t.view._state.paste.tab, 'fields');
+    assert.equal(t.view._state.paste.key, '');
+    assert.match(t.host.innerHTML, /data-cn-url/);
+    assert.equal(t.ipc.count('api-gateway:adopt'), 0);
+    assert.equal(t.ipc.count('api-sources:add'), 0);
+  }
+});
+
+test('个人账号由 CodeAgent 登录，目录查询与启用分开，只启用本人选定的模型', async () => {
+  const used = [];
+  const t = setup({ extra: { company: true, applyPersonal: (m, current) => { assert.ok(current()); used.push(m); return true; } },
+    handlers: { 'codeagent-pool:personal-login': { ok: true }, 'company-proxy:personal-models': { ok: true, models: ['chat-a', 'chat-b'] } } });
+  await t.view.open(); await settle(); t.click('codemate'); t.click('account-info');
+  assert.equal(t.ipc.count('company-proxy:personal-models'), 0);
+  t.click('mate-login'); await settle();
+  assert.equal(t.ipc.count('codeagent-pool:personal-login'), 1);
+  assert.equal(t.ipc.count('company-proxy:personal-models'), 0);
+  t.click('mate-discover'); await settle();
+  assert.match(t.host.innerHTML, /chat-b/); assert.deepEqual(used, []);
+  t.input('account-model', 'chat-b'); t.click('mate-enable'); await settle();
+  assert.deepEqual(used, ['chat-b']); assert.equal(t.ipc.count('api-sources:add'), 0);
+});
+test('个人目录刷新后按最新清单显示总数，第六项以后可启用', async () => {
+  const used = [];
+  const reply = { ok: true, models: ['old'] };
+  const t = setup({ extra: { company: true, applyPersonal: m => { used.push(m); return true; } },
+    handlers: { 'company-proxy:personal-models': () => reply } });
+  await t.view.open(); await settle(); t.click('codemate'); t.click('account-info');
+  t.click('mate-discover'); await settle();
+  assert.match(t.host.innerHTML, /<b>1<\/b>/);
+  reply.models = Array.from({ length: 9 }, (_, i) => 'extra-' + i);
+  t.click('mate-discover'); await settle();
+  assert.match(t.host.innerHTML, /<b>9<\/b>/);
+  assert.doesNotMatch(t.host.innerHTML, />old<\/option>/);
+  assert.equal((t.host.innerHTML.match(/<option[^>]*>extra-/g) || []).length, 9);
+  assert.deepEqual(used, []);
+  t.input('account-model', 'extra-8'); t.click('mate-enable'); await settle();
+  assert.deepEqual(used, ['extra-8']);
+});
+test('个人账号过期、无权限、共享、空目录与请求异常不借用其他账号，不展示原始报错', async () => {
+  for (const code of ['login', 'forbidden', 'shared', 'empty', 'failed', 'other']) {
+    const t = setup({ extra: { company: true }, handlers: { 'company-proxy:personal-models': { ok: false, code, error: 'private detail', models: ['wrong'] } } });
+    await t.view.open(); await settle(); t.click('codemate'); t.click('account-info'); t.click('mate-discover'); await settle();
+    assert.match(t.host.innerHTML, /role="alert"/); assert.doesNotMatch(t.host.innerHTML, /private detail|wrong|data-cn="mate-enable"/);
+    assert.equal(t.picked.length, 0);
+  }
+});
+test('取消等待、切页或关闭后，迟到的个人目录不复活也不启用', async () => {
+  for (const action of ['mate-cancel', 'fields', 'close']) {
+    let finish;
+    const t = setup({ extra: { company: true }, handlers: { 'company-proxy:personal-models': () => new Promise(resolve => { finish = resolve; }) } });
+    await t.view.open(); await settle(); t.click('codemate'); t.click('account-info'); t.click('mate-discover'); t.click('mate-discover');
+    assert.equal(t.ipc.count('company-proxy:personal-models'), 1);
+    if (action === 'close') t.view.close(); else t.click(action);
+    finish({ ok: true, models: ['late-model'] }); await settle();
+    assert.doesNotMatch(t.host.innerHTML, /late-model|data-cn="mate-enable"/); assert.deepEqual(t.picked, []);
+  }
+});

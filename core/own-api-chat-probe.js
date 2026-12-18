@@ -29,8 +29,12 @@ function requestOf(protocol, apiKey, model) {
   return { headers, body: { model, max_tokens: 1024, messages: [{ role: 'user', content: 'Reply only OK' }] } };
 }
 
-async function send({ protocol, url, apiKey, model, fetchImpl, timeoutMs }) {
+async function send({ protocol, url, apiKey, model, fetchImpl, timeoutMs, stream = false }) {
   const { headers, body } = requestOf(protocol, apiKey, model);
+  if (stream) {
+    headers.accept = 'text/event-stream';
+    body.stream = true;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
@@ -108,4 +112,12 @@ async function probeChat({ kind, baseURL, apiKey = '', model = '', wireApi = 're
   return { ok: false, protocol, path, status: r.status, code: e.code, fix: '', message: `对话测试没通过：${own(e.message)}${e.detail && !e.message.includes(e.detail) ? `（接口原话：${own(e.detail)}）` : ''}` };
 }
 
-module.exports = { probeChat, endpointOf, TIMEOUT_MS };
+// 只测指定协议，既不改地址也不再试另一种协议。调用者只需要验证结论。
+async function verifySingleChat({ kind, baseURL, apiKey, model, fetchImpl = globalThis.fetch, timeoutMs = TIMEOUT_MS }) {
+  const { protocol, url } = endpointOf(kind, baseURL);
+  const r = await send({ protocol, url, apiKey, model, fetchImpl, timeoutMs, stream: true });
+  const code = { 401: 'login', 403: 'forbidden', 429: 'busy', 502: 'unreachable', 504: 'timeout' }[r.status];
+  return r.ok ? { ok: true } : { ok: false, code: r.network || code || 'chat' };
+}
+
+module.exports = { probeChat, verifySingleChat, endpointOf, TIMEOUT_MS };

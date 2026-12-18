@@ -36,6 +36,16 @@ test('明确没发出：显示原因和「重发」，默认隐藏', () => {
   assert.equal(strip.element.dataset.kind, 'not-sent');
 });
 
+test('CodeAgent 二次确认未收件后给重试，结果不明仍需先核对', () => {
+  const { strip, retry } = mount({});
+  const entry = { text: '检查本轮进度', reason: 'CodeAgent 两次都没收到这条消息，请重试。' };
+  strip.show(entry);
+  assert.equal(retry.textContent, '重试');
+  strip.clear();
+  strip.show({ ...entry, uncertain: true });
+  assert.equal(retry.textContent, '确认没收到，重发');
+});
+
 test('原因带句末标点时拼接只保留一个句号，保留正文内的路径和小数', () => {
   const { strip, msg } = mount({ inputHas: () => true });
   for (const reason of ['模型选择界面。', '模型选择界面。。 ', '模型选择界面.', '模型选择界面！']) {

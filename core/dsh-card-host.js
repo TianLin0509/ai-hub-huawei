@@ -277,10 +277,13 @@ class DshCardHost extends EventEmitter {
 
 const pools = new Map();
 
-function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, idleCloseMs } = {}) {
+function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, idleCloseMs, dataDir, assistantSessionId = '' } = {}) {
+  // 进程只在启动时读目录补丁。首次安装后保留正在用的会话，后续卡片改用已挂载目录的进程。
+  const marketDir = dataDir && !assistantSessionId ? require('./skill-plaza/dsh-target').installedDshRoot(dataDir) : '';
   const pool = pools.get(scope) || [];
   pools.set(scope, pool);
-  let host = pool.find(item => !item.stopped && item.refs < capacity);
+  let host = pool.find(item => !item.stopped && item.refs < capacity &&
+    item.assistantSessionId === assistantSessionId && item.marketDir === marketDir);
   if (!host) {
     let index = 0;
     while (pool.some(item => item.index === index)) index += 1;
@@ -291,6 +294,8 @@ function acquireDshCardHost(scope, { tagFor, capacity = CAPACITY, createClient, 
         if (at >= 0) list.splice(at, 1);
         if (!list.length) pools.delete(scope);
       } });
+    host.marketDir = marketDir;
+    host.assistantSessionId = assistantSessionId;
     pool.push(host);
   }
   host.retain();

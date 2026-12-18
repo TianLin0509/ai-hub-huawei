@@ -273,3 +273,9 @@ body.session-immersive-active .qp-ph,body.preview-immersive-active .qp-ph{displa
 .qp-foot-move:focus-visible{outline:2px solid var(--hw-brand);outline-offset:-2px}
 /* 2026-11-26 主题审视：个人账号「我」头像在启动中心/账号页固定用会议室蓝，和右栏号池里同一个「我」（跟主题强调色）对不上；统一跟主题强调色 */
 .caa-avatar.caa-avatar.caa-me{background:var(--hw-brand);color:var(--hw-text-on)}
+
+/* 保留不同账号的色相，给头像上的白字留足对比度。个人头像仍用主题强调色。 */
+:root:is([data-theme='dark'], [data-theme='frost']) {
+  & .qp-av:not([style*="--hw-brand"]) { background: color-mix(in srgb, var(--av, var(--hw-brand)) 72%, var(--hw-bg)); }
+  & .caa-list > .caa-row:nth-of-type(3n+2) .caa-avatar:not(.caa-me) { background: color-mix(in srgb, var(--hw-tint-meet) 75%, var(--hw-bg)); }
+}

@@ -536,3 +536,8 @@ html[lang="en"] body #session-sidebar #btn-global-search span { overflow: hidden
 .session-create-progress[data-state="slow"] { background: color-mix(in srgb, var(--status-warning) 15%, transparent); }
 .session-create-progress .scp-bar { flex: 0 0 48px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--brand), transparent); background-size: 200% 100%; animation: scp-move 1.1s linear infinite; }
 @keyframes scp-move { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* 四个启动页的品牌底都应使用品牌前景。浅色保留原有配色。 */
+:root:is([data-theme='dark'], [data-theme='frost']) :is(#new-session-menu, #meeting-create-modal) {
+  --fg-inverse: var(--brand-ink);
+}

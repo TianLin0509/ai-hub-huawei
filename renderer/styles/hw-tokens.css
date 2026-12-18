@@ -202,3 +202,10 @@
 /* 按钮、输入框不会自动继承页面字体（浏览器默认给它们 Arial）：启动中心「AI 群聊」「AI 网页」页签就因此英文是 Arial、中文回落雅黑。
    用 :where 把优先级压到 0：只补「继承」这个默认值，组件自己写了字体（等宽、数字字体）的照旧生效。 */
 :where(:root[data-hw-shell]) :where(button, input, select, textarea, optgroup) { font-family: inherit; }
+
+:root:is([data-theme='dark'], [data-theme='frost']) {
+  & :is(input, textarea)::placeholder { color: var(--fg-muted); }
+  & .hub-page-guide { opacity: 1; }
+  & .config-structured-kinds label.is-unavailable { opacity: 1; color: var(--fg-muted); }
+  & .token.comment { color: var(--machine-fg-muted, var(--fg-muted)) !important; }
+}

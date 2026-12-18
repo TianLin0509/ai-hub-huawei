@@ -131,6 +131,24 @@ test('Lite 界面：排队消息写明第几条，「撤回」把全文放回输
   assert.deepEqual(restored, ['排队原文全文']);
 });
 
+test('首问待核对仍有活跃轮次时只给停止，重连后才允许继续', async t => {
+  const calls = [];
+  const { controls } = make({ invoke: async (channel, payload) => { calls.push([channel, payload.action, payload]); return { ok: true }; } });
+  t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));
+  controls.update(lite({ turnId: 't', receiptQueued: true, receiptProgress: '排队中 · 前面 7 个在答' }));
+  assert.match(text(controls.element), /排队中 · 前面 7 个在答/);
+  await controls.element.querySelectorAll('button').find(b => b.textContent === '取消').handlers.click({});
+  assert.deepEqual(calls.pop()[2], { sessionId: 's1', action: 'interrupt', epoch: 1, turnId: 't', queuedOnly: true });
+  const runtime = { state: 'unknown', turnId: 't', receiptTurn: { id: 't', epoch: 1 },
+    submission: { id: 'x', status: 'unknown', error: '结果不明' } };
+  controls.update(lite(runtime));
+  assert.doesNotMatch(text(controls.element), /已核对，继续/);
+  await controls.element.querySelectorAll('button').find(b => b.textContent === '停止本轮').handlers.click({});
+  assert.equal(calls.at(-1)[1], 'interrupt');
+  controls.update(lite({ ...runtime, epoch: 2 }));
+  assert.match(text(controls.element), /已核对，继续/);
+});
+
 test('Lite 界面：结果不明时「已核对」一键继续发送被暂停的排队消息；退路关掉照旧', t => {
   const { controls } = make();
   t.after(() => controls.update({ runtimeBackend: 'acp', nativeRuntime: {} }));

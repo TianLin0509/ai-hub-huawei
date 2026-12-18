@@ -353,8 +353,9 @@ class CompanyProxyService {
   }
 
   // 同一时刻只跑一次读状态（自动重试会让一次读状态拉长到几秒，不能和下一次定时读叠起来）。
-  poll() {
-    if (this.polling) return this.polling;
+  poll({ fresh = false } = {}) {
+    // 显式查询已改变登录状态，先等旧读数落下，再读新状态。同期的刷新共用这次新读取。
+    if (this.polling) return fresh ? this.polling.then(() => this.poll()) : this.polling;
     this.polling = this.pollOnce().finally(() => { this.polling = null; });
     return this.polling;
   }

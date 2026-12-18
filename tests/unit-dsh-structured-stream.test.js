@@ -137,7 +137,7 @@ test('宿主读增量帧文件并按会话 id 分发；旧启动参数不带旁�
   assert.equal(structuredHostScope('abc'), 'structured:abc');
 });
 
-function profileSandbox(t, prepare = () => {}) {
+function profileSandbox(t, prepare = () => {}, runtime = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tap-prof-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
@@ -146,13 +146,13 @@ function profileSandbox(t, prepare = () => {}) {
   fs.writeFileSync(proxy.endpointFile(data), JSON.stringify({ port: 18080, key: 'a'.repeat(40) }));
   fs.mkdirSync(path.join(data, 'api-gateway'), { recursive: true });
   fs.writeFileSync(path.join(data, 'api-gateway', 'gateway.json'), JSON.stringify({ encryptedKey: 'x', models: ['m1'], model: 'm1' }));
-  const entry = path.join(root, 'dsh.js'); fs.writeFileSync(entry, '');
+  const entry = runtime.entryPath || path.join(root, 'dsh.js'); fs.writeFileSync(entry, '');
   const node = path.join(root, 'node.exe'); fs.writeFileSync(node, '');
   const bridge = path.join(root, 'bridge'); fs.mkdirSync(bridge); fs.writeFileSync(path.join(bridge, 'package.json'), '{}');
   const config = { companyCli: true, dshBackend: 'proxy', dshUpstream: 'gateway',
     acp: { nodePath: node, providers: { 'deepseek-acp': { entryPath: entry, bridgePath: bridge } } } };
   return opts => {
-    const built = acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, model: 'm1', dshCardAcp: true, dshCardScope: 'a'.repeat(24), ...opts }, config, data, { ...process.env });
+    const built = acp.buildAcpOptions('deepseek-acp', { id: 's1', cwd: root, model: 'm1', dshCardAcp: true, dshCardScope: 'a'.repeat(24), ...opts }, config, data, { ...process.env, ...runtime.env });
     const patch = built.launch.args[built.launch.args.indexOf('--patch') + 1];
     return { env: built.launch.env, patch: JSON.parse(fs.readFileSync(patch, 'utf8')) };
   };
@@ -177,6 +177,87 @@ test('技能市场仅为已配置的 DSH 会话追加专属根，保留默认目
   const market = check('0.3.0-rc.3');
   assert.deepEqual(market, [{ id: 'skill-filesystem', config: { customSkillDirs: [dir] } }]);
   assert.equal(profileSandbox(t)({}).patch.some(p => p.id === 'skill-filesystem'), false);
+});
+
+test('托管 DSH 旧版仅放行已验组合，卡片和终端独立加载市场目录，助手不挂载', t => {
+  const plaza = require('../core/skill-plaza/dsh-target');
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-market-'));
+  t.after(() => fs.rmSync(data, { recursive: true, force: true }));
+  const tools = path.join(data, 'tools'), root = path.join(tools, 'runtime');
+  const modules = path.join(root, 'node_modules'), version = '0.2.1-rc.2';
+  const tuiPackage = '@deepseek-harness-tui/dsh-tui';
+  function write(file, value) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  }
+  const manifest = (name, v) => write(path.join(modules, name, 'package.json'), { name, version: v });
+  const entryPath = write(path.join(modules, '@deepseek-ai/dsh/lib/bin.js'), {});
+  const packages = ['dsh', 'dsh-base', 'dsh-skill-filesystem', 'dsh-tool-skill'].map(n => '@deepseek-ai/' + n);
+  for (const name of packages) manifest(name, version);
+  for (const name of packages.slice(2)) write(path.join(modules, name, 'lib/index.js'), {});
+  for (const name of [tuiPackage, packages[1]]) write(path.join(modules, name, 'cordis.patch.yml'), []);
+  manifest(tuiPackage, '0.16.1');
+  const env = { AI_HUB_CLI_TOOLS_DIR: tools, AI_HUB_DSH_CLI_ROOT: root };
+  const runtime = { modules, entryPath, tuiPackage };
+  const present = () => plaza.dshTarget(data, path.join(data, 'other'))[0].present;
+  assert.equal(present(), false);
+  write(path.join(tools, 'installed.json'), { schema: 1, tools: {
+    dsh: { dir: 'runtime', version: '0.2.1-rc.2+tui.0.16.1' },
+  } });
+  assert.equal(present(), true);
+  // 当前用户 PATH 有残缺旧版时，一键修复后的托管包应与启动页选用的运行时一致。
+  const profile = require('../core/dsh-cli-profile');
+  const locator = require('../core/harness-locator');
+  const broken = path.join(data, 'broken/node_modules/@deepseek-ai/dsh/lib/bin.js');
+  const original = { AI_HUB_CLI_TOOLS_DIR: process.env.AI_HUB_CLI_TOOLS_DIR, AI_HUB_DSH_CLI_ROOT: process.env.AI_HUB_DSH_CLI_ROOT };
+  t.after(() => {
+    for (const key of ['AI_HUB_CLI_TOOLS_DIR', 'AI_HUB_DSH_CLI_ROOT']) {
+      if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key];
+    }
+  });
+  delete process.env.AI_HUB_CLI_TOOLS_DIR;
+  delete process.env.AI_HUB_DSH_CLI_ROOT;
+  t.mock.method(locator, 'quick', () => ({ form: { script: broken } }));
+  t.mock.method(require('../core/cli-tools/registry'), 'managedDshRoot', () => root);
+  let picked = runtime;
+  t.mock.method(profile, 'resolveDshCliRuntime', () => picked);
+  const current = () => plaza.dshTarget(data, os.homedir())[0].present;
+  assert.equal(current(), true, '全局残缺时选用修复后的托管包');
+  picked = { ...runtime, modules: path.join(data, 'broken/node_modules'), entryPath: broken };
+  assert.equal(current(), false, '用户实际选中了未验证的另一套');
+  picked = runtime;
+  let dir;
+  const build = profileSandbox(t, d => {
+    dir = plaza.dshSkillRoot(d);
+    fs.mkdirSync(dir, { recursive: true });
+  }, { env, entryPath });
+  const patch = opts => build({ dshCliRuntime: runtime, ...opts }).patch
+    .flatMap(p => p.insert || []).filter(row => row.name === '@deepseek-ai/dsh-skill-filesystem');
+  for (const dshCardAcp of [true, false]) {
+    const rows = patch({ dshCardAcp });
+    assert.equal(rows.length, 1);
+    assert.notEqual(rows[0].id, 'skill-filesystem');
+    assert.notEqual(rows[0].config.providerName, 'filesystem');
+    assert.deepEqual(rows[0].config.customSkillDirs, [dir]);
+    assert.equal(rows[0].config.includeDefaultRoots, false);
+  }
+  assert.deepEqual(patch({ purpose: 'hub-assistant', assistantMcpServers: [
+    { name: 'hub_assistant', env: [{ name: 'HUB_ASSISTANT_SESSION_ID', value: 's1' }] },
+  ] }), []);
+  assert.deepEqual(patch({ dshCliRuntime: { ...runtime, split: {} } }), []);
+  for (const name of [...packages, tuiPackage]) {
+    manifest(name, name === tuiPackage ? '0.16.2' : '0.2.1');
+    assert.equal(present(), false, name);
+    assert.deepEqual(patch({}), []);
+    manifest(name, name === tuiPackage ? '0.16.1' : version);
+  }
+  const other = manifest('@deepseek-ai/dsh-tui', '0.16.1');
+  assert.equal(present(), false);
+  fs.unlinkSync(other);
+  fs.unlinkSync(path.join(modules, packages[2], 'lib/index.js'));
+  assert.equal(present(), false);
+  assert.deepEqual(patch({}), []);
 });
 
 test('启动参数：只有显式传 dshStreamTap 的结构化宿主才加载旁路插件', t => {

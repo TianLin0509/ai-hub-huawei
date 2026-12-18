@@ -139,6 +139,9 @@ function prepareLaunch(kind, opts, { raw, dataDir, values }) {
   if (!KINDS.has(kind)) return null;
   const provider = raw.providers?.[kind] || {};
   const restoring = opts.useResume || opts.resumeCCSessionId || opts.forkCCSessionId || opts.codexSid || opts.codexForkSid;
+  // 本次明确指定本人账号时，避免工具上一次使用的 API 账号抢先接管会话。
+  if (!opts.cliApiProfileId && opts.companyRoute === 'proxy' &&
+      (opts.companyGatewayId || opts.companyProxyPick === 'personal' || opts.companyProxyAccount === 'personal')) return null;
   const id = opts.cliApiProfileId || (!restoring && provider.backend === 'api' ? provider.selected_api_profile : '');
   if (!id) return null;
   if (!ID.test(id)) throw new Error('API 账号编号无效');

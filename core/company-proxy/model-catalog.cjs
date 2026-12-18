@@ -52,34 +52,55 @@ function labelOf(menuName) {
   return m && m[2] ? `${base}（${m[2]}）` : base;
 }
 
+// 部分自动路由的分层列表以 JSON 文本放在菜单配置里，只认模型标识及层级。
+function nestedRoutes(entry) {
+  const raw = entry.customConfig?.route_models;
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const rows = JSON.parse(raw);
+    return Array.isArray(rows) ? rows.map(r => ({ modelId: r?.model_id, modelLevel: r?.model_level })) : [];
+  } catch { return []; }
+}
+
 /** 目录接口的原始回答 → [{ id, label, menuId, input, output, family, thinking }]，按目录顺序、id 去重。 */
-function parseCatalog(data) {
-  const list = Array.isArray(data) ? data : Array.isArray(data && data.data) ? data.data : null;
+function parseCatalog(data, { includeRoutes = false } = {}) {
+  const list = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data
+    : includeRoutes && Array.isArray(data?.models) ? data.models : null;
   if (!list) throw Object.assign(new Error('CATALOG_SHAPE_INVALID'), { code: 'CATALOG_SHAPE_INVALID' });
-  const out = [];
-  for (const entry of list) {
-    if (!entry || typeof entry !== 'object') continue;
-    const menuId = text(entry.modelId);
-    if (!menuId || /^\d+$/.test(menuId)) continue;
-    const children = Array.isArray(entry.routModels) ? entry.routModels.filter(c => c && SAFE_ID.test(text(c.modelId))) : [];
-    const main = children.find(c => text(c.modelLevel).toLowerCase() === 'large') || children[0] || null;
-    // -Auto 项没有 routModels：它本身上游调不了，不列。
-    if (!main && /-auto(\(|$)/i.test(menuId)) continue;
-    const id = main ? text(main.modelId) : menuId;
-    if (!SAFE_ID.test(id) || out.some(m => m.id.toLowerCase() === id.toLowerCase())) continue;
-    const src = main || entry;
-    let input = num(src.input) || num(entry.input), output = num(src.output) || num(entry.output);
-    // 输入模态明确含 image 才算能看图（Issue #191 复审）：text+audio、text+pdf 这类不算，免得把图发给收不了图的模型。
+  const out = [], seen = new Set(), routes = [];
+  const usable = id => SAFE_ID.test(id) && !/^\d+$/.test(id) && !/-auto(\(|$)/i.test(id);
+  function add(entry, src, menuId, routeOnly = false) {
+    const id = text(src.modelId);
+    const key = id.toLowerCase();
+    if (!SAFE_ID.test(id) || (includeRoutes && !usable(id)) || seen.has(key)) return;
+    seen.add(key);
+    const input = num(src.input) || num(entry.input), output = num(src.output) || num(entry.output);
     let textOnly = true;
     try {
       const raw = src.modalities ?? entry.modalities;
       const mod = typeof raw === 'string' ? JSON.parse(raw) : raw;
       textOnly = !(mod && Array.isArray(mod.input) && mod.input.some(x => String(x || '').trim().toLowerCase() === 'image'));
     } catch { textOnly = true; }
-    // 目录的总窗口是显示元数据；input/output 继续供原有请求路径使用。
     const contextWindow = num(src.context) || num(entry.context);
-    out.push({ id, label: labelOf(text(entry.name) || menuId), menuId, input, output, contextWindow, textOnly, ...capabilities(id) });
+    out.push({ id, label: labelOf(text(entry.name) || menuId), menuId, input, output, contextWindow, textOnly,
+      ...(routeOnly ? { routeOnly: true } : {}), ...capabilities(id) });
   }
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const menuId = text(entry.modelId) || (includeRoutes ? text(entry.id) || text(entry.name) : '');
+    const children = Array.isArray(entry.routModels) ? entry.routModels.filter(c =>
+      c && (includeRoutes ? usable(text(c.modelId)) : SAFE_ID.test(text(c.modelId)))) : [];
+    if (includeRoutes) {
+      for (const child of nestedRoutes(entry)) if (usable(text(child.modelId))) children.push(child);
+      for (const child of children) routes.push(child);
+    }
+    if (!menuId || /^\d+$/.test(menuId)) continue;
+    const main = children.find(c => text(c.modelLevel).toLowerCase() === 'large') || children[0] || null;
+    if (!main && /-auto(\(|$)/i.test(menuId)) continue;
+    add(entry, main || (entry.modelId ? entry : { ...entry, modelId: menuId }), menuId);
+  }
+  // 同一个模型可能另有独立菜单，先保留其名称与能力。分流项不继承父菜单的图片或上下文能力。
+  for (const child of routes) add(child, child, text(child.modelId), true);
   return out;
 }
 
@@ -109,8 +130,12 @@ function friendlyLabel(m) {
 function unionModels(cache) {
   const out = [];
   const ids = cache && cache.accounts ? Object.keys(cache.accounts).sort((a, b) => (a === 'personal' ? -1 : b === 'personal' ? 1 : 0)) : [];
-  for (const id of ids) for (const m of (cache.accounts[id] && cache.accounts[id].models) || []) {
-    if (m && SAFE_ID.test(m.id) && !out.some(x => x.id.toLowerCase() === m.id.toLowerCase())) out.push({ ...m, label: friendlyLabel(m), ...capabilities(m.id) });
+  const seen = new Set();
+  const all = ids.flatMap(id => cache.accounts[id]?.models || []);
+  for (const m of [...all.filter(m => !m?.routeOnly), ...all.filter(m => m?.routeOnly)]) {
+    if (typeof m?.id !== 'string' || !SAFE_ID.test(m.id) || seen.has(m.id.toLowerCase())) continue;
+    seen.add(m.id.toLowerCase());
+    out.push({ ...m, label: friendlyLabel(m), ...capabilities(m.id) });
   }
   return out.length ? out : BUILTIN.map(m => ({ ...m, textOnly: true, ...capabilities(m.id) }));
 }
@@ -161,7 +186,9 @@ function resolveModel(name, models, defaultId) {
 // 默认模型（不认识的名字、Claude Code 后台小请求都落到它）：目录里有 GLM-5.2-WX 就一直是它（11-06 起验证过、以前的默认），
 // 不因为目录顺序变了就悄悄换；没有就取版本最高的 GLM，再没有取目录第一个。
 function defaultModel(models) {
-  const list = Array.isArray(models) && models.length ? models : unionModels(null);
+  const all = Array.isArray(models) && models.length ? models : unionModels(null);
+  const primary = all.filter(m => !m.routeOnly);
+  const list = primary.length ? primary : all;
   const keep = list.find(m => m.id === BUILTIN[0].id);
   if (keep) return keep;
   const glm = list.filter(m => familyOf(m.id) === 'glm' || familyOf(m.menuId) === 'glm')

@@ -238,6 +238,34 @@ test('T4：send-prompt 输入检查拒收时返回明确原因', async t => {
   assert.equal(f.sent.length, 0);
 });
 
+test('共享后台排队超过两分钟不向输入框返回假超时，空位出现后只结算一次', async t => {
+  const f = fixture(t); ordinaryApi(t, f);
+  const id = 'shared-burst-8';
+  let finish, attempts = 0, settled = false;
+  const current = { active: { id }, client: { pending: { ahead: 7 } },
+    sharedQueueDelay: require('../core/codeagent-serve-session').CodeAgentServeSession.prototype.sharedQueueDelay };
+  t.mock.method(watcher, 'sendToPty', (_sid, _text, _kind, options) => {
+    attempts++;
+    f.manager.getNativeSession = () => current;
+    options.onSubmissionHandoff();
+    return new Promise(resolve => { finish = resolve; });
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = f.handlers.get('session:send-prompt')(null, { sessionId: f.info.id, text: '等候空位', clientSubmissionId: id });
+  pending.then(() => { settled = true; });
+  await flush();
+  for (let i = 0; i < 3; i++) { t.mock.timers.tick(120001); await flush(); }
+  assert.equal(settled, false);
+  assert.equal(current.sharedQueueDelay('other', 120000), 0);
+  current.client.pending = { admittedAt: Date.now() };
+  t.mock.timers.tick(120001); await flush();
+  assert.equal(settled, false);
+  finish({ ok: true, sendStatus: 'ok' });
+  const result = await pending;
+  assert.notEqual(result.code, 'CODEAGENT_SEND_TIMEOUT');
+  assert.equal(attempts, 1);
+});
+
 test('T4：交给 CLI 后丢失确认，超时必须报告结果未知以免重复发送', async t => {
   const f = fixture(t); ordinaryApi(t, f);
   let finish;
