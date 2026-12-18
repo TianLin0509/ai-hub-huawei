@@ -209,6 +209,7 @@ const { CodexJsonlUsageService } = require('./main/usage/codex-jsonl-usage-servi
 const {
   claudeProjectRoots,
   codeAgentProjectsRoot,
+  codeAgentProjectRoots,
   findTranscriptByCCSessionId,
   healPersistedCwds,
   projectSlug,
@@ -262,9 +263,10 @@ const sessionSearchService = new SessionSearchService({
     sessionSearchService.releaseBackground();
   },
   cachePath: path.join(searchCacheDir, 'session-search-v2.json'),
-  claudeRoots: sessionSearchRoots('HUB_SESSION_SEARCH_CLAUDE_ROOTS', claudeProjectRoots()),
+  claudeRoots: sessionSearchRoots('HUB_SESSION_SEARCH_CLAUDE_ROOTS', [...new Set([...claudeProjectRoots(), ...codeAgentProjectRoots(undefined, { all: true })])]),
   // 公司 CodeAgent 的记录目录：该目录下的记录在「昨日之我」里标为 CodeAgent，恢复时用 CodeAgent。
-  codeagentRoots: [codeAgentProjectsRoot()].filter(Boolean),
+  // 含卡片后台独立目录与归档里的记录（core/codeagent-card-home.js），卡片会话也能搜到、标为 CodeAgent。
+  codeagentRoots: codeAgentProjectRoots(undefined, { all: true }),
   codexRoots: sessionSearchRoots('HUB_SESSION_SEARCH_CODEX_ROOTS', [DEFAULT_CODEX_SESSIONS_ROOT]),
   // 2026-08-28：补上 Kimi 与 Gemini。此前只有 claude/codex/meeting 三个适配器，
   // Kimi 的 45 个会话、Gemini 的 21 个会话正文一条都进不了索引。

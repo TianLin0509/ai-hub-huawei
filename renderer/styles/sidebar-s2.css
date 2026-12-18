@@ -421,3 +421,7 @@
 
 /* 行尾账号小号：只在清爽（不画 logo）时显示，经典由 logo 右下角角标表示（2026-12-14） */
 :root[data-sidebar-s2] #session-list .s2-acct { display: none; }
+/* 菜单项右侧灰字说明、不可点的项（2026-12-18 自动组右键） */
+.s2-menu-note { margin-left: auto; padding-left: 16px; font-size: 11px; color: var(--hw-text-3); }
+.s2-menu-item:disabled { color: var(--hw-text-3); cursor: default; }
+.s2-menu-item:disabled:hover { background: transparent; }

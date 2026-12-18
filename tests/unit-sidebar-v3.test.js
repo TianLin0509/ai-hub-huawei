@@ -207,7 +207,8 @@ test('S2 极简（2026-12-10）：工具行只剩新建目录与「⋯」；「�
   assert.ok(menu, '点「⋯」弹出菜单');
   const items = menu.children.filter(n => n.tagName === 'BUTTON');
   const labels = items.map(n => n.textContent);
-  assert.deepEqual(labels, ['按目录排列', '按时间排列', '详细信息', '在跑一览', '全部已读', '图例']);
+  // 2026-12-18 方案 A：目录排列下多「按工作目录自动归拢」与「已休眠的会话」三选一
+  assert.deepEqual(labels, ['按目录排列', '按时间排列', '按工作目录自动归拢', '收起成一行', '照常显示', '隐藏', '详细信息', '在跑一览', '全部已读', '图例']);
   assert.equal(items[0]['aria-checked'], 'true'); assert.match(items[0].className, /checked/);
   items[1].emit('click', { preventDefault() {}, stopPropagation() {} });
   assert.equal(h.storage.get('hubSidebarGroupMode'), 'time', '选「按时间排列」后记在本机');

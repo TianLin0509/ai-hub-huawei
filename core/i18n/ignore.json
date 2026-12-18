@@ -98,6 +98,13 @@
     "(?:OPENAI_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY|DEEPSEEK_API_KEY|DASHSCOPE_API_KEY|API_KEY|api[_-]?key|apikey|access[_-]?token|token|key|密钥|秘钥|令牌)": "launch 组：launch-f1-paste.js 识别粘贴文本里 Key 标签的正则片段，按中文原文匹配，不上界面",
     "(?:OPENAI_BASE_URL|OPENAI_API_BASE|ANTHROPIC_BASE_URL|base[_-]?url|api[_-]?base|endpoint|url|地址|接口地址|网关地址|服务地址)": "launch 组：launch-f1-paste.js 识别粘贴文本里地址标签的正则片段，按中文原文匹配，不上界面",
     "(?:OPENAI_MODEL|ANTHROPIC_MODEL|model[_-]?name|model|模型名?|推荐模型|默认模型)": "launch 组：launch-f1-paste.js 识别粘贴文本里模型标签的正则片段，按中文原文匹配，不上界面",
-    "(?:\\s*[\"']?\\s*(?:[:=]|是|为)\\s*[\"']?\\s*|[\"']?\\s+[\"']?)": "launch 组：launch-f1-paste.js 标签与值之间分隔符的正则片段，按中文原文匹配，不上界面"
+    "(?:\\s*[\"']?\\s*(?:[:=]|是|为)\\s*[\"']?\\s*|[\"']?\\s+[\"']?)": "launch 组：launch-f1-paste.js 标签与值之间分隔符的正则片段，按中文原文匹配，不上界面",
+    "收起休眠的": "frame：session-list-renderer.js 侧栏休眠折叠按钮拼句片段，整句「收起休眠的 {0} 个」在 frame.json 按句式翻",
+    "个": "frame：session-list-renderer.js 拼句片段（「收起休眠的 {0} 个」等），整句在 frame.json 按句式翻；单字不进词典免误翻别处",
+    "收起已休眠的": "frame：session-list-renderer.js 拼句片段，整句「收起已休眠的 {0} 组」在 frame.json 按句式翻",
+    "组": "frame：session-list-renderer.js 拼句片段（「收起已休眠的 {0} 组」），整句在 frame.json 按句式翻；单字不进词典免误翻别处",
+    "已休眠的": "frame：session-list-renderer.js 拼句片段，整句「已休眠的 {0} 组 · {1}」在 frame.json 按句式翻",
+    "组 ·": "frame：session-list-renderer.js 拼句片段，整句「已休眠的 {0} 组 · {1}」在 frame.json 按句式翻",
+    "个没在跑": "frame：session-list-renderer.js 拼句片段，整句「{0} 个没在跑」在 frame.json 按句式翻"
   }
 }

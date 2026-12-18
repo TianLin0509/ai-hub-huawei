@@ -27,7 +27,7 @@ test('P1-1：创建分支 / 前缀分支沿用源会话的外接工具选择；�
   assert.equal(effectiveTools({ codeagentTools: 'none', branchSourceSessionId: 'a', taskMode: 'lean' }, { kind: 'codeagent', freshLaunch: false }), 'none');
 });
 
-test('P1-2：卡片独立历史目录首发默认关闭——观察到原地续期也不启用；=auto、=1 才启用', WIN, t => {
+test('P1-2（2026-12-17 改默认自动）：不设开关观察到原地续期即启用；用户设过 =0 的照旧不启用', WIN, t => {
   const home = require('../core/codeagent-card-home');
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cardhome-338-'));
   t.after(() => {
@@ -44,8 +44,10 @@ test('P1-2：卡片独立历史目录首发默认关闭——观察到原地续�
   const prep = env => home.prepareCardConfigDir({ configDir: real, dataDir, env, platform: 'win32' }).dir;
   assert.equal(prep({}), '');
   creds(2000); // 原地续期（同一个文件）
-  assert.equal(prep({}), '', '不设开关：即使观察到原地续期也不用独立目录（回退旧版不断续聊）');
-  assert.equal(home.mode({}), 'off');
+  // 2026-12-17 起不设开关 = 自动：观察到原地续期就用独立目录；用户设过 =0 的照旧不用。
+  assert.equal(prep({ AI_HUB_CODEAGENT_CARD_HISTORY: '0' }), '', '=0：即使观察到原地续期也不用独立目录');
+  assert.ok(prep({}), '不设开关：观察到原地续期后用独立目录');
+  assert.equal(home.mode({}), 'auto');
   assert.ok(prep({ AI_HUB_CODEAGENT_CARD_HISTORY: '1' }), '=1 强制启用');
 });
 

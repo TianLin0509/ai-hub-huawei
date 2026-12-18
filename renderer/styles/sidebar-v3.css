@@ -179,3 +179,15 @@
 #session-list .sl-time.sl-state[data-slot="err"] { justify-content: center; width: 16px; height: 16px; margin-left: auto; border-radius: 50%; background: var(--hw-red); color: var(--hw-text-on, var(--hw-on-tint)) !important; font-weight: 700; font-size: 11px; line-height: 16px; }
 @keyframes sl-state-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { #session-list .sl-time.sl-state .sl-state-dot { animation: none; } }
+
+/* 按工作目录自动归拢（2026-12-18 方案 A）：组末尾「休眠 N」、底部「已休眠的 N 组」、子文件夹小标题、「只看这组」顶栏 */
+:root[data-sidebar-v3] #session-list .sidebar-dormant-fold,
+:root[data-sidebar-v3] #session-list .sidebar-dormant-groups { display: flex; align-items: center; gap: 2px; width: 100%; height: 24px; padding: 0 6px 0 28px; border: 0; border-radius: 6px; background: transparent; color: var(--hw-text-3); font: 400 11.5px/24px var(--hw-font); text-align: left; cursor: pointer; }
+:root[data-sidebar-v3] #session-list .sidebar-dormant-groups { height: 30px; margin-top: 6px; padding-left: 12px; border-top: 1px solid var(--hw-line); border-radius: 0; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+:root[data-sidebar-v3] #session-list .sidebar-dormant-fold:hover,
+:root[data-sidebar-v3] #session-list .sidebar-dormant-groups:hover { background: var(--hw-surface-3); color: var(--hw-brand); }
+:root[data-sidebar-v3] #session-list .sidebar-dormant-chev { flex-shrink: 0; margin-left: 4px; font-size: 13px; }
+:root[data-sidebar-v3] #session-list .sidebar-dormant-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-sidebar-v3] #session-list .sidebar-auto-sub { padding: 4px 6px 0 28px; color: var(--hw-text-3); font: 400 11px/18px var(--hw-font); }
+:root[data-sidebar-v3] #session-list .sidebar-auto-focus { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 4px 6px; padding: 4px 8px 4px 12px; border-radius: 8px; background: var(--hw-surface-3); color: var(--hw-text-2); font: 400 12px/22px var(--hw-font); }
+:root[data-sidebar-v3] #session-list .sidebar-auto-focus button { border: 0; background: transparent; color: var(--hw-brand); font: inherit; cursor: pointer; }

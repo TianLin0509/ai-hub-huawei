@@ -447,7 +447,10 @@ function showMiniMenu(doc, x, y, items) {
     if (it.checked !== undefined) b.setAttribute('aria-checked', String(!!it.checked));
     if (it.control) b.dataset.sidebarControl = it.control;
     b.textContent = it.label;
-    b.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(); it.onClick?.(); });
+    // 右侧灰字说明（如自动组右键「转成目录 · 以后手动管」）；disabled 的项灰掉、点了不动
+    if (it.note) { const n = doc.createElement('span'); n.className = 's2-menu-note'; n.textContent = it.note; b.appendChild(n); }
+    if (it.disabled) { b.disabled = true; b.setAttribute('aria-disabled', 'true'); }
+    b.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); if (it.disabled) return; close(); it.onClick?.(); });
     menu.appendChild(b);
   }
   doc.body.appendChild(menu);

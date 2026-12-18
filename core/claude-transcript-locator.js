@@ -22,6 +22,17 @@ function codeAgentProjectsRoot(homeDir = defaultHomeDir()) {
   } catch { return null; }
 }
 
+// CodeAgent 的全部记录目录：账号目录的 projects，加上卡片后台独立目录与归档里的 projects（core/codeagent-card-home.js，
+// 卡片会话的记录可能只在那里；2026-12-17 默认自动后的审查 P1）。第一项仍是账号目录。
+// all：独立目录还没建过也列上（见 cardHistoryRoots）。
+function codeAgentProjectRoots(homeDir = defaultHomeDir(), { all = false } = {}) {
+  const root = codeAgentProjectsRoot(homeDir);
+  if (!root) return [];
+  let extra = [];
+  try { extra = require('./codeagent-card-home').cardHistoryRoots(path.dirname(root), { all }); } catch { extra = []; }
+  return [root, ...extra];
+}
+
 function claudeProjectRoots(homeDir = defaultHomeDir()) {
   const roots = CLAUDE_PROJECT_ROOT_DIRS.map(dir => path.join(homeDir, dir, 'projects'));
   const cp = require('./claude-subscription-profiles');
@@ -31,8 +42,9 @@ function claudeProjectRoots(homeDir = defaultHomeDir()) {
   for (const p of cp.normalizeProfiles(config.claudeSubscriptionProfiles, homeDir)) {
     try {const dir=path.join(cp.resolveProfile(config,p.id,env,homeDir).home,'projects');if(!roots.includes(dir) && fs.existsSync(dir))roots.push(dir);}catch {}
   }
-  const root = codeAgentProjectsRoot(homeDir);
-  if (root && !roots.some(item => path.resolve(item).toLowerCase() === path.resolve(root).toLowerCase())) roots.push(root);
+  for (const root of codeAgentProjectRoots(homeDir)) {
+    if (!roots.some(item => path.resolve(item).toLowerCase() === path.resolve(root).toLowerCase())) roots.push(root);
+  }
   return roots;
 }
 
@@ -209,6 +221,7 @@ module.exports = {
   CLAUDE_PROJECT_ROOT_DIRS,
   claudeProjectRoots,
   codeAgentProjectsRoot,
+  codeAgentProjectRoots,
   extractCwdFromTranscript,
   findTranscriptByCCSessionId,
   forgetTranscriptLookup,

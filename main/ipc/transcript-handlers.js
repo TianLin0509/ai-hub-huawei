@@ -333,12 +333,29 @@ async function parseProviderTranscript(args = {}, deps) {
     }
     // A hook can announce only session_id. Its history belongs to this session's
     // account, which may live outside ~/.cac (including pooled accounts).
+    // 精简 / 标准卡片会话的记录可能只在卡片后台的独立目录（或其归档）里（core/codeagent-card-home.js）：账号目录找不到就到那两处找。
+    const cardHomeDataDir = deps.dataDir || require('../../core/data-dir').getHubDataDir();
     const findBoundTranscript = id => codeagentProjects
-      ? findTranscriptByCCSessionId(id, undefined, [codeagentProjects])
+      ? findTranscriptByCCSessionId(id, undefined, [codeagentProjects,
+        ...require('../../core/codeagent-card-home').cardHistoryRoots(require('path').dirname(codeagentProjects), { dataDir: cardHomeDataDir })])
       : findTranscriptByCCSessionId(id);
     transcriptPath = record?.transcriptPath || null;
     if (!transcriptPath && inPath) {
       transcriptPath = inPath;
+    }
+    // 绑定的是账号目录里的一份、独立目录里却续写得更全（终端改回卡片后，卡片后台在独立目录里接着写；serve 不报记录路径）：读更全的那份。
+    // 下面照常把绑定改到这份（前缀分支按同一相对位置换回账号目录核对，续接前 ensureResumable 把最全的一份放回账号目录）。
+
+    if (codeagentProjects && record?.ccSessionId && !require('../../core/codeagent-prefix-branch').prefixBranch(record)) {
+      try {
+        const best = require('../../core/codeagent-card-home').bestSessionCopy({ configDir: require('path').dirname(codeagentProjects), dataDir: cardHomeDataDir,
+          cwd: record.cwd, sessionId: record.ccSessionId });
+        if (best && best.where !== 'real') {
+          let boundSize = -1;
+          try { boundSize = transcriptPath ? require('fs').statSync(transcriptPath).size : -1; } catch { boundSize = -1; }
+          if (best.size > boundSize) transcriptPath = best.file;
+        }
+      } catch { /* 读不到就按原来的找法 */ }
     }
     if (codeagentProjects && transcriptPath && !require('fs').existsSync(transcriptPath)) {
       transcriptPath = findBoundTranscript(record?.ccSessionId || ccSessionId) || transcriptPath;

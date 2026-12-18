@@ -3626,7 +3626,18 @@ class SessionManager extends EventEmitter {
         const nativeId = opts.resumeCCSessionId || opts.forkCCSessionId;
         if (nativeId) {
           try { require('./codeagent-card-home').ensureResumable({ configDir: codeagentConfig.configDir, runDir: codeagentConfig.configDir, cwd: spawnCwd, sessionId: nativeId, dataDir: getHubDataDir() }); }
-          catch (error) { console.warn('[codeagent] 续接前准备卡片会话记录失败：' + (error?.code || error?.message)); }
+          catch (error) {
+            console.warn('[codeagent] 续接前准备卡片会话记录失败：' + (error?.code || error?.message));
+            // 独立目录（或归档）里有这个会话更全的记录、却没能放进账号目录（文件被占用、磁盘满）：不往下按新会话或旧副本启动
+            // （会清掉会话号、接到旧上下文），这次启动失败并提示重试，会话身份和记录都留着（2026-12-17 审查 P0-1）。
+            let behind = false;
+            try { behind = require('./codeagent-card-home').accountCopyBehind({ configDir: codeagentConfig.configDir, dataDir: getHubDataDir(), cwd: spawnCwd, sessionId: nativeId }); } catch { behind = false; }
+            if (behind) {
+              const message = '整理这个会话的记录没有成功（文件可能正被占用或磁盘已满），请稍后再试一次；原来的对话记录还在，没有丢。';
+              this.emit('session-notice', { sessionId: id, level: 'error', message });
+              throw Object.assign(new Error(message), { code: 'CODEAGENT_HISTORY_SYNC_FAILED' });
+            }
+          }
         }
       }
       opts = { ...opts, ...syncResumeTranscript({ id, kind, opts, cwd: spawnCwd, configDir: codeagentConfig.configDir, cwdFellBack }) };

@@ -156,6 +156,17 @@ async function pressEnter(client, modifiers = 0) {
   await client.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
+// 侧栏按目录自动归组后（2026-12-18），休眠的会话默认收起：整组都休眠收成一行「已休眠的 N 组」，组里的休眠会话收成「休眠 N」。
+// 像用户一样点开收起的那一行再找目标；找到了返回 true。
+function revealInSidebar(client, selector) {
+  return client.eval(`(() => {
+    if (document.querySelector(${JSON.stringify(selector)})) return true;
+    const folded = document.querySelector('[data-sidebar-render-key="dormant-groups"][aria-expanded="false"], [data-sidebar-render-key^="dormant-fold:"][aria-expanded="false"]');
+    if (folded) folded.click();
+    return false;
+  })()`);
+}
+
 async function main() {
   writeFixtures();
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
@@ -174,7 +185,7 @@ async function main() {
     await _waitMs(1000);
     client = await connectFirstPage(hub, target => target.type === 'page' && /index\.html/i.test(target.url || ''));
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await waitFor('meeting in sidebar', () => client.eval(`!!document.querySelector('[data-meeting-id="${MEETING_ID}"]')`));
+    await waitFor('meeting in sidebar', () => revealInSidebar(client, `[data-meeting-id="${MEETING_ID}"]`));
     // 收集渲染进程报错：这次的根因就是输入框初始化中途抛 ReferenceError，Enter 监听没挂上。
     result.exc = [];
     client.ws.on('message', data => {
@@ -277,6 +288,7 @@ async function main() {
         return original(channel, payload, ...rest);
       };
     })()`);
+    await waitFor('other session in sidebar', () => revealInSidebar(client, `[data-session-id="${OTHER_SESSION_ID}"]`));
     await clickSelector(client, `[data-session-id="${OTHER_SESSION_ID}"]`);
     await waitFor('session composer', () => client.eval(`(() => {
       const el = [...document.querySelectorAll('.floating-input-box')].find(e => e.getBoundingClientRect().width > 0 && e.getAttribute('contenteditable') !== 'false');

@@ -10,13 +10,15 @@
 //   - 其余子目录用目录联接指回真实配置目录，文件用硬链接（同一个文件两个入口，不复制内容）：插件、技能、设置、登录都与原来同一份。
 // 真 serve 实测：每条命令 2.2～3.2 秒 → 0.12～0.59 秒；登录正常；用户自己的 hook 照常跑。
 //
-// 首发默认关闭（2026-12-15 338 合车审查 P1-2）：卡片会话记录只在 D 里，回退到不认识 D 的旧版（如 337）时续聊会断；
-// 等「记录同步回账号目录」做好再默认打开。AI_HUB_CODEAGENT_CARD_HISTORY=1 强制启用，=auto 按下面的自动规则启用。
+// 338 首发默认关闭（2026-12-15 合车审查 P1-2：卡片会话记录只在 D 里，回退到不认识 D 的旧版续聊会断）。
+// 2026-12-17 产品负责人拍板改成默认自动：338 起各版本即使开关关着，续聊、改回终端、分支前也会把 D 里最全的一份复制回账号目录
+// （ensureResumable，runDir = 账号目录），所以只有退回 337 及更早才会断（已知限制）。
+// 不设 AI_HUB_CODEAGENT_CARD_HISTORY（或设成空）= 自动；=1 强制启用；=auto 自动；其他值（如 0、off）关闭——用户自己设过的值照旧。
 // 登录文件的安全：硬链接只有在「原地改写」时两边才同步，整个替换文件就会分叉。所以自动模式：
 //   以这台电脑上最近一次观察到的写法为准——登录文件号没变、到期时间往后推（原地续期）才启用 D；
 //   文件号变了（整个替换：续期、重新登录、换号都算）就不启用，卡片照旧直接用真实配置目录，和改动前一样。
 //   真实配置目录里没有登录文件（没登录、刚在原生里退出）也不启用，免得用上 D 里残留的旧登录。
-//   AI_HUB_CODEAGENT_CARD_HISTORY=1 强制启用，=auto 自动，其他（含不设）关闭。
+//   AI_HUB_CODEAGENT_CARD_HISTORY 不设或 =auto 自动，=1 强制启用，其他值关闭。
 // 每次后台启动前、运行中每分钟各核对一次链接：真实目录新增的项补链，被整个替换过的文件（Hub 写设置是先写临时文件再改名）重新链回，
 // 真实目录删掉的项 D 里也删（删不掉的留在清单里下次再删）；登录、设置文件链不上就不用 D。
 // 同一个会话可能在几处有记录（真实目录、D，以及 D 的归档）：恢复前取最全的一份放到后台实际用的位置（只在「较短的是较长的开头」时覆盖，
@@ -55,6 +57,7 @@ const hubDataDir = () => { try { return require('./data-dir').getHubDataDir(); }
 
 function mode(env = process.env) {
   const v = String(env.AI_HUB_CODEAGENT_CARD_HISTORY || '').trim();
+  if (!v) return 'auto'; // 2026-12-17 起不设 = 自动（见文件头）
   return v === '1' ? 'on' : v.toLowerCase() === 'auto' ? 'auto' : 'off';
 }
 function rootOf(dataDir) { return path.join(String(dataDir || ''), 'runtime', ROOT_NAME); }
@@ -176,7 +179,11 @@ function syncCardDir({ configDir, dir, fsModule = fs }) {
           try { to = fsModule.readlinkSync(link); } catch { to = ''; }
           if (samePath(to, target)) { linked.push(name); continue; }
           dropLink(link, fsModule);
-        } else if (st) continue; // D 里有同名真实目录（CodeAgent 早先自己建的）：原样留着
+        } else if (st) {
+          // D 里有同名真实目录（CodeAgent 早先自己建的）：空的就删掉改链回真实目录（账号目录后来装的技能、插件卡片也看得到，
+          // 2026-12-17 审查已知限制 1）；不空的原样留着（rmdir 只删得掉空目录）。
+          try { fsModule.rmdirSync(link); } catch { continue; }
+        }
         fsModule.symlinkSync(target, link, 'junction');
         linked.push(name);
       } else {
@@ -258,6 +265,37 @@ function peerDirOf(configDir, { dataDir = '', fsModule = fs } = {}) {
   try { return fsModule.statSync(path.join(dir, HISTORY)).isDirectory() ? dir : ''; } catch { return ''; }
 }
 
+// 这个账号配置目录在 Hub 数据目录里的另外两处会话记录目录（独立目录、归档的 projects，存在才列）。
+// 读记录的各处（恢复列表、全文搜索、Token 统计、休眠卡片的历史）都要连同这两处一起看：卡片会话的记录可能只在这里
+// （2026-12-17 默认自动后的审查 P1）。开关关着也照样列，回退、关掉开关后已有的卡片会话照样找得到。
+// all：不管建没建过都列（启动时定下、之后不再重算的根目录清单用，如全文搜索）。
+function cardHistoryRoots(configDir, { dataDir = '', fsModule = fs, all = false } = {}) {
+  const root = dataDir || hubDataDir();
+  if (!configDir || !root) return [];
+  const out = [];
+  for (const dir of [cardDirFor(configDir, root), archiveDirFor(configDir, root)]) {
+    const p = path.join(dir, HISTORY);
+    if (all) { out.push(p); continue; }
+    try { if (fsModule.statSync(p).isDirectory()) out.push(p); } catch { /* 没建过 */ }
+  }
+  return out;
+}
+// 会话 <sid> 最全的一份记录（账号目录、独立目录、归档三处取最长的，见 authoritative）；哪里都没有返回 null。
+function bestSessionCopy({ configDir, dataDir = '', cwd = '', sessionId, fsModule = fs } = {}) {
+  if (!configDir || !SID_RE.test(String(sessionId || ''))) return null;
+  const copies = sessionCopies({ configDir, dataDir: dataDir || hubDataDir(), cwd, sessionId, fsModule });
+  return authoritative(copies, fsModule).best;
+}
+
+// 账号目录里这个会话的记录比独立目录 / 归档里的短（或没有）：续接前同步失败时据此拦住，不按新会话或旧副本启动（审查 P0-1）。
+function accountCopyBehind({ configDir, dataDir = '', cwd = '', sessionId, fsModule = fs } = {}) {
+  const best = bestSessionCopy({ configDir, dataDir, cwd, sessionId, fsModule });
+  if (!best || best.where === 'real') return false;
+  let have = -1;
+  try { have = fsModule.statSync(path.join(configDir, HISTORY, best.proj, sessionId + '.jsonl')).size; } catch { have = -1; }
+  return have < best.size;
+}
+
 // 会话 <sid> 的记录在某个 projects 下的哪个子目录（按工作目录推算的名字优先，找不到再逐个看）。
 function findProjectDir(base, cwd, sessionId, fsModule = fs) {
   const forms = [String(cwd || '').replace(/[^A-Za-z0-9]/g, '-'), path.resolve(String(cwd || '.')).replace(/[^\p{L}\p{N}]/gu, '-')];
@@ -312,15 +350,18 @@ function moveSession(fromBase, toBase, proj, sessionId, fsModule = fs) {
   return true;
 }
 // 复制一个会话到目标位置：主记录先写临时文件再改名（覆盖较短的旧副本），同名子目录整体覆盖复制。
+// 主记录先复制（2026-12-17 审查 P0-1）：子目录（子任务、附件）里某个文件复制失败，不能连累主记录没复制过去、续接成空会话；
+// 子目录复制失败只记一行，下次恢复时 adoptSessionDir 再认领。
 function copySession(fromBase, toBase, proj, sessionId, fsModule = fs) {
   const toDir = path.join(toBase, proj);
   fsModule.mkdirSync(toDir, { recursive: true });
-  const fromSub = path.join(fromBase, proj, sessionId), toSub = path.join(toDir, sessionId);
-  if (fsModule.existsSync(fromSub)) fsModule.cpSync(fromSub, toSub, { recursive: true, force: true });
   const toMain = path.join(toDir, sessionId + '.jsonl');
   const tmp = `${toMain}.${process.pid}.tmp`;
   fsModule.copyFileSync(path.join(fromBase, proj, sessionId + '.jsonl'), tmp);
   fsModule.renameSync(tmp, toMain);
+  const fromSub = path.join(fromBase, proj, sessionId), toSub = path.join(toDir, sessionId);
+  try { if (fsModule.existsSync(fromSub)) fsModule.cpSync(fromSub, toSub, { recursive: true, force: true }); }
+  catch (error) { console.warn('[codeagent-card-home] 会话子目录复制不全，主记录已复制：', sessionId, error?.code || error?.message); }
 }
 // 别处还留着、目标位置缺的同名子目录（上次挪到一半）：认领过来（归档里的挪，别处的复制）。
 function adoptSessionDir(copiesBases, runBase, proj, sessionId, fsModule = fs) {
@@ -366,7 +407,11 @@ function ensureResumable({ configDir, runDir, cwd, sessionId, dataDir = '', fsMo
     result = result === 'restored' ? 'restored' : 'copied';
   }
   // 分叉时别处的同名子目录属于另一条线，不认领。
-  if (!diverged) adoptSessionDir(bases, runBase, (mine && mine.size >= best.size ? mine : best).proj, sessionId, fsModule);
+  // 子目录（子任务、附件）认领失败不影响主记录已就位，只记一行（审查 P0-1：不能因此让调用方当成整体失败）。
+  if (!diverged) {
+    try { adoptSessionDir(bases, runBase, (mine && mine.size >= best.size ? mine : best).proj, sessionId, fsModule); }
+    catch (error) { console.warn('[codeagent-card-home] 会话子目录认领失败，主记录已就位：', sessionId, error?.code || error?.message); }
+  }
   return diverged ? 'diverged' : result;
 }
 
@@ -425,4 +470,4 @@ function pruneCardHistory({ configDir, dataDir, fsModule = fs, now = Date.now(),
 }
 
 module.exports = { ROOT_NAME, HISTORY, KEEP_DAYS, mode, rootOf, tagOf, cardDirFor, archiveDirFor, watchFileFor, fileId, credMeta, observeRenewal, markReplaced,
-  syncCardDir, prepareCardConfigDir, peerDirOf, ensureResumable, pruneCardHistory, isOwnCardDir, sessionCopies, authoritative, isPrefixFile, referencedSessionIds };
+  syncCardDir, prepareCardConfigDir, peerDirOf, cardHistoryRoots, bestSessionCopy, accountCopyBehind, ensureResumable, pruneCardHistory, isOwnCardDir, sessionCopies, authoritative, isPrefixFile, referencedSessionIds };

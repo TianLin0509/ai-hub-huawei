@@ -33,8 +33,12 @@ const creds = (file, exp) => fs.writeFileSync(file, JSON.stringify({ idaasOAuth:
 const replaceFile = (file, text) => { fs.writeFileSync(file + '.tmp', text); fs.renameSync(file + '.tmp', file); };
 const sameFile = (a, b) => home.fileId(a) && home.fileId(a) === home.fileId(b);
 
-test('开关：首发默认关闭（338 合车审查 P1-2）；=1 强制启用；=auto 自动；=0 关闭', () => {
-  assert.equal(home.mode({}), 'off');
+test('开关：2026-12-17 起不设 = 自动；=1 强制启用；=auto 自动；用户设过的 0 / off 等照旧关闭', () => {
+  assert.equal(home.mode({}), 'auto');
+  assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: '' }), 'auto');
+  assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: ' ' }), 'auto');
+  assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: 'off' }), 'off');
+  assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: 'false' }), 'off');
   assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: 'auto' }), 'auto');
   assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: '1' }), 'on');
   assert.equal(home.mode({ AI_HUB_CODEAGENT_CARD_HISTORY: '0' }), 'off');

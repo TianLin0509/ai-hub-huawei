@@ -24,7 +24,8 @@ function attachSidebarFolderDrag({ listEl, sidebarFolders, folderEntityKey, noti
     if (create) return { node: create, create: true };
     const folder = event.target?.closest?.('.sidebar-folder');
     if (!folder || folder.dataset.sidebarFolder === 'grouped') return null; // 自动分组不是用户目录，不接收拖放
-    const folderId = folder.dataset.sidebarFolder === 'unclassified' ? null : folder.dataset.sidebarFolder;
+    // 按工作目录自动归拢的组（2026-12-18）：拖到这里 = 回未分类，之后按工作目录自动归组
+    const folderId = ['unclassified', 'auto'].includes(folder.dataset.sidebarFolder) ? null : folder.dataset.sidebarFolder;
     return folderId === dragging.from ? null : { node: folder, folderId };
   }
   async function move(key, target, dragId) {

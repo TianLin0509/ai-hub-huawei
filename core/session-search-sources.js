@@ -221,8 +221,11 @@ function metadataSignature(meta) {
   });
 }
 
+// CodeAgent 同一原生会话号的几份记录（账号目录、卡片后台独立目录、归档，core/codeagent-card-home.js）：记录只往后追加，
+// 先取更长的那份——卡片在独立目录里续写的新问答才搜得到，不被绑定着的账号目录旧副本挡住（2026-12-17 审查第 2 轮 P1-2）。
 function pickDuplicateDescriptor(descriptors) {
   return [...descriptors].sort((a, b) => {
+    if (a.provider === 'codeagent' && b.provider === 'codeagent' && Number.isFinite(a.size) && Number.isFinite(b.size) && a.size !== b.size) return b.size - a.size;
     const aExact = a.hubSession && normalizePath(a.hubSession.transcriptPath) === normalizePath(a.filePath) ? 1 : 0;
     const bExact = b.hubSession && normalizePath(b.hubSession.transcriptPath) === normalizePath(b.filePath) ? 1 : 0;
     if (aExact !== bExact) return bExact - aExact;
@@ -261,7 +264,7 @@ function listClaudeDescriptors(roots, maps, diagnostics = [], codeagentRoots = [
         const descriptor = {
           type: 'claude', key: `claude:${provider}:${sid}`,
           filePath, root, provider, nativeSessionId: sid, hubSession,
-          fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0,
+          fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0, size: stat.size,
         };
         descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalizePath(filePath))}:${metadataSignature(hubSession)}` + PROJECTION_SUFFIX;
         const list = groups.get(descriptor.key) || [];
@@ -578,7 +581,7 @@ function addExplicitTranscriptDescriptors(descriptors, maps, diagnostics = []) {
       : `claude:${provider}:${nativeSessionId}`;
     const descriptor = {
       type, key, filePath, root, provider, nativeSessionId, hubSession: session,
-      fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0,
+      fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0, size: stat.size,
       ...(type === 'codex' ? { codexMeta } : {}),
     };
     descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalized)}:${metadataSignature(session)}${type === 'codex' ? `:semantic-v${CODEX_SEARCH_PROJECTION_VERSION}` : ''}` + PROJECTION_SUFFIX;

@@ -16,7 +16,7 @@ const PROJECTS_DIR = path.join(os.homedir(), '.claude', 'projects');
 // DeepSeek 跑的是同一个 claude CLI，只是 CLAUDE_CONFIG_DIR 指向 ~/.claude-deepseek，
 // transcript 落在那边的 projects/ 下。Ctrl+Shift+F 的全局搜索原先只扫 ~/.claude，
 // DeepSeek 会话一条都搜不到——会话散到多目录之后这个盲区尤其明显。
-const { claudeProjectRoots } = require('./claude-transcript-locator.js');
+const { claudeProjectRoots, codeAgentProjectRoots } = require('./claude-transcript-locator.js');
 const CACHE_TTL_MS = 30 * 1000;
 
 // 列表结果按「条数 + 来源」分槽缓存（Claude、CodeAgent 各一槽，互不冲掉）；「重新扫描」传 force 跳过。
@@ -44,9 +44,10 @@ function samePath(a, b) {
 async function listAllJsonls({ provider = null } = {}) {
   const out = [];
   const seen = new Set();
-  const codeagentRoot = codeAgentProjectsRoot();
+  // 账号目录和卡片后台独立目录、归档里的记录都算 CodeAgent（卡片会话的记录可能只在后两处）。
+  const codeagentRoots = [codeAgentProjectsRoot(), ...codeAgentProjectRoots().slice(1)].filter(Boolean);
   for (const projectsDir of claudeProjectRoots()) {
-    const rootProvider = samePath(projectsDir, codeagentRoot) ? 'codeagent' : 'claude';
+    const rootProvider = codeagentRoots.some(r => samePath(projectsDir, r)) ? 'codeagent' : 'claude';
     if (provider && provider !== rootProvider) continue;
     // DeepSeek 的记录（~/.claude-deepseek）用 Claude 恢复会开错账号，列 Claude 时直接不读，不占 Claude 的名额。
     if (provider === 'claude' && /[\\/]\.claude-deepseek[\\/]/i.test(projectsDir + path.sep)) continue;

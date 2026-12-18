@@ -90,8 +90,16 @@ function hubCodexHomes(hub) {
 
 function roots({ homeDir, dataDir: hub, codeAgentDir }) {
   const claude = [], codex = [];
-  claude.push({ dir: path.join(codeAgentDir || path.join(homeDir, '.cac'), 'projects'), account: 'personal', provider: 'codeagent' });
-  for (const id of subdirs(path.join(hub, 'codeagent-pool', 'accounts'))) claude.push({ dir: path.join(hub, 'codeagent-pool', 'accounts', id, 'projects'), account: id, provider: 'codeagent' });
+  // CodeAgent 各账号：账号目录，加上卡片后台独立目录与归档里的记录（core/codeagent-card-home.js，卡片会话可能只记在那里；
+  // 同一条回复在几处都有时按消息号去重，见 scanClaude）。
+  const codeagent = (dir, account) => {
+    claude.push({ dir: path.join(dir, 'projects'), account, provider: 'codeagent' });
+    let extra = [];
+    try { extra = require('../codeagent-card-home').cardHistoryRoots(dir, { dataDir: hub }); } catch { extra = []; }
+    for (const p of extra) claude.push({ dir: p, account, provider: 'codeagent' });
+  };
+  codeagent(codeAgentDir || path.join(homeDir, '.cac'), 'personal');
+  for (const id of subdirs(path.join(hub, 'codeagent-pool', 'accounts'))) codeagent(path.join(hub, 'codeagent-pool', 'accounts', id), id);
   claude.push({ dir: path.join(homeDir, '.claude', 'projects'), account: 'default', provider: 'claude' });
   for (const id of subdirs(path.join(homeDir, '.claude-profiles'))) claude.push({ dir: path.join(homeDir, '.claude-profiles', id, 'projects'), account: id, provider: 'claude' });
   codex.push({ dir: path.join(homeDir, '.codex', 'sessions'), account: 'default', provider: 'codex' });

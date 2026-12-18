@@ -298,6 +298,75 @@ function createSessionListRenderer(options = {}) {
   // 会话按「目录」还是按「时间」排（2026-12-08）：二选一，记在本机；时间模式按「1 小时内 / 今天 / 3 天内 / 更早」分段。
   const GROUP_MODE_KEY = 'hubSidebarGroupMode';
   let groupMode = 'folder';
+  // 「目录」视图按工作目录自动归组（2026-12-18，12-17 定方案 A）：手建目录照旧在前，未分类的会话按工作目录自动成组；
+  // 休眠的会话每组收成一行「休眠 N」，整组都休眠的合并到底部一行。两项都在「⋯」菜单里改，记在本机。
+  const AUTO_GROUP_KEY = 'hubSidebarAutoGroup', DORMANT_MODE_KEY = 'hubSidebarDormantMode';
+  const AUTO_COLLAPSED_KEY = 'hubSidebarCollapsedAutoGroups', AUTO_FOCUS_KEY = 'hubSidebarAutoGroupFocus';
+  let autoGroupOn = true, dormantMode = 'collapse', autoFocus = '', dormantGroupsOpen = false;
+  let collapsedAuto = new Set();
+  const expandedDormant = new Set(); // 点开过「休眠 N」的组（只记在本次运行里）
+  try {
+    autoGroupOn = storage.getItem(AUTO_GROUP_KEY) !== 'off';
+    const mode = storage.getItem(DORMANT_MODE_KEY); if (['collapse', 'show', 'hide'].includes(mode)) dormantMode = mode;
+    autoFocus = storage.getItem(AUTO_FOCUS_KEY) || '';
+    const saved = JSON.parse(storage.getItem(AUTO_COLLAPSED_KEY) || '[]');
+    if (Array.isArray(saved)) collapsedAuto = new Set(saved.filter(key => typeof key === 'string'));
+  } catch { /* 偏好读不出来按默认 */ }
+  const autoGrouper = require('./sidebar-auto-groups').createAutoGrouper();
+  let autoSourcesLoaded = false, autoSourcesSettled = false, autoProjectsAt = 0;
+  // 工作根：本进程环境变量（与主进程同源）+ 设置里生效的目录；项目库：与「项目」筛选同一个接口。
+  // 第一次画目录视图时取；之后窗口回到前台且距上次超过 5 分钟再取一次项目库（新登记的项目能归进去）。
+  function loadAutoGroupSources() {
+    if (autoSourcesLoaded) return;
+    autoSourcesLoaded = true;
+    const envRoots = () => {
+      try { const roots = require('../core/storage-roots'); const current = roots.workspaceRoot(); return [current, ...roots.legacyWorkspaceRoots({ current })].filter(Boolean); }
+      catch { return []; }
+    };
+    let configured = '', configSeq = 0;
+    const apply = () => { if (autoGrouper.setRoots([...envRoots(), configured].filter(Boolean))) renderSessionList(); };
+    autoGrouper.setRoots(envRoots());
+    let ipc = options.ipcRenderer || null;
+    if (!ipc) { try { ipc = require('electron').ipcRenderer; } catch { ipc = null; } }
+    if (!ipc?.invoke) { autoSourcesSettled = true; return; }
+    const firstSeq = ++configSeq;
+    const config = Promise.resolve(ipc.invoke('get-hub-config-raw')).then(value => {
+      if (firstSeq !== configSeq) return; // 启动时的读取比用户改设置晚回来：不覆盖新的
+      configured = String(value?.workspaceRootEffective || ''); apply();
+    }).catch(() => {});
+    ipc.on?.('workspace-root-changed', (_event, form) => { configSeq++; configured = String(form?.workspaceRootEffective || ''); apply(); });
+    const loadProjects = () => {
+      autoProjectsAt = Date.now();
+      return Promise.resolve(ipc.invoke('workspace:prepared-projects', { searchRoots: true })).then(response => {
+        if (Array.isArray(response?.items) && autoGrouper.setProjects(response.items)) renderSessionList();
+      }).catch(() => {});
+    };
+    Promise.all([config, loadProjects()]).finally(() => { autoSourcesSettled = true; renderSessionList(); });
+    try {
+      const win = typeof window !== 'undefined' ? window : null;
+      win?.addEventListener?.('focus', () => { if (Date.now() - autoProjectsAt > 5 * 60000) void loadProjects(); });
+    } catch { /* 没有窗口（单测）就不刷新 */ }
+  }
+  const saveCollapsedAuto = () => savePreference(AUTO_COLLAPSED_KEY, JSON.stringify([...collapsedAuto]));
+  // 设置入口只在 S2 的「⋯」菜单里：没开 S2 的用户照旧（不归组、休眠照常显示），免得改了默认却没处改回（审查 P1-5）。
+  const autoGroupActive = () => !!s2 && autoGroupOn;
+  const effectiveDormantMode = () => (s2 ? dormantMode : 'show');
+  // 选「只看这组」时打开的是哪个会话：之后换到别组的会话才退回全部；看着 A 组会话主动选 B 组照样只看 B（第 2 轮核对 P1）。
+  const activeRowKey = () => (getActiveMeetingId() || '') + '|' + (getActiveSessionId() || '');
+  let autoFocusActive = null;
+  function setAutoFocus(key) { autoFocus = key || ''; autoFocusActive = activeRowKey(); savePreference(AUTO_FOCUS_KEY, autoFocus); renderSessionList(); }
+  // 搜索 / 跳转定位到一行（审查 P0-1）：它所在的自动组收起了就展开，「只看这组」看的不是它就回到全部，休眠收起的一并展开。
+  function revealInAutoGroup(item) {
+    expandedDormant.add(sidebarFolders?.folderOf?.(item) || 'unclassified');
+    const groupKey = latestAuto?.groupKeyOf(item) || '';
+    if (autoFocus && autoFocus !== groupKey) { autoFocus = ''; savePreference(AUTO_FOCUS_KEY, ''); }
+    if (!groupKey) return;
+    if (collapsedAuto.delete(groupKey)) saveCollapsedAuto();
+    expandedDormant.add('auto:' + groupKey);
+    dormantGroupsOpen = true;
+  }
+  // 最近一轮渲染的自动组与判断（组头等节点会被原地复用，监听里只记组键，动作时从这里取最新的）
+  let latestAuto = null, convertingAutoGroup = false;
   // 「⋯」菜单点开时要看的是最新一次渲染的「有没有未读」：工具行节点会被侧栏对账原地复用，监听里的闭包可能是旧一轮的。
   let s2HasUnread = false;
   // Opus B（2026-12-10）：「目录｜时间」与「⋯」放在页签行（.sidebar-seg）右侧常驻。页签行节点不归列表管，
@@ -1224,6 +1293,8 @@ sessionListEl.addEventListener('keydown', event => {
       try { expandedFolders.add(sidebarFolders?.folderOf(item) || 'unclassified'); } catch { /* 没有目录功能时不用展开 */ }
       // 收在「专用」分组里的会话：定位时把分组展开
       if (sideMode && isSideSession(item)) { setGroupedOpen(true); expandedFolders.add('grouped'); }
+      // 自动组（2026-12-18 审查 P0-1）：定位到的会话所在自动组收起了就展开，「只看这组」看的不是它就回到全部，休眠收起的也展开
+      revealInAutoGroup(item);
     }
     if (sideMode && isSideSession(item) !== sideOnly) {
       // 只为这次定位切过去，不存：否则刷新后自己的会话整片消失（2026-10-17 审核）。
@@ -1280,6 +1351,7 @@ sessionListEl.addEventListener('keydown', event => {
     openContextMenu(event.detail.id, event.detail.x, event.detail.y);
   });
   let archivingToday = false;
+  // folderId：不传 = 全部；目录 id（null = 未分类）；或一个判断函数（自动组右键「休眠这组」）。
   async function archiveToday(folderId = undefined) {
     if (archivingToday) return;
     archivingToday = true;
@@ -1288,9 +1360,14 @@ sessionListEl.addEventListener('keydown', event => {
       const ipc = options.ipcRenderer || require('electron').ipcRenderer;
       const current = sidebarView(filteredSidebarItems());
       for (const item of current.today.filter(item => !item.pinned && !sidebarItemHasUnread(item, getSessions())
-          && (folderId === undefined || sidebarFolders?.folderOf(item) === folderId))) {
+          && (folderId === undefined || (typeof folderId === 'function' ? folderId(item) : sidebarFolders?.folderOf(item) === folderId)))) {
         try {
-          const members = item._isMeeting ? (item._meeting.subSessions || []) : [item.id];
+          // 自动组「休眠这组」：团队负责人连同空闲成员一起休眠，否则只睡负责人、那行收不起来还一直显示可休眠（审查 agy P0-2②）
+          const members = item._isMeeting ? (item._meeting.subSessions || [])
+            : typeof folderId === 'function' ? [item.id, ...teamTreeIds(item.id, getSessions())] : [item.id];
+          // 动手前再核一次：群聊 / 团队里有会话正在跑、等你回复或置顶，整个跳过，不休眠一半（2026-12-18 审查 P1-3、第 2 轮核对）
+          const sessionsNow = getSessions(), nowMs = Date.now();
+          if (members.some(id => { const s = sessionsNow.get(id); if (!s) return false; if (s.pinned) return true; if (s.status === 'dormant') return false; const c = classifySession(s, { now: nowMs, sessionMap: sessionsNow }); return c.working || c.waiting; })) continue;
           for (const id of members) {
             if (getSessions().get(id)?.status === 'dormant') continue;
             const result = await ipc.invoke('suspend-session', { sessionId: id });
@@ -1439,6 +1516,9 @@ sessionListEl.addEventListener('keydown', event => {
       [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupMode, groupMode === 'time' ? new Date(renderNow).toDateString() : '', groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
     // S2 多选变了也要重画（多选的行带 s2-multi）。
     context += JSON.stringify(s2Multi);
+    // 自动归组：开关、休眠显示方式、组的收起 / 只看 / 展开休眠，以及各会话的工作目录（换目录就换组）。
+    context += JSON.stringify([autoGroupOn, dormantMode, autoFocus, dormantGroupsOpen, [...collapsedAuto], [...expandedDormant], autoGrouper.signature(),
+      groupMode !== 'time' && autoGroupOn ? [...sections.failed, ...sections.active, ...sections.today].map(item => item._isMeeting ? item._meeting?.workspace : item.cwd) : null]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
@@ -1938,6 +2018,186 @@ sessionListEl.addEventListener('keydown', event => {
     });
     body.appendChild(more);
   }
+  // ---------- 按工作目录自动归组（2026-12-18 方案 A） ----------
+  // 组头、「休眠 N」等节点会被侧栏对账原地复用，监听只记组键；动作时从 latestAuto（每轮渲染更新）取最新成员与判断（审查 P0-2）。
+  const autoEntityKey = item => (item._isMeeting ? 'meeting:' : 'session:') + item.id;
+  // 当前打开的会话（或它所在的群聊 / 团队）：不收进「休眠 N」、不被收起的组挡住（审查 P0-1）。
+  function isCurrentRow(item) {
+    const activeId = getActiveSessionId(), activeMeetingId = getActiveMeetingId();
+    const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+    return item.id === activeId || item.id === activeMeetingId
+      || (item._isMeeting && (item._meeting?.subSessions || []).includes(activeId))
+      || (!item._isMeeting && !!teamUi && teamTreeIds(item.id, sessionMap).includes(activeId));
+  }
+  // 一个会话算「静」：休眠，且没有未读、没在跑 / 等你 / 出错（看运行真值，不只看 status；审查 P1-1）。
+  function quietDormant(session) {
+    if (!session) return true;
+    const c = classify(session);
+    return !!c.dormant && !c.unread && !c.working && !c.waiting && !c.error && !session._resumePending;
+  }
+  // 一行算「休眠」：它和团队成员全都静；群聊有会话时只看这些会话，没有会话才看群聊自己的标记（审查 P0-3）。
+  function isDormantRow(item) {
+    if (item._isMeeting) {
+      if (classify(item).unread) return false;
+      const subs = (item._meeting?.subSessions || []).map(id => sessionMap.get(id)).filter(Boolean);
+      return subs.length ? subs.every(quietDormant) : item._meeting?.status === 'dormant';
+    }
+    return quietDormant(item) && teamTreeIds(item.id, sessionMap).every(id => quietDormant(sessionMap.get(id)));
+  }
+  // 「休眠这组」的候选：菜单里的个数和真正去休眠的是同一份（审查 P1-3）——在「今天」里、没置顶、没休眠、没在跑 / 等你、没有未读。
+  function sleepCandidates(group) {
+    const today = new Set(sections.today);
+    // 团队负责人：成员有在跑 / 等你 / 出错 / 未读的，整棵不动（负责人空着等成员干活时不能把它休眠；审查 agy P0-2）
+    const busy = s => { const c = classify(s); return c.working || c.waiting || c.error || c.unread || !!s._resumePending; };
+    return group.items.filter(item => today.has(item) && !item.pinned && !isDormantRow(item) && !busy(item)
+      // 成员里有置顶的也整棵不动（置顶是用户要留着的；第 2 轮核对 P1）
+      && (item._isMeeting ? (item._meeting?.subSessions || []) : teamTreeIds(item.id, sessionMap)).every(id => { const s = sessionMap.get(id); return !s || (!busy(s) && !s.pinned); }));
+  }
+  function dormantFold(key, count, open, titles) {
+    const btn = doc.createElement('button'); btn.type = 'button'; btn.className = 'sidebar-dormant-fold';
+    btn.dataset.sidebarRenderKey = 'dormant-fold:' + key; btn.dataset.sidebarControl = 'dormant-fold:' + key;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.innerHTML = open ? '收起休眠的 ' + count + ' 个' : '休眠 ' + count + '<span class="sidebar-dormant-chev" aria-hidden="true">›</span>';
+    btn.title = !open && titles.length ? titles.slice(0, 12).join('、') + (titles.length > 12 ? ' …' : '') : '';
+    btn.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      if (expandedDormant.has(key)) expandedDormant.delete(key); else expandedDormant.add(key);
+      renderSessionList();
+    });
+    return btn;
+  }
+  // 目录 / 组里的行：没休眠的照旧（最多 6 行 + 展开更多），休眠的按「⋯」菜单设置收成一行、照常显示或隐藏。
+  function appendRowsWithDormant(key, items, body) {
+    if (effectiveDormantMode() === 'show') return appendFolderRows(key, items, body);
+    const awake = [], dorm = [];
+    for (const item of items) (isDormantRow(item) && !isCurrentRow(item) ? dorm : awake).push(item);
+    appendFolderRows(key, awake, body);
+    if (!dorm.length || effectiveDormantMode() === 'hide') return;
+    const open = expandedDormant.has(key);
+    if (open) for (const item of dorm) appendItem(item, false, body);
+    body.appendChild(dormantFold(key, dorm.length, open, dorm.map(item => item.title || item.name || '')));
+  }
+  function autoGroupActivity(group) { return Math.max(0, ...group.items.map(groupActivityTime)); }
+  // 自动组：样式同手建目录（可收起），组头没有改名 / 删除；右键「只看这组 / 转成目录 / 休眠这组」。
+  // 组里会话分在 2 个以上子文件夹时（如 sim-proj 下 sched、mcs），按子文件夹列小标题。
+  function appendAutoGroup(group, { inDormantBlock = false } = {}) {
+    const key = 'auto:' + group.key, collapsed = collapsedAuto.has(group.key), groupKey = group.key;
+    const wrapper = doc.createElement('div'); wrapper.className = 'sidebar-folder sidebar-auto-group';
+    wrapper.dataset.sidebarFolder = 'auto'; wrapper.dataset.autoGroup = group.key;
+    wrapper.dataset.sidebarRenderKey = 'folder:' + key; wrapper.dataset.sidebarRenderTree = 'true'; renderTarget.appendChild(wrapper);
+    const header = doc.createElement('div'); header.className = 'sidebar-folder-header'; header.dataset.sidebarRenderKey = 'folder-header:' + key;
+    header.innerHTML = '<button type="button" class="sidebar-folder-toggle" data-folder-action="toggle" data-sidebar-control="' + escapeHtml(key) + '" aria-expanded="' + !collapsed
+      + '" title="' + escapeHtml(group.root + '\n按工作目录自动归拢；右键可只看这组、转成目录或休眠这组') + '" data-no-hub-tip><svg class="sidebar-folder-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg><span class="sidebar-folder-name">'
+      + escapeHtml(group.name) + '</span>' + (s2 ? '' : '<span class="sidebar-folder-count">' + group.items.length + '</span>') + '</button>';
+    if (s2) {
+      const teamUi = typeof window !== 'undefined' ? window.__teamUi : null;
+      const members = group.items.flatMap(item => item._isMeeting ? (item._meeting?.subSessions || []).map(id => sessionMap.get(id)).filter(Boolean)
+        : [item, ...(teamUi ? s2Subtree(item.id, teamUi) : [])]);
+      const note = s2.folderNoteB(members.map(m => s2StateFor(m, true)), { collapsed, total: group.items.length, escapeHtml });
+      if (note) header.querySelector('.sidebar-folder-toggle')?.insertAdjacentHTML('beforeend', note);
+    }
+    header.addEventListener('click', event => {
+      if (!event.target?.closest?.('[data-folder-action="toggle"]')) return;
+      event.preventDefault(); event.stopPropagation();
+      if (collapsedAuto.has(groupKey)) collapsedAuto.delete(groupKey); else collapsedAuto.add(groupKey);
+      saveCollapsedAuto(); renderSessionList();
+    });
+    header.addEventListener('contextmenu', event => {
+      event.preventDefault(); event.stopPropagation();
+      latestAuto?.showMenu(groupKey, event.clientX, event.clientY);
+    });
+    wrapper.appendChild(header);
+    // 收起的组：当前打开的会话照样列出来（审查 P0-1）
+    const rows = collapsed ? group.items.filter(isCurrentRow) : group.items;
+    if (!rows.length) return;
+    const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
+    if (collapsed || inDormantBlock) { for (const item of rows) appendItem(item, false, body); return; }
+    const subs = new Map();
+    for (const item of rows) { const sub = group.subOf?.get(item) || ''; if (!subs.has(sub)) subs.set(sub, []); subs.get(sub).push(item); }
+    // 只有 2 个以上子文件夹里有「露出来」的会话时才列小标题（全休眠的子文件夹不单占一个标题；审查 agy P2）
+    const shownSubs = effectiveDormantMode() === 'show' ? subs.size : [...subs.values()].filter(list => list.some(item => !(isDormantRow(item) && !isCurrentRow(item)))).length;
+    if (shownSubs < 2) return appendRowsWithDormant(key, rows, body);
+    // 子文件夹：组根本身的会话在前，其余按最近活动；休眠的统一收在组末尾一行
+    const mode = effectiveDormantMode();
+    const ordered = [...subs].sort(([a, x], [b, y]) => (a === '' ? -1 : b === '' ? 1 : Math.max(...y.map(groupActivityTime)) - Math.max(...x.map(groupActivityTime))));
+    const dormAll = [];
+    for (const [sub, list] of ordered) {
+      const awake = mode === 'show' ? list : list.filter(item => !(isDormantRow(item) && !isCurrentRow(item)));
+      if (mode !== 'show') dormAll.push(...list.filter(item => !awake.includes(item)));
+      if (!awake.length) continue;
+      if (sub) {
+        const label = doc.createElement('div'); label.className = 'sidebar-auto-sub'; label.dataset.sidebarRenderKey = 'auto-sub:' + group.key + '/' + sub;
+        label.textContent = sub; body.appendChild(label);
+      }
+      for (const item of awake) appendItem(item, false, body);
+    }
+    if (!dormAll.length || mode === 'hide') return;
+    const open = expandedDormant.has(key);
+    if (open) for (const item of dormAll) appendItem(item, false, body);
+    body.appendChild(dormantFold(key, dormAll.length, open, dormAll.map(item => item.title || item.name || '')));
+  }
+  // 整组都休眠的组：合并到列表底部一行「已休眠的 N 组 · 名字…」，点开再列出来。
+  function appendDormantGroups(groups) {
+    const line = doc.createElement('button'); line.type = 'button'; line.className = 'sidebar-dormant-groups';
+    line.dataset.sidebarRenderKey = 'dormant-groups'; line.dataset.sidebarControl = 'dormant-groups';
+    line.setAttribute('aria-expanded', String(dormantGroupsOpen));
+    const names = groups.map(group => group.name);
+    line.innerHTML = dormantGroupsOpen ? '收起已休眠的 ' + groups.length + ' 组'
+      : '<span class="sidebar-dormant-text">已休眠的 ' + groups.length + ' 组 · ' + escapeHtml(names.slice(0, 3).join('、') + (names.length > 3 ? ' …' : '')) + '</span><span class="sidebar-dormant-chev" aria-hidden="true">›</span>';
+    line.title = names.join('、');
+    line.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation();
+      dormantGroupsOpen = !dormantGroupsOpen; renderSessionList();
+    });
+    renderTarget.appendChild(line);
+    if (dormantGroupsOpen) for (const group of groups) appendAutoGroup(group, { inDormantBlock: true });
+  }
+  function showAutoGroupMenu(groupKey, x, y) {
+    const group = latestAuto?.groups.get(groupKey);
+    if (!group) return;
+    const menuApi = s2 || require('./sidebar-s2');
+    const sleepable = sleepCandidates(group);
+    menuApi.showMiniMenu(doc, x, y, [
+      autoFocus === groupKey
+        ? { label: '看全部', control: 'auto-group-focus-clear', onClick: () => setAutoFocus('') }
+        : { label: '只看这组', control: 'auto-group-focus', onClick: () => setAutoFocus(groupKey) },
+      ...(sidebarFolders && !sidebarFolders.error() ? [{ label: '转成目录', note: '以后手动管', control: 'auto-group-convert', onClick: () => void convertAutoGroup(groupKey) }] : []),
+      { label: '休眠这组', note: sleepable.length ? sleepable.length + ' 个没在跑' : '没有可休眠的', disabled: !sleepable.length, control: 'auto-group-sleep',
+        onClick: () => {
+          // 点的时候再按最新一轮取一次候选，只休眠这些会话（不按路径重新挑，免得带上「专用」里同目录的会话；审查 P1-2）
+          const keys = new Set((latestAuto?.sleepCandidates(groupKey) || []).map(autoEntityKey));
+          if (keys.size) void archiveToday(item => keys.has(autoEntityKey(item)));
+        } },
+    ]);
+  }
+  // 「转成目录」：放进同名手建目录（没有就新建），只搬点的时候仍在这个自动组里的会话；中途失败报成功几个、没成几个（审查 P0-2 / P1-4）。
+  async function convertAutoGroup(groupKey) {
+    const group = latestAuto?.groups.get(groupKey);
+    if (!group || convertingAutoGroup) return; // 慢的时候连点两下不建两个目录
+    convertingAutoGroup = true;
+    let moved = 0;
+    const failed = [];
+    try {
+      let folder = sidebarFolders.getState().folders.find(f => f.name === group.name);
+      if (!folder) {
+        const before = new Set(sidebarFolders.getState().folders.map(f => f.id));
+        const state = await sidebarFolders.create(group.name);
+        folder = state?.folders?.find(f => !before.has(f.id));
+        if (!folder) throw new Error('目录没建成');
+      }
+      for (const item of group.items) {
+        // 每搬一个前再核一次：用户刚拖进别的目录的、已不在这一组的不动
+        if (sidebarFolders.folderOf(item) || latestAuto?.groupKeyOf(item) !== groupKey) continue;
+        try { await sidebarFolders.assign(autoEntityKey(item), folder.id); moved++; }
+        catch (error) { failed.push((item.title || item.id) + '：' + error.message); }
+      }
+      if (autoFocus === groupKey) setAutoFocus('');
+      softNotice(failed.length
+        ? `已把 ${moved} 个会话放进目录「${folder.name}」，${failed.length} 个没放进去（${failed.join('；')}），可再点一次「转成目录」补上。`
+        : `已转成目录「${folder.name}」，${moved} 个会话已放进去；以后在目录里手动管理。`);
+    } catch (error) { softNotice('转成目录失败：' + error.message + (moved ? `（已放进 ${moved} 个）` : '')); }
+    finally { convertingAutoGroup = false; }
+  }
   // 「专用」分组：外观沿用目录分组（同一套样式），默认折叠，展开状态记在本机偏好里。
   function appendGroupedSection(items) {
     const open = groupedOpen;
@@ -2167,9 +2427,17 @@ sessionListEl.addEventListener('keydown', event => {
         s2.showMiniMenu(doc, r.right - 210, r.bottom + 4, [
           ...(inSeg ? [] : [{ group: '排列方式' },
             { label: '按目录排列', checked: groupMode === 'folder', control: 'group-mode:folder', onClick: () => setMode('folder') },
-            { label: '按时间排列', checked: groupMode === 'time', control: 'group-mode:time', onClick: () => setMode('time') },
-            { group: '查看' }]),
+            { label: '按时间排列', checked: groupMode === 'time', control: 'group-mode:time', onClick: () => setMode('time') }]),
           ...(inSeg && groupMode !== 'time' && !sidebarFolders.error() ? [{ label: '新建目录', control: 'folder-create', onClick: () => void sidebarFolders.showCreate() }] : []),
+          // 自动归组（2026-12-18 方案 A）：只在「目录」排列下出现；休眠显示方式对手建目录和自动组都生效。
+          ...(groupMode !== 'time' ? [
+            { label: '按工作目录自动归拢', checked: autoGroupOn, control: 'auto-group', onClick: () => { autoGroupOn = !autoGroupOn; savePreference(AUTO_GROUP_KEY, autoGroupOn ? 'on' : 'off'); renderSessionList(); } },
+            { group: '已休眠的会话' },
+            ...[['collapse', '收起成一行'], ['show', '照常显示'], ['hide', '隐藏']].map(([mode, label]) => ({ label, checked: dormantMode === mode, control: 'dormant-mode:' + mode,
+              onClick: () => { dormantMode = mode; savePreference(DORMANT_MODE_KEY, mode); renderSessionList(); } })),
+          ] : []),
+          // 「查看」小标题：前面有排列方式或休眠设置时才需要分隔（原版只在排列方式后面出现）
+          ...(!inSeg || groupMode !== 'time' ? [{ group: '查看' }] : []),
           { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
           { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
           ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
@@ -2187,9 +2455,42 @@ sessionListEl.addEventListener('keydown', event => {
         warning.innerHTML = '<span role="alert">' + escapeHtml(sidebarFolders.error()) + '</span><button type="button">重新读取</button>';
         warning.addEventListener('click', event => { if (event.target?.closest?.('button')) void sidebarFolders.refresh(); }); renderTarget.appendChild(warning);
       }
-      if (!byTime) for (const folder of sidebarFolders.folders()) {
+      // 自动归组（2026-12-18 方案 A）：未分类的会话按工作目录成组；直接开在工作根、没有工作目录的照旧列在最上面。
+      const autoOn = !byTime && autoGroupActive() && !sidebarFolders.error();
+      const autoGroups = new Map(), topUnclassified = [];
+      const autoKeyOf = item => sidebarFolders.folderOf(item) ? '' : autoGrouper.groupOf(item._isMeeting ? item._meeting?.workspace : item.cwd)?.key || '';
+      if (autoOn) {
+        loadAutoGroupSources();
+        for (const item of rest) {
+          if (sidebarFolders.folderOf(item)) continue;
+          const g = autoGrouper.groupOf(item._isMeeting ? item._meeting?.workspace : item.cwd);
+          if (!g) { topUnclassified.push(item); continue; }
+          let group = autoGroups.get(g.key);
+          if (!group) autoGroups.set(g.key, group = { key: g.key, name: g.name, root: g.root, items: [], subOf: new Map() });
+          group.items.push(item); group.subOf.set(item, g.sub || '');
+        }
+      }
+      latestAuto = autoOn ? { groups: autoGroups, showMenu: showAutoGroupMenu, groupKeyOf: autoKeyOf,
+        sleepCandidates: key => { const group = autoGroups.get(key); return group ? sleepCandidates(group) : []; } } : null;
+      // 「只看这组」：组还在就只列这一组，顶上一行可回到全部。
+      // 组暂时不在（启动时项目库还没读到）就照常列全部、设置保留；读完了还不在、或当前打开的会话不在这组（搜索 / 新建跳过去的），就回到全部（审查 P0-1、P2）。
+      let focusGroup = autoOn && autoFocus ? autoGroups.get(autoFocus) : null;
+      const activeNow = activeRowKey(), activeSwitched = activeNow !== autoFocusActive;
+      if (autoOn && autoFocus && ((!focusGroup && autoSourcesSettled) || (focusGroup && activeSwitched && rest.some(item => isCurrentRow(item) && !focusGroup.items.includes(item))))) {
+        focusGroup = null; autoFocus = ''; savePreference(AUTO_FOCUS_KEY, '');
+      }
+      // 只在真的按这组画时记下当前会话：在「时间」视图里换了会话，回到「目录」仍认得出是换过（第 3 轮核对）
+      if (focusGroup) autoFocusActive = activeNow;
+      if (focusGroup) {
+        const bar = doc.createElement('div'); bar.className = 'sidebar-auto-focus'; bar.dataset.sidebarRenderKey = 'auto-focus';
+        bar.innerHTML = '<span>只看 <b>' + escapeHtml(focusGroup.name) + '</b></span><button type="button" data-sidebar-control="auto-group-focus-clear">看全部</button>';
+        bar.addEventListener('click', event => { if (!event.target?.closest?.('button')) return; event.preventDefault(); event.stopPropagation(); setAutoFocus(''); });
+        renderTarget.appendChild(bar);
+        appendAutoGroup(focusGroup);
+      }
+      if (!byTime && !focusGroup) for (const folder of sidebarFolders.folders()) {
         const key = folder.id || 'unclassified', collapsed = sidebarFolders.isCollapsed(folder.id);
-        const items = rest.filter(item => sidebarFolders.folderOf(item) === folder.id);
+        const items = !folder.id && autoOn ? topUnclassified : rest.filter(item => sidebarFolders.folderOf(item) === folder.id);
         // 未分类空着就不占一行；自己建的目录空着也留着，好往里拖会话。
         if (!folder.id && !items.length) continue;
         const hasToday = sections.today.some(item => sidebarFolders.folderOf(item) === folder.id && !item.pinned);
@@ -2198,7 +2499,7 @@ sessionListEl.addEventListener('keydown', event => {
         // 未分类不写名字、不占标题行（2026-11-29）：会话直接列在目录最上面，整块仍可作为拖放目标（拖回未分类）。
         if (!folder.id) {
           const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
-          appendFolderRows(key, items, body);
+          appendRowsWithDormant(key, items, body);
           continue;
         }
         // 目录名用系统原生提示（data-no-hub-tip）：Hub 悬停卡浮在名字右侧，会盖住同一行的「＋ / 改名 / 删除」（#1824 实测）。
@@ -2229,8 +2530,16 @@ sessionListEl.addEventListener('keydown', event => {
         }
         if (!collapsed && items.length) {
           const body = doc.createElement('div'); body.className = 'sidebar-folder-body'; body.dataset.sidebarRenderKey = 'folder-body:' + key; body.dataset.sidebarRenderTree = 'true'; wrapper.appendChild(body);
-          appendFolderRows(key, items, body);
+          appendRowsWithDormant(key, items, body);
         }
+      }
+      // 自动组排在手建目录后面，按组里最近一次活动排；整组都休眠的合并到底部一行（「照常显示」时照常排，「隐藏」时不列）。
+      if (autoOn && !focusGroup && autoGroups.size) {
+        const groups = [...autoGroups.values()].map(group => ({ group, at: autoGroupActivity(group) })).sort((a, b) => b.at - a.at).map(x => x.group);
+        const allDormant = group => group.items.every(item => isDormantRow(item) && !isCurrentRow(item));
+        const sleeping = effectiveDormantMode() === 'show' ? [] : groups.filter(allDormant);
+        for (const group of groups) if (!sleeping.includes(group)) appendAutoGroup(group);
+        if (sleeping.length && effectiveDormantMode() === 'collapse') appendDormantGroups(sleeping);
       }
     }
     if (grouped.length) appendGroupedSection(grouped);

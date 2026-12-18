@@ -42,11 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "清爽视图可调卡片宽度；定时任务可编辑并支持一天多个时刻；自有接口连接管理改进",
-    "【功能与体验】问题修复与稳定性优化",
-    "【功能与体验】新增功能与体验优化"
+    "侧栏按工作目录自动归组，休眠会话默认收起"
   ],
-  "version": "5.6.358",
+  "version": "5.6.359",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false
