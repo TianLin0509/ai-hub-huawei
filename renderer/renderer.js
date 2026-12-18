@@ -6804,6 +6804,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   statusDot.setAttribute('aria-hidden', 'true');
   const statusText = document.createElement('span');
   statusText.className = 'composer-status-text';
+  let wakeErrorTip = '';
   const statusDetail = document.createElement('span');
   statusDetail.className = 'composer-status-detail';
   statusDetail.hidden = true;
@@ -7379,6 +7380,14 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const wakeState = wakeLine ? (wakeLine.failed ? 'failed' : 'busy') : compactLine ? 'busy' : '';
     if ((composer.dataset.wake || '') !== wakeState) { if (wakeState) composer.dataset.wake = wakeState; else delete composer.dataset.wake; }
     if (statusText.textContent !== statusLine) statusText.textContent = statusLine;
+    // 唤醒失败的处理办法常在末尾。按原文更新提示，避免翻译后的状态行每秒重画时收掉悬停卡。
+    const nextTip = wakeLine?.failed ? statusLine : '';
+    if (wakeErrorTip !== nextTip) {
+      if (statusText.hasAttribute('data-hub-tip')) document.__hubTooltip?.hide();
+      wakeErrorTip = nextTip;
+      if (wakeErrorTip) statusText.title = wakeErrorTip;
+      else statusText.removeAttribute('title');
+    }
     if ((composer.dataset.channel || '') !== (channel.channel || '')) composer.dataset.channel = channel.channel || '';
     if ((composer.dataset.channelTone || '') !== (channel.tone || '')) composer.dataset.channelTone = channel.tone || '';
     if (channel.composerHint) {

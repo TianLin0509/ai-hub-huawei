@@ -73,7 +73,7 @@ async function routeFor({ source, model, feature, signal, noWait = false }) {
 const stripThink = s => String(s || '').replace(/<think>[\s\S]*?<\/think>\s*/g, '');
 
 // 一次请求：流式读完，返回 { content, reasoning, toolCalls, finish, usage, ms, firstByteMs }。失败抛已分类错误。
-async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, temperature = 0.2, thinking, signal, timeoutMs = 120000, firstByteMs: firstLimit, onText }) {
+async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, temperature = 0.2, thinking, signal, timeoutMs = 120000, firstByteMs: firstLimit, onText, forbidRedirect = false }) {
   const ctrl = new AbortController();
   let why = '';
   const stop = reason => { if (!ctrl.signal.aborted) { why = reason; ctrl.abort(); } };
@@ -98,7 +98,7 @@ async function chat({ baseURL, key, model, messages, tools, maxTokens = 4096, te
     let res;
     try {
       res = await deps.fetchImpl(String(baseURL).replace(/\/+$/, '') + '/chat/completions', {
-        method: 'POST', signal: ctrl.signal,
+        method: 'POST', signal: ctrl.signal, ...(forbidRedirect ? { redirect: 'error' } : {}),
         headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
         body: JSON.stringify(body),
       });

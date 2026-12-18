@@ -82,7 +82,7 @@
 @media (prefers-reduced-motion: reduce) { .ir-card, .ir-gift { animation: none; } }
 
 /* 主页活动卡一行：本卡与「三大功能共创调研」卡并排；窗口窄时自动换行 */
-.ir-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 14px; margin-top: 22px; max-width: calc(100% - 24px); }
+.ir-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; margin-top: 22px; max-width: calc(100% - 24px); }
 .ir-row:empty { display: none; }
 .ir-row > .ir-card { margin-top: 0; width: 440px; max-width: 100%; }
 

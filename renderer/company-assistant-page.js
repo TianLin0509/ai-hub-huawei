@@ -99,6 +99,7 @@ const waitPhase = c => require('./wait-progress').assistantChatPhase(c) || { lab
 const secondsText = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`; };
 
 function createCompanyAssistantPage({ document, window, ipcRenderer, openSession, closeOtherPanels = () => {}, showMessage }) {
+  let badges;
   const { ASSISTANT_AVATAR_SRC, USER_AVATAR_SRC } = require('./chat-avatar');
   const { connectionState, composerState } = require('./company-assistant-connection');
   // 能不能 w3 一键领免费模型（公司版）：没 CodeAgent 时助理的主按钮给它（m34 第 3 项）。
@@ -184,6 +185,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
         <h1>助理</h1><span data-slot="conn"></span>
         <div class="ca-head-right">
           <span class="ca-head-backstage" data-slot="backstage"></span>
+          <button type="button" class="ca-head-btn" data-ca="annual-badges" title="用个人 CodeAgent 分析常聊伙伴和工作习惯"><span>年度徽章</span></button>
           <button type="button" class="ca-head-btn" data-ca="daily" title="每日固定时间提醒：到点桌宠冒泡 + 桌面通知">${ICON.alarm}<span>每日提醒</span></button>
           <button type="button" class="ca-head-btn" data-ca="outlook-drawer" data-slot="outlook-btn" hidden title="只读快搜本机 Outlook 的全部历史邮件（含季度归档），不调模型">${ICON.mail}<span>搜全量邮件</span></button>
           <button type="button" class="ca-head-btn" data-ca="open-session" title="在会话里看助理的完整记录">${ICON.history}<span>历史</span></button>
@@ -1111,6 +1113,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'open-proxy-settings') { await require('electron').shell.openExternal('ms-settings:network-proxy'); return; }
     if (verb === 'open-login-url') { const url = data.loginFlow?.url || ''; if (/^https:\/\//i.test(url)) await require('electron').shell.openExternal(url); return; }
     if (verb === 'close-panel') { closePanel(); return; }
+    if (verb === 'annual-badges') {
+      badges?.close();
+      badges = require('./annual-badges').openBadges({ document, ipcRenderer });
+      return;
+    }
     if (verb === 'daily') { openDaily(); return; }
     if (verb === 'settings') return openSettings();
     if (verb === 'ppt-open') {
@@ -1647,6 +1654,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     } catch (error) { showMessage?.('助理状态读取失败：' + error.message); }
   }
   function close() {
+    badges?.close(); badges = null;
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('company-assistant-page-open');
     document.getElementById('btn-company-assistant')?.classList.remove('active');

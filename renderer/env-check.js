@@ -89,7 +89,7 @@
     if (tab === 'components' && item.id === 'ppt-doctor' && item.status !== 'ok' && item.status !== 'off') return installButtons(item.id);
     if (tab === 'components' && INSTALLABLE.has(item.id) && cliState?.available && item.status !== 'ok') {
       // DSH（2026-11-17）：主按钮用体检给的说法（一键补齐 / 一键安装终端版，同样装 Hub 自管的），旁边留「装到我的全局 npm」。
-      const own = item.id === 'dsh' ? (item.fixes || []).find(f => f.act === 'dsh-install') : null;
+      const own = item.id === 'dsh' ? (item.fixes || []).find(f => f.act === 'dsh-install' || f.act === 'harness-repair') : null;
       const global = item.id === 'dsh' ? (item.fixes || []).findIndex(f => f.act === 'dsh-install-global') : -1;
       return installButtons(item.id, own && own.label)
         + (global >= 0 && !installing.has(item.id) && !fixing.has(item.id) && !ACTIVE.has(componentState(item.id)?.phase) ? `<button type="button" class="ec-btn" data-ec-fix="${esc(item.id)}:${global}">${esc(item.fixes[global].label)}</button>` : '');

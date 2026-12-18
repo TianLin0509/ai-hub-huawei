@@ -126,6 +126,22 @@ async function main() {
     await shot('20261207-m28-01-home-card.png');
     report.checks.push(`主页调研卡可见、与原活动卡并排（底边 ${Math.round(home.bottom)}px ≤ ${home.vh}px），标题与副标题正确`);
 
+    // 主页活动细则只展开本卡，另一张卡不应被同一行的高度撑大。
+    const cards = () => cdp.eval(`[...document.querySelectorAll('#hub-activity-row > .ir-card')].map(c => ({
+      id: c.id, height: c.offsetHeight, hidden: c.querySelector('[data-ir-rules]').hidden
+    }))`);
+    const initial = await cards();
+    for (const id of ['feature-survey-card', 'issue-reward-card']) {
+      await click('#' + id + ' .ir-rules');
+      const expanded = await cards();
+      report.checks.push({ id, initial, expanded });
+      await shot('20261218-' + id + '-expanded.png');
+      assert.deepEqual(expanded.filter(c => c.id !== id), initial.filter(c => c.id !== id), '另一张活动卡高度和开合状态保持不变');
+      assert.ok(expanded.some(c => c.id === id && !c.hidden && c.height > initial.find(x => x.id === id).height));
+      await click('#' + id + ' .ir-rules');
+      assert.deepEqual(await cards(), initial);
+    }
+
     // 2. 打开调研窗口，5 题一页，展开细则
     await click('#feature-survey-card [data-fs="go"]');
     await until('document.querySelector(".fs-dialog")?.open', 'survey dialog open');

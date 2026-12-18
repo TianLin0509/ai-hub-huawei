@@ -42,12 +42,9 @@
     "sources": []
   },
   "releaseNotes": [
-    "两套深色主题的按钮、登录面板和辅助文字更易读",
-    "【综合优化】问题修复与稳定性优化",
-    "【功能与体验】新增功能与体验优化",
-    "【界面与侧栏】问题修复与稳定性优化"
+    "提示被遮挡、分组切换退回主页、卡片高度联动等界面细节修复"
   ],
-  "version": "5.6.362",
+  "version": "5.6.363",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

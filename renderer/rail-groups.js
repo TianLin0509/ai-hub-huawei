@@ -118,6 +118,8 @@ function installRailGroups(doc = globalThis.document) {
 
     trigger.addEventListener('click', event => {
       event.preventDefault();
+      // 只有子项负责换页。外层开合若冒泡，文件库等页面会把它当成导航而退出。
+      event.stopPropagation();
       if (openTimer !== null) { win.clearTimeout(openTimer); openTimer = null; }
       if (state.open) { close(state); return; }
       open(state);

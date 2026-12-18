@@ -120,6 +120,14 @@ test('第 2 条：一键补齐失败时把原因（打码后）挂在那一行�
   assert.match(p.msg(), /^没补齐：公司代理要求登录（407）/);
 });
 
+test('DSH 只装了核心包时，组件中心的主按钮与缺界面包的处理说明一致', async () => {
+  const dsh = { ...fake.results().dsh, verdict: 'broken', reason: '缺终端界面包，点「一键补齐」由 Hub 装配套的一份',
+    fixes: [{ label: '一键补齐（Hub 自管）', act: 'harness-repair', id: 'dsh' }] };
+  const p = envCheckPage({ items: [row('dsh', 'DSH', 'warn', dsh)], harness: fakeHarness() });
+  await p.window.__envCheck.open({ tab: 'components' });
+  assert.match(p.list(), /data-ec-install="dsh"[^>]*>一键补齐（Hub 自管）<\/button>/);
+});
+
 test('第 3 条：组件中心里 CLI 不正常只画安装按钮时，展开后「选择文件」「改回自动查找」都在', async () => {
   const broken = failedManual('claude');
   const p = envCheckPage({ items: [row('claude', 'Claude Code', 'bad', broken)], harness: fakeHarness() });

@@ -16,6 +16,7 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
   // 提醒卡、今天栏挑入会链接用的公司域名，和 open-meeting 校验用同一个取法。
   require('../../core/company-assistant/meeting-link').configureDomain(() => meetingDomain(service));
   const handlers = {
+    'annual-badges': require('./annual-badges').createBadgesHandler(service, fromMainWindowFrame),
     // page：助理页自己读状态时带上，记「最后打开助理页」；侧栏、头像页等其他地方读状态不算（7 天未打开时后台 WeLink 取数降到 30 分钟）。
     status: request => { if (request?.page === true) service.notePageOpen?.(); return service.status(); },
     // 助理页打开/关闭（包1）：只在页面开着时预开会话、核对登录、刷新 PPT 状态。

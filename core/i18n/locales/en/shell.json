@@ -553,6 +553,8 @@
   "显示执行失败提示": "Show run-failure notice",
   "默认开：上一轮没跑完（如 CLI 已退出）时，输入框上方显示一行细提示，带「重连」和「详情」。关掉后不再显示，失败仍记在侧栏状态和诊断日志里。切换立即生效。": "On by default: when the last turn did not finish (e.g. the CLI exited), a one-line notice with \"Reconnect\" and \"Details\" appears above the input box. When off, it is not shown; failures are still recorded in the sidebar status and the diagnostics log. Takes effect immediately.",
   "专用": "Dedicated",
+  "年度徽章": "Annual badges",
+  "用个人 CodeAgent 分析常聊伙伴和工作习惯": "Analyze frequent chats and work habits with your personal CodeAgent",
   "每日提醒": "Daily reminders",
   "每日固定时间提醒：到点桌宠冒泡 + 桌面通知": "Daily reminders at a fixed time: the desk pet pops a bubble and a desktop notification is sent",
   "到点桌宠冒泡提醒，同时发桌面通知；Hub 没开时错过的，下次打开补最近一次。": "At the set time the desk pet pops a bubble and a desktop notification is sent; if Hub was closed, the latest missed one is shown next time it opens.",

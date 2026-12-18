@@ -155,6 +155,10 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
   function show(el) {
     if (!el.isConnected) return false;
     if (!fill(el)) return false;
+    // 模态窗口在浏览器顶层，页面上的提示即使提高 z-index 也会被遮住。
+    // 复用同一张提示卡，跟随当前按钮进入窗口或回到普通页面。
+    const host = el.closest?.('dialog:modal') || doc.body;
+    if (card.parentNode !== host) host.appendChild(card);
     card.hidden = false;
     card.classList.remove('is-on');
     card.classList.toggle('is-hint', !!el.dataset?.hubTipFocus);
