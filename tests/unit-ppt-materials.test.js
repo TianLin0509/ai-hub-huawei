@@ -418,6 +418,142 @@ test('内置现代图标（Lucide 开源）：开箱即用 160 条原生矢量�
   }
 });
 
+test('PowerPoint 可打开素材：内置图标和单页兜底分别为备注母版、幻灯片母版分配主题部件', t => {
+  const { openZip, readEntry } = require('../core/company-assistant/ppt-slide-preview');
+  const { ensureLucidePackFile } = require('../core/company-assistant/ppt-lucide-pack');
+  const { extractSingleSlideTempPack } = require('../core/company-assistant/ppt-material-extract');
+  const dir = tmp(t), file = ensureLucidePackFile(dir);
+  const first = fs.readFileSync(file);
+  const icon = readPack(file).find(item => item.metaId === 'lucide:trending-up');
+  assert.ok(icon);
+  const single = extractSingleSlideTempPack(file, icon.page, dir);
+  const issues = [];
+  for (const [name, doc] of [['单页', single], ['内置', file]]) {
+    const z = openZip(doc), xml = part => readEntry(z, part).toString('utf8');
+    const targets = ['slideMaster', 'notesMaster'].map(type => {
+      const rel = xml('ppt/' + type + 's/_rels/' + type + '1.xml.rels');
+      const target = rel.match(/Type="[^"]+\/theme" Target="([^"]+)"/)[1];
+      const theme = path.posix.join('ppt', type + 's', target);
+      assert.ok(xml(theme).includes('<a:theme '), name);
+      assert.ok(xml('[Content_Types].xml').includes('PartName="/' + theme + '" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"'), name);
+      return theme;
+    });
+    if (targets[0] === targets[1]) issues.push(name);
+  }
+  assert.deepEqual(issues, [], '共享同一主题部件会让 PowerPoint 打开时报 E_FAIL');
+  assert.deepEqual(fs.readFileSync(file), first, '拆单页不改源文件');
+  assert.match(readEntry(openZip(single), 'ppt/slides/slide1.xml').toString('utf8'), /Lucide trending-up/);
+});
+
+test('PowerPoint 可打开素材：旧版自导入包首调即取对页，原包不变，新包仍走直传', async t => {
+  const { openZip, readEntry } = require('../core/company-assistant/ppt-slide-preview');
+  const { ensureLucidePackFile } = require('../core/company-assistant/ppt-lucide-pack');
+  const f = fixture(t), filePath = ensureLucidePackFile(f.dir), exDir = path.join(f.dir, 'extracted');
+  f.materials.deps.extractDir = () => exDir;
+  const picks = readPack(filePath).filter(i => ['lucide:check', 'lucide:trending-up'].includes(i.metaId));
+  const selections = picks.map((i, n) => ({ page: i.page, elementIndex: 0, name: '旧素材' + n }));
+  const { file, added } = f.materials.importFromPptx({ filePath, selections });
+  assert.equal(added, 2);
+  const item = f.materials.list().items.find(i => f.materials.get(i.id).page === 2);
+  const newest = openZip(file), original = readEntry(newest, 'ppt/slides/slide2.xml');
+  assert.match(original.toString(), /Lucide trending-up/);
+  await f.materials.transfer(item.id, 'insert');
+  assert.deepEqual(f.calls, [{ file, page: 2, mode: 'insert' }]);
+
+  // 还原旧版生成器的两处关系与部件声明。保留原文件名、索引、页码和备注。
+  const parts = {};
+  for (const { name } of newest.entries.values()) {
+    if (name === 'ppt/theme/theme2.xml') continue;
+    const data = readEntry(newest, name);
+    if (name === '[Content_Types].xml') parts[name] = data.toString().replace(/<Override PartName="\/ppt\/theme\/theme2\.xml"[^>]*\/>/, '');
+    else if (name === 'ppt/notesMasters/_rels/notesMaster1.xml.rels') parts[name] = data.toString().replace('theme2.xml', 'theme1.xml');
+    else parts[name] = data;
+  }
+  writeZip(file, parts);
+  const before = fs.readFileSync(file), calls = [];
+  f.materials.deps.pptMaterialTransfer = async (doc, page, mode) => {
+    calls.push({ doc, page, mode });
+    const pack = openZip(doc);
+    assert.ok(pack.entries.has('ppt/theme/theme2.xml'));
+    assert.deepEqual(readEntry(pack, 'ppt/slides/slide1.xml'), original);
+    return { ok: true };
+  };
+  assert.equal((await f.materials.transfer(item.id, 'copy')).ok, true);
+  assert.equal(calls.length, 1, '避免让 PowerPoint 先打开已知不兼容的整包');
+  assert.equal(calls[0].page, 1);
+  assert.equal(calls[0].mode, 'copy');
+  assert.notEqual(calls[0].doc, file);
+  assert.equal(fs.existsSync(calls[0].doc), false);
+  assert.deepEqual(fs.readFileSync(file), before);
+  let failures = 0;
+  f.materials.deps.pptMaterialTransfer = async () => { failures++; throw new Error('请先打开 PowerPoint'); };
+  await assert.rejects(f.materials.transfer(item.id, 'insert'), /请先打开 PowerPoint/);
+  assert.equal(failures, 1);
+  assert.deepEqual(fs.readdirSync(path.join(exDir, '.single-tmp')), []);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('PowerPoint 复制无更新时不报成功、不粘贴旧内容；剪贴板正常时一次完成', { skip: process.platform !== 'win32' }, () => {
+  // 真机复现：Office 16.0 的 Range.Copy() 正常返回，Windows 序号没变，Paste 报 0x80048240。
+  // 保留真实分支与顺序，仅隔离 COM 对象和 Win32 取数，不启动桌面程序或访问系统剪贴板。
+  const { buildTransferMaterialScript } = require('../core/company-assistant/ppt-materials');
+  const { spawnSync } = require('node:child_process');
+  const cases = [];
+  for (const mode of ['copy', 'insert']) {
+    const script = buildTransferMaterialScript(mode);
+    const tail = script.slice(script.indexOf('if ($shapes.Count -lt 1)'))
+      .replace(/^.*Add-Type .*HubPptClipboard.*$/gm, 'if($script:limited){throw "compile disabled"}')
+      .replace(/^.*Add-Type -AssemblyName System.Windows.Forms.*$/gm, '')
+      .replace(/^.*\$locked=.*Get-Process.+$/gm, '$locked=$script:locked')
+      .replace(/\[System.Windows.Forms.Clipboard\]::GetDataObject\(\)/g, '$script:data')
+      .replace(/exit 1/g, 'return');
+    assert.match(tail, /\$shapes\.Range\(\)\.Copy\(\)/);
+    assert.doesNotMatch(tail, /GetActiveObject|New-Object -Com|user32|Add-Type|System.Windows.Forms.Clipboard|Get-Process/);
+    cases.push('function Test-' + mode + ' { try {' + '\n' + tail + '\n}');
+  }
+  const driver = [
+    '$ErrorActionPreference="Stop"; [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)',
+    'class HubPptClipboard {',
+    '  static [uint32] $seq=12',
+    '  static [uint32] GetClipboardSequenceNumber(){return [HubPptClipboard]::seq}',
+    '  static [int] CountClipboardFormats(){return 4}',
+    '}',
+    '$src=$null; $target=@{Name="Test"}; $slide=@{SlideIndex=1}; $shapes=[pscustomobject]@{Count=1}',
+    '$shapes | Add-Member ScriptMethod Range {return $this}',
+    '$script:data=[pscustomobject]@{Names=@("PowerPoint 12.0 Slides","EnhancedMetafile")}',
+    '$script:data | Add-Member ScriptMethod GetFormats {return $this.Names}',
+    '$shapes | Add-Member ScriptMethod Copy {if($script:denied){throw [Runtime.InteropServices.COMException]::new("automation failed",-2147221040)};if($script:changed){[HubPptClipboard]::seq++}}',
+    '$shapes | Add-Member ScriptMethod Paste {$script:pastes++;return $this}',
+    '$slide.Shapes=$shapes',
+    ...cases,
+    'foreach ($script:changed in @($false,$true)) { $script:pastes=0; Test-copy; Test-insert; Write-Output $script:pastes }',
+    '$script:denied=$true; Test-copy; $script:denied=$false',
+    '$script:limited=$true; $script:locked=$false; $script:pastes=0; Test-copy; Test-insert; Write-Output $script:pastes',
+    '$script:locked=$true; $script:pastes=0; Test-copy; Test-insert; Write-Output $script:pastes',
+    '$script:locked=$false; $script:data.Names=@(); $script:pastes=0; Test-copy; Test-insert; Write-Output $script:pastes',
+    '$script:data.Names=@("Text","UnicodeText","HTML Format"); $script:pastes=0; Test-copy; Test-insert; Write-Output $script:pastes',
+  ].join('\n');
+  const proc = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden',
+    '-EncodedCommand', Buffer.from(driver, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 30000 });
+  assert.equal(proc.status, 0, proc.stderr.slice(0, 240));
+  const rows = proc.stdout.trim().split(/\r?\n/).map(s => JSON.parse(s));
+  assert.equal(rows.length, 19);
+  assert.deepEqual(rows.map(x => typeof x === 'number' ? x : x.ok), [
+    false, false, 0, true, true, 1, false, true, true, 1, false, false, 0, false, false, 0, false, false, 0,
+  ]);
+  for (const r of rows.filter(x => x.ok === false)) assert.match(r.error, /剪贴板/);
+});
+
+test('PowerPoint 复制未写入剪贴板时给出操作提示，不重复打开素材包', async t => {
+  const f = fixture(t, { packs: [[{ shapes: SHAPES.hex, notes: meta({ id: 'private-check', name: '紫色标记', category: '形状' }) }]] });
+  f.materials.addPack(f.packFiles[0]);
+  const calls = [];
+  f.materials.deps.pptMaterialTransfer = async doc => { calls.push(doc); throw new Error('剪贴板没有收到素材。请先解锁桌面或关闭占用剪贴板的程序，再重试。'); };
+  await assert.rejects(f.materials.transfer(f.materials.list().items[0].id, 'copy'), /剪贴板没有收到素材/);
+  assert.deepEqual(calls, [f.packFiles[0]]);
+  assert.equal(f.materials.busy, false);
+});
+
 test('内置现代图标许可证：ISC 与 Feather MIT 全文随程序附带，数据里的版本与声明一致', () => {
   const dir = path.join(__dirname, '../core/company-assistant');
   const lic = fs.readFileSync(path.join(dir, 'ppt-lucide-LICENSE.txt'), 'utf8');

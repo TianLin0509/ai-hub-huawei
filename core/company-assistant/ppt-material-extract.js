@@ -646,7 +646,7 @@ function finalizeMaterialPack({ files, exts, ct, prs, prels, slideW = 960, slide
   const safeExts = [...exts].filter(x => /^[a-z0-9]{1,10}$/.test(x) && x !== 'xml' && x !== 'rels');
   const cx = Math.round(slideW * EMU_PER_PT), cy = Math.round(slideH * EMU_PER_PT);
   files.unshift(
-    { name: '[Content_Types].xml', data: `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${safeExts.map(x => `<Default Extension="${x}" ContentType="${mime[x] || 'application/octet-stream'}"/>`).join('')}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${OFFICE_OOXML_PARTS.contentTypeOverrides}${ct}</Types>` },
+    { name: '[Content_Types].xml', data: `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${safeExts.map(x => `<Default Extension="${x}" ContentType="${mime[x] || 'application/octet-stream'}"/>`).join('')}<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${OFFICE_OOXML_PARTS.contentTypeOverrides}${ct}</Types>` },
     { name: '_rels/.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/>${OFFICE_OOXML_PARTS.rootRelsExtra}</Relationships>` },
     { name: 'docProps/core.xml', data: OFFICE_OOXML_PARTS.docCore },
     { name: 'docProps/app.xml', data: OFFICE_OOXML_PARTS.docApp },
@@ -660,8 +660,10 @@ function finalizeMaterialPack({ files, exts, ct, prs, prels, slideW = 960, slide
     { name: 'ppt/slideLayouts/slideLayout1.xml', data: `${XH}<p:sldLayout ${NS} type="blank" preserve="1"><p:cSld name="空白">${EMPTY_TREE}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>` },
     { name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>` },
     { name: 'ppt/notesMasters/notesMaster1.xml', data: NOTES_MASTER_XML },
-    { name: 'ppt/notesMasters/_rels/notesMaster1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/theme" Target="../theme/theme1.xml"/></Relationships>` },
+    // PowerPoint requires a distinct theme part for the notes master, even with identical styling.
+    { name: 'ppt/notesMasters/_rels/notesMaster1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/theme" Target="../theme/theme2.xml"/></Relationships>` },
     { name: 'ppt/theme/theme1.xml', data: themeXml },
+    { name: 'ppt/theme/theme2.xml', data: themeXml },
   );
   const outFile = outPath || (() => {
     fs.mkdirSync(outDir, { recursive: true });
@@ -1007,7 +1009,17 @@ function repairMaterialPackIfNeeded(filePath) {
       if (needsRepair) break;
     }
   }
-  if (!needsRepair) return { repaired: false };
+  if (!needsRepair) {
+    // 旧版自制包的两个母版指向同一份主题。PowerPoint 无法载入，取用时只拆目标页，保留原包。
+    if (!zipObj.entries.has('ppt/theme/theme2.xml') &&
+        readEntry(zipObj, 'docProps/app.xml')?.toString('utf8') === OFFICE_OOXML_PARTS.docApp) {
+      const shared = ['slideMaster', 'notesMaster'].every(type =>
+        [...readRelsMap(zipObj, 'ppt/' + type + 's/' + type + '1.xml').values()].some(rel =>
+          rel.type === REL + '/theme' && rel.targetMode !== 'External' && rel.resolved === 'ppt/theme/theme1.xml'));
+      if (shared) return { repaired: false, preferSingle: true };
+    }
+    return { repaired: false };
+  }
 
   const themeBuf = readEntry(zipObj, themePart);
   const themeXml = themeBuf ? themeBuf.toString('utf8') : DEFAULT_THEME;

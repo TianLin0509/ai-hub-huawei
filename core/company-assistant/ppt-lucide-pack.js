@@ -34,7 +34,7 @@ function loadLucideData() {
   if (!cachedData) {
     const raw = fs.readFileSync(DATA_FILE, 'utf8');
     cachedData = JSON.parse(raw);
-    cachedHash = crypto.createHash('sha256').update(raw).update('|ooxml-v1|').digest('hex').slice(0, 12);
+    cachedHash = crypto.createHash('sha256').update(raw).update('|ooxml-v2|').digest('hex').slice(0, 12);
   }
   return { data: cachedData, hash: cachedHash };
 }
@@ -131,7 +131,7 @@ function buildLucidePackBuffer(dataOverride = null) {
   });
 
   files.unshift(
-    { name: '[Content_Types].xml', data: `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${OFFICE_OOXML_PARTS.contentTypeOverrides}${ct}</Types>` },
+    { name: '[Content_Types].xml', data: `${XH}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/theme/theme2.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>${OFFICE_OOXML_PARTS.contentTypeOverrides}${ct}</Types>` },
     { name: '_rels/.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="ppt/presentation.xml"/>${OFFICE_OOXML_PARTS.rootRelsExtra}</Relationships>` },
     { name: 'docProps/core.xml', data: OFFICE_OOXML_PARTS.docCore },
     { name: 'docProps/app.xml', data: OFFICE_OOXML_PARTS.docApp },
@@ -145,8 +145,10 @@ function buildLucidePackBuffer(dataOverride = null) {
     { name: 'ppt/slideLayouts/slideLayout1.xml', data: `${XH}<p:sldLayout ${NS} type="blank" preserve="1"><p:cSld name="空白">${EMPTY_TREE}</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>` },
     { name: 'ppt/slideLayouts/_rels/slideLayout1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>` },
     { name: 'ppt/notesMasters/notesMaster1.xml', data: NOTES_MASTER_XML },
-    { name: 'ppt/notesMasters/_rels/notesMaster1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/theme" Target="../theme/theme1.xml"/></Relationships>` },
+    // PowerPoint requires a distinct theme part for the notes master, even with identical styling.
+    { name: 'ppt/notesMasters/_rels/notesMaster1.xml.rels', data: `${XH}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/theme" Target="../theme/theme2.xml"/></Relationships>` },
     { name: 'ppt/theme/theme1.xml', data: DEFAULT_THEME },
+    { name: 'ppt/theme/theme2.xml', data: DEFAULT_THEME },
   );
 
   return zip(files);

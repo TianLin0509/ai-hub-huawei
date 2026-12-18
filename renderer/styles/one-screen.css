@@ -50,6 +50,13 @@
 .cr-content:has(.cr-plan-sum) .cr-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cr-content:has(.cr-plan-sum) .cr-area { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .cr-content:has(.cr-plan-sum) .cr-area-l { grid-column: 1 / -1; }
+/* 地域栏按右栏的实际可用宽度排版。窄窗沿用两行，宽窗给五间会议室的列表留足高度。 */
+.cr-content:has(.cr-plan-sum) > section:has(> .cr-area) { container: room-priority / inline-size; }
+@container room-priority (min-width: 448px) {
+  .cr-content:has(.cr-plan-sum) .cr-area { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.8fr); }
+  .cr-content:has(.cr-plan-sum) .cr-area-l { grid-column: auto; }
+  .cr-content:has(.cr-plan-sum) .cr-area .cr-input { padding-inline: 8px; }
+}
 
 /* ── 启动中心：次要选项收进「更多选项」（renderer/launch-more-options.js），工作目录卡压成两行 ── */
 #new-session-config-section.lc-more-collapsed :is(#new-session-company-account-field, #new-session-mcp-field, #new-session-fast-field, #new-session-codex-tier-field, #new-session-permission-field, #new-session-permission-note, #new-session-company-account-note) { display: none !important; }

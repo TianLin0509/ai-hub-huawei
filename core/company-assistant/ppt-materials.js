@@ -872,34 +872,39 @@ class PptMaterials {
     if (this.busy) throw new Error('上一个素材还在处理，请稍等');
     const item = this.get(id);
     // 若为本机拆出/图片导入生成的素材包，先自检并自动清理历史空 OLE 框、补齐标准 Office 部件与真实图片后缀，避免 PowerPoint 报 0x80070570
+    let preferSingle = false;
     try {
       const exDir = path.resolve(this.extractDir()).toLowerCase();
       const itemPath = path.resolve(item.pptx).toLowerCase();
       if (itemPath.startsWith(exDir + path.sep)) {
-        require('./ppt-material-extract').repairMaterialPackIfNeeded(item.pptx);
+        preferSingle = require('./ppt-material-extract').repairMaterialPackIfNeeded(item.pptx).preferSingle === true;
       }
     } catch { /* 被占用时继续尝试交由 PowerPoint 打开 */ }
     const runTransfer = this.deps.pptMaterialTransfer || transferMaterial;
-    const isUserPrecondition = err => /先打开|管理员权限|受保护的视图|只读文稿|新建至少一页|素材是空的|弹窗|后台存在无窗口/.test(String(err?.message || ''));
+    const isUserPrecondition = err => /先打开|管理员权限|受保护的视图|只读文稿|新建至少一页|素材是空的|弹窗|后台存在无窗口|剪贴板没有收到素材/.test(String(err?.message || ''));
+    const single = () => require('./ppt-material-extract').extractSingleSlideTempPack(
+      item.pptx, item.page, path.join(this.extractDir(), '.single-tmp'));
+    let singleTmp = '';
     this.busy = true;
     try {
+      if (preferSingle) {
+        singleTmp = single();
+        return await runTransfer(singleTmp, 1, mode);
+      }
       try {
         return await runTransfer(item.pptx, item.page, mode);
       } catch (firstErr) {
         // 仅在非用户前置条件失败且源包为 .pptx 时触发单页隔离兜底（默认成功路径完全不动，不连累正常用户）
         if (isUserPrecondition(firstErr) || !/\.pptx$/i.test(item.pptx || '')) throw firstErr;
-        let singleTmp = '';
         try {
-          const tmpDir = path.join(this.extractDir(), '.single-tmp');
-          singleTmp = require('./ppt-material-extract').extractSingleSlideTempPack(item.pptx, item.page, tmpDir);
+          singleTmp = single();
           return await runTransfer(singleTmp, 1, mode);
         } catch {
           throw firstErr;
-        } finally {
-          if (singleTmp) { try { fs.rmSync(singleTmp, { force: true }); } catch { /* 下次再清 */ } }
         }
       }
     } finally {
+      if (singleTmp) { try { fs.rmSync(singleTmp, { force: true }); } catch { /* 下次再清 */ } }
       this.busy = false;
     }
   }
@@ -942,7 +947,32 @@ function buildTransferMaterialScript(mode) {
     'if ($page -lt 1 -or $page -gt $src0.Slides.Count) {throw "素材页码不对，请刷新素材库"}',
     '$shapes=$src0.Slides.Item($page).Shapes',
     'if ($shapes.Count -lt 1) {throw "这个素材是空的"}',
-    '$shapes.Range().Copy()',
+    // 锁屏时 Office 的 Copy 可能正常返回，实际剪贴板完全没有变化。只核序号或格式，不读取内容。
+    '$clipError="剪贴板没有收到素材。请先解锁桌面或关闭占用剪贴板的程序，再重试。"',
+    'try {',
+    '  Add-Type -TypeDefinition \'using System.Runtime.InteropServices; public static class HubPptClipboard { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); [DllImport("user32.dll")] public static extern int CountClipboardFormats(); }\'',
+    '  $before=[HubPptClipboard]::GetClipboardSequenceNumber()',
+    '} catch {',
+    // 部分办公电脑不允许编译临时 DLL。此时沿用原来的 Office 联动，但先排除锁屏，复制后核对图形格式。
+    '  $before=$null',
+    '  $locked=Get-Process -Name LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq [Diagnostics.Process]::GetCurrentProcess().SessionId }',
+    '  if ($locked) { throw $clipError }',
+    '  Add-Type -AssemblyName System.Windows.Forms',
+    '}',
+    'try { $shapes.Range().Copy() } catch {',
+    '  for ($cause=$_.Exception; $null -ne $cause; $cause=$cause.InnerException) { if ($cause.HResult -eq -2147221040) { throw $clipError } }',
+    '  throw',
+    '}',
+    'if ($null -eq $before) {',
+    '  try { $formats=[System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() } catch { throw $clipError }',
+    '  if (-not ($formats -match "PowerPoint|Presentation|OfficeArt|Kingsoft|WPS|Drawing|Metafile|Bitmap|Image|PNG|Embed Source")) {throw $clipError}',
+    '} else {',
+    '  $elapsed=[Diagnostics.Stopwatch]::StartNew()',
+    '  while ([HubPptClipboard]::GetClipboardSequenceNumber() -eq $before -or [HubPptClipboard]::CountClipboardFormats() -lt 1) {',
+    '    if ($elapsed.ElapsedMilliseconds -ge 700) { throw $clipError }',
+    '    Start-Sleep -Milliseconds 35',
+    '  }',
+    '}',
     '$count=$shapes.Count',
     ...(insert ? [
       '$pasted=$slide.Shapes.Paste()',
@@ -951,6 +981,7 @@ function buildTransferMaterialScript(mode) {
       '@{ok=$true;mode="insert";target=$target.Name;page=$slide.SlideIndex;count=$pasted.Count}|ConvertTo-Json -Compress',
     ] : [
       'if ($null -ne $src) { $src.Close(); $src=$null }',
+      'if ($null -ne $before -and [HubPptClipboard]::CountClipboardFormats() -lt 1) { throw $clipError }',
       '@{ok=$true;mode="copy";count=$count}|ConvertTo-Json -Compress',
     ]),
     '} catch { if ($null -ne $src) { try {$src.Close()} catch {} }; @{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress; exit 1 }',

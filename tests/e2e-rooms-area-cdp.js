@@ -50,8 +50,22 @@ async function run() {
     fs.writeFileSync(path.join(out, '20261122-F8-rooms-area-plan.png'), Buffer.from((await c.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
     const diag = await c.eval(`(()=>{const el=document.querySelector('.cr-content');const r={full:el.scrollHeight,client:el.clientHeight};const a=document.querySelector('.cr-area');const h=a.getBoundingClientRect().height+parseFloat(getComputedStyle(a).marginTop)+parseFloat(getComputedStyle(a).marginBottom);a.style.display='none';r.noArea=el.scrollHeight;a.style.display='';r.rowPx=Math.round(h);return r})()`);
     console.log('LAYOUT ' + JSON.stringify({ ...layout, ...diag }));
-    // 计划页 5 间会议室时原本就要滚动（main 上 872/611，与本改动无关，见报告）；这里只卡新增一行的高度。
     ok('地域一行只占一行高度（≤ 40px）', diag.rowPx <= 40, JSON.stringify(diag));
+    ok('首次打开、五间候选房间时，地域行不增加纵向滚动', diag.full <= Math.max(diag.noArea, diag.client) + 1, JSON.stringify(diag));
+    for (const width of [1440, 1280, 1600]) {
+      await c.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await sleep(350);
+      const m = await c.eval(`(() => {
+        const area=document.querySelector('.cr-area'), label=area.querySelector('.cr-area-l');
+        const boxes=[...area.querySelectorAll('input')], city=boxes[1];
+        const r=area.getBoundingClientRect(), oneLine=label.getBoundingClientRect().bottom>city.getBoundingClientRect().top;
+        return { width:r.width, oneLine, n:boxes.length, retained:city.value==='北京', rooms:[...document.querySelectorAll('[data-cr-room-name]')].map(e=>e.value).join(',')==='北研所A座-101,北研所A座-102,北研所B座-201,北研所B座-202,北研所C座-301',
+          fits:boxes.every(b=>b.getBoundingClientRect().right<=r.right+1 && b.getBoundingClientRect().width>=80) };
+      })()`);
+      console.log('AREA', width, JSON.stringify(m));
+      ok('地域输入不越界，切换窗口宽度保留城市和房间顺序 ' + width,
+        m.retained && m.n === 3 && m.rooms && m.fits && m.oneLine === (m.width >= 448), JSON.stringify(m));
+    }
     console.log('ARTIFACTS ' + out);
   } finally {
     try { c?.close?.(); } catch { /* */ }
