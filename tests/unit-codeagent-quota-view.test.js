@@ -83,6 +83,68 @@ test('the main number is today\'s Token remaining for the current model, not the
   assert.doesNotMatch(tip, /自动避开/);
 });
 
+test('恢复的个人会话按上次实际模型显示用完，号池独立保留 24%，远程会话不指向本机', () => {
+  const { quotaTargetFor } = require('../renderer/codeagent-quota-bar');
+  const model = 'deepseek-v4.1-flash-1017';
+  const session = { kind:'codeagent-resume', codeagentActualModel:model };
+  const target = quotaTargetFor(session);
+  const pool = { ...REAL.models[0], day:{pct:76} };
+  const personal = withUsage({ ...REAL, models:[REAL.models[0], {name:model,day:{pct:100}}] }, {personal:true,id:'personal'});
+  const view = quotaView({ rows:[personal, withUsage({...REAL, models:[pool]})] },
+    { now, currentAccountId:target.account, currentModel:target.model });
+  assert.deepEqual(view.rows.map(r => [r.current,r.token.pct]), [[true,0],[false,24]]);
+  assert.equal(quotaTargetFor({ ...session,codeagentRemote:{id:'remote'} }), null);
+  assert.equal(quotaTargetFor({ ...session,currentModel:{id:'new'} }).model, 'new');
+});
+
+test('部分读取按单个模型的时间判断，当前模型读取失败后不能把缓存当成实时余额', () => {
+  const read = model => quotaView({ rows:[withUsage({...REAL, models:[model]}), row({id:'b'})] }, {now});
+  const old = { ...REAL.models[0], at:now-86400000 };
+  assert.equal(read(old).rows[0].token.expired, true);
+  const failed = read({ ...REAL.models[0], at:now-60000, quotaUnavailable:true });
+  assert.equal(failed.rows[0].token, null);
+  assert.equal(failed.rows[0].detail,'当前模型的 Token 读取失败');
+  assert.equal(failed.rows[0].at,0);
+  const error = withUsage({...REAL,models:[{...REAL.models[0],quotaUnavailable:true}]},{refresh:{status:'failed'}});
+  assert.equal(quotaView({rows:[error]},{now}).rows[0].detail,'当前模型的 Token 读取失败');
+  const missing = { ...REAL.models[0],quotaUnavailable:true };
+  const other = {name:'deepseek-v4-flash-0731',day:{pct:76}};
+  const unselected = row({usage:{...REAL,models:[missing,other]}});
+  assert.equal(quotaView({rows:[unselected]},{now}).rows[0].token,null,'没有默认模型时不能因失读切换到另一模型');
+  assert.equal(quotaView({rows:[unselected]},{now,currentAccountId:'pool-a',currentModel:other.name}).rows[0].token.pct,24);
+  assert.doesNotMatch(renderQuota(failed,{now})+renderQuotaFooter(failed,{now}), />98%</);
+  assert.equal(read({ ...REAL.models[0], at:now }).rows[0].token.pct, 98.3);
+});
+
+test('休眠恢复把实际后端名对回本账号的菜单名，多版本不借用另一版额度', () => {
+  const { quotaTargetFor,tokenUsage } = require('../renderer/codeagent-quota-bar');
+  const actual = 'maas-glm-5.2-volcengine-codeagent';
+  const target = quotaTargetFor({kind:'codeagent-resume',currentModel:{id:''},codeagentActualModel:actual});
+  const view = quotaView({rows:[withUsage(REAL,{personal:true,id:'personal'})]},
+    {now,currentAccountId:target.account,currentModel:target.model});
+  assert.equal(view.rows[0].token?.name, 'GLM-5.2-WX-Auto');
+  assert.match(renderQuotaFooter(view,{now}), /98%/);
+  assert.equal(tokenUsage(REAL, actual)?.pct,1.7);
+  assert.equal(tokenUsage(REAL,'maas-glm-5-3-260814'),null);
+  const usage = {...REAL,models:[...REAL.models,{name:'GLM-5.3-Auto(Volcano-MaaS)',day:{pct:100}}]};
+  assert.equal(tokenUsage(usage,'maas-glm-5-3-260814')?.pct,100);
+  const named = 'GLM-5.2(Volcano-MaaS)';
+  const unknown = quotaTargetFor({kind:'codeagent-resume',currentModel:{id:''},codeagentActualModel:'maas-zhipu-next-codeagent'});
+  const saved = withUsage({...usage,models:[usage.models[1],{...REAL.models[0],name:named}]},{id:'personal',personal:true,defaultModel:named});
+  const fallback = quotaView({rows:[saved]},{now,currentAccountId:unknown.account,currentModel:unknown.model});
+  assert.equal(fallback.rows[0].token?.name,named,'没有版本号的后端名按本账号默认项展示');
+  assert.equal(tokenUsage({models:[{name:'DeepSeek-V4.1-1017',day:{pct:24}}]},'DeepSeek-V4'),null);
+  assert.equal(tokenUsage({models:[{name:'Kimi-K2-0905',day:{pct:22}}]},'Kimi-K2')?.pct,22);
+});
+
+test('不能把唯一的新版本模型借给旧版本，短名仍能匹配 Auto', () => {
+  const { tokenUsage } = require('../renderer/codeagent-quota-bar');
+  assert.equal(tokenUsage({models:[{name:'DeepSeek-V4.1-Flash-1017',day:{pct:76}}]},'DeepSeek-V4'), null);
+  assert.equal(tokenUsage(REAL,'GLM-5.2-WX').pct,1.7);
+  const both = {models:[{name:'DeepSeek-V4-Flash',day:{pct:100}},{name:'DeepSeek-V4.1-Flash-1017',day:{pct:76}}]};
+  assert.equal(tokenUsage(both,'DeepSeek-V4')?.pct,100);
+});
+
 test('a session on another model shows that model; a model without a reading stays unread instead of borrowing', () => {
   const usage = { ...REAL, models: [...REAL.models, { name: 'other-model', day: { pct: 40 }, hour: null, min: null }] };
   const rows = [withUsage(usage), row({ id: 'b' })];

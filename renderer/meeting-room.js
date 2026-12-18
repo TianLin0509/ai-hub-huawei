@@ -419,6 +419,11 @@ if (typeof document !== 'undefined') (function () {
         [activityKey(el), [el, ...el.querySelectorAll('details')].map(d => d.open)]) : []);
     const deliveryOpen = new Map([...panel.querySelectorAll('.mr-gc-msg .turn-delivery-summary')]
       .map(el => [el.closest('.mr-gc-msg').dataset.gcMsgId, el.open]));
+    // 其他成员交回答会整面刷新。只续开同一群、同一轮、同一条回答的菜单，位置由 toggle 重新计算。
+    const openMenu = panel.__mrGcMeeting?.id === meeting.id ? panel.querySelector('.gc-journal-menu[open]') : null;
+    const menuCard = openMenu?.closest('[data-gc-msg-id][data-journal-key]');
+    const menuFocused = openMenu?.contains(document.activeElement);
+    let restoreMenuFocus;
     const oldBox = panel.querySelector('.mr-gc-messages');
     // 旧消息区宽度：长卡判定缓存的键要用；此刻排版是干净的，读它不花钱（换成新内容后再读就要整面排一次版）。
     panel.__gcBoxWidth = oldBox ? oldBox.clientWidth : 0;
@@ -432,6 +437,17 @@ if (typeof document !== 'undefined') (function () {
     const panelHtml = _renderGcPanelHtml(state, meeting);
     mark('build');
     panel.innerHTML = panelHtml;
+    if (menuCard) {
+      const card = panel.querySelector(`[data-gc-msg-id="${CSS.escape(menuCard.dataset.gcMsgId)}"]`);
+      const menu = card?.dataset.journalKey === menuCard.dataset.journalKey && card.querySelector('.gc-journal-menu');
+      if (menu) {
+        const previous = openMenu.querySelector('.gc-journal-menu-body');
+        const body = menu.querySelector('.gc-journal-menu-body');
+        if (body && previous) { body.style.left = previous.style.left; body.style.top = previous.style.top; }
+        menu.open = true;
+        if (menuFocused) restoreMenuFocus = menu.querySelector('summary');
+      }
+    }
     // 问题目录占位宽度先沿用旧值：目录下一帧重建时值不变就不用改样式、不再整面重排一次（#1227）。
     if (navShown) panel.querySelector('.mr-gc-messages')?.classList.add('question-nav-visible');
     _gcTagRecent(panel);
@@ -472,6 +488,7 @@ if (typeof document !== 'undefined') (function () {
     if (opts.forceMeetingBottom) {
       _scrollMeetingContentToBottom(panel, meeting, { openLatest: opts.openLatestQuestion === true });
     }
+    restoreMenuFocus?.focus({ preventScroll:true });
     mark('scroll');
     if (lap) window.__hubGcRenderTrace.push(`@${Math.round(lap[1])} ` + lap.filter((_, i) => i !== 1).join(' '));
     return true;

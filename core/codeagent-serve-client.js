@@ -1238,7 +1238,17 @@ class CodeAgentServeClient extends EventEmitter {
         res = await this.call('POST', `/api/v1/question/${encodeURIComponent(asked.requestId)}/reject${this.query}`, {});
       }
     } catch (error) { this.restoreAsked(id, asked); throw error; }
-    if (res.status >= 300 || !res.status) { this.restoreAsked(id, asked); throw new Error(`回复 CodeAgent 失败：${res.status} ${res.text.slice(0, 120)}`); }
+    if (res.status >= 300 || !res.status) {
+      // 只认授权本身失效。路由 404、网关超时或连接中断不能证明授权已失效。
+      const reason = res.json?.error?.message ?? res.json?.data?.message ?? res.json?.message ?? res.json?.error ?? res.text;
+      if (asked.kind === 'permission' && (res.status === 410 ||
+          /^(?:permission request (?:has |is )?(?:expired|timed out|not found|already resolved)|授权请求已(?:过期|失效|超时))[.!。]?$/i.test(String(reason).trim()))) {
+        this.noteResolved('permission.replied', asked.requestId);
+        throw Object.assign(new Error(require('./native-action-notice').PERMISSION_EXPIRED_NOTICE), { code:'PERMISSION_EXPIRED' });
+      }
+      this.restoreAsked(id, asked);
+      throw new Error(`回复 CodeAgent 失败：${res.status} ${res.text.slice(0, 120)}`);
+    }
     return { sent: true, reply: asked.kind === 'permission' ? (value?.outcome?.outcome === 'selected' ? value.outcome.optionId : 'reject') : 'answer' };
   }
 
@@ -1450,6 +1460,10 @@ class CodeAgentServeClient extends EventEmitter {
     const state = part.state || {};
     const status = state.status === 'completed' ? 'completed' : state.status === 'error' ? 'failed' : 'in_progress';
     const output = state.output ?? state.error;
+    const failure = state.error || output;
+    if (status === 'failed' && /(?:permission|approval|授权|批准)/i.test(failure) && /(?:timed?\s*out|expired|超时|过期|失效)/i.test(failure)) {
+      this.emit('permission-timeout', part.callID);
+    }
     const first = !this.toolsSeen.has(part.callID);
     this.toolsSeen.add(part.callID);
     if (status !== 'in_progress') this.activeTools.delete(part.callID);

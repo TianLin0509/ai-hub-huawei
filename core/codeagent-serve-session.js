@@ -149,7 +149,7 @@ const RECOVER_MAX = 3;
 // 事件流断开后自动接上时给用户看的一行（2026-11-27 改：旧文案「已重新订阅事件流，等待服务端终态确认」被当成出错、没答上）。
 // Shown after the event stream reconnects by itself; cleared again once the turn ends.
 // 文案与「告知 / 报错」判别统一在 core/native-action-notice.js（2026-12-07：告知类不再显示成「出错了」）。
-const { RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
+const { PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice } = require('./native-action-notice');
 
 // 后台忙标记最长安静多久仍算忙（#139 审查 P1）。
 const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
@@ -263,6 +263,13 @@ class CodeAgentServeSession extends AcpSession {
         });
       });
       client.on('request-resolved', requestId => this.resolveElsewhere(requestId));
+      client.on('permission-timeout', callId => {
+        if (this.client !== client || !this.active || this.closed) return;
+        for (const request of this.runtime.requests) {
+          if (request.params?.toolCall?.toolCallId === callId && request.params.turnId === this.active.turnId
+            && String(request.id).startsWith('permission:')) this.expirePermission(request.id);
+        }
+      });
       // 断线后证实这一轮还活着（重订后的事件流又来了本轮事件，或会话记录里这一轮还在进行）：状态行写一句「已自动接上」，不弹报错。
       client.on('turn-alive', ({ source } = {}) => {
         if (this.client !== client || !this.active || this.closed) return;
@@ -744,6 +751,10 @@ class CodeAgentServeSession extends AcpSession {
       if (this.retryStop) await this.retryStop;
     }
     const result = super._send(text, options);
+    if (this.permissionExpiredNotice) {
+      this.permissionExpiredNotice = false;
+      this.emit('action-error-cleared', PERMISSION_EXPIRED_NOTICE);
+    }
     // 新一轮从零计：上一轮的「最近一步」不带过来。
     this.liteActivity = { eventAt: 0, visibleAt: 0, step: '' };
     this.liteWatchSeen = false;
@@ -1574,12 +1585,30 @@ class CodeAgentServeSession extends AcpSession {
     }
     return { allowed, failed };
   }
+  // 同步撤下卡片和待答记录。回复还在途时也要标记，避免稍后失败又恢复这条授权。
+  expirePermission(requestId) {
+    this.client.noteResolved('permission.replied', requestId.slice('permission:'.length));
+    this.client.incoming.delete(requestId);
+    this.apply({ type:'resolved', threadId:this.threadId, requestId });
+    // 服务端通常随后就结束本轮。保留这条操作提示到下次发送，用户也可自行关闭。
+    this.permissionExpiredNotice = true;
+    this.emit('action-error', PERMISSION_EXPIRED_NOTICE);
+  }
   // 同一条确认同一时刻只送一个回复（自动放行或本人手点、连点两下）：后到的那次在 client 里找不到待答记录，会被当成已答收起卡片，
   // 先到的那次若没送到就再也点不了（复审 r2 P1、r3 P1）。后到的直接挡回，界面在按钮旁显示这句。
   async reply(requestId, result, epoch) {
     if (this.replying?.has(requestId)) throw new Error(this.autoAllowing?.has(requestId) ? '这条确认正在按「完全放行」自动放行，请稍候' : '这条确认正在提交，请稍候');
     (this.replying ||= new Set()).add(requestId);
-    try { return await super.reply(requestId, result, epoch); } finally { this.replying.delete(requestId); }
+    const client = this.client;
+    try { return await super.reply(requestId, result, epoch); }
+    catch (error) {
+      if (String(requestId).startsWith('permission:')) {
+        if (error.code === 'PERMISSION_EXPIRED' && client && client === this.client && this.runtime.epoch === epoch
+            && !this.closed && this.runtime.requests.some(r => r.id === requestId)) this.expirePermission(requestId);
+        if (/^ACP 权限(?:请求已失效|来自旧连接)/.test(error.message)) throw new Error(PERMISSION_EXPIRED_NOTICE);
+      }
+      throw error;
+    } finally { this.replying.delete(requestId); }
   }
 
   // 换权限档前收掉后台终端（见 setPermissionMode）。保温中且没在跑命令：自动收；否则要用户点过 closeTerminal 才收。

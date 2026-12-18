@@ -92,3 +92,13 @@ test('设置目录每项只有一个归属，搜索路径与点开后的分组�
   assert.equal(market.steps.at(-1).highlight, '#cfg-skill-market');
   assert.match(market.desc, /关闭后切回旧版/);
 });
+
+test('设置关闭时 Ctrl+K 只在显示市场开关的版本列出这项', () => {
+  const item = top('旧版市场');
+  const doc = hidden => ({
+    querySelector: sel => sel === '#options-settings' ? { style:{} } : null,
+    getElementById: id => id === 'cfg-skill-market-field' ? { hidden, style:{} } : null,
+  });
+  assert.equal(availability(doc(true), null, item), null);
+  assert.equal(availability(doc(false), null, item), 'go');
+});

@@ -2,7 +2,7 @@
 
 const { accountState, pauseReason } = require('./codeagent-account-state');
 const { durationMinutes } = require('../core/codeagent-usage-menu');
-const { tokenUsage, TOKEN_DANGER_PERCENT } = require('./codeagent-quota-bar');
+const { modelRow, tokenUsage, TOKEN_DANGER_PERCENT } = require('./codeagent-quota-bar');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const number = value => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
 const clamp = value => Math.max(0, Math.min(100, value));
@@ -36,9 +36,10 @@ function metric(row, bucket) {
 // CodeAgent 不给重置时间（公司真机 Q-1105-04，1.2615.02.03 缓存里没有任何 reset 字段），只能按自然日、整点、整分推断读数还算不算当前窗口：
 // 昨天的读数不当今天的显示，上一个小时、上一分钟的读数不用来报警。旧缓存没有 modelsAt 时用 at。
 function tokenMetric(account, currentModel, now = Date.now()) {
-  const token = tokenUsage(account.usage, currentModel || account.defaultModel || '');
+  const token = tokenUsage(account.usage, currentModel || account.defaultModel || '', account.defaultModel);
   if (!token) return null;
-  const at = number(account.usage?.modelsAt) || number(account.usage?.at) || 0;
+  // 部分刷新只更新读到的模型；旧缓存没有单模型时间，才用整表时间。
+  const at = number(token.row?.at) || number(account.usage?.modelsAt) || number(account.usage?.at) || 0;
   const stamp = ms => new Date(ms + 8 * 3600000).toISOString();
   const same = length => at > 0 && stamp(at).slice(0, length) === stamp(now).slice(0, length);
   const fresh = { day: same(10), hour: same(13), min: same(16) };
@@ -92,6 +93,7 @@ function quotaView(snapshot, { now = Date.now(), currentAccountId = '', currentM
     const busy = metric(account, 'busyDay'), idle = metric(account, 'idleDay'), month = metric(account, 'monthly');
     const current = !!currentAccountId && account.id === currentAccountId;
     const token = tokenMetric(account, current ? currentModel : '', now);
+    const unavailable = !token && modelRow(account.usage, (current && currentModel) || account.defaultModel, account.defaultModel)?.quotaUnavailable;
     const loading = loadingKeys.has(account.id) || account.refresh?.status === 'in-flight';
     // 第二行（s1 样稿）：模型名 · 告警 · 读数时间；状态类的文字（暂停、需登录、读取失败）占模型名的位置。
     let detail = token?.name || '下次读取后显示', alert = '';
@@ -100,11 +102,12 @@ function quotaView(snapshot, { now = Date.now(), currentAccountId = '', currentM
     else if (account.avoid) { detail = pauseReason(account.avoid, now); warning = true; }
     else if (!health.usable) { detail = health.detail || health.label; warning = true; }
     else if (loading) detail = '读取中…';
+    else if (unavailable) { detail = '当前模型的 Token 读取失败'; warning = true; }
     else if (account.refresh?.status === 'failed' || account.refresh?.error) { detail = token || busy || month ? '读取失败，保留上次读数' : '读取失败，暂未读到额度'; warning = true; }
     else if (account.refresh?.status === 'disabled') detail = token || busy || month ? '暂未开启额度读取 · 显示上次读数' : '暂未开启额度读取';
     else if (token?.pct === 0) alert = '约 00:00 恢复';
     else if (token?.warning) { alert = `${token.warning.label} ${Math.round(token.warning.pct)}%`; windowAlert = true; }
-    const at = token?.at || Math.max(busy?.at || 0, month?.at || 0);
+    const at = unavailable ? 0 : token?.at || Math.max(busy?.at || 0, month?.at || 0);
     const name = account.personal ? '我的账号' : account.label || account.note || account.accountLabel || '未备注账号';
     const needsLogin = !sharedDown && account.state !== 'ready' && !account.avoid;
     return { ...account, name, token, busy, idle, month, at, current, loading, warning, detail, alert, windowAlert, needsLogin, statusLabel: sharedDown ? '主机离线' : health.label,

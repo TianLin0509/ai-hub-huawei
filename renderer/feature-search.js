@@ -122,9 +122,11 @@ function availability(document, window, item) {
   if (optionalMissing(window, item)) return null;
   const first = item.steps && item.steps[0];
   const firstShown = !first || !first.click || shown(document.querySelector(first.click));
-  if (first?.click === '#options-settings' && document.getElementById?.('cfg-sections')?.offsetWidth) {
+  if (first?.click === '#options-settings') {
     const selector = item.steps.find(s => s.highlight)?.highlight;
-    if (typeof selector === 'string') {
+    // Ctrl+K 在设置关闭时也会搜。市场开关按版本显隐，直接看开关自己的容器。
+    if (selector === '#cfg-skill-market' && document.getElementById?.('cfg-skill-market-field')?.hidden !== false) return null;
+    if (typeof selector === 'string' && document.getElementById?.('cfg-sections')?.offsetWidth) {
       const field = document.querySelector(selector);
       if (!field || field.closest('[hidden]') || field.style.display === 'none') return null;
     }

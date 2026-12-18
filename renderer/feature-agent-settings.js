@@ -22,7 +22,7 @@
     @media (prefers-reduced-motion: reduce) { .fa-spin { animation-duration:2.4s; } }
     .fa-row { display:grid; grid-template-columns:minmax(150px,1fr) 96px 186px minmax(0,1.5fr) 66px; align-items:center; gap:8px; padding:4px 0; border-bottom:1px solid var(--border-subtle,#dfe3ea); }
     .fa-row label { font-size:13px; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
+    .fa-row select { width:100%; min-width:0; height:32px; padding:0 7px; color:var(--text-primary,#242a33); background:var(--surface-raised); border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-revert { border:0; background:transparent; color:var(--brand-text,var(--brand,#3478f6)); cursor:pointer; padding:2px 2px; white-space:nowrap; font:12px 'Microsoft YaHei',sans-serif; }
     .fa-revert:disabled { color:var(--text-secondary); cursor:default; }
     .fa-entry { flex:none; max-width:220px; overflow:hidden; text-overflow:ellipsis; }
@@ -46,7 +46,7 @@
     .fa-row .fa-hint i { font-style:normal; cursor:help; color:var(--brand,#3478f6); margin-left:4px; }
     .fa-row .fa-custom { grid-column:1/-1; display:flex; align-items:center; gap:6px; min-width:0; }
     .fa-row .fa-custom[hidden] { display:none; }
-    .fa-row .fa-custom input { width:260px; height:30px; padding:0 8px; border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; color:var(--text-primary,#242a33); background:var(--bg-input,#fff); }
+    .fa-row .fa-custom input { width:260px; height:30px; padding:0 8px; border:1px solid var(--border-subtle,#dfe3ea); border-radius:6px; font:12px 'Microsoft YaHei',sans-serif; color:var(--text-primary,#242a33); background:var(--surface-raised); }
     .fa-row .fa-custom [role=status] { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
   `;
   document.head.append(style);

@@ -15,7 +15,9 @@ const remoteReconnectingNotice = ({ attempt, max, delayMs } = {}) =>
 // 卡片成员：deny 自检还没落定，这条消息先等着（最长约 3 分钟；没确认就改回终端发）。
 const SELFCHECK_WAIT_NOTICE = '正在核对禁用规则（第一次用这版 CodeAgent 时要先确认卡片方式的禁用规则生效，最长约 3 分钟），这条消息核对完就发出。';
 
+const PERMISSION_EXPIRED_NOTICE = '这条授权已失效，请查看会话进度。若任务已停下，发“继续”让它重新申请授权。';
 const INFO = [
+  message => message === PERMISSION_EXPIRED_NOTICE,
   message => message === RECONNECTED_NOTICE,
   message => message === SELFCHECK_WAIT_NOTICE,
   message => /^当前模型 .*不接受思考强度设置，这条已按不带思考重新发出。$/.test(message),
@@ -30,4 +32,4 @@ function noticeKind(message) {
   return 'error';
 }
 
-module.exports = { RECONNECTED_NOTICE, SELFCHECK_WAIT_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };
+module.exports = { PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, SELFCHECK_WAIT_NOTICE, thinkingRejectedNotice, remoteReconnectingNotice, noticeKind };

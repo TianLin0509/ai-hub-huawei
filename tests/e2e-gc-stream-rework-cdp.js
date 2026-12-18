@@ -17,8 +17,11 @@ const MENU_CASE = sid => `(async () => {
   const sel = '.mr-gc-msg[data-gc-msg-id="pending-${sid}"]';
   let text = '链路自适应：BLER 目标 10%，上调步长 0.3 dB。';
   window.__gcPush('groupchat-partial-update', { turnNum: 7, sid: '${sid}', attemptId: 'att-${sid}', status: 'streaming', text });
-  await wait(400);
+  window.__gcPush('groupchat-attempt-changed', { turnNum: 7, sid: '${sid}', attemptId: 'att-${sid}', status: 'running', signalSource: 'acp' });
+  for (let i=0; i<30 && !document.querySelector(sel)?.querySelector('.gc-journal-text')?.textContent.includes('链路自适应'); i++) await wait(100);
   const card = document.querySelector(sel);
+  card?.scrollIntoView({block:'center'});
+  await wait(500);
   const menu = card?.querySelector('details.gc-journal-menu');
   if (!menu) return { ok: false, error: '流式卡片上没有「更多」菜单' };
   menu.querySelector('summary').click();
@@ -30,7 +33,7 @@ const MENU_CASE = sid => `(async () => {
     text += ' 第 ' + (k + 2) + ' 段：下调保持 1 dB，观察 CQI 抖动。';
     window.__gcPush('groupchat-partial-update', { turnNum: 7, sid: '${sid}', attemptId: 'att-${sid}', status: 'streaming', text });
     window.__gcPush('groupchat-attempt-changed', { turnNum: 7, sid: '${sid}', attemptId: 'att-${sid}', status: 'running', signalSource: 'acp' });
-    await wait(200);
+    for (let i=0; i<30 && !document.querySelector(sel)?.textContent.includes('第 ' + (k + 2) + ' 段'); i++) await wait(100);
     const m = document.querySelector(sel)?.querySelector('details.gc-journal-menu');
     const b = m?.querySelector('.gc-journal-menu-body');
     samples.push({ open: !!m?.open, left: b?.style.left || '', top: b?.style.top || '', textGrew: (document.querySelector(sel)?.textContent || '').includes('第 ' + (k + 2) + ' 段') });
@@ -49,7 +52,7 @@ const CROSS_TURN_CASE = sid => `(async () => {
   const turnBefore = cardBefore?.dataset.readTurn;
   // 第 7 轮这张卡还在进行中（streaming），第 8 轮的推送先到。
   window.__gcPush('groupchat-attempt-changed', { turnNum: 8, sid: '${sid}', attemptId: 'att-${sid}-t8', status: 'prepared' });
-  await wait(500);
+  for (let i=0; i<30 && document.querySelector(sel)?.dataset.readTurn !== '8'; i++) await wait(100);
   const box = document.querySelector('.mr-gc-messages');
   const card = box.querySelector(sel);
   const seps = [...box.querySelectorAll('.mr-gc-turn-sep')];
@@ -77,19 +80,61 @@ async function main() {
   let hub = null, client = null;
   try {
     hub = await launchIsolatedHub({
-      dataDir: DATA_DIR, port: await reservePort(), label: 'gc-stream-rework', windowMode: 'background',
+      dataDir: DATA_DIR, port: await reservePort(), label: 'gc-stream-rework', windowMode: 'hidden',
+      extraArgs: ['--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'],
       extraEnv: { [pathKey]: `${FAKE_BIN_DIR}${path.delimiter}${process.env[pathKey] || ''}`, HUB_CLAUDE_BACKEND: 'subscription', HUB_SESSION_SEARCH_PREWARM: '0' },
     });
     await _waitMs(1000);
     client = await connectFirstPage(hub, target => target.type === 'page' && /index\.html/i.test(target.url || ''));
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await client.send('Runtime.enable');
-    await waitFor('meeting in sidebar', () => client.eval(`!!document.querySelector('[data-meeting-id="${MEETING_ID}"]')`));
+    await waitFor('meeting in sidebar', () => client.eval(`(() => {
+      if (document.querySelector('[data-meeting-id="${MEETING_ID}"]')) return true;
+      document.querySelector('[data-sidebar-render-key="dormant-groups"][aria-expanded="false"], [data-sidebar-render-key^="dormant-fold:"][aria-expanded="false"]')?.click();
+      return false;
+    })()`));
     await client.eval(INSTALL);
     await client.eval(`window.__gcOverlay = ${JSON.stringify({ currentMode: 'parallel', currentTurn: 7 })}`);
     await client.eval(`document.querySelector('[data-meeting-id="${MEETING_ID}"]').click()`);
     await waitFor('group panel', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)} && !!document.querySelector('.mr-gc-messages')`));
     await _waitMs(1500);
+    // 两个成员同时回答时，其他成员的回答文件就绪会刷新整面。用真鼠标点上一轮的「更多」。
+    const menu = '.mr-gc-msg[data-gc-msg-id="a6-' + sid + '"] .gc-journal-menu';
+    const xy = await client.eval(`(() => {
+      const e = document.querySelector('${menu} summary');
+      e.scrollIntoView({block:'center'});
+      const r = e.getBoundingClientRect();
+      return { x:r.x+r.width/2, y:r.y+r.height/2 };
+    })()`);
+    for (const type of ['mousePressed','mouseReleased']) await client.send('Input.dispatchMouseEvent', {type, ...xy, button:'left', clickCount:1});
+    await waitFor('open more', () => client.eval(`!!document.querySelector('${menu}[open]')`));
+    await _waitMs(1000);
+    const hitMenu = () => client.eval(`(() => {
+      const m=document.querySelector('${menu}'), b=m?.querySelector('button:not(:disabled)');
+      const r=b?.getBoundingClientRect();
+      return {open:!!m?.open, ok:!!(m?.open && r?.width && b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))};
+    })()`);
+    result.cases.olderMenuClickable = await hitMenu();
+    await client.eval("window.__previousMenu=document.querySelector('.gc-journal-menu[open]');window.__gcPush('groupchat:answer-file',{});true");
+    await waitFor('full refresh', () => client.eval('!window.__previousMenu.isConnected'));
+    await _waitMs(300);
+    result.cases.openAfterRefresh = await hitMenu();
+    for (const key of ['ArrowDown', 'Escape']) {
+      for (const type of ['keyDown','keyUp']) await client.send('Input.dispatchKeyEvent', { type, key, code:key, windowsVirtualKeyCode:key==='Escape'?27:40 });
+      if (key === 'ArrowDown') result.cases.arrowAfterRefresh = { ok: await client.eval(`!!document.activeElement.closest('${menu} button')`) };
+    }
+    result.cases.escapeAfterRefresh = { ok: await client.eval(`!document.querySelector('${menu}').open && document.activeElement.matches('${menu} summary')`) };
+    await client.eval(`(() => {
+      const m=document.querySelector('${menu}');
+      m.open=true;
+      window.__previousMenu=m;
+      const input=document.createElement('input');
+      input.id='outside-menu-input';document.body.append(input);input.focus();
+      window.__gcPush('groupchat:room-state',{});
+    })()`);
+    await waitFor('refresh without menu focus', () => client.eval('!window.__previousMenu.isConnected'));
+    result.cases.keepExternalFocus = {ok:await client.eval("document.activeElement.id==='outside-menu-input'")};
+    await client.eval(`document.getElementById('outside-menu-input').remove();document.querySelector('${menu}').open=false`);
     for (const m of MEMBERS) await client.eval(`window.__gcPush('groupchat-partial-update', ${JSON.stringify({ turnNum: 7, sid: m.hubId, attemptId: 'att-' + m.hubId, status: 'thinking', text: '' })})`);
     await _waitMs(800);
     result.cases.P1_2_moreMenuStaysOpen = await client.eval(MENU_CASE(sid), { timeoutMs: 30000 });

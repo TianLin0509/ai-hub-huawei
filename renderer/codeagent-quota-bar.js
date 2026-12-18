@@ -16,7 +16,15 @@ const TOKEN_DANGER_PERCENT = 80;
 // （renderer/company-route-view.js quotaTarget，2026-11-12）。其他会话返回 null，额度各行显示号的默认模型。
 function quotaTargetFor(session) {
   if (!session) return null;
-  if (require('../core/ai-kinds').isCodeAgentKind(session.kind)) return { account: session.codeagentPoolAccount || 'personal', model: session.currentModel?.id || '' };
+  if (require('../core/ai-kinds').isCodeAgentKind(session.kind)) {
+    // 远程会话用远端的登录身份，不能把本机个人账号标为当前号。
+    if (session.codeagentRemote) return null;
+    const models = require('../core/codeagent-models');
+    const id = models.iconModelId(session);
+    // 仅恢复出来的无版本后端别名不能据此认定菜单项，沿用本账号默认项。本人明确选过的仍按原值查。
+    const useDefault = !session.currentModel?.id && /^maas-/i.test(id) && !models.modelVersion(id);
+    return { account: session.codeagentPoolAccount || 'personal', model: useDefault ? '' : id };
+  }
   try { return require('./company-route-view').quotaTarget(session); } catch { return null; }
 }
 function tokenModelForAccount(key, session, defaults) {
@@ -24,19 +32,31 @@ function tokenModelForAccount(key, session, defaults) {
   return target && target.account === key ? target.model || defaults[key] || '' : defaults[key] || '';
 }
 // 反代用的模型名比菜单里的短（GLM-5.2-WX 对菜单 GLM-5.2-WX-Auto）：精确对不上时，菜单里唯一一行以它开头的也算。
-function modelRow(entry, modelId) {
+function modelRow(entry, modelId, defaultModel) {
+  // 未指定模型时沿用原有首个日额度行。该行失读不改选其他模型，否则主数字会悄悄换口径。
+  if (!modelId) return entry?.models?.find(item => item.quotaUnavailable || Number.isFinite(item.day?.pct));
   const menu = require('../core/codeagent-usage-menu');
   const exact = menu.modelUsage(entry, modelId);
   if (exact || !Array.isArray(entry?.models)) return exact;
+  // 休眠恢复时可能只拿到后端标识。只在这个账号的菜单里找同族同版本，多个候选且无默认项就留空。
+  if (/^maas-/i.test(modelId)) {
+    const options = entry.models.map(m => m.name).filter(name => !menu.isTruncatedName(name));
+    const resolved = require('../core/codeagent-models').resolveObservedSwitch(modelId, { options, defaultModel });
+    return resolved ? menu.modelUsage(entry, resolved) : null;
+  }
   const squash = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   const want = squash(modelId);
-  const hits = want ? entry.models.filter(m => !menu.isTruncatedName(m.name) && squash(m.name).startsWith(want)) : [];
+  const hits = want ? entry.models.filter(m => {
+    const name = squash(m.name);
+    if (menu.isTruncatedName(m.name) || !name.startsWith(want)) return false;
+    // 先排除 V4.1 对 V4 这样的跨版本前缀，再判断唯一性。保留 K2-0905 这样的日期后缀。
+    return !/\d$/.test(want) || !/^\d/.test(name.slice(want.length)) || squash(m.name.replace(/-\d{4,8}$/, '')) === want;
+  }) : [];
   return hits.length === 1 ? hits[0] : null;
 }
-function tokenUsage(entry, modelId) {
-  const model = modelId ? modelRow(entry, modelId)
-    : entry?.models?.find(item => Number.isFinite(item.day?.pct));
-  if (!Number.isFinite(model?.day?.pct)) return null;
+function tokenUsage(entry, modelId, defaultModel = '') {
+  const model = modelRow(entry, modelId, defaultModel);
+  if (model?.quotaUnavailable || !Number.isFinite(model?.day?.pct)) return null;
   const pct = model.day.pct;
   const shortWarning = [['hour', '本小时'], ['min', '本分钟']]
     .map(([window, label]) => ({ window, label, pct: model[window]?.pct }))
@@ -125,7 +145,7 @@ function createCodeAgentQuotaBar({ document, ipcRenderer, storage = null, now = 
     // 保留额度行的面板入口；底栏只展示 Token，Credit 在完整面板内查看。
     const html = rows.length ? `<div class="sidebar-quota">${rows.map(({ account, key, r, u, at }) => {
       const metrics = metricsFor(r, u);
-      const token = tokenUsage(u, tokenModelForAccount(key || 'personal', getActiveSession(), defaults));
+      const token = tokenUsage(u, tokenModelForAccount(key || 'personal', getActiveSession(), defaults), defaults[key || 'personal']);
       const tokenHtml = '<span class="ca-quota-token" data-level="' + (token?.level || '') + '">'
         + (token ? '<span class="ca-token-reading"><span>Token</span><span class="ca-token-model" title="' + escapeHtml(token.name) + '">' + escapeHtml(token.name) + '</span><span>' + token.label + ' ' + round1(token.pct) + '%</span>'
           + (token.shortWarning ? '<span class="ca-token-alert">⚠ ' + token.shortWarning.label + ' ' + round1(token.shortWarning.pct) + '%</span>' : '')
@@ -176,4 +196,4 @@ function createCodeAgentQuotaBar({ document, ipcRenderer, storage = null, now = 
   return { update, render, setUsage, setAllowed, usageFor, openUsage, readings: () => ({ ...readings }) };
 }
 
-module.exports = { createCodeAgentQuotaBar, tokenModelForAccount, quotaTargetFor, tokenUsage, TOKEN_WARN_PERCENT, TOKEN_DANGER_PERCENT };
+module.exports = { createCodeAgentQuotaBar, tokenModelForAccount, quotaTargetFor, modelRow, tokenUsage, TOKEN_WARN_PERCENT, TOKEN_DANGER_PERCENT };

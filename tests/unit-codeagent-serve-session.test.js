@@ -338,6 +338,77 @@ test('工具调用显示在卡片上，完成后带输出', async t => {
   assert.equal(tool.result[0].content.text, 'pilot');
 });
 
+test('授权等待超时后紧接着结束本轮，提示保留到下次发送', async t => {
+  const { serve, session } = await setup(t);
+  let visible;
+  session.on('action-error', message => { visible = message; });
+  session.on('action-error-cleared', message => { if (message === visible) visible = ''; });
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', {id:'stale',permission:'Write',tool:{callID:'stale-call'}}); };
+  await session.send('写文件');
+  await until(() => session.runtime.requests.length, '授权');
+  serve.send('message.part.updated', {part:{id:'part',messageID:'msg_1',type:'tool',tool:'Write',callID:'stale-call',
+    state:{status:'error',error:'Permission request timed out'}}});
+  serve.reply('等待授权超时'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '本轮结束');
+  assert.match(visible,/授权.*失效.*继续/);
+  serve.onPrompt = () => { serve.busy(); serve.reply('已重试'); serve.idle(); };
+  await session.send('继续');
+  await until(() => session.runtime.state === 'completed', '下一轮结束');
+  assert.equal(visible,'');
+});
+
+test('授权等待超时只收起对应工具的确认，旧按钮不能放行', async t => {
+  const { serve, session } = await setup(t);
+  const notices = [];
+  session.on('action-error', message => notices.push(message));
+  serve.onPrompt = () => {
+    serve.busy();
+    for (const id of ['one','two']) serve.send('permission.asked', { id, permission:'Write', tool:{callID:'call-'+id} });
+  };
+  await session.send('修改两个文件');
+  await until(() => session.runtime.requests.length === 2, '两个授权');
+  serve.send('message.part.updated', {part:{id:'prt_x', messageID:'msg_2', type:'tool', tool:'Write', callID:'call-one',
+    state:{status:'error', output:'', error:'授权请求已失效'}}});
+  await until(() => session.runtime.requests.length === 1, '收起超时授权');
+  assert.equal(session.runtime.requests[0].id, 'permission:two');
+  assert.equal(session.client.incoming.has('permission:one'), false);
+  assert.equal(require('../core/native-action-notice').noticeKind(notices.at(-1)), 'info');
+  await assert.rejects(session.reply('permission:one', {outcome:{outcome:'selected',optionId:'once'}}, session.runtime.epoch), /授权.*失效/);
+  assert.equal(serve.calls.some(c => c.path.includes('/permission/one/reply')), false);
+});
+
+test('回复明确已过期的授权不再恢复待答，也不能当成自动放行成功', async t => {
+  const { serve, session } = await setup(t);
+  const notices = [];
+  session.on('action-error', message => notices.push(message));
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', {id:'expired', permission:'Write'}); };
+  await session.send('写文件');
+  await until(() => session.runtime.requests.length, '授权');
+  serve.replyFail = 1;
+  serve.replyFailBody = {error:'Permission request expired'};
+  const result = await session.setPermissionMode('bypassPermissions');
+  assert.equal(result.autoAllowed, undefined);
+  assert.equal(session.runtime.requests.length, 0);
+  assert.equal(session.client.incoming.size, 0);
+  assert.match(notices.at(-1), /授权.*失效/);
+});
+
+test('授权回复返回 410 时提示失效，普通的连接失败仍能重试', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', {id:'gone', permission:'Write'}); };
+  await session.send('写文件');
+  const request = await until(() => session.runtime.requests[0], '授权');
+  const reply = () => session.reply(request.id, {outcome:{outcome:'selected',optionId:'once'}}, session.runtime.epoch);
+  serve.replyFail = 1;
+  serve.replyFailBody = {error:'upstream connection timed out'};
+  await assert.rejects(reply(), /500/);
+  assert.equal(session.runtime.requests.length, 1);
+  serve.deferReply = done => done(410);
+  await assert.rejects(reply(), /授权.*失效/);
+  assert.equal(session.runtime.requests.length, 0);
+  assert.equal(session.client.incoming.size, 0);
+});
+
 test('权限确认在卡片里回答后发回 serve', async t => {
   const { serve, session } = await setup(t);
   serve.onPrompt = () => { serve.busy(); serve.send('permission.asked', { id: 'perm_1', permission: 'Write', metadata: { filepath: 'C:\\a.txt' }, tool: { callID: 'call-2' } }); };
