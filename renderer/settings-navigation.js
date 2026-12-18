@@ -49,6 +49,7 @@ const TARGETS = [
   ['display','cfg-composer-enter','回车键',['回车换行','回车发送','换行','误发','enter']],
   ['display','cfg-card-open-at-question','打开时定位到最新提问'],
   ['display','cfg-session-details-usage','会话目录显示 Token 用量'],
+  ['display','cfg-skill-market','使用新版技能与 MCP 市场',['技能市场','MCP 市场','旧版市场'],'开启后可按工具筛选技能和 MCP，关闭后切回旧版市场。'],
   ['files','cfg-workspace-root','新建会话默认工作目录',['工作目录','项目目录','会话目录']],
   ['files','cfg-work-file-root','Hub 工作文件根目录',['改到D盘','D盘','文件位置','C盘','换盘','存储','工作目录']],
   ['files','cfg-operations-restore-root','Checkpoint 恢复目录',['检查点']],
@@ -90,11 +91,12 @@ function settingsIndex(items) {
     }
     if (target) seen.add(target);
     const entry = { ...item, where:pathFor(tab) };
+    if (!entry.desc && spec?.[4]) entry.desc = spec[4];
     if (spec?.[3]) entry.aliases = [...new Set([...(item.aliases || []), ...spec[3]])];
     return entry;
   });
-  for (const [target, [tab,id,name,aliases]] of indexed) {
-    if (!seen.has(target)) result.push({ id:'settings-' + id, kind:'config', name, aliases, where:pathFor(tab), desc:'',
+  for (const [target, [tab,id,name,aliases,desc = '']] of indexed) {
+    if (!seen.has(target)) result.push({ id:'settings-' + id, kind:'config', name, aliases, where:pathFor(tab), desc,
       steps:[{ click:'#options-settings', unless:'#config-modal:not(.hidden) #config-main-view:not(.hidden)' }, { highlight:target }] });
   }
   const compact = '#options-compact-rail';

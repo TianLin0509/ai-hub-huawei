@@ -85,7 +85,8 @@ test('扫描：多套一层、同名优先级、enabled:false/internal 跳过、
     assert.equal(byId(list, 'weclaw:itimes-timesheet').use, 'delegate');
     assert.equal(list.sources.weclaw.present, true);
     assert.equal(list.sources.weclaw.count, 4);
-    assert.equal(list.targets.length, 3);
+    assert.deepEqual(list.targets.map(x => x.id), ['codeagent', 'claude', 'agents', 'dsh']);
+    assert.equal(list.targets.find(x => x.id === 'dsh').present, false);
     assert.ok(!('_internal' in byId(list, 'weclaw:dup-skill')), '主进程内部字段不送页面');
     const svc = s.service();
     const p1 = await svc.preview({ id: 'weclaw:no-desc' });
@@ -375,7 +376,7 @@ test('IPC：统一 {ok,data}/{ok:false,error} 返回', async () => {
   registerSkillPlazaIpc({ handle: (ch, fn) => { handlers[ch] = fn; } }, () => ({
     list: async ({ refresh }) => ({ refresh }), preview: async () => { throw new Error('找不到这个技能'); },
     import: async a => a, remove: async a => a, delegate: async a => a, openManage: () => ({ opened: true }) }));
-  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:cloud-install', 'skill-plaza:cloud-overview', 'skill-plaza:cloud-search', 'skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
+  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:attachments', 'skill-plaza:cancel', 'skill-plaza:cloud-install', 'skill-plaza:cloud-login', 'skill-plaza:cloud-overview', 'skill-plaza:cloud-search', 'skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
   assert.deepEqual(await handlers['skill-plaza:list']({}, { refresh: true }), { ok: true, data: { refresh: true } });
   assert.deepEqual(await handlers['skill-plaza:preview']({}, { id: 'x' }), { ok: false, error: '找不到这个技能' });
   assert.deepEqual((await handlers['skill-plaza:import']({}, { id: 'a', targets: ['claude'], acknowledgeRewrite: 'yes' })).data, { id: 'a', targets: ['claude'], acknowledgeRewrite: false });

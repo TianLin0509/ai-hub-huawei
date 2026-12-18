@@ -143,12 +143,20 @@ async function main() {
     client = await connectFirstPage(hub, target => target.type === 'page' && /index\.html/i.test(target.url || ''));
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitFor('meeting in sidebar', () => client.eval(`!!document.querySelector('[data-meeting-id="${MEETING_ID}"]')`));
-    await clickSelector(client, `[data-meeting-id="${MEETING_ID}"]`);
+    // 改视口后目录和工具行仍在排版。坐标连续稳定再点，避免点到相邻会话。
+    let lastBox, stable = 0;
+    await waitFor('群聊标题位置稳定', async () => {
+      const box = await client.eval(`JSON.stringify(document.querySelector('[data-meeting-id="${MEETING_ID}"] .sl-title')?.getBoundingClientRect())`);
+      stable = box && box === lastBox ? stable + 1 : 0;
+      lastBox = box;
+      return stable >= 3;
+    });
+    await clickSelector(client, `[data-meeting-id="${MEETING_ID}"] .sl-title`);
     await waitFor('group composer', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)} && !!document.getElementById('mr-input-box')`));
     await _waitMs(800);
 
     // 注入一张群聊回答卡（与渲染器产出的结构一致：.mr-gc-msg.ai[data-source-sid] 内 .gc-journal-text）
-    const target = await client.eval(`(() => {
+    const target = await client.eval(`(async () => {
       const host = document.querySelector('.mr-gc-messages') || document.getElementById('mr-input-row')?.parentNode;
       const card = document.createElement('div');
       card.className = 'mr-gc-msg ai';
@@ -158,19 +166,25 @@ async function main() {
       card.innerHTML = '<div class="gc-journal-text"><p>结论：吞吐下降主要来自 MCS 选择偏保守。</p><p>OLLA 偏移量一直往下走，平均 MCS 掉了约 2 阶。</p></div>';
       host.prepend(card);
       card.scrollIntoView({ block: 'center' });
+      await document.fonts.ready;
+      // 侧栏宽度过渡会带着正文横移。等过渡结束再量首尾坐标，避免从侧栏开始拖选。
+      const sidebar = document.getElementById('session-sidebar');
+      await Promise.allSettled(sidebar.getAnimations().map(animation => animation.finished));
       const node = card.querySelectorAll('p')[1].firstChild;
       const range = document.createRange();
       range.setStart(node, 0); range.setEnd(node, 1);
       const a = range.getBoundingClientRect();
       range.setStart(node, node.data.length - 1); range.setEnd(node, node.data.length);
       const b = range.getBoundingClientRect();
-      return { x1: a.left + 1, y1: a.top + a.height / 2, x2: b.right - 1, y2: b.top + b.height / 2 };
+      return { text: node.data, x1: a.left + 1, y1: a.top + a.height / 2, x2: b.right + 2, y2: b.top + b.height / 2 };
     })()`);
     await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x1, y: target.y1 });
     await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: target.x1, y: target.y1, button: 'left', clickCount: 1 });
     for (let i = 1; i <= 8; i++) {
       await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: target.x1 + (target.x2 - target.x1) * i / 8, y: target.y1 + (target.y2 - target.y1) * i / 8, button: 'left', buttons: 1 });
     }
+    // 确认选区已到句尾再松手。
+    await waitFor('完整选中回答片段', () => client.eval(`getSelection().toString().trim() === ${JSON.stringify(target.text)}`), 5000);
     await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: target.x2, y: target.y2, button: 'left', clickCount: 1 });
     const float = await waitFor('group float quote button', () => client.eval(`(() => {
       const b = document.getElementById('mr-gc-quote-float-btn');

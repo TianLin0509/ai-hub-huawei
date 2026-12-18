@@ -65,13 +65,14 @@ function readSceneParsed(io, file) {
   }
 }
 
-function resolveSkillTargets({ homeDir = os.homedir(), codeagentDir = null, fs: io = fs } = {}) {
+function resolveSkillTargets({ homeDir = os.homedir(), codeagentDir = null, dataDir, fs: io = fs } = {}) {
   const exists = p => { try { return io.existsSync(p); } catch { return false; } };
   const ca = typeof codeagentDir === 'function' ? codeagentDir() : (codeagentDir || path.join(homeDir, '.cac'));
   return [
     { id: 'codeagent', label: 'CodeAgent', dir: path.join(ca, 'skills'), present: exists(ca) },
     { id: 'claude', label: 'Claude', dir: path.join(homeDir, '.claude', 'skills'), present: exists(path.join(homeDir, '.claude')) },
-    { id: 'agents', label: 'Codex · DSH · pi', dir: path.join(homeDir, '.agents', 'skills'), present: exists(path.join(homeDir, '.agents')) || exists(path.join(homeDir, '.codex')) || exists(path.join(homeDir, '.pi')) },
+    { id: 'agents', label: 'Codex · pi', dir: path.join(homeDir, '.agents', 'skills'), present: exists(path.join(homeDir, '.agents')) || exists(path.join(homeDir, '.codex')) || exists(path.join(homeDir, '.pi')) },
+    ...require('../skill-plaza/dsh-target').dshTarget(dataDir, homeDir, io),
   ];
 }
 
@@ -119,7 +120,7 @@ function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = nu
     throw new Error('该技能包含可执行脚本，请先阅读源码并勾选确认后再安装');
   }
   const sha256 = item.sha256 || computeItemSha256(item);
-  const allTargets = resolveSkillTargets({ homeDir, codeagentDir, fs: io });
+  const allTargets = resolveSkillTargets({ homeDir, codeagentDir, dataDir, fs: io });
   let selected;
   if (Array.isArray(pickedIds)) {
     selected = allTargets.filter(t => pickedIds.includes(t.id));
@@ -212,7 +213,7 @@ function removeSkill(itemId, { dataDir, homeDir = os.homedir(), codeagentDir = n
   const ledger = skillInstaller.readLedger(dataDir, { strict: true, fs: io });
   const entry = ledger[itemId];
   if (!entry || entry.source !== PLAZA_MARK) return { ok: true, removed: [], skipped: [] };
-  const targetDirs = Object.fromEntries(resolveSkillTargets({ homeDir, codeagentDir, fs: io }).map(t => [t.id, t.dir]));
+  const targetDirs = Object.fromEntries(resolveSkillTargets({ homeDir, codeagentDir, dataDir, fs: io }).map(t => [t.id, t.dir]));
   const removed = [], skipped = [], remaining = [];
   for (const t of entry.targets || []) {
     const dir = path.resolve(String(t.dir || ''));
@@ -468,7 +469,9 @@ function getInstalledState({ catalog = [], dataDir, homeDir = os.homedir(), code
 }
 
 async function installItem(item, catalog, opts = {}) {
+  opts.task?.progress('等待写入精选内容', 30);
   return serializeWrite(opts.dataDir, () => {
+    opts.task?.begin('正在写入精选内容和安装记录', 15);
     if (item.kind === 'skill') return installSkill(item, opts);
     if (item.kind === 'rule') return installRule(item, opts);
     if (item.kind === 'scene') return installScene(item, opts);

@@ -46,7 +46,11 @@ async function main() {
   const stored = () => { try { return JSON.parse(fs.readFileSync(path.join(data, 'sidebar-folders.json'), 'utf8')); } catch { return { folders: [], assignments: {} }; } };
   const folderOf = id => cdp.eval(`document.querySelector('#session-list [data-session-id="${id}"]')?.closest('.sidebar-folder')?.querySelector('.sidebar-folder-name')?.textContent || ''`);
   const archiveGroups = () => cdp.eval(`[...document.querySelectorAll('#search-results .session-search-archive-group')].map(g => ({ name: g.querySelector('.session-search-archive-group-name').textContent, deleted: !!g.querySelector('.session-search-archive-group-note'), rows: g.querySelectorAll('.session-search-result').length, count: g.querySelector('.session-search-archive-group-count').textContent }))`);
-  const archiveCount = () => cdp.eval(`document.querySelector('#session-list .session-archive-entry .archive-count')?.textContent || ''`);
+  // 归档入口在侧栏页脚，新侧栏把计数移到了悬停提示。
+  const archiveCountExpr = `(() => {
+    const el = document.querySelector('#sidebar-archive-host .session-archive-entry');
+    return el?.querySelector('.archive-count')?.textContent || el?.title.match(/(\\d+) 个/)?.[1] || '';
+  })()`;
   // 改写隔离数据目录里这几个会话的活动时间（只动测试自己建的临时目录）。
   function ageSessions(dir, idSet, at) {
     let changed = 0;
@@ -85,7 +89,7 @@ async function main() {
       }; return true; })()`);
   }
   async function openArchive() {
-    await click('#session-list .session-archive-entry');
+    await click('#sidebar-archive-host .session-archive-entry');
     await until(`!!document.querySelector('#search-results .session-search-archive-group')`, 'archive grouped', 30000);
   }
   async function closeArchive() {
@@ -93,12 +97,14 @@ async function main() {
     await cdp.eval(`window.hubWorkspaces?.close?.('review')`).catch(() => {});
     await sleep(500);
   }
-  // 用户在归档页里选中一行，按 Ctrl+Enter 打开（与点「打开」同一条恢复路径）。
+  // 浮层上单击选中结果，焦点仍在搜索框，按 Enter 打开。
   async function restoreFromArchive(title) {
     await openArchive();
-    const index = await cdp.eval(`[...document.querySelectorAll('#search-results .session-search-result')].find(r => r.querySelector('.session-search-result-title').textContent === ${JSON.stringify(title)})?.dataset.resultIndex`);
+    const index = await cdp.eval(`[...document.querySelectorAll('#search-results .session-search-result')].find(r => r.querySelector('.session-search-palette-title, .session-search-result-title')?.textContent === ${JSON.stringify(title)})?.dataset.resultIndex`);
     assert.ok(index !== undefined, '归档页里能找到 ' + title);
-    await cdp.eval(`document.querySelector('#search-results [data-result-index="${index}"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))`);
+    await click(`#search-results [data-result-index="${index}"]`);
+    await until(`document.querySelector('#search-results [data-result-index="${index}"]')?.classList.contains('active')`, 'archive result selected');
+    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   }
   try {
     await launch('archive-folders-1');
@@ -124,8 +130,8 @@ async function main() {
     // 2026-11-28 起不再自动归档：删掉归档文件，下次启动按「老用户升级」把闲置超过 1 天的冻结为已归档（core/sidebar-archive.js）。
     fs.rmSync(path.join(data, 'sidebar-archive.json'), { force: true });
     await launch('archive-folders-aged');
-    await until(`document.querySelector('#session-list .session-archive-entry .archive-count')?.textContent === '3'`, 'three archived', 30000);
-    check('三个会话都进了归档（入口计数 3）', await archiveCount() === '3');
+    await until(`${archiveCountExpr} === '3'`, 'three archived', 30000);
+    check('三个会话都进了归档（入口计数 3）', await cdp.eval(archiveCountExpr) === '3');
     check('归档后目录归属仍在数据文件里', stored().assignments['session:' + ids.a] === folders.a && stored().assignments['session:' + ids.b] === folders.b);
 
     // 2. 归档页按原目录分组：目录顺序同侧栏，「未分类」在最后，没有会话的组不出现。
@@ -151,7 +157,7 @@ async function main() {
 
     // 3. 恢复甲：回到「接口项目」。
     await restoreFromArchive(titles[ids.a]);
-    await until(`document.querySelector('#session-list .session-archive-entry .archive-count')?.textContent === '2'`, 'restored a', 30000);
+    await until(`${archiveCountExpr} === '2'`, 'restored a', 30000);
     check('恢复后甲回到原目录「接口项目」', await folderOf(ids.a) === '接口项目');
     await shot('20261126-archive-04-restored-to-folder-1440');
 
@@ -171,7 +177,7 @@ async function main() {
     // 5. 重启 Hub：分组、原目录名、折叠以外的数据都还在。
     await gracefulQuit(hub); try { cdp?.close?.(); } catch { /* closed */ }
     await launch('archive-folders-2');
-    await until(`document.querySelector('#session-list .session-archive-entry .archive-count')?.textContent === '2'`, 'archive after restart', 30000);
+    await until(`${archiveCountExpr} === '2'`, 'archive after restart', 30000);
     await openArchive();
     groups = await archiveGroups();
     check('重启后归档页仍是「临时调研（原目录已删除）」+「未分类」', JSON.stringify(groups.map(g => [g.name, g.deleted])) === JSON.stringify([['临时调研', true], ['未分类', false]]));
@@ -183,10 +189,11 @@ async function main() {
 
     // 6. 恢复乙：原目录已删 → 放回「未分类」并提示一行。
     await restoreFromArchive(titles[ids.b]);
-    await until(`document.querySelector('#session-list .session-archive-entry .archive-count')?.textContent === '1'`, 'restored b', 30000);
+    await until(`${archiveCountExpr} === '1'`, 'restored b', 30000);
     await until(`(document.getElementById('gc-fork-toast')?.textContent || '').includes('已放回')`, 'toast', 10000);
     check('提示「原目录“临时调研”已删除，已放回“未分类”」', await cdp.eval(`document.getElementById('gc-fork-toast').textContent.includes('临时调研')`));
-    check('乙回到「未分类」', await folderOf(ids.b) === '未分类');
+    check('乙回到未分类，不再归属手建目录', !stored().assignments['session:' + ids.b] &&
+      await cdp.eval(`!!document.querySelector('#session-list [data-session-id="${ids.b}"]')?.closest('.sidebar-folder')?.matches('.is-unclassified, .sidebar-auto-group')`));
     await shot('20261126-archive-07-restored-fallback-1440');
     await until(`true`, 'noop');
     for (const end = Date.now() + 5000; stored().removed?.['session:' + ids.b] && Date.now() < end;) await sleep(100);

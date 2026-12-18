@@ -2,7 +2,28 @@
 // 技能广场界面的纯函数：卡片按钮随档位变、分类/来源/搜索筛选。
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { cardAction, filterItems } = require('../renderer/skill-plaza-page');
+const { createSkillPlazaPage, cardAction, filterItems } = require('../renderer/skill-plaza-page');
+
+test('设置在技能页之后加载时仍能切回旧版市场，非市场版本不显示开关', () => {
+  for (const companyMarket of [true, false]) {
+    const document = new EventTarget(), input = new EventTarget(), field = { hidden: true };
+    const values = new Map([['hubSkillMarket', 'legacy']]);
+    const localStorage = { getItem: k => values.get(k), setItem: (k,v) => values.set(k,v) };
+    document.readyState = 'loading';
+    createSkillPlazaPage({ document, window: { localStorage }, ipcRenderer: {}, companyMarket });
+    document.getElementById = id => ({ 'cfg-skill-market': input, 'cfg-skill-market-field': field })[id];
+    document.readyState = 'interactive';
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    assert.equal(field.hidden, !companyMarket);
+    if (companyMarket) assert.equal(input.checked, false);
+    input.checked = true;
+    input.dispatchEvent(new Event('change'));
+    assert.equal(values.get('hubSkillMarket'), companyMarket ? 'new' : 'legacy');
+    input.checked = false;
+    input.dispatchEvent(new Event('change'));
+    assert.equal(values.get('hubSkillMarket'), 'legacy');
+  }
+});
 
 test('卡片按钮随档位与来源变', () => {
   assert.deepEqual(cardAction({ use: 'ok', source: 'weclaw' }), { op: 'import', label: '导入', primary: true });

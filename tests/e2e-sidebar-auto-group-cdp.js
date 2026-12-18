@@ -69,8 +69,10 @@ async function main() {
   const menuClick = async control => { await click(`#sidebar-s2-menu [data-sidebar-control="${control}"]`); await until('!document.getElementById("sidebar-s2-menu")', 'menu closed'); };
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await port(), windowMode: 'hidden', label: 'sidebar-auto-group', extraEnv: env });
-    c = await connectFirstPage(hub); await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    c = await connectFirstPage(hub, null, { useDefaultDormantMode: true });
+    await c.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await until('!!window.__hubE2E && !!document.getElementById("session-list")', 'hub ready', 60000);
+    check('隔离实例没有预设休眠偏好', await c.eval("localStorage.getItem('hubSidebarDormantMode') === null"));
     await c.eval('window.__hubE2E.clearSessions()'); await sleep(400);
     // 1) 无会话：不出自动组、不出「休眠」行
     let m = await metrics();

@@ -80,8 +80,24 @@ function writeFixtures() {
 }
 
 async function clickSelector(client, selector) {
-  const box = await waitFor(`${selector} visible and clickable`, () => client.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return null; const x = r.left + r.width / 2, y = r.top + r.height / 2; const hit = document.elementFromPoint(x, y); return (hit === el || el.contains(hit)) ? { x, y } : null; })()`), 15000);
-  await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+  // 改视口或悬停后，侧栏和标题可能还会移动。先定位鼠标，连续三次命中同一位置再按下。
+  let previous, stable = 0;
+  const box = await waitFor(`${selector} stable and clickable`, async () => {
+    const point = await client.eval(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el || document.readyState !== 'complete' || document.fonts.status !== 'loaded') return null;
+      const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+      return r.width && r.height && el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+    })()`);
+    if (!point) { previous = null; stable = 0; return null; }
+    if (previous?.x !== point.x || previous?.y !== point.y) {
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+      previous = point;
+      stable = 0;
+      return null;
+    }
+    return ++stable >= 3 ? point : null;
+  }, 15000);
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
 }
@@ -143,7 +159,8 @@ async function main() {
     client = await connectFirstPage(hub, target => target.type === 'page' && /index\.html/i.test(target.url || ''));
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await waitFor('meeting in sidebar', () => client.eval(`!!document.querySelector('[data-meeting-id="${MEETING_ID}"]')`));
-    await clickSelector(client, `[data-meeting-id="${MEETING_ID}"]`);
+    // 短标题后面是成员展开键，正好可能落在整行中心。
+    await clickSelector(client, `[data-meeting-id="${MEETING_ID}"] .sl-title`);
     await waitFor('group composer', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)} && !!document.getElementById('mr-input-box')`));
     await _waitMs(800);
     await client.eval(`(() => {

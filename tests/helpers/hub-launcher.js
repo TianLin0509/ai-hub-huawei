@@ -504,6 +504,7 @@ async function launchIsolatedHub({
     port,
     label,
     dataDir,
+    isolatedDataDir: allowExternalState === true ? null : env.CLAUDE_HUB_DATA_DIR,
     executablePath,
     windowMode,
     cdpUrl: ver.webSocketDebuggerUrl,

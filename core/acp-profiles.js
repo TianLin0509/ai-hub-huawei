@@ -341,6 +341,10 @@ function buildAcpOptions(kind, opts, config, dataDir, baseEnv = process.env) {
       env.AI_HUB_DSH_BRIDGE = entry.bridgePath;
     }
     // 进展卡提醒（2026-10-24）：DSH 没有 shell 钩子，用插件做和 Claude / Codex 钩子相同的两条提醒。
+    const marketDir = !opts.assistantMcpServers && require('./skill-plaza/dsh-target').installedDshRoot(dataDir);
+    if (marketDir && require('./skill-plaza/dsh-target').acceptsMarketSkills({
+      modules: opts.dshCliRuntime?.modules, entryPath: entry.entryPath,
+    })) routePatches.push({ id: 'skill-filesystem', config: { customSkillDirs: [marketDir] } });
     if (!opts.dshCardAcp) routePatches.push({ insert: [{ id: 'hub-card-reminder', name: dshRuntimeFile('dsh-card-reminder.mjs') }] });
     // Keep the native tool and explicit user decisions available; ordinary
     // implementation choices belong to the agent in Hub's delegated workflow.

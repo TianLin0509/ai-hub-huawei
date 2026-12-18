@@ -202,6 +202,9 @@ function catalogFor(session, { homeDir = os.homedir(), dataDir = '', env = proce
     const root = projectRoot(cwd, r.exists);
     if (root) { addSkills(path.join(root, '.dsh', 'skills'), '项目', slash); addSkills(path.join(root, '.agents', 'skills'), '项目', slash); }
     if (dataDir && session.id) {
+      const dsh = require('./skill-plaza/dsh-target');
+      const marketDir = dsh.installedDshRoot(dataDir) && dsh.dshTarget(dataDir, homeDir).find(t => t.present)?.dir;
+      if (marketDir) addSkills(marketDir, '技能市场', slash);
       const home = path.join(dataDir, 'acp', createHash('sha256').update(session.id).digest('hex'), 'home');
       addSkills(path.join(home, '.dsh', 'skills'), '个人', slash);
       addSkills(path.join(home, '.agents', 'skills'), '个人', slash);

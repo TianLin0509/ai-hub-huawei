@@ -217,6 +217,17 @@ test('CDP connection entry points forward budgets and reject connection loss', a
     t.mock.timers.tick(31000); ws.reply(1, { alive: true }); assert.equal((await pending).alive, true);
     await c.close();
   }
+  // 启动中 CDP 已列出主窗，当前文档仍可能拒绝 localStorage。
+  const page = vm.createContext({ DOMException, process: { env: { CLAUDE_HUB_DATA_DIR: 'isolated' } } });
+  vm.runInContext("Object.defineProperty(globalThis, 'localStorage', { get() { throw new DOMException('Access is denied for this document.', 'SecurityError'); } })", page);
+  const proto = context.module.exports.CDPClient.prototype, originalEval = proto.eval;
+  proto.eval = function (expr) { return vm.runInContext(expr, page); };
+  const early = await connectFirstPage({ cdpHttpBase: 'http://fixture', identityVerified: true, isolatedDataDir: 'isolated' });
+  proto.eval = originalEval;
+  const ready = early.send('Page.enable');
+  sockets.at(-1).reply(1, { alive: true });
+  assert.equal((await ready).alive, true);
+  await early.close();
   for (const event of ['close', 'error']) {
     connectEvent = event;
     await assert.rejects(connectCDP('ws://fixture'), error => error.method === 'connect' && error.requestId === 0 && error.elapsedMs === 0 && error.timeoutMs === 5000);

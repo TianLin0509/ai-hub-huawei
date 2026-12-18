@@ -614,9 +614,9 @@ function createSquare({
   function rebuildSkillItems() {
     skillItems = skillCatalog.buildItems({ plazaList: skillRaw.plazaList, commCat: skillRaw.commCat, cloudItems: skillCloud.items });
   }
-  async function loadCompanySkills(force = false) {
+  const loadCompanySkills = skillCatalog.sharedRefresh(scanCompanySkills);
+  async function scanCompanySkills(force) {
     if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function') return;
-    if (skillLoading) return;
     if (skillLoaded && !force) return;
     skillLoading = true;
     if (visible && tipsOpen) paintOverlays();
@@ -711,6 +711,7 @@ function createSquare({
     const picked = skillCatalog.defaultTargets(skillTargets, item);
     const defaultTargets = picked.length || item.source === 'codeagent-expert' ? picked : ['codeagent'];
     const r = await skillCatalog.installSkill(ipcRenderer, item, {
+      requestId: Array.from(window.crypto.getRandomValues(new Uint32Array(4))).join('-'),
       setupAgc,
       targets: item.source === 'agentcenter' ? null : defaultTargets,
       acknowledgeRewrite: !!(skillPreview && skillPreview.id === item.id),
@@ -736,15 +737,14 @@ function createSquare({
       if (it && it.use !== 'installed') {
         try {
           const r = await installNext(it);
-          if (r.ok) ok += 1; else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
+          if (r.ok && !r.pending && !r.skipped?.length) ok += 1; else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
         } catch (err) { failed.push(`${skillTitle(it)}：${(err && err.message) || '没装上'}`); }
       }
       skillPack.done += 1;
     }
     skillPack = null;
-    setBusy('', '');
     toast?.(failed.length ? `新人必装装好 ${ok} 款，${failed.length} 款没装上：${failed[0]}` : `新人必装 ${ok} 款已装齐，新开会话即可使用`);
-    await loadCompanySkills(true);
+    try { await loadCompanySkills(true); } finally { setBusy('', ''); paintSkillPane(); }
   }
   async function handleSkillAction(op, id) {
     if (!ipcRenderer || typeof ipcRenderer.invoke !== 'function' || skillBusyId) return;

@@ -12690,6 +12690,7 @@ document.getElementById('btn-qingzhou')?.remove();
 // 技能广场（2026-11-27）：左栏「规则」组里的「广场」。员工助手、AgentCenter、本机各家 AI 的技能一处找、一处装。
 {
   const skillPlaza = require('./skill-plaza-page').createSkillPlazaPage({
+    companyMarket: require('../core/distribution').target === 'company',
     document, window, ipcRenderer,
     closeOtherPanels: () => {
       window.hubWorkspaces?.close(); memoryPanel.close(); capabilityPanel.close(); accountCenterPanel.close();

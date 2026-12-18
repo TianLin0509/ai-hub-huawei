@@ -137,10 +137,11 @@ test('宿主读增量帧文件并按会话 id 分发；旧启动参数不带旁�
   assert.equal(structuredHostScope('abc'), 'structured:abc');
 });
 
-function profileSandbox(t) {
+function profileSandbox(t, prepare = () => {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tap-prof-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const data = path.join(root, 'data');
+  prepare(data);
   fs.mkdirSync(proxy.proxyDir(data), { recursive: true });
   fs.writeFileSync(proxy.endpointFile(data), JSON.stringify({ port: 18080, key: 'a'.repeat(40) }));
   fs.mkdirSync(path.join(data, 'api-gateway'), { recursive: true });
@@ -156,6 +157,27 @@ function profileSandbox(t) {
     return { env: built.launch.env, patch: JSON.parse(fs.readFileSync(patch, 'utf8')) };
   };
 }
+
+test('技能市场仅为已配置的 DSH 会话追加专属根，保留默认目录和原有卡片补丁', t => {
+  let dir;
+  const build = profileSandbox(t, data => {
+    dir = path.join(data, 'skill-plaza', 'dsh', 'skills');
+    fs.mkdirSync(dir, { recursive: true });
+  });
+  const modules = path.join(path.dirname(dir), 'node_modules');
+  const pkg = path.join(modules, '@deepseek-ai', 'dsh', 'package.json');
+  fs.mkdirSync(path.dirname(pkg), { recursive: true });
+  const check = version => {
+    fs.writeFileSync(pkg, JSON.stringify({ version }));
+    return build({ dshCliRuntime: { modules } }).patch.filter(p => p.id === 'skill-filesystem');
+  };
+  assert.deepEqual(check('0.2.1-rc.2'), []);
+  assert.deepEqual(check('unknown'), []);
+  assert.deepEqual(build({}).patch.filter(p => p.id === 'skill-filesystem'), []);
+  const market = check('0.3.0-rc.3');
+  assert.deepEqual(market, [{ id: 'skill-filesystem', config: { customSkillDirs: [dir] } }]);
+  assert.equal(profileSandbox(t)({}).patch.some(p => p.id === 'skill-filesystem'), false);
+});
 
 test('启动参数：只有显式传 dshStreamTap 的结构化宿主才加载旁路插件', t => {
   const build = profileSandbox(t);

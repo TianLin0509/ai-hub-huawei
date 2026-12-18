@@ -91,7 +91,7 @@ async function main() {
     await client.eval(`window.__hubSidebarArchive.archive(['session:archived-killed'])`);
     await waitFor(client, `window.__hubSidebarArchive.recordOf({ id: 'archived-killed' }) > 0`, 10000);
     await client.eval('scanUnfinishedTurns()');
-    await waitFor(client, `document.querySelector('.session-item[data-session-id="killed"], .session-item[data-id="killed"]')?.dataset.state === 'error'`, 10000).catch(() => {});
+    await waitFor(client, `['killed','ca-dormant'].every(id => document.querySelector('#session-list .session-item.runtime-error[data-session-id="' + id + '"]'))`, 10000);
     result.rows = await client.eval(`(() => [...document.querySelectorAll('#session-list .session-item')].map(e => ({
       id: e.dataset.sessionId || e.dataset.id, state: e.dataset.state, error: e.classList.contains('runtime-error'),
       tip: e.querySelector('.sl-kind')?.getAttribute('title') || '', aria: e.getAttribute('aria-label') || '' })))()`);
@@ -103,12 +103,11 @@ async function main() {
     assert.ok(row('ca-dormant'), JSON.stringify(result.rows));
     assert.equal(row('ca-dormant').error, true, JSON.stringify(result.rows));
     assert.match(row('ca-dormant').tip, /上轮未完成：.*工具调用发出后没有结果/);
-    result.failedSection = await client.eval(`(() => { const out = []; let inFailed = false;
-      for (const el of document.querySelectorAll('#session-list .session-sec-header, #session-list .session-item')) {
-        if (el.classList.contains('session-sec-header')) { inFailed = /异常/.test(el.textContent); continue; }
-        if (inFailed) out.push(el.dataset.sessionId || el.dataset.id); }
-      return out; })()`);
-    assert.deepEqual([...result.failedSection].sort(), ['ca-dormant', 'killed'], '两条都进「异常」分组：' + JSON.stringify(result.failedSection));
+    // 目录视图已取消「异常」小节，核对两条会话实际显示的行尾提示。
+    result.failedRows = await client.eval(`[...document.querySelectorAll('#session-list .session-item')]
+      .filter(el => el.querySelector('.s2-slot[data-slot="err"]')?.innerText.includes('出错'))
+      .map(el => el.dataset.sessionId)`);
+    assert.deepEqual(result.failedRows.sort(), ['ca-dormant', 'killed'], '仅中断的两条会话显示出错');
     assert.equal(await client.eval(`!!sessions.get('archived-killed').unfinishedTurn`), false, '归档的半轮会话不挂标记');
     assert.equal(row('done').error, false);
     assert.equal(row('idle-compact').error, false);

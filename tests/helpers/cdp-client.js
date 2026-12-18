@@ -169,7 +169,7 @@ async function snapshotPageTargets(hub) {
   });
 }
 
-async function connectFirstPage(hub, filter = null, { waitMainMs = 5000, commandTimeoutMs = 30000 } = {}) {
+async function connectFirstPage(hub, filter = null, { waitMainMs = 5000, commandTimeoutMs = 30000, useDefaultDormantMode = false } = {}) {
   validateTimeout(commandTimeoutMs);
   if (!Number.isInteger(waitMainMs) || waitMainMs < 0 || waitMainMs > 2147483647) throw new RangeError('CDP target wait must be a non-negative integer');
   const end = Date.now() + waitMainMs;
@@ -192,6 +192,38 @@ async function connectFirstPage(hub, filter = null, { waitMainMs = 5000, command
   const targetSnapshot = Object.freeze({ id: t.id, type: t.type, url: t.url });
   const client = await connectCDP(t.webSocketDebuggerUrl, { commandTimeoutMs });
   client.targetSnapshot = targetSnapshot;
+  // 旧用例按 ID 找休眠会话。只在隔离主窗首次设偏好，保留已有选择和归组测试的产品默认值。
+  // 渲染器只在初始化时读取偏好，走菜单可同步更新当前列表，不用重载页面。
+  if (hub.identityVerified && hub.isolatedDataDir && !useDefaultDormantMode && isMainWindow(t)) {
+    try {
+      await client.eval(`(async () => {
+        if (typeof process === 'undefined' || process.env.CLAUDE_HUB_DATA_DIR !== ${JSON.stringify(hub.isolatedDataDir)}) return;
+        // CDP 已报主窗 URL 时，启动过渡文档可能还没有存储权限。
+        let storage;
+        try { storage = localStorage; } catch { return; }
+        if (storage.getItem('hubSidebarDormantMode') !== null ||
+            storage.getItem('hubSidebarS2') === 'off' || storage.getItem('hubSidebarGroupMode') === 'time') return;
+        const more = () => document.querySelector('[data-s2-tool="more"]');
+        if (!more()) await new Promise(resolve => {
+          const done = () => { observer.disconnect(); clearTimeout(timer); resolve(); };
+          const observer = new MutationObserver(() => { if (more()) done(); });
+          const timer = setTimeout(done, 5000);
+          observer.observe(document, { childList: true, subtree: true });
+        });
+        if (!more() || storage.getItem('hubSidebarDormantMode') !== null) return;
+        const focus = document.activeElement;
+        more().click();
+        await new Promise(resolve => setTimeout(resolve, 0)); // 菜单在下一拍才绑定关闭事件
+        const show = document.querySelector('#sidebar-s2-menu [data-sidebar-control="dormant-mode:show"]');
+        if (show) show.click();
+        else document.querySelector('#sidebar-s2-menu')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        focus?.focus({ preventScroll: true });
+      })()`);
+    } catch (error) {
+      // 导航可能在预设期间切换文档。连接归调用方所有，业务断言仍按原用例执行。
+      console.warn('[CDP] 跳过侧栏休眠偏好预设：', error.message);
+    }
+  }
   return client;
 }
 

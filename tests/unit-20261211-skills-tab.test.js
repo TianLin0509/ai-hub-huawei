@@ -63,7 +63,7 @@ test('合并：内源精选与本机同名只留一张卡，排序与 Skill 角�
 test('安装：按卡片主渠道走对应安装器', async () => {
   const ipc = fakeIpc({
     'skill-plaza:cloud-install': p => ({ ok: true, data: { installed: [{ target: 'claude' }], skipped: [] }, echo: p }),
-    'community-plaza:install': { ok: true },
+    'community-plaza:install': { ok: true, result: { kind: 'skill', installed: [{ target: 'claude' }] } },
     'skill-plaza:import': { ok: true, data: { installed: [{ target: 'codeagent' }], skipped: [{ target: 'codex', reason: '没装' }] } },
   });
   const cloud = await catalog.installSkill(ipc, { id: 'cloud:skill:x', source: 'cloud', cloudKind: 'skill', cloudId: 'x', name: 'x' }, { setupAgc: true });

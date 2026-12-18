@@ -56,7 +56,7 @@ function createCommunityPlazaMain({
   }
 
   function targetsNow() {
-    return resolveSkillTargets({ homeDir, codeagentDir });
+    return resolveSkillTargets({ homeDir, codeagentDir, dataDir });
   }
 
   function installedNow(items) {
@@ -96,12 +96,15 @@ function createCommunityPlazaMain({
     };
   }
 
-  async function install({ id, targets, acknowledgeScripts } = {}) {
+  async function install({ id, targets, acknowledgeScripts } = {}, task) {
+    task?.progress('正在读取精选目录', 15);
     const cat = lastCatalog || await currentCatalog(false);
     const item = cat.items.find(i => i.id === id);
     if (!item) return { ok: false, error: '找不到该精选条目，请刷新后再试' };
     try {
+      task?.check();
       const res = await installItem(item, cat.items, {
+        task,
         dataDir,
         homeDir,
         codeagentDir,
@@ -232,7 +235,10 @@ function createCommunityPlazaMain({
   function registerIpc(ipcMain) {
     const handle = (name, fn) => {
       ipcMain.handle('community-plaza:' + name, async (_e, req = {}) => {
-        try { return await fn(req || {}); }
+        try {
+          if (name === 'install') return await require('./ipc/skill-install-task').runInstall(_e.sender, req?.requestId, task => fn(req || {}, task));
+          return await fn(req || {});
+        }
         catch (err) { return { ok: false, error: (err && err.message) || '操作失败' }; }
       });
     };

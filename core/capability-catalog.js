@@ -408,4 +408,4 @@ if (!isMainThread) {
   try { parentPort.postMessage({ok:true,data:collectCapabilities(workerData)}); }
   catch(error) { parentPort.postMessage({ok:false,error:error.message}); }
 }
-module.exports = { collectCapabilities, tomlFlags, scanCodeAgentSkills, skillEntries, skillWarningText, fsReason };
+module.exports = { collectCapabilities, tomlFlags, scanCodeAgentSkills, skillEntries, skillWarningText, fsReason, STATE_MAX_MB };

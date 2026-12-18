@@ -1,4 +1,5 @@
 'use strict';
+const { checkTarget, skillEntry } = require('./target-check');
 // 超级技能广场 · 第三层「全公司官方市场按需下潜」（2026-12-09）：
 //   1. 目录：借 w3 登录中心的临时无头页面（main/w3-login-center.js withPage）打开官方市场，在同源页面里调只读查询接口
 //      （全站统计 / 技能查询 / MCP 查询），只取名字、发布方、真实下载量和一句说明；结果按场景缓存到数据目录，断网时回退缓存与精选。
@@ -83,15 +84,15 @@ function pageScript(plan, csrfToken = '') {
 }
 
 /** 拼一次要查的请求（全站统计 / 技能 / MCP）。 */
-function buildPlan({ stats = false, query = '', skills = 0, mcps = 0 } = {}) {
+function buildPlan({ stats = false, query = '', skills = 0, mcps = 0, page = 1 } = {}) {
   const q = cleanQuery(query);
   const plan = [];
   if (stats) plan.push({ key: 'stats', kind: 'stats', url: '/mcpService/internal/overview/operationStats/v1/query' });
   if (skills > 0) plan.push({ key: 'skills', kind: 'skill', take: skills, url: '/mcpService/internal/skills/v1/query',
-    body: { pageNum: 1, pageSize: skills, sortField: q ? 'RELEVANCE' : 'DOWNLOAD_COUNT', sortOrder: 'DESC', ...(q ? { keyWord: q, keyword: q, searchKey: q } : {}) } });
-  // MCP 接口不认检索词（m16 实测），按下载量取前 60 再在本地按关键词筛
+    body: { pageNum: page, pageSize: skills, sortField: q ? 'RELEVANCE' : 'DOWNLOAD_COUNT', sortOrder: 'DESC', ...(q ? { keyWord: q, keyword: q, searchKey: q } : {}) } });
+  // MCP 接口不认检索词，按下载量每页取 60 再在本地按关键词筛。
   if (mcps > 0) plan.push({ key: 'mcps', kind: 'mcp', take: 60, url: '/mcpService/v1/mcps/query',
-    body: { pageNum: 1, pageSize: 60, requiresTagsAndLogics: 1, sortedBy: ['downloadNum'], isDescending: [true] } });
+    body: { pageNum: page, pageSize: 60, requiresTagsAndLogics: 1, sortedBy: ['downloadNum'], isDescending: [true] } });
   return plan;
 }
 
@@ -222,25 +223,35 @@ class AgentCenterCloud {
   }
 
   /** 全库搜索：技能按相关度、MCP 前 60 本地筛。 */
-  async search({ query, signal } = {}) {
+  async search({ query, signal, page = 1, browse = false, scope = 'all' } = {}) {
     const st = this.status();
     if (!st.enabled) return { ...st, items: [] };
     const q = cleanQuery(query);
-    if (!q) return { enabled: true, items: [], total: 0 };
-    const memKey = 'q:' + q.toLowerCase();
+    if (!q && !browse) return { enabled: true, items: [], total: 0 };
+    if (!Number.isSafeInteger(page) || page < 1 || page > 100000 || !['skill', 'mcp', 'all'].includes(scope)) throw new Error('请从市场首页重新搜索');
+    const memKey = 'q:' + page + ':' + scope + ':' + q.toLowerCase();
     const hit = this.mem.get(memKey);
     if (hit && this.now() - hit.at < SEARCH_TTL_MS) { this.mem.delete(memKey); this.mem.set(memKey, hit); return { enabled: true, ...hit, cached: true }; }
-    const r = await this.query(buildPlan({ query: q, skills: 30, mcps: 60 }), signal);
+    const plan = buildPlan({ query: q, skills: scope === 'mcp' ? 0 : 30, mcps: scope === 'skill' ? 0 : 60, page });
+    const r = await this.query(plan, signal);
     if (!r.ok) {
       // 断网回退：在缓存的首页精品里本地筛
-      const cached = (this.readCache().overview?.items || []).filter(it => `${it.name} ${it.description}`.toLowerCase().includes(q.toLowerCase()));
+      const cached = page > 1 ? [] : (this.readCache().overview?.items || []).filter(it => (scope === 'all' || it.kind === scope) && `${it.name} ${it.description}`.toLowerCase().includes(q.toLowerCase()));
       return { enabled: true, items: cached, total: cached.length, stale: true, needsLogin: r.needsLogin, error: r.error };
     }
     const words = q.toLowerCase().split(/\s+/);
     const mcps = (r.results.mcps?.rows || []).map(x => toItem(x, 'mcp')).filter(Boolean)
       .filter(it => words.every(w => `${it.name} ${it.description} ${it.author || ''}`.toLowerCase().includes(w)));
     const skills = (r.results.skills?.rows || []).map(x => toItem(x, 'skill')).filter(Boolean);
-    const out = { at: this.now(), items: dedupeById([...skills, ...mcps]), total: (r.results.skills?.total || 0) + mcps.length };
+    const more = plan.filter(p => {
+      const batch = r.results[p.key];
+      return batch?.total ? page * p.take < batch.total : batch?.rows?.length === p.take;
+    });
+    const failed = plan.some(p => !Array.isArray(r.results[p.key]?.rows) || r.results[p.key].status >= 400);
+    const out = { at: this.now(), items: dedupeById([...skills, ...mcps]), total: (r.results.skills?.total || 0) + mcps.length,
+      pages: Math.max(...plan.map(p => Math.ceil((Number(r.results[p.key]?.total) || 0) / p.take))),
+      nextScope: more.length === 2 ? 'all' : more[0]?.kind || '' };
+    if (failed) return { enabled: true, ...out, error: '有一部分官方目录没有读到，请重试' };
     this.remember(memKey, out);
     return { enabled: true, ...out };
   }
@@ -289,7 +300,17 @@ function findExe(names, { env = process.env, exists = fs.existsSync, platform = 
   };
   return look(pathDirs(env)) || (extraDirs ? look(typeof extraDirs === 'function' ? extraDirs(env) : extraDirs) : '');
 }
-const findAgc = opts => findExe(['agentcenter', 'agc'], { extraDirs: nodeDirs, ...opts });
+function findAgc(opts = {}) {
+  const names = ['agentcenter', 'agc'];
+  const found = findExe(names, { extraDirs: nodeDirs, ...opts });
+  if (found) return found;
+  // npm -g 可写到独立前缀，安装完不会为当前 Hub 进程更新 PATH。
+  const { env = process.env, platform = process.platform } = opts;
+  const prefix = env.NPM_CONFIG_PREFIX || env.npm_config_prefix;
+  if (!prefix || !path.isAbsolute(prefix) || /^[\\/]{2}/.test(prefix)) return '';
+  const bin = platform === 'win32' ? prefix : path.join(prefix, 'bin');
+  return findExe(names, { ...opts, env: {}, extraDirs: [bin] });
+}
 const findNpm = opts => findExe(['npm'], { extraDirs: nodeDirs, ...opts });
 const NODE_SEARCHED = 'Hub 启动时的 PATH、注册表里最新的 PATH、C:\\Program Files\\nodejs、nvm、fnm、volta、scoop、CodeAgent 自带的、Hub 一键安装的 Node';
 const NO_NODE_MSG = `这台电脑上没找到 Node.js（npm）。已找过：${NODE_SEARCHED}。请到公司软件中心装 Node.js LTS（装完不用重启 Hub），回来再点一次`;
@@ -313,15 +334,24 @@ function launch(command, args, { env = process.env, spawnImpl = spawn, platform 
   if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(command)) return spawnImpl(command, args, options);
   return spawnImpl('cmd.exe', ['/d', '/s', '/c', `"call "${path.normalize(command)}" ${args.join(' ')}"`], { ...options, windowsVerbatimArguments: true });
 }
-function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, ...opts } = {}) {
+function runCmd(command, args, { timeoutMs = AGC_TIMEOUT_MS, onAuthWait, ...opts } = {}) {
   return new Promise((resolve) => {
     let child, out = '', err = '', done = false;
     const finish = r => { if (done) return; done = true; clearTimeout(timer); resolve(r); };
     try { child = launch(command, args, opts); } catch (e) { resolve({ code: -1, out: '', err: e.message }); return; }
     if (opts.input != null && child.stdin) { child.stdin.on('error', () => { /* 子进程没读就退出：EPIPE 不影响结果 */ }); child.stdin.end(opts.input); }
     child.stdout?.setEncoding?.('utf8'); child.stderr?.setEncoding?.('utf8');
-    child.stdout?.on('data', c => { out = (out + c).slice(-64 * 1024); });
-    child.stderr?.on('data', c => { err = (err + c).slice(-64 * 1024); });
+    // 只识别明确的交互提示，跨块拼接。链接和命令输出不能进入进度事件。
+    const checkAuth = text => {
+      if (done || !onAuthWait) return;
+      const plain = text.replace(/\x1b\[[0-9;]*m/g, '');
+      if (!/等待(?:用户|您)?(?:在浏览器中?)?(?:完成)?(?:登录|授权)|(?:请在|请打开|已打开)浏览器[^\r\n]{0,36}(?:授权|登录)|打开后授权|waiting for (?:browser |user )?(?:authorization|authentication|login)\b/i.test(plain)) return;
+      const notify = onAuthWait;
+      onAuthWait = null;
+      notify();
+    };
+    child.stdout?.on('data', c => { out = (out + c).slice(-64 * 1024); checkAuth(out); });
+    child.stderr?.on('data', c => { err = (err + c).slice(-64 * 1024); checkAuth(err); });
     child.once('error', e => finish({ code: -1, out, err: e.message }));
     child.once('close', code => finish({ code, out, err }));
     const timer = setTimeout(() => {
@@ -432,6 +462,11 @@ function setupError(result) {
   return '官方市场组件没装上（' + reason + '），' + message;
 }
 
+function agcFailure(r, args, command) {
+  return askReason(r, args, command) ||
+          (/\b(?:login|auth|401|403)\b|登录|授权超时|打开后授权/i.test([r.err, r.out].join(' ')) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`));
+}
+
 class AgcInstaller {
   constructor(o = {}) {
     this.homeDir = o.homeDir;
@@ -451,6 +486,20 @@ class AgcInstaller {
     this.log = o.log || (() => {});
   }
   present() { return !!this.find(); }
+
+  // 仅在用户点“去登录”后调用。由官方组件自己打开浏览器并保存凭据，不转发授权链接和命令输出。
+  async login() {
+    if (this.loginPending) return this.loginPending;
+    const cmd = this.find();
+    if (!cmd) throw new Error('找不到官方市场组件，请重新安装');
+    this.loginPending = this.run(cmd, ['auth', 'login'], {
+      env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: 90000,
+    }).then(result => {
+      if (result.code !== 0 || /授权超时|登录失败|授权失败/i.test(result.err + result.out)) throw new Error('登录未完成，请检查网络并在浏览器中完成授权');
+      return { completed: true };
+    }).finally(() => { this.loginPending = null; });
+    return this.loginPending;
+  }
 
   userCommand(installing = false) {
     if (!this.userPrefix) return '';
@@ -504,49 +553,111 @@ class AgcInstaller {
    * 装一个官方资产到本机已有的 AI：targets = [{id:'claude'|'codeagent'|'agents', present, dir}]。
    * 技能装进 Claude 后再复制一份到 .agents/skills，让 Codex / DSH / pi 也能用。
    */
-  async install({ kind, id, targets = [] }) {
+  async install({ kind, id, targets = [] }, task) {
     const agc = this.find();
+    const onAuthWait = task && (() => task.progress('请在浏览器完成官方市场授权，随后自动继续安装', 60));
     if (!agc) return { ok: false, needAgc: true, installed: [], skipped: [], error: '本机还没有官方市场组件（agentcenter）' };
     const present = targets.filter(t => t && t.present);
     const clients = [];
     for (const t of present) if (scenes.AGC_CLIENTS[t.id]) clients.push({ target: t.id, client: scenes.AGC_CLIENTS[t.id] });
-    const agents = present.find(t => t.id === 'agents');
-    // 只有 Codex / DSH / pi 时也借 claudecode 落盘，再复制过去
-    if (!clients.length && agents && kind === 'skill') clients.push({ target: 'claude', client: 'claudecode', viaOnly: true });
+    const copies = present.filter(t => t.id === 'agents' || t.id === 'dsh');
+    // 仅有共享目录或 DSH 时用官方 --path 隔离下载，不能凭空创建 Claude 用户目录。
+    if (!clients.length && copies.length && kind === 'skill') {
+      if (!scenes.validAgcId(id)) throw new Error('请重新选择技能');
+      const tempRoot = this.fs.realpathSync.native(require('node:os').tmpdir());
+      const staging = this.fs.mkdtempSync(path.join(tempRoot, 'market-download-'));
+      try {
+        task?.begin('正在下载官方技能', 60);
+        const args = ['skill', 'add', id, '--client', 'claudecode', '--path', staging, '-f'];
+        const result = await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS, onAuthWait });
+        const installed = [], skipped = [];
+        const error = result.code === 0 ? '' : agcFailure(result, args, 'agentcenter');
+        for (const dest of copies) {
+          task?.progress('正在核对 ' + dest.label + ' 技能目录', 10);
+          const copied = task?.cancelled ? '已取消，未复制' : error || this.copyToAgents(id, dest.dir, staging);
+          if (copied === true) installed.push({ target: dest.id });
+          else skipped.push({ target: dest.id, reason: copied });
+        }
+        return { ok: installed.length > 0, installed, skipped };
+      } finally {
+        try { this.fs.rmSync(staging, { recursive: true, force: true }); }
+        catch { this.log('隔离下载目录暂未清理，请检查临时目录权限'); }
+      }
+    }
     if (!clients.length) return { ok: false, installed: [], skipped: [], error: kind === 'skill' ? '这台电脑上没找到 Claude、CodeAgent、Codex 任何一家' : '连接器和命令行只能装进 Claude 或 CodeAgent，这台电脑上都没找到' };
     const installed = [], skipped = [];
     let claudeOk = false;
     let cliRun = null; // 命令行工具装一次全机可用，不分 Claude / CodeAgent（#2677）
     for (const c of clients) {
+      if (task?.cancelled) {
+        skipped.push({ target: c.target, reason: '已取消，未写入' });
+        continue;
+      }
+      const label = c.target === 'claude' ? 'Claude Code' : 'CodeAgent';
+      task?.begin(kind === 'cli' ? '正在下载并安装命令行工具' : '正在为 ' + label + ' 下载并写入配置', kind === 'cli' ? 300 : 60);
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
-      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
+      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, onAuthWait, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
       if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
+        task?.progress('正在核对 ' + label + ' 安装结果', 5);
+        if (this.homeDir) {
+          const reason = checkTarget(this.fs, this.homeDir, present.find(t => t.id === c.target), kind, id);
+          if (reason) { skipped.push({ target: c.target, reason }); continue; }
+        }
         if (c.target === 'claude') claudeOk = true;
-        if (!c.viaOnly) installed.push({ target: c.target });
+        installed.push({ target: c.target });
       }
-      else skipped.push({ target: c.target, reason: askReason(r, args, agc === this.userCommand() ? `"${agc}"` : "agentcenter") || (/login|登录|auth|401|403/i.test(r.err + r.out) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`)) });
+      else {
+        const reason = agcFailure(r, args, agc === this.userCommand() ? '"' + agc + '"' : 'agentcenter');
+        skipped.push({ target: c.target, reason });
+        if (reason.includes('官方市场要先登录')) {
+          for (const rest of clients.slice(clients.indexOf(c) + 1)) skipped.push({ target: rest.target, reason: '等待登录' });
+          break;
+        }
+      }
     }
-    if (kind === 'skill' && agents && claudeOk) {
-      const copied = this.copyToAgents(id, agents.dir);
-      if (copied === true) installed.push({ target: 'agents' });
-      else if (copied) skipped.push({ target: 'agents', reason: copied });
+    if (kind === 'skill' && copies.length) {
+      const codeagent = installed.some(x => x.target === 'codeagent') && present.find(t => t.id === 'codeagent');
+      const source = claudeOk && this.homeDir ? path.join(this.homeDir, '.claude', 'skills') : codeagent?.dir;
+      for (const dest of copies) {
+        if (source && !task?.cancelled) task?.progress('正在写入并核对 ' + dest.label + ' 技能目录', 10);
+        const copied = task?.cancelled ? '已取消，未复制' : !source ? '缺少可复制的技能文件' : this.copyToAgents(id, dest.dir, source);
+        if (copied === true) installed.push({ target: dest.id });
+        else skipped.push({ target: dest.id, reason: copied });
+      }
     }
     this.log(`官方市场安装 ${kind}:${id} 成功 ${installed.length} 跳过 ${skipped.length}`);
     return { ok: installed.length > 0, installed, skipped };
   }
 
-  copyToAgents(id, agentsDir) {
-    if (!scenes.validAgcId(id) || !this.homeDir || !agentsDir) return '没找到 Codex / DSH / pi 的技能目录';
-    const from = path.join(this.homeDir, '.claude', 'skills', id);
+  copyToAgents(id, agentsDir, sourceDir) {
+    if (!scenes.validAgcId(id) || !this.homeDir || !agentsDir) return '没找到目标技能目录';
+    const base = sourceDir || path.join(this.homeDir, '.claude', 'skills');
+    const from = path.join(base, id);
     const to = path.join(agentsDir, id);
+    let stage;
     try {
-      if (!this.fs.existsSync(path.join(from, 'SKILL.md'))) return '官方命令行没把技能放在 Claude 的技能目录，Codex / DSH / pi 这次没装上';
-      if (this.fs.existsSync(to)) return true;
+      const { targetChainProblem } = require('./installer');
+      if (targetChainProblem(this.fs, base, from) || targetChainProblem(this.fs, agentsDir, to)) return '技能路径包含链接或目标异常，未复制';
+      if (!skillEntry(this.fs, from)) return '官方命令行没有写入有效技能文件，请重新扫描';
+      if (this.fs.existsSync(to)) {
+        if (!skillEntry(this.fs, to)) return '共享技能目录已有同名内容，未覆盖，请检查 SKILL.md';
+        if (!this.fs.readFileSync(path.join(from, 'SKILL.md')).equals(this.fs.readFileSync(path.join(to, 'SKILL.md')))) return '共享目录已有不同版本，已保留原文件，请先检查';
+        return true;
+      }
       this.fs.mkdirSync(agentsDir, { recursive: true });
-      this.fs.cpSync(from, to, { recursive: true, dereference: false, verbatimSymlinks: true });
+      stage = this.fs.mkdtempSync(path.join(path.dirname(agentsDir), '.market-stage-'));
+      this.fs.cpSync(from, stage, { recursive: true, force: false, errorOnExist: true, filter: file => {
+        const st = this.fs.lstatSync(file);
+        if (!st.isDirectory() && !st.isFile()) throw new Error('技能包中包含链接或特殊文件');
+        return true;
+      } });
+      if (!skillEntry(this.fs, stage)) return '未找到完整的共享技能，请检查文件后重试';
+      this.fs.renameSync(stage, to);
+      stage = null;
       return true;
-    } catch (e) { return '复制到 Codex / DSH / pi 失败：' + shortReason(e.message); }
+    } catch (e) { return '复制技能失败：' + shortReason(e.message); }
+    finally { if (stage) try { this.fs.rmSync(stage, { recursive: true, force: true }); } catch { /* 不影响原目录 */ } }
   }
 }
 

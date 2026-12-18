@@ -78,14 +78,7 @@ class SkillPlazaService {
   }
 
   targets() {
-    const h = (...p) => path.join(this.homeDir, ...p);
-    const exists = p => { try { return fs.existsSync(p); } catch { return false; } };
-    const ca = this.codeagentDir();
-    return [
-      { id: 'codeagent', label: 'CodeAgent', dir: path.join(ca, 'skills'), present: exists(ca) },
-      { id: 'claude', label: 'Claude', dir: h('.claude', 'skills'), present: exists(h('.claude')) },
-      { id: 'agents', label: 'Codex · DSH · pi', dir: h('.agents', 'skills'), present: exists(h('.agents')) || exists(h('.codex')) || exists(h('.pi')) },
-    ];
+    return plazaInstaller.resolveSkillTargets({ homeDir: this.homeDir, codeagentDir: this.codeagentDir(), dataDir: this.dataDir });
   }
   ctx(extra = {}) {
     return { homeDir: this.homeDir, dataDir: this.dataDir, roots: this.roots || source.weclawRoots(this.homeDir, this.lastInstallFile), targets: this.targets(), ...extra };
@@ -119,10 +112,12 @@ class SkillPlazaService {
    * 界面最多等 writeUiWaitMs；等不及就先回 { pending:true }（任务照常在后台跑完），
    * 任务真正结束时（不论界面是否还在等）都清缓存并发 skill-plaza:changed 让界面刷新。
    */
-  write(op, ctx, label) {
+  write(op, ctx, label, task) {
+    task?.progress('等待写入技能目录', 30);
     let settledOut;
     const actual = installer.serializeLedgerWrite(this.dataDir, async () => {
       try {
+        task?.begin('正在导入技能和写入安装记录', 30);
         const r = await this.run(op, ctx);
         this.changed();
         try { this.onChanged({ op, id: ctx.id, ok: true }); } catch { /* 通知失败不影响结果 */ }
@@ -135,6 +130,7 @@ class SkillPlazaService {
         throw error;
       }
     });
+    if (task) return actual;
     settledOut = actual.then(r => ({ ok: true, r }), error => ({ ok: false, error }));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => resolve({ pending: true, installed: [], skipped: [], removed: [],
@@ -199,10 +195,14 @@ class SkillPlazaService {
       if (r.type !== 'skill' || excludeNames.has(r.name)) continue;
       const sources = (r.sources || []).filter(s => LOCAL_AGENTS.has(s.agent) && !String(s.scope || '').startsWith('project:'));
       if (!sources.length) continue;
-      items.push({ id: 'local:' + r.name, source: 'local', name: r.name, displayName: r.displayName || r.name,
+      const item = { id: 'local:' + r.name, source: 'local', name: r.name, displayName: r.displayName || r.name,
         description: String(r.summary || r.description || ''), category: rules.classifyCategory(r.name, r.description),
         use: 'installed', companyOnly: false, deps: [], installedIn: [...new Set(sources.map(s => TARGET_OF_AGENT(s.agent)))],
-        path: sources[0].path ? path.dirname(sources[0].path) : undefined });
+        path: sources[0].path ? path.dirname(sources[0].path) : undefined };
+      // 附件只信任主进程扫描到的首个来源。账号目录与真实路径不随卡片序列化。
+      const { agent, scope, realPath } = sources[0];
+      Object.defineProperty(item, 'attachmentSource', { value: { agent, scope, realPath } });
+      items.push(item);
     }
     return items;
   }
@@ -285,7 +285,24 @@ class SkillPlazaService {
     const community = plazaInstaller.listInstalledPlazaSkills({ dataDir: this.dataDir, fs: this.fs || undefined });
     // 本模块与社区广场导入的目录会出现在本机已装里，避免同一个技能显示两遍。
     // 专家装给 Codex 等后会在 ~/.agents/skills 里多一个同名技能：由专家卡显示，不再单列成「本机已装」
-    const local = this.localItems(localScan.rows, new Set([...(weclaw.ledgerDirs || []), ...(community.ledgerDirs || []), ...experts.items.map(i => i.expertId)]));
+    const excludeNames = new Set([...(weclaw.ledgerDirs || []), ...(community.ledgerDirs || []), ...experts.items.map(i => i.expertId)]);
+    const local = this.localItems(localScan.rows, excludeNames);
+    const marketDir = require('./dsh-target').installedDshRoot(this.dataDir);
+    if (marketDir && this.targets().some(t => t.id === 'dsh' && t.present)) {
+      const byName = new Map(local.map(i => [i.name, i]));
+      let entries;
+      try { entries = await fs.promises.readdir(marketDir, { withFileTypes: true }); }
+      catch { localScan.error = '无法读取 DSH 专属技能目录，请检查权限后重新扫描'; }
+      for (const entry of entries || []) {
+        const name = entry.name, dir = path.join(marketDir, name);
+        if (!entry.isDirectory() || excludeNames.has(name) || !require('./target-check').skillEntry(fs, dir)) continue;
+        const item = byName.get(name);
+        if (item) item.installedIn.push('dsh');
+        else local.push({ id: 'local:' + name, source: 'local', name, displayName: name,
+          description: '', category: rules.classifyCategory(name, ''), use: 'installed', companyOnly: false,
+          deps: [], installedIn: ['dsh'], path: dir });
+      }
+    }
     const result = { at: Date.now(), weclaw, local, localError: localScan.error || '', market, community, experts,
       byId: new Map([...weclaw.items, ...community.items, ...local, ...market.items, ...experts.items].map(i => [i.id, i])) };
     // 扫描期间有导入或移除写完：这次结果可能是写之前的，丢弃——不回写缓存、不清脏标记，按新状态重扫（最多 3 次，之后只返回不缓存）。
@@ -328,7 +345,7 @@ class SkillPlazaService {
     const cloud = this.cloudStatus();
     // 超级广场（2026-12-09）：公司版加上官方市场精选卡（没装 CodeAgent 也有东西可装）；
     // 精选里只能从员工助手拿的，本机没员工助手时给一张「装员工助手后可用」的卡，新人包不至于一片空白。
-    const installedNames = new Set(base.filter(i => i.use === 'installed').map(i => scenes.nameKey(i.name)));
+    const installedNames = new Set(base.filter(i => i.use === 'installed').map(i => scenes.assetKind(i) + ':' + scenes.nameKey(i.name)));
     const extra = cloud.enabled ? scenes.curatedCloudItems({ installedNames }) : [];
     const placeholders = cloud.enabled ? scenes.curatedPlaceholders(base, { weclawPresent: c.weclaw.present }) : [];
     const items = [...base, ...extra, ...placeholders].map(i => (i.scene ? i : { ...i, scene: scenes.classifyScene(i) }));
@@ -361,18 +378,19 @@ class SkillPlazaService {
     return this.run('preview', this.ctx({ id }));
   }
 
-  async import({ id, targets, acknowledgeRewrite } = {}) {
+  async import({ id, targets, acknowledgeRewrite } = {}, task) {
     if (typeof id !== 'string' || !id || id.length > 200) throw new Error('请选择一个技能');
     if (id.startsWith('local:')) throw new Error('这个技能已经装在本机，到「资源 → 工具」里管理');
     if (id.startsWith('cloud:')) {
       const [, kind, ...rest] = id.split(':');
-      return this.cloudInstall({ kind, id: rest.join(':') });
+      return this.cloudInstall({ kind, id: rest.join(':') }, task);
     }
     if (id.startsWith('curated:')) throw new Error('这是员工助手自带的公司官方技能：先装上员工助手并登录一次，再点刷新');
-    if (id.startsWith('cae:')) return this.importExpert({ id, targets });
+    if (id.startsWith('cae:')) return this.importExpert({ id, targets }, task);
     if (id.startsWith('agentcenter:')) {
       if (!this.marketAvailable()) throw new Error('这台电脑没装 CodeAgent（或当前版本不支持 AgentCenter），装好 CodeAgent 后点刷新再试');
       const item = await this.find(id);
+      task?.begin('正在通过 CodeAgent 下载并安装', 60);
       const r = await this.market.install(item.marketId);
       this.changed();
       this.log(`AgentCenter 安装 ${item.name}：${r?.installed ? '成功' : '未确认'}`);
@@ -390,20 +408,24 @@ class SkillPlazaService {
       if (!target.present) skipped.push({ target: t, reason: `本机没有检测到 ${target.label}` });
       else chosen.push(target);
     }
-    const res = await this.write('import', this.ctx({ id, chosen, skipped, acknowledgeRewrite: acknowledgeRewrite === true }), `导入 ${id.slice(source.ID_PREFIX.length)}`);
+    const res = await this.write('import', this.ctx({ id, chosen, skipped, acknowledgeRewrite: acknowledgeRewrite === true }), `导入 ${id.slice(source.ID_PREFIX.length)}`, task);
     const { name, ...data } = res;
     return data;
   }
 
   /** CodeAgent 专家装到别家：Claude 写成子 Agent，Codex 等转成技能；CodeAgent 自带不用装。同名不覆盖。 */
-  async importExpert({ id, targets } = {}) {
+  async importExpert({ id, targets } = {}, task) {
     const item = await this.find(id);
     const all = this.targets();
     const wanted = Array.isArray(targets) && targets.length ? [...new Set(targets)] : all.filter(t => t.present && t.id !== 'codeagent').map(t => t.id);
     const chosen = wanted.map(t => all.find(x => x.id === t)).filter(Boolean);
     if (!chosen.length) throw new Error('没有可装的位置：Claude、Codex 这几家这台电脑上都没找到（CodeAgent 自带这个专家，不用装）');
     const reader = this.expertsReader || require('./codeagent-experts');
-    const res = await installer.serializeLedgerWrite(this.dataDir, () => reader.installCodeAgentExpert(item.expertId, chosen, { homeDir: this.homeDir, codeagentDir: this.codeagentDir() }));
+    task?.progress('等待写入专家配置', 30);
+    const res = await installer.serializeLedgerWrite(this.dataDir, () => {
+      task?.begin('正在转换并写入专家配置', 15);
+      return reader.installCodeAgentExpert(item.expertId, chosen, { homeDir: this.homeDir, codeagentDir: this.codeagentDir() });
+    });
     this.changed();
     try { this.onChanged({ op: 'import', id, ok: res.installed.length > 0 }); } catch { /* 通知失败不影响结果 */ }
     this.log(`CodeAgent 专家 ${item.expertId} 装到 ${res.installed.map(x => x.target).join('、') || '（无）'}`);
@@ -451,24 +473,41 @@ class SkillPlazaService {
     if (!this.cloud) return { enabled: false, reason: '这个版本没有开放官方市场', items: [] };
     return this.cloud.overview({ refresh: refresh === true });
   }
-  async cloudSearch({ query } = {}) {
+  async cloudSearch({ query, page, scope, browse } = {}) {
     if (!this.cloud) return { enabled: false, reason: '这个版本没有开放官方市场', items: [] };
-    if (typeof query !== 'string' || !query.trim()) throw new Error('先输入要搜的技能');
-    return this.cloud.search({ query });
+    if (typeof query !== 'string' || (!query.trim() && !browse)) throw new Error('先输入要搜的技能');
+    return this.cloud.search({ query, page, scope, browse });
   }
   /**
    * 装一个官方市场资产：本机有官方命令行就直接装；没有时回 { needAgc:true }，界面给「一键安装官方市场组件并装入技能」，
    * 用户点了再带 setupAgc:true 进来，先装组件再装技能。
    */
-  async cloudInstall({ kind, id, setupAgc } = {}) {
+  async cloudInstall({ kind, id, setupAgc, targets } = {}, task) {
     if (!this.agc || !this.cloudStatus().enabled) throw new Error('这个版本没有开放官方市场');
     if (!scenes.AGC_KINDS.has(kind) || !scenes.validAgcId(id)) throw new Error('技能编号不对，请刷新后重试');
+    const destinations = () => {
+      const available = this.targets();
+      const chosen = targets == null ? available : available.filter(t => Array.isArray(targets) && targets.includes(t.id));
+      if (!chosen.length) throw new Error('安装位置已变化，请重新扫描');
+      if (!chosen.some(t => t.present && (scenes.AGC_CLIENTS[t.id] || (kind === 'skill' && ['agents', 'dsh'].includes(t.id))))) {
+        const clients = kind === 'skill' ? 'CodeAgent、Claude Code、DSH 0.3 及以上版本或 Codex' : 'CodeAgent 或 Claude Code';
+        throw new Error('没找到可用的安装位置。请在启动中心先打开一次 ' + clients + '，再回来重试');
+      }
+      return chosen;
+    };
     if (!safePresent(this.agc)) {
       if (setupAgc !== true) return { needAgc: true, installed: [], skipped: [], message: '第一次装官方市场的技能，要先装官方市场组件（约 1 分钟）' };
+      destinations(); // 空配置先引导初始化，避免下载后才发现没有目标。
+      task?.progress('正在下载并安装官方市场组件', 60);
       const s = await this.agc.setup();
+      task?.check();
       if (!s.ok) throw new Error(s.error);
     }
-    const r = await installer.serializeLedgerWrite(this.dataDir, () => this.agc.install({ kind, id, targets: this.targets() }));
+    task?.progress('等待前一项写入完成', 30);
+    const r = await installer.serializeLedgerWrite(this.dataDir, () => {
+      task?.check();
+      return this.agc.install({ kind, id, targets: destinations() }, task);
+    });
     this.changed();
     try { this.onChanged({ op: 'import', id: `cloud:${kind}:${id}`, ok: !!r.ok }); } catch { /* 通知失败不影响结果 */ }
     if (r.needAgc) return { needAgc: true, installed: [], skipped: [], message: r.error };

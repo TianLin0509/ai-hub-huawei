@@ -12,7 +12,7 @@ const SCENES = Object.freeze([
   { id: 'knowledge', icon: '🔎', label: '查内网知识与排障', hint: '3MS / Wiki 检索、DTS 缺陷单、工单分析、现网故障排查' },
   { id: 'pro', icon: '📡', label: '无线与专业领域', hint: '无线、网元、鸿蒙等按岗位取用的专业套件' },
   { id: 'connectors', icon: '🔌', label: '官方连接器与工具', hint: 'MCP 连接器与官方命令行：装上后 AI 能直接连公司系统' },
-  { id: 'installed', icon: '✅', label: '我已装的', hint: '本机 Claude / CodeAgent / Codex · DSH · pi 已装的技能' },
+  { id: 'installed', icon: '✅', label: '我已装的', hint: '本机 Claude / CodeAgent / DSH / Codex · pi 已装的技能' },
 ]);
 const SCENE_IDS = new Set(SCENES.map(s => s.id));
 const SCENE_LABEL = Object.freeze(Object.fromEntries(SCENES.map(s => [s.id, `${s.icon} ${s.label}`])));
@@ -114,8 +114,12 @@ const SCENE_RULES = [
   ['knowledge', /3ms|wiki|知识|检索|搜索|search|查资料|dts|缺陷|问题单|工单|itsm|故障|排障|fms|lmt|告警|alarm|运维|sre|w3\b/i],
   ['dev', /代码|编程|开发|研发|检视|review|\bmr\b|\bcr\b|codehub|git|code|debug|测试|单测|\btest|ut\b|ci\b|编译|build|重构|refactor|安全审|audit|aduit|leak|泄漏|cli\b|脚本|script|api\b|仿真/i],
 ];
+function assetKind(item) {
+  return item.cloudKind || item.kind || (item.marketKind === 'plugin' ? 'extension' : 'skill');
+}
 function classifyScene(item = {}) {
-  const curated = CURATED_BY_KEY.get(nameKey(item.name));
+  const candidate = CURATED_BY_KEY.get(nameKey(item.name));
+  const curated = !item.kind && !item.cloudKind && !item.marketKind && !item.source || candidate?.kind === assetKind(item) ? candidate : null;
   if (curated) return curated.scene === 'newcomer' ? (curated.tags?.[0] || 'office') : curated.scene;
   if (item.kind === 'mcp' || item.kind === 'cli' || item.marketKind === 'mcp') return 'connectors';
   const text = `${item.name || ''} ${item.displayName || ''} ${item.description || ''} ${(item.tags || []).join(' ')}`;
@@ -149,7 +153,7 @@ function mergeByName(items = []) {
   const order = [];
   for (const it of items) {
     if (!it || !it.id) continue;
-    const keys = keysOf(it);
+    const keys = keysOf(it).map(key => assetKind(it) + ':' + key);
     let hit = null;
     for (const k of keys) if (groups.has(k)) { hit = groups.get(k); break; }
     if (!hit) { hit = { list: [] }; order.push(hit); }
@@ -171,7 +175,7 @@ function mergeByName(items = []) {
     if (!out.description) out.description = (sorted.find(x => x.description) || {}).description || '';
     // 人话标题与说明：精选清单里有就优先用（英文原名留作小字）
     const curated = CURATED_BY_KEY.get(nameKey(main.name)) || sorted.map(x => CURATED_BY_KEY.get(nameKey(x.name))).find(Boolean);
-    if (curated) {
+    if (curated && curated.kind === assetKind(main)) {
       out.friendlyTitle = curated.title;
       out.plainLine = curated.line;
       if (curated.cert) out.cert = curated.cert;
@@ -187,7 +191,7 @@ function curatedCloudItems({ installedNames = new Set() } = {}) {
   return CURATED.filter(c => c.channels.includes('cloud')).map(c => ({
     id: `cloud:${c.kind}:${c.name}`, source: 'cloud', kind: c.kind, name: c.name, displayName: c.name,
     description: c.line, scene: c.scene === 'newcomer' ? (c.tags?.[0] || 'office') : c.scene,
-    use: installedNames.has(nameKey(c.name)) ? 'installed' : 'ok', companyOnly: false, deps: [], installedIn: [],
+    use: installedNames.has(c.kind + ':' + nameKey(c.name)) || (c.kind === 'skill' && installedNames.has(nameKey(c.name))) ? 'installed' : 'ok', companyOnly: false, deps: [], installedIn: [],
     ...(c.dl ? { downloads: c.dl, statDate: CURATED_STAT_DATE } : {}), ...(c.cert ? { cert: c.cert } : {}),
     cloudKind: c.kind, cloudId: c.name, curated: true,
   }));
@@ -293,6 +297,6 @@ function buildAgcArgs({ kind, id, client }) {
 
 module.exports = {
   SCENES, SCENE_IDS, SCENE_LABEL, SHOWCASE_LIMIT, CURATED, CURATED_STAT_DATE, SOURCE_NAME,
-  nameKey, classifyScene, mergeByName, curatedCloudItems, curatedPlaceholders, rankInScene, sceneShowcase, sceneCounts,
+  nameKey, assetKind, classifyScene, mergeByName, curatedCloudItems, curatedPlaceholders, rankInScene, sceneShowcase, sceneCounts,
   installable, planNewcomerPack, AGC_CLIENTS, AGC_KINDS, validAgcId, buildAgcArgs,
 };

@@ -87,4 +87,8 @@ test('设置目录每项只有一个归属，搜索路径与点开后的分组�
     '卡顿':'resources', '重复提醒':'notify', '检查更新':'updates', '自动批准':'advanced',
   })) assert.equal(top(q).where, pathFor(tab), q);
   assert.equal(top('改到 D 盘').steps.at(-1).highlight, '#cfg-work-file-root');
+  const market = top('旧版市场');
+  assert.equal(market.where, pathFor('display'));
+  assert.equal(market.steps.at(-1).highlight, '#cfg-skill-market');
+  assert.match(market.desc, /关闭后切回旧版/);
 });

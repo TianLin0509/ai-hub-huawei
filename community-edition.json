@@ -42,9 +42,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "侧栏按工作目录自动归组，休眠会话默认收起"
+    "技能与 MCP 市场升级：按工具筛选、安装进度与结果、已装技能查看配套文件",
+    "【蒸馏与技能】问题修复与稳定性优化"
   ],
-  "version": "5.6.359",
+  "version": "5.6.360",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

@@ -8,6 +8,37 @@ const os = require('node:os');
 const path = require('node:path');
 const scenes = require('../core/skill-plaza/scenes');
 const cloudMod = require('../core/skill-plaza/agentcenter-cloud');
+
+test('市场按需取后续页，前一页不污染下一页，连接器本地过滤可继续', async () => {
+  const cloud = new cloudMod.AgentCenterCloud({ dataDir: tmp(), domain: () => 'example.com' });
+  const calls = [];
+  cloud.query = async plan => {
+    calls.push(plan);
+    const n = plan[0].body.pageNum;
+    return { ok: true, results: {
+      ...(n === 1 ? { skills: { total: 1, rows: [{ skillId: 'wiki-cli' }] } } : {}),
+      mcps: { total: 61, rows: [{ mcpId: n === 1 ? 'drawio' : 'wiki-mcp' }] },
+    } };
+  };
+  const first = await cloud.search({ query: 'wiki' });
+  assert.equal(first.nextScope, 'mcp');
+  const next = await cloud.search({ query: 'wiki', scope: first.nextScope, page: 2 });
+  assert.equal(next.nextScope, '');
+  assert.deepEqual(next.items.map(i => i.name), ['wiki-mcp']);
+  assert.deepEqual(calls[1].map(x => [x.kind, x.body.pageNum]), [['mcp', 2]]);
+  await cloud.search({ query: 'wiki', scope: 'mcp', page: 2 });
+  assert.equal(calls.length, 2);
+  await assert.rejects(cloud.search({ query: 'wiki', page: -1 }));
+});
+
+test('同名技能和连接器分卡，同类型跨来源合并；已装技能不冒充连接器', () => {
+  const skill = { id: 'local:wiki-mcp', source: 'local', name: 'wiki-mcp', use: 'installed' };
+  const mcp = scenes.curatedCloudItems({ installedNames: new Set(['skill:wiki-mcp']) }).find(x => x.name === skill.name);
+  assert.equal(mcp.use, 'ok');
+  const merged = scenes.mergeByName([skill, { ...skill, source: 'weclaw', id: 'weclaw:wiki-mcp' }, mcp]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find(it => it.kind === 'mcp').use, 'ok');
+});
 const wiring = require('../core/skill-plaza/cloud-wiring');
 const { SkillPlazaService } = require('../core/skill-plaza/service');
 const corner = require('../renderer/community-skill-corner');
@@ -177,6 +208,7 @@ test('跨 CLI 安装：装进 Claude 与 CodeAgent，再复制给 Codex · DSH �
   const inst = new cloudMod.AgcInstaller({ homeDir: home, findAgc: () => 'C:/npm/agentcenter.cmd',
     run: async (cmd, args) => {
       runs.push(args);
+      if (args.includes('codeAgent')) { const d = path.join(home, '.cac', 'skills', args[2]); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: x\n---\n'); }
       if (args.includes('claudecode')) { const d = path.join(home, '.claude', 'skills', args[2]); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: x\n---\n'); }
       return { code: 0, out: '', err: '' };
     } });

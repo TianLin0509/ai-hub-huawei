@@ -46,11 +46,11 @@ async function fetchCloudOverview(ipc, { force = false } = {}) {
 }
 
 /** 搜全公司官方市场：失败抛一句人话。 */
-async function searchCloud(ipc, query) {
-  const r = await ipc.invoke('skill-plaza:cloud-search', { query: String(query || '').trim() });
+async function searchCloud(ipc, query, opts = {}) {
+  const r = await ipc.invoke('skill-plaza:cloud-search', { ...opts, query: String(query || '').trim() });
   if (!r || r.ok === false) throw new Error(errOf(r, '官方市场这次没搜到'));
   const d = r.data || {};
-  return { items: Array.isArray(d.items) ? d.items : [], total: Number(d.total) || 0, error: d.error || '', needsLogin: !!d.needsLogin, stale: !!d.stale };
+  return { items: Array.isArray(d.items) ? d.items : [], nextScope: d.nextScope || '', pages: Number(d.pages) || 0, total: Number(d.total) || 0, error: d.error || '', needsLogin: !!d.needsLogin, stale: !!d.stale };
 }
 
 /** 默认装到哪几家：本机找得到的全部；CodeAgent 市场只能装进 CodeAgent；一家都没有时交给主进程说原因。 */
@@ -75,35 +75,45 @@ function createPackInstaller(install) {
 }
 
 /** 装一个：官方市场 → 官方命令行；内源精选 → 社区安装器；其余 → 技能广场导入（员工助手需改写的要先确认）。 */
-async function installSkill(ipc, item, { targets = null, setupAgc = false, acknowledgeRewrite = false } = {}) {
+async function installSkill(ipc, item, { targets = null, setupAgc = false, acknowledgeRewrite = false, requestId } = {}) {
+  const tracking = requestId ? { requestId } : {};
   if (!item) throw new Error('找不到这个技能，点「重新扫描」再试');
   if (item.source === 'cloud') {
-    const r = await ipc.invoke('skill-plaza:cloud-install', { kind: item.cloudKind || item.kind || 'skill', id: item.cloudId || item.name, setupAgc });
+    const r = await ipc.invoke('skill-plaza:cloud-install', { kind: item.cloudKind || item.kind || 'skill', id: item.cloudId || item.name, setupAgc,
+      ...(Array.isArray(targets) && targets.length ? { targets } : {}), ...tracking });
     if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
     const d = r.data || {};
     if (d.needAgc) return { ok: false, needAgc: true, text: d.message || '要先装官方市场组件' };
     if (d.pending) return { ok: true, pending: true, text: d.message || `正在后台安装「${title(item)}」，完成后自动刷新` };
     const installed = Array.isArray(d.installed) ? d.installed : [];
     const skipped = Array.isArray(d.skipped) ? d.skipped : [];
-    const why = skipped[0] && skipped[0].reason;
-    return { ok: installed.length > 0, installed, skipped, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (d.message || why || '没装上') };
+    const label = t => ({ codeagent: 'CodeAgent', claude: 'Claude Code', dsh: 'DSH', agents: '共享技能目录' })[t] || t;
+    const where = installed.map(x => label(x.target)).join('、');
+    const why = skipped.map(x => label(x.target) + '（' + x.reason + '）').join('、');
+    const text = where ? `「${title(item)}」已安装到${where}${why ? '，未完成：' + why : '，请在新会话验证'}` : (why || d.message || '没装上');
+    return { ok: installed.length > 0, installed, skipped, text };
   }
   // 调用方按「本机找得到的几家」或抽屉里勾的几家传 targets；CodeAgent 市场不传时由主进程装进 CodeAgent。
   const chosen = Array.isArray(targets) ? targets : [];
   if (item.channel === 'community-plaza') {
-    const r = await ipc.invoke('community-plaza:install', { id: item.id, targets: chosen.length ? chosen : null });
+    const r = await ipc.invoke('community-plaza:install', { id: item.id, targets: chosen.length ? chosen : null, ...tracking });
     if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
     // 按主进程回的真实结果报：哪几家装上了、哪几家跳过了
     const res = r.result || {};
-    const installed = Array.isArray(res.installed) ? res.installed : chosen.map(t => ({ target: t }));
+    if (res.kind && res.kind !== 'skill' && !Array.isArray(res.installed)) {
+      const failed = (res.results || []).filter(x => !x.ok || x.skipped?.length);
+      return { ok: !failed.length, kind: res.kind, text: failed.length
+        ? `「${title(item)}」有 ${failed.length} 项未完成：${failed[0].error || failed[0].skipped?.[0]?.reason || '请重新扫描'}`
+        : `已安装「${title(item)}」` };
+    }
+    const installed = Array.isArray(res.installed) ? res.installed : [];
     const skipped = Array.isArray(res.skipped) ? res.skipped : [];
     const why = skipped[0] && skipped[0].reason;
-    if (res.kind && res.kind !== 'skill' && !Array.isArray(res.installed)) return { ok: true, installed, skipped, text: `已安装「${title(item)}」，新开会话即可使用` };
     return { ok: installed.length > 0, installed, skipped, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (why || '没装上') };
   }
   const payload = Array.isArray(targets) ? { id: item.id, targets: chosen } : { id: item.id };
   if (acknowledgeRewrite) payload.acknowledgeRewrite = true;
-  const r = await ipc.invoke('skill-plaza:import', payload);
+  const r = await ipc.invoke('skill-plaza:import', { ...payload, ...tracking });
   if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
   const d = r.data || {};
   if (d.pending) return { ok: true, pending: true, text: d.message || `正在后台安装「${title(item)}」，完成后自动刷新` };
@@ -140,4 +150,27 @@ async function previewSkill(ipc, item) {
   return r.data || {};
 }
 
-module.exports = { fetchCatalog, buildItems, fetchCloudOverview, searchCloud, defaultTargets, createPackInstaller, installSkill, removeSkill, delegateSkill, previewSkill, skillTitle: title };
+function sharedRefresh(scanCompanySkills) {
+  // 安装的 changed 通知可能早于 invoke 返回。并发刷新合并成一次尾扫，
+  // 调用方共用同一完成信号，直到最后一次写入后的目录已读回才解锁。
+  let skillScan = null, scanAgain = false;
+  function loadCompanySkills(force = false) {
+    if (skillScan) {
+      if (force) scanAgain = true;
+      return skillScan;
+    }
+    skillScan = Promise.resolve().then(async () => {
+      try {
+        do {
+          const refresh = force || scanAgain;
+          scanAgain = false;
+          await scanCompanySkills(refresh);
+        } while (scanAgain);
+      } finally { skillScan = null; }
+    });
+    return skillScan;
+  }
+  return loadCompanySkills;
+}
+
+module.exports = { sharedRefresh, fetchCatalog, buildItems, fetchCloudOverview, searchCloud, defaultTargets, createPackInstaller, installSkill, removeSkill, delegateSkill, previewSkill, skillTitle: title };
