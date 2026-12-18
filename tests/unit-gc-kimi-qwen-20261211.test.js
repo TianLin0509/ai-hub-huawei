@@ -35,6 +35,16 @@ function kimiTurn(tap, bound, { turnId, text, at }) {
 // Kimi 这一版不进群（core/company-ai-policy.js GROUP_UNSUPPORTED_REASON.kimi），Kimi 群聊代码保留；
 // 守护这些代码的单测临时放行 Kimi 进群，结束后还原。
 function allowKimiGroupForTest(t) {
+  // 只测成员启动前的参数。用可被定位的空文件表示已安装，登录检查处截停，不执行任何 CLI。
+  const dir = tmp(), bin = path.join(dir, process.platform === 'win32' ? 'kimi.exe' : 'kimi');
+  const saved = { AI_HUB_KIMI_PATH: process.env.AI_HUB_KIMI_PATH, PATH: process.env.PATH };
+  fs.writeFileSync(bin, '', { mode: 0o700 });
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.AI_HUB_KIMI_PATH = bin;
+  process.env.PATH = [dir, saved.PATH].filter(Boolean).join(path.delimiter);
   const policy = require('../core/company-ai-policy');
   const original = policy.assertGroupKind;
   policy.assertGroupKind = kind => (/^kimi(?:-resume)?$/.test(String(kind || '')) ? undefined : original(kind));

@@ -330,16 +330,22 @@ class CompanyAttendance {
       const m = calc.monthReport(days, today.slice(0, 7), today, opts);
       if (!(m.willExceed || m.over) || m.workdays < 2 || !calc.isWorkKind(calc.dayKind(today, opts))) return null;
       const st = this.read('state', {}), told = st.redLineTold || {};
-      const projected = Math.round(m.projected / 60), leave = m.leaveBy != null && m.perDayAllowance >= 0 ? calc.fmtClock(m.leaveBy) : '';
+      const projected = Math.round(m.projected / 60), leave = m.perDayAllowance >= 0 ? calc.formatLeaveBy(m.leaveBy) : '';
       const base = { kind: 'attendance', notify: true, page: 'attendance', tone: 'bad', cta: '打开考勤' };
       let notice = null;
       const now = this.now(), minute = now.getHours() * 60 + now.getMinutes();
       if (told.day !== today) {
         notice = { ...base, id: 'attendance-redline:' + today, title: m.over ? '本月加班已过 80 小时红线' : `本月加班预计 ${projected} 小时，会超红线`,
-          text: leave ? `想守住 80 小时：剩 ${m.leftWorkdays} 个工作日，今天约 ${leave} 前走。` : m.workdayCapped && !m.over ? `剩 ${m.leftWorkdays} 个工作日按 ${calc.fmtClock(r.workTo)} 截止算不会再超，周末别来。` : '本月净加班已超过红线，后面几天尽量早点走、周末别来。' };
+          text: leave
+            ? `想守住 80 小时：剩 ${m.leftWorkdays} 个工作日，${leave.startsWith('次日') ? '' : '今天'}约 ${leave} 前走。`
+            : m.over
+              ? '本月净加班已超过红线，后面几天尽量早点走、周末别来。'
+              : m.workdayCapped
+                ? `剩 ${m.leftWorkdays} 个工作日按 ${calc.fmtClock(r.workTo)} 截止算不会再超，周末别来。`
+                : `剩 ${m.leftWorkdays} 个工作日，请留意本月剩余加班额度。` };
         this.write('state', { ...st, redLineTold: { day: today, evening: false } });
       } else if (!told.evening && leave && m.leaveBy - minute <= 20 && m.leaveBy - minute >= 0) {
-        notice = { ...base, id: 'attendance-leave:' + today, title: `该准备走了：约 ${leave} 前离开`, text: `按 80 小时红线算的今天离开时间；本月预计 ${projected} 小时。` };
+        notice = { ...base, id: 'attendance-leave:' + today, title: `该准备走了：约 ${leave} 前离开`, text: `按 80 小时红线算的${leave.startsWith('次日') ? '次日凌晨' : '今天'}离开时间；本月预计 ${projected} 小时。` };
         this.write('state', { ...st, redLineTold: { ...told, evening: true } });
       }
       if (notice) publish(notice);

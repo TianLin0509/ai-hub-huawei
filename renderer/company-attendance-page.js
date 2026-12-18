@@ -167,7 +167,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   function alerts() {
     const m = vm.month, out = [];
     if (m.over) out.push(`<div class="att-alert">本月净加班已到 <b>${h1(m.net)}</b> 小时，超过 80 小时红线 <b>${h1(m.net - m.cap)}</b> 小时，可能会被提示加班过长。</div>`);
-    else if (m.willExceed && m.workdays >= 2) out.push(`<div class="att-alert"><b>加班过长预警</b>按当前节奏，本月净加班约 <b>${Math.round(m.projected / 60)}</b> 小时，会超过 80 小时红线。想守住：剩下 ${m.leftWorkdays} 个工作日，每天净加班不超过 <b>${h1(Math.max(0, m.perDayAllowance))}</b> 小时${m.leaveBy != null ? `，约 <b>${A.fmtClock(m.leaveBy)}</b> 前离开` : ''}，周末不来。</div>`);
+    else if (m.willExceed && m.workdays >= 2) out.push(`<div class="att-alert"><b>加班过长预警</b>按当前节奏，本月净加班约 <b>${Math.round(m.projected / 60)}</b> 小时，会超过 80 小时红线。想守住：剩下 ${m.leftWorkdays} 个工作日，每天净加班不超过 <b>${h1(Math.max(0, m.perDayAllowance))}</b> 小时${A.formatLeaveBy(m.leaveBy) ? `，约 <b>${A.formatLeaveBy(m.leaveBy)}</b> 前离开` : ''}，周末不来。</div>`);
     // 有历史数据时空状态页不显示，地址解析失败的提示和改域名的框放在这里。
     if (status.lastResult?.dnsFail && !status.syncing) out.push(`<div class="att-alert warn">${esc(status.lastResult.error)}${domainRow()}</div>`);
     // 员工助手读到的考勤首页摘要（当天的才显示）：待处理考勤异常、月结截止提示。
@@ -386,10 +386,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       kpi('折算日均工时', h1(m.convertedDaily), '小时', `规定 ${vm.work.flex ? vm.work.flexSettings.dailyHours : 8} 小时 + 日均净加班 ${h1(m.avgNetPerWorkday)}`)}${
       m.leftWorkdays && m.workdayCapped
         ? kpi('守住 80 小时', '工作日不会超', '', `剩 ${m.leftWorkdays} 个工作日 · ${A.fmtClock(vm.work.workTo)} 后不计 · 周末别来`)
-        : m.leftWorkdays && m.perDayAllowance >= 14 * 60
+        : m.leftWorkdays && m.willExceed && m.leaveBy != null && !A.formatLeaveBy(m.leaveBy)
+        ? kpi('离红线还剩', h1(m.budget), '小时', `剩 ${m.leftWorkdays} 个工作日 · 每天净加班 ≤ ${h1(m.perDayAllowance)}h`, 'red')
+        : m.leftWorkdays && (m.perDayAllowance >= 14 * 60 || (m.leaveBy != null && !A.formatLeaveBy(m.leaveBy)))
         ? kpi('守住 80 小时', '基本不会超', '', `剩 ${m.leftWorkdays} 个工作日 · 还能净加班 ${h1(m.budget)}h`)
         : m.leftWorkdays && m.leaveBy != null && m.perDayAllowance >= 0
-        ? kpi('守住 80 小时', A.fmtClock(m.leaveBy), '前离开', `剩 ${m.leftWorkdays} 个工作日 · 每天净加班 ≤ ${h1(m.perDayAllowance)}h`, m.willExceed ? 'red' : '')
+        ? kpi('守住 80 小时', A.formatLeaveBy(m.leaveBy), '前离开', `剩 ${m.leftWorkdays} 个工作日 · 每天净加班 ≤ ${h1(m.perDayAllowance)}h`, m.willExceed ? 'red' : '')
         : kpi('离红线还剩', h1(Math.max(0, m.budget)), '小时', m.over ? '本月已超过红线' : '本月工作日已过完', m.over ? 'red' : '')}</div></section>`;
     const days = m.days.length ? `<section class="att-card att-days${rows <= 2 ? ' few' : ''}"><div class="att-card-head"><h2>本月每天<small>${m.days.length} 天</small></h2><span class="att-keys"><i class="dot"></i>22 点后离开<i class="txt">周末</i>周末或节假日</span><button type="button" class="att-link" data-att="tab" data-tab="calendar">日历 ›</button></div>${strip(m.days)}</section>` : '';
     return alerts() + hero + days;

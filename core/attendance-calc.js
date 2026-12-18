@@ -492,8 +492,16 @@ function fmtClock(min) {
   return `${String(Math.floor(v / 60)).padStart(2, '0')}:${String(v % 60).padStart(2, '0')}`;
 }
 
+// 守线时刻从当天零点起算。跨零点标出次日，跨过 05:00 考勤日界就不再提示离开时刻。
+function formatLeaveBy(min) {
+  if (!Number.isFinite(min)) return '';
+  const t = Math.round(min);
+  if (t >= 1440 + DEFAULT_RULES.dayStart) return '';
+  return (t >= 1440 ? '次日' : '') + fmtClock(t);
+}
+
 module.exports = {
   DEFAULT_RULES, DEFAULT_WORK_TIME, DEFAULT_FLEX, normalizeWorkTime, normalizeFlex, rulesFromWorkTime, rulesFromShift, calcRules, unionSegs, formsOfDay, countedMinutes, leaveAfterCounted, WEEK, toMinutes, parseDate, dateKey, shiftDay, lastSaturday, dayKind, isWorkKind, CN_MAKEUP_WORKDAYS,
   normalizeRecord, mergeRecords, withEstimates, HICAMPUS, buildDays, monthWorkdays, remainingWorkdays, completedDays, summarize,
-  monthReport, yearReport, fmtHours, fmtHm, fmtClock,
+  monthReport, yearReport, fmtHours, fmtHm, fmtClock, formatLeaveBy,
 };

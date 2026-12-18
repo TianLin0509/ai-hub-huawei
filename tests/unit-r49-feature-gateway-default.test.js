@@ -35,6 +35,8 @@ const backends = codeagent => [{ kind: 'codeagent', available: codeagent, models
   { kind: 'api-gateway', available: true, defaultModel: MODELS[0], models: MODELS.map(id => ({ id })) }];
 
 test('没装 CodeAgent + 部门 key：8 项会话功能都默认部门 key，PPT 库地图默认 Claude Code 外壳经部门 key', async t => {
+  // 功能运行时会独立检测接口来源。保持真实网关配置与默认选择，只固定工具清单。
+  t.mock.method(require('../core/community-setup'), 'findCommand', kind => ['claude', 'codex'].includes(kind) ? 'C:/mock/' + kind + '.exe' : null);
   const dir = tempDir(t);
   await withKey(dir);
   const b = backends(false);

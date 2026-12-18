@@ -213,6 +213,9 @@ test('单次执行器：自有接口直连（不拉反代），连接经 --setti
 });
 
 test('开箱即用：没装 CodeAgent、启动中心给 Claude Code 选了自有接口，会话功能默认就走它', t => {
+  // 默认文案还会查询接口方式，检测结果要和这里声明的外壳列表一致。
+  t.mock.method(require('../core/community-setup'), 'findCommand', kind => kind === 'claude' ? 'C:/mock/claude.exe' : null);
+  t.mock.method(require('../core/harness-locator'), 'settled', () => true);
   const dir = temp(t);
   const rows = backends.map(b => b.kind === 'codeagent' || b.kind === 'codeagent-lite' ? { ...b, available: false } : b);
   t.mock.method(require('../core/company-api-config'), 'settings', () => ({ claude: { backend: 'api', model: 'own-model' } }));

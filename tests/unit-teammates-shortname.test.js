@@ -18,6 +18,7 @@ async function until(fn, ms = 6000) { const end = Date.now() + ms; while (Date.n
 // 在支持短名的盘（系统盘的用户临时目录）上建一个长名目录，取它的 8.3 短名写法；拿不到短名（卷关了 8.3）就返回 null。
 function shortNameRoot(t) {
   const base = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Temp');
+  fs.mkdirSync(base, { recursive: true }); // 隔离用户首次运行时还没有 AppData/Local/Temp。
   const long = fs.mkdtempSync(path.join(base, 'mate-shortname-longdirectoryname-'));
   t.after(() => fs.rmSync(long, { recursive: true, force: true }));
   const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(New-Object -ComObject Scripting.FileSystemObject).GetFolder('${long.replace(/'/g, "''")}').ShortPath`], { encoding: 'utf8', windowsHide: true });

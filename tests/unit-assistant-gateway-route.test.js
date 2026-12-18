@@ -294,6 +294,8 @@ test('手填模型对非助理功能同样生效（论坛 / PPT），只改这�
 });
 
 test('各功能对接点：论坛 / 分身 / PPT 找页与做页 / 会议 / 文字选网关后，真实调用链建出 Claude Code 网关会话', async t => {
+  // 复用检查会重新探测本机。让它看到和本例建会话时相同的工具，保留实际选型核对。
+  t.mock.method(require('../core/community-setup'), 'findCommand', kind => ['claude', 'codeagent'].includes(kind) ? 'C:/mock/' + kind + '.exe' : null);
   const dir = tempDir(t);
   await withKey(dir);
   const backends = [codeagentRow(true), gatewayRow(true)];

@@ -14,7 +14,8 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-qwen-restart-'));
 process.env.CLAUDE_HUB_DATA_DIR = dataDir;
 test.after(() => { try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* Windows 句柄晚释放 */ } });
 
-const OWN = { companyCli: true, dshBackend: 'api', dshApiBaseUrl: 'http://127.0.0.1:18080/v1', dshApiKey: 'sk-own-test', dshApiModel: 'qwen3-coder' };
+// 这里写磁盘格式，由 getConfig 读取后才得到 dshBackend 等运行时字段。
+const OWN = { acp: { companyApi: { baseURL: 'http://127.0.0.1:18080/v1', apiKey: 'sk-own-test', model: 'qwen3-coder' } } };
 fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify(OWN));
 
 function fakeQwen(dir) {
