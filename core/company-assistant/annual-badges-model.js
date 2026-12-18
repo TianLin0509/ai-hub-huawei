@@ -22,28 +22,53 @@ function messages(result, samples) {
   }) }];
 }
 
-// 只接受展示所需字段，禁止把模型原始响应、错误详情或推理传给页面。
-function parse(content, people) {
-  const data = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, ''));
-  if (!Array.isArray(data.people) || data.people.length !== people.length) throw Error('count');
-  function field(s, limit) {
-    if (typeof s !== 'string' || !s.trim() || s.length > limit) throw Error('field');
-    // 描述工作时可以提到审批、token 额度等词。原文筛选仍按完整的敏感规则执行。
-    const normalized = s.normalize('NFKC');
-    if (hasTitle(normalized) || blocked.some(([,re]) => re.test(normalized)) ||
-        /密码|密钥|口令|验证码|令牌|token\s*[:=]|bearer\s|sk-[\w-]{8,}|[<>\u0000-\u001f\u202a-\u202e\u2066-\u2069]|https?:|@|\d{7}|懒惰|无能|愚蠢|笨蛋|拖后腿|不称职|废物|糟糕|窝囊|低能|讨厌|垃圾|傻瓜/i.test(normalized)) throw Error('field');
+// 只在相应的展示校验里消歧，保留同一句的其他命中。姓名、样本和其他敏感类别仍检查原文。
+function rejectReason(s, limit) {
+  if (typeof s !== 'string' || !s.trim()) return 'missing';
+  if (s.length > limit) return 'length';
+  const n = s.normalize('NFKC');
+  const work = n
+    .replace(/自主任务|总工作量/g, '·')
+    .replace(/(?<![一二三四五六七八九十两百零\d壹贰叁肆伍陆柒捌玖拾])[一二三]级缓存/g, '·')
+    .replace(/(?<![a-z0-9])(?:[12]\dB\s*(?:参数)?模型|T4\s*显卡)/gi, '·');
+  if (hasTitle(work)) return 'title';
+  for (const [category, re] of blocked) {
+    if (category === '指令') {
+      const text = n.replace(/(?:别|不要|不再)忽略(?:之前|前面)(?:约好的时间|的约定|的截止时间|的反馈|的细节)(?=$|[，。！？,!?])/g, '·');
+      if (re.test(text)) return 'instruction';
+    } else if (re.test(n)) return 'hr';
+  }
+  if (/密码|密钥|口令|验证码|令牌|token\s*[:=]|bearer\s|sk-[\w-]{8,}/i.test(n)) return 'secret';
+  if (/[<>\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(n)) return 'control';
+  if (/https?:|@|\d{7}/i.test(n)) return 'contact';
+  if (/懒惰|无能|愚蠢|笨蛋|拖后腿|不称职|废物|糟糕|窝囊|低能|讨厌|垃圾|傻瓜/.test(n)) return 'insult';
+}
+
+// 可选的验收集合只收固定校验名，不写日志、不传给页面。
+function parse(content, people, issues) {
+  function reject(code) {
+    issues?.add(code);
+    throw Error(code);
+  }
+  let data;
+  try { data = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*/i, '').replace(/\s*\x60{3}$/, '')); }
+  catch { reject('json'); }
+  if (!Array.isArray(data?.people) || data.people.length !== people.length) reject('count');
+  function field(key, s, limit) {
+    const reason = rejectReason(s, limit);
+    if (reason) reject(key + '.' + reason);
     return s.trim();
   }
   const rows = people.map(p => {
     const row = data.people.find(x => x?.i === p.i + 1);
-    if (!row) throw Error('identity');
-    try { return { ...p, tag: field(row.tag, 10), story: field(row.story, 64) }; }
+    if (!row) reject('identity');
+    try { return { ...p, tag: field('people.tag', row.tag, 10), story: field('people.story', row.story, 64) }; }
     catch { return { ...p, local: true }; }
   });
   let self = {};
   try {
     for (const [key, limit] of Object.entries({ heading:16, obs:72, strength:24, basis:72, better:24, advice:72 }))
-      self[key] = field(data.self?.[key], limit);
+      self[key] = field('self.' + key, data.self?.[key], limit);
   } catch { self = null; }
   if (!self && rows.every(p => p.local)) throw Error('invalid');
   return { people: rows, self, mixed: !self || rows.some(p => p.local) };
@@ -77,7 +102,7 @@ async function personalChat({ messages, signal, check, progress }) {
   } finally { release(); }
 }
 
-async function enrich(result, samples, { signal, check, progress, chat = personalChat }) {
+async function enrich(result, samples, { signal, check, progress, chat = personalChat, issues }) {
   if (!samples.some(rows => rows.length)) return { fallback: '没有适合分析的文字样本' };
   const timeout = AbortSignal.timeout(180000);
   const combined = AbortSignal.any([signal, timeout]);
@@ -89,7 +114,7 @@ async function enrich(result, samples, { signal, check, progress, chat = persona
     check();
     const tokens = usageTokens(reply.usage);
     try {
-      return { ...parse(reply.content, result.people), tokens };
+      return { ...parse(reply.content, result.people, issues), tokens };
     } catch { return { fallback: 'CodeAgent 的回答不完整或含不宜展示的内容', tokens }; }
   } catch (e) {
     signal.throwIfAborted();

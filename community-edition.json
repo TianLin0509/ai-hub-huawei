@@ -42,9 +42,10 @@
     "sources": []
   },
   "releaseNotes": [
-    "提示被遮挡、分组切换退回主页、卡片高度联动等界面细节修复"
+    "稳定性优化",
+    "【综合优化】问题修复与稳定性优化"
   ],
-  "version": "5.6.363",
+  "version": "5.6.364",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

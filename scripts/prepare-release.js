@@ -60,17 +60,22 @@ async function previousIndex(){
   }
   // 成员迁移版（2026-11-19）：自己改从统一渠道更新，但差量要对着老成员手上的上一版做，所以先看 legacyUpdate。
   // 发行包里的更新配置不写外网地址（只走公司内源）；构建侧另有 .github/release-sources.json（make-public 写入，不进安装包）。
-  const releaseSources=(()=>{try{return JSON.parse(fs.readFileSync(path.join(__dirname,'..','.github','release-sources.json'),'utf8')).sources;}catch{return null;}})();
-  for(const src of ((edition.legacyUpdate||{}).sources||releaseSources||(edition.update||{}).sources||[])){
+  const build=(()=>{try{return JSON.parse(fs.readFileSync(path.join(__dirname,'..','.github','release-sources.json'),'utf8'));}catch{return null;}})();
+  const history=Array.isArray(build?.versions)&&build.versions.length?build.versions.map(version=>({version})):undefined;
+  const buildSources=Array.isArray(build?.sources)?require('./prepare-asar-delta').baselineSources(build.sources,version,history):null;
+  for(const src of ((edition.legacyUpdate||{}).sources||buildSources||(edition.update||{}).sources||[])){
     if(!src||!src.manifest)continue;
     try{
-      const response=await fetch(src.manifest,{cache:'no-store'});
+      const response=await fetch(src.manifest,{cache:'no-store',...(src.expectedVersion?{signal:AbortSignal.timeout(15000)}:{})});
       if(!response.ok)continue;
       const doc=await response.json();
+      const file=doc?.incremental?.file;
+      const safeFile=typeof file==='string'&&/^[A-Za-z0-9._-]{1,120}$/.test(file)&&file!=='.'&&file!=='..';
+      if(src.expectedVersion && (doc?.version!==src.expectedVersion||!safeFile))continue;
       const hit=pick(doc);
-      if(hit){console.log(`上一版文件索引来自 ${src.id||src.manifest} 的 latest.json（${hit.index.length} 个文件）`);return {...hit,packageUrl:String(src.files||'').replace('{version}',hit.version)+doc.incremental?.file};}
+      if(hit){console.log(`上一版文件索引来自 ${src.id||src.manifest} 的 latest.json（${hit.index.length} 个文件）`);return {...hit,packageUrl:src.files&&safeFile?String(src.files).replace('{version}',hit.version)+file:null};}
       // 老版本的 latest.json 没有索引：只读它更新包的目录。
-      if(doc&&doc.version&&doc.incremental&&doc.incremental.file&&/^\d+\.\d+\.\d+$/.test(String(doc.version))&&compareVersions(doc.version,version)<0){
+      if(doc&&doc.version&&safeFile&&/^\d+\.\d+\.\d+$/.test(String(doc.version))&&compareVersions(doc.version,version)<0){
         const base=String(src.files||'').replace('{version}',doc.version);
         if(base){
           const index=await indexFromPackage(base+doc.incremental.file);

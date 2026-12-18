@@ -4,11 +4,41 @@ const assert = require('node:assert/strict');
 const fs = require('fs'), os = require('os'), path = require('path'), zlib = require('zlib'), crypto = require('crypto');
 const { createAsarDelta, applyAsarDelta } = require('../core/app-update/asar-delta');
 const { packPayload, unpackPayload, sha256, verifyLocalFiles, ASAR_CAPABILITY } = require('../core/app-update/payload');
-const { prepareDelta } = require('../scripts/prepare-asar-delta');
+const { prepareDelta, baselineSources } = require('../scripts/prepare-asar-delta');
 const manifestLib = require('../core/app-update/manifest');
 const runtime = { electron: '41.2.0', native: {} };
 manifestLib.currentRuntime = () => runtime;
 const { createAppUpdateController } = require('../main/app-update-controller');
+
+test('prefer the preceding build tag even when the latest alias remains at 5.6.107', () => {
+  const root = 'https://build.example.invalid/project/releases/';
+  const current = { manifest: root + 'latest/download/latest.json', files: root + 'download/v{version}/' };
+  const sorted = ['5.6.364','5.6.363','5.6.362','5.6.361','5.6.107'].map(version => ({ version }));
+  const [prior, earlier, original] = baselineSources([current], '5.6.363', sorted);
+  assert.equal(earlier.expectedVersion, '5.6.361');
+  assert.equal(prior.expectedVersion, '5.6.362');
+  assert.equal(prior.manifest, root + 'download/v5.6.362/latest.json');
+  assert.strictEqual(original, current);
+  assert.equal(original.manifest, root + 'latest/download/latest.json');
+  assert.equal(baselineSources([current], '6.0.0', sorted)[0].expectedVersion, '5.6.364');
+});
+
+test('a missing tag gets one lower candidate before the original source, across a major release', () => {
+  const root = 'https://build.example.invalid/project/releases/';
+  const src = { manifest: root + 'latest/download/latest.json', files: root + 'download/v{version}/' };
+  const history = ['5.6.89','5.6.362','5.6.363','5.6.363','6.0.0','../invalid'].map(version => ({ version }));
+  assert.deepEqual(baselineSources([src], '6.0.0', history).map(x => x.expectedVersion), ['5.6.363','5.6.362',undefined]);
+});
+
+test('unversioned, custom, mixed-host and missing-history build inputs retain the original order', () => {
+  const a = { manifest: 'https://build.example.invalid/feed.json' };
+  const b = { manifest: 'https://a.example.invalid/releases/latest/download/latest.json',
+    files: 'https://b.example.invalid/releases/download/v{version}/' };
+  const c = { ...b, files: b.files.replace('b.example', 'a.example') };
+  assert.deepEqual(baselineSources([a, b], '5.6.363', [{ version: '5.6.362' }]), [a,b]);
+  assert.deepEqual(baselineSources([a, b, c], '5.6.363', []), [a,b,c]);
+  assert.deepEqual(baselineSources([c], '5.6.363', [{ version: '5.6.363' }]), [c]);
+});
 
 function asar(files) {
   let offset = 0; const rows = {}, data = [];

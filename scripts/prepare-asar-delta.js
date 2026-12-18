@@ -2,6 +2,26 @@
 const fs = require('fs');
 const zlib = require('zlib');
 const { sha256, packPayload } = require('../core/app-update/payload');
+const { compareVersions } = require('../core/app-update/manifest');
+const { loadHistory } = require('../core/app-update/release-history');
+
+// A build marked as a prerelease does not advance the host's "latest" alias.
+// Prefer the preceding recorded tag on the same build host, then retain the
+// configured source order. The source list is build-only, never a client feed.
+function baselineSources(sources, version, history = loadHistory()) {
+  const previous = [...new Set(history.map(entry => entry?.version).filter(v =>
+    typeof v === 'string' && /^\d+\.\d+\.\d+$/.test(v) && compareVersions(v, version) < 0))]
+    .sort((a, b) => compareVersions(b, a)).slice(0, 2);
+  if (!previous.length) return sources;
+  return sources.flatMap(src => {
+    if (typeof src?.manifest !== 'string') return [src];
+    const prefix = src.manifest.match(/^(https:\/\/[^?#]+\/releases\/)latest\/download\/latest\.json$/)?.[1];
+    if (!prefix || src.files !== prefix + 'download/v{version}/') return [src];
+    return previous.map(expectedVersion => ({
+      ...src, manifest: src.files.replace('{version}', expectedVersion) + 'latest.json', expectedVersion
+    })).concat(src);
+  });
+}
 
 // Use the previous *verified complete* payload, never an unverified ASAR or
 // source-tree rebuild. Release index and package must identify the same bytes.
@@ -50,4 +70,4 @@ async function prepareDelta(resources, outFile, { previous, localPackage = proce
   }
 }
 
-module.exports = { prepareDelta };
+module.exports = { prepareDelta, baselineSources };
