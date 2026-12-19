@@ -64,13 +64,21 @@ test('门户组一直在：功能开着、0 条或今天还没简报时显示「
   assert.ok(m.open.some(x => x.src === 'portal' && x.title === '门户待办 2 条'), '没有简报时门户条目从状态接口的 portalItems 来');
 });
 
-test('门户读取计时器：页面关了就清掉，重开时按状态重开', () => {
+test('门户读取计时器：页面关了就清掉，重开时按状态重开', async () => {
   const src = pageSrc();
   const at = src.indexOf('  function close() {');
   const close = src.slice(at, src.indexOf('  nav();', at));
   assert.match(close, /clearInterval\(w3Ticker\); w3Ticker = null;/);
   assert.match(src, /const busy = !!\(page && !page\.hidden && \(w3ui\.busy \|\| w3ui\.st\?\.syncing\)\);/);
-  assert.match(src, /async function load\(\) \{[^\n]*render\(\); syncW3Ticker\(\); \}/);
+  // 登录确认可能稍后补简报。每次 load 仍应先刷新门户，再渲染并同步计时器。
+  const body = src.match(/^  async function load\(\) \{[\s\S]*?^  \}/m)?.[0];
+  assert.ok(body);
+  const calls = [];
+  const env = { initialBrief: null, data: null, page: { hidden: false }, document: { visibilityState: 'visible' },
+    call: async () => ({}), loadW3: async () => { await Promise.resolve(); calls.push('portal'); },
+    render: () => calls.push('render'), syncW3Ticker: () => calls.push('timer') };
+  await require('node:vm').runInNewContext(body + '\nload()', env);
+  assert.deepEqual(calls, ['portal', 'render', 'timer']);
 });
 
 test('briefView：补齐人名换掉简报后门户栏仍在（门户栏在补名之后加）', async () => {

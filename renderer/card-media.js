@@ -290,7 +290,12 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
 
   function frameCall(key, message) {
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { frameJobs.delete(key); reject(new Error('画图超时')); }, MERMAID_TIMEOUT_MS);
+      const timer = setTimeout(() => {
+        frameJobs.delete(key);
+        const error = new Error('画图超时');
+        if (key === 'ready') error.code = 'MERMAID_FRAME_NOT_READY';
+        reject(error);
+      }, MERMAID_TIMEOUT_MS);
       frameJobs.set(key, { resolve, reject, timer });
       if (message) mermaidFrame.contentWindow.postMessage(message, '*');
     });
@@ -308,6 +313,8 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       const ready = frameCall('ready');
       frame.src = pathToFileURL(nodePath.join(__dirname, 'card-mermaid-frame.html')).href;
       (doc.body || doc.documentElement).appendChild(frame);
+      // 只在首次创建时取一次尺寸，让后台页在加载脚本前排好框架，不依赖下一帧。
+      frame.getBoundingClientRect();
       return ready;
     }).then(() => {
       const code = require('node:fs').readFileSync(nodePath.join(__dirname, 'vendor', 'mermaid', 'mermaid.min.js'), 'utf8');
@@ -351,7 +358,11 @@ function createCardMedia({ document: doc, window: win, getCwd = () => null, copy
       if (risk) throw new Error(risk);
       return drawMermaid(source, theme);
     });
-    const settled = job.then(value => ({ ok: true, theme, ...value }), error => ({ ok: false, error: String(error?.message || error).split('\n')[0].slice(0, 160) }));
+    const settled = job.then(value => ({ ok: true, theme, ...value }), error => {
+      // 框架没就绪与源码无关。本次仍显示源码，下次打开相同内容时可重新建框架。
+      if (error?.code === 'MERMAID_FRAME_NOT_READY' && mermaidCache.get(key) === settled) mermaidCache.delete(key);
+      return { ok: false, error: String(error?.message || error).split('\n')[0].slice(0, 160) };
+    });
     remember(mermaidCache, key, settled, 100);
     return settled;
   }

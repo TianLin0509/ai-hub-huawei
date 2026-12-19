@@ -173,3 +173,44 @@ test('预览文件里手写的 data-action 被剥掉，触发不了拉网络图�
   assert.match(preview, /const PREVIEW_SANITIZE = \{ FORBID_ATTR: \['data-action'\] \};/);
   assert.equal((preview.match(/DOMPurify\.sanitize\(marked\.(?:parser\(tokens\)|parse\(result\.content\)), PREVIEW_SANITIZE\)/g) || []).length, 2, '预览 Markdown 两条渲染路径都剥');
 });
+
+test('画图框架有尺寸后才报告就绪，已经排版则不等待，后续缩放不重复通知', () => {
+  const script = read('renderer/card-mermaid-frame.html').match(/<script>([\s\S]*?)<\/script>/)[1];
+  for (const sized of [false, true]) {
+    const events = new EventTarget();
+    const posted = [];
+    const window = Object.assign(events, {
+      innerWidth: sized ? 1600 : 0, innerHeight: sized ? 1200 : 0,
+      parent: { postMessage: msg => posted.push(msg.type) },
+    });
+    require('node:vm').runInNewContext(script, { window });
+    assert.deepEqual(posted, sized ? ['ready'] : []);
+    for (const [w, h] of [[1600, 0], [0, 1200], [1600, 1200], [1366, 768]]) {
+      window.innerWidth = w;
+      window.innerHeight = h;
+      events.dispatchEvent(new Event('resize'));
+      assert.deepEqual(posted, sized || (w && h) ? ['ready'] : []);
+    }
+  }
+});
+
+test('首次绘图框架未就绪超时后，再打开相同有效源码会重建框架', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const doc = { body: el('body'), createElement(tag) {
+    const node = el(tag);
+    if (tag === 'iframe') node.getBoundingClientRect = () => ({ width: 0, height: 0 });
+    return node;
+  } };
+  const media = createCardMedia({ document: doc, window: new EventTarget() });
+  const advance = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  for (let i = 0; i < 2; i++) {
+    const body = el('div', 'preview-markdown');
+    body.append(codeBlock('mermaid', 'flowchart TD\n  A[开始] --> B{判断}\n  B -->|是| C[处理]\n  B -->|否| D[结束]'));
+    media.processMarkdown(body);
+    await advance(610);
+    assert.equal(doc.body.children.length, 1, '上次超时不应作为本张图的结果');
+    await advance(20010);
+    assert.equal(doc.body.children.length, 0);
+    assert.match(body.querySelector('.card-mermaid-note').textContent, /按源码显示.*超时/);
+  }
+});

@@ -318,10 +318,16 @@ function createSessionContextMenuController({
             const result = await ipcRenderer.invoke('suspend-meeting', sid);
             if (!result?.ok || !result.meetingDormant) {
               const blocked = (result?.blocked || []).map(item => {
-                const name = sessions.get(item.sessionId)?.title || item.sessionId;
+                const index = meeting.subSessions?.indexOf(item.sessionId) ?? -1;
+                const title = sessions.get(item.sessionId)?.title;
+                const name = title?.match(/^成员\s*\d+(?= · |$)/)?.[0] || title || (index >= 0 ? '成员 ' + (index + 1) : item.sessionId);
+                if (item.error === 'native-session-id-missing') {
+                  return name + ' 还没就绪（可能正在启动、回答或需要登录确认），请查看该成员，就绪后再试';
+                }
                 return name + '：' + (item.message || item.error);
               }).join('；');
-              showNotice(blocked ? '部分成员未能休眠：' + blocked : (result?.message || '会议室休眠失败，请稍后重试。'));
+              const prefix = result?.suspended?.length ? '部分成员未能休眠：' : '未休眠任何成员：';
+              showNotice(blocked ? prefix + blocked : (result?.message || '会议室休眠失败，请稍后重试。'));
             }
           } catch (error) {
             showNotice('会议室休眠失败：' + (error?.message || String(error)));

@@ -43,9 +43,11 @@
   },
   "releaseNotes": [
     "问题修复与体验优化",
-    "【功能与体验】问题修复与稳定性优化"
+    "【文件预览】问题修复与稳定性优化",
+    "【功能与体验】问题修复与稳定性优化",
+    "【综合优化】问题修复与稳定性优化"
   ],
-  "version": "5.6.368",
+  "version": "5.6.369",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

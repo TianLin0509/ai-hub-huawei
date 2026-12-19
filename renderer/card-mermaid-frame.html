@@ -46,7 +46,14 @@
       .then(function () { return window.mermaid.render(data.id, data.source); })
       .then(function (result) { reply({ ok: true, svg: result.svg }); }, fail);
   });
-  window.parent.postMessage({ type: 'ready', ok: true }, '*');
+  // 后台首次打开时框架可能还是 0 × 0，此时 SVG 的文字和连线都量不到尺寸。
+  function reportReady() {
+    if (!window.innerWidth || !window.innerHeight) return;
+    window.removeEventListener('resize', reportReady);
+    window.parent.postMessage({ type: 'ready', ok: true }, '*');
+  }
+  window.addEventListener('resize', reportReady);
+  reportReady();
 })();
 </script>
 </body>

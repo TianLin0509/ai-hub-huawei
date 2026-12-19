@@ -193,7 +193,7 @@ test('复核走会话也记用量', t => {
   assert.deepEqual(seen, [['reply-review', 'success']], '接口作答（没有会话）不记');
 });
 
-test('助理页打开记录：status 带 page:true 才记，侧栏、头像等其他调用不记；助理页只在开着时带 page:true', () => {
+test('助理页打开记录：status 带 page:true 才记，侧栏、头像等其他调用不记；助理页只在开着时带 page:true', async () => {
   const handlers = new Map(); let noted = 0;
   require('../main/ipc/company-assistant-handlers').registerCompanyAssistantIpc({ handle: (name, fn) => handlers.set(name, fn) },
     { notePageOpen: () => { noted += 1; }, status: () => ({ ok: true }) });
@@ -203,7 +203,18 @@ test('助理页打开记录：status 带 page:true 才记，侧栏、头像等�
   status({}, { page: true });
   assert.equal(noted, 1);
   const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'company-assistant-page.js'), 'utf8');
-  assert.match(src, /async function load\(\) \{ data = await call\('status', \{ page: !!page && !page\.hidden/);
+  // 运行页面实际的 load，检查传给同一 IPC 的 page 值，不依赖函数的换行和首条语句。
+  const body = src.match(/^  async function load\(\) \{[\s\S]*?^  \}/m)?.[0];
+  assert.ok(body);
+  const env = { initialBrief: null, data: null, document: {}, loadW3: async () => {}, render() {}, syncW3Ticker() {},
+    call: async (name, args) => { assert.equal(name, 'status'); return status({}, args); } };
+  const load = require('node:vm').runInNewContext(body + '\nload', env);
+  for (const [page, state] of [[null, 'visible'], [{ hidden: true }, 'visible'], [{ hidden: false }, 'hidden'], [{ hidden: false }, 'visible']]) {
+    env.page = page; env.document.visibilityState = state;
+    const before = noted;
+    await load();
+    assert.equal(noted - before, page && !page.hidden && state === 'visible' ? 1 : 0);
+  }
 });
 
 // ---- 每日 AI 简报默认关（2026-12-10 方向调整）；定时复核并进「AI 复核等你回复」一个开关，默认开（2026-12-12） ----

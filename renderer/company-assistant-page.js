@@ -110,6 +110,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   const { queryRows, refreshNotice } = require('./company-assistant-query-status');
   const { renderMessageBody } = require('./conversation-message-view');
   let page = null, data = null, timer = null, tick = null, sending = false, gate = null, firstPaint = true, briefRunning = false;
+  let initialBrief = null; // 只在这一次打开期间等首次登录确认，关页或用户自己生成就取消。
   // 门户待办读取状态（2026-12-10 门户页删除后搬到「待办」Tab 的门户组）：st 是 company-w3:status，w3 是 w3 登录中心状态，busy 是这页发起的读取。
   const PT = require('./company-assistant-portal');
   const w3ui = { st: null, w3: null, busy: null, draft: '', domainErr: '' };
@@ -134,6 +135,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     : '<span class="ca-needs-setup">需要先配置：没检测到 CodeAgent，也没接部门 API，问题没法送出去。</span><button type="button" class="ca-btn small primary" data-hub-err-act="known:codeagent-oneclick">一键安装 CodeAgent</button><button type="button" class="ca-btn small" data-hub-err-act="known:open-company-api">接部门 API</button>');
   // 「现在生成」与打开页面时的自动生成共用：生成期间「今天」栏显示等待说明，而不是「还没生成」。
   async function generateBrief(auto = false) {
+    initialBrief = null;
     if (briefRunning) return;
     briefRunning = true; render();
     // auto：打开页面时自动补的，按后台处理（「每日 AI 简报」关着就只排规则清单，不调模型）
@@ -782,7 +784,18 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     try { const st = await ipcRenderer.invoke('company-w3:status'); w3ui.st = st && st.ok !== false ? st : null; } catch { w3ui.st = null; }
     if (w3ui.st) { try { w3ui.w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3ui.w3 = null; } }
   }
-  async function load() { data = await call('status', { page: !!page && !page.hidden && document.visibilityState === 'visible' }); await loadW3().catch(() => {}); render(); syncW3Ticker(); } // 助理页在屏幕上可见时告诉后台「在用」（最小化/收托盘不算，7 天没打开则后台取数降到 30 分钟）
+  async function load() {
+    const opening = initialBrief;
+    // 收到托盘或最小化时不计入「在用」。
+    data = await call('status', { page: !!page && !page.hidden && document.visibilityState === 'visible' });
+    await loadW3().catch(() => {}); render(); syncW3Ticker();
+    if (!opening?.waiting || opening !== initialBrief) return;
+    if (data.brief || !data.cliFound || page.hidden || !gate.isOn()) { initialBrief = null; return; }
+    if (data.auth?.state === 'unknown') return;
+    if (connectionState(data).kind !== 'online') { initialBrief = null; return; }
+    // 登录可能比打开助理晚到，用同一套状态通知补一次；最小化就等恢复后的状态。
+    if (pageInUse()) void generateBrief(true).catch(error => showMessage?.('简报生成失败：' + error.message));
+  }
   // 门户读取中：每秒更新「已用 N 秒」，不整栏重画。页面关着不计时（close() 会清掉）。
   function syncW3Ticker() {
     const busy = !!(page && !page.hidden && (w3ui.busy || w3ui.st?.syncing));
@@ -872,7 +885,8 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   // detail = { source, action?, prompt?, noticeId?, sessionId? }。打开助理页；action 对上小标签就等于点那个标签，
   // 否则把 prompt 填进输入框（输入框里已有内容不覆盖）；noticeId 对应的提醒在「今天」栏里高亮并滚到眼前。
   async function fromPet(detail = {}) {
-    await open();
+    // 设置只依赖助理状态。分身或桌宠跳过来时，简报仍照常生成，不让它挡住面板。
+    await open({ backgroundBrief: !!detail.settingsTab });
     // 桌宠右键「桌宠设置…」「更多形象…」：直接打开设置的对应分页。助理没开时只揭开设置，不启动助理。
     if (detail.settingsTab) {
       if (gate && !gate.isOn()) { gate.peek(); await load().catch(() => {}); }
@@ -1606,7 +1620,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   }
 
   const onResize = () => place();
-  async function open() {
+  async function open(options) {
     build(); closeOtherPanels();
     window.__companyRoomsHide?.();
     window.__companyMeetingHide?.(); window.__assistantHide?.(); window.__wirelessHide?.(); window.__companyForumHide?.(); window.__companyAttendanceHide?.(); window.__companyW3Hide?.(); window.__profileHide?.();
@@ -1618,7 +1632,7 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     const btn = nav(); btn?.classList.add('active'); btn?.classList.remove('has-unread');
     window.addEventListener('resize', onResize);
     clearInterval(timer); timer = null;
-    if (await gate.check()) await startData();
+    if (await gate.check()) await startData(options);
   }
   // 「助理页在用」（包1）＝窗口可见（real-visibility：未最小化、未收托盘）、助理页是当前页、助理开着；
   // 任何一条不满足就立即报 open:false，主进程据此停预开、停窗口外的登录核对。全屏浮层遮挡不算离开。
@@ -1634,10 +1648,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   document.addEventListener('visibilitychange', () => { const was = viewSent; reportView(); if (!was && viewSent) void load().catch(() => {}); });
   // 在助理页里关掉助理（页头「关闭」或设置菜单）：停掉页面轮询并报关（门禁先重画，这里下一拍再看）。
   window.addEventListener('hub-optional-features', () => setTimeout(() => {
-    if (gate && !gate.isOn()) { clearInterval(timer); timer = null; clearInterval(tick); tick = null; }
+    if (gate && !gate.isOn()) { clearInterval(timer); timer = null; clearInterval(tick); tick = null; initialBrief = null; }
     reportView();
   }, 0));
-  async function startData() {
+  async function startData(options) {
     if (!page || page.hidden) return;
     // 开启后才测 CodeAgent（未开启的提示层不读任何数据）；结果出来后重画输入框状态。
     void codeagentPref.refresh(ipcRenderer).then(() => { if (page && !page.hidden && data) render(); }).catch(() => {});
@@ -1647,13 +1661,25 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     reportView(true);
     clearInterval(timer); timer = setInterval(() => { if (!pageInUse()) return; reportView(true); void load().catch(() => {}); }, 20000);
     clearInterval(tick); tick = setInterval(tickElapsed, 1000);
+    const opening = initialBrief = { waiting: false };
     try {
       await load();
+      if (opening !== initialBrief || page.hidden || !gate.isOn()) return;
+      if (!data.brief && data.cliFound && data.auth?.state === 'unknown') {
+        opening.waiting = true;
+        return;
+      }
+      initialBrief = null;
       // 打开页面时今天还没有简报：当场生成（工作日、非工作日都可以手动看）。
-      if (!data.brief && connectionState(data).kind === 'online') await generateBrief(true);
+      if (!data.brief && connectionState(data).kind === 'online') {
+        if (options?.backgroundBrief) {
+          void generateBrief(true).catch(error => showMessage?.('简报生成失败：' + error.message));
+        } else await generateBrief(true);
+      }
     } catch (error) { showMessage?.('助理状态读取失败：' + error.message); }
   }
   function close() {
+    initialBrief = null;
     badges?.close(); badges = null;
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('company-assistant-page-open');

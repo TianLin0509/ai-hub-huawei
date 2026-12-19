@@ -93,6 +93,27 @@ test('复核 P0 顶栏 ✕：有成员没休眠（没绑会话、卡片还在答
   assert.equal(problems.length, 2);
 });
 
+test('右键休眠会议室区分全员未动和部分成功，指出需要查看的成员', async () => {
+  const { mm, sm, meeting, ipc } = room('群聊休眠核验');
+  const sessions = new Map();
+  for (const id of ['a', 'b', 'c']) {
+    member(mm, sm, meeting.id, id, id === 'c' ? { codeagentIdentityPending: true } : { ccSessionId: 'cc-' + id });
+    sessions.set(id, { title: id === 'c' ? '成员 3 · 群聊 · 休眠核验' : id });
+  }
+  let clickClose, notice, result = ipc['suspend-meeting'](null, meeting.id);
+  const btn = { dataset: { action: 'close' }, addEventListener: (_, fn) => { clickClose = fn; } };
+  const menu = require('../renderer/context-menus').createSessionContextMenuController({
+    document: { addEventListener() {} }, window: {}, sessions, meetings: { [meeting.id]: mm.getMeeting(meeting.id) },
+    contextMenuEl: { style: {}, querySelector: () => null, querySelectorAll: () => [btn] },
+    requestAnimationFrameFn() {}, ipcRenderer: { invoke: () => result }, notify: text => { notice = text; } });
+  menu.init();
+  menu.open(meeting.id, 0, 0); await clickClose();
+  assert.match(notice, /^未休眠任何成员：成员 3 还没就绪.*登录.*就绪后再试/);
+  result = { ok: true, suspended: ['a'], blocked: [{ sessionId: 'b', message: '结束失败' }] };
+  menu.open(meeting.id, 0, 0); await clickClose();
+  assert.equal(notice, '部分成员未能休眠：b：结束失败');
+});
+
 test('复核 P1 删除确认框：人数按成员名单算（没标题的也算）、指向真实菜单名；正文含 active writer 也不被改写；老会议室写「会议室」', () => {
   const del = require('../renderer/groupchat-delete.js');
   const sessions = new Map([['x1', { title: '甲' }], ['x2', { title: '' }], ['x3', {}]]);

@@ -241,10 +241,10 @@ test('包1 接线：助理页在用＝窗口可见＋助理页当前＋助理开
   assert.match(page, /const pageInUse = \(\) => !!page && !page\.hidden && !document\.hidden && \(!gate \|\| gate\.isOn\(\)\);/);
   assert.match(page, /invoke\('company-assistant:page-view', \{ open: inUse \}\)/);
   assert.match(page, /document\.addEventListener\('visibilitychange', \(\) => \{ const was = viewSent; reportView\(\);/, '窗口收起/恢复立即报');
-  const gateOff = page.slice(page.indexOf("window.addEventListener('hub-optional-features'"), page.indexOf('async function startData()'));
-  assert.match(gateOff, /if \(gate && !gate\.isOn\(\)\) \{ clearInterval\(timer\); timer = null; clearInterval\(tick\); tick = null; \}/, '页内关助理停轮询');
+  const gateOff = page.slice(page.indexOf("window.addEventListener('hub-optional-features'"), page.indexOf('async function startData('));
+  assert.match(gateOff, /if \(gate && !gate\.isOn\(\)\) \{ clearInterval\(timer\); timer = null; clearInterval\(tick\); tick = null; initialBrief = null; \}/, '页内关助理停轮询并取消首次简报');
   assert.match(gateOff, /reportView\(\);/);
-  const startData = page.slice(page.indexOf('async function startData()'), page.indexOf('function close()'));
+  const startData = page.slice(page.indexOf('async function startData('), page.indexOf('function close()'));
   assert.match(startData, /timer = setInterval\(\(\) => \{ if \(!pageInUse\(\)\) return; reportView\(true\);/, '最小化/收托盘时心跳不续期');
   const close = page.slice(page.indexOf('function close()'), page.indexOf('nav();', page.indexOf('function close()')));
   assert.match(close, /reportView\(\);/);
