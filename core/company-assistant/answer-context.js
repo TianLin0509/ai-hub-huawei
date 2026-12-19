@@ -181,6 +181,8 @@ function prepBlock(snapshot, q, { now, settings }) {
   const since = sinceOf(now, settings), msgs = allMessages(snapshot).filter(m => !m.at || m.at >= since), mails = snapshot.mails || [];
   const blocks = target.map(m => {
     const ws = terms(m.subject).filter(w => w.length >= 2);
+    // 没有检索词时，最低命中数会变为 0，使每条消息和邮件都入选。
+    if (!ws.length) return meetingLine(m, now) + '\n  （会议标题缺少可检索的关键词，未关联消息或邮件）';
     const score = (...texts) => { const t = norm(texts.join(' ')); return ws.reduce((s, w) => s + (t.includes(w) ? 1 : 0), 0); };
     const relMsgs = msgs.map(x => ({ x, s: score(x.text, x.convName) })).filter(r => r.s >= Math.min(2, ws.length)).sort((a, b) => b.s - a.s || (b.x.at || 0) - (a.x.at || 0)).slice(0, 6);
     const relMails = mails.map(x => ({ x, s: score(x.subject, x.preview) })).filter(r => r.s >= Math.min(2, ws.length)).sort((a, b) => b.s - a.s).slice(0, 3);

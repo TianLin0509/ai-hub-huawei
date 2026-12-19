@@ -302,6 +302,78 @@ test('会话层：断线期间卡片显示「正在重连（第 N 次）」，�
   await until(() => [...session.items.values()].some(item => item.type === 'agentMessage' && /收到：第二句/.test(item.text || '')), '重连后第二轮回答', 20000);
 });
 
+test('退出竞态：关主窗口时本机 SSH 仍在退出，远端善后不能漏发或重复发送', async t => {
+  let finishLocal;
+  const closing = new Promise(resolve => { finishLocal = resolve; });
+  const tree = t.mock.method(serve, 'killTree', () => closing);
+  const calls = [];
+  const host = remote.createRemoteHost({
+    target: 'me@host.invalid', dir: '/srv', sshPath: 'ssh',
+    spawnImpl(command, args, opts) {
+      const child = new (require('node:events').EventEmitter)();
+      child.unref = () => {};
+      calls.push({ command, args, opts });
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    },
+  });
+  const stop = t.mock.method(host, 'stop');
+  const gen = { pid: 43210, port: 38671, token: 'a1'.repeat(32) };
+  host.generations.push(gen);
+  host.proc = { pid: 0 };
+  host.release(); // 退出前逐个收会话，此时本地关闭还没有完成。
+  const pending = stop.mock.calls[0].result;
+  try {
+    assert.ok(remote.listHosts().includes(host));
+    assert.equal(tree.mock.callCount(), 1);
+    host.stopSync(); // will-quit
+    host.stopSync();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].args, remote.cleanupArgs({ target: host.target, ...gen }));
+    assert.equal(calls[0].opts.windowsHide, true);
+    assert.equal(calls[0].opts.stdio, 'ignore');
+    assert.equal(host.generations.length, 0);
+  } finally { finishLocal(); await pending; }
+  assert.equal(calls.length, 1);
+  assert.equal(tree.mock.callCount(), 1);
+  assert.ok(!remote.listHosts().includes(host));
+});
+
+test('退出竞态：仅密码登录或无待收记录时，不额外拨 SSH', () => {
+  for (const passwordOnly of [true, false]) {
+    let launches = 0;
+    const host = remote.createRemoteHost({ target: 'me@host.invalid', dir: '/srv', sshPath: 'ssh',
+      spawnImpl: () => { launches++; return { unref() {} }; } });
+    host._password = () => passwordOnly ? 'test-only' : '';
+    host.stopped = true;
+    if (passwordOnly) host.generations.push({ pid: 43210, port: 38671, token: 'b2'.repeat(32) });
+    host.stopSync();
+    assert.equal(launches, 0);
+    assert.ok(!remote.listHosts().includes(host));
+  }
+});
+
+test('退出竞态：主窗口已关，等正在退出的 SSH 完成，有界等待超时也不重复停止', async t => {
+  assert.equal(await remote.waitForRemoteStops(3000), true);
+  let finishLocal;
+  const closing = new Promise(resolve => { finishLocal = resolve; });
+  const tree = t.mock.method(serve, 'killTree', () => closing);
+  const host = remote.createRemoteHost({ target: 'me@host.invalid', dir: '/srv', sshPath: 'ssh',
+    spawnImpl: () => { throw new Error('本例无远端进程'); } });
+  host.proc = { pid: 0 };
+  host.release();
+  try {
+    assert.equal(await remote.waitForRemoteStops(20), false);
+    assert.equal(tree.mock.callCount(), 1);
+    const pending = remote.waitForRemoteStops(3000);
+    finishLocal();
+    assert.equal(await pending, true);
+    assert.equal(await remote.waitForRemoteStops(20), true);
+    assert.equal(tree.mock.callCount(), 1);
+    assert.ok(!remote.listHosts().includes(host));
+  } finally { finishLocal(); await host.stop(); }
+});
+
 test('误杀防护：进程号读到换行才算完整；Hub 退出只结束自己的 ssh 进程树，不按端口找占用者', () => {
   assert.equal(remote.parseHubPid('__HUB_PID__432'), 0, '分块截断时不认');
   assert.equal(remote.parseHubPid('__HUB_PID__43210\r\nserve…'), 43210);

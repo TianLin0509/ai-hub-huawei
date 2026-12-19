@@ -29,7 +29,7 @@ const DEFAULTS = Object.freeze({ auto: true, lastCheckinDate: '', tryDate: '', t
   balanceQuota: null, usedQuota: null, balanceAt: 0, lastCode: '', lastManualAt: 0, balanceCode: '' });
 function readState(dataDir) {
   try {
-    const raw = JSON.parse(fs.readFileSync(stateFile(dataDir), 'utf8'));
+    const raw = JSON.parse(fs.readFileSync(stateFile(dataDir), 'utf8').replace(/^\uFEFF/, ''));
     const out = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) {
       if (!raw || !Object.prototype.hasOwnProperty.call(raw, k)) continue;
@@ -103,6 +103,10 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
   // 把一趟 accountCheckin 的结果记进状态（自动、手动共用）。
   function absorb(r, { checkin }) {
     const today = localDate(now());
+    // 网关未开放时保留当天的调度标记。之后若手动复查失败，不能把它抹成“今天已签”。
+    const disabled = state.lastCode === 'checkin_disabled';
+    const confirmed = state.lastCheckinDate === today && !disabled;
+    if (checkin && disabled && state.lastCheckinDate !== today) state.lastCheckinDate = '';
     if (r && r.ok) {
       if (r.account) { state.balanceQuota = r.account.quota; state.usedQuota = r.account.usedQuota; state.balanceAt = now(); state.balanceCode = ''; }
       const c = r.checkin;
@@ -111,53 +115,74 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
           state.lastCheckinDate = today;
           if (!c.already && c.quota != null) { state.lastAwardQuota = c.quota; state.lastAwardDate = today; }
           state.lastCode = '';
-        } else if (c.enabled === false) { state.lastCheckinDate = today; state.lastCode = 'checkin_disabled'; }
+        } else if (c.enabled === false) {
+          state.lastCheckinDate = today;
+          state.lastCode = confirmed ? '' : 'checkin_disabled';
+        }
         else state.lastCode = c.code || 'failed';
       }
     } else if (checkin) state.lastCode = (r && r.code) || 'failed';
     else state.balanceCode = (r && r.code) || 'failed';
+    if (checkin && disabled && state.lastCheckinDate === today && !r?.checkin?.done) state.lastCode = 'checkin_disabled';
     save();
   }
 
-  // 自动签到一拍：先只看本地状态，必要时才探内网、开 Edge。返回 { ran, skipped }（给单测和日志用）。
-  async function tick(reason = 'timer') {
-    if (running) return { ran: false, skipped: 'running' };
+  // 余额和签到共用浏览器，但读余额的结果不能当作签到回执。
+  function request(checkin) {
+    const promise = (async () => {
+      let r;
+      try { r = await run({ checkin }); } catch { r = { ok: false, code: 'failed' }; }
+      absorb(r, { checkin });
+      return r;
+    })().finally(() => { running = null; emit(); });
+    running = { checkin, promise };
+    return promise;
+  }
+
+  function autoSkip() {
+    if (running) return 'running';
     state = readState(dataDir);
     const today = localDate(now());
-    if (!state.auto) return { ran: false, skipped: 'off' };
-    if (state.lastCheckinDate === today) return { ran: false, skipped: 'done' };
-    if (state.tryDate === today && state.tries >= MAX_TRIES) return { ran: false, skipped: 'exhausted' };
-    if (state.tryDate === today && now() - (state.lastTryAt || 0) < RETRY_GAP_MS) return { ran: false, skipped: 'backoff' };
-    if (!owns()) return { ran: false, skipped: 'no_account' };
+    if (stopped || !state.auto) return 'off';
+    if (state.lastCheckinDate === today) return 'done';
+    if (state.tryDate === today && state.tries >= MAX_TRIES) return 'exhausted';
+    if (state.tryDate === today && now() - (state.lastTryAt || 0) < RETRY_GAP_MS) return 'backoff';
+    return owns() ? '' : 'no_account';
+  }
+
+  // 探测内网期间可能退出、关闭开关、移除账号，或由别的入口完成签到。
+  async function tick(reason = 'timer') {
+    let skipped = autoSkip();
+    if (skipped) return { ran: false, skipped };
     if (!(await reachable())) return { ran: false, skipped: 'offline' };
+    skipped = autoSkip();
+    if (skipped) return { ran: false, skipped };
+    const today = localDate(now());
     // 先记「今天试过一次」再开 Edge：中途崩了也不会在下次启动时连着再试。
     if (state.tryDate !== today) { state.tryDate = today; state.tries = 0; }
     state.tries += 1; state.lastTryAt = now(); save();
-    running = (async () => {
-      let r;
-      try { r = await run({ checkin: true }); } catch (e) { r = { ok: false, code: 'failed' }; }
-      absorb(r, { checkin: true });
-      logger.info?.(`[ascend-checkin] 自动签到（${reason}）：${r && r.ok && r.checkin && r.checkin.done ? '完成' : '未成 ' + state.lastCode}`);
-      return r;
-    })();
-    try { await running; } finally { running = null; emit(); }
+    const r = await request(true);
+    logger.info?.(`[ascend-checkin] 自动签到（${reason}）：${r && r.ok && r.checkin && r.checkin.done ? '完成' : '未成 ' + state.lastCode}`);
     return { ran: true };
   }
 
-  // 「立即签到」：用户点的，不受每日自动次数限制，但 1 分钟内重复点只回上一次的状态（防连点触发网关登录限流）。
+  // 「立即签到」不受每日自动次数限制，1 分钟内重复点只回状态。
   async function checkinNow() {
-    if (running) { await running.catch(() => {}); return { ...view(), ok: state.lastCode === '' }; }
-    state = readState(dataDir);
-    if (now() - (state.lastManualAt || 0) < MANUAL_COOLDOWN_MS) return { ...view(), ok: false, code: 'cooldown', message: '刚签过，请 1 分钟后再试。' };
-    state.lastManualAt = now(); save();
+    while (running && !running.checkin) await running.promise;
+    // 旧窗口可能仍显示已被移除的免费来源。关闭自动签到不影响有账号的手动操作。
+    if (stopped || !owns()) return { ...view(), ok: false, code: 'unavailable', message: '未执行签到，请确认模型网关账号仍可用。' };
     let r;
-    running = (async () => { try { return await run({ checkin: true }); } catch { return { ok: false, code: 'failed' }; } })();
-    try { r = await running; } finally { running = null; }
-    absorb(r, { checkin: true });
-    emit();
+    if (running) r = await running.promise;
+    else {
+      state = readState(dataDir);
+      if (now() - (state.lastManualAt || 0) < MANUAL_COOLDOWN_MS) return { ...view(), ok: false, code: 'cooldown', message: '距离上次尝试不足 1 分钟，请稍后重试。' };
+      state.lastManualAt = now(); save();
+      r = await request(true);
+    }
     const c = r && r.checkin;
     const ok = !!(r && r.ok && c && (c.done || c.enabled === false));
-    return { ...view(), ok, code: ok ? '' : state.lastCode, message: ok ? '' : (r && r.message) || free().MESSAGES[state.lastCode] || free().MESSAGES.failed,
+    const code = ok ? (!c.done && c.enabled === false ? 'checkin_disabled' : '') : r?.code || c?.code || 'failed';
+    return { ...view(), ok, code, message: ok ? '' : r?.message || free().MESSAGES[code] || free().MESSAGES.failed,
       already: !!(c && c.already) };
   }
 
@@ -166,13 +191,9 @@ function createAscendCheckin({ dataDir, hasAccount = null, reachable = defaultRe
     state = readState(dataDir);
     const age = now() - (state.balanceAt || 0);
     if (age < (force ? MANUAL_COOLDOWN_MS : BALANCE_COOLDOWN_MS)) return { ...view(), ok: true, cached: true };
-    if (running) { await running.catch(() => {}); return { ...view(), ok: true }; }
-    let r;
-    running = (async () => { try { return await run({ checkin: false }); } catch { return { ok: false, code: 'failed' }; } })();
-    try { r = await running; } finally { running = null; }
-    absorb(r, { checkin: false });
-    emit();
-    return r && r.ok ? { ...view(), ok: true } : { ...view(), ok: false, code: (r && r.code) || 'failed', message: (r && r.message) || free().MESSAGES.failed };
+    const r = await (running ? running.promise : request(false));
+    if (r && r.ok && r.account) return { ...view(), ok: true };
+    return { ...view(), ok: false, code: (r && r.code) || 'failed', message: (r && r.message) || '未读到余额，请稍后重试。' };
   }
 
   function setAuto(enabled) {

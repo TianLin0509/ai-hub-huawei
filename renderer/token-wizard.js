@@ -25,7 +25,8 @@ const REASONS = Object.freeze({
   needs_login: '本机 Edge 未登录 W3。用 Edge 登录任一 W3 页面后重试。',
   no_edge: '本机未检测到 Edge 浏览器，无法自动认证。可打开网站手动领取。',
   unreachable: '无法连接模型网关（仅限公司内网）。连接公司网络后重试。',
-  cooldown: '刚完成签到，1 分钟后可再次尝试。',
+  cooldown: '距离上次尝试不足 1 分钟，请稍后重试。',
+  checkin_disabled: '模型网关今日未开放签到。',
   not_company: '仅公司版可用：需连接公司内网。',
   failed: '操作未完成。可重试，或打开网站手动处理。',
 });
@@ -49,7 +50,8 @@ function deriveSteps(snap, { hasCodeAgent = false } = {}) {
     if (hasGroup(ascend, 'free')) { Object.assign(steps.w3, { st: 'ok', msg: '已认证' }); Object.assign(steps.key, { st: 'ok', msg: '已有 free 分组令牌' }); }
     if (ascend.hasDefaultGroup || hasGroup(ascend, 'default')) Object.assign(steps.def, { st: 'ok', msg: '已有 default 分组令牌' });
     const ck = ascend.checkin;
-    if (ck && ck.today) Object.assign(steps.ck, { st: 'ok', msg: ck.awardedUsd != null ? '今日已签到 +' + usd(ck.awardedUsd) : '今日已签到' });
+    if (ck && ck.disabled) Object.assign(steps.ck, { st: 'skip', msg: REASONS.checkin_disabled, code: 'checkin_disabled' });
+    else if (ck && ck.today) Object.assign(steps.ck, { st: 'ok', msg: ck.awardedUsd != null ? '今日已签到 +' + usd(ck.awardedUsd) : '今日已签到' });
     if (ck && ck.auto && (hasGroup(ascend, 'free') || hasGroup(ascend, 'default'))) Object.assign(steps.auto, { st: 'ok', msg: '已开启' });
   }
   for (const [stepId, chId] of [['wc', 'weclaw'], ['ca', 'codeagent-extra'], ['wb', 'webotclaw']]) {
@@ -141,6 +143,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     begin('ck');
     const a = ascend();
     if (a && a.state === 'unavailable') return settle('ck', 'skip', a.message || REASONS.not_company, { code: a.code });
+    if (a && a.checkin && a.checkin.disabled) return settle('ck', 'skip', REASONS.checkin_disabled, { code: 'checkin_disabled' });
     if (a && a.checkin && a.checkin.today) return settle('ck', 'ok', a.checkin.awardedUsd != null ? '今日已签到 +' + usd(a.checkin.awardedUsd) : '今日已签到');
     const cc = state.claimCheckin;
     if (cc && cc.date === new Date(now()).toDateString()) return settle('ck', 'ok', cc.quota != null ? '领取时已签到 +' + usd(cc.quota / QUOTA_PER_USD) : '领取时已签到');
@@ -150,8 +153,7 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     catch (error) { r = { ok: false, code: 'failed', message: error.message }; }
     if (r && Array.isArray(r.channels)) snap = { ...(snap || {}), channels: r.channels };
     if (r && (r.ok || r.already || r.today)) return settle('ck', 'ok', r.awardedUsd != null ? '+' + usd(r.awardedUsd) : '今日已签到');
-    if (r && r.code === 'checkin_disabled') return settle('ck', 'skip', '模型网关今日未开放签到', { code: r.code });
-    if (r && r.code === 'cooldown') return settle('ck', 'ok', '刚完成签到');
+    if (r && r.code === 'checkin_disabled') return settle('ck', 'skip', REASONS.checkin_disabled, { code: r.code });
     return settle('ck', 'fail', reason(r), { code: (r && r.code) || 'failed' });
   }
   async function stepProbe(stepId, chId) {
@@ -233,7 +235,9 @@ function createTokenWizard({ ipcRenderer, hasCodeAgent = () => false, onChange =
     const derived = deriveSteps(snap, { hasCodeAgent: hasCodeAgent() });
     for (const s of STEPS) {
       const mine = state.steps[s.id], real = derived[s.id];
-      if (real.st === 'ok' || !state.ran || mine.st === 'wait') Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, fold: real.fold, ms: mine.st === real.st ? mine.ms : 0 });
+      const oldCheckin = s.id === 'ck' && (mine.st === 'ok' || mine.code === 'checkin_disabled') &&
+        findChannel(snap, 'ascend')?.checkin && state.claimCheckin?.date !== new Date(now()).toDateString();
+      if (real.st === 'ok' || !state.ran || mine.st === 'wait' || real.code === 'checkin_disabled' || oldCheckin) Object.assign(mine, { st: real.st, msg: real.msg, code: real.code, fold: real.fold, ms: mine.st === real.st ? mine.ms : 0 });
     }
   }
   function toBackground() { state.bg = true; emit(); }

@@ -68,6 +68,29 @@ test('会前准备：目标会议 + 按标题关键词检到的消息和邮件�
   assert.doesNotMatch(r.text, /\[mail:e1\]/, '预算通知和评审会无关');
 });
 
+test('会前准备：没有检索词的标题保留会议信息，不带入无关私聊或邮件', () => {
+  for (const subject of ['1:1', '讨论', '会议']) {
+    const s = snapshot();
+    s.meetings[0].subject = s.calendar[0].subject = subject;
+    const { text } = AC.buildMaterial('下午的会逐场做会前准备', s, opts({ action: 'meeting-prep' }));
+    assert.match(text, /\[mtg:m2\] 14:30–15:30/);
+    assert.ok(text.includes(subject) && text.includes('F1-3'));
+    const [prep, digest] = text.split('今天摘要（节选');
+    assert.doesNotMatch(prep, /\[(?:msg|mail):/, subject);
+    assert.match(digest, /\[msg:p1:p1:1\]/, '独立的待回复摘要仍保留');
+  }
+});
+
+test('会前准备：同一下午另有短标题会议，仍给有关键词的会议匹配材料', () => {
+  const s = snapshot();
+  s.meetings.push({ sourceId: 'mtg:short', subject: '1:1', start: at('16:00'), end: at('16:30'), timeStatus: 'known' });
+  const { text } = AC.buildMaterial('下午的会逐场做会前准备', s, opts({ action: 'meeting-prep' }));
+  assert.match(text, /\[mtg:short\] 16:00–16:30/);
+  assert.match(text, /\[msg:g2:8\]/);
+  assert.match(text, /\[mail:e2\]/);
+  assert.doesNotMatch(text, /\[mail:e1\]/);
+});
+
 test('我答应的事：从我说过的话里找「我来/下班前给」这类承诺；邮件分拣列出全部未读并标重要', () => {
   const c = AC.buildMaterial('我这两天答应过别人什么事？', snapshot(), opts());
   assert.match(c.text, /\[msg:g2:9\][^\n]*开销那页我来准备/); assert.match(c.text, /\[msg:p2:3\][^\n]*下班前给你/);

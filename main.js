@@ -7693,12 +7693,16 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
         return result;
       }
       closeHookServerForShutdown();
-      // 退出前（两件事并行，合计约 3 秒以内）：
+      // 远程会话已经在收尾。并行等已启动的任务，避免退出后 SSH 来不及把清理请求发到服务器。
+      const remoteDrain = Promise.resolve().then(() => require('./core/codeagent-remote-host').waitForRemoteStops(3000))
+        .catch(() => false);
+      // 退出前并行处理，合计约 3 秒以内：
       //   - 还没查明的进程盒子查一次，含 Office／WPS 的去掉 KILL_ON_JOB_CLOSE，Hub 退出时内核关句柄不再带走用户的 PowerPoint；
       //   - 整机进程表取一次（core/office-safe-kill.js），后面收尾里所有「结束进程树」共用这一张，不再每个目标各起一个 PowerShell。
       try {
         await Promise.all([win32JobQos.spareOfficeBeforeExit(2000), require('./core/office-safe-kill').primeSnapshot()]);
       } catch (_) { /* 只少这一道保护，照常退出 */ }
+      if (!await remoteDrain) console.warn('[shutdown] 远程会话未能在退出前确认收尾');
       const cleanup = await runFinalShutdownCleanup();
       global.__deliveryEngine?.dispose();
       if (beforeQuit) {

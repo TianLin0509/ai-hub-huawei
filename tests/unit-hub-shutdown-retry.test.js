@@ -106,6 +106,28 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
   return { db, counts, stopped, order, app, main, context, pet, petMenu, notification, shutdown: () => context.beginGracefulHubShutdown('test-update') };
 }
 
+test('主窗口退出和 Office 保护并行，已触发的远程 SSH 收尾完成后才结束进程', async t => {
+  const f = setup(t);
+  let finish, officeDone = false, remoteStarted = false;
+  const pending = new Promise(resolve => { finish = resolve; });
+  f.context.win32JobQos = { spareOfficeBeforeExit() { officeDone = true; } };
+  f.context.require = name => {
+    if (name === './core/codeagent-remote-host') return {
+      waitForRemoteStops(ms) { remoteStarted = ms === 3000; return pending; },
+    };
+    if (name === './core/office-safe-kill') return { primeSnapshot() {} };
+    return { shutdownTempServes() {} };
+  };
+  const waiting = f.shutdown();
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.equal(officeDone, true);
+    assert.equal(remoteStarted, true);
+    assert.equal(f.counts.quit, 0);
+  } finally { finish(true); await waiting; }
+  assert.equal(f.counts.quit, 1);
+});
+
 test('录音拒绝关窗后更新可重试：数据库和会话仍可用，第二次正常关闭', async t => {
   const f = setup(t, { veto: true });
   const failed = await f.shutdown();

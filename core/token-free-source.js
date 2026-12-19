@@ -17,7 +17,7 @@ function isFreeSource(s) {
   return s.origin === FREE_ORIGIN || LEGACY_LABEL.test(String(s.label || '')) || s.group === 'free';
 }
 
-function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } }
+function readJson(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } }
 function hasFreeSourceOnDisk(dataDir) {
   if (!dataDir) return false;
   const dir = path.join(dataDir, 'api-gateway');

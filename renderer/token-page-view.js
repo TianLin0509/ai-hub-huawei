@@ -90,7 +90,7 @@ function checkinLine(m) {
   const a = findChannel(m, 'ascend');
   if (!a || a.state === 'unavailable') return '';
   const ck = a.checkin || {}, has = configured(m), bal = a.balanceUsd != null ? ' · 余额 ' + usd(a.balanceUsd) : '';
-  const text = !has ? '尚未领取模型网关 API Key' : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : `今日未签到${bal}`;
+  const text = !has ? '尚未领取模型网关 API Key' : ck.disabled ? `模型网关今日未开放签到${bal}` : ck.today ? `今日已签到${ck.awardedUsd != null ? ' +' + usd(ck.awardedUsd) : ''}${bal}` : `今日未签到${bal}`;
   const busy = m.ckBusy || (m.wiz && m.wiz.running && m.wiz.cur === 'ck');
   const action = !has ? btn('start', `${ICON.bolt(13)}一键配齐`, 'sm pri', m.wiz && m.wiz.running ? 'disabled' : '')
     : busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}签到中…</button>`
@@ -187,7 +187,7 @@ function summaryHtml(m) {
     + `<div class="tkp-cg">${channelMini(m, 'ascend', '模型网关', 'free')}${channelMini(m, 'weclaw', '员工助手模型通道', 'free')}${channelMini(m, 'codeagent-extra', 'CodeAgent 扩展模型', 'codeagent')}</div>`
     + `<div class="tkp-b3"><section class="tkp-card tkp-bal"><div class="tkp-kh"><b>额度与签到</b><span class="tkp-sp"></span>${tag(ck.auto !== false ? '自动签到已开启' : '自动签到未开启', ck.auto !== false ? 'green' : '')}</div>`
     + `<div class="tkp-bv"><b class="tkp-num">${a.balanceUsd != null ? esc(usd(a.balanceUsd)) : '—'}</b><span>模型网关账户余额</span></div><div class="tkp-gd">free 分组与 default 分组均从该余额扣除；倍率以模型网关为准</div>`
-    + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div></section>`
+    + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div></section>`
     + `<section class="tkp-card tkp-us"><div class="tkp-kh"><b>今日用量</b><span class="tkp-sp"></span><button type="button" class="tkp-lk" data-tk="nav" data-v="usage">用量统计 ${ICON.chev(12)}</button></div><div class="tkp-bv"><b class="tkp-num">${esc(formatTokens(u.total))}</b><span>token · 本机全部工具</span></div>`
     + `<div class="tkp-src">${u.tools.map(t => `<div><span>${esc(t.name)}</span><div class="tkp-bar sm"><i style="width:${u.total ? t.v / u.total * 100 : 0}%;background:${esc(t.color)}"></i></div><b class="tkp-num">${esc(formatTokens(t.v))}</b></div>`).join('')}</div>`
     + `<div class="tkp-spk">${u.days.map(d => `<div title="${esc(d.label + ' · ' + formatTokens(d.v) + ' token')}"><i style="height:${Math.max(3, d.v / max * 100)}%"></i><span>${esc(d.label)}</span></div>`).join('')}</div></section>`
@@ -228,7 +228,7 @@ function freeHtml(m) {
     unavailable ? '' : stepAction(m, 'def', def ? '重新检测' : '创建 default 令牌', free ? '' : 'disabled title="需先领取 API Key"'));
   const balCard = `<section class="tkp-card tkp-fc"><div class="tkp-kh"><b>额度与签到</b>${tag(ck.auto !== false ? '自动签到已开启' : '自动签到未开启', ck.auto !== false ? 'green' : '')}<span class="tkp-sp"></span></div>`
     + `<div class="tkp-bv"><b class="tkp-num">${a.balanceUsd != null ? esc(usd(a.balanceUsd)) : '—'}</b><span>账户余额${a.checkin && a.checkin.balanceAt ? ' · ' + esc(new Date(a.checkin.balanceAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })) + ' 读取' : ''}</span></div>`
-    + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div>`
+    + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div>`
     + `<div class="tkp-gd">规则：每日首次连通公司内网时在后台签到 1 次，失败最多再试 1 次；关闭开关后不再自动签到。</div>`
     + `<div class="tkp-fa">${m.balBusy ? `<button type="button" class="tkp-btn sm" disabled title="后台浏览器读取余额，通常 10–40 秒">${spin}读取余额中 · <span data-tk-bal-sec>${m.balSec || 0}</span> 秒</button>` : btn('balance', '刷新余额', 'sm', free || def ? '' : 'disabled title="领取 API Key 后可读取余额"')}<span class="tkp-sp"></span><span class="tkp-ckl">每日自动签到</span>${sw(ck.auto !== false, 'auto', 'aria-label="每日自动签到（免费 API 页）"')}</div></section>`;
   const wc = findChannel(m, 'weclaw'), wcStep = stepOf(m, 'wc');

@@ -652,13 +652,17 @@ class RemoteServeHost extends EventEmitter {
     }
   }
   stopSync() {
-    if (this.stopped) return;
-    this.stopped = true;
-    clearTimeout(this.backoffTimer); this.backoffTimer = null; const wake = this.backoffWake; this.backoffWake = null; wake?.();
-    const proc = this.proc;
-    this.proc = null;
-    // 只结束自己的 ssh 进程树；不按本地端口找占用者（端口可能已被无关进程占用）。
-    if (proc) { if (proc.pid) killSshTreeSync(proc.pid); if (proc.pty) proc.kill(); }
+    // 收会话先调 stop()，它在等本机 SSH 退出时已置 stopped，但还没取走远端记录。
+    // will-quit 不能再等。只接手还未发出的清理，别重杀本地进程或重发已取走的记录。
+    if (!this.stopped) {
+      this.stopped = true;
+      clearTimeout(this.backoffTimer); this.backoffTimer = null; const wake = this.backoffWake; this.backoffWake = null; wake?.();
+      const proc = this.proc;
+      this.proc = null;
+      // 只结束自己的 ssh 进程树；不按本地端口找占用者（端口可能已被无关进程占用）。
+      if (proc) { if (proc.pid) killSshTreeSync(proc.pid); if (proc.pty) proc.kill(); }
+    }
+    if (!this.generations.length) return;
     // Hub 退出路径不能等：后台起一条清理 ssh，不随 Hub 退出。
     // 只能密码登录的服务器没法在 Hub 退出后答密码：只靠 -tt 挂断信号收远端 serve，不补刀。
     const gens = this._takeGenerations();
@@ -670,12 +674,32 @@ class RemoteServeHost extends EventEmitter {
 }
 
 const liveHosts = new Set();
+const pendingStops = new Set();
+
+// 只等已经开始的回收，不新开连接。退出被取消时不影响仍在用的会话。
+async function waitForRemoteStops(timeoutMs = 3000) {
+  if (!pendingStops.size) return true;
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.allSettled([...pendingStops]).then(done => done.every(x => x.status === 'fulfilled')),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs, false); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
 function createRemoteHost(options) {
   const host = new RemoteServeHost(options);
   liveHosts.add(host);
   const forget = () => liveHosts.delete(host);
   const stop = host.stop.bind(host), stopSync = host.stopSync.bind(host);
-  host.stop = async () => { try { await stop(); } finally { forget(); } };
+  let stopping;
+  host.stop = () => {
+    if (!stopping) {
+      stopping = stop().finally(() => { pendingStops.delete(stopping); forget(); });
+      pendingStops.add(stopping);
+    }
+    return stopping;
+  };
   host.stopSync = () => { try { stopSync(); } finally { forget(); } };
   host.retain();
   return host;
@@ -701,5 +725,5 @@ function rememberRecent(list, remote) {
 }
 
 module.exports = { RemoteServeHost, createRemoteHost, parseTarget, normalizeRemote, precheck, classifySshFailure, baseArgs, precheckArgs, serveArgs,
-  cleanupArgs, killSshTreeSync, parseHubPid, remoteDirExpr, shQuote, defaultSshPath, livePids, listHosts, shutdownRemoteHosts, rememberRecent, RECENT_MAX, DEFAULT_COMMAND,
+  cleanupArgs, killSshTreeSync, parseHubPid, remoteDirExpr, shQuote, defaultSshPath, livePids, listHosts, shutdownRemoteHosts, waitForRemoteStops, rememberRecent, RECENT_MAX, DEFAULT_COMMAND,
   buildSteps, runSsh, osLabel, privateKeyEncrypted, passwordRejected, REMOTE_CLI_NAMES, REMOTE_CLI_DIRS, setupKey, findLocalKey, ensureLocalKey, authorizeScript, defaultKeygenPath, remoteInstallCommand, KEY_HINT, KEY_HINT_TERMINAL, STEP_ORDER };
