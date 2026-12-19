@@ -65,6 +65,7 @@ test('paletteItems：功能、常用命令、打开中的会话、最近文件�
   assert.deepEqual(Object.keys(all).sort(), ['actions', 'features', 'files', 'sessions']);
   assert.ok(all.actions.length > 0, '空输入时有常用命令');
   assert.deepEqual(all.sessions.map(s => s.label), ['SRS 对齐线', '周报']);
+  assert.deepEqual(all.sessions.map(s => s.hubSessionId), ['A', 'B']);
   assert.equal(all.files[0].title, 'D:\\a.md');
   for (const group of Object.values(all)) for (const it of group) assert.equal(typeof it.run, 'function');
   all.sessions[0].run();

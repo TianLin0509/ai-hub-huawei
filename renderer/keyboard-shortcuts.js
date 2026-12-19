@@ -423,7 +423,7 @@ function createKeyboardShortcuts({
     const q = (query || '').trim();
     const sessionsList = getSortedVisibleSessionIds()
       .map(id => sessions.get(id)).filter(Boolean)
-      .map(s => ({ label: s.title || s.kind || s.id, sub: s.kind || 'session', run: () => selectSession(s.id) }))
+      .map(s => ({ hubSessionId: s.id, label: s.title || s.kind || s.id, sub: s.kind || 'session', run: () => selectSession(s.id) }))
       .filter(it => _cmdkFuzzy(q, it.label) || _cmdkFuzzy(q, it.sub));
     return {
       features: _cmdkFeatureItems(q),

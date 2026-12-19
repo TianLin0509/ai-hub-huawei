@@ -2231,6 +2231,8 @@ function createPreviewPanelController({
   }
 
   document.addEventListener('keydown', (event) => {
+    // 搜索面板浮在预览上方，第一下 Esc 由当前搜索控件处理。
+    if (event.key === 'Escape' && event.target?.closest?.('#unisearch-input[aria-expanded="true"], #unisearch-drop, #cp-pal')) return;
     if (event.key === 'Escape' && immersive.isActive()) {
       event.preventDefault();
       event.stopImmediatePropagation?.();

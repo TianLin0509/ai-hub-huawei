@@ -1007,9 +1007,9 @@
         note: mode === 'enable' ? item.where + ' · 未开启' : item.where, run: () => { void fs.runFeature(item, { document: doc, window, showMessage: notify }); }, keys: '' }));
     } catch { /* 功能索引不可用就只用本地清单 */ }
     try {
-      if (typeof getRecentFiles === 'function' && typeof openFile === 'function') {
-        (getRecentFiles() || []).filter(f => f && f.path && fuzzy(q, (f.name || '') + ' ' + f.path)).slice(0, 5)
-          .forEach(f => out.push({ g: '最近文件', ico: 'doc', label: f.name || f.path, note: f.path, run: () => openFile(f.path), keys: '' }));
+      if (typeof previewPanel !== 'undefined' && typeof previewPanel.getRecentFiles === 'function' && typeof window.openPreviewPanel === 'function') {
+        (previewPanel.getRecentFiles() || []).filter(f => f && f.path && fuzzy(q, (f.name || '') + ' ' + f.path)).slice(0, 5)
+          .forEach(f => out.push({ g: '最近文件', ico: 'doc', label: f.name || f.path, note: require('./filelib-format').recentFolder(f.path), fullPath: f.path, run: () => window.openPreviewPanel(f.path, { preview: true }), keys: '' }));
       }
     } catch { /* 无 */ }
     return out;
@@ -1024,10 +1024,12 @@
     const input = pal.querySelector('input');
     pal.querySelector('.cp-pal-scrim').addEventListener('mousedown', closePalette);
     input.addEventListener('input', () => { palSel = 0; paintPalette(input.value); });
+    pal.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePalette(); }
+    });
     input.addEventListener('keydown', e => {
       const n = palShown.length;
-      if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
-      else if (e.key === 'ArrowDown') { e.preventDefault(); palSel = Math.min(n - 1, palSel + 1); markSel(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); palSel = Math.min(n - 1, palSel + 1); markSel(); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); palSel = Math.max(0, palSel - 1); markSel(); }
       else if (e.key === 'Enter') { e.preventDefault(); runPal(palSel); }
     });
@@ -1044,10 +1046,10 @@
     let h = '', g = '';
     palShown.forEach((x, i) => {
       if (x.g !== g) { g = x.g; h += `<div class="cp-pal-g">${esc(g)}</div>`; }
-      h += `<button type="button" class="cp-pal-i${i === palSel ? ' sel' : ''}" data-i="${i}">${icon(x.ico, 16)}<span class="cp-pal-t">${esc(x.label)}</span><span class="cp-pal-d">${esc(x.note)}</span>${x.keys ? `<span class="cp-pal-k">${x.keys.split(' ').map(k => `<kbd>${esc(k)}</kbd>`).join('')}</span>` : ''}</button>`;
+      h += `<button type="button" class="cp-pal-i${i === palSel ? ' sel' : ''}" data-i="${i}"${x.fullPath ? ` title="${esc(x.fullPath)}"` : ''}>${icon(x.ico, 16)}<span class="cp-pal-t">${esc(x.label)}</span><span class="cp-pal-d">${esc(x.note)}</span>${x.keys ? `<span class="cp-pal-k">${x.keys.split(' ').map(k => `<kbd>${esc(k)}</kbd>`).join('')}</span>` : ''}</button>`;
     });
     l.innerHTML = h || '<div class="cp-pal-none">没有匹配的操作</div>';
-    pal.querySelector('.cp-pal-n').textContent = t('共 {0} 项操作', palItems.length);
+    pal.querySelector('.cp-pal-n').textContent = t('共 {0} 项操作', palShown.length);
   }
   function markSel() { if (!pal) return; $$('.cp-pal-i', pal).forEach((b, i) => { b.classList.toggle('sel', i === palSel); if (i === palSel) b.scrollIntoView({ block: 'nearest' }); }); }
   function runPal(i) { const x = palShown[i]; closePalette(); if (x && typeof x.run === 'function') { try { x.run(); } catch (e) { console.warn('[clean-paper] 指令失败', e && e.message); } } }

@@ -78,6 +78,115 @@ test('分组合并：功能组只用本地 feature-search 的结果，服务端�
   } finally { h.done(); }
 });
 
+// 两个目录同名文件、三个相似标题会话，检索索引还没覆盖刚预览的本地文件。
+const recent = ['D:\\北区\\交付清单.txt', 'D:\\南区\\交付清单.txt'];
+function setupRecent(files = [], history = [], filesStatus = 'done') {
+  const base = createMockIpc(), launched = [];
+  const h = setup({
+    palette: () => ({
+      sessions: ['北区', '南区', '东区'].map((area, i) => ({ hubSessionId: 's' + i, label: '交付清单 · ' + area, run: () => launched.push(i) })),
+      files: recent.map(file => ({ label: '交付清单.txt', title: file, run: () => launched.push(file) })),
+    }),
+    ipc: { ...base, invoke: async (ch, p) => ch !== 'unisearch:query' ? base.invoke(ch, p) : {
+      ok: true, requestId: p.requestId, groups: [
+        { source: 'sessions', status: 'done', items: history },
+        { source: 'files', status: filesStatus, items: files, reason: filesStatus === 'done' ? '' : '索引失败' },
+        { source: 'memos', status: 'done', items: [] },
+      ],
+    } },
+  });
+  return { ...h, launched };
+}
+const getGroup = (h, where, key) => h.api.state()[where].groups.find(g => g.source === key);
+
+test('索引正常但还没有命中：下拉和全部结果都可找到第三个打开的会话和两份同名预览', async () => {
+  const h = setupRecent();
+  try {
+    h.api.open('交付清单');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    h.api.openResults('交付清单');
+    await until(() => getGroup(h, 'results', 'memos')?.status === 'done');
+    for (const where of ['dropdown', 'results']) {
+      const sessions = getGroup(h, where, 'sessions'), files = getGroup(h, where, 'files');
+      assert.equal(sessions.total, 3);
+      assert.equal(sessions.items[2].title, '交付清单 · 东区');
+      assert.equal(files.total, 2);
+      assert.deepEqual(files.items.map(x => x.action.payload.path), recent);
+    }
+    getGroup(h, 'results', 'sessions').items[2].run();
+    getGroup(h, 'results', 'files').items[1].run();
+    assert.deepEqual(h.launched, [2, recent[1]]);
+  } finally { h.done(); }
+});
+
+test('索引已有同一文件时保留原命中和操作，文件用完整路径去重，历史正文仍占前 3', async () => {
+  const indexed = { id: 'f1', title: '交付清单.txt', snippet: '已归档', action: { type: 'open-file', payload: { path: 'd:/北区/交付清单.TXT', sessionKey: 'hub:n' } } };
+  const history = { id: 'h1', title: '审阅记录', snippet: '上次交付清单', action: { type: 'open-session', payload: { key: 'hub:h' } } };
+  const h = setupRecent([indexed], [history]);
+  try {
+    h.api.open('交付清单');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    const g = getGroup(h, 'dropdown', 'files');
+    assert.equal(g.total, 2);
+    assert.deepEqual(g.items[0], indexed);
+    assert.equal(g.items[1].meta, recent[1]);
+    const s = getGroup(h, 'dropdown', 'sessions');
+    assert.equal(s.total, 4);
+    assert.deepEqual(s.items[2], history);
+    assert.equal(s.items[3].title, '交付清单 · 东区');
+  } finally { h.done(); }
+});
+
+test('文件索引报错仍可打开最近预览，推送重算去重和数量，保留旧请求隔离', async () => {
+  const h = setupRecent([], [], 'error');
+  try {
+    h.api.openResults('交付清单');
+    const files = () => getGroup(h, 'results', 'files');
+    await until(() => files()?.status === 'error');
+    assert.equal(files().reason, '索引失败');
+    assert.equal(files().items.length, 2);
+    const requestId = h.api.state().results.requestId;
+    const push = (source, items, id = requestId) => h.ipc.emit('unisearch:group', { requestId: id, group: { source, status: 'done', items } });
+    push('files', [], 'expired');
+    assert.equal(files().status, 'error');
+    push('files', [{ id: 'i', title: '交付清单.txt', action: { type: 'open-file', payload: { path: recent[1] } } }]);
+    assert.equal(files().total, 2);
+    assert.equal(files().items[0].id, 'i');
+    push('files', []);
+    assert.deepEqual(files().items.map(x => x.meta), recent);
+    push('sessions', []);
+    assert.equal(getGroup(h, 'results', 'sessions').total, 3);
+  } finally { h.done(); }
+});
+
+test('打开中的会话和正文用会话 ID 合并，不会按标题冲掉其他会话，保留定位正文的动作', async () => {
+  const hit = { id: 'hub:s2', title: '交付清单 · 东区', snippet: '已签收', action: { type: 'open-session', payload: { hubSessionId: 's2', eventId: 'e1' } } };
+  const sameTitle = { ...hit, id: 'hub:archive', action: { type: 'open-session', payload: { hubSessionId: 'archive' } } };
+  const h = setupRecent([], [hit, sameTitle]);
+  try {
+    h.api.open('交付清单');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    const g = getGroup(h, 'dropdown', 'sessions');
+    assert.equal(g.total, 4);
+    assert.deepEqual(g.items.slice(2), [hit, sameTitle]);
+  } finally { h.done(); }
+});
+
+test('两个长路径下的同名文件，列表能直接分清所在目录，动作一直用全路径', async () => {
+  const paths = ['北区', '南区'].map(area => 'D:\\交付文件\\' + '跨年专题\\'.repeat(13) + area + '\\交付清单.txt');
+  const h = setup({ palette: () => ({ files: paths.map(title => ({ title, label: '交付清单.txt' })) }) });
+  try {
+    h.api.open('交付清单');
+    await until(() => getGroup(h, 'dropdown', 'memos'));
+    const items = getGroup(h, 'dropdown', 'files').items.filter(x => x.local);
+    assert.equal(items.length, 2);
+    assert.match(items[0].snippet.slice(0, 35), /北区/);
+    assert.match(items[1].snippet.slice(0, 35), /南区/);
+    assert.deepEqual(items.map(x => x.action.payload.path), paths);
+    assert.deepEqual(items.map(x => x.meta), paths);
+  } finally { h.done(); }
+});
+
 test('键盘：↓ 选中、↑ 回到输入框、回车打开选中项（功能项在本地执行）、Esc 收起', async () => {
   const h = setup();
   try {

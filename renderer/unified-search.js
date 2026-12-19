@@ -82,6 +82,7 @@ function createUnifiedSearch({
     drop = document.createElement('div');
     drop.className = 'unisearch-drop fl-shell'; drop.id = 'unisearch-drop'; drop.hidden = true; drop.setAttribute('role', 'listbox'); drop.setAttribute('aria-label', '搜索建议');
     document.body.append(drop);
+    drop.addEventListener('keydown', e => { if (e.key === 'Escape') onBarKey(e); });
     drop.addEventListener('mousedown', e => { if (e.target.closest('button, [data-us]')) e.preventDefault(); });
     drop.addEventListener('click', e => {
       const b = e.target.closest('[data-us]');
@@ -117,23 +118,54 @@ function createUnifiedSearch({
     const p = (() => { try { return paletteItems(q) || {}; } catch (error) { console.warn('[unisearch] 功能组计算失败：', error && error.message); return {}; } })();
     const features = paletteHits(p.features, q, 'f').concat(paletteHits(p.actions, q, 'a'));
     const groups = [{ source: 'feature', status: 'done', total: features.length, items: features, elapsedMs: 0, reason: '' }];
-    const liveSessions = paletteHits(p.sessions, q, 's').map(h => ({ ...h, snippet: '打开中的会话', highlights: [], action: { type: 'open-session', payload: null } }));
+    const liveSessions = paletteHits(p.sessions, q, 's').map((h, i) => ({ ...h, hubSessionId: p.sessions[i].hubSessionId, snippet: '打开中的会话', highlights: [], action: { type: 'open-session', payload: null } }));
+    const recentFiles = paletteHits(p.files, q, 'r').map(h => {
+      const snippet = F.recentFolder(h.meta) || '最近预览的文件';
+      return { ...h, snippet, highlights: F.localRanges(snippet, q), action: { type: 'open-file', payload: { path: h.meta } } };
+    });
     if (fallback) {
-      const files = paletteHits(p.files, q, 'r').map(h => ({ ...h, snippet: h.meta || '最近预览的文件', highlights: F.localRanges(h.meta, q), action: { type: 'open-file', payload: { path: h.meta } } }));
       groups.push({ source: 'sessions', status: 'done', total: liveSessions.length, items: liveSessions, elapsedMs: 0, reason: '' });
-      groups.push({ source: 'files', status: 'done', total: files.length, items: files, elapsedMs: 0, reason: '' });
+      groups.push({ source: 'files', status: 'done', total: recentFiles.length, items: recentFiles, elapsedMs: 0, reason: '' });
     }
-    return { groups, liveSessions };
+    return { groups, liveSessions, recentFiles };
   }
-  // 把服务端组和本地组合并：打开中的会话（标题命中）排在会话组最前，最多 2 条，免得与正文命中重复太多。
-  function mergeGroups(local, remote, liveSessions) {
+
+  function fileKey(hit) {
+    const path = hit.action?.payload?.path || '';
+    return /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path) ? path.replace(/\//g, '\\').toLowerCase() : path;
+  }
+
+  function withLocalHits(g, { liveSessions, recentFiles }) {
+    if (g.source === 'sessions' && liveSessions.length) {
+      // 前两条仍优先打开中的会话，给历史正文留位置。余下的标题也能在全部结果找到。
+      const indexed = new Set(g.items.map(h => h.action?.payload?.hubSessionId).filter(Boolean));
+      const extra = liveSessions.filter(h => !indexed.has(h.hubSessionId));
+      g.items = extra.slice(0, 2).concat(g.items, extra.slice(2));
+      g.total += extra.length;
+    } else if (g.source === 'files' && recentFiles.length) {
+      // 索引里的原条目、排序、操作和状态均不动。只补本次查询时尚未命中的预览。
+      const seen = new Set(g.items.map(fileKey));
+      const extra = recentFiles.filter(h => {
+        const key = fileKey(h);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      g.items = g.items.concat(extra);
+      g.total += extra.length;
+    }
+    return g;
+  }
+
+  function mergeGroups(local, remote, suggestions) {
     const map = new Map(local.map(g => [g.source, g]));
     for (const g of remote.map(normGroup)) {
       if (g.source === 'feature') continue; // 功能组只在本地算（契约）
-      if (g.source === 'sessions' && liveSessions.length) g.items = liveSessions.slice(0, 2).concat(g.items), g.total += Math.min(2, liveSessions.length);
-      map.set(g.source, g);
+      map.set(g.source, withLocalHits(g, suggestions));
     }
-    if (!map.has('sessions') && liveSessions.length) map.set('sessions', { source: 'sessions', status: 'done', total: liveSessions.length, items: liveSessions, elapsedMs: 0, reason: '' });
+    for (const [source, items] of [['sessions', suggestions.liveSessions], ['files', suggestions.recentFiles]]) {
+      if (!map.has(source) && items.length) map.set(source, withLocalHits(normGroup({ source }), suggestions));
+    }
     return F.SOURCE_KEYS.filter(k => map.has(k)).map(k => map.get(k));
   }
 
@@ -147,7 +179,7 @@ function createUnifiedSearch({
       dd.sel = -1; renderDrop(); return;
     }
     const first = localGroups(q, { fallback: false });
-    dd.groups = mergeGroups(first.groups, [], first.liveSessions); dd.pending = true; dd.sel = -1; renderDrop();
+    dd.groups = mergeGroups(first.groups, [], first); dd.pending = true; dd.sel = -1; renderDrop();
     const r = await client.query({ q, scope: 'quick' });
     if (seq !== dd.seq) return;
     dd.pending = false;
@@ -157,7 +189,7 @@ function createUnifiedSearch({
       dd.groups = fb.groups;
     } else {
       dd.service = null;
-      dd.groups = mergeGroups(first.groups, Array.isArray(r.groups) ? r.groups : [], first.liveSessions);
+      dd.groups = mergeGroups(first.groups, Array.isArray(r.groups) ? r.groups : [], first);
     }
     renderDrop();
   }
@@ -169,7 +201,7 @@ function createUnifiedSearch({
   }
   function hitRow(h, i, src, q) {
     const titleRanges = h.titleRanges || F.localRanges(h.title, q);
-    return `<div class="us-hit${i === dd.sel ? ' is-sel' : ''}" role="option" data-us="hit" data-i="${i}" aria-selected="${i === dd.sel}">
+    return `<div class="us-hit${i === dd.sel ? ' is-sel' : ''}" ${src === 'files' && h.local ? `title="${esc(h.meta)}" ` : ''}role="option" data-us="hit" data-i="${i}" aria-selected="${i === dd.sel}">
       ${srcIcon(src, h)}
       <div class="us-hit-main"><div class="us-hit-t" data-i18n-skip>${F.markHtml(h.title, titleRanges)}</div>${h.snippet ? `<div class="us-hit-s" data-i18n-skip>${F.markHtml(h.snippet, h.highlights)}</div>` : ''}</div>
       <span class="us-hit-r">${h.ts ? esc(F.timeText(h.ts, now())) : src === 'feature' ? '<kbd>↵</kbd>' : ''}</span></div>`;
@@ -345,6 +377,7 @@ function createUnifiedSearch({
     const requestId = client.nextRequestId();
     Object.assign(rs, { q, requestId, startedAt: now(), localMs: 0, page: 1, selected: '', service: null, peek: null });
     const local = localGroups(q, { fallback: false });
+    rs.suggestions = local;
     rs.groups = new Map();
     for (const g of local.groups) rs.groups.set(g.source, g);
     for (const s of F.SOURCE_KEYS) if (!rs.groups.has(s)) rs.groups.set(s, { source: s, status: 'pending', items: [], total: 0, elapsedMs: 0, reason: '' });
@@ -359,7 +392,7 @@ function createUnifiedSearch({
       const why = r.missing ? '搜索服务还没就绪' : r.error;
       for (const s of F.SOURCE_KEYS) if (rs.groups.get(s)?.status === 'pending') rs.groups.set(s, { source: s, status: 'error', reason: why, items: [], total: 0, elapsedMs: rs.localMs });
     } else {
-      const merged = mergeGroups([], Array.isArray(r.groups) ? r.groups : [], local.liveSessions);
+      const merged = mergeGroups([], Array.isArray(r.groups) ? r.groups : [], local);
       for (const g of merged) rs.groups.set(g.source, g);
       // 本地组服务端没给的，算作本机没有这个来源；慢源没给的继续等推送。
       for (const s of QUICK_SOURCES) if (rs.groups.get(s)?.status === 'pending') rs.groups.set(s, { source: s, status: 'done', items: [], total: 0, elapsedMs: rs.localMs, reason: '' });
@@ -378,7 +411,7 @@ function createUnifiedSearch({
     if (!msg || msg.requestId !== rs.requestId || !msg.group) return;
     const g = normGroup(msg.group);
     if (g.source === 'feature') return;
-    if (g.source === 'sessions') { const live = rs.groups.get('sessions')?.items.filter(h => h.local) || []; g.items = live.concat(g.items); }
+    if (rs.suggestions) withLocalHits(g, rs.suggestions);
     rs.groups.set(g.source, g);
     if (!rs.selected) rs.selected = visibleHits()[0]?.key || '';
     if (page && !page.hidden) { renderPage(); if (rs.selected && !rs.peek) void loadPeek(); }
@@ -411,7 +444,7 @@ function createUnifiedSearch({
       const right = g && g.status === 'pending' ? '<span class="fl-spin sm" title="搜索中"></span>'
         : g && (g.status === 'error' || g.status === 'timeout') ? `<em class="us-bad" title="${esc(F.groupStatusText(g))}">!</em>`
           : g && g.status === 'unavailable' ? `<em class="us-na" title="${esc(F.groupStatusText(g))}">—</em>` : `<em>${F.countText(n)}</em>`;
-      const zero = g && (g.status === 'unavailable' || (g.status === 'done' && !n));
+      const zero = g && !n && (g.status === 'unavailable' || g.status === 'done');
       return `<button type="button" class="fl-facet${on ? ' is-on' : ''}${zero ? ' is-zero' : ''}" role="option" aria-selected="${on}" data-us="source" data-s="${key}"><i class="us-ico sm s-${key}">${SRC_ICON[key] || SRC_ICON.all}</i><span>${label}</span>${right}</button>`;
     };
     slots.sources.innerHTML = facet('all', '全部来源', null) + groups.map(g => facet(g.source, F.sourceLabel(g.source), g)).join('');

@@ -230,7 +230,16 @@ function withinDays(ts, days, now = Date.now()) {
 const dirOf = p => { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i > 0 ? s.slice(0, i) : s; };
 const nameOf = p => { const s = String(p || ''); const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')); return i >= 0 ? s.slice(i + 1) : s; };
 
+// 最近预览的文件名已经单列。长路径保留末尾目录，完整路径在悬停提示和打开动作里。
+function recentFolder(file) {
+  const dir = dirOf(file);
+  if (!dir || dir === file) return '';
+  const chars = Array.from(dir);
+  return chars.length <= 32 ? dir : '…' + chars.slice(-31).join('');
+}
+
 module.exports = {
+  recentFolder,
   KINDS, KIND_KEYS, SOURCES, SOURCE_KEYS, DEDICATED, sourceLabel,
   extOf, kindOf, badgeOf, dayBucket, BUCKET_LABEL, dateLine, groupByDay, timeText, whenText, sizeText, opText, countText,
   normalizeRanges, segments, localRanges, esc, markHtml,
