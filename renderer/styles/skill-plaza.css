@@ -37,8 +37,11 @@
 .spz-note.bad{background:var(--rs);color:var(--r)}
 .spz-note[hidden]{display:none}
 .spz-note.running{background:var(--bs);color:var(--b)}
-.spz-info{max-width:min(520px,85vw);padding:20px;background:var(--sf);color:var(--hw-text-1);border:1px solid var(--bd);border-radius:12px}
-.spz-info p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:0 0 16px}
+/* 信息窗挂在 page 上，与 .spz-root 同级，按钮也要能读到本地色值。长文单独滚动，关闭始终可见。 */
+.spz-info{--sf:var(--hw-surface);--sf2:var(--hw-surface-2);--bd:var(--hw-line-strong);inset:0;margin:auto;max-width:min(520px,85vw);padding:20px;background:var(--sf);color:var(--hw-text-1);border:1px solid var(--bd);border-radius:12px;box-shadow:0 12px 40px rgba(var(--rgb-scrim),.18)}
+.spz-info p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:0 0 16px;max-height:min(60vh,calc(100vh - 172px));overflow:auto;overscroll-behavior:contain}
+.spz-info .spz-btn{display:block;margin-left:auto;padding:6px 20px;background:var(--hw-brand);border-color:var(--hw-brand);color:var(--hw-text-on)}
+.spz-info .spz-btn:hover{background:var(--hw-brand-hover)}
 .spz-info::backdrop{background:rgba(var(--rgb-scrim),.25)}
 .spz-grid{flex:1;min-height:0;overflow:hidden;display:grid;grid-auto-rows:138px;gap:12px;align-content:start}
 .spz-card{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 14px;background:var(--sf);border:1px solid var(--ln);border-radius:12px;cursor:pointer;transition:border-color var(--hw-t-fast,.12s),box-shadow var(--hw-t-fast,.12s)}
