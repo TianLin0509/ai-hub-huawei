@@ -1,15 +1,15 @@
 {
   "app": "mishu-terminator",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "shell": 1,
-  "date": "2026-12-13",
+  "date": "2026-12-19",
   "notes": [
-    "提交失败后的重试最多 5 次、间隔不少于 500 毫秒，旧设置超出自动收回；按星期分别设时段"
+    "会议室列表按页读取并核对总数，解决房间较多时只读到第一页的问题。列表不完整时会明确提示重试。"
   ],
   "code": {
-    "file": "msz-code-2.2.2.zip",
-    "size": 93517,
-    "sha256": "4ffa62ffe76385027923d1269bd91607d9a969c22858276774bad58a4cba8e28"
+    "file": "msz-code-2.2.3.zip",
+    "size": 94702,
+    "sha256": "9be64cbbe246f89c7f969d4208fa30d03f752b5f20032c050c717820b2b6a080"
   },
-  "signature": "4d545a199b20c2ab4ab103c1a3ae50034c1371a074a30f092e389bf8bd537dccab45a2bb5f0559abb4fbf7060a4d407ca878ba8b1a9d917ce0845fa268c44d07"
+  "signature": "c71dcc8354c140e0f19ac73373db1343bbe18cd3b71239553da55c4c0173e8a9c90c17882b0e893726ffdba768b9ebbf824f402bc87d84ffeffea2e8fa44a500"
 }

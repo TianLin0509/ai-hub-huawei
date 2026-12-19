@@ -102,6 +102,62 @@ try:
     assert diagnostic['leafMatches'] == 1 and diagnostic['visibleMatches'] >= 1, diagnostic
     assert page.evaluate(engine.JS_ROOM_DIAGNOSTICS, 'missing-fixture-room')['labelMatches'] == 0
     print('PASS: failure diagnostic fields from real browser DOM', flush=True)
+    # Same list viewed as 20 rows on one page and then two pages of 10.
+    # The last page can fit without a scroll bar. No selection or submit is allowed.
+    markup = """<!doctype html><style>
+    .room{display:flex;height:28px}.room span{width:240px}.slot{width:30px;height:28px}
+    #rooms{height:280px;width:990px;overflow:auto}.ev_paging{margin-top:3px;line-height:24px}
+    [aria-label]{padding:3px;cursor:pointer}</style>
+    <aside><div class="ev_paging"><span aria-label="下一页" onclick="window.wrong++">›</span></div></aside>
+    <section><div><div><div id="rooms"></div></div></div>
+    <div class="ev_paging"><span class="ev_paging_count"></span><div>
+    <span class="ev_select"></span><span class="ev_paging_page ev_paging_selected">1</span>
+    <span aria-label="下一页"><span class="ev_paging_right_arrow">›</span></span></div></div></section>
+    <button onclick="window.wrong++">预订</button>"""
+    for count, size, outer in [(20, 30, 0), (20, 10, 0), (41, 30, 0), (21, 10, 0),
+                               (20, 10, 210), (31, 30, 298), (31, 30, 350),
+                               (11, 10, 350), (21, 10, 210), (16, 10, 210)]:
+        expected = ['R-%02d' % i for i in range(count)]
+        body = markup
+        if outer:
+            # A short page can be scrolled by the enclosing dialog instead of the grid.
+            body = body.replace('<section>', f'<main style="height:{outer}px;overflow:auto"><section>')
+            body = body.replace('</section>', '</section><div style="height:36px"></div></main>')
+        page.expression("document.open(); document.write(" + json.dumps(body) + "); document.close()")
+        page.evaluate("""([entries, size]) => {
+          window.wrong = 0; window.turns = 0;
+          const root = document.querySelector('section'), next = root.querySelector('[aria-label]');
+          root.querySelector('.ev_paging_count').textContent = '总记录数: ' + entries.length;
+          root.querySelector('.ev_select').textContent = size + ' 条/页';
+          function draw(n) {
+            const grid = root.querySelector('#rooms');
+            grid.innerHTML = entries.slice((n-1)*size, n*size).map(x =>
+              '<div class="room"><span>'+x+'</span>'+'<div class="slot"></div>'.repeat(24)+'</div>').join('');
+            root.querySelector('.ev_paging_selected').textContent = n;
+            next.style.cursor = n*size < entries.length ? 'pointer' : 'default';
+            next.onclick = () => {
+              if (n*size >= entries.length) { window.wrong++; return; }
+              window.turns++; root.querySelector('.ev_paging_selected').textContent = n+1;
+              setTimeout(() => draw(n+1), 1050);
+            };
+          }
+          draw(1);
+        }""", [expected, size])
+        if outer == 298:
+            # The footer is outside the visible part of the dialog. No click is permitted.
+            try:
+                b.list_rooms()
+            except RuntimeError as e:
+                assert '无法确认下一页' in str(e), str(e)
+            else:
+                raise AssertionError('hidden pager must not produce a partial result')
+            assert page.expression('[window.wrong,window.turns]') == [0, 0]
+            print('PASS: clipped pager rejected', flush=True)
+            continue
+        actual = b.list_rooms()
+        assert actual == expected, ('pagination', count, size, outer, len(actual))
+        assert page.expression('[window.wrong,window.turns]') == [0, (count-1)//size]
+        print('PASS: paginated room list', count, size, outer, flush=True)
     (out/'result.json').write_text(json.dumps(results,indent=2),encoding='utf-8')
     print('PASS: complete lists and explicit clipped-list failures through real read_rooms; '+str(out), flush=True)
 finally:

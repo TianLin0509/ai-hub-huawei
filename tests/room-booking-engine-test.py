@@ -299,6 +299,57 @@ class RoomListTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, '读取未完成'):
                         b.list_rooms()
 
+    def paginated(self, fault=None):
+        b, state, _ = self.rig()
+        state.update(page=1, clicked=0, changed_at=0)
+        def evaluate(script, action):
+            self.assertEqual(script, engine.JS_ROOM_SCROLL)
+            if isinstance(action, dict):
+                self.assertEqual(action["turn"], {"page": 1, "size": 2, "total": 3})
+                state["clicked"] += 1
+                if fault == 'covered':
+                    return False
+                state["changed_at"] = state["time"]
+                if fault != 'stuck':
+                    state["page"] = 2
+                if fault == 'cancel':
+                    b.stop.set()
+                return True
+            second = state["page"] == 2
+            fresh = second and state["time"] - state["changed_at"] >= 1.5
+            pager = {"page": state["page"], "size": 2, "total": 3}
+            if second and fault == 'count':
+                pager["total"] = 2
+            if second and fault == 'lost':
+                pager = None
+            if fault == 'invalid':
+                pager = {}
+            return {"names": (["C"] if fresh and fault != 'stale' else ["A", "B"]),
+                    "scroll": {"top": 0, "height": 56, "viewHeight": 56, "scrollHeight": 56, "rowHeight": 28},
+                    "pager": pager, "busy": False}
+        b.page.evaluate = evaluate
+        return b, state
+
+    def test_page_number_can_arrive_before_the_new_rows(self):
+        b, state = self.paginated()
+        with patch.object(engine.time, 'monotonic', side_effect=lambda: state["time"]):
+            self.assertEqual(b.list_rooms(), ["A", "B", "C"])
+        self.assertEqual(state["clicked"], 1)
+
+    def test_incomplete_pages_are_not_reported_as_a_complete_list(self):
+        for fault in ('stuck', 'covered', 'count', 'invalid', 'stale', 'lost', 'cancel'):
+            with self.subTest(fault=fault):
+                b, state = self.paginated(fault)
+                with patch.object(engine.time, 'monotonic', side_effect=lambda: state["time"]):
+                    if fault == 'cancel':
+                        with self.assertRaises(engine.StopRequested):
+                            b.list_rooms()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, '读取未完成'):
+                            b.list_rooms()
+                self.assertLess(state["time"], 31)
+                self.assertEqual(state["clicked"], 0 if fault == 'invalid' else 1)
+
     def test_empty_loading_page_times_out_and_can_be_cancelled(self):
         b, state, _ = self.rig()
         b.page.evaluate = lambda *args: {'names': [], 'busy': True, 'scroll': None}

@@ -1,5 +1,14 @@
 # Secretary control component
 
+2026-12-19 (#2945): signed control package **2.2.3** reads the room list
+across pages and checks the running count against the site's total. It
+reports incomplete reads if it cannot verify the next page or the list.
+The booking, retry, login and submission paths are unchanged. The only
+changed ZIP entries from 2.2.2 are `msz/engine.py` and `msz/version.py`.
+Run `python scripts/build-room-control.py --check`,
+`python tests/room-booking-engine-test.py` and
+`python tests/room-booking-browser-test.py` to check the bundle and reader.
+
 2026-12-13 (#1158): current signed control package is **2.2.2** (adds the
 weekday-slot sources from 2026-12-11). Retries after a failed submission are
 limited to 1–5 attempts with an interval of 500–3000 ms (was 1–30 / 50–3000).
