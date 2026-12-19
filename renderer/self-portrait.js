@@ -207,7 +207,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const s = p.speak || {}, t = s.stats || {};
     const tone = paginate(s.tone, st.page.tone, PAGE.tone), ex = paginate(s.examples, st.page.examples, PAGE.examples);
     st.page.tone = tone.at; st.page.examples = ex.at;
-    return `<div class="avx-card col sd-col" data-col="speak"><h3>说话</h3>
+    return `<div class="avx-card col sd-col" data-col="speak" data-sc="sd-speak"><h3>说话</h3>
       <div class="sd-stats"><span><b>${Number(t.median) || 0}</b> 字<small>一条的中位长度</small></span><span><b>${Number(t.p90) || 0}</b> 字<small>九成不超过</small></span><span><b>${pct(t.periodRate)}</b><small>带句号</small></span><span><b>${pct(t.emojiRate)}</b><small>带表情</small></span><span><b>${pct(t.burstRate)}</b><small>连发几条</small></span><span><b>${pct(t.enMixRate)}</b><small>中英混用</small></span></div>
       <div class="sd-sec">口头禅</div>${chips('catchphrases', s.catchphrases, '还没有统计出口头禅')}
       <div class="sd-sec">口吻要点</div><div class="sd-list">${tone.rows.length ? tone.rows.map(x => row('tone', x, `<span class="sd-tx">${esc(x.text)}<small>${esc(x.basis || '')}</small></span>`)).join('') : '<span class="avx-m">只统计档不归纳口吻；选了模型后重新蒸馏会补上</span>'}</div>${pager('tone', tone)}
@@ -217,7 +217,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
     const h = p.habits || {}, hours = Array.isArray(h.hours) && h.hours.length === 24 ? h.hours.map(n => Number(n) || 0) : new Array(24).fill(0), max = Math.max(1, ...hours);
     const style = h.style || {}, total = STYLE.reduce((n, [k]) => n + (Number(style[k]) || 0), 0) || 1;
     const bars = hours.map((n, i) => `<i style="height:${Math.max(2, Math.round(n / max * 100))}%" title="${i}:00 · ${n} 条"></i>`).join('');
-    return `<div class="avx-card col sd-col" data-col="habits"><h3>习性</h3>
+    return `<div class="avx-card col sd-col" data-col="habits" data-sc="sd-habits"><h3>习性</h3>
       <div class="sd-sec">作息<small>${esc(hourSpan(h.activeFrom, h.activeTo))}</small></div><div class="sd-hours">${bars}</div><div class="sd-axis"><span>0</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
       <div class="sd-stats two"><span>${replyValue(h.replyMedianMin)}<small>回复中位 · ${replyLevel(h.replyMedianMin)}</small></span><span><b>${Number(h.dailyMsgs) || 0}</b> 条/天<small>${talkLevel(h.dailyMsgs)}</small></span></div>
       <div class="sd-sec">处事方式</div><div class="sd-bars">${STYLE.map(([k, n]) => `<div><span>${n}</span><i><b style="width:${Math.round((Number(style[k]) || 0) / total * 100)}%"></b></i><em>${Math.round((Number(style[k]) || 0) / total * 100)}%</em></div>`).join('')}</div>
@@ -226,7 +226,7 @@ function createSelfPortrait({ ipcRenderer, rerender = () => {}, flash = () => {}
   }
   function applyCol(p) {
     const a = p.apply || {};
-    return `<div class="avx-card col sd-col" data-col="apply"><h3>应用到<small>默认都关，关掉即恢复原样</small></h3>${APPLY.map(([k, n, d]) => `<label class="sd-ap${a[k] ? ' on' : ''}"><span class="avx-line"><input type="checkbox" data-chg="sd-apply" data-k="${k}" ${a[k] ? 'checked' : ''} ${st.busy === 'apply:' + k ? 'disabled' : ''}><b>${n}</b>${a[k] ? '<span class="avx-ch g">已应用</span>' : ''}</span><small>${d}</small></label>`).join('')}
+    return `<div class="avx-card col sd-col" data-col="apply" data-sc="sd-apply"><h3>应用到<small>默认都关，关掉即恢复原样</small></h3>${APPLY.map(([k, n, d]) => `<label class="sd-ap${a[k] ? ' on' : ''}"><span class="avx-line"><input type="checkbox" data-chg="sd-apply" data-k="${k}" ${a[k] ? 'checked' : ''} ${st.busy === 'apply:' + k ? 'disabled' : ''}><b>${n}</b>${a[k] ? '<span class="avx-ch g">已应用</span>' : ''}</span><small>${d}</small></label>`).join('')}
       <p class="sd-foot">画像只存本机，不进团队信箱、广场或任何上传；别人的话一个字都不用。</p></div>`;
   }
   function progressBar() {

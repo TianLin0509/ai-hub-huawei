@@ -124,6 +124,31 @@ const installFake = archiveReady => `(()=>{
     await click('[data-self-portrait] [data-av="sd-edit"][data-sec="tone"]');
     await until(`!!document.querySelector('[data-sd-edit="tone"]')`);
     await _waitMs(150); await shot('4-翻页与逐条改'); await oneScreen('翻页与逐条改');
+    // 矮窗下用鼠标滚到最后一行，落点必须在按钮上。翻页重画后仍能点到返回。
+    const resize = (width, height) => c.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    const prev = '[data-col="speak"] [data-av="sd-page"][data-sec="examples"][data-d="-1"]';
+    const next = prev.replace('="-1"', '="1"');
+    const reachable = sel => `(() => {
+      const el = document.querySelector(${JSON.stringify(sel)}), b = el?.getBoundingClientRect();
+      return !!b && !el.disabled && el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+    })()`;
+    await resize(1280, 720);
+    await until('innerWidth === 1280 && !!document.querySelector(\'[data-sd-edit="tone"]\')');
+    await _waitMs(300);
+    const target = await c.eval(`(() => { const box = document.querySelector('[data-col="speak"]').getBoundingClientRect();
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`);
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...target });
+    await c.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...target, deltaX: 0, deltaY: 900 });
+    await until(reachable(prev), 5000);
+    await click(prev);
+    await until(`document.querySelector('[data-col="speak"]').textContent.includes('1 / 3') && ${reachable(next)}`, 5000);
+    await click(next);
+    await until(`document.querySelector('[data-col="speak"]').textContent.includes('2 / 3')`, 5000);
+    await resize(1440, 900);
+    await until('innerWidth === 1440 && !!document.querySelector(\'[data-sd-edit="tone"]\')');
+    await _waitMs(300);
+    await oneScreen('还原窗口与编辑状态');
+    result.checks.push('矮窗能滚到例句翻页，重画后保留位置，拉高后仍为一屏');
     await click('[data-self-portrait] [data-av="sd-cancel"]');
     await c.eval(`document.querySelector('[data-chg="sd-apply"][data-k="community"]').click()`);
     await until(`window.__sdFake.portrait.apply.community===true`);

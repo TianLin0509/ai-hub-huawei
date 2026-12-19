@@ -69,6 +69,78 @@ function keeper({ uid = OLD, mismatch = A.mismatch({ client: NEW, cli: OLD }) } 
   return { k: new AuthKeeper(a), calls };
 }
 
+// #21：部分版本靠下一次只读请求自行续期。已知道账号不一致时，连这一次请求也不应发出。
+async function nextCommand(client, uid, { signedOut = false, explicit = true } = {}) {
+  const { k, calls } = keeper({ uid, mismatch: A.mismatch({ client, cli: uid }) });
+  const raw = k.a.rawWelink;
+  calls.query = 0;
+  if (signedOut) k.set({ state: 'signed-out' });
+  k.a.rawWelink = async args => {
+    if (args[0] !== 'im') return raw(args);
+    calls.query++;
+    return { code: 0, stdout: '{"data":[]}', stderr: '' };
+  };
+  const known = { code: 0, stderr: '', stdout: 'User Token: EXPIRED\nHint: Token will auto-refresh on next command.\n' + (explicit ? 'UID: ' + uid : '') };
+  const auth = await k.check({ force: true, known });
+  k.close();
+  return { auth, calls };
+}
+test('下一条命令触发自动续期时，工号不一致或已退出均不发会话查询', async () => {
+  for (const signedOut of [false, true]) {
+    const { auth, calls } = await nextCommand(NEW, OLD, { signedOut });
+    assert.equal(calls.query, 0);
+    assert.equal(calls.login, 0);
+    assert.equal(auth.state, signedOut ? 'signed-out' : 'account-mismatch');
+    assert.equal(calls.published.length, signedOut ? 0 : 1);
+  }
+});
+test('同号与未知账号的正常自续仍触发一次查询并复核账号，不发起扫码', async () => {
+  for (const [client, uid, explicit] of [[NEW, NEW, true], ['00200002', NEW, true], [null, NEW, true], [NEW, NEW, false]]) {
+    const { auth, calls } = await nextCommand(client, uid, { explicit });
+    assert.equal(calls.query, 1);
+    assert.equal(calls.login, 0);
+    assert.equal(auth.state, 'online');
+  }
+});
+
+// 过期后命令行可能沿用旧身份。续期成功只表示令牌可用，不能据此跳过桌面端账号核对。
+async function autoRenew(client, confirmed, { refresh = true, early = false } = {}) {
+  const { k, calls } = keeper({ uid: confirmed, mismatch: A.mismatch({ client, cli: confirmed }) });
+  calls.refresh = 0;
+  k.a.refresh = async () => { calls.refresh++; };
+  const known = { code: 0, stderr: '', stdout: `UID: ${NEW}\nUser Token: ${early ? 'VALID (expires in 1m)' : 'EXPIRED'}` };
+  const auth = await k.check({ force: true, known, refresh });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.login, 1);
+  return { k, calls, auth };
+}
+test('自动续期后仍是旧工号：标为不匹配，不刷新，提示重新登录且只提醒一次', async () => {
+  for (const options of [{}, { early: true }, { refresh: false }]) {
+    const { k, calls, auth } = await autoRenew(NEW, OLD, options);
+    assert.equal(auth.state, 'account-mismatch');
+    assert.equal(auth.login.ok, false);
+    assert.equal(auth.lastOkUid, null);
+    assert.equal(calls.refresh, 0);
+    assert.equal(connectionState({ cliFound: true, auth }).action, 'login-clean');
+    await k.check({ force: true });
+    assert.equal(calls.published.length, 1);
+    assert.equal(calls.login, 1);
+    k.manualSucceeded({ ok: true, uid: NEW });
+    assert.equal(k.status().state, 'online');
+    k.close();
+  }
+});
+test('自动续期后同工号、同号不同写法和桌面端未识别：保持可用，按原参数刷新', async () => {
+  for (const [client, refresh] of [[NEW, true], ['00200002', true], [null, true], [NEW, false]]) {
+    const { k, calls, auth } = await autoRenew(client, NEW, { refresh });
+    assert.equal(auth.state, 'online');
+    assert.equal(auth.login.ok, true);
+    assert.equal(calls.refresh, refresh ? 1 : 0);
+    assert.equal(calls.published.length, 0);
+    k.close();
+  }
+});
+
 test('令牌有效但账号和桌面端对不上：不续期、标成 account-mismatch、只提醒一次', async () => {
   const { k, calls } = keeper();
   const st = await k.check({ force: true });

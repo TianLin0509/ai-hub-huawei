@@ -90,7 +90,9 @@ class AuthKeeper {
   // 这时不续期（续的还是旧账号），停下来请本人清除旧登录后扫码；同一对账号只提醒一次。
   wrongAccount(login, now, { manual = false } = {}) {
     let wrong = null;
-    try { wrong = login?.ok ? this.a.accountMismatch?.(login.uid) : null; } catch { wrong = null; }
+    // 自动续期前的回执也能明确给出工号。没有工号时仍按原流程复核，不拿缓存推断。
+    const checkUid = login?.ok || (login?.reason === 'refreshable' && login.uid);
+    try { wrong = checkUid ? this.a.accountMismatch?.(login.uid) : null; } catch { wrong = null; }
     if (!wrong) return false;
     const cause = { id: 'account-mismatch', title: wrong.text, text: `${wrong.text}。${wrong.next}`, client: wrong.client, cli: wrong.cli };
     const same = this.current.state === 'account-mismatch' && this.current.renewCause?.client === wrong.client && this.current.renewCause?.cli === wrong.cli;
@@ -179,6 +181,7 @@ class AuthKeeper {
       }
       // Issue #21：令牌过期但 CLI 说「下一条命令自动续」——先让它续（跑一条最轻的只读查询），再复核，不去跑扫码登录。
       if (login.reason === 'refreshable') {
+        if (this.current.state === 'signed-out' || this.wrongAccount(login, now)) return this.status();
         let touch;
         try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS }); }
         catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
@@ -261,6 +264,7 @@ class AuthKeeper {
         if (this.closed || this.current.state === 'signed-out') return this.status();
         const confirmed = { ...W.loginState(after.stdout + '\n' + after.stderr), checkedAt: this.a.now() };
         if (after.code === 0 && confirmed.ok) {
+          if (this.wrongAccount(confirmed, this.a.now())) return this.status();
           this.online(confirmed, true);
           // Defer collection until the current auth/collection promise can settle.
           if (refresh) queueMicrotask(() => { if (!this.closed) void this.a.refresh({ force: true }).catch(e => console.warn('[company-assistant] renew refresh', e.message)); });

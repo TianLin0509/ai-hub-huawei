@@ -175,13 +175,17 @@ button.avx-ch{border:0;cursor:pointer;font:inherit;font-size:12px}
 .avx-learn-foot{flex:none;margin:0;color:var(--t3);font-size:12px;text-align:right}
 /* R64：群和人的搜索多选——名字过长截断，附注（私聊、@我 次数）用浅色小字。 */
 .avx-pk{max-width:240px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.avx-pk small{color:var(--t3);font-size:11px;margin-left:4px}.avx-pk.on small{color:inherit;opacity:.75}
-/* 我的画像（蒸馏自己，2026-11-28）：一屏三栏，列表翻页不滚动；沿用 avx-card / avx-ch / avx-btn。 */
+/* 我的画像（蒸馏自己，2026-11-28）：常规窗口一屏三栏，矮窗或文字过长时仅栏内滚动；沿用 avx-card / avx-ch / avx-btn。 */
 .sd-grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.9fr);gap:12px;height:100%;min-height:0}
-.sd-col{gap:4px}.sd-col>*{flex:none}.sd-col h3 small{font-weight:400}
+.sd-col{gap:4px;overflow:auto;overscroll-behavior:contain}.sd-col>*{flex:none}.sd-col h3 small{font-weight:400}
+.sd-col[data-col="speak"]{gap:3px}
+.sd-col:has(>.sd-ed){gap:2px;padding-block:8px}
+.sd-col:has(>.sd-ed) .sd-sec{margin:3px 0 1px}
 .sd-sec{flex:none;margin:6px 0 2px;color:var(--t2);font-size:12px;font-weight:600}.sd-sec small{margin-left:6px;color:var(--t3);font-weight:400}
 .sd-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.sd-stats.two{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:8px}
 .sd-stats span{padding:5px 8px;border-radius:7px;background:var(--sf2);font-size:12px;line-height:1.35}.sd-stats b{font-size:15px}.sd-stats small{display:block;color:var(--t3);font-size:11.5px}
-.sd-chips{min-height:24px}.sd-chip{gap:2px;padding:1px 4px 1px 8px}.sd-chip small{margin-left:3px;color:var(--t3);font-size:11px}
+.sd-chips{min-height:24px}.sd-chip{max-width:100%;gap:2px;padding:1px 4px 1px 8px}.sd-chip small{margin-left:3px;color:var(--t3);font-size:11px}
+.sd-chip>.sd-x:first-child{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .sd-x{padding:0 2px;border:0;background:none;color:inherit;font:inherit;cursor:pointer}.sd-x:hover{color:var(--b)}
 .sd-list{display:flex;flex-direction:column}
 .sd-row{display:flex;align-items:center;gap:6px;padding:3px 0;border-bottom:1px solid var(--ln2)}.sd-row.lk .sd-tx{color:var(--b)}
