@@ -17,9 +17,12 @@ function pickSamples(samples) {
   return out.reverse();
 }
 
-function buildPrompt(samples) {
+function buildPrompt(samples) { return modelInput(samples).prompt; }
+
+// 数量和正文取自同一次筛选，长消息会先碰到字数上限。
+function modelInput(samples) {
   const list = pickSamples(samples);
-  return [
+  const prompt = [
     '下面是一位同事自己在工作聊天里发出的消息（已去掉人名、工号、链接和代号，用占位符代替）。请只归纳他「怎么说话」，不归纳他「说了什么」。',
     '要求：',
     '1. tone：5–8 条说话习惯，每条一句话（不超过 30 字），如「先给判断再说理由」「对组员直接给下一步」。',
@@ -31,6 +34,7 @@ function buildPrompt(samples) {
     '【本人消息】',
     ...list.map(t => '- ' + t),
   ].join('\n');
+  return { prompt, count: list.length };
 }
 
 function extractJson(text) {
@@ -55,4 +59,4 @@ function parseModelOutput(text) {
   return { tone, examples };
 }
 
-module.exports = { buildPrompt, parseModelOutput, pickSamples, CATS };
+module.exports = { buildPrompt, modelInput, parseModelOutput, pickSamples, CATS };

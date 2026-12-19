@@ -99,6 +99,24 @@ test('只统计档不调模型；本人消息 <20 条也不调模型', async () 
   assert.equal(b.portrait.speak.tone.length, 0);
 });
 
+test('画像学习进度按实际模型输入计数：总字数和最近 300 条同时生效', async () => {
+  for (const [size, expected] of [[50, 300], [51, 294], [100, 150], [200, 75], [null, 150]]) {
+    const rows = Array.from({ length: 320 }, (_, i) => ({
+      m: 1, c: 'review', at: at(9, 10) + i * 1000,
+      t: ('评审' + String(i).padStart(3, '0') + '请确认交付日期有没有变化。'.repeat(20)).slice(0, size ?? (i % 2 ? 150 : 50)),
+    }));
+    const latest = rows.slice(-expected).map(r => r.t);
+    let payload, progress;
+    await SD.distill({ rows: rows.reverse(), backend: { kind: 'test' },
+      onStep: e => { if (e.step === 'model') progress = e.text; },
+      runModel: async prompt => { payload = prompt; return '{"tone":[],"examples":[]}'; } });
+    const sent = payload.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2));
+    assert.equal(payload, SD.buildPrompt(latest));
+    assert.deepEqual(sent, latest);
+    assert.ok(progress.includes(' ' + sent.length + ' 条'), progress);
+  }
+});
+
 test('模型提炼：口吻和例句入画像，和原话太像的例句被删掉', async () => {
   const rows = fakeRows();
   rows.push({ at: at(9, 10), c: 'u1', m: 1, t: '这周把仿真的结果整理成一页发给大家看看' });

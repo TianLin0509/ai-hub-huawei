@@ -4,7 +4,7 @@
 // 方案：D:/AI-Artifacts/20261128-桌宠蒸馏WeLink方案（v2 定稿）；接口约定见任务目录。
 const { scrub, hasName, hasCode } = require('./scrub');
 const { computeStats } = require('./stats');
-const { buildPrompt, parseModelOutput, CATS } = require('./prompt');
+const { buildPrompt, modelInput, parseModelOutput, CATS } = require('./prompt');
 const { verbatimGuard, buildCorpusIndex } = require('./guard');
 const { createStore, h16, APPLY_KEYS } = require('./store');
 const { commitRisk } = require('../avatar/rules');
@@ -115,9 +115,10 @@ async function distill({ rows, names = [], source = {}, previous = null, statsOn
   else {
     // 取样按全局时间排序后取最近的（多会话拼接时不偏向最后遍历的会话）。
     const samples = prep.rows.filter(r => r.m).sort((x, y) => x.at - y.at).map(r => r.t);
-    onStep({ step: 'model', text: `用 ${backend.label || backend.kind} 提炼口吻和仿写例句（送去敏后的 ${Math.min(prep.kept, 300)} 条）` });
+    const { prompt, count } = modelInput(samples);
+    onStep({ step: 'model', text: `用 ${backend.label || backend.kind} 提炼口吻和仿写例句（送去敏后的 ${count} 条）` });
     try {
-      const parsed = parseModelOutput(await runModel(buildPrompt(samples)));
+      const parsed = parseModelOutput(await runModel(prompt));
       if (!parsed) code = 'bad-format';
       else {
         const a = screen(parsed.tone, guardOpts), b = screen(parsed.examples, guardOpts);
