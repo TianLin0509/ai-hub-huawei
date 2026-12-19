@@ -1900,7 +1900,9 @@ class GroupChatOrchestrator {
     const partial = status === 'errored' && !!stillRunning;
     const entry = this.answerFileFor(turnNum, sid);
     if (entry?.writer !== 'hub' || entry.kind !== 'plain') {
-      this._fillAnswerFromChat(turnNum, sid, text, partial ? 'completed' : status);
+      if (entry?.retryReplyId && entry.retryReplyId !== attemptId) return false;
+      if (entry?.squadReplyId && entry.squadReplyId !== attemptId) return false;
+      this._fillAnswerFromChat(turnNum, sid, text, partial ? 'completed' : status, partial);
       return false;
     }
     if (entry.attemptId !== attemptId || !(['completed', 'manual_extracted', 'interrupted'].includes(status) || partial)) return false;
@@ -1917,16 +1919,29 @@ class GroupChatOrchestrator {
   }
   // 成员本轮正常答完但没写回答文件：把聊天里的最终回复落成回答文件并立即应用到卡片，
   // 免得流式时看得到的正文在结算瞬间变回「还没交」，小队与下一轮上下文也拿得到这份回答。
-  _fillAnswerFromChat(turnNum, sid, text, status) {
+  _fillAnswerFromChat(turnNum, sid, text, status, partial = false) {
     if ((status || 'completed') !== 'completed' || !String(text || '').trim()) return false;
     const entry = this.answerFileFor(turnNum, sid);
     if (!entry || entry.kind !== 'plain') return false;
     try {
       const GroupAnswers = require('./group-answer-files');
-      if (!GroupAnswers.fillFromChat(entry, text)) return false;
-      const got = GroupAnswers.read(entry);
+      // 同轮的终端重发若复用旧文件，已有正文会让 fillFromChat 拒绝保存新答。
+      // 完整写入并读回之后才切换；重发失败、被停止时原回答和更正仍可打开。
+      const retry = !!entry.retryReplyId && entry.answerId !== entry.runId;
+      // 只替换本次由 Hub 暂存的部分结果。落盘后已被更正的稿子仍归用户。
+      const finish = !partial && entry.squadReplyId && entry.squadPartialHash
+        && GroupAnswers.read(entry)?.hash === entry.squadPartialHash;
+      const replace = !!(retry || finish);
+      const target = replace ? GroupAnswers.entryFor({
+        dataDir: this.hubDataDir, meetingId: this.meetingId, turnNum, memberId: entry.memberId,
+        speaker: entry.speaker, answerId: finish ? entry.squadReplyId : entry.runId,
+      }) : entry;
+      if (!GroupAnswers.fillFromChat(target, text)) return false;
+      const got = GroupAnswers.read(target);
       if (!got) return false;
-      this.applyAnswerFile(turnNum, sid, got);
+      if (replace) Object.assign(entry, target);
+      if (entry.squadReplyId) entry.squadPartialHash = partial ? got.hash : undefined;
+      this.applyAnswerFile(turnNum, sid, got, { force: replace });
       entry.sig = GroupAnswers.signature(entry);
       return true;
     } catch (error) {

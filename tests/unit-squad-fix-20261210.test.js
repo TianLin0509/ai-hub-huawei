@@ -25,10 +25,10 @@ const until = async (fn, ms = 8000) => { const end = Date.now() + ms; while (!fn
 const within = (promise, ms) => Promise.race([promise, sleep(ms).then(() => '__still_waiting__')]);
 
 // 三位终端方式的 CodeAgent 成员：成员 1 是负责人。send(sid, prompt, options) 决定「往终端写」的回执。
-function room(t, { send, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {}, screen = null, submitNotReceivedStuckMs, submitNotReceivedMaxMs, kind = 'codeagent', dispatcherDeps = {} } = {}) {
+function room(t, { send, permissionMode, codeagentRunMode = 'pty', omitRunMode = false, submitNotReceivedMs = 60_000, leaderTurnTimeoutMs, memberTurnTimeoutMs, streamed = () => '', waiting = () => null, active = () => false, tapOverrides = {}, screen = null, submitNotReceivedStuckMs, submitNotReceivedMaxMs, kind = 'codeagent', dispatcherDeps = {} } = {}) {
   const dataDir = fs.mkdtempSync(path.join(dataRoot, 'room-'));
   const sids = ['ld', 'w2', 'w3'];
-  const sessions = new Map(sids.map((sid, i) => [sid, { id: sid, kind, agentRuntime: 'pty', codeagentRunMode: 'pty', status: 'idle', title: `成员 ${i + 1}` }]));
+  const sessions = new Map(sids.map((sid, i) => [sid, { id: sid, kind, permissionMode, agentRuntime: 'pty', ...(omitRunMode ? {} : { codeagentRunMode }), status: 'idle', title: `成员 ${i + 1}` }]));
   const meeting = { id: 'room-' + path.basename(dataDir), groupChat: true, subSessions: sids.slice(), participants: [0],
     slotSpecs: sids.map((_, i) => ({ memberId: `m${i + 1}`, kind })) };
   const tap = Object.assign(new EventEmitter(), { clearStreamingBuf() {}, clearLastTokens() {}, getLastTokens() {},
@@ -526,6 +526,122 @@ test('#1594 回车被吞、正文整段留在 Claude Code 输入框：小队按 
   assert.equal(f.writes.filter(w => w.sid === 'ld').length, 1, '不得重复发送');
   assert.ok(f.writes[0].prompt.includes(GroupAnswers.instruction({ kind: 'plain', ready: f.writes[0].prompt.match(/写入 (\S+回答\.md)/)[1] })), '正文里是真实的回答文件说明');
 });
+
+test('群聊回执指纹：默认权限的队长仅交正文，回车被吞仍按原档及时提示且不重复发送', async t => {
+  const f = room(t, { permissionMode: 'default', send: () => STUCK_ENTER,
+    submitNotReceivedMs: 60_000, submitNotReceivedStuckMs: 300, screen: (_sid, prompt) => claudeCodeScreen(prompt) });
+  const result = await within(f.engine.userTurn(f.meeting.id, { userInput: '请派两人核查评审时长与交付项数' }, f.base), 3000);
+  assert.notEqual(result, '__still_waiting__', '本轮完整输入还在屏幕上，不能等到总时限才发现');
+  await until(() => f.run()?.status === 'error', 3000);
+  assert.match(f.run().note, /没收到这条/);
+  assert.equal(f.writes.length, 1);
+  assert.doesNotMatch(f.writes[0].prompt, /把本轮最终回答写入/);
+});
+for (const running of [true, false]) {
+  test('群聊回执指纹：' + (running ? '同轮回显并有运行迹象' : '屏幕上留着前一轮的同题同模板') + '不判没收到', async t => {
+    let first;
+    const f = room(t, { permissionMode: 'default', send: () => first ? STUCK_ENTER : ACK,
+      submitNotReceivedMs: 300, submitNotReceivedStuckMs: 300, submitNotReceivedMaxMs: 60_000,
+      screen: (_sid, prompt) => !first ? '' : running ? claudeCodeScreen(prompt) + claudeRunningCsi : claudeCodeScreen(first) });
+    const turn = () => f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '核实总时长', targetMemberIds: ['m1'] });
+    const one = turn();
+    await until(() => f.writes.length && f.dispatcher.getActiveWatchers().has('ld'));
+    first = f.writes[0].prompt;
+    f.answer('ld', '150分钟');
+    await one;
+    const two = turn();
+    assert.equal(await within(two, 1050), '__still_waiting__');
+    assert.equal(f.writes.length, 2);
+    f.answer('ld', '150分钟');
+    assert.equal((await two).results[0].status, 'completed');
+  });
+}
+for (const permissionMode of ['bypassPermissions', 'acceptEdits', 'plan', 'auto']) {
+  test('群聊回执指纹：保留原来的非默认权限交答 ' + permissionMode, async t => {
+    const f = room(t, { permissionMode, send: () => ACK });
+    const turn = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '核实总时长', targetMemberIds: ['m1'] });
+    await until(() => f.writes.length && f.dispatcher.getActiveWatchers().has('ld'));
+    f.answer('ld', '150分钟');
+    await turn;
+    assert.match(f.writes[0].prompt, /把本轮最终回答写入/);
+  });
+}
+
+test('群聊回执指纹：同轮终端重发已有原稿时，回车被吞仍及时判没收到且保住原稿', async t => {
+  let retrying = false;
+  const f = room(t, { permissionMode: 'default', send: () => retrying ? STUCK_ENTER : ACK,
+    submitNotReceivedMs: 60_000, submitNotReceivedStuckMs: 250,
+    screen: (_sid, prompt) => retrying ? claudeCodeScreen(prompt) : '' });
+  const first = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '核实总时长', targetMemberIds: ['m1'] });
+  await until(() => f.writes.length && f.dispatcher.getActiveWatchers().has('ld'));
+  f.answer('ld', '原稿 150分钟');
+  const firstRes = await first;
+  const entryBefore = f.orch.answerFileFor(firstRes.turnNum, 'ld');
+  assert.equal(fs.readFileSync(entryBefore.ready, 'utf8').trim(), '原稿 150分钟');
+  retrying = true;
+  const retry = await within(f.dispatcher.dispatchGroupChatTurn(f.meeting.id, {
+    userInput: '核实总时长', targetMemberIds: ['m1'],
+    reuseTurnNum: firstRes.turnNum, appendUserMessage: false, dispatchMode: 'retry',
+  }), 3000);
+  assert.notEqual(retry, '__still_waiting__', '同轮重发回车被吞不能被旧回答文件屏蔽');
+  assert.equal(retry.results.find(r => r.sid === 'ld')?.failure?.code, 'submission_not_received');
+  assert.equal(f.writes.length, 2, '不重复发送');
+  assert.equal(fs.readFileSync(entryBefore.ready, 'utf8').trim(), '原稿 150分钟', '原稿保留');
+  assert.equal(f.orch.state.turns.find(turn => turn.n === firstRes.turnNum).by.ld, '原稿 150分钟', '卡片仍保留原稿');
+});
+
+test('普通讨论真实会话形态：SessionManager.getSession 终端会话不含 codeagentRunMode 字段时仍走 Hub 收答不要求写文件', async t => {
+  // core/session-manager.js:4152 仅在 isCodeAgentServe 时写 codeagentRunMode:'serve'，终端会话的 info.codeagentRunMode 为 undefined。
+  const f = room(t, { permissionMode: 'default', omitRunMode: true, send: () => ACK });
+  const turn = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '评审共几分钟', targetMemberIds: ['m1'] });
+  await until(() => f.writes.length && f.dispatcher.getActiveWatchers().has('ld'));
+  f.answer('ld', '150分钟');
+  const res = await turn;
+  assert.equal(res.results[0].status, 'completed');
+  assert.match(f.writes[0].prompt, /本轮群聊回执由 Hub 保存/);
+  assert.doesNotMatch(f.writes[0].prompt, /把本轮最终回答写入/);
+  const entry = f.orch.answerFileFor(res.turnNum, 'ld');
+  assert.equal(fs.readFileSync(entry.ready, 'utf8').trim(), '150分钟');
+  // 卡片（serve）会话即使 native 暂时为空，也不误走终端口头交答分支。
+  const fsrv = room(t, { permissionMode: 'default', codeagentRunMode: 'serve', send: () => ACK });
+  const srvTurn = fsrv.dispatcher.dispatchGroupChatTurn(fsrv.meeting.id, { userInput: '核实总时长', targetMemberIds: ['m1'] });
+  await until(() => fsrv.writes.length && fsrv.dispatcher.getActiveWatchers().has('ld'));
+  fsrv.answer('ld', '150分钟');
+  await srvTurn;
+  assert.match(fsrv.writes[0].prompt, /把本轮最终回答写入/);
+  assert.doesNotMatch(fsrv.writes[0].prompt, /本轮群聊回执由 Hub 保存/);
+});
+
+for (const corrected of ['', '已同步', '尚未同步']) {
+  test('小队终端交回部分正文后，' + (corrected ? '保留用户写下的更正 · ' + corrected : '再收到完整结果要补回卡片'), async t => {
+    const partial = '确认有3项', full = '确认有3项，评审共150分钟', correction = '最新人工校正为4项';
+    const f = room(t, { permissionMode: 'default', send: () => ACK, active: () => true,
+      tapOverrides: { extractLatestTurn: async () => ({ aligned: true, text: partial }) } });
+    const res = await f.dispatcher.dispatchGroupChatTurn(f.meeting.id, {
+      targetMemberIds: ['m2'], appendUserMessage: false, dispatchMode: 'squad',
+      perMemberInput: { m2: '请核实交付项数和总时长' }, userInput: '负责人派给 @成员 2：核实交付项数和总时长',
+      squadMember: true, turnTimeoutMs: 300,
+      workflowRun: { kind: 'squad', stepIndex: 1, attempt: 1, runId: 'squad-54-1' },
+    });
+    assert.equal(res.results[0].stillRunning, 'cap');
+    const entry = f.orch.answerFileFor(res.turnNum, 'w2');
+    const current = () => f.orch.state.messages.find(m => m.role === 'assistant' && m.sid === 'w2' && m.turnNum === res.turnNum);
+    assert.equal(current().content, partial, '负责人现在能看到部分回答');
+    if (corrected) {
+      fs.writeFileSync(entry.ready, correction, 'utf8');
+      if (corrected === '已同步') GroupAnswers.reconcile(f.orch);
+    }
+    const draftPath = entry.ready;
+    f.answer('w2', full);
+    await sleep(100);
+    GroupAnswers.reconcile(f.orch);
+    const visible = corrected ? correction : full;
+    assert.equal(current().content, visible);
+    assert.equal(fs.readFileSync(draftPath, 'utf8').trim(), corrected ? correction : partial, '原文件不会被回写');
+    assert.equal(f.orch.state.turns.find(turn => turn.n === res.turnNum).by.w2, visible);
+    assert.equal(fs.readFileSync(f.orch.answerFileFor(res.turnNum, 'w2').ready, 'utf8').trim(), visible);
+  });
+}
 
 test('#1614 判据：本轮回答路径是唯一指纹——上一轮的说明、模板句、别的轮次都认不出；运行帧优先', () => {
   const watcher = require('../core/group-chat-watcher');

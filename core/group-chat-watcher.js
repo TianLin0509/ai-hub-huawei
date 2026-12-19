@@ -1088,7 +1088,8 @@ async function sendToPtyImpl(sid, prompt, kind, options = {}) {
   }
   if (options.metadata?.attemptId) _deps.onGroupMemberRetryHandoff?.(options.metadata, sid, session, native);
   if (options.groupAnswer && _deps.prepareGroupAnswer) {
-    const prepared = _deps.prepareGroupAnswer(options.groupAnswer, sid, prompt, session, native || nativeClaude);
+    const prepared = _deps.prepareGroupAnswer(options.groupAnswer, sid, prompt, session, native || nativeClaude,
+      options.serveFallbackRetried === true);
     if (!prepared) return { ok: false, notSent: true, reason: '本轮已撤回，消息未发出' };
     prompt = prepared.prompt;
   }
@@ -1887,7 +1888,7 @@ function inspectPromptSubmissionState({ sid, kind, promptHeader }) {
 // 「没收到」判据专用的屏幕检查（#1614）：宁可漏判，不误杀正在跑的成员。
 //   - 只看发送前记下的锚点之后新增的输出（锚点找不到时缓冲已整体滚过，全部算新输出）；
 //   - 先认运行迹象：看到就返回 running，调用方不再判「没收到」；
-//   - 正文指纹只认本轮唯一的回答文件路径（调用方给），去空白比对、至少 24 字；没有指纹不做文字比对；
+//   - 正文指纹只认调用方提供的本轮唯一回答路径或交答标识，去空白比对、至少 24 字；没有指纹不做文字比对；
 //   - Claude Code 用光标右移代替空格、用光标定位代替换行，先还原再剥控制码。
 function normalizeTerminalText(raw) {
   return stripAnsi(String(raw || '')

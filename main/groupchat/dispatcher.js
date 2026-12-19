@@ -266,7 +266,9 @@ function createGroupChatDispatcher(deps) {
     } catch (error) { warn('[groupchat] late ACP answer could not be saved:', error.message); }
   }
 
-  function prepareGroupAnswer({ meetingId, turnNum, runId, attemptId, memberId, speaker, workflowRun }, sid, prompt, session, native) {
+  // 只取本次发送编号末尾的随机部分，不把成员名或文件路径带进规则。
+  const terminalReceiptRef = id => 'groupchat-delivery-' + String(id).slice(-32);
+  function prepareGroupAnswer({ meetingId, turnNum, runId, attemptId, memberId, speaker, workflowRun, squadReply }, sid, prompt, session, native, afterCardFallback = false) {
     const orch = orchestratorFor(meetingId);
     const meeting = meetingManager.getMeeting(meetingId);
     const pending = orch.state.pendingPrompts?.[String(turnNum)]?.[sid];
@@ -284,14 +286,29 @@ function createGroupChatDispatcher(deps) {
     }) : previous;
     const includeRule = direct && (!orch.state.groupContextBySid?.[sid]?.nativeAnswerRule
       || orch.state.groupContextPendingBySid?.[sid]?.rules);
-    const note = direct ? (includeRule ? ANSWER_RULE : '') : GroupAnswers.instruction(entry);
+    // 普通讨论和小队的终端成员会为写回执停在权限确认。仅调整交答提示，由 fillFromChat 保存完成的正文。
+    // 卡片确认没发出，原消息转交终端：同一尝试原本由 Hub 收答，不临时要求成员改写文件。
+    const keepDirect = afterCardFallback && previous?.writer === 'hub'
+      && previous.runId === runId && previous.attemptId === attemptId;
+    // SessionManager.getSession 返回原 info，终端会话不写 codeagentRunMode:'pty'（只对 serve 写 'serve'），所以用 !== 'serve'。
+    const terminalReply = !native && (!ownedAnswer || keepDirect) && isCodeAgentKind(session?.kind) && session.codeagentRunMode !== 'serve'
+      && session.permissionMode === 'default'
+      && !meeting.answerSource && (!workflowRun || squadReply) && entry.kind === 'plain' && usesRoomQueue(meeting);
+    const note = terminalReply
+      ? `${ANSWER_RULE}本轮群聊回执由 Hub 保存，无需为回执写文件。用户交办的文件任务照常处理。`
+      : direct ? (includeRule ? ANSWER_RULE : '') : GroupAnswers.instruction(entry);
     require('node:fs').mkdirSync(entry.dir, { recursive: true });
     orch.registerAnswerFile(turnNum, sid, {
       ...entry, writer: direct ? 'hub' : 'member', nativeAnswerRule: includeRule, runId,
       attemptId: ownedAnswer ? attemptId : undefined,
+      // 同轮重发仍展示原答。等这一次真有完整正文，再把卡片指向新的回答文件。
+      retryReplyId: terminalReply && entry.answerId !== runId ? attemptId : undefined,
+      squadReplyId: terminalReply && workflowRun?.kind === 'squad' ? attemptId : undefined,
+      squadPartialHash: undefined,
     });
     try { onAnswerFileRegistered?.(meetingId); } catch {}
-    const body = note ? `${prompt}\n\n<ai-hub-rules ref="groupchat-delivery">\n${note}\n</ai-hub-rules>` : prompt;
+    const ref = terminalReply ? terminalReceiptRef(attemptId) : 'groupchat-delivery';
+    const body = note ? `${prompt}\n\n<ai-hub-rules ref="${ref}">\n${note}\n</ai-hub-rules>` : prompt;
     if (!orch.setAttemptPrompt(turnNum, sid, attemptId, body)) return null;
     orch.updateAttempt(attemptId, { nativeOnly }, 'attempt_delivery_channel');
     return { prompt: body };
@@ -1210,7 +1227,13 @@ function createGroupChatDispatcher(deps) {
             const streamed = groupChatWatcher.extractStreamingText(sid, waitKind);
             if (String(streamed?.text || '').trim() || (streamed?.blocks || []).length) return true;
           } catch { /* 读不到不算证据 */ }
-          try { if (entry && String(GroupAnswers.read(entry)?.text || '').trim()) return true; } catch { /* 同上 */ }
+          try {
+            const currentEntry = (turnNum && orch?.answerFileFor?.(turnNum, sid)) || entry;
+            // 同轮终端重发保留原回答文件以防丢稿，旧稿正文不能当成本次重发已开工的证据。
+            const priorRetryFile = !!(currentEntry?.retryReplyId && currentEntry.retryReplyId === opts.attemptId
+              && currentEntry.answerId !== currentEntry.runId);
+            if (currentEntry && !priorRetryFile && String(GroupAnswers.read(currentEntry)?.text || '').trim()) return true;
+          } catch { /* 同上 */ }
           return false;
         };
         const checkNotReceived = async () => {
@@ -1222,10 +1245,14 @@ function createGroupChatDispatcher(deps) {
             if (latest?.aligned || String(latest?.text || '').trim()) return;
           } catch (error) { warn('[group-chat] not-received turn probe failed:', error && error.message); }
           if (startedEvidence() || outputEvidence()) return;
-          // 屏幕只看本次发送之后新增的输出，运行迹象优先；正文指纹只认本轮唯一的回答文件路径（#1614 P0-1）。
+          // 屏幕只看发送后新增的输出，运行迹象优先。只认本次发送的唯一标识或原来的回答路径。
           let screen = { state: 'unknown' };
           try {
-            const fingerprint = entry?.ready && String(opts.prompt || '').includes(entry.ready) ? entry.ready : '';
+            const prompt = String(opts.prompt || '');
+            const ref = opts.attemptId && terminalReceiptRef(opts.attemptId);
+            const currentEntry = (turnNum && orch?.answerFileFor?.(turnNum, sid)) || entry;
+            const fingerprint = ref && prompt.includes(`<ai-hub-rules ref="${ref}">`) ? ref
+              : currentEntry?.ready && prompt.includes(currentEntry.ready) ? currentEntry.ready : '';
             screen = groupChatWatcher.inspectNotReceivedScreen?.({ sid, kind: waitKind, anchor: opts.screenAnchor, fingerprint }) || screen;
           } catch (error) { warn('[group-chat] not-received screen probe failed:', error && error.message); }
           if (screen.state === 'running') return;
@@ -2848,7 +2875,9 @@ function createGroupChatDispatcher(deps) {
           let sendResult = await groupChatWatcher.sendToPty(t.sid, t.prompt, t.kind, {
             clientSubmissionId: t.attemptId, workflowMessageId: workflowRun?.kind === 'orchestration' ? workflowRun.runId : undefined, metadata: { attemptId: t.attemptId, runId, meetingId, turnNum },
             ...(answerFiles && t.attemptId ? { groupAnswer: { meetingId, turnNum, runId, attemptId: t.attemptId,
-              memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun } } : {}),
+              memberId: t.member?.memberId || t.sid, speaker: t.label, workflowRun,
+              squadReply: dispatchMode === 'squad' && appendUserMessage === false
+                && (workflowRun?.kind === 'squad' || workflowRun?.kind === 'squad-notice') } } : {}),
             shouldSubmit:()=>!interruptedSinceStart() && (!shouldDispatch || shouldDispatch()) && !!meetingManager.getMeeting(meetingId)?.subSessions?.includes(t.sid),
             submissionSignal: _memberRetry?.abort.signal,
             // Claude 成员上一轮后台退出、正在等控制器换代重连（core/group-chat-watcher.js）：卡片写「正在恢复 Claude 后台…」。
