@@ -1103,13 +1103,12 @@ class CodeAgentServeSession extends AcpSession {
       else await new Promise(resolve => setTimeout(resolve, 200));
     }
   }
-  acknowledge() {
+  acknowledge(options = {}) {
     if (this.active?.cancelling && this.runtime.receiptTurn?.id === this.active.turnId) return;
-    const unknown = this.runtime.submission?.status === 'unknown' ? this.runtime.submission : null;
+    const preserveUnknown = options.preserveUnknown === true || this.runtime.submission?.status === 'unknown';
     this.notePromptDelivered();
-    super.acknowledge();
-    // 迟到正文只证明已经执行，不能解除缺少终态的 unknown。
-    if (unknown) this.apply({ type: 'submission', submission: unknown });
+    // 迟到正文只证明已经执行，不能解除缺少终态的 unknown，也不能先闪出一次 accepted 状态事件。
+    super.acknowledge({ ...options, preserveUnknown });
   }
   notePromptDelivered() {
     const turn = this.history.get(this.active?.turnId);
@@ -1118,10 +1117,7 @@ class CodeAgentServeSession extends AcpSession {
     return true;
   }
   finish(active, status, error, nativeResult, answerChecked = false) {
-    // 只有收到服务端终态（事件流，或 CodeAgent 会话记录里的终态）才解除 unknown；本地等待超时不会走到这里。
-    if (this.runtime.submission?.status === 'unknown') {
-      this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'accepted' } });
-    }
+    // unknown 收敛统一延后到 super.finish() 持久化成功之后执行，避免核对未结束或落盘失败时抢先发布 accepted（#2899）。
     // serve 只报「空闲」、其实是被中途停下的（后台终端里按停止、别处中断）：不按「答完」收尾，卡片写「已中断」，
     // 不再出现「本轮已完成，没有回答正文」（2026-12-07 黄区：后台终端停止后卡片这么写，被当成答完了）。
     // 刚按会话记录收尾成「答完」的（客户端已按本轮起点认过终点）：不再倒序重扫改判，免得认到后来同一句话的那一轮（审查 r2）。

@@ -387,13 +387,24 @@ class AcpSession extends EventEmitter {
     this.client?.close();
     return true;
   }
-  acknowledge() {
+  acknowledge(options = {}) {
     const active = this.active;
-    if (!active || active.accepted) return;
+    if (!active) return;
+    const preserveUnknown = options.preserveUnknown === true && this.runtime.submission?.status === 'unknown';
+    if (active.accepted) {
+      if (!preserveUnknown && this.runtime.submission?.id === active.id && (this.runtime.submission.status === 'unknown' || this.runtime.submission.error)) {
+        const { error: _ignored, ...restSub } = this.runtime.submission;
+        this.apply({ type: 'submission', submission: { ...restSub, status: 'accepted', turnId: active.turnId } });
+      }
+      return;
+    }
     active.accepted = true;
     clearTimeout(active.timer);
     this.apply({ type: 'started', threadId: this.threadId, turn: { id: active.turnId } });
-    this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'accepted', turnId: active.turnId } });
+    if (!preserveUnknown) {
+      const { error: _ignored, ...restSub } = this.runtime.submission || {};
+      this.apply({ type: 'submission', submission: { ...restSub, status: 'accepted', turnId: active.turnId } });
+    }
     const result = { ok: true, sendStatus: 'ok', mode: BACKEND, acknowledgementSource: BACKEND,
       threadId: this.threadId, turnId: active.turnId, acknowledgementTurnId: active.turnId, clientSubmissionId: active.id, enterAttempts: 0 };
     this.receipts.set(active.id, { digest: active.digest, result });
@@ -672,7 +683,8 @@ class AcpSession extends EventEmitter {
     this.client.request('session/prompt', { sessionId: this.threadId, prompt, ...(externalPrompt ? { externalPrompt } : {}),
       ...(requireTranscriptIdentity && this.options.kind === 'codeagent' ? { requireTranscriptIdentity } : {}) }, 0).then(result => {
       if (this.active !== active || this.closed) return;
-      this.acknowledge();
+      // 若当前 submission 处于 unknown，不在 finish() 落盘前抢先发布 accepted；等 finish() 持久化成功后再一次性收敛（#2899）。
+      this.acknowledge({ preserveUnknown: this.runtime.submission?.status === 'unknown' });
       const status = result.stopReason === 'end_turn' ? 'completed' : result.stopReason === 'cancelled' ? 'interrupted' : 'failed';
       this.finish(active, status, status === 'failed' ? '原生执行停止：' + result.stopReason : null,result);
     }, error => {
@@ -695,6 +707,7 @@ class AcpSession extends EventEmitter {
   finish(active, status, error, nativeResult) {
     clearTimeout(active.timer);
     clearTimeout(active.cancelTimer);
+    const providerFinal = Boolean(nativeResult);
     if (this.runtime.turnId !== active.turnId) this.apply({ type: 'started', threadId: this.threadId, turn: { id: active.turnId } });
     const completedAt = Date.now();
     const answerText = typeof nativeResult?.answerText === 'string' ? nativeResult.answerText : this.answerText();
@@ -709,10 +722,18 @@ class AcpSession extends EventEmitter {
       this.history.set(active.turnId, { ...turn, status:'inProgress', hubCompletedAt:undefined, error:undefined });
       throw storageError;
     }
+    // 落盘成功且收到明确终态（带 nativeResult 的服务端终态，或 completed/interrupted 终态；非进程意外退出兜底 failed）
+    // 且对应本条 submission 时，收敛 unknown 并清滞留 error（#2899）。
+    const convergeUnknown = providerFinal || status === 'completed' || status === 'interrupted';
+    if (convergeUnknown && this.runtime.submission?.status === 'unknown'
+        && (!this.runtime.submission.id || this.runtime.submission.id === active.id)) {
+      const { error: _ignored, ...restSub } = this.runtime.submission;
+      this.apply({ type: 'submission', submission: { ...restSub, status: 'accepted', turnId: active.turnId } });
+    }
     this.completed.set(active.turnId, { text: this.finalText(), answerText, status, completedAt, error, clientSubmissionId: active.id });
     this.trimHistory();
     this.backstage.completed(turn,nativeResult);
-    this.apply({ type: 'completed', threadId: this.threadId, turn: { id: active.turnId, status, ...(error ? { error: { message: error } } : {}) } });
+    this.apply({ type: 'completed', threadId: this.threadId, turn: { id: active.turnId, status, ...(providerFinal ? { providerFinal: true } : {}), ...(error ? { error: { message: error } } : {}) } });
     this.lifecycle(status === 'completed' ? 'turn-complete' : status === 'interrupted' ? 'turn-aborted' : 'turn-error',
       { text: this.finalText(), answerText, clientSubmissionId: active.id,
         externalPrompt: active.externalPrompt, completedAt, finality: 'provider_final', message: error, durationMs: completedAt - active.at });

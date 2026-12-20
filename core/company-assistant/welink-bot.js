@@ -849,11 +849,11 @@ class WelinkBot {
       return;
     }
 
-    // 私聊：先校验基础身份提示（已知 owner 且不匹配时跳过富媒体与结构化附件解析，减少无谓开销），保持 100% 向后兼容。
-    const ownExtras = typeof this.a.phone?.ownIds === 'function' && st.owner ? this.a.phone.ownIds(st.owner) : [];
-    const skipRich = !!(st.owner && r.sender && !G.matchAccount(r.sender, [st.owner, ...ownExtras]));
-    const rich = skipRich ? { attachments: [], text: parsed.text, plainText: parsed.text } : G.extractAndFormatRichMedia(parsed.text);
-    const frameAttachments = skipRich ? [] : G.extractFrameAttachments(m);
+    // 私聊：保留受限的富媒体与结构化附件元数据（纯内存解析、零网络下载，上限 MAX_UM_BLOCKS）；
+    // 实际下载严格延后到 phone.receive() 通过 meStrict() 实时确认本人之后，避免换号首条或旧版手动工号变体静默丢附件，
+    // 同时保持非本人与群聊 100% 零下载。
+    const rich = G.extractAndFormatRichMedia(parsed.text);
+    const frameAttachments = G.extractFrameAttachments(m);
     const seenAtt = new Set(rich.attachments.map(a => a.link || a.cdnUrl || '').filter(Boolean));
     const mergedAttachments = [
       ...rich.attachments,

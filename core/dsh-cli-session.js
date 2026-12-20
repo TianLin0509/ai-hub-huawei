@@ -425,24 +425,47 @@ class DshCliSession extends EventEmitter {
       captureClaudeMessage(record, { type: 'user', uuid: 'result-' + event.seq, timestamp: new Date(at).toISOString(),
         message: { content: [{ type: 'tool_result', tool_use_id: d.message?.source?.callId,
           content: textOf(d.message?.content), is_error: d.isError === true }] } });
-    } else if (record && event.type === 'turn/end') {
+    } else if (event.type === 'turn/end') {
       const kind = d.reason?.kind;
       // 写到单步输出上限（max-tokens）算完成，不算失败；失败给一句人话（core/dsh-turn-outcome.js）。
       const status = dshTurnStatus(kind);
       const failure = status === 'failed' ? dshFailureText(d.reason?.error?.message, { kind }) : '';
+      const turnId = String(d.turn);
       // A steered message opens another record inside the same native turn; the
       // turn's end settles every open record, not just the newest one.
-      for (const item of this.records) if (item.turnId === String(d.turn) && item.status === 'running') {
+      for (const item of this.records) if (item.turnId === turnId && item.status === 'running') {
         item.status = status; item.completedAt = at;
       }
-      record.status = status; record.completedAt = at;
-      this.lastOutcome = { hubSessionId: this.options.id, threadId: this.threadId, turnId: String(d.turn),
-        status, completedAt: at, signalSource: 'provider-cli', finality: 'provider_final', text: record.finalText,
+      const turnRecord = record && (!record.turnId || record.turnId === turnId) ? record : null;
+      if (turnRecord) { turnRecord.status = status; turnRecord.completedAt = at; }
+      this.lastOutcome = { hubSessionId: this.options.id, threadId: this.threadId, turnId,
+        status, completedAt: at, signalSource: 'provider-cli', finality: 'provider_final', text: turnRecord?.finalText || '',
         ...(failure ? { reason: failure, message: failure } : {}),
         ...(d.reason?.error?.message ? { rawReason: d.reason.error.message } : {}) };
-      if (!replay) { this.apply({ state: status, completedAt: at,
-        reason: status === 'failed' ? failure : null });
-        this.lifecycle(status === 'completed' ? 'turn-complete' : status === 'interrupted' ? 'turn-aborted' : 'turn-error', this.lastOutcome); }
+      if (!replay) {
+        const matchedPendingRecord = this.pending
+          ? this.records.find(item => item.turnId === turnId
+              && (item.submissionId === this.pending.id || sameSubmittedText(this.pending.text, item.text)))
+          : null;
+        if (this.pending && matchedPendingRecord) {
+          const pending = this.pending; this.pending = null;
+          clearTimeout(pending.timer);
+          if (!matchedPendingRecord.submissionId) matchedPendingRecord.submissionId = pending.id;
+          pending.resolve({ ok: true, sendStatus: 'ok', acknowledgementSource: 'provider-cli',
+            threadId: this.threadId, turnId, acknowledgementTurnId: turnId, clientSubmissionId: pending.id });
+        }
+        const sub = this.runtime.submission;
+        let subPatch = {};
+        if (sub && ['submitting', 'unknown'].includes(sub.status)
+            && (sub.turnId === turnId || Boolean(matchedPendingRecord)
+              || (sub.id && this.records.some(item => item.turnId === turnId && item.submissionId === sub.id)))) {
+          const { error: _ignored, ...restSub } = sub;
+          subPatch = { submission: { ...restSub, status: 'accepted', turnId } };
+        }
+        this.apply({ state: status, turnId, completedAt: at,
+          reason: status === 'failed' ? failure : null, ...subPatch });
+        if (turnRecord) this.lifecycle(status === 'completed' ? 'turn-complete' : status === 'interrupted' ? 'turn-aborted' : 'turn-error', this.lastOutcome);
+      }
     }
 
     if (event.type === 'job/registered' || event.type === 'job/settled') this.trackJob(event.type, d, at);
@@ -535,7 +558,7 @@ class DshCliSession extends EventEmitter {
     const id = options.clientSubmissionId || randomUUID();
     if (steer) this.pendingSteers.push({ id, text, at: Date.now() });
     let receipt = null;
-    if (!command && !steer) receipt = new Promise(resolve => { this.pending = { id, text, resolve,
+    if (!command && !steer) receipt = new Promise(resolve => { this.pending = { id, text, at: Date.now(), resolve,
       timer: setTimeout(() => { if (this.pending?.id === id) this.pending = null;
         resolve({ ok: false, sendStatus: 'stuck', unconfirmed: true }); }, 20000) }; });
     options.beforeStart?.();

@@ -44,9 +44,9 @@
   "releaseNotes": [
     "问题修复与体验优化",
     "【功能与体验】问题修复与稳定性优化",
-    "【内源更新与组件】问题修复与稳定性优化"
+    "【结构化会话】问题修复与稳定性优化"
   ],
-  "version": "5.6.376",
+  "version": "5.6.377",
   "upstreamVersion": "1.6.738",
   "upstreamCommit": "1762c396eee7fbfddee828a786db8ed2fba76004",
   "upstreamDirty": false

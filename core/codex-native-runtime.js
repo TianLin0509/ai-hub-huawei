@@ -141,6 +141,14 @@ function reduceNativeRuntime(previous, event, label = 'Codex') {
     n.requests = []; n.waitingFlags = [];
     n.terminalApprovalPending=false;
     n.reason = turn.error && turn.error.message || null;
+    // 仅当收到与当前 submission.turnId 匹配的明确终态（completed/interrupted 或带 providerFinal 的服务端终态）时收敛 unknown，
+    // 进程意外退出的本地 failed 仍保持 submission.status==='unknown'（#2899）。
+    if (n.submission && ['submitting', 'unknown'].includes(n.submission.status)
+        && n.submission.turnId && n.submission.turnId === turn.id
+        && (turn.status === 'completed' || turn.status === 'interrupted' || turn.providerFinal === true)) {
+      const { error: _ignored, ...restSub } = n.submission;
+      n.submission = { ...restSub, status: 'accepted' };
+    }
     remember(turn.id);
     return true;
   };

@@ -70,8 +70,10 @@ test('numeric manual IDs and legacy prefixed IDs match sender variants without b
       assert.equal(isOwnAccount(sender, 'm00876543', [saved]), false, sender);
     assert.equal(isOwnAccount('m00876543', 'm00876543', [saved]), true);
   }
-  assert.equal(isOwnAccount('00123456', 'z00123456', []), false, 'empty manual list keeps old behavior');
-  assert.equal(isOwnAccount('Z00123456', 'z00123456', []), false);
+  assert.equal(isOwnAccount('00123456', 'z00123456', []), true, 'P1-7: automatic UID matches same-employee prefixless variant via welink-account.same');
+  assert.equal(isOwnAccount('Z00123456', 'z00123456', []), true, 'P1-7: automatic UID matches case variant');
+  assert.equal(isOwnAccount('m00123456', 'z00123456', []), false, 'automatic UID must still reject different single-letter employee prefix');
+  assert.equal(isOwnAccount('wx00123456', '00123456', []), false, 'automatic UID must reject partner prefix impersonating full-time ID');
   assert.equal(isOwnAccount(' z00123456 ', ' z00123456 ', []), true);
 });
 

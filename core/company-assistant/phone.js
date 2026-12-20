@@ -11,6 +11,7 @@
 //   切换时往群里推一行；回落期间群里问的只回群里，私聊里问的仍只回私聊（不互相串）。
 const crypto = require('node:crypto');
 const welink = require('./welink');
+const welinkAccount = require('./welink-account');
 const D = require('./data');
 const Identity = require('./identity');
 const welinkMedia = require('./welink-media');
@@ -41,6 +42,11 @@ function normalizeExtraIds(value) {
   return [...new Set(entries.filter(x => typeof x === 'string').map(x => x.trim()).filter(Boolean))];
 }
 const EMPLOYEE_ID = /^[a-zA-Z]?([0-9]{8})$/;
+const WELINK_EMP_ID = /^[a-zA-Z]{0,3}[0-9]{5,10}$/;
+const AUTH_STRICT_DENY = new Set(['signed-out', 'account-mismatch', 'needs-scan', 'missing']);
+const AUTH_STRICT_CHECK_TIMEOUT_MS = 15000;
+const AUTH_STRICT_FORCE_COOLDOWN_MS = 10000;
+const CONFIRM_REPLAY_TTL_MS = 60000;
 function validateExtraIds(value) {
   if (value != null && typeof value !== 'string' && !Array.isArray(value) || Array.isArray(value) && value.some(x => typeof x !== 'string'))
     throw new Error('额外账号请填写 8 位数字工号，不要带字母；多个工号用换行或逗号分隔');
@@ -50,15 +56,35 @@ function validateExtraIds(value) {
   if (invalid.length) throw new Error(`额外账号格式不正确：${invalid.map(id => `「${id.slice(0, 40)}」`).join('、')}。请只填写 8 位数字工号，不要带字母，前导零要保留`);
   return ids;
 }
+function sameOwnId(a, b) {
+  const x = String(a ?? '').trim();
+  const y = String(b ?? '').trim();
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // 复用仓库统一的 welink-account.same（P1-7）：放行规范工号/合作方工号大小写与单前缀等价
+  // （00123456 ↔ z00123456、Z00123456 ↔ z00123456、wx1234567 ↔ lwx1234567）；
+  // 严禁不同单字母前缀（a00123456 vs b00123456）、外包冒充正式工号（wx00123456 vs 00123456）
+  // 以及旧非工号字符串的大小写放宽。
+  return WELINK_EMP_ID.test(x) && WELINK_EMP_ID.test(y) && welinkAccount.same(x, y);
+}
+function isVerifiedOnlineAuth(auth) {
+  return Boolean(auth && auth.state === 'online' && auth.login?.ok === true && auth.login.unverified !== true && auth.login.uid);
+}
 // 手机收消息和群成员展示共用；别名只用于匹配，不改登录身份。
-function isOwnAccount(account, uid, extraIds = []) {
+function isOwnAccount(account, uid, extraIds = [], { desktopAccount = '' } = {}) {
   const sender = String(account ?? '').trim();
+  if (!sender) return false;
   const automatic = String(uid ?? '').trim();
-  if (automatic && sender === automatic) return true;
+  const desktop = String(desktopAccount ?? '').trim();
+  if (automatic && sameOwnId(sender, automatic)) {
+    // 桌面端账号已知时同时受桌面端约束：避免纯数字 CLI UID（00123456）在桌面端 z00123456 与私聊 m00123456 之间搭桥，
+    // 以及合作方 wx1234567 在桌面端 lwx1234567 与私聊 zwx1234567 之间跨前缀串联。
+    if (!desktop || (sameOwnId(automatic, desktop) && sameOwnId(sender, desktop))) return true;
+  }
   const ids = normalizeExtraIds(extraIds);
-  if (ids.includes(sender)) return true; // 兼容此前已保存的账号写法。
+  if (ids.includes(sender)) return true; // 兼容此前已保存的精确账号写法，不放宽旧版非 8 位手动列表契约。
   const digits = EMPLOYEE_ID.exec(sender)?.[1];
-  // 仅手动授权列表兼容带字母/不带字母的写法；空列表仍按真实 UID 精确匹配。
+  // 手动授权列表中的 8 位工号仍兼容同数字单字母变体；自动登录账号本身严格按 welink-account.same + 桌面端约束校验。
   return !!digits && ids.some(id => EMPLOYEE_ID.exec(id)?.[1] === digits);
 }
 
@@ -92,10 +118,36 @@ class PhoneChannel {
     // 10 分钟没有新消息（谁发的都算）、Hub 也没往群里发，改 15 秒一查；30 分钟改 30 秒；一有新消息或 Hub 发了话立刻回到 6 秒。
     this.lastTalkAt = this.now(); this.lastPollStartAt = 0;
     this.botDownSince = 0; this.fallingBack = false;
+    this.inFlightBotSeen = new Set();
+    this.transientConfirmBindings = new Map(); // messageId -> { actionId, at }，防止 /ok /no 因瞬态延迟重放误确认后续动作
+  }
+  desktopAccountFor(cliUid = '') {
+    try {
+      const info = typeof this.a.welinkAccounts === 'function' ? this.a.welinkAccounts(cliUid) : null;
+      const acc = info?.client?.account || info?.client || '';
+      if (acc) return String(acc).trim();
+    } catch { /* 读取桌面端失败时回退单源 CLI 校验 */ }
+    const st = this.a.auth?.status?.();
+    const fromAuth = st?.desktopAccount || st?.login?.clientAccount || st?.renewCause?.client || '';
+    return String(fromAuth || '').trim();
+  }
+  currentPhonePendingActionId() {
+    const pending = this.a.pendingActions;
+    if (!pending || typeof pending.entries !== 'function') return '';
+    const phoneChats = new Set((this.a.chat?.() || []).filter(c => c.via === 'phone').map(c => c.id));
+    const last = [...pending.entries()].reverse().find(([, v]) => phoneChats.has(v.chatId));
+    return last ? String(last[0]) : '';
   }
   settings() { return { ...DEFAULT_PHONE, ...(this.a.settings().phone || {}) }; }
-  // 额外属于本人的账号只算给保存时的那个账号（审查 r3 P1-1）：共享电脑换号后，前一个人加的号不能再从手机上替现在的人下指令。
-  ownIds(me) { return D.ownExtraIds({ phone: this.settings() }, me || String.fromCharCode(0)); }
+  // 额外属于本人的账号只算给保存时的那个账号（审查 r3 P1-1；P1-7 R3 增加桌面端约束防纯数字 CLI 串联旧属主）：
+  // 共享电脑换号后，前一个人加的号不能再从手机上替现在的人下指令。
+  ownIds(me, desktopAccount = '') {
+    const p = this.settings();
+    const desktop = String(desktopAccount || '').trim();
+    const savedOwner = String(p.extraIdsOwner || '').trim();
+    if (desktop && savedOwner && !sameOwnId(savedOwner, desktop)) return [];
+    return D.ownExtraIds({ phone: p }, me || String.fromCharCode(0));
+  }
   // 手机提问附带的说明：默认简洁；用户在手机页选了「完整」才放开字数。
   askNote(p = this.settings()) { return p.style === 'full' ? PHONE_NOTE_FULL : PHONE_NOTE; }
   // 接通方式：只有用户自己绑定并选了私聊助理（transport 存成 'bot'）才走私聊；其余一律是原来的专用群方式。
@@ -169,17 +221,78 @@ class PhoneChannel {
     this.timers = [this.pollTimer, this.watchTimer].filter(Boolean);
   }
 
-  // 私聊身份更严（审查复核 #5）：只认登录守护此刻确认在线的账号，不用快照和 1 小时缓存兜底；
-  //   没有登录守护的场合（单测）才看快照。
-  async meStrict() {
-    const auth = this.a.auth?.status?.();
+  // 私聊身份更严（审查复核 #5；P1-7 R2 收敛）：
+  //   1) 硬拒状态（signed-out / account-mismatch / needs-scan / missing）永远优先拒收；
+  //   2) 登录守护存在在途核对（checking / renewing / pending）时必须先等核对结束再判断，避免旧 online 抢跑；
+  //   3) 仅认已验证在线（state === 'online' && login.ok === true && login.unverified !== true && login.uid），
+  //      绝不凭残留 refreshable 标记或 10 分钟 unverified 历史兜底放行；
+  //   4) 可续期 / 冷启动未首查 / unverified 时允许触发带冷却与超时的实时复核，陌生人不再消耗强制复核次数。
+  async meStrict({ mayForce = true } = {}) {
+    const fail = (message, transient = false) => {
+      const err = new Error(message);
+      err.transient = transient;
+      return err;
+    };
     if (this.a.auth) {
-      if (auth?.state === 'online' && auth.login?.ok && auth.login.uid) return auth.login.uid;
-      throw new Error('WeLink 命令行没有确认在线，私聊暂停');
+      const auth = this.a.auth.status?.();
+      if (!auth || AUTH_STRICT_DENY.has(auth.state)) {
+        throw fail('WeLink 命令行没有确认在线，私聊暂停', false);
+      }
+      const inFlight = auth.state === 'checking' || auth.state === 'renewing' || Boolean(this.a.auth.pending);
+      const refreshable = auth.login?.refreshable === true || auth.login?.reason === 'refreshable';
+      const unverified = auth.login?.unverified === true;
+      if (!inFlight && isVerifiedOnlineAuth(auth)) return auth.login.uid;
+      if (!inFlight && auth.state === 'expired' && !refreshable) {
+        throw fail('WeLink 命令行没有确认在线，私聊暂停', false);
+      }
+      const coldUnknown = auth.state === 'unknown' && !auth.lastCheckAt;
+      const needsVerify = inFlight || refreshable || coldUnknown || unverified;
+      const hasCheck = (inFlight && this.a.auth.pending) || typeof this.a.auth.check === 'function';
+      if (needsVerify && hasCheck) {
+        const now = this.now();
+        const canForce = mayForce && (!this._lastStrictCheckAt || (now - this._lastStrictCheckAt >= AUTH_STRICT_FORCE_COOLDOWN_MS));
+        const shouldCall = inFlight || canForce;
+        if (!shouldCall) {
+          throw fail('WeLink 登录复核冷却中，私聊暂停', Boolean(mayForce));
+        }
+        if (!inFlight) this._lastStrictCheckAt = now;
+        const timeoutMs = Number(this.deps.strictCheckTimeoutMs) > 0 ? Number(this.deps.strictCheckTimeoutMs) : AUTH_STRICT_CHECK_TIMEOUT_MS;
+        let timer = null;
+        try {
+          const pendingPromise = inFlight && this.a.auth.pending
+            ? Promise.resolve(this.a.auth.pending)
+            : Promise.resolve(this.a.auth.check({ force: !inFlight, refresh: false }));
+          const checked = await Promise.race([
+            pendingPromise,
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(fail('WeLink 登录复核超时，私聊暂停', true)), timeoutMs);
+              timer.unref?.();
+            }),
+          ]);
+          const latest = this.a.auth.status?.();
+          if (latest && (AUTH_STRICT_DENY.has(latest.state) || latest.login?.unverified === true
+              || (latest.state === 'expired' && latest.login?.refreshable !== true))) {
+            throw fail('WeLink 命令行没有确认在线，私聊暂停', latest.login?.unverified === true);
+          }
+          const next = (latest && latest !== auth) ? latest : (checked || latest);
+          if (isVerifiedOnlineAuth(next) && !this.a.auth.pending) return next.login.uid;
+          if (next && (AUTH_STRICT_DENY.has(next.state) || (next.state === 'expired' && next.login?.refreshable !== true))) {
+            throw fail('WeLink 命令行没有确认在线，私聊暂停', false);
+          }
+          throw fail('WeLink 登录复核未确认在线，私聊暂停', true);
+        } catch (err) {
+          if (err && typeof err.transient === 'boolean') throw err;
+          throw fail(err?.message || 'WeLink 登录复核失败，私聊暂停', true);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      const isTransient = auth.state === 'unknown' || auth.state === 'checking' || auth.state === 'renewing' || unverified || refreshable;
+      throw fail('WeLink 命令行没有确认在线，私聊暂停', isTransient);
     }
     const snap = this.a.snapshot();
-    if (snap?.login?.ok && snap.login.uid) return snap.login.uid;
-    throw new Error('WeLink 没登录');
+    if (snap?.login?.ok === true && snap.login.unverified !== true && snap?.login?.uid) return snap.login.uid;
+    throw fail('WeLink 没登录', false);
   }
   // 本人账号：取数时 auth status 读到的 UID；群里只有它发的消息才交给助理。
   async me() {
@@ -238,7 +351,8 @@ class PhoneChannel {
         const text = m.text.trim();
         if (!text) continue;
         // 小微助手和别人的消息不理；记在往来里并写明发件账号：真机上要是本人账号和发件人格式对不上，一眼能看出来。
-        if (!isOwnAccount(m.sender, me, this.ownIds(me))) { this.note('in', `${short(text, 40)}（${m.sender || '未知账号'} 发的，你的账号是 ${me}）如果这是你本人，可在手机设置里添加该账号。`, 'other'); continue; }
+        const pollDesktop = this.desktopAccountFor(me);
+        if (!isOwnAccount(m.sender, me, this.ownIds(me, pollDesktop), { desktopAccount: pollDesktop })) { this.note('in', `${short(text, 40)}（${m.sender || '未知账号'} 发的，你的账号是 ${me}）如果这是你本人，可在手机设置里添加该账号。`, 'other'); continue; }
         if (text.startsWith(PREFIX) || sent.some(x => x.hash === digest(text))) continue; // Hub 自己发出去的
         // 只认开启（或换群）之后发的，关掉期间发的重新开启后也不补执行；平时超过 120 秒的旧消息不执行（时间以 WeLink 服务器为准）。
         if (m.at ? m.at < (p.since || 0) : fresh) continue;
@@ -291,80 +405,149 @@ class PhoneChannel {
     const bot = this.a.bot, gen = bot.gen;
     // 路由在第一次等待之前就记下：连着两条消息时，各自的回答回到各自那一轮。
     const r0 = entry && bot.state().routes[entry], route = r0 ? { tsid: r0.tsid, wsid: r0.wsid } : null;
-    // 网关重投同一条消息只执行一次。
-    if (messageId) { const seen = this.state().botSeen || []; if (seen.includes(messageId)) return; this.save({ botSeen: [...seen, messageId].slice(-200) }); }
-    let login = '';
-    try { login = await this.meStrict(); } catch { login = ''; /* 没确认在线、账号对不上：都不执行 */ }
-    if (bot.gen !== gen || !this.active() || !this.viaBot()) return; // 查身份期间关掉了：这条不再执行
-    const bs = bot.state();
-    const owner = login || '';
-    if (login && bs.owner !== login) bot.save({ owner: login });
-    if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner))) {
-      const safePreview = body.includes('/:um_begin{') ? '（含富媒体）' : short(body || (hasRawAtts ? '（含附件）' : ''), 40);
-      this.note('in', `${safePreview}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other');
-      return;
+    const dedupId = messageId || msg.businessMessageId || '';
+    const isConfirmCmd = /^\/(ok|no)(?:\s|$)/i.test(body);
+    // 网关重投同一条消息只执行一次：私聊统一按 messageId || businessMessageId 去重与绑定，
+    // 在途查身份期间用内存去重，确认身份或明确硬拒后再落盘 botSeen，避免复核异常/超时导致重投也无法恢复；
+    // /ok /no 即使无消息编号也在首次等待前绑定待确认动作编号，防延迟或慢核对误确认后续新动作。
+    if (dedupId) {
+      const seen = this.state().botSeen || [];
+      if (seen.includes(dedupId) || this.inFlightBotSeen.has(dedupId)) return;
+      this.inFlightBotSeen.add(dedupId);
     }
-    const isDirectEntry = msg.kind !== 'group' && r0?.kind !== 'group' && msg.route?.kind !== 'group' && !String(entry || '').startsWith('group:');
-    if (entry && isDirectEntry) bot.save({ last: entry });
-    const now = this.now(), st = this.state();
-    const inbound = st.inbound.filter(t => now - t < 60000);
-    if (inbound.length >= RATE_PER_MIN) { this.note('in', body.includes('/:um_begin{') ? '（含富媒体）' : (body || '（含附件）'), 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
-    inbound.push(now);
-    this.save({ inbound, lastPollAt: now, lastOkAt: now, lastError: '' });
-
-    // 仅限已确认本人的 1v1 私聊解析并安全拉取图片/附件；群路由与非本人绝不触碰下载逻辑。
-    let inboundAtts = hasRawAtts ? rawAtts : [];
-    let userText = body;
-    if (isDirectEntry) {
-      if (hasRawAtts) {
-        userText = this.extractUserMediaText({ body, plainText, rawText, attachments: rawAtts });
-      } else if (body.includes('/:um_begin{')) {
-        const parsed = extractAndFormatRichMedia(body);
-        if (parsed.attachments.length > 0) {
-          inboundAtts = parsed.attachments;
-          userText = this.extractUserMediaText({ plainText: parsed.plainText });
+    const persistSeen = () => {
+      if (!dedupId) return;
+      this.update(cur => {
+        const curSeen = cur.botSeen || [];
+        return curSeen.includes(dedupId) ? {} : { botSeen: [...curSeen, dedupId].slice(-200) };
+      });
+    };
+    const safePreview = body.includes('/:um_begin{') ? '（含富媒体）' : short(body || (hasRawAtts ? '（含附件）' : ''), 40);
+    const localConfirmBinding = isConfirmCmd ? { actionId: this.currentPhonePendingActionId(), at: this.now() } : null;
+    try {
+      if (isConfirmCmd && dedupId && !this.transientConfirmBindings.has(dedupId)) {
+        if (this.transientConfirmBindings.size > 100) {
+          const oldest = this.transientConfirmBindings.keys().next().value;
+          if (oldest !== undefined) this.transientConfirmBindings.delete(oldest);
         }
+        this.transientConfirmBindings.set(dedupId, localConfirmBinding);
       }
-      if (inboundAtts.length > 0) {
-        const media = await welinkMedia.fetchPhoneAttachments(inboundAtts, {
-          kind: 'direct',
-          isOwner: true,
-          assistantDir: this.a.dir,
-          dataDir: this.deps.dataDir || this.a.deps?.dataDir || '',
-          domain: typeof bot?.domainOf === 'function' ? bot.domainOf() : '',
-          now: this.now,
-          cliPath: typeof this.a.cli === 'function' ? this.a.cli() : '',
-          welinkGate: this.a.welinkGate || null,
-          ...(this.deps.welinkMedia || {}),
-        });
-        if (bot.gen !== gen || !this.active() || !this.viaBot()) return;
-        if (!media.items.length) {
-          const hint = welinkMedia.formatMediaFailureHint(media);
-          const replyText = userText
-            ? `附件未能获取（${hint.replace(/。$/, '')}），本次提问已暂停；请重新发送或在电脑上处理，也可以直接发文字提问。`
-            : hint;
-          this.note('in', `${userText ? short(userText, 60) + ' ' : ''}（附件未处理：${short(hint, 120)}）`, 'unsupported');
-          void this.sendBot(replyText, 'info', route || entry);
-          return;
-        }
-        const skipNote = welinkMedia.formatPartialSkipNotice(media);
-        if (skipNote) {
-          void this.sendBot(`已收到 ${media.items.length} 个附件并交给助理处理；另：${skipNote}。`, 'info', route || entry);
-        }
-        const question = userText || welinkMedia.defaultPromptForAttachments(media.items);
-        this.note('in', userText ? `${short(userText, 240)}（附 ${media.items.length} 个附件）` : `（发来 ${media.items.length} 个附件）`);
-        const item = this.a.ask(question, { via: 'phone', attachments: media.items });
-        this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+      const preAuth = this.a.auth?.status?.();
+      const preUid = preAuth?.login?.uid || '';
+      const preOwner = bot.state().owner || '';
+      const preDesktop = this.desktopAccountFor(preUid);
+      let mayForce = false;
+      if (preUid) {
+        mayForce = isOwnAccount(sender, preUid, this.ownIds(preUid, preDesktop), { desktopAccount: preDesktop });
+      } else if (preDesktop) {
+        mayForce = isOwnAccount(sender, preDesktop, this.ownIds(preDesktop, preDesktop), { desktopAccount: preDesktop });
+      } else if (preOwner) {
+        mayForce = isOwnAccount(sender, preOwner, this.ownIds(preOwner));
+      } else {
+        mayForce = true; // 仅在没有任何已知身份线索的冷启动时允许首次强查
+      }
+
+      let login = '';
+      let transientAuthFail = false;
+      try {
+        login = await this.meStrict({ mayForce });
+      } catch (err) {
+        login = '';
+        transientAuthFail = Boolean(err && err.transient);
+      }
+      if (bot.gen !== gen || !this.active() || !this.viaBot()) return; // 查身份期间关掉了：这条不再执行
+      if (!login && transientAuthFail) {
+        this.note('in', `${safePreview}（${sender || '未知账号'} 发的，WeLink 登录复核暂时未确认，待恢复后重发可重试）`, 'other');
         return;
       }
-    }
+      persistSeen();
+      const bs = bot.state();
+      const owner = login || '';
+      if (login && bs.owner !== login) bot.save({ owner: login });
+      const desktopAccount = owner ? this.desktopAccountFor(owner) : '';
+      if (!owner || !isOwnAccount(sender, owner, this.ownIds(owner, desktopAccount), { desktopAccount })) {
+        if (dedupId) this.transientConfirmBindings.delete(dedupId);
+        this.note('in', `${safePreview}（${sender || '未知账号'} 发的，${owner ? '你的账号是 ' + owner : '还确认不了你的账号：在助理页登录 WeLink 后自动恢复'}）如果这是你本人，可在下面添加该账号。`, 'other');
+        return;
+      }
+      if (isConfirmCmd) {
+        const binding = (dedupId && this.transientConfirmBindings.get(dedupId)) || localConfirmBinding;
+        if (dedupId) this.transientConfirmBindings.delete(dedupId);
+        if (binding) {
+          const curActionId = this.currentPhonePendingActionId();
+          const expired = this.now() - binding.at > CONFIRM_REPLAY_TTL_MS;
+          const actionChanged = Boolean(binding.actionId !== curActionId && (binding.actionId || curActionId));
+          if (expired || actionChanged) {
+            this.note('in', `${body}（原待确认动作已变化或过期，未执行延迟重放）`, 'stale');
+            void this.sendBot('这条确认已过期或待确认动作已变化，请重新回复 /ok 或 /no。', 'info', route || entry);
+            return;
+          }
+        }
+      }
+      const isDirectEntry = msg.kind !== 'group' && r0?.kind !== 'group' && msg.route?.kind !== 'group' && !String(entry || '').startsWith('group:');
+      if (entry && isDirectEntry) bot.save({ last: entry });
+      const now = this.now(), st = this.state();
+      const inbound = st.inbound.filter(t => now - t < 60000);
+      if (inbound.length >= RATE_PER_MIN) { this.note('in', body.includes('/:um_begin{') ? '（含富媒体）' : (body || '（含附件）'), 'throttled'); void this.sendBot(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', entry); return; }
+      inbound.push(now);
+      this.save({ inbound, lastPollAt: now, lastOkAt: now, lastError: '' });
 
-    if (!body) { this.note('in', '（不是文字）', 'unsupported'); void this.sendBot(NON_TEXT_HINT, 'info', route || entry); return; }
-    this.note('in', body);
-    if (this.command(body, reply => this.sendBot(reply, 'info', route || entry), { route })) return;
-    const item = this.a.ask(body, { via: 'phone' });
-    // 记下这一问从哪个对话来：回答回到原对话，不跟着「最近私聊」跑。
-    this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+      // 仅限已确认本人的 1v1 私聊解析并安全拉取图片/附件；群路由与非本人绝不触碰下载逻辑。
+      let inboundAtts = hasRawAtts ? rawAtts : [];
+      let userText = body;
+      if (isDirectEntry) {
+        if (hasRawAtts) {
+          userText = this.extractUserMediaText({ body, plainText, rawText, attachments: rawAtts });
+        } else if (body.includes('/:um_begin{')) {
+          const parsed = extractAndFormatRichMedia(body);
+          if (parsed.attachments.length > 0) {
+            inboundAtts = parsed.attachments;
+            userText = this.extractUserMediaText({ plainText: parsed.plainText });
+          }
+        }
+        if (inboundAtts.length > 0) {
+          const media = await welinkMedia.fetchPhoneAttachments(inboundAtts, {
+            kind: 'direct',
+            isOwner: true,
+            assistantDir: this.a.dir,
+            dataDir: this.deps.dataDir || this.a.deps?.dataDir || '',
+            domain: typeof bot?.domainOf === 'function' ? bot.domainOf() : '',
+            now: this.now,
+            cliPath: typeof this.a.cli === 'function' ? this.a.cli() : '',
+            welinkGate: this.a.welinkGate || null,
+            ...(this.deps.welinkMedia || {}),
+          });
+          if (bot.gen !== gen || !this.active() || !this.viaBot()) return;
+          if (!media.items.length) {
+            const hint = welinkMedia.formatMediaFailureHint(media);
+            const replyText = userText
+              ? `附件未能获取（${hint.replace(/。$/, '')}），本次提问已暂停；请重新发送或在电脑上处理，也可以直接发文字提问。`
+              : hint;
+            this.note('in', `${userText ? short(userText, 60) + ' ' : ''}（附件未处理：${short(hint, 120)}）`, 'unsupported');
+            void this.sendBot(replyText, 'info', route || entry);
+            return;
+          }
+          const skipNote = welinkMedia.formatPartialSkipNotice(media);
+          if (skipNote) {
+            void this.sendBot(`已收到 ${media.items.length} 个附件并交给助理处理；另：${skipNote}。`, 'info', route || entry);
+          }
+          const question = userText || welinkMedia.defaultPromptForAttachments(media.items);
+          this.note('in', userText ? `${short(userText, 240)}（附 ${media.items.length} 个附件）` : `（发来 ${media.items.length} 个附件）`);
+          const item = this.a.ask(question, { via: 'phone', attachments: media.items });
+          this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+          return;
+        }
+      }
+
+      if (!body) { this.note('in', '（不是文字）', 'unsupported'); void this.sendBot(NON_TEXT_HINT, 'info', route || entry); return; }
+      this.note('in', body);
+      if (this.command(body, reply => this.sendBot(reply, 'info', route || entry), { route })) return;
+      const item = this.a.ask(body, { via: 'phone' });
+      // 记下这一问从哪个对话来：回答回到原对话，不跟着「最近私聊」跑。
+      this.update(cur => ({ pending: { ...cur.pending, [item.id]: { at: now, acked: false, ...(route ? { entry: route } : {}) } } }));
+    } finally {
+      if (dedupId) this.inFlightBotSeen.delete(dedupId);
+    }
   }
 
   // 受控群聊入站处理：
