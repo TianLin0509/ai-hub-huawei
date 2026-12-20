@@ -86,6 +86,6 @@ test('直启时不再挂「等首屏安静再敲命令」的输出监听和 3 �
   const i = src.indexOf('if (!agentPtyLaunch.direct) {');
   assert.ok(i > 0, '整段包在 !direct 里');
   const block = src.slice(i, src.indexOf('pendingTimers.push(setTimeout(launch, 3000));', i));
-  assert.match(block, /s\.pty\.write\(cmd\)/);
+  assert.match(block, /(?:s\.pty\.write\(cmd\)|this\._writePtyLaunchCommand\(id, s, cmd\))/);
   assert.match(block, /ptyProcess\.onData\(/);
 });

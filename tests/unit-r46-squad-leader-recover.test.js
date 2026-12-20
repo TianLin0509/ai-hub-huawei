@@ -326,7 +326,7 @@ test('审查 P1-3：重启后开始新一轮，上一轮留下、已经停掉的
 test('审查 P2-1：原地重拉 CLI 时记下新进程的启动时刻（spawnedAt）', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'core', 'session-manager.js'), 'utf8');
   const body = src.slice(src.indexOf('  relaunchCli(sessionId, options = {}) {'), src.indexOf('  getAllSessions() {'));
-  assert.match(body, /s\.pty\.write\(cmd\);[\s\S]{0,300}s\.info\.spawnedAt = Date\.now\(\)/);
+  assert.match(body, /(?:s\.pty\.write\(cmd\)|this\._writePtyLaunchCommand\(sessionId, s, cmd[\s\S]{0,120}\))[\s\S]{0,300}s\.info\.spawnedAt = Date\.now\(\)/);
 });
 
 test('R47 审查 P2：群聊「抢救 → 回退上一轮」后，掉线停下的小队任务作废，按钮收起，不能再接着做', async () => {

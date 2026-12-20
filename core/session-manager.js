@@ -616,6 +616,138 @@ function claudePtyShellArgs(shellArgs, launch, env = process.env, platform = pro
   return args;
 }
 
+// #2653：Windows PowerShell 5.1（PSReadLine 2.0.0）在 ConPTY 下一次性写入长启动命令 + 末尾 \r\n 时，
+// 回车容易在缓冲消化阶段被吞掉，命令停在命令行不执行。正文与独立 \r 拆成两笔，按命令长度给足消化时间，
+// 并在回显尚未安静时按静默窗顺延（带硬上限），退出/关闭/重拉时立即取消，避免误向新进程补按回车。
+function ptyLaunchEnterDelayMs(bodyLength, env = process.env) {
+  const raw = env && env.AI_HUB_PTY_LAUNCH_ENTER_DELAY_MS;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.min(Math.round(parsed), 5000);
+  }
+  const len = Math.max(0, Number(bodyLength) || 0);
+  if (len <= 200) return 150;
+  return Math.min(600, Math.round(150 + (len - 200) * 0.6));
+}
+
+// 终端自动协议应答（焦点、光标位置、设备属性 DA1/DA2、DECRPM、DSR、SGR/X10 鼠标、OSC/DCS 颜色应答）：不是用户按键。
+const PTY_PROTOCOL_REPLY_RE = /\x1b\[[IO]|\x1b\[(?!1;[2-8]R)\d+;\d+R|\x1b\[[?>][\d;$]*[a-zA-Z]|\x1b\[[\d;]*\$y|\x1b\[[\d;]*c|\x1b\[0n|\x1b\[<[\d;]+[Mm]|\x1b\[M[\s\S]{3}|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[\s\S]*?\x1b\\/g;
+function hasRealPtyUserInput(data) {
+  return typeof data === 'string' && data.length > 0 && data.replace(PTY_PROTOCOL_REPLY_RE, '').length > 0;
+}
+
+function writePtyLaunchCommand(ptyProcess, command, options = {}) {
+  const notWritten = { written: false, split: false, delayMs: 0, isActive: () => false, cancel() {} };
+  if (!ptyProcess || typeof ptyProcess.write !== 'function') return notWritten;
+  const raw = String(command == null ? '' : command);
+  if (!raw) return notWritten;
+  const isAlive = typeof options.isAlive === 'function' ? options.isAlive : null;
+  if (isAlive && !isAlive()) return notWritten;
+
+  const platform = options.platform !== undefined ? options.platform : process.platform;
+  const env = options.env !== undefined ? options.env : process.env;
+  const hasTrailingNewline = /[\r\n]$/.test(raw);
+  const body = hasTrailingNewline ? raw.replace(/[\r\n]+$/, '') : raw;
+
+  if (platform !== 'win32' || (env && env.AI_HUB_PTY_LAUNCH_ONESHOT === '1') || !hasTrailingNewline || !body) {
+    ptyProcess.write(raw);
+    return { written: true, split: false, delayMs: 0, isActive: () => false, cancel() {} };
+  }
+
+  const delayMs = ptyLaunchEnterDelayMs(body.length, env);
+  const quietMs = Number.isFinite(options.quietMs) && options.quietMs >= 0 ? options.quietMs : 120;
+  const maxWaitMs = Number.isFinite(options.maxWaitMs) && options.maxWaitMs >= delayMs
+    ? options.maxWaitMs
+    : Math.max(delayMs + 400, Math.min(2000, delayMs + 900));
+  const nowFn = typeof options.now === 'function' ? options.now : Date.now;
+  const setTimer = typeof options.setTimer === 'function' ? options.setTimer : setTimeout;
+  const clearTimer = typeof options.clearTimer === 'function' ? options.clearTimer : clearTimeout;
+  const pendingTimers = Array.isArray(options.pendingTimers) ? options.pendingTimers : null;
+
+  // 正文先同步写入，确保调用方与既有同步校验立即看到完整启动参数；写失败直接抛出，不留监听和定时器。
+  ptyProcess.write(body);
+
+  const startedAt = nowFn();
+  const minReadyAt = startedAt + delayMs;
+  const hardDeadlineAt = startedAt + maxWaitMs;
+  let timer = null;
+  let scheduledAt = -1;
+  let done = false;
+  let dataSub = null;
+  let exitSub = null;
+  const timerSlot = pendingTimers ? pendingTimers.length : -1;
+  if (timerSlot >= 0) pendingTimers.push(null);
+
+  const cleanup = () => {
+    if (done) return;
+    done = true;
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    if (timerSlot >= 0 && pendingTimers[timerSlot] !== null) pendingTimers[timerSlot] = null;
+    try { dataSub?.dispose?.(); } catch { /* ignore */ }
+    try { exitSub?.dispose?.(); } catch { /* ignore */ }
+    dataSub = null;
+    exitSub = null;
+    if (typeof options.onCleanup === 'function') {
+      try { options.onCleanup(); } catch { /* ignore */ }
+    }
+  };
+
+  const sendEnter = () => {
+    if (done) return;
+    const alive = !isAlive || isAlive();
+    cleanup();
+    if (!alive) return;
+    try {
+      ptyProcess.write('\r');
+    } catch (error) {
+      if (typeof options.onEnterError === 'function') {
+        try { options.onEnterError(error); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (typeof options.onEnterSent === 'function') {
+      try { options.onEnterSent(); } catch { /* ignore */ }
+    }
+  };
+
+  const scheduleAt = targetAt => {
+    if (done) return;
+    const clamped = Math.min(Math.max(targetAt, minReadyAt), hardDeadlineAt);
+    if (timer !== null && clamped <= scheduledAt) return;
+    if (timer !== null) clearTimer(timer);
+    scheduledAt = clamped;
+    const waitMs = Math.max(0, clamped - nowFn());
+    timer = setTimer(sendEnter, waitMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    if (timerSlot >= 0) pendingTimers[timerSlot] = timer;
+  };
+
+  if (typeof ptyProcess.onExit === 'function') {
+    exitSub = ptyProcess.onExit(() => cleanup());
+    if (done) { try { exitSub?.dispose?.(); } catch { /* ignore */ } exitSub = null; }
+  }
+  if (!done && typeof ptyProcess.onData === 'function') {
+    dataSub = ptyProcess.onData(() => {
+      if (done) return;
+      if (isAlive && !isAlive()) { cleanup(); return; }
+      scheduleAt(nowFn() + quietMs);
+    });
+    if (done) { try { dataSub?.dispose?.(); } catch { /* ignore */ } dataSub = null; }
+  }
+  if (!done) scheduleAt(minReadyAt);
+
+  return {
+    written: true,
+    split: true,
+    delayMs,
+    isActive: () => !done,
+    cancel: cleanup,
+  };
+}
+
 function buildClaudePtyLaunch(id, kind, opts, cwd, env, cv) {
   const hubDataDir = getHubDataDir();
   const mcp = buildClaudeMeetingMcpArgs({ cwd, hubDataDir, mcpConfigFile: opts.mcpConfigFile,
@@ -4627,7 +4759,7 @@ class SessionManager extends EventEmitter {
             return;
           }
         }
-        s.pty.write(cmd);
+        this._writePtyLaunchCommand(id, s, cmd);
       };
       const watcher = ptyProcess.onData(() => {
         if (sent) return;
@@ -4664,7 +4796,7 @@ class SessionManager extends EventEmitter {
           sent = true;
           watcher.dispose();
           const s = this.sessions.get(id);
-          if (s) s.pty.write(cmd);
+          if (s && s.pty === ptyProcess) this._writePtyLaunchCommand(id, s, cmd);
         }, 200);
       });
       const safetyTimer = setTimeout(() => {
@@ -4673,7 +4805,7 @@ class SessionManager extends EventEmitter {
         watcher.dispose();
         if (debounceTimer) clearTimeout(debounceTimer);
         const s = this.sessions.get(id);
-        if (s) s.pty.write(cmd);
+        if (s && s.pty === ptyProcess) this._writePtyLaunchCommand(id, s, cmd);
       }, 3000);
       pendingTimers.push(safetyTimer);
     }
@@ -4773,7 +4905,7 @@ class SessionManager extends EventEmitter {
           if (sent) return;
           sent = true;
           watcher.dispose();
-          this._writeManagedCodexLaunch(id, cmd, 'create-pty-ready');
+          this._writeManagedCodexLaunch(id, cmd, 'create-pty-ready', ptyProcess);
         }, 200);
       });
       const safetyTimer = setTimeout(() => {
@@ -4781,7 +4913,7 @@ class SessionManager extends EventEmitter {
         sent = true;
         watcher.dispose();
         if (debounceTimer) clearTimeout(debounceTimer);
-        this._writeManagedCodexLaunch(id, cmd, 'create-safety-timeout');
+        this._writeManagedCodexLaunch(id, cmd, 'create-safety-timeout', ptyProcess);
       }, 3000);
       pendingTimers.push(safetyTimer);
 
@@ -4799,7 +4931,7 @@ class SessionManager extends EventEmitter {
       const cmd = (zcodeTerminal ? require('./zcode-acp-profile').terminalCommand(zcodeLaunch) : require('./qwen-acp-profile').terminalCommand(qwenLaunch)) + '\r\n';
       let sent = false;
       let debounceTimer = null;
-      const send = () => { if (sent) return; sent = true; watcher.dispose(); if (debounceTimer) clearTimeout(debounceTimer); const s = this.sessions.get(id); if (s) s.pty.write(cmd); };
+      const send = () => { if (sent) return; sent = true; watcher.dispose(); if (debounceTimer) clearTimeout(debounceTimer); const s = this.sessions.get(id); if (s && s.pty === ptyProcess) this._writePtyLaunchCommand(id, s, cmd); };
       const watcher = ptyProcess.onData(() => {
         if (sent) return;
         if (debounceTimer) clearTimeout(debounceTimer);
@@ -4835,7 +4967,7 @@ class SessionManager extends EventEmitter {
           sent = true;
           watcher.dispose();
           const s = this.sessions.get(id);
-          if (s) s.pty.write(cmd);
+          if (s && s.pty === ptyProcess) this._writePtyLaunchCommand(id, s, cmd);
         }, 200);
       });
       const safetyTimer = setTimeout(() => {
@@ -4844,7 +4976,7 @@ class SessionManager extends EventEmitter {
         watcher.dispose();
         if (debounceTimer) clearTimeout(debounceTimer);
         const s = this.sessions.get(id);
-        if (s) s.pty.write(cmd);
+        if (s && s.pty === ptyProcess) this._writePtyLaunchCommand(id, s, cmd);
       }, 3000);
       pendingTimers.push(safetyTimer);
 
@@ -4916,6 +5048,7 @@ class SessionManager extends EventEmitter {
         suspendReason: entry.suspendReason || (unexpectedMemberExit ? 'process-exit' : 'manual'),
       }
       : null;
+    if (entry._cancelPendingLaunchEnter) entry._cancelPendingLaunchEnter();
     if (entry.terminalSnapshot) entry.terminalSnapshot.dispose();
     this._releaseOpenSession(sessionId);
     this.sessions.delete(sessionId);
@@ -5158,6 +5291,7 @@ ${treeKill}
     // 专用 serve 还没退干净时镜像里的文件可能被占着、当场摘不掉：进程退出后再按延迟清理补一次（审查 F11 S2）。
     if (this._mayHoldMemberMirror(session)) this._scheduleMemberCardCleanup(sessionId, session);
     this.memberCardSelfcheckWait?.delete(sessionId);
+    if (session._cancelPendingLaunchEnter) session._cancelPendingLaunchEnter();
     for (const t of session.pendingTimers) clearTimeout(t);
     if (!session.pty) {
       if (session.terminalSnapshot) session.terminalSnapshot.dispose();
@@ -5500,6 +5634,7 @@ ${treeKill}
     // 结束进程抛错（休眠没成）时撤回，不留取消标记和墓碑。
     const undoCancel = REBUILD_SUSPEND_REASONS.has(options.reason) ? () => {} : this.cancelRebuilds(sessionId, options.reason === 'user-close' ? 'closed' : 'suspended');
 
+    if (session._cancelPendingLaunchEnter) session._cancelPendingLaunchEnter();
     for (const timer of session.pendingTimers || []) clearTimeout(timer);
     session.suspendRequestedAt = now;
     session.suspendReason = typeof options.reason === 'string' && options.reason.trim()
@@ -5707,10 +5842,68 @@ ${treeKill}
     return record;
   }
 
-  _writeManagedCodexLaunch(sessionId, command, trigger) {
-    const session = this.sessions.get(sessionId);
+  _writePtyLaunchCommand(sessionId, session, command, options = {}) {
     if (!session || !session.pty) return false;
-    session.pty.write(command);
+    const ptyProcess = session.pty;
+    const isAlive = () => {
+      const cur = this.sessions.get(sessionId);
+      return Boolean(
+        cur
+        && cur.pty === ptyProcess
+        && !cur.closeRequestedAt
+        && !cur.suspendRequestedAt
+        && !cur.channelSwitch
+        && !cur.channelDetached
+        && !cur.confirmedExit
+        && !this._ptyTerminationRequests?.has?.(ptyProcess)
+      );
+    };
+    const hadPendingLaunch = typeof session._cancelPendingLaunchEnter === 'function';
+    if (hadPendingLaunch) {
+      session._cancelPendingLaunchEnter();
+    }
+    if (!isAlive()) return false;
+    // 上一条启动正文仍停在提示行且未被用户接管（用户一旦输入就会提前取消 _cancelPendingLaunchEnter）：
+    // 先清掉旧正文再写新命令，避免连续重拉把两条命令拼接在同一行（#2653 R2 P1-2）。
+    // Windows PowerShell 5.1 ConPTY 绿区实测：\x15(Ctrl+U) 与 \x1b(Esc) 均不清空输入行（回显 ^U 并拼接两条命令），
+    // 只有 \x03(Ctrl+C) 立即取消未提交输入并回到新提示符；类 Unix 终端保留 \x15。
+    if (hadPendingLaunch) {
+      const clearPlatform = options.platform !== undefined ? options.platform : process.platform;
+      ptyProcess.write(clearPlatform === 'win32' ? '\x03' : '\x15');
+    }
+    let handle = null;
+    handle = writePtyLaunchCommand(ptyProcess, command, {
+      ...options,
+      pendingTimers: session.pendingTimers,
+      isAlive,
+      onCleanup: () => {
+        if (handle && session._cancelPendingLaunchEnter === handle.cancel) {
+          session._cancelPendingLaunchEnter = null;
+        }
+        if (typeof options.onCleanup === 'function') options.onCleanup();
+      },
+      onEnterError: error => {
+        const rawCode = error && typeof error.code === 'string' ? error.code : '';
+        const safeCode = /^[A-Z0-9_]{2,32}$/.test(rawCode) ? rawCode : 'WRITE_FAILED';
+        console.warn('[pty-launch] delayed Enter write failed:', String(sessionId).slice(0, 8), safeCode);
+        this.emit('session-notice', {
+          sessionId,
+          level: 'warning',
+          message: '终端启动命令未能自动提交回车，请在终端中按 Enter 或重启会话',
+        });
+        if (typeof options.onEnterError === 'function') options.onEnterError(error);
+      },
+    });
+    if (handle.split && handle.isActive()) {
+      session._cancelPendingLaunchEnter = handle.cancel;
+    }
+    return Boolean(handle.written);
+  }
+
+  _writeManagedCodexLaunch(sessionId, command, trigger, expectedPty = null) {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.pty || (expectedPty && session.pty !== expectedPty)) return false;
+    if (!this._writePtyLaunchCommand(sessionId, session, command)) return false;
     this._recordManagedCodexLaunch(sessionId, command, trigger);
     return true;
   }
@@ -5817,6 +6010,9 @@ ${treeKill}
       throw new Error('Claude 原生会话必须通过结构化消息入口发送');
     }
     if (s && s.pty) {
+      if (s._cancelPendingLaunchEnter && hasRealPtyUserInput(data)) {
+        s._cancelPendingLaunchEnter();
+      }
       const inputAt = Date.now();
       s.lastInputAt = inputAt;
       if (this._interceptBareCodexHostLaunch(sessionId, s, data)) return;
@@ -6095,6 +6291,7 @@ ${treeKill}
     if (transit) transit.info = { ...entry.info, status: 'starting', serveFallbackPending: true };
     let ok = false;
     try {
+      if (entry._cancelPendingLaunchEnter) entry._cancelPendingLaunchEnter();
       for (const timer of entry.pendingTimers || []) clearTimeout(timer);
       entry.suspendRequestedAt = Date.now();
       entry.suspendReason = 'serve-fallback';
@@ -6731,7 +6928,9 @@ ${treeKill}
         throw error;
       }
     }
-    s.pty.write(cmd);
+    if (!this._writePtyLaunchCommand(sessionId, s, cmd, {
+      onEnterSent: () => { if (s.info) s.info.spawnedAt = Date.now(); },
+    })) return false;
     // 原地重拉是新的 CLI 进程：记下启动时刻，旧进程留下的子任务据此显示「已中断」（R46 审查 P2-1）。
     // The relaunched CLI is a new process: record its start so subagents left by the old one show as interrupted.
     if (s.info) s.info.spawnedAt = Date.now();
@@ -6981,6 +7180,7 @@ ${treeKill}
 
   dispose() {
     for (const s of this.sessions.values()) {
+      if (s._cancelPendingLaunchEnter) s._cancelPendingLaunchEnter();
       for (const t of s.pendingTimers) clearTimeout(t);
       s.outputDelivery?.close();
       if (s.terminalSnapshot) s.terminalSnapshot.dispose();
@@ -7021,6 +7221,7 @@ ${treeKill}
       // this synchronous setup yields, so no PTY can escape between snapshot
       // and waiter registration.
       for (const [sessionId, session] of entries) {
+        if (session._cancelPendingLaunchEnter) session._cancelPendingLaunchEnter();
         for (const timer of session.pendingTimers || []) clearTimeout(timer);
         session.outputDelivery?.flush();
         if (!session.pty) {
@@ -7267,6 +7468,9 @@ module.exports = {
     claudePtyExecutable,
     claudePtyShellArgs,
     claudePtyInheritOff,
+    ptyLaunchEnterDelayMs,
+    hasRealPtyUserInput,
+    writePtyLaunchCommand,
     buildNativeCodexOptions,
     pinLocalRoute,
     sharedCodexRuntimeEnabled,

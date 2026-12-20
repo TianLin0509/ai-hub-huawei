@@ -359,6 +359,7 @@ const methods = {
     this._channelResumeMeta ||= new Map();
     this._noteChannelNativeEpoch(sessionId, s.info?.nativeRuntime);
     this._channelResumeMeta.set(sessionId, require('./session-capabilities').buildSessionResumeMeta({ ...s.info }));
+    if (typeof s._cancelPendingLaunchEnter === 'function') s._cancelPendingLaunchEnter();
     for (const timer of s.pendingTimers || []) clearTimeout(timer);
     const opts = this._treeOptions(roots);
     const bound = s.channelSnapshots || new Map();

@@ -31,6 +31,10 @@ const ROOT = path.join(__dirname, '..');
 //   同一条命令：args 多出这三项（采集脚本把 Base64 解码规整成 <ENCODED>+命令原文），onData 3→2（不再挂「等安静再敲」的监听），
 //   writes 为空（命令不再由主进程写入 PTY）。更新时逐条核对 <ENCODED> 里的命令与旧基线敲入的命令逐字相同、其余字段全等
 //   （核对脚本留在作者任务目录 probe/20261216-switchoff-rebase.js）；开关全关时不直启的其他工具（PowerShell、Codex、CodeAgent、DeepSeek）不变。
+//   2026-12-20 #2653（「Windows 非直启 PTY 拆分正文与延迟回车」）——非直启的 Codex（例 7）、CodeAgent 终端（例 8）、
+//   DeepSeek（例 10）在 Windows 下由 writePtyLaunchCommand 先同步写命令正文（不含末尾 \r\n），再挂一只短生命周期的
+//   onData 回显静默监听（发出 \r 后立即 dispose，不泄漏），按长度延时 150–600ms 补发独立 "\r"：三例累计 onData 注册数各 +1
+//   （2→3、4→5、2→3），writes 由 ["<cmd>\r\n"] 变为 ["<cmd>", "\r"]；命令正文逐字不变，其余 7 例全等。
 const BASELINE = path.join(__dirname, 'fixtures', 'channel-switch-off-baseline.json');
 const CAPTURE = path.join(__dirname, 'fixtures', 'channel-switch-off-capture.js');
 
@@ -113,10 +117,16 @@ test('runtime: no controller, no channel fields, main process never answers term
     if (c.channelFields) assert.deepEqual(c.channelFields, [], c.kind);
     for (const rec of c.spawns) {
       if (rec.mode !== 'pty') continue;
-      // 每个 PTY 只有启动时敲入的一条（PowerShell 初始化或 CLI 命令）；DA1 / 光标位置查询没有被主进程代答。
-      // Claude 终端直启（2026-12-16 提速 ②）：命令随 PowerShell 启动参数（-EncodedCommand）执行，主进程一条都不写。
+      // 每个 PTY 只写启动命令（PowerShell 初始化 1 笔；Claude 直启随 -EncodedCommand 执行 0 笔；
+      // #2653 Windows 非直启 CLI 拆成正文 + 独立 "\r" 共 2 笔）；DA1 / 光标位置查询没有被主进程代答。
       const direct = (rec.args || []).includes('-EncodedCommand');
-      assert.equal(rec.writes.length, direct ? 0 : 1, `${c.kind}: ${rec.writes.join(' | ')}`);
+      const splitLaunch = process.platform === 'win32' && !direct && c.kind !== 'powershell';
+      if (splitLaunch) {
+        assert.equal(rec.writes.length, 2, `${c.kind}: ${rec.writes.join(' | ')}`);
+        assert.equal(rec.writes[1], '"\\r"', `${c.kind}: second write must be delayed Enter`);
+      } else {
+        assert.equal(rec.writes.length, direct ? 0 : 1, `${c.kind}: ${rec.writes.join(' | ')}`);
+      }
       assert.ok(!rec.writes.some(w => /\\u001b\[\??\d*(;\d+)*[cR]/.test(w)), `${c.kind}: terminal reply written by main process`);
     }
   }

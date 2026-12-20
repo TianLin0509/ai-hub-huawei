@@ -1237,9 +1237,12 @@ test('R-02：serve 快速 attach 保留 bypass 确认监听但不投递 shell �
   const from = source.indexOf('    const agentPtyLaunch = claudePtyLaunch || codeagentLaunch;');
   const to = source.indexOf('\n    if (isGemini)', from);
   assert.ok(from > 0 && to > from);
+  // #2653 后 PTY 启动入口经 SessionManager.prototype._writePtyLaunchCommand 投递：先核对真实源码存在该方法定义，再给沙箱上下文挂上同等委托。
+  assert.match(source, /^\s*_writePtyLaunchCommand\(sessionId,\s*session,\s*command/m);
   for (const isCodeAgentServe of [true, false]) {
     for (const trigger of ['deadline', 'quiet']) {
     const writes = [], timers = [], listeners = [];
+    let launchCalls = 0;
     const command = ' codeagent --disable-update --skip-safe-check\r\n';
     const driver = { terminal: { write: text => writes.push(text) }, write: CodeAgentServeSession.prototype.write,
       onData: fn => { listeners.push(fn); return { dispose() {} }; } };
@@ -1247,6 +1250,13 @@ test('R-02：serve 快速 attach 保留 bypass 确认监听但不投递 shell �
     const context = { isCodeAgentServe, claudePtyLaunch: null, codeagentLaunch: { cmd: command, settingsModel: 'demo', bypassLaunch: true },
       ptyProcess: driver, id: 'fixture', kind: 'codeagent', codeagentPool: null, codeagentPickFirst: false,
       pendingTimers: [], sessions: new Map([['fixture', { pty: driver }]]), emit() {}, console: { log() {} },
+      _writePtyLaunchCommand(sessionId, session, cmd) {
+        launchCalls += 1;
+        assert.equal(sessionId, 'fixture');
+        if (!session || session.pty !== driver) return false;
+        session.pty.write(cmd);
+        return true;
+      },
       getHubDataDir: () => 'fixture', setTimeout: (fn, ms) => { const token = { fn, ms }; timers.push(token); return token; },
       clearTimeout() {}, queueMicrotask() {}, require: name => {
         if (name === './claude-trust-dialog.js') return {
@@ -1262,13 +1272,16 @@ test('R-02：serve 快速 attach 保留 bypass 确认监听但不投递 shell �
     if (isCodeAgentServe) {
       assert.equal(timers.length, 0, 'serve 创建时不注册监听或投递 shell');
       assert.equal(listeners.length, 0);
+      assert.equal(launchCalls, 0);
       assert.deepEqual(writes, []);
     } else {
       assert.ok(listeners.length > 0);
       if (trigger === 'quiet') listeners.at(-1)('terminal output');
       timers.find(timer => timer.ms === (trigger === 'quiet' ? 200 : 3000)).fn();
+      assert.equal(launchCalls, 1, 'PTY 启动走 _writePtyLaunchCommand 且只投递一次');
       assert.deepEqual(writes, [command]);
       listeners.at(-1)('terminal output');
+      assert.equal(launchCalls, 1, '后续输出不再重复投递');
       assert.deepEqual(writes, [command], '启动命令只投递一次');
     }
     }

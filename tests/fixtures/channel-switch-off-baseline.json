@@ -338,9 +338,10 @@
      "HUB_CODEX_EDITOR_SCRIPT": "<REPO>\\core\\codex-editor-helper.js",
      "HUB_CODEX_EDITOR_DIR": "<TMP>\\data\\codex-editor-input\\session-<RND>"
     },
-    "onData": 2,
+    "onData": 3,
     "writes": [
-     "\" codex --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=\\\"low\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c 'features.fast_mode=true' -c 'service_tier=\\\"fast\\\"' -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
+     "\" codex --dangerously-bypass-approvals-and-sandbox -c 'model_reasoning_effort=\\\"low\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c 'features.fast_mode=true' -c 'service_tier=\\\"fast\\\"' -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\"",
+     "\"\\r\""
     ]
    }
   ],
@@ -390,9 +391,10 @@
      "WT_SESSION": "ai-hub",
      "OPENTUI_NOTIFICATIONS": "0"
     },
-    "onData": 4,
+    "onData": 5,
     "writes": [
-     "\" codeagent --disable-update --skip-safe-check --permission-mode bypassPermissions --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs --settings <TMP>\\\\data\\\\codeagent-launch\\\\case-8.json\\r\\n\""
+     "\" codeagent --disable-update --skip-safe-check --permission-mode bypassPermissions --mcp-config <TMP>\\\\data\\\\mcp-profiles\\\\claude-mcp-full-none.json --add-dir <TMP>\\\\data\\\\transcripts --add-dir <TMP>\\\\data\\\\orchestration\\\\project-briefs --settings <TMP>\\\\data\\\\codeagent-launch\\\\case-8.json\"",
+     "\"\\r\""
     ]
    }
   ],
@@ -492,9 +494,10 @@
      "HUB_CODEX_EDITOR_SCRIPT": "<REPO>\\core\\codex-editor-helper.js",
      "HUB_CODEX_EDITOR_DIR": "<TMP>\\data\\codex-editor-input\\session-<RND>"
     },
-    "onData": 2,
+    "onData": 3,
     "writes": [
-     "\" codex --dangerously-bypass-approvals-and-sandbox --model 'deepseek-flash' -c 'model_reasoning_effort=\\\"max\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\\r\\n\""
+     "\" codex --dangerously-bypass-approvals-and-sandbox --model 'deepseek-flash' -c 'model_reasoning_effort=\\\"max\\\"' -c 'approval_policy=\\\"never\\\"' -c 'sandbox_mode=\\\"danger-full-access\\\"' -c 'windows.sandbox=\\\"unelevated\\\"' -c 'notice.hide_full_access_warning=true' -c 'notice.hide_rate_limit_model_nudge=true' -c 'check_for_update_on_startup=false' -c \\\"tui.status_line=['model-with-reasoning', 'context-remaining', 'current-dir']\\\" -c features.hooks=true -c tui.theme=ai-hub-coldwhite-v1\"",
+     "\"\\r\""
     ]
    }
   ],

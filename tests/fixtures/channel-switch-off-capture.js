@@ -153,8 +153,12 @@ const CASES = captureCases || [
       await new Promise(r => setTimeout(r, 30));
       // 喂终端查询（DA1、光标位置）：开关全关时主进程不得代答。
       for (const rec of current.spawns) for (const fn of rec.dataListeners) { try { fn('\x1b[c'); fn('\x1b[6n'); } catch { /* 监听自身失败不影响计数 */ } }
-      // PowerShell 首屏安静 200ms 后才敲入 CLI 命令：等它敲完，命令行本身也进快照。
-      await new Promise(r => setTimeout(r, 400));
+      // PowerShell 首屏安静 200ms 后才敲入 CLI 命令；Windows 非直启 CLI（#2653）还会把正文与独立 \r 拆成两笔
+      // （延时 150–600ms），等足 950ms 保证正文和延迟回车都确定落入快照，避免按临时目录长度在 400ms 边界竞态。
+      const splitCliPty = process.platform === 'win32'
+        && kind !== 'powershell'
+        && current.spawns.some(rec => rec.mode === 'pty' && !(rec.args || []).includes('-EncodedCommand'));
+      await new Promise(r => setTimeout(r, splitCliPty ? 950 : 400));
       const s = manager.getSession('case-' + n);
       current.channelFields = s ? ['channelPrimary', 'channel', 'channelFence', 'channelState'].filter(k => s[k] != null) : null;
     } catch (error) { current.error = normalize(error && error.message || String(error)); }
