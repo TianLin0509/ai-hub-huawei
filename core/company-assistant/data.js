@@ -7,6 +7,7 @@ const { createHash } = require('node:crypto');
 const RJ = require('../reply-judge');
 const WA = require('./welink-account');
 const Identity = require('./identity');
+const AvatarRules = require('../avatar/rules');
 const pad = n => String(n).padStart(2, '0');
 const { SHANGHAI_ZONE, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD } = require('./display-zone');
 const formatters = new Map();
@@ -308,6 +309,63 @@ function replyTargetOf(content) {
   const id = pre && first(pre, ['messageID', 'messageId', 'msgId', 'msg_id']);
   return id == null ? '' : String(id);
 }
+// 保留引用卡片里的被引用原话与发言人（2026-12-20 P0-3），避免分身只看到「没看到接口，支持了吗」而丢失上下文；
+// 若被引用原话本身含 WeLink 富媒体块 /:um_begin{...}/:um_end（含被截断未闭合块），线性规整为 [图片]，不把原始图片地址送进模型。
+// 在 240 字展示截断前对完整原话及嵌套内层 preMsg 完成媒体、截图指代与敏感词检测，避免截断或嵌套卡片绕过守卫。
+const QUOTE_MEDIA_CT = /IMAGE|PIC|FILE|VOICE|AUDIO|VIDEO|STICKER|EMOJI|SPAN|MIX|RICHTEXT/i;
+const QUOTE_MEDIA_PH = /(?:\[|［)[^\S\r\n]{0,4}(?:图片|照片|图像|截图|文件|语音|视频|动画表情|表情|卡片|非文字消息(?:[^\S\r\n]{0,4}·[^\]］]{1,32})?)[^\S\r\n]{0,4}(?:\]|］)/;
+const QUOTE_UM_TRUNCATED = /\/:um_beg(?:i(?:n)?)?$/;
+function replaceUmMedia(s) {
+  const str = String(s ?? ''), begin = '/:um_begin{', end = '}/:um_end';
+  let out = '', pos = 0, blocks = 0;
+  if (str.includes(begin)) {
+    while (pos < str.length && blocks < 64) {
+      const i = str.indexOf(begin, pos);
+      if (i < 0) { out += str.slice(pos); break; }
+      const j = str.indexOf(end, i + begin.length);
+      if (j < 0) { out += str.slice(pos, i) + '[图片]'; pos = str.length; break; }
+      out += str.slice(pos, i) + '[图片]';
+      pos = j + end.length;
+      blocks += 1;
+    }
+    if (pos < str.length && blocks >= 64) out += str.slice(pos);
+  } else out = str;
+  return out.replace(QUOTE_UM_TRUNCATED, '[图片]');
+}
+function inspectQuotedPre(pre, depth = 0) {
+  if (!pre || depth > 8) return { media: false, sensitive: '' };
+  const raw = first(pre, ['content', 'text', 'msg', 'title', 'body']);
+  const preCt = String(first(pre, ['contentType', 'content_type', 'msgType']) ?? '').trim();
+  const rawText = textOf(raw);
+  const normalized = replaceUmMedia(rawText);
+  const innerObj = objOf(raw);
+  const innerPre = innerObj ? objOf(objOf(innerObj.cardContext)?.preMsg) : null;
+  const isNonQuoteInnerCard = Boolean(!innerPre && (/^(?:CARD|CARD_MSG)$/i.test(preCt) || (innerObj && innerObj.cardType != null)));
+  let media = Boolean(
+    normalized !== rawText
+    || QUOTE_MEDIA_CT.test(preCt)
+    || QUOTE_MEDIA_PH.test(normalized)
+    || isNonQuoteInnerCard
+    || AvatarRules.hasScreenshotRef(normalized)
+  );
+  let sensitive = AvatarRules.sensitiveHit(normalized);
+  if (innerPre) {
+    const inner = inspectQuotedPre(innerPre, depth + 1);
+    if (inner.media) media = true;
+    if (!sensitive && inner.sensitive) sensitive = inner.sensitive;
+  }
+  return { media, sensitive };
+}
+function quoteOf(content) {
+  const pre = objOf(objOf(objOf(content)?.cardContext)?.preMsg);
+  if (!pre) return { quoteText: '', quoteAuthor: '', quoteMedia: false, quoteSensitive: '' };
+  const raw = first(pre, ['content', 'text', 'msg', 'title', 'body']);
+  const normalized = replaceUmMedia(textOf(raw));
+  const quoteText = short(normalized, 240);
+  const quoteAuthor = short(String(first(pre, ['nameZH', 'senderName', 'sender_name', 'nickName', 'sender']) ?? '').trim(), 40);
+  const { media: quoteMedia, sensitive: quoteSensitive } = inspectQuotedPre(pre, 0);
+  return { quoteText, quoteAuthor, quoteMedia, quoteSensitive };
+}
 
 // 一个会话的历史消息。me：本人账号（auth status 的 UID），用来判断「最后一句是不是我说的」「有没有 @ 我」。
 // 真机字段（Q-1018-04、Q-1018-10）：列表在 chatInfo 里；msgId（长整数）、sender（账号，和 auth status 的 UID 同格式）、content、contentType、
@@ -413,7 +471,9 @@ function messages(raw, conv, me, { myName = '', names = null } = {}) {
     const atMe = !mine && atMeFrom({ atSelf, atList, text, ids, myName });
     const atAllRaw = first(m, ['atall', 'atAll', 'at_all']);
     const atAll = !mine && !atMe && atAllFrom({ atAll: atAllRaw, at: m.at, atList, text });
+    const quote = quoteOf(content);
     return { sourceId: `msg:${conv.id}:${key}`, conv: conv.id, convName: conv.name, group: conv.group, key, at, sender, account, mine, atMe, atAll, text, content, contentType, replyTo: replyTargetOf(content),
+      ...(quote.quoteText ? { quoteText: quote.quoteText } : {}), ...(quote.quoteText && quote.quoteAuthor ? { quoteAuthor: quote.quoteAuthor } : {}), ...(quote.quoteMedia ? { quoteMedia: true } : {}), ...(quote.quoteSensitive ? { quoteSensitive: quote.quoteSensitive } : {}),
       displayTime: displayTime(at), timeStatus: time.status === 'known' ? 'known' : 'unknown', timeEvidence: time,
       mentionEvidence: { at: m.at ?? null, atself: atSelf ?? null, atall: atAllRaw ?? null, atAccountList: atList },
       preview: short(text, 200) || (contentType ? `［非文字消息 · ${contentType}］` : '［消息正文为空］') };
@@ -720,4 +780,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: offMeetings && sec.key === 'meetings' ? [] : sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, quoteOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };

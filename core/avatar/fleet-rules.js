@@ -112,23 +112,58 @@ function ownerOf(avatars, av, target) {
 const CHAT = /^(?:谢谢|多谢|感谢|收到|好的?|好滴|嗯+|哦+|ok+|哈+|明白了?|了解|辛苦了?|赞|牛|\+1|666+)[\s!！。.~～]*$/i;
 const QUESTION = /[?？]|吗|么|怎么|如何|为什么|为啥|能不能|可不可以|有没有|是不是|哪里|哪个|什么时候|报错|失败|不行|打不开|用不了/;
 const IMPORTANT = /截止|之前|今晚|今天|明天|本周|尽快|务必|紧急|风险|请.{0,8}(?:发|提交|确认|反馈|同步)|deadline|due/i;
-const noise = s => { const t = clean(s).replace(/\[图片\]/g, ''); return !t || CHAT.test(t) || t.replace(/[\p{P}\p{S}\s]/gu, '').length < 2; };
+const noise = s => { const t = clean(R.normalizeUmMedia(s, '').text).replace(/\[图片\]/g, ''); return !t || CHAT.test(t) || t.replace(/[\p{P}\p{S}\s]/gu, '').length < 2; };
 
-// 群消息值不值得看：@我的都看；答疑看提问，提醒看带时间和要求的。
+// 群消息值不值得看：系统公告不进候选；@我的都看；答疑看提问，提醒看带时间和要求的。
 function groupWorth(av, act, m) {
+  if (R.isSystemMessage(m)) return false;
   if (m.atMe) return true;
   if (noise(m.text) || clean(m.text).startsWith('/')) return false;
   if (act === 'remind') return !!m.atAll || IMPORTANT.test(m.text) || QUESTION.test(m.text) && clean(m.text).length >= 8;
   return QUESTION.test(m.text) || clean(m.text).length >= 12;
 }
-const isText = m => !m.contentType || /TEXT/i.test(m.contentType);
+const isText = m => Boolean(R.readableText(m));
+
+function extractQuote(picked, list) {
+  let quoteText = '', quoteAuthor = '', sensitive = '';
+  for (let i = picked.length - 1; i >= 0; i -= 1) {
+    const m = picked[i];
+    if (!R.readableText(m, { list })) continue;
+    if (!sensitive) sensitive = R.quoteSensitiveHit(m, list);
+    if (!quoteText) {
+      if (m?.quoteText && clean(m.quoteText)) {
+        quoteText = clean(R.normalizeUmMedia(m.quoteText, '[图片]').text).slice(0, 240);
+        quoteAuthor = oneLine(m.quoteAuthor || '', 40);
+      } else if (m?.replyTo != null && m.replyTo !== '') {
+        const ref = (list || []).find(x => x && !sameMsgKey(x.key, m.key) && sameMsgKey(x.key, m.replyTo));
+        const refText = ref ? R.readableText(ref, { list }) : '';
+        if (refText) {
+          quoteText = refText.slice(0, 240);
+          quoteAuthor = oneLine(ref.sender || '', 40);
+        }
+      }
+    }
+  }
+  return { quoteText, quoteAuthor, sensitive };
+}
 
 function itemFrom(conv, picked, list, act, extra = {}) {
   const first = picked[0], last = picked[picked.length - 1];
-  const full = picked.map(m => (isText(m) ? clean(m.text) : '［非文字消息］')).filter(Boolean).join('\n');
+  const readables = picked.map(m => R.readableText(m, { list }));
+  const ownHasNonText = picked.some(m => R.isMediaMessage(m, { list }));
+  const full = readables.map(t => t || '［非文字消息］').filter(Boolean).join('\n');
+  const rawReadable = readables.filter(Boolean).join('\n');
+  const nearMedia = !ownHasNonText && Boolean(rawReadable) && R.hasDeicticScreenshotRef(rawReadable) && R.hasNearMedia(picked, list);
+  const hasNonText = ownHasNonText || nearMedia;
+  const onlyNonText = !rawReadable || (hasNonText && R.hasDeicticScreenshotRef(rawReadable));
+  const quote = onlyNonText ? { quoteText: '', quoteAuthor: '', sensitive: '' } : extractQuote(picked, list);
+  const quoteSens = picked.map(m => R.quoteSensitiveHit(m, list)).find(Boolean) || quote.sensitive || '';
+  const sensitive = R.sensitiveHit(full) || quoteSens || (quote.quoteText ? R.sensitiveHit(quote.quoteText) : '');
+  const safeQuoteText = quote.quoteText ? (quoteSens ? '［这条涉及敏感内容，已略去］' : safeText(quote.quoteText, 240)) : '';
   return { id: `${conv.id}:${first.key}`, conv: conv.id, convName: conv.name || conv.id, group: !!conv.group, account: conv.group ? last.account : conv.id, who: conv.group ? last.sender : (conv.name || last.sender),
     firstKey: first.key, lastKey: last.key, messageKeys: picked.map(m => m.key), since: first.at || 0, at: last.at || 0, count: picked.length, text: full.slice(0, 1200), action: act, atMe: picked.some(m => m.atMe),
-    sensitive: R.sensitiveHit(full), auto: picked.some(m => isOwnOutput(m.text)), hasNonText: picked.some(m => !isText(m)), onlyNonText: picked.every(m => !isText(m) || !clean(m.text)),
+    ...(safeQuoteText ? { quoteText: safeQuoteText } : {}), ...(safeQuoteText && quote.quoteAuthor ? { quoteAuthor: quote.quoteAuthor } : {}),
+    sensitive, auto: picked.some(m => isOwnOutput(m.text)), hasNonText, onlyNonText,
     senders: [...new Set(list.slice(-20).filter(m => !m.mine).map(m => m.account))], ...extra };
 }
 
@@ -138,10 +173,10 @@ function candidates(av, avatars, conv, list, fresh) {
   if (!conv.group) {
     let lastMine = -1;
     for (let i = list.length - 1; i >= 0; i -= 1) if (list[i].mine) { lastMine = i; break; }
-    const tail = list.slice(lastMine + 1).filter(m => !isOwnOutput(m.text));
+    const tail = list.slice(lastMine + 1).filter(m => !isOwnOutput(m.text) && !R.isSystemMessage(m));
     if (!tail.length || !fresh.some(m => tail.includes(m))) return [];
     const route = routeMessage(avatars, { ...tail[tail.length - 1], conv: conv.id, group: false });
-    if (route?.avatar.id !== av.id || route.action === 'watch' || tail.every(m => noise(m.text) && isText(m))) return [];
+    if (route?.avatar.id !== av.id || route.action === 'watch' || tail.every(m => noise(m.text) && !R.isMediaMessage(m))) return [];
     return [itemFrom(conv, tail, list, route.action)];
   }
   const out = [];
@@ -261,7 +296,10 @@ function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null } = {}) {
   return '';
 }
 
-const safeText = (s, n) => (R.sensitiveHit(s) ? '［这条涉及敏感内容，已略去］' : String(s ?? '').slice(0, n));
+const safeText = (s, n) => {
+  const cleaned = R.normalizeUmMedia(s, '[图片]').text;
+  return R.sensitiveHit(cleaned) ? '［这条涉及敏感内容，已略去］' : cleaned.slice(0, n);
+};
 const bigrams = s => { const t = clean(s).replace(/[\s\p{P}]/gu, ''), set = new Set(); for (let i = 0; i + 1 < t.length; i += 1) set.add(t.slice(i, i + 2)); return set; };
 // 按字的二元组从资料行里找最相关的几条；少见的词权重高。
 function related(lines, query, k = 12) {
@@ -351,4 +389,4 @@ function rulesMarkdown(av, { memoryLines = 0, sources: known = [], self = null }
     'draft = 写好草稿等本人确认；remind = 需要本人亲自处理或你没把握；skip = 不用处理。allowed 只有 remind 时不要写 draft。', 'ownerAsked 为 true 的事项是本人点名要草稿：必须给 draft；资料不足就写一句稳妥的回复（如说明需要确认后答复），why 里写清缺什么。'].join('\n');
 }
 
-module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };
+module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, extractQuote, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };

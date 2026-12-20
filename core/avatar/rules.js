@@ -58,7 +58,160 @@ function aboveMe(theirTitle, myTitle) {
   if (them.manager !== me.manager) return them.manager;
   return them.rank > me.rank;
 }
-const isText = m => !m.contentType || /TEXT/i.test(m.contentType);
+// 可读正文与非文字媒体判定（2026-12-20 P0-3 收窄，#3355）：
+// 仅放行纯文字消息（TEXT/TEXT_MSG）与「整条引用链均为纯文字、无媒体、无截图指代、无循环」的引用卡片（CARD/CARD_MSG）；
+// 图文混排（IMAGE/PICTURE/IMAGESPAN/SPAN/RICHTEXT 或正文含 /:um_begin / [图片]）、非引用卡片（如发版通知卡）、
+// 直接或间接引用截图/图文/非引用卡的卡片、系统公告（SYSTEM/SYSTEM_MSG）以及显式看图/同窗图+强指代追问一律仍判盲（onlyNonText:true）。
+const LONG_MSG_ID = /^\d{16,}$/;
+function sameMsgKey(a, b) {
+  const s = String(a ?? ''), t = String(b ?? '');
+  return s === t || (LONG_MSG_ID.test(s) && LONG_MSG_ID.test(t) && (String(Number(s)) === s || String(Number(t)) === t) && Number(s) === Number(t));
+}
+const TEXT_CONTENT_TYPE = /^(?:TEXT|TEXT_MSG)$/i;
+const CARD_CONTENT_TYPE = /^(?:CARD|CARD_MSG)$/i;
+const SYSTEM_CONTENT_TYPE = /^SYSTEM(?:_?MSG)?$/i;
+const HARD_NON_TEXT_TYPE = /^(?:FILE|VOICE|AUDIO|VIDEO|STICKER|EMOJI|SYSTEM)(?:_?MSG)?$/i;
+// 限制空白与描述长度上限，避免畸形未闭合占位文本触发正则回溯。
+const MEDIA_PLACEHOLDER_G = /(?:\[|［)[^\S\r\n]{0,4}(?:图片|照片|图像|截图|文件|语音|视频|动画表情|表情|卡片|非文字消息(?:[^\S\r\n]{0,4}·[^\]］]{1,32})?)[^\S\r\n]{0,4}(?:\]|］)/g;
+const MEDIA_PLACEHOLDER_RE = /(?:\[|［)[^\S\r\n]{0,4}(?:图片|照片|图像|截图|文件|语音|视频|动画表情|表情|卡片|非文字消息(?:[^\S\r\n]{0,4}·[^\]］]{1,32})?)[^\S\r\n]{0,4}(?:\]|］)/;
+// 显式强指代截图表述：避开「查看图片 / 发图片 / 开发图形 / 视图中 / 地图里」等普通文字，保留「如图 / 见图 / 请看图片 / 图里」等明确看图诉求。
+const EXPLICIT_SCREENSHOT_REF = /如图|见图|上图|下图|图所示|贴图|截图中|截图里|图片里|图片中|看下?截图|(?:刚|我|上面)发了?张?图|发了[张个]图|(?<![视地脑框流程架构示意草拼缩略])(?:图中|图里|图上)|(?:请|先|帮我?)看下?(?:图片|截图|图)(?![标书])|看(?:这|那|上|下)张?(?:图片|图|截图)|(?<!查)看图(?![标书])/;
+const DEICTIC_SCREENSHOT_REF = /如图|见图|上图|下图|贴图|截图|这个|这里|这样|这种|这些|界面|画面|弹窗|报错|提示|哪里点|哪点出来|这是什么|这是啥|这两?个?报错/;
+const UM_BEGIN = '/:um_begin{';
+const UM_END = '}/:um_end';
+const UM_TRUNCATED_TAIL = /\/:um_beg(?:i(?:n)?)?$/;
+const MAX_QUOTE_CHAIN_DEPTH = 8;
+function normalizeUmMedia(text, replacement = '[图片]') {
+  const s = String(text ?? '');
+  let out = '', pos = 0, found = false, blocks = 0;
+  if (s.includes(UM_BEGIN)) {
+    while (pos < s.length && blocks < 64) {
+      const start = s.indexOf(UM_BEGIN, pos);
+      if (start < 0) { out += s.slice(pos); break; }
+      const end = s.indexOf(UM_END, start + UM_BEGIN.length);
+      if (end < 0) {
+        out += s.slice(pos, start) + replacement;
+        found = true;
+        pos = s.length;
+        break;
+      }
+      out += s.slice(pos, start) + replacement;
+      pos = end + UM_END.length;
+      found = true;
+      blocks += 1;
+    }
+    if (pos < s.length && blocks >= 64) out += s.slice(pos);
+  } else out = s;
+  if (UM_TRUNCATED_TAIL.test(out)) {
+    out = out.replace(UM_TRUNCATED_TAIL, replacement);
+    found = true;
+  }
+  return { text: out, found };
+}
+function hasMediaText(text) {
+  const raw = String(text ?? '');
+  return normalizeUmMedia(raw, '[图片]').found || MEDIA_PLACEHOLDER_RE.test(raw);
+}
+const isSystemMessage = m => Boolean(m && SYSTEM_CONTENT_TYPE.test(String(m.contentType || '').trim()));
+const hasScreenshotRef = text => EXPLICIT_SCREENSHOT_REF.test(String(text ?? ''));
+const hasDeicticScreenshotRef = text => DEICTIC_SCREENSHOT_REF.test(String(text ?? ''));
+const quoteHasMedia = m => Boolean(m && (m.quoteMedia === true || hasMediaText(m.quoteText)));
+function findQuotedRef(m, list) {
+  if (!m || !Array.isArray(list) || m.replyTo == null || String(m.replyTo).trim() === '') return null;
+  return list.find(x => x && !sameMsgKey(x.key, m.key) && sameMsgKey(x.key, m.replyTo)) || null;
+}
+function isOwnMediaMessage(m) {
+  if (!m) return false;
+  const ct = String(m.contentType || '').trim();
+  if (ct && HARD_NON_TEXT_TYPE.test(ct)) return true;
+  if (ct && !TEXT_CONTENT_TYPE.test(ct) && !CARD_CONTENT_TYPE.test(ct)) return true;
+  if (hasMediaText(m.text)) return true;
+  if (hasScreenshotRef(m.text)) return true;
+  if (ct && CARD_CONTENT_TYPE.test(ct) && (quoteHasMedia(m) || hasScreenshotRef(m.quoteText))) return true;
+  return false;
+}
+function plainTextBody(m) {
+  if (!m || hasMediaText(m.text)) return '';
+  const t = clean(m.text);
+  if (!t || /^［非文字消息/.test(t)) return '';
+  const stripped = clean(t.replace(MEDIA_PLACEHOLDER_G, ''));
+  return stripped ? t : '';
+}
+function verifyReadable(m, list, visited, depth) {
+  if (!m || depth > MAX_QUOTE_CHAIN_DEPTH) return '';
+  const ct = String(m.contentType || '').trim();
+  if (ct && HARD_NON_TEXT_TYPE.test(ct)) return '';
+  const isPlain = !ct || TEXT_CONTENT_TYPE.test(ct);
+  const isCard = Boolean(ct && CARD_CONTENT_TYPE.test(ct));
+  if (!isPlain && !isCard) return '';
+  const body = plainTextBody(m);
+  if (!body || hasScreenshotRef(body)) return '';
+  if (isPlain) return body;
+  if (quoteHasMedia(m) || hasScreenshotRef(m.quoteText)) return '';
+  const keyStr = m.key != null && String(m.key).trim() !== '' ? String(m.key) : '';
+  if (keyStr) {
+    if (visited.has(keyStr)) return '';
+    visited.add(keyStr);
+  }
+  const ref = findQuotedRef(m, list);
+  if (ref) {
+    const refKey = ref.key != null && String(ref.key).trim() !== '' ? String(ref.key) : '';
+    if (refKey && visited.has(refKey)) return '';
+    if (isOwnMediaMessage(ref)) return '';
+    const refReadable = verifyReadable(ref, list, visited, depth + 1);
+    return refReadable ? body : '';
+  }
+  const ownQuote = clean(m.quoteText);
+  if (ownQuote && !hasScreenshotRef(ownQuote)) return body;
+  return '';
+}
+function readableText(m, { list = null } = {}) {
+  return verifyReadable(m, list, new Set(), 0);
+}
+function isMediaMessage(m, { list = null } = {}) {
+  if (!m) return false;
+  if (isOwnMediaMessage(m)) return true;
+  const ct = String(m.contentType || '').trim();
+  if (ct && CARD_CONTENT_TYPE.test(ct)) {
+    if (!readableText(m, { list })) return true;
+  }
+  return false;
+}
+function quoteSensitiveHit(m, list, visited = new Set(), depth = 0) {
+  if (!m || depth > MAX_QUOTE_CHAIN_DEPTH) return '';
+  if (m.quoteSensitive) return String(m.quoteSensitive);
+  if (m.quoteText) {
+    const hit = sensitiveHit(normalizeUmMedia(m.quoteText, '[图片]').text);
+    if (hit) return hit;
+  }
+  const keyStr = m.key != null && String(m.key).trim() !== '' ? String(m.key) : '';
+  if (keyStr) {
+    if (visited.has(keyStr)) return '';
+    visited.add(keyStr);
+  }
+  const ref = findQuotedRef(m, list);
+  if (!ref) return '';
+  const hit = sensitiveHit(normalizeUmMedia(ref.text || '', '[图片]').text);
+  if (hit) return hit;
+  return quoteSensitiveHit(ref, list, visited, depth + 1);
+}
+function hasNearMedia(picked, list, windowMs = 90000) {
+  if (!Array.isArray(picked) || !picked.length || !Array.isArray(list) || !list.length) return false;
+  const first = picked[0], last = picked[picked.length - 1];
+  const firstAt = Number(first.at) || 0, lastAt = Number(last.at) || firstAt;
+  if (!(firstAt > 0)) return false;
+  const minAt = firstAt - windowMs, maxAt = lastAt + windowMs;
+  const acct = first.account || '';
+  return list.some(x => {
+    if (!x || x.mine || isSystemMessage(x)) return false;
+    if (picked.some(p => sameMsgKey(p.key, x.key))) return false;
+    if (acct && x.account && x.account !== acct) return false;
+    const xAt = Number(x.at) || 0;
+    if (!(xAt > 0) || xAt < minAt || xAt > maxAt) return false;
+    return isMediaMessage(x, { list });
+  });
+}
+const isText = m => Boolean(readableText(m));
 
 function sensitiveHit(text) {
   const s = String(text || '');
@@ -79,18 +232,25 @@ function opportunities(snapshot) {
     if (!list.length) continue;
     let lastMine = -1;
     for (let i = list.length - 1; i >= 0; i -= 1) if (list[i].mine) { lastMine = i; break; }
-    const tail = list.slice(lastMine + 1);
+    const tail = list.slice(lastMine + 1).filter(m => !isSystemMessage(m));
     if (!tail.length) continue;
     const pick = conv.group ? tail.filter(m => m.atMe) : tail;
     if (!pick.length) continue;
     const first = pick[0], last = pick[pick.length - 1];
-    const full = pick.map(m => isText(m) ? clean(m.text) : '［非文字消息］').filter(Boolean).join('\n');
+    const readables = pick.map(m => readableText(m, { list }));
+    const ownHasNonText = pick.some(m => isMediaMessage(m, { list }));
+    const full = readables.map(t => t || '［非文字消息］').filter(Boolean).join('\n');
+    const rawReadable = readables.filter(Boolean).join('\n');
+    const nearMedia = !ownHasNonText && Boolean(rawReadable) && hasDeicticScreenshotRef(rawReadable) && hasNearMedia(pick, list);
+    const hasNonText = ownHasNonText || nearMedia;
+    const onlyNonText = !rawReadable || (hasNonText && hasDeicticScreenshotRef(rawReadable));
+    const sensitive = sensitiveHit(full) || pick.map(m => quoteSensitiveHit(m, list)).find(Boolean) || '';
     out.push({
       id: `${conv.id}:${first.key}`, conv: conv.id, convName: conv.name || conv.id, group: !!conv.group,
       account: conv.group ? last.account : conv.id, who: conv.group ? last.sender : (conv.name || last.sender),
       firstKey: first.key, lastKey: last.key, since: first.at || 0, at: last.at || 0, count: pick.length,
-      text: full.slice(0, 1200), sensitive: sensitiveHit(full), auto: pick.some(m => isAutoReply(m.text)),
-      hasNonText: pick.some(m => !isText(m)), onlyNonText: pick.every(m => !isText(m) || !clean(m.text)),
+      text: full.slice(0, 1200), sensitive, auto: pick.some(m => isAutoReply(m.text)),
+      hasNonText, onlyNonText,
       senders: [...new Set(list.slice(-20).filter(m => !m.mine).map(m => m.account))],
     });
   }
@@ -106,7 +266,7 @@ function replyAfter(snapshot, item) {
   const mine = [];
   for (const m of list.slice(from)) { if (m.mine) mine.push(m); else if (mine.length) break; }
   if (!mine.length) return null;
-  return { at: mine[0].at || 0, text: mine.map(m => isText(m) ? clean(m.text) : '［非文字消息］').filter(Boolean).join('\n').slice(0, 1200) };
+  return { at: mine[0].at || 0, text: mine.map(m => readableText(m, { list }) || '［非文字消息］').filter(Boolean).join('\n').slice(0, 1200) };
 }
 
 // 名单里一个对象的设置。没登记过的人按「起草」处理：这一版最高也只到起草，发出去之前一定经过本人。
@@ -183,4 +343,4 @@ function suggestProtected(rows, { min = 5 } = {}) {
   return [...hit.values()].filter(x => x.n >= min).sort((a, b) => b.n - a.n).slice(0, 12).map(x => ({ account: x.account, name: x.name, why: `近期 ${x.n} 次用交办的口气对你说话` }));
 }
 
-module.exports = { rankOf, aboveMe, LEVELS, MAX_LEVEL, SELF_PREFIX, SENSITIVE, TITLE, clean, sensitiveHit, commitRisk, isAutoReply, opportunities, replyAfter, entryOf, decide, checkSend, cliText, similarity, personaFrom, suggestProtected };
+module.exports = { rankOf, aboveMe, LEVELS, MAX_LEVEL, SELF_PREFIX, SENSITIVE, TITLE, clean, normalizeUmMedia, isSystemMessage, hasMediaText, hasScreenshotRef, hasDeicticScreenshotRef, quoteHasMedia, quoteSensitiveHit, hasNearMedia, readableText, isMediaMessage, sensitiveHit, commitRisk, isAutoReply, opportunities, replyAfter, entryOf, decide, checkSend, cliText, similarity, personaFrom, suggestProtected };

@@ -797,8 +797,13 @@ class FleetService {
     const names = this.nameMap(owner, this.snapshot(), { avatars: [av] });
     return { avatar: av.name, items: items.map(item => {
       const who = Identity.formatContactName(item.account || (!item.group ? item.conv : ''), { seed: item.who, names }).text;
+      const quoteText = item.quoteText ? F.safeText(item.quoteText, 240) : '';
+      const incomingBase = F.safeText(item.text, 1200);
+      const incoming = quoteText ? `［引用${item.quoteAuthor ? ' ' + item.quoteAuthor : ''}：「${quoteText}」］\n${incomingBase}` : incomingBase;
+      const queryText = quoteText ? `${item.text} ${quoteText}` : item.text;
       return { id: item.id, where: item.group ? `群「${item.convName}」` : '私聊', who, isLeader: (item.flags || []).includes('leader'), atMe: !!item.atMe, allowed: item.asked ? ['draft'] : item.level >= 3 ? ['draft', 'remind', 'skip'] : ['remind', 'skip'], ...(item.asked ? { ownerAsked: true } : {}),
-        incoming: F.safeText(item.text, 1200), history: this.messages(item.conv).slice(-20).map(m => `${m.displayTime || ''} ${Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names, mine: !!m.mine }).text}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, item.text), ...F.related(lines, item.text, 12)] };
+        ...(quoteText ? { quoted: { ...(item.quoteAuthor ? { author: item.quoteAuthor } : {}), text: quoteText } } : {}),
+        incoming, history: this.messages(item.conv).slice(-20).map(m => `${m.displayTime || ''} ${Identity.formatContactName(m.account, { seed: m.senderName || m.sender, names, mine: !!m.mine }).text}：${F.safeText(m.text || m.preview, 300)}`), related: [...C.relevant(cards, queryText), ...F.related(lines, queryText, 12)] };
     }) };
   }
   featureRuntime() { return this.d.featureRuntime !== undefined ? this.d.featureRuntime : this.d.getFeatureRuntime?.() ?? null; }
@@ -1157,10 +1162,17 @@ class FleetService {
       // 先用已并入（已认过本人）的消息；快照原始行也先按本人名单标好，免得本人额外账号发的被当成别人（#2678 审查）。
       const snap = this.snapshot(), recent = D.markSelf([...this.messages(item.conv), ...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : [])], this.selfIds(owner), this.myName()); // 合并后整体按当前名单再认一遍：分身全暂停时后台不重标，缓存可能是旧标记
       const message = recent.find(m => targetMsgKey != null && targetMsgKey !== '' && D.sameMsgKey(m.key, targetMsgKey));
-      if (!item.group || !message || message.mine || !message.text || message.contentType && !/TEXT/i.test(message.contentType)) throw new Error('请选择本群近期的一条文字消息');
-      Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, account: message.account || '', sender: message.sender || '', text: F.safeText(message.text, 1200), snippet: F.safeText(message.text, 120), at: message.at || 0 },
-        text: message.text.slice(0, 1200), firstKey: message.key, lastKey: message.key, messageKeys: [message.key], account: message.account, who: message.sender,
-        at: message.at || 0, sensitive: R.sensitiveHit(message.text), oldDraftSnapshot: item.draft || '', draft: '', state: 'remind', basis: '', confidence: 0, asked: false, maybeAnswered: null });
+      const readableMsgText = R.readableText(message, { list: recent });
+      if (!item.group || !message || message.mine || !readableMsgText || (R.hasDeicticScreenshotRef(readableMsgText) && R.hasNearMedia([message], recent))) throw new Error('请选择本群近期的一条文字消息');
+      const extracted = F.extractQuote([message], recent);
+      const quoteSens = R.quoteSensitiveHit(message, recent) || extracted.sensitive || '';
+      const rawRtQuote = extracted.quoteText;
+      const rtQuote = rawRtQuote ? (quoteSens ? '［这条涉及敏感内容，已略去］' : F.safeText(rawRtQuote, 240)) : '';
+      Object.assign(item, { replyTarget: { key: message.key, msgKey: message.key, account: message.account || '', sender: message.sender || '', text: F.safeText(readableMsgText, 1200), snippet: F.safeText(readableMsgText, 120), at: message.at || 0 },
+        text: readableMsgText.slice(0, 1200), firstKey: message.key, lastKey: message.key, messageKeys: [message.key], account: message.account, who: message.sender,
+        at: message.at || 0, sensitive: R.sensitiveHit(readableMsgText) || quoteSens || (rawRtQuote ? R.sensitiveHit(rawRtQuote) : ''), hasNonText: R.isMediaMessage(message, { list: recent }), onlyNonText: false,
+        quoteText: rtQuote, quoteAuthor: rtQuote ? extracted.quoteAuthor : '',
+        oldDraftSnapshot: item.draft || '', draft: '', state: 'remind', basis: '', confidence: 0, asked: false, maybeAnswered: null });
       delete item.correctedCardId; delete item.failure;
     } else throw new Error('请选择改配或忽略');
     this.saveState(owner, id, st); this.changed();
@@ -1181,8 +1193,17 @@ class FleetService {
     const rtAcct = baseRt.account || target?.account || item.account || '';
     const rtf = fmt(rtAcct, baseRt.sender || item.who || '');
     const replyTarget = { ...baseRt, ...(rtAcct ? { account: rtAcct } : {}), sender: rtf.text, ...(rtf.duplicate ? { senderDuplicate: true } : {}) };
+    const allRows = [...rows.values()];
     return { replyTarget,
-      targetCandidates: [...rows.values()].filter(m => !m.mine && m.text && (!m.contentType || /TEXT/i.test(m.contentType)) && !D.sameMsgKey(m.key, item.lastKey) && !R.sensitiveHit(m.text)).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 8).map(view) };
+      targetCandidates: allRows.filter(m => {
+        if (m.mine || D.sameMsgKey(m.key, item.lastKey)) return false;
+        const readable = R.readableText(m, { list: allRows });
+        if (!readable || R.sensitiveHit(readable)) return false;
+        if (R.quoteSensitiveHit(m, allRows)) return false;
+        if (R.hasDeicticScreenshotRef(readable) && R.hasNearMedia([m], allRows)) return false;
+        const q = F.extractQuote([m], allRows);
+        return !q.sensitive && (!q.quoteText || !R.sensitiveHit(q.quoteText));
+      }).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 8).map(view) };
   }
   feedbackContext(id, itemId) {
     const owner = this.need(), { av } = this.find(owner, id), st = this.state(owner, id);
@@ -1610,7 +1631,9 @@ class FleetService {
 // 事项里随消息变化的部分（不含状态、草稿、理由）；姓名解析补齐后同步更新，不把已解析姓名退回账号。
 function contentOf(c, old = null) {
   const { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys } = c;
-  const out = { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys };
+  const out = { firstKey, lastKey, since, at, count, text, sensitive, auto, hasNonText, onlyNonText, senders, atMe, messageKeys,
+    ...(c.quoteText ? { quoteText: c.quoteText } : old?.quoteText ? { quoteText: '' } : {}),
+    ...(c.quoteText && c.quoteAuthor ? { quoteAuthor: c.quoteAuthor } : old?.quoteAuthor ? { quoteAuthor: '' } : {}) };
   const nextWho = Identity.cleanSeedName(c.who, c.account);
   if (nextWho && (!old || !Identity.cleanSeedName(old.who, old.account) || nextWho !== old.who)) out.who = nextWho;
   if (!c.group) {
