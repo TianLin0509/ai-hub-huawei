@@ -331,12 +331,14 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   function rulesHtml() {
     const w = vm.work, t = w.workTime;
     if (w.company) {
-      const rests = (w.restBreaks || []).map(([a, b]) => `${A.fmtClock(a)}–${A.fmtClock(b)}`).join('、');
+      const rests = (Array.isArray(status.shift?.rests) && status.shift.rests.length
+        ? status.shift.rests.map(([a, b]) => `${a}–${b}`)
+        : (w.restBreaks || []).map(([a, b]) => `${A.fmtClock(a)}–${A.fmtClock(b)}`)).join('、');
       return `<span class="att-info att-rules" tabindex="0" role="button" aria-label="加班怎么算（按公司班次，和公司考勤系统同一算法）"><i aria-hidden="true">i</i><span class="att-pop" role="tooltip"><b>加班怎么算（按公司班次，和公司考勤系统同一算法）</b><p class="att-pop-lead">数据只留在这台电脑，不上传。</p><ul>
       <li>班次自动读取：${shiftLine(status.shift)}。在「设置」里可以改成自己设定的时间。</li>
       <li>工作日：首次到末次打卡的时长${w.workFrom != null ? `（从首次打卡算起，早于班次开始 ${A.fmtClock(w.workFrom)} 的部分不计）` : ''}${w.workTo != null ? `，下班后 ${t.pmEnd}–${t.eveningFrom} 和 ${A.fmtClock(w.workTo)} 以后不计（设置里的「下班后加班时段」）` : ''}，扣掉班次休息段 ${rests || '—'}，再减每天 ${w.flexSettings.dailyHours} 小时，多出是加班、不足为负。</li>
       <li>请假、公干按单据计入：按时段请的，那段算在岗；整天的单据当天按满 ${w.flexSettings.dailyHours} 小时算。只有一次打卡又没有单据的日子标「缺卡」，不计不扣。</li>
-      <li>周末、节假日在岗都算加班，同样扣班次休息段；月末周六是正常上班日。一天从 05:00 算起。统计只到昨天。</li>
+      <li>周末、节假日在岗都算加班${w.workFrom != null ? `（早于 ${A.fmtClock(w.workFrom)} 不计${w.workTo != null ? `，${t.pmEnd}–${t.eveningFrom} 与 ${A.fmtClock(w.workTo)} 以后不计` : ''}）` : ''}，同样扣班次休息段；月末周六是正常上班日。一天从 05:00 算起。统计只到昨天。</li>
       <li>大数字旁的「对账」里是公司考勤系统本月给出的请假、公干、已批加班和欠工时，可以拿来核对。</li></ul></span></span>`;
     }
     if (w.flex) {
@@ -417,8 +419,13 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       let tr = `<div class="tr">${A.isWorkKind(x.kind) ? bands.map(([p, q]) => `<div class="std" style="left:${X(p)};width:${W(q - p)}"></div>`).join('') : ''}`;
       for (const s of x.segs) {
         const AM = R.amEnd, PM = R.pmStart;
+        const restNonOt = !A.isWorkKind(x.kind) ? [
+          ...(R.company && Number.isFinite(R.workFrom) ? [[-Infinity, R.workFrom]] : []),
+          ...(R.restBreaks || []),
+          ...(R.company && Number.isFinite(R.workTo) ? [[R.workTo, Infinity]] : []),
+        ] : null;
         // 弹性制的工作日按时长算，不分哪一段是加班：整段画成在岗。
-        const parts = !A.isWorkKind(x.kind) ? restParts(s.a, s.b, R.restBreaks) : R.flex ? [[s.a, s.b, 0]] : [[s.a, Math.min(s.b, AM), 1], [Math.max(s.a, AM), Math.min(s.b, PM), 0], [Math.max(s.a, PM), s.b, 1]];
+        const parts = !A.isWorkKind(x.kind) ? restParts(s.a, s.b, restNonOt) : R.flex ? [[s.a, s.b, 0]] : [[s.a, Math.min(s.b, AM), 1], [Math.max(s.a, AM), Math.min(s.b, PM), 0], [Math.max(s.a, PM), s.b, 1]];
         for (const p of parts) if (p[1] > p[0]) tr += `<div class="br${p[2] ? ' ot' : ''}" style="left:${X(p[0])};width:${W(p[1] - p[0])}"></div>`;
         tr += `<span class="pt" style="left:${X(s.a)}">${badge(s.ta)}</span><span class="pt" style="left:${X(s.b)}">${badge(s.tb)}</span>`;
         tr += s.b - s.a < 90 ? `<span class="tx" style="left:${X((s.a + s.b) / 2)}">${clk(s.a)}–${clk(s.b)}</span>` : `<span class="tx" style="left:${X(s.a)}">${clk(s.a)}</span><span class="tx" style="left:${X(s.b)}">${clk(s.b)}</span>`;
@@ -509,7 +516,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       ${status.shift ? `<h3 class="att-group">计算口径</h3>
       <div class="att-field"><label class="att-check"><input type="radio" name="att-mode" data-f="modeAuto" ${s.shiftMode !== 'manual' ? 'checked' : ''}> 按公司班次自动算（推荐，和公司考勤系统同一算法）</label>
         <div class="att-hint">已读到：${shiftLine(status.shift)}</div>
-        <label class="att-check"><input type="checkbox" data-f="otWindow" ${s.otWindow ? 'checked' : ''}> 下班后加班时段：下班后 1 小时内和 21:00 以后不算工时（只对固定班次工作日生效）</label>
+        <label class="att-check"><input type="checkbox" data-f="otWindow" ${s.otWindow ? 'checked' : ''}> 下班后加班时段：下班后 1 小时内和 21:00 以后不算工时（只对固定班次生效，含周末和节假日）</label>
         <label class="att-check"><input type="radio" name="att-mode" data-f="modeManual" ${s.shiftMode === 'manual' ? 'checked' : ''}> 按自己设定的时间算</label></div>
       <details class="att-manual" data-att-manual ${s.shiftMode === 'manual' ? 'open' : ''}><summary>自己设定的时间（选「按自己设定的时间算」时用）</summary>` : `<div class="att-hint">还没读到你的公司班次：读到后自动按公司班次算（和公司考勤系统同一算法），在那之前按下面的时间算。</div><div>`}
       <h3 class="att-group att-group-sep">标准工时制</h3>

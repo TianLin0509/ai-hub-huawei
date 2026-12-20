@@ -127,7 +127,62 @@ class AuthKeeper {
   // 之后用 auth status 复核，确认在线才算续上。返回 true 表示已续上。
   // 2026-12-11 实测：员工助手当前版本只写它自己的 agent 模式凭据，Hub 用的 welink-cli 复核仍是未登录，所以这条路暂时续不上；只保留后台尝试，前台登录不再提它。
   weclaw() { return this.a.weclaw || null; }
-  async renewViaWeclaw(refresh) {
+  async waitForPeerAuthBusy() {
+    const bb = this.a.blackboard;
+    if (!bb?.read) return;
+    const pollMs = Math.max(5, Number(this.a.authLockPollMs ?? 150));
+    const end = Date.now() + Math.max(pollMs, Number(this.a.authLockWaitMs ?? 15000));
+    while (Date.now() < end) {
+      if (this.closed || this.manualActive() || this.sharedState()?.state === 'signed_out') return;
+      if (!bb.read()?.authBusy) return;
+      await new Promise(r => setTimeout(r, pollMs));
+    }
+  }
+  preserveUiState() {
+    return this.current.state === 'needs-scan' || this.manualActive();
+  }
+  // 同行续期让路后的统一只读复核（2026-12-20 P0-1 R3）：无论复核超时抛错、退出码非 0 还是返回过渡输出，
+  // 若界面当前已是 needs-scan 或用户正在手动登录，均保留原状态不覆写为 unknown。
+  async recheckAfterPeerDefer({ early = false } = {}) {
+    let after;
+    try { after = await this.a.rawWelink(['auth', 'status']); }
+    catch {
+      if (this.closed || this.sharedState()?.state === 'signed_out') return;
+      if (!early && !this.preserveUiState()) {
+        this.set({ state: 'unknown', error: '其他进程正在续期 WeLink，复核超时，稍后自动重试' });
+      }
+      return;
+    }
+    if (!after || this.closed || this.sharedState()?.state === 'signed_out') return;
+    const text = String(after.stdout || '') + '\n' + String(after.stderr || '');
+    const confirmed = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: after.code };
+    if (after.code === 0 && confirmed.ok) {
+      if (!this.wrongAccount(confirmed, this.a.now())) this.online(confirmed, false);
+      return;
+    }
+    if (!early && !this.preserveUiState()) {
+      this.set({ state: 'unknown', error: '其他进程正在续期 WeLink，稍后自动复核' });
+    }
+  }
+  async withAuthRenewal(op, fn) {
+    const bb = this.a.blackboard;
+    if (!bb?.claimAuthBusyAsync && !bb?.claimAuthBusy) return { ran: true, value: await fn(null) };
+    const waitMs = Math.max(200, Number(this.a.authLockAcquireWaitMs ?? 5000));
+    const claim = bb.claimAuthBusyAsync
+      ? await bb.claimAuthBusyAsync('assistant', op, { ttlMs: 150000, waitMs })
+      : bb.claimAuthBusy('assistant', op, { ttlMs: 150000 });
+    if (!claim.ok) {
+      if (claim.holder) {
+        await this.waitForPeerAuthBusy();
+        return { ran: false, deferredToPeer: true };
+      }
+      if (claim.unavailable) return { ran: false, unavailable: true, errorCode: claim.errorCode || 'unavailable' };
+      return { ran: false, lockBusy: true };
+    }
+    try { return { ran: true, value: await fn(claim.id) }; }
+    finally { if (claim.id) bb.releaseAuthBusy(claim.id); }
+  }
+  async renewViaWeclaw(refresh, authBusyId = null) {
     const wf = this.weclaw();
     if (!wf) return false;
     try {
@@ -136,7 +191,7 @@ class AuthKeeper {
       const r = await wf.welinkLogin({ canProceed: () => !this.closed && !this.manualActive() && (this.sharedState(), this.current.state !== 'signed-out') });
       if (this.closed || (this.sharedState(), this.current.state === 'signed-out')) return false;
       if (!r.ok) { if (r.status !== 'throttled' && r.status !== 'cancelled') { wf.fail('welink-login', r.status); console.warn('[company-assistant] 员工助手代办 WeLink 登录没成功：' + r.status); } return false; }
-      const after = await this.a.rawWelink(['auth', 'status']);
+      const after = await this.a.rawWelink(['auth', 'status'], authBusyId ? { authBusyId } : {});
       if (this.closed || (this.sharedState(), this.current.state === 'signed-out')) return false;
       const confirmed = { ...W.loginState(after.stdout + '\n' + after.stderr), checkedAt: this.a.now() };
       if (after.code !== 0 || !confirmed.ok) { wf.fail('welink-login', 'not-confirmed'); return false; }
@@ -179,15 +234,31 @@ class AuthKeeper {
         text = result.stdout + '\n' + result.stderr;
         login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code };
       }
-      // Issue #21：令牌过期但 CLI 说「下一条命令自动续」——先让它续（跑一条最轻的只读查询），再复核，不去跑扫码登录。
+      // Issue #21 + P0-1：令牌过期但 CLI 说「下一条命令自动续」——先认领跨进程单链续期租约再跑只读查询并复核；已有同机进程在续期则让路等待后直接复核。
       if (login.reason === 'refreshable') {
         if (this.current.state === 'signed-out' || this.wrongAccount(login, now)) return this.status();
-        let touch;
-        try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS }); }
-        catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
+        let touch = null;
+        const lockRes = await this.withAuthRenewal(TOUCH_ARGS, async authBusyId => {
+          const opt = authBusyId ? { authBusyId } : {};
+          try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS, ...opt }); }
+          catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
+          if (this.closed || this.sharedState()?.state === 'signed_out') return null;
+          return this.a.rawWelink(['auth', 'status'], opt);
+        });
         if (this.closed || this.sharedState()?.state === 'signed_out') return this.status();
-        result = await this.a.rawWelink(['auth', 'status']);
-        if (this.closed || this.sharedState()?.state === 'signed_out') return this.status();
+        if (lockRes.deferredToPeer) {
+          await this.recheckAfterPeerDefer();
+          return this.status();
+        }
+        if (lockRes.unavailable || lockRes.lockBusy) {
+          if (!this.preserveUiState()) {
+            const msg = lockRes.unavailable ? '无法写入 WeLink 共享状态锁，已跳过本轮自动续期，请检查本机目录权限后重试' : 'WeLink 正在处理其他请求，稍后自动复核续期';
+            this.set({ login: { ...login, reason: 'error', error: msg }, state: 'unknown', lastCheckAt: now, error: msg });
+          }
+          return this.status();
+        }
+        result = lockRes.value;
+        if (!result || this.closed || this.sharedState()?.state === 'signed_out') return this.status();
         text = result.stdout + '\n' + result.stderr;
         login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code };
         if (login.reason === 'refreshable') {
@@ -229,48 +300,72 @@ class AuthKeeper {
       if (!login.ok && this.current.scanAttempts >= SCAN_LIMIT) this.set({ state: 'needs-scan', error: '' });
       const since = this.current.lastAttemptAt ? now - this.current.lastAttemptAt : Infinity;
       if (this.current.scanAttempts >= SCAN_LIMIT ? since < SLOW_RETRY_MS : since < RETRY_MS) { this.notifyScan(); return this.status(); }
-      // 员工助手在线时先请它代办免密登录（不出二维码）；没装、没开、没登录或没成功就照原样往下走。
-      if (!early && await this.renewViaWeclaw(refresh)) return this.status();
-      // 等员工助手的这一两秒里本人可能点了退出、点了扫码，或 Hub 在关：照原来的规矩不再自动登录。
-      if (this.closed || this.current.state === 'signed-out' || this.manualActive()) return this.status();
-      // 已在提示扫码时的悄悄重试不改界面状态，「扫码登录」一行照常显示。
-      this.set({ state: this.current.state === 'needs-scan' ? 'needs-scan' : 'renewing', lastAttemptAt: now, error: '' });
-      this.controller = new AbortController();
-      let scan = false, timedOut = false, seen = '';
-      let resultLogin;
-      try {
-        resultLogin = await this.a.rawWelink(['auth', 'login'], { authAutomatic: true, allowSetup: true, timeoutMs: 90000, signal: this.controller.signal, onData: text => {
-          seen = text;
-          if (needsScan(text)) { scan = true; this.controller.abort(); }
-        } });
-        seen = resultLogin.stdout + '\n' + resultLogin.stderr;
-        scan = scan || needsScan(resultLogin.stdout + resultLogin.stderr);
-      } catch (error) {
-        this.sharedState();
-        if (this.closed || this.current.state === 'signed-out') return this.status();
-        timedOut = !scan && error.code === 'WELINK_TIMEOUT';
-        if (!scan && !timedOut) {
-          const hint = renewHint(W.loginDiagnosis(seen));
-          this.set({ state: early ? 'online' : 'unknown', renewCause: early ? null : hint, error: early ? '' : '自动续期没能完成：' + (hint ? hint.text : error.message) });
-          return this.status();
+      // P0-1：跨进程单链续期租约，保护员工助手代办与 auth login 全程；若同机另一进程已在续期，等待后只读复核即可，绝不双发 auth login 互顶。
+      const loginLock = await this.withAuthRenewal(['auth', 'login'], async authBusyId => {
+        const opt = authBusyId ? { authBusyId } : {};
+        // 员工助手在线时先请它代办免密登录（不出二维码）；没装、没开、没登录或没成功就照原样往下走。
+        if (!early && await this.renewViaWeclaw(refresh, authBusyId)) return { done: true };
+        // 等员工助手的这一两秒里本人可能点了退出、点了扫码，或 Hub 在关：照原来的规矩不再自动登录。
+        if (this.closed || this.current.state === 'signed-out' || this.manualActive()) return { done: true };
+        // 已在提示扫码时的悄悄重试不改界面状态，「扫码登录」一行照常显示。
+        this.set({ state: this.current.state === 'needs-scan' ? 'needs-scan' : 'renewing', lastAttemptAt: now, error: '' });
+        this.controller = new AbortController();
+        let scan = false, timedOut = false, seen = '';
+        let resultLogin;
+        try {
+          resultLogin = await this.a.rawWelink(['auth', 'login'], { authAutomatic: true, allowSetup: true, timeoutMs: 90000, signal: this.controller.signal, ...opt, onData: text => {
+            seen = text;
+            if (needsScan(text)) { scan = true; this.controller.abort(); }
+          } });
+          seen = resultLogin.stdout + '\n' + resultLogin.stderr;
+          scan = scan || needsScan(resultLogin.stdout + resultLogin.stderr);
+        } catch (error) {
+          this.sharedState();
+          if (this.closed || this.current.state === 'signed-out') return { done: true };
+          timedOut = !scan && error.code === 'WELINK_TIMEOUT';
+          if (!scan && !timedOut) {
+            const hint = renewHint(W.loginDiagnosis(seen));
+            this.set({ state: early ? 'online' : 'unknown', renewCause: early ? null : hint, error: early ? '' : '自动续期没能完成：' + (hint ? hint.text : error.message) });
+            return { done: true };
+          }
+        } finally { this.controller = null; }
+        if (this.closed || this.current.state === 'signed-out') return { done: true };
+        // Early renewal that asked for a QR code or timed out: the login process is already ended;
+        // keep the valid login and let the normal flow handle it once the token has really expired.
+        if (early && (scan || timedOut)) { this.set({ state: 'online', error: '' }); return { done: true }; }
+        if (!scan && resultLogin?.code === 0) {
+          const after = await this.a.rawWelink(['auth', 'status'], opt);
+          if (this.closed || this.current.state === 'signed-out') return { done: true };
+          const confirmed = { ...W.loginState(after.stdout + '\n' + after.stderr), checkedAt: this.a.now() };
+          if (after.code === 0 && confirmed.ok) {
+            if (this.wrongAccount(confirmed, this.a.now())) return { done: true };
+            this.online(confirmed, true);
+            // Defer collection until the current auth/collection promise can settle.
+            if (refresh) queueMicrotask(() => { if (!this.closed) void this.a.refresh({ force: true }).catch(e => console.warn('[company-assistant] renew refresh', e.message)); });
+            return { done: true };
+          }
         }
-      } finally { this.controller = null; }
+        return { done: false, scan, timedOut, seen };
+      });
       if (this.closed || this.current.state === 'signed-out') return this.status();
-      // Early renewal that asked for a QR code or timed out: the login process is already ended;
-      // keep the valid login and let the normal flow handle it once the token has really expired.
-      if (early && (scan || timedOut)) { this.set({ state: 'online', error: '' }); return this.status(); }
-      if (!scan && resultLogin?.code === 0) {
-        const after = await this.a.rawWelink(['auth', 'status']);
-        if (this.closed || this.current.state === 'signed-out') return this.status();
-        const confirmed = { ...W.loginState(after.stdout + '\n' + after.stderr), checkedAt: this.a.now() };
-        if (after.code === 0 && confirmed.ok) {
-          if (this.wrongAccount(confirmed, this.a.now())) return this.status();
-          this.online(confirmed, true);
-          // Defer collection until the current auth/collection promise can settle.
-          if (refresh) queueMicrotask(() => { if (!this.closed) void this.a.refresh({ force: true }).catch(e => console.warn('[company-assistant] renew refresh', e.message)); });
-          return this.status();
-        }
+      if (loginLock.deferredToPeer) {
+        await this.recheckAfterPeerDefer({ early });
+        return this.status();
       }
+      if (loginLock.unavailable) {
+        if (!early && !this.preserveUiState()) {
+          this.set({ state: 'unknown', error: '无法写入 WeLink 共享状态锁，已暂停自动续期，请检查本机目录权限或手动登录' });
+        }
+        return this.status();
+      }
+      if (loginLock.lockBusy) {
+        if (!early && !this.preserveUiState()) {
+          this.set({ state: 'unknown', error: 'WeLink 正在处理其他请求，稍后自动重试续期' });
+        }
+        return this.status();
+      }
+      if (loginLock.value?.done) return this.status();
+      const { scan, timedOut, seen } = loginLock.value;
       const hint = renewHint(W.loginDiagnosis(seen));
       if (!scan && !timedOut) {
         this.set({ state: early ? 'online' : 'unknown', renewCause: early ? null : hint, error: early ? '' : hint ? '自动续期没成功：' + hint.text : '自动续期未成功，十分钟后再试；也可手动登录' });

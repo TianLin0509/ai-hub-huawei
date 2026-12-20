@@ -18,11 +18,47 @@ const unwrap = (json) => (json && typeof json === 'object' && 'data' in json ? j
 const failed = (json) => !!json && typeof json === 'object' && !Array.isArray(json) && (json.ok === false || (typeof json.status === 'number' && json.status >= 400));
 const parsePost = (post) => { try { return typeof post === 'string' ? JSON.parse(post) : (post && typeof post === 'object' ? post : {}); } catch { return {}; } };
 
-// 「Rest:12:30-14:00/17:30-18:00」：第二段休息（晚饭）只写在班次名里，结构化字段只有第一段。
+// 「Rest:12:30-14:00/17:30-18:00」：第二段休息（晚饭）常写在班次名里，结构化字段往往只有第一段。
+// #2749：兼容中文标签（休息/午休/晚休/晚餐/晚饭/用餐）、全角冒号/数字、~ / – / — 连接符以及逗号/顿号/分号/空格分隔，并扫描多处休息标签。
 function restFromName(name) {
-  const m = /Rest:\s*([0-9:\-\/\s]+)/i.exec(String(name || ''));
-  if (!m) return [];
-  return m[1].split('/').map((p) => p.trim().split('-').map(hm)).filter(([a, b]) => a && b && a < b);
+  const normalized = String(name || '')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(/：/g, ':')
+    .replace(/[～~–—−]/g, '-');
+  const out = [];
+  const clauseRe = /(?:rest|休息|午休|晚休|晚餐|晚饭|用餐)(?:\s*(?:时间|时段))?\s*:?\s*([0-9:\-\/,\s、;；&和与]+)/gi;
+  const pairRe = /(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/g;
+  let cm;
+  while ((cm = clauseRe.exec(normalized)) !== null) {
+    pairRe.lastIndex = 0;
+    let pm;
+    while ((pm = pairRe.exec(cm[1])) !== null) {
+      const a = hm(pm[1]), b = hm(pm[2]);
+      if (a && b && a < b && !out.some((x) => x[0] === a && x[1] === b)) out.push([a, b]);
+    }
+  }
+  return out;
+}
+
+function appendUniqueRest(rests, startRaw, endRaw) {
+  const a = hm(startRaw), b = hm(endRaw);
+  if (a && b && a < b && !rests.some((x) => x[0] === a && x[1] === b)) rests.push([a, b]);
+}
+
+// 兼容旧版本已落盘的 shift.json：若班次名里含先前漏解析的晚饭/休息段，读盘时无损补齐（#2749）。
+function normalizeShiftRests(shift) {
+  if (!shift || typeof shift !== 'object') return shift;
+  const base = Array.isArray(shift.rests) ? shift.rests.filter((x) => Array.isArray(x) && x.length >= 2) : [];
+  const fromName = restFromName(shift.name);
+  if (!fromName.length) return shift;
+  const merged = base.map(([a, b]) => [a, b]);
+  let changed = false;
+  for (const [a, b] of fromName) {
+    if (!merged.some((x) => x[0] === a && x[1] === b)) { merged.push([a, b]); changed = true; }
+  }
+  if (!changed) return shift;
+  merged.sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  return { ...shift, rests: merged };
 }
 
 /* 班次 → { code, name, type, flexible, duration(小时), start, end, coreStart, coreEnd, rests: [[HH:MM,HH:MM]…] }；读不出关键字段返回 null。 */
@@ -35,9 +71,19 @@ function parseShift(json) {
   const start = hm(s.standardStartTime), end = hm(s.standardEndTime);
   if (!Number.isFinite(duration) || duration < 1 || duration > 16 || !start || !end) return null;
   const rests = [];
-  const first = [hm(s.restStartTime), hm(s.restEndTime)];
-  if (first[0] && first[1] && first[0] < first[1]) rests.push(first);
-  for (const r of restFromName(s.shiftName)) if (!rests.some((x) => x[0] === r[0] && x[1] === r[1])) rests.push(r);
+  for (const [a, b] of [
+    [s.restStartTime, s.restEndTime],
+    [s.secondRestStartTime, s.secondRestEndTime],
+    [s.restStartTime2, s.restEndTime2],
+    [s.rest2StartTime, s.rest2EndTime],
+    [s.dinnerRestStartTime, s.dinnerRestEndTime],
+  ]) appendUniqueRest(rests, a, b);
+  const listRests = Array.isArray(s.restTimeList) ? s.restTimeList : Array.isArray(s.restTimes) ? s.restTimes : [];
+  for (const item of listRests) {
+    if (Array.isArray(item)) appendUniqueRest(rests, item[0], item[1]);
+    else if (item && typeof item === 'object') appendUniqueRest(rests, item.restStartTime ?? item.startTime ?? item.start, item.restEndTime ?? item.endTime ?? item.end);
+  }
+  for (const r of restFromName(s.shiftName)) appendUniqueRest(rests, r[0], r[1]);
   rests.sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const type = String(s.shiftType || '').slice(0, 20);
   return {
@@ -138,4 +184,4 @@ function mergeStats(existing, list) {
   return out;
 }
 
-module.exports = { SHIFT_API, FORMS_API, STATS_API, parseShift, parseForms, parseStats, formsRange, collect, mergeForms, mergeStats, restFromName };
+module.exports = { SHIFT_API, FORMS_API, STATS_API, parseShift, parseForms, parseStats, formsRange, collect, mergeForms, mergeStats, restFromName, normalizeShiftRests };

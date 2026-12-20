@@ -115,7 +115,7 @@ test('#20 连续断且没有进展：连续 4 次后放弃，提示照实说「�
   const reason = r.attempts[0].reason;
   assert.match(reason, /内源连接中途被断开，已自动重试 4 次仍没下完/);
   assert.doesNotMatch(reason, /请确认电脑连着公司网络|网络是通的/);
-  assert.equal(fs.existsSync(dest + '.part'), false, '失败不留半截文件');
+  assert.equal(fs.readdirSync(path.dirname(dest)).filter(f => f.endsWith('.part')).length, 0, '失败不留任何 .part 半截文件');
 });
 
 test('#20 返工 r1：一直断但每次有一点进展，总次数到 20 次封顶', async () => {

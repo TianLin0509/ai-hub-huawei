@@ -54,6 +54,8 @@ async function main() {
     CLAUDE_HUB_HOME_DIR: home, CLAUDE_HUB_E2E_FAKE_HOME: '1', AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces'),
     [pathKey]: [fakeBin, system, path.join(system, 'WindowsPowerShell', 'v1.0')].join(';'),
     CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
+    // 测试机的用户级环境变量可能指向真实的 CodeAgent 配置目录（其他任务会写入），干净机器不能继承它。
+    CODEAGENT3_CONFIG_DIR: '', AI_HUB_CODEAGENT_CONFIG_DIR: '',
   };
   for (const provider of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) env[`HUB_SESSION_SEARCH_${provider}_ROOTS`] = path.join(root, 'empty');
   const report = { checks: [], packaged, providerNetworkTested: false, root };
@@ -175,7 +177,8 @@ async function main() {
         await until('!document.getElementById("new-session-submit").getBoundingClientRect().width', 'launch form is closed');
         await click('#btn-rail-accounts');
         await until('!document.getElementById("codeagent-accounts-page")?.hidden && !!document.querySelector("[data-ca=install-guide]")', 'standalone company accounts page opens with installation guidance');
-        assert.ok(await cdp.eval('document.getElementById("codeagent-accounts-page").textContent.includes("未检测到 CodeAgent")'), 'clean machine consistently reports missing installation');
+        // 检测结果可能在账号页打开后稍晚才填入：等到文字出现（上限 15 秒），不在打开瞬间只读一次。
+        await until('document.getElementById("codeagent-accounts-page").textContent.includes("未检测到 CodeAgent")', 'clean machine consistently reports missing installation', 15000);
         assert.ok(await cdp.eval('document.getElementById("account-page").hidden'), 'the home account center stays hidden');
         assert.equal(await cdp.eval('document.querySelectorAll("#codeagent-accounts-page [data-ca=login]:not(:disabled),#codeagent-accounts-page [data-ca=session]:not(:disabled)").length'), 0, 'missing CLI cannot launch login or create sessions');
         await shot('03-company-accounts-empty');

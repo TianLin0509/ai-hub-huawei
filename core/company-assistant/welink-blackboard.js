@@ -48,8 +48,8 @@ class WelinkBlackboard {
   }
   readJson(file) { try { return JSON.parse(this.fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; } }
   liveLease(lease) { return lease && lease.expiresAt > this.now() && Number.isInteger(lease.pid) && this.isAlive(lease.pid); }
-  read() {
-    const base = fresh(), raw = this.readJson(this.file) || {};
+  normalizeState(raw = {}) {
+    const base = fresh();
     const state = { ...base, ...raw, cli: { ...base.cli, ...raw.cli }, auth: { ...base.auth, ...raw.auth }, cooldown: { ...base.cooldown, ...raw.cooldown }, policy: { ...base.policy, ...raw.policy } };
     if (!this.liveLease(state.authBusy)) state.authBusy = null;
     state.samples = (Array.isArray(raw.samples) ? raw.samples : []).filter(s => Array.isArray(s) && s[0] > this.now() - HOUR_MS && s[0] <= this.now());
@@ -62,6 +62,30 @@ class WelinkBlackboard {
         lastStatus: last?.[2] || (Object.hasOwn(statusSummary, raw.callers?.[caller]?.lastStatus) ? raw.callers[caller].lastStatus : 'idle') };
     }
     return state;
+  }
+  // 严格读取黑板状态：区分「文件不存在（空状态）」与「读取/解析故障」，租约认领与释放绝不把读取失败当成无租约（P1-2）。
+  readStateStrict() {
+    let rawText;
+    try { rawText = this.fs.readFileSync(this.file, 'utf8'); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return { ok: true, state: this.normalizeState({}) };
+      this.lastIoFailure = { operation: 'read', code: error?.code || 'read_error' };
+      return { ok: false, code: error?.code || 'read_error' };
+    }
+    let raw;
+    try { raw = JSON.parse(rawText.replace(/^\uFEFF/, '')); }
+    catch {
+      this.lastIoFailure = { operation: 'parse', code: 'PARSE_ERR' };
+      return { ok: false, code: 'PARSE_ERR' };
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      this.lastIoFailure = { operation: 'parse', code: 'INVALID_STATE' };
+      return { ok: false, code: 'INVALID_STATE' };
+    }
+    return { ok: true, state: this.normalizeState(raw) };
+  }
+  read() {
+    return this.normalizeState(this.readJson(this.file) || {});
   }
   atomicWrite(state) {
     const temp = this.file + '.' + randomUUID() + '.tmp';
@@ -188,12 +212,20 @@ class WelinkBlackboard {
     if (!handle) throw Object.assign(new Error('WeLink 正在处理其他请求，请稍后重试'), { code: 'WELINK_BUSY' });
     try { return this.context.run(handle.unavailable ? null : handle, fn); } finally { this.release(handle); }
   }
-  update(change) {
+  update(change, { strictRead = true } = {}) {
     const inherited = this.context.getStore(), owned = inherited && this.readJson(this.lockFile)?.id === inherited.token.id ? inherited : null;
     const handle = owned || this.tryAcquire('external', 'state');
     if (!handle || handle.unavailable) { this.lastIoFailure = { operation: 'update-lock', code: handle ? 'unavailable' : 'busy', inherited: !!inherited }; return false; }
     try {
-      const state = this.read(); if (change(state) === false) return false; state.updatedAt = this.now();
+      let state;
+      if (strictRead) {
+        const strict = this.readStateStrict();
+        if (!strict.ok) return false;
+        state = strict.state;
+      } else {
+        state = this.read();
+      }
+      if (change(state) === false) return false; state.updatedAt = this.now();
       if (!this.atomicWrite(state)) return false;
       this.notify(); return true;
     } catch { return false; }
@@ -225,8 +257,103 @@ class WelinkBlackboard {
       s.auth = { state, accountLabel: '', desktopOnline, desktopMismatch: state === 'account_mismatch', reason: REASONS[state], updatedAt: this.now() };
     });
   }
-  setAuthBusy(owner, op) { return this.update(s => { s.authBusy = { pid: process.pid, owner: normalizeCaller(owner), op: commandName(op), acquiredAt: this.now(), expiresAt: this.now() + 360000 }; }); }
+  setAuthBusy(owner, op) { return this.update(s => { s.authBusy = { id: randomUUID(), pid: process.pid, owner: normalizeCaller(owner), op: commandName(op), acquiredAt: this.now(), expiresAt: this.now() + 360000 }; }); }
   clearAuthBusy() { return this.update(s => { if (s.authBusy?.pid === process.pid) s.authBusy = null; }); }
+  // 跨进程原子认领单链续期租约（2026-12-20 P0-1）：
+  // 已有存活租约时返回 { ok:false, holder }；黑板不可读或不可写时返回 { ok:false, unavailable:true }，绝不覆盖存活租约或放行双发续期；
+  // 锁短暂忙碌时返回 { ok:false, busy:true }，与「已有同行在续期」严格区分。
+  _claimAuthBusyInLock(owner, op, ttlMs) {
+    const id = randomUUID();
+    for (let retry = 0; retry < 3; retry++) {
+      let blocked = null;
+      const saved = this.update(s => {
+        if (this.liveLease(s.authBusy)) { blocked = s.authBusy; return false; }
+        s.authBusy = { id, pid: process.pid, owner: normalizeCaller(owner), op: commandName(op), acquiredAt: this.now(), expiresAt: this.now() + ttlMs };
+      }, { strictRead: true });
+      if (blocked) return { ok: false, holder: blocked };
+      if (saved) return { ok: true, id };
+      const after = this.readStateStrict();
+      if (after.ok && this.liveLease(after.state.authBusy)) return { ok: false, holder: after.state.authBusy };
+      if (this.lastIoFailure?.code === 'busy') return { ok: false, busy: true };
+      if (this.lastIoFailure?.operation === 'read' && ['EBUSY', 'EAGAIN'].includes(this.lastIoFailure.code) && retry < 2) {
+        this.retrySleepSync(15 * (retry + 1));
+        continue;
+      }
+      return { ok: false, unavailable: true, errorCode: this.lastIoFailure?.code || 'unknown' };
+    }
+    return { ok: false, unavailable: true, errorCode: this.lastIoFailure?.code || 'read_error' };
+  }
+  claimAuthBusy(owner, op, { ttlMs = 150000 } = {}) {
+    const pre = this.readStateStrict();
+    if (pre.ok && this.liveLease(pre.state.authBusy)) return { ok: false, holder: pre.state.authBusy };
+    for (let i = 0; i < 4; i++) {
+      const res = this._claimAuthBusyInLock(owner, op, ttlMs);
+      if (res.ok || res.holder || res.unavailable) return res;
+      this.retrySleepSync(15 * (i + 1));
+    }
+    const final = this.readStateStrict();
+    if (final.ok && this.liveLease(final.state.authBusy)) return { ok: false, holder: final.state.authBusy };
+    if (!final.ok) return { ok: false, unavailable: true, errorCode: final.code || 'read_error' };
+    return { ok: false, busy: true };
+  }
+  async claimAuthBusyAsync(owner, op, { ttlMs = 150000, waitMs = 5000, signal } = {}) {
+    const pre = this.readStateStrict();
+    if (pre.ok && this.liveLease(pre.state.authBusy)) return { ok: false, holder: pre.state.authBusy };
+    const owned = this.context.getStore();
+    if (owned && this.readJson(this.lockFile)?.id === owned.token.id) {
+      return this._claimAuthBusyInLock(owner, op, ttlMs);
+    }
+    // 轮询等锁期间每次先复查 authBusy：防止同行已抢到 authBusy 并紧接着持有 welink.lock 跑 TOUCH 时，
+    // 本进程在 withLock 里空等到对方释放再重复发起第二条续期链（2026-12-20 P0-1 绿区双进程实测捕获）。
+    const deadline = this.now() + waitMs;
+    let handle = null;
+    while (true) {
+      const cur = this.readStateStrict();
+      if (cur.ok && this.liveLease(cur.state.authBusy)) return { ok: false, holder: cur.state.authBusy };
+      if (signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
+      handle = this.tryAcquire(owner, op);
+      if (handle) break;
+      if (this.now() >= deadline) {
+        const fin = this.readStateStrict();
+        if (fin.ok && this.liveLease(fin.state.authBusy)) return { ok: false, holder: fin.state.authBusy };
+        if (!fin.ok) return { ok: false, unavailable: true, errorCode: fin.code || 'read_error' };
+        return { ok: false, busy: true };
+      }
+      await this.sleep(Math.max(1, Math.min(25, deadline - this.now())));
+    }
+    if (handle.unavailable) {
+      const cur = this.readStateStrict();
+      if (cur.ok && this.liveLease(cur.state.authBusy)) return { ok: false, holder: cur.state.authBusy };
+      return { ok: false, unavailable: true, errorCode: this.lastIoFailure?.code || 'unavailable' };
+    }
+    const timer = setInterval(() => this.renew(handle), LEASE_MS / 3); timer.unref?.();
+    try {
+      return await this.context.run(handle, () => this._claimAuthBusyInLock(owner, op, ttlMs));
+    } catch (error) {
+      if (error?.code === 'ABORT_ERR') throw error;
+      const cur = this.readStateStrict();
+      if (cur.ok && this.liveLease(cur.state.authBusy)) return { ok: false, holder: cur.state.authBusy };
+      if (!cur.ok) return { ok: false, unavailable: true, errorCode: cur.code || 'read_error' };
+      return { ok: false, unavailable: true, errorCode: error?.code || 'unknown' };
+    } finally {
+      clearInterval(timer);
+      this.release(handle);
+    }
+  }
+  releaseAuthBusy(id) {
+    if (!id) return false;
+    for (let i = 0; i < 4; i++) {
+      let alreadyGone = false;
+      const ok = this.update(s => {
+        if (!s.authBusy || s.authBusy.id !== id) { alreadyGone = true; return false; }
+        s.authBusy = null;
+      }, { strictRead: true });
+      if (ok || alreadyGone) return true;
+      this.retrySleepSync(15 * (i + 1));
+    }
+    console.warn('[welink-blackboard] 释放续期租约失败，将等待租约自然过期：', this.lastIoFailure?.code || 'unknown');
+    return false;
+  }
   record({ caller, args, durationMs, status = 'ok', cooldownMs = 30000, reason = '' }) {
     caller = normalizeCaller(caller); if (!Object.hasOwn(statusSummary, status)) status = 'error';
     return this.update(s => {

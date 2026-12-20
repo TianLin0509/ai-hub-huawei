@@ -414,9 +414,13 @@ class CompanyAttendance {
       if (x.stats && x.stats.length) this.write('company-stats', extras.mergeStats(this.read('company-stats', {}), x.stats));
     } catch { /* 补充数据写失败不影响打卡记录 */ }
   }
+  readShift() {
+    return extras.normalizeShiftRests(this.read('shift', null));
+  }
   // 当前计算口径：自动（默认）且读到过班次 → 按公司班次；否则用设置里的核心工作时间 / 弹性制。
-  rules(settings = this.settings(), shift = this.read('shift', null)) {
-    if (settings.shiftMode === 'auto' && shift) { const r = calc.rulesFromShift(shift, { otWindow: settings.otWindow }); if (r) return r; }
+  rules(settings = this.settings(), shift = this.readShift()) {
+    const normalizedShift = extras.normalizeShiftRests(shift);
+    if (settings.shiftMode === 'auto' && normalizedShift) { const r = calc.rulesFromShift(normalizedShift, { otWindow: settings.otWindow }); if (r) return r; }
     return calc.rulesFromWorkTime(settings.workTime, settings.flex);
   }
   // Hub 隐藏窗口以前登上过考勤（读成功过，或在 Hub 登录窗口里登过）：Edge 停在登录页时仍值得再试它（审查 P1-2，不丢旧登录）。
@@ -665,7 +669,7 @@ class CompanyAttendance {
     const st = this.read('state', {});
     const records = this.read('records', []);
     const settings = this.settings();
-    const shift = this.read('shift', null);
+    const shift = this.readShift();
     const lastSuccess = st.lastSuccessAt ? Date.parse(st.lastSuccessAt) : 0;
     const staleDays = lastSuccess ? Math.floor((this.now().getTime() - lastSuccess) / 86400000) : null;
     return {

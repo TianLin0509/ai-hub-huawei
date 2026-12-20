@@ -89,7 +89,7 @@ function rulesFromWorkTime(w, flexIn) {
  * 请假、公干按单据时段计入工时，整天的单据当天按满标准工时算。周末、节假日在岗整段算加班，同样扣班次休息段。
  * 例：班次休息 12:30–14:00、17:30–18:00，打卡 08:00–21:48 → 计工时 13h48 − 1h30 − 0h30 = 11h48，比 8 小时多 3h48。
  * 和弹性制共用一套逐日算法（按时长算），只是参数全部来自班次，不用用户填。 */
-// 个人选项「下班后加班时段」（#2222，默认关）：固定班次工作日，下班后 1 小时内不计、21:00 后不计。
+// 个人选项「下班后加班时段」（#2222，默认关）：固定班次下班后 1 小时内不计、21:00 后不计（工作日、周末与节假日口径一致）。
 // 不计段按班次下班时间推（下班 + 1 小时，最晚到 21:00 为止）；截止写死 21:00；下班不早于 21:00 的班次不生效。
 const OT_CUTOFF = 21 * 60;
 function rulesFromShift(shift, opts = {}) {
@@ -111,11 +111,11 @@ function rulesFromShift(shift, opts = {}) {
   const breaks = win ? unionSegs([...rests, [end, Math.min(end + 60, OT_CUTOFF)]]) : rests;
   if (win) workTime.eveningFrom = clockText(Math.min(end + 60, OT_CUTOFF));
   return {
-    amEnd: start, pmStart: dinner ? dinner[1] : Math.min(1439, end + 30), owePerWorkday: 0, ratedMinutes: required, restBreaks: rests, workTime,
+    amEnd: start, pmStart: dinner ? dinner[1] : Math.min(1439, end + 30), owePerWorkday: 0, ratedMinutes: required, restBreaks: breaks, workTime,
     flex: true, company: true, shiftCode: shift.code || '', shiftType: shift.type || '', flexible: !!shift.flexible,
     flexSettings: { on: true, coreStart: clockText(coreStart), coreEnd: clockText(coreEnd), dailyHours: required / 60, dinnerBreak },
     coreStart, coreEnd, dailyRequired: required, breaks, formWindow: [start, end], ...(win ? { workTo: OT_CUTOFF } : {}),
-    // 固定班次：公司考勤系统对班次上班时间之前的到岗不计工时（#2222）；弹性班次照旧从首次打卡算。
+    // 固定班次：公司考勤系统对班次上班时间之前的到岗不计工时（#2222，含周末与节假日）；弹性班次照旧从首次打卡算。
     ...(shift.flexible ? {} : { workFrom: start }),
   };
 }
@@ -321,7 +321,7 @@ function buildDays(records, opts = {}) {
     let span = 0, otAm = 0, otPm = 0, otRest = 0, worked = 0;
     for (const s of x.segs) {
       span += s.b - s.a;
-      if (!isWorkKind(kind)) otRest += countedMinutes(s.a, s.b, rules.restBreaks);
+      if (!isWorkKind(kind)) otRest += countedMinutes(Math.max(s.a, from), Math.min(s.b, to), rules.restBreaks);
       else if (flexDay) { if (!fm.segs.length) worked += countedMinutes(Math.max(s.a, from), Math.min(s.b, to), rules.breaks); }
       else {
         otAm += overlap(s.a, s.b, rules.dayStart, rules.amEnd);

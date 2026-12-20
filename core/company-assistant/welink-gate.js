@@ -71,7 +71,8 @@ class WelinkGate {
   }
   run(args, execute, options = {}) {
     const caller = options.caller || context.getStore()?.caller || (options.priority === 'phone' || context.getStore()?.priority === 'phone' ? 'phone' : 'assistant');
-    if (exempt(args) || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller }, false);
+    // 持有续期租约的命令绕过本进程 FIFO 队列，避免被排在前面的普通查询阻塞导致 150s 队头死锁（2026-12-20 P0-1 R2）。
+    if (exempt(args) || options.authBusyId || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller }, false);
     return new Promise((resolve, reject) => {
       const priority = options.priority || context.getStore()?.priority || 'user';
       this.queue.push({ args, execute, options, caller, priority: PRIORITY[priority] ?? PRIORITY.user, resolve, reject });
@@ -110,7 +111,8 @@ class WelinkGate {
         // Recheck after acquiring the shared lease: another process may have
         // hit 429 while this job was waiting for its command to finish.
         const state = this.blackboard?.read();
-        if (!bypassCooldown && state?.cooldown.until > this.now() || state?.authBusy) return { deferred: true, until: Math.max(bypassCooldown ? 0 : state.cooldown.until, state.authBusy ? this.now() + 75 : 0) };
+        const authBlocked = Boolean(state?.authBusy && (!job.options.authBusyId || state.authBusy.id !== job.options.authBusyId));
+        if (!bypassCooldown && state?.cooldown.until > this.now() || authBlocked) return { deferred: true, until: Math.max(bypassCooldown ? 0 : state.cooldown.until, authBlocked ? this.now() + 75 : 0) };
         this.check(job);
         if (job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
         await job.options.beforeRun?.();
@@ -121,8 +123,9 @@ class WelinkGate {
         if (readAfter > this.now()) return { deferred: true, until: readAfter };
         if (conservativeRead) this.blackboard?.update(s => { s.lastGroupReadAt = this.now(); });
         const started = this.now(), auth = job.args[0] === 'auth' && ['login', 'logout'].includes(job.args[1]);
+        const manageAuthBusy = auth && !job.options.authBusyId;
         const skipStats = job.args[0] === '--version' || job.args.includes('--help');
-        if (auth) this.blackboard?.setAuthBusy(job.caller, job.args);
+        if (manageAuthBusy) this.blackboard?.setAuthBusy(job.caller, job.args);
         try {
           const result = await job.execute();
           const status = rateLimited(result) ? 'rate_limited' : authFailed(String(result?.stdout || '') + '\n' + String(result?.stderr || '')) ? 'auth_error' : Number(result?.code || 0) ? 'error' : 'ok';
@@ -132,7 +135,7 @@ class WelinkGate {
         } catch (error) {
           if (!skipStats) this.blackboard?.record({ caller: job.caller, args: job.args, durationMs: this.now() - started, status: rateLimited(error) ? 'rate_limited' : 'error', reason: failureReason(error) });
           throw error;
-        } finally { if (auth) this.blackboard?.clearAuthBusy(); }
+        } finally { if (manageAuthBusy) this.blackboard?.clearAuthBusy(); }
       };
       let outcome;
       do {

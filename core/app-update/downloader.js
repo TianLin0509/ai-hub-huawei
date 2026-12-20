@@ -5,7 +5,7 @@
 // net.fetch 跟系统代理）。
 const fs = require('fs');
 const path = require('path');
-const { createHash } = require('crypto');
+const { createHash, randomBytes } = require('crypto');
 const { retryOnce } = require('../transient-retry');
 const openxSource = require('./openx-source');
 
@@ -145,13 +145,27 @@ function alreadyComplete(dest, expect) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY']);
 // .part 核对通过后改名为正式文件。个别电脑上安全软件会在新写好的 exe 上短暂持有句柄，或同名旧安装包
-// 还被占用，改名报 EPERM（2026-11-16 用户反馈）。只在失败时才等一等重试、清掉旧的同名文件，正常情况一次就过。
+// 还被占用，改名报 EPERM（2026-11-16 用户反馈）；若临时文件在改名前被安全软件隔离或并发已先落盘，报 ENOENT（#2827）。
 async function promote(part, dest, expect, { tries = 6, waitMs = 300 } = {}) {
+  let retriedDir = false;
   for (let i = 0; ; i++) {
     try { fs.renameSync(part, dest); return; }
     catch (error) {
+      if (error.code === 'ENOENT') {
+        if (alreadyComplete(dest, expect)) return;
+        if (!retriedDir && fs.existsSync(part)) {
+          retriedDir = true;
+          try { fs.mkdirSync(path.dirname(dest), { recursive: true }); } catch (_) {}
+          continue;
+        }
+        throw fail('下载好的临时文件在改名前消失了（多半是被安全软件隔离或被清理工具删掉）。请检查安全软件拦截记录后重新点更新');
+      }
       if (!LOCKED.has(error.code)) throw error;
-      if (alreadyComplete(dest, expect)) { try { fs.rmSync(part, { force: true }); } catch (_) {} return; }
+      if (alreadyComplete(dest, expect)) {
+        try { fs.rmSync(part, { force: true }); } catch (_) {}
+        if (fs.existsSync(part)) abandonedParts.add(part);
+        return;
+      }
       if (i >= tries - 1) throw fail('文件已下好并核对无误，但没法放到位（多半是安全软件正在扫描，或旧的同名安装包还被占用）。请稍等一分钟再点更新；仍不行可重启电脑后再试');
       try { fs.rmSync(dest, { force: true }); } catch (_) {}
       await sleep(waitMs * (i + 1));
@@ -186,6 +200,49 @@ async function openChecked(fetchImpl, url, signal, connectTimeoutMs, redirect, h
 const MAX_RESUMES = 4;
 const MAX_TOTAL_RESUMES = 20;
 const RESUME_DELAY_MS = 1000;
+const LEGACY_PART_STALE_MS = 5 * 60 * 1000;
+const abandonedParts = new Set();
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+function writeAll(fd, buf) {
+  let off = 0;
+  while (off < buf.length) {
+    const n = fs.writeSync(fd, buf, off, buf.length - off);
+    if (n <= 0) throw fail('写入临时文件中断（磁盘空间可能不足）');
+    off += n;
+  }
+}
+// 只清理确定无主的临时包：① 本进程已结束失败但当时因安全软件占用删不掉的自有 .part；② 已退出旧进程遗留的同目标随机名 .part；
+// ③ 升级前旧版本遗留的固定名 ${dest}.part（目标已落盘或 mtime 超过 legacyStaleMs 且未被占用时清扫，避免 46MB+ 永久残留）。绝不碰在途并发下载。
+function sweepStaleParts(dest, { removeLegacyNow = false, legacyStaleMs = LEGACY_PART_STALE_MS } = {}) {
+  for (const p of [...abandonedParts]) {
+    try { fs.rmSync(p, { force: true }); } catch (_) {}
+    if (!fs.existsSync(p)) abandonedParts.delete(p);
+  }
+  if (!dest) return;
+  const legacyPart = dest + '.part';
+  try {
+    const st = fs.statSync(legacyPart);
+    if (st.isFile() && (removeLegacyNow || (Date.now() - st.mtimeMs >= legacyStaleMs))) {
+      try { fs.rmSync(legacyPart, { force: true }); }
+      catch (_) { if (fs.existsSync(legacyPart)) abandonedParts.add(legacyPart); }
+    }
+  } catch (_) { /* 不存在时跳过 */ }
+  const dir = path.dirname(dest), base = path.basename(dest) + '.';
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch (_) { return; }
+  for (const name of entries) {
+    if (!name.startsWith(base) || !name.endsWith('.part')) continue;
+    const rest = name.slice(base.length, -5);
+    const m = /^(\d+)\.[0-9a-f]{8}$/.exec(rest);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || pidAlive(pid)) continue;
+    try { fs.rmSync(path.join(dir, name), { force: true }); } catch (_) {}
+  }
+}
 const waitFor = (ms, signal) => new Promise(resolve => {
   if (!ms || (signal && signal.aborted)) return resolve();
   const timer = setTimeout(done, ms);
@@ -194,14 +251,16 @@ const waitFor = (ms, signal) => new Promise(resolve => {
 });
 async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onProgress, idleTimeoutMs, connectTimeoutMs, redirect = 'follow',
   maxResumes = MAX_RESUMES, maxTotalResumes = MAX_TOTAL_RESUMES, resumeDelayMs = RESUME_DELAY_MS }) {
-  const part = dest + '.part';
+  // 每次下载使用独立临时文件名（#2827）：避免前次取消收尾或并发下载的 finally 误删当前 .part 触发 ENOENT。
+  const part = `${dest}.${process.pid}.${randomBytes(4).toString('hex')}.part`;
   const urls = Array.isArray(url) ? url : [url];
+  sweepStaleParts(dest);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   let { response, controller } = await openChecked(fetchImpl, urls[0], signal, connectTimeoutMs, redirect);
   const contentType = response.headers && response.headers.get ? response.headers.get('content-type') : '';
   const declared = urls.length > 1 ? NaN : Number(response.headers && response.headers.get ? response.headers.get('content-length') : NaN);
   const hash = createHash('sha256');
-  const out = fs.openSync(part, 'w');
+  let out = null;
   let received = 0, head = null, idleTimer = null, idleHit = false, reader = null, renamed = false, closed = false;
   // pieceGot：当前这一片（或单个文件）已收到的字节，续传时作 Range 起点；skip：服务器不认 Range 时要丢掉的开头字节。
   // resumes：本文件累计续传次数；streak：自上次收到新数据以来连续续传（含重连失败）的次数。
@@ -219,6 +278,8 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
   let lastTick = startedAt, lastBytes = 0, speed = 0;
   const armIdle = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => { idleHit = true; controller.abort(); }, idleTimeoutMs); };
   try {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    out = fs.openSync(part, 'w');
     if (Number.isFinite(declared) && declared > 0 && declared !== expect.bytes && (declared < 64 * 1024 || looksLikeWebPage(contentType, null))) {
       // 不读完也知道不对：大小差得多且像网页，多半是代理返回的拦截页。顺手读一点内容判断。
       const text = Buffer.from(await response.arrayBuffer());
@@ -328,7 +389,7 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
       received += buf.length;
       if (received > expect.bytes) throw fail(`收到的内容比应有的 ${fmtBytes(expect.bytes)} 还大，已停止`);
       hash.update(buf);
-      fs.writeSync(out, buf);
+      writeAll(out, buf);
       armIdle();
       const now = Date.now();
       if (now - lastTick >= 250 || received === expect.bytes) {
@@ -354,11 +415,15 @@ async function downloadOne({ source, url, expect, dest, fetchImpl, signal, onPro
     clearTimeout(idleTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
     // 没读完的响应体要显式取消，否则连接会挂到回收（换源重试时叠加）。
-    try { await reader?.cancel(); } catch (_) {}
-    if (!closed) fs.closeSync(out);
-    // 取消、20 秒没数据、写盘失败、校验不过都走这里：一律不留 .part。
-    // 77MB 的半个文件既占盘，也会让下次重试从脏状态开始。
-    if (!renamed) { try { fs.rmSync(part, { force: true }); } catch (_) {} }
+    try { await (reader ? reader.cancel() : response?.body?.cancel()); } catch (_) {}
+    try { controller.abort(); } catch (_) {}
+    if (out !== null && !closed) { try { fs.closeSync(out); } catch (_) {} }
+    // 取消、20 秒没数据、写盘失败、校验不过都走这里：一律不留 .part；若安全软件短暂锁定删除失败，记入待清理队列在解锁后补删。
+    if (!renamed) {
+      try { fs.rmSync(part, { force: true }); } catch (_) {}
+      if (fs.existsSync(part)) abandonedParts.add(part);
+    }
+    sweepStaleParts(dest, { removeLegacyNow: renamed });
   }
 }
 
@@ -369,7 +434,10 @@ async function downloadWithFallback(args) {
 async function downloadAll({ sources, version, expect, dest, fetchImpl, signal, onProgress, onAttempt,
   idleTimeoutMs = IDLE_TIMEOUT_MS, connectTimeoutMs = CONNECT_TIMEOUT_MS, openx = {}, resumeDelayMs = RESUME_DELAY_MS }) {
   const attempts = [];
-  if (alreadyComplete(dest, expect)) return { ok: true, reused: true, source: { id: 'local', name: '本机已下好的文件' }, attempts };
+  if (alreadyComplete(dest, expect)) {
+    sweepStaleParts(dest, { removeLegacyNow: true });
+    return { ok: true, reused: true, source: { id: 'local', name: '本机已下好的文件' }, attempts };
+  }
   // 内源不生效（纯 Node 单测、测试注入本机源、openx:false）时按调用方给的源逐个下。
   let openxNote = null;
   const openxOn = openx !== false && openxSource.active((openx && openx.env) || process.env);
