@@ -298,6 +298,7 @@ class CompanyAssistant {
     this.warming = {};
     this.warmSweepTimer = null;
     this.lastSessions = {};
+    this.lastSessionFailure = null;
     // 助理开关（R66 审查 P2-1）：main.js 冷启动时助理关着就置 true；start() 置 false。没 start 过也按这个值守住预开、起会话。
     this.paused = false;
     this.refreshing = null;
@@ -2595,6 +2596,20 @@ class CompanyAssistant {
     const records = meta && this.deps.readFinals ? this.deps.readFinals(meta) : [];
     return records && records.length ? records[records.length - 1] : null;
   }
+  // 按会话真实后端 kind 给出人话引擎名（#2660：后端切为 Claude 等非 CodeAgent 时不再写死 CodeAgent）。
+  sessionEngineLabel(id) {
+    const sess = id ? (this.deps?.getSession?.(id) || this.deps?.getSessionMetadata?.(id)) : null;
+    const rawKind = String(sess?.kind || this.pool?.get?.(id)?.kind || '').trim();
+    if (!rawKind) return 'CodeAgent';
+    const base = rawKind.replace(/-resume$/, '');
+    if (base === 'codeagent' || base === 'codeagent-lite') return 'CodeAgent';
+    if (base === 'claude') return 'Claude Code';
+    try {
+      const { KIND_LABELS } = require('../ai-kinds');
+      if (KIND_LABELS[base]) return KIND_LABELS[base];
+    } catch { /* ignore */ }
+    return rawKind;
+  }
   // 这一问的会话还在不在（审计 A3-17：以前 CodeAgent 退出后还要空等 12–24 分钟才报「没给出回答」）。
   // 返回给用户看的原因；还在、或说不准时返回空串（说不准的照旧按时限等）。
   sessionGone(id, apiErrorBaseline = null) {
@@ -2602,7 +2617,7 @@ class CompanyAssistant {
     if (!this.deps.getSession(id)) return '助理会话已经关掉了，这一问没答完；可以重问';
     const auth = (this.launchFailures ||= require('../feature-agent-session-failure').createReader(this.deps)).read(id, apiErrorBaseline);
     if (auth) return auth;
-    if (this.deps.isSessionProcessAlive?.(id) === false) return '助理会话的 CodeAgent 进程已退出，这一问没答完；可以重问';
+    if (this.deps.isSessionProcessAlive?.(id) === false) return `助理会话的 ${CompanyAssistant.prototype.sessionEngineLabel.call(this, id)} 进程已退出，这一问没答完；可以重问`;
     return '';
   }
   // 「停止这一问」（审计 A3-17）：还在排队的直接撤下；正在答的先让会话停下（尽力而为，停不下也照样结束这一问），
@@ -2662,6 +2677,8 @@ class CompanyAssistant {
     try {
       const picked = require('../feature-agent-choice').session(this.deps.dataDir, featureAgent, 'codeagent',
         { id, cwd: this.workspaceFor(toolset), title: TITLES[toolset] || TITLES.desk, purpose: PURPOSE, autonomous: true, noInheritCursor: true, ...(effort ? { effort } : {}) });
+      const poolEntry = this.pool.get(id);
+      if (poolEntry && picked.kind) poolEntry.kind = picked.kind;
       if (/^gemini(?:-resume)?$/.test(picked.kind || '')) {
         const sessionCwd = path.join(this.workspaceFor(toolset), 'agy-sessions', id);
         fs.mkdirSync(sessionCwd, { recursive: true });
@@ -3508,18 +3525,33 @@ class CompanyAssistant {
       const knownFailure = this.sessionGone?.(id, job.apiErrorBaseline);
       if (knownFailure) throw new Error(knownFailure);
       const receipt = await this.deps.sendPrompt(id, prompt, randomUUID());
-      if (!receipt?.notSent || receipt.error !== 'cli-not-ready' || job.stopped || this.closed) return receipt;
+      if (!receipt?.notSent || receipt.error !== 'cli-not-ready' || job.stopped || this.closed) {
+        if (this.lastSessionFailure?.sessionId === id && (!receipt?.notSent || receipt.error !== 'cli-not-ready')) this.lastSessionFailure = null;
+        return receipt;
+      }
       if (job.notReadySince == null) {
         job.notReadySince = this.now();
-        if (job.type === 'chat') this.patchChat(job.chatId, { notReadySince: job.notReadySince });
+        if (job.type === 'chat') this.patchChat(job.chatId, { notReadySince: job.notReadySince, ...(job.sessionId === id ? { sessionId: id } : {}) });
         this.changed();
       }
       const tail = receipt.terminalLastLine ? `；终端最后一行：${require('../env-check').sanitize(receipt.terminalLastLine).slice(-240)}` : '';
       const gone = this.sessionGone(id, job.apiErrorBaseline);
-      if (gone) throw new Error(gone + tail);
+      if (gone) {
+        this.lastSessionFailure = { sessionId: id, code: 'cli-not-ready', error: gone + tail, at: this.now() };
+        throw new Error(gone + tail);
+      }
+      const engineLabel = CompanyAssistant.prototype.sessionEngineLabel.call(this, id);
       // CLI 一启动就退回了 PowerShell（参数不认、版本不兼容、崩溃）：终端已经是命令提示符，再等也等不到输入框（F7 复现：白等满 5 分钟）。
-      if (this.cliBackAtShell(id)) throw new Error(`CodeAgent 启动后就退出了，这一问没有发出${tail || ''}；请打开助理会话看终端里的报错，处理后可以重问`);
-      if (this.now() - since >= CLI_NOT_READY_MAX_MS) throw new Error(`CodeAgent 等了 ${Math.round((this.now() - since) / 60000)} 分钟还没启动好，这一问没有发出；请打开助理会话处理登录或确认，处理后可以重问${tail}`);
+      if (this.cliBackAtShell(id)) {
+        const msg = `${engineLabel} 启动后就退出了，这一问没有发出${tail || ''}；请打开助理会话看终端里的报错，处理后可以重问`;
+        this.lastSessionFailure = { sessionId: id, code: 'cli-not-ready', error: msg, at: this.now() };
+        throw new Error(msg);
+      }
+      if (this.now() - since >= CLI_NOT_READY_MAX_MS) {
+        const msg = `${engineLabel} 等了 ${Math.round((this.now() - since) / 60000)} 分钟还没启动好，这一问没有发出；请打开助理会话处理登录或确认，处理后可以重问${tail}`;
+        this.lastSessionFailure = { sessionId: id, code: 'cli-not-ready', error: msg, at: this.now() };
+        throw new Error(msg);
+      }
       await new Promise(resolve => setTimeout(resolve, this.deps.notReadyRetryMs ?? CLI_NOT_READY_RETRY_MS));
       if (job.stopped || this.closed) return receipt;
     }
@@ -3651,14 +3683,14 @@ class CompanyAssistant {
   }
   // 换一个新会话重发一次；还不行才报失败。
   resendOrFail(job, lane, laneName) {
-    if (job.resent) { this.failJob(job, '问题没能送进 CodeAgent（已换新会话重发过一次），可以重问；也可以点「历史」看终端停在哪'); return; }
+    if (job.resent) { this.failJob(job, `问题没能送进 ${CompanyAssistant.prototype.sessionEngineLabel.call(this, job.sessionId)}（已换新会话重发过一次），可以重问；也可以点「历史」看终端停在哪`); return; }
     const old = job.sessionId;
     this.query.finishAnswer(job.id, '', old);
-    Object.assign(job, { resent: true, sentAt: null, sessionId: null, token: null, baseline: null, unmarked: null });
+    Object.assign(job, { resent: true, sentAt: null, notReadySince: null, sessionId: null, token: null, baseline: null, unmarked: null });
     lane.job = null;
     lane.queue.unshift(job);
     this.retire(old);
-    if (job.type === 'chat') this.patchChat(job.chatId, { answeringAt: null });
+    if (job.type === 'chat') this.patchChat(job.chatId, { answeringAt: null, notReadySince: null });
     this.changed();
     queueMicrotask(() => { void this.pump(laneName); }); // 本次 pump 的 finally 释放占用后再接手。
   }
@@ -4093,6 +4125,11 @@ class CompanyAssistant {
     }
     const next = s.dailyBrief ? this.nextBriefAt(s, now) : null;
     const sid = st.sessionId || null;
+    const activeJob = sid ? Object.values(this.lanes).find(lane => lane.job?.sessionId === sid)?.job : null;
+    const sessionNotReadySince = activeJob && !activeJob.sentAt && activeJob.notReadySince != null ? activeJob.notReadySince : null;
+    const sessionError = sid && this.lastSessionFailure && this.lastSessionFailure.sessionId === sid ? this.lastSessionFailure.error : '';
+    const sessionErrorCode = sid && this.lastSessionFailure && this.lastSessionFailure.sessionId === sid ? this.lastSessionFailure.code : '';
+    const sessionKind = sid ? String(this.deps.getSession(sid)?.kind || this.pool.get(sid)?.kind || '').trim() : '';
     return { ok: true, enabled: s.enabled, now, day, settings: s,
       workDir: this.userWorkDir(),
       dataDirectory: { current: this.dir, default: this.defaultDir, requested: s.dataRoot || this.defaultDir, restartRequired: path.resolve(s.dataRoot || this.defaultDir) !== path.resolve(this.dir), error: this.dataRootError },
@@ -4105,7 +4142,7 @@ class CompanyAssistant {
       brief: this.briefView(day), portalItems: this.portalItems(), nextBriefAt: next, replyReview: this.replyReviewStatus(), chat: this.chat().filter(c => { if (c.entry === 'ppt' || c.via === 'phone-group') return false; try { this.verifyTeamOwner(c); return true; } catch { return false; } }).slice(-60), job: this.job ? { type: this.job.type, sentAt: this.job.sentAt || null } : null,
       briefJob: this.lanes.brief.job ? { sentAt: this.lanes.brief.job.sentAt || null } : null, pptQueued: this.lanes.ppt.queue.length + (this.lanes.ppt.job ? 1 : 0) + this.lanes.pptImgtext.queue.length + (this.lanes.pptImgtext.job ? 1 : 0),
       archive: (() => { try { return this.archive.status(); } catch { return null; } })(),
-      queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid) } : null, tools: this.toolsStatus(),
+      queued: this.queue.length, session: sid ? { id: sid, open: !!this.deps.getSession(sid), busy: this.sessionBusy(sid), ...(sessionKind ? { kind: sessionKind } : {}), ...(sessionNotReadySince != null ? { notReadySince: sessionNotReadySince } : {}), ...(sessionError ? { error: sessionError, errorCode: sessionErrorCode } : {}) } : null, tools: this.toolsStatus(),
       // 系统提醒（会前准备、等你回复、关注词、汇总等）点了「知道了」就记进 done，不再出现在今天栏（#894：提醒关不掉）。
       // 只留在助理页的那几类（3 级）别处看不到：排在 10 条之后的也带上，不让当天后来的提醒把它们挤出今天栏。
       notices: (doneIds => { const all = todayNotices([...this.petReminders.notices(), ...st.notices.filter(notice => !doneIds.has(notice.id)).map(notice => visibleDigest(notice, doneIds))], now); return [...all.slice(0, 10), ...all.slice(10).filter(notice => noticeLevel(notice) === 3)]; })(this.doneSet()),

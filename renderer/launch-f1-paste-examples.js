@@ -46,11 +46,11 @@ function exampleText(ex, lang = 'zh') {
 }
 
 // 点中某个示例时调用：返回原文和真实识别结果。defaultHost 与粘贴识别时传的一致。
-function describeExample(id, { lang = 'zh', defaultHost } = {}) {
+function describeExample(id, { lang = 'zh', defaultHost, defaultURL = '' } = {}) {
   const ex = EXAMPLES.find(e => e.id === id);
   if (!ex) return null;
   const text = exampleText(ex, lang);
-  const r = paste.parsePastedSource(text, defaultHost == null ? undefined : { defaultHost });
+  const r = paste.parsePastedSource(text, defaultHost == null ? (defaultURL ? { defaultURL } : undefined) : { defaultHost, defaultURL });
   return { id: ex.id, label: ex.label, text, key: r.key, keyMasked: paste.maskKey(r.key), url: r.url, model: r.model, kind: r.kind, problems: r.problems };
 }
 

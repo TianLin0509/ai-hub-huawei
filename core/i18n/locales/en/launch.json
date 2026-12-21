@@ -1399,4 +1399,17 @@
   "对话服务连接失败，请检查网络后重试。": "Cannot reach the chat service. Check the network and retry.",
   "当前使用共享号池，无法固定本人账号。请先切回本机账号。": "Switch from the shared pool to a local account before using your personal account.",
   "此来源无权使用该模型，请检查接口权限或选择其他来源。": "This source cannot access that model. Check the permissions or choose another source."
+,
+  "一键使用": "Use now",
+  "检测到 {0}，发往部门模型网关{1}": "Found {0}; it will be sent to the team model gateway{1}",
+  "添加 API Key": "Add API key",
+  "部门模型网关 · 自建服务": "Team model gateway · Self-hosted",
+  "原表单（模型列表、测速）›": "Classic form (model list, speed test) ›",
+  "在弹窗中打开原表单：预填网关地址、选默认模型、测速。": "Open the classic form in a dialog: prefilled gateway URL, default model and speed test.",
+  "已收到模型回复：{0} · {1}，已加密保存至本机{2}": "Model replied: {0} · {1}. Saved encrypted on this computer{2}",
+  "（仅可用于 Claude Code）": " (Claude Code only)",
+  "原文没写地址，已填入部门模型网关。": "No URL in the text; the team model gateway was filled in. ",
+  "正在读取…": "Loading…",
+  "aria-label=\"关闭\"": "aria-label=\"Close\"",
+  "title=\"在弹窗中打开原表单：预填网关地址、选默认模型、测速。\"": "title=\"Open the classic form in a dialog: prefilled gateway URL, default model and speed test.\""
 }

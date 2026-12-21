@@ -9,6 +9,54 @@ const { sidePrompt } = require('../core/ask-aside-codex');
 
 const GLM = { id: 'GLM-5.2-WX', label: 'GLM-5.2-WX' }, DS = { id: 'deepseek-v4.1-flash-1017', label: 'DeepSeek V4.1 Flash' };
 
+test('开会前的默认值在预热前写入新会议，本场改动不污染下一场', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-presets-'));
+  const deps = { dataDir: root, powerSaveBlocker: false, meetingModels: () => [GLM, DS],
+    meetingTerminals: () => ({ codeagent: true, claude: [GLM] }) };
+  const c = new MeetingCompanion({ dir: root, workspace: root, changed() {}, sessionBusy: () => false }, deps);
+  t.after(() => { c.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  const defaults = { interval: 0, engine: 'claude|' + GLM.id };
+  const m = c.create({ defaults });
+  assert.equal(m.autoUnderstand, false);
+  assert.equal(c.load(m.id).autoIntervalMin, 0);
+  assert.equal(m.engine, defaults.engine);
+  c.control(m.id, 'interval', 5);
+  c.control(m.id, 'stop');
+  const n = c.create({ defaults: { interval: 10, fastModel: DS.id } });
+  assert.equal(n.fastModel, DS.id);
+  assert.equal(n.autoIntervalMin, 10);
+  assert.equal(c.load(m.id).autoIntervalMin, 5);
+  c.control(n.id, 'stop');
+  assert.throws(() => c.create({ defaults: { engine: 'unknown' } }), /可用清单/);
+  assert.throws(() => c.create({ defaults: { interval: 7 } }), /间隔/);
+  assert.equal(c.create().autoIntervalMin, 3);
+});
+
+test('会前折叠区和设置入口共用默认值，重开保留关闭，接口不带入其他路线的模型', () => {
+  const { meetingTemplate, meetingSettingsTemplate } = require('../renderer/company-meeting-template');
+  const { readDefaults, saveDefault, startDefaults } = require('../renderer/company-meeting-settings');
+  const page = meetingTemplate(), settings = meetingSettingsTemplate();
+  assert.match(page, /<summary>新会议默认设置<\/summary>/);
+  for (const field of ['interval', 'engine', 'fast-model']) {
+    assert.ok(page.includes(`data-m="default-${field}"`));
+    assert.ok(settings.includes(`data-m="${field}"`));
+  }
+  const values = new Map(), win = { localStorage: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v) } };
+  assert.equal(readDefaults(win).interval, 3);
+  saveDefault(win, 'interval', '0');
+  saveDefault(win, 'fast-model', DS.id);
+  saveDefault(win, 'engine', 'claude|' + GLM.id);
+  const reopened = readDefaults(win);
+  assert.deepEqual(startDefaults(reopened, { engines: [GLM] }), { interval: 0, engine: 'claude|' + GLM.id });
+  assert.deepEqual(startDefaults(reopened, { engines: [] }), { interval: 0, fastModel: DS.id });
+  assert.deepEqual(startDefaults(reopened, { route: { mode: 'interface' } }), { interval: 0 });
+  saveDefault(win, 'engine', '');
+  assert.equal(readDefaults(win).engine, '');
+  win.localStorage.setItem = () => { throw new Error('full'); };
+  assert.throws(() => saveDefault(win, 'interval', '5'), /full/);
+  assert.equal(readDefaults(win).interval, 0);
+});
+
 test('自动档尊重已配置的账号模型，未配置和手选保持原行为', () => {
   const available = { codeagent: [GLM, DS], claude: [GLM, DS], codex: [GLM, DS] };
   const preferred = `codeagent|${DS.id}`;

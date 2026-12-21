@@ -43,6 +43,7 @@ function boot(initial, storage = new Map(), { invokes = [] } = {}) {
     require(k) {
       if (k === '../core/distribution') return { updateConfig: { sources: [{ id: 'a', name: '源A', files: 'https://example.invalid/v{version}/' }] }, productName: 'test' };
       if (k === '../core/app-update/source-view' || k === '../core/app-update/openx-config' || k === '../core/app-update/downloader') return require(k.replace('..', path.join(__dirname, '..')));
+      if (k === '../core/app-update/manifest') return require(k);
       if (k === 'electron') return { ipcRenderer, shell: { openExternal() {} } };
       if (k === './download-progress-view') return { html() { return ''; } };
       throw new Error(k);
@@ -60,6 +61,14 @@ const tick = () => new Promise(r => setImmediate(r));
 const base = { current: '5.6.63', sources: [], quietEnabled: true, quietFeature: true };
 const minor = (phase, extra = {}) => ({ ...base, phase, latest: { version: '5.6.64', notify: false, notes: [], installer: { file: 'AIHubHuawei-Setup-5.6.64.exe' }, sourceName: '源A' },
   plan: { kind: 'incremental', ...(extra.plan || {}) }, ...extra.state });
+
+test('更新成功的备用提示也只在跨主次版本且没有日志提示时出现', async () => {
+  for (const [from, expected] of [['5.6.62', 0], ['5.6.50', 0], ['5.5.99', 1], [undefined, 0]]) {
+    const app = boot({ ...base, phase: 'idle', lastResult: { ok: true, version: base.current, from } });
+    await tick();
+    assert.equal(app.toasts().length, expected, from);
+  }
+});
 
 test('O①：同一版本再次没升成——弹窗只补一次，但每次都重新挂红点', async () => {
   const storage = new Map();

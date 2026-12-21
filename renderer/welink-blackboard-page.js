@@ -335,7 +335,7 @@ function metricsHtml(vm) {
     m.limit.reason ? `<div class="wbb-sub soft" title="${esc(m.limit.reason)}">${esc(m.limit.reason)}</div>` : '');
   const c = m.calls;
   const calls = card('近 1 小时全机调用', num(c.calls), c.limited ? 'warn' : 'plain',
-    `<span>成功 ${num(c.ok)}</span> · <span class="${c.limited ? 'warn' : ''}">被限流 ${num(c.limited)}</span>${c.errors ? ` · <span class="err">失败 ${num(c.errors)}</span>` : ''}`);
+    `<span title="仅统计 WeLink 命令行调用成功，不代表 AI 起草或回复成功">命令成功 ${num(c.ok)}</span> · <span class="${c.limited ? 'warn' : ''}">被限流 ${num(c.limited)}</span>${c.errors ? ` · <span class="err">失败 ${num(c.errors)}</span>` : ''}`);
   return `<div class="wbb-metrics">${auth}${cli}${lim}${calls}</div>`;
 }
 
@@ -343,8 +343,8 @@ function callersHtml(vm) {
   const cards = vm.callers.map(c => `<div class="wbb-caller${c.top ? ' top' : ''}" data-caller="${esc(c.id)}">
       <div class="wbb-caller-h"><b>${esc(c.label)}</b>${c.external ? '<span class="wbb-kind">外部</span>' : ''}${chip(c.status, c.tone)}</div>
       <div class="wbb-caller-n"><span class="n">${num(c.calls)}</span><span class="u">次</span>${c.top ? '<span class="wbb-top">用得最多</span>' : ''}</div>
-      <div class="wbb-caller-s"><span>成功 ${num(c.ok)}</span><span class="${c.limited ? 'warn' : ''}">限流 ${num(c.limited)}</span><span class="${c.errors ? 'err' : ''}">失败 ${num(c.errors)}</span>${c.last ? `<span class="t">${esc(c.last)}</span>` : ''}</div></div>`).join('');
-  return `<section class="wbb-card wbb-callers-card"><h3><span>全机调用方</span><span class="wbb-soft">近 1 小时</span>${info('每个用到 WeLink 的功能各自的调用次数和被限流次数；数字最大的那个最耗额度。')}</h3><div class="wbb-callers">${cards}</div></section>`;
+      <div class="wbb-caller-s"><span title="仅统计 WeLink 命令行调用成功，不代表 AI 起草或回复成功">命令成功 ${num(c.ok)}</span><span class="${c.limited ? 'warn' : ''}">限流 ${num(c.limited)}</span><span class="${c.errors ? 'err' : ''}">失败 ${num(c.errors)}</span>${c.last ? `<span class="t">${esc(c.last)}</span>` : ''}</div></div>`).join('');
+  return `<section class="wbb-card wbb-callers-card"><h3><span>全机调用方</span><span class="wbb-soft">近 1 小时</span>${info('仅统计各功能调用 WeLink 命令行（读消息、查日程等）的次数与结果，不代表 AI 回答或分身起草成功；数字最大的那个最耗额度。')}</h3><div class="wbb-callers">${cards}</div></section>`;
 }
 
 function overviewHtml(vm) {

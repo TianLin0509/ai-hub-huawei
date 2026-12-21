@@ -3,6 +3,7 @@
 // 右栏一屏管完三类模型来源：免费模型（W3 身份认证一键获取）、部门 API Key、自建服务；「添加来源」在本机预览，明确确认后才测试对话。
 // 只用主进程已有的 IPC（api-gateway:* / api-sources:* / w3-login:*），Key 只在主进程加解密，提交前的输入只保留在本次打开的表单里。
 // 启动中心左下角「连接管理」与状态行按钮进入（window.LaunchF1.openConn）；完整管理（含 CodeAgent 账号、部门 API 高级设置）在 Token 页。
+// mode 'dialog'（12-20 用户：不要跳来跳去）：Token 页、首页等在原页面弹窗里挂同一组件（renderer/conn-dialog.js），只留「添加来源」，保存成功即关窗回调 onSaved。
 
 const KINDS = ['claude', 'codex', 'deepseek-acp'];
 const FREE_LABEL = '免费模型（W3 领取）';
@@ -32,6 +33,7 @@ const hostOf = url => { try { return new URL(url).host.toLowerCase(); } catch { 
 const { isFreeSource } = require('../core/token-free-source');
 
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
+  mode = 'page', onSaved = () => {},
   claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
   applyPersonal = async () => false,
   company = require('../core/distribution').target === 'company',
@@ -43,6 +45,11 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   manualFlow = require('./w3-manual-login').manualLogin } = {}) {
   const esc = escapeHtml || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const defaultHost = hostOf(defaultBaseURL);
+  const dialog = mode === 'dialog';
+  // 当前地址是否就是部门模型网关（协议、主机、端口、路径整体比较）：决定「使用部门模型网关」是否显示。
+  const atGateway = url => { try { return !!defaultHost && paste.baseOf(String(url || '').trim()) === paste.baseOf(defaultBaseURL); } catch { return false; } };
+  // 公司版预填部门模型网关：只粘 Key 点一次「验证并使用」即可（12-20）；裸 Key 整段粘贴也回退到这个地址。
+  const prefillURL = company && paste.isHttpUrl(defaultBaseURL) ? defaultBaseURL : '';
   let host = null, opened = false, loadSeq = 0, langWatch = null;
   const state = {
     loading: false, gateway: null, sources: [], found: [], loadError: '',
@@ -155,7 +162,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
 
   function emptyDraft() {
     return { tab: 'fields', text: '', phase: 'idle', error: '', note: '', choices: [],
-      url: '', key: '', model: '', protocol: 'auto', options: false, header: '', mode: 'replace', extra: '',
+      url: prefillURL, key: '', model: '', protocol: 'auto', options: false, header: '', mode: 'replace', extra: '',
       ex: { open: false, pick: '', res: null } };
   }
 
@@ -176,7 +183,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (flow.phase === 'reading') return title('发现本机配置', abandon)
       + `<div class="lc-f1-conn-msgrow" role="status">${dot('run')}正在读取「${esc(flow.source)}」的配置…</div>`;
     if (flow.phase === 'list') {
-      const rows = state.found.map(item => `<div class="lc-f1-conn-hit"><span>${esc(item.source)}</span>${btn('allow', '允许读取并预览', { disabled: busyAny(), data: ` data-id="${esc(item.id)}"` })}</div>`).join('');
+      // 去向已知是部门模型网关的（只有 DEEPSEEK_API_KEY）：「一键使用」= 允许读取并直接验证；其他来源先预览、核对地址。
+      const rows = state.found.map(item => item.gateway
+        ? `<div class="lc-f1-conn-hit" data-cn-quick-row><span>检测到 ${esc(item.source)}，发往部门模型网关${defaultHost ? ' ' + esc(defaultHost) : ''}</span>${btn('quick', '一键使用', { pri: true, disabled: busyAny(), data: ` data-id="${esc(item.id)}"` })}</div>`
+        : `<div class="lc-f1-conn-hit"><span>${esc(item.source)}</span>${btn('allow', '允许读取并预览', { disabled: busyAny(), data: ` data-id="${esc(item.id)}"` })}</div>`).join('');
       const error = flow.error ? `<div class="lc-f1-conn-err" role="alert">${esc(flow.error)}</div>` : '';
       return title('发现本机配置') + error + note('只读取你允许的来源中的接口地址、模型和钥匙。预览不会发送请求。')
         + `<div class="lc-f1-conn-imports">${rows}</div><div class="lc-f1-conn-msgrow"><span class="lc-f1-conn-flex">也可直接填写部门接口信息。</span>${manual}</div>`;
@@ -271,7 +281,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
 
   function pasteBlock() {
     const p = state.importFlow || state.paste, text = p.tab === 'paste';
-    const mate = company && p.tab === 'codemate';
+    // 弹窗不提供 CodeMate：「用于新会话」依赖启动中心的会话草稿，弹窗里接不上（审查 H2）。
+    const mate = company && !dialog && p.tab === 'codemate';
     const simple = !mate && !text && p.phase === 'idle' && !p.error && !p.ex.open && !p.options && !p.choices.length;
     const section = html => `<section class="lc-f1-conn-add${simple ? ' is-simple' : ''}" data-cn-card="add">${html}</section>`;
     const message = content => `<div class="lc-f1-conn-msg" role="status" aria-live="polite" data-cn-msg>${content}</div>`;
@@ -283,18 +294,18 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const choices = p.choices.map((url, i) => `<div class="lc-f1-conn-hit"><span>${esc(url)}</span>${btn('choose', '使用此地址', { data: ` data-id="${i}"` })}</div>`).join('');
     const fields = `<div class="lc-f1-conn-fields">${input('url', '接口地址', 'https://…/v1', 'url')}${input('key', 'API Key', '粘贴部门发放的钥匙', 'password')}</div>
       <div class="lc-f1-conn-hint">${link('options', '高级设置 · 模型名、协议、请求头 ' + (p.options ? '▴' : '▾'), ` aria-expanded="${p.options}"`)}
-      <span class="lc-f1-conn-flex"></span>${defaultHost ? link('gateway', '使用部门模型网关') : ''}</div>
+      <span class="lc-f1-conn-flex"></span>${defaultHost && !atGateway(p.url) ? link('gateway', '使用部门模型网关') : ''}</div>
       ${p.options ? advancedFields(p) : ''}`;
     const submit = text ? btn('preview', '预览识别结果', { pri: true }) : btn('connect', p.retry ? '重新验证' : '验证并使用', { pri: true, disabled: busyAny() || !!choices });
     const reason = p.error ? message(`<span class="is-bad" role="alert">${esc(p.error)}</span>`) : p.note ? message(esc(p.note)) : '';
     const header = `<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">添加来源</div><span class="lc-f1-conn-flex"></span>${state.found.length ? link('imports', '导入已有配置') : ''}${mate ? '' : link('examples', p.ex.open ? '收起示例 ▴' : '看示例 ▾', ` aria-expanded="${p.ex.open}"`)}</div>
-      <div class="lc-f1-conn-tabs">${link('fields', '地址和钥匙', ` aria-pressed="${!text && !mate}"`)}${link('paste', '整段粘贴', ` aria-pressed="${text}"`)}${company ? link('codemate', 'CodeMate（经 CodeAgent 账号）', ` aria-pressed="${mate}"`) : ''}</div>`;
+      <div class="lc-f1-conn-tabs">${link('fields', '地址和钥匙', ` aria-pressed="${!text && !mate}"`)}${link('paste', '整段粘贴', ` aria-pressed="${text}"`)}${company && !dialog ? link('codemate', 'CodeMate（经 CodeAgent 账号）', ` aria-pressed="${mate}"`) : ''}</div>`;
     if (mate) return section(header + matePanel(p));
     return section(header + `
       ${p.ex.open ? examplesPanel() : ''}
       ${reason}${choices}
       ${text ? '<label class="lc-f1-conn-field">部门提供的配置<textarea class="lc-f1-conn-paste" data-cn-paste spellcheck="false" autocomplete="off" placeholder="粘贴部门通知、环境变量、curl 命令或 JSON 片段"></textarea></label>' : fields}
-      ${p.error && !choices ? `<div class="lc-f1-conn-msgrow">${link('repaste', '重新粘贴')}${p.auth ? link('editheader', '设置请求头') : ''}${p.retry && claimUi.claimAvailable() ? link('usefree', '改用免费模型') : ''}</div>` : ''}
+      ${p.error && !choices ? `<div class="lc-f1-conn-msgrow">${link('repaste', '重新粘贴')}${p.auth ? link('editheader', '设置请求头') : ''}${p.retry && !dialog && claimUi.claimAvailable() ? link('usefree', '改用免费模型') : ''}</div>` : ''}
       <div class="lc-f1-conn-msgrow"><span class="lc-f1-conn-note lc-f1-conn-flex">${text ? '只在本机识别文字，不执行命令。' : '向所填地址发送一句测试消息，可能消耗少量额度。通过后在本机加密保存。'}</span>${submit}</div>`);
   }
 
@@ -314,7 +325,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   function curLang() { try { return uiLang(); } catch { return 'zh'; } }
   function pickExample(id) {
     const lang = curLang();
-    Object.assign(state.paste.ex, { open: true, pick: id, lang, res: examples.describeExample(id, { lang, defaultHost }) });
+    Object.assign(state.paste.ex, { open: true, pick: id, lang, res: examples.describeExample(id, { lang, defaultHost, defaultURL: prefillURL }) });
     // 第一次用到示例才挂语言监听（之前零开销）；只在连接管理开着且示例展开时重画。
     if (!langWatch) { try { langWatch = onLangChange(() => { if (opened && state.paste.ex.open) render(); }) || true; } catch { langWatch = true; } }
   }
@@ -327,13 +338,18 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const c = classify();
     const compactFree = !c.free && state.claim.phase === 'idle' && claimUi.claimAvailable();
     const freeLink = compactFree ? `<span>其他入口</span><span class="lc-f1-conn-flex"></span><span>免费模型（W3 身份认证）</span>${btn('claim', '一键获取', { disabled: busyAny() })} / ` : '';
-    host.innerHTML = `<div class="lc-f1-conn" data-cn-root data-cn-ready="${!state.loading}">`
-      + `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">部门 API Key · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回新建会话')}</header>`
+    host.innerHTML = `<div class="lc-f1-conn${dialog ? ' is-dialog' : ''}" data-cn-root data-cn-ready="${!state.loading}"${dialog ? ' data-cn-mode="dialog"' : ''}>`
+      + (dialog
+        ? `<header class="lc-f1-conn-head"><h2>添加 API Key</h2><div class="lc-f1-conn-sub">部门模型网关 · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '关闭', { data: ' aria-label="关闭"' })}</header>`
+        : `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">部门 API Key · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回新建会话')}</header>`)
       + (state.loading ? '<div class="lc-f1-conn-note" role="status">正在读取连接状态…</div>' : '')
       + (state.loadError ? `<div class="lc-f1-conn-err" role="alert">${esc(state.loadError)}</div>` : '')
       + pasteBlock()
-      + `<div class="lc-f1-conn-cards" data-cn-status="${status().free}">${savedCard(c)}${compactFree ? '' : freeCard(c)}</div>`
-      + `<footer class="lc-f1-conn-foot">${freeLink}${btn('advanced', '打开 Token 页 ›', { data: ' title="高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。"' })}</footer></div>`;
+      // 弹窗只管添加：已存来源、免费模型在所在页面（Token 页）本来就有，不重复第二遍。
+      + (dialog
+        ? `<footer class="lc-f1-conn-foot"><span class="lc-f1-conn-flex"></span>${btn('advanced', '原表单（模型列表、测速）›', { data: ' title="在弹窗中打开原表单：预填网关地址、选默认模型、测速。"' })}</footer></div>`
+        : `<div class="lc-f1-conn-cards" data-cn-status="${status().free}">${savedCard(c)}${compactFree ? '' : freeCard(c)}</div>`
+          + `<footer class="lc-f1-conn-foot">${freeLink}${btn('advanced', '打开 Token 页 ›', { data: ' title="高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。"' })}</footer></div>`);
     for (const el of host.querySelectorAll('[data-cn-retry]')) {
       const id = el.dataset.id;
       el.value = (c.dept?.id === id ? state.dept : state.own[id])?.retryModel || '';
@@ -388,7 +404,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (!gw?.ok && !list?.ok) state.loadError = '连接状态读取失败：' + (gw?.error || list?.error || '主进程无响应') + '。请稍后点击「返回」后重新打开。';
     render();
     // 打开时自动检测一次默认源（部门 Key 或写在默认源里的免费 Key）：只请求模型列表，不耗额度。
-    if (test && opened) void checkSaved();
+    if (test && opened && !dialog) void checkSaved();
   }
 
   // ---------- 免费模型 ----------
@@ -558,7 +574,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   }
   async function detectSources() {
     const result = await ipcRenderer.invoke('api-gateway:detect').catch(() => null);
-    return result?.ok && Array.isArray(result.found) ? result.found.map(({ id, source, hintOnly }) => ({ id, source, hintOnly })) : [];
+    return result?.ok && Array.isArray(result.found) ? result.found.map(({ id, source, hintOnly, gateway }) => ({ id, source, hintOnly, ...(gateway ? { gateway: true } : {}) })) : [];
   }
   function resetImport(show = false, error = '') {
     discardIds(state.importFlow?.ids);
@@ -586,6 +602,9 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (!found) return;
     const flow = state.importFlow = { phase: 'reading', source: found.source };
     render();
+    return readPreview(flow, id); // 返回本次导入对象，供「一键使用」核对仍是同一轮
+  }
+  async function readPreview(flow, id) {
     let r;
     try { r = await ipcRenderer.invoke('api-gateway:preview', { id }); } catch { r = null; }
     const choices = Array.isArray(r?.choices) ? r.choices.filter(c => c?.id) : [];
@@ -602,6 +621,13 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       render();
     } else if (flow.choices.length === 1) chooseImport(flow, flow.choices[0]);
     else { flow.phase = 'choose'; render(); }
+    return flow;
+  }
+
+  // 「一键使用」：用户点了才读；读出的地址确为部门模型网关就直接验证，否则停在预览让用户核对地址。
+  async function quickUse(id) {
+    const flow = await allowPreview(id);
+    if (opened && flow && state.importFlow === flow && flow.phase === 'preview' && defaultHost && hostOf(flow.url) === defaultHost) await adopt();
   }
 
   async function adopt() {
@@ -634,19 +660,20 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   // ---------- 整段粘贴、确认和验证 ----------
   function preview(text) {
     if (state.importFlow || state.paste.phase === 'run') return;
-    const r = paste.parsePastedSource(text, { defaultHost });
+    const r = paste.parsePastedSource(text, { defaultHost, defaultURL: prefillURL });
     const problem = r.problems[0];
     const p = state.paste = emptyDraft();
     if (problem?.code === 'multiple_keys') {
       p.tab = 'paste';
     } else {
-      Object.assign(p, { url: r.url, key: r.key, bound: r.url, model: r.model, options: !!r.model });
+      // 推定的网关地址不是用户给的：不把钥匙绑在它上面，用户改成自己的地址时钥匙保留（#2733 正常用法）。
+      Object.assign(p, { url: r.url, key: r.key, bound: r.assumedUrl ? '' : r.url, model: r.model, options: !!r.model });
       if (r.urls.length && !r.url) p.choices = r.urls;
     }
     if (problem) p.error = problem.message;
-    else p.note = '请核对接口地址和已隐藏的钥匙 ' + paste.maskKey(r.key) + '。确认前不会发送。';
+    else p.note = (r.assumedUrl ? '原文没写地址，已填入部门模型网关。' : '') + '请核对接口地址和已隐藏的钥匙 ' + paste.maskKey(r.key) + '。确认前不会发送。';
     render();
-    (p.tab === 'paste' ? field('paste') : !p.url ? field('url') : field('key'))?.focus();
+    (p.tab === 'paste' ? field('paste') : !p.url || r.assumedUrl ? field('url') : field('key'))?.focus();
   }
 
   // 已预览或尝试过的地址发生变化，主钥匙和额外值必须重新输入。
@@ -715,6 +742,13 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const src = res.source || state.sources.find(s => s.id === id) || (id === 'default' ? res.gateway : null);
     const selected = res.model || src?.model || model || src?.enabledModels?.[0] || src?.models?.[0] || '';
     const claudeOnly = (res.protocol || src?.protocol || protocol) === 'anthropic';
+    if (dialog) {
+      // 弹窗：验证通过即关窗，交给所在页面刷新列表并标「可用」。
+      toast(`已收到模型回复：${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机${claudeOnly ? '（仅可用于 Claude Code）' : ''}`);
+      close();
+      try { onSaved({ sourceId: id, model: selected, baseURL, claudeOnly }); } catch { /* 所在页面回调出错不影响保存结果 */ }
+      return;
+    }
     const note = `${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机，${claudeOnly ? '仅可用于 Claude Code' : '已为本次新会话选中'}。`;
     state.paste = { ...emptyDraft(), phase: 'ok', note };
     render();
@@ -729,7 +763,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (!b || !host?.contains(b) || b.disabled) return;
     const act = b.dataset.cn, id = b.dataset.id;
     // 点下去立刻有可见变化：先改按钮文字并禁用，再交给对应动作重画。
-    const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', connect: '正在测试连接…', usefree: '正在获取…' };
+    const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', quick: '正在读取…', connect: '正在测试连接…', usefree: '正在获取…' };
     if (instant[act]) { b.textContent = instant[act]; b.disabled = true; }
     if (act === 'back') { close(); onBack(); return; }
     if (act === 'claim' || act === 'usefree') { void claim(); return; }
@@ -742,6 +776,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       return;
     }
     const p = state.paste;
+    if (dialog && (act === 'codemate' || act.startsWith('mate-'))) return;
     if (p.tab === 'codemate' && !state.importFlow) {
       if (['mate-login', 'mate-discover', 'mate-enable', 'mate-cancel'].includes(act)) { void accountAction(p, act); return; }
       if (['account-info', 'fields', 'paste', 'mate-fields', 'imports', 'replace', 'codemate'].includes(act)) resetAccount(p);
@@ -750,6 +785,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (act === 'test-dept') { void testSource(classify().dept); return; }
     if (act === 'adopt') { void adopt(); return; }
     if (act === 'allow') { void allowPreview(id); return; }
+    if (act === 'quick') { void quickUse(id); return; }
     const flow = state.importFlow;
     if (flow?.phase === 'run') return;
     if (act === 'choose-import' && flow?.phase === 'choose') { chooseImport(flow, flow.choices[id]); return; }
@@ -823,8 +859,10 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     }
     state.manual = true;
     if (f === 'url') {
+      const linkBefore = atGateway(p.url);
       setAddress(target.value);
       if (p.choices.length && p.url) { p.choices = []; p.error = ''; render(); }
+      else if (linkBefore !== atGateway(p.url)) render(); // 「使用部门模型网关」随地址显隐
     }
     else if (f === 'paste') {
       if (!p.text) state.paste = { ...emptyDraft(), tab: 'paste', ex: p.ex };
@@ -872,6 +910,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     resetAccount(state.paste);
     resetImport(); state.found = []; state.manual = false;
     state.paste = { ...emptyDraft(), ex: state.paste.ex };
+    // 弹窗每次打开都是新实例：关窗即释放语言监听，不随打开次数累积（启动中心常驻实例照旧只挂一次）。
+    if (dialog && langWatch) { if (typeof langWatch === 'function') { try { langWatch(); } catch { /* ignore */ } } langWatch = null; }
     render();
     if (state.w3Wait || w3Off || manualRun) { state.w3Wait = false; w3Off?.(); manualRun?.dispose(); manualRun = null; }
   }

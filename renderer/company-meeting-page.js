@@ -4,7 +4,7 @@ const { probeHardwareEncode, HW_ENCODE_LABELS } = require('./meeting-recorder');
 const lowOverheadChoice = require('./meeting-low-overhead');
 const { meetingTemplate, meetingSettingsTemplate } = require('./company-meeting-template');
 const meetingHealth = require('./company-meeting-health');
-const { openMeetingSettings } = require('./company-meeting-settings');
+const { openMeetingSettings, readDefaults, saveDefault, startDefaults } = require('./company-meeting-settings');
 const { flowEntries, flowStamp, entryVersion, meetingNavigation } = require('./company-meeting-flow');
 const { meetingAsrState } = require('./company-meeting-asr-state');
 const { createScrollGuard, scrollWithin, nearBottom } = require('./company-meeting-scroll-guard');
@@ -28,6 +28,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
   let root, settingsBlock = null, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
+  let defaults = readDefaults(window);
   let captionToggle = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, autoStopTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || (root.hidden && !settingsOpen()) }); // 隐藏不拉、切回全量的规则都在这里；设置弹窗开着「会议」分组时照常拉
@@ -579,23 +580,11 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       const bsSlot = el('bs-slot'), bsId = m?.sessionId || '';
       if (bsSlot && bsSlot.dataset.sid !== bsId) { bsSlot.dataset.sid = bsId; bsSlot.innerHTML = backstageJump.backstageButtonHtml({ sessionId: bsId, from: 'meeting' }); }
       root.querySelectorAll('[data-speed]').forEach(b => { const on = b.dataset.speed === (m?.speed || 'normal'); b.setAttribute('aria-checked', String(on)); b.disabled = !m; });
-      if (document.activeElement !== el('interval')) el('interval').value = String(m ? (m.autoUnderstand === false ? 0 : (m.autoIntervalMin ?? 1)) : 3);
-      el('interval').disabled = !m;
-      const settingsLine = m ? `当前会议：${m.title || '未命名会议'}` : '没有打开的会议时，理解间隔和模型不能改；先在会议页打开或开始一场会议。';
+      const settingsLine = m ? `仅此会议：${m.title || '未命名会议'}` : '新会议默认设置';
       if (el('settings-meeting').textContent !== settingsLine) el('settings-meeting').textContent = settingsLine;
       root.querySelector('[data-act-local="open-agent"]').disabled = !m?.sessionId || !openSession;
       // 会议 AI（2026-11-08）：本机装了、接上了模型的终端都列出来，自动 = 按评测排出的推荐；能选时旧的「快速档模型」收起来。
-      const engines = state.engines || [], engineSelect = el('engine');
-      // 走接口：终端和 CodeAgent 模型的选择不起作用，收起来，改看上面那行路线说明。
-      el('engine-field').hidden = !engines.length || !!route?.interface; el('fast-model-field').hidden = engines.length > 0 || !!route?.interface;
-      const recommended = engines.find(x => x.id === state.recommendedEngine);
-      const engineHtml = `<option value="">自动${recommended ? ' · ' + esc(recommended.label) : ''}</option>` + engines.map(x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
-      if (engineSelect.dataset.html !== engineHtml) { engineSelect.innerHTML = engineHtml; engineSelect.dataset.html = engineHtml; }
-      if (document.activeElement !== engineSelect) engineSelect.value = m?.engine || ''; engineSelect.disabled = !m;
-      const modelSelect = el('fast-model');
-      const modelHtml = `<option value="">自动${state.defaultFastModel ? ' · ' + esc(state.defaultFastModel) : ' · 沿用当前模型'}</option>` + (state.models || []).map(x => `<option value="${esc(x.id)}">${esc(x.label || x.id)}</option>`).join('');
-      if (modelSelect.dataset.html !== modelHtml) { modelSelect.innerHTML = modelHtml; modelSelect.dataset.html = modelHtml; }
-      if (document.activeElement !== modelSelect) modelSelect.value = m?.fastModel || ''; modelSelect.disabled = !m;
+      renderOptions(route);
       const questionSessionButton = root.querySelector('[data-act-local="open-question-agent"]');
       questionSessionButton.hidden = !m?.questionSessionId;
       questionSessionButton.disabled = !m?.questionSessionId || !openSession;
@@ -843,11 +832,17 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       // 非用户手选时在开录前按当前剩余物理内存与显卡探测结果再算一次，避免打开页面后内存变紧没跟上。
       if (lowOverheadSource !== 'user') applyLowOverhead();
       const lowOverhead = el('low-overhead').checked; lowOverheadChoice.saveChoice(window.localStorage, lowOverhead, globalLowOverhead(), lowOverheadSource === 'user' ? 'user' : 'auto');
+      const preferences = startDefaults(defaults, state);
+      if ((preferences.engine && !state.engines.some(x => x.id === preferences.engine))
+        || (preferences.fastModel && !state.models?.some(x => x.id === preferences.fastModel))) {
+        el('defaults').open = true;
+        throw new Error('默认模型暂不可用，请在「新会议默认设置」里重新选择或改用自动。');
+      }
       let captureId;
       const next = new MeetingCapture({ document, window, save: r => call('meeting-capture', { id: captureId, ...r }), status: message, lowOverhead, hwEncode: hwInfo.hwEncode, keep: [capture?.running && capture] });
       await openDevices(next, selected, audio, op);
       root.querySelector('[data-m="mic"]').checked = audio.mic;
-      try { const r = await call('meeting-start', { title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), hwEncode: hwInfo.hwEncode, ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 2 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
+      try { const r = await call('meeting-start', { defaults: preferences, title: root.querySelector('[data-m="title"]').value, sourceName: sourceList.find(s => s.id === selected)?.name, audio: Object.keys(audio).filter(k => audio[k]), hwEncode: hwInfo.hwEncode, ...(lowOverhead ? { lowOverhead: true } : {}) }); id = captureId = r.meeting.id; resetPlayer(); capture = next; capture.start(crop); await attachPreview(capture); view('live'); el('setup').open = false; message([next.warning, r.diskWarning].filter(Boolean).join('；') || (lowOverhead ? '已开始低开销录制（画面 720p、每秒 2 帧）。声音和转写照常；' : '已开始连续录屏。') + '原始画面和声音本地留底，CodeAgent 默认只读取提炼图文；截图区域不裁掉原始录像。'); }
       catch (e) {
         let cleanupError;
         try { await next.dispose(); } catch (error) { cleanupError = error; }
@@ -1067,11 +1062,12 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       void call('meeting-glossary', {}).then(r => { if (document.activeElement !== el('glossary')) el('glossary').value = r.text || ''; }).catch(() => {});
       el('glossary').addEventListener('change', e => { void call('meeting-glossary-save', { text: e.target.value }).then(r => message(`专业词库已保存：${r.terms.length} 个词${r.fixes.length ? `，${r.fixes.length} 条替换（对之后的转写生效）` : ''}`)).catch(err => message(err.message)); });
       el('speakers').addEventListener('change', e => { const sid = e.target.dataset?.speaker; if (id && sid) void call('meeting-control', { id, op: 'speaker-name', value: { id: Number(sid), name: e.target.value } }).then(() => refresh()).catch(err => message(err.message)); });
-      settingControl('interval', 'interval', Number); settingControl('engine', 'engine', String);
-      el('engine').addEventListener('focus', () => { readCatalog(); });
+      for (const prefix of ['', 'default-']) {
+        for (const name of ['interval', 'engine', 'fast-model']) settingControl(prefix, name);
+        el(prefix + 'engine').addEventListener('focus', () => { readCatalog(); });
+      }
       el('install-codeagent').addEventListener('click', () => { try { window.__hubAccountsOpenSetup?.(); } catch (e) { message(e.message); } });
       el('model-catalog-retry').addEventListener('click', () => { void modelSync.retry(); });
-      settingControl('fast-model', 'fast-model', String);
       el('note').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); root.querySelector('[data-act="mark"]').click(); } });
       el('question').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); root.querySelector('[data-act="ask"]').click(); } });
       const player = el('player'), playIcon = () => root.querySelector('.meeting-play').classList.toggle('is-playing', !player.paused);
@@ -1090,18 +1086,58 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       }, POLL_MS);
     }
   }
-  // 设置页「会议」分组的下拉框：改了马上发给当前会议；成功写「已生效」，失败把下拉框恢复成这场会议原来的值并写明原因。
+  function renderOptions(route) {
+    const m = state.meeting, engines = state.engines || [];
+    const defaultLine = el('default-route');
+    defaultLine.hidden = !route?.line; defaultLine.textContent = route?.line || '';
+    const recommended = engines.find(x => x.id === state.recommendedEngine);
+    const engineHtml = `<option value="">自动${recommended ? ' · ' + esc(recommended.label) : ''}</option>` + engines.map(x => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
+    const modelHtml = `<option value="">自动${state.defaultFastModel ? ' · ' + esc(state.defaultFastModel) : ' · 沿用当前模型'}</option>` + (state.models || []).map(x => `<option value="${esc(x.id)}">${esc(x.label || x.id)}</option>`).join('');
+    // 选中会议时只更新设置弹窗，准备区隐藏。没有打开会议时两处同步。
+    for (const prefix of m ? [''] : ['', 'default-']) {
+      el(prefix + 'engine-field').hidden = !engines.length || !!route?.interface;
+      el(prefix + 'fast-model-field').hidden = engines.length > 0 || !!route?.interface;
+      for (const [name, html] of [['interval', ''], ['engine', engineHtml], ['fast-model', modelHtml]]) {
+        const select = el(prefix + name);
+        const value = m ? SETTING_NOW[name](m) : String(defaults[name === 'fast-model' ? 'fastModel' : name]);
+        const choices = name === 'engine' ? engines : state.models || [];
+        const missing = html && value && !choices.some(x => x.id === value);
+        const options = missing ? html + `<option disabled value="${esc(value)}">${esc(value)}（不可用）</option>` : html;
+        const changed = options && select.dataset.html !== options;
+        if (changed) { select.innerHTML = options; select.dataset.html = options; }
+        if (changed || document.activeElement !== select || select.dataset.meeting !== (id || '')) select.value = value;
+        select.dataset.meeting = id || '';
+        select.disabled = !!id && m?.id !== id;
+      }
+    }
+  }
   const SETTING_NOW = { interval: m => String(m.autoUnderstand === false ? 0 : (m.autoIntervalMin ?? 1)), engine: m => m.engine || '', 'fast-model': m => m.fastModel || '' };
-  function settingControl(name, op, cast) {
-    const select = el(name);
+  function settingControl(prefix, name) {
+    const select = el(prefix + name), op = name, cast = name === 'interval' ? Number : String;
     select.addEventListener('change', () => {
-      const meetingId = id, m = state?.meeting; if (!meetingId) return;
-      const before = m && m.id === meetingId ? SETTING_NOW[name](m) : '', label = select.selectedOptions[0]?.textContent || select.value;
+      const meetingId = id, m = state?.meeting;
+      const label = select.selectedOptions[0]?.textContent || select.value;
+      if (!meetingId && !m) {
+        const status = el('default-status');
+        try {
+          defaults = saveDefault(window, name, select.value);
+          status.dataset.tone = ''; status.textContent = '已保存，新会议生效。';
+        } catch {
+          select.value = String(defaults[name === 'fast-model' ? 'fastModel' : name]);
+          status.dataset.tone = 'error'; status.textContent = '默认设置未保存，请检查本机存储空间后重试。';
+        }
+        status.hidden = !prefix;
+        if (!prefix) settingsNote(status.textContent, status.dataset.tone);
+        renderOptions(routeView(state));
+        return;
+      }
+      if (prefix || !meetingId || m?.id !== meetingId) return;
+      const before = SETTING_NOW[name](m);
       select.disabled = true; settingsNote(`正在改为「${label}」…`);
       void call('meeting-control', { id: meetingId, op, value: cast(select.value) })
         .then(() => { settingsNote(`已改为「${label}」，已生效。`); return refresh(); })
         .catch(err => { if (meetingId === id) select.value = before; message(err.message); settingsNote(`没改成：${err.message}。已恢复为原来的设置。`, 'error'); })
-        .finally(() => { select.disabled = !state?.meeting; });
+        .finally(() => { select.disabled = !!id && state?.meeting?.id !== id; });
     });
   }
   // 设置弹窗打开时把「会议」分组的控件挂进去（renderer/company-meeting-settings.js）。

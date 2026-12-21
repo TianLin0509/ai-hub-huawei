@@ -5,9 +5,10 @@
   const distribution = require('../core/distribution');
   if (!distribution.updateConfig) return;
   const { loadHistory, entriesSince } = require('../core/app-update/release-history');
+  const { shouldNotifyUpdate, updateNoticeKey } = require('../core/app-update/manifest');
   const SEEN_KEY = 'hub:whatsNew:lastSeenVersion';
   const NOTICE_MS = 30000;
-  // 右下角升级提示只出一次（2026-12-07）：自动收起或点 × 都记下这一版，下次启动不再弹；标题栏「本版新功能」小标签照常留着。
+  // 展示时即记下版本，退出过快也不会在重启或下一班次重复提醒。
   const NOTICE_SHOWN_KEY = 'hub:whatsNew:noticeShownVersion';
   const INITIAL_VISIBLE = 5;
   const current = String(distribution.editionVersion || '');
@@ -18,16 +19,22 @@
   const entries = loadHistory();
   let dialog = null, notice = null, banner = null, titlePill = null, noticeTimer = null;
   // 现在就算好：一键更新的结果提示比页面准备好更早来问。
-  const lastSeen = read() || upgradeFrom();
-  let unread = lastSeen ? entriesSince(entries, lastSeen, current) : [];
+  const lastSeen = read();
+  // 旧版没点开过日志时，已读版本可能比实际升级起点更早。
+  const from = !lastSeen ? upgradeFrom() : shouldNotifyUpdate(lastSeen, current) ? upgradeFrom(true) || lastSeen : lastSeen;
+  let shown = '';
+  try { shown = localStorage.getItem(NOTICE_SHOWN_KEY) || ''; } catch {}
+  const notify = shouldNotifyUpdate(from, current) && updateNoticeKey(shown) !== updateNoticeKey(current);
+  let unread = notify ? entriesSince(entries, from, current) : [];
 
-  function upgradeFrom() {
+  function upgradeFrom(currentOnly = false) {
     const fs = require('node:fs'), path = require('node:path');
     const root = path.join(require('../core/data-dir').getHubDataDir(), 'app-update');
     // 主进程可能已把结果改名为 .seen；只读，不消费它的结果提示。
     for (const name of ['last-result.json', 'last-result.json.seen']) {
       try {
         const result = JSON.parse(fs.readFileSync(path.join(root, name), 'utf8').replace(/^\uFEFF/, ''));
+        if (currentOnly && result?.version !== current) return '';
         return result?.ok !== false && typeof result?.from === 'string' && /^\d+\.\d+\.\d+$/.test(result.from) && result.from !== current ? result.from : '';
       } catch (error) { if (error.code !== 'ENOENT') return ''; }
     }
@@ -58,7 +65,7 @@
   }
 
   function hideNotice() { clearTimeout(noticeTimer); notice?.remove(); notice = null; watchNoticeSpace(false); }
-  function retireNotice() { try { localStorage.setItem(NOTICE_SHOWN_KEY, current); } catch {} hideNotice(); }
+  function retireNotice() { hideNotice(); }
 
   // 右下角提示避开右侧号池额度栏（2026-12-06）：原先固定离窗口右边 24px，正好压住额度栏底部的「打开账号页」。
   // 额度栏显示时贴在它左边 12px；栏收起、展开或窗口变化时跟着挪。
@@ -182,7 +189,6 @@
   // 2026-12-07：收起或 × 都算这一版看过，同一版本不再弹；活动广告不放这里（更新日志顶上仍有）。
   function showNotice() {
     if (notice || !unread.length) return;
-    try { if (localStorage.getItem(NOTICE_SHOWN_KEY) === current) return; } catch {}
     injectStyle();
     const notes = unread.flatMap(e => e.notes);
     notice = document.createElement('aside');
@@ -202,6 +208,7 @@
     notice.addEventListener('mouseenter', () => clearTimeout(noticeTimer));
     notice.addEventListener('mouseleave', () => { noticeTimer = setTimeout(retireNotice, NOTICE_MS); });
     document.body.appendChild(notice);
+    try { localStorage.setItem(NOTICE_SHOWN_KEY, current); } catch {}
     placeNotice(); watchNoticeSpace(true);
   }
 
@@ -257,6 +264,6 @@
   }
 
   // 一键更新的结果提示用：有日志就由这里说，那边不再单独弹「已更新」。
-  window.__whatsNew = { open: openDialog, hasUnread: () => unread.length > 0 };
+  window.__whatsNew = { open: openDialog, hasUnread: () => unread.length > 0, needsFallback: notify && !unread.length };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
 })();

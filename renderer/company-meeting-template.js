@@ -22,20 +22,23 @@ const ICONS = {
 };
 const QUICK_QUESTIONS = ['我刚进来，用几句话讲清现在讨论到哪了、定了什么、要我做什么', '目前确定了哪些结论？', '还有哪些问题待确认？', '行动项和负责人是谁？'];
 
+// 会前的折叠区与设置弹窗共用选项，前者只改新会议默认值。
+function understandingFields(prefix = '') {
+  return `<label class="meeting-menu-field">自动更新理解<select data-m="${prefix}interval" aria-label="自动更新间隔" disabled>${[[0,'关闭'],[1,'每 1 分钟'],[3,'每 3 分钟'],[5,'每 5 分钟'],[10,'每 10 分钟']].map(([v,l]) => `<option value="${v}"${v === 3 ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="meeting-menu-field" data-m="${prefix}engine-field" hidden>会议 AI（引擎 · 模型）<select data-m="${prefix}engine" aria-label="会议 AI" disabled></select></label>
+        <label class="meeting-menu-field" data-m="${prefix}fast-model-field">快速档模型<select data-m="${prefix}fast-model" aria-label="快速档模型" disabled></select></label>`;
+}
 // 设置页「会议」分组（2026-12-12 拆「…」面板）：理解间隔、会议 AI / 快速档模型、截图区域、本地转写。
-// 元素由会议页建好后整块挪进设置弹窗（renderer/company-meeting-settings.js），事件仍由会议页处理、作用于会议页当前打开的会议。
 function meetingSettingsTemplate() {
   return `<div class="meeting-settings-block" data-m="settings-block">
-    <p class="meeting-settings-note" data-m="settings-note">理解间隔和模型作用于会议页当前打开的那场；截图区域用于下一场开始录制。</p>
+    <p class="meeting-settings-note" data-m="settings-note">截图区域用于下一场开始录制。</p>
     <p class="meeting-settings-status" data-m="settings-status" role="status" aria-live="polite" hidden></p>
     <div class="meeting-settings-grid">
       <section class="meeting-settings-col"><h4>会议理解</h4>
-        <label class="meeting-menu-field">自动更新理解<select data-m="interval" aria-label="自动更新间隔" disabled>${[[0,'关闭'],[1,'每 1 分钟'],[3,'每 3 分钟'],[5,'每 5 分钟'],[10,'每 10 分钟']].map(([v,l]) => `<option value="${v}"${v === 3 ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label class="meeting-menu-field" data-m="engine-field" hidden>会议 AI（引擎 · 模型）<select data-m="engine" aria-label="会议 AI" disabled></select></label>
+        ${understandingFields()}
         <p class="meeting-route-line" data-m="route-line" role="status" hidden></p>
         <div class="meeting-model-catalog" data-m="model-catalog" hidden><span data-m="model-catalog-status" role="status"></span> <button class="ca-btn" data-m="model-catalog-retry" type="button" hidden>重新获取模型</button><button class="ca-btn" data-m="install-codeagent" type="button" hidden>去安装 CodeAgent</button></div>
-        <label class="meeting-menu-field" data-m="fast-model-field">快速档模型<select data-m="fast-model" aria-label="快速档模型" disabled></select></label>
-        <p class="meeting-settings-sub" data-m="settings-meeting">没有打开的会议时，理解间隔和模型不能改。</p>
+        <p class="meeting-settings-sub" data-m="settings-meeting"></p>
       </section>
       <section class="meeting-settings-col"><h4>截图区域</h4><div class="meeting-region-row"><img data-m="preview" alt="所选窗口预览"><p>精选截图使用指定区域，原始录像保留完整共享窗口。</p><div class="meeting-crop">${[['x','左',0],['y','上',0],['w','宽',100],['h','高',100]].map(([k,l,v]) => `<label>${l}<input type="number" min="0" max="100" value="${v}" data-crop="${k}" aria-label="截图区域${l}">%</label>`).join('')}</div></div>
         <h4>本地转写</h4><p class="meeting-asr" data-m="asr">正在读取本地转写状态…</p><div class="meeting-asr-dlp" data-asr-dlp></div><p data-dl-source="meeting-asr"></p><div class="meeting-tools"><button class="ca-btn" data-act="install">安装 / 修复本地转写</button><button class="ca-btn" data-act="retry-asr" disabled>重试失败转写</button></div>
@@ -73,7 +76,11 @@ function meetingTemplate() {
         <label class="meeting-field"><span>会议名称</span><input data-m="title" aria-label="会议名称" placeholder="可选；不填会按 WeLink 会议主题或会议内容自动起名"></label>
         <div class="meeting-field"><span>采集声音</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="system" checked>${icon(ICONS.speaker,15)}系统声音</label><label class="meeting-chip"><input type="checkbox" data-m="mic" checked>${icon(ICONS.mic,15)}麦克风</label></span></div>
         <div class="meeting-field"><span>录制画面</span><span class="meeting-inline"><label class="meeting-chip"><input type="checkbox" data-m="low-overhead">低开销</label>${iconHintHtml(LOW_OVERHEAD_HINT)}<small class="meeting-low-overhead-reason" data-m="low-overhead-reason" hidden></small></span></div>
-      </div><div class="meeting-asr meeting-inline" role="status"><span data-m="setup-asr">正在检查本地转写…</span><button class="ca-btn" data-act="install" data-m="setup-asr-install" hidden>现在安装</button><span data-dl-source="meeting-asr"></span></div><div class="meeting-asr-dlp" data-asr-dlp></div>
+      </div><details class="meeting-defaults" data-m="defaults"><summary>新会议默认设置</summary>
+        ${understandingFields('default-')}
+        <p class="meeting-route-line" data-m="default-route" hidden></p>
+        <p class="meeting-settings-status" data-m="default-status" role="status" hidden></p>
+      </details><div class="meeting-asr meeting-inline" role="status"><span data-m="setup-asr">正在检查本地转写…</span><button class="ca-btn" data-act="install" data-m="setup-asr-install" hidden>现在安装</button><span data-dl-source="meeting-asr"></span></div><div class="meeting-asr-dlp" data-asr-dlp></div>
       <div class="meeting-asr" data-m="record-only-confirm" role="group" aria-label="缺少本地转写，确认继续" hidden><p>先只录音，装好转写后再出纪要。共享窗口也会保存在本机。</p><div class="meeting-inline"><button class="ca-btn primary" data-act="start-without-asr">先只录音</button><button class="ca-btn" data-act="cancel-record-only">取消</button></div></div>
       </div><div class="meeting-setup-go"><button class="ca-btn primary meeting-start" data-act="start"><i></i><span>开始会议</span></button><small>开始后可随时暂停</small></div></div>
       <div class="meeting-setup-sources"><div class="meeting-setup-sources-head"><h3>共享哪个窗口</h3><button class="ca-btn" data-act="sources">刷新</button></div><select data-m="source" aria-label="共享窗口"></select><div class="meeting-source-grid" data-m="source-grid" role="radiogroup" aria-label="选择共享窗口"></div></div></section>

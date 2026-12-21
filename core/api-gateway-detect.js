@@ -43,9 +43,11 @@ function pair(url, key, model, protocol = 'auto') {
   } catch { return null; }
 }
 
-function fromEnv(env, prefix) {
-  const urls = [...new Set(urlNames(prefix).map(n => env[n]).filter(Boolean))];
+// fallbackURL：只给 DEEPSEEK_API_KEY 没写地址时用（公司版 = 部门模型网关，DSH 读的也是这个变量）。
+function fromEnv(env, prefix, fallbackURL = '') {
+  let urls = [...new Set(urlNames(prefix).map(n => env[n]).filter(Boolean))];
   const keys = [...new Set(groups[prefix].map(n => env[n]).filter(Boolean))];
+  if (!urls.length && fallbackURL && prefix === 'DEEPSEEK') urls = [fallbackURL];
   if (urls.length !== 1 || keys.length !== 1) return [];
   return [pair(urls[0], keys[0], env[prefix + '_MODEL'], prefix === 'ANTHROPIC' && env.ANTHROPIC_API_KEY ? 'anthropic' : 'auto')].filter(Boolean);
 }
@@ -80,7 +82,7 @@ function tomlPair(text, env) {
   return pair(url, env[key], text.match(/^\s*model\s*=\s*["']([^'"]+)["']/m)?.[1]);
 }
 
-function createDetector({ env = process.env, home = os.homedir(), appData, now = Date.now } = {}) {
+function createDetector({ env = process.env, home = os.homedir(), appData, now = Date.now, fallbackURL = '' } = {}) {
   const locations = new Map(), grants = new Map();
   const ownerOf = e => e?.sender?.id ?? 0;
   function hold(map, event, entry) {
@@ -106,7 +108,11 @@ function createDetector({ env = process.env, home = os.homedir(), appData, now =
     const offer = (source, entry, hintOnly = false) => out.push({ id: hold(locations, event, { ...entry, source }), source, ...(hintOnly ? { hintOnly } : {}) });
     const names = new Set(Object.keys(env));
     for (const [prefix, keys] of Object.entries(groups)) {
-      if (keys.some(n => names.has(n)) && urlNames(prefix).some(n => names.has(n))) offer(prefix + ' 环境变量', { prefix });
+      if (!keys.some(n => names.has(n))) continue;
+      if (urlNames(prefix).some(n => names.has(n))) offer(prefix + ' 环境变量', { prefix });
+      // 只有 DEEPSEEK_API_KEY、没写地址：按部门模型网关配（12-20 用户：能自动识别就自动识别）。去向已知，界面可一键使用。
+      // 只看变量名，不读值（读之前先问）；值为空的情况在用户点了之后由 preview 说明。
+      else if (prefix === 'DEEPSEEK' && fallbackURL) out.push({ id: hold(locations, event, { prefix, fallback: true, source: 'DEEPSEEK_API_KEY 环境变量' }), source: 'DEEPSEEK_API_KEY 环境变量', gateway: true });
     }
     for (const [source, relative] of fileList) {
       const root = relative.startsWith('Code/') ? appData || process.env.APPDATA || path.join(home, 'AppData/Roaming') : home;
@@ -119,9 +125,9 @@ function createDetector({ env = process.env, home = os.homedir(), appData, now =
   function preview(event, id) {
     const selected = consume(locations, event, id);
     if (!selected) return { ok: false, error: '发现结果已过期，请重新打开连接管理。' };
-    const { prefix, file, source } = selected;
+    const { prefix, file, source, fallback } = selected;
     let pairs;
-    if (prefix) pairs = fromEnv(env, prefix);
+    if (prefix) pairs = fromEnv(env, prefix, fallback ? fallbackURL : '');
     else {
       const text = readSmall(file);
       pairs = file.endsWith('.toml') ? [tomlPair(text, env)].filter(Boolean) : jsonPairs(text);
@@ -135,6 +141,7 @@ function createDetector({ env = process.env, home = os.homedir(), appData, now =
       const { key, baseURL, model, protocol } = item;
       choices.push({ id: hold(grants, event, { item, source, batch: id }), source, baseURL, model, protocol, masked: mask(key) });
     }
+    if (!choices.length && fallback) return { ok: false, error: 'DEEPSEEK_API_KEY 环境变量是空的，请手动填写或粘贴部门发的 Key。' };
     return choices.length ? { ok: true, choices } : { ok: false, error: '没有找到能配对的地址和 API Key。请改用手填，或粘贴部门提供的配置。' };
   }
   function take(event, id) {

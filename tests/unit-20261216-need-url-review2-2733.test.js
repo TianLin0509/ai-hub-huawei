@@ -43,8 +43,10 @@ test('二审 P1-1：地址框是给旧 Key 填的，换成新 Key 后点主按�
     if (how === 'click') t.click('preview');
     else t.host.handlers.keydown({ key: 'Enter', ctrlKey: true, preventDefault() {}, target: { value: SK, matches: s => s === '[data-cn-paste]' } });
     await settle();
-    assert.equal(t.sent().length, 0, how);
-    assert.equal(t.stub('[data-cn-url]').value, '', '新 Key 不能发到旧 Key 的地址');
+    // 12-20：公司版无地址的新 Key 改为填入部门网关（明示、须用户点验证），但绝不沿用旧 Key 的地址。
+    assert.ok(t.sent().every(c => c.req.baseURL !== 'https://maas.team.example/v1'), how);
+    assert.notEqual(t.stub('[data-cn-url]').value, 'https://maas.team.example/v1', '新 Key 不能发到旧 Key 的地址');
+    if (!t.sent().length) assert.match(t.host.innerHTML, /原文没写地址，已填入部门模型网关/);
   }
 });
 
@@ -112,8 +114,10 @@ test('二审核对 P1-1：换成新 Key 后在地址框点「重新测试连接�
     if (how === 'retry') t.click('connect');
     else t.host.handlers.keydown({ key: 'Enter', preventDefault() {}, target: { value: 'https://maas.team.example/v1', matches: s => s === '[data-cn-url]' } });
     await settle();
-    assert.equal(t.sent().length, 0, how);
-    assert.equal(t.stub('[data-cn-url]').value, '', '新 Key 不能发到旧 Key 的地址');
+    // 12-20：公司版无地址的新 Key 改为填入部门网关（明示、须用户点验证），但绝不沿用旧 Key 的地址。
+    assert.ok(t.sent().every(c => c.req.baseURL !== 'https://maas.team.example/v1'), how);
+    assert.notEqual(t.stub('[data-cn-url]').value, 'https://maas.team.example/v1', '新 Key 不能发到旧 Key 的地址');
+    if (!t.sent().length) assert.match(t.host.innerHTML, /原文没写地址，已填入部门模型网关/);
   }
 });
 
@@ -192,6 +196,6 @@ test('四轮核对：localhost、内网短主机名的地址少一个斜杠配 s
     await t.view.open(); await settle();
     await t.view.preview(ok + NL + 'Key：' + SK);
     assert.equal(t.sent().length, 0, ok);
-    assert.match(t.host.innerHTML, /还缺接口地址/);
+    assert.match(t.host.innerHTML, /原文没写地址，已填入部门模型网关/); // 12-20：公司版回退部门网关并明示
   }
 });

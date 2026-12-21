@@ -104,7 +104,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
     html += `<span class="home-connect-info" tabindex="0" role="img" aria-label="${esc(hint.detail)}" title="${esc(hint.detail)}">ⓘ</span>`
       + `<input class="home-connect-key" type="password" name="home-api-key" placeholder="sk- 开头的 key" value="${esc(draft)}" spellcheck="false" autocomplete="off" aria-label="部门 API key"${error ? ' aria-invalid="true"' : ''}>`
       + `<button type="button" class="home-connect-save" data-home-connect="save"${busy ? ' disabled' : ''}>${busy ? '正在验证…' : failed ? '重试' : '保存并继续'}</button>`;
-    html += `<button type="button" class="home-connect-alt" data-home-connect="connect"${busy ? ' disabled' : ''}>连接管理</button>`;
+    html += `<button type="button" class="home-connect-alt" data-home-connect="connect"${busy ? ' disabled' : ''}>添加 API Key</button>`;
     html += '<button type="button" class="home-connect-more" data-home-connect="accounts">其他方式 ›</button>';
   } else {
     html += `<span class="home-connect-detail">${esc(hint.detail)}</span>`
@@ -356,8 +356,9 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     }
     if (action === 'connect') {
       event.preventDefault();
-      if (window.LaunchF1?.hasConn?.()) window.LaunchF1.openConn();
-      else void openAccounts('overview');
+      // 12-20：主页就地弹窗添加 Key，不再跳启动中心；保存后刷新主页提示。
+      try { require('./conn-dialog').openConnDialog({ document: doc, ipcRenderer, onSaved: () => { void refresh(); } }); }
+      catch { void openAccounts('overview'); }
       return;
     }
     if (action === 'save') { event.preventDefault(); void save(action, button.dataset.id); }

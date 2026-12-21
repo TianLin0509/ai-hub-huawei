@@ -1691,14 +1691,26 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   nav();
   backstage.registerBackstageSource('assistant', {
     label: '助理',
-    diagnose: async () => {
+    diagnose: async sid => {
       // 自检时重测一次 CodeAgent（装好之后不会一直显示「需配置」）；检测出错按「不知道」处理。
       try { await codeagentPref.refresh(ipcRenderer, { force: true }); } catch { /* 按已有结果 */ }
-      // 只看最近一问：更早的报错已经过去了，不该盖住后台现在的状态（比如正卡着）。
+      // 只看最近一问且核对会话归属（#2660 复审：团队会话等独立会话不串污染普通助理会话）。
+      const targetSid = sid || data?.session?.id || '';
+      const sameSession = !targetSid || !data?.session?.id || data.session.id === targetSid;
       const chat = data?.chat || [], last = chat[chat.length - 1];
-      const failed = last?.state === 'error' && !last.stopped;
-      return { error: (failed ? last.error : '') || data?.session?.error || '', gatewayError: failed ? last.gatewayError || null : null, area: 'codeagent',
-        channel: data?.answerRoute ? 'gateway' : 'codeagent', capability: { codeagent: codeagentPref.detectedInstalled(), api: !!data?.answerRoute } };
+      const lastMatchesSession = !!last && !last.teamOwner && (!targetSid || !last.sessionId || last.sessionId === targetSid);
+      const failed = lastMatchesSession && last.state === 'error' && !last.stopped;
+      const sessionNotReady = sameSession ? Number(data?.session?.notReadySince) || 0 : 0;
+      const chatNotReady = lastMatchesSession && (last.state === 'running' || last.state === 'queued') && last.notReadySince != null && !last.answeringAt && (!targetSid || last.sessionId === targetSid)
+        ? Number(last.notReadySince) || 0 : 0;
+      const notReadySince = sessionNotReady || chatNotReady;
+      const sessionErr = sameSession ? (data?.session?.error || '') : '';
+      const lastSendError = sameSession ? String(data?.session?.errorCode || '').trim() : '';
+      const sessionKind = sameSession ? String(data?.session?.kind || '').trim() : '';
+      const otherEngine = !!sessionKind && !/^codeagent(?:-|$)/i.test(sessionKind);
+      return { error: (failed ? last.error : '') || sessionErr || '', ...(notReadySince > 0 ? { notReadySince } : {}), ...(lastSendError ? { lastSendError } : {}),
+        gatewayError: failed ? last.gatewayError || null : null, area: 'codeagent',
+        channel: data?.answerRoute ? 'gateway' : 'codeagent', capability: { codeagent: codeagentPref.detectedInstalled(), api: !!data?.answerRoute, ...(otherEngine ? { otherEngine: true } : {}) } };
     },
     emptyText: '助理还没有后台会话：问一句之后就会起会话，到时这里就能跳过去看它在做什么。',
     reopen: () => open(),

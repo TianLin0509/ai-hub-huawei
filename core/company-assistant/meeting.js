@@ -759,7 +759,7 @@ class MeetingCompanion {
   summary(m) { return { id: m.id, title: m.title, startedAt: m.startedAt, state: m.state, pages: m.events.filter(e => e.kind === 'slide').length, videoBytes: m.recording?.bytes || 0, durationMs: Math.max(m.capturedMs || 0, m.recording?.savedThrough || 0) }; }
   // lowOverhead：会议页「低开销」录制档（2026-11-30）。记在会议上：续录沿用，这场的识别用 1 个线程。
   // hwEncode：开录前显卡编码检测结果（'yes' | 'no' | 'unknown'，对应 是 / 否 / 未知）。
-  create({ title, sourceName, audio = [], speed = 'normal', lowOverhead = false, hwEncode } = {}) {
+  create({ title, sourceName, audio = [], speed = 'normal', lowOverhead = false, hwEncode, defaults } = {}) {
     this.start();
     if (this.list().some(m => ACTIVE.has(m.state))) throw new Error('已有会议在采集，请先结束它');
     // 没填会议名：先按同一时段的 WeLink 会议 / 日历主题起名，再看共享窗口标题；都没有就先叫「未命名会议」，会后由 AI 按内容起名。
@@ -773,6 +773,10 @@ class MeetingCompanion {
       sessionId: randomUUID(), agent: { state: 'starting', at: this.now() }, primeRequested: true,
       questionSessionId: null, questionAgent: { state: 'none' }, questionPrimeRequested: false,
       understandingProtocol: 2, questionProtocol: 2, minutesProtocol: 2, hwEncode: normalizeHwEncode(hwEncode), ...(lowOverhead === true ? { lowOverhead: true } : {}) };
+    // 与会中调整共用校验，在首次落盘和预热前一次应用。续录不走 create。
+    if (defaults?.interval != null) this.setUnderstandingOption(m, 'interval', defaults.interval);
+    if (defaults?.engine) this.setUnderstandingOption(m, 'engine', defaults.engine);
+    else if (defaults?.fastModel) this.setUnderstandingOption(m, 'fast-model', defaults.fastModel);
     this.save(m, { flush: true });
     if (this.mem.get(m.id)?.dirty) { // 第一次写盘就失败（目录写不进）：不留一场只在内存里的会议
       const error = this.mem.get(m.id).error; this.mem.delete(m.id); this.unindex(m.id);
@@ -898,6 +902,11 @@ class MeetingCompanion {
       this.save(latest); return res;
     });
   }
+  setUnderstandingOption(m, op, value) {
+    if (op === 'interval') { const v = Number(value); if (!INTERVALS.includes(v)) throw new Error('自动更新间隔无效'); m.autoIntervalMin = v; m.autoUnderstand = v > 0; }
+    else if (op === 'engine') { if (value && !engine.engines(this.terminals()).some(e => e.id === value)) throw new Error('这个会议 AI 不在可用清单中'); m.engine = value || ''; }
+    else if (op === 'fast-model') { if (value && !modelOptions(this.deps).some(x => x.id === value)) throw new Error('快速模型不在可用清单中'); m.fastModel = value || ''; }
+  }
   control(id, op, value) {
     const m = this.load(id);
     const questionControl = questions.control(this, m, op, value);
@@ -915,10 +924,8 @@ class MeetingCompanion {
     else if (op === 'continue') { this.continueInterrupted(m); this.health?.start(m.id, m.health); }
     else if (op === 'dismiss-interruption') { if (!m.interruption) throw new Error('这场会议没有中断提示'); m.interruption = { ...m.interruption, dismissed: true }; }
     else if (op === 'auto') m.autoUnderstand = !!value;
-    else if (op === 'interval') { const v = Number(value); if (!INTERVALS.includes(v)) throw new Error('自动更新间隔无效'); m.autoIntervalMin = v; m.autoUnderstand = v > 0; }
+    else if (['interval', 'engine', 'fast-model'].includes(op)) this.setUnderstandingOption(m, op, value);
     else if (op === 'speed') { if (!SPEEDS[value]) throw new Error('理解速度无效'); m.speed = value; }
-    else if (op === 'engine') { if (value && !engine.engines(this.terminals()).some(e => e.id === value)) throw new Error('这个会议 AI 不在可用清单中'); m.engine = value || ''; }
-    else if (op === 'fast-model') { if (value && !modelOptions(this.deps).some(x => x.id === value)) throw new Error('快速模型不在可用清单中'); m.fastModel = value || ''; }
     else if (op === 'speaker-name') speakers.rename(m, value?.id, value?.name);
     else if (op === 'retry-asr') { for (const e of m.events) if (e.kind === 'audio' && e.asr === 'error') { e.asr = 'pending'; delete e.error; } m.asrError = ''; }
     else if (op === 'understand') { m.requested = true; m.error = ''; if (m.job?.state === 'error' || this.awaitingReceipt(m.job)) m.job = null; delete m.understandingRetry; } // 等回执的那一轮也可放弃重发，迟到回执按 token 忽略

@@ -112,10 +112,15 @@
 .msg-overlay .turn-result-glance-row span { color: var(--fg-default); font-size: 13px; }
 .msg-overlay .turn-content > .turn-delivery-summary,
 .msg-overlay .turn-content > .tc-cluster,
-.msg-overlay .turn-content > .turn-meta-pills,
-.msg-overlay .turn-content > .turn-thinking {
+.msg-overlay .turn-content > .turn-meta-pills {
   align-self: stretch;
   max-width: none;
+}
+.msg-overlay .turn-content > .turn-thinking {
+  align-self: stretch;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .msg-overlay .turn-content > .turn-delivery-summary {
   width: 100%;

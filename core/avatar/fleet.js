@@ -36,6 +36,7 @@ const WIDE_MS = 120000, WIDE_PER_TICK = 4, WIDE_LIST = 50, WIDE_PENDING_MAX = WI
 // 建议起点多给几个候选：页面去掉本人不看的之后取前 3 个（R64）。
 const SUGGEST_POOL = 8;
 const KEEP_AUTO_LOG = 100;
+const AUTO_REFRESH_PAGE_SIZE = 50, AUTO_REFRESH_MAX_PAGES = 4, AUTO_REFRESH_FRESH_MS = 10000, AUTO_SEND_STALE_RETRIES = 1;
 const BATCH_MAX = 200; // 待确认批量处理一次最多这么多条（页面按页勾选，远到不了）
 const TICK_MS = 30000, BATCH = 5, LOOKBACK_MS = 2 * 3600000, HOT_PER_TICK = 6, MAX_PARALLEL = 2, DAILY_ITEMS = 150, KEEP_LOG = 200, KEEP_LIVE = 200, HISTORY_DAYS = 90, MEMORY_TTL_MS = 86400000;
 const OPEN = new Set(['new', 'drafting', 'ready', 'remind']), INBOX = new Set(['ready', 'remind']);
@@ -59,6 +60,7 @@ class FleetService {
     this.timer = null; this.ticking = false; this.closed = false; this.nameResolveJob = null; this.nameCooldown = new Map();
     this.archiveNamesMemo = null; this.nameMapMemo = null;
     this.running = new Set(); this.sending = new Set(); this.live = new Map(); this.hotAt = 0; this.prep = null; this.readError = ''; this.lastError = ''; this.recovered = new Set();
+    this.groupAutoSentAt = new Map(); this.sendingGroupAuto = new Set();
     this.accountEpoch = 0; this.runtimeOwner = undefined; this.statusVersion = 0;
     this.authCheck = null; this.authCheckAt = -Infinity; this.authSignature = '';
     this.resetHealth();
@@ -91,6 +93,7 @@ class FleetService {
     if (!previous) return;
     this.accountEpoch += 1;
     this.live = new Map(); this.running = new Set(); this.sending = new Set(); this.recovered = new Set();
+    this.groupAutoSentAt = new Map(); this.sendingGroupAuto = new Set();
     this.memo = null; this.mergedSnap = null; this.mergedSelf = null; this.snapCache = null; this.ticking = false;
     this.hotAt = 0; this.wideAt = 0; this.timerAt = 0;
     this.wideConvs = null; this.wideOrder = null; this.widePinned = 0; this.widePinAt = -1;
@@ -1308,6 +1311,103 @@ class FleetService {
     this.changed();
     return this.status();
   }
+  // 同群最近一次自动发送时间（兼查内存与持久化 autoLog，跨分身、跨重启同群 ≥60 秒冷却）。
+  lastGroupAutoSent(owner, conv) {
+    if (!conv) return 0;
+    let latest = Number(this.groupAutoSentAt?.get(conv)) || 0;
+    try {
+      const fleet = this.fleet(owner);
+      for (const av of fleet.avatars || []) {
+        const st = this.state(owner, av.id);
+        for (const row of st.autoLog || []) {
+          if (row && row.group && row.conv === conv) {
+            const at = Number(row.at) || 0;
+            if (at > latest) latest = at;
+          }
+        }
+      }
+    } catch { /* 读盘失败退回内存记录 */ }
+    return latest;
+  }
+  // 自动发群前现拉最新消息并并入缓存：满页继续翻页直到追到最新（最多 4 页），无法确认追到最新时绝不盲发。
+  async refreshGroupBeforeAutoSend(owner, epoch, item) {
+    if (!this.current(owner, epoch)) return { ok: false, error: 'WeLink 账号已改变' };
+    const a = this.assistant(), conv = { id: item.conv, name: item.convName || item.conv, group: true };
+    let cursor = this.messages(conv.id).at(-1)?.key || '';
+    const incremental = !!cursor;
+    let totalCount = 0;
+    try {
+      for (let page = 0; page < AUTO_REFRESH_MAX_PAGES; page += 1) {
+        const args = ['im', 'query-history-message', '--group-id', conv.id, '--query-count', String(AUTO_REFRESH_PAGE_SIZE), ...(cursor ? ['--message-id', cursor, '--query-direction', '1'] : [])];
+        const r = await a.welink(args, { priority: 'user', timeoutMs: 20000,
+          beforeRun: () => { if (!this.current(owner, epoch)) throw new Error('登录账号已改变，已停止发前核对'); } });
+        if (!this.current(owner, epoch)) return { ok: false, error: 'WeLink 账号已改变' };
+        const raw = welink.parseJsonBig(r.stdout);
+        const original = D.messageRecords(raw);
+        checkReadResult(r, raw, original);
+        const snap = typeof this.snapshot === 'function' ? this.snapshot() : null, fleet = this.fleet(owner);
+        const names = typeof this.nameMap === 'function' ? this.nameMap(owner, snap, fleet) : {};
+        const messages = D.messages(raw, conv, this.selfIds(owner), { myName: this.myName(), names });
+        this.merge(conv.id, messages);
+        totalCount += messages.length;
+        if (!incremental || original.length < AUTO_REFRESH_PAGE_SIZE) {
+          return { ok: true, count: totalCount, refreshedAt: this.now() };
+        }
+        const ids = original.map(D.messageId).filter(v => v !== undefined && v !== null && v !== '').map(String);
+        const next = ids.reduce((x, id) => (!x || D.idCmp(id, x) > 0 ? id : x), null);
+        if (!next || ids.length !== original.length || (cursor && D.idCmp(next, cursor) <= 0)) {
+          return { ok: false, error: '增量游标异常，未能确认追到最新群消息' };
+        }
+        cursor = next;
+      }
+      return { ok: false, error: '群消息更新过快，发前未追到最新消息' };
+    } catch (e) {
+      return { ok: false, error: short(e?.message || '读取最新群消息失败', 80) };
+    }
+  }
+  // 本人 3 分钟内已在该群发言：将待自动发的草稿降级为提醒并清空待发草稿，避免打断或打脸本人。
+  demoteRecentSelfToRemind(owner, avatarId, itemId, recentSelf) {
+    this.mutate(owner, avatarId, st => {
+      const cur = st.items[itemId];
+      if (!cur || !INBOX.has(cur.state)) return;
+      cur.state = 'remind';
+      cur.draft = '';
+      cur.why = '你 3 分钟内已在该群发言，已转为提醒，不再自动回复';
+      cur.autoHeld = '你 3 分钟内已在该群发言，已转为提醒';
+      cur.maybeAnswered = { by: 'me', at: recentSelf?.at || 0, snippet: recentSelf?.text || '' };
+      this.note(st, cur, 'remind', '你 3 分钟内已发言，已转提醒', recentSelf?.text || '');
+    });
+    this.changed();
+  }
+  // 按最新缓存优先处理确切已答（answered）与本人 3 分钟内发言转提醒（remind），优先于通用的 maybeAnswered 拦停。
+  settleGroupItemFromCache(owner, avatarId, itemId, av) {
+    const st = this.state(owner, avatarId), item = st.items[itemId];
+    if (!item || !item.group || !INBOX.has(item.state)) return '';
+    const list = this.messages(item.conv);
+    const answered = F.answeredAfter(list, item, av);
+    if (answered) {
+      this.mutate(owner, avatarId, s => {
+        const cur = s.items[itemId];
+        if (cur && INBOX.has(cur.state)) {
+          cur.state = 'answered'; cur.maybeAnswered = null; delete cur.autoHeld;
+          this.note(s, cur, 'answered', answered.by === 'me' ? '你已回复' : `${answered.by} 已回答`);
+        }
+      });
+      this.changed();
+      return 'answered';
+    }
+    const recentSelf = F.recentSelfInGroup(list, item, { now: this.now() });
+    if (recentSelf) {
+      this.demoteRecentSelfToRemind(owner, avatarId, itemId, recentSelf);
+      return 'recent-self';
+    }
+    return '';
+  }
+  // 判断该群当前是否处于免确认自动发群生效范围内（未开或范围不含该群时不改写草稿状态）。
+  groupAutoInScope(av, conv) {
+    const a = F.autoSendOf(av);
+    return !!(a.on && conv && (a.scope === 'all' || (a.scope === 'convs' && a.convs.some(c => c.id === conv))));
+  }
   // 一批草稿写好后：开了自动回复的分身，把符合条件的草稿直接发出；不符合的留在待确认，并写明为什么没自动发。
   async autoSendReady(owner, id, itemIds, epoch) {
     let av; try { av = this.find(owner, id).av; } catch { return; }
@@ -1317,7 +1417,14 @@ class FleetService {
       av = this.find(owner, id).av;
       const st = this.state(owner, id), item = st.items[itemId];
       if (!item || item.state !== 'ready') continue;
-      const why = F.autoSendBlock(av, item, { sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0, flags: R.decide(item, this.legacy.roster(owner)).flags });
+      // 优先于 maybeAnswered 拦截：仅对已开启自动发群的群，若本人已精确引用回答或 3 分钟内在该群发言，直接结案或转提醒并清空草稿。
+      if (item.group && this.groupAutoInScope(av, item.conv) && this.settleGroupItemFromCache(owner, id, itemId, av)) continue;
+      const why = F.autoSendBlock(av, item, {
+        sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0,
+        flags: R.decide(item, this.legacy.roster(owner)).flags,
+        lastGroupAutoSentAt: item.group ? this.lastGroupAutoSent(owner, item.conv) : 0,
+        now: this.now(),
+      });
       if (why) { this.mutate(owner, id, s => { if (s.items[itemId]) s.items[itemId].autoHeld = why; }); continue; }
       try { await this.send(id, itemId, item.draft, { auto: true }); }
       catch (e) {
@@ -1335,11 +1442,21 @@ class FleetService {
     const body = String(text ?? '').trim();
     if (!body) throw new Error('草稿是空的');
     if (body.length > 2000) throw new Error('超过 2000 字，请在 WeLink 里直接发');
-    // 自动发送：进队列前和轮到真正执行时都按最新的开关、范围、名单（上级）重判一次；关掉、范围改小、对方刚被设为上级，都不发。
+    // 优先于 autoSendBlock 的 maybeAnswered 拦截：在自动发群生效范围内，若缓存已见精确引用回答或本人 3 分钟内在该群发言，直接结案或转提醒。
+    if (auto && item.group && this.groupAutoInScope(av, item.conv)) {
+      const settled = this.settleGroupItemFromCache(owner, avatarId, itemId, av);
+      if (settled) return { ok: false, auto: true, skipped: settled };
+    }
+    // 自动发送：进队列前和轮到真正执行时都按最新的开关、范围、名单（上级）、同群冷却重判一次；关掉、范围改小、对方刚被设为上级、同群冷却中，都不发。
     const autoProblem = () => {
       if (!auto) return '';
       const cur = this.find(owner, avatarId).av, st = this.state(owner, avatarId), it = st.items[itemId] || item;
-      const why = F.autoSendBlock(cur, it, { flags: R.decide(it, this.legacy.roster(owner)).flags, sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0 });
+      const why = F.autoSendBlock(cur, it, {
+        flags: R.decide(it, this.legacy.roster(owner)).flags,
+        sentToday: st.stats.day === this.today() ? st.stats.auto || 0 : 0,
+        lastGroupAutoSentAt: it.group ? this.lastGroupAutoSent(owner, it.conv) : 0,
+        now: this.now(),
+      });
       return !why ? '' : why === '没开自动回复' ? '自动回复已关闭，这条没有发出' : '自动回复没发出：' + why;
     };
     { const why = autoProblem(); if (why) throw new Error(why); }
@@ -1347,31 +1464,105 @@ class FleetService {
     if (first?.needAck) { if (auto) throw new Error(first.error); return { ok: false, needAck: true, error: first.error }; }
     if (first?.replied) this.mutate(owner, avatarId, st => { const cur = st.items[itemId]; cur.state = 'answered'; this.note(st, cur, 'answered', '你已回复'); });
     if (first) throw new Error(first.error);
+    if (auto && item.group && this.sendingGroupAuto.has(item.conv)) throw new Error('这个群正有一条自动回复在发送中，暂留给你确认');
     if (this.sending.has(itemId)) throw new Error('这条正在发送，请稍等');
     sending.add(itemId);
+    const lockedGroupAuto = !!(auto && item.group);
+    if (lockedGroupAuto) this.sendingGroupAuto.add(item.conv);
     try {
       const full = auto || F.TEMPLATES[av.tpl]?.prefixed ? `${F.MARK}【${av.prefix}】${body}` : body;
       const args = item.group ? ['im', 'send-to-group', '--group-id', item.conv, '--text', R.cliText(full)] : ['im', 'send-to-user', '--receiver', item.conv, '--text', R.cliText(full)];
-      const beforeRun = () => {
-        if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认');
-        { const why = autoProblem(); if (why) throw new Error(why); }
-        const bad = this.sendProblem(owner, avatarId, item, body, ackRisk); if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck });
-      };
       let r;
-      try { r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), timeoutMs: 30000, priority: 'user', beforeRun }); }
-      catch (e) { if (e.needAck && !auto) return { ok: false, needAck: true, error: e.message }; throw e; }
+      for (let staleRound = 0; ; staleRound += 1) {
+        let refreshedAt = this.now();
+        // 自动发群前现拉最新群消息（满页翻页追到最新），并重核精准引用、本人 3 分钟内发言（转提醒）与无引用可能已答。
+        if (auto && item.group) {
+          const ref = await this.refreshGroupBeforeAutoSend(owner, epoch, item);
+          if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认');
+          if (!ref.ok) throw new Error('发前核对最新群消息未成功（' + ref.error + '），留给你确认');
+          refreshedAt = ref.refreshedAt || this.now();
+          const curAv = this.find(owner, avatarId).av;
+          // 现拉等待期间若用户已关闭自动回复或将该群移出范围：直接按原开关/范围拦下，保留草稿不转提醒。
+          if (!this.groupAutoInScope(curAv, item.conv)) {
+            const why = autoProblem();
+            throw new Error(why || '自动回复已关闭，这条没有发出');
+          }
+          const settled = this.settleGroupItemFromCache(owner, avatarId, itemId, curAv);
+          if (settled) return { ok: false, auto: true, skipped: settled };
+          const freshList = this.messages(item.conv);
+          const maybe = F.maybeAnswered(freshList, item, curAv);
+          if (maybe) {
+            this.mutate(owner, avatarId, st => {
+              const cur = st.items[itemId];
+              if (cur && INBOX.has(cur.state)) {
+                cur.maybeAnswered = maybe;
+                cur.autoHeld = '可能已经有人回过，留给你确认';
+              }
+            });
+            this.changed();
+            return { ok: false, auto: true, skipped: 'maybe-answered' };
+          }
+        }
+        let attemptCalls = 0;
+        const beforeRun = () => {
+          if (!this.current(owner, epoch)) throw new Error('WeLink 账号已改变，这条没有发出，请重新确认');
+          if (auto && item.group) {
+            const callNo = attemptCalls;
+            attemptCalls += 1;
+            const curAv = this.find(owner, avatarId).av;
+            if (this.groupAutoInScope(curAv, item.conv)) {
+              const curList = this.messages(item.conv);
+              const answered = F.answeredAfter(curList, item, curAv);
+              if (answered) throw Object.assign(new Error(answered.by === 'me' ? '你已回复' : `${answered.by} 已回答`), { skipped: 'answered', answered });
+              const recentSelf = F.recentSelfInGroup(curList, item, { now: this.now() });
+              if (recentSelf) throw Object.assign(new Error('你 3 分钟内已在该群发言，已转为提醒'), { skipped: 'recent-self', recentSelf });
+              // 发送排队超过新鲜度窗口或遇到限流重试：先同步退出 welink-gate 锁，再由外层重新现拉核对（避免锁内重入死锁）。
+              if (callNo > 0 || this.now() - refreshedAt > AUTO_REFRESH_FRESH_MS) {
+                throw Object.assign(new Error('发送排队或限流等待过久，发前核对已过期，留给你确认'), { staleRefresh: true });
+              }
+            }
+          }
+          { const why = autoProblem(); if (why) throw new Error(why); }
+          const bad = this.sendProblem(owner, avatarId, item, body, ackRisk); if (bad) throw Object.assign(new Error(bad.needAck ? '对方刚被识别为上级，这句话在应承一件事，没有发出；确认要这样发，请再点一次发送' : bad.error), { needAck: !!bad.needAck });
+        };
+        try {
+          r = await a.welink(args, { ...(item.group ? { sendGroup: item.conv } : { sendUser: item.conv }), timeoutMs: 30000, priority: 'user', beforeRun });
+          break;
+        } catch (e) {
+          if (e.needAck && !auto) return { ok: false, needAck: true, error: e.message };
+          if (e.skipped === 'answered' && auto) {
+            this.mutate(owner, avatarId, st => {
+              const cur = st.items[itemId];
+              if (cur && INBOX.has(cur.state)) {
+                cur.state = 'answered'; cur.maybeAnswered = null; delete cur.autoHeld;
+                this.note(st, cur, 'answered', e.answered?.by === 'me' ? '你已回复' : `${e.answered?.by || '群友'} 已回答`);
+              }
+            });
+            this.changed();
+            return { ok: false, auto: true, skipped: 'answered' };
+          }
+          if (e.skipped === 'recent-self' && auto) {
+            this.demoteRecentSelfToRemind(owner, avatarId, itemId, e.recentSelf);
+            return { ok: false, auto: true, skipped: 'recent-self' };
+          }
+          if (e.staleRefresh && auto && item.group && staleRound < AUTO_SEND_STALE_RETRIES) continue;
+          throw e;
+        }
+      }
       if (!this.current(owner, epoch)) throw new Error('发送期间 WeLink 账号改变，结果需在原账号核实，请勿重复发送');
       const receipt = welink.parseJsonBig(r.stdout), code = receipt?.code ?? receipt?.resultCode ?? receipt?.error?.error_code;
       if (r.code !== 0 || receipt?.ok === false || receipt?.success === false || code !== undefined && !['0', '200'].includes(String(code))) throw new Error('没发出去：' + short(welink.friendlyError(receipt?.error?.error_msg || receipt?.message || r.stderr || r.stdout || '发送命令失败'), 160));
+      const sentAt = this.now();
+      if (auto && item.group) this.groupAutoSentAt.set(item.conv, sentAt);
       const done = this.mutate(owner, avatarId, st => {
         const cur = st.items[itemId] || item, edited = !!cur.draft && R.clean(cur.draft) !== R.clean(body);
-        st.items[itemId] = cur; Object.assign(cur, { state: 'sent', sentAt: this.now(), sentText: full, messageId: findMessageId(receipt) });
+        st.items[itemId] = cur; Object.assign(cur, { state: 'sent', sentAt, sentText: full, messageId: findMessageId(receipt) });
         this.count(st, 'sent');
         if (auto) {
           cur.autoSent = true; delete cur.autoHeld; this.count(st, 'auto');
           this.note(st, cur, 'auto-sent', '已自动发送', '免确认自动回复');
           // 本机记录：发给谁、对方说了什么、分身发了什么，「自动回复」页签可查。
-          st.autoLog = [{ at: this.now(), itemId, where: cur.group ? cur.convName : '私聊', conv: cur.conv || '', account: cur.account || '', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
+          st.autoLog = [{ at: sentAt, itemId, where: cur.group ? cur.convName : '私聊', conv: cur.conv || '', account: cur.account || '', who: cur.who || '', incoming: short(cur.text, 200), text: short(full, 400), group: !!cur.group, canRecall: !!cur.messageId }, ...(st.autoLog || [])].slice(0, KEEP_AUTO_LOG);
         } else this.note(st, cur, 'sent', '你已发送', edited ? '你改过，已存为范例' : '原样发送');
         st.log[0].canRecall = !!cur.messageId;
         return { cur, edited };
@@ -1380,7 +1571,7 @@ class FleetService {
       this.legacy.audit(owner, { op: auto ? 'avatar-auto-send' : 'avatar-send', len: full.length, edited: done.edited, ...(auto ? { group: !!item.group } : {}) });
       if (auto) { this.changed(); return { ok: true, auto: true, canRecall: !!done.cur.messageId }; }
       return { ok: true, edited: done.edited, canRecall: !!done.cur.messageId, ...this.status() };
-    } finally { sending.delete(itemId); }
+    } finally { sending.delete(itemId); if (lockedGroupAuto) this.sendingGroupAuto.delete(item.conv); }
   }
   async recall(avatarId, itemId) {
     const owner = this.need(), { item } = this.item(owner, avatarId, itemId), a = this.assistant();

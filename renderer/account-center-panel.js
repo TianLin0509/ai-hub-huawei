@@ -507,11 +507,10 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
   window.addEventListener('launch-center:session-opened',event=>{if(!event.detail?.preserveDraft){returnToLaunch=false;authTarget='';}});
   window.addEventListener('resize', position);
   // 主页「还没连上 AI」提示行的「去账号页处理」。
-  // 2026-12-09 F1：启动中心提供「连接管理」时统一跳过去，否则仍打开本面板。
+  // 2026-12-20：改为在当前页面弹窗添加 Key（同一个连接管理组件），不再跳启动中心；组件缺失时仍打开本面板。
   if (document.defaultView) document.defaultView.__hubAccountsOpenSetup = () => {
-    const go = document.defaultView.LaunchF1?.openConn;
-    if (typeof go === 'function') { close(); return Promise.resolve().then(() => go()); }
-    return open();
+    try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify, onSaved: () => { if (!page.hidden) void refresh(); } }); return Promise.resolve(); }
+    catch { return open(); }
   };
   return { open, close, refresh };
 }

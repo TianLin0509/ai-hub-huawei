@@ -676,7 +676,10 @@
     if (r) {
       void ipcRenderer.invoke('app-update:dismiss-result');
       // 有更新日志时右下角会列出这次多了什么（renderer/whats-new.js），这里就不再多弹一条。
-      if (r.ok) { if (!window.__whatsNew?.hasUnread?.()) toast(`✅ 已更新到 <b>v${esc(r.version)}</b>`); }
+      if (r.ok) {
+        const fallback = window.__whatsNew?.needsFallback ?? require('../core/app-update/manifest').shouldNotifyUpdate(r.from, r.version);
+        if (fallback) toast(`✅ 已更新到 <b>v${esc(r.version)}</b>`);
+      }
       // 静默替换失败时脚本已回滚，下一版还会再试，不打扰用户；原因留在日志里。
       // 关 Hub 时顺手替换没成：脚本已回滚，只在设置上挂点（上面），不弹提示；原因留在日志里。
       else if (r.quiet && !r.restoreFailed) console.warn('[app-update] 静默更新没有完成：', r.reason);

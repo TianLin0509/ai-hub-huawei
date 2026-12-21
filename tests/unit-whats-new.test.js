@@ -83,7 +83,7 @@ test('更新日志弹窗按模块高亮标签，并默认只展开最近 5 版�
       body: { appendChild: node => { dialogNode = node; } },
     };
     const entries = Array.from({ length: total }, (_, i) => ({
-      version: `1.0.${total - i}`,
+      version: i < 6 ? `1.0.${total - i}` : `0.9.${total - i}`,
       date: '2026-12-02',
       notes: i === 0
         ? ['【命令行工具】修复一键安装', '会议：新增低开销开关', '注意：升级前请先保存工作', '设置 → 高级：普通描述不误拆']
@@ -114,8 +114,9 @@ test('更新日志弹窗按模块高亮标签，并默认只展开最近 5 版�
   assert.doesNotMatch(html8, /<span class="wn-badge">设置/);
   assert.match(html8, /<details class="wn-older"><summary>展开更早的 3 个版本<\/summary>/);
 
-  const htmlUnread6 = openWith({ total: 8, seen: '1.0.2' });
+  const htmlUnread6 = openWith({ total: 8, seen: '0.9.2' });
   assert.match(htmlUnread6, /<details class="wn-older"><summary>展开更早的 2 个版本<\/summary>/);
+  assert.match(openWith({ total: 8, seen: '1.0.7' }), /修复一键安装/, '补丁仍可手动查阅');
 
   const html4 = openWith({ total: 4, seen: '1.0.4' });
   assert.doesNotMatch(html4, /wn-older/);

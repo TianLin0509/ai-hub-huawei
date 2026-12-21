@@ -377,6 +377,22 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     // 弹窗里可能增删了源：部门列表和左栏「可用模型」计数一起刷新。
     document.getElementById('company-api-dialog')?.addEventListener('close', () => { void loadDept(); void loadChannels(false); }, { once: true });
   }
+  function openAddDialog() {
+    try {
+      require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify,
+        openAdvanced: () => { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return typeof window.__companyApiOpen === 'function'; },
+        onSaved: result => {
+          state.rowNote = { id: result.sourceId, ok: true, text: `已收到模型回复 · ${result.model || '默认模型'}，可在新建会话中选用` };
+          state.deptMsg = '';
+          void loadDept(); void loadChannels(false);
+        } });
+    } catch (error) {
+      // 组件缺失时退回原表单，仍不离开 Token 页。
+      state.deptMsg = '';
+      openApiDialog('claude', undefined, { mode: 'gateway', adding: true });
+      console.warn('[token] conn dialog failed:', error && error.message);
+    }
+  }
   // 忙碌态至少显示 400 毫秒：本机缓存瞬间返回时也看得到「…中」，不像没点上。
   const holdBusy = async started => { const left = 400 - (Date.now() - started); if (left > 0) await new Promise(r => setTimeout(r, left)); };
   async function tokenAct(action, el) {
@@ -432,7 +448,8 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       finally { clearInterval(timer); await holdBusy(started); state.balBusy = 0; render(); }
       return;
     }
-    if (action === 'src-add' && window.LaunchF1?.hasConn?.()) { window.LaunchF1.openConn(); return; }
+    // 12-20 用户：添加 API Key 就地弹窗（同一个连接管理组件），不再跳启动中心；验证通过即关窗、刷新列表并标「可用」。
+    if (action === 'src-add') { openAddDialog(); return; }
     if (action === 'src-add' || action === 'src-legacy') { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return; }
     if (action === 'src-manage') { openApiDialog('claude', undefined, { mode: 'gateway', sourceId: el.dataset.id || 'default' }); return; }
     if (action === 'api-kind') { openApiDialog(el.dataset.kind); return; }

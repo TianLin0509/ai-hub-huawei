@@ -54,7 +54,8 @@ test('界面：裸 Key 不发请求、就地出地址输入框；填上地址后
   await t.view.open(); await settle();
   await t.view.preview(BARE);
   assert.equal(t.n('api-gateway:save') + t.n('api-sources:add'), 0, '不再静默当部门网关去连');
-  assert.match(t.host.innerHTML, /还缺接口地址/);
+  // 12-20 用户：公司版裸 Key 先填入部门网关并写明，仍须点「验证并使用」才发；改成自己的地址时钥匙保留。
+  assert.match(t.host.innerHTML, /原文没写地址，已填入部门模型网关/);
   assert.match(t.host.innerHTML, /data-cn-url/);
   assert.equal(t.stub.focused, '[data-cn-url]', '光标直接落在地址框');
   t.address('https://maas.team.example/v1');

@@ -2,7 +2,36 @@
 // 设置页「模型与账号 › 会议功能」分组（2026-12-12 会议第 1 期，拆「…」面板）：自动更新理解间隔、会议 AI / 快速档模型、截图区域、本地转写。
 // 照「资源与后台」的写法（renderer/background-features.js）：在 #config-main-view 末尾挂一个分组，
 // 由 renderer/config-settings-tabs.js 的规则（#cfg-meeting-section → 「会议功能」页签）归类；改动立即生效，不经「保存」按钮。
-// 控件本身仍由会议页建好、处理事件（作用于会议页当前打开的那场），这里只负责挂载位置和「打开设置的会议页签」。
+// 控件由会议页建好、处理事件。没打开会议时，两个入口改的是同一份新会议默认值。
+
+const DEFAULTS_KEY = 'hub:meeting:defaults';
+function readDefaults(win) {
+  let saved;
+  try { saved = JSON.parse(win.localStorage.getItem(DEFAULTS_KEY)); } catch {}
+  return {
+    interval: [0, 1, 3, 5, 10].includes(saved?.interval) ? saved.interval : 3,
+    engine: typeof saved?.engine === 'string' ? saved.engine : '',
+    fastModel: typeof saved?.fastModel === 'string' ? saved.fastModel : '',
+  };
+}
+
+function saveDefault(win, name, value) {
+  const next = readDefaults(win);
+  if (name === 'interval') next.interval = Number(value);
+  else if (name === 'engine') next.engine = value;
+  else if (name === 'fast-model') next.fastModel = value;
+  win.localStorage.setItem(DEFAULTS_KEY, JSON.stringify(next));
+  return next;
+}
+
+// 接口路线不覆盖全局选择。终端和快速档互斥，不能让隐藏的旧选择影响开会。
+function startDefaults(saved, state) {
+  const result = { interval: saved.interval };
+  if (state?.route?.mode === 'interface') return result;
+  if (state?.engines?.length) result.engine = saved.engine;
+  else result.fastModel = saved.fastModel;
+  return result;
+}
 
 function mountMeetingSettings({ document, window, ensure }) {
   const view = document.getElementById('config-main-view');
@@ -39,4 +68,4 @@ async function openMeetingSettings({ window, focus } = {}) {
   return ok;
 }
 
-module.exports = { mountMeetingSettings, openMeetingSettings };
+module.exports = { mountMeetingSettings, openMeetingSettings, readDefaults, saveDefault, startDefaults };

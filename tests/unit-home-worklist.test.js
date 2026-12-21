@@ -138,7 +138,7 @@ test('「还没连上 AI」：没有能用的模型时出提示行，公司版�
   assert.match(inline, /state\.failed = what === 'save'; return; \}/);
   assert.match(inline, /state\.open = true; state\.error = ''; state\.failed = false;/);
   const found = connect.connectView({ providers: [{ id: 'claude', installed: true }], gateway: { keySet: false }, found: [{ id: 'k1', source: 'Cherry Studio', masked: 'sk-…ab' }], isCompany: true, computeSteps });
-  assert.match(connect.hintHtml(found.hint), /连接管理/);
+  assert.match(connect.hintHtml(found.hint), /data-home-connect="connect"[^>]*>添加 API Key/); // 12-20：就地弹窗，按钮名与功能一致
   assert.doesNotMatch(connect.hintHtml(found.hint), /sk-…|用检测到的 key/);
   const ready = connect.connectView({ providers: [{ id: 'claude', installed: true }, { id: 'codex', installed: true }], gateway: { keySet: true, models: ['m1'], choices: [{ id: 'm1' }], model: 'm1' }, isCompany: true, computeSteps });
   assert.equal(ready.ready, true);

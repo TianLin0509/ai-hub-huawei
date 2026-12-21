@@ -471,16 +471,25 @@ test('粘贴部门通知：本机预览，确认后另存，不改任何工具�
   assert.ok(!JSON.stringify(t.view._state).includes(KEY));
 });
 
-test('只粘贴 sk- 钥匙时不推定部门网关，明确选择后也须点击验证', async () => {
-  const t = setup();
+// 12-20 用户：只粘裸 Key 时公司版回退到部门模型网关，并写明已填入；仍须用户点「验证并使用」才发送。非公司版照旧报缺地址。
+test('公司版只粘贴 sk- 钥匙时填入部门网关并说明，点击验证才发送；非公司版仍须明确选择', async () => {
+  const t = setup({ extra: { company: true } });
   await t.view.open();
   t.view.preview(KEY);
-  await t.view.connect();
-  assert.match(t.host.innerHTML, /还缺接口地址/);
-  t.click('gateway');
+  assert.match(t.host.innerHTML, /原文没写地址，已填入部门模型网关/);
   assert.equal(t.ipc.count('api-sources:add'), 0);
   await t.view.connect();
   assert.equal(t.ipc.last('api-sources:add').baseURL, GW);
+
+  const o = setup({ extra: { company: false } });
+  await o.view.open();
+  o.view.preview(KEY);
+  await o.view.connect();
+  assert.match(o.host.innerHTML, /还缺接口地址/);
+  o.click('gateway');
+  assert.equal(o.ipc.count('api-sources:add'), 0);
+  await o.view.connect();
+  assert.equal(o.ipc.last('api-sources:add').baseURL, GW);
 });
 
 test('多地址须选择后确认，遇到多把钥匙不自动取第一把', async () => {
@@ -722,7 +731,9 @@ test('粘贴示例：默认收起、只有一行「看示例」；点开才现�
   assert.match(t.host.innerHTML, /收起示例 ▴/);
   assert.match(t.host.innerHTML, /它会识别出：/);
   assert.match(t.host.innerHTML, /sk-…1234/);
-  assert.match(t.host.innerHTML, /未写，需补充或选择网关/);
+  t.click('ex-pick', 'key');
+  // 12-20：公司版「只有一串 Key」示例与实际识别一致，显示已填入部门网关；非公司版仍提示补地址。
+  assert.match(t.host.innerHTML, new RegExp(GW.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
   t.click('ex-pick', 'curl');
   assert.match(t.host.innerHTML, /https:\/\/api\.example\.com\/v1/);
   assert.match(t.host.innerHTML, /deepseek-chat/);
@@ -796,7 +807,8 @@ test('预览后换到另一份配置再切回，不沿用上次地址和钥匙',
   t.click('paste'); t.input('paste', '另一份配置'); t.click('fields');
   await t.view.connect();
   assert.equal(t.ipc.count('api-sources:add'), 0);
-  assert.equal(t.view._state.paste.url, '');
+  // 新表单只回到预填的部门网关地址（12-20），钥匙不沿用。
+  assert.equal(t.view._state.paste.url, DEFAULT_BASE_URL);
   assert.equal(t.view._state.paste.key, '');
 });
 
@@ -831,7 +843,7 @@ test('CodeMate 先区分接口和账号，查看说明不取票、不发请求�
   assert.match(t.host.innerHTML, /勿粘贴密码或登录票据/);
   t.click('mate-fields');
   assert.match(t.host.innerHTML, /data-cn-url/);
-  assert.equal(t.view._state.paste.url, '');
+  assert.equal(t.view._state.paste.url, DEFAULT_BASE_URL);
   assert.equal(t.view._state.paste.key, '');
   for (const name of ['api-sources:add','api-gateway:claim-free','api-gateway:preview','api-gateway:test','codeagent-pool:login']) {
     assert.equal(t.ipc.count(name), 0);

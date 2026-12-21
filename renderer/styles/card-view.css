@@ -778,6 +778,10 @@
   border-left: 2px solid var(--text-muted);
   border-radius: var(--radius-xs);
   font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 .turn-thinking-summary {
   color: var(--text-muted);
@@ -786,6 +790,9 @@
   user-select: none;
   padding: 2px 0;
   outline: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .turn-thinking-summary:hover { color: var(--ui-purple-2); }
 .turn-thinking-body {
@@ -795,6 +802,18 @@
   font-style: italic;
   opacity: 0.85;
   line-height: 1.55;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.turn-thinking-body pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.turn-thinking-body code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* === Spec 1 v0.9.0 · 工具调用块 === */

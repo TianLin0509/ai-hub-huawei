@@ -135,8 +135,9 @@ function kindOf(key, url, defaultHost = defaultGatewayHost()) {
   return defaultHost && new URL(u).host.toLowerCase() === defaultHost ? 'dept' : 'own';
 }
 
-// 识别整段文本 → { key, url, model, kind: 'dept'|'own'|null, problems: [{ code, message }] }
-function parsePastedSource(text, { defaultHost = defaultGatewayHost() } = {}) {
+// 识别整段文本 → { key, url, model, kind: 'dept'|'own'|null, assumedUrl, problems: [{ code, message }] }
+// defaultURL：只贴了裸 Key、原文里一个地址都没有时，回退到这个地址（公司版传部门模型网关；不传则照旧报「缺地址」）。
+function parsePastedSource(text, { defaultHost = defaultGatewayHost(), defaultURL = '' } = {}) {
   const t = normalizeText(text);
   const problems = [];
   const withoutUrls = t.replace(URL_RE, ' ');
@@ -154,14 +155,15 @@ function parsePastedSource(text, { defaultHost = defaultGatewayHost() } = {}) {
   const candidates = [...new Set(findUrls(t).map(baseOf))];
   const urls = candidates.filter(u => isHttpUrl(u) && !keys.some(k => u.includes(k.value)));
   const ambiguous = candidates.length > 1;
-  const url = ambiguous ? '' : (urls[0] || '');
+  const fallback = key && !candidates.length && !problems.length && isHttpUrl(defaultURL) ? baseOf(defaultURL) : '';
+  const url = ambiguous ? '' : (urls[0] || fallback);
   if (candidates.length && !urls.length) problems.push(problem('url_invalid'));
   else if (ambiguous) problems.push(problem('multiple_urls'));
   else if (key && !url && !problems.length) problems.push(problem('need_url'));
   // 钥匙片段或服务域名中也可能出现模型系列名，禁止当模型名回显或保存。
   const model = findModel(keys.reduce((text, k) => text.replaceAll(k.value, ' '), withoutUrls));
   const kind = problems.length ? null : kindOf(key, url, defaultHost);
-  return { key, url, urls, model, kind, problems };
+  return { key, url, urls, model, kind, problems, assumedUrl: !!fallback && url === fallback };
 }
 
 // 界面上显示 key 只露末 4 位。

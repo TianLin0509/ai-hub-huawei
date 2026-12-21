@@ -717,7 +717,9 @@ function registerConfigIpc(ipcMain, deps) {
     };
     ipcMain.handle('api-gateway:get', () => { migrateSources(); return { ok: true, ...gatewayPayload() }; });
     // 自动发现不读取文件内容。只有用户选择了具体来源，才生成短期、绑定当前窗口的预览。
-    const detector = require('../../core/api-gateway-detect').createDetector();
+    // 公司版：只有 DEEPSEEK_API_KEY 没写地址时按部门模型网关识别（12-20）。
+    const detector = require('../../core/api-gateway-detect').createDetector({
+      fallbackURL: require('../../core/distribution').target === 'company' ? require('../../core/api-gateway').DEFAULT_BASE_URL : '' });
     ipcMain.handle('api-gateway:detect', event => {
       try { return { ok: true, found: detector.detect(event) }; }
       catch { return { ok: false, found: [] }; }

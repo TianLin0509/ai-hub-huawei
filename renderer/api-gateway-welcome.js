@@ -44,6 +44,11 @@
         + ' <button type="button" class="api-gw-link" data-gw="expand">更换 key 或模型</button></p>';
       return bind();
     }
+    if (!g.keySet && state.named?.length && !state.expanded && !state.justSaved) {
+      box.innerHTML = `<p class="api-gw-line"><span class="api-gw-dot" aria-hidden="true"></span>已添加 API Key · ${esc(state.named.map(src => src.label || src.id).slice(0, 2).join('、'))}${state.named.length > 2 ? ` 等 ${state.named.length} 个` : ''} · 可在新建会话中选用`
+        + ' <button type="button" class="api-gw-link" data-gw="expand">改用部门网关 key</button></p>';
+      return bind();
+    }
     if (!recommended() && !state.expanded && !state.justSaved) {
       box.innerHTML = '<p class="api-gw-line">有部门的 API key？<button type="button" class="api-gw-link" data-gw="expand">用 API key 开始</button>'
         + (claimUi.claimAvailable() ? '　没有 key？<button type="button" class="api-gw-link" data-gw="claim">用 W3 一键领免费 key</button>' : '') + '</p>';
@@ -66,7 +71,7 @@
     box.innerHTML = `<div class="api-gw-card${recommended() ? ' rec' : ''}"><h3>用 API key 开始${recommended() ? ` <span class="api-gw-tag">${tag}</span>` : ''}</h3>`
       + '<p class="api-gw-note">适合部门发了 API key、没有 CodeAgent 账号的同事。Claude Code、Codex、DSH 会话都会走这个 key。也可以在「新建会话」的模型卡里点「用部门 API key」。</p>'
       + (g.keySet ? '' : state.found.slice(0, 1).map(f => `<div class="api-gw-hit"><span>发现本机配置，授权后可预览</span>`
-        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${locked() ? ' disabled' : ''}>打开连接管理</button></div>`).join(''))
+        + `<button type="button" class="primary" data-gw="adopt" data-id="${esc(f.id)}"${locked() ? ' disabled' : ''}>查看并导入</button></div>`).join(''))
       + (g.keySet ? '' : claimHtml())
       + `<label>网关地址 ${state.editAddr ? '' : '<span class="api-gw-tag gray">已预填</span> <button type="button" class="api-gw-link" data-gw="addr">改地址</button>'}`
       + `<input name="baseURL" value="${esc(state.draft.baseURL ?? g.baseURL)}" ${state.editAddr ? '' : 'readonly'} spellcheck="false" autocomplete="off"></label>`
@@ -134,8 +139,9 @@
     }
     if (!['save', 'adopt'].includes(what) || locked()) return;
     if (what === 'adopt') {
-      if (window.LaunchF1?.hasConn?.()) return window.LaunchF1.openConn();
-      state.error = { message: '请在 Token 页添加接口。' }; return render();
+      // 12-20：就地弹窗导入（读之前仍逐来源问），不再跳启动中心；保存后刷新本卡。
+      try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, onSaved: () => { state.expanded = false; state.error = null; void refresh(); } }); return; }
+      catch { state.error = { message: '请在 Token 页添加接口。' }; return render(); }
     }
     const baseURL = box.querySelector('input[name="baseURL"]')?.value || state.gateway.baseURL;
     const apiKey = box.querySelector('input[name="apiKey"]')?.value || '';
@@ -171,6 +177,8 @@
       const [gw, setup, det, api] = await Promise.all([ipcRenderer.invoke('api-gateway:get'), ipcRenderer.invoke('community:setup'),
         ipcRenderer.invoke('api-gateway:detect').catch(() => null), ipcRenderer.invoke('company-api:get').catch(() => null)]);
       state.gateway = gw?.gateway || state.gateway;
+      // 就地弹窗导入的配置另存为命名来源（不写默认网关）：有可用的命名来源也算已连上，不再反复推荐导入（审查 M1）。
+      if (Array.isArray(gw?.sources)) state.named = gw.sources.filter(src => src && src.id !== 'default' && src.keySet && src.enabled !== false);
       state.found = det?.found || [];
       const find = id => setup?.providers?.find(p => p.id === id);
       state.codeagent = find('codeagent') ? !!find('codeagent').installed : null;

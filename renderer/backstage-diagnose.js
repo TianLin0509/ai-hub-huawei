@@ -57,7 +57,7 @@ const KEYWORDS = [
   ['network', /ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ERR_CONNECTION|ERR_NAME_NOT_RESOLVED|socket hang up|network|网络(?:不通|异常|错误)|连不上|超时/i],
   ['no-engine', /未找到.{0,12}(?:CodeAgent|CLI)|CodeAgent\s*未安装|没有可用的(?:引擎|回答通道)|spawn .*ENOENT/i],
   ['outdated', /版本(?:较旧|过旧|太旧)|请(?:先)?(?:更新|升级)/],
-  ['session-failed', /启动(?:失败|异常)|exited|退出码|crash|闪退/i],
+  ['session-failed', /cli-not-ready|启动(?:失败|异常|后就退出)|还没启动好|进程已退出|exited|退出码|crash|闪退/i],
 ];
 
 function seconds(ms) {
@@ -121,9 +121,13 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
   };
   const cap = entry.capability || {};
   const err = String(entry.error || '').trim();
+  const notReadySince = Number(entry.notReadySince) || 0;
+  const lastSendError = String(entry.lastSendError || runtime?.lastError || '').trim();
+  const activeNotReady = !!sessionId && !!runtime && (notReadySince > 0 || lastSendError === 'cli-not-ready');
 
   // 1. 没有这个能力：既没装 CodeAgent 也没接 API —— 不是故障，是需要先配置。
-  if (cap.codeagent === false && !cap.api) {
+  // 已切换到非 CodeAgent 后端（cap.otherEngine）或当前会话正在等待 CLI 就绪/报 cli-not-ready 时，不误判成「缺少 CodeAgent」。
+  if (cap.codeagent === false && !cap.api && !cap.otherEngine && !activeNotReady) {
     add('一键安装 CodeAgent', 'known:codeagent-oneclick'); add('接部门 API', 'known:open-company-api');
     if (entry.codeagentOnly) return make('no-engine', '这台电脑上没检测到可用的 CodeAgent，这个功能没有可用的回答引擎。', '一键安装 CodeAgent，装好后再试一次。');
     return make('no-engine', '这台电脑上没检测到 CodeAgent，也没接部门 API 网关，助理和分身没有可用的回答通道，所以不会有后台会话。', '装好 CodeAgent（一键安装），或接上部门 API 网关；任选其一，配好后直接再问一次即可。');
@@ -200,6 +204,19 @@ function diagnoseBackstage({ sessionId = '', runtime, entry = {}, env = {}, canR
   if (state === 'failed' || state === 'interrupted') {
     add('重启后台会话', 'known:session-restart', { needsSession: true });
     return make('session-failed', state === 'failed' ? '后台会话报错停下了。' : '后台会话这一轮被中断了。', '先「重启后台会话」；或进后台看最后几行输出找原因。');
+  }
+  if (notReadySince > 0) {
+    const waited = Math.max(0, now - notReadySince);
+    add('重启后台会话', 'known:session-restart', { needsSession: true });
+    return make('stuck',
+      waited >= 1000
+        ? `后台会话已经等了 ${seconds(waited)}还没启动好（cli-not-ready），这一问还没有发出。`
+        : '后台会话还没启动好（cli-not-ready），这一问还没有发出。',
+      '先进后台看终端是不是停在登录、信任目录或确认提示上；确实不动了再「重启后台会话」。');
+  }
+  if (lastSendError === 'cli-not-ready') {
+    add('重启后台会话', 'known:session-restart', { needsSession: true });
+    return make('session-failed', '后台会话最近一次发送未就绪（cli-not-ready），未能进入可提问状态。', '先进后台看终端是不是停在登录、确认或报错处；处理后可重问，或直接「重启后台会话」。');
   }
   if (state === 'running' && runtime.lastOutputAt > 0 && now - runtime.lastOutputAt >= stuckMs) {
     add('重启后台会话', 'known:session-restart', { needsSession: true });

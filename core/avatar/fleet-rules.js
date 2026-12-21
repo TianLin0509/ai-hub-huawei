@@ -271,13 +271,41 @@ function applyResult(item, r, av) {
 // 范围：dm 只私聊（推荐）；convs 只这些会话；all 这个分身的全部范围。下面几类始终留给本人确认，不自动发。
 const AUTO_SCOPES = Object.freeze(['dm', 'convs', 'all']);
 const AUTO_MIN_CONFIDENCE = 60, AUTO_DAILY = 30;
+const AUTO_GROUP_COOLDOWN_MS = 60 * 1000, RECENT_SELF_GROUP_MS = 3 * 60 * 1000;
+
+// 本人 3 分钟内在该群发过真实发言（排除分身自己带 🤖 / 自动回复前缀的消息）：发前命中则转提醒，避免与本人撞车打脸。
+function recentSelfInGroup(list, item, { now = Date.now(), windowMs = RECENT_SELF_GROUP_MS } = {}) {
+  if (!item?.group || !Array.isArray(list) || !list.length) return null;
+  const refNow = Number(now) || 0;
+  let latest = null;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i];
+    if (!m || !m.mine || isOwnOutput(m.text)) continue;
+    const at = Number(m.at) || 0;
+    if (refNow > 0 && at > 0) {
+      const age = refNow - at;
+      if (age <= windowMs && age >= -60000) {
+        if (!latest || at > latest.at) latest = { by: 'me', at, text: safeText(clean(m.text), 300) };
+      }
+    }
+  }
+  if (latest) return latest;
+  // 缺时间戳时退回位置顺序：只要在原提问之后出现本人真实发言也算。
+  for (const m of messagesAfter(list, item)) {
+    if (m && m.mine && !isOwnOutput(m.text) && !(Number(m.at) > 0)) {
+      return { by: 'me', at: 0, text: safeText(clean(m.text), 300) };
+    }
+  }
+  return null;
+}
+
 function autoSendOf(av) {
   const a = av?.autoSend || {};
   return { on: a.on === true && !!a.ackAt, scope: AUTO_SCOPES.includes(a.scope) ? a.scope : 'dm', convs: people(a.convs, LIST_MAX), ackAt: Number(a.ackAt) || 0, since: Number(a.since) || 0 };
 }
 // 返回不自动发的原因（人话）；空串表示可以自动发。sentToday：这个分身今天已经自动发了几条。
-// flags：调用方按最新名单重判出的标记（对方刚被设为上级也要算上）；每日上限在进队列前和真正发出前都算（这条发出后才计数）。
-function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null } = {}) {
+// flags：调用方按最新名单重判出的标记（对方刚被设为上级也要算上）；每日上限与同群 60 秒冷却在进队列前和真正发出前都算（这条发出后才计数）。
+function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null, lastGroupAutoSentAt = 0, now = 0 } = {}) {
   const a = autoSendOf(av);
   if (!a.on) return '没开自动回复';
   if (!item || item.state !== 'ready' || !clean(item.draft)) return '没有可发的草稿';
@@ -293,6 +321,13 @@ function autoSendBlock(av, item, { sentToday = 0, flags: fresh = null } = {}) {
   if (item.auto || R.isAutoReply(item.text)) return '对方是自动回复或另一个分身，不自动接话';
   if (item.lowConfidenceFallback || (Number(item.confidence) || 0) < AUTO_MIN_CONFIDENCE) return `分身把握不足 ${AUTO_MIN_CONFIDENCE} 分，留给你确认`;
   if (sentToday >= AUTO_DAILY) return `今天已自动发了 ${AUTO_DAILY} 条，到上限了，其余留给你确认`;
+  if (item.group && lastGroupAutoSentAt > 0 && now > 0) {
+    const elapsed = now - lastGroupAutoSentAt;
+    if (elapsed >= -60000 && elapsed < AUTO_GROUP_COOLDOWN_MS) {
+      const waitSec = Math.max(1, Math.ceil((AUTO_GROUP_COOLDOWN_MS - Math.max(0, elapsed)) / 1000));
+      return `这个群 ${Math.round(AUTO_GROUP_COOLDOWN_MS / 1000)} 秒内刚自动回复过（冷却还剩 ${waitSec} 秒），留给你确认`;
+    }
+  }
   return '';
 }
 
@@ -389,4 +424,4 @@ function rulesMarkdown(av, { memoryLines = 0, sources: known = [], self = null }
     'draft = 写好草稿等本人确认；remind = 需要本人亲自处理或你没把握；skip = 不用处理。allowed 只有 remind 时不要写 draft。', 'ownerAsked 为 true 的事项是本人点名要草稿：必须给 draft；资料不足就写一句稳妥的回复（如说明需要确认后答复），why 里写清缺什么。'].join('\n');
 }
 
-module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, extractQuote, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };
+module.exports = { MARK, ACTIONS, LEVEL, KINDS, TEMPLATES, AUTO_SCOPES, AUTO_MIN_CONFIDENCE, AUTO_DAILY, AUTO_GROUP_COOLDOWN_MS, RECENT_SELF_GROUP_MS, recentSelfInGroup, autoSendOf, autoSendBlock, applyPatch, newAvatar, suggestTargets, prefixOf, isOwnOutput, matchAvatar, routeMessage, ownerOf, noise, groupWorth, extractQuote, candidates, answeredAfter, maybeAnswered, gate, parseResults, applyResult, safeText, related, minePairs, rulesMarkdown };
