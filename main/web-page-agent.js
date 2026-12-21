@@ -34,7 +34,15 @@ const SHIM = `(()=>{if(globalThis.__hubLiteShim)return;
  };})();`;
 let pageScript = null;
 function script() {
-  if (!pageScript) pageScript = [SHIM, fs.readFileSync(path.join(VENDOR, 'adapters.js'), 'utf8'), fs.readFileSync(path.join(VENDOR, 'content.js'), 'utf8'), 'true'].join('\n;\n');
+  if (!pageScript) {
+    const vendor = fs.readFileSync(path.join(VENDOR, 'content.js'), 'utf8');
+    const recovery = fs.readFileSync(path.join(VENDOR, '..', 'page-recovery.js'), 'utf8');
+    // One insertion point inside lite's closure. Neither the page nor the renderer gets its private API.
+    const end = vendor.lastIndexOf('globalThis.__yuanzhuoLite=');
+    if (end < 0) throw new Error('网页脚本版本不兼容，未发送。请更新圆桌组件。');
+    pageScript = [SHIM, fs.readFileSync(path.join(VENDOR, 'adapters.js'), 'utf8'),
+      vendor.slice(0,end), recovery, vendor.slice(end), 'true'].join('\n;\n');
+  }
   return pageScript;
 }
 
@@ -51,7 +59,7 @@ async function ensureScript(wc) {
   if (!ready) await run(wc, script());
 }
 async function pageCall(wc, message) {
-  await ensureScript(wc);
+  await within(ensureScript(wc), 15000, '网页脚本没有就绪，请打开原网页检查加载状态。');
   const result = await within(run(wc, `__hubLiteShim.call(${JSON.stringify(message)})`), CALL_TIMEOUT_MS, '网页没有在 90 秒内回应，请打开原网页查看');
   if (!result?.ok) throw Object.assign(new Error(result?.error || '网页没有确认操作，请打开原网页检查。'), { code: result?.code, question: result?.question, notSent: result?.notSent });
   return result;
@@ -67,6 +75,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Array.isArray(saved?.tables)) tables = saved.tables.filter(t => t && typeof t.id === 'string' && Array.isArray(t.members) && Array.isArray(t.rounds));
     for (const t of tables) for (const r of t.rounds) for (const j of r.jobs) if (ACTIVE.has(j.status)) {
+      j.reextracting = false;
       j.status = j.phase === 'attempted' ? 'attention' : 'error';
       j.error = j.phase === 'attempted' ? 'Hub 重启前这位成员已经发出提问，回答没读完。可点「重新提取」接着读，不会重发。' : 'Hub 重启前还没发出，可点「重新发送」。';
     }
@@ -124,7 +133,8 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         ...r,
         kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
         jobs: r.jobs.map(j => ({
-          id: j.id, member: j.member, status: j.status, statusText: LABELS[j.status] || j.status,
+          id: j.id, member: j.member, status: j.status, statusText: j.reextracting ? '正在重新提取…' : LABELS[j.status] || j.status,
+          reextracting: !!j.reextracting, recoveryRequired: !!j.recoveryRequired, allowSelection: !!j.allowSelection,
           text: j.text || '', error: j.error || '', prompt: j.prompt, mode: j.mode || '',
           url: j.url || '', updatedAt: j.updatedAt,
         })),
@@ -320,20 +330,38 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     return { ok: true, prompts: prompts.map(p => ({ member: p.member, name: label(p.member), prompt: p.prompt })) };
   }
 
-  function set(job, patch) { Object.assign(job, patch, { updatedAt: now() }); changed(); }
-  async function dispatch(table, round, job) {
+  function set(job, patch) {
+    if (patch.status && !ACTIVE.has(patch.status)) job.reextracting = false;
+    if (patch.status === 'done' || patch.status === 'queued' || patch.status === 'skipped') job.recoveryRequired = false;
+    Object.assign(job, patch, { updatedAt: now() });
+    changed();
+  }
+  async function dispatch(table, round, job, retry = false) {
     const item = web.state().items.find(i => i.id === job.member);
     if (!item) { set(job, { status: 'error', error: '这位成员的下属网页已关闭。' }); return; }
     web.setAutomation?.(job.member, true);
     let acquiredWc = null;
     try {
       set(job, { status: 'preparing' });
-      const { wc } = await web.pageFor(job.member, { fresh: round.fresh, url: round.url || '' });
+      // Explicit retries must check the existing editor before navigating away from a draft.
+      const { wc } = await web.pageFor(job.member, retry ? {} : { fresh: round.fresh, url: round.url || '' });
       acquiredWc = wc;
       if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
       const stale = table.rounds.slice(-6).flatMap(r => r.jobs).filter(j => j.member === job.member && j.id !== job.id && j.prompt).map(j => j.prompt);
-      const prep = await pageCall(wc, { type: 'YZ_PREPARE', provider: item.site, prompt: job.prompt, stale });
+      if (retry) stale.push(job.prompt); // still requires live proof from the very same editor
+      let target;
+      if (retry) {
+        const prior = table.rounds.slice(0,table.rounds.indexOf(round)).reverse()
+          .map(r => r.jobs.find(j => j.member === job.member && j.url)).find(Boolean);
+        const url = job.url || round.url || (!round.fresh && prior?.url) || '';
+        if (!url && !round.fresh && table.rounds.indexOf(round) > 0)
+          throw new Error('无法确认原对话，本轮未发送。请在原网页核对后手动提问。');
+        target = {url, fresh:!url};
+      }
+      const prep = await pageCall(wc, { type: 'YZ_PREPARE', provider: item.site, prompt: job.prompt, stale, target });
       if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
+      if (target && (target.url ? target.url !== prep.url : !prep.fresh))
+        throw new Error('网页对话已切换，本轮未发送。请回到原对话再试。');
       set(job, { baseline: prep.baseline, url: prep.url, mode: prep.mode || '', status: 'sending', phase: 'attempted' });
       watching.set(job.requestId, { table, round, job, wc, provider: item.site });
       ensureTimer();
@@ -356,7 +384,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       if (!byPage.has(w.wc)) byPage.set(w.wc, []);
       byPage.get(w.wc).push(w);
     }
-    for (const [wc, list] of byPage) {
+    await Promise.all([...byPage].map(async ([wc, list]) => {
       if (wc.isDestroyed()) {
         wc.release?.();
         for (const w of list) {
@@ -364,24 +392,53 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
           set(w.job, { status: 'attention', error: '网页已关闭或休眠，回答没读完。重新打开网页后点「重新提取」。' });
           web.setAutomation?.(w.job.member, false);
         }
-        continue;
+        return;
       }
-      const events = await drain(wc);
+      if (list.some(w => w.polling || w.rereading)) return;
+      list.forEach(w => { w.polling = true; });
+      let events;
+      try {
+        events = await within(drain(wc), CALL_TIMEOUT_MS, '原网页超过 90 秒无响应，请打开原网页核对后重新提取。不会重发。');
+        for (const w of list) {
+          const id = w.job.requestId;
+          if (watching.get(id) !== w || !events || events.length || w.rereading ||
+              now() - Math.max(w.lastCheck || 0, w.job.updatedAt) < 120000) continue;
+          w.lastCheck = now();
+          const status = await pageCall(wc,{type:'YZ_STATUS',requestId:id});
+          if (!status.active && watching.get(id) === w) {
+            // A completion can arrive between drain and status. Always collect it first.
+            events = await within(drain(wc), CALL_TIMEOUT_MS, '网页未响应，请检查后重新提取。');
+            if (!events?.length) throw new Error('原网页已停止读取，请重新提取。不会重发。');
+          }
+        }
+      }
+      catch (e) {
+        for (const w of list) if (watching.get(w.job.requestId) === w) {
+          watching.delete(w.job.requestId);
+          set(w.job, {status:'attention', recoveryRequired:true, error:e.message});
+          web.setAutomation?.(w.job.member, false);
+          w.wc.release?.();
+        }
+        return;
+      }
+      finally { list.forEach(w => { w.polling = false; }); }
       if (events === null) {
-        for (const w of list) if (!w.rereading) void reread(w);
-        continue;
+        for (const w of list) if (!w.rereading && watching.get(w.job.requestId) === w) void reread(w);
+        return;
       }
       for (const event of events) {
         const w = watching.get(event?.requestId);
-        if (!w || event.type !== 'YZ_EVENT') continue;
+        if (!w || w.wc !== wc || event.type !== 'YZ_EVENT') continue;
         const job = w.job;
         if ((event.sequence || 0) <= (job.sequence || 0)) continue;
         job.sequence = event.sequence;
         if (event.anchor) job.anchor = event.anchor;
         if (event.url) job.url = event.url;
-        const patch = { status: event.status };
+        const patch = { status: event.status, recoveryRequired: !!event.recovery, allowSelection: !!event.allowSelection };
+        if (event.layout) patch.layout = event.layout;
+        if (event.recovery && event.layout?.structure) patch.lastFailureLayout = event.layout;
         if (typeof event.text === 'string' && (event.text || event.status === 'done')) patch.text = event.text;
-        patch.error = event.error || '';
+        patch.error = event.error || event.hint || '';
         set(job, patch);
         if (event.status === 'done') {
           try { const u = w.wc.getURL(); if (u && new URL(u).origin === new URL(job.url || u).origin) job.url = u; } catch {}
@@ -392,17 +449,30 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
           web.setAutomation?.(job.member, false);
         }
       }
-    }
+    }));
     if (!watching.size) { clearInterval(timer); timer = null; }
   }
-  async function reread(w, { force = false } = {}) {
+  async function reread(w, { force = false, copyAnswer = false } = {}) {
     w.rereading = true;
+    const id = w.job.requestId;
     try {
-      await pageCall(w.wc, { type: 'YZ_REREAD', provider: w.provider, requestId: w.job.requestId, prompt: w.job.prompt, baseline: w.job.baseline, anchor: w.job.anchor, url: w.job.url, force });
+      const result = await pageCall(w.wc, { type: 'YZ_REREAD', provider: w.provider, requestId: id, prompt: w.job.prompt, baseline: w.job.baseline, anchor: w.job.anchor, url: w.job.url, force, copyAnswer });
+      if (watching.get(id) !== w) return;
+      if (copyAnswer) {
+        if (!result.copied) throw new Error('未读到选区，请先在原网页选中回答正文。');
+        watching.delete(id);
+        w.wc.release?.();
+        web.setAutomation?.(w.job.member, false);
+        set(w.job, {status:'done', text:result.copied, error:'', layout:result.layout});
+      } else if (!result.duplicate) {
+        // A reloaded page starts its event counter at zero.
+        w.job.sequence = 0;
+      }
     } catch (e) {
+      if (watching.get(id) !== w) return;
       w.wc?.release?.();
-      watching.delete(w.job.requestId);
-      set(w.job, { status: 'attention', error: e.message });
+      watching.delete(id);
+      set(w.job, { status: 'attention', recoveryRequired: true, allowSelection: !!copyAnswer, error: '提取失败，' + e.message });
       web.setAutomation?.(w.job.member, false);
     } finally { w.rereading = false; }
   }
@@ -416,27 +486,40 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     for (const round of table.rounds) { const job = round.jobs.find(j => j.id === jobId); if (job) return { table, round, job }; }
     throw new Error('这位成员的回答记录已不存在');
   }
-  async function rereadJob({ tableId, jobId, force = false } = {}) {
+  async function rereadJob({ tableId, jobId, force = false, copyAnswer = false } = {}) {
     const { table, round, job } = locate(tableId, jobId);
-    if (ACTIVE.has(job.status)) throw new Error('这位成员还在进行中');
+    if (memberBusy(job.member)) throw new Error('这位成员还在进行中，请等待本轮结束。');
     const item = web.state().items.find(i => i.id === job.member);
     if (!item) throw new Error('这位成员的下属网页已关闭');
     if (!job.baseline && !force) throw new Error('这一轮没有发出记录。要读取网页上最新的回答，请点「读最新回答」。');
-    const { wc } = await web.pageFor(job.member, {});
-    let registered = false;
+    if (copyAnswer && (force || !job.baseline)) throw new Error('无法核对本轮发送记录。');
+    const id = crypto.randomUUID();
+    job.requestId = id; job.sequence = 0;
+    set(job, { status: 'sent', reextracting: true, recoveryRequired: false, error: '' });
+    onChanged(state());
+    const pending = Promise.resolve().then(() => web.pageFor(job.member, {}));
+    let wc;
     try {
-      job.requestId = crypto.randomUUID(); job.sequence = 0;
-      set(job, { status: 'sent', error: '' });
+      ({wc} = await within(pending, 55000, '原网页加载超时，请检查网页后重试。'));
+      if (disposed || job.requestId !== id || !job.reextracting) { wc.release?.(); return state(); }
       const w = { table, round, job, wc, provider: item.site };
-      watching.set(job.requestId, w);
-      registered = true;
+      watching.set(id, w);
       web.setAutomation?.(job.member, true);
       ensureTimer();
-      await reread(w, { force });
+      await reread(w, { force, copyAnswer });
+      if (job.requestId === id && job.status === 'attention')
+        return { ...state(), ok:false, error:job.error };
       return state();
     } catch (e) {
-      if (!registered) wc?.release?.();
-      throw e;
+      if (!wc) pending.then(r => r.wc.release?.(), () => {});
+      if (job.requestId === id && job.reextracting) {
+        watching.delete(id);
+        wc?.release?.();
+        web.setAutomation?.(job.member, false);
+        set(job, {status:'attention', recoveryRequired:true, error:'提取失败，' + e.message});
+        return { ...state(), ok:false, error:job.error };
+      }
+      return state();
     }
   }
   function resendJob({ tableId, jobId } = {}) {
@@ -445,7 +528,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     if (job.phase !== 'not_sent') throw new Error('这位成员的提问可能已经发出，为免重复不自动重发。请打开原网页核对，或点「重新提取」。');
     job.requestId = crypto.randomUUID(); job.sequence = 0;
     set(job, { status: 'queued', error: '', text: '' });
-    void dispatch(table, round, job);
+    void dispatch(table, round, job, true);
     return state();
   }
   async function stopJob(job, stopGeneration = true) {

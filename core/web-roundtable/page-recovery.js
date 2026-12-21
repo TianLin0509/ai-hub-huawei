@@ -1,0 +1,240 @@
+// Loaded inside the lite closure by web-page-agent. Keep the upstream files pristine.
+// Use lite's ownership, URL, draft, blocker, markdown and finalization checks for every strategy.
+(() => {
+  const native = { users, answers, composerInput, inspect, reread, emit, completionMarker, prepare, send, fill };
+  const userRoles = '[data-role="user"],[data-message-role="user"],[data-message-author-role="user"],[data-author="user"]';
+  const botRoles = '[data-role="assistant"],[data-message-role="assistant"],[data-message-author-role="assistant"],[data-author="assistant"]';
+  const outside = 'nav,aside,header,footer,[role="navigation"],[role="dialog"],[aria-hidden="true"],[hidden],form,[contenteditable="true"]';
+  const ignore = outside + ',pre,code';
+  const reasoning = 'model-thoughts,.ds-think-content,.thinking-container,.toolcall-content,.toolcall-content-text,[data-role="thinking"],[data-testid="thinking"]';
+  const extra = {
+    gemini: ['[data-test-id="user-query"],.user-query-container', 'response-container,message-content.model-response-text,[data-test-id="model-response"]'],
+    chatgpt: ['[data-turn="user"]', '[data-turn="assistant"]'],
+    deepseek: ['[data-testid="user-message"]', '.ds-assistant-message-main-content'],
+    qwen: ['.question-content', '.answer-common-card'],
+    doubao: ['[data-testid="send_message"]', '[data-testid="receive_message"]'],
+    kimi: ['.user-content__text', '.assistant-content']
+  };
+  const all = (root, selector) => [...root.querySelectorAll(selector)];
+  const allowed = el => visible(el) && !el.closest(ignore + ',' + reasoning);
+  const label = el => (el.getAttribute('aria-label') ||
+    [...(el.ariaLabelledByElements || [])].map(e => e.textContent).join(' ') ||
+    (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent).join(' ')).trim();
+  const roles = new WeakMap();
+  const original = c => c.base || c;
+  for (const [id, c] of Object.entries(globalThis.YuanzhuoAdapters)) {
+    if (!extra[id]) continue;
+    roles.set(c, id);
+    c.stop.push('button[aria-label="停止生成"]','[role="button"][aria-label="Stop generating" i]');
+    c.busy = [...(c.busy || []), '[data-role="assistant"][aria-busy="true"]','[data-message-role="assistant"][aria-busy="true"]'];
+  }
+
+  composerInput = function (c) {
+    const primary = native.composerInput(c);
+    if (primary || !roles.has(original(c))) return primary;
+    // Never type into a search box, an edit-in-place field or an ambiguous second composer.
+    const fields = all(document, 'textarea,[contenteditable="true"],[contenteditable="plaintext-only"]').filter(el => {
+      if (!visible(el) || el.disabled || el.readOnly || el.closest('nav,aside,[role="dialog"],[role="search"],article,' + userRoles + ',' + botRoles) || inMessage(el,c)) return false;
+      const name = label(el) || el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || '';
+      return !/搜索|查找|search|edit|编辑/i.test(name) && /消息|提问|问问|提示词|对话|message|prompt|ask/i.test(name)
+        && !!el.closest('main,[role="main"],form,rich-textarea') && !!composerRoot(el,c);
+    });
+    return fields.length === 1 ? fields[0] : null;
+  };
+
+  // Never infer draft ownership from text alone. Lite drops ownDraft before every dispatch.
+  // Keep the proof local to this editor, document and conversation, including across async waits.
+  let draft = null, edits = 0;
+  document.addEventListener('input', e => {
+    if (e.isTrusted) { edits++; draft = null; }
+  }, true);
+  fill = async function (input, text, config, cancelled) {
+    const epoch = edits, url = cleanUrl();
+    draft = null;
+    await native.fill(input, text, config, cancelled);
+    if (epoch === edits && url === cleanUrl() && input.isConnected && sameText(value(input), text))
+      draft = { input, url, text, value:value(input) };
+  };
+  const draftError = () => Object.assign(new Error('原网页输入框已有内容，无法确认是圆桌留下的。已保留草稿，本轮未发送。请打开原网页处理后再试。'),
+    {code:'PAGE_DRAFT',notSent:true});
+  prepare = async function (message) {
+    // Make even an identical pre-existing draft take the ownership check. Do not return its text.
+    const check = {...message, prompt:'', stale:[], clearDraft:null};
+    const verifyTarget = () => {
+      if (!message.target) return;
+      const config = globalThis.YuanzhuoAdapters[message.provider];
+      const fresh = !config.conversation.test(location.pathname) ||
+        /^\/(?:chat\/local[_-]|c\/local-chatgpt)/.test(decodeURIComponent(location.pathname));
+      if (message.target.url ? cleanUrl() !== message.target.url : !fresh)
+        throw new Error('网页对话已切换，本轮未发送。请回到原对话再试。');
+      return fresh;
+    };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const result = await native.prepare(check);
+        return {...result, fresh:verifyTarget()};
+      }
+      catch (error) {
+        if (error.code !== 'PAGE_DRAFT') throw error;
+        verifyTarget();
+        const input = composerInput(globalThis.YuanzhuoAdapters[message.provider]);
+        if (attempt || !input || !draft || draft.input !== input || draft.url !== cleanUrl() ||
+            ownDraft !== draft.text || draft.value !== value(input) || !message.stale?.includes(draft.text))
+          throw draftError();
+        draft = null;
+        ownDraft = null;
+        clearInput(input);
+        if (normalized(value(input))) throw draftError();
+      }
+    }
+  };
+  send = function (message) {
+    const c = globalThis.YuanzhuoAdapters[message.provider];
+    if (c && !jobs.has(message.requestId) && normalized(value(composerInput(c)))) throw draftError();
+    return native.send(message);
+  };
+
+  // A single page can contain both the old and the new message layout. Merge in DOM order.
+  function turns(c, side, prompt) {
+    const base = original(c), id = roles.get(base);
+    const primary = side ? native.answers(base) : native.users(base);
+    if (!id) return primary;
+    const fallback = all(document, extra[id][side] + ',' + (side ? botRoles : userRoles)).filter(allowed);
+    const aria = all(document, 'article[aria-label],article[aria-labelledby],[role="article"],[role="listitem"][aria-label],[role="listitem"][aria-labelledby]');
+    const name = side ? /^(assistant|model|AI|Gemini|ChatGPT|DeepSeek|Kimi|千问|豆包|助手|回答)(?:\s*(?:said|回复|回答|说))?[:：]?$/i
+      : /^(you|user|你|您|用户|我的提问|提问)(?:\s*(?:said|说|提问))?[:：]?$/i;
+    fallback.push(...aria.filter(el => allowed(el) && name.test(label(el))));
+    if (!side && prompt && !primary.length && !fallback.length) {
+      // A text anchor needs a message container. Do not match a quote in a reply or sidebar.
+      const boxes = all(document, 'main article,main [role="listitem"],[role="log"] > [data-message-id],[role="main"] [data-turn-id]');
+      const exact = boxes.filter(el => allowed(el) && !el.matches(botRoles) && !el.querySelector(botRoles)
+        && !nameForAssistant(el) && normalized(userText(el,base)) === normalized(prompt));
+      if (exact.length === 1 && boxes.indexOf(exact[0]) === boxes.length - 2 && !boxes.at(-1).matches(userRoles)) fallback.push(exact[0]);
+    }
+    const result = [...primary];
+    for (const el of fallback) {
+      if (el.closest(side ? userRoles : botRoles) || el.querySelector(side ? userRoles : botRoles)) continue;
+      if (!result.some(n => n.contains(el) || el.contains(n))) result.push(el);
+    }
+    return result.sort((a,b) => a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  }
+  function nameForAssistant(el) { return /assistant|model|Gemini|ChatGPT|DeepSeek|Kimi|千问|豆包|助手|回答/i.test(label(el)); }
+  users = c => c.sampleUsers || turns(c, 0, c.hubPrompt);
+  answers = c => c.sampleAnswers || turns(c, 1);
+  function adapt(job) {
+    const base = original(job.config), c = { ...base, base, hubPrompt: job.prompt };
+    const list = users(c), last = list.at(-1), replies = answers(c), reply = replies.at(-1);
+    // Reuse only within this synchronous inspection. Do not cache nodes across mutations.
+    c.sampleUsers = list;
+    c.sampleAnswers = replies;
+    const ownedPair = followsUser(reply,last);
+    const regular = ownedPair && native.answers(base).includes(reply);
+    const exact = regular && bodyNodes(reply,base).some(node => !node.closest(reasoning));
+    c.exclude = [base.exclude,reasoning,'[aria-hidden="true"],[hidden],.message-actions,message-actions,button,[role="button"]'].filter(Boolean).join(',');
+    if (ownedPair && !exact) {
+      const selectors = ['[data-assistant-markdown-root]','[data-message-content]','.markdown','.qk-markdown','.md-box-root','.ds-markdown','[class~="prose"]'];
+      c.body = selectors.find(s => all(reply,s).some(el => allowed(el))) || '';
+      if (c.body) c.body += ':not(:is(' + reasoning + ') *)';
+      if (!c.body && regular && base.body) c.body = base.body;
+      if (!c.body && base.body && !reply.querySelector('p,pre,table,ul,ol')) c.body = base.body;
+      if (!c.body && !reply.matches(botRoles) && !nameForAssistant(reply) && !reply.querySelector('p,pre,table,ul,ol')) c.body = '[data-message-content]';
+    }
+    const busy = !!(ownedPair && (reply.matches('[aria-busy="true"],[data-streaming="true"]') || reply.querySelector('[aria-busy="true"],[data-streaming="true"]')));
+    if (busy) c.busy = [...base.busy, '[aria-busy="true"],[data-streaming="true"]'];
+    job.config = c;
+    job.layout = { questions:list.length, replies:replies.length, question:!last ? 0 : native.users(base).includes(last) ? 1 : 2,
+      answer:!ownedPair ? 0 : exact ? 1 : 2, busy, body:ownedPair ? bodyNodes(reply,c).length : 0 };
+    job.layout.fingerprint = hash(JSON.stringify([roles.get(base),job.layout.question,job.layout.answer,c.body,!!last?.hasAttribute('aria-labelledby')]));
+    return { last, reply:ownedPair ? reply : null };
+  }
+
+  // Only complete from a fresh sample. A quiet interval alone is not enough during generation.
+  inspect = function (job, force) {
+    if (job.cancelled || !job.dispatched) return;
+    const { reply } = adapt(job);
+    const c = job.config;
+    const busy = !!stopControl(c) || !!find(c.busy);
+    if (busy) job.idleSince = null;
+    else if (job.idleSince == null) {
+      job.idleSince = Date.now();
+      if (job.sawBusy) job.changedAt = job.idleSince;
+    }
+    const idle = job.idleSince == null ? 0 : Date.now() - job.idleSince;
+    c.hubIdle = idle;
+    c.stable = reply && reply.matches('[data-message-complete]:not([data-message-complete="false"]),[data-streaming="false"],[data-status="completed"]') &&
+      job.anchor && job.lastElement === reply && job.lastText && idle >= 8000 &&
+      Date.now()-job.changedAt >= 8000 && normalized(answerText(reply,c)) === normalized(job.lastText) &&
+      !reply.querySelector('[data-assistant-placeholder-slot]') && !c.pending?.some(s => find([s], reply));
+    try { native.inspect(job, true); }
+    finally { delete c.sampleUsers; delete c.sampleAnswers; }
+    if (job.cancelled || busy) return;
+    if (!job.cancelled && job.hubRetry && !job.lastText && Date.now()-job.startedAt >= 12000) {
+      emit(job,'attention','','已重试网页标签、角色和提问原文，仍未读到本轮回答。请在原网页核对并选中回答，点「复制回答进圆桌」。不会重发。');
+      retire(job);
+    }
+  };
+  completionMarker = (c, el) => (c.hubIdle == null || c.hubIdle >= 2200) && (c.stable || native.completionMarker(c,el));
+  // Only a bounded structural trace, never HTML, page text, identifiers, form values or links.
+  // Keep nesting even if all vendor selectors missed. Unknown elements collapse to "other".
+  function structure() {
+    const tags = /^(main|section|article|div|p|ol|ul|li|pre|code|table|tr|td|th|textarea|rich-textarea|user-query|model-response|message-content|response-container)$/;
+    const roles = /^(main|log|article|list|listitem|textbox|status|user|assistant|model)$/;
+    const root = document.querySelector('main,[role="main"],[role="log"]') || document;
+    const nodes = all(root,'article,[role],[data-role],[data-message-author-role],user-query,model-response,p,pre,table,textarea,[contenteditable="true"]');
+    return nodes.slice(-48).map(el => {
+      const path = [];
+      for (let depth=0; el && depth<5; depth++,el=el.parentElement) {
+        const role = el.getAttribute('role') || el.getAttribute('data-role') || el.getAttribute('data-message-author-role');
+        path.push((tags.test(el.localName) ? el.localName : 'other') + (roles.test(role) ? '/' + role : ''));
+        if (el === root) break;
+      }
+      return path.reverse().join('>');
+    });
+  }
+  emit = function (job, status, text, error, more) {
+    const recovery = status === 'attention' && !more?.code && !/登录|验证|额度|切换|混入|文档卡片/.test(error || '');
+    if (recovery) {
+      const { last,reply } = adapt(job);
+      job.layout.structure = structure();
+      const owned = !!last && ownsUser(job,users(job.config));
+      if (owned) (reply || last).scrollIntoView?.({block:'center'});
+      more = {...more, allowSelection:!!owned};
+      if (!owned) error = '未找到可核对的本轮提问，请打开原网页核对对话后重新提取。不会重发。';
+    }
+    native.emit(job,status,text,error,{...more,recovery,layout:job.layout});
+  };
+  reread = function (message) {
+    const base = globalThis.YuanzhuoAdapters[message.provider];
+    if (!base || !roles.has(base)) return native.reread(message);
+    // Set the text anchor before lite's initial ownership check, not just on the next observer tick.
+    const probe = { ...message, config:base };
+    const { last,reply } = adapt(probe);
+    if (message.copyAnswer) {
+      if (loginRequired(base) || pageBlocker(base,{after:true}) || (base.blocked && find(base.blocked)))
+        throw new Error('请先在原网页完成登录或验证。');
+      if (!message.url || new URL(message.url).origin !== location.origin ||
+          (base.conversation.test(new URL(message.url).pathname) && cleanUrl() !== message.url))
+        throw new Error('已切换对话，请先回到本轮原网页。');
+      const selection = getSelection(), range = selection?.rangeCount === 1 && selection.getRangeAt(0);
+      const selected = selection?.toString().trim();
+      const blocked = outside + ',input,textarea,script,[role="textbox"],[role="alert"],[role="status"],' + reasoning;
+      const endpoint = node => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      const belongs = node => {
+        const el = endpoint(node);
+        if (!el || el.closest(blocked)) return false;
+        if (reply) return reply.contains(el);
+        const root = last?.closest('main,[role="main"],[role="log"]');
+        return root?.contains(el) && followsUser(el,last) && !el.closest(userRoles);
+      };
+      if (!range || !selected || selected.length > 200000 || !last || !ownsUser(probe,users(probe.config)) ||
+          !belongs(range.startContainer) || !belongs(range.endContainer) ||
+          range.cloneContents().querySelector(blocked)) {
+        throw new Error('无法核对选区。请在本轮原网页只选中回答正文，再点「复制回答进圆桌」。');
+      }
+      return { copied:selected, layout:probe.layout };
+    }
+    base.hubPrompt = message.prompt;
+    try { return native.reread({...message,hubRetry:true}); }
+    finally { delete base.hubPrompt; }
+  };
+})();

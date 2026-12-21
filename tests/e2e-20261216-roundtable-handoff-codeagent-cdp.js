@@ -195,7 +195,7 @@ async function main() {
     await until(`(()=>{const b=document.querySelector(${j(btn)});return !!b&&b.getBoundingClientRect().width>0})()`, '本轮「交给 CodeAgent」按钮', 20000);
     const page = await c.eval(`(()=>{const q=document.querySelector('.wrt-question');const b=document.querySelector(${j(btn)});
       return {question:q?q.textContent.trim():'',button:b.textContent.trim(),meta:(document.querySelector('.wrt-meta-row')||{}).textContent||''}})()`);
-    check('圆桌页显示本轮问题与「交给 CodeAgent」按钮', page.question.includes('如何评估 MU-MIMO 调度的增益') && page.button === '交给 CodeAgent' && /2 份完整回答/.test(page.meta), page);
+    check('圆桌页显示本轮问题与「交给 CodeAgent」按钮', page.question.includes('如何评估 MU-MIMO 调度的增益') && page.button === '交给 CodeAgent' && /复制整轮/.test(page.meta), page);
     const webTargets = await hubTargets(hub);
     check('打开圆桌没有去加载成员网页（不连真实网站）', !webTargets.some(u => /deepseek\.com|kimi\.com/.test(u)), webTargets);
     await shot('1-roundtable');
@@ -256,6 +256,28 @@ async function main() {
     check('材料没有自动发送（仍在输入框、没有带材料的发送调用' + (REAL ? '' : '、CodeAgent 替身没收到消息') + '）',
       notSent.stillInBox && !sendLike.length && (REAL || (notSent.servePrompts === 0 && !notSent.ptyUserMessages.length)), notSent);
     await shot('4-not-sent');
+
+    // 右分屏（2026-12-21 圆桌重做）：左边是刚建的会话，侧栏点圆桌 → 右屏挂载；窄宽下不横向溢出，全屏能进能退。
+    step = '4b 右分屏里的圆桌';
+    if (!process.argv.includes('--native-fullscreen')) await c.eval(`(()=>{const ipc=require('electron').ipcRenderer,prev=ipc.invoke;ipc.invoke=(ch,...a)=>ch==='preview:set-immersive'?Promise.resolve({ok:true}):prev(ch,...a);return true})()`);
+    await click('[data-session-layout="two"]', '左右二分屏');
+    if (!(await c.eval(visible(rtRow)))) await click('.sidebar-web-head', '侧栏网页入口');
+    await click(rtRow, '侧栏里的圆桌（分屏）');
+    const pane = '.wrt-surface.is-split-pane';
+    await until(`document.querySelector('${pane} .wrt-question')?.getBoundingClientRect().width>0`, '圆桌挂到右屏');
+    const split = await c.eval(`(()=>{const p=document.querySelector('${pane}'),r=p.getBoundingClientRect(),b=s=>p.querySelector(s).getBoundingClientRect();
+      const over=['.wrt-bar','.wrt-reading-scroll','.wrt-actions','.wrt-composer'].filter(s=>{const e=p.querySelector(s);return e.scrollWidth>e.clientWidth+1||b(s).right>r.right+1});
+      return {width:Math.round(r.width),over,oneRow:Math.abs(b('[data-wrt="submit-round"]').top-b('.wrt-actions .wrt-seg').top)<12,composer:Math.round(b('.wrt-composer').height),height:Math.round(r.height),bottom:b('.wrt-composer').bottom<=r.bottom+1,main:document.querySelector('#web-roundtable-panel').hidden}})()`);
+    check('右分屏窄宽：没有横向溢出，输入框完整露出', split.width < 760 && split.oneRow && !split.over.length && split.bottom && split.composer / split.height < 0.3 && split.main, split);
+    await shot('4b-split');
+    await click(`${pane} [data-wrt="fullscreen"]`, '分屏圆桌全屏');
+    await until(`document.querySelector('${pane}').classList.contains('wrt-fullscreen')`, '分屏圆桌进入全屏');
+    const splitFull = await c.eval(`(()=>{const r=document.querySelector('${pane}').getBoundingClientRect(),hit=(x,y)=>!!document.elementFromPoint(x,y)?.closest('${pane}');return {w:r.width,h:r.height,iw:innerWidth,ih:innerHeight,corners:[hit(20,20),hit(20,innerHeight-20),hit(innerWidth-20,innerHeight-20)]}})()`);
+    check('分屏里的圆桌全屏后铺满整个窗口', splitFull.w === splitFull.iw && splitFull.h === splitFull.ih && splitFull.corners.every(Boolean), splitFull);
+    await shot('4c-split-fullscreen');
+    await click(`${pane} [data-wrt="fullscreen"]`, '退出全屏');
+    await until(`!document.querySelector('.wrt-fullscreen')`, '退出全屏');
+    check('退出后回到右屏原位', Math.abs(await c.eval(`document.querySelector('${pane}').getBoundingClientRect().width`) - split.width) < 3);
     // 自检（只在替身模式、HUB_E2E_DETECTOR_SELFTEST=1 时）：用户真点发送后，上面的「没发出」判据必须能看到这次发送，证明判据不是摆设。
     if (!REAL && process.env.HUB_E2E_DETECTOR_SELFTEST === '1') {
       step = '5 自检：真点发送后判据能看到';

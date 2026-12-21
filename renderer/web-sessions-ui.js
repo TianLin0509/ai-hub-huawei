@@ -80,6 +80,7 @@ function createWebSessionsUi({
   const panel = document.createElement('section');
   panel.id = 'web-session-panel'; panel.className = 'web-session-panel'; panel.hidden = true; panel.setAttribute('aria-label', 'AI 网页');
   panel.innerHTML = `<header class="ws-bar"><div class="ws-who"></div><div class="ws-tools">
+      <button type="button" data-ws-act="copy-answer" class="ws-engine-btn is-on" hidden title="先在本页选中本轮回答。只读取选区，不会重发提问。">复制回答进圆桌</button>
       <button type="button" data-ws-act="toggle-dock" class="ws-engine-btn" hidden></button>
       ${openRoundtable ? `<button type="button" data-ws-act="roundtable" title="圆桌群聊：多个网页 AI 同题讨论">${svg('roundtable')}</button>` : ''}
       <button type="button" data-ws-nav="back" title="后退">${svg('back')}</button>
@@ -204,12 +205,55 @@ function createWebSessionsUi({
     }).catch(report);
   }
 
+  // Only the active table may switch to its original page. Do not redirect a user working elsewhere.
+  const recoveries = new Map();
+  // The roundtable can consume the invoke result before the batched change event.
+  // Detect transitions from our own previous push, independent of listener order.
+  let previousRead = new Set();
+  let recoveryStateLoaded = false;
+  let copyingId = null;
+  ipcRenderer.on('web-roundtable:changed', (_event, state) => {
+    const rt = getRoundtableUi();
+    const currentId = rt?.activeTableId?.();
+    const nextRead = new Set();
+    const cards = [...(document.getElementById('web-roundtable-panel')?.querySelectorAll('[data-wrt-job-id]') || [])];
+    recoveryStateLoaded = true;
+    recoveries.clear();
+    let focus = null;
+    for (const table of state.tables || []) {
+      for (const round of table.rounds) for (const job of round.jobs) {
+        if (!job.recoveryRequired) {
+          if (job.reextracting || ['queued','preparing','sending','sent','unconfirmed','streaming'].includes(job.status))
+            nextRead.add(job.id);
+          continue;
+        }
+        const entry = { tableId: table.id, jobId: job.id, member: job.member, stamp: job.updatedAt, allow:job.allowSelection };
+        if (job.allowSelection && (!recoveries.has(job.member) || recoveries.get(job.member).stamp < job.updatedAt))
+          recoveries.set(job.member, entry);
+        if (currentId === table.id && rt.isOpen?.() && cards.length === 1 && cards[0].dataset.wrtJobId === job.id &&
+            previousRead.has(job.id)) {
+          focus = entry;
+        }
+      }
+    }
+    previousRead = nextRead;
+    if (shownId) paintPanel();
+    for (const s of splitViews) s.paint();
+    if (focus && !shownId && !splitViews.size && document.hasFocus() &&
+        ![...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(e => e.getClientRects().length) &&
+        !document.activeElement?.matches('textarea,input,[contenteditable="true"]') && !window.getSelection()?.toString()) {
+      rt.close();
+      void open(focus.member, { bypassSplit: true }).catch(report);
+      showToast(focus.allow ? '未能完整提取，请在原网页选中回答，再点「复制回答进圆桌」。' : '请核对本轮提问，再回圆桌重新提取。不会重发。');
+    }
+  });
   function paintPanel() {
     const item = data.items.find(i => i.id === shownId);
     if (!item) return;
     const engineTag = item.engine === 'dock' ? (item.engineName || '系统浏览器') : item.siteName;
     panel.querySelector('.ws-who').innerHTML = `${logoHtml(item)}<strong>${esc(item.displayTitle)}</strong><span>${esc(item.siteName)}${engineTag !== item.siteName ? ' · ' + esc(engineTag) : ''}</span>`;
-    syncEngineBtn(panel.querySelector('.ws-engine-btn'), item);
+    syncEngineBtn(panel.querySelector('[data-ws-act="toggle-dock"]'), item);
+    paintCopy(panel, shownId);
     const popBtn = panel.querySelector('.ws-pop-btn');
     if (popBtn) {
       popBtn.hidden = item.engine !== 'dock';
@@ -223,6 +267,37 @@ function createWebSessionsUi({
     syncBounds();
   }
 
+  function paintCopy(host, id) {
+    const copy = host.querySelector('[data-ws-act="copy-answer"]');
+    if (!copy) return;
+    if (!recoveryStateLoaded && !recoveries.has(id)) {
+      for (const t of getRoundtableUi()?.state?.()?.tables || []) for (const r of t.rounds) for (const j of r.jobs) {
+        if (j.member === id && j.recoveryRequired && j.allowSelection && (!recoveries.has(id) || j.updatedAt > recoveries.get(id).stamp))
+          recoveries.set(id, {tableId:t.id,jobId:j.id,member:id,stamp:j.updatedAt});
+      }
+    }
+    copy.hidden = !recoveries.has(id) && copyingId !== id;
+    copy.disabled = !!copyingId;
+    copy.textContent = copyingId === id ? '正在复制…' : '复制回答进圆桌';
+  }
+  function copyAnswer(id) {
+    const request = recoveries.get(id);
+    if (copyingId || !request) return;
+    copyingId = id;
+    const repaint = () => { paintPanel(); for (const s of splitViews) s.paint(); };
+    repaint();
+    void call('web-roundtable:reread', {tableId: request.tableId, jobId: request.jobId, copyAnswer: true}).then(next => {
+      const table = next.tables.find(t => t.id === request.tableId);
+      const job = table?.rounds.flatMap(r => r.jobs).find(j => j.id === request.jobId);
+      if (job?.status !== 'done') throw new Error(job?.error || '选区没有读回，请核对本轮回答。');
+      recoveries.delete(id);
+      showToast('已复制回答进圆桌');
+      if (shownId === request.member) {
+        hidePanel({ notify: true });
+        openRoundtable?.({ tableId:request.tableId });
+      }
+    }).catch(report).finally(() => { copyingId = null; repaint(); });
+  }
   panel.addEventListener('click', event => {
     const nav = event.target.closest('[data-ws-nav]'), act = event.target.closest('[data-ws-act]');
     if (!shownId) return;
@@ -230,6 +305,10 @@ function createWebSessionsUi({
     if (nav) {
       if (nav.dataset.wsNav === 'reload' && panelError) void open(shownId, { bypassSplit: true });
       else void call('web-sessions:navigate', { id: shownId, action: nav.dataset.wsNav }).then(accept).catch(report);
+    }
+    if (act?.dataset.wsAct === 'copy-answer') {
+      copyAnswer(shownId);
+      return;
     }
     if (act?.dataset.wsAct === 'toggle-dock') {
       const item = data.items.find(i => i.id === shownId);
@@ -264,6 +343,7 @@ function createWebSessionsUi({
     const wrap = document.createElement('div');
     wrap.className = 'ws-split-host';
     wrap.innerHTML = `<header class="ws-bar is-compact"><div class="ws-who"></div><div class="ws-tools">
+        <button type="button" data-ws-act="copy-answer" class="ws-engine-btn is-on" hidden>复制回答进圆桌</button>
         <button type="button" data-ws-act="toggle-dock" class="ws-engine-btn" hidden></button>
         <button type="button" data-ws-nav="back" title="后退">${svg('back')}</button>
         <button type="button" data-ws-nav="reload" title="刷新">${svg('reload')}</button>
@@ -292,7 +372,8 @@ function createWebSessionsUi({
         return;
       }
       wrap.querySelector('.ws-who').innerHTML = `${logoHtml(item)}<strong>${esc(item.displayTitle)}</strong><span>${esc(item.siteName)}</span>`;
-      syncEngineBtn(wrap.querySelector('.ws-engine-btn'), item);
+      syncEngineBtn(wrap.querySelector('[data-ws-act="toggle-dock"]'), item);
+      paintCopy(wrap, webId);
       const popBtn = wrap.querySelector('.ws-pop-btn');
       if (popBtn) {
         popBtn.hidden = item.engine !== 'dock';
@@ -333,6 +414,7 @@ function createWebSessionsUi({
     wrap.addEventListener('click', ev => {
       if (ev.target.closest('[data-ws-lite]')) { openLitePage(); return; }
       const act = ev.target.closest('[data-ws-act]');
+      if (act?.dataset.wsAct === 'copy-answer') { copyAnswer(webId); return; }
       if (act?.dataset.wsAct === 'wake') { void mountNow(); return; }
       if (act?.dataset.wsAct === 'open-launch') { openLaunchCenter('web'); return; }
       if (act?.dataset.wsAct === 'toggle-dock') {

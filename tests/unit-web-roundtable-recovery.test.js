@@ -1,0 +1,95 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createWebRoundtable, ensureScript } = require('../main/web-page-agent');
+
+const request = { tableId:'roundtable', jobId:'first' };
+const get = state => state.tables[0].rounds[0].jobs[0];
+function fixture(t, pageFor, patch={}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'web-read-'));
+  const job = { id:'first', member:'gemini', status:'attention', prompt:'你是什么模型？',
+    phase:'attempted', baseline:{count:0,userCount:0}, text:'已读回的内容', url:'https://gemini.google.com/app' };
+  Object.assign(job,patch);
+  const table = { id:'roundtable', members:['gemini'], rounds:[{id:'one',kind:'ask',fresh:true,jobs:[job]}] };
+  fs.writeFileSync(path.join(dataDir,'web-roundtables.json'),JSON.stringify({tables:[table]}));
+  const changes = [];
+  const manager = createWebRoundtable({dataDir,web:{state:()=>({items:[{id:'gemini',site:'gemini'}]}),pageFor},
+    onChanged:s=>changes.push(get(s))});
+  t.after(()=>{manager.dispose();fs.rmSync(dataDir,{recursive:true,force:true});});
+  return {manager,changes};
+}
+
+test('a fast page rejection still announces progress first, keeps existing text and does not resend',async t=>{
+  const calls=[];
+  const {manager,changes}=fixture(t,async()=>({wc:{
+    executeJavaScriptInIsolatedWorld:async (_, [{code}])=>{
+      if (code.startsWith('typeof')) return true;
+      calls.push(code);
+      return {ok:false,code:'NOT_OWNED',error:'提问不属于本轮'};
+    }
+  }}));
+  const pending=manager.rereadJob(request);
+  assert.equal(changes[0].reextracting,true);
+  await assert.rejects(manager.rereadJob(request),/还在进行/);
+  const result=await pending;
+  assert.equal(result.ok,false);
+  assert.match(result.error,/提问不属于本轮/);
+  const job=get(result);
+  assert.equal(job.reextracting,false);
+  assert.equal(job.recoveryRequired,true);
+  assert.equal(job.text,'已读回的内容');
+  assert.match(job.error,/提问不属于本轮/);
+  assert.equal(calls.length,1);
+  assert.match(calls[0],/YZ_REREAD/);
+  assert.throws(()=>manager.resendJob(request),/为免重复/);
+});
+for (const url of ['','https://gemini.google.com/app']) test('retry refuses changed chat with '+(url?'known':'missing')+' initial URL',async t=>{
+  const calls=[];
+  let options;
+  const {manager}=fixture(t,async (_,opts)=>{
+    options=opts;
+    return {wc:{executeJavaScriptInIsolatedWorld:async (_, [{code}])=>{
+      if (code.startsWith('typeof')) return true;
+      calls.push(JSON.parse(code.slice('__hubLiteShim.call('.length,-1)));
+      return {ok:true,url:'https://gemini.google.com/app/another'};
+    }}};
+  },{phase:'not_sent',status:'error',url});
+  manager.resendJob(request);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(options,{});
+  assert.deepEqual(calls.map(c=>c.type),['YZ_PREPARE']);
+  assert.deepEqual(calls[0].stale,['你是什么模型？']);
+  assert.deepEqual(calls[0].target,{url,fresh:!url});
+  assert.match(get(manager.state()).error,/对话已切换/);
+});
+test('skip while acquiring a page releases the late page without reading it',async t=>{
+  let resolve, releases=0;
+  const promise=new Promise(done=>{resolve=done;});
+  const {manager}=fixture(t,()=>promise);
+  const pending=manager.rereadJob(request);
+  manager.skip(request);
+  resolve({wc:{release(){releases++;}}});
+  assert.equal(get(await pending).status,'skipped');
+  assert.equal(releases,1);
+});
+test('manual copy is an explicit operation and ignores attempts to bypass ownership',async t=>{
+  const {manager}=fixture(t,async()=>({wc:{executeJavaScriptInIsolatedWorld:async (_, [{code}])=>{
+    if (code.startsWith('typeof')) return true;
+    assert.match(code,/"copyAnswer":true/);
+    return {ok:true,copied:'选区内容'};
+  }}}));
+  await assert.rejects(manager.rereadJob({...request,copyAnswer:true,force:true}),/无法核对/);
+  const job=get(await manager.rereadJob({...request,copyAnswer:true}));
+  assert.equal(job.text,'选区内容');
+  assert.equal(job.status,'done');
+});
+test('vendor integration parses and is installed inside the isolated world',async ()=>{
+  let injected='';
+  await ensureScript({executeJavaScriptInIsolatedWorld:async (_, [{code}])=>{injected=code;return false;}});
+  new (require('node:vm').Script)(injected);
+  assert.ok(injected.indexOf('function adapt(job)') > injected.indexOf('function inspect(job'));
+  assert.ok(injected.indexOf('function adapt(job)') < injected.lastIndexOf('globalThis.__yuanzhuoLite='));
+});

@@ -143,7 +143,7 @@ test('圆桌自定义预设提示词与预览接口正常工作，界面不出�
   assert.match(uiSrc, /复制全文/);
   assert.match(uiSrc, /data-wrt-layout="a".*单篇/s);
   assert.match(uiSrc, /data-wrt-layout="b".*对读/s);
-  assert.match(uiSrc, /data-wrt-layout="c".*索引/s);
+  assert.match(uiSrc, /data-wrt-layout="c".*并排/s);
   assert.doesNotMatch(launchSrc, /data-ws-identity/, '启动中心不再出现主/副双号切换');
   assert.match(launchSrc, /data-ws-create-rt/, '启动中心支持一步创建圆桌群聊');
 });
@@ -363,7 +363,7 @@ test('回归保护：停靠默认关闭且不自动编译、提供界面开关�
   const sidebarSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'sidebar-v3.js'), 'utf8');
   assert.match(sidebarSrc, /WEB_COLLAPSED_KEY\s*=\s*'hubSidebarWebCollapsed'/);
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'web-sessions.css'), 'utf8');
-  assert.match(cssSrc, /\.wrt-dock-wrap\s*\{[^}]*max-height:\s*min\(260px,\s*38%\)/);
+  assert.match(cssSrc, /\.wrt-composer\s*\{[^}]*max-height:\s*45%/);
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'web-sessions-ui.js'), 'utf8');
   assert.match(uiSrc, /data-ws-dock-pref/);
   assert.match(uiSrc, /ws-dormant-placeholder/);
