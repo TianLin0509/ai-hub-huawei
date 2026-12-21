@@ -51,7 +51,7 @@ function createBadgesHandler(service, fromMainWindowFrame, choose = chooseImage,
       if (!job || job.ticket !== ticket) return { ok: false, error: expired };
       if (action === 'clear') { stop(); return { ok: true }; }
       if (!valid(job)) { stop(); return { ok: false, error: expired }; }
-      if (action === 'check') return { ok: true, step: job.step };
+      if (action === 'check') return { ok: true, step: job.step, count: job.count };
       if (action === 'save' && job.ready) {
         const data = request.png;
         if (typeof data !== 'string' || data.length > 8e6 || !data.startsWith('data:image/png;base64,iVBORw0KGgo')) return { ok: false, error: '请重新生成图片。' };
@@ -84,17 +84,29 @@ function createBadgesHandler(service, fromMainWindowFrame, choose = chooseImage,
       const signal = job.controller.signal;
       let samples;
       const onSamples = request.codeAgent === true ? rows => { samples = rows; } : undefined;
-      const result = await analyze(service.archive, snap.owner, snap.settings, { signal, onSamples });
+      let accounts = [];
+      const result = await analyze(service.archive, snap.owner, snap.settings, { signal, onSamples, onAccounts: ids => { accounts = ids; } });
       if (!valid(job)) return { ok: false, error: expired };
+      // 部门与级别开关（页面传 showDept）：只查一次通讯录、最多 8 秒，和模型分析同时进行，查不到就不显示；部门和级别都不交给模型（模型调用在合并之前）。
+      const deptJob = !result.empty && request.showDept === true && typeof service.welink === 'function'
+        ? require('../../core/company-assistant/annual-badges-dept').departments((args, opts) => service.welink(args, opts), accounts) : null;
       if (!result.empty && samples) {
         const check = () => {
           if (!valid(job) || event?.sender?.isDestroyed?.()) job.controller.abort();
           signal.throwIfAborted();
         };
+        // 退回本机统计的原因码（如 people.relation.length、person.call）：只有固定代码，不含姓名和文字，供反馈与真机核对。
+        const issues = new Set();
         Object.assign(result, await require('../../core/company-assistant/annual-badges-model').enrich(result, samples, {
-          signal, check, chat, progress: step => { job.step = step; },
+          signal, check, chat, issues, progress: (step, done, total) => { job.step = step; job.count = total ? [done, total] : undefined; },
         }));
+        if (issues.size) result.issueCodes = [...issues].slice(0, 40);
         samples = null;
+      }
+      if (deptJob) {
+        const depts = await deptJob;
+        result.people.forEach((p, i) => { const d = depts.get(accounts[i]); if (d?.dept) p.dept = d.dept; if (d?.level) p.level = d.level; });
+        result.deptAsked = true;
       }
       if (!valid(job)) return { ok: false, error: expired };
       job.step = 'done';

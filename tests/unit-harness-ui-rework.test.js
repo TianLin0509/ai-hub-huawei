@@ -34,6 +34,7 @@ function envCheckPage({ items, harness, invoke = () => ({}) }) {
     if (name === './download-source-view') return { slotHtml: () => '', fill: async () => [] };
     if (name === './download-progress-view') return { html: () => '', subscribe: () => () => {}, mount: () => () => {}, lastOf: () => null };
     if (name === '../core/distribution') return { editionVersion: '' };
+    if (name === './component-uninstall') return require('../renderer/component-uninstall');
     throw new Error('Unexpected require: ' + name);
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer/env-check.js'), 'utf8'), {

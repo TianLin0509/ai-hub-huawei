@@ -72,6 +72,7 @@ function page(file, invoke, distribution = {}) {
     if (name === './harness-client') { const missing = async () => ({ missing: true }); return { createHarnessClient: () => ({ peekAll: missing, locateAll: missing, locate: missing, pickPath: missing, clearPath: missing, applyFix: missing, diagnosisText: async () => '', onChange: () => () => {} }) }; }
     if (name === '../core/app-update/downloader') return require('../core/app-update/downloader');
     if (name === '../core/app-update/source-view' || name === '../core/app-update/openx-config') return require(name);
+    if (name === './component-uninstall') return require('../renderer/component-uninstall');
     throw new Error('Unexpected require: ' + name);
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../renderer', file), 'utf8'), {

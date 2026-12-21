@@ -40,6 +40,16 @@
   // 一键补齐等定位中心修复没成功时的原因（已打码），按定位中心 id 记，显示在那一行按钮旁边；下次点或复检能用后清掉。
   const repairErrors = new Map();
   const locateOf = item => item && item.extra && item.extra.locate && item.extra.locate.verdict ? item.extra.locate : null;
+  // 组件一键卸载（2026-12-21）：组件中心每行「卸载…」/「怎么卸」与标题栏「卸载全部外部 Agent…」（renderer/component-uninstall.js）。
+  // 卸完重新体检，依赖它的行回到「未安装 · 一键安装」。
+  const uninstallView = require('./component-uninstall').createComponentUninstallView({ ipcRenderer, setMessage: (text, bad) => setMessage(text, bad),
+    onChanged: (o = {}) => {
+      if (o.redrawOnly) { render(); return; }
+      // 卸掉的 PPT Doctor / WeLink：本次装过时留下的「安装完成」进度条一并清掉。
+      if ((o.ids || []).includes('ppt-doctor')) doctorState = { phase: 'idle' };
+      if ((o.ids || []).includes('welink')) welinkState = { phase: 'idle' };
+      void ipcRenderer.invoke('cli-tools:state').then(st => { cliState = st; }).catch(() => {}).finally(() => run({ fresh: true }));
+    } });
 
   function injectStyle() {
     if (document.getElementById('env-check-style')) return;
@@ -65,6 +75,7 @@
         <div class="ec-title"><strong>功能体检与组件中心</strong><div class="ec-summary" data-ec="summary">正在检测…</div></div>
         <button type="button" class="ec-btn" data-ec="copy" title="复制成纯文本，路径和账号已脱敏，可以直接贴给别人">复制体检结果</button>
         <button type="button" class="ec-btn" data-ec="copy-diag" title="复制各 CLI 查过的位置和结论，用户名已打码，可以直接贴给维护人" hidden>复制全部诊断</button>
+        <span data-ec="uninstall-all" hidden></span>
         <button type="button" class="ec-btn primary" data-ec="rerun">重新体检</button>
         <button type="button" class="ec-close" data-ec="close" aria-label="关闭">✕</button>
       </div>
@@ -174,8 +185,8 @@
       <div class="ec-row"><span class="ec-dot" aria-hidden="true"></span>
         <div class="ec-main"><div class="ec-name hx-name">${esc(item.name)}${off ? `<span class="ec-state">${STATE.off}</span>` : hxView.headHtml(loc)}</div>
           <div class="ec-detail" title="${esc(reason)}">${esc(reason)}</div>${repairError ? `<div class="ec-progress hx-repair-error" role="alert" data-hx-repair-error="${esc(loc.id)}">没补齐：${esc(repairError)}</div>` : ''}${tab === 'components' ? progressHtml(item.id) : ''}${tab === 'components' && SOURCE_POINT[item.id] ? [].concat(SOURCE_POINT[item.id]).map(p => sourceView.slotHtml(p, 'div', SOURCE_LABEL[p] || '')).join('') : ''}</div>
-        <div class="ec-actions">${buttons}<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button></div></div>
-      ${open ? `<div class="ec-expand">${hxView.panelHtml(loc, { checkedOpen: checkedOpen.has(loc.id), rowActs })}</div>` : ''}</li>`;
+        <div class="ec-actions">${buttons}${tab === 'components' ? uninstallView.rowButton(item.id) : ''}<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button></div></div>
+      ${tab === 'components' ? uninstallView.howHtml(item.id) : ''}${open ? `<div class="ec-expand">${hxView.panelHtml(loc, { checkedOpen: checkedOpen.has(loc.id), rowActs })}</div>` : ''}</li>`;
   }
 
   function render() {
@@ -184,7 +195,7 @@
     const list = dialog.querySelector('[data-ec="list"]');
     dialog.querySelectorAll('[data-ec-tab]').forEach(el => { el.setAttribute('aria-selected', String(el.dataset.ecTab === tab)); });
     dialog.querySelector('[data-ec="intro"]').textContent = tab === 'features' ? '按你要用的功能检查依赖。点击下方组件即可安装或处理；组件就绪后仍需登录和真实请求验证。'
-      : tab === 'components' ? '在这里安装 CLI 和 PPT Doctor。公司内部软件使用内部安装入口；装好返回 Hub 后自动复检。' : '工具版本、公司模型状态、公司内源和本机条件。检测不会自动安装或登录。';
+      : tab === 'components' ? '在这里安装和卸载组件。公司内部软件使用内部安装入口，装好返回 Hub 后自动复检；只卸 HUB-H 自己装的，别处装的只给卸载方法、不会动。' : '工具版本、公司模型状态、公司内源和本机条件。检测不会自动安装或登录。';
     const items = (result?.items || []).filter(item => tab !== 'components' || COMPONENTS.has(item.id));
     if (!items.length) {
       list.innerHTML = running ? ['外部工具', '公司服务', '本机条件'].map(n => `<li class="ec-item ec-pending"><div class="ec-row"><span class="ec-dot"></span><div class="ec-main"><div class="ec-name">${n}</div><div class="ec-detail">检测中…</div></div></div></li>`).join('') : '<li class="ec-intro">暂无检测结果，点击「重新体检」继续。</li>';
@@ -200,11 +211,13 @@
           <div class="ec-row"><span class="ec-dot" aria-hidden="true"></span>
             <div class="ec-main"><div class="ec-name">${esc(item.name)}<span class="ec-state">${STATE[item.status] || ''}</span></div>
               <div class="ec-detail${item.id === 'app-update' ? ' ec-update-sources' : ''}" title="${esc(item.detail)}">${esc(item.detail)}</div>${tab === 'components' ? progressHtml(item.id) : ''}${tab === 'components' && SOURCE_POINT[item.id] ? [].concat(SOURCE_POINT[item.id]).map(p => sourceView.slotHtml(p, 'div', SOURCE_LABEL[p] || '')).join('') : ''}</div>
-            <div class="ec-actions">${fixButtons(item)}${canExpand ? `<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button>` : ''}</div></div>
-          ${open ? `<div class="ec-expand">${expandHtml(item)}</div>` : ''}</li>`;
-      }).join('');
+            <div class="ec-actions">${fixButtons(item)}${tab === 'components' ? uninstallView.rowButton(item.id) : ''}${canExpand ? `<button type="button" class="ec-more" data-ec-toggle="${esc(item.id)}" aria-expanded="${open}">${open ? '收起' : '详情'}</button>` : ''}</div></div>
+          ${tab === 'components' ? uninstallView.howHtml(item.id) : ''}${open ? `<div class="ec-expand">${expandHtml(item)}</div>` : ''}</li>`;
+      }).join('') + (tab === 'components' ? uninstallView.extraRowsHtml(items.map(i => i.id)) : '');
     }
     if (tab === 'components') { void sourceView.fill(list, { ipcRenderer }); ensureTicker(); }
+    const allSlot = dialog.querySelector('[data-ec="uninstall-all"]');
+    if (allSlot) { allSlot.hidden = tab !== 'components'; if (!allSlot.innerHTML) allSlot.innerHTML = uninstallView.headerButtonHtml(); }
     const meta = dialog.querySelector('[data-ec="meta"]');
     meta.textContent = result?.ms != null ? `用时 ${(result.ms / 1000).toFixed(1)} 秒` : '';
     dialog.querySelector('[data-ec="rerun"]').disabled = !!running;
@@ -226,7 +239,7 @@
       if (firstBad && !expanded.size) expanded.add(firstBad.id);
       for (const item of result?.items || []) { const loc = locateOf(item); if (loc && loc.verdict === 'ok') repairErrors.delete(loc.id); }
       return result;
-    })().finally(() => { running = null; render(); refreshHint(); });
+    })().finally(() => { running = null; render(); refreshHint(); if (tab === 'components') void uninstallView.load().then(render); });
     render();
     return running;
   }
@@ -392,8 +405,9 @@
 
   function onClick(event) {
     const t = event.target;
+    if (uninstallView.handleClick(t)) return;
     const tabButton = t.closest('[data-ec-tab]');
-    if (tabButton) { tab = tabButton.dataset.ecTab; render(); return; }
+    if (tabButton) { tab = tabButton.dataset.ecTab; render(); if (tab === 'components') void uninstallView.load().then(render); return; }
     const component = t.closest('[data-ec-component]');
     if (component) {
       const id = component.dataset.ecComponent;
@@ -451,7 +465,7 @@
     render();
     focusRow();
     await Promise.all([run(), ipcRenderer.invoke('cli-tools:state').then(s => { cliState = s; }).catch(() => {}),
-      ipcRenderer.invoke('components:state').then(s => { doctorState = s.doctor; }).catch(() => {})]);
+      ipcRenderer.invoke('components:state').then(s => { doctorState = s.doctor; }).catch(() => {}), uninstallView.load()]);
     render();
     focusRow();
   }

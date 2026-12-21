@@ -520,7 +520,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
       root.querySelector('[data-act="pause"]').classList.toggle('is-paused', !!capture?.paused);
       captionToggle?.render();
       for (const name of ['mark','snap']) root.querySelector(`[data-act="${name}"]`).disabled = !capture?.running || capture.paused;
-      for (const name of ['understand','ask','export']) root.querySelector(`[data-act="${name}"]`).disabled = !m;
+      for (const name of ['understand','ask','export','formal-minutes']) root.querySelector(`[data-act="${name}"]`).disabled = !m;
       all('[data-act="retry-asr"]').forEach(b => { b.disabled = !m; });
       root.querySelector('[data-act="start"]').disabled = !!capture?.running || !el('record-only-confirm').hidden;
       root.querySelector('[data-act="pause"] span').textContent = capture?.paused ? '继续' : '暂停';
@@ -877,6 +877,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     else if (op === 'mark') { if (capture.paused) throw new Error('请先继续采集'); capture.enqueue({ kind: 'mark', at: capture.elapsed(), text: root.querySelector('[data-m="note"]').value || '重点' }); root.querySelector('[data-m="note"]').value = ''; await capture.frame(true); }
     else if (op === 'open-folder') { await call('meeting-open-folder', { id }); }
     else if (op === 'export') { if (!id) throw new Error('先选择会议'); await call('meeting-export', { id }); }
+    else if (op === 'formal-minutes') { if (!id) throw new Error('先选择会议'); const requested = id; await call('meeting-control', { id: requested, op: 'formal-minutes' }); if (id === requested) { chatReveal = true; switchTab('chat'); message('正在按模板整理会议纪要，结果会出现在「助手对话」里。'); } }
     else if (op === 'open-full') { if (!id) throw new Error('先选择会议'); await call('meeting-open-full', { id }); }
     else if (op === 'play' && playback && !el('player').paused) { el('player').pause(); return; }
     else if (op === 'delete-video') { if (!id) throw new Error('先选择会议'); const done = await call('meeting-delete-video', { id }); if (!done.canceled) { resetPlayer(); message(`录像已删除，腾出 ${size(done.freed)}。纪要、转写和截图都保留。`); await refresh(); } }
@@ -1010,7 +1011,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const followup = e.target.closest('[data-followup-question]'); if (followup) { const q = state?.meeting?.answers?.find(q => q.id === followup.dataset.followupQuestion); if (q) { switchTab('chat'); el('question').value = q.q; el('question').focus({ preventScroll: true }); scrollGuard.check(root); } }
         const copy = e.target.closest('[data-copy-answer]'); if (copy) {
           const body = copy.closest('[data-answer]')?.querySelector('.meeting-answer-body');
-          if (body) { copy.disabled = true; void Promise.resolve().then(() => require('electron').clipboard.writeText(body.innerText.trim())).then(() => { copy.textContent = '已复制'; }).catch(err => message(`复制未完成：${err.message}`)).finally(() => { copy.disabled = false; }); }
+          // 同时放纯文本和带格式的 HTML：贴进邮件、文档保留表格和标题，贴进纯文本框仍是干净文字。
+          if (body) { copy.disabled = true; void Promise.resolve().then(() => require('electron').clipboard.write({ text: body.innerText.trim(), html: body.innerHTML })).then(() => { copy.textContent = '已复制'; }).catch(err => message(`复制未完成：${err.message}`)).finally(() => { copy.disabled = false; }); }
         }
         const findPpt = e.target.closest('[data-find-ppt]'); if (findPpt) void showEvidence(Number(findPpt.dataset.findPpt)).then(file => file && lookupPpt(file)).catch(err => message(err.message));
         const findImage = e.target.closest('[data-find-image]'); if (findImage) void lookupPpt(findImage.dataset.findImage).catch(err => message(err.message));

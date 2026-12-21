@@ -6479,7 +6479,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         const cliSources = require('./core/cli-tools/catalog').catalogSources({ config: distribution.updateConfig });
         cliToolsInstallerRef = createCliInstaller({ sources: cliSources,
           getDshEntry: () => getHubConfig().acp?.providers?.['deepseek-acp'] || {},
-          onState: state => { sendToRenderer('cli-tools:state', state); try { require('./core/harness-locator').noteInstallState(state); } catch (_) {} } });
+          onState: state => { sendToRenderer('cli-tools:state', state); try { require('./core/harness-locator').noteInstallState(state); } catch (_) {}
+            // 卸载时删掉的 Agent 配置目录：Hub 重新装好这个 Agent 后撤销「别再建回来」的记号（core/component-uninstall-marks.js）。
+            try { require('./core/component-uninstall-marks').noteInstallState(state); } catch (_) {} } });
         // 定位中心的「一键补齐」经这个安装器装（只装 Hub 自管目录）。
         try { require('./core/harness-locator').setInstaller(async req => { const st = await cliToolsInstallerRef.install(String(req.id || ''), {}); const t = st.tools[req.id] || {}; return { ok: t.phase === 'done', error: t.error || null }; }); } catch (_) {}
         // 启动 40 秒后在后台全局找一遍 Git Bash（隐藏的 PowerShell 读注册表和硬盘列表），新会话能用上别处装的 Git。
@@ -6824,6 +6826,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
   }
   // 没有下载源的发行版也注册，界面据 available:false 只显示手动安装说明。
   require('./main/cli-tools-ipc').registerCliToolsIpc(ipcMain, { installer: cliToolsInstallerRef });
+  // 组件一键卸载（2026-12-21）：组件中心每行「卸载…」与「卸载全部外部 Agent…」。
+  require('./main/ipc/component-uninstall-handlers').registerComponentUninstallIpc(ipcMain, {
+    dataDir: getHubDataDir, assistant: () => companyAssistantService, sessionManager: () => sessionManager, cliInstaller: () => cliToolsInstallerRef });
   // r58：命令行组件的下载源标识，和 installer.js installOne() 下载时查内源的版本名、文件名一致（cli-<id>-<版本>）。
   if (cliToolsInstallerRef) require('./core/app-update/download-points').register('cli:', async point => {
     const cat = await cliToolsInstallerRef.loadCatalog();

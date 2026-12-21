@@ -211,6 +211,13 @@ function ensureClaudeHookIntegration({
     result.errors.push('claudeDir/sourceScriptsDir 缺失');
     return result;
   }
+  // 组件一键卸载删掉的配置目录（2026-12-21）：目录不在、登记过「用户卸载删掉的」（含其子目录，如 ~/.claude-profiles/<账号>）、
+  // 且这台电脑现在也没有 Claude，就不再凭空建回来（启动时和每 10 秒的看护原本都会重建 ~/.claude）。
+  // 目录被 Claude 自己建出来、Hub 重新装了 Claude、或用户自己装回 Claude，都照常部署。
+  if (require('./component-uninstall-marks').shouldSkipDeploy(claudeDir, { exists: p => fsModule.existsSync(p) })) {
+    result.skipped = 'uninstalled';
+    return result;
+  }
 
   const scriptsDir = path.join(claudeDir, 'scripts');
   for (const file of MANAGED_SCRIPT_FILES) {

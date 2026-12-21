@@ -35,14 +35,16 @@ test('local ranking, sampling, exclusions, date boundaries and no mutation', asy
   const result = await analyze(archive,owner,settings,{now});
   assert.deepEqual(fs.readFileSync(file),before);
   assert.equal(result.people.length,10);
-  assert.equal(result.eligible,11);
+  // 2026-12-20 新口径：「其他伙伴」全是绩效考评，照常计数上榜（只是不送模型）
+  assert.equal(result.eligible,12);
   assert.equal(result.first,'2026-01-01');
-  assert.equal(result.people[0].n,2488);
-  assert.equal(result.people[0].m,1245);
-  assert.equal(result.people[0].name,'云朵卷');
-  assert.equal(result.people.reduce((s,p)=>s+p.n,0),14012);
+  assert.equal(result.people[0].n,3000);
+  assert.equal(result.people[1].n,2488);
+  assert.equal(result.people[1].m,1245);
+  assert.equal(result.people[1].name,'云朵卷');
+  assert.equal(result.people.reduce((s,p)=>s+p.n,0),16284);
   assert.ok(result.people.every(p=>p.m+p.r===p.n));
-  assert.equal(result.work.count,40);
+  assert.equal(result.work.count,36);
   assert.ok(result.work.timed>0 && result.work.missing>0);
   assert.doesNotMatch(JSON.stringify(result),/秘密|麻烦|peer0|user001|忽略伙伴|单独排除/);
 });
@@ -67,12 +69,12 @@ test('main frame only, reject changes before and after reading, no stale ticket'
   fs.writeFileSync(path.join(service.defaultDir,'settings.json'),'{');
   assert.equal((await invoke({action:'open'},1)).ok,false);
 });
-test('empty, invalid ownership, strict name filtering and cancellation',async t=>{
+test('empty, invalid ownership, names with titles shown (12-21) and cancellation',async t=>{
   const {archive,index,owner,settings}=setup(t);
   index.convs={peer1:{name:'项目主管',group:false}};
   archive.saveIndex(owner,index);
   const result=await analyze(archive,owner,settings,{now});
-  assert.equal(result.people[0].name,'');
+  assert.equal(result.people[0].name,'项目主管','12-21 起不再隐藏带头衔的会话名');
   assert.equal(result.work.peers,1);
   await assert.rejects(analyze(archive,owner,settings,{now,signal:AbortSignal.abort()}));
   index.convs={};
@@ -83,9 +85,10 @@ test('empty, invalid ownership, strict name filtering and cancellation',async t=
   await assert.rejects(analyze(archive,owner,settings,{now}));
 });
 
-test('skip a busy file, HRBP, job titles and cross-year personnel conversations', async t => {
+test('skip a busy file and a bot conversation; HRBP-named chats, titles and personnel words are kept (12-21)', async t => {
   const {archive,owner,index,settings} = setup(t);
   index.convs.peer0.name = 'HRBP';
+  index.convs.peer4.name = '差旅助手';
   index.convs.peer1.name = '首席专员';
   archive.saveIndex(owner, index);
   fs.appendFileSync(archive.file(owner, 'peer2'), JSON.stringify({id:'past', at:Date.UTC(2025,11,31), t:'绩效考评'})+'\n');
@@ -96,9 +99,10 @@ test('skip a busy file, HRBP, job titles and cross-year personnel conversations'
   };
   const result = await analyze(archive,owner,settings,{now});
   assert.equal(result.partial,true);
-  assert.equal(result.eligible,8);
-  assert.equal(result.people[0].name,'');
-  assert.equal(result.people[0].n,2110);
+  assert.equal(result.eligible,10);
+  assert.equal(result.scope.excluded.name,1,'只排除机器人、助手这类会话');
+  assert.equal(result.people.find(p=>p.n===2110).name,'首席专员');
+  assert.ok(result.people.some(p=>p.n===1784 && p.name==='松果球'), '提过「绩效考评」的会话照常计入，去年的那条不计数');
 });
 test('bound extra ID, ignored settings changes and confirmed PNG overwrite', async t => {
   const {service,settings,owner,archive} = setup(t);
@@ -116,4 +120,11 @@ test('bound extra ID, ignored settings changes and confirmed PNG overwrite', asy
   assert.deepEqual(fs.readFileSync(target), Buffer.from(png.slice(22),'base64'));
   settings.phone.extraIdsOwner='another';
   assert.equal((await invoke({action:'save',ticket,png})).ok,false);
+});
+
+test('自画像悬停提示：模型文案里的引号不能跳出 title 属性', () => {
+  const { escapeAttr } = require('../renderer/annual-badges');
+  const out = escapeAttr('先对齐" onmouseover="alert(1)\' x=\'<b>');
+  assert.ok(!/["'<>]/.test(out), out);
+  assert.match(out, /&quot; onmouseover=&quot;alert\(1\)&#39;/);
 });

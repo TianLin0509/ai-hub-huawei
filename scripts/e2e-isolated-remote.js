@@ -51,7 +51,9 @@ const REMOTE_NODE = arg('--remote-node', '%USERPROFILE%\\green-work\\node-v24.14
 if (/\s|"/.test(REMOTE_NODE)) die('--remote-node must not contain spaces or quotes');
 const remoteCmd = `${REMOTE_NODE} tests/e2e-isolated-hub.js --out {run}\\e2e-isolated-report.json ${pass.join(' ')}`.trim();
 const runArgs = [GREEN_RUN, '--repo', REPO, '--tree-key', arg('--tree-key', 'aihubh-member'), '--ref', sha,
-  '--cmd', remoteCmd, '--cores', '4', '--timeout-min', arg('--timeout-min', '60'), '--label', 'e2e-isolated ' + LABEL, '--max-summary', '6000'];
+  '--cmd', remoteCmd, '--cores', '4', '--timeout-min', arg('--timeout-min', '60'), '--label', 'e2e-isolated ' + LABEL, '--max-summary', '6000',
+  // 绿区排队常超过 green_run 默认的 120 分钟：允许按需放宽
+  ...(arg('--queue-timeout-min') ? ['--queue-timeout-min', String(Number(arg('--queue-timeout-min')) || 120)] : [])];
 console.error(`[e2e-isolated] ${sha.slice(0, 9)} -> remote: ${remoteCmd}`);
 const t0 = Date.now();
 const r = spawnSync(PY, runArgs, { encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, PYTHONIOENCODING: 'utf-8' } });

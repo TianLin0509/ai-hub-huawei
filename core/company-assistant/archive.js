@@ -13,7 +13,9 @@ const Identity = require('./identity');
 const WA = require('./welink-account');
 
 const DAY = 86400000, PAGE = 100;
-const BACKFILL_DAYS = 100;       // 服务器保留约 100 天，再往前取不到
+// 首次建档往回补到服务器给不出为止（12-21 改：原先补到建档日往前 100 天就停，可服务器实测留约 111 天，会白白少约 10 天）。
+// BACKFILL_DAYS 只保留作对外说明的大概天数，不再用来截止。
+const BACKFILL_DAYS = 100;
 const MAX_PAGES = 80;            // 单个会话单次最多翻 80 页（8000 条），防翻页游标异常时空转
 const START_MINUTE = 23 * 60 + 10; // 每晚 23:10 起跑；Hub 当时没开，就在第二天 07:30 前或周末补跑
 const IDLE_DAYS = 45, IDLE_RECHECK_DAYS = 7; // 45 天没动静的会话每 7 天才看一次
@@ -162,9 +164,9 @@ class WelinkArchive {
   }
   // 一个会话：先从最新往回翻到「上次连续存到的位置」（水位）；接上了才把水位提到这次看到的最新一条。
   // 中途断了（失败、一晚上新消息超过 80 页）就记下断点，下次先翻到断点顶端、再从断点接着往回，直到接上旧水位，中间不留缺口。
-  // 没补完历史的，再从存过的最早一条往回翻到 100 天前或会话开头。
+  // 没补完历史的，再从存过的最早一条往回翻到服务器给不出为止（会话开头或服务器保留期的头）。
   async syncConv(job, idx, conv) {
-    const owner = job.owner, meta = idx.convs[conv.id], cutoff = (idx.createdAt || this.now()) - BACKFILL_DAYS * DAY;
+    const owner = job.owner, meta = idx.convs[conv.id];
     const base = ['im', 'query-history-message', conv.group ? '--group-id' : '--user-account', conv.id, '--query-count', String(PAGE)];
     let added = 0, top = null, topAt = 0;
     const walk = async (cursor, stopAt) => {
@@ -180,7 +182,6 @@ class WelinkArchive {
         }
         if (stopAt !== null && rows.some(r => { const id = big(r.id); return id !== null && id <= stopAt; })) return { status: 'joined' };
         if (rows.length < PAGE) return { status: 'end' };
-        if (rows.some(r => r.at && r.at < cutoff)) return { status: 'cutoff' };
         const next = minBig(rows.map(r => big(r.id)).filter(x => x !== null));
         if (next === null || String(next) === cursor) return { status: 'stuck', error: '翻页游标没有前进' };
         cursor = String(next);
@@ -188,7 +189,7 @@ class WelinkArchive {
       return { status: 'max', cursor };
     };
     const committed = meta.newestId ? big(meta.newestId) : null, resume = meta.resume || null;
-    const done = s => ['joined', 'end', 'cutoff'].includes(s);
+    const done = s => ['joined', 'end'].includes(s);
     const raise = (id, at) => { if (id !== null && (!meta.newestId || id > big(meta.newestId))) { meta.newestId = String(id); meta.newestAt = at; } };
     let head = await walk(null, resume ? big(resume.top) : committed);
     if (resume && head.status === 'joined') {
@@ -199,11 +200,11 @@ class WelinkArchive {
     }
     if (done(head.status) || (head.status === 'max' && committed === null)) { raise(top, topAt); delete meta.resume; }
     else if (head.status === 'max') meta.resume = { cursor: head.cursor, top: String(top ?? resume?.top ?? meta.newestId), topAt: topAt || resume?.topAt || 0 };
-    if (head.status === 'end' || head.status === 'cutoff') meta.backfill = 'done';
+    if (head.status === 'end') meta.backfill = 'done';
     let tail = { status: 'skip' };
     if (meta.backfill !== 'done' && meta.oldestId && !['bad', 'stuck'].includes(head.status)) {
       tail = await walk(meta.oldestId, null);
-      if (tail.status === 'end' || tail.status === 'cutoff') meta.backfill = 'done';
+      if (tail.status === 'end') meta.backfill = 'done';
     }
     meta.count = this.known(owner, conv.id).size;
     meta.checkedAt = this.now();

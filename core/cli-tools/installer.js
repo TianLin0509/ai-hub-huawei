@@ -557,7 +557,16 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     return snapshot();
   }
 
-  return { snapshot, install, refreshGit, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog };
+  // 组件一键卸载后（core/component-uninstall.js）：这一项的「安装完成」等旧状态清掉，界面回到「一键安装」。正在装的不动。
+  function forget(id) {
+    if (!tools[id] || busy === id) return false;
+    tools[id] = { phase: 'idle' };
+    if (id === 'git') { try { gitBash.invalidate(); } catch (_) {} }   // 卸了 Hub 装的 Git：新会话别再拿已删的 bash.exe
+    try { onState(snapshot()); } catch (_) {}
+    try { require('../app-update/progress-bus').emit('cli:' + id, { phase: 'idle' }); } catch (_) {}
+    return true;
+  }
+  return { snapshot, install, refreshGit, forget, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog, get busy() { return busy; } };
 }
 
 module.exports = { createCliInstaller, runVersion, pathNodeUsable, requiredNode, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK, cliCatalogUrl, fetchPagesCatalog };

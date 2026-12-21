@@ -2,6 +2,7 @@
 const fs = require('node:fs'), path = require('node:path'), { randomUUID } = require('node:crypto');
 const { errorInfo } = require('../../main/ask-aside/answer-stream');
 const { QuestionRuntime } = require('../../main/ask-aside/question-runtime');
+const formal = require('./meeting-formal-minutes');
 const SPEEDS = new Set(['fast', 'normal', 'deep']);
 const FIELDS = ['phase', 'steps', 'engine', 'model', 'mode', 'speed', 'startedAt', 'firstTokenAt', 'errorKind', 'errorHint'];
 function phase(companion, m, q, value, text, meta = {}) {
@@ -44,8 +45,9 @@ function reset(companion, m, q, options = {}, archive = true) {
   if (archive) q.history = [...(q.history || []), { speed: q.speed || m.questionSpeed || 'fast', engine: q.engine || '', model: q.model || '', mode: q.mode || 'fork',
     answer: q.answer || '', error: q.error || '', errorKind: q.errorKind || '', durationMs: q.durationMs || 0,
     firstTokenMs: q.firstTokenAt ? Math.max(0, q.firstTokenAt - (q.retriedAt || q.queuedAt || q.dispatchedAt || q.firstTokenAt)) : null, at: q.at || companion.now() }].slice(-5);
-  for (const key of ['answer', 'error', 'errorKind', 'errorHint', 'startedAt', 'firstTokenAt', 'dispatchedAt', 'durationMs', 'at', 'truncated', 'waiting', 'waitingSince', 'steps', 'phase', 'model', 'engine']) delete q[key];
-  Object.assign(q, { speed: chosenSpeed, ...(chosenHarness ? { engine: chosenHarness, model: requestedModel || '' } : {}), mode: options.engine || chosenSpeed === 'fast' ? 'fresh' : 'fork', queuedAt, retriedAt: companion.now() });
+  for (const key of ['answer', 'savedFile', 'saveError', 'error', 'errorKind', 'errorHint', 'startedAt', 'firstTokenAt', 'dispatchedAt', 'durationMs', 'at', 'truncated', 'waiting', 'waitingSince', 'steps', 'phase', 'model', 'engine']) delete q[key];
+  // 正式会议纪要（meeting-formal-minutes.js）自带全部原话和纪要条目，不依赖理解会话：一律新开（fresh），会后理解会话关了也能出。
+  Object.assign(q, { speed: chosenSpeed, ...(chosenHarness ? { engine: chosenHarness, model: requestedModel || '' } : {}), mode: options.engine || chosenSpeed === 'fast' || q.kind === formal.KIND ? 'fresh' : 'fork', queuedAt, retriedAt: companion.now() });
   phase(companion, m, q, 'queued', '问题已送达，等待派发。');
   if (m.questionJob?.state === 'error') m.questionJob = null; m.questionError = ''; delete m.questionLaneError;
 }
@@ -57,10 +59,18 @@ function control(companion, m, op, value) {
       // atMs：提问时刻的会议时间，卡片问答据此附上这之前最近的一张截图。
       const q = { id: randomUUID(), q: text, atMs: m.capturedMs || 0 }; reset(companion, m, q, request, false); delete q.retriedAt; m.answers.push(q); return true;
     }
+    // 「会议纪要」按钮：模板由 Hub 自己拼（不收界面传来的文字），按深入档整理；界面上显示短标题（label）。
+    if (op === 'formal-minutes') {
+      if (!formal.hasMaterial(m)) throw Error('这场会议还没有原话和纪要，开会并转写出内容后再整理会议纪要');
+      if (formal.busyOther(m)) throw Error('会议纪要正在整理，请稍候');
+      const q = { id: randomUUID(), q: formal.TEMPLATE, kind: formal.KIND, label: formal.LABEL, atMs: m.capturedMs || 0 };
+      reset(companion, m, q, { speed: 'deep' }, false); delete q.retriedAt; m.answers.push(q); return true;
+    }
     if (op === 'reanswer' || op === 'retry-question') {
       const request = op === 'reanswer' ? value || {} : { id: value };
       const q = m.answers.find(q => q.id === request.id); if (!q) throw Error('没有找到这道问题');
       if (!['done', 'error'].includes(q.state)) throw Error('这题还在答，先取消或等它答完');
+      if (q.kind === formal.KIND && formal.busyOther(m, q.id)) throw Error('另一份会议纪要正在整理，请稍候');
       reset(companion, m, q, request); return true;
     }
     if (op === 'cancel-question') {

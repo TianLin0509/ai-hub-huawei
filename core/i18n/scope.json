@@ -129,6 +129,8 @@
    "renderer/codeagent-version-notice.js",
    "renderer/codeagent-version-inline.js",
    "renderer/env-check.js",
+   "renderer/component-uninstall.js",
+   "core/component-uninstall.js",
    "renderer/hub-error-card.js",
    "renderer/hub-feedback.js",
    "renderer/hub-feedback-attach.js",

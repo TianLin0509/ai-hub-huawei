@@ -780,6 +780,7 @@ module.exports = {
   formatContactName,
   personLabel,
   matchSearchPerson,
+  matchContactDetailUser,
   saveResolvedNames,
   resolveNames,
   applyNames,

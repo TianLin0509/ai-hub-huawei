@@ -14,6 +14,7 @@ const ICONS = {
   play: '<path d="M7 5l12 7-12 7z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   export: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+  doc: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   send: '<path d="M4 12l16-8-6 16-3-7z"/>',
   spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>',
@@ -102,7 +103,7 @@ function meetingTemplate() {
         <button type="button" role="tab" data-aside-tab="room" aria-selected="false" aria-controls="meeting-panel-room">本场</button>
       </div>
       <section class="meeting-aside-panel" id="meeting-panel-minutes" role="tabpanel" data-aside-panel="minutes">
-        <div class="meeting-summary-heading"><h3>纪要</h3><span class="meeting-speed" role="radiogroup" aria-label="纪要理解速度">${[['fast','快速'],['normal','中等'],['deep','深入']].map(([v,l])=>`<button type="button" role="radio" data-speed="${v}">${l}</button>`).join('')}</span><button class="ca-btn" data-act="understand" disabled title="更新理解">${icon(ICONS.spark,14)}<span>更新</span></button><button class="ca-btn" data-act="export" title="导出纪要" aria-label="导出纪要">${icon(ICONS.export,14)}<span hidden>导出纪要</span></button></div>
+        <div class="meeting-summary-heading"><h3>纪要</h3><span class="meeting-speed" role="radiogroup" aria-label="纪要理解速度">${[['fast','快速'],['normal','中等'],['deep','深入']].map(([v,l])=>`<button type="button" role="radio" data-speed="${v}">${l}</button>`).join('')}</span><button class="ca-btn" data-act="understand" disabled title="更新理解">${icon(ICONS.spark,14)}<span>更新</span></button><button class="ca-btn" data-act="export" title="导出纪要" aria-label="导出纪要">${icon(ICONS.export,14)}<span hidden>导出纪要</span></button><button class="ca-btn meeting-formal-minutes-btn" data-act="formal-minutes" title="按会议纪要模板整理一份可直接发出的纪要（会议结论、分议题纪要、遗留问题表），结果在「助手对话」里，并存入材料文件夹">${icon(ICONS.doc,14)}<span>会议纪要</span></button></div>
         <div class="meeting-understanding-status" role="status" data-m="understanding-status">开始采集后，再逐步整理讨论内容</div>
         <small class="meeting-engine-line" data-m="engine-line" hidden></small>
         <div class="meeting-und-alert" data-m="und-alert" role="alert" hidden><p data-m="und-alert-text"></p><small data-m="und-alert-sub"></small><div class="meeting-und-ops" data-m="und-alert-ops"></div></div>

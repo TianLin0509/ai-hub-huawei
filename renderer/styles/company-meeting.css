@@ -313,6 +313,9 @@
 .meeting-summary-heading>.ca-btn{width:30px;height:30px;padding:0;background:transparent;color:var(--hw-text-2)}
 .meeting-summary-heading>.ca-btn:hover:not(:disabled){background:var(--hw-surface-3);color:var(--hw-text-1)}
 .meeting-summary-heading>.ca-btn>span{display:none}
+/* 「会议纪要」按钮（2026-12-21）：用户点名要的按钮，带文字，不收成图标 */
+.meeting-summary-heading>.meeting-formal-minutes-btn{width:auto;padding:0 10px;gap:4px;background:var(--hw-surface-3);color:var(--hw-text-1);font-size:var(--hw-fs-12);white-space:nowrap}
+.meeting-summary-heading>.meeting-formal-minutes-btn>span{display:inline}
 .meeting-speed{display:inline-flex;padding:2px;gap:2px;border-radius:var(--hw-r-pill);background:var(--hw-surface-3)}
 .meeting-speed button{border:0;background:none;height:24px;padding:0 10px;border-radius:var(--hw-r-pill);font-size:var(--hw-fs-12);color:var(--hw-text-2);white-space:nowrap;transition:background var(--hw-t-base) var(--hw-ease)}
 .meeting-speed button:hover{color:var(--hw-text-1)}

@@ -213,7 +213,9 @@ function chatCardHtml(q, { markdown = s => esc(s), queueAhead = null, engines = 
   const engineMenu = engines.length ? `<details class="meeting-engine-menu"><summary class="meeting-question-button">换引擎重答</summary><div class="meeting-engine-list">${engines.map(e => btn(`data-reanswer="${id}" data-engine-to="${esc(e.id)}"`, esc(e.label || e.id))).join('')}</div></details>` : '';
   const backstage = btn(`data-backstage="${id}"`, '看后台');
   let tools = '';
-  if (st.phase === 'done') tools = btn(`data-copy-answer="${id}"`, '复制') + btn(`data-followup-question="${id}"`, '追问') + speedButtons + backstage;
+  const formal = q.kind === 'minutes';
+  if (st.phase === 'done' && formal) tools = btn(`data-copy-answer="${id}"`, '复制（可贴进邮件）', true) + (q.saveError ? '' : btn('data-act="open-folder"', '打开文件夹')) + btn(`data-reanswer="${id}" data-speed-to="deep"`, '重新整理') + backstage;
+  else if (st.phase === 'done') tools = btn(`data-copy-answer="${id}"`, '复制') + btn(`data-followup-question="${id}"`, '追问') + speedButtons + backstage;
   else if (st.phase === 'error' && q._pendingDetail) tools = backstage;
   else if (st.phase === 'error' || st.phase === 'cancelled') {
     const acts = st.phase === 'cancelled' ? ['retry'] : errorActions(q);
@@ -223,10 +225,12 @@ function chatCardHtml(q, { markdown = s => esc(s), queueAhead = null, engines = 
           : a === 'engine' ? (engineMenu || '')
             : a === 'backstage' ? backstage : '').join('');
   } else tools = btn(`data-cancel-question="${id}"`, '取消') + backstage;
-  const actions = `<div class="meeting-question-actions">${st.phase === 'done' || answer ? sources : ''}<span class="meeting-question-tools">${tools}</span></div>`;
+  const saved = !(formal && st.phase === 'done') ? '' : q.saveError ? `<p class="meeting-question-error">纪要已生成，但没存进文件夹：${esc(q.saveError)}。文件夹里可能还是上一版，请以这里为准（可点复制）。</p>`
+    : q.savedFile ? `<small class="meeting-chat-hint">已存入会议材料文件夹：${esc(q.savedFile)}</small>` : '';
+  const actions = `${saved}<div class="meeting-question-actions">${st.phase === 'done' || answer ? (formal ? '' : sources) : ''}<span class="meeting-question-tools">${tools}</span></div>`;
   const history = (q.history || []).length ? `<details class="meeting-chat-history"><summary>之前的回答 ${q.history.length} 版</summary>${[...q.history].reverse().map(h => `<div class="meeting-chat-old"><small>${esc([SPEED_LABEL[h.speed] ? SPEED_LABEL[h.speed] + '档' : '', engineText(h), h.durationMs ? '全部 ' + seconds(h.durationMs) : '', h.firstTokenMs ? '首字 ' + seconds(h.firstTokenMs) : ''].filter(Boolean).join(' · '))}</small>${h.answer ? `<div class="meeting-answer-body">${markdown(String(h.answer).replace(/\[(?:事件\s*\d+|画面\s*\d+:\d{2})\]/g, '').trim())}</div>` : `<p class="meeting-question-error">${esc(cleanError(h.error))}</p>`}</div>`).join('')}</details>` : '';
   return `<article class="meeting-chat-card" data-answer="${id}" data-question-state="${esc(q.state || 'queued')}" data-phase="${st.phase}">`
-    + `<div class="meeting-chat-q"><p>${esc(q.q)}</p>${clock ? `<time>${esc(clock)}</time>` : ''}</div>`
+    + `<div class="meeting-chat-q"><p>${esc(q.kind === 'minutes' ? (q.label || '整理会议纪要') : q.q)}</p>${clock ? `<time>${esc(clock)}</time>` : ''}</div>`
     + `<div class="meeting-chat-a">${status}${body}${actions}${history}</div></article>`;
 }
 

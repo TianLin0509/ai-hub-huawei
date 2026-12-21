@@ -51,6 +51,7 @@
   "听说出了新版本或问题已修好，想马上升级时": "When a new version is out or a fix has landed and you want to upgrade right away",
   "想让左侧导航同时显示图标和文字，或者只留图标时": "When you want the left navigation to show icons with labels, or icons only",
   "功能用不了、提示缺组件，或者要装 Claude Code、Codex 时": "When a feature doesn't work, a component is reported missing, or you need to install Claude Code or Codex",
+  "功能用不了、缺组件，或要装、卸 Claude Code、Codex 时": "When a feature does not work, a component is missing, or you need to install or uninstall Claude Code or Codex",
   "不知道 Hub 能做什么，或者想找某件事该用哪个入口时": "When you're not sure what Hub can do, or which entry to use for a task",
   "遇到报错或有建议，想直接告诉维护人时": "When you hit an error or have a suggestion and want to tell the maintainers directly",
   "想看自己发过的反馈处理到哪一步时": "When you want to see how far your submitted feedback has progressed",

@@ -14,6 +14,7 @@ const { compactEvents, relevant, modelOptions, fastModel, selectedModel } = requ
 const engine = require('./meeting-engine');
 const { isSafeModelId } = require('../codeagent-models');
 const questions = require('./meeting-questions');
+const formalMinutes = require('./meeting-formal-minutes');
 const { errorInfo } = require('../../main/ask-aside/answer-stream');
 const ACTIVE = new Set(['recording', 'paused']);
 // 音频段已处理：转写完成，或用户选择「跳过失败段先出最终纪要」（asr='skipped'）。
@@ -932,8 +933,8 @@ class MeetingCompanion {
     else if (op === 'close-old-sessions') { if (!m.pendingClose?.length) throw new Error('没有待关闭的旧会话'); for (const p of m.pendingClose) { if (p.gaveUp) { p.gaveUp = false; p.count = CLOSE_BACKOFF_MS.length - 1; } p.nextAt = this.now(); } } // 用户手动再试一次；还关不掉就再停手
     else if (op === 'skip-failed-asr') { if (ACTIVE.has(m.state) && !m.finalRequested) throw new Error('会议还在进行，失败段会自动重试'); let n = 0; for (const e of m.events) if (e.kind === 'audio' && e.asr === 'error') { e.asr = 'skipped'; n++; } if (!n) throw new Error('没有转写失败的音频段'); m.asrError = ''; }
     else throw new Error('当前状态不支持这个操作');
-    if (['ask', 'retry-question', 'reanswer'].includes(op)) delete m.questionCleanupError;
-    if (this.removing?.has(id) && ['understand', 'ask', 'retry-question', 'reanswer', 'retry-asr'].includes(op)) (this.removeInterrupted ||= new Set()).add(id);
+    if (['ask', 'formal-minutes', 'retry-question', 'reanswer'].includes(op)) delete m.questionCleanupError;
+    if (this.removing?.has(id) && ['understand', 'ask', 'formal-minutes', 'retry-question', 'reanswer', 'retry-asr'].includes(op)) (this.removeInterrupted ||= new Set()).add(id);
     this.save(m); if (op === 'pause' || op === 'stop') void this.recording.drain(id).catch(() => {}); // 录像同步到磁盘
     this.start(); void this.tick(); if (op === 'close-old-sessions') void this.closePending(id); return this.status(id);
   }
@@ -1525,7 +1526,7 @@ class MeetingCompanion {
         featureChoice: !question.engine && selected.choice?.kind === 'claude' && selected.choice.source ? selected.choice : null,
         inheritModel: !question.engine,
         // 接口只在会话不可用（API 用户）或用户手动指定「接口」时用（2026-12-12），失败再退回独立问答进程（main/ask-aside/service.js）。
-        preferInterface: !question.engine && !!this.interfacePlan(m, 'meetingAsk'),
+        preferInterface: !question.engine && !!this.interfacePlan(m, 'meetingAsk'), document: question.kind === formalMinutes.KIND,
         logDir: this.dir(m.id), understanding: { sessionId: m.sessionId, state: m.agent?.state || '', error: m.error || '', engineLabel: m.engineLabel || '', lastActivityAt: m.updatedAt || null },
         onPhase: snapshot => { questions.apply(this, m.id, job.token, question.id, snapshot); } });
       const latest = this.load(m.id);
@@ -1607,6 +1608,14 @@ class MeetingCompanion {
   // 问答材料：Hub 挑好的最近 N 条原话 + 按问题挑出的更早原话 + 当前纪要（卡片会话与独立问答共用）。
   questionMaterial(m, question) {
     const questionSpeed = question.speed || m.questionSpeed || 'fast', speed = SPEEDS[questionSpeed] || SPEEDS.fast;
+    // 「会议纪要」按钮：带整份纪要条目和全部原话（不按问题挑），答复要求换成纪要模板的底线。
+    if (question.kind === formalMinutes.KIND) {
+      // 全部原话文件只是卡片会话核对用的补充；写不进去（被占用、盘满）不影响出纪要，也不能让异常把问答队列堵住（审查 2026-12-21 高危 1）。
+      let allFile = '';
+      if (speed.allFile) { try { this.writeAllFile(m, m.events.at(-1)?.seq || 0); allFile = 'transcript-all.txt'; } catch { /* 材料里已带原话，文件只是补充 */ } }
+      const context = formalMinutes.material(m, { names: speakers.names(m), summary: minutes.display(m.summary), glossaryLine: this.glossary.promptLine(), allFile });
+      return { questionSpeed, speed, context, responseHint: formalMinutes.HINT };
+    }
     const said = m.events.filter(e => ['transcript', 'mark'].includes(e.kind)), recent = said.slice(-speed.recent), earlier = speed.earlier ? relevant(question.q, said.slice(0, -speed.recent), speed.earlier) : [];
     const context = [this.glossary.promptLine(), '当前会议理解：', m.summary || '尚未整理出理解', `最近 ${speed.recent} 条转写与重点（[序号] mm:ss 发言人或音轨 文本）：`, compactEvents(recent, speakers.names(m)),
       ...(earlier.length ? ['与问题相关的更早原话（按时间排序）：', compactEvents(earlier, speakers.names(m))] : [])].filter(Boolean).join('\n');
@@ -1616,7 +1625,8 @@ class MeetingCompanion {
   // 卡片会话答一题：材料、提问时刻前最近 1 张截图随消息给，回执标记收答案（collect）。
   async askCard(m, question) {
     const { questionSpeed, speed, context, responseHint } = this.questionMaterial(m, question);
-    if (speed.allFile) this.writeAllFile(m, m.events.at(-1)?.seq || 0);
+    // 会议纪要题的原话文件已在 questionMaterial 里写过（写不进去也不抛），这里不再写第二次（复核 r2 高危 1）。
+    if (speed.allFile && question.kind !== formalMinutes.KIND) this.writeAllFile(m, m.events.at(-1)?.seq || 0);
     const job = this.newJob(m, 'question', 'questionJob', { engine: 'card', questionId: question.id, speed: questionSpeed, inputChars: context.length });
     const q = m.answers.find(x => x.id === question.id);
     m.questionJob = job; m.questionError = ''; q.dispatchedAt = job.sentAt;
@@ -1683,6 +1693,7 @@ class MeetingCompanion {
       if (result.status === 'done') {
         if (!String(result.a || '').trim()) throw new Error('会议问答返回了空回复，可重试');
         Object.assign(question, { state: 'done', phase: 'done', answer: speakers.canonical(latest, result.a), truncated: !!result.truncated, at: this.now(), durationMs: this.now() - (question.retriedAt || question.queuedAt || job.sentAt) });
+        this.saveFormalMinutes(latest, question);
         delete question.error; latest.questionJob = null; latest.questionError = ''; this.save(latest);
         service.acknowledgeMeetingResult?.(request); return;
       }
@@ -1691,6 +1702,13 @@ class MeetingCompanion {
         latest.questionJob.state = result.status; question.state = result.status; this.save(latest);
       }
     } catch (error) { if (this.load(m.id).questionJob?.token === job.token) this.fail(m.id, error, 'questionJob'); }
+  }
+  // 「会议纪要」整理完：存成会议材料文件夹里的 会议纪要-正式版.md，界面据 savedFile 提示位置。
+  // 存不进去（文件被占用、盘满）时如实告诉用户：纪要正文照常显示、可复制，文件夹里可能还是上一版（审查 2026-12-21 高危 2）。
+  saveFormalMinutes(m, q) {
+    if (q?.kind !== formalMinutes.KIND) return;
+    const r = formalMinutes.save(this.dir(m.id), m, q.answer);
+    if (r.file) { q.savedFile = r.file; delete q.saveError; } else { delete q.savedFile; q.saveError = r.error || '没有存进会议材料文件夹'; }
   }
   // 收下一轮理解（或问答 / 预热）的回复并合并进会议：CLI 收回执与接口作答共用。
   applyUnderstanding(m, job, text, slot = 'job') {
@@ -1701,7 +1719,7 @@ class MeetingCompanion {
     m[lane.turns] = (m[lane.turns] || 0) + 1;
     if (job.kind === 'question') {
       const q = m.answers.find(q => q.id === job.questionId);
-      if (q) { Object.assign(q, { answer: speakers.canonical(m, text), at: this.now(), durationMs: this.now() - (q.retriedAt || q.queuedAt || job.sentAt) }); delete q.error; questions.phase(this, m, q, 'done', job.imageNote ? `已回答（${job.imageNote}）。` : '已回答。'); }
+      if (q) { Object.assign(q, { answer: speakers.canonical(m, text), at: this.now(), durationMs: this.now() - (q.retriedAt || q.queuedAt || job.sentAt) }); this.saveFormalMinutes(m, q); delete q.error; questions.phase(this, m, q, 'done', job.imageNote ? `已回答（${job.imageNote}）。` : '已回答。'); }
       m.questionError = ''; this.save(m); return;
     }
     let titled = false;

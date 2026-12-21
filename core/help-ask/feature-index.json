@@ -365,7 +365,7 @@
     }
    ],
    "scene": "更新、反馈与帮助",
-   "when": "功能用不了、提示缺组件，或者要装 Claude Code、Codex 时"
+   "when": "功能用不了、缺组件，或要装、卸 Claude Code、Codex 时"
   },
   {
    "id": "f023",

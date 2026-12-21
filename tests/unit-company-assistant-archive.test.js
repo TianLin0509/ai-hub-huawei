@@ -199,3 +199,17 @@ test('汇总忽略（Issue #2 返工）：被忽略的会话不补档，人物�
   assistant.settings = () => ({});
   assert.equal(archive.search(ME, { keyword: '周报' }).total, 10, '取消忽略：已存档案原样回来');
 });
+
+test('12-21：首次建档一直往回翻到服务器给不出为止，不在建档日往前 100 天截止（旧代码停在 100 天）', async () => {
+  const now = T0 + 86400000;
+  const { world, archive } = setup(now);
+  world.recent = [{ id: PEER, name: '张三', group: false }];
+  // 服务器上有 112 天前到今天的消息：112～102 天前 100 条，100.5 天前到今天 200 条。旧代码翻到第 2 页（含 100.5 天前那条）就停，丢掉更早的 100 条。
+  world.msgs[PEER] = [...msgs(1000, 100, { start: now - 112 * 86400000, step: 0.1 * 86400000 }), ...msgs(1100, 200, { start: now - 100.5 * 86400000, step: 0.5 * 86400000 })];
+  const r = await archive.start();
+  assert.equal(r.ok, true, r.error);
+  const rows = archive.read(ME, PEER);
+  assert.equal(rows.length, 300);
+  assert.ok(Math.min(...rows.map(x => x.at)) < now - 110 * 86400000, '100 天之前的也要存下');
+  assert.equal(archive.status(ME).backfillPending, 0);
+});
