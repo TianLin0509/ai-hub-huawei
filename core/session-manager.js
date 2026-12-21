@@ -6345,6 +6345,18 @@ ${treeKill}
     return session && (session.pty?.isCliProvider || ['codex-app-server','acp'].includes(session.info.runtimeBackend)) ? session.pty : null;
   }
 
+  // 工作记录/原始记录读取源：优先取当前原生会话；冷接管切到纯 PTY 后保留的独立只读记录源继续可用，会话彻底关闭后主动释放。
+  getBackstageReader(sessionId) {
+    const live = this.getNativeSession(sessionId) || this.getNativeCodex(sessionId) || this.getNativeClaude(sessionId);
+    if (live && typeof live.readBackstage === 'function') return live;
+    if (!this.sessions.has(sessionId)) {
+      this._releaseBackstageReader?.(sessionId);
+      return null;
+    }
+    const retained = this._channelBackstageReaders?.get(sessionId);
+    return retained && typeof retained.readBackstage === 'function' ? retained : null;
+  }
+
   // 群聊快路径缓存：首次 groupChatWatcher.waitCliReady 通过后置 true，后续 groupChatWatcher.sendToPty 跳过冷启动 sleep。
   getGroupChatReady(sessionId) {
     const s = this.sessions.get(sessionId);
@@ -7237,6 +7249,7 @@ ${treeKill}
         if (!session.pty) {
           if (session.terminalSnapshot) session.terminalSnapshot.dispose();
           this._releaseOpenSession(sessionId, session.info);
+          this._releaseBackstageReader?.(sessionId);
           this.sessions.delete(sessionId);
           this._shutdownDrainedSessions.set(sessionId, {
             meetingId: session.info && session.info.meetingId || null,

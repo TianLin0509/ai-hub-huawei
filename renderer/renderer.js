@@ -2592,6 +2592,10 @@ const channelUi = require('./channel-ui').createChannelUi({ document, ipcRendere
       syncChannelWarmup(sessionId);
     }
     handbackView.onChannel(sessionId);
+    if (_splitChannelViewed.has(sessionId)) {
+      const chNow = channelUi.statusFor(session)?.channel;
+      if (chNow === 'pty' || chNow === 'pty-attached') sendChannelView(sessionId, true);
+    }
     if (sessionId === activeSessionId) { scheduleFloatingBarState(); syncBackstageButton(); }
     if (session?.channelPrimary === 'structured') scheduleSessionListRender();
   },
@@ -2687,6 +2691,11 @@ async function openRealTerminalFromMenu(sessionId, to) {
 }
 // 告诉主进程用户是不是正看着某个结构化会话的真实终端（离开满 3 分钟、没回合、没排队 → 主进程静默收起）。
 let _channelViewReported = { sessionId: null, viewing: false };
+const _splitChannelViewed = new Set();
+function sendChannelView(id, viewing) {
+  if (!id || !channelUi.statusFor(sessions.get(id)).channel) return;
+  void ipcRenderer.invoke('channel:view', { sessionId: id, viewing: !!viewing }).catch(() => {});
+}
 function reportChannelView() {
   const sessionId = activeSessionId || null;
   const channel = sessionId ? channelUi.statusFor(sessions.get(sessionId)).channel : null;
@@ -2694,9 +2703,55 @@ function reportChannelView() {
   const last = _channelViewReported;
   if (last.sessionId === sessionId && last.viewing === viewing) return;
   _channelViewReported = { sessionId, viewing };
-  const send = (id, v) => { if (id && channelUi.statusFor(sessions.get(id)).channel) void ipcRenderer.invoke('channel:view', { sessionId: id, viewing: v }).catch(() => {}); };
-  if (last.sessionId && last.sessionId !== sessionId && last.viewing) send(last.sessionId, false);
-  send(sessionId, viewing);
+  if (last.sessionId && last.sessionId !== sessionId && last.viewing && !_splitChannelViewed.has(last.sessionId)) sendChannelView(last.sessionId, false);
+  if (sessionId) sendChannelView(sessionId, viewing || _splitChannelViewed.has(sessionId));
+}
+window.__hubReportMemberChannelView = (sessionId, viewing) => {
+  if (!sessionId) return;
+  const want = !!viewing;
+  const had = _splitChannelViewed.has(sessionId);
+  if (want) _splitChannelViewed.add(sessionId); else _splitChannelViewed.delete(sessionId);
+  if (want === had) return;
+  const mainViewing = _channelViewReported.sessionId === sessionId && _channelViewReported.viewing;
+  sendChannelView(sessionId, want || mainViewing);
+};
+function openStructuredWorklog(sessionId) {
+  if (!sessionId || activeSessionId !== sessionId) return;
+  if (currentView !== 'pty') applyViewMode('pty');
+  terminalCache.get(sessionId)?._codexBackstage?.showWorklog?.();
+  rememberBackstageLayoutForSession(sessionId, 'pty');
+  syncBackstageButton();
+}
+async function openMainBackstage(sessionId) {
+  if (!sessionId || activeSessionId !== sessionId) return { ok: false };
+  const session = sessions.get(sessionId);
+  const plan = backstageMatrix.backstagePlan(session, channelUi.statusFor(session), { inBackstage: false });
+  if (plan.action === 'open-pty') {
+    const result = await openRealTerminalFromMenu(sessionId, 'pty');
+    if (activeSessionId !== sessionId) return { ok: false };
+    if (!result || result.ok === false) {
+      if (currentView === 'pty' && channelUi.statusFor(sessions.get(sessionId))?.channel === 'structured') {
+        applyViewMode('card', { remember: false });
+      }
+      syncBackstageButton();
+      return { ok: false, error: result?.error || result?.message || '没能打开真实终端' };
+    }
+    if (!result.deferred) terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+    noteBackstageOpen(sessionId);
+    rememberBackstageLayoutForSession(sessionId, 'pty');
+    syncBackstageButton();
+    return { ok: true, ...(result.deferred ? { deferred: true } : {}) };
+  }
+  if (plan.action === 'blocked') {
+    showToast(plan.blocked, 'info');
+    syncBackstageButton();
+    return { ok: false, blocked: true, error: plan.blocked };
+  }
+  applyViewMode('pty');
+  terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+  noteBackstageOpen(sessionId);
+  rememberBackstageLayoutForSession(sessionId, 'pty');
+  return { ok: true };
 }
 const _channelStateFetched = new Set();
 const backstageMenu = require('./backstage-menu').createBackstageMenu({ document,
@@ -2707,9 +2762,11 @@ const backstageMenu = require('./backstage-menu').createBackstageMenu({ document
     if (sessionSplit.isBackstage()) rememberBackstageLayoutForSession(activeSessionId, 'split');
   },
   onError: error => showToast((error && error.message) || '切换分屏布局失败，布局保持原样；可再试一次。', 'error'), // D34：布局切换失败只给不挡操作的报错提示
-  // 真实终端入口只在「⋯」里，且只有结构化会话有；其他会话返回空，菜单与原来一样。
+  // 结构化会话：「⋯」包含真实终端管理与「查看工作记录」入口；其他会话返回空，菜单与原来一样。
   terminalItems: () => { const s = sessions.get(activeSessionId); return backstageMatrix.terminalMenuItems(s, channelUi.statusFor(s)); },
   onTerminal: to => openRealTerminalFromMenu(activeSessionId, to),
+  canWorklog: () => backstageMatrix.sessionChannelClass(sessions.get(activeSessionId)) === 'structured',
+  onWorklog: () => openStructuredWorklog(activeSessionId),
 });
 const turnSpeedDisplay = require('./turn-speed-display').createTurnSpeedDisplay(document,
   id => sessions.get(id), () => sessionSplit?.focusedId() || activeSessionId);
@@ -5748,12 +5805,15 @@ document.addEventListener('click', (e) => {
       const id = activeSessionId;
       // 各整页视图都在 window 上登记了 __xxxHide（互相切换时用的就是它们）；会话自身不一定关得掉公司页，这里全部关掉。
       for (const key of Object.keys(window)) { if (/^__\w+Hide$/.test(key) && typeof window[key] === 'function') { try { window[key](); } catch { /* 页面已关 */ } } }
-      void Promise.resolve(selectSession(id)).then(() => { if (activeSessionId === id && currentView !== 'pty') { applyViewMode('pty'); noteBackstageOpen(id); rememberBackstageLayoutForSession(id, 'pty'); } syncBackstageButton(); }).catch(() => {});
+      void Promise.resolve(selectSession(id)).then(() => { if (activeSessionId === id && currentView !== 'pty') void openMainBackstage(id); else syncBackstageButton(); }).catch(() => {});
       return;
     }
-    applyViewMode(currentView === 'pty' ? 'card' : 'pty');
-    if (currentView === 'pty') noteBackstageOpen(activeSessionId);
-    rememberBackstageLayoutForSession(activeSessionId, currentView === 'pty' ? 'pty' : 'card');
+    if (currentView === 'pty') {
+      applyViewMode('card');
+      rememberBackstageLayoutForSession(activeSessionId, 'card');
+    } else {
+      void openMainBackstage(activeSessionId);
+    }
   } else if (btn) {
     noteBackstageOpen(activeSessionId, { ignored: btn.hidden ? 'button-hidden' : !activeSessionId ? 'no-session' : `page:${currentAppToolbarView()}` });
   }
@@ -6329,6 +6389,60 @@ async function ensureSessionKnown(sessionId) {
   try { const found = (await ipcRenderer.invoke('get-sessions')).find(item => item.id === sessionId); if (found) { sessions.set(sessionId, found); renderSessionList(); } } catch { /* 拿不到就按已关闭处理 */ }
   return sessions.has(sessionId);
 }
+// 群聊成员双屏按成员 ID 独立挂接/释放真实终端（覆盖 structured / legacy-pilot / pty 三类会话，保留群聊回合保护）。
+const _splitAttachedServe = new Set();
+const _splitAttachedRelay = new Set();
+window.__hubEnsureMemberRealTerminal = async sessionId => {
+  const session = sessionId && sessions.get(sessionId);
+  if (!session) throw new Error('成员会话尚未就绪，请重试');
+  const cls = backstageMatrix.sessionChannelClass(session);
+  if (cls === 'structured') {
+    const blocked = require('../core/session-channel-wiring').groupTurnTerminalBlock(session);
+    if (blocked) throw new Error(blocked);
+    const ch = channelUi.statusFor(session);
+    if (ch?.channel === 'pty' || ch?.channel === 'pty-attached') {
+      terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+      return { ok: true };
+    }
+    const result = await openRealTerminalFromMenu(sessionId, 'pty');
+    if (!result || result.ok === false) throw new Error(result?.error || result?.message || '没能打开成员真实终端');
+    if (result.deferred) return { ok: true, deferred: true };
+    terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+    return { ok: true };
+  }
+  if (cls === 'legacy-pilot') {
+    const targets = backstageMatrix.legacyTerminalTargets(session, true);
+    if (targets.serveTerminal) {
+      const cached = terminalCache.get(sessionId);
+      const terminal = cached?.terminal;
+      const result = await ipcRenderer.invoke('codeagent-serve:terminal', { sessionId, action: 'attach', cols: terminal?.cols, rows: terminal?.rows });
+      if (!result?.ok) throw new Error(result?.message || '成员终端连接失败');
+      _splitAttachedServe.add(sessionId);
+      cached?._codexBackstage?.showTerminal?.();
+      if (cached) loadGpuRenderer(cached);
+      return { ok: true };
+    }
+    if (targets.cardRelay) {
+      const cached = terminalCache.get(sessionId);
+      const result = await ipcRenderer.invoke('card-relay:terminal', { sessionId, action: 'attach' });
+      if (result && result.ok === false) throw new Error(result.message || '打开成员真实终端失败');
+      _splitAttachedRelay.add(sessionId);
+      cached?._codexBackstage?.showTerminal?.();
+      if (cached) loadGpuRenderer(cached);
+      return { ok: true, pending: !!result?.pending };
+    }
+  }
+  return { ok: true };
+};
+window.__hubReleaseMemberRealTerminal = sessionId => {
+  if (!sessionId) return;
+  if (_splitAttachedServe.delete(sessionId) && serveTerminalSession !== sessionId) {
+    void ipcRenderer.invoke('codeagent-serve:terminal', { sessionId, action: 'detach' }).catch(() => {});
+  }
+  if (_splitAttachedRelay.delete(sessionId) && cardRelaySession !== sessionId) {
+    void ipcRenderer.invoke('card-relay:terminal', { sessionId, action: 'detach' }).catch(() => {});
+  }
+};
 window.__hubOpenBackstage = async sessionId => {
   if (!sessionId || !(await ensureSessionKnown(sessionId))) return { ok: false };
   for (const key of Object.keys(window)) { if (/^__\w+Hide$/.test(key) && typeof window[key] === 'function') { try { window[key](); } catch { /* 页面已关 */ } } }
@@ -6336,10 +6450,31 @@ window.__hubOpenBackstage = async sessionId => {
   await selectSession(sessionId, { splitBypass: true });
   if (activeSessionId !== sessionId) return { ok: false };
   if (currentView !== 'pty') applyViewMode('pty');
+  const openedSession = sessions.get(sessionId);
+  let deferred = false;
+  if (openedSession && backstageMatrix.sessionChannelClass(openedSession) === 'structured') {
+    const ch = channelUi.statusFor(openedSession);
+    if (ch?.channel === 'structured') {
+      const blocked = require('../core/session-channel-wiring').groupTurnTerminalBlock(openedSession);
+      if (blocked) {
+        syncBackstageButton();
+        return { ok: false, error: blocked };
+      }
+      const takeover = await openRealTerminalFromMenu(sessionId, 'pty');
+      if (!takeover || takeover.ok === false) {
+        syncBackstageButton();
+        return { ok: false, error: takeover?.error || takeover?.message || '没能打开真实终端' };
+      }
+      deferred = !!takeover.deferred;
+      if (!deferred) terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+    } else if (ch?.channel === 'pty' || ch?.channel === 'pty-attached') {
+      terminalCache.get(sessionId)?._codexBackstage?.showTerminal?.();
+    }
+  }
   noteBackstageOpen(sessionId);
   rememberBackstageLayoutForSession(sessionId, 'pty');
   syncBackstageButton();
-  return { ok: currentView === 'pty' };
+  return { ok: currentView === 'pty', ...(deferred ? { deferred: true } : {}) };
 };
 // 跳转后台的状态点（renderer/backstage-jump.js）：只读会话表里已有的状态，不发 IPC；会话不在表里返回 null（已关闭）。
 window.__hubSessionRuntime = sessionId => {

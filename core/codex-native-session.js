@@ -1259,7 +1259,7 @@ class CodexNativeSession extends EventEmitter {
     const finish = () => {
       if (!isUnstartedRuntime(this.runtime)) this.apply({type:'disconnect',reason:'会话已关闭'});
       this.detach();
-      this.backstage.close();
+      if (!this._backstageDetached) this.backstage.close();
       this.emit('exit',{exitCode:0});
     };
     if (c && !c.closed && this.threadId) {

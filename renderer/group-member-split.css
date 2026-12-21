@@ -26,5 +26,7 @@
 .gms-member-view > .codex-native-controls { position:relative; flex:none; max-height:40%; overflow:auto; margin:0; }
 .gms-member-view .split-jump-latest { position:absolute; bottom:8px; left:50%; transform:translateX(-50%); z-index:68; }
 .gms-member-view .card-question-nav { bottom:16px; }
-.gms-member-view .split-history-status,.gms-error { padding:6px 10px; color:var(--text-primary); background:var(--bg-secondary); font-size:12px; }
+.gms-member-view .split-history-status,.gms-error { padding:6px 10px; color:var(--text-primary); background:var(--bg-secondary); font-size:12px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.gms-error[hidden] { display:none !important; }
+.gms-retry { padding:2px 8px; border:1px solid var(--accent-blue); background:transparent; color:var(--accent-blue); border-radius:4px; cursor:pointer; font-size:11px; }
 .gms-member-view .session-welcome-actions { grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); }

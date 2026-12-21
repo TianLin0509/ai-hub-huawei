@@ -1238,12 +1238,12 @@ class MeetingCompanion {
   }
   // 会话此刻实际是不是卡片（serve 起不来退回终端时就不是）：卡片附图，终端照旧按文件名。
   cardSession(sid) { const s = sid && this.deps.getSession?.(sid); return !!s && s.codeagentRunMode === 'serve'; }
-  async ensureLane(id, slot) {
+  async ensureLane(id, slot, { forceRotate = false } = {}) {
     const lane = this.lane(slot); let m = this.load(id);
     const picked = this.engineFor(m), model = picked.key, oldId = m[lane.sid];
     if (oldId && this.a.sessionBusy(oldId)) return null;
     // Bound native history, including question traffic. Keep three turns to amortize one skill warmup.
-    let rotate = this.shouldRotate(m, lane, model);
+    let rotate = !!(oldId && forceRotate) || this.shouldRotate(m, lane, model);
     // 旧会话关不掉时不无限开新终端（m2 互审 P1）：还活着的待关旧会话到上限就暂停换新会话，继续用当前会话；
     // 换引擎必须换会话，只能明确报错，让用户先点「再关一次」。
     if (rotate && slot === 'job') {
@@ -1304,6 +1304,35 @@ class MeetingCompanion {
     if (slot === 'job' && m[lane.agent]?.state === 'error') m[lane.prime] = true; // 问答会话从不预热（启动失败重试也不补发）
     this.save(m);
     return this.a.sessionBusy(sid) ? null : m;
+  }
+  // 点「后台」时若理解会话未起或已退出：复用既有 resumeSession / ensureLane 逻辑就地起一个，返回 sessionId。
+  async openSession(id) {
+    if (!id) throw new Error('请先开始或选择一场会议，再打开会议理解后台');
+    let m;
+    try { m = this.load(id); } catch { throw new Error('找不到这场会议记录，请刷新后重试'); }
+    if (m.sessionId && this.deps.getSession?.(m.sessionId)) return { ok: true, sessionId: m.sessionId };
+    let forceRotate = false;
+    if (m.sessionId && this.deps.getSessionMetadata?.(m.sessionId)) {
+      try {
+        await this.deps.resumeSession?.(m.sessionId);
+      } catch (err) {
+        const code = String(err?.code || '');
+        const msg = String(err?.message || err || '');
+        const nonRecoverableCodes = new Set(['FEATURE_ROUTE_UNAVAILABLE', 'API_GATEWAY_KEY_MISSING', 'AUTH_REQUIRED', 'auth_required', 'WELINK_AUTH_EXPIRED', 'EACCES', 'EPERM']);
+        // 账号、模型来源失效、登录、权限、未安装或网关类错误无法靠换会话解决，直接透传具体原因；仅对旧会话自身失效执行安全换新。
+        if (err?.notSent === true || nonRecoverableCodes.has(code)
+          || /未登录|登录|未安装|权限|额度|限流|401|403|429|api\s*key|gateway|网关|没有可用|已经不在了|模型来源用不了|重新选择/i.test(msg)) throw err;
+        forceRotate = true;
+      }
+      if (this.deps.getSession?.(m.sessionId)) return { ok: true, sessionId: m.sessionId };
+      forceRotate = true;
+    }
+    await this.ensureLane(id, 'job', { forceRotate });
+    m = this.load(id);
+    if (!m.sessionId || !this.deps.getSession?.(m.sessionId)) {
+      throw new Error(m.error || '会议理解会话暂时没能启动，请检查会议 AI 设置后重试');
+    }
+    return { ok: true, sessionId: m.sessionId };
   }
   // 一轮理解的输入（会议名、词库、当前纪要、本轮新增原话、截图索引、缺口）：CLI 写成 input 文件，接口直接放进提问。
   understandInput(m) {

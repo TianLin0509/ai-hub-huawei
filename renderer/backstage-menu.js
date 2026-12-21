@@ -2,13 +2,14 @@
 
 // 点了交给 onTerminal(to)。老接口 canForcePty / onForcePty（设计修订 6 K6）仍兼容：没给 terminalItems 时用它们。
 function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onError, canForcePty = () => false, onForcePty = () => {},
-  terminalItems = null, onTerminal = null }) {
+  terminalItems = null, onTerminal = null, canWorklog = () => false, onWorklog = null }) {
   const root = doc.getElementById('backstage-control');
   const button = doc.getElementById('btn-backstage');
   const trigger = doc.getElementById('btn-backstage-menu');
   const menu = doc.getElementById('backstage-menu');
   const forceItem = menu.querySelector('[data-backstage-action="force-pty"]');
   const altItem = menu.querySelector('[data-backstage-action="terminal-alt"]');
+  const worklogItem = menu.querySelector('[data-backstage-action="worklog"]');
   const items = [...menu.querySelectorAll('[data-backstage-layout]')];
   let busy = false;
   function currentTerminalItems(visible) {
@@ -56,7 +57,9 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
     const terminal = currentTerminalItems(visible);
     paintItem(forceItem, terminal[0] || null);
     paintItem(altItem, terminal[1] || null);
-    root.dataset.realTerminal = terminal.length ? '1' : '';
+    const showWorklog = !!(visible && typeof canWorklog === 'function' && canWorklog());
+    if (worklogItem) worklogItem.hidden = !showWorklog;
+    root.dataset.realTerminal = (terminal.length || showWorklog) ? '1' : '';
     if (!visible) close();
   }
   // 2026-12-06 起「后台」在输入框下方工具行里（renderer.js dockSessionControls）：那一行可横向滚动、会裁掉绝对定位的子元素，
@@ -105,6 +108,13 @@ function createBackstageMenu({ document: doc, isSplit, onSingle, onSplit, onErro
       if (typeof onTerminal === 'function' && typeof terminalItems === 'function') await onTerminal(node.dataset.to || 'pty');
       else await onForcePty();
     } catch (error) { onError(error); }
+    finally { sync(!root.hidden); }
+  });
+  worklogItem?.addEventListener('click', async () => {
+    if (worklogItem.disabled || worklogItem.getAttribute?.('aria-disabled') === 'true') return;
+    close();
+    try { await onWorklog?.(); }
+    catch (error) { onError(error); }
     finally { sync(!root.hidden); }
   });
   // 点外部收起：用捕获阶段——输入框条会拦下冒泡的点击，「后台」挪进输入框工具行后，点输入框别处也要能收起。

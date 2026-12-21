@@ -1448,6 +1448,12 @@ ${data?.reason || ''}`);
     },
     emptyText: '这个分身还没有后台会话：有新消息要它处理时会自动起会话，到时就能跳过去看。',
     reopen: () => open(),
+    // 会话未起或已退出：复用分身既有拉起逻辑就地起一个再进真实终端。
+    recreate: async () => {
+      if (!sel || sel === 'all') throw new Error('请先选中一个分身，再打开它的后台终端');
+      const r = await call('open-session', { avatarId: sel });
+      return r?.sessionId || '';
+    },
   });
   ipcRenderer.on?.('avatar:changed', onChanged);
   ipcRenderer.on?.('company-assistant:changed', onAssistantChanged);

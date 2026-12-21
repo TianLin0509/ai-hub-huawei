@@ -86,6 +86,12 @@ function createMeetingLayout({ document, window, ipcRenderer, closeOtherPanels, 
     emptyText: '这场会议还没有理解会话：会议 AI 起来后才有后台可看。',
     closedText: '理解会话已休眠或已关闭，后台打不开。点「会议理解」页签的「更新」或等下一轮自动理解，会重新建会话；也可在会议页右栏「本场」点「打开理解会话」重开。',
     reopen: () => open(),
+    recreate: async () => {
+      const mid = meeting.currentState?.()?.meeting?.id || '';
+      if (!mid) throw new Error('请先开始或选择一场会议，再打开会议理解后台');
+      const r = await call('meeting-open-session', { id: mid });
+      return r?.sessionId || '';
+    },
   });
   document.addEventListener('click', e => {
     if (!e.target.closest('#btn-company-meeting') && e.target.closest('#scene-rail button')) close();

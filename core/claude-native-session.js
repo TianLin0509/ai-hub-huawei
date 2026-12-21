@@ -1856,7 +1856,7 @@ class ClaudeNativeSession extends EventEmitter {
         if (record.status === 'queued' || record.status === 'submitting') record.reject(protocolError('Claude session closed', 'CLAUDE_CLOSED'));
       }
       if (this.client) await this.client.close();
-      this.backstage.close();
+      if (!this._backstageDetached) this.backstage.close();
       if (this.lease) { ownership.releaseThread(this.lease); this.lease = null; }
       // A shutdown waiter may attach after the child already crashed (or
       // before startup). Do not wait for another impossible OS exit event.

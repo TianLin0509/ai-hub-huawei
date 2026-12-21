@@ -146,6 +146,9 @@ if (typeof document !== 'undefined') (function () {
         running: session => ['running','waiting'].includes(memberRuntimeState(session)) || session?.status === 'working'
           || (session?.agentRuntime === 'pty' && memberRuntimeState(session) === 'starting'),
         createView: (sid, panel) => createSecondarySessionView(sid, panel, { groupMember: true }),
+        openRealTerminal: sid => window.__hubEnsureMemberRealTerminal(sid),
+        releaseRealTerminal: sid => window.__hubReleaseMemberRealTerminal?.(sid),
+        reportChannelView: (sid, viewing) => window.__hubReportMemberChannelView?.(sid, viewing),
         async resume(sid) { const result = await window.resumeDormantSession(sid); if (!result) throw new Error('未能恢复成员，请查看占用或连接提示'); },
         async stop(sid) {
           const session = sessions.get(sid);

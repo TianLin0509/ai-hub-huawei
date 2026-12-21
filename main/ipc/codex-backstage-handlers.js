@@ -14,7 +14,7 @@ const exportChunkText = text => text.isWellFormed() ? text : '[UTF-16 JSON] '+JS
 
 function registerCodexBackstageIpc(ipcMain, { sessionManager }) {
   function nativeFor(sessionId) {
-    const native = sessionManager.getNativeSession?.(sessionId) || sessionManager.getNativeCodex?.(sessionId) || sessionManager.getNativeClaude?.(sessionId);
+    const native = sessionManager.getBackstageReader?.(sessionId) || sessionManager.getNativeSession?.(sessionId) || sessionManager.getNativeCodex?.(sessionId) || sessionManager.getNativeClaude?.(sessionId);
     if (!native?.readBackstage) throw new Error('当前会话没有原生后台记录');
     return native;
   }
@@ -30,7 +30,7 @@ function registerCodexBackstageIpc(ipcMain, { sessionManager }) {
     try {
       const native = nativeFor(payload.sessionId);
       const provider = native.options?.kind && require('../../core/acp-profiles').isAcpKind(native.options.kind)
-        ? native.label : sessionManager.getNativeClaude?.(payload.sessionId) === native ? 'Claude' : 'Codex';
+        ? native.label : (native.isClaude || sessionManager.getNativeClaude?.(payload.sessionId) === native) ? 'Claude' : 'Codex';
       const { dialog, shell } = require('electron');
       const selected = await dialog.showSaveDialog({ title:`导出 ${provider} 原始记录`,
         defaultPath:`${provider.toLowerCase()}-backstage-${new Date().toISOString().slice(0,10)}.txt`,

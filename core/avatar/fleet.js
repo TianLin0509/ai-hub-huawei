@@ -1641,6 +1641,22 @@ class FleetService {
     void this.tick(); return this.status();
   }
   sessionOf(avatarId) { const owner = this.need(), id = this.state(owner, avatarId).session?.id; return { ok: true, sessionId: id && this.sessions.alive(id) ? id : '' }; }
+  async openSession(avatarId) {
+    const owner = this.need(), epoch = this.accountEpoch;
+    const { av } = this.find(owner, avatarId), st = this.state(owner, avatarId);
+    const existing = st.session?.id;
+    if (existing && this.sessions.alive(existing)) return { ok: true, sessionId: existing };
+    this.writeRules(owner, av, st);
+    const dir = this.work(owner, avatarId);
+    const session = await this.sessions.ensure(av, st.session, dir, this.runOptions(owner, dir));
+    if (!this.current(owner, epoch) || !this.exists(owner, avatarId)) {
+      await this.sessions.close(session.id).catch(() => {});
+      throw new Error('账号或分身状态已变化，请重试');
+    }
+    this.mutate(owner, avatarId, now => { if (now.session?.id !== session.id) now.session = session; now.lastError = ''; });
+    this.changed();
+    return { ok: true, sessionId: session.id };
+  }
 
   targets({ refresh = false, force = false } = {}) {
     // 群/人名单来自助理的 WeLink 消息快照（2026-11-20：群友截图「还没读到群，请稍等」一直不变）。

@@ -27,17 +27,23 @@ test('分类：channelPrimary=structured 才是结构化；codeagentRunMode=serv
   assert.equal(matrix.sessionChannelClass(null), null);
 });
 
-test('点「后台」：纯 PTY 与旧试点按钮文案与原来逐字一致；结构化是纯视图（卡片 ⇄ 工作记录），不交接', () => {
+test('点「后台」：三类会话按钮文案均保持「后台」不变；结构化会话点「后台」默认立即打开真实终端（群聊回答中受保护）', () => {
   for (const s of [...SESSIONS.pty, ...SESSIONS.pilot]) {
     assert.deepEqual(matrix.backstagePlan(s, statusOf(s), { inBackstage: false }), { action: 'toggle', title: '查看后台输出', pressed: false, label: '' }, s.id);
     assert.deepEqual(matrix.backstagePlan(s, statusOf(s), { inBackstage: true }), { action: 'toggle', title: '返回卡片视图', pressed: true, label: '' }, s.id);
   }
   for (const s of SESSIONS.structured) {
     const out = matrix.backstagePlan(s, statusOf(s), { inBackstage: false });
-    assert.equal(out.action, 'toggle', s.id);
-    assert.match(out.title, /不交接/);
-    assert.equal(matrix.backstagePlan(s, statusOf(s), { inBackstage: true }).label, '卡片');
+    assert.equal(out.action, 'open-pty', s.id);
+    assert.equal(out.label, '', '结构化卡片态按钮文案保持「后台」不变');
+    assert.match(out.title, /立即打开真实终端/);
+    assert.equal(matrix.backstagePlan(s, statusOf(s), { inBackstage: true }).label, '', '已在后台按钮文案仍保持「后台」不变');
   }
+  // 群聊成员回合进行中：不打断回合，返回 blocked 与说明
+  const busyGroupMember = { id: 'gm1', kind: 'claude', channelPrimary: 'structured', runtimeBackend: 'claude-stream-json', meetingId: 'm1', groupChatMember: true, nativeRuntime: { state: 'running', startedAt: Date.now() } };
+  const blocked = matrix.backstagePlan(busyGroupMember, statusOf(SESSIONS.structured[0]), { inBackstage: false });
+  assert.equal(blocked.action, 'blocked');
+  assert.ok(blocked.blocked);
 });
 
 test('旧试点终端接线：Lite 看后台接 serve 终端、卡片接力看后台接 card-relay；纯 PTY 与结构化都不接', () => {

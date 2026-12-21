@@ -557,19 +557,20 @@ function deriveChannelDecisions(state) {
   return cards;
 }
 
-// 后台按钮（取代旧的「后台 = 接管」）：
-// 结构化会话点「后台」= 纯视图开关（卡片 ⇄ 后台工作记录），0 等待、不交接、不起进程；真实终端只从「⋯」菜单进。
-// 真实终端开着时按钮同样只切视图（卡片 ⇄ 真实终端），永不收终端、不打断回合。
-// 返回 { action, title, pressed, label }：action 恒为 'toggle'。label 为空表示按钮文字保持「后台」（纯终端会话行为不变）。
+// 后台按钮（2026-12-21 新口径，替代设计 v2 §2.3 约束）：
+// 所有「后台」按钮点击默认立即打开对应真实终端；按钮文案始终保持「后台」不变（label 为空）。
+// 结构化会话在卡片里点「后台」→ 触发打开真实终端（open-pty）；真实终端已开着时点 = 切视图（卡片 ⇄ 真实终端），永不收终端、不打断回合；
+// 结构化会话的「工作记录」保留在「⋯」菜单（「查看工作记录」）与终端顶部切换条。
 function backstageClickAction(ch, { inBackstage = false } = {}) {
   const plain = { action: 'toggle', title: inBackstage ? '返回卡片视图' : '查看后台输出', pressed: inBackstage, label: '' };
   if (!ch || !ch.channel) return plain;
-  if (ch.channel === 'structured' || ch.busy) {
-    return { action: 'toggle', pressed: inBackstage, label: inBackstage ? '卡片' : '',
-      title: inBackstage ? '回到卡片（同一份记录，不交接）' : '查看后台工作记录（同一份记录，不交接）' };
+  if (ch.channel === 'structured') {
+    if (inBackstage) return { action: 'toggle', pressed: true, label: '', title: '回到卡片视图' };
+    if (ch.busy) return { action: 'toggle', pressed: false, label: '', title: '正在打开真实终端…' };
+    return { action: 'open-pty', pressed: false, label: '', title: '立即打开真实终端' };
   }
-  if (!inBackstage) return { action: 'toggle', title: '回到真实终端（一直开着，切换不等待）', pressed: false, label: '终端' };
-  return { action: 'toggle', title: '回到卡片（真实终端保持开着，不打断）', pressed: true, label: '卡片' };
+  if (!inBackstage) return { action: 'toggle', title: '回到真实终端（一直开着，切换不等待）', pressed: false, label: '' };
+  return { action: 'toggle', title: '回到卡片（真实终端保持开着，不打断）', pressed: true, label: '' };
 }
 
 // 「⋯」菜单里的真实终端入口：结构化时「打开真实终端」；登记了本轮结束后打开时给「取消」和「立即打开」；

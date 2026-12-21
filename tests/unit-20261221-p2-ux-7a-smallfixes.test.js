@@ -83,7 +83,7 @@ test('S4：「问一下」快捷问题即点即发，且接入主输入框回车
   assert.match(src, /enterKey\.isSendKey\(event,\s*enterMode\(\)\)/);
 });
 
-test('S6：业务页「后台」按钮健康态一步直达，异常态照旧弹自检诊断面板', async () => {
+test('S6（12-21 新口径）：业务页「后台」按钮无论健康、报错、等待还是卡住均一步直达真实终端', async () => {
   const bs = require('../renderer/backstage-jump');
   bs._reset();
   const opened = [];
@@ -95,17 +95,25 @@ test('S6：业务页「后台」按钮健康态一步直达，异常态照旧弹
     querySelectorAll: () => [],
     createElement: () => ({ id: '', className: '', innerHTML: '', style: {}, dataset: {}, setAttribute() {}, addEventListener() {}, remove() {} }),
   };
+  const states = {
+    's-ok': { state: 'running', lastOutputAt: Date.now() - 1000 },
+    's-err': { state: 'failed', lastOutputAt: Date.now() - 5000 },
+    's-wait': { state: 'waiting', lastOutputAt: Date.now() - 5000 },
+    's-stuck': { state: 'running', lastOutputAt: Date.now() - 180000 },
+  };
   const win = {
     innerWidth: 1440, innerHeight: 900, setInterval: () => 1, clearInterval() {},
-    __hubSessionRuntime: id => (id === 's-ok' ? { state: 'running', lastOutputAt: Date.now() - 1000 } : null),
+    __hubSessionRuntime: id => states[id] || null,
     __hubOpenBackstage: async id => { opened.push(id); return { ok: true }; },
   };
   bs.installBackstageJump({ document: doc, window: win });
-  bs.registerBackstageSource('assistant', { label: '助理', reopen() {}, diagnose: () => ({ error: '', capability: { codeagent: true, api: false } }) });
-  const btn = { dataset: { hubBackstage: 's-ok', hubBackstageFrom: 'assistant' }, isConnected: true, getBoundingClientRect: () => ({ top: 40, bottom: 64, right: 900 }) };
-  clickHandler({ target: { closest: sel => (sel === '[data-hub-backstage]' ? btn : null) }, preventDefault() {}, stopPropagation() {} });
+  bs.registerBackstageSource('assistant', { label: '助理', reopen() {}, diagnose: () => ({ error: 'mock error', capability: { codeagent: true, api: false } }) });
+  for (const sid of ['s-ok', 's-err', 's-wait', 's-stuck']) {
+    const btn = { dataset: { hubBackstage: sid, hubBackstageFrom: 'assistant' }, isConnected: true, getBoundingClientRect: () => ({ top: 40, bottom: 64, right: 900 }) };
+    clickHandler({ target: { closest: sel => (sel === '[data-hub-backstage]' ? btn : null) }, preventDefault() {}, stopPropagation() {} });
+  }
   await new Promise(r => setTimeout(r, 80));
-  assert.deepEqual(opened, ['s-ok'], '健康态点一次直接进入后台，不弹拦截窗');
+  assert.deepEqual(opened, ['s-ok', 's-err', 's-wait', 's-stuck'], '健康/报错/等待/卡住四态全部点一次直接进真实终端，不弹拦截窗');
   bs._reset();
 });
 

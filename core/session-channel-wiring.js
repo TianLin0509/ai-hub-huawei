@@ -289,11 +289,22 @@ const methods = {
     controller.onStructuredExit(id, { reason, dead: true, pid: pid || null }).catch(error => console.warn('[channel] fallback failed:', id, error.message));
   },
 
+  // 释放为冷接管保留的只读后台记录源（关闭底层 store 并从缓存移除，防止句柄/内存泄漏）。
+  _releaseBackstageReader(sessionId) {
+    const prev = this._channelBackstageReaders?.get(sessionId);
+    if (!prev) return;
+    this._channelBackstageReaders.delete(sessionId);
+    try { prev.close?.(); } catch { /* 已关闭 */ }
+  },
+
   _channelForget(sessionId, entry) {
+    const keepingSwitch = entry?.suspendReason === 'channel-switch' || (entry?.channelSwitch && !entry.closeRequestedAt);
+    const keepingRestart = !entry?.closeRequestedAt && ['account-switch', 'restart'].includes(entry?.suspendReason) && this._channelController?.isRestarting?.(sessionId);
+    if (!keepingSwitch && !keepingRestart) this._releaseBackstageReader(sessionId);
     if (!this._channelController?.has(sessionId)) return;
-    if (entry?.suspendReason === 'channel-switch' || (entry?.channelSwitch && !entry.closeRequestedAt)) return;
+    if (keepingSwitch) return;
     // 原地重启（换号、带参数重启）经休眠：控制器状态与待发箱保留，恢复后由 _registerChannel 的已有状态分支接上。
-    if (!entry?.closeRequestedAt && ['account-switch', 'restart'].includes(entry?.suspendReason) && this._channelController.isRestarting?.(sessionId)) {
+    if (keepingRestart) {
       (this._channelRestartKept ||= new Set()).add(sessionId);
       return;
     }
@@ -357,6 +368,29 @@ const methods = {
     const killablePids = [...roots.map(item => item.pid), ...pidInfo.unverifiedPids];
     const registered = new Map(roots.map(item => [item.pid, item.birth]));
     this._channelResumeMeta ||= new Map();
+    this._channelBackstageReaders ||= new Map();
+    if (s.pty && typeof s.pty.readBackstage === 'function' && s.pty.backstage && typeof s.pty.backstage.read === 'function') {
+      // 剥离只读后台记录源使其独立于即将关闭的原生会话对象（Codex / Claude / ACP 均在 kill/close 中关 backstage）。
+      this._releaseBackstageReader(sessionId);
+      const store = s.pty.backstage;
+      s.pty._backstageDetached = true;
+      let closed = false;
+      this._channelBackstageReaders.set(sessionId, {
+        options: s.pty.options ? { ...s.pty.options } : {},
+        label: s.pty.label || '',
+        isClaude: s.info?.runtimeBackend === 'claude-stream-json',
+        readBackstage: options => store.read(options),
+        async prepareBackstageExport() {
+          let page;
+          do { page = store.read({ history: true, limit: 1 }); await new Promise(resolve => setImmediate(resolve)); } while (page?.historyMore);
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          try { store.close?.(); } catch { /* 已关闭 */ }
+        },
+      });
+    }
     this._noteChannelNativeEpoch(sessionId, s.info?.nativeRuntime);
     this._channelResumeMeta.set(sessionId, require('./session-capabilities').buildSessionResumeMeta({ ...s.info }));
     if (typeof s._cancelPendingLaunchEnter === 'function') s._cancelPendingLaunchEnter();
@@ -481,6 +515,7 @@ const methods = {
       throw Object.assign(new Error('目标通道启动失败：' + (fresh?.message || fresh?.error || '会话未打开')), { code: 'channel-start-failed' });
     }
     this._channelResumeMeta?.delete(sessionId);
+    if (channel === 'structured') this._releaseBackstageReader(sessionId);
     return this.sessions.get(sessionId).pty;
   },
 

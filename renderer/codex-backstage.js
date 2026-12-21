@@ -29,7 +29,7 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
   const compatibility = make('span','cb-compat');compatibility.hidden=true;
   // 真实终端开着（pty / pty-attached）时切到终端画面，顶部一行写状态；收起后回到原来的记录视图。
   const channelLabel = make('span','cb-channel-label');channelLabel.hidden=true;channelLabel.setAttribute('role','status');
-  let channelSession=false,channelForcedLegacy=false,channelPriorMode='readable';
+  let channelSession=false,channelForcedLegacy=false,channelPriorMode='readable',channelWasPty=false;
   const channelMessage=text=>String(text||'后台记录读取失败').replace(/[；;]\s*可切换[“"]?原终端[”"]?.*$/,'')+'；可以在「后台」旁的「⋯」里选「打开真实终端」看真实终端。';
   toolbar.append(heading,channelLabel,tabs,appearance,size,compatibility,exportButton);
   const area = make('div','cb-area');
@@ -199,16 +199,22 @@ function createCodexBackstage({ document:doc, ipcRenderer, sessionId, getSession
     updateStatus,
     setChannel(ch={}){
       const pty=ch.channel==='pty'||ch.channel==='pty-attached';
+      const enteredPty=pty&&!channelWasPty;
+      const leftPty=!pty&&channelWasPty;
+      channelWasPty=pty;
       channelSession=!!ch.channel;
       root.dataset.channel=ch.channel?(pty?'pty':'structured'):'';
-      legacy.hidden=channelSession;
+      legacy.hidden=channelSession&&!pty;
+      legacy.textContent=channelSession&&pty?'真实终端':'原终端';
       channelLabel.hidden=!pty;
       const label=pty?String(ch.text||'真实终端已打开'):'';
       if(pty&&channelLabel.textContent!==label)channelLabel.textContent=label;
-      if(pty&&mode!=='legacy'){channelPriorMode=mode;channelForcedLegacy=true;changeView('legacy');}
-      else if(!pty&&channelForcedLegacy&&ch.channel==='structured'&&!ch.busy){channelForcedLegacy=false;changeView(channelPriorMode);}
+      if(enteredPty&&mode!=='legacy'){channelPriorMode=mode;channelForcedLegacy=true;changeView('legacy');}
+      else if(!pty&&channelForcedLegacy&&ch.channel==='structured'&&!ch.busy&&(leftPty||mode==='legacy')){channelForcedLegacy=false;changeView(channelPriorMode);}
       else if(channelSession&&!pty&&mode==='legacy'&&!channelForcedLegacy)changeView('readable');
     },
+    showWorklog(){changeView('readable');},
+    showTerminal(){if(!channelSession||root.dataset.channel==='pty')changeView('legacy');},
     stats(){return{readCount,paintCount,entries:nodes.size,mode,visible,followBottom,revision};},
     dispose(){dead=true;visible=false;clearTimeout(timer);clearTimeout(statusTimer);cancelAnimationFrame(resizeFrame);ro.disconnect();doc.removeEventListener('visibilitychange',visibility);detailDialog?.close();root.remove();host?.classList.remove('codex-backstage-enabled','codex-backstage-legacy','cb-native-engaged');},
   };

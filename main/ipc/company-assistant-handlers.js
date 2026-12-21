@@ -191,8 +191,8 @@ function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = n
       return { ok: true, ppt: await service.ppt.refresh({ force: true }) };
     },
     // 「打开会话」：助理会话关着就先按原生身份恢复，再交给界面选中。
-    'open-session': async () => {
-      const id = await service.ensureSession();
+    'open-session': async request => {
+      const id = await service.ensureSession(request || {});
       return { ok: true, sessionId: id };
     },
     // 「重开助理会话」（v3.1.1，助理页「会话工具：未接上」旁的按钮）：按原会话重新启动，重新挂上会话工具。

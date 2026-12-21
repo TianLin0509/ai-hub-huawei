@@ -2985,29 +2985,38 @@ class CompanyAssistant {
     if (!this.deps.closeSession || !this.deps.getSession(id)) return;
     Promise.resolve().then(() => this.deps.closeSession(id)).catch(error => console.warn('[company-assistant] close session', error.message));
   }
-  // 「打开助理会话」：看最近答过的那个；还没有就开一个（之后的提问照样各用新会话）。
-  async ensureSession() {
+  async ensureSession(opts = {}) {
     this.prepareWorkspace();
     if (this.toolsReady) await this.toolsReady;
-    const id = this.lastSessions.chat || this.state().sessionId;
+    const lane = ['ppt', 'pptMake', 'pptImgtext'].includes(opts?.lane) ? opts.lane : 'chat';
+    const toolset = lane === 'chat' ? 'desk' : 'ppt';
+    const featureAgent = opts?.featureAgent || (lane === 'pptMake' ? 'pptMake' : lane === 'pptImgtext' ? 'pptImgtext' : lane === 'ppt' ? 'ppt' : 'assistant');
+    const requestedId = typeof opts?.sessionId === 'string' ? opts.sessionId.trim() : '';
+    const sameFeature = sid => {
+      if (!sid) return false;
+      const rec = this.pool.get(sid) || this.restorable?.get(sid) || this.deps.getSession?.(sid) || this.deps.getSessionMetadata?.(sid);
+      return !rec?.featureAgent || rec.featureAgent === featureAgent;
+    };
+    const lastId = this.lastSessions[lane] || (lane === 'chat' ? this.state().sessionId : '');
+    const id = requestedId || (sameFeature(lastId) ? lastId : '');
     // 恢复或沿用的会话放回会话池（工具身份按原来的工具组）并纳入「答完留着」的空闲回收与关助理时的收尾（复审#2）。
     const adopt = sid => {
-      if (!this.pool.has(sid)) this.pool.set(sid, this.restorable?.get(sid) || { toolset: 'desk', featureAgent: 'assistant', toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor('desk'), createdAt: this.now() });
+      if (!this.pool.has(sid)) this.pool.set(sid, this.restorable?.get(sid) || { toolset, featureAgent, toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor(toolset), createdAt: this.now() });
       this.restorable?.delete(sid);
-      this.keepLast('chat', sid);
+      this.keepLast(lane, sid);
       return sid;
     };
     if (id && this.deps.getSession(id)) return adopt(id);
     if (id && this.deps.getSessionMetadata?.(id)) {
       const hadPool = this.pool.has(id);
-      if (!hadPool) this.pool.set(id, this.restorable?.get(id) || { toolset: 'desk', featureAgent: 'assistant', toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor('desk'), createdAt: this.now() });
+      if (!hadPool) this.pool.set(id, this.restorable?.get(id) || { toolset, featureAgent, toolsVersion: this.state().toolsVersion, cwd: this.workspaceFor(toolset), createdAt: this.now() });
       try { await this.deps.resumeSession(id); } catch { /* 恢复不了就新开 */ }
       if (this.deps.getSession(id)) return adopt(id);
       if (!hadPool) this.pool.delete(id);
     }
-    const fresh = await this.takeSession('desk');
-    this.keepLast('chat', fresh);
-    this.saveState({ sessionId: fresh, toolsVersion: TOOLS_VERSION });
+    const fresh = await this.takeSession(toolset, featureAgent);
+    this.keepLast(lane, fresh);
+    if (lane === 'chat') this.saveState({ sessionId: fresh, toolsVersion: TOOLS_VERSION });
     return fresh;
   }
 

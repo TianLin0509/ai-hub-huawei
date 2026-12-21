@@ -7,6 +7,7 @@ function createMeetingHandlers(service) {
   const caption = () => (m.caption ||= new (require('./meeting-caption').MeetingCaption)(m));
   return {
     'meeting-status': r => { m.start(); return m.status(r.id, r.since || null); }, // since：页面手里那一版，对得上只回增量
+    'meeting-open-session': r => m.openSession(r?.id),
     'meeting-health': r => m.health.snapshot(r?.id),
     // 采集类请求记下发起页面：页面崩溃、关闭或整页重新载入时，这场会议收成「已中断」，重开会议页能接着录或查看（R51）。
     'meeting-start': async (r, event) => { const meeting = m.create(r); m.bindOwner(meeting.id, event?.sender); return { ok: true, meeting, diskWarning: await m.recording.diskWarning() }; },

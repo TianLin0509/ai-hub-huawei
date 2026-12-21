@@ -417,24 +417,24 @@ test('needsTerminal 也可由 channel-state 带来（合同 {text,at}）：重�
   assert.equal(deriveChannelDecisions(store.get('s'))[0].done, '已在终端里接管');
 });
 
-test('「后台」恒为纯视图开关——结构化时卡片 ⇄ 工作记录，真实终端开着时卡片 ⇄ 真实终端，永不收终端', () => {
+test('「后台」新口径（2026-12-21）：结构化卡片点「后台」立即打开真实终端（open-pty），按钮文案保持「后台」不变；已在后台回卡片永不收终端', () => {
   const { backstageClickAction } = require('../renderer/channel-status.js');
   const store = createChannelStateStore();
   const pick = (ev, inBackstage) => { store.apply({ sessionId: 's', phase: 'active', ...ev }); return backstageClickAction(deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: NOW }), { inBackstage }).action; };
   assert.equal(backstageClickAction(deriveChannelStatus({ kind: 'claude' }, null, { now: NOW }), { inBackstage: false }).action, 'toggle', '非受管会话照旧');
-  assert.equal(pick({ channel: 'structured', deferredTo: null }, false), 'toggle', '卡片里点 = 看后台工作记录，不交接');
+  assert.equal(pick({ channel: 'structured', deferredTo: null }, false), 'open-pty', '卡片里点 = 立即打开真实终端');
   assert.equal(pick({ channel: 'structured', deferredTo: null }, true), 'toggle', '已在后台（看工作记录）时点 = 回卡片');
-  assert.equal(pick({ channel: 'structured', deferredTo: 'pty' }, true), 'toggle', '⋯ 里登记的延后不改变后台按钮');
+  assert.equal(pick({ channel: 'structured', deferredTo: 'pty' }, true), 'toggle', '⋯ 里登记的延后不改变回卡片');
   assert.equal(pick({ channel: 'pty', deferredTo: null }, true), 'toggle', '真实终端里点 = 回卡片，终端保持开着');
-  assert.equal(pick({ channel: 'pty-attached', deferredTo: null }, false), 'toggle', '在卡片里点 = 回到真实终端');
+  assert.equal(pick({ channel: 'pty-attached', deferredTo: null }, false), 'toggle', '真实终端已开着，在卡片里点 = 回到真实终端');
   assert.equal(pick({ channel: 'pty', deferredTo: 'structured' }, true), 'toggle', '排队 / 延后中也只切视图');
-  assert.equal(pick({ channel: 'structured', phase: 'handing-off' }, false), 'toggle', '交接中只切视图');
+  assert.equal(pick({ channel: 'structured', phase: 'handing-off' }, false), 'toggle', '交接中不重复发起交接，只切视图看进度');
   const label = (ev, inBackstage) => { store.apply({ sessionId: 's', phase: 'active', deferredTo: null, ...ev }); return backstageClickAction(deriveChannelStatus({ channelPrimary: 'structured' }, store.get('s'), { now: NOW }), { inBackstage }).label; };
-  assert.equal(label({ channel: 'structured' }, false), '', '卡片里仍写「后台」');
-  assert.equal(label({ channel: 'structured' }, true), '卡片');
-  assert.equal(label({ channel: 'pty' }, true), '卡片');
-  assert.equal(label({ channel: 'pty' }, false), '终端');
-  assert.equal(label({ channel: 'pty', deferredTo: 'structured' }, true), '卡片');
+  assert.equal(label({ channel: 'structured' }, false), '', '卡片里保持「后台」');
+  assert.equal(label({ channel: 'structured' }, true), '', '已在后台仍保持「后台」');
+  assert.equal(label({ channel: 'pty' }, true), '', '真实终端里保持「后台」');
+  assert.equal(label({ channel: 'pty' }, false), '', '真实终端已开在卡片里保持「后台」');
+  assert.equal(label({ channel: 'pty', deferredTo: 'structured' }, true), '', '延迟收起时仍保持「后台」');
   assert.equal(backstageClickAction(deriveChannelStatus({ kind: 'claude' }, null, { now: NOW }), { inBackstage: true }).label, '', '纯终端会话按钮文字不变');
 });
 

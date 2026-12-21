@@ -301,7 +301,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const peek = running && readPages.length ? `<div class="pptw-ai-peek"><small>AI 刚读过的页</small><div>${readPages.slice(-6).map(p => `<span class="pptw-preview" data-ppt-thumb="${esc(p.id)}" title="${esc(p.name)} · 第 ${esc(p.page)} 页">${previewHtml(p, '')}</span>`).join('')}</div></div>` : '';
     // 降级提示（AG 审查）：已改用 X，原因 Y，旁边「改回」；下一次先用接口 + 工具。
     const runtimeNote = ai.chat?.runtimeNotice ? `<p class="pptw-ai-runtime"><small>${esc(ai.chat.runtimeNotice)}</small> <button type="button" class="pptw-btn ghost sm" data-ppt="revert-runtime">改回接口 + 工具</button></p>` : '';
-    const sessionLink = ai.chat?.sessionId ? `<div class="pptw-ai-session">${backstage.backstageButtonHtml({ sessionId: ai.chat.sessionId, from: 'ppt' })}<button type="button" class="pptw-btn sec sm" data-ppt="ai-session">查看会话</button></div>` : '';
+    const sessionLink = `<div class="pptw-ai-session">${backstage.backstageButtonHtml({ sessionId: ai.chat?.sessionId || '', from: 'ppt' })}${ai.chat?.sessionId ? '<button type="button" class="pptw-btn sec sm" data-ppt="ai-session">查看会话</button>' : ''}</div>`;
     if (ai.state === 'done') {
       const emptyMsg = noSearch
         ? '助理这一轮没有实际去翻素材库（有时把简短关键词误认成了提问）。点右上角「再让 AI 找一次」，或直接看下方关键词命中。'
@@ -380,7 +380,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const waitedSec = waiting && job.askedAt ? Math.max(0, Math.round((Date.now() - job.askedAt) / 1000)) : 0;
     const waitNote = waiting && job.askedAt ? `<span data-ppt-agent-waited>已等 ${waitedSec >= 60 ? Math.floor(waitedSec / 60) + ' 分 ' : ''}${waitedSec % 60} 秒</span>` : '';
     const waitActions = waiting ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-fallback">不等了，导出纯文字识别版 PPT</button><button type="button" class="pptw-btn sec" data-ppt="conversion-stop">停止 CodeAgent</button>' : '';
-    const backstageBtn = job.sessionId ? backstage.backstageButtonHtml({ sessionId: job.sessionId, from: 'ppt-imgtext', label: '查看后台会话' }) : '';
+    const backstageBtn = (job && job.state && job.state !== 'idle') ? backstage.backstageButtonHtml({ sessionId: job.sessionId || '', from: 'ppt-imgtext' }) : '';
     const doneActions = r ? '<button type="button" class="pptw-btn pri" data-ppt="conversion-open">打开 PPT</button><button type="button" class="pptw-btn sec" data-ppt="conversion-show-file">打开所在文件夹</button>' : '';
     const componentNote = component ? `${sourceView.slotHtml('ppt-ocr', 'span')}<span>只更新 PPT Doctor 的识别组件，不改动 Doctor 本体和素材库；更新完自动继续这张图${job.resume === 'build' ? '（沿用 CodeAgent 已提交的修正）' : ''}。</span>${updating ? require('./download-progress-view').html({ ...(job.download || {}), phase: job.download?.phase || 'connecting', message: job.download?.phase === 'downloading' ? '' : job.step, startedAt: job.updateStartedAt || 0 }, { title: '更新识别组件' }) : ''}` : '';
     // 主区：画面 + 当前状态 + 可用操作。AI 处理中画面底部才有流光（只用于 AI 思考中）。
@@ -577,7 +577,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     const channels = { folders: 'ppt-pick-folders', index: 'ppt-index', doctor: 'ppt-pick-doctor', 'pick-index': 'ppt-pick-index' };
     if (channels[name]) { const r = await call(channels[name]); if (r?.ppt) renderStatus(r.ppt); poll(); }
   }
-  // 跳转后台（renderer/backstage-jump.js）：AI 找页、做页用的助理会话；返回时回到 PPT 页，停在原来的页签。
+  const openPptLane = (lane, featureAgent) => async sessionId => (await call('open-session', { sessionId: sessionId || '', lane, featureAgent }))?.sessionId || '';
   backstage.registerBackstageSource('ppt', {
     label: 'PPT',
     // 只认这次点的会话就是找页会话时的报错（做页另有来源 ppt-make），免得拿上一轮找页的错误去诊断当前做页。
@@ -585,12 +585,14 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     emptyText: '这次还没有后台会话：让 AI 找页或做页时才会起会话。',
     closedText: '这次的会话已经关闭，没有可看的后台；再找一次会开新的会话。',
     reopen: () => open(),
+    recreate: openPptLane('ppt', 'ppt'),
   });
   backstage.registerBackstageSource('ppt-make', {
     label: 'PPT 做页',
     emptyText: '这次做页还没有后台会话：开始生成时才会起会话。',
     closedText: '这次做页的会话已经关闭；重新生成会开新的会话。',
     reopen: async () => { await open(); tab('make'); },
+    recreate: openPptLane('pptMake', 'pptMake'),
     diagnose: sessionId => make?.diagnose?.(sessionId) || {},
   });
   backstage.registerBackstageSource('ppt-imgtext', {
@@ -598,6 +600,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
     emptyText: '这次图片转可编辑还没有后台会话：进入 AI 看图修正后才会起会话。',
     closedText: '这次图片转可编辑的会话已经关闭；重新发起修正会开新的会话。',
     reopen: async () => { await open(); tab('find'); mode(true); },
+    recreate: openPptLane('pptImgtext', 'pptImgtext'),
     diagnose: sessionId => (lastConversionJob?.state === 'error' && lastConversionJob.sessionId === sessionId ? { error: lastConversionJob.error || '图片转可编辑未完成', area: 'codeagent' } : {}),
   });
   function lastConversionId() { return page.querySelector('[data-ppt-conversion]').dataset.jobId; }

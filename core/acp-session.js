@@ -1189,7 +1189,7 @@ class AcpSession extends EventEmitter {
       if (this.active) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); this.active.reject(new Error('ACP 会话已关闭')); }
       this.client?.close();
       clearImmediate(this.promptQueue.scheduled);
-      this.backstage.close();
+      if (!this._backstageDetached) this.backstage.close();
       this._historyStore?.close();
       this._historyStore = null;
       this.emit('exit', { exitCode: 0 });

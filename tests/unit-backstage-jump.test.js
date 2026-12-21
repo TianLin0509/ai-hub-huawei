@@ -87,7 +87,7 @@ test('跳转：成功时收起原入口并出返回条，点返回回到原入�
   assert.equal(byId.get('hub-bs-return'), undefined, '点返回后返回条收起');
 });
 
-test('跳转：没有会话、会话已关闭都就地说明，能重开的给「重新打开」', async () => {
+test('直跳失败：没有会话、会话已关闭都就地说明并给「重试」与「诊断…」入口', async () => {
   bs._reset();
   const { doc, byId, anchor } = fakeDom();
   const win = { innerWidth: 1440, setInterval: () => 1, clearInterval() {}, setTimeout: () => 0, __hubOpenBackstage: async () => ({ ok: false }) };
@@ -97,21 +97,22 @@ test('跳转：没有会话、会话已关闭都就地说明，能重开的给�
   assert.equal(r.reason, 'none');
   let pop = byId.get('hub-bs-pop');
   assert.match(pop.innerHTML, /还没有整理会话/);
-  assert.match(pop.innerHTML, /重新打开/);
+  assert.match(pop.innerHTML, /data-hub-bs-retry/);
+  assert.match(pop.innerHTML, /data-hub-bs-open-diag/);
   r = await bs.jumpDirect(anchor, 'gone', 'forum');
   assert.equal(r.reason, 'closed');
   pop = byId.get('hub-bs-pop');
   assert.match(pop.innerHTML, /已关闭/);
   assert.equal(byId.get('hub-bs-return'), undefined, '没跳成功不出返回条');
-  // 没注册 recreate 的来源不给「重新打开」
+  // 没注册 recreate 的来源同样显示说明与诊断入口
   bs.registerBackstageSource('meeting', { label: '会议', closedText: '理解会话已休眠或已关闭' });
   await bs.jumpDirect(anchor, 'gone', 'meeting');
   pop = byId.get('hub-bs-pop');
   assert.match(pop.innerHTML, /理解会话已休眠或已关闭/);
-  assert.doesNotMatch(pop.innerHTML, /重新打开/);
+  assert.match(pop.innerHTML, /data-hub-bs-open-diag/);
 });
 
-test('先诊断：点按钮先出自检弹层（结论、你可以这样做、进入后台、复制诊断信息），点「进入后台」才跳', async () => {
+test('默认直达终端 + 二级诊断：点后台立即进终端，顶部返回条含诊断摘要与「诊断…」二级面板', async () => {
   bs._reset();
   const { doc, byId, anchor } = fakeDom();
   const opened = [];
@@ -120,23 +121,31 @@ test('先诊断：点按钮先出自检弹层（结论、你可以这样做、�
     __hubOpenBackstage: async id => { opened.push(id); return { ok: true }; } };
   bs.installBackstageJump({ document: doc, window: win });
   bs.registerBackstageSource('assistant', { label: '助理', reopen() {}, diagnose: () => ({ error: '', capability: { codeagent: true, api: false } }) });
-  const { result, text } = await bs.jumpToBackstage(anchor, 's-run', 'assistant');
-  assert.equal(result.cause, 'stuck');
-  assert.deepEqual(opened, [], '自检阶段不跳');
+  // 即使处于卡住态，点「后台」也默认直接打开真实终端，不经诊断拦截层
+  const r = await bs.jumpToBackstage(anchor, 's-run', 'assistant');
+  assert.equal(r.ok, true);
+  assert.deepEqual(opened, ['s-run'], '卡住态也一步直进真实终端');
+  const bar = byId.get('hub-bs-return');
+  assert.ok(bar, '终端顶部返回条出现');
+  assert.match(bar.innerHTML, /data-hub-bs-diag-toggle/);
+  assert.match(bar.innerHTML, /诊断…/);
+  // 点顶部返回条的「诊断…」展开完整诊断面板（结论、你可以这样做、重启后台会话、复制诊断信息）
+  const diagBtn = { isConnected: true, getBoundingClientRect: () => ({ top: 52, bottom: 86, right: 800 }), closest: () => null };
+  await bar.listeners.click({ target: { closest: sel => (sel === '[data-hub-bs-diag-toggle]' ? diagBtn : null) } });
   const pop = byId.get('hub-bs-pop');
+  assert.ok(pop, '点「诊断…」弹出诊断详情');
+  assert.equal(pop.dataset.cause, 'stuck');
   assert.match(pop.innerHTML, /后台可能卡住了/);
   assert.match(pop.innerHTML, /你可以这样做/);
   assert.match(pop.innerHTML, /data-hub-err-act="known:session-restart"/);
-  assert.match(pop.innerHTML, /data-hub-bs-enter/);
   assert.match(pop.innerHTML, /复制诊断信息/);
   assert.equal(pop.dataset.sessionId, 's-run', '重启后台会话按弹层上的会话编号找会话');
-  assert.match(text, /入口：助理/);
-  await pop.listeners.click({ target: { closest: sel => (sel === '[data-hub-bs-enter]' ? {} : null) } });
-  assert.deepEqual(opened, ['s-run']);
-  // 需要先配置：按钮写「需配置」，弹层标「需要配置，不是故障」，不给进入后台
+  // 按钮文案保持「后台」不变（不静默改成「需配置」）
   bs.registerBackstageSource('assistant', { label: '助理', diagnose: () => ({ capability: { codeagent: false, api: false } }) });
-  assert.match(bs.backstageButtonHtml({ sessionId: '', from: 'assistant', needsSetup: true }), /data-tone="setup"[\s\S]*需配置/);
-  const r2 = await bs.jumpToBackstage(anchor, '', 'assistant');
+  const setupHtml = bs.backstageButtonHtml({ sessionId: '', from: 'assistant', needsSetup: true });
+  assert.match(setupHtml, /data-tone="setup"/);
+  assert.match(setupHtml, /<span class="hub-bs-label">后台<\/span>/);
+  const r2 = await bs.openDiagnosticPanel(anchor, '', 'assistant');
   assert.equal(r2.result.cause, 'no-engine');
   const pop2 = byId.get('hub-bs-pop');
   assert.match(pop2.innerHTML, /需要配置，不是故障/);

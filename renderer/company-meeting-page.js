@@ -1005,7 +1005,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const openLog = e.target.closest('[data-backstage]'); if (openLog) openBackstageFor(openLog.dataset.backstage);
         if (e.target.closest('[data-backstage-close]')) closeBackstage();
         const copyLog = e.target.closest('[data-backstage-copy]'); if (copyLog) { const q = findQuestion(copyLog.dataset.backstageCopy); if (q) void Promise.resolve().then(() => require('electron').clipboard.writeText(logText(q, currentLog(q.id)))).then(() => { copyLog.textContent = '已复制'; }).catch(err => message(`复制未完成：${err.message}`)); }
-        const sessionLog = e.target.closest('[data-open-backstage-session]'); if (sessionLog) void openUnderstandingBackstage(sessionLog.dataset.openBackstageSession);
+        const sessionLog = e.target.closest('[data-open-backstage-session]'); if (sessionLog) void openUnderstandingBackstage(sessionLog.dataset.openBackstageSession, sessionLog);
         if (e.target.closest('[data-act-local="lane-engine"]')) pickEngine();
         const laneBs = e.target.closest('[data-act-local="lane-backstage"]'); if (laneBs) void backstageJump.jumpToBackstage(laneBs, state?.meeting?.sessionId || '', 'meeting');
         const retry = e.target.closest('[data-retry-question]'); if (retry && id && !retry.disabled) { retry.disabled = true; void call('meeting-control', { id, op: 'retry-question', value: retry.dataset.retryQuestion }).then(() => refresh()).catch(err => message(err.message)).finally(() => { retry.disabled = false; }); }
@@ -1197,15 +1197,13 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     if(canReplayAt(e.at)){const b=document.createElement('button');b.className='ca-btn';b.dataset.playAt=String(e.at);b.textContent='回放此处';target.append(b);}
     return imagePath;
   }
-  // 「打开理解会话后台」：切到会议理解会话并打开它的后台终端（renderer.js 的 __hubOpenBackstage）。
-  // 打不开（会话已休眠/已关闭）时留在会议页，把原因写在抽屉里（抽屉没开就写提示条）。
-  async function openUnderstandingBackstage(sessionId) {
-    const tell = text => { if (backstage) { backstage.sessionNote = text; renderBackstage(); } else message(text); };
-    if (!sessionId) { tell('这场会议还没有理解会话，会议 AI 起来后才有后台可看。'); return; }
-    try {
-      const r = openBackstage ? await openBackstage(sessionId) : await window.__hubOpenBackstage?.(sessionId);
-      if (!r?.ok) tell('理解会话已休眠或已关闭，后台打不开。点「会议理解」tab 的「更新」或下一轮自动理解会重新建会话；也可在右栏「本场」点「打开理解会话」重开。');
-    } catch (error) { tell('理解会话没打开：' + error.message); }
+  // 「打开理解会话后台」：统一走 backstageJump 直达真实终端（未起或已退出时自动就地拉起，2 秒内反馈，失败给原因与重试）。
+  async function openUnderstandingBackstage(sessionId, anchor = null) {
+    const sid = sessionId || state?.meeting?.sessionId || '';
+    const targetAnchor = anchor || root?.querySelector('[data-m="bs-slot"] .hub-bs-btn') || root;
+    const r = await backstageJump.jumpToBackstage(targetAnchor, sid, 'meeting');
+    if (!r?.ok && backstage && r?.error) { backstage.sessionNote = r.error; renderBackstage(); }
+    return r;
   }
   function addPptLookup(file) {
     if (!file) return;
