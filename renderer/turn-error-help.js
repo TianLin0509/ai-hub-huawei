@@ -26,7 +26,7 @@ const KINDS = [
     titleOf: value => { const m = /网关排队太久：「([^」\n]{1,60})」/.exec(value); return m ? `「${m[1]}」排队太久，一直没开始回答` : '模型排队太久，一直没开始回答'; },
     title: '模型排队太久，一直没开始回答', detail: '网关上这个模型现在很忙，等了很久还没开始回答。换一个模型通常马上能答；也可以稍后重试这一条。对话不会丢。', actions: ['model', 'retry'] },
   { kind: 'gateway-offline', test: /连不上网关：/,
-    title: '连不上公司网关，电脑可能不在内网', detail: '在家或出差时要先连上公司 VPN；连上后点「重试这一条」。网关地址不对的话到「设置 → 自有 API」改。', actions: ['retry', 'company-api'] },
+    title: '连不上公司网关，电脑可能不在内网', detail: '在家或出差时要先连上公司 VPN；连上后点「重试这一条」。网关地址不对的话到「Token 页」改。', actions: ['retry', 'company-api'] },
   { kind: 'gateway-timeout', test: /(?:status|HTTP|Error:?)\s*504(?!\d)|gateway\s*time-?out/i,
     title: '模型网关超时（504），这一轮没有完成', detail: '公司模型网关这次没在规定时间内答复，通常是网关忙，重试一次一般就好；连续出现就换个模型。', actions: ['retry', 'model', 'feedback'] },
   // API 网关（2026-11-20）：本机代理已把网关报错翻成「API 网关：…」开头的人话（core/api-gateway-errors.js 的 ERROR_PREFIX），
@@ -35,7 +35,7 @@ const KINDS = [
     title: 'API key 无效', detail: '网关不认这把 key（复制不完整、过期或被禁用）。到设置里重新粘贴 key 就好，对话不会丢。', actions: ['gateway-settings'] },
   // 模型名长短不定（「deepseek-v4.1-flash」带书名号 21 字，原来限 20 字就落到「登录过期」），所以同一行内不限长度，只认这几句固定话。
   { kind: 'gateway-model', test: /API 网关：[^\n]*?(?:不对你的[^\n]*?分组开放|没有[^\n]*?使用权限|网关上已经没有)/,
-    title: '这个模型现在用不了', detail: '这个模型不对你的分组开放、没有权限或已下线。换一个模型继续就行，对话不会丢；能用哪些模型见设置里的「一键体检」。', actions: ['model', 'gateway-settings'] },
+    title: '这个模型现在用不了', detail: '这个模型不对你的分组开放、没有权限或已下线。换一个模型继续就行，对话不会丢；能用哪些模型见「Token 页」的模型检测。', actions: ['model', 'gateway-settings'] },
   { kind: 'gateway-quota', test: /API 网关：.{0,40}额度/,
     title: 'API key 的额度用完了', detail: 'free 分组可以在网关模型服务网页的个人资料里签到续上额度，也可以找管理员加额度。对话不会丢。', actions: ['model', 'gateway-settings'] },
   // 结构化会话的后端进程中途退出（core/backend-exit-text.js 写的那一行，2026-12-05）：重启会话再把这一条发一次。
@@ -43,7 +43,7 @@ const KINDS = [
     title: '后端已退出，这一轮没有完成', detail: '这个会话的后端程序中途退出了。点「重启会话并重发」会重新拉起它并把刚才那条再发一次；反复出现请一键反馈。', actions: ['restart-resend', 'feedback'] },
   // 本地反代不认 Hub 给会话的钥匙（core/company-proxy 的 401 原文）：排在「登录过期」前，免得被引去账号页。
   { kind: 'local-proxy', test: /A valid local proxy key is required/i,
-    title: '本地模型通道没拿到钥匙', detail: 'Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「设置 → 自有 API」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。', actions: ['company-api', 'feedback'] },
+    title: '本地模型通道没拿到钥匙', detail: 'Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「Token 页」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。', actions: ['company-api', 'feedback'] },
   { kind: 'auth', test: /\b401\b|\b403\b|authentication|unauthori[sz]ed|forbidden|token[^\n]{0,40}expired|expired[^\n]{0,40}token|\/login|重新登录|未登录|登录(?:已)?(?:过期|失效)/i,
     title: '登录过期了', detail: '这个账号的登录已经失效，重新登录一次就好，刚才的对话不会丢。', actions: ['accounts', 'retry'] },
   { kind: 'model', test: /模\s*型[^\n]{0,100}(?:不\s*存\s*在|配\s*置\s*有\s*误)|model[^\n]{0,80}(?:not\s*found|does\s*not\s*exist|not\s*available)|无权限使用/i,
@@ -198,9 +198,8 @@ function enhanceCard(card) {
   help.setAttribute('role', 'status');
   help.dataset.copyExclude = '';
   help.innerHTML = renderHelp(info, s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])), { askHub: askHubReady(), session: sessionOf(card, doc.defaultView) })
-    // 右上角悬停才出现的「问问 Agent」「一键反馈」（5.5.24，renderer/hub-error-card.js）。
-    // 「问问 Hub」已在上面的常显按钮里，悬停求助区不再重复。
-    + require('./hub-error-card').assistHtml({ area: 'model-service', title: info.title, symptom: info.detail, details: last.textContent.trim() }, { askHub: false });
+    // 右上角求助区（5.5.24，renderer/hub-error-card.js）：「问问 Hub」已在常显按钮里，底行已带「一键反馈」时也不再重复画第二个（P2 小修 S3）。
+    + require('./hub-error-card').assistHtml({ area: 'model-service', title: info.title, symptom: info.detail, details: last.textContent.trim() }, { askHub: false, hideFeedback: Array.isArray(info.actions) && info.actions.includes('feedback') });
   const raw = doc.createElement('details');
   raw.className = 'teh-raw';
   raw.innerHTML = '<summary>原始报错</summary>';
@@ -347,7 +346,7 @@ function runAction(action, { card, document: doc, window: win, ipcRenderer, conf
     // 按报错会话的类型打开对应工具页（审查 P2-1）；认不出的按 Claude Code。
     const base = String(sessionOf(card, win)?.kind || '').replace(/-resume$/, '');
     if (typeof win?.__companyApiOpen === 'function') { win.__companyApiOpen(['claude', 'codex', 'deepseek-acp'].includes(base) ? base : 'claude'); return true; }
-    const message = require('../core/i18n').t('请到「设置 → 自有 API」查看本地反代状态');
+    const message = require('../core/i18n').t('请到「Token 页」查看本地反代状态');
     if (typeof win?.showToast === 'function') win.showToast(message, 'info');
     return false;
   }

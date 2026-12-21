@@ -1174,5 +1174,14 @@
   "仍要反馈": "Report anyway",
   "先升级": "Update first",
   "正在确认是否最新版…": "Checking whether you are on the latest version…",
-  "版本检查失败": "Version check failed"
+  "版本检查失败": "Version check failed",
+  "Claude Code 已装好，请点「重试」继续": "Claude Code is installed. Click \"Retry\" to continue",
+  "Claude Code 仍未装上：": "Claude Code is still not installed: ",
+  "请检查公司网络后重试": "Check the company network and retry",
+  "模型通道已停下：到「Token 页」点「重新启动模型通道」": "Model proxy stopped: go to the Token page and click \"Restart model proxy\"",
+  "等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「Token 页」重新启动模型通道": "Not ready after 90s: click \"Ask Agent\" to see why, or restart the model proxy on the Token page",
+  "在家或出差时要先连上公司 VPN；连上后点「重试这一条」。网关地址不对的话到「Token 页」改。": "Connect to the company VPN when working remotely, then click \"Retry this message\". If the gateway URL is wrong, update it on the Token page.",
+  "这个模型不对你的分组开放、没有权限或已下线。换一个模型继续就行，对话不会丢；能用哪些模型见「Token 页」的模型检测。": "This model is unavailable for your group, lacks permission, or has been retired. Switch models to continue without losing the chat; check available models on the Token page.",
+  "Hub 的本地反代没认这个会话带的钥匙，常见于反代刚重启或刚更新。到「Token 页」看反代状态；恢复后新开一个会话，或在这个会话上右键「重启」再发。": "Hub's local proxy did not recognize this session's key, usually after a proxy restart or update. Check proxy status on the Token page, then open a new session or right-click and restart this session.",
+  "请到「Token 页」查看本地反代状态": "Check local proxy status on the Token page"
 }

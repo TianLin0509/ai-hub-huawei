@@ -978,6 +978,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         if (e.target.closest('[data-act-local="dismiss"]')) dismissMessage();
         if (e.target.closest('[data-act-local="view-interrupted"]') && state?.lastInterrupted && !capture?.running) selectMeeting(state.lastInterrupted.id);
         if (e.target.closest('[data-act-local="dismiss-resume"]') && state?.lastInterrupted) { const mid = state.lastInterrupted.id; el('resume').hidden = true; void call('meeting-control', { id: mid, op: 'dismiss-interruption' }).then(() => refresh()).catch(err => message(err.message)); }
+        if (e.target.closest('[data-act-local="meeting-settings"]')) { el('more').open = false; pickEngine(); }
         if (e.target.closest('[data-act-local="rename-title"]')) startRename();
         if (e.target.closest('[data-act-local="add-hints"]')) addGlossaryHints();
         const transcriptToggle = e.target.closest('[data-act-local="toggle-transcript"]');
@@ -1029,6 +1030,25 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
         const frame=e.target.closest('[data-play-at]');if(frame)void playAt(Number(frame.dataset.playAt),true).catch(e=>message(e.message));
       };
       root.addEventListener('click', onClick); settingsBlock.addEventListener('click', onClick);
+      // 决策 6-A（Codex P1-3/P1-4；与 27084e13d 零冲突）：捕获阶段拦截 [data-m="install-codeagent"]，
+      // 保留底部原默认绑定供无 IPC 单测退回；有 IPC 时先核 codeagent:available，明确 installed===false 且无报错才安装。
+      settingsBlock.addEventListener('click', e => {
+        const btn = e.target?.closest?.('[data-m="install-codeagent"]');
+        if (!btn || !ipcRenderer) return;
+        e.stopImmediatePropagation?.();
+        e.stopPropagation?.();
+        void runMeetingInstallCodeAgent({
+          btn, event: e, ipcRenderer, document, window, settingsNote,
+          showRetry: () => { el('model-catalog-retry').hidden = false; },
+          modelSync, refresh,
+          setInstallRun: r => { installRun?.stop?.(); installRun = r; },
+          setLoginFocus: fn => {
+            if (loginFocusRetry) window.removeEventListener('focus', loginFocusRetry);
+            loginFocusRetry = fn;
+            if (fn) window.addEventListener('focus', fn);
+          },
+        });
+      }, true);
       root.querySelector('[data-m="source"]').addEventListener('change', e => { pickedSource = e.target.value; if (root.querySelector('[data-m="message"]').textContent === PROTECTED_WINDOW_TEXT) message(''); preview(); }); // 人手选过的窗口，刷新列表时不被推荐项覆盖
       // 「低开销」录制开关：打开页面时按上次选择、全局低开销模式和本机状态（显卡编码 / 可用物理内存 / 核数）定默认值；
       // 全局模式切换或探测完成时没在录就跟着刷新；用户手动改过就尊重（meeting-low-overhead.js）。
@@ -1305,7 +1325,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
     saveLimitMs: () => window.__hubMeetingQuitLimitMs, // 只给隔离测试调短用；不设就是 60 秒
   });
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  let installRun = null, loginFocusRetry = null;
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); installRun?.stop?.(); installRun = null; if (loginFocusRetry) { window.removeEventListener('focus', loginFocusRetry); loginFocusRetry = null; } window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 // 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
 // 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。
@@ -1315,4 +1336,84 @@ function meetingEntryRoute({ route, meeting, engineCurrent, aiName } = {}) {
   return { label, title: `这场会议的理解引擎：${engine || label}` };
 }
 
-module.exports = { createCompanyMeetingPage, meetingEntryRoute };
+// 决策 6-A（Codex P1-3/P1-4）：会议缺模型/缺 CodeAgent 的统一分流。
+// 仅在 codeagent:available 明确返回 installed === false 且无 error 时才允许安装；检测出错或状态未知就地提示重试，绝不误触发升级。
+async function runMeetingInstallCodeAgent({ btn, event, ipcRenderer, document, window, settingsNote, showRetry, modelSync, refresh, setInstallRun, setLoginFocus }) {
+  const origLabel = btn.textContent;
+  btn.disabled = true; btn.textContent = '正在检查…';
+  try {
+    let avail;
+    try { avail = await ipcRenderer.invoke('codeagent:available'); }
+    catch (e) {
+      settingsNote('没能检查本机 CodeAgent 状态（' + (e?.message || e) + '），请稍后重试。', 'error');
+      if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+      return 'check-error';
+    }
+    if (!avail || avail.error || typeof avail.installed !== 'boolean') {
+      settingsNote('没能确认本机是否已装 CodeAgent（' + (avail?.error || '状态未知') + '），请稍后重试。', 'error');
+      if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+      return 'check-error';
+    }
+    if (avail.installed === true) {
+      const pool = await ipcRenderer.invoke('codeagent-pool:list').catch(() => null);
+      if (pool?.personal?.state !== 'ready') {
+        btn.textContent = '正在打开登录…';
+        const lr = await ipcRenderer.invoke('codeagent-pool:personal-login').catch(e => ({ ok: false, error: e.message }));
+        if (lr && lr.ok === false) {
+          settingsNote('本机已安装 CodeAgent，但没能打开登录：' + (lr.error || '请到 Token 页登录'), 'error');
+        } else {
+          settingsNote('本机已安装 CodeAgent，已打开登录窗口；登录完成后回到本页自动重新获取模型。');
+          showRetry?.();
+          setLoginFocus?.(() => {
+            setLoginFocus?.(null);
+            void modelSync?.retry?.().then(() => refresh?.()).catch(() => {});
+          });
+        }
+        if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+        return 'login';
+      }
+      settingsNote('本机已安装并登录 CodeAgent，但当前账号暂无可用模型；请切换其他模型或部门 API。');
+      showRetry?.();
+      event?.stopPropagation?.();
+      if (typeof window?.__featureAgents?.open === 'function') void window.__featureAgents.open(['meeting'], btn);
+      else window?.__companyApiOpen?.('claude', undefined, { mode: 'gateway' });
+      if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+      return 'pick-model';
+    }
+    const caMod = require('./codeagent-install-client');
+    const client = caMod.sharedClient(ipcRenderer);
+    btn.textContent = '正在安装…';
+    settingsNote('正在就地安装 CodeAgent…');
+    const run = caMod.runOneClick(client, {
+      onMessage: msg => settingsNote(msg),
+      onWaiting: msg => settingsNote(msg),
+      onSettled: async res => {
+        setInstallRun?.(null);
+        if (res?.phase === 'done') {
+          try { await require('./codeagent-preference').refresh(ipcRenderer, { force: true }); } catch {}
+          const pool = await ipcRenderer.invoke('codeagent-pool:list').catch(() => null);
+          settingsNote(pool?.personal?.state === 'ready'
+            ? 'CodeAgent 已安装就绪，正在刷新可用模型…'
+            : 'CodeAgent 已装好，请登录 CodeAgent 账号后点击「重新获取模型」。');
+          showRetry?.();
+          await modelSync?.retry?.().catch(() => {});
+          await refresh?.().catch(() => {});
+        } else if (res?.phase === 'error') {
+          settingsNote('安装没成功：' + (res.error || res.message || '请重试'), 'error');
+          require('./codeagent-setup').createCodeAgentSetup({ document, ipcRenderer }).showGuide();
+        } else if (res?.message) {
+          settingsNote(res.message);
+        }
+        if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+      },
+    });
+    setInstallRun?.(run);
+    return 'install';
+  } catch (e) {
+    settingsNote('检查或安装没成功：' + (e?.message || e), 'error');
+    if (btn.isConnected !== false) { btn.disabled = false; btn.textContent = origLabel; }
+    return 'error';
+  }
+}
+
+module.exports = { createCompanyMeetingPage, meetingEntryRoute, runMeetingInstallCodeAgent };

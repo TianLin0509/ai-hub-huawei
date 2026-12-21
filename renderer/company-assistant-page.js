@@ -1005,8 +1005,46 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     if (verb === 'cov') { if (openCoverage.has(arg)) openCoverage.delete(arg); else openCoverage.add(arg); render(); return; }
     if (verb === 'ask-about') return askAbout(arg);
     if (verb === 'join') return joinMeeting(arg);
-    // 没装 CodeAgent：打开启动中心并选中 CodeAgent，那里就地给安装说明。
-    if (verb === 'install-codeagent') { close(); window.LaunchCenter?.open?.('session', { kind: 'codeagent' }); return; }
+    // 决策 6-A（Codex P1-4）：缺 CodeAgent 时在本页就地一键安装（用 runOneClick 保持订阅到真正终态），
+    // 装好后以 codeagentPref.refresh(ipcRenderer, { force: true }) 强制清缓存并重读页面状态，不再踢去启动中心。
+    if (verb === 'install-codeagent') {
+      const caMod = require('./codeagent-install-client');
+      const client = caMod.sharedClient(ipcRenderer);
+      installRun?.stop?.();
+      button.disabled = true;
+      const origLabel = button.textContent;
+      button.textContent = '正在安装 CodeAgent…';
+      showMessage?.('正在就地安装 CodeAgent，完成后即可直接向助理提问…');
+      installRun = caMod.runOneClick(client, {
+        onMessage: msg => showMessage?.(msg),
+        onWaiting: msg => showMessage?.(msg),
+        onSettled: async r => {
+          installRun = null;
+          try {
+            if (r && r.phase === 'done') {
+              await codeagentPref.refresh(ipcRenderer, { force: true }).catch(() => {});
+              await load().catch(() => {});
+              const pool = await ipcRenderer.invoke('codeagent-pool:list').catch(() => null);
+              if (pool?.personal?.state !== 'ready') {
+                showMessage?.('CodeAgent 已安装，请完成登录后即可向助理提问。');
+                void ipcRenderer.invoke('codeagent-pool:personal-login').catch(() => {});
+              } else {
+                showMessage?.('CodeAgent 已安装就绪，现在可以直接向助理提问。');
+              }
+            } else if (r && r.phase === 'error') {
+              showMessage?.('CodeAgent 安装没成功：' + (r.error || r.message || '请重试'));
+              require('./codeagent-setup').createCodeAgentSetup({ document, ipcRenderer }).showGuide();
+            } else if (r?.message) {
+              showMessage?.(r.message);
+            }
+          } finally {
+            if (button.isConnected) { button.disabled = false; button.textContent = origLabel; }
+            render();
+          }
+        },
+      });
+      return;
+    }
     // 点了就有回应（2026-11-06）：先说在干什么；结束后一定给结论——没连上就说原因，以前登录没认出时什么提示都没有，看起来像没点上。
     if (verb === 'refresh') {
       button.disabled = true;
@@ -1678,8 +1716,10 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
       }
     } catch (error) { showMessage?.('助理状态读取失败：' + error.message); }
   }
+  let installRun = null, lastInstallPhase = null;
   function close() {
     initialBrief = null;
+    if (typeof installRun !== 'undefined') { installRun?.stop?.(); installRun = null; }
     badges?.close(); badges = null;
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('company-assistant-page-open');
@@ -1736,6 +1776,15 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
   ipcRenderer.on('company-assistant:changed', () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
   // 线路变了（改用免费模型、改选助理用的 Agent、配好 key）：页面开着才重读一次，输入框状态立刻跟上；页面关着不做事。
   for (const channel of ['feature-agents:changed', 'company-api:changed']) ipcRenderer.on(channel, () => { if (page && !page.hidden && (!gate || gate.isOn())) void load().catch(() => {}); });
+  // CodeAgent 一键安装（含 known:codeagent-oneclick 与引导框）进入 done 时强制清缓存并刷新助理页（Codex P1-4）。
+  ipcRenderer.on('codeagent-install:state', (_e, st) => {
+    const phase = st?.phase || null, was = lastInstallPhase; lastInstallPhase = phase;
+    if (phase === 'done' && was !== 'done') {
+      void codeagentPref.refresh(ipcRenderer, { force: true }).then(() => {
+        if (page && !page.hidden && (!gate || gate.isOn())) return load();
+      }).catch(() => {});
+    }
+  });
   document.addEventListener('tool-version-changed', e => { if (['welink', 'ppt-doctor'].includes(e.detail?.tool) && page && !page.hidden) void load().then(() => { const panel = page.querySelector('[data-slot="panel"]'); if (e.detail.tool === 'welink' && panel?.dataset.kind === 'settings' && !panel.hidden) openSettings(); }).catch(() => {}); });
   ipcRenderer.on('company-assistant:notice', (_e, notice) => {
     // quiet：「想看再看」的提醒（简报已生成、下班小结…）只亮未读点、列进今天栏，不出轻提示（2026-12-11 提醒定级）

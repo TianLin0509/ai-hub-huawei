@@ -152,10 +152,38 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
       const t = el('div', 't'); t.append(doc.createTextNode(item.cancelled ? '已取消' : '没答出来'), el('small', '', item.error));
       const actions = el('div', 'ha-actions');
       actions.append(btn('btn', '重试', () => void submit(item.q)));
-      // 登录或密钥失效：两种用户各给一个就地入口（CodeAgent 用户去账号页登录；部门 API 密钥用户去配置密钥）。
-      if (item.needLogin) actions.append(
-        btn('btn', '登录 CodeAgent', () => { close(); void (doc.defaultView && doc.defaultView.__hubTokenOpen ? doc.defaultView.__hubTokenOpen('codeagent') : doc.getElementById('btn-rail-accounts')?.click()); }),
-        btn('btn', '配置部门 API 密钥', () => { close(); window.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); }));
+      // 登录或密钥失效：面板内就地发起登录/打开配置，不关掉问问 Hub 留在原问题等用户点「重试」（不自动重发，P2 小修 S7）。
+      if (item.needLogin) {
+        const loginBtn = btn('btn', '登录 CodeAgent', async () => {
+          const view = doc.defaultView;
+          loginBtn.disabled = true;
+          loginBtn.textContent = '登录中…';
+          try {
+            const lr = await ipcRenderer.invoke('codeagent-pool:personal-login');
+            if (lr && lr.ok === false) {
+              item.warning = '';
+              item.error = lr.error || '没能打开 CodeAgent 登录，请到 Token 页重试';
+              render();
+              return;
+            }
+            item.warning = '已打开 CodeAgent 登录；登录完成后请点下方「重试」继续刚才的问题。';
+            item.error = '请完成 CodeAgent 登录后点下方「重试」继续';
+            const onFocus = () => { view?.removeEventListener?.('focus', onFocus); if (state.open) void refresh(); };
+            view?.addEventListener?.('focus', onFocus);
+            render();
+          } catch (error) {
+            item.warning = '';
+            item.error = '没能打开 CodeAgent 登录：' + (error?.message || error);
+            render();
+          } finally {
+            if (loginBtn.isConnected) { loginBtn.disabled = false; loginBtn.textContent = '登录 CodeAgent'; }
+          }
+        });
+        actions.append(
+          loginBtn,
+          btn('btn', '配置部门 API 密钥', () => { doc.defaultView?.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); }),
+        );
+      }
       if (!item.cancelled) {
         const choose = btn('btn', '选模型', () => {});
         choose.dataset.featureAgent = 'help';

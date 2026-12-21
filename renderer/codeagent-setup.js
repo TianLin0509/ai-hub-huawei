@@ -35,26 +35,36 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
     target.querySelector('[data-setup-hint]')?.remove();
     if (hint) { picker.createToolVersionPicker({ document, ipcRenderer }); status.insertAdjacentHTML('afterend', `<div data-setup-hint>${hint}</div>`); }
   }
-  // 已找到 CodeAgent 时，「一键安装」实际做的是覆盖安装（相当于强制升级），按钮文字和说明照实写（2026-12-07）。
-  const installIdleLabel = () => current?.installed ? '重新安装 / 升级' : '一键安装';
+  // 按钮文字、动作标记与禁用态统一收敛到一处（P2 小修 S8 / Codex P1-7）：
+  // 装好或重新检测确认已安装后，主按钮一律为可点「去登录 CodeAgent」，覆盖重装收为独立次按钮「重新安装 / 升级」。
   function paintInstallButton(target) {
     const btn = target?.querySelector('[data-setup="install"]');
-    if (!btn || btn.disabled) return;
-    btn.textContent = installIdleLabel();
+    const reinstall = target?.querySelector('[data-setup="reinstall"]');
+    if (!btn || btn.dataset?.setupBusy === '1') return;
     let note = target.querySelector('[data-setup-install-note]');
     if (current?.installed) {
-      if (!note) { note = document.createElement('p'); note.className = 'company-api-message'; note.dataset.setupInstallNote = ''; target.querySelector('footer')?.before(note); }
-      note.textContent = '本机已有 CodeAgent，不用再装。点「重新安装 / 升级」会用官方安装包覆盖安装一遍，需要几分钟。';
-    } else note?.remove();
+      btn.textContent = '去登录 CodeAgent';
+      if (btn.dataset) btn.dataset.setupReady = 'login';
+      btn.disabled = false;
+      if (reinstall) { reinstall.hidden = false; reinstall.disabled = false; }
+      if (!note) { note = document.createElement('p'); note.className = 'company-api-message'; if (note.dataset) note.dataset.setupInstallNote = ''; target.querySelector('footer')?.before(note); }
+      note.textContent = '本机已有 CodeAgent，可直接点「去登录 CodeAgent」；需要覆盖重装时再点「重新安装 / 升级」。';
+    } else {
+      if (btn.dataset) delete btn.dataset.setupReady;
+      btn.textContent = '一键安装';
+      btn.disabled = false;
+      if (reinstall) reinstall.hidden = true;
+      note?.remove();
+    }
   }
   function showGuide() {
     if (dialog?.isConnected) { if (!dialog.open) dialog.showModal(); return; }
     dialog = document.createElement('dialog');
     dialog.className = 'company-api-dialog'; dialog.id = 'codeagent-install-guide';
     dialog.setAttribute('aria-label', 'CodeAgent 安装说明');
-    dialog.innerHTML = '<header><div><h2>安装 CodeAgent</h2><p>说明已随 Hub 安装，无需访问代码仓库。</p></div><button type="button" class="company-api-close" aria-label="关闭">×</button></header>'
-      + '<div class="company-api-install"><ol><li>连接公司网络，点「一键安装」：Hub 会用「下载」文件夹里的官方安装包，或打开官方下载页让你点一下下载，然后自动核对签名、静默安装（Windows 会弹一次管理员确认）。也可以打开官方入口自己装。</li><li>安装完成后，点击下面的「重新检测」，不用重启 Hub。</li><li>检测为已安装后，到「Token」页登录，再创建会话。</li></ol><p>Hub 会自动在系统路径、npm 全局目录和常用安装目录里查找；装在别处时，点「手动选择…」指定 codeagent 程序。</p></div>'
-      + '<p class="company-api-message" role="status">正在自动查找本机已安装的 CodeAgent…</p><footer style="flex-wrap:wrap"><button type="button" data-setup="official" style="white-space:nowrap">官方安装入口</button><button type="button" data-setup="csop" style="white-space:nowrap" hidden>打开官方下载页</button><button type="button" data-setup="pick" style="white-space:nowrap">手动选择…</button><button type="button" data-setup="refresh" style="white-space:nowrap">重新检测</button><button type="button" class="primary" data-setup="install" style="white-space:nowrap">一键安装</button></footer>';
+    dialog.innerHTML = '<header><div><h2>安装 CodeAgent</h2><p>自动核对签名并静默安装，装好后可直接登录使用。</p></div><button type="button" class="company-api-close" aria-label="关闭">×</button></header>'
+      + '<div class="company-api-install"><ol><li>连接公司网络，点「一键安装」：Hub 会用「下载」文件夹里的官方安装包，或打开官方下载页让你点一下下载，然后自动核对签名、静默安装（Windows 会弹一次管理员确认）。也可以打开官方入口自己装。</li><li>安装完成后，点击下面的「重新检测」，不用重启 Hub。</li><li>检测为已安装后，点「去登录 CodeAgent」或到「Token」页登录，再创建会话。</li></ol><p>Hub 会自动在系统路径、npm 全局目录和常用安装目录里查找；装在别处时，点「手动选择…」指定 codeagent 程序。</p></div>'
+      + '<p class="company-api-message" role="status">正在自动查找本机已安装的 CodeAgent…</p><footer style="flex-wrap:wrap"><button type="button" data-setup="official" style="white-space:nowrap">官方安装入口</button><button type="button" data-setup="csop" style="white-space:nowrap" hidden>打开官方下载页</button><button type="button" data-setup="pick" style="white-space:nowrap">手动选择…</button><button type="button" data-setup="refresh" style="white-space:nowrap">重新检测</button><button type="button" data-setup="reinstall" style="white-space:nowrap" hidden>重新安装 / 升级</button><button type="button" class="primary" data-setup="install" style="white-space:nowrap">一键安装</button></footer>';
     document.body.append(dialog); dialog.showModal();
     // 打开说明时先自动找一遍：装在常见位置、只是 Hub 启动后才装的，这里就能直接找到，不用用户做任何事。
     const opened = dialog;
@@ -87,17 +97,57 @@ function createCodeAgentSetup({ document, ipcRenderer }) {
       target.querySelector('[role="status"]').textContent = active ? '' : state.message;
       target.querySelector('[data-setup="csop"]').hidden = !(state.downloadPage && /need-download|error/.test(state.phase));
       const installBtn = target.querySelector('[data-setup="install"]');
-      // 装好后按钮停在「已安装」：再点会变成又跑一遍升级（几分钟），看起来像卡住。
-      if (state.phase === 'done') { installBtn.textContent = '已安装'; installBtn.disabled = true; }
-      else { installBtn.textContent = active ? '安装中…' : state.phase === 'error' ? '重试' : installIdleLabel(); installBtn.disabled = active; }
+      const reinstallBtn = target.querySelector('[data-setup="reinstall"]');
+      if (active) {
+        if (installBtn.dataset) { installBtn.dataset.setupBusy = '1'; delete installBtn.dataset.setupReady; }
+        installBtn.textContent = '安装中…';
+        installBtn.disabled = true;
+        if (reinstallBtn) reinstallBtn.disabled = true;
+      } else if (state.phase === 'done') {
+        if (installBtn.dataset) delete installBtn.dataset.setupBusy;
+        current = { installed: true };
+        paintInstallButton(target);
+      } else if (state.phase === 'error') {
+        if (installBtn.dataset) { delete installBtn.dataset.setupBusy; delete installBtn.dataset.setupReady; }
+        installBtn.textContent = '重试';
+        installBtn.disabled = false;
+        if (reinstallBtn) reinstallBtn.disabled = false;
+      } else {
+        if (installBtn.dataset) delete installBtn.dataset.setupBusy;
+        paintInstallButton(target);
+      }
     };
     const unsubscribe = installClient.subscribe(state => {
       say(state);
-      if (state.phase === 'done') void refresh().then(() => { if (dialog?.isConnected && current?.installed) dialog.querySelector('[role="status"]').textContent = state.message + '。可以关闭说明，到 Token 页登录或直接新建会话。'; });
+      if (state.phase === 'done') void refresh().then(() => { if (dialog?.isConnected) { paintInstallButton(dialog); if (current?.installed) dialog.querySelector('[role="status"]').textContent = state.message + '。点右下「去登录 CodeAgent」即可完成登录。'; } });
     });
     dialog.addEventListener('close', () => { unsubscribe(); clearInterval(installTick); installTick = null; }, { once: true });
     if (installClient.active(installClient.last)) say(installClient.last);
-    dialog.querySelector('[data-setup="install"]').onclick = async () => { say({ phase: 'verifying', message: '正在准备一键安装…' }); say(await installClient.start()); };
+    const startInstall = async () => {
+      say({ phase: 'verifying', message: '正在准备一键安装…' });
+      say(await installClient.start());
+    };
+    dialog.querySelector('[data-setup="reinstall"]').onclick = () => { void startInstall(); };
+    dialog.querySelector('[data-setup="install"]').onclick = async event => {
+      if (event.currentTarget?.dataset?.setupReady === 'login') {
+        const btn = event.currentTarget;
+        btn.disabled = true; btn.textContent = '正在打开登录…';
+        try {
+          const lr = await ipcRenderer.invoke('codeagent-pool:personal-login');
+          if (lr && lr.ok === false) {
+            if (dialog?.isConnected) dialog.querySelector('[role="status"]').textContent = '没能打开登录：' + (lr.error || '请到 Token 页登录');
+            paintInstallButton(dialog);
+            return;
+          }
+          dialog?.close();
+        } catch (error) {
+          if (dialog?.isConnected) dialog.querySelector('[role="status"]').textContent = '没能打开登录：' + (error?.message || error);
+          paintInstallButton(dialog);
+        }
+        return;
+      }
+      await startInstall();
+    };
     dialog.querySelector('[data-setup="csop"]').onclick = async () => {
       const r = await installClient.openOfficial();
       if (!r?.ok && dialog?.isConnected) dialog.querySelector('[role="status"]').textContent = '官方下载页没能打开：' + (r?.error || '未知原因');

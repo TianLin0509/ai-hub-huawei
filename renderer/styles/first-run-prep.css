@@ -25,6 +25,13 @@
 .fr-go.pri { background: var(--hw-brand); color: var(--hw-text-on, #fff); }
 .fr-strip { position: fixed; right: 16px; bottom: 16px; z-index: 9000; width: 340px; background: var(--hw-surface, #fff); color: var(--hw-text-1); border-radius: 12px; box-shadow: var(--hw-e2); padding: 11px 14px; font-size: 13px; }
 .fr-strip b { display: block; margin-bottom: 3px; }
+/* 决策 2-A：首启静默检查只在出现真故障时右下角出一条紧凑可关提示 */
+.fr-strip.fr-strip-silent { width: auto; max-width: 480px; padding: 9px 12px; border: 1px solid var(--hw-line, rgba(0,0,0,.08)); }
+.fr-strip-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.fr-strip-title { font-weight: 600; color: var(--hw-text-1); }
+.fr-strip-msg { margin-top: 5px; font-size: 12px; color: var(--hw-text-2); line-height: 1.45; }
+.fr-strip-x { border: 0; background: none; color: var(--hw-text-3, #8a96a3); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 2px 4px; margin-left: 2px; border-radius: 6px; }
+.fr-strip-x:hover { color: var(--hw-text-1, #182431); background: var(--hw-surface-3, #EDEFF2); }
 .fr-sl { display: flex; align-items: center; gap: 8px; padding: 2px 0; color: var(--hw-text-2); }
 .fr-sl .fr-dot { width: 11px; height: 11px; }
 .fr-link { border: 0; background: none; color: var(--hw-brand); font: inherit; cursor: pointer; padding: 2px 12px 2px 0; }

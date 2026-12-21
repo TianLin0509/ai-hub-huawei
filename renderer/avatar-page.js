@@ -996,7 +996,57 @@ ${data?.reason || ''}`);
     if (!reset) for (const t of Object.values(tryouts)) if (['trusted_repo_required', 'external_model_blocked'].includes(t?.failure?.code)) t.failure = null;
     accept(r); flash(reset ? '已恢复默认：分身在自己的工作目录里启动。' : `分身改在「${r?.workCwd?.path || ''}」里启动，下一轮生效、被拦下的消息已重新排队${r?.workCwd?.repo === false ? '（不是公司代码仓库：选外部模型时可能被管控拦下）' : ''}。`); render();
   }
-  async function fixAction(kind, b) {
+  // 决策 6-A：分身缺模型/缺登录时留在分身页就地处理，不再 close() 踢去助理设置或 Token 页；
+  // 严守红线：免确认自动回复（autoTab/autoDialog）默认关与风险确认弹层不动。
+  let loginFocusHandler = null;
+  function clearLoginFocus() {
+    if (loginFocusHandler) { window.removeEventListener('focus', loginFocusHandler); loginFocusHandler = null; }
+  }
+  function openModelPickerInPlace(anchor, event) {
+    // 阻止同一点击继续冒泡到 document 触发 feature-agent-settings 的外部点击关闭（Codex P1-2）。
+    event?.stopPropagation?.();
+    if (typeof window.__featureAgents?.open === 'function') {
+      void window.__featureAgents.open(['avatar'], anchor);
+      return;
+    }
+    if (typeof window.__companyApiOpen === 'function') {
+      void window.__companyApiOpen('claude', undefined, { mode: 'gateway' });
+      return;
+    }
+    flash('请在页头「⚙ Agent」选择分身使用的模型与供应商');
+    render();
+  }
+  async function loginCodeAgentInPlace(btn) {
+    const prev = btn?.textContent || '';
+    if (btn) { btn.disabled = true; btn.textContent = '正在打开登录…'; }
+    try {
+      const r = await ipcRenderer.invoke('codeagent-pool:personal-login');
+      if (r && r.ok === false) {
+        if (/未安装|没找到|missing|not found/i.test(String(r.error || ''))) {
+          require('./codeagent-setup').createCodeAgentSetup({ document, ipcRenderer }).showGuide();
+          flash('未检测到 CodeAgent，已就地打开安装引导');
+        } else {
+          flash('没能打开 CodeAgent 登录：' + (r.error || '请稍后重试'));
+        }
+        render();
+        return;
+      }
+      flash('已打开 CodeAgent 登录；登录完成后回到本页自动刷新');
+      clearLoginFocus();
+      loginFocusHandler = () => {
+        clearLoginFocus();
+        if (isOpen()) void runAny('', RECHECK).catch(() => {});
+      };
+      window.addEventListener('focus', loginFocusHandler);
+      render();
+    } catch (error) {
+      flash('没能打开 CodeAgent 登录：' + (error?.message || error));
+      render();
+    } finally {
+      if (btn?.isConnected) { btn.disabled = false; btn.textContent = prev || '去登录'; }
+    }
+  }
+  async function fixAction(kind, b, event) {
     // 试答区的报错：「重试」只重跑这次试答（原问题、样本、同意态都沿用），绝不走正式巡检 avatar:recheck。
     if (kind === 'retry_tick' && b.closest('[data-tryout]')) { await tryAct('try-again', b); return; }
     // 纠错后重答失败的报错：「重试」只重写这一条，也不走正式巡检。
@@ -1009,10 +1059,10 @@ ${data?.reason || ''}`);
       if (!cur()) { flash('先建一个分身，账号卡在分身的「后端与前缀」页签里'); render(); return; }
       tab = 'back'; focus = { hl: b.dataset.hl || 'gateway', until: Date.now() + 6000 }; render(); return;
     }
-    if (kind === 'open_model_settings') { close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { settingsTab: 'model' } })); return; }
+    if (kind === 'open_model_settings') { openModelPickerInPlace(b, event); return; }
     if (kind === 'welink_login') { openWelinkLogin(); return; }
     if (kind === 'retry_tick') { let p = {}; try { p = JSON.parse(b.dataset.payload || '{}') || {}; } catch {} await retryTick(p); return; }
-    if (kind === 'open_account_page') { close(); document.getElementById('btn-rail-accounts')?.click(); return; }
+    if (kind === 'open_account_page') { await loginCodeAgentInPlace(b); return; }
     if (kind === 'pick_trusted_cwd') { await pickWorkCwd(); return; }
     flash('这个修复动作这一版还不支持，请到设置里处理'); render();
   }
@@ -1129,9 +1179,9 @@ ${data?.reason || ''}`);
     delete pickers.wiz; delete pickers['wiz-skip'];
     void loadTargets(); render();
   }
-  async function act(b) {
+  async function act(b, event) {
     const op = b.dataset.av, a = b.dataset.a, i = b.dataset.i, payload = { avatarId: a, itemId: i };
-    if (op === 'provider-settings') { close(); window.dispatchEvent(new CustomEvent('hub-pet:open-assistant', { detail: { settingsTab: 'model' } })); return; }
+    if (op === 'provider-settings') { openModelPickerInPlace(b, event); return; }
     if (op === 'repair-provider') { await repairProvider(b.dataset.account, b); return; }
     if (op === 'self-open') {
       selfView = true; wiz = null; render(); void portrait.load(); return;
@@ -1199,7 +1249,7 @@ ${data?.reason || ''}`);
     if (op === 'retry-tick') { await retryTick(); return; }
     if (op === 'install-cli') { await installWelinkCli(); return; }
     if (op === 'scan') { openWelinkLogin(); return; }
-    if (op === 'fix') { await fixAction(b.dataset.kind, b); return; }
+    if (op === 'fix') { await fixAction(b.dataset.kind, b, event); return; }
     if (op === 'scope-page') { scopePage = Math.max(0, scopePage + Number(b.dataset.d)); render(); return; }
     // 「你可能已经回过」：本人确认后才结案。统一走 avatar:done 并带 action 标记；旧主进程忽略该字段，效果同样是从待确认里拿掉。
     if (op === 'answered') { if (await runAny('正在处理', ['done'], { ...payload, action: 'confirm-answered' })) { delete edits[`${a}|${i}`]; flash('已按你的确认结案'); } return; }
@@ -1401,11 +1451,12 @@ ${data?.reason || ''}`);
   });
   ipcRenderer.on?.('avatar:changed', onChanged);
   ipcRenderer.on?.('company-assistant:changed', onAssistantChanged);
-  // 同页「⚙ Agent」或设置里改了功能 Agent（含分身用部门 key、手填模型）：后端卡跟着刷新（审查 P2）。
+  // 同页「⚙ Agent」或设置里改了功能 Agent / API 源：后端卡与自检状态跟着就地刷新。
   ipcRenderer.on?.('feature-agents:changed', onChanged);
+  ipcRenderer.on?.('company-api:changed', onChanged);
   return { open, close, isOpen, destroy() {
     close(); portrait.destroy();
-    window.removeEventListener('resize', onResize); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); page?.remove(); page = null;
+    clearLoginFocus(); window.removeEventListener('resize', onResize); ipcRenderer.removeListener?.('avatar:changed', onChanged); ipcRenderer.removeListener?.('company-assistant:changed', onAssistantChanged); ipcRenderer.removeListener?.('feature-agents:changed', onChanged); ipcRenderer.removeListener?.('company-api:changed', onChanged); page?.remove(); page = null;
   } };
 }
 

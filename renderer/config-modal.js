@@ -499,11 +499,15 @@ function createConfigModalController({
       }, 0);
     }
     if (options && options.operationsSetup === true) {
-      const card = configEl('cfg-aliyun-enabled')?.closest('.config-operations-card');
-      try { document.defaultView?.__hubSettingsTabs?.reveal(card); card?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
-      setTimeout(() => {
-        try { configEl('cfg-aliyun-health-url')?.focus(); } catch {}
-      }, 0);
+      let isCompanyTarget = false;
+      try { isCompanyTarget = require('../core/distribution').target === 'company'; } catch { isCompanyTarget = false; }
+      const card = configEl('config-operations-server-card') || configEl('cfg-aliyun-enabled')?.closest('.config-operations-card');
+      if (!isCompanyTarget && card && !card.hidden) {
+        try { document.defaultView?.__hubSettingsTabs?.reveal(card); card?.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch {}
+        setTimeout(() => {
+          try { configEl('cfg-aliyun-health-url')?.focus(); } catch {}
+        }, 0);
+      }
     }
   }
 
@@ -716,7 +720,9 @@ function createConfigModalController({
         msg.style.display = 'block';
         return;
       }
-      if (('aliyunMonitorEnabled' in patch || 'aliyunHealthUrl' in patch) && operationsForm.aliyunMonitorEnabled && !/^https?:\/\//i.test(operationsForm.aliyunHealthUrl)) {
+      const serverCard = configEl('config-operations-server-card');
+      const serverCardHidden = !!serverCard && (!!serverCard.hidden || document.defaultView?.getComputedStyle?.(serverCard)?.display === 'none');
+      if (!serverCardHidden && ('aliyunMonitorEnabled' in patch || 'aliyunHealthUrl' in patch) && operationsForm.aliyunMonitorEnabled && !/^https?:\/\//i.test(operationsForm.aliyunHealthUrl)) {
         document.defaultView?.__hubSettingsTabs?.reveal(configEl('cfg-aliyun-health-url'));
         configEl('cfg-aliyun-health-url')?.focus();
         msg.textContent = '启用服务器监控前，请填写有效的 HTTP(S) 健康检查 URL。';

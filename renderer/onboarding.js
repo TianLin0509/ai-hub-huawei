@@ -172,7 +172,10 @@ async function begin({ ipcRenderer, document: doc = typeof document !== 'undefin
   let ob;
   try { ob = await ipcRenderer.invoke('onboarding:state', { sessionsCount }); } catch { return { handled: false }; }
   const resume = ob && !ob.show && ['agent', 'office'].includes(ob.resume) ? ob.resume : '';
-  if (!ob || (!ob.show && !resume)) return { handled: false };
+  if (!ob || (!ob.show && !resume)) {
+    // 决策 2-A：上次选了「老用户 / 完整界面」但后台检查未落盘前关闭窗口，重开仍走后台静默检查，不弹 21 行全屏页。
+    return { handled: false, silentPrep: !!(ob && ob.answered && ob.choice === 'full' && ob.prepMode === 'full') };
+  }
   const isCompany = distribution.target === 'company';
   let claim = false;
   try { claim = require('./api-gateway-claim').claimAvailable(); } catch { claim = false; }
@@ -302,7 +305,8 @@ function createUi({ doc, win, ipcRenderer, isCompany, computeSteps, claim, sessi
       // 记录写不进去也不挡人：这次照样按所选进入，下次打开会再问一次。
       console.warn('[onboarding] 答案没存下：' + ((saved && saved.error) || '未知原因'));
     }
-    if (choice === 'full') return done({ handled: false });
+    // 决策 2-A（2026-12-21）：选第 3 张「我是老用户 / 想看全部功能」后取消 21 行全屏准备页，交由后台静默检查。
+    if (choice === 'full') return done({ handled: false, silentPrep: true });
     // 老用户（已经做过首启准备）：首页样式换好就直接进入；办公顺手打开助理和考勤。
     if (prepMode !== 'full') {
       if (choice === 'office') await enableOffice();

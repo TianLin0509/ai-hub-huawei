@@ -149,12 +149,16 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
     return qa;
   }
 
+  const enterKey = (() => { try { return require('./composer-enter-key'); } catch { return null; } })();
+  const enterMode = () => enterKey ? enterKey.readMode(document.defaultView?.localStorage) : 'send';
+
   function paintFooter() {
     const items = state?.items || [];
     const busy = items.some(item => item.status === 'queued' || item.status === 'running');
     const blocked = state && state.supported === false;
     hint.className = blocked ? 'warn' : '';
-    hint.textContent = blocked ? (state.reason || '这个会话暂时不能问') : busy ? '这条答完前再问，会排在后面' : `通常 ${waitText(state?.engine)} · Enter 换行`;
+    const keyHint = enterMode() === 'newline' ? 'Ctrl+Enter 发送' : 'Enter 发送，Shift+Enter 换行';
+    hint.textContent = blocked ? (state.reason || '这个会话暂时不能问') : busy ? '这条答完前再问，会排在后面' : `通常 ${waitText(state?.engine)} · ${keyHint}`;
     hint.title = hint.textContent;
     send.disabled = sending || blocked || !input.value.trim();
   }
@@ -180,7 +184,18 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       const intro = el('div', 'ask-intro');
       intro.append(el('p', '', '随时问一句，正在跑的会话照常运行。回答基于这个会话到现在的上下文，问答只留在这里，不写进会话记录。'));
       const chips = el('div', 'ask-chips');
-      for (const q of SUGGESTIONS) { const chip = el('button', 'ask-chip', q); chip.type = 'button'; chip.onclick = () => { input.value = q; input.focus(); paintFooter(); }; chips.append(chip); }
+      for (const q of SUGGESTIONS) {
+        const chip = el('button', 'ask-chip', q);
+        chip.type = 'button';
+        // 快捷问题即点即发（P2 小修 S4）；当前会话暂不可问或发送中时回填并聚焦让用户看清原因。
+        chip.onclick = () => {
+          input.value = q;
+          paintFooter();
+          if (!sending && state?.supported !== false) void ask();
+          else input.focus();
+        };
+        chips.append(chip);
+      }
       intro.append(chips); body.append(intro);
     }
     let queuePos = 0;
@@ -240,6 +255,13 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   close.onclick = hide;
   send.onclick = () => { void ask(); };
   input.addEventListener('input', paintFooter);
+  input.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (enterKey ? enterKey.isSendKey(event, enterMode()) : (event.key === 'Enter' && !event.shiftKey)) {
+      event.preventDefault();
+      if (!send.disabled) void ask();
+    }
+  });
   input.addEventListener('focus', () => box.classList.add('is-focus'));
   input.addEventListener('blur', () => box.classList.remove('is-focus'));
   drawer.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); hide(); } });

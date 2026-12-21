@@ -26,9 +26,10 @@
 .hub-err-copy { position: absolute; top: 6px; right: 6px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border-subtle, rgba(24,36,49,.16));
   background: var(--surface-raised, var(--hw-surface, #fff)); color: var(--fg-muted, #5e6d7e); font: inherit; font-size: 12px; cursor: pointer; }
 
-/* 求助按钮：平时看不见，悬停或键盘聚焦到这条报错时淡入；触屏没有悬停，直接常显。 */
+/* 求助按钮：报错卡与对话报错块常显可见（悬停/聚焦提亮），不再藏在盲猜悬停后；顶部单行浮条仍沿用 #2758 规则。 */
 .hub-err-assist { display: inline-flex; gap: 2px; opacity: 0; transition: opacity var(--hw-t-base, 200ms) ease; }
-.hub-err-card > .hub-err-assist { position: absolute; top: 8px; right: 8px; }
+.hub-err-card > .hub-err-assist { position: absolute; top: 8px; right: 8px; opacity: .82; }
+.turn-error-help > .hub-err-assist-host .hub-err-assist { opacity: .82; }
 .hub-err-card:hover > .hub-err-assist, .hub-err-card:focus-within > .hub-err-assist,
 .hub-err-assist-host:hover .hub-err-assist, .hub-err-assist-host:focus-within .hub-err-assist,
 [data-hub-err-hover]:has(> :hover) .hub-err-assist { opacity: 1; }

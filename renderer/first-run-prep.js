@@ -10,7 +10,26 @@
   const RECHECK = { label: '重新检查', act: 'recheck' };
   const REMIND_SEEN_KEY = 'hub.firstRun.remindSeen';
   const fixingRows = new Set(); // 正在处理的行：行状态刷新会重建按钮，处理期间新按钮也保持「处理中…」
-  let root = null, strip = null, rows = new Map(), startedAt = 0, ticker = null, enterTimer = null, recheckOnFocus = false, finished = false;
+  // 决策 2-A：后台静默检查只提示真故障（status === 'bad'），按根因优先级挑主故障放右下角单行条。
+  const SILENT_PRIORITY = ['codeagent', 'login', 'proxy', 'zone', 'hello', 'git-bash', 'data-dir', 'node', 'disk', 'app-update'];
+  const SILENT_TITLES = {
+    codeagent: '没找到 CodeAgent',
+    login: 'CodeAgent 还没登录',
+    proxy: '公司模型通道未启动',
+    zone: '未识别所在区域',
+    hello: '模型连接验证未通过',
+    'git-bash': '没找到 Git Bash',
+  };
+  let root = null, strip = null, rows = new Map(), startedAt = 0, ticker = null, enterTimer = null, recheckOnFocus = false, finished = false, silentDismissed = false, silentInstallRun = null, silentInstallCancel = null, silentInstallActive = false;
+  function cancelSilentInstall() {
+    const cancel = silentInstallCancel;
+    silentInstallCancel = null;
+    silentInstallRun?.stop?.();
+    silentInstallRun = null;
+    silentInstallActive = false;
+    fixingRows.delete('codeagent');
+    if (cancel) cancel();
+  }
 
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
   function injectStyle() {
@@ -26,7 +45,12 @@
   };
   const close = () => { clearTimeout(enterTimer); clearInterval(ticker); ticker = null; document.removeEventListener?.('keydown', onDocKey, true); root?.remove(); root = null; };
   const startTicker = () => { clearInterval(ticker); ticker = setInterval(paintSummary, 1000); };
-  const rerun = () => { finished = false; clearTimeout(enterTimer); startedAt = Date.now(); if (root) startTicker(); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); };
+  const rerun = () => {
+    finished = false; clearTimeout(enterTimer); startedAt = Date.now();
+    if (root) startTicker();
+    else if (currentMode === 'silent' && strip) setRowFeedback(null, '正在重新检查…');
+    void ipcRenderer.invoke('first-run:start', { mode: 'full' });
+  };
   // 说明里的完整路径不直接摊在页面上（2026-12-07）：换成文件名，原文放进旁边 ⓘ 的悬停提示。
   // 中间的目录名可以带空格（C:\Program Files\…），最后一段不带，免得把路径后面的说明也吞进去。
   const PATH_RE = /(?:[A-Za-z]:[\\/]|\\\\)(?:[^\s，。；、,;）)」』"\\/]+(?: [^\s，。；、,;）)」』"\\/]+)*[\\/])*[^\s，。；、,;）)」』"\\/]*/g;
@@ -46,15 +70,49 @@
       cell.append(' ', info);
     }
   }
-  const detailCell = row => root?.querySelector(`[data-fr="${row.id}"] .fr-d`);
+  const detailCell = row => (row ? root?.querySelector(`[data-fr="${row.id}"] .fr-d`) : null);
+  function setRowFeedback(row, text) {
+    const cell = detailCell(row);
+    if (cell) { setDetail(cell, text); return; }
+    const msg = strip?.querySelector('.fr-strip-msg');
+    if (msg) { msg.hidden = !text; if (text) setDetail(msg, text); else msg.textContent = ''; }
+  }
 
   async function doFix(fix, row) {
     if (fix.act === 'recheck') return rerun();
+    // 决策 2-A（Codex P1-1）：静默故障条缺 CodeAgent 时主按钮走一键安装（runOneClick 等待完整终态），而非要求手动挑已装文件。
+    // 取消或切去「查看详情」时通过 cancelSilentInstall 同步解除等待 Promise 与 fixingRows，避免详情页按钮锁死；
+    // silentInstallActive 防止 codeagent-install:state 监听在同一次 done 上重复触发第二次 rerun。
+    if (fix.act === 'codeagent-install') {
+      const caMod = require('./codeagent-install-client');
+      const client = caMod.sharedClient(ipcRenderer);
+      cancelSilentInstall();
+      silentInstallActive = true;
+      setRowFeedback(row, '正在准备一键安装 CodeAgent…');
+      await new Promise(resolve => {
+        let resolved = false;
+        const finish = () => { if (resolved) return; resolved = true; silentInstallCancel = null; resolve(); };
+        silentInstallCancel = finish;
+        silentInstallRun = caMod.runOneClick(client, {
+          onMessage: msg => { if (!silentDismissed && strip) setRowFeedback(row, msg); },
+          onWaiting: msg => { if (!silentDismissed && strip) setRowFeedback(row, msg); },
+          onSettled: res => {
+            silentInstallRun = null;
+            queueMicrotask(() => { silentInstallActive = false; });
+            if (silentDismissed || !strip) { finish(); return; }
+            if (res?.phase === 'done') { setRowFeedback(row, 'CodeAgent 已装好，正在重新检查…'); rerun(); }
+            else { setRowFeedback(row, `${res?.error || res?.message || '安装未完成'}，可重试、点「查看详情」手动选择或点 × 稍后处理`); }
+            finish();
+          },
+        });
+      });
+      return;
+    }
     if (fix.act === 'open-codeagent') {
       // 手动选 CodeAgent 只经定位中心记账（harness:pick-path / set-path），没通过试跑就在这一行说原因、不保存。
       const r = await require('./first-run-codeagent-pick').pickCodeAgent(ipcRenderer, fix);
       if (r.canceled) return;
-      if (!r.ok) { setDetail(detailCell(row), r.error); return; }
+      if (!r.ok) { setRowFeedback(row, r.error); return; }
       return rerun();
     }
     if (fix.act === 'open-update') { window.__appUpdate?.open?.(); return; }
@@ -63,7 +121,7 @@
     const dsh = fix.act === 'dsh-install' ? { id: 'dsh' } : fix.act === 'dsh-install-global' ? { id: 'dsh', repair: true, target: 'user-global' } : null;
     // r59：Hub 自管安装（DSH、Git）在这一行下面挂统一进度条。
     const cliId = dsh && !dsh.target ? 'dsh' : fix.act === 'git-install' ? 'git' : '';
-    const line = cliId && root?.querySelector(`[data-fr="${row.id}"]`);
+    const line = cliId && (root?.querySelector(`[data-fr="${row.id}"]`) || strip);
     const host = line ? line.appendChild(document.createElement('div')) : null;
     const unmount = host ? require('./download-progress-view').mount(host, 'cli:' + cliId, { title: cliId === 'git' ? '安装 Git for Windows' : '安装 DSH 运行环境', ipcRenderer }) : () => {};
     let result;
@@ -73,11 +131,17 @@
         : fix.act === 'codeagent-login' ? ipcRenderer.invoke('codeagent-pool:personal-login')
         : ipcRenderer.invoke('env-check:fix', { id: row.id, act: fix.act, url: fix.url }));
     } finally { setTimeout(() => { unmount(); host?.remove(); }, 6500); }
+    if (currentMode === 'silent' && !root && (silentDismissed || !strip)) { recheckOnFocus = false; return; }
     if (fix.act === 'proxy-restart') return rerun();
-    if (result && result.ok === false) { setDetail(detailCell(row), `${result.error || '没能完成'}，可点「重新检查」或「跳过」`); return; }
+    if (result && result.ok === false) {
+      const suffix = !root && currentMode === 'silent' ? '，可重试或点 × 稍后处理' : '，可点「重新检查」或「跳过」';
+      setRowFeedback(row, `${result.error || '没能完成'}${suffix}`);
+      return;
+    }
     if (fix.act === 'git-install' || dsh) return rerun();
     // 成功也要在这一行说一句做了什么（如「已找到 welink-cli」「已打开下载页」），不然看起来像没点上。
-    if (result?.message) setDetail(detailCell(row), result.message);
+    if (result?.message) setRowFeedback(row, result.message);
+    else if (fix.act === 'codeagent-login' && !root && strip) setRowFeedback(row, '已打开登录，完成后回到 Hub 自动检查');
     recheckOnFocus = true; // 去外面安装、下载的，回到 Hub 时自动重查
   }
   function paintRow(row) {
@@ -198,12 +262,97 @@
       strip.append(Object.assign(el('button', 'fr-link', '关闭'), { type: 'button', onclick: () => strip.remove() }));
     }
   }
+  // 决策 2-A（2026-12-21）：选第 3 张「我是老用户 / 想看全部功能」后取消 21 行全屏准备页，改后台静默检查；
+  // 仅出现真故障（status === 'bad'）时右下角出一条紧凑可关提示并带主修复按钮，warn / off / hold / 全通过不打扰。
+  let silentLabels = new Map();
+  const silentRank = id => { const i = SILENT_PRIORITY.indexOf(id); return i < 0 ? 999 : i; };
+  function silentHeading(badRows) {
+    const primary = badRows[0];
+    const base = SILENT_TITLES[primary.id] || `${silentLabels.get(primary.id) || primary.id}需要处理`;
+    return badRows.length > 1 ? `${base}（另有 ${badRows.length - 1} 项）` : base;
+  }
+  function pickSilentFix(row) {
+    // 没装 CodeAgent 时主按钮给「一键安装 CodeAgent」，不拿「已装，手动选择」(open-codeagent / harness-pick) 当唯一主动作（Codex P1-1）。
+    if (row?.id === 'codeagent') return { label: '一键安装 CodeAgent', act: 'codeagent-install' };
+    const fixes = Array.isArray(row?.fixes) ? row.fixes : [];
+    return fixes.find(f => f && !['recheck', 'open-codeagent', 'harness-pick'].includes(f.act)) || fixes.find(f => f && f.act !== 'recheck') || fixes[0] || null;
+  }
+  function showSilentStrip(badRows) {
+    injectStyle(); strip?.remove();
+    strip = el('div', 'fr-strip fr-strip-silent');
+    strip.setAttribute?.('role', 'status');
+    if (strip.dataset) strip.dataset.frSilent = '1';
+    const primary = badRows[0];
+    const rowEl = el('div', 'fr-strip-row');
+    rowEl.append(el('span', 'fr-dot bad'), el('span', 'fr-strip-title', silentHeading(badRows)));
+    const primaryFix = pickSilentFix(primary);
+    if (primaryFix) {
+      const b = el('button', 'fr-fix', primaryFix.label); b.type = 'button';
+      if (b.dataset) b.dataset.frSilentFix = primaryFix.act || '';
+      if (fixingRows.has(primary.id)) { b.disabled = true; b.textContent = '处理中…'; }
+      b.onclick = async () => {
+        if (fixingRows.has(primary.id)) return;
+        fixingRows.add(primary.id);
+        b.disabled = true; b.textContent = '处理中…';
+        try { await doFix(primaryFix, primary); }
+        catch (error) { setRowFeedback(primary, `没能完成：${error.message}，可重试或点 × 稍后处理`); }
+        finally {
+          fixingRows.delete(primary.id);
+          if (b.isConnected !== false) { b.disabled = false; b.textContent = primaryFix.label; }
+        }
+      };
+      rowEl.append(b);
+    }
+    // 多故障、缺 CodeAgent（需可达手动选择）或无直接修复动作时，提供「查看详情」入口（Codex P1-1）。
+    if (badRows.length > 1 || primary.id === 'codeagent' || !primaryFix || primaryFix.act === 'recheck') {
+      const detail = el('button', 'fr-link', '查看详情'); detail.type = 'button';
+      detail.onclick = () => {
+        silentDismissed = false; cancelSilentInstall();
+        strip?.remove(); strip = null;
+        if (!window.__firstRunPrep?.openSaved?.()) window.__envCheck?.open?.();
+      };
+      rowEl.append(detail);
+    }
+    const dismiss = el('button', 'fr-strip-x', '×'); dismiss.type = 'button';
+    dismiss.setAttribute?.('aria-label', '关闭提示'); dismiss.title = '关闭';
+    dismiss.onclick = () => { silentDismissed = true; recheckOnFocus = false; cancelSilentInstall(); strip?.remove(); strip = null; };
+    rowEl.append(dismiss);
+    strip.append(rowEl);
+    const msg = el('div', 'fr-strip-msg', ''); msg.hidden = true;
+    strip.append(msg);
+    document.body.append(strip);
+    return strip;
+  }
+  function onSilent(event) {
+    if (event.type === 'start') {
+      rows = new Map(); finished = false;
+      for (const g of event.groups || []) for (const r of g.rows || []) silentLabels.set(r.id, r.label);
+      return;
+    }
+    if (event.type === 'row' && event.row) { rows.set(event.row.id, event.row); return; }
+    if (event.type !== 'done') return;
+    finished = true;
+    const badMap = new Map();
+    for (const r of rows.values()) if (r && r.status === 'bad') badMap.set(r.id, r);
+    for (const id of Array.isArray(event.problems) ? event.problems : []) {
+      if (!badMap.has(id)) badMap.set(id, { id, status: 'bad', detail: '', fixes: id === 'login' ? [{ label: '一键登录', act: 'codeagent-login' }] : [RECHECK] });
+    }
+    const badRows = [...badMap.values()].sort((a, b) => silentRank(a.id) - silentRank(b.id));
+    if (!badRows.length) {
+      // 无真故障时同步标记本版首页体检提示已看，避免仅有 warn 时第二次启动再插首页条（Claude 审查建议 #1）。
+      try { const ver = String(require('../core/distribution').editionVersion || ''); if (ver) localStorage.setItem('hub:envCheck:hintVersion', ver); } catch {}
+      strip?.remove(); strip = null; return;
+    }
+    if (silentDismissed) return;
+    showSilentStrip(badRows);
+  }
   let currentMode = 'none';
   window.__firstRunPrep = { openSaved() {
     const prep = require('../core/first-run-prep');
     const state = prep.readState(require('../core/data-dir').getHubDataDir());
     if (prep.pendingCount(state) === null) return false;
     clearTimeout(enterTimer);
+    silentDismissed = false; cancelSilentInstall(); strip?.remove(); strip = null;
     const savedRows = { ...Object.fromEntries((state.problems || []).map(id => [id, { id, status: 'bad', detail: '上次未完成，可重新检查', fixes: [{ label: '重新检查', act: 'recheck' }] }])), ...state.rows };
     currentMode = 'full'; startedAt = Date.now(); finished = true;
     drawFull(prep.layout({ isCompany: require('../core/distribution').target === 'company' })
@@ -212,9 +361,10 @@
     root.querySelector('h3').textContent = '上次准备结果';
     root.querySelector('.fr-hint').textContent = '这里显示已保存的结果；需要时可点对应项目的「重新检查」。';
     paintSummary(); return true;
-  } };
+  }, isSilent: () => currentMode === 'silent' };
   ipcRenderer.on('first-run:event', (_e, event) => {
     if (currentMode === 'changed') return onChanged(event);
+    if (currentMode === 'silent') return onSilent(event);
     if (event.type === 'start' && root) drawFull(event.groups);
     if (event.type === 'row') { rows.set(event.row.id, event.row); paintRow(event.row); paintSummary(); }
     if (event.type === 'done') {
@@ -224,23 +374,33 @@
       if (root && !event.problems.length && !event.held.length && !c.warn) enterTimer = setTimeout(close, AUTO_ENTER_MS);
     }
   });
-  window.addEventListener('focus', () => { if (recheckOnFocus && root) { recheckOnFocus = false; rerun(); } });
+  window.addEventListener('focus', () => { if (recheckOnFocus && (root || (currentMode === 'silent' && strip && !silentDismissed))) { recheckOnFocus = false; rerun(); } });
   // CodeAgent 一键安装 / 升级结束后（无论从哪个弹窗点的）按新版本重查，不让这一页继续显示旧版本（2026-12-02 同事反馈）。
   // 只在刚变成 done 时重查一次：done 之后主进程补发的提示也带着 done，不能每条都整页重查。
   let lastInstallPhase = null;
   ipcRenderer.on('codeagent-install:state', (_e, state) => {
     const phase = state?.phase || null, was = lastInstallPhase; lastInstallPhase = phase;
-    if (phase === 'done' && was !== 'done' && root) rerun();
+    if (phase === 'done' && was !== 'done' && !silentInstallActive && (root || (currentMode === 'silent' && strip && !silentDismissed))) rerun();
   });
 
   async function start() {
     // 新人一道题（renderer/onboarding.js，2026-12-09）：先问用途；新装用户选了干活或办公就由精简准备接手，下面的完整准备不再跑。
-    try { const asked = await require('./onboarding').begin({ ipcRenderer, document, window }); if (asked && asked.handled) return; }
+    // 选第 3 张「我是老用户 / 想看全部功能」则以静默模式跑完整准备（决策 2-A，2026-12-21），不弹 21 行全屏页。
+    let asked = null;
+    try { asked = await require('./onboarding').begin({ ipcRenderer, document, window }); if (asked && asked.handled) return; }
     catch (error) { console.warn('[onboarding]', error && error.message); }
     let state;
     try { state = await ipcRenderer.invoke('first-run:state'); } catch { return; }
     if (!state || state.mode === 'none') return;
-    if (state.mode === 'full') { currentMode = 'full'; startedAt = Date.now(); drawFull(state.layout || []); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); return; }
+    if (state.mode === 'full') {
+      if (asked && asked.silentPrep) {
+        currentMode = 'silent'; silentDismissed = false; rows = new Map(); silentLabels = new Map(); finished = false; startedAt = Date.now();
+        for (const g of state.layout || []) for (const r of g.rows || []) silentLabels.set(r.id, r.label);
+        void ipcRenderer.invoke('first-run:start', { mode: 'full' });
+        return;
+      }
+      currentMode = 'full'; startedAt = Date.now(); drawFull(state.layout || []); void ipcRenderer.invoke('first-run:start', { mode: 'full' }); return;
+    }
     if (state.mode === 'changed') { currentMode = 'changed'; void ipcRenderer.invoke('first-run:start', { mode: 'changed' }); return; }
     // 同一批没准备好的项只提醒一次（批 D D26）；之后靠主页「体检发现 N 项准备未完成」和设置里的功能体检。
     if (state.mode === 'remind') {

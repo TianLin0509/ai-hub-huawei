@@ -80,6 +80,13 @@
   if (!featureEnabled('completionNotification')) hide.push('#completion-notification-toggle', '.config-notification-title', '#config-notification-card');
   if (!featureEnabled('desktopOrganizer')) hide.push('#btn-desktop-organizer');
   if (!featureEnabled('multiInstance')) hide.push('#btn-new-hub');
+  // 只藏带 #config-operations-server-card 的服务器监控卡，不误伤同样用 .config-operations-card 的桌宠设置卡。
+  if (require('../core/distribution').target === 'company') {
+    hide.push('.config-operations-title', '#config-operations-server-card');
+    const markServerHidden = () => document.querySelectorAll('.config-operations-title, #config-operations-server-card').forEach(el => { el.hidden = true; });
+    markServerHidden();
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', markServerHidden, { once: true });
+  }
   if (hide.length) {
     const style = document.createElement('style');
     style.textContent = hide.join(',') + '{display:none!important}';

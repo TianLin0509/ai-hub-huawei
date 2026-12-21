@@ -64,6 +64,16 @@
   function render() {
     if (!overlay || !data) return;
     const body = overlay.querySelector('.ro-body');
+    const allRows = Array.isArray(data.rows) ? data.rows : [];
+    const c = data.counts || {};
+    overlay.querySelector('.ro-sub').textContent = `更新于 ${hhmm(data.at || Date.now())}`;
+    // 空态不再铺 4 列全 0 和 4 块「没有」（P2 小修 S10，第一眼只给关键信息）。
+    if (!allRows.length) {
+      body.style.gridTemplateColumns = '1fr';
+      body.innerHTML = '<div class="ro-empty" data-ro-all-empty>当前没有正在运行或等待处理的会话。</div>';
+      overlay.querySelector('.ro-foot-text').textContent = (notice ? notice + ' · ' : '') + (c.rest ? `其余 ${c.rest} 个会话空闲或已休眠` : '新建会话后，进行中的任务会汇总在这里');
+      return;
+    }
     // 每列放几行按窗口能给的最大高度算（弹窗最高 760 或窗口 88%，减去标题栏、列头和底栏），弹窗高度再随内容收缩。
     const room = Math.min(760, window.innerHeight * 0.88) - 56 - 38 - 44 - 10;
     const cap = Math.max(1, Math.floor(room / ROW_H));
@@ -71,8 +81,6 @@
     const groups = GROUPS.filter(([k]) => k !== 'resume' || (data.counts && data.counts.resume));
     body.style.gridTemplateColumns = `repeat(${groups.length}, minmax(0, 1fr))`;
     body.innerHTML = groups.map(g => columnHtml(g, cap)).join('');
-    const c = data.counts || {};
-    overlay.querySelector('.ro-sub').textContent = `更新于 ${hhmm(data.at || Date.now())} · 按会话状态和进展卡生成，不经过模型`;
     overlay.querySelector('.ro-foot-text').textContent = (notice ? notice + ' · ' : '') + `其余 ${c.rest || 0} 个会话（空闲更久、休眠、群聊成员、内部会话）没列出 · 点一行跳到该会话 · ⚠ 是程序发现的矛盾`;
   }
 

@@ -150,7 +150,7 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
       const prepMode = mode();
       const gated = !isCompany() || (isolated && !forced);
       return { show: decision.show, reason: decision.reason, layout: isolated && !forced ? 'full' : onboarding.layoutOf(state),
-        answered: !!(state && state.answered), sessions, prepMode, resume: gated ? '' : onboarding.resumeRoute({ state, prepMode }) };
+        answered: !!(state && state.answered), choice: state?.choice || '', sessions, prepMode, resume: gated ? '' : onboarding.resumeRoute({ state, prepMode }) };
     } catch (error) { return { show: false, reason: 'error', layout: 'full', error: error.message }; }
   });
   // 卡片视图样式默认值的判据（core/card-view-style.js，2026-12-11）：只读本机已有记录，不写。

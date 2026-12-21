@@ -273,9 +273,14 @@
       void save(row, { backend: row.querySelector('[data-fa-backend]').value, model: event.target.value });
     }
   });
-  function close() { popup?.remove(); popup = null; }
+  let openedOnTick = false, openedAnchor = null;
+  function close() { popup?.remove(); popup = null; openedAnchor = null; openedOnTick = false; }
   async function open(ids, anchor) {
     close();
+    // 防止页面点击监听里程序化调用 open() 后，同一点击冒泡到 document 被误判为外部点击立即关掉（Codex P1-2）。
+    openedAnchor = anchor || null;
+    openedOnTick = true;
+    queueMicrotask(() => { openedOnTick = false; });
     // 新开的弹窗不带上一次（设置页或别的弹窗）留下的回执。
     presetNote = '';
     popup = document.createElement('section'); popup.className = 'fa-popup'; popup.setAttribute('role', 'dialog'); popup.setAttribute('aria-label', '功能使用的 Agent');
@@ -288,6 +293,19 @@
     popup.querySelector('[data-fa-close]').focus();
     try { await load(); refresh(); } catch (error) { if (popup) popup.querySelector('[data-fa-body]').textContent = error.message; }
   }
+  function openApiKeepPopup(mode) {
+    const res = window.__companyApiOpen?.('claude', undefined, { mode });
+    const bind = () => {
+      const dlg = document.getElementById('company-api-dialog');
+      if (!dlg || dlg.dataset?.faCloseBound === '1') return !!dlg;
+      if (dlg.dataset) dlg.dataset.faCloseBound = '1';
+      dlg.addEventListener('close', () => {
+        if (popup) { reloadedAt = 0; void load().then(refresh).catch(() => {}); }
+      }, { once: true });
+      return true;
+    };
+    if (!bind()) Promise.resolve(res).then(() => { bind(); }).catch(() => {});
+  }
   document.addEventListener('click', event => {
     const tab = event.target.closest('[data-fa-group]');
     if (tab) { group = tab.dataset.faGroup; presetNote = ''; refresh(); return; }
@@ -296,15 +314,23 @@
     const entry = event.target.closest('[data-feature-agent]');
     if (entry) { void open(entry.dataset.featureAgent.split(','), entry); return; }
     if (event.target.closest('[data-fa-close]')) { close(); return; }
-    if (event.target.closest('[data-fa-open-gateway]')) { close(); window.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); return; }
-    if (event.target.closest('[data-fa-open-own]')) { close(); window.__companyApiOpen?.('claude', undefined, { mode: 'own' }); return; }
+    // 配置部门 API / 自有 API 时保留「功能使用的 Agent」弹窗在底层，配置窗关闭后自动刷新选项（P2 小修 S9 / Codex P1-8）。
+    if (event.target.closest('[data-fa-open-gateway]')) { openApiKeepPopup('gateway'); return; }
+    if (event.target.closest('[data-fa-open-own]')) { openApiKeepPopup('own'); return; }
     const check = event.target.closest('[data-fa-custom-check]');
     if (check) { void checkCustom(check.closest('[data-fa-row]')); return; }
     const reset = event.target.closest('[data-fa-reset]');
     if (reset) { void save(reset.closest('[data-fa-row]'), null); return; }
-    if (popup && !popup.contains(event.target)) close();
+    if (!popup) return;
+    if (openedOnTick || (openedAnchor && (event.target === openedAnchor || openedAnchor.contains?.(event.target)))) return;
+    // 子弹窗（如 #company-api-dialog）点关闭按钮会同步 dialog.close() 后再冒泡到 document：用 composedPath 识别源弹窗，不误关底层浮层（Codex P1-8）。
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    const fromDialog = path.some(n => n && n.tagName === 'DIALOG') || !!event.target?.closest?.('dialog');
+    if (fromDialog || document.querySelector('dialog[open]')) return;
+    if (!popup.contains(event.target)) close();
   });
-  document.addEventListener('keydown', event => { if (event.key === 'Escape' && popup) { event.stopPropagation(); close(); } }, true);
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && popup && !document.querySelector('dialog[open]')) { event.stopPropagation(); close(); } }, true);
+  ipcRenderer.on('company-api:changed', () => { if (popup) { reloadedAt = 0; void load().then(refresh).catch(() => {}); } });
   // 功能页面按需加载、重绘后重挂入口；只监听结构变化，不轮询。
   const entries = [['#help-ask-panel .ha-tools', 'help'], ['.company-ppt-page .pptw-head-right', 'ppt,pptMap,pptMake,pptImgtext'],
     ['#company-assistant-page .ca-head-right', 'assistant'], ['.avx-head .avx-right', 'avatar'], ['.cf-head', 'forum'], ['.pg-head', 'progress'], ['.meeting-topbar .meeting-actions', 'meeting'], ['.mr-input-row > .prompt-polish-tools', 'text']];

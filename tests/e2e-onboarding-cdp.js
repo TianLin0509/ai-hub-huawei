@@ -274,9 +274,14 @@ async function scenarioFirstUse() {
     await s.until('!!document.querySelector("#onboarding .ob-tile")', '首访选择');
     await click(s.cdp, '[data-ob-pick="full"]');
     await s.until('!document.querySelector("#onboarding")', '退出原引导');
-    await s.until('!!document.querySelector("#first-run-prep .fr-go")', '显示完整准备');
-    await click(s.cdp, '#first-run-prep .fr-go');
-    await s.until('!document.querySelector("#first-run-prep")', '完整准备转到后台');
+    await sleep(1200);
+    // 决策 2-A（2026-12-21）：选第 3 张「老用户 / 全部功能」后不再弹出 21 行全屏准备页，改为后台静默检查并落盘。
+    assert.equal(await s.cdp.eval('!!document.querySelector("#first-run-prep")'), false, '老用户入口不再弹全屏准备页');
+    const prepFile = path.join(data, 'first-run-prep.json');
+    const prepEnd = Date.now() + 30000;
+    while (Date.now() < prepEnd && !fs.existsSync(prepFile)) await sleep(300);
+    assert.equal(fs.existsSync(prepFile), true, '后台静默准备写出 first-run-prep.json');
+    assert.equal(JSON.parse(fs.readFileSync(prepFile, 'utf8')).schema, 1, '后台静默准备结果 schema 有效');
     // 真主进程契约。只记录结构是否匹配，不读回具体账号、路径和模型值。
     const ipcShape = await s.cdp.eval(`(async () => {
       const invoke = (name, body) => require('electron').ipcRenderer.invoke(name, body);

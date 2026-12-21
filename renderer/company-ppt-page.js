@@ -63,7 +63,7 @@ function createCompanyPptPage({ document, window, ipcRenderer, openSession, hasS
         <div class="pptw-results" data-ppt-results><p class="pptw-empty">描述要找的页面，AI 会读页核对后推荐。</p></div>
       </div><aside class="pptw-detail" data-ppt-detail aria-label="选中页详情"><p class="pptw-empty">选中一页，查看出处与可用操作。</p></aside></section>
       <section class="pptw-convert" data-ppt-convert-panel data-step="1" hidden><div class="pptw-conv-card">
-        <div class="pptw-section-head"><h2>图片转可编辑</h2><button type="button" class="pptw-btn ghost sm" data-ppt="search-mode">返回素材</button></div>
+        <div class="pptw-section-head"><h2>图片转可编辑</h2><button type="button" class="pptw-btn ghost sm" data-ppt="search-mode">返回找页</button></div>
         <ol class="pptw-stepper" aria-label="转换步骤"><li data-n="1"><span>1</span>上传图片</li><li class="pptw-stp-line" aria-hidden="true"></li><li data-n="2"><span>2</span>识别文字和图案</li><li class="pptw-stp-line" aria-hidden="true"></li><li data-n="3"><span>3</span>预览与复核</li></ol>
         <div class="pptw-drop" data-ppt-drop tabindex="0" role="button" aria-label="选择或拖入PPT图片"><span class="pptw-drop-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 19h14"/></svg></span><span class="pptw-drop-title">把一张 PPT 截图拖到这里，或</span><button type="button" class="pptw-btn pri" data-ppt="image">选择图片</button><small>先识别文字，再由 CodeAgent 看图修正；保留预览与复核项。</small></div>
         <div class="pptw-conversion" data-ppt-conversion></div>

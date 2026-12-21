@@ -62,17 +62,17 @@ function askHubButton(className, env) {
   return askHubAvailable(env) ? `<button type="button" class="${className}" data-hub-err-assist="ask-hub" title="${ASK_HUB_TITLE}">问问 Hub</button>` : '';
 }
 
-function assistButtons(env, { askHub = false } = {}) {
+function assistButtons(env, { askHub = false, feedback = true } = {}) {
   const ask = askState(env);
   const askBtn = `<button type="button" class="hub-err-assist-btn" data-hub-err-assist="ask"${ask.ok ? ' title="开一个 Agent 会话，把这个报错发给它帮你排查"' : ` disabled title="${esc(ask.reason || '没有可用的 Agent')}"`}>问问 Agent</button>`;
-  const fbBtn = feedbackAvailable(env) ? '<button type="button" class="hub-err-assist-btn" data-hub-err-assist="feedback" title="把这个报错连同日志发给维护人">一键反馈</button>' : '';
+  const fbBtn = feedback && feedbackAvailable(env) ? '<button type="button" class="hub-err-assist-btn" data-hub-err-assist="feedback" title="把这个报错连同日志发给维护人">一键反馈</button>' : '';
   const hubBtn = askHub ? askHubButton('hub-err-assist-btn', env) : '';
   return `<span class="hub-err-assist" role="group" aria-label="求助">${hubBtn}${askBtn}${fbBtn}</span>`;
 }
 
-// 嵌进现有提示（弹窗、常驻提示条、更新弹窗）：外层带上下文属性，悬停外层时按钮淡入。
+// 嵌进现有提示（弹窗、常驻提示条、更新弹窗）：外层带上下文属性；已自带反馈按钮的卡片通过 hideFeedback 去重。
 function assistHtml(ctx = {}, env) {
-  return `<span class="hub-err-assist-host" ${ctxAttrs(ctx)}>${assistButtons(env, { askHub: true })}</span>`;
+  return `<span class="hub-err-assist-host" ${ctxAttrs(ctx)}>${assistButtons(env, { askHub: env?.askHub !== false, feedback: env?.hideFeedback !== true })}</span>`;
 }
 
 // 已知问题（core/known-issues.js）：标题下直接给「已知解法」；能一键做的配主按钮（known: 开头，由本模块处理）。
@@ -127,8 +127,10 @@ function html({ area = '', title = '', cause = '', steps, actions, details = '',
   // 认不出的报错也给一句原因，告诉用户下一步只要做什么。
   const reason = why || (fix && fix.act === 'known:feedback' ? 'Hub 认不出这个报错的具体原因。点「一键反馈（带日志）」，报错和本机日志会一起发给维护人。' : '');
   const buttons = all.map((a, i) => `<button type="button" class="hub-err-btn${i === 0 ? ' primary' : ''}" data-hub-err-act="${esc(a.act)}">${esc(a.label)}</button>`).join('');
+  // 底行已含一键反馈按钮（如 known:feedback）时，右上求助区不再重复画第二个「一键反馈」（P2 小修 S3）。
+  const hasFeedbackAction = all.some(a => a.act === 'known:feedback' || a.act === 'feedback');
   return `<div class="hub-err-card" data-severity="${level}" role="${level === 'error' ? 'alert' : 'status'}"${known ? ` data-known-issue="${esc(known.id)}"` : ''} ${ctxAttrs({ area, title: head, symptom: symptom || why, details })}>`
-    + assistButtons(env)
+    + assistButtons(env, { feedback: !hasFeedbackAction })
     + `<div class="hub-err-title">${esc(head)}</div>`
     + (known ? knownHtml({ area, title, cause, details }, { withAction: false }) : '')
     + (reason ? `<div class="hub-err-cause">${esc(reason)}</div>` : '')
@@ -627,9 +629,18 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
       require('./codeagent-setup').createCodeAgentSetup({ document: doc, ipcRenderer }).showGuide();
       return done(label, 0);
     }
-    // 一键安装 / 升级（2026-11-16，core/codeagent-install.js）：后台隐藏运行，进度写在按钮上；需要用户下载时直接打开官方下载页。
+    // 决策 6-A：免费模型安装 Claude Code 失败时在报错行就地重试安装 Claude Code，不再误踢去 CodeAgent 账号页。
+    if (act === 'known:install-claude') {
+      say('正在安装 Claude Code…');
+      const r = await ipcRenderer.invoke('cli-tools:install', { id: 'claude' }).catch(error => ({ ok: false, error: error.message }));
+      if (r && r.ok !== false) return settled('Claude Code 已装好，请点「重试」继续');
+      return done('Claude Code 仍未装上：' + String(r?.error || '请检查公司网络后重试').slice(0, 100), 10000);
+    }
+    // 一键安装 / 升级（2026-11-16，core/codeagent-install.js；Codex P1-4：复用 runOneClick 等到真正终态再退订，
+    // 装好后强制刷新 codeagentPref 缓存，避免助理/启动中心继续沿用「未安装」旧缓存）。
     if (act === 'known:codeagent-upgrade' || act === 'known:codeagent-oneclick') {
-      const client = require('./codeagent-install-client').sharedClient(ipcRenderer);
+      const caMod = require('./codeagent-install-client');
+      const client = caMod.sharedClient(ipcRenderer);
       // 进度写在按钮下方的进度条里（完整一句话 + 已用时间；官方页下载时有百分比），按钮只写「进行中…」。
       const view = require('./download-progress-view');
       const host = progressHost(), t0 = Date.now();
@@ -640,18 +651,22 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
         host.innerHTML = view.html({ ...last, phase, startedAt: t0 }, { title: 'CodeAgent 一键安装 / 升级' });
       };
       const tick = setInterval(draw, 1000);
-      const off = client.subscribe(state => { if (state?.message) { last = state; draw(); } });
       say('进行中…'); draw();
-      const r = await client.start().finally(() => { off(); clearInterval(tick); host.remove(); });
-      if (r && r.phase === 'need-download' && r.downloadPage) {
-        const opened = await client.openOfficial();
-        return done(opened && opened.ok ? '已打开官方下载页，点页面里的下载，下完自动安装' : '官方下载页没能打开：' + ((opened && opened.error) || '未知原因'), 8000);
-      }
+      const r = await new Promise(resolve => {
+        caMod.runOneClick(client, {
+          onMessage: (msg, st) => { last = { ...(st || last), message: msg }; draw(); },
+          onWaiting: msg => { last = { phase: 'downloading', message: msg }; draw(); },
+          onSettled: res => resolve(res),
+        });
+      }).finally(() => { clearInterval(tick); host.remove(); });
       if (r && r.phase === 'error' && r.downloadPage && r.code !== 'CA_INSTALL_UAC') {
         const opened = await client.openOfficial();
         return done((opened && opened.ok ? '没成功，已打开官方下载页手动下载：' : '没成功：') + (r.error || r.message || ''), 12000);
       }
-      if (r && r.phase === 'done') return settled(r.message || '已完成');
+      if (r && r.phase === 'done') {
+        try { await require('./codeagent-preference').refresh(ipcRenderer, { force: true }); } catch {}
+        return settled(r.message || '已完成');
+      }
       return done((r && r.message) || '已结束', 10000);
     }
     // CodeAgent 账号用不了（core/known-issues.js codeagent-account-unusable）：打开个人账号的 W3 登录窗口。
@@ -678,14 +693,14 @@ async function runKnownAction(act, button, { doc, win, ipcRenderer, closeOverlay
           return done('已就绪，可以重试了', 5000);
         }
         if (state === 'failed') return done('反代没能启动，点「问问 Agent」看原因', 6000);
-        if (state === 'stopped' || state === 'draining') return done('模型通道已停下：到「设置 → 自有 API」点「重新启动模型通道」', 10000);
+        if (state === 'stopped' || state === 'draining') return done('模型通道已停下：到「Token 页」点「重新启动模型通道」', 10000);
         // 初始化已经以真失败落定（账号没模型、崩溃等，code 不是 INITIALIZING）：再等也不会好，当场说原因，不空等 90 秒。
         const code = r && r.proxy && r.proxy.code;
         if (state === 'not-ready' && code && code !== 'INITIALIZING') return done('没准备好：' + String((r.proxy.message || code)).slice(0, 80), 10000);
         say(`等待反代就绪…（还剩 ${Math.max(0, Math.round((end - Date.now()) / 1000))} 秒）`);
         await sleep(2000);
       }
-      return done('等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「设置 → 自有 API」重新启动模型通道', 10000);
+      return done('等了 90 秒还没就绪：可以点「问问 Agent」看原因，或到「Token 页」重新启动模型通道', 10000);
     }
     if (act === 'known:update-check' || act === 'known:update-redownload') {
       say('正在检查…');

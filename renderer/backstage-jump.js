@@ -162,8 +162,14 @@ async function diagnoseFor(sessionId, from) {
   return { result, text, src };
 }
 
-async function openPanel(anchor, sessionId, from) {
+async function openPanel(anchor, sessionId, from, { directWhenOk = false } = {}) {
   const { result, text, src } = await diagnoseFor(sessionId, from);
+  // 后台完全正常且可进入时一点直达，不再弹「后台正常 · 没有发现问题」二步拦截窗（P2 小修 S6）；
+  // 有故障、卡住、未启动或需配置时照旧弹自检诊断面板。
+  if (directWhenOk && result.cause === 'ok' && result.canEnter && sessionId) {
+    const jumped = await jump(anchor, sessionId, from);
+    return { result, text, direct: true, jumped };
+  }
   closePop();
   const pop = doc.createElement('div');
   pop.id = 'hub-bs-pop'; pop.className = 'hub-bs-pop hub-bs-panel'; pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', '后台自检');
@@ -280,8 +286,8 @@ function installBackstageJump({ document: d = doc, window: w = win } = {}) {
     event.preventDefault(); event.stopPropagation();
     if (button.dataset.busy === '1') return;
     button.dataset.busy = '1';
-    // 先诊断：弹出自检结论（原因 + 你可以这样做 + 一键修复），里面再点「进入后台」。
-    void openPanel(button, button.dataset.hubBackstage || '', button.dataset.hubBackstageFrom || '').catch(error => {
+    // 健康态一步直达后台，异常或需配置时出自检弹层（结论 + 你可以这样做 + 一键修复）。
+    void openPanel(button, button.dataset.hubBackstage || '', button.dataset.hubBackstageFrom || '', { directWhenOk: true }).catch(error => {
       showPop(button, { from: button.dataset.hubBackstageFrom || '', text: '自检没做完：' + (error?.message || error) });
     }).finally(() => { delete button.dataset.busy; });
   }, true);

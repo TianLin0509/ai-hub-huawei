@@ -333,8 +333,9 @@
     }
     if (act === 'open-codeagent') { leave(); (window.__codeagentAccountsOpen || window.__companyApiOpen)?.(); return; }
     if (act === 'open-cli-install') { tab = 'components'; render(); return; }
-    if (act === 'open-company-api') { leave(); window.__companyApiOpen?.(); return; }
-    if (act === 'open-update') { leave(); window.__appUpdate?.open?.(); return; }
+    // 弹窗类修复（API 配置 / 更新窗）叠在体检窗上层，不强关体检窗；同窗 dialog 关闭后监听 close 事件自动复检（P2 小修 S7 / Codex P1-6）。
+    if (act === 'open-company-api') { openSubDialogAndRecheck(() => window.__companyApiOpen?.(), '#company-api-dialog'); return; }
+    if (act === 'open-update') { openSubDialogAndRecheck(() => window.__appUpdate?.open?.(), '.app-update-dialog'); return; }
     // 一键安装 Git for Windows（2026-11-07）：主进程先全局找本机的 Git，没有才下载，装完重新体检。
     if (act === 'git-install') {
       setMessage('正在全局查找本机的 Git，没有就下载安装 Git for Windows（可能要几分钟）…');
@@ -403,6 +404,18 @@
     row.querySelector('.ec-row')?.scrollIntoView({ block: 'nearest' });
   }
 
+  function openSubDialogAndRecheck(opener, selector) {
+    const bind = () => {
+      const sub = document.querySelector?.(selector);
+      if (!sub || sub === dialog || sub.dataset?.ecRecheckBound === '1') return !!sub;
+      if (sub.dataset) sub.dataset.ecRecheckBound = '1';
+      sub.addEventListener('close', () => { if (dialog?.open) void run(); }, { once: true });
+      return true;
+    };
+    const res = opener();
+    if (!bind()) Promise.resolve(res).then(() => { bind(); }).catch(() => {});
+  }
+
   function onClick(event) {
     const t = event.target;
     if (uninstallView.handleClick(t)) return;
@@ -411,7 +424,7 @@
     const component = t.closest('[data-ec-component]');
     if (component) {
       const id = component.dataset.ecComponent;
-      if (id === 'company-proxy' && result?.items?.find(i => i.id === id)?.status === 'off') { dialog.close(); window.__companyApiOpen?.(); return; }
+      if (id === 'company-proxy' && result?.items?.find(i => i.id === id)?.status === 'off') { openSubDialogAndRecheck(() => window.__companyApiOpen?.(), '#company-api-dialog'); return; }
       tab = COMPONENTS.has(id) ? 'components' : 'environment'; expanded.add(id); render();
       revealRow(id); return;
     }
@@ -535,7 +548,7 @@
   require('./download-progress-view').subscribe('welink', state => { welinkState = state; if (dialog?.open && tab === 'components') render(); }, ipcRenderer);
   ipcRenderer.on('components:ocr-state', (_event, state) => { ocrState = state; if (dialog?.open && tab === 'components') render(); });
   harness.onChange((id, loc) => { if (applyLocate(id, loc) && dialog?.open) render(); });
-  ipcRenderer.on('first-run:event', (_event, event) => { if (event.type === 'done') showHint(true); });
+  ipcRenderer.on('first-run:event', (_event, event) => { if (event.type === 'done' && !window.__firstRunPrep?.isSilent?.()) showHint(true); });
   window.addEventListener('focus', () => { if (recheckOnFocus && dialog?.open) { recheckOnFocus = false; void run(); } });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
 })();
