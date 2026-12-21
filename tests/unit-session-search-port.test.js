@@ -43,6 +43,39 @@ function write(file, entries) {
   return file;
 }
 
+test('顶栏搜索按消息时间放宽，保留 CodeAgent 原话定位和恢复信息', async t => {
+  const { createUnisearch } = require('../core/unisearch');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-top-search-index-'));
+  const projects = path.join(root, 'codeagent', 'projects');
+  const file = write(path.join(projects, 'proj', 'sid.jsonl'), [
+    entry('question', 'user', '会议纪要', -9 * 1440),
+    entry('answer', 'assistant', '导出纪要', -9 * 1440 + 1),
+    entry('recent', 'user', '周会整理'),
+  ]);
+  const engine = new SessionSearchEngine({ databasePath: path.join(root, 's.sqlite'), claudeRoots: [projects], codeagentRoots: [projects], prewarmOnOpen: false });
+  t.after(() => { engine.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  await engine.refresh({ sessions: [{ hubId: 'bound', kind: 'codeagent', ccSessionId: 'sid', transcriptPath: file, cwd: root, title: '会议纪要' }] });
+  const ranges = [];
+  const uni = createUnisearch({ searchService: { search(req) { ranges.push(req.timeRange); return engine.index.search(req); } } });
+  const find = async q => (await uni.query({ q, scope: 'quick' })).groups[0];
+  const old = await find('导出纪要');
+  assert.deepEqual(ranges, ['7d', 'all']);
+  assert.equal(old.widened, true);
+  assert.match(old.items[0].snippet, /导出纪要/);
+  const hit = old.items[0].action.payload;
+  assert.equal(hit.hubSessionId, 'bound');
+  assert.equal(hit.bestMatch.eventId, 'answer');
+  assert.equal(hit.nativeFamily, 'claude');
+  assert.equal(hit.provider, 'codeagent');
+  assert.equal(hit.transcriptPath, file);
+  const recent = await find('周会整理');
+  assert.equal(recent.items.length, 1);
+  assert.ok(!recent.widened);
+  assert.deepEqual(ranges, ['7d', 'all', '7d']);
+  assert.equal((await find('从未出现的内容')).items.length, 0);
+  assert.deepEqual(ranges.slice(3), ['7d', 'all']);
+});
+
 test('换号前旧段并入当前会话、去重并跟踪变化，无关对话不并入', t => {
   const root = fixture(t);
   const dir = path.join(root, 'claude-account-runtimes', 'hub-1', 'projects', 'proj');

@@ -7,7 +7,7 @@ const { isBlockingModalOpen } = require('./modal-layer-guard.js');
 const { sinceTimestamp } = require('../core/session-search-index');
 const { projectPathKey, projectFilterFor, projectForCwd, matchesProjectFilter } = require('../core/session-search-projects');
 const { AGENT_SESSION_GROUPS, agentGroupOf, getSidebarSearchEntries } = require('./session-list-renderer.js');
-const { isPaletteLayout, setSearchLayout, foldSessionHits } = require('./search-palette.js');
+const { isPaletteLayout, foldSessionHits } = require('./search-palette.js');
 
 const FACET_STORAGE_KEY = 'hub.search.facets';
 // 默认搜「全部内容 + 最近 7 天」，标题和 AI 回答也能找到；用户已选的范围和时间继续沿用。
@@ -227,7 +227,6 @@ function createGlobalSessionSearch(options) {
   const overlay = document.getElementById('search-modal');
   const queryInput = document.getElementById('search-query');
   const closeButton = document.getElementById('search-modal-close');
-  const launchButton = document.getElementById('btn-global-search');
   const resultsRoot = document.getElementById('search-results');
   const previewRoot = document.getElementById('session-search-preview');
   const summaryRoot = document.getElementById('session-search-result-summary');
@@ -299,7 +298,7 @@ function createGlobalSessionSearch(options) {
     sortSelect.title=empty?'未输入关键词，按字段浏览；输入后恢复上次搜索排序。':'';
     directionSelect.disabled=sortSelect.value==='relevance';
   }
-  // 浮层命令面板（默认）：底部「命中原话」预览 + 一键切回旧版整页。
+  // 在设置中选浮层时，保留底部「命中原话」预览。
   let paletteMode = isPaletteLayout(window.localStorage);
   let peekMatches = [], peekIndex = 0, peekSequence = 0, peekLoading = false, peekQuery = '', peekTruncated = false;
   const peekRoot = document.createElement('section');
@@ -312,10 +311,9 @@ function createGlobalSessionSearch(options) {
     if (!footerRoot) return;
     if (!paletteMode) {
       footerRoot.innerHTML = classicFooter;
-      footerRoot.lastElementChild?.insertAdjacentHTML('beforeend', '　<button type="button" class="session-search-layout-switch" data-search-layout="palette" title="改用浮层命令面板">新版浮层</button>');
       return;
     }
-    footerRoot.innerHTML = '<span><kbd>Enter</kbd> / 双击 进入并定位　<kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Tab</kbd> 切换命中处　<kbd>Esc</kbd> 关闭</span><span>本地索引 · 不上传　<button type="button" class="session-search-layout-switch" data-search-layout="classic" title="回到整页版">旧版</button></span>';
+    footerRoot.innerHTML = '<span><kbd>Enter</kbd> / 双击 进入并定位　<kbd>↑</kbd><kbd>↓</kbd> 选择　<kbd>Tab</kbd> 切换命中处　<kbd>Esc</kbd> 关闭</span><span>本地索引 · 不上传</span>';
   }
   function applyLayout() {
     overlay.classList.toggle('palette', paletteMode);
@@ -458,12 +456,6 @@ function createGlobalSessionSearch(options) {
     agentRoot.appendChild(button);
   }
   document.getElementById('session-search-agent-slot').append(agentRoot);
-  for (const [key, label] of [['dormant', '归档'], ['pinned', '置顶管理']]) {
-    const button = document.createElement('button');
-    button.type = 'button'; button.dataset.scope = key; button.textContent = label;
-    button.setAttribute('role', 'tab'); button.setAttribute('aria-selected', 'false');
-    scopeRoot.appendChild(button);
-  }
   function persistFacets() {
     try { window.localStorage.setItem(FACET_STORAGE_KEY, JSON.stringify({ provider: activeProvider, agent: activeAgent })); }
     catch (error) { console.warn('[session-search] facet preferences were not saved:', error); }
@@ -612,6 +604,10 @@ function createGlobalSessionSearch(options) {
 
   function setScope(scope) {
     activeScope = ['all', 'dialogue', 'title', 'user', 'assistant', 'dormant', 'pinned'].includes(scope) ? scope : 'dialogue';
+    const catalogue = activeScope === 'dormant' || activeScope === 'pinned';
+    scopeRoot.hidden = catalogue;
+    document.getElementById('session-search-title').textContent =
+      catalogue ? (activeScope === 'dormant' ? '归档' : '置顶管理') : '会话筛选';
     for (const button of scopeRoot.querySelectorAll('[data-scope]')) {
       const active = button.dataset.scope === activeScope;
       button.classList.toggle('active', active);
@@ -974,6 +970,7 @@ function createGlobalSessionSearch(options) {
     announce('搜索失败');
   }
 
+  let autoWidened = false;
   async function performSearch({ immediate = false } = {}) {
     if(searchTimer) {clearTimeoutFn(searchTimer);searchTimer=null;}
     const request={...searchRequest()};
@@ -997,7 +994,15 @@ function createGlobalSessionSearch(options) {
         const response=await ipcRenderer.invoke('search-past-sessions',{...request,...(cursor?{cursor}:{})});
         if(seq!==searchSequence || !isOpen()) return;
         if(response?.error) throw new Error(response.error);
+        if (request.query && request.timeRange === '7d' && response?.state === 'complete'
+            && !response.indexing && response.totalSessions === 0 && !response.results?.length) {
+          // 只放宽这次查询，不改用户保存的时间偏好，也不重置来源、项目和作者筛选。
+          timeSelect.value = 'all';
+          autoWidened = true;
+          return performSearch({ immediate: true });
+        }
         renderResults(response||{});
+        if (autoWidened) summaryRoot.lastElementChild.textContent = '近 7 天无结果，已查全部时间';
         if(response?.status) renderStatus(response.status);
         if(response?.refreshing) void refreshStatus({repeat:true});
         cursor=response?.continuationCursor;
@@ -1220,6 +1225,7 @@ function createGlobalSessionSearch(options) {
   // 2026-08-27：允许带查询词打开——工作台的「常用搜索」点一下要直接搜，
   // 不能只把面板弹出来让人重敲一遍。
   function open({ query, scope, embedded = false } = {}) {
+    autoWidened = false;
     paletteMode = isPaletteLayout(window.localStorage);
     if (!embedded && !paletteMode && window.hubWorkspaces) return window.hubWorkspaces.open('review', 'history', { query, scope });
     if (!overlay) return;
@@ -1238,10 +1244,10 @@ function createGlobalSessionSearch(options) {
       queryInput.value = ''; setProvider('all'); setAgent('all');
       timeSelect.value = 'all'; projectSelect.value = '';
     } else timeSelect.value = rememberedSearchTime(window.localStorage, timeSelect);
-    if (typeof query === 'string' && query.trim()) queryInput.value = query.trim();
+    if (typeof query === 'string') queryInput.value = query.trim();
     returnFocusElement = document.activeElement && typeof document.activeElement.focus === 'function'
       ? document.activeElement
-      : launchButton;
+      : document.getElementById('unisearch-input');
     overlay.style.display = 'flex';
     closeReader({restoreFocus:false});newResults.hidden=true;
     advanced.hidden=!(scope==='dormant' || scope==='pinned'
@@ -1257,7 +1263,10 @@ function createGlobalSessionSearch(options) {
     void refreshStatus({ repeat: true });
     void performSearch({ immediate: true });
     updateAdvancedFilters();
+    // 从顶栏切入浮层时立即移交键盘，避免首帧前的 Esc 仍由顶栏处理。
+    if (paletteMode) queryInput.focus();
     window.requestAnimationFrame(() => {
+      if (!isOpen()) return;
       queryInput.focus();
       queryInput.select();
     });
@@ -1282,7 +1291,10 @@ function createGlobalSessionSearch(options) {
     window.hubWorkspaces?.panelClosed('search');
   }
 
-  queryInput.addEventListener('input', scheduleSearch);
+  queryInput.addEventListener('input', () => {
+    if (autoWidened) { timeSelect.value = '7d'; autoWidened = false; }
+    scheduleSearch();
+  });
   queryInput.addEventListener('keydown', (event) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -1329,22 +1341,12 @@ function createGlobalSessionSearch(options) {
     if (REMEMBERED_SCOPES.includes(activeScope)) { try { window.localStorage.setItem(SCOPE_STORAGE_KEY, activeScope); } catch { /* Optional UI preference. */ } }
     scheduleSearch();
   });
-  timeSelect.addEventListener('change', () => { try { window.localStorage.setItem(TIME_STORAGE_KEY, timeSelect.value); } catch { /* Optional UI preference. */ } });
+  timeSelect.addEventListener('change', () => { autoWidened = false; try { window.localStorage.setItem(TIME_STORAGE_KEY, timeSelect.value); } catch { /* Optional UI preference. */ } });
   for (const select of [timeSelect, projectSelect, sortSelect, timeField].filter(Boolean)) select.addEventListener('change', () => { if(queryInput.value.trim()) {try { window.localStorage.setItem('hub.search.sort',sortSelect.value); } catch {}} scheduleSearch(); });
   projectSelect.addEventListener('change', renderProjectLibrary);
   sortSelect.addEventListener('change',()=>{directionSelect.value=sortSelect.value==='title'?'asc':'desc';directionSelect.disabled=sortSelect.value==='relevance';});
   directionSelect.addEventListener('change',()=>scheduleSearch());
   closeButton.addEventListener('click', close);
-  footerRoot?.addEventListener('click', event => {
-    const button = event.target.closest('[data-search-layout]');
-    if (!button) return;
-    setSearchLayout(window.localStorage, button.dataset.searchLayout);
-    window.hubWorkspaces?.syncRailTitle?.();
-    const query = queryInput.value;
-    close({ restoreFocus: false });
-    open({ query });
-  });
-  if (launchButton) launchButton.addEventListener('click', open);
   statusButton.addEventListener('click', showIndexDetails);
   readerClose.addEventListener('click',()=>closeReader());
   document.getElementById('session-search-reader-scrim').addEventListener('click',()=>closeReader());
@@ -1366,7 +1368,10 @@ function createGlobalSessionSearch(options) {
       if (isBlockingModalOpen(document, { exceptIds: ['search-modal'] })) return;
       event.preventDefault();
       event.stopImmediatePropagation?.();
-      open();
+      if (window.__unifiedSearch) {
+        if (isOpen()) close({ restoreFocus: false });
+        window.__unifiedSearch.open();
+      } else open();
       return;
     }
     if (event.key === 'Escape' && isOpen()) {

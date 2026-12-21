@@ -3,7 +3,7 @@
 //   顶栏下拉：输入时即时出（只查本地，主进程 unisearch:query scope=quick），分组显示，↑↓ 选、回车进结果页（选中某条时回车直接打开它）、Esc 收起；
 //   结果页：左栏按来源筛选 + 时间 + 专用搜索入口；中栏带高亮的列表，每页 10 条；右栏预览。慢源（邮件 5–25 秒）逐组追加，
 //     进行中显示「搜索中·已用 X 秒」，失败只在本组写一句原因和「去专用搜索」。
-//   Ctrl+K 打开这里（原来的命令面板变成其中的「功能」组：功能与设置、常用操作、打开中的会话、最近预览的文件一个不少）；Ctrl+Shift+F 仍是会话搜索。
+//   Ctrl+K 打开这里（原来的命令面板变成其中的「功能」组：功能与设置、常用操作、打开中的会话、最近预览的文件一个不少）；Ctrl+Shift+F 也聚焦同一个框。
 // 数据全部来自主进程 unisearch:* / filelib:*（IPC 契约 v1，renderer/filelib-client.js）；「功能」组由本地 feature-search 计算后并入。
 // 服务没就绪时：功能组照常可用，会话和文件退回本机能直接找到的（打开中的会话标题、最近预览的文件），并写明原因。
 const F = require('./filelib-format');
@@ -34,7 +34,7 @@ const PRIMARY_LABEL = { 'open-session': '打开会话', 'open-file': '打开', '
 // 一组的规整：缺字段补默认，items 截成数组。
 function normGroup(g) {
   const src = String(g?.source || '');
-  return { source: src, status: g?.status || 'done', reason: g?.reason || '', elapsedMs: Number(g?.elapsedMs) || 0, total: Number(g?.total ?? (g?.items || []).length) || 0, items: Array.isArray(g?.items) ? g.items : [] };
+  return { source: src, widened: !!g?.widened, status: g?.status || 'done', reason: g?.reason || '', elapsedMs: Number(g?.elapsedMs) || 0, total: Number(g?.total ?? (g?.items || []).length) || 0, items: Array.isArray(g?.items) ? g.items : [] };
 }
 
 // 把命令面板（renderer/keyboard-shortcuts.js 的 paletteItems）给的条目换成统一搜索的 Hit。run 留在本地执行。
@@ -77,7 +77,7 @@ function createUnifiedSearch({
     if (after && after.parentElement === toolbar) after.after(bar); else toolbar.append(bar);
     input = bar.querySelector('input');
     input.addEventListener('focus', () => { openDrop(); });
-    input.addEventListener('input', () => { if (!dd.open) { dd.open = true; drop.hidden = false; input.setAttribute('aria-expanded', 'true'); bar.classList.add('is-open'); placeDrop(); } clearTimeout(quickTimer); quickTimer = setTimeout(() => void runQuick(input.value), 90); renderDrop(true); });
+    input.addEventListener('input', () => { if (!dd.open) { dd.open = true; drop.hidden = false; input.setAttribute('aria-expanded', 'true'); bar.classList.add('is-open'); placeDrop(); } clearTimeout(quickTimer); quickTimer = setTimeout(() => void runQuick(input.value), 90); renderDrop(); });
     input.addEventListener('keydown', onBarKey);
     drop = document.createElement('div');
     drop.className = 'unisearch-drop fl-shell'; drop.id = 'unisearch-drop'; drop.hidden = true; drop.setAttribute('role', 'listbox'); drop.setAttribute('aria-label', '搜索建议');
@@ -206,10 +206,10 @@ function createUnifiedSearch({
       <div class="us-hit-main"><div class="us-hit-t" data-i18n-skip>${F.markHtml(h.title, titleRanges)}</div>${h.snippet ? `<div class="us-hit-s" data-i18n-skip>${F.markHtml(h.snippet, h.highlights)}</div>` : ''}</div>
       <span class="us-hit-r">${h.ts ? esc(F.timeText(h.ts, now())) : src === 'feature' ? '<kbd>↵</kbd>' : ''}</span></div>`;
   }
-  function renderDrop(typing) {
+  function renderDrop() {
     if (!drop || !dd.open) return;
     const q = String(input.value || '').trim();
-    if (typing && q !== String(dd.q || '').trim()) { drop.classList.add('is-typing'); return; }
+    if (q !== String(dd.q || '').trim()) { drop.classList.add('is-typing'); return; }
     drop.classList.remove('is-typing');
     dd.flat = [];
     const info = F.indexInfo(index);
@@ -220,19 +220,20 @@ function createUnifiedSearch({
       const shown = g.items.slice(0, limit);
       if (!shown.length && g.status === 'done') continue;
       const label = !q && g.source === 'feature' ? '常用操作' : !q && g.source === 'sessions' ? '打开中的会话' : F.sourceLabel(g.source);
-      parts.push(`<div class="us-group"><div class="us-group-h"><span>${label}</span><span>${g.status === 'done' ? (q ? `${F.countText(g.total)} 条` : '') : esc(F.groupStatusText(g))}</span></div>${shown.map(h => { const i = dd.flat.length; dd.flat.push({ hit: h, source: g.source }); return hitRow(h, i, g.source, q); }).join('')}</div>`);
+      parts.push(`<div class="us-group"><div class="us-group-h"><span>${label}${g.widened && g.items.some(h => !h.local) ? ' · 近 7 天无结果，已查全部时间' : ''}</span><span>${g.status === 'done' ? (q ? `${F.countText(g.total)} 条` : '') : esc(F.groupStatusText(g))}</span></div>${shown.map(h => { const i = dd.flat.length; dd.flat.push({ hit: h, source: g.source }); return hitRow(h, i, g.source, q); }).join('')}</div>`);
     }
     if (q && dd.pending && dd.flat.length <= (dd.groups[0]?.items.length || 0)) parts.push('<div class="us-pending"><span class="fl-spin"></span>正在搜会话、文件和备忘…</div>');
     if (q && !dd.pending && !dd.flat.length) parts.push(`<div class="us-none"><b>没找到“${esc(q)}”</b><span>回车在全部来源里再找一遍（含邮件、会议纪要、PPT）</span></div>`);
-    if (dd.service) parts.push(`<div class="us-service">${dd.service.missing ? '会话正文、文件库和备忘的搜索服务还没就绪，先列出本机直接能找到的。' : `会话、文件和备忘这次没搜成：${esc(dd.service.error)}。`}<button type="button" class="fl-link" data-us="dedicated" data-src="sessions">去会话搜索</button></div>`);
+    if (dd.service) parts.push(`<div class="us-service">${dd.service.missing ? '会话正文、文件库和备忘的搜索服务还没就绪，先列出本机直接能找到的。' : `会话、文件和备忘这次没搜成：${esc(dd.service.error)}。`}<button type="button" class="fl-link" data-us="dedicated" data-src="sessions">打开会话筛选</button></div>`);
     const total = dd.groups.reduce((n, g) => n + (Number(g.total) || 0), 0);
-    parts.push(`<div class="us-foot">${q ? `<button type="button" class="us-all" data-us="all">↵ 查看全部${total ? ` ${F.countText(total)} 条` : ''}结果</button>` : '<span class="us-tip">输入关键词，回车在全部来源里找</span>'}<span class="us-keys"><kbd>↑</kbd><kbd>↓</kbd>选择<kbd>Esc</kbd>关闭</span><span class="us-ded">专用搜索：<button type="button" data-us="dedicated" data-src="sessions">会话</button>·<button type="button" data-us="dedicated" data-src="outlook">Outlook</button>·<button type="button" data-us="dedicated" data-src="ppt">PPT</button></span></div>`);
+    parts.push(`<div class="us-foot">${q ? `<button type="button" class="us-all" data-us="all">↵ 查看全部${total ? ` ${F.countText(total)} 条` : ''}结果</button>` : '<span class="us-tip">输入关键词，回车在全部来源里找</span>'}<span class="us-keys"><kbd>↑</kbd><kbd>↓</kbd>选择<kbd>Esc</kbd>关闭</span><span class="us-ded">专用搜索：<button type="button" data-us="dedicated" data-src="sessions">会话筛选</button>·<button type="button" data-us="dedicated" data-src="outlook">Outlook</button>·<button type="button" data-us="dedicated" data-src="ppt">PPT</button></span></div>`);
     drop.innerHTML = parts.join('');
   }
   function paintDropSel() {
     drop.querySelectorAll('.us-hit').forEach(el => { const on = Number(el.dataset.i) === dd.sel; el.classList.toggle('is-sel', on); el.setAttribute('aria-selected', String(on)); if (on) el.scrollIntoView({ block: 'nearest' }); });
   }
   function onBarKey(e) {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault(); if (!dd.open) openDrop();
       const n = dd.flat.length; if (!n) return;
@@ -250,6 +251,7 @@ function createUnifiedSearch({
     }
   }
   async function dropAction(name, el) {
+    if (name === 'hit' && String(dd.q).trim() !== input.value.trim()) return;
     if (name === 'hit') { const p = dd.flat[Number(el.dataset.i)]; if (p) { closeDrop(); input.blur(); await runHit(p.hit, p.source, input.value.trim()); } return; }
     if (name === 'all') { openResults(input.value); return; }
     if (name === 'hide-banner') { bannerHidden = true; renderDrop(); return; }
@@ -275,10 +277,10 @@ function createUnifiedSearch({
     await openDedicated(source, q);
   }
 
-  // 去专用搜索：会话搜索（Ctrl+Shift+F 那个）、文件库、助理（备忘）、助理里的全量邮件、会议、PPT。入口不在（功能没开）就说清楚。
+  // 去专用搜索：会话筛选、文件库、助理（备忘）、助理里的全量邮件、会议、PPT。入口不在（功能没开）就说清楚。
   const waitFor = (fn, ms = 3000) => new Promise(resolve => { const t0 = Date.now(); const tick = () => { const v = fn(); if (v || Date.now() - t0 > ms) resolve(v || null); else setTimeout(tick, 80); }; tick(); });
   async function openDedicated(source, q = '', payload = null) {
-    closeDrop(); hidePage(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ }
+    closeDrop(); input?.blur(); hidePage(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ }
     if (source === 'sessions' || source === 'feature' || !source) { if (openSessionSearch) openSessionSearch(q); return; }
     if (source === 'files') { openFileLibrary?.(q); return; }
     // 备忘来自个人助理（左栏「助理」→ 备忘），点具体一条直接选中它。
@@ -348,7 +350,7 @@ function createUnifiedSearch({
     const bottom = footer && footer.offsetParent !== null ? footer.getBoundingClientRect().height : 0;
     Object.assign(page.style, { left: left + 'px', top: top + 'px', bottom: Math.max(0, bottom) + 'px' });
   }
-  function leavePages() { hidePage(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ } }
+  function leavePages() { hidePage(); window.hubWorkspaces?.close(); try { window.__fileLibraryHide?.(); } catch { /* 文件库自己的问题 */ } }
   function hidePage() {
     if (!page || page.hidden) return;
     page.hidden = true; document.body.classList.remove('unisearch-page-open'); ticker.stop(); clearTimeout(rs.guard);
@@ -552,7 +554,7 @@ function createUnifiedSearch({
     if (!input) return false;
     if (typeof q === 'string') input.value = q;
     try { input.focus(); input.select(); } catch { /* 焦点被占 */ }
-    openDrop();
+    if (!dd.open || dd.q !== input.value) openDrop();
     return true;
   }
   function toggle() {

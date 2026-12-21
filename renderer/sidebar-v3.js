@@ -4,7 +4,7 @@
 //   layoutV3 排版：等你处理块、置顶、目录分组）；助理页（2026-12-06 改版）第一行是公司助理会话，下面列各功能走卡片或终端时开的会话，
 //   行由会话列表画（.sidebar-bg-section），待办和最近提问只在左侧栏的助理页里看；底部固定「全部目录归档」。
 //   原「网页」页签的 AI 网页会话列表原样搬进会话页底部一个可折叠分组「网页会话 N」，有网页会话才出现。
-// 只换位置和外观：新建、搜索、在跑一览、归档、详细信息等按钮的节点和事件都是原来的。
+// 只换位置和外观：新建、在跑一览、归档、详细信息等按钮的节点和事件都是原来的。
 // 助理数据只读现有的 company-assistant:status（底部「助理历史」的条数），切到助理页、助理数据变化时才取，不加定时器。
 
 const TAB_KEY = 'hubSidebarTab.v3';
@@ -30,21 +30,15 @@ function installSidebarV3({ document: doc = globalThis.document, window: win = d
   sidebar.dataset.sidebarV3 = '1';
   doc.documentElement.dataset.sidebarV3 = '1';
 
-  // 顶部：新建会话 + 搜索图标（原按钮，只改字和外观）
+  // 顶部：新建会话
   const label = doc.querySelector('#btn-new .btn-label');
   if (label) label.textContent = '新建会话';
   doc.getElementById('btn-new')?.setAttribute('aria-label', '新建会话');
-  const search = doc.getElementById('btn-global-search');
-  if (search) {
-    search.classList.add('sidebar-search-icon');
-    search.setAttribute('aria-label', '搜索历史会话');
-    search.title = '搜索历史会话 (Ctrl+Shift+F)';
-    const header = doc.querySelector('#session-sidebar .sidebar-header');
-    if (header && !header.querySelector('.sidebar-head-row')) {
-      const row = doc.createElement('div'); row.className = 'sidebar-head-row';
-      const wrap = doc.getElementById('new-session-wrapper');
-      if (wrap) { header.insertBefore(row, wrap); row.append(wrap, search); }
-    }
+  const header = doc.querySelector('#session-sidebar .sidebar-header');
+  const wrap = doc.getElementById('new-session-wrapper');
+  if (header && wrap && !header.querySelector('.sidebar-head-row')) {
+    const row = doc.createElement('div'); row.className = 'sidebar-head-row';
+    header.insertBefore(row, wrap); row.append(wrap);
   }
 
   // 两段切换

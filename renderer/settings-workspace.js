@@ -117,6 +117,25 @@ function mount({ document:doc, window:win, view, modal, bar, activate }) {
     finally { select.value = win.__hubHomeLayout.layout; select.disabled = false; }
   });
 
+  const { isPaletteLayout, setSearchLayout } = require('./search-palette');
+  const searchLayout = el('div','cfg-action cfg-layout');
+  searchLayout.dataset.settingsPage = 'general';
+  const searchLabel = el('label','cfg-action-label','会话筛选样式');
+  const searchSelect = el('select','');
+  searchLabel.htmlFor = searchSelect.id = 'cfg-search-layout';
+  for (const [value, name] of [['classic','整页'], ['palette','浮层（旧版）']]) {
+    const option = el('option','',name);
+    option.value = value;
+    searchSelect.append(option);
+  }
+  searchSelect.value = isPaletteLayout(win.localStorage) ? 'palette' : 'classic';
+  searchSelect.addEventListener('change', () => {
+    setSearchLayout(win.localStorage, searchSelect.value);
+    searchSelect.value = isPaletteLayout(win.localStorage) ? 'palette' : 'classic';
+  });
+  searchLayout.append(searchLabel, searchSelect);
+  view.append(searchLayout);
+
   // 版本或扩展开关决定目标是否存在，动态注入的菜单命令也要有归属。
   function sync() {
     for (const source of menu?.querySelectorAll('.options-item[id]') || []) {

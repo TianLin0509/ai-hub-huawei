@@ -53,10 +53,10 @@ test('Ctrl+Shift+F、Ctrl+Shift+K 不交给统一搜索', () => {
   assert.ok(!h.calls.includes('unified'), h.calls.join(','));
 });
 
-test('Ctrl+Shift+F 仍由会话搜索（global-session-search）处理，本次没有改动它', () => {
+test('Ctrl+Shift+F 由历史搜索快捷键转入同一顶栏', () => {
   const src = fs.readFileSync(path.join(ROOT, 'renderer', 'global-session-search.js'), 'utf8');
   assert.match(src, /event\.shiftKey && String\(event\.key\)\.toLowerCase\(\) === 'f'/);
-  assert.doesNotMatch(src, /unisearch|unified-search/);
+  assert.match(src, /window\.__unifiedSearch\.open\(\)/);
 });
 
 test('paletteItems：功能、常用命令、打开中的会话、最近文件四类都交给统一搜索，且各条带 run', () => {

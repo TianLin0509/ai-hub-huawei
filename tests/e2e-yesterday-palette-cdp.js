@@ -1,11 +1,11 @@
 'use strict';
 // 搜索历史 · 浮层命令面板（2026-12-14 选定 mock E，公司版）。真实隔离 Hub + 真实键盘鼠标，不调用 AI（Claude 用流式假进程）。
 // 验收：
-//  1. 任何页面按 Ctrl+Shift+F 弹出居中浮层，不进「回顾」整页；回顾页只剩「备忘」。
+//  1. 启用兼容布局后会话筛选弹出居中浮层，不进「回顾」整页；回顾页只剩「备忘」。
 //  2. 一个会话只占一行，第二行是最相关一句；单击选中后底部显示这个会话的各处命中，Tab 切换下一处。
 //  3. 双击结果直接进会话，定位到命中那张卡片并闪框；命中在首屏 8 张卡片之外时自动补载更早的卡片。
 //  4. 页面里不再插入「命中较早历史」那段原文。
-//  5. 页脚「旧版」一键切回整页版，「新版浮层」再切回来。
+//  5. 会话筛选样式随设置变化。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -27,11 +27,11 @@ const OUT = path.resolve(process.env.HUB_E2E_ARTIFACT_DIR || path.join(ROOT, 'ou
 const MARK = 'SRS 权值';
 const HOUR = 3600000;
 
-function writeTranscript(sid, turns) {
+function writeTranscript(sid, turns, ageHours = 30) {
   const directory = path.join(CLAUDE_ROOT, path.resolve(WORKSPACE).replace(/[^A-Za-z0-9]/g, '-'));
   fs.mkdirSync(directory, { recursive: true });
   const transcriptPath = path.join(directory, `${sid}.jsonl`);
-  const base = Date.now() - 30 * HOUR;
+  const base = Date.now() - ageHours * HOUR;
   const rows = [];
   turns.forEach(([user, answer], i) => {
     rows.push({ type: 'user', uuid: `${sid}-u${i}`, timestamp: new Date(base + i * 60000).toISOString(), message: { role: 'user', content: user } });
@@ -52,7 +52,7 @@ async function main() {
   // 审查 P1-3：同一句话在首屏内又出现一次，选中早的那处时不能被文字匹配抢先定位到近处这张。
   turns.push([`${MARK}在高速场景下老化太快，怎么补偿？`, '同样的问题再问一次。']);
   turns.push([`把 ${MARK}外推接到 AirView 配置里，先跑 20 个 TTI`, '好的，已改配置。']);
-  const long = writeTranscript('019d5555-5555-7555-8555-555555555555', turns);
+  const long = writeTranscript('019d5555-5555-7555-8555-555555555555', turns, 9 * 24);
   const other = writeTranscript('019d6666-6666-7666-8666-666666666666', [[`帮我写一页 ${MARK}优化的汇报 PPT`, '先列结论页。']]);
   // 第三个会话：账号被标成「会员到期」后从搜索打开，应只读显示历史并定位，不起进程。
   const lockedTurns = [['毫米波波束管理的 SSB 周期怎么选？', '20 ms 是常用折中。']];
@@ -142,18 +142,20 @@ async function main() {
     await until('renderer ready', () => client.eval('!!window.__hubE2E?.globalSessionSearch'), 60000);
     await until('fixtures indexed', async () => (await client.eval(`ipcRenderer.invoke('search-past-sessions',{query:${JSON.stringify(MARK)},scopes:['user','assistant'],timeRange:'all'})`)).totalSessions >= 2, 90000);
 
-    // 1. 真实 Ctrl+Shift+F：浮层，不是回顾整页。
+    // 1. 选择浮层后从会话筛选进入。单独验证兼容布局下的键盘、预览和定位。
+    await client.eval(`localStorage.setItem('hub.search.layout','palette')`);
+    const openFilters = () => client.eval(`window.__unifiedSearch.openDedicated('sessions')`);
     await client.eval(`document.body.focus()`);
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette open', () => client.eval(`document.getElementById('search-modal').style.display==='flex' && document.getElementById('search-modal').classList.contains('palette')`));
     const layout = await client.eval(`({workspaceOpen: window.hubWorkspaces?.isOpen?.() || false,
       dialog: (r => ({x:r.x,w:r.width,top:r.top}))(document.querySelector('#search-modal .session-search-command').getBoundingClientRect()),
       introVisible: !!document.querySelector('.session-search-intro')?.offsetParent })`);
     assert.equal(layout.workspaceOpen, false); assert.equal(layout.introVisible, false);
     assert.ok(layout.dialog.w <= 830 && Math.abs(layout.dialog.x + layout.dialog.w / 2 - 720) < 4, JSON.stringify(layout));
-    result.checks.push('Ctrl+Shift+F opens a centered floating palette (≤830 px wide), not the 回顾 page');
-    // 公司版文字一律「搜索历史」：浮层、标题栏入口、回顾按钮提示里都不出现「昨日之我」。
-    const words = await client.eval(`({palette: document.querySelector('#search-modal .session-search-command').innerText, launcher: document.getElementById('btn-global-search')?.innerText + '|' + document.getElementById('btn-global-search')?.title, rail: document.getElementById('btn-rail-memo')?.title})`);
+    result.checks.push('Session filters open a centered floating palette (≤830 px wide), not the 回顾 page');
+    // 公司版文字一律「会话筛选」：浮层、标题栏入口、回顾按钮提示里都不出现「昨日之我」。
+    const words = await client.eval(`({palette: document.querySelector('#search-modal .session-search-command').innerText, launcher: document.getElementById('unisearch-input')?.placeholder, rail: document.getElementById('btn-rail-memo')?.title})`);
     result.words = words;
     assert.ok(!/昨日之我/.test(words.palette + words.launcher), JSON.stringify(words));
     assert.equal(words.rail, '回顾 · 备忘');
@@ -221,13 +223,13 @@ async function main() {
     await shot('jump-focus');
 
     // 再搜一次，Enter 打开第 1 轮那处（最早的一句）。
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette reopen', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
     await client.eval(`(q=>{q.focus();if(!q.value){q.value=${JSON.stringify(MARK)};q.dispatchEvent(new Event('input',{bubbles:true}));}})(document.getElementById('search-query'))`);
-    // 结果排序随打开时间变化：等长会话那一行出现，点选它，再等它的底部命中读完。
+    // 标题预览和完整结果排序可能不同，按会话身份确认选中项及命中数。
     const rowIdx2 = await until('long row again', async () => { const k = await client.eval(`[...document.querySelectorAll('#search-results .session-search-palette-row')].findIndex(e=>e.textContent.startsWith('SRS 权值外推'))`); return k >= 0 ? String(k) : null; });
     await mouse(await until('long row point', () => center(`#search-results .session-search-palette-row[data-result-index="${rowIdx2}"]`)), 1);
-    await until('long peek', async () => { const st = await S(); result.longPeek = { st: { activeIndex: st.activeIndex, peek: st.peek, query: st.query, resultCount: st.resultCount, selected: st.selectedSessionKey }, rows: await client.eval(`[...document.querySelectorAll('#search-results .session-search-palette-row')].map(e=>e.textContent.slice(0,60))`), peekText: await client.eval(`document.getElementById('session-search-peek')?.innerText||''`) }; return st.activeIndex === Number(rowIdx2) && st.peek.total >= 3; });
+    await until('long peek', async () => { const st = await S(); result.longPeek = { st: { activeIndex: st.activeIndex, peek: st.peek, query: st.query, resultCount: st.resultCount, selected: st.selectedSessionKey }, rows: await client.eval(`[...document.querySelectorAll('#search-results .session-search-palette-row')].map(e=>e.textContent.slice(0,60))`), peekText: await client.eval(`document.getElementById('session-search-peek')?.innerText||''`) }; return st.selectedSessionKey?.endsWith(long.sid) && st.peek.total >= 3; });
     for (let i = 0; i < 8 && !String((await S()).peek.eventId || '').endsWith('-u0'); i++) await key('Tab', 'Tab', 9);
     assert.ok(String((await S()).peek.eventId).endsWith('-u0'), '底部切到第 1 轮那处');
     // 点结果行不抢走输入框焦点，回车、上下键照常可用（Antigravity 审查 P1-1）。
@@ -250,26 +252,23 @@ async function main() {
     result.checks.push('回顾 shows only 备忘 (no 搜索历史 tab)');
     await client.eval(`window.hubWorkspaces.close()`);
 
-    // 5. 一键切回旧版，再切回来。
-    await key('F', 'KeyF', 70, 2 | 8);
-    await until('palette for switch', () => client.eval(`document.querySelector('[data-search-layout="classic"]')?.offsetParent ? true : false`));
-    await shot('before-classic');
-    await mouse(await until('classic switch point', () => center('[data-search-layout="classic"]')), 1);
-    await until('classic page', () => client.eval(`window.hubWorkspaces.isOpen() && !document.getElementById('search-modal').classList.contains('palette') && [...document.querySelectorAll('#hub-workspace .hw-tabs button')].length===2`));
-    result.classicTabs = await client.eval(`({tabs:[...document.querySelectorAll('#hub-workspace .hw-tabs button')].map(b=>b.textContent), rail:document.getElementById('btn-rail-memo')?.title})`);
-    assert.match(result.classicTabs.rail, /备忘与/, '切到旧版后回顾按钮提示跟着变');
+    // 5. 整页与浮层的设置入口由 e2e-top-search-cdp.js 实测，这里验证切换后不同布局的行为。
+    await client.eval(`localStorage.setItem('hub.search.layout','classic')`);
+    await openFilters();
+    await until('classic page', () => client.eval(`window.hubWorkspaces.isOpen() && !document.getElementById('search-modal').classList.contains('palette')`));
     await shot('classic-switch');
-    await mouse(await until('palette switch button', () => center('[data-search-layout="palette"]')), 1);
+    await client.eval(`window.hubWorkspaces.close(); localStorage.setItem('hub.search.layout','palette')`);
+    await openFilters();
     await until('palette back', () => client.eval(`document.getElementById('search-modal').classList.contains('palette') && !window.hubWorkspaces.isOpen()`));
-    assert.equal(await client.eval(`document.getElementById('btn-rail-memo')?.title`), '回顾 · 备忘', '切回浮层后提示也回来');
-    result.checks.push('Footer 「旧版」 switches to the classic page and 「新版浮层」 switches back');
+    assert.equal(await client.eval(`document.querySelectorAll('[data-search-layout]').length`), 0);
+    result.checks.push('Layout selection is outside search');
     await key('Escape', 'Escape', 27);
     await until('palette closed', () => client.eval(`document.getElementById('search-modal').style.display!=='flex'`));
 
     // 移植审查 P0：搜索打开的会话还在唤醒时用户切到了别的会话，唤醒完成后不能把人拉回去。
     await client.eval(`(() => { const orig = ipcRenderer.invoke.bind(ipcRenderer); window.__origInvoke2 = orig;
       ipcRenderer.invoke = (ch, ...args) => ch === 'resume-session' ? new Promise(r => setTimeout(r, 2000)).then(() => orig(ch, ...args)) : orig(ch, ...args); })()`);
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette for race', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
     await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
     await client.send('Input.insertText', { text: 'RACEMARK' });
@@ -290,7 +289,7 @@ async function main() {
     result.checks.push('A search open still waking does not pull the user back after they switched to another session; reopening it later shows it normally');
 
     // 同样的场景，唤醒期间切到群聊（Codex 增量审查 P1：进群聊原先不算「点了别处」）。
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette for race2', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
     await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
     await client.send('Input.insertText', { text: 'RACETWO' });
@@ -306,7 +305,7 @@ async function main() {
     result.checks.push('Switching to a group chat while a search open is waking also keeps the user in the group chat');
 
     // 唤醒期间用真实鼠标点「主页」：唤醒完成后仍停在主页（第 3 轮审查：回主页原先不算「点了别处」）。
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette for race3', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
     await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
     await client.send('Input.insertText', { text: 'RACETHREE' });
@@ -327,7 +326,7 @@ async function main() {
     await client.eval(`(() => { const orig = window.__origInvoke2; ipcRenderer.invoke = (ch, ...args) => ch === 'resume-session' ? new Promise(r => setTimeout(r, 2000)).then(() => orig(ch, ...args)) : orig(ch, ...args); })()`);
     await client.eval(`selectSession('hub-race5')`);
     await until('race5 waking', () => client.eval(`!!sessions.get('hub-race5')?._resumePending`), 15000);
-    await key('F', 'KeyF', 70, 2 | 8);
+    await openFilters();
     await until('palette for race5', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
     await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
     await client.send('Input.insertText', { text: 'RACEFIVE' });
@@ -339,17 +338,30 @@ async function main() {
     result.race5 = race5;
     result.checks.push('Searching inside a session that is still waking from a sidebar click lands on the matched line after it wakes');
 
-    // HUB-H 标题栏入口：真实鼠标点 #btn-global-search 也打开浮层。
-    await mouse(await until('title-bar entry', () => center('#btn-global-search')), 1);
+    // 用真实鼠标从同一个顶栏入口进入会话筛选。
+    await mouse(await until('title-bar entry', () => center('#unisearch-input')), 1);
+    await mouse(await until('session filters', () => center('#unisearch-drop [data-us="dedicated"][data-src="sessions"]')), 1);
     await until('palette from title bar', () => client.eval(`document.getElementById('search-modal').style.display==='flex' && document.getElementById('search-modal').classList.contains('palette')`));
     await key('Escape', 'Escape', 27);
     await until('closed again', () => client.eval(`document.getElementById('search-modal').style.display!=='flex'`));
     result.checks.push('Clicking the title-bar 搜索历史 entry opens the same palette');
 
+    // 顶栏原话检索：9 天前、只有 AI 回答里出现的关键词。点命中直接定位到回复。
+    await key('k', 'KeyK', 75, 2);
+    await until('top focus', () => client.eval(`document.activeElement.id==='unisearch-input'`));
+    await client.send('Input.insertText', { text: '多普勒估计' });
+    await until('older answer', () => client.eval(`document.querySelector('#unisearch-drop')?.innerText.includes('已查全部时间')
+      && document.querySelector('#unisearch-drop .us-hit-s')?.textContent.includes('多普勒估计')`));
+    await shot('top-older-answer');
+    await mouse(await until('top result', () => center('#unisearch-drop .us-hit')), 1);
+    await until('top jumps to answer', () => client.eval(`activeSessionId==='hub-srs-long'
+      && document.querySelector('#msg-overlay .turn-card.global-search-focus')?.textContent.includes('多普勒估计')`));
+    result.checks.push('Top search expands from 7 days and jumps to the 9-day-old answer');
+
     // 6–7. 账号用不了的 CodeAgent 会话只读打开：要真 CodeAgent（绿区）才能跑；本机没装时如实记为未验证。
     if (process.env.HUBH_E2E_CODEAGENT === '1' || process.argv.includes('--codeagent')) {
       // 6. 账号会员到期：从搜索打开仍能只读看历史并定位，输入框换成只读条，不起进程；账号恢复后「重试」照常唤醒。
-      await key('F', 'KeyF', 70, 2 | 8);
+      await openFilters();
       await until('palette for locked', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
       await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
       await client.send('Input.insertText', { text: 'LOCKMARK' });
@@ -400,7 +412,7 @@ async function main() {
       result.checks.push('「重试」 while the pool account is still gone returns to the read-only bar (no full-screen error)');
 
       // 7. CodeAgent 号池账号已移出号池：同样只读打开。
-      await key('F', 'KeyF', 70, 2 | 8);
+      await openFilters();
       await until('palette for pool', () => client.eval(`document.getElementById('search-modal').style.display==='flex'`));
       await client.eval(`(q=>{q.focus();q.select();})(document.getElementById('search-query'))`);
       await client.send('Input.insertText', { text: 'POOLMARK' });

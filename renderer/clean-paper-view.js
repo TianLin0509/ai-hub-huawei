@@ -942,7 +942,7 @@
     if (!all) {
       all = doc.createElement('button');
       all.type = 'button'; all.id = 'cp-all-sessions'; all.className = 'cp-all-sessions';
-      all.addEventListener('click', () => { const s = $('#btn-global-search'); if (s) s.click(); });
+      all.addEventListener('click', () => { window.__unifiedSearch?.open(); });
       list.insertAdjacentElement('afterend', all);
     }
     let n = 0;
@@ -981,7 +981,7 @@
     }
     add('协作', 'team', cmd('team').label, cmd('team').note, () => { const m = $('#btn-new-more') || $('#btn-new'); if (m) m.click(); setTimeout(() => { const g = $('#launch-intent-group'); if (g) g.click(); }, 60); });
     add('会话', 'plus', cmd('new-session').label, '', () => { const b = $('#btn-new'); if (b) b.click(); }, cmd('new-session').keys);
-    add('会话', 'search', cmd('search-history').label, cmd('search-history').note, () => { const b = $('#btn-global-search'); if (b) b.click(); }, cmd('search-history').keys);
+    add('会话', 'search', cmd('search-history').label, cmd('search-history').note, () => { window.__unifiedSearch?.open(); }, cmd('search-history').keys);
     try {
       const rows = $$('#session-list .session-item').map(n => n.dataset.sessionId || n.dataset.id).filter(Boolean);
       const ids = rows.length ? [...new Set(rows)] : (typeof sessions !== 'undefined' ? [...sessions.keys()] : []);

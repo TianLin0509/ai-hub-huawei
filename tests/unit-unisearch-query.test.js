@@ -22,6 +22,21 @@ const memos = [
   { id: 'm3', title: '季度报告旧稿', raw: '', status: 'dropped', createdAt: 3, kind: 'todo' },
 ];
 
+test('顶栏只在一周检索已完成且为空时扩展，查全部结果不受一周限制', async () => {
+  for (const response of [{ state: 'partial' }, { indexing: true, state: 'complete' }, { state: 'error' }, {}]) {
+    const calls = [];
+    const searchService = { search: async request => {
+      calls.push(request.timeRange);
+      return { results: [], totalSessions: 0, ...response };
+    } };
+    const uni = createUnisearch({ searchService });
+    await uni.query({ q: '导出纪要', scope: 'quick' });
+    assert.deepEqual(calls, ['7d']);
+    await uni.query({ q: '导出纪要', scope: 'full' });
+    assert.deepEqual(calls, ['7d', 'all']);
+  }
+});
+
 test('quick：会话、文件、备忘三组一次返回，不碰慢源', async () => {
   const service = fakeService();
   let slowTouched = false;

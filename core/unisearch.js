@@ -14,7 +14,7 @@ const SNIPPET_CHARS = 120;
 const MAX_QUERY = 200;
 
 const DEDICATED = {
-  sessions: '去「昨日之我」搜索（Ctrl+Shift+F）',
+  sessions: '在顶栏打开会话筛选',
   meetings: '去会议纪要里搜索',
   ppt: '去 PPT 页搜索',
   outlook: '去助理页「搜全量邮件」',
@@ -96,6 +96,9 @@ function sessionHits(result, terms) {
       action: { type: 'open-session', payload: {
         key: row.key || row.sessionKey, hubSessionId: row.hubSessionId || null, meetingId: row.meetingId || null,
         provider: row.provider || null, nativeSessionId: row.nativeSessionId || null, eventId: best.eventId || null,
+        nativeFamily: row.nativeFamily, title: row.title, cwd: row.cwd, transcriptPath: row.transcriptPath,
+        codexSessionsRoot: row.codexSessionsRoot, codexProfile: row.codexProfile,
+        bestMatch: { scope: best.scope, eventId: best.eventId, text: String(best.text || '').slice(0, 160) },
       } },
     });
   });
@@ -218,15 +221,21 @@ function createUnisearch(deps = {}) {
     }
   }
 
-  function sessionsGroup(q, terms, limit) {
+  function sessionsGroup(q, terms, limit, full) {
     const service = deps.searchService;
     if (!service || typeof service.search !== 'function') return Promise.resolve(group('sessions', 'unavailable', { reason: '会话搜索没有启用' }));
-    return timed('sessions', async () => {
-      const result = await service.search({ query: q, limit, sort: 'relevance' }, deps.getSnapshot || null);
+    return timed('sessions', async signal => {
+      // 下拉先查一周，查看全部始终查全时段。索引未就绪、检索未结束时不把空页当作零命中。
+      const search = timeRange => service.search({ query: q, limit, sort: 'relevance', timeRange }, deps.getSnapshot || null);
+      let result = await search(full ? 'all' : '7d');
+      const widened = !full && !signal.aborted && Array.isArray(result?.results) && !result.results.length
+        && !result.totalSessions && !result.error && !result.indexing && !result.continuationCursor
+        && result.state === 'complete';
+      if (widened) result = await search('all');
       if (result && result.state === 'error') throw new Error(result.error || '会话搜索出错');
       const items = sessionHits(result, terms).slice(0, limit);
       const total = Number(result && (result.totalSessions ?? (result.total && result.total.value))) || items.length;
-      return { source: 'sessions', items, total, ...(result && result.indexing ? { reason: '索引建立中，结果可能不全' } : {}) };
+      return { source: 'sessions', items, total, widened, ...(result && result.indexing ? { reason: '索引建立中，结果可能不全' } : {}) };
     });
   }
 
@@ -324,7 +333,7 @@ function createUnisearch(deps = {}) {
       if (requestId) { active.set(requestId, { controller, owner }); if (owner != null) byOwner.set(owner, requestId); }
     }
 
-    const local = await Promise.all([sessionsGroup(q, terms, limit), filesGroup(q, terms, limit), memosGroup(terms, limit)]);
+    const local = await Promise.all([sessionsGroup(q, terms, limit, full), filesGroup(q, terms, limit), memosGroup(terms, limit)]);
     const groups = [...local];
     if (!full) return { ok: true, requestId, groups };
     const forget = () => {

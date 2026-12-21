@@ -68,11 +68,6 @@
     setText('[data-workspace-mode="scratch"] small', '新建一个空文件夹，和其他任务互不影响');
     setText('[data-workspace-mode="existing"] small', '选择电脑上已有的文件夹');
     hide.push('.launch-center-resume-note', '#new-session-tuning-details');
-    // 「昨日之我」同事猜不出是搜索，公司版改个直白的名字（2026-10-30 用户同意）。
-    setText('#btn-global-search span', '搜索历史');
-    setText('#session-search-title', '搜索历史');
-    document.getElementById('btn-global-search')?.setAttribute('title', '搜索历史 (Ctrl+Shift+F)');
-    // 回顾按钮提示由 hub-workspaces.syncRailTitle 按布局设置（浮层版「回顾 · 备忘」，旧版「回顾 · 备忘与搜索历史」）。
     window.hubWorkspaces?.syncRailTitle?.();
   }
   if (!featureEnabled('projectLibrary')) hide.push('.session-projects');

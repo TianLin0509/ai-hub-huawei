@@ -4,9 +4,9 @@
 
 const LAYOUT_STORAGE_KEY = 'hub.search.layout';
 
-// 默认浮层；设置成 'classic' 回到旧的「回顾 → 昨日之我」整页（一键切回用）。
+// 顶栏统一搜索之外的会话筛选默认用整页。仅在设置里选了浮层时保留原布局。
 function isPaletteLayout(storage) {
-  try { return (storage && storage.getItem(LAYOUT_STORAGE_KEY)) !== 'classic'; } catch { return true; }
+  try { return storage?.getItem(LAYOUT_STORAGE_KEY) === 'palette'; } catch { return false; }
 }
 
 function setSearchLayout(storage, layout) {

@@ -41,13 +41,13 @@ assert.strictEqual(foldSessionHits([{ sessionKey: 'x1', hubSessionId: 'h', match
 // 没有任何身份的异常记录各自成行，不互相合并。
 assert.strictEqual(foldSessionHits([{ title: 'a' }, { title: 'b' }]).length, 2);
 
-// 默认浮层；存 classic 回旧版整页，存储不可用时也按浮层。
+// 会话筛选默认整页，设置里仍可切回浮层。
 const store = new Map();
 const storage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
-assert.strictEqual(isPaletteLayout(storage), true);
+assert.strictEqual(isPaletteLayout(storage), false);
 setSearchLayout(storage, 'classic');
 assert.strictEqual(isPaletteLayout(storage), false);
 setSearchLayout(storage, 'palette');
 assert.strictEqual(isPaletteLayout(storage), true);
-assert.strictEqual(isPaletteLayout({ getItem() { throw new Error('denied'); } }), true);
+assert.strictEqual(isPaletteLayout({ getItem() { throw new Error('denied'); } }), false);
 console.log('unit-search-palette-fold: ok');

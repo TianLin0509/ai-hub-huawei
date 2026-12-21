@@ -379,7 +379,7 @@ function createSessionListRenderer(options = {}) {
     if (!host) return null;
     const mb = (mode, label, tip) => '<button type="button" data-sidebar-group-mode="' + mode + '" data-sidebar-control="group-mode:' + mode + '" aria-pressed="' + (currentMode === mode) + '" title="' + tip + '">' + label + '</button>';
     const html = '<span class="s2-segctl" role="group" aria-label="会话排列方式">' + mb('folder', '目录', '按目录分组排列会话') + mb('time', '时间', SEG_TIME_TIP) + '</span>'
-      + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="新建目录、详细信息、在跑一览、全部已读、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>';
+      + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="新建目录、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>';
     // 模式不变就不碰 DOM（innerHTML 序列化后与源串永不相等，每次渲染重建会吞点击、丢焦点）。
     if (host.dataset.s2Mode === currentMode && host.firstChild) return host;
     host.innerHTML = html;
@@ -2394,7 +2394,7 @@ sessionListEl.addEventListener('keydown', event => {
         : s2 ? '<span class="sidebar-folder-tools-r">'
         + (runningCount ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + ' <b>' + runningCount + '</b></button>' : '')
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
-        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
+        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
         + '</span>'
         : '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
         + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', SEG_TIME_TIP) + '</span>'
@@ -2441,6 +2441,7 @@ sessionListEl.addEventListener('keydown', event => {
           { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
           { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
           ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),
+          { label: '置顶管理', control: 's2-pinned', onClick: () => openSearch({ scope: 'pinned' }) },
           // 一键归档：页脚只留「归档 · 最近删除」，原「一键归档」按钮节点还在（隐藏），从这里点它，预览确认流程不变。
           ...(quickArchive() ? [{ label: '一键归档', control: 's2-quick-archive', onClick: () => quickArchive()?.click() }] : []),
           { label: '图例', control: 's2-legend', onClick: () => s2.showLegend(doc, r.right - 300, r.bottom + 4) },
