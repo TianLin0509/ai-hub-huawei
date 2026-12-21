@@ -101,11 +101,12 @@ async function relay() {
     'Content-Length': body.length,
     'X-Hub-Session': String(sessionId),
     'X-Hub-Token': String(process.env.CLAUDE_HUB_TOKEN || ''),
+    'X-Hub-Hook-Pid': String(process.pid),
   };
   if (process.env.CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT) headers['X-Hub-Codex-Account-Attempt'] = String(process.env.CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT);
   await new Promise(resolve => {
     // http.request never uses a proxy by itself (the .ps1 sets Proxy = $null for the same reason).
-    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/api/hook-raw/${encodeURIComponent(event)}`, headers, timeout: 3000 }, res => {
+    const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: `/api/hook-raw/${encodeURIComponent(event)}`, headers, timeout: 5000 }, res => {
       res.resume(); res.on('end', resolve); res.on('error', resolve);
     });
     req.on('timeout', () => { req.destroy(); resolve(); });

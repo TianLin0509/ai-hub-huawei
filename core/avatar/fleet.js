@@ -94,7 +94,7 @@ class FleetService {
     this.accountEpoch += 1;
     this.live = new Map(); this.running = new Set(); this.sending = new Set(); this.recovered = new Set();
     this.groupAutoSentAt = new Map(); this.sendingGroupAuto = new Set();
-    this.memo = null; this.mergedSnap = null; this.mergedSelf = null; this.snapCache = null; this.ticking = false;
+    this.memo = null; this.mergedSnap = null; this.mergedSelf = null; this.mergedNameKey = undefined; this.snapCache = null; this.ticking = false;
     this.hotAt = 0; this.wideAt = 0; this.timerAt = 0;
     this.wideConvs = null; this.wideOrder = null; this.widePinned = 0; this.widePinAt = -1;
     this.widePending = []; this.wideDead = new Map(); this.wideFails = new Map();
@@ -338,10 +338,28 @@ class FleetService {
     return fleet;
   }
   newId() { return 'v' + crypto.randomBytes(5).toString('hex'); }
-  myName() { try { return this.assistant()?.settings?.().myName || ''; } catch { return ''; } }
+  myName(owner = this.owner()) {
+    try {
+      const s = this.assistant()?.settings?.() || {};
+      if (!s.myName) return '';
+      if (s.myNameOwner && owner && !require('../company-assistant/welink-account').same(s.myNameOwner, owner)) return '';
+      return s.myName;
+    } catch { return ''; }
+  }
+  // 本人全部称呼（#2829）：助理设置里的 myName（可填多个称呼）+ 当前登录账号的 WeLink 原始显示名/去工号别名。
+  selfNames(owner, snap = null) {
+    const a = this.assistant();
+    let s = {};
+    try { s = a?.settings?.() || {}; } catch { s = {}; }
+    const baseSnap = snap || (typeof this.snapshot === 'function' ? this.snapshot() : null);
+    let login = null;
+    try { login = a?.auth?.status?.()?.login || null; } catch { login = null; }
+    const mergedSnap = login && !baseSnap?.login?.name ? { ...(baseSnap || {}), login: { ...(baseSnap?.login || {}), ...login } } : baseSnap;
+    return D.selfNames(s, mergedSnap, owner);
+  }
   // 本人账号：登录账号 + 助理设置里「额外属于我的账号」（换工号、另一账号发的也算本人，与助理侧 convRows 同口径，#2678）。
   selfIds(owner) { let s = {}; try { s = this.assistant()?.settings?.() || {}; } catch { s = {}; } return D.selfIdList([owner, ...D.ownExtraIds(s, owner)]); }
-  defaultPrefix() { const n = this.myName(); return F.prefixOf(n ? `${n}的数字分身` : '我的数字分身'); }
+  defaultPrefix() { const n = D.nameList(this.myName())[0] || this.myName(); return F.prefixOf(n ? `${n}的数字分身` : '我的数字分身'); }
   today() { return D.dayKey(this.now()); }
   count(st, key, n = 1) { const day = this.today(); if (st.stats.day !== day) st.stats = { day, read: 0, model: 0, ready: 0, remind: 0, sent: 0 }; st.stats[key] = (st.stats[key] || 0) + n; }
   note(st, item, act, result, why = '') {
@@ -614,7 +632,8 @@ class FleetService {
         beforeRun: () => { if (!this.current(owner, epoch)) throw new Error('登录账号已改变，已停止旧查询'); } }), raw = welink.parseJsonBig(r.stdout);
       if (!this.current(owner, epoch)) return 'stop';
       checkReadResult(r, raw, D.messageRecords(raw));
-      const messages = D.messages(raw, conv, this.selfIds(owner), { myName: this.myName(), names });
+      const myNames = typeof this.selfNames === 'function' ? this.selfNames(owner) : (typeof this.myName === 'function' ? this.myName(owner) : '');
+      const messages = D.messages(raw, conv, this.selfIds(owner), { myName: myNames, names });
       this.merge(conv.id, messages); this.readSucceeded(); this.stage('read', 'ok', `读到 ${messages.length} 条消息`, { silent: true });
       return 'ok';
     } catch (e) {
@@ -639,10 +658,14 @@ class FleetService {
       fleet = this.fleet(owner); if (fleet.paused) return;
       const snap = this.snapshot();
       // 快照没换（同一份解析结果）就不再逐条并入：并入是幂等的，重做只是白费。
-      const self = this.selfIds(owner), myName = this.myName();
-      // 本人名单变了：已并入的消息重认一遍，快照也按新名单重新并入（快照没换时以前会整轮跳过）。
-      if (self.join(' ') !== (this.mergedSelf || []).join(' ')) { if (this.mergedSelf) { this.remarkSelf(self, this.mergedSelf, myName); this.mergedSnap = null; } this.mergedSelf = self; }
-      if (snap !== this.mergedSnap) { if (!snap?.login?.uid || snap.login.uid === owner) { for (const [id, list] of Object.entries(snap?.messages || {})) this.merge(id, D.markSelf(list, self, myName)); } this.mergedSnap = snap; }
+      const self = this.selfIds(owner), names = this.selfNames(owner, snap), nameKey = names.join('\0');
+      // 本人名单或「我的名字」称呼变了（#2829）：已并入的消息重认一遍，快照也按新称呼重新并入（快照没换时以前会整轮跳过）。
+      if (self.join('\0') !== (this.mergedSelf || []).join('\0') || nameKey !== (this.mergedNameKey ?? '')) {
+        if (this.mergedSelf || this.mergedNameKey !== undefined) { this.remarkSelf(self, this.mergedSelf || self, names); this.mergedSnap = null; }
+        this.mergedSelf = self;
+        this.mergedNameKey = nameKey;
+      }
+      if (snap !== this.mergedSnap) { if (!snap?.login?.uid || snap.login.uid === owner) { for (const [id, list] of Object.entries(snap?.messages || {})) this.merge(id, D.markSelf(list, self, names)); } this.mergedSnap = snap; }
       await this.readHot(owner, fleet, this.conversationsOf(snap, fleet));
       if (!this.current(owner, epoch)) return;
       if (this.wideKinds(fleet).size) await this.readWide(owner, fleet, this.hotIds(fleet));
@@ -728,7 +751,8 @@ class FleetService {
       if (mine) this.count(st, 'read', mine);
       // 同一件事全局只留一份：发送中的先不动（游标不前进，下一轮再看）；别的分身手上的，把新消息并到那一份，归属由 reassign 转交。
       let hold = false;
-      for (const c of F.candidates(av, fleet.avatars, conv, list, fresh)) {
+      const cands = F.candidates(av, fleet.avatars, conv, list, fresh);
+      for (const c of cands) {
         if (this.sending.has(c.id)) { hold = true; continue; }
         const holder = fleet.avatars.filter(v => v.id !== av.id).map(v => ({ id: v.id, item: findItem(this.state(owner, v.id).items, c) })).find(x => x.item && x.item.state !== 'moved');
         if (!holder) { this.upsert(st, c, roster); continue; }
@@ -737,6 +761,22 @@ class FleetService {
         if (!covered) this.upsert(st, c, roster);
       }
       if (hold) continue;
+      // 群里带 @ 但未命中 @我 且未达到触发条件的短消息（#2829）：留一条脱敏跳过记录，便于排查「改称呼后不触发」。
+      if (conv.group) {
+        const pickedKeys = new Set(cands.flatMap(c => c.messageKeys || [c.lastKey]));
+        let skippedAt = 0;
+        for (const m of fresh) {
+          if (m.mine || F.isOwnOutput(m.text) || pickedKeys.has(m.key)) continue;
+          const route = F.routeMessage(fleet.avatars, { ...m, conv: conv.id, group: true });
+          if (route?.avatar.id !== av.id || route.action === 'watch') continue;
+          if (!m.atMe && /@/.test(String(m.text || ''))) skippedAt += 1;
+        }
+        if (skippedAt > 0) {
+          this.count(st, 'skipped', skippedAt);
+          this.note(st, { id: `${conv.id}:skip:${fresh.at(-1).key}`, conv: conv.id, convName: conv.name || conv.id, group: true, who: '', text: `跳过 ${skippedAt} 条带 @ 的群消息` },
+            'skip', '未触发', '未命中当前「我的名字」且非提问句，可在助理设置核对称呼');
+        }
+      }
       const last = fresh.at(-1);
       st.cursor[conv.id] = { at: last.at || 0, id: String(last.key) }; dirty = true;
     }
@@ -1163,7 +1203,7 @@ class FleetService {
     if (action === 'not_for_me') { item.state = 'dropped'; this.note(st, item, 'not_for_me', '不是问我的，已忽略'); }
     else if (action === 'retarget') {
       // 先用已并入（已认过本人）的消息；快照原始行也先按本人名单标好，免得本人额外账号发的被当成别人（#2678 审查）。
-      const snap = this.snapshot(), recent = D.markSelf([...this.messages(item.conv), ...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : [])], this.selfIds(owner), this.myName()); // 合并后整体按当前名单再认一遍：分身全暂停时后台不重标，缓存可能是旧标记
+      const snap = this.snapshot(), recent = D.markSelf([...this.messages(item.conv), ...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : [])], this.selfIds(owner), this.selfNames(owner, snap)); // 合并后整体按当前名单再认一遍：分身全暂停时后台不重标，缓存可能是旧标记
       const message = recent.find(m => targetMsgKey != null && targetMsgKey !== '' && D.sameMsgKey(m.key, targetMsgKey));
       const readableMsgText = R.readableText(message, { list: recent });
       if (!item.group || !message || message.mine || !readableMsgText || (R.hasDeicticScreenshotRef(readableMsgText) && R.hasNearMedia([message], recent))) throw new Error('请选择本群近期的一条文字消息');
@@ -1185,7 +1225,7 @@ class FleetService {
   replyTargets(item, snap, owner, names = null, duplicates = null) {
     if (!item.group || item.externalTwin) return {};
     const rows = new Map();
-    for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.myName())) if (m.key != null) rows.set(String(m.key), m);
+    for (const m of D.markSelf([...(snap?.login?.uid === owner ? snap.messages?.[item.conv] || [] : []), ...this.messages(item.conv)], this.selfIds(owner), this.selfNames(owner, snap))) if (m.key != null) rows.set(String(m.key), m);
     const target = [...rows.values()].find(m => D.sameMsgKey(m.key, item.lastKey));
     const fmt = (acct, seed) => Identity.formatContactName(acct || '', { seed, names, duplicates });
     const view = m => {

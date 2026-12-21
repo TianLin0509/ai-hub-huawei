@@ -215,10 +215,10 @@ try:
         if task_subject:
             body['taskSubject'] = str(task_subject)[:500]
     data = json.dumps(body, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(url, data, {'Content-Type': 'application/json'})
+    req = urllib.request.Request(url, data, {'Content-Type': 'application/json', 'X-Hub-Hook-Pid': str(os.getpid())})
     # Hub callbacks are always loopback. Account proxies must neither receive
     # the Hub token nor prevent transcript binding; keep CLI proxy settings intact.
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    opener.open(req, timeout=3).read()
+    opener.open(req, timeout=5).read()
 except Exception:
     pass  # hub not running is non-fatal

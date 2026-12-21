@@ -102,11 +102,12 @@ try {
   $request = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$port/api/hook-raw/$HookEvent")
   $request.Method = 'POST'
   $request.Proxy = $null
-  $request.Timeout = 3000
-  $request.ReadWriteTimeout = 3000
+  $request.Timeout = 5000
+  $request.ReadWriteTimeout = 5000
   $request.ContentType = 'application/json; charset=utf-8'
   $request.Headers.Add('X-Hub-Session', [string]$sessionId)
   $request.Headers.Add('X-Hub-Token', [string]$env:CLAUDE_HUB_TOKEN)
+  $request.Headers.Add('X-Hub-Hook-Pid', [string]$PID)
   if ($env:CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT) {
     $request.Headers.Add('X-Hub-Codex-Account-Attempt', [string]$env:CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT)
   }

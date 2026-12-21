@@ -304,6 +304,7 @@ const sessionSearchService = new SessionSearchService({
 const transcriptTap = new TranscriptTap({ parserService: transcriptParserService });
 // PTY Claude 在 /clear、/resume、重启后跟随新的原生身份；判据见 core/claude-identity-switch.js。
 const claudeIdentitySwitch = require('./core/claude-identity-switch').createClaudeIdentitySwitch();
+const codeagentProcessLineage = require('./core/codeagent-process-lineage');
 // AIHubCommunity.exe is a branded copy of Electron's default-app host. Electron
 // 41 reports app.isPackaged=true solely because the exe was renamed, while
 // process.defaultApp remains true and argv still contains this source tree.
@@ -2429,8 +2430,18 @@ const welinkLinkDetector = require('./core/welink-native/link-detector').createW
 });
 global.__welinkLinkDetector = welinkLinkDetector;
 sessionManager.welinkLinkedLookup = sessionId => welinkLinkDetector.isLinked(sessionId);
-sessionManager.onInput = (sessionId, data) => welinkLinkDetector.noteInput(sessionId, data);
+sessionManager.onInput = (sessionId, data) => {
+  welinkLinkDetector.noteInput(sessionId, data);
+  const s = sessionManager.getSession(sessionId);
+  if (s && s.agentRuntime === 'pty' && isCodeAgentKind(s.kind)) {
+    claudeIdentitySwitch.noteInput(sessionId, data, {
+      boundId: s.ccSessionId || null,
+      processToken: sessionManager.getSessionProcessToken?.(sessionId) || null,
+    });
+  }
+};
 sessionManager.on('session-exited', event => welinkLinkDetector.noteExit(event && event.sessionId, 'exit'));
+sessionManager.on('session-cli-relaunched', event => { try { if (event?.sessionId) claudeIdentitySwitch.forget(event.sessionId); } catch {} });
 
 sessionManager.onData = (sessionId, data, seq) => {
   welinkLinkDetector.noteOutput(sessionId, data);
@@ -2465,6 +2476,7 @@ sessionManager.onSessionClosed = (sessionId, meetingId, exitInfo) => {
   sessionManager.emit('session-exited', { sessionId, meetingId, exitInfo: exitInfo || null });
 
   try { transcriptTap.unregisterSession(sessionId); } catch {}
+  try { claudeIdentitySwitch.forget(sessionId); } catch {}
   // 会话真的关掉了，等待不该留在盘上等一个再也不会回来的席位。
   // 休眠走 onSessionSuspended，不经过这里，所以休眠会话的等待会保留。
   if (!isWorkspaceMigration) { try { claudeQuotaResume.forget(sessionId); } catch {} }
@@ -2502,6 +2514,7 @@ sessionManager.onSessionSuspended = (sessionId, meetingId, session, exitInfo) =>
     });
   }
   try { transcriptTap.unregisterSession(sessionId); } catch {}
+  try { claudeIdentitySwitch.forget(sessionId); } catch {}
   try { cliReadyDetector.cleanup(sessionId); } catch {}
   // Keep meeting membership and persisted metadata intact. The renderer turns
   // the existing card into a dormant entry that the normal resume path wakes.
@@ -2608,6 +2621,18 @@ function updateSessionTranscriptBinding(hubSessionId, fields = {}) {
   }
   // 首次绑定和 pending 的消费同一次提交；租约拒绝时不能遗留半个身份。
   if (isCodeAgentKind(current.kind) && fields.codeagentIdentityPending === false) next.codeagentIdentityPending = false;
+  // 截断分支（codeagentPrefixFork）在会话内合法执行 /new、/clear 改绑到新对话时，
+  // 同步更新当前恢复身份 newSessionId，保留源会话来源与父身份拒收规则，防止休眠/重启恢复报 prefix-identity-mismatch。
+  if (fields.rebindPrefixFork === true && isCodeAgentKind(current.kind)
+      && current.codeagentPrefixFork?.version === 1 && fields.ccSessionId) {
+    next.codeagentPrefixFork = {
+      ...current.codeagentPrefixFork,
+      ...(current.codeagentPrefixFork.empty ? { empty: false } : {}),
+      ...(current.codeagentPrefixFork.newSessionId && !current.codeagentPrefixFork.initialSessionId
+        ? { initialSessionId: current.codeagentPrefixFork.newSessionId } : {}),
+      newSessionId: fields.ccSessionId,
+    };
+  }
   // 子进程劫持防护：在会话里再跑一个 `claude`（跑测试、批处理、脚本探针）时，
   // 子进程会继承 CLAUDE_HUB_SESSION_ID，它的 Stop hook 会把本卡片重绑到子进程的
   // transcript 上；子进程目录一旦被清理，卡片视图就 ENOENT 打不开。
@@ -5530,7 +5555,7 @@ const hookServer = http.createServer((req, res) => {
     if (parsed.token !== HOOK_TOKEN) {
       res.writeHead(403); res.end('{}'); return;
     }
-    const hookTargetSession = parsed.sessionId ? sessionManager.getSession(parsed.sessionId) : null;
+    let hookTargetSession = parsed.sessionId ? sessionManager.getSession(parsed.sessionId) : null;
     // Instruction receipts are observability only, never native turn authority.
     if(isHook && req.url==='/api/hook/instructions-loaded') {
       try {
@@ -5560,6 +5585,37 @@ const hookServer = http.createServer((req, res) => {
         const eventAt = Date.now();
         let boundClaudeSessionId = String(hookTargetSession.ccSessionId || '');
         const incomingClaudeSessionId = String(parsed.claudeSessionId || '');
+        const hookPid = codeagentProcessLineage.positivePid(req.headers['x-hub-hook-pid']);
+        let cliProcessId = null;
+        const processToken = sessionManager.getSessionProcessToken?.(parsed.sessionId) || null;
+        const applyClaudeIdentityRebind = verdict => {
+          const previousClaudeSessionId = boundClaudeSessionId;
+          const updated = updateSessionTranscriptBinding(parsed.sessionId, {
+            ccSessionId: incomingClaudeSessionId, transcriptPath: parsed.transcriptPath, cwd: parsed.cwd,
+            rebindPrefixFork: true,
+          });
+          if (!updated || updated.ccSessionId !== incomingClaudeSessionId) return false;
+          boundClaudeSessionId = incomingClaudeSessionId;
+          claudeIdentitySwitch.commitRebind(parsed.sessionId, incomingClaudeSessionId, cliProcessId, processToken);
+          if (parsed.transcriptPath) void transcriptTap.watchClaudeTranscript(parsed.sessionId, parsed.transcriptPath, { turnId: null, newTurn: false });
+          console.log(`[claude hook] ${parsed.sessionId.slice(0, 8)} follows CLI identity `
+            + `${previousClaudeSessionId.slice(0, 8)} -> ${incomingClaudeSessionId.slice(0, 8)} (${parsed.source || event}${verdict.via ? '/' + verdict.via : ''})`);
+          logCodeAgentIdentity(hookTargetSession, 'identity-rebound', {
+            bound: previousClaudeSessionId.slice(0, 8), incoming: incomingClaudeSessionId.slice(0, 8),
+            source: parsed.source || null, via: verdict.via || null, hook: event,
+          });
+          sessionManager.emit('claude-identity-switched', {
+            sessionId: parsed.sessionId, to: incomingClaudeSessionId,
+            source: parsed.source || null, cycleId: verdict.cycleId || null,
+            codeagentReset: verdict.via === 'same-process' || verdict.via === 'verified-top-level'
+              || verdict.via === 'armed-reset' || parsed.source === 'new',
+          });
+          sendToRenderer('claude-identity-switched', {
+            sessionId: parsed.sessionId, from: previousClaudeSessionId, to: incomingClaudeSessionId,
+            source: parsed.source || null, transcriptPath: parsed.transcriptPath || null, at: eventAt,
+          });
+          return true;
+        };
         if (!parsed.agentId) {
           const identityRejected = codeAgentIdentityRejection(parsed.sessionId, hookTargetSession, {
             ccSessionId: incomingClaudeSessionId, transcriptPath: parsed.transcriptPath,
@@ -5625,28 +5681,40 @@ const hookServer = http.createServer((req, res) => {
         // 桌宠的终端等待记账：压缩、换身份（/clear、恢复）这几条会提前返回，先在这里清掉（AG 复审）。
         if (!parsed.agentId && (event === 'pre-compact' || event === 'session-start' || event === 'session-end')) { try { hubPetPtyWait.clear(parsed.sessionId); } catch { /* ignore */ } }
         if (event === 'pre-compact') { res.writeHead(200); res.end('{"ok":true}'); return; }
+        // CodeAgent PTY 收到不同 session_id 的 session-start / prompt 时，从仍存活的 hook 回调进程（X-Hub-Hook-Pid）
+        // 沿父进程链反查触发它的真实 CLI 进程号并核验其是否为本 PTY 顶层 CLI；正常同 id hook 不触发任何进程查询。
+        let topLevelCheck = null;
+        if (hookTargetSession.agentRuntime === 'pty' && isCodeAgentKind(hookTargetSession.kind)
+            && (event === 'session-start' || event === 'prompt') && !parsed.agentId
+            && boundClaudeSessionId && incomingClaudeSessionId && boundClaudeSessionId !== incomingClaudeSessionId
+            && hookPid && codeAgentSwitchLocationOk(parsed, hookTargetSession)) {
+          const ptyPid = sessionManager.getSessionPtyPid?.(parsed.sessionId) || null;
+          if (ptyPid) {
+            const lineage = await codeagentProcessLineage.verifyHookCodeAgentLineage(ptyPid, hookPid);
+            topLevelCheck = lineage && lineage.status ? lineage.status : 'unavailable';
+            cliProcessId = lineage && lineage.cliPid ? lineage.cliPid : null;
+            const refreshed = sessionManager.getSession(parsed.sessionId);
+            const refreshedToken = sessionManager.getSessionProcessToken?.(parsed.sessionId) || null;
+            if (!refreshed || refreshed.agentRuntime !== 'pty' || (processToken && refreshedToken !== processToken)) {
+              res.writeHead(202); res.end('{"ignored":"session-changed"}'); return;
+            }
+            hookTargetSession = refreshed;
+            boundClaudeSessionId = String(refreshed.ccSessionId || '');
+          } else {
+            topLevelCheck = 'unavailable';
+          }
+        }
         if ((event === 'session-start' || event === 'session-end') && hookTargetSession.agentRuntime === 'pty') {
           const verdict = claudeIdentitySwitch.observe(parsed.sessionId, {
             event, boundId: boundClaudeSessionId, incomingId: incomingClaudeSessionId,
             source: parsed.source || null, reason: parsed.reason || null, agentId: parsed.agentId || null,
-            promptId: parsed.promptId || null,
+            promptId: parsed.promptId || null, processId: cliProcessId, processToken, topLevelCheck,
+            hasProcessEvidence: !!hookPid,
             endOptional: event === 'session-start' && isCodeAgentKind(hookTargetSession.kind)
               && !!boundClaudeSessionId && codeAgentSwitchLocationOk(parsed, hookTargetSession),
           });
           if (verdict.action === 'rebind') {
-            const updated = updateSessionTranscriptBinding(parsed.sessionId, {
-              ccSessionId: incomingClaudeSessionId, transcriptPath: parsed.transcriptPath, cwd: parsed.cwd,
-            });
-            if (updated && updated.ccSessionId === incomingClaudeSessionId) {
-              console.log(`[claude hook] ${parsed.sessionId.slice(0, 8)} follows CLI identity `
-                + `${boundClaudeSessionId.slice(0, 8)} -> ${incomingClaudeSessionId.slice(0, 8)} (${parsed.source})`);
-              sessionManager.emit('claude-identity-switched', { sessionId: parsed.sessionId, to: incomingClaudeSessionId,
-                source: parsed.source || null, cycleId: verdict.cycleId || null });
-              sendToRenderer('claude-identity-switched', {
-                sessionId: parsed.sessionId, from: boundClaudeSessionId, to: incomingClaudeSessionId,
-                source: parsed.source || null, transcriptPath: parsed.transcriptPath || null, at: eventAt,
-              });
-            } else {
+            if (!applyClaudeIdentityRebind(verdict)) {
               verdict.action = 'ignore';
               verdict.why = 'rebind-rejected';
             }
@@ -5657,6 +5725,18 @@ const hookServer = http.createServer((req, res) => {
               note: '续接异常：CLI 换了对话号，Hub 没有跟上，下次恢复可能接回换号前的对话' });
           }
           res.writeHead(200); res.end(JSON.stringify({ ok: true, identity: verdict.action })); return;
+        }
+        // CodeAgent /new、/clear 后发首句时，SessionStart(source=startup) 与 UserPromptSubmit 可能仅隔数毫秒且乱序到达；
+        // 若 UserPromptSubmit 抢先到达且经 hook 进程链核验（或进程枚举不可用时经刚输入重置命令）通过，立即跟随改绑，不误丢本轮提问。
+        if (event === 'prompt' && hookTargetSession.agentRuntime === 'pty' && isCodeAgentKind(hookTargetSession.kind)
+            && !parsed.agentId && boundClaudeSessionId && incomingClaudeSessionId
+            && boundClaudeSessionId !== incomingClaudeSessionId && codeAgentSwitchLocationOk(parsed, hookTargetSession)) {
+          const promptVerdict = claudeIdentitySwitch.observe(parsed.sessionId, {
+            event: 'prompt', boundId: boundClaudeSessionId, incomingId: incomingClaudeSessionId,
+            source: 'startup', agentId: null, endOptional: true, processId: cliProcessId, processToken, topLevelCheck,
+            hasProcessEvidence: !!hookPid,
+          });
+          if (promptVerdict.action === 'rebind') applyClaudeIdentityRebind(promptVerdict);
         }
         if ((boundClaudeSessionId && incomingClaudeSessionId
               && boundClaudeSessionId !== incomingClaudeSessionId)

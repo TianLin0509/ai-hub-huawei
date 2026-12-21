@@ -418,7 +418,28 @@ class CompanyAssistant {
     if ('ignoreKeywords' in patch) next.ignoreKeywords = [...new Set((Array.isArray(patch.ignoreKeywords) ? patch.ignoreKeywords : String(patch.ignoreKeywords || '').split(/[,，、;；\n]+/)).map(w => String(w).trim().slice(0, 30)).filter(Boolean))].filter((w, i, all) => all.findIndex(x => x.toLowerCase() === w.toLowerCase()) === i).slice(0, 20);
     if ('keywords' in patch) next.keywords = (Array.isArray(patch.keywords) ? patch.keywords : String(patch.keywords || '').split(/[,，、\s]+/)).map(w => String(w).trim()).filter(Boolean).slice(0, 30);
     if (Array.isArray(patch.workdays)) next.workdays = [...new Set(patch.workdays.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6))];
-    if ('myName' in patch) next.myName = String(patch.myName || '').trim().slice(0, 30);
+    if ('myName' in patch) {
+      const prevName = String(s.myName || '').trim();
+      next.myName = String(patch.myName || '').trim().slice(0, 60);
+      const curUid = typeof this.currentUid === 'function' ? this.currentUid() : '';
+      const ownerUid = String(patch.myNameOwner || curUid || '').trim();
+      if (next.myName && ownerUid) next.myNameOwner = ownerUid;
+      else if (!next.myName) delete next.myNameOwner;
+      // 老用户把默认「姓名/拼音 工号」改成中文名时，若尚未记录 welinkName，先把原工号显示名保留为当前账号别名（#2829）。
+      const prevMatchesOwner = !s.myNameOwner || !ownerUid || WA.same(s.myNameOwner, ownerUid);
+      if (!('welinkName' in patch) && !s.welinkName && /\s+[A-Za-z]?\d{5,}$/.test(prevName) && next.myName && prevName !== next.myName && prevMatchesOwner) {
+        next.welinkName = prevName;
+        if (ownerUid) next.welinkNameOwner = ownerUid;
+      }
+    }
+    if ('welinkName' in patch) {
+      const wn = String(patch.welinkName || '').trim().slice(0, 60);
+      next.welinkName = wn;
+      const curUid = typeof this.currentUid === 'function' ? this.currentUid() : '';
+      const ownerUid = String(patch.welinkNameOwner || curUid || '').trim();
+      if (wn && ownerUid) next.welinkNameOwner = ownerUid;
+      else if (!wn) delete next.welinkNameOwner;
+    }
     if ('workDir' in patch) {
       const dir = String(patch.workDir || '').trim();
       if (dir && (!path.isAbsolute(dir) || !isDirectory(dir))) throw new Error('工作目录要选一个已存在的文件夹');
@@ -1477,7 +1498,8 @@ class CompanyAssistant {
     this.changed();
   }
   async collectUnlocked({ trigger = 'timer', round, force = false } = {}) {
-    const s = this.settings(), now = this.now(), day = D.dayKey(now), errors = [];
+    let s = this.settings();
+    const now = this.now(), day = D.dayKey(now), errors = [];
     const snap = { at: now, day, login: null, calendarNeedsSetup: false, meetings: [], calendar: [], conversations: [], messages: {}, mails: [], errors };
     const diagnose = (command, raw, metadata) => this.diagnoseQuery(command, raw, metadata);
     const runJson = async (label, args, options = {}) => {
@@ -1497,7 +1519,11 @@ class CompanyAssistant {
       if (round) { round.identityMissing = !snap.login.uid; if (round.identityMissing) round.fullCheckReason = 'identity-missing'; }
       const pending = new Set(['meetings', 'calendar', 'mails', 'messages']);
       this.showCollection(snap, pending);
-      if (!s.email) await this.accountEmail(s);
+      if (!s.email) await this.accountEmail(s, snap.login.uid);
+      else if (s.myName && (!s.welinkName || (s.welinkNameOwner && snap.login.uid && !WA.same(s.welinkNameOwner, snap.login.uid)))) {
+        await this.ensureWelinkName(s, snap.login.uid);
+      }
+      s = this.settings();
       const meetingsOn = s.collectMeetings !== false;
       if (meetingsOn) {
         const meetingResult = await this.queryWithCache(snap, 'meetings', () => Q.collectMeetingAgenda(runJson, now, { diagnose }));
@@ -1673,9 +1699,10 @@ class CompanyAssistant {
     const deadline = this.now() + (options.background ? MESSAGE_REFRESH_MAX_MS : QUERY_MESSAGE_MAX_MS);
     let currentPhase = 'changed';
     const historyRun = (label, args) => runJson(label, args, { deadline, beforeRun: () => { requests += 1; round.requests[currentPhase] = (round.requests[currentPhase] || 0) + 1; } });
+    const selfNames = D.selfNames(s, snap, me);
     const query = async conv => {
       const before = requests;
-      const got = await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, s.myName, historyRun, names);
+      const got = await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, selfNames, historyRun, names);
       results.set(conv.id, got);
       const failed = ['query-failed', 'invalid-shape'].includes(got.coverage.reason);
       if (failed) round.failed += 1;
@@ -1718,7 +1745,7 @@ class CompanyAssistant {
     next.deferred = [...new Set([...next.priorityDeferred, ...next.deferred])];
     for (const conv of list) {
       const selected = selectedIds.has(conv.id);
-      const got = results.get(conv.id) || await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, s.myName, runJson, names,
+      const got = results.get(conv.id) || await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, selfNames, runJson, names,
         { deferReason: selected ? rateLimited ? 'deferred' : 'rotation' : 'cached' });
       next.conversations[conv.id] = got.cache;
       if (got.messages.length) snap.messages[conv.id] = got.messages;
@@ -1730,7 +1757,7 @@ class CompanyAssistant {
         cacheWindowIncomplete: !live && historyKnown(cache[conv.id]) && Number.isFinite(cache[conv.id]?.since) && cache[conv.id].since > cutoff });
     }
     for (const conv of retained) {
-      const got = await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, s.myName, runJson, names, { deferReason: 'cached' });
+      const got = await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, selfNames, runJson, names, { deferReason: 'cached' });
       next.conversations[conv.id] = { ...got.cache, messages: got.messages };
       if (got.messages.length) snap.messages[conv.id] = got.messages;
       coverage.push({ id: conv.id, name: conv.name, ...got.coverage, retained: true, dataSource: 'cache', capturedAt: cache[conv.id]?.capturedAt ?? null });
@@ -1770,7 +1797,7 @@ class CompanyAssistant {
         const cn = !m.group && convNameById.get(id);
         return cn && cn !== m.convName ? { ...m, convName: cn } : m;
       });
-      snap.messages[id] = D.markSelf(named, selfIds, s.myName);
+      snap.messages[id] = D.markSelf(named, selfIds, selfNames);
       next.conversations[id].messages = snap.messages[id];
     }
     snap.nameResolution = resolution.stats;
@@ -1867,16 +1894,56 @@ class CompanyAssistant {
     const display = x => { const { start, end, timeEvidence, ...rest } = x; return { ...rest, startDisplay: x.startDisplay || D.displayTime(start), endDisplay: x.endDisplay || D.displayTime(end) }; };
     return { ...snap, meetings: (snap.meetings || []).filter(x => !D.isCancelledMeeting(x)).map(display), calendar: (snap.calendar || []).filter(x => !D.isCancelledCalendarEvent(x)).map(display) };
   }
+  // 把 onebox user-info 里的原始显示名与中文名落盘，并绑定所属 uid（异步前后核对 uid，防换号串写；#2829 复审）。
+  applyUserInfoNames(info, uidBefore = '') {
+    const uidNow = typeof this.currentUid === 'function' ? this.currentUid() : '';
+    if (uidBefore && uidNow && !WA.same(uidBefore, uidNow)) return false;
+    const ownerUid = String(uidNow || uidBefore || '').trim();
+    const objs = [info, info?.data, info?.user].filter(x => x && typeof x === 'object');
+    const cnName = objs.map(x => x.cnName || x.nameCn || x.chineseName || x.displayName || '').find(v => typeof v === 'string' && v.trim());
+    const rawName = objs.map(x => x.name || '').find(v => typeof v === 'string' && v.trim());
+    const cur = this.settings();
+    const namePatch = {};
+    if (rawName && (rawName.trim() !== cur.welinkName || (ownerUid && (!cur.welinkNameOwner || !WA.same(cur.welinkNameOwner, ownerUid))))) {
+      namePatch.welinkName = rawName.trim();
+      if (ownerUid) namePatch.welinkNameOwner = ownerUid;
+    }
+    const myNameOwnedByOther = !!cur.myNameOwner && !!ownerUid && !WA.same(cur.myNameOwner, ownerUid);
+    if ((!cur.myName || myNameOwnedByOther) && (cnName || rawName)) {
+      namePatch.myName = String(cnName || rawName).trim();
+      if (ownerUid) namePatch.myNameOwner = ownerUid;
+    } else if (cur.myName && !cur.myNameOwner && ownerUid) {
+      // 老版升级用户首次补查时，保留原手填中文名并补绑当前已确认账号，防后续换号串用（#2829 R2）。
+      namePatch.myName = cur.myName;
+      namePatch.myNameOwner = ownerUid;
+    }
+    if (Object.keys(namePatch).length) this.setSettings(namePatch);
+    return true;
+  }
+  // 已有邮箱的老用户升级后或换号后补取一次 WeLink 原始显示名作别名，每个 uid 每天最多补查一次（#2829 复审中危 1）。
+  async ensureWelinkName(s = this.settings(), uidHint = '') {
+    const uidBefore = String(uidHint || (typeof this.currentUid === 'function' ? this.currentUid() : '') || '').trim();
+    if (!uidBefore) return '';
+    if (s.welinkName && s.welinkNameOwner && WA.same(s.welinkNameOwner, uidBefore)) return s.welinkName;
+    const tryKey = `${uidBefore}|${D.dayKey(this.now())}`;
+    if (this.welinkNameTried === tryKey) return '';
+    this.welinkNameTried = tryKey;
+    try {
+      const r = await this.welink(['onebox', 'user-info']);
+      const info = welink.parseJson(r.stdout);
+      if (typeof this.applyUserInfoNames === 'function') this.applyUserInfoNames(info, uidBefore);
+      return this.settings().welinkName || '';
+    } catch { return ''; }
+  }
   // 本人邮箱：设置优先，再读 WeLink；最后只接受域名与已知公司域名相同的 Git 全局邮箱，找到后共用。
-  async accountEmail(s = this.settings()) {
+  async accountEmail(s = this.settings(), uidHint = '') {
     if (s.email) return { email: s.email, from: s.emailFrom || 'settings' };
+    const uidBefore = String(uidHint || (typeof this.currentUid === 'function' ? this.currentUid() : '') || '').trim();
     try {
       const r = await this.welink(['onebox', 'user-info']);
       const info = welink.parseJson(r.stdout);
       const found = [info, info?.data, info?.user].map(x => x && typeof x === 'object' ? x.email || x.mail : '').find(v => /^[^\s@]+@[^\s@]+$/.test(String(v || '')));
-      // 顺带补上「我的名字」（认群里 @我 用），用户填过的不动。
-      const name = [info, info?.data, info?.user].map(x => x && typeof x === 'object' ? x.name : '').find(v => typeof v === 'string' && v.trim());
-      if (name && !s.myName) this.setSettings({ myName: name.trim() });
+      if (typeof this.applyUserInfoNames === 'function' && !this.applyUserInfoNames(info, uidBefore)) return { email: '', from: '' };
       if (found) { this.setSettings({ email: String(found), emailFrom: 'welink' }); return { email: String(found), from: 'welink' }; }
     } catch { /* 再试本机已知的公司邮箱 */ }
     const domain = require('../company-domain');
@@ -2081,7 +2148,7 @@ class CompanyAssistant {
     if (this.replyReviewRunning()) return { started: false, reason: '正在复核' };
     const now = this.now(), day = D.dayKey(now), snap = this.snapshot(day);
     if (!snap || !snap.login?.ok) return this.fetchThenReview(slot);
-    const all = RR.candidates(snap, { now, myName: this.settings().myName, done: this.doneSet(), settings: this.judgeSettings() });
+    const all = RR.candidates(snap, { now, myName: D.selfNames(this.settings(), snap), done: this.doneSet(), settings: this.judgeSettings() });
     // 少送（2026-12-11）：上一轮看过、之后没有新消息的会话沿用结论（原来一个挂两天的会话每天被重复送 3 次）；本人点「立即复核」时全部重看。
     const { fresh: cands, carried } = RR.splitCarried(all, slot === 'manual' ? null : this.state().replyReview);
     const prevSlot = this.state().replyReviewSlot || '';
@@ -4071,7 +4138,7 @@ class CompanyAssistant {
             const cn = !m.group && byId.get(id);
             return cn && cn !== m.convName ? { ...m, convName: cn } : m;
           });
-          raw.messages[id] = D.markSelf(named, selfIds, this.settings().myName);
+          raw.messages[id] = D.markSelf(named, selfIds, D.selfNames(this.settings(), raw, identity));
         }
         if (Array.isArray(raw.scope?.conversations)) {
           raw.scope.conversations = raw.scope.conversations.map(c => {

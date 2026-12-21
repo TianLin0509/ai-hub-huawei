@@ -54,7 +54,7 @@ function observeIdentitySwitches(manager) {
   if (!manager || switches.has(manager)) return;
   const events = new Map(); switches.set(manager, events);
   manager.on?.('claude-identity-switched', event => {
-    if (event?.source !== 'clear' || !event.sessionId) return;
+    if (!event?.sessionId || (!['clear', 'new'].includes(event.source) && !event.codeagentReset)) return;
     const rows = events.get(event.sessionId) || [];
     rows.push({ at: Number(event.at) || Date.now(), to: event.to });
     events.set(event.sessionId, rows.slice(-20));

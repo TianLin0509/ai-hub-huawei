@@ -387,16 +387,61 @@ function isSelfAccount(account, ids) { const a = String(account ?? '').trim(); r
 // 以前正文里只要出现「@本人姓名」就算，两种情况认错：被 @ 的是名字更长的另一个人（@张三丰 里含 @张三），
 // 或 WeLink 给的被 @ 账号表里明明是别人（同名同事）。现在：服务端标了 @本人、或账号表里有本人的号（几种写法都认）算；
 // 账号表里只有别人不算；没有账号表时，正文「@姓名」后面须紧跟空白、标点或结尾才算。
-// 姓名按单个名字处理（分身那边的判定也按单个名字；日后两边共用本函数后再放开多称呼）。英文称呼不分大小写，邮箱里的 @ 不算点名。
+// 称呼匹配（#2829）：支持字符串或数组、逗号/顿号/分号/斜杠分隔多称呼，统一压缩普通空格/全角空格/NBSP/零宽空格。
+// 英文称呼不分大小写，邮箱里的 @ 不算点名；「@姓名」后紧跟字母/数字/汉字/下划线时不算（@张三丰 不含 @张三）。
 const NAME_CHAR = /[\p{L}\p{N}_]/u, MAIL_CHAR = /[A-Za-z0-9._+-]/;
-const nameList = myName => [...new Set((Array.isArray(myName) ? myName : [myName]).map(x => String(x ?? '').trim().replace(/^@+/, '')).filter(Boolean))];
-function namedInText(text, myName) {
-  const s = String(text || ''), low = s.toLowerCase();
-  return nameList(myName).some(name => {
+const normMentionSpace = s => String(s ?? '').replace(/[\u00a0\u2000-\u200b\u3000\s]+/g, ' ');
+function nameList(myName) {
+  const raw = Array.isArray(myName) ? myName : [myName];
+  const out = [], seen = new Set();
+  for (const item of raw) {
+    for (const part of String(item ?? '').split(/[,，、;/；\r\n]+/)) {
+      const cleaned = normMentionSpace(part).trim().replace(/^@+/, '').trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+// 本人称呼别名表（#2829）：用户手填的 myName + 当前登录账号的 WeLink 原始显示名（如拼音+工号）。
+// 改了中文称呼后，群里仍按 WeLink 原显示名或去工号前缀 @我 时照样认得出来；换号登录时 myName 与 welinkName 均按所属 uid 隔离，不跨号串用。
+const HAS_EMP_ID_SUFFIX = /\s+([A-Za-z]?\d{5,})$/;
+const TRAILING_EMP_ID = /^(?:\s+|\s*[(（]\s*)([A-Za-z]?\d{5,})(?![A-Za-z0-9_])/u;
+function selfNames(settings, snapshot = null, uid = '') {
+  const meUid = String(uid || snapshot?.login?.uid || '').trim();
+  const s = settings || {};
+  const out = [];
+  if (s.myName && (!s.myNameOwner || !meUid || WA.same(s.myNameOwner, meUid))) out.push(s.myName);
+  const addOriginal = raw => {
+    const cleaned = normMentionSpace(raw).trim().replace(/^@+/, '').trim();
+    if (!cleaned) return;
+    out.push(cleaned);
+    const m = /^(.+?)\s+[A-Za-z]?\d{5,}$/.exec(cleaned);
+    if (m && m[1].trim().length >= 2) out.push(m[1].trim());
+  };
+  if (snapshot?.login?.name && (!meUid || !snapshot.login.uid || WA.same(snapshot.login.uid, meUid))) addOriginal(snapshot.login.name);
+  if (s.welinkName && (!s.welinkNameOwner || (meUid && WA.same(s.welinkNameOwner, meUid)))) addOriginal(s.welinkName);
+  return nameList(out);
+}
+function namedInText(text, myName, { ids = [] } = {}) {
+  const s = normMentionSpace(text), low = s.toLowerCase();
+  const names = nameList(myName);
+  const ownIds = selfIdList([...ids, ...names.map(n => HAS_EMP_ID_SUFFIX.exec(n)?.[1]).filter(Boolean)]);
+  return names.some(name => {
     const tag = '@' + name.toLowerCase();
+    const hasOwnId = HAS_EMP_ID_SUFFIX.test(name);
     for (let i = low.indexOf(tag); i >= 0; i = low.indexOf(tag, i + 1)) {
       if (i > 0 && MAIL_CHAR.test(s.charAt(i - 1))) continue; // 前一位是字母数字或 ._+- 说明是邮箱地址，不是点名
-      if (!NAME_CHAR.test(s.charAt(i + tag.length))) return true;
+      if (NAME_CHAR.test(s.charAt(i + tag.length))) continue;
+      // 短别名后紧跟明确工号（如 @alice 00999999 或 @张三(z00400004)）：只认本人工号，明确指向他人时不得误命中。
+      if (!hasOwnId && ownIds.length > 0) {
+        const emp = TRAILING_EMP_ID.exec(s.slice(i + tag.length));
+        if (emp && !isSelfAccount(emp[1], ownIds)) continue;
+      }
+      return true;
     }
     return false;
   });
@@ -414,7 +459,7 @@ function atMeFrom({ atSelf, atList = [], text = '', ids = [], myName = '' }) {
   if (explicitBoolean(atSelf)) return true;
   const list = (Array.isArray(atList) ? atList : []).map(String).filter(Boolean);
   if (list.length) return list.some(a => isSelfAccount(a, ids));
-  return namedInText(text, myName);
+  return namedInText(text, myName, { ids });
 }
 // 旧版存下的行（atMe 按老口径算）：有证据证明点名的是别人时撤掉 @我。认不出本人账号时不按账号表撤，没设姓名时不按正文撤。
 function staleAtMe(m, ids, myName) {
@@ -422,20 +467,21 @@ function staleAtMe(m, ids, myName) {
   if (!m.atMe || !ev || typeof ev !== 'object' || explicitBoolean(ev.atself)) return false;
   const list = Array.isArray(ev.atAccountList) ? ev.atAccountList.map(String).filter(Boolean) : [];
   if (list.length) return ids.length > 0 && !list.some(a => isSelfAccount(a, ids));
-  return nameList(myName).length > 0 && !namedInText(m.text, myName);
+  return nameList(myName).length > 0 && !namedInText(m.text, myName, { ids });
 }
-// 已经算好的消息行（含沿用的旧缓存）按当前的本人账号重新认一遍「是不是我发的 / 是不是 @我」：
-// 漏认的补上；#55 起，按老口径错认成 @我 的（点名的其实是别人）也撤掉。
+// 已经算好的消息行（含沿用的旧缓存）按当前的本人账号和称呼重新认一遍「是不是我发的 / 是不是 @我」：
+// 漏认的补上（含修改「我的名字」后，无账号表且正文命中新称呼的群消息）；#55 起，按老口径错认成 @我 的也撤掉。
 function markSelf(rows, me, myName = '') {
-  const ids = selfIdList(me);
-  if ((!ids.length && !nameList(myName).length) || !Array.isArray(rows)) return rows;
+  const ids = selfIdList(me), names = nameList(myName);
+  if ((!ids.length && !names.length) || !Array.isArray(rows)) return rows;
   return rows.map(m => {
     if (!m || m.mine) return m;
     if (ids.length && isSelfAccount(m.account, ids)) return { ...m, mine: true, atMe: false, atAll: false, sender: '我' };
     const ev = m.mentionEvidence && typeof m.mentionEvidence === 'object' ? m.mentionEvidence : {};
     const atList = Array.isArray(ev.atAccountList) ? ev.atAccountList : [];
     if (!m.atMe && atList.some(a => isSelfAccount(a, ids))) return { ...m, atMe: true, atAll: false };
-    if (staleAtMe(m, ids, myName)) return { ...m, atMe: false, atAll: atAllFrom({ atAll: ev.atall, at: ev.at, atList, text: m.text }) };
+    if (!m.atMe && !atList.length && names.length > 0 && namedInText(m.text, names, { ids })) return { ...m, atMe: true, atAll: false };
+    if (staleAtMe(m, ids, names)) return { ...m, atMe: false, atAll: atAllFrom({ atAll: ev.atall, at: ev.at, atList, text: m.text }) };
     return m;
   });
 }
@@ -450,7 +496,7 @@ function ownExtraIds(settings, me) {
 }
 const snapshotSelfIds = (snapshot, settings) => { const uid = snapshot && snapshot.login && snapshot.login.uid; return selfIdList([uid, ...ownExtraIds(settings, uid)]); };
 // 读某个会话的消息时都走这里（R66 审查 P1-3）：等你回复、复核、汇总、简报、提问材料按同一份「我」判定，锚才对得上。
-const convRows = (snapshot, settings, convId) => markSelf(((snapshot && snapshot.messages) || {})[convId] || [], snapshotSelfIds(snapshot, settings), settings && settings.myName);
+const convRows = (snapshot, settings, convId) => markSelf(((snapshot && snapshot.messages) || {})[convId] || [], snapshotSelfIds(snapshot, settings), selfNames(settings, snapshot));
 
 function messages(raw, conv, me, { myName = '', names = null } = {}) {
   const list = messageRecords(raw) || [];
@@ -546,7 +592,7 @@ function repliedAfter(list, hit) {
   return (list || []).some(m => m && m.mine && Number(m.at) > Number(hit.at) && (() => { const q = m.replyTo ?? replyTargetOf(m.content); return !q || q === hit.key; })());
 }
 function awaiting(snapshot, settings = {}, { now, review } = {}) {
-  const myName = settings.myName || '';
+  const myName = selfNames(settings, snapshot);
   const t = Number.isFinite(now) ? now : (Number(snapshot.at) || Date.now());
   const items = ((review === undefined ? settings.replyReview : review) || {}).items || {};
   const out = [];
@@ -780,4 +826,4 @@ function briefWithoutIgnored(brief, settings, conversations = []) {
   return { ...brief, sections: brief.sections.map(sec => Array.isArray(sec.items) ? { ...sec, items: offMeetings && sec.key === 'meetings' ? [] : sec.items.filter(item => !hidden(item)) } : sec) };
 }
 
-module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, quoteOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource };
+module.exports = { convRows, repliedAfter, selfIdList, isSelfAccount, markSelf, nameList, selfNames, namedInText, atMeFrom, atAllFrom, mentionsMe, ownExtraIds, snapshotSelfIds, idCmp, sameMsgKey, DISPLAY_ZONE, IN_SHANGHAI, ZONE_WORD, zoneLabel, zonedAt, shiftDate, dayKey, clock, displayTime, dateParts, timeValue, toMs, explicitBoolean, listIn, textOf, short, namesOf, messageRecords, conversationRecords, messageId, meetings, isCancelledMeeting, calendarEvents, isCancelledCalendarEvent, conversations, messages, mails, awaiting, reviewAnchor, relatedGroups, sourceIndex, todaysMeetings, unresolvedMeetings, eventTimeUnknown, eventInRange, mergeMeetings, meetingKey, meetingBaseSubject, cancelledByTitle, ignoreMatcher, withoutIgnored, briefWithoutIgnored, convOfSource, quoteOf };

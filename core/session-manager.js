@@ -6393,8 +6393,15 @@ ${treeKill}
     const s = this.sessions.get(sessionId);
     if (s && threadSid) s.codexEndedThreadSid = String(threadSid);
   }
-  // 当前这条会话背后的 CLI 进程（重启、重连后换成新对象）。只做同一性比较，不交给界面。
-  getSessionProcessToken(sessionId) { return this.sessions.get(sessionId)?.pty || null; }
+  // 当前这条会话背后的 CLI 进程（重启、重连、原地重拉后换成新对象）。只做同一性比较，不交给界面。
+  getSessionProcessToken(sessionId) {
+    const s = this.sessions.get(sessionId);
+    return s ? (s.cliGenerationToken || s.pty || null) : null;
+  }
+  getSessionPtyPid(sessionId) {
+    const pid = Number(this.sessions.get(sessionId)?.pty?.pid);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  }
 
   getSessionOutputMark(sessionId) {
     const s = this.sessions.get(sessionId);
@@ -6676,7 +6683,10 @@ ${treeKill}
         message: codeAgentPermissionDroppedMessage(launch.permissionModeDropped) });
       if (launch.marketMcpNotice) this.emit('session-notice', { sessionId, level: 'warning', persistent: true, message: launch.marketMcpNotice });
       if (launch.memberMcpLearn) scheduleNativeMcpLearn(this, sessionId, Number(s.pty?.pid), launch.memberMcpLearn);
+      s.cliGeneration = (s.cliGeneration || 0) + 1;
+      s.cliGenerationToken = { pty: s.pty || null, gen: s.cliGeneration };
       Object.assign(s.info, { ccSessionId: undefined, transcriptPath: undefined, codeagentIdentityPending: true, codeagentModelPick: false });
+      this.emit('session-cli-relaunched', { sessionId });
       cmd = launch.cmd;
     } else if (isCodexCliKind(runtimeKind)) {
       // relaunch：API 模式时 codex 用 isolated CODEX_HOME，从 info.codexSessionsRoot 反推
