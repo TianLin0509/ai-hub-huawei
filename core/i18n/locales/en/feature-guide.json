@@ -165,5 +165,8 @@
   "会议功能": "Meeting tools",
   "设置 → 模型与账号 → 会议功能": "Settings → Models & accounts → Meeting tools",
   "下班后加班时段：下班后 1 小时内和 21:00 以后不算工时": "After-shift overtime window: the first hour after work and time after 21:00 do not count as working hours",
-  "使用新版技能与 MCP 市场": "Use the new skills and MCP marketplace"
+  "使用新版技能与 MCP 市场": "Use the new skills and MCP marketplace",
+  "助理 → 页头右上": "Assistant → Top-right header",
+  "想看今年常聊伙伴与工作习惯，生成 WeLink 年度社交画像时": "When you want to see your top WeLink chat partners, work habits and annual social profile",
+  "「{0}」在「{1}」页内，请先开启该功能": "\"{0}\" is inside \"{1}\". Please enable it first"
 }

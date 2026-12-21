@@ -24,12 +24,14 @@ const WA = require('./welink-account');
 const { recordMessageRound } = require('./message-round-log');
 const { WelinkGate, sharedWelinkGate, withWelinkPriority, withWelinkCaller, WELINK_RATE_LIMITED, MESSAGE_ROUND_EXPIRED } = require('./welink-gate');
 const GATEWAY_REJECT = /proxy\s*failed|sign\/nonce\/timestamp/i;
+// 写类子命令（发送、撤回、增删改、入群退群、上传）：失败后不重放，防重复生效。
+const WRITE_SUB = /^(?:send|recall|revoke|add|remove|delete|del|create|update|modify|set|upload|join|leave|kick|invite|reply|forward)/i;
 const { noticeBus } = require('./notice-bus');
 const { PhoneChannel, DEFAULT_PHONE, PHONE_NOTE, validateExtraIds } = require('./phone');
 const { HubTools } = require('./hub-tools');
 const { PptLibrary } = require('./ppt-library');
 const { RoomBooking } = require('./rooms');
-const { AuthKeeper, authFailure } = require('./auth-keeper');
+const { AuthKeeper, authFailure, signBlocked } = require('./auth-keeper');
 const { AssistantMemory } = require('./memory');
 const { AssistantQuery } = require('./query-tool');
 const { PPT_INSTRUCTIONS, PPT_MAKE_INSTRUCTIONS, POWERPOINT_RULE } = require('./ppt-instructions');
@@ -854,10 +856,24 @@ class CompanyAssistant {
   async welinkUnlocked(args, opts) {
     if (args[0] !== 'auth' && this.auth.pending) await this.auth.pending;
     const result = await this.rawWelink(args, opts);
-    if (args[0] !== 'auth' && authFailure(result.stdout + '\n' + result.stderr)) {
+    // 要登录，或命令失败且报取不到桌面端签名（黄区真机只有一行 sign/nonce/timestamp，没有「auth login」字样）：核对登录、读查询重放一次。
+    const failText = result.stdout + '\n' + result.stderr;
+    if (args[0] !== 'auth' && (authFailure(failText) || (result.code !== 0 && signBlocked(failText)))) {
       const maintained = await this.auth.check({ force: true, refresh: false });
       // Only replay read queries. A send/setup command may already have taken effect.
-      if (maintained.login?.ok && !opts.sendGroup && !opts.sendUser && !opts.allowSetup) return this.rawWelink(args, opts);
+      // 已判定取不到桌面端签名：不再每条查询都重放一遍（定时核对会用轻查询验证恢复）。
+      if (maintained.login?.ok && maintained.queryBlocked && result.code !== 0) return result;
+      // 首查本身成功（退出码 0）：正文里的「要登录」字样可能是聊天内容，不重放、不拿失败结果顶掉成功结果。
+      if (result.code === 0) return result;
+      // 只重放读查询：发消息、撤回、拉人入群、初始化都可能已经生效（复核 r4：撤回、拉人原先漏在名单外）。
+      if (maintained.login?.ok && !opts.sendGroup && !opts.sendUser && !opts.allowSetup && !opts.recall && !opts.addMember && !WRITE_SUB.test(String(args[1] || ''))) {
+        const again = await this.rawWelink(args, opts);
+        // 登录核对说有效、重放仍失败且报要登录：多半是取不到桌面端签名，交给 AuthKeeper 判原因并提示（见 queryBlocked）。
+        // 只看失败的命令：成功返回的正文里可能恰好有人贴了这段报错原文，不能据此判定。
+        const againText = String(again?.stdout || '') + '\n' + String(again?.stderr || '');
+        if (again?.code !== 0 && (authFailure(againText) || signBlocked(againText))) this.auth.queryBlocked?.(String(again?.stderr || '') + '\n' + String(again?.stdout || ''));
+        return again;
+      }
     } else if (args[0] !== 'auth' && GATEWAY_REJECT.test(result.stdout + '\n' + result.stderr)) {
       // 网关拒绝（proxy failed / 取不到签名）：多半是换了工号或桌面端掉线，马上核对一次登录，界面随即给出原因和按钮。
       void this.auth.check({ force: true, refresh: false }).catch(() => {});

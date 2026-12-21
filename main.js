@@ -48,6 +48,21 @@ const {
 } = require('./core/managed-launch-audit.js');
 const { spawn } = require('child_process');
 const { launchHubInstance } = require('./core/hub-instance-launcher.js');
+const hubInstancePrompt = require('./core/hub-instance-prompt.js');
+// 统一进程启动时间戳口径（#2968）：控制文件、/api/instance-focus 与多开探测共用进程启动时刻。
+const HUB_PROCESS_STARTED_AT = hubInstancePrompt.getProcessStartedAt();
+// 多开切换提示（#2968）在 createWindow 与后台服务启动之前完成：选「切过去」即快速退出，绝不先起后台子进程或弹第二个窗口。
+let _resolveStartupProceed = null;
+const startupProceed = new Promise((resolve) => { _resolveStartupProceed = resolve; });
+function settleStartupProceed(proceed) {
+  if (!_resolveStartupProceed) return;
+  const fn = _resolveStartupProceed;
+  _resolveStartupProceed = null;
+  fn(proceed === true);
+}
+function afterStartupProceed(fn) {
+  return app.whenReady().then(() => startupProceed).then((proceed) => (proceed ? fn() : undefined));
+}
 const {
   HUB_APP_USER_MODEL_ID,
   ensureWindowsShellIntegration,
@@ -338,17 +353,19 @@ if (String(process.env.AI_HUB_CRASH_DUMPS || '').trim() !== '0') {
   try { crashReporter.start({ uploadToServer: false, compress: true }); }
   catch (error) { console.warn('[crash] crashReporter start failed:', error && error.message); }
   // 转储只留最近 3 个、总量 ≤100 MB（C28b）：启动后稍等再清，不拖慢启动；失败只记一行。
-  const crashTrim = setTimeout(() => {
-    try {
-      const dir = app.getPath('crashDumps');
-      if (!dir) return;
-      require('./core/crashpad-trim').trimCrashpadReports(dir)
-        .then(r => { if (r.removed.length) console.log(`[crash] 清理旧崩溃转储 ${r.removed.length} 个（${Math.round(r.bytesFreed / 1048576)} MB），保留 ${r.kept.length} 个`); })
-        .catch(error => console.warn('[crash] 清理旧崩溃转储失败：', error && error.message));
-    } catch (error) { console.warn('[crash] 清理旧崩溃转储失败：', error && error.message); }
-  }, 20000);
-  crashTrim.unref?.();
-  app.once('will-quit', () => clearTimeout(crashTrim));
+  afterStartupProceed(() => {
+    const crashTrim = setTimeout(() => {
+      try {
+        const dir = app.getPath('crashDumps');
+        if (!dir) return;
+        require('./core/crashpad-trim').trimCrashpadReports(dir)
+          .then(r => { if (r.removed.length) console.log(`[crash] 清理旧崩溃转储 ${r.removed.length} 个（${Math.round(r.bytesFreed / 1048576)} MB），保留 ${r.kept.length} 个`); })
+          .catch(error => console.warn('[crash] 清理旧崩溃转储失败：', error && error.message));
+      } catch (error) { console.warn('[crash] 清理旧崩溃转储失败：', error && error.message); }
+    }, 20000);
+    crashTrim.unref?.();
+    app.once('will-quit', () => clearTimeout(crashTrim));
+  });
 }
 const HIDDEN_E2E_WINDOW_REQUESTED = process.env.CLAUDE_HUB_E2E === '1'
   && process.env.CLAUDE_HUB_E2E_WINDOW_MODE === 'hidden';
@@ -1713,12 +1730,32 @@ function focusPrimaryWindow() {
   if (keepIsolatedE2EWindowHidden()) return true;
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.focus();
   reassertHubWindowIcon();
   return true;
 }
 
 module.exports.focusPrimaryWindow = focusPrimaryWindow;
+
+let mainWindowCreatedOnce = false;
+let pendingInstanceFocus = false;
+function bringPrimaryWindowToFront() {
+  const win = mainWindow;
+  const focused = focusPrimaryWindow();
+  if (!focused || !win || win.isDestroyed() || keepIsolatedE2EWindowHidden()) return focused;
+  // Windows 不让后台进程直接抢前台：短暂置顶一下再放开，窗口才会真的到最前，而不只是任务栏闪一下。
+  try {
+    if (typeof app.focus === 'function') app.focus({ steal: true });
+    win.setAlwaysOnTop(true);
+    win.moveTop();
+    win.focus();
+    setTimeout(() => { try { if (!win.isDestroyed()) win.setAlwaysOnTop(false); } catch (_) {} }, 300).unref?.();
+  } catch (error) {
+    console.warn('[multi-open] 置顶切换失败：', error && error.message);
+  }
+  return true;
+}
 
 // T6：窗口按钮区的底色与符号色。默认值对应 dark 皮肤，换皮肤时由渲染层把
 // **当前皮肤真实算出来的颜色**发过来（见 hub:titlebar-overlay）—— 主进程不再
@@ -1886,6 +1923,7 @@ function createWindow() {
       additionalArguments: process.__hubGpuDisabledReason ? ['--ai-hub-gpu-disabled'] : [],
     },
   });
+  mainWindowCreatedOnce = true;
   mainWindow._hubNativeTitleBar = nativeTitleBar;
   // 窗口在屏幕上就一直出帧 + 窗口事件日志（公司真机「点后台冻住、半分钟后黑屏」，见该模块注释）。
   let windowEventLog = null;
@@ -2174,6 +2212,10 @@ function createWindow() {
     }
     mainWindow.maximize();
     mainWindow.show();
+    if (pendingInstanceFocus) {
+      pendingInstanceFocus = false;
+      bringPrimaryWindowToFront();
+    }
   };
   ipcMain.once('renderer-sidebar-ready', showMainWindow);
   mainWindow.webContents.once('did-finish-load', showMainWindow);
@@ -2833,7 +2875,7 @@ try {
     ...(Number(process.env.CLAUDE_HUB_PROGRESS_POLL_MS) > 0 ? { pollMs: Number(process.env.CLAUDE_HUB_PROGRESS_POLL_MS) } : {}),
   });
   progressCards.registerIpc(ipcMain);
-  progressCards.start();
+  afterStartupProceed(() => { try { progressCards?.start(); } catch (error) { console.error('[progress-cards] start failed:', error.message); } });
 } catch (error) { console.error('[progress-cards] initialization failed:', error.message); }
 
 // 在跑一览（2026-11-20）：侧栏按钮和公司助理 running_overview 工具共用的只读快照，只读现有会话字段、进展卡和组队表。
@@ -3037,7 +3079,7 @@ answerFileMonitor = require('./main/groupchat/answer-file-monitor').createAnswer
   onChanged: (id, orch) => global.__orchestrationService?.onAnswersChanged(id, orch),
   getOrchestrator: id => groupchat.getOrchestrator(getHubDataDir(), id),
 });
-answerFileMonitor.start();
+afterStartupProceed(() => { try { answerFileMonitor?.start(); } catch (error) { console.error('[answer-file-monitor] start failed:', error.message); } });
 
 registerGroupchatQueryIpc(ipcMain, {
   getHubDataDir,
@@ -3313,7 +3355,7 @@ function notifyOrphansReclaimed(list) {
   const age = oldest >= 1440 ? `${Math.round(oldest / 1440)} 天` : oldest >= 60 ? `${Math.round(oldest / 60)} 小时` : `${oldest} 分钟`;
   try { sendToRenderer('session-notice', { level: 'info', message: `已结束 ${list.length} 个遗留的后台进程（之前的 Hub 留下、无人使用，最久的已运行 ${age}），释放内存` }); } catch { /* 界面没起来就只记日志 */ }
 }
-app.whenReady().then(() => {
+afterStartupProceed(() => {
   const t = setTimeout(() => {
     void childLifecycle.reclaimOrphans().then(r => notifyOrphansReclaimed(r.reclaimed)).catch(error => console.warn('[child-lifecycle] 启动清理遗留失败：', error.message));
     // 之后每 10 分钟巡检一次：登记它的 Hub 已不在、运行超过 30 分钟的后台进程按孤儿回收，界面给一行提示。
@@ -3324,7 +3366,7 @@ app.whenReady().then(() => {
 });
 app.on('will-quit', () => { try { childLifecycle.shutdownSync(); } catch (_) {} });
 app.once('will-quit', () => { try { require('./core/codex-chat-bridge').stop(); } catch (_) {} });
-app.whenReady().then(async () => {
+afterStartupProceed(async () => {
   await companyProxyService.syncWithConfig();
   if (!getHubConfig().companyCli) return;
   await lanPoolService.sync().catch(error => console.warn('[lan-pool] ' + error.message));
@@ -3539,7 +3581,7 @@ try {
   let hardwareProbeQuitting = false;
   app.once('before-quit', () => { hardwareProbeQuitting = true; });
   if (!(isIsolatedHub() && !process.env.AI_HUB_HW_TIER)) {
-    app.whenReady().then(() => { const t = setTimeout(() => { if (!hardwareProbeQuitting) void hardwareTier.probe().catch(() => {}); }, 15000); t.unref?.(); });
+    app.whenReady().then(() => startupProceed).then((proceed) => { if (!proceed) return; const t = setTimeout(() => { if (!hardwareProbeQuitting) void hardwareTier.probe().catch(() => {}); }, 15000); t.unref?.(); });
   }
   hardwareTier.onChange(() => { try { sendToRenderer('low-overhead:changed', lowOverheadState()); } catch { /* 窗口还没建 */ } });
 } catch (error) { console.warn('[hardware-tier] setup failed:', error && error.message); }
@@ -3817,8 +3859,10 @@ lowOverheadController = require('./main/low-overhead-controller.js').createLowOv
   },
   logger: console,
 });
-try { lowOverheadController.start(); }
-catch (error) { console.warn('[low-overhead] start failed:', error && error.message); }
+afterStartupProceed(() => {
+  try { lowOverheadController.start(); }
+  catch (error) { console.warn('[low-overhead] start failed:', error && error.message); }
+});
 ipcMain.handle('low-overhead:dismiss-hint', () => { optionalFeatures.dismissLowOverheadHint(); sendToRenderer('low-overhead:changed', lowOverheadState()); return { ok: true }; });
 // 本机档位（2026-12-03）：设置页下拉改档即时生效；手动选轻载 / 标准而低开销模式关着时，一并打开（档位策略只在模式开着时生效）。
 ipcMain.handle('hardware-tier:set', (_event, request = {}) => {
@@ -3902,7 +3946,7 @@ try {
     try { require('./core/feature-runtime').configure({}); } catch (_) {}
     sendToRenderer('feature-agents:changed', { detected: true });
   });
-  locator.start();
+  afterStartupProceed(() => { try { locator.start(); } catch (error) { console.error('[harness-locator] 定位中心未启动：', error.message); } });
 } catch (error) { console.error('[harness-locator] 定位中心未启动：', error.message); }
 // CodeAgent 一键安装 / 升级（2026-11-16）：没装或太旧时，界面上的「一键安装 / 一键升级」都走这里。
 try { require('./main/ipc/codeagent-install-handlers').registerCodeAgentInstallIpc(ipcMain, { dataDir: getHubDataDir(), toolDiscovery, send: sendToRenderer }); }
@@ -4070,6 +4114,10 @@ try {
     require('./core/company-assistant/notice-bus').noticeBus().on('notice', assistantNoticeRouter);
     // WeLink 命令行续期时先请员工助手代办免密登录（auth-keeper.renewViaWeclaw）；没装员工助手不发请求。
     companyAssistantService.weclaw = companyWeclawFetch();
+    // 关着冷启动时先记为暂停；实际拉起工具、会议室守护与助理轮询延后到多开切换确认继续启动后（#2968 P1-2），
+    // 避免选「切过去」前把旧实例在跑的助理对话误标为重启中断或覆盖共享工具连接。
+    if (!optionalFeatures.get('assistant')) companyAssistantService.paused = true;
+    afterStartupProceed(() => {
     companyAssistantService.startTools();
     // 会议室可在「可选功能」里关（默认开，2026-11-19）：关着时不轮询、不拉起会议室组件。
     companyAssistantService.rooms.setEnabled(optionalFeatures.get('rooms'));
@@ -4077,10 +4125,11 @@ try {
     // start 失败（例如磁盘满）不能连带让下面的 IPC 注册落空，否则助理、会议、会议室、PPT 页全部不可用。
     if (optionalFeatures.get('assistant')) { try { companyAssistantService.start(); } catch (error) { console.error('[company-assistant] 启动出错，继续注册接口：', error && error.message); } }
     else companyAssistantService.paused = true; // 关着冷启动：预开、起会话按关着守住（R66 审查 P2-1）
+    });
     const bridgeMcpPlan = sessionManager.extraMcpProvider;
     // WeLink 私聊助理：系统睡眠唤醒、锁屏解锁时立即重连（睡过觉的长连接多半已断，不等 5 分钟收包超时）。没绑定或没开时 wake 什么都不做。
     // powerMonitor 要在 app ready 之后才能用；挂监听出错也不能影响后面的助理接口注册。
-    app.whenReady().then(() => {
+    afterStartupProceed(() => {
       try { for (const event of ['resume', 'unlock-screen']) powerMonitor.on(event, () => { try { companyAssistantService?.bot?.wake?.(event); } catch (error) { console.warn('[welink-bot] wake:', error && error.message); } }); }
       catch (error) { console.warn('[welink-bot] powerMonitor 监听没挂上：', error && error.message); }
       // 到点提醒（含每日提醒）：醒来、解锁时按当前时间补查一次——长定时器在睡眠期间不准。常驻监听，桌宠关着也照样补。
@@ -4175,7 +4224,7 @@ try {
       onChanged: () => sendToRenderer('avatar:changed', {}),
     });
     // 没有分身时不启动 30 秒巡检定时器；用户首次新建分身时由 saveFleet 自动拉起。
-    if (avatarService.hasPersistedAvatars()) avatarService.start();
+    afterStartupProceed(() => { try { if (avatarService?.hasPersistedAvatars()) avatarService.start(); } catch (error) { console.error('[avatar] start failed:', error.message); } });
     const earlierAvatarPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => (request?.opts?.purpose === 'avatar-agent' ? {} : earlierAvatarPlan ? earlierAvatarPlan(request) : null));
   }
@@ -4208,8 +4257,10 @@ try {
       openPath: file => require('electron').shell.openPath(file),
       openExternal: url => require('electron').shell.openExternal(url),
     });
-    weclawLinkService.start();
-    app.on('will-quit', () => weclawLinkService?.stop());
+    afterStartupProceed(() => {
+      try { weclawLinkService?.start(); } catch (error) { console.error('[weclaw-link] start failed:', error.message); }
+      app.on('will-quit', () => weclawLinkService?.stop());
+    });
   }
   require('./main/ipc/weclaw-link-handlers').registerWeclawLinkIpc(ipcMain, () => weclawLinkService);
 } catch (error) { console.error('[weclaw-link] 员工助手接入未启动：', error.message); }
@@ -4277,7 +4328,7 @@ try {
       closeSession: id => require('./core/company-ai-tasks').closeOwnedSession(sessionManager, id),
       runtime: require('./core/interface-first').loadRuntime, // 摘要先走本机公司模型接口，不行再开整理会话
     });
-    if (optionalFeatures.get('forum')) companyForumService.start();
+    afterStartupProceed(() => { try { if (optionalFeatures.get('forum')) companyForumService?.start(); } catch (error) { console.error('[company-forum] start failed:', error.message); } });
     require('./main/ipc/company-forum-handlers').registerCompanyForumIpc(ipcMain, companyForumService, { shell, browser: companyForumBrowser });
   }
 } catch (error) { console.error('[company-forum] 论坛未启动：', error.message); }
@@ -4315,7 +4366,7 @@ try {
       publish: notice => require('./core/company-assistant/notice-bus').noticeBus().publish(notice),
     });
     if (companyAttendanceEdge) app.on('will-quit', () => { try { companyAttendanceEdge.closeSync(); } catch (_) {} });
-    if (optionalFeatures.get('attendance')) companyAttendanceService.start();
+    afterStartupProceed(() => { try { if (optionalFeatures.get('attendance')) companyAttendanceService?.start(); } catch (error) { console.error('[company-attendance] start failed:', error.message); } });
   }
 } catch (error) { console.error('[company-attendance] 考勤未启动：', error.message); }
 require('./main/ipc/company-attendance-handlers').registerCompanyAttendanceIpc(ipcMain, () => (optionalFeatures.get('attendance') ? companyAttendanceService : null));
@@ -4328,7 +4379,7 @@ try {
     codeAccount: () => require('./core/codeagent-pool').readCredentials(require('./core/codeagent-config').resolveCodeAgentConfig().configDir).accountId || '',
   });
   if (require('./core/distribution').featureEnabled('hubPet')) profileController.profile.registerFeature('pet');
-  profileController.start();
+  afterStartupProceed(() => { try { profileController?.start(); } catch (error) { console.error('[profile] start failed:', error.message); } });
 } catch (error) { console.error('[profile] 个人页未启动：', error.message); }
 // w3 登录中心（2026-12-06）：右上角登录状态胶囊 + HUB-H 自己的一份持久 Edge 登录资料，门户、会议室、考勤、内源等功能共用。
 // 只在公司版启用；测试钩子（屏蔽 xGate、无头登录窗）只在非生产数据目录的隔离实例里生效。
@@ -4354,7 +4405,7 @@ try {
         ? shell.openExternal(url) : Promise.reject(new Error('not a w3 callback url'))),
     });
     // #1092：合作方员工的 w3 站点解析不到时自动回退主域名（只查 DNS，后台不等结果）；门户、登录都跟着走。
-    void require('./core/company-domain').ensureW3Domain(w3DataDir).catch(() => {});
+    afterStartupProceed(() => require('./core/company-domain').ensureW3Domain(w3DataDir).catch(() => {}));
     w3LoginCenter.on('login-ok', () => {
       try { require('./main/openx-credential').sharedCredential().resetCooldown(); } catch { /* 无内源 */ }
       try {
@@ -4383,11 +4434,11 @@ try {
       center.on('login-ok', () => { try { rooms.wakeTimer(); void rooms.tick().catch(() => {}); } catch { /* 下一拍再看 */ } });
       center.on('login-failed', () => rooms.w3LoginFailed());
       center.on('logout', () => rooms.cancelW3Retry());
-      bridge.start();
+      afterStartupProceed(() => { try { bridge.start(); } catch (error) { console.error('[w3-room-bridge] start failed:', error.message); } });
     }
     require('./main/w3-login-route').setCenter(w3LoginCenter);
     require('./main/openx-credential').setW3Center(w3LoginCenter);
-    w3LoginCenter.start();
+    afterStartupProceed(() => { try { w3LoginCenter?.start(); } catch (error) { console.error('[w3-login] start failed:', error.message); } });
   }
 } catch (error) { console.error('[w3-login] 登录中心未启动：', error.message); }
 // w3 只读取数（2026-12-08）：给普通 Claude / CodeAgent / Codex 会话挂只读 MCP w3_reader，Agent 给公司内网地址，
@@ -4405,8 +4456,10 @@ try {
     });
     const earlierW3ReaderPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => w3Reader.sessionPlan(request, earlierW3ReaderPlan ? earlierW3ReaderPlan(request) : null));
-    w3Reader.start().catch(error => console.warn('[w3-reader] 本机接口未启动：', error.message));
-    app.on('will-quit', () => w3Reader?.close());
+    afterStartupProceed(() => {
+      app.on('will-quit', () => { if (w3Reader?.bridge) w3Reader.close(); });
+      return w3Reader.start().catch(error => console.warn('[w3-reader] 本机接口未启动：', error.message));
+    });
   }
 } catch (error) { console.error('[w3-reader] 未启动：', error.message); }
 // OneBox 在线表格与云文档 MCP（2026-12-09）：同 w3_reader 低耦合架构，给普通 Claude / CodeAgent / Codex / DSH 会话挂 onebox_doc，
@@ -4416,7 +4469,7 @@ try {
   if (require('./core/onebox-mcp/policy').oneboxMcpEnabled()) {
     // 本机免密端口试探：启动时探一次（每个端口一次 200 毫秒 TCP 连接），之后新建会话时过期才在后台刷新；不起定时器。
     oneboxSpesGate = require('./core/onebox-mcp/spes-gate').createSpesGate();
-    oneboxSpesGate.refresh().catch(() => {});
+    afterStartupProceed(() => oneboxSpesGate?.refresh().catch(() => {}));
     oneboxMcp = new (require('./core/onebox-mcp/service').OneboxMcpService)({
       dataDir: getHubDataDir(),
       center: () => w3LoginCenter,
@@ -4430,8 +4483,10 @@ try {
     const earlierOneboxPlan = sessionManager.extraMcpProvider;
     sessionManager.setExtraMcpProvider(request => oneboxMcp.sessionPlan(request, earlierOneboxPlan ? earlierOneboxPlan(request) : null));
     sessionManager.on('session-exited', ({ sessionId } = {}) => { if (sessionId) oneboxMcp?.revokeSession(sessionId); });
-    oneboxMcp.start().catch(error => console.warn('[onebox-mcp] 本机接口未启动：', error.message));
-    app.on('will-quit', () => oneboxMcp?.close());
+    afterStartupProceed(() => {
+      app.on('will-quit', () => { if (oneboxMcp?.bridge) oneboxMcp.close(); });
+      return oneboxMcp.start().catch(error => console.warn('[onebox-mcp] 本机接口未启动：', error.message));
+    });
   }
 } catch (error) { console.error('[onebox-mcp] 未启动：', error.message); }
 // 本地资料夹（2026-12-09）：Word/Excel/PDF/PPT/MD 毫秒级检索，给普通会话挂只读 MCP local_docs（core/local-docs/）。
@@ -4503,7 +4558,7 @@ try {
     w3LoginCenter?.on('login-ok', () => { try { if (optionalFeatures.get('w3') && companyW3Service.status?.()?.lastResult?.kind === 'login') companyW3Service.sync({ reason: 'w3-login-ok' }); } catch { /* 下一轮定时会再读 */ } });
     // 考勤同理（压测 m7 B3 缺口）：上次因没登录而失败时，w3 登好后自动重读一次。
     w3LoginCenter?.on('login-ok', () => { try { if (optionalFeatures.get('attendance') && companyAttendanceService?.status?.()?.lastResult?.needsLogin) void companyAttendanceService.freshSync('w3-login-ok').catch(() => {}); } catch { /* 下一轮定时会再读 */ } });
-    if (optionalFeatures.get('w3')) companyW3Service.start();
+    afterStartupProceed(() => { try { if (optionalFeatures.get('w3')) companyW3Service?.start(); } catch (error) { console.error('[company-w3] start failed:', error.message); } });
   }
 } catch (error) { console.error('[company-w3] 门户待办未启动：', error.message); }
 require('./main/ipc/company-w3-handlers').registerCompanyW3Ipc(ipcMain, () => (optionalFeatures.get('w3') ? companyW3Service : null));
@@ -4525,7 +4580,7 @@ try {
     getDefaults: kind => require('./core/session-creation-defaults').creationDefaults(kind, getHubConfig()),
   });
   require('./main/ipc/orchestration-handlers').registerOrchestrationIpc(ipcMain, () => global.__orchestrationService);
-  global.__orchestrationService.start().catch(error => console.error('[orchestration] start failed:', error.message));
+  afterStartupProceed(() => global.__orchestrationService?.start().catch(error => console.error('[orchestration] start failed:', error.message)));
 } catch (error) { console.error('[orchestration] service unavailable:', error.message); }
 // 问一下（2026-11-04）：另起后台 codeagent --print --resume --fork-session 回答插问，不碰运行中的终端、不改原会话记录。
 if (require('./core/distribution').featureEnabled('btwAsk')) try {
@@ -4572,10 +4627,6 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
       return true;
     },
   });
-  require('./main/team/command-shim').writeTeamCommand(teamCommand, {
-    nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
-    script: path.join(__dirname, 'scripts', 'hub-team.js'),
-  });
   // 成员危险动作硬拦（2026-11-28 移植）：成员启动时叠加文件里挂上守卫 hook（和「只允许改工作目录内的文件」同一个入口），
   // hook 经 /api/member-guard 问这里；负责人用 hub-team pass 放行。
   const memberGuardModule = require('./main/team/member-guard');
@@ -4587,7 +4638,15 @@ if (require('./core/distribution').featureEnabled('leadTeam')) try {
   sessionManager.memberCardChecker = request => global.__memberGuard.checkCard(request);
   require('./core/workspace-guard').setMemberPredicate(id => !!memberGuardModule.memberLaunchInfo(global.__teamService, id));
   require('./main/ipc/team-handlers').registerTeamIpc(ipcMain, () => global.__teamService);
-  global.__teamService.start();
+  afterStartupProceed(() => {
+    try {
+      require('./main/team/command-shim').writeTeamCommand(teamCommand, {
+        nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
+        script: path.join(__dirname, 'scripts', 'hub-team.js'),
+      });
+    } catch (error) { console.warn('[team] writeTeamCommand failed:', error.message); }
+    try { global.__teamService?.start(); } catch (error) { console.error('[team] start failed:', error.message); }
+  });
 } catch (error) { console.error('[team] service unavailable:', error.message); }
 // 一键续跑候选（2-2）：Hub 退出时没做完的、活着却停住的会话（main/resume-candidates-service.js）。
 // 外壳或 Hub 自己断的（W5 白名单）倒计时 60 秒后自动续，开关在「可选功能 › 自动续跑」（默认值见 core/optional-features.js）；其余只提醒、点了才续。
@@ -4604,7 +4663,7 @@ try {
     draftOf: id => { try { return require('./core/native-draft-store').sharedDraftStore().read(id).text || ''; } catch { return ''; } },
     teamRole: id => global.__teamService?.teamOfLead?.(id) ? 'lead' : global.__teamService?.teamOfMember?.(id) ? 'member' : null,
   });
-  resumeCandidates.start();
+  afterStartupProceed(() => { try { resumeCandidates?.start(); } catch (error) { console.error('[resume] start failed:', error.message); } });
   // 会话关闭 / 删除、输入框发出（main/ipc/session-handlers.js、prompt-submit-handlers.js）经这里告知自动续跑（W5 审查 r1）。
   global.__resumeCandidates = resumeCandidates;
 } catch (error) { console.error('[resume] service unavailable:', error.message); }
@@ -4648,20 +4707,22 @@ try {
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
   const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
     script: path.join(__dirname, 'scripts', 'hub.js') };
-  require('./main/team/command-shim').writeTeamCommand(hubCliCommand, hubShim);
+  const hubCliBin = path.join(getHubDataDir(), 'team', 'bin');
   sessionManager.hubCliCommand = hubCliCommand;
-  // 会话 PATH 里的 hub：session-manager 把 team/bin 放到会话 PATH 最前，会话里直接敲 hub 就能用。
-  try {
-    const hubCliBin = path.join(getHubDataDir(), 'team', 'bin');
-    require('./main/team/command-shim').writeCommandBin(hubCliBin, 'hub', hubShim);
-    sessionManager.hubCliBin = hubCliBin;
-  } catch (error) { console.warn('[hub-cli] 写会话 PATH 入口失败：', error.message); }
-  global.__hubCli.start();
-  app.once('will-quit', () => { try { global.__hubCli?.stop?.(); } catch {} });
+  sessionManager.hubCliBin = hubCliBin;
+  afterStartupProceed(() => {
+    try { require('./main/team/command-shim').writeTeamCommand(hubCliCommand, hubShim); } catch (error) { console.warn('[hub-cli] 写命令入口失败：', error.message); }
+    // 会话 PATH 里的 hub：session-manager 把 team/bin 放到会话 PATH 最前，会话里直接敲 hub 就能用。
+    try { require('./main/team/command-shim').writeCommandBin(hubCliBin, 'hub', hubShim); } catch (error) { console.warn('[hub-cli] 写会话 PATH 入口失败：', error.message); }
+    try { global.__hubCli?.start(); } catch (error) { console.error('[hub-cli] start failed:', error.message); }
+    app.once('will-quit', () => { try { global.__hubCli?.stop?.(); } catch {} });
+  });
 } catch (error) { console.error('[hub-cli] service unavailable:', error.message); }
 // 原生 Claude 额度看门狗。同样依赖 sendToPty 的 _deps，所以排在这之后。
-claudeQuotaResume.start();
-claudeAccountSwitch.start();
+afterStartupProceed(() => {
+  try { claudeQuotaResume.start(); } catch (error) { console.warn('[claude-quota-resume] start failed:', error.message); }
+  try { claudeAccountSwitch.start(); } catch (error) { console.warn('[claude-account-switch] start failed:', error.message); }
+});
 // 红线（2026-10-26）：专用出口账号的配置目录每分钟核对一次，被任何程序改回共享代理就立刻改回专线并留痕。
 // 发行版关掉了多账号（features.accounts:false，公司版）时不起这两个定时器（2026-11-25 开销修复）：
 // 那里配不出专用出口账号，核对只是每分钟同步重读全部会话运行目录，出口自查还要每 5 分钟经代理访问外网。
@@ -4689,8 +4750,6 @@ if (require('./core/distribution').featureEnabled('accounts')) {
       });
     } catch (error) { console.warn('[claude-egress-guard] ' + error.message); }
   };
-  guard();
-  setInterval(guard, 60_000).unref?.();
   // 专线出口 IP 每 5 分钟经专线自查一次；VPS 发现 IP 不符会直接断开专线，这里负责用系统通知告诉用户原因。
   const lastEgress = new Map();
   let egressRunning = false; // 上一轮还没查完（账号多、专线不通时每个要等 15 秒）就不叠一轮新的
@@ -4729,8 +4788,12 @@ if (require('./core/distribution').featureEnabled('accounts')) {
     } catch (error) { console.warn('[claude-egress-check] ' + error.message); }
     finally { egressRunning = false; }
   };
-  setTimeout(egressCheck, 30_000).unref?.();
-  setInterval(egressCheck, 5 * 60_000).unref?.();
+  afterStartupProceed(() => {
+    guard();
+    setInterval(guard, 60_000).unref?.();
+    setTimeout(egressCheck, 30_000).unref?.();
+    setInterval(egressCheck, 5 * 60_000).unref?.();
+  });
 }
 try {
   tokenPlanFallback = require('./main/token-plan-fallback-controller').createTokenPlanFallbackController({
@@ -4760,7 +4823,7 @@ try {
       return require('./core/hub-phone/session-chat').renderRows({ text, cols: Number(entry?.pty?.cols) || 120, rows: Number(entry?.pty?.rows) || 30 });
     },
   });
-  softCompact.start();
+  afterStartupProceed(() => { try { softCompact?.start(); } catch (error) { console.error('[soft-compact] start failed:', error.message); } });
 } catch (error) { console.error('[soft-compact] unavailable:', error.message); }
 registerClaudeQuotaIpc(ipcMain, claudeQuotaResume);
 require('./main/ipc/acp-handlers').registerAcpIpc(ipcMain, {sessionManager, companyProxy: () => companyProxyService});
@@ -5216,7 +5279,7 @@ const memoryPressureWatch = require('./main/memory-pressure-watch').createMemory
   ...(process.env.CLAUDE_HUB_E2E === '1' && Number(process.env.AI_HUB_E2E_MEMORY_USAGE) > 0
     ? { osApi: { totalmem: () => require('os').totalmem(), freemem: () => require('os').totalmem() * (1 - Number(process.env.AI_HUB_E2E_MEMORY_USAGE)) } } : {}),
 });
-memoryPressureWatch.start();
+afterStartupProceed(() => { try { memoryPressureWatch.start(); } catch (error) { console.warn('[memory-pressure] start failed:', error && error.message); } });
 // 卡片成员（每人一个 serve）不设人数上限：新建时按启动中心同一口径的内存预估，紧张就提示并给一键休眠（core/session-manager.js）。
 sessionManager.memberCardMemoryCheck = () => memoryPressureWatch.preflight({ kind: 'codeagent', runMode: 'serve', floorBytes: currentTierPolicy().memoryFloorBytes });
 ipcMain.handle('memory-pressure:state', async () => {
@@ -5408,15 +5471,21 @@ const hookServer = http.createServer((req, res) => {
       if (parsed.token !== HOOK_TOKEN) { res.writeHead(403); res.end('{}'); return; }
       // 正在退出（更新重启、远程重启的老进程还在收尾）不算「在运行」，后开的那个就不提示。
       const shuttingDown = shutdownDrainState !== 'idle' || !!shutdownDrainPromise;
-      const startedAt = Math.round(Date.now() - process.uptime() * 1000);
+      const startedAt = HUB_PROCESS_STARTED_AT;
       if (parsed.action === 'focus') {
-        if (shuttingDown || !mainWindow || mainWindow.isDestroyed()) {
-          res.writeHead(503); res.end(JSON.stringify({ ok: false, shuttingDown, error: shuttingDown ? '这个 Hub 正在退出' : '窗口不在' })); return;
+        if (shuttingDown) {
+          res.writeHead(503); res.end(JSON.stringify({ ok: false, shuttingDown, error: '这个 Hub 正在退出' })); return;
         }
-        const focused = focusPrimaryWindow();
-        // Windows 不让后台进程直接抢前台：短暂置顶一下再放开，窗口才会真的到最前，而不只是任务栏闪一下。
-        try { if (focused && !keepIsolatedE2EWindowHidden()) { mainWindow.setAlwaysOnTop(true); mainWindow.moveTop(); mainWindow.focus(); setTimeout(() => { try { if (!mainWindow.isDestroyed()) mainWindow.setAlwaysOnTop(false); } catch (_) {} }, 300); } }
-        catch (error) { console.warn('[multi-open] 置顶切换失败：', error && error.message); }
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          // 2 秒内连点场景：先开的 Hub 已写控制文件但主窗口仍在创建中，登记待前置，建完窗口立即拉到前台。
+          if (!mainWindowCreatedOnce) {
+            pendingInstanceFocus = true;
+            console.log('[multi-open] 后开的 Hub 请求切到这里，主窗口创建后立即拉到前台');
+            res.writeHead(200); res.end(JSON.stringify({ ok: true, pending: true, pid: process.pid, startedAt })); return;
+          }
+          res.writeHead(503); res.end(JSON.stringify({ ok: false, shuttingDown, error: '窗口不在' })); return;
+        }
+        const focused = bringPrimaryWindowToFront();
         console.log('[multi-open] 后开的 Hub 请求切到这里，已拉到前台');
         res.writeHead(200); res.end(JSON.stringify({ ok: !!focused, pid: process.pid, startedAt })); return;
       }
@@ -6160,7 +6229,7 @@ function getAscendCheckin() {
 try {
   if (isCompanyBuild && require('./core/token-free-source').hasFreeSourceOnDisk(getHubDataDir())) {
     const daily = require('./main/ascend-daily-checkin');
-    if (daily.shouldStart(getHubDataDir())) getAscendCheckin()?.start();
+    if (daily.shouldStart(getHubDataDir())) afterStartupProceed(() => { try { getAscendCheckin()?.start(); } catch (error) { console.warn('[token-channels] start failed:', error.message); } });
   }
   if (isCompanyBuild) require('./core/token-free-source').setCheckinFactory(getAscendCheckin);
 } catch (error) { console.warn('[token-channels] 自动签到没起来（不影响其他功能）：' + error.message); }
@@ -6196,7 +6265,7 @@ const tokenUsage = new (require('./core/token-usage/service').TokenUsageService)
   codeAgentDir: () => { try { return require('./core/codeagent-config').resolveCodeAgentConfig({ ...process.env, USERPROFILE: accountCenterHome, HOME: accountCenterHome }).configDir; } catch { return ''; } },
   publish: state => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('token-usage-changed', state); } });
 require('./main/ipc/token-usage-handlers').registerTokenUsageIpc(ipcMain, tokenUsage);
-tokenUsage.start();
+afterStartupProceed(() => { try { tokenUsage.start(); } catch (error) { console.warn('[token-usage] start failed:', error && error.message); } });
 // The account page: one Hub Chrome holds every web login; CLIs report their own token files.
 hubAccountsService = new (require('./core/hub-accounts').HubAccounts)({
   getCliObservation:id=>accountCenter.recentObservation(id.startsWith('codex:')?id.replace('codex:','codex-'):id==='gemini'?'gemini-cli':id),
@@ -6206,7 +6275,7 @@ hubAccountsService = new (require('./core/hub-accounts').HubAccounts)({
 require('./main/ipc/hub-accounts-handlers').registerHubAccountsIpc(ipcMain, hubAccountsService);
 // About twice a day the logins are confirmed in the background; the sidebar shows how many
 // accounts need the person.
-hubAccountsService.startAuto({ onAttention: count => sendToRenderer('hub-accounts:attention', count) });
+afterStartupProceed(() => { try { hubAccountsService.startAuto({ onAttention: count => sendToRenderer('hub-accounts:attention', count) }); } catch (error) { console.warn('[hub-accounts] startAuto failed:', error && error.message); } });
 
 // 全桌面按住说话（2026-12-10）：默认关；关着时不建控制器、不起键盘助手、不挂定时器。打开后才按需创建。
 let globalVoice = null;
@@ -6240,7 +6309,7 @@ const voiceInputIpc = require('./main/ipc/voice-input-handlers').registerVoiceIn
   getW3Cookies: async ({ endpoints } = {}) => (w3LoginCenter ? require('./core/voice-wenote').w3PageCookies(w3LoginCenter, endpoints) : []),
 });
 // 上次开着全局语音：Hub 启动 8 秒后再起键盘助手（不拖慢启动）；关着的什么都不做
-app.whenReady().then(() => {
+afterStartupProceed(() => {
   const t = setTimeout(() => { try { if (voiceInputIpc?.globalPrefs().enabled) applyGlobalVoice(voiceInputIpc.globalPrefs()); } catch (error) { console.warn('[global-voice] 启动失败：', error.message); } }, 8000);
   t.unref?.();
 });
@@ -6334,7 +6403,9 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         // 定位中心的「一键补齐」经这个安装器装（只装 Hub 自管目录）。
         try { require('./core/harness-locator').setInstaller(async req => { const st = await cliToolsInstallerRef.install(String(req.id || ''), {}); const t = st.tools[req.id] || {}; return { ok: t.phase === 'done', error: t.error || null }; }); } catch (_) {}
         // 启动 40 秒后在后台全局找一遍 Git Bash（隐藏的 PowerShell 读注册表和硬盘列表），新会话能用上别处装的 Git。
-        setTimeout(() => { try { cliToolsInstallerRef?.refreshGit?.(); } catch (_) {} }, 40000).unref?.();
+        afterStartupProceed(() => {
+          setTimeout(() => { try { cliToolsInstallerRef?.refreshGit?.(); } catch (_) {} }, 40000).unref?.();
+        });
       } catch (e) { console.warn('[cli-tools] 一键安装初始化失败：', e && e.message); }
       // 收件地址只建一份（2026-11-19 黑洞复盘）：一键反馈、反馈收件机、一键入群共用同一个取地址实例——同一份缓存、同一次 10 分钟记忆，
       // 「重新取地址」对三处同时生效，修一处三处都好。
@@ -6423,8 +6494,10 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         } catch (e) { console.warn('[openx-follow] 初始化失败：', e && e.message); }
         // AI_HUB_FEEDBACK_RETRY_MS 只供隔离 E2E 缩短补发间隔；正常每 10 分钟一轮、启动 1 分钟后先试一次。
         const retryMs = Number(process.env.AI_HUB_FEEDBACK_RETRY_MS) || 0;
-        feedbackService.startRetry(retryMs > 0 ? { intervalMs: retryMs, firstDelayMs: retryMs } : undefined);
-        app.on('will-quit', () => feedbackService.stopRetry());
+        afterStartupProceed(() => {
+          feedbackService.startRetry(retryMs > 0 ? { intervalMs: retryMs, firstDelayMs: retryMs } : undefined);
+          app.on('will-quit', () => feedbackService.stopRetry());
+        });
       } catch (e) { console.warn('[hub-feedback] 一键反馈初始化失败：', e && e.message); }
       // 一键入群的发送端（r47；2026-11-28 起统一包也带）：底栏「用户群」弹层 → 维护人电脑上的收件机；收件地址与一键反馈同一个来源。
       try {
@@ -6527,7 +6600,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
             ...(isIsolatedHub() ? {} : { inboxPollMs: 30 * 60 * 1000 }),
           } });
         communityServiceRef.registerIpc(ipcMain);
-        app.whenReady().then(() => {
+        afterStartupProceed(() => {
           communityServiceRef.start();
         }).catch(() => {});
         app.on('will-quit', () => {
@@ -6585,7 +6658,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           } });
         communityCrewRef = crew;
         crew.registerIpc(ipcMain);
-        app.whenReady().then(() => crew.start()).catch(() => {});
+        afterStartupProceed(() => crew.start()).catch(() => {});
         app.on('will-quit', () => crew.stop());
         // 团队 tab v2（2026-12-06）：跨机会话间对话。队友来问时按分身配置起来访会话作答，回复自动送回发问会话。
         try {
@@ -6642,7 +6715,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
           });
           global.__teammates = teammatesRef;
           teammatesRef.registerIpc(ipcMain);
-          app.whenReady().then(() => teammatesRef.start()).catch(() => {});
+          afterStartupProceed(() => teammatesRef.start()).catch(() => {});
           app.on('will-quit', () => teammatesRef?.stop());
         } catch (e) { console.warn('[teammates] 初始化失败：', e && e.message); }
       } catch (e) { console.warn('[community-crew] 初始化失败：', e && e.message); }
@@ -6661,7 +6734,7 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
         }
         return { ok: false, message: '这个版本不需要' };
       });
-      app.whenReady().then(() => {
+      afterStartupProceed(() => {
         appUpdate.startBackgroundChecks();
       });
       app.on('will-quit', () => { try { unsubOpenxDownloadHook?.(); } catch (_) {} try { appUpdate.applyOnQuit(); } catch (error) { console.warn('[app-update] 退出时替换出错：', error && error.message); } appUpdate.dispose(); });
@@ -7096,6 +7169,116 @@ function startAgentScanner() {
 
 app.whenReady().then(async () => {
   traceStartup('app.whenReady');
+  // 2 秒内连点与并发启动协调（#2968 P1-1 & R2 P1）：在短时启动判定锁（startup-claim.lock）内完成
+  // 「探测 → 无其他实例则监听并写控制文件」，监听成功与控制文件落盘分开记录：首次写控制文件遇瞬时
+  // EBUSY/EPERM/EACCES 时在持锁期间复用已监听端口有限重试，全部失败返回 false 不缓存失败态，允许后续重试。
+  let hookListenPromise = null;
+  let earlyControlWritten = false;
+  let earlyControlWriteInFlight = null;
+  const ensureHookServerEarly = () => {
+    if (hookListenPromise) return hookListenPromise;
+    hookListenPromise = (async () => {
+      traceStartup('hook listen start');
+      hookPort = await listenWithFallback();
+      if (hookPort) {
+        console.log(`[群聊] hook server listening on 127.0.0.1:${hookPort}`);
+        sessionManager.hookPort = hookPort;
+        try { require('./scripts/hub-identity').writeEndpoint(process.env, hookPort); } catch (error) { console.warn('[hub-identity] 登记端口失败：' + error.message); }
+      } else {
+        console.warn('[群聊] hook server failed to bind — falling back to silence detection');
+      }
+      traceStartup(`hook listen done (${hookPort || 'none'})`);
+      return hookPort;
+    })().catch((e) => {
+      hookListenPromise = null;
+      console.warn('[hub-control] early hook listen failed:', e && e.message);
+      return null;
+    });
+    return hookListenPromise;
+  };
+  const registerHubControlEarly = async () => {
+    await ensureHookServerEarly();
+    if (earlyControlWritten) return true;
+    if (earlyControlWriteInFlight) return earlyControlWriteInFlight;
+    earlyControlWriteInFlight = (async () => {
+      const dataDir = getHubDataDir();
+      try {
+        const removed = hubControl.cleanStale(dataDir);
+        if (removed.length) console.log(`[hub-control] cleaned stale entries for pids: ${removed.join(', ')}`);
+      } catch (_) { /* 清理陈旧控制文件失败不影响本次登记 */ }
+      const initialCdpPort = _cdpMode.enabled ? (_cdpMode.argvPort || null) : null;
+      const writeResult = await hubInstancePrompt.writeControlFileWithRetry({
+        writeControlFile: () => hubControl.writeControlFile({
+          pid: process.pid,
+          hookPort,
+          cdpPort: initialCdpPort,
+          token: HOOK_TOKEN,
+          dataDir,
+          startedAt: HUB_PROCESS_STARTED_AT,
+          nativeOwnershipVersion: 1,
+          sessionExclusiveVersion: 1,
+        }),
+        logger: console,
+      });
+      if (writeResult.ok) {
+        earlyControlWritten = true;
+        console.log(`[hub-control] control file written: pid=${process.pid} hookPort=${hookPort} cdpPort=${initialCdpPort}`);
+        return true;
+      }
+      const errMsg = writeResult.error && writeResult.error.message ? writeResult.error.message : String(writeResult.error || 'unknown');
+      console.warn('[hub-control] early init failed:', errMsg);
+      return false;
+    })().finally(() => {
+      earlyControlWriteInFlight = null;
+    });
+    return earlyControlWriteInFlight;
+  };
+
+  // 多开提示（体验 7，#2968）：必须在 createWindow() 与后台服务启动前探测已有活实例，
+  // 弹独立无父窗的前台提示框（不挂隐藏主窗、绝不先弹第二个最大化窗）；选「切过去」唤醒旧窗后直接 app.exit(0) 秒退。
+  if (!isIsolatedHub() || process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT === '1') {
+    let switchedToOther = false;
+    try {
+      const result = await hubInstancePrompt.promptIfAnotherHubRunning({
+        dataDir: getHubDataDir(),
+        selfStartedAt: HUB_PROCESS_STARTED_AT,
+        enabled: () => optionalFeatures.get('multiOpen'),
+        setSuppressed: () => { optionalFeatures.set('multiOpen', false); sendToRenderer('optional-features:changed', optionalFeatureList()); },
+        registerSelf: registerHubControlEarly,
+        showMessageBox: options => {
+          // 隔离端到端测试：按环境变量自动作答（0=切过去，1=再开一个），只记日志；未设变量时弹真实独立前景框。
+          const answer = isIsolatedHub() ? process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT_ANSWER : '';
+          if (answer === '0' || answer === '1') {
+            console.log(`[multi-open] (测试自动作答 ${answer}) ${options.message} | ${options.detail.replace(/\s+/g, ' ')} | 按钮 ${options.buttons.join('/')}`);
+            return Promise.resolve({ response: Number(answer), checkboxChecked: false });
+          }
+          try { if (typeof app.focus === 'function') app.focus({ steal: true }); } catch (_) {}
+          return dialog.showMessageBox(options);
+        },
+        quit: () => { switchedToOther = true; },
+      });
+      if (switchedToOther || result.action === 'switched') {
+        settleStartupProceed(false);
+        try { hubControl.unlinkSelf(getHubDataDir(), process.pid); } catch (_) {}
+        try { process.__hubLifecycleJournal?.dispose?.(); } catch (_) {}
+        app.exit(0);
+        return;
+      }
+      if (result.action === 'switch-failed') {
+        const answer = isIsolatedHub() ? process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT_ANSWER : '';
+        if (answer !== '0' && answer !== '1') {
+          const options = { type: 'info', title: 'AI Hub', message: '没能切过去', detail: '已开的那个 Hub 没有响应，这个窗口照常可用。', buttons: ['知道了'], noLink: true };
+          try { if (typeof app.focus === 'function') app.focus({ steal: true }); } catch (_) {}
+          await dialog.showMessageBox(options);
+        }
+      }
+    } catch (error) {
+      console.warn('[multi-open] 提示失败：', error && error.message);
+    }
+  }
+  settleStartupProceed(true);
+  await registerHubControlEarly();
+
   // 继承来的 CODEAGENT3_CONFIG_DIR 采用还是忽略（core/codeagent-config.js loadInheritedDecision）：只在有继承值、且不是默认 ~/.cac 时
   // 读一次注册表（PowerShell，8 秒超时），和下面的启动工作并行；部署 CodeAgent hook 前等它出结果，之后的会话、hook、直查用同一个判定。
   const codeagentInheritedReady = (async () => {
@@ -7338,70 +7521,36 @@ app.whenReady().then(async () => {
   traceStartup('createWindow start');
   createWindow();
   traceStartup('createWindow done');
-  traceStartup('hook listen start');
-  hookPort = await listenWithFallback();
-  if (hookPort) {
-    console.log(`[群聊] hook server listening on 127.0.0.1:${hookPort}`);
-    sessionManager.hookPort = hookPort;
-    try { require('./scripts/hub-identity').writeEndpoint(process.env, hookPort); } catch (error) { console.warn('[hub-identity] 登记端口失败：' + error.message); }
-  } else {
-    console.warn('[群聊] hook server failed to bind — falling back to silence detection');
-  }
-  traceStartup(`hook listen done (${hookPort || 'none'})`);
   sendToRenderer('hook-status', { up: hookPort !== null, port: hookPort, message: fallbackMessage(hookBinding) });
 
-  // 2026-05-16 maintainer：写 per-PID 控制文件（含 hookPort + cdpPort + HOOK_TOKEN）。
-  //   救援脚本 tools/hub-escape.ps1 通过 <dataDir>/control/<pid>.json 发现 Hub
-  //   端口和 token。CDP 端口从 <userData>/DevToolsActivePort 读取（Chromium 写入）。
+  // 2026-05-16 maintainer：补齐 per-PID 控制文件里的 CDP 端口（含 hookPort + cdpPort + HOOK_TOKEN）。
+  //   非 CDP 模式或已由命令行给出明确端口时已在建窗前写好控制文件，仅在需读取 DevToolsActivePort 或前次写入失败时补写。
   try {
     const dataDir = getHubDataDir();
     let cdpPort = null;
-    // 没开调试端口就不读 DevToolsActivePort（以前关着也会白等 3 秒），cdpPort 写 null。
-    // Chromium 只在 --remote-debugging-port=0（OS 自动分配）时才写 DevToolsActivePort 文件；命令行给了明确端口（E2E）时直接用。
     if (!_cdpMode.enabled) {
       if (hubControl.removeStaleDevToolsActivePort(app.getPath('userData'), undefined, { dataDir })) console.log('[hub-control] removed stale DevToolsActivePort (CDP off)');
-    } else if (_cdpMode.argvPort) cdpPort = _cdpMode.argvPort;
-    else {
+    } else if (_cdpMode.argvPort) {
+      cdpPort = _cdpMode.argvPort;
+    } else {
       cdpPort = await hubControl.readDevToolsActivePort(app.getPath('userData'));
       if (!cdpPort) console.warn('[hub-control] DevToolsActivePort not ready within 3s — CDP may be unreachable');
     }
-    const removed = hubControl.cleanStale(dataDir);
-    if (removed.length) console.log(`[hub-control] cleaned stale entries for pids: ${removed.join(', ')}`);
-    hubControl.writeControlFile({
-      pid: process.pid,
-      hookPort,
-      cdpPort,
-      token: HOOK_TOKEN,
-      dataDir,
-      startedAt: Date.now(),
-      nativeOwnershipVersion: 1,
-      sessionExclusiveVersion: 1,
-    });
-    console.log(`[hub-control] control file written: pid=${process.pid} hookPort=${hookPort} cdpPort=${cdpPort}`);
+    if (!earlyControlWritten || (_cdpMode.enabled && !_cdpMode.argvPort && cdpPort !== null)) {
+      hubControl.writeControlFile({
+        pid: process.pid,
+        hookPort,
+        cdpPort,
+        token: HOOK_TOKEN,
+        dataDir,
+        startedAt: HUB_PROCESS_STARTED_AT,
+        nativeOwnershipVersion: 1,
+        sessionExclusiveVersion: 1,
+      });
+      console.log(`[hub-control] control file written: pid=${process.pid} hookPort=${hookPort} cdpPort=${cdpPort}`);
+    }
   } catch (e) {
     console.warn('[hub-control] init failed:', e.message);
-  }
-  // 多开提示（体验 7）：已经有一个 Hub 在跑时问「切过去？」。不等它，启动照常往下走；隔离测试实例默认不问。
-  if (!isIsolatedHub() || process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT === '1') {
-    void require('./core/hub-instance-prompt').promptIfAnotherHubRunning({
-      dataDir: getHubDataDir(),
-      enabled: () => optionalFeatures.get('multiOpen'),
-      setSuppressed: () => { optionalFeatures.set('multiOpen', false); sendToRenderer('optional-features:changed', optionalFeatureList()); },
-      showMessageBox: options => {
-        // 隔离端到端测试：原生弹窗会真的出现在桌面上，按环境变量自动作答（0=切过去，1=再开一个），只记日志。
-        const answer = isIsolatedHub() ? process.env.CLAUDE_HUB_MULTI_OPEN_PROMPT_ANSWER : '';
-        if (answer === '0' || answer === '1') {
-          console.log(`[multi-open] (测试自动作答 ${answer}) ${options.message} | ${options.detail.replace(/\s+/g, ' ')} | 按钮 ${options.buttons.join('/')}`);
-          return Promise.resolve({ response: Number(answer), checkboxChecked: false });
-        }
-        return mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
-      },
-      quit: () => app.quit(),
-    }).then(result => {
-      if (result.action !== 'switch-failed') return;
-      const options = { type: 'info', title: 'AI Hub', message: '没能切过去', detail: '已开的那个 Hub 没有响应，这个窗口照常可用。', buttons: ['知道了'], noLink: true };
-      return mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
-    }).catch(error => console.warn('[multi-open] 提示失败：', error && error.message));
   }
 
   traceStartup('startAgentScanner');

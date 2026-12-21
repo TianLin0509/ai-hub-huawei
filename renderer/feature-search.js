@@ -231,6 +231,44 @@ async function runFeature(item, { document, window, showMessage } = {}) {
     if (!result.ok) showMessage?.(`没找到「${item.name}」的开关（设置 → 性能与组件 → 功能与组件 → 可选功能），界面可能刚改过，请一键反馈告诉我们`);
     return result;
   }
+  // 可选功能页内子入口（如「助理 → 页头右上」的「年度徽章」）：功能还没开启但左侧入口还在时，
+  // 直接打开该页面并高亮页内「开启」按钮，避免后续高亮落到被 .of-gate 遮罩盖住的底层按钮上。
+  if (optionalOff(window, item) && (steps || []).length > 1) {
+    const where = item.where.split(' → ')[0];
+    const openRes = await runSteps(document, [steps[0]]);
+    if (!openRes.ok) {
+      showMessage?.(`没找到「${item.name}」的入口（${item.where}），界面可能刚改过，请一键反馈告诉我们`);
+      return openRes;
+    }
+    const gateSel = item.optional
+      ? `.of-gate[data-feature="${item.optional}"]:not([hidden]) [data-of-gate="on"]`
+      : '.of-gate:not([hidden]) [data-of-gate="on"]';
+    const gateBtn = await waitFor(() => {
+      const e = document.querySelector(gateSel);
+      return e && (!e.getClientRects || e.getClientRects().length) ? e : null;
+    }, 1500);
+    if (gateBtn) {
+      highlight(document, gateBtn);
+      showMessage?.(`「${item.name}」在「${where}」页内，请先开启该功能`);
+      return { ok: true };
+    }
+    // 页面打开时异步刷新了可选功能状态、发现其实已开启：继续高亮目标按钮。
+    if (!optionalOff(window, item)) {
+      const rest = await runSteps(document, steps.slice(1));
+      if (!rest.ok) showMessage?.(`没找到「${item.name}」的入口（${item.where}），界面可能刚改过，请一键反馈告诉我们`);
+      return rest;
+    }
+    // 门禁按钮未出现：回退到「可选功能」弹窗定位开关；仍失败则返回失败并明确提示。
+    if (item.fallback && canEnable(document, item)) {
+      const fb = await runSteps(document, item.fallback);
+      if (fb.ok) {
+        showMessage?.(`「${where}」是可选功能，还没开启：在这里打开后再用`);
+        return fb;
+      }
+    }
+    showMessage?.(`没找到「${item.name}」的开关（设置 → 性能与组件 → 功能与组件 → 可选功能），界面可能刚改过，请一键反馈告诉我们`);
+    return { ok: false, missing: gateSel };
+  }
   // 已经在这一页时（如在主页点「主页」），跳转后界面看不出变化：说一句，免得以为没反应（2026-12-11 审查 P2）。
   const here = alreadyOn(document, item);
   const result = await runSteps(document, steps);

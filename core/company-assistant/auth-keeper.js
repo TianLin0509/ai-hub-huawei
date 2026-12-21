@@ -24,6 +24,9 @@ const needsScan = text => W.loginNeedsScan(text);
 // 自动续期没成功时说清卡在哪（2026-11-21）：1.0.20 续期要先向本机 WeLink 桌面端取签名，桌面端没开或登录在另一台电脑，
 // 续期就转成要扫码。以前只说「自动续期没成功，点这里扫码」，同事以为令牌坏了；其实把桌面端开起来，Hub 半小时内自己续上。
 const PC_CAUSES = new Set(['pc', 'pc-busy', 'pc-version', 'other-device']);
+// 失败输出是不是「取不到本机桌面端签名」一类（2026-12-20 黄区真机：只有一行「Error: Response missing required fields (sign/nonce/timestamp).」，
+// 不带「Please run: welink-cli auth login」，authFailure 认不出）。
+const signBlocked = text => { const cause = W.loginDiagnosis(text); return !!cause && PC_CAUSES.has(cause.id); };
 function renewHint(cause) {
   if (!cause) return null;
   const text = PC_CAUSES.has(cause.id)
@@ -66,7 +69,7 @@ class AuthKeeper {
     const auth = this.a.blackboard?.read().auth;
     if (auth?.state === 'signed_out') {
       this.controller?.abort();
-      this.current = { ...this.current, state: 'signed-out', login: { ok: false, reason: 'expired', checkedAt: auth.updatedAt }, error: '', renewCause: null, lastOkUid: null };
+      this.current = { ...this.current, state: 'signed-out', login: { ok: false, reason: 'expired', checkedAt: auth.updatedAt }, error: '', renewCause: null, lastOkUid: null, queryBlocked: 0, queryBlockedCause: null };
     }
     return auth;
   }
@@ -75,6 +78,12 @@ class AuthKeeper {
     if (this.closed) return;
     if (!manual && this.sharedState()?.state === 'signed_out' && patch.state !== 'signed-out') return;
     this.current = { ...this.current, ...patch };
+    // 真实查询取不到桌面端签名（queryBlocked）期间，任何路径（核对、续期、让路复核、宽限）都不能把状态写回「已连接」；
+    // 只有一次真实轻查询成功、本人手动登录成功或本人退出才清掉标记。令牌维护流程照常走，只是状态显示为待处理。
+    if (this.current.state === 'online' && this.current.queryBlocked) {
+      const cause = this.current.queryBlockedCause || null;
+      this.current = { ...this.current, state: 'unknown', renewCause: cause, error: cause?.text || this.current.error };
+    }
     const saved = this.a.blackboard?.setAuth(this.current, { manual });
     if (saved === false && !manual) this.sharedState();
     this.a.write('auth.json', this.current); this.a.changed();
@@ -85,7 +94,22 @@ class AuthKeeper {
     this.set({ state: 'online', login, error: '', renewCause: null, lastCheckAt: this.a.now(), scanAttempts: 0, refreshFails: 0, notified: false, noticeId: '', lastOkAt: this.a.now(), lastOkUid: login?.uid || this.current.lastOkUid || null,
       ...(renewed ? { lastRenewAt: this.a.now(), renewedVia: 'cli' } : {}) }, { manual });
   }
-  manualSucceeded(login) { if (!this.wrongAccount(login, this.a.now(), { manual: true })) this.online(login, false, true); }
+  // 2026-12-20 绿区真机：auth status 一直说令牌有效，真实查询却全部取不到本机 WeLink 桌面端的签名（sign/nonce/timestamp），
+  // 最常见是同一账号正登录在另一台电脑上。以前界面一直显示「已连接」，长期档案每 30 分钟静默失败、停了 22 天。
+  // 由读查询在核对登录、重放仍失败后调用：转成「要处理」并给出白话原因；之后的定时核对要一次真实轻查询成功才恢复已连接。
+  queryBlocked(text) {
+    const cause = W.loginDiagnosis(text);
+    if (this.closed || !cause || !PC_CAUSES.has(cause.id) || ['signed-out', 'account-mismatch'].includes(this.current.state)) return false;
+    const { line: _line, ...hint } = renewHint(cause); // 不留原始输出行：查询输出里可能有聊天正文
+    if (this.current.queryBlocked && this.current.state === 'unknown' && this.current.queryBlockedCause?.id === hint.id) return true;
+    this.set({ state: 'unknown', queryBlocked: this.a.now(), queryBlockedCause: hint, renewCause: hint, error: hint.text });
+    return true;
+  }
+  manualSucceeded(login) {
+    if (this.wrongAccount(login, this.a.now(), { manual: true })) return;
+    this.current = { ...this.current, queryBlocked: 0, queryBlockedCause: null }; // 本人刚登录过：先放行，再碰到取不到签名会重新标记
+    this.online(login, false, true);
+  }
   // 换过工号（R32）：令牌有效但和 WeLink 桌面端当前账号不是同一个人，查询会被网关拒成「proxy failed」。
   // 这时不续期（续的还是旧账号），停下来请本人清除旧登录后扫码；同一对账号只提醒一次。
   wrongAccount(login, now, { manual = false } = {}) {
@@ -108,7 +132,7 @@ class AuthKeeper {
   // 本人在设置里点了「退出 WeLink 登录」（2026-11-19）：停掉自动续期，不发「续期没成功」提醒，等本人再扫码（manualSucceeded 会恢复）。
   signedOut() {
     this.controller?.abort();
-    this.set({ state: 'signed-out', login: { ok: false, reason: 'expired', checkedAt: this.a.now() }, error: '', renewCause: null, scanAttempts: 0, notified: false, noticeId: '', lastOkUid: null, lastCheckAt: this.a.now() });
+    this.set({ state: 'signed-out', queryBlocked: 0, queryBlockedCause: null, login: { ok: false, reason: 'expired', checkedAt: this.a.now() }, error: '', renewCause: null, scanAttempts: 0, notified: false, noticeId: '', lastOkUid: null, lastCheckAt: this.a.now() });
   }
   notifyScan() {
     if (this.closed || this.current.state !== 'needs-scan' || this.current.notified) return;
@@ -216,7 +240,7 @@ class AuthKeeper {
   }
   async perform(known, refresh) {
     const now = this.a.now();
-    let login;
+    let login, verified = null;
     try {
       let result = known || await this.a.rawWelink(['auth', 'status']);
       // 能跑 auth status 就说明 welink-cli 已经装上：清掉之前「没找到 welink-cli」的记录，否则处在退出态或十分钟冷却里时
@@ -259,6 +283,7 @@ class AuthKeeper {
         }
         result = lockRes.value;
         if (!result || this.closed || this.sharedState()?.state === 'signed_out') return this.status();
+        if (touch) verified = touch;
         text = result.stdout + '\n' + result.stderr;
         login = { ...W.loginState(text), checkedAt: this.a.now(), exitCode: result.code };
         if (login.reason === 'refreshable') {
@@ -284,6 +309,18 @@ class AuthKeeper {
       else if (login.reason === 'unknown') login.error = '无法识别 WeLink 登录状态输出，稍后自动重查';
       // 换过工号（R32）：账号和桌面端对不上就停在这里，见 wrongAccount。
       if (login.ok && this.wrongAccount(login, now)) return this.status();
+      // 真实查询报过取不到签名：auth status 说有效不算数，跑一条最轻的只读查询验证；成功才清标记。
+      // 失败不提前返回——后面的令牌维护（提前续期等）照基线走，状态由 set() 把关保持待处理。本轮自动续期已跑过同一条查询的，直接复用结果。
+      if (login.ok && this.current.queryBlocked) {
+        let touch = verified;
+        if (!touch) {
+          try { touch = await this.a.rawWelink(TOUCH_ARGS, { timeoutMs: TOUCH_TIMEOUT_MS }); }
+          catch (error) { touch = { code: -1, stdout: '', stderr: String(error?.message || error) }; }
+          if (this.closed || this.sharedState()?.state === 'signed_out' || this.current.state === 'signed-out') return this.status();
+        }
+        // 退出码 0 就算通：成功返回的正文是聊天内容，不拿它判登录。
+        if (touch.code === 0) this.current = { ...this.current, queryBlocked: 0, queryBlockedCause: null };
+      }
       // A still-valid token renewed early must never turn into a scan request.
       const early = !!login.ok;
       if (login.ok) {
@@ -385,4 +422,4 @@ class AuthKeeper {
     return this.status();
   }
 }
-module.exports = { renewHint, AuthKeeper, CHECK_MS, RETRY_MS, SCAN_LIMIT, SLOW_RETRY_MS, authFailure, needsScan, WELINK_STATUS, welinkStatusView };
+module.exports = { renewHint, AuthKeeper, CHECK_MS, RETRY_MS, SCAN_LIMIT, SLOW_RETRY_MS, authFailure, signBlocked, needsScan, WELINK_STATUS, welinkStatusView };

@@ -1,6 +1,6 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.375",
+ "version": "5.6.378",
  "items": [
   {
    "id": "f001",
@@ -1546,6 +1546,37 @@
   },
   {
    "id": "f088",
+   "kind": "page",
+   "name": "年度徽章",
+   "where": "助理 → 页头右上",
+   "aliases": [
+    "徽章",
+    "社交画像",
+    "WeLink 年度徽章"
+   ],
+   "desc": "WeLink 年度社交画像与常聊伙伴分析（入口：左侧「助理」→ 页头右上「年度徽章」；助理未开时先开启，需 WeLink 已登录）",
+   "optional": "assistant",
+   "steps": [
+    {
+     "click": "#btn-company-assistant"
+    },
+    {
+     "highlight": "#company-assistant-page [data-ca=\"annual-badges\"]"
+    }
+   ],
+   "fallback": [
+    {
+     "click": "#options-optional-features"
+    },
+    {
+     "highlight": ".optional-features-dialog [data-of-id=\"assistant\"]"
+    }
+   ],
+   "scene": "办公助手",
+   "when": "想看今年常聊伙伴与工作习惯，生成 WeLink 年度社交画像时"
+  },
+  {
+   "id": "f089",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1576,7 +1607,7 @@
    ]
   },
   {
-   "id": "f089",
+   "id": "f090",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1607,7 +1638,7 @@
    ]
   },
   {
-   "id": "f090",
+   "id": "f091",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1638,7 +1669,7 @@
    ]
   },
   {
-   "id": "f091",
+   "id": "f092",
    "kind": "page-setting",
    "name": "下班后加班时段：下班后 1 小时内和 21:00 以后不算工时",
    "where": "考勤 → 设置",
@@ -1669,7 +1700,7 @@
    ]
   },
   {
-   "id": "f092",
+   "id": "f093",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",
@@ -1700,7 +1731,7 @@
    ]
   },
   {
-   "id": "f093",
+   "id": "f094",
    "kind": "page-setting",
    "name": "用园区门禁补齐 8 天前的历史和今日到岗",
    "where": "考勤 → 设置",

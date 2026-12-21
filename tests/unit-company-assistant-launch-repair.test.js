@@ -21,10 +21,10 @@ const ppt = 'renderer/company-ppt-page.js';
 const esc = text => String(text ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 test('1 守护独立于助理启动，暂停助理保留已启用的守护，定时器不重复建立', t => {
-  const boot = section('main.js', '    companyAssistantService.startTools();', '    const bridgeMcpPlan');
+  const boot = section('main.js', '    afterStartupProceed(() => {\n    companyAssistantService.startTools();', '    const bridgeMcpPlan');
   for (const enabled of [false, true]) {
     let starts = 0;
-    vm.runInNewContext(boot, { companyAssistantService: { startTools() {}, rooms: { setEnabled() {}, start() { starts++; } }, start() {} }, optionalFeatures: { get: () => enabled } });
+    vm.runInNewContext(boot, { afterStartupProceed: fn => fn(), companyAssistantService: { startTools() {}, rooms: { setEnabled() {}, start() { starts++; } }, start() {} }, optionalFeatures: { get: () => enabled } });
     assert.equal(starts, 1);
   }
   for (const enabled of [false, true]) {
