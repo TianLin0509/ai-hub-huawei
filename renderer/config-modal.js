@@ -79,6 +79,7 @@ function createConfigModalController({
       cardFontSize: configEl('cfg-card-font-size')?.value,
       cardFontFamily: configEl('cfg-card-font-family')?.value,
       cardOpenAt: configEl('cfg-card-open-at-question') && !configEl('cfg-card-open-at-question').checked ? 'bottom' : 'question',
+      cardSelectionAsk: !(configEl('cfg-card-selection-ask') && !configEl('cfg-card-selection-ask').checked),
     });
   }
 
@@ -88,6 +89,7 @@ function createConfigModalController({
     if (configEl('cfg-card-font-size-value')) configEl('cfg-card-font-size-value').textContent = `${normalized.cardFontSize}px`;
     if (configEl('cfg-card-font-family')) configEl('cfg-card-font-family').value = normalized.cardFontFamily;
     if (configEl('cfg-card-open-at-question')) configEl('cfg-card-open-at-question').checked = normalized.cardOpenAt !== 'bottom';
+    if (configEl('cfg-card-selection-ask')) configEl('cfg-card-selection-ask').checked = normalized.cardSelectionAsk;
     if (apply) applyCardDisplaySettings(normalized);
     return normalized;
   }

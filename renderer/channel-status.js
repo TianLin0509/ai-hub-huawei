@@ -55,6 +55,7 @@ function normalizeEvent(event) {
     reason: String(event.reason || '').trim(),
     stepDetail: String(event.stepDetail || '').trim(),
     fence: Number(event.fence) || 0,
+    epoch: event.epoch != null && Number.isFinite(Number(event.epoch)) ? Number(event.epoch) : null,
     unknownTool: tool,
     // 只计真正等投递的条目（主进程口径）；已发出在途待核对的在 outboxInFlight，不进「待发 / 排队 N 条」。
     outboxPending: Math.max(0, Number(event.outboxPending) || 0),

@@ -27,11 +27,18 @@ function normalizeCardOpenAt(value) {
   return CARD_OPEN_AT_IDS.includes(id) ? id : DEFAULT_CARD_OPEN_AT;
 }
 
+// 卡片里选中文字后浮出「问一下」（2026-12-21）：默认开，只有明确关掉（false / 'off' / 'false' / '0'）才关。
+function normalizeCardSelectionAsk(value) {
+  if (value === false || value === 0) return false;
+  return !['off', 'false', '0', 'no'].includes(String(value ?? '').trim().toLowerCase());
+}
+
 function normalizeCardDisplayConfig(config = {}) {
   return {
     cardFontSize: normalizeCardFontSize(config.cardFontSize),
     cardFontFamily: normalizeCardFontFamily(config.cardFontFamily),
     cardOpenAt: normalizeCardOpenAt(config.cardOpenAt),
+    cardSelectionAsk: normalizeCardSelectionAsk(config.cardSelectionAsk),
   };
 }
 
@@ -44,6 +51,7 @@ module.exports = {
   DEFAULT_CARD_OPEN_AT,
   CARD_OPEN_AT_IDS,
   normalizeCardOpenAt,
+  normalizeCardSelectionAsk,
   normalizeCardFontSize,
   normalizeCardFontFamily,
   normalizeCardDisplayConfig,

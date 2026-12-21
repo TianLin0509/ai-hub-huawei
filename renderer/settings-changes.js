@@ -9,6 +9,7 @@ const fields = new Map([
   ['card-font-size', 'cardFontSize', '卡片正文字号'],
   ['card-font-family', 'cardFontFamily', '卡片字体风格'],
   ['card-open-at-question', 'cardOpenAt', '打开时定位到最新提问'],
+  ['card-selection-ask', 'cardSelectionAsk', '卡片选中文字后浮出问一下'],
   ['workspace-root', 'defaultWorkspaceRoot', '新建会话默认工作目录'],
   ['work-file-root', 'workFileRoot', 'Hub 工作文件根目录'],
   ['team-auto-approve', 'teamAutoApproveLeads', '负责人组队自动批准'],

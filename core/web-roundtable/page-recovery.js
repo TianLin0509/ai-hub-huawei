@@ -113,6 +113,8 @@
     }
     const result = [...primary];
     for (const el of fallback) {
+      // Match the native reader: empty slots can follow the real answer while rendering.
+      if (side && !normalized(el.textContent)) continue;
       if (el.closest(side ? userRoles : botRoles) || el.querySelector(side ? userRoles : botRoles)) continue;
       if (!result.some(n => n.contains(el) || el.contains(n))) result.push(el);
     }
@@ -135,9 +137,9 @@
       const selectors = ['[data-assistant-markdown-root]','[data-message-content]','.markdown','.qk-markdown','.md-box-root','.ds-markdown','[class~="prose"]'];
       c.body = selectors.find(s => all(reply,s).some(el => allowed(el))) || '';
       if (c.body) c.body += ':not(:is(' + reasoning + ') *)';
+      // Native shells can contain only a thinking indicator. A supplemental reply
+      // may instead be a bare text node: read its container with c.exclude applied.
       if (!c.body && regular && base.body) c.body = base.body;
-      if (!c.body && base.body && !reply.querySelector('p,pre,table,ul,ol')) c.body = base.body;
-      if (!c.body && !reply.matches(botRoles) && !nameForAssistant(reply) && !reply.querySelector('p,pre,table,ul,ol')) c.body = '[data-message-content]';
     }
     const busy = !!(ownedPair && (reply.matches('[aria-busy="true"],[data-streaming="true"]') || reply.querySelector('[aria-busy="true"],[data-streaming="true"]')));
     if (busy) c.busy = [...base.busy, '[aria-busy="true"],[data-streaming="true"]'];
@@ -173,7 +175,21 @@
       retire(job);
     }
   };
-  completionMarker = (c, el) => (c.hubIdle == null || c.hubIdle >= 2200) && (c.stable || native.completionMarker(c,el));
+  completionMarker = (c, el) => {
+    if (c.hubIdle == null) return native.completionMarker(c,el);
+    if (!el || c.hubIdle < 2200) return false;
+    if (c.stable || c.complete.some(s => el.matches(s)) || find(c.complete,el)) return true;
+    // An action bar may be a sibling. Never search past a different reply, including
+    // fallback roles, or accept an orphaned toolbar from before the current prompt.
+    const replies = answers(c), user = users(c).at(-1);
+    let root = el.parentElement;
+    for (let depth = 1; root && depth < 4; depth++, root = root.parentElement) {
+      if (replies.some(other => other !== el && root.contains(other)) ||
+          c.answer.some(s => root.querySelectorAll(s).length > 1)) break;
+      if (c.complete.some(s => all(root,s).some(n => visible(n) && followsUser(n,user)))) return true;
+    }
+    return false;
+  };
   // Only a bounded structural trace, never HTML, page text, identifiers, form values or links.
   // Keep nesting even if all vendor selectors missed. Unknown elements collapse to "other".
   function structure() {

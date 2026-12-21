@@ -207,8 +207,11 @@ test('审查#2：原样复述聊天原文的文案被拦下（可定向重写）
   assert.equal(v.card.relation, undefined);
   assert.equal(v.fails.relation.reason, 'echo');
   assert.equal(v.rewritable, true);
+  // 12-21 放宽：代表片段讲的就是那一次互动，带一句原话正常，只拦连续 20 字以上的整段照搬。
   const m = M.validateCard(base({ moment: { seg: 's1', retell: '她说明天上午一起核对蓝星方案的交付边界' } }), P, MAT);
-  assert.equal(m.card.moment, undefined);
+  assert.equal(m.card.moment.retell, '她说明天上午一起核对蓝星方案的交付边界');
+  const LONG = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜明天上午一起核对蓝星方案的交付边界然后下午把测试用例和验收标准也对一遍'], n: 1 }], sampled: 1 };
+  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '她说明天上午一起核对蓝星方案的交付边界然后下午把测试用例对一遍' } }), P, LONG).card.moment, undefined);
 });
 test('审查#3：文案里自造统计数字被拦下', () => {
   for (const s of ['全年聊了999条，工作占90%', '你主动开口88次', '工作内容只占两成', '聊过一百多次的老搭档']) {
@@ -299,7 +302,9 @@ test('复核#1-#4：短句整句复述、中文数字统计仍拦；英文职级
   const { holdReason } = require('../core/company-assistant/annual-badges');
   assert.equal(holdReason('HR confirmed my grade is 18B today'), '');
   const SHORT = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜明天下午蓝星园区碰头'], n: 1 }], sampled: 1 };
-  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '明天下午蓝星园区碰头' } }), P, SHORT).card.moment, undefined);
+  // 12-21 放宽：代表片段里带一句短原话不再拦（隐私过滤已取消，这条只管文案质量）。
+  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '明天下午蓝星园区碰头' } }), P, SHORT).card.moment.retell, '明天下午蓝星园区碰头');
+  assert.equal(M.validateCard(base({ relation: '明天下午蓝星园区碰头' }), P, SHORT).fails.relation?.reason, 'echo', '关系一栏整句照搬 8 字以上的原话仍拦');
   for (const s of ['全年聊了三十天', '每天讨论两个小时', '一周碰头五回']) assert.equal(M.validateCard(base({ relation: s }), P, MAT).fails.relation?.reason, 'number', s);
   assert.equal(M.validateCard(base({ relation: '一起追番的三次元搭子' }), P, MAT).card.relation, '一起追番的三次元搭子');
   assert.equal(M.validateCard(base({ pattern: '主管常和你聊绩效' }), P, MAT).card.pattern, '主管常和你聊绩效');
@@ -316,7 +321,8 @@ test('复核#5：引用里的称呼不计数', async t => {
 // ---- 第 3 轮核对（Codex）回归 ----
 test('复核3：短句复述（含称号）、中文年月人数、超长字段里的敏感、多行引用称呼', async t => {
   const S5 = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜明天园区见', '1201 10:01 对方｜蓝星园区碰头'], n: 2 }], sampled: 2 };
-  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '明天园区见' } }), P, S5).card.moment, undefined);
+  // 12-21：代表片段可带原话；其他栏整句照搬 6 字及以上的原话仍拦（注释一直写 6 字，代码曾按 4 字判）。
+  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '明天园区见' } }), P, S5).card.moment.retell, '明天园区见');
   assert.equal(M.validateCard(base({ tag: '蓝星园区碰头' }), P, S5).card.tag, undefined);
   for (const s of ['全年合作了十二个月', '一起搭档了三年', '带着五个人做项目']) assert.equal(M.validateCard(base({ relation: s }), P, MAT).fails.relation?.reason, 'number', s);
   assert.notEqual(M.validateCard(base({ topics: [{ t: '主管讨论绩效考核', seg: ['s1'] }] }), P, MAT).card.local, true);
@@ -362,4 +368,71 @@ test('黄区v3：重写请求写明每个字段的字数上限和被拦原因', 
   assert.match(asks[0].要求?.relation || '', /不超过 30 个字/);
   assert.match(asks[0].要求.relation, /太长/);
   assert.equal(result.people.find(x => x.name === '云朵卷').relation, '你出方案他落地的跨组搭档');
+});
+
+// ---- 12-21 385 绿区真数据真跑回归（回放法：用伪造的模型回答回放，不借号）----
+// 当时 codes=people.relation.echo、people.retell.echo、mixed、people.local：关系、代表片段被判照抄，改写一次仍不过，整卡退回本地，模型卡和本地卡混排。
+// 回放的三种形状：点评里带了一句很短的原话（旧判定整句 4 字就算抄）；模型真照搬长句、第一次改写还照搬；代表片段带了一句原话。
+const said = u => u.对话段.flatMap(g => g.内容).map(l => l.replace(/^\d{4} \d\d:\d\d (?:我|对方)｜/, '').replace(/[\s，。！？,.!?、；;：:“”"'‘’「」]/g, ''));
+test('12-21 真跑回归：短原话不算照抄、真照搬给两次改写、代表片段可带原话——十张卡全是模型卡（旧代码退回本地）', async t => {
+  const { service } = setup(t);
+  const asks = [];
+  let copied = null;
+  const chat = async opts => answer(opts, {
+    person: u => {
+      if (u.伙伴 !== '云朵卷') return card(u);
+      const all = said(u);
+      const short = all.find(l => l.length >= 4 && l.length < 6 && new Set(l).size >= 4);
+      copied = all.filter(l => l.length >= 8).sort((a, b) => b.length - a.length)[0];
+      assert.ok(short && copied, '材料里要有 4–5 字的短原话和 8 字以上的原话');
+      return card(u, { relation: copied + '的搭档', pattern: '常说「' + short + '」，你推进他兜底', moment: { seg: u.对话段[0].段, retell: '他说' + copied + '，你接着补了验收' } });
+    },
+    rewrite: u => { asks.push(u); return { relation: asks.length === 1 ? copied + '的老搭档' : '你定节奏他落地的跨组搭档' }; },
+  });
+  const { result } = await (await job(service, chat))('generate');
+  assert.equal(result.people.length, 10);
+  assert.deepEqual(result.people.filter(p => p.local).map(p => p.name), [], '零本地卡');
+  assert.ok(!result.mixed, '不再模型卡和本地卡混排');
+  const p = result.people.find(x => x.name === '云朵卷');
+  assert.equal(p.relation, '你定节奏他落地的跨组搭档', '第二次改写后过');
+  assert.match(p.pattern, /^常说「/, '点评里带一句短原话不算照抄，不改写');
+  assert.match(JSON.stringify(p), /他说/, '代表片段带一句原话照常展示');
+  assert.equal(asks.length, 2);
+  assert.deepEqual(Object.keys(asks[0].待重写), ['relation'], '只改写照搬的那一栏');
+  assert.match(asks[0].要求.relation, /转述/);
+  assert.match(asks[1].要求.relation, /彻底换个说法/);
+});
+
+test('12-21 审查 P1-1/P2：原话里带逗号的整段照搬照样拦；README.md 这类文件名出现在点评里不算照抄', () => {
+  const LONG = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜明天上午一起核对蓝星方案的交付边界，然后下午把测试用例和验收标准也对一遍'], n: 1 }], sampled: 1 };
+  assert.equal(M.validateCard(base({ moment: { seg: 's1', retell: '明天上午一起核对蓝星方案的交付边界，然后下午把测试用例和验收标准也对一遍' } }), P, LONG).card.moment, undefined);
+  assert.equal(M.validateCard(base({ relation: '明天上午一起核对蓝星方案的交付边界' }), P, LONG).fails.relation?.reason, 'echo');
+  const DOC = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜README.md'], n: 1 }], sampled: 1 };
+  assert.equal(M.validateCard(base({ relation: '你维护README.md他补文档' }), P, DOC).card.relation, '你维护README.md他补文档');
+});
+
+test('12-21 审查 P1-2：第二次改写只在剩下的全是照抄时才发；还夹着数字等别的问题就不再多花一次', async t => {
+  const { service } = setup(t);
+  let copied = null;
+  const asks = [];
+  const chat = async opts => answer(opts, {
+    person: u => {
+      if (u.伙伴 !== '云朵卷') return card(u);
+      copied = said(u).filter(l => l.length >= 8).sort((a, b) => b.length - a.length)[0];
+      return card(u, { relation: copied + '的搭档', pattern: '一起聊了三百多条' });
+    },
+    self: u => selfAnswer(u, { portrait: '全年聊了九百多条，我习惯先把目标问清楚再接下任务' }),
+    rewrite: u => { asks.push(Object.keys(u.待重写).sort().join(',')); return Object.fromEntries(Object.keys(u.待重写).map(k => [k, k === 'relation' ? copied + '的老搭档' : k === 'pattern' ? '又聊了五百条' : '又聊了八百条'])); },
+  });
+  const { result } = await (await job(service, chat))('generate');
+  assert.deepEqual(asks.filter(k => /relation/.test(k)), ['pattern,relation'], '伙伴卡：照抄 + 数字只改写一次');
+  assert.deepEqual(asks.filter(k => /portrait/.test(k)), ['portrait'], '自画像：只有数字问题只改写一次');
+  assert.equal(result.people.find(x => x.name === '云朵卷').local, true);
+});
+
+test('12-21 整句复述门槛按注释的 6 字：4、5 字的短消息出现在点评里不算照抄（旧代码按 4 字判抄），6 字整句仍拦', () => {
+  const S = { segs: [{ id: 's1', lines: ['1201 10:00 对方｜好的收到', '1201 10:01 我｜先对齐口径', '1201 10:02 对方｜下午园区碰头'], n: 3 }], sampled: 3 };
+  assert.equal(M.validateCard(base({ relation: '一句好的收到就开干的搭档' }), P, S).card.relation, '一句好的收到就开干的搭档');
+  assert.equal(M.validateCard(base({ pattern: '你总说先对齐口径，他照着落地' }), P, S).card.pattern, '你总说先对齐口径，他照着落地');
+  assert.equal(M.validateCard(base({ relation: '约好下午园区碰头的搭档' }), P, S).fails.relation?.reason, 'echo');
 });

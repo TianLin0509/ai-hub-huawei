@@ -3,7 +3,7 @@
 const fs = require('fs'), path = require('path');
 const cache = new Map();
 function iconSource(key, style = 'brand') {
-  if (!/^(claude|codex|gemini|deepseek|kimi|qwen|glm|codeagent|minimax)$/.test(key)) return '';
+  if (!/^(claude|codex|gemini|deepseek|kimi|qwen|glm|codeagent|codeagent-glm|minimax)$/.test(key)) return '';
   const file = `assets/ai-logos/${key}.svg`;
   if (style === 'brand' || style === 'portrait') return file;
   const id = `${key}:${style}`;

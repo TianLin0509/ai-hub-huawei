@@ -12,10 +12,10 @@ const personPrompt = [
   '1. 把每一个对话段都归类，一个段只放进一个类别：work（工作）、life（生活闲聊、吃饭、八卦、吐槽、兴趣）或 mixed（两者都有）。',
   '2. 找出最主要的 3 个话题，每个给出处段号。',
   '3. 找出对方怎么称呼我、我怎么称呼对方：只填聊天里真实出现过的原词（如外号、昵称、简称），没有就留空数组。',
-  '4. relation：用一句话给这段关系定性，要具体、有梗、像朋友间的点评，例如「下班搭子，正事是顺带的」「你出方案他落代码的跨组搭档」「一起吐槽打卡的同级战友」；不要「默契搭档」「对话伙伴」这类套话。',
+  '4. relation：用一句话给这段关系定性，要具体、有梗、像朋友间的点评，例如「下班搭子，正事是顺带的」「你出方案他落代码的跨组搭档」「一起吐槽打卡的同级战友」；不要「默契搭档」「对话伙伴」这类套话；用你自己的话点评，不要直接引用聊天里的句子。',
   '5. tag：给这段关系一个 6 字以内的称号。',
   '6. pattern：一句话说相处模式（谁推动、谁兜底、节奏如何）。',
-  '7. moment：选一个最能代表这段关系的对话段，用自己的话转述发生了什么。',
+  '7. moment：选一个最能代表这段关系的对话段，用自己的话转述发生了什么（转述，不要整句照搬原话）。',
   '只输出一个 JSON 对象：',
   '{"tag":"≤6字","relation":"≤30字","pattern":"≤40字","work":["s1"],"life":["s2"],"mixed":[],"topics":[{"t":"≤12字","seg":["s1"]}],"callMe":[],"callThem":[],"moment":{"seg":"s1","retell":"≤60字"}}',
 ].join('\n');
@@ -31,6 +31,7 @@ const rewritePrompt = [
   '你在重写 WeLink 年度社交画像中少量命中禁用词的文案，全部用中文。',
   RULES,
   '只输出一个 JSON 对象，键与输入「待重写」里的键相同，值是改写后的文字；每个键都按输入「要求」里写的字数上限和改法来改，意思不变。',
+  '要求里写「转述」的：换一种说法表达同样的意思，不要直接引用聊天原句，也不要照搬原句里一长串连续的字；人名、项目名、专有名词可以保留。',
 ].join('\n');
 
 const LIMITS = Object.freeze({ tag: 10, relation: 40, pattern: 52, retell: 80, topic: 16, heading: 16, portrait: 104, t: 28, basis: 66, rhythm: 52, type: 12, text: 52, advice: 72 });
@@ -101,14 +102,23 @@ function parseJsonObject(content) {
 
 // 自由文案的程序防线（第 1 轮审查补齐）：不许写统计数字（数字由本机填），不许原样复述聊天原文（连续 12 个字与材料相同即算）。
 const NUMBER = /\d+(?:\.\d+)?\s*[多余来几]?\s*(?:条|次|%|％|成|天|个人|个|小时|分钟|周|回|年|月)|百分之|[一二两三四五六七八九十]成(?!员|长|果|本|绩|熟|立|功|为|了)|[一二两三四五六七八九十百千万]+[多余来几]?(?:条|次(?!元|要)|天|个?小时|个?钟头|分钟|周|回(?!事|应|复)|个?月|年|个人|位|人)/;
-// 两种复述都拦：连续 12 个字与材料相同；或整条消息（6 字及以上）被原样放进文案。
 // 代表片段是讲某一次互动，「第二天」「改了两版」是正常叙述；只拦统计型说法（多少条、多少次、百分比、几成）。
 const STAT = /\d+(?:\.\d+)?\s*[多余来几]?\s*(?:条|次|%|％|成)|百分之|[一二两三四五六七八九十]成(?!员|长|果|本|绩|熟|立|功|为|了)|[一二两三四五六七八九十百千万]+[多余来几]?(?:条|次(?!元|要))/;
-function echoes(text, corpus) {
+// 复述判定（12-21 放宽，起因：385 绿区真数据把「关系」「代表片段」判成照抄，改写一次仍不过就整卡退回本地）。
+// 这条只管文案质量（隐私过滤 12-21 已取消），所以只拦真照搬：
+// - 一般字段：连续 12 个字与某句原话相同（其中汉字不少于 8 个，项目名、文件名这类英文数字串不算）；
+//   或整句原话（去标点 6 字及以上、至少 4 个汉字、不是「哈哈哈哈哈哈」这类重复字）被原样放进文案（README.md 这类文件名不算）。
+//   旧代码注释写 6 字、实际按 4 字判，「好的收到」「代码评审」出现在点评里就判抄。
+// - 代表片段（narrative）本来就是讲那一次互动，带上原话里的词句正常；只拦整段照搬：连续 20 个字相同。
+const PUNCT = /[，。！？,.!?、；;：:“”"'‘’「」]/g;
+const cjk = s => (s.match(/[\u4e00-\u9fff]/g) || []).length;
+function echoes(text, corpus, narrative = false) {
   if (!corpus) return false;
-  const t = String(text).replace(/\s+/g, '').replace(/[，。！？,.!?、；;：:“”"'‘’「」]/g, '');
-  for (let i = 0; i + 12 <= t.length; i++) if (corpus.includes(t.slice(i, i + 12))) return true;
-  for (const line of corpus.split('\n')) { const l = line.replace(/[，。！？,.!?、；;：:“”"'‘’「」]/g, ''); if (l.length >= 4 && t.includes(l)) return true; }
+  const t = String(text).replace(/\s+/g, '').replace(PUNCT, '');
+  const run = narrative ? 20 : 12, han = narrative ? 14 : 8;
+  for (let i = 0; i + run <= t.length; i++) { const w = t.slice(i, i + run); if (cjk(w) >= han && corpus.includes(w)) return true; }
+  if (narrative) return false;
+  for (const l of corpus.split('\n')) if (l.length >= 6 && cjk(l) >= 4 && new Set(l).size >= 4 && t.includes(l)) return true;
   return false;
 }
 function check(value, limit, opts = {}) {
@@ -118,10 +128,11 @@ function check(value, limit, opts = {}) {
   const r = inspectField(value, limit, opts);
   if (r.reason) return r;
   if ((opts.narrative ? STAT : NUMBER).test(value.normalize('NFKC'))) return { reason: 'number', titleOnly: false, rewritable: true };
-  if (echoes(value, opts.corpus)) return { reason: 'echo', titleOnly: false, rewritable: true };
+  if (echoes(value, opts.corpus, opts.narrative)) return { reason: 'echo', titleOnly: false, rewritable: true };
   return { ok: true, value: value.trim() };
 }
-const corpusOf = lines => lines.map(l => l.replace(/^\d{4} \d\d:\d\d (?:我|对方)｜/, '').replace(/\s+/g, '')).join('\n');
+// 材料和文案用同一套归一（去空白、去标点，保留消息之间的换行）：原话里带个逗号也认得出整段照搬（审查 P1-1）。
+const corpusOf = lines => lines.map(l => l.replace(/^\d{4} \d\d:\d\d (?:我|对方)｜/, '').replace(/\s+/g, '').replace(PUNCT, '')).join('\n');
 // 任一字段命中指令、凭据或控制字符，整张卡退回本机统计、自画像整份作废，绝不重写（12-21 起只剩这三类）。
 const BLOCKING = new Set(['instruction', 'secret', 'control']);
 const blocks = r => !!r && BLOCKING.has(r.reason);
@@ -208,13 +219,14 @@ function validateSelf(raw, cards, materials, sent) {
 // 重写时把每个字段的字数上限和被拦原因说清楚（12-21 黄区样板：只说「长度上限不变」，模型不知道上限，缩不下来，整卡退回）。
 // 字数按提示词里给模型的上限（比程序硬上限略紧，留余量）。
 const ASK_LIMITS = Object.freeze({ tag: 6, relation: 30, pattern: 40, retell: 60, heading: 10, portrait: 80, t: 20, basis: 50, rhythm: 40, type: 8, text: 40, advice: 38 });
-const WHY = Object.freeze({ title: '去掉职务、头衔和上下级称呼，只写具体动作', number: '不要写数字、条数、次数和比例', echo: '不要照抄聊天原话，换成自己的话', length: '太长了，按字数上限缩短' });
-function rewriteMessages(fields, fails = {}) {
+const WHY = Object.freeze({ title: '去掉职务、头衔和上下级称呼，只写具体动作', number: '不要写数字、条数、次数和比例', echo: '和聊天原话重合太多：请转述，用自己的话说同样的意思，不要直接引用原句', echo2: '上一次改写仍和聊天原话重合：彻底换个说法，只保留意思，不要沿用原句里的连续词组', length: '太长了，按字数上限缩短' });
+function rewriteMessages(fields, fails = {}, round = 1) {
   const ask = {};
   for (const k of Object.keys(fields)) {
     const base = /\.(t|basis)$/.exec(k)?.[1] || k;
     const r = fails[k];
-    ask[k] = [ASK_LIMITS[base] ? `不超过 ${ASK_LIMITS[base]} 个字` : '', r && WHY[r.titleOnly ? 'title' : r.reason] || ''].filter(Boolean).join('；');
+    const why = r && (r.titleOnly ? 'title' : r.reason === 'echo' && round > 1 ? 'echo2' : r.reason);
+    ask[k] = [ASK_LIMITS[base] ? `不超过 ${ASK_LIMITS[base]} 个字` : '', why && WHY[why] || ''].filter(Boolean).join('；');
   }
   return [{ role: 'system', content: rewritePrompt }, { role: 'user', content: JSON.stringify({ 待重写: fields, 要求: ask }) }];
 }
@@ -314,9 +326,11 @@ async function enrich(result, materials, { signal, check: alive, progress, chat 
         // 回答不是 JSON：只算这一位失败，不当成登录或网络问题。
         try { raw = parseJsonObject(content); } catch { issues?.add('person.json'); badReply = true; return; }
         let v = validateCard(raw, p, mat, mat.count);
-        if (v.rewritable && DEADLINE_MS - (Date.now() - started) >= 5000) {
-          try { raw = applyRewrite(raw, v.fails, await ask(rewriteMessages(failedText(raw, v.fails), v.fails), 1024, 45000)); v = validateCard(raw, p, mat, mat.count); }
-          catch (e) { if (signal.aborted) throw e; if (isFatal(e)) fatal = e; }
+        // 可重写的失败先改写一次；只剩「和原话重合」时再给一次（12-21 绿区真数据：一次改写后仍判重合，整卡退回本地）。
+        for (let round = 1; round <= 2 && v.rewritable && !fatal && DEADLINE_MS - (Date.now() - started) >= 5000; round++) {
+          if (round === 2 && !Object.values(v.fails).every(r => r.reason === 'echo')) break;
+          try { raw = applyRewrite(raw, v.fails, await ask(rewriteMessages(failedText(raw, v.fails), v.fails, round), 1024, 45000)); v = validateCard(raw, p, mat, mat.count); }
+          catch (e) { if (signal.aborted) throw e; if (isFatal(e)) fatal = e; break; }
         }
         for (const [key, r] of Object.entries(v.fails)) issues?.add('people.' + key + '.' + r.reason);
         for (const r of v.other || []) issues?.add('people.blocked.' + r.field + '.' + r.reason);
@@ -332,10 +346,11 @@ async function enrich(result, materials, { signal, check: alive, progress, chat 
         let raw;
         try { raw = parseJsonObject(content); } catch { badReply = true; throw Object.assign(Error('json'), { json: true }); }
         let v = validateSelf(raw, cards, materials, lines);
-        if (v.rewritable && DEADLINE_MS - (Date.now() - started) >= 5000) {
+        for (let round = 1; round <= 2 && v.rewritable && DEADLINE_MS - (Date.now() - started) >= 5000; round++) {
           const fixable = Object.fromEntries(Object.entries(v.fails).filter(([k]) => k !== 'count'));
-          try { raw = applyRewrite(raw, fixable, await ask(rewriteMessages(failedText(raw, fixable), fixable), 1024, 45000)); v = validateSelf(raw, cards, materials, lines); }
-          catch (e) { if (signal.aborted) throw e; }
+          if (round === 2 && !Object.values(fixable).every(r => r.reason === 'echo')) break;
+          try { raw = applyRewrite(raw, fixable, await ask(rewriteMessages(failedText(raw, fixable), fixable, round), 1024, 45000)); v = validateSelf(raw, cards, materials, lines); }
+          catch (e) { if (signal.aborted) throw e; break; }
         }
         for (const [key, r] of Object.entries(v.fails)) issues?.add('self.' + key + '.' + r.reason);
         if (v.ok) self = v.self;

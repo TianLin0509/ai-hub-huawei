@@ -1,0 +1,5 @@
+{
+  "卡片里选中文字后浮出「问一下」": "Show \"Ask\" after selecting text in a card",
+  "在会话卡片里选中一段文字、松开鼠标后，选区旁浮出「问一下」，点它把这段作为引用带进问一下。关掉后不再浮出，右键菜单和「引用」不受影响。": "After you select text in a session card and release the mouse, an \"Ask\" button appears next to the selection. Click it to open Ask with the selection quoted. When off, the button no longer appears; the right-click menu and \"Quote\" are unaffected.",
+  "卡片选中文字后浮出问一下": "Show Ask after selecting card text"
+}

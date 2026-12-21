@@ -249,7 +249,7 @@ function createSelectionQuoteButton({ document, window, findCard, onQuote, readS
     return true;
   }
 
-  return { init, hide, evaluate, get pending() { return pending; } };
+  return { init, hide, evaluate, get pending() { return pending; }, get button() { return button; } };
 }
 
 module.exports = {

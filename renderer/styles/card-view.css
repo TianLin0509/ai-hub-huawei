@@ -443,6 +443,8 @@
 .logo-opencode  { background-image: url('../assets/ai-logos/opencode.svg'); }
 .logo-hermes    { background-image: url('../assets/ai-logos/hermes.svg'); }
 .logo-codeagent { background-image: url('../assets/ai-logos/codeagent.svg'); }
+/* 按模型显示时，GLM 或认不出模型的 CodeAgent 会话沿用原来的 GLM（Z.ai）图标；CodeAgent 本身的图标是 12-21 换上的彩色「A」。 */
+.logo-codeagent-glm { background-image: url('../assets/ai-logos/codeagent-glm.svg'); }
 .logo-minimax   { background-image: url('../assets/ai-logos/minimax.svg'); }
 .logo-kimi      { background-image: url('../assets/ai-logos/kimi.svg'); }
 .logo-powershell{ background-image: url('../assets/ai-logos/powershell.svg'); }

@@ -26,7 +26,7 @@
     for (const key of ARTWORK_KEYS) {
       const selected = avatar(key);
       if (selected.startsWith('data:image/')) css.push(`img[src="assets/ai-avatars/cel-v2/${key}.png"]:not(.appearance-dialog img){content:url("${selected}")}`);
-      const logoKey = key === 'glm' ? ['glm', 'codeagent'] : [key];
+      const logoKey = key === 'glm' ? ['glm', 'codeagent-glm'] : [key];
       const ref = p.iconOverrides[key];
       for (const k of logoKey) {
         const icon = ref ? source(key, ref) : p.icons === 'portrait' ? selected : p.icons !== 'brand' ? iconSource(k, p.icons) : null;

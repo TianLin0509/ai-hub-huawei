@@ -2573,7 +2573,20 @@ const backstageMatrix = require('./backstage-session-matrix');
 const handbackView = require('./channel-handback-view').createHandbackViewReturn({
   getActiveSessionId: () => activeSessionId,
   getCurrentView: () => currentView,
-  applyCardView: () => applyViewMode('card'),
+  isBackstageOf: id => (activeSessionId === id && currentView === 'pty')
+    || (sessionSplit?.secondary?.()?.sessionId === id && sessionSplit.secondary().mode() === 'pty'),
+  applyCardView: id => {
+    if (activeSessionId === id && currentView === 'pty') { applyViewMode('card'); return; }
+    const sec = sessionSplit?.secondary?.();
+    if (sec && sec.sessionId === id && sec.mode() === 'pty') {
+      _secondaryDeferredOpen.delete(id);
+      sec._backstageSeq = (sec._backstageSeq || 0) + 1;
+      sec.toggleMode();
+      window.__hubReportMemberChannelView(id, false);
+      window.__hubReleaseMemberRealTerminal(id);
+      syncBackstageButton();
+    }
+  },
   stateOf: id => channelUi.store.get(id),
 });
 const channelUi = require('./channel-ui').createChannelUi({ document, ipcRenderer,
@@ -2592,11 +2605,44 @@ const channelUi = require('./channel-ui').createChannelUi({ document, ipcRendere
       syncChannelWarmup(sessionId);
     }
     handbackView.onChannel(sessionId);
-    if (_splitChannelViewed.has(sessionId)) {
-      const chNow = channelUi.statusFor(session)?.channel;
-      if (chNow === 'pty' || chNow === 'pty-attached') sendChannelView(sessionId, true);
+    const sec = sessionSplit?.secondary?.();
+    const rawSt = channelUi.store.get(sessionId);
+    const chSt = channelUi.statusFor(session);
+    const pendingOpen = _secondaryDeferredOpen.get(sessionId);
+    if (pendingOpen) {
+      const stillValid = sec === pendingOpen.sec && sec?.sessionId === sessionId && sec._backstageSeq === pendingOpen.seq;
+      if (!stillValid) {
+        _secondaryDeferredOpen.delete(sessionId);
+      } else if (rawSt?.phase === 'handing-off' || chSt?.busy) {
+        pendingOpen.sawHandoff = true;
+      } else if (chSt?.channel === 'pty' || chSt?.channel === 'pty-attached') {
+        _secondaryDeferredOpen.delete(sessionId);
+        const cached = terminalCache.get(sessionId);
+        cached?._codexBackstage?.showTerminal?.();
+        if (isSecondaryPaneVisible(sec, sessionId) && sec.mode() === 'pty' && cached) loadGpuRenderer(cached);
+      } else if (chSt?.channel === 'structured' && !chSt.terminalDeferred) {
+        const epochAdvanced = Number.isFinite(rawSt?.epoch) && Number.isFinite(pendingOpen.startEpoch) && rawSt.epoch > pendingOpen.startEpoch;
+        const reasonStr = String(rawSt?.reason || '');
+        const newFailReason = reasonStr && reasonStr !== pendingOpen.startReason && /(?:交接失败|已留在原通道|终端没挂上)/.test(reasonStr);
+        if (pendingOpen.sawHandoff || epochAdvanced || newFailReason || rawSt?.phase === 'failed' || rawSt?.phase === 'fencePersistFailed' || !!rawSt?.hotAttachFailed) {
+          _secondaryDeferredOpen.delete(sessionId);
+          if (sec.mode() === 'pty') sec.toggleMode();
+        }
+      }
+    }
+    const secViewingPty = !!(sec && isSecondaryPaneVisible(sec, sessionId) && sec.mode() === 'pty');
+    if (_splitChannelViewed.has(sessionId) || secViewingPty) {
+      const chNow = chSt?.channel;
+      const inHandoff = rawSt?.phase === 'handing-off' || chSt?.busy;
+      if ((chNow === 'pty' || chNow === 'pty-attached') && !inHandoff) {
+        if (secViewingPty) window.__hubReportMemberChannelView(sessionId, true);
+        else sendChannelView(sessionId, true);
+      } else if (sec && sec.sessionId === sessionId) {
+        syncSecondaryChannelView(sessionId);
+      }
     }
     if (sessionId === activeSessionId) { scheduleFloatingBarState(); syncBackstageButton(); }
+    else if (sec && sec.sessionId === sessionId) { sec.updateStatus(); syncBackstageButton(); }
     if (session?.channelPrimary === 'structured') scheduleSessionListRender();
   },
 });
@@ -2675,8 +2721,18 @@ function deferredOpenHintShown() {
 async function openRealTerminalFromMenu(sessionId, to) {
   if (!sessionId) return null;
   if (to === 'cancel') {
-    // 取消「本轮结束后收起 / 打开」：不再在交回时自动切回卡片（C29）。
+    // 取消「本轮结束后收起 / 打开」：不再在交回时自动切回卡片（C29）；若副窗格有延后打开登记，同步退回卡片。
     handbackView.cancel(sessionId);
+    const pendingOpen = _secondaryDeferredOpen.get(sessionId);
+    if (pendingOpen) {
+      _secondaryDeferredOpen.delete(sessionId);
+      const curSec = sessionSplit?.secondary?.();
+      if (curSec === pendingOpen.sec && curSec?.sessionId === sessionId && curSec._backstageSeq === pendingOpen.seq
+        && curSec.mode() === 'pty' && channelUi.statusFor(sessions.get(sessionId))?.channel === 'structured') {
+        curSec.toggleMode();
+        syncSecondaryChannelView(sessionId);
+      }
+    }
     const result = await channelUi.takeover(sessionId, 'cancel');
     if (result?.ok !== false) showToast('已取消', 'info');
     syncBackstageButton();
@@ -2715,12 +2771,161 @@ window.__hubReportMemberChannelView = (sessionId, viewing) => {
   const mainViewing = _channelViewReported.sessionId === sessionId && _channelViewReported.viewing;
   sendChannelView(sessionId, want || mainViewing);
 };
+const _secondaryDeferredOpen = new Map();
+function isSecondaryPaneVisible(sec, sid = sec?.sessionId) {
+  if (!sec || !sid || sessionSplit?.secondary?.() !== sec || sec.sessionId !== sid) return false;
+  return typeof sessionSplit?.isVisible === 'function' ? !!sessionSplit.isVisible(sid) : true;
+}
+function syncSecondaryChannelView(sid) {
+  if (!sid) return;
+  const curSec = sessionSplit?.secondary?.();
+  const rawSt = channelUi.store?.get?.(sid);
+  const chSt = channelUi.statusFor(sessions.get(sid));
+  const ch = chSt?.channel;
+  const inHandoff = rawSt?.phase === 'handing-off' || chSt?.busy;
+  const viewing = !!(curSec && isSecondaryPaneVisible(curSec, sid) && curSec.mode() === 'pty' && (ch === 'pty' || ch === 'pty-attached') && !inHandoff);
+  window.__hubReportMemberChannelView(sid, viewing);
+}
+function shouldHoldSecondaryLegacyTerminal(sid) {
+  const curSec = sessionSplit?.secondary?.();
+  const s = sessions.get(sid);
+  return !!(curSec && isSecondaryPaneVisible(curSec, sid) && curSec.mode() === 'pty' && backstageMatrix.sessionChannelClass(s) === 'legacy-pilot');
+}
+function focusedBackstageSessionId() {
+  if (sessionSplit?.isSecondaryFocused()) {
+    const sid = sessionSplit.secondary()?.sessionId || null;
+    return sid && !isWebSplitTarget(sid) ? sid : null;
+  }
+  return activeSessionId || null;
+}
 function openStructuredWorklog(sessionId) {
-  if (!sessionId || activeSessionId !== sessionId) return;
+  if (!sessionId) return;
+  if (sessionSplit?.isSecondaryFocused()) {
+    const sec = sessionSplit.secondary();
+    if (!sec || sec.sessionId !== sessionId) return;
+    _secondaryDeferredOpen.delete(sessionId);
+    sec._backstageSeq = (sec._backstageSeq || 0) + 1;
+    if (sec.mode() !== 'pty') sec.toggleMode();
+    terminalCache.get(sessionId)?._codexBackstage?.showWorklog?.();
+    syncBackstageButton();
+    return;
+  }
+  if (activeSessionId !== sessionId) return;
   if (currentView !== 'pty') applyViewMode('pty');
   terminalCache.get(sessionId)?._codexBackstage?.showWorklog?.();
   rememberBackstageLayoutForSession(sessionId, 'pty');
   syncBackstageButton();
+}
+function closeSecondaryBackstage(sec) {
+  if (!sec) return;
+  const sid = sec.sessionId;
+  if (sid) _secondaryDeferredOpen.delete(sid);
+  sec._backstageSeq = (sec._backstageSeq || 0) + 1;
+  if (sec.mode() === 'pty') sec.toggleMode();
+  if (sid && !isWebSplitTarget(sid)) {
+    syncSecondaryChannelView(sid);
+    window.__hubReleaseMemberRealTerminal(sid);
+  }
+  syncBackstageButton();
+}
+async function openSecondaryBackstage(sec, { to = 'pty' } = {}) {
+  const sid = sec?.sessionId;
+  if (!sec || !sid) return { ok: false };
+  if (isWebSplitTarget(sid)) {
+    if (sec.mode() !== 'pty') sec.toggleMode();
+    syncBackstageButton();
+    return { ok: true };
+  }
+  const session = sessions.get(sid);
+  const cls = backstageMatrix.sessionChannelClass(session);
+  if (cls === 'structured') {
+    const plan = backstageMatrix.backstagePlan(session, channelUi.statusFor(session), { inBackstage: false });
+    if (plan.action === 'blocked') {
+      showToast(plan.blocked, 'info');
+      syncBackstageButton();
+      return { ok: false, blocked: true, error: plan.blocked };
+    }
+    _secondaryDeferredOpen.delete(sid);
+    const mySeq = (sec._backstageSeq || 0) + 1;
+    sec._backstageSeq = mySeq;
+    const sameReq = () => sessionSplit?.secondary?.() === sec && sec.sessionId === sid && sec._backstageSeq === mySeq;
+    const stillVisible = () => sameReq() && isSecondaryPaneVisible(sec, sid);
+    if (plan.action === 'open-pty' || to !== 'pty') {
+      if (sec.mode() !== 'pty') sec.toggleMode();
+      const result = await openRealTerminalFromMenu(sid, to);
+      if (!result || result.ok === false) {
+        if (sameReq() && sec.mode() === 'pty' && channelUi.statusFor(sessions.get(sid))?.channel === 'structured') {
+          sec.toggleMode();
+        }
+        syncSecondaryChannelView(sid);
+        syncBackstageButton();
+        return { ok: false, error: result?.error || result?.message || '没能打开真实终端' };
+      }
+      if (!sameReq()) {
+        syncSecondaryChannelView(sid);
+        return { ok: false };
+      }
+      if (result.deferred) {
+        const snap = channelUi.store?.get?.(sid);
+        _secondaryDeferredOpen.set(sid, {
+          sec,
+          seq: mySeq,
+          sawHandoff: false,
+          startEpoch: Number.isFinite(snap?.epoch) ? snap.epoch : null,
+          startReason: String(snap?.reason || ''),
+        });
+        syncSecondaryChannelView(sid);
+        syncBackstageButton();
+        return { ok: true, deferred: true };
+      }
+      const cached = terminalCache.get(sid);
+      cached?._codexBackstage?.showTerminal?.();
+      if (stillVisible()) {
+        if (sec.mode() !== 'pty') sec.toggleMode();
+        if (cached) loadGpuRenderer(cached);
+        noteBackstageOpen(sid);
+      }
+      syncSecondaryChannelView(sid);
+      syncBackstageButton();
+      return { ok: true };
+    }
+    const chNow = channelUi.statusFor(session)?.channel;
+    const cached = terminalCache.get(sid);
+    if (chNow === 'pty' || chNow === 'pty-attached') cached?._codexBackstage?.showTerminal?.();
+    if (sec.mode() !== 'pty') sec.toggleMode();
+    if ((chNow === 'pty' || chNow === 'pty-attached') && isSecondaryPaneVisible(sec, sid) && cached) loadGpuRenderer(cached);
+    syncSecondaryChannelView(sid);
+    noteBackstageOpen(sid);
+    syncBackstageButton();
+    return { ok: true };
+  }
+  if (cls === 'legacy-pilot') {
+    const mySeq = (sec._backstageSeq || 0) + 1;
+    sec._backstageSeq = mySeq;
+    const stillVisible = () => sessionSplit?.secondary?.() === sec && sec.sessionId === sid && sec._backstageSeq === mySeq && isSecondaryPaneVisible(sec, sid);
+    try {
+      await window.__hubEnsureMemberRealTerminal(sid);
+    } catch (error) {
+      showToast(require('./ipc-error-text').cleanIpcError(error), 'error');
+      syncBackstageButton();
+      return { ok: false, error: require('./ipc-error-text').cleanIpcError(error) };
+    }
+    if (!stillVisible()) {
+      if (!shouldHoldSecondaryLegacyTerminal(sid)) window.__hubReleaseMemberRealTerminal(sid);
+      return { ok: false };
+    }
+    const cached = terminalCache.get(sid);
+    cached?._codexBackstage?.showTerminal?.();
+    if (sec.mode() !== 'pty') sec.toggleMode();
+    if (cached) loadGpuRenderer(cached);
+    noteBackstageOpen(sid);
+    syncBackstageButton();
+    return { ok: true };
+  }
+  if (sec.mode() !== 'pty') sec.toggleMode();
+  noteBackstageOpen(sid);
+  syncBackstageButton();
+  return { ok: true };
 }
 async function openMainBackstage(sessionId) {
   if (!sessionId || activeSessionId !== sessionId) return { ok: false };
@@ -2762,11 +2967,21 @@ const backstageMenu = require('./backstage-menu').createBackstageMenu({ document
     if (sessionSplit.isBackstage()) rememberBackstageLayoutForSession(activeSessionId, 'split');
   },
   onError: error => showToast((error && error.message) || '切换分屏布局失败，布局保持原样；可再试一次。', 'error'), // D34：布局切换失败只给不挡操作的报错提示
-  // 结构化会话：「⋯」包含真实终端管理与「查看工作记录」入口；其他会话返回空，菜单与原来一样。
-  terminalItems: () => { const s = sessions.get(activeSessionId); return backstageMatrix.terminalMenuItems(s, channelUi.statusFor(s)); },
-  onTerminal: to => openRealTerminalFromMenu(activeSessionId, to),
-  canWorklog: () => backstageMatrix.sessionChannelClass(sessions.get(activeSessionId)) === 'structured',
-  onWorklog: () => openStructuredWorklog(activeSessionId),
+  // 结构化会话（含普通分屏副窗格）：「⋯」包含真实终端管理与「查看工作记录」入口；其他会话返回空，菜单与原来一样。
+  terminalItems: () => { const s = sessions.get(focusedBackstageSessionId()); return backstageMatrix.terminalMenuItems(s, channelUi.statusFor(s)); },
+  onTerminal: to => {
+    const sid = focusedBackstageSessionId();
+    if (!sid) return null;
+    if (sessionSplit?.isSecondaryFocused()) {
+      const sec = sessionSplit.secondary();
+      if (sec && sec.sessionId === sid && !/^structured|^cancel|^send-now/.test(to)) {
+        return openSecondaryBackstage(sec, { to });
+      }
+    }
+    return openRealTerminalFromMenu(sid, to);
+  },
+  canWorklog: () => { const sid = focusedBackstageSessionId(); return backstageMatrix.sessionChannelClass(sid ? sessions.get(sid) : null) === 'structured'; },
+  onWorklog: () => openStructuredWorklog(focusedBackstageSessionId()),
 });
 const turnSpeedDisplay = require('./turn-speed-display').createTurnSpeedDisplay(document,
   id => sessions.get(id), () => sessionSplit?.focusedId() || activeSessionId);
@@ -2827,11 +3042,12 @@ function syncBackstageButton(visible = !currentAppToolbarView() && !!activeSessi
     // 全屏只给会话用：主页和其他整页面板不显示这个按钮。
     sessionImmersive?.sync(!!getFocusedSessionId() && (surface === terminalPanelEl || !!surface?.classList.contains('split-secondary'))); }
   if (!backstageButton) return;
-  const mode = sessionSplit?.isSecondaryFocused() ? sessionSplit.secondary().mode() : currentView;
+  const mode = sessionSplit?.isSecondaryFocused() && typeof sessionSplit.secondary()?.mode === 'function' ? sessionSplit.secondary().mode() : currentView;
   backstageButton.hidden = !visible;
   backstageButton.setAttribute('aria-pressed', String(mode === 'pty'));
-  // 结构化会话：后台是纯视图（卡片 ⇄ 工作记录 / 真实终端），按钮文字与提示跟着走；其他会话文案与原来一样。
-  const planSession = sessionSplit?.isSecondaryFocused() ? null : sessions.get(activeSessionId);
+  // 结构化会话（含普通分屏副窗格）：按钮文案保持「后台」，提示与小圆点跟着当前焦点窗格会话走；其他会话与原来一样。
+  const focusedBackstageId = focusedBackstageSessionId();
+  const planSession = focusedBackstageId ? sessions.get(focusedBackstageId) : null;
   const structuredPlan = backstageMatrix.sessionChannelClass(planSession) === 'structured';
   const plan = backstageMatrix.backstagePlan(planSession, channelUi.statusFor(planSession), { inBackstage: mode === 'pty' });
   const backstageTip = structuredPlan ? plan.title : (mode === 'pty' ? '返回卡片视图' : '查看后台输出');
@@ -3508,7 +3724,7 @@ function showTerminal(sessionId, opts = { focus: true }) {
       cached._codexBackstage ||= createCodexBackstage({ document, ipcRenderer, sessionId,
         getSession:() => sessions.get(sessionId),
         renderProse:text => DOMPurify.sanitize(marked.parse(text, {async:false}), {FORBID_TAGS:['img','video','audio','iframe']}),
-        onModeChange:mode => { cached._backstageReadable=mode!=='legacy';if(cached._backstageReadable || primaryTerminalDormant())unloadGpuRenderer(cached);else loadGpuRenderer(cached); },
+        onModeChange:mode => { cached._backstageReadable=mode!=='legacy';const shownInSecondary=!!(sessionSplit?.isVisible?.(sessionId)&&sessionSplit.secondary()?.mode()==='pty');if(cached._backstageReadable || (primaryTerminalDormant() && !shownInSecondary))unloadGpuRenderer(cached);else loadGpuRenderer(cached); },
         focusComposer:() => mountTarget.querySelector('.floating-input-box')?.focus() });
       cached._codexBackstage.mount(termContainer);
       cached._codexBackstage.setVisible(currentView === 'pty', {force:!!opts.forceScrollBottom});
@@ -5794,8 +6010,9 @@ document.addEventListener('click', (e) => {
     sessionSplit.leaveBackstage(); syncBackstageButton(); rememberBackstageLayoutForSession(activeSessionId, 'card'); return;
   }
   if (btn && !btn.hidden && sessionSplit?.isSecondaryFocused()) {
-    sessionSplit.secondary().toggleMode();
-    syncBackstageButton();
+    const sec = sessionSplit.secondary();
+    if (sec?.mode() === 'pty') closeSecondaryBackstage(sec);
+    else void openSecondaryBackstage(sec);
     return;
   }
   if (btn && !btn.hidden && activeSessionId && !currentAppToolbarView()) {
@@ -12302,7 +12519,7 @@ const cardSelectionContextMenu = createCardSelectionContextMenuController({
 cardSelectionContextMenu.init();
 // 选中卡片正文后浮出「引用」。只认消息卡片（.turn-card）的正文，输入框、终端、预览里不出现。
 // 公司版保留选区的 Markdown 格式（加粗、列表、代码），转换失败时退回纯文本。
-cardQuote.createSelectionQuoteButton({
+const cardSelectionQuote = cardQuote.createSelectionQuoteButton({
   document, window,
   findCard: node => {
     const card = node.closest && node.closest('.msg-overlay .turn-card');
@@ -12310,7 +12527,19 @@ cardQuote.createSelectionQuoteButton({
   },
   readSelection: () => require('./markdown-copy').selectionToMarkdown(window),
   onQuote: (card, text) => quoteCardIntoComposer(card, text, { partial: true }),
-}).init();
+});
+cardSelectionQuote.init();
+// 卡片划词「问一下」（2026-12-21，card-selection-ask.js）：贴在「❝ 引用」左边，正文、思考块、代码块都可用；
+// 问一下抽屉由 session-list-renderer 挂载（window.__askAsideUi），不可用时不浮出。
+try {
+  require('./card-selection-ask.js').createCardSelectionAskButton({
+    document, window,
+    quoteController: cardSelectionQuote,
+    getCardSessionId: card => (card && card.dataset && card.dataset.sessionId)
+      || (card && card.closest && card.closest('[data-split-secondary]') ? sessionSplit?.secondary()?.sessionId : activeSessionId) || null,
+    readSelection: () => require('./markdown-copy').selectionToMarkdown(window),
+  }).init();
+} catch (error) { console.warn('[card-selection-ask] 未加载：', error && error.message); }
 
 const pathLinkContextMenu = createPathLinkContextMenuController({
   document,
@@ -14253,12 +14482,22 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
           cached._codexBackstage ||= createCodexBackstage({ document, ipcRenderer, sessionId,
             getSession: () => sessions.get(sessionId),
             renderProse: text => DOMPurify.sanitize(marked.parse(text, { async: false }), { FORBID_TAGS: ['img', 'video', 'audio', 'iframe'] }),
-            onModeChange: mode => { cached._backstageReadable = mode !== 'legacy'; },
+            onModeChange: mode => {
+              cached._backstageReadable = mode !== 'legacy';
+              const shownInPrimary = activeSessionId === sessionId && !primaryTerminalDormant();
+              const shownInSecondary = !!(sessionSplit?.isVisible?.(sessionId) && sessionSplit.secondary()?.mode() === 'pty');
+              if (!cached._backstageReadable && (shownInPrimary || shownInSecondary)) loadGpuRenderer(cached);
+              else unloadGpuRenderer(cached);
+            },
             focusComposer: () => host.querySelector('.floating-input-box')?.focus(),
           });
           cached._codexBackstage.mount(container);
+          if (session?.channelPrimary === 'structured') {
+            if (!_channelStateFetched.has(sessionId)) { _channelStateFetched.add(sessionId); void channelUi.refreshState(sessionId); }
+            cached._codexBackstage.setChannel?.(channelUi.statusFor(session));
+          }
         }
-        let shown = true, viewMode = 'card';
+        let shown = true, viewMode = 'card', disposed = false, legacyReattachSeq = 0;
         const resize = () => {
           if (!shown || !cached.container.isConnected) return;
           scheduleFitAndResizeTerminal(sessionId, cached);
@@ -14269,8 +14508,33 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
           setMode(mode, visible) {
             if (mode !== 'card' || !visible) { host.querySelector('.floating-input-bar')?._codeagentSkills?.close(); host.querySelector('.floating-input-bar')?._slashPicker?.close(); host.querySelector('.floating-input-box')?._matePicker?.close(); }
             if (visible && mode === 'card' && viewMode !== 'card') void host.querySelector('.floating-input-bar')?._codeagentSkills?.refresh();
+            const wasHiddenPty = !shown && viewMode === 'pty';
             viewMode = mode; shown = visible;
             cached._codexBackstage?.setVisible(visible && mode === 'pty');
+            if (!options.groupMember) {
+              if (mode !== 'pty') _secondaryDeferredOpen.delete(sessionId);
+              const curSession = sessions.get(sessionId);
+              const ch = curSession ? channelUi.statusFor(curSession)?.channel : null;
+              if (visible && mode === 'pty') {
+                if (ch === 'pty' || ch === 'pty-attached') {
+                  window.__hubReportMemberChannelView(sessionId, true);
+                } else if (wasHiddenPty && backstageMatrix.sessionChannelClass(curSession) === 'legacy-pilot') {
+                  const seq = ++legacyReattachSeq;
+                  void window.__hubEnsureMemberRealTerminal(sessionId).then(() => {
+                    if (disposed || seq !== legacyReattachSeq || !shown || viewMode !== 'pty') {
+                      if (!shouldHoldSecondaryLegacyTerminal(sessionId)) window.__hubReleaseMemberRealTerminal(sessionId);
+                      return;
+                    }
+                    cached._codexBackstage?.showTerminal?.();
+                    loadGpuRenderer(cached);
+                  }).catch(() => {});
+                }
+              } else {
+                legacyReattachSeq += 1;
+                window.__hubReportMemberChannelView(sessionId, false);
+                window.__hubReleaseMemberRealTerminal(sessionId);
+              }
+            }
             if (visible && mode === 'pty' && !cached._backstageReadable) loadGpuRenderer(cached); else unloadGpuRenderer(cached);
             resize();
           },
@@ -14286,10 +14550,17 @@ function createSecondarySessionView(sessionId, panel, options = {}) {
             if (viewMode === 'pty') cached._codexBackstage?.updateStatus();
           },
           dispose() {
+            disposed = true;
+            legacyReattachSeq += 1;
             observer.disconnect(); input?.dispose();
             memberControls?.element.remove();
             memberClaudeControls?.element.remove();
             if (cached._floatingInput === input) cached._floatingInput = null;
+            if (!options.groupMember) {
+              _secondaryDeferredOpen.delete(sessionId);
+              window.__hubReportMemberChannelView(sessionId, false);
+              window.__hubReleaseMemberRealTerminal(sessionId);
+            }
             cached._codexBackstage?.setVisible(false); unloadGpuRenderer(cached);
             cached.container.remove();
           },
@@ -14377,6 +14648,10 @@ sessionSplit = require('./session-split').createSessionSplit({
       ipcRenderer.send('focus-session', { sessionId: id });
       applyLowOverheadTerminals();
       completionNotificationToggle?.refreshTarget();
+      if (id && !isWebSplitTarget(id) && !currentAppToolbarView()) {
+        dockSessionControls(id);
+        syncBackstageButton();
+      }
       scheduleAppToolbarRefresh();
     },
     resize: () => {

@@ -300,7 +300,8 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
     const kind = session.kind || '';
     const engine = CLAUDE_RE.test(kind) ? 'claude' : CODEX_RE.test(kind) ? 'codex' : 'dsh';
     const name = ENGINE_LABEL[engine];
-    if (session.agentRuntime !== 'pty' || session.runtimeBackend) return { supported: false, engine, reason: `问一下只支持 ${name} 终端会话` };
+    // unsupportedKind：这类会话（卡片方式的 Claude Code / Codex）一直问不了，卡片划词不再浮出「问一下」。
+    if (session.agentRuntime !== 'pty' || session.runtimeBackend) return { supported: false, engine, unsupportedKind: true, reason: `问一下只支持 ${name} 终端会话` };
     if (!entry || !entry.pty || entry.confirmedExit) return { supported: false, engine, notReady: true, reason: `${name} 终端没在运行，请先恢复会话再问` };
     if (engine === 'dsh') {
       if (typeof entry.pty.askSide !== 'function') return { supported: false, engine, reason: '这个 DSH 会话不支持问一下' };
@@ -356,11 +357,11 @@ function createAskAsideService({ sessionManager, getHubDataDir, sendToRenderer =
     return { supported: true, reason: '', engine: 'codeagent', config, cwd, ccSessionId, model: sessionModel(session, config.configDir) };
   }
   function support(sid) {
-    const { supported, reason, engine = 'codeagent' } = target(sid);
+    const { supported, reason, engine = 'codeagent', unsupportedKind = false } = target(sid);
     const session = sessionManager.getSession(sid);
     let account = '';
     if (session && engine === 'codeagent') { try { account = accountName(session.codeagentPoolAccount || '') || ''; } catch { account = ''; } }
-    return { supported, reason, account, engine };
+    return { supported, reason, account, engine, ...(unsupportedKind ? { unsupportedKind: true } : {}) };
   }
   const visibleItems = sid => data(sid).items.filter(item => !item.meetingId);
   const list = sid => ({ sessionId: sid, items: visibleItems(sid), ...support(sid) });

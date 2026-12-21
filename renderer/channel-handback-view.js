@@ -16,12 +16,15 @@
 
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 
-function createHandbackViewReturn({ getActiveSessionId, getCurrentView, applyCardView, stateOf, now = () => Date.now(), ttlMs = DEFAULT_TTL_MS } = {}) {
+function createHandbackViewReturn({ getActiveSessionId, getCurrentView, isBackstageOf, applyCardView, stateOf, now = () => Date.now(), ttlMs = DEFAULT_TTL_MS } = {}) {
   const pending = new Map();
 
   function tryReturn(sessionId) {
     pending.delete(sessionId);
-    if (getActiveSessionId() !== sessionId || getCurrentView() !== 'pty') return false;
+    const inBackstage = typeof isBackstageOf === 'function'
+      ? isBackstageOf(sessionId)
+      : (getActiveSessionId() === sessionId && getCurrentView() === 'pty');
+    if (!inBackstage) return false;
     applyCardView(sessionId);
     return true;
   }

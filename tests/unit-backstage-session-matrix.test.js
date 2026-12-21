@@ -70,7 +70,7 @@ test('renderer.js 接线：旧试点判定、「⋯」条目、后台按钮都�
   const has = (re, what) => assert.ok(re.test(src), what);
   has(/backstageMatrix\.legacyTerminalTargets\(active, showing\)\.cardRelay/, '卡片接力判定走矩阵');
   has(/backstageMatrix\.legacyTerminalTargets\(active, showing\)\.serveTerminal/, 'Lite 判定走矩阵');
-  has(/terminalItems: \(\) => \{ const s = sessions\.get\(activeSessionId\); return backstageMatrix\.terminalMenuItems\(s, channelUi\.statusFor\(s\)\); \}/, '「⋯」条目走矩阵');
+  has(/terminalItems: \(\) => \{ const s = sessions\.get\(focusedBackstageSessionId\(\)\); return backstageMatrix\.terminalMenuItems\(s, channelUi\.statusFor\(s\)\); \}/, '「⋯」条目走矩阵');
   has(/backstageMatrix\.backstagePlan\(planSession/, '后台按钮走矩阵');
   has(/if \(session\?\.channelPrimary === 'structured'\) return channelTerminalWritable\(sessionId\);\n\s*return session\?\.runtimeBackend !== 'claude-stream-json';/, '终端键盘：非结构化沿用原规则');
   // 旧试点的 IPC 仍在（行为不变，只是判定收口）

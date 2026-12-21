@@ -1623,5 +1623,10 @@
   "照常显示": "Show normally",
   "隐藏": "Hide",
   "只看": "Showing only",
-  "转成目录失败：{0}": "Couldn't turn into folder: {0}"
+  "转成目录失败：{0}": "Couldn't turn into folder: {0}",
+  "新建目录、图标显示、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例": "New folder, icon display, details, running overview, mark all read, manage pinned sessions, quick archive, legend",
+  "排列方式、图标显示、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例": "Sort, icon display, details, running overview, mark all read, manage pinned sessions, quick archive, legend",
+  "图标显示": "Icon display",
+  "按模型": "By model",
+  "按 Agent": "By agent"
 }

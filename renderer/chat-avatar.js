@@ -11,6 +11,10 @@ const ARTWORK = Object.freeze({
 // 公司 CodeAgent 背后的模型可能是 GLM / DeepSeek / MiniMax（2026-10-13）：按这条回答的模型挑画像，
 // 这几张随 CodeAgent 一起发行（公司版 target.json 不丢它们）。
 const CODEAGENT_MODEL_ARTWORK = Object.freeze({ glm: 'glm', deepseek: 'deepseek', minimax: 'minimax', qwen: 'qwen' });
+// 会话栏「⋯ → 图标显示」选「按 Agent」时（12-21），CodeAgent 会话的聊天头像也用 CodeAgent 自己的图标；按模型维持人物画像。
+const CODEAGENT_LOGO_SRC = 'assets/ai-logos/codeagent.svg';
+const ICON_MODE_KEY = 'hubSidebarIconMode';
+const iconByAgent = () => { try { return globalThis.localStorage?.getItem(ICON_MODE_KEY) === 'agent'; } catch { return false; } };
 const USER_AVATAR_SRC = '../claude-wx.ico';
 const ASSISTANT_AVATAR_SRC = 'assets/assistant/penguin.png';
 
@@ -24,6 +28,7 @@ function makeChatAvatarSrc({ allowedKinds, kindAllowed }) {
     const raw = String(kind || '').toLowerCase().replace(/-resume$/, '');
     const family = canonicalAiKind(raw);
     if (family === 'codeagent') {
+      if (iconByAgent()) return CODEAGENT_LOGO_SRC;
       const modelFamily = require('../core/codeagent-models').modelFamily(model);
       if (CODEAGENT_MODEL_ARTWORK[modelFamily]) return artworkSrc(CODEAGENT_MODEL_ARTWORK[modelFamily]);
     }
@@ -34,5 +39,12 @@ function makeChatAvatarSrc({ allowedKinds, kindAllowed }) {
 }
 
 const chatAvatarSrc = makeChatAvatarSrc(require('../core/distribution'));
+// 切换图标显示后，已经画好的聊天头像就地换图（不用等重绘）。
+function refreshChatAvatars(doc) {
+  for (const img of doc?.querySelectorAll?.('img[data-av-kind]') || []) {
+    const src = chatAvatarSrc(img.dataset.avKind, { model: img.dataset.avModel || '' });
+    if (src && img.getAttribute('src') !== src) img.setAttribute('src', src);
+  }
+}
 
-module.exports = { chatAvatarSrc, makeChatAvatarSrc, USER_AVATAR_SRC, ASSISTANT_AVATAR_SRC };
+module.exports = { chatAvatarSrc, makeChatAvatarSrc, refreshChatAvatars, USER_AVATAR_SRC, ASSISTANT_AVATAR_SRC, CODEAGENT_LOGO_SRC };

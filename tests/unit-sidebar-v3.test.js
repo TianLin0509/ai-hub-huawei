@@ -208,8 +208,34 @@ test('S2 极简（2026-12-10）：工具行只剩新建目录与「⋯」；「�
   const items = menu.children.filter(n => n.tagName === 'BUTTON');
   const labels = items.map(n => n.textContent);
   // 2026-12-18 方案 A：目录排列下多「按工作目录自动归拢」与「已休眠的会话」三选一
-  assert.deepEqual(labels, ['按目录排列', '按时间排列', '按工作目录自动归拢', '收起成一行', '照常显示', '隐藏', '详细信息', '在跑一览', '全部已读', '置顶管理', '图例']);
+  assert.deepEqual(labels, ['按目录排列', '按时间排列', '按工作目录自动归拢', '收起成一行', '照常显示', '隐藏', '按模型', '按 Agent', '详细信息', '在跑一览', '全部已读', '置顶管理', '图例']);
   assert.equal(items[0]['aria-checked'], 'true'); assert.match(items[0].className, /checked/);
   items[1].emit('click', { preventDefault() {}, stopPropagation() {} });
   assert.equal(h.storage.get('hubSidebarGroupMode'), 'time', '选「按时间排列」后记在本机');
+});
+
+test('图标显示（2026-12-21）：同一个侧栏里点「按 Agent」/「按模型」，已画好的行立即换图标（列表缓存要把模式算进去）', async () => {
+  const sessions = new Map([['g1', base('g1', { currentModel: { id: 'GLM-5.2-WX' } })]]);
+  // 归档入口已画上（真实界面就是这样），列表才会走「没变化就不重画」的缓存路径
+  const archive = el(); Object.defineProperty(archive, 'firstChild', { get: () => archive.children[0] || null });
+  const h = v3(sessions, { sidebarS2: true, markAllSessionsRead() {}, getArchiveHost: () => archive });
+  const body = el('body');
+  Object.assign(h.document, { body, defaultView: { innerWidth: 1440, innerHeight: 900, setTimeout() {} }, removeEventListener() {},
+    createElement: tag => Object.assign(el(tag), { querySelector: () => null, remove() {}, offsetWidth: 210, offsetHeight: 200 }) });
+  await h.folders.refresh();
+  const logo = () => /class="sl-kind ai-logo logo-([\w-]+)"/.exec(html(row(h.root, 'g1')))?.[1];
+  const pick = label => {
+    const tools = find(h.root, n => n.dataset.sidebarRenderKey === 'folder-tools');
+    const btn = { getBoundingClientRect: () => ({ right: 300, bottom: 40 }) };
+    tools.emit('click', { target: { closest: sel => (sel === '[data-s2-tool="more"]' ? btn : null) }, preventDefault() {}, stopPropagation() {} });
+    const menu = body.children.filter(n => n.id === 'sidebar-s2-menu').pop();
+    menu.children.find(n => n.tagName === 'BUTTON' && n.textContent === label).emit('click', { preventDefault() {}, stopPropagation() {} });
+  };
+  assert.equal(logo(), 'codeagent-glm', '默认按模型：GLM 会话还是原 GLM 图标');
+  pick('按 Agent');
+  assert.equal(h.storage.get('hubSidebarIconMode'), 'agent');
+  assert.equal(logo(), 'codeagent', '点了立即换成 CodeAgent 图标，不用等别的变化');
+  pick('按模型');
+  assert.equal(h.storage.get('hubSidebarIconMode'), 'model');
+  assert.equal(logo(), 'codeagent-glm', '切回也立即生效');
 });

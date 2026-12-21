@@ -81,6 +81,28 @@ async function run() {
     assert.equal(failed.status,'attention');
     assert.ok(failed.layout.structure.includes('main>article>p'));
     assert.doesNotMatch(JSON.stringify(failed.layout),/正文|Gemini|模型|let a/);
+    await setup('<user-query>'+prompt+'</user-query>'
+      + '<response-container data-status="completed">正文<model-thoughts>隐藏</model-thoughts><button>复制</button></response-container>'
+      + '<div data-message-role="assistant" style="height:10px"> &nbsp; </div>'
+      + '<article aria-label="Gemini" style="height:10px"></article>');
+    assert.equal((await call('YZ_REREAD')).ok,true);
+    const direct=(await events(9200)).at(-1);
+    assert.equal(direct.status,'done');
+    assert.equal(direct.text,'正文');
+    console.log('direct text, empty role and accessible slots ok');
+    await setup('<section><response-container>前轮</response-container><message-actions><button aria-label="Copy">复制</button></message-actions></section>'
+      + '<user-query>'+prompt+'</user-query><section id="current"><response-container>未完</response-container></section>');
+    assert.equal((await call('YZ_REREAD')).ok,true);
+    assert.ok(!(await events(9200)).some(e=>e.status==='done'));
+    await page.evaluate(()=>{
+      document.querySelector('#current response-container').textContent='补齐后的回答';
+      document.querySelector('#current').insertAdjacentHTML('beforeend','<message-actions><button aria-label="Copy">复制</button></message-actions>');
+    });
+    await events(100);
+    const completed=(await events(3100)).at(-1);
+    assert.equal(completed?.status,'done');
+    assert.equal(completed.text,'补齐后的回答');
+    console.log('prior toolbar ignored, current sibling toolbar accepted');
     await setup('<user-query>'+prompt+'</user-query><model-response data-status="completed">思考中</model-response>');
     await call('YZ_REREAD');
     assert.ok(!(await events(14000)).some(e=>e.status==='done' || e.text));

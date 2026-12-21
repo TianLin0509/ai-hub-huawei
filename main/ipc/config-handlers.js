@@ -161,6 +161,7 @@ function toEditableConfig(config) {
     cardFontSize: normalizeCardFontSize(config.cardFontSize),
     cardFontFamily: normalizeCardFontFamily(config.cardFontFamily),
     cardOpenAt: require('../../core/card-display-config').normalizeCardOpenAt(config.cardOpenAt),
+    cardSelectionAsk: require('../../core/card-display-config').normalizeCardSelectionAsk(config.cardSelectionAsk),
     notificationEnabled: notifications.enabled,
     notificationIncludePreview: notifications.includePreview,
     notificationNotifyGroupChats: notifications.notifyGroupChats,
@@ -431,6 +432,8 @@ function buildConfigJsonUpdate(existing, newConfig) {
         : normalizeCardFontFamily(existing.ui?.card_font_family),
       card_open_at: require('../../core/card-display-config').normalizeCardOpenAt(
         H('cardOpenAt') ? newConfig.cardOpenAt : existing.ui?.card_open_at),
+      card_selection_ask: require('../../core/card-display-config').normalizeCardSelectionAsk(
+        H('cardSelectionAsk') ? newConfig.cardSelectionAsk : existing.ui?.card_selection_ask),
     },
     ...(hasNotificationUpdate ? {
       notifications: buildNotificationJsonUpdate(existing.notifications, newConfig, H),

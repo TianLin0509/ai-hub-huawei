@@ -48,6 +48,7 @@ const TARGETS = [
   ['theme','cfg-boot-splash-frequency','启动动画',['开场动画','关闭动画']],
   ['display','cfg-composer-enter','回车键',['回车换行','回车发送','换行','误发','enter']],
   ['display','cfg-card-open-at-question','打开时定位到最新提问'],
+  ['display','cfg-card-selection-ask','卡片选中文字后浮出问一下'],
   ['display','cfg-session-details-usage','会话目录显示 Token 用量'],
   ['display','cfg-skill-market','使用新版技能与 MCP 市场',['技能市场','MCP 市场','旧版市场'],'开启后可按工具筛选技能和 MCP，关闭后切回旧版市场。'],
   ['files','cfg-workspace-root','新建会话默认工作目录',['工作目录','项目目录','会话目录']],

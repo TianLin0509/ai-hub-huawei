@@ -49,6 +49,8 @@ test('不能问的情况各有人话原因：原生后端、终端没开、旧�
     shell: { kind: 'powershell', cwd } },
   entries: { native: { pty: {} }, closed: { pty: {}, confirmedExit: {} }, old: { pty: {} }, fresh: { pty: {}, askAsideEnv: env }, nohist: { pty: {}, askAsideEnv: env } } });
   assert.match(svc.support('native').reason, /只支持 Claude Code 终端会话/);
+  assert.equal(svc.support('native').unsupportedKind, true, '卡片方式会话一直问不了：卡片划词据此不浮出');
+  assert.equal(svc.support('closed').unsupportedKind, undefined, '终端没在运行只是暂时不能问');
   assert.match(svc.support('closed').reason, /Codex 终端没在运行/);
   assert.match(svc.support('old').reason, /旧版 Hub 打开的/);
   assert.match(svc.support('fresh').reason, /还没聊过/);

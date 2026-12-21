@@ -297,6 +297,12 @@ function createSessionListRenderer(options = {}) {
   const setGroupedOpen = value => { groupedOpen = !!value; savePreference(GROUPED_KEY, String(groupedOpen)); };
   // 会话按「目录」还是按「时间」排（2026-12-08）：二选一，记在本机；时间模式按「1 小时内 / 今天 / 3 天内 / 更早」分段。
   const GROUP_MODE_KEY = 'hubSidebarGroupMode';
+  // 会话栏图标显示方式（12-21）：按模型（默认，原样）/ 按 Agent（每个会话显示它用的 CLI 本身的图标）。记在本机，即时生效。
+  const ICON_MODE_KEY = 'hubSidebarIconMode';
+  // 聊天区头像跟着换（CodeAgent 会话按 Agent 时用新图标）；聊天区不在时什么也不做。
+  const refreshChatAvatars = () => { try { require('./chat-avatar').refreshChatAvatars(doc); } catch { /* 侧栏照常 */ } };
+  let _iconByAgent = false;
+  try { _iconByAgent = storage.getItem(ICON_MODE_KEY) === 'agent'; } catch {}
   let groupMode = 'folder';
   // 「目录」视图按工作目录自动归组（2026-12-18，12-17 定方案 A）：手建目录照旧在前，未分类的会话按工作目录自动成组；
   // 休眠的会话每组收成一行「休眠 N」，整组都休眠的合并到底部一行。两项都在「⋯」菜单里改，记在本机。
@@ -379,7 +385,7 @@ function createSessionListRenderer(options = {}) {
     if (!host) return null;
     const mb = (mode, label, tip) => '<button type="button" data-sidebar-group-mode="' + mode + '" data-sidebar-control="group-mode:' + mode + '" aria-pressed="' + (currentMode === mode) + '" title="' + tip + '">' + label + '</button>';
     const html = '<span class="s2-segctl" role="group" aria-label="会话排列方式">' + mb('folder', '目录', '按目录分组排列会话') + mb('time', '时间', SEG_TIME_TIP) + '</span>'
-      + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="新建目录、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>';
+      + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="新建目录、图标显示、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>';
     // 模式不变就不碰 DOM（innerHTML 序列化后与源串永不相等，每次渲染重建会吞点击、丢焦点）。
     if (host.dataset.s2Mode === currentMode && host.firstChild) return host;
     host.innerHTML = html;
@@ -705,10 +711,10 @@ function toggleMeetingExpand(meetingId) {
 function _logoKind(kind, modelId = '') {
   const k = String(kind || '').replace(/-resume$/, '');
   if (k.startsWith('deepseek')) return 'deepseek'; // deepseek-legacy 复用 DS 图标
-  // 公司 CodeAgent 背后可能是 DeepSeek / MiniMax / GLM：按模型挑图标，GLM 和认不出的沿用 CodeAgent 图标。
+  // 公司 CodeAgent 背后可能是 DeepSeek / MiniMax / GLM：按模型挑图标，GLM 和认不出的沿用原来的 GLM（Z.ai）图标。
   if (k === 'codeagent') {
     const family = require('../core/codeagent-models').modelFamily(modelId);
-    return ['deepseek', 'minimax', 'qwen'].includes(family) ? family : 'codeagent';
+    return ['deepseek', 'minimax', 'qwen'].includes(family) ? family : 'codeagent-glm';
   }
   if (k === 'powershell' || isAiKind(k)) return k;
   return '';
@@ -720,8 +726,14 @@ function _logoKind(kind, modelId = '') {
 //   扫列表时真正要一眼分辨的只是"哪家 CLI"，具体型号是二级信息 → 退到 tooltip
 //   （会话行的无障碍标签也包含完整 displayName）。
 //   拿不到图标的 kind 回落成原来的文字列，避免这一列直接消失。
+// 按 Agent：只看是哪个 CLI（Claude Code、Codex、CodeAgent、Antigravity…），不看背后的模型和公司线路。
+function _agentLogoKind(kind) {
+  const k = String(kind || '').replace(/-resume$/, '');
+  if (k.startsWith('deepseek')) return 'deepseek';
+  return k === 'powershell' || isAiKind(k) ? k : '';
+}
 function _sessionKindHtml(kind, modelTxt, state = 'idle', stateTip = '', modelId = '', targetSessionId = '', account = null, logoOverride = '') {
-  const k = logoOverride || _logoKind(kind, modelId);
+  const k = _iconByAgent ? _agentLogoKind(kind) : logoOverride || _logoKind(kind, modelId);
   if (!k) return `<span class="sl-model">${escapeHtml(modelTxt || '')}</span>`;
   const baseKind = String(kind || '').replace(/-resume$/, '');
   const labelKind = baseKind === 'codeagent' ? 'codeagent' : logoOverride ? baseKind : k;
@@ -1516,6 +1528,8 @@ sessionListEl.addEventListener('keydown', event => {
       [...collapsedSections], [...collapsedDetailsMeetings], [..._expandedMeetings], assistantOn, backgroundOpen, sidebarFolders?.signature(), [...expandedFolders], featurePageIndex, groupMode, groupMode === 'time' ? new Date(renderNow).toDateString() : '', groupedOpen, radarFilter, radarHits ? radarHits.map(x => x.id) : null]);
     // S2 多选变了也要重画（多选的行带 s2-multi）。
     context += JSON.stringify(s2Multi);
+    // 图标显示（按模型 / 按 Agent）换了，已画好的行也要换图标。
+    context += _iconByAgent ? '|icon:agent' : '|icon:model';
     // 自动归组：开关、休眠显示方式、组的收起 / 只看 / 展开休眠，以及各会话的工作目录（换目录就换组）。
     context += JSON.stringify([autoGroupOn, dormantMode, autoFocus, dormantGroupsOpen, [...collapsedAuto], [...expandedDormant], autoGrouper.signature(),
       groupMode !== 'time' && autoGroupOn ? [...sections.failed, ...sections.active, ...sections.today].map(item => item._isMeeting ? item._meeting?.workspace : item.cwd) : null]);
@@ -2394,7 +2408,7 @@ sessionListEl.addEventListener('keydown', event => {
         : s2 ? '<span class="sidebar-folder-tools-r">'
         + (runningCount ? '<button type="button" class="s2-link" data-s2-tool="board" data-sidebar-control="s2-board" title="' + escapeHtml(runTitle) + '">' + '一览' + ' <b>' + runningCount + '</b></button>' : '')
         + (byTime ? '' : '<button type="button" class="sidebar-icon-btn" data-folder-create aria-label="' + NEW_FOLDER_LABEL + '" title="' + NEW_FOLDER_TIP + '"' + (sidebarFolders.error() ? ' disabled' : '') + '><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5h4l1.2 1.3H14V12.5H2zM8 7.5v3M6.5 9h3"/></svg></button>')
-        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
+        + '<button type="button" class="sidebar-icon-btn s2-more" data-s2-tool="more" data-sidebar-control="s2-more" aria-haspopup="menu" aria-label="更多" title="排列方式、图标显示、详细信息、在跑一览、全部已读、置顶管理、一键归档、图例"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg></button>'
         + '</span>'
         : '<span class="sidebar-group-mode" role="group" aria-label="会话排列方式">'
         + modeBtn('folder', '目录', '按目录分组排列会话') + modeBtn('time', '时间', SEG_TIME_TIP) + '</span>'
@@ -2436,8 +2450,10 @@ sessionListEl.addEventListener('keydown', event => {
             ...[['collapse', '收起成一行'], ['show', '照常显示'], ['hide', '隐藏']].map(([mode, label]) => ({ label, checked: dormantMode === mode, control: 'dormant-mode:' + mode,
               onClick: () => { dormantMode = mode; savePreference(DORMANT_MODE_KEY, mode); renderSessionList(); } })),
           ] : []),
-          // 「查看」小标题：前面有排列方式或休眠设置时才需要分隔（原版只在排列方式后面出现）
-          ...(!inSeg || groupMode !== 'time' ? [{ group: '查看' }] : []),
+          { group: '图标显示' },
+          ...[[false, '按模型'], [true, '按 Agent']].map(([agent, label]) => ({ label, checked: _iconByAgent === agent, control: 'icon-mode:' + (agent ? 'agent' : 'model'),
+            onClick: () => { _iconByAgent = agent; savePreference(ICON_MODE_KEY, agent ? 'agent' : 'model'); renderSessionList(); refreshChatAvatars(); } })),
+          { group: '查看' },
           { label: '详细信息', checked: !!detailsEnabled, control: 'details', onClick: () => detailsButton?.click() },
           { label: '在跑一览', control: 's2-board', onClick: () => doc.getElementById?.('btn-running-overview')?.click() },
           ...(hasUnread ? [{ label: '全部已读', control: 's2-read', onClick: () => markAllSessionsRead?.() }] : []),

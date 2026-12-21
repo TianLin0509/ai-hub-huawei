@@ -12,6 +12,35 @@ const SUGGESTIONS = ['现在卡在哪？', '为什么这么做？', '还要多�
 const ENGINE_WAIT = { codeagent: '30–60 秒', claude: '10–30 秒', codex: '10–40 秒', dsh: '几秒' };
 const waitText = engine => ENGINE_WAIT[engine] || ENGINE_WAIT.codeagent;
 const ASK_KIND = /^(?:codeagent|claude|codex|deepseek-acp)(?:-resume)?$/;
+// 卡片划词问一下（2026-12-21）：选中的文字作为引用随问题一起发。引用的格式固定，历史记录里据此把引用和问题分开显示。
+const QUOTE_HEAD = '引用卡片里的这段：\n「';
+const QUOTE_TAIL = '」\n\n';
+const QUOTE_MAX = 3000;
+const QUOTE_CUT_NOTE = '…（引用过长，后面已省略）';
+const DEFAULT_QUOTE_QUESTION = '解释一下这段';
+// 服务端拒收控制字符（main/ask-aside/service.js），保留换行与制表符。
+const cleanQuote = text => String(text || '').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').replace(/^\n+|\s+$/g, '');
+const MAX_QUESTION = 8000; // 与 main/ask-aside/service.js 一致，按 UTF-16 长度算
+function composeQuoteQuestion(quote, question) {
+  let q = cleanQuote(quote);
+  const ask = String(question || '').trim() || DEFAULT_QUOTE_QUESTION;
+  // 引用最多 3000 字，且拼好后的整题不超过服务端上限；截在完整字符上并注明。
+  const budget = MAX_QUESTION - QUOTE_HEAD.length - QUOTE_TAIL.length - ask.length - QUOTE_CUT_NOTE.length;
+  const chars = Array.from(q);
+  if (chars.length > QUOTE_MAX || q.length + QUOTE_HEAD.length + QUOTE_TAIL.length + ask.length > MAX_QUESTION) {
+    let kept = chars.slice(0, QUOTE_MAX).join('');
+    while (kept.length > budget) kept = Array.from(kept).slice(0, -Math.max(1, Math.ceil((kept.length - budget) / 2))).join('');
+    q = kept + QUOTE_CUT_NOTE;
+  }
+  return q ? `${QUOTE_HEAD}${q}${QUOTE_TAIL}${ask}` : ask;
+}
+function splitQuoteQuestion(text) {
+  const s = String(text || '');
+  if (!s.startsWith(QUOTE_HEAD)) return null;
+  const end = s.lastIndexOf(QUOTE_TAIL);
+  if (end < QUOTE_HEAD.length) return null;
+  return { quote: s.slice(QUOTE_HEAD.length, end), question: s.slice(end + QUOTE_TAIL.length) };
+}
 
 const pad2 = n => String(n).padStart(2, '0');
 function clock(iso) { const d = new Date(iso); return Number.isNaN(d.getTime()) ? '' : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; }
@@ -43,11 +72,30 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   const foot = el('footer', 'ask-f'); const box = el('div', 'ask-in');
   const input = el('textarea'); input.rows = 2; input.maxLength = 4000; input.placeholder = '问进展、原因或当前判断…'; input.setAttribute('aria-label', '问一下的问题');
   const row = el('div', 'row'); const hint = el('span'); const send = el('button', 'btn btn-pri btn-sm', '提问'); send.type = 'button';
-  row.append(hint, send); box.append(input, row); foot.append(box);
+  row.append(hint, send); box.append(input, row);
+  // 引用条：从卡片划词带进来的文字，显示在输入框上方，✕ 去掉。
+  const quoteBar = el('div', 'ask-quote'); quoteBar.hidden = true;
+  const quoteMain = el('div', 'ask-quote-main'); const quoteText = el('div', 'ask-quote-text');
+  quoteMain.append(el('div', 'ask-quote-label', '引用卡片里选中的文字'), quoteText);
+  const quoteClose = el('button', 'icon-btn ask-quote-x'); quoteClose.type = 'button'; quoteClose.title = '去掉引用'; quoteClose.setAttribute('aria-label', '去掉引用'); quoteClose.append(icon('x'));
+  quoteBar.append(quoteMain, quoteClose);
+  foot.append(quoteBar, box);
   drawer.append(head, body, foot);
   document.body.appendChild(drawer);
 
   let sessionId = null, state = null, requestVersion = 0, capabilityVersion = 0, sending = false, timer = null, panelObserver = null;
+  let quote = '';
+  // 失败回填的那份草稿：用户没改过时，重试成功或忽略该项才清掉它；改过就不动（审查第 1 轮）。
+  let refillDraft = null;
+  let askError = '';
+  const draftUnchanged = id => !!refillDraft && refillDraft.id === id && refillDraft.quote === quote && refillDraft.text === input.value;
+  // 最近一次能力检查：卡片方式的 Claude Code / Codex 会话一直问不了（服务端 unsupportedKind），卡片划词就不浮出。
+  let lastSupport = { sessionId: null, unsupportedKind: false };
+  function setQuote(text) {
+    quote = cleanQuote(text);
+    quoteBar.hidden = !quote; quoteText.textContent = quote; quoteText.title = quote;
+    input.placeholder = quote ? `补一句想问的（不填就问「${DEFAULT_QUOTE_QUESTION}」）` : '问进展、原因或当前判断…';
+  }
   // 看到底部时保持贴底：新回答、窗口变矮后最新一条都不被挤出视野；用户往上翻看旧问答时不打扰。
   let stick = true;
   const atBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight < 40;
@@ -116,7 +164,10 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   }
   function renderItem(item, { fold, queuePos }) {
     const qa = el('div', 'ask-qa' + (fold ? ' is-fold' : '')); qa.dataset.id = item.id; qa.dataset.status = item.status;
-    const q = el('div', 'ask-q'); q.append(el('p', '', item.q)); qa.append(q);
+    const q = el('div', 'ask-q'); const parts = splitQuoteQuestion(item.q);
+    if (parts) { const cite = el('blockquote', 'ask-q-quote', parts.quote); cite.title = parts.quote; q.append(cite, el('p', '', parts.question)); }
+    else q.append(el('p', '', item.q));
+    qa.append(q);
     if (item.status === 'queued') {
       qa.append(waitBlock({ thinking: false, title: queuePos > 1 ? `正在排队，前面还有 ${queuePos - 1} 个问题` : '正在排队，马上开始', small: '前面的问题答完后自动开始' }));
     } else if (item.status === 'running') {
@@ -156,11 +207,12 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
     const items = state?.items || [];
     const busy = items.some(item => item.status === 'queued' || item.status === 'running');
     const blocked = state && state.supported === false;
-    hint.className = blocked ? 'warn' : '';
+    // 提问被拒（没入队）的原因留到用户改稿、再次提交或切会话，别的推送重画页脚时不冲掉（审查第 2 轮）。
+    hint.className = blocked || askError ? 'warn' : '';
     const keyHint = enterMode() === 'newline' ? 'Ctrl+Enter 发送' : 'Enter 发送，Shift+Enter 换行';
-    hint.textContent = blocked ? (state.reason || '这个会话暂时不能问') : busy ? '这条答完前再问，会排在后面' : `通常 ${waitText(state?.engine)} · ${keyHint}`;
+    hint.textContent = blocked ? (state.reason || '这个会话暂时不能问') : askError ? askError : busy ? '这条答完前再问，会排在后面' : `通常 ${waitText(state?.engine)} · ${keyHint}`;
     hint.title = hint.textContent;
-    send.disabled = sending || blocked || !input.value.trim();
+    send.disabled = sending || blocked || !(input.value.trim() || quote);
   }
 
   function paint(data) {
@@ -175,7 +227,12 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       const was = prev.get(item.id);
       if (item.status === 'error' && watching.has(item.id) && (was === 'queued' || was === 'running')) {
         watching.delete(item.id);
-        if (!item.cancelled && !input.value.trim()) { input.value = item.q; refilled.add(item.id); }
+        if (!item.cancelled && !input.value.trim() && !quote) {
+          const parts = splitQuoteQuestion(item.q);
+          if (parts) { setQuote(parts.quote); input.value = parts.question === DEFAULT_QUOTE_QUESTION ? '' : parts.question; } else input.value = item.q;
+          refilled.add(item.id);
+          refillDraft = { id: item.id, quote, text: input.value };
+        }
       }
       if (item.status === 'done') watching.delete(item.id);
     }
@@ -221,26 +278,31 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
     const data = await call('list', { sessionId: id });
     if (id === sessionId && version === requestVersion) paint(data);
   }
-  async function ask() {
-    const question = input.value.trim();
+  async function ask(override, retryOf = null) {
+    const typed = override != null ? String(override).trim() : input.value.trim();
+    const withQuote = override == null && !!quote;
+    const question = withQuote ? composeQuoteQuestion(quote, typed) : typed;
     if (sending || !question || !sessionId) return;
-    sending = true; paintFooter();
+    sending = true; askError = ''; paintFooter();
     const id = sessionId;
     try {
       const result = await call('ask', { sessionId: id, question });
       if (id !== sessionId) return;
       if (result?.id) watching.add(result.id);
-      input.value = ''; await refresh();
+      if (override == null) { input.value = ''; if (withQuote) setQuote(''); refillDraft = null; }
+      else if (retryOf && draftUnchanged(retryOf)) { input.value = ''; setQuote(''); refillDraft = null; }
+      await refresh();
     } catch (error) {
-      if (id === sessionId) { hint.className = 'warn'; hint.textContent = error.message; hint.title = error.message; }
+      if (id === sessionId) { askError = error.message; hint.className = 'warn'; hint.textContent = error.message; hint.title = error.message; }
     } finally {
       sending = false;
-      if (id === sessionId) send.disabled = !input.value.trim() || state?.supported === false;
+      // 只更新按钮，不重画提示：失败原因要留到用户再次编辑或提交。
+      if (id === sessionId) send.disabled = !(input.value.trim() || quote) || state?.supported === false;
     }
   }
   function open() {
     const session = getSession(); if (!session) return;
-    if (sessionId !== session.id) { sessionId = session.id; state = null; input.value = ''; expanded.clear(); refilled.clear(); dismissed.clear(); body.replaceChildren(); }
+    if (sessionId !== session.id) { sessionId = session.id; state = null; input.value = ''; setQuote(''); refillDraft = null; askError = ''; expanded.clear(); refilled.clear(); dismissed.clear(); body.replaceChildren(); }
     drawer.hidden = false; button.classList.add('on'); button.setAttribute('aria-pressed', 'true');
     place();
     if (!panelObserver && typeof document.defaultView?.ResizeObserver === 'function') {
@@ -248,13 +310,22 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       if (panel) { panelObserver = new document.defaultView.ResizeObserver(() => { place(); if (stick) toBottom(); }); panelObserver.observe(panel); panelObserver.observe(body); }
     }
     refresh().then(() => input.focus()).catch(error => { hint.className = 'warn'; hint.textContent = error.message; });
+    return true;
+  }
+  // 卡片划词「问一下」：打开抽屉，选中文字作为引用放在输入框上方，光标停在输入框；不填问题也能直接发。
+  function openWithQuote(text) {
+    const value = cleanQuote(text);
+    if (!value || !getSession()) return false;
+    open(); setQuote(value); paintFooter();
+    try { input.focus(); } catch {}
+    return true;
   }
   function hide() { drawer.hidden = true; setReserve(null, 0); button.classList.remove('on'); button.setAttribute('aria-pressed', 'false'); syncTimer(false); }
 
   button.onclick = () => (drawer.hidden ? open() : hide());
   close.onclick = hide;
   send.onclick = () => { void ask(); };
-  input.addEventListener('input', paintFooter);
+  input.addEventListener('input', () => { askError = ''; paintFooter(); });
   input.addEventListener('keydown', event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (enterKey ? enterKey.isSendKey(event, enterMode()) : (event.key === 'Enter' && !event.shiftKey)) {
@@ -262,6 +333,7 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       if (!send.disabled) void ask();
     }
   });
+  quoteClose.onclick = () => { setQuote(''); paintFooter(); input.focus(); };
   input.addEventListener('focus', () => box.classList.add('is-focus'));
   input.addEventListener('blur', () => box.classList.remove('is-focus'));
   drawer.addEventListener('keydown', event => { if (event.key === 'Escape') { event.stopPropagation(); hide(); } });
@@ -270,10 +342,17 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
     if (action) {
       const item = state?.items.find(item => item.id === action.dataset.id);
       if (!item) return;
-      if (action.dataset.askAction === 'retry') { input.value = item.q; void ask(); }
+      if (action.dataset.askAction === 'retry') {
+        // 重试原样重发这一条；重新入队后，失败时放回输入框且没改过的草稿随之清掉，免得再发一遍。
+        void ask(item.q, item.id);
+      }
       else if (action.dataset.askAction === 'dismiss') {
-        dismissed.add(item.id); refilled.delete(item.id);
-        if (input.value.trim() === item.q) input.value = '';
+        dismissed.add(item.id);
+        // 有引用时输入框里的字是新引用下的追问，不按旧问题原文清（审查第 2 轮）。
+        if (!quote && input.value.trim() === item.q) input.value = '';
+        else if (draftUnchanged(item.id)) { setQuote(''); input.value = ''; }
+        if (refillDraft?.id === item.id) refillDraft = null;
+        refilled.delete(item.id);
         paint(state);
       }
       else {
@@ -297,7 +376,10 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
   });
 
   return {
-    button, drawer, open, hide,
+    button, drawer, open, hide, openWithQuote,
+    currentSessionId: () => getSession()?.id ?? null,
+    // 卡片划词用：当前会话是否「一直问不了」（不是暂时不能问）。
+    quoteBlocked() { const id = getSession()?.id ?? null; return !!id && lastSupport.sessionId === id && lastSupport.unsupportedKind; },
     sync(visible) {
       const session = getSession();
       const area = document.getElementById('toolbar-actions');
@@ -312,6 +394,7 @@ function createAskAsideUi({ document, ipcRenderer, getSession, getTitle = s => s
       const version = ++capabilityVersion;
       void call('support', { sessionId: session.id }).then(result => {
         if (version !== capabilityVersion || getSession()?.id !== session.id) return;
+        lastSupport = { sessionId: session.id, unsupportedKind: !!result.unsupportedKind };
         // 按钮不禁用：能力会随会话进展变化（第一轮落盘后才能问），打开抽屉后底部写原因并自动复查。
         button.title = result.supported ? '问一下：基于这个会话的上下文另开后台回答，不打断会话' : `问一下：${result.reason}`;
       }).catch(error => { if (version === capabilityVersion) button.title = `问一下：${error.message}`; });
@@ -338,4 +421,4 @@ function mountAskAsideUi(win = typeof window !== 'undefined' ? window : null) {
   ui.sync(visible()); win.__askAsideUi = ui; return ui;
 }
 
-module.exports = { createAskAsideUi, mountAskAsideUi, answerBlocks, elapsed };
+module.exports = { createAskAsideUi, mountAskAsideUi, answerBlocks, elapsed, composeQuoteQuestion, splitQuoteQuestion, DEFAULT_QUOTE_QUESTION };

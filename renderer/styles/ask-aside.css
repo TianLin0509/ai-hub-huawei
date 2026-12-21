@@ -118,3 +118,14 @@
 @media (max-width:1360px){
   .ask{width:400px}
 }
+
+/* 卡片划词问一下（2026-12-21）：输入框上方的引用条，历史问题里的引用块 */
+.ask-quote{display:flex;align-items:flex-start;gap:8px;margin-bottom:8px;padding:6px 6px 6px 10px;border-left:3px solid var(--hw-brand);border-radius:var(--hw-r-xs);background:var(--hw-brand-soft)}
+.ask-quote[hidden]{display:none}
+.ask-quote-main{flex:1;min-width:0}
+.ask-quote-label{font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+.ask-quote-text{font-size:var(--hw-fs-13);line-height:1.5;color:var(--hw-text-1);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
+.ask .ask-quote-x{width:24px;height:24px}
+.ask .ask-quote-x svg{width:14px;height:14px}
+.ask-q:has(.ask-q-quote){flex-direction:column;align-items:flex-end;gap:4px}
+.ask-q-quote{max-width:86%;margin:0;padding:4px 10px;border-left:3px solid var(--hw-brand);color:var(--hw-text-2);font-size:var(--hw-fs-12);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
