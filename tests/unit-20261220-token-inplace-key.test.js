@@ -66,14 +66,14 @@ test('回归：Token 页「添加 API Key」走就地弹窗，不再调用启动
   }
 });
 
-test('弹窗模式：只留添加来源，地址已预填部门网关；只粘 Key 点一次验证即保存、关窗并回调', async () => {
-  const t = setup();
-  await t.view.open(); await settle();
+test('统一窗口从「添加 API Key」进入：地址已预填部门网关；只粘 Key 点一次验证即保存、关窗并回调', async () => {
+  const t = setup({ extra: { closeOnSave: () => true } });
+  await t.view.open({ focus: 'add' }); await settle();
   const html = t.host.innerHTML;
   assert.match(html, /data-cn-mode="dialog"/);
-  assert.match(html, /<h2>添加 API Key<\/h2>/);
+  assert.match(html, /<h2>连接管理<\/h2>/);
   assert.match(html, /data-cn="back"[^>]*>关闭/);
-  assert.doesNotMatch(html, /返回新建会话|打开 Token 页|免费模型（W3 身份认证）/);
+  assert.doesNotMatch(html, /返回新建会话|打开 Token 页|原表单/);
   assert.doesNotMatch(html, /data-cn="gateway"/, '已是部门网关地址，不再显示「使用部门模型网关」');
   assert.equal(t.view._state.paste.url, DEFAULT_BASE_URL);
   t.input('key', KEY);
@@ -87,12 +87,10 @@ test('弹窗模式：只留添加来源，地址已预填部门网关；只粘 K
   assert.ok(!t.toasts.join().includes(KEY), '提示里不出现钥匙');
 });
 
-test('弹窗模式：关闭按钮收起并回调；「原表单」走 openAdvanced 不跳页', async () => {
-  const opened = [];
-  const t = setup({ extra: { openAdvanced: () => { opened.push(1); return true; } } });
+test('统一窗口：没有「原表单」按钮；关闭按钮收起并回调', async () => {
+  const t = setup();
   await t.view.open(); await settle();
-  t.click('advanced');
-  assert.equal(opened.length, 1);
+  assert.doesNotMatch(t.host.innerHTML, /data-cn="advanced"|原表单/);
   t.click('back');
   assert.equal(t.backs.length, 1);
   assert.equal(t.view.isOpen, false);
@@ -204,7 +202,7 @@ test('conn-dialog：在当前页弹出模态窗，不调用启动中心；Esc �
   assert.equal(isOpen(), true);
   assert.equal(launched, 0, '没有跳启动中心');
   const host = dialog.querySelector('[data-conn-dialog-host]');
-  assert.match(host.innerHTML, /添加 API Key/);
+  assert.match(host.innerHTML, /<h2>连接管理<\/h2>/);
   dialog.fire('cancel');
   assert.equal(dialog.open, false);
   assert.equal(v1.isOpen, false);
@@ -243,6 +241,7 @@ test('弹窗不对已存来源做静默探测；地址改离网关时「使用�
   const t = setup({ handlers: { 'api-gateway:get': { ok: true, gateway: { keySet: true, baseURL: GW }, sources: src }, 'api-sources:list': { ok: true, sources: src }, 'api-gateway:test': { ok: true, models: ['m'] } } });
   await t.view.open(); await settle();
   assert.equal(t.ipc.count('api-gateway:test'), 0);
+  t.click('add-open'); // 已有来源时添加表单先收成一行
   assert.doesNotMatch(t.host.innerHTML, /data-cn="gateway"/);
   t.input('url', 'https://own.example.invalid/v1');
   assert.match(t.host.innerHTML, /data-cn="gateway"/);

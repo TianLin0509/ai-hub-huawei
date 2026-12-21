@@ -55,7 +55,8 @@ async function main() {
     [pathKey]: [fakeBin, system, path.join(system, 'WindowsPowerShell', 'v1.0')].join(';'),
     CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
     // 测试机的用户级环境变量可能指向真实的 CodeAgent 配置目录（其他任务会写入），干净机器不能继承它。
-    CODEAGENT3_CONFIG_DIR: '', AI_HUB_CODEAGENT_CONFIG_DIR: '',
+    CODEAGENT3_CONFIG_DIR: '', AI_HUB_CODEAGENT_CONFIG_DIR: '', AI_HUB_CODEAGENT_COMMAND: '',
+    AI_HUB_CLI_TOOLS_DIR: path.join(root, 'tools'),
   };
   for (const provider of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) env[`HUB_SESSION_SEARCH_${provider}_ROOTS`] = path.join(root, 'empty');
   const report = { checks: [], packaged, providerNetworkTested: false, root };
@@ -168,6 +169,11 @@ async function main() {
         await until('document.getElementById("new-session-submit").textContent === "查看安装说明" && document.getElementById("new-session-codeagent-account-note").textContent.includes("未安装")', 'missing installation is shown before creation');
         await click('#new-session-submit');
         await until('document.querySelector("#codeagent-install-guide")?.open', 'bundled install guide opens inside Hub');
+        // 打开说明会再扫安装位置。等这次扫描给出结果，避免账号页只读到扫描前的旧状态。
+        const scanStart = Date.now();
+        await until(`document.querySelector('#codeagent-install-guide [role=status]')?.textContent.includes('没找到 CodeAgent')`,
+          'installation scan confirms missing CodeAgent in the clean home', 60000);
+        report.installScanWaitMs = Date.now() - scanStart;
         assert.equal(await cdp.eval('sessions.size'), 0);
         await shot('02-company-missing-cli-guidance');
         await click('#codeagent-install-guide .company-api-close');
@@ -175,10 +181,15 @@ async function main() {
         await until('!document.querySelector("#codeagent-install-guide") && document.getElementById("new-session-submit").getBoundingClientRect().width > 0', 'guide closes, launch form stays');
         await click('#new-session-close');
         await until('!document.getElementById("new-session-submit").getBoundingClientRect().width', 'launch form is closed');
+        const accountsStart = Date.now();
         await click('#btn-rail-accounts');
-        await until('!document.getElementById("codeagent-accounts-page")?.hidden && !!document.querySelector("[data-ca=install-guide]")', 'standalone company accounts page opens with installation guidance');
-        // 检测结果可能在账号页打开后稍晚才填入：等到文字出现（上限 15 秒），不在打开瞬间只读一次。
-        await until('document.getElementById("codeagent-accounts-page").textContent.includes("未检测到 CodeAgent")', 'clean machine consistently reports missing installation', 15000);
+        // 提示和安装入口由同一轮渲染生成，必须在可见账号页的同一帧同时成立。
+        await until(`(() => {
+          const page = document.getElementById('codeagent-accounts-page');
+          return !!page && !page.hidden && !!page.querySelector('[data-ca=install-guide]') &&
+            page.textContent.includes('未检测到 CodeAgent');
+        })()`, 'clean company accounts page shows missing CodeAgent and installation guidance', 60000);
+        report.accountsWaitMs = Date.now() - accountsStart;
         assert.ok(await cdp.eval('document.getElementById("account-page").hidden'), 'the home account center stays hidden');
         assert.equal(await cdp.eval('document.querySelectorAll("#codeagent-accounts-page [data-ca=login]:not(:disabled),#codeagent-accounts-page [data-ca=session]:not(:disabled)").length'), 0, 'missing CLI cannot launch login or create sessions');
         await shot('03-company-accounts-empty');

@@ -1,5 +1,12 @@
 'use strict';
 
+// 新旧接口地址是否相同：协议与主机名由 URL 解析统一成小写，路径区分大小写（有的服务路径大小写敏感），只忽略末尾斜杠。
+const ADDRESS_CHANGED_KEY = '接口地址改了，请重新填写 API Key（原来的 Key 不会发往新地址）';
+function sameAddress(a, b) {
+  const norm = v => { const t = String(v || '').trim(); if (!t) return ''; try { const u = new URL(t); return (u.origin + u.pathname).replace(/\/+$/, ''); } catch { return t.replace(/\/+$/, ''); } };
+  return norm(a) === norm(b);
+}
+
 // Company connections are explicit local API settings. Subscription credentials
 // and the parent Hub's environment are not a fallback for an incomplete form.
 const KINDS = Object.freeze(['claude', 'codex', 'deepseek-acp']);
@@ -192,6 +199,8 @@ function withSettings(raw, request = {}) {
     baseURL: request.baseURL?.trim() ? baseUrl(request.baseURL) : '',
     apiKey: optionalText(request.apiKey?.trim() || previous.apiKey, 'API Key'),
     model: optionalText(request.model, '模型名称') };
+  // 改了接口地址就不沿用旧 Key（12-17 规则「改地址清 Key」）：留空保存会把原供应商的 Key 发给新地址，要求重新填写。
+  if (!request.useLocal && !request.apiKey?.trim() && previous.apiKey && sameAddress(previous.baseURL, p.baseURL) === false) throw new Error(ADDRESS_CHANGED_KEY);
   // 模型表：没传就沿用原来的（只改地址或 Key 时不丢）；默认模型没填时取模型表第一个。
   // 走公司模型 / 网关时补填自有接口（previous 为空）：模型表回退读留着的那份，不被清掉（R45-3 审查 P2-3）。
   const list = request.useLocal ? [] : modelList(request.models !== undefined ? request.models : (previous.modelList || currentOwn?.modelList || []), p.model);
@@ -307,4 +316,4 @@ function assertLaunchConfigured(kind, config, opts = {}) {
   if (kind === 'codex') wireApi(config.codexApiWireApi || 'responses');
 }
 
-module.exports = { KINDS, LABELS, baseKind, isCompany, wireApi, baseUrl, optionalText, modelList, settings, withSettings, applyCompanyConfig, assertLaunchConfigured, anyProxy, anyGateway, connection, ownConnection, ownSource, gatewayView };
+module.exports = { sameAddress, ADDRESS_CHANGED_KEY, KINDS, LABELS, baseKind, isCompany, wireApi, baseUrl, optionalText, modelList, settings, withSettings, applyCompanyConfig, assertLaunchConfigured, anyProxy, anyGateway, connection, ownConnection, ownSource, gatewayView };

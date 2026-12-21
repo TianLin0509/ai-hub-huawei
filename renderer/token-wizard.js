@@ -22,7 +22,7 @@ const REASONS = Object.freeze({
   no_sso: '未找到模型网关的 W3 登录入口，网关可能正在维护。',
   create_failed: 'W3 认证已通过，但网关未允许创建令牌。可打开网站手动创建。',
   key_failed: '令牌已创建，但未取到完整 Key。可打开网站复制后粘贴。',
-  needs_login: '本机 Edge 未登录 W3。用 Edge 登录任一 W3 页面后重试。',
+  needs_login: '本机 Edge 未登录 W3。点「登录 W3 并继续」，登录后自动重试。',
   no_edge: '本机未检测到 Edge 浏览器，无法自动认证。可打开网站手动领取。',
   unreachable: '无法连接模型网关（仅限公司内网）。连接公司网络后重试。',
   cooldown: '距离上次尝试不足 1 分钟，请稍后重试。',

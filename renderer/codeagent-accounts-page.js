@@ -30,7 +30,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   document.addEventListener('tool-version-changed', e => { if (e.detail?.tool === 'codeagent') { state.toolChoice = e.detail.summary; void setup.refresh().then(() => refresh()); } });
   let page, pool = null, timer, revision = 0, disposed = false, pending = null, scanDue = false;
   let locateId = '', locateUntil = 0, locateTimer, installRun = null, installDone = null;
-  const state = { view: 'overview', timeline: false, channels: null, deptSources: null, deptLoaded: false, apiConfig: null, deptMsg: '', confirmRemove: '', testing: new Set(), rowNote: null, ckBusy: false, ckNote: '', balBusy: false, page: 0, pageSize: 4, metric: 'total', tokens: null, tokenFirstSyncAsked: false, local: [], probing: new Set(), queue: [], drawer: false, note: '', menu: '', sub: false, filter: 'all', loading: false, busy: false, message: '' };
+  const state = { view: 'overview', timeline: false, channels: null, deptSources: null, deptLoaded: false, apiConfig: null, deptMsg: '', confirmRemove: '', ckBusy: false, ckNote: '', balBusy: false, page: 0, pageSize: 4, metric: 'total', tokens: null, tokenFirstSyncAsked: false, local: [], probing: new Set(), queue: [], drawer: false, note: '', menu: '', sub: false, filter: 'all', loading: false, busy: false, message: '' };
   function render() {
     if (!page || page.hidden || disposed) return;
     const next = document.createElement('template');
@@ -88,6 +88,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
       page.querySelector('.caa-page > .caa-account-top')?.insertAdjacentHTML('beforebegin', V.extCardHtml(model));
     }
     if (state.view === 'dept') dock?.attach?.(page.querySelector('[data-ca-setup-slot]'));
+    attachConn();
     if (state.view === 'codeagent' && !fitting) fitRows();
   }
   // 号池每页行数随窗口高度自适应（2026-12-09）：放得下就多放，放不下就少放（最少 3 行），1440×900 下整页不出纵向滚动。
@@ -132,7 +133,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     return { view: state.view, wiz: wizard().view(), timeline: state.timeline, channels: state.channels?.channels || [],
       pool: { loaded: !!pool && pool.ok !== false, usable, total: all.length },
       deptSources: (state.deptSources || []).filter(x => x && !isFree(x) && (x.keySet || x.id !== 'default')), deptLoaded: state.deptLoaded, apiConfig: state.apiConfig, deptMsg: state.deptMsg,
-      confirmRemove: state.confirmRemove, testing: [...state.testing], hasDock: !!window.__hubSetupDock, rowNote: state.rowNote, ckBusy: state.ckBusy, balSec: state.balBusy ? Math.round((Date.now() - state.balBusy) / 1000) : 0, ckNote: state.ckNote, balBusy: state.balBusy,
+      confirmRemove: state.confirmRemove, hasDock: !!window.__hubSetupDock, ckBusy: state.ckBusy, balSec: state.balBusy ? Math.round((Date.now() - state.balBusy) / 1000) : 0, ckNote: state.ckNote, balBusy: state.balBusy, w3Wait: !!state.w3Wait,
       todayTokens: today.total, usageToday: today };
   }
   function usageToday() {
@@ -339,6 +340,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   function channelsChanged(_event, snap) { if (snap && Array.isArray(snap.channels)) { state.channels = snap; wizard().adopt(snap); if (page && !page.hidden) render(); } }
   function sourcesChanged() {
     if (!page || page.hidden) return;
+    if (connEmbed?.isOpen) void connEmbed.refresh();
     void loadDept();
     void loadChannels(false);
   }
@@ -371,27 +373,64 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     if (state.view === 'dept') await loadDept();
   }
   // 自有 API 弹窗沿用原有实现（测试连接、删除、沿用本机配置都在里面）；关掉后刷新列表。
-  function openApiDialog(kind, profileId, options) {
-    if (typeof window.__companyApiOpen !== 'function') { state.deptMsg = '自有 API 设置未加载，请重启 Hub 后重试。'; render(); return; }
-    void window.__companyApiOpen(kind || 'claude', profileId, options);
-    // 弹窗里可能增删了源：部门列表和左栏「可用模型」计数一起刷新。
-    document.getElementById('company-api-dialog')?.addEventListener('close', () => { void loadDept(); void loadChannels(false); }, { once: true });
+  // 12-21 决策 1-B：「部门 API」里的来源列表与各工具接入方式就是连接管理组件本身（mode 'embed'），
+  // 添加、管理、设置都在统一的「连接管理」窗口里完成，Token 页不再有第二套表单。
+  let connEmbed = null, connHost = null;
+  function attachConn() {
+    const slot = page?.querySelector('[data-tk-conn-slot]');
+    if (!slot) { if (connEmbed?.isOpen) connEmbed.close(); return; }
+    try {
+      if (!connHost) { connHost = document.createElement('div'); connHost.className = 'tkp-conn-host'; }
+      if (connHost.parentElement !== slot) slot.append(connHost);
+      if (!connEmbed) {
+        connEmbed = require('./launch-f1-conn.js').createConnView({ document, ipcRenderer, toast: notify, mode: 'embed', onAdd: openAddDialog,
+          onSaved: () => { void loadDept(); void loadChannels(false); } });
+        connEmbed.mount(connHost);
+      }
+      if (!connEmbed.isOpen) void connEmbed.open();
+    } catch (error) { slot.textContent = '连接管理未加载：' + error.message + '。请重启 HUB-H 后重试。'; }
   }
   function openAddDialog() {
     try {
-      require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify,
-        openAdvanced: () => { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return typeof window.__companyApiOpen === 'function'; },
-        onSaved: result => {
-          state.rowNote = { id: result.sourceId, ok: true, text: `已收到模型回复 · ${result.model || '默认模型'}，可在新建会话中选用` };
-          state.deptMsg = '';
-          void loadDept(); void loadChannels(false);
-        } });
+      require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify, focus: 'add',
+        onSaved: () => { if (connEmbed?.isOpen) void connEmbed.refresh(); void loadDept(); void loadChannels(false); } });
     } catch (error) {
-      // 组件缺失时退回原表单，仍不离开 Token 页。
-      state.deptMsg = '';
-      openApiDialog('claude', undefined, { mode: 'gateway', adding: true });
-      console.warn('[token] conn dialog failed:', error && error.message);
+      state.deptMsg = '连接管理未加载：' + error.message + '。请重启 HUB-H 后重试。'; render();
     }
+  }
+  let w3Watch = null;
+  async function loginW3AndRetry() {
+    if (state.w3Wait) return;
+    state.w3Wait = true; render();
+    let finished = false;
+    const done = (ok, text) => {
+      if (finished) return;
+      finished = true;
+      if (w3Watch) { ipcRenderer.removeListener('w3-login:state', w3Watch.fn); clearTimeout(w3Watch.timer); w3Watch = null; }
+      state.w3Wait = false;
+      if (ok) { notify('W3 已登录，正在继续领取'); wizard().retry('w3'); } else if (text) notify(text);
+      render();
+    };
+    // 先挂监听和超时（从点击起算 3 分钟）再发起登录：调用回执晚于状态推送、或调用一直不返回，都有终态。
+    const fn = (_e, s) => {
+      if (!s || ['logging-in', 'checking', 'unknown'].includes(s.state)) return;
+      if (s.state === 'ok') { done(true); return; }
+      let why = ''; try { why = require('../core/w3-login/state').reasonText(s.reason); } catch { why = ''; }
+      done(false, 'W3 登录未完成' + (why ? '：' + why : '，请重试。'));
+    };
+    w3Watch = { fn, timer: setTimeout(() => done(false, 'W3 登录等待超时，请完成登录后点「重试」。'), 180000) };
+    ipcRenderer.on('w3-login:state', fn);
+    let r = null;
+    try { r = await ipcRenderer.invoke('w3-login:login'); } catch (error) { done(false, '没能打开 W3 登录窗口：' + error.message + '。请点「重试」，或在右上角登录 W3。'); return; }
+    if (finished) return;
+    if (!r || r.enabled === false) { require('./api-gateway-claim').openSite(); done(false, 'W3 登录入口不可用，已打开模型网关网站；请在网页中完成登录后点「重试」。'); return; }
+    if (r.state === 'ok') { done(true); return; }
+    // 登录中心早退（低内存、Edge 受阻、退出进行中等）会直接回非「登录中」的状态：立即给终态，不谎报已打开窗口。
+    if (r.ok === false || (r.state && !['logging-in', 'checking', 'unknown'].includes(r.state))) {
+      let why = ''; try { why = require('../core/w3-login/state').reasonText(r.reason, r); } catch { why = ''; }
+      done(false, '没能打开 W3 登录窗口' + (why || r.error ? '：' + (why || r.error) : '') + '。请点「重试」，或在右上角登录 W3。'); return;
+    }
+    notify('已打开 W3 登录窗口，登录完成后自动继续');
   }
   // 忙碌态至少显示 400 毫秒：本机缓存瞬间返回时也看得到「…中」，不像没点上。
   const holdBusy = async started => { const left = 400 - (Date.now() - started); if (left > 0) await new Promise(r => setTimeout(r, left)); };
@@ -408,6 +447,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     if (action === 'retry-failed') { w.retryFailed(); render(); return; }
     if (action === 'timeline') { state.timeline = !state.timeline; render(); return; }
     if (action === 'bg') { w.toBackground(); close(); notify('一键配齐已转入后台，完成后提示'); return; }
+    if (action === 'w3-login') { void loginW3AndRetry(); return; }
     if (action === 'open-site') { require('./api-gateway-claim').openSite(); state.ckNote = ''; notify('已在浏览器打开模型网关'); return; }
     if (action === 'checkin') {
       if (state.ckBusy) return;
@@ -450,33 +490,6 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     }
     // 12-20 用户：添加 API Key 就地弹窗（同一个连接管理组件），不再跳启动中心；验证通过即关窗、刷新列表并标「可用」。
     if (action === 'src-add') { openAddDialog(); return; }
-    if (action === 'src-add' || action === 'src-legacy') { openApiDialog('claude', undefined, { mode: 'gateway', adding: true }); return; }
-    if (action === 'src-manage') { openApiDialog('claude', undefined, { mode: 'gateway', sourceId: el.dataset.id || 'default' }); return; }
-    if (action === 'api-kind') { openApiDialog(el.dataset.kind); return; }
-    if (action === 'src-test') {
-      const id = el.dataset.id;
-      if (state.testing.has(id)) return;
-      state.testing.add(id); state.rowNote = null; render();
-      try {
-        const r = await ipcRenderer.invoke('api-gateway:test', { sourceId: id, verifyChat: true });
-        const src = (r?.sources || []).find(x => x.id === id) || r?.source;
-        state.rowNote = { id, ok: !!r?.ok, text: r?.ok ? `已收到模型回复 · ${r.model || src?.model || '当前模型'}` : '连接失败：' + (r?.error || '未知原因') };
-        if (r?.sources) state.deptSources = r.sources;
-      } catch (error) { state.rowNote = { id, ok: false, text: '连接失败：' + error.message }; }
-      finally { await holdBusy(started); state.testing.delete(id); render(); }
-      return;
-    }
-    if (action === 'src-remove') {
-      const id = el.dataset.id;
-      if (state.confirmRemove !== id) { state.confirmRemove = id; state.deptMsg = '再点一次「确认删除」移除此 API Key。已开的会话不受影响，新建会话不再能选它。'; render(); return; }
-      state.confirmRemove = ''; state.deptMsg = '正在删除…'; render();
-      try {
-        const r = await ipcRenderer.invoke('api-sources:remove', { sourceId: id });
-        if (!r?.ok) throw new Error(r?.error || '删除失败');
-        state.deptSources = r.sources || []; state.deptMsg = '已删除。';
-      } catch (error) { state.deptMsg = '删除未完成：' + error.message; }
-      render();
-    }
   }
   function build() {
     if (page) return;
@@ -529,6 +542,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
     if (!page) return;
     if (state.viaSetup) { state.viaSetup = false; if (state.view === 'dept') state.view = 'overview'; }
     page.hidden = true; state.ckNote = ''; state.drawer = false; state.menu = ''; state.confirmRemove = ''; clearTimeout(timer); ++revision;
+    if (connEmbed?.isOpen) connEmbed.close();
     subscribeChannels(false);
     clearTimeout(locateTimer); locateId = ''; locateUntil = 0;
     state.loading = false; document.body.classList.remove('codeagent-accounts-page-open'); document.getElementById('btn-rail-accounts')?.classList.remove('active'); document.getElementById('btn-rail-accounts')?.setAttribute('aria-expanded', 'false'); window.removeEventListener('resize', place);
@@ -554,7 +568,7 @@ function createCodeagentAccountsPage({ document, window = document.defaultView, 
   // 大卡（community-welcome.js）比账号页晚建好时，建好后补画一次，别停在空页签上。
   window.addEventListener('hub-setup-dock-ready', () => { if (state.view === 'dept') render(); });
   return { open, close, isOpen: () => !!page && !page.hidden, refresh, destroy() {
-    disposed = true; close(); unsubscribeSetup(); subscribeChannels(false); installRun?.stop(); installRun = null; installDone?.(); state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
+    disposed = true; close(); if (w3Watch) { ipcRenderer.removeListener('w3-login:state', w3Watch.fn); clearTimeout(w3Watch.timer); w3Watch = null; } unsubscribeSetup(); subscribeChannels(false); installRun?.stop(); installRun = null; installDone?.(); state.queue = []; ipcRenderer.removeListener('codeagent-pool:changed', changed); ipcRenderer.removeListener('token-usage-changed', tokensChanged);
     document.removeEventListener('click', onNav); page?.remove();
   }, whenIdle: () => pending || Promise.resolve(), tokenWizard: () => wizardRef };
 }

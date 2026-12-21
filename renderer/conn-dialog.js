@@ -1,8 +1,9 @@
 'use strict';
-// 就地「添加 API Key」弹窗（12-20 用户：Token 页点部门 API 的添加又跳回启动中心，不友好，不要跳来跳去）。
+// 统一的「连接管理」窗口（12-21 决策 1-B：API / 模型来源 4 套界面合成一套）。
 // 在当前页面弹出，挂启动中心同一个连接管理组件（renderer/launch-f1-conn.js，mode 'dialog'）：
-// 地址预填部门模型网关、粘 Key 点一次「验证并使用」；本机检测到的配置仍是用户点了才读。
-// 验证通过即关窗，回调 onSaved 让所在页面刷新列表。从启动中心发起的入口不走这里，仍用启动中心「连接管理」。
+// 总览三段——已接的来源（测试、管理、删除）/ 添加来源（地址预填部门网关、整段粘贴、逐来源授权导入）/ 各工具用哪个来源。
+// 「管理某个来源」「设置某个工具」由 renderer/company-api-settings.js 在同一窗口里展开成面板（openConnPanel），
+// 「‹ 返回连接管理」回到总览，不再另开老弹窗。从启动中心发起的入口仍用启动中心右栏的连接管理。
 
 const DIALOG_ID = 'hub-conn-dialog';
 let current = null; // { dialog, view, options }
@@ -12,32 +13,51 @@ function ensureStyle(document) {
   const style = document.createElement('style');
   style.id = 'hub-conn-dialog-style';
   style.textContent = `
-#${DIALOG_ID}{position:fixed;inset:0;margin:auto;height:fit-content;width:min(720px,calc(100vw - 48px));max-height:calc(100vh - 64px);padding:16px 20px;border:1px solid var(--border-mid);border-radius:var(--radius-lg,12px);background:var(--surface-card,var(--surface-canvas));color:var(--fg-default,var(--text-primary));box-shadow:var(--shadow-lg);overflow:hidden auto}
+#${DIALOG_ID}{position:fixed;inset:0;margin:auto;height:fit-content;width:min(760px,calc(100vw - 48px));max-height:calc(100vh - 64px);padding:16px 20px;border:1px solid var(--border-mid);border-radius:var(--radius-lg,12px);background:var(--surface-card,var(--surface-canvas));color:var(--fg-default,var(--text-primary));box-shadow:var(--shadow-lg);overflow:hidden auto}
+#${DIALOG_ID}:has(.company-api-dialog.api-gw-wide){width:min(1120px,calc(100vw - 48px))}
 #${DIALOG_ID}::backdrop{background:rgba(var(--rgb-shadow),.35)}
 #${DIALOG_ID} .lc-f1-conn{height:auto}`;
   document.head.append(style);
 }
 
-// options: { document, ipcRenderer, toast, onSaved(result), openAdvanced() → 打开原表单（返回 false 表示不可用） }
-function openConnDialog(options = {}) {
-  const document = options.document || globalThis.document;
-  const ipcRenderer = options.ipcRenderer || require('electron').ipcRenderer;
-  const toast = typeof options.toast === 'function' ? options.toast : text => document.defaultView?.__hubToast?.(text);
+function ensureDialog(document) {
   ensureStyle(document);
   let dialog = document.getElementById(DIALOG_ID);
   if (!dialog) {
     dialog = document.createElement('dialog');
     dialog.id = DIALOG_ID;
-    dialog.setAttribute('aria-label', '添加 API Key');
+    dialog.setAttribute('aria-label', '连接管理');
     const host = document.createElement('div');
     host.dataset.connDialogHost = '1';
     dialog.append(host);
     document.body.append(dialog);
     // Esc / 点遮罩关闭：都走组件的 close，取消在途验证、丢弃导入授权。
     dialog.addEventListener('cancel', event => { event.preventDefault(); closeConnDialog(); });
-    dialog.addEventListener('click', event => { if (event.target === dialog) closeConnDialog(); });
+    // 点框外才关，且按下也得在框外：在 Key 输入框里拖选、拖出框外松开，或点到窗口内边距，都不算（与老弹窗一致）。
+    require('./backdrop-dismiss.js').bindBackdropDismiss(dialog, {
+      isBackdrop: event => {
+        const box = dialog.getBoundingClientRect();
+        return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+      },
+      onDismiss: () => closeConnDialog(),
+    });
   }
-  if (current?.dialog === dialog && dialog.open) { current.options = options; return current.view; }
+  return dialog;
+}
+
+// options: { document, ipcRenderer, toast, focus: 'add', onSaved(result) }
+// focus 'add'（Token 页「添加 API Key」等）：添加成功即关窗、回调 onSaved；否则留在总览并刷新列表。
+function openConnDialog(options = {}) {
+  const document = options.document || globalThis.document;
+  const ipcRenderer = options.ipcRenderer || require('electron').ipcRenderer;
+  const toast = typeof options.toast === 'function' ? options.toast : text => document.defaultView?.__hubToast?.(text);
+  const dialog = ensureDialog(document);
+  if (current?.dialog === dialog && dialog.open) {
+    current.options = { ...current.options, ...options, focus: options.focus };
+    closePanel(dialog);
+    if (options.focus === 'add') current.view.focusAdd?.();
+    return current.view;
+  }
   const host = dialog.querySelector('[data-conn-dialog-host]');
   const { createConnView } = require('./launch-f1-conn.js');
   const state = { dialog, options, view: null };
@@ -46,32 +66,64 @@ function openConnDialog(options = {}) {
   state.view = createConnView({
     document, ipcRenderer, toast, mode: 'dialog',
     escapeHtml: options.escapeHtml,
+    closeOnSave: () => state.options.focus === 'add',
     onBack: finish,
-    onSaved: result => { finish(); try { state.options.onSaved?.(result); } catch { /* 所在页面刷新失败不影响已保存 */ } },
-    openAdvanced: () => {
-      const go = state.options.openAdvanced || (() => {
-        const w = document.defaultView;
-        if (typeof w?.__companyApiOpen !== 'function') return false;
-        void w.__companyApiOpen('claude', undefined, { mode: 'gateway', adding: true });
-        return true;
-      });
-      finish();
-      return go() !== false;
+    onSaved: result => {
+      // 只有新增成功才自动关窗；在添加入口里顺手删掉一条旧来源只刷新列表，不丢正在填的内容。
+      if (state.options.focus === 'add' && !result?.removed) finish();
+      try { state.options.onSaved?.(result); } catch { /* 所在页面刷新失败不影响已保存 */ }
     },
   });
   state.view.mount(host);
   if (!dialog.open) { try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); } }
-  void Promise.resolve(state.view.open()).catch(() => {});
+  void Promise.resolve(state.view.open({ focus: options.focus })).catch(() => {});
   return state.view;
 }
+
+// 在同一窗口里展开细项面板（老弹窗的工具接入方式、来源管理）。返回带 open / close 的面板元素，
+// 关闭时派发 'close'，回到总览并刷新。
+function openConnPanel(options = {}) {
+  const document = options.document || globalThis.document;
+  if (!(current && current.dialog.open)) openConnDialog({ document, ipcRenderer: options.ipcRenderer });
+  const dialog = current.dialog;
+  const existing = dialog.querySelector('#company-api-dialog');
+  if (existing) return existing;
+  const host = dialog.querySelector('[data-conn-dialog-host]');
+  const panel = document.createElement('div');
+  panel.id = 'company-api-dialog';
+  panel.className = 'company-api-dialog is-embedded';
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', '连接管理 · 详细设置');
+  let attached = true;
+  Object.defineProperty(panel, 'open', { configurable: true, get: () => attached && panel.isConnected });
+  panel.close = () => {
+    if (!attached) return;
+    attached = false;
+    panel.remove();
+    host.hidden = false;
+    panel.dispatchEvent(new (document.defaultView?.Event || Event)('close'));
+    try { if (current?.view?.isOpen) current.view.refresh(); } catch { /* 刷新失败不影响返回 */ }
+  };
+  host.hidden = true;
+  dialog.append(panel);
+  return panel;
+}
+
+function closePanel(dialog) {
+  const panel = dialog?.querySelector?.('#company-api-dialog');
+  if (panel && typeof panel.close === 'function') panel.close();
+}
+
+function focusAdd() { if (current?.dialog?.open) { closePanel(current.dialog); current.view.focusAdd?.(); } else openConnDialog({ focus: 'add' }); }
 
 function closeConnDialog() {
   const s = current;
   if (!s) return;
   current = null;
+  closePanel(s.dialog);
   try { if (s.view?.isOpen) s.view.close(); } catch { /* 关窗不受组件异常影响 */ }
   try { s.view?.mount(null); } catch { /* 摘掉本次实例的事件，下次打开换新实例 */ }
   if (s.dialog.open) s.dialog.close();
 }
 
-module.exports = { openConnDialog, closeConnDialog, isOpen: () => !!current?.dialog?.open, DIALOG_ID };
+module.exports = { openConnDialog, openConnPanel, focusAdd, closeConnDialog, isOpen: () => !!current?.dialog?.open, DIALOG_ID };

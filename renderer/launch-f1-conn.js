@@ -33,7 +33,8 @@ const hostOf = url => { try { return new URL(url).host.toLowerCase(); } catch { 
 const { isFreeSource } = require('../core/token-free-source');
 
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
-  mode = 'page', onSaved = () => {},
+  mode = 'page', onSaved = () => {}, closeOnSave = () => true, onAdd = null,
+  openTool = (kind, opts) => { const w = document.defaultView; if (typeof w?.__companyApiOpen !== 'function') return false; void w.__companyApiOpen(kind, undefined, opts); return true; },
   claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
   applyPersonal = async () => false,
   company = require('../core/distribution').target === 'company',
@@ -46,6 +47,9 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   const esc = escapeHtml || (s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const defaultHost = hostOf(defaultBaseURL);
   const dialog = mode === 'dialog';
+  // embed：Token 页「部门 API」里嵌入的同一组件，只画总览（已接的来源 + 各工具用哪个来源），添加走统一窗口（12-21 决策 1-B）。
+  const embed = mode === 'embed';
+  const overview = dialog || embed;
   // 当前地址是否就是部门模型网关（协议、主机、端口、路径整体比较）：决定「使用部门模型网关」是否显示。
   const atGateway = url => { try { return !!defaultHost && paste.baseOf(String(url || '').trim()) === paste.baseOf(defaultBaseURL); } catch { return false; } };
   // 公司版预填部门模型网关：只粘 Key 点一次「验证并使用」即可（12-20）；裸 Key 整段粘贴也回退到这个地址。
@@ -60,6 +64,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     own: {}, // id -> { phase, error, ms }
     paste: emptyDraft(),
     importFlow: null, manual: false,
+    providers: null, addOpen: false, removeArmed: '', overviewMsg: '',
   };
 
   // ---------- 来源分类 ----------
@@ -73,7 +78,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const free = keyed.find(isFree) || null;
     const dept = keyed.find(s => !isFree(s) && (defaultHost && hostOf(s.baseURL) === defaultHost)) || null;
     const own = keyed.filter(s => !isFree(s) && s !== dept);
-    return { def, free, dept, own };
+    // frees：全部免费来源（一键配齐会领 free、default 两组令牌）。总览逐条列出；启动中心推荐仍只取 free 一条。
+    return { def, free, frees: keyed.filter(isFree), dept, own };
   }
 
   function status() {
@@ -330,6 +336,50 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     if (!langWatch) { try { langWatch = onLangChange(() => { if (opened && state.paste.ex.open) render(); }) || true; } catch { langWatch = true; } }
   }
 
+  // ---------- 总览（统一窗口与 Token 页共用）：已接的来源 / 各工具用哪个来源 ----------
+  const TOOLS = [['claude', 'Claude Code'], ['codex', 'Codex'], ['deepseek-acp', 'DSH']];
+  const modeText = p => (!p ? '未配置' : p.backend === 'proxy' ? (p.upstream === 'gateway' ? 'API 网关' : '公司模型') : p.baseURL || p.apiKeySet || (p.apiProfiles || []).length ? '自有接口' : '沿用本机配置');
+  function overviewRow(s, kind) {
+    // 部门来源的测试状态按来源 ID 认：删掉 A 后同网关的 B 顶上来，不继承 A 的结果。
+    const t = kind === 'dept' ? (state.dept?.sourceId === s.id ? state.dept : {}) : state.own[s.id] || {};
+    const data = ` data-id="${esc(s.id)}"`;
+    const tone = t.phase === 'bad' ? 'bad' : t.phase === 'run' ? 'run' : s.enabled === false ? '' : 'ok';
+    const total = (s.models || []).length, on = (s.enabledModels || s.models || []).length;
+    const health = t.phase === 'run' ? (t.silent ? '正在获取模型列表…' : '正在等待模型回复…')
+      : t.phase === 'ok' ? `已收到模型回复（${t.ms} ms）` : '';
+    const name = kind === 'free' ? (s.label && !['default', 'API 网关'].includes(s.label) ? s.label : FREE_LABEL) : kind === 'dept' ? (s.label && s.label !== 'default' ? s.label : '部门 API Key') : s.label || hostOf(s.baseURL) || s.id;
+    const line = [s.enabled === false ? '已停用' : '', hostOf(s.baseURL), total ? `${on}/${total} 模型` : '', t.model || s.model ? '默认 ' + (t.model || s.model) : '', health].filter(Boolean).join(' · ');
+    const armed = state.removeArmed === s.id;
+    const test = t.phase === 'run' && !t.silent ? btn('cancel', '取消验证') : btn('src-test', '测试连接', { data: data + ' title="发送一句测试消息，可能消耗少量额度"', disabled: busyAny() || t.phase === 'run' });
+    const actions = test + btn('src-manage', '管理', { data }) + btn('src-remove', armed ? '确认删除' : '删除', { data });
+    const error = t.phase === 'bad' ? `<div class="lc-f1-conn-err" role="alert">${esc((t.silent ? '未取得模型列表：' : '连接测试失败：') + t.error)}</div>` : '';
+    return `<div class="lc-f1-conn-row" data-cn-src="${esc(s.id)}">${dot(tone)}<div class="lc-f1-conn-main"><div class="lc-f1-conn-t">${esc(name)}</div><div class="lc-f1-conn-s">${esc(line)}</div>${error}</div><div class="lc-f1-conn-acts">${actions}</div></div>`;
+  }
+  function sourcesSection(c) {
+    const list = [...(embed ? [] : c.frees.map(s => [s, 'free'])), ...(c.dept ? [[c.dept, 'dept']] : []), ...c.own.map(s => [s, 'own'])];
+    const addBtn = embed ? btn('add-open', '添加 API Key', { pri: true }) : '';
+    const head = `<div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">已接的来源</div><span class="lc-f1-conn-flex"></span>${addBtn}</div>`;
+    const msg = state.overviewMsg ? `<div class="lc-f1-conn-note" role="status" aria-live="polite">${esc(state.overviewMsg)}</div>` : '';
+    if (!list.length) return embed ? `<section class="lc-f1-conn-card is-list" data-cn-card="sources">${head}${msg}<div class="lc-f1-conn-note">${state.loading ? '正在读取…' : '还没有接入来源。点「添加 API Key」，填地址和钥匙，或授权导入本机配置。'}</div></section>` : '';
+    return `<section class="lc-f1-conn-card is-list" data-cn-card="sources">${head}${msg}${list.map(([s, k]) => overviewRow(s, k)).join('')}</section>`;
+  }
+  function toolsSection() {
+    const prov = state.providers;
+    if (!prov) return '';
+    const rows = TOOLS.map(([k, n]) => { const p = prov[k]; const sub = [modeText(p), p?.model, (p?.apiProfiles || []).length ? `${p.apiProfiles.length} 个 API 账号` : ''].filter(Boolean).join(' · ');
+      return `<div class="lc-f1-conn-row" data-cn-tool="${k}"><div class="lc-f1-conn-main"><div class="lc-f1-conn-t">${n}</div><div class="lc-f1-conn-s">${esc(sub)}</div></div><div class="lc-f1-conn-acts">${btn('tool-set', '设置', { data: ` data-kind="${k}" title="公司模型 / API 网关 / 自有接口；留空沿用 CLI 本机配置"` })}</div></div>`; }).join('');
+    return `<section class="lc-f1-conn-card is-list" data-cn-card="tools"><div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">各工具用哪个来源</div></div>${rows}</section>`;
+  }
+  // 统一窗口里已有来源时，添加表单先收成一行；全新用户、「添加 API Key」入口、正在导入或填写时展开。
+  function addCollapsed(c) {
+    const any = !!(c.free || c.dept || c.own.length);
+    return dialog && any && !state.addOpen && !state.importFlow && state.paste.phase === 'idle' && !state.paste.error && !state.paste.key && !state.paste.text;
+  }
+  function addRow() {
+    const found = state.found.some(f => !f.hintOnly);
+    return `<section class="lc-f1-conn-add is-simple" data-cn-card="add"><div class="lc-f1-conn-msgrow"><div class="lc-f1-conn-t">添加来源</div><span class="lc-f1-conn-note lc-f1-conn-flex">地址和钥匙 · 整段粘贴 · ${found ? '发现本机配置，可授权导入' : '导入已有配置'}</span>${btn('add-open', '+ 添加来源', { pri: true })}</div></section>`;
+  }
+
   function render() {
     emitStatus();
     if (!host) return;
@@ -338,18 +388,23 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const c = classify();
     const compactFree = !c.free && state.claim.phase === 'idle' && claimUi.claimAvailable();
     const freeLink = compactFree ? `<span>其他入口</span><span class="lc-f1-conn-flex"></span><span>免费模型（W3 身份认证）</span>${btn('claim', '一键获取', { disabled: busyAny() })} / ` : '';
-    host.innerHTML = `<div class="lc-f1-conn${dialog ? ' is-dialog' : ''}" data-cn-root data-cn-ready="${!state.loading}"${dialog ? ' data-cn-mode="dialog"' : ''}>`
-      + (dialog
-        ? `<header class="lc-f1-conn-head"><h2>添加 API Key</h2><div class="lc-f1-conn-sub">部门模型网关 · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '关闭', { data: ' aria-label="关闭"' })}</header>`
-        : `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">部门 API Key · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回新建会话')}</header>`)
-      + (state.loading ? '<div class="lc-f1-conn-note" role="status">正在读取连接状态…</div>' : '')
-      + (state.loadError ? `<div class="lc-f1-conn-err" role="alert">${esc(state.loadError)}</div>` : '')
-      + pasteBlock()
-      // 弹窗只管添加：已存来源、免费模型在所在页面（Token 页）本来就有，不重复第二遍。
-      + (dialog
-        ? `<footer class="lc-f1-conn-foot"><span class="lc-f1-conn-flex"></span>${btn('advanced', '原表单（模型列表、测速）›', { data: ' title="在弹窗中打开原表单：预填网关地址、选默认模型、测速。"' })}</footer></div>`
-        : `<div class="lc-f1-conn-cards" data-cn-status="${status().free}">${savedCard(c)}${compactFree ? '' : freeCard(c)}</div>`
-          + `<footer class="lc-f1-conn-foot">${freeLink}${btn('advanced', '打开 Token 页 ›', { data: ' title="高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。"' })}</footer></div>`);
+    const modeAttr = dialog ? ' data-cn-mode="dialog"' : embed ? ' data-cn-mode="embed"' : '';
+    const loadingNote = state.loading ? '<div class="lc-f1-conn-note" role="status">正在读取连接状态…</div>' : '';
+    const errNote = state.loadError ? `<div class="lc-f1-conn-err" role="alert">${esc(state.loadError)}</div>` : '';
+    let body;
+    if (embed) body = errNote + sourcesSection(c) + toolsSection();
+    else if (dialog) {
+      // 统一窗口（mock B）：已接的来源 → 添加来源 → 各工具用哪个来源；免费模型没领时页脚给一键获取。
+      body = `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">所有模型来源都在这里</div><span class="lc-f1-conn-flex"></span>${btn('back', '关闭', { data: ' aria-label="关闭"' })}</header>`
+        + loadingNote + errNote + sourcesSection(c) + (addCollapsed(c) ? addRow() : pasteBlock()) + toolsSection()
+        + (compactFree ? `<footer class="lc-f1-conn-foot">${freeLink.replace(/ \/ $/, '')}</footer>` : (state.claim.phase !== 'idle' ? `<div class="lc-f1-conn-cards">${freeCard(c)}</div>` : ''));
+    } else {
+      body = `<header class="lc-f1-conn-head"><h2>连接管理</h2><div class="lc-f1-conn-sub">部门 API Key · 自建服务</div><span class="lc-f1-conn-flex"></span>${btn('back', '‹ 返回新建会话')}</header>`
+        + loadingNote + errNote + pasteBlock()
+        + `<div class="lc-f1-conn-cards" data-cn-status="${status().free}">${savedCard(c)}${compactFree ? '' : freeCard(c)}</div>`
+        + `<footer class="lc-f1-conn-foot">${freeLink}${btn('advanced', '打开 Token 页 ›', { data: ' title="高级设置（地址、兼容格式、模型列表、测速）与 CodeAgent 账号位于 Token 页。"' })}</footer>`;
+    }
+    host.innerHTML = `<div class="lc-f1-conn${dialog ? ' is-dialog' : embed ? ' is-embed' : ''}" data-cn-root data-cn-ready="${!state.loading}"${modeAttr}>${body}</div>`;
     for (const el of host.querySelectorAll('[data-cn-retry]')) {
       const id = el.dataset.id;
       el.value = (c.dept?.id === id ? state.dept : state.own[id])?.retryModel || '';
@@ -385,26 +440,32 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const seq = ++loadSeq;
     state.loading = test || !state.gateway; state.loadError = '';
     render();
-    const [gw, list, det] = await Promise.all([
+    const [gw, list, det, cfg] = await Promise.all([
       ipcRenderer.invoke('api-gateway:get').catch(e => ({ ok: false, error: e.message })),
       ipcRenderer.invoke('api-sources:list').catch(e => ({ ok: false, error: e.message })),
-      test ? detectSources() : null,
+      test && !embed ? detectSources() : null,
+      // 总览的「各工具用哪个来源」：读各工具的接入配置（同时触发老配置一次性迁移成来源，升级不丢）。
+      overview ? ipcRenderer.invoke('company-api:get').catch(() => null) : null,
     ]);
     if (seq !== loadSeq) return;
     state.loading = false;
+    if (cfg?.ok && cfg.providers) state.providers = cfg.providers;
     if (gw?.gateway) state.gateway = gw.gateway;
     if (Array.isArray(list?.sources)) state.sources = list.sources;
     else if (Array.isArray(gw?.sources)) state.sources = gw.sources;
-    if (test && opened) {
+    if (test && opened && !embed) {
       state.found = det;
       // 若用户已经开始手填，迟到的发现结果只补上导入入口。
-      if (state.found.some(s => !s.hintOnly) && !state.importFlow && !state.manual && state.paste.phase === 'idle'
+      // 统一窗口里已有来源时不自动展开导入列表（添加行里提示「发现本机配置」），点「+ 添加来源」才展开。
+      const quiet = dialog && !state.addOpen && (() => { const k = classify(); return !!(k.free || k.dept || k.own.length); })();
+      if (!quiet && state.found.some(s => !s.hintOnly) && !state.importFlow && !state.manual && state.paste.phase === 'idle'
         && !document.activeElement?.closest?.('[data-cn-card="add"]')) state.importFlow = { phase: 'list' };
     }
     if (!gw?.ok && !list?.ok) state.loadError = '连接状态读取失败：' + (gw?.error || list?.error || '主进程无响应') + '。请稍后点击「返回」后重新打开。';
     render();
     // 打开时自动检测一次默认源（部门 Key 或写在默认源里的免费 Key）：只请求模型列表，不耗额度。
-    if (test && opened && !dialog) void checkSaved();
+    // 只在启动中心做：统一窗口与 Token 页嵌入不对已存来源静默发请求（停用的来源也不碰），要测点「测试连接」。
+    if (test && opened && !overview) void checkSaved();
   }
 
   // ---------- 免费模型 ----------
@@ -425,7 +486,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     state.claim = { phase: 'run', progress: { text: '正在启动后台浏览器…', seconds: 0 }, code: '', error: '', note: '', checkin: state.claim.checkin };
     state.quotaOut = false;
     render();
-    const useFor = state.gateway?.keySet ? [] : KINDS;
+    // 统一窗口里领取只新增来源，不改各工具的接入方式（与 Token 免费页一致）；启动中心首次领取仍把三个工具接到网关。
+    const useFor = overview || state.gateway?.keySet ? [] : KINDS;
     let result;
     try {
       result = await claimUi.runClaim({ ipcRenderer, useFor, onTick: p => { state.claim.progress = p; tickClaim(); } });
@@ -541,7 +603,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const id = source.id, dept = classify().dept?.id === id;
     const prev = dept ? state.dept : state.own[id];
     const model = prev?.code === 'model_needed' ? (prev.retryModel || '').trim() : '';
-    const t = { phase: 'run', silent, override: !!model, retryModel: model };
+    const t = { phase: 'run', silent, override: !!model, retryModel: model, sourceId: id };
     if (dept) state.dept = t;
     else state.own[id] = t;
     const req = { sourceId: id };
@@ -649,6 +711,20 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     acceptSource(r, flow.url, model, flow.protocol);
   }
 
+  // 删除要点两次；已开的会话不受影响，新建会话不再能选它（与原 Token 页口径一致）。
+  async function removeSource(id) {
+    if (!id) return;
+    if (state.removeArmed !== id) { state.removeArmed = id; state.overviewMsg = '再点一次「确认删除」移除此来源。已开的会话不受影响，新建会话不再能选它。'; render(); return; }
+    state.removeArmed = ''; state.overviewMsg = '正在删除…'; render();
+    let r;
+    try { r = await ipcRenderer.invoke('api-sources:remove', { sourceId: id }); } catch (error) { r = { ok: false, error: error.message }; }
+    if (r?.ok && Array.isArray(r.sources)) state.sources = r.sources;
+    if (r?.ok) { delete state.own[id]; if (state.dept?.sourceId === id) state.dept = { phase: 'idle', ms: 0, error: '', models: 0 }; }
+    state.overviewMsg = r?.ok ? '已删除。' : '删除未完成：' + (r?.error || '主进程无响应');
+    render();
+    if (r?.ok) { try { onSaved({ removed: id }); } catch { /* ignore */ } void refresh(); }
+  }
+
   // ---------- 自建服务 ----------
   function setDefault(id) {
     const s = (state.sources || []).find(x => x && x.id === id);
@@ -743,10 +819,18 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const selected = res.model || src?.model || model || src?.enabledModels?.[0] || src?.models?.[0] || '';
     const claudeOnly = (res.protocol || src?.protocol || protocol) === 'anthropic';
     if (dialog) {
-      // 弹窗：验证通过即关窗，交给所在页面刷新列表并标「可用」。
-      toast(`已收到模型回复：${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机${claudeOnly ? '（仅可用于 Claude Code）' : ''}`);
-      close();
-      try { onSaved({ sourceId: id, model: selected, baseURL, claudeOnly }); } catch { /* 所在页面回调出错不影响保存结果 */ }
+      const text = `已收到模型回复：${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机${claudeOnly ? '（仅可用于 Claude Code）' : ''}`;
+      toast(text);
+      // 从「添加 API Key」进来：验证通过即关窗，交给所在页面刷新并标「可用」；否则留在总览，列表里立刻出现。
+      if (closeOnSave()) {
+        close();
+        try { onSaved({ sourceId: id, model: selected, baseURL, claudeOnly }); } catch { /* 所在页面回调出错不影响保存结果 */ }
+        return;
+      }
+      state.paste = emptyDraft(); state.addOpen = false; state.overviewMsg = text;
+      render();
+      try { onSaved({ sourceId: id, model: selected, baseURL, claudeOnly }); } catch { /* 同上 */ }
+      void refresh();
       return;
     }
     const note = `${selected || '默认模型'} · ${hostOf(baseURL)}，已加密保存至本机，${claudeOnly ? '仅可用于 Claude Code' : '已为本次新会话选中'}。`;
@@ -766,6 +850,14 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const instant = { claim: '正在获取…', 'test-dept': '正在测试…', 'test-own': '正在测试…', adopt: '正在验证…', quick: '正在读取…', connect: '正在测试连接…', usefree: '正在获取…' };
     if (instant[act]) { b.textContent = instant[act]; b.disabled = true; }
     if (act === 'back') { close(); onBack(); return; }
+    if (overview && act === 'tool-set') { if (!openTool(b.dataset.kind, {})) toast('设置模块尚未加载，请重启 HUB-H 后重试'); return; }
+    if (overview && act === 'src-manage') { if (!openTool('claude', { mode: 'gateway', sourceId: id })) toast('设置模块尚未加载，请重启 HUB-H 后重试'); return; }
+    if (overview && act === 'src-test') { const s = (state.sources || []).find(x => x && x.id === id) || (id === 'default' ? classify().def : null); void testSource(s); return; }
+    if (overview && act === 'src-remove') { void removeSource(id); return; }
+    if (act === 'add-open') {
+      if (embed) { if (typeof onAdd === 'function') onAdd(); return; }
+      state.addOpen = true; state.manual = false; render(); if (!state.importFlow) field(state.paste.url ? 'key' : 'url')?.focus(); return;
+    }
     if (act === 'claim' || act === 'usefree') { void claim(); return; }
     if (act === 'w3') { void loginW3(); return; }
     if (act === 'manual') { void manualW3(); return; }
@@ -896,8 +988,9 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     host.hidden = !opened;
     if (opened) render();
   }
-  function open() {
+  function open({ focus } = {}) {
     opened = true;
+    if (focus === 'add') state.addOpen = true;
     if (host) host.hidden = false;
     render();
     return refresh({ test: true });
@@ -910,6 +1003,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     resetAccount(state.paste);
     resetImport(); state.found = []; state.manual = false;
     state.paste = { ...emptyDraft(), ex: state.paste.ex };
+    state.addOpen = false; state.removeArmed = ''; state.overviewMsg = '';
     // 弹窗每次打开都是新实例：关窗即释放语言监听，不随打开次数累积（启动中心常驻实例照旧只挂一次）。
     if (dialog && langWatch) { if (typeof langWatch === 'function') { try { langWatch(); } catch { /* ignore */ } } langWatch = null; }
     render();
@@ -920,7 +1014,9 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
   // 启动时只读状态、不画界面：给左栏状态灯用。
   async function load() { await refresh(); return status(); }
 
-  return { mount, open, close, refresh: () => refresh(), status, load, setQuotaOut, claim, preview, connect, get isOpen() { return opened; }, _state: state };
+  function focusAdd() { if (!opened || embed) return; state.addOpen = true; render(); field(state.paste.url ? 'key' : 'url')?.focus(); }
+
+  return { mount, open, close, refresh: () => refresh(), focusAdd, status, load, setQuotaOut, claim, preview, connect, get isOpen() { return opened; }, _state: state };
 }
 
 module.exports = { createConnView, CLAIM_FAIL, QUOTA_TEXT, PHASES, phaseOf };

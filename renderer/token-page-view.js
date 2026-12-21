@@ -207,6 +207,8 @@ function stepAction(m, id, idleLabel, idleAttrs = '') {
   const when = s.at && (s.st === 'ok' || s.st === 'skip' || s.st === 'fail') ? `<span class="tkp-gd tkp-num" title="最近一次执行时间">${hms(s.at)} 已执行</span>` : '';
   if (s.st === 'run') return `<button type="button" class="tkp-btn sm" disabled>${spin}进行中 · <span data-tk-sec="${id}">${s.sec}</span> 秒</button>`;
   if (s.st === 'wait' && m.wiz && m.wiz.running) return `<button type="button" class="tkp-btn sm" disabled>${spin}${s.msg ? '已排队' : '准备中…'}</button>`;
+  // W3 未登录：就地「登录 W3 并继续」（右上角同一个公司官方登录小窗），登好自动重试，不用绕到右上角（12-21 决策 1-B 顺手项）。
+  if (s.st === 'fail' && id === 'w3' && s.code === 'needs_login') return (m.w3Wait ? `<button type="button" class="tkp-btn sm pri" disabled>${spin}等待 W3 登录…</button>` : btn('w3-login', '登录 W3 并继续', 'sm pri')) + btn('retry', `${ICON.retry()}重试`, 'sm', `data-step="${id}"`) + when;
   if (s.st === 'fail') return btn('retry', `${ICON.retry()}重试`, 'sm pri', `data-step="${id}"`) + (['w3', 'key', 'def'].includes(id) ? btn('open-site', '打开网站', 'sm') : '') + when;
   return btn('retry', idleLabel, 'sm', `data-step="${id}" ${idleAttrs}`) + when;
 }
@@ -230,7 +232,7 @@ function freeHtml(m) {
     + `<div class="tkp-bv"><b class="tkp-num">${a.balanceUsd != null ? esc(usd(a.balanceUsd)) : '—'}</b><span>账户余额${a.checkin && a.checkin.balanceAt ? ' · ' + esc(new Date(a.checkin.balanceAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })) + ' 读取' : ''}</span></div>`
     + `<div class="tkp-bk"><div><span>今日签到</span><b class="tkp-num">${ck.disabled ? '未开放' : ck.today ? (ck.awardedUsd != null ? '+' + esc(usd(ck.awardedUsd)) : '已签到') : '—'}</b></div><div><span>上次签到</span><b>${esc(ck.lastDate || '—')}</b></div></div>`
     + `<div class="tkp-gd">规则：每日首次连通公司内网时在后台签到 1 次，失败最多再试 1 次；关闭开关后不再自动签到。</div>`
-    + `<div class="tkp-fa">${m.balBusy ? `<button type="button" class="tkp-btn sm" disabled title="后台浏览器读取余额，通常 10–40 秒">${spin}读取余额中 · <span data-tk-bal-sec>${m.balSec || 0}</span> 秒</button>` : btn('balance', '刷新余额', 'sm', free || def ? '' : 'disabled title="领取 API Key 后可读取余额"')}<span class="tkp-sp"></span><span class="tkp-ckl">每日自动签到</span>${sw(ck.auto !== false, 'auto', 'aria-label="每日自动签到（免费 API 页）"')}</div></section>`;
+    + `<div class="tkp-fa">${m.balBusy ? `<button type="button" class="tkp-btn sm" disabled title="后台浏览器读取余额，通常 10–40 秒">${spin}读取余额中 · <span data-tk-bal-sec>${m.balSec || 0}</span> 秒</button>` : btn('balance', '刷新余额', 'sm', free || def ? '' : 'disabled title="领取 API Key 后可读取余额"')}</div></section>`;
   const wc = findChannel(m, 'weclaw'), wcStep = stepOf(m, 'wc');
   const wcState = wcStep.st === 'run' ? 'run' : wc ? wc.state : wcStep.st === 'fail' ? 'bad' : 'none';
   const wcCard = card('员工助手模型通道', '全员免费，复用 W3 登录态；可作模型网关限流时的备用线路', wcState,
@@ -252,26 +254,12 @@ function extCardHtml(m) {
 }
 
 // ---------- 部门 API ----------
-const MODE_TEXT = p => (!p ? '未配置' : p.backend === 'proxy' ? (p.upstream === 'gateway' ? 'API 网关' : '公司模型') : p.baseURL || p.apiKeySet || (p.apiProfiles || []).length ? '自有接口' : '沿用本机配置');
-function hostOf(u) { try { return new URL(u).host; } catch { return String(u || ''); } }
+// 12-21 决策 1-B：来源列表与各工具接入方式由连接管理组件（renderer/launch-f1-conn.js，mode 'embed'）画进 data-tk-conn-slot；
+// 这里只留占位和「连接与安装」（本机工具安装状态），不再有第二套表单和「原表单」按钮。
 function deptHtml(m) {
-  const list = m.deptSources || [];
-  const rows = list.map(s => {
-    const armed = m.confirmRemove === s.id, busy = Array.isArray(m.testing) ? m.testing.includes(s.id) : m.testing === s.id;
-    const note = m.rowNote && m.rowNote.id === s.id ? m.rowNote.text : '';
-    return `<div class="tkp-kr" data-source-row="${esc(s.id)}"><div class="tkp-krx"><b title="${esc(s.label)}">${esc(s.label || '未命名')}</b><small title="${esc(s.baseURL || '')}">${esc(hostOf(s.baseURL) || '本机网关')} · ${s.keySet ? 'Key 已加密保存' : 'Key 未保存'}${s.model ? ' · 默认 ' + esc(s.model) : ''}</small>${note ? `<small class="${m.rowNote.ok ? 'ok' : 'fail'}">${esc(note)}</small>` : ''}</div>`
-      + `<span class="tkp-num tkp-gd">${(s.enabledModels || []).length}/${(s.models || []).length} 模型</span>${s.enabled === false ? tag('已停用') : tag('启用', 'green')}`
-      + `${busy ? `<button type="button" class="tkp-btn sm" disabled>${spin}测试中…</button>` : btn('src-test', '测试连接', 'sm', `title="发送一条测试消息，可能消耗少量额度" data-id="${esc(s.id)}"`)}${btn('src-manage', '管理', 'sm', `data-id="${esc(s.id)}"`)}${btn('src-remove', armed ? '确认删除' : '删除', armed ? 'sm danger' : 'sm', `data-id="${esc(s.id)}"`)}</div>`;
-  }).join('');
-  const kinds = [['claude', 'Claude Code'], ['codex', 'Codex'], ['deepseek-acp', 'DSH']];
-  const prov = (m.apiConfig && m.apiConfig.providers) || {};
-  const tools = kinds.map(([k, n]) => { const p = prov[k]; return `<div class="tkp-tr"><b>${n}</b><span class="tkp-gd">${esc(MODE_TEXT(p))}${p && p.model ? ' · ' + esc(p.model) : ''}${p && (p.apiProfiles || []).length ? ` · ${p.apiProfiles.length} 个 API 账号` : ''}</span><span class="tkp-sp"></span>${btn('api-kind', '配置接入方式', 'sm', `data-kind="${k}"`)}</div>`; }).join('');
-  return `<div class="tkp-dept"><div class="tkp-dl"><section class="tkp-card tkp-keys"><div class="tkp-kh"><b>API Key</b><span class="tkp-gd">部门模型网关或自建服务；Key 加密保存在本机，保存时当场验证</span><span class="tkp-sp"></span>${btn('src-legacy', '原表单', 'sm')}${btn('src-add', '添加 API Key', 'sm pri')}</div>`
-    + `<div class="tkp-kl">${m.deptLoaded ? rows || '<p class="tkp-empty">点击「添加 API Key」，填地址和钥匙，或授权导入本机配置。</p>' : `<p class="tkp-empty">${spin}正在读取 API 源…</p>`}</div>`
-    + `<p class="tkp-msg" role="status" aria-live="polite">${esc(m.deptMsg || '')}</p></section>`
-    + `<section class="tkp-card tkp-tools"><div class="tkp-kh"><b>各工具接入方式</b><span class="tkp-gd">公司模型 / API 网关 / 自有接口；留空沿用 CLI 本机配置</span></div>${m.apiConfig ? tools : `<p class="tkp-empty">${spin}正在读取配置…</p>`}</section></div>`
+  return `<div class="tkp-dept"><div class="tkp-dl"><section class="tkp-card tkp-keys tkp-conn" aria-label="连接管理"><div class="tkp-kh"><b>连接管理</b><span class="tkp-gd">部门模型网关、自建服务与各工具接入方式；Key 加密保存在本机，保存时当场验证</span></div>`
+    + `<div class="tkp-conn-slot" data-tk-conn-slot></div><p class="tkp-msg" role="status" aria-live="polite">${esc(m.deptMsg || '')}</p></section></div>`
     // 没有「连接与安装」模块的发行版不画空卡片（与旧版守卫一致）。
-    + (m.hasDock === false ? '' : '<section class="tkp-card tkp-dock" aria-label="连接与安装"><div class="tkp-kh"><b>连接与安装</b><span class="tkp-gd">本机 Agent 工具安装状态、用 API Key 开始</span></div><div class="caa-setup-slot" data-ca-setup-slot></div></section>') + '</div>';
+    + (m.hasDock === false ? '' : '<section class="tkp-card tkp-dock" aria-label="连接与安装"><div class="tkp-kh"><b>连接与安装</b><span class="tkp-gd">本机 Agent 工具安装状态</span></div><div class="caa-setup-slot" data-ca-setup-slot></div></section>') + '</div>';
 }
-
 module.exports = { VIEWS, LEGACY_VIEW, normalizeView, navHtml, headHtml, checkinLine, overviewHtml, freeHtml, deptHtml, extCardHtml, availableModels, configured, formatTokens, esc };

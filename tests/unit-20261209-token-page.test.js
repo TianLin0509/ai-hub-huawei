@@ -200,8 +200,9 @@ test('签到状态行：今日已签到 +$X.XX · 余额 $XXX.XX；失败态与�
   assert.match(line, /今日已签到 \+\$6\.42 · 余额 \$106\.42/);
   assert.match(line, /aria-checked="false"/);
   const dept = V.deptHtml({ ...ready, view: 'dept', deptLoaded: true, deptSources: [{ id: 's1', label: '部门网关', baseURL: 'https://gw.example/v1', keySet: true, models: ['a', 'b'], enabledModels: ['a'] }], confirmRemove: 's1' });
-  assert.match(dept, /data-tk="src-remove"[^>]*>确认删除</);
-  assert.match(dept, /data-tk="src-test"/);
+  // 12-21 决策 1-B：来源列表（测试、管理、二次确认删除）由连接管理组件画进占位，见 tests/unit-20261221-conn-unify.test.js。
+  assert.match(dept, /data-tk-conn-slot/);
+  assert.doesNotMatch(dept, /原表单|data-tk="src-legacy"|data-tk="api-kind"/);
   assert.match(dept, /data-ca-setup-slot/, '连接与安装并入部门 API');
 });
 

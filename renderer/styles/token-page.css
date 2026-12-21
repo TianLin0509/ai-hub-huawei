@@ -209,3 +209,7 @@
 .tkp-body .caa-main[data-tk-view="codeagent"] .caa-list{flex:none}
 .tkp-body .caa-main[data-tk-view="codeagent"] .caa-footnote{margin-top:0}
 .tkp-ca-missing{margin:0 0 8px;flex:none}
+/* 12-21 决策 1-B：「部门 API」只留连接管理一套；首页「用 API key 开始」卡随停放区挪进来时不在 Token 页重复显示 */
+#codeagent-accounts-page #api-gateway-start{display:none}
+#codeagent-accounts-page .tkp-conn-slot .lc-f1-conn{height:auto;gap:8px}
+#codeagent-accounts-page .tkp-conn-slot{flex:1;min-height:0;overflow:auto}

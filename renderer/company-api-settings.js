@@ -44,8 +44,24 @@
     f.baseURL.addEventListener('input', reset);
   }
   function close() { cancelVerification(); dialog?.close(); }
-  function makeDialog() {
-    if (dialog) return dialog;
+  // 12-21 决策 1-B「API 来源 4 套合一」：各工具接入方式、某个来源的管理不再单独弹窗，
+  // 在统一的「连接管理」窗口（renderer/conn-dialog.js）里展开成面板，「‹ 返回连接管理」回到总览。
+  // 只有 CLI 安装说明（showInstall，不属于来源配置）仍是独立弹窗。
+  let embedded = false;
+  function connPanel() {
+    try { const cd = require('./conn-dialog'); return typeof cd.openConnPanel === 'function' ? cd : null; } catch { return null; }
+  }
+  function makeDialog({ standalone = false } = {}) {
+    if (dialog && (standalone ? !embedded : embedded)) return dialog;
+    if (dialog) { const old = dialog; dialog = null; old.close(); }
+    const cd = standalone ? null : connPanel();
+    if (cd) {
+      embedded = true;
+      const panel = dialog = cd.openConnPanel({ document });
+      panel.addEventListener('close', () => { if (dialog === panel) { cancelVerification(); dialog = null; } }, { once: true });
+      return panel;
+    }
+    embedded = false;
     dialog = document.createElement('dialog');
     dialog.id = 'company-api-dialog';
     dialog.className = 'company-api-dialog';
@@ -53,13 +69,14 @@
     // 从设置里点进来的：关掉自有 API 后回到设置，不把人甩回主页（以前关完设置也没了，像「设置自己退出」）。
     const settings = document.getElementById('config-modal');
     const backToSettings = !!settings && !settings.classList.contains('hidden');
-    dialog.addEventListener('close', () => {
-      cancelVerification();
-      dialog.remove(); dialog = null;
+    // 原生 close 事件是异步派发的：期间可能已切到统一窗口的面板（共享变量 dialog 已指向它），只清理自己这个节点。
+    const self = dialog;
+    self.addEventListener('close', () => {
+      if (dialog === self) { cancelVerification(); dialog = null; }
+      self.remove();
       if (backToSettings) settings.classList.remove('hidden');
     });
     // 点框外才关，且按下也得在框外：在 Key 输入框里拖选、拖出框外松开不算点框外。
-    const self = dialog;
     require('./backdrop-dismiss.js').bindBackdropDismiss(self, {
       isBackdrop: event => {
         const box = self.getBoundingClientRect();
@@ -73,7 +90,9 @@
     return dialog;
   }
   function heading(title, hint, hover = false) {
-    return `<header><div><h2>${esc(title)}${hover ? require('./launch-field-hint').iconHintHtml(hint) : ''}</h2>${!hover && hint ? `<p>${esc(hint)}</p>` : ''}</div><button type="button" class="company-api-close" aria-label="关闭">×</button></header>`;
+    const closer = embedded ? '<button type="button" class="company-api-close is-back" aria-label="返回连接管理">‹ 返回连接管理</button>'
+      : '<button type="button" class="company-api-close" aria-label="关闭">×</button>';
+    return `<header><div><h2>${esc(title)}${hover ? require('./launch-field-hint').iconHintHtml(hint) : ''}</h2>${!hover && hint ? `<p>${esc(hint)}</p>` : ''}</div>${closer}</header>`;
   }
   function bindClose(target) { target.querySelector('.company-api-close').onclick = close; }
   // 启动中心徽标（2026-11-20，HUB-H 第一期）：先画定位中心的缓存结论（harness:peek-all，不起进程，1 秒内出），
@@ -221,7 +240,7 @@
     }
   }
   function showInstall(kind) {
-    const target = makeDialog();
+    const target = makeDialog({ standalone: true });
     const provider = setup?.providers?.find(p => p.id === kind);
     if (kind === 'deepseek-acp') {
       target.innerHTML = heading('安装 DSH 运行环境', 'DSH 运行环境尚未就绪，当前可先配置接口。')
@@ -314,9 +333,13 @@
       if (!r?.ok) { box.checked = !box.checked; const st = srcStatus(target); if (st) st.textContent = '没改成：' + (r?.error || '未知原因'); }
       render(kind);
     }; });
-    target.querySelector('[data-src-action="add"]').onclick = () => { gwSrc.adding = !gwSrc.adding; render(kind); };
+    // 添加来源只走「连接管理」的一套表单（逐来源授权导入、发送前确认地址都在那里）。
+    target.querySelector('[data-src-action="add"]').onclick = () => {
+      if (embedded) { gwSrc.adding = false; close(); connPanel()?.focusAdd?.(); return; }
+      gwSrc.adding = !gwSrc.adding; render(kind);
+    };
     target.querySelectorAll('[data-src-tab]').forEach(button => { button.onclick = () => { gwSrc.tab = button.dataset.srcTab; gwSrc.page = 0; render(kind); }; });
-    if (gwSrc.adding) { renderAddSource(target, kind); return true; }
+    if (gwSrc.adding && !embedded) { renderAddSource(target, kind); return true; }
     if (gwSrc.id === 'default' && gwSrc.tab === 'connect') return false;
     const detail = gwSrc.detail?.source?.id === gwSrc.id ? gwSrc.detail : null;
     if (!detail) {
@@ -614,7 +637,14 @@
       }).catch(() => {});
     }
     const clearButton = target.querySelector('[data-api-action="gw-clear"]');
+    // 删除要点两次（与连接管理总览一致）：第一次只改按钮文字提示，第二次才清除本机保存的 key。
     if (clearButton) clearButton.onclick = async () => {
+      if (clearButton.dataset.armed !== '1') {
+        clearButton.dataset.armed = '1';
+        clearButton.textContent = '确认删除 key';
+        status().textContent = '再点一次「确认删除 key」清除本机保存的 key。已开的会话不受影响。';
+        return;
+      }
       try {
         const r = await ipcRenderer.invoke('api-gateway:clear');
         snapshot = { ...snapshot, gateway: r.gateway, providers: r.providers || snapshot.providers };
@@ -862,7 +892,7 @@
     const editing = profiles.find(profile => profile.id === profileId);
     const own = editing || (profileId === 'new' ? {} : value.backend === 'proxy' ? value.ownConnection || {} : value);
     const needsKey = !!own.apiKeyNeedsInput;
-    target.innerHTML = heading('自有 API', '每个工具可用公司模型、部门 API 网关，或填写自己的接口；留空沿用 CLI 本机登录与配置。', true)
+    target.innerHTML = heading(embedded ? '连接管理 · 详细设置' : '自有 API', '每个工具可用公司模型、部门 API 网关，或填写自己的接口；留空沿用 CLI 本机登录与配置。', true)
       + `<nav aria-label="API 工具">${KINDS.map(id => `<button type="button" data-api-kind="${id}" aria-pressed="${id === kind}">${LABELS[id]}</button>`).join('')}</nav>`
       + modeSwitch(mode);
     bindClose(target);
@@ -946,6 +976,10 @@
   }
   // options.mode：直接停在某张来源卡上（如「功能使用的 Agent」的「去配置部门 API key」传 'gateway'）。
   async function open(kind = 'claude', profileId, options = {}) {
+    // 「添加 API Key / API 源」只走连接管理的添加表单，不再开老表单。
+    if (options?.adding === true && connPanel()) { connPanel().openConnDialog({ document, focus: 'add' }); return; }
+    // 统一窗口里每次进面板都按调用意图定模式：「管理某个来源」借道 Claude 网关页后，再点 Claude「设置」不停在网关页。
+    if (connPanel() && profileId === undefined && !options?.mode) delete viewMode[kind];
     if (profileId !== undefined) { viewProfile[kind] = profileId; viewMode[kind] = 'own'; }
     if (options?.mode === 'gateway' || options?.mode === 'own') viewMode[kind] = options.mode;
     // Token 页「部门 API」：「管理」定位到那一条源，「添加 API Key」直达新增表单（审查 P1-4）。
@@ -953,9 +987,10 @@
     // 「添加 API Key」才进新增表单；其他入口一律复位，免得停在上次没关的新增表单（复审 P1-A）。
     Object.assign(gwSrc, { adding: options?.adding === true, removeArmed: '' });
     // 指定了源但本地还没有它（首次打开或刚在别处新增）：先读一次列表再画，定位到那一条。
-    const needList = typeof options?.sourceId === 'string' && options.sourceId && !(gwSrc.sources || []).some(x => x.id === options.sourceId);
+    // 统一窗口里总览随时可能增删来源：每次进面板都重读来源列表，顶部来源条不留过期缓存。
+    const needList = !!connPanel() || (typeof options?.sourceId === 'string' && options.sourceId && !(gwSrc.sources || []).some(x => x.id === options.sourceId));
     const target = makeDialog();
-    target.innerHTML = heading('自有 API', '正在读取配置…');
+    target.innerHTML = heading(embedded ? '连接管理 · 详细设置' : '自有 API', '正在读取配置…');
     bindClose(target);
     try {
       const [snap, list] = await Promise.all([ipcRenderer.invoke('company-api:get'), needList ? ipcRenderer.invoke('api-sources:list').catch(() => null) : null]);

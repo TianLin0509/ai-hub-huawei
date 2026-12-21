@@ -509,7 +509,7 @@ function createAccountCenterPanel({ document, ipcRenderer, escapeHtml: esc, conf
   // 主页「还没连上 AI」提示行的「去账号页处理」。
   // 2026-12-20：改为在当前页面弹窗添加 Key（同一个连接管理组件），不再跳启动中心；组件缺失时仍打开本面板。
   if (document.defaultView) document.defaultView.__hubAccountsOpenSetup = () => {
-    try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify, onSaved: () => { if (!page.hidden) void refresh(); } }); return Promise.resolve(); }
+    try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, toast: notify, focus: 'add', onSaved: () => { if (!page.hidden) void refresh(); } }); return Promise.resolve(); }
     catch { return open(); }
   };
   return { open, close, refresh };

@@ -47,6 +47,29 @@ test('CodeAgent 安装记录读不到时仍允许后续目录和 PATH 发现', a
   assert.deepEqual(await registryInstallDirs({ platform: 'linux', execFileImpl() { assert.fail('不应启动'); } }), []);
 });
 
+test('公开版干净机器打开安装说明触发强制扫描后，账号页仍未安装，显式 PATH 里的测试工具可用', { skip: process.platform !== 'win32' }, async t => {
+  const { root, make } = fixture(t);
+  const home = path.join(root, 'fake home');
+  const machine = make('Programs', 'CodeAgent', 'codeagent.cmd');
+  const local = make('fake home', 'bin', 'codeagent.cmd');
+  const env = { USERPROFILE: home, CLAUDE_HUB_E2E_FAKE_HOME: '1', PATH: '',
+    ProgramFiles: path.join(root, 'Programs'), NPM_CONFIG_PREFIX: path.dirname(machine) };
+  const d = new ToolDiscovery({ dataDir: path.join(home, 'data') });
+  let reads = 0;
+  const fromHost = async () => { reads++; return [path.dirname(machine)]; };
+  const adapter = codeagentAdapter(d.store, { env, providerConfig: () => ({}), registryDirs: fromHost, registryInstalls: fromHost });
+  adapter.probe = async () => ({ ok: true, version: '3.2.0' });
+  d.register('codeagent', adapter);
+  const installed = () => !!require('../core/community-setup').findCommand('codeagent', env);
+  assert.equal(installed(), false);
+  await d.list('codeagent', { force: true });
+  assert.equal(installed(), false, '安装说明的后台扫描不能把宿主机的工具带进空账号页');
+  assert.equal(reads, 0);
+  env.PATH = path.dirname(local);
+  assert.equal((await d.list('codeagent', { force: true })).current.path, local);
+  assert.equal(installed(), true);
+});
+
 test('CodeAgent 非默认安装只有 bin/codeagentcli.exe 且不在 PATH：发现后记住，重开直接复用', { skip: process.platform !== 'win32' }, async t => {
   const { root, make } = fixture(t);
   const exe = make('custom', '企业工具', 'bin', 'codeagentcli.exe');

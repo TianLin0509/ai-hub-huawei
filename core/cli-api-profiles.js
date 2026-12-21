@@ -47,6 +47,8 @@ function withProfile(raw, request) {
     const previous = list[index] || {};
     const label = api.optionalText(request.label, '账号名称');
     if (!label || label.length > 80) throw new Error('请填写 1–80 字的账号名称');
+    // 改了接口地址就不沿用旧 Key（12-17 规则「改地址清 Key」）。
+    if (!String(request.apiKey || '').trim() && previous.apiKey && !api.sameAddress(previous.baseURL, request.baseURL)) throw new Error(api.ADDRESS_CHANGED_KEY);
     const apiKey = api.optionalText(request.apiKey || previous.apiKey, 'API Key');
     if (!apiKey) throw new Error('请填写 API Key');
     const names = api.modelList(request.models !== undefined ? request.models : (previous.modelList || []), api.optionalText(request.model, '模型名称'));

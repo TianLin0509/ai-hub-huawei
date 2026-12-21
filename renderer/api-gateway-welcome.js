@@ -140,7 +140,7 @@
     if (!['save', 'adopt'].includes(what) || locked()) return;
     if (what === 'adopt') {
       // 12-20：就地弹窗导入（读之前仍逐来源问），不再跳启动中心；保存后刷新本卡。
-      try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, onSaved: () => { state.expanded = false; state.error = null; void refresh(); } }); return; }
+      try { require('./conn-dialog').openConnDialog({ document, ipcRenderer, focus: 'add', onSaved: () => { state.expanded = false; state.error = null; void refresh(); } }); return; }
       catch { state.error = { message: '请在 Token 页添加接口。' }; return render(); }
     }
     const baseURL = box.querySelector('input[name="baseURL"]')?.value || state.gateway.baseURL;

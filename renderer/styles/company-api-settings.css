@@ -111,3 +111,7 @@
 .company-api-dialog .api-src-custom{display:flex;gap:var(--hw-sp-2,8px);flex:1 1 260px}
 .company-api-dialog .api-src-custom input{margin:0;height:38px}
 .company-api-dialog .api-src-custom button,.company-api-dialog .api-src-foot button{white-space:nowrap;flex-shrink:0}
+/* 12-21 决策 1-B：在「连接管理」统一窗口里展开的面板（renderer/conn-dialog.js openConnPanel），不再有自己的窗口外框 */
+.company-api-dialog.is-embedded{width:auto;max-height:none;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;background:transparent;overflow:visible}
+.company-api-dialog.is-embedded.api-gw-wide{width:auto}
+.company-api-dialog .company-api-close.is-back{font-size:var(--hw-fs-14,14px);padding:4px 12px;white-space:nowrap}

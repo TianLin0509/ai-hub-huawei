@@ -357,7 +357,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (action === 'connect') {
       event.preventDefault();
       // 12-20：主页就地弹窗添加 Key，不再跳启动中心；保存后刷新主页提示。
-      try { require('./conn-dialog').openConnDialog({ document: doc, ipcRenderer, onSaved: () => { void refresh(); } }); }
+      try { require('./conn-dialog').openConnDialog({ document: doc, ipcRenderer, focus: 'add', onSaved: () => { void refresh(); } }); }
       catch { void openAccounts('overview'); }
       return;
     }

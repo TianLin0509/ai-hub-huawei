@@ -131,9 +131,10 @@ function codeagentIn(dir, { fsImpl = fs } = {}) {
   return hit.file && (hit.layout === 'flat' || !ide(hit.file)) ? hit.file : null;
 }
 // 常见安装目录：%LOCALAPPDATA%\Programs、%ProgramFiles%、%ProgramFiles(x86)% 下名字里带 codeagent 的文件夹（本身和 bin 子目录）。
-function installDirs(env = process.env) {
+function installDirs(env = process.env, allowed = () => true) {
   const out = [];
   for (const base of [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean)) {
+    if (!allowed(base)) continue;
     let entries = [];
     try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
     for (const e of entries) if (e.isDirectory() && /code\s*-?agent/i.test(e.name)) out.push(path.join(base, e.name), path.join(base, e.name, 'bin'));
@@ -163,12 +164,19 @@ function codeagentAdapter(store, { env = process.env, registryDirs = registryPat
       const add = (file, via) => { file = entryOf(file); if (file && !isIdeShell(file)) out.push({ path: file, via }); };
       add(this.getConfigured(), 'manual');
       add(configuredCommand(), 'manual');
-      for (const dir of await registryInstalls({ env })) {
-        add(codeagentIn(dir) || codeagentIn(path.join(dir, 'bin')), 'registry');
+      // 安装说明会触发强制扫描。模拟空用户时和定位中心保持一致，不能把宿主机的安装带进测试。
+      const fakeHome = env.CLAUDE_HUB_E2E_FAKE_HOME === '1';
+      const allowed = dir => !fakeHome || require('../harness-locator/sources').testInstanceAllows(env, 'install', dir);
+      if (!fakeHome) {
+        for (const dir of await registryInstalls({ env })) {
+          add(codeagentIn(dir) || codeagentIn(path.join(dir, 'bin')), 'registry');
+        }
       }
-      for (const dir of installDirs(env)) add(codeagentIn(dir), 'install');
-      for (const dir of npmPrefixes(env)) add(codeagentIn(dir), 'npm');
-      for (const dir of await registryDirs({ env })) add(codeagentIn(dir), 'path');
+      for (const dir of installDirs(env, allowed)) add(codeagentIn(dir), 'install');
+      for (const dir of npmPrefixes(env)) if (allowed(dir)) add(codeagentIn(dir), 'npm');
+      if (!fakeHome) {
+        for (const dir of await registryDirs({ env })) add(codeagentIn(dir), 'path');
+      }
       for (const dir of pathDirs(env)) add(codeagentIn(dir), 'path');
       return out;
     },
