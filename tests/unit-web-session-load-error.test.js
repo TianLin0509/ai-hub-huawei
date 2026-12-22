@@ -135,6 +135,32 @@ test('HIS 拦截不保存地址标题，重试及浏览器打开均返回目标�
   assert.equal(h.current().status, 'ready'); assert.equal(h.current().error, '');
 });
 
+for (const outcome of ['resume','cancel','timeout','different']) test('圆桌未发出时只观察原拦截页 / '+outcome, async t => {
+  const h = setup(t), view = h.views[0], wc = view.webContents;
+  await new Promise(r => setImmediate(r));
+  const initial = h.loads.length;
+  view.url = 'http://114.114.114.114:9421/proxycontrolwarn/httpwarning_2902.html';
+  wc.emit('did-navigate', {}, view.url); wc.emit('did-stop-loading');
+  let calls = 0, stopped = false, clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const result = h.web.pageFor(h.item.id, {fresh:true}, {
+    cancelled: () => stopped,
+    onWait() {
+      calls++;
+      if (outcome === 'cancel') { stopped = true; return; }
+      if (outcome === 'timeout') { clock += 180001; return; }
+      view.url = 'https://chatgpt.com/' + (outcome === 'different' ? 'c/somebody-else' : '');
+      wc.emit('did-start-loading'); wc.emit('did-navigate', {}, view.url); wc.emit('did-stop-loading');
+    }
+  });
+  if (outcome === 'resume') assert.equal((await result).restoredUrl,'https://chatgpt.com/');
+  else await assert.rejects(result, outcome === 'timeout' ? /3 分钟.*未发送/ : outcome === 'cancel' ? /停止/ : /对话/);
+  assert.equal(calls,1);
+  assert.equal(h.loads.length,initial);
+  assert.equal(view.reloads,undefined);
+  assert.deepEqual(h.external,[]);
+});
+
 test('仅靠停止加载也能发现非目标页；老版本保存的拦截页在唤醒前修正', t => {
   const saved = { id: 'web-saved', site: 'chatgpt', identity: 'main', title: 'HIS Proxy Notification',
     url: 'http://114.114.114.114:9421/proxycontrolwarn/httpwarning_2902.html' };

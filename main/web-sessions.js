@@ -9,7 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { destinationError, loadError } = require('./web-session-load-error');
+const { destinationError, loadError, isProxyWarning } = require('./web-session-load-error');
 const googleLoginLib = require('./web-google-login');
 
 const SITES = Object.freeze({
@@ -926,7 +926,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return state();
   }
 
-  async function pageFor(id, { fresh = false, url = '' } = {}) {
+  async function pageFor(id, { fresh = false, url = '' } = {}, beforeSend) {
     const item = find(id);
     if (!item) throw new Error('这个网页会话已不存在');
     if (engineOf(item) === 'dock') {
@@ -954,32 +954,56 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         throw e;
       }
     }
+    const home = siteUrl(item.site, env);
+    const expected = fresh ? home : url || item.url || home;
     const l = wake(item);
     mount(id, l);
     ensureTimer();
     item.lastActiveAt = now();
     emit();
     const wc = l.view.webContents;
-    await settle(l, wc);
+    // Once the original page returns, never navigate it again. A draft may now be present.
+    const restored = () => {
+      const actual = new URL(wc.getURL()), wanted = new URL(expected);
+      if (!sameOrigin(actual.href,item.site) || actual.origin !== wanted.origin ||
+          actual.pathname !== wanted.pathname || actual.search !== wanted.search || actual.hash !== wanted.hash)
+        throw new Error('放行后网页对话已变化，未发送。请打开原网页核对。');
+      return {wc, item, restoredUrl:actual.origin + actual.pathname};
+    };
+    if (await settle(l, wc, beforeSend)) return restored();
+    if (beforeSend?.cancelled()) throw new Error('已停止');
     const target = fresh ? siteUrl(item.site, env) : url && sameOrigin(url, item.site) && url !== wc.getURL() ? url : '';
     if (target) {
       await wc.loadURL(target).catch(e => {
         if (e.code === 'ERR_ABORTED' || e.errno === -3) return;
         throw new Error(loadError(siteUrl(item.site, env), e.code ?? e.errno, e.message) || `网页未能打开：${e.message}`);
       });
-      await settle(l, wc);
+      if (await settle(l, wc, beforeSend)) return restored();
     }
     return { wc, item };
   }
-  async function settle(l, wc) {
+  async function settle(l, wc, beforeSend) {
     const t0 = Date.now();
+    let deadline = 0;
     for (;;) {
+      if (beforeSend?.cancelled()) throw new Error('已停止');
       if (wc.isDestroyed()) throw new Error('网页已关闭');
-      if (l.phase === 'error') throw new Error(l.error || '网页未能打开');
       const url = wc.getURL();
-      if (url && url !== 'about:blank' && !wc.isLoading()) return;
-      if (Date.now() - t0 > 60000) throw new Error('网页 60 秒内没有打开完成，请点开原网页查看网络或登录');
-      await new Promise(r => setTimeout(r, 300));
+      const blocked = beforeSend && isProxyWarning(url);
+      if (blocked && !deadline) {
+        deadline = Date.now() + 180000;
+        beforeSend.onWait();
+        continue;
+      }
+      if (deadline && Date.now() >= deadline)
+        throw new Error('公司网络拦截后等了 3 分钟，原网页仍未恢复，本轮未发送。请打开原网页核对。');
+      if (!blocked) {
+        if (l.phase === 'error') throw new Error(l.error || '网页未能打开');
+        if (url && url !== 'about:blank' && !wc.isLoading() && (!deadline || l.phase === 'ready')) return !!deadline;
+      }
+      if (!deadline && Date.now() - t0 > 60000) throw new Error('网页 60 秒内没有打开完成，请点开原网页查看网络或登录');
+      // Observe the existing top-level navigation only. Never reload, click or change routes.
+      await new Promise(r => setTimeout(r, deadline ? 1500 : 300));
     }
   }
   function mount(id, l) {

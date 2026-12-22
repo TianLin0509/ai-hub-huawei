@@ -12,12 +12,18 @@ const SITE_DOMAINS = {
 const LOGIN_HOST = /(^|\.)(accounts\.google\.com|auth\.openai\.com|auth0\.openai\.com|appleid\.apple\.com|login\.microsoftonline\.com|login\.live\.com|github\.com|open\.weixin\.qq\.com|graph\.qq\.com|passport\.[\w.-]+|login\.[\w.-]+|auth\.[\w.-]+|[\w-]+\.okta\.com|[\w.-]*alipay\.com|[\w.-]*douyin\.com)$/i;
 const VERIFY_HOST = /^(challenges\.cloudflare\.com|(?:[\w-]+\.)?hcaptcha\.com|(?:[\w-]+\.)?recaptcha\.net)$/i;
 const within = (host, domain) => host === domain || host.endsWith('.' + domain);
+function isProxyWarning(url) {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) && /\/proxycontrolwarn\//i.test(u.pathname);
+  } catch { return false; }
+}
 
 function destinationError(site, target, url) {
   let current, expected;
   try { current = new URL(url); expected = new URL(target); } catch { return ''; }
   if (!['http:', 'https:'].includes(current.protocol)) return '';
-  if (/\/proxycontrolwarn\//i.test(current.pathname)) {
+  if (isProxyWarning(current)) {
     return `公司网络拦截了 ${expected.hostname}，换绿区电脑或稍后重试。`;
   }
   if (current.origin === expected.origin || (current.protocol === 'https:' &&
@@ -42,4 +48,4 @@ function loadError(target, code, description = '') {
   return `无法连接 ${host}，请检查网络或稍后重试。`;
 }
 
-module.exports = { destinationError, loadError };
+module.exports = { destinationError, loadError, isProxyWarning };

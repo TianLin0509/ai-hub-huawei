@@ -65,6 +65,41 @@ for (const url of ['','https://gemini.google.com/app']) test('retry refuses chan
   assert.deepEqual(calls[0].target,{url,fresh:!url});
   assert.match(get(manager.state()).error,/对话已切换/);
 });
+for (const result of ['resume','stop','skip','draft','changed']) test('original site returns before first send: '+result, async t=>{
+  let finish, waiting;
+  const calls=[], url='https://gemini.google.com/app';
+  const {manager}=fixture(t,async (_,opts,observer)=>{
+    waiting=observer;
+    observer.onWait();
+    await new Promise(resolve=>{finish=resolve;});
+    if(observer.cancelled()) throw new Error('late cancellation');
+    return {restoredUrl:url,wc:{isDestroyed:()=>false,executeJavaScriptInIsolatedWorld:async (_, [{code}])=>{
+      if (code.startsWith('typeof')) return true;
+      const msg=JSON.parse(code.slice('__hubLiteShim.call('.length,-1));
+      calls.push(msg);
+      if(result==='draft')return {ok:false,code:'PAGE_DRAFT',error:'保留草稿'};
+      return {ok:true,baseline:{url},fresh:true,url:result==='changed'?url+'/other':url};
+    }}};
+  },{phase:'not_sent',status:'error',url:''});
+  manager.resendJob(request);
+  assert.match(get(manager.state()).statusText,/等待放行/);
+  assert.equal(calls.length,0);
+  if (result==='stop'||result==='skip') await manager[result](request);
+  finish();
+  await new Promise(resolve=>setImmediate(resolve));
+  const job=get(manager.state());
+  if(result==='stop'||result==='skip'){
+    assert.equal(waiting.cancelled(),true);
+    assert.equal(job.status,result==='stop'?'stopped':'skipped');
+    assert.equal(calls.length,0);
+  }else{
+    assert.deepEqual(calls[0].stale,[]);
+    assert.equal(calls[0].target.url,url);
+    assert.deepEqual(calls.map(m=>m.type),result==='resume'?['YZ_PREPARE','YZ_SEND']:['YZ_PREPARE']);
+    assert.equal(job.status,result==='resume'?'unconfirmed':'error');
+    if(result==='resume')assert.throws(()=>manager.resendJob(request),/进行/);
+  }
+});
 test('skip while acquiring a page releases the late page without reading it',async t=>{
   let resolve, releases=0;
   const promise=new Promise(done=>{resolve=done;});

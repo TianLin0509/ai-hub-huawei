@@ -133,7 +133,8 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         ...r,
         kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
         jobs: r.jobs.map(j => ({
-          id: j.id, member: j.member, status: j.status, statusText: j.reextracting ? '正在重新提取…' : LABELS[j.status] || j.status,
+          id: j.id, member: j.member, status: j.status, statusText: j.reextracting ? '正在重新提取…' :
+            j.status === 'preparing' && j.waitingForSite ? '公司网络拦截，等待放行…' : LABELS[j.status] || j.status,
           reextracting: !!j.reextracting, recoveryRequired: !!j.recoveryRequired, allowSelection: !!j.allowSelection,
           text: j.text || '', error: j.error || '', prompt: j.prompt, mode: j.mode || '',
           url: j.url || '', updatedAt: j.updatedAt,
@@ -331,6 +332,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   }
 
   function set(job, patch) {
+    if (patch.status && patch.status !== 'preparing') delete job.waitingForSite;
     if (patch.status && !ACTIVE.has(patch.status)) job.reextracting = false;
     if (patch.status === 'done' || patch.status === 'queued' || patch.status === 'skipped') job.recoveryRequired = false;
     Object.assign(job, patch, { updatedAt: now() });
@@ -340,34 +342,52 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     const item = web.state().items.find(i => i.id === job.member);
     if (!item) { set(job, { status: 'error', error: '这位成员的下属网页已关闭。' }); return; }
     web.setAutomation?.(job.member, true);
-    let acquiredWc = null;
+    let acquiredWc = null, registered = false;
+    const requestId = job.requestId;
+    const cancelled = () => disposed || job.requestId !== requestId || job.status !== 'preparing';
+    const observer = job.phase === 'not_sent' && tables.includes(table) ? {
+      cancelled,
+      onWait() { if (!cancelled()) set(job, { waitingForSite: true }); },
+    } : undefined;
     try {
       set(job, { status: 'preparing' });
       // Explicit retries must check the existing editor before navigating away from a draft.
-      const { wc } = await web.pageFor(job.member, retry ? {} : { fresh: round.fresh, url: round.url || '' });
+      const { wc, restoredUrl } = await web.pageFor(job.member, retry ? {} : { fresh: round.fresh, url: round.url || '' }, observer);
       acquiredWc = wc;
-      if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
+      if (cancelled()) { wc.release?.(); return; }
       const stale = table.rounds.slice(-6).flatMap(r => r.jobs).filter(j => j.member === job.member && j.id !== job.id && j.prompt).map(j => j.prompt);
       if (retry) stale.push(job.prompt); // still requires live proof from the very same editor
       let target;
-      if (retry) {
+      if (retry || restoredUrl) {
         const prior = table.rounds.slice(0,table.rounds.indexOf(round)).reverse()
           .map(r => r.jobs.find(j => j.member === job.member && j.url)).find(Boolean);
         const url = job.url || round.url || (!round.fresh && prior?.url) || '';
         if (!url && !round.fresh && table.rounds.indexOf(round) > 0)
           throw new Error('无法确认原对话，本轮未发送。请在原网页核对后手动提问。');
         target = {url, fresh:!url};
+        if (restoredUrl) {
+          if (url && url !== restoredUrl) throw new Error('放行后对话已切换，本轮未发送。请打开原网页核对。');
+          target = {url:restoredUrl, fresh:!url && !!round.fresh};
+          // No draft cleanup on resumption, even for a previous round's identical prompt.
+          stale.length = 0;
+          set(job, { waitingForSite:false });
+        }
       }
       const prep = await pageCall(wc, { type: 'YZ_PREPARE', provider: item.site, prompt: job.prompt, stale, target });
-      if (job.status !== 'preparing') { wc.release?.(); web.setAutomation?.(job.member, false); return; }
-      if (target && (target.url ? target.url !== prep.url : !prep.fresh))
+      if (cancelled()) { wc.release?.(); return; }
+      if (target && ((target.url && target.url !== prep.url) || (target.fresh && !prep.fresh)))
         throw new Error('网页对话已切换，本轮未发送。请回到原对话再试。');
       set(job, { baseline: prep.baseline, url: prep.url, mode: prep.mode || '', status: 'sending', phase: 'attempted' });
       watching.set(job.requestId, { table, round, job, wc, provider: item.site });
+      registered = true;
       ensureTimer();
       await pageCall(wc, { type: 'YZ_SEND', provider: item.site, requestId: job.requestId, prompt: job.prompt, baseline: job.baseline });
-      if (job.status === 'sending') set(job, { status: 'unconfirmed' });
+      if (job.requestId === requestId && job.status === 'sending') set(job, { status: 'unconfirmed' });
     } catch (e) {
+      if (disposed || job.requestId !== requestId || !ACTIVE.has(job.status)) {
+        if (!registered) acquiredWc?.release?.();
+        return;
+      }
       const w = watching.get(job.requestId);
       w?.wc?.release?.();
       if (!w || w.wc !== acquiredWc) acquiredWc?.release?.();

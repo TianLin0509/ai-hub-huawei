@@ -15,8 +15,8 @@ async function run() {
   try {
     const page = await browser.newPage({viewport:{width:1440,height:900}});
     await page.route('**/*', route=>route.fulfill({contentType:'text/html',body:'<main></main>'}));
-    async function setup(html,old=false) {
-      await page.goto(baseline.url);
+    async function setup(html,old=false,url=baseline.url) {
+      await page.goto(url);
       await page.evaluate(h=>{ document.querySelector('main').innerHTML=h;
         const now=Date.now(); window.advance=0; Date.now=()=>now+window.advance;
         window.sends=0;
@@ -38,6 +38,40 @@ async function run() {
     },ms);
     const html = '<article aria-label="You">'+prompt+'</article><article aria-label="Gemini" data-status="completed"><p>正文</p><pre><code>let a = 42;</code></pre><table><tr><th>甲</th></tr><tr><td>乙</td></tr></table></article>';
     const compose = '<div id="conversation"></div><textarea class="ql-editor" contenteditable="true"></textarea><button class="send-button">发送</button><template>'+html+'</template>';
+    // Projection of the failed Qwen turn: two plain sibling panes, no message roles,
+    // two whitespace changes. The markdown/action variants are offline fixtures.
+    const qUrl='https://www.qianwen.com/chat/example';
+    const qPrompt='核对三笔订单，编号1、2、1，金额12、25、12元，同编号只算最早的一笔。';
+    const question='<div><div>'+qPrompt.replace('编号1','编号 1').replace('金额12','金额 12')+'</div></div>';
+    const answer='<div><div class="qk-markdown qk-markdown-complete"><p>计入</p><pre>12+25</pre></div><button>复制</button></div>';
+    const qRead=async (markup,opts={})=>{
+      await setup(markup,false,qUrl);
+      await page.evaluate(()=>document.querySelector('main').replaceWith(...document.querySelector('main').childNodes));
+      return call('YZ_REREAD','q','qwen',{url:qUrl,prompt:qPrompt,baseline:{...baseline,url:qUrl},...opts});
+    };
+    const pair='<div>'+question+answer+'</div>';
+    assert.equal((await qRead(pair)).ok,true,'Qwen pair without outer vendor wrappers');
+    const qFinal=(await events(9200)).at(-1);
+    assert.equal(qFinal.status,'done');
+    assert.match(qFinal.text,/计入[\s\S]*12\+25/);
+    assert.doesNotMatch(qFinal.text,/复制|订单/);
+    assert.equal((await qRead('<div>'+question+'<div><p>计入</p><button aria-label="复制回答"></button></div></div>')).ok,true);
+    assert.equal((await events(9200)).at(-1).text,'计入');
+    for (const bad of ['<aside>'+pair+'</aside>',pair+pair,pair.replace('25','26'),
+      '<div>'+answer+question+'</div>','<div>'+question+answer+'<div>下一轮提问</div></div>',
+      '<div contenteditable="true">'+pair+'</div>',pair.replace('qk-markdown qk-markdown-complete','thinking-container'),
+      '<div>'+question+answer+answer+'</div>']) assert.equal((await qRead(bad)).ok,false,bad);
+    assert.equal((await qRead(pair,{baseline:{...baseline,userCount:1,count:1}})).ok,false);
+    assert.equal((await qRead(pair.replace('25','26')+pair,{baseline:{...baseline,userCount:1,count:1}})).ok,true);
+    assert.equal((await qRead(pair.replace(' qk-markdown-complete',''))).ok,true);
+    assert.ok(!(await events(9500)).some(e=>e.status==='done'),'quiet markdown is not proof of completion');
+    await page.evaluate(()=>document.querySelector('.qk-markdown p').append('后段'));
+    assert.ok(!(await events(9000)).some(e=>e.status==='done'),'growth resets the timer');
+    await page.evaluate(()=>document.querySelector('.qk-markdown').classList.add('qk-markdown-complete'));
+    const qUpdated=(await events(9000)).at(-1);
+    assert.equal(qUpdated.status,'done');
+    assert.match(qUpdated.text,/后段/);
+    console.log('Qwen paired panes, exact prompt, previous turn and negative cases ok');
     for (const old of [true,false]) {
       await setup(compose,old);
       const prep=await call('YZ_PREPARE');

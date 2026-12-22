@@ -94,6 +94,44 @@
     return native.send(message);
   };
 
+  // Some Qwen conversations have no message wrappers. Count pairs even in the
+  // pre-send snapshot, otherwise a repeated question could claim a previous turn.
+  function qwenPairs(base, prompt) {
+    if (location.hostname !== 'www.qianwen.com' || !base.conversation.test(location.pathname)) return [];
+    const body = '.qk-markdown,.qk-markdown-complete';
+    const toolbar = '[data-answer-feedback-toolbar],button[aria-label="复制回答"]';
+    const invalid = outside + ',' + reasoning + ',' + userRoles + ',' + botRoles +
+      ',textarea,input,[role="textbox"],[role="search"],[role="alert"],[role="status"],[contenteditable]';
+    const pairs = [];
+    for (const node of all(document,body + ',' + toolbar)) {
+      if (node.closest(invalid) || !allowed(node) || node.parentElement?.closest(body)) continue;
+      let pane = node.matches(body) ? node : node.parentElement;
+      for (let i=0; pane && i<5 && pane !== document.body; i++,pane=pane.parentElement) {
+        const prev = pane.previousElementSibling;
+        if (!prev || !visible(prev) || !normalized(prev.textContent)) continue;
+        if (prev.matches(invalid + ',' + body + ',button,a,pre,code') || prev.querySelector(invalid + ',' + body + ',button,a,pre,code') ||
+            prev.closest(outside) || nameForAssistant(prev) || pane.parentElement === document.body) break;
+        const reply = node.matches(body) ? node : pane;
+        if (!node.matches(body) && (!pane.querySelector('p') || pane.querySelector(body))) break;
+        if (!normalized(reply.textContent) || pane.querySelector(invalid) ||
+            all(pane,body).filter(el=>!el.parentElement.closest(body)).length>1) break;
+        if (!pairs.some(p=>p.user===prev)) pairs.push({user:prev,reply,pane});
+        break;
+      }
+    }
+    const last = pairs.at(-1);
+    if (!last) return [];
+    // Never adopt an old pair if another message or answer follows it.
+    for (let next=last.pane.nextElementSibling; next; next=next.nextElementSibling)
+      if (visible(next) && normalized(next.textContent) && !next.matches(toolbar)) return [];
+    if (prompt) {
+      const compact = s => normalized(s).replace(/\s+/g,'');
+      const matches = pairs.filter(p=>compact(userText(p.user,base))===compact(prompt));
+      if (matches.length !== 1 || matches[0] !== last) return [];
+    }
+    return pairs;
+  }
+
   // A single page can contain both the old and the new message layout. Merge in DOM order.
   function turns(c, side, prompt) {
     const base = original(c), id = roles.get(base);
@@ -110,6 +148,10 @@
       const exact = boxes.filter(el => allowed(el) && !el.matches(botRoles) && !el.querySelector(botRoles)
         && !nameForAssistant(el) && normalized(userText(el,base)) === normalized(prompt));
       if (exact.length === 1 && boxes.indexOf(exact[0]) === boxes.length - 2 && !boxes.at(-1).matches(userRoles)) fallback.push(exact[0]);
+    }
+    if (id === 'qwen' && !primary.length && !fallback.length) {
+      const pairs = qwenPairs(base,c.hubPrompt);
+      return pairs.map(p => side ? p.reply : p.user);
     }
     const result = [...primary];
     for (const el of fallback) {
@@ -163,7 +205,9 @@
     }
     const idle = job.idleSince == null ? 0 : Date.now() - job.idleSince;
     c.hubIdle = idle;
-    c.stable = reply && reply.matches('[data-message-complete]:not([data-message-complete="false"]),[data-streaming="false"],[data-status="completed"]') &&
+    const qwenDone = roles.get(original(c)) === 'qwen' && reply &&
+      (reply.matches('.qk-markdown-complete') || !!reply.querySelector('button[aria-label="复制回答"]'));
+    c.stable = reply && (qwenDone || reply.matches('[data-message-complete]:not([data-message-complete="false"]),[data-streaming="false"],[data-status="completed"]')) &&
       job.anchor && job.lastElement === reply && job.lastText && idle >= 8000 &&
       Date.now()-job.changedAt >= 8000 && normalized(answerText(reply,c)) === normalized(job.lastText) &&
       !reply.querySelector('[data-assistant-placeholder-slot]') && !c.pending?.some(s => find([s], reply));

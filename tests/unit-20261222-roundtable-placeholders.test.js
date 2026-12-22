@@ -5,13 +5,13 @@ const vm = require('node:vm');
 const { ensureScript } = require('../main/web-page-agent');
 
 // Exercise the injected readers with the actual six adapters and no live account.
-async function readers() {
+async function readers(location={origin:'https://example.test',pathname:'/'}) {
   let source;
   await ensureScript({executeJavaScriptInIsolatedWorld: async (_, [{code}]) => { source=code; return false; }});
   const nodes = [];
-  const document = { addEventListener(){}, querySelectorAll: s => nodes.filter(n => n.matches(s)) };
-  const env = {document, location:{origin:'https://example.test',pathname:'/'}, addEventListener(){},
-    getComputedStyle:()=>({visibility:'visible'}), Node:{DOCUMENT_POSITION_FOLLOWING:4}};
+  const document = { addEventListener(){}, getElementById:()=>null, querySelectorAll: s => nodes.filter(n => n.matches(s)) };
+  const env = {document, location, addEventListener(){},
+    getComputedStyle:()=>({visibility:'visible'}), Node:{DOCUMENT_POSITION_FOLLOWING:4,TEXT_NODE:3,ELEMENT_NODE:1}};
   const hook = 'function adapt(job) {';
   assert.ok(source.includes(hook));
   vm.runInNewContext(source.replace(hook, 'globalThis.readers={adapt,answers,answerText,marker:(c,el)=>completionMarker(c,el)};'+hook),env);
@@ -26,6 +26,19 @@ async function readers() {
   }
   return {add, ...env.readers, adapters:env.YuanzhuoAdapters};
 }
+
+test('Qwen without message roles: only accept the adjacent prompt, never a different order number', async () => {
+  const {add,adapt,adapters}=await readers(new URL('https://www.qianwen.com/chat/example'));
+  const user=add('div','核对编号 1、2、1。');
+  Object.assign(user,{nodeType:1,tagName:'DIV',childNodes:[{nodeType:3,textContent:user.textContent}]});
+  const reply=add('.qk-markdown','结果');
+  Object.assign(reply,{previousElementSibling:user,parentElement:{closest:()=>null,contains:()=>true}});
+  const sample=prompt=>adapt({config:adapters.qwen,prompt}).reply;
+  assert.equal(sample('核对编号1、2、1。'),reply);
+  assert.equal(sample('核对编号1、2、3。'),null);
+  reply.nextElementSibling=add('div','下一条提问');
+  assert.equal(sample('核对编号1、2、1。'),null);
+});
 
 test('empty role and accessible placeholders cannot displace a populated reply', async () => {
   const {add,answers,adapters} = await readers();
