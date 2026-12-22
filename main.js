@@ -4164,6 +4164,19 @@ try {
     sessionManager.setExtraMcpProvider(request => companyAssistantService.sessionPlan(request)
       || companyAssistantService.tools.outlookSessionPlan(request, companyAssistantService.tools.petSessionPlan(request, bridgeMcpPlan ? bridgeMcpPlan(request) : null)));
     require('./main/ipc/company-assistant-handlers').registerCompanyAssistantIpc(ipcMain, companyAssistantService, { fromMainWindowFrame });
+    // 会议「全天伴侣」（2026-12-21）：开关开着才检测云会议，在会中才起隐藏录音窗口；开关状态存在助理数据目录。
+    try {
+      const { createCompanionWindowFactory, firstScreenSource } = require('./main/meeting-companion-window');
+      let companionSources = null; // 第一次录音时才建（不开会不扫临时目录）
+      companyAssistantService.companion = require('./core/company-assistant/companion/recorder').createCompanionRecorder({
+        settingsFile: path.join(companyAssistantService.dir, 'meeting-companion.json'),
+        root: () => companyAssistantService.meetings.root,
+        openWindow: createCompanionWindowFactory({ BrowserWindow, ipcMain, screenSourceId: () => firstScreenSource(companionSources ||= require('./core/company-assistant/desktop-sources').createDesktopSourcesReader())() }),
+      });
+      // 等 Electron 就绪、且多开时用户选了「继续启动」才开始（不在提示弹出前去动另一个 HUB-H 正在录的文件）。
+      afterStartupProceed(() => companyAssistantService.companion.init().catch(error => console.warn('[全天伴侣] 启动失败：', error && error.message)));
+      app.once('will-quit', () => { try { companyAssistantService.companion?.dispose(); } catch { /* 退出时尽力收尾 */ } });
+    } catch (error) { console.warn('[全天伴侣] 未启用：', error && error.message); }
   }
 } catch (error) { console.error('[company-assistant] 公司助理未启动：', error.message); }
 try {
@@ -7839,7 +7852,8 @@ async function closeWindowsForShutdown(timeoutMs = 5000) {
   // Desktop overlays have no unsaved content and are owned by their existing
   // final cleanup. Closing a pet early would leave it started without a window
   // if a content window subsequently refuses to quit.
-  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.(), globalVoice?.getWindow?.()]);
+  // 全天伴侣的隐藏录音窗口也不在这里关：等确定要退出后由 companion.shutdown() 收尾（等最后一块写完），退出被取消时照常录。
+  const overlays = new Set([...(hubPetController?.getWindows?.() || []), desktopNotificationController?.getWindow?.(), globalVoice?.getWindow?.(), ...((typeof companyAssistantService !== 'undefined' && companyAssistantService?.companion?.windows?.()) || [])]);
   const windows = BrowserWindow.getAllWindows().filter(win => !overlays.has(win))
     .sort((a, b) => Number(a === mainWindow) - Number(b === mainWindow));
   for (const win of windows) {
@@ -7927,6 +7941,8 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
         return result;
       }
       closeHookServerForShutdown();
+      // 全天伴侣：确定退出了，停录并等最后一块写完、补好时长（最多约 4 秒，与下面的收尾并行）。
+      const companionDrain = Promise.resolve().then(() => typeof companyAssistantService !== 'undefined' && companyAssistantService?.companion?.shutdown?.()).catch(() => {});
       // 远程会话已经在收尾。并行等已启动的任务，避免退出后 SSH 来不及把清理请求发到服务器。
       const remoteDrain = Promise.resolve().then(() => require('./core/codeagent-remote-host').waitForRemoteStops(3000))
         .catch(() => false);
@@ -7937,6 +7953,7 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
         await Promise.all([win32JobQos.spareOfficeBeforeExit(2000), require('./core/office-safe-kill').primeSnapshot()]);
       } catch (_) { /* 只少这一道保护，照常退出 */ }
       if (!await remoteDrain) console.warn('[shutdown] 远程会话未能在退出前确认收尾');
+      await companionDrain;
       const cleanup = await runFinalShutdownCleanup();
       global.__deliveryEngine?.dispose();
       if (beforeQuit) {

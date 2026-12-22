@@ -54,7 +54,12 @@
 .meeting-session-name>[data-m=source-label]{font-size:var(--hw-fs-13);color:var(--hw-text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:320px}
 .company-meeting[data-phase=idle] .meeting-session-name{display:none}
 .company-meeting[data-phase=idle] .meeting-topbar{position:absolute;top:24px;right:30px;margin:0;padding:0;min-height:0}
-.company-meeting[data-phase=idle] .meeting-setup-sources-head{padding-right:160px}
+.company-meeting[data-phase=idle] .meeting-setup-sources-head{padding-right:290px}
+/* 未开始时顶栏叠在「共享哪个窗口」卡片右上角：全天伴侣只显示开关和一个状态点，整句状态放在开关的提示里 */
+.company-meeting[data-phase=idle] .meeting-companion-state{display:none}
+.meeting-companion[data-tone=rec] .meeting-chip::after,.meeting-companion[data-tone=warn] .meeting-chip::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--hw-red)}
+.meeting-companion[data-tone=warn] .meeting-chip::after{background:var(--hw-amber,#b26a00)}
+.company-meeting:not([data-phase=idle]) .meeting-companion .meeting-chip::after{display:none}
 .meeting-record-state{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:var(--hw-r-pill);background:var(--hw-surface);box-shadow:var(--hw-e1);font-size:var(--hw-fs-12);color:var(--hw-text-2);white-space:nowrap;flex:none}
 .meeting-record-state strong{font-weight:600}
 .meeting-record-state>span{font-family:var(--hw-font-num);font-variant-numeric:tabular-nums;font-size:var(--hw-fs-13);color:var(--hw-text-1)}
@@ -555,6 +560,18 @@
 .meeting-chat-next{margin:4px 0 0;font-size:var(--hw-fs-13);color:var(--hw-text-1)}
 /* 实时字幕（英→中）开关（2026-11-29）：录制控制条里，暂停按钮左边；失败原因就地一行，说明放 ⓘ 悬停。 */
 .meeting-caption-toggle{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.meeting-companion{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.meeting-companion .meeting-chip{height:36px;padding:0 14px}
+.meeting-companion .meeting-chip:has(input:disabled){opacity:.55;cursor:default}
+.meeting-companion-state{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--hw-fs-12);color:var(--hw-text-3,#888)}
+.meeting-companion-state[data-tone=rec]{color:var(--hw-red)}
+.meeting-companion-state[data-tone=rec]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:5px;border-radius:50%;background:var(--hw-red);vertical-align:1px}
+.meeting-companion-state[data-tone=warn]{color:var(--hw-amber,#b26a00)}
+.meeting-companion-list h4{margin:10px 0 4px;font-size:var(--hw-fs-13,13px)}
+.meeting-companion-items{display:flex;flex-direction:column}
+.meeting-companion-item{display:flex;justify-content:space-between;gap:12px;padding:5px 2px;border:0;border-top:1px solid var(--hw-line,#eee);background:none;text-align:left;cursor:pointer;color:inherit;font:inherit}
+.meeting-companion-item small{color:var(--hw-text-3,#888)}
+.meeting-companion-item:hover{background:var(--surface-hover,#f5f6f7)}
 .meeting-caption-toggle .meeting-chip{height:36px;padding:0 14px}
 .meeting-caption-toggle .meeting-chip:has(input:disabled){opacity:.55;cursor:default}
 .meeting-caption-reason{max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--hw-fs-12);color:var(--hw-red)}

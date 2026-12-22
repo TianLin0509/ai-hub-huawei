@@ -4613,6 +4613,7 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   let mounted = 0;
   let lastCardEl = null;
   let batchStarted = performance.now();
+  let shownIds = null;
   const turnsBeforeMount = new Map(window._sessionTurns);
   const cardIdsBeforeMount = incremental && !opts.older
     ? new Set(Array.from(container.querySelectorAll(':scope > .turn-card'), card => card.dataset.turnId))
@@ -4638,7 +4639,9 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     if(opts.older && window._sessionTurns.has(turn.id))continue;
     if (!incremental && window._sessionTurns.has(turn.id)
         && window._sessionTurns.get(turn.id) !== turnsBeforeMount.get(turn.id)) continue;
-    const existing = staging && container.querySelector(`:scope > .turn-card[data-turn-id="${CSS.escape(turn.id)}"]`);
+    // 页面上已有哪些卡：每批（让出主线程后）只收一次，不为每张新卡把整页查一遍。
+    if (staging && !shownIds) shownIds = new Set(Array.from(container.children, node => node.classList.contains('turn-card') ? node.dataset.turnId : ''));
+    const existing = !!staging && shownIds.has(turn.id);
     const cardEl = mountSessionTurnCard(sessionId, turn, { kind: mountKind, container: existing ? container : staging || container,
       before: staging ? null : insertBeforeById.get(turn.id) || null, deferOptimisticReconcile: !!staging });
     if (cardEl) {
@@ -4656,6 +4659,7 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
       });
       if (isStaleLoad()) return {mounted, error: 'stale load'};
       batchStarted = performance.now();
+      shownIds = null;
     }
   }
   if (staging) {
@@ -4666,6 +4670,7 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     turnCardRenderer.reconcileOptimisticUserCards(sessionId, turns, { container, kind: mountKind });
   }
   turnCardRenderer.refreshCardActions();
+  if (staging) turnCardRenderer.scheduleModelLoads();
   turnCardRenderer.reconcileCommandUserCards(sessionId, result?.codeagentCommandSubmissionIds, turns,
     { container, kind: mountKind });
   if(nextPageState)Object.assign(pageState,nextPageState);

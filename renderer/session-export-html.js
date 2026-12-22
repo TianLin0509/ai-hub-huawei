@@ -4,6 +4,7 @@
 // 排版是纯函数；读图片由调用方传入 loadImage，便于测试。产物不含任何脚本，消息里的 HTML 一律按原文显示。
 const { Marked } = require('marked');
 const { installCjkEmphasis } = require('./markdown-cjk-emphasis.js');
+const { installCjkAutolink } = require('./markdown-cjk-autolink.js');
 const { assistantSender } = require('./recent-turn-copy');
 const { isCodeAgentKind } = require('../core/ai-kinds');
 
@@ -149,6 +150,7 @@ function createImageBudget(limit = MAX_TOTAL_IMAGE_BYTES) {
 function createMarkdown(redact, budget = createImageBudget()) {
   const md = new Marked({ breaks: true, gfm: true });
   installCjkEmphasis(md);
+  installCjkAutolink(md);
   md.use({
     renderer: {
       html(token) { return escapeHtml(token.text); },

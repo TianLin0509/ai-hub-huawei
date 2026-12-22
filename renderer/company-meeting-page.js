@@ -19,6 +19,7 @@ const meetingSpeakers = require('../core/company-assistant/meeting-speakers');
 const GUESS_HINT = '按声音高低推测，可能不准，可点名字改';
 const { createStatusPuller } = require('./company-meeting-delta');
 const { createCaptionToggle } = require('./company-meeting-caption');
+const { createCompanionToggle } = require('./company-meeting-companion');
 const { rankSources, initialSource, meetingRank } = require('./meeting-source-pick');
 // 会议页轮询（2026-11-25 后台开销）：显示时每 2.5 秒按版本增量拉（只回新增和改过的部分）；会议页隐藏时一律不拉，切回立即全量补齐；
 // 低开销模式下显示时放慢到 5 秒。录音、录屏、转写、理解、问答都在主进程和采集模块里跑，不靠这条轮询。
@@ -29,7 +30,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   const time = ms => `${String(Math.floor((ms || 0) / 60000)).padStart(2, '0')}:${String(Math.floor((ms || 0) / 1000) % 60).padStart(2, '0')}`;
   let root, settingsBlock = null, id = null, capture, state, poll, sourceList = [], pickedSource = '', playback = null, playRequest = 0;
   let defaults = readDefaults(window);
-  let captionToggle = null;
+  let captionToggle = null, companionToggle = null;
   let busy = false, refreshing = false, evidenceRequest = 0, thumbsObserver, meterTimer, autoStopTimer, activeSeq = null, refreshAgain = false, lastPollAt = 0;
   const puller = createStatusPuller({ call, hidden: () => !root || (root.hidden && !settingsOpen()) }); // 隐藏不拉、切回全量的规则都在这里；设置弹窗开着「会议」分组时照常拉
   const EXCLUSIVE_ACTS = new Set(['start', 'start-without-asr', 'continue', 'release-retry', 'pause', 'stop', 'new', 'delete-meeting', 'delete-video', 'cancel-record-only', 'retry-save']);
@@ -1080,6 +1081,8 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
           setCaption: (meetingId, enabled) => capture ? capture.toggleCaption(raw, meetingId, enabled) : raw('meeting-caption:set', { meetingId, enabled }),
           onOff: () => capture?.setCaption(null) });
       }
+      // 全天伴侣：开关与列表各自问主进程，和这场会议录不录无关。
+      if (ipcRenderer && !companionToggle) companionToggle = createCompanionToggle({ root, ipc: ipcRenderer });
       root.querySelector('[data-m="history"]').addEventListener('change', e => selectMeeting(e.target.value));
       void call('meeting-glossary', {}).then(r => { if (document.activeElement !== el('glossary')) el('glossary').value = r.text || ''; }).catch(() => {});
       el('glossary').addEventListener('change', e => { void call('meeting-glossary-save', { text: e.target.value }).then(r => message(`专业词库已保存：${r.terms.length} 个词${r.fixes.length ? `，${r.fixes.length} 条替换（对之后的转写生效）` : ''}`)).catch(err => message(err.message)); });
@@ -1170,7 +1173,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   }
   async function open(parent) {
     build();
-    if (!root.isConnected) parent.append(root); root.hidden = false; applyLowOverhead(); puller.markFull(); restoreScroll(); syncPreview(); await refresh(); readCatalog(); if (!sourceList.length) await action('sources');
+    if (!root.isConnected) parent.append(root); root.hidden = false; applyLowOverhead(); puller.markFull(); restoreScroll(); syncPreview(); void companionToggle?.refresh(); await refresh(); readCatalog(); if (!sourceList.length) await action('sources');
   }
   const SCROLLERS = ['timeline', 'summary-scroll', 'chat-list'];
   const scroller = name => name === 'summary-scroll' ? root.querySelector('.meeting-summary-scroll') : el(name);
@@ -1324,7 +1327,7 @@ function createCompanyMeetingPage({ document, window, call, markdown, openSessio
   });
   const unwireQuit = wireMeetingQuit({ ipcRenderer, window, guard: quitGuard, holdsUnload, message });
   let installRun = null, loginFocusRetry = null;
-  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); installRun?.stop?.(); installRun = null; if (loginFocusRetry) { window.removeEventListener('focus', loginFocusRetry); loginFocusRetry = null; } window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
+  return { open, close: () => { if (root) { if (!root.hidden) rememberScroll(); root.hidden = true; el('player').pause(); el('evidence').querySelector('audio')?.pause(); syncPreview(); stopHealth(); } }, dispose: () => { unwireQuit(); installRun?.stop?.(); installRun = null; if (loginFocusRetry) { window.removeEventListener('focus', loginFocusRetry); loginFocusRetry = null; } window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowFocus); window.removeEventListener('pagehide', onPageHide); captionToggle?.dispose(); companionToggle?.dispose(); modelSync.dispose(); clearInterval(poll); clearInterval(chatTimer); stopHealth(); if (pushBound) { ipcRenderer?.removeListener('company-assistant:meeting-question', onQuestionPush); ipcRenderer?.removeListener('company-assistant:meeting-changed', onMeetingChanged); } clearInterval(meterTimer); clearInterval(autoStopTimer); thumbsObserver?.disconnect(); void capture?.dispose().catch(e => message(e.message)); releaseStale([capture?.running && capture]); }, ensureSettings, currentMeeting: () => state?.meeting || null, currentState: () => state || null };
 }
 // 会议右上角「⚙」入口的文字和悬停提示：同一个来源算出，两者永远一致。走接口时两者都写接口来源，
 // 不取 m.engineLabel——那是之前用 CLI 跑理解时落盘的旧值，切到接口后它还停在「CodeAgent」（审查发现的矛盾）。

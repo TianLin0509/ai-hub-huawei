@@ -9,7 +9,7 @@ function meetingDomain(service) {
 }
 
 // 用户授权类的入口（确认动作、确认后交给会话）只认主窗口主页面（C32 复审 P2-1，同 quit-guard 的口径）。
-const MAIN_FRAME_ONLY = new Set(['confirm-action', 'handoff-chat']);
+const MAIN_FRAME_ONLY = new Set(['confirm-action', 'handoff-chat', 'meeting-companion:set', 'meeting-companion:open']);
 function registerCompanyAssistantIpc(ipcMain, service, { fromMainWindowFrame = null } = {}) {
   // 后台 welink-cli 用助理目录下的凭据副本，和用户终端里的 welink-cli 互不顶号（welink-home.js）。
   try { if (service?.dir) require('../../core/company-assistant/welink-home').configure({ dir: service.dir }); } catch (error) { console.warn('[welink-home] 未启用：', error && error.message); }

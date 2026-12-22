@@ -64,6 +64,8 @@ function fixture() {
       this.scrollTop = 0; this.scrollHeight = this.clientHeight = 100; this.replaceCount = 0;
       this.classList = { contains: name => this.className.split(' ').includes(name), add() {}, remove() {}, toggle() {} };
     }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    get previousElementSibling() { const all = this.parentNode?.children; return all?.[all.indexOf(this) - 1] || null; }
     addEventListener() {} removeEventListener() {} scrollIntoView() {} setAttribute(name, value) { this[name] = value; }
     appendChild(child) {
       if (child.parentNode) child.remove();

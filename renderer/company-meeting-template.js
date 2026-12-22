@@ -1,5 +1,6 @@
 'use strict';
 const { captionToggleHtml } = require('./company-meeting-caption');
+const { companionToggleHtml, companionListHtml } = require('./company-meeting-companion');
 const { iconHintHtml } = require('./launch-field-hint');
 const { HINT: LOW_OVERHEAD_HINT } = require('./meeting-low-overhead');
 
@@ -54,6 +55,7 @@ function meetingTemplate() {
     <div class="meeting-levels" data-m="levels"></div>
     <div class="meeting-session-name"><h3 data-m="session-title">会议伴侣</h3><button type="button" class="meeting-rename-btn" data-act-local="rename-title" data-m="rename-title" title="改会议名称" aria-label="改会议名称" hidden>✎</button><span data-m="source-label">截图、原话和问答，按时间留下来</span></div>
     <div class="meeting-actions">
+      ${companionToggleHtml()}
       ${captionToggleHtml()}
       <button class="ca-btn meeting-when-live" data-act="pause" disabled>${icon(ICONS.pause)}<span>暂停</span></button>
       <button class="ca-btn meeting-stop meeting-when-live" data-act="stop" disabled>${icon(ICONS.stop)}<span>结束会议</span></button>
@@ -64,6 +66,7 @@ function meetingTemplate() {
         <label class="meeting-menu-field">历史会议<select data-m="history" aria-label="历史会议"></select></label>
         <div class="meeting-autoname" data-m="autoname" hidden><span data-m="autoname-text"></span><button class="ca-btn" data-act="autoname" title="给还叫「未命名会议」的历史会议补上名字：先按当天的 WeLink 会议主题，再按纪要的第一个议题；文件夹不改名">一键补名</button></div>
         <div class="meeting-storage" data-m="storage"><span data-m="storage-text">材料保存在本机</span><button class="ca-btn" data-act="open-folder" title="在资源管理器里打开会议材料（纪要、原话、截图、录音、录像）所在的文件夹">打开材料文件夹</button></div><p class="meeting-storage-note" data-m="storage-note" hidden></p>
+        ${companionListHtml()}
         <div class="meeting-menu-actions"><button class="ca-btn" data-act-local="meeting-settings">会议设置</button><button class="ca-btn" data-act="sources">刷新共享窗口列表</button><button class="ca-btn" data-act-local="toggle-transcript" aria-pressed="false">隐藏时间流中的原话</button></div>
       </div></details>
     </div>

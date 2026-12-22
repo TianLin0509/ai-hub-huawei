@@ -89,21 +89,26 @@ function createTurnCardRenderer(options = {}) {
   function cardActionContext(container, sessionId) {
     return { sessionId, mainCard: !options.root && container === overlay() && !getSessionContext(sessionId)?.meetingId };
   }
-  let modelLoadTimer = null, modelLoadQueued = false, disposed = false;
+  let modelLoadTimer = null, modelLoadQueued = false, disposed = false, modelLoadCard = null;
+  function lastCardOf(container) {
+    let node = container?.lastElementChild;
+    while (node && !node.classList.contains('turn-card')) node = node.previousElementSibling;
+    return node || null;
+  }
 
   function refreshModelLoads() {
     clearModelLoadTimeout(modelLoadTimer); modelLoadTimer = null;
     if (disposed) return;
-    const container = overlay();
-    const cards = Array.from(container?.querySelectorAll(':scope > .turn-card') || []);
-    const latest = cards.at(-1);
-    for (const card of cards) if (card !== latest) patchTurnModelLoad(card, null, doc);
+    const latest = lastCardOf(overlay());
+    // 提示只会挂在最新一张上：只清上次挂过的那张，不逐张翻旧卡。
+    if (modelLoadCard && modelLoadCard !== latest) { patchTurnModelLoad(modelLoadCard, null, doc); modelLoadCard = null; }
     if (!latest) return;
     const session = getSessionContext(latest.dataset.sessionId);
     const turn = state._sessionTurns?.get(latest.dataset.turnId);
     const hint = currentTurnModelLoad({ session, turn, isLatest: true,
       entry: isCodeAgentKind(session?.kind) ? getCodeAgentUsage(session.codeagentPoolAccount || 'personal') : null, now: modelLoadNow() });
     patchTurnModelLoad(latest, hint, doc);
+    modelLoadCard = hint ? latest : null;
     if (hint) {
       modelLoadTimer = setModelLoadTimeout(refreshModelLoads, Math.max(1, hint.expiresAt - modelLoadNow() + 1));
       modelLoadTimer?.unref?.();
@@ -515,6 +520,7 @@ function _postProcessMountedTurnCard(card, sessionId) {
 
 function patchTurnCardInPlace(existing, newCard, sessionId) {
   if (!existing || !newCard || typeof existing.replaceChildren !== 'function') return null;
+  require('./card-prefix-fork').forgetCardActions(existing);
   require('./conversation-header-activity').restoreActivitySources(existing.parentElement);
   const snapshot = _captureCardUiState(existing);
   // 悬停时量出的「超出两行」标记跟着这一条进展走；重画后鼠标没动也要保留「展开」按钮。
@@ -1500,6 +1506,9 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
     console.warn('[mountSessionTurnCard] container not found (msg-overlay missing)');
     return null;
   }
+  // 历史分页先挂进离屏容器：整页的操作按钮、负载提示、运行指示由加载方在挂完后统一刷新一次，
+  // 这里逐张刷会把页面上全部旧卡再翻一遍，会话越长越慢。
+  const staged = !!opts.container && opts.container !== overlay();
   // defensive init (spec1 also does this at line ~1545, but be paranoid)
   if (!state._sessionTurns) state._sessionTurns = new Map();
 
@@ -1619,9 +1628,9 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   // 8. register in _sessionTurns (turnId → turn) — keep spec1 Map shape
   // Use turnForRender (kind merged) so rerenderTurn won't lose kind on fold/unfold
   state._sessionTurns.set(turn.id, turnForRender);
-  refreshCardActions();
+  if (!staged) refreshCardActions();
   _turnRenderSigs.set(turn.id, turnRenderSignature(turnForRender, sessionId));
-  scheduleModelLoads();
+  if (!staged) scheduleModelLoads();
   publishTurnPresentation(sessionId, turnForRender); afterLiveCardMount(sessionId, turnForRender);
 
   // 9. autoScroll — 2026-05-06 maintainer scroll-respect-user:仅当用户原本在底部时才滚
@@ -1637,7 +1646,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   }
 
   // Spec 3 · W16：cardCount 变化 → indicator 文案需切（"正在思考"→"还在生成更多"）
-  if (typeof updateStreamingIndicator === 'function') updateStreamingIndicator(sessionId);
+  if (!staged && typeof updateStreamingIndicator === 'function') updateStreamingIndicator(sessionId);
 
   // 10. return cardEl
   return cardEl;
@@ -1820,6 +1829,7 @@ listen('click', (e) => {
     // 单测用：按会话把回合投影成卡片要画的样子（tests/unit-turn-card-structured-snapshot.test.js 钉住非结构化会话逐字节不变）。
     prepareTurnForRender,
     refreshCardActions,
+    scheduleModelLoads,
     rerenderTurn,
     postProcessCardCodeBlocks,
     postProcessCardMath,

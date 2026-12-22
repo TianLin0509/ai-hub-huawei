@@ -45,6 +45,10 @@ function branchAction(turn, session) {
   return { cutUserUuid, replyId: turn.logicalTurnId || turn.id, disabled, title: [reason, FORK_TITLE].filter(Boolean).join('；') };
 }
 
+// 每张卡上次刷成了什么样：没变就不再到卡里找按钮。原来每挂一张卡都把全部卡翻一遍，千张卡的会话越加载越慢。
+// 卡片内容被整块重画后由 forgetCardActions 清掉记录。
+const painted = new WeakMap();
+function forgetCardActions(card) { if (card) painted.delete(card); }
 function patchCardActions(cards, turns, getSession) {
   const last = new Map();
   for (const card of cards) {
@@ -53,8 +57,10 @@ function patchCardActions(cards, turns, getSession) {
   }
   for (const card of cards) {
     const turn = turns?.get(card.dataset.turnId), action = branchAction(turn, getSession(card.dataset.sessionId));
-    let button = card.querySelector('[data-action="fork-before-turn"]');
     const visible = !!action && last.get(card.dataset.sessionId + ':' + action.cutUserUuid) === card;
+    const state = visible ? `1|${action.disabled ? 1 : 0}|${action.title || ''}` : '0';
+    if (painted.get(card) === state) continue;
+    let button = card.querySelector('[data-action="fork-before-turn"]');
     card.classList.toggle('tc-prefix-branch-action', visible);
     // Staged history and cards drawn before config arrives may lack the node.
     // Reconcile it on the primary surface without rerendering the card body.
@@ -66,6 +72,8 @@ function patchCardActions(cards, turns, getSession) {
         button.textContent = '从此处分支'; actions.append(button);
       }
     }
+    // 该有按钮却还没有菜单可放（卡片还没画全）时不记，下次再补。
+    if (button || !visible) painted.set(card, state);
     if (!button) continue;
     button.hidden = !visible;
     // Removing the option also restores the exact baseline menu when disabled.
@@ -127,7 +135,11 @@ async function forkBeforeTurn(args) {
     try { await invoke('session:prefix-fork-client-failed', { sourceSessionId: session.id }); } catch {}
     showFallback(args, '分支请求或界面切换失败，请先检查是否已创建会话');
     return null;
-  } finally { button.disabled = branchAction(turn, session)?.disabled ?? true; }
+  } finally {
+    // 这里直接改了按钮，和记录对不上了：清掉记录，下次刷新按最新状态重画（否则失败后一直置灰）。
+    forgetCardActions(button.closest?.('.turn-card'));
+    button.disabled = branchAction(turn, session)?.disabled ?? true;
+  }
 }
 
-module.exports = { setEnabled, configureStatus, invalidateStatus, showFallback, branchAction, nativeUserRecordId, patchCardActions, forkBeforeTurn, FORK_TITLE };
+module.exports = { setEnabled, configureStatus, invalidateStatus, showFallback, branchAction, nativeUserRecordId, patchCardActions, forgetCardActions, forkBeforeTurn, FORK_TITLE };

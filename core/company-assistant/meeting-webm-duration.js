@@ -54,7 +54,9 @@ function durationHeader(b, durationMs) {
   if (Number.isFinite(seg.size)) sizeBytes(seg.size + replacement.length - (info.end - info.at), seg.sizeBytes).copy(prefix, seg.at + seg.idBytes);
   return { prefix, offset: info.end };
 }
-async function fixWebmDuration(file, durationMs) {
+// cueGapMs：两条索引的最小间隔。纯音频（Opus 每 20 毫秒一块、块块都是关键帧）不设间隔会每块一条索引，1 小时多出约 3–4 MB；
+// 全天伴侣录音传 1000（每秒最多一条）。默认 0 = 原样（会议录像的视频关键帧本来就稀疏）。
+async function fixWebmDuration(file, durationMs, { cueGapMs = 0 } = {}) {
   // CuePoints are spooled, not collected in RAM. All offsets are Segment-relative.
   const spool = `${file}.cues-${randomUUID()}.tmp`; let cues;
   try {
@@ -90,7 +92,7 @@ async function fixWebmDuration(file, durationMs) {
       for (const x of metadata) { if (x.id === INFO) infoPos = pos; if (x.id === TRACKS) tracksPos = pos; pos += x.b.length; }
       const lead = await io.read(input, 0, seg.at), segmentHeader = Buffer.from('1853806701ffffffffffffff', 'hex');
       await io.write(output, Buffer.concat([lead, segmentHeader, placeholder, ...metadata.map(x => x.b)]));
-      let count = 0;
+      let count = 0, lastCue = null;
       for (let at = firstCluster; at < end;) {
         const e = await reader.element(at);
         if (e.id !== CLUSTER) {
@@ -99,6 +101,8 @@ async function fixWebmDuration(file, durationMs) {
           at = e.end; continue;
         }
         const parsed = await cluster(reader, e, end, track, async (time, relative) => {
+          if (cueGapMs > 0 && lastCue != null && time - lastCue < cueGapMs) return;
+          lastCue = time;
           await io.write(cues, ebmlElement(0xbb, Buffer.concat([uintElement(0xb3, time), ebmlElement(0xb7, Buffer.concat([uintElement(0xf7, track), uintElement(0xf1, pos, 8), uintElement(0xf0, relative)]))]))); count++;
         }), clusterSize = parsed.end - e.start;
         // Close unknown-size Clusters explicitly so appended Cues remain Segment children.

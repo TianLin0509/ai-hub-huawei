@@ -3,6 +3,7 @@ let desktopSourcesReader = null;
 const desktopSources = () => desktopSourcesReader || (desktopSourcesReader = require('./desktop-sources').createDesktopSourcesReader());
 function createMeetingHandlers(service) {
   const m = service.meetings;
+  const companion = () => { if (!service.companion) throw new Error('全天伴侣还没准备好，请重启 HUB-H 后再试'); return service.companion; };
   // 实时字幕服务（core/company-assistant/meeting-caption.js）：第一次用到才加载。
   const caption = () => (m.caption ||= new (require('./meeting-caption').MeetingCaption)(m));
   return {
@@ -62,6 +63,18 @@ function createMeetingHandlers(service) {
       if (r?.id) { if (!fs.existsSync(dir)) throw new Error(`这场会议的文件夹不在了：${dir}，可能被移走或删除了`); }
       else fs.mkdirSync(dir, { recursive: true });
       const error = await require('electron').shell.openPath(dir); if (error) throw new Error(error); return { ok: true, dir };
+    },
+    // 全天伴侣（2026-12-21）：开关、状态、最近录音列表、打开文件夹。录音器由 main.js 建好挂在 service.companion 上。
+    'meeting-companion:status': () => companion().status(),
+    'meeting-companion:set': r => companion().setEnabled(r?.enabled === true),
+    'meeting-companion:list': r => ({ ok: true, ...companion().list({ limit: Math.min(20, Math.max(1, Number(r?.limit) || 5)) }) }),
+    'meeting-companion:open': async r => {
+      const fs = require('node:fs'), { shell } = require('electron'), list = companion().list({ limit: 1000 });
+      const item = r?.name ? list.items.find(x => x.name === r.name) : null;
+      if (r?.name && !item) throw new Error('这场伴侣录音不在了，可能被移走或删除了');
+      if (item && fs.existsSync(item.file)) { shell.showItemInFolder(item.file); return { ok: true, file: item.file }; }
+      const dir = item ? item.dir : list.root; fs.mkdirSync(dir, { recursive: true });
+      const error = await shell.openPath(dir); if (error) throw new Error(error); return { ok: true, dir };
     },
     'meeting-export': async r => { const file = m.export(r.id); require('electron').shell.showItemInFolder(file); return { ok: true, file }; },
     // 画面被占用时的提示：只读进程名，认出常见录屏、投屏、远程控制软件；从不结束任何进程。

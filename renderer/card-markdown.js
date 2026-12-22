@@ -1,6 +1,7 @@
 'use strict';
 
 const { installCjkEmphasis } = require('./markdown-cjk-emphasis.js');
+const { installCjkAutolink } = require('./markdown-cjk-autolink.js');
 
 const escapeHtml = value => String(value || '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -9,6 +10,7 @@ const escapeHtml = value => String(value || '').replace(/[&<>"']/g, c =>
 // previews and other Markdown surfaces still use the normal image renderer.
 function parseCardMarkdown(marked, text) {
   installCjkEmphasis(marked);
+  installCjkAutolink(marked);
   return marked.parse(text, {
     breaks: true,
     gfm: true,
