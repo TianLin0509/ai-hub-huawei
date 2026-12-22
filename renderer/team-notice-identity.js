@@ -25,7 +25,7 @@ function teamNoticeSender(text) {
 
 function isTeamMessage(text) {
   const value = String(text || '').trimStart();
-  return HEADER.test(value) || KICKOFF.test(value) || RECALL.test(value);
+  return HEADER.test(value) || KICKOFF.test(value) || RECALL.test(value) || !!require('../core/hub-notice-identity').hubNotice(value);
 }
 
 function teamNoticeSummary(text) {
@@ -33,7 +33,8 @@ function teamNoticeSummary(text) {
   if (KICKOFF.test(value)) return { kind: 'kickoff', summary: clip('组队开工：' + value.split('\n')[0].replace(KICKOFF, '')) };
   if (RECALL.test(value)) return { kind: 'kickoff', summary: clip('返工叫回：' + value.split('\n')[0].replace(RECALL, '')) };
   const head = value.match(/^【团队消息 · (\d+) 条(?: · 原文已存文件)?】/);
-  if (!head) return null;
+  // Hub 自己投递的续跑、通知、守卫拦截等系统提醒：同样折成一行，不进问题目录、不算提问。
+  if (!head) { const hub = require('../core/hub-notice-identity').hubNotice(value); return hub ? { kind: 'system', summary: hub.summary } : null; }
   const lines = value.split('\n').slice(1);
   if (/原文已存文件】$/.test(head[0])) {
     const item = (lines.find(line => /^- (?:msg-|#\d|\[)/.test(line)) || '').replace(/^- (?:msg-[\w-]+ · |#\d+ )/, '').trim();

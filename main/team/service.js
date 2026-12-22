@@ -569,7 +569,7 @@ function createTeamService(deps) {
   function runtimeIssue(sid) {
     const s = sid && sessionManager.getSession(sid);
     if (!s) return null;
-    try { return require('../../core/session-runtime-issue').sessionRuntimeIssue(s); } catch { return null; }
+    try { return require('../../core/session-runtime-issue').sessionRuntimeIssue(s, undefined, { includeSelfHeal: true }); } catch { return null; }
   }
   function sessionState(sid) {
     const s = sessionManager.getSession(sid);

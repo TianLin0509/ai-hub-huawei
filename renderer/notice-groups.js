@@ -6,7 +6,7 @@
 //   这样按编号查卡、原位更新、问题目录、跟随滚动、远处卡片跳过布局（card-content-skip）都不受影响。每次重算前先清掉旧标记，可重复执行。
 // - 组的展开状态按「会话 + 组首卡编号」记在内存里，整张重画后照旧；重算前后按视口里第一张可见卡片校正滚动，位置不跳。
 // 种类：team-notice-identity 的 notice / kickoff，以及会话互发 peer、hub 回报 hub（queued-prompt-summary peerCardFold，2026-12-07）；新增种类时在 LABELS 里补名字。
-const LABELS = { notice: '团队消息', kickoff: '组队消息', peer: '会话消息', hub: 'Hub 回报' };
+const LABELS = { notice: '团队消息', kickoff: '组队消息', peer: '会话消息', hub: 'Hub 回报', system: '系统提醒' };
 const MIXED_LABEL = '团队消息';
 const expanded = new Map();
 function disclosureChoice(details) { try { return require('./message-disclosure-state').choice(details); } catch { return undefined; } }
@@ -20,7 +20,8 @@ function conciseHiddenSelector(doc) {
 }
 // 卡片在分组里的角色：'fold'（可合并的折叠卡）、'skip'（不打断）、'break'（正常对话，断开）。
 function roleOf(card, hiddenSel) {
-  if (card.classList.contains('no-update')) return 'skip';
+  // 收进「阶段汇报」的回答（renderer/card-stage-rollup.js）已不在页面上露出，不打断前后系统提醒的合并。
+  if (card.classList.contains('no-update') || card.classList.contains('stage-rolled')) return 'skip';
   if (card.dataset.noticeKind) { try { if (hiddenSel && card.matches(hiddenSel)) return 'skip'; } catch {} return 'fold'; }
   return 'break';
 }
@@ -32,7 +33,7 @@ function summarize(cards) {
   // 组里只有一种时用它自己的名字；混着几种时统称「团队消息」。
   const kinds = new Set(cards.map(c => c.dataset.noticeKind));
   const kind = cards[0].dataset.noticeKind;
-  const label = kinds.size === 1 ? (LABELS[kind] || '程序消息') : MIXED_LABEL;
+  const label = kinds.size === 1 ? (LABELS[kind] || '程序消息') : [...kinds].every(k => k === 'system' || k === 'hub') ? LABELS.system : MIXED_LABEL;
   const counts = new Map();
   for (const card of cards) { const from = card.dataset.noticeFrom || ''; if (from) counts.set(from, (counts.get(from) || 0) + 1); }
   // 名字截短时保留书名号：「很长的会话标题…」×2。
@@ -48,7 +49,7 @@ function summarize(cards) {
   const who = !showSenders ? '' : counts.size === 1 ? `（${short([...counts.keys()][0])}）` : `（${counts.size} 方）`;
   const lastWho = showSenders && counts.size > 1 && lastFrom && lastFrom !== 'Hub' ? ' ' + short(lastFrom) : '';
   return { count: cards.length, label, senders: showSenders ? senders : '',
-    text: `${cards.length} 条${/^[A-Za-z]/.test(label) ? ' ' : ''}${label}${who}` + (last ? ` · 最新${lastWho}：` + clip(last, 120) : '') };
+    text: (label === LABELS.system ? `${label} ${cards.length} 条` : `${cards.length} 条${/^[A-Za-z]/.test(label) ? ' ' : ''}${label}${who}`) + (last ? ` · 最新${lastWho}：` + clip(last, 120) : '') };
 }
 
 function clear(container) {

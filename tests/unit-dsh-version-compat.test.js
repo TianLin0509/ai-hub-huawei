@@ -130,7 +130,8 @@ test('npm process is hidden, uses user home and passes cancellation without shel
   assert.equal(output, '0.3.0');
   assert.equal(observed.options.windowsHide, true);
   assert.equal(observed.options.cwd, f.root);
-  assert.equal(observed.options.env, env);
+  // 2026-12-22：子进程环境另并入公司内网免代理表（core/company-network-env.js withNpmNoProxy）；用户原有设置照传、不被改写
+  for (const [k, v] of Object.entries(env)) assert.equal(observed.options.env[k], v);
   assert.match(observed.args.at(-1), /& npm 'view' '@deepseek-ai\/dsh' 'version'/);
 });
 test('PowerShell npm shim cancellation terminates this invocation tree and rejects without leaving npm running', async t => {

@@ -202,7 +202,7 @@ class SpeechQueue {
     if (!id || !title || this.seen.has(id)) return false;
     this.seen.add(id);
     if (this.seen.size > 2000) this.seen.delete(this.seen.values().next().value);
-    const entry = { id, kind: cleanText(item.kind, 32), title, text: String(item.text == null ? '' : item.text), sessionId: cleanText(item.sessionId, 160) || null, sticky: item.sticky === true,
+    const entry = { id, kind: cleanText(item.kind, 32), title, text: require('../brief-detail-split').stripDetailMarkers(item.text), sessionId: cleanText(item.sessionId, 160) || null, sticky: item.sticky === true,
       receivedAt: Number(item.at) || this.now() };
     if (item.notify !== true) {
       // 闲聊的回应按钮与话术信息（2026-11-17 r27g）；到点提醒的「完成 / 10 分钟后」（done / snooze10，2026-11-26）；专注到点的「再来一轮 / 好的」（again / ok，2026-12-05）；ack：回应后的一句，停留 ms 毫秒，不计入每小时开口次数，不能说时直接丢掉。

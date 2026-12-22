@@ -12,8 +12,8 @@ const { registerSkillPlazaIpc } = require('../main/ipc/skill-plaza-handlers');
 const catalog = require('../renderer/skill-catalog');
 test('技能卡标适配能力，官方总量与本机列表分开，离线不编造数字', () => {
   const { compatible, marketCount, installScope } = require('../renderer/skill-plaza-page');
-  assert.equal(installScope({source:'cloud',kind:'mcp'}, [{target:'claude'}]), 'CA 本次未装　CC 未验证　D 不支持');
-  assert.equal(installScope({source:'cloud',kind:'skill'}, [{target:'dsh'}, {target:'codeagent'}]), 'CA 未验证　CC 本次未装　D 未验证');
+  assert.equal(installScope({source:'cloud',kind:'mcp'}, [{target:'claude'}]), 'CodeAgent 本次未装　Claude Code 未验证　DSH 不支持');
+  assert.equal(installScope({source:'cloud',kind:'skill'}, [{target:'dsh'}, {target:'codeagent'}]), 'CodeAgent 未验证　Claude Code 本次未装　DSH 未验证');
   const skill = { name: 'agentcenter-skill-finder', use: 'ok', source: 'cloud', kind: 'skill' };
   assert.ok(compatible(skill, []).includes('dsh'));
   assert.ok(!compatible({ ...skill, kind: 'mcp' }, []).includes('dsh'));

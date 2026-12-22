@@ -8,6 +8,7 @@ const {
   RUNTIME_COMPLETED,
   getSessionRuntimeTruth,
 } = require('../core/session-runtime-truth.js');
+const { replyAttention } = require('../core/reply-attention.js');
 
 // 公司助理的简报会话（每天的简报、回复复核）：回答是给程序读的 JSON，助理自己会推「今日简报」提醒，
 // 这里不再按「回答已完成」弹系统通知和桌宠消息，否则同事每天会收到一段 JSON（Issue #121）。
@@ -16,14 +17,18 @@ function isAssistantBriefSession(session) {
   return session.purpose === 'company-assistant' && String(session.title || '').trim() === ASSISTANT_TITLES.brief;
 }
 
-function isDesktopNotificationReady(session) {
+function isDesktopNotificationReady(session, { now = Date.now() } = {}) {
   if (!session || typeof session !== 'object' || !session.id) return false;
   if (session.meetingId || session.hiddenFromSidebar || session.purpose === 'xresearch-research') return false;
   if (isAssistantBriefSession(session)) return false;
   if (String(session.status || '').toLowerCase() === 'dormant') return false;
   if (attentionStateOf(session) !== ATTENTION_REPLY_READY) return false;
   if (Math.max(0, Number(session.unreadCount) || 0) < 1) return false;
-  return getSessionRuntimeTruth(session).state === RUNTIME_COMPLETED;
+  const truth = getSessionRuntimeTruth(session, { now });
+  if (truth.state !== RUNTIME_COMPLETED) return false;
+  // 回复三档里的「过程中（quiet）」静音不弹桌面卡片与桌宠；未用过 📌 的老会话返回 null 照常提醒。
+  if (replyAttention(session, { now, truth }) === 'quiet') return false;
+  return true;
 }
 
 function notificationTime(session) {
@@ -37,18 +42,23 @@ function notificationTime(session) {
 
 const { assistantContextPlainText } = require('../core/assistant-context-display.js');
 
-function notificationPayload(session, readyCount, newCount) {
+function notificationPayload(session, readyCount, newCount, { now = Date.now() } = {}) {
   // 助理前台的旧预览可能还是 Hub 资料信封（JSON），弹窗和桌宠只显示原话（2026-11-20）。
   const body = String(assistantContextPlainText(String(
     session.replyReadyText
     || session.lastOutputPreview
     || '本轮回答已经完成，点击回到会话查看。',
   ))).trim().slice(0, 240);
+  const level = replyAttention(session, { now });
+  const baseTitle = String(session.title || 'AI 会话').trim();
+  const title = (level === 'decide' ? `【等你定】${baseTitle}` : baseTitle).slice(0, 100);
   return {
     sessionId: String(session.id),
-    title: String(session.title || 'AI 会话').trim().slice(0, 100),
+    title,
     body,
     kind: String(session.kind || '').replace(/-resume$/i, '').slice(0, 32),
+    // 等你定回复显式走 2 级普通提醒（绝不升 1 级紧急），用户开了静音（notifyMode === 'off'）一律静音不破例。
+    ...(level === 'decide' ? { noticeLevel: 2, replyTier: 'decide' } : {}),
     completedAt: notificationTime(session) || Date.now(),
     readyCount: Math.max(1, Number(readyCount) || 1),
     newCount: Math.max(1, Number(newCount) || 1),
@@ -78,7 +88,7 @@ function createSessionReadyNotifier({ ipcRenderer, getSessions, isCovered = () =
     const values = source && typeof source.values === 'function'
       ? Array.from(source.values())
       : Array.from(source || []);
-    return values.filter(isDesktopNotificationReady).sort((a, b) => notificationTime(a) - notificationTime(b));
+    return values.filter(s => isDesktopNotificationReady(s)).sort((a, b) => notificationTime(a) - notificationTime(b));
   }
 
   function prime() {
@@ -104,7 +114,9 @@ function createSessionReadyNotifier({ ipcRenderer, getSessions, isCovered = () =
     fresh = unviewed;
     if (fresh.length === 0) return { armed, readyCount: eligible.length, notified: false, covered: entered.length - viewing, viewing };
 
-    const latest = fresh[fresh.length - 1];
+    // 同批有多条未读完成时优先播报「等你定」，其余按最新完成时间。
+    const decideFresh = fresh.filter(s => replyAttention(s) === 'decide');
+    const latest = decideFresh.length ? decideFresh[decideFresh.length - 1] : fresh[fresh.length - 1];
     const payload = notificationPayload(latest, eligible.length, fresh.length);
     ipcRenderer.send('desktop-notification:show', payload);
     notificationCount += 1;

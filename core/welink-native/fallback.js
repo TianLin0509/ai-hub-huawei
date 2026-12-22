@@ -8,9 +8,10 @@ const FALLBACK_POLL_MS = 60000;
 const OFFLINE_TEXT = '手机助手离线，已切回群轮询';
 const RECOVERED_TEXT = '手机助手已恢复';
 
-// 原有的安静放慢规则（phone.js 2026-11-20）：10 分钟没动静 15 秒、30 分钟 30 秒，否则不额外等（6 秒节拍）。
+// 安静放慢规则（phone.js 2026-11-20；2026-12-22 加最后一档）：10 分钟没动静 15 秒、30 分钟 30 秒、2 小时 60 秒，否则不额外等（6 秒节拍）。
+// 一有新消息或 Hub 发了话立刻回到 6 秒。通宵没人说话时每小时由 120 次降到 60 次。
 function quietGapMs(quietMs) {
-  return quietMs > 30 * 60000 ? 30000 : quietMs > 10 * 60000 ? 15000 : 0;
+  return quietMs > 2 * 3600000 ? 60000 : quietMs > 30 * 60000 ? 30000 : quietMs > 10 * 60000 ? 15000 : 0;
 }
 
 // native: 'off' | 'online' | 'offline'。返回两次轮询之间至少隔多久；Infinity 表示不轮询。

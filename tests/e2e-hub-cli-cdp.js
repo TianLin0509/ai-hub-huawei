@@ -1,6 +1,6 @@
 'use strict';
 // 会话 A 在自己的进程环境里跑 hub 命令：列会话 → 建会话 B（点名号池账号与模型）→ 给 B 发话并 --watch → 收到 B 的回报 → 读 B 的进展；
-// B 再建 C（第 2 层），C 想再建被防繁殖护栏拒绝。不调用任何模型。
+// 负责人树从 A（第 1 级）起算，B 第 2 级，C 第 3 级。C 再建会话应被拒绝。不调用任何模型。
 // 用法：node tests/e2e-hub-cli-cdp.js [--out <产物目录>]
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -102,7 +102,8 @@ async function run() {
     const taskFile = path.join(ROOT, 'task-b.md');
     fs.writeFileSync(taskFile, '整理一份清单\n第二行也要送到', 'utf8');
     const B = await hubCmd(A.id, ['session', 'new', '--task-file', taskFile, '--account', a, '--model', glm, '--title', '执行者B', '--key', 'e2e-b']);
-    ok('hub session new 建出 B，回执给账号与模型、层数 1', B.ok && B.account === a && B.model === glm && B.depth === 1 && B.taskDelivered === true);
+    ok('hub session new 建出 B，账号和模型与指定值一致，任务已送达', B.ok && B.account === a && B.model === glm && B.taskDelivered === true);
+    ok('A 为顶层，B 在负责人树第 2 级', B.depth === 2);
     await wait(() => received(B.sessionId, '第二行也要送到'), 'B got the task');
     ok('B 收到任务，开头带发送方标记', received(B.sessionId, '【来自会话 协调员A'));
     const again = await hubCmd(A.id, ['session', 'new', '--task-file', taskFile, '--account', a, '--key', 'e2e-b']);
@@ -134,9 +135,9 @@ async function run() {
     const read = await hubCmd(A.id, ['session', 'read', '--id', B.sessionId, '--tail', '2']);
     ok('hub session read 读到 B 的最近回复', read.id === B.sessionId && Array.isArray(read.replies) && read.replies.length >= 1);
     const C = await hubCmd(B.sessionId, ['session', 'new', '--task', '第三层任务', '--key', 'e2e-c']);
-    ok('B 可以再建 C（第 2 层）', C.ok && C.depth === 2);
+    ok('B 可以再建 C（负责人树第 3 级）', C.ok && C.depth === 3);
     const refused = await hubCmd(C.sessionId, ['session', 'new', '--task', '第四层', '--key', 'e2e-d'], { fail: true });
-    ok('C 再建被防繁殖护栏拒绝', /最多到第 2 层/.test(refused));
+    ok('C 不能再建第 4 级会话', /负责人树的第 3 级（顶层是第 1 级），最多 3 级/.test(refused));
     const self = await hubCmd(A.id, ['session', 'send', '--to', A.id, '--message', 'x'], { fail: true });
     ok('不能发给自己（自己不在可发名单里）', /找不到会话|不能发给自己/.test(self));
     await cdp.eval(`selectSession(${JSON.stringify(B.sessionId)})`);

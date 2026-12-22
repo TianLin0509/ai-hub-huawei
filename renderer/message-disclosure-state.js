@@ -21,6 +21,8 @@ function restore(card) {
     // Record the explicit action before a synchronous live patch can replace it.
     // Programmatic `open` restoration must never overwrite the user's choice.
     doc.addEventListener('click', event => {
+      // summary 里另有用途的按钮（精要折叠的「以后都展开」）不算用户展开或收起了这一条。
+      if (event.target.closest?.('[data-disclosure-skip]')) return;
       const summary = event.target.closest?.('summary');
       const details = summary?.parentElement;
       if (!details?.matches(FOLDS)) return;
@@ -33,6 +35,8 @@ function restore(card) {
     if (choices.has(id)) details.open = choices.get(id);
   }
 }
+// 精要折叠切换「以后都展开」/「恢复折叠」时，以前单条的记录作废。
+function forgetBriefDetails() { for (const id of [...choices.keys()]) if (id && id.includes('brief-detail')) choices.delete(id); }
 // 用户亲手点过的展开/收起；没点过返回 undefined（相邻消息分组展开时据此决定单条是否摊开）。
 function choice(details) { const id = key(details); return id && choices.has(id) ? choices.get(id) : undefined; }
 // 乐观卡转正（pending-user-… → 真实 turn id）：把用户在乐观卡上点过的展开/收起带到真卡上。
@@ -45,4 +49,4 @@ function carry(card, nextTurnId) {
     choices.set(JSON.stringify(parts), choices.get(id));
   }
 }
-module.exports = { key, restore, choice, carry };
+module.exports = { forgetBriefDetails, key, restore, choice, carry };

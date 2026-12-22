@@ -183,6 +183,12 @@
 .att-field .att-time-row input.att-num{width:72px}
 .company-attendance-page .att-check.inline{margin:0 0 0 8px}
 .att-hint{font-size:var(--hw-fs-12);color:var(--hw-text-3)}
+/* 设置面板：域名、考勤页两项标签与输入框同一行，1440×900 下整块一屏放下 */
+.att-panel .att-card.att-settings{padding-top:16px;padding-bottom:14px}
+/* 不加类名：功能索引生成器（tools/help-manual）按 class="att-field"><span> 原样扫这两项，改写法 Ctrl+K 就搜不到 */
+.company-attendance-page .att-settings>.att-field:is(:has(>[data-f="domain"]),:has(>[data-f="page"])){flex-direction:row;align-items:center;gap:12px}
+.att-settings>.att-field:is(:has(>[data-f="domain"]),:has(>[data-f="page"]))>span{flex:none;min-width:84px}
+.att-settings>.att-field:is(:has(>[data-f="domain"]),:has(>[data-f="page"]))>:is(input,select){flex:1;min-width:0;max-width:420px}
 /* 考勤设置分组（#184）：标准工时制与弹性工作制分开，免得「核心工作时间」和「弹性制必在时段」被当成一回事 */
 .att-settings .att-group{margin:4px 0 8px;font-size:var(--hw-fs-13);font-weight:600;color:var(--hw-text-1)}
 .att-settings .att-group-sep{margin-top:14px;padding-top:12px;border-top:1px solid var(--hw-line)}

@@ -215,7 +215,14 @@ const AUTH_REUSE_MS = 5 * 60000; // 这么久之内核实过在线，提问时�
 const MESSAGE_ROTATION_LIMIT = 5;
 const MESSAGE_PINNED_TOP = 3;
 const MESSAGE_ORDINARY_TOP = 3;
-const MESSAGE_FULL_CHECK_MS = 30 * 60000;
+// 全读兜底（2026-12-22 降频）：原来每 30 分钟把最近 100 个会话一口气读一遍（每 3 秒一条，连发约 5 分钟），是 WeLink 限流的大头。
+// 新消息会让会话往前移，每轮靠列表顺序就能发现；全读只防漏，改 2 小时一次，每轮只读一小批，轮与轮之间让给手机和本人操作。
+// 置顶会话来新消息时顺序不变，仍每 30 分钟全部查一遍。第一次取数（没有缓存）照旧一次读完。
+const MESSAGE_FULL_CHECK_MS = 2 * 3600000;
+const MESSAGE_PIN_CHECK_MS = 30 * 60000;
+const MESSAGE_FULL_SKIP_MS = 60 * 60000; // 1 小时内因新消息或轮转读过的，全读时不再重读
+const CHECK_SLACK_MS = 60000; // 取数每分钟看一次到没到点，留 1 分钟余量，免得差几秒又多等一轮
+const MESSAGE_FULL_BATCH = 20, MESSAGE_FULL_BATCH_SLOW = 40; // 周末 2 小时才一轮，每轮多读些
 const LOOKBACK_CHOICES = [12, 24, 36, 48, 72];
 const CONVERSATION_LIMIT = 100; // 帮助写50，但公司1.0.14实测可返回100；旧CLI失败时兼容50。
 // 消息编号比大小：真机是长整数（BigInt 比），测试数据可能是普通字符串。
@@ -1423,7 +1430,7 @@ class CompanyAssistant {
     }
   }
   newMessageRound(trigger) { return { startedAt: this.now(), trigger, ...(trigger === 'query' ? { fullCheckReason: 'query' } : {}), requests: {}, failed: 0 }; }
-  finishMessageRound(round) { recordMessageRound(this.deps.dataDir, { ...round, endedAt: this.now() }); }
+  finishMessageRound({ recentRaw, recentAt, readAt, ...round }) { recordMessageRound(this.deps.dataDir, { ...round, endedAt: this.now() }); } // 共用数据含会话内容，不进取数日志
   collectQuery(kind, range) {
     const round = this.newMessageRound('query');
     return withWelinkPriority('user', () => this.collectQueryUnlocked(kind, range, round))
@@ -1561,7 +1568,7 @@ class CompanyAssistant {
       }
       pending.delete('mails'); this.showCollection(snap, pending);
       let convRaw, directoryLimited = false;
-      try { convRaw = await this.recentConversations(snap, runJson); }
+      try { convRaw = await this.recentConversations(snap, runJson); if (round && D.conversationRecords(convRaw)?.length) { round.recentAt = this.now(); round.recentRaw = convRaw; } }
       catch (error) { if (error.code !== WELINK_RATE_LIMITED) throw error; directoryLimited = true; }
       if (convRaw && D.conversationRecords(convRaw) !== null) {
         this.setConversationDirectory(snap, convRaw);
@@ -1590,7 +1597,11 @@ class CompanyAssistant {
     // 这一轮没登录上（过期、CLI 超时）：今天已有的好快照原样保留，不写成空的；登录状态由 auth 单独显示。
     // 否则早上的出处、提醒、摘要都因为 login.ok 为假而一起失效，页面还写「数据 xx 更新」。
     const keepPrior = !snap.login?.ok && this.snapshot(day)?.login?.ok;
-    if (!keepPrior) this.write(`raw-${day}.json`, snap);
+    if (!keepPrior) {
+      this.write(`raw-${day}.json`, snap);
+      // 给数字分身共用：刚取过的会话列表和刚读过的会话，几十秒内不再各查一遍（分身每轮会先并入这份快照）。
+      if (round?.recentRaw && snap.login?.uid) this.sharedReads = { owner: snap.login.uid, listAt: round.recentAt, listRaw: round.recentRaw, readAt: round.readAt || new Map() };
+    }
     // 给助理会话读的同一份数据（只留在本机）。
     if (!keepPrior) try { fs.mkdirSync(path.join(this.workspace, 'data'), { recursive: true }); fs.writeFileSync(path.join(this.workspace, 'data', 'today.json'), JSON.stringify(this.agentSnapshot(snap), null, 1), 'utf8'); } catch { /* 下次再写 */ }
     this.pruneFiles();
@@ -1666,11 +1677,17 @@ class CompanyAssistant {
     const priority = [...new Set([...priorPriority.filter(id => recentIds.has(id) && !pinnedIds.has(id)), ...changed])].map(id => byId.get(id)).filter(Boolean);
     const retry = options.background ? list.filter(conv => cache[conv.id]?.failureCount > 0) : [];
     const lastFullCheckAt = sameOwner && Number.isFinite(stored.lastFullCheckAt) && stored.lastFullCheckAt <= now ? stored.lastFullCheckAt : null;
+    // 全读周期从上一次开始读算起（lastFullCheckAt 是读完的时刻，给页面显示），分几轮读完不推迟下一次
+    const fullStartedAt = sameOwner && Number.isFinite(stored.fullStartedAt) && stored.fullStartedAt <= now ? stored.fullStartedAt : lastFullCheckAt || 0;
     const fullPending = sameOwner && Array.isArray(stored.fullCheckPending) ? stored.fullCheckPending.filter(id => byId.has(id) && recentIds.has(id)) : [];
-    const fullCheck = !!options.background && options.trigger !== 'manual' && !identityMissing && (!comparedOrder || !lastFullCheckAt || now - lastFullCheckAt >= MESSAGE_FULL_CHECK_MS || fullPending.length > 0);
+    const fullCheck = !!options.background && options.trigger !== 'manual' && !identityMissing && (!comparedOrder || !lastFullCheckAt || now - fullStartedAt >= MESSAGE_FULL_CHECK_MS - CHECK_SLACK_MS || fullPending.length > 0);
+    // 第一次取数没有可比的顺序或没全读过：一次读完；以后分批，没读到的留在 fullCheckPending 下一轮接着读。
+    const firstLoad = !comparedOrder || !lastFullCheckAt;
+    const lastPinCheckAt = sameOwner && Number.isFinite(stored.lastPinCheckAt) && stored.lastPinCheckAt <= now ? stored.lastPinCheckAt : lastFullCheckAt || 0;
+    const pinsDue = !!options.background && (firstLoad || now - lastPinCheckAt >= MESSAGE_PIN_CHECK_MS - CHECK_SLACK_MS);
     round.mode = fullCheck ? 'full-check' : 'incremental';
     round.fullCheckReason = identityMissing ? 'identity-missing' : observedOwner && stored.identity && stored.identity !== observedOwner ? 'owner-mismatch'
-      : !options.background ? 'query' : options.trigger === 'manual' ? 'manual' : !comparedOrder ? 'no-order' : fullPending.length ? 'pending' : !lastFullCheckAt || now - lastFullCheckAt >= MESSAGE_FULL_CHECK_MS ? 'due' : 'not-due';
+      : !options.background ? 'query' : options.trigger === 'manual' ? 'manual' : !comparedOrder ? 'no-order' : fullPending.length ? 'pending' : !lastFullCheckAt || now - fullStartedAt >= MESSAGE_FULL_CHECK_MS - CHECK_SLACK_MS ? 'due' : 'not-due';
     round.changedCount = changed.length; round.pinnedHead = orderChanges.pinnedHead;
     const queryFallback = !options.background && !list.some(conv => historyKnown(cache[conv.id]));
     const lastQuery = id => Number.isFinite(cache[id]?.lastQueriedAt) ? cache[id].lastQueriedAt : -Infinity;
@@ -1681,12 +1698,17 @@ class CompanyAssistant {
     const preferredIds = new Set([...priority, ...retry, ...pinnedTop, ...ordinaryTop].map(conv => conv.id));
     const rotation = oldestFirst(list.filter(conv => !preferredIds.has(conv.id) && (!fullCheck || !recentIds.has(conv.id)))).slice(0, MESSAGE_ROTATION_LIMIT);
     const fullTargets = list.filter(conv => recentIds.has(conv.id)).map(conv => conv.id);
+    const pinPhase = pinsDue ? oldestFirst([...pins]) : pinnedTop;
+    const freshlyRead = id => !firstLoad && cache[id]?.coverage?.status === 'complete' && now - lastQuery(id) < (this.refreshGapMs(now, s) >= 30 * 60000 ? 0 : MESSAGE_FULL_SKIP_MS); // 半小时以上才一轮的，不跳读，免得间隔拖长
+    const fullQueue = (fullPending.length ? fullPending : fullTargets).filter(id => !freshlyRead(id)).map(id => byId.get(id));
+    const fullBatch = firstLoad ? fullQueue : oldestFirst(fullQueue.filter(conv => !preferredIds.has(conv.id) && !(pinsDue && pinnedIds.has(conv.id))))
+      .slice(0, Math.max(5, (this.refreshGapMs(now, s) >= 30 * 60000 ? MESSAGE_FULL_BATCH_SLOW : MESSAGE_FULL_BATCH) - (pinsDue ? pins.length : 0))); // 同一轮还要查置顶时，这批相应少读
     const phases = options.background
       ? fullCheck
-        ? [fullPending.map(id => byId.get(id)), retry, priority, pins, fullPending.length ? [] : list.filter(conv => recentIds.has(conv.id))]
-        : [retry, priority, pinnedTop, ordinaryTop, rotation]
+        ? firstLoad ? [fullPending.map(id => byId.get(id)), retry, priority, pins, fullPending.length ? [] : fullBatch] : [retry, priority, pinPhase, ordinaryTop, fullBatch]
+        : [retry, priority, pinPhase, ordinaryTop, rotation]
       : queryFallback ? [list] : [priority, pins];
-    const phaseNames = !options.background ? queryFallback ? ['full'] : ['changed', 'pinnedTop'] : fullCheck ? ['full', 'retry', 'changed', 'full', 'full'] : ['retry', 'changed', 'pinnedTop', 'ordinaryTop', 'rotation'];
+    const phaseNames = !options.background ? queryFallback ? ['full'] : ['changed', 'pinnedTop']  : fullCheck ? firstLoad ? ['full', 'retry', 'changed', 'full', 'full'] : ['retry', 'changed', 'pinnedTop', 'ordinaryTop', 'full'] : ['retry', 'changed', 'pinnedTop', 'ordinaryTop', 'rotation'];
     const selectedIds = new Set(phases.flat().map(conv => conv.id));
     const next = { version: 4, identity: me, lastFullCheckAt, conversations: {}, deferred: deferred.filter(id => !list.some(c => c.id === id)) }, names = D.namesOf(snap.conversations);
     if (options.background) { next.directoryOrder = directoryOrder; next.pinnedHead = orderChanges.pinnedHead; this.logMessageChanges(changed.length); }
@@ -1701,7 +1723,7 @@ class CompanyAssistant {
     const historyRun = (label, args) => runJson(label, args, { deadline, beforeRun: () => { requests += 1; round.requests[currentPhase] = (round.requests[currentPhase] || 0) + 1; } });
     const selfNames = D.selfNames(s, snap, me);
     const query = async conv => {
-      const before = requests;
+      const before = requests, readStart = this.now();
       const got = await this.conversationHistory(conv, cache[conv.id], cutoff, selfIds, selfNames, historyRun, names);
       results.set(conv.id, got);
       const failed = ['query-failed', 'invalid-shape'].includes(got.coverage.reason);
@@ -1715,7 +1737,7 @@ class CompanyAssistant {
         if (options.background) got.cache.lastQueriedAt = this.now();
       }
       if (!options.background && Number.isFinite(cache[conv.id]?.lastQueriedAt)) got.cache.lastQueriedAt = cache[conv.id].lastQueriedAt;
-      if (got.coverage.status === 'complete') complete.add(conv.id);
+      if (got.coverage.status === 'complete') { complete.add(conv.id); (round.readAt ||= new Map()).set(conv.id, readStart); }
       if (got.coverage.reason === 'rate-limited') rateLimited = true;
       if (got.coverage.reason === 'rotation') timedOut = true;
       if (got.coverage.status !== 'complete' && !['query-failed', 'rate-limited', 'rotation'].includes(got.coverage.reason)
@@ -1765,9 +1787,12 @@ class CompanyAssistant {
     if (options.background) {
       if (fullCheck) {
         const required = fullPending.length ? [...new Set([...fullPending, ...priority.filter(conv => recentIds.has(conv.id)).map(conv => conv.id)])] : fullTargets;
-        next.fullCheckPending = required.filter(id => !complete.has(id) && !['query-failed', 'invalid-shape'].includes(results.get(id)?.coverage.reason));
+        next.fullCheckPending = required.filter(id => !complete.has(id) && !freshlyRead(id) && !['query-failed', 'invalid-shape'].includes(results.get(id)?.coverage.reason));
         if (!next.fullCheckPending.length) next.lastFullCheckAt = this.now();
       } else next.fullCheckPending = fullPending.filter(id => !complete.has(id));
+      // 置顶这一遍没走完（限流、到时限）就不记，下一轮按「最久没查的先」接着查。
+      next.lastPinCheckAt = pinsDue && pins.every(conv => results.has(conv.id)) && !rateLimited ? now : lastPinCheckAt; // 按这一轮的起点计时，读得慢也不往后拖
+      next.fullStartedAt = fullCheck && !fullPending.length ? now : fullStartedAt;
     }
     if (rateLimited) snap.errors.push({ label: '消息', text: `WeLink 限流，已取 ${complete.size} 个会话，其余下轮继续` });
     const allMessages = Object.values(snap.messages).flat();

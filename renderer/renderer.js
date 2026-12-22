@@ -96,6 +96,8 @@ marked.use({
   renderer: {
     html(token) {
       const raw = typeof token === 'string' ? token : (token && (token.text ?? token.raw)) || '';
+      // 长回答「精要 / 详情」的分界标记单独成块时不显示（群聊、助理页、分身页没有折叠，也走这里）。
+      if (/^\s*<!--\s*hub:detail\s*-->\s*$/i.test(raw)) return '';
       return String(raw)
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -180,8 +182,17 @@ const {
   clearSessionCompletedUnread,
   markSessionNeedsUserInput,
   normalizeEventTime,
+  sessionHasCompletedUnread,
   sessionNeedsUserInput,
 } = require('../core/session-attention-state.js');
+const {
+  noteReplyTier,
+  hookTextTruncated,
+  hasPin,
+} = require('../core/reply-attention.js');
+const {
+  STALE_TASK_MS: BACKGROUND_STALE_MS,
+} = require('../core/session-activity.js');
 const {
   RUNTIME_STARTING,
   RUNTIME_RUNNING,
@@ -1855,6 +1866,7 @@ async function selectMeeting(meetingId, opts = {}) {
   window.hubWorkspaces?.close();
   void savePreviewState({ nonBlocking: true });
   activeSessionId = null;
+  turnCardRenderer.noteActiveSession();
   // 进群聊也算「点了别处」：唤醒中、正在打开的会话完成后不再把人拉回来（启动早期序号还没初始化时跳过）。
   try { sessionOpenIntent += 1; } catch (_) { /* 启动早期 */ }
   suspendInactiveTerminalRenderers(null);
@@ -4305,7 +4317,9 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   const keptOptimistic = opts.keepOptimistic === true
     ? Array.from(container.querySelectorAll(':scope > .turn-card[data-optimistic="true"]')).filter(card => card.dataset.sessionId === String(sessionId))
     : [];
+  turnCardRenderer.noteActiveSession();
   const view = cardHistoryViews.activate(viewSession);
+  if (view.hydrated) turnCardRenderer.refoldReturned(sessionId);
   const incremental = opts.incremental === true || view.hydrated;
   if (view.changed && !view.hydrated && !opts.older) cardHistoryPager.reset(sessionId);
   const pageState = cardHistoryPager.get(sessionId);
@@ -5255,7 +5269,7 @@ document.addEventListener('click', async (e) => {
   if (action === 'quote') {
     // 整卡引用用原始 Markdown（列表编号、代码块、表格都在，正是模型当初写的样子）；
     // 拿不到时退回卡片上看到的正文（和「复制」同一口径）。
-    const raw = turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : turn.text;
+    const raw = turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : require('../core/brief-detail-split').stripDetailMarkers(turn.text);
     quoteCardIntoComposer(card, (typeof raw === 'string' && raw.trim()) ? raw
       : extractVisibleCardText(card.querySelector('.turn-body')));
     return;
@@ -5267,7 +5281,7 @@ document.addEventListener('click', async (e) => {
     btn.disabled = true;
     try {
       const assistantText = (typeof turn.text === 'string' && turn.text.trim())
-        ? turn.text
+        ? require('../core/brief-detail-split').stripDetailMarkers(turn.text)
         : copyableCardText(card.querySelector('.turn-body'));
       let userText = turn.assistantContext?.userText || '';
       if (!userText && turn.role !== 'user') {
@@ -9184,6 +9198,7 @@ async function selectSession(id, opts = {}) {
   const targetView = opts.inspectOnly ? 'pty' : selectionViewModeForSession(id, session);
   const shouldFocusTerminal = switching || targetView === 'pty';
   activeSessionId = id;
+  turnCardRenderer.noteActiveSession();
   // showTerminal owns the history request (and the cached-view fast path).
   // Selecting a session must not start a second load through applyViewMode.
   applyViewMode(targetView, { remember: false, skipPreviousCardCapture: true });
@@ -9513,7 +9528,7 @@ function findSearchHitCard(overlay, hit, text, { byText = true } = {}) {
 }
 
 let searchFocusSeq = 0;
-async function focusOrdinarySearchHit(hit, preview, targetId = activeSessionId, focusSeq = ++searchFocusSeq) {
+async function focusOrdinarySearchHit(hit, preview, targetId = activeSessionId, focusSeq = ++searchFocusSeq, query = '') {
   const overlay = document.getElementById('msg-overlay');
   // 打开途中用户切到了别的会话：不在别的会话里补载、定位或提示（审查 P1-4）。
   if (!overlay || targetId !== activeSessionId) return false;
@@ -9540,10 +9555,17 @@ async function focusOrdinarySearchHit(hit, preview, targetId = activeSessionId, 
   if (!card && !cardHistoryPager.get(sid).more) card = findSearchHitCard(overlay, hit, text);
   if (card) {
     cardFollowScroll.pause();
+    // 只知道命中在这张卡里：收起的几段和折起的详情都摊开，免得只看到卡片外框闪一下。
+    require('./card-stage-rollup').reveal(card);
+    card.querySelectorAll('details.brief-detail').forEach(details => { details.open = true; });
+    // 长卡超过一屏时滚到卡片中间看不到命中处：先找写着这句话的那一段，找不到再按整张卡定位。
+    const { findHitSpot, BLOCKS } = require('./search-hit-spot');
+    const spot = findHitSpot([...(card.querySelector('.turn-body')?.querySelectorAll(BLOCKS) || [])].filter(node => node.getClientRects().length),
+      hit?.bestMatch?.text || text, query);
     card.classList.remove('global-search-focus');
     void card.offsetWidth;
     card.classList.add('global-search-focus');
-    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    (spot || card).scrollIntoView({ block: 'center', behavior: 'smooth' });
     setTimeout(() => { if (card.isConnected) card.classList.remove('global-search-focus'); }, 2400);
     return true;
   }
@@ -9652,7 +9674,7 @@ async function openGlobalSearchHit(hit, opts = {}) {
     const loaded = await loadSessionHistoryToOverlay(target.id, { forceScrollBottom: false });
     if (activeSessionId !== target.id || navSeq !== searchFocusSeq) return { type: 'session', id: target.id };
     if (loaded && loaded.mounted > 0) _cardHistoryHydratedSid = target.id;
-    await focusOrdinarySearchHit(hit, opts.preview, target.id, navSeq);
+    await focusOrdinarySearchHit(hit, opts.preview, target.id, navSeq, opts.query);
   }
   return { type: 'session', id: target.id };
 }
@@ -10278,6 +10300,7 @@ function ptyObservationSidebarSignature(session, at) {
     (truth.corroborations || []).map(item => [item.source, item.state]),
     session.runStartedAt, session.lastRunStartedAt, session.lastRunDurationMs, session.lastCompletedAt, session.lastMessageTime,
     session.unreadCount, session.needsUserInput, session.replyReady, session.isWaiting, session.attentionState,
+    session.replyTier, session.replyTierAt, session.replyEverPinned,
     session.waitingReason, session.waitingText, session.replyReadyText,
     session._agentWorking, session._runSource, session._ptyRuntimeState, session._ptyRuntimeReason, session._ptyRuntimeEvidence]);
 }
@@ -11844,6 +11867,8 @@ function onPromptSubmittedFromHook(sessionId, submittedAt = Date.now(), options 
   session._runSource = 'semantic';
   session._lastOutputTs = transition.at;
   session.lastError = null;
+  session._lastStopHookTierMeta = null;
+  session._lastFullTranscriptReply = null;
   if (!injected) session._claudeBackgroundTasks = [];
   observeSessionRuntime(session, {
     state: RUNTIME_STARTING,
@@ -11873,7 +11898,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function buildReplyReadyPreview(text, fallback = 'Codex 回复完成，等你继续') {
-  const raw = String(text || '').replace(/\s+/g, ' ').trim();
+  const raw = require('../core/brief-detail-split').stripDetailMarkers(text || '').replace(/\s+/g, ' ').trim();
   if (!raw) return fallback;
   return raw.length > 120 ? raw.slice(0, 118) + '…' : raw;
 }
@@ -11911,6 +11936,17 @@ function onReplyCompleteFromTranscriptEvent(payload) {
     // and CodeAgent card sessions (serve over ACP, kind still Claude family).
     // 卡片视图的 CodeAgent 以前落进这一支，后台答完不记「有新回复」（无蓝点、主页待阅读不计）。
     const at = normalizeEventTime(completedAt, Date.now());
+    const fullText = typeof text === 'string' && text.trim() ? text : '';
+    if (fullText) {
+      if (hasPin(fullText)) session.replyEverPinned = true;
+      session._lastFullTranscriptReply = { text: fullText, at, turnId: turnId || null };
+      // Stop hook 先到且被 1200 字截断时，完整 transcript 到齐后在同一未读回合内补充分档（只升不降，不重复加未读，不复活已读）。
+      const hookMeta = session._lastStopHookTierMeta;
+      if (hookMeta && !hookMeta.seen && !hookMeta.silent && sessionHasCompletedUnread(session)
+          && Math.abs(at - hookMeta.at) <= 120_000) {
+        noteReplyTier(session, fullText, hookMeta.at, { silent: false, seen: false, truncated: false });
+      }
+    }
     // 多个后台任务或代理工作仍保持活跃；单个常驻 shell 不阻止前台回复收尾。
     if (claudeBackgroundKeepsRunning(session._claudeBackgroundTasks)) {
       session._lastTranscriptReadySig = sig;
@@ -11971,6 +12007,10 @@ function onReplyCompleteFromTranscriptEvent(payload) {
     promptUntracked: !promptTracked,
   });
   if (!transition.applied) return;
+  noteReplyTier(session, typeof text === 'string' && text.trim() ? text : preview, transition.at, {
+    silent: transition.silent,
+    seen: backgroundActive || seenByUser,
+  });
   clearSessionConnectionIssue(session, { render: false });
   session._lastTranscriptReadySig = sig;
   session.lastMessageTime = transition.at;
@@ -12034,6 +12074,8 @@ function onPromptSubmittedFromTranscriptEvent(payload) {
   clearSessionConnectionIssue(session, { render: false });
   armPtyBurstFallback(hubSessionId, transition.at);
   session.lastError = null;
+  session._lastStopHookTierMeta = null;
+  session._lastFullTranscriptReply = null;
 
   // 2026-07-28 用户反馈：群聊里直接点进 Codex 的 CLI 布置任务，Codex 明明在跑，
   //   状态灯却一直是绿色（就绪），群聊也进不了侧栏的"运行中"分区。
@@ -12100,17 +12142,58 @@ ipcRenderer.on('hook-status', (_e, { up }) => {
 });
 
 
-function activeClaudeBackgroundTasks(tasks) {
+function stampClaudeBackgroundTasks(tasks, prevTasks = [], now = Date.now(), firstSeenMap = null) {
   if (!Array.isArray(tasks)) return [];
-  return tasks.filter((task) => {
-    const status = String(task && task.status || '').toLowerCase();
-    return task && !['completed', 'complete', 'done', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(status);
+  const prevById = new Map();
+  if (Array.isArray(prevTasks)) {
+    for (const item of prevTasks) {
+      if (item && item.id && Number(item.startedAt) > 0) prevById.set(item.id, Number(item.startedAt));
+    }
+  }
+  const terminalStatuses = ['completed', 'complete', 'done', 'failed', 'error', 'cancelled', 'canceled', 'stopped', 'killed'];
+  return tasks.filter(Boolean).map(task => {
+    const id = task.id ? String(task.id) : '';
+    const status = String(task.status || '').toLowerCase();
+    const remembered = id && firstSeenMap instanceof Map ? Number(firstSeenMap.get(id)) || 0 : 0;
+    const existing = Number(task.startedAt) || remembered || (id ? prevById.get(id) : 0) || now;
+    if (id && firstSeenMap instanceof Map) {
+      if (terminalStatuses.includes(status)) {
+        firstSeenMap.delete(id);
+      } else {
+        if (!remembered || (Number(task.startedAt) > 0 && Number(task.startedAt) < remembered)) {
+          firstSeenMap.set(id, existing);
+        }
+        if (firstSeenMap.size > 64) {
+          for (const [k, ts] of firstSeenMap) {
+            if (now - ts > 24 * 3600_000 || firstSeenMap.size > 64) firstSeenMap.delete(k);
+            if (firstSeenMap.size <= 64) break;
+          }
+        }
+      }
+    }
+    return { ...task, startedAt: existing };
   });
 }
 
-function claudeBackgroundKeepsRunning(tasks) {
-  const active = activeClaudeBackgroundTasks(tasks);
-  return active.length > 1 || active.some(task => !['shell', 'local_bash'].includes(String(task.type || '').toLowerCase()));
+function activeClaudeBackgroundTasks(tasks, now = Date.now()) {
+  if (!Array.isArray(tasks)) return [];
+  return tasks.filter((task) => {
+    const status = String(task && task.status || '').toLowerCase();
+    if (!task || ['completed', 'complete', 'done', 'failed', 'error', 'cancelled', 'canceled', 'stopped', 'killed'].includes(status)) return false;
+    const startedAt = Number(task.startedAt) || 0;
+    if (startedAt > 0 && now - startedAt > BACKGROUND_STALE_MS) return false;
+    return true;
+  });
+}
+
+// 保持基线终端运行态口径：多个后台任务或非 shell 代理任务才挡前台收尾，单个后台 shell 不阻止回复收尾，
+// 且统一受 6 小时过期上限约束，防止完成通知丢失后永久粘连运行中。
+function claudeBackgroundKeepsRunning(tasks, now = Date.now()) {
+  const active = activeClaudeBackgroundTasks(tasks, now);
+  return active.length > 1 || active.some((task) => {
+    const type = String(task && task.type || '').toLowerCase();
+    return type !== 'shell' && type !== 'local_bash';
+  });
 }
 
 // CodeAgent 的上下文圆环：公司 GLM 写进记录的 token 用量全是 0，按用量算不出来；
@@ -12171,9 +12254,13 @@ function onReplyCompleteFromHook(sessionId, completedAt = Date.now(), options = 
     options.lastAssistantMessage || w.text || session.lastOutputPreview,
     'Claude 回复完成，等你继续',
   );
-  const backgroundTasks = activeClaudeBackgroundTasks(options.backgroundTasks);
+  if (!(session._claudeBgFirstSeen instanceof Map)) session._claudeBgFirstSeen = new Map();
+  const backgroundTasks = activeClaudeBackgroundTasks(
+    stampClaudeBackgroundTasks(options.backgroundTasks, session._claudeBackgroundTasks, now, session._claudeBgFirstSeen),
+    now,
+  );
   const needsInput = !!w.waiting;
-  const backgroundActive = claudeBackgroundKeepsRunning(backgroundTasks) && !needsInput;
+  const backgroundActive = claudeBackgroundKeepsRunning(backgroundTasks, now) && !needsInput;
   let liveRuntime = null;
   try {
     liveRuntime = terminalActivityMonitor
@@ -12198,6 +12285,26 @@ function onReplyCompleteFromHook(sessionId, completedAt = Date.now(), options = 
     keepRunning: keepRuntimeActive,
   });
   if (!transition.applied) return null;
+  const hookRaw = typeof options.lastAssistantMessage === 'string' ? options.lastAssistantMessage : '';
+  const hookTruncated = hookTextTruncated(hookRaw);
+  const fullCached = session._lastFullTranscriptReply;
+  const hookPrefix = hookRaw.trimStart().slice(0, 60);
+  const useCachedFull = !!(hookTruncated && fullCached && fullCached.text
+    && Math.abs(transition.at - fullCached.at) <= 120_000
+    && (!hookPrefix || fullCached.text.trimStart().startsWith(hookPrefix) || fullCached.text.length > hookRaw.length));
+  const tierText = useCachedFull ? fullCached.text : (hookRaw || w.text || session.lastOutputPreview || preview);
+  const tierTruncated = useCachedFull ? false : hookTruncated;
+  noteReplyTier(session, tierText, transition.at, {
+    silent: transition.silent,
+    seen: seenByUser,
+    truncated: tierTruncated,
+  });
+  session._lastStopHookTierMeta = {
+    at: transition.at,
+    seen: seenByUser,
+    silent: transition.silent,
+    truncated: tierTruncated,
+  };
   clearSessionConnectionIssue(session, { render: false });
   session._lastStopHookTs = now;
   session._claudeBackgroundTasks = backgroundTasks;
@@ -12852,7 +12959,7 @@ try {
   };
   const openSessionHit = async (payload, hit) => {
     try {
-      if (payload && (payload.hubSessionId || payload.nativeSessionId || payload.meetingId)) { await openGlobalSearchHit(payload, { focus: true }); return; }
+      if (payload && (payload.hubSessionId || payload.nativeSessionId || payload.meetingId)) { await openGlobalSearchHit(payload, { focus: true, query: payload.query }); return; }
       if (payload && (payload.sessionKey || payload.key)) { await openSessionKey(payload.sessionKey || payload.key, payload.title || hit?.title); return; }
     } catch (error) { showToast('会话没打开：' + error.message); return; }
     openSearchModal({ query: hit?.title || '' });
@@ -13287,6 +13394,9 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
       pinned: !!existing.pinned,
       bottomed: !!existing.bottomed && !existing.pinned,
       unreadCount: existing.unreadCount || 0,
+      replyTier: existing.replyTier || null,
+      replyTierAt: existing.replyTierAt || null,
+      replyEverPinned: !!existing.replyEverPinned,
       suspendedAt: null,
       suspendReason: null,
       // Main reconciles provider-native ids/paths during resume.  Its fresh
@@ -13300,7 +13410,8 @@ ipcRenderer.on('session-created', async (_e, { session }) => {
     // 不清掉的话侧栏一直挂「唤醒中 / 在跑」（Issue #1094 真机实测）。
     sessions.set(session.id, { ...existing, ...session, _resumePending: false,
       ...(existing ? { unreadCount: existing.unreadCount || 0, pinned: !!existing.pinned,
-        bottomed: !!existing.bottomed && !existing.pinned, lastOutputPreview: existing.lastOutputPreview } : {}) });
+        bottomed: !!existing.bottomed && !existing.pinned, lastOutputPreview: existing.lastOutputPreview,
+        replyTier: existing.replyTier || null, replyTierAt: existing.replyTierAt || null, replyEverPinned: !!existing.replyEverPinned } : {}) });
   }
   const createdRuntimeSession = sessions.get(session.id);
   // C30b：{...旧, ...新} 合并会粘留旧回落原因；以新会话对象为准（复审 P1-3）。
@@ -13514,12 +13625,18 @@ ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
   const pinned = !!local.pinned;
   const bottomed = !!local.bottomed && !pinned;
   const unreadCount = local.unreadCount;
+  const replyTier = local.replyTier || null;
+  const replyTierAt = local.replyTierAt || null;
+  const replyEverPinned = !!local.replyEverPinned;
   Object.assign(local, session || {}, {
     id: sessionId,
     status: 'dormant',
     pinned,
     bottomed,
     unreadCount,
+    replyTier,
+    replyTierAt,
+    replyEverPinned,
     _agentWorking: false,
     gcWorking: false,
   });
@@ -13762,7 +13879,10 @@ ipcRenderer.on('session-updated', (_e, { session }) => {
     // Read acknowledgement belongs to this window. Main runtime/usage snapshots
     // still carry their initial unreadCount and must not erase a received reply.
     const unreadCount = local.unreadCount;
-    Object.assign(local, session, { unreadCount });
+    const replyTier = local.replyTier || null;
+    const replyTierAt = local.replyTierAt || null;
+    const replyEverPinned = !!local.replyEverPinned;
+    Object.assign(local, session, { unreadCount, replyTier, replyTierAt, replyEverPinned });
     if (old?.cancellation?.status !== next?.cancellation?.status) window.MeetingRoom?.refreshNativeCancellation?.(local.id);
     // 用户点停止时撤回的排队原文放回输入框（只在出现新一次停止的撤回时才进去）。
     if (next?.returnedToInput?.at && next.returnedToInput.at !== old?.returnedToInput?.at) restoreStopReturnedText(local.id, old, next);
@@ -14017,6 +14137,9 @@ function persistWorkscene(flush = false, forceFull = false) {
         attentionState: s.attentionState || null,
         needsUserInput: !!s.needsUserInput,
         replyReady: !!s.replyReady,
+        replyTier: s.replyTier || null,
+        replyTierAt: typeof s.replyTierAt === 'number' ? s.replyTierAt : null,
+        replyEverPinned: !!s.replyEverPinned,
         waitingReason: s.waitingReason || null,
         waitingText: s.waitingText || null,
         replyReadyText: s.replyReadyText || null,
@@ -14718,6 +14841,9 @@ function dormantSessionFromMeta(meta) {
     lastMessageTime: meta.lastMessageTime || Date.now(),
     lastOutputPreview: meta.lastOutputPreview || '',
     unreadCount: meta.unreadCount || 0,
+    replyTier: meta.replyTier || null,
+    replyTierAt: typeof meta.replyTierAt === 'number' ? meta.replyTierAt : null,
+    replyEverPinned: !!meta.replyEverPinned,
     suspendedAt: meta.suspendedAt || null,
     suspendReason: meta.suspendReason || null,
     connectionIssue: meta.connectionIssue && typeof meta.connectionIssue === 'object'

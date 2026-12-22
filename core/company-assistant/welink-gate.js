@@ -1,14 +1,18 @@
 'use strict';
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { authFailed } = require('./welink');
+const Cooldown = require('./welink-cooldown');
 
 const WELINK_INTERVAL_MS = 3000;
-const WELINK_COOLDOWN_MS = 30000;
+const WELINK_COOLDOWN_MS = Cooldown.LADDER_MS[0];
 const WELINK_RATE_RETRIES = 2;
 const WELINK_RATE_LIMITED = 'WELINK_RATE_LIMITED';
 const MESSAGE_ROUND_EXPIRED = 'WELINK_MESSAGE_ROUND_EXPIRED';
 const PRIORITY = Object.freeze({ phone: 0, user: 1, background: 2 });
 const context = new AsyncLocalStorage();
+// 要按加长冷却等的只有后台取数；登录状态不占这条限流额度，照短的等，免得长冷却期间误显示登录异常。
+const longWait = job => job.priority === PRIORITY.background && Cooldown.countsForRecovery(job.args);
+const REQUEUE = Symbol('requeue'); // 后台请求遇冷却：放回队列让出执行位，手机和本人操作先走
 const withWelinkPriority = (priority, run) => context.run({ ...context.getStore(), priority }, run);
 const withWelinkCaller = (caller, run) => context.run({ ...context.getStore(), caller }, run);
 // 失败流水的一句话原因（没装 / 超时 / 网络不通）；认不出就留空，界面仍写「调用未完成」。
@@ -38,15 +42,17 @@ class WelinkGate {
     this.now = now; this.sleep = sleep; this.onMinute = onMinute;
     this.blackboard = blackboard;
     this.queue = []; this.lastStart = -Infinity; this.pausedUntil = 0; this.localPausedUntil = 0; this.running = false;
+    this.urgentUntil = 0; this.cool = null; // pausedUntil = 后台等到几点；urgentUntil = 手机和本人操作等到几点；cool = 本进程自己的限流记录
     this.minute = null; this.counts = new Map(); this.timer = null;
   }
   syncPausedUntil(shared) {
     if (this.now() >= this.localPausedUntil) this.localPausedUntil = 0;
-    const sharedUntil = shared?.cooldown?.until || 0;
-    this.pausedUntil = Math.max(this.localPausedUntil, sharedUntil);
+    this.pausedUntil = Math.max(this.localPausedUntil, Cooldown.pausedUntil(shared?.cooldown, true));
+    this.urgentUntil = Math.max(this.localPausedUntil ? Cooldown.pausedUntil(this.cool, false) : 0, Cooldown.pausedUntil(shared?.cooldown, false));
     return this.pausedUntil;
   }
-  clearLocalCooldown() { this.pausedUntil = 0; this.localPausedUntil = 0; }
+  untilFor(job) { return longWait(job) ? this.pausedUntil : Math.min(this.pausedUntil, this.urgentUntil); }
+  clearLocalCooldown() { this.pausedUntil = 0; this.localPausedUntil = 0; this.urgentUntil = 0; this.cool = null; }
   record(args, limited) {
     const minute = Math.floor(this.now() / 60000);
     if (this.minute !== null && this.minute !== minute) this.flush();
@@ -72,17 +78,26 @@ class WelinkGate {
   run(args, execute, options = {}) {
     const caller = options.caller || context.getStore()?.caller || (options.priority === 'phone' || context.getStore()?.priority === 'phone' ? 'phone' : 'assistant');
     // 持有续期租约的命令绕过本进程 FIFO 队列，避免被排在前面的普通查询阻塞导致 150s 队头死锁（2026-12-20 P0-1 R2）。
-    if (exempt(args) || options.authBusyId || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller }, false);
+    const priority = PRIORITY[options.priority || context.getStore()?.priority || 'user'] ?? PRIORITY.user;
+    if (exempt(args) || options.authBusyId || EXCHANGE_COMMANDS.has(args.slice(0, 2).join(' '))) return this.executeJob({ args, execute, options, caller, priority: PRIORITY.user }, false); // 走别的接口，冷却按短的算
     return new Promise((resolve, reject) => {
-      const priority = options.priority || context.getStore()?.priority || 'user';
-      this.queue.push({ args, execute, options, caller, priority: PRIORITY[priority] ?? PRIORITY.user, resolve, reject });
+      this.queue.push({ args, execute, options, caller, priority, resolve, reject });
       void this.drain();
     });
   }
-  async wait(deadline = Infinity) {
-    if (this.blackboard) this.syncPausedUntil(this.blackboard.read());
-    const delay = Math.min(Math.max(this.lastStart + WELINK_INTERVAL_MS, this.pausedUntil), deadline) - this.now();
-    if (delay > 0) await this.sleep(delay);
+  // 后台冷却还剩超过第一级：不干等（会占住刷新流程，本人点刷新也得跟着等），直接按限流收工，下一轮接着取。
+  dropPausedBackground() {
+    if (this.pausedUntil - this.now() <= WELINK_COOLDOWN_MS) return;
+    this.queue = this.queue.filter(job => {
+      if (!longWait(job)) return true;
+      job.reject(Object.assign(new Error('WeLink 限流，后台取数留到下一轮'), { code: WELINK_RATE_LIMITED })); return false;
+    });
+  }
+  readyAt(job) { return Math.max(this.lastStart + WELINK_INTERVAL_MS, this.untilFor(job)); }
+  // 等到排在最前的请求可以走。后台冷却可能长达几分钟：分小段等，中途来了手机或本人请求能马上接上。
+  async wait(job, deadline = Infinity) {
+    const delay = Math.min(this.readyAt(job), deadline) - this.now();
+    if (delay > 0) await this.sleep(longWait(job) && this.untilFor(job) > this.now() ? Math.min(1000, delay) : delay);
   }
   check(job) {
     if (Number.isFinite(job.options.deadline) && this.now() >= job.options.deadline)
@@ -94,13 +109,14 @@ class WelinkGate {
     });
   }
   async executeJob(job, queued) {
-    const bypassCooldown = exempt(job.args);
+    const bypassCooldown = exempt(job.args), background = longWait(job);
     for (let attempt = 0; attempt <= WELINK_RATE_RETRIES; attempt += 1) {
       const shared = this.blackboard?.read();
       if (shared) this.syncPausedUntil(shared);
-      while (!bypassCooldown && this.now() < this.pausedUntil) {
+      if (queued && background && this.now() < this.pausedUntil) return REQUEUE;
+      while (!bypassCooldown && this.now() < this.untilFor(job)) {
         this.check(job);
-        const until = Math.min(this.pausedUntil, job.options.deadline ?? Infinity);
+        const until = Math.min(this.untilFor(job), job.options.deadline ?? Infinity);
         await this.sleep(this.blackboard ? Math.min(1000, until - this.now()) : until - this.now());
         if (this.blackboard) this.syncPausedUntil(this.blackboard.read());
       }
@@ -112,7 +128,8 @@ class WelinkGate {
         // hit 429 while this job was waiting for its command to finish.
         const state = this.blackboard?.read();
         const authBlocked = Boolean(state?.authBusy && (!job.options.authBusyId || state.authBusy.id !== job.options.authBusyId));
-        if (!bypassCooldown && state?.cooldown.until > this.now() || authBlocked) return { deferred: true, until: Math.max(bypassCooldown ? 0 : state.cooldown.until, authBlocked ? this.now() + 75 : 0) };
+        const coolUntil = bypassCooldown ? 0 : Cooldown.pausedUntil(state?.cooldown, background);
+        if (coolUntil > this.now() || authBlocked) return { deferred: true, requeue: queued && background && coolUntil > this.now(), until: Math.max(coolUntil, authBlocked ? this.now() + 75 : 0) };
         this.check(job);
         if (job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
         await job.options.beforeRun?.();
@@ -144,17 +161,25 @@ class WelinkGate {
         catch (error) { this.check(job); throw error; }
         // 排队等别的调用方登录 / 冷却时也认「取消」（2026-12-09，#668）：以前这里只认时限，扫码这类没时限的请求被取消后
         // 仍在这里空转到对方结束（最长 6 分钟），「重新生成二维码」一直等着它收尾，界面停在「生成中…」。
+        if (outcome.requeue) return REQUEUE;
         if (outcome.deferred && job.options.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
         if (outcome.deferred) { this.check(job); await this.sleep(Math.max(1, Math.min(1000, Math.min(outcome.until, job.options.deadline ?? Infinity) - this.now()))); }
       } while (outcome.deferred);
       const result = outcome.result;
       if (bypassCooldown) return result;
-      if (!rateLimited(result)) return result;
+      if (!rateLimited(result)) {
+        if (this.cool && Number(result?.code || 0) === 0 && Cooldown.countsForRecovery(job.args)) this.cool = Cooldown.onOk(this.cool);
+        return result;
+      }
       this.record(job.args, true);
-      const nextUntil = this.now() + WELINK_COOLDOWN_MS;
-      this.localPausedUntil = Math.max(this.localPausedUntil, nextUntil);
-      this.pausedUntil = Math.max(this.pausedUntil, nextUntil);
-      if (attempt === WELINK_RATE_RETRIES)
+      // 黑板刚记下这次限流：等级以黑板为准（恢复计数含其他进程的成功）；黑板用不了时才用本进程自己的。
+      const board = this.blackboard?.read()?.cooldown;
+      this.cool = board?.lastLimitedAt && this.now() - board.lastLimitedAt < 5000 ? { ...board } : Cooldown.onLimited(this.cool, this.now());
+      this.localPausedUntil = this.cool.until;
+      this.syncPausedUntil(this.blackboard?.read());
+      // 后台取数：偶发一次限流，让出执行位、等第一级冷却后再试一次；连着撞就收工，下一轮接着取。
+      if (queued && background && !job.retried && this.pausedUntil - this.now() <= WELINK_COOLDOWN_MS) { job.retried = true; return REQUEUE; }
+      if (queued && background || attempt === WELINK_RATE_RETRIES)
         throw Object.assign(new Error('WeLink 限流，请稍后重试'), { code: WELINK_RATE_LIMITED });
     }
   }
@@ -165,15 +190,20 @@ class WelinkGate {
       while (this.queue.length) {
         this.expireQueued();
         if (!this.queue.length) break;
-        await this.wait(Math.min(...this.queue.map(job => job.options.deadline ?? Infinity)));
-        this.expireQueued();
-        if (!this.queue.length) continue;
-        if (this.now() < Math.max(this.lastStart + WELINK_INTERVAL_MS, this.pausedUntil)) continue;
+        this.syncPausedUntil(this.blackboard?.read());
+        this.dropPausedBackground();
+        if (!this.queue.length) break;
         // Select after waiting so phone/user requests can overtake queued background work.
         this.queue.sort((a, b) => a.priority - b.priority);
+        await this.wait(this.queue[0], Math.min(...this.queue.map(job => job.options.deadline ?? Infinity)));
+        this.expireQueued();
+        if (!this.queue.length) continue;
+        this.queue.sort((a, b) => a.priority - b.priority);
+        if (this.now() < this.readyAt(this.queue[0])) continue;
         const job = this.queue.shift();
         try {
-          job.resolve(await this.executeJob(job, true));
+          const result = await this.executeJob(job, true);
+          if (result === REQUEUE) this.queue.unshift(job); else job.resolve(result);
         } catch (error) { job.reject(error); }
       }
     } finally { this.running = false; }

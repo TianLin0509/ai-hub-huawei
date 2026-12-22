@@ -72,7 +72,7 @@
   function modelsHtml(step) {
     if (!step.options?.length) return '';
     return '<div class="fs-models" role="radiogroup" aria-label="第一个会话用的模型">' + step.options.map((o, i) =>
-      `<button type="button" role="radio" data-fs-pick="${i}" aria-checked="${step.chosen === o || (step.chosen && o.kind === step.chosen.kind && o.model === step.chosen.model)}"><b>${esc(o.label)}</b><span>${esc(o.via)}</span></button>`).join('')
+      `<button type="button" role="radio" data-fs-pick="${i}" aria-checked="${step.chosen === o}"><b>${esc(o.label)}</b><span>${esc(o.via)}</span></button>`).join('')
       + '</div>' + `<p class="fs-note" role="status">${esc(note || '点一个设为默认；启动中心里也随时能换。')}</p>`;
   }
 
@@ -85,6 +85,8 @@
         const result = await ipcRenderer.invoke('session:set-default-model', { kind: 'codeagent', model: option.model, available: view().steps[1].options.filter(o => o.kind === 'codeagent').map(o => o.model) });
         if (!result?.ok) throw new Error(result?.error || '保存失败');
         data.hubDefault = option.model;
+      } else if (option.gatewayId) {
+        // 另存的来源：不改全局默认，「开始第一个会话」时直接选中它。
       } else if (option.kind !== 'codeagent' && option.model) {
         // 网关模型：设成网关默认，并把这个工具的线路明确切到 API 网关（不然它可能还走公司模型或别的接口）。
         const gw = await ipcRenderer.invoke('api-gateway:set-model', { model: option.model });
@@ -93,7 +95,7 @@
         if (!route?.ok) throw new Error(route?.error || '线路没切成');
         if (gw.gateway) data.gateway = gw.gateway;
       }
-      data.pick = { kind: option.kind, model: option.model };
+      data.pick = { kind: option.kind, model: option.model, ...(option.gatewayId ? { gatewayId: option.gatewayId } : {}) };
       await ipcRenderer.invoke('first-steps:update', { pick: data.pick });
       note = `已设为默认：${option.label}，新建会话会预选它。`;
     } catch (error) { note = `没设成默认（${error.message}），启动中心里可以手动选。`; }
@@ -125,7 +127,16 @@
       lastHtml = ''; render(); // 重画后按钮恢复可点，能直接重试
       return; // 登录完成后主进程推 codeagent-pool:changed，这里自动刷新
     }
-    if (what === 'api-key') { openStep('model'); window.__apiGatewayStart?.(); return; }
+    if (what === 'api-key') {
+      // 接入统一走「连接管理」（12-21 决策 1-B）：直接落到填地址和 Key 的那一步，保存后关窗回到这里自动打勾。
+      // 第一次接入时三种工具一起切到这个 Key，和原来在面板里填的效果一样。
+      openStep('model');
+      try {
+        require('./conn-dialog').openConnDialog({ document, ipcRenderer, focus: 'add', manual: true, useFor: ['claude', 'codex', 'deepseek-acp'],
+          onSaved: () => { opened = null; void refresh(); } });
+      } catch (error) { note = '接入窗口没打开：' + error.message; button.textContent = '没打开，再点一次'; }
+      return;
+    }
     if (what === 'start') {
       // 只预填这之后新建的会话：先记下现有会话（含休眠的），唤醒旧会话不算。
       knownIds = new Set();
@@ -135,7 +146,9 @@
       } catch { /* 拿不到就只靠时间窗 */ }
       prefillUntil = Date.now() + 10 * 60 * 1000;
       const chosen = view().steps[1].chosen;
-      if (window.LaunchCenter?.open) window.LaunchCenter.open('session', chosen ? { kind: chosen.kind } : {});
+      // 用 Key 的来源要点名选中：装了 CodeAgent 但没登录的电脑，启动中心默认选公司模型，第一句话会发不出去。
+      const gatewayPick = chosen && chosen.kind !== 'codeagent' && chosen.model && isCompany ? { source: 'gateway', gatewayId: chosen.gatewayId || 'default', model: chosen.model } : null;
+      if (window.LaunchCenter?.open) window.LaunchCenter.open('session', chosen ? { kind: chosen.kind, ...(gatewayPick ? { gatewayPick } : {}) } : {});
       else document.getElementById('btn-new')?.click();
     }
   }
@@ -170,6 +183,7 @@
       ]);
       data = { ...data, checking: false, providers: setup?.providers || data.providers,
         personal: pool?.ok ? pool.personal || null : data.personal, gateway: gw?.gateway || data.gateway,
+        sources: Array.isArray(gw?.sources) ? gw.sources : data.sources,
         pick: st?.state?.pick || data.pick, firstPromptAt: st?.state?.firstPromptAt || data.firstPromptAt,
         hubDefault: config?.defaultModels?.codeagent ?? data.hubDefault };
       if (data.firstPromptAt) opened = null;

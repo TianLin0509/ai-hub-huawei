@@ -228,7 +228,8 @@ function superCardAction(it) {
   if (!it) return { op: 'detail', label: '查看详情' };
   if (it.use === 'installed') return { op: 'installed', label: '已安装', done: true, removable: it.source === 'weclaw' || it.source === 'remote' || it.source === 'community' };
   if (it.use === 'ok') return { op: 'install', label: '一键安装', primary: true };
-  if (it.use === 'fix') return { op: 'preview', label: '改写导入', primary: true };
+  // 需转换格式的员工助手技能（12-21 起）：和普通技能一样一键安装，格式在导入时自动转换，不再先预览再确认。
+  if (it.use === 'fix') return { op: 'install', label: '一键安装', primary: true };
   if (it.use === 'delegate') return { op: 'delegate', label: '交员工助手' };
   return { op: 'detail', label: '查看详情' };
 }
@@ -244,7 +245,17 @@ function superCardBadges(it) {
   return out;
 }
 
-module.exports = {
+/** 批量装好（新人包等）的技能里，有需转换格式、正文带员工助手专属用法的：一句话点名，提醒可能用不了（纯函数，单测用）。 */
+function packCaveat(items) {
+  const names = (items || []).filter(it => it && it.use === 'fix' && it.deps?.length).map(it => it.friendlyTitle || it.displayName || it.name);
+  // 官方、社区来的技能装完才知道有没有用不了的用法（安装结果里带回）
+  const others = (items || []).filter(it => it && it.use !== 'fix' && it.compat?.verdict === 'partial').map(it => it.friendlyTitle || it.displayName || it.name);
+  const more = others.length ? `；「${others.slice(0, 3).join('、')}」${others.length > 3 ? `等 ${others.length} 款` : ''}有部分用法在 HUB-H 里用不了` : '';
+  if (!names.length) return more;
+  return `；其中「${names.slice(0, 3).join('、')}」${names.length > 3 ? `等 ${names.length} 款` : ''}用到员工助手专属用法，在 HUB-H 里可能用不了，详见各技能目录里的迁移说明` + more;
+}
+
+module.exports = { packCaveat,
   buildSuperPlaza,
   plazaHeadline,
   superCardAction,

@@ -27,7 +27,8 @@ test('设置在技能页之后加载时仍能切回旧版市场，非市场版�
 
 test('卡片按钮随档位与来源变', () => {
   assert.deepEqual(cardAction({ use: 'ok', source: 'weclaw' }), { op: 'import', label: '导入', primary: true });
-  assert.equal(cardAction({ use: 'fix', source: 'weclaw' }).op, 'detail');
+  // 12-21 起：需转换格式的技能也直接导入（导入时自动转换），不再「预览改写」
+  assert.deepEqual(cardAction({ use: 'fix', source: 'weclaw' }), { op: 'import', label: '导入', primary: true });
   assert.equal(cardAction({ use: 'delegate', source: 'weclaw' }).op, 'delegate');
   assert.equal(cardAction({ use: 'installed', source: 'weclaw' }).op, 'remove');
   assert.equal(cardAction({ use: 'installed', source: 'local' }).op, 'manage');

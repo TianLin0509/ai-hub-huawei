@@ -1029,5 +1029,7 @@
  "已刷新技能广场": "Skill Plaza refreshed",
  "输入想干的活，回车搜全公司官方市场": "Type what you want to do and press Enter to search the official market",
  "已在默认浏览器打开 w3 登录页，登好会自动回到 HUB-H": "The w3 sign-in page is open in your default browser; HUB-H picks up automatically once you sign in",
- "w3 登录入口暂时不可用，请点「登录 w3」": "w3 sign-in entry is unavailable right now; click \"Sign in to w3\""
+ "w3 登录入口暂时不可用，请点「登录 w3」": "w3 sign-in entry is unavailable right now; click \"Sign in to w3\"",
+ "；里面用到 {0}{1}员工助手专属用法，在 HUB-H 里可能用不了，详见技能目录里的迁移说明": "; it uses {0}{1}, which only work in the Employee Assistant and may not work in HUB-H; see the migration notes in the skill folder",
+ "；其中「{0}」{1}用到员工助手专属用法，在 HUB-H 里可能用不了，详见各技能目录里的迁移说明": "; of these, \"{0}\"{1} use usages that only work in the Employee Assistant and may not work in HUB-H; see the migration notes in each skill folder"
 }

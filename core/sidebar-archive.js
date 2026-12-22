@@ -38,7 +38,7 @@ const entityKey = item => (item && item._isMeeting ? 'meeting:' : 'session:') + 
 // 一个侧栏条目当前是否在归档里。state 是侧栏分类（run/wait/error/unread/…），folder 是它所在目录的 id（未分类为 null）。
 // 团队负责人：调用方把成员的状态并进 state/unread、把成员最近活动并进 activity，并以 group=true 标明是团队。
 function isItemArchived(item, { state, unread = false, now = Date.now(), archive = emptyState(), folder = null, activity = null, group = null } = {}) {
-  if (!item || item.pinned || unread || state === 'run' || state === 'wait' || state === 'error') return false;
+  if (!item || item.pinned || unread || state === 'run' || state === 'bg' || state === 'wait' || state === 'error') return false;
   const last = activity ?? latestActivityTime(item);
   const at = Number(archive.records?.[entityKey(item)]) || 0;
   if (at && last <= at) return true;

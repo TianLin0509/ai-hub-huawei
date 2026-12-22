@@ -53,11 +53,12 @@ const modelLabel = option => (typeof option === 'string' ? option : option?.labe
 //   providers  community:setup 的 providers（id / name / installed）
 //   personal   codeagent-pool:list 的 personal（state / modelOptions / models）；没装 CodeAgent 时为 null
 //   gateway    api-gateway:get 的 gateway（keySet / models / choices / model）
+//   sources    api-gateway:get 的 sources：默认网关以外、用户另存的来源（从本机配置导入的都存在这里），也算「能用的模型」
 //   isCompany  公司版；社区版第二步按「CLI 自己的登录」算
 //   pick       用户在第二步点选的 { kind, model }
 //   firstPromptAt 第一句话发出的时间
 //   hubDefault Hub 里「设为默认」的 CodeAgent 模型（get-hub-config 的 defaultModels.codeagent）：排第一，和启动中心预选一致
-function computeSteps({ providers = [], personal = null, gateway = null, isCompany = true, pick = null, firstPromptAt = null, checking = false, hubDefault = '' }) {
+function computeSteps({ providers = [], personal = null, gateway = null, sources = [], isCompany = true, pick = null, firstPromptAt = null, checking = false, hubDefault = '' }) {
   const installed = new Set(providers.filter(p => p && p.installed).map(p => p.id));
   const known = new Set(providers.map(p => p && p.id));
   const tools = USABLE_TOOLS.filter(id => installed.has(id));
@@ -96,10 +97,20 @@ function computeSteps({ providers = [], personal = null, gateway = null, isCompa
     const ordered = [...list].sort((a, b) => (modelId(b) === gateway.model) - (modelId(a) === gateway.model));
     for (const c of ordered.slice(0, 6)) options.push({ kind: gatewayTool, model: modelId(c), label: modelId(c), via: `API key · ${KIND_LABEL[gatewayTool]}` });
   }
+  const named = (Array.isArray(sources) ? sources : []).filter(s => s && s.id && s.id !== 'default' && s.keySet && s.enabled !== false);
+  for (const s of named) {
+    // 只支持 Anthropic 协议的来源只有 Claude Code 能用。
+    const kind = s.protocol === 'anthropic' ? (installed.has('claude') ? 'claude' : '') : gatewayTool;
+    if (!kind) continue;
+    const list = (s.enabledModels && s.enabledModels.length ? s.enabledModels : s.models || []).map(modelId).filter(Boolean);
+    const ordered = [...list].sort((a, b) => (b === s.model) - (a === s.model));
+    for (const id of ordered.slice(0, 6)) options.push({ kind, model: id, gatewayId: s.id, label: id, via: `${s.label || 'API Key'} · ${KIND_LABEL[kind]}` });
+  }
+  const keySaved = !!gateway?.keySet || named.length > 0;
   if (!isCompany) for (const id of ['claude', 'codex']) if (installed.has(id)) options.push({ kind: id, model: '', label: `${KIND_LABEL[id]} 默认模型`, via: `${KIND_LABEL[id]} 自己的登录` });
 
   let model;
-  const chosen = options.find(o => pick && o.kind === pick.kind && o.model === pick.model) || options[0] || null;
+  const chosen = options.find(o => pick && o.kind === pick.kind && o.model === pick.model && (o.gatewayId || '') === (pick.gatewayId || '')) || options[0] || null;
   if (checking) model = { status: 'wait', detail: '等第一步查完', fixes: [], options: [], chosen: null };
   else if (chosen) model = { status: 'ok', detail: `第一个会话用 ${chosen.via} · ${chosen.label}${options.length > 1 ? `（另有 ${options.length - 1} 个可选，点这一步可换）` : ''}`, fixes: [], options, chosen };
   else {
@@ -107,18 +118,30 @@ function computeSteps({ providers = [], personal = null, gateway = null, isCompa
     let detail;
     if (codeagentEmpty) {
       detail = 'CodeAgent 已登录，但账号里的模型现在都用不了（没权限或在避让）。可以填部门 API key，或稍后点「重新读取模型」。';
+    } else if (keySaved && !gatewayTool && installed.has('codeagent')) {
+      // 装了 CodeAgent 没登录、又没有能用 Key 的工具：先认下「Key 已保存」，两条路都给，不能只叫他登录。
+      detail = 'API key 已保存，还差一个能用它的工具：装好 Claude Code 就行。也可以登录 CodeAgent，用公司模型。';
+      if (known.has('claude')) fixes.push(fix('一键安装 Claude Code', 'install', { tool: 'claude' }));
+      if (personal && personal.state !== 'ready') fixes.push(fix('一键登录 CodeAgent', 'codeagent-login'));
     } else if (installed.has('codeagent') && personal && personal.state !== 'ready') {
       detail = personal.state === 'expired' ? 'CodeAgent 登录已过期，重新登录一下就能用公司模型。' : 'CodeAgent 还没登录：登录后就能用公司模型。';
       fixes.push(fix('一键登录 CodeAgent', 'codeagent-login'));
-    } else if (gateway?.keySet && !gatewayTool) {
+    } else if (keySaved && !gatewayTool) {
       detail = 'API key 已保存，还差一个能用它的工具：装好 Claude Code 就行。';
       if (known.has('claude')) fixes.push(fix('一键安装 Claude Code', 'install', { tool: 'claude' }));
+    } else if (keySaved && isCompany) {
+      // 例：只装了 Codex，存的 Key 只支持 Claude Code 的接口。
+      const claudeOnly = !installed.has('claude') && named.some(s => s.protocol === 'anthropic');
+      detail = claudeOnly ? '已保存的 Key 只能给 Claude Code 用，这台电脑还没装。装 Claude Code，或再填一个别的部门 Key。'
+        : '已保存的 Key 没有读到可用的模型。可以点「重新检测」，或再填一个部门 Key。';
+      if (claudeOnly && known.has('claude')) fixes.push(fix('一键安装 Claude Code', 'install', { tool: 'claude' }));
     } else if (!tools.length) {
       detail = isCompany ? '先完成第一步。也可以先填部门发的 API key，再装 Claude Code。' : '先完成第一步。';
     } else {
       detail = isCompany ? '还没有能用的模型：有 CodeAgent 账号就登录；有部门 API key 就填 key。' : '还没有能用的模型：在 CLI 里登录你的账号后点「重新检测」。';
     }
-    if (isCompany && !gateway?.keySet) fixes.push(fix('用部门 API key', 'api-key'));
+    // 存过 Key、也有能用 Key 的工具，却一个模型都选不出来：还得能再填一个，不能只剩「重新检测」。
+    if (isCompany && (!keySaved || gatewayTool)) fixes.push(fix(keySaved ? '再填一个 Key' : '用部门 API key', 'api-key'));
     if (installed.has('codeagent') && personal && personal.state === 'ready') fixes.push(fix('重新读取模型', 'recheck'));
     if (tools.length && !fixes.some(f => f.act === 'recheck')) fixes.push(fix('重新检测', 'recheck'));
     model = { status: tools.length ? 'bad' : 'wait', detail, fixes, options: [], chosen: null };

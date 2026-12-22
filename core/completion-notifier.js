@@ -110,7 +110,7 @@ function cleanInlineText(value, maxLength = 80) {
 }
 
 function cleanPreview(value, maxLength) {
-  const normalized = String(value || '')
+  const normalized = require('./brief-detail-split').stripDetailMarkers(value || '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .replace(/\r\n/g, '\n')
     .trim();
@@ -871,7 +871,7 @@ class CompletionNotifier {
         durationText,
         completedAtText,
         includeContent: config.includePreview,
-        answerText: config.includePreview ? event.text : '',
+        answerText: config.includePreview ? require('./brief-detail-split').stripDetailMarkers(event.text) : '',
         artifacts: artifactDelivery.artifacts.map(artifact => ({ name: artifact.name, kind: artifact.kind })),
       },
       artifacts: artifactDelivery.artifacts,

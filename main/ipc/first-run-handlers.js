@@ -113,7 +113,7 @@ function registerFirstRunIpc(ipcMain, { dataDir, isCompany, send, envCheck, tool
   ipcMain.handle('first-steps:update', (_event, request = {}) => {
     const state = steps.readState(dataDir()) || {};
     const next = { ...state };
-    if (request.pick && typeof request.pick.kind === 'string') next.pick = { kind: request.pick.kind, model: String(request.pick.model || '') };
+    if (request.pick && typeof request.pick.kind === 'string') next.pick = { kind: request.pick.kind, model: String(request.pick.model || ''), ...(request.pick.gatewayId ? { gatewayId: String(request.pick.gatewayId) } : {}) };
     if (request.dismiss) next.dismissedAt = Date.now();
     if (request.complete) { next.completedAt = Date.now(); next.completedBy = 'user'; }
     return { ok: steps.writeState(dataDir(), next), state: next };

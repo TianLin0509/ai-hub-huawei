@@ -159,19 +159,29 @@ function normalizeHookPayload(event, raw, { sessionId, token = '', codexAccountA
   const isDict = item => item && typeof item === 'object' && !Array.isArray(item);
   const field = (item, key, fallback) => (Object.prototype.hasOwnProperty.call(item, key) ? item[key] : fallback);
   if (Array.isArray(backgroundTasks)) {
-    body.backgroundTasks = backgroundTasks.slice(0, 8).filter(isDict).map(item => ({
-      id: head(field(item, 'id', ''), 120),
-      type: head(field(item, 'type', ''), 80),
-      status: head(field(item, 'status', ''), 80),
-      description: head(field(item, 'description', ''), 160),
-    }));
+    body.backgroundTasks = backgroundTasks.slice(0, 8).filter(isDict).map(item => {
+      const startedAt = Number(field(item, 'startedAt', field(item, 'started_at', 0)));
+      return {
+        id: head(field(item, 'id', ''), 120),
+        type: head(field(item, 'type', ''), 80),
+        status: head(field(item, 'status', ''), 80),
+        description: head(field(item, 'description', ''), 160),
+        ...(Number.isFinite(startedAt) && startedAt > 0 ? { startedAt } : {}),
+      };
+    });
   }
   if (Array.isArray(sessionCrons)) {
-    body.sessionCrons = sessionCrons.slice(0, 8).filter(isDict).map(item => ({
-      id: head(field(item, 'id', ''), 120),
-      schedule: head(field(item, 'schedule', ''), 120),
-      recurring: pyTruthy(field(item, 'recurring', false)),
-    }));
+    body.sessionCrons = sessionCrons.slice(0, 8).filter(isDict).map(item => {
+      const createdAt = Number(field(item, 'createdAt', field(item, 'created_at', 0)));
+      const nextAt = Number(field(item, 'nextAt', field(item, 'next_at', 0)));
+      return {
+        id: head(field(item, 'id', ''), 120),
+        schedule: head(field(item, 'schedule', ''), 120),
+        recurring: pyTruthy(field(item, 'recurring', false)),
+        ...(Number.isFinite(createdAt) && createdAt > 0 ? { createdAt } : {}),
+        ...(Number.isFinite(nextAt) && nextAt > 0 ? { nextAt } : {}),
+      };
+    });
   }
   if (pyTruthy(errorType)) body.error = head(errorType, 160);
   if (pyTruthy(errorDetails)) body.errorDetails = head(errorDetails, 1000);

@@ -960,6 +960,13 @@ function registerConfigIpc(ipcMain, deps) {
       const r = await verifier.run(event, null, request, (input, signal) =>
         apiSources.add(gatewayDir(), { ...input, label: request.label }, { safeStorage: safe(), signal, named: input.verified.protocol === 'anthropic' || request.named === true }));
       if (!r.ok) return { ok: false, code: r.code, error: r.error || r.message, sources: sourcesView() };
+      // 第一次接入（新手三步）：存进默认来源时，把点名的工具一起切过来，与 api-gateway:save 的 useFor 同一套规则。
+      // 用户已经给某个工具选过线路（公司模型、自己的接口）的不动它：加一把 Key 不该悄悄换掉原来的模型。
+      const raw = readConfigJsonForUpdate();
+      const chosen = kind => { const c = companyApi.connection(raw, kind); return c.backend === 'proxy' ? c.upstream !== 'gateway' : !!(c.baseURL || c.apiKey || c.model); };
+      const kinds = r.id === apiSources.DEFAULT_ID && Array.isArray(request.useFor)
+        ? request.useFor.filter(k => companyApi.KINDS.includes(k) && !chosen(k)) : [];
+      if (kinds.length) routeKindsToGateway(kinds, r.model || r.source?.model || '', !!String(request.model || '').trim());
       await sourcesChanged();
       return { ok: true, sourceId: r.id, protocol: r.source?.protocol, ...sourcePayload(r.id) };
     };

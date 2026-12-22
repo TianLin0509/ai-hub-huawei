@@ -36,7 +36,12 @@ function claudeStatePathFor(configDir, stateFileName = '.claude.json') {
     : path.join(os.homedir(), '.claude.json');
 }
 
+// projectDir 可以是一个目录，也可以是目录数组（工作目录 + --add-dir 附加目录）：数组只读写一次状态文件。
+// 新版 Claude Code 对 --add-dir 的目录也弹「Adding a new directory … trust?」（默认高亮 No，2026-12-22 绿区真机卡住 6 分钟），
+// 所以附加目录要和工作目录一起预写。
 function ensureClaudeProjectTrusted(projectDir, options = {}) {
+  const dirs = (Array.isArray(projectDir) ? projectDir : [projectDir]).filter(d => typeof d === 'string' && d);
+  if (!dirs.length) dirs.push(undefined);
   const {
     configDir = null,
     stateFileName = null,
@@ -44,11 +49,15 @@ function ensureClaudeProjectTrusted(projectDir, options = {}) {
     logger = console,
   } = options;
   const statePath = claudeStatePathFor(configDir, stateFileName || '.claude.json');
-  const projectKey = toClaudeProjectKey(projectDir);
+  const projectKey = toClaudeProjectKey(dirs[0]);
 
   try {
     let raw = null;
-    try { raw = fsImpl.readFileSync(statePath, 'utf8'); } catch { raw = null; }
+    // 只有「文件不存在」才按没有处理；其他读取错误（被占用、EIO 等）一律不写，免得用空对象覆盖用户配置（12-22 审查）。
+    try { raw = fsImpl.readFileSync(statePath, 'utf8'); } catch (err) {
+      if (!err || err.code !== 'ENOENT') return { ok: false, changed: false, reason: 'unreadable-state', statePath, projectKey };
+      raw = null;
+    }
     // 别的 CLI 的状态文件不存在，说明它还没初始化过，同样不凭空创建。
     if (raw === null && (!configDir || stateFileName)) {
       return { ok: false, changed: false, reason: 'state-missing', statePath, projectKey };
@@ -70,11 +79,15 @@ function ensureClaudeProjectTrusted(projectDir, options = {}) {
 
     // 同一个目录可能有两种写法：8.3 短名（C:/Users/ABCDEF~1/…，TEMP 常是这种）和真实长名。
     // CLI 按哪种查不确定（2026-10-08 公司真机：Hub 写短名、CLI 查长名，信任框照弹），两种都写。
-    const keys = [projectKey];
-    try {
-      const realKey = toClaudeProjectKey((fsImpl.realpathSync && fsImpl.realpathSync.native || fs.realpathSync.native)(projectDir));
-      if (realKey && realKey !== projectKey) keys.push(realKey);
-    } catch {}
+    const keys = [];
+    for (const dir of dirs) {
+      const key = toClaudeProjectKey(dir);
+      if (!keys.includes(key)) keys.push(key);
+      try {
+        const realKey = toClaudeProjectKey((fsImpl.realpathSync && fsImpl.realpathSync.native || fs.realpathSync.native)(dir));
+        if (realKey && !keys.includes(realKey)) keys.push(realKey);
+      } catch {}
+    }
     const isTrusted = key => state.projects[key] && typeof state.projects[key] === 'object' && state.projects[key].hasTrustDialogAccepted === true;
     if (keys.every(isTrusted)) {
       return { ok: true, changed: false, reason: 'already-trusted', statePath, projectKey };

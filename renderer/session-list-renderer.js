@@ -27,7 +27,7 @@ const { compareLatestActivityDesc, latestActivityTime } = require('../core/sessi
 const {
   sessionHasCompletedUnread,
 } = require('../core/session-attention-state.js');
-const { sessionRuntimeIssue, UNFINISHED_LABEL } = require('../core/session-runtime-issue.js');
+const { sessionRuntimeIssue, sessionRuntimeNotice, UNFINISHED_LABEL } = require('../core/session-runtime-issue.js');
 const { KIND_LABELS, ALL_AI_KINDS } = require('../core/ai-kinds.js');
 // 底栏「问问 Hub」答疑入口（2026-11-19，两版都有）：在「用户群」左边
 const helpAskUi = require('./help-ask-ui.js');
@@ -491,7 +491,7 @@ function createSessionListRenderer(options = {}) {
         const member = id !== item.id && sessionMap.get(id);
         if (!member) continue;
         const c = classifySession(member, { now, sessionMap });
-        if (['run', 'wait', 'error'].includes(c.state)) state = c.state;
+        if (['run', 'bg', 'wait', 'error'].includes(c.state)) state = c.state;
         if (c.unread) unread = true;
         activity = Math.max(activity, latestActivityTime(member));
       }
@@ -594,11 +594,11 @@ function createSessionListRenderer(options = {}) {
   const modelShort = options.modelShort;
   const escapeHtml = options.escapeHtml;
   const formatTime = options.formatTime;
-  // Opus B（2026-12-10）：行尾时间槽。kind 为空时写中文相对时间，未读蓝点、完结绿勾。
-  function slotBFor(session, { kind = '', since = 0, tip = '', unread = false, done = false } = {}) {
+  // Opus B（2026-12-10）：行尾时间槽。kind 为空时写中文相对时间，未读蓝点、完结绿勾；支持等后台 / 定时 / 等额度 / 等你定。
+  function slotBFor(session, { kind = '', since = 0, at = 0, resuming = false, tip = '', unread = false, done = false } = {}) {
     const ts = latestActivityTime(session);
     const full = [formatTime?.(ts), Number(ts) > 0 ? new Date(Number(ts)).toLocaleString('zh-CN') : ''].filter(Boolean).join(' · ');
-    return s2.slotB({ kind, since, now: Date.now(), tip, timeTip: full, timeText: sidebarRelativeTime(ts), unread, done, escapeHtml });
+    return s2.slotB({ kind, since, at, resuming, now: Date.now(), tip, timeTip: full, timeText: sidebarRelativeTime(ts), unread, done, escapeHtml });
   }
   function timeHtml(session, unreadCount = 0) {
     const ts = latestActivityTime(session);
@@ -643,24 +643,27 @@ function createSessionListRenderer(options = {}) {
       .map(s => ({ s, member: !!teamUi?.memberInfo?.(s.id) }));
   }
   const radarState = (entry, classify) => {
-    const state = classify(entry.s).state;
+    const cls = classify(entry.s);
+    const state = cls.state;
+    // 回复三档里的「等你定」计入「等你 N」（即使同时带后台/等额度也优先等你定；组队成员不计个人未读）。
+    if (state !== 'error' && state !== 'wait' && cls.unread && cls.replyLevel === 'decide' && !entry.member) return 'wait';
     // S2：行首 ◆ 也画进展卡「待拍板」、☒ 也画进展卡「卡住」（sidebar-s2.js stateOf），计数和筛选按同一口径数（S2 审查 P2-1）。
-    //   优先级与 stateOf 相同：出错 > 等你 / 待拍板 > 唤醒 > 在跑 > 休眠 > 进展卡卡住。
+    //   优先级与 stateOf 相同：出错 > 等你 / 等你定 / 待拍板 > 唤醒 > 在跑 > 等后台 > 等额度 > 休眠 > 进展卡卡住。
     if (s2 && state !== 'error' && state !== 'wait') {
-      // 树上的会话按后端五态数（与行尾、目录头同一口径，审查 P1-6）。
+      // 树上的会话按后端五态数（与行尾、目录头同一口径，审查 P1-6）；等额度（quota）不因树五态 stuck 翻红。
       const t5 = typeof window !== 'undefined' ? window.__teamUi?.treeNode?.(entry.s.id)?.state5 : '';
       if (t5 === 'decision') return 'wait';
-      if (t5 === 'stuck') return 'error';
+      if (t5 === 'stuck' && state !== 'quota') return 'error';
       const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(entry.s.id)?.cls : '';
       if (pg === 'decide') return 'wait';
-      if (pg === 'stuck' && !['run', 'start', 'dorm'].includes(state)) return 'error';
+      if (pg === 'stuck' && !['run', 'start', 'bg', 'quota', 'dorm'].includes(state)) return 'error';
     }
     return state === 'unread' && entry.member ? 'idle' : state;
   };
   function paintRadarBar(counts) {
     if (!radarBarEl) return;
     const html = s2 ? sidebarRadar.radarChipsHtml(counts, radarFilter, { escapeHtml }) : sidebarRadar.radarBarHtml(counts, radarFilter, { escapeHtml, hideZero: !!s2,
-      glyph: s2 ? key => (key === 'unread' ? '<i class="s2-dotu" aria-hidden="true"></i>' : s2.glyphHtml({ run: 'work', wait: 'decide', error: 'stuck' }[key], { escapeHtml, small: true })) : null });
+      glyph: s2 ? key => (key === 'unread' ? '<i class="s2-dotu" aria-hidden="true"></i>' : s2.glyphHtml({ run: 'work', bg: 'bg', wait: 'decide', error: 'stuck' }[key], { escapeHtml, small: true })) : null });
     if (radarBarEl.innerHTML !== html) radarBarEl.innerHTML = html;
     // S2：全是 0 时整条不占高度（2026-12-10 极简）。
     radarBarEl.hidden = !html;
@@ -821,7 +824,11 @@ function _sessionWarningText(session) {
       if (!sessionCountsTrailing) sessionCountsTrailing = setTimeout(() => { sessionCountsTrailing = null; sessionCountsAt = 0; renderSidebarStrip(); }, 600);
       return sessionCounts;
     }
-    try { sessionCounts = footerSessionCounts({ sessions: sessionMap, meetings: getMeetings(), now }); } catch { sessionCounts = sessionCounts || { total: 0, running: 0, waiting: 0, unread: 0 }; }
+    try {
+      const teamMemberIds = typeof window !== 'undefined' && typeof window.__teamUi?.memberIdSet === 'function'
+        ? window.__teamUi.memberIdSet(sessionMap, getMeetings()) : null;
+      sessionCounts = footerSessionCounts({ sessions: sessionMap, meetings: getMeetings(), now, teamMemberIds });
+    } catch { sessionCounts = sessionCounts || { total: 0, running: 0, waiting: 0, unread: 0 }; }
     sessionCountsAt = now;
     return sessionCounts;
   }
@@ -1379,7 +1386,7 @@ sessionListEl.addEventListener('keydown', event => {
             : typeof folderId === 'function' ? [item.id, ...teamTreeIds(item.id, getSessions())] : [item.id];
           // 动手前再核一次：群聊 / 团队里有会话正在跑、等你回复或置顶，整个跳过，不休眠一半（2026-12-18 审查 P1-3、第 2 轮核对）
           const sessionsNow = getSessions(), nowMs = Date.now();
-          if (members.some(id => { const s = sessionsNow.get(id); if (!s) return false; if (s.pinned) return true; if (s.status === 'dormant') return false; const c = classifySession(s, { now: nowMs, sessionMap: sessionsNow }); return c.working || c.waiting; })) continue;
+          if (members.some(id => { const s = sessionsNow.get(id); if (!s) return false; if (s.pinned) return true; if (s.status === 'dormant') return false; const c = classifySession(s, { now: nowMs, sessionMap: sessionsNow }); return c.working || c.waiting || c.state === 'bg'; })) continue;
           for (const id of members) {
             if (getSessions().get(id)?.status === 'dormant') continue;
             const result = await ipc.invoke('suspend-session', { sessionId: id });
@@ -1407,7 +1414,7 @@ sessionListEl.addEventListener('keydown', event => {
     return filteredSidebarItems(sessionMap).filter(item => {
       if (item.pinned) return false;
       const ctx = archiveContext(item, classifySession(item, { now, sessionMap }), now);
-      if (ctx.unread || ['run', 'wait', 'error'].includes(ctx.state)) return false;
+      if (ctx.unread || ['run', 'bg', 'wait', 'error'].includes(ctx.state)) return false;
       const record = sidebarArchive.recordOf(item);
       return !(record && ctx.activity <= record);
     });
@@ -1494,17 +1501,17 @@ sessionListEl.addEventListener('keydown', event => {
   const assistantOn = companyAssistantOn();
   const resident = assistantOn ? residentAssistant(sessionMap) : null;
   const background = backgroundTasks.selectBackgroundTasks(collectSidebarItems(sessionMap), {
-    residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting; }, activityTime: latestActivityTime });
+    residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting || c.state === 'bg'; }, activityTime: latestActivityTime });
   // 会话栏 A 版「助理」页签（2026-12-06）：第一行公司助理，下面是各功能走卡片或终端时开的会话（含组队成员）。
   const featureOn = layoutV3 && typeof options.backgroundInAssistant === 'function' && options.backgroundInAssistant();
   const featureTeamIds = featureOn && typeof window !== 'undefined' ? (window.__teamUi?.memberIdSet(sessionMap, getMeetings()) || new Set()) : new Set();
   const featureIsMember = item => featureTeamIds.has(item?.id);
   const feature = featureOn ? backgroundTasks.selectFeatureSessions([...collectSidebarItems(sessionMap), ...[...featureTeamIds].map(id => sessionMap.get(id)).filter(Boolean)], {
-    residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting; }, activityTime: latestActivityTime, isTeamMember: featureIsMember }) : null;
+    residentId: resident?.id, isRunning: item => { const c = classify(item); return c.working || c.waiting || c.state === 'bg'; }, activityTime: latestActivityTime, isTeamMember: featureIsMember }) : null;
   if (backgroundOverride && backgroundOverride.anyRunning !== background.running.length > 0) backgroundOverride = null; // 手动折叠只管当前这一段，运行状态一变就回到自动
   const backgroundOpen = backgroundTasks.backgroundExpanded(background.running.length > 0, backgroundOverride);
   backgroundState = { anyRunning: background.running.length > 0, open: backgroundOpen }; // 列表刷新会沿用旧表头元素，点击时要读最新状态
-  const unreadMemberIds = new Set(Object.values(getMeetings()).flatMap(m => [...getMeetingUnreadMemberIds(m, sessionMap)]));
+  const unreadMemberIds = new Set(Object.values(getMeetings()).flatMap(m => [...getMeetingUnreadMemberIds(m, sessionMap, renderNow)]));
   const radarEntries = radarPool(sessionMap);
   paintRadarBar(sidebarRadar.radarCounts(radarEntries, e => radarState(e, classify)));
   const radarHits = radarFilter ? radarEntries.filter(e => sidebarRadar.bucketOfState(radarState(e, classify)) === radarFilter)
@@ -1535,6 +1542,9 @@ sessionListEl.addEventListener('keydown', event => {
       groupMode !== 'time' && autoGroupOn ? [...sections.failed, ...sections.active, ...sections.today].map(item => item._isMeeting ? item._meeting?.workspace : item.cwd) : null]);
     const rows = [...sources].map(item => {
       const at = latestActivityTime(item);
+      const cls = item._isMeeting ? null : classify(item);
+      const bgMin = cls?.activity?.kind === 'bg' && Number(cls.activity.since) > 0
+        ? Math.floor(Math.max(0, renderNow - Number(cls.activity.since)) / 60000) : 0;
       const external = JSON.stringify([formatTime?.(at), sidebarRelativeTime(at),
         item._isMeeting ? null : accountBadge(item), item._isMeeting ? null : subscriptionAccount(item),
         item._isMeeting ? null : bridgeBadge(item.id),
@@ -1544,6 +1554,7 @@ sessionListEl.addEventListener('keydown', event => {
         item._isMeeting ? null : require('./company-route-view').routeInfo(item)?.title || null,
         item._isMeeting ? null : sessionDisplayTitle(item, KIND_LABELS, getMeetings()[item.meetingId]),
         item._isMeeting || typeof window === 'undefined' ? null : window.__teamUi?.signature(item.id, sessionMap, getMeetings()) || null,
+        cls ? [cls.state, cls.unread ? 1 : 0, cls.replyLevel || '', cls.activity?.kind || '', cls.activity?.at || 0, cls.activity?.resuming ? 1 : 0, cls.activity?.label || '', bgMin] : null,
         item._isMeeting || typeof options.channelSidebar !== 'function' ? null : options.channelSidebar(item)]);
       return cachePresentation(item, input => { Object.assign({}, input); return {}; }, external);
     });
@@ -1617,15 +1628,24 @@ sessionListEl.addEventListener('keydown', event => {
   // 树上的会话（team:tree 有节点）一律用后端五态，S2 图形与非 S2 外圈同一口径。
   const S2_OF_5 = { stuck: 'stuck', decision: 'decide', work: 'work', wait: 'wait', done: 'done' };
   function s2StateFor(x, child) {
-    const t5 = treeStateOf(x.id);
-    if (t5) return S2_OF_5[t5.own] || 'work';
     const truth = getSessionRuntimeTruth(x, { now: renderNow });
-    const issue = sessionRuntimeIssue(x, truth);
-    const dot = issue ? 'error' : x._resumePending ? 'start' : (child
-      ? partitionSidebarSessions([x], { sessionMap, activeSessionId: getActiveSessionId(), groupMemberIds: new Set([x.id]) }).states.get(x.id)
-      : sections.states.get(x.id) || classify(x).state) || 'idle';
+    const issue = sessionRuntimeIssue(x, truth, { now: renderNow });
+    const cls = child
+      ? sidebarItemClassification(x, { now: renderNow, sessionMap, groupMemberIds: new Set([x.id]) })
+      : classify(x);
+    const isTeamMember = typeof window !== 'undefined' && !!window.__teamUi?.memberInfo?.(x.id);
+    const isDecide = cls.unread && cls.replyLevel === 'decide' && !isTeamMember;
     const pg = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(x.id) : null;
-    return s2.stateOf({ dot, progress: pg?.cls || '', dormant: truth.state === RUNTIME_DORMANT && !x._resumePending && !issue });
+    const t5 = treeStateOf(x.id);
+    if (t5) {
+      // 负责人树上：真故障仍卡住，负责人「等你定」/ 树决策 / 进展卡待定优先，等后台/等额度保持各自状态不误翻红。
+      if (issue) return 'stuck';
+      if (isDecide || t5.own === 'decision' || pg?.cls === 'decide') return 'decide';
+      if (cls.state === 'bg' || cls.state === 'quota') return cls.state;
+      return S2_OF_5[t5.own] || 'work';
+    }
+    const dot = issue ? 'error' : x._resumePending ? 'start' : (cls.state || sections.states.get(x.id) || 'idle');
+    return s2.stateOf({ dot, progress: pg?.cls || '', dormant: truth.state === RUNTIME_DORMANT && !x._resumePending && !issue, replyLevel: cls.unread && !isTeamMember ? cls.replyLevel : null });
   }
   // 负责人子树（最多 3 级）里的会话：折叠时行尾报「+N 人 + 最要紧状态」。
   function s2Subtree(id, _teamUi, depth = 0) {
@@ -1790,16 +1810,21 @@ sessionListEl.addEventListener('keydown', event => {
     const isDormant = runtimeTruth.state === RUNTIME_DORMANT;
     const isResumePending = s._resumePending === true;
     const channelNote = typeof options.channelSidebar === 'function' ? options.channelSidebar(s) : null;
-    const issue = sessionRuntimeIssue(s, runtimeTruth) || (channelNote?.tone === 'error' ? { label: channelNote.label, message: channelNote.message } : null);
+    const issue = sessionRuntimeIssue(s, runtimeTruth, { now: renderNow }) || (channelNote?.tone === 'error' ? { label: channelNote.label, message: channelNote.message } : null);
+    const runtimeNotice = !issue ? sessionRuntimeNotice(s, runtimeTruth, { now: renderNow }) : null;
+    const cls = child
+      ? sidebarItemClassification(s, { now: renderNow, sessionMap, groupMemberIds: new Set([s.id]) })
+      : classify(s);
     const isDisconnected = issue?.label === '连接异常';
     const dormantCls = isDormant ? ' dormant' : '';
     const showWaiting = runtimeTruth.state === RUNTIME_WAITING || channelNote?.tone === 'wait';
     const unreadCount = Math.max(0, Number(s.unreadCount) || 0);
-    const showUnread = sessionHasCompletedUnread(s) || unreadMemberIds.has(s.id);
+    const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
+    const showUnread = cls.unread || unreadMemberIds.has(s.id);
+    const isDecideReply = showUnread && cls.replyLevel === 'decide' && !teamMember;
+    const activity = !issue && !showWaiting ? cls.activity : null;
     // 已确认异常和待核对断连优先，不能被未读或选中状态掩盖。
-    const dotCls = issue ? 'error' : s._resumePending ? 'start' : (child
-      ? partitionSidebarSessions([s], { sessionMap, activeSessionId: getActiveSessionId(), groupMemberIds: new Set([s.id]) }).states.get(s.id)
-      : sections.states.get(s.id) || classify(s).state) || 'idle';
+    const dotCls = issue ? 'error' : s._resumePending ? 'start' : (cls.state || sections.states.get(s.id) || 'idle');
     const showRunning = dotCls === 'run' || dotCls === 'start';
     div.className = 'session-item slim' + (isActive ? ' selected' : '')
       + (showWaiting ? ' need-wait' : '') + (showUnread ? ' need-unread' : '') + dormantCls
@@ -1850,9 +1875,15 @@ sessionListEl.addEventListener('keydown', event => {
     // 2026-11-08 用户：字母挪到 logo 右下角（和订阅号 1/2、号池号 N 同一个位置），标题格只放会话名。
     const bridge = bridgeBadge(s.id);
     const timeSlot = sidebarTimeSlot.slotHtml({ escapeHtml, now: renderNow,
-      state: issue ? 'error' : showWaiting ? 'wait' : showRunning && !isResumePending ? 'run' : '',
-      tip: issue ? [issue.label, issue.message].filter(Boolean).join('：') : showWaiting ? (channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应' : runtimeTruthSummary(runtimeTruth),
-      since: Number(runtimeTruth.startedAt || s.runStartedAt) || 0 });
+      state: issue ? 'error' : showWaiting ? 'wait' : isDecideReply ? 'decide-reply' : activity ? activity.kind : showRunning && !isResumePending ? 'run' : '',
+      tip: issue ? [issue.label, issue.message].filter(Boolean).join('：')
+        : showWaiting ? (channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应'
+        : isDecideReply ? (s.replyReadyText || s.lastOutputPreview || '有待拍板回复')
+        : activity ? (activity.label || '')
+        : runtimeTruthSummary(runtimeTruth),
+      since: activity?.kind === 'bg' ? (Number(activity.since) || 0) : (Number(runtimeTruth.startedAt || s.runStartedAt) || 0),
+      at: activity?.at || 0,
+      resuming: !!activity?.resuming });
     // 进展卡状态点 / 待拍板标签（2026-10-27，renderer/progress-view.js）：没有进展卡的会话不显示。悬停标题能看到白话现状。
     const progress = typeof window !== 'undefined' && typeof window.__progressBadgeFor === 'function' ? window.__progressBadgeFor(s.id) : null;
     // 一键续跑（2-2）：活着却停在一轮中间的会话标「疑似停住」，点开在跑一览里点「续跑」才发（Hub 退出时断了的那类已有「上轮未完成」，不重复标）。
@@ -1885,29 +1916,49 @@ sessionListEl.addEventListener('keydown', event => {
       const parts = typeof window !== 'undefined' && typeof window.__teamUi?.rowTagParts === 'function'
         ? window.__teamUi.rowTagParts(s.id, sessionMap, getMeetings()) : { toggle: '', tags: '' };
       const agg = s2LeadAgg.get(s.id) || null;
-      // 树上的会话：图形用后端五态（折叠时取子树最要紧的一态）；其余照 S2 本地归类。
-      const s2State = tree ? (S2_OF_5[shown5] || 'work') : s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy });
-      const stateTip = tree ? tip5 : issue ? [issue.label, issue.message].filter(Boolean).join('：')
+      // 树上的会话：叠加本地真故障 / 等你定 / 等后台 / 等额度（等额度不因树五态 stuck 翻红），其余照后端五态；非树会话照 S2 本地归类。
+      const treeOwnQuotaOnly = !!tree && shown5 === 'stuck' && cls.state === 'quota' && !(folderCollapsed && tree.roll?.stuck > 0);
+      const s2State = tree
+        ? (issue ? 'stuck'
+          : showWaiting ? 'wait'
+          : isDecideReply ? 'decide'
+          : (shown5 === 'decision' || progress?.cls === 'decide') ? 'decide'
+          : treeOwnQuotaOnly ? 'quota'
+          : (!folderCollapsed && (cls.state === 'bg' || cls.state === 'quota')) ? cls.state
+          : (S2_OF_5[shown5] || 'work'))
+        : s2.stateOf({ dot: showWaiting && dotCls !== 'error' ? 'wait' : dotCls, progress: progress?.cls || '', dormant: isDormant && !isResumePending && !issue, membersBusy: !!agg?.busy, replyLevel: isDecideReply ? 'decide' : null });
+      const stateTip = (tree && !treeOwnQuotaOnly && !isDecideReply && !(s2State === 'bg' || s2State === 'quota')) ? tip5 : issue ? [issue.label, issue.message].filter(Boolean).join('：')
         : showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '等你回应')
+        : isDecideReply ? (s.replyReadyText || s.lastOutputPreview || '回复里有待你拍板的内容')
+        : activity ? activity.label
+        : runtimeNotice?.selfHeal ? runtimeNotice.selfHeal
         : dormantStateTip || (progress ? progress.label : '');
       const collapsed = !!agg && !!parts.toggle && !!window.__teamUi?.isCollapsed?.(s.id);
       const pinHtml = layoutV3 && s.pinned && !child ? '<span class="sl-pin" title="已置顶" aria-label="已置顶"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/></svg></span>' : '';
-      const teamMember = typeof window !== 'undefined' ? window.__teamUi?.memberInfo?.(s.id) : null;
       const preTags = memberTagHtml + (parts.tags || '');
-      // 行尾说哪件事：自己的例外优先；负责人收起时报整棵子树最要紧的一件（成员在跑 = 计时，成员等你 = 等你）。
-      const B_OF = { stuck: 'stuck', decide: 'decide', work: 'run', wake: 'wake' };
+      // 行尾说哪件事：与 stateOf / radarState 统一优先级（真故障 > 审批等你 > 等你定 > 进展卡待定 > 等后台/等额度 > 在跑/唤醒/卡住 > 有结论未读 > 定时）；负责人收起时报整棵子树最要紧的一件。
+      const B_OF = { stuck: 'stuck', decide: 'decide', work: 'run', wake: 'wake', bg: 'bg', quota: 'quota', timer: 'timer' };
       const subWorst = collapsed ? (tree ? S2_OF_5[tree.top] || agg.worst : agg.worst) : '';
-      const kindB = issue ? 'err' : showWaiting ? 'wait' : B_OF[s2State] || (teamMember?.status === 'dismissed' && !agg ? 'left' : '') || B_OF[subWorst] || '';
+      const kindB = issue ? 'err'
+        : showWaiting ? 'wait'
+        : isDecideReply ? 'decide-reply'
+        : s2State === 'decide' ? 'decide'
+        : (activity && (activity.kind === 'bg' || activity.kind === 'quota')) ? activity.kind
+        : B_OF[s2State]
+        || (activity && activity.kind === 'timer' && !showUnread ? 'timer' : '')
+        || (teamMember?.status === 'dismissed' && !agg ? 'left' : '')
+        || B_OF[subWorst]
+        || '';
       // 负责人自己没在跑、是成员在跑：计时取最早开工的成员（审查 P1-6）。
       // 树上的负责人收起时 s2State 已折进子树最要紧的一态，要看负责人自己（tree.own）是否在跑。
       const ownRunning = tree ? tree.own === 'work' : s2State === 'work';
-      let since = ownRunning ? (Number(runtimeTruth.startedAt || s.runStartedAt) || 0) : 0;
+      let since = kindB === 'bg' ? (Number(activity?.since) || 0) : ownRunning ? (Number(runtimeTruth.startedAt || s.runStartedAt) || 0) : 0;
       if (kindB === 'run' && !ownRunning && agg) {
         const starts = s2Subtree(s.id, null).filter(m => isSidebarMemberWorking(m, renderNow))
           .map(m => Number(getSessionRuntimeTruth(m, { now: renderNow }).startedAt || m.runStartedAt) || Infinity);
         since = starts.length && Number.isFinite(Math.min(...starts)) ? Math.min(...starts) : 0;
       }
-      const slotB = slotBFor(s, { kind: kindB, since, tip: stateTip, unread: showUnread, done: s2State === 'done' });
+      const slotB = slotBFor(s, { kind: kindB, since, at: activity?.at || 0, resuming: !!activity?.resuming, tip: stateTip, unread: showUnread, done: s2State === 'done' });
       // 行尾已经写了「出错」就不再在名字后多画一颗 ⚠（审查 P2-4）；其余告警（目录失效等）照旧。
       const tags = _warningHtml(kindB === 'err' ? '' : anyWarning) + bridgeHtml + stallHtml + welinkHtml;
       void timeSlot;
@@ -1928,6 +1979,10 @@ sessionListEl.addEventListener('keydown', event => {
       const fallback = !progress ? (showWaiting ? (s.waitingText || '') : showUnread ? (s.replyReadyText || s.lastOutputPreview || '') : '') : '';
       const waitReason = showWaiting ? ((channelNote?.tone === 'wait' ? channelNote.message : s.waitingText) || '') : '';
       const info = { state: s2State, title: displayTitle, warn: anyWarning, line: progress?.line || fallback || (tree ? tree.remote.oneLine || '' : ''), prefix: fallback ? (showWaiting ? '在等：' : '最近：') : '', ghost: !!progress?.ghost, ask: progress?.ask || waitReason,
+        decideReply: isDecideReply,
+        activityKind: activity?.kind || '',
+        activityLabel: activity?.label || '',
+        selfHealNote: !activity && runtimeNotice?.selfHeal ? runtimeNotice.selfHeal : '',
         role: agg ? (teamMember ? `成员 ${teamMember.memberId} · ` : '') + `负责人 · ${agg.count} 名成员` : teamMember ? `成员 ${teamMember.memberId}` : memberTag ? `群聊成员 ${memberTag}` : '',
         // 悬停浮层：树上的会话补一句五态 · 细分 · 一句话（同非 S2 的图标悬停）。
         ...(tree ? { tree: { state: STATE5_LABELS[shown5] + (folderCollapsed && shown5 !== tree.own ? '（子树）' : ''), detail: STATUS_LABELS[tree.remote.detail] || '', note: tree.remote.waitNote || '', line: tree.remote.oneLine || '' } } : {}),
@@ -2061,8 +2116,8 @@ sessionListEl.addEventListener('keydown', event => {
   // 「休眠这组」的候选：菜单里的个数和真正去休眠的是同一份（审查 P1-3）——在「今天」里、没置顶、没休眠、没在跑 / 等你、没有未读。
   function sleepCandidates(group) {
     const today = new Set(sections.today);
-    // 团队负责人：成员有在跑 / 等你 / 出错 / 未读的，整棵不动（负责人空着等成员干活时不能把它休眠；审查 agy P0-2）
-    const busy = s => { const c = classify(s); return c.working || c.waiting || c.error || c.unread || !!s._resumePending; };
+    // 团队负责人：成员有在跑 / 等后台 / 等你 / 出错 / 未读的，整棵不动（负责人空着等成员干活时不能把它休眠；审查 agy P0-2）
+    const busy = s => { const c = classify(s); return c.working || c.waiting || c.state === 'bg' || c.error || c.unread || !!s._resumePending; };
     return group.items.filter(item => today.has(item) && !item.pinned && !isDormantRow(item) && !busy(item)
       // 成员里有置顶的也整棵不动（置顶是用户要留着的；第 2 轮核对 P1）
       && (item._isMeeting ? (item._meeting?.subSessions || []) : teamTreeIds(item.id, sessionMap)).every(id => { const s = sessionMap.get(id); return !s || (!busy(s) && !s.pinned); }));

@@ -937,7 +937,7 @@ class WelinkBot {
     const props = {
       messageId: mid,
       partId: 'prt_' + mid.replace(/-/g, ''),
-      content: String(text),
+      content: require('../brief-detail-split').stripDetailMarkers(String(text)),
       ...(qid ? { extParameters: { businessExtParam: { quoteMessageId: qid } } } : {}),
     };
     const ok = this.send1(env({ protocol: 'cloud', type: 'text.done', properties: props }));

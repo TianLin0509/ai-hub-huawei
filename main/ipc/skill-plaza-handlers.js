@@ -4,6 +4,36 @@ const { runInstall, cancelInstall } = require('./skill-install-task');
 // 技能广场（2026-11-27）：skill-plaza:list / preview / import / remove / delegate / open-manage / cloud-overview / cloud-search / cloud-install。
 // 统一返回 {ok:true,data} 或 {ok:false,error:'一句中文'}。
 function registerSkillPlazaIpc(ipcMain, getService) {
+  const readers = new WeakMap();
+  ipcMain.handle('skill-plaza:catalog', async ({ sender }, req = {}) => {
+    if (!req || typeof req !== 'object') return { error: '请重新打开市场' };
+    const source = req.source ?? 'official';
+    if (!['official', 'inner', 'weclaw'].includes(source)) return { error: '请选择有效的市场来源' };
+    const active = readers.get(sender) || {};
+    readers.set(sender, active);
+    active[source]?.abort();
+    if (req.stop) return { aborted: true };
+    const controller = active[source] = new AbortController();
+    const abort = () => controller.abort();
+    sender.once?.('destroyed', abort);
+    try {
+      const service = getService();
+      if (source === 'weclaw') {
+        if (!service?.cloud) return { enabled: false, items: [] };
+        return await require('../../core/skill-plaza/weclaw-catalog').weclawCatalog(service, controller.signal);
+      }
+      return await require('../../core/skill-plaza/full-catalog').catalog(service?.cloud, {
+        signal: controller.signal, source, refresh: req.refresh === true,
+        notify: data => {
+          if (!controller.signal.aborted) sender.send('skill-plaza:catalog-progress', { source, request: req.request, data });
+        },
+      });
+    } catch { return { error: '市场目录未能更新，请重新扫描' }; }
+    finally {
+      sender.removeListener?.('destroyed', abort);
+      if (active[source] === controller) delete active[source];
+    }
+  });
   const handlers = {
     list: (service, request) => service.list({ refresh: request.refresh === true }),
     preview: (service, request) => service.preview({ id: request.id }),

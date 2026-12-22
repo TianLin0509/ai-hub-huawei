@@ -114,7 +114,7 @@ function htmlEntries(turns, sessionKind) {
   for (const turn of Array.isArray(turns) ? turns : []) {
     if (!turn || (turn.role !== 'user' && turn.role !== 'assistant')) continue;
     if (turn.source === 'hub-command') continue;
-    const text = normalize(turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : turn.text);
+    const text = normalize(turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : require('../core/brief-detail-split').stripDetailMarkers(turn.text));
     const thinking = turn.role === 'assistant' ? normalize(Array.isArray(turn.thinking) ? turn.thinking.join('\n\n---\n\n') : turn.thinking) : '';
     const tools = turn.role === 'assistant' && Array.isArray(turn.toolCalls) ? turn.toolCalls.filter(Boolean).map(tool => ({
       name: String(tool.name || '工具'), brief: toolBrief(tool), input: toolInputText(tool.input),
@@ -267,7 +267,8 @@ const defaultTick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 async function formatSessionHtml({ title, turns, kind, model = '', now = new Date(), loadImage = null, secrets = [], homeDirs = [], onProgress = null, tick = defaultTick, batch = 40 }) {
   const entries = htmlEntries(turns, kind);
-  const rounds = entries.filter(entry => entry.role === 'user').length;
+  const { hubNotice } = require('../core/hub-notice-identity');
+  const rounds = entries.filter(entry => entry.role === 'user' && !hubNotice(entry.text)).length;
   if (!entries.length) return { html: '', rounds: 0, entries: 0, title: '' };
   const redact = createRedactor(secrets, { homeDirs });
   const budget = createImageBudget();
@@ -289,7 +290,7 @@ async function formatSessionHtml({ title, turns, kind, model = '', now = new Dat
     if (!isUser) body += entry.tools.map(tool => renderTool(tool, redact)).join('');
     if (entry.text) body += isUser ? '<div class="conversation-user-text">' + escapeHtml(redact(entry.text)) + '</div>' : markdown(entry.text);
     if (isUser && entry.attachments.length) body += await renderAttachments(entry.attachments, loadImage, redact, budget);
-    const who = isUser ? '我' : assistantSender(entry);
+    const who = isUser ? (hubNotice(entry.text) ? 'Hub' : '我') : assistantSender(entry);
     cards.push('<section class="turn-card ' + (isUser ? 'user' : 'assistant') + '"><div class="turn-head"><span class="turn-who">'
       + escapeHtml(redact(who)) + '</span><span class="turn-meta">' + escapeHtml(timeLabel(entry.ts)) + '</span></div><div class="turn-body">'
       + body + '</div></section>');

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const rules = require('./rules');
+const compat = require('./compat-rewrite');
 const { inside, LIMIT_FILES, LIMIT_BYTES } = require('./weclaw-source');
 
 const MARK = 'weclaw-skill-plaza';
@@ -45,9 +46,46 @@ function targetChainProblem(io, base, dest) {
   return realMismatch(io, dest || base) || (dest ? realMismatch(io, base) : '');
 }
 
+const ADAPT_MAX_FILES = 400, ADAPT_MAX_BYTES = 2 * 1024 * 1024;
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+/**
+ * 把技能正文和脚本里的员工助手专属用法改成 HUB-H 的写法（compat-rewrite.js），只读源文件、不写盘。
+ * 没读到、不归它改的文件都记为「没检查」，结果降为 partial，不冒充能直接用。
+ */
+function adapt(item, env = {}, io = fs) {
+  const x = item._internal, texts = { 'SKILL.md': x.body }, skipped = [];
+  let seen = 0;
+  if (x.listing.tooLarge) skipped.push({ file: '.', reason: '技能太大，没有检查全部正文' });
+  else for (const f of x.listing.files) {
+    if (f.rel === 'SKILL.md' || !compat.TEXT_EXT.test(f.rel)) continue;
+    if (++seen > ADAPT_MAX_FILES) { skipped.push({ file: f.rel, reason: `文件太多，超过 ${ADAPT_MAX_FILES} 个的没有检查正文` }); break; }
+    if (f.size > ADAPT_MAX_BYTES) { skipped.push({ file: f.rel, reason: '超过 2 MB，没有检查正文' }); continue; }
+    try { texts[f.rel] = utf8.decode(io.readFileSync(checkSource(io, x, f))); }
+    catch (error) { skipped.push({ file: f.rel, reason: error instanceof TypeError ? '不是 UTF-8 编码，没有检查正文' : '读不出来，没有检查正文' }); }
+  }
+  // 分档规则在 .json / .yaml 里、在文件名上也会命中，改写模块不看这些：照实列为没检查
+  const missed = new Set(skipped.map(s => s.file));
+  for (const file of new Set(item.deps.flatMap(d => d.files)))
+    if (file !== 'SKILL.md' && !compat.TEXT_EXT.test(file) && !missed.has(file)) skipped.push({ file, reason: '里面有员工助手专属用法，这类文件不自动改写' });
+  const input = { name: item.name, texts, lineOffsets: { 'SKILL.md': x.bodyLine || 0 }, skipped };
+  const r = compat.rewriteSkill(input, env);
+  if (!item.deps.length) return r;
+  // 逐个文件看改完还剩没剩认不出的写法：同一个技能里改成了一处，不代表别处也改到了
+  const left = Object.keys(texts).filter(rel => (LEFTOVER.some(re => re.test(compat.stripPreamble(r.texts[rel] ?? texts[rel]))) || compat.hasBareCommand(r.texts[rel] ?? texts[rel], env))
+    && !r.unmapped.some(u => u.file === rel && (u.usage === 'file-card' || CLI_USAGE.test(u.usage))));
+  const files = left.length ? left : r.verdict === 'ready' && !r.applied.length ? [...new Set(item.deps.flatMap(d => d.files))] : [];
+  if (!files.length) return r;
+  return compat.rewriteSkill({ ...input, skipped: [...skipped, ...files.slice(0, 5).map(file => ({ file, reason: '里面有认不出写法的员工助手用法，没有自动改写' }))] }, env);
+}
+// 改写后不该再出现的：短写 weclaw <子命令>、工具名 ask_user_question（脚本里的不改）、```file 交付块
+const CLI_USAGE = /^(?:weclaw|clouddocs|welink)-cli/; // 改写模块自己已经列出来的，不重复列
+const LEFTOVER = [/(?<![\w./\\-])weclaw(?:\.exe)?\s+(?:agent|compose|knowledge|meeting|search|todo|watch|welink|wenote|whoami|faq)\b/,
+  /(?<![\w/\\.-])ask_user_question(?![\w./\\-])/, /```file\b/];
+
 /** 转换方案：头字段对照、迁移说明、目标名、最终产物（含生成文件）的文件数与字节数。preview 与 install 共用，不写盘。 */
-function plan(item, { now = new Date() } = {}) {
+function plan(item, { now = new Date(), env = {}, fs: io = fs } = {}) {
   const x = item._internal;
+  const rw = adapt(item, env, io);
   const name = rules.targetName(item.name);
   const notes = [], mapping = [];
   let desc = item.description, descNote = '';
@@ -78,15 +116,15 @@ function plan(item, { now = new Date() } = {}) {
   if (x.fm.license) head += `license: ${x.fm.license}\n`;
   const fm = {}; for (const k of x.order) fm[k] = x.fm[k];
   const generated = {
-    'SKILL.md': `${head}---\n${x.body}`,
+    ...rw.texts,
+    'SKILL.md': `${head}---\n${rw.texts['SKILL.md'] ?? x.body}`,
     [ORIGIN_FILE]: JSON.stringify({ from: MARK, id: item.id, importedAt: now.toISOString(), source: 'weclaw', sourceSkillDir: x.skillRoot,
-      original_frontmatter: fm, skillhub_meta: x.meta, conversion_notes: [...fieldNotes, ...notes], deps: item.deps.map(d => d.key) }, null, 1),
+      original_frontmatter: fm, skillhub_meta: x.meta, conversion_notes: [...fieldNotes, ...notes], deps: item.deps.map(d => d.key),
+      compat: { rulesVersion: rw.rulesVersion, verdict: rw.verdict, detail: compat.summary(rw)?.detail || [], applied: rw.applied, unmapped: rw.unmapped } }, null, 1),
   };
-  if (item.deps.length) {
-    const lines = ['# 迁移说明（技能广场生成；加载技能时不读本文件）', '',
-      '本技能依赖员工助手专属能力，原样放进 Claude/Codex/CodeAgent 会找不到这些工具：', ''];
-    for (const d of item.deps) lines.push(`- **${d.label}**：${d.why}。出现在 ${d.files.join('、')}`);
-    generated['MIGRATION.md'] = lines.join('\n') + '\n';
+  if (compat.summary(rw) && !x.listing.tooLarge) { // 超限的反正装不了，不把这份说明算进提示里的文件数
+    const [first, ...rest] = rw.detail;
+    generated['MIGRATION.md'] = ['# 迁移说明（技能广场生成；加载技能时不读本文件）', '', first, '', ...rest.map(l => `- ${l}`)].join('\n') + '\n';
   }
   // 最终产物：源文件里与生成文件同名的被替换，按替换后算。
   const copied = x.listing.files.filter(f => !Object.hasOwn(generated, f.rel));
@@ -95,7 +133,7 @@ function plan(item, { now = new Date() } = {}) {
   const replaced = x.listing.files.filter(f => Object.hasOwn(generated, f.rel));
   const fileCount = (x.listing.tooLarge ? x.listing.fileCount - replaced.length : copied.length) + Object.keys(generated).length;
   const totalBytes = (x.listing.tooLarge ? x.listing.totalBytes - replaced.reduce((n, f) => n + f.size, 0) : copied.reduce((n, f) => n + f.size, 0)) + generatedBytes;
-  return { name, desc, mapping, migrationNotes: notes, generated, copied, fileCount, totalBytes, countCapped: !!x.listing.countCapped, skippedDirs,
+  return { name, desc, mapping, migrationNotes: notes, compat: rw, generated, copied, fileCount, totalBytes, countCapped: !!x.listing.countCapped, skippedDirs,
     overLimit: x.listing.tooLarge || fileCount > LIMIT_FILES || totalBytes > LIMIT_BYTES };
 }
 
@@ -142,7 +180,12 @@ function writeStage(io, item, p, stageDir) {
     io.mkdirSync(path.dirname(dst), { recursive: true });
     io.copyFileSync(src, dst);
   }
-  for (const [rel, text] of Object.entries(p.generated)) io.writeFileSync(path.join(stageDir, rel), text);
+  for (const [rel, text] of Object.entries(p.generated)) {
+    const dst = path.join(stageDir, ...rel.split('/'));
+    if (!inside(stageDir, dst)) throw new Error('技能里有不安全的文件路径，已停止');
+    if (rel.includes('/')) io.mkdirSync(path.dirname(dst), { recursive: true });
+    io.writeFileSync(dst, text);
+  }
 }
 
 /** 回滚本次已做的落位；删不掉、挪不回的都列出来，不吞。 */
@@ -311,4 +354,4 @@ function whenLedgerIdle(dataDir) {
   return SHARED_WRITE_QUEUES.get(path.resolve(String(dataDir || '')).toLowerCase()) || Promise.resolve();
 }
 
-module.exports = { MARK, ORIGIN_FILE, plan, install, removeDir, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource, serializeLedgerWrite, whenLedgerIdle };
+module.exports = { MARK, ORIGIN_FILE, adapt, plan, install, removeDir, readOrigin, ledgerPath, readLedger, writeLedger, targetChainProblem, checkSource, serializeLedgerWrite, whenLedgerIdle };

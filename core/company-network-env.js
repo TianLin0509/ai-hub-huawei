@@ -178,4 +178,41 @@ function sharedNetworkEnv() { if (!shared) shared = createCompanyNetworkEnv(); r
 // 公司版：合并内网免代理表并返回结果；非公司版什么都不做、返回 null。
 function applyCompanyNoProxy(env, options) { try { return sharedNetworkEnv().apply(env, options); } catch { return null; } }
 
-module.exports = { createCompanyNetworkEnv, applyCompanyNoProxy, sharedNetworkEnv, mergeNoProxy, parseConfig, fallbackNoProxy, configUrl, MIRROR_KEYS, NO_PROXY_KEYS, TTL_MS, TIMEOUT_MS };
+const NPM_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+// 公司内网免代理（2026-12-22 用户反馈 504）：用户 .npmrc 里配了 proxy / https-proxy 指向外网代理、没写 noproxy 时，
+// npm 把内网源也送去外网代理，约 24 秒后回 E504。起 npm / agentcenter 子进程时把内网免代理表并进
+// NO_PROXY / no_proxy / npm_config_noproxy（只对子进程生效，不改 .npmrc）。npm 里环境变量 npm_config_noproxy
+// 会顶掉 .npmrc 的 noproxy，所以先把用户 .npmrc 里写的 noproxy 读出来一并保留。
+function npmrcNoProxy(env = {}, homeDir = '', fsImpl = fs) {
+  const key = Object.keys(env).find(k => k.toLowerCase() === 'npm_config_userconfig');
+  const file = (key && env[key]) || (homeDir ? path.join(homeDir, '.npmrc') : '');
+  let text = '';
+  try { text = file ? fsImpl.readFileSync(file, 'utf8') : ''; } catch { return []; }
+  const out = [];
+  for (const line of String(text).split(/\r?\n/)) {
+    // noproxy=a,b / no-proxy=… / noproxy[]=a（数组写法）；行尾 # 或 ; 注释去掉
+    const m = /^\s*no-?proxy(?:\[\])?\s*=\s*(.*?)\s*$/i.exec(line);
+    const v = m ? m[1].replace(/\s+[#;].*$/, '').trim().replace(/^(["'])(.*)\1$/, '$2') : '';
+    if (v) out.push(v);
+  }
+  return out;
+}
+function withNpmNoProxy(env, { homeDir = '', domain = '', fsImpl = fs, apply = applyCompanyNoProxy } = {}) {
+  const out = { ...env };
+  const preserve = npmrcNoProxy(out, homeDir, fsImpl);
+  const keys = ['NO_PROXY', 'no_proxy', 'npm_config_noproxy'];
+  // 用户环境里写法不一的同名变量（No_Proxy 等）也算用户自己的，先收进来，统一由下面三个键带出。
+  for (const k of Object.keys(out)) if (keys.some(x => x.toLowerCase() === k.toLowerCase()) && !keys.includes(k)) { preserve.push(out[k]); delete out[k]; }
+  // 只取免代理表：apply 顺带写的镜像源（NPM_CONFIG_REGISTRY 等）不带给这里的 npm，下载源仍按用户自己的配置。
+  const scratch = { ...out };
+  const applied = apply(scratch, { preserve });
+  for (const k of keys) if (scratch[k] !== undefined) out[k] = scratch[k];
+  const d = String(domain || '').trim().replace(/^\.+/, '');
+  const dom = NPM_DOMAIN_RE.test(d.toLowerCase()) ? ['.' + d] : [];
+  // 非公司版又没给域名：原样返回，不改子进程环境
+  if (!applied && !dom.length) return { ...env };
+  const merged = mergeNoProxy([...preserve, ...keys.map(k => out[k])], dom);
+  if (merged) for (const k of keys) out[k] = merged;
+  return out;
+}
+module.exports = { createCompanyNetworkEnv, applyCompanyNoProxy, npmrcNoProxy, withNpmNoProxy, sharedNetworkEnv, mergeNoProxy, parseConfig, fallbackNoProxy, configUrl, MIRROR_KEYS, NO_PROXY_KEYS, TTL_MS, TIMEOUT_MS };

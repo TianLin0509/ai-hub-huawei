@@ -561,7 +561,8 @@
   function userCards(ov) {
     let list = userCache.get(ov);
     if (!list || overlayDirty.has(ov)) {
-      list = $$(':scope > .turn-card.user', ov);
+      // 只数用户真正提的问题：系统提醒、团队消息这类折成一行的（data-notice-kind）不算。
+      list = $$(':scope > .turn-card.user:not([data-notice-kind])', ov);
       userCache.set(ov, list);
       overlayDirty.delete(ov);
       stats.fullScans += 1;
@@ -599,10 +600,11 @@
     const title = s ? (s.title || '') : '';
     const kind = s ? (KIND_NAMES[s.kind] || s.kind || '') : '';
     const count = qCount(qs);
-    const sub = qs ? (kind ? `${kind} · ${count}` : count) : '';
+    const sub = qs ? (kind ? `${kind} · ${count}` : count) : kind;
     if (ov.dataset.cpTitle !== title) ov.dataset.cpTitle = title;
     if (ov.dataset.cpSub !== sub) ov.dataset.cpSub = sub;
-    if (ov.classList.contains('cp-has-turns') !== qs > 0) ov.classList.toggle('cp-has-turns', qs > 0);
+    const any = qs > 0 || !!ov.querySelector(':scope > .turn-card.user');
+    if (ov.classList.contains('cp-has-turns') !== any) ov.classList.toggle('cp-has-turns', any);
   }
   // 卡片放宽后左页边放不下悬停信息（32px 间距 + 170px）→ 这一层加 cp-tight（clean-paper.css 把悬停信息挪进卡片内）。
   // 每个卡片层各自算（分屏右侧也要）；标准档不加。

@@ -41,14 +41,46 @@ function renderUserText(raw, escapeHtml) {
   return `<div class="conversation-user-text">${html}</div>`;
 }
 // copySlot：回答卡传「会话|回合|段」，Markdown 原文按它登记（流式覆盖同一条）；copyTransform：登记前对原文的处理（如去掉出处编号）。
-function renderMessageBody(text, {isUser=false, plainProgress=false, foldLong=true, collapseLong=false, copyMenu=false, copySlot='', copyTransform=null, escapeHtml, renderMarkdown}) {
+// 长回答「精要 + 折叠详情」（core/brief-detail-split.js）。briefFold 由回答卡传入：
+// { live: 这一轮还在输出, incomplete: 中断或失败, watched: 用户看着它写完, alwaysOpen: 选了「以后都展开」}。
+// 折了就接替「长消息」框和按高度折叠，只留这一层；切不开（太短、会切断表格代码、要用户决定的内容会落进折叠区）就和原来一样显示。
+function briefFoldLabel(text) { try { return require('../core/i18n').translate(text); } catch { return text; } }
+function renderBriefFold(raw, briefFold, {copyMenu, copySlot, copySource, escapeHtml, renderMarkdown}) {
+  if (!briefFold || briefFold.incomplete) return null;
+  const split = require('../core/brief-detail-split');
+  const result = split.splitBriefAndDetail(raw, { allowAutoFold: !briefFold.live && !briefFold.watched });
+  if (!result.folded) return result.unchanged === false ? { text: result.text } : null;
+  // 还在输出：只在写了分界标记时收起已写的详情，并写明已写了多少字。
+  const chars = result.stats?.chars || 0;
+  const closedLabel = briefFoldLabel(briefFold.live ? `正在写详情 · 已 ${chars.toLocaleString('zh-CN')} 字` : split.formatDetailSummaryLabel(result.stats));
+  const always = briefFold.alwaysOpen === true;
+  // 引用式链接的定义可能写在另一半里：两半各带一份，放在最前面（正在写的详情末尾可能有没闭合的代码块）。
+  const defs = split.extractReferenceDefinitions(raw), withDefs = part => (defs ? defs + '\n\n' + part : part);
+  const html = `<div class="brief-fold" data-brief-mode="${result.mode}">`
+    + `<div class="brief-text">${renderMarkdown(withDefs(result.brief))}</div>`
+    + `<details class="conversation-long-message brief-detail"${always ? ' open data-always-open="1"' : ''}><summary>`
+    + `<span class="brief-toggle"><span class="brief-caret" aria-hidden="true">›</span><span class="conversation-expand-label">${escapeHtml(closedLabel)}</span><span class="conversation-collapse-label">${escapeHtml(briefFoldLabel('收起详情'))}</span></span>`
+    + `<span class="brief-always" role="button" tabindex="0" data-action="${always ? 'brief-fold-restore' : 'brief-fold-always-open'}" data-disclosure-skip title="${escapeHtml(briefFoldLabel(always ? '长回答重新先给精要、详情折起' : '以后长回答都整段展开，不再折起详情'))}">${escapeHtml(briefFoldLabel(always ? '恢复折叠' : '以后都展开'))}</span>`
+    + `</summary><div class="conversation-full-text brief-detail-body">${renderMarkdown(withDefs(result.detail))}</div></details></div>`;
+  return { html: copyMenu ? require('./reply-copy-menu').wrapBody(html, copySource(), copySlot) : html };
+}
+function renderMessageBody(text, {isUser=false, plainProgress=false, foldLong=true, collapseLong=false, copyMenu=false, copySlot='', copyTransform=null, briefFold=null, escapeHtml, renderMarkdown}) {
   // Hub 附带块（规则、工作区规则、记忆索引）不进卡片（2026-10-13 用户要求），在「发送内容」面板里看。
   const memory = isUser && require('../core/memory-index-envelope').splitMemoryIndex(text);
   if (memory?.indexText) return renderMessageBody(memory.userText,{isUser,plainProgress,foldLong,collapseLong,copyMenu,copySlot,copyTransform,escapeHtml,renderMarkdown});
-  const raw=plainProgress && !isUser ? plainProgressText(text) : String(text || '');
-  const body=isUser ? renderUserText(raw, escapeHtml) : renderMarkdown(raw);
+  let raw=plainProgress && !isUser ? plainProgressText(text) : String(text || '');
   // 2026-12-09：回复正文不论长短，悬停右上角都出「复制 ▾」（renderer/reply-copy-menu.js）；长消息框沿用同一个组件。
-  const copySource = () => (typeof copyTransform === 'function' ? copyTransform(String(text || '')) : String(text || ''));
+  // 复制、导出始终是全文；分界标记只是给界面看的，不带进去。
+  const copySource = () => { const full = typeof copyTransform === 'function' ? copyTransform(String(text || '')) : String(text || ''); return isUser ? full : require('../core/brief-detail-split').stripDetailMarkers(full); };
+  if (briefFold && !isUser && foldLong) {
+    const folded = renderBriefFold(raw, briefFold, {copyMenu, copySlot, copySource, escapeHtml, renderMarkdown});
+    if (folded?.html) return folded.html;
+    // 切不开的照旧走下面原有的显示（含默认展开的「长消息」框）；只去掉不折时残留的分界标记。
+    if (folded?.text != null) raw = folded.text;
+    // 走到这里说明要整条露出来（没写完、要他决定、正看着写完）：长消息框也默认展开。
+    collapseLong = false;
+  }
+  const body=isUser ? renderUserText(raw, escapeHtml) : renderMarkdown(raw);
   if(!foldLong || (raw.length<1200 && raw.split('\n').length<32))return copyMenu && raw.trim() ? require('./reply-copy-menu').wrapBody(body, copySource(), copySlot) : body;
   // This is an explicit presentation fold of ONE source message. No invented
   // message boundaries, truncation of the source, or rewritten summary.
@@ -207,15 +239,20 @@ function adjacentCard(card, direction) {
 }
 function syncResponseCard(card) {
   if(!card?.classList?.contains('turn-card'))return;
-  const previous=adjacentCard(card,'previousElementSibling');
+  // 收进「阶段汇报」的卡看不见，不能当「上一张」：否则留下的这张会没有头像和名字。
+  if(card.classList.contains('stage-rolled'))return;
+  let previous=adjacentCard(card,'previousElementSibling');
+  while(previous?.classList.contains('stage-rolled'))previous=adjacentCard(previous,'previousElementSibling');
   card.classList.toggle('conversation-response-continuation',sameResponse(cardResponse(previous),cardResponse(card)));
 }
 function syncResponseNeighbors(card) {
+  require('./card-stage-rollup').sync(card).forEach(syncResponseCard);
   syncResponseCard(card);
   syncResponseCard(adjacentCard(card,'nextElementSibling'));
   require('./conversation-header-activity').syncHeaderActivities(card?.parentElement,responseCards);
 }
 function syncResponseGroups(container) {
+  require('./card-stage-rollup').syncAll(container);
   syncProgressClamp(container);
   container.querySelectorAll(':scope > .turn-card').forEach(syncResponseCard);
   require('./conversation-header-activity').syncHeaderActivities(container,responseCards);

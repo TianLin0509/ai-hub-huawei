@@ -47,7 +47,7 @@ class AssistantService {
   setSessionViews({changed=[],removed=[]}={}){
     for(const id of removed)this.sessionViews.delete(id);
     for(const row of changed){
-      if(!this.deps.getSession(row.id)||!row.hubState||!['run','wait','error','unread','dorm','idle','unknown'].includes(row.hubState.state))continue;
+      if(!this.deps.getSession(row.id)||!row.hubState||!['run','bg','timer','quota','wait','error','unread','dorm','idle','unknown'].includes(row.hubState.state))continue;
       this.sessionViews.set(row.id,row);
     }
   }

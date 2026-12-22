@@ -87,16 +87,18 @@ const server = http.createServer((req, res) => {
   if (scripted && scripted.handle(req, res, url, send)) return;
   return send(res, 404, { error: 'not found' });
 });
-const scripted = process.env.SERVE_FAKE_SESSION === '1' ? scriptedSessions() : null;
+const scripted = process.env.SERVE_FAKE_SESSION === '1' ? scriptedSessions(opts) : null;
 server.listen(Number(opts.port), opts.host || '127.0.0.1');
 }
 // SERVE_FAKE_SESSION=1：脚本会话（tests/e2e-codeagent-lite-parity-cdp.js 用）。会话、事件流、发送、中断四个接口，
 // 事件格式照 tests/unit-codeagent-serve-session.test.js 的 FakeServe；按提示文字里的关键词回放剧本：
 // 「改文件」Edit + TodoWrite + 回答；「沉默」一个 running 的 Bash 之后不再发事件（直到中断）；「子任务」子会话跑约 20 秒；其他直接回答。
 // SERVE_FAKE_SUBTASK_MS 可改子任务时长。
+// SERVE_FAKE_REPLY_FILE=<文件>：提示里有「长回答验收」时，把文件内容分片流式答出来，并像真 CLI 那样写会话记录
+// <配置目录>/projects/<目录>/<会话号>.jsonl，Hub 重启后能读回（tests/e2e-20261222-brief-fold-codeagent-cdp.js 用）。
 // 斜杠命令验收（tests/e2e-codeagent-lite-slash-cdp.js）另用：命令清单、上下文用量、压缩、消息列表、撤销（形状照公司真机 1.2615.02.05）；
 // SERVE_FAKE_PROMPT_LOG=<文件> 记下每条送进发消息接口的正文（核对斜杠命令没被当普通话发给模型）。
-function scriptedSessions() {
+function scriptedSessions(opts = {}) {
   const streams = new Set();
   const sessions = new Map();
   // SERVE_FAKE_STORE=<文件>：会话登记落盘，新起的假 serve 读回（模拟真 serve 按磁盘记录恢复会话，远程重连用）。
@@ -148,6 +150,20 @@ function scriptedSessions() {
       later(sid, 4600, () => reply(sid, ids[2], '📌 **巡检正常**：第 100 步损失从 5.90 压到 1.75。\n本机清洗已完成 4/16 批。\n继续后台静默推进。'));
       later(sid, 4900, () => emit(sid, 'message.part.delta', { messageID: ids[3], partID: ids[3] + '_r', field: 'thinking', delta: 'Validation loss dropping sharply to 1.49.' }));
       later(sid, 4900 + hold, () => { reply(sid, ids[3], '📌 **全部完成**：第一轮训练结束，结果已归档。'); idle(sid); });
+    } else if (process.env.SERVE_FAKE_REPLY_FILE && text.includes('长回答验收')) {
+      const answer = fs.readFileSync(process.env.SERVE_FAKE_REPLY_FILE, 'utf8'), chunks = answer.match(/[\s\S]{1,120}/g) || [];
+      later(sid, 200, () => part(sid, { id: m + '_t', messageID: m, type: 'text', text: '' }));
+      chunks.forEach((delta, i) => later(sid, 300 + i * 120, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_t', field: 'text', delta })));
+      later(sid, 500 + chunks.length * 120, () => {
+        part(sid, { id: m + '_t', messageID: m, type: 'text', text: answer });
+        const cwd = sessions.get(sid)?.directory || process.cwd(), asked = users.get(sid)?.at(-1);
+        const dir = path.join(opts['config-dir'], 'projects', require('../../../core/codeagent-transcript-dirs').projectSlugOf(cwd));
+        fs.mkdirSync(dir, { recursive: true });
+        const row = (type, uuid, at, message) => JSON.stringify({ type, uuid, timestamp: new Date(at).toISOString(), sessionId: sid, cwd, message }) + '\n';
+        fs.appendFileSync(path.join(dir, sid + '.jsonl'), row('user', asked?.id || randomUUID(), asked?.at || Date.now(), { role: 'user', content: text })
+          + row('assistant', randomUUID(), Date.now(), { id: m, role: 'assistant', model: 'GLM-5.2-WX-Auto', stop_reason: 'end_turn', content: [{ type: 'text', text: answer }] }));
+        idle(sid);
+      });
     } else if (text.includes('跑测试')) {
       // 会话体检验收（tests/e2e-session-health-cdp.js）：先读文件，再跑一条失败的命令（状态 error，形状照真机），开口前先等约 1.2 秒。
       later(sid, 200, () => part(sid, { id: m + '_r', messageID: m, type: 'tool', tool: 'read', callID: m + '-read', state: { status: 'completed', input: { file_path: 'src/app.js' }, output: 'const a = 2;' } }));
@@ -203,7 +219,7 @@ function scriptedSessions() {
       if (req.method === 'POST' && p === '/api/v2/session') {
         readBody(req).then(body => {
           const id = 'ses_main_' + randomUUID().slice(0, 8);
-          const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' } };
+          const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' }, ...(url.searchParams.get('directory') ? { directory: url.searchParams.get('directory') } : {}) };
           sessions.set(id, info);
           if (store) fs.writeFileSync(store, JSON.stringify(Object.fromEntries(sessions)));
           send(res, 200, info);

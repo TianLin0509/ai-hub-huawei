@@ -99,6 +99,8 @@ function sessionHits(result, terms) {
         nativeFamily: row.nativeFamily, title: row.title, cwd: row.cwd, transcriptPath: row.transcriptPath,
         codexSessionsRoot: row.codexSessionsRoot, codexProfile: row.codexProfile,
         bestMatch: { scope: best.scope, eventId: best.eventId, text: String(best.text || '').slice(0, 160) },
+        // 跳进会话后按搜索词停在命中那一段（renderer/search-hit-spot.js）。
+        query: (terms || []).join(' '),
       } },
     });
   });

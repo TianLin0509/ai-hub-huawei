@@ -13,7 +13,7 @@
 //   2. 活着的会话也读 state.json 里的未读数和等待/已回复标记，界面里没有更新的标记时才补上。
 const RESTORE_SOURCE = 'hub-reload-turn-active';
 const RESTORE_TTL_MS = 10 * 60 * 1000;
-const ATTENTION_FIELDS = ['attentionState', 'needsUserInput', 'replyReady', 'replyReadyText', 'waitingReason', 'waitingText'];
+const ATTENTION_FIELDS = ['attentionState', 'needsUserInput', 'replyReady', 'replyReadyText', 'replyTier', 'replyTierAt', 'waitingReason', 'waitingText'];
 
 // 主进程侧：终端会话这一轮还在进行时的快照字段；其他情况返回 null。
 function liveTurnSnapshot(entry) {
@@ -58,8 +58,17 @@ function restorePersistedAttention(session, meta) {
   let changed = false;
   const unread = Math.max(0, Number(meta.unreadCount) || 0);
   if (unread > (Number(session.unreadCount) || 0)) { session.unreadCount = unread; changed = true; }
+  if (meta.replyEverPinned === true && !session.replyEverPinned) {
+    session.replyEverPinned = true;
+    changed = true;
+  }
   if (!hasAttention(session) && hasAttention(meta) && attentionStillCurrent(session, meta)) {
     for (const key of ATTENTION_FIELDS) if (meta[key] !== undefined) session[key] = meta[key];
+    changed = true;
+  } else if (!session.replyTier && typeof meta.replyTier === 'string' && Math.max(0, Number(session.unreadCount) || 0) > 0 && attentionStillCurrent(session, meta)) {
+    // 提醒标被清但仍有未读计数（如出错收尾保留未读）：重载后把未处理档位一并接回来，与 session-attention-state 保持一致。
+    session.replyTier = meta.replyTier;
+    if (typeof meta.replyTierAt === 'number') session.replyTierAt = meta.replyTierAt;
     changed = true;
   }
   const completedAt = Number(meta.lastCompletedAt) || 0;

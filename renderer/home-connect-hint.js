@@ -60,7 +60,12 @@ function escapeText(value) {
 //   进行中或失败时一直画这一张（领到 key 后网关已配好，mode 会变成 fix，不能再按 mode 判断，审查 P1-2）。
 // 失败时除了「重试」，提示里说到的按钮都给上：打开 w3 登录窗口 / 打开网站（main/ascend-free-key.js 的 code，审查 P2-1）。
 const CLAIM_SITE_CODES = Object.freeze(['no_sso', 'create_failed', 'key_failed', 'no_edge', 'failed']);
-function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null } = {}) {
+// Key 会发到哪里：地址不是部门网关时（以前填过自己的地址又删了 Key）必须让人看见，不然部门 Key 会发给旧地址。
+function oldAddress(gateway) {
+  const url = String(gateway?.baseURL || '');
+  return url && url !== require('../core/api-gateway').DEFAULT_BASE_URL ? url : '';
+}
+function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = false, failed = false, claim = null, address = '' } = {}) {
   const esc = escapeText;
   if (collapsed && claim && (claim.busy || claim.error || (hint.mode === 'api-key' && claim.available))) {
     const text = claim.busy ? (claim.line || '正在领取…') : claim.error ? claim.manualNote || claim.error : '可通过 W3 一键领取内网免费模型（约 8 秒）；已有部门 API Key 时可直接粘贴。';
@@ -106,6 +111,7 @@ function hintHtml(hint, { busy = false, error = '', draft = '', collapsed = fals
       + `<button type="button" class="home-connect-save" data-home-connect="save"${busy ? ' disabled' : ''}>${busy ? '正在验证…' : failed ? '重试' : '保存并继续'}</button>`;
     html += `<button type="button" class="home-connect-alt" data-home-connect="connect"${busy ? ' disabled' : ''}>添加 API Key</button>`;
     html += '<button type="button" class="home-connect-more" data-home-connect="accounts">其他方式 ›</button>';
+    if (address) html += `<span class="home-connect-detail">Key 会发往你上次填的地址 ${esc(address)}；要换地址请点「添加 API Key」。</span>`;
   } else {
     html += `<span class="home-connect-detail">${esc(hint.detail)}</span>`
       + '<button type="button" class="home-connect-more" data-home-connect="accounts">去处理 ›</button>';
@@ -158,7 +164,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     }
     row.dataset.expanded = state.expanded ? '1' : '0';
     const own = state.data && state.data.own;
-    const html = hintHtml(view.hint, { ...state, collapsed: !state.expanded, claim: { ...state.claim, available: state.claim.available && !(own && own.any) } });
+    const html = hintHtml(view.hint, { ...state, collapsed: !state.expanded, address: oldAddress(state.data && state.data.gateway), claim: { ...state.claim, available: state.claim.available && !(own && own.any) } });
     if (html === lastHtml) return;
     // 正在输入 key 时不打断：保留输入框里的内容和焦点。
     const input = row.querySelector('.home-connect-key');
@@ -357,7 +363,7 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
     if (action === 'connect') {
       event.preventDefault();
       // 12-20：主页就地弹窗添加 Key，不再跳启动中心；保存后刷新主页提示。
-      try { require('./conn-dialog').openConnDialog({ document: doc, ipcRenderer, focus: 'add', onSaved: () => { void refresh(); } }); }
+      try { require('./conn-dialog').openConnDialog({ document: doc, ipcRenderer, focus: 'add', manual: true, useFor: GATEWAY_KINDS.slice(), onSaved: () => { void refresh(); } }); }
       catch { void openAccounts('overview'); }
       return;
     }
@@ -391,4 +397,4 @@ function mount({ document: doc, ipcRenderer, window: win = doc && doc.defaultVie
   return { refresh, render, state, claimFree };
 }
 
-module.exports = { GATEWAY_KINDS, connectView, hintHtml, mount };
+module.exports = { GATEWAY_KINDS, connectView, hintHtml, oldAddress, mount };

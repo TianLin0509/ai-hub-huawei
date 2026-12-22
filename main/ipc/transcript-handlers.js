@@ -580,12 +580,17 @@ function registerTranscriptIpc(ipcMain, deps) {
     return require('../../core/claude-tool-details').readClaudeToolResult(native,reference);
   });
 
-  ipcMain.handle('get-last-assistant-text', (_e, sessionId) => {
+  const lastAssistantText = sessionId => {
     const nativeCodex = (deps.sessionManager.getNativeSession?.(sessionId) || deps.sessionManager.getNativeCodex?.(sessionId));
     if (nativeCodex) return nativeCodex.finalText();
     const native = deps.sessionManager?.getNativeClaude?.(sessionId);
     if (native) return native.transcript().filter(turn => turn.role === 'assistant').at(-1)?.text || null;
     return transcriptTap.getLastAssistantText(sessionId);
+  };
+  // 复制和反馈摘录用，去掉精要与详情的分界标记。
+  ipcMain.handle('get-last-assistant-text', (_e, sessionId) => {
+    const text = lastAssistantText(sessionId);
+    return typeof text === 'string' ? require('../../core/brief-detail-split').stripDetailMarkers(text) : text;
   });
 
   ipcMain.handle('parse-session-transcript', async (_e, args = {}) => {

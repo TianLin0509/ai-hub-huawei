@@ -237,7 +237,7 @@ function createCardQuestionNavigator(options = {}) {
   function answerTarget(direction) {
     const sessionId = String(getActiveSessionId() || '');
     const candidates = options.getAnswerCards ? options.getAnswerCards()
-      : [...overlay.querySelectorAll(':scope > .turn-card.assistant')].filter(card =>
+      : [...overlay.querySelectorAll(':scope > .turn-card.assistant:not(.stage-rolled)')].filter(card =>
         !card.dataset.sessionId || card.dataset.sessionId === sessionId);
     const seen = new Set();
     const cards = candidates.filter(card => {
@@ -463,7 +463,7 @@ function createCardQuestionNavigator(options = {}) {
     const cards = customEntries ? customEntries.map(entry => entry.card) : cardViewVisible
       ? Array.from(overlay.querySelectorAll(':scope > .turn-card.user')).filter(card => (
         (!card.dataset.sessionId || card.dataset.sessionId === sessionId) && !bridgeMessageKind(questionTextForCard(card))
-        && !isTeamMessage(questionTextForCard(card))
+        && !isTeamMessage(questionTextForCard(card)) && !card.dataset.noticeKind
       ))
       : [];
 

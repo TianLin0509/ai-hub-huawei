@@ -120,6 +120,9 @@
 .spz-map td small{display:block;color:var(--w);font-size:11.5px}
 .spz-notes{margin:0;padding-left:18px;font-size:12.5px;color:var(--hw-text-1)}
 .spz-notes li{margin:2px 0}
+.spz-compat{margin-top:6px;font-size:12.5px;color:var(--t2)}
+.spz-compat summary{cursor:pointer}
+.spz-compat .spz-notes{margin-top:4px}
 .spz-chips{display:flex;flex-wrap:wrap;gap:8px}
 .spz-chip{padding:3px 14px;border:1px solid var(--bd);border-radius:999px;background:var(--sf);color:var(--t2);font:inherit;font-size:12.5px;cursor:pointer}
 .spz-chip.on{border-color:var(--b);background:var(--bs);color:var(--b)}
@@ -181,7 +184,10 @@
 .spz-market .spz-card:nth-child(3n) .spz-logo{background:var(--ws);color:var(--w)}
 .spz-market .spz-cf{gap:5px;flex:none}
 .spz-market .spz-cd{flex-shrink:1;overflow-wrap:anywhere}
-.spz-market .spz-tool{font:600 12px/23px Arial;min-width:27px;white-space:nowrap;padding:0 4px;text-align:center;color:var(--t2);border:1px solid var(--ln);border-radius:7px;background:var(--sf2)}
+.spz-market .spz-tool{font:600 12px/23px Arial;min-width:27px;white-space:nowrap;padding:0 4px;text-align:center;color:var(--t2);border:1px solid var(--ln);border-radius:7px;background-color:var(--sf2)}
+/* 12-21：适用 Agent 画真实图标（ai-logo 的背景图），原字母徽标的圆角小框保留，图标居中 16px；本机没装好的变淡。 */
+.spz-tool.ai-logo,.spz-market .spz-tool.ai-logo{display:inline-block;width:25px;height:25px;min-width:0;padding:0;margin:0;vertical-align:middle;background-size:16px 16px;background-position:center;background-repeat:no-repeat;border:1px solid var(--ln);border-radius:7px;background-color:var(--sf2)}
+.spz-tool.ai-logo.off{opacity:.45;filter:grayscale(1)}
 .spz-market .spz-card.running{border-color:var(--b)}
 .spz-market .spz-card.bad{border-color:var(--w);background:color-mix(in srgb,var(--ws) 35%,var(--sf))}
 .spz-market .spz-card.bad :is(.spz-cd,.spz-cf){color:var(--w)}

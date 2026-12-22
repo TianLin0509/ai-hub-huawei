@@ -46,6 +46,8 @@ function ensureDialog(document) {
 }
 
 // options: { document, ipcRenderer, toast, focus: 'add', onSaved(result) }
+// manual：直接停在填地址和 Key 的表单，本机发现的配置只留「导入已有配置」入口。
+// useFor：第一次接入（还没有默认 Key）时，把这些工具一起切到新 Key；已经有默认 Key 就不动现有线路。
 // focus 'add'（Token 页「添加 API Key」等）：添加成功即关窗、回调 onSaved；否则留在总览并刷新列表。
 function openConnDialog(options = {}) {
   const document = options.document || globalThis.document;
@@ -67,6 +69,7 @@ function openConnDialog(options = {}) {
     document, ipcRenderer, toast, mode: 'dialog',
     escapeHtml: options.escapeHtml,
     closeOnSave: () => state.options.focus === 'add',
+    useFor: () => state.options.useFor || [],
     onBack: finish,
     onSaved: result => {
       // 只有新增成功才自动关窗；在添加入口里顺手删掉一条旧来源只刷新列表，不丢正在填的内容。
@@ -76,7 +79,7 @@ function openConnDialog(options = {}) {
   });
   state.view.mount(host);
   if (!dialog.open) { try { dialog.showModal(); } catch { dialog.setAttribute('open', ''); } }
-  void Promise.resolve(state.view.open({ focus: options.focus })).catch(() => {});
+  void Promise.resolve(state.view.open({ focus: options.focus, manual: options.manual === true })).catch(() => {});
   return state.view;
 }
 

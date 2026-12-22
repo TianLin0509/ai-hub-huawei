@@ -2955,6 +2955,10 @@
     // 不在这里清 submitting：上一次创建还在途时关掉又重开，按钮要照旧显示进度、不能放第二次提交（由提交函数的 finally 收尾；审查 P1-1，12-16）。
     selectedModel = resolveDefaultModel(selectedKind, defaultModelConfig());
     applyTuningMemory(selectedKind);
+    // 新手三步点名的来源：和用户亲手选的一样，后面的异步回读不改它。
+    if (options.gatewayPick?.model && options.kind === selectedKind && companyApiKind(selectedKind)) {
+      companyPick[selectedKind] = { ...options.gatewayPick }; selectedModel = companyPickModel(selectedKind); modelTouchedByUser = true; tuningTouchedByUser = true;
+    }
     // 配置可能在别处被改过（设置面板、手改 config.json）。重读一次再决定预选值。
     //
     // 判据只能是「用户这轮有没有亲手动过模型下拉」，不能拿「当前值是否等于出厂

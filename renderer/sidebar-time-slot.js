@@ -23,7 +23,7 @@ function clockOf(at) {
  * 槽的 HTML；不换样时返回 ''。
  * state: 'error' | 'wait' | 'run' | 其他；since：这一轮开始时间（在跑时用，可缺）；tip：悬停说明。
  */
-function slotHtml({ state, since = 0, tip = '', now = Date.now(), escapeHtml = value => String(value) } = {}) {
+function slotHtml({ state, since = 0, at = 0, resuming = false, tip = '', now = Date.now(), escapeHtml = value => String(value) } = {}) {
   const esc = escapeHtml;
   if (state === 'error') {
     const text = tip ? `出错 · ${tip}` : '出错';
@@ -32,6 +32,30 @@ function slotHtml({ state, since = 0, tip = '', now = Date.now(), escapeHtml = v
   if (state === 'wait') {
     const text = tip || '等你回应';
     return `<span class="sl-time sl-state" data-slot="wait" title="${esc(text)}" aria-label="${esc(text)}">等你</span>`;
+  }
+  if (state === 'decide-reply') {
+    const text = tip || '等你定';
+    return `<span class="sl-time sl-state" data-slot="decide-reply" title="${esc(text)}" aria-label="${esc(text)}">等你定</span>`;
+  }
+  if (state === 'bg') {
+    const start = Math.floor(Number(since));
+    const valid = Number.isFinite(start) && start > 0 && start <= now + 60000;
+    const sec = valid ? Math.max(0, Math.floor((now - start) / 1000)) : 0;
+    const label = !valid || sec < 60 ? '等后台' : sec < 3600 ? `${Math.floor(sec / 60)}分` : `${Math.floor(sec / 3600)}h${pad2(Math.floor((sec % 3600) / 60))}`;
+    const text = tip ? `等后台 · ${tip}` : '等后台任务';
+    return `<span class="sl-time sl-state" data-slot="bg" title="${esc(text)}" aria-label="${esc(text)}">${esc(label)}</span>`;
+  }
+  if (state === 'timer') {
+    const target = Math.floor(Number(at));
+    const label = Number.isFinite(target) && target > 0 ? `${clockOf(target)}醒` : '定时';
+    const text = tip ? `定时 · ${tip}` : '定时待唤醒';
+    return `<span class="sl-time sl-state" data-slot="timer" title="${esc(text)}" aria-label="${esc(text)}">${esc(label)}</span>`;
+  }
+  if (state === 'quota') {
+    const target = Math.floor(Number(at));
+    const label = resuming ? '续跑中' : Number.isFinite(target) && target > 0 ? `${clockOf(target)}续` : '等额度';
+    const text = tip ? `等额度 · ${tip}` : '等额度恢复';
+    return `<span class="sl-time sl-state" data-slot="quota" title="${esc(text)}" aria-label="${esc(text)}">${esc(label)}</span>`;
   }
   if (state === 'run') {
     // 取整保证 data-since 是纯数字；开工时间比本轮时钟晚一点（同一轮渲染里先后取时）照样画计时，差值按 0:00 算。

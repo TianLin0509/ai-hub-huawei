@@ -41,7 +41,7 @@ function cardFiles(turn) {
 }
 function cardOf(turn, running) {
   const role = turn.role === 'user' ? 'user' : 'assistant';
-  const full = String(turn.text || '');
+  const full = role === 'user' ? String(turn.text || '') : require('../brief-detail-split').stripDetailMarkers(turn.text || '');
   const calls = Array.isArray(turn.toolCalls) ? turn.toolCalls : [];
   const files = cardFiles(turn);
   return {
@@ -312,7 +312,7 @@ class SessionChat {
       try {
         const { turns, title } = await this.turns(row.sessionId, { limit: 2 });
         const answer = turns.filter(t => t.role === 'assistant').at(-1);
-        this.c.log({ id: row.id + ':result', role: 'assistant', lane: 'session', by: title || '会话', text: answer?.text || '（会话已停下，没有新的文字回答）' });
+        this.c.log({ id: row.id + ':result', role: 'assistant', lane: 'session', by: title || '会话', text: require('../brief-detail-split').stripDetailMarkers(answer?.text || '') || '（会话已停下，没有新的文字回答）' });
       } catch (e) { this.c.log({ id: row.id + ':result', role: 'system', text: '手机发出的消息结果暂时读不到：' + e.message }); }
       this.c.journal.change(() => { row.resultLogged = true; });
     }

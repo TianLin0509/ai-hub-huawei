@@ -113,7 +113,7 @@ function rollbackOps(io, done) {
   }
 }
 
-function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = null, targets: pickedIds = null, acknowledgeScripts = false, fs: io = fs } = {}) {
+function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = null, targets: pickedIds = null, acknowledgeScripts = false, compatEnv = null, fs: io = fs } = {}) {
   if (!item || item.kind !== 'skill' || !Array.isArray(item.files) || !item.files.length) throw new Error('技能条目无效');
   const scripts = hasScriptFile(item.files);
   if (scripts && (item.safety !== 'audited-script' || acknowledgeScripts !== true)) {
@@ -206,7 +206,10 @@ function installSkill(item, { dataDir, homeDir = os.homedir(), codeagentDir = nu
   for (const rec of done) {
     if (rec.backup) { try { io.rmSync(rec.backup, { recursive: true, force: true }); } catch {} }
   }
-  return { ok: true, id: item.id, kind: 'skill', installed, skipped };
+  // 装好后就地适配 HUB-H：员工助手专属用法能改的改掉，改不了的照实带回去
+  const rewrite = require('../skill-plaza/compat-rewrite');
+  const compat = rewrite.rewriteInstalled(installed.map(x => x.dir), compatEnv || rewrite.probeEnv(), { fsImpl: io });
+  return { ok: true, id: item.id, kind: 'skill', installed, skipped, ...(compat ? { compat } : {}) };
 }
 
 function removeSkill(itemId, { dataDir, homeDir = os.homedir(), codeagentDir = null, fs: io = fs } = {}) {

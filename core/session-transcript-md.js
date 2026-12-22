@@ -73,7 +73,7 @@ function renderTranscriptMarkdown(source) {
     }
     const speaker = doc.scope === 'user' ? '我' : (doc.speaker || 'AI');
     const time = formatTime(doc.timestamp);
-    lines.push(`## ${speaker}${time ? ' · ' + time : ''}`, '', quoteHeadings(doc.text).trim(), '');
+    lines.push(`## ${speaker}${time ? ' · ' + time : ''}`, '', quoteHeadings(doc.scope === 'user' ? doc.text : require('./brief-detail-split').stripDetailMarkers(doc.text)).trim(), '');
   }
   return lines.join('\n');
 }

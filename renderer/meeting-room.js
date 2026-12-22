@@ -2182,7 +2182,7 @@ if (typeof document !== 'undefined') (function () {
         const c = last.by[slot.sid];
         if (c) {
           const name = slot.displayLabel || slot.label || slot.kind || ('AI ' + (slot.slotIndex + 1));
-          parts.push('## ' + name + '\n\n' + (typeof c === 'string' ? c : (c && c.text) || ''));
+          parts.push('## ' + name + '\n\n' + require('../core/brief-detail-split').stripDetailMarkers(typeof c === 'string' ? c : (c && c.text) || ''));
         }
       }
       if (parts.length && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {

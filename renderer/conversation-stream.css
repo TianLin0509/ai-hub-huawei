@@ -339,3 +339,46 @@ body.hub-image-capturing .preview-notice { visibility: hidden !important; }
 .hub-image-capture-target * { transition: none !important; animation: none !important; }
 .hub-image-capture-target .conversation-long-message > summary { display: none; }
 .hub-image-capture-target .conversation-long-message > .conversation-full-text { margin-top: 0; }
+
+/* 长回答：精要 + 折叠详情（2026-12-22，core/brief-detail-split.js）。一行灰字接替长消息框，经典、清爽两种视图共用。 */
+.brief-text > :last-child { margin-bottom: 0; }
+.brief-detail { margin-top: 10px; }
+.conversation-long-message.brief-detail > summary { display: flex; align-items: center; gap: 12px; min-height: 30px; list-style: none; font-size: 13px; line-height: 1.5; color: var(--fg-muted); }
+.conversation-long-message.brief-detail > summary::-webkit-details-marker { display: none; }
+.brief-toggle { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.brief-caret, .stage-rollup-caret { flex: none; width: 12px; font-size: 15px; line-height: 1; text-align: center; }
+.brief-detail[open] > summary .brief-caret, .stage-rollup.is-open .stage-rollup-caret { transform: rotate(90deg); }
+.brief-toggle:hover, .brief-always:hover, .stage-rollup-bar:hover, .stage-rollup-bar:hover .stage-rollup-title { color: var(--brand-text); }
+.brief-always { margin-left: auto; flex: none; cursor: pointer; border-radius: 4px; }
+.brief-always:focus-visible, .stage-rollup-bar:focus-visible, .stage-rollup-head:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.brief-detail:not([open]) .brief-always { display: none; }
+.conversation-full-text.brief-detail-body { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.conversation-full-text.brief-detail-body > :first-child { margin-top: 0; }
+.hub-image-capture-target .brief-detail { margin-top: 0; }
+.hub-image-capture-target .conversation-full-text.brief-detail-body { padding-top: 0; border-top: 0; }
+
+/* 同一轮多次回答：阶段汇报一行（2026-12-22，renderer/card-stage-rollup.js）。 */
+.turn-card.stage-rolled, .turn-card .reply-segment.stage-rolled { display: none !important; }
+.msg-overlay .reply-segment.stage-rolled + .reply-segment:not(.stage-rolled) { margin-top: 0; padding-top: 0; border-top: 0; }
+.hub-image-capture-target .reply-segment.stage-rolled { display: block !important; }
+.hub-image-capture-target .stage-rollup { display: none !important; }
+.stage-rollup { align-self: stretch; min-width: 0; margin: 0 0 8px; font-size: 13px; line-height: 1.6; color: var(--fg-muted); }
+.stage-rollup button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-align: left; cursor: pointer; }
+.stage-rollup-bar { display: flex; align-items: center; gap: 7px; min-height: 30px; max-width: 100%; }
+.stage-rollup-title { flex: none; font-weight: 600; color: var(--fg-default); white-space: nowrap; }
+.stage-rollup-latest, .stage-rollup-head > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-rollup-rows { margin: 2px 0 10px 5px; padding-left: 14px; border-left: 1px solid var(--border-subtle); }
+.stage-rollup-row { padding: 5px 0; color: var(--fg-default); }
+.stage-rollup-head { display: grid; grid-template-columns: minmax(42px, max-content) minmax(0, 1fr); gap: 8px; width: 100%; }
+.stage-rollup-head time { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.stage-rollup-head:hover > span { color: var(--brand-text); }
+.stage-rollup-row.is-open { display: grid; grid-template-columns: minmax(42px, max-content) minmax(0, 1fr); gap: 8px; }
+.stage-rollup-row.is-open .stage-rollup-head { display: block; align-self: start; }
+.stage-rollup-row.is-open .stage-rollup-head > span { display: none; }
+.stage-rollup-full { min-width: 0; overflow-wrap: anywhere; cursor: pointer; }
+.stage-rollup .stage-rollup-show { display: block; margin-top: 6px; color: var(--link); }
+.stage-rollup .stage-rollup-show:hover { text-decoration: underline; }
+.stage-rollup-full > :first-child, .stage-rollup-body > :first-child, .stage-rollup-body .brief-text > :first-child { margin-top: 0; }
+/* 系统提醒并成一行后仍写明来自 Hub，字不加粗：它是背景信息，不抢正文 */
+.msg-overlay .turn-card.user.team-notice.notice-group-head[data-notice-kind="system"] .turn-who { display: inline; }
+.msg-overlay .turn-card.user.team-notice[data-notice-kind="system"] :is(.notice-group-text, .turn-who) { font-weight: 400; color: var(--fg-muted); }

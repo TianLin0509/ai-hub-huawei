@@ -10,13 +10,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const scenes = require('./scenes');
+const compat = require('./compat-rewrite');
+const { networkError, pageFailure, openMarketPage } = require('./market-page');
 
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const CACHE_FILE = 'skill-plaza-cloud-cache.json';
 const STATS_TTL_MS = 6 * 3600 * 1000;
 const LIST_TTL_MS = 3600 * 1000;
 const SEARCH_TTL_MS = 10 * 60 * 1000;
-const PAGE_WAIT_MS = 20000;
 const AGC_TIMEOUT_MS = 180000;
 const NPM_TIMEOUT_MS = 300000;
 // 官方命令行（cli add）要下载再 npm 全局安装，实测超过 4 分钟（#2677）。
@@ -68,12 +69,14 @@ function pageScript(plan, csrfToken = '') {
         const res = await fetch(r.url, r.body ? { method: 'POST', credentials: 'include', redirect: 'manual', headers, body: JSON.stringify(r.body) } : { credentials: 'include', redirect: 'manual', headers });
         if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { key: r.key, status: res.status || 302, login: true };
         const ct = res.headers.get('content-type') || '';
-        if (!ct.includes('json')) return { key: r.key, status: res.status, login: true };
+        if (res.status === 401) return { key: r.key, status: res.status, login: true };
+        if (!ct.includes('json')) return { key: r.key, status: res.status, error: '官方市场未返回目录' };
         const j = await res.json();
         const d = j && j.data;
         if (r.kind === 'stats') return { key: r.key, status: res.status, stats: d && typeof d === 'object' ? { assetCount: d.assetCount, userCount: d.userCount, downloadCount: d.downloadCount, statDate: d.statDate } : null };
-        const list = (d && (d.data || d.list || d.records)) || [];
-        return { key: r.key, status: res.status, total: Number(d && d.total) || 0, rows: list.slice(0, r.take || 30).map(x => ({
+        const list = d && (d.data || d.list || d.records);
+        if (!Array.isArray(list)) return { key: r.key, status: res.status, error: '没有收到目录' };
+        return { key: r.key, status: res.status, page: d.pageNum, size: d.pageSize, total: d.total == null || d.total === '' ? null : Number(d.total), rows: list.slice(0, r.take || 30).map(x => x && ({
           skillId: x.skillId, mcpId: x.mcpId, extensionId: x.extensionId, cliId: x.cliId, name: x.name, displayName: x.displayName,
           publisher: x.publisher, downloadCount: x.downloadCount, downloadNum: x.downloadNum,
           certificationTypeList: x.certificationTypeList, latestDescription: String(x.latestDescription || x.description || '').slice(0, 120) })) };
@@ -136,8 +139,12 @@ class AgentCenterCloud {
   }
 
   async runInPage(plan, signal) {
+    return this.withMarket(signal, read => read(plan));
+  }
+
+  async withMarket(signal, visit) {
     const origin = this.origin();
-    if (this.runInPageImpl) return this.runInPageImpl(origin, pageScript(plan), signal);
+    if (this.runInPageImpl) return visit(plan => this.runInPageImpl(origin, pageScript(plan), signal));
     const center = this.centerFn();
     if (!center || typeof center.withPage !== 'function') return { ok: false, error: '公司 w3 登录还没准备好' };
     const host = new URL(origin).host;
@@ -153,24 +160,22 @@ class AgentCenterCloud {
       page.on(onEvent);
       try {
         await page.send('Network.enable', {}, 5000);
-        await page.send('Page.navigate', { url: origin + '/ai/skills' }, 10000);
-        const deadline = this.now() + PAGE_WAIT_MS;
-        let landed = false;
-        while (this.now() < deadline && !page.closed) {
-          if (!landed) {
-            const ev = await page.send('Runtime.evaluate', { expression: 'location.host', returnByValue: true }, 4000);
-            landed = String(ev?.result?.result?.value || '') === host;
-          }
-          if (landed && csrf) break;
-          await new Promise(r => setTimeout(r, 400));
-        }
-        if (!landed) return { ok: false, needsLogin: true };
+        const failure = await openMarketPage(page, origin + '/ai/skills', '官方市场', signal,
+          { ready: () => !!csrf, now: this.now });
+        if (failure) return failure;
       } finally { page.off(onEvent); }
-      const ev = await page.send('Runtime.evaluate', { expression: pageScript(plan, csrf), awaitPromise: true, returnByValue: true }, 20000);
-      const text = String(ev?.result?.result?.value || '');
-      let parsed = null; try { parsed = JSON.parse(text); } catch { parsed = null; }
-      if (!parsed || parsed.host !== host) return { ok: false, needsLogin: true };
-      return { ok: true, text };
+      return visit(async plan => {
+        if (signal?.aborted || page.closed) return { ok: false, error: '已停止同步' };
+        const ev = await page.send('Runtime.evaluate', { expression: pageScript(plan, csrf), awaitPromise: true, returnByValue: true }, 20000);
+        if (signal?.aborted || page.closed) return { ok: false, aborted: true };
+        const text = String(ev?.result?.result?.value || '');
+        let parsed = null; try { parsed = JSON.parse(text); } catch { parsed = null; }
+        if (ev?.closed || ev?.timeout || ev?.error || !parsed) return networkError('官方市场');
+        if (parsed.host !== host) return pageFailure('官方市场', origin, parsed.host);
+        if (!Array.isArray(parsed.results)) return networkError('官方市场');
+        if (parsed.results.every(r => r?.error && (!r.status || r.status >= 500))) return networkError('官方市场');
+        return { ok: true, text };
+      });
     });
   }
 
@@ -326,6 +331,16 @@ function nodeRunEnv(env = process.env, dir = null) {
 /** 第一个有 node.exe 的目录（给 nodeRunEnv 用）。 */
 function firstNodeDir(env = process.env) { return nodeDirs(env)[0] || ''; }
 
+// 公司内网免代理（2026-12-22 用户反馈 504）：见 core/company-network-env.js 的 withNpmNoProxy。
+const { npmrcNoProxy, withNpmNoProxy: withCompanyNoProxy } = require('../company-network-env');
+// 代理或源服务器暂时不通（E502/E503/E504）：给人话，并自动再试一次。
+function gatewayFailure(r) {
+  if (!r || r.code === 0) return '';
+  const text = [r.err, r.out].filter(Boolean).join('\n');
+  return /\bE50[234]\b/.test(text) ? (/\bE50[234]\b/.exec(text)[0]) : /\b50[234]\b[^\n]{0,40}(?:Gateway|Service Unavailable)/i.test(text) ? 'E' + /\b(50[234])\b/.exec(text)[1] : '';
+}
+const gatewayMessage = code => `组件源暂时连不上（${code}：代理或源服务器没有响应，已自动重试一次）。若电脑上给 npm 配了外网代理，请确认公司内网地址不走代理，或稍后再试`;
+
 /** Windows 上 .cmd 要经 cmd.exe 跑：参数全是白名单拼出来的，再挡一遍特殊字符。input 非空时标准输入可写（runCmd 写入后关闭），否则不给输入。 */
 function launch(command, args, { env = process.env, spawnImpl = spawn, platform = process.platform, input = null } = {}) {
   if (/[\r\n"`$;&|<>%!?^]/.test(command)) throw new Error('命令路径包含不允许的字符');
@@ -426,6 +441,8 @@ function installWriteDenied(result) {
 }
 function setupError(result) {
   const { err, code } = result;
+  const gw = gatewayFailure(result);
+  if (gw) return '官方市场组件没装上：' + gatewayMessage(gw);
   const { text, reason } = npmFailure(result);
   let message;
   switch (reason) {
@@ -463,6 +480,8 @@ function setupError(result) {
 }
 
 function agcFailure(r, args, command) {
+  const gw = gatewayFailure(r);
+  if (gw) return gatewayMessage(gw);
   return askReason(r, args, command) ||
           (/\b(?:login|auth|401|403)\b|登录|授权超时|打开后授权/i.test([r.err, r.out].join(' ')) ? '官方市场要先登录：在命令行运行 agentcenter auth login 登录一次' : (shortReason(r.err || r.out) || `退出码 ${r.code}`));
 }
@@ -484,6 +503,25 @@ class AgcInstaller {
     this.refreshNodeDirs = o.refreshNodeDirs || (async () => { try { await require('../harness-locator').get().refreshRegistry({ force: true }); } catch { /* 读不到就按已知目录找 */ } });
     this.fs = o.fs || fs;
     this.log = o.log || (() => {});
+    this.compatEnv = o.compatEnv || (() => compat.probeEnv());
+    this.netEnv = o.netEnv || (env => withCompanyNoProxy(env, { homeDir: this.homeDir, domain: this.domainFn(), fsImpl: this.fs }));
+  }
+  // 起 npm / agentcenter 子进程的环境：补 Node 目录、用系统证书、并入公司内网免代理表。
+  childEnv() { return this.netEnv({ ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }); }
+  // 代理或源服务器回 E502/E503/E504 时自动再试一次（只一次，不改参数）。
+  async runRetry(cmd, args, opts) {
+    const r = await this.run(cmd, args, opts);
+    const gw = gatewayFailure(r);
+    if (!gw || opts?.isCancelled?.()) return r;
+    this.log(`官方市场命令遇到 ${gw}，自动重试一次`);
+    opts?.onRetry?.(gw);
+    return this.run(cmd, args, opts);
+  }
+  // 官方技能装完后，每个落盘目录就地适配一次（先全部复制完再改，免得拿改过的正文去比对版本）
+  adaptInstalled(id, installed, present) {
+    const dirs = installed.map(x => present.find(t => t.id === x.target)?.dir).filter(Boolean).map(d => path.join(d, id));
+    const summary = dirs.length ? compat.rewriteInstalled(dirs, this.compatEnv(), { fsImpl: this.fs, log: this.log }) : null;
+    return summary ? { compat: summary } : {};
   }
   present() { return !!this.find(); }
 
@@ -493,7 +531,7 @@ class AgcInstaller {
     const cmd = this.find();
     if (!cmd) throw new Error('找不到官方市场组件，请重新安装');
     this.loginPending = this.run(cmd, ['auth', 'login'], {
-      env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: 90000,
+      env: this.childEnv(), timeoutMs: 90000,
     }).then(result => {
       if (result.code !== 0 || /授权超时|登录失败|授权失败/i.test(result.err + result.out)) throw new Error('登录未完成，请检查网络并在浏览器中完成授权');
       return { completed: true };
@@ -517,7 +555,7 @@ class AgcInstaller {
     local.NPM_CONFIG_PREFIX = this.userPrefix;
     this.fs.mkdirSync(this.userPrefix, { recursive: true });
     this.fs.writeFileSync(this.readyFile, 'pending');
-    const result = await this.run(npm, args, { env: local, timeoutMs });
+    const result = await this.runRetry(npm, args, { env: local, timeoutMs });
     if (result.code === 0 && this.userCommand(true)) this.fs.writeFileSync(this.readyFile, 'ready');
     return result;
   }
@@ -534,9 +572,9 @@ class AgcInstaller {
     const npm = this.findNpm();
     if (!npm) return { ok: false, error: NO_NODE_MSG };
     let args; try { args = npmInstallArgs(this.domainFn()); } catch (e) { return { ok: false, error: e.message }; }
-    const env = { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' };
+    const env = this.childEnv();
     const start = Date.now();
-    let r = await this.run(npm, args, { env, timeoutMs: NPM_TIMEOUT_MS });
+    let r = await this.runRetry(npm, args, { env, timeoutMs: NPM_TIMEOUT_MS });
     const remaining = NPM_TIMEOUT_MS - (Date.now() - start);
     if (r.code > 0 && remaining > 0 && this.userPrefix && !/[\r\n"\x60$;&|<>%!?^]/.test(this.userPrefix) && installWriteDenied(r)) {
       this.log('官方市场组件写入受限，改用当前用户的 Hub 目录');
@@ -569,7 +607,7 @@ class AgcInstaller {
       try {
         task?.begin('正在下载官方技能', 60);
         const args = ['skill', 'add', id, '--client', 'claudecode', '--path', staging, '-f'];
-        const result = await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, timeoutMs: AGC_TIMEOUT_MS, onAuthWait });
+        const result = await this.runRetry(agc, args, { env: this.childEnv(), timeoutMs: AGC_TIMEOUT_MS, onAuthWait, isCancelled: () => !!task?.cancelled });
         const installed = [], skipped = [];
         const error = result.code === 0 ? '' : agcFailure(result, args, 'agentcenter');
         for (const dest of copies) {
@@ -578,7 +616,7 @@ class AgcInstaller {
           if (copied === true) installed.push({ target: dest.id });
           else skipped.push({ target: dest.id, reason: copied });
         }
-        return { ok: installed.length > 0, installed, skipped };
+        return { ok: installed.length > 0, installed, skipped, ...this.adaptInstalled(id, installed, present) };
       } finally {
         try { this.fs.rmSync(staging, { recursive: true, force: true }); }
         catch { this.log('隔离下载目录暂未清理，请检查临时目录权限'); }
@@ -596,7 +634,7 @@ class AgcInstaller {
       const label = c.target === 'claude' ? 'Claude Code' : 'CodeAgent';
       task?.begin(kind === 'cli' ? '正在下载并安装命令行工具' : '正在为 ' + label + ' 下载并写入配置', kind === 'cli' ? 300 : 60);
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
-      const r = kind === 'cli' && cliRun ? cliRun : await this.run(agc, args, { env: { ...nodeRunEnv(this.env, this.nodeDir), NODE_USE_SYSTEM_CA: '1' }, onAuthWait, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
+      const r = kind === 'cli' && cliRun ? cliRun : await this.runRetry(agc, args, { env: this.childEnv(), onAuthWait, isCancelled: () => !!task?.cancelled, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
       if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
         task?.progress('正在核对 ' + label + ' 安装结果', 5);
@@ -616,6 +654,10 @@ class AgcInstaller {
         }
       }
     }
+    if (kind === 'skill') for (const x of installed) {
+      const dir = present.find(t => t.id === x.target)?.dir;
+      try { if (dir) compat.dropStaleBackups(path.join(dir, id), this.fs); } catch { this.log('上一版的改写备份没清掉'); }
+    }
     if (kind === 'skill' && copies.length) {
       const codeagent = installed.some(x => x.target === 'codeagent') && present.find(t => t.id === 'codeagent');
       const source = claudeOk && this.homeDir ? path.join(this.homeDir, '.claude', 'skills') : codeagent?.dir;
@@ -627,7 +669,7 @@ class AgcInstaller {
       }
     }
     this.log(`官方市场安装 ${kind}:${id} 成功 ${installed.length} 跳过 ${skipped.length}`);
-    return { ok: installed.length > 0, installed, skipped };
+    return { ok: installed.length > 0, installed, skipped, ...(kind === 'skill' ? this.adaptInstalled(id, installed, present) : {}) };
   }
 
   copyToAgents(id, agentsDir, sourceDir) {
@@ -642,7 +684,7 @@ class AgcInstaller {
       if (!skillEntry(this.fs, from)) return '官方命令行没有写入有效技能文件，请重新扫描';
       if (this.fs.existsSync(to)) {
         if (!skillEntry(this.fs, to)) return '共享技能目录已有同名内容，未覆盖，请检查 SKILL.md';
-        if (!this.fs.readFileSync(path.join(from, 'SKILL.md')).equals(this.fs.readFileSync(path.join(to, 'SKILL.md')))) return '共享目录已有不同版本，已保留原文件，请先检查';
+        if (!compat.sameOriginal(from, to, this.fs)) return '共享目录已有不同版本，已保留原文件，请先检查';
         return true;
       }
       this.fs.mkdirSync(agentsDir, { recursive: true });
@@ -661,4 +703,4 @@ class AgcInstaller {
   }
 }
 
-module.exports = { AgentCenterCloud, AgcInstaller, marketOrigin, buildPlan, pageScript, toItem, normStats, cleanQuery, npmInstallArgs, findExe, findAgc, findNpm, nodeDirs, nodeRunEnv, launch, runCmd, SCENE_QUERIES, CACHE_FILE };
+module.exports = { AgentCenterCloud, AgcInstaller, marketOrigin, buildPlan, pageScript, toItem, normStats, cleanQuery, npmInstallArgs, findExe, findAgc, findNpm, nodeDirs, nodeRunEnv, launch, runCmd, SCENE_QUERIES, CACHE_FILE, npmrcNoProxy, withCompanyNoProxy, gatewayFailure };

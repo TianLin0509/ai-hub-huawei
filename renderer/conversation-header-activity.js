@@ -23,7 +23,8 @@ function syncHeaderActivities(container, responseCards) {
     if (seen.has(card)) continue;
     const group = responseCards(card);
     group.forEach(c => seen.add(c));
-    const host = group[0];
+    // 收进「阶段汇报」的卡不显示，活动记录挂到这一组里第一张看得见的卡上。
+    const host = group.find(c => !c.classList.contains('stage-rolled')) || group[0];
     const disclosure = host.querySelector('.conversation-header-activity');
     if (!disclosure) continue;
     const panel = disclosure.querySelector('.conversation-header-activity-panel');

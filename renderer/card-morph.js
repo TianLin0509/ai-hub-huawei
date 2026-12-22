@@ -15,12 +15,14 @@ const STICKY_WHILE_STREAMING = ['st-typing'];
 const STICKY_FOLD = ['body-foldable', 'folded'];
 // 清爽卡片视图挂上的 cp- 类与 data-cp- 属性（思考折叠 cp-folded、展开 cp-think-open、标签 data-cp-label 等）：渲染器从不产出，
 // 对齐时保留，否则流式期间每次更新都被抹掉、思考块反复展开收起（#2654）。经典视图卡片里没有这些，行为不变。
+// 收进「阶段汇报」的卡和段（renderer/card-stage-rollup.js）：对齐时保留，否则流式时每次更新都先露出来再收回去。
+const STICKY_ROLLED = ['stage-rolled'];
 const cleanClasses = target => (target.getAttribute('class') || '').split(/\s+/).filter(name => name.startsWith('cp-'));
 const isCleanAttr = name => name.startsWith('data-cp-');
 function classValue(target, source) {
   const value = source.getAttribute('class');
   if (!target.classList) return value;
-  const sticky = [...(source.hasAttribute('data-stream-typer') ? STICKY_WHILE_STREAMING : []), ...(source.classList?.contains('turn-body') ? STICKY_FOLD : []), ...cleanClasses(target)];
+  const sticky = [...(source.hasAttribute('data-stream-typer') ? STICKY_WHILE_STREAMING : []), ...(source.classList?.contains('turn-body') ? STICKY_FOLD : []), ...STICKY_ROLLED, ...cleanClasses(target)];
   if (!sticky.length) return value;
   const keep = sticky.filter(name => target.classList.contains(name) && !source.classList.contains(name));
   return keep.length ? [value || '', ...keep].join(' ').trim() : value;

@@ -749,7 +749,7 @@ function docsFromTurns(turns, title, provider) {
     // <system-reminder>、群聊脚手架这些当成 user 消息写进 transcript，搜索命中
     // 它们纯属噪声（用户 2026-08-28 反馈：搜「梦境」命中的是注入的 AGENTS.md 正文）。
     // 复用卡片视图那套判定，保证「搜到的」和「看到的」是同一份文本。
-    const text = isUser ? searchableUserText(turn.text) : String(turn.text);
+    const text = isUser ? searchableUserText(turn.text) : require('./brief-detail-split').stripDetailMarkers(turn.text);
     if (!text) return;
     const eventId = String(turn.id || `${turn.role || 'turn'}-${ordinal}`);
     // Parsers that know source line numbers order text by its last source line.
@@ -1148,7 +1148,7 @@ function parseMeetingDescriptor(descriptor, maps, options = {}) {
       id: eventId, eventId,
       scope: role, role,
       speaker: role === 'user' ? '我' : (speakers.get(String(turn.sid)) || 'AI 成员'),
-      text: String(turn.text),
+      text: role === 'user' ? String(turn.text) : require('./brief-detail-split').stripDetailMarkers(turn.text),
       ordinal: Number.isFinite(Number(turn.idx)) ? Number(turn.idx) : docs.length,
       timestamp: Number(turn.ts) || 0,
     });

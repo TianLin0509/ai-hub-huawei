@@ -2,7 +2,9 @@
 // Shared by the sidebar and assistant: runtime truth and attention are Hub-owned.
 const {isGroupChatMemberRunning,GC_WORKING_FRESH_MS}=require('./groupchat-running-state');
 const {sessionHasCompletedUnread}=require('./session-attention-state');
-const {sessionRuntimeIssue}=require('./session-runtime-issue');
+const {sessionRuntimeIssue,runtimeIssueRevision}=require('./session-runtime-issue');
+const {replyAttention,quietUntil,externalDecision}=require('./reply-attention');
+const {backgroundOf,timerOf,quotaOf,staleTaskCount}=require('./session-activity');
 const {compareLatestActivityDesc,latestActivityTime,positiveTimestamp}=require('./session-recency');
 const {RUNTIME_WAITING,RUNTIME_DORMANT,RUNTIME_UNKNOWN,getSessionRuntimeTruth,sessionRuntimeIsActive}=require('./session-runtime-truth');
 
@@ -73,6 +75,12 @@ const unfinishedKey = session => {
   const mark = session.unfinishedTurn;
   return mark ? `${Number(mark.lastAt) || 0}:${mark.acknowledged ? 1 : 0}` : '';
 };
+const replyTimeKey = (session, now) => {
+  const qAt = quietUntil(session);
+  const qPass = qAt > 0 && now >= qAt ? 1 : 0;
+  const ext = externalDecision(session) ? 1 : 0;
+  return `${session.replyTier || ''}:${Number(session.replyTierAt) || 0}:${session.replyEverPinned ? 1 : 0}:${qPass}:${ext}`;
+};
 function createSidebarClassifier() {
   const cached = createSessionProjectionCache();
   const dormant = new WeakMap();
@@ -83,33 +91,42 @@ function createSidebarClassifier() {
     if (session.status === 'dormant') {
       // Dormancy is a hard runtime override in every provider: runtime payload,
       // heartbeat and expiry cannot affect this classification. Only native
-      // backend detection, attention/unread and resume-pending are still read.
+      // backend detection, attention/unread, reply-tier and resume-pending are still read.
       // Avoid traversing a whole native snapshot for thousands of closed rows.
       const previous = dormant.get(session);
+      const rKey = replyTimeKey(session, now);
       if (previous && previous.resume === session._resumePending && previous.backend === session.runtimeBackend
           && previous.agent === session.agentRuntime && previous.kind === session.kind && previous.native === !!session.nativeRuntime
           && previous.attention === session.attentionState && previous.input === session.needsUserInput && previous.reply === session.replyReady
           && previous.waiting === session.isWaiting && previous.reason === session.waitingReason && previous.unread === session.unreadCount
-          && previous.unfinished === unfinishedKey(session)) return previous.result;
+          && previous.unfinished === unfinishedKey(session) && previous.replyKey === rKey) return previous.result;
       const result = sidebarItemClassification(session, { now, sessionMap, groupMemberIds });
       dormant.set(session, { resume: session._resumePending, backend: session.runtimeBackend, agent: session.agentRuntime, kind: session.kind,
         native: !!session.nativeRuntime, attention: session.attentionState, input: session.needsUserInput, reply: session.replyReady,
-        waiting: session.isWaiting, reason: session.waitingReason, unread: session.unreadCount, unfinished: unfinishedKey(session), result });
+        waiting: session.isWaiting, reason: session.waitingReason, unread: session.unreadCount, unfinished: unfinishedKey(session), replyKey: rKey, result });
       return result;
     }
     const expiry = Number(session.runtimeTruth?.expiresAt) || 0;
     const heartbeat = Number(session._gcWorkingLastTs);
+    const nowMs = Number(now) || Date.now();
     // Preserve exact > expiry and inclusive [heartbeat, heartbeat + 8s] rules,
-    // including clock rollback and a heartbeat timestamp in the future.
-    const timeKey = (expiry && (Number(now) || Date.now()) > expiry ? 1 : 0)
-      | (Number.isFinite(heartbeat) && now >= heartbeat && now <= heartbeat + GC_WORKING_FRESH_MS ? 2 : 0)
+    // plus quota/self-heal flip revision, 30m quiet upgrade, 6h stale bg, and timer grace boundary.
+    const bits = (expiry && nowMs > expiry ? 1 : 0)
+      | (Number.isFinite(heartbeat) && nowMs >= heartbeat && nowMs <= heartbeat + GC_WORKING_FRESH_MS ? 2 : 0)
       | (groupMemberIds.has(session.id) ? 4 : 0);
-    return cached(session, input => sidebarItemClassification(input, { now, sessionMap, groupMemberIds }), timeKey);
+    const timer = timerOf(session, nowMs);
+    const autoSwResets = Number(session.claudeAutoSwitch?.resetsAt) || 0;
+    const autoSwExp = autoSwResets > 0 && nowMs >= autoSwResets + 600_000 ? 1 : 0;
+    const timeKey = `${bits}:${runtimeIssueRevision(nowMs)}:${replyTimeKey(session, nowMs)}:${staleTaskCount(session, nowMs)}:${timer ? timer.at || 1 : 0}:${autoSwExp}`;
+    return cached(session, input => sidebarItemClassification(input, { now: nowMs, sessionMap, groupMemberIds }), timeKey);
   };
 }
-function getMeetingUnreadMemberIds(meeting, sessions = new Map()) {
-  return new Set((meeting?.subSessions || []).filter(sid =>
-    (meeting.unreadAnswered instanceof Set && meeting.unreadAnswered.has(sid)) || sessionHasCompletedUnread(sessions.get(sid))));
+function getMeetingUnreadMemberIds(meeting, sessions = new Map(), now = Date.now()) {
+  return new Set((meeting?.subSessions || []).filter(sid => {
+    const s = sessions.get(sid);
+    if (s && sessionHasCompletedUnread(s) && replyAttention(s, { now }) === 'quiet') return false;
+    return (meeting.unreadAnswered instanceof Set && meeting.unreadAnswered.has(sid)) || sessionHasCompletedUnread(s);
+  }));
 }
 
 function isPinnedToBottom(item) {
@@ -145,9 +162,13 @@ function sortByLatestActivityDesc(items) {
     .map(entry => entry.item);
 }
 
-function sidebarItemHasUnread(item, sessionMap) {
-  if (!item._isMeeting) return sessionHasCompletedUnread(item);
-  return getMeetingUnreadMemberIds(item._meeting, sessionMap).size > 0 || item.unreadAnsweredSize > 0;
+function sidebarItemHasUnread(item, sessionMap, { now = Date.now(), truth } = {}) {
+  if (!item) return false;
+  if (!item._isMeeting) {
+    if (!sessionHasCompletedUnread(item)) return false;
+    return replyAttention(item, { now, truth }) !== 'quiet';
+  }
+  return getMeetingUnreadMemberIds(item._meeting, sessionMap, now).size > 0 || item.unreadAnsweredSize > 0;
 }
 
 function isSidebarMemberWorking(session, now = Date.now()) {
@@ -162,11 +183,21 @@ function sidebarItemClassification(s, {now=Date.now(),sessionMap=new Map(),group
   const meeting=s._isMeeting?_meetingRuntimeAggregate(s._meeting,sessionMap,now):null;
   const dormant=meeting?s.status==='dormant':truth.state===RUNTIME_DORMANT;
   const waiting=meeting?meeting.waiting:truth.state===RUNTIME_WAITING;
-  const error=meeting?meeting.failed:!!sessionRuntimeIssue(s,truth);
+  const error=meeting?meeting.failed:!!sessionRuntimeIssue(s,truth,{now});
   const working=s._resumePending||(meeting?meeting.running:(s.meetingId||groupMemberIds.has(s.id))?isSidebarMemberWorking(s,now):sessionRuntimeIsActive(s,{now}));
-  const unread=sidebarItemHasUnread(s,sessionMap);
-  const state=error?'error':meeting&&working?'run':waiting?'wait':working?'run':unread?'unread':dormant?'dorm':truth?.state === RUNTIME_UNKNOWN?'unknown':'idle';
-  return {state,dormant,waiting,error,working,unread};
+  const rawUnread=!s._isMeeting&&sessionHasCompletedUnread(s);
+  const replyLevel=rawUnread?replyAttention(s,{now,truth}):null;
+  const unread=s._isMeeting?sidebarItemHasUnread(s,sessionMap):rawUnread&&replyLevel!=='quiet';
+  const quota=!s._isMeeting&&!dormant&&!error&&!working&&!waiting?quotaOf(s,truth,now):null;
+  const bgRaw=!s._isMeeting&&!dormant&&!error&&!waiting&&!quota?backgroundOf(s,truth,now):null;
+  // 终端后台任务（claude-background-tasks）或阻塞在 TaskOutput/Monitor 工具上时，优先标为「等后台」；
+  // 其余后台任务仅在前台不在活跃输出（!working）时显示「等后台」，避免盖住正在写正文的新回合。
+  const bgOverridesRun=!!bgRaw&&(bgRaw.source==='pty-background-tasks'||bgRaw.source==='codeagent-lite-watch'||bgRaw.source==='channel-tool');
+  const bg=bgRaw&&(bgOverridesRun||!working)?bgRaw:null;
+  const timer=!s._isMeeting&&!dormant&&!error&&!waiting&&!working&&!bg&&!quota&&!unread?timerOf(s,now):null;
+  const state=error?'error':quota?'quota':meeting&&working?'run':waiting?'wait':bg?'bg':working?'run':unread?'unread':timer?'timer':dormant?'dorm':truth?.state === RUNTIME_UNKNOWN?'unknown':'idle';
+  const activity=state==='quota'?quota:state==='bg'?bg:state==='timer'?timer:null;
+  return {state,dormant,waiting,error,working:working&&state!=='bg',unread,replyLevel,activity};
 }
 
 // `classify` lets one render reuse a classification it already computed for the
@@ -179,10 +210,10 @@ function partitionSidebarSessions(items, { now = Date.now(), sessionMap = new Ma
     const fresh = now - latestActivityTime(s, now) < 86400000;
     states.set(s.id,state);
     if (error) failed.push(s);
-    else if (s.pinned && (waiting || working)) (waiting ? respond : running).push(s);
+    else if (s.pinned && (waiting || working || state === 'bg')) (waiting ? respond : running).push(s);
     else if (unread) completed.push(s);
     else if (waiting) respond.push(s);
-    else if (working) running.push(s);
+    else if (working || state === 'bg') running.push(s);
     else if (s.pinned) pinned.push(s);
     else if (dormant) archive.push(s);
     else if (fresh) today.push(s);
@@ -200,8 +231,8 @@ function _meetingRuntimeAggregate(meeting, sessionMap, now = Date.now()) {
     waiting: truths.some(item => item.truth.state === RUNTIME_WAITING),
     running: meeting && !meeting.groupChat && meeting.status === 'running'
       || truths.some(item => isSidebarMemberWorking(item.session, now)),
-    disconnected: truths.some(item => sessionRuntimeIssue(item.session, item.truth)?.label === '连接异常'),
-    failed: truths.some(item => !!sessionRuntimeIssue(item.session, item.truth)),
+    disconnected: truths.some(item => sessionRuntimeIssue(item.session, item.truth, { now })?.label === '连接异常'),
+    failed: truths.some(item => !!sessionRuntimeIssue(item.session, item.truth, { now })),
     truths,
   };
 }
@@ -225,7 +256,7 @@ function buildSidebarView(parts, { now = Date.now(), days = 1, pinnedOnly = fals
     if ((pinnedOnly && !item.pinned) || (excludePinned && item.pinned)) continue;
     const state = parts.states.get(item.id);
     if (state === 'error') failed.push(item);
-    else if (state === 'run' || state === 'wait') active.push(item);
+    else if (state === 'run' || state === 'wait' || state === 'bg') active.push(item);
     else if (isArchived) (isArchived(item, state, !!hasUnread(item, sessionMap)) ? archive : today).push(item);
     else if (item.pinned || hasUnread(item, sessionMap) || now - latestActivityTime(item, now) < (days === 3 ? 3 : 1) * 86400000) today.push(item);
     else archive.push(item);

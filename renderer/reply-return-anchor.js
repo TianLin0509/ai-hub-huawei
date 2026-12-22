@@ -8,7 +8,7 @@
 const JUMP_LABEL = '↓ 跳到最新';
 
 function replyStartCard(element) {
-  const cards = [...element.querySelectorAll(':scope > .turn-card')].filter(card => !card.hidden);
+  const cards = [...element.querySelectorAll(':scope > .turn-card')].filter(card => !card.hidden && !card.classList?.contains('stage-rolled'));
   let i = cards.length - 1;
   while (i >= 0 && !cards[i].classList.contains('user')) i--;
   return cards[i + 1] || null;

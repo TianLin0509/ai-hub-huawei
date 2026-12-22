@@ -1,13 +1,13 @@
 'use strict';
 const {createSessionProjectionCache,sidebarItemClassification,sidebarItemHasUnread}=require('../session-sidebar-state');
 const {nativeId}=require('./live-history');
-const LABELS={wait:'等你响应',error:'运行异常',run:'运行中',unread:'未读',dorm:'休眠',idle:'就绪',unknown:'状态未知'};
+const LABELS={wait:'等你响应',error:'运行异常',run:'运行中',bg:'等后台',timer:'定时待唤醒',quota:'等额度',unread:'未读',dorm:'休眠',idle:'就绪',unknown:'状态未知'};
 function sessionHubState(s,sessionMap,now,isOpen=s.isOpen,classify=null){
    if(isOpen&&s.sidebarView&&s.sidebarView.nativeSessionId===nativeId(s))return s.sidebarView.hubState;
    const state=isOpen?(classify?classify(s):sidebarItemClassification(s,{now,sessionMap})).state:'unknown';
    return {source:'Hub 侧栏共用的运行状态与未读规则',state,label:LABELS[state],
-     isActive:isOpen?(state==='run'||state==='wait'):null,
-     group:isOpen?(state==='run'||state==='wait'?'active':state==='error'?'failed':'inactive'):'history',
+     isActive:isOpen?(state==='run'||state==='bg'||state==='wait'):null,
+     group:isOpen?(state==='run'||state==='bg'||state==='wait'?'active':state==='error'?'failed':'inactive'):'history',
      hasUnread:isOpen?(classify?classify(s).unread:sidebarItemHasUnread(s,sessionMap)):null,
      unreadCount:isOpen?Math.max(0,Number(s.unreadCount)||0):null,
      needsUserInput:isOpen?state==='wait':null,

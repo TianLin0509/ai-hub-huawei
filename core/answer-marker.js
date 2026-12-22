@@ -12,4 +12,15 @@ function isPinnedAnswer(text) {
   return text.slice(0, 400).replace(LEAD, '').startsWith(PIN);
 }
 
-module.exports = { isPinnedAnswer, PIN };
+// 回复提醒分档用：开头若干个非空行里是否出现以 📌 起头的一行（容忍引用、标题、加粗、列表前缀）。
+// 与 isPinnedAnswer 共用 PIN 标记；isPinnedAnswer 本身仍严格用于卡片正文/过程段分流。
+const LEAD_LOOSE = /^[\s>#*_\-]*/;
+function hasPinnedLead(text, { scanLines = 5 } = {}) {
+  if (typeof text !== 'string' || !text) return false;
+  if (isPinnedAnswer(text)) return true;
+  const limit = Math.max(1, Number(scanLines) || 5);
+  const lines = text.replace(/\r\n/g, '\n').split('\n').filter(line => line.trim()).slice(0, limit);
+  return lines.some(line => line.replace(LEAD_LOOSE, '').startsWith(PIN));
+}
+
+module.exports = { isPinnedAnswer, hasPinnedLead, PIN };

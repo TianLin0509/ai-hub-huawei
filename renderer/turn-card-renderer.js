@@ -564,7 +564,7 @@ function patchTurnCardInPlace(existing, newCard, sessionId) {
       _preProcessTurnCard(newCard, sessionId);
       // 旧卡里由别处挂进来、新卡里没有的节点（标题栏的「工作中」转圈、模型负载标）留在原处不参与对齐（复审 P1）。
       morphStats = require('./card-morph').morphCardChildren(existing, newCard,
-        node => node.nodeType === 1 && (node.classList?.contains('streaming-indicator') || node.classList?.contains('turn-model-load') || node.classList?.contains('body-fold-toggle')));
+        node => node.nodeType === 1 && (node.classList?.contains('streaming-indicator') || node.classList?.contains('turn-model-load') || node.classList?.contains('body-fold-toggle') || node.classList?.contains('stage-rollup')));
       morphed = true;
       if (newCard.__hubNetworkPending) {
         const body = existing.querySelector('.turn-body');
@@ -792,7 +792,7 @@ function renderTurnCardContent(turn, context = {}) {
     : escapeHtml(noticeFold?.summary || '');
   const noUpdate = !isUser && require('../core/team-silent-reply').isNoUpdateReply(turn.text);
   const cls = (isUser ? 'turn-card user' : 'turn-card assistant') + (turn.inherited ? ' inherited' : '') + (noticeFold ? ' team-notice' : '') + (noUpdate ? ' no-update' : '');
-  const who = peerFold ? peerFold.from : teamSender ? teamSender.label : teamFold?.kind === 'kickoff' ? '负责人' : isUser ? '用户' : (turn.model || (turn.source==='antigravity-cli' ? 'Antigravity' : turn.source==='acp' ? require('../core/ai-kinds').getKindLabel(turn.kind) : turn.kind) || 'Claude');
+  const who = peerFold ? peerFold.from : teamSender ? teamSender.label : teamFold?.kind === 'kickoff' ? '负责人' : teamFold?.kind === 'system' ? 'Hub' : isUser ? '用户' : (turn.model || (turn.source==='antigravity-cli' ? 'Antigravity' : turn.source==='acp' ? require('../core/ai-kinds').getKindLabel(turn.kind) : turn.kind) || 'Claude');
   const ts = turn.ts ? formatAbsoluteTime(turn.ts) : '';
   // 回答旁的 Agent 标识（2026-11-19 J 席）：名字写的是模型，这里补「哪个程序在答」；名字里已经写了就不重复。
   const agentLabel = !isUser && !turn.assistantIdentity ? require('../core/ai-kinds').getAgentLabel(turn.agentKind || turn.kind) : '';
@@ -839,7 +839,8 @@ function renderTurnCardContent(turn, context = {}) {
   const sourceTags = html => turn.assistantSourceMarks ? require('./assistant-source-marks').tagSourceMarks(html, escapeHtml) : html;
   // 每段「复制 ▾」：Markdown 原文按「会话|回合」登记（流式覆盖同一条）；出处编号在卡片上是按钮、「复制」不带，Markdown 同样去掉。
   const copyOpts = { copySlot: context.sessionId && turn.id ? `${context.sessionId}|${turn.id}` : '',
-    copyTransform: turn.assistantSourceMarks ? require('./reply-copy-menu').stripSourceMarks : null };
+    copyTransform: turn.assistantSourceMarks ? require('./reply-copy-menu').stripSourceMarks : null,
+    briefFold: isUser || isProgress ? null : briefFoldState(turn, context.sessionId) };
   const body = sourceTags(isProgress && !emptyNative ? require('./conversation-message-view').renderProgressRow(turn,
     {escapeHtml,renderMarkdown:renderMarkdownPreservingLocalPaths,foldLong:false,actions:renderCardActions(turn, context)})
     : emptyNative ? `<span class="turn-native-outcome">${escapeHtml(emptyNative)}</span>${versionSlot}`
@@ -1170,6 +1171,13 @@ listen('click', (e) => {
     void bridgeThreads.act(bridgeAction);
     return;
   }
+  // 精要折叠：「以后都展开」/「恢复折叠」就地切换，页面上的长回答一起跟着变（按钮在 summary 里，不触发这一条的展开收起）。
+  const always = e.target.closest && e.target.closest('[data-action="brief-fold-always-open"], [data-action="brief-fold-restore"]');
+  if (always) {
+    e.preventDefault(); e.stopPropagation();
+    setBriefFoldAlwaysOpen(always.dataset.action === 'brief-fold-always-open');
+    return;
+  }
   const btn = e.target.closest && e.target.closest('[data-action="body-expand"], [data-action="body-collapse"]');
   if (!btn) return;
   const card = btn.closest('.turn-card');
@@ -1188,6 +1196,31 @@ listen('click', (e) => {
     btn.dataset.action = 'body-expand';
     btn.textContent = '▾ 展开全文';
   }
+});
+
+function setBriefFoldAlwaysOpen(open) {
+  try { if (open) win.localStorage?.setItem(BRIEF_ALWAYS_OPEN_KEY, '1'); else win.localStorage?.removeItem(BRIEF_ALWAYS_OPEN_KEY); } catch {}
+  const tr = text => { try { return require('../core/i18n').translate(text); } catch { return text; } };
+  // 换了总开关就从头算：以前单条展开、收起的记录作废，之后再单独点的照常记住。
+  require('./message-disclosure-state').forgetBriefDetails();
+  for (const details of root.querySelectorAll('details.brief-detail')) {
+    details.open = open;
+    if (open) details.dataset.alwaysOpen = '1'; else delete details.dataset.alwaysOpen;
+    const button = details.querySelector(':scope > summary .brief-always');
+    if (!button) continue;
+    button.dataset.action = open ? 'brief-fold-restore' : 'brief-fold-always-open';
+    button.textContent = tr(open ? '恢复折叠' : '以后都展开');
+    button.title = tr(open ? '长回答重新先给精要、详情折起' : '以后长回答都整段展开，不再折起详情');
+  }
+}
+
+// 「以后都展开」放在 summary 里，键盘回车、空格要触发它自己，不能变成展开收起。
+listen('keydown', e => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const always = e.target.closest?.('.brief-always');
+  if (!always) return;
+  e.preventDefault(); e.stopPropagation();
+  setBriefFoldAlwaysOpen(always.dataset.action === 'brief-fold-always-open');
 });
 
 // === Spec 4 · 工具返回预览 (postProcessToolResults) ===
@@ -1436,6 +1469,44 @@ function sessionLooksRunning(session) {
   const last = Math.max(Number(session.lastOutputAt) || 0, Number(session.nativeFeedback?.receivedAt) || 0, Number(session.lastActivityAt) || 0);
   return Number.isFinite(last) && last > 0 && Date.now() - last < 8000;
 }
+// 精要折叠（renderer/conversation-message-view.js renderBriefFold）要知道的回合状态。
+// 看着它写完的回答（渲染时还在输出）本次运行里不再自动折起，免得当面收起；写了分界标记的照常折。
+// 编号之外再按开头 120 字记一份：写完后临时编号会换成正式编号，还是同一条。切到别的会话再回来算重新打开，照常折。
+const _briefWatched = new Map(); // 会话 → Set
+const _briefLeft = new Map(); // 离开的会话 → 当时正看着写完的那几条
+let _briefActive = null;
+const BRIEF_ENDED = new Set(['end_turn', 'stop', 'stop_sequence', 'completed', 'complete', 'task_complete', 'success', 'failed', 'interrupted', 'cancelled', 'error', 'max_tokens']);
+// 没写完的：一律不折，已收到的内容全部露出来。Codex 的结局有时只在 deliveryContext 里。
+const BRIEF_BROKEN = new Set(['interrupted', 'cancelled', 'aborted', 'turn_aborted', 'failed', 'error', 'task_error', 'max_tokens']);
+function briefLive(turn, sessionId) { return !BRIEF_ENDED.has(turn?.stopReason) && !BRIEF_ENDED.has(turn?.deliveryContext?.stopReason) && turn?.nativeOutcome !== 'completed' && liveEmptyTurn(turn, sessionId); }
+const BRIEF_ALWAYS_OPEN_KEY = 'hub.cardBriefFold.alwaysOpen';
+function briefFoldAlwaysOpen() { try { return win.localStorage?.getItem(BRIEF_ALWAYS_OPEN_KEY) === '1'; } catch { return false; } }
+// 离开一个会话，「正看着写完」就作废，回来时照常折。切换会话时由界面直接调用：切到还没有回答的新会话时没有卡片要画，光靠画卡片发现不了离开。
+function noteActiveSession() {
+  const active = getActiveSessionId();
+  if (active === _briefActive) return active;
+  const left = String(_briefActive ?? ''), seen = _briefWatched.get(left);
+  if (seen) { _briefLeft.set(left, seen); _briefWatched.delete(left); }
+  _briefActive = active;
+  return active;
+}
+// 切回会话时界面直接取回存着的旧卡片、不重画：把离开前「正看着写完」没折的那几张重画一次。
+function refoldReturned(sessionId) {
+  const sid = String(sessionId || ''), left = _briefLeft.get(sid);
+  if (!left) return;
+  _briefLeft.delete(sid);
+  for (const [id, turn] of state._sessionTurns || []) if (turn?.role !== 'user' && briefKeys(turn).some(key => left.has(key))) rerenderTurn(id);
+}
+// 输出时可能是临时编号、写完换成正式编号，所以同时按编号和开头认。
+function briefKeys(turn) { const text = String(turn?.text || ''); return [turn?.id && 'id:' + turn.id, text.length >= 120 && 'head:' + text.slice(0, 120)].filter(Boolean); }
+function briefFoldState(turn, sessionId) {
+  const active = noteActiveSession();
+  const live = briefLive(turn, sessionId), sid = String(sessionId || ''), keys = briefKeys(turn);
+  if (live && String(active || '') === sid) { if (!_briefWatched.has(sid)) _briefWatched.set(sid, new Set()); keys.forEach(key => _briefWatched.get(sid).add(key)); }
+  return { live, watched: keys.some(key => _briefWatched.get(sid)?.has(key)), alwaysOpen: briefFoldAlwaysOpen(),
+    incomplete: turn.stopped === true || [turn.nativeOutcome, turn.stopReason, turn.deliveryContext?.stopReason, turn.deliveryContext?.nativeOutcome].some(x => BRIEF_BROKEN.has(x)) };
+}
+
 function liveEmptyTurn(turn, sessionId) {
   if (!turn || ['interrupted', 'failed'].includes(turn.nativeOutcome)) return false;
   const session = getSessionContext(sessionId);
@@ -1466,6 +1537,8 @@ function turnRenderSignature(turn, sessionId) {
     thinking: turn.thinking || '',
     stopReason: turn.stopReason || '',
     liveEmpty: !String(turn.text || '').trim() && liveEmptyTurn(turn, sessionId),
+    // 精要折叠随「还在输出」「以后都展开」变化（写完那一刻文字没变也要重画成折叠后的样子）。
+    ...(turn.role !== 'user' && (String(turn.text || '').length > 400 || /hub:detail/i.test(turn.text || '')) ? { briefLive: briefLive(turn, sessionId), briefOpen: briefFoldAlwaysOpen() } : {}),
     durationMs: turn.durationMs || null,
     tsEnd: turn.tsEnd || null,
     toolCalls: Array.isArray(turn.toolCalls) ? turn.toolCalls : [],
@@ -1522,6 +1595,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
   //   id 再挂一次，两个 id 不同 → 同一条回答重复出现。真卡到达时把兜底卡撤掉。
   //   文本用「前缀匹配」而非全等：兜底卡的文本来自 turn-complete 事件的纯文本，
   //   真卡是结构化解析（可能多出工具调用等），两者不会逐字相同。
+  let provisionalRemoved = false;
   if (turn.role === 'assistant') {
     const sidStr = String(sessionId || '');
     const realText = (turn.text || '').trim();
@@ -1533,7 +1607,7 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
       if (!realText) return;
       const a = provText.slice(0, 200);
       const b = realText.slice(0, 200);
-      if (a === b || realText.startsWith(provText) || provText.startsWith(realText)) prov.remove();
+      if (a === b || realText.startsWith(provText) || provText.startsWith(realText)) { prov.remove(); provisionalRemoved = true; }
     });
   }
 
@@ -1556,6 +1630,8 @@ function mountSessionTurnCard(sessionId, turn, opts = {}) {
       refreshCardActions();
       publishTurnPresentation(sessionId, turnForRender2); afterLiveCardMount(sessionId, turnForRender2);
       if (typeof updateStreamingIndicator === 'function') updateStreamingIndicator(sessionId);
+      // 撤掉的兜底卡可能正把这张真卡收在「阶段汇报」里：重算一次，免得真卡一直藏着。
+      if (provisionalRemoved) require('./conversation-message-view').syncResponseNeighbors(existing);
       return existing;
     }
     let newCard = null;
@@ -1816,11 +1892,15 @@ listen('click', (e) => {
         node.removeAttribute('data-turn-id');
         node.dataset.searchReadonly = 'true';
       });
+      // 搜索预览里没有收起的必要：命中的话可能就在详情里。
+      root.querySelectorAll('details.brief-detail').forEach(details => { details.open = true; });
       postProcessCardMath(root);
       return root;
     },
     dispose() { disposed = true; if (onMathReady) { try { win.removeEventListener(MATH_READY_EVENT, onMathReady); } catch {} onMathReady = null; } markdownCache.clear(); clearModelLoadTimeout(modelLoadTimer); for (const [type, handler] of listeners) root.removeEventListener(type, handler); detailControls.dispose(); reconciledUserIds.clear(); optimisticUserAliases.clear(); },
     refreshModelLoads,
+    noteActiveSession,
+    refoldReturned,
     latestUserCard,
     markUserStopped,
     renderToolCluster,

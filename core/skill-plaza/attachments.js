@@ -9,7 +9,7 @@ const MAX_BYTES = 1024 * 1024;
 const MAX_FILES = 200;
 const SKIP = new Set(['node_modules', '__pycache__', 'venv', ORIGIN_FILE, '_skillhub_meta.json', 'skill.md.bak', 'desktop.ini', 'thumbs.db']);
 const images = new Map([['.png', 'png'], ['.jpg', 'jpeg'], ['.jpeg', 'jpeg'], ['.gif', 'gif'], ['.webp', 'webp']]);
-const safe = name => name && !name.startsWith('.') && !SKIP.has(name.toLowerCase())
+const safe = name => name && !name.startsWith('.') && !/\.weclaw-orig$/i.test(name) && !SKIP.has(name.toLowerCase())
   && !/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]|[. ]$|\.asar$/i.test(name);
 const changed = '技能文件已移动或无法读取，请刷新文件列表。';
 

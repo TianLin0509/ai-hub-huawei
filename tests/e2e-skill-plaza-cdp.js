@@ -2,7 +2,7 @@
 // 「技能广场」页真实界面检查：隔离 Hub + 独立 CDP，鼠标点选。
 //   默认用界面假数据桩（tests/fixtures/skill-plaza-stub.js，全部自造技能）接管 skill-plaza:* 接口；
 //   加 --real 则走主进程真实处理器（要求已合入 core/skill-plaza，并用临时 HOME 下的自造技能目录）。
-// 覆盖：入口与互斥、一屏不滚、分类筛选、来源勾选、搜索、详情、需改写勾选门禁、一键导入与移除后的状态变化、
+// 覆盖：入口与互斥、一屏不滚、分类筛选、来源勾选、搜索、详情、需转换的技能直接导入（12-21 起不再预览改写、不要勾选）、一键导入与移除后的状态变化、
 //   委托档、员工助手没装时的灰字说明；冷白与深色主题各截图（1440×900）。
 // 用法：node tests/e2e-skill-plaza-cdp.js [输出目录] [--real]
 const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), net = require('node:net');
@@ -98,11 +98,12 @@ ${body}
       await typeSearch('纪要');
       ids = await cards(); assert.deepEqual(ids, ['weclaw:demo-meeting-notes']);
       result.checks.push('搜索「纪要」只剩「会议纪要与逐字稿」');
-      // 需改写：详情 + 勾选门禁
-      await click('#skill-plaza-page .spz-card[data-id="weclaw:demo-meeting-notes"] [data-spz="detail"]');
-      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden]) .spz-map')`);
-      const gate0 = await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]').disabled`);
-      assert.equal(gate0, true, '没勾确认前导入按钮不可点');
+      // 需转换格式：卡片按钮直接是「导入」；详情里没有预览表和勾选框，导入可点
+      assert.equal(await c.eval(`document.querySelector('#skill-plaza-page .spz-card[data-id="weclaw:demo-meeting-notes"] button[data-spz]')?.dataset.spz`), 'import');
+      await click('#skill-plaza-page .spz-card[data-id="weclaw:demo-meeting-notes"]');
+      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden]) [data-spz="import"]')`);
+      assert.equal(await c.eval(`!!document.querySelector('#skill-plaza-page .spz-drawer .spz-map, #skill-plaza-page .spz-drawer [data-spz-ack]')`), false, '不再有预览表和勾选框');
+      assert.equal(await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]').disabled`), false, '导入直接可点');
       const greyed = await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-target="agents"]').disabled`);
       assert.equal(greyed, true, '没装的目标置灰');
       const layout = await c.eval(`(()=>{const d=document.querySelector('#skill-plaza-page .spz-drawer').getBoundingClientRect();const cs=[...document.querySelectorAll('#skill-plaza-page .spz-card, #skill-plaza-page .spz-pager > *')].map(e=>e.getBoundingClientRect().right);return{drawerLeft:Math.round(d.left),maxRight:Math.round(Math.max(...cs))}})()`);
@@ -111,9 +112,7 @@ ${body}
       assert.equal(leak, false, '详情不露英文键名');
       result.checks.push('详情抽屉让位：卡片与分页都在抽屉左边；详情不露英文键名');
       await shot('20261127-skill-plaza-2-codex-detail-fix');
-      await click('#skill-plaza-page .spz-drawer [data-spz-ack]');
-      await until(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]')?.disabled===false`);
-      result.checks.push('需改写：详情有对照表与迁移说明；没勾「我知道导入后需要改写」时导入不可点，勾上后可点；没装的目标置灰');
+      result.checks.push('需转换格式：卡片按钮直接「导入」，详情没有预览表和勾选框、导入可点；没装的目标置灰');
       await click('#skill-plaza-page .spz-drawer [data-spz="import"]');
       await until(`/已导入/.test(document.querySelector('#skill-plaza-page .spz-drawer .spz-line')?.textContent||'')`);
       const call = await c.eval(`window.__spzStub.calls.filter(x=>x.op==='import').pop()`);
@@ -128,7 +127,7 @@ ${body}
       // 移除
       await click('#skill-plaza-page .spz-drawer [data-spz="remove"]');
       await until(`document.querySelector('#skill-plaza-page .spz-card[data-id="weclaw:demo-meeting-notes"]')?.dataset.use==='fix'`);
-      result.checks.push('移除：卡片回到「需改写」');
+      result.checks.push('移除：卡片回到「自动转换」档');
       await click('#skill-plaza-page [data-spz="close-detail"]');
       // 直接用：卡片上一键导入
       await typeSearch('');
@@ -195,27 +194,25 @@ ${body}
       result.checks.push('主程序路径认不出（隔离环境没有员工助手主程序）：只凭技能目录照样列出员工助手来源，页首不报「没找到」');
       await typeSearch('纪要');
       assert.deepEqual(await cards(), [W + 'demo-meeting-notes']);
-      await click(`${card(W + 'demo-meeting-notes')} [data-spz="detail"]`);
-      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden]) .spz-map')`);
-      assert.equal(await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]').disabled`), true);
+      await click(card(W + 'demo-meeting-notes'));
+      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden]) [data-spz="import"]')`);
+      assert.equal(await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]').disabled`), false);
       assert.equal(await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer [data-target="agents"]').disabled`), true);
       const realText = await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer').innerText`);
       assert.ok(!/\b(name|description|license)\s*[：:]/.test(realText) && !/^\s*(name|description)\s*$/m.test(realText), '真实详情不露英文键名');
-      result.checks.push('真实详情：对照表与迁移说明不露英文键名');
+      result.checks.push('真实详情：不露英文键名，没有预览表');
       await shot('20261127-skill-plaza-real-1-detail-fix');
-      await click('#skill-plaza-page .spz-drawer [data-spz-ack]');
-      await until(`document.querySelector('#skill-plaza-page .spz-drawer [data-spz="import"]')?.disabled===false`);
       await click('#skill-plaza-page .spz-drawer [data-spz="import"]');
       await until(`document.querySelector('${card(W + 'demo-meeting-notes')}')?.dataset.use==='installed'`);
       const dirs = ['.claude/skills', '.cac/skills'].map(d => path.join(home, d, 'weclaw-demo-meeting-notes'));
       for (const d of dirs) { assert.ok(fs.existsSync(path.join(d, 'SKILL.md')), d); assert.ok(fs.existsSync(path.join(d, '_origin.json')), d); }
       result.importLine = await c.eval(`document.querySelector('#skill-plaza-page .spz-drawer .spz-line')?.textContent||''`);
-      result.checks.push('真实导入（需改写）：勾确认后装进 Claude 与 CodeAgent 两处，带 _origin.json；卡片变已导入。提示：' + result.importLine);
+      result.checks.push('真实导入（需转换格式）：不用确认，自动转换后装进 Claude 与 CodeAgent 两处，带 _origin.json；卡片变已导入。提示：' + result.importLine);
       await shot('20261127-skill-plaza-real-2-imported');
       await click('#skill-plaza-page .spz-drawer [data-spz="remove"]');
       await until(`document.querySelector('${card(W + 'demo-meeting-notes')}')?.dataset.use==='fix'`);
       for (const d of dirs) assert.ok(!fs.existsSync(d), '移除后目录不在：' + d);
-      result.checks.push('真实移除：两处目录删干净，卡片回到需改写');
+      result.checks.push('真实移除：两处目录删干净，卡片回到自动转换档');
       await click('#skill-plaza-page [data-spz="close-detail"]'); await typeSearch('');
       await click(`${card(W + 'demo-doc-proof')} [data-spz="import"]`);
       await until(`document.querySelector('${card(W + 'demo-doc-proof')}')?.dataset.use==='installed'`);
@@ -261,7 +258,7 @@ ${body}
     if (!REAL) {
       await typeSearch('汇报页工厂');
       await click('#skill-plaza-page .spz-card[data-id="weclaw:demo-slide-factory"]');
-      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden]) .spz-map')`);
+      await until(`!!document.querySelector('#skill-plaza-page .spz-drawer:not([hidden])')`);
       await shot('20261127-skill-plaza-7-dark-detail-fix');
     }
     result.checks.push('深色主题截图');

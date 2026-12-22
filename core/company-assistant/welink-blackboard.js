@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const Cooldown = require('./welink-cooldown');
 
 const LEASE_MS = 45000, HOUR_MS = 3600000, MIN_VERSION = '1.0.20';
 const CALLERS = Object.freeze({ assistant: ['公司助理', 'builtin'], avatar: ['数字分身', 'builtin'], phone: ['手机对话', 'builtin'], feedback: ['一键反馈', 'builtin'], join: ['一键入群', 'builtin'], 'welink-ro': ['会话只读工具', 'external'], external: ['其他外部组件', 'external'] });
@@ -354,7 +355,7 @@ class WelinkBlackboard {
     console.warn('[welink-blackboard] 释放续期租约失败，将等待租约自然过期：', this.lastIoFailure?.code || 'unknown');
     return false;
   }
-  record({ caller, args, durationMs, status = 'ok', cooldownMs = 30000, reason = '' }) {
+  record({ caller, args, durationMs, status = 'ok', reason = '' }) {
     caller = normalizeCaller(caller); if (!Object.hasOwn(statusSummary, status)) status = 'error';
     return this.update(s => {
       s.samples.push([this.now(), caller, status]);
@@ -362,8 +363,8 @@ class WelinkBlackboard {
       if (status === 'ok') row.ok1h++; else if (status === 'rate_limited') row.rateLimited1h++; else row.errors1h++;
       s.events.unshift({ id: 'ev-' + randomUUID(), at: this.now(), caller, callerLabel: CALLERS[caller][0], command: commandName(args), durationMs: Math.max(0, Math.round(durationMs || 0)), status, summary: status === 'error' && reason ? `${statusSummary.error}：${String(reason).slice(0, 40)}` : statusSummary[status] });
       s.events = s.events.slice(0, 30);
-      if (status === 'ok') s.lastSuccessAt = this.now();
-      if (status === 'rate_limited') s.cooldown = { until: this.now() + cooldownMs, reason: REASONS.rate_limited, caller, consecutive: s.cooldown.consecutive + 1 };
+      if (status === 'ok') { s.lastSuccessAt = this.now(); if (Cooldown.countsForRecovery(args)) s.cooldown = Cooldown.onOk(s.cooldown); }
+      if (status === 'rate_limited') s.cooldown = { ...Cooldown.onLimited(s.cooldown, this.now()), reason: REASONS.rate_limited, caller };
     });
   }
   clearCooldown() { return this.update(s => { s.cooldown = fresh().cooldown; }); }

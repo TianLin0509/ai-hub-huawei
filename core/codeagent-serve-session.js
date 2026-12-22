@@ -223,6 +223,9 @@ class CodeAgentServeSession extends AcpSession {
         guardChildren: typeof options.permissionGate === 'function' ? (options.guardChildrenScope === 'tracked' ? 'tracked' : true) : false,
         childQuestions: !!options.noChoiceReason && typeof options.permissionGate !== 'function',
         dropImagesOnReject: !!options.meetingLane });
+      if (this.runtime.background || this.runtime.scheduledWakeup || this.runtime.sessionCrons) {
+        this.publishLite({ background: null, scheduledWakeup: null, sessionCrons: null });
+      }
       this.applyEffort(client);
       client.personalCard = !!options.acquireSharedHost && !options.permissionGate && !this.host?.remote;
       client.canCheckReceipt = () => this.client === client && !!this.active && !this.closed &&
@@ -243,6 +246,16 @@ class CodeAgentServeSession extends AcpSession {
         if (step) this.liteActivity.step = String(step).slice(0, 160);
       });
       client.on('turn-busy', () => {
+        const now = Date.now();
+        if (this.client === client && this.runtime.scheduledWakeup && Number(this.runtime.scheduledWakeup.at) <= now) {
+          this.publishLite({ scheduledWakeup: null });
+        }
+        if (this.client === client && Array.isArray(this.runtime.sessionCrons) && this.runtime.sessionCrons.length) {
+          const live = this.runtime.sessionCrons.filter(c => c && !(c.recurring === false && Number(c.expiresAt) > 0 && now > Number(c.expiresAt)));
+          if (live.length !== this.runtime.sessionCrons.length) {
+            this.publishLite({ sessionCrons: live.length ? live : null });
+          }
+        }
         if (this.client === client && this.runtime.receiptProgress) this.publishLite({ receiptProgress: null, receiptQueued: false });
         if (this.client !== client || !this.active || this.closed || !this.liteParity.activityTimeout) return;
         try { this.acknowledge(); } catch (error) { this.emit('action-error', error.message); }
@@ -253,6 +266,14 @@ class CodeAgentServeSession extends AcpSession {
         catch (error) { this.emit('action-error', '群聊送达回执保存失败：' + error.message); }
       });
       client.on('subtasks', list => { if (this.client === client) this.publishLite({ liteSubtasks: liteSubtasksView(list) }); });
+      client.on('background-tasks', list => {
+        if (this.client !== client) return;
+        const tasks = require('./session-activity').wakingTasks(list || []).map(t => ({ ...t }));
+        const since = tasks.reduce((min, t) => (Number(t.startedAt) > 0 && (!min || Number(t.startedAt) < min) ? Number(t.startedAt) : min), 0) || Date.now();
+        this.publishLite({ background: tasks.length ? { since, tasks: tasks.slice(0, 8) } : null });
+      });
+      client.on('scheduled-wakeup', wake => { if (this.client === client) this.publishLite({ scheduledWakeup: wake ? { ...wake } : null }); });
+      client.on('session-crons', crons => { if (this.client === client) this.publishLite({ sessionCrons: Array.isArray(crons) && crons.length ? crons.slice(0, 20).map(c => ({ ...c })) : null }); });
       // 卡片成员守卫的安全网（core/member-card-gate.js）：受守卫的工具没经过权限请求就开始执行了。
       if (typeof this.options.permissionGate === 'function') {
         client.on('tool-finished', info => { if (this.client === client) void this.auditUngatedTool(info); });
@@ -732,10 +753,10 @@ class CodeAgentServeSession extends AcpSession {
     }
     this.publishLite({ liteWatch: watch });
   }
-  // 重连会重建状态对象：把退路开关带过去，界面侧的开关不因重连失效。
+  // 重连会重建状态对象：把退路开关带过去，同时清掉旧 serve 实例留下的后台/定时状态。
   reconnect() {
     const result = super.reconnect();
-    this.runtime = { ...this.runtime, liteParity: this.liteParity };
+    this.runtime = { ...this.runtime, liteParity: this.liteParity, background: null, scheduledWakeup: null, sessionCrons: null };
     return result;
   }
   async _send(text, options = {}) {
@@ -2162,6 +2183,7 @@ class CodeAgentServeSession extends AcpSession {
     }
     this.stopLiteWatch();
     this.closeTerminal();
+    this.runtime = { ...this.runtime, background: null, scheduledWakeup: null, sessionCrons: null };
     if (this.onRemoteReconnected) this.host.off?.('reconnected', this.onRemoteReconnected);
     if (this.onRemoteReconnecting) this.host.off?.('reconnecting', this.onRemoteReconnecting);
     if (this.onRemoteGaveUp) this.host.off?.('exit', this.onRemoteGaveUp);
@@ -2178,7 +2200,7 @@ function lastTurnError(session) {
 function liteSubtasksView(list = []) {
   const running = list.filter(child => !child.done), done = list.filter(child => child.done).slice(-3);
   if (!running.length && !done.length) return null;
-  return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error }) => ({ id, title, step, done: !!finished, ...(error ? { error } : {}) })) };
+  return { running: running.length, items: [...running, ...done].slice(0, 8).map(({ id, title, step, done: finished, error, startedAt }) => ({ id, title, step, done: !!finished, ...(startedAt ? { startedAt } : {}), ...(error ? { error } : {}) })) };
 }
 
 module.exports = { CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED,

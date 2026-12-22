@@ -828,5 +828,19 @@
   "更早 {0} 处": "{0} earlier",
   "这些结果在尚未加载的更早记录里；按 Shift+Enter 或 ↑ 跳转，会自动加载附近的卡片": "These matches are in earlier history that is not loaded yet. Press Shift+Enter or ↑ to jump there; nearby cards load automatically.",
   "正在加载更早记录 · {0} / {1} · Esc 取消": "Loading earlier history · {0} / {1} · Esc to cancel",
-  "正在加载更早记录… Esc 取消": "Loading earlier history… Esc to cancel"
+  "正在加载更早记录… Esc 取消": "Loading earlier history… Esc to cancel",
+  "展开详情 · {0} 字": "Show details · {0} chars",
+  "展开详情 · {0} 字，含 {1} 张表": "Show details · {0} chars, {1} table(s)",
+  "展开详情 · {0} 字，含 {1} 段代码": "Show details · {0} chars, {1} code block(s)",
+  "展开详情 · {0} 字，含 {1} 张表，含 {2} 段代码": "Show details · {0} chars, {1} table(s), {2} code block(s)",
+  "正在写详情 · 已 {0} 字": "Writing details · {0} chars so far",
+  "收起详情": "Hide details",
+  "以后都展开": "Always expand",
+  "恢复折叠": "Fold again",
+  "长回答重新先给精要、详情折起": "Show the summary first and fold the details of long answers again",
+  "以后长回答都整段展开，不再折起详情": "Always show long answers in full instead of folding the details",
+  "阶段汇报 {0} 条": "Progress reports: {0}",
+  "系统提醒": "System notices",
+  "（图片）": "(image)",
+  "在对话中显示（含文件和工具记录）": "Show in conversation (with files and tool log)"
 }

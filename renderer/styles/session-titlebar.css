@@ -77,11 +77,11 @@
 .composer-session-actions.is-compact .composer-files-btn { width: 28px !important; padding: 0 !important; gap: 0; }
 
 /* ---- sidebar status counters ---- */
-#session-sidebar .sidebar-radar { display: flex; gap: 4px; padding: 2px 8px 4px; flex: 0 0 auto; }
+#session-sidebar .sidebar-radar { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 8px 4px; flex: 0 0 auto; }
 #session-sidebar .sidebar-radar[hidden] { display: none; }
 #session-sidebar .sidebar-radar-chip {
-  flex: 1 1 0; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 3px;
-  height: 24px; padding: 0 2px; box-sizing: border-box;
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; justify-content: center; gap: 3px;
+  height: 24px; padding: 0 5px; box-sizing: border-box; white-space: nowrap;
   border: 1px solid var(--border-subtle, #dfe3ea); border-radius: 6px; background: var(--surface-raised, var(--bg-secondary, #fff));
   color: var(--fg-muted, #6b7280); font: 11.5px/22px var(--font-sans, "Microsoft YaHei", sans-serif); cursor: pointer;
   transition: border-color .15s ease, background .15s ease;
@@ -89,10 +89,12 @@
 #session-sidebar .sidebar-radar-chip b { font: 700 13px/22px "Segoe UI", var(--font-sans, sans-serif); font-variant-numeric: tabular-nums; color: var(--fg-strong, var(--fg-default, #1f2937)); }
 #session-sidebar .sidebar-radar-chip[data-count="0"]:not([aria-pressed="true"]) b { color: var(--fg-muted, #6b7280); font-weight: 600; }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="run"]:not([data-count="0"]) b { color: var(--status-info, #3478f6); }
+#session-sidebar .sidebar-radar-chip[data-radar-filter="bg"]:not([data-count="0"]) b { color: var(--sv3-bg, var(--status-info)); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="wait"]:not([data-count="0"]) b { color: var(--status-warning, #b7791f); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="unread"]:not([data-count="0"]) b { color: var(--status-success, #2f9e5b); }
 #session-sidebar .sidebar-radar-chip[data-radar-filter="error"]:not([data-count="0"]) b { color: var(--status-danger, #d14343); }
 :root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="run"]:not([data-count="0"]) b { color: #7fb0ff; }
+:root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="bg"]:not([data-count="0"]) b { color: #38bdf8; }
 :root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="wait"]:not([data-count="0"]) b { color: #f5c46b; }
 :root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="unread"]:not([data-count="0"]) b { color: #6fd39a; }
 :root:is([data-theme='dark'], [data-theme='frost']) #session-sidebar .sidebar-radar-chip[data-radar-filter="error"]:not([data-count="0"]) b { color: #ff8a7a; }

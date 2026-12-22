@@ -682,14 +682,14 @@ test('deferred queues and messages from another account are never reused', async
 
 test('a directory failure clears last-round rate-limit and rotation flags without losing the deferred cache', async t => {
   let round = 1;
-  const { a } = fixture(t, async args => {
+  const { a, advance } = fixture(t, async args => {
     if (args[1] === 'query-recent-conversation') return round === 1 ? json({ conversation_info: conversationRows(['a', 'b']) }) : { code: 1, stdout: '', stderr: 'fixture directory failed' };
     if (args[1] === 'query-history-message') return rateReply();
     return undefined;
   });
   await a.collect();
   const cached = a.read('message-cache.json');
-  round = 2;
+  round = 2; advance(10 * 60000); // 下一轮在 10 分钟后，冷却已过
   const snap = await a.collect();
   assert.equal(snap.scope.rateLimited, false);
   assert.equal(snap.scope.rotating, false);
@@ -1123,7 +1123,7 @@ test('rate limiting a moved conversation stops the warm round and retains priori
   const before = Array.from({ length: 20 }, (_, i) => 'peer-' + i), current = [before[5], ...before.filter(id => id !== before[5])];
   let limited = true;
   const order = [];
-  const { a } = fixture(t, async args => {
+  const { a, advance } = fixture(t, async args => {
     if (args[1] === 'query-recent-conversation') return json({ conversation_info: conversationRows(current) });
     if (args[1] !== 'query-history-message') return undefined;
     order.push(args[args.indexOf('--user-account') + 1]);
@@ -1131,12 +1131,12 @@ test('rate limiting a moved conversation stops the warm round and retains priori
   });
   a.write('message-cache.json', { version: 4, identity: 'fixture-owner', directoryOrder: before, conversations: {}, deferred: [...before].reverse() });
   const first = await a.collect();
-  assert.deepEqual(order, Array(3).fill(before[5]));
+  assert.deepEqual(order, Array(2).fill(before[5])); // 2026-12-22：后台只重试一次
   assert.equal(first.scope.rateLimited, true);
-  assert.equal(first.scope.requests, 3);
+  assert.equal(first.scope.requests, 2);
   assert.equal(first.errors.length, 1);
   assert.deepEqual(a.read('message-cache.json').priorityDeferred, [before[5], before[0]]);
-  limited = false; order.length = 0;
+  limited = false; order.length = 0; advance(10 * 60000);
   const second = await a.collect();
   assert.deepEqual(order.slice(0, 2), [before[5], before[0]]);
   assert.equal(second.scope.requests, order.length);
@@ -1178,10 +1178,10 @@ test('429 during the pinned phase stops ordinary rotation and preserves the esti
   });
   a.write('message-cache.json', { version: 4, identity: 'fixture-owner', directoryOrder: ids, pinnedHead: 2, conversations: {}, deferred: ids });
   const snap = await a.collect();
-  assert.deepEqual(order, ['a', 'p0', 'p0', 'p0']);
+  assert.deepEqual(order, ['a', 'p0', 'p0']);
   assert.equal(snap.scope.rateLimited, true);
-  assert.equal(snap.scope.requests, 4);
-  assert.equal(snap.scope.pinnedRequests, 3);
+  assert.equal(snap.scope.requests, 3);
+  assert.equal(snap.scope.pinnedRequests, 2);
   assert.equal(snap.errors.length, 1);
   assert.equal(a.read('message-cache.json').pinnedHead, 2);
 });
@@ -1345,7 +1345,7 @@ test('final meeting rate limit retains same-account prior records and uses a gre
   assert.equal(snap.meetingCoverage.status, 'deferred');
   assert.deepEqual(queryStatus(snap.meetingCoverage, null, 1), { label: '下轮更新', color: 'ok', detail: 'WeLink 限流，已保留上次结果' });
   assert.equal(refreshNotice(snap), '');
-  assert.equal(calls.filter(args => args[0] === 'meeting' && args.includes('2')).length, 3);
+  assert.equal(calls.filter(args => args[0] === 'meeting' && args.includes('2')).length, 2);
   assert.ok(calls.some(args => args[0] === 'mail'), 'other families continue via the paused gate');
 });
 
@@ -1422,7 +1422,7 @@ for (const cached of [false, true]) {
       messages: D.messages({ chatInfo: historyRows(id) }, { id, name: id, group: false }, 'fixture-owner') }])) : {};
     a.write('message-cache.json', { version: 4, identity: 'fixture-owner', directoryOrder: ids, conversations });
     const snap = await a.collect();
-    assert.deepEqual(order, ['a', 'b', 'b', 'b']); assert.equal(snap.scope.rateLimited, true);
+    assert.deepEqual(order, ['a', 'b', 'b']); assert.equal(snap.scope.rateLimited, true);
     assert.equal(snap.errors.filter(error => error.label === '消息').length, 1);
     assert.equal(queryStatus(messageCoverage(snap.scope), null, 0).color, cached ? 'ok' : 'warn');
     if (cached) for (const id of ids) assert.equal(snap.messages[id][0].text, 'fixture message 0');
@@ -1599,6 +1599,8 @@ function warmCache(a, ids, patch = {}) {
   const cache = { version: 4, identity: 'fixture-owner', directoryOrder: ids, lastFullCheckAt: NOW - 60000, conversations, ...patch };
   a.write('message-cache.json', cache); return cache;
 }
+// 全读会跳过 1 小时内刚读过的会话：要测「到点全读」时，把上次查看时间整体挪到 3 小时前
+function ageCache(a, cache) { for (const c of Object.values(cache.conversations)) c.lastQueriedAt -= 3 * 3600000; a.write('message-cache.json', cache); return cache; }
 const speedScenario = () => {
   const pins = ['p0', 'p1', 'p2'], peers = Array.from({ length: 47 }, (_, i) => 'peer-' + i);
   const before = [...pins, ...peers], current = [...pins, ...peers.slice(0, 3).reverse(), ...peers.slice(3)];
@@ -1632,14 +1634,19 @@ test('oldest rotation ignores catalog-only peers even when their timestamps are 
   assert.equal(snap.scope.requests, 8); assert.ok(snap.scope.conversations.find(conv => conv.id === 'h0').dataSource === 'cache');
 });
 
-test('thirty-minute complete checks persist their completion time across restart without being reset by incremental rounds', async t => {
+test('two-hour complete checks run in small batches and persist their completion time across restart without being reset by incremental rounds', async t => {
   const ids = Array.from({ length: 50 }, (_, i) => 'peer-' + i), { a, order, advance, clock } = orderFixture(t, ids);
   warmCache(a, ids);
   await a.collect(); assert.equal(order.length, 8);
   const old = a.read('message-cache.json').lastFullCheckAt;
   advance(MESSAGE_FULL_CHECK_MS - (clock() - old)); order.length = 0;
-  const full = await a.collect();
-  assert.equal(MESSAGE_FULL_CHECK_MS, 1800000); assert.equal(full.scope.mode, 'full-check'); assert.equal(order.length, 50);
+  // 50 个会话分 3 轮读完：每轮最前 3 个 + 一小批 20 个，读过的不重复
+  assert.equal(MESSAGE_FULL_CHECK_MS, 2 * 3600000);
+  for (const [n, left] of [[23, 27], [23, 7], [10, 0]]) {
+    order.length = 0; const full = await a.collect();
+    assert.equal(full.scope.mode, 'full-check'); assert.equal(order.length, n); assert.equal(a.read('message-cache.json').fullCheckPending.length, left);
+    if (left) assert.equal(a.read('message-cache.json').lastFullCheckAt, old);
+  }
   const completed = a.read('message-cache.json').lastFullCheckAt; assert.ok(completed >= old + MESSAGE_FULL_CHECK_MS);
   assert.deepEqual(a.read('message-cache.json').fullCheckPending, []);
   const restart = new CompanyAssistant(a.deps); restart.cli = a.cli; restart.auth.check = a.auth.check; restart.auth.status = a.auth.status;
@@ -1792,12 +1799,12 @@ test('a failed collection discards transient UI data and leaves the last complet
   assert.equal(a.visibleSnapshot, null); assert.deepEqual(a.snapshot(), old);
 });
 
-test('a full check of fifty conversations uses fifty history requests and preserves the measured three-second cadence', async t => {
+test('one batch of a full check reads changed, pinned, newest and twenty more, and preserves the measured three-second cadence', async t => {
   const { before, current } = speedScenario(), { a, order, calls, clock } = orderFixture(t, current);
-  warmCache(a, before, { lastFullCheckAt: NOW - 2 * MESSAGE_FULL_CHECK_MS });
+  ageCache(a, warmCache(a, before, { lastFullCheckAt: NOW - 2 * MESSAGE_FULL_CHECK_MS }));
   const started = clock(), snap = await a.collect();
-  assert.equal(snap.scope.mode, 'full-check'); assert.equal(order.length, 50);
-  assert.equal(calls.length, 56); assert.equal(clock() - started, 159000);
+  assert.equal(snap.scope.mode, 'full-check'); assert.equal(order.length, 23); // 查 3 个置顶的这一轮，批量相应减到 17
+  assert.equal(calls.length, 29); assert.equal(clock() - started, 78000);
 });
 
 test('the actual query-row HTML shows completed batches and updating messages without a false warning', () => {
@@ -2015,14 +2022,14 @@ for (const invalid of [false, true]) test(`consecutive ${invalid ? 'invalid-shap
 
 test('manual refresh stays incremental when due; a timer then audits only the current directory', async t => {
   const ids = Array.from({ length: 50 }, (_, i) => 'peer-' + i), { a, order, root } = orderFixture(t, ids);
-  const old = warmCache(a, ids, { lastFullCheckAt: NOW - 2 * MESSAGE_FULL_CHECK_MS });
+  const old = ageCache(a, warmCache(a, ids, { lastFullCheckAt: NOW - 2 * MESSAGE_FULL_CHECK_MS }));
   a.write('conversation-catalog.json', { identity: 'fixture-owner', conversations: [{ id: 'gone', name: 'synthetic gone', seenAt: NOW }] });
   const manual = await a.refresh({ force: true, priority: 'user', trigger: 'manual' });
   assert.equal(manual.scope.mode, 'incremental'); assert.equal(order.length, 8);
   assert.equal(a.read('message-cache.json').lastFullCheckAt, old.lastFullCheckAt);
   order.length = 0;
   const timed = await a.refresh({ force: true });
-  assert.equal(timed.scope.mode, 'full-check'); assert.equal(order.length, 50); assert.ok(!order.includes('gone'));
+  assert.equal(timed.scope.mode, 'full-check'); assert.equal(order.length, 23); assert.ok(!order.includes('gone'));
   const logs = fs.readFileSync(path.join(root, 'logs/company-assistant-message-round.log'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(logs[0].trigger, 'manual'); assert.equal(logs[0].fullCheckReason, 'manual');
   assert.equal(logs[1].trigger, 'timer'); assert.equal(logs[1].fullCheckReason, 'due');

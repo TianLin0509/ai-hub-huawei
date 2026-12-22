@@ -10,6 +10,7 @@ const { ClaudeNativeActivities } = require('./claude-native-activities');
 const { NATIVE_CONFIRMATION_MS } = require('./native-confirmation-policy');
 const { probeSubmissionReceipt } = require('./claude-receipt-probe');
 const { noteSessionStart } = require('./claude-model-discovery');
+const { wakingTasks } = require('./session-activity');
 
 const BACKEND = 'claude-stream-json';
 const TERMINAL = new Set(['completed', 'failed', 'interrupted']);
@@ -213,6 +214,11 @@ class ClaudeNativeSession extends EventEmitter {
       patch = { ...patch, cancellation:null };
     }
     const backgroundTasks = [...this.tasks.values()];
+    // 唤醒时刻已过且已有回合在跑：这个定时已经兑现，清掉；时刻未到的不动（用户在唤醒前插话不取消定时）。
+    const wake = patch.scheduledWakeup !== undefined ? patch.scheduledWakeup : this.runtime.scheduledWakeup;
+    if (wake && Number(wake.at) <= Date.now() && (this.active?.started || this.activities?.live().length)) {
+      patch = { ...patch, scheduledWakeup: null };
+    }
     const backgroundActivities = this.activities?.pending().map(r => ({ id: r.userMessageId, origin: r.origin, state: r.status })) || [];
     if (['completed', 'failed', 'interrupted', 'idle'].includes(patch.state)) this.foregroundState = patch.state;
     if (!this.active && !this.unreconciled && this.runtime.connection === 'connected'
@@ -234,8 +240,18 @@ class ClaudeNativeSession extends EventEmitter {
           : { ...patch, state: requests.length ? 'waiting' : busy ? 'running' : this.foregroundState,
             ...(busy && !requests.length ? { reason: 'Claude 后台活动仍在进行；用户回合已单独结算' } : {}) };
     }
+    // 前台空闲（这一轮已答完、没有待批）而后台还有会把会话叫醒的工作：供侧栏显示「等后台」，不改上面的 state。
+    const connected = (patch.connection || this.runtime.connection) === 'connected';
+    const waking = connected && !this.active && !(patch.requests || this.runtime.requests || []).length
+      ? wakingTasks(backgroundTasks) : [];
+    if (!waking.length) this.backgroundSince = 0;
+    else if (!this.backgroundSince) this.backgroundSince = Date.now();
+    const background = waking.length ? {
+      since: this.backgroundSince,
+      tasks: waking.slice(0, 8).map(task => ({ id: task.id, type: task.type || '', description: task.description || '', startedAt: task.startedAt || 0 })),
+    } : null;
     this.runtime = { ...this.runtime, ...patch, recoveryReady: this.recoveryReady,
-      backgroundTasks, backgroundActivities,
+      backgroundTasks, backgroundActivities, background,
       revision: this.runtime.revision + 1, observedAt: Date.now(),
       queued: this.queue.map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId })),
       steering: (this.steering || []).map(record => ({ submissionId: record.submissionId, userMessageId: record.userMessageId, steerOf: record.steerOf })) };
@@ -882,6 +898,7 @@ class ClaudeNativeSession extends EventEmitter {
     const isToolResult = message.type === 'user' && Array.isArray(message.message?.content)
       && message.message.content.some(block => block.type === 'tool_result');
     if (isToolResult) {
+      if (!message.parent_tool_use_id) this.confirmScheduledWakeup(message.message?.content);
       if (outputOwner && !this.unreconciled) {
         this.activities.capture(outputOwner, message);
         this.persistLateOutput(outputOwner, message);
@@ -1022,7 +1039,10 @@ class ClaudeNativeSession extends EventEmitter {
       }
       if (message.subtype === 'task_started' && message.task_id) {
         const owner = this.activities.toolOwners.get(message.tool_use_id) || outputOwner;
+        // 描述和起始时间给侧栏「等后台」用：常驻命令靠描述排除，悬停写出在等什么。
         this.tasks.set(message.task_id, { id: message.task_id, type: message.task_type,
+          ...(typeof message.description === 'string' && message.description ? { description: message.description.slice(0, 160) } : {}),
+          startedAt: Date.now(),
           submissionId: owner?.submissionId || null, userMessageId: owner?.userMessageId || null });
       } else if (message.subtype === 'task_notification'
           || (message.subtype === 'task_updated' && TASK_TERMINAL.has(message.patch?.status))) {
@@ -1072,6 +1092,7 @@ class ClaudeNativeSession extends EventEmitter {
         this.lifecycle('agent-turn-started', record, { status: 'running', accepted: true, startedAt: record.startedAt });
       }
       if (message.type === 'assistant') {
+        if (!message.parent_tool_use_id) this.noteScheduledWakeup(message.message?.content);
         // 2026-11-20：原来每条回复整帧存进 this.items，没有任何地方读、也从不删，长会话主进程内存只增不减；已去掉。
         if (typeof message.message?.model === 'string' && message.message.model) outputOwner.model = message.message.model;
         // A slash command is executed by the engine itself and answered with a
@@ -1089,6 +1110,34 @@ class ClaudeNativeSession extends EventEmitter {
       if (delta) this.print(delta);
       this.emit('item', { message, userMessageId: outputOwner.userMessageId });
     } else this.emit('diagnostic', { type: 'unsupported-event', messageType: message.type });
+  }
+
+  // 模型排了定时唤醒（ScheduleWakeup，/loop 自定节奏）：记下预计唤醒时刻，侧栏显示「定时 HH:MM」。
+  // 唤醒时刻过了且没再排，显示端按 TIMER_GRACE_MS 自然消失；stop:true 立即清掉。
+  // 调用先记下，工具回执成功才落标（调用被拒或出错时不显示一个不会发生的定时）。
+  noteScheduledWakeup(content) {
+    if (!Array.isArray(content)) return;
+    for (const block of content) {
+      if (!block || block.type !== 'tool_use' || block.name !== 'ScheduleWakeup' || !block.id) continue;
+      const input = block.input || {};
+      if (!this.pendingWakeups) this.pendingWakeups = new Map();
+      if (this.pendingWakeups.size > 16) this.pendingWakeups.clear();
+      if (input.stop === true) { this.pendingWakeups.set(block.id, null); continue; }
+      const delay = Number(input.delaySeconds);
+      if (!Number.isFinite(delay) || delay <= 0) continue;
+      const seconds = Math.min(3600, Math.max(60, delay));
+      this.pendingWakeups.set(block.id, { seconds, reason: typeof input.reason === 'string' ? input.reason.slice(0, 120) : '' });
+    }
+  }
+  confirmScheduledWakeup(content) {
+    if (!this.pendingWakeups?.size || !Array.isArray(content)) return;
+    for (const block of content) {
+      if (!block || block.type !== 'tool_result' || !this.pendingWakeups.has(block.tool_use_id)) continue;
+      const value = this.pendingWakeups.get(block.tool_use_id);
+      this.pendingWakeups.delete(block.tool_use_id);
+      if (block.is_error) continue;
+      this.update({ scheduledWakeup: value ? { at: Date.now() + value.seconds * 1000, setAt: Date.now(), reason: value.reason } : null });
+    }
   }
 
   // Hook 起止与子 Agent 任务进度进本轮记录，卡片和其他 Hub 窗口都从记录里读。
@@ -1702,6 +1751,7 @@ class ClaudeNativeSession extends EventEmitter {
       // 已写进旧引擎、没等到回显的插话：上面按 records 统一记为待核对并 reject（它们都在 records 里），这里只清引用；
       for (const steered of this.steering) if (!TERMINAL.has(steered.status) && steered.status !== 'unknown') { steered.status = 'unknown'; steered.reject(protocolError('Claude 已重连；插话须核对，不会自动重发', 'CLAUDE_SUBMISSION_UNKNOWN')); }
       this.queue = []; this.active = null; this.steering = []; this.seen.clear(); this.tasks.clear();
+      this.backgroundSince = 0; this.pendingWakeups?.clear?.();
       this.activities.reset();
       this.activities.settleUnknown();
       this.runtime = initialRuntime(this.sessionId, this.runtime);

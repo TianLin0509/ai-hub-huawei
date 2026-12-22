@@ -11,7 +11,10 @@ const PREF_KEY = 'hubSidebarS2';
 const STATES = {
   work: { name: '工作', tip: '正在干活（右侧是这一轮的计时）' },
   wait: { name: '等待', tip: '在等下级成员或外部作业，正常' },
-  decide: { name: '决策', tip: '等你拍板或回应（右侧「等你」）' },
+  bg: { name: '等后台', tip: '前台已答完，后台任务仍在跑，跑完会自动继续' },
+  timer: { name: '定时', tip: '已排定定时唤醒，到点会自动继续' },
+  quota: { name: '等额度', tip: '额度受限，到点或换号后会自动继续' },
+  decide: { name: '决策', tip: '等你拍板或回应（右侧「等你」或「等你定」）' },
   stuck: { name: '卡住', tip: '卡住或出错（右侧「!」，悬停看原因）' },
   done: { name: '完结', tip: '这件事已完成' },
   idle: { name: '空闲', tip: '空闲' },
@@ -20,7 +23,7 @@ const STATES = {
   unknown: { name: '状态未知', tip: '暂时拿不到运行状态' },
 };
 // 越小越要紧：折叠的负责人行尾、目录头用它挑「最要紧的一个」。
-const RANK = { stuck: 0, decide: 1, work: 2, wake: 3, wait: 4, unknown: 5, done: 6, idle: 7, dorm: 8 };
+const RANK = { stuck: 0, decide: 1, work: 2, wake: 3, bg: 4, quota: 5, wait: 6, timer: 7, unknown: 8, done: 9, idle: 10, dorm: 11 };
 const PROGRESS_ONGOING = new Set(['ok', 'risk', 'stale']);
 
 function isEnabled(storage) {
@@ -28,17 +31,20 @@ function isEnabled(storage) {
 }
 
 /**
- * 把现有的运行状态（侧栏 dotCls：run / start / wait / error / unread / dorm / idle / unknown）和进展卡状态
+ * 把现有的运行状态（侧栏 dotCls：run / start / wait / bg / quota / timer / error / unread / dorm / idle / unknown）和进展卡状态
  * （progress-view.js statusOf：ok / risk / stuck / done / decide / stale / unknown）合成一个 S2 状态。
- * 顺序就是优先级：出错 > 等你 > 唤醒 > 在跑 > 休眠 > 进展卡写的卡住 / 完结 > 成员在跑（负责人等待）> 进展卡在推进（等待）> 空闲。
+ * 顺序就是优先级：出错 > 等你 / 待定 / 等你定 > 唤醒 > 在跑 > 等后台 > 等额度 > 休眠 > 进展卡卡住 > 定时 > 未知 > 完结 > 成员在跑 > 空闲。
  */
-function stateOf({ dot = 'idle', progress = '', dormant = false, membersBusy = false } = {}) {
+function stateOf({ dot = 'idle', progress = '', dormant = false, membersBusy = false, replyLevel = null } = {}) {
   if (dot === 'error') return 'stuck';
-  if (dot === 'wait' || progress === 'decide') return 'decide';
+  if (dot === 'wait' || progress === 'decide' || replyLevel === 'decide') return 'decide';
   if (dot === 'start') return 'wake';
   if (dot === 'run') return 'work';
+  if (dot === 'bg') return 'bg';
+  if (dot === 'quota') return 'quota';
   if (dormant || dot === 'dorm') return 'dorm';
   if (progress === 'stuck') return 'stuck';
+  if (dot === 'timer') return 'timer';
   if (dot === 'unknown') return 'unknown';
   if (progress === 'done') return 'done';
   if (membersBusy) return 'wait';
@@ -80,10 +86,22 @@ function aggHtml(count, state, { escapeHtml = defaultEsc } = {}) {
 }
 
 // ---------- 2026-12-10 Opus B「单行精致」：行尾时间槽、选中行一句进展、目录头例外说明 ----------
-// 行尾只说一件事：有例外写例外（计时 / 等你 / 待定 / 出错 / 卡住 / 已离队），没有就写中文相对时间；
-// 有新回复时蓝点 + 蓝色加粗时间，刚完成（进展卡写完结）绿勾 + 时间。计时节点沿用 .sl-clock[data-since]，每秒原地走字。
-const SLOT_WORDS = { wait: '等你', decide: '待定', err: '出错', stuck: '卡住', left: '已离队', wake: '唤醒中' };
-function slotB({ kind = '', since = 0, now = Date.now(), timeText = '', timeTip = '', tip = '', unread = false, done = false, escapeHtml = defaultEsc } = {}) {
+// 行尾只说一件事：有例外写例外（计时 / 等后台 / 定时 / 等额度 / 等你 / 等你定 / 待定 / 出错 / 卡住 / 已离队），没有就写中文相对时间；
+// 有新回复（有结论）时蓝点 + 蓝色加粗时间，刚完成（进展卡写完结）绿勾 + 时间。计时节点沿用 .sl-clock[data-since]，每秒原地走字。
+const SLOT_WORDS = { wait: '等你', decide: '待定', 'decide-reply': '等你定', err: '出错', stuck: '卡住', left: '已离队', wake: '唤醒中' };
+const TIMER_ICO_SVG = '<svg class="s2-ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="4.5"/><path d="M6 3.5V6l1.7 1.1"/></svg>';
+const QUOTA_ICO_SVG = '<svg class="s2-ico" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.8h6M3 10.2h6M3.8 1.8c0 2.2 2.2 2.8 2.2 4.2s-2.2 2-2.2 4.2M8.2 1.8c0 2.2-2.2 2.8-2.2 4.2s2.2 2 2.2 4.2"/></svg>';
+
+function bgElapsedLabel(ms) {
+  const sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  if (sec < 60) return '等后台';
+  if (sec < 3600) return `${Math.floor(sec / 60)}分`;
+  const h = Math.floor(sec / 3600);
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+  return `${h}h${m}`;
+}
+
+function slotB({ kind = '', since = 0, at = 0, resuming = false, now = Date.now(), timeText = '', timeTip = '', tip = '', unread = false, done = false, escapeHtml = defaultEsc } = {}) {
   const esc = escapeHtml;
   const t = tip || timeTip;
   if (kind === 'run') {
@@ -94,17 +112,40 @@ function slotB({ kind = '', since = 0, now = Date.now(), timeText = '', timeTip 
     return `<span class="sl-time s2-slot" data-slot="run" title="${esc(t || '运行中')}"><i class="s2-spin" aria-hidden="true"></i>`
       + (valid ? `<span class="sl-clock" data-since="${start}">${esc(clock)}</span>` : '<b>在跑</b>') + '</span>';
   }
+  if (kind === 'bg') {
+    const start = Math.floor(Number(since));
+    const valid = Number.isFinite(start) && start > 0 && start <= now + 60000;
+    const label = valid ? bgElapsedLabel(now - start) : '等后台';
+    return `<span class="sl-time s2-slot" data-slot="bg" title="${esc(t || '等后台任务')}"><i class="s2-ring" aria-hidden="true"></i><span>${esc(label)}</span></span>`;
+  }
+  if (kind === 'timer') {
+    const target = Math.floor(Number(at));
+    const valid = Number.isFinite(target) && target > 0;
+    const label = valid ? `${require('./sidebar-time-slot').clockOf(target)}醒` : '定时';
+    return `<span class="sl-time s2-slot" data-slot="timer" title="${esc(t || '定时待唤醒')}">${TIMER_ICO_SVG}<span>${esc(label)}</span></span>`;
+  }
+  if (kind === 'quota') {
+    const target = Math.floor(Number(at));
+    const valid = Number.isFinite(target) && target > 0;
+    const label = resuming ? '续跑中' : valid ? `${require('./sidebar-time-slot').clockOf(target)}续` : '等额度';
+    return `<span class="sl-time s2-slot" data-slot="quota" title="${esc(t || '等额度恢复')}">${QUOTA_ICO_SVG}<span>${esc(label)}</span></span>`;
+  }
   if (SLOT_WORDS[kind]) return `<span class="sl-time s2-slot" data-slot="${kind}" title="${esc(t || SLOT_WORDS[kind])}">${kind === 'wake' ? '<i class="s2-spin" aria-hidden="true"></i>' : ''}<b>${SLOT_WORDS[kind]}</b></span>`;
   if (unread) return `<span class="sl-time s2-slot" data-slot="unread" title="${esc(t || '有新回复')}"><i class="s2-ud" aria-hidden="true"></i>${esc(timeText)}</span>`;
   if (done) return `<span class="sl-time s2-slot" data-slot="done" title="${esc(t || '已完成')}"><svg class="s2-ok" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3 5 8.6l4.5-5"/></svg>${esc(timeText)}</span>`;
   return `<span class="sl-time s2-slot" title="${esc(t)}">${esc(timeText)}</span>`;
 }
 
-// 选中行名字下面的一句进展（只此一行）：等什么 / 出错原因 / 进展卡一句话；群聊、负责人前面带人数。没有内容就不展开。
+// 选中行名字下面的一句进展（只此一行）：等什么 / 出错原因 / 等后台 / 定时 / 等额度 / 进展卡一句话；群聊、负责人前面带人数。没有内容就不展开。
 function progressLineB(info, { escapeHtml = defaultEsc } = {}) {
   if (!info) return '';
-  const lead = info.ask ? ['等你：', info.ask, 'wait'] : info.warn && (info.state === 'stuck') ? ['出错：', info.warn, 'err']
-    : info.state === 'decide' && info.line ? [info.prefix === '在等：' ? '等你：' : '待你定：', info.line, 'wait'] : null;
+  const actMap = { bg: '等后台：', timer: '定时：', quota: '等额度：' };
+  const lead = info.ask ? ['等你：', info.ask, 'wait']
+    : info.warn && (info.state === 'stuck') ? ['出错：', info.warn, 'err']
+    : info.decideReply && info.line ? ['等你定：', info.line, 'wait']
+    : info.activityKind && info.activityLabel ? [actMap[info.activityKind] || '', info.activityLabel, info.activityKind]
+    : info.state === 'decide' && info.line ? [info.prefix === '在等：' ? '等你：' : '待你定：', info.line, 'wait']
+    : null;
   const body = lead ? `<b class="s2-pgk" data-k="${lead[2]}">${escapeHtml(lead[0])}</b><span data-i18n-skip>${escapeHtml(String(lead[1]).slice(0, 160))}</span>`
     : info.line ? `${info.ghost ? '<span class="s2-ghost">［代写］</span>' : ''}<span data-i18n-skip>${escapeHtml(String(info.line).slice(0, 160))}</span>` : '';
   const who = info.who ? `<span>${escapeHtml(info.who)}</span>${body ? '<span class="s2-dot">·</span>' : ''}` : '';
@@ -112,11 +153,16 @@ function progressLineB(info, { escapeHtml = defaultEsc } = {}) {
   return `<div class="s2-pgb">${who}${body}</div>`;
 }
 
-// 目录头右侧：有例外才写（出错 > 等你 > 在跑，只写最要紧的一类），折叠后没有例外写「共 N 个」。
+// 目录头右侧：有例外才写（出错 > 等你 > 在跑 > 等后台，只写最要紧的一类），折叠后没有例外写「共 N 个」。
 function folderNoteB(states, { collapsed = false, total = 0, escapeHtml = defaultEsc } = {}) {
-  let err = 0, wait = 0, run = 0;
-  for (const s of states || []) { if (s === 'stuck') err += 1; else if (s === 'decide') wait += 1; else if (s === 'work' || s === 'wake') run += 1; }
-  const one = err ? ['err', `${err} 个出错`] : wait ? ['wait', `${wait} 个等你`] : run ? ['run', `${run} 个在跑`] : null;
+  let err = 0, wait = 0, run = 0, bg = 0;
+  for (const s of states || []) {
+    if (s === 'stuck') err += 1;
+    else if (s === 'decide') wait += 1;
+    else if (s === 'work' || s === 'wake') run += 1;
+    else if (s === 'bg') bg += 1;
+  }
+  const one = err ? ['err', `${err} 个出错`] : wait ? ['wait', `${wait} 个等你`] : run ? ['run', `${run} 个在跑`] : bg ? ['bg', `${bg} 个等后台`] : null;
   if (one) return `<span class="s2-fnote" data-k="${one[0]}">${escapeHtml(one[1])}</span>`;
   return collapsed && total ? `<span class="s2-fnote">${escapeHtml(`共 ${total} 个`)}</span>` : '';
 }
@@ -145,6 +191,10 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
   const ask = info.ask && info.ask !== info.line ? `<div class="s2-ask"><span>等你拍板：</span><span data-i18n-skip>${escapeHtml(info.ask)}</span></div>` : '';
   // 告警是 Hub 自己生成的提示文字（如「上轮未完成：…」），照常翻译。
   const warn = info.warn ? `<div class="s2-warn">${escapeHtml(String(info.warn).slice(0, 160))}</div>` : '';
+  // 等待状态或自愈原因（不亮红点，只在悬停里告知用户原因）。
+  const actPrefix = { bg: '等后台：', timer: '定时：', quota: '等额度：' }[info.activityKind] || '';
+  const actHtml = info.activityLabel ? `<div class="s2-heal" data-k="${escapeHtml(info.activityKind || '')}"><span>${escapeHtml(actPrefix)}</span><span data-i18n-skip>${escapeHtml(String(info.activityLabel).slice(0, 160))}</span></div>` : '';
+  const healHtml = !actHtml && info.selfHealNote ? `<div class="s2-heal">${escapeHtml(String(info.selfHealNote).slice(0, 160))}</div>` : '';
   // 多级负责人树：五态 · 细分原因 · 等确认超时 · 一句话现状（一句话是原文，不翻译）。
   const t = info.tree;
   const tree = t ? '<div class="s2-tree">' + [t.state, t.detail, t.note].filter(Boolean).map(x => `<span>${escapeHtml(x)}</span>`).join('<span class="s2-dot">·</span>')
@@ -162,7 +212,7 @@ function detailLineHtml(info, { escapeHtml = defaultEsc, actionsHtml = '' } = {}
   const quiet = !info.state || info.state === 'idle' || info.state === 'dorm';
   const stn = quiet ? '' : `<b class="s2-stn" data-s2="${escapeHtml(info.state)}">${escapeHtml(stateName(info.state))}</b>`;
   const metaHtml = quiet ? meta.replace('<span class="s2-meta"><span class="s2-dot">·</span>', '<span class="s2-meta">') : meta;
-  return `<div class="s2-l2">${line ? `<div class="s2-pg">${line}</div>` : ''}${ask}${warn}${tree}<div class="s2-mt">${stn}${metaHtml}${actionsHtml}</div></div>`;
+  return `<div class="s2-l2">${line ? `<div class="s2-pg">${line}</div>` : ''}${ask}${warn}${actHtml}${healHtml}${tree}<div class="s2-mt">${stn}${metaHtml}${actionsHtml}</div></div>`;
 }
 
 /**
@@ -472,12 +522,16 @@ const LEGEND_HINT = '标题加粗 + 红色数字 = 有新回复和条数；缩�
 // Opus B 图例（2026-12-10）：状态只在行尾说一次，图例照行尾的样子画（审查 P1-3）。
 const LEGEND_ROWS = [
   ['run', '<i class="s2-spin" aria-hidden="true"></i>3:20', '在跑', '这一轮已经跑了多久'],
+  ['bg', '<i class="s2-ring" aria-hidden="true"></i><span>12分</span>', '等后台', '前台已答完，后台任务跑完自动继续'],
+  ['timer', `${TIMER_ICO_SVG}<span>14:30醒</span>`, '定时待唤醒', '排了定时唤醒，到点自动继续'],
+  ['quota', `${QUOTA_ICO_SVG}<span>15:00续</span>`, '等额度', '额度受限等重置或换号，过点未续才翻红'],
   ['wait', '<b>等你</b>', '等你', '等你回应、批准或输入'],
+  ['decide-reply', '<b>等你定</b>', '等你定', '回复里有明确拍板项，计入顶部「等你」'],
   ['decide', '<b>待定</b>', '待定', '进展卡里有事等你拍板'],
-  ['err', '<b>出错</b>', '出错 / 卡住', '运行异常或卡住，悬停看原因'],
+  ['err', '<b>出错</b>', '出错 / 卡住', '仅真故障亮红，悬停看原因'],
   ['done', '<svg class="s2-ok" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.3 5 8.6l4.5-5"/></svg>2 小时', '刚完成', '进展卡写了完结'],
-  ['unread', '<i class="s2-ud" aria-hidden="true"></i>12 分', '有新回复', '名字加粗，行尾蓝点蓝字'],
-  ['', '昨天', '常态', '只写最近活动时间；休眠、已离队的名字和图标变灰'],
+  ['unread', '<i class="s2-ud" aria-hidden="true"></i>12 分', '有新回复', '有结论未读：名字加粗，行尾蓝点蓝字'],
+  ['', '昨天', '常态 / 过程中', '只写最近活动时间；过程汇报静音不加粗；休眠、已离队变灰'],
 ];
 const LEGEND_TIP_B = '只有选中的那一行在名字下展开一句进展；悬停 0.3 秒看详情；Ctrl+点击多选；拖到目录改分类，拖到 CodeAgent 会话上挂成员。';
 function showLegend(doc, x, y) {

@@ -32,6 +32,7 @@ const D = require('../company-assistant/data');
 const Identity = require('../company-assistant/identity');
 const { WELINK_RATE_LIMITED } = require('../company-assistant/welink-gate');
 
+const HOT_REUSE_MS = 30000, WIDE_REUSE_MS = 60000; // 助理刚读完同一会话：指定群 30 秒内、其他会话 60 秒内不再重读（不超过分身自己的间隔）
 const WIDE_MS = 120000, WIDE_PER_TICK = 4, WIDE_LIST = 50, WIDE_PENDING_MAX = WIDE_LIST, WIDE_FAIL_MAX = 3;
 // 建议起点多给几个候选：页面去掉本人不看的之后取前 3 个（R64）。
 const SUGGEST_POOL = 8;
@@ -530,6 +531,10 @@ class FleetService {
     }
   }
   hotIds(fleet) { return new Set(fleet.avatars.filter(v => v.enabled && v.kind === 'pick').flatMap(v => v.targets.filter(t => t.action !== 'watch').map(t => t.id))); }
+  // 助理最近一轮取数的结果（只认同一个登录账号）。快照已在本轮开头并入，所以刚读过的会话这里不会漏消息。
+  sharedReads(owner) { const s = this.assistant()?.sharedReads; return s && s.owner === owner ? s : null; }
+  // since：助理读这个会话的时刻不能早于它，否则读完之后才来的消息会被当成已读过。
+  justRead(owner, id, within, since = 0) { const at = this.sharedReads(owner)?.readAt?.get?.(id), age = this.now() - at; return Number.isFinite(at) && at >= since && age >= 0 && age < within; }
   // 指定的群和人轮流增量读，每轮最多 6 个；被限流就停在这一轮。
   async readHot(owner, fleet, convs) {
     const epoch = this.accountEpoch;
@@ -545,7 +550,7 @@ class FleetService {
       done = i + 1;
       const id = hot[(this.hotAt + i) % hot.length], conv = convs.find(c => c.id === id); if (!conv) continue;
       tried += 1;
-      const got = await this.readOne(owner, conv, names);
+      const got = this.justRead(owner, id, HOT_REUSE_MS) ? 'ok' : await this.readOne(owner, conv, names);
       if (!this.current(owner, epoch)) return;
       if (got === 'ok') ok += 1; else if (got === 'stop') break;
     }
@@ -573,15 +578,21 @@ class FleetService {
     if (now - (this.wideAt || 0) < slowed(WIDE_MS) || now < (this.readBackoffUntil || 0) || a.refreshing) return;
     this.wideAt = now;
     this.stage('read', 'running', '读取最近会话', { silent: true });
-    let list;
+    let list, listAt = now; // 排序变化是按哪个时刻的列表发现的
     try {
-      const r = await a.welink(['im', 'query-recent-conversation', '--count', String(WIDE_LIST)], { priority: 'background', timeoutMs: 20000,
-        beforeRun: () => { if (!this.current(owner, epoch)) throw new Error('登录账号已改变，已停止旧查询'); } });
-      if (!this.current(owner, epoch)) return;
-      const raw = r.code === 0 ? welink.parseJsonBig(r.stdout) : null;
-      checkReadResult(r, raw, D.conversationRecords(raw), 'im query-recent-conversation');
-      list = D.conversations(raw); this.readSucceeded(); this.stage('read', 'ok', `读到 ${list.length} 个最近会话`, { silent: true });
+      const reuse = this.sharedReads(owner);
+      if (reuse && now - reuse.listAt < WIDE_MS && now >= reuse.listAt) { list = D.conversations(reuse.listRaw).slice(0, WIDE_LIST); if (list.length) listAt = reuse.listAt; }
+      if (!list?.length) { // 没有可共用的，或共用的是空表：自己查，不拿空表冲掉待补队列
+        const r = await a.welink(['im', 'query-recent-conversation', '--count', String(WIDE_LIST)], { priority: 'background', timeoutMs: 20000,
+          beforeRun: () => { if (!this.current(owner, epoch)) throw new Error('登录账号已改变，已停止旧查询'); } });
+        if (!this.current(owner, epoch)) return;
+        const raw = r.code === 0 ? welink.parseJsonBig(r.stdout) : null;
+        checkReadResult(r, raw, D.conversationRecords(raw), 'im query-recent-conversation');
+        list = D.conversations(raw);
+      }
+      this.readSucceeded(); this.stage('read', 'ok', `读到 ${list.length} 个最近会话`, { silent: true });
     } catch (e) { if (this.current(owner, epoch)) { this.recordFailure(e, 'welink'); this.stage('read', 'error', this.readError); } return; }
+    if (!list.length && this.wideOrder?.length) return; // 刚才还有会话、这次读到空表：多半是接口异常，保留待补队列，下轮再看
     this.wideConvs = new Map(list.map(c => [c.id, c]));
     const order = list.map(c => c.id), prev = this.wideOrder;
     const { conversationOrderChanges } = require('../company-assistant/service');
@@ -604,7 +615,7 @@ class FleetService {
     if (pin && !batch.includes(pin)) batch.push(pin);
     const names = typeof this.nameMap === 'function' ? this.nameMap(owner, typeof this.snapshot === 'function' ? this.snapshot() : null, fleet, D.namesOf(list)) : D.namesOf(list);
     for (const id of batch) {
-      const got = await this.readOne(owner, this.wideConvs.get(id), names, 20);
+      const got = this.justRead(owner, id, WIDE_REUSE_MS, listAt) ? 'ok' : await this.readOne(owner, this.wideConvs.get(id), names, 20);
       if (!this.current(owner, epoch)) return;
       if (got === 'stop') break; // 限流：全部留在队列里；没读到的置顶下轮还从它开始
       if (id === pin) this.widePinAt = pinAt;

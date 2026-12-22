@@ -185,5 +185,9 @@
   "还在等你在浏览器里登录，登好会自动回来": "Still waiting for you to sign in in your browser; you'll come back here automatically",
   "{0} · 最多再等 {1} 秒": "{0} · up to {1} s left",
   "正在延长…": "Extending…",
-  "继续等": "Keep waiting"
+  "继续等": "Keep waiting",
+  "Key 会发往你上次填的地址 {0}；要换地址请点「添加 API Key」。": "The key will be sent to the address you entered last time: {0}. To use a different address, click \"Add API Key\".",
+  "接入窗口没打开：": "Couldn't open the connection window: ",
+  "没打开，再点一次": "Didn't open. Click again",
+  "没打开，": "Didn't open. "
 }

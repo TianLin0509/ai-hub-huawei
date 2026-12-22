@@ -1172,7 +1172,7 @@ function createGlobalSessionSearch(options) {
     const preview = paletteMode ? null : activePreview;
     close({ restoreFocus: false });
     try {
-      await openHit(hit, { focus: !!focus, preview });
+      await openHit(hit, { focus: !!focus, preview, query: queryInput.value });
     } catch (error) {
       console.warn('[session-search] open hit failed:', error);
       // 批 D（D53）：搜索面板此时已关，改右下角轻提示，不弹模态框。

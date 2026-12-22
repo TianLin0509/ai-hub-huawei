@@ -172,7 +172,7 @@ function readSkill(rootIndex, root, entryName, seenIds = null) {
     deps: deps.map(({ key, label, why, files }) => ({ key, label, why, files })),
     installedIn: [], version: meta.version ? String(meta.version) : undefined, path: skillRoot,
     // 以下只在主进程用，不送页面
-    _internal: { root, rootIndex, entryDir, skillRoot, fm, order, body, meta, sourceName, listing, tier: use },
+    _internal: { root, rootIndex, entryDir, skillRoot, fm, order, body, bodyLine: text.split('\n').length - body.split('\n').length, meta, sourceName, listing, tier: use },
   };
 }
 

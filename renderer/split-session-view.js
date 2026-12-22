@@ -81,7 +81,8 @@ function createSplitSessionView({ document: doc, window: win, sessionId, panel, 
         const exists = state._sessionTurns.has(turn.id);
         renderer.mountSessionTurnCard(sessionId, turn, { kind: session.kind, container: older && !exists ? staging : overlay });
       }
-      if (staging.children.length) { overlay.prepend(...staging.children); renderer.scheduleModelLoads(); }
+      const staged = staging.children.length > 0;
+      if (staged) { overlay.prepend(...staging.children); renderer.scheduleModelLoads(); }
       if (!live) overlay.querySelector(':scope > .split-load-older')?.remove();
       if (!live && (turns.length > requestedLimit || (result?.turns?.length || 0) > requestedLimit)) {
         const more = doc.createElement('button'); more.className = 'split-load-older'; more.textContent = '↑ 加载更早对话';
@@ -91,6 +92,9 @@ function createSplitSessionView({ document: doc, window: win, sessionId, panel, 
       if (!turns.length && !hydrated) overlay.innerHTML = s.welcome(session);
       else if (turns.length) overlay.querySelector('.session-welcome, .split-empty')?.remove();
       limit = requestedLimit; hydrated = true;
+      // 离屏挂的更早卡片在这里一起归并、分组（与主屏整批加载后的做法一致）。
+      // 流式刷新只动最后一张，挂卡时已就近算过，不扫整页。
+      if (staged) { require('./conversation-message-view').syncResponseGroups(overlay); win._noticeGroups?.apply(overlay); }
       win.__hubCardViewStyle?.settle?.();
       follow.restore(capture);
       if (savedReading) {

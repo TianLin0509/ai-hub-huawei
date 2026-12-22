@@ -3,8 +3,8 @@
 // 底栏不另算一套。只是纯函数：输入会话表和群聊表，输出几个数和悬停说明；何时重算由会话列表渲染决定，不另起定时器。
 const { buildHomeLanes, formatDurationShort } = require('./home-workbench.js');
 
-function footerSessionCounts({ sessions, meetings, now = Date.now() } = {}) {
-  const lanes = buildHomeLanes({ sessions, meetings, now });
+function footerSessionCounts({ sessions, meetings, now = Date.now(), teamMemberIds = null } = {}) {
+  const lanes = buildHomeLanes({ sessions, meetings, now, teamMemberIds });
   const active = lanes.items.filter(item => !item.dormant);
   const longest = lanes.running.reduce((max, item) => Math.max(max, Number(item.elapsedMs) || 0), 0);
   return {

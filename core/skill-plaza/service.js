@@ -65,6 +65,7 @@ class SkillPlazaService {
     this.cloudFactory = o.cloudFactory || null; // 怠速零开销：第一次用到才创建官方市场目录与安装器
     this.expertsReader = o.expertsReader || null;
     this.roots = o.roots || null; // 测试用
+    this.compatEnv = o.compatEnv || null; // 测试用：固定「本机装了哪些命令行」，不看真实电脑
     this.fs = o.fs || null;       // 测试用：注入 fs 桩做故障注入（会改在本线程跑）
     this.testHooks = null;        // 测试用
     this.inline = o.inline === true;
@@ -81,7 +82,8 @@ class SkillPlazaService {
     return plazaInstaller.resolveSkillTargets({ homeDir: this.homeDir, codeagentDir: this.codeagentDir(), dataDir: this.dataDir });
   }
   ctx(extra = {}) {
-    return { homeDir: this.homeDir, dataDir: this.dataDir, roots: this.roots || source.weclawRoots(this.homeDir, this.lastInstallFile), targets: this.targets(), ...extra };
+    return { homeDir: this.homeDir, dataDir: this.dataDir, roots: this.roots || source.weclawRoots(this.homeDir, this.lastInstallFile), targets: this.targets(),
+      installFile: this.lastInstallFile, ...(this.compatEnv ? { compatEnv: this.compatEnv } : {}), ...extra };
   }
 
   /** 跑一个重活：正式环境开 Worker；注入了 fs 桩或测试钩子时在本线程跑（函数传不进 Worker）。 */
@@ -162,6 +164,22 @@ class SkillPlazaService {
     const installFile = typeof install === 'string' ? install : '';
     if (installFile) this.lastInstallFile = installFile;
     return { present: !!install || dataRoots.length > 0, install: !!install, installFile, dataRoots };
+  }
+
+  /**
+   * 员工助手装在自选目录、技能目录又已存在时，扫描不等「查安装位置」（最长 15 秒）。读安装包自带的插件和 MCP 前在这里补查；
+   * 查到了就清缓存并通知页面重扫：它自带的命令行也因此可用，技能分档会跟着变。
+   */
+  async ensureInstallFile() {
+    if (this.lastInstallFile) return this.lastInstallFile;
+    let file = '';
+    try { file = (await this.locateInstall({}))?.file || ''; } catch { file = ''; }
+    if (file && !this.lastInstallFile) {
+      this.lastInstallFile = file;
+      this.changed();
+      try { this.onChanged({ op: 'locate', id: '', ok: true }); } catch { /* 通知失败不影响结果 */ }
+    }
+    return this.lastInstallFile;
   }
 
   async scanWeclaw(force = false) {
@@ -373,7 +391,7 @@ class SkillPlazaService {
 
   async preview({ id } = {}) {
     if (typeof id !== 'string' || !id) throw new Error('请选择一个技能');
-    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只有员工助手的技能需要预览改写');
+    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只有员工助手的技能需要转换格式');
     if (!(await this.weclawPresence()).present) throw new Error('这台电脑上没找到员工助手');
     return this.run('preview', this.ctx({ id }));
   }
@@ -512,7 +530,7 @@ class SkillPlazaService {
     try { this.onChanged({ op: 'import', id: `cloud:${kind}:${id}`, ok: !!r.ok }); } catch { /* 通知失败不影响结果 */ }
     if (r.needAgc) return { needAgc: true, installed: [], skipped: [], message: r.error };
     if (!r.ok && !(r.skipped || []).length) throw new Error(r.error || '没装上');
-    return { installed: r.installed || [], skipped: r.skipped || [], message: r.ok ? '' : (r.skipped[0]?.reason || '') };
+    return { installed: r.installed || [], skipped: r.skipped || [], ...(r.compat ? { compat: r.compat } : {}), message: r.ok ? '' : (r.skipped[0]?.reason || '') };
   }
 }
 function safePresent(agc) { try { return agc.present() === true; } catch { return false; } }

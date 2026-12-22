@@ -27,7 +27,8 @@ function sandbox() {
     return root;
   };
   // locateInstall 默认桩成「没找到」：单测不真的起 PowerShell 查注册表
-  const service = (o = {}) => new SkillPlazaService({ dataDir: data, homeDir: home, findInstall: () => 'C:/fake/WeClaw Desktop.exe', locateInstall: async () => ({ file: '' }), log: () => {}, ...o });
+  const service = (o = {}) => new SkillPlazaService({ dataDir: data, homeDir: home, findInstall: () => 'C:/fake/WeClaw Desktop.exe', locateInstall: async () => ({ file: '' }), log: () => {},
+    compatEnv: { install: '', weclawCli: null, clouddocsCli: null, welinkCli: null, welinkOnPath: false }, ...o });
   return { base, home, data, roots, write, skill, service, cleanup: () => fs.rmSync(base, { recursive: true, force: true }) };
 }
 const byId = (list, id) => list.items.find(i => i.id === id);
@@ -232,7 +233,7 @@ test('导入：转换规则、多目标、台账，再导入覆盖自己的；fi
     assert.equal(again.installed.length, 1);
     assert.equal(installer.readLedger(s.data)['weclaw:plain-skill'].targets.length, 3);
 
-    await assert.rejects(svc.import({ id: 'weclaw:needfix', targets: ['claude'] }), /我知道要改写/);
+    await assert.rejects(svc.import({ id: 'weclaw:needfix', targets: ['claude'] }), /自动转换/);
     const fixed = await svc.import({ id: 'weclaw:needfix', targets: ['claude'], acknowledgeRewrite: true });
     assert.equal(fixed.installed.length, 1);
     assert.match(fs.readFileSync(path.join(s.home, '.claude', 'skills', 'weclaw-needfix', 'MIGRATION.md'), 'utf8'), /welink-cli/);
@@ -376,7 +377,7 @@ test('IPC：统一 {ok,data}/{ok:false,error} 返回', async () => {
   registerSkillPlazaIpc({ handle: (ch, fn) => { handlers[ch] = fn; } }, () => ({
     list: async ({ refresh }) => ({ refresh }), preview: async () => { throw new Error('找不到这个技能'); },
     import: async a => a, remove: async a => a, delegate: async a => a, openManage: () => ({ opened: true }) }));
-  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:attachments', 'skill-plaza:cancel', 'skill-plaza:cloud-install', 'skill-plaza:cloud-login', 'skill-plaza:cloud-overview', 'skill-plaza:cloud-search', 'skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
+  assert.deepEqual(Object.keys(handlers).sort(), ['skill-plaza:attachments', 'skill-plaza:cancel', 'skill-plaza:catalog', 'skill-plaza:cloud-install', 'skill-plaza:cloud-login', 'skill-plaza:cloud-overview', 'skill-plaza:cloud-search', 'skill-plaza:delegate', 'skill-plaza:import', 'skill-plaza:list', 'skill-plaza:open-manage', 'skill-plaza:preview', 'skill-plaza:remove']);
   assert.deepEqual(await handlers['skill-plaza:list']({}, { refresh: true }), { ok: true, data: { refresh: true } });
   assert.deepEqual(await handlers['skill-plaza:preview']({}, { id: 'x' }), { ok: false, error: '找不到这个技能' });
   assert.deepEqual((await handlers['skill-plaza:import']({}, { id: 'a', targets: ['claude'], acknowledgeRewrite: 'yes' })).data, { id: 'a', targets: ['claude'], acknowledgeRewrite: false });
@@ -487,7 +488,7 @@ test('r1-6 超 2 MB 的文件按文件名判依赖；正文没扫到的不判「
     const notes = byId(list, 'weclaw:bignotes');
     assert.equal(notes.use, 'fix');
     assert.ok(notes.deps.some(d => d.key === 'unscanned' && d.files.includes('notes.md')));
-    await assert.rejects(svc.import({ id: 'weclaw:bignotes', targets: ['claude'] }), /我知道要改写/);
+    await assert.rejects(svc.import({ id: 'weclaw:bignotes', targets: ['claude'] }), /自动转换/);
     await svc.import({ id: 'weclaw:bignotes', targets: ['claude'], acknowledgeRewrite: true });
     assert.match(fs.readFileSync(path.join(s.home, '.claude', 'skills', 'weclaw-bignotes', 'MIGRATION.md'), 'utf8'), /没有检查正文/);
   } finally { s.cleanup(); }

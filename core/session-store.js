@@ -104,6 +104,21 @@ function _hubToolsFields(data, existing) {
   return out;
 }
 
+function _replyTierFields(data, existing) {
+  const validTier = v => (['decide', 'result', 'progress'].includes(v) ? v : null);
+  // 缺字段或值为 undefined 一律视为未提供，沿用盘上已存值；仅显式传 null 或合法档位才覆盖；
+  // replyEverPinned 单向累积，防止多来源写盘把历史 📌 标记冲成 false。
+  const hasExplicit = key => !!data && Object.prototype.hasOwnProperty.call(data, key) && data[key] !== undefined;
+  const replyTier = hasExplicit('replyTier')
+    ? validTier(data.replyTier)
+    : validTier(existing && existing.replyTier);
+  const replyTierAt = hasExplicit('replyTierAt')
+    ? (typeof data.replyTierAt === 'number' ? data.replyTierAt : null)
+    : (replyTier && existing && typeof existing.replyTierAt === 'number' ? existing.replyTierAt : null);
+  const replyEverPinned = !!(data && data.replyEverPinned) || !!(existing && existing.replyEverPinned);
+  return { replyTier, replyTierAt, replyEverPinned };
+}
+
 function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
   data = preserveTitleMetadata(data, existing);
   data = preserveActivity(hubId, data);
@@ -252,6 +267,7 @@ function _buildSessionPayload(hubId, data, existing = loadSessionFile(hubId)) {
     attentionState: typeof data.attentionState === 'string' ? data.attentionState : null,
     needsUserInput: !!data.needsUserInput,
     replyReady: !!data.replyReady,
+    ..._replyTierFields(data, existing),
     waitingReason: typeof data.waitingReason === 'string' ? data.waitingReason : null,
     waitingText: typeof data.waitingText === 'string' ? data.waitingText : null,
     replyReadyText: typeof data.replyReadyText === 'string' ? data.replyReadyText : null,

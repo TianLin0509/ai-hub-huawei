@@ -96,7 +96,7 @@ function cardMarkdownSource(turn) {
     const split = require('../core/memory-index-envelope').splitMemoryIndex(raw);
     return String(split?.indexText ? split.userText : raw).trim();
   }
-  const raw = typeof turn.text === 'string' ? turn.text : '';
+  const raw = require('../core/brief-detail-split').stripDetailMarkers(typeof turn.text === 'string' ? turn.text : '');
   return (turn.assistantSourceMarks ? stripSourceMarks(raw) : raw).trim();
 }
 

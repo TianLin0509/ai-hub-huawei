@@ -3694,7 +3694,8 @@ class SessionManager extends EventEmitter {
     if (isClaude && isPtyAgent) {
       // 与 PTY 时代（8c5c6928）相同：spawn 前预写 projects[cwd].hasTrustDialogAccepted，
       // 信任框根本不出现；写在 CLI 起来之前，没有与运行中 CLI 的竞态。
-      require('./claude-project-trust.js').ensureClaudeProjectTrusted(spawnCwd,
+      // 附加目录（Hub 聊天记录 / 项目档案，及调用方传入的 --add-dir）一起写：新版 Claude Code 对它们也弹信任框（12-22）。
+      require('./claude-project-trust.js').ensureClaudeProjectTrusted([spawnCwd, ...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }).map(dir => path.resolve(spawnCwd, dir))],
         { configDir: sessionEnv.CLAUDE_CONFIG_DIR || null });
       opts = { ...opts, ...syncResumeTranscript({ id, kind, opts, cwd: spawnCwd, configDir: claudeSessionConfigDir(sessionEnv), cwdFellBack }) };
       claudePtyLaunch = buildClaudePtyLaunch(id, kind, opts, spawnCwd, sessionEnv, getLaunchValues());
@@ -3704,7 +3705,7 @@ class SessionManager extends EventEmitter {
     if (isDeepSeekClaude) {
       // 与 PTY Claude 同一条启动：同一套身份预分配、hook、--settings 覆盖与 MCP 档位。
       // 只换模型名（按接入方式映射）、思考档默认 high、不叠 Claude 的 fast。
-      require('./claude-project-trust.js').ensureClaudeProjectTrusted(spawnCwd,
+      require('./claude-project-trust.js').ensureClaudeProjectTrusted([spawnCwd, ...claudeNativeAddDirs(opts.addDirs, { hubDirs: opts.purpose !== 'teammate-visitor' }).map(dir => path.resolve(spawnCwd, dir))],
         { configDir: deepseekClaudeLaunch.configDir });
       // 独立配置目录钉住 bypass、关掉 auto，免得 Claude Code 升级后在新会话里弹「改默认为 auto」并被一次回车改掉。
       deepseekClaude.ensurePermissionDefaults(deepseekClaudeLaunch.configDir);

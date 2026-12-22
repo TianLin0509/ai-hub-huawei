@@ -52,7 +52,7 @@ function readSkillDirSafe(dir, io = fs) {
     if (depth > MAX_DIR_DEPTH) return;
     for (const name of io.readdirSync(cur)) {
       if (++visited > MAX_WALK_ENTRIES) throw new Error(`目录条目过多（超过 ${MAX_WALK_ENTRIES} 项），请先精简后再投稿`);
-      if (SKIP_DIRS.has(name) || name === '_origin.json') continue;
+      if (SKIP_DIRS.has(name) || name === '_origin.json' || name.endsWith('.weclaw-orig')) continue;
       const full = path.join(cur, name);
       const st = io.lstatSync(full);
       if (st.isSymbolicLink()) { skippedLinks++; continue; }

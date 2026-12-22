@@ -94,12 +94,13 @@ const CURATED = Object.freeze([
 const CURATED_BY_KEY = new Map(CURATED.map(c => [nameKey(c.name), c]));
 const CURATED_STAT_DATE = '2026-12-09';
 
-/** 同名判断用的键：小写、去掉 @版本 与市场后缀；员工助手导入后的目录名 weclaw-<名> 与原名视为同一个。 */
+/** 同名判断用的键：小写、去掉末尾 @版本 与市场后缀（开头的 @作用域/ 保留，如 @tools/pkg）；员工助手导入后的目录名 weclaw-<名> 与原名视为同一个。 */
 function nameKey(name) {
-  return String(name || '').trim().toLowerCase().replace(/@[^@]*$/, '').replace(/[\s_]+/g, '-');
+  return String(name || '').trim().toLowerCase().replace(/(.)@[^@/]*$/, '$1').replace(/[\s_]+/g, '-');
 }
 function keysOf(item) {
-  const k = nameKey(item && item.name);
+  // 名字为空（或只剩作用域）时按 id 各自成卡，不把不同条目并成一张
+  const k = nameKey(item && item.name) || '#' + String(item && item.id || '');
   const keys = [k];
   // 员工助手技能导入后装成 weclaw-<名>：本机已装里的这一份与员工助手原件、官方市场同名件合并
   if (k.startsWith('weclaw-') && k.length > 7 && !CURATED_BY_KEY.has(k)) keys.push(k.slice(7));
@@ -134,6 +135,8 @@ function classifyScene(item = {}) {
 function channelRank(item) {
   if (!item) return 0;
   if (item.use === 'installed') return 100;
+  // 只展示的条目（内源索引、官方目录、员工助手插件与 MCP）：同名时可用的排前面
+  if (item.use === 'unavailable' && ['inner', 'cloud', 'weclaw-tools'].includes(item.source)) return 1;
   if (item.source === 'weclaw' && item.use === 'ok') return 90;
   if (item.source === 'remote' || item.source === 'community') return 80;
   if (item.source === 'agentcenter' && item.use === 'ok') return 70;
@@ -163,7 +166,7 @@ function mergeByName(items = []) {
   return order.map(({ list }) => {
     const sorted = [...list].sort((a, b) => channelRank(b) - channelRank(a));
     const main = sorted[0];
-    const sources = [...new Set(sorted.map(x => SOURCE_NAME[x.source] || x.source).filter(Boolean))];
+    const sources = [...new Set(sorted.map(x => x.repoName || SOURCE_NAME[x.source] || x.source).filter(Boolean))];
     const installedIn = [...new Set(sorted.flatMap(x => (Array.isArray(x.installedIn) ? x.installedIn : [])))];
     const downloads = Math.max(0, ...sorted.map(x => Number(x.downloads) || 0));
     const likes = Math.max(0, ...sorted.map(x => Number(x.likes) || 0));
@@ -248,9 +251,9 @@ function sceneCounts(items) {
   return out;
 }
 
-/** 卡片能不能一键装（新人包、批量装用）：已装的、要改写确认的、要交回员工助手执行的都不算。 */
+/** 卡片能不能一键装（新人包、批量装用）：已装的、要交回员工助手执行的不算；需转换格式的员工助手技能 12-21 起导入时自动转换，算能装。 */
 function installable(item) {
-  if (!item || item.use !== 'ok') return false;
+  if (!item || !(item.use === 'ok' || (item.use === 'fix' && item.source === 'weclaw'))) return false;
   return ['weclaw', 'remote', 'community', 'agentcenter', 'cloud'].includes(item.source);
 }
 /** 一键装齐新人必装：已装的自动跳过（幂等），返回 { toInstall:[id], already:[id], unavailable:[{id,reason}] }。 */
@@ -259,7 +262,7 @@ function planNewcomerPack(items) {
   for (const it of (items || []).filter(x => x && x.newcomer)) {
     if (it.use === 'installed') already.push(it.id);
     else if (installable(it)) toInstall.push(it.id);
-    else unavailable.push({ id: it.id, reason: it.use === 'unavailable' ? (it.unavailableReason || '这台电脑暂时装不了') : '需要先确认改写或交员工助手执行' });
+    else unavailable.push({ id: it.id, reason: it.use === 'unavailable' ? (it.unavailableReason || '这台电脑暂时装不了') : it.use === 'delegate' ? '要交员工助手执行' : '这台电脑暂时装不了' });
   }
   return { toInstall, already, unavailable };
 }

@@ -17,7 +17,7 @@ const { assistantSender, normalizeCopiedText } = require('./recent-turn-copy.js'
 function formatSelectedMessages(entries) {
   const list = (Array.isArray(entries) ? entries : [])
     .filter(entry => entry && (entry.role === 'user' || entry.role === 'assistant'))
-    .map(entry => ({ ...entry, text: normalizeCopiedText(entry.text) }))
+    .map(entry => ({ ...entry, text: normalizeCopiedText(entry.role === 'assistant' ? require('../core/brief-detail-split').stripDetailMarkers(entry.text) : entry.text) }))
     .filter(entry => entry.text);
 
   if (!list.length) return { text: '', copiedCount: 0 };

@@ -14,6 +14,7 @@ const {
   sceneShowcase,
   sceneCounts,
   planNewcomerPack,
+  packCaveat,
 } = require('./community-skill-corner');
 // 取数、合并与安装逻辑和左栏「技能」页共用同一份（B15，2026-12-11）
 const skillCatalog = require('./skill-catalog');
@@ -519,7 +520,6 @@ function createSquare({
   let skillTargets = [];
   let skillSourceInfo = summarizeSourceStatus({}, 0);
   let skillSubmitUrl = '';
-  let skillPreview = null; // { id, title, summary } 需安全改写导入的确认态
   let skillShareOpen = false;
   let skillCandidates = null;
   let skillAudit = null; // { loading, error, report, sourceLabel }
@@ -714,9 +714,9 @@ function createSquare({
       requestId: Array.from(window.crypto.getRandomValues(new Uint32Array(4))).join('-'),
       setupAgc,
       targets: item.source === 'agentcenter' ? null : defaultTargets,
-      acknowledgeRewrite: !!(skillPreview && skillPreview.id === item.id),
     });
-    if (item.source !== 'cloud' && item.channel !== 'community-plaza') skillPreview = null;
+    // 需转换格式的员工助手技能：装好后照实说一句正文里哪些专属用法在 HUB-H 里可能用不了（详见技能目录里的迁移说明）。
+    if (r?.ok && !r.pending && item.use === 'fix' && item.deps?.length) r.text += `；里面用到 ${item.deps.slice(0, 3).map(d => d.label).join('、')}${item.deps.length > 3 ? ' 等' : ''}员工助手专属用法，在 HUB-H 里可能用不了，详见技能目录里的迁移说明`;
     return r;
   }
   // 一键装齐新人必装：已装的自动跳过；官方市场组件缺了就顺手装上（用户点的就是「一键装齐」）
@@ -726,7 +726,7 @@ function createSquare({
     if (!plan.toInstall.length) { toast?.(plan.already.length ? '新人必装已经装齐了' : '这台电脑暂时没有能一键装的新人必装技能'); return; }
     skillPack = { total: plan.toInstall.length, done: 0, current: '' };
     let ok = 0;
-    const failed = [];
+    const failed = [], done = [];
     setBusy('pack', '正在装新人必装');
     paintSkillPane();
     const installNext = skillCatalog.createPackInstaller(installOne);
@@ -737,13 +737,13 @@ function createSquare({
       if (it && it.use !== 'installed') {
         try {
           const r = await installNext(it);
-          if (r.ok && !r.pending && !r.skipped?.length) ok += 1; else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
+          if (r.ok && !r.pending && !r.skipped?.length) { ok += 1; done.push({ ...it, compat: r.compat }); } else failed.push(`${skillTitle(it)}：${r.text || '没装上'}`);
         } catch (err) { failed.push(`${skillTitle(it)}：${(err && err.message) || '没装上'}`); }
       }
       skillPack.done += 1;
     }
     skillPack = null;
-    toast?.(failed.length ? `新人必装装好 ${ok} 款，${failed.length} 款没装上：${failed[0]}` : `新人必装 ${ok} 款已装齐，新开会话即可使用`);
+    toast?.((failed.length ? `新人必装装好 ${ok} 款，${failed.length} 款没装上：${failed[0]}` : `新人必装 ${ok} 款已装齐，新开会话即可使用`) + packCaveat(done));
     try { await loadCompanySkills(true); } finally { setBusy('', ''); paintSkillPane(); }
   }
   async function handleSkillAction(op, id) {
@@ -753,15 +753,9 @@ function createSquare({
     if (!item) return;
     if (op === 'detail') { skillDetailId = skillDetailId === id ? '' : id; paintSkillPane(); return; }
     if (op === 'cancelagc') { skillAgcAsk = ''; paintSkillPane(); return; }
-    setBusy(id, op === 'preview' ? '检查中' : op === 'remove' ? '移除中' : op === 'setupagc' ? '安装官方组件与技能' : '安装中');
+    setBusy(id, op === 'remove' ? '移除中' : op === 'setupagc' ? '安装官方组件与技能' : '安装中');
     paintSkillPane();
     try {
-      if (op === 'preview') {
-        const pv = await skillCatalog.previewSkill(ipcRenderer, item);
-        const changes = Array.isArray(pv.changes) ? pv.changes.length : (Array.isArray(pv.files) ? pv.files.length : 0);
-        skillPreview = { id, title: skillTitle(item), summary: changes ? `已检查 ${changes} 处路径与配置改写，确认后自动导入到本机 AI。` : '已完成安全检查，确认后自动导入到本机 AI。' };
-        return;
-      }
       if (op === 'install' || op === 'setupagc') {
         const r = await installOne(item, { setupAgc: op === 'setupagc' });
         if (r.needAgc) { skillAgcAsk = id; return; }
@@ -826,8 +820,6 @@ function createSquare({
     let bar = '';
     if (skillAgcAsk === it.id) {
       bar = `<div class="sq-sk-preview"><span>第一次装官方市场的技能，要先在后台装好官方市场组件（约 1 分钟，不弹窗）</span><span class="sq-sk-ops"><button class="sq-mini-btn" data-sq-skillact="setupagc" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>一键安装官方市场组件并装入技能</button><button class="sq-mini-btn ghost" data-sq-skillact="cancelagc" data-sq-skillid="${esc(it.id)}">取消</button></span></div>`;
-    } else if (skillPreview && skillPreview.id === it.id) {
-      bar = `<div class="sq-sk-preview"><span>${esc(skillPreview.summary)}</span><button class="sq-mini-btn" data-sq-skillact="install" data-sq-skillid="${esc(it.id)}"${skillBusyId ? ' disabled' : ''}>确认导入</button></div>`;
     } else if (skillDetailId === it.id) {
       const detail = it.unavailableReason || it.description || line;
       bar = `<div class="sq-sk-detail">${esc(detail)}${srcs ? `<br><small>来源：${esc(srcs)}</small>` : ''}</div>`;
@@ -1586,7 +1578,6 @@ function createSquare({
     if (act === 'toggletips') {
       tipsOpen = !tipsOpen;
       skillShareOpen = false;
-      skillPreview = null;
       inboxOpen = false;
       statusOpen = false;
       prefsOpen = false;

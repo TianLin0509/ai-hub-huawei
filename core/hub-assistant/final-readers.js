@@ -12,7 +12,7 @@ function projectFinals(meta,turns,sourceType) {
     const turnId=turn.providerTurnId||turn.id,key=digest(JSON.stringify([identity,turnId,text]));
     records.push({id:key,ref:'E'+key.slice(0,16),notificationKey:digest(JSON.stringify([identity,turnId])),
       sessionId:meta.id||meta.hubId,title:meta.title||meta.name,provider:meta.kind,nativeSessionId:identity,
-      role:'assistant',turnId,clientSubmissionId,messageId:turn.id,text,timestamp:turn.tsEnd||turn.ts||null,
+      role:'assistant',turnId,clientSubmissionId,messageId:turn.id,text:require('../brief-detail-split').stripDetailMarkers(text),timestamp:turn.tsEnd||turn.ts||null,
       transcriptPath:meta.transcriptPath||null,sourceType,recordType:sourceType,
       evidenceMeaning:'目标助手原生完成回合的最终自述，业务是否验收需另行核实'});
   }

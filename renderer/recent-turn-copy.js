@@ -52,8 +52,10 @@ function collectCompleteConversationRounds(entries) {
 
   for (const raw of Array.isArray(entries) ? entries : []) {
     if (!raw || (raw.role !== 'user' && raw.role !== 'assistant')) continue;
-    const entry = { ...raw, text: normalizeCopiedText(raw.text) };
+    const entry = { ...raw, text: normalizeCopiedText(raw.role === 'assistant' ? require('../core/brief-detail-split').stripDetailMarkers(raw.text) : raw.text) };
     if (!entry.text) continue;
+    // Hub 自动发的续跑、通知不是用户的新问题：前后几次回答仍算同一轮。
+    if (entry.role === 'user' && current && require('../core/hub-notice-identity').hubNotice(entry.text)) continue;
 
     if (entry.role === 'user') {
       if (current && current.user && current.assistants.length) rounds.push(current);

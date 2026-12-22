@@ -11,11 +11,13 @@ const errOf = (r, fallback) => String((r && r.error) || fallback).replace(/\s*\n
 const title = it => (it && (it.friendlyTitle || it.displayName || it.name)) || '技能';
 
 /** 取本机与内源两路目录（并行）；一路失败不挡另一路。 */
-async function fetchCatalog(ipc, { force = false } = {}) {
+async function fetchCatalog(ipc, { force = false, onCommunity } = {}) {
   const opt = force ? { refresh: true } : {};
+  const community = ipc.invoke('community-plaza:catalog', opt).catch(() => ({ ok: false }));
+  if (onCommunity) void community.then(r => onCommunity(r?.ok ? r : null));
   const [plazaRes, commRes] = await Promise.all([
     ipc.invoke('skill-plaza:list', opt).catch(err => ({ ok: false, error: err && err.message })),
-    ipc.invoke('community-plaza:catalog', opt).catch(() => ({ ok: false })),
+    onCommunity ? null : community,
   ]);
   const plazaList = plazaRes && plazaRes.ok ? (plazaRes.data || null) : null;
   const commCat = commRes && commRes.ok ? commRes : null;
@@ -28,6 +30,9 @@ async function fetchCatalog(ipc, { force = false } = {}) {
     submitUrl: String((commCat && commCat.submitUrl) || ''),
   };
 }
+
+// 装好了但有用法在 HUB-H 里用不了：在完成提示里补一句（全部适配好的不打扰）
+const compatNote = c => (c?.verdict === 'partial' ? '；' + c.detail[0] : '');
 
 /** 合并成卡片清单：内源精选 + 本机各路 + 官方市场（同名合并、排序）。 */
 function buildItems({ plazaList = null, commCat = null, cloudItems = [] } = {}) {
@@ -74,7 +79,7 @@ function createPackInstaller(install) {
   };
 }
 
-/** 装一个：官方市场 → 官方命令行；内源精选 → 社区安装器；其余 → 技能广场导入（员工助手需改写的要先确认）。 */
+/** 装一个：官方市场 → 官方命令行；内源精选 → 社区安装器；其余 → 技能广场导入（员工助手需转换格式的，12-21 起导入时自动转换，不再先确认）。 */
 async function installSkill(ipc, item, { targets = null, setupAgc = false, acknowledgeRewrite = false, requestId } = {}) {
   const tracking = requestId ? { requestId } : {};
   if (!item) throw new Error('找不到这个技能，点「重新扫描」再试');
@@ -90,8 +95,8 @@ async function installSkill(ipc, item, { targets = null, setupAgc = false, ackno
     const label = t => ({ codeagent: 'CodeAgent', claude: 'Claude Code', dsh: 'DSH', agents: '共享技能目录' })[t] || t;
     const where = installed.map(x => label(x.target)).join('、');
     const why = skipped.map(x => label(x.target) + '（' + x.reason + '）').join('、');
-    const text = where ? `「${title(item)}」已安装到${where}${why ? '，未完成：' + why : '，请在新会话验证'}` : (why || d.message || '没装上');
-    return { ok: installed.length > 0, installed, skipped, text };
+    const text = where ? `「${title(item)}」已安装到${where}${why ? '，未完成：' + why : '，请在新会话验证'}${compatNote(d.compat)}` : (why || d.message || '没装上');
+    return { ok: installed.length > 0, installed, skipped, text, ...(d.compat ? { compat: d.compat } : {}) };
   }
   // 调用方按「本机找得到的几家」或抽屉里勾的几家传 targets；CodeAgent 市场不传时由主进程装进 CodeAgent。
   const chosen = Array.isArray(targets) ? targets : [];
@@ -109,10 +114,11 @@ async function installSkill(ipc, item, { targets = null, setupAgc = false, ackno
     const installed = Array.isArray(res.installed) ? res.installed : [];
     const skipped = Array.isArray(res.skipped) ? res.skipped : [];
     const why = skipped[0] && skipped[0].reason;
-    return { ok: installed.length > 0, installed, skipped, text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}` : (why || '没装上') };
+    return { ok: installed.length > 0, installed, skipped, ...(res.compat ? { compat: res.compat } : {}), text: installed.length ? `已安装「${title(item)}」，新开会话即可使用${why ? `（部分跳过：${why}）` : ''}${compatNote(res.compat)}` : (why || '没装上') };
   }
   const payload = Array.isArray(targets) ? { id: item.id, targets: chosen } : { id: item.id };
-  if (acknowledgeRewrite) payload.acknowledgeRewrite = true;
+  // 12-21 起所有入口（技能市场、社区 Skill 角、新人包、批量装）点了就装：需转换格式的员工助手技能自动带上转换许可，服务端门禁仍在。
+  if (acknowledgeRewrite || item.use === 'fix') payload.acknowledgeRewrite = true;
   const r = await ipc.invoke('skill-plaza:import', { ...payload, ...tracking });
   if (!r || r.ok === false) throw new Error(errOf(r, '安装失败'));
   const d = r.data || {};

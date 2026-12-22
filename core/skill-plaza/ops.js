@@ -7,17 +7,30 @@ const path = require('node:path');
 const rules = require('./rules');
 const source = require('./weclaw-source');
 const installer = require('./installer');
+const compat = require('./compat-rewrite');
 
 const publicItem = item => { const { _internal, sensitive, ...rest } = item; return rest; };
+
+// 本机环境（员工助手自带命令行、welink-cli 在不在）：只查文件，不起进程。员工助手装在自选目录时用服务已探测到的位置。
+const envOf = ctx => ctx.compatEnv || compat.probeEnv(ctx.installFile ? { findInstall: () => ctx.installFile } : {});
 
 /** ctx：{ homeDir, dataDir, roots, targets:[{id,label,dir,present}] } */
 function scanItems(ctx) {
   const scan = source.scanWeclaw(ctx.homeDir, { roots: ctx.roots });
+  let env = null;
   const ledger = installer.readLedger(ctx.dataDir); // 列表只读，台账坏了也照常显示
   for (const item of scan.items) {
     const name = rules.targetName(item.name);
     item.installedIn = (ctx.targets || []).filter(t => installer.readOrigin(path.join(t.dir, name))?.id === item.id).map(t => t.id);
-    if (item.use !== 'delegate' && (ledger[item.id] || item.installedIn.length)) item.use = 'installed';
+    if (item.use === 'fix') {
+      const rw = installer.adapt(item, env ||= envOf(ctx));
+      item.compat = compat.summary(rw);
+      if (compat.usable(rw, env)) item.use = item._internal.tier = 'ok'; // 自动改写后能直接用：和普通技能一样装
+    }
+    if (item.use !== 'delegate' && (ledger[item.id] || item.installedIn.length)) {
+      item.use = 'installed';
+      if (item.compat) item.compat = installedCompat(ctx, item, name, ledger[item.id]);
+    }
   }
   return { roots: scan.roots, items: scan.items, ledgerDirs: Object.values(ledger).flatMap(e => e.targets.map(t => path.basename(t.dir))) };
 }
@@ -46,11 +59,29 @@ function scan(ctx) {
 
 function preview(ctx) {
   const item = findItem(ctx, ctx.id);
-  const p = installer.plan(item);
+  const p = installer.plan(item, { env: envOf(ctx) });
   return { item: publicItem(item), mapping: p.mapping, migrationNotes: p.migrationNotes, targetName: p.name,
     fileCount: p.fileCount, totalBytes: p.totalBytes, tooLarge: p.overLimit,
     limitFiles: source.LIMIT_FILES, limitBytes: source.LIMIT_BYTES, skippedDirs: p.skippedDirs,
     ...(p.overLimit ? { overLimitMessage: overLimitMessage(p) } : {}) };
+}
+
+// 已装的那份实际改写成什么样：看它自己的来源记录，不拿「现在重新导入会怎样」冒充。几处不一致取最差的，核实不了就照实说。
+function installedCompat(ctx, item, name, entry) {
+  const rank = { ready: 0, 'needs-weclaw': 1, partial: 2 };
+  const note = text => ({ rulesVersion: '', verdict: 'partial', detail: [text] });
+  const dirs = new Set([...(entry?.targets || []).map(t => t.dir),
+    ...(ctx.targets || []).filter(t => item.installedIn.includes(t.id)).map(t => path.join(t.dir, name))].map(d => path.resolve(d)));
+  let worst = null;
+  for (const dir of dirs) {
+    if (!fs.existsSync(dir)) continue; // 手动删掉的那一处不算
+    const origin = installer.readOrigin(dir), c = origin?.compat;
+    const s = !origin ? note('装着的这份没读到来源记录，是否适配过 HUB-H 没法确认，可点「重新扫描」再看')
+      : Array.isArray(c?.detail) && c.detail.length ? { rulesVersion: c.rulesVersion, verdict: c.verdict, detail: c.detail }
+        : note('装着的这份是旧版导入的，还没适配 HUB-H：先移除再重新导入，就会自动适配');
+    if (!worst || !(rank[s.verdict] <= rank[worst.verdict])) worst = s;
+  }
+  return worst || note('没找到装着的那份，是否适配过 HUB-H 没法确认，可点「重新扫描」再看');
 }
 
 /** ctx.chosen：已确认本机有的目标；ctx.skipped：调用方先判出的跳过项。 */
@@ -58,8 +89,8 @@ function importSkill(ctx, { fs: io, hooks } = {}) {
   const item = findItem(ctx, ctx.id);
   const tier = item._internal.tier;
   if (tier === 'delegate') throw new Error('这个技能离不开员工助手，请用「交员工助手执行」');
-  if (tier === 'fix' && ctx.acknowledgeRewrite !== true) throw new Error('这个技能需要改写，请先在详情里勾选「我知道要改写」');
-  const p = installer.plan(item);
+  if (tier === 'fix' && ctx.acknowledgeRewrite !== true) throw new Error('这个技能要先把员工助手专属写法转换一下才能装，请在技能页点「导入」，会自动转换');
+  const p = installer.plan(item, { env: envOf(ctx), ...(io ? { fs: io } : {}) });
   // 上限按最终产物（含导入时生成的说明文件）核算
   if (p.overLimit) throw new Error(overLimitMessage(p));
   const opt = io ? { fs: io } : {};
@@ -74,7 +105,8 @@ function importSkill(ctx, { fs: io, hooks } = {}) {
     catch (error) { throw tx.rollback(error.message); }
   }
   const leftovers = tx.commit();
-  return { name: item.name, installed: tx.installed, skipped: [...(ctx.skipped || []), ...tx.skipped],
+  const adapted = compat.summary(p.compat);
+  return { name: item.name, ...(adapted ? { compat: adapted } : {}), installed: tx.installed, skipped: [...(ctx.skipped || []), ...tx.skipped],
     ...(p.skippedDirs.length ? { skippedDirs: p.skippedDirs } : {}), ...(leftovers.length ? { leftovers } : {}) };
 }
 

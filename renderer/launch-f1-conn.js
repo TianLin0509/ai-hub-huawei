@@ -33,7 +33,7 @@ const hostOf = url => { try { return new URL(url).host.toLowerCase(); } catch { 
 const { isFreeSource } = require('../core/token-free-source');
 
 function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, onPicked = () => {}, onBack = () => {}, onStatus = () => {},
-  mode = 'page', onSaved = () => {}, closeOnSave = () => true, onAdd = null,
+  mode = 'page', onSaved = () => {}, closeOnSave = () => true, onAdd = null, useFor: firstUseFor = () => [],
   openTool = (kind, opts) => { const w = document.defaultView; if (typeof w?.__companyApiOpen !== 'function') return false; void w.__companyApiOpen(kind, undefined, opts); return true; },
   claimUi = require('./api-gateway-claim'), paste = require('./launch-f1-paste'), examples = require('./launch-f1-paste-examples'),
   applyPersonal = async () => false,
@@ -487,7 +487,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     state.quotaOut = false;
     render();
     // 统一窗口里领取只新增来源，不改各工具的接入方式（与 Token 免费页一致）；启动中心首次领取仍把三个工具接到网关。
-    const useFor = overview || state.gateway?.keySet ? [] : KINDS;
+    // 新手三步打开的窗口（useFor）例外：第一次接入，领到就切，和手填 Key 一样。
+    const useFor = state.gateway?.keySet ? [] : overview ? firstUseFor() : KINDS;
     let result;
     try {
       result = await claimUi.runClaim({ ipcRenderer, useFor, onTick: p => { state.claim.progress = p; tickClaim(); } });
@@ -504,6 +505,11 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
       const model = view.model || (view.models || [])[0] || '';
       const pick = model ? { source: 'gateway', gatewayId: view.sourceId || 'default', model } : undefined;
       if (pick) onPicked(pick);
+      if (dialog && useFor.length && closeOnSave()) {
+        close();
+        try { onSaved({ sourceId: view.sourceId || 'default', model }); } catch { /* 所在页面刷新失败不影响已领取 */ }
+        return { ok: true, ...(pick ? { pick } : {}) };
+      }
       void refresh();
       return { ok: true, ...(pick ? { pick } : {}) };
     }
@@ -793,7 +799,7 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     const requestId = startVerification(p);
     let res;
     try {
-      res = await ipcRenderer.invoke('api-sources:add', { baseURL, apiKey, model, label, protocol: p.protocol, headerAuth, requestId });
+      res = await ipcRenderer.invoke('api-sources:add', { baseURL, apiKey, model, label, protocol: p.protocol, headerAuth, requestId, ...(firstUseFor().length ? { useFor: firstUseFor() } : {}) });
     } catch { res = null; }
     if (!finishVerification(requestId)) return;
     if (!res?.ok || !res.sourceId) {
@@ -975,6 +981,8 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     } else if (event.target?.matches?.('input')) {
       event.stopPropagation?.();
       event.preventDefault();
+      // 弹窗里填完 Key 按回车即验证保存（老面板一直可以）；地址就在上一行，发往哪里看得见。
+      if (dialog && event.target.matches('[data-cn-key]')) void connect();
     }
   }
 
@@ -988,11 +996,13 @@ function createConnView({ document, ipcRenderer, escapeHtml, toast = () => {}, o
     host.hidden = !opened;
     if (opened) render();
   }
-  function open({ focus } = {}) {
+  function open({ focus, manual = false } = {}) {
     opened = true;
     if (focus === 'add') state.addOpen = true;
+    if (manual) state.manual = true;
     if (host) host.hidden = false;
     render();
+    if (manual) field(state.paste.url ? 'key' : 'url')?.focus();
     return refresh({ test: true });
   }
   // 关掉：收起视图，并摘掉等待 W3 登录结果的监听（不再在后台替用户领取）。

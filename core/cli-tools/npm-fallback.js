@@ -26,6 +26,8 @@ function killNpmTree(child, platform = process.platform, exec = execFile) {
   });
 }
 function runNpm(args, { env = process.env, signal, timeoutMs = 600000, exec = execFile, platform = process.platform, kill = killNpmTree } = {}) {
+  // 公司内网免代理（2026-12-22）：用户 .npmrc 配了外网代理时，内网源也会被送去代理回 E504；并入内网免代理表，保留用户写的 noproxy。
+  env = require('../company-network-env').withNpmNoProxy(env, { homeDir: env.USERPROFILE || env.HOME || require('os').homedir() });
   const invocation = npmInvocation(env, platform);
   let argv = [...invocation.prefix, ...args];
   if (invocation.prefix.at(-1) === '& npm') argv = [...invocation.prefix.slice(0, -1), '& npm ' + args.map(a => "'" + String(a).replace(/'/g, "''") + "'").join(' ')];

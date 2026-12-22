@@ -8,6 +8,7 @@ const {
   sessionHasCompletedUnread,
   sessionNeedsUserInput,
 } = require('../core/session-attention-state.js');
+const { replyAttention } = require('../core/reply-attention.js');
 const {
   RUNTIME_FAILED,
   RUNTIME_DORMANT,
@@ -68,7 +69,7 @@ function runStartedAtOf(session, now = Date.now()) {
   return finiteNumber(runtime.startedAt || session && (session.runStartedAt || session.cardWorkingSince)) || 0;
 }
 
-function makeSessionItem(session, now = Date.now()) {
+function makeSessionItem(session, now = Date.now(), { isTeamMember = false } = {}) {
   const unreadCount = Math.max(0, Number(session.unreadCount || 0));
   const kind = baseKind(session.kind);
   const runtime = getSessionRuntimeTruth(session, { now });
@@ -77,6 +78,11 @@ function makeSessionItem(session, now = Date.now()) {
   const lastActivityAt = Math.max(itemTime(session), finiteNumber(session._lastOutputTs) || 0);
   const elapsedMs = running && runStartedAt > 0 ? Math.max(0, now - runStartedAt) : null;
   const contextPct = finiteNumber(session.contextPct);
+  const rawUnread = sessionHasCompletedUnread(session);
+  const replyLevel = rawUnread ? replyAttention(session, { now, truth: runtime }) : null;
+  const completedUnread = rawUnread && replyLevel !== 'quiet';
+  // 组队成员的回复对象是负责人，其「等你定」不计入面向用户的底栏/主页「等你」。
+  const decideReply = !isTeamMember && completedUnread && replyLevel === 'decide';
   return {
     id: String(session.id || session.hubId || ''),
     type: 'session',
@@ -99,9 +105,10 @@ function makeSessionItem(session, now = Date.now()) {
       ? runtime.evidence
       : session.lastError || session.error || session.spawnError || ''),
     running,
-    waiting: runtime.state === 'waiting' || sessionNeedsUserInput(session),
-    completedUnread: sessionHasCompletedUnread(session),
-    unreadCount,
+    waiting: runtime.state === 'waiting' || sessionNeedsUserInput(session) || decideReply,
+    decideReply,
+    completedUnread,
+    unreadCount: completedUnread ? unreadCount : 0,
     contextPct,
     supportsFork: supportsForkSession(session),
     dormant: runtime.state === RUNTIME_DORMANT,
@@ -110,15 +117,21 @@ function makeSessionItem(session, now = Date.now()) {
 
 function makeMeetingItem(meeting, sessionMap, now = Date.now()) {
   const childIds = Array.isArray(meeting.subSessions) ? meeting.subSessions : [];
-  const activeChildren = childIds
-    .map(id => sessionMap.get(id))
-    .filter(child => child && getSessionRuntimeTruth(child, { now }).state !== RUNTIME_DORMANT);
+  const allChildren = childIds.map(id => sessionMap.get(id)).filter(Boolean);
+  const activeChildren = allChildren
+    .filter(child => getSessionRuntimeTruth(child, { now }).state !== RUNTIME_DORMANT);
   const childTruths = activeChildren.map(child => ({ child, truth: getSessionRuntimeTruth(child, { now }) }));
-  const waiting = childTruths.some(item => item.truth.state === 'waiting');
+  const decideReply = allChildren.some(child => sessionHasCompletedUnread(child) && replyAttention(child, { now }) === 'decide');
+  const waiting = childTruths.some(item => item.truth.state === 'waiting') || decideReply;
   const failedChild = childTruths.find(item => item.truth.state === RUNTIME_FAILED) || null;
   const running = (!meeting.groupChat && meeting.status === 'running')
     || activeChildren.some(child => isGroupChatMemberRunning(child));
-  const answered = numberFromUnreadAnswered(meeting.unreadAnswered);
+  const answered = meeting.unreadAnswered instanceof Set
+    ? Array.from(meeting.unreadAnswered).filter(sid => {
+      const s = sessionMap.get(sid);
+      return !(s && sessionHasCompletedUnread(s) && replyAttention(s, { now }) === 'quiet');
+    }).length
+    : numberFromUnreadAnswered(meeting.unreadAnswered);
   const unreadCount = Math.max(answered, Number(meeting.unreadCount || 0));
   const runStarts = activeChildren
     .filter(child => isGroupChatMemberRunning(child))
@@ -146,6 +159,7 @@ function makeMeetingItem(meeting, sessionMap, now = Date.now()) {
       || meeting.lastError || meeting.error || ''),
     running,
     waiting,
+    decideReply,
     completedUnread: unreadCount > 0,
     unreadCount,
     contextPct: null,
@@ -438,6 +452,12 @@ function buildHomeLanes(options = {}) {
   const meetings = options.meetings && typeof options.meetings === 'object' ? options.meetings : {};
   const now = Number(options.now || Date.now());
 
+  const teamMemberIds = options.teamMemberIds instanceof Set
+    ? options.teamMemberIds
+    : (typeof window !== 'undefined' && typeof window.__teamUi?.memberIdSet === 'function'
+      ? window.__teamUi.memberIdSet(sessionMap, meetings)
+      : null);
+
   const regularItems = Array.from(sessionMap.values())
     .filter(session => session
       && !session.meetingId
@@ -446,7 +466,7 @@ function buildHomeLanes(options = {}) {
       // 投研任务席位（xresearch-research）是在投研 Tab 自己的终端里驱动的，不进侧边栏。
       // 作手林铛的每日决策会话不一样：它就是一次完整的对话，用户要在侧边栏点开接着追问。
       && session.purpose !== 'xresearch-research')
-    .map(session => makeSessionItem(session, now));
+    .map(session => makeSessionItem(session, now, { isTeamMember: !!teamMemberIds?.has?.(session.id) }));
   const meetingItems = Object.values(meetings)
     .filter(Boolean)
     .map(meeting => makeMeetingItem(meeting, sessionMap, now));
@@ -454,7 +474,8 @@ function buildHomeLanes(options = {}) {
     .filter(item => item.id)
     .sort((a, b) => b.lastMessageTime - a.lastMessageTime);
 
-  const waiting = items.filter(item => item.waiting && !item.dormant);
+  // 未读「等你定」在会话自动休眠或重启后仍待用户拍板，与侧栏/顶栏/Ctrl+J 保持一致。
+  const waiting = items.filter(item => item.waiting && (!item.dormant || item.decideReply));
   // 子任务（Issue #181）：不进侧栏的隐藏会话（如组队派出的 [Team] 成员）正在跑时也算「运行中」，标 subTask，
   // 与退出前「还有任务在跑」的提醒同一口径；它们只进运行中这一栏，不进「等你」「刚交付」。
   const subTasks = Array.from(sessionMap.values())

@@ -119,3 +119,37 @@ test('Hub 里设过默认的 CodeAgent 模型排第一，和启动中心预选�
   const model = byId(steps.computeSteps({ providers: providers(['codeagent']), personal: ready, hubDefault: 'deepseek-v4' }), 'model');
   assert.equal(model.chosen.model, 'DeepSeek-V4');
 });
+
+test('从本机配置导入的来源（不是默认网关）也算能用的模型：第二步打勾，并记得是哪个来源（2026-12-22）', () => {
+  const sources = [{ id: 'default', keySet: false }, { id: 's1', label: '自建服务', keySet: true, enabled: true, model: 'b', enabledModels: ['a', 'b'] }];
+  const ok = byId(steps.computeSteps({ providers: providers(['claude']), gateway: { keySet: false }, sources, isCompany: true }), 'model');
+  assert.equal(ok.status, 'ok');
+  assert.deepEqual([ok.chosen.kind, ok.chosen.model, ok.chosen.gatewayId], ['claude', 'b', 's1']);
+  // 停用的不算；只会 Anthropic 协议的来源，只装 Codex 时用不了。
+  assert.notEqual(byId(steps.computeSteps({ providers: providers(['claude']), sources: [{ ...sources[1], enabled: false }] }), 'model').status, 'ok');
+  assert.notEqual(byId(steps.computeSteps({ providers: providers(['codex']), sources: [{ ...sources[1], protocol: 'anthropic' }] }), 'model').status, 'ok');
+  // 没装工具：不再叫他填 Key，只说还差工具。
+  const none = byId(steps.computeSteps({ providers: providers([]), sources, isCompany: true }), 'model');
+  assert.match(none.detail, /已保存/);
+  assert.ok(!none.fixes.some(f => f.act === 'api-key'));
+});
+
+test('存过的 Key 和已装工具对不上：第二步还能再填一个 Key，不会只剩「重新检测」（2026-12-22 审查）', () => {
+  const sources = [{ id: 's1', label: '自建服务', keySet: true, enabled: true, protocol: 'anthropic', model: 'b', models: ['b'] }];
+  for (const [tools, personal] of [[['codex'], null], [['codeagent', 'codex'], { state: 'expired' }]]) {
+    const model = byId(steps.computeSteps({ providers: providers(tools), personal, sources, isCompany: true }), 'model');
+    assert.equal(model.status, 'bad');
+    assert.ok(model.fixes.some(f => f.act === 'api-key'), tools.join());
+  }
+});
+
+test('装了 CodeAgent 没登录、没装 Claude Code：存好 Key 后第二步写明 Key 已保存、还差工具（2026-12-22 绿区真机）', () => {
+  for (const state of ['missing', 'expired']) {
+    const model = byId(steps.computeSteps({ providers: providers(['codeagent']), personal: { state }, gateway: { keySet: true, models: ['m'] }, isCompany: true }), 'model');
+    assert.match(model.detail, /已保存[\s\S]*还差/);
+    assert.deepEqual(model.fixes.map(f => f.act).slice(0, 2), ['install', 'codeagent-login']);
+  }
+  // 没存过 Key：还是先叫他登录，并留着填 Key 的按钮。
+  const none = byId(steps.computeSteps({ providers: providers(['codeagent']), personal: { state: 'expired' }, isCompany: true }), 'model');
+  assert.deepEqual(none.fixes.map(f => f.act).slice(0, 2), ['codeagent-login', 'api-key']);
+});

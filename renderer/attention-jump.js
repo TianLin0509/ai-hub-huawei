@@ -6,11 +6,16 @@ const { getSessionRuntimeTruth, RUNTIME_WAITING } = require('../core/session-run
 const { latestActivityTime } = require('../core/session-recency.js');
 
 const { sessionRuntimeIssue } = require('../core/session-runtime-issue.js');
+const { replyAttention } = require('../core/reply-attention.js');
 
-// 每个会话自己的状态：等你回复看运行状态，有新结果看未读（和侧栏同一套判断）。
-function ownState(s) {
-  const needsInput = attentionStateOf(s) === ATTENTION_NEEDS_INPUT || getSessionRuntimeTruth(s, { now: Date.now() }).state === RUNTIME_WAITING;
-  return { needsInput, ready: sessionHasCompletedUnread(s) };
+// 每个会话自己的状态：等你回复看运行状态与回复三档「等你定」，有新结果看非静音未读（和侧栏同一套判断）。
+function ownState(s, now = Date.now()) {
+  const truth = getSessionRuntimeTruth(s, { now });
+  const rawUnread = sessionHasCompletedUnread(s);
+  const level = rawUnread ? replyAttention(s, { now, truth }) : null;
+  const realNeedsInput = attentionStateOf(s) === ATTENTION_NEEDS_INPUT || truth.state === RUNTIME_WAITING;
+  const decideReply = rawUnread && level === 'decide';
+  return { needsInput: realNeedsInput || decideReply, realNeedsInput, decideReply, ready: rawUnread && level !== 'quiet' };
 }
 
 // 负责人的子会话（组队成员、「创建子会话」建的子会话）不单独进「待你看」（2026-11-22：用户更关心负责人自己的进度）。
@@ -33,7 +38,8 @@ function attentionQueue(list, { leadOf = null } = {}) {
       if (s.status === 'dormant') continue;
       let issue = null;
       try { issue = sessionRuntimeIssue(s); } catch {}
-      const reason = st.needsInput ? '等你拍板' : issue ? (issue.label || '出错卡住') : '';
+      // 组队成员的回复对象是负责人，其「等你定」不作为用户待拍板上报；真正的审批/输入等待照旧汇总到负责人。
+      const reason = st.realNeedsInput ? '等你拍板' : issue ? (issue.label || '出错卡住') : '';
       if (reason) {
         if (!escalations.has(lead)) escalations.set(lead, []);
         escalations.get(lead).push({ session: s, reason, at });

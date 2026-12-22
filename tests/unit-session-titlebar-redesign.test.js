@@ -9,21 +9,30 @@ const radar = require('../renderer/sidebar-radar-bar');
 
 const read = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8').replace(/\r\n/g, '\n');
 
-test('counters: run / wait / unread / error only (no fake background bucket), meetings skipped', () => {
-  assert.deepStrictEqual(radar.RADAR_BUCKETS.map(b => b.key), ['run', 'wait', 'unread', 'error']);
-  const items = [{ s: 'run' }, { s: 'start' }, { s: 'wait' }, { s: 'unread' }, { s: 'error' }, { s: 'idle' }, { s: 'dorm' }, { s: 'run', _isMeeting: true }];
-  assert.deepStrictEqual(radar.radarCounts(items, item => item.s), { run: 2, wait: 1, unread: 1, error: 1 });
+test('counters: run / bg / wait / unread / error buckets (0 hidden in S2 chips), meetings skipped', () => {
+  assert.deepStrictEqual(radar.RADAR_BUCKETS.map(b => b.key), ['run', 'bg', 'wait', 'unread', 'error']);
+  const items = [{ s: 'run' }, { s: 'start' }, { s: 'bg' }, { s: 'wait' }, { s: 'unread' }, { s: 'error' }, { s: 'idle' }, { s: 'dorm' }, { s: 'timer' }, { s: 'quota' }, { s: 'run', _isMeeting: true }];
+  assert.deepStrictEqual(radar.radarCounts(items, item => item.s), { run: 2, bg: 1, wait: 1, unread: 1, error: 1 });
   assert.equal(radar.bucketOfState('dorm'), null);
   assert.equal(radar.bucketOfState('unknown'), null);
+  assert.equal(radar.bucketOfState('timer'), null);
+  assert.equal(radar.bucketOfState('quota'), null);
+  assert.equal(radar.bucketOfState('decide'), 'wait');
 });
 
 test('counter chips: count, pressed state and tooltips', () => {
-  const html = radar.radarBarHtml({ run: 3, wait: 0, unread: 2, error: 0 }, 'unread');
+  const html = radar.radarBarHtml({ run: 3, bg: 0, wait: 0, unread: 2, error: 0 }, 'unread');
   assert.match(html, /data-radar-filter="run" data-count="3" aria-pressed="false"/);
   assert.match(html, /data-radar-filter="unread" data-count="2" aria-pressed="true"[^>]*title="正在只看「待读」，再点一下看全部"/);
   assert.match(html, /点一下只看这 3 个/);
-  assert.doesNotMatch(html, /后台|续跑/);
+  assert.doesNotMatch(html, /续跑/);
+  assert.equal(radar.radarLabel('bg'), '后台');
   assert.equal(radar.radarLabel('error'), '出错');
+  // S2 胶囊：后台为 0 时隐藏，大于 0 时显示
+  const s2Zero = radar.radarChipsHtml({ run: 1, bg: 0, wait: 0, error: 0 }, null);
+  assert.doesNotMatch(s2Zero, /data-radar-filter="bg"/);
+  const s2Bg = radar.radarChipsHtml({ run: 1, bg: 2, wait: 1, error: 0 }, null);
+  assert.match(s2Bg, /data-radar-filter="bg" data-count="2"[^>]*>.*<span>后台<\/span><b>2<\/b>/);
 });
 
 test('sidebar: counters painted every render, filter flattens the list, team members never count as unread', () => {

@@ -1,6 +1,6 @@
 'use strict';
 
-const SKIP_SELECTOR = 'script,style,button,textarea,[hidden],.turn-meta,.turn-toolbar,.body-fold-toggle,.conversation-long-preview';
+const SKIP_SELECTOR = 'script,style,button,textarea,[hidden],.turn-meta,.turn-toolbar,.body-fold-toggle,.conversation-long-preview,.stage-rollup,.brief-detail > summary';
 // Content inside a closed <details> gets no computed style; each getComputedStyle read
 // there forces a full style recalc (a freshly loaded long session held about a thousand
 // folded blocks: 7.5 s per find). Those elements use their tag's default display instead.
@@ -37,7 +37,7 @@ function collectTextRecords(root) {
   const walker = doc.createTreeWalker(root, win.NodeFilter.SHOW_ELEMENT | win.NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (node.nodeType === 1) {
-        return node.matches(SKIP_SELECTOR) || displayOf(node) === 'none' ? win.NodeFilter.FILTER_REJECT : win.NodeFilter.FILTER_SKIP;
+        return node.matches(SKIP_SELECTOR) || (displayOf(node) === 'none' && !node.classList.contains('stage-rolled')) ? win.NodeFilter.FILTER_REJECT : win.NodeFilter.FILTER_SKIP;
       }
       return node.nodeValue && node.parentElement ? win.NodeFilter.FILTER_ACCEPT : win.NodeFilter.FILTER_REJECT;
     },
@@ -125,6 +125,8 @@ function createTextRecordCache(win) {
   function included(child) {
     if (child.nodeType !== 1) return child.nodeType === 3 && !!child.nodeValue;
     if (child.matches(SKIP_SELECTOR)) return false;
+    // 收进「阶段汇报」的回答也要搜得到，命中后再摊开（renderer/card-stage-rollup.js）。
+    if (child.classList.contains('stage-rolled')) return true;
     return (child.style.display || win.getComputedStyle(child).display) !== 'none';
   }
   const skipper = () => (root && root.id === 'msg-overlay' ? win._cardContentSkip?.() : null);
@@ -210,6 +212,7 @@ function createTranscriptSearch(document) {
       let parent = current.startContainer.parentElement;
       const article = parent.closest('.mr-gc-msg.gc-journal-long');
       if (article && article.dataset.journalExpanded !== 'true') article.querySelector('.gc-journal-expand')?.click();
+      require('./card-stage-rollup').reveal(parent);
       for (let el = parent; el && el !== root; el = el.parentElement) {
         if (el.tagName === 'DETAILS') el.open = true;
         if (el.classList.contains('folded')) {

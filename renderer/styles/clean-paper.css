@@ -21,6 +21,7 @@ html[data-card-style="clean"] {
   --cp-sf2: #F7F8FA; --cp-line: rgba(24,36,49,.08); --cp-line2: rgba(24,36,49,.14); --cp-line3: rgba(24,36,49,.22);
   --cp-t1: #182431; --cp-t2: rgba(24,36,49,.76); --cp-t3: rgba(24,36,49,.56); --cp-t4: rgba(24,36,49,.42);
   --cp-red: #CF0A2C; --cp-red-soft: #FCE8EB; --cp-green: #1F9D55; --cp-amber: #A85000; --cp-amber-2: #E08A00; --cp-amber-soft: #FDF0E3;
+  --cp-bg-wait: #0369A1; --cp-timer: #6D28D9; --cp-quota: #B45309;
   --cp-e1: 0 1px 2px rgba(24,36,49,.04), 0 2px 8px rgba(24,36,49,.05);
   --cp-e3: 0 4px 12px rgba(24,36,49,.08), 0 24px 56px rgba(24,36,49,.18);
   --cp-font: "Microsoft YaHei UI","Microsoft YaHei","PingFang SC","Segoe UI",sans-serif;
@@ -37,6 +38,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) {
   --cp-t1: var(--fg-strong, #f0f6fc); --cp-t2: var(--fg-default, #c9d1d9); --cp-t3: var(--fg-muted, #8b949e); --cp-t4: var(--fg-muted, #8b949e);
   --cp-q: var(--fg-default, #c9d1d9);
   --cp-red: #FF7B72; --cp-red-soft: rgba(248,81,73,.14); --cp-green: #3FB950; --cp-amber: #F0A050; --cp-amber-2: #F0A050; --cp-amber-soft: rgba(240,136,62,.14); --cp-amber-t: #F5B57A;
+  --cp-bg-wait: #38BDF8; --cp-timer: #A78BFA; --cp-quota: #F59E0B;
   --cp-e1: 0 1px 2px rgba(0,0,0,.3), 0 2px 8px rgba(0,0,0,.25);
   --cp-e3: 0 4px 12px rgba(0,0,0,.35), 0 24px 56px rgba(0,0,0,.55);
   color-scheme: dark;
@@ -136,14 +138,17 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim.selected { background: var(--cp-bg, #fff) !important; color: var(--cp-t1) !important; font-weight: 600 !important; box-shadow: var(--cp-e1) !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim .sl-kind { display: none !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim .sl-title { font-size: 13px !important; color: inherit !important; font-weight: inherit !important; padding: 0 !important; margin: 0 !important; }
+:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim.need-unread .sl-title { font-weight: 700 !important; color: var(--cp-t1) !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim .sl-time { opacity: 0; font-size: 11.5px !important; color: var(--cp-t4) !important; font-weight: 400 !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:hover .sl-time { opacity: 1; }
-/* 状态点：进行中蓝、等你 / 疑似卡住橙、出错红（行尾原状态槽仍在，悬停时可见计时） */
+/* 状态点：进行中蓝、等后台天蓝虚线圈、定时紫、等你/等额度/等你定橙、出错红（行尾原状态槽仍在，悬停时可见计时） */
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim::before { content: "" !important; display: block !important; flex: none; width: 6px !important; height: 6px !important; border-radius: 50%; background: transparent; position: static !important; margin: 0 !important; opacity: 1 !important; visibility: visible !important; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is([data-s2-state="work"], .running)::before { background: var(--cp-brand); }
-:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"], .need-wait)::before { background: var(--cp-amber-2); }
+:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim[data-s2-state="bg"]::before { background: transparent !important; border: 1.5px dashed var(--cp-bg-wait) !important; box-sizing: border-box; }
+:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim[data-s2-state="timer"]::before { background: var(--cp-timer) !important; }
+:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="quota"], [data-s2-state="stuck"], .need-wait)::before { background: var(--cp-amber-2); }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is(.runtime-error, .disconnected)::before { background: var(--cp-red); }
-:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is(.running, .need-wait, .runtime-error, [data-s2-state="work"], [data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"]) .sl-time { opacity: 1; }
+:root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim:is(.running, .need-wait, .runtime-error, [data-s2-state="work"], [data-s2-state="bg"], [data-s2-state="timer"], [data-s2-state="quota"], [data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"]) .sl-time { opacity: 1; }
 :root[data-card-style="clean"] body #app-container #session-sidebar .session-item.slim.child,
 :root[data-card-style="clean"] body #app-container #session-sidebar .sidebar-group-children .session-item.slim { padding-left: 24px !important; font-size: 12.5px !important; height: 26px !important; min-height: 26px !important; }
 /* 标题对齐（2026-12-14 用户：带折叠键的行标题被推到右边一大段空白）：清爽下不画 logo，
@@ -157,7 +162,9 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-car { width: 12px !important; margin: 0 -2px 0 0 !important; align-self: stretch; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { width: 12px !important; height: 28px !important; line-height: 28px !important; font-size: 11px !important; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="work"], .running) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-brand) !important; }
-:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], .need-wait) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-amber-2) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="bg"] .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-bg-wait) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="timer"] .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-timer) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="quota"], .need-wait) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-amber-2) !important; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.runtime-error, .disconnected, [data-s2-state="stuck"]) .s2-car :is(.team-collapse-toggle, [data-action="toggle-expand"]) { color: var(--cp-red) !important; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .sidebar-group-children { padding-left: 14px !important; }
 /* 行高 30 → 28，同屏多放约 7% 的会话；子会话仍 26。 */
@@ -174,11 +181,20 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1 { position: relative; min-height: 28px !important; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row > .sl-line1:not(:has(> .s2-car))::before { content: ""; display: block; flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; margin: 0 1px 0 3px; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="work"], .running) > .sl-line1::before { background: var(--cp-brand); }
-:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="stuck"], .need-wait) > .sl-line1::before { background: var(--cp-amber-2); }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="bg"] > .sl-line1::before { background: transparent !important; border: 1.5px dashed var(--cp-bg-wait) !important; box-sizing: border-box; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row[data-s2-state="timer"] > .sl-line1::before { background: var(--cp-timer) !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is([data-s2-state="wait"], [data-s2-state="decide"], [data-s2-state="quota"], [data-s2-state="stuck"], .need-wait) > .sl-line1::before { background: var(--cp-amber-2); }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.runtime-error, .disconnected) > .sl-line1::before { background: var(--cp-red); }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row:is(.s2-has-pg, .has-details) { height: auto !important; min-height: 28px !important; max-height: none !important; padding-bottom: 4px !important; }
-/* 带状态的行尾（未读蓝点、完结绿勾、在跑计时等）清爽下也常显；平时隐藏的只有纯相对时间（审查 P2）。浮动时间限宽 40px，和标题末尾淡出区等宽。 */
+/* 带状态的行尾（未读蓝点、完结绿勾、在跑计时、等后台/定时/等额度/等你定等）清爽下也常显且保留各自语义色；平时隐藏的只有纯相对时间。 */
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot] { opacity: 1 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot:is([data-slot="run"], [data-slot="wake"]) { color: var(--cp-brand) !important; font-weight: 600 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot="bg"] { color: var(--cp-bg-wait) !important; font-weight: 600 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot="timer"] { color: var(--cp-timer) !important; font-weight: 600 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot="quota"] { color: var(--cp-quota) !important; font-weight: 600 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot:is([data-slot="wait"], [data-slot="decide"], [data-slot="decide-reply"]) { color: var(--cp-amber) !important; font-weight: 700 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot:is([data-slot="err"], [data-slot="stuck"]) { color: var(--cp-red) !important; font-weight: 700 !important; }
+:root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot[data-slot="unread"] { color: var(--cp-link, var(--cp-brand)) !important; font-weight: 700 !important; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .sl-time.s2-slot:not([data-slot]) { max-width: 40px; overflow: hidden; text-overflow: ellipsis; }
 :root[data-card-style="clean"][data-sidebar-s2] body #app-container #session-sidebar #session-list .session-item.slim.s2-row .s2-pgb { padding-left: 16px !important; font-weight: 400 !important; }
 /* 复审 P2：.sl-line1 里的浮动时间与单行同位（行右内边距已在外层）；卡住与出错同用红点；两行的行纵向不留 6px 行距、详情行不跟选中加粗。 */
@@ -291,6 +307,14 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body p { margin: 2px 0 4px !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body :is(ol, ul) { padding-left: 1.35em !important; margin: 2px 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-body li { margin: 2px 0 !important; }
+/* 收进阶段汇报的回答、并进一组的提醒不露出（清爽视图给卡片定了 display，这里要盖过它） */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card:is(.stage-rolled, .notice-group-member:not(.notice-group-open)) { display: none !important; }
+/* 阶段汇报一行排在授权之后、正文之前 */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .stage-rollup { order: 5; margin: 10px 0 -4px !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .stage-rollup-full :is(p, li) { font-size: 13px !important; line-height: 1.6 !important; }
+/* 系统提醒：一行灰字，不像提问那样另起一节 */
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user.team-notice[data-notice-kind="system"] { border-top: 0 !important; margin-top: 0 !important; padding-top: 4px !important; }
+:root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.user.team-notice[data-notice-kind="system"] :is(.notice-group-bar, .notice-group-text, .team-notice-line) { font-weight: 400 !important; font-size: 13px !important; color: var(--cp-t3) !important; }
 /* 产出物文件卡：图标 + 名称 + 打开 / 预览 / 所在文件夹 */
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-files { order: 7; margin-top: 16px !important; display: flex !important; flex-direction: column !important; gap: 8px !important; padding: 0 !important; background: transparent !important; border: 0 !important; }
 :root[data-card-style="clean"] :is(#msg-overlay, .msg-overlay):not(#cp-none):not(b) > .turn-card.assistant .turn-file { max-width: 540px !important; width: min(540px, 100%) !important; border: 1px solid var(--cp-line) !important; border-radius: 12px !important; background: var(--cp-sf2) !important; padding: 0 !important; box-shadow: none !important; }

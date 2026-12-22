@@ -575,6 +575,8 @@ class CodeAgentServeClient extends EventEmitter {
     this.toolsSeen = new Set();
     this.completedTools = new Set(); // 成功上报去重，跨轮次保留
     this.activeTools = new Set();    // 已开始但未收到结束事件的调用
+    this.backgroundTasks = new Map(); // run_in_background 启动后尚未结束的后台任务
+    this.sessionCrons = new Map();    // CronCreate 创建的会话级定时任务
     this.userMessages = new Set();
     this.sse = null;
     this.closed = false;
@@ -1448,6 +1450,8 @@ class CodeAgentServeClient extends EventEmitter {
     if (info?.role !== 'user' || !info.id) return;
     const seen = this.userMessages.has(info.id);
     this.userMessages.add(info.id);
+    // 同一消息编号可能先到空正文、后补 <task-notification> 正文，且删除已完成任务幂等，每次更新均检查。
+    if (this.backgroundTasks.size) this.noteTaskNotification(userText(info));
     const pending = this.pending;
     if (pending) {
       if (pending.submitted && pending.requireTranscriptIdentity && !pending.adopted && !pending.knownMessages.has(info.id)) {
@@ -1547,6 +1551,9 @@ class CodeAgentServeClient extends EventEmitter {
     if (state.status === 'completed' && !this.completedTools.has(part.callID)) {
       this.completedTools.add(part.callID);
       this.emit('tool-finished', { callID: part.callID, tool: String(part.tool || ''), input: state.input || {}, output: String(state.output ?? '').slice(0, 4000) });
+      this.noteBackgroundAndTimer(part, state);
+    } else if (status === 'failed' && this.backgroundTasks.delete(part.callID)) {
+      this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
     }
     const tool = this.liteParity.toolDisplay ? normalizeTool(part) : null;
     // 派出子任务的工具：serve 在 metadata 里报子会话号时记下，子会话的事件按它归到这张卡（字段待真机样本确认）。
@@ -1560,6 +1567,138 @@ class CodeAgentServeClient extends EventEmitter {
       kind: tool?.kind || 'other', status, rawInput: state.input || {},
       ...(tool ? { hubTool: { name: tool.name, input: tool.input, ...(tool.partial ? { partial: true } : {}) } } : {}),
       ...(output == null ? {} : { content: [{ type: 'content', content: { type: 'text', text: String(output) } }] }) });
+  }
+  // 后台命令（run_in_background）与定时唤醒（ScheduleWakeup / CronCreate）的事实采集，供侧栏「等后台 / 定时待唤醒」使用。
+  pruneExpiredCrons(now = Date.now()) {
+    let changed = false;
+    for (const [key, cron] of this.sessionCrons) {
+      if (cron && cron.recurring === false && Number(cron.expiresAt) > 0 && now > Number(cron.expiresAt)) {
+        this.sessionCrons.delete(key);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  noteBackgroundAndTimer(part, state) {
+    const tool = String(part?.tool || '');
+    const input = state?.input && typeof state.input === 'object' ? state.input : {};
+    const out = String(state?.output ?? '');
+    const now = Date.now();
+    if (this.pruneExpiredCrons(now)) {
+      this.emit('session-crons', [...this.sessionCrons.values()].map(c => ({ ...c })));
+    }
+    if (input.run_in_background === true) {
+      const idMatch = /(?:background with ID|agentId|task[_ -]?id|taskId|shell[_ -]?id|shellId|bash[_ -]?id|bashId)\s*[:=]\s*["']?([A-Za-z0-9_-]+)/i.exec(out);
+      const taskId = idMatch ? idMatch[1] : part.callID;
+      const type = /^(?:task|agent)$/i.test(tool) ? 'local_agent' : 'local_bash';
+      const desc = String(input.description || input.command || tool || '后台任务').replace(/\s+/g, ' ').trim().slice(0, 160);
+      this.backgroundTasks.set(part.callID, { id: taskId, callId: part.callID, type, description: desc, startedAt: now });
+      if (this.backgroundTasks.size > 16) this.backgroundTasks.delete(this.backgroundTasks.keys().next().value);
+      this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
+      return;
+    }
+    if (/^(?:task_?output|bash_?output|kill_?shell|task_?stop)$/i.test(tool)) {
+      const refId = String(input.task_id || input.taskId || input.bash_id || input.bashId || input.shell_id || input.shellId || input.id || '').trim();
+      const killed = /^(?:kill_?shell|task_?stop)$/i.test(tool);
+      const settled = killed || (/(?:\bstatus\s*[:=]\s*(?:completed|failed|killed|stopped|error|cancelled)\b|\b(?:exited with code|process exited|finished|completed)\b)/i.test(out)
+        && !/\b(?:still running|in_progress|running)\b/i.test(out));
+      // 缺少有效编号时绝不误清其他仍在运行的后台任务。
+      if (refId && settled && this.backgroundTasks.size) {
+        let changed = false;
+        for (const [key, task] of this.backgroundTasks) {
+          if (key === refId || task.id === refId || task.callId === refId) {
+            this.backgroundTasks.delete(key);
+            changed = true;
+            break;
+          }
+        }
+        if (changed) this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
+      }
+      return;
+    }
+    if (/^schedule_?wakeup$/i.test(tool)) {
+      if (input.stop === true) { this.emit('scheduled-wakeup', null); return; }
+      const delay = Number(input.delaySeconds);
+      if (!Number.isFinite(delay) || delay <= 0) return;
+      const seconds = Math.min(3600, Math.max(60, delay));
+      this.emit('scheduled-wakeup', { at: now + seconds * 1000, setAt: now, reason: typeof input.reason === 'string' ? input.reason.slice(0, 120) : '' });
+      return;
+    }
+    if (/^cron_?create$/i.test(tool)) {
+      const idMatch = /(?:cron[_ -]?id|cronId|job[_ -]?id|jobId|schedule[_ -]?id|["']?id["']?)\s*[:=]\s*["']?([A-Za-z0-9_-]+)/i.exec(out);
+      const id = idMatch ? idMatch[1] : part.callID;
+      const schedule = String(input.cron || input.schedule || '').slice(0, 60);
+      const recurring = input.recurring !== false;
+      const nextAt = computeNextCronAt(schedule, now);
+      // 一次性定时任务算不出下次时间时设 24h 上限，避免执行后永久挂成「定时待唤醒」。
+      const expiresAt = recurring ? 0 : (nextAt > 0 ? nextAt + 2 * 60_000 : now + 24 * 3600_000);
+      this.sessionCrons.set(id, {
+        id,
+        callId: part.callID,
+        idUnverified: !idMatch,
+        schedule,
+        prompt: String(input.prompt || '').slice(0, 120),
+        recurring,
+        createdAt: now,
+        ...(nextAt > 0 ? { nextAt } : {}),
+        ...(expiresAt > 0 ? { expiresAt } : {}),
+      });
+      if (this.sessionCrons.size > 20) this.sessionCrons.delete(this.sessionCrons.keys().next().value);
+      this.emit('session-crons', [...this.sessionCrons.values()].map(c => ({ ...c })));
+      return;
+    }
+    if (/^cron_?delete$/i.test(tool)) {
+      const id = String(input.id || input.cron_id || input.cronId || input.job_id || input.jobId || '').trim();
+      if (!id) return;
+      let deleted = this.sessionCrons.delete(id);
+      if (!deleted) {
+        for (const [key, cron] of this.sessionCrons) {
+          if (cron && (cron.id === id || cron.callId === id)) {
+            this.sessionCrons.delete(key);
+            deleted = true;
+            break;
+          }
+        }
+      }
+      if (!deleted && this.sessionCrons.size === 1) {
+        const [[onlyKey, onlyCron]] = this.sessionCrons.entries();
+        if (onlyCron && onlyCron.idUnverified) {
+          this.sessionCrons.delete(onlyKey);
+          deleted = true;
+        }
+      }
+      if (deleted) this.emit('session-crons', [...this.sessionCrons.values()].map(c => ({ ...c })));
+    }
+  }
+  noteTaskNotification(text) {
+    const raw = String(text || '');
+    if (!this.backgroundTasks.size || !raw.includes('<task-notification')) return;
+    if (/previous .{0,40}process exited|before the previous session ended|__orphan_summary__/i.test(raw)) {
+      this.backgroundTasks.clear();
+      this.emit('background-tasks', []);
+      return;
+    }
+    // 逐块解析 <task-notification>...</task-notification>，禁止把块 1 的编号和块 2 的终态拼在一起。
+    let changed = false;
+    const blocks = [...raw.matchAll(/<task-notification\b[^>]*>([\s\S]*?)<\/task-notification>/gi)];
+    for (const match of blocks) {
+      const block = match[1] || '';
+      if (!/<status>\s*(completed|failed|killed|stopped|error|cancelled|canceled)\s*<\/status>/i.test(block)) continue;
+      const toolId = (/<tool-use-id>\s*([^<\s]+)\s*<\/tool-use-id>/i.exec(block) || [])[1];
+      const taskId = (/<task-id>\s*([^<\s]+)\s*<\/task-id>/i.exec(block) || [])[1];
+      if (toolId && this.backgroundTasks.delete(toolId)) {
+        changed = true;
+      } else if (taskId) {
+        for (const [k, v] of this.backgroundTasks) {
+          if (k === taskId || v.id === taskId || v.callId === taskId) {
+            this.backgroundTasks.delete(k);
+            changed = true;
+            break;
+          }
+        }
+      }
+    }
+    if (changed) this.emit('background-tasks', [...this.backgroundTasks.values()].map(t => ({ ...t })));
   }
   // 子任务进度：serve 的 session.created / session.updated 带 parentID，或父会话的派活工具在 metadata 里报子会话号。
   // 只记标题、最近一步、是否结束，供父卡片显示「N 个子任务进行中」；子任务正文不进主对话。
@@ -1653,6 +1792,8 @@ class CodeAgentServeClient extends EventEmitter {
     if (this.pending?.releaseStart && !this.pending.submitted) this.rejectBeforeSend('后台连接已关闭，这条消息未发出。');
     const pending = this.pending;
     this.releaseTurn();
+    if (this.backgroundTasks.size) { this.backgroundTasks.clear(); this.emit('background-tasks', []); }
+    if (this.sessionCrons.size) { this.sessionCrons.clear(); this.emit('session-crons', []); }
     clearTimeout(pending?.timer);
     clearTimeout(pending?.recoveryTimer);
     clearInterval(pending?.transcriptTimer);
@@ -1662,5 +1803,79 @@ class CodeAgentServeClient extends EventEmitter {
   close() { this.fail(new Error('CodeAgent serve 连接已关闭')); }
 }
 
+// 轻量 5 段 cron 表达式下次触发时刻推算（用于一次性 Cron 到期自动清理与展示）。
+function parseCronField(field, min, max, isDow = false) {
+  const out = new Set();
+  const raw = String(field || '').trim();
+  if (!raw) return null;
+  for (const part of raw.split(',')) {
+    const [rangePart, stepPart] = part.trim().split('/');
+    const step = stepPart !== undefined ? Number(stepPart) : 1;
+    if (!Number.isInteger(step) || step <= 0) return null;
+    let start = min;
+    let end = max;
+    if (rangePart !== '*') {
+      if (rangePart.includes('-')) {
+        const [a, b] = rangePart.split('-').map(Number);
+        if (!Number.isInteger(a) || !Number.isInteger(b)) return null;
+        start = a;
+        end = b;
+      } else {
+        const n = Number(rangePart);
+        if (!Number.isInteger(n)) return null;
+        start = n;
+        end = stepPart !== undefined ? max : n;
+      }
+    }
+    if (start < min || end > (isDow ? 7 : max) || start > end) return null;
+    for (let v = start; v <= end; v += step) {
+      out.add(isDow && v === 7 ? 0 : v);
+    }
+  }
+  return out.size ? out : null;
+}
+
+function computeNextCronAt(expr, fromMs = Date.now()) {
+  const parts = String(expr || '').trim().split(/\s+/);
+  if (parts.length !== 5) return 0;
+  const mins = parseCronField(parts[0], 0, 59);
+  const hours = parseCronField(parts[1], 0, 23);
+  const doms = parseCronField(parts[2], 1, 31);
+  const months = parseCronField(parts[3], 1, 12);
+  const dows = parseCronField(parts[4], 0, 6, true);
+  if (!mins || !hours || !doms || !months || !dows) return 0;
+  const domWild = parts[2].trim() === '*';
+  const dowWild = parts[4].trim() === '*';
+  const d = new Date(Number(fromMs) || Date.now());
+  d.setSeconds(0, 0);
+  d.setMinutes(d.getMinutes() + 1);
+  const limit = d.getTime() + 366 * 24 * 3600_000;
+  while (d.getTime() <= limit) {
+    if (!months.has(d.getMonth() + 1)) {
+      d.setMonth(d.getMonth() + 1, 1);
+      d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    const domHit = doms.has(d.getDate());
+    const dowHit = dows.has(d.getDay());
+    const dayOk = domWild && dowWild ? true : domWild ? dowHit : dowWild ? domHit : (domHit || dowHit);
+    if (!dayOk) {
+      d.setDate(d.getDate() + 1);
+      d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    if (!hours.has(d.getHours())) {
+      d.setHours(d.getHours() + 1, 0, 0, 0);
+      continue;
+    }
+    if (!mins.has(d.getMinutes())) {
+      d.setMinutes(d.getMinutes() + 1, 0, 0);
+      continue;
+    }
+    return d.getTime();
+  }
+  return 0;
+}
+
 module.exports = { CodeAgentServeClient, PERMISSION_OPTIONS, canonicalDir, locateCodeAgentTranscript, transcriptTurnOutcome,
-  createTranscriptTurnReader, normalizeTool, messageTokens, turnTokenUsage, TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };
+  createTranscriptTurnReader, normalizeTool, messageTokens, turnTokenUsage, computeNextCronAt, TOOL_WAIT_DEFAULT_MS, TOOL_WAIT_GRACE_MS, TOOL_WAIT_MAX_MS };

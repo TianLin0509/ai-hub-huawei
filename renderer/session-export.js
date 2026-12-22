@@ -27,7 +27,7 @@ function exportEntries(turns, sessionKind) {
   for (const turn of Array.isArray(turns) ? turns : []) {
     if (!turn || (turn.role !== 'user' && turn.role !== 'assistant')) continue;
     if (turn.source === 'hub-command') continue;
-    const text = normalizeBody(turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : turn.text);
+    const text = normalizeBody(turn.role === 'user' ? (turn.assistantContext?.userText ?? turn.text) : require('../core/brief-detail-split').stripDetailMarkers(turn.text));
     if (!text) continue;
     // CodeAgent 的记录格式和 Claude 相同，解析结果标的来源不代表实际用的工具，以会话本身为准。
     const kind = isCodeAgentKind(sessionKind) ? 'codeagent' : (turn.kind || sessionKind);
@@ -42,13 +42,15 @@ function exportEntries(turns, sessionKind) {
 
 function formatSessionMarkdown({ title, turns, kind, now = new Date() }) {
   const entries = exportEntries(turns, kind);
-  const rounds = entries.filter(entry => entry.role === 'user').length;
+  // 轮数只数用户真正提的问题；Hub 自动发的续跑、通知署名 Hub。
+  const { hubNotice } = require('../core/hub-notice-identity');
+  const rounds = entries.filter(entry => entry.role === 'user' && !hubNotice(entry.text)).length;
   if (!entries.length) return { text: '', rounds: 0, entries: 0 };
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   const lines = [`# ${String(title || '对话').replace(/\s+/g, ' ').trim()}`, '',
     `导出时间：${stamp} · 共 ${rounds} 轮问答 · 只含问答文字，不含工具调用过程`];
   entries.forEach(entry => {
-    if (entry.role === 'user') lines.push('', '---', '', '## 我', '', entry.text);
+    if (entry.role === 'user') lines.push('', '---', '', hubNotice(entry.text) ? '## Hub' : '## 我', '', entry.text);
     else lines.push('', `## ${assistantSender(entry)}`, '', entry.text);
   });
   return { text: lines.join('\n') + '\n', rounds, entries: entries.length };

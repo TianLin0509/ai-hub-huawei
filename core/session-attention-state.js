@@ -95,6 +95,11 @@ function _applyAttentionState(session, state, { reason = null, text = null } = {
   session.replyReadyText = state === ATTENTION_REPLY_READY ? preview : null;
 }
 
+function clearReplyTierFields(session) {
+  if (session.replyTier != null) session.replyTier = null;
+  if (session.replyTierAt != null) session.replyTierAt = null;
+}
+
 function clearSessionAttention(session, { clearUnread = false } = {}) {
   if (!session || typeof session !== 'object') return false;
   const changed = attentionStateOf(session) !== ATTENTION_NONE
@@ -104,6 +109,8 @@ function clearSessionAttention(session, { clearUnread = false } = {}) {
     || (clearUnread && Math.max(0, Number(session.unreadCount) || 0) > 0);
   _applyAttentionState(session, ATTENTION_NONE);
   if (clearUnread) session.unreadCount = 0;
+  // 只清提醒、未读计数还在（如出错收尾、等输入）时档位跟着未读留着；未读已清则同步清档位。
+  if (!sessionHasCompletedUnread(session)) clearReplyTierFields(session);
   return changed;
 }
 
@@ -113,9 +120,13 @@ function clearSessionCompletedUnread(session) {
   if (!session || typeof session !== 'object') return false;
   const hadUnreadCount = Math.max(0, Number(session.unreadCount) || 0) > 0;
   const wasReplyReady = attentionStateOf(session) === ATTENTION_REPLY_READY;
-  if (!hadUnreadCount && !wasReplyReady) return false;
+  if (!hadUnreadCount && !wasReplyReady) {
+    clearReplyTierFields(session);
+    return false;
+  }
   if (wasReplyReady) _applyAttentionState(session, ATTENTION_NONE);
   session.unreadCount = 0;
+  clearReplyTierFields(session);
   return true;
 }
 

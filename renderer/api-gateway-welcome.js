@@ -194,7 +194,6 @@
     wait();
     document.addEventListener('click', event => { if (event.target?.id === 'community-refresh') setTimeout(() => void refresh(), 300); });
     ipcRenderer.on('company-api:changed', () => { if (!locked()) void refresh(); });
-    window.__apiGatewayStart = () => { state.expanded = true; render(); box?.scrollIntoView({ block: 'center' }); box?.querySelector('input[name="apiKey"]')?.focus(); };
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true }); else init();
 })();

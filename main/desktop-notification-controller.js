@@ -11,7 +11,7 @@ const AUTO_HIDE_BAD_MS = 10000;
 
 // 会话里给 Hub 看的内部标记（如 [[hub:no-update]]）不给用户看。
 function stripHubMarks(value) {
-  return String(value == null ? '' : value).replace(/`?\[\[hub:[^\]\n]{0,80}\]\]`?/g, ' ');
+  return String(value == null ? '' : value).replace(/`?\[\[hub:[^\]\n]{0,80}\]\]`?/g, ' ').replace(/<!--\s*hub:detail\s*-->/gi, ' ');
 }
 
 function cleanInline(value, maxLength) {
