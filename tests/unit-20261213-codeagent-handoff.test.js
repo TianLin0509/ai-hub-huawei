@@ -210,7 +210,11 @@ test('接线：每轮标题行出按钮，走新建会话窗口并预选 CodeAge
   const ui = fs.readFileSync(path.join(ROOT, 'renderer', 'web-roundtable-ui.js'), 'utf8');
   assert.ok(ui.includes('data-wrt="handoff-codeagent"'));
   assert.ok(ui.includes('openNewSession(codeagentHandoff.newSessionOptions(prepared))'));
-  assert.ok(ui.includes('${handoffButtonHtml(activeRound, roundDoneCount)}'));
+  // 四种界面共用一条顶栏：平时在「更多」里，正在打开或失败时露在顶栏上，不随界面变。
+  const header = ui.slice(ui.indexOf('function paintHeader(')).split('\n    }\n')[0];
+  assert.match(header, /\n\s*\+ handoffItemHtml\(round, done, false\)/);
+  assert.match(header, /\n\s*\+ handoffItemHtml\(round, done, true\)/);
+  assert.equal((ui.match(/paintHeader\(cur, activeRound\)/g) || []).length, 1);
   const renderer = fs.readFileSync(path.join(ROOT, 'renderer', 'renderer.js'), 'utf8');
   assert.ok(renderer.includes("launchCenter.open('session', options)"));
   // 新建会话窗口建好会话后把点「创建」时记下的 handoffDraft 放进输入框（不发送）：沿用「改用 Claude Code 继续」的同一条路；

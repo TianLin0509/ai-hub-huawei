@@ -25,7 +25,7 @@ const PIN_SCAN_LINES = 5;
 const RANK = Object.freeze({ progress: 1, result: 2, decide: 3 });
 
 // 客套式收尾提问：公司模型常在完成答复后附带一句礼貌询问，应归「有结论」而非「等你定」。
-const POLITE_CLOSING_RE = /(?:需要我(?:继续|帮忙|再|进一步|做|调整|修改|补充|处理|解释|排查|展开|优化|核对)|要不要我(?:继续|帮你?|顺手|再|把)|是否需要(?:我|进一步)?(?:调整|修改|继续|补充|优化|处理|展开|说明|排查)|请确认(?:是否需要(?:调整|修改|继续|补充|优化)|有无遗漏|是否满意|以上内容|没问题|是否符合预期)|如有(?:需要|问题|其他|疑问|调整|修改)请|随时告诉我|还有(?:其他|别的|什么)(?:需要|问题|要求)吗|还想看哪|如果(?:还)?需要.{0,12}(?:请|随时))/;
+const POLITE_CLOSING_RE = /(?:需要我(?:继续|帮忙|再|进一步|做|调整|修改|补充|处理|解释|排查|展开|优化|核对)|要不要我(?:继续|帮你?|顺手|再|把)|是否需要(?:我|进一步)?(?:调整|修改|继续|补充|优化|处理|展开|说明|排查)|请确认(?:是否需要(?:调整|修改|继续|补充|优化)|有无遗漏|是否满意|以上内容|没问题|是否符合预期)|如有(?:需要|问题|其他|疑问|调整|修改)请|如需(?:进一步|调整|修改|补充|继续|优化)[^\n]{0,12}(?:请|随时|告诉我|告知)|随时告诉我|还有(?:其他|别的|什么)(?:需要|问题|要求)吗|还想看哪|如果(?:你|您)?(?:还)?需要.{0,12}(?:请|随时))/;
 const HARD_DECISION_OVERRIDE_RE = /(?:拍板|定夺|审批|批准|二选一|三选一|选哪[个一套种]|方案\s*[A-D一二12]\s*还是|[A-D]\s*还是\s*[A-D]|回\s*[「"'`]?[A-D1-4]\s*(?:或|还是)|回编号)/;
 
 const NEGATED_BEFORE_RE = /(?:没有|无需|不需要|不用|暂无|没|并非|不是)[^，。；\n]{0,10}$/;
@@ -37,7 +37,7 @@ const EMPTY_VAL_RE = /^\s*(?:无|没有|暂无|不需要|无需|不涉及|无待
 
 // 类别 ①：📌 首段或「待处理 / 待拍板 / 要你定」节里明确要用户选或批的。
 const PIN_LINE_RE = /^[\s#*_\-]*📌/u;
-const HEADING_OR_STOP_RE = /^\s*(?:#{1,6}\s+|\*\*(?:白话解读|检查顺序|下一步|结论|改了什么|怎么验证|验证|限制与风险|限制|风险|产物路径|分支与完整提交号)[：:*\s]|\d+\.\s*(?:结论|改了什么|怎么验证|限制|分支|产物)[：:])/;
+const HEADING_OR_STOP_RE = /^\s*(?:#{1,6}\s+|\*\*(?:白话解读|检查顺序|下一步|结论|改了什么|怎么验证|验证|限制与风险|限制|风险|产物路径|分支与完整提交号|分支与提交)[：:*\s]|\d+\.\s*(?:\*\*(?:结论|改了什么|怎么验证|限制(?:与风险)?|分支(?:与提交|与完整提交号)?|产物(?:路径)?)[：:]?\*\*(?:\s*[：:]|\s*$)|(?:结论|改了什么|怎么验证|限制(?:与风险)?|分支(?:与提交|与完整提交号)?|产物(?:路径)?)\s*[：:]))/;
 // 兼容带 🔔 / ⚠️ / ❓ / 👉 图标前缀的标题（如 **🔔 待处理**）以及独立行「请拍板：…」「请决定：…」。
 const SECTION_PREFIX_DECO = '(?:[🔔⚠️❓👉📌]\\s*)*';
 const DECISION_SECTION_HEAD_RE = new RegExp(
@@ -45,13 +45,48 @@ const DECISION_SECTION_HEAD_RE = new RegExp(
   'u',
 );
 
-const EXPLICIT_ASK_IN_SCOPE_RE = /(?:等你|要你|需要你|请你|只能你来?|由你来?|你来|请(?:您|用户))(?:拍板|定夺|决定|定夺|审批|批准|选|挑)|(?:请|需要)(?:你|您)?(?:审批|批准|拍板|定夺|决定|选择)|(?:选哪[个一套种]|挑哪[个一套种]|二选一|三选一|哪一套|哪一个|哪个方案|哪种方案|选一个|选其一|回一行|回一个字|回编号|各回一|你回\s*[「"'`]?[A-D1-4①②好是]|回\s*[「"'`]?[A-D1-4①②]\s*(?:或|还是)\s*[「"'`]?[A-D1-4①②]|方案\s*[A-D一二12]\s*还是\s*(?:方案\s*)?[A-D一二12]|[A-D]\s*还是\s*[A-D]|是否(?:合入|发布|发版|删除|覆盖|切换|启用|采用|保留|推送|外发|回退|取消|放大|继续执行|同意|通过|放行|改用|保留旧))/g;
+const EXPLICIT_ASK_IN_SCOPE_RE = /(?:等你|要你|需要你|请你|只能你来?|由你来?|你来|请(?:您|用户))(?:拍板|定夺|决定|定(?![义位址期价额过着了的])|审批|批准|选|挑)|(?:请|需要)(?:你|您)?(?:审批|批准|拍板|定夺|决定|选择)|(?:选哪[个一套种]|挑哪[个一套种]|二选一|三选一|哪一套|哪一个|哪个方案|哪种方案|选一个|选其一|回一行|回一个字|回编号|各回一|你回\s*[「"'`]?[A-D1-4①②好是]|回\s*[「"'`]?[A-D1-4①②]\s*(?:或|还是)\s*[「"'`]?[A-D1-4①②]|方案\s*[A-D一二12]\s*还是\s*(?:方案\s*)?[A-D一二12]|[A-D]\s*还是\s*[A-D]|是否(?:合入|发布|发版|删除|覆盖|切换|启用|采用|保留|推送|外发|回退|取消|放大|继续执行|同意|通过|放行|改用|保留旧))/g;
 const SECTION_ITEM_DECIDE_RE = /(?:[？?]|请(?:选择|选|定|拍板|确认|批准|审批)|是否(?:合入|发布|发版|删除|覆盖|切换|启用|采用|保留|推送|外发|回退|取消|放大|同意|通过|放行|改用|需要|保留)|批准|审批|拍板|定夺|选哪|选一个|方案|确认.{0,12}(?:方案|范围|发布|合并|覆盖|删除|切|开启|关闭|门限|交付|保留|改动|口径))/;
+// 待处理/拍板节内放宽的两级字母选项（字母后只需空格，至少 A、B 两项；仅在待处理/拍板节内使用）。
+const SECTION_OPTION_LETTER_RE = /^\s*[-*•]\s+(?:\*\*)?([A-D])(?:\*\*)?(?:\s+\S|[.、．:：)）]\s*\S)/;
+// 显式「需要你定 / 请你定 / 你定（句末、逗号前或左括号前）」：排除「你定的 / 按你定 / 你定过 / 不需要你定 / 已由你定 / 你定义」、标签提及（「等你定」/**等你定**分档/顿号列举）与未来承诺。
+const EXPLICIT_YOU_DECIDE_RE = /(?:(?:需要|需|请|烦请|麻烦|等|要|待|由|交由|留给|只能)(?:你|您)来?定|(?<![按随照依如由看跟听已刚曾帮替为找给和同向])(?:你|您)来?定)(?=$|[\s，,。！？!?；;：:（(）)」』*]|一下|夺)/g;
+const YOU_DECIDE_EXCLUDE_BEFORE_RE = /(?:(?:不需要|无需|无须|不用|不必|没有|不再)(?:再|单独|专门)?|(?:没有|暂无|没|无)(?:什么|任何|新的|其他|别的|额外|待处理|待拍板|事项|问题|内容|条目|地方|项目|事情|事|的){1,4}|不|无|没|未|并非|不是|按|照|依|随|已|已经|此前已|刚刚|曾|已经由|已由)$/;
+const YOU_DECIDE_FUTURE_BEFORE_RE = /(?:(?:我|我们|后面|后续|以后|明天|明早|明晚|届时|到时(?:候)?)再|再|(?:我|我们|后面|后续|以后|明天|明早|明晚|届时|到时(?:候)?|之后)会|会作为[^，。；\n]{0,8}|(?:后续|后面|以后|明天|明早|明晚|届时|到时(?:候)?|完后|出数后|跑完后|定稿后|汇总后)(?:(?:我|我们)[^，。；\n]{0,8}|(?:再|会)?))$/;
+const YOU_DECIDE_EXCLUDE_AFTER_RE = /^(?:的|过|了|着|好|完|义|位|址|期|价|额|制|律|理|性|型|向|格|量|标)/;
+const QUOTE_OPEN_TO_CLOSE = Object.freeze({ '「': '」', '『': '』', '"': '"', "'": "'", '`': '`', '《': '》', '【': '】' });
+const FEATURE_LABEL_AFTER_RE = /^(?:\*\*)?\s*(?:分档|档位|档|标签|提醒|识别|状态|规则|判定|逻辑|功能|卡片|口径|计数|橙字|红点|字样|文案|分类|类别|级别|提示)/;
 
 // 类别 ②：带 A/B/C 或编号选项让用户选的（严格排除「请回复」「看你」「按你选的」「按你定义的」等非选型表述）。
-const CHOICE_CUE_RE = /(?:请(?:你|您)?(?:选择?|拍板|定夺|决定|挑|确认选|在.{0,16}(?:里|中)?选)|(?:由你|由您|请你|请您|你来|您来|等你|要你)(?:选|定夺|拍板|决定|定(?![义位址期价额])|挑|回\s*[「"'`]?[A-D1-4①②])|等你一句话|选哪[个一套种]|挑哪[个一套种]|二选一|三选一|选一个|选其一|回\s*[「"'`]?[A-D1-4①②③④](?:[」"'`]|\s*(?:或|还是|即可))|回一行|回一个字|回编号|各回一|哪个方案|哪一套|哪一个|哪种方案|倾向哪[个一种]|方案\s*[A-D一二12]\s*还是|选\s*[A-D1-4]\s*(?:还是|或)|[A-D]\s*还是\s*[A-D]|请回答|建议选\s*[「"'`]?[A-D1-4①②]|推荐\s*方案\s*[A-D一二12]|按推荐.{0,8}回|选方案)/;
+const CHOICE_CUE_RE = /(?:请(?:你|您)?(?:选择?|拍板|定夺|决定|挑|确认选|在.{0,16}(?:里|中)?选)|(?:由你|由您|请你|请您|你来|您来|等你|要你)(?:选|定夺|拍板|决定|定(?![义位址期价额])|挑|回\s*[「"'`]?[A-D1-4①②])|等你一句话|选哪[个一套种]|挑哪[个一套种]|二选一|三选一|选一个|选其一|回\s*[「"'`]?[A-D1-4①②③④](?:[」"'`]|\s*(?:或|还是|即可))|回一行|回一个字|回编号|各回一|哪个方案|哪一套|哪一个|哪种方案|倾向哪[个一种]|方案\s*[A-D一二12]\s*还是|选\s*[A-D1-4]\s*(?:还是|或)|[A-D]\s*还是\s*[A-D]|请回答|建议选\s*[「"'`]?[A-D1-4①②]|推荐\s*(?:(?:方案|选项|方式|做法|路径)\s*)?[「"'`]?[①②③④]|推荐\s*(?:方案|选项|方式|做法|路径)\s*[A-D一二三四1-4]|按推荐.{0,8}回|选方案)/;
 const INLINE_AB_CHOICE_RE = /(?:(?:方案|选项)\s*[A一1]\s*[^。\n]{0,36}(?:还是|或|\/|／)\s*(?:(?:方案|选项)\s*)?[B二2]|(?:选|用|按|走|回)\s*[「"'`]?A[」"'`]?\s*(?:还是|或|\/|／)\s*[「"'`]?B[」"'`]?|(?:方案\s*)?A\s*还是\s*(?:方案\s*)?B)/;
-const PASSIVE_LIST_HEAD_RE = /^\s*(?:#{1,6}\s+)?(?:\*\*)?(?:下一步|检查顺序|改了什么|改了\s*\d+|改动文件|验证|怎么验证|交付物|产物路径|理由|要点|总结|说明|步骤)[：:*\s]*/;
+const PASSIVE_LIST_HEAD_RE = /^\s*(?:#{1,6}\s+|\d+[.、．)]\s+)?(?:\*\*)?(?:下一步(?:建议|计划|安排)?|建议步骤|建议顺序|后续(?:步骤|建议|改进|优化)|可以做的(?:改进|优化)|(?:改进|优化)(?:建议|项|点|方向)|排查步骤|操作步骤|检查顺序|改了什么|改了\s*\d+|改动文件|验证|怎么验证|交付物|产物路径|分支与完整提交号|分支与提交|分支(?=(?:\*\*)?\s*(?:[：:]|$))|理由|要点|总结|说明|步骤)[：:*\s（(]*/;
+// F2-a：编号追问的前置提示与后置动作提示拆分（后置不认裸「问题/决定/提供」，且排除「均已/都已」已关闭陈述）。
+const BEFORE_QUESTION_CUE_RE = /(?:拍板|要你|请你|请您|需要你|需要您|回答|回复(?:我|一下)?|告诉我|告知我?|发我|发给我|说一下|补充一下|回一下|回我|选哪|由你定|决定|待确认|待处理|问题|先确认|确认一下|核对以下|确认以下)/;
+const AFTER_QUESTION_CUE_RE = /(?:拍板|要你|请你|请您|需要你|需要您|回复(?:我|一下|上面|以上)?|告诉我|告知我?|选哪|由你定|定一下|先确认|确认一下|确认上面|确认以上|说一下|发我|发给我|补充一下|回一下|回我)/;
+const CLOSED_ALL_RE = /(?:均已|都已|全部已|已全部)/;
+// F2-b：非被动清单的多选备选方案标「推荐」（排除顺序步骤、已拍板陈述及「启动/安装/使用方式」类说明清单；标题/选项须真含备选语义，不把单条「**推荐**：下一版加上…」误当多选）。
+const ALTERNATIVE_HEAD_CUE_RE = /(?:方案|选项|方式|路径|做法|策略|路线|取舍|对比|可选|备选|二选一|三选一|两条|两种|两个|三种|几种)/;
+const ALTERNATIVE_ITEM_CUE_RE = /(?:方案|选项|备选|可选|或者|或由|还是|二选一|三选一)/;
+const OPTION_RECOMMEND_TAG_RE = /(?:[（(]\s*推荐(?:[）)，,、]|$)|(?:^|[\s\-*•①②③④1-4A-D.、．)）])(?:\*\*)?推荐(?:\*\*)?\s*[：:])/;
+const SEQUENTIAL_STEP_LINE_RE = /^\s*(?:[-*•]\s+)?(?:\*\*)?(?:[2-9][.、．)）]|[②③④])\s*(?:\*\*)?(?:再|然后|接着|随后|最后|之后|其次)/;
+const ALREADY_DECIDED_HEAD_RE = /(?:已采用|已选定|已决定|已按推荐|已选择|已敲定|最终采用|最终选定|本次采用|采用了|选用了|选择了|使用了|定了第|决定用|最终选|目前采用|当前采用)/;
+const INFO_HOWTO_HEAD_RE = /(?:启动|安装|使用|调用|登录|打开|配置|部署|接入|查看|运行|连接|访问|导入|导出|常用|常见)(?:方式|方法|途径|路径|入口|模式)/;
+// F2-c：正文明确卡住等待用户提供缺失信息/授权才能继续（双信号须在原文本同段相邻行，且按句过滤「如果之后仍出现…」类条件客套）。
+const BLOCKING_INPUT_ASK_RE = /(?:(?<![不无未没])(?:(?:请|烦请|麻烦)(?:你|您)?|(?:需要|需)(?:你|您))(?:先)?(?:提供|补充|上传|告知|告诉我|发我|发给我|发过来|授权|批准|审批|放行)|(?:把|将)[^，。；\n]{1,18}(?:告诉我|发我|发给我|发过来|告知我))/g;
+const BLOCKING_WAIT_STATE_RE = /(?:(?:现在|目前|当前|暂时|眼下)[^，。；\n]{0,8}(?:做不了|无法|还不能|没法|缺|缺少|卡在|用不了|执行不了)|(?:无法|没法|不能)(?:继续|执行|推进|判断|完成)|先卡在|等(?:你|您)(?:提供|告知|授权|确认|回复|发我|给)|(?:提供|补充|上传|告知|授权|批准|审批|放行|确认|发我|发过来|告诉我|配好|补齐)(?:后|之后|完后|完|了)?[，,\s]{0,3}我(?:再|才能|就能|就可以|来|接着|继续|马上|才))/;
+const CONDITIONAL_FALLBACK_OFFER_RE = /(?:如果|若|倘若|万一|一旦)(?:之后|后续|后面|以后)?(?:仍然|仍旧|依然|依旧|还是|仍|还|再|再次|又)?(?:出现|复现|遇到|发生|报错|失败|异常|超时|不行|不通|无效|没好|未恢复|有(?:异常|报错|问题|需要))/;
+
+// F3：识别未加围栏的 JSON / 日志键值 / 表格行，避免被同行多选项规则误匹配（保留「[待定] A: …」这类中文标签前缀行）。
+function isStructuredDataLine(line) {
+  const s = String(line || '').trim();
+  if (!s) return true;
+  if (/^(?:\{|\[(?=["'{\[\d\s-])|\|)/.test(s)) return true;
+  if ((s.match(/"[^"\n]{1,40}"\s*:/g) || []).length >= 2) return true;
+  const kvPairs = s.match(/(?:^|[,;\s])[A-Za-z0-9_.-]{1,24}\s*[=:]\s*[^,;\s]+/g);
+  if (kvPairs && kvPairs.length >= 4) return true;
+  return false;
+}
 
 function featureOn() {
   try { return require('./distribution').featureEnabled('replyTiers'); } catch { return true; }
@@ -77,6 +112,19 @@ function isPoliteOnlyLine(line) {
   return POLITE_CLOSING_RE.test(s) && !HARD_DECISION_OVERRIDE_RE.test(s);
 }
 
+function isFeatureLabelMention(line, start, len) {
+  if (start > 0) {
+    const open = line[start - 1];
+    const close = QUOTE_OPEN_TO_CLOSE[open];
+    if (close && line[start + len] === close) return true;
+  }
+  const beforeStr = line.slice(0, start);
+  const afterStr = line.slice(start + len);
+  if (/、\s*(?:\*\*)?$/.test(beforeStr) || /^(?:\*\*)?\s*、/.test(afterStr)) return true;
+  if (FEATURE_LABEL_AFTER_RE.test(afterStr)) return true;
+  return false;
+}
+
 function hasExplicitAsk(segment) {
   const s = String(segment || '');
   EXPLICIT_ASK_IN_SCOPE_RE.lastIndex = 0;
@@ -86,6 +134,7 @@ function hasExplicitAsk(segment) {
     const lineEnd = s.indexOf('\n', m.index + m[0].length);
     const line = s.slice(lineStart, lineEnd < 0 ? undefined : lineEnd);
     if (isPoliteOnlyLine(line)) continue;
+    if (isFeatureLabelMention(line, m.index - lineStart, m[0].length)) continue;
     const before = s.slice(Math.max(lineStart, m.index - 14), m.index);
     const after = s.slice(m.index + m[0].length, m.index + m[0].length + 24);
     if (NEGATED_BEFORE_RE.test(before)) continue;
@@ -132,7 +181,7 @@ function extractDecisionSections(lines) {
     const inline = String(m[1] || '').trim();
     if (inline && EMPTY_VAL_RE.test(inline)) continue;
     const bodyLines = inline ? [inline] : [];
-    for (let j = i + 1; j < lines.length && bodyLines.length < 10; j += 1) {
+    for (let j = i + 1; j < lines.length && bodyLines.length < 16; j += 1) {
       const next = lines[j];
       if (!next.trim()) {
         if (bodyLines.length) break;
@@ -171,14 +220,23 @@ function hasOptionChoice(lines) {
     { kind: 'num', lineRe: /^\s*(?:\*\*)?([1-9])[.、．)）]\s+\S/ },
   ];
 
-  // 同行斜杠/分号分隔的多选项（例如「1. 继续原方案（推荐）／2. 暂停观察／你回 1 或 2 即可」）
+  // 同行斜杠/分号分隔的多选项（例如「1. 继续原方案（推荐）／2. 暂停观察／你回 1 或 2 即可」「建议路径（推荐①）：① …；② …」）
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (isPoliteOnlyLine(line)) continue;
-    const inlineNums = line.match(/(?:^|[／/;；\s])(?:\*\*)?(?:[1-4][.、．)）]|[A-D][.、．:：)）]|[①②③④])\s*[^／/;；\n]{2,}/g);
-    if (inlineNums && inlineNums.length >= 2) {
-      const ctx = lines.slice(Math.max(0, i - 2), Math.min(lines.length, i + 3)).filter(l => !isPoliteOnlyLine(l)).join('\n');
-      if (CHOICE_CUE_RE.test(ctx)) return true;
+    if (isPoliteOnlyLine(line) || isStructuredDataLine(line)) continue;
+    const inlineMatches = [...line.matchAll(/(?:^|[／/;；\s：:])(?:\*\*)?(?:([1-4])(?:[.、．](?!\d)|[)）])|([A-D])(?:[.、．)）]|[:：](?=\s|[^\s:;,]{0,8}[\u4e00-\u9fff]))|([①②③④]))\s*[^／/;；\n]{2,}/g)];
+    const inlineLabels = new Set(inlineMatches.map(m => m[1] || m[2] || m[3]).filter(Boolean));
+    if (inlineLabels.size >= 2) {
+      const ctxLines = lines
+        .slice(Math.max(0, i - 2), Math.min(lines.length, i + 3))
+        .filter(l => !isPoliteOnlyLine(l) && !isStructuredDataLine(l));
+      const ctx = ctxLines.join('\n');
+      const passiveInline = PASSIVE_LIST_HEAD_RE.test(line) || ctxLines.slice(0, 2).some(l => PASSIVE_LIST_HEAD_RE.test(l));
+      if (CHOICE_CUE_RE.test(ctx) && !NEGATED_BEFORE_RE.test(line)) {
+        if (!passiveInline || /(?:选哪|选一个|你回|回\s*[「"'`]?[A-D1-4①②]|回一行|回编号|拍板|由你定|方案\s*[A-D一二12]\s*还是|[A-D]\s*还是\s*[A-D])/.test(ctx)) {
+          return true;
+        }
+      }
     }
   }
 
@@ -204,8 +262,20 @@ function hasOptionChoice(lines) {
         }
         return true;
       }
-      // 编号提问（至少 2 条非客套问句，且前 3 行有决策/拍板/确认标题）
-      if (questionCount >= 2 && beforeLines.some(l => /(?:拍板|要你|请你|回答|选哪|由你定|决定|待确认|待处理|问题)/.test(l))) {
+      // F2-b：非被动清单、非说明类用法、非顺序步骤、非已拍板陈述的备选多选项里明确标了「推荐」
+      if (!passiveHead
+          && !beforeLines.some(l => ALREADY_DECIDED_HEAD_RE.test(l) || INFO_HOWTO_HEAD_RE.test(l))
+          && cleanBlock.some(l => OPTION_RECOMMEND_TAG_RE.test(l))
+          && !cleanBlock.some(l => SEQUENTIAL_STEP_LINE_RE.test(l))
+          && (beforeLines.some(l => ALTERNATIVE_HEAD_CUE_RE.test(l)) || cleanBlock.some(l => ALTERNATIVE_ITEM_CUE_RE.test(l)))) {
+        return true;
+      }
+      // F2-a：编号提问（至少 2 条非客套问句，且列表前 3 行有提问/确认引导，或后 3 行有明确回复动作提示；排除已关闭核对）
+      const isOpenLine = l => !NEGATED_BEFORE_RE.test(l) && !COMPLETED_STATEMENT_BEFORE_RE.test(l) && !DECLARATIVE_DONE_LINE_RE.test(l) && !CLOSED_ALL_RE.test(l);
+      if (questionCount >= 2 && (
+        beforeLines.some(l => BEFORE_QUESTION_CUE_RE.test(l) && isOpenLine(l))
+        || afterLines.some(l => AFTER_QUESTION_CUE_RE.test(l) && isOpenLine(l))
+      )) {
         return true;
       }
       return false;
@@ -218,7 +288,8 @@ function hasOptionChoice(lines) {
         if (runStart < 0) runStart = i;
         runEnd = i;
         labels.add(label);
-        if (/[？?]\s*(?:\*\*)?\s*(?:[（(【[]?\s*推荐[^\n]*)?$/.test(lines[i]) && !isPoliteOnlyLine(lines[i])) {
+        const trimmedLine = lines[i].trimEnd();
+        if (/[？?](?:\*\*)?(?:[ \t]{0,4}[（(【[]?(?:推荐[^\n]{0,12}|[^）)\]\n]{1,32}[）)\]]))?$/.test(trimmedLine) && !isPoliteOnlyLine(lines[i])) {
           questionCount += 1;
         }
       } else if (runStart >= 0 && (!lines[i].trim() || i - runEnd > 2)) {
@@ -234,9 +305,69 @@ function hasOptionChoice(lines) {
   return false;
 }
 
+// F2-c：正文明确卡住等待用户提供缺失信息/授权后才能继续（按原行号保留空行隔段，按句号/分号只丢弃客套句）。
+function cleanBlockingLine(line) {
+  if (!line || !line.trim() || isStructuredDataLine(line)) return '';
+  const sentences = line.split(/(?<=[。；;!！])/);
+  const kept = sentences.filter(s => s.trim() && !isPoliteOnlyLine(s) && !CONDITIONAL_FALLBACK_OFFER_RE.test(s));
+  return kept.join('');
+}
+
+function hasBlockingUserInputRequest(lines) {
+  const cleaned = lines.map(cleanBlockingLine);
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const line = cleaned[i];
+    if (!line) continue;
+    BLOCKING_INPUT_ASK_RE.lastIndex = 0;
+    let m;
+    let hasAskOnLine = false;
+    while ((m = BLOCKING_INPUT_ASK_RE.exec(line))) {
+      const before = line.slice(Math.max(0, m.index - 14), m.index);
+      if (NEGATED_BEFORE_RE.test(before) || /(?:不|无|未|没)$/.test(before) || COMPLETED_STATEMENT_BEFORE_RE.test(before) || DECLARATIVE_DONE_LINE_RE.test(line)) continue;
+      hasAskOnLine = true;
+      break;
+    }
+    if (!hasAskOnLine) continue;
+    // 严格按原行号取前一行/本行/后一行：中间隔着空行（cleaned[i±1] === ''）则视为不同段落，不跨段拼接。
+    const neighbor = [cleaned[i - 1] || '', line, cleaned[i + 1] || ''].filter(Boolean).join('\n');
+    if (BLOCKING_WAIT_STATE_RE.test(neighbor)) return true;
+  }
+  return false;
+}
+
+// 显式「需要你定 / 请你定 / 你定（句末或逗号前）」：覆盖正文与白话解读，排除「你定的 / 按你定 / 你定过 / 不需要你定 / 已由你定 / 你定义」、引号标签与未来承诺。
+function hasExplicitYouDecide(lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    if (!rawLine || !rawLine.trim() || isPoliteOnlyLine(rawLine) || isStructuredDataLine(rawLine)) continue;
+    EXPLICIT_YOU_DECIDE_RE.lastIndex = 0;
+    let m;
+    while ((m = EXPLICIT_YOU_DECIDE_RE.exec(rawLine))) {
+      if (isFeatureLabelMention(rawLine, m.index, m[0].length)) continue;
+      const before = rawLine.slice(Math.max(0, m.index - 14), m.index);
+      const after = rawLine.slice(m.index + m[0].length, m.index + m[0].length + 18);
+      if (YOU_DECIDE_EXCLUDE_BEFORE_RE.test(before)) continue;
+      if (YOU_DECIDE_FUTURE_BEFORE_RE.test(before)) continue;
+      if (YOU_DECIDE_EXCLUDE_AFTER_RE.test(after)) continue;
+      if (EMPTY_AFTER_RE.test(after)) continue;
+      if (COMPLETED_STATEMENT_BEFORE_RE.test(before) || DECLARATIVE_DONE_LINE_RE.test(rawLine)) continue;
+      // 独立小节头「5. **请你定**：」后面若空或下一非空行写「无/没有」，不算待拍板。
+      if (/^(?:\*\*)?\s*(?:（[^）\n]{1,20}）|\([^)\n]{1,20}\))?\s*[：:]\s*(?:\*\*)?\s*$/.test(rawLine.slice(m.index + m[0].length))) {
+        let nextNonEmpty = '';
+        for (let j = i + 1; j < lines.length; j += 1) {
+          if (lines[j].trim()) { nextNonEmpty = lines[j]; break; }
+        }
+        if (!nextNonEmpty || EMPTY_VAL_RE.test(nextNonEmpty)) continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 // 严格只认正文内的两类（第三类「进展卡写了待定」由 replyAttention 结合 externalDecision 判定）：
-//   ① 📌 首段或待处理/拍板节里明确要用户选或批的；
-//   ② 带 A/B/C 或编号选项让用户选的。
+//   ① 📌 首段或待处理/拍板节里明确要用户选或批的（含待处理/拍板节内两级 A/B 字母加空格选项）；
+//   ② 带 A/B/C 或编号选项让用户选的（含编号多问句后置回复提示、带推荐标记的备选方案），显式「需要你定 / 请你定 / 你定」，或正文明确卡在等用户提供信息/授权后才能继续。
 // 客套式收尾提问（「需要我继续吗？」「请确认是否需要调整」「如有问题请回复」等）与普通引用行不判「等你定」。
 function needsDecision(text) {
   const body = stripNoise(text);
@@ -247,20 +378,30 @@ function needsDecision(text) {
   const pinLead = extractPinLead(lines);
   if (pinLead && hasExplicitAsk(pinLead)) return true;
 
-  // ①b 待处理 / 待拍板 / 要你定节里明确要用户选或批
+  // ①b 待处理 / 待拍板 / 要你定节里明确要用户选或批，或含至少 A、B 两项两级字母选项
   for (const sec of extractDecisionSections(lines)) {
     const activeLines = sec.split('\n').filter(line => line.trim() && !EMPTY_VAL_RE.test(line) && !isPoliteOnlyLine(line));
     if (!activeLines.length) continue;
     const joined = activeLines.join('\n');
     if (hasExplicitAsk(joined)) return true;
+    const secLetters = new Set();
     for (const line of activeLines) {
+      const lm = SECTION_OPTION_LETTER_RE.exec(line);
+      if (lm) secLetters.add(lm[1]);
       if (NEGATED_BEFORE_RE.test(line) || DECLARATIVE_DONE_LINE_RE.test(line)) continue;
       if (SECTION_ITEM_DECIDE_RE.test(line)) return true;
     }
+    if (secLetters.has('A') && secLetters.has('B')) return true;
   }
+
+  // ①c 正文或白话解读里明确写出「需要你定 / 请你定 / 你定（句末或逗号前）」
+  if (hasExplicitYouDecide(lines)) return true;
 
   // ② 带 A/B/C 或编号选项让用户选的
   if (hasOptionChoice(lines)) return true;
+
+  // ②+ 正文明确卡在等用户提供信息/授权才能继续
+  if (hasBlockingUserInputRequest(lines)) return true;
 
   return false;
 }

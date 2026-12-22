@@ -15,7 +15,7 @@ const tmp = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'help-iface-'
 
 // 召回集：前 5 句书面问法，后 5 句口语问法（正确答案所在的块必须被选中）。
 const CASES = [
-  ['回车键怎么设置成换行', /2\.5 配置弹窗/],
+  ['回车键怎么设置成换行', /2\.5 设置里的开关和选项/],
   ['Hub 的日志在哪里看', /Hub 日志在哪/],
   ['API 网关的 key 怎么获取', /API网关key怎么获取/],
   ['会议 AI 默认用哪个模型', /会议 AI 默认模型/],

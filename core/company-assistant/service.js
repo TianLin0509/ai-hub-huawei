@@ -4068,7 +4068,7 @@ class CompanyAssistant {
     const open = this.deps.openCliWindow || (exe => {
       const child = require('child_process').spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
         "Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NoExit','-Command','& $env:HUB_WELINK_EXE auth login'"],
-        { stdio: 'ignore', windowsHide: true, env: { ...process.env, HUB_WELINK_EXE: exe } });
+        { stdio: 'ignore', windowsHide: true, env: { ...require('./welink-home').guardEnv(process.env), HUB_WELINK_EXE: exe } });
       child.on('error', () => {}); child.unref?.();
     });
     open(cli);

@@ -168,6 +168,15 @@ function withSyncLock(iso, fn, { waitMs = 2000 } = {}) {
 
 const globalHome = (env = process.env) => env.USERPROFILE || env.HOME || os.homedir();
 
+// 隔离 Hub（测试实例）不碰这台电脑真实的 WeLink 登录：不复制，也不在用户目录上跑命令（2026-12-22 绿区测试目录里攒了近百份副本）。
+// 两条同时成立才算：设了 CLAUDE_HUB_HOME_DIR（只有测试启动器会设，生产里没有任何地方设）；用的又是系统登记的真实用户目录（测试自己造的假用户目录照常）。
+// 不能看 CLAUDE_HUB_DATA_DIR：公司正式的自定义数据目录启动脚本（examples/company-hub/start.ps1）会设它，生产 Hub 也会把它传给会话子进程。
+const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+function realUserHome() { try { return os.userInfo().homedir || os.homedir(); } catch { return os.homedir(); } }
+function offLimits(home, env = process.env, real = realUserHome()) {
+  return !!(env.CLAUDE_HUB_HOME_DIR && env.CLAUDE_HUB_DATA_DIR) && !!home && samePath(home, real);
+}
+
 // 列出凭据目录里的文件（最多 3 层、200 个、20 MB）：相对路径、大小、修改时间。
 function listFiles(dir) {
   const out = [];
@@ -252,8 +261,9 @@ function renameRetry(from, to) {
 }
 
 // 单向同步：用户那份 → 副本。force：Hub 里刚登录/初始化完，无条件覆盖（但仍校验全局凭据完整性，坏凭据绝不覆盖健康副本）。返回 { synced, reason }。
-function syncFromGlobal({ iso, home = globalHome(), force = false, waitMs = 2000 } = {}) {
+function syncFromGlobal({ iso, home = globalHome(), force = false, waitMs = 2000, env = process.env } = {}) {
   assertIso(iso);
+  if (offLimits(home, env)) return { synced: false, reason: 'isolated-hub' };
   const src = path.join(home, CRED_DIR), dst = path.join(iso, CRED_DIR);
   if (path.resolve(src) === path.resolve(dst)) return { synced: false, reason: 'same-dir' };
   const srcFiles = listFiles(src);
@@ -358,14 +368,28 @@ function clear(iso, { waitMs = 2000 } = {}) {
 // 给子进程的环境：只换 welink-cli 认的家目录变量，其余（APPDATA、LOCALAPPDATA、SystemRoot、PATH…）原样保留。
 function envFor(env, iso) { return { ...env, USERPROFILE: iso, HOME: iso }; }
 
+// 不经 welink.run、自己起 welink-cli 的地方（命令行窗口登录、媒体下载）也用它。平时原样返回。
+// 隔离 Hub 用全新的专属目录，不沿用 welink-home：旧测试目录里可能还留着真实登录的副本。
+function guardEnv(env = process.env) {
+  if (!offLimits(globalHome(env), env)) return env;
+  const own = path.join(env.CLAUDE_HUB_DATA_DIR, 'company-assistant', 'isolated', HOME_NAME);
+  fs.mkdirSync(own, { recursive: true });
+  return envFor(env, own);
+}
+
 // welink.run 用：决定这条命令在哪个家目录跑，跑完要做什么。
 // 返回 { env, isolated, after(result) }。setup 命令（登录、退出、初始化邮箱）照旧在用户那份上跑。
 // 退出登录始终按已配置的隔离目录清副本与备份，不受 disable() 影响；清理失败向调用方抛出，绝不吞错假报成功（P1-1/P1-4）。
 function prepare(list, { env = process.env, allowSetup = false, iso = undefined } = {}) {
   const logout = allowSetup && list[0] === 'auth' && list[1] === 'logout';
   const targetIso = iso !== undefined ? iso : (logout ? configuredDir(env) : homeDir(env));
-  if (!targetIso) return { env, isolated: false, after: () => {} };
   const home = globalHome(env);
+  if (offLimits(home, env)) {
+    // 登录、退出、查询都只在测试自己的目录里跑；isolated 记 false，失败时不会回头去用户目录重试。
+    const own = guardEnv(env);
+    return { env: own, isolated: false, after: () => { if (logout) clear(own.USERPROFILE); } };
+  }
+  if (!targetIso) return { env, isolated: false, after: () => {} };
   if (allowSetup) {
     return { env, isolated: false, after: () => {
       if (logout) { clear(targetIso); return; }
@@ -430,4 +454,4 @@ async function runIsolated(args, options, spawnRun, authFailed) {
   return direct;
 }
 
-module.exports = { configure, homeDir, disable, state, resetForTest, globalHome, listFiles, inspectCredentials, saveGoodBackup, restoreGoodBackup, syncFromGlobal, clear, envFor, prepare, runIsolated, hasCredentials, hasValidCredentials, shouldRetry, CRED_DIR, HOME_NAME };
+module.exports = { offLimits, guardEnv, realUserHome, configure, homeDir, disable, state, resetForTest, globalHome, listFiles, inspectCredentials, saveGoodBackup, restoreGoodBackup, syncFromGlobal, clear, envFor, prepare, runIsolated, hasCredentials, hasValidCredentials, shouldRetry, CRED_DIR, HOME_NAME };

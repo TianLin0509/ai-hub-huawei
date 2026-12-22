@@ -51,6 +51,7 @@ const TARGETS = [
   ['display','cfg-card-selection-ask','卡片选中文字后浮出问一下'],
   ['display','cfg-session-details-usage','会话目录显示 Token 用量'],
   ['display','cfg-skill-market','使用新版技能与 MCP 市场',['技能市场','MCP 市场','旧版市场'],'开启后可按工具筛选技能和 MCP，关闭后切回旧版市场。'],
+  ['display','cfg-roundtable-gate','AI 圆桌自动放行公司网络确认页',['放行','接受风险','公司网络拦截','圆桌打不开'],'圆桌里的 AI 网页被公司网络拦下时自动点确认，最多 3 次。'],
   ['files','cfg-workspace-root','新建会话默认工作目录',['工作目录','项目目录','会话目录']],
   ['files','cfg-work-file-root','Hub 工作文件根目录',['改到D盘','D盘','文件位置','C盘','换盘','存储','工作目录']],
   ['files','cfg-operations-restore-root','Checkpoint 恢复目录',['检查点']],

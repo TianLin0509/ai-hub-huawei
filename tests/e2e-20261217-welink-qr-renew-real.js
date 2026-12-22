@@ -5,8 +5,10 @@
 //   1. 分身页「去登录」→ 右上角面板出真二维码，显示「m:ss 后自动换新码」，有「保存图片」和一句提示；
 //   2. 点「保存图片」→ 「下载」里多一张 PNG（文件头、尺寸与码一致），面板显示已存到哪；
 //   3. 不扫、不点，等 CLI 自己到期（约 300 秒）→ 面板自动换成第 2 张码，全程不出现「登录没成功」，倒计时重置，旧图标为作废。
-// 用法：node tests/e2e-20261217-welink-qr-renew-real.js --cli <welink-cli.exe 绝对路径> --out <输出目录>
-//       本机冒烟（无真 CLI）：--standin 用 tests/fixtures/welink-cli-standin.js，15 秒到期、码图案不变，只看界面流程，不算真机证据。
+// 用法（2026-12-22 负责人定：默认只用替身；真实 welink-cli 须显式加开关，且只许在黄区跑，绿区派单目录 green-work 下见到就拒）：
+//   替身（默认）：--standin 用 tests/fixtures/welink-cli-standin.js，或把 CLAUDE_HUB_WELINK_CLI 指到替身；15 秒到期、码图案不变，只看界面流程，不算真机证据。
+//                 两样都没有就停下报错，不回落到本机真实 welink-cli。
+//   真机（只黄区）：node tests/e2e-20261217-welink-qr-renew-real.js --real-welink-yellow --cli <welink-cli.exe 绝对路径> --out <输出目录>
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -24,9 +26,15 @@ const freePort = () => new Promise((resolve, reject) => {
 });
 
 async function run() {
-  const standin = process.argv.includes('--standin');
-  const cli = standin ? path.join(REPO, 'tests/fixtures/welink-cli-standin.js') : path.resolve(arg('--cli', ''));
-  if ((!standin && !arg('--cli', '')) || !fs.existsSync(cli)) { console.log(JSON.stringify({ pass: false, error: '缺 --cli 或文件不存在：' + cli })); process.exit(2); }
+  const realWelink = process.argv.includes('--real-welink-yellow');
+  const standin = !realWelink;
+  const stop = msg => { console.log(JSON.stringify({ pass: false, error: msg })); process.exit(2); };
+  if (!realWelink && arg('--cli', '')) stop('--cli 指的是真实 welink-cli：须同时加 --real-welink-yellow，且只在黄区跑；只看界面流程请用替身（--standin 或 CLAUDE_HUB_WELINK_CLI）');
+  if (realWelink && /[\\/]green-work[\\/]/i.test([__dirname, process.cwd()].join('|') + path.sep)) stop('--real-welink-yellow 只许在黄区用；当前在绿区派单目录（green-work）下，已停止');
+  const standinSrc = process.argv.includes('--standin') ? path.join(REPO, 'tests/fixtures/welink-cli-standin.js') : (process.env.CLAUDE_HUB_WELINK_CLI || '');
+  const cli = realWelink ? path.resolve(arg('--cli', '')) : standinSrc ? path.resolve(standinSrc) : '';
+  if (realWelink && (!arg('--cli', '') || !fs.existsSync(cli))) stop('缺 --cli 或文件不存在：' + cli);
+  if (!realWelink && (!cli || !fs.existsSync(cli))) stop('没设 WeLink 替身：加 --standin 或把 CLAUDE_HUB_WELINK_CLI 指到替身；不回落到本机真实 welink-cli');
   const out = path.resolve(arg('--out', path.join(os.tmpdir(), 'welink-qr-renew-' + Date.now())));
   fs.mkdirSync(out, { recursive: true });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-qr-renew-e2e-'));

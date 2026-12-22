@@ -121,6 +121,7 @@ test('a slow browser is waited for instead of launching a second one', async () 
     assert.equal(t.h.browsers.length, 1);
     assert.equal(t.sentOf('waitWindow').length, 2);
     assert.deepEqual(t.sentOf('waitWindow')[1].pids, [5000]);
+    assert.equal(t.sentOf('waitWindow')[0].hidden, false, '前台打开只认看得见的窗口');
     assert.match(t.sentOf('waitWindow')[0].exe, /chrome.exe$/);   // 助手还要核对进程确实是这个浏览器程序
     assert.equal(t.dock.has('s3'), true);
     // 再等也没出：结束自己刚启动的那个浏览器进程，不留一个过会儿冒出来的窗口

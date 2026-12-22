@@ -135,7 +135,7 @@ function createWelinkInstaller({ dir, fetchImpl, registry, readNpmrc, configure,
       await fs.mkdir(job, { recursive: true });
       const trial = path.join(job, 'welink-cli.exe');
       await fs.writeFile(trial, unpacked.exe);
-      try { await (verify || (file => runFile(file, ['--version'])))(trial); }
+      try { await (verify || (file => runFile(file, ['--version'], { env: require('./welink-home').guardEnv(process.env) })))(trial); }
       catch { throw fail('WELINK_INSTALL_RUN', '程序下载好了但运行不起来，可能被安全软件拦截，请重试或手动安装'); }
       const finalDir = path.join(dir, unpacked.version);
       const finalExe = path.join(finalDir, 'welink-cli.exe');

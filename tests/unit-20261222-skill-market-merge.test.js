@@ -337,3 +337,19 @@ test('等扫描期间关了详情：仍只装点击时勾的那几家', async t 
   scan.resolve(list()); scan = null; await tick(20);
   assert.deepEqual(sent, [['claude']]);
 });
+
+// ---- 394：源技能目录以短文件名路径传入时不再误拒（绿区真机定因：用户名 9 个字符，TEMP 是 8.3 短名）
+test('源技能目录是短文件名写法：按扫描时的真实位置比，不误拒；位置真变了照样拒装', () => {
+  const { checkSource } = require('../core/skill-plaza/installer');
+  const home = 'C:\\' + 'Users\\', short = home + 'ABCDEF~1\\skills\\demo', long = home + 'abcdefghi\\skills\\demo';
+  let real = long;
+  const io = { lstatSync: p => ({ isSymbolicLink: () => false, isDirectory: () => !/SKILL\.md$/.test(p), isFile: () => /SKILL\.md$/.test(p), size: 3 }),
+    realpathSync: Object.assign(p => p.replace(short, real), { native: p => p.replace(short, real) }) };
+  const x = { skillRoot: short, skillRootReal: long };
+  assert.equal(checkSource(io, x, { rel: 'SKILL.md', size: 3 }), path.join(short, 'SKILL.md'));
+  real = 'D:\\elsewhere\\demo';
+  assert.throws(() => checkSource(io, x, { rel: 'SKILL.md', size: 3 }), /真实位置变了/);
+  // 扫描前路径上就藏着联接（扫描时已解析到别处）：真实位置与字面差在非短名段上，照样拒装
+  real = 'D:\\junction-target\\demo';
+  assert.throws(() => checkSource(io, { skillRoot: short, skillRootReal: real }, { rel: 'SKILL.md', size: 3 }), /真实位置变了/);
+});

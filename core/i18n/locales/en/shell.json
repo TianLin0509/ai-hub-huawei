@@ -731,6 +731,8 @@
   "上报部门（只用于全站汇总）": "Report department (site-wide totals only)",
   "默认开。读取公司域账号里的部门名，只用于社区「全站动态」的各部门人数，不显示在你的名字旁；不在公司域里时不上报。纯离线模式下什么都不发。": "On by default. Reads the department name from your corporate domain account and uses it only for per-department counts in Community \"Site activity\"; it is never shown next to your name. Nothing is reported if you are not on the corporate domain. Offline mode sends nothing.",
   "使用新版技能与 MCP 市场（关闭即切回旧版）": "Use the new skills and MCP marketplace (turn off to switch back)",
+  "AI 圆桌自动放行公司网络确认页": "Auto-pass company network confirmation pages in AI Roundtable",
+  "圆桌里的 AI 网页被公司网络拦下时，自动点「接受风险并访问」，最多 3 次。只对圆桌支持的六家网站有效，勾选后立即生效。": "When the company network blocks an AI page in the roundtable, Hub clicks \"Accept the risk and visit\" for you, up to 3 times. Applies only to the six sites the roundtable supports; takes effect as soon as you tick it.",
   "技能 · 员工助手、官方市场、CodeAgent 专家和本机各家 AI 的技能，一处找、一处装": "Skills · find and install skills from Employee Assistant, the official market, CodeAgent experts and every local AI in one place",
   "技能": "Skills",
   "预览后保存": "Preview, then save",

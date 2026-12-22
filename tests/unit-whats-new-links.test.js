@@ -73,7 +73,7 @@ test('说明书和功能索引不早于 v5.6.178，带「近期新功能在哪�
     const manual = fs.readFileSync(file, 'utf8');
     const built = /版本 v(\d+\.\d+\.\d+)/.exec(manual)?.[1];
     assert.ok(built && compareVersions(built, '5.6.178') >= 0, path.basename(file) + ' version ' + built);
-    for (const word of ['本版新功能', '定时发送…', '⏰ 定时发送任务', '「汇总忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
+    for (const word of ['本版新功能', '定时发送…', '「定时发送任务」', '「收集与忽略」页签', '主页背景 →']) assert.ok(manual.includes(word), path.basename(file) + ': ' + word);
   }
   const names = items.map(i => i.name);
   for (const name of ['社区 Beta', 'WeLink 公共黑板 Beta']) assert.ok(names.includes(name), name);

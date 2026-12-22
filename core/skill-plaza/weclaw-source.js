@@ -82,6 +82,9 @@ function findSkillRoot(dir) {
   return '';
 }
 
+// 扫描时的真实位置（解析掉 Windows 短文件名，如 ABCDEF~1）：安装时据此判断「真实位置变了没有」
+function realPath(p) { try { return fs.realpathSync.native(p); } catch { return ''; } }
+
 function readMeta(dir) {
   try {
     const raw = fs.readFileSync(path.join(dir, '_skillhub_meta.json'), 'utf8').replace(/^﻿/, '');
@@ -172,7 +175,7 @@ function readSkill(rootIndex, root, entryName, seenIds = null) {
     deps: deps.map(({ key, label, why, files }) => ({ key, label, why, files })),
     installedIn: [], version: meta.version ? String(meta.version) : undefined, path: skillRoot,
     // 以下只在主进程用，不送页面
-    _internal: { root, rootIndex, entryDir, skillRoot, fm, order, body, bodyLine: text.split('\n').length - body.split('\n').length, meta, sourceName, listing, tier: use },
+    _internal: { root, rootIndex, entryDir, skillRoot, skillRootReal: realPath(skillRoot), fm, order, body, bodyLine: text.split('\n').length - body.split('\n').length, meta, sourceName, listing, tier: use },
   };
 }
 

@@ -13,7 +13,7 @@ const RULES = [
   ['advanced', '#cfg-team-auto-approve-field, #cfg-community-offline-field'],
   ['files', '#cfg-workspace-root-field, #cfg-work-file-root-field, #cfg-operations-restore-root'],
   ['appearance', '#cfg-appearance-title, #cfg-appearance-section, .config-reading-title, #cfg-card-font-size'],
-  ['display', '.config-card-open-at, #cfg-session-details-usage-field, #cfg-skill-market-field, #cfg-composer-enter-field'],
+  ['display', '.config-card-open-at, #cfg-session-details-usage-field, #cfg-skill-market-field, #cfg-roundtable-gate-field, #cfg-composer-enter-field'],
   ['theme', '#cfg-boot-splash-field'],
   ['general', '.config-language-field, #cfg-codeagent-quota-placement-field'],
   ['accounts', '.company-api-settings-entry, #cfg-model-unavailable-policy, #cfg-proxy, #btn-config-accounts, #cfg-structured-primary-field, .config-hint'],

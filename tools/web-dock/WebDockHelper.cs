@@ -463,18 +463,21 @@ static class Program
     }
 
     // 浏览器的普通顶层窗口：Chrome_WidgetWin_1 类、可见、没有拥有者、不是工具窗口、尺寸像样。
-    static List<IntPtr> TopBrowserWindows(Func<uint, bool> processOk)
+    // hidden：后台打开时浏览器按「隐藏窗口」启动，窗口建好了但不可见，也要认（只认够大的，浏览器自己的小辅助窗口不算）。
+    static List<IntPtr> TopBrowserWindows(Func<uint, bool> processOk, bool hidden = false)
     {
         var list = new List<IntPtr>();
         N.EnumWindows((h, l) =>
         {
-            if (!N.IsWindowVisible(h)) return true;
+            bool shown = N.IsWindowVisible(h);
+            if (!shown && !hidden) return true;
             if (ClassOf(h) != "Chrome_WidgetWin_1") return true;
             if (N.GetWindow(h, N.GW_OWNER) != IntPtr.Zero) return true;
             long ex = N.GetWindowLongPtr(h, N.GWL_EXSTYLE).ToInt64();
             if ((ex & N.WS_EX_TOOLWINDOW) != 0) return true;
             N.RECT r; N.GetWindowRect(h, out r);
-            if (r.R - r.L < 120 || r.B - r.T < 120) return true;
+            int least = shown ? 120 : 600;
+            if (r.R - r.L < least || r.B - r.T < least) return true;
             if (!processOk(PidOf(h))) return true;
             list.Add(h);
             return true;
@@ -495,7 +498,7 @@ static class Program
     static List<object> BrowserWindows(Dictionary<string, object> req)
     {
         var o = new List<object>();
-        foreach (var h in TopBrowserWindows(ProcessFilter(req)))
+        foreach (var h in TopBrowserWindows(ProcessFilter(req), B(req, "hidden")))
             o.Add(new Dictionary<string, object> { { "hwnd", Hs(h) }, { "pid", PidOf(h) }, { "title", TitleOf(h) } });
         return o;
     }
@@ -525,14 +528,24 @@ static class Program
             verdict[pid] = ok;
             return ok;
         };
+        bool hidden = B(req, "hidden");
+        var hiddenSince = new Dictionary<long, long>();
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeout)
         {
-            foreach (var h in TopBrowserWindows(isOurs))
+            foreach (var h in TopBrowserWindows(isOurs, hidden))
             {
                 if (exclude.Contains(h.ToInt64())) continue;
                 lock (Gate) { bool taken = false; foreach (var d in Docks.Values) if (d.Hwnd == h) taken = true; if (taken) continue; }
-                return new Dictionary<string, object> { { "ok", true }, { "hwnd", Hs(h) }, { "pid", PidOf(h) }, { "title", TitleOf(h) }, { "ms", sw.ElapsedMilliseconds } };
+                bool shown = N.IsWindowVisible(h);
+                if (!shown)
+                {
+                    // 等浏览器自己那次「显示」过去再接管，免得接管后又被它藏回去。
+                    long first;
+                    if (!hiddenSince.TryGetValue(h.ToInt64(), out first)) { hiddenSince[h.ToInt64()] = sw.ElapsedMilliseconds; continue; }
+                    if (sw.ElapsedMilliseconds - first < 800) continue;
+                }
+                return new Dictionary<string, object> { { "ok", true }, { "visible", shown }, { "hwnd", Hs(h) }, { "pid", PidOf(h) }, { "title", TitleOf(h) }, { "ms", sw.ElapsedMilliseconds } };
             }
             Thread.Sleep(40);
         }

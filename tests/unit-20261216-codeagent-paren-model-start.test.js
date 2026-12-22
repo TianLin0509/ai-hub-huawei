@@ -80,10 +80,11 @@ test('卡片建会话：清单里认不出、名字又不是合法 id（控制�
 test('中途换模型与建会话同一口径：带括号的显示名两条路都认成同一个 id', async t => {
   const { client } = await fakeServe(t, { model: 'GLM-5.2-WX-Auto', provider: 'w3' });
   const session = Object.create(CodeAgentServeSession.prototype);
-  Object.assign(session, { client, options: {}, active: null, bootstrapping: true, start: async () => {}, persist() {}, emit() {} });
+  Object.assign(session, { client, options: {}, active: null, modelSwitchInFlight: new Set(), bootstrapping: true, start: async () => {}, persist() {}, emit() {} });
   const mid = await session.configure({ model: 'GLM-5.2-Auto(Tencent-MaaS)' });
   const { result: atStart } = await startCard(t, 'GLM-5.2-Auto(Tencent-MaaS)');
   assert.equal(mid.modelId, 'maas-glm-5-2-tencent');
+  assert.equal(session.modelSwitchInFlight.size, 0);
   assert.equal(atStart.modelId, mid.modelId);
 });
 

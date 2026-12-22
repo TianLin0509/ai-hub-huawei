@@ -141,9 +141,8 @@ test('圆桌自定义预设提示词与预览接口正常工作，界面不出�
   const launchSrc = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'web-sessions-ui.js'), 'utf8');
   assert.doesNotMatch(uiSrc, /to-session|发到会话|整轮发到会话/, '按要求去掉发到会话按钮，只保留复制');
   assert.match(uiSrc, /复制全文/);
-  assert.match(uiSrc, /data-wrt-layout="a".*单篇/s);
-  assert.match(uiSrc, /data-wrt-layout="b".*对读/s);
-  assert.match(uiSrc, /data-wrt-layout="c".*并排/s);
+  for (const [id, name] of [['read', '清透阅读'], ['side', '并排对照'], ['chat', '群聊'], ['list', '左名册右正文']]) assert.ok(uiSrc.includes(`['${id}', '${name}'`), `缺界面 ${name}`);
+  assert.match(uiSrc, /view = 'side'/, '默认并排对照');
   assert.doesNotMatch(launchSrc, /data-ws-identity/, '启动中心不再出现主/副双号切换');
   assert.match(launchSrc, /data-ws-create-rt/, '启动中心支持一步创建圆桌群聊');
 });

@@ -2,7 +2,7 @@
 // 圆桌群聊界面（2026-10-28 起，2026-12-07 升级为 AI圆桌lite 统一阅读页 + 下属成员网页架构）：
 // - 每场圆桌在左侧栏对应 1 个圆桌父节点 + 多个下属 AI 网页成员子节点（成员与网页一一对应）。
 // - 2026-12-21 重做（用户反馈底部操作区占掉近一半高度、按钮难看）：阅读区占满，操作收成底部一个输入框。
-//   左侧轮次记录可收起（支持搜索回看，满 2 轮自动出现）；三种阅读方式：单篇 / 对读 / 并排；
+//   2026-12-22 四种界面：清透阅读 / 并排对照（默认）/ 群聊 / 左名册右正文，右上角切换并记住；原「对读」= 并排里收起不看的列。
 //   成员状态并进成员页签，每位成员的操作（复制、引用、原网页、重新提取、重新发送、停止、跳过…）都在它的回答下面；
 //   输入框下选下一轮方式：同题提问/独立迭代、观点讨论[互挑错/取长补短]、互相激发、队长总结；提示词和预览在弹层里。
 // - 输入框是常驻节点，回答流式刷新时不重建：正在打的字、输入法候选、打开的菜单和弹层都不受影响。
@@ -17,14 +17,33 @@ const { TEMPLATES } = require('../core/web-roundtable/hub-prompts');
 const liteHint = require('../core/web-roundtable/lite-hint');
 const codeagentHandoff = require('../core/web-roundtable/codeagent-handoff');
 
+// 四种界面（2026-12-22 用户定：都要，默认并排，右上角切换并记住）。
+const VIEWS = [['read', '清透阅读', '一次读一家'], ['side', '并排对照', '几家同屏'], ['chat', '群聊', '依次发言'], ['list', '左名册右正文', '左看概要']];
+const MODES = [['ask', '各自回答', '互不参考'], ['debate', '互相挑错', '看过别人的再评'], ['collab', '取长补短', '吸收别人的长处'], ['inspire', '互相激发', '借别人升级自己'], ['summary', '队长总结', '队长汇总']];
+
+const ANSWER_HTML = {
+  ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+  FORBID_ATTR: ['style', 'class', 'id', 'name', 'role', 'tabindex'],
+  FORBID_TAGS: ['style', 'form', 'button', 'input', 'select', 'option', 'textarea', 'label', 'dialog', 'svg', 'math'],
+};
 let md = null;
+const mdCache = new Map();   // 群聊会把多轮一起重画：没变的回答不重复解析
 function markdown(text) {
   if (!md) {
     const { marked } = require('marked');
     const purify = require('dompurify');
-    md = t => purify.sanitize(marked.parse(t, { gfm: true, breaks: false }));
+    // 中文旁的 **加粗：** 用全 Hub 共用的修法。别自己插 <strong>：主界面会把正文里的 HTML 转成文字，标签会原样露出来。
+    require('./markdown-cjk-emphasis.js').installCjkEmphasis(marked);
+    // 回答来自外部网页：不留能冒充圆桌按钮的控件、属性和样式；任务列表的勾选框换成字符。
+    md = t => purify.sanitize(marked.parse(t, { gfm: true, breaks: false }).replace(/<input [^>]*type="checkbox"[^>]*>/g, box => (/\bchecked/.test(box) ? '☑' : '☐')), ANSWER_HTML);
   }
-  try { return md(String(text || '')); } catch { return '<pre>' + esc(text) + '</pre>'; }
+  const key = String(text || '');
+  if (mdCache.has(key)) return mdCache.get(key);
+  let html;
+  try { html = md(key); } catch { return '<pre>' + esc(key) + '</pre>'; }
+  if (mdCache.size >= 200) mdCache.delete(mdCache.keys().next().value);
+  mdCache.set(key, html);
+  return html;
 }
 function logoHtml(m) {
   if (m?.logo) return `<span class="ai-logo logo-${esc(m.logo)} ws-logo"></span>`;
@@ -48,22 +67,68 @@ function liteHintRow(errorText) {
 }
 const ICONS = {
   history: '<path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h8"/>',
+  add: '<path d="M10 4.5v11M4.5 10h11"/>',
+  up: '<path d="M10 15.500V4.500M5.500 9 10 4.500 14.500 9"/>',
+  down: '<path d="m6 8 4 4 4-4"/>',
+  left: '<path d="m12 6-4 4 4 4"/>',
+  right: '<path d="m8 6 4 4-4 4"/>',
+  tune: '<path d="M4 6.500h6.500M14.500 6.500H16M4 13.500h1.500M9.500 13.500H16"/><circle cx="12.500" cy="6.500" r="2"/><circle cx="7.500" cy="13.500" r="2"/>',
+  cols: '<rect x="3.500" y="4.500" width="13" height="11" rx="2"/><path d="M7.800 4.500v11M12.200 4.500v11"/>',
+  'view-read': '<rect x="3.500" y="4.500" width="13" height="11" rx="2"/><path d="M7 8.500h6M7 11.500h4"/>',
+  'view-side': '<rect x="3.500" y="4.500" width="13" height="11" rx="2"/><path d="M7.800 4.500v11M12.200 4.500v11"/>',
+  'view-chat': '<path d="M5.500 4.500h9a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H9l-3.500 2.500v-2.500a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2z"/>',
+  'view-list': '<rect x="3.500" y="4.500" width="13" height="11" rx="2"/><path d="M8.500 4.500v11"/>',
   full: '<path d="M7.5 3.5h-4v4M12.5 3.5h4v4M7.5 16.5h-4v-4M12.5 16.5h4v-4"/>',
   exitFull: '<path d="M3.5 7.5h4v-4M16.5 7.5h-4v-4M3.5 12.5h4v4M16.5 12.5h-4v4"/>',
   more: '<path d="M4.5 10h.01M10 10h.01M15.5 10h.01" stroke-width="2.4"/>',
   close: '<path d="M5 5l10 10M15 5L5 15"/>',
+  copy: '<rect x="7" y="7" width="9.5" height="9.5" rx="2"/><path d="M4 13V5.500A1.500 1.500 0 0 1 5.500 4H13"/>',
+  quote: '<path d="M7.500 5.500 3.500 9.500l4 4"/><path d="M3.500 9.500h8.500a4 4 0 0 1 4 4v1.500"/>',
+  open: '<path d="M11.500 4H16v4.500M16 4l-6.500 6.500"/><path d="M14.500 11.500V14.500A1.500 1.500 0 0 1 13 16H5.500A1.500 1.500 0 0 1 4 14.500V7a1.500 1.500 0 0 1 1.500-1.500H8.500"/>',
+  stop: '<rect x="6" y="6" width="8" height="8" rx="1.500" fill="currentColor"/>',
 };
 const icon = name => `<svg class="wi" viewBox="0 0 20 20" aria-hidden="true">${ICONS[name]}</svg>`;
-// 内容没变就不动节点：打开着的下拉框、正在编辑的提示词不会被后台刷新打断。
-function setHtml(el, html) {
-  if (el.__wrtHtml === html) {
-    // 节点没换，但用户可能动过下拉框或勾选框而状态没跟着变（选了重复成员、切队长失败）：把显示拉回状态值。
-    for (const s of el.querySelectorAll('select')) { const i = Math.max(0, [...s.options].findIndex(o => o.defaultSelected)); if (s.selectedIndex !== i) s.selectedIndex = i; }
-    for (const c of el.querySelectorAll('input[type="checkbox"]')) if (c.checked !== c.defaultChecked) c.checked = c.defaultChecked;
-    return false;
+// 同一个按钮、同一条回答才沿用原节点：带操作标记的看标记是否一致，免得按下的是「复制」、松开时已变成别的按钮。
+function nodeKey(n) {
+  if (n.nodeType !== 1) return n.nodeName;
+  let key = n.nodeName;
+  for (const a of n.attributes) if (a.name.startsWith('data-wrt')) key += `|${a.name}=${a.value}`;
+  return key;
+}
+const isMarked = key => key.includes('|');
+// 只改变了的地方：一家在输出时，其他家的按钮、选中的字和滚动位置都不动。
+function morphChildren(from, to) {
+  let old = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    const key = nodeKey(next);
+    let hit = old && nodeKey(old) === key ? old : null;
+    if (!hit && isMarked(key)) { hit = old; while (hit && nodeKey(hit) !== key) hit = hit.nextSibling; }
+    if (!hit) { from.insertBefore(next, old); continue; }
+    while (old !== hit) { const gone = old; old = old.nextSibling; gone.remove(); }
+    old = hit.nextSibling;
+    if (hit.isEqualNode(next)) continue;
+    if (hit.nodeType !== 1) { hit.nodeValue = next.nodeValue; continue; }
+    for (const a of [...hit.attributes]) if (!next.hasAttribute(a.name)) hit.removeAttribute(a.name);
+    for (const a of [...next.attributes]) if (hit.getAttribute(a.name) !== a.value) hit.setAttribute(a.name, a.value);
+    morphChildren(hit, next);
   }
+  while (old) { const gone = old; old = old.nextSibling; gone.remove(); }
+}
+// 节点没换，但用户可能动过下拉框或勾选框而状态没跟着变（选了重复成员、切队长失败）：把显示拉回状态值。
+function syncFields(el) {
+  for (const s of el.querySelectorAll('select')) { const i = Math.max(0, [...s.options].findIndex(o => o.defaultSelected)); if (s.selectedIndex !== i) s.selectedIndex = i; }
+  for (const c of el.querySelectorAll('input[type="checkbox"]')) if (c.checked !== c.defaultChecked) c.checked = c.defaultChecked;
+}
+// 内容没变就不动节点：打开着的下拉框、正在编辑的提示词不会被后台刷新打断。keep：会随回答不断刷新的区域，只改变了的节点。
+function setHtml(el, html, keep = false) {
+  if (el.__wrtHtml === html) { syncFields(el); return false; }
   el.__wrtHtml = html;
-  el.innerHTML = html;
+  if (keep && el.firstChild) {
+    const box = el.ownerDocument.createElement('template');
+    box.innerHTML = html;
+    morphChildren(el, box.content);
+    syncFields(el);
+  } else el.innerHTML = html;
   return true;
 }
 // 让「正在打开…」先画出来再干活：窗口可见时等两帧；后台或隐藏的窗口里帧回调不来，最多等 50 毫秒。
@@ -86,24 +151,23 @@ function createWebRoundtableUi({
   const subscribers = new Set();
   const notifySubscribers = () => { for (const fn of subscribers) { try { fn(data); } catch {} } };
 
-  let style = 'debate', depth = '简要结论', layout = 'a', customTemplates = {};
-  let historyOpen = null; // null = 自动：满 2 轮才显示轮次记录；用户点过开关后按用户的来
+  let style = 'debate', depth = '简要结论', view = 'side', customTemplates = {};
   let defaultSites = ['deepseek', 'chatgpt', 'kimi'];
   try {
     const saved = JSON.parse(window.localStorage.getItem('hubWebRoundtablePrefs') || '{}');
     if (saved.style === 'collab') style = 'collab';
     if (saved.depth === '深入分析') depth = '深入分析';
-    if (['a', 'b', 'c'].includes(saved.layout)) layout = saved.layout;
+    if (VIEWS.some(v => v[0] === saved.view)) view = saved.view;
     if (Array.isArray(saved.sites) && saved.sites.length >= 2) defaultSites = saved.sites.filter(s => SITE_ORDER.includes(s));
-    if (typeof saved.historyOpen === 'boolean') historyOpen = saved.historyOpen;
     if (saved.customTemplates && typeof saved.customTemplates === 'object') customTemplates = { ...saved.customTemplates };
   } catch {}
   const savePrefs = () => {
     try {
       window.localStorage.setItem('hubWebRoundtablePrefs', JSON.stringify({
-        style, depth, layout, historyOpen, sites: defaultSites, customTemplates,
+        style, depth, view, sites: defaultSites, customTemplates,
       }));
-    } catch {}
+      return true;
+    } catch { return false; }
   };
 
   async function call(channel, payload) {
@@ -139,17 +203,24 @@ function createWebRoundtableUi({
   // 挂载一套完整的圆桌群聊表面（主面板与右分屏共用同一套逻辑，状态各自独立）
   // 窗口只有一个：owner 是正占着全屏的那块圆桌；界面已还原而窗口没退成时 on 仍为 true、owner 为空，下一块圆桌显示时补退。
   const windowState = { on: false, owner: null };
-  function mountSurface(host, { isSplit = false, initialTableId = null, onRequestClose = null } = {}) {
+  function mountSurface(host, { isSplit = false, initialTableId = null, onRequestClose = null, onNavigate = () => {} } = {}) {
     let tableId = initialTableId;
     let setup = false, editingTableId = null;
     let pickedSites = new Set(defaultSites), captainSite = 'deepseek';
     let roundId = null, searchQuery = '';
-    let activeMemberA = '', activeMemberB = '';
+    let activeMember = '', foldedMembers = new Set(), leftCols = [];   // 并排里收起的列、移到左边的列
+    const openedJobs = new Set(), scrolls = new Map();  // 群聊里展开的长回答；各处滚到哪
+    let paintedView = '', chatAt = '', historyOpen = false, modeMenu = false, quotes = [];
     let nextKind = 'ask';
-    let editingPreset = false, previewList = null;
-    let busyAction = false, pendingPaint = false;
-    let menuOpen = false, freshAsk = null;       // freshAsk：null = 第一轮默认开新对话，追问默认接着原对话
-    let fullscreen = false, fullscreenPending = false, leftWhilePending = false, disposed = false;
+    let editingPreset = false, previewList = null, previewSeq = 0;
+    // 问题、引用、队长、方式一变，已打开的预览就不是将要发出的内容了：收起，在路上的也作废。
+    const dropPreview = () => { previewSeq += 1; previewList = null; };
+    let previewStamp = '';
+    const pendingActs = new Set();   // 点过还没返回的面板操作：按钮重画出来仍是停用的，不会发第二次。按圆桌分开记，一场停得慢不挡另一场
+    const actKey = act => (act === 'start' ? act : `${act}|${tableId}`), isPending = act => pendingActs.has(actKey(act));
+    let busyAction = false, pendingPaint = false, paintedWhat = '', navSeq = 0;   // navSeq：用户每换一次圆桌或页面加一，迟到的结果据此不再抢画面
+    let menuOpen = '', jobMenu = '', freshAsk = null;       // freshAsk：null = 第一轮默认开新对话，追问默认接着原对话
+    let fullscreen = false, fullscreenPending = false, leftWhilePending = false, fullscreenNext = null, disposed = false;
     const jobBusy = new Map();                   // jobId → { act, table }，点下去按钮立刻变「…中」；用对象身份区分先后两次请求
     const drafts = new Map();                    // 圆桌 id → 没发出去的草稿
     let shownTable = null;
@@ -158,31 +229,33 @@ function createWebRoundtableUi({
     root.className = 'wrt-surface' + (isSplit ? ' is-split-pane' : '');
     root.innerHTML = `<header class="wrt-bar"></header><div class="wrt-main">
       <div class="wrt-setup" hidden></div>
-      <div class="wrt-desktop">
-        <aside class="wrt-timeline" hidden>
-          <input type="search" class="wrt-time-search" placeholder="搜索提问与回答" aria-label="搜索提问与回答">
-          <nav class="wrt-time-list" aria-label="轮次历史"></nav><div class="wrt-time-foot" hidden></div>
-        </aside>
-        <div class="wrt-work">
+      <div class="wrt-desktop"><div class="wrt-work">
           <div class="wrt-reading-scroll"><div class="wrt-reading"></div></div>
           <section class="wrt-composer" aria-label="下一轮">
             <div class="wrt-pop" hidden></div>
-            <div class="wrt-box"><div class="wrt-sub-row" hidden></div>
-              <textarea class="wrt-draft-input" rows="1" aria-label="提问内容"></textarea><div class="wrt-actions"></div></div>
+            <div class="wrt-mode-tabs" hidden></div>
+            <div class="wrt-box"><div class="wrt-quotes" hidden></div>
+              <div class="wrt-line"><textarea class="wrt-draft-input" rows="1" aria-label="提问内容"></textarea><div class="wrt-actions"></div></div></div>
           </section>
         </div>
-      </div></div>`;
+      </div></div><aside class="wrt-roster" aria-label="成员" hidden></aside><aside class="wrt-timeline" aria-label="轮次记录" hidden>
+        <div class="wrt-time-head"><strong>轮次记录</strong><button type="button" class="wrt-ghost wrt-icon" data-wrt="toggle-history" aria-label="收起" title="收起">${icon('close')}</button></div>
+        <input type="search" class="wrt-time-search" placeholder="搜索提问与回答" aria-label="搜索提问与回答">
+        <nav class="wrt-time-list"></nav></aside>`;
     host.append(root);
     const barEl = root.querySelector('.wrt-bar');
     const setupEl = root.querySelector('.wrt-setup'), desktopEl = root.querySelector('.wrt-desktop');
-    const timelineEl = root.querySelector('.wrt-timeline'), timeListEl = root.querySelector('.wrt-time-list'), timeFootEl = root.querySelector('.wrt-time-foot');
+    const timelineEl = root.querySelector('.wrt-timeline'), timeListEl = root.querySelector('.wrt-time-list'), rosterEl = root.querySelector('.wrt-roster');
     const scrollEl = root.querySelector('.wrt-reading-scroll'), readingEl = root.querySelector('.wrt-reading');
-    const popEl = root.querySelector('.wrt-pop'), subEl = root.querySelector('.wrt-sub-row'), actionsEl = root.querySelector('.wrt-actions');
+    const popEl = root.querySelector('.wrt-pop'), quoteEl = root.querySelector('.wrt-quotes'), modeTabsEl = root.querySelector('.wrt-mode-tabs'), actionsEl = root.querySelector('.wrt-actions');
     const draftEl = root.querySelector('.wrt-draft-input');
     function sizeDraft() {
       draftEl.style.height = 'auto';
-      if (draftEl.scrollHeight) draftEl.style.height = Math.min(180, Math.max(44, draftEl.scrollHeight)) + 'px';
+      if (draftEl.scrollHeight) draftEl.style.height = Math.min(180, Math.max(36, draftEl.scrollHeight)) + 'px';
     }
+
+    const sizeWatch = window.ResizeObserver ? new window.ResizeObserver(() => { const w = root.clientWidth; root.classList.toggle('wrt-narrow', w > 0 && w < 860); root.classList.toggle('wrt-tight', w > 0 && w < 1240); }) : null;
+    sizeWatch?.observe(root);
 
     const fullscreenTarget = isSplit ? root : host;
     function applyFullscreen(on) {
@@ -195,8 +268,9 @@ function createWebRoundtableUi({
     }
     const strayWindow = () => windowState.on && !windowState.owner;
     async function setFullscreen(on) {
-      if (fullscreenPending || (on ? fullscreen : !fullscreen && !strayWindow())) return;
-      fullscreenPending = true; leftWhilePending = false;
+      if (fullscreenPending) { fullscreenNext = on; return; }   // 上一次还没切完：记下，切完接着做，不丢这次点击
+      if ((on ? fullscreen : !fullscreen && !strayWindow())) return;
+      fullscreenPending = true; leftWhilePending = false; fullscreenNext = null;
       try {
         const r = await ipcRenderer.invoke('preview:set-immersive', on);
         if (!r?.ok) throw new Error(r?.error || (on ? '窗口未能切换全屏' : '窗口未能退出全屏'));
@@ -208,7 +282,9 @@ function createWebRoundtableUi({
         report(new Error(`全屏切换失败：${e.message}`));
       } finally { fullscreenPending = false; }
       // 切换途中圆桌被关掉了：把窗口还原，不留一个空的全屏窗口。
-      if (fullscreen && (disposed || host.hidden)) await setFullscreen(false);
+      if (fullscreen && (disposed || host.hidden)) { await setFullscreen(false); return; }
+      const next = fullscreenNext; fullscreenNext = null;
+      if (next !== null && next !== fullscreen && !disposed && !host.hidden) await setFullscreen(next);
     }
     const onImmersiveState = (_e, state) => { if (state?.active !== false) return; leftWhilePending = true; windowState.on = false; applyFullscreen(false); };
     ipcRenderer.on('preview:immersive-state', onImmersiveState);
@@ -229,220 +305,283 @@ function createWebRoundtableUi({
       onChange: () => paint(),
       afterPaint: () => afterPaint(window),
     });
-    function handoffButtonHtml(round, doneCount) {
+    function handoffItemHtml(round, doneCount, inline) {
       if (typeof openNewSession !== 'function' || !round || doneCount < 1) return '';
       const view = codeagentHandoff.buttonView(handoff.state(), round.id);
-      return (view.error ? `<span class="wrt-handoff-err" role="alert">${esc(view.error)}</span>` : '')
-        + `<button type="button" class="wrt-link-btn" data-wrt="handoff-codeagent"${view.disabled ? ' disabled aria-busy="true"' : ''}`
+      if (inline && !view.error && !view.disabled) return '';       // 平时收在「更多」里；正在打开或失败时露在顶栏
+      return (inline && view.error ? `<span class="wrt-handoff-err" role="alert">${esc(view.error)}</span>` : '')
+        + `<button type="button"${inline ? ' class="wrt-link-btn"' : ' role="menuitem"'} data-wrt="handoff-codeagent"${view.disabled ? ' disabled aria-busy="true"' : ''}`
         + ` title="新建一个 CodeAgent 会话，把本轮的原问题和各成员的完整回答放进它的输入框（不会自动发送）">${esc(view.label)}</button>`;
     }
 
-    function historyVisible(table) {
-      if (setup || !table) return false;
-      return historyOpen === null ? !isSplit && table.rounds.length > 1 : historyOpen;
+    const iconAct = (act, name, label, extra = '') => `<button type="button" class="wrt-ghost wrt-icon" data-wrt="${act}" aria-label="${label}" title="${label}"${extra}>${icon(name)}</button>`;
+    const questionOf = (table, round) => round?.prompt || table.rounds.find(r => r.kind === 'ask')?.prompt || table.title || '新的圆桌';
+    const finished = round => (round?.jobs || []).filter(j => j.status === 'done' && j.text).length;
+    // 状态只在有事时出现：在跑 = 转圈，要用户处理 = 琥珀点，出错 = 红点；答完不标。
+    function markHtml(state, label) {
+      return state ? `<span class="wrt-mark ${state}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>` : '';
     }
-    function paintHeader(table) {
-      const showing = historyVisible(table);
-      const name = setup ? `<strong class="wrt-caption">${editingTableId ? '编辑成员' : '新建圆桌'}</strong>`
-        : data.tables.length > 1
-          ? `<select class="wrt-pick" aria-label="切换圆桌群聊">${data.tables.map(t => `<option value="${esc(t.id)}"${t.id === tableId ? ' selected' : ''}>${esc(t.title || '新的圆桌')}${t.busy ? ' · 进行中' : ''}</option>`).join('')}</select>`
-          : '<strong class="wrt-caption">AI圆桌</strong>';
-      const inTable = !!table && !setup;
-      setHtml(barEl, (inTable ? `<button type="button" class="wrt-ghost wrt-icon" data-wrt="toggle-history" aria-expanded="${showing}" aria-label="轮次记录" title="${showing ? '收起轮次记录' : '轮次记录'}">${icon('history')}</button>` : '')
-        + name + '<span class="wrt-spacer"></span>'
-        + (!setup ? '<button type="button" class="wrt-ghost" data-wrt="new">新建圆桌</button>' : '')
-        + `<button type="button" class="wrt-ghost" data-wrt="fullscreen" aria-pressed="${fullscreen}" title="${fullscreen ? '退出全屏（Esc）' : '圆桌铺满屏幕，Esc 退出'}">${icon(fullscreen ? 'exitFull' : 'full')}${fullscreen ? '退出全屏' : '全屏'}</button>`
-        + (inTable ? `<button type="button" class="wrt-ghost wrt-icon" data-wrt="toggle-menu" aria-haspopup="menu" aria-expanded="${menuOpen}" aria-label="更多" title="更多">${icon('more')}</button>` : '')
-        + (!isSplit && onRequestClose ? `<button type="button" class="wrt-ghost wrt-icon" data-wrt="close" aria-label="返回" title="返回">${icon('close')}</button>` : '')
-        + (inTable && menuOpen ? '<div class="wrt-menu" role="menu">'
-          + table.memberInfo.filter(m => m.exists).map(m => `<button type="button" role="menuitem" data-wrt-open-member="${esc(m.id)}">打开 ${esc(m.name)} 网页</button>`).join('')
-          + '<hr><button type="button" role="menuitem" data-wrt="edit-members">编辑成员</button>'
-          + '<button type="button" role="menuitem" data-wrt="export" title="整场记录复制到剪贴板">复制全部记录</button>'
-          + '<button type="button" role="menuitem" class="wrt-danger" data-wrt="remove" title="关闭这场圆桌和下属网页">关闭圆桌</button></div>' : ''));
+    function jobMark(job) {
+      if (job.gateBlocked) return markHtml('wrt-is-ask', '需要放行');
+      const state = ACTIVE.has(job.status) ? 'wrt-is-run' : job.status === 'attention' ? 'wrt-is-ask' : job.status === 'error' ? 'wrt-is-err' : '';
+      return markHtml(state, job.reextracting ? '重读中' : job.statusText);
+    }
+    // 创建后网页在后台先打开：每家只说一个状态，要用户做的事直接给按钮。
+    const WEB_STATE = { running: '回答中', ready: '网页已打开', loading: '正在打开', dormant: '提问时自动打开', error: '网页异常' };
+    const WARM_STATE = { queued: ['等待打开', 'wrt-is-run'], loading: ['正在打开', 'wrt-is-run'], ready: ['可以提问', ''], login: ['需要登录', 'wrt-is-ask'], gate: ['正在自动放行', 'wrt-is-run'], blocked: ['需要放行', 'wrt-is-ask'], error: ['没打开', 'wrt-is-err'] };
+    const warmView = m => (!m.exists ? ['网页已关闭', 'wrt-is-err'] : WARM_STATE[m.warm] || [WEB_STATE[m.status] || '就绪', m.status === 'error' ? 'wrt-is-err' : '']);
+    function warmHtml(m) {
+      const [label, state] = warmView(m);
+      const act = m.exists && ({ login: '去登录', blocked: '去放行', error: '打开网页' })[m.warm];
+      // 还没问过要不要自动放行：创建后就遇到确认页时也在这里问，点一次对所有在等的成员生效。
+      if (m.warm === 'blocked' && data.autoPassGate === null && !m.gateManualOnly) return `<span class="wrt-warm-ask"><small>公司网络要确认一次</small><button type="button" class="wrt-primary" data-wrt="gate-allow-all">以后自动放行</button><button type="button" class="wrt-btn" data-wrt-open-member="${esc(m.id)}">自己去点</button></span>`;
+      return act ? `<button type="button" class="wrt-primary wrt-mid" data-wrt-open-member="${esc(m.id)}">${act}</button>`
+        : `<span class="wrt-warm">${state === 'wrt-is-run' ? markHtml(state, label) : ''}${esc(label)}</span>`;
+    }
+    const countText = n => (['', '一', '两', '三', '四', '五', '六'][n] || n) + '家';
+    const heroHtml = table => `<section class="wrt-hero"><h2>${countText(table.memberInfo.length)}一起想</h2>
+      <div class="wrt-hero-row">${table.memberInfo.map(m => `<div class="wrt-mrow">${logoHtml(m)}<strong>${esc(m.name)}</strong>${warmHtml(m)}</div>`).join('')}</div></section>`;
+
+    const REREADS = new Set(['reread', 'force', 'copy-answer']);
+    // lead：此刻要用户做的事，文字按钮，跟在正文后面；icons：常用的三个图标加「更多」，位置随界面走。
+    function jobParts(table, job, extraMenu = '') {
+      const m = memberOf(table, job.member), active = ACTIVE.has(job.status);
+      const needLogin = /尚未登录|要求登录|人机验证/.test(job.error || '');
+      // 后台已接手重读（可能要等网页加载几十秒）：放开其他按钮，用户随时能停止或跳过。
+      const pending = jobBusy.get(job.id)?.act, doing = job.reextracting && REREADS.has(pending) ? '' : pending;
+      const busyLabel = { reread: '提取中…', force: '读取中…', 'copy-answer': '复制中…', resend: '发送中…', 'gate-retry': '正在放行…', 'gate-allow': '正在放行…' };
+      const attrs = act => `data-wrt-job="${act}"${doing ? ' disabled' : ''}${doing === act ? ' aria-busy="true"' : ''}`;
+      const btn = (act, label, cls = 'wrt-ghost', title = '') => `<button type="button" class="${cls}" ${attrs(act)}${title ? ` title="${title}"` : ''}>${doing === act ? busyLabel[act] || label : label}</button>`;
+      const iconBtn = (act, label, name) => `<button type="button" class="wrt-ghost wrt-icon" ${attrs(act)} aria-label="${label}" title="${label}">${icon(name)}</button>`;
+      const blocked = ['error', 'attention'].includes(job.status);
+      const gate = !!job.gateBlocked && m.exists && (active || blocked); // 自动放行没成功，要用户去网页点一下
+      const loginFirst = blocked && needLogin && m.exists && !gate;
+      const recover = !!job.recoveryRequired && job.status === 'attention' && m.exists && !loginFirst && !gate; // 自动提取不出来，要用户去原网页选中回答
+      const leadTaken = gate || loginFirst || recover;
+      const lead = [], icons = [], more = [];
+      if (gate) lead.push(...(job.gateConsent ? [btn('gate-allow', '以后自动放行', 'wrt-primary'), btn('view', '自己去点', 'wrt-btn')] : [btn('view', '打开网页放行', 'wrt-primary'), ...(job.gateManualOnly || data.autoPassGate !== true || m.gateTries >= 3 ? [] : [btn('gate-retry', '再自动试一次', 'wrt-btn')])]));
+      if (loginFirst) lead.push(btn('view', '去登录', 'wrt-primary'));
+      if (recover) lead.push(btn('view', job.allowSelection ? '去原网页选回答' : '去原网页核对', 'wrt-primary'));
+      if (recover && job.allowSelection) lead.push(btn('copy-answer', '复制回答进圆桌', 'wrt-btn', '先在原网页选中这一轮的回答'));
+      if (job.status === 'error') (gate ? more : lead).push(btn('resend', '重新发送', gate ? 'wrt-ghost' : leadTaken ? 'wrt-btn' : 'wrt-primary'));
+      if (job.status === 'attention') {
+        if (job.text) lead.push(btn('accept', '确认完成', leadTaken ? 'wrt-btn' : 'wrt-primary', '核对过网页，这就是完整回答'));
+        lead.push(btn('reread', '重新提取', job.text || leadTaken ? 'wrt-btn' : 'wrt-primary'));
+      }
+      if (active) icons.push(iconBtn('stop', '停止这一家', 'stop'));
+      if (job.text) icons.push(iconBtn('copy', active ? '复制全文' : `复制全文（${charCount(job.text)} 字）`, 'copy'), iconBtn('quote-next', '引用到下一轮', 'quote'));
+      if (m.exists && !leadTaken) icons.push(iconBtn('view', '打开原网页', 'open'));
+      if (['done', 'error', 'stopped'].includes(job.status)) (doing === 'reread' ? lead : more).push(btn('reread', '重新提取'));
+      if (['attention', 'error', 'stopped'].includes(job.status)) (doing === 'force' ? lead : more).push(btn('force', '读最新回答', 'wrt-ghost', '直接提取该网页上最新一条回答'));
+      if (!['done', 'skipped'].includes(job.status)) more.push(btn('skip', '跳过', 'wrt-ghost', '本轮不等这位成员'));
+      if (extraMenu) more.push(extraMenu);
+      const open = jobMenu === job.id;
+      if (more.length) icons.push(`<span class="wrt-more"><button type="button" class="wrt-ghost wrt-icon" data-wrt-job-menu aria-haspopup="menu" aria-expanded="${open}" aria-label="更多" title="更多">${icon('more')}</button><span class="wrt-menu" role="menu"${open ? '' : ' hidden'}>${more.join('')}</span></span>`);
+      return { lead: lead.join(''), icons: icons.join('') };
+    }
+    function jobActionsHtml(table, job) { const p = jobParts(table, job); return p.lead + p.icons; }
+    const iconsHtml = (table, job, extraMenu) => `<span class="wrt-acts" data-wrt-acts>${jobParts(table, job, extraMenu).icons}</span>`;
+
+    // 一位成员的正文：回答、等待、报错或要用户处理的事。四种界面共用。
+    function answerBodyHtml(table, job) {
+      const active = ACTIVE.has(job.status), lead = jobParts(table, job).lead;
+      const notice = job.gateBlocked && job.gateManualOnly ? '<p class="wrt-err wrt-gate"><strong>要你手动放行</strong>这个浏览器不能自动点。打开网页，点「接受风险并访问」，这一轮请直接在网页里提问。</p>'
+        : job.gateBlocked ? `<p class="wrt-err wrt-gate"><strong>${job.gateConsent ? '公司网络要确认一次' : '还差你点一下'}</strong>${job.gateConsent ? '可以让圆桌以后替你点「接受风险并访问」，也可以自己打开网页点。' : data.autoPassGate !== true ? '公司网络要确认。打开网页，点「接受风险并访问」。' : '自动放行没成功。打开网页，点「接受风险并访问」。'}3 分钟内放行会接着提问，超时点「重新发送」。</p>`
+        : job.error ? `<p class="wrt-err">${esc(job.error)}</p>${liteHintRow(job.error)}` : '';
+      const waiting = notice || job.text ? '' : job.reextracting ? '正在重读原网页，不会重新提问' : active ? (/放行|拦截/.test(job.statusText) ? '公司网络要确认，正在等放行' : job.status === 'queued' || job.status === 'preparing' ? '正在打开网页' : '等它开始回答') : job.status === 'skipped' ? '本轮已跳过' : job.status === 'stopped' ? '已停止' : '没有正文';
+      return `${job.text ? `<div class="wrt-md${job.status === 'streaming' ? ' wrt-typing' : ''}">${markdown(job.text)}</div>` : ''}`
+        + (waiting ? `<p class="wrt-wait">${active ? markHtml('wrt-is-run', job.statusText) : ''}${waiting}</p>` : '')
+        + notice + (lead ? `<div class="wrt-lead">${lead}</div>` : '');
+    }
+    function firstLine(job) {
+      if (job.gateBlocked) return '需要放行';
+      if (ACTIVE.has(job.status) || !job.text) return job.reextracting ? '重读中' : job.statusText;
+      const line = String(job.text).split('\n').map(s => s.replace(/^[\s#>*\-|]+|[*`_|]+/g, '').trim()).find(Boolean) || '';
+      return Array.from(line).slice(0, 70).join('');
+    }
+    const scrollKey = (round, member) => `m|${round.id}|${member}`;
+    const nameHtml = (table, m) => `${logoHtml(m)}<strong>${esc(m.name)}</strong>${m.id === table.captain ? '<em class="wrt-tag">队长</em>' : ''}`;
+
+    // ── 四种界面：只决定摆法，内容和操作都来自上面的共用函数 ──
+    const VIEW_BODY = {
+      read(table, round) {
+        const job = round.jobs.find(j => j.member === activeMember) || round.jobs[0];
+        return `<h2 class="wrt-question">${esc(questionOf(table, round))}</h2>
+          <article class="wrt-card" data-wrt-job-id="${esc(job.id)}">${answerBodyHtml(table, job)}<footer>${iconsHtml(table, job)}</footer></article>`;
+      },
+      side(table, round) {
+        const all = round ? round.jobs.map(j => j.member) : table.memberInfo.map(m => m.id);
+        const ids = [...leftCols.filter(id => all.includes(id)), ...all.filter(id => !leftCols.includes(id))];
+        const shown = ids.filter(id => !foldedMembers.has(id)), few = shown.length < ids.length;
+        return `<div class="wrt-cols" data-wrt-scroll="cols|${esc(table.id)}">${ids.map(id => {
+          const m = memberOf(table, id), job = round?.jobs.find(j => j.member === id);
+          if (few && !shown.includes(id)) return `<button type="button" class="wrt-rail" data-wrt-rail="${esc(id)}" title="看 ${esc(m.name)}">${logoHtml(m)}${job ? jobMark(job) : ''}<span>${esc(m.name)}</span></button>`;
+          if (!job) return `<section class="wrt-col"><header><span class="wrt-name">${nameHtml(table, m)}</span></header><div class="wrt-col-body wrt-col-warm">${logoHtml(m)}${warmHtml(m)}</div></section>`;
+          const alone = shown.length === 1, only = ids.length === 1;   // only：这一轮本来就只有一位（队长总结），名字不当按钮
+          return `<section class="wrt-col${alone ? ' wrt-alone' : ''}" data-wrt-job-id="${esc(job.id)}"><header>
+            ${only ? `<span class="wrt-name"${job.mode ? ` title="${esc(job.mode)}"` : ''}>${nameHtml(table, m)}</span>` : `<button type="button" class="wrt-name" data-wrt-focus="${esc(id)}" title="${alone ? '回到并排' : '只看这一家'}${job.mode ? `（${esc(job.mode)}）` : ''}">${nameHtml(table, m)}</button>`}${jobMark(job)}
+            ${few ? iconAct('unfold-all', 'cols', '回到并排') : ''}<span class="wrt-spacer"></span>${iconsHtml(table, job, alone ? '' : (id === shown[0] ? '' : `<button type="button" class="wrt-ghost" data-wrt-left-col="${esc(id)}">移到最左边</button>`) + (ids.length > 2 ? `<button type="button" class="wrt-ghost" data-wrt-fold-col="${esc(id)}">收起这一列</button>` : ''))}</header>
+            <div class="wrt-col-body" data-wrt-scroll="${esc(scrollKey(round, id))}"><div>${answerBodyHtml(table, job)}</div></div></section>`;
+        }).join('')}</div>`;
+      },
+      chat(table) {
+        return table.rounds.map(round => `<section class="wrt-round" data-wrt-round="${esc(round.id)}"><div class="wrt-me">${esc(round.prompt || round.kindName)}</div>${round.jobs.map(job => {
+          const m = memberOf(table, job.member), long = job.status === 'done' && charCount(job.text) > 220, fold = long && !openedJobs.has(job.id);
+          return `<article class="wrt-msg" data-wrt-job-id="${esc(job.id)}"><span class="wrt-avatar">${logoHtml(m)}</span><header>${nameHtml(table, m)}<span class="wrt-spacer"></span>${iconsHtml(table, job)}</header>
+            <div class="${fold ? 'wrt-clip' : ''}">${answerBodyHtml(table, job)}</div>${long ? `<button type="button" class="wrt-link-btn" data-wrt-expand>${fold ? '展开全文' : '收起'}</button>` : ''}</article>`;
+        }).join('')}</section>`).join('');
+      },
+      list(table, round) {
+        const job = round.jobs.find(j => j.member === activeMember) || round.jobs[0];
+        return `<article class="wrt-card" data-wrt-job-id="${esc(job.id)}">${answerBodyHtml(table, job)}</article>`;
+      },
+    };
+
+    function paintRoster(table, round) {
+      rosterEl.hidden = view !== 'list';
+      if (rosterEl.hidden) return;
+      const at = table.rounds.indexOf(round), n = table.rounds.length;
+      const rows = (round ? round.jobs.map(j => [memberOf(table, j.member), j]) : table.memberInfo.map(m => [m, null])).map(([m, job]) => {
+        const [label, state] = job ? ['', ''] : warmView(m);
+        return `<button type="button" class="wrt-row-item${m.id === activeMember ? ' on' : ''}" data-wrt-pick-a="${esc(m.id)}">${logoHtml(m)}<span class="wrt-row-top"><strong>${esc(m.name)}</strong>${m.id === table.captain ? '<em class="wrt-tag">队长</em>' : ''}<span class="wrt-spacer"></span>${job ? jobMark(job) : markHtml(state, label)}</span><small>${esc(job ? firstLine(job) : label)}</small></button>`;
+      }).join('');
+      setHtml(rosterEl, `<h2 class="wrt-question">${esc(round ? questionOf(table, round) : table.title || '新的圆桌')}</h2><div class="wrt-row-list">${rows}</div>`
+        + (n > 1 ? `<footer><span>第 ${at + 1} 轮，共 ${n} 轮</span>${iconAct('prev-round', 'left', '上一轮', at <= 0 ? ' disabled' : '')}${iconAct('next-round', 'right', '下一轮', at >= n - 1 ? ' disabled' : '')}</footer>` : ''), true);
+    }
+
+    function paintHeader(table, round = null) {
+      if (setup || !table) {
+        setHtml(barEl, `<span class="wrt-spacer"></span>${fullscreen ? iconAct('fullscreen', 'exitFull', '退出全屏（Esc）', ' aria-pressed="true"') : ''}${editingTableId || data.tables.length ? iconAct('cancel-setup', 'close', '返回') : !isSplit && onRequestClose ? iconAct('close', 'close', '返回') : ''}`);
+        return;
+      }
+      const job = round?.jobs.find(j => j.member === activeMember), m = memberOf(table, activeMember);
+      const title = `<strong class="wrt-caption${view === 'side' ? ' wrt-question' : ''}"${round ? ` title="${esc(round.kindName)}，${esc(formatClock(round.createdAt))}"` : ''}>${esc(view === 'side' && round ? questionOf(table, round) : table.title || '新的圆桌')}</strong>`;
+      const left = view === 'read' && round ? `<nav class="wrt-tabs" role="tablist">${round.jobs.map(j => {
+        const x = memberOf(table, j.member), on = j.member === activeMember;
+        return `<button type="button" role="tab" aria-selected="${on}" class="wrt-member-pill${on ? ' on' : ''}"${j.mode ? ` title="${esc(j.mode)}"` : ''} data-wrt-pick-a="${esc(j.member)}">${nameHtml(table, x)}${jobMark(j)}</button>`;
+      }).join('')}</nav>`
+        : view === 'list' && (m.exists || job) ? `<span class="wrt-name">${nameHtml(table, m)}</span>${job ? `<span data-wrt-acts-for="${esc(job.id)}">${iconsHtml(table, job)}</span>` : ''}` : title;
+      const done = finished(round), others = table.memberInfo.filter(x => x.exists && !round?.jobs.some(j => j.member === x.id));
+      const item = (act, label, extra = '') => `<button type="button" role="menuitem" data-wrt="${act}"${extra}>${label}</button>`;
+      const menu = menuOpen === 'view' ? `<div class="wrt-menu wrt-view-menu" role="menu" aria-label="界面">${VIEWS.map(([id, label, tip]) => `<button type="button" role="menuitemradio" aria-checked="${view === id}" class="${view === id ? 'on' : ''}" data-wrt-view="${id}">${icon('view-' + id)}<span>${label}</span><small>${tip}</small></button>`).join('')}</div>`
+        : menuOpen === 'more' ? '<div class="wrt-menu" role="menu">'
+          + (data.tables.length > 1 ? `<label class="wrt-menu-row">圆桌<select class="wrt-pick" aria-label="切换圆桌群聊">${data.tables.map(t => `<option value="${esc(t.id)}"${t.id === tableId ? ' selected' : ''}>${esc(t.title || '新的圆桌')}${t.busy ? ' · 进行中' : ''}</option>`).join('')}</select></label><hr>` : '')
+          + others.map(x => `<button type="button" role="menuitem" data-wrt-open-member="${esc(x.id)}">打开 ${esc(x.name)} 网页</button>`).join('')
+          + item('edit-members', '编辑成员')
+          + (done > 1 ? item('copy-round', '复制整轮') : '')
+          + (table.rounds.length ? item('export', '复制整场记录') : '')
+          + handoffItemHtml(round, done, false)
+          + '<hr>' + item('remove', '关闭圆桌', ' class="wrt-danger" title="关闭这场圆桌和下属网页"') + '</div>' : '';
+      setHtml(barEl, iconAct('toggle-history', 'history', '轮次记录', ` aria-expanded="${historyOpen}"`) + left + '<span class="wrt-spacer"></span>'
+        + handoffItemHtml(round, done, true)
+        + iconAct('new', 'add', '新建圆桌')
+        + iconAct('toggle-view', 'view-' + view, '换界面', ` aria-haspopup="menu" aria-expanded="${menuOpen === 'view'}"`)
+        + iconAct('fullscreen', fullscreen ? 'exitFull' : 'full', fullscreen ? '退出全屏（Esc）' : '全屏', ` aria-pressed="${fullscreen}"`)
+        + iconAct('toggle-menu', 'more', '更多', ` aria-haspopup="menu" aria-expanded="${menuOpen === 'more'}"`)
+        + (!isSplit && onRequestClose ? iconAct('close', 'close', '返回') : '') + menu, true);
     }
 
     function paintSetupView() {
       const chosen = SITE_ORDER.filter(s => pickedSites.has(s));
       if (!chosen.includes(captainSite)) captainSite = chosen.includes('deepseek') ? 'deepseek' : (chosen[0] || 'deepseek');
       const cards = SITE_ORDER.map(s => {
-        const on = pickedSites.has(s);
-        const logo = s === 'doubao' ? '' : (s === 'chatgpt' ? 'codex' : s);
-        return `<label class="wrt-cand${on ? ' on' : ''}">${logoHtml({ logo, siteName: SITE_NAMES[s] })}<strong>${esc(SITE_NAMES[s])}</strong>`
-          + `<input type="checkbox" data-wrt-site="${esc(s)}"${on ? ' checked' : ''}></label>`;
+        const on = pickedSites.has(s), logo = s === 'doubao' ? '' : (s === 'chatgpt' ? 'codex' : s);
+        return `<label class="wrt-cand${on ? ' on' : ''}"><input type="checkbox" data-wrt-site="${esc(s)}"${on ? ' checked' : ''}${isPending('start') ? ' disabled' : ''}>${logoHtml({ logo, siteName: SITE_NAMES[s] })}<strong>${esc(SITE_NAMES[s])}</strong></label>`;
       }).join('');
-      setHtml(setupEl, `<h2>${editingTableId ? '编辑成员' : '选 2–6 家一起回答'}</h2>
-        <p class="wrt-note">第一次用某一家，先在它的网页里登录一次；ChatGPT 和 Gemini 共用谷歌登录。</p>
-        <div class="wrt-cands">${cards}</div>
-        <div class="wrt-row"><label>队长 <select data-wrt-captain-site>${chosen.map(s => `<option value="${esc(s)}"${s === captainSite ? ' selected' : ''}>${esc(SITE_NAMES[s])}</option>`).join('') || '<option value="">先选成员</option>'}</select></label><span>负责最后的总结</span></div>
-        <div class="wrt-row">
-          <button type="button" class="wrt-primary wrt-mid" data-wrt="start"${chosen.length < 2 ? ' disabled' : ''}>${editingTableId ? '保存' : '创建圆桌'}（${chosen.length} 位）</button>
-          ${(editingTableId || data.tables.length) ? '<button type="button" class="wrt-btn wrt-mid" data-wrt="cancel-setup">返回</button>' : ''}
-        </div>`);
+      const few = chosen.length < 2, saving = isPending('start');
+      setHtml(setupEl, `<h2>${editingTableId ? '换谁来答' : '请谁来答'}</h2><div class="wrt-cands">${cards}</div>
+        <button type="button" class="wrt-primary wrt-start" data-wrt="start"${few || saving ? ' disabled' : ''}>${saving ? (editingTableId ? '正在保存…' : '正在创建…') : few ? '至少选两家' : `${editingTableId ? '保存' : '开始'}，${chosen.length} 家`}</button>
+        ${few ? '' : `<label class="wrt-captain">队长 <select data-wrt-captain-site${saving ? ' disabled' : ''} title="负责最后的总结">${chosen.map(s => `<option value="${esc(s)}"${s === captainSite ? ' selected' : ''}>${esc(SITE_NAMES[s])}</option>`).join('')}</select></label>`}`);
     }
 
-    // 状态字色：在跑 = 蓝、要用户确认 = 琥珀、出错 = 红，其余灰字。
-    function stateHtml(job) {
-      const cls = ACTIVE.has(job.status) ? ' wrt-is-run' : job.status === 'attention' ? ' wrt-is-ask' : job.status === 'error' ? ' wrt-is-err' : '';
-      const words = charCount(job.text);
-      return `<span class="wrt-state${cls}">${esc(job.status === 'done' ? `${words} 字` : (job.reextracting ? '重读中' : job.statusText) + (words ? ` · ${words} 字` : ''))}</span>`;
-    }
-    const WEB_STATE = { running: '回答中', ready: '网页已打开', loading: '加载中', dormant: '提问时自动打开', error: '网页异常' };
-
-    const REREADS = new Set(['reread', 'force', 'copy-answer']);
-    function jobActionsHtml(table, job) {
-      const m = memberOf(table, job.member), active = ACTIVE.has(job.status);
-      const needLogin = /尚未登录|要求登录|人机验证/.test(job.error || '');
-      // 后台已接手重读（可能要等网页加载几十秒）：放开其他按钮，用户随时能停止或跳过。
-      const pending = jobBusy.get(job.id)?.act, doing = job.reextracting && REREADS.has(pending) ? '' : pending;
-      const busyLabel = { reread: '提取中…', force: '读取中…', 'copy-answer': '复制中…', resend: '发送中…', stop: '停止中…' };
-      const btn = (act, label, cls = 'wrt-ghost', title = '') => `<button type="button" class="${cls}" data-wrt-job="${act}"${doing ? ' disabled' : ''}${doing === act ? ' aria-busy="true"' : ''}${title ? ` title="${title}"` : ''}>${doing === act ? busyLabel[act] || label : label}</button>`;
-      const blocked = ['error', 'attention'].includes(job.status);
-      const loginFirst = blocked && needLogin && m.exists;
-      const recover = !!job.recoveryRequired && job.status === 'attention' && m.exists && !loginFirst; // 自动提取不出来，要用户去原网页选中回答
-      const leadTaken = loginFirst || recover;
-      const out = [];
-      // 先放这时最该点的那个，其余一律幽灵按钮。
-      if (loginFirst) out.push(btn('view', '去登录', 'wrt-primary'));
-      if (recover) out.push(btn('view', job.allowSelection ? '去原网页选回答' : '去原网页核对', 'wrt-primary'));
-      if (recover && job.allowSelection) out.push(btn('copy-answer', '复制回答进圆桌', 'wrt-btn', '先在原网页选中这一轮的回答'));
-      if (job.status === 'error') out.push(btn('resend', '重新发送', loginFirst ? 'wrt-btn' : 'wrt-primary'));
-      if (job.status === 'attention') {
-        if (job.text) out.push(btn('accept', '确认完成', leadTaken ? 'wrt-btn' : 'wrt-primary', '核对过网页，这就是完整回答'));
-        out.push(btn('reread', '重新提取', job.text || leadTaken ? 'wrt-btn' : 'wrt-primary'));
-      }
-      if (active) out.push(btn('stop', '停止', 'wrt-btn'));
-      if (job.text) out.push(btn('copy', '复制全文'), btn('quote-next', '引用到下一轮'));
-      if (m.exists && !leadTaken) out.push(btn('view', '打开原网页'));
-      if (['done', 'error', 'stopped'].includes(job.status)) out.push(btn('reread', '重新提取'));
-      if (['attention', 'error', 'stopped'].includes(job.status)) out.push(btn('force', '读最新回答', 'wrt-ghost', '直接提取该网页上最新一条回答'));
-      if (!['done', 'skipped'].includes(job.status)) out.push(btn('skip', '跳过', 'wrt-ghost', '本轮不等这位成员'));
-      return out.join('');
-    }
-
-    function renderAnswerArticle(table, round, job, { showHeader = true } = {}) {
-      const m = memberOf(table, job.member), active = ACTIVE.has(job.status);
-      const captainMark = round.kind === 'summary' || m.id === table.captain ? '<em class="wrt-tag">队长</em>' : '';
-      const waiting = job.error ? '' : job.reextracting ? '正在重读原网页，不会重新提问…' : active ? '正在等网页回答…' : job.status === 'skipped' ? '本轮已跳过' : '暂无正文';
-      return `<article class="wrt-card s-${esc(job.status)}" data-wrt-job-id="${esc(job.id)}">
-        ${showHeader ? `<header>${logoHtml(m)}<strong>${esc(m.name)}</strong>${captainMark}${stateHtml(job)}</header>` : ''}
-        ${job.error ? `<p class="wrt-err">${esc(job.error)}</p>${liteHintRow(job.error)}` : ''}
-        ${job.text || waiting ? `<div class="wrt-md">${job.text ? markdown(job.text) : `<p class="wrt-wait">${waiting}</p>`}</div>` : ''}
-        <footer>${jobActionsHtml(table, job)}${job.mode ? `<span class="wrt-tag">${esc(job.mode)}</span>` : ''}</footer>
-      </article>`;
-    }
-
-    function renderReadingBody(table, round) {
-      if (!round) {
-        return `<section class="wrt-empty-hero"><h2>一个问题，多种视角</h2>${table.memberInfo.map(m => `<div class="wrt-mrow">${logoHtml(m)}<strong>${esc(m.name)}</strong>${m.id === table.captain ? '<em class="wrt-tag">队长</em>' : ''}`
-          + `<span class="wrt-state${m.status === 'error' ? ' wrt-is-err' : ''}">${esc(m.exists ? WEB_STATE[m.status] || '就绪' : '网页已关闭')}</span>${m.exists ? `<button type="button" class="wrt-btn" data-wrt-open-member="${esc(m.id)}">打开网页</button>` : ''}</div>`).join('')}</section>`;
-      }
-      const jobs = round.jobs || [];
-      if (!jobs.length) return '';
-      if (!jobs.some(j => j.member === activeMemberA)) activeMemberA = jobs[0]?.member || '';
-      if (!jobs.some(j => j.member === activeMemberB) || activeMemberB === activeMemberA) {
-        activeMemberB = (jobs.find(j => j.member !== activeMemberA) || jobs[0])?.member || '';
-      }
-
-      if (layout === 'a' || jobs.length === 1) {
-        const currentJob = jobs.find(j => j.member === activeMemberA) || jobs[0];
-        const pills = jobs.map(j => {
-          const m = memberOf(table, j.member), on = j.member === currentJob.member;
-          return `<button type="button" role="tab" aria-selected="${on}" class="wrt-member-pill${on ? ' on' : ''}" data-wrt-pick-a="${esc(j.member)}">`
-            + `${logoHtml(m)}<strong>${esc(m.name)}</strong>${m.id === table.captain ? '<em class="wrt-tag">队长</em>' : ''}${stateHtml(j)}</button>`;
-        }).join('');
-        return `<div class="wrt-member-pills" role="tablist">${pills}</div>`
-          + renderAnswerArticle(table, round, currentJob, { showHeader: false });
-      }
-
-      if (layout === 'b') {
-        const jobA = jobs.find(j => j.member === activeMemberA) || jobs[0];
-        const jobB = jobs.find(j => j.member === activeMemberB) || jobs[1] || jobs[0];
-        const opts = sel => jobs.map(j => {
-          const m = memberOf(table, j.member);
-          return `<option value="${esc(j.member)}"${j.member === sel ? ' selected' : ''}>${esc(m.name)}（${charCount(j.text) ? charCount(j.text) + ' 字' : esc(j.statusText)}）</option>`;
-        }).join('');
-        return `<div class="wrt-compare">
-          <div class="wrt-compare-col"><div class="wrt-compare-head"><select data-wrt-select-a aria-label="左侧对读成员">${opts(jobA.member)}</select></div>${renderAnswerArticle(table, round, jobA, { showHeader: false })}</div>
-          <div class="wrt-compare-col"><div class="wrt-compare-head"><select data-wrt-select-b aria-label="右侧对读成员">${opts(jobB.member)}</select></div>${renderAnswerArticle(table, round, jobB, { showHeader: false })}</div>
-        </div>`;
-      }
-
-      return `<div class="wrt-grid${jobs.length === 1 ? ' one' : ''}">${jobs.map(j => renderAnswerArticle(table, round, j, { showHeader: true })).join('')}</div>`;
-    }
-
+    const modeNow = () => (nextKind === 'discuss' ? style : nextKind);
     function paintComposer(table) {
-      const latestRound = table.rounds.at(-1) || null;
-      const doneCount = (latestRound?.jobs || []).filter(j => j.status === 'done' && j.text).length;
-      if (!table.rounds.length && nextKind !== 'ask') nextKind = 'ask';
-      const hasHistory = table.rounds.length > 0;
-      const tplKey = templateKeyFor(nextKind, style);
+      const hasHistory = table.rounds.length > 0, doneCount = finished(table.rounds.at(-1));
+      if (!hasHistory && nextKind !== 'ask') nextKind = 'ask';
+      const need = mode => (mode === 'ask' ? 0 : mode === 'summary' ? 1 : 2);
+      const mode = modeNow(), short = doneCount < need(mode), n = table.memberInfo.length;
+      const tplKey = templateKeyFor(nextKind, style), tplText = activeTemplateFor(nextKind, style);
       const isCustomTpl = !!(tplKey && customTemplates[tplKey]);
-      const tplText = activeTemplateFor(nextKind, style);
-      const needed = nextKind === 'summary' ? 1 : nextKind === 'ask' ? 0 : 2;
-      const submitDisabled = table.busy || doneCount < needed;
-      const submitLabel = nextKind === 'ask' ? (hasHistory ? '发送' : '开始圆桌')
-        : nextKind === 'discuss' ? '发起讨论' : nextKind === 'inspire' ? '发起激发' : '生成总结';
-
-      // 第一行：只有讨论、激发、总结才出现的选项
-      const seg = (attr, items, now) => `<div class="wrt-seg">${items.map(([v, label]) => `<button type="button" class="${v === now ? 'on' : ''}" ${attr}="${v}">${label}</button>`).join('')}</div>`;
-      const options = nextKind === 'discuss' ? seg('data-wrt-set-style', [['debate', '互挑错'], ['collab', '取长补短']], style)
-        : nextKind === 'summary' ? `<label>队长 <select data-wrt-lead aria-label="队长">${table.memberInfo.map(m => `<option value="${esc(m.id)}"${m.id === table.captain ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>`
-          + seg('data-wrt-set-depth', [['简要结论', '简要结论'], ['深入分析', '深入分析']], depth) : '';
-      subEl.hidden = !tplKey;
-      setHtml(subEl, tplKey ? `${options}<span class="wrt-spacer"></span>
-        <button type="button" class="wrt-link-btn" data-wrt="toggle-preset">提示词${isCustomTpl ? '（已自定义）' : ''}</button>
-        <button type="button" class="wrt-link-btn" data-wrt="preview-prompts"${submitDisabled ? ' disabled' : ''}>预览各家收到的内容</button>` : '');
-
-      const placeholder = nextKind === 'ask' ? '问全部成员，Ctrl+Enter 发送' : '补充要求，可留空';
-      if (draftEl.placeholder !== placeholder) draftEl.placeholder = placeholder;
-      const modes = [
-        ['ask', hasHistory ? '独立迭代' : '同题提问', '各家独立作答'],
-        ['discuss', '观点讨论', '看过其他人的回答后互相评判'],
-        ['inspire', '互相激发', '把其他人的回答当灵感，各自升级'],
-        ['summary', '队长总结', '由队长综合各家回答'],
-      ];
       const freshChecked = freshAsk === null ? !hasHistory : freshAsk;
-      setHtml(actionsEl, `<div class="wrt-seg" role="tablist" aria-label="下一轮方式">${modes.map(([k, label, tip]) => `<button type="button" role="tab" aria-selected="${nextKind === k}" class="${nextKind === k ? 'on' : ''}" data-wrt-mode="${k}"${k !== 'ask' && !hasHistory ? ' disabled title="先完成第 1 轮提问"' : ` title="${tip}"`}>${label}</button>`).join('')}</div>
-        <span class="wrt-spacer"></span>
-        ${nextKind === 'ask' ? `<label class="wrt-check" title="勾上后不带前面的对话"><input type="checkbox" data-wrt-fresh${freshChecked ? ' checked' : ''}>在新对话里问</label>` : ''}
-        ${!table.busy && doneCount < needed ? `<span class="wrt-why">${needed} 家答完后可用</span>` : ''}
-        ${table.busy ? '<button type="button" class="wrt-btn wrt-mid" data-wrt="stop-all">全部停止</button>'
-          : `<button type="button" class="wrt-primary wrt-mid" data-wrt="submit-round"${submitDisabled ? ' disabled' : ''}>${submitLabel}</button>`}`);
+      const captain = memberOf(table, table.captain).name;
+
+      setHtml(quoteEl, quotes.map((q, i) => `<span class="wrt-quote">${icon('quote')}已引用 ${esc(q.name)} 的回答<button type="button" class="wrt-ghost wrt-icon" data-wrt-unquote="${i}" aria-label="取消引用" title="取消引用">${icon('close')}</button></span>`).join(''));
+      quoteEl.hidden = !quotes.length;
+      const placeholder = table.busy ? '可以先写好下一个问题' : short ? `${need(mode)} 家答完后可用` : mode !== 'ask' ? '补充要求，可以不写' : !hasHistory ? `问${countText(n)}同一个问题` : freshChecked ? '开新对话问，不带前面的内容' : `继续问${countText(n)}`;
+      if (draftEl.placeholder !== placeholder) draftEl.placeholder = placeholder;
+
+      const modeBtn = ([id, label, tip], cls = '') => `<button type="button" role="menuitemradio" aria-checked="${mode === id}" class="${mode === id ? 'on' : ''}${cls}" data-wrt-mode="${id}"${id !== 'ask' && !hasHistory ? ' disabled title="先问一轮再用"' : ''}>${label}${tip ? `<small>${esc(id === 'summary' ? `${captain} 汇总` : tip)}</small>` : ''}</button>`;
+      const tabs = view === 'chat' && hasHistory;
+      modeTabsEl.hidden = !tabs;
+      setHtml(modeTabsEl, tabs ? MODES.map(([id, label]) => modeBtn([id, label])).join('') : '');
+      const options = nextKind === 'ask' ? `<label class="wrt-menu-row"><input type="checkbox" data-wrt-fresh${freshChecked ? ' checked' : ''}>在新对话里问</label>`
+        : (nextKind === 'summary' ? `<label class="wrt-menu-row">队长<select data-wrt-lead aria-label="队长">${table.memberInfo.map(m => `<option value="${esc(m.id)}"${m.id === table.captain ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+            <div class="wrt-menu-row">篇幅<span class="wrt-seg">${['简要结论', '深入分析'].map(v => `<button type="button" class="${v === depth ? 'on' : ''}" data-wrt-set-depth="${v}">${v}</button>`).join('')}</span></div>` : '')
+          + `<button type="button" role="menuitem" data-wrt="toggle-preset">提示词${isCustomTpl ? '<small>已自定义</small>' : ''}</button><button type="button" role="menuitem" data-wrt="preview-prompts"${short || table.busy || isPending('preview-prompts') ? ' disabled' : ''}>${isPending('preview-prompts') ? '正在生成预览…' : '预览各家收到的内容'}</button>`;
+      const label = MODES.find(x => x[0] === mode)[1];
+      setHtml(actionsEl, `<button type="button" class="wrt-ghost wrt-mode-btn" data-wrt="toggle-mode" aria-haspopup="menu" aria-expanded="${modeMenu}" aria-label="这一轮怎么问" title="这一轮怎么问">${tabs ? icon('tune') : label + icon('down')}</button>
+        ${table.busy ? `<button type="button" class="wrt-send wrt-send-stop" data-wrt="stop-all" aria-label="全部停止" title="${isPending('stop-all') ? '正在停止…' : '全部停止'}"${isPending('stop-all') ? ' disabled' : ''}>${icon('stop')}</button>`
+          : `<button type="button" class="wrt-send" data-wrt="submit-round" aria-label="发送" title="发送（Ctrl+Enter）"${short ? ' disabled' : ''}>${icon('up')}</button>`}
+        ${modeMenu ? `<div class="wrt-menu wrt-mode-menu" role="menu">${tabs ? '' : MODES.map(x => modeBtn(x)).join('') + '<hr>'}${options}</div>` : ''}`);
 
       // 弹层：提示词查看与编辑、各家收到的完整内容
+      // 正在改的提示词不因别的面板改了设置而重画，否则没保存的字就没了；保存也认打开时的那一条。
+      const editing = editingPreset && popEl.querySelector('[data-wrt-preset-input]');
+      if (editing) { popEl.hidden = false; return; }
       const showPreset = editingPreset && !!tplKey, showPreview = !showPreset && Array.isArray(previewList);
       popEl.hidden = !showPreset && !showPreview;
-      setHtml(popEl, showPreset ? `<div class="wrt-pop-head"><strong>${esc(modes.find(x => x[0] === nextKind)[1])}的提示词</strong>
+      setHtml(popEl, showPreset ? `<div class="wrt-pop-head"><strong>${label}的提示词</strong>
           ${isCustomTpl ? '<button type="button" class="wrt-ghost" data-wrt="reset-preset">恢复默认</button>' : ''}<button type="button" class="wrt-ghost" data-wrt="cancel-preset">取消</button><button type="button" class="wrt-primary" data-wrt="save-preset">保存</button></div>
-          <textarea class="wrt-preset-editor" data-wrt-preset-input aria-label="提示词">${esc(tplText)}</textarea>`
+          <textarea class="wrt-preset-editor" data-wrt-preset-input="${esc(tplKey)}" aria-label="提示词">${esc(tplText)}</textarea>`
         : showPreview ? `<div class="wrt-pop-head"><strong>各家收到的内容</strong><button type="button" class="wrt-ghost" data-wrt="close-preview">收起</button></div>
           ${previewList.map(p => `<details class="wrt-preview-item"><summary>${esc(p.name)}（${charCount(p.prompt)} 字）</summary><pre>${esc(p.prompt)}</pre></details>`).join('')}` : '');
     }
+    const composedText = () => quotes.map(q => q.text).join('') + draftEl.value;
 
-    // 换了一场圆桌：草稿各归各的，提示词弹层、预览和这一轮的临时选项不带过去。
+    // 换了一场圆桌：草稿和引用各归各的，弹层、收起的列和这一轮的临时选项不带过去。
     function switchTable(id) {
       if (shownTable === id) return;
-      if (shownTable) drafts.set(shownTable, draftEl.value);
+      if (shownTable) drafts.set(shownTable, { text: draftEl.value, quotes });
       shownTable = id;
-      draftEl.value = drafts.get(id) || '';
+      const saved = drafts.get(id);
+      draftEl.value = saved?.text || ''; quotes = saved?.quotes || [];
       sizeDraft();
-      previewList = null; editingPreset = false; freshAsk = null; nextKind = 'ask';
+      dropPreview(); editingPreset = false; freshAsk = null; nextKind = 'ask';
+      foldedMembers = new Set(); leftCols = []; modeMenu = false; jobMenu = '';
     }
 
     function paintTimeline(table, activeRound) {
-      const rounds = table.rounds || [];
-      timelineEl.hidden = !historyVisible(table);
-      if (timelineEl.hidden) return;
-      const q = searchQuery.trim().toLowerCase();
+      timelineEl.hidden = !historyOpen;
+      if (!historyOpen) return;
+      const rounds = table.rounds || [], q = searchQuery.trim().toLowerCase();
       const items = rounds.filter((r, idx) => !q || [`第${idx + 1}轮`, r.kindName, r.prompt || '', ...r.jobs.map(j => j.text || '')].join(' ').toLowerCase().includes(q)).map(r => {
-        const doneN = r.jobs.filter(j => j.status === 'done' && j.text).length;
-        return `<button type="button" class="wrt-time-item${r.id === activeRound?.id ? ' on' : ''}" data-wrt-round-pick="${esc(r.id)}">
-          <div class="wrt-time-top"><span>${esc(formatClock(r.createdAt))}</span>${r.prompt ? `<span>${esc(r.kindName)}</span>` : ''}<span class="wrt-time-cnt">${doneN < r.jobs.length ? `${doneN}/${r.jobs.length}` : ''}</span></div>
-          <div class="wrt-time-q">${esc((r.prompt || r.kindName).slice(0, 60))}</div></button>`;
-      }).join('');
-      setHtml(timeListEl, items || `<p class="wrt-time-empty">${rounds.length ? '没有匹配的轮次' : '提问后记录在这里'}</p>`);
-      timeFootEl.hidden = !(rounds.length > 1 && activeRound?.id !== rounds.at(-1)?.id);
-      setHtml(timeFootEl, '<button type="button" class="wrt-link-btn" data-wrt="latest-round">回到最新一轮</button>');
+        const doneN = finished(r);
+        return `<button type="button" class="wrt-time-item${r.id === activeRound?.id ? ' on' : ''}" data-wrt-round-pick="${esc(r.id)}"><span class="wrt-time-q">${esc((r.prompt || r.kindName).slice(0, 60))}</span>
+          <small>${esc(formatClock(r.createdAt))}${r.prompt ? `　${esc(r.kindName)}` : ''}${doneN < r.jobs.length ? `　${doneN}/${r.jobs.length}` : ''}</small></button>`;
+      }).reverse().join('');
+      const latest = rounds.length > 1 && activeRound?.id !== rounds.at(-1).id ? '<button type="button" class="wrt-link-btn wrt-latest" data-wrt="latest-round">回到最新一轮</button>' : '';
+      setHtml(timeListEl, latest + (items || `<p class="wrt-time-empty">${rounds.length ? '没有匹配的轮次' : '提问后记录在这里'}</p>`));
+    }
+
+    // 回答每刷新一次阅读区就重画：先记住各处滚到哪，画完放回。同一处按像素，换了界面按比例。
+    const scrollBoxes = () => [scrollEl, ...readingEl.querySelectorAll('[data-wrt-scroll]')].filter(e => e.dataset.wrtScroll);
+    let wasHidden = false;   // 收起过或去过选成员页：浏览器会把滚动清零，再显示时要放回，不能拿 0 覆盖记录
+    function keepScroll() {
+      if (wasHidden) return;
+      for (const e of scrollBoxes()) {
+        if (!e.clientHeight) continue;
+        const room = e.scrollHeight - e.clientHeight;
+        // 换到更宽的界面一屏就放得下：没有滚动余地，别把原来读到的位置冲成 0。
+        if (room <= 0 && e.scrollWidth <= e.clientWidth && scrolls.has(e.dataset.wrtScroll)) continue;
+        scrolls.set(e.dataset.wrtScroll, { view: paintedView, top: e.scrollTop, left: e.scrollLeft, part: room > 0 ? e.scrollTop / room : 0 });
+      }
+    }
+    function restoreScroll() {
+      for (const e of scrollBoxes()) {
+        const s = scrolls.get(e.dataset.wrtScroll);
+        e.scrollTop = !s ? 0 : s.view === view ? s.top : Math.round(s.part * (e.scrollHeight - e.clientHeight));
+        e.scrollLeft = s?.left || 0;
+      }
     }
 
     function paint() {
@@ -451,43 +590,53 @@ function createWebRoundtableUi({
         if (data.tables.length) tableId = data.tables[0].id;
         else setup = true;
       }
-      const cur = currentTable();
-      if (setup || !cur) menuOpen = false;
-      paintHeader(cur);
-      setupEl.hidden = !(setup || !cur);
-      desktopEl.hidden = !setupEl.hidden;
-      if (!setupEl.hidden) { paintSetupView(); return; }
+      const cur = currentTable(), choosing = setup || !cur;
+      if (choosing) { menuOpen = ''; modeMenu = false; }
+      keepScroll();   // 必须在换界面标记之前：样式一变，旧的滚动位置就没了
+      root.dataset.view = choosing ? 'setup' : view;
+      setupEl.hidden = !choosing;
+      desktopEl.hidden = choosing;
+      if (choosing) { wasHidden = true; rosterEl.hidden = true; paintHeader(null); paintSetupView(); return; }
 
       switchTable(cur.id);
+      // 换队长、换成员、多了一轮（也可能是在另一块面板里改的）：旧预览作废。
+      const last = cur.rounds?.at(-1);
+      const stamp = JSON.stringify([cur.id, cur.captain, cur.members, last?.id, last?.jobs.map(x => x.text), style, depth, activeTemplateFor(nextKind, style)]);
+      if (stamp !== previewStamp) { previewStamp = stamp; dropPreview(); }
       const rounds = cur.rounds || [];
       if (!roundId || !rounds.some(r => r.id === roundId)) roundId = rounds.at(-1)?.id || null;
-      const activeRound = rounds.find(r => r.id === roundId) || rounds.at(-1) || null;
+      const activeRound = rounds.find(r => r.id === roundId && r.jobs.length) || null;
+      const ids = activeRound ? activeRound.jobs.map(j => j.member) : cur.members;
+      if (!ids.includes(activeMember)) activeMember = ids[0] || '';
+      if (ids.every(id => foldedMembers.has(id))) foldedMembers = new Set();
+      root.classList.toggle('wrt-first', !activeRound);
+      paintHeader(cur, activeRound);
+      paintRoster(cur, activeRound);
       paintTimeline(cur, activeRound);
       paintComposer(cur);
 
-      // 正在回答里选字时先不重画阅读区，松开鼠标再补（见 onMouseUp）。
+      // 正在回答里选字时先不重画阅读区，松开鼠标再补（见 onMouseUp）。只拦后台刷新：用户换了一家、换了一轮，照常重画。
+      const what = JSON.stringify([view, cur.id, roundId, activeMember, [...foldedMembers], leftCols, [...openedJobs], jobMenu]);
       const sel = window.getSelection?.();
-      if (sel && !sel.isCollapsed && readingEl.contains(sel.anchorNode)) { pendingPaint = true; return; }
-      const roundDoneCount = activeRound ? activeRound.jobs.filter(j => j.status === 'done' && j.text).length : 0;
-      const roundQuestion = activeRound?.prompt || rounds.find(r => r.kind === 'ask')?.prompt || '一个问题，多种视角';
-      const many = !!activeRound && activeRound.jobs.length > 1;
-      const body = renderReadingBody(cur, activeRound);
-      readingEl.classList.toggle('wrt-wide', many && layout !== 'a');
-      const view = [cur.id, activeRound?.id || '', layout, layout === 'a' ? activeMemberA : ''].join('|');
-      setHtml(readingEl, (activeRound ? `<header class="wrt-work-head">
-          <h2 class="wrt-question">${esc(roundQuestion)}</h2>
-          <div class="wrt-meta-row">
-            <span>${esc(activeRound.kindName)}</span><span>${esc(formatClock(activeRound.createdAt))}</span>
-            ${roundDoneCount > 1 ? '<button type="button" class="wrt-link-btn" data-wrt="copy-round">复制整轮</button>' : ''}
-            ${handoffButtonHtml(activeRound, roundDoneCount)}
-            <span class="wrt-spacer"></span>
-            ${many ? `<div class="wrt-seg" role="group" aria-label="阅读方式">
-              <button type="button" class="${layout === 'a' ? 'on' : ''}" data-wrt-layout="a">单篇</button>
-              <button type="button" class="${layout === 'b' ? 'on' : ''}" data-wrt-layout="b">对读</button>
-              <button type="button" class="${layout === 'c' ? 'on' : ''}" data-wrt-layout="c">并排</button>
-            </div>` : ''}
-          </div></header>` : '') + body);
-      if (readingEl.dataset.view !== view) { readingEl.dataset.view = view; scrollEl.scrollTop = 0; }
+      if (paintedWhat === what && sel && !sel.isCollapsed && readingEl.contains(sel.anchorNode)) { pendingPaint = true; return; }
+      paintedWhat = what;
+      const m = memberOf(cur, activeMember);
+      const html = activeRound || view === 'side' ? VIEW_BODY[view](cur, activeRound)
+        : view === 'list' ? `<section class="wrt-hero">${logoHtml(m)}${warmHtml(m)}</section>` : heroHtml(cur);
+      const key = !activeRound || view === 'side' ? '' : view === 'chat' ? `chat|${cur.id}` : scrollKey(activeRound, activeMember);
+      const moved = paintedView !== view || scrollEl.dataset.wrtScroll !== key;
+      const changed = setHtml(readingEl, html, true);
+      scrollEl.dataset.wrtScroll = key;
+      paintedView = view;
+      if (changed || moved || wasHidden) restoreScroll();
+      wasHidden = !scrollEl.clientHeight;
+      // 群聊是连着的一条：换到哪一轮就滚到哪一轮，之后不再替用户滚。
+      const mark = `${cur.id}|${roundId}`;
+      if (view === 'chat' && activeRound && chatAt !== mark && scrollEl.clientHeight) {
+        chatAt = mark;
+        const section = [...readingEl.querySelectorAll('[data-wrt-round]')].find(e => e.dataset.wrtRound === roundId);
+        if (section) scrollEl.scrollTop += section.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+      }
     }
 
     async function submitRound() {
@@ -495,67 +644,95 @@ function createWebRoundtableUi({
       const table = currentTable();
       if (!table) return;
       if (table.busy) { showToast('上一轮还在回答，答完或停止后再发'); return; }
-      const text = draftEl.value;
+      const draft = draftEl.value, text = composedText(), sentQuotes = quotes;
       if (nextKind === 'ask' && !text.trim()) { draftEl.focus(); showToast('先写下问题'); return; }
       const fresh = nextKind === 'ask' && (freshAsk === null ? !table.rounds.length : freshAsk);
       const tplKey = templateKeyFor(nextKind, style);
       const customTemplate = tplKey && customTemplates[tplKey] ? customTemplates[tplKey] : '';
       busyAction = true;
       try {
-        draftEl.value = ''; sizeDraft();
+        draftEl.value = ''; quotes = []; sizeDraft();
         const r = await call('web-roundtable:ask', {
           tableId: table.id, kind: nextKind, text, style, depth, fresh, customTemplate,
         });
-        if (shownTable === table.id) { roundId = r.roundId || null; freshAsk = null; previewList = null; editingPreset = false; }
+        if (shownTable === table.id) { roundId = r.roundId || null; freshAsk = null; dropPreview(); editingPreset = false; }
         acceptData(r);
       } catch (e) {
-        if (shownTable !== table.id) { if (!drafts.get(table.id)) drafts.set(table.id, text); }
-        else if (!draftEl.value) { draftEl.value = text; sizeDraft(); }
+        if (shownTable !== table.id) { if (!drafts.get(table.id)?.text) drafts.set(table.id, { text: draft, quotes: sentQuotes }); }
+        else { draftEl.value = draftEl.value ? `${draft}\n\n${draftEl.value}` : draft; sizeDraft(); if (!quotes.length) quotes = sentQuotes; paint(); }
         report(e);
       } finally {
         busyAction = false;
       }
     }
 
+    const cardJobId = e => { const c = e.closest('[data-wrt-job-id],[data-wrt-acts-for]'); return c.dataset.wrtJobId || c.dataset.wrtActsFor; };
     root.addEventListener('click', async event => {
       const t = event.target;
+      if (t.closest('.wrt-md')) return;   // 回答正文里的东西一律不算圆桌按钮
       if (t.closest('[data-wrt-lite]')) { openLitePage(); return; }
-      const layoutBtn = t.closest('[data-wrt-layout]');
-      if (layoutBtn) {
-        layout = layoutBtn.dataset.wrtLayout;
-        savePrefs(); paint(); return;
+      const viewBtn = t.closest('[data-wrt-view]');
+      if (viewBtn) {
+        view = viewBtn.dataset.wrtView; menuOpen = ''; jobMenu = '';
+        savePrefs(); paintAll(); return;
       }
-      const pickABtn = t.closest('[data-wrt-pick-a]');
-      if (pickABtn) {
-        activeMemberA = pickABtn.dataset.wrtPickA;
+      const pickBtn = t.closest('[data-wrt-pick-a]');
+      if (pickBtn) { activeMember = pickBtn.dataset.wrtPickA; jobMenu = ''; paint(); return; }
+      const colBtn = t.closest('[data-wrt-focus],[data-wrt-rail],[data-wrt-fold-col]');
+      if (colBtn) {
+        const { wrtFocus: focus, wrtRail: rail, wrtFoldCol: fold } = colBtn.dataset;
+        const table = currentTable(), round = table?.rounds.find(x => x.id === roundId);
+        const ids = round ? round.jobs.map(j => j.member) : table?.members || [], shown = ids.filter(id => !foldedMembers.has(id));
+        if (fold) foldedMembers.add(fold);
+        else if (rail && shown.length > 1) foldedMembers.delete(rail);
+        else foldedMembers = new Set(focus && shown.length === 1 ? [] : ids.filter(id => id !== (focus || rail)));
+        const now = ids.filter(id => !foldedMembers.has(id));
+        if (now.length && !now.includes(activeMember)) activeMember = now[0];
+        if (focus || rail) activeMember = focus || rail;
+        jobMenu = ''; paint(); return;
+      }
+      const leftBtn = t.closest('[data-wrt-left-col]');
+      if (leftBtn) {
+        const id = leftBtn.dataset.wrtLeftCol;
+        leftCols = [id, ...leftCols.filter(x => x !== id)]; jobMenu = '';
         paint(); return;
       }
+      const expandBtn = t.closest('[data-wrt-expand]');
+      if (expandBtn) {
+        const id = expandBtn.closest('[data-wrt-job-id]').dataset.wrtJobId;
+        if (!openedJobs.delete(id)) openedJobs.add(id);
+        paint(); return;
+      }
+      const unquote = t.closest('[data-wrt-unquote]');
+      if (unquote) { quotes = quotes.filter((_q, k) => k !== Number(unquote.dataset.wrtUnquote)); dropPreview(); paint(); draftEl.focus(); return; }
       const roundPick = t.closest('[data-wrt-round-pick]');
       if (roundPick) {
-        roundId = roundPick.dataset.wrtRoundPick;
+        roundId = roundPick.dataset.wrtRoundPick; chatAt = ''; historyOpen = false;
         paint(); return;
       }
       const modeBtn = t.closest('[data-wrt-mode]');
       if (modeBtn && !modeBtn.disabled) {
-        nextKind = modeBtn.dataset.wrtMode;
-        editingPreset = false; previewList = null;
-        paint(); return;
-      }
-      const styleBtn = t.closest('[data-wrt-set-style]');
-      if (styleBtn) {
-        style = styleBtn.dataset.wrtSetStyle === 'collab' ? 'collab' : 'debate';
-        editingPreset = false; previewList = null;
-        savePrefs(); paint(); return;
+        const mode = modeBtn.dataset.wrtMode, talk = mode === 'debate' || mode === 'collab';
+        nextKind = talk ? 'discuss' : mode;
+        if (talk) { style = mode; savePrefs(); }
+        editingPreset = false; dropPreview(); modeMenu = false;
+        paintAll(); return;
       }
       const depthBtn = t.closest('[data-wrt-set-depth]');
       if (depthBtn) {
         depth = depthBtn.dataset.wrtSetDepth === '深入分析' ? '深入分析' : '简要结论';
-        previewList = null;
-        savePrefs(); paint(); return;
+        dropPreview();
+        savePrefs(); paintAll(); return;
+      }
+      const moreBtn = t.closest('[data-wrt-job-menu]');
+      if (moreBtn) {
+        const id = cardJobId(moreBtn);
+        jobMenu = jobMenu === id ? '' : id;
+        paint(); return;
       }
       const openMemberBtn = t.closest('[data-wrt-open-member]');
       if (openMemberBtn) {
-        menuOpen = false;
+        menuOpen = '';
         const webId = openMemberBtn.dataset.wrtOpenMember;
         await setFullscreen(false);
         if (fullscreen) return;
@@ -564,17 +741,34 @@ function createWebRoundtableUi({
         return;
       }
       const act = t.closest('[data-wrt]')?.dataset.wrt;
-      if (menuOpen && act !== 'toggle-menu') { menuOpen = false; paintHeader(currentTable()); }
+      const hadMenu = menuOpen;
+      if (act && (menuOpen || modeMenu)) { menuOpen = ''; modeMenu = act === 'toggle-mode' ? modeMenu : false; paint(); }
+      if (isPending(act)) return;
+      const pendingKey = actKey(act);
       if (act === 'close') { onRequestClose?.(); return; }
       if (act === 'fullscreen') { await setFullscreen(!fullscreen); return; }
-      if (act === 'toggle-menu') { menuOpen = !menuOpen; paintHeader(currentTable()); return; }
-      if (act === 'toggle-history') { historyOpen = !historyVisible(currentTable()); savePrefs(); paint(); return; }
+      if (act === 'toggle-menu') { menuOpen = hadMenu === 'more' ? '' : 'more'; paint(); return; }
+      if (act === 'toggle-view') { menuOpen = hadMenu === 'view' ? '' : 'view'; paint(); return; }
+      if (act === 'toggle-mode') { modeMenu = !modeMenu; paint(); return; }
+      if (act === 'gate-allow-all') {
+        const b = t.closest('button'); b.disabled = true; b.textContent = '正在放行…';
+        try { acceptData(await call('web-roundtable:set-gate', { autoPassGate: true })); } catch (e) { report(e); readingEl.__wrtHtml = null; paint(); }
+        return;
+      }
+      if (act === 'unfold-all') { foldedMembers = new Set(); paint(); return; }
+      if (act === 'toggle-history') { historyOpen = !historyOpen; paint(); return; }
       if (act === 'latest-round') {
-        const table = currentTable();
-        roundId = table?.rounds.at(-1)?.id || null;
+        roundId = null; chatAt = ''; historyOpen = false;
+        searchQuery = ''; root.querySelector('.wrt-time-search').value = '';
         paint(); return;
       }
+      if (act === 'prev-round' || act === 'next-round') {
+        const rounds = currentTable()?.rounds || [], to = rounds[rounds.findIndex(x => x.id === roundId) + (act === 'next-round' ? 1 : -1)];
+        if (to) { roundId = to.id; paint(); }
+        return;
+      }
       if (act === 'new') {
+        navSeq += 1; onNavigate();
         editingTableId = null;
         pickedSites = new Set(defaultSites);
         captainSite = defaultSites.includes('deepseek') ? 'deepseek' : (defaultSites[0] || 'deepseek');
@@ -583,6 +777,7 @@ function createWebRoundtableUi({
       if (act === 'edit-members') {
         const table = currentTable();
         if (!table) return;
+        navSeq += 1; onNavigate();
         editingTableId = table.id;
         const sites = table.memberInfo.map(m => m.site).filter(Boolean);
         pickedSites = new Set(sites.length >= 2 ? sites : defaultSites);
@@ -590,38 +785,37 @@ function createWebRoundtableUi({
         setup = true; paint(); return;
       }
       if (act === 'cancel-setup') {
+        navSeq += 1; onNavigate();
         setup = false; editingTableId = null;
         tableId = tableId || data.tables[0]?.id || null;
         paint(); return;
       }
       if (act === 'start') {
-        const sites = SITE_ORDER.filter(s => pickedSites.has(s));
+        const sites = SITE_ORDER.filter(s => pickedSites.has(s)), at = navSeq, editing = editingTableId;
+        pendingActs.add(pendingKey); paint();
         try {
-          if (editingTableId) {
-            acceptData(await call('web-roundtable:update', { tableId: editingTableId, sites, captainSite }));
-            tableId = editingTableId;
-          } else {
-            const r = await call('web-roundtable:create', { sites, captainSite });
-            tableId = r.tableId;
-            acceptData(r);
-          }
-          defaultSites = sites;
-          editingTableId = null; setup = false;
-          savePrefs(); paint();
-          root.querySelector('.wrt-draft-input')?.focus();
-        } catch (e) { report(e); }
+          const r = await call(editing ? 'web-roundtable:update' : 'web-roundtable:create', editing ? { tableId: editing, sites, captainSite } : { sites, captainSite });
+          defaultSites = sites; savePrefs();
+          pendingActs.delete(pendingKey);
+          if (navSeq === at) { tableId = editing || r.tableId; editingTableId = null; setup = false; }
+          acceptData(r); paint();
+          if (navSeq === at) draftEl.focus();
+        } catch (e) { pendingActs.delete(pendingKey); paint(); report(e); }
         return;
       }
       if (act === 'remove') {
         const table = currentTable();
         if (!table) return;
         if (!window.confirm(`关闭圆桌群聊「${table.title || '新的圆桌'}」并同时关闭它下属的成员网页？`)) return;
+        const at = navSeq;
+        pendingActs.add(pendingKey);
         try {
           acceptData(await call('web-roundtable:remove', { tableId: table.id, closeMembers: true }));
+          if (navSeq !== at) return;
           tableId = data.tables[0]?.id || null;
           setup = !tableId;
           paint();
-        } catch (e) { report(e); }
+        } catch (e) { report(e); } finally { pendingActs.delete(pendingKey); }
         return;
       }
       if (act === 'export') {
@@ -662,52 +856,55 @@ function createWebRoundtableUi({
         return;
       }
       if (act === 'toggle-preset') {
-        editingPreset = !editingPreset; previewList = null; paint();
+        editingPreset = !editingPreset; dropPreview(); paint();
         if (editingPreset) popEl.querySelector('textarea')?.focus();
         return;
       }
       if (act === 'cancel-preset') { editingPreset = false; paint(); return; }
       if (act === 'save-preset') {
-        const tplKey = templateKeyFor(nextKind, style);
-        const val = root.querySelector('[data-wrt-preset-input]')?.value?.trim() || '';
+        const tplKey = popEl.querySelector('[data-wrt-preset-input]')?.dataset.wrtPresetInput || '';
+        const val = popEl.querySelector('[data-wrt-preset-input]')?.value?.trim() || '';
         if (tplKey) {
           if (val && val !== TEMPLATES[tplKey]) customTemplates[tplKey] = val;
           else delete customTemplates[tplKey];
-          savePrefs();
+          if (!savePrefs()) { showToast('提示词没能存到本机：这次能用，重启后会丢。请再点一次保存'); return; }
           showToast('提示词已保存，之后的圆桌都用这一版');
         }
         editingPreset = false;
-        paint(); return;
+        paintAll(); return;
       }
       if (act === 'reset-preset') {
-        const tplKey = templateKeyFor(nextKind, style);
+        const tplKey = popEl.querySelector('[data-wrt-preset-input]')?.dataset.wrtPresetInput || '';
         if (tplKey) { delete customTemplates[tplKey]; savePrefs(); }
         editingPreset = false;
-        paint(); return;
+        paintAll(); return;
       }
       if (act === 'preview-prompts') {
         const table = currentTable();
         if (!table) return;
-        const text = root.querySelector('.wrt-draft-input')?.value || '';
+        const text = composedText();
         const tplKey = templateKeyFor(nextKind, style);
         const customTemplate = tplKey && customTemplates[tplKey] ? customTemplates[tplKey] : '';
+        const seq = ++previewSeq;
+        pendingActs.add(pendingKey);
         try {
           const r = await call('web-roundtable:preview', { tableId: table.id, kind: nextKind, text, style, depth, customTemplate });
-          if (shownTable !== table.id) return;
+          if (shownTable !== table.id || seq !== previewSeq) return;
           previewList = r.prompts || []; editingPreset = false;
-          paint();
-        } catch (e) { report(e); }
+        } catch (e) { report(e); } finally { pendingActs.delete(pendingKey); paint(); }
         return;
       }
-      if (act === 'close-preview') { previewList = null; paint(); return; }
+      if (act === 'close-preview') { dropPreview(); paint(); return; }
       if (act === 'stop-all') {
         const stopping = tableId;
+        pendingActs.add(pendingKey); paint();
         try {
           const next = await call('web-roundtable:stop', { tableId: stopping });
           // 已经停下来的重读不再占着按钮：后台那次调用可能还要等网页加载几十秒才返回。
           for (const [id, b] of [...jobBusy]) if (b.table === stopping && REREADS.has(b.act)) jobBusy.delete(id);
           acceptData(next);
         } catch (e) { report(e); }
+        pendingActs.delete(pendingKey); paint();
         return;
       }
       if (act === 'submit-round') {
@@ -716,9 +913,10 @@ function createWebRoundtableUi({
       }
 
       const jobAct = t.closest('[data-wrt-job]')?.dataset.wrtJob;
-      const card = t.closest('[data-wrt-job-id]');
+      const card = t.closest('[data-wrt-job-id],[data-wrt-acts-for]');
       if (jobAct && card) {
-        const table = currentTable(), jobId = card.dataset.wrtJobId;
+        if (jobMenu) { jobMenu = ''; paint(); }
+        const table = currentTable(), jobId = cardJobId(card);
         const job = table?.rounds.flatMap(r => r.jobs).find(j => j.id === jobId);
         if (!job) return;
         try {
@@ -736,16 +934,15 @@ function createWebRoundtableUi({
           }
           if (jobAct === 'quote-next') {
             const m = memberOf(table, job.member);
-            const snippet = `> 引用【${m.name}】：\n> ${String(job.text || '').trim().split('\n').slice(0, 12).join('\n> ')}\n\n`;
-            draftEl.value = (draftEl.value ? draftEl.value.trimEnd() + '\n\n' : '') + snippet;
-            sizeDraft(); draftEl.focus();
-            showToast('已引用到下一轮输入框');
+            const text = `> 引用【${m.name}】：\n> ${String(job.text || '').trim().split('\n').slice(0, 12).join('\n> ')}\n\n`;
+            if (!quotes.some(q => q.text === text)) quotes = [...quotes, { name: m.name, text }];
+            dropPreview(); paint(); draftEl.focus();
             return;
           }
           const channel = {
             stop: 'web-roundtable:stop', accept: 'web-roundtable:accept',
             reread: 'web-roundtable:reread', force: 'web-roundtable:reread', 'copy-answer': 'web-roundtable:reread',
-            resend: 'web-roundtable:resend', skip: 'web-roundtable:skip',
+            resend: 'web-roundtable:resend', 'gate-retry': 'web-roundtable:gate-retry', 'gate-allow': 'web-roundtable:set-gate', skip: 'web-roundtable:skip',
           }[jobAct];
           if (jobAct === 'force' && !window.confirm('不核对提问原文，直接读取这个网页上最新的一条回答作为本轮结果？请先确认网页里最新的提问就是这一轮的。')) return;
           const running = jobBusy.get(jobId)?.act;
@@ -754,7 +951,7 @@ function createWebRoundtableUi({
           jobBusy.set(jobId, mine); paint();
           let next = null;
           try {
-            next = await call(channel, { tableId: table.id, jobId, force: jobAct === 'force', ...(jobAct === 'copy-answer' ? { copyAnswer: true } : {}) });
+            next = await call(channel, { tableId: table.id, jobId, force: jobAct === 'force', ...(jobAct === 'gate-allow' ? { autoPassGate: true } : {}), ...(jobAct === 'copy-answer' ? { copyAnswer: true } : {}) });
           } catch (e) {
             // 重读失败也带回最新状态，先收下再提示；要不要切到原网页由 web-sessions-ui.js 统一判断。
             if (e.state?.tables) acceptData(e.state);
@@ -768,6 +965,7 @@ function createWebRoundtableUi({
 
     root.addEventListener('change', event => {
       const t = event.target;
+      if (t.closest('.wrt-md')) return;
       if (t.matches('[data-wrt-site]')) {
         if (t.checked) pickedSites.add(t.dataset.wrtSite); else pickedSites.delete(t.dataset.wrtSite);
         paint(); return;
@@ -775,13 +973,11 @@ function createWebRoundtableUi({
       if (t.matches('[data-wrt-captain-site]')) { captainSite = t.value; paint(); return; }
       if (t.matches('[data-wrt-fresh]')) { freshAsk = t.checked; paint(); return; }
       if (t.matches('.wrt-pick')) {
-        if (t.value) { tableId = t.value; setup = false; roundId = null; paint(); }
+        if (t.value) { navSeq += 1; onNavigate(); tableId = t.value; setup = false; roundId = null; menuOpen = ''; paint(); }
         return;
       }
-      // 选了对面那位：两边对调，不会出现左右同一个人。
-      if (t.matches('[data-wrt-select-a]')) { if (t.value === activeMemberB) activeMemberB = activeMemberA; activeMemberA = t.value; paint(); return; }
-      if (t.matches('[data-wrt-select-b]')) { if (t.value === activeMemberA) activeMemberA = activeMemberB; activeMemberB = t.value; paint(); return; }
       if (t.matches('[data-wrt-lead]')) {
+        dropPreview();
         void call('web-roundtable:update', { tableId, captain: t.value }).then(acceptData).catch(e => { paint(); report(e); });
       }
     });
@@ -791,13 +987,13 @@ function createWebRoundtableUi({
         searchQuery = event.target.value;
         paint();
       }
-      if (event.target === draftEl) sizeDraft();
+      if (event.target === draftEl) { sizeDraft(); const open = previewList; dropPreview(); if (open) paint(); }
     });
 
     root.addEventListener('keydown', event => {
-      if (event.key === 'Escape' && !event.isComposing && (menuOpen || !popEl.hidden)) {
+      if (event.key === 'Escape' && !event.isComposing && (menuOpen || modeMenu || jobMenu || historyOpen || !popEl.hidden)) {
         event.preventDefault(); event.stopPropagation();
-        menuOpen = false; editingPreset = false; previewList = null; paint(); return;
+        menuOpen = ''; modeMenu = false; jobMenu = ''; historyOpen = false; editingPreset = false; dropPreview(); paint(); return;
       }
       if (event.target.matches('.wrt-draft-input') && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
@@ -815,15 +1011,25 @@ function createWebRoundtableUi({
       }, 0);
     };
     document.addEventListener('mouseup', onMouseUp);
-    const onOutsideDown = event => { if (menuOpen && !barEl.contains(event.target)) { menuOpen = false; paintHeader(currentTable()); } };
-    document.addEventListener('mousedown', onOutsideDown);
+    // 点别处收菜单。等 click 走完再收：按下时就重画会换掉正要点的按钮；重画后节点已脱离，所以看事件路径。
+    const onOutsideClick = event => {
+      const path = event.composedPath(), inside = sel => path.some(n => n.matches?.(sel));
+      const next = [inside('.wrt-bar > .wrt-menu, [data-wrt="toggle-menu"], [data-wrt="toggle-view"]') ? menuOpen : '', modeMenu && inside('.wrt-actions'),
+        inside('.wrt-more') ? jobMenu : '', historyOpen && inside('.wrt-timeline, [data-wrt="toggle-history"]')];
+      if (next[0] === menuOpen && next[1] === modeMenu && next[2] === jobMenu && next[3] === historyOpen) return;
+      [menuOpen, modeMenu, jobMenu, historyOpen] = next;
+      paint();
+    };
+    document.addEventListener('click', onOutsideClick);
 
     return {
       paint,
+      beforeHide() { keepScroll(); wasHidden = true; },
       exitFullscreen: () => setFullscreen(false),
       // 收起时退出全屏；重新显示时，上次没退成的窗口再退一次。
       settleFullscreen: visible => { if (!visible ? fullscreen : strayWindow()) void setFullscreen(false); },
       setTarget({ tableId: nextId, sites, setup: wantSetup } = {}) {
+        navSeq += 1;
         if (Array.isArray(sites) && sites.length) {
           pickedSites = new Set(sites.filter(s => SITE_ORDER.includes(s)));
           setup = true; editingTableId = null;
@@ -842,15 +1048,16 @@ function createWebRoundtableUi({
       focus: () => { if (!desktopEl.hidden) draftEl.focus(); },
       fillDraft(text) {
         if (desktopEl.hidden) return false;
-        draftEl.value = text; sizeDraft(); draftEl.focus();
+        draftEl.value = text; sizeDraft(); dropPreview(); paint(); draftEl.focus();
         return true;
       },
       dispose() {
         disposed = true;
+        sizeWatch?.disconnect();
         void setFullscreen(false);
         ipcRenderer.removeListener?.('preview:immersive-state', onImmersiveState);
         document.removeEventListener('mouseup', onMouseUp);
-        document.removeEventListener('mousedown', onOutsideDown);
+        document.removeEventListener('click', onOutsideClick);
         root.remove();
       },
     };
@@ -864,9 +1071,28 @@ function createWebRoundtableUi({
   panel.setAttribute('aria-label', '圆桌群聊');
   document.body.append(panel);
 
+  // 设置里的开关：勾选立即保存；没问过（null）时显示未勾。主进程没有这项设置时整行不出现。
+  const gateBox = document.getElementById('cfg-roundtable-gate');
+  function syncGateBox() {
+    const field = document.getElementById('cfg-roundtable-gate-field');
+    if (!gateBox || !field || gateBox.disabled) return;
+    field.hidden = data.autoPassGate === undefined;
+    gateBox.checked = data.autoPassGate === true;
+  }
+  gateBox?.addEventListener('change', async () => {
+    const on = gateBox.checked;
+    gateBox.disabled = true;
+    try { acceptData(await call('web-roundtable:set-gate', { autoPassGate: on })); } catch (e) { report(e); }
+    gateBox.disabled = false;
+    syncGateBox();
+  });
+
+  let openSeq = 0;   // 连着点开两场时，先点的那次迟到了不再抢画面
   const splitSurfaces = new Set();
+  function paintAll() { primarySurface.paint(); for (const x of splitSurfaces) x.paint(); }
   const primarySurface = mountSurface(panel, {
     isSplit: false,
+    onNavigate: () => { openSeq += 1; },   // 在面板里换了圆桌：别处还没建完的那场不再自动打开
     onRequestClose: () => leave(),
   });
 
@@ -884,6 +1110,7 @@ function createWebRoundtableUi({
   const observer = window.ResizeObserver ? new window.ResizeObserver(() => place()) : null;
 
   async function open({ tableId: wanted, sites, setup: wantSetup } = {}) {
+    const seq = ++openSeq;
     try { beforeShow(); } catch (e) { console.warn('[web-roundtable] 收起其他视图失败：', e.message); }
     panel.hidden = false;
     document.body.classList.add('web-roundtable-open');
@@ -891,13 +1118,16 @@ function createWebRoundtableUi({
     const host = document.getElementById('terminal-panel');
     if (observer && host) { observer.disconnect(); observer.observe(host); }
     try { acceptData(await call('web-roundtable:list')); } catch (e) { report(e); }
+    if (seq !== openSeq) return;
     primarySurface.setTarget({ tableId: wanted, sites, setup: wantSetup });
     primarySurface.settleFullscreen(true);
     afterShow();
   }
   function close() {
+    openSeq += 1;
     if (panel.hidden) return;
     void primarySurface.exitFullscreen();
+    primarySurface.beforeHide();
     panel.hidden = true;
     document.body.classList.remove('web-roundtable-open');
     observer?.disconnect();
@@ -906,8 +1136,9 @@ function createWebRoundtableUi({
   function leave() { close(); afterLeave(); }
 
   async function createAndOpen({ sites, captainSite, title } = {}) {
-    const r = await call('web-roundtable:create', { sites, captainSite, title });
+    const seq = openSeq, r = await call('web-roundtable:create', { sites, captainSite, title });
     acceptData(r);
+    if (seq !== openSeq) return r;   // 等的时候用户已经去了别处：建好就行，不抢画面
     await open({ tableId: r.tableId });
     return r;
   }
@@ -922,7 +1153,7 @@ function createWebRoundtableUi({
     surface.setTarget({ tableId: wantedTableId });
     return {
       sessionId: 'wrt:' + wantedTableId,
-      setVisible(v) { hostEl.hidden = !v; if (v) surface.paint(); surface.settleFullscreen(v); },
+      setVisible(v) { if (!v && !hostEl.hidden) surface.beforeHide(); hostEl.hidden = !v; if (v) surface.paint(); surface.settleFullscreen(v); },
       updateStatus() {},
       resize() {},
       focus: () => surface.focus(),
@@ -939,6 +1170,7 @@ function createWebRoundtableUi({
     if (!next || !Array.isArray(next.tables)) return;
     const hadAny = data.tables.length > 0;
     data = next;
+    syncGateBox();
     if (!panel.hidden) primarySurface.paint();
     for (const s of [...splitSurfaces]) {
       if (hadAny && s.wantedTableId && !data.tables.some(t => t.id === s.wantedTableId)) {

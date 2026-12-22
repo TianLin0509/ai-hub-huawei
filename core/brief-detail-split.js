@@ -17,15 +17,33 @@ const { looksLikeAskingUser } = require('./auto-resume/decide');
 const OPTION_MARK_RE = /^(\s*(?:[-*+]\s+)?[*_]{0,2})(?:[0-9]{1,2}\s*[.、)）:：]|[①-⑩]|[A-Da-d]\s*[.、)）:：]|方案\s*[一二三四五A-Da-d0-9])/;
 const OPTION_LETTER_RE = /^\s*(?:[-*+]\s+)?[*_]{0,2}[A-D]\s+\S/; // 「- A 立即上线（推荐）」这种字母后只空一格的写法
 const CHOOSE_RE = /[二三四]选一|任选|建议选|请选|要你(?:定|选|拍)|由你(?:定|选|决定)|待你(?:定|选|处理)|🔔/u;
-const OPTION_ASK_RE = /推荐|建议选|任选|[二三四]选一|请选|选\s*[0-9A-D①-⑩一二三四]|回\s*[0-9A-D①-⑩]/;
+// F1：详细层里要求用户确认、授权、提供/补充/上传信息或发回关键条件时，宁可整条摊开也不折。
+// 条件类（若/如果/如/待/等）须带「你/您」或明确配合短语（排除「若授权失败」「等确认帧」「待审批」等技术句）；
+// 「需要/需」须带「你/您」（排除「该接口需要提供 token」）；「请/烦请/麻烦/由你」不强制带「你」。
+const USER_ACTION_REQ_RE = /(?:(?<![比例诸譬正犹宛恰])(?:(?:若|如果|如|待|等)(?:你|您)(?:确认|同意|批准|审批|授权|放行|认可|点头)|(?:若|如果)(?:确认无误|同意(?:先|这样|上述|该|此|继续|执行|合并|发布|按)|批准后|审批后|授权后))|(?<![不无未没])(?:(?:请|烦请|麻烦)(?:你|您)?|(?:需要|需|由|要)(?:你|您))(?:先)?(?:提供|补充|上传|告知|告诉我|发我|发给我|发过来|发送|授权|批准|审批|放行|解锁|登录)|(?:把|将)[^，。；\n]{1,16}(?:告诉我|发我|发给我|发过来|发送给我|告知我|提供给我|上传给我))/g;
+const ACTION_NEGATED_BEFORE_RE = /(?:无需|不需要|不用|不必|无须|没必要|无须再|无需再)[^，。；：:（(\s\n]{0,4}$|(?:不|无|未|没)$/;
+// F4：保留「同意灰度回 1 / 先灰度回 A」等真实选型，仅排除「返回/切回/撤回/接口回」等技术复合词、三位数状态码与后接量词。
+const OPTION_ASK_RE = /推荐|建议选|任选|[二三四]选一|请选|(?<![勾筛候评初复单多全反所已预自必可抽挑竞推])选\s*[「"'`]?[1-9A-D①-⑩一二三四](?![0-9A-Za-z.%秒分钟天次条个项行字节KMGkmg])|(?<![返退撤找追收传写带发拉切滚落倒取送交调走跳转驳口码帧值])回(?:复|我)?\s*[「"'`]?[1-9A-D①-⑩](?![0-9A-Za-z.%秒分钟天次条个项行字节KMGkmg])/;
 const QUESTION_LINE_RE = /(?:你|还是|是否|要不要|吗|哪).*[？?]\s*[*_`）)」』]*$/;
+function hasUserActionRequest(text) {
+  const s = String(text || '');
+  USER_ACTION_REQ_RE.lastIndex = 0;
+  let m;
+  while ((m = USER_ACTION_REQ_RE.exec(s))) {
+    const lineStart = s.lastIndexOf('\n', m.index) + 1;
+    const before = s.slice(Math.max(lineStart, m.index - 10), m.index);
+    if (ACTION_NEGATED_BEFORE_RE.test(before)) continue;
+    return true;
+  }
+  return false;
+}
 function detailAsksUser(detail) {
   const text = String(detail || '').replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, '');
   const lines = text.split('\n');
   // 直接问用户的整行（标题里的设问不算）。
   if (lines.some(line => !/^\s{0,3}#{1,6}\s/.test(line) && QUESTION_LINE_RE.test(line))) return true;
-  // 明说要他选、要他定的（写在选项上方或下方都算）。
-  if (CHOOSE_RE.test(text)) return true;
+  // 明说要他选、要他定，或要求他确认/授权/提供信息的（写在选项上方或下方都算）。
+  if (CHOOSE_RE.test(text) || hasUserActionRequest(text)) return true;
   // 推荐哪个、回哪个常写在选项上下相邻的一两行里，和选项行一起看。
   const solid = lines.filter(line => line.trim()), isOption = line => OPTION_MARK_RE.test(line) || OPTION_LETTER_RE.test(line);
   const at = solid.flatMap((line, i) => (isOption(line) ? [i] : []));

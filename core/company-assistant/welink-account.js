@@ -61,7 +61,7 @@ function clientAccount({ env = process.env, fsModule = fs } = {}) {
 
 function cliAccount({ env = process.env, fsModule = fs } = {}) {
   const home = env.USERPROFILE || env.HOME;
-  if (!home) return null;
+  if (!home || require('./welink-home').offLimits(home, env)) return null; // 隔离 Hub 不读真实登录
   try {
     const j = JSON.parse(fsModule.readFileSync(path.join(home, '.welink-cli', 'credentials.json'), 'utf8'));
     const account = [j && j.uid, j && j.w3Account].find(valid);

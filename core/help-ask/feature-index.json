@@ -1,13 +1,13 @@
 {
  "$comment": "设置页搜索与 Ctrl+K 命令面板用的功能/设置索引，由 tools/help-manual/build-help-manual.js 从界面代码生成，不要手改。",
- "version": "5.6.389",
+ "version": "5.6.393",
  "items": [
   {
    "id": "f001",
    "kind": "page",
    "name": "主页",
    "where": "左侧导航",
-   "desc": "新建普通会话、新建 AI 群聊、连接你的 AI（安装状态与 API key 入口）",
+   "desc": "新建普通会话、新建 AI 群聊；还没连上 AI 时会出一行提示，可就地粘贴部门 API Key",
    "steps": [
     {
      "click": "#btn-home"
@@ -270,7 +270,7 @@
    "kind": "page",
    "name": "设置",
    "where": "左侧导航",
-   "desc": "设置菜单（见 2.4）",
+   "desc": "打开设置窗口（见 2.4、2.5）",
    "steps": [
     {
      "click": "#btn-options"
@@ -311,7 +311,7 @@
    "kind": "menu",
    "name": "设置",
    "where": "设置",
-   "desc": "打开配置弹窗（见 2.5）",
+   "desc": "打开设置窗口（见 2.5）",
    "steps": [
     {
      "click": "#options-settings"
@@ -325,7 +325,7 @@
    "kind": "menu",
    "name": "检查更新",
    "where": "设置 → 更新与帮助 → 版本更新",
-   "desc": "查看更新状态或手动安装新版本；末位小版本通常后台下载，关闭后替换、下次打开生效",
+   "desc": "点一次查一次，有新版就接着下载，下载好后点「立即重启」；Hub 不在后台自己查新版",
    "steps": [
     {
      "click": "#options-check-update"
@@ -502,7 +502,7 @@
    "kind": "config",
    "name": "自有 API",
    "where": "设置 → 模型与账号 → 接入与默认模型",
-   "desc": "Claude Code、Codex、DSH 各自选「公司模型」「API 网关（部门 API key）」或「自己的接口」；留空沿用 CLI 本机登录与配置（点「前往 Token 页」）",
+   "desc": "Claude Code、Codex、DSH 各自选「公司模型」「API 网关」或「自有接口」；留空沿用 CLI 本机登录与配置（点「前往 Token 页」）",
    "steps": [
     {
      "click": "#options-settings",
@@ -691,89 +691,6 @@
   {
    "id": "f042",
    "kind": "config-section",
-   "name": "工作台服务器状态",
-   "where": "设置 → 性能与组件 → 服务器监控",
-   "desc": "阿里云 / 自建健康端点",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": {
-      "selector": ".config-section-label",
-      "text": "工作台服务器状态"
-     }
-    }
-   ]
-  },
-  {
-   "id": "f043",
-   "kind": "config",
-   "name": "在工作台监控服务器",
-   "where": "设置 → 性能与组件 → 服务器监控",
-   "desc": "主进程按需读取健康端点；未配置时不会自动探测任何公网地址。",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "#cfg-aliyun-enabled"
-    }
-   ]
-  },
-  {
-   "id": "f044",
-   "kind": "config",
-   "name": "显示名称",
-   "where": "设置 → 性能与组件 → 服务器监控",
-   "desc": "",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "#cfg-aliyun-label"
-    }
-   ]
-  },
-  {
-   "id": "f045",
-   "kind": "config",
-   "name": "健康检查 URL",
-   "where": "设置 → 性能与组件 → 服务器监控",
-   "desc": "",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "#cfg-aliyun-health-url"
-    }
-   ]
-  },
-  {
-   "id": "f046",
-   "kind": "config",
-   "name": "指标 URL",
-   "where": "设置 → 性能与组件 → 服务器监控",
-   "desc": "指标 JSON 可返回 storage.totalBytes / usedBytes / usagePct；保存后回到工作台刷新即可验证。",
-   "steps": [
-    {
-     "click": "#options-settings",
-     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
-    },
-    {
-     "highlight": "#cfg-aliyun-metrics-url"
-    }
-   ]
-  },
-  {
-   "id": "f047",
-   "kind": "config-section",
    "name": "普通会话卡片",
    "where": "设置 → 界面与侧栏 → 字体与阅读",
    "desc": "预览后保存",
@@ -793,7 +710,7 @@
    "when": "想调整会话正文字号、字体，或打开会话时定位到哪里时"
   },
   {
-   "id": "f048",
+   "id": "f043",
    "kind": "config",
    "name": "正文字号",
    "where": "设置 → 界面与侧栏 → 字体与阅读",
@@ -813,7 +730,7 @@
    ]
   },
   {
-   "id": "f049",
+   "id": "f044",
    "kind": "config",
    "name": "字体风格",
    "where": "设置 → 界面与侧栏 → 字体与阅读",
@@ -832,7 +749,7 @@
    ]
   },
   {
-   "id": "f050",
+   "id": "f045",
    "kind": "config",
    "name": "打开会话时定位到最新提问",
    "where": "设置 → 会话与文件 → 输入与会话",
@@ -848,7 +765,7 @@
    ]
   },
   {
-   "id": "f051",
+   "id": "f046",
    "kind": "config",
    "name": "卡片里选中文字后浮出「问一下」",
    "where": "设置 → 会话与文件 → 输入与会话",
@@ -864,7 +781,7 @@
    ]
   },
   {
-   "id": "f052",
+   "id": "f047",
    "kind": "config",
    "name": "会话目录「详细信息」里显示 token 累计用量",
    "where": "设置 → 会话与文件 → 输入与会话",
@@ -880,7 +797,7 @@
    ]
   },
   {
-   "id": "f053",
+   "id": "f048",
    "kind": "config",
    "name": "使用新版技能与 MCP 市场",
    "where": "设置 → 会话与文件 → 输入与会话",
@@ -901,7 +818,29 @@
    ]
   },
   {
-   "id": "f054",
+   "id": "f049",
+   "kind": "config",
+   "name": "AI 圆桌自动放行公司网络确认页",
+   "where": "设置 → 会话与文件 → 输入与会话",
+   "desc": "圆桌里的 AI 网页被公司网络拦下时自动点确认，最多 3 次。",
+   "steps": [
+    {
+     "click": "#options-settings",
+     "unless": "#config-modal:not(.hidden) #config-main-view:not(.hidden)"
+    },
+    {
+     "highlight": "#cfg-roundtable-gate"
+    }
+   ],
+   "aliases": [
+    "放行",
+    "接受风险",
+    "公司网络拦截",
+    "圆桌打不开"
+   ]
+  },
+  {
+   "id": "f050",
    "kind": "config",
    "name": "回车键",
    "where": "设置 → 会话与文件 → 输入与会话",
@@ -924,7 +863,7 @@
    ]
   },
   {
-   "id": "f055",
+   "id": "f051",
    "kind": "config",
    "name": "新建会话默认工作目录",
    "where": "设置 → 会话与文件 → 文件位置",
@@ -945,7 +884,7 @@
    ]
   },
   {
-   "id": "f056",
+   "id": "f052",
    "kind": "config",
    "name": "Hub 工作文件根目录",
    "where": "设置 → 会话与文件 → 文件位置",
@@ -970,7 +909,7 @@
    ]
   },
   {
-   "id": "f057",
+   "id": "f053",
    "kind": "config",
    "name": "Checkpoint 恢复目录",
    "where": "设置 → 会话与文件 → 文件位置",
@@ -989,7 +928,7 @@
    ]
   },
   {
-   "id": "f058",
+   "id": "f054",
    "kind": "config",
    "name": "号池额度栏位置",
    "where": "设置 → 界面与侧栏 → 侧栏与主页",
@@ -1008,7 +947,7 @@
    ]
   },
   {
-   "id": "f059",
+   "id": "f055",
    "kind": "config-section",
    "name": "实验：结构化主通道",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1027,7 +966,7 @@
    ]
   },
   {
-   "id": "f060",
+   "id": "f056",
    "kind": "config",
    "name": "Claude Code",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1043,7 +982,7 @@
    ]
   },
   {
-   "id": "f061",
+   "id": "f057",
    "kind": "config",
    "name": "CodeAgent",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1059,7 +998,7 @@
    ]
   },
   {
-   "id": "f062",
+   "id": "f058",
    "kind": "config",
    "name": "DSH",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1075,7 +1014,7 @@
    ]
   },
   {
-   "id": "f063",
+   "id": "f059",
    "kind": "config",
    "name": "Codex",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1091,7 +1030,7 @@
    ]
   },
   {
-   "id": "f064",
+   "id": "f060",
    "kind": "config",
    "name": "opencode",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1107,7 +1046,7 @@
    ]
   },
   {
-   "id": "f065",
+   "id": "f061",
    "kind": "config",
    "name": "Kimi Code",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1123,7 +1062,7 @@
    ]
   },
   {
-   "id": "f066",
+   "id": "f062",
    "kind": "config",
    "name": "pi",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1139,7 +1078,7 @@
    ]
   },
   {
-   "id": "f067",
+   "id": "f063",
    "kind": "config",
    "name": "Qwen Code",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1155,7 +1094,7 @@
    ]
   },
   {
-   "id": "f068",
+   "id": "f064",
    "kind": "config",
    "name": "ZCode",
    "where": "设置 → 模型与账号 → 接入与默认模型",
@@ -1171,7 +1110,7 @@
    ]
   },
   {
-   "id": "f069",
+   "id": "f065",
    "kind": "config-section",
    "name": "负责人组队",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1190,7 +1129,7 @@
    ]
   },
   {
-   "id": "f070",
+   "id": "f066",
    "kind": "config",
    "name": "负责人组队自动批准",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1209,7 +1148,7 @@
    ]
   },
   {
-   "id": "f071",
+   "id": "f067",
    "kind": "config-section",
    "name": "隐私",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1228,7 +1167,7 @@
    ]
   },
   {
-   "id": "f072",
+   "id": "f068",
    "kind": "config",
    "name": "纯离线模式：不向社区同步状态",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1244,7 +1183,7 @@
    ]
   },
   {
-   "id": "f073",
+   "id": "f069",
    "kind": "config",
    "name": "上报部门",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1260,7 +1199,7 @@
    ]
   },
   {
-   "id": "f074",
+   "id": "f070",
    "kind": "config",
    "name": "不上榜",
    "where": "设置 → 会话与文件 → 组队与隐私",
@@ -1276,7 +1215,7 @@
    ]
   },
   {
-   "id": "f075",
+   "id": "f071",
    "kind": "optional",
    "name": "助理",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1295,7 +1234,7 @@
    ]
   },
   {
-   "id": "f076",
+   "id": "f072",
    "kind": "optional",
    "name": "帖子",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1314,7 +1253,7 @@
    ]
   },
   {
-   "id": "f077",
+   "id": "f073",
    "kind": "optional",
    "name": "考勤",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1333,7 +1272,7 @@
    ]
   },
   {
-   "id": "f078",
+   "id": "f074",
    "kind": "optional",
    "name": "门户待办",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1354,7 +1293,7 @@
    "when": "想集中看门户上的待办和申请，拖久了、卡住了有人提醒时"
   },
   {
-   "id": "f079",
+   "id": "f075",
    "kind": "optional",
    "name": "会议室",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1373,7 +1312,7 @@
    ]
   },
   {
-   "id": "f080",
+   "id": "f076",
    "kind": "optional",
    "name": "关窗口时最小化到托盘",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1394,7 +1333,7 @@
    "when": "想关掉窗口后 AI 会话仍在后台继续跑时"
   },
   {
-   "id": "f081",
+   "id": "f077",
    "kind": "optional",
    "name": "再打开 Hub 时提示切过去",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1415,7 +1354,7 @@
    "when": "经常不小心开出两个 Hub 窗口时"
   },
   {
-   "id": "f082",
+   "id": "f078",
    "kind": "optional",
    "name": "桌宠",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1436,7 +1375,7 @@
    "when": "想让会话答完、会议室抢到这类消息在桌面角落提醒你时"
   },
   {
-   "id": "f083",
+   "id": "f079",
    "kind": "optional",
    "name": "后台会话搜索索引",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1457,7 +1396,7 @@
    "when": "经常要从大量历史会话里搜内容，想搜得更快时"
   },
   {
-   "id": "f084",
+   "id": "f080",
    "kind": "optional",
    "name": "CodeAgent 多账号额度自动刷新",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1478,7 +1417,7 @@
    "when": "有好几个 CodeAgent 账号，想随时知道哪个号还有额度时"
   },
   {
-   "id": "f085",
+   "id": "f081",
    "kind": "optional",
    "name": "中断后自动续跑",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1499,7 +1438,7 @@
    "when": "会话常因重启、断网或报错停住，想让它自己接着干时"
   },
   {
-   "id": "f086",
+   "id": "f082",
    "kind": "optional",
    "name": "OneBox 在线表格写入",
    "where": "设置 → 性能与组件 → 功能与组件 → 可选功能",
@@ -1520,7 +1459,7 @@
    "when": "想让 AI 直接修改或追加 OneBox 在线表格，而不只是读取时"
   },
   {
-   "id": "f087",
+   "id": "f083",
    "kind": "config-section",
    "name": "低开销模式 / 资源与后台",
    "where": "设置 → 性能与组件 → 运行负载",
@@ -1544,7 +1483,7 @@
    ]
   },
   {
-   "id": "f088",
+   "id": "f084",
    "kind": "page",
    "name": "本地资料夹",
    "where": "规则 → 本地资料夹",
@@ -1561,7 +1500,7 @@
    "when": "想让 AI 回答时引用你电脑上的 Word、PDF、PPT 等工作资料时"
   },
   {
-   "id": "f089",
+   "id": "f085",
    "kind": "page",
    "name": "年度徽章",
    "where": "助理 → 页头右上",
@@ -1592,7 +1531,7 @@
    "when": "想看今年常聊伙伴与工作习惯，生成 WeLink 年度社交画像时"
   },
   {
-   "id": "f090",
+   "id": "f086",
    "kind": "page-setting",
    "name": "公司域名",
    "where": "考勤 → 设置",
@@ -1623,7 +1562,7 @@
    ]
   },
   {
-   "id": "f091",
+   "id": "f087",
    "kind": "page-setting",
    "name": "核心工作时间",
    "where": "考勤 → 设置",
@@ -1654,7 +1593,7 @@
    ]
   },
   {
-   "id": "f092",
+   "id": "f088",
    "kind": "page-setting",
    "name": "考勤页",
    "where": "考勤 → 设置",
@@ -1685,7 +1624,7 @@
    ]
   },
   {
-   "id": "f093",
+   "id": "f089",
    "kind": "page-setting",
    "name": "下班后加班时段：下班后 1 小时内和 21:00 以后不算工时",
    "where": "考勤 → 设置",
@@ -1716,7 +1655,7 @@
    ]
   },
   {
-   "id": "f094",
+   "id": "f090",
    "kind": "page-setting",
    "name": "每天自动读取一次",
    "where": "考勤 → 设置",
@@ -1747,7 +1686,7 @@
    ]
   },
   {
-   "id": "f095",
+   "id": "f091",
    "kind": "page-setting",
    "name": "日历上标出节假日、节日和节气",
    "where": "考勤 → 设置",
@@ -1778,7 +1717,7 @@
    ]
   },
   {
-   "id": "f096",
+   "id": "f092",
    "kind": "page-setting",
    "name": "用园区门禁补齐 8 天前的历史和今日到岗",
    "where": "考勤 → 设置",

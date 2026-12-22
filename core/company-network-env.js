@@ -142,8 +142,12 @@ function createCompanyNetworkEnv({ fetchText = defaultFetchText, now = Date.now,
   function apply(env, { preserve = [] } = {}) {
     const snap = snapshot();
     if (!env || !snap) return null;
-    const merged = mergeNoProxy([...preserve, ...NO_PROXY_KEYS.map(k => env[k])], snap.noProxy);
-    for (const k of NO_PROXY_KEYS) env[k] = merged;
+    // 通用的 NO_PROXY / no_proxy 只由通用条目合成；npm_config_noproxy 里 npm 专用的条目（会话补的 .npmrc noproxy 等）
+    // 不往通用变量里扩散，免得改变 git、pip 等别的程序走法（2026-12-22 审查 P1）。
+    const merged = mergeNoProxy([...preserve, env.NO_PROXY, env.no_proxy], snap.noProxy);
+    const npmOwn = env.npm_config_noproxy;
+    env.NO_PROXY = merged; env.no_proxy = merged;
+    env.npm_config_noproxy = mergeNoProxy([npmOwn, merged]);
     const mirrors = [];
     const has = key => Object.keys(env).some(k => k.toUpperCase() === key && String(env[k] || '').trim());
     for (const [key, value] of Object.entries(snap.mirrors)) {
@@ -187,7 +191,7 @@ function npmrcNoProxy(env = {}, homeDir = '', fsImpl = fs) {
   const key = Object.keys(env).find(k => k.toLowerCase() === 'npm_config_userconfig');
   const file = (key && env[key]) || (homeDir ? path.join(homeDir, '.npmrc') : '');
   let text = '';
-  try { text = file ? fsImpl.readFileSync(file, 'utf8') : ''; } catch { return []; }
+  try { text = file ? String(fsImpl.readFileSync(file, 'utf8')).replace(/^\uFEFF/, '') : ''; } catch { return []; }
   const out = [];
   for (const line of String(text).split(/\r?\n/)) {
     // noproxy=a,b / no-proxy=… / noproxy[]=a（数组写法）；行尾 # 或 ; 注释去掉
@@ -215,4 +219,31 @@ function withNpmNoProxy(env, { homeDir = '', domain = '', fsImpl = fs, apply = a
   if (merged) for (const k of keys) out[k] = merged;
   return out;
 }
-module.exports = { createCompanyNetworkEnv, applyCompanyNoProxy, npmrcNoProxy, withNpmNoProxy, sharedNetworkEnv, mergeNoProxy, parseConfig, fallbackNoProxy, configUrl, MIRROR_KEYS, NO_PROXY_KEYS, TTL_MS, TIMEOUT_MS };
+// 会话里 agent 自己跑 npm（2026-12-22 用户反馈：按官方说明 npm 安装，前后重试 4 次都 504）：
+// 公司版、且用户的 npm 确实配了代理（.npmrc 的 proxy / https-proxy，或环境里的 npm_config_proxy / HTTP(S)_PROXY）时，
+// 只补 npm_config_noproxy 这一个变量（只影响 npm）：用户 .npmrc 与环境里已有的免代理条目 + 内网免代理表 + 公司域名。
+// 不新增、不改 NO_PROXY / no_proxy，别的程序走法不变；npm 没配代理的用户，会话环境逐字不变。返回是否改了。
+const NPM_PROXY_ENV = /^(?:npm_config_(?:https_)?proxy|https?_proxy)$/i;
+function npmrcHasProxy(env = {}, homeDir = '', fsImpl = fs) {
+  const key = Object.keys(env).find(k => k.toLowerCase() === 'npm_config_userconfig');
+  const file = (key && env[key]) || (homeDir ? path.join(homeDir, '.npmrc') : '');
+  // 只认有值的 proxy / https-proxy（「proxy=」空值、只有注释的不算）
+  try { return !!file && /^[ \t]*(?:https-)?proxy[ \t]*=[ \t]*["']?[^\s#;"']/mi.test(String(fsImpl.readFileSync(file, 'utf8')).replace(/^\uFEFF/, '')); } catch { return false; }
+}
+function applySessionNpmNoProxy(env, { homeDir, fsImpl = fs, snapshot = () => sharedNetworkEnv().snapshot(), domain = companyDomain } = {}) {
+  if (!env) return false;
+  let snap = null;
+  try { snap = snapshot(); } catch { snap = null; }
+  if (!snap) return false; // 非公司版
+  const home = homeDir || env.USERPROFILE || env.HOME || os.homedir();
+  const proxied = Object.keys(env).some(k => NPM_PROXY_ENV.test(k) && String(env[k] || '').trim()) || npmrcHasProxy(env, home, fsImpl);
+  if (!proxied) return false;
+  const own = Object.keys(env).filter(k => k.toLowerCase() === 'npm_config_noproxy');
+  const existing = [...own.map(k => env[k]), ...npmrcNoProxy(env, home, fsImpl), ...Object.keys(env).filter(k => k.toLowerCase() === 'no_proxy').map(k => env[k])];
+  const d = String((typeof domain === 'function' ? domain() : domain) || '').trim().replace(/^\.+/, '');
+  const merged = mergeNoProxy(existing, [...snap.noProxy, ...(NPM_DOMAIN_RE.test(d.toLowerCase()) ? ['.' + d] : [])]);
+  for (const k of own) delete env[k];
+  env.npm_config_noproxy = merged;
+  return true;
+}
+module.exports = { createCompanyNetworkEnv, applyCompanyNoProxy, npmrcNoProxy, withNpmNoProxy, applySessionNpmNoProxy, npmrcHasProxy, sharedNetworkEnv, mergeNoProxy, parseConfig, fallbackNoProxy, configUrl, MIRROR_KEYS, NO_PROXY_KEYS, TTL_MS, TIMEOUT_MS };

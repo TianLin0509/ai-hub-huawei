@@ -87,7 +87,8 @@ function runtimeEnv(a, base = process.env, extra = {}) {
   } catch (error) {
     throw new Error(`会议室组件的临时目录 ${temp} 建不了或写不进（${error.code || error.message}）；请确认这个盘还有空间、文件夹没被设为只读，处理后再点一次「接通」`);
   }
-  return { ...base, ...extra, TEMP: temp, TMP: temp, TMPDIR: temp };
+  // 助手自己会调 welink-cli：隔离 Hub 里换成测试自己的用户目录，平时原样返回。
+  return { ...require('./welink-home').guardEnv(base), ...extra, TEMP: temp, TMP: temp, TMPDIR: temp };
 }
 // Ask the secretary shell for its version against a throwaway MSZ_HOME so the
 // user's data and boot-retry counter stay untouched; the temp dir is always removed.

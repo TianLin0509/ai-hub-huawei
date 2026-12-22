@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { isProxyWarning } = require('./web-session-load-error');
 const { composePrompts, KIND_NAMES, STYLE_NAMES } = require('../core/web-roundtable/hub-prompts');
 
 const VENDOR = path.join(__dirname, '..', 'core', 'web-roundtable', 'lite-vendor');
@@ -46,7 +47,11 @@ function script() {
   return pageScript;
 }
 
-const run = (wc, code) => wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }], true);
+const atGate = wc => isProxyWarning(wc.getURL?.());
+async function run(wc, code) {
+  if (atGate(wc)) throw new Error('公司网络拦截了网页，请先打开原网页放行。');
+  return wc.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }], true);
+}
 const within = (promise, ms, label) => {
   let timer = null;
   return Promise.race([
@@ -57,6 +62,13 @@ const within = (promise, ms, label) => {
 async function ensureScript(wc) {
   const ready = await run(wc, 'typeof __hubLiteShim==="object"&&!!globalThis.__yuanzhuoLite').catch(() => false);
   if (!ready) await run(wc, script());
+}
+async function probeComposer(wc, site, ms = 3500) {
+  if (!wc.executeJavaScriptInIsolatedWorld) return {};
+  return within((async () => {
+    await ensureScript(wc);
+    return run(wc, '__hubLiteShim.probeComposer(' + JSON.stringify(site) + ')');
+  })(), ms, '输入框检查超时').catch(() => ({}));
 }
 async function pageCall(wc, message) {
   await within(ensureScript(wc), 15000, '网页脚本没有就绪，请打开原网页检查加载状态。');
@@ -102,6 +114,8 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
 
   const watching = new Map();
   let timer = null, saveTimer = null, emitTimer = null, disposed = false;
+  // Membership includes existing pages added by the user, regardless of ownership.
+  web.setRoundtableLookup?.(id => !disposed && tables.some(t => t.members.includes(id)));
 
   function save() {
     clearTimeout(saveTimer);
@@ -114,17 +128,27 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   function emit() { clearTimeout(emitTimer); emitTimer = setTimeout(() => onChanged(state()), 80); }
   const changed = () => { save(); emit(); };
 
+  const releaseMember = id => {
+    if (!tables.some(t => t.members.includes(id))) web.cancelWarm?.(id);
+    web.releaseUnusedDocks?.();
+  };
   function memberInfo(id) {
     const item = web.state().items.find(i => i.id === id);
     if (!item) return { id, exists: false, name: '已关闭的网页', site: '', logo: '', title: '', status: 'closed' };
     return {
       id, exists: true, name: item.siteName, site: item.site, logo: item.logo,
       title: item.displayTitle, status: item.status, unread: !!item.unread,
-      engine: item.engine || 'embed', error: item.error || '',
+      engine: item.engine || 'embed', error: item.error || '', ...web.warmInfo?.(id),
     };
   }
   const label = id => memberInfo(id).name;
   function publicTable(t) {
+    const gateState = job => {
+      const gateBlocked = !!job.waitingForSite && job.status === 'preparing' && web.warmInfo?.(job.member)?.warm === 'blocked';
+      return {gateBlocked, gateManualOnly:gateBlocked && !!web.warmInfo?.(job.member)?.gateManualOnly,
+        gateConsent:gateBlocked && web.state().autoPassGate === null,
+        waitingForSite:!!job.waitingForSite && !gateBlocked && job.status === 'preparing'};
+    };
     return {
       ...t,
       memberInfo: t.members.map(memberInfo),
@@ -133,8 +157,11 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         ...r,
         kindName: KIND_NAMES[r.kind] + (r.kind === 'discuss' ? ' · ' + STYLE_NAMES[r.style || 'debate'] : ''),
         jobs: r.jobs.map(j => ({
-          id: j.id, member: j.member, status: j.status, statusText: j.reextracting ? '正在重新提取…' :
+          id: j.id, member: j.member, status: j.status,
+          statusText: watching.get(j.requestId)?.pendingRead?.historyUntil ? '等待网页显示历史消息…' :
+            watching.get(j.requestId)?.pendingRead ? '等待放行后继续读取…' : j.reextracting ? '正在重新提取…' :
             j.status === 'preparing' && j.waitingForSite ? '公司网络拦截，等待放行…' : LABELS[j.status] || j.status,
+          ...gateState(j),
           reextracting: !!j.reextracting, recoveryRequired: !!j.recoveryRequired, allowSelection: !!j.allowSelection,
           text: j.text || '', error: j.error || '', prompt: j.prompt, mode: j.mode || '',
           url: j.url || '', updatedAt: j.updatedAt,
@@ -149,7 +176,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     }));
   }
   function state() {
-    return { ok: true, tables: tables.map(publicTable), candidates: candidates(), supported: SUPPORTED, kinds: KIND_NAMES, styles: STYLE_NAMES };
+    return { ok: true, autoPassGate:web.state().autoPassGate, tables: tables.map(publicTable), candidates: candidates(), supported: SUPPORTED, kinds: KIND_NAMES, styles: STYLE_NAMES };
   }
   const findTable = id => { const t = tables.find(x => x.id === id); if (!t) throw new Error('这个圆桌群聊已不存在'); return t; };
 
@@ -196,14 +223,18 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       updatedAt: t,
       rounds: [],
     };
-    tables.unshift(table);
+    const previous = tables;
+    tables = [table, ...tables];
     if (tables.length > MAX_TABLES) tables = tables.filter((x, i) => i < MAX_TABLES || x.rounds.some(r => r.jobs.some(j => ACTIVE.has(j.status))));
+    for (const old of previous) if (!tables.includes(old)) old.members.forEach(releaseMember);
+    ids.forEach(id => web.prewarm?.(id, emit));
     changed();
     return { ...state(), tableId: table.id };
   }
 
   function update({ tableId, members, sites, captain, captainSite, title } = {}) {
     const table = findTable(tableId);
+    const previous = table.members;
     if (Array.isArray(sites) && sites.length) {
       const uniqueSites = [...new Set(sites.map(s => String(s || '').trim()).filter(Boolean))];
       if (uniqueSites.length < 2 || uniqueSites.length > MAX_MEMBERS) throw new Error(`请保留 2–${MAX_MEMBERS} 位成员。`);
@@ -262,6 +293,13 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     }
     if (title !== undefined) table.title = String(title || '').trim().slice(0, 80);
     table.updatedAt = now();
+    for (const id of previous) if (!table.members.includes(id)) {
+      for (const round of table.rounds) for (const job of round.jobs) {
+        if (job.member === id && job.phase === 'not_sent' && ACTIVE.has(job.status)) void stopJob(job,false);
+      }
+      releaseMember(id);
+    }
+    for (const id of table.members) if (!previous.includes(id)) web.prewarm?.(id, emit);
     changed();
     return state();
   }
@@ -281,6 +319,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       }
     }
     tables = tables.filter(t => t !== table);
+    table.members.forEach(releaseMember);
     changed();
     return state();
   }
@@ -346,7 +385,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     const requestId = job.requestId;
     const cancelled = () => disposed || job.requestId !== requestId || job.status !== 'preparing';
     const observer = job.phase === 'not_sent' && tables.includes(table) ? {
-      cancelled,
+      cancelled, notify:emit,
       onWait() { if (!cancelled()) set(job, { waitingForSite: true }); },
     } : undefined;
     try {
@@ -378,7 +417,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       if (target && ((target.url && target.url !== prep.url) || (target.fresh && !prep.fresh)))
         throw new Error('网页对话已切换，本轮未发送。请回到原对话再试。');
       set(job, { baseline: prep.baseline, url: prep.url, mode: prep.mode || '', status: 'sending', phase: 'attempted' });
-      watching.set(job.requestId, { table, round, job, wc, provider: item.site });
+      watching.set(job.requestId, { table, round, job, wc, provider: item.site, started:now() });
       registered = true;
       ensureTimer();
       await pageCall(wc, { type: 'YZ_SEND', provider: item.site, requestId: job.requestId, prompt: job.prompt, baseline: job.baseline });
@@ -398,9 +437,34 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     }
   }
 
+  function pauseRead(w, options = {}) {
+    if (!atGate(w.wc)) return false;
+    if (!w.pendingRead || w.pendingRead.historyUntil) {
+      const {force,copyAnswer} = w.pendingRead || options;
+      w.pendingRead = {force,copyAnswer};
+      w.readDeadline = (w.manualStarted ?? w.started ?? now()) + 30 * 60000;
+      web.observeReadPage?.(w.job.member,w.wc);
+      emit();
+    }
+    return true;
+  }
   async function poll() {
     const byPage = new Map();
     for (const w of watching.values()) {
+      // Reload loops, unrelated events and a lost final callback must not leave
+      // a manual read pending indefinitely. Keep the last useful text.
+      const elapsed = now() - w.manualStarted;
+      const silent = w.job.status === 'sent' && now() - w.job.updatedAt >= 120000;
+      const timedOut = w.manualStarted != null && (silent || elapsed >= 30 * 60000);
+      if (!w.rereading && !w.polling && (timedOut || (w.readDeadline != null && now() >= w.readDeadline))) {
+        watching.delete(w.job.requestId);
+        w.wc.release?.();
+        set(w.job, {status:'attention', recoveryRequired:true,
+          error:w.manualStarted == null ? '已等待 30 分钟，请打开原网页核对后重新提取。不会重发。' : silent ? '重新提取等了 2 分钟，网页仍未返回本轮回答。请打开原网页核对后再试。不会重发。'
+            : '重新提取已等待 30 分钟，仍未收到完整回答。请打开原网页核对。不会重发。'});
+        web.setAutomation?.(w.job.member,false);
+        continue;
+      }
       if (!byPage.has(w.wc)) byPage.set(w.wc, []);
       byPage.get(w.wc).push(w);
     }
@@ -415,6 +479,15 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         return;
       }
       if (list.some(w => w.polling || w.rereading)) return;
+      if (atGate(wc)) {
+        for (const w of list) pauseRead(w);
+        return;
+      }
+      if (list.some(w=>w.pendingRead)) {
+        if (wc.isLoading?.() || wc.getURL?.()==='about:blank') return;
+        for (const w of list) if (w.pendingRead) void reread(w,w.pendingRead);
+        return;
+      }
       list.forEach(w => { w.polling = true; });
       let events;
       try {
@@ -434,6 +507,7 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       }
       catch (e) {
         for (const w of list) if (watching.get(w.job.requestId) === w) {
+          if (pauseRead(w)) continue;
           watching.delete(w.job.requestId);
           set(w.job, {status:'attention', recoveryRequired:true, error:e.message});
           web.setAutomation?.(w.job.member, false);
@@ -451,6 +525,13 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         if (!w || w.wc !== wc || event.type !== 'YZ_EVENT') continue;
         const job = w.job;
         if ((event.sequence || 0) <= (job.sequence || 0)) continue;
+        if (event.status === 'done' && (typeof event.text !== 'string' || !event.text.trim())) {
+          watching.delete(job.requestId);
+          w.wc.release?.();
+          set(job,{status:'attention', recoveryRequired:true, error:'网页返回的回答为空，请打开原网页核对后重新提取。'});
+          web.setAutomation?.(job.member,false);
+          continue;
+        }
         job.sequence = event.sequence;
         if (event.anchor) job.anchor = event.anchor;
         if (event.url) job.url = event.url;
@@ -473,11 +554,24 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     if (!watching.size) { clearInterval(timer); timer = null; }
   }
   async function reread(w, { force = false, copyAnswer = false } = {}) {
+    if (pauseRead(w,{force,copyAnswer})) return;
     w.rereading = true;
-    const id = w.job.requestId;
+    const id = w.job.requestId, recovery = w.pendingRead;
     try {
+      if (recovery) {
+        const url = w.wc.getURL();
+        if (web.observeReadPage?.(w.job.member,w.wc) === false ||
+            (w.job.url && new URL(url).origin !== new URL(w.job.url).origin))
+          throw new Error('放行后未回到原站点，请打开原网页核对。不会重发。');
+        if (!recovery.historyUntil) {
+          recovery.historyUntil = now() + 15000;
+          emit();
+        }
+        if (recovery.lastError && now() > recovery.historyUntil) throw recovery.lastError;
+      }
       const result = await pageCall(w.wc, { type: 'YZ_REREAD', provider: w.provider, requestId: id, prompt: w.job.prompt, baseline: w.job.baseline, anchor: w.job.anchor, url: w.job.url, force, copyAnswer });
       if (watching.get(id) !== w) return;
+      if (recovery) { delete w.pendingRead; emit(); }
       if (copyAnswer) {
         if (!result.copied) throw new Error('未读到选区，请先在原网页选中回答正文。');
         watching.delete(id);
@@ -489,7 +583,14 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
         w.job.sequence = 0;
       }
     } catch (e) {
-      if (watching.get(id) !== w) return;
+      if (watching.get(id) !== w || pauseRead(w,{force,copyAnswer})) return;
+      // Only a resumed read may be ahead of the site's asynchronous history.
+      // Leave it to the next one-second poll. Stop removes the same watcher.
+      if (recovery && now() < recovery.historyUntil &&
+          (e.code === 'NOT_OWNED' || e.question === '' || /网页里还没有提问/.test(e.message))) {
+        recovery.lastError = e;
+        return;
+      }
       w.wc?.release?.();
       watching.delete(id);
       set(w.job, { status: 'attention', recoveryRequired: true, allowSelection: !!copyAnswer, error: '提取失败，' + e.message });
@@ -517,12 +618,14 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
     job.requestId = id; job.sequence = 0;
     set(job, { status: 'sent', reextracting: true, recoveryRequired: false, error: '' });
     onChanged(state());
-    const pending = Promise.resolve().then(() => web.pageFor(job.member, {}));
+    const pending = Promise.resolve().then(() => web.pageFor(job.member, {}, {
+      readOnly:true, cancelled:()=>disposed || job.requestId !== id || !job.reextracting,
+    }));
     let wc;
     try {
       ({wc} = await within(pending, 55000, '原网页加载超时，请检查网页后重试。'));
       if (disposed || job.requestId !== id || !job.reextracting) { wc.release?.(); return state(); }
-      const w = { table, round, job, wc, provider: item.site };
+      const w = { table, round, job, wc, provider: item.site, manualStarted:now() };
       watching.set(id, w);
       web.setAutomation?.(job.member, true);
       ensureTimer();
@@ -541,6 +644,25 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
       }
       return state();
     }
+  }
+  function retryGate({tableId, jobId} = {}) {
+    const {job} = locate(tableId,jobId);
+    if (job.status !== 'preparing' || job.phase !== 'not_sent' || !job.waitingForSite)
+      throw new Error('本轮已停止等待，请先核对原网页。');
+    web.retryGate(job.member);
+    emit();
+    return state();
+  }
+  function setGatePreference(request) {
+    if (request.jobId) {
+      const {job} = locate(request.tableId,request.jobId);
+      if (job.phase !== 'not_sent' || job.status !== 'preparing' || !job.waitingForSite)
+        throw new Error('本轮已停止等待，请核对原网页。');
+    }
+    // A failed save still changes the current session's preference.
+    try { web.setGatePreference(request); }
+    finally { emit(); }
+    return state();
   }
   function resendJob({ tableId, jobId } = {}) {
     const { table, round, job } = locate(tableId, jobId);
@@ -639,13 +761,15 @@ function createWebRoundtable({ dataDir, web, onChanged = () => {}, now = Date.no
   }
   function dispose() {
     disposed = true;
+    for (const t of tables) for (const id of t.members) web.cancelWarm?.(id);
+    clearTimeout(emitTimer);
     clearInterval(timer); timer = null;
     clearTimeout(saveTimer);
     for (const w of watching.values()) w.wc?.release?.();
     const tmp = file + '.tmp';
     try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, tables }, null, 2), 'utf8'); fs.renameSync(tmp, file); } catch {}
   }
-  return { state, list: state, create, update, remove, ask, previewPrompts, rereadJob, resendJob, stop, skip, accept, dispose, askOne, askStatus, askCollect };
+  return { state, list: state, retryGate, setGatePreference, create, update, remove, ask, previewPrompts, rereadJob, resendJob, stop, skip, accept, dispose, askOne, askStatus, askCollect };
 }
 
 function registerWebRoundtableIpc(ipcMain, { roundtable, getWindow }) {
@@ -658,6 +782,8 @@ function registerWebRoundtableIpc(ipcMain, { roundtable, getWindow }) {
     'web-roundtable:ask': r => roundtable.ask(r),
     'web-roundtable:preview': r => roundtable.previewPrompts(r),
     'web-roundtable:reread': r => roundtable.rereadJob(r),
+    'web-roundtable:gate-retry': r => roundtable.retryGate(r),
+    'web-roundtable:set-gate': r => roundtable.setGatePreference(r),
     'web-roundtable:resend': r => roundtable.resendJob(r),
     'web-roundtable:stop': r => roundtable.stop(r),
     'web-roundtable:skip': r => roundtable.skip(r),
@@ -671,4 +797,4 @@ function registerWebRoundtableIpc(ipcMain, { roundtable, getWindow }) {
   }
 }
 
-module.exports = { createWebRoundtable, registerWebRoundtableIpc, pageCall, ensureScript, SUPPORTED, SHIM, WORLD_ID, LABELS };
+module.exports = { createWebRoundtable, registerWebRoundtableIpc, pageCall, ensureScript, probeComposer, SUPPORTED, SHIM, WORLD_ID, LABELS };

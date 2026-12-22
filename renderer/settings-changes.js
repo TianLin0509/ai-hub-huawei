@@ -90,7 +90,7 @@ function createDraft(document) {
 const instant = new Set([
   'cfg-home-layout', 'cfg-ui-language', 'cfg-ui-zoom', 'cfg-ui-font-family', 'cfg-session-title-font',
   'cfg-boot-splash-frequency', 'cfg-composer-enter', 'cfg-codeagent-quota-placement',
-  'cfg-session-details-usage', 'cfg-skill-market', 'cfg-fail-notice', 'cfg-approval-chime', 'cfg-community-offline',
+  'cfg-session-details-usage', 'cfg-skill-market', 'cfg-roundtable-gate', 'cfg-fail-notice', 'cfg-approval-chime', 'cfg-community-offline',
   'cfg-notify-mode', 'cfg-codeagent-cli-notify', 'cfg-hub-pet-enabled', 'cfg-hub-pet-mode', 'cfg-hub-pet-role',
 ]);
 const resetTargets = { zoomPercent: 'cfg-ui-zoom', uiFont: 'cfg-ui-font-family', sessionTitleFontSize: 'cfg-session-title-font' };

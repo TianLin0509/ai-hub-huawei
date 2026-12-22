@@ -42,6 +42,21 @@
     return fields.length === 1 ? fields[0] : null;
   };
 
+  // Return only flags. Never copy a pre-existing draft to the host.
+  let submitted = false;
+  globalThis.__hubLiteShim.probeComposer = provider => {
+    const c = globalThis.YuanzhuoAdapters[provider];
+    const input = composerInput(c);
+    const draft = !!(input && value(input).trim()) || !!(c.draftAttachment && find(c.draftAttachment));
+    const blocker = pageBlocker(c);
+    if (blocker) return {login:['login','verify'].includes(blocker.kind), draft};
+    if (document.readyState !== 'complete' || !input || disabledInput(input)) return {ready:false, draft};
+    const stop = !!stopControl(c);
+    const unused = !submitted && !draft && !users(c).length && !answers(c).length && !stop;
+    const busy = stop || !!(c.busy && find(c.busy)) || !!find(['[aria-busy="true"]','[data-streaming="true"]']);
+    return {ready:true, unused, draft, busy};
+  };
+
   // Never infer draft ownership from text alone. Lite drops ownDraft before every dispatch.
   // Keep the proof local to this editor, document and conversation, including across async waits.
   let draft = null, edits = 0;
@@ -91,6 +106,7 @@
   send = function (message) {
     const c = globalThis.YuanzhuoAdapters[message.provider];
     if (c && !jobs.has(message.requestId) && normalized(value(composerInput(c)))) throw draftError();
+    submitted = true;
     return native.send(message);
   };
 
@@ -177,8 +193,15 @@
     c.exclude = [base.exclude,reasoning,'[aria-hidden="true"],[hidden],.message-actions,message-actions,button,[role="button"]'].filter(Boolean).join(',');
     if (ownedPair && !exact) {
       const selectors = ['[data-assistant-markdown-root]','[data-message-content]','.markdown','.qk-markdown','.md-box-root','.ds-markdown','[class~="prose"]'];
+      // Gemini may keep its answer shell but replace the Markdown panel with a
+      // structured message-content. A bare shell may still contain only a spinner.
+      if (roles.get(base) === 'gemini') selectors.push('message-content:has(:is(p,pre,table,ul,ol))');
       c.body = selectors.find(s => all(reply,s).some(el => allowed(el))) || '';
-      if (c.body) c.body += ':not(:is(' + reasoning + ') *)';
+      if (c.body) c.body += ':not(:is(' + reasoning + ') *):not([hidden],[aria-hidden="true"])';
+      if (c.body.startsWith('message-content:')) {
+        // Some responses append plain paragraphs immediately after the rich block.
+        c.body += ',:scope > message-content + p:not([class],[role],[hidden],[aria-hidden="true"],[data-role])';
+      }
       // Native shells can contain only a thinking indicator. A supplemental reply
       // may instead be a bare text node: read its container with c.exclude applied.
       if (!c.body && regular && base.body) c.body = base.body;
@@ -195,8 +218,15 @@
   // Only complete from a fresh sample. A quiet interval alone is not enough during generation.
   inspect = function (job, force) {
     if (job.cancelled || !job.dispatched) return;
-    const { reply } = adapt(job);
+    const { last, reply } = adapt(job);
     const c = job.config;
+    // Virtual lists trim older turns. A count change alone cannot establish
+    // ownership. Keep the original node, text hash and URL checks together.
+    if (last && last === job.hubUser && job.anchor && !job.anchor.key &&
+        job.expectedUrl === cleanUrl() && hash(userText(last,c)) === job.anchor.textHash &&
+        c.sampleUsers.length < job.anchor.userCount) {
+      job.anchor.userCount = c.sampleUsers.length;
+    }
     const busy = !!stopControl(c) || !!find(c.busy);
     if (busy) job.idleSince = null;
     else if (job.idleSince == null) {
@@ -213,6 +243,7 @@
       !reply.querySelector('[data-assistant-placeholder-slot]') && !c.pending?.some(s => find([s], reply));
     try { native.inspect(job, true); }
     finally { delete c.sampleUsers; delete c.sampleAnswers; }
+    if (!job.cancelled && job.anchor) job.hubUser = last;
     if (job.cancelled || busy) return;
     if (!job.cancelled && job.hubRetry && !job.lastText && Date.now()-job.startedAt >= 12000) {
       emit(job,'attention','','已重试网页标签、角色和提问原文，仍未读到本轮回答。请在原网页核对并选中回答，点「复制回答进圆桌」。不会重发。');

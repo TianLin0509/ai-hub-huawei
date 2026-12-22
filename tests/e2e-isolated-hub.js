@@ -257,7 +257,7 @@ async function runDriver(i, exe, appDir, stage) {
     const dir = path.join(path.dirname(OUT), 'shots'); fs.mkdirSync(dir, { recursive: true });
     for (const f of shots.slice(-3)) { const to = path.join(dir, `run${i + 1}-${path.basename(f)}`); fs.copyFileSync(f, to); keepShots.push(to); }
   }
-  const run = { i: i + 1, code, ms: Date.now() - t, passed: rep.passed === true, hubVersion: rep.hubVersion || null,
+  const run = { i: i + 1, code, ms: Date.now() - t, passed: code === 0 && rep.passed === true, hubVersion: rep.hubVersion || null,
     checks: (rep.checks || []).map(c => ({ name: c.name, ok: c.ok, ...(c.ok ? {} : { detail: JSON.stringify(c.detail || '').slice(0, 300) }) })),
     error: rep.error || null, errorLogTail: rep.errorLogTail ? rep.errorLogTail.slice(-1500) : (rep.error ? hubLogTail(root) : undefined), realCacUnchanged: rep.realCacUnchanged ?? null, realCacEvents: (rep.realCacEvents || []).length,
     leftoverPids: leftovers.length, shots: keepShots, tail: rep.checks ? undefined : tail.slice(-800),
@@ -316,7 +316,7 @@ const dropLock = () => { try { if (readJson(LOCK).pid === process.pid) fs.rmSync
   let stage = null;
   try {
     if (!flag('--probe-route')) takeLock();
-    if (flag('--probe-route')) { report.route = await probeRoute(); report.ok = true; return; }
+    if (flag('--probe-route')) { report.route = await probeRoute(); report.wrapperOk = true; return; }
     stage = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-iso-')));
     report.stage = stage;
     const { exe, appDir } = await prepareStage(stage);
@@ -327,14 +327,17 @@ const dropLock = () => { try { if (readJson(LOCK).pid === process.pid) fs.rmSync
     const n = report.runs.length;
     report.summary = { runs: n, passed: report.runs.filter(r => r.passed).length,
       perCheck: Object.entries(report.runs.flatMap(r => r.checks).reduce((m, c) => { (m[c.name] = m[c.name] || [0, 0])[c.ok ? 0 : 1]++; return m; }, {})).map(([name, [ok, bad]]) => ({ name, ok, bad })) };
-    report.ok = true;
+    report.wrapperOk = true;
   } catch (e) {
-    report.ok = false; report.error = String(e && e.stack || e).split('\n').slice(0, 3).join(' | ');
+    report.wrapperOk = false; report.error = String(e && e.stack || e).split('\n').slice(0, 3).join(' | ');
   } finally {
     if (stage) report.cleanup.stage = removeOwnDir(stage, 'hubh-iso-');
     dropLock();
+    // Remote callers may see only the compact JSON. Keep both verdicts in sync with the exit code.
+    report.ok = report.wrapperOk && (flag('--probe-route') ||
+      (report.summary.runs > 0 && report.summary.passed === report.summary.runs));
     report.elapsedS = secs(); save();
-    const compact = { tool: report.tool, ok: report.ok, error: report.error, variant: VARIANT, installedVersion: report.installedVersion, testedVersion: report.testedVersion,
+    const compact = { tool: report.tool, ok: report.ok, wrapperOk: report.wrapperOk, error: report.error, variant: VARIANT, installedVersion: report.installedVersion, testedVersion: report.testedVersion,
       rootDiffs: report.rootDiffs, missingDeps: report.missingDeps, claude: report.claude, dsh: report.dsh, guards: report.guards.map(g => `${g.label}:${g.check}:${g.ok}`), passed: report.summary ? `${report.summary.passed}/${report.summary.runs}` : null,
       route: report.route, runs: report.runs.map(r => ({ i: r.i, passed: r.passed, ok: r.checks.filter(c => c.ok).length, n: r.checks.length, s: Math.round(r.ms / 1000), left: r.leftoverPids, ...(r.samples ? { samples: r.samples } : {}) })),
       cleanup: report.cleanup, out: OUT, elapsedS: report.elapsedS };

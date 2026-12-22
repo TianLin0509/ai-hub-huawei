@@ -24,6 +24,8 @@ function nativeTerminal(opts, env = process.env, config = require('./codeagent-c
     if (/^(AI_HUB_|CLAUDE_HUB_|HUB_|ELECTRON_RUN_AS_NODE$)/i.test(key) ||
         (key.toUpperCase() === variable.toUpperCase() && dirSource === 'ignored-inherited-env')) delete clean[key];
   }
+  // 原生终端用这份独立环境，不经 createSession 的汇合点：公司版、npm 配了代理时同样补 npm_config_noproxy（2026-12-22）
+  try { require('./company-network-env').applySessionNpmNoProxy(clean); } catch { /* 补不上照常开终端 */ }
   return {
     kind: 'powershell',
     opts: {

@@ -141,7 +141,7 @@ async function main() {
       CLAUDE_HUB_HOME_DIR: home, CLAUDE_HUB_E2E_FAKE_HOME: '1',
       [pathKey]: [path.dirname(process.execPath), system, path.join(system, 'WindowsPowerShell', 'v1.0')].join(';'),
       AI_HUB_CODEAGENT_COMMAND: writeStandIn(root, promptLog), AI_HUB_CODEAGENT_CONFIG_DIR: caDir,
-      CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
+      CLAUDE_HUB_WELINK_CLI: path.join(__dirname, 'fixtures', 'welink-cli-standin.js'), CODEX_HOME: '', CLAUDE_CONFIG_DIR: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '',
     });
   }
 
@@ -192,9 +192,10 @@ async function main() {
     await until(visible(rtRow), '侧栏出现预置的圆桌', 20000);
     await click(`[data-wrt-open="${fixture.tableId}"]`, '侧栏里的圆桌');
     const btn = '[data-wrt="handoff-codeagent"]';
+    await click('[data-wrt="toggle-menu"]', '圆桌右上角更多');
     await until(`(()=>{const b=document.querySelector(${j(btn)});return !!b&&b.getBoundingClientRect().width>0})()`, '本轮「交给 CodeAgent」按钮', 20000);
     const page = await c.eval(`(()=>{const q=document.querySelector('.wrt-question');const b=document.querySelector(${j(btn)});
-      return {question:q?q.textContent.trim():'',button:b.textContent.trim(),meta:(document.querySelector('.wrt-meta-row')||{}).textContent||''}})()`);
+      return {question:q?q.textContent.trim():'',button:b.textContent.trim(),meta:(document.querySelector('.wrt-bar .wrt-menu')||{}).textContent||''}})()`);
     check('圆桌页显示本轮问题与「交给 CodeAgent」按钮', page.question.includes('如何评估 MU-MIMO 调度的增益') && page.button === '交给 CodeAgent' && /复制整轮/.test(page.meta), page);
     const webTargets = await hubTargets(hub);
     check('打开圆桌没有去加载成员网页（不连真实网站）', !webTargets.some(u => /deepseek\.com|kimi\.com/.test(u)), webTargets);
@@ -267,7 +268,7 @@ async function main() {
     await until(`document.querySelector('${pane} .wrt-question')?.getBoundingClientRect().width>0`, '圆桌挂到右屏');
     const split = await c.eval(`(()=>{const p=document.querySelector('${pane}'),r=p.getBoundingClientRect(),b=s=>p.querySelector(s).getBoundingClientRect();
       const over=['.wrt-bar','.wrt-reading-scroll','.wrt-actions','.wrt-composer'].filter(s=>{const e=p.querySelector(s);return e.scrollWidth>e.clientWidth+1||b(s).right>r.right+1});
-      return {width:Math.round(r.width),over,oneRow:Math.abs(b('[data-wrt="submit-round"]').top-b('.wrt-actions .wrt-seg').top)<12,composer:Math.round(b('.wrt-composer').height),height:Math.round(r.height),bottom:b('.wrt-composer').bottom<=r.bottom+1,main:document.querySelector('#web-roundtable-panel').hidden}})()`);
+      return {width:Math.round(r.width),over,oneRow:Math.abs(b('[data-wrt="submit-round"]').top-b('.wrt-actions .wrt-mode-btn').top)<12,composer:Math.round(b('.wrt-composer').height),height:Math.round(r.height),bottom:b('.wrt-composer').bottom<=r.bottom+1,main:document.querySelector('#web-roundtable-panel').hidden}})()`);
     check('右分屏窄宽：没有横向溢出，输入框完整露出', split.width < 760 && split.oneRow && !split.over.length && split.bottom && split.composer / split.height < 0.3 && split.main, split);
     await shot('4b-split');
     await click(`${pane} [data-wrt="fullscreen"]`, '分屏圆桌全屏');

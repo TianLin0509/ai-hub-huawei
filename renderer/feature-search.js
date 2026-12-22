@@ -125,6 +125,7 @@ function availability(document, window, item) {
   if (first?.click === '#options-settings') {
     const selector = item.steps.find(s => s.highlight)?.highlight;
     // Ctrl+K 在设置关闭时也会搜。市场开关按版本显隐，直接看开关自己的容器。
+    if (selector === '#cfg-roundtable-gate' && document.getElementById?.('cfg-roundtable-gate-field')?.hidden !== false) return null;
     if (selector === '#cfg-skill-market' && document.getElementById?.('cfg-skill-market-field')?.hidden !== false) return null;
     // 决策 7-A（Codex P1-9）：只对公司版过滤「服务器监控」搜索结果；非公司版不得因设置停在别的页签（display:none）误判为被裁掉。
     const isServerMonitor = (typeof selector === 'string' && selector.startsWith('#cfg-aliyun-'))

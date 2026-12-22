@@ -10,6 +10,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { destinationError, loadError, isProxyWarning } = require('./web-session-load-error');
+const { AUTO_PASS_GATE, allowedGate, portalTarget, dispatchGateMouse, runGate } = require('../core/web-roundtable/site-gate');
+const { probeComposer } = require('./web-page-agent');
 const googleLoginLib = require('./web-google-login');
 
 const SITES = Object.freeze({
@@ -59,7 +61,9 @@ const PROBE = `(()=>{const vis=e=>!!e&&e.getClientRects().length>0;
  return {generating:stop,challenge,title:document.title||'',url:location.href};})()`;
 
 function siteUrl(key, env = process.env) {
-  return env.CLAUDE_HUB_DATA_DIR && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.HUB_WEB_SESSIONS_FIXTURE_URL || '') ? env.HUB_WEB_SESSIONS_FIXTURE_URL + '?site=' + key : SITES[key].url;
+  // 测试用假网页，只认本机；写 {site}.localhost 时每家一个地址，和真实网站一样互不同源。
+  const fixture = env.CLAUDE_HUB_DATA_DIR ? env.HUB_WEB_SESSIONS_FIXTURE_URL || '' : '';
+  return /^http:\/\/(127\.0\.0\.1|\{site\}\.localhost):\d+\//.test(fixture) ? fixture.replace('{site}', key) + '?site=' + key : SITES[key].url;
 }
 
 const SLOGAN = /^(Chat, Work, Create|阿里\s*AI\s*助手|字节跳动旗下|探索未至之境|Meet Gemini|Google Gemini|Kimi\s*-\s*会推理|智谱清言\s*-|MiniMax Agent)|AI\s*(智能)?助手$/i;
@@ -69,6 +73,13 @@ const PLACEHOLDER_TITLE = /^[\w.-]+(:\d+)?_\/\S*$|^(https?:\/\/)?[a-z0-9-]+(\.[a
 
 function isLoginPage(url) {
   try { const u = new URL(url); return AUTH_HOST.test(u.hostname) || LOGIN_PATH.test(u.pathname); } catch { return false; }
+}
+
+// 认领网页时用：GitHub 既是登录入口也是普通网站，只有它的登录、授权页才算。
+function isSignInPage(url) {
+  if (!isLoginPage(url)) return false;
+  const u = new URL(url);
+  return !/(^|\.)github\.com$/i.test(u.hostname) || /^\/(login|sessions?)(\/|$)/i.test(u.pathname);
 }
 
 function cleanTitle(raw, site) {
@@ -109,7 +120,7 @@ function handoffPage(siteName, text) {
 <p style="margin:0">${esc(text)}</p></div></body>`);
 }
 
-function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow, session, shell, Menu, clipboard, app, getProxy = () => '', onChanged = () => {}, now = Date.now, logger = console,
+function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow, session, shell, Menu, clipboard, app, getProxy = () => '', gateBudget = null, onChanged = () => {}, now = Date.now, logger = console,
   googleLogin = null, env = process.env, createDock = null, getIdleMs = () => IDLE_MS, getBackgroundProbeMs = () => 0 }) {
   const login = googleLogin || googleLoginLib.createGoogleLogin({
     dataDir, getProxy,
@@ -121,11 +132,15 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   const file = path.join(dataDir, 'web-sessions.json');
   const migrationFile = path.join(dataDir, 'web-cookie-migrated.json');
   let items = [];
-  let settings = { dockEnabled: false };
+  const preferences = saved => ({
+    dockEnabled: !!saved?.dockEnabled,
+    autoPassGate: typeof saved?.autoPassGate === 'boolean' ? saved.autoPassGate : AUTO_PASS_GATE,
+  });
+  let settings = preferences();
   try {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (saved?.settings && typeof saved.settings === 'object') {
-      settings = { dockEnabled: !!saved.settings.dockEnabled };
+      settings = preferences(saved.settings);
     }
     if (Array.isArray(saved?.items)) items = saved.items.filter(i => i && typeof i.id === 'string' && SITES[i.site] && IDENTITIES[i.identity || 'main']);
     for (const i of items) {
@@ -170,7 +185,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   let dock = null;
   function dockApi() {
     if (!dock && dockAvailable) {
-      dock = createDock({ dataDir, getWindow, logger, env, now, getLaunchArgs: dockLaunchArgs, onClosed: dockClosed, onTitle: dockTitle, onUrl: dockUrl });
+      dock = createDock({ dataDir, getWindow, logger, env, now, getLaunchArgs: dockLaunchArgs, onClosed: dockClosed, onTitle: dockTitle, onUrl: dockUrl, onLoaded: dockLoaded, canReleasePage, isLoginPage: isSignInPage, isMember: id => isRoundtableMember(id) });
     }
     return dock;
   }
@@ -184,6 +199,10 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
 
   // 不在启动时自动调 csc.exe 编译未签名 exe；仅在用户第一次真正启用并打开停靠浏览器时由 startHelper 按需编译。
   const live = new Map();
+  let isRoundtableMember = () => false;
+  function setRoundtableLookup(lookup) { isRoundtableMember = lookup; }
+  // 圆桌关了或换了成员：没有圆桌在用的停靠浏览器尽快收掉临时调试端口。
+  function releaseUnusedDocks() { dock?.releaseUnused?.(); }
 
   const ownerFile = path.join(dataDir, 'web-sessions-owner.json');
   let owned = false;
@@ -216,7 +235,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (owned) return;
     try {
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (saved?.settings && typeof saved.settings === 'object') settings = { dockEnabled: !!saved.settings.dockEnabled };
+      if (saved?.settings && typeof saved.settings === 'object') settings = preferences(saved.settings);
       if (Array.isArray(saved?.items)) items = saved.items.filter(i => i && typeof i.id === 'string' && SITES[i.site] && IDENTITIES[i.identity || 'main']);
     } catch {}
   }
@@ -239,13 +258,18 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   let attachedTo = null, timer = null, emitTimer = null, disposed = false, lastBackgroundProbeAt = 0;
 
   function persist() {
-    if (!owned) return;
+    if (!owned) return false;
     const tmp = file + '.' + crypto.randomUUID() + '.tmp';
     try {
       fs.mkdirSync(dataDir, { recursive: true });
       fs.writeFileSync(tmp, JSON.stringify({ version: 1, settings, items }, null, 2), 'utf8');
       fs.renameSync(tmp, file);
-    } catch (e) { try { fs.unlinkSync(tmp); } catch {} logger.warn('[web-sessions] 保存失败：', e.message); }
+      return true;
+    } catch (e) {
+      try { fs.unlinkSync(tmp); } catch {}
+      logger.warn('[web-sessions] 保存失败：', e.message);
+      return false;
+    }
   }
   const find = id => items.find(i => i.id === id);
   function publicItem(item) {
@@ -281,7 +305,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return {
       ok: true,
       owner: { self: owned, otherPid: other?.pid || null },
-      dockAvailable,
+      dockAvailable, autoPassGate:gateBudget ? settings.autoPassGate : undefined,
       dockEnabled: !!settings.dockEnabled || dockedSet.size > 0,
       items: items.map(publicItem),
       shownId: primaryShownId(),
@@ -562,6 +586,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       wc.setUserAgent(browserUserAgent(app?.userAgentFallback || ses.getUserAgent?.() || ''));
     }
     wc.setWindowOpenHandler(({ url, features }) => {
+      if (background && !isShownAnywhere(item.id)) return { action: 'deny' };
       let host = '';
       try { const u = new URL(url); if (!['https:', 'http:'].includes(u.protocol)) return { action: 'deny' }; host = u.hostname; } catch { return { action: 'deny' }; }
       if (dockAvailable && login.isSignInUrl(url) && (site.google || googleLoginLib.redirectTarget(url))) {
@@ -591,7 +616,11 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       return !message;
     };
     wc.on('did-start-loading', () => { l.phase = 'loading'; l.error = ''; emit(); });
-    wc.on('did-stop-loading', () => { if (l.phase !== 'error' && checkDestination(wc.getURL())) l.phase = 'ready'; emit(); });
+    wc.on('did-stop-loading', () => {
+      if (l.phase !== 'error' && checkDestination(wc.getURL())) l.phase = 'ready';
+      if (live.get(item.id) === l) observeGate(item,l,wc);
+      emit();
+    });
     wc.on('did-fail-load', (_e, code, description, _url, isMainFrame) => {
       if (isMainFrame) fail(code, description);
     });
@@ -602,6 +631,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (t && t !== item.title) { item.title = t; persist(); emit(); }
     });
     const navigated = url => {
+      if (!isProxyWarning(url)) l.unrelated = !sameOrigin(url,item.site) || isLoginPage(url);
       if (!checkDestination(url)) return;
       l.error = ''; l.phase = 'loading'; remember(item, url); emit();
     };
@@ -616,7 +646,11 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       wc.on('will-navigate', (e, legacyUrl) => viaChrome(e, e?.url || legacyUrl, e?.isMainFrame));
       wc.on('will-redirect', (e, legacyUrl, _inPlace, legacyMain) => viaChrome(e, e?.url || legacyUrl, e?.isMainFrame ?? legacyMain));
     }
-    l.load = url => wc.loadURL(url).catch(e => fail(e.code ?? e.errno, e.message));
+    l.load = url => {
+      l.unrelated = !sameOrigin(url,item.site) || isLoginPage(url);
+      l.intended = url;
+      return wc.loadURL(url).catch(e => fail(e.code ?? e.errno, e.message));
+    };
     const load = () => l.load(item.url || siteUrl(item.site, env));
     const runInitialLoad = () => {
       if (wc.isDestroyed()) return;
@@ -652,6 +686,8 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (!['https:', 'http:'].includes(u.protocol)) return;
       if (LOGIN_PATH.test(u.pathname) || AUTH_HOST.test(u.hostname) || destinationError(item.site, siteUrl(item.site, env), url)) return;
     } catch { return; }
+    const l = live.get(item.id);
+    if (l) l.intended = url;
     if (item.url !== url) { item.url = url; persist(); }
   }
 
@@ -687,11 +723,13 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     l.opening = (l.opening || 0) + 1;
     const base = siteUrl(item.site, env);
     const targetUrl = resolveDockTargetUrl(item, forceHome);
+    l.intended = targetUrl;
     if (forceHome && item.url !== base) { item.url = base; persist(); }
     emit();
     const slotInfo = slotOfId(item.id);
     const p = (async () => {
       await ensureDockProfileCookies(item);
+      if (disposed || live.get(item.id) !== l) throw new Error('网页已关闭');
       let siteOrigin = '';
       try { siteOrigin = new URL(base).origin; } catch {}
       return dockApi().open(item.id, {
@@ -703,6 +741,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         css: slotInfo?.bounds || null,
         zoom: zoomOf(),
         background: background && !isShownAnywhere(item.id),
+        enableCdp: background && warming.has(item.id),
       });
     })().then(r => {
       l.opening--;
@@ -744,9 +783,44 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!item || !url) return;
     remember(item, url);
   }
+  async function canReleasePage(id,wc) {
+    const item = find(id), url = wc.getURL();
+    if (!item || automated.has(id) || isLoginPage(url) || isProxyWarning(url) || !sameOrigin(url,item.site)) return false;
+    const info = await probeComposer(wc,item.site);
+    return info?.ready === true && info.draft === false && info.busy === false && !info.login && !automated.has(id);
+  }
+  function dockLoaded(id) {
+    const l = live.get(id), gate = l?.gate;
+    if (!gate || gate.returned || gate.wc.isDestroyed() || gate.wc.isLoading()) return;
+    if (!isProxyWarning(gate.wc.getURL())) observeGate(find(id),l,gate.wc);
+  }
   function dockTitle(id, raw, { initial = false } = {}) {
     const item = find(id);
     if (!item) return;
+    const dockLive = live.get(id);
+    const warning = /^HIS Proxy Notification(?:$| - )/.test(raw || '');
+    if (dockLive) {
+      dockLive.manualGate = warning && !dockApi().state?.(id)?.debugPort;
+      warming.get(id)?.notify();
+    }
+    if (warning) {
+      const l = dockLive;
+      // A normal browser profile has no debugging endpoint. Never restart it for a gate.
+      if (l && isRoundtableMember(id) && !warming.has(id) && !automated.has(id) && !l.directGate && gateBudget && settings.autoPassGate &&
+          dockApi().state?.(id)?.debugPort) {
+        l.directGate = true;
+        void dockApi().cdpPageFor(id,{siteUrl:siteUrl(item.site,env),existingOnly:true}).then(async wc => {
+          try {
+            if (live.get(id) !== l) return;
+            observeGate(item,l,wc);
+            while (!disposed && live.get(id) === l && l.gate?.running && !wc.isDestroyed())
+              await new Promise(r=>setTimeout(r,500));
+            if (live.get(id) === l && !wc.isDestroyed()) observeGate(item,l,wc);
+          } finally { wc.release(); }
+        }).catch(()=>{}).finally(()=>{l.directGate=false;});
+      }
+      return;
+    }
     const t = cleanTitle(raw, SITES[item.site]);
     if (t && t !== item.title) {
       const prevTitle = item.title;
@@ -922,6 +996,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return state();
   }
   function suspend(id, reason = 'manual') {
+    forgetWarm(id);
     const l = live.get(id);
     if (!l) return state();
     for (const s of slots.values()) if (s.id === id) s.id = null;
@@ -1013,7 +1088,253 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return state();
   }
 
-  async function pageFor(id, { fresh = false, url = '' } = {}, beforeSend) {
+  // 没有传入点击额度（这个版本不带自动放行）：设置不出现、不自动点，被拦时照样提示去原网页放行。
+  function setGatePreference({autoPassGate} = {}) {
+    assertOwner();
+    if (!gateBudget) throw new Error('这个版本没有自动放行，请打开原网页手动放行。');
+    if (typeof autoPassGate !== 'boolean') throw new Error('请指定是否自动放行');
+    settings.autoPassGate = autoPassGate;
+    for (const [id,l] of live) {
+      const gate = l.gate;
+      if (!gate || gate.returned) continue;
+      if (!autoPassGate) {
+        gate.cancelled = true;
+        gate.resumeRequested = false;
+      } else if (isRoundtableMember(id) && gate.tries < 3) {
+        if (gate.wc.isDestroyed()) {
+          const task = warming.get(id);
+          if (task?.page?.isDestroyed() || (task?.status === 'gate' && !task.page)) forgetWarm(id);
+          prewarm(id, task?.notify || l.gateNotify || emit);
+        } else if (gate.wc.getURL() === gate.url) {
+          // Finish an interrupted mouse transaction before starting another.
+          if (gate.running) gate.resumeRequested = !!gate.cancelled;
+          else observeGate(find(id),l,gate.wc,{resume:true});
+        }
+      }
+    }
+    const saved = persist();
+    emit();
+    if (!saved) throw new Error(autoPassGate
+      ? '这次已开启，但没能保存，重启后要重新打开'
+      : '已停止自动放行，但没能保存，重启后可能恢复，请再点一次');
+  }
+  async function withGateDebugger(wc, action) {
+    const dbg = wc.debugger;
+    const attached = dbg.isAttached();
+    if (!attached) dbg.attach('1.3');
+    try { return await action(dbg); }
+    finally { if (!attached && dbg.isAttached()) dbg.detach(); }
+  }
+  function evaluateGate(wc, code) {
+    if (wc.evaluateGate) return wc.evaluateGate(code);
+    if (!wc.debugger) return wc.executeJavaScript(code, false);
+    return withGateDebugger(wc, async dbg => {
+      const result = await dbg.sendCommand('Runtime.evaluate', {expression:code, includeCommandLineAPI:true, returnByValue:true});
+      return result.result?.value;
+    });
+  }
+  function dispatchMouse(wc, point, stillHere, checkHover) {
+    if (wc.sendGateMouse) return dispatchGateMouse(params=>wc.sendGateMouse(params),point,stillHere,checkHover);
+    return withGateDebugger(wc, dbg =>
+      dispatchGateMouse(params=>dbg.sendCommand('Input.dispatchMouseEvent',params),point,stillHere,checkHover));
+  }
+  function observeGate(item,l,wc,{one=false,resume=false}={}) {
+    if (!item || !isRoundtableMember(item.id)) return;
+    const url = wc.getURL();
+    const id = item.id, home = siteUrl(item.site,env);
+    const notify = () => { if (!disposed) { (warming.get(id)?.notify || l.gateNotify)?.(); emit(); } };
+    if (!isProxyWarning(url)) {
+      if (l.gate && !l.gate.returned && url && url !== 'about:blank') {
+        l.gate.returned = true;
+        const task = warming.get(id);
+        if (task?.status === 'gate' && !sameOrigin(url,item.site)) task.status = isLoginPage(url) ? 'login' : 'error';
+        if (task?.status === 'gate') {
+          task.status = 'loading';
+          void probeComposer(wc,item.site).then(info => {
+            if (warming.get(id) !== task || wc.isDestroyed() || wc.getURL() !== url) return;
+            task.status = info?.ready ? 'ready' : info?.login ? 'login' : 'error';
+            if (info?.ready) logger.log?.('[web-roundtable] warm', {site:item.site, readyMs:now()-task.started, result:task.status});
+            notify();
+          });
+        }
+        notify();
+      }
+      return;
+    }
+    const prior = l.gate?.url === url && !l.gate.returned ? l.gate : null;
+    if (prior && !one && !resume && !prior.wc.isDestroyed()) return;
+    if (l.gate && !l.gate.returned && l.gate.url !== url) {
+      // A redirect inside the warning portal is not a new visit.
+      l.gate.cancelled = true;
+      notify();
+      return;
+    }
+    const allowed = allowedGate(url,item.site,home);
+    const original = allowed && portalTarget(new URL(url));
+    // A replacement handle belongs to the same visit. Keep its destination and click count.
+    const gate = l.gate = prior?.wc === wc ? prior : {
+      url, tries:prior?.tries || 0, expected:prior?.expected || original?.href || l.intended || item.url || home, wc,
+    };
+    if (!gateBudget || !settings.autoPassGate || l.unrelated || !allowed || gate.tries >= 3) return;
+    gate.cancelled = false;
+    gate.resumeRequested = false;
+    gate.running = true;
+    const active = () => !disposed && settings.autoPassGate && isRoundtableMember(id) && live.get(id) === l && l.gate === gate &&
+      !gate.cancelled && !gate.returned && !wc.isDestroyed();
+    void runGate({state:gate, site:item.site, home, one, active, budget:gateBudget, current:()=>wc.getURL(), notify,
+      dispatchMouse:(point,stillHere,checkHover)=>dispatchMouse(wc,point,stillHere,checkHover),
+      evaluate:code=>evaluateGate(wc,code)}).catch(()=>{}).finally(()=>{
+      gate.running = false;
+      if (gate.resumeRequested && !disposed && settings.autoPassGate && live.get(id) === l &&
+          l.gate === gate && !gate.returned && !wc.isDestroyed() && wc.getURL() === gate.url) {
+        observeGate(item,l,wc,{resume:true});
+      }
+      if (active() && !wc.isLoading() && !isProxyWarning(wc.getURL())) observeGate(item,l,wc);
+      logger.log?.('[web-sessions] gate',{site:item.site, clicks:gate.tries,
+        result:gate.returned && !wc.isDestroyed() && wc.getURL() === gate.expected ? 'returned' : active() ? 'blocked' : 'stopped'});
+      notify();
+    });
+  }
+  function retryGate(id) {
+    const l=live.get(id), gate=l?.gate, item=find(id);
+    if (l?.manualGate) throw new Error('浏览器没有启用圆桌通道，请打开原网页手动放行。');
+    if (!gateBudget) throw new Error('这个版本没有自动放行，请打开原网页手动放行。');
+    if (!settings.autoPassGate) throw new Error('自动放行已关闭，请在原网页手动放行。');
+    if (!gate || !item || !isRoundtableMember(id) || gate.returned || gate.wc.isDestroyed() || gate.wc.getURL() !== gate.url ||
+        l.unrelated || !allowedGate(gate.url,item.site,siteUrl(item.site,env)))
+      throw new Error('无法确认当前放行页，请打开原网页查看。');
+    if (!gateBudget.check().ok) throw new Error('点得太频繁，先等一分钟，或打开网页手动放行');
+    if (gate.running) throw new Error('正在等待放行结果，请稍候。');
+    if (gate.tries >= 3) throw new Error('已尝试 3 次，请打开原网页手动放行。');
+    observeGate(item,l,gate.wc,{one:true});
+  }
+
+  const warming = new Map();
+  let activeLoads = 0;
+  function prewarm(id, notify) {
+    if (disposed || warming.has(id) || !find(id)) return;
+    const task = { id, notify, status:'queued', started:now(), borrowed:live.has(id) };
+    task.done = new Promise(resolve => { task.finish = resolve; });
+    warming.set(id, task);
+    queueMicrotask(pumpWarm);
+  }
+  function warmInfo(id) {
+    const task = warming.get(id);
+    const gate = live.get(id)?.gate;
+    if (live.get(id)?.manualGate) return {warm:'blocked',gateTries:0,gateManualOnly:true};
+    const warm = gate && !gate.returned ? (gate.running && !gate.cancelled ? 'gate' : 'blocked') : task?.status || '';
+    return { warm, gateTries:gate?.tries || 0 };
+  }
+  function forgetWarm(id) {
+    const task = warming.get(id);
+    if (!task) return;
+    warming.delete(id);
+    const l = live.get(id);
+    if (task.page && l?.gate?.wc === task.page && !l.gate.returned) {
+      l.gate.cancelled = true;
+      l.gateNotify = task.notify;
+    }
+    clearTimeout(task.expiry);
+    task.page?.release?.();
+    task.finish();
+  }
+  function cancelWarm(id) {
+    if (live.get(id)?.gate) live.get(id).gate.cancelled = true;
+    const task = warming.get(id);
+    forgetWarm(id);
+    if (task && !task.borrowed && !isShownAnywhere(id) && !automated.has(id) && task.status === 'loading') suspend(id);
+  }
+  function pumpWarm() {
+    for (const task of warming.values()) {
+      if (disposed || activeLoads >= 3) break;
+      if (task.status !== 'queued') continue;
+      activeLoads++;
+      task.status = 'loading';
+      task.notify();
+      void runWarm(task).finally(() => {
+        task.finish();
+        activeLoads--;
+        pumpWarm();
+      });
+    }
+  }
+  async function runWarm(task) {
+    const {id, started} = task;
+    const item = find(id);
+    const cancelled = () => disposed || warming.get(id) !== task;
+    let wc, loadedMs, readyMs, failed;
+    try {
+      ({wc} = await pageFor(id, {warm:true}, {cancelled, warm:true}));
+      loadedMs = now() - started;
+      const deadline = Date.now() + 9000;
+      let missEnd = 0;   // 连续探空从第一次算起最多 4 秒，中间探到过就重新算
+      while (!cancelled() && !wc.isDestroyed()) {
+        if (isProxyWarning(wc.getURL())) { task.status = 'gate'; break; }
+        if (isLoginPage(wc.getURL())) { task.status = 'login'; break; }
+        if (!sameOrigin(wc.getURL(), item.site)) break;
+        const asked = Date.now();
+        const info = await probeComposer(wc, item.site, missEnd ? Math.max(250, Math.min(3500, missEnd - asked)) : 3500);
+        if (info?.ready) { task.status = 'ready'; readyMs = now() - started; break; }
+        if (info?.login) { task.status = 'login'; break; }
+        // 网页还在跳转时探测会落空（回来是空的）：再试，不凭一次就判打不开。
+        const missed = !!wc.executeJavaScriptInIsolatedWorld && info && !Object.keys(info).length;
+        missEnd = missed ? missEnd || asked + 4000 : 0;
+        if (Date.now() >= (missed ? Math.min(missEnd - 250, deadline) : deadline) || (info?.ready !== false && !missed)) {
+          failed = info?.ready === false ? '输入框一直没出来' : missed ? '探不到网页内容' : '网页没有说明输入框状态';
+          break;
+        }
+        await new Promise(r => setTimeout(r,250));
+      }
+      if (task.status === 'loading') { task.status = 'error'; failed ||= wc.isDestroyed() ? '网页已关闭' : '网页跳到了别处'; }
+      // A dock lease keeps the preloaded document alive until the first question.
+      if (wc.release && !cancelled()) {
+        task.page = wc;
+        const expire = () => {
+          if (cancelled() || task.page !== wc) return;
+          const l = live.get(id);
+          const passing = l?.gate?.wc === wc && l.gate.running && !l.gate.cancelled && !l.gate.returned;
+          if (!wc.isDestroyed() && (passing || isShownAnywhere(id) || l?.popped || wc.profileInUse?.())) {
+            task.expiry = setTimeout(expire, 120000);
+            task.expiry.unref?.();
+            return;
+          }
+          forgetWarm(id);
+        };
+        task.expiry = setTimeout(expire, 120000);
+        task.expiry.unref?.();
+      }
+    } catch (e) {
+      failed = e.message;
+      task.status = live.get(id)?.gate ? 'gate' : 'error';
+    } finally {
+      if (wc && task.page !== wc) wc.release?.();
+      if (!cancelled()) {
+        logger.log?.('[web-roundtable] warm', {site:item?.site, loadedMs, readyMs, result:task.status, ...(failed ? {reason:failed} : {})});
+        task.notify();
+      }
+    }
+  }
+  async function reusable(wc, item, afterGate) {
+    const home = siteUrl(item.site, env);
+    const current = wc.getURL();
+    if (!sameOrigin(current,item.site) || wc.isLoading()) return false;
+    const info = await probeComposer(wc,item.site);
+    if (info?.draft) throw Object.assign(new Error('原网页输入框已有内容，无法确认是圆桌留下的。已保留草稿，本轮未发送。请打开原网页处理后再试。'),
+      {code:'PAGE_DRAFT',notSent:true});
+    if (afterGate && !info?.ready)
+      throw new Error('放行后无法核对输入框，本轮未发送。请打开原网页检查。');
+    if (current !== wc.getURL() || wc.isLoading())
+      throw new Error('核对输入框时网页已变化，本轮未发送。请打开原网页检查。');
+    return current === home && info?.unused === true && info.ready === true;
+  }
+
+  async function pageFor(id, { fresh = false, url = '', warm = false } = {}, beforeSend) {
+    const task = !warm && warming.get(id);
+    if (task) {
+      await task.done;
+      if (disposed || warming.get(id) !== task || beforeSend?.cancelled()) throw new Error('已停止');
+      if (task.status === 'error' && live.get(id)?.phase === 'error' && !isShownAnywhere(id)) suspend(id);
+    }
     const item = find(id);
     if (!item) throw new Error('这个网页会话已不存在');
     if (engineOf(item) === 'dock') {
@@ -1024,61 +1345,101 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       emit();
       const t0 = Date.now();
       while (l.dockState === 'launching' && Date.now() - t0 < 45000) {
+        if (beforeSend?.cancelled()) throw new Error('已停止');
         await new Promise(r => setTimeout(r, 250));
       }
       if (l.dockState === 'failed') throw new Error(l.error || '真浏览器未能打开网页');
       if (!isShownAnywhere(id)) dockApi().placeOffscreen?.(id);
-      const wc = await dockApi().cdpPageFor(id, { siteUrl: siteUrl(item.site, env) });
-      try {
-        const target = fresh ? siteUrl(item.site, env) : url && sameOrigin(url, item.site) && url !== wc.getURL() ? url : '';
-        if (target) {
-          await wc.loadURL(target);
-          await new Promise(r => setTimeout(r, 1200));
+      if (beforeSend?.cancelled()) throw new Error('已停止');
+      if (l.manualGate) {
+        if (warm || !beforeSend || beforeSend.readOnly) throw new Error('请在原网页手动放行。');
+        beforeSend.onWait();
+        const deadline = Date.now() + 180000;
+        while (l.manualGate && live.get(id) === l && Date.now() < deadline) {
+          if (beforeSend.cancelled()) throw new Error('已停止');
+          await new Promise(r=>setTimeout(r,500));
         }
-        return { wc, item };
+        if (l.manualGate) throw new Error('等了 3 分钟仍未放行，本轮未发送。请打开原网页核对。');
+        throw new Error('浏览器未启用圆桌通道，无法核对放行后的草稿，本轮未发送。请在原网页手动提问。');
+      }
+      const cached = task?.page;
+      if (cached) { clearTimeout(task.expiry); task.page = null; }
+      const wc = cached && !cached.isDestroyed() ? cached : await dockApi().cdpPageFor(id, {
+        siteUrl: siteUrl(item.site, env), existingOnly:warm, cancelled: () => !!beforeSend?.cancelled?.(),
+      });
+      if (cached && cached !== wc) cached.release();
+      try {
+        return await preparePage(item,l,wc,{fresh,url},beforeSend);
       } catch (e) {
         wc.release?.();
         throw e;
       }
     }
-    const home = siteUrl(item.site, env);
-    const expected = fresh ? home : url || item.url || home;
-    const l = wake(item);
+    const l = wake(item, {background:warm});
     mount(id, l);
     ensureTimer();
     item.lastActiveAt = now();
     emit();
-    const wc = l.view.webContents;
-    // Once the original page returns, never navigate it again. A draft may now be present.
+    return preparePage(item,l,l.view.webContents,{fresh,url},beforeSend);
+  }
+  async function preparePage(item,l,wc,{fresh,url},beforeSend) {
+    const home = siteUrl(item.site,env);
+    const expected = fresh ? home : url || (l.gate && !l.gate.checked ? l.gate.expected : item.url) || home;
+    // Only a completed, earlier visit may be left for an explicitly requested new chat.
+    // A dock can already be back on the site before settle first observes the return.
+    const previous = fresh && l.gate && !l.gate.checked && !wc.isLoading() &&
+      sameOrigin(wc.getURL(),item.site) ? l.gate : null;
     const restored = () => {
+      if (l.gate) l.gate.checked = true;
       const actual = new URL(wc.getURL()), wanted = new URL(expected);
       if (!sameOrigin(actual.href,item.site) || actual.origin !== wanted.origin ||
           actual.pathname !== wanted.pathname || actual.search !== wanted.search || actual.hash !== wanted.hash)
         throw new Error('放行后网页对话已变化，未发送。请打开原网页核对。');
+      if (l.gate && l.gate.expected !== actual.href)
+        throw new Error('放行后网页对话已变化，未发送。请打开原网页核对。');
       return {wc, item, restoredUrl:actual.origin + actual.pathname};
     };
-    if (await settle(l, wc, beforeSend)) return restored();
+    if (await settle(item, l, wc, beforeSend)) {
+      if (!previous || previous !== l.gate || previous.expected === home ||
+          previous.expected !== wc.getURL()) return restored();
+      previous.checked = true;
+    }
     if (beforeSend?.cancelled()) throw new Error('已停止');
-    const target = fresh ? siteUrl(item.site, env) : url && sameOrigin(url, item.site) && url !== wc.getURL() ? url : '';
+    const target = fresh ? (await reusable(wc,item,previous) ? '' : home)
+      : url && sameOrigin(url,item.site) && url !== wc.getURL() ? url : '';
+    if (target && isProxyWarning(wc.getURL())) {
+      if (await settle(item, l, wc, beforeSend)) return restored();
+    }
     if (target) {
-      await wc.loadURL(target).catch(e => {
+      if (beforeSend?.cancelled()) throw new Error('已停止');
+      l.intended = target;
+      if (l.dock) {
+        await wc.loadURL(target);
+        await new Promise(r => setTimeout(r, 1200));
+      } else await wc.loadURL(target).catch(e => {
         if (e.code === 'ERR_ABORTED' || e.errno === -3) return;
         throw new Error(loadError(siteUrl(item.site, env), e.code ?? e.errno, e.message) || `网页未能打开：${e.message}`);
       });
-      if (await settle(l, wc, beforeSend)) return restored();
+      if (await settle(item, l, wc, beforeSend)) return restored();
     }
     return { wc, item };
   }
-  async function settle(l, wc, beforeSend) {
+  async function settle(item, l, wc, beforeSend) {
     const t0 = Date.now();
     let deadline = 0;
     for (;;) {
       if (beforeSend?.cancelled()) throw new Error('已停止');
       if (wc.isDestroyed()) throw new Error('网页已关闭');
       const url = wc.getURL();
+      if (isProxyWarning(url)) {
+        observeGate(item,l,wc);
+        if (beforeSend?.warm || beforeSend?.readOnly) return false;
+        if (!beforeSend) throw new Error(l.error || '公司网络拦截了网页，请打开原网页放行。');
+      } else if (l.gate && !wc.isLoading()) observeGate(item,l,wc);
       const blocked = beforeSend && isProxyWarning(url);
       if (blocked && !deadline) {
         deadline = Date.now() + 180000;
+        l.gateNotify = beforeSend.notify;
         beforeSend.onWait();
         continue;
       }
@@ -1086,10 +1447,10 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
         throw new Error('公司网络拦截后等了 3 分钟，原网页仍未恢复，本轮未发送。请打开原网页核对。');
       if (!blocked) {
         if (l.phase === 'error') throw new Error(l.error || '网页未能打开');
-        if (url && url !== 'about:blank' && !wc.isLoading() && (!deadline || l.phase === 'ready')) return !!deadline;
+        if (url && url !== 'about:blank' && !wc.isLoading() && ((!deadline && !beforeSend?.warm) || l.phase === 'ready')) return !!deadline || !!(beforeSend && !beforeSend.warm && l.gate?.returned && !l.gate.checked);
       }
       if (!deadline && Date.now() - t0 > 60000) throw new Error('网页 60 秒内没有打开完成，请点开原网页查看网络或登录');
-      // Observe the existing top-level navigation only. Never reload, click or change routes.
+      // A blocked send observes the original document. Never reload to check progress.
       await new Promise(r => setTimeout(r, deadline ? 1500 : 300));
     }
   }
@@ -1107,6 +1468,12 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     l.view.setBounds({ x: 0, y: 0, width: Math.max(1024, width), height: Math.max(700, height) });
   }
   function sameOrigin(url, site) { try { return new URL(url).origin === new URL(siteUrl(site, env)).origin; } catch { return false; } }
+  function observeReadPage(id,wc) {
+    const item = find(id), l = live.get(id);
+    if (!item || !l) return false;
+    if (isProxyWarning(wc.getURL()) || l.gate) observeGate(item,l,wc);
+    return sameOrigin(wc.getURL(),item.site);
+  }
   function setAutomation(id, on) {
     if (on) automated.add(id);
     else {
@@ -1139,7 +1506,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       const wc = l.view.webContents;
       if (wc.isDestroyed()) { live.delete(id); emit(); continue; }
       const slow = bgProbeMs > 0 && !foreground && !l.generating && !automated.has(id) && t - (l.probedAt || 0) < bgProbeMs;
-      const probe = l.phase !== 'error' && !slow ? (l.probedAt = t, await wc.executeJavaScript(PROBE, false).catch(() => null)) : null;
+      const probe = l.phase !== 'error' && !slow && !isProxyWarning(wc.getURL()) ? (l.probedAt = t, await wc.executeJavaScript(PROBE, false).catch(() => null)) : null;
       if (probe) {
         const wasRequired = l.verificationRequired;
         if (probe.challenge) {
@@ -1174,6 +1541,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   }
   function dispose() {
     disposed = true;
+    for (const id of warming.keys()) forgetWarm(id);
     login.dispose();
     if (owned) { try { const o = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); if (o?.pid === process.pid) fs.unlinkSync(ownerFile); } catch {} }
     clearInterval(timer); timer = null;
@@ -1195,7 +1563,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!item || engineOf(item) !== 'dock' || !dock) return { ok: true, info: null };
     return { ok: true, info: await dock.info(item.id), logFile: dock.logFile(), profileRoot: dock.profileRoot() };
   }
-  return { list, create, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, setAutomation, dockInfo, refreshProxy };
+  return { list, create, setRoundtableLookup, releaseUnusedDocks, setGatePreference, retryGate, prewarm, warmInfo, cancelWarm, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, observeReadPage, setAutomation, dockInfo, refreshProxy };
 }
 
 function registerWebSessionsIpc(ipcMain, { web, getWindow }) {

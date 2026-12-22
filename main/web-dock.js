@@ -4,7 +4,7 @@
 // 把该窗口设为 Hub 窗口拥有的窗口，对齐 Hub 预留的网页槽位，并用窗口区域裁掉浏览器自身的标题栏和边框。
 // 同一身份共用一份浏览器资料目录：谷歌账号登录一次（如在 ChatGPT 登录），Gemini 等其他站点自动共享同一谷歌登录态。
 // 安全原则（P1-4）：平时正常停靠浏览时绝不开 --remote-debugging-port，杜绝本机其他进程读取浏览器 Cookie；
-// 仅在圆桌群聊临时接入停靠成员网页时按需开启 127.0.0.1 临时端口，本轮提取一结束立即关闭调试端口进程并清理端口文件。
+// 仅在圆桌群聊临时接入停靠成员网页时按需开启 127.0.0.1 临时端口，未展示的窗口用完即清理，用户打开过的资料目录须先确认连续隐藏且全部空闲。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -13,6 +13,7 @@ const { Cdp, freePort } = require('./web-google-login');
 
 const SOURCE = path.join(__dirname, '..', 'tools', 'web-dock', 'WebDockHelper.cs');
 const DOCK_PORT_FILE = 'HubDockPort';
+const TARGET_WAIT_MS = 10000;
 const CHROMIUM = Object.freeze({
   'chrome.exe': ['chrome', 'Chrome'], 'msedge.exe': ['edge', 'Edge'], 'brave.exe': ['brave', 'Brave'],
   'vivaldi.exe': ['vivaldi', 'Vivaldi'], 'chromium.exe': ['chromium', 'Chromium'],
@@ -189,7 +190,7 @@ function toCdpCookieParam(c) {
   return param;
 }
 
-function createWebDock({ dataDir, getWindow, logger = console, env = process.env, getLaunchArgs = () => [], onClosed = () => {}, onTitle = () => {}, onUrl = () => {}, now = Date.now, spawnImpl = spawn }) {
+function createWebDock({ dataDir, getWindow, logger = console, env = process.env, getLaunchArgs = () => [], onClosed = () => {}, onTitle = () => {}, onUrl = () => {}, onLoaded = () => {}, isMember = () => true, isLoginPage = () => false, canReleasePage = () => false, now = Date.now, spawnImpl = spawn }) {
   const root = path.join(dataDir, 'web-dock');
   const profileRoot = env.HUB_WEB_DOCK_PROFILE_ROOT ? path.resolve(env.HUB_WEB_DOCK_PROFILE_ROOT) : path.join(root, 'profiles');
   const logFile = path.join(root, 'dock-log.jsonl');
@@ -201,6 +202,8 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   const cdpHandles = new Map();       // id → { targetId }
   const cdpLeases = new Map();        // profile → active lease count
   const cdpReleaseTimers = new Map(); // profile → timeout
+  const hiddenGrace = 10 * 60000;
+  const hiddenSince = new Map(); // absent = never shown, Infinity = visible
   const pending = new Map();
   const latestTitle = new Map();
   const closedEarly = new Map();
@@ -375,6 +378,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!d) return;
     syncUrlFromProfile(id, d);
     docks.delete(id);
+    noteHidden(d.profile);
     activePlacements.delete(id);
     cdpHandles.delete(id);
     if (m.pidAlive === false && browserPids.get(d.profile) === d.pid) {
@@ -508,7 +512,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       while (fs.existsSync(lockFile) && now() - t < timeoutMs && !disposed) await new Promise(r => setTimeout(r, 100));
       log('wait-profile-lock', { id, released: !fs.existsSync(lockFile), ms: now() - t });
     };
-    const waitFor = (pids, exclude, timeoutMs) => send('waitWindow', { pids, exe: b.exe, userDataDir: profile, exclude, timeoutMs }, timeoutMs + 10000)
+    const waitFor = (pids, exclude, timeoutMs) => send('waitWindow', { pids, exe: b.exe, userDataDir: profile, exclude, timeoutMs, hidden: !!background }, timeoutMs + 10000)
       .catch(e => ({ ok: false, error: e.message }));
     const profileBrowsers = async () => ((await send('profilePids', { exe: b.exe, userDataDir: profile }).catch(() => null))?.pids || []);
 
@@ -524,7 +528,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     // 平时绝不开 --remote-debugging-port；仅当圆桌按需临时接入（enableCdp=true 或该 profile 正持有活跃圆桌租约）才开启
     const wantCdp = !!enableCdp || (cdpLeases.get(profile) || 0) > 0;
     let debugPort = 0;
-    if (wantCdp) {
+    if (wantCdp && (!hasRunning || profilePorts.has(profile))) {
       debugPort = await allocateTemporaryDebugPort(profile, hasRunning);
     } else if (!hasRunning) {
       profilePorts.delete(profile);
@@ -538,7 +542,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
 
     const launchOnce = async timeoutMs => {
       if (disposed) throw new Error('Hub 正在关闭');
-      const before = await send('windows', { exe: b.exe });
+      const before = await send('windows', { exe: b.exe, hidden: !!background });
       const exclude = (before.windows || []).map(w => w.hwnd);
       const known = browserPids.get(profile) || 0;
       const child = spawnImpl(b.exe, args, { detached: true, stdio: 'ignore', windowsHide: !!background });
@@ -602,7 +606,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     else if (early) { closedEarly.delete(found.hwnd); setImmediate(() => { if (docks.get(id)?.hwnd === found.hwnd) closeRegistration(id, { ...early.m, early: true }); }); }
     activePlacements.delete(id);
     bindWindow(win);
-    log('open', { id, browser: b.key, identity, ms: now() - t0, windowMs: found.ms, frame: ad.frame, reusedProcess: found.pid !== child.pid, replaced: !!old, background, cdp: !!debugPort });
+    log('open', { id, browser: b.key, identity, ms: now() - t0, windowMs: found.ms, frame: ad.frame, reusedProcess: found.pid !== child.pid, replaced: !!old, background, startedVisible: found.visible, cdp: !!debugPort });
     return { browserKey: b.key, browserName: b.name, browserExe: b.exe, title, foreground: background ? false : !!ad.foreground };
   }
 
@@ -610,7 +614,11 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     const d = docks.get(id);
     if (!d || d.popped || d.moving || !css) return false;
     const nudge = force || (show && !d.shown);
-    if (show) { d.shown = true; activePlacements.set(id, { id, css, zoom }); }
+    if (show) {
+      d.shown = true;
+      noteShown(d.profile);
+      activePlacements.set(id, { id, css, zoom });
+    }
     fire('placeCss', { key: id, cx: css.x, cy: css.y, cw: css.width, ch: css.height, scale: Number(css.dpr) || 0, zoom, show, nudge, activate });
     return true;
   }
@@ -619,6 +627,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!d || d.popped || d.moving) return false;
     activePlacements.delete(id);
     d.shown = false;
+    noteHidden(d.profile);
     fire('place', { key: id, x: -16000, y: 0, w: 1120, h: 780, show: true, nudge: false, activate: false });
     return true;
   }
@@ -629,6 +638,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (keepOffscreen) { placeOffscreen(id); return; }
     if (!d.shown) return;
     d.shown = false;
+    noteHidden(d.profile);
     fire('hide', { key: id });
   }
   function hideAll(exceptIds = null) {
@@ -662,6 +672,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     d.moving = true;
     try { await call('release', { key: id }, 8000); } finally { d.moving = false; }
     d.popped = true; d.shown = true;
+    noteShown(d.profile);
     log('pop-out', { id });
     return true;
   }
@@ -675,6 +686,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     d.popped = false; d.shown = false;
     log('pop-in', { id });
     if (css) place(id, css, { show: true, activate: true, zoom });
+    else noteHidden(d.profile);
     return true;
   }
   function close(id) {
@@ -684,6 +696,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     if (!d) return;
     syncUrlFromProfile(id, d);
     docks.delete(id);
+    noteHidden(d.profile);
     remember(d.hwnd, d.pid);
     fire('close', { key: id });
     // 窗口关闭后浏览器会把最新会话 URL 刷入 Sessions 文件，延迟再补读一次确保重开回到原对话
@@ -711,8 +724,83 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     return r.json().catch(() => null);
   }
 
-  async function shutdownProfileWindows(profile) {
+  function profileInUse(profile) {
+    for (const d of docks.values()) {
+      if (d.profile === profile && (d.shown || d.popped || d.moving)) return true;
+    }
+    return false;
+  }
+
+  function noteShown(profile) {
+    if (profilePorts.has(profile) || cdpLeases.has(profile)) hiddenSince.set(profile,Infinity);
+  }
+  function noteHidden(profile) {
+    if (!hiddenSince.has(profile) || profileInUse(profile)) return;
+    if (![...docks.values()].some(d=>d.profile === profile)) hiddenSince.delete(profile);
+    else if (hiddenSince.get(profile) === Infinity) hiddenSince.set(profile,now());
+    else return; // repeated hide/offscreen notifications do not restart the clock
+    if (cdpReleaseTimers.has(profile)) scheduleProfileRelease(profile, Math.max(300,releaseDue(profile)-now()));
+  }
+
+  // 隐藏后留 10 分钟是给圆桌接着用的；没有圆桌在用就不留，查过全部空闲就关。每次现查，不记状态。
+  function releaseDue(profile) {
+    if (!hiddenSince.has(profile)) return 0;
+    const used = [...docks].some(([id,d]) => d.profile === profile && isMember(id));
+    return hiddenSince.get(profile) + (used ? hiddenGrace : 0);
+  }
+  function releaseUnused() {
+    for (const profile of hiddenSince.keys()) if (cdpReleaseTimers.has(profile) && releaseDue(profile) <= now()) scheduleProfileRelease(profile);
+  }
+
+  // Browser.close affects every tab. Inspect live targets, including sibling
+  // windows that never held a lease. An unknown page or a failed probe vetoes it.
+  async function allPagesIdle(c, entries) {
+    if (!c || c.closed || !entries.length) return false;
+    const targets = async () => (await c.send('Target.getTargets')).targetInfos.filter(t=>t.type==='page');
+    const pages = await targets();
+    if (pages.length !== entries.length) return false;
+    const remaining = new Set(pages);
+    for (const [id,d] of entries) {
+      const saved = cdpHandles.get(id)?.targetId;
+      const page = pages.find(p=>remaining.has(p) && (saved ? p.targetId === saved : originOf(p.url) === d.siteOrigin));
+      if (!page || originOf(page.url) !== d.siteOrigin) return false;
+      remaining.delete(page);
+      const {sessionId} = await c.send('Target.attachToTarget',{targetId:page.targetId,flatten:true});
+      try {
+        const {frameTree} = await c.send('Page.getFrameTree',{},sessionId);
+        if (frameTree.frame.url !== page.url) return false;
+        const {executionContextId} = await c.send('Page.createIsolatedWorld',
+          {frameId:frameTree.frame.id,worldName:'hub-web-roundtable'},sessionId);
+        if (!executionContextId) return false;
+        const safe = await canReleasePage(id,{
+          getURL:()=>page.url,
+          async executeJavaScriptInIsolatedWorld(_world,[{code}]) {
+            const res = await c.send('Runtime.evaluate',
+              {expression:code,contextId:executionContextId,returnByValue:true,awaitPromise:true},sessionId);
+            if (res.exceptionDetails) throw new Error('无法确认网页空闲');
+            return res.result?.value;
+          },
+        });
+        if (!safe) return false;
+      } finally { await c.send('Target.detachFromTarget',{sessionId}); }
+    }
+    const latest = await targets();
+    return latest.length === pages.length && latest.every(t=>pages.some(p=>p.targetId===t.targetId && p.url===t.url));
+  }
+
+  async function shutdownProfileWindows(profile, idleOnly = false) {
+    const existingCdp = cdpClients.get(profile);
+    const c = existingCdp && await existingCdp.catch(() => null);
+    const protectedNow = () => disposed || cdpLeases.has(profile) || profileInUse(profile) ||
+      releaseDue(profile) > now();
+    if (idleOnly && protectedNow()) return null;
     const entries = [...docks.entries()].filter(([, d]) => d.profile === profile);
+    if (idleOnly && hiddenSince.has(profile)) {
+      if (!await allPagesIdle(c,entries).catch(()=>false)) return null;
+      // Showing even briefly during a probe must start a new grace period.
+      if (protectedNow() || c.closed || entries.some(([id,d])=>docks.get(id)!==d)) return null;
+    }
+    hiddenSince.delete(profile);
     const snapshots = entries.map(([eid, ed]) => {
       syncUrlFromProfile(eid, ed);
       return {
@@ -729,14 +817,10 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
         hwnd: ed.hwnd,
       };
     });
-    const existingCdp = cdpClients.get(profile);
     cdpClients.delete(profile);
-    if (existingCdp) {
-      const c = await existingCdp.catch(() => null);
-      if (c && !c.closed) {
-        await c.send('Browser.close').catch(() => {});
-        c.close();
-      }
+    if (c && !c.closed) {
+      await c.send('Browser.close').catch(() => {});
+      c.close();
     }
     for (const s of snapshots) {
       docks.delete(s.id);
@@ -796,42 +880,35 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       return;
     }
     cdpLeases.delete(profile);
+    scheduleProfileRelease(profile);
+  }
+
+  function scheduleProfileRelease(profile, delay = 300) {
     clearTimeout(cdpReleaseTimers.get(profile));
     const timer = setTimeout(() => {
       cdpReleaseTimers.delete(profile);
-      if (disposed || (cdpLeases.get(profile) || 0) > 0) return;
+      if (disposed || cdpLeases.has(profile)) return;
       const job = chain.then(async () => {
-        if (disposed || (cdpLeases.get(profile) || 0) > 0) return;
-        const snapshots = await shutdownProfileWindows(profile);
-        for (const s of snapshots) {
-          if (s.shown || s.popped) {
-            await doOpen(s.id, {
-              identity: s.identity,
-              url: s.url,
-              siteOrigin: s.siteOrigin,
-              browserKey: s.browserKey,
-              browserExe: s.browserExe,
-              css: s.placement?.css || null,
-              zoom: s.placement?.zoom || 1,
-              background: false,
-              enableCdp: false,
-            });
-            if (s.placement?.css) {
-              place(s.id, s.placement.css, { show: true, activate: false, zoom: s.placement.zoom });
-            }
-          } else {
-            onClosed(s.id, { reason: 'window' });
+        if (disposed || cdpLeases.has(profile)) return;
+        const snapshots = await shutdownProfileWindows(profile, true);
+        if (!snapshots) {
+          if (!disposed && !cdpLeases.has(profile)) {
+            const due = releaseDue(profile);
+            const delay = due === Infinity ? hiddenGrace : due > now() ? due - now() : 60000;
+            scheduleProfileRelease(profile, delay);
           }
+          return;
         }
+        for (const s of snapshots) onClosed(s.id, { reason: 'window' });
         log('cdp-closed', { profile: path.basename(profile) });
       });
       chain = job.catch(() => {});
-    }, 300);
+    }, delay);
     timer.unref?.();
     cdpReleaseTimers.set(profile, timer);
   }
 
-  async function connectProfileCdp(profile) {
+  async function connectProfileCdp(profile, existingOnly = false) {
     const existing = cdpClients.get(profile);
     if (existing) {
       try {
@@ -840,7 +917,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
       } catch {}
       cdpClients.delete(profile);
     }
-    const port = await ensureTemporaryProfileCdp(profile);
+    const port = existingOnly ? profilePorts.get(profile) : await ensureTemporaryProfileCdp(profile);
     if (!port) throw new Error('临时开启真浏览器圆桌通道失败（可切回内嵌页参与圆桌讨论）');
     const task = (async () => {
       const data = await probeDebugPort(port);
@@ -854,10 +931,22 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     return task;
   }
 
-  async function cdpPageFor(id, { siteUrl = '' } = {}) {
+  async function cdpPageFor(id, { siteUrl = '', existingOnly = false, cancelled = () => false } = {}) {
     const d0 = docks.get(id);
     if (!d0) throw new Error('浏览器停靠窗口尚未就绪');
     const profile = d0.profile;
+    // 窗口出现时调试端口可能还没就绪（慢电脑更明显）：带着端口启动的，等一会儿再判。
+    const portFrom = now();
+    let ready = await probeDebugPort(profilePorts.get(profile)), tries = 1;
+    while (!ready && profilePorts.get(profile) && now() - portFrom < TARGET_WAIT_MS && !cancelled() && !disposed && docks.get(id) === d0) {
+      await new Promise(r => setTimeout(r, 250));
+      ready = await probeDebugPort(profilePorts.get(profile)); tries++;
+    }
+    if (tries > 1) log('cdp-port-wait', { id, ready: !!ready, ms: now() - portFrom, tries });
+    // 等端口时用户点了停止或关了窗口：到此为止，不能再往下走到重开浏览器。
+    if (cancelled() || disposed || docks.get(id) !== d0) throw new Error('已停止');
+    if (existingOnly && !ready)
+      throw new Error('已有浏览器未启用临时圆桌通道，请打开原网页查看。');
     clearTimeout(cdpReleaseTimers.get(profile));
     cdpReleaseTimers.delete(profile);
     cdpLeases.set(profile, (cdpLeases.get(profile) || 0) + 1);
@@ -869,21 +958,44 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     };
 
     try {
-      const cdp = await connectProfileCdp(profile);
+      const cdp = await connectProfileCdp(profile,existingOnly);
       const d = docks.get(id);
       if (!d) throw new Error('浏览器停靠窗口已关闭');
-      const { targetInfos = [] } = await cdp.send('Target.getTargets');
-      const claimed = new Set([...cdpHandles.entries()].filter(([k]) => k !== id).map(([, v]) => v.targetId));
-      const saved = cdpHandles.get(id);
-      let target = saved && targetInfos.find(t => t.type === 'page' && t.targetId === saved.targetId);
-      if (!target) {
-        let siteHost = '';
-        try { siteHost = new URL(siteUrl || d.url || '').hostname.replace(/^www\./, ''); } catch {}
+      const { isProxyWarning } = require('./web-session-load-error');
+      const { portalTarget } = require('../core/web-roundtable/site-gate');
+      // 几家窗口同时在开时，网页地址可能还没出来、一时分不清哪页是哪家：等一会儿再认，认不准绝不乱选。
+      const lookFrom = now(), seen = [];
+      const findTarget = async () => {
+        const { targetInfos = [] } = await cdp.send('Target.getTargets');
+        const claimed = new Set([...cdpHandles.entries()].filter(([k]) => k !== id).map(([, v]) => v.targetId));
+        const saved = cdpHandles.get(id);
+        const known = saved && targetInfos.find(t => t.type === 'page' && t.targetId === saved.targetId);
+        if (known) return known;
+        let target = null;
         const pages = targetInfos.filter(t => t.type === 'page' && !claimed.has(t.targetId));
-        target = pages.find(t => siteHost && String(t.url || '').includes(siteHost))
-          || pages.find(t => d.title && t.title === d.title)
-          || pages[0];
+        const exact = pages.filter(t => {
+          try { return new URL(t.url).origin === d.siteOrigin; } catch { return false; }
+        });
+        const gates = pages.filter(t => isProxyWarning(t.url) &&
+          portalTarget(new URL(t.url))?.origin === d.siteOrigin);
+        const candidates = [...exact,...gates];
+        if (candidates.length === 1) target = candidates[0];
+        // 还没出地址或停在登录页时认不出网站：同一份资料里其他网页都已对上号、又只剩这一页，才认它。
+        // 剩下的是别的网站就不认：那是用户自己另外打开的，接管会把它导走。
+        else if (!candidates.length && pages.length === 1 && (!pages[0].url || pages[0].url === 'about:blank' || isLoginPage(pages[0].url)) &&
+          [...docks].every(([k, v]) => k === id || v.profile !== profile || claimed.has(cdpHandles.get(k)?.targetId))) target = pages[0];
+        else if (!gates.length) target = exact.find(t=>d.title && t.title === d.title);
+        if (!target) seen.push([pages.length, exact.length, gates.length].join('/'));
+        return target;
+      };
+      const wanted = () => !cancelled() && !cdp.closed && !disposed && docks.get(id) === d;
+      let target = await findTarget();
+      while (!target && now() - lookFrom < TARGET_WAIT_MS && wanted()) {
+        await new Promise(r => setTimeout(r, 250));
+        if (wanted()) target = await findTarget();
       }
+      if (!wanted()) throw new Error('已停止');
+      if (seen.length) log('cdp-target-wait', { id, found: !!target, ms: now() - lookFrom, tries: seen.length, pagesExactGates: [...new Set(seen)] });
       if (!target) throw new Error('未找到对应的真浏览器页面，请点开该成员网页检查');
       const { sessionId } = await cdp.send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
       await cdp.send('Page.enable', {}, sessionId);
@@ -902,11 +1014,19 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
         return contexts.contextId;
       };
       await refreshWorld();
+      if (!wanted()) { void cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {}); throw new Error('已停止'); }
       cdpHandles.set(id, { targetId: target.targetId });
       const off = cdp.on(m => {
         if (m.sessionId !== sessionId) return;
+        if (m.method === 'Page.navigatedWithinDocument' && m.params?.frameId === contexts.frameId) {
+          currentUrl = m.params.url || currentUrl;
+          if (docks.get(id) === d) { d.url = currentUrl; onUrl(id,currentUrl); }
+        }
         if (m.method === 'Page.frameStartedLoading' && m.params?.frameId === contexts.frameId) { loading = true; contexts.contextId = 0; }
-        if (m.method === 'Page.frameStoppedLoading' && m.params?.frameId === contexts.frameId) { loading = false; }
+        if (m.method === 'Page.frameStoppedLoading' && m.params?.frameId === contexts.frameId) {
+          loading = false;
+          if (!released && docks.get(id) === d) onLoaded(id);
+        }
         if (m.method === 'Page.frameNavigated' && m.params?.frame?.id === contexts.frameId) {
           currentUrl = m.params.frame.url || currentUrl;
           contexts.contextId = 0;
@@ -915,7 +1035,8 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
         }
       });
       return {
-        isDestroyed: () => !docks.has(id) || cdp.closed,
+        isDestroyed: () => released || docks.get(id) !== d || cdp.closed,
+        profileInUse: () => profileInUse(profile),
         isLoading: () => loading,
         getURL: () => currentUrl,
         async loadURL(nextUrl) {
@@ -926,6 +1047,13 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
           const cur = docks.get(id);
           if (cur) { cur.url = nextUrl; onUrl(id, nextUrl); }
           loading = false;
+        },
+        sendGateMouse: params => cdp.send('Input.dispatchMouseEvent',params,sessionId),
+        async evaluateGate(expression) {
+          // A click may destroy its own context. Never repeat it after a protocol error.
+          const result = await cdp.send('Runtime.evaluate',
+            {expression, includeCommandLineAPI:true, returnByValue:true}, sessionId);
+          return result.result?.value;
         },
         async executeJavaScriptInIsolatedWorld(_worldId, scripts) {
           const code = Array.isArray(scripts) ? scripts.map(s => s.code).join('\n;\n') : String(scripts || '');
@@ -953,6 +1081,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
     for (const timer of cdpReleaseTimers.values()) clearTimeout(timer);
     cdpReleaseTimers.clear();
     cdpLeases.clear();
+    hiddenSince.clear();
     for (const c of launching) { try { if (c.exitCode === null || c.exitCode === undefined) c.kill(); } catch {} }
     launching.clear();
     for (const [profile, p] of cdpClients.entries()) {
@@ -969,7 +1098,7 @@ function createWebDock({ dataDir, getWindow, logger = console, env = process.env
   }
   function prepare() { return helperExe().then(() => true, e => { log('helper-error', { error: e.message }); return false; }); }
   return {
-    open, place, placeOffscreen, hide, hideAll, follow, activate, appCommand, popOut, popIn, close, info, state, dispose, prepare, cdpPageFor,
+    open, place, placeOffscreen, hide, hideAll, follow, activate, appCommand, popOut, popIn, close, info, state, dispose, prepare, cdpPageFor, releaseUnused,
     importCookiesToProfile,
     has: id => docks.has(id), browserName: () => browser?.name || '', helperCall: call, logFile: () => logFile, profileRoot: () => profileRoot,
     activeDebugPorts: () => [...profilePorts.values()].filter(Boolean),

@@ -34,7 +34,7 @@ function welinkAdapter(service, { env = process.env, findDeep = null, registryDi
       return out;
     },
     // 不是 welink-cli 的程序（如 WeLink 桌面客户端）不运行：启动它会把客户端主窗口弹出来。
-    probe: file => welink.isCliFile(file) ? probeVersion(file, { timeoutMs: 8000, env }) : Promise.resolve({ ok: false, reason: '这不是 welink-cli（请选 welink-cli.exe）' }),
+    probe: file => welink.isCliFile(file) ? probeVersion(file, { timeoutMs: 8000, env: require('../company-assistant/welink-home').guardEnv(env) }) : Promise.resolve({ ok: false, reason: '这不是 welink-cli（请选 welink-cli.exe）' }),
     getConfigured: () => service.settings().cliPath || '',
     configuredByUser: () => service.settings().cliPathManual === true,
     setConfigured: (file, { manual = false } = {}) => service.setSettings({ cliPath: file || '', cliPathManual: manual }),

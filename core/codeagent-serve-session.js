@@ -189,6 +189,9 @@ class CodeAgentServeSession extends AcpSession {
     this.terminal = null;
     this.terminalStarting = null;
     this.terminalTimer = null;
+    this.terminalLaunchConfig = null;
+    this.modelSwitchInFlight = new Set();
+    this.detachSeq = 0;
     this.cols = 120;
     this.rows = 30;
     this.failures = [];
@@ -1513,7 +1516,9 @@ class CodeAgentServeSession extends AcpSession {
     this.on('data', onData);
     let opened;
     try {
-      opened = await this.attachTerminal({});
+      // #2993 R1 P1-1：代输入命令本身还没写进终端，只占用了互斥锁 terminalCommandBusy；
+      // 此时应忽略自身互斥锁，先把模型已过期的旧终端换新后再代输入，避免后续自动打开后台时把刚收到命令的旧终端杀掉。
+      opened = await this.attachTerminal({ replacingForCommand: true });
       if (!opened?.reused) {
         const until = Date.now() + TERMINAL_READY_MAX_MS;
         while (Date.now() < until && !(sawData && Date.now() - lastData >= TERMINAL_READY_QUIET_MS)) await new Promise(resolve => setTimeout(resolve, 200));
@@ -1694,6 +1699,15 @@ class CodeAgentServeSession extends AcpSession {
   async configure({ model, effort, provider = '', configId, value } = {}, starting = false) {
     // 恢复会话时 AcpSession 按保存的配置项回放 { configId:'effort', value }（acp-session.js 恢复 thought_level）：当作思考强度处理（审查 P1-2）。
     if (!effort && configId === 'effort' && typeof value === 'string' && value) effort = value;
+    // #2993 R1 P1-2：登记进行中的模型切换，让用户切完立刻点「后台」时 attachTerminal 先等本次切换落定再决定复用还是重开。
+    let finishModelSwitch = null;
+    if (!starting && model) {
+      let done;
+      const inflight = new Promise(resolve => { done = resolve; });
+      this.modelSwitchInFlight.add(inflight);
+      finishModelSwitch = () => { this.modelSwitchInFlight.delete(inflight); done(); };
+    }
+    try {
     if (!starting) await this.start();
     if (model && this.active) throw new Error('请等待当前轮次结束后修改模型');
     if (effort && !this.liteParity?.effort) {
@@ -1736,10 +1750,22 @@ class CodeAgentServeSession extends AcpSession {
       this.options.provider = this.client.provider;
       // 启动时由 _start 统一查一次。中途切换由 switchModel 同步采用本次模型清单。
     }
+    // #2993：卡片切模型后，离开后台正在保温且空闲的旧终端立刻收掉（同 setPermissionMode 闲置保温口径），
+    // 下次点「后台」按新模型重开；若终端正被看着或正忙，留给 detachTerminal / attachTerminal 比对启动配置后按需重启。
+    let terminalClosed = false;
+    if (!starting && model && this.terminal && !this.terminalStarting && !!this.terminalTimer
+        && !this.terminalKeepBusy() && this.terminalConfigStale()) {
+      this.closeTerminal();
+      terminalClosed = true;
+    }
     if (!this.bootstrapping) this.emit('bound', { threadId: this.threadId, model: this.currentModel, configOptions: this.liteParity?.effort ? liteCommands.effortConfigOptions(this.effort) : [] });
     this.persist();
     return { ok: true, modelId: this.currentModel, displayName: resolved?.label || this.currentModel, effort: this.liteParity?.effort ? this.effort : null, appliesOn: 'next-turn',
+      ...(terminalClosed ? { terminalClosed: true } : {}),
       ...(resolved ? { provider: resolved.provider, providerLabel: resolved.providerLabel, matchKind: resolved.kind } : {}) };
+    } finally {
+      finishModelSwitch?.();
+    }
   }
 
   // 在真实终端里已经答过的权限或提问，卡片上的按钮要同步收起。
@@ -2029,16 +2055,80 @@ class CodeAgentServeSession extends AcpSession {
     this.tuiGuard = null;
     try { guard?.close(); } catch { /* 已关 */ }
   }
-  async attachTerminal({ cols, rows } = {}) {
+  terminalLaunchSnapshot() {
+    return {
+      model: String(this.options.model || ''),
+      provider: String(this.options.provider || ''),
+      permissionMode: String(this.options.permissionMode || ''),
+    };
+  }
+  terminalConfigStale() {
+    const launched = this.terminalLaunchConfig;
+    if (!launched) return false;
+    const current = this.terminalLaunchSnapshot();
+    return launched.model !== current.model
+      || launched.provider !== current.provider
+      || launched.permissionMode !== current.permissionMode;
+  }
+  terminalBusyForReplace({ ignoreCommandLock = false, now = Date.now() } = {}) {
+    if (this.closed) return false;
+    try {
+      if (!ignoreCommandLock && this.terminalCommandBusy === true) return true;
+      const client = this.client;
+      const serveGone = !!this.host && 'running' in this.host && !this.host.running;
+      if (client && !client.closed && !serveGone && client.busyWithoutPrompt) {
+        const last = Math.max(Number(client.lastEventAt) || 0, Number(client.busySetAt) || 0);
+        if (last > 0 && now - last < BACKGROUND_BUSY_MAX_QUIET_MS) return true;
+      }
+      if (this.turnInFlight() !== true) return false;
+      if (this.turnStuck() !== true) return true;
+      const last = Math.max(Number(client?.lastEventAt) || 0, Number(client?.pending?.lastEventAt) || 0, Number(this.active?.at) || 0, Number(this.runtime?.startedAt) || 0);
+      return last > 0 && now - last < BACKGROUND_BUSY_MAX_QUIET_MS;
+    } catch { return false; }
+  }
+  async attachTerminal({ cols, rows, replacingForCommand = false } = {}) {
     if (cols) this.cols = cols;
     if (rows) this.rows = rows;
+    this.detachAfterOpen = null;
+    const busyForReplace = () => this.terminalBusyForReplace({ ignoreCommandLock: replacingForCommand });
+    // #2993 R1 P1-2：先等正在进行的卡片模型切换完成，再取消保活计时并决定复用或重开，避免切换未回包前抢先复用旧模型终端。
+    if (this.modelSwitchInFlight.size > 0) {
+      const detachBefore = this.detachSeq;
+      while (this.modelSwitchInFlight.size > 0) {
+        await Promise.allSettled([...this.modelSwitchInFlight]);
+        if (this.closed) return { ok: false, message: '会话已关闭' };
+      }
+      // 等待模型切换期间用户已切回卡片（调用了 detachTerminal）：不再为无人观看的后台重开终端。
+      if (this.detachSeq !== detachBefore) {
+        return { ok: true, reused: false, cancelled: true };
+      }
+    }
     clearTimeout(this.terminalTimer);
     this.terminalTimer = null;
     this.detachAfterOpen = null;
+    while (this.terminalStarting) {
+      const result = await this.terminalStarting;
+      if (this.closed) return result;
+      if (!this.terminal) {
+        if (this.terminalStarting) continue;
+        return result;
+      }
+      if (!this.terminalConfigStale() || busyForReplace()) return result;
+      if (this.terminalTimer || this.detachAfterOpen) {
+        this.closeTerminal();
+        return { ok: true, reused: false, closedStale: true };
+      }
+      this.closeTerminal();
+      break;
+    }
     if (this.terminal) {
-      if (!this.stopBypassWatch) this.watchTerminal(this.terminal);
-      try { this.terminal.resize(this.cols, this.rows); } catch { /* 正在退出 */ }
-      return { ok: true, reused: true };
+      if (this.terminalConfigStale() && !busyForReplace()) {
+        this.closeTerminal();
+      } else {
+        if (!this.stopBypassWatch) this.watchTerminal(this.terminal);
+        try { this.terminal.resize(this.cols, this.rows); } catch { /* 正在退出 */ }
+        return { ok: true, reused: true };
+      }
     }
     this.terminalStarting ||= this._openTerminal().finally(() => { this.terminalStarting = null; });
     return this.terminalStarting;
@@ -2054,15 +2144,18 @@ class CodeAgentServeSession extends AcpSession {
     if (this.closed) { this.closeTuiGuard(); throw new Error('会话已关闭'); }
     // 终端的工作目录也要用真实长路径，否则 CodeAgent 会认为会话属于别的目录并弹确认。
     // 远程会话：工作目录在服务器上，本机终端进程放在本机目录里起（工具调用都在远端 serve 执行）。
+    const launchConfig = this.terminalLaunchSnapshot();
+    const args = this.terminalArgs(serverUrl);
     let term;
     try {
-      term = this.options.spawnTerminal({ args: this.terminalArgs(serverUrl), cols: this.cols, rows: this.rows, cwd: this.host?.remote ? (this.options.localCwd || require('node:os').homedir()) : canonicalDir(this.options.cwd) });
+      term = this.options.spawnTerminal({ args, cols: this.cols, rows: this.rows, cwd: this.host?.remote ? (this.options.localCwd || require('node:os').homedir()) : canonicalDir(this.options.cwd) });
     } catch (error) {
       // 终端进程起不来就没有退出回调：这次开的转发口当场关掉，不留到会话关闭（2026-12-07 审查 P1）。
       this.closeTuiGuard();
       throw error;
     }
     this.terminal = term;
+    this.terminalLaunchConfig = launchConfig;
     this.watchTerminal(term);
     this.emit('data', '\x1bc');
     term.onData(data => { if (this.terminal === term) this.emit('data', data); });
@@ -2070,6 +2163,7 @@ class CodeAgentServeSession extends AcpSession {
       if (this.terminal !== term) return;
       this.stopTerminalWatch();
       this.terminal = null;
+      this.terminalLaunchConfig = null;
       this.closeTuiGuard();
       this.emit('terminal-closed');
     });
@@ -2078,8 +2172,11 @@ class CodeAgentServeSession extends AcpSession {
     return { ok: true, reused: false, ms: Date.now() - startedAt };
   }
   detachTerminal({ delayMs = TERMINAL_KEEP_MS } = {}) {
+    this.detachSeq += 1;
     this.stopTerminalWatch();
     if (!this.terminal) { if (this.terminalStarting) this.detachAfterOpen = { delayMs }; return; }
+    // 离开后台时若启动模型/线路/权限已过期且空闲，直接收掉不再保温 3 分钟（#2993）。
+    if (this.terminalConfigStale() && !this.terminalKeepBusy()) { this.closeTerminal(); return; }
     clearTimeout(this.terminalTimer);
     // 到点时这个会话还在跑（卡片发的这一轮、后台终端里打的提问或代输入的命令）：不收，顺延一个保温期，答完后再按保温期关。
     // 以前只顺延斜杠命令（审查 P1-5），卡片在跑时用户点过「后台」再切走，3 分钟后终端被关、回来要重开，真机上还会打断这一轮（#2874）。
@@ -2106,6 +2203,7 @@ class CodeAgentServeSession extends AcpSession {
     this.terminalTimer = null;
     const term = this.terminal;
     this.terminal = null;
+    this.terminalLaunchConfig = null;
     if (!term) { this.closeTuiGuard(); return; }
     try { term.kill(); } catch { /* 已退出 */ }
     // 终端进程退出时可能还会发请求（含拆实例）：先结束终端再关转发口，迟到的请求连不上 serve，不会拆掉共享实例。

@@ -146,11 +146,21 @@ function readOrigin(dir, io = fs) {
   } catch { return null; }
 }
 
+/** 字面路径与真实路径段数相同，且不同的段在字面上都是短文件名写法（含 ~）。 */
+function onlyShortNames(literal, real) {
+  const a = path.resolve(String(literal || '')).split(/[\\/]+/), b = path.resolve(String(real || '')).split(/[\\/]+/);
+  return a.length === b.length && a.every((s, i) => s.toLowerCase() === b[i].toLowerCase() || s.includes('~'));
+}
 /** 源技能根目录从自己到路径根逐级无链接、真实位置与字面一致（SKILL.md 正文也来自这里，没有要复制的文件也要核）。 */
 function checkSourceRoot(io, x) {
   const rootLink = linkInChain(io, x.skillRoot);
   if (rootLink) throw new Error(`源技能目录的路径上出现了链接（${rootLink}），已停止`);
-  if (realMismatch(io, x.skillRoot)) throw new Error('源技能目录的真实位置变了，已停止');
+  // 和扫描时解析到的真实位置比：字面路径是短文件名写法（用户名超过 8 个字符时的 TEMP 等）也不误拒；位置真变了照样拒装
+  // 扫描时的真实位置与字面路径只许差在带 ~ 的短名段上（段数相同）：扫描前就藏在路径上的联接不会因此被放行
+  const moved = x.skillRootReal
+    ? !sameDir(realOr(io, x.skillRoot), x.skillRootReal) || !onlyShortNames(x.skillRoot, x.skillRootReal)
+    : realMismatch(io, x.skillRoot);
+  if (moved) throw new Error('源技能目录的真实位置变了，已停止');
 }
 /** 复制前重新核对源文件：从技能根起每一级都不是链接、中间是目录、末级是普通文件、大小和扫描时一致、真实位置仍在技能根内。 */
 function checkSource(io, x, f) {

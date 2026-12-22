@@ -144,6 +144,7 @@ function createWebSessionsUi({
     if (observer && host) { observer.disconnect(); observer.observe(host); observer.observe(slot); }
     clearInterval(watch); watch = setInterval(checkOcclusion, 300);
     await new Promise(r => window.requestAnimationFrame(() => window.requestAnimationFrame(r)));
+    if (shownId !== id) return;   // 等这两帧的时候用户已经去了别处：别再把网页盖上来
     place();
     try { accept(await call('web-sessions:show', { id, slot: 'primary', bounds: measureRect(slot) || { x: 0, y: 0, width: 1, height: 1 } })); }
     catch (e) { panelError = e.message; paintPanel(); return; }
@@ -496,13 +497,22 @@ function createWebSessionsUi({
     </div>`;
   }
 
+  // 网页状态一直在推：没变化不重画；正按着鼠标时先记下，松手后再画，否则点到一半那一行被换掉，点击就丢了。
+  let listHtml = null, listPressed = false, listPending = false;
+  const releaseList = event => {
+    // 失焦只认窗口自己的：页面里输入框失焦时鼠标可能还按着。
+    if (!listPressed || (event.type === 'blur' && event.target !== window)) return;
+    setTimeout(() => { listPressed = false; if (listPending) paintList(); }, 0);
+  };
+  listEl?.addEventListener('pointerdown', () => { listPressed = true; });
+  for (const type of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(type, releaseList, true);
   function paintList() {
     if (rangeButton) {
       const unread = data.items.filter(i => i.unread).length, running = data.items.some(i => i.status === 'running');
       rangeButton.innerHTML = '网页' + (unread ? `<span class="ws-tab-count" title="${unread} 个网页会话有新回答">${unread}</span>` : running ? '<span class="ws-tab-run" title="有网页正在回答"></span>' : '');
     }
     if (!listEl) return;
-    if (editingId && listEl.querySelector('.ws-rename')) return;
+    if (editingId && listEl.querySelector('.ws-rename')?.closest('[data-ws-id]')?.dataset.wsId === editingId) return;
 
     const rtUi = getRoundtableUi?.();
     const tables = rtUi?.state?.()?.tables || [];
@@ -544,7 +554,12 @@ function createWebSessionsUi({
       ${openRoundtable ? '<button type="button" class="ws-new ws-new-half" data-ws-roundtable>＋ 圆桌群聊</button>' : ''}
       <button type="button" class="ws-new ws-new-half" data-ws-new>＋ AI 网页</button>
     </div>`;
-    listEl.innerHTML = `${ownerNote}${tableGroupsHtml}${standaloneHtml}${quickBar}`;
+    listPending = listPressed;
+    if (listPressed) return;
+    const html = `${ownerNote}${tableGroupsHtml}${standaloneHtml}${quickBar}`;
+    if (html === listHtml) return;
+    listHtml = html;
+    listEl.innerHTML = html;
     const input = listEl.querySelector('.ws-rename');
     if (input) { input.focus(); input.select(); }
   }

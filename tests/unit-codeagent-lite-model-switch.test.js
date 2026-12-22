@@ -100,7 +100,7 @@ test('Lite: serve 会话的 configure 中途换模型走清单校验，返回菜
   const { client } = await fakeServe(t);
   const { CodeAgentServeSession } = require('../core/codeagent-serve-session');
   const session = Object.create(CodeAgentServeSession.prototype);
-  Object.assign(session, { client, options: {}, active: null, bootstrapping: true, start: async () => {}, persist() {}, emit() {} });
+  Object.assign(session, { client, options: {}, active: null, modelSwitchInFlight: new Set(), bootstrapping: true, start: async () => {}, persist() {}, emit() {} });
   const result = await session.configure({ model: 'GLM5.3' });
   assert.equal(result.modelId, 'glm-5.3-flash');
   assert.equal(result.displayName, 'GLM-5.3-Flash');
@@ -110,6 +110,7 @@ test('Lite: serve 会话的 configure 中途换模型走清单校验，返回菜
   await assert.rejects(session.configure({ model: 'Kimi-K3(Volcano-MaaS)' }), /模型清单里没有 Kimi-K3\(Volcano-MaaS\)/);
   await assert.rejects(session.configure({ model: 'bad\nname' }), /模型名称无效/);
   assert.equal(session.currentModel, 'glm-5.3-flash');
+  assert.equal(session.modelSwitchInFlight.size, 0, '切换成功或失败后都不留登记，后台不会一直等');
 });
 
 test('Lite: 主进程换模型先分流到 serve，不再打开 /model 菜单读屏', () => {

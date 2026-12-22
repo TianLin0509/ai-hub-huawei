@@ -13,6 +13,7 @@ async function maskedShot(c, file, report) {
 // 报告只记数字和真假，不记同事姓名与聊天原文；截图留在本机（含姓名，不外传）。
 //   node tests/e2e-annual-badges-green-real.js --exe <AI Hub Community.exe> --entry <app dir> --port 19700 --root-file <f>
 //        [--expect-sha <某位伙伴姓名的 sha256>]   核对该伙伴在前十里（报告只写名次）
+//        [--real-welink-yellow]   查真实通讯录（部门、级别）；不加时只用替身，见下
 const fs = require('fs'), path = require('path'), os = require('os'), crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { launchIsolatedHub, gracefulQuit } = require('./helpers/hub-launcher');
@@ -22,6 +23,13 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 const argv = process.argv.slice(2);
 const arg = (name, dflt = null) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
 const exe = arg('--exe'), port = Number(arg('--port', '19700')), expectSha = arg('--expect-sha');
+// WeLink（2026-12-22 负责人定）：默认只用替身（环境变量 CLAUDE_HUB_WELINK_CLI 指的程序），没设就停下报错，不回落到本机真实 welink-cli。
+// 查真实通讯录须显式加 --real-welink-yellow，且只许在黄区跑：绿区派单的运行树在 green-work 下，见到就拒。
+const realWelink = argv.includes('--real-welink-yellow');
+const standinCli = process.env.CLAUDE_HUB_WELINK_CLI || '';
+const stopWelink = msg => { console.error('[annual-badges] ' + msg); console.log(JSON.stringify({ case: 'annual-badges-green', passed: false, error: msg })); process.exit(2); };
+if (realWelink && /[\\/]green-work[\\/]/i.test([__dirname, process.cwd()].join('|') + path.sep)) stopWelink('--real-welink-yellow 只许在黄区用；当前在绿区派单目录（green-work）下，已停止');
+if (!realWelink && !(standinCli && fs.existsSync(standinCli))) stopWelink('没设 WeLink 替身：请把 CLAUDE_HUB_WELINK_CLI 指到替身（如 tests/fixtures/welink-cli-standin.js）；查真实通讯录须显式加 --real-welink-yellow，且只在黄区');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hubsess-badges-'));
 if (arg('--root-file')) fs.writeFileSync(arg('--root-file'), root);
 const out = path.join(root, 'out'), dataDir = path.join(root, 'data'), cac = path.join(root, 'cac-home', '.cac'), work = path.join(root, 'work');
@@ -60,16 +68,20 @@ function prepare() {
   try { fs.copyFileSync(path.join(srcDir, 'settings.json'), path.join(dst, 'settings.json')); } catch {}
   fs.writeFileSync(path.join(dataDir, 'optional-features.json'), j({ assistant: true, forum: false }));
   report.archive = { privateConvs: pick.convs, archives: archives.length };
-  // 3) WeLink 假桩：报本机档案的账号在线；通讯录 contact detail（只读）转给本机真实 welink-cli 查部门，
-  //    其余查询一律空结果（不登录、不刷新、不收发消息）。真实 CLI 不在或不通时部门走「查不到就不显示」。
-  const realCli = path.join(home, '.ai-hub-community', 'company-assistant', 'tools', 'welink-cli', '1.0.20', 'welink-cli.exe');
-  report.realContact = fs.existsSync(realCli);
+  // 3) WeLink 假桩：报本机档案的账号在线；通讯录 contact detail（只读）默认转给替身（CLAUDE_HUB_WELINK_CLI），
+  //    加了 --real-welink-yellow 才转给本机真实 welink-cli 查部门；其余查询一律空结果（不登录、不刷新、不收发消息）。
+  //    查不到时部门走「查不到就不显示」。
+  const realCli = realWelink ? path.join(home, '.ai-hub-community', 'company-assistant', 'tools', 'welink-cli', '1.0.20', 'welink-cli.exe') : '';
+  report.welinkMode = realWelink ? 'real-yellow' : 'standin';
+  report.realContact = !!realCli && fs.existsSync(realCli);
+  const contactCli = realWelink ? realCli : path.resolve(standinCli);
   const stub = path.join(root, 'welink-cli-stub.js');
   fs.writeFileSync(stub, `const a=process.argv.slice(2);
 if(a[0]==='--version')process.stdout.write('1.0.14\\n');
 else if(a[0]==='auth'&&a[1]==='status')process.stdout.write('UID: '+${j(pick.owner)}+'\\nUser Token: VALID\\n');
-else if(a[0]==='contact'&&a[1]==='detail'&&a.slice(2).every(x=>/^[A-Za-z0-9_.@-]{1,64}$/.test(x))&&require('fs').existsSync(${j(realCli)})){
-  const r=require('child_process').spawnSync(${j(realCli)},a,{windowsHide:true,encoding:'utf8',timeout:15000});
+else if(a[0]==='contact'&&a[1]==='detail'&&a.slice(2).every(x=>/^[A-Za-z0-9_.@-]{1,64}$/.test(x))&&require('fs').existsSync(${j(contactCli)})){
+  const t=${j(contactCli)},js=/\\.[cm]?js$/i.test(t);
+  const r=require('child_process').spawnSync(js?process.execPath:t,js?[t,...a]:a,{windowsHide:true,encoding:'utf8',timeout:15000,env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}});
   process.stdout.write(r.stdout||'');process.exitCode=r.status==null?1:r.status;
   require('fs').appendFileSync(${j(path.join(root, 'contact-calls.txt'))},String(r.status)+'\\n');
 }

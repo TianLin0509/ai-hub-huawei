@@ -165,9 +165,28 @@ async function clickSelector(cdp, selector) {
     if (!r.width || !r.height) return null;
     return { x: Math.round(r.left + Math.min(r.width / 2, 48)), y: Math.round(r.top + r.height / 2) };
   })()`), `visible ${selector}`, 15000);
+  await clickAt(cdp, pt, selector);
+}
+
+// 12-22 #4265：记录每次点击的时刻、坐标与点击后 activeSessionId（产品 pointerdown 对 8 像素内、500 毫秒内的第二下仍算第一个会话，防列表重排误点）
+const clickLog = [];
+async function clickAt(cdp, pt, label) {
+  const at = Date.now();
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...pt });
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...pt, button: 'left', clickCount: 1, buttons: 1 });
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...pt, button: 'left', clickCount: 1, buttons: 0 });
+  await sleep(120);
+  const active = await cdp.eval('typeof activeSessionId === "undefined" ? null : activeSessionId').catch(() => null);
+  const prev = clickLog[clickLog.length - 1];
+  const rec = { label, at, x: pt.x, y: pt.y, gapMs: prev ? at - prev.at : null, dx: prev ? Math.abs(pt.x - prev.x) : null, dy: prev ? Math.abs(pt.y - prev.y) : null, activeAfter: active };
+  clickLog.push(rec);
+  console.log('CLICK ' + JSON.stringify(rec));
+  return rec;
+}
+async function gapSinceLastClick(minMs) {
+  const prev = clickLog[clickLog.length - 1];
+  const wait = prev ? minMs - (Date.now() - prev.at) : 0;
+  if (wait > 0) await sleep(wait);
 }
 
 async function captureShot(cdp, file) {
@@ -434,7 +453,16 @@ async function main() {
       JSON.stringify(afterClickDecide.rows[bound.id]));
 
     // 5c) 点开有结论蓝点会话（mx-result）→ 蓝点与加粗未读消失
+    if (process.env.SIDEBAR_CLICK_CONTROL === '1') {
+      // 对照：距上一下 300 毫秒、在同一坐标再点一下，预期产品防误触仍算在 bound 上
+      const last = clickLog[clickLog.length - 1];
+      await sleep(Math.max(0, 300 - (Date.now() - last.at)));
+      const rec = await clickAt(cdp, { x: last.x, y: last.y }, 'control-300ms-same-point');
+      console.log('CONTROL ' + JSON.stringify({ expectActive: bound.id, activeAfter: rec.activeAfter, gapMs: rec.gapMs, stayed: rec.activeAfter === bound.id }));
+    }
+    await gapSinceLastClick(700);
     await clickSelector(cdp, '#session-list .session-item[data-session-id="mx-result"]');
+    await waitFor(() => cdp.eval(`activeSessionId === 'mx-result'`), 'select mx-result', 10000);
     await sleep(400);
     const afterClickResult = await cdp.eval(INSPECT_EXPR);
     pass('点开后（有结论未读）：蓝点与未读加粗消失',

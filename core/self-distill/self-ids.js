@@ -84,7 +84,7 @@ function localSelfIds({ owner, assistantDir = '', home = process.env.USERPROFILE
     if (!extra.some(x => sameStrict(x, s))) extra.push(s);
   };
   // WeLink 命令行登录记下的两个账号字段（uid、w3Account）：其中一个就是当前账号时，另一个是同一个人的另一种账号。只读这两个字段。
-  const cred = home ? readJson(path.join(home, '.welink-cli', 'credentials.json')) : null;
+  const cred = home && !require('../company-assistant/welink-home').offLimits(home) ? readJson(path.join(home, '.welink-cli', 'credentials.json')) : null;
   if (cred && typeof cred === 'object') {
     const pair = [cred.uid, cred.w3Account].filter(validAccount);
     if (pair.length === 2 && pair.some(v => sameStrict(v, me))) pair.forEach(add); // 复审：配对只认与当前账号写法完全一致的

@@ -788,7 +788,7 @@ function runCliShareDownload(cli, args, { timeoutMs = CLI_TIMEOUT_MS, spawnFn = 
     const child = spawnFn(cmd, argv, {
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...env, ...(isScript ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+      env: { ...require('./welink-home').guardEnv(env), ...(isScript ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
     });
     const timer = setTimeout(() => {
       if (done || stopping) return;

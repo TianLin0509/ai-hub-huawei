@@ -19,22 +19,50 @@ function bindPreviewImmersiveWindow(win) {
 function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
   let owner = null;
   let previousFullscreen = false;
+  let leaving = null;   // 正在还原窗口：等「已退出」到了才能再进，否则迟到的它会把新的全屏冲掉
+  let requests = 0;
+  let unsettled = false;   // 要过退出、系统还没确认：窗口原来的样子以上次记的为准
+  const leave = win => {
+    if (!previousFullscreen && win.isFullScreen()) {
+      unsettled = true;
+      const mine = leaving = new Promise(resolve => {
+        const done = () => { clearTimeout(timer); win.removeListener('leave-full-screen', done); resolve(); };
+        const timer = setTimeout(done, 1500);
+        win.once('leave-full-screen', done);
+      }).then(() => { if (leaving === mine) leaving = null; });
+    }
+    win.setFullScreen(previousFullscreen);
+  };
+  // 以窗口的真实状态为准：迟到或多报的「已退出」不算数；真退出了界面一定跟着退出。
+  const reconcile = win => {
+    if (owner !== win || win.isDestroyed() || win.isFullScreen()) return;
+    owner = null;
+    win.__exitPreviewImmersive = null;
+    publish(win, false);
+  };
+  const later = (win, ms) => { setTimeout(reconcile, ms, win).unref?.(); };
   const publish = (win, active) => {
     if (!win.isDestroyed()) win.webContents.send('preview:immersive-state', { active });
   };
-  ipcMain.handle('preview:set-immersive', (event, active) => {
+  ipcMain.handle('preview:set-immersive', async (event, active) => {
     const win = getMainWindow();
     if (!win || win.isDestroyed() || event.sender !== win.webContents) {
       return { ok: false, error: '预览窗口不可用' };
     }
     if (typeof active !== 'boolean') return { ok: false, error: '无效的沉浸模式请求' };
+    const request = ++requests;
     try {
+      if (active && leaving) {
+        await leaving;
+        if (request !== requests || win.isDestroyed()) return { ok: false, error: '全屏请求已被后一次操作取代' };
+      }
       if (active && owner !== win) {
-        previousFullscreen = win.isFullScreen();
+        if (!unsettled || !win.isFullScreen()) { previousFullscreen = win.isFullScreen(); unsettled = false; }
         win.setFullScreen(true);
         owner = win;
+        later(win, 1500);
         win.__exitPreviewImmersive = () => {
-          win.setFullScreen(previousFullscreen);
+          leave(win);
           owner = null;
           win.__exitPreviewImmersive = null;
           publish(win, false);
@@ -42,15 +70,13 @@ function registerPreviewImmersiveIpc(ipcMain, { getMainWindow }) {
         if (!win.__previewImmersiveBound) {
           win.__previewImmersiveBound = true;
           win.on('leave-full-screen', () => {
-            if (owner !== win) return;
-            owner = null;
-            win.__exitPreviewImmersive = null;
-            publish(win, false);
+            unsettled = false;
+            if (owner === win) later(win, 120);
           });
           win.on('closed', () => { if (owner === win) owner = null; });
         }
       } else if (!active && owner === win) {
-        win.setFullScreen(previousFullscreen);
+        leave(win);
         owner = null;
         win.__exitPreviewImmersive = null;
       }

@@ -235,11 +235,33 @@ function loadGhostwriteSettings({
   return state;
 }
 
+// CodeAgent 常驻服务模式（serve）的会话不带 transcriptPath（服务协议不报记录路径），但 CLI 照样把原生记录写在
+// 配置目录 projects 下、文件名就是 ccSessionId（2026-12-22 绿区真机：负责人写了进展卡却从不被认出，组队黑板的「待你处理」因此出不来）。
+// 只给缺路径的 CodeAgent 会话找：复用 core/codeagent-serve-client 的 locateCodeAgentTranscript（账号目录和卡片后台的独立目录都看，
+// 两处都有取较全的那份）。结果记 60 秒，到期重找一次——独立目录中途启用、续接换了记录时能换过去；找不到的 60 秒内也不重扫。
+const transcriptCache = new Map();
+const RESOLVE_TTL_MS = 60000;
+function defaultResolveTranscript(s, nowMs = Date.now()) {
+  if (!s || !s.ccSessionId || s.codeagentRemote || !require('../core/ai-kinds').isCodeAgentKind(s.kind)) return null;
+  const key = s.id + '|' + s.ccSessionId + '|' + (s.codeagentConfigDir || '') + '|' + (s.cwd || '');
+  const hit = transcriptCache.get(key);
+  if (hit && nowMs - hit.at < RESOLVE_TTL_MS) return hit.file;
+  let file = null;
+  try {
+    const configDir = s.codeagentConfigDir || require('../core/codeagent-config').resolveCodeAgentConfig(process.env).configDir;
+    file = require('../core/codeagent-serve-client').locateCodeAgentTranscript(configDir, s.cwd, s.ccSessionId) || null;
+  } catch { file = null; }
+  if (!hit && transcriptCache.size >= 500) transcriptCache.delete(transcriptCache.keys().next().value);
+  transcriptCache.set(key, { file, at: nowMs });
+  return file;
+}
+
 function createProgressCardService({
   getSessions, sendToRenderer = () => {}, summarize = haikuSummarizer(), now = () => Date.now(),
   pollMs = POLL_MS, idlePollMs = undefined, staleMs = STALE_MS, ghostCooldownMs = GHOST_COOLDOWN_MS,
   fsImpl = fs, logger = console, dataDir = null, ghostwriteEnabled: explicitGhostwrite = undefined,
   isCompany = defaultIsCompany, hasHistory = defaultHasHistory, companyConfigured = defaultCompanyProgressConfigured,
+  resolveTranscript = defaultResolveTranscript,
 } = {}) {
   const tracked = new Map();   // sessionId → { transcriptPath, offset, cards:Set, cardPath, mtimeMs, text, parsed, ghost, ghostAt }
   const effectiveIdlePollMs = Number.isFinite(idlePollMs) && idlePollMs > 0
@@ -419,20 +441,31 @@ function createProgressCardService({
       const sessions = getSessions() || [], alive = new Set();
       let budget = TICK_BUDGET;
       for (const s of sessions) {
-        if (!s || !s.id || !s.transcriptPath) continue;
+        if (!s || !s.id) continue;
+        const asleep = /^(dormant|closed|suspending)$/.test(String(s.status || ''));
+        // 没带记录路径的 CodeAgent 会话按会话编号找（见 defaultResolveTranscript）；休眠的不找，沿用上次找到的。
+        let transcriptPath = s.transcriptPath || null;
+        const resolved = !transcriptPath;
+        if (resolved) {
+          transcriptPath = asleep ? null : resolveTranscript(s);
+          // 续接换了会话编号、新记录还没落盘，或休眠中：已认出的卡先留着，等找到新记录再接着读。
+          if (!transcriptPath && tracked.has(s.id)) { alive.add(s.id); continue; }
+        }
+        if (!transcriptPath) continue;
         alive.add(s.id);
         // 休眠、已关的会话不读记录（2026-12-04 第二批）；放在 alive 之后，醒来时接着上次的位置读、不重读末尾。
         if (/^(dormant|closed|suspending)$/.test(String(s.status || ''))) continue;
         let t = tracked.get(s.id);
-        if (!t || t.transcriptPath !== s.transcriptPath) {
+        if (!t || t.transcriptPath !== transcriptPath) {
           // 换了原生记录（压缩、续接、换号）：已认出的卡保留，新记录从末尾一段开始读。
-          t = { ...(t || {}), cards: t ? t.cards : new Set(), transcriptPath: s.transcriptPath, offset: null, aligned: false };
+          t = { ...(t || {}), cards: t ? t.cards : new Set(), transcriptPath, offset: null, aligned: false };
           tracked.set(s.id, t);
         }
         const [chunk, used] = await readNew(t, budget);
         budget -= used;
         if (chunk) {
-          for (const p of [...writtenCardPaths(chunk, s.cwd), ...cardsInOwnDirectory(chunk, s.cwd)]) addCard(t, p);
+          // 按会话编号补找到的记录只认写过的卡：负责人和成员常共用工作目录，只读过成员的卡不能挂到负责人头上（复核 P1-2）。
+          for (const p of [...writtenCardPaths(chunk, s.cwd), ...(resolved ? [] : cardsInOwnDirectory(chunk, s.cwd))]) addCard(t, p);
           t.lastHumanAt = Math.max(t.lastHumanAt || 0, humanMessageTimes(chunk));
         }
         const card = await newestCard(t);
@@ -470,7 +503,7 @@ function createProgressCardService({
 }
 
 module.exports = {
-  createProgressCardService, writtenCardPaths, cardsInOwnDirectory, humanMessageTimes,
+  createProgressCardService, defaultResolveTranscript, writtenCardPaths, cardsInOwnDirectory, humanMessageTimes,
   recentDialogue, tidyGhost, haikuSummarizer, GHOST_PROMPT,
   POLL_MS, IDLE_POLL_MS, SETTINGS_FILE, loadGhostwriteSettings,
 };

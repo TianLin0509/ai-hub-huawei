@@ -100,6 +100,8 @@ function sharedServeEnv({ sessionManager, config, baseEnv = process.env }) {
   require('./windows-powershell').ensurePowerShellPath(env);
   require('./codeagent-launch-env').applyAccountEnv(env, config);
   try { require('./codeagent-cli-notify').applyCliNotifyEnv(env); } catch { /* 同建会话：读不了照常 */ }
+  // 同建会话：公司版、npm 配了代理时补 npm_config_noproxy（core/session-manager.js 交给驱动前同一步；2026-12-22）
+  try { require('./company-network-env').applySessionNpmNoProxy(env); } catch { /* 同建会话：补不上照常 */ }
   return env;
 }
 

@@ -12,23 +12,23 @@ const wrtCss = css.slice(css.indexOf('/* ── 圆桌群聊主界面'));
 const cut = (from, to) => { const i = ui.indexOf(from), j = ui.indexOf(to, i); assert.ok(i > 0 && j > i, `找得到 ${from}`); return ui.slice(i, j); };
 
 test('重做前的操作一个不少：圆桌、轮次、回答、下一轮四组入口都有按钮和处理', () => {
-  for (const act of ['new', 'edit-members', 'export', 'remove', 'close', 'copy-round', 'handoff-codeagent', 'latest-round',
+  for (const act of ['new', 'edit-members', 'export', 'remove', 'close', 'copy-round', 'handoff-codeagent', 'prev-round', 'next-round', 'latest-round', 'toggle-view', 'toggle-mode', 'unfold-all',
     'toggle-preset', 'save-preset', 'reset-preset', 'preview-prompts', 'close-preview', 'stop-all', 'submit-round', 'start', 'cancel-setup',
     'fullscreen', 'toggle-history', 'toggle-menu', 'cancel-preset']) {
-    assert.ok(ui.includes(`data-wrt="${act}"`), `缺按钮 ${act}`);
+    assert.ok(ui.includes(`data-wrt="${act}"`) || ui.includes(`iconAct('${act}'`) || ui.includes(`item('${act}'`), `缺按钮 ${act}`);
     assert.ok(ui.includes(`act === '${act}'`), `缺处理 ${act}`);
   }
-  const actions = cut('function jobActionsHtml(', 'function renderAnswerArticle(');
-  for (const act of ['view', 'resend', 'accept', 'reread', 'stop', 'copy', 'quote-next', 'force', 'skip']) assert.ok(actions.includes(`btn('${act}'`), `回答缺操作 ${act}`);
-  for (const attr of ['data-wrt-mode', 'data-wrt-set-style', 'data-wrt-set-depth', 'data-wrt-lead', 'data-wrt-fresh', 'data-wrt-open-member', 'data-wrt-lite']) assert.ok(ui.includes(attr), attr);
+  const actions = cut('function jobParts(', 'const iconsHtml');
+  for (const act of ['view', 'resend', 'accept', 'reread', 'stop', 'copy', 'quote-next', 'force', 'skip']) assert.match(actions, new RegExp(`(btn|iconBtn)\\('${act}'`), `回答缺操作 ${act}`);
+  for (const attr of ['data-wrt-mode', 'data-wrt-view', 'data-wrt-focus', 'data-wrt-rail', 'data-wrt-fold-col', 'data-wrt-left-col', 'data-wrt-expand', 'data-wrt-unquote', 'data-wrt-set-depth', 'data-wrt-lead', 'data-wrt-fresh', 'data-wrt-open-member', 'data-wrt-lite']) assert.ok(ui.includes(attr), attr);
 });
 
 // 真跑 jobActionsHtml，核对每种状态第一个按钮就是此刻该点的那个。
 function actionsFor(job, exists = true) {
-  const src = cut("const REREADS = new Set(", '\n    function renderAnswerArticle(');
+  const src = cut("const REREADS = new Set(", '\n    const iconsHtml');
   const ACTIVE = new Set(['queued', 'preparing', 'sending', 'sent', 'streaming', 'unconfirmed']);
-  const html = new Function('ACTIVE', 'memberOf', 'jobBusy', `${src}\nreturn jobActionsHtml;`)(ACTIVE, () => ({ exists }), job.busy ? new Map([['j', { act: job.busy }]]) : new Map())({}, { id: 'j', text: '', error: '', ...job });
-  return [...html.matchAll(/<button type="button" class="([^"]+)" data-wrt-job="([^"]+)"([^>]*)>([^<]+)</g)].map(m => ({ cls: m[1], act: m[2], attrs: m[3], label: m[4] }));
+  const html = new Function('data', 'icon', 'jobMenu', 'ACTIVE', 'memberOf', 'jobBusy', 'charCount', `${src}\nreturn jobActionsHtml;`)({ autoPassGate: 'allow' in job ? job.allow : true }, () => '<svg></svg>', '', ACTIVE, () => ({ exists, gateTries: job.tries || 0 }), job.busy ? new Map([['j', { act: job.busy }]]) : new Map(), t => String(t).length)({}, { id: 'j', text: '', error: '', ...job });
+  return [...html.matchAll(/<button type="button" class="([^"]+)" data-wrt-job="([^"]+)"([^>]*)>(?:([^<]+)<|<svg)/g)].map(m => ({ cls: m[1], act: m[2], attrs: m[3], label: m[4] || /aria-label="([^"]+)"/.exec(m[3])[1], icon: !m[4], inMenu: html.indexOf('role="menu"') >= 0 && m.index > html.indexOf('role="menu"') }));
 }
 
 test('四种状态的操作：主按钮最多一个，且排在最前', () => {
@@ -52,6 +52,57 @@ test('四种状态的操作：主按钮最多一个，且排在最前', () => {
     if (primary) assert.equal(got[0].act, primary);
   }
   assert.ok(!actionsFor({ status: 'done', text: '答' }, false).some(b => b.act === 'view'), '网页已关闭时不出打开原网页');
+});
+
+test('答完的回答只露图标：复制、引用、原网页，其余收进「更多」；要用户处理时才出文字按钮（2026-12-22）', () => {
+  const done = actionsFor({ status: 'done', text: '答' });
+  assert.deepEqual(done.filter(b => !b.inMenu).map(b => [b.act, b.icon]), [['copy', true], ['quote-next', true], ['view', true]]);
+  assert.deepEqual(done.filter(b => b.inMenu).map(b => b.act), ['reread']);
+  for (const b of done.filter(x => x.icon)) assert.match(b.attrs, /title="[^"]+"/, '图标要有悬停名称');
+  // 从「更多」里点了重新提取：菜单收起后，进度要露在外面
+  const busy = actionsFor({ status: 'done', text: '答', busy: 'reread' }).find(b => b.act === 'reread');
+  assert.deepEqual([busy.label, busy.inMenu], ['提取中…', false]);
+});
+
+test('自动放行没成功：第一个按钮是打开网页放行，旁边可以再自动试', () => {
+  const got = actionsFor({ status: 'error', error: '公司网络拦截', gateBlocked: true });
+  assert.deepEqual(got.slice(0, 2).map(b => [b.act, b.label, b.cls]), [['view', '打开网页放行', 'wrt-primary'], ['gate-retry', '再自动试一次', 'wrt-btn']]);
+  assert.equal(got.filter(b => b.cls === 'wrt-primary').length, 1);
+  assert.equal(got.find(b => b.act === 'resend').inMenu, true, '重新发送不和放行抢位置');
+  const ask = actionsFor({ status: 'preparing', gateBlocked: true, gateConsent: true }).slice(0, 2);
+  assert.deepEqual(ask.map(b => [b.act, b.label]), [['gate-allow', '以后自动放行'], ['view', '自己去点']], '没同意过时先问，不替用户点');
+  for (const more of [{ tries: 3 }, { allow: false }, { gateManualOnly: true }]) assert.ok(!actionsFor({ status: 'preparing', gateBlocked: true, ...more }).some(b => b.act === 'gate-retry'), JSON.stringify(more));
+});
+
+test('中文加粗在主界面的全局设置下显示为加粗，不露星号也不露标签', () => {
+  // 12-22 绿区真机：主界面把正文里的 HTML 转成文字，自己插的 <strong> 会原样露出来。这里照搬主界面对 marked 的设置。
+  const renderer = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+  const at = renderer.indexOf('marked.use({\n  renderer: {'), setup = renderer.slice(at, renderer.indexOf('\n});\n', at) + 5);
+  assert.ok(at > 0 && setup.includes('&lt;'), '找到主界面的设置');
+  const marked = new (require('marked').Marked)();
+  new Function('marked', setup)(marked);
+  const load = name => (name === 'marked' ? { marked } : name === 'dompurify' ? { sanitize: h => h } : require(path.join(__dirname, '..', 'renderer', name)));
+  const markdown = new Function('require', 'esc', `${cut('const ANSWER_HTML =', 'function logoHtml(')}\nreturn markdown;`)(load, String);
+  assert.match(markdown('**结论：先对齐基线。**\n\n1. 逐个看'), /^<p><strong>结论：先对齐基线。<\/strong><\/p>/);
+  assert.match(markdown('**先对齐基线。**只看平均值'), /<strong>先对齐基线。<\/strong>只看平均值/);
+  assert.match(markdown('结论是**“先扫负载”**再说'), /<strong>“先扫负载”<\/strong>再说/);
+  assert.match(markdown('`a**b.**c`'), /<code>a\*\*b\.\*\*c<\/code>/);
+  assert.match(markdown('正文里的 <b>标签</b>'), /&lt;b&gt;/);
+});
+
+test('自动放行开关：没问过显示未勾，勾选立即保存，保存失败退回原值，老主进程不出这一行', async () => {
+  const src = cut("  const gateBox = document.getElementById('cfg-roundtable-gate');", '  const splitSurfaces = new Set();');
+  const box = { checked: false, disabled: false, addEventListener(_e, fn) { this.fire = fn; } }, field = { hidden: true };
+  const env = { document: { getElementById: id => (id === 'cfg-roundtable-gate' ? box : field) }, reports: [], sent: [], fail: false };
+  const api = new Function('env', `let data = {}; const { document } = env; const report = e => env.reports.push(e.message);
+    const call = async (ch, p) => { env.sent.push([ch, p]); if (env.fail) throw new Error('存不了'); return { autoPassGate: p.autoPassGate }; };
+    const acceptData = next => { data = next; syncGateBox(); };\n${src}\nreturn { acceptData };`)(env);
+  api.acceptData({}); assert.equal(field.hidden, true);
+  api.acceptData({ autoPassGate: null }); assert.deepEqual([field.hidden, box.checked], [false, false]);
+  box.checked = true; await box.fire();
+  assert.deepEqual(env.sent[0], ['web-roundtable:set-gate', { autoPassGate: true }]); assert.equal(box.checked, true);
+  env.fail = true; box.checked = false; await box.fire();
+  assert.deepEqual([box.checked, box.disabled, env.reports.length], [true, false, 1]);
 });
 
 test('重新提取点下去立刻变「提取中…」，这位成员的其他按钮一起停用', () => {
@@ -119,7 +170,7 @@ function fullscreenKit() {
   const ipcRenderer = { invoke: async (_ch, on) => { native.calls++; if (native.fail) return { ok: false, error: '测试' }; native.on = on; return { ok: true }; } };
   const surface = () => {
     const host = { hidden: false }, env = { isSplit: true, root: { classList: list }, host, windowState, document: { body: { classList: list } }, paint() {}, report() {}, ipcRenderer };
-    return { host, ...new Function(...Object.keys(env), `let fullscreen=false,fullscreenPending=false,leftWhilePending=false,disposed=false;\n${src}\nreturn { setFullscreen, settle: ${settle}, dispose: () => { disposed = true; return setFullscreen(false); } };`)(...Object.values(env)) };
+    return { host, ...new Function(...Object.keys(env), `let fullscreen=false,fullscreenPending=false,leftWhilePending=false,fullscreenNext=null,disposed=false;\n${src}\nreturn { setFullscreen, settle: ${settle}, dispose: () => { disposed = true; return setFullscreen(false); } };`)(...Object.values(env)) };
   };
   return { native, classes, surface };
 }
@@ -159,4 +210,27 @@ test('右分屏销毁时窗口没退成：下一块圆桌显示时补退；别�
 test('没退成全屏时不打开会被盖住的窗口', () => {
   for (const [from, to] of [["if (act === 'handoff-codeagent')", 'await handoff.run('], ["if (jobAct === 'view')", 'openWebSession(job.member)'], ['if (openMemberBtn)', 'openWebSession(webId)']])
     assert.match(cut(from, to), /await setFullscreen\(false\);\n\s+if \(fullscreen\) return;/, from);
+});
+
+test('回答正文当外部内容：控件、操作属性和样式都不放行，正文里的点击不算圆桌操作（审查发现，2026-12-22）', () => {
+  const cfg = new Function(`${cut('const ANSWER_HTML = {', 'let md = null;')}\nreturn ANSWER_HTML;`)();
+  assert.equal(cfg.ALLOW_DATA_ATTR, false);
+  for (const tag of ['button', 'input', 'form', 'style', 'select']) assert.ok(cfg.FORBID_TAGS.includes(tag), tag);
+  for (const attr of ['style', 'class', 'id']) assert.ok(cfg.FORBID_ATTR.includes(attr), attr);
+  assert.match(ui, /addEventListener\('click', async event => \{\s+const t = event\.target;\s+if \(t\.closest\('\.wrt-md'\)\) return;/);
+});
+
+test('会随回答刷新的区域只改变了的节点，按下的按钮不会被换掉（审查发现，2026-12-22）', () => {
+  for (const area of ['readingEl, html, true)', "+ menu, true)", "</footer>` : ''), true)"]) assert.ok(ui.includes(area), area);
+});
+
+test('全屏还没切完又点一次：这次点击不丢，以最后一次为准（绿区真机发现，2026-12-22）', async () => {
+  const { native, surface } = fullscreenKit(), api = surface();
+  await api.setFullscreen(true);
+  const leaving = api.setFullscreen(false); void api.setFullscreen(true);
+  await leaving; await tick();
+  assert.equal(native.on, true, '退出途中再点进入，最后停在全屏');
+  const again = api.setFullscreen(false); void api.setFullscreen(true); void api.setFullscreen(false);
+  await again; await tick();
+  assert.equal(native.on, false);
 });

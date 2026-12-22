@@ -3841,6 +3841,10 @@ class SessionManager extends EventEmitter {
       } catch (error) { console.warn('[codex-editor-input] unavailable, retaining PTY paste:', error.message); }
     }
     if (isCodex && opts.codexAccountAttempt) sessionEnv.CLAUDE_HUB_CODEX_ACCOUNT_ATTEMPT = opts.codexAccountAttempt;
+    // 会话里 agent 自己跑 npm 装内网包（2026-12-22 用户反馈 504）：公司版、且 npm 确实配了代理时只补 npm_config_noproxy
+    // （core/company-network-env.js applySessionNpmNoProxy）；所有会话类型的新建与恢复都经这里，环境定稿后才交给各驱动。
+    try { require('./company-network-env').applySessionNpmNoProxy(sessionEnv); }
+    catch (error) { console.warn('[company-network] npm 免代理没补上：', error.message); }
     let ptyProcess;
     try { ptyProcess = isCodeAgentServe
       ? createCodeAgentServeDriver({ id, opts, cwd: spawnCwd, env: sessionEnv, config: codeagentConfig, launch: codeagentLaunch, ptyModule: pty, dataDir: getHubDataDir(), freshLaunch,

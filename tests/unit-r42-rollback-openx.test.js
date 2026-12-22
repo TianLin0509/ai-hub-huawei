@@ -156,7 +156,7 @@ test('界面（R42）：版本与回退页不提镜像 / 阿里云 / GitHub / ve
   for (const f of ['core/help-ask/manual-member.md', 'core/help-ask/manual-public.md']) {
     const file = path.join(ROOT, f);
     if (f.endsWith('member.md') && !fs.existsSync(file)) continue;
-    assert.match(fs.readFileSync(file, 'utf8'), /🕘 版本与回退/);
+    assert.match(fs.readFileSync(file, 'utf8'), /更新与帮助 → 版本更新[^\n]*版本与回退|版本与回退\*\*（设置 → 更新与帮助 → 版本更新）/);
   }
 });
 

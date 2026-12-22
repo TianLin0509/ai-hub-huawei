@@ -44,6 +44,12 @@ function capture() {
   const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'hubh-switch-off-out-')), 'snapshot.json');
   // 外层若带了专门用例的采集开关（CAPTURE_*，见 unit-claude-pty-no-inherit-cursor），基线里清掉，免得污染快照
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CAPTURE_(PTY_INHERIT|EXTRA_ENV|CASES|BUNDLED_CONPTY)$/.test(k)));
+  // 公司版会话在 npm 配了代理时补 npm_config_noproxy（2026-12-22，core/company-network-env.js applySessionNpmNoProxy），
+  // 补不补取决于这台机器的代理变量和 .npmrc：采集时清掉代理变量、npm 用户配置指向空文件，快照不随机器变
+  for (const k of Object.keys(env)) if (/^(?:https?_proxy|all_proxy|npm_config_(?:https_)?proxy|npm_config_userconfig)$/i.test(k)) delete env[k];
+  const emptyRc = path.join(path.dirname(out), 'empty-npmrc');
+  fs.writeFileSync(emptyRc, '');
+  env.npm_config_userconfig = emptyRc;
   const r = spawnSync(process.execPath, [CAPTURE, ROOT, out], { cwd: ROOT, windowsHide: true, encoding: 'utf8', timeout: 120000, env });
   assert.equal(r.status, 0, 'capture failed: ' + String(r.stderr || '').slice(-2000));
   snapshot = JSON.parse(fs.readFileSync(out, 'utf8'));
