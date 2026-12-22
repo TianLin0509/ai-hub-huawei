@@ -350,7 +350,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     s.notes = s.notes.filter(n => !set.has(n.id));
     save();
   }
-  function addNote({ sid, me, target, message }) {
+  function addNote({ sid, me, target, message, summary }) {
     trimNotes();
     const mine = load().notes.filter(n => n.to === target.id);
     if (mine.length >= NOTES_PER_TARGET) throw Error(`「${target.title}」待附留言已有 ${mine.length} 条（上限 ${NOTES_PER_TARGET}），请合并后再留，或确需对方处理时改用 --wake`);
@@ -359,7 +359,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     const rawPath = path.join(notesDir, id + '.md');
     try { fs.mkdirSync(notesDir, { recursive: true }); fs.writeFileSync(rawPath, `${senderTag(me)}\n\n${message}`, { encoding: 'utf8', flag: 'wx' }); }
     catch (error) { throw Error(`留言原文落盘失败，未入箱：${error.message}`); }
-    const item = { id, from: sid, fromTitle: me.title, to: target.id, toTitle: target.title, at: now(), summary: oneLine(message, 60), rawPath, rawChars: message.length };
+    const item = { id, from: sid, fromTitle: me.title, to: target.id, toTitle: target.title, at: now(), summary: oneLine(summary || message, 60), rawPath, rawChars: message.length };
     load().notes.push(item); save();
     return item;
   }
@@ -650,10 +650,29 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     load().outbox.push({ id: crypto.randomUUID(), at: now(), tries: 0, state: 'queued', from: 'hub', to: item.from,
       text: `【hub 回报】你发给「${oneLine(item.toTitle || short8(item.to), 40)}」（${short8(item.to)}）的消息没有送达：${why}。需要的话重新 hub session send。` });
   }
+  // 后台作业仅能由本机正常会话发起。投递必须走原会话的提交回执，不能按标题猜收件人。
+  const jobs = require('./managed-jobs').createManagedJobs({
+    dataDir, now, arm, logger, deliver: deliverExact,
+    note: (id, text, job) => addNote({ sid: 'hub', me: { id: 'hub', title: '后台作业' }, target: { id }, message: text,
+      summary: '本机作业执行成功 · ' + job.title.slice(0, 38) + ' · ' + short8(job.id) }),
+    target(id) {
+      const live = deps.getSession?.(id);
+      const meta = live || deps.getSessionMetadata?.(id);
+      if (!meta) return 'stopped';
+      if (live?.status === 'suspending') return 'wait';
+      if (!manageable(meta) || meta.visitorAccess || meta.codeagentRemote || meta.purpose === 'teammate-visitor'
+          || ['user-close', 'user-suspend', 'user-delete', 'user-bulk-idle', 'bulk-idle', 'memory-release'].includes(meta.suspendReason)) return 'stopped';
+      if (live && (live.status === 'running' || live.needsUserInput || live.attentionState === 'needs-input'
+          || deps.isAgentTurnActive?.(id))) return 'wait';
+      return 'ready';
+    },
+  });
   async function tick() {
     if (ticking) return;
     ticking = true;
     try {
+      if (jobs.active()) await jobs.poll();
+      if (!messagesActive()) { if (!jobs.active()) disarm(); return; }
       pollWatches();
       const s = load();
       for (const item of s.outbox.filter(x => x.state === 'queued')) {
@@ -683,7 +702,8 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
     for (const [k, v] of Object.entries(s.ops)) if (t - v.at > OP_TTL_MS) delete s.ops[k];
     for (const [k, v] of Object.entries(s.creates)) { const left = v.filter(x => t - x < HOUR); if (left.length) s.creates[k] = left; else delete s.creates[k]; }
   }
-  function active() { const s = load(); return s.outbox.some(x => x.state === 'queued') || s.watches.length > 0; }
+  function active() { return jobs.active() || messagesActive(); }
+  function messagesActive() { const s = load(); return s.outbox.some(x => x.state === 'queued') || s.watches.length > 0; }
   function arm() { if (!timer && tickMs > 0) timer = setTimer(() => { void tick(); }, tickMs); }
   function disarm() { if (timer) { clearTimer(timer); timer = null; } }
 
@@ -827,6 +847,36 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
   async function invoke(sid, action, args = {}) {
     switch (action) {
       // 负责人树：hub tree show / attach / detach / new-parent（只动自己子树）。
+      case 'wake-me':
+      case 'job': {
+        const me = caller(sid);
+        const live = deps.getSession(sid);
+        if (live.visitorAccess || live.codeagentRemote || ['closed', 'dormant', 'suspending'].includes(live.status))
+          throw Error('后台任务仅限本机正在使用的会话');
+        if (action === 'job' && args.sub === 'run' || action === 'wake-me' && !args.sub) forwardGuard(sid);
+        if (action === 'job' && args.sub === 'run') {
+          const member = deps.teamOfMember?.(sid)?.member;
+          if (member?.access === 'read' || live.readOnly || live.memberReadOnly || live.codexSandbox === 'read-only' || live.permissionMode === 'plan')
+            throw Error('只读会话不能启动后台作业');
+          if (live.workspaceGuard || live.codexSandbox === 'workspace-write')
+            throw Error('此会话受工作目录限制，请在会话内执行');
+          if (live.permissionMode && live.permissionMode !== 'bypassPermissions')
+            throw Error('当前权限需要逐项确认，请在会话内执行');
+          if (member) {
+            if (/[&|<>^%\r\n]/.test(args.cmd)) throw Error('组队作业只支持单条命令，请直接执行工作区内的脚本');
+            if (process.platform === 'win32' && /^[\\/]{2}/.test(args.cwd || me.cwd)) throw Error('作业目录必须在本机');
+            if (!me.cwd) throw Error('无法确认成员的工作目录');
+            const cwd = fs.realpathSync(args.cwd || me.cwd);
+            const relative = path.relative(fs.realpathSync(me.cwd), cwd);
+            if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+              throw Error('后台作业不能超出成员工作目录');
+            const verdict = await deps.checkJobCommand?.({ sessionId: sid, toolName: 'Bash', toolInput: { command: args.cmd }, cwd });
+            if (verdict?.decision !== 'allow' || verdict.error) throw Error(verdict?.reason || '无法核实组队成员权限，未启动作业');
+            args = { ...args, cwd };
+          }
+        }
+        return jobs.invoke(sid, action, args, me.cwd);
+      }
       case 'tree-show': caller(sid); return treeShow(sid, args);
       case 'tree-attach': caller(sid); forwardGuard(sid); return treeAttach(sid, args);
       case 'tree-detach': caller(sid); forwardGuard(sid); return treeDetach(sid, args);
@@ -863,7 +913,7 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
         if (typeof deps.hubTool !== 'function') throw Error('这台 Hub 没有 Hub 小工具');
         return deps.hubTool(me.id, args.tool, args.arguments || {});
       }
-      default: throw Error('未知动作；可用：hub-tool / sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / tree-show / tree-attach / tree-detach / tree-new-parent / mates / mate-ask / mate-tell / mate-status');
+      default: throw Error('未知动作；可用：job / wake-me / hub-tool / sessions / accounts / models / session-new / session-send / session-read / session-cancel / session-close / session-close-log / tree-show / tree-attach / tree-detach / tree-new-parent / mates / mate-ask / mate-tell / mate-status');
     }
   }
   // 防成环（审核第二轮⑦）：由队友回复触发、还没结束的那一回合，不能把内容转给本机别的会话（否则换个会话就能绕过「不能再问队友」）。
@@ -899,10 +949,18 @@ function createHubCliService({ dataDir, deps = {}, getConfig = () => ({}), now =
       return { ok: true, state: 'queued' };
     }
   }
-  function start() { if (active()) arm(); }
+  // 与会话消息共用留言记录。重新打开原会话时在状态行展示，不发模型请求。
+  function showJobNotes(id) {
+    if (!id || !deps.showJobNote) return;
+    const notes = load().notes.filter(n => n.from === 'hub' && n.to === id && now() - n.at < NOTE_TTL_MS);
+    if (!notes.length) return;
+    for (const n of notes) deps.showJobNote(id, n.summary);
+    consumeNotes(notes.map(n => n.id));
+  }
+  function start() { jobs.start(); if (active()) arm(); }
   function stop() { disarm(); }
 
-  return { invoke, deliver, start, stop, tick, _state: () => load() };
+  return { invoke, deliver, start, stop, tick, showJobNotes, stopSession: jobs.stopSession, _state: () => load() };
 }
 
 module.exports = { createHubCliService, tagMessage, senderTag, sendMode, projectRootOf, DEFAULTS, NO_FRONT };

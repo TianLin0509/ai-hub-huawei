@@ -88,6 +88,10 @@ class ResumeCandidates {
     this.autoFile = path.join(this.dir, 'auto.json');
     this.autoOff = new Set();    // 单独关了自动续跑的会话
     this.autoCounts = {};        // sessionId -> { n, at }：连续自动续了几次
+    this.autoSuspended = new WeakSet();
+    this.faults = [];
+    this.paused = {};
+    this.quotaAttempts = {};
     this._loadAuto();
     this._loadInterrupted();
   }
@@ -97,10 +101,13 @@ class ResumeCandidates {
     try {
       const data = JSON.parse(this.fs.readFileSync(this.autoFile, 'utf8'));
       for (const id of Array.isArray(data.off) ? data.off : []) if (typeof id === 'string') this.autoOff.add(id);
+      if (Array.isArray(data.faults)) this.faults = data.faults;
+      this.paused = data.paused || {};
+      this.quotaAttempts = data.quotaAttempts || {};
       if (data.counts && typeof data.counts === 'object') this.autoCounts = data.counts;
     } catch { /* 第一次没有 */ }
   }
-  _saveAuto() { try { this._write(this.autoFile, { off: [...this.autoOff], counts: this.autoCounts }); } catch { /* 只影响重启后是否记得 */ } }
+  _saveAuto() { try { this._write(this.autoFile, { off: [...this.autoOff], counts: this.autoCounts, faults: this.faults, paused: this.paused, quotaAttempts: this.quotaAttempts }); } catch { /* 只影响重启后是否记得 */ } }
   _autoCount(sessionId) {
     const c = this.autoCounts[sessionId];
     return c && this.now() - (Number(c.at) || 0) < AUTO_COUNT_TTL_MS ? Number(c.n) || 0 : 0;
@@ -128,14 +135,55 @@ class ResumeCandidates {
     const doneAfter = structured ? Number(facts.turnCompletedAt) > sentAt : RESET_CODES.has(verdict && verdict.code);
     if (userAfter || doneAfter) this._resetAutoCount(sessionId);
   }
+  // 同一类连接故障在 15 分钟内波及三个会话，暂停 30 分钟。只存错误类别，不存报错原文。
+  _trackFault(card, sig) {
+    const now = this.now();
+    this.faults = this.faults.filter(f => now - f.at < 15 * AUTO_DELAY_MS && !(f.sig === sig && f.id === card.sessionId));
+    this.faults.push({ id: card.sessionId, sig, at: now });
+    if (this.faults.filter(f => f.sig === sig).length >= 3 && !(this.paused[sig] > now)) {
+      this.paused[sig] = now + 30 * AUTO_DELAY_MS;
+      for (const c of this.cards.values()) {
+        if (c.faultSig === sig && c.autoAt) this._defer(c, this.paused[sig]);
+      }
+    }
+    this._saveAuto();
+    card.faultSig = sig;
+  }
+  _defer(card, until) {
+    if (!(until > this.now())) return;
+    card.holdUntil = Math.max(card.holdUntil || 0, until);
+    card.autoAt = Math.max(card.autoAt, until + AUTO_DELAY_MS);
+  }
+  _quotaAvailable(id, resetAt) {
+    try { return this.quotaAttempts[id] !== resetAt && !this.factsOf(id)?.nativeQuota; }
+    catch { return false; }
+  }
   // 给卡片定自动续跑：白名单原因 + 全局开 + 会话没关 + 没到连续上限 → autoAt = 现在 + 60 秒；否则记下为什么只提醒。
   _withAuto(card, verdict, { waiting = false } = {}) {
     let decision;
-    try { decision = autoResumeDecision(verdict, { enabled: !!this.autoEnabled(), sessionOff: this.autoOff.has(card.sessionId), count: this._autoCount(card.sessionId) }); }
+    const quota = verdict.action === 'quota' && verdict.resetAt && this._quotaAvailable(card.sessionId, verdict.resetAt);
+    try { decision = autoResumeDecision(verdict, { quotaReady: !!quota, enabled: !!this.autoEnabled(), sessionOff: this.autoOff.has(card.sessionId), count: this._autoCount(card.sessionId) }); }
     catch { decision = { auto: false, code: 'error', reason: '自动续跑判定出错，只提醒' }; }
     // Hub 退出那一刻停在等授权 / 等选择上（审查 r1 P1-2）：重开后只提醒，不替用户点「继续」。
     if (decision.auto && waiting) decision = { auto: false, code: 'needs-input', reason: 'Hub 退出时在等你授权或选择' };
-    if (decision.auto) { card.autoAt = this.now() + AUTO_DELAY_MS; card.autoReason = decision.reason; delete card.autoOffReason; }
+    if (decision.auto) {
+      card.autoAt = this.now() + AUTO_DELAY_MS;
+      card.autoReason = decision.reason;
+      delete card.autoOffReason;
+      const count = this._autoCount(card.sessionId);
+      if (verdict.cause === 'api-error' || quota) {
+        if (count) this._defer(card, Number(this.autoCounts[card.sessionId].at) + ([0, 5, 15][count] - 1) * AUTO_DELAY_MS);
+        if (verdict.faultSig) {
+          this._trackFault(card, verdict.faultSig);
+          this._defer(card, this.paused[verdict.faultSig]);
+        }
+      }
+      if (quota) {
+        card.resetAt = verdict.resetAt;
+        this._defer(card, card.resetAt);
+        if (!card.holdUntil) card.action = 'remind';
+      }
+    }
     else { delete card.autoAt; card.autoOffReason = decision.reason; card.autoOffCode = decision.code; }
     return card;
   }
@@ -167,7 +215,7 @@ class ResumeCandidates {
     for (const card of [...this.cards.values()]) if (card.sessionId === sessionId) { this.cards.delete(card.key); changed = true; }
     this.pendingStall.delete(sessionId);
     this.ownSends.delete(sessionId);
-    if (deleted) { this.autoOff.delete(sessionId); delete this.autoCounts[sessionId]; this._saveAuto(); }
+    if (deleted) { this.autoOff.delete(sessionId); delete this.autoCounts[sessionId]; delete this.quotaAttempts[sessionId]; this._saveAuto(); }
     if (changed) { this._saveInterrupted(); this._emit(); }
     return { ok: true, changed };
   }
@@ -212,7 +260,7 @@ class ResumeCandidates {
           if (!this.autoEnabled()) this._stripAuto(card, 'global-off', '设置里关了自动续跑');
           else if (this.autoOff.has(card.sessionId)) this._stripAuto(card, 'session-off', '这个会话关了自动续跑');
           else if (this._autoCount(card.sessionId) >= MAX_AUTO_IN_A_ROW) this._stripAuto(card, 'max', `已连续自动续了 ${MAX_AUTO_IN_A_ROW} 次还没接上，改为提醒`);
-          else card.autoAt = this.now() + AUTO_DELAY_MS;
+          else card.autoAt = Math.max(card.autoAt, this.now() + AUTO_DELAY_MS);
         }
         this.cards.set(card.key, card);
       }
@@ -353,6 +401,10 @@ class ResumeCandidates {
   }
 
   // 每分钟：写心跳；对活着的会话判停（低开销模式下只写心跳）；断了的卡在出现新回合后自动撤掉。
+  // 休眠原因来自会话退出事件。仅保护当时挂着的卡，重启或重新打开不沿用旧标记。
+  noteAutoSuspended(id) {
+    for (const card of this.cards.values()) if (card.sessionId === id && card.autoAt) this.autoSuspended.add(card);
+  }
   tick() {
     this.writeHeartbeat();
     let changed = false;
@@ -360,10 +412,13 @@ class ResumeCandidates {
     const byId = new Map(sessions.map(s => [s.id, s]));
     for (const card of [...this.cards.values()]) {
       const s = byId.get(card.sessionId);
-      if (!s && card.source === 'stall') { this.cards.delete(card.key); changed = true; continue; }
+      if ((!s || s.status === 'dormant') && card.source === 'stall') {
+        if (!card.autoAt || !this.autoSuspended.has(card)) { this.cards.delete(card.key); changed = true; continue; }
+      } else if (s && s.status === 'suspending') continue;
+      else if (s) this.autoSuspended.delete(card);
       if (card.structured) {
         let facts = {};
-        try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+        try { facts = this.factsOf(card.sessionId) || {}; } catch { facts = {}; }
         if (this._structuredResolved(card, facts)) { this.cards.delete(card.key); this.pendingStall.delete(card.sessionId); changed = true; }
         continue;
       }
@@ -375,7 +430,7 @@ class ResumeCandidates {
     const patrol = this.enabled();
     for (const s of patrol ? sessions : []) {
       const structured = !isClaudeFamily(baseKind(s.kind));
-      if (s.status === 'dormant' || s.meetingId || s.purpose || s.hiddenFromSidebar) { this.pendingStall.delete(s.id); continue; }
+      if (s.status === 'dormant' || s.status === 'suspending' || s.meetingId || s.purpose || s.hiddenFromSidebar) { this.pendingStall.delete(s.id); continue; }
       if ([...this.cards.values()].some(c => c.sessionId === s.id && c.source === 'hub')) continue;
       const facts = { ...(this.factsOf(s.id) || {}) };
       // 正在干活、进程活着：不读记录（减负）；CLI 已退回终端：交给错误提示的「重启并重发」，同一会话只出一种提示。
@@ -402,6 +457,18 @@ class ResumeCandidates {
       for (const card of [...this.cards.values()]) if (card.source === 'stall') { this.cards.delete(card.key); changed = true; }
       this.pendingStall.clear();
     }
+    // 等待期间不挂长定时器，沿用每分钟巡检。到点再给完整的 60 秒撤销窗口。
+    for (const c of this.cards.values()) {
+      if (!c.autoAt || !c.holdUntil || this.now() < c.holdUntil || byId.get(c.sessionId)?.status === 'suspending') continue;
+      delete c.holdUntil;
+      if (c.resetAt && !this._quotaAvailable(c.sessionId, c.resetAt)) {
+        changed = this._stripAuto(c, 'quota', '已由额度续跑处理') || changed;
+        continue;
+      }
+      if (c.resetAt) c.action = 'remind';
+      c.autoAt = this.now() + AUTO_DELAY_MS;
+      changed = true;
+    }
     if (changed) { this._saveInterrupted(); this._emit(); }
   }
   _dropStall(sessionId, keepPending = false) {
@@ -414,6 +481,7 @@ class ResumeCandidates {
   list() {
     return [...this.cards.values()].filter(c => !this.dismissed.has(c.key))
       .map(({ meta, ...card }) => {
+        if (card.holdUntil) delete card.autoAt;
         const by = claims.peekClaim(this.dataDir, card.sessionId, card.interruption)?.owner || null;
         return { ...card, claimedBy: by, claimedLabel: by ? claims.ownerLabel(by) : '' };
       })
@@ -437,7 +505,7 @@ class ResumeCandidates {
     const s = this.listSessions().find(x => x && x.id === card.sessionId) || null;
     if (card.structured) {
       let facts = {};
-      try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+      try { facts = this.factsOf(card.sessionId) || {}; } catch { facts = {}; }
       if (this._structuredResolved(card, facts)) {
         this.cards.delete(key); this._saveInterrupted(); this._emit();
         return { ok: false, code: 'resolved', message: '会话已经接着干了，不用续' };
@@ -451,13 +519,20 @@ class ResumeCandidates {
       }
     }
     if (card.action === 'login') return { ok: false, code: 'login', message: '停在登录失效上，先重新登录再发「继续」' };
-    if (card.action === 'quota') return { ok: false, code: 'quota', message: '停在额度用尽上，等额度恢复或换号后再发「继续」' };
+    if (card.autoAt && card.resetAt && !this._quotaAvailable(card.sessionId, card.resetAt)) {
+      this._stripAuto(card, 'quota', '已由额度续跑处理');
+      card.action = 'quota';
+      this._saveInterrupted(); this._emit();
+    }
+    if ((card.action === 'quota' && (!card.resetAt || auto)) || (card.resetAt && (this.now() < card.resetAt || !this._quotaAvailable(card.sessionId, card.resetAt)))) return { ok: false, code: 'quota', message: '停在额度用尽上，等额度恢复或换号后再发「继续」' };
     if (auto) {
       const stop = (code, reason) => {
         delete card.autoAt; card.autoOffReason = reason; card.autoOffCode = code;
         this._saveInterrupted(); this._emit();
         return { ok: false, code, message: `没有自动续跑：${reason}` };
       };
+      if (card.holdUntil || (card.faultSig && this.paused[card.faultSig] > this.now()))
+        return { ok: false, code: 'early', message: '倒计时还没到' };
       if (!card.autoAt) return { ok: false, code: card.autoOffCode || 'not-auto', message: card.autoOffReason || '这张卡不自动续跑' };
       if (!immediate && card.autoAt > this.now() + 1000) return { ok: false, code: 'early', message: '倒计时还没到' };
       if (!this.autoEnabled()) return stop('global-off', '设置里关了自动续跑');
@@ -467,7 +542,13 @@ class ResumeCandidates {
       try { stored = String(this.draftOf(card.sessionId) || '').trim(); } catch { stored = ''; }
       if (draftPending || stored) return stop('draft', '输入框里有没发出去的内容');
       let facts = {};
-      try { facts = s ? this.factsOf(s.id) || {} : {}; } catch { facts = {}; }
+      try { facts = this.factsOf(card.sessionId) || {}; } catch { facts = {}; }
+      if (facts.suspending || s?.status === 'suspending') {
+        // 等休眠结果决定是否保留。主动休眠会撤卡，自动休眠后由巡检重开完整倒计时。
+        card.holdUntil = this.now();
+        this._saveInterrupted(); this._emit();
+        return { ok: false, code: 'suspending', message: '会话正在休眠，暂缓续跑' };
+      }
       if (facts.closed) return stop('closed', '会话已关闭');
       if (facts.intent) return stop('user-stop', '你按了停止');
       if (facts.cliExitedToShell) return stop('cli-exited', '命令行已退回系统终端，请用错误提示上的「重启并重发」');
@@ -517,6 +598,7 @@ class ResumeCandidates {
     }
     // 自动续跑发出（含送达待确认）：这个会话连续自动续的次数 +1，正常答完一轮后清零（tick 里按 RESET_CODES）。
     if (result && result.auto) {
+      if (card?.resetAt) this.quotaAttempts[sessionId] = card.resetAt;
       this.autoCounts[sessionId] = { n: this._autoCount(sessionId) + 1, at: this.now() };
       this._saveAuto();
     }

@@ -4310,7 +4310,7 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   if (view.changed && !view.hydrated && !opts.older) cardHistoryPager.reset(sessionId);
   const pageState = cardHistoryPager.get(sessionId);
   const paged = !opts.parseOpts || opts.older;
-  const pageLimit = opts.older ? pageState.limit + cardHistoryPager.PAGE_CARDS : cardHistoryPager.INITIAL_CARDS;
+  const pageLimit = opts.older ? Math.max(pageState.limit + cardHistoryPager.PAGE_CARDS, Number(opts.limitTo) || 0) : cardHistoryPager.INITIAL_CARDS;
   if (view.hydrated) _cardHistoryHydratedSid = sessionId;
   const overlayScrollBeforeLoad = {
     top: container.scrollTop,
@@ -4634,13 +4634,14 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     }
   }
   for (const turn of mountTurns) {
-    // Loading older pages must not overwrite a newer streaming card which
-    // arrived while the history request was in flight.
-    if(opts.older && window._sessionTurns.has(turn.id))continue;
-    if (!incremental && window._sessionTurns.has(turn.id)
-        && window._sessionTurns.get(turn.id) !== turnsBeforeMount.get(turn.id)) continue;
     // 页面上已有哪些卡：每批（让出主线程后）只收一次，不为每张新卡把整页查一遍。
     if (staging && !shownIds) shownIds = new Set(Array.from(container.children, node => node.classList.contains('turn-card') ? node.dataset.turnId : ''));
+    // Loading older pages must not overwrite a newer streaming card which
+    // arrived while the history request was in flight.
+    // 以页面上真有这张卡为准：上次加载途中切走会话，卡已登记却没放进页面，只看登记会一直漏掉它们。
+    if(opts.older && shownIds.has(turn.id))continue;
+    if (!incremental && window._sessionTurns.has(turn.id)
+        && window._sessionTurns.get(turn.id) !== turnsBeforeMount.get(turn.id)) continue;
     const existing = !!staging && shownIds.has(turn.id);
     const cardEl = mountSessionTurnCard(sessionId, turn, { kind: mountKind, container: existing ? container : staging || container,
       before: staging ? null : insertBeforeById.get(turn.id) || null, deferOptimisticReconcile: !!staging });
@@ -4662,8 +4663,12 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
       shownIds = null;
     }
   }
+  const pageBeforeStaging = opts.older ? Array.from(container.querySelectorAll(':scope > .turn-card')) : null;
   if (staging) {
-    const fragment = document.createDocumentFragment(); fragment.append(...staging.children);
+    const fragment = document.createDocumentFragment();
+    // 挂卡途中别的刷新可能已把同一张卡放进页面：以页面上的为准，不放第二张。
+    const onPage = new Set(Array.from(container.children, node => node.dataset.turnId).filter(Boolean));
+    fragment.append(...Array.from(staging.children).filter(card => !onPage.has(card.dataset.turnId)));
     container.insertBefore(fragment, container.querySelector(':scope > .turn-card,:scope > .streaming-indicator'));
     removeLoadingPlaceholder();
     // staging 内看不到主界面的临时卡；提交成功后再认领，concurrentExtraCards 就不会把它留回去。
@@ -4684,9 +4689,11 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
     // One lookup table instead of a selector scan per card: this block runs on every older page.
     const cardById=new Map();
     for(const card of container.querySelectorAll(':scope > .turn-card[data-turn-id]')) if(!cardById.has(card.dataset.turnId))cardById.set(card.dataset.turnId,card);
-    const desiredCards=turns.map(turn=>turn?.id && cardById.get(turn.id)).filter(Boolean)
-      .concat(concurrentExtraCards.filter(card=>card.parentNode===container));
     const currentCards=Array.from(container.querySelectorAll(':scope > .turn-card'));
+    const snapshotCards=turns.map(turn=>turn?.id && cardById.get(turn.id)).filter(Boolean);
+    // 刚被认领的临时提问用它的正式卡占原位：之前执行的命令留在它前面，之后到的回答排在它后面。
+    const desiredCards=opts.older ? require('./older-page-order').orderOlderPage(pageBeforeStaging.map(card=>card.parentNode===container ? card : cardById.get(card.dataset.claimedBy)).filter(Boolean),snapshotCards)
+      : snapshotCards.concat(concurrentExtraCards.filter(card=>card.parentNode===container));
     const alreadyOrdered=desiredCards.length===currentCards.length && desiredCards.every((card,i)=>card===currentCards[i]);
     const selection=window.getSelection();
     const savedSelection=selection?.rangeCount && container.contains(selection.anchorNode) && container.contains(selection.focusNode)
@@ -4701,10 +4708,7 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
         container.appendChild(card);
       }
     };
-    for (const turn of turns) {
-      if (!turn || !turn.id) continue;
-      placeBeforeStreamingTail(cardById.get(turn.id));
-    }
+    for (const card of opts.older ? desiredCards : snapshotCards) placeBeforeStreamingTail(card);
     let lastConcurrentCard = null;
     for (const card of concurrentExtraCards) {
       placeBeforeStreamingTail(card);
@@ -4749,6 +4753,8 @@ async function loadSessionHistoryToOverlayUnserialized(sessionId, opts = {}) {
   require('./conversation-message-view').syncResponseGroups(container);
   // 相邻团队消息先同步分好组，再量高度、恢复滚动位置：否则按未分组的高度算，分组后视线会跳（renderer/notice-groups.js）。
   window._noticeGroups?.apply(container);
+  // 清爽视图的卡片加工原本排在下一帧，会改卡高：先做完再量高度、恢复阅读位置，否则加载完画面会跳。
+  window.__hubCardViewStyle?.settle?.();
   cardContentSkip().sweep();
   // Single bottom-scroll AFTER loop (don't autoScroll per mount — N reflows = jitter)
   // — 仅当 batch 开始前用户在底部才滚(scroll-respect-user)
@@ -12580,6 +12586,13 @@ const terminalSearch = createTerminalSearch({
     if (!activeSessionId) return null;
     return currentView === 'card' ? document.getElementById('msg-overlay') : document.querySelector('#terminal-panel .cb-viewport');
   },
+  // 卡片视图 Ctrl+F 搜整个会话（含还没加载的更早记录），命中在更早部分时自动加载到那附近。只管主区卡片；群聊、分屏副窗照旧只搜已显示的。
+  historySearch: require('./card-history-search').createCardHistorySearch({
+    activeCardSession: () => (activeMeetingId || sessionSplit?.isSecondaryFocused() || currentView !== 'card' || !activeSessionId) ? null : sessions.get(activeSessionId) || null,
+    pager: cardHistoryPager,
+    container: () => document.getElementById('msg-overlay'),
+    invoke: (channel, args) => ipcRenderer.invoke(channel, args),
+  }),
 });
 terminalSearch.init();
 const openTerminalSearch = terminalSearch.open;

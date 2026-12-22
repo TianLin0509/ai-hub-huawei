@@ -1,0 +1,163 @@
+{
+ "schema": 1,
+ "version": "1.0.0",
+ "items": [
+  {
+   "id": "bay-dusk",
+   "name": "湖湾暮色 · 灯火",
+   "bundled": true
+  },
+  {
+   "id": "train-bend",
+   "name": "小火车转弯 · 春",
+   "file": "attendance-bg-train-bend-1.0.0.json",
+   "imageBytes": 403960,
+   "bytes": 538705,
+   "sha256": "f5fb4a2a6e2e70465a4d86aef2e6a5121444a7430010e4c02ffea41d18b4859d"
+  },
+  {
+   "id": "train-bend-b",
+   "name": "小火车转弯 · 春（淡彩）",
+   "file": "attendance-bg-train-bend-b-1.0.0.json",
+   "imageBytes": 245542,
+   "bytes": 327483,
+   "sha256": "3c31f7bf60ce2b12139cc4b5e7410b7a5e0ed6821bae7506ae22cad3eb543a38"
+  },
+  {
+   "id": "train-water",
+   "name": "隔水看小火车 · 夏",
+   "file": "attendance-bg-train-water-1.0.0.json",
+   "imageBytes": 353514,
+   "bytes": 471442,
+   "sha256": "d82e67d747e82baa45537236442ab6ae5e0cfb364a8c3f4be51520ec6fa2a6ba"
+  },
+  {
+   "id": "train-water-b",
+   "name": "隔水看小火车 · 夏（淡彩）",
+   "file": "attendance-bg-train-water-b-1.0.0.json",
+   "imageBytes": 199740,
+   "bytes": 266412,
+   "sha256": "13f8c7a908c327c0f8e83849223b78bece475b7d7159b33100b790e4683902fe"
+  },
+  {
+   "id": "train-brick",
+   "name": "小火车与红砖楼 · 秋",
+   "file": "attendance-bg-train-brick-1.0.0.json",
+   "imageBytes": 309746,
+   "bytes": 413086,
+   "sha256": "01b465120ec85fa0004a5351b0a8d17c1bde2a083190a909584df7d6374b142c"
+  },
+  {
+   "id": "train-brick-b",
+   "name": "小火车与红砖楼 · 秋（淡彩）",
+   "file": "attendance-bg-train-brick-b-1.0.0.json",
+   "imageBytes": 164230,
+   "bytes": 219068,
+   "sha256": "dfee7366cef7444e6581dbd34d85b9b712b19baad1ad61e3b65302cd3e3ad86a"
+  },
+  {
+   "id": "moon-bridge",
+   "name": "月亮桥 · 晨雾",
+   "file": "attendance-bg-moon-bridge-1.0.0.json",
+   "imageBytes": 249630,
+   "bytes": 332930,
+   "sha256": "12c5afc75b38fb81c7caef6db60dc7a0331825807d5bb0ceda5d5b87a856fdd9"
+  },
+  {
+   "id": "moon-bridge-b",
+   "name": "月亮桥 · 晨雾（淡彩）",
+   "file": "attendance-bg-moon-bridge-b-1.0.0.json",
+   "imageBytes": 171346,
+   "bytes": 228556,
+   "sha256": "51ea5a76252a81c9f4d6233cbb4d8de801f7dc03b26808100944a8a1b4131f31"
+  },
+  {
+   "id": "rainbow-bridge",
+   "name": "彩虹桥 · 夏",
+   "file": "attendance-bg-rainbow-bridge-1.0.0.json",
+   "imageBytes": 256296,
+   "bytes": 341821,
+   "sha256": "a07adb6c8069a0a39239e0f0deaacb49f7994e66e0e93684185127a44add7c5f"
+  },
+  {
+   "id": "rainbow-bridge-b",
+   "name": "彩虹桥 · 夏（淡彩）",
+   "file": "attendance-bg-rainbow-bridge-b-1.0.0.json",
+   "imageBytes": 178728,
+   "bytes": 238399,
+   "sha256": "def8f352edd290075961251530a662237c20a4296845e87be27e6c278c1b1991"
+  },
+  {
+   "id": "lake-capsule",
+   "name": "湖景胶囊会议中心 · 初雪",
+   "file": "attendance-bg-lake-capsule-1.0.0.json",
+   "imageBytes": 215108,
+   "bytes": 286903,
+   "sha256": "5c58278dadb7688e8b1eab83fefd80cde5d08901379a00d4417e3561ed232b95"
+  },
+  {
+   "id": "lake-capsule-b",
+   "name": "湖景胶囊会议中心 · 初雪（淡彩）",
+   "file": "attendance-bg-lake-capsule-b-1.0.0.json",
+   "imageBytes": 171684,
+   "bytes": 229005,
+   "sha256": "bc452c747d1eeb10821d80c13a910dbef824d8ae7bd2f6995043e019cb8cf241"
+  },
+  {
+   "id": "water-town",
+   "name": "湖面看水镇 · 秋",
+   "file": "attendance-bg-water-town-1.0.0.json",
+   "imageBytes": 302010,
+   "bytes": 402769,
+   "sha256": "114afc239bbadfbaf5fd041a390f25321daa94260268dae852ae60dd51fe0a7e"
+  },
+  {
+   "id": "water-town-b",
+   "name": "湖面看水镇 · 秋（淡彩）",
+   "file": "attendance-bg-water-town-b-1.0.0.json",
+   "imageBytes": 130358,
+   "bytes": 173903,
+   "sha256": "aaac2e696e3ccd74e7901dd8e19095222ab35103934ea1323343f48078d0f340"
+  },
+  {
+   "id": "hill-cluster",
+   "name": "山顶聚落 · 晨光",
+   "file": "attendance-bg-hill-cluster-1.0.0.json",
+   "imageBytes": 312788,
+   "bytes": 417143,
+   "sha256": "bb0a387724c39cf1a05d30e0d1b1abedfe3fb612a19599c8f8c244be6ba67fa2"
+  },
+  {
+   "id": "hill-cluster-b",
+   "name": "山顶聚落 · 晨光（淡彩）",
+   "file": "attendance-bg-hill-cluster-b-1.0.0.json",
+   "imageBytes": 142608,
+   "bytes": 190237,
+   "sha256": "ae7ac6ff3c94bc0b55711004672dc51b1cd25e0f710fbe90ab82755064d40ba4"
+  },
+  {
+   "id": "bay-dusk-b",
+   "name": "湖湾暮色 · 灯火（淡彩）",
+   "file": "attendance-bg-bay-dusk-b-1.0.0.json",
+   "imageBytes": 200670,
+   "bytes": 267649,
+   "sha256": "2a0a928fde782423a78fdfdffefc8d09e49767e88ff89254a685d1659557e3ba"
+  },
+  {
+   "id": "twin-bridges",
+   "name": "双桥鸟瞰 · 春",
+   "file": "attendance-bg-twin-bridges-1.0.0.json",
+   "imageBytes": 406100,
+   "bytes": 541559,
+   "sha256": "4fa48c2186ac46681c83810ce3448141b08303f4f6c74f66fb900187aaa74ddc"
+  },
+  {
+   "id": "twin-bridges-b",
+   "name": "双桥鸟瞰 · 春（淡彩）",
+   "file": "attendance-bg-twin-bridges-b-1.0.0.json",
+   "imageBytes": 230168,
+   "bytes": 306985,
+   "sha256": "f7d0f5a573b7921d2eaf5dea93fd4ef1a55c2956c30c2410c241f6614d31e8ab"
+  }
+ ]
+}

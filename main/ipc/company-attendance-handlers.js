@@ -1,9 +1,17 @@
 'use strict';
 // 公司版「考勤」页的主进程入口（2026-11-07）：页面只经这些 IPC 读状态、手动刷新、改设置；
 // 「免密登录」按钮（2026-12-02）：用无头 Edge 免密读一次，不弹 Hub 登录窗口。
-function registerCompanyAttendanceIpc(ipcMain, getService) {
+function registerCompanyAttendanceIpc(ipcMain, getService, { dataDir = '', sendToRenderer = () => {} } = {}) {
   const svc = () => { const s = getService(); if (!s) throw new Error('考勤功能没有开启'); return s; };
+  // 日历背景：第一次用到才建；下载只走公司内源（隔离测试可注入本机源）。
+  let bgStore = null;
+  const bg = () => bgStore || (bgStore = require('../../core/attendance-backgrounds').createBackgroundStore({ dataDir,
+    sources: process.env.CLAUDE_HUB_E2E_WINDOW_MODE && process.env.AI_HUB_ATTENDANCE_BG_SOURCES ? JSON.parse(process.env.AI_HUB_ATTENDANCE_BG_SOURCES) : [],
+    fetchImpl: (...args) => require('electron').net.fetch(...args), emit: p => sendToRenderer('company-attendance:bg-progress', p) }));
   const handlers = {
+    'bg-list': () => bg().list(),
+    'bg-get': (request) => bg().get(String(request?.id || '')),
+    'bg-cancel': () => bg().cancel(),
     status: () => svc().status(),
     sync: async () => { await svc().sync({ reason: 'manual' }); return svc().status(); },
     // 打开考勤页：今天还没成功、且允许每天自动取时，开始取一次（不等结果）。

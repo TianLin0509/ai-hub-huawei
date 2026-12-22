@@ -129,6 +129,71 @@ async function run() {
     await fits('calendar-prev');
     evidence.calendarPrev = await text('#company-attendance-page .att-cal-head');
     await shot('04-日历-上个月');
+    // 日历背景（2026-12-22）：默认图 → 无 → 从公司内源真下一张并换上 → 换回默认 → 深色主题。--no-bg-download 跳过联网那步。
+    {
+      const P = '#company-attendance-page ';
+      const bgOf = () => c.eval(`(()=>{const e=document.querySelector('#company-attendance-page .att-cal');return e.classList.contains('bg')?getComputedStyle(e,'::before').backgroundImage:''})()`);
+      const loads = async u => c.eval(`new Promise(r=>{const i=new Image();i.onload=()=>r(i.naturalWidth);i.onerror=()=>r(0);i.src=${JSON.stringify(String(u).replace(/^url\("?|"?\)$/g, ''))}})`);
+      const pick = async id => { if (!(await c.eval(`!!document.querySelector('#company-attendance-page .att-bg-panel')`))) await clickSel(P + '[data-att="bg"]'); await clickSel(P + `.att-bg-item[data-id="${id}"]`); };
+      await wait(`!!document.querySelector('#company-attendance-page [data-att="bg"]')`, 'bg button');
+      const d = await bgOf(); evidence.bg = { default: d.slice(-60), defaultWidth: await loads(d) };
+      if (!/bay-dusk/.test(d) || !evidence.bg.defaultWidth) throw Error('默认背景没显示：' + d);
+      await clickSel(P + '[data-att="bg"]'); await wait(`document.querySelectorAll('#company-attendance-page .att-bg-item').length===21`, 'bg panel');
+      await shot('03b-背景-选择'); await fits('bg-panel');
+      await pick('none'); await sleep(500); if (await bgOf()) throw Error('选「无」后还有背景');
+      await clickSel(P + '.att-cal-sum'); await sleep(200);
+      if (await c.eval(`!!document.querySelector('#company-attendance-page .att-bg-panel')`)) throw Error('点面板外没有收起');
+      await shot('03c-背景-无');
+      if (!process.argv.includes('--no-bg-download')) {
+        const t0 = Date.now(); await pick('moon-bridge'); await sleep(60);
+        evidence.bg.during = await text(P + '.att-bg-foot');
+        await wait(`/moon-bridge/.test(document.querySelector('#company-attendance-page .att-cal').getAttribute('style')||'')||!!document.querySelector('#company-attendance-page .att-bg-foot .red')`, 'bg download', 120000);
+        evidence.bg.error = await text(P + '.att-bg-foot .red'); evidence.bg.ms = Date.now() - t0;
+        if (evidence.bg.error) { await shot('03d-背景-下载失败'); throw Error('内源下载背景失败：' + evidence.bg.error); }
+        evidence.bg.downloadedWidth = await loads(await bgOf());
+        if (!evidence.bg.downloadedWidth) throw Error('下载的背景打不开');
+        await clickSel(P + '.att-cal-sum'); await shot('03d-背景-月亮桥');
+      }
+      const themeWas = await c.eval(`document.documentElement.dataset.theme`);
+      await pick('bay-dusk'); await sleep(500); await clickSel(P + '.att-cal-sum');
+      if (!/bay-dusk/.test(await bgOf())) throw Error('换回默认背景没生效');
+      await c.eval(`document.documentElement.dataset.theme='dark'`); await shot('03e-背景-深色主题');
+      await c.eval(`document.documentElement.dataset.theme=${JSON.stringify(themeWas)}`);
+      await clickSel(P + '[data-att="cal-prev"]'); await sleep(200);
+    }
+    // 节假日 / 节日 / 节气标注（2026-12-21）：翻到指定月份读格子，和国务院通知、历表里的固定日子比；再在设置里关掉、开回来。
+    const P = '#company-attendance-page ';
+    const goto = async ym => { const want = `${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月`;
+      for (let k = 0; k < 24; k += 1) { const cur = await text(P + '.att-cal-head .att-month b'); if (cur === want) return; const m = cur.match(/(\d+) 年 (\d+) 月/), now = `${m[1]}-${String(m[2]).padStart(2, '0')}`;
+        await clickSel(P + `[data-att="cal-${now < ym ? 'next' : 'prev'}"]`); await sleep(120); }
+      throw Error('翻不到 ' + ym); };
+    const marksIn = () => c.eval(`Object.fromEntries([...document.querySelectorAll('#company-attendance-page .att-cal-grid .att-cell:not(.out)')].map(e=>[e.querySelector('.dn').textContent,[e.querySelector('.fest')?.textContent||'',e.querySelector('.mk i')?.textContent||'']]).filter(([,v])=>v[0]||v[1]))`);
+    const overlap = () => c.eval(`[...document.querySelectorAll('#company-attendance-page .att-cell .fest')].filter(e=>{const m=e.closest('.att-cell').querySelector('.mk'),a=e.getBoundingClientRect(),b=m&&m.getBoundingClientRect();return e.scrollWidth>e.clientWidth+1||(b&&a.right>b.left)}).map(e=>e.textContent)`);
+    evidence.marks = {};
+    const now0 = new Date();
+    const expect = { '2026-12': { 7: '大雪', 22: '冬至', 24: '平安夜', 25: '圣诞节' }, '2027-01': { 1: '元旦', 5: '小寒', 15: '腊八节' }, '2027-02': { 4: '立春', 5: '除夕', 6: '春节', 14: '情人节', 20: '元宵节' } };
+    const badges = { '2027-01': { 1: '休', 2: '休', 3: '休', 31: '班' }, '2027-02': { 5: '休', 13: '休', 14: '班' } };
+    for (const ym of Object.keys(expect)) {
+      await goto(ym); await fits('marks-' + ym);
+      const got = await marksIn(), squeezed = await overlap(); evidence.marks[ym] = { got, squeezed };
+      for (const [d, name] of Object.entries(expect[ym])) if (got[d]?.[0] !== name) throw Error(`标注不对：${ym}-${d} 应为 ${name}，实际 ${got[d]}`);
+      for (const [d, mk] of Object.entries(badges[ym] || {})) if (got[d]?.[1] !== mk) throw Error(`角标不对：${ym}-${d} 应为 ${mk}，实际 ${got[d]}`);
+      if (squeezed.length) throw Error('标注被挤压：' + ym + ' ' + squeezed);
+      await shot('04b-标注-' + ym);
+    }
+    const toggleMarks = async on => { await clickSel(P + '[data-att="settings"]'); await wait(`document.querySelector('#company-attendance-page [data-f="calendarMarks"]')`, 'marks setting');
+      if (await c.eval(`document.querySelector('#company-attendance-page [data-f="calendarMarks"]').checked`) !== on) await clickSel(P + '[data-f="calendarMarks"]');
+      if (!on) { evidence.settingsPanel = await c.eval(`(()=>{const e=document.querySelector('#company-attendance-page [data-slot="panel"]');return {scrollH:e.scrollHeight,clientH:e.clientHeight}})()`); await shot('04c-设置-标注开关'); if (evidence.settingsPanel.scrollH > evidence.settingsPanel.clientH + 1) throw Error('设置面板一屏放不下：' + JSON.stringify(evidence.settingsPanel)); } await clickSel(P + '[data-att="save"]'); await sleep(900); };
+    const monthNow = `${now0.getFullYear()} 年 ${now0.getMonth() + 1} 月`;
+    await toggleMarks(false);   // 直接在 2027-02 上关：要回到本月
+    evidence.marksOffMonth = await text(P + '.att-cal-head .att-month b');
+    if (evidence.marksOffMonth !== monthNow) throw Error('关掉标注后还停在 ' + evidence.marksOffMonth);
+    evidence.marksOff = await c.eval(`({fest:document.querySelectorAll('#company-attendance-page .fest').length,nextDisabled:document.querySelector('#company-attendance-page [data-att="cal-next"]').disabled})`);
+    if (evidence.marksOff.fest || !evidence.marksOff.nextDisabled) throw Error('关掉标注后没有回到原样：' + JSON.stringify(evidence.marksOff));
+    await shot('04d-标注关闭');
+    await toggleMarks(true);
+    if (!(await c.eval(`document.querySelectorAll('#company-attendance-page .fest').length`))) throw Error('重新打开标注后没有显示');
+    await clickSel(P + '[data-att="cal-prev"]'); await sleep(200);
     // 点日历格子 → 明细抽屉定位到那天
     const firstDay = await c.eval(`document.querySelector('#company-attendance-page button.att-cell')?.dataset.date`);
     await clickSel(`#company-attendance-page button.att-cell[data-date="${firstDay}"]`);

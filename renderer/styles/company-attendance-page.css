@@ -263,6 +263,10 @@ button.att-cell:hover{box-shadow:0 0 0 1.5px var(--hw-brand)}
 .att-cell.rest .d{color:var(--hw-amber)}
 .att-cell.none .d,.att-cell.future .d{color:var(--hw-text-3);font-weight:500}
 .att-cell.today .dn{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;margin-left:-4px;border-radius:50%;background:var(--hw-brand);color:var(--hw-text-on);font-weight:600}
+.att-cell .d{max-width:calc(100% - 26px)}
+.att-cell .fest{margin-left:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--hw-font);font-size:var(--hw-fs-12);font-weight:500;color:var(--hw-amber);white-space:nowrap}
+.att-cell .fest.term{color:var(--hw-text-2);font-weight:400}
+.att-cell .mk i.h.off{color:var(--hw-green);background:var(--hw-green-soft)}
 .att-cell .mk{position:absolute;right:8px;top:9px;display:flex}
 .att-cell .mk i{font-style:normal;font-size:var(--hw-fs-12);line-height:18px;padding:0 5px;border-radius:var(--hw-r-xs)}
 .att-cell .mk i.f{color:var(--hw-brand);background:var(--hw-brand-soft)}
@@ -274,6 +278,7 @@ button.att-cell:hover{box-shadow:0 0 0 1.5px var(--hw-brand)}
 .att-cell .tm{display:flex;align-items:center;gap:5px;font-family:var(--hw-font-num);font-size:var(--hw-fs-12);color:var(--hw-text-3);white-space:nowrap}
 .att-cell>.late{position:absolute;right:12px;top:15px;width:7px;height:7px;border-radius:50%;background:var(--hw-amber)}
 .att-cell.haslate .mk{right:26px}
+.att-cell.haslate .d{max-width:calc(100% - 44px)}
 
 /* ---------- 年度页（设计审查 r1）：卡 1 总览 + 柱图 + 热力图，卡 2 四格洞察 ---------- */
 .att-year .att-card-head .att-btn-s{margin-left:0}
@@ -362,3 +367,27 @@ button.att-cell:hover{box-shadow:0 0 0 1.5px var(--hw-brand)}
 .att-cell .mk i.e{color:var(--hw-text-3);background:var(--hw-surface-2)}
 .att-cell.est .nv,.att-cell.est .tm{opacity:.78}
 .att-year-chart .bar.est rect{fill-opacity:.55;stroke:var(--hw-brand);stroke-dasharray:3 2;stroke-width:1}
+
+/* 日历背景（2026-12-22）：画铺在卡片底层，格子垫八成底色，字压在画上也清楚；深色主题把画压暗。 */
+.att-cal{position:relative}
+.att-cal.bg{isolation:isolate}
+.att-cal.bg::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;background:var(--att-bg) center bottom/cover no-repeat}
+:root:is([data-theme='dark'],[data-theme='frost']) .att-cal.bg::before{opacity:.32}
+.att-cal.bg .att-cell{background:color-mix(in srgb,var(--hw-surface-2) 80%,transparent)}
+.att-cal.bg .att-cell.none{background:color-mix(in srgb,var(--hw-surface) 62%,transparent)}
+.att-cal.bg .att-cell.out{background:transparent}
+.att-cal.bg .att-cell.c1{background:color-mix(in srgb,var(--att-c1) 88%,transparent)}
+.att-cal.bg .att-cell.c2{background:color-mix(in srgb,var(--att-c2) 88%,transparent)}
+.att-cal.bg .att-cell.c3{background:color-mix(in srgb,var(--att-c3) 88%,transparent)}
+.att-cal.bg .att-cell.restot{background:color-mix(in srgb,var(--hw-amber-soft) 88%,transparent)}
+.att-cal.bg .att-cell .tm,.att-cal.bg .att-cell.none .d,.att-cal.bg .att-cell.future .d,.att-cal.bg .att-legend,.att-cal.bg .att-cal-wk:not(.rest){color:var(--hw-text-2)}
+.att-bg-panel{position:absolute;right:24px;top:62px;z-index:5;width:min(640px,calc(100% - 48px));max-height:calc(100% - 82px);display:flex;flex-direction:column;padding:14px;border-radius:var(--hw-r-md);background:var(--hw-surface);box-shadow:var(--hw-e3)}
+.att-bg-list{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;min-height:0;overflow:auto;padding:3px}
+.att-bg-item{position:relative;padding:0 0 4px;border:0;border-radius:var(--hw-r-sm);background:var(--hw-surface-2);color:var(--hw-text-1);font:inherit;font-size:var(--hw-fs-12);text-align:left;cursor:pointer}
+.att-bg-item img,.att-bg-item .blank{display:block;width:100%;aspect-ratio:3/2;border-radius:var(--hw-r-sm) var(--hw-r-sm) 0 0;object-fit:cover;background:var(--hw-surface)}
+.att-bg-item span{display:block;padding:4px 8px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-bg-item em{position:absolute;right:6px;top:6px;padding:0 7px;border-radius:var(--hw-r-pill);background:var(--hw-surface);color:var(--hw-text-2);font-style:normal;line-height:20px}
+.att-bg-item:hover{box-shadow:0 0 0 1.5px var(--hw-line-strong)}
+.att-bg-item.on{box-shadow:0 0 0 2px var(--hw-brand)}
+.att-bg-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;padding-top:10px;font-size:var(--hw-fs-13);color:var(--hw-text-2)}
+.att-bg-foot .red{color:var(--hw-red)}

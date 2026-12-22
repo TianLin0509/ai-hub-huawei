@@ -59,8 +59,65 @@ function describeScanFailure(result, root) {
   return `列文件失败：${result?.error || '未知原因'}`;
 }
 
+// git 仓库里按 git 的清单列候选（已跟踪 + 未跟踪但没被忽略的），尊重 .gitignore / info/exclude：
+// 构建产物、依赖目录、被忽略的工作副本不进候选，大仓库也不会遍历到时限只找一部分。同一目录 30 秒内复用清单。
+// 不是 git 仓库、没装 git 或 git 出错时返回 null，照旧遍历目录。
+const GIT_CACHE_MS = 30000;
+const GIT_MAX_FILES = 50000;
+const gitCache = new Map();
+function gitListFiles(root, { execFile = require('child_process').execFile, now = Date.now } = {}) {
+  const key = root.toLowerCase();
+  const hit = gitCache.get(key);
+  if (hit && now() - hit.at < GIT_CACHE_MS) return hit.pending;
+  const pending = new Promise(resolve => {
+    try {
+      execFile('git', ['-c', 'core.quotepath=off', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        { cwd: root, windowsHide: true, maxBuffer: 64 << 20, timeout: 5000, encoding: 'utf8' }, (error, stdout) => {
+          if (error) return resolve(null);
+          const all = [...new Set(String(stdout || '').split('\0').filter(Boolean))];
+          resolve({ files: all.slice(0, GIT_MAX_FILES), truncated: all.length > GIT_MAX_FILES });
+        });
+    } catch { resolve(null); }
+  });
+  gitCache.set(key, { at: now(), pending });
+  while (gitCache.size > 16) gitCache.delete(gitCache.keys().next().value);
+  return pending;
+}
+
+async function searchGitListing({ root, q, listing, fs, now, started, budgetMs }) {
+  const toEntry = (rel, type) => ({ name: rel.split('/').pop(), rel, type, path: path.join(root, ...rel.split('/')), mtimeMs: 0 });
+  const entries = [];
+  if (q.trim()) {
+    const dirs = new Set();
+    for (const rel of listing.files) {
+      const parts = rel.split('/');
+      for (let i = 1; i < parts.length; i += 1) dirs.add(parts.slice(0, i).join('/'));
+    }
+    for (const rel of dirs) { const e = toEntry(rel, 'directory'); if (scoreEntry(e, q) >= 0) entries.push(e); }
+    for (const rel of listing.files) { const e = toEntry(rel, 'file'); if (scoreEntry(e, q) >= 0) entries.push(e); }
+    // 已跟踪但工作区里删掉的文件也在清单里：只给排在前面的候选查一下还在不在。
+    const ranked = [];
+    for (const entry of rankEntries(entries, q, { limit: QUERY_LIMIT * 2 })) {
+      try { const st = await fs.promises.stat(entry.path); entry.mtimeMs = st.mtimeMs; ranked.push(entry); } catch { /* 已删除 */ }
+      if (ranked.length >= QUERY_LIMIT) break;
+    }
+    return { ok: true, root, query: q, entries: rankEntries(ranked, q, { limit: QUERY_LIMIT }), matched: entries.length, truncated: listing.truncated, timedOut: false, source: 'git', ms: now() - started };
+  }
+  // 只打了 @：按修改时间取最近的文件，限时查修改时间（到点返回已查到的部分并标 timedOut）。
+  let timedOut = false;
+  const BATCH = 64;
+  for (let i = 0; i < listing.files.length; i += BATCH) {
+    if (i > 0 && now() - started > budgetMs) { timedOut = true; break; }
+    const batch = listing.files.slice(i, i + BATCH).map(rel => toEntry(rel, 'file'));
+    await Promise.all(batch.map(async entry => {
+      try { const st = await fs.promises.stat(entry.path); if (st.isFile()) { entry.mtimeMs = st.mtimeMs; entries.push(entry); } } catch { /* 已删除 */ }
+    }));
+  }
+  return { ok: true, root, query: q, entries: rankEntries(entries, q, { limit: RECENT_LIMIT }), matched: entries.length, truncated: listing.truncated || timedOut, timedOut, source: 'git', ms: now() - started };
+}
+
 // 主进程：列出 root 下的候选（query 为空时按修改时间取最近的文件；否则文件 + 目录按名字模糊匹配）。
-async function searchComposerFiles({ root, query = '', walkFiles, fs = require('fs'), now = Date.now, budgetMs = BUDGET_MS, maxVisit = MAX_VISIT } = {}) {
+async function searchComposerFiles({ root, query = '', walkFiles, fs = require('fs'), now = Date.now, budgetMs = BUDGET_MS, maxVisit = MAX_VISIT, listGit = gitListFiles } = {}) {
   if (!root || typeof root !== 'string' || !path.isAbsolute(root)) return { ok: false, code: 'no-root', error: 'no-root' };
   root = path.resolve(root);
   try {
@@ -68,7 +125,10 @@ async function searchComposerFiles({ root, query = '', walkFiles, fs = require('
     if (!st.isDirectory()) return { ok: false, code: 'ENOTDIR', error: 'ENOTDIR' };
   } catch (error) { return { ok: false, code: error.code || 'stat_failed', error: error.message }; }
   const q = String(query || '').slice(0, 200);
+  // 时限从拿到清单（或确定要遍历）之后才起算：git 列清单本身的耗时不挤占后面查修改时间、遍历目录的预算。
+  const listing = listGit ? await listGit(root, { now }) : null;
   const started = now();
+  if (listing && Array.isArray(listing.files) && listing.files.length) return searchGitListing({ root, q, listing, fs, now, started, budgetMs });
   const walked = await walkFiles(root, {
     includeDirectories: !!q.trim(),
     match: (rel, name, type) => scoreEntry({ rel, name, type }, q) >= 0,
@@ -81,4 +141,4 @@ async function searchComposerFiles({ root, query = '', walkFiles, fs = require('
   return { ok: true, root, query: q, entries: ranked, matched: entries.length, truncated: !!walked.truncated, timedOut: !!walked.timedOut, ms: now() - started };
 }
 
-module.exports = { scoreEntry, rankEntries, fileRefText, fileChipLabel, describeScanFailure, searchComposerFiles, RECENT_LIMIT, QUERY_LIMIT, BUDGET_MS, MAX_VISIT };
+module.exports = { gitListFiles, _gitCache: gitCache, scoreEntry, rankEntries, fileRefText, fileChipLabel, describeScanFailure, searchComposerFiles, RECENT_LIMIT, QUERY_LIMIT, BUDGET_MS, MAX_VISIT };

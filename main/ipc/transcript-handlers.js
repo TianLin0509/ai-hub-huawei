@@ -526,6 +526,44 @@ async function parseSessionTranscript(args = {}, deps) {
   return { ...result, turns, ...(codeagent ? { codeagentCommandSubmissionIds: submissionIds } : {}) };
 }
 
+// 卡片 Ctrl+F 搜整个会话：和卡片同一条解析路径读全部回合、按卡片的显示合并规则成回合，
+// 按正文检索，只回命中的回合 id 与位置（fromEnd 与界面分页「最近 N 张卡」同一口径）。
+const transcriptSearchCache = require('../../core/transcript-search-index').createTranscriptSearchCache();
+const transcriptSearchInflight = new Map();
+async function searchSessionTranscript(args = {}, deps) {
+  const { buildSearchIndex, searchIndex } = require('../../core/transcript-search-index');
+  const query = String(args.query || '').slice(0, 500);
+  if (!query.trim()) return { totalTurns: 0, totalMatches: 0, hits: [], truncated: false };
+  const started = Date.now();
+  const key = String(args.hubSessionId || args.transcriptPath || '');
+  // 按上次解析实际读到的文件判断是否复用（界面传来的路径可能滞后），不信界面路径。
+  let index = transcriptSearchCache.get(key, null);
+  const cached = !!index;
+  if (!index) {
+    // 连续敲字时上一次整段解析还没完：同一会话共用那一次，不并发重复解析。
+    let pending = transcriptSearchInflight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        const result = await parseSessionTranscript({ hubSessionId: args.hubSessionId, ccSessionId: args.ccSessionId,
+          transcriptPath: args.transcriptPath, kind: args.kind,
+          opts: { limit: Infinity, fromTail: true, includeBranchHistory: true } }, deps);
+        if (result?.error && !(result.turns || []).length) return { error: result.error };
+        const built = buildSearchIndex(require('../../renderer/simple-chat-display').displayChatTurns(result?.turns || []));
+        transcriptSearchCache.set(key, result?.transcriptPath || null, built);
+        return { index: built };
+      })().finally(() => { if (transcriptSearchInflight.get(key) === pending) transcriptSearchInflight.delete(key); });
+      if (key) transcriptSearchInflight.set(key, pending);
+    }
+    const built = await pending;
+    if (built.error) return { error: built.error, totalTurns: 0, totalMatches: 0, hits: [], truncated: false };
+    index = built.index;
+  }
+  // 已加载到哪：界面给出页面上最早那张卡的回合 id，换算成离最新一条的位置；找不到就按已挂的卡片数估。
+  const oldestAt = args.oldestLoadedId ? index.findIndex(entry => entry.id === String(args.oldestLoadedId)) : -1;
+  const loadedFromEnd = oldestAt >= 0 ? index.length - 1 - oldestAt : Math.max(-1, (Number(args.loadedCount) || 0) - 1);
+  return { ...searchIndex(index, query), loadedFromEnd, cached, searchMs: Date.now() - started };
+}
+
 function registerTranscriptIpc(ipcMain, deps) {
   require('../../core/codeagent-command-records').observeIdentitySwitches(deps.sessionManager);
   const {
@@ -553,11 +591,13 @@ function registerTranscriptIpc(ipcMain, deps) {
   ipcMain.handle('parse-session-transcript', async (_e, args = {}) => {
     return parseSessionTranscript(args, deps);
   });
+  ipcMain.handle('search-session-transcript', async (_e, args = {}) => searchSessionTranscript(args, deps));
   ipcMain.handle('claude-transcript:tool-result', (_event, reference = {}) => readCompactedToolResult(reference));
 }
 
 module.exports = {
   parseSessionTranscript,
+  searchSessionTranscript,
   readCompactedToolResult,
   registerTranscriptIpc,
   runTranscriptParser,

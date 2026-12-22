@@ -819,5 +819,14 @@
   "被沙箱拦下（当前是编辑前确认档）": "Blocked by sandbox (current level: confirm before edits)",
   "你没有放行这一步": "You did not allow this step",
   "收起提示（不会停止发送）": "Hide notice (sending continues)",
-  "停止本轮": "Stop this turn"
+  "停止本轮": "Stop this turn",
+  "查找整个对话…": "Search the whole conversation…",
+  "查找当前已加载的对话…": "Search loaded messages…",
+  "查找终端…": "Search terminal…",
+  "正在搜索更早的记录…": "Searching earlier history…",
+  "更早的记录未能搜索": "Earlier history could not be searched",
+  "更早 {0} 处": "{0} earlier",
+  "这些结果在尚未加载的更早记录里；按 Shift+Enter 或 ↑ 跳转，会自动加载附近的卡片": "These matches are in earlier history that is not loaded yet. Press Shift+Enter or ↑ to jump there; nearby cards load automatically.",
+  "正在加载更早记录 · {0} / {1} · Esc 取消": "Loading earlier history · {0} / {1} · Esc to cancel",
+  "正在加载更早记录… Esc 取消": "Loading earlier history… Esc to cancel"
 }

@@ -77,6 +77,26 @@ async function run() {
     ok('hub.cmd 装在数据目录 team 下', fs.existsSync(path.join(DATA, 'team', 'hub.cmd')));
     const help = await (async () => { await wait(() => fs.existsSync(path.join(CONTROL, `${A.id}.ready`)), 'A ready'); return true; })();
     ok('A 的进程环境里有会话身份（假 CLI 已就绪）', help);
+    if (process.argv.includes('--jobs-only')) {
+      const job = (...args) => hubCmd(A.id, ['job', ...args]);
+      const good = await job('run', '--cmd', 'node -v', '--title', '核验运行环境');
+      await wait(async () => (await job('show', '--id', good.id)).delivery === 'noted', '成功留言');
+      ok('真实命令完成，成功只留言', /v\d+\./.test(fs.readFileSync(good.logPath, 'utf8')) && /执行成功/.test((await job('show', '--id', good.id)).note) && !received(A.id, '执行成功'));
+      await cdp.eval(`selectSession(${JSON.stringify(A.id)})`);
+      await wait(() => cdp.eval(`[...document.querySelectorAll('.composer-info-notes')].some(b => b.offsetWidth && b.title.includes('执行成功'))`), '重新打开显示成功留言');
+      await cdp.eval(`[...document.querySelectorAll('.composer-info-notes')].find(b => b.offsetWidth && b.title.includes('执行成功')).click()`);
+      ok('打开原会话的状态说明即可看到成功留言', await cdp.eval(`[...document.querySelectorAll('.composer-info-notes-detail')].some(d => d.offsetWidth && d.textContent.includes('核验运行环境'))`));
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(path.join(ART, '20261222-job-note-m3.png'), Buffer.from(shot.data, 'base64'));
+      const bad = await job('run', '--cmd', 'exit 7', '--title', '失败回报验证');
+      await wait(() => received(A.id, bad.id), '失败唤醒');
+      ok('失败时原会话实际收到作业号', (await job('show', '--id', bad.id)).exitCode === 7);
+      await job('ack', '--id', bad.id);
+      await hubCmd(A.id, ['wake-me', '--after', '2s', '--message', '核对后台作业结果']);
+      await wait(() => received(A.id, '核对后台作业结果'), '定时提醒');
+      ok('原 CodeAgent 会话收到定时提醒');
+      return;
+    }
     const accounts = await hubCmd(A.id, ['accounts']);
     ok('hub accounts 列出号池账号与模型', accounts.rows.some(r => r.id === a && r.models.includes(glm)));
     const taskFile = path.join(ROOT, 'task-b.md');

@@ -247,7 +247,7 @@ function readEntries(file, { fromTail = false } = {}) {
 function parseClaudeTranscriptToNativeTurns(file, opts = {}) {
   const { limit, fromTail = false } = opts;
   if (typeof limit === 'number' && limit <= 0) return [];
-  let { entries, partial } = readEntries(file, { fromTail: fromTail && typeof limit === 'number' });
+  let { entries, partial } = readEntries(file, { fromTail: fromTail && Number.isFinite(limit) });
   const records = claudeDiskRecords(entries, { ...opts, codeagentFile: file, codeagentPartial: partial });
   let turns = claudeTranscriptTurns(records);
   // 尾部窗口可能从一组提问的中间开始；凑不够就回退整文件，保证卡片 id 稳定。

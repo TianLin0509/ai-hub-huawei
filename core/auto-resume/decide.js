@@ -63,13 +63,14 @@ const AUTO_DELAY_MS = 60_000;      // 卡片出现后倒计时 60 秒，可取�
 const MAX_AUTO_IN_A_ROW = 3;       // 同一会话连续自动续 3 次还没正常答完一轮，第 4 次起只提醒
 // 白名单：判停原因 → 可以自动续。hub-restart / cli-reopen 覆盖「Hub 退出带走」「工具没返回进程已退」「后台通知随旧进程退出没人接」。
 const AUTO_CAUSES = new Set(['hub-restart', 'cli-reopen', 'api-error', 'partial-reply', 'compact']);
-function autoResumeDecision(verdict = {}, { enabled = true, sessionOff = false, count = 0 } = {}) {
+function autoResumeDecision(verdict = {}, { enabled = true, sessionOff = false, count = 0, quotaReady = false } = {}) {
   const off = (code, reason) => ({ auto: false, code, reason });
   if (!verdict || !verdict.stalled) return off('not-stalled', '没有停住');
-  if (verdict.action !== 'remind') return off(verdict.action || 'not-remind', verdict.action === 'login' ? '登录失效，只提醒重新登录' : '额度用尽，交给等额度 / 换号');
+  const scheduledQuota = quotaReady && verdict.action === 'quota' && verdict.cause === 'quota' && Number.isFinite(verdict.resetAt);
+  if (!scheduledQuota && verdict.action !== 'remind') return off(verdict.action || 'not-remind', verdict.action === 'login' ? '登录失效，只提醒重新登录' : '额度用尽，交给等额度 / 换号');
   if (!enabled) return off('global-off', '设置里关了自动续跑');
   if (sessionOff) return off('session-off', '这个会话关了自动续跑');
-  if (!AUTO_CAUSES.has(verdict.cause)) return off('semantic', '这类停顿靠回复内容推断，只提醒、点了才续');
+  if (!scheduledQuota && !AUTO_CAUSES.has(verdict.cause)) return off('semantic', '这类停顿靠回复内容推断，只提醒、点了才续');
   if (verdict.cause === 'partial-reply' && verdict.cutOff) return off('cut-off', '回复被截断或拒答，原样续跑还会停在同一处');
   if (verdict.cause === 'api-error') {
     if (verdict.failureClass === 'fatal') return off('fatal', '报错不是网络问题（上下文超长、没有模型权限、被拦截等），续了还会再错');

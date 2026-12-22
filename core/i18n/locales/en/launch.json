@@ -1,4 +1,5 @@
 {
+  "连续两分钟未能保存会话，正重试。请检查磁盘空间和权限。": "Session state could not be saved for two minutes. Check disk space and file permissions. Retrying automatically.",
   "CodeAgent 会话": "CodeAgent session",
   "程序就绪后，仍需在会话中确认登录和模型可用。": "Once the program is ready, you still need to confirm sign-in and model availability in a session.",
   "Claude Code · 公司模型": "Claude Code · Company model",

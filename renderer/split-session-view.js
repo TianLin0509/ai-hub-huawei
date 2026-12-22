@@ -81,7 +81,7 @@ function createSplitSessionView({ document: doc, window: win, sessionId, panel, 
         const exists = state._sessionTurns.has(turn.id);
         renderer.mountSessionTurnCard(sessionId, turn, { kind: session.kind, container: older && !exists ? staging : overlay });
       }
-      if (staging.children.length) overlay.prepend(...staging.children);
+      if (staging.children.length) { overlay.prepend(...staging.children); renderer.scheduleModelLoads(); }
       if (!live) overlay.querySelector(':scope > .split-load-older')?.remove();
       if (!live && (turns.length > requestedLimit || (result?.turns?.length || 0) > requestedLimit)) {
         const more = doc.createElement('button'); more.className = 'split-load-older'; more.textContent = '↑ 加载更早对话';
@@ -91,6 +91,7 @@ function createSplitSessionView({ document: doc, window: win, sessionId, panel, 
       if (!turns.length && !hydrated) overlay.innerHTML = s.welcome(session);
       else if (turns.length) overlay.querySelector('.session-welcome, .split-empty')?.remove();
       limit = requestedLimit; hydrated = true;
+      win.__hubCardViewStyle?.settle?.();
       follow.restore(capture);
       if (savedReading) {
         const snapshot = savedReading; savedReading = null;

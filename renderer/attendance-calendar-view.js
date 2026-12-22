@@ -77,6 +77,13 @@ function monthGrid(ym, days, opts = {}, todayKey = '') {
   return weeks;
 }
 
+// 格子的「休 / 班」角标：公司口径要上班的周末（补班日、月末周六）始终写「班」，国家放假也不盖掉它
+//（2026-09-26 既在中秋假期里又是月末周六，考勤按上班算）；其余才用国家放假安排。
+function dayMark(x, cn) {
+  if (x.mark === '班') return '班';
+  return cn?.mark || x.mark;
+}
+
 // 月份能翻到的范围：最早有数据的月份到本月（没有数据时只有本月）。
 function monthRange(days, todayKey) {
   const cur = todayKey.slice(0, 7);
@@ -129,4 +136,4 @@ function streakDays(v) {
   return v.days ?? v.n ?? v.count ?? v.best ?? null;
 }
 
-module.exports = { WEEK_HEAD, addMonths, netLevel, calLevel, formMarks, monthGrid, monthRange, csvFor, heatWeeks, streakDays };
+module.exports = { WEEK_HEAD, addMonths, netLevel, calLevel, formMarks, dayMark, monthGrid, monthRange, csvFor, heatWeeks, streakDays };

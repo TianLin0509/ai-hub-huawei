@@ -32,18 +32,18 @@ function markRemovedMeeting(meetingId) { if (meetingId) _removedMeetingIds.add(m
 //   后，紧随其后的 persist-sessions IPC 可能仍带着已删 hubId（renderer 的 sessions
 //   Map 还没收到 session-closed 事件就 send 了），main.js 会调 markDirty(sid, ...)，
 //   把刚删的 per-session JSON 又写回来。markDirty 检查这个集合，跳过即可。
-//   注意：drain 时清空 set，所以这道防御只在 save 周期内有效；正常 save 完成后，
+//   注意：成功写入后清理 set，所以这道防御只在 save 周期内有效；正常 save 完成后，
 //   下一轮 persist-sessions 已经 diff 出 sid → 走 removed 路径，文件再次被删。
 // 「最近删除」恢复了群聊（负责人 #1099 P0-2）：撤掉还没写进总表的删除标记。
 function unmarkRemoved(id) { _removedSessionIds.delete(id); _removedMeetingIds.delete(id); }
 function isMarkedRemovedSession(hubId) { return _removedSessionIds.has(hubId); }
 function isMarkedRemovedMeeting(meetingId) { return _removedMeetingIds.has(meetingId); }
-function _drainRemoved() {
-  const s = [..._removedSessionIds];
-  const m = [..._removedMeetingIds];
-  _removedSessionIds.clear();
-  _removedMeetingIds.clear();
-  return { sessions: s, meetings: m };
+function _snapshotRemoved() {
+  return { sessions: [..._removedSessionIds], meetings: [..._removedMeetingIds] };
+}
+function _commitRemoved(removed) {
+  for (const id of removed.sessions) _removedSessionIds.delete(id);
+  for (const id of removed.meetings) _removedMeetingIds.delete(id);
 }
 
 function defaultState() {
@@ -440,6 +440,42 @@ function _stampUpdatedAt(state) {
   }
 }
 
+// 运行期只对连续失败告警。新快照取代旧重试，避免恢复后写回过期状态。
+const saveListeners = new Set();
+let stall = null, retryTimer = null, saveGeneration = 0;
+function onSaveHealth(fn) {
+  saveListeners.add(fn);
+  return () => saveListeners.delete(fn);
+}
+function emitHealth(stalled) {
+  for (const fn of saveListeners) { try { fn({ stalled }); } catch {} }
+}
+function supersedeRetry() {
+  saveGeneration++;
+  clearTimeout(retryTimer);
+  retryTimer = null;
+}
+function saveOk(removed) {
+  _commitRemoved(removed);
+  const reported = stall?.reported;
+  stall = null;
+  if (reported) emitHealth(false);
+}
+function saveFailed(state, generation) {
+  stall ||= { since: Date.now(), reported: false };
+  if (!stall.reported && Date.now() - stall.since >= 120000) {
+    stall.reported = true;
+    emitHealth(true);
+  }
+  if (!retryTimer && state && generation === saveGeneration) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (generation === saveGeneration && !_pendingState) _enqueueSave(state, true);
+    }, 30000);
+    retryTimer.unref?.();
+  }
+}
+
 function _saveImpl(state) {
   _stampUpdatedAt(state);
 
@@ -447,46 +483,55 @@ function _saveImpl(state) {
   // normal async save, but it must never write without mutual exclusion.
   const fd = acquireLock(LOCK_FILE, { retries: 1200, retryDelayMs: 10 });
   if (fd == null) {
+    saveFailed(null, saveGeneration);
     console.warn('[hub] state save skipped: lock unavailable; refusing unsafe no-lock write');
     return;
   }
 
   try {
     const disk = _readDiskState({ forSave: true });
-    const removed = _drainRemoved();
+    const removed = _snapshotRemoved();
     const diskCount = _stateCount(disk);
     const merged = mergeState(disk, state, removed);
     _writeMergedToDisk(merged, diskCount);
+    saveOk(removed);
   } catch (e) {
+    saveFailed(null, saveGeneration);
     console.warn('[hub] state save failed:', e.message);
   } finally {
     releaseLock(fd, LOCK_FILE);
   }
 }
 
-async function _saveImplAsync(state, { strict = false } = {}) {
+async function _saveImplAsync(state, { strict = false, generation = saveGeneration, retry = false } = {}) {
   if (!state) return;
   _stampUpdatedAt(state);
   const handle = await acquireLockAsync(LOCK_FILE, { retries: 1200, retryDelayMs: 10 });
   if (!handle) {
     if (strict) throw new Error('state.json 保存锁不可用');
+    saveFailed(state, generation);
     console.warn('[hub] async state save skipped: lock unavailable; refusing unsafe no-lock write');
     return;
   }
   try {
+    if (retry && generation !== saveGeneration) return;
     const cached = _diskCache;
     _diskCache = null;
     const disk = cached && _sameDiskIdentity(cached.identity, await _statDiskAsync())
       ? cached.state
       : await _readDiskStateAsync({ forSave: true });
     const diskCount = _stateCount(disk);
-    const merged = mergeState(disk, state, _drainRemoved());
+    const removed = _snapshotRemoved();
+    const merged = mergeState(disk, state, removed);
+    if (retry && generation !== saveGeneration) return;
     await _writeMergedToDiskAsync(merged, diskCount);
+    saveOk(removed);
     // Still under the lock, so this identity is the file we just renamed in.
     const identity = await _statDiskAsync();
     if (identity) _diskCache = { identity, state: merged };
   } catch (error) {
     if (strict) throw error;
+    saveFailed(state, generation);
     console.warn('[hub] async state save failed:', error.message);
   } finally {
     await releaseLockAsync(handle, LOCK_FILE);
@@ -524,14 +569,16 @@ let _lastSaveStartedAt = 0;
 let _pendingState = null;
 let _saveQueue = Promise.resolve();
 
-function _enqueueSave(state) {
+function _enqueueSave(state, retry = false) {
+  const generation = saveGeneration;
   _saveQueue = _saveQueue
-    .then(() => _saveImplAsync(state))
+    .then(() => retry && generation !== saveGeneration ? undefined : _saveImplAsync(state, { generation, retry }))
     .catch((error) => console.warn('[hub] async state save queue failed:', error.message));
   return _saveQueue;
 }
 
 function save(state, { sync = false } = {}) {
+  supersedeRetry();
   _pendingState = state;
   if (sync) {
     if (saveDebounceTimer) { clearTimeout(saveDebounceTimer); saveDebounceTimer = null; }
@@ -555,7 +602,7 @@ function _armSave(delay) {
   }, Math.max(0, delay));
 }
 
-async function flushPending() {
+function flushPending() {
   if (saveDebounceTimer) {
     clearTimeout(saveDebounceTimer);
     saveDebounceTimer = null;
@@ -563,7 +610,16 @@ async function flushPending() {
     _pendingState = null;
     if (state) _enqueueSave(state);
   }
-  await _saveQueue;
+  return _saveQueue;
+}
+
+// 显式保存也进入同一个串行队列。在等待队列之前撤销旧重试，失败原样交给调用方。
+function saveForRestart(state) {
+  const previous = flushPending(); // 旧快照先带原代次入队，失败时不可再登记重试。
+  supersedeRetry();
+  const task = previous.then(() => _saveImplAsync(state, { strict: true }));
+  _saveQueue = task.catch(() => {});
+  return task;
 }
 
 // A single main-process transaction owns name changes. Hold the state lock
@@ -608,9 +664,10 @@ module.exports = {
   load,
   loadAndSelfHeal,
   save,
+  onSaveHealth,
   commitTitle,
   flushPending,
-  saveForRestart: async state => { await flushPending(); await _saveImplAsync(state, { strict: true }); },
+  saveForRestart,
   mergeState,
   markRemovedSession,
   markRemovedMeeting,

@@ -1000,7 +1000,7 @@ function reconcileOptimisticUserCards(sessionId, turns, { container = overlay(),
       try { require('./card-edit-resend').rememberStoppedTurn(win.localStorage, sessionId, turn); }
       catch { console.warn('[stopped-card] state could not be saved'); }
     }
-    for (const card of candidates) if (card === first || receipt && card.dataset.clientSubmissionId === receipt) card.remove();
+    for (const card of candidates) if (card === first || receipt && card.dataset.clientSubmissionId === receipt) { card.dataset.claimedBy = turn.id; card.remove(); }
   }
 }
 

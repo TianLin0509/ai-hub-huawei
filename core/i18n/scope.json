@@ -152,6 +152,7 @@
    "core/session-actual-model.js",
    "renderer/card-detail-controls.js",
    "renderer/card-history-pager.js",
+   "renderer/terminal-search.js",
    "renderer/card-history-views.js",
    "renderer/claude-native-controls.js",
    "renderer/codex-native-controls.js",

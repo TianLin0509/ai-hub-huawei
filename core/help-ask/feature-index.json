@@ -1749,6 +1749,37 @@
   {
    "id": "f095",
    "kind": "page-setting",
+   "name": "日历上标出节假日、节日和节气",
+   "where": "考勤 → 设置",
+   "desc": "",
+   "steps": [
+    {
+     "click": "#btn-company-attendance"
+    },
+    {
+     "click": "#company-attendance-page [data-att=\"settings\"]",
+     "unless": "#company-attendance-page .att-settings"
+    },
+    {
+     "highlight": "#company-attendance-page [data-f=\"calendarMarks\"]"
+    }
+   ],
+   "optional": "attendance",
+   "fallback": [
+    {
+     "click": "#options-optional-features"
+    },
+    {
+     "highlight": {
+      "selector": ".optional-features-dialog .of-item",
+      "text": "考勤"
+     }
+    }
+   ]
+  },
+  {
+   "id": "f096",
+   "kind": "page-setting",
    "name": "用园区门禁补齐 8 天前的历史和今日到岗",
    "where": "考勤 → 设置",
    "desc": "门禁估算，不计入红线",

@@ -8,6 +8,20 @@
 // 输出：{ stalled:false, code, reason } 或
 //       { stalled:true, action:'remind'|'login'|'quota', cause, label, evidence, thresholdMs, since }
 //       action=remind 给「续跑」按钮；login 只提醒重新登录；quota 只显示「等额度」（交给已有额度续跑 / 换号）。
+const { parseResetAt } = require('./quota-reset');
+function faultFields(text, cause, at) {
+  if (cause === 'quota') {
+    const resetAt = parseResetAt(text, at);
+    return resetAt && resetAt - at <= 32 * 86400000 ? { resetAt } : {};
+  }
+  if (cause !== 'api-error') return {};
+  const sig = /\b5\d\d\b|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|overloaded|socket hang up|connection (?:lost|error|closed)|fetch failed/i.exec(String(text || ''));
+  if (sig) return { faultSig: sig[0].toLowerCase() };
+  if (classifyFailure(text) !== 'transport') return {};
+  const faultSig = /超时|长时间没有回应|time(?:d)?\s*-?out/i.test(text) ? 'timeout'
+    : /服务(?:繁忙|暂时不可用)|Bad Gateway|Internal Server Error|Service Unavailable/i.test(text) ? 'unavailable' : 'disconnect';
+  return { faultSig };
+}
 const { looksLikeAskingUser, classifyFailure } = require('./decide');
 
 const VERSION = 'patrol-v1';
@@ -141,7 +155,7 @@ function judgeStall(state = {}, facts = {}) {
   if (idle < thresholdMs) return no('below-threshold', `停了 ${fmt(idle)}，还没到 ${fmt(thresholdMs)} 的判停线`);
   // 自动续跑（W5）要用的两样：报错属于哪一类、回复半截是不是被截断 / 拒答（这两种原样续跑还会停在同一处）。
   const extra = cause === 'api-error' ? { failureClass: classifyFailure(state.errorText) } : cause === 'partial-reply' ? { cutOff: !!state.cutOff } : {};
-  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION, ...extra };
+  return { stalled: true, action, cause, label: LABEL[cause], evidence, thresholdMs, since: lastAt, idleMs: idle, idleText: fmt(idle), version: VERSION, ...extra, ...faultFields(state.errorText, cause, lastAt) };
 }
 
 // Codex / DSH 等非 Claude 后端（W5）：不读会话记录，只凭 Hub 收到的结构化事件判——
@@ -170,7 +184,7 @@ function judgeStructured(facts = {}) {
   const idle = now - at;
   if (idle < THRESHOLD.fault) return no('below-threshold', `停了 ${fmt(idle)}，还没到 ${fmt(THRESHOLD.fault)} 的判停线`);
   return { stalled: true, action, cause, label: LABEL[cause], evidence: `本轮失败：${String(f.message || '').slice(0, 80)}`, thresholdMs: THRESHOLD.fault,
-    since: at, idleMs: idle, idleText: fmt(idle), version: VERSION, structured: true, failureClass: cls };
+    since: at, idleMs: idle, idleText: fmt(idle), version: VERSION, structured: true, failureClass: cls, ...faultFields(f.message, cause, at) };
 }
 
 module.exports = { judgeStall, judgeStructured, VERSION, THRESHOLD, LABEL, WAIT_RE, CONT_RE };

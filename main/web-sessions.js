@@ -177,6 +177,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   function dockLaunchArgs() {
     let plan = null;
     try { plan = getProxy(); } catch (e) { logger.warn('[web-sessions] Hub 代理无效，浏览器改跟随系统网络：', e.message); }
+    if (plan?.pacUrl) return ['--proxy-pac-url=' + plan.pacUrl];
     if (!plan?.proxy) return [];
     return ['--proxy-server=' + plan.proxy, '--proxy-bypass-list=' + [plan.bypass, ...EXTRA_DIRECT.flatMap(d => [d, '*.' + d])].filter(Boolean).join(';')];
   }
@@ -370,15 +371,94 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     return task;
   }
 
-  function configure(partition) {
-    if (configured.has(partition)) return session.fromPartition(partition);
-    const ses = session.fromPartition(partition);
+  const sessionProxyApplied = new Map();
+  const sessionProxyDesired = new Map();
+  const sessionProxyChain = new Map();
+  const sessionProxyPending = new Map();
+
+  function applySessionProxy(partition, ses) {
+    if (typeof ses?.setProxy !== 'function') return null;
     let plan = null;
     try { plan = getProxy(); } catch (e) { logger.warn('[web-sessions] Hub 代理无效，改跟随系统网络：', e.message); }
-    if (plan?.proxy) {
+    let proxyConfig = null;
+    let nextKey = '';
+    if (plan?.pacUrl) {
+      proxyConfig = { pacScript: plan.pacUrl };
+      nextKey = `pac:${plan.fingerprint || plan.pacUrl}`;
+    } else if (plan?.proxy) {
       const bypass = [plan.bypass, ...EXTRA_DIRECT.flatMap(d => [d, '*.' + d])].join(';');
-      void ses.setProxy({ proxyRules: plan.proxy, proxyBypassRules: bypass }).catch(e => logger.warn('[web-sessions] 代理设置失败：', e.message));
+      proxyConfig = { proxyRules: plan.proxy, proxyBypassRules: bypass };
+      nextKey = `proxy:${plan.proxy}|${bypass}`;
+    } else if (sessionProxyApplied.has(partition) || sessionProxyDesired.get(partition)) {
+      proxyConfig = { mode: 'system' };
+      nextKey = '';
     }
+    sessionProxyDesired.set(partition, nextKey);
+    if (!proxyConfig) return sessionProxyPending.get(partition) || null;
+    if (nextKey && sessionProxyApplied.get(partition) === nextKey && !sessionProxyPending.has(partition)) {
+      return null;
+    }
+
+    const prev = sessionProxyChain.get(partition) || Promise.resolve();
+    const task = prev
+      .catch(() => {})
+      .then(async () => {
+        if (sessionProxyDesired.get(partition) !== nextKey) return;
+        if (nextKey && sessionProxyApplied.get(partition) === nextKey) return;
+        if (!nextKey && !sessionProxyApplied.has(partition)) return;
+        await ses.setProxy(proxyConfig);
+        if (nextKey) sessionProxyApplied.set(partition, nextKey);
+        else sessionProxyApplied.delete(partition);
+      })
+      .catch(e => {
+        logger.warn('[web-sessions] 代理设置失败：', e.message);
+      })
+      .finally(() => {
+        if (sessionProxyPending.get(partition) === task) {
+          sessionProxyPending.delete(partition);
+        }
+      });
+    sessionProxyChain.set(partition, task);
+    sessionProxyPending.set(partition, task);
+    return task;
+  }
+
+  async function waitForSessionProxy(partition) {
+    while (sessionProxyPending.has(partition)) {
+      const cur = sessionProxyPending.get(partition);
+      await cur;
+      if (sessionProxyPending.get(partition) === cur) break;
+    }
+    const want = sessionProxyDesired.get(partition) || '';
+    if (want && sessionProxyApplied.get(partition) !== want) {
+      const retryTask = applySessionProxy(partition, session.fromPartition(partition));
+      if (retryTask) await retryTask;
+    }
+  }
+
+  function currentDockArgsKey() {
+    return JSON.stringify(dockLaunchArgs());
+  }
+
+  function refreshProxy() {
+    for (const partition of configured) {
+      try {
+        applySessionProxy(partition, session.fromPartition(partition));
+      } catch (e) {
+        logger.warn('[web-sessions] 刷新会话代理失败：', e.message);
+      }
+    }
+    const nextDockKey = currentDockArgsKey();
+    for (const l of live.values()) {
+      if (!l?.dock || l.launchProxyKey === undefined || l.launchProxyKey === nextDockKey) continue;
+      setNotice(l, '网络分流设置已更新，重开此浏览器停靠页后按新代理参数生效');
+    }
+  }
+
+  function configure(partition) {
+    const ses = session.fromPartition(partition);
+    applySessionProxy(partition, ses);
+    if (configured.has(partition)) return ses;
     const allowed = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'media', 'pointerLock']);
     const storage = new Set(['storage-access', 'top-level-storage-access']);
     ses.setPermissionRequestHandler((_wc, permission, callback, details) => callback(allowed.has(permission)
@@ -543,8 +623,14 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
       if (site.honest || !wc.debugger) void load();
       else void applyBrowserProfile(wc).finally(() => { if (!wc.isDestroyed()) void load(); });
     };
-    if (prepMigration) void prepMigration.finally(runInitialLoad);
-    else runInitialLoad();
+    if (prepMigration || sessionProxyPending.has(partition)) {
+      void (async () => {
+        if (prepMigration) await prepMigration.catch(() => {});
+        await waitForSessionProxy(partition);
+      })().finally(runInitialLoad);
+    } else {
+      runInitialLoad();
+    }
     return l;
   }
 
@@ -597,6 +683,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
   }
   function launchDock(item, l, { background = false, forceHome = false } = {}) {
     if (l.dockState !== 'docked') Object.assign(l, { dockState: 'launching', phase: 'loading', error: '', popped: false, closedReason: '' });
+    l.launchProxyKey = currentDockArgsKey();
     l.opening = (l.opening || 0) + 1;
     const base = siteUrl(item.site, env);
     const targetUrl = resolveDockTargetUrl(item, forceHome);
@@ -1108,7 +1195,7 @@ function createWebSessions({ dataDir, getWindow, WebContentsView, BrowserWindow,
     if (!item || engineOf(item) !== 'dock' || !dock) return { ok: true, info: null };
     return { ok: true, info: await dock.info(item.id), logFile: dock.logFile(), profileRoot: dock.profileRoot() };
   }
-  return { list, create, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, setAutomation, dockInfo };
+  return { list, create, setDockPreference, setRoundtable, show, setBounds, setVisible, hide, suspend: id => suspend(id), close, rename, navigate, markRead, dispose, state, pageFor, setAutomation, dockInfo, refreshProxy };
 }
 
 function registerWebSessionsIpc(ipcMain, { web, getWindow }) {

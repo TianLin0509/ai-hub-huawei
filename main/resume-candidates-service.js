@@ -18,6 +18,7 @@ function remember(map, key, value) {
 // compacting：软压缩进行中（压完由软压缩自己发「继续」，审查 r1 P2-2）。draftOf：主进程草稿库里的草稿（审查 r1 P0-4）。
 function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendToRenderer = () => {}, lowOverhead = () => false,
   autoEnabled = () => false, teamRole = () => null, extraNeedsInput = () => false, compacting = () => false, draftOf = () => '',
+  quotaWaiting = () => false, onForget = () => {},
   logger = console, setTimer = setTimeout, setRepeat = setInterval, now = Date.now }) {
   const failures = new Map();   // sessionId -> { at, message, word }
   const userInputs = new Map(); // sessionId -> 用户从输入框亲手发出的时刻（卡片 / 原生会话没有终端输入时刻）
@@ -73,6 +74,8 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
       turnCompletedAt: entry && Number(entry.agentTurnCompletedAt) >= startedAt ? Number(entry.agentTurnCompletedAt) || 0 : 0,
       turnStartedAt: startedAt,
       lastFailure: failures.get(id) || null,
+      nativeQuota: !!sessionManager.getNativeClaude?.(id) || !!quotaWaiting(id),
+      suspending: !!entry?.suspendRequestedAt || info.status === 'suspending',
       backgroundTasks: Number(info.nativeBackgroundTasks) || 0,
       cliExitedToShell,
       needsInput,
@@ -104,6 +107,11 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
   ipcMain.handle('resume:set-session-auto', (_e, payload = {}) => safe(() => service.setSessionAuto(String(payload.sessionId || ''), payload.on !== false), { ok: false }));
   ipcMain.handle('resume:auto-settings', (_e, payload = {}) => safe(() => ({ ok: true, ...service.autoSettings(String(payload.sessionId || '')) }), { ok: false }));
   ipcMain.handle('resume:settle', (_e, payload = {}) => safe(() => service.settle(String(payload.key || ''), payload.token || null, payload.result || {}), { ok: false }));
+  const forgetSession = (sessionId, opts) => safe(() => {
+    failures.delete(sessionId); userInputs.delete(sessionId); stops.delete(sessionId);
+    try { onForget(sessionId); } catch {}
+    return service.forgetSession(sessionId, opts);
+  });
   return {
     service,
     factsOf,
@@ -111,9 +119,10 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
     noteUserInput: sessionId => safe(() => noteUserInput(sessionId)),
     noteTurnAborted: sessionId => safe(() => noteTurnAborted(sessionId)),
     // 会话关闭（休眠）/ 永久删除（审查 r1 P1-3）。
-    forgetSession: (sessionId, opts) => safe(() => {
-      failures.delete(sessionId); userInputs.delete(sessionId); stops.delete(sessionId);
-      return service.forgetSession(sessionId, opts);
+    forgetSession,
+    noteSuspended: (id, reason) => safe(() => {
+      if (['user-close','user-suspend','user-delete','user-bulk-idle','bulk-idle','memory-release'].includes(reason)) return forgetSession(id);
+      if (['idle-timeout','memory-pressure','low-overhead-soft-cap'].includes(reason)) service.noteAutoSuspended(id);
     }),
     start() {
       const first = setTimer(() => { safe(() => service.scanPreviousHubs()); safe(() => service.tick()); }, FIRST_SCAN_MS);

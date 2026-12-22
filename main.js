@@ -16,6 +16,15 @@ if (process.env.HUB_MAIN_CPU_PROFILE) {
   require('./core/main-cpu-profiler.js').startMainCpuProfiler({ dataDir: require('./core/data-dir.js').getHubDataDir() });
 }
 
+// 只在连续阻塞时抓现场，手动性能分析期间避免争用 inspector。
+let mainHangWatchdog;
+if (!process.env.HUB_MAIN_CPU_PROFILE) {
+  try {
+    mainHangWatchdog = require('./core/main-hang-watchdog').startMainHangWatchdog({ dataDir: require('./core/data-dir').getHubDataDir() });
+  }
+  catch (error) { console.warn('[hub] watchdog unavailable', error.code); }
+}
+
 // Chromium 调试端口（CDP）：2026-12-09 起按需开启（安全评审 P0-2：本机任意进程可经它读取 Hub 全部分区的 Cookie）。
 //   默认不开；救援 / 调试时设环境变量 CLAUDE_HUB_ENABLE_CDP=1 重启 Hub，端口（OS 自动分配）写进 <dataDir>/control/<pid>.json 的 cdpPort。
 //   日常救援脚本 tools/hub-escape.ps1 走 hookPort + token，不需要这个端口。
@@ -37,6 +46,13 @@ if (_cdpMode.append) {
 const { SessionManager, clearSessionManagerConfigCache } = require('./core/session-manager.js');
 const { WorkspaceService, normalizeKey: normalizeWorkspaceKey } = require('./core/workspace-service.js');
 const stateStore = require('./core/state-store.js');
+stateStore.onSaveHealth(({ stalled }) => {
+  const key = 'state-save-failed';
+  if (!stalled) return sendToRenderer('session-notice', { dismissKey: key });
+  if (!global.__bootStorageRetryActive) sendToRenderer('session-notice', {
+    message: '连续两分钟未能保存会话，正重试。请检查磁盘空间和权限。', level: 'error', persistent: true, noticeKind: 'data-risk', noticeKey: key, reasonKey: key,
+  });
+});
 const { primeV8MemoryPoolForExit } = require('./core/v8-exit-guard.js');
 const { getHubDataDir, isIsolatedHub, getMeetingWorkspaceDir } = require('./core/data-dir.js');
 // 版本回退后的「一键还原」（2026-11-16；R42 恢复，core/app-update/version-catalog.js）：数据库打开前把登记过的备份拷回数据目录。
@@ -703,7 +719,7 @@ function flushNoticeMutedOverflow() {
   for (const [reason, v] of over) searchEventLog('notice-muted-overflow', { reason: reason.slice(0, 200), count: v.count, lastAt: new Date(v.lastAt).toISOString(), lastMessage: v.lastMessage });
   over.clear();
 }
-app.once('will-quit', () => { try { flushNoticeMutedOverflow(); } catch { /* 退出时日志写不了就算了 */ } });
+app.once('will-quit', () => { try { flushNoticeMutedOverflow(); } catch { /* 退出时日志写不了就算了 */ } try { mainHangWatchdog?.stop(); } catch {} });
 ipcMain.on('notice-gate:muted', (_event, detail) => {
   const now = Date.now();
   if (now - noticeMutedWindow.start > 3600000) { flushNoticeMutedOverflow(); noticeMutedWindow = { start: now, count: 0, overflow: new Map() }; }
@@ -2227,6 +2243,7 @@ function createWindow() {
     if (bootState.storageWriteError && ['EPERM', 'EBUSY', 'EACCES'].includes(bootState.storageWriteError.code)
         && !global.__bootStorageRetryStarted) {
       global.__bootStorageRetryStarted = true;
+      global.__bootStorageRetryActive = true;
       sendToRenderer('session-notice', { message: '数据文件暂时被占用，稍后自动重试', level: 'warning', persistent: true, noticeKind: 'auto' });
       // 占用通常几秒就解除，只进日志；超过 60 秒仍写不进去（权限被拒、被别的程序长期锁住），升级成一行数据风险提示，恢复后再说一声。
       const retryStartedAt = Date.now();
@@ -2235,17 +2252,18 @@ function createWindow() {
         try {
           await stateStore.saveForRestart({ version: 1, cleanShutdown: false, sessions: lastPersistedSessions,
             meetings: meetingManager.getAllMeetings(), immersiveByMeeting: _immersiveByMeeting });
-          sendToRenderer('session-notice', { message: '数据文件占用已解除，保存已恢复', level: 'info', noticeKind: escalated ? 'blocking' : 'recovered' });
+          global.__bootStorageRetryActive = false;
+          sendToRenderer('session-notice', { dismissKey: 'boot-save-failed', message: '数据文件占用已解除，保存已恢复', level: 'info', noticeKind: escalated ? 'blocking' : 'recovered' });
         } catch (error) {
           if (['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) {
             if (!escalated && Date.now() - retryStartedAt >= 60000) {
               escalated = true;
               sendToRenderer('session-notice', { message: `数据文件持续写不进去（${error.code}），最近的改动还没保存；请关掉占用它的程序或检查权限，Hub 会继续重试`,
-                level: 'error', persistent: true, noticeKind: 'data-risk' });
+                level: 'error', persistent: true, noticeKind: 'data-risk', noticeKey: 'boot-save-failed' });
             }
             setTimeout(retry, 5000).unref();
           }
-          else sendToRenderer('session-notice', { message: `数据保存失败：${error.message}`, level: 'error', persistent: true });
+          else { global.__bootStorageRetryActive = false; sendToRenderer('session-notice', { message: `数据保存失败：${error.message}`, level: 'error', persistent: true }); }
         }
       };
       setTimeout(retry, 5000).unref();
@@ -2496,6 +2514,7 @@ sessionManager.onSessionClosed = (sessionId, meetingId, exitInfo) => {
 };
 
 sessionManager.onSessionSuspended = (sessionId, meetingId, session, exitInfo) => {
+  resumeCandidates?.noteSuspended(sessionId, session?.suspendReason);
   welinkLinkDetector.noteExit(sessionId, 'suspended');
   sessionModelCreationConfirmation.cancelSession(sessionId);
   require('./core/group-chat-watcher').cancelPendingModelSubmissions(sessionId);
@@ -4208,6 +4227,7 @@ if (require('./core/company-ai-policy').companyOnly()) {
 }
 // AI 网页会话（2026-10-25）：启动中心「AI 网页」打开各家官网，主区原生内嵌，侧栏「网页」分组。设计见 main/web-sessions.js。
 let webSessions = null;
+let webSessionsProxyGetter = () => require('./core/hub-browser-routing').policy(getHubConfig().proxy);
 try {
   const electron = require('electron');
   webSessions = require('./main/web-sessions').createWebSessions({
@@ -4217,7 +4237,7 @@ try {
     getBackgroundProbeMs: () => currentTierPolicy().webBackgroundProbeMs || 0,
     WebContentsView: electron.WebContentsView, BrowserWindow, session: electron.session, shell, Menu, clipboard, app,
     createDock: require('./main/web-dock').createWebDock,
-    getProxy: () => require('./core/hub-browser-routing').policy(getHubConfig().proxy),
+    getProxy: () => webSessionsProxyGetter(),
     onChanged: state => sendToRenderer('web-sessions:changed', state),
   });
   require('./main/web-sessions').registerWebSessionsIpc(ipcMain, { web: webSessions, getWindow: () => mainWindow });
@@ -4407,7 +4427,7 @@ try {
     afterStartupProceed(() => { try { if (optionalFeatures.get('attendance')) companyAttendanceService?.start(); } catch (error) { console.error('[company-attendance] start failed:', error.message); } });
   }
 } catch (error) { console.error('[company-attendance] 考勤未启动：', error.message); }
-require('./main/ipc/company-attendance-handlers').registerCompanyAttendanceIpc(ipcMain, () => (optionalFeatures.get('attendance') ? companyAttendanceService : null));
+require('./main/ipc/company-attendance-handlers').registerCompanyAttendanceIpc(ipcMain, () => (optionalFeatures.get('attendance') ? companyAttendanceService : null), { dataDir: getHubDataDir(), sendToRenderer });
 // 「个人」页（2026-11-12）：名字自动认（WeLink 登录账号优先），等级与成就按使用量算，数据只留本机；升级和解锁成就时桌宠庆祝。
 try {
   profileController = require('./main/profile-controller').createProfileController({
@@ -4692,6 +4712,8 @@ var resumeCandidates = null;
 try {
   resumeCandidates = require('./main/resume-candidates-service').createResumeCandidatesService({
     ipcMain, dataDir: getHubDataDir(), sessionManager, sendToRenderer,
+    quotaWaiting: id => claudeQuotaResume.snapshot(id),
+    onForget: id => global.__hubCli?.stopSession(id),
     lowOverhead: () => optionalFeatures.lowOverhead() === true,
     autoEnabled: () => optionalFeatures.get('autoResume') === true,
     // 等授权 / 等选择：和桌宠「等你」灯同一口径（审查 r1 P1-2）。
@@ -4717,6 +4739,8 @@ try {
   global.__hubCli = require('./core/hub-cli/service').createHubCliService({ dataDir: getHubDataDir(), getConfig: getHubConfig, logger: console, deps: {
     getSession: id => sessionManager.getSession(id),
     getSessionMetadata: hubCliMeta,
+    checkJobCommand: request => global.__memberGuard?.check(request),
+    showJobNote: (sessionId, message) => sendToRenderer('session-notice', { sessionId, message, level: 'info', persistent: true }),
     getAllSessions: () => sessionManager.getAllSessions(),
     listKnownSessions: () => lastPersistedSessions.map(meta => ({ ...meta, id: meta.hubId || meta.id })),
     isAgentTurnActive: id => sessionManager.isAgentTurnActive(id),
@@ -4742,6 +4766,15 @@ try {
     // hub w3 read / onebox read / mail search / pet remind：没挂 Hub 小工具的会话按需调用（包2 第二版）。
     hubTool: (sid, tool, args) => hubToolInvoker(sid, tool, args),
   } });
+  ipcMain.on('focus-session', (event, { sessionId } = {}) => {
+    if (!sessionId || event.sender !== mainWindow?.webContents) return;
+    try { global.__hubCli?.showJobNotes(sessionId); } catch (e) { console.warn('[hub-job] 显示留言失败', e.code); }
+  });
+  // 用户主动关闭 / 休眠后保留作业结果，取消唤醒。会话原地重启或自动休眠不受影响。
+  sessionManager.on('session-exited', ({ sessionId, exitInfo } = {}) => {
+    if (!['user-close', 'user-suspend', 'user-delete', 'user-bulk-idle', 'bulk-idle', 'memory-release'].includes(exitInfo?.suspendReason)) return;
+    try { global.__hubCli?.stopSession(sessionId); } catch (e) { console.warn('[hub-job] 取消唤醒失败', e.code); }
+  });
   const hubCliCommand = path.join(getHubDataDir(), 'team', process.platform === 'win32' ? 'hub.cmd' : 'hub.sh');
   const hubShim = { nodeExecutable: process.versions.electron ? process.execPath : 'node', runAsNode: !!process.versions.electron,
     script: path.join(__dirname, 'scripts', 'hub.js') };

@@ -485,7 +485,8 @@ function parseClaudeTranscriptToTurns(jsonlPath, opts = {}) {
   const { limit, fromTail = false } = opts;
   if (typeof limit === 'number' && limit <= 0) return [];
 
-  if (fromTail && typeof limit === 'number') {
+  // limit: Infinity（整段读取，如卡片 Ctrl+F 全会话检索）不走尾窗：尾窗结果必然被丢弃再整读一遍。
+  if (fromTail && Number.isFinite(limit)) {
     const stat = fs.statSync(jsonlPath);
     if (stat.size > TAIL_WINDOW_INITIAL_BYTES) {
       // Read the small tail once.  The previous 8 -> 16 -> 32 MB expansion

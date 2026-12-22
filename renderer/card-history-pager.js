@@ -18,11 +18,14 @@ function createCardHistoryPager({ document: doc, activeId, load, onUserOlder = (
     button.disabled = state.busy;
     button.textContent = state.busy ? '正在读取更早对话…' : '↑ 加载更早对话';
   }
-  async function more(id, container) {
+  // { limitTo }：Ctrl+F 整段搜索的命中在更早的部分时，一次加载到至少最近 limitTo 条（不用一页页点）。
+  // 只认对象参数：旧调用方传的数字照旧忽略，行为与原来一致（顶栏搜索的补载节奏不在本处改）。
+  async function more(id, container, request = null) {
+    const limitTo = request && typeof request === 'object' ? Number(request.limitTo) || 0 : 0;
     const state = get(id);
     if (!state.more || state.busy || id !== activeId()) return;
     state.busy = true; render(id, container);
-    try { await load(id, { incremental: true, older: true }); }
+    try { await load(id, { incremental: true, older: true, limitTo }); }
     catch (error) { console.warn('[card-history] older page failed:', error); }
     finally { state.busy = false; render(id, container); }
   }

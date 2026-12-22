@@ -1077,6 +1077,14 @@
   // ---------- 刷新 ----------
   let raf = 0;
   function scheduleRefresh() { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; refresh(); }); }
+  // 把已经发生、还没画的卡片变动立刻画完（加载更早记录量高度之前调）。
+  function settle() {
+    if (!isClean() || !observer) return;
+    watchOverlays(); // 刚打开的分屏可能还没登记
+    onMutations(observer.takeRecords());
+    if (!raf && !dirty.size && !overlayDirty.size) return;
+    cancelAnimationFrame(raf); raf = 0; refresh();
+  }
   // 卡片层：只画变动过的卡片
   function refresh() {
     if (!isClean()) return;
@@ -1161,5 +1169,5 @@
     const sel = [INJECTED, ...CLASSES.map(c => '.' + c), ...ATTRS.map(a => '[' + a + ']')].join(', ');
     return $$(sel).filter(n => !n.closest('#cp-view-toggle')).map(n => n.id || String(n.className)).slice(0, 20);
   }
-  window.__hubCardViewStyle = { residue, get: () => current, set: setStyle, apply, openPalette, functionEntries, moreEntries: () => moreEntries(activeBar()), buildPaletteItems, refresh: () => { markAllDirty(); tick(); refresh(); }, stats };
+  window.__hubCardViewStyle = { settle, residue, get: () => current, set: setStyle, apply, openPalette, functionEntries, moreEntries: () => moreEntries(activeBar()), buildPaletteItems, refresh: () => { markAllDirty(); tick(); refresh(); }, stats };
 })();

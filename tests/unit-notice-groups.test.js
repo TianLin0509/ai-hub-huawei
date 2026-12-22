@@ -30,7 +30,7 @@ test('grouper is wired into mount, live patch, full load and concise toggle; fol
   const mark = name => '// @' + 'public-' + name; // 拆开写：公开版生成器会把整行标记当成残留
   const from = renderer.indexOf(mark('strip'));
   if (from >= 0) assert.doesNotMatch(renderer.slice(from, renderer.indexOf(mark('end'), from)), /createNoticeGrouper/);
-  assert.match(read('renderer/renderer.js'), /window\._noticeGroups\?\.apply\(container\);\s*cardContentSkip\(\)\.sweep\(\);/, '整列加载先分组再量高度、恢复滚动');
+  assert.match(read('renderer/renderer.js'), /window\._noticeGroups\?\.apply\(container\);\s*(?:\/\/[^\n]*\n\s*)?window\.__hubCardViewStyle\?\.settle\?\.\(\);\s*cardContentSkip\(\)\.sweep\(\);/, '整列加载先分组、再做完清爽加工，最后量高度、恢复滚动');
   assert.match(read('renderer/concise-view.js'), /hub:concise-changed/);
   assert.match(read('renderer/card-follow-scroll.js'), /\.notice-group-bar'\)\) pause\(\)/);
   assert.match(read('renderer/message-disclosure-state.js'), /details\.team-notice-fold/, '单条团队消息的展开选择重画后保留');

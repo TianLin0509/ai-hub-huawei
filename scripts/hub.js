@@ -12,6 +12,12 @@ const HELP = `hub —— Hub 会话命令（CodeAgent 会话可用；PowerShell 
 【多行消息】首选 --message-file / --task-file 文件。hub.cmd 是批处理，cmd 只读命令行第一行：
   直接把多行内容写进 --message "…" 时，Hub 会按原始命令行还原整条；还原不了就报错拦下、什么也不发，不会只送第一行。
   回执的 receivedChars（Hub 收到的字数）和 sentChars（你的原文字数）对不上时，回执带 charsWarning 并红字提示。
+  hub job run --cmd "…" [--cwd 目录] [--title 标题] [--timeout 6h] [--heartbeat 30m]
+  hub job list | hub job show|cancel|ack --id 编号
+    仅本会话的本机作业。成功留言，失败、超时或长时间无输出时提醒。
+  hub wake-me --after 20m|2h|90s --message "…" 或 --message-file 路径
+  hub wake-me --when-exit 本机PID [--timeout 6h] --message "…"
+  hub wake-me list | hub wake-me cancel --id 编号
   hub sessions [--query 关键词] [--status running|idle|waiting|closed] [--all]
       列会话：编号、标题、模型、状态、目录、负责人/成员、由谁建。
   hub session new [--kind codeagent|claude|codex|deepseek-acp] --task "…"|--task-file 路径 [--model 模型] [--effort 档位]
@@ -88,6 +94,20 @@ function buildRequest(argv) {
   const opt = teamCli.parse(argv, ['watch', 'all', 'help', 'note', 'force', 'yes', 'dry-run', 'json']), [a, b] = opt._;
   const key = typeof opt.key === 'string' ? opt.key : crypto.randomUUID();
   if (!a || a === 'help' || opt.help) return { help: true };
+  if (a === 'job' || a === 'wake-me') {
+    cmdGuard.rejectStrayArgs(opt._.slice(2));
+    if (a === 'job' && b === 'run') {
+      if (typeof opt.cmd !== 'string' || !opt.cmd.trim()) throw Error('请用 --cmd 指定命令');
+      if (opt.cwd !== undefined && typeof opt.cwd !== 'string') throw Error('--cwd 需要工作目录');
+      return { action: a, args: { sub: b, cmd: opt.cmd, cwd: require('node:path').resolve(opt.cwd || '.'),
+        title: opt.title, timeout: opt.timeout, heartbeat: opt.heartbeat } };
+    }
+    if (a === 'wake-me' && !b) return { action: a, args: { after: opt.after, whenExit: opt['when-exit'],
+      timeout: opt.timeout, message: text(opt, 'message', 'message-file') } };
+    if (b === 'list' || (typeof opt.id === 'string' && (b === 'cancel' || (a === 'job' && ['show','ack'].includes(b)))))
+      return { action: a, args: { sub: b, id: opt.id } };
+    throw Error('请用 hub help 查看作业与提醒参数');
+  }
   // 单字命令（sessions / models / accounts）后面不该再有零散词，两段命令（session send 等）从第 3 个起算。
   // Hub 小工具命令（hub w3 read <链接> 等）第 3 个词是链接或关键词，最多到第 3 个。
   cmdGuard.rejectStrayArgs(opt._.slice(['w3', 'onebox', 'mail', 'pet'].includes(a) ? 3 : a === 'session' || a === 'mate' || a === 'tree' ? 2 : 1));

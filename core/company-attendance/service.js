@@ -21,6 +21,7 @@ const HOLIDAY_API = /queryHolidayCalendarDetails/;
 const { transientEdgeError } = require('../company-xgate');
 const extras = require('./extras');
 const reminders = require('./reminders');
+const backgrounds = require('../attendance-backgrounds');
 const hicampus = require('./hicampus');
 const HC_RETRY_MS = 60 * 60 * 1000;
 const HC_TODAY_RECHECK_MS = 30 * 60 * 1000;
@@ -201,7 +202,7 @@ class CompanyAttendance {
     const fromEmail = companyDomain.companyDomainOf((() => { try { return this.deps.accountEmail?.() || ''; } catch { return ''; } })());
     const known = own || fromEmail ? null : companyDomain.knownDomain(this.deps.dataDir);
     return { domain: own || fromEmail || known.domain, domainFrom: own ? 'settings' : fromEmail ? 'assistant-email' : known.from, autoDaily: s.autoDaily !== false, workTime: calc.normalizeWorkTime(s.workTime).workTime, flex: calc.normalizeFlex(s.flex).flex,
-      shiftMode: shiftModeOf(s), otWindow: s.otWindow === true, reminders: reminders.normalizeReminders(s.reminders), hicampus: s.hicampus !== false,
+      shiftMode: shiftModeOf(s), otWindow: s.otWindow === true, reminders: reminders.normalizeReminders(s.reminders), hicampus: s.hicampus !== false, calendarMarks: s.calendarMarks !== false, calendarBg: backgrounds.normalizeId(s.calendarBg),
       page: normalizePage(s.page), lastPage: PAGES[s.lastPage] ? s.lastPage : '' };
   }
   // 设置里没有时自动找（内置默认、WeLink 账号），找到就记下，用户不用手填。
@@ -222,6 +223,8 @@ class CompanyAttendance {
     if (patch.autoDaily !== undefined) s.autoDaily = !!patch.autoDaily;
     if (patch.page !== undefined) s.page = normalizePage(patch.page);
     if (patch.hicampus !== undefined) s.hicampus = !!patch.hicampus;
+    if (patch.calendarMarks !== undefined) s.calendarMarks = !!patch.calendarMarks;
+    if (patch.calendarBg !== undefined) s.calendarBg = backgrounds.normalizeId(patch.calendarBg);
     if (patch.otWindow !== undefined) s.otWindow = !!patch.otWindow;
     if (patch.shiftMode !== undefined) s.shiftMode = patch.shiftMode === 'manual' ? 'manual' : 'auto';
     if (patch.workTime !== undefined) {

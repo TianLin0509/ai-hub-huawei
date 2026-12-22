@@ -263,13 +263,26 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     fs.writeFileSync(file, START_HTML, 'utf8');
     return pathToFileURL(file).href;
   }
+  const launchedArgsByProfile = new Map();
   function proxyArgs() {
     try { return getProxy()?.args || []; } catch (e) { logger.warn?.('[web-google-login] Hub 代理无效，助手改跟随系统网络：', e.message); return []; }
   }
 
   async function launch(profile, startUrl, hideAutomation) {
+    const curArgs = proxyArgs();
+    const curArgsKey = JSON.stringify(curArgs);
     const running = await endpoint(profile);
-    if (running) return { ep: running, launched: false };
+    if (running) {
+      if (!launchedArgsByProfile.has(profile) || launchedArgsByProfile.get(profile) === curArgsKey) {
+        launchedArgsByProfile.set(profile, curArgsKey);
+        return { ep: running, launched: false };
+      }
+      // 空闲登录助手持有的启动代理参数已过期，先干净关闭再按新代理重拉
+      try {
+        const oldCdp = await Cdp.connect(running.ws);
+        await shutdown(oldCdp, profile);
+      } catch {}
+    }
     const t1 = Date.now();
     while (profileBusy(profile) && Date.now() - t1 < 6000) await sleep(300);
     if (profileBusy(profile)) throw loginError('busy', '谷歌登录 Chrome 还开着，请先关掉那个 Chrome 窗口再试');
@@ -277,7 +290,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
     const port = await freePort();
     const exe = chromeExecutable(env);
     let failed = null;
-    const child = spawnImpl(exe, helperArgs({ profile, proxyArgs: proxyArgs(), headless: headless(), startUrl, port, hideAutomation, extraArgs: testArgs() }), { detached: true, stdio: 'ignore', windowsHide: headless() });
+    const child = spawnImpl(exe, helperArgs({ profile, proxyArgs: curArgs, headless: headless(), startUrl, port, hideAutomation, extraArgs: testArgs() }), { detached: true, stdio: 'ignore', windowsHide: headless() });
     child.on?.('error', e => { failed = e; });
     child.unref?.();
     const t0 = Date.now();
@@ -286,6 +299,7 @@ function createGoogleLogin({ dataDir, getProxy = () => null, chromeExecutable, e
       const ep = await probe(port);
       if (ep) {
         fs.writeFileSync(path.join(profile, PORT_FILE), `${port}\n${new URL(ep.ws).pathname}\n`);
+        launchedArgsByProfile.set(profile, curArgsKey);
         return { ep, launched: true };
       }
       if (Date.now() - t0 > 25000) throw loginError('launch', '真 Chrome 25 秒内没有启动完成');

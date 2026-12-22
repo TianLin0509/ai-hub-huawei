@@ -25,7 +25,7 @@ const ABNORMAL_STOP = new Set(['max_tokens', 'refusal', 'model_context_window_ex
 // Hub 续跑消息送到时，模型偶尔只回这一句就收尾：等于续跑没接上，按「消息送达没开工」判（回放 214 次「继续」里 7 次）。
 const NO_RESPONSE_RE = /^No response requested\.?$/i;
 const ERR_RE = /^API Error|hit your (?:session |5-hour |weekly )?limit|You've hit your|reached your .{0,20}limit|limit · resets|OAuth token|Please run \/login/i;
-const QUOTA_RE = /limit|resets|usage-credits|额度/i;
+const QUOTA_RE = /limit|resets|usage-credits|额度|配额|quota|消耗过快|已达到[^\n]{0,8}上限|\b429\b|限流/i;
 const AUTH_RE = /\b401\b|\b403\b|\/login|OAuth|Verification|authenticat|token (?:revoked|expired)|account .{0,20}(?:disabled|suspended)/i;
 const DONE_STATUS = /<status>\s*(completed|failed|killed|stopped|error|cancelled|canceled)\s*<\/status>/i;
 const ORPHAN_RE = /previous Claude Code process exited/i;

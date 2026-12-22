@@ -7,6 +7,7 @@
 const A = require('../core/attendance-calc');
 const C = require('./attendance-calendar-view');
 const F = require('../core/attendance-fun');
+const M = require('../core/calendar-marks');
 // 分享卡是另一个模块（renderer/attendance-share-card.js）；没有这个模块时不显示「分享」按钮。
 const shareCard = (() => { try { const m = require('./attendance-share-card'); return typeof m?.openShareCard === 'function' ? m : null; } catch { return null; } })();
 const TABS = [['month', '本月'], ['calendar', '日历'], ['year', '年度']];
@@ -38,6 +39,8 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
   let drawer = { open: false, ym: '', view: 'time', focus: '' };
   let tab = (() => { try { const t = window.localStorage?.getItem(TAB_KEY); return TABS.some(([k]) => k === t) ? t : 'month'; } catch { return 'month'; } })();
   let calYm = '';           // 日历页正在看的月份（空 = 本月）
+  // 日历背景：bgs 是可选的图（主进程给）；下载、保存、失败的状态在 bgPicker 里。
+  let bgs = null, bgOpen = false;
   let yearSel = 0;          // 年度页正在看的年份（0 = 今年）
   let exported = null;      // 最近一次导出 { file, n }，在抽屉 / 设置里就地显示结果和「打开所在文件夹」
   // 正在免密登录 / 读取：点下去就记下开始时间，每秒刷新「已用 X 秒」（绝不「没有响应」）。
@@ -300,31 +303,67 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     ];
     return `<section class="att-card att-fun">${tiles.join('')}</section>`;
   }
+  // 选的那张还没下载或文件被清掉时先用默认图，不留白。
+  function bgSrc() {
+    const id = status.settings?.calendarBg;
+    if (!bgs || !id || id === 'none') return '';
+    const src = bgs.find(x => x.id === id)?.src || bgs[0]?.src || '';
+    // 样式变量里的相对地址会按样式表位置解析，先换成绝对地址；单引号要转义，否则会截断 url('…')。
+    return src && new URL(src, document.baseURI).href.replace(/'/g, '%27');
+  }
+  function bgPanelHtml() {
+    if (!bgOpen || !bgs) return '';
+    const cur = status.settings?.calendarBg, bgJob = bgPicker.job();
+    const one = (id, name, inner, note) => `<button type="button" class="att-bg-item${cur === id ? ' on' : ''}" data-att="bg-pick" data-id="${id}" aria-pressed="${cur === id}">${inner}<span>${esc(name)}</span>${note ? `<em>${note}</em>` : ''}</button>`;
+    const items = bgs.map(x => one(x.id, x.name, `<img src="${esc(x.thumb)}" alt="" loading="lazy">`, bgJob?.id === x.id && !bgJob.error ? `下载中 ${bgJob.pct}%` : x.src ? '' : '下载'));
+    const foot = bgJob?.error ? `<div class="att-bg-foot"><span class="red">没换成：${esc(bgJob.error)}</span><button type="button" class="att-btn att-btn-s" data-att="bg-pick" data-id="${bgJob.id}">重试</button></div>`
+      : bgJob && bgJob.pct < 100 ? `<div class="att-bg-foot"><span data-att-bg-prog>正在从公司内源下载 ${bgJob.pct}%</span><button type="button" class="att-btn att-btn-s" data-att="bg-cancel">取消</button></div>` : '';
+    return `<div class="att-bg-panel" role="dialog" aria-label="日历背景"><div class="att-bg-list">${one('none', '无', '<i class="blank"></i>', '')}${items.join('')}</div>${foot}</div>`;
+  }
+  function renderBg() { if (page && !page.hidden && status) render(); }
+  async function loadBgs() { try { const r = await ipcRenderer.invoke('company-attendance:bg-list'); if (Array.isArray(r)) bgs = r; } catch { /* 没有背景也能用日历 */ } }
+  const bgPicker = require('./attendance-background-picker').createBackgroundPicker({
+    isReady: id => id === 'none' || !!bgs?.find(x => x.id === id)?.src,
+    get: id => ipcRenderer.invoke('company-attendance:bg-get', { id }), cancel: () => call('bg-cancel').catch(() => {}),
+    reload: loadBgs, save: async id => { await call('set-settings', { calendarBg: id }); status = await call('status'); }, onChange: renderBg,
+  });
   // 日历页：周一开头的月历，每格最多 3 行——日号与 1 个角标、净加班、到–走时刻；加班多少用同一种蓝的 3 档浅阶，周末加班用浅琥珀。
   function calendarHtml() {
-    const ym = calYm || vm.ym, range = C.monthRange(vm.days, vm.today);
+    const range = C.monthRange(vm.days, vm.today);
+    // 节假日标注（默认开）：开着时可以往后翻到放假安排已公布的月份，提前看假期；关掉就和以前完全一样。
+    const marksOn = status.settings?.calendarMarks !== false;
+    if (marksOn && M.lastMonth() > range.max) range.max = M.lastMonth();
+    if (calYm > range.max) calYm = '';   // 停在以后的月份时关掉了标注：回到本月
+    const ym = calYm || vm.ym;
     const weeks = C.monthGrid(ym, vm.all, vm.opts, vm.today);
     const list = vm.days.filter(x => x.date.slice(0, 7) === ym), sum = A.summarize(list);
     const estN = list.filter(x => x.estimated).length;
     const cell = x => {
       const has = !!(x.rec && !x.future && x.inMonth);
+      const cn = marksOn && x.inMonth ? M.marksOf(x.date) : null, dm = C.dayMark(x, cn), cnOff = !!cn?.off && dm === '休';
       const tone = !x.inMonth ? 'out' : has && x.rest && x.net > 0 ? 'restot' : has ? 'c' + C.calLevel(x.net) : '';
-      const cls = ['att-cell', tone, x.inMonth && x.rec && x.rec.leave >= 1320 && !x.future ? 'haslate' : '', x.rest ? 'rest' : '', x.today ? 'today' : '', x.future ? 'future' : '', has ? 'has' : 'none', x.missing ? 'miss' : ''].filter(Boolean).join(' ');
+      const cls = ['att-cell', tone, x.inMonth && x.rec && x.rec.leave >= 1320 && !x.future ? 'haslate' : '', x.rest || cnOff ? 'rest' : '', x.today ? 'today' : '', x.future ? 'future' : '', has ? 'has' : 'none', x.missing ? 'miss' : ''].filter(Boolean).join(' ');
       const est = has && !!x.rec.estimated;
-      const mk = x.inMonth ? x.forms[0] || x.mark || (est ? '估' : '') : '';
+      const mk = x.inMonth ? x.forms[0] || dm || (est ? '估' : '') : '';
       const late = has && x.rec.leave >= 1320;
-      const marks = mk ? `<span class="mk"><i class="${mk === '休' ? 'h' : mk === '班' ? 'w' : mk === '估' ? 'e' : 'f'}">${mk}</i></span>` : '';
-      const head = `<span class="d"><span class="dn">${x.day}</span></span>${marks}${late ? '<i class="late" title="22 点后离开"></i>' : ''}`;
-      if (!has) return `<div class="${cls}"${x.today ? ' title="今天"' : ''}>${head}</div>`;
+      const marks = mk ? `<span class="mk"><i class="${mk === '休' ? (cnOff ? 'h off' : 'h') : mk === '班' ? 'w' : mk === '估' ? 'e' : 'f'}">${mk}</i></span>` : '';
+      // 日号右边最多写一个名字，同一天的其他名字和放假、调休说明在悬停里。
+      const l0 = cn?.labels[0];
+      const fest = l0 ? `<span class="fest${l0.type === 'term' ? ' term' : ''}">${l0.name}</span>` : '';
+      const tip = cn ? [...cn.labels.map(l => l.name), cn.off ? `${cn.off}放假${dm === '班' ? '（公司月末周六上班）' : ''}` : '', cn.work ? `${cn.work}上班` : ''].filter(Boolean).join(' · ') : '';
+      const head = `<span class="d"><span class="dn">${x.day}</span>${fest}</span>${marks}${late ? '<i class="late" title="22 点后离开"></i>' : ''}`;
+      if (!has) return `<div class="${cls}"${x.today || tip ? ` title="${[x.today ? '今天' : '', tip].filter(Boolean).join(' · ')}"` : ''}>${head}</div>`;
       const r = x.rec;
-      return `<button type="button" class="${cls}${est ? ' est' : ''}" data-att="day" data-date="${x.date}" title="${md(x.date)} 周${r.weekdayName}${est ? ' · 门禁估算' : ''} · 点开看明细">${head}
+      return `<button type="button" class="${cls}${est ? ' est' : ''}" data-att="day" data-date="${x.date}" title="${md(x.date)} 周${r.weekdayName}${tip ? ' · ' + tip : ''}${est ? ' · 门禁估算' : ''} · 点开看明细">${head}
         <span class="nv">${x.missing ? '缺卡' : signedNet(r)}</span><span class="tm">${clk(r.arrive)}–${clk(r.leave)}</span></button>`;
     };
     const legend = `<span class="att-legend">少${[0, 1, 2, 3].map(l => `<i class="c${l}"></i>`).join('')}多<i class="restot" title="周末 / 假日加班"></i>周末</span>`;
-    return `<section class="att-card att-cal">
+    const bgUrl = bgSrc();
+    return `<section class="att-card att-cal${bgUrl ? ' bg' : ''}"${bgUrl ? ` style="--att-bg:url('${esc(bgUrl)}')"` : ''}>${bgPanelHtml()}
       <div class="att-cal-head"><span class="att-month"><button type="button" data-att="cal-prev" ${ym <= range.min ? 'disabled' : ''} aria-label="上个月">‹</button><b>${ym.slice(0, 4)} 年 ${Number(ym.slice(5))} 月</b><button type="button" data-att="cal-next" ${ym >= range.max ? 'disabled' : ''} aria-label="下个月">›</button></span>
         <button type="button" class="att-btn att-btn-s" data-att="cal-today" ${ym === vm.ym ? 'disabled' : ''}>今天</button>
-        <span class="att-cal-sum">${list.length ? `净加班 <b>${h1(sum.net)}</b> 小时 · 出勤 ${sum.workdays} 天${sum.restDays ? ` · 周末/假日 ${sum.restDays} 天` : ''}${sum.late22 ? ` · ${sum.late22} 天 22 点后` : ''}` : '这个月没有打卡记录'}</span>${estN ? `<span class="att-est">含 ${estN} 天门禁估算${estBias()}${estNote()}</span>` : ''}${legend}
+        <span class="att-cal-sum">${list.length ? `净加班 <b>${h1(sum.net)}</b> 小时 · 出勤 ${sum.workdays} 天${sum.restDays ? ` · 周末/假日 ${sum.restDays} 天` : ''}${sum.late22 ? ` · ${sum.late22} 天 22 点后` : ''}` : ym > vm.ym ? '' : '这个月没有打卡记录'}</span>${estN ? `<span class="att-est">含 ${estN} 天门禁估算${estBias()}${estNote()}</span>` : ''}${legend}
+        ${bgs ? `<button type="button" class="att-btn att-btn-s" data-att="bg" aria-expanded="${bgOpen}">背景</button>` : ''}
         <button type="button" class="att-btn att-btn-s" data-att="export" data-scope="month" data-ym="${ym}" ${list.length ? '' : 'disabled'}>导出</button></div>
       <div class="att-cal-grid" style="grid-template-rows:26px repeat(${weeks.length},minmax(0,1fr))">${C.WEEK_HEAD.map((w, i) => `<div class="att-cal-wk${i >= 5 ? ' rest' : ''}">周${w}</div>`).join('')}${weeks.flat().map(cell).join('')}</div></section>`;
   }
@@ -531,7 +570,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
         <label class="att-check inline"><input type="checkbox" data-x="dinnerBreak" ${fx.dinnerBreak ? 'checked' : ''}> 晚饭段（下午下班到晚上加班起算）不计工时</label></div>
         <div class="att-hint">午休按上面的「上午下班–下午上班」扣除；没覆盖弹性制必在时段的日子只标出来，不另扣。</div></div>
       ${status.shift ? '</details>' : '</div>'}
-      <label class="att-check"><input type="checkbox" data-f="autoDaily" ${s.autoDaily !== false ? 'checked' : ''}> 每天自动读取一次（当天读到就不再访问）</label>
+      <div class="att-remind"><label class="att-check"><input type="checkbox" data-f="autoDaily" ${s.autoDaily !== false ? 'checked' : ''}> 每天自动读取一次（当天读到就不再访问）</label>${s.calendarMarks !== undefined ? `<label class="att-check"><input type="checkbox" data-f="calendarMarks" ${s.calendarMarks !== false ? 'checked' : ''}> 日历上标出节假日、节日和节气</label>` : ''}</div>
       ${s.hicampus !== undefined ? `<label class="att-check"><input type="checkbox" data-f="hicampus" ${s.hicampus !== false ? 'checked' : ''}> 用园区门禁补齐 8 天前的历史和今日到岗（门禁估算，不计入红线）</label>` : ''}
       ${remindersHtml(s.reminders)}
       <label class="att-field"><span>考勤页</span>${pageSelect(s.page, 'page')}</label>
@@ -553,7 +592,9 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     const info = page.querySelector('[data-slot="info"]'), infoHtml = status.records.length ? rulesHtml() : '';
     if (info.dataset.html !== infoHtml) { info.innerHTML = infoHtml; info.dataset.html = infoHtml; }
     const body = page.querySelector('[data-slot="body"]');
+    const bgTop = body.querySelector('.att-bg-list')?.scrollTop || 0;   // 重画（含 30 秒定时刷新）不冲掉图墙的滚动位置
     body.innerHTML = bodyHtml();
+    if (bgTop && body.querySelector('.att-bg-list')) body.querySelector('.att-bg-list').scrollTop = bgTop;
     body.dataset.tab = status.records.length ? tab : 'empty';
     page.querySelector('[data-att="drawer"]').hidden = !status.records.length;
     const share = page.querySelector('[data-att="share"]');
@@ -608,7 +649,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
       const rem = page.querySelectorAll('[data-r]');
       const reminders = rem.length ? Object.fromEntries([...rem].map(i => [i.dataset.r, i.checked])) : undefined;
       const manual = chk('[data-f="modeManual"]');
-      await call('set-settings', { domain: val('[data-f="domain"]'), autoDaily: chk('[data-f="autoDaily"]'), ...(page.querySelector('[data-f="hicampus"]') ? { hicampus: chk('[data-f="hicampus"]') } : {}), page: val('[data-f="page"]'),
+      await call('set-settings', { domain: val('[data-f="domain"]'), autoDaily: chk('[data-f="autoDaily"]'), ...(page.querySelector('[data-f="hicampus"]') ? { hicampus: chk('[data-f="hicampus"]') } : {}), page: val('[data-f="page"]'), calendarMarks: chk('[data-f="calendarMarks"]'),
         workTime: hasWork ? workTime : undefined, flex, reminders, otWindow: chk('[data-f="otWindow"]'), shiftMode: manual === undefined ? undefined : manual ? 'manual' : 'auto' });
       panelOpen = false; await load(); showMessage?.('考勤设置已保存'); return;
     }
@@ -655,8 +696,12 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     if (name === 'tab') {
       tab = el.dataset.tab; try { window.localStorage?.setItem(TAB_KEY, tab); } catch { /* 记不住也能用 */ }
       if (tab === 'calendar') calYm = '';
+      bgOpen = false;
       render(); return;
     }
+    if (name === 'bg') { bgOpen = !bgOpen; render(); return; }
+    if (name === 'bg-cancel') { bgPicker.stop(); return; }
+    if (name === 'bg-pick') { await bgPicker.pick(el.dataset.id); return; }
     if (name === 'cal-prev' || name === 'cal-next') { calYm = C.addMonths(calYm || vm.ym, name === 'cal-next' ? 1 : -1); render(); return; }
     if (name === 'cal-today') { calYm = ''; render(); return; }
     if (name === 'year-prev' || name === 'year-next') {
@@ -722,6 +767,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     void ipcRenderer.invoke('w3-login:ensure', { page: 'attendance' }).catch(() => {});
     try { w3 = await ipcRenderer.invoke('w3-login:status'); } catch { w3 = null; }
     clearInterval(timer); timer = setInterval(() => { void load().catch(() => {}); }, 30000);
+    if (!bgs) await loadBgs();
     try { status = await call('ensure-today'); render(); } catch (error) { showMessage?.('考勤状态读取失败：' + error.message); }
   }
   function close() {
@@ -733,7 +779,7 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     drawer.open = false; renderDrawer();
     // 被别的页面切走时，分享弹层和设置面板一起收起，不残留在其他页面上（终审 r2 备注）。
     try { require('./attendance-share-card').closeShareCard?.(); } catch { /* 分享模块不在 */ }
-    panelOpen = false;
+    panelOpen = false; bgOpen = false;
   }
   nav();
   document.addEventListener('click', e => { if (page && !page.hidden && e.target.closest('#scene-rail button:not(#btn-company-attendance)')) close(); });
@@ -743,6 +789,16 @@ function createCompanyAttendancePage({ document, window, ipcRenderer, closeOther
     if (w3Asked && x?.state !== 'logging-in') { w3Asked = false; showMessage?.(x?.state === 'ok' ? 'w3 已登录，正在重新读取考勤' : w3Fail()); }
     if (page && !page.hidden && status) render();
   });
+  ipcRenderer.on('company-attendance:bg-progress', (_e, p) => {
+    const job = bgPicker.progress(p);
+    if (!job) return;
+    const line = page?.querySelector('[data-att-bg-prog]'), tag = page?.querySelector(`.att-bg-item[data-id="${job.id}"] em`);
+    if (line) line.textContent = `正在从公司内源下载 ${job.pct}%`;
+    if (tag) tag.textContent = `下载中 ${job.pct}%`;
+  });
+  // 点背景面板以外的地方、按 Esc 就收起。
+  document.addEventListener('click', e => { if (bgOpen && page && !page.hidden && e.target.isConnected && !e.target.closest('.att-bg-panel,[data-att="bg"]')) { bgOpen = false; renderBg(); } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && bgOpen && page && !page.hidden) { bgOpen = false; renderBg(); } });
   ipcRenderer.on('company-attendance:changed', () => { if (page && !page.hidden && status) void load().catch(() => {}); });
   return { open, close, isOpen: () => !!page && !page.hidden };
 }
