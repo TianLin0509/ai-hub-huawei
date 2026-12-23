@@ -95,7 +95,10 @@ async function installSkill(ipc, item, { targets = null, setupAgc = false, ackno
     const label = t => ({ codeagent: 'CodeAgent', claude: 'Claude Code', dsh: 'DSH', agents: '共享技能目录' })[t] || t;
     const where = installed.map(x => label(x.target)).join('、');
     const why = skipped.map(x => label(x.target) + '（' + x.reason + '）').join('、');
-    const text = where ? `「${title(item)}」已安装到${where}${why ? '，未完成：' + why : '，请在新会话验证'}${compatNote(d.compat)}` : (why || d.message || '没装上');
+    // 装前把用户自己的同名技能挪进了备份（#3053）：装没装上都要告诉他备份在哪、有没有挪回原处
+    const backup = Array.isArray(d.backups) && d.backups.length ? '。' + d.backups.map(b => b.restored ? `${b.label} 里你原有的同名技能已放回原处` : b.note ? `${b.label}：${b.note}` : `${b.label} 里你原有的同名技能已备份到 ${b.to}`).join('；') : '';
+    const unrecorded = d.owned && d.owned.error ? `。这次安装没能记下来（${d.owned.error}），以后不能在这里一键移除，需要时请到「资源 → 工具」里手动删` : '';
+    const text = (where ? `「${title(item)}」已安装到${where}${why ? '，未完成：' + why : '，请在新会话验证'}${compatNote(d.compat)}` : (why || d.message || '没装上')) + backup + (where ? unrecorded : '');
     return { ok: installed.length > 0, installed, skipped, text, ...(d.compat ? { compat: d.compat } : {}) };
   }
   // 调用方按「本机找得到的几家」或抽屉里勾的几家传 targets；CodeAgent 市场不传时由主进程装进 CodeAgent。
@@ -131,7 +134,9 @@ async function installSkill(ipc, item, { targets = null, setupAgc = false, ackno
 /** 移除：内源精选走社区台账，其余走技能广场台账。 */
 async function removeSkill(ipc, item) {
   const ch = item && item.channel === 'community-plaza' ? 'community-plaza:remove' : 'skill-plaza:remove';
-  const r = await ipc.invoke(ch, { id: item.id });
+  // 只有本机 / 官方卡才按官方技能记录移除；员工助手、社区、内源卡照旧用自己的编号（#3053 审查：同名时不劫持）
+  const id = item && ['local', 'cloud'].includes(item.source) && item.cloudRemovableId ? item.cloudRemovableId : item.id;
+  const r = await ipc.invoke(ch, { id });
   if (!r || r.ok === false) throw new Error(errOf(r, '移除失败'));
   const d = r.data || r;
   if (d && Array.isArray(d.kept) && d.kept.length) return { ok: false, text: `没删干净：${(d.reasons || []).join('；') || '有目录没能删除'}` };

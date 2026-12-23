@@ -64,6 +64,7 @@ function registerComponentUninstallIpc(ipcMain, deps) {
   ipcMain.handle('components:uninstall-run', async (event, request = {}) => {
     const ids = cleanIds(request.ids);
     const credentials = (Array.isArray(request.credentials) ? request.credentials : []).map(String);
+    if (deps.cliInstaller?.()?.moving) return { ok: false, error: '正在搬迁工具，请等搬完再卸载' };
     if (installBusy()) return { ok: false, error: '有组件正在安装，请等安装结束或取消后再卸载' };
     try {
       return await uninstaller.uninstall({ ids, credentials,

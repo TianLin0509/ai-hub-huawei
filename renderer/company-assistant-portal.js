@@ -38,10 +38,11 @@ function stepText(r = {}) {
   const copy = /(?:^|-)C0(?::([A-Z_]+))?/.exec(code);
   if (copy) bits.push(copy[1] === 'EBUSY' ? '没复制到本机 Edge 的登录状态（Edge 开着，Cookie 文件被占用）' : '没复制到本机 Edge 的登录状态');
   else if (/(?:^|-)C1/.test(code)) bits.push('已借到本机 Edge 的登录状态');
-  if (/(?:^|-)L1/.test(code)) bits.push('门户停在登录页');
+  if (/(?:^|-)L1(?:-|$)/.test(code)) bits.push('门户停在登录页');
+  if (/(?:^|-)L1P(?:-|$)/.test(code)) bits.push('到了门户首页，但没查到登录账号');
   if (/(?:^|-)L2/.test(code)) bits.push('进了门户，但账号接口没返回账号');
-  const blank = /(?:^|-)B0(?::([A-Z]\d))?/.exec(code);
-  if (blank) bits.push('换空白配置（只靠 xGate 免密）再试也没成' + ({ L1: '，仍停在登录页', L2: '，进了门户但没拿到账号', N1: '，门户页面没打开', T1: '，查询超时', E1: '，后台 Edge 没起来' }[blank[1]] || ''));
+  const blank = /(?:^|-)B0(?::([A-Z]\d[A-Z]?))?/.exec(code);
+  if (blank) bits.push('换空白配置（只靠 xGate 免密）再试也没成' + ({ L1: '，仍停在登录页', L1P: '，到了门户首页但没查到登录账号', L2: '，进了门户但没拿到账号', N1: '，门户页面没打开', T1: '，查询超时', E1: '，后台 Edge 没起来' }[blank[1]] || ''));
   if (/(?:^|-)B1/.test(code)) bits.push('换空白配置后免密成功');
   return bits.length ? '卡在：' + bits.join(' → ') + '（步骤码 ' + code + '）' : '步骤码 ' + code;
 }

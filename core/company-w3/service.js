@@ -38,7 +38,7 @@ function readyUrlOf(url) {
 // 卡在哪一步（#194，2026-12-06）：脱敏的步骤码写进日志、页面和一键反馈，下次同事一点反馈就能定位。
 //   P<资料>  用了哪个 Edge 用户资料（D=Default、1..N=Profile N、-=没读到）
 //   C1 复制到了 Cookies · C0:<错误码> 没复制到（EBUSY = Edge 开着占用）
-//   L1 停在登录页（finalHost）· L2 进了门户但账号接口没返回账号 · N1 门户页面没打开 · T1 查询超时 · E1 后台 Edge 没起来 · Q1 查询出错 · X 其他
+//   L1 停在登录页（finalHost）· L1P 到了门户首页、页面上有密码框、账号接口没返回账号（#3059）· L2 进了门户但账号接口没返回账号 · N1 门户页面没打开 · T1 查询超时 · E1 后台 Edge 没起来 · Q1 查询出错 · X 其他
 //   +B1 / +B0:<第二次的类型码> 空白配置（不带本机登录状态、靠 xGate / Windows 单点登录）再试的一次成功 / 也没成（如 B0:L1 仍停在登录页、B0:N1 页面没打开）
 function stepCode(entry = {}) {
   const copy = entry.loginCopy || null;
@@ -47,9 +47,9 @@ function stepCode(entry = {}) {
   if (copy?.shared) parts.push('W3');
   else if (copy) parts.push('P' + profile, copy.cookies ? 'C1' : 'C0' + (copy.cookiesError ? ':' + copy.cookiesError : ''));
   const kind = entry.kind || failureKind(entry);
-  parts.push(({ login: entry.needsLogin ? 'L1' : 'L2', 'w3-url': 'N2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
+  parts.push(({ login: entry.needsLogin ? (entry.onPortal ? 'L1P' : 'L1') : 'L2', 'w3-url': 'N2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[kind] || 'X');
   // （B 段的类型码见下）
-  const kindCode = (k, needsLogin) => ({ login: needsLogin ? 'L1' : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[k] || 'X';
+  const kindCode = (k, needsLogin) => ({ login: needsLogin ? (entry.blankOnPortal ? 'L1P' : 'L1') : 'L2', unreachable: 'N1', timeout: 'T1', edge: 'E1', 'no-edge': 'E0', query: 'Q1', domain: 'D0' })[k] || 'X';
   if (entry.blankTried) parts.push(entry.blankTried === 'ok' ? 'B1' : 'B0' + (entry.blankKind ? ':' + kindCode(entry.blankKind, entry.blankNeedsLogin) : ''));
   return parts.join('-');
 }
@@ -191,7 +191,7 @@ class CompanyW3 {
         if (!r) {
           this.abort = new AbortController();
           // 门户待办要过公司登录页拿 xGate 免密票据：带上放行本机网络访问的参数（2026-12-09，与登录中心、帖子一致）。
-          const edgeOptions = { url, readyUrl: readyUrlOf(url), script: collectScript(), accept: v => !!v?.login, signal: this.abort.signal, extraArgs: ['--disable-features=LocalNetworkAccessChecks'] };
+          const edgeOptions = { url, readyUrl: readyUrlOf(url), script: collectScript(), accept: v => !!v?.login, probeOnTarget: true, signal: this.abort.signal, extraArgs: ['--disable-features=LocalNetworkAccessChecks'] };
           const runEdge = async options => {
             try { return await this.deps.edgeRun({ ...edgeOptions, ...options }); }
             catch (e) { return { ok: false, error: e.message }; }
@@ -220,7 +220,7 @@ class CompanyW3 {
             const blank = await runEdge({ tag: 'hub-w3-blank', copyLoginState: false, url: target.url, readyUrl: target.readyUrl });
             if (blank?.paused) r = blank;
             else if (blank?.ok) r = { ...blank, blankTried: 'ok', loginCopy: r.loginCopy || null, ...(r.fellBack ? { fellBack: r.fellBack } : {}), tookMs: (r.tookMs || 0) + (blank.tookMs || 0) };
-            else r = { ...r, blankTried: 'failed', blankKind: failureKind(blank || {}), blankNeedsLogin: !!blank?.needsLogin, tookMs: (r.tookMs || 0) + (blank?.tookMs || 0) };
+            else r = { ...r, blankTried: 'failed', blankKind: failureKind(blank || {}), blankNeedsLogin: !!blank?.needsLogin, blankOnPortal: !!blank?.onTarget, tookMs: (r.tookMs || 0) + (blank?.tookMs || 0) };
           }
         }
         if (this.closed) return { at, reason, ok: false, error: '功能已关闭，这次结果不保存' };
@@ -238,10 +238,10 @@ class CompanyW3 {
           if (complete) st.lastSuccessAt = at;
           else st.lastPartialAt = at;
           if (r.fellBack) entry.fellBack = r.fellBack;
-        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, tookMs: r.tookMs || 0, error: safeDiagnostic(r.error || '门户没有返回账号信息'),
+        } else entry = { at, reason, ok: false, needsLogin: !!r.needsLogin, ...(r.needsLogin && r.onTarget ? { onPortal: true } : {}), tookMs: r.tookMs || 0, error: safeDiagnostic(r.error || '门户没有返回账号信息'),
           ...(r.needsW3Url ? { needsW3Url: true, triedHosts: r.triedHosts } : {}), ...(r.fellBack ? { fellBack: r.fellBack } : {}),
           finalHost: safeDiagnostic(r.finalHost || ''), netError: safeDiagnostic(r.netError || ''), loginCopy: r.loginCopy || null,
-          ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin } : {}) };
+          ...(r.blankTried ? { blankTried: r.blankTried } : {}), ...(r.blankKind ? { blankKind: r.blankKind, blankNeedsLogin: r.blankNeedsLogin, ...(r.blankOnPortal ? { blankOnPortal: true } : {}) } : {}) };
         if (hubTried && entry) entry.hubTried = safeDiagnostic(hubTried);
       }
       if (!entry.ok) { entry.kind = failureKind(entry); entry.step = stepCode(entry); }

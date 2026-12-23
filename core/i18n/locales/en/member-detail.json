@@ -71,5 +71,6 @@
   "Codex 群成员的权限模式在 Codex 适配阶段开放，现在按完全放行运行。": "Permission modes for Codex group members open in the Codex adaptation phase; for now they run fully open.",
   "这个群由自动流程驱动、没人盯终端，成员按完全放行运行。": "This group is driven by an automated flow with nobody watching the terminal, so members run fully open.",
   "全部权限": "Full access",
-  "卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；群聊成员全部权限，可以改文件、跑命令，红线和公司外发仍被拦截。要按权限档确认，把运行方式改成终端模式。": "Card-mode CodeAgent members are answered automatically by the member guard and never ask you to \"Approve\"; group members have full access and can edit files and run commands, while red-line and company-outbound actions are still blocked. To confirm by permission level, switch the run mode to terminal."
+  "卡片模式的 CodeAgent 成员由成员守卫自动作答，不按权限档弹「去批准」；群聊成员全部权限，可以改文件、跑命令，红线和公司外发仍被拦截。要按权限档确认，把运行方式改成终端模式。": "Card-mode CodeAgent members are answered automatically by the member guard and never ask you to \"Approve\"; group members have full access and can edit files and run commands, while red-line and company-outbound actions are still blocked. To confirm by permission level, switch the run mode to terminal.",
+  "这条线路不支持调思考强度": "This route does not support adjusting reasoning effort."
 }

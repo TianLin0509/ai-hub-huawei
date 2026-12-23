@@ -312,7 +312,7 @@ function registerMeetingIpc(ipcMain, deps) {
     const files = [path.join(dataDir, 'meetings', `${meetingId}.json`), ...subIds.map(sid => path.join(dataDir, 'sessions', `${sid}.json`)),
       groupchat?.groupChatStatePath ? groupchat.groupChatStatePath(dataDir, meetingId) : null,
       path.join(dataDir, 'arena-prompts', `${meetingId}-transcript.md`)].filter(Boolean);
-    try { return { ok: true, entry: require('../../core/meeting-trash.js').trashMeeting({ dataDir, meetingId, title: meeting.title, members, files, missing }) }; }
+    try { groupchat?.flushPendingSave?.(dataDir, meetingId); return { ok: true, entry: require('../../core/meeting-trash.js').trashMeeting({ dataDir, meetingId, title: meeting.title, members, files, missing }) }; }
     catch (error) { return require('../../core/meeting-trash.js').trashFailure(error); }
   }
 

@@ -88,6 +88,7 @@ function setup(t, { veto = false, drainSafe = true, overlays = false } = {}) {
     desktopNotificationController: { getWindow: () => overlays ? notification : null, dispose: () => {
       stop('notification-dispose'); if (overlays) notification.destroyed = true;
     } },
+    groupchat: { flushPendingSaves: async () => stop('groupchat-state') },
     dbCleanup: () => { counts.cleanup++; order.push('database-closed'); db.close(); },
     restoreWindowAfterFailedShutdown: () => { counts.restore++; },
     closeHookServerForShutdown() {}, primeV8MemoryPoolForExit: () => ({ ok: true }),
@@ -151,6 +152,7 @@ test('录音拒绝关窗后更新可重试：数据库和会话仍可用，第�
   assert.equal(result.safeToQuit, true);
   assert.equal(result.cleanup.clean, true, JSON.stringify(result.cleanup.errors));
   assert.equal(f.stopped['w3-login-center'], 1);
+  assert.equal(f.stopped['groupchat-state'], 1);
   assert.equal(f.counts.drain, 1);
   assert.equal(f.counts.handoff, 1);
   assert.equal(f.counts.cleanup, 1);

@@ -35,9 +35,12 @@ function workToolsRoot(env = process.env) {
 // 新装往哪装。DSH 的 node_modules 最深 170 多个字符，整体要留在 Windows 260 字符以内（见 installer.js）：
 // 根目录路径比原位置还长、且超过 60 个字符时，新装的仍放原位置，免得选了很深的目录后 DSH 装不上。
 const MAX_TOOLS_ROOT_CHARS = 60;
+function fitsToolsRoot(preferred, env = process.env) {
+  return preferred.length <= Math.max(defaultToolsRoot(env).length, MAX_TOOLS_ROOT_CHARS);
+}
 function toolsRoot(env = process.env) {
   const preferred = workToolsRoot(env), fallback = defaultToolsRoot(env);
-  if (preferred && preferred.length <= Math.max(fallback.length, MAX_TOOLS_ROOT_CHARS)) return preferred;
+  if (preferred && fitsToolsRoot(preferred, env)) return preferred;
   return fallback;
 }
 
@@ -82,11 +85,11 @@ function readInstalled(root) {
   return copyOf(value);
 }
 
-function writeInstalled(root, value) {
+function writeInstalled(root, value, { flush = false } = {}) {
   fs.mkdirSync(root, { recursive: true });
   const file = installedFile(root);
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temp, JSON.stringify({ schema: 1, tools: value.tools || {} }, null, 2), 'utf8');
+  fs.writeFileSync(temp, JSON.stringify({ schema: 1, tools: value.tools || {} }, null, 2), { encoding:'utf8', flush });
   try { fs.renameSync(temp, file); } finally { try { fs.rmSync(temp, { force: true }); } catch (_) {} }
   memo.delete(memoKey(root));
 }
@@ -98,7 +101,11 @@ const isFile = file => { try { return fs.statSync(file).isFile(); } catch { retu
 // 时间一样或没记时间时按查找顺序，当前根目录优先。
 function managed(id, env = process.env) {
   let best = null;
-  for (const root of toolsRoots(env)) {
+  // 仅供定位，不加入搬迁、安装、卸载或工作文件的候选位置。
+  const roots = toolsRoots(env);
+  const fallback = !env.AI_HUB_CLI_TOOLS_DIR && require('../work-file-root').readOnlyToolsRoot();
+  if (fallback && !roots.includes(fallback)) roots.unshift(fallback);
+  for (const root of roots) {
     const hit = managedIn(root, id);
     if (hit && (!best || stamp(hit.installedAt) > stamp(best.installedAt))) best = hit;
   }
@@ -182,4 +189,4 @@ function applySessionPath(sessionEnv, { platform = process.platform } = {}) {
 }
 
 module.exports = { IDS, DSH_RUNTIME_FILES, toolsRoot, toolsRoots, defaultToolsRoot, readInstalled, writeInstalled, managed, managedBin, managedDshRoot,
-  managedSearchDirs, applySessionPath, prependPath, userClaude };
+  managedSearchDirs, applySessionPath, prependPath, userClaude, fitsToolsRoot };

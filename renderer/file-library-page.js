@@ -9,7 +9,10 @@ const F = require('./filelib-format');
 const P = require('./filelib-preview');
 const { hideOtherFullPages } = require('./fullpage-hide');
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 10; // 量不到高度时用；平时按列表高度算
+const ROW_HEIGHT = 50, GROUPS_HEIGHT = 4 * 32, MIN_ROWS = 5, MAX_ROWS = 50; // 行高、最多四个日期小标题的高度（styles/file-library.css）；50 是后端单页上限
+// 列表区不滚动，放得下几行就取几行：窗口高时下半截不空，窗口矮时末尾几行不被裁掉。
+function rowsFor(height) { return Number(height) > 0 ? Math.max(MIN_ROWS, Math.min(MAX_ROWS, Math.floor((height - GROUPS_HEIGHT) / ROW_HEIGHT))) : PAGE_SIZE; }
 const SESSIONS_PER_PAGE = 6;
 const ICON = {
   nav: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M3.5 10.5h17"/></svg>',
@@ -91,6 +94,8 @@ function createFileLibraryPage({
     document.body.append(page);
     for (const el of page.querySelectorAll('[data-slot]')) slots[el.dataset.slot] = el;
     filterInput = page.querySelector('[data-fl-filter]');
+    // 看列表自己的高度：窗口拉高、固定栏出现都会变
+    if (window.ResizeObserver) new window.ResizeObserver(onListResize).observe(slots.list);
     page.addEventListener('click', event => {
       const b = event.target.closest('[data-fl]');
       if (!b || b.disabled || !page.contains(b)) return;
@@ -128,7 +133,21 @@ function createFileLibraryPage({
   // ---------- 数据 ----------
   // 分面（类型计数、会话列表）只在筛选条件变了时向后端要；只翻页时沿用上一次的。
   const facetKey = () => JSON.stringify([st.q, st.kind, st.sessionKey, st.pinnedOnly]);
-  async function load({ keepSelection = true, reuseFacets = false } = {}) {
+  let pageSize = PAGE_SIZE, fitTimer = null;
+  // 列表高度变了：停下来 200 毫秒后按新高度重取，停在正在预览的那条所在的一页（没选中就按原来第一行），不换走预览。
+  // 位置按上次真正取回来的那一页算：连着拖动时，上一次可能还没取完。
+  let loaded = { page: 1, size: PAGE_SIZE };
+  function onListResize() {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {
+      const next = rowsFor(slots.list?.clientHeight);
+      if (!page || page.hidden || !slots.list?.clientHeight || next === pageSize) return;
+      const at = (loaded.page - 1) * loaded.size + Math.max(0, items().findIndex(x => x.path === st.selected));
+      st.page = Math.floor(at / next) + 1; pageSize = next;
+      void load({ reuseFacets: true, resized: true });
+    }, 200);
+  }
+  async function load({ keepSelection = true, reuseFacets = false, resized = false } = {}) {
     const seq = ++loadSeq;
     const key = facetKey();
     const prevFacets = reuseFacets && st.data && st.data.facets && st.facetKey === key ? st.data.facets : null;
@@ -141,7 +160,8 @@ function createFileLibraryPage({
       else renderList();
       ticker.sync();
     }, 250);
-    const r = await client.list({ q: st.q, kind: st.kind, sessionKey: st.sessionKey, pinnedOnly: st.pinnedOnly, page: st.page, pageSize: PAGE_SIZE, ...(prevFacets ? { includeFacets: false } : {}) });
+    const asked = { page: st.page, size: pageSize }, before = st.selected;
+    const r = await client.list({ q: st.q, kind: st.kind, sessionKey: st.sessionKey, pinnedOnly: st.pinnedOnly, page: st.page, pageSize, ...(prevFacets ? { includeFacets: false } : {}) });
     if (seq !== loadSeq) return;
     st.loading = false; clearTimeout(skeletonTimer); ticker.stop();
     if (!r.ok) { st.error = r.error || '没读到文件库'; st.missing = !!r.missing; st.data = null; st.index = null; }
@@ -151,13 +171,16 @@ function createFileLibraryPage({
       st.error = ''; st.missing = false; st.data = r;
       if (r.index) st.index = r.index;
       const list = items();
-      if (!keepSelection || !list.some(x => x.path === st.selected)) st.selected = list[0]?.path || '';
+      loaded = asked;
+      // 预览的是顶上常用条里的文件：它不在这一页，改高度时也不换走
+      const pinnedOpen = resized && st.pins.some(x => x.path === st.selected);
+      if (!keepSelection || (!pinnedOpen && !list.some(x => x.path === st.selected))) st.selected = list[0]?.path || '';
       // 页码超出（删掉条目后）退回最后一页。
-      const pi = F.pageInfo(st.page, PAGE_SIZE, r.total);
-      if (pi.page !== st.page && r.total > 0) { st.page = pi.page; return load({ keepSelection, reuseFacets }); }
+      const pi = F.pageInfo(st.page, pageSize, r.total);
+      if (pi.page !== st.page && r.total > 0) { st.page = pi.page; return load({ keepSelection, reuseFacets, resized }); }
     }
     render();
-    void loadDetail();
+    if (!resized || st.selected !== before) void loadDetail(); // 只改高度、还是同一个文件：预览不重读
   }
   async function loadPins() {
     const r = await client.list({ pinnedOnly: true, page: 1, pageSize: 4, includeFacets: false });
@@ -286,7 +309,7 @@ function createFileLibraryPage({
   function renderPager() {
     if (!slots.pager) return;
     if (!st.data || !items().length) { slots.pager.innerHTML = ''; return; }
-    const pi = F.pageInfo(st.page, PAGE_SIZE, st.data.total);
+    const pi = F.pageInfo(st.page, pageSize, st.data.total);
     slots.pager.innerHTML = `<span>${pi.text}</span><div class="fl-pages">${pi.pages > 1 ? `<button type="button" data-fl="page" data-p="${pi.page - 1}" ${pi.page > 1 ? '' : 'disabled'} aria-label="上一页">‹</button>${F.pageButtons(pi.page, pi.pages).map(n => `<button type="button" data-fl="page" data-p="${n}" class="${n === pi.page ? 'is-on' : ''}" aria-current="${n === pi.page ? 'page' : 'false'}">${n}</button>`).join('')}<button type="button" data-fl="page" data-p="${pi.page + 1}" ${pi.page < pi.pages ? '' : 'disabled'} aria-label="下一页">›</button>` : ''}</div>`;
   }
 
@@ -454,6 +477,7 @@ function createFileLibraryPage({
     if (typeof q === 'string') { filterInput.value = q; st.q = q.trim(); st.page = 1; page.querySelector('[data-fl="clear"]').hidden = !q; }
     if (!unsubIndex) unsubIndex = client.onIndexState(onIndexState);
     render();
+    if (st.page === 1) pageSize = rowsFor(slots.list?.clientHeight);
     await Promise.all([load(), loadPins()]);
     setTimeout(() => { try { if (!page.hidden && !document.activeElement?.closest?.('#unisearch-bar')) filterInput.focus({ preventScroll: true }); } catch { /* 焦点被别处拿走 */ } }, 0);
   }
@@ -473,7 +497,7 @@ function createFileLibraryPage({
     page.hidden = true; document.body.classList.remove('filelib-page-open');
     document.getElementById('btn-file-library')?.classList.remove('active');
     window.removeEventListener('resize', onResize);
-    clearTimeout(reloadTimer); ticker.stop();
+    clearTimeout(reloadTimer); clearTimeout(fitTimer); ticker.stop();
     if (unsubIndex) { unsubIndex(); unsubIndex = null; }
   }
   nav();
@@ -481,4 +505,4 @@ function createFileLibraryPage({
   return { open, close, isOpen: () => !!page && !page.hidden, reload: () => load(), state: () => ({ ...st, data: st.data ? { ...st.data } : null }) };
 }
 
-module.exports = { createFileLibraryPage, PAGE_SIZE };
+module.exports = { createFileLibraryPage, PAGE_SIZE, rowsFor };

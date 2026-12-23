@@ -83,6 +83,8 @@ function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
   if ((kind === 'codex' || kind === 'deepseek') && CODEX_EFFORTS.has(effort)) safe.effort = effort;
   // CodeAgent 只有 low/medium/high/max（core/codeagent-config.js）；之前建群时被丢掉，成员按 CLI 默认档启动。
   if (kind === 'codeagent' && require('../../core/codeagent-config').EFFORTS.includes(effort)) safe.effort = effort;
+  // 群聊成员手动选过思考强度的标记（#2990）：随档位一起存进成员规格，之后打开「详细配置」才显示成员实际在跑的档位（公司 CodeAgent 审查 P1）。
+  if (safe.effort && slot.effortExplicit === true) safe.effortExplicit = true;
 
   const mcpProfile = typeof slot.mcpProfile === 'string' ? slot.mcpProfile.trim().toLowerCase() : '';
   // Claude 成员的「None · 不加载工具」只在用户显式选了时生效（mcpProfileExplicit）；没选时群聊成员按原来的默认 full 启动。
@@ -124,7 +126,8 @@ function sanitizeMeetingSlot(slot = {}, fallbackIndex = null) {
 
 function sessionOptionsForMeetingSlot(slot, cwd) {
   const safe = sanitizeMeetingSlot(slot);
-  const { index: _index, kind: _kind, memberId: _memberId, detail, ...sessionOpts } = safe;
+  // effortExplicit 只是成员规格里的标记，不进启动参数（#2990：启动参数逐字段不变）
+  const { index: _index, kind: _kind, memberId: _memberId, detail, effortExplicit: _effortExplicit, ...sessionOpts } = safe;
   // memberDetail 不进 createSession：addMeetingSubInternal 取走它记进 slotSpecs。
   return { ...sessionOpts, ...memberDetailSessionOpts(detail), ...(detail ? { memberDetail: detail } : {}), cwd };
 }
@@ -295,7 +298,8 @@ function createMeetingSubAdder(deps) {
     const meeting = meetingManager.getMeeting(meetingId);
     // 详细配置：建群时已由 sessionOptionsForMeetingSlot 展开成启动参数并放在 memberDetail；
     // 群里「+ 成员」直接传来的 opts.detail 在这里同样核对、展开。
-    const { memberDetail: plannedDetail, detail: rawDetail, ...restOpts } = opts || {};
+    // effortExplicit 只记进成员规格，不进启动参数（#2990）。
+    const { memberDetail: plannedDetail, detail: rawDetail, effortExplicit, ...restOpts } = opts || {};
     const memberDetail = plannedDetail ? sanitizeMemberDetail(kind, plannedDetail) : sanitizeMemberDetail(kind, rawDetail);
     opts = plannedDetail || !memberDetail ? restOpts : { ...restOpts, ...memberDetailSessionOpts(memberDetail) };
     let sessionOpts = { ...(opts || {}), meetingId };
@@ -441,6 +445,7 @@ function createMeetingSubAdder(deps) {
           deepseekRoute: session.deepseekRoute || opts.deepseekRoute,
           companyGatewayId: session.companyGatewayId || opts.companyGatewayId,
           detail: memberDetail,
+          effortExplicit,
         });
         delete slotSpecs[addedIndex].index;
         meetingManager.setSlotSpecs(meetingId, slotSpecs);
@@ -601,6 +606,7 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     // 与建群同一个白名单（sanitizeMeetingSlot），再放行启动中心本来就会带的账号固定字段，不把渲染层对象整份传进来。
     const { cwd: _cwd, ...launch } = sessionOptionsForMeetingSlot({ ...raw, kind }, raw.cwd);
     const opts = { ...addMemberPassthrough(kind, raw), ...launch };
+    if (raw.effortExplicit === true) opts.effortExplicit = true; // 只记进成员规格，addMeetingSubInternal 取走
     if (!opts.cwd) delete opts.cwd;
     return addMeetingSubInternal(meetingId, kind, opts);
   });
@@ -637,6 +643,8 @@ function registerMeetingCreateIpc(ipcMain, deps) {
     const picked = Object.fromEntries(changed.filter(key => args.spec && key in args.spec).map(key => [key, args.spec[key]]));
     // 改了 MCP：显式标记随之带上（Claude 的 None 只在显式时生效），否则改成 None 会被白名单当成「没选」丢掉。
     if (changed.includes('mcpProfile')) picked.mcpProfileExplicit = args.spec?.mcpProfileExplicit === true || picked.mcpProfile === 'none';
+    // 改了思考强度：显式标记随之带上，否则存进规格时被白名单丢掉（#2990）。
+    if (changed.includes('effort')) picked.effortExplicit = args.spec?.effortExplicit === true;
     const { detail: oldDetail, ...oldRest } = old;
     const detail = { ...(args.spec?.detail && typeof args.spec.detail === 'object' ? args.spec.detail : {}) };
     // 账号与运行方式：编辑已有成员时不改（要换请移除后重新添加），沿用原规格里的值。

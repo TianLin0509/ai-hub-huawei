@@ -256,6 +256,9 @@ test('会话层：远程目录原样给 serve，卡片收发一轮，「后台�
   const items = [...session.items.values()];
   assert.ok(items.some(item => item.type === 'agentMessage' && /收到：你好远程/.test(item.text || '')), JSON.stringify(items).slice(0, 300));
 
+  // 本机有这段对话的记录才会起终端（#3078；没有记录的情形见 unit-20261223-remote-backstage-notice）。
+  fs.mkdirSync(path.join(storeDir, 'ca', 'projects', 'p'), { recursive: true }); fs.writeFileSync(path.join(storeDir, 'ca', 'projects', 'p', session.threadId + '.jsonl'), '{}\n');
+  session.options.terminalConfigDir = path.join(storeDir, 'ca');
   await session.attachTerminal({ cols: 100, rows: 30 });
   const args = terminals[0].options.args;
   // 12-07 起「后台」终端经本机转发口连 serve（拦下 TUI 拆实例的请求），转发口指向的仍是这台远程主机的本地转发口。

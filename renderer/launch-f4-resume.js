@@ -82,7 +82,7 @@ function normalizeItems(byProvider) {
       if (provider === 'claude' && isDeepseekTranscript(it.path)) continue;
       const row = {
         key: `${provider}:${it.sessionId}`, provider, kind: PROVIDER_KIND[provider], raw: it,
-        title: it.firstUserMessage || '', cwd: it.cwd || '', model: shortModel(it.model), turns: Number(it.turnCount) || 0, mtime: Number(it.mtime) || 0,
+        title: it.customTitle || it.firstUserMessage || '', cwd: it.cwd || '', model: shortModel(it.model), turns: Number(it.turnCount) || 0, mtime: Number(it.mtime) || 0,
       };
       const cur = best.get(row.key);
       if (!cur || row.mtime > cur.mtime || (row.mtime === cur.mtime && (Number(it.size) || 0) > (Number(cur.raw.size) || 0))) best.set(row.key, row);
@@ -103,7 +103,7 @@ function filterItems(items, { kind = 'all', query = '', folder = '', range = 'al
     && (!folderKey || String(it.cwd || '').toLowerCase() === folderKey)
     && (!since || it.mtime >= since)
     // 会话 ID 也能搜（Issue #2265），输前几位即可。
-    && (!q || `${it.title} ${it.cwd} ${it.model} ${(KIND_INFO[it.kind] || {}).name || ''} ${it.raw?.sessionId || ''}`.toLowerCase().includes(q)));
+    && (!q || `${it.title} ${it.raw?.customTitle ? it.raw.firstUserMessage || '' : ''} ${it.cwd} ${it.model} ${(KIND_INFO[it.kind] || {}).name || ''} ${it.raw?.sessionId || ''}`.toLowerCase().includes(q)));
 }
 
 function pageOf(list, page, size = PAGE_SIZE) {

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
-const { createFileLibraryPage, PAGE_SIZE } = require(path.join(ROOT, 'renderer', 'file-library-page.js'));
+const { createFileLibraryPage, PAGE_SIZE, rowsFor } = require(path.join(ROOT, 'renderer', 'file-library-page.js'));
 const { createFilelibClient } = require(path.join(ROOT, 'renderer', 'filelib-client.js'));
 const { createMockIpc } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-mock-ipc.js'));
 const { createFakeDocument } = require(path.join(ROOT, 'tests', 'helpers', 'filelib-fake-dom.js'));
@@ -53,6 +53,40 @@ test('正常态：每页 10 条、按时间分组、不存在的文件灰显；�
     for (const a of ['open', 'reveal', 'tosession', 'pin', 'copy']) assert.match(detail, new RegExp(`data-fl="${a}"`), a);
     assert.match(detail, /版本记录/);
   } finally { h.done(); }
+});
+
+// 同事反馈（2026-12-23）：每页写死 10 行，窗口一高下半截全空。
+test('列表行数跟着窗口高度走：矮窗口少放、不裁末行，高窗口多放，不超过后端单页上限', async () => {
+  assert.deepEqual([0, 200, 514, 646, 1100, 9000].map(rowsFor), [10, 5, 7, 10, 19, 50]);
+  const ipc = createMockIpc(), h = setup(ipc);
+  try {
+    await h.fl.open(); h.fl.close();
+    h.page().slot('list').clientHeight = 1100; ipc.calls.length = 0; await h.fl.open();
+    assert.equal(ipc.calls.find(c => c.channel === 'filelib:list' && !c.payload.pinnedOnly).payload.pageSize, 19);
+    assert.match(h.page().slot('pager').innerHTML, /第 1–19 个，共 28 个/);
+  } finally { h.done(); }
+});
+
+// 总负责人 #4750：改高度时不能把正在看的预览换走，拖动时不来回跳页。
+test('改窗口高度：停在正在预览的那条所在的页，预览不换、不重读；拖来拖去回到原高度还在原处', async () => {
+  const { document, window, byId } = createFakeDocument(), ros = [], ipc = createMockIpc();
+  window.ResizeObserver = class { constructor(fn) { ros.push(fn); } observe() {} };
+  const fl = createFileLibraryPage({ document, window, ipcRenderer: ipc, openNewSession: () => {} }), page = () => byId('filelib-page');
+  const until = async fn => { for (let i = 0; i < 200 && !fn(); i += 1) await new Promise(r => setTimeout(r, 10)); assert.ok(fn()); };
+  const resize = async (h, size) => { page().slot('list').clientHeight = h; for (const fn of ros) fn(); await until(() => fl.state().data?.items.length === size); await new Promise(r => setTimeout(r, 30)); };
+  const click = (fl_, extra) => { const b = page().querySelector('[data-test-' + fl_ + ']'); b.dataset = { fl: fl_, ...extra }; page().fire('click', { target: { closest: sel => (sel === '[data-fl]' ? b : null) } }); };
+  try {
+    await fl.open(); await until(() => fl.state().data);
+    click('page', { p: '2' }); await until(() => fl.state().page === 2 && !fl.state().loading);
+    const picked = fl.state().data.items[7].path; click('select', { path: picked }); await until(() => fl.state().selected === picked); await new Promise(r => setTimeout(r, 30)); // 全部里的第 18 条
+    const reads = () => ipc.calls.filter(c => /history/.test(c.channel)).length, n = reads();
+    for (const [h, size, at] of [[1100, 19, 1], [514, 7, 3], [646, 10, 2], [1100, 19, 1], [646, 10, 2]]) {
+      await resize(h, size);
+      assert.equal(fl.state().page, at, `每页 ${size} 条时第 18 条在第 ${at} 页`); assert.equal(fl.state().selected, picked);
+      assert.ok(fl.state().data.items.some(x => x.path === picked));
+    }
+    assert.equal(reads(), n, '同一个文件，预览和版本记录不重读');
+  } finally { fl.close(); ipc.dispose?.(); }
 });
 
 test('全新用户：一个文件都没有时给引导，不是空白', async () => {

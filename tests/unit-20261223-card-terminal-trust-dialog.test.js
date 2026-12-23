@@ -129,14 +129,16 @@ test('第二轮审查：历史引用下方已有输入框、或下方开着别�
   }
 });
 
-test('第二轮审查：提示过后过了 90 秒监听期，用户再自己处理掉，提示照样撤掉', async () => {
+test('第二轮审查：提示过后过了 90 秒监听期，用户再自己处理掉，提示照样撤掉', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] }); // 假时钟：机器忙时真等 80 毫秒不够它走完，会偶发失败
+  const pass = async ms => { for (let i = 0; i < ms; i += 1) { t.mock.timers.tick(1); await new Promise(r => setImmediate(r)); } };
   let screen = GREEN_SCREEN;
   const pty = new EventEmitter(); pty.onData = fn => { pty.on('data', fn); return { dispose: () => pty.off('data', fn) }; }; pty.write = () => {};
   const events = [];
   watchCardTrustDialog(pty, { createScreen: () => ({ write() {}, dispose() {}, lines: async () => screen }), canPress: () => 'user-typed', settleMs: 5, pollMs: 2, timeoutMs: 30,
     onNeedsUser: r => events.push('needs-user:' + r), onResolved: () => events.push('resolved') });
-  pty.emit('data', 'x'); await wait(80);
+  pty.emit('data', 'x'); await pass(80);
   assert.deepEqual(events, ['needs-user:user-typed']);
-  screen = IDLE; pty.emit('data', 'x'); await wait(40);
+  screen = IDLE; pty.emit('data', 'x'); await pass(40);
   assert.deepEqual(events, ['needs-user:user-typed', 'resolved']);
 });

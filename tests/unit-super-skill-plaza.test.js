@@ -169,7 +169,7 @@ test('一键装齐新人必装：已装的自动跳过、装不了的单列原�
 
 test('官方命令行参数：只拼白名单，编号与目标带特殊字符一律拒绝', () => {
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'skill', id: 'mr-reviewer', client: 'claudecode' }), ['skill', 'add', 'mr-reviewer', '--client', 'claudecode', '-g', '-f']);
-  assert.deepEqual(scenes.buildAgcArgs({ kind: 'mcp', id: 'Codehub-Mcp-Server', client: 'codeAgent' }), ['mcp', 'add', 'Codehub-Mcp-Server', '--client', 'codeAgent', '-g', '--force']);
+  assert.deepEqual(scenes.buildAgcArgs({ kind: 'mcp', id: 'Codehub-Mcp-Server', client: 'cac' }), ['mcp', 'add', 'Codehub-Mcp-Server', '--client', 'cac', '-g', '--force']);
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'cli', id: 'wiki-cli', client: 'claudecode' }), ['cli', 'add', 'wiki-cli']);
   for (const id of ['a&calc', 'x;rm', '../x', 'a b', '-g', 'a|b', 'a"b', 'a`b', '%PATH%', 'x\nY', '']) {
     assert.throws(() => scenes.buildAgcArgs({ kind: 'skill', id, client: 'claudecode' }), /不允许|编号/, `拒绝 ${JSON.stringify(id)}`);
@@ -208,7 +208,7 @@ test('跨 CLI 安装：装进 Claude 与 CodeAgent，再复制给 Codex · DSH �
   const inst = new cloudMod.AgcInstaller({ homeDir: home, findAgc: () => 'C:/npm/agentcenter.cmd',
     run: async (cmd, args) => {
       runs.push(args);
-      if (args.includes('codeAgent')) { const d = path.join(home, '.cac', 'skills', args[2]); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: x\n---\n'); }
+      if (args.includes('cac')) { const d = path.join(home, '.cac', 'skills', args[2]); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: x\n---\n'); }
       if (args.includes('claudecode')) { const d = path.join(home, '.claude', 'skills', args[2]); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'SKILL.md'), '---\nname: x\n---\n'); }
       return { code: 0, out: '', err: '' };
     } });
@@ -221,7 +221,7 @@ test('跨 CLI 安装：装进 Claude 与 CodeAgent，再复制给 Codex · DSH �
   assert.equal(r.ok, true);
   assert.deepEqual(r.installed.map(x => x.target).sort(), ['agents', 'claude', 'codeagent']);
   assert.ok(fs.existsSync(path.join(home, '.agents', 'skills', 'code-tree-graph', 'SKILL.md')));
-  assert.deepEqual(runs.map(a => a[4]).sort(), ['claudecode', 'codeAgent']);
+  assert.deepEqual(runs.map(a => a[4]).sort(), ['cac', 'claudecode']);
   // 未登录官方市场：给人话原因
   const authFail = new cloudMod.AgcInstaller({ homeDir: home, findAgc: () => 'C:/a.cmd', run: async () => ({ code: 1, out: '', err: 'Error: 401 please login' }) });
   const r2 = await authFail.install({ kind: 'mcp', id: 'drawio', targets });

@@ -177,7 +177,15 @@ class AcpSession extends EventEmitter {
   async start() { if (!this.ready) this.ready = this._start(); return this.ready; }
   historyStore() {
     if (!this.storePath) return null;
-    return this._historyStore ||= new (require('./acp-history-store').AcpHistoryStore)(this.storePath);
+    return this._historyStore ||= new (require('./acp-history-store').AcpHistoryStore)(this.storePath,
+      { onFailure: error => this.streamSaveFailed(error) });
+  }
+  // 攒批写库失败：和逐段写时一样停下这条连接并报出来，不带着存不进去的历史继续跑。
+  streamSaveFailed(error) {
+    this.storageError = error;
+    if (this.closed) return;
+    if (this.client && !this.client.closed) this.client.fail(error);
+    else this.emit('action-error', 'ACP 历史保存失败：' + error.message);
   }
   loadHistory({ recent = false, archive } = {}) {
     let omitted = 0;
@@ -420,7 +428,7 @@ class AcpSession extends EventEmitter {
   changed(item, persistence) {
     this.contentRevision++;
     try {
-      if (item) this.historyStore()?.saveItem(this.active.turnId, item);
+      if (item) this.historyStore()?.deferItem(this.active.turnId, item, persistence);
       else this.persist(persistence);
     } catch (error) { this.storageError = error; throw error; }
     // Consumers request the latest content on their existing coalesced path.
@@ -443,7 +451,7 @@ class AcpSession extends EventEmitter {
     if (update.sessionUpdate === 'available_commands_update') { this.commands = update.availableCommands || []; return; }
     if (!this.active) return; // Late events cannot enter the next turn.
     this.acknowledge();
-    let changedItem;
+    let changedItem, toolEdge = false;
     if (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') {
       if (update.content?.type !== 'text') throw new Error('ACP 返回未支持的输出内容类型：' + update.content?.type);
       const thought = update.sessionUpdate === 'agent_thought_chunk';
@@ -461,6 +469,8 @@ class AcpSession extends EventEmitter {
       const id = this.active.turnId + ':tool:' + update.toolCallId;
       const prior = this.items.get(id) || { id, type: 'acpTool', hubStartedAt: Date.now(), hubItemOrder: this.items.size };
       const now = Date.now(), ended = ['completed', 'failed'].includes(update.status);
+      // 登记、（授权后）真正开始执行、结束这三个时刻当场进库，中途进度攒批。
+      toolEdge = !this.items.has(id) || ended || (update.status === 'in_progress' && prior.hubRunningAt == null);
       this.items.set(id, { ...prior, ...update, id, type: 'acpTool',
         status: update.status === 'in_progress' || update.status === 'pending' ? 'inProgress' : update.status || prior.status,
         result: update.content || prior.result, isError: update.status === 'failed',
@@ -473,7 +483,8 @@ class AcpSession extends EventEmitter {
     } else if (update.sessionUpdate === 'usage_update') {
       const turn=this.history.get(this.active.turnId);
       if(Number.isFinite(update.used) && update.used>=0 && Number.isFinite(update.size) && update.size>0) {
-        turn.contextUsage={used:update.used,size:update.size};this.persist({ onlyTurn: this.active.turnId });
+        turn.contextUsage={used:update.used,size:update.size};turn.items=[...this.items.values()];
+        try { this.historyStore()?.deferTurn(turn); } catch (error) { this.storageError = error; throw error; }
       }
       this.emit('usage', { last: { totalTokens: update.used }, modelContextWindow: update.size });
       return;
@@ -482,7 +493,7 @@ class AcpSession extends EventEmitter {
       changedItem = this.items.get(this.active.turnId + ':plan');
       this.backstage.item(this.active.turnId,changedItem,false);
     }
-    if (changedItem) this.changed(changedItem);
+    if (changedItem) this.changed(changedItem, { now: toolEdge });
   }
   async request(message) {
     let p = message.params || {};
@@ -894,8 +905,12 @@ class AcpSession extends EventEmitter {
       client.fail(Object.assign(new Error('ACP 停止未在期限内得到确认；结果未知，请核对原生记录，不会自动重发'), { cancelTimedOut: true }));
     }, timeoutMs);
     this.apply({ type:'cancelling', threadId:this.threadId, turnId:active.turnId, deadlineAt:Date.now() + timeoutMs });
-    this.promptQueue.hold('已停止，其他排队消息也已保留，可确认后发送');
-    this.persist();
+    // 历史存不进去也要先让后端停下：取消请求照发，写库失败放到后面报。
+    let saveError = null;
+    try {
+      this.promptQueue.hold('已停止，其他排队消息也已保留，可确认后发送');
+      this.persist();
+    } catch (error) { saveError = error; }
     try {
       const cancel = client.notify('session/cancel', { sessionId:this.threadId });
       // An already queued reply owns its incoming ID and has a write-time
@@ -904,6 +919,7 @@ class AcpSession extends EventEmitter {
         .map(request => client.respond(request.id, this.cancelResponse(request)));
       await Promise.all([cancel, ...replies]);
     } catch (error) { client.fail(error); throw error; }
+    if (saveError) { this.streamSaveFailed(saveError); throw saveError; }
     return { ok: true, pending: true };
   }
   // 同一会话在别处（如 CLI 自己的终端）聊过的轮次：接回时按 CLI 回放的历史补进卡片（ACP 卡片一族，options.importReplayTurns）。
@@ -1195,7 +1211,12 @@ class AcpSession extends EventEmitter {
   }
   kill() {
     if (this.closed) return;
+    // 保存失败要报出来，但不拦关闭：关闭方（会话管理、DSH 的异步释放）只需要会话确实关掉。
     try { this.promptQueue.hold('会话已关闭，消息未发送');this.persist(); }
+    catch (error) {
+      console.warn('[acp] 关闭会话时历史保存失败：', error.message);
+      this.emit('action-error', 'ACP 历史保存失败：' + error.message);
+    }
     finally {
       this.closed = true;
       if (this.active) { clearTimeout(this.active.timer); clearTimeout(this.active.cancelTimer); this.active.reject(new Error('ACP 会话已关闭')); }

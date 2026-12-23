@@ -43,6 +43,7 @@ class CodexBackstageStore {
       this.putEntry = this.db.prepare('INSERT INTO entries VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,value=excluded.value');
       this.putChunk = this.db.prepare("INSERT INTO chunks(seq,id,field,generation,stamp,text,encoding) VALUES(?,?,?,?,?,?,'json')");
       this.cache = new Map(); this.hashes = new Map(); this.pending = new Map(); this.chunks = []; this.pendingBytes = 0;
+      this.checkpoints = require('./sqlite-checkpointer').trackCheckpoints(this.db, file);
       this.onChange = onChange; this.onFailure = onFailure; this.timer = null; this.failure = null; this.closed = false;
     } catch (error) { this.db.close(); throw error; }
   }
@@ -128,6 +129,8 @@ class CodexBackstageStore {
       for (const chunk of this.chunks) this.putChunk.run(chunk.seq, chunk.id, chunk.field, chunk.generation, chunk.stamp, JSON.stringify(chunk.text));
       for (const entry of this.pending.values()) this.putEntry.run(entry.id, entry.ordinal, entry.revision, JSON.stringify(entry));
       this.db.exec('COMMIT');
+      // 每条记录最多带几份 4 KB 预览，按 8 KB 估。
+      this.checkpoints.wrote(this.pendingBytes + this.pending.size * 8192);
       this.chunks = []; this.pending.clear(); this.pendingBytes = 0;
       this.onChange(this.revision);
     } catch (error) {
@@ -172,7 +175,7 @@ class CodexBackstageStore {
     return { entries, more, first:entries[0]?.ordinal, revision, end:this.seq };
   }
   releaseHashes(id) { for (const key of this.hashes.keys()) if (key.startsWith(id + '\0')) this.hashes.delete(key); }
-  close() { if (this.closed) return; try { this.flush(); } finally { this.closed = true; this.db.close(); } }
+  close() { if (this.closed) return; try { this.flush(); } finally { this.closed = true; this.checkpoints.close(); this.db.close(); } }
 }
 
 module.exports = { CodexBackstageStore, pieces, PREVIEW, CHUNK, decodeChunk };

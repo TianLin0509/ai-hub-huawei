@@ -78,7 +78,7 @@ test('输入栏：0–2 级底栏单行；3 级工具组独占一排、其余按
   const css = read('renderer/styles/fixed-session-layout.css');
   assert.match(css, /\.composer \.composer-rail \{ flex-wrap: nowrap; \}/);
   assert.match(css, /\.composer\[data-fit='3'\] \.composer-rail \{ flex-wrap: wrap; justify-content: flex-end;/);
-  assert.match(css, /\.composer\[data-fit='3'\] \.composer-tuning-controls \{ flex-wrap: wrap; overflow-x: visible; row-gap: 2px; flex: 1 1 100%;/);
+  assert.match(css, /\.composer\[data-fit='3'\] \.composer-tuning-controls \{ flex-wrap: wrap; overflow: visible; row-gap: 2px; flex: 1 1 100%;/);
   assert.match(css, /\.floating-input-box:empty::before \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; \}/);
   assert.match(css, /\.composer\[data-fit='3'\] \.floating-input-box:empty::before \{ display: block; white-space: nowrap; text-overflow: ellipsis; \}/);
 });

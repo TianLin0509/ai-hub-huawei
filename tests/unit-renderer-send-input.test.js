@@ -149,6 +149,197 @@ test('普通终端延迟提交，1 秒才提示，等待期间不提供重发，
   assert.equal(f.calls.ipc.length, 1);
 });
 
+test('终端 15 秒未确认到 18 秒收到回执，提示不断档，只能查看后台', async t => {
+  const f = waitFixture(t);
+  let views = 0;
+  const strip = f.mount(f.bar, { openBackstage: () => views++ });
+  Object.assign(f.context, { composerWaits: f.waits, composerResendPending: f.store,
+    applyPromptReceipt: require('../renderer/prompt-delivery-state').applyPromptReceipt, paintNativePromptReceipts() {} });
+  const receive = vm.runInContext('(' + functionSource(source, 'updateFloatingPromptReceipt') + ')', f.context);
+  f.sendInput();
+  await new Promise(setImmediate);
+  const clientSubmissionId = f.calls.ipc[0].payload.clientSubmissionId;
+  const receipt = { sessionId: f.key, clientSubmissionId };
+  f.inputBox.text = '保留草稿';
+  t.mock.timers.tick(15000);
+  assert.match(strip.children[0].textContent, /^正在发送/);
+  receive({ ...receipt, status: 'unconfirmed' });
+  f.submitted[0]({ ok: true, sendStatus: 'stuck', enterAttempts: 2 });
+  await new Promise(setImmediate);
+  assert.equal(strip.hidden, false);
+  assert.equal(strip.children[0].textContent, '还没收到确认，可能仍在处理，可先查看后台');
+  assert.equal(strip.children[1].hidden, true);
+  assert.equal(strip.children[3].hidden, false);
+  strip.children[3].listeners.click();
+  assert.equal(views, 1);
+  t.mock.timers.tick(2999);
+  receive({ ...receipt, clientSubmissionId: 'older', status: 'confirmed' });
+  assert.equal(strip.hidden, false);
+  t.mock.timers.tick(1);
+  receive({ ...receipt, status: 'confirmed' });
+  assert.equal(strip.hidden, true);
+  assert.equal(f.inputBox.text, '保留草稿');
+  assert.equal(f.calls.ipc.length, 1);
+  assert.equal(f.store.size, 0);
+});
+
+test('回执没来但这一轮已回答，提示收起，不因提交返回或重复事件再出现', t => {
+  const f = waitFixture(t);
+  const finish = f.bar._resendStrip.waitFor('one');
+  const started = Date.now();
+  t.mock.timers.tick(15000);
+  finish({ ok: true, sendStatus: 'stuck' });
+  assert.equal(f.strip.hidden, false);
+  f.waits.progress('other', Date.now());
+  f.waits.progress(f.key, started - 1);
+  assert.equal(f.strip.hidden, false, '旧轮次和别的会话不能清当前消息');
+  f.waits.progress(f.key, Date.now());
+  assert.equal(f.strip.hidden, true);
+  const early = f.bar._resendStrip.waitFor('two');
+  t.mock.timers.tick(1001);
+  f.waits.progress(f.key, Date.now());
+  assert.equal(f.strip.hidden, true);
+  early({ ok: true, sendStatus: 'stuck' });
+  t.mock.timers.tick(2000);
+  assert.equal(f.strip.hidden, true);
+  assert.equal(f.calls.ipc.length, 0);
+});
+
+test('连续两次处理但没回执才抑制同会话的未确认提示，迟到的确认打断连续计数', t => {
+  const f = waitFixture(t);
+  const miss = id => {
+    const done = f.bar._resendStrip.waitFor(id);
+    t.mock.timers.tick(15000);
+    done({ ok: true, sendStatus: 'stuck' });
+  };
+  miss('a');
+  f.waits.progress(f.key, Date.now());
+  f.waits.progress(f.key, Date.now());
+  miss('b');
+  assert.equal(f.strip.hidden, false, '一轮处理只计一次');
+  f.waits.progress(f.key, Date.now());
+  f.waits.finish(f.key, 'b', 'confirmed');
+  miss('c');
+  assert.equal(f.strip.hidden, false);
+  f.waits.progress(f.key, Date.now());
+  miss('d');
+  assert.equal(f.strip.hidden, false);
+  f.waits.progress(f.key, Date.now());
+  miss('e');
+  assert.equal(f.strip.hidden, true);
+  f.waits.finish(f.key, 'e', 'confirmed');
+  miss('after-late');
+  assert.equal(f.strip.hidden, false);
+  const other = { dataset: { sessionId: 'other' } };
+  f.bars.push(other);
+  const strip = f.mount(other);
+  const done = other._resendStrip.waitFor('e');
+  t.mock.timers.tick(15000);
+  done({ ok: true, sendStatus: 'stuck' });
+  assert.equal(strip.hidden, false);
+  f.waits.drop(f.key);
+  miss('fresh');
+  assert.equal(f.strip.hidden, false);
+});
+
+test('忙时追发不能用上一轮的答完累计本轮漏回执次数', t => {
+  const f = waitFixture(t);
+  for (const id of ['busy1', 'busy2', 'next']) {
+    const end = f.bar._resendStrip.waitFor(id, Date.now(), id !== 'next');
+    t.mock.timers.tick(15000);
+    end({ ok: true, sendStatus: 'stuck' });
+    assert.equal(f.strip.hidden, false);
+    f.waits.progress(f.key, Date.now());
+    assert.equal(f.strip.hidden, true);
+  }
+});
+
+test('CodeAgent 没有回执，新回答已在卡片显示就收起，旧历史及用户发言不算', t => {
+  const f = waitFixture(t);
+  Object.assign(f.context, { composerWaits: f.waits, turnSpeedDisplay: { observe() {} } });
+  const present = vm.runInContext('(' + functionSource(source, 'syncTurnPresentationToSession') + ')', f.context);
+  const end = f.bar._resendStrip.waitFor('asking');
+  t.mock.timers.tick(15000);
+  end({ ok: true, sendStatus: 'stuck' });
+  present(f.key, null, { role: 'assistant', ts: 20 });
+  present(f.key, null, { role: 'user', ts: Date.now() });
+  assert.equal(f.strip.hidden, false);
+  present(f.key, null, { role: 'assistant', ts: new Date().toISOString() });
+  assert.equal(f.strip.hidden, true);
+  assert.equal(f.calls.ipc.length, 0);
+});
+
+test('未确认后只有操作反馈，不实际发信；会话在跑或答完即收起', t => {
+  const f = waitFixture(t);
+  Object.assign(f.context, { composerWaits: f.waits, RUNTIME_RUNNING: 'running', RUNTIME_COMPLETED: 'completed',
+    applySessionRuntimeObservation: (s, o) => ({ applied: !o.old, truth: { state: o.state } }),
+    clearRuntimeTruthExpiryTimer() {} });
+  const observe = vm.runInContext('(' + functionSource(source, 'observeSessionRuntime') + ')', f.context);
+  for (const state of ['running', 'completed']) {
+    const end = f.bar._resendStrip.waitFor(state);
+    t.mock.timers.tick(15000);
+    end({ ok: true, sendStatus: 'stuck' });
+    observe(f.session, { state: 'starting', observedAt: Date.now() });
+    observe(f.session, { state, observedAt: Date.now(), old: true });
+    for (const [kind, source] of [['completed', 'pty-codeagent-input-ready'], ['running', 'pty-byte-burst'], ['running', 'codeagent-pty-output-after-submit']]) {
+      observe(f.session, { state: kind, source, observedAt: Date.now() });
+    }
+    assert.equal(f.strip.hidden, false);
+    observe(f.session, { state, observedAt: Date.now() });
+    assert.equal(f.strip.hidden, true);
+  }
+  assert.equal(f.calls.ipc.length, 0);
+});
+
+test('终端一直没确认，不报失败、不重发，重建输入框后可见，两分钟自动收起', async t => {
+  const f = waitFixture(t);
+  f.sendInput();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  t.mock.timers.tick(14000);
+  f.submitted[0]({ ok: true, sendStatus: 'stuck' });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(105999);
+  const strip = f.mount(f.bar);
+  assert.equal(strip.hidden, false);
+  assert.match(strip.children[0].textContent, /^还没收到确认/);
+  assert.equal(strip.children[1].hidden, true);
+  assert.equal(strip.attrs.role, 'status');
+  assert.equal(f.store.size, 0);
+  assert.equal(f.calls.ipc.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(strip.hidden, true);
+});
+
+test('同一终端旧消息未确认时保留条数，确认后继续显示下一条提交', t => {
+  const f = waitFixture(t);
+  const old = f.bar._resendStrip.waitFor('old');
+  f.bar._resendStrip.waitFor('next');
+  t.mock.timers.tick(15000);
+  old({ ok: true, sendStatus: 'stuck' });
+  assert.match(f.strip.children[0].textContent, /2 条消息未确认/);
+  f.waits.finish(f.key, 'old');
+  assert.match(f.strip.children[0].textContent, /^正在发送/);
+  f.waits.drop(f.key);
+});
+
+test('回执先到或用户已收起，迟到的未确认结果不会重新挂提示', async t => {
+  const f = waitFixture(t);
+  for (const dismissed of [true, false]) {
+    f.inputBox.text = '测试提交';
+    f.sendInput();
+    await new Promise(setImmediate);
+    t.mock.timers.tick(15000);
+    assert.equal(f.strip.hidden, false);
+    if (dismissed) f.strip.children[2].listeners.click();
+    else f.waits.finish(f.key, f.calls.ipc.at(-1).payload.clientSubmissionId);
+    f.submitted.at(-1)({ ok: true, sendStatus: 'stuck' });
+    await new Promise(setImmediate);
+    assert.equal(f.strip.hidden, true);
+  }
+  assert.equal(f.calls.ipc.length, 2);
+});
+
 test('秒回不闪，关闭等待提示只收起文字，不影响发送和失败条', async t => {
   const f = waitFixture(t);
   f.sendInput();

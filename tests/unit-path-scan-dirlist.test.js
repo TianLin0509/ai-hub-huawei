@@ -74,7 +74,8 @@ test('Windows 下文件名大小写不敏感', { skip: process.platform !== 'win
 test('群聊 Agent 事件只重新识别改到的卡片；待重试表不留脱离页面的旧卡片', () => {
   const root = path.join(__dirname, '..', 'renderer');
   const m = fs.readFileSync(path.join(root, 'meeting-room.js'), 'utf8');
-  const handler = m.slice(m.indexOf("ipcRenderer.on('groupchat-history-updated'"), m.indexOf("ipcRenderer.on('groupchat:answer-file'"));
+  const handler = m.slice(m.indexOf('const refreshGroupHistory = '), m.indexOf("ipcRenderer.on('groupchat:answer-file'"));
+  assert.match(handler, /ipcRenderer\.on\('groupchat-history-updated'[^]*refreshGroupHistory\(payload\.meetingId, payload\.sid\)/);
   assert.match(handler, /for\(const card of patched\)_enhanceGroupCardContent\(card\)/);
   assert.doesNotMatch(handler, /_enhanceGroupCardContent\(panel\)/);
   const r = fs.readFileSync(path.join(root, 'renderer.js'), 'utf8');

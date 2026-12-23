@@ -114,6 +114,7 @@
  "处理中": "Working",
  "已退出 w3 登录，自动登录已暂停": "Signed out of w3, auto sign-in paused",
  "w3 已失效": "w3 expired",
+ "w3 已失效 · 重新登录": "w3 expired · Sign in again",
  "w3 已登录，门户、会议室、考勤、内源都能用了": "Signed in to w3; the portal, meeting rooms, attendance and source hub are ready",
  "这次没有登录上": "Sign-in did not complete this time",
  "正在后台确认登录，不用等": "Checking sign-in in the background, no need to wait",

@@ -161,7 +161,9 @@ function buildHermesOptions(kind, opts, config = {}, dataDir, baseEnv = process.
     resumeId: rawSid || undefined, restoredRuntime: opts.nativeRuntime,
     storeDir: path.join(dataDir, 'acp-history'),
     runtime: { version: runtime.version, source: runtime.source, python: runtime.python },
-    launch: { command: runtime.python, args: ['-I', '-X', 'utf8', require('./acp-profiles').dshRuntimeFile('hermes-acp-launch.py')], cwd: opts.cwd, env, secrets: route ? [route.key] : [] } };
+    // 隔离模式忽略 PYTHONDONTWRITEBYTECODE。仅禁止托管版本在安装目录新增缓存。
+    launch: { command: runtime.python, args: ['-I', '-X', 'utf8', ...(runtime.source === 'hub' ? ['-B'] : []),
+      require('./acp-profiles').dshRuntimeFile('hermes-acp-launch.py')], cwd: opts.cwd, env, secrets: route ? [route.key] : [] } };
 }
 
 module.exports = { HERMES_PACKAGE, HERMES_VERSION, HERMES_PYTHON, HERMES_INSTALL_HINT, ROUTE_LABELS, KEY_ENV, SESSION_MODES, routeLabel,

@@ -43,6 +43,8 @@ class MarttyCliSession extends AcpSession {
   fail(error){this.readyReject?.(error);clearTimeout(this.startTimer);
     if(this.pending){clearTimeout(this.pending.timer);this.pending.reject(error);this.pending=null;}
     this.apply({type:'disconnect',reason:error.message});this.emit('action-error',error.message);}
+  // 没有 ACP 客户端对象，攒批写库失败走自己的断开逻辑（和观察事件时写库失败一致）。
+  streamSaveFailed(error){this.storageError=error;if(!this.closed)this.fail(error);}
   observe({direction,at,message:m}){
     if(this.closed)return;
     if(direction==='client' && m.method && m.id!==undefined){this.requests.set(m.id,m);
@@ -155,6 +157,7 @@ class MarttyCliSession extends AcpSession {
     this.backstage.close();this._historyStore?.close();this._historyStore=null;}
   kill(){
     try{this.persist();}
+    catch(error){console.warn('[acp] 关闭会话时历史保存失败：',error.message);this.emit('action-error','ACP 历史保存失败：'+error.message);}
     finally{
       this.closed=true;this.readyReject?.(new Error('CLI 已关闭'));
       try{this.dispose();}finally{this.pty?.kill();}

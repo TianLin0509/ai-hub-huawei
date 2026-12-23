@@ -1183,6 +1183,8 @@
   const askEl = $('ask'), askInput = $('ask-input'), askNote = $('ask-note'), askSend = $('ask-send');
   let askCloseTimer = 0, askSending = false;
   let enableAssistant = false, pendingQuestion = '';
+  // 设置里的「回车键」：和主窗口同一份本机存储（renderer/composer-enter-key.js）
+  const newlineMode = () => { try { return window.localStorage.getItem('hub.composerEnterKey') === 'newline'; } catch { return false; } };
   function openAsk() {
     clearTimeout(askCloseTimer);
     hideQuick();
@@ -1191,7 +1193,7 @@
     askEl.hidden = false;
     askSend.disabled = false;
     enableAssistant = false; pendingQuestion = ''; askSend.textContent = '交给助理';
-    askNote.textContent = '回车发送 · Esc 关闭';
+    askNote.textContent = newlineMode() ? 'Ctrl+回车发送 · Esc 关闭' : '回车发送 · Esc 关闭';
     askNote.classList.remove('bad');
     layoutOverlays();
     setHit(true);
@@ -1216,7 +1218,7 @@
     api.ask?.(text, enableAssistant);
   });
   askInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); askEl.requestSubmit(); }
+    if (e.key === 'Enter' && !e.isComposing && (newlineMode() ? e.ctrlKey : !e.shiftKey)) { e.preventDefault(); askEl.requestSubmit(); }
     else if (e.key === 'Escape') { e.preventDefault(); closeAsk(); }
   });
   $('ask-cancel').addEventListener('click', closeAsk);

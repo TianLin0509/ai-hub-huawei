@@ -10,14 +10,24 @@ const { randomUUID } = require('node:crypto');
 const { MeetingCompanion } = require('../core/company-assistant/meeting');
 const hubConfig = require('../core/hub-config');
 const routes = require('../core/codeagent-assistant-route');
+const featureChoice = require('../core/feature-agent-choice');
+// 会议默认方式两版不同：内部版走卡片，公开版走终端（core/feature-agent-choice.js 的 DEFAULT_CARD_FEATURES）。
+// 公开版用户能手选卡片，所以卡片用例在公开版里先显式选「卡片模式」再跑；测默认方式的用例传 productDefault。
+const INTERNAL = false;
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
-function fixture(t, { runMode = 'serve', featureMode = '', model = 'Qwen3.6-27B', fallbackPty = false, engine = '' } = {}) {
+function fixture(t, { runMode = 'serve', featureMode = '', model = 'Qwen3.6-27B', fallbackPty = false, engine = '', productDefault = false } = {}) {
   const realConfig = hubConfig.getConfig;
   hubConfig.getConfig = () => ({ ...realConfig(), codeagentRunMode: runMode });
   t.mock.method(routes, 'featureMode', (_dir, id) => (id === 'meeting' ? featureMode : ''));
   t.after(() => { hubConfig.getConfig = realConfig; });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'meeting-card-'));
+  if (!INTERNAL && !productDefault) { // 同用户装了 CodeAgent、在「功能使用的 Agent」里把会议选成卡片模式
+    routes.setFeaturePreference(root, 'meeting', { kind: 'codeagent-lite', model: '' });
+    const backends = ['codeagent', 'codeagent-lite'].map(kind => ({ kind, available: true, models: [{ id: model }] })), session = featureChoice.session;
+    t.mock.method(featureChoice, 'catalog', () => backends);
+    t.mock.method(featureChoice, 'session', (dir, id, kind, opts) => session(dir, id, kind, opts, { backends })); // 测试机不一定装了 CodeAgent
+  }
   const st = { now: 1_000_000, sessions: new Map(), created: [], closed: [], sends: [], finals: new Map(), busy: new Set(), interrupted: [], dropped: new Map(), sendHook: null };
   const deps = { dataDir: root, now: () => st.now, powerSaveBlocker: false, meetingModels: () => [{ id: model }],
     meetingAsr: { status: () => ({ ready: false }), close() {} },
@@ -44,7 +54,7 @@ function fixture(t, { runMode = 'serve', featureMode = '', model = 'Qwen3.6-27B'
   return { c, m, st, slide, say, reply, understand, live };
 }
 
-test('默认卡片：会议理解会话按卡片模式建（共享 serve），不挂会议工具', async t => {
+test('卡片方式：会议理解会话按卡片模式建（共享 serve），不挂会议工具', async t => {
   const f = fixture(t);
   await f.c.runLane(f.m.id, 'job');
   const made = f.st.created[0];
@@ -54,17 +64,25 @@ test('默认卡片：会议理解会话按卡片模式建（共享 serve），�
   assert.deepEqual(CompanyAssistant.prototype.sessionPlan.call({ meetings: { ownsSession: () => true } }, { opts: { id: made.opts.id } }), {}, '会议会话不挂任何会话工具');
 });
 
-test('本场手选的 CodeAgent 也默认卡片', async t => {
-  const f = fixture(t, { engine: 'codeagent|Qwen3.6-27B' });
+test('本场手选的 CodeAgent 也按默认方式：内部版卡片，公开版终端', async t => {
+  const f = fixture(t, { productDefault: true, engine: 'codeagent|Qwen3.6-27B' });
   await f.c.runLane(f.m.id, 'job');
   assert.equal(f.c.load(f.m.id).engineSource, 'meeting');
-  assert.equal(f.st.created[0].opts.codeagentRunMode, 'serve');
+  assert.equal(f.st.created[0].opts.codeagentRunMode === 'serve', INTERNAL);
+});
+
+test('会议默认方式：内部版是卡片，公开版是终端', async t => {
+  const f = fixture(t, { productDefault: true });
+  await f.c.runLane(f.m.id, 'job');
+  assert.equal(f.st.created[0].kind, 'codeagent');
+  assert.equal(f.st.created[0].opts.codeagentRunMode === 'serve', INTERNAL);
+  assert.equal(f.c.plannedCard(f.c.load(f.m.id)), INTERNAL);
 });
 
 test('明确选终端照旧终端：「功能使用的 Agent」里会议方式选终端，或全局运行方式是终端', async t => {
   for (const opt of [{ featureMode: 'pty' }, { runMode: 'pty' }]) {
     await t.test(JSON.stringify(opt), async t2 => {
-      const f = fixture(t2, opt);
+      const f = fixture(t2, { ...opt, productDefault: true });
       await f.c.runLane(f.m.id, 'job');
       assert.notEqual(f.st.created[0].opts.codeagentRunMode, 'serve');
       assert.equal(f.c.plannedCard(f.c.load(f.m.id)), false);

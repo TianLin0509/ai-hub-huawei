@@ -127,6 +127,7 @@ function scanSessionMetadata(filePath) {
         try { entry = JSON.parse(line); } catch { continue; }
         if (!meta.cwd && entry.cwd) meta.cwd = entry.cwd;
         if (!meta.slug && entry.slug) meta.slug = entry.slug;
+        if (entry.type === 'custom-title') meta.customTitle = String(entry.customTitle || '').trim() || null; // /rename：后写的为准
         if (entry.type === 'user') {
           meta.turnCount++;
           if (!foundFirstUser) {
@@ -191,23 +192,42 @@ async function scanBigSessionMetadata(filePath, size) {
       if (entry.type === 'assistant' && entry.message && entry.message.model) meta.model = entry.message.model;
     }
   } finally { await fh.close().catch(() => {}); }
-  meta.turnCount = await countPattern(filePath, Buffer.from('"type":"user"'));
+  meta.turnCount = await countPattern(filePath, Buffer.from('"type":"user"'), title => { meta.customTitle = title; });
   return meta;
 }
 
-function countPattern(filePath, needle) {
+const TITLE_NEEDLE = Buffer.from('{"type":"custom-title"');
+const TITLE_LINE_MAX = 8 * 1024;
+// onTitle：同一遍读里顺带找行首的 /rename 记录（可能在文件任何位置），后写的为准。
+function countPattern(filePath, needle, onTitle = null) {
   return new Promise((resolve) => {
     let count = 0;
     let carry = Buffer.alloc(0);
+    let titleCarry = Buffer.alloc(0), atStart = true;
+    const findTitles = (chunk) => {
+      const buf = titleCarry.length ? Buffer.concat([titleCarry, chunk]) : chunk;
+      let i = 0, keepFrom = Math.max(0, buf.length - TITLE_NEEDLE.length);
+      while ((i = buf.indexOf(TITLE_NEEDLE, i)) >= 0) {
+        const end = buf.indexOf(0x0a, i);
+        if (end < 0 && buf.length - i < TITLE_LINE_MAX) { keepFrom = Math.min(keepFrom, Math.max(0, i - 1)); break; }
+        if (i > 0 ? buf[i - 1] === 0x0a : atStart) {
+          try { onTitle(String(JSON.parse(buf.subarray(i, end < 0 ? buf.length : end).toString('utf-8')).customTitle || '').trim() || null); } catch { /* 半行或坏行 */ }
+        }
+        i += TITLE_NEEDLE.length;
+      }
+      if (keepFrom > 0) atStart = false;
+      titleCarry = Buffer.from(buf.subarray(keepFrom));
+    };
     const stream = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
     stream.on('data', (chunk) => {
+      if (onTitle) findTitles(chunk);
       const buf = carry.length ? Buffer.concat([carry, chunk]) : chunk;
       let i = 0, after = 0;
       while ((i = buf.indexOf(needle, i)) >= 0) { count++; i += needle.length; after = i; }
       // 留下末尾不足一个匹配长度的字节和下一块拼接（不含已计过的匹配，避免重复计数）。
       carry = Buffer.from(buf.subarray(Math.max(after, buf.length - needle.length + 1)));
     });
-    stream.on('close', () => resolve(count));
+    stream.on('close', () => { if (onTitle && titleCarry.length) findTitles(Buffer.from('\n')); resolve(count); });
     stream.on('error', () => resolve(count));
   });
 }
@@ -255,14 +275,16 @@ async function listRecent(limit = 50, { provider = null, force = false } = {}) {
   if (!force && slot && Date.now() - slot.at < CACHE_TTL_MS) return slot.items;
   const all = dedupeBySession(await listAllJsonls({ provider }));
   all.sort((a, b) => b.mtime - a.mtime);
-  const top = all.slice(0, limit);
-  const metas = new Array(top.length);
-  let cursor = 0;
-  await Promise.all(new Array(Math.min(SCAN_CONCURRENCY, top.length)).fill(null).map(async () => {
-    while (cursor < top.length) {
+  // 一句都没问过的记录（在终端里开了 CodeAgent 就用 /sessions 切走，只留下启动行）没有可接的对话：不列，也不占名额。
+  const metas = [];
+  let cursor = 0, found = 0;
+  await Promise.all(new Array(Math.min(SCAN_CONCURRENCY, all.length)).fill(null).map(async () => {
+    while (cursor < all.length && found < limit) {
       const i = cursor++;
-      const f = top[i];
+      const f = all[i];
       const meta = await cachedMetadata(f);
+      if (!meta.readError && !meta.turnCount && !meta.firstUserMessage) continue;
+      found++;
       metas[i] = {
         sessionId: f.sessionId,
         provider: f.provider,
@@ -272,13 +294,15 @@ async function listRecent(limit = 50, { provider = null, force = false } = {}) {
         cwd: meta.cwd,
         slug: meta.slug,
         firstUserMessage: meta.firstUserMessage,
+        customTitle: meta.customTitle || null,
         model: meta.model,
         turnCount: meta.turnCount,
       };
     }
   }));
-  _listCache.set(key, { at: Date.now(), items: metas });
-  return metas;
+  const items = metas.filter(Boolean).slice(0, limit);
+  _listCache.set(key, { at: Date.now(), items });
+  return items;
 }
 
 function invalidateCache() { _listCache.clear(); _metaCache.clear(); }

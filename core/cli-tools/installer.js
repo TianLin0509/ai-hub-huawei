@@ -31,9 +31,9 @@ function resolveFetch(fetchImpl) {
 }
 
 // 试跑一次（隐藏窗口）：装好的程序能启动才算装好。
-function runVersion(file, args, { timeoutMs = 90000, env = process.env } = {}) {
+function runVersion(file, args, { timeoutMs = 90000, env = process.env, cwd, signal } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024, env },
+    execFile(file, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 1024 * 1024, env, cwd, signal },
       (error, stdout, stderr) => error ? reject(Object.assign(error, { stderr })) : resolve(String(stdout || '').trim()));
   });
 }
@@ -183,6 +183,22 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
   const root = () => registry.toolsRoot(env);
   let catalog = null, catalogAt = 0, catalogFrom = [], pagesCatalogRetryAt = 0;
   let busy = null, abort = null;
+  let moving = false;
+  function notifyToolMove() {
+    gitBash.invalidate();
+    try { onState(snapshot()); }
+    catch (error) { console.warn('[tool-move] 工具位置刷新失败',error.message); }
+  }
+  // 安装和卸载都可能改同一份 installed.json。与卸载入口一样，同步检查、占位后才允许 await。
+  async function withToolMove(uninstaller, task) {
+    if (moving) throw Error('上一次搬迁还没结束');
+    if (busy) throw Error('有工具正在安装，请稍后再搬');
+    if (uninstaller?.busy !== false) throw Error('暂时无法确认卸载已结束，请稍后再搬');
+    moving = true;
+    // 先给定位中心一份切换前的基线，后续沿用安装完成时的目录变更通知。
+    try { notifyToolMove(); return await task(); }
+    finally { moving = false; }
+  }
   const tools = {};
   for (const id of registry.IDS) tools[id] = { phase: 'idle' };
 
@@ -447,6 +463,7 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
     return run;
   }
   async function installOnce(id, { repair = false, target } = {}) {
+    if (moving) throw Error('正在搬迁工具，请等搬完再安装');
     if (!registry.IDS.includes(id) || id === 'node') throw new Error('不认识的组件');
     if (busy) {
       if (busy === id) return snapshot();
@@ -559,14 +576,15 @@ function createCliInstaller({ sources = [], fetchImpl, env = process.env, key, o
 
   // 组件一键卸载后（core/component-uninstall.js）：这一项的「安装完成」等旧状态清掉，界面回到「一键安装」。正在装的不动。
   function forget(id) {
-    if (!tools[id] || busy === id) return false;
+    if (moving || !tools[id] || busy === id) return false;
     tools[id] = { phase: 'idle' };
     if (id === 'git') { try { gitBash.invalidate(); } catch (_) {} }   // 卸了 Hub 装的 Git：新会话别再拿已删的 bash.exe
     try { onState(snapshot()); } catch (_) {}
     try { require('../app-update/progress-bus').emit('cli:' + id, { phase: 'idle' }); } catch (_) {}
     return true;
   }
-  return { snapshot, install, refreshGit, forget, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog, get busy() { return busy; } };
+  return { snapshot, install, refreshGit, forget, cancel: () => { abort?.abort(); return snapshot(); }, loadCatalog,
+    withToolMove, notifyToolMove, get moving() { return moving; }, get busy() { return busy; } };
 }
 
 module.exports = { createCliInstaller, runVersion, pathNodeUsable, requiredNode, retryBusy, ownedName, runningCommandLines, NAMES, fmtBytes, READY_MARK, cliCatalogUrl, fetchPagesCatalog };

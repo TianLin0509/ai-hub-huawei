@@ -283,7 +283,9 @@ function curatedPlaceholders(existingItems = [], { weclawPresent = false } = {})
 }
 
 // ---- 官方命令行（agentcenter，别名 agc）安装参数：只拼白名单，杜绝命令注入 ----
-const AGC_CLIENTS = Object.freeze({ claude: 'claudecode', codeagent: 'codeAgent' });
+// CodeAgent 要传 cac（#3076/#3057，12-24 读 agentcenter 1.3.8 代码核实）：它把「CodeAgent 3.x」叫 cac，写 ~/.cac.json 的 mcpServers 和 ~/.cac/skills；
+// codeAgent 指的是老版 CodeAgent 2，会写进 ~/.config/opencode，命令照样返回成功，但现在的 CodeAgent 看不到。
+const AGC_CLIENTS = Object.freeze({ claude: 'claudecode', codeagent: 'cac' });
 const AGC_KINDS = new Set(['skill', 'mcp', 'cli', 'extension']);
 const AGC_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function validAgcId(id) { return typeof id === 'string' && AGC_ID_RE.test(id); }

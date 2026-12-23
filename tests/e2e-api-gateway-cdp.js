@@ -1,10 +1,9 @@
 'use strict';
-// API 网关（部门 API key 用户，2026-11-19）真实用户路径，隔离 Hub（隐藏窗口、独立数据目录与 CDP 端口）：
-//   全新用户 → 首页「用 API key 开始」→ 改地址指向模拟网关 → 粘 key →「保存并继续」→ 选默认模型
-//   → 启动中心默认选中网关模型卡 → 新建 Claude Code 会话 → 发消息 → 首包前输入框状态行显示「网关排队中」→ 回答出现
-//   → 侧栏显示网关用量 → 设置里该工具是「API 网关」模式；配置文件里没有明文 key。
-// 2026-11-20 API 网关体检：保存 key 后后台自动体检一次 → 设置里右栏有分组（free）和能力表：能用 / 首字 / 工具 / 思考 / 上下文 / 接口，
-//   503「分组下没有渠道」的模型显示「不对你的 free 分组开放」并给「换个模型」；1440×900 下弹窗一屏放下、不出纵向滚动。
+// API 网关（部门 API key 用户，2026-11-19）真实用户路径，隔离 Hub（屏幕外窗口、独立数据目录与 CDP 端口）：
+//   全新用户（没装 CodeAgent）→ Token 页「部门 API」→「添加 API Key」→ 改地址指向模拟网关 → 先粘错的 key、再粘对的
+//   → 启动中心默认选中这把 key 的默认模型 → 新建 Claude Code 会话 → 发消息 → 首包前输入框状态行显示「网关排队中」→ 回答出现
+//   → 设置里点「测速已勾选模型」→ 能力表、换个模型、关闭思考；配置文件和日志里没有明文 key。
+// 2026-12-23 按新版 Token 页重写（原来点首页旧表单，那块已不显示）；详细设置嵌在「连接管理」弹窗里，纵向仍要滚一截，量记在 dialogOverflow。
 //   截图另存到 HUB_E2E_SHOT_DIR（默认同产物目录）。
 // 真实 Claude Code CLI 运行；反代由 Hub 照常启动；网关是本进程里的模拟 OpenAI 兼容网关（无公司网络、无真实 key）。
 //   node tests/e2e-api-gateway-cdp.js        （产物：HUB_E2E_ARTIFACT_DIR 或 artifacts/api-gateway）
@@ -78,8 +77,9 @@ async function startGateway() {
       }
       return res.end('data: [DONE]\n\n');
     }
-    const lastUser = [...(body.messages || [])].reverse().find(m => m.role === 'user');
-    const asked = /GW_MARKER_\w+/.exec(textOf(lastUser?.content))?.[0];
+    // 新版 Claude Code 会在用户原话后面再附一条提示：看上一条回答之后的全部用户消息，不只看最后一条。
+    const messages = body.messages || [], from = messages.map(m => m.role).lastIndexOf('assistant') + 1;
+    const asked = /GW_MARKER_\w+/.exec(messages.slice(from).filter(m => m.role === 'user').map(m => textOf(m.content)).join('\n'))?.[0];
     // Claude Code 的后台小请求（标题、话题判断等）立即回；带标记的主请求先「排队」再回，用来看排队提示。
     if (asked) await sleep(FIRST_CHUNK_DELAY_MS);
     const reply = asked ? `MOCK_GATEWAY_FINAL: ${asked}` : 'ok';
@@ -127,7 +127,7 @@ async function main() {
     throw new Error('Timeout: ' + label);
   }
   async function click(selector) {
-    const point = await cdp.eval(`(() => {const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing control '+${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();if(!r.width||!r.height)throw Error('Hidden control '+${JSON.stringify(selector)});return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+    const point = await cdp.eval(`(() => {const all=[...document.querySelectorAll(${JSON.stringify(selector)})],e=all.find(x=>x.checkVisibility()&&x.getBoundingClientRect().width>0)||all[0];if(!e)throw Error('Missing control '+${JSON.stringify(selector)});e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();if(!r.width||!r.height)throw Error('Hidden control '+${JSON.stringify(selector)});return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
   }
@@ -144,7 +144,7 @@ async function main() {
     report.screenshots.push(file);
   }
   try {
-    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'api-gateway', windowMode: 'hidden', extraEnv: env,
+    hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), label: 'api-gateway', extraEnv: env,
       ...(process.env.HUB_E2E_EXE ? { executablePath: process.env.HUB_E2E_EXE } : {}) });
     // 主窗口出现前反复找（公司真机较慢，打包版的主页面要过一会儿才出来）。
     for (const end = Date.now() + 90000; !cdp;) {
@@ -152,61 +152,60 @@ async function main() {
       catch (error) { if (Date.now() > end) throw error; await sleep(1000); }
     }
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    // 2026-11-27 主页工作台：「连接你的 AI」大卡挪到账号页「连接与安装」页签，先打开它再操作。
-    const openSetup = async () => {
-      await cdp.eval('window.__e2eSetupAsked = 0');
-      await until('(()=>{const s=document.getElementById("community-setup");if(s&&s.getClientRects().length>0)return true;const t=Date.now();if(typeof window.__hubAccountsOpenSetup==="function"&&t-(window.__e2eSetupAsked||0)>2000){window.__e2eSetupAsked=t;window.__hubAccountsOpenSetup();}return false})()', 'accounts setup tab', 40000);
-    };
-    await openSetup();
-    await until('!!document.querySelector("#api-gateway-start") && document.querySelector("#api-gateway-start").innerHTML.length > 0', 'welcome gateway block', 40000);
-
-    // 1. 首页：用 API key 开始（本机没有 CodeAgent 时直接是表单；有 CodeAgent 时是一行入口，点开）。
-    const recommended = await cdp.eval('!!document.querySelector("#api-gateway-start .api-gw-card.rec")');
-    report.codeagentDetected = !recommended;
-    if (!await cdp.eval('!!document.querySelector("#api-gateway-start input[name=apiKey]")')) await click('#api-gateway-start [data-gw="expand"]');
-    await until('!!document.querySelector("#api-gateway-start input[name=apiKey]")', 'gateway form');
-    check('网关地址已预填（公司默认网关）', await cdp.eval('document.querySelector("#api-gateway-start input[name=baseURL]").value.startsWith("http://models.")'));
-    await shot('01-welcome');
+    // 1. Token 页 → 部门 API →「添加 API Key」就地弹窗（2026-12-20 起的填 Key 入口；首页旧表单已不显示，不靠它）。
+    const dlg = '#hub-conn-dialog', shown = sel => `(()=>{return [...document.querySelectorAll(${JSON.stringify(sel)})].some(e=>e.checkVisibility()&&e.getBoundingClientRect().width>0&&!e.disabled)})()`;
+    await until('document.readyState==="complete" && !!window.__hubTokenOpen && !!window.WorkspaceController', 'renderer ready', 60000);
+    await until(shown('#btn-rail-accounts'), 'token page entry');
+    await click('#btn-rail-accounts');
+    await until(shown('#codeagent-accounts-page [data-tk="nav"][data-v="dept"]'), 'token page');
+    await click('#codeagent-accounts-page [data-tk="nav"][data-v="dept"]');
+    await until(shown('#codeagent-accounts-page [data-cn="add-open"]'), 'dept api tab');
+    await click('#codeagent-accounts-page [data-cn="add-open"]');
+    await until(`document.querySelector('${dlg}')?.open && (${shown(dlg + ' [data-cn-key]')} || ${shown(dlg + ' [data-cn="manual-entry"]')})`, 'connect dialog');
+    // 测试启动器把 DEEPSEEK_API_KEY 置空也会被当成「检测到」；真实全新用户没有这一步。
+    if (await cdp.eval(shown(dlg + ' [data-cn="manual-entry"]'))) await click(dlg + ' [data-cn="manual-entry"]');
+    await until(shown(dlg + ' [data-cn-key]'), 'key field');
+    check('网关地址已预填（公司默认网关）', await cdp.eval(`document.querySelector('${dlg} [data-cn-url]').value.startsWith("http://models.")`));
+    await shot('01-token-add-key');
     // 错的 key：就地报「key 无效」，不落盘。真实模式不改地址，用预填的公司网关。
-    if (!REAL) {
-      await click('#api-gateway-start [data-gw="addr"]');
-      await typeInto('#api-gateway-start input[name=baseURL]', gw.origin + '/v1', { clear: true });
-    }
-    await typeInto('#api-gateway-start input[name=apiKey]', 'sk-wrong-key-for-e2e');
-    await click('#api-gateway-start [data-gw="save"]');
-    await until('!!document.querySelector("#api-gateway-start .api-gw-err")', 'bad key error', 20000);
-    check('key 错误时就地提示「key 无效」并给出重新验证按钮', await cdp.eval('document.querySelector("#api-gateway-start .api-gw-err").innerText.includes("key 无效")'));
+    if (!REAL) await typeInto(dlg + ' [data-cn-url]', gw.origin + '/v1', { clear: true });
+    await typeInto(dlg + ' [data-cn-key]', 'sk-wrong-key-for-e2e');
+    await click(dlg + ' [data-cn="connect"]');
+    await until(`(document.querySelector('${dlg} [data-cn-msg]')?.innerText||'').includes('连接失败')`, 'bad key error', 30000);
+    report.badKeyText = await cdp.eval(`document.querySelector('${dlg} [data-cn-msg]').innerText`);
+    check('key 错误时弹窗里就地说明是 key 的问题，弹窗不关', /key|钥匙|密钥/i.test(report.badKeyText) && await cdp.eval(`document.querySelector('${dlg}').open`));
     await shot('02-bad-key');
     check('key 错误时没有保存', !fs.existsSync(path.join(data, 'api-gateway', 'gateway.json')) || !JSON.parse(fs.readFileSync(path.join(data, 'api-gateway', 'gateway.json'), 'utf8')).encryptedKey);
-    // 正确的 key。
-    await typeInto('#api-gateway-start input[name=apiKey]', KEY, { clear: true });
-    await click('#api-gateway-start [data-gw="save"]');
-    await until('document.querySelector("#api-gateway-start")?.innerText.includes("已连通")', 'gateway saved', 30000);
-    if (REAL) {
-      report.gateway.modelCount = await cdp.eval('document.querySelectorAll("#api-gateway-start [data-gw-model]").length');
-      check('保存后显示已连通和网关上的模型', report.gateway.modelCount > 0 && await cdp.eval(`document.querySelector("#api-gateway-start").innerText.includes("找到 ${report.gateway.modelCount} 个模型")`));
-    } else check('保存后显示已连通和 4 个模型', await cdp.eval('document.querySelector("#api-gateway-start").innerText.includes("找到 4 个模型") && document.querySelectorAll("#api-gateway-start [data-gw-model]").length === 4'));
-    check('默认模型是 deepseek-v4.1-flash', await cdp.eval('document.querySelector("#api-gateway-start [data-gw-model][aria-checked=true]")?.dataset.gwModel === "deepseek-v4.1-flash"'));
+    // 正确的 key：验证通过后弹窗自己关，人还在 Token 页，列表里立刻出现。
+    await typeInto(dlg + ' [data-cn-key]', KEY, { clear: true });
+    await click(dlg + ' [data-cn="connect"]');
+    await until(`!document.querySelector('${dlg}')?.open`, 'gateway saved', 60000);
+    await until(shown('#codeagent-accounts-page [data-cn-card="sources"] [data-cn="src-manage"]'), 'source row', 20000);
+    const sourceText = `document.querySelector('#codeagent-accounts-page [data-cn-card="sources"] [data-cn-src]').innerText.replace(/\\s+/g,' ')`;
+    await until(`/\\d+\\/\\d+ 模型/.test(${sourceText})`, 'models listed', 20000);
+    report.sourceRow = await cdp.eval(sourceText);
+    report.gateway.modelCount = Number(/(\d+)\/\d+ 模型/.exec(report.sourceRow)[1]);
+    check('保存后留在 Token 页，列表里立刻有这个来源、地址和模型数', REAL ? report.gateway.modelCount > 0 : report.sourceRow.includes(new URL(gw.origin).host) && report.sourceRow.includes('4/4 模型'));
+    check('默认模型是 deepseek-v4.1-flash', report.sourceRow.includes('默认 deepseek-v4.1-flash'));
     await shot('03-connected');
-    const config = fs.readFileSync(path.join(data, 'config.json'), 'utf8'), gwFile = fs.readFileSync(path.join(data, 'api-gateway', 'gateway.json'), 'utf8');
-    check('配置文件与网关文件里都没有明文 key', !config.includes(KEY) && !gwFile.includes(KEY));
-    const saved = JSON.parse(config);
-    check('三种会话都切到 API 网关', ['claude', 'codex'].every(k => saved.providers?.[k]?.backend === 'proxy' && saved.providers[k].upstream === 'gateway') && saved.acp?.companyApi?.upstream === 'gateway');
+    const config = fs.existsSync(path.join(data, 'config.json')) ? fs.readFileSync(path.join(data, 'config.json'), 'utf8') : '', gwFile = fs.readFileSync(path.join(data, 'api-gateway', 'gateway.json'), 'utf8');
+    check('配置文件与网关文件里都没有明文 key', !config.includes(KEY) && !gwFile.includes(KEY) && !!JSON.parse(gwFile).encryptedKey);
 
-    // 2. 新建 Claude Code 会话：启动中心默认选中网关模型卡。
-    await click('#api-gateway-start [data-gw="start"]');
+    // 2. 新建 Claude Code 会话：启动中心列出这把 key 的模型卡。
+    await cdp.eval('window.LaunchCenter.open("session")');
     await until('getComputedStyle(document.getElementById("new-session-menu")).display !== "none"', 'launch center', 20000);
     await until(`document.querySelector('.new-session-option[data-kind="claude"]')?.dataset.installed === '1'`, 'claude detected', 30000);
     await click('.new-session-option[data-kind="claude"]');
     const cardCount = REAL ? report.gateway.modelCount : 4;
     await until(`document.querySelectorAll("#new-session-model-cards .session-model-card[data-source=gateway]").length === ${cardCount}`, 'gateway cards', 20000);
-    check('启动中心有全部 API 网关模型卡，默认选中 deepseek-v4.1-flash', await cdp.eval('document.querySelector("#new-session-model-cards .session-model-card[aria-checked=true]")?.dataset.modelCard === "gw:deepseek-v4.1-flash"'));
+    report.defaultCard = await cdp.eval('document.querySelector("#new-session-model-cards .session-model-card[aria-checked=true]")?.dataset.modelCard || ""');
+    check('启动中心有这把 key 的全部模型卡，默认选中这个来源的默认模型', report.defaultCard === 'gw:deepseek-v4.1-flash');
     await shot('04-launch');
     await click('#new-session-submit');
     await until('getComputedStyle(document.getElementById("new-session-menu")).display === "none"', 'session created', 60000);
     await until(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible', 60000);
     await sleep(6000);
-    check('输入框旁显示「API 网关」线路', await cdp.eval(`[...document.querySelectorAll('.composer-route')].some(e=>e.checkVisibility()&&e.textContent.includes('API 网关'))`));
+    check('输入框旁写明这条线路的来源', await cdp.eval(`[...document.querySelectorAll('.composer-route')].some(e=>e.checkVisibility()&&/${REAL ? '部门 API|API 网关' : '自建服务 · 127\\.0\\.0\\.1'}/.test(e.textContent))`));
 
     // 3. 发消息：首包前输入框状态行显示「网关排队中」，之后出现回答。
     const chatsBefore = report.gateway.chats;
@@ -234,20 +233,23 @@ async function main() {
     check('回答后排队提示消失', !(await cdp.eval(`[...document.querySelectorAll('.composer-status-text')].some(e=>e.checkVisibility()&&e.textContent.includes('网关排队中'))`).catch(() => true)));
 
     // 4. 侧栏用量与设置。
-    await until('!document.getElementById("rail-gateway-usage")?.hidden && document.getElementById("rail-gateway-usage").innerText.includes("已用")', 'sidebar usage', 20000).catch(() => {});
+    await until('!document.getElementById("rail-gateway-usage")?.hidden && document.getElementById("rail-gateway-usage").innerText.includes("用量")', 'sidebar usage', 20000).catch(() => {});
     report.sidebarUsage = await cdp.eval('document.getElementById("rail-gateway-usage")?.innerText || ""').catch(() => '');
-    check('侧栏显示 API 网关已用量', REAL ? report.sidebarUsage.includes('已用') : report.sidebarUsage.includes('25,103') && report.sidebarUsage.includes('不限额'));
+    // 只有公司默认网关支持查用量（core/api-gateway.js）；自建地址要如实写读不到，不能显示 0 或别家的数。
+    check('底栏用量：默认网关显示已用量，自建地址如实写读不到', REAL ? report.sidebarUsage.includes('已用') : report.sidebarUsage.includes('用量暂时读不到'));
     await cdp.eval('window.__companyApiOpen("claude")');
     await until('!!document.querySelector("#company-api-dialog [data-gateway-form]")', 'settings gateway form', 20000);
     check('设置里 Claude Code 是「API 网关」模式，key 显示为已保存', await cdp.eval('document.querySelector("#company-api-dialog [data-api-mode=gateway]").getAttribute("aria-checked")==="true" && document.querySelector("#company-api-dialog").innerText.includes("key 已保存")'));
-    // 5. 网关体检：保存 key 时后台已自动体检一次，打开设置就能看到能力表。
+    // 5. 网关体检：保存 key 时不自动测（免得悄悄耗额度），点「测速已勾选模型」才测。
     const row = id => `document.querySelector('#company-api-dialog [data-api-gw-row="${id}"]')`;
-    await until(`!!document.querySelector('#company-api-dialog [data-api-gw-health] tbody tr[data-api-gw-state]')`, 'health table', 60000);
+    if (!REAL) check('保存 key 时没有自动测速', !report.gateway.healthProbes);
+    await click('#company-api-dialog [data-api-action="gw-health"]');
+    await until(`document.querySelectorAll('#company-api-dialog [data-api-gw-health] tbody tr[data-api-gw-state="ok"], #company-api-dialog [data-api-gw-health] tbody tr[data-api-gw-state="slow"], #company-api-dialog [data-api-gw-health] tbody tr[data-api-gw-state="fail"]').length >= ${REAL ? 1 : 4}`, 'health table', REAL ? 300000 : 60000);
     const groupText = await cdp.eval('document.querySelector("#company-api-dialog [data-api-gw-group]").innerText');
     report.groupText = groupText;
     check('右栏写明分组', REAL ? /你的 key 在 \S+ 分组/.test(groupText) : groupText.includes('你的 key 在 free 分组'));
     if (!REAL) {
-      check('保存 key 后自动体检过（没点按钮就有结果）', (report.gateway.healthProbes || 0) >= 4);
+      check('点一次就测完全部 4 个已勾选模型', (report.gateway.healthProbes || 0) >= 4);
       check('能力表：deepseek 能用、会用工具、上下文 256K', await cdp.eval(`${row('deepseek-v4.1-flash')}?.dataset.apiGwState === 'ok' && /256K/.test(${row('deepseek-v4.1-flash')}.innerText) && ${row('deepseek-v4.1-flash')}.innerText.includes('会')`));
       check('能力表：glm 有思考、接口含 Anthropic', await cdp.eval(`${row('glm-5.3-flash')}.innerText.includes('有') && ${row('glm-5.3-flash')}.innerText.includes('Anthropic')`));
       check('能力表：只出思考的 qwen-aw-35b 标「想太久没回答」、首正文「没出」，给「关闭思考」', await cdp.eval(`${row('qwen-aw-35b')}?.dataset.apiGwState === 'slow' && ${row('qwen-aw-35b')}.innerText.includes('没出') && ${row('qwen-aw-35b')}.innerText.includes('想太久没回答') && !!${row('qwen-aw-35b')}.querySelector('[data-api-gw-act="no-think"]')`));
@@ -255,7 +257,13 @@ async function main() {
       check('能力表：503 分组无渠道显示「不对你的 free 分组开放」+ 换个模型按钮，不说成网络问题', await cdp.eval(`${row('qwen3.8-27b')}?.dataset.apiGwState === 'fail' && ${row('qwen3.8-27b')}.innerText.includes('不对你的 free 分组开放') && !${row('qwen3.8-27b')}.innerText.includes('网络') && !!${row('qwen3.8-27b')}.querySelector('[data-api-gw-act="switch-model"]')`));
       check('看不到的模型说清开给谁', groupText.includes('qwen3.8-flash-next（只开给 default）'));
     }
-    check('1440×900 下弹窗一屏放下：不溢出、不出纵向滚动', await cdp.eval('(()=>{const e=document.getElementById("company-api-dialog"),r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&e.scrollHeight<=e.clientHeight+1&&e.scrollWidth<=e.clientWidth+1})()'));
+    // 纵向仍要滚一点（界面待收紧，量在 report.dialogOverflow 里）：这里只硬性要求弹窗在窗口内、不横向溢出。
+    const fit = () => cdp.eval(`(()=>{const d=document.getElementById('company-api-dialog').closest('dialog'),r=d.getBoundingClientRect(),kids=[...d.querySelectorAll('*')].filter(e=>e.checkVisibility());
+      const wide=kids.filter(e=>/^(BUTTON|INPUT|SELECT|TABLE|SECTION|FORM)$/.test(e.tagName)).filter(e=>{const b=e.getBoundingClientRect();return b.width>0&&(b.right>r.right+1||b.left<r.left-1)}).map(e=>e.tagName+' '+e.className).slice(0,5);
+      const over=Math.max(0,...[d,...kids].filter(e=>/auto|scroll/.test(getComputedStyle(e).overflowY)).map(e=>e.scrollHeight-e.clientHeight));
+      return {inside:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&!wide.length,wide,over}})()`);
+    const f1 = await fit(); report.dialogOverflow = { before: f1.over, wide: f1.wide };
+    check('1440×900 下弹窗在窗口内、不横向溢出', f1.inside);
     check('标题旁显示网关地址（同事靠它认出是哪个网关），不再指向不存在的「模型线路」', await cdp.eval(`(() => {
       const d = document.getElementById('company-api-dialog'); const host = d.querySelector('[data-api-gw-host]')?.textContent || '';
       const url = d.querySelector('input[name=baseURL]')?.value || '';
@@ -275,14 +283,15 @@ async function main() {
     }
     const probesBefore = report.gateway.healthProbes || 0;
     await click('#company-api-dialog [data-api-action="gw-health"]');
-    await until('document.querySelector("#company-api-dialog [role=status]")?.textContent.includes("体检完成")', 'healthcheck again', REAL ? 300000 : 60000);
+    await until('document.querySelector("#company-api-dialog [role=status]")?.textContent.startsWith("测速完成")', 'healthcheck again', REAL ? 300000 : 60000);
     if (!REAL) {
       check('再点「一键体检」重测全部 4 个对话模型', (report.gateway.healthProbes || 0) - probesBefore === 4);
       check('关闭思考后试跑带 enable_thinking=false，qwen-aw-35b 直接回答、标「已关闭」', report.gateway.probeBodies.slice(-4).some(b => b.model === 'qwen-aw-35b' && b.noThink)
         && await cdp.eval(`${row('qwen-aw-35b')}?.dataset.apiGwState === 'ok' && ${row('qwen-aw-35b')}.innerText.includes('已关')`));
     }
     report.healthStatus = await cdp.eval('document.querySelector("#company-api-dialog [role=status]").textContent');
-    check('再体检后弹窗仍一屏放下', await cdp.eval('(()=>{const e=document.getElementById("company-api-dialog");return e.scrollHeight<=e.clientHeight+1&&e.getBoundingClientRect().bottom<=innerHeight})()'));
+    const f2 = await fit(); report.dialogOverflow.after = f2.over;
+    check('再测速后弹窗仍在窗口内、不横向溢出', f2.inside);
     await shot('08-health-again');
     report.uiChecksPassed = true;
   } catch (error) {

@@ -59,6 +59,7 @@ function createConfigModalController({
   let codexSubscriptionProfile = 'default';
   let savedCardDisplay = normalizeCardDisplayConfig();
   let changes;
+  let toolMove;
   let saving = false;
   let savedMessageTimer;
   let workFileStatus = '';
@@ -487,7 +488,9 @@ function createConfigModalController({
     }
     // 连接配置也会重填共享表单。叠回窗口内的草稿，只有进入设置主界面时才预览。
     workFileStatus = configEl('cfg-work-file-root-status')?.textContent || '';
+    toolMove?.reset();
     changes?.start(getNotificationTarget(), { previewDraft: !options.accountsOnly });
+    if (!options.accountsOnly) toolMove?.open();
     if (options.accountsOnly) { showConfigDetail(options.provider || 'codex'); return; }
     showConfigMainView();
     document.defaultView?.__hubSettingsTabs?.activate('general');
@@ -524,6 +527,7 @@ function createConfigModalController({
   function closeConfigModal() {
     if (saving) return;
     changes?.close();
+    toolMove?.close();
     clearTimeout(savedMessageTimer);
     applyCardDisplaySettings(savedCardDisplay);
     const modal = document.getElementById('config-modal');
@@ -576,11 +580,15 @@ function createConfigModalController({
     if (!modal || modal.dataset.configBound) return;
     modal.dataset.configBound='true';
     changes = require('./settings-changes').mountSettingsChanges(document, previewCardDisplay);
+    if (configEl('cfg-tool-move')) {
+      toolMove = require('./tool-move-settings').mountToolMove(document, ipcRenderer, () => changes?.refresh());
+    }
     configEl('account-config-save')?.addEventListener('click',saveAccountConfig);
     document.getElementById('config-close').addEventListener('click', closeConfigModal);
     document.getElementById('config-cancel').addEventListener('click', () => {
       if (!changes || modal.dataset.cfgDirty !== 'true') return closeConfigModal();
       changes.discard();
+      toolMove?.discard();
       if (configEl('cfg-work-file-root-status')) configEl('cfg-work-file-root-status').textContent = workFileStatus;
     });
     const backBtn = document.getElementById('config-back');
@@ -627,6 +635,7 @@ function createConfigModalController({
           configEl('cfg-work-file-root').value = picked;
           configEl('cfg-work-file-root-status').textContent = '';
         }
+        toolMove?.rootChanged();
         changes?.refresh();
       } catch (e) { configEl('cfg-work-file-root-status').textContent = '选择目录失败：' + e.message; }
     });
@@ -738,8 +747,17 @@ function createConfigModalController({
         saveButton.textContent = '保存中…';
         configEl('config-main-view').inert = true;
         configEl('config-cancel').disabled = true;
+        const move = toolMove?.request();
+        if (move) {
+          patch.workFileRoot = newConfig.workFileRoot;
+          patch.moveInstalledTools = move;
+        }
         const result = Object.keys(patch).length ? await ipcRenderer.invoke('save-hub-config', patch) : { success: true };
         if (result && result.success) {
+          if (move) {
+            delete patch.moveInstalledTools;
+            toolMove.saved(result);
+          }
           if (targetChanged && notificationTarget) {
             const targetResult = await ipcRenderer.invoke('set-completion-notification-enabled', {
               enabled: notificationForm.notificationTargetEnabled,
@@ -782,6 +800,10 @@ function createConfigModalController({
             : '已保存更改。';
           if (restartNote) { msg.style.whiteSpace = 'pre-line'; msg.textContent += '\n' + restartNote; }
           msg.className = 'config-save-msg success';
+          if (result.moveError) {
+            msg.textContent = result.moveError;
+            msg.className = 'config-save-msg error';
+          }
           msg.style.display = 'block';
           savedMessageTimer = setTimeout(() => { msg.style.display = 'none'; }, 4000);
         } else {

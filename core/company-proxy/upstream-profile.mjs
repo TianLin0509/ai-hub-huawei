@@ -465,6 +465,29 @@ export function signerInitReason(tried, version) {
 }
 /** Plain-words reason and fix when the first-time initialization did not produce a cache. */
 export function signerInitFailureMessage(code, { version, timeoutMs, detail, report } = {}) {
+  // 签名运行库找不到、且不是「时机不对」（#3061，2026-12-23）：可能是新版 CodeAgent 换了运行库的位置或文件名，也可能是安全软件隔离、
+  // 没有读取权限。根因没定，所以只说「可能」，按「刚升级过 / 没升级过」给办法；读不了的单独说，不叫用户回退。
+  // 只在重试过一次、两次都认不出时才这样说：CLI 退出太快把刚解出的运行库清掉（瞬时失败）时目录也会不见，单次看不出区别，重试通常就好。
+  const unknownLayout = v => v === 'no-signer-dir' || v === 'renamed-files' || v === 'unreadable';
+  const miss = code === 'SIGNER_NATIVE_FILES_MISSING' && unknownLayout(report?.nativeMiss?.verdict)
+    && report?.nativeRetry && !report.nativeRetry.ok && unknownLayout(report.nativeRetry.missVerdict)
+    // 「哪里都没有目录」还要排除等到超时的情形（运行库可能还没解出来，快审 P1）；有目录但文件名不对的，两次一致就够了。
+    && !(report.nativeMiss.verdict === 'no-signer-dir' && (report.stoppedBy === 'timeout' || report.nativeRetry.stoppedBy === 'timeout')) ? report.nativeMiss : null;
+  if (miss) {
+    const head = `公司模型暂时用不了：HUB-H 没能使用 CodeAgent ${version || ''} 的签名运行库。\n`;
+    if (miss.verdict === 'unreadable' || report.nativeRetry.missVerdict === 'unreadable') {
+      return head + 'CodeAgent 的签名运行库所在目录读不了（没有读取权限，或被安全软件拦截、隔离）。\n' +
+        '处理办法：检查安全软件有没有隔离或拦截 CodeAgent 安装目录里的文件，放行后点「重新启动模型通道」；还不行请点「一键反馈」附带诊断。';
+    }
+    const seen = (miss.signerDirs || []).slice(0, 3).map(d => `${text(d.name)}（${(d.files || []).slice(0, 4).map(text).join('、') || '空'}）`).join('；');
+    const found = miss.verdict === 'renamed-files'
+      ? `找到了签名运行库目录，但里面没有 HUB-H 认得的 libsnap_engine.dll 和 koffi.node：${seen}。`
+      : '在 CodeAgent 安装目录和临时目录里都没找到签名运行库目录（signer-x64-win32-…）。';
+    return head + found + '\n' +
+      '可能是新版 CodeAgent 换了签名运行库的位置或文件名，HUB-H 还没适配这一版；只重启模型通道多半解决不了。\n' +
+      '处理办法：如果刚升级过 CodeAgent，可以先回退到升级前的版本；没升级过，请点「一键反馈」附带诊断。';
+  }
+
   if (detail === 'CLI_MODEL_REJECTED') {
     // 反馈 2026-11-24/25（3 人 + 1 条日志）：Hub 指定的模型都被拒、同一台电脑 serve 的模型清单也是空的，
     // 多半是这个 CodeAgent 账号没开通任何内置模型权限；只说「用 /model 选一个」时，用户打开 /model 看到的也是空的。
@@ -834,7 +857,9 @@ export async function loadSigner(profile, { workDir, timeoutMs = SIGNER_INIT_TIM
     let nativeRetry = null;
     if (!result.ok && result.report?.error === 'SIGNER_NATIVE_FILES_MISSING' && left > 20_000) {
       const again = await runProbe(left);
-      nativeRetry = { ok: !!again.ok, error: again.report?.error || null };
+      nativeRetry = { ok: !!again.ok, error: again.report?.error || null,
+        // 重试也失败时才记它看到了什么、怎么结束的（失败提示据此判断要不要叫用户回退 CodeAgent，#3061）
+        ...(!again.ok && again.report?.nativeMiss ? { missVerdict: again.report.nativeMiss.verdict } : {}), ...(!again.ok && again.report?.stoppedBy ? { stoppedBy: again.report.stoppedBy } : {}) };
       if (again.ok) result = again;
     }
     probe = { ...result.report, modelSource: probeModels.source || null, ...(nativeRetry ? { nativeRetry } : {}) };

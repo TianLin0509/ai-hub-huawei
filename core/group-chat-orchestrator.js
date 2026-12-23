@@ -142,6 +142,7 @@ function groupChatStatePath(hubDataDir, meetingId) {
 }
 
 function cleanup(hubDataDir, meetingId) {
+  _cache.get(`${hubDataDir}::${meetingId}`)?.cancelPendingSave(); // 不让攒着的保存把删掉的文件写回来
   const fp = groupChatStatePath(hubDataDir, meetingId);
   try {
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
@@ -267,6 +268,13 @@ function buildSystemPromptText(displayName, scene, opts = {}) {
   if (typeof opts.extraRules === 'string' && opts.extraRules.trim()) parts.push('', opts.extraRules.trim());
   return parts.join('\n');
 }
+
+// 流式展示内容合并着存（2026-12-23）：状态是整份重写的，长群一次要几十到几百毫秒，成员边答边存会占满主线程。
+// 间隔按上一次存盘耗时的 10 倍放宽，存盘最多占主线程约十分之一。Hub 被强杀最多少这一段的过程展示；
+// 派发、发言、结算仍立即存，并带上还没存的展示内容。AI_HUB_GROUP_STREAM_SAVE=0 退回每次都存。
+const STREAM_SAVE_MIN_MS = 500;
+const STREAM_SAVE_MAX_MS = 5000;
+const SAVE_RETRY_MAX_MS = 30_000;
 
 class GroupChatOrchestrator {
   constructor(hubDataDir, meetingId) {
@@ -447,6 +455,43 @@ class GroupChatOrchestrator {
 
   _saveState(eventType = null, details = {}) {
     this._bumpRevision(eventType, details);
+    return this._writeState();
+  }
+
+  // 版本号和内存里的内容立即更新，界面照常取到最新；只有写盘延后合并。
+  _saveStateSoon(eventType, details) {
+    this._bumpRevision(eventType, details);
+    this._scheduleSave();
+    return this.state.revision;
+  }
+
+  _scheduleSave() {
+    if (this._saveTimer) return;
+    const normal = Math.min(STREAM_SAVE_MAX_MS, Math.max(STREAM_SAVE_MIN_MS, (this._saveCostMs || 0) * 10));
+    // 一直写不进去（如磁盘满）时从正常间隔起逐次翻倍，最长 30 秒一次；任何一次写成功就回到正常间隔。
+    const delay = Math.min(SAVE_RETRY_MAX_MS, normal * 2 ** (this._saveFailures || 0));
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = null;
+      try { this._writeState(); }
+      catch (error) { this._noteSaveFailure(error); this._scheduleSave(); }
+    }, delay);
+    this._saveTimer.unref?.();
+  }
+
+  // 同一种失败只记一次日志，换了原因才再记；恢复时补一条，说明中间失败了几次。
+  _noteSaveFailure(error) {
+    this._saveFailures = (this._saveFailures || 0) + 1;
+    const reason = (error && (error.code || error.message)) || '未知原因';
+    if (reason === this._saveFailureReason) return;
+    this._saveFailureReason = reason;
+    console.warn(`[groupchat] 流式内容保存失败，会自动重试 ${this.meetingId}:`, error && error.message);
+  }
+
+  flushPendingSave() { if (this._saveTimer) this._writeState(); }
+  cancelPendingSave() { clearTimeout(this._saveTimer); this._saveTimer = null; }
+
+  _writeState() {
+    const startedAt = performance.now();
     this._pruneAttemptHistory();
     const fp = this._stateFilePath();
     // This is a projection of already-authored messages, never a new AI request.
@@ -454,11 +499,17 @@ class GroupChatOrchestrator {
     const summary = devWorkbenchFeed.summarizeGroupState(this.state);
     this.state.devWorkbench = summary;
     atomicWriteUtf8(fp, JSON.stringify(this.state, null, 2));
+    this.cancelPendingSave();
+    if (this._saveFailures) {
+      console.warn(`[groupchat] 流式内容已恢复保存 ${this.meetingId}，此前失败 ${this._saveFailures} 次`);
+      this._saveFailures = 0; this._saveFailureReason = null;
+    }
     // md 存档只是这份状态的投影。写失败不影响任何既有能力（prompt 里引用它的地方
     // 会自己再试一次），所以只告警，绝不让它把一次正常的状态保存拖失败。
     try { this.syncTranscriptFile(); }
     catch (error) { console.warn(`[groupchat] transcript write failed for ${this.meetingId}:`, error && error.message); }
     devWorkbenchFeed.publishSaved(this.hubDataDir, this.meetingId, summary);
+    this._saveCostMs = performance.now() - startedAt;
     return this.state.revision;
   }
 
@@ -674,6 +725,10 @@ class GroupChatOrchestrator {
     const next=[...merged.values()];
     if(JSON.stringify(previous)===JSON.stringify(next))return false;
       byAttempt[attemptId]=next;
+      // 还在答的只是过程展示，合并着存；已结算或会改到发言正文的立即存。
+      if(process.env.AI_HUB_GROUP_STREAM_SAVE!=='0' && !attempt.supplementSeq && !isTerminalAttemptStatus(attempt.status)){
+        this._saveStateSoon('conversation_items_saved',{attemptId});return true;
+      }
       if(attempt.supplementSeq){
         const message=this.state.messages.find(m=>m.id==='supp-'+attemptId);
         const last=next.findLast(m=>m.phase==='final_answer');
@@ -2199,8 +2254,24 @@ function getOrchestrator(hubDataDir, meetingId) {
   return _cache.get(key);
 }
 
+// 删群进回收站前写完这个群攒着的内容；写不进去就抛出，由调用方中止删除。
+function flushPendingSave(hubDataDir, meetingId) { _cache.get(`${hubDataDir}::${meetingId}`)?.flushPendingSave(); }
+
+// 退出 Hub 前把各群攒着的内容写完：一个群写不进去不影响其他群，隔 200 毫秒再试，共 3 次，仍失败才报出。
+async function flushPendingSaves() {
+  for (let attempt = 1; ; attempt++) {
+    const errors = [];
+    for (const orch of _cache.values()) { try { orch.flushPendingSave(); } catch (error) { errors.push(error); } }
+    if (!errors.length) return;
+    if (attempt >= 3) throw errors[0];
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+}
+
 module.exports = {
   getOrchestrator,
+  flushPendingSave,
+  flushPendingSaves,
   groupChatStatePath,
   cleanup,
   rawMessageAnchor,

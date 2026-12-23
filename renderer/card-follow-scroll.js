@@ -23,6 +23,8 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   // landedUntil：定位到提问后的排版稳定期，期间高度变化会重新对齐；landed：当前位置是程序定位的、用户还没动过。
   // 任何用户滚动、跳转都会清掉这几项。
   let armed = false, armReady = false, armedUntil = 0, landedUntil = 0, landed = false, landMissing = false;
+  // manual：用户自己滚动、拖滚动条、按键、点开折叠或划选离开了「跟随 / 定位」。程序性的停住（holdAt、重画后 restore）不算。
+  let manual = false;
   let userDirection = 0, dragging = false, touchY = null;
   const saved = new Map(), observed = new Set();
   element.tabIndex = 0;
@@ -35,20 +37,25 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   button.textContent = LATEST; button.setAttribute('aria-label', '回到最新输出并继续跟随');
   const gap = () => Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop);
   const visible = () => element.isConnected && element.clientHeight > 0;
+  // Browser anchoring helps preserve a reader's visible paragraph. While
+  // following, the explicit bottom pin owns positioning instead.
+  // 先写样式再量高度：反过来写，刚量完的排版又作废，整面重画要多排一遍。
+  function setAnchoring() {
+    const value = following ? 'none' : 'auto';
+    if (element.style.overflowAnchor !== value) element.style.overflowAnchor = value;
+  }
   function paint() {
     if (!suppliedButton && element.parentNode && button.parentNode !== element.parentNode) element.parentNode.appendChild(button);
+    setAnchoring();
     const hidden = !visible() || following || gap() <= 3;
     if (button.hidden !== hidden) button.hidden = hidden;
     if (suppliedButton) button.classList.toggle('visible', !button.hidden);
-    // Browser anchoring helps preserve a reader's visible paragraph. While
-    // following, the explicit bottom pin owns positioning instead.
-    element.style.overflowAnchor = following ? 'none' : 'auto';
   }
   const now = () => (win.performance && win.performance.now ? win.performance.now() : Date.now());
   const armedLive = () => armed && now() < armedUntil;
   const landingLive = () => (armedLive() && armReady) || (landedUntil > 0 && now() < landedUntil);
   function cancelLanding() { armed = false; armReady = false; armedUntil = 0; landedUntil = 0; landed = false; landMissing = false; }
-  function arm(ready) { cancelLanding(); armed = true; armReady = ready; armedUntil = now() + LAND_ARM_MS; following = true; pendingTop = null; }
+  function arm(ready) { cancelLanding(); manual = false; armed = true; armReady = ready; armedUntil = now() + LAND_ARM_MS; following = true; pendingTop = null; }
   function tryLand() {
     const card = typeof landingTarget === 'function' ? landingTarget() : null;
     if (!card || !card.isConnected || !card.getClientRects().length || !visible()) { landMissing = armed; return false; }
@@ -83,8 +90,10 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   }
   function follow() {
     cancelLanding();
+    manual = false;
     following = true; pendingTop = null; userDirection = 0; epoch++;
     setLabel(LATEST);
+    setAnchoring();
     if (visible()) element.scrollTop = element.scrollHeight;
     request();
   }
@@ -98,6 +107,7 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   function wheel(event) {
     if (event.ctrlKey || event.metaKey || !event.deltaY || nestedScroll(event.target, event.deltaY)) return;
     cancelLanding();
+    manual = true;
     userDirection = Math.sign(event.deltaY);
     epoch++;
     if (userDirection < 0) pause();
@@ -111,18 +121,18 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   function pointerDown(event) {
     const rect = element.getBoundingClientRect();
     if (event.clientX >= rect.right - Math.max(14, element.offsetWidth - element.clientWidth)) {
-      dragging = true; userDirection = 0; pause();
+      dragging = true; userDirection = 0; manual = true; pause();
     }
   }
   function pointerUp() { if (dragging && gap() <= 3) follow(); dragging = false; }
   function key(event) {
     if (event.target.closest?.('input,textarea,[contenteditable="true"]')) return;
-    if (['ArrowUp','PageUp','Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) { userDirection = -1; pause(); }
-    else if (['ArrowDown','PageDown','End',' '].includes(event.key)) { cancelLanding(); userDirection = 1; }
+    if (['ArrowUp','PageUp','Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) { userDirection = -1; manual = true; pause(); }
+    else if (['ArrowDown','PageDown','End',' '].includes(event.key)) { cancelLanding(); manual = true; userDirection = 1; }
   }
   function disclosure(event) {
     // 点开折叠（含相邻团队消息的组摘要行 .notice-group-bar）是在读上面的内容，停止自动跟到底部。
-    if (event.target.closest?.('summary, .body-expand-btn, [data-action="toggle-body"], .notice-group-bar')) pause();
+    if (event.target.closest?.('summary, .body-expand-btn, [data-action="toggle-body"], .notice-group-bar')) { manual = true; pause(); }
   }
   function touchStart(event) { touchY = event.touches[0]?.clientY ?? null; }
   function touchMove(event) {
@@ -131,11 +141,12 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
     const delta = touchY - next; touchY = next;
     if (nestedScroll(event.target, delta)) return;
     cancelLanding();
+    manual = true;
     userDirection = Math.sign(delta); if (delta < 0) pause();
   }
   function selection() {
     const selected = win.getSelection();
-    if (selected && !selected.isCollapsed && element.contains(selected.anchorNode) && element.contains(selected.focusNode)) pause();
+    if (selected && !selected.isCollapsed && element.contains(selected.anchorNode) && element.contains(selected.focusNode)) { manual = true; pause(); }
   }
   const resize = new win.ResizeObserver(request);
   resize.observe(element);
@@ -158,6 +169,9 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
   button.addEventListener('click', follow);
   const api = {
     request, pause, follow, openLatest, isFollowing: () => following,
+    // 只认用户自己离开最新处；整面重画后由调用方用 setManual 把状态带到新控制器。
+    isReading: () => manual && !following && !armed,
+    setManual(value) { manual = !!value && !following; },
     // 定位还在等最新提问那张卡（它不在首屏已加载的卡片里），调用方可再加载一页更早的卡片。
     landingMissing: () => armedLive() && landMissing,
     giveUpLanding() { if (armed) { cancelLanding(); request(); } },
@@ -168,7 +182,7 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
       if (text) setLabel(text);
       paint();
     },
-    activate(id, { force = false } = {}) {
+    activate(id, { force = false, measure = true } = {}) {
       if (id !== sessionId) {
         if (sessionId) saved.set(sessionId, { following, top: element.scrollTop, landed: landed || armed });
         const state = saved.get(id);
@@ -180,7 +194,8 @@ function createCardFollowScroll({ element, window: win, document: doc, button: s
         if (!force && armOnSwitch && landOnOpen() && (!state || state.following || state.landed)) arm(false);
       }
       if (force) openLatest();
-      paint();
+      // measure 为假：调用方紧接着就恢复滚动位置（那一步会 paint），这里不先量一次高度。
+      if (measure) paint();
     },
     capture: () => {
       const rect = element.getBoundingClientRect();

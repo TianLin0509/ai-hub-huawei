@@ -97,7 +97,9 @@ test('不加载外接工具：名单含用户 / 号目录 / AI 市场 / 插件 M
   fs.writeFileSync(path.join(acct, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'codebase-win@aimarket': [{ installPath: plug }] } }));
   fs.writeFileSync(path.join(plug, '.mcp.json'), JSON.stringify({ mcpServers: { 'codebase-mcp': { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/x.js'] } } }));
   const list = require('../core/codeagent-tools-off').toolsOffList({ realHome: home, configDir: acct });
-  for (const n of ['demo-mcp', 'proj-tool', 'acct-tool', 'market-tool', 'codebase-mcp', 'plugin:codebase-win:codebase-mcp']) assert.ok(list.includes(n), n);
+  // 插件自带 MCP 的名字只有成员版能取（core/codeagent-member-mcp.js 不进公开版），公开版名单里没有这两项。
+  const plugin = fs.existsSync(path.join(__dirname, '../core/codeagent-member-mcp.js')) ? ['codebase-mcp', 'plugin:codebase-win:codebase-mcp'] : [];
+  for (const n of ['demo-mcp', 'proj-tool', 'acct-tool', 'market-tool', ...plugin]) assert.ok(list.includes(n), n);
   assert.equal(list.includes('read-KIA'), false, '白名单保留');
   assert.equal(list.some(n => /:read-KIA$/i.test(n)), false, '插件形式的 read-KIA 也保留');
   assert.equal(list.some(n => n.startsWith('plugin:off:')), false, '没启用的插件不列');

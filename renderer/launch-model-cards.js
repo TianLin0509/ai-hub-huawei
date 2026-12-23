@@ -70,13 +70,14 @@ function proxyBadge(status, model = '') {
 // API 网关（部门 API key，2026-11-19）的模型：网关配好了才有。R2 起只含用户勾选展示的模型。
 function gatewayModels(provider) {
   return (Array.isArray(provider?.gatewayModels) ? provider.gatewayModels : []).filter(m => m && typeof m.id === 'string' && m.id)
-    .map(m => ({ id: m.id, label: m.label || m.id, note: m.note || '', ...(m.ok === false ? { ok: false } : {}) }));
+    .map(m => ({ id: m.id, label: m.label || m.id, note: m.note || '', ...(m.ok === false ? { ok: false } : {}),
+      ...(m.claudeNative === true ? { claudeNative: true } : {}) }));
 }
 // 其他已启用的命名 API 源（R2）：[{ id, label, models }]，每个源只带勾选展示的模型。
 const SOURCE_ID = /^[a-z0-9_]{1,24}$/;
 function apiSources(provider) {
   return (Array.isArray(provider?.apiSources) ? provider.apiSources : []).filter(s => s && SOURCE_ID.test(String(s.id || '')) && s.id !== 'default')
-    .map(s => ({ id: s.id, label: String(s.label || s.id), models: gatewayModels({ gatewayModels: s.models }) })).filter(s => s.models.length);
+    .map(s => ({ id: s.id, label: String(s.label || s.id), ...(s.model ? { model: String(s.model) } : {}), models: gatewayModels({ gatewayModels: s.models }) })).filter(s => s.models.length);
 }
 // 网关卡编号：默认源沿用老编号 gw:<模型>，其他源 gw@<源 id>:<模型>。
 const gatewayCardId = (gatewayId, model) => (!gatewayId || gatewayId === 'default' ? 'gw:' + model : `gw@${gatewayId}:${model}`);
@@ -112,7 +113,8 @@ function companyModels(provider) {
   const list = Array.isArray(provider?.companyModels) && provider.companyModels.length ? provider.companyModels
     : Array.isArray(provider?.models) ? provider.models : [];
   return list.filter(m => m && typeof m.id === 'string' && m.id).map(m => ({ id: m.id, label: m.label || m.id,
-    ...(m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}) }));
+    ...(m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
+    ...(typeof m.thinking === 'boolean' ? { thinking: m.thinking } : {}) }));
 }
 
 // 打开启动中心时默认选中的卡：该工具在「自有 API」里保存的来源和模型（也就是上次选的）。
@@ -130,15 +132,17 @@ function defaultPick(kind, provider, { codeagentInstalled = null, preferred = ''
   if (card.source === 'gateway') return { source: 'gateway', gatewayId: card.gatewayId || 'default', model: want };
   return { source: card.source, model: want };
 }
+// 来源自己的默认模型（接入时验证过能回答的那个）；不在勾选展示的清单里才退回第一项。
+const preferredModel = (models, id) => (models.some(m => m.id === id) ? id : models[0]?.id || '');
 function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   if (!provider) return null;
   const untouched = provider.companyDefault === true && provider.backend === 'local';
   if (untouched && codeagentInstalled === false) {
     const gateway = gatewayModels(provider);
-    if (gateway.length) return { source: 'gateway', gatewayId: 'default', model: gateway[0].id };
+    if (gateway.length) return { source: 'gateway', gatewayId: 'default', model: preferredModel(gateway, provider.gatewayModel) };
     // 默认源没配、但有别的已启用 API 源（R2）：默认选第一个源的第一个模型。
     const other = apiSources(provider)[0];
-    if (other) return { source: 'gateway', gatewayId: other.id, model: other.models[0].id };
+    if (other) return { source: 'gateway', gatewayId: other.id, model: preferredModel(other.models, other.model) };
     if (kind !== 'deepseek-acp') return { source: 'own', model: provider.own?.model || provider.model || '' };
   }
   if (provider.backend === 'api' && provider.selectedProfileId) {
@@ -147,7 +151,7 @@ function savedPick(kind, provider, { codeagentInstalled = null } = {}) {
   }
   if (onGateway(provider)) {
     const models = gatewayModels(provider);
-    return { source: 'gateway', gatewayId: 'default', model: models.some(m => m.id === provider.model) ? provider.model : models[0]?.id || provider.model || '' };
+    return { source: 'gateway', gatewayId: 'default', model: models.some(m => m.id === provider.model) ? provider.model : preferredModel(models, provider.gatewayModel) || provider.model || '' };
   }
   // DSH 存的是自有接口（2026-11-20 起可用）：默认选自有卡，不再悄悄切到公司模型。
   if (kind === 'deepseek-acp' && provider.backend === 'api') return { source: 'own', model: provider.model || '' };
@@ -225,11 +229,13 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null, kee
   if (!COMPANY_KINDS.has(kind) || !provider) return [];
   const gatewayCards = gatewayModels(provider).map(m => ({ id: 'gw:' + m.id, model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: provider.gatewayLabel || 'API 网关',
     gatewayId: 'default', state: 'ready', statusText: m.note || '用部门 API key', tip: '经本机反代转给 API 网关，用你保存的部门 API key，不走 CodeAgent 账号。网关排队时首字可能要等 10–30 秒。',
+    ...(m.claudeNative === true ? { claudeNative: true } : {}),
     checked: pick?.source === 'gateway' && sameSource(pick, 'default') && pick.model === m.id }));
   // 其他已启用的 API 源（R2）：并排各出一组卡，卡上的来源名是源的名字。
   for (const s of apiSources(provider)) {
     for (const m of s.models) gatewayCards.push({ id: gatewayCardId(s.id, m.id), model: m.id, name: m.id, detail: '', source: 'gateway', sourceText: s.label,
       gatewayId: s.id, state: 'ready', statusText: m.note || '用你保存的 API Key', tip: `经本机反代转给「${s.label}」，用这个源保存的 Key，不走 CodeAgent 账号。`,
+      ...(m.claudeNative === true ? { claudeNative: true } : {}),
       checked: pick?.source === 'gateway' && sameSource(pick, s.id) && pick.model === m.id });
   }
   const cards = companyModels(provider).map(m => {
@@ -283,15 +289,24 @@ function cardsFor(kind, provider, status, pick, { codeagentInstalled = null, kee
 // 公司版 Claude Code / Codex 永远不回落到官方模型清单：一个也没有时返回空表，界面就地说明并给「去设置添加模型」。
 function modelOptions(kind, provider, status, { codeagentInstalled = null } = {}) {
   const company = new Map(companyModels(provider).map(m => [m.id, m]));
+  const profiles = new Map((Array.isArray(provider?.apiProfiles) ? provider.apiProfiles : []).map(p => [p.id, p]));
+  const ownWireApi = kind === 'codex' ? (provider?.ownWireApi || (provider?.backend === 'api' ? provider?.wireApi : '') || '') : '';
   const out = [];
   // 本机装了 CodeAgent 时公司模型一律进清单（不看反代此刻是否就绪）：全局切到网关后，固定在公司模型线路的会话仍要选得到（2026-12-09 审查 P1-2）。
   for (const c of cardsFor(kind, provider, status, null, { codeagentInstalled, keepCompany: true })) {
     // 本机没有 CodeAgent 时公司模型用不了：没就绪的不进清单（R49 审查 P1-3；卡片上仍显示并写明原因）。
-    if (c.source === 'company') { if (codeagentInstalled !== false || c.state === 'ready') out.push({ id: c.id, label: company.get(c.id)?.label || c.id, route: 'company' }); }
-    else if (c.source === 'gateway') out.push({ id: c.model, label: `${c.model}（${c.sourceText || 'API 网关'}）`, route: 'gateway', gatewayId: c.gatewayId || 'default' });
-    else if (c.source === 'api') out.push({ id: c.model, label: c.name + ' · ' + c.model, route: 'api' });
-    else if (c.source === 'own' && c.sourceText === 'CLI 默认') out.push({ id: '', label: '沿用本机 CLI 配置', route: 'local' });
-    else if (c.source === 'own') out.push({ id: c.model || '', label: c.model ? c.model + '（自有接口）' : '自有接口默认模型', route: 'own' });
+    if (c.source === 'company') {
+      if (codeagentInstalled !== false || c.state === 'ready') {
+        const cm = company.get(c.id);
+        out.push({ id: c.id, label: cm?.label || c.id, route: 'company', ...(typeof cm?.thinking === 'boolean' ? { thinking: cm.thinking } : {}) });
+      }
+    } else if (c.source === 'gateway') out.push({ id: c.model, label: `${c.model}（${c.sourceText || 'API 网关'}）`, route: 'gateway', gatewayId: c.gatewayId || 'default',
+      ...(c.claudeNative === true ? { claudeNative: true } : {}) });
+    else if (c.source === 'api') {
+      const wireApi = kind === 'codex' ? (profiles.get(c.profileId)?.wireApi || 'responses') : '';
+      out.push({ id: c.model, label: c.name + ' · ' + c.model, route: 'api', ...(c.profileId ? { profileId: c.profileId } : {}), ...(wireApi ? { wireApi } : {}) });
+    } else if (c.source === 'own' && c.sourceText === 'CLI 默认') out.push({ id: '', label: '沿用本机 CLI 配置', route: 'local' });
+    else if (c.source === 'own') out.push({ id: c.model || '', label: c.model ? c.model + '（自有接口）' : '自有接口默认模型', route: 'own', ...(ownWireApi ? { wireApi: ownWireApi } : {}) });
   }
   return out;
 }

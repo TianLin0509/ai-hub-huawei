@@ -32,7 +32,8 @@ function scanItems(ctx) {
       if (item.compat) item.compat = installedCompat(ctx, item, name, ledger[item.id]);
     }
   }
-  return { roots: scan.roots, items: scan.items, ledgerDirs: Object.values(ledger).flatMap(e => e.targets.map(t => path.basename(t.dir))) };
+  return { roots: scan.roots, items: scan.items, // 官方市场技能（cloud:skill:*，#3053）也记在同一本台账里，但它们就该以「本机已装」显示，不能被这里排除。
+    ledgerDirs: Object.entries(ledger).filter(([k]) => !k.startsWith('cloud:')).flatMap(([, e]) => e.targets.map(t => path.basename(t.dir))) };
 }
 function findItem(ctx, id) {
   if (typeof id !== 'string' || !id.startsWith(source.ID_PREFIX) || id.length > 200) throw new Error('找不到这个技能，请刷新后重试');

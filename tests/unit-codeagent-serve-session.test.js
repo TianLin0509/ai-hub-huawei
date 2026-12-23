@@ -69,6 +69,7 @@ class FakeServe extends EventEmitter {
       this.calls.push({ method: req.method, path: url.pathname, body });
       const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
       if (url.pathname === '/api/v2/config/providers' && this.catalog) return json(200, this.catalog);
+      if (url.pathname === '/api/v2/event' && this.refuseEvents > 0) { this.refuseEvents--; req.socket.destroy(); return; } // 事件流连不上
       if (url.pathname === '/api/v2/event') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write('data: {"type":"server.connected","properties":{}}\n\n');
@@ -92,6 +93,7 @@ class FakeServe extends EventEmitter {
         }
         return json(200, this.fullPage ? Array.from({ length: 200 }, (_, i) => ({ info: { id: 'msg_page_' + i, role: 'user' }, parts: [] })) : [...this.messages.values()]);
       }
+      if (url.pathname.endsWith('/prompt_async') && this.dropReceipt) { this.promptCount++; this.onPrompt(body); req.socket.destroy(); return; } // 已收到，回执断在路上
       if (url.pathname.endsWith('/prompt_async')) { this.promptCount++; json(202, this.promptResponse || {}); setImmediate(() => this.onPrompt(body)); return; }
       if (url.pathname.endsWith('/abort')) {
         if (this.deferAbort) return this.deferAbort(() => json(200, {}));
@@ -1055,6 +1057,145 @@ test('R-06：重订在途再次断线必须继续重订，不能声称已恢复'
   await until(() => session.runtime.state === 'completed', '真实终态');
 });
 
+test('刚接上又断：同一次断流只重订一次，不把已经接好的事件流再掐掉', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('A'); };
+  await session.send('连断两次');
+  const client = session.client, subscribe = client._subscribe.bind(client);
+  let attempts = 0, live = null;
+  // 断线通知晚一拍才到（机器忙时常见）：扣住第一次重订后的那次通知，等第二次重订开始时才放行。
+  const recover = session.recover.bind(session), held = [];
+  session.recover = (...args) => { if (attempts === 1) held.push(args); else return recover(...args); };
+  client._subscribe = async (...args) => {
+    if (attempts === 1) { await until(() => held.length, '通知已排队'); for (const late of held.splice(0)) void recover(...late); }
+    await subscribe(...args);
+    // 第一次重订刚成功就断：重连流程自己先看到。
+    if (++attempts === 1) { serve.crash(); await until(() => !client.sse, '客户端看到断流'); }
+    else live = live || client.sse;
+  };
+  serve.crash();
+  await until(() => attempts >= 2 && !session.recovering, '接好');
+  await wait(60);
+  assert.equal(attempts, 2, '断两次只重订两次');
+  assert.equal(client.sse, live, '接好的事件流没有被换掉');
+  serve.reply('ABC'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '真实终态');
+  assert.equal(agentText(session), 'ABC');
+});
+
+test('空闲时断流，等重连的空档里发了新消息：用新消息自己订好的流，不把它掐掉', async t => {
+  const { serve, session } = await setup(t, { recoverDelayMs: 1000 });
+  const client = session.client;
+  serve.onPrompt = () => { serve.busy(); serve.reply('开头'); };
+  serve.crash();
+  await until(() => session.recovering, '开始等重连');
+  await session.send('空档里的新消息');
+  await until(() => agentText(session) === '开头', '开工');
+  assert.equal(session.recovering, true, '旧的重连还没醒');
+  const live = client.sse;
+  await until(() => !session.recovering && !session.groupRecoveryPending, '重连收尾');
+  assert.equal(client.sse, live, '新消息的事件流没有被换掉');
+  assert.equal(session.runtime.liteLink ?? null, null, '这一轮没断过，不挂「已自动接上」');
+  serve.reply('开头，答完'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '真实终态');
+  assert.equal(agentText(session), '开头，答完');
+  assert.equal(serve.promptCount, 1);
+});
+
+test('断流等重连时停止也超时了：按停止超时处理，接回后照样补发一次停止', async t => {
+  const { serve, session } = await setup(t, { recoverDelayMs: 1000, cancelTimeoutMs: 10000 });
+  const client = session.client;
+  serve.silentAbort = true;
+  serve.onPrompt = () => { serve.busy(); serve.reply('数到一半'); };
+  await session.send('数数');
+  await until(() => agentText(session), '开始输出');
+  await session.interrupt();
+  const aborts = () => serve.calls.filter(c => c.path.endsWith('/abort')).length;
+  await until(() => aborts() === 1, '首次停止');
+  serve.crash();
+  await until(() => session.recovering, '开始等重连');
+  client.fail(Object.assign(new Error('停止未在期限内得到确认'), { cancelTimedOut: true }));
+  await until(() => session.client !== client && !session.recovering && session.runtime.connection === 'connected', '接回原对话');
+  await until(() => aborts() === 2, '补发一次停止');
+  assert.equal(serve.promptCount, 1);
+});
+
+test('等重连时整条连接也断了（不是 serve 退出）：只提示一次、只处理一次', async t => {
+  const { serve, session } = await setup(t, { recoverDelayMs: 1000 });
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  await session.send('普通断开');
+  const client = session.client, notices = [], recover = session.recover.bind(session);
+  let runs = 0;
+  session.on('action-error', message => notices.push(message));
+  session.recover = (...args) => { runs += 1; return recover(...args); };
+  serve.crash();
+  await until(() => session.recovering, '开始等重连');
+  client.fail(new Error('发送失败'));
+  await until(() => !session.recovering && !session.groupRecoveryPending, '处理完');
+  await wait(150);
+  assert.equal(notices.filter(message => /连接已断开/.test(message)).length, 1);
+  assert.equal(runs, 2, '断流、断开各通知一次，没有再起第三次');
+  assert.equal(session.groupRecoveryPending, false);
+});
+
+test('重连刚成功、还没收尾又断：这是新的一次断流，照样重订', async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('A'); };
+  await session.send('收尾前又断');
+  const client = session.client, subscribe = client._subscribe.bind(client), trace = session.serveTrace.bind(session);
+  let attempts = 0, cut = 0;
+  client._subscribe = async (...args) => { await subscribe(...args); attempts += 1; };
+  session.serveTrace = (name, ...rest) => {
+    // 正好落在「已接好」记下之后、重连流程收尾之前。
+    if (name === 'stream-restored' && !cut) { cut = 1; assert.equal(session.recovering, true); client.transportLost(client.sse, new Error('又断了')); }
+    return trace(name, ...rest);
+  };
+  serve.crash();
+  await until(() => attempts === 2 && client.sse && !session.recovering && !session.groupRecoveryPending, '又断的那次也接好');
+  serve.reply('ABC'); serve.idle();
+  await until(() => session.runtime.state === 'completed', '真实终态');
+  assert.equal(agentText(session), 'ABC');
+});
+
+for (const order of ['先断流后退出', '退出通知后又到一条旧断流']) test(`重连途中后台整条退出与断流同时来（${order}）：走完整重连，换新连接`, async t => {
+  const { serve, session } = await setup(t);
+  serve.onPrompt = () => { serve.busy(); serve.reply('答到一半'); };
+  await session.send('同时断').catch(() => {});
+  const client = session.client, subscribe = client._subscribe.bind(client);
+  const recover = session.recover.bind(session), seen = [];
+  session.recover = (c, error, loss = 0) => { seen.push(loss); return recover(c, error, loss); };
+  let attempts = 0;
+  client._subscribe = async (...args) => {
+    await subscribe(...args);
+    if (++attempts > 1) return;
+    if (order === '先断流后退出') client.transportLost(client.sse, new Error('断流'));
+    const lost = client.streamLosses;
+    serve.emit('exit', new Error('CodeAgent serve 已退出'));
+    assert.equal(client.closed, true);
+    if (order !== '先断流后退出') { await until(() => seen.includes(0), '退出通知已到'); void session.recover(client, new Error('旧断流'), lost + 1); }
+  };
+  serve.crash();
+  await until(() => session.client !== client && !session.recovering && !session.groupRecoveryPending && session.runtime.connection === 'connected', '换新连接', 5000);
+  assert.ok(seen.includes(0), '整条断开的通知确实到过');
+  assert.equal(serve.promptCount, 1, '不自动重发');
+});
+
+test('晚到的旧断流通知：不重订，也不把「正在恢复」留在那里', async t => {
+  const { serve, session } = await setup(t);
+  const client = session.client;
+  serve.crash();
+  await until(() => client.healedLoss === 1 && !session.recovering && !session.groupRecoveryPending, '接好');
+  const live = client.sse;
+  let told = 0;
+  session.on('group-recovery', () => { told += 1; });
+  session.groupRecoveryPending = true; // 通知排队时已挂上的标记
+  await session.recover(client, new Error('旧断流'), 1);
+  assert.equal(session.groupRecoveryPending, false);
+  assert.equal(told, 1, '群聊收到标记变化');
+  await wait(40);
+  assert.equal(client.sse, live);
+});
+
 test('R-05：pending 超时保留 unknown、Stop 和原轮次；迟到结果不串轮', async t => {
   const { serve, session } = await setup(t, LEGACY_TIMEOUT);
   session.client.pendingTimeoutMs = 40;
@@ -1478,6 +1619,104 @@ async function gapSetup(t, extra = {}) {
   deadlineAfterReconnect(ctx.session.client);
   return { ...ctx, notices, cleared, transcript: transcriptFixture(t, ctx.serve, ctx.session.options.cwd) };
 }
+
+// 2026-12-23：空闲时断流、重连还没成就发了新消息，而那几次重连都没接上。以前消息根本没发出去，却关掉连接、报「结果不明」。
+// 两种卡片都跑：默认的共享卡片（有首问排队名额，走另一条分支）和独占的卡片。
+const cardModes = { 共享卡片: async t => {
+  const ctx = await setup(t, {}, { autoStart: false });
+  ctx.session.options.acquireSharedHost = () => ctx.serve;
+  ctx.serve.retirement = new (require('../core/codeagent-serve-retirement').SessionRetirement)();
+  await ctx.session.start(); assert.ok(ctx.session.client.retirement, '走共享卡片那条分支');
+  return ctx;
+}, 独占卡片: t => setup(t) };
+async function failNextSubscribes(session, serve, count) {
+  session.client.subscribeRetryMs = 5; session.client.recoveryResultMs = 5000;
+  serve.refuseEvents = count; serve.crash(); await wait(5);
+}
+for (const [mode, open] of Object.entries(cardModes)) {
+  test(`${mode}：重连还没成时发新消息、重连又连着失败：接上后只发一次并答完，不报「结果不明」也不挂断线提示`, async t => {
+    const { serve, session } = await open(t), links = [];
+    session.on('state', s => { if (s.liteLink?.state) links.push(s.liteLink.state); });
+    serve.onPrompt = () => { serve.busy(); serve.reply('好的，已改好'); serve.idle(); };
+    await failNextSubscribes(session, serve, 2);
+    await session.send('再改一下');
+    await until(() => session.runtime.state === 'completed', '这一轮答完');
+    assert.equal(agentText(session), '好的，已改好');
+    await wait(150); assert.equal(serve.promptCount, 1, '只发一次，不重发');
+    assert.ok(!links.includes('reconnected'), '发出之后没断过，不写「已自动接上」');
+  });
+  test(`${mode}：消息已到对方、回执断在路上：不说「未发出」，也不自动再发`, async t => {
+    const { serve, session } = await open(t); const notices = []; session.on('action-error', m => notices.push(m));
+    serve.dropReceipt = true; serve.onPrompt = () => {};
+    await failNextSubscribes(session, serve, 1); // 先断过一次、重订成功后才发，和「先接上再发」同一条路
+    await assert.rejects(session.send('把文件改名'), error => !error.notSent && /可能已经在执行，请先核对/.test(error.message) && !/未发出|发送失败/.test(error.message));
+    assert.equal(serve.promptCount, 1);
+    serve.dropReceipt = false; await wait(400);
+    assert.equal(serve.promptCount, 1, '重连之后也不自动再发');
+    assert.equal(session.runtime.submission.status, 'unknown'); assert.ok(!notices.some(m => /未发出/.test(m)));
+  });
+  test(`${mode}：事件流一直订不上：说明这条未发出、可以再发，不记成「结果不明」`, async t => {
+    const { serve, session } = await open(t);
+    session.client.subscribeRetryMs = 5;
+    session.client._subscribe = async () => { await wait(5); throw new Error('CodeAgent 事件流连接失败：HTTP 503'); };
+    serve.crash(); await wait(12);
+    await assert.rejects(session.send('发不出去的一句'), error => error.notSent === true && /这条消息未发出，请再发一次（.*HTTP 503/.test(error.message));
+    assert.equal(serve.promptCount, 0);
+    assert.notEqual(session.runtime.submission?.status, 'unknown');
+  });
+  test(`${mode}：重订事件流期间点停止：这条不再发出，停止也不卡住`, async t => {
+    const { serve, session } = await open(t);
+    await failNextSubscribes(session, serve, 99);
+    session.client.subscribeRetryMs = 200;
+    const sending = assert.rejects(session.send('不要了'), /未发出/);
+    await until(() => session.client.pending, '在等订阅');
+    await session.interrupt().catch(() => {});
+    await sending; await wait(150);
+    assert.equal(serve.promptCount, 0); assert.ok(!session.active, '这一轮已收尾，能接着发');
+  });
+}
+
+test('发消息前断过、重订后才发：后台只推增量也完整显示，不等全文', async t => {
+  const { serve, session } = await cardModes.共享卡片(t);
+  serve.onPrompt = () => { serve.busy(); for (const delta of ['只有', '增量']) serve.send('message.part.delta', { messageID: 'only-delta', partID: 'block_0', field: 'text', delta }); serve.idle(); };
+  await failNextSubscribes(session, serve, 2);
+  await session.send('问一句'); await until(() => session.runtime.state === 'completed', '答完');
+  assert.equal(agentText(session), '只有增量');
+});
+test('事件流刚接上（200）就断：不在没有事件流时发出去，重新接上后只发一次并答完', async t => {
+  const { serve, session } = await cardModes.共享卡片(t); let noStream = 0;
+  const client = session.client, subscribe = client._subscribe.bind(client); let cuts = 2;
+  client.subscribeRetryMs = 5; client.recoveryResultMs = 5000;
+  client._subscribe = async (...args) => { await subscribe(...args); if (cuts-- > 0) client.transportLost(client.sse, new Error('CodeAgent 事件流已断开')); }; // 200 到了、断开也已通知，这时还没发消息
+  serve.onPrompt = () => { if (!serve.streams.size) noStream += 1; serve.busy(); serve.reply('答完了'); serve.idle(); };
+  await session.send('问一句'); await until(() => session.runtime.state === 'completed', '答完');
+  assert.equal(noStream, 0, '发出时事件流是通的'); assert.equal(serve.promptCount, 1); assert.equal(agentText(session), '答完了');
+});
+for (const [how, refuse] of [['连不上', serve => { serve.refuseEvents = 1; }], ['回 503', (serve, client) => {
+  const subscribe = client._subscribe.bind(client); let left = 1;
+  client._subscribe = (...args) => { if (left-- <= 0) return subscribe(...args); client.sse?.destroy(); client.sse = null; return Promise.reject(new Error('CodeAgent 事件流不可用：503')); };
+}]]) test(`有守卫的成员：发送前事件流${how}，不重试也不卡住，停下后改回终端，这条交给终端发`, async t => {
+  const { serve, session } = await setup(t, { permissionGate: async () => ({ behavior: 'allow' }), guardAbortWaitMs: 2000 });
+  const fallbacks = [], blocked = []; const warn = console.warn; console.warn = () => {}; t.after(() => { console.warn = warn; });
+  session.on('serve-fallback', e => fallbacks.push(e)); session.on('guard-switch-blocked', e => blocked.push(e));
+  session.client.subscribeRetryMs = 5; refuse(serve, session.client); serve.onPrompt = () => serve.busy();
+  await assert.rejects(session.send('群里派的活'), error => error.notSent === true && error.code === 'SERVE_FALLBACK_HANDOVER');
+  await wait(300); assert.equal(serve.promptCount, 0); assert.equal(blocked.length, 0); assert.equal(fallbacks.length, 1);
+});
+test('停下当前一轮时，还在等事件流的消息先退回，不会在停下之后发出', async t => {
+  const { serve, session } = await setup(t);
+  await failNextSubscribes(session, serve, 2); session.client.subscribeRetryMs = 150;
+  const sending = assert.rejects(session.send('还没发出'), /未发出/); await until(() => session.client.pending, '在等订阅');
+  await session.stopServeTurn(); await sending; await wait(500); assert.equal(serve.promptCount, 0);
+});
+test('事件流回 HTTP 503 时点停止：之后自己重连上，不停在断着的状态', async t => {
+  const { serve, session } = await setup(t); const client = session.client, subscribe = client._subscribe.bind(client); let refuse = 1;
+  client.subscribeRetryMs = 150;
+  client._subscribe = async (...args) => { if (refuse-- > 0) { client.sse?.destroy(); client.sse = null; throw new Error('CodeAgent 事件流连接失败：HTTP 503'); } return subscribe(...args); };
+  const sending = assert.rejects(session.send('不要了'), /未发出/); await until(() => client.pending, '在等订阅'); await wait(20);
+  await session.interrupt().catch(() => {}); await sending;
+  await until(() => client.sse && serve.streams.size === 1, '自己重连上'); assert.equal(serve.promptCount, 0);
+});
 
 test('单会话收到 HTTP 消息编号后断流，仍按正文从会话记录补齐回答', async t => {
   const { serve, session, transcript } = await gapSetup(t);
@@ -2935,7 +3174,11 @@ test('12-07：CodeAgent 收到后台任务通知自己续跑、卡片接管的�
   const client = session.client, extend = client.extendRecovery.bind(client);
   client.recoveryResultMs = 5000;
   let extended = 0;
-  client.extendRecovery = (...args) => { extended += 1; return extend(...args); };
+  client.extendRecovery = (...args) => {
+    const before = client.pending?.recoveryTimer;
+    extend(...args);
+    if (before && client.pending?.recoveryTimer && client.pending.recoveryTimer !== before) extended += 1; // 真换了新的计时才算
+  };
   serve.busy();
   serve.send('message.updated', { info: { id: 'u-tn', role: 'user', payload: { message: { content: note } } } });
   await until(() => session.active, '接管成续跑这一轮');

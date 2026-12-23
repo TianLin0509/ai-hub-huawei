@@ -84,6 +84,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
   const openBs = new Set(); // 展开着的「后台 / 作答过程」
   const ui = (() => { try { return JSON.parse(window.localStorage?.getItem(LS_KEY) || '{}') || {}; } catch { return {}; } })();
   ui.closed = ui.closed || {}; ui.more = ui.more || {};
+  const enterMode = () => { const keys = require('./composer-enter-key'); return keys.readMode(window.localStorage); };
   const saveUi = () => { try { window.localStorage?.setItem(LS_KEY, JSON.stringify(ui)); } catch { /* 存不了就算了 */ } };
   const isOpen = () => !!page && !page.hidden;
   let overview = null;
@@ -267,7 +268,7 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     });
     root.addEventListener('keydown', e => {
       if (e.key === 'Escape' && (modal || menuOpen)) { modal = null; menuOpen = false; renderModal(); renderSide(); return; }
-      if (e.target.dataset.slot === 'ask' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); void sendAsk(); }
+      if (e.target.dataset.slot === 'ask' && require('./composer-enter-key').isSendKey(e, enterMode()) && !e.isComposing) { e.preventDefault(); void sendAsk(); }
     });
     // 左栏宽窄切换时跟着让开（同「分身」页的贴边逻辑）。
     try { const rail = document.getElementById('scene-rail'); if (rail && window.ResizeObserver) new window.ResizeObserver(() => place()).observe(rail); } catch { /* 老环境没有 ResizeObserver */ }
@@ -495,9 +496,9 @@ function createTeammatesPage({ document, window, ipcRenderer, closeOtherPanels =
     if (c && turns.length) status.push(m.multiThread ? '对方记得本对话前面的内容' : '对方版本较旧，各对话共用同一段上下文');
     const access = av ? (av.access === 'full' ? '<span class="tmx-chip r" title="对方给这个分身设的来访权限">全开</span>' : '<span class="tmx-chip g" title="对方给这个分身设的来访权限：只能读分身目录">只读</span>') : '';
     return `<div class="tmx-composer"><div class="tmx-cst">${status.join(' · ')}</div>
-      <textarea data-slot="ask" rows="3" placeholder="问${esc(m.name)}的「${esc(avName)}」…（Enter 发送，Shift+Enter 换行）">${esc(drafts.get(viewKey()) || '')}</textarea>
+      <textarea data-slot="ask" rows="3" placeholder="问${esc(m.name)}的「${esc(avName)}」…（${enterMode() === 'newline' ? 'Enter 换行，Ctrl+Enter 发送' : 'Enter 发送，Shift+Enter 换行'}）">${esc(drafts.get(viewKey()) || '')}</textarea>
       <div class="tmx-cbar">${access}${av ? `<span class="tmx-cfg">${esc(configLine({ kind: av.kind, access: av.access, opts: { model: av.model } }))}</span>` : ''}
-        <button type="button" class="tmx-send" data-act="send" title="发送（Enter）" aria-label="发送">${sending ? '…' : '↑'}</button></div></div>`;
+        <button type="button" class="tmx-send" data-act="send" title="发送（${enterMode() === 'newline' ? 'Ctrl+Enter' : 'Enter'}）" aria-label="发送">${sending ? '…' : '↑'}</button></div></div>`;
   }
   function paintSend() {
     const btn = root?.querySelector('[data-act="send"]');

@@ -386,7 +386,7 @@ class SqliteSessionSearchIndex {
       const insertedSyntheticTitle = !!session.title;
       if (insertedSyntheticTitle) want({
         id: 'title', eventId: 'title', scope: 'title', role: 'title',
-        text: session.title, ordinal: -1, timestamp: Number(session.updatedAt) || 0,
+        text: session.searchTitle || session.title, ordinal: -1, timestamp: Number(session.updatedAt) || 0,
       });
       for (const doc of docs) {
         if (insertedSyntheticTitle && doc && doc.scope === 'title') continue;
@@ -472,7 +472,7 @@ class SqliteSessionSearchIndex {
         const insertedSyntheticTitle = !!session.title;
         if (insertedSyntheticTitle) insertDocument({
           id: 'title', eventId: 'title', scope: 'title', role: 'title',
-          text: session.title, ordinal: -1, timestamp: Number(session.updatedAt) || 0,
+          text: session.searchTitle || session.title, ordinal: -1, timestamp: Number(session.updatedAt) || 0,
         });
         for (const chunk of chunks || []) {
           for (const doc of (Array.isArray(chunk) ? chunk : [])) {

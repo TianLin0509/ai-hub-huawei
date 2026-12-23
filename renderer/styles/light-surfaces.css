@@ -67,23 +67,23 @@
 /* A fenced block is rendered by Hub, not by the model. Pair its light
    background and text colors; override card-view's legacy !important dark fill
    and global dark syntax colors. Unclassified tokens use the readable base. */
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) pre {
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) pre {
   background: var(--surface-sunken) !important;
   color: var(--fg-default);
   border-color: var(--border-subtle);
   text-shadow: none;
 }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) pre code { background: transparent; color: var(--fg-default); text-shadow: none; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) pre code { background: transparent; color: var(--fg-default); text-shadow: none; }
 :root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) .code-block-wrap :is(.code-toggle,.code-copy) {
   background: var(--surface-sunken); color: var(--brand-text); border-color: var(--border-subtle);
 }
 :root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) .code-block-wrap :is(.code-toggle,.code-copy):hover { background: var(--surface-hover); }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) .token { color: var(--fg-default) !important; text-shadow: none; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.comment,.token.prolog,.token.doctype,.token.cdata) { color: #596579 !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.punctuation,.token.operator) { color: var(--fg-default) !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.keyword,.token.atrule,.token.selector) { color: #7944a1 !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.string,.token.char,.token.inserted,.token.attr-value) { color: #18704a !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.number,.token.boolean,.token.constant,.token.symbol) { color: #856000 !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) :is(.token.function,.token.class-name,.token.property,.token.tag,.token.attr-name) { color: var(--brand-text) !important; }
-:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.mr-gc-md,.turn-perm-plan-body) .token.deleted { color: var(--status-danger) !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) .token { color: var(--fg-default) !important; text-shadow: none; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.comment,.token.prolog,.token.doctype,.token.cdata) { color: #596579 !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.punctuation,.token.operator) { color: var(--fg-default) !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.keyword,.token.atrule,.token.selector) { color: #7944a1 !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.string,.token.char,.token.inserted,.token.attr-value) { color: #18704a !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.number,.token.boolean,.token.constant,.token.symbol) { color: #856000 !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) :is(.token.function,.token.class-name,.token.property,.token.tag,.token.attr-name) { color: var(--brand-text) !important; }
+:root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) :is(.turn-body,.stage-rollup-full,.mr-gc-md,.turn-perm-plan-body) .token.deleted { color: var(--status-danger) !important; }
 :root:is([data-theme='codex'],[data-theme='claude'],[data-theme='hub'],[data-theme='slate']) .tc-result-err { color: var(--status-danger); }

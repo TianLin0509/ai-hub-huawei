@@ -43,4 +43,21 @@ function candidateTranscripts(meta, since, fsModule = fs) {
   const bound = String(meta?.transcriptPath || '').toLowerCase();
   return out.sort((a, b) => Number(b.file.toLowerCase() === bound) - Number(a.file.toLowerCase() === bound) || b.mtime - a.mtime).slice(0, MAX_SCAN_FILES);
 }
-module.exports = { projectSlugOf, accountProjectsRoot, transcriptDirs, candidateTranscripts, MAX_SCAN_FILES, MAX_SCAN_BYTES };
+// 本机有没有这个对话号的记录（后台终端 --resume 只认本机的）。roots 是各个 projects 目录；目录不存在算没有，读不了（没权限等）算说不准，返回 null。
+async function hasLocalTranscript(sessionId, roots, fsp = fs.promises) {
+  const path = require('node:path'), seen = new Set();
+  let unsure = false;
+  for (const root of roots || []) {
+    const key = root && path.resolve(root).toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    let names;
+    try { names = await fsp.readdir(root); } catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) unsure = true; continue; }
+    for (const name of names) {
+      try { await fsp.access(path.join(root, name, sessionId + '.jsonl')); return true; }
+      catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) unsure = true; }
+    }
+  }
+  return unsure ? null : false;
+}
+module.exports = { hasLocalTranscript, projectSlugOf, accountProjectsRoot, transcriptDirs, candidateTranscripts, MAX_SCAN_FILES, MAX_SCAN_BYTES };

@@ -75,7 +75,7 @@
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .composer-rail > :not(.composer-tuning-controls):not(.composer-rail-spacer) { flex-shrink: 0; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-rail-spacer { display: none; }
-:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-tuning-controls { flex-wrap: wrap; overflow-x: visible; row-gap: 2px; flex: 1 1 100%; min-width: 0; }
+:root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .composer-tuning-controls { flex-wrap: wrap; overflow: visible; row-gap: 2px; flex: 1 1 100%; min-width: 0; }
 /* 占位文字：一行高的输入框（3 级）里只占一行、末尾省略；常规输入框最多两行，不露出被裁掉半截的第三行。 */
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer .floating-input-box:empty::before { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 :root body :is(#terminal-panel, .split-secondary, .gms-member-view, .terminal-panel) .composer[data-fit='3'] .floating-input-box:empty::before { display: block; white-space: nowrap; text-overflow: ellipsis; }

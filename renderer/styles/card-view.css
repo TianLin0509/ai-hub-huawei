@@ -1292,7 +1292,7 @@
 .body-fold-toggle:hover { background: rgba(var(--rgb-brand-soft), 0.14); color: var(--ui-purple-3); }
 
 /* === Spec 3 · markdown 表格样式 (此前完全裸样式 → 表格"散乱") === */
-.turn-body table {
+:is(.turn-body, .stage-rollup-full) table {
   border-collapse: collapse;
   margin: 10px 0;
   font-size: 0.9em;
@@ -1300,22 +1300,22 @@
   max-width: 100%;
   border: 1px solid var(--tool-call-border);
 }
-.turn-body th,
-.turn-body td {
+:is(.turn-body, .stage-rollup-full) th,
+:is(.turn-body, .stage-rollup-full) td {
   border: 1px solid var(--tool-call-border);
   padding: 6px 12px;
   text-align: left;
   vertical-align: top;
 }
-.turn-body th {
+:is(.turn-body, .stage-rollup-full) th {
   background: var(--ui-purple-tint-bg);
   color: var(--ui-purple-3);
   font-weight: 600;
 }
-.turn-body tbody tr:nth-child(even) td {
+:is(.turn-body, .stage-rollup-full) tbody tr:nth-child(even) td {
   background: rgba(196, 181, 253, 0.04);
 }
-.turn-body table code {
+:is(.turn-body, .stage-rollup-full) table code {
   font-size: 0.86em;
   background: rgba(var(--rgb-scrim), 0.3);
   padding: 1px 5px;

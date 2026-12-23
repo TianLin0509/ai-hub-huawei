@@ -6366,7 +6366,9 @@ require('./main/ipc/mailbox-handlers').registerMailboxIpc(ipcMain, {
   },
   openInLoginEnv: payload => vpsLogin.enabled() ? vpsLogin.open(payload) : Promise.reject(new Error('本机没有接入 VPS 登录环境，无法在账号自己的出口打开邮箱')),
 });
+let toolMoveService = null;
 registerConfigIpc(ipcMain, {
+  toolMove: () => toolMoveService,
   lanPoolService,
   getW3LoginCenter: () => w3LoginCenter,
   // 隔离 E2E 才有：AI_HUB_TEST_FREE_CLAIM_GATEWAY 指向本机假网关时，领 key 改为「w3 已登录就发假 key，否则 needs_login」；
@@ -6931,8 +6933,13 @@ require('./main/ipc/boot-splash-handlers').registerBootSplashIpc(ipcMain, { data
   // 没有下载源的发行版也注册，界面据 available:false 只显示手动安装说明。
   require('./main/cli-tools-ipc').registerCliToolsIpc(ipcMain, { installer: cliToolsInstallerRef });
   // 组件一键卸载（2026-12-21）：组件中心每行「卸载…」与「卸载全部外部 Agent…」。
-  require('./main/ipc/component-uninstall-handlers').registerComponentUninstallIpc(ipcMain, {
+  const toolMoveUninstaller = require('./main/ipc/component-uninstall-handlers').registerComponentUninstallIpc(ipcMain, {
     dataDir: getHubDataDir, assistant: () => companyAssistantService, sessionManager: () => sessionManager, cliInstaller: () => cliToolsInstallerRef });
+  toolMoveService = require('./main/ipc/tool-move-handlers').registerToolMoveIpc(ipcMain, {
+    afterStartupProceed,
+    dataDir: getHubDataDir(), installer: cliToolsInstallerRef, uninstaller: toolMoveUninstaller, manager: sessionManager,
+    rootOptions: { protectedDirs: require('./main/ipc/config-handlers').hubProtectedDirs() }
+  });
   // r58：命令行组件的下载源标识，和 installer.js installOne() 下载时查内源的版本名、文件名一致（cli-<id>-<版本>）。
   if (cliToolsInstallerRef) require('./core/app-update/download-points').register('cli:', async point => {
     const cat = await cliToolsInstallerRef.loadCatalog();
@@ -7781,6 +7788,7 @@ async function runFinalShutdownCleanup() {
   // These services must remain usable if a renderer cancels app.quit(). Await
   // asynchronous stops here rather than starting a stop/restart race on veto.
   capture('model-creation-confirmation', () => sessionModelCreationConfirmation.cancelAll());
+  await captureAsync('groupchat-state', () => groupchat.flushPendingSaves());
   await captureAsync('lan-pool', () => lanPoolService.stop());
   await captureAsync('company-proxy', () => companyProxyService.stop());
   // w3 登录中心：先正常关 Edge（会话 Cookie 才会存盘），再轮到后面的强杀兜底（设计审 Antigravity P0-1.2）。

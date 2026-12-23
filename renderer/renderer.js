@@ -3057,7 +3057,7 @@ function syncServeTerminal() {
   ipcRenderer.invoke('codeagent-serve:terminal', { sessionId: target, action: 'attach', cols: terminal?.cols, rows: terminal?.rows })
     .then(result => {
       if (result?.reused || !result?.ok) terminalWarmup.cancel(target);
-      if (!result?.ok) terminal?.write(`\r\n终端连接失败：${result?.message || '未知错误'}\r\n`);
+      if (!result?.ok) terminal?.write(result?.notice ? `\r\n${result.message}\r\n` : `\r\n终端连接失败：${result?.message || '未知错误'}\r\n`);
     })
     .catch(error => { terminalWarmup.cancel(target); terminal?.write(`\r\n终端连接失败：${error.message}\r\n`); });
 }
@@ -3961,6 +3961,7 @@ const { mountMinimap, mountPromptNavButtons } = terminalMinimapFactory;
 const { createTurnCardRenderer } = require('./turn-card-renderer.js');
 function syncTurnPresentationToSession(sessionId, presentation, turn) {
   turnSpeedDisplay.observe(sessionId, turn);
+  if (turn?.role === 'assistant') composerWaits.progress(sessionId, Number(turn.ts) || Date.parse(turn.ts));
   const session = sessions.get(sessionId);
   if (!session || !presentation || !turn || turn.role !== 'assistant') return;
   if (isNativeSession(session)) {
@@ -4971,6 +4972,7 @@ ipcRenderer.on('turn-complete-event', async (_event, payload) => {
 
   onReplyCompleteFromTranscriptEvent(payload);
   const completedSession = sessions.get(hubSessionId);
+  if (completedSession) composerWaits.progress(hubSessionId, Number(completedAt));
   if (completedSession?.codeagentTrustedRepoRequired && Number(completedAt) >= Number(completedSession.codeagentTrustedRepoFailedAt)) {
     completedSession.codeagentTrustedRepoRequired = false;
     completedSession.codeagentTrustedRepoFailedAt = null;
@@ -5989,6 +5991,13 @@ function observeSessionRuntime(sessionOrId, observation, options = {}) {
   if (!session) return { applied: false, reason: 'missing-session' };
   const result = applySessionRuntimeObservation(session, observation, options);
   if (!result.applied) return result;
+  // 输入框就绪、键入回显和字节突发都可能先于真正的回答。
+  const source = String(observation?.source || '');
+  if (result.truth?.state === observation?.state && (
+    (observation?.state === RUNTIME_RUNNING && source !== 'pty-byte-burst' && !source.endsWith('-pty-output-after-submit')) ||
+    (observation?.state === RUNTIME_COMPLETED && !source.startsWith('pty-')))) {
+    composerWaits.progress(session.id, Number(observation.completedAt || observation.observedAt));
+  }
   clearRuntimeTruthExpiryTimer(session.id);
   if (!result.truth || !result.truth.expiresAt) return result;
   const sequence = result.truth.sequence;
@@ -6144,7 +6153,7 @@ function measureFloatingBarVisualHeight(bar) {
   return Math.ceil(Math.max(0, bottom - top));
 }
 
-// Submission receipts remain internal; receipt uncertainty never creates a banner.
+// The terminal wait strip can stay visible until a late receipt arrives.
 const { beginPromptDelivery, applyPromptReceipt } = require('./prompt-delivery-state.js');
 const floatingPromptDeliveries = new Map();
 
@@ -6161,7 +6170,7 @@ const composerWaits = require('./composer-resend-strip').createSendWaits(session
 function updateFloatingPromptReceipt(receipt) {
   if (!receipt?.sessionId) return;
   if (['confirmed', 'delivered', 'content-mismatch', 'stopped', 'failed'].includes(receipt.status)) {
-    composerWaits.finish(receipt.sessionId, receipt.clientSubmissionId);
+    composerWaits.finish(receipt.sessionId, receipt.clientSubmissionId, receipt.status);
   }
   if (receipt.status === 'confirmed' && receipt.clientSubmissionId) {
     require('./composer-resend-strip').forgetConfirmed(composerResendPending, receipt.sessionId, receipt.clientSubmissionId);
@@ -7517,8 +7526,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
 
   const sendHint = document.createElement('span');
   sendHint.className = 'composer-hint';
-  sendHint.textContent = 'Enter 发送';
-  sendHint.title = 'Enter 或 Ctrl+Enter 发送 · Shift+Enter 换行';
+  { const keys = require('./composer-enter-key'); keys.paintHint(sendHint, keys.readMode(localStorage)); }
   sendHint.hidden = true;
 
   const stopBtn = document.createElement('button');
@@ -7600,7 +7608,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
 
   const sendBtn = document.createElement('button');
   sendBtn.className = 'floating-input-send';
-  sendBtn.title = '发送 (Enter) · Shift+Enter 换行';
+  sendBtn.title = require('./composer-enter-key').sendTitle(localStorage);
   sendBtn.setAttribute('aria-label', '发送');
   sendBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 4l7 7h-4v9h-6v-9H5z"/></svg>';
 
@@ -7941,7 +7949,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     sendBtn.hidden = false;
     sendBtn.title = canStop && session.runtimeBackend === 'acp'
       ? '加入待发送队列 · 当前轮结束后发送'
-      : canStop ? '补充消息 (Enter) · 工作中也可发送' : '发送 (Enter) · Shift+Enter 换行';
+      : canStop ? `补充消息 (${require('./composer-enter-key').sendKeyName(localStorage)}) · 工作中也可发送` : require('./composer-enter-key').sendTitle(localStorage);
     sendBtn.setAttribute('aria-label', canStop ? '补充消息' : '发送');
 
     const rail = buildComposerRailModel(session, {
@@ -8329,12 +8337,12 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         if (!nativeCommand && !ptyCommand && !fromQueue && live?.agentRuntime === 'pty'
             && isCodeAgentKind(live.kind) && live.codeagentRunMode !== 'serve'
             && live.acpProfileId !== 'codeagent-serve' && live.purpose !== 'hub-assistant') {
-          endSendWait = barAtSend._resendStrip?.waitFor?.(clientSubmissionId, sendStartedAt);
+          endSendWait = barAtSend._resendStrip?.waitFor?.(clientSubmissionId, sendStartedAt, wasRunning);
         }
       } catch (error) { console.warn('[composer] 无法显示发送提示', error.message); }
       return submission;
     }).then((result) => {
-      endSendWait?.();
+      endSendWait?.(result);
       // 用户点停止撤回的排队原话（引擎侧 CLAUDE_SUBMISSION_CANCELLED + notSent）：原文由停止那一次统一放回输入框
       // （nativeRuntime.returnedToInput），这里不再按「没发出」另放一份、也不亮重发条，免得输入框里出现两份。
       const returnedByStop = !!result?.notSent && [result?.error, result?.code].includes('CLAUDE_SUBMISSION_CANCELLED');

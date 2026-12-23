@@ -67,6 +67,38 @@ export async function findNativeRuntime({ codeagentDir, runtimeDir, tempDir } = 
   } catch { return null; }
 }
 
+// 找不到签名运行库时说清「找到了什么」（内源 #3061，2026-12-23）：只读、只看名字，不复制、不加载、不改名。
+// 看的地方和上面查找的一样：安装目录（及当前版本目录）的 bin、temp\codeagent，探测用的 TEMP 及其 codeagent 子目录。
+// verdict：
+//   'no-signer-dir'   哪里都没有 signer-* 目录 → 多半是新版 CodeAgent 换了位置（或这次退出太快、还没解出来）
+//   'renamed-files'   有 signer-* 目录，但里面没有 libsnap_engine.dll + koffi.node 这一对 → 新版换了文件名
+//   'unreadable'      有目录读不了（EACCES / EPERM：安全软件隔离、没有读取权限）→ 回退 CodeAgent 没用
+//   'pair-present'    有完整的一对（查找时机不对，比如 CLI 退出太快）→ 重试通常能好
+export async function describeNativeRuntimeMiss({ codeagentDir, tempDir, readdirFn = readdir } = {}) {
+  const homes = codeagentDir ? [...new Set([codeagentDir, (() => { try { return cliPath.resolveCodeAgentCli(codeagentDir).home; } catch { return ''; } })()].filter(Boolean))] : [];
+  const bases = [
+    ...homes.flatMap((home, i) => [[i ? 'version-temp' : 'install-temp', join(home, 'temp', 'codeagent')], [i ? 'version-temp-root' : 'install-temp-root', join(home, 'temp')]]),
+    ...(tempDir ? [['probe-temp', tempDir], ['probe-temp', join(tempDir, 'codeagent')]] : []),
+  ];
+  const signerDirs = [], unreadable = [];
+  const denied = e => e && (e.code === 'EACCES' || e.code === 'EPERM');
+  for (const [where, base] of bases) {
+    let entries = [];
+    // 读不了（安全软件隔离、没有读取权限）和「没有」分开：前者回退 CodeAgent 没用（#3061 负责人抽查）
+    try { entries = await readdirFn(base, { withFileTypes: true }); } catch (e) { if (denied(e) && !unreadable.includes(where)) unreadable.push(where); continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink() || !/signer|snap/i.test(entry.name) || signerDirs.length >= 8) continue;
+      let files = [];
+      try { files = (await readdirFn(join(base, entry.name), { withFileTypes: true })).filter(f => f.isFile()).map(f => f.name).slice(0, 10); }
+      catch (e) { if (denied(e) && !unreadable.includes(where)) unreadable.push(where); }
+      signerDirs.push({ where, name: entry.name.slice(0, 80), files: files.map(f => f.slice(0, 80)) });
+    }
+  }
+  const hasPair = d => d.files.some(f => f.toLowerCase() === DLL) && d.files.some(f => f.toLowerCase() === FFI);
+  const verdict = signerDirs.some(hasPair) ? 'pair-present' : unreadable.length ? 'unreadable' : !signerDirs.length ? 'no-signer-dir' : 'renamed-files';
+  return { verdict, signerDirs, ...(unreadable.length ? { unreadable } : {}) };
+}
+
 // Preserve the isolated CLI's pair, or the pair in that CLI's installation.
 // Never select an unrelated runtime from the ambient TEMP directory.
 // The probe's answers/logs remain temporary and are removed by native-stamp.mjs.

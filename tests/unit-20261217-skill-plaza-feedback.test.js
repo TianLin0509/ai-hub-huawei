@@ -198,7 +198,7 @@ test('写入中取消保留首个工具的真实回执，不再写入下一家',
   let count = 0;
   agc.run = async (_, args) => {
     count++;
-    const file = args.includes('codeAgent') ? '.cac.json' : '.claude.json';
+    const file = args.includes('cac') ? '.cac.json' : '.claude.json';
     fs.writeFileSync(path.join(home, file), JSON.stringify({ mcpServers: { 'wiki-mcp': { command: 'node' } } }));
     assert.equal((await invoke('cancel')).ok, true);
     return { code: 0 };
@@ -229,7 +229,7 @@ test('只安装 CodeAgent 和 DSH 也能从已核对的 CodeAgent 入口落位�
   const target = svc.targets().find(t => t.id === 'dsh');
   assert.ok(target.present);
   agc.run = async (_, args) => {
-    assert.ok(args.includes('codeAgent'));
+    assert.ok(args.includes('cac'));
     const dir = path.join(home, '.cac', 'skills', id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'SKILL.md'), id);
@@ -248,7 +248,7 @@ test('连接器部分失败仅重试失败目标，不接受前端指定写入�
   const { invoke, calls } = setup(t);
   await invoke('cloud-install', { ...req, targets: ['codeagent'] });
   assert.equal(calls.length, 1);
-  assert.ok(calls[0].includes('codeAgent'));
+  assert.ok(calls[0].includes('cac'));
   const rejected = await invoke('cloud-install', { ...req, targets: [{ id: 'claude', dir: 'outside' }] });
   assert.equal(rejected.ok, false);
   assert.equal(calls.length, 1);

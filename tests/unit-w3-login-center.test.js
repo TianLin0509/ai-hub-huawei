@@ -138,6 +138,16 @@ test('a late silent-check failure cannot replace sign-in while the old Edge clos
   } finally { finishClose(); await h.center.stop(); h.cleanup(); }
 });
 
+test('登录进行中又点登录：只开一个登录窗口，第二次照样回当前状态', async () => {
+  const h = harness({ script: [PORTAL_PAGE] });
+  try {
+    assert.equal(h.center.login().state, 'logging-in');
+    assert.equal(h.center.login().state, 'logging-in'); assert.equal(h.center.login().state, 'logging-in');
+    assert.equal((await h.center._loginPromise()).state, 'ok');
+    assert.equal(h.rec.launches.length, 1);
+  } finally { await h.center.stop(); h.cleanup(); }
+});
+
 test('内存不足时手动登录和确认立即进入可重试终态，释放内存后可重试', async () => {
   let low = true;
   const h = harness({ script: [PORTAL_PAGE], centerOpts: { lifecycle: { lowMemoryError: () => low ? lowMemory() : null } } });

@@ -16,6 +16,8 @@ function killAll() { for (const h of running) { try { h.closeSync(); } catch { /
 // 登录页常要十几秒才自动跳回（真机见过登录页自身加载 25 秒），连续停留这么久才算真的要登录。
 const LOGIN_GRACE_MS = 45000;
 const START_WAIT_MS = 45000;
+const PROBE_GAP_MS = 5000; // probeOnTarget：两次只读查询至少隔这么久（有密码框且真没登录时 45 秒内最多约 10 次）
+const FAST_PROBES = 3; // 刚到目标页、没有密码框时，前几次仍按轮询间隔查（单点登录常在一两秒内补完），之后也隔 PROBE_GAP_MS
 const PAGE_STATE = `(() => { const t = document.body ? document.body.innerText : '';
   return { host: location.host, href: location.origin + location.pathname, ready: document.readyState,
     hasPassword: !!document.querySelector('input[type=password]'), hasQr: /扫码登录|二维码/.test(t.slice(0, 3000)),
@@ -87,7 +89,11 @@ async function getJson(url) { const r = await fetch(url, { signal: AbortSignal.t
 // 只有 accept(value) 确认已登录且剩余预算 >= minWriteWindowMs 后，才由主进程先置 writePhaseEntered=true 再下发 writeScript。
 // 从而在物理上杜绝「只读阶段中断误锁 uncertain」以及「绑定缺失/竞态导致漏判重复 POST」。
 // allowInteractive：为 true 时页面 readyState 到达 interactive 即可先做只读探测（跳过重型静态资源等待，缩短首检等待）。
-async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, onStage = null, page = null, edgeWaitMs, edgeMemWaitMs, extraArgs = [] } = {}) {
+// probeOnTarget（#3059）：已经到了目标页、只是页面上有密码框时，照常执行只读 script，由 accept 判定登没登上；
+// 不凭一个密码框（可能是隐藏的）就当成没登录。只用于只读取数；真没登录时仍按 loginGraceMs 收尾、报需要登录。
+// 第一次立刻查，之后每隔 probeGapMs 查一次，不跟着 pollMs 反复请求账号接口。从登录页到了目标页就重新计时；
+// 取消、断开、脚本一直出错都照实报原因，不报需要登录。
+async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWindowMs = 0, accept = null, signal = null, timeoutMs = 120000, loginGraceMs = LOGIN_GRACE_MS, pollMs = 700, firstPollMs = null, tag = 'hub-edge', logger = console, env = process.env, copyLoginState = true, stopOnEvalFailure = false, allowInteractive = false, probeOnTarget = false, probeGapMs = PROBE_GAP_MS, onStage = null, page = null, edgeWaitMs, edgeMemWaitMs, extraArgs = [] } = {}) {
   // 传入时不起 Edge、不复制资料、不连端口，直接在这个页面里跑；其余流程、参数与返回字段完全不变。取消只断开本页，不关浏览器（由登录中心收尾）。
   const started = Date.now();
   const twoPhase = typeof writeScript === 'string' && writeScript.length > 0;
@@ -165,9 +171,11 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
     result.netError = netCode(nav?.result?.errorText);
     // accept(value) 返回假表示页面还没准备好（比如单点登录还没跳完），过一会儿在同一页再执行一次。
     let st = {}, loginSince = 0, lastError = '', errorSince = 0, renav = 0, firstTick = true, readPhaseErrors = 0, evalStageSent = false;
+    let nextProbeAt = 0, probes = 0, wasOnTarget = false, probeError = false; // 只在 probeOnTarget 时用
     const MAX_READ_PHASE_RETRIES = 2;
     while (Date.now() < deadline && !result.ok) {
-      const waitStep = firstTick && firstPollMs != null ? Math.max(50, Number(firstPollMs) || 0) : pollMs;
+      let waitStep = firstTick && firstPollMs != null ? Math.max(50, Number(firstPollMs) || 0) : pollMs;
+      if (nextProbeAt > Date.now()) waitStep = Math.min(waitStep, nextProbeAt - Date.now()); // 到点就查，不多等一个轮询间隔
       firstTick = false;
       await delay(waitStep);
       if (signal?.aborted) { lastError = '已取消'; break; }
@@ -187,20 +195,27 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       errorSince = 0;
       // 到了目标页就不再按「二维码」字样判登录：门户首页顶栏自己就有二维码入口（真机上因此误判过）。
       const onTarget = readyUrl.test(String(st.href || ''));
+      const probing = probeOnTarget && !twoPhase && typeof accept === 'function';
+      if (probing) {
+        if (onTarget !== wasOnTarget) { loginSince = 0; nextProbeAt = 0; probes = 0; probeError = false; }
+        wasOnTarget = result.onTarget = onTarget;
+      }
       if (looksLikeLogin(st, onTarget)) {
         loginSince = loginSince || Date.now();
         if (Date.now() - loginSince >= loginGraceMs) break;
-        continue;
-      }
-      loginSince = 0;
+        if (!(probing && onTarget)) continue;
+      } else loginSince = 0;
+      if (Date.now() < nextProbeAt) continue;
       const readyOk = allowInteractive ? (st.ready === 'interactive' || st.ready === 'complete') : st.ready === 'complete';
       if (!onTarget || !readyOk) continue;
       if (signal?.aborted || closed || edge.closed) { lastError = signal?.aborted ? '已取消' : '和无头 Edge 的连接断了'; break; }
       if (!evalStageSent) { evalStageSent = true; emitStage('checking-login'); }
+      if (probing) { probes += 1; if (loginSince || probes >= FAST_PROBES) nextProbeAt = Date.now() + probeGapMs; }
       const r = await Promise.race([
         send('Runtime.evaluate', { expression: script, returnByValue: true, awaitPromise: true }),
         delay(Math.max(5000, deadline - Date.now())).then(() => ({ timeout: true })),
       ]);
+      probeError = probing && (!!r.timeout || !!r.result?.exceptionDetails || r.result?.result?.value == null); // 没拿到结论
       if (signal?.aborted) { result.evalInterrupted = true; lastError = '已取消'; break; }
       if (r.timeout) { result.evalInterrupted = true; lastError = '页面里的查询超时'; break; }
       if (r.closed) { result.evalInterrupted = true; lastError = '和无头 Edge 的连接断了'; break; }
@@ -271,6 +286,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
     }
     if (!result.ok) {
       const keepEvalErr = stopOnEvalFailure && (result.evalInterrupted || result.writePhaseEntered) && !!lastError;
+      if (probeOnTarget && lastError && (probeError || signal?.aborted || closed || edge.closed)) loginSince = 0;
       result.needsLogin = keepEvalErr ? false : !!loginSince;
       result.error = (!keepEvalErr && loginSince) ? `需要登录（停在 ${st.host || '登录页'}）` : (lastError || `页面没有打开（停在 ${st.host || '空白页'}）`);
     }
@@ -290,4 +306,4 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
   return result;
 }
 
-module.exports = { runInEdge, looksLikeLogin, killAll, copyLogin, edgeProfileOf, LOGIN_GRACE_MS, PAGE_STATE };
+module.exports = { runInEdge, looksLikeLogin, killAll, copyLogin, edgeProfileOf, LOGIN_GRACE_MS, PROBE_GAP_MS, PAGE_STATE };

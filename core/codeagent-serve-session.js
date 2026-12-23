@@ -200,6 +200,24 @@ const { PERMISSION_EXPIRED_NOTICE, RECONNECTED_NOTICE, thinkingRejectedNotice, r
 const BACKGROUND_BUSY_MAX_QUIET_MS = 30 * 60 * 1000;
 const IMAGES_DROPPED_NOTICE = '这一轮截图没能附上，已按文字发送';
 
+// 恢复时按会话记录补齐本轮正文（就地改 items）：已有的不动，缺的加在后面。
+function fillAnswerFromRecord(items, blocks, { identity, idPrefix, now }) {
+  const messages = list => list.filter(item => item.type === 'agentMessage');
+  const finalItems = messages(items.slice(items.findLastIndex(item => item.type === 'acpTool') + 1));
+  // 非群聊照 main：卡片上任何位置已有这段正文就不再补（审查 P0-3）。
+  const have = identity ? '' : messages(items).map(item => item.text || '').join('\n\n');
+  // Hub 被强杀时，只有整轮最后一条正文可能只存了前半截：对得上就补成全文，免得「半截」和「全文」各显示一遍。
+  // 它若等于记录里完整的一段，就是已存好的独立正文，不动；后面还有工具卡或思考块的也不动。
+  const last = items.at(-1), lastText = last?.type === 'agentMessage' && !last.hubFailureNotice ? (last.text || '').trim() : '';
+  let cut = lastText && !blocks.some(text => text.trim() === lastText) ? last : null;
+  blocks.forEach((text, index) => {
+    if (identity ? finalItems[index]?.text.trim() === text.trim() : have.includes(text.trim())) return;
+    if (cut && text.trim().startsWith(lastText)) { items[items.indexOf(cut)] = { ...cut, text }; cut = null; return; }
+    items.push({ id: idPrefix + index, type: 'agentMessage', text, hubStartedAt: now });
+  });
+}
+
+const REMOTE_TERMINAL_NOTICE = '这段对话保存在远程服务器上，本机打不开它的后台终端。请在卡片里继续。';
 class CodeAgentServeSession extends AcpSession {
   // serve 每轮报缓存与思考 token（卡片统计行用）；其他 ACP 会话（DSH 等）的用量照旧只记输入输出。
   get reportsTokenDetails() { return true; }
@@ -434,7 +452,7 @@ class CodeAgentServeSession extends AcpSession {
         try { this.persist({ onlyTurn: turn.id }); }
         catch (error) { this.emit('action-error', '群聊记录身份保存失败：' + error.message); }
       });
-      const recover = error => {
+      const recover = (error, loss = 0) => {
         // 用户取消了这次启动（cancelStart 关掉的就是这条连接）：不是断线，不自动重连、不按守卫断线改回终端（复核 d97355388 P1-1）。
         if (this.client !== client || this.closed || this.fellBack || this.startCancelledClient === client) return;
         const record = this.groupRecoveryRecord;
@@ -445,21 +463,23 @@ class CodeAgentServeSession extends AcpSession {
           if (client.closed && this.serveExited(error)) record.stop.abort('serve-exit');
           if (!record.reconnectScheduled) {
             record.reconnectScheduled = true;
-            const reconnect = () => setTimeout(() => recover(error), 0);
+            const reconnect = () => setTimeout(() => recover(error, loss), 0);
             void record.done.then(reconnect, reconnect);
           }
           return;
         }
         this.groupRecoveryPending = true;
         this.emit('group-recovery');
-        setTimeout(() => this.recover(client, error), 0);
+        setTimeout(() => this.recover(client, error, loss), 0);
       };
-      client.on('disconnect', recover);
+      if (typeof this.options.permissionGate === 'function') client.sendRetry = false;
+      client.on('disconnect', error => recover(error));
       client.on('transport-disconnect', error => {
         // 这一轮事件流断过（重订后可能收到重推的旧消息事件）：收尾时按会话记录核对回答（负责人 #946 底线）。
-        if (this.client === client && this.active) this.active.transportCut = true;
+        // 消息还没发出去时断的不算这一轮断过。
+        if (this.client === client && this.active && !(client.pending && !client.pending.submitted)) this.active.transportCut = true;
         this.serveTrace('stream-lost', { active: !!this.active, terminal: !!this.terminal, error: String(error?.message || error || '').slice(0, 80) });
-        recover(error);
+        recover(error, client.streamLosses);
       });
       return client;
     };
@@ -739,6 +759,8 @@ class CodeAgentServeSession extends AcpSession {
   async stopServeTurn() {
     const client = this.client;
     if (!client || !client.sessionId) return true;
+    // 还没发出去的一条（在等事件流）先退回，不能在停下之后又发出去。
+    if (client.pending && !client.pending.submitted) client.rejectBeforeSend('正在改用终端方式，这条消息未发出。', true);
     // serve 进程已退出：没有谁还能接着跑这一轮，算停下（审查 P0-1：以前这里恒为「确认不了」，卡死在待切换）。
     if (client.closed) return this.serveExited();
     const idleBefore = () => !this.active && !client.pending && !client.busyWithoutPrompt && !this.terminal
@@ -942,14 +964,7 @@ class CodeAgentServeSession extends AcpSession {
         : serveInterrupted ? SERVE_EXIT_INTERRUPTED : RESUME_INTERRUPTED;
       if (!unconfirmed && outcome?.status === 'completed') {
         status = 'completed'; error = undefined;
-        const finalItems = items.slice(items.findLastIndex(item => item.type === 'acpTool') + 1)
-          .filter(item => item.type === 'agentMessage');
-        // 非群聊照 main：卡片上任何位置已有这段正文就不再补（审查 P0-3）。
-        const have = turn.requireTranscriptIdentity ? '' : items.filter(item => item.type === 'agentMessage').map(item => item.text || '').join('\n\n');
-        outcome.blocks.forEach((text, index) => {
-          if (turn.requireTranscriptIdentity ? finalItems[index]?.text.trim() === text.trim() : have.includes(text.trim())) return;
-          items.push({ id: `${turn.id}:message:resume-${outcome.id}:${index}`, type: 'agentMessage', text, hubStartedAt: now });
-        });
+        fillAnswerFromRecord(items, outcome.blocks, { identity: turn.requireTranscriptIdentity, idPrefix: `${turn.id}:message:resume-${outcome.id}:`, now });
       } else if (!unconfirmed && outcome?.status === 'failed') { status = 'failed'; error = outcome.error; }
       // 没结束的工具一并按中断记，卡片上不留转圈。
       const settledItems = items.map(item => item.type === 'acpTool' && item.status === 'inProgress' ? { ...item, status: 'failed', isError: true } : item);
@@ -962,7 +977,7 @@ class CodeAgentServeSession extends AcpSession {
         ...(!unconfirmed && typeof outcome?.answerText === 'string' ? { answerText: outcome.answerText } : {}) });
       // 历史库只在新轮次时整轮写条目，补上的正文、改了状态的工具要逐条写进去，重启后才读得回。
       const before = new Map((turn.items || []).map(item => [item.id, item]));
-      try { for (const item of settledItems) if (before.get(item.id) !== item) this.historyStore()?.saveItem(turn.id, item); }
+      try { this.historyStore()?.saveItems(turn.id, settledItems.filter(item => before.get(item.id) !== item)); }
       catch (error) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + error.message); }
       if (!unconfirmed) this.backstage?.note?.(this.label, `恢复时收尾上次未结束的一轮：${status === 'completed' ? '按会话记录补齐' : status === 'failed' ? '会话记录里是报错' : '按中断收尾'}`);
     }
@@ -1184,6 +1199,8 @@ class CodeAgentServeSession extends AcpSession {
     try { return await super.send(text, options); }
     catch (error) {
       if (this.remoteLostReason && error?.notSent === true) throw Object.assign(new Error(`${this.remoteLostReason}。这条没有发出，点「核对连接」重新连接后再发。`), { notSent: true, remoteLost: true });
+      // 守卫成员发出前事件流就断了：正在停下并改回终端，等有结论再交给终端发，不当场报失败。
+      if (typeof this.options.permissionGate === 'function' && error?.notSent === true && !error.cancelled && !this.fellBack && (this.guardDisconnecting || this.groupRecoveryPending)) await this.waitGuardDisconnect();
       if (this.fellBack && error?.notSent === true) throw serveHandoverError(this.fallbackReason, error);
       const submission = this.runtime.submission;
       const id = options.clientSubmissionId;
@@ -1446,12 +1463,14 @@ class CodeAgentServeSession extends AcpSession {
   }
   // 收尾时还停在「进行中」的工具（中断、断线丢了结果）：标成「已中断」，卡片上不留转圈。
   closeDanglingTools(active) {
+    const closed = [];
     for (const item of [...this.items.values()]) {
       if (item.type !== 'acpTool' || item.status !== 'inProgress') continue;
       const next = { ...item, status: 'interrupted', hubCompletedAt: item.hubCompletedAt || Date.now() };
       this.items.set(item.id, next);
-      try { this.historyStore()?.saveItem(active.turnId, next); } catch (storageError) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + storageError.message); }
+      closed.push(next);
     }
+    try { this.historyStore()?.saveItems(active.turnId, closed); } catch (storageError) { this.backstage?.note?.(this.label, '收尾条目保存失败：' + storageError.message); }
   }
   // 卡片与 serve 连接的关键节点各记一行（<数据目录>/logs/codeagent-serve-events.log，5 MB 轮转）：主进程控制台不落盘，
   // 现场出问题时只能靠它复盘（2026-12-07 黄区取证时找不到任何卡片侧记录）。只记时刻、会话前 8 位和事件名，不记对话内容。
@@ -1604,6 +1623,7 @@ class CodeAgentServeSession extends AcpSession {
       // #2993 R1 P1-1：代输入命令本身还没写进终端，只占用了互斥锁 terminalCommandBusy；
       // 此时应忽略自身互斥锁，先把模型已过期的旧终端换新后再代输入，避免后续自动打开后台时把刚收到命令的旧终端杀掉。
       opened = await this.attachTerminal({ replacingForCommand: true });
+      if (opened?.notice) throw Object.assign(new Error(`${opened.message}这条命令要在后台终端里执行，没有发出。`), { notSent: true });
       if (!opened?.reused) {
         const until = Date.now() + TERMINAL_READY_MAX_MS;
         while (Date.now() < until && !(sawData && Date.now() - lastData >= TERMINAL_READY_QUIET_MS)) await new Promise(resolve => setTimeout(resolve, 200));
@@ -1866,7 +1886,8 @@ class CodeAgentServeSession extends AcpSession {
     this.apply({ type: 'resolved', threadId: this.threadId, requestId: request.id });
   }
 
-  async recover(client, error) {
+  // loss：这是第几次断流（serve 退出等整条连接断开时为 0）。
+  async recover(client, error, loss = 0) {
     // 群聊「正在恢复」标记：任何不进入下面重连循环的提前返回都要清掉，免得群聊一直当它在恢复（审查 P0-1）。
     // 正在重连（recovering）时由那一次的 finally 清。
     const release = () => {
@@ -1899,7 +1920,15 @@ class CodeAgentServeSession extends AcpSession {
       return;
     }
     // 正在重订时再断线也必须记下，不能让 recovering 守卫吞掉；那一次已走出重连循环（正在收尾）时，由它的 finally 再起一次。
-    if (this.recovering) { this.recoveryAgain = true; this.pendingRecover = { client, error }; return; }
+    // 这次断流已经由正在进行（或刚结束）的重连接好了，通知只是晚到：再重订一次会掐掉好的事件流，
+    // 空档里的正文和「答完」都会丢，还白占一次重连次数（2026-12-23 R-06 偶发失败查出）。
+    if (loss && loss <= (client.healedLoss || 0)) { release(); return; }
+    if (this.recovering) {
+      this.recoveryAgain = true;
+      // 整条连接断开（loss 为 0）的通知不能被晚到的断流通知盖掉：它要走完整重连。
+      if (loss === 0 || this.pendingRecover?.loss !== 0) this.pendingRecover = { client, error, loss };
+      return;
+    }
     this.recovering = true;
     // 重连期间一律算「正在恢复」：前面交棒过来的路径可能已经清过标记（复核 e21639fc3 P1-2）。
     if (!this.groupRecoveryPending) { this.groupRecoveryPending = true; this.emit('group-recovery'); }
@@ -1917,6 +1946,8 @@ class CodeAgentServeSession extends AcpSession {
     try {
       do {
         this.recoveryAgain = false;
+        // 重连途中整条连接也断了：按那次的原因判断是不是 serve 退出。
+        if (this.pendingRecover?.loss === 0) error = this.pendingRecover.error;
         this.pendingRecover = null;
         const now = Date.now();
         this.failures = [...this.failures.filter(at => now - at < RECOVER_WINDOW_MS), now];
@@ -1928,6 +1959,9 @@ class CodeAgentServeSession extends AcpSession {
         await new Promise(resolve => setTimeout(resolve, this.options.recoverDelayMs ?? RECOVER_DELAY_MS));
         if (this.closed || this.client !== client) return;
         if (client.closed) {
+          // 等待期间整条连接断了（停止超时、serve 退出）：按那次的原因处理，不按最初的断流原因。
+          error = client.closeError || error;
+          this.pendingRecover = null; // 这次断开由本轮处理完，收尾时不再为它另起一次
           this.closeTerminal();
           // serve 进程已经没了（宿主报退出，不是请求超时或事件流断开）：这一轮不可能再从它收到终态。
           // 以前执行中只提示、不重连，会话停在「执行中 + 未连接」，之后每一句都报「ACP 未连接」，点「重发」也一样
@@ -2003,20 +2037,25 @@ class CodeAgentServeSession extends AcpSession {
           if (client.closed) { this.failures.pop(); this.recoveryAgain = true; continue; }
         }
         try {
-          await client._subscribe();
+          await client.resubscribe();
           // 给 close/error 回调机会，检查仍是同一条存活订阅。
           await new Promise(resolve => setImmediate(resolve));
           if (this.closed || this.client !== client) return;
-          if (!client.sse || this.recoveryAgain) { this.recoveryAgain = true; continue; }
+          // 事件流此刻是通的：之前记下的断流都已接好，不再多订一次；整条连接断开（loss 为 0）的照旧再走一轮。
+          if (!client.sse || client.closed || this.pendingRecover?.loss === 0) { this.recoveryAgain = true; continue; }
+          client.healedLoss = client.streamLosses || 0;
+          this.recoveryAgain = false; this.pendingRecover = null;
           this.serveTrace('stream-restored', { active: !!this.active, reason: 'resubscribe' });
           if (!this.active) this.backfillTranscriptTurns('stream-restored');
           if (this.active) {
             // 已自动接上：只在状态行写一句（12-07 起不再当报错弹出，原文留后台记录）；答完时随状态行一起收起。
-            this.backstage?.note?.(this.label, RECONNECTED_NOTICE);
+            // 等重连的空档里新发的一轮自己订好了流、从没断过：不挂这句，也不用核对记录。
+            const cut = this.active.transportCut || client.pending?.cutAt;
+            if (cut) this.backstage?.note?.(this.label, RECONNECTED_NOTICE);
             // 接上得比「结果不明」期限还晚：已判结果不明就不再挂，免得和「结果待核对」并排（同 turn-alive）。
-            if (this.runtime.submission?.status !== 'unknown') this.publishLite({ liteLink: { state: 'reconnected', since: Date.now() } });
+            if (cut && this.runtime.submission?.status !== 'unknown') this.publishLite({ liteLink: { state: 'reconnected', since: Date.now() } });
             // 终态可能落在断开的空档里：马上按 CodeAgent 会话记录核对一次，答完了就直接收尾；还在进行就撤掉「结果不明」计时。
-            void client.reconcileNow?.();
+            if (cut) void client.reconcileNow?.();
           }
         } catch (recoverError) { trace(`resubscribe failed: ${recoverError?.message || recoverError}`); error = recoverError; this.recoveryAgain = true; }
       } while (this.recoveryAgain);
@@ -2029,7 +2068,7 @@ class CodeAgentServeSession extends AcpSession {
       if (again && !this.closed && this.client === again.client) {
         this.groupRecoveryPending = true;
         this.emit('group-recovery');
-        setTimeout(() => this.recover(again.client, again.error), 0);
+        setTimeout(() => this.recover(again.client, again.error, again.loss), 0);
       }
     }
   }
@@ -2286,6 +2325,8 @@ class CodeAgentServeSession extends AcpSession {
     await this.start();
     if (!this.threadId || this.runtime.connection !== 'connected') throw new Error('CodeAgent 尚未连接');
     const startedAt = Date.now();
+    // 远程会话的记录在服务器上：本机终端 --resume 找不到就只剩一行英文报错（反馈 #3078）。查过确实没有才不启动；有记录或查不准照旧打开。
+    if (this.host?.remote && await this.remoteTranscriptMissing()) return { ok: false, notice: true, message: REMOTE_TERMINAL_NOTICE };
     let serverUrl = await this.tuiServerUrl();
     if (this.closed) { this.closeTuiGuard(); throw new Error('会话已关闭'); }
     // 等转发口的空档里转发口被关了（关终端等）：重开一个，免得终端连到已关的端口（审查 r1）。
@@ -2339,6 +2380,14 @@ class CodeAgentServeSession extends AcpSession {
     // 终端还在连接时用户已经切回卡片：开好后照常进入保温倒计时，不留常驻进程。
     if (this.detachAfterOpen) { const delayMs = this.detachAfterOpen.delayMs; this.detachAfterOpen = null; this.detachTerminal({ delayMs }); }
     return { ok: true, reused: false, ms: Date.now() - startedAt };
+  }
+  async remoteTranscriptMissing() {
+    try {
+      const { hasLocalTranscript } = require('./codeagent-transcript-dirs');
+      const own = this.options.terminalConfigDir ? [require('node:path').join(this.options.terminalConfigDir, 'projects')] : [];
+      const roots = this.options.localTranscriptRoots || require('./claude-transcript-locator').codeAgentProjectRoots(undefined, { all: true });
+      return await hasLocalTranscript(this.threadId, [...own, ...roots]) === false;
+    } catch { return false; }
   }
   detachTerminal({ delayMs = TERMINAL_KEEP_MS } = {}) {
     this.detachSeq += 1;
@@ -2516,4 +2565,4 @@ function liteSubtasksView(list = []) {
 }
 
 module.exports = { transcriptReplayLog, CodeAgentServeSession, BACKGROUND_BUSY_MAX_QUIET_MS, TERMINAL_KEEP_MS, SERVE_HANDOVER, RECONNECTED_NOTICE, RESUME_INTERRUPTED,
-  SERVE_EXIT_INTERRUPTED, liteSubtasksView, readStoredCodeAgentOutcome };
+  SERVE_EXIT_INTERRUPTED, liteSubtasksView, readStoredCodeAgentOutcome, fillAnswerFromRecord };

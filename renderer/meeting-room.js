@@ -69,7 +69,7 @@ if (typeof document !== 'undefined') (function () {
       if (SquadUI.enabled(meeting)) box.dataset.placeholder = SquadUI.PLACEHOLDER;
       else if (box.dataset.placeholder === SquadUI.PLACEHOLDER) box.dataset.placeholder = 'AI 群聊：发送给点亮头像的成员，执行中也可补充';
     }
-    if (meeting.groupChat) refreshGroupChatPanel(meeting).catch(error => console.warn('[squad] panel refresh failed:', error.message));
+    if (meeting.groupChat && !_gcOpenReady.get(meetingId)?.pending) refreshGroupChatPanel(meeting).catch(error => console.warn('[squad] panel refresh failed:', error.message));
   });
   OrchUI.init(meetingId => {
     const m = meetingData[meetingId];
@@ -89,7 +89,8 @@ if (typeof document !== 'undefined') (function () {
   const _gcDirty = new Map(); // meetingId -> 切回来那次刷新的参数：不可见期间收到过推送、重新可见时要取最新状态画一次的群
   const _gcMetaDirty = new Map(); // meetingId -> 被盖住期间第一次收到群元数据更新前的旧值：切回来时补画标题栏、工具栏、输入栏
   const _gcSearchKw = {};     // meetingId -> 群内搜索关键词（整面重画后接着用）
-  const _gcOpenReady = new Map(); // meetingId -> openMeeting 首次刷新的 Promise
+  const _gcOpenReady = new Map(); // pending 只到主体画完，ready 还等旧轮次的定位
+  const _gcReading = new Map(); // manually paused message and offset, never DOM nodes
   ipcRenderer.on('groupchat-user-supplement',(_e,event)=>{
     const m=meetingData[event?.meetingId];
     if(m && m.id===activeMeetingId)void refreshGroupChatPanel(m);
@@ -125,7 +126,8 @@ if (typeof document !== 'undefined') (function () {
   for (const channel of ['session-created', 'session-updated', 'session-suspended', 'session-closed']) {
     ipcRenderer.on(channel, (_event, payload) => {
       const sid = payload?.session?.id || payload?.sessionId;
-      queueMicrotask(() => { if (sid) refreshSessionMetrics(sid); });
+      if (sid && channel !== 'session-updated') invalidateCliReady(sid);
+      if (sid) refreshSessionMetrics(sid);
     });
   }
   let memberSplit = null;
@@ -181,9 +183,8 @@ if (typeof document !== 'undefined') (function () {
     }
   }
 
-  // IF-C1（2026-05-01）：CLI ready 状态 cache（per-sid bool），由 cli-ready-status IPC 1s 轮询填充
-  //   驱动 isInitializing 判断（修 P0 阻塞 bug B：原 markerStatus 永远 'none' 导致永久卡"创建中"）
-  let _cliReadyCache = {};
+  // Each room opening starts with one fresh batch. Poll only unresolved IDs.
+  let _cliReadyCache = Object.create(null);
   let _cliReadyPollTimer = null;
   let _cliReadyPollInFlight = null;
   // IF-C3（2026-05-01）：banner dismiss 状态记录 — meetingId，dismiss 后同会议不再显示，
@@ -365,7 +366,7 @@ if (typeof document !== 'undefined') (function () {
     if (_gcMetaDirty.has(id)) { const prev = _gcMetaDirty.get(id); _gcMetaDirty.delete(id); _applyMeetingMeta(meeting, prev); }
     _gcFlushing = true;
     refreshGroupChatPanel(meeting, refreshOpts).finally(() => { _gcFlushing = false; }).then(painted => {
-      if (painted) { _gcFlushTries = 0; renderToolbar(meetingData[id] || meeting); return; }
+      if (painted) { _gcFlushTries = 0; renderToolbar(meetingData[id] || meeting); memberSplit?.refresh(meetingData[id] || meeting); return; }
       if (_gcDirty.has(id) && activeMeetingId === id && _gcFlushTries++ < 5) _gcFlushTimer = setTimeout(_gcFlushDirty, 1500);
     }).catch(error => {
       console.warn('[groupchat] repaint on show failed:', error.message);
@@ -395,6 +396,7 @@ if (typeof document !== 'undefined') (function () {
         forceGroupChatBottom: !!(prev.forceGroupChatBottom || refreshOpts.forceGroupChatBottom),
         forceMeetingBottom: !!(prev.forceMeetingBottom || refreshOpts.forceMeetingBottom),
         openLatestQuestion: !!(prev.openLatestQuestion || refreshOpts.openLatestQuestion),
+        reading: refreshOpts.reading || prev.reading,
       } : prev);
       _watchGcPanelVisibility();
     }
@@ -481,7 +483,7 @@ if (typeof document !== 'undefined') (function () {
     _setupGcSearch(panel);
     mark('search');
     // 跟随控制器读消息区高度会触发排版：放到所有写 DOM 的步骤之后，和下面恢复滚动位置共用这一次排版。
-    _setupScrollToBottom(panel);
+    _setupScrollToBottom(panel, { measure: !opts.scroll });
     mark('follow');
     panel.__gcBoxWidth = 0;
     if (opts.scroll) {
@@ -2571,6 +2573,14 @@ if (typeof document !== 'undefined') (function () {
 
   // 成员冷启动：记下每名成员这次开始启动的时间（启动信号消失就清掉），卡片据此写「已用 N 秒」，超时落终态。
   const _gcColdStarts = AnswerCardState.coldStartTracker();
+  function refreshStartupTimers() {
+    const id = activeMeetingId;
+    const panel = document.getElementById('mr-group-chat-panel');
+    if (!id || panel?.__mrGcMeeting?.id !== id) return;
+    for (const card of panel.querySelectorAll('.answer-missing[data-starting="true"][data-source-sid]')) {
+      queueMember(id, card.dataset.sourceSid, true);
+    }
+  }
   let _gcColdStartTimer = null;
   function _gcColdStart(session, sid) {
     const startup = _gcColdStarts.state(sid, session);
@@ -2578,7 +2588,7 @@ if (typeof document !== 'undefined') (function () {
     if (startup && startup.phase !== 'timeout' && !_gcColdStartTimer) {
       _gcColdStartTimer = setTimeout(() => {
         _gcColdStartTimer = null;
-        if (_gcColdStarts.active()) { try { _renderActivePanelFromCache(); } catch { /* 只影响计时显示 */ } }
+        if (_gcColdStarts.active()) refreshStartupTimers();
       }, 5000);
       _gcColdStartTimer.unref?.();
     }
@@ -2593,7 +2603,7 @@ if (typeof document !== 'undefined') (function () {
     if (!_gcCliStartingTimer) {
       _gcCliStartingTimer = setTimeout(() => {
         _gcCliStartingTimer = null;
-        try { _renderActivePanelFromCache(); } catch { /* 只影响计时显示 */ }
+        refreshStartupTimers();
       }, 5000);
       _gcCliStartingTimer.unref?.();
     }
@@ -2678,7 +2688,7 @@ if (typeof document !== 'undefined') (function () {
     const kindCls = slot && slot.kind ? ` ai-name-${slot.kind}` : '';
     const unread = p.hasText && answer?.state !== 'draft';
     return `
-      <article ${journal.attributes(meeting, message, escapeHtml, { defaultMinimized: OrchUI.defaultMinimized(meeting, message) })} class="mr-gc-msg ai${slot ? ` slot-${(slot.slotIndex || 0) + 1}` : ''}${p.hasText ? '' : ' answer-missing'}${p.running ? ' pending' : ''}${p.sendStuck ? ' send-stuck' : ''}" data-gc-msg-id="${msgId}" data-user-question="false" data-source-sid="${sid}" data-read-turn="${turnAttr}" data-unread-answer="${unread}" data-phase="message" data-answer-state="${escapeHtml(answer ? answer.state : 'none')}" data-answer-running="${p.running}">
+      <article ${journal.attributes(meeting, message, escapeHtml, { defaultMinimized: OrchUI.defaultMinimized(meeting, message) })} class="mr-gc-msg ai${slot ? ` slot-${(slot.slotIndex || 0) + 1}` : ''}${p.hasText ? '' : ' answer-missing'}${p.running ? ' pending' : ''}${p.sendStuck ? ' send-stuck' : ''}" data-gc-msg-id="${msgId}" data-user-question="false" data-source-sid="${sid}" data-read-turn="${turnAttr}" data-unread-answer="${unread}" data-phase="message" data-answer-state="${escapeHtml(answer ? answer.state : 'none')}" data-answer-running="${p.running}"${p.body === 'starting' ? ' data-starting="true"' : ''}>
         ${_renderGroupAvatar(slot, false)}
         <div class="mr-gc-msg-body">
           <div class="mr-gc-meta"><span class="mr-gc-name${kindCls}">${escapeHtml(message.speaker || (slot && slot.displayLabel) || 'AI')}</span>${require('./gc-kind-tag').renderKindTag(slot?.kind, message.speaker || slot?.displayLabel, escapeHtml)}${OrchUI.roleBadge(meeting, message, escapeHtml)}${activity}${badge ? `<span class="mr-gc-to-badge" title="${escapeHtml(answer?.readError || '')}">${escapeHtml(badge)}</span>` : ''}${time ? `<span>${escapeHtml(time)}</span>` : ''}${p.statusText ? `<span class="mr-gc-answer-status">${escapeHtml(p.statusText)}</span>` : ''}${OrchUI.peek(meeting, message, escapeHtml)}${journal.actions({ copy, prompt: html(p.more), retry: html([p.retry].filter(Boolean)), submit: html(p.exposed), minimize: true })}</div>
@@ -2951,6 +2961,22 @@ if (typeof document !== 'undefined') (function () {
   }
 
   // settledOut：传数组时，已结束成员的说明占位改为带结束时刻收进该数组，由调用方按时间归位（Issue #124）。
+  function _pendingCardHtml(meeting, memberBySid, slot, state, partial, turnNum, status) {
+    const text = partial?.text || '';
+    return _renderGroupChatMessage({
+      id: `pending-${slot.sid}`, role: 'assistant', sid: slot.sid, turnNum,
+      speaker: slot.displayLabel || slot.label, content: text,
+      displayMessages: partial?.displayMessages || state.displayMessagesByAttempt?.[partial?.attemptId],
+      status, sendStatus: partial?.sendStatus || '', statusReason: partial?.reason || '',
+      waitingReadySince: partial?.waitingReadySince || null, failure: partial?.failure || null,
+      approvalPending: partial?.approvalPending, directAnswer: partial?.directAnswer,
+      attemptId: partial?.attemptId || null,
+    }, meeting, memberBySid, {
+      pending: status !== 'completed' && status !== 'manual_extracted' && !_isGcSettledStatus(status),
+      empty: !text && status !== 'errored', status, sendStatus: partial?.sendStatus,
+    });
+  }
+
   function _renderGroupChatPending(state, meeting, memberBySid, settledOut = null) {
     const partialBy = state && state._partialBy ? state._partialBy : {};
     const slots = _getGcSlots(meeting).filter(Boolean);
@@ -2977,13 +3003,6 @@ if (typeof document !== 'undefined') (function () {
       const text = partial && partial.text ? partial.text : '';
       if (SourceFinal.matches(state?.messages,{sid:slot.sid,attemptId:partial?.attemptId,providerTurnId:partial?.providerTurnId,content:text},state?.attempts)) continue;
       const status = partial && partial.status ? partial.status : (participating ? 'thinking' : 'idle');
-      const empty = !text && status !== 'errored';
-      // 2026-07-12 maintainer：errored/absent 等已 settle 态不再算 pending（旧逻辑显示
-      //   「正在发言」+闪烁光标与失败并存）；errored 空文本交给占位文案统一解释，
-      //   并带上 watcher 的失败原因。
-      // 2026-07-29 maintainer：'interrupted'（用户停止本轮）并入同一判定，防止中断后气泡
-      //   继续闪光标停在"正在发言"。
-      const settledPending = _isGcSettledStatus(status);
       // 已结束（含先答完、还没落成正式消息的）成员按结束时刻插回消息流；时刻在推送进入结束态时记一次，
       //   之后不随服务端 updatedAt 漂移（renderer/groupchat-settle-order.js）。
       const placement = GcSettleOrder.placePendingCard({
@@ -2991,23 +3010,7 @@ if (typeof document !== 'undefined') (function () {
         attempt: partial && partial.attemptId ? state.attempts?.[partial.attemptId] : null,
         currentTurn,
       });
-      const cardHtml = _renderGroupChatMessage({
-        id: `pending-${slot.sid}`,
-        role: 'assistant',
-        sid: slot.sid,
-        turnNum: placement.turnNum,
-        speaker: slot.displayLabel || slot.label,
-        content: text,
-        displayMessages: partial?.displayMessages || state.displayMessagesByAttempt?.[partial?.attemptId],
-        status,
-        sendStatus: partial && partial.sendStatus ? partial.sendStatus : '',
-        statusReason: partial && partial.reason ? partial.reason : '',
-        waitingReadySince: partial && partial.waitingReadySince || null,
-        failure: partial && partial.failure ? partial.failure : null,
-        approvalPending: partial?.approvalPending,
-        directAnswer: partial?.directAnswer,
-        attemptId: partial && partial.attemptId ? partial.attemptId : null,
-      }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial && partial.sendStatus });
+      const cardHtml = _pendingCardHtml(meeting, memberBySid, slot, state, partial, placement.turnNum, status);
       if (settledOut && placement.ended) {
         settledOut.push({ html: cardHtml, at: placement.settledAt, turnNum: placement.turnNum });
         placedSettled[slot.sid] = placement.settledAt;
@@ -3333,7 +3336,7 @@ if (typeof document !== 'undefined') (function () {
   // 拉 server state + merge cache（含 optimistic 与 prev._partialBy 合并），写 _gcPanelState。
   // 不写 DOM 不调 _ensureGcPanel，任何 meeting 都能调。
   // 返回 { state, ok: bool }，ok=false 表示 server state 拉取失败或 meeting 不可 panel。
-  async function _syncGroupChatCacheFromServer(meeting) {
+  async function _syncGroupChatCacheFromServer(meeting, generation = null) {
     if (!_isPanelCapableMeeting(meeting)) return { state: null, ok: false };
     let state;
     try {
@@ -3342,7 +3345,7 @@ if (typeof document !== 'undefined') (function () {
       console.error('[groupchat] get-state failed:', e.message);
       return { state: null, ok: false };
     }
-    if (!state) return { state: null, ok: false };
+    if (!state || (generation && generation !== _cliReadyCache)) return { state: null, ok: false };
     const prev = _gcPanelState[meeting.id];
     const revisionDecision = noteGroupChatSnapshot(meeting.id, state, { consumer: 'meeting-room' });
     if (!revisionDecision.accepted && revisionDecision.reason !== 'run_mismatch' && prev) {
@@ -3378,6 +3381,7 @@ if (typeof document !== 'undefined') (function () {
     return {
       scrollTop: el.scrollTop,
       stickToBottom: el._cardFollowController ? el._cardFollowController.isFollowing() : bottomGap <= 48,
+      reading: !!el._cardFollowController?.isReading?.(),
       sideScrollTop: side ? side.scrollTop : 0,
     };
   }
@@ -3392,7 +3396,7 @@ if (typeof document !== 'undefined') (function () {
     if (follow) {
       if (opts.forceBottom) { if (opts.openLatest) follow.openLatest(); else follow.follow(); }
       else if (snapshot.stickToBottom) follow.follow();
-      else { follow.pause(); follow.restore({...follow.capture(),top:snapshot.scrollTop}); }
+      else { follow.pause(); follow.restore({...follow.capture(),top:snapshot.scrollTop}); follow.setManual?.(snapshot.reading); }
     } else el.scrollTop = opts.forceBottom || snapshot.stickToBottom ? el.scrollHeight : snapshot.scrollTop;
   }
 
@@ -3457,49 +3461,37 @@ if (typeof document !== 'undefined') (function () {
     const memberBySid = _groupMemberMap(meeting);
     const slot = memberBySid[sid];
     if (!slot) return false;
-    const text = partial.text || '';
-    const status = partial.status || 'thinking';
-    const empty = !text && status !== 'errored';
-    // 2026-07-12 maintainer：与 _renderGroupChatPending 同步——settle 态不算 pending，
-    //   errored 占位文案由 _renderGroupChatMessage 统一渲染并带失败原因。
-    //   2026-07-29 起 'interrupted' 走同一判定（用户停止本轮后不得再显示"正在发言"）。
-    const settledPending = _isGcSettledStatus(status);
-    const newHtml = _renderGroupChatMessage({
-      id: `pending-${sid}`,
-      role: 'assistant',
-      sid,
-      turnNum: Number(state.currentTurn) > 0 ? Number(state.currentTurn) : null,
-      speaker: slot.displayLabel || slot.label,
-      content: text,
-      displayMessages: partial.displayMessages || state.displayMessagesByAttempt?.[partial.attemptId],
-      status,
-      sendStatus: partial.sendStatus || '',
-      statusReason: partial.reason || '',
-      waitingReadySince: partial.waitingReadySince || null,
-      failure: partial.failure,
-      approvalPending: partial.approvalPending,
-      directAnswer: partial.directAnswer,
-      attemptId: partial.attemptId || null,
-    }, meeting, memberBySid, { pending: status !== 'completed' && status !== 'manual_extracted' && !settledPending, empty, status, sendStatus: partial.sendStatus });
+    const newHtml = _pendingCardHtml(meeting, memberBySid, slot, state, partial, nextTurn || null, partial.status || 'thinking');
     const scroll = _captureGroupChatScroll(panel, meeting);
-    const replacement=document.createElement('div');
-    replacement.innerHTML=newHtml;
-    require('./groupchat-journal').carryState(articleEl, replacement.firstElementChild);
-    require('./conversation-message-view').patchConversationArticle(articleEl,replacement.firstElementChild);
-    require('./groupchat-journal').enhance(panel, window.__hubGcLite === false ? null : articleEl);
-    _enhanceGroupCardContent(articleEl);
+    _patchGcArticle(panel, articleEl, newHtml);
     _restoreGroupChatScroll(panel, scroll);
     return true;
   }
 
-  async function refreshGroupChatPanel(meeting, opts = {}) {
+  function _patchGcArticle(panel, articleEl, newHtml) {
+    const replacement=document.createElement('div');
+    replacement.innerHTML=newHtml;
+    if (articleEl.classList.contains('mr-gc-recent')) replacement.firstElementChild.classList.add('mr-gc-recent');
+    require('./groupchat-journal').carryState(articleEl, replacement.firstElementChild);
+    require('./conversation-message-view').patchConversationArticle(articleEl,replacement.firstElementChild);
+    const kw = _gcSearchKw[panel.__mrGcMeeting?.id];
+    if (kw) _gcSearchDimCard(articleEl, kw);
+    require('./groupchat-journal').enhance(panel, window.__hubGcLite === false ? null : articleEl);
+    _enhanceGroupCardContent(articleEl);
+  }
+
+  async function refreshGroupChatPanel(meeting, opts = {}, opening = null) {
     if (!_isPanelCapableMeeting(meeting)) { _removeGcPanel(); return false; }
     // 当前群被别的页面盖住：不拉后端全量状态、不画，记下来等面板重新出现时一起做（返回 false = 这次没画）。
     if (meeting.id === activeMeetingId && _gcHiddenSkip(meeting.id, { refreshOpts: opts })) return false;
-    const { state, ok } = await _syncGroupChatCacheFromServer(meeting);
-    if (!ok) return false;
-    // 修2：async race guard — await 期间用户切走，老 refresh 不写 DOM（避免 panel 被错群聊内容覆盖）
-    if (meeting.id !== activeMeetingId) return false;
+    const generation = _cliReadyCache;
+    const [{ state: snapshot, ok }] = await Promise.all([
+      _syncGroupChatCacheFromServer(meeting, opening ? generation : null), opening?.pending,
+    ]);
+    if (!ok || meeting.id !== activeMeetingId || generation !== _cliReadyCache) return false;
+    meeting = meetingData[meeting.id] || meeting;
+    if (!_isPanelCapableMeeting(meeting)) return false;
+    const state = _gcPanelState[meeting.id] || snapshot;
     const panel = _ensureGcPanel();
     const forceMeetingBottom = opts.forceMeetingBottom === true;
     const forceGroupChatBottom = (forceMeetingBottom || !!opts.forceGroupChatBottom || opts.openLatestQuestion === true)
@@ -3510,9 +3502,18 @@ if (typeof document !== 'undefined') (function () {
     const painted = _renderGcPanelInto(panel, meeting, state, {
       scroll: groupScroll,
       restoreOpts: { forceBottom: forceGroupChatBottom, openLatest: opts.openLatestQuestion === true },
-      forceMeetingBottom,
+      // 群聊已经由上面的滚动控制器定位，不再重复测量最新提问。
+      forceMeetingBottom: forceMeetingBottom && !meeting.groupChat,
       openLatestQuestion: opts.openLatestQuestion === true,
     });
+    if (opening) opening.pending = null;
+    // Restore a manual reading position only when its card is in the window just painted.
+    // A position outside it keeps the normal latest-question landing: switching back never
+    // expands old rounds in the background or moves the view after the user starts acting.
+    if (painted && opts.reading && memberSplit?.mode() !== 'two' && _gcCardById(panel, opts.reading.id)) {
+      _gcRestoreAnchor(panel, opts.reading);
+      panel.querySelector('.mr-gc-messages')?._cardFollowController?.setManual?.(true);
+    }
     // 2026-06-28 maintainer：nextActions(综合共识/互相挑错/生成交接/引用焦点卡)已移到作战面板，
     //   轮次状态随每次 refresh 变化，故同步刷新作战面板，让按钮在轮次结束时即时出现/消失。
     //   #1227：和整面重画里那次合并，放到绘制前的下一帧做。
@@ -3590,7 +3591,7 @@ if (typeof document !== 'undefined') (function () {
 
   // 2026-06-28 maintainer [改进2]：回到最新悬浮按钮——群聊滚离底部超 240px 时显示，点击回到最新。
   //   .mr-gc-messages 每次重渲都重绑 scroll（scroll 事件不冒泡，无法委托）。
-  function _setupScrollToBottom(panel) {
+  function _setupScrollToBottom(panel, { measure = true } = {}) {
     const el = panel?.querySelector('.mr-gc-messages'), button = panel?.querySelector('.mr-gc-scroll-bottom');
     if (!el || !button || el._cardFollowController) return;
     // 打开群聊时同样定位到最新一条用户提问（派发卡、成员回答不算），开关与普通会话共用。
@@ -3599,7 +3600,7 @@ if (typeof document !== 'undefined') (function () {
       landOnOpen: () => document.documentElement.dataset.cardOpenAt !== 'bottom',
       // 群聊面板整块重绘会新建控制器：只在打开群聊时显式定位，重绘、后台刷新不定位。
       armOnSwitch: false});
-    follow.activate(activeMeetingId);
+    follow.activate(activeMeetingId, { measure });
   }
 
   // ---- #1227 长历史窗口：加载更早、定位旧轮、阅读位置不跳 ----
@@ -3656,10 +3657,20 @@ if (typeof document !== 'undefined') (function () {
   // 最下面 4 张卡（最新一轮的提问和回答）照常排版（不走 content-visibility 估计高度），贴底跟随时不晃。只在整面重画时打一次。
   // 再往上的卡离开可视区半屏以上才跳过排版，滚上去时按真实高度补画、浏览器滚动锚定保持位置；
   // 多留几张就多一份整面重画的排版量（实测每张长回答约 3 ms，归位重画每次要排两三遍）。
+  // 打开时定位到最新提问：提问上面 3 张到下面 4 张也照常排版（最多 8 张），加上末尾 4 张，合计不超过 12 张。
+  // 否则提问附近的卡先按估计高度排，定位落下后浏览器才按真实高度补画，提问被挤离顶部（8 人群实测偏 658 px），
+  // 要等 1.5 秒内的纠偏，负载高时纠不回来。提问下方屏幕外的卡不影响提问停在顶部，不必全标：小队、工作流、投委会
+  // 一次提问后连跑多轮时，标记数也不随轮数增长。
+  const GC_RECENT_ABOVE = 3, GC_RECENT_BELOW = 4, GC_RECENT_TAIL = 4;
   function _gcTagRecent(panel) {
     const cards = panel?.querySelectorAll('.mr-gc-messages > .mr-gc-msg');
     if (!cards) return;
-    for (let i = Math.max(0, cards.length - 4); i < cards.length; i++) cards[i].classList.add('mr-gc-recent');
+    const tag = new Set();
+    for (let i = Math.max(0, cards.length - GC_RECENT_TAIL); i < cards.length; i++) tag.add(i);
+    let question = -1;
+    for (let i = cards.length - 1; i >= 0; i--) if (cards[i].dataset.userQuestion === 'true') { question = i; break; }
+    if (question >= 0) for (let i = Math.max(0, question - GC_RECENT_ABOVE); i <= Math.min(cards.length - 1, question + GC_RECENT_BELOW); i++) tag.add(i);
+    for (const i of tag) cards[i].classList.add('mr-gc-recent');
   }
   function _gcSetLoadOlderBusy(meeting, done, total) {
     const button = document.querySelector('#mr-group-chat-panel .mr-gc-messages > [data-gc-history-more]');
@@ -4651,7 +4662,7 @@ if (typeof document !== 'undefined') (function () {
         const m0 = (typeof meetings !== 'undefined') && meetings[latestMeeting.id];
         if (m0 && m0.unreadAnswered instanceof Set) m0.unreadAnswered.delete(sid);
       } catch {}
-      delete _cliReadyCache[sid];
+      invalidateCliReady(sid);
       const assignments = _getDutyHatAssignments(response.meeting);
       for (const [hatId, assignedSid] of Object.entries(assignments)) {
         if (assignedSid === sid) delete assignments[hatId];
@@ -6042,20 +6053,21 @@ if (typeof document !== 'undefined') (function () {
   //   H1 修复：补 activeMeetingId 守卫。
   //   M2 修复（最小化方案）：先 await refreshGroupChatPanel 拿最新 turn meta 重渲，
   //     再追加 badge 到新 DOM 节点上（旧节点已被 innerHTML 替换），避免 badge 被立即抹掉。
-  ipcRenderer.on('groupchat-history-updated', async (_e, payload = {}) => {
-    if (!_acceptGcPush(payload)) return;
-    const meeting=meetingData[payload.meetingId];
+  // 每次都要取整份群状态：同一个群只留一个请求在途，途中的更新合并成下一次，长群里不再排队堆积。
+  const refreshGroupHistory = require('./latest-only').createLatestOnly(async (meetingId, sids) => {
+    const meeting=meetingData[meetingId];
     if(!meeting)return;
     // 原生 / Claude 成员每个事件都推一次：不是当前群就不拉全量状态（打开时 openMeeting 会取最新）；
     // 当前群但被盖住时只记待重画（m16 审查 P1-1）。
     if(meeting.id!==activeMeetingId || _gcHiddenSkip(meeting.id,{refreshOpts:{}}))return;
     const {state,ok}=await _syncGroupChatCacheFromServer(meeting);
-    if(!ok || meeting.id!==activeMeetingId)return;
+    if(!ok)return false; // 没取到：这一批成员留着再取
+    if(meeting.id!==activeMeetingId)return;
     const panel=document.getElementById('meeting-room-panel');
     if(!panel)return;
     const members=_groupMemberMap(meeting),scroll=_captureGroupChatScroll(panel,meeting),patched=[];
     for(const m of state.messages || []) {
-      if(m.sid!==payload.sid || m.sourceMessage || m.status==='progress_update')continue;
+      if(!sids.has(m.sid) || m.sourceMessage || m.status==='progress_update')continue;
       const displayMessages=require('../core/conversation-display').groupDisplayMessages(m,state.displayMessagesByAttempt?.[m.attemptId]);
       if(!displayMessages?.length)continue;
       const old=panel.querySelector(`[data-gc-msg-id="${CSS.escape(m.id)}"]`);
@@ -6070,11 +6082,14 @@ if (typeof document !== 'undefined') (function () {
       old.__gcSourceHtml=html;
       patched.push(old);
     }
-    _patchGroupChatPendingMessage(panel,meeting,payload.sid,state);
+    for(const sid of sids)_patchGroupChatPendingMessage(panel,meeting,sid,state);
     require('./groupchat-journal').enhance(panel);
     // 每个 Agent 事件只重新识别这次改到的卡片（待定卡片在上一步里已处理），不再把整面板全部卡片重扫一遍。
     for(const card of patched)_enhanceGroupCardContent(card);
     _restoreGroupChatScroll(panel,scroll);
+  });
+  ipcRenderer.on('groupchat-history-updated', (_e, payload = {}) => {
+    if (_acceptGcPush(payload)) void refreshGroupHistory(payload.meetingId, payload.sid);
   });
 
   // A member's answer file changed (main/groupchat/answer-file-monitor.js).
@@ -6396,7 +6411,7 @@ if (typeof document !== 'undefined') (function () {
     if (!select.disabled) select.value = meeting.answerSource === 'file' ? 'file' : '';
   }
 
-  function _updateInputTuning(meeting) {
+  function _updateInputTuning(meeting, changedMembers = null) {
     const rail = document.getElementById('mr-input-tuning');
     if (!rail || !meeting?.groupChat || meeting.id !== activeMeetingId) return;
     const members = rail.querySelector('.mr-input-tuning-members');
@@ -6404,6 +6419,7 @@ if (typeof document !== 'undefined') (function () {
     const key = JSON.stringify([meeting.id, slots.map(slot => slot.sid)]);
     rail._compactMenus?.update(meeting.id, slots.length);
     if (members.dataset.key !== key) {
+      changedMembers = null;
       _inputModelUi?.closeModelPicker();
       members.dataset.key = key;
       members.replaceChildren();
@@ -6454,6 +6470,7 @@ if (typeof document !== 'undefined') (function () {
     const setProp = (el, k, v) => { if (el && el[k] !== v) el[k] = v; };
     const setAttr = (el, k, v) => { if (el && el.getAttribute(k) !== v) el.setAttribute(k, v); };
     for (const pair of members.children) {
+      if (changedMembers && !changedMembers.has(pair.dataset.sid)) continue;
       const session = sessions.get(pair.dataset.sid);
       const slot = slots.find(item => item.sid === pair.dataset.sid);
       const model = buildComposerRailModel(session, { supportedEfforts: composerSupportedEfforts(session) });
@@ -6673,7 +6690,7 @@ if (typeof document !== 'undefined') (function () {
         ${s.error || s.dispatchError ? `<span class="mr-file-error">${escapeHtml(s.error || s.dispatchError)}</span>` : ''}</div>
       <div class="mr-file-actions">
         ${['discuss', 'kickoff'].includes(s.phase) && !s.error ? '<button type="button" data-file-prep title="把项目接入提示词填入输入框；检查后自行发送">立项</button>' : ''}
-        ${!solo && ['discuss', 'kickoff'].includes(s.phase) && !s.error ? '<button type="button" data-file-kickoff title="把开题提示词追加到输入框，并选择负责开题的成员；检查后按 Enter 发送">开题</button>' : ''}
+        ${!solo && ['discuss', 'kickoff'].includes(s.phase) && !s.error ? `<button type="button" data-file-kickoff title="把开题提示词追加到输入框，并选择负责开题的成员；检查后按 ${require('./composer-enter-key').sendKeyName(localStorage)} 发送">开题</button>` : ''}
         ${canContinue ? `<button type="button" class="continue" data-file-continue title="${escapeHtml(continueTitle)}">继续<small>${escapeHtml(s.next.label)}</small></button>` : ''}
         <button type="button" data-file-docs>任务文件</button>
         ${running || (!s.paused && s.phase !== 'discuss' && !s.done) ? (_gcMeetingStopping(current) ? '<button type="button" class="stop is-busy" data-file-stop disabled aria-busy="true">正在停止…</button>' : '<button type="button" class="stop" data-file-stop>停止</button>') : ''}
@@ -6753,8 +6770,8 @@ if (typeof document !== 'undefined') (function () {
     } catch { return null; }
   }
 
-  function _updateInputPreflight(meeting) {
-    _updateInputTuning(meeting);
+  function _updateInputPreflight(meeting, changedMembers = null) {
+    _updateInputTuning(meeting, changedMembers);
     const row = _ensureInputPreflightRow();
     if (!row) return;
     const source = meeting || meetingData[activeMeetingId];
@@ -7331,8 +7348,21 @@ if (typeof document !== 'undefined') (function () {
     // no-op — kept for backward compat; refs resolved lazily
   }
 
+  function saveGroupReading() {
+    const id = activeMeetingId;
+    if (!meetingData[id]?.groupChat || memberSplit?.mode() === 'two' || _gcOpenReady.has(id)) return;
+    const panel = document.getElementById('mr-group-chat-panel');
+    const box = panel?.querySelector('.mr-gc-messages');
+    if (panel?.__mrGcMeeting?.id !== id || !box?.clientHeight) return;
+    const anchor = box._cardFollowController?.isReading() && _gcCaptureAnchor(panel);
+    if (anchor) _gcReading.set(id, { ...anchor, turn: Number(_gcCardById(panel, anchor.id)?.dataset.readTurn) });
+    else _gcReading.delete(id);
+  }
+
   function openMeeting(meetingId, meeting, opts = {}) {
+    const returning = activeMeetingId !== meetingId;
     if (activeMeetingId !== meetingId) {
+      saveGroupReading();
       document.getElementById('mr-group-chat-panel')?._groupSelection?.hide();
       if (_gcQuoteFloatBtn) _gcQuoteFloatBtn.style.display = 'none';
       _closePromptHistoryMenu();
@@ -7373,30 +7403,21 @@ if (typeof document !== 'undefined') (function () {
     // 这里兜底恢复草稿:无论 setupInput 内是首次绑定路径还是 bypass 路径,都保证
     // 切换 meeting 后 inputBox 显示当前 meeting 的草稿。
     _restoreInputDraft(meetingId);
-    // IF-C1：开启 CLI ready 轮询，驱动卡片"创建中→待命"切换。
-    // IF-C6（多方审查 medium 修复）：拿首次 poll 的 promise，等它返回后再 refresh panel
-    //   避免首屏闪烁——一次 IPC < 100ms，对用户感知近乎瞬间。
+    // Share squad:view with the wake path. Fetch the state and all readiness
+    // flags in parallel, then paint once from the newest cache and roster.
     const firstPoll = startCliReadyPoll();
-
-    // 两模式(通用/投研)进入会议室即刷新持久化面板
-    // 先做一次同步渲染（保持响应不阻塞），await 首次 poll 后再 refresh 一次（修首屏闪烁）
     if (_isPanelCapableMeeting(meeting)) {
-      // 记下这次打开的首次刷新：全局搜索等「打开后马上要定位」的入口等它画完再找（m16 审查 P1-3）。
-      const openReady = refreshGroupChatPanel(meeting, {
+      const squad = meeting.groupChat && SquadUI.load(meetingId)
+        .catch(error => console.warn('[squad] load failed:', error.message));
+      const opening = { pending: Promise.all([firstPoll, squad]) };
+      opening.ready = refreshGroupChatPanel(meeting, {
         forceMeetingBottom: opts.forceScrollBottom === true,
-        // 打开 / 切到群聊（侧栏、右键、重启恢复等）：定位到最新一条用户提问；全局搜索命中传 false，不定位。
         openLatestQuestion: opts.forceScrollBottom !== false,
-      });
-      _gcOpenReady.set(meetingId, openReady);
-      Promise.resolve(openReady).catch(() => {}).finally(() => { if (_gcOpenReady.get(meetingId) === openReady) _gcOpenReady.delete(meetingId); });
-      // 异步等首次 poll 后再 refresh 一次（poll 内部已会重渲，这里只是兜底，不阻塞 UI）
-      if (firstPoll && typeof firstPoll.then === 'function') {
-        firstPoll.then(() => {
-          if (activeMeetingId === meetingId) {
-            try { _refreshSoftAlert(meeting); } catch {}
-          }
-        }).catch(() => {});
-      }
+        reading: returning && opts.forceScrollBottom !== false && _gcReading.get(meetingId),
+      }, opening);
+      _gcOpenReady.set(meetingId, opening);
+      opening.ready.catch(error => console.warn('[meeting-room] open failed:', error.message))
+        .finally(() => { if (_gcOpenReady.get(meetingId) === opening) _gcOpenReady.delete(meetingId); });
     } else {
       _removeGcPanel();
     }
@@ -7419,6 +7440,7 @@ if (typeof document !== 'undefined') (function () {
 
   function closeMeetingPanel() {
     require('./groupchat-close').setCloseStrip(document, null, null);
+    saveGroupReading();
     document.getElementById('mr-group-chat-panel')?._groupSelection?.hide();
     if (_gcQuoteFloatBtn) _gcQuoteFloatBtn.style.display = 'none';
     _closePromptHistoryMenu();
@@ -7434,7 +7456,6 @@ if (typeof document !== 'undefined') (function () {
     try { if (window.committeeUI && window.committeeUI.syncActiveMeeting) window.committeeUI.syncActiveMeeting(null); } catch {}
     // IF-C1：关闭轮询并清空 ready cache，下次 openMeeting 重新检测
     stopCliReadyPoll();
-    _cliReadyCache = {};
     // IF-C3：清空 banner dismiss 状态 + 隐藏 banner，下次进同会议再显示一次
     _bannerDismissedFor = null;
     _lastNotReadyCount = 0;
@@ -7528,46 +7549,103 @@ if (typeof document !== 'undefined') (function () {
     return meetingData[meetingId] || null;
   }
 
-  // Context/model status arrives independently from meeting state. Update only
-  // the active member row so a CLI status tick cannot leave the room at Ctx --
-  // until some unrelated group-chat event happens to trigger a full render.
+  const { memberFrames, updateAvatar, avatarHint } = require('./groupchat-member-refresh');
+  const queueMember = memberFrames(fn => requestAnimationFrame(fn), flushMemberChanges);
+
   function refreshSessionMetrics(sessionId) {
-    const meeting = activeMeetingId ? meetingData[activeMeetingId] : null;
-    _updateInputTuning(meeting);
-    if (!meeting || !Array.isArray(meeting.subSessions)) return false;
-    const slot = _getGcSlots(meeting).find(item => item && item.sid === sessionId);
-    if (!slot) return false;
-    // 成员冷启动阶段变了（开始启动、挂上自检提示、启动完成）：重绘当前群，卡片上的启动说明随之出现或收起。
-    if (_gcColdStarts.observe(sessionId, sessions.get(sessionId))) {
-      try { _renderActivePanelFromCache(meeting); } catch (error) { console.warn('[groupchat] repaint on member start-up change failed:', error.message); }
+    const meeting = meetingData[activeMeetingId];
+    if (!meeting?.subSessions?.includes(sessionId)) return false;
+    queueMember(meeting.id, sessionId);
+    return true;
+  }
+
+  function flushMemberChanges(id, changes) {
+    const meeting = meetingData[id];
+    if (activeMeetingId !== id || !meeting) return;
+    // Covered (progress page, full-page overlay, minimized): touch no DOM. Keep the
+    // start-up timing in memory and repaint once when the panel shows again.
+    if (!_gcPanelVisible(id)) {
+      for (const sid of changes.keys()) _gcColdStarts.observe(sid, sessions.get(sid));
+      _gcHiddenSkip(id);
+      return;
     }
-    const avatar = document.querySelector(`.mr-free-avatar-chk[data-slot-idx="${slot.slotIndex}"]`);
-    const dormant = sessions.get(sessionId)?.status === 'dormant';
-    if (avatar && (avatar.classList.contains('disabled') !== dormant || avatar.querySelector('input')?.disabled !== dormant)) {
-      renderToolbar(meeting);
-      _updateInputPreflight(meeting);
-    }
-    memberSplit?.refresh(meeting);
+    const members = _groupMemberMap(meeting);
+    const state = _gcPanelState[id];
     const panel = document.getElementById('mr-group-chat-panel');
-    if (!panel) return false;
-
-    const session = (typeof sessions !== 'undefined' && sessions) ? sessions.get(sessionId) : null;
-    const model = session && session.currentModel
-      ? (typeof modelShort === 'function' ? modelShort(session.currentModel) : session.currentModel.displayName || session.currentModel.id || '')
-      : '';
-    const compact = model;
-    const memberLabel = `@${_memberIdForSlot(slot)}${compact ? ` · ${compact}` : ''}`;
-    let changed = false;
-
-    const rows = panel.querySelectorAll(`[data-gc-member-idx="${slot.slotIndex}"]`);
-    rows.forEach((row) => {
-      const meta = row.querySelector('.mr-gc-member-meta, .mr-card-roster-meta');
-      if (meta) {
-        meta.textContent = memberLabel;
-        changed = true;
+    const visible = panel?.__mrGcMeeting?.id === id && !_gcHiddenSkip(id);
+    let availabilityChanged = false;
+    const startup = new Set();
+    for (const [sid, tick] of changes) {
+      const slot = members[sid];
+      const session = sessions.get(sid);
+      if (_gcColdStarts.observe(sid, session) || tick) startup.add(sid);
+      // 退出时 sessions 中已没有它，保留原头像和勾选状态，等同槽位恢复。
+      const idx = slot?.slotIndex ?? meeting.subSessions.indexOf(sid);
+      if (idx < 0) continue;
+      const avatar = document.querySelector(`.mr-free-avatar-chk[data-slot-idx="${idx}"]`);
+      if (!slot) {
+        const image = avatar?.querySelector('img');
+        if (image && updateAvatar(avatar, { dormant: true, label: image.alt, src: image.getAttribute('src') })) availabilityChanged = true;
+        continue;
       }
-    });
-    return changed;
+      const src = _groupLogoSrc(slot.kind, _slotModelId(slot));
+      if (updateAvatar(avatar, {
+        dormant: session?.status === 'dormant', running: state?.currentMode && state.currentMode !== 'idle',
+        label: slot.displayLabel || slot.label, src,
+      })) availabilityChanged = true;
+      if (!visible) continue;
+      const model = session?.currentModel;
+      const compact = model && (typeof modelShort === 'function' ? modelShort(model) : model.displayName || model.id);
+      const label = `@${_memberIdForSlot(slot)}${compact ? ' · ' + compact : ''}`;
+      for (const row of panel.querySelectorAll(`[data-gc-member-idx="${idx}"]`)) {
+        const meta = row.querySelector('.mr-gc-member-meta, .mr-card-roster-meta');
+        if (meta && meta.textContent !== label) meta.textContent = label;
+        const logo = row.querySelector('.mr-gc-member-logo img, .mr-card-roster-member > img');
+        if (logo && logo.getAttribute('src') !== src) logo.setAttribute('src', src);
+      }
+    }
+    if (availabilityChanged) _updateInputPreflight(meeting, changes);
+    else _updateInputTuning(meeting, changes);
+    const split = memberSplit?.mode() === 'two';
+    // Hidden panes need cleanup on exit/suspension, but no status repaints.
+    if (split || [...changes.keys()].some(sid => !members[sid] || sessions.get(sid)?.status === 'dormant')) {
+      memberSplit?.refresh(meeting);
+    }
+    // A member that exited is gone from sessions: its roster row and in-progress
+    // card are only dropped by a body render (as before), so redraw once from cache.
+    const exited = [...changes.keys()].some(sid => !members[sid]);
+    if (visible && exited && !split) _renderActivePanelFromCache(meeting);
+    else if (visible && state && startup.size && GroupAnswers.enabled(meeting) && !split) {
+      patchStartupCards(panel, meeting, state, members, startup);
+    }
+    _refreshSoftAlert(meeting);
+  }
+
+  // Startup is displayed only on empty answer cards. Never regenerate history
+  // or move a card: turn changes and settlement still belong to the timeline.
+  function patchStartupCards(panel, meeting, state, members, sids) {
+    let scroll;
+    for (const card of panel.querySelectorAll('.mr-gc-messages .answer-missing[data-source-sid]')) {
+      const { sourceSid: sid, gcMsgId: id, readTurn } = card.dataset;
+      if (!sids.has(sid) || !members[sid]) continue;
+      let html;
+      if (id === 'pending-' + sid) {
+        if (Number(readTurn) !== Number(state.currentTurn) || state.currentMode === 'idle') continue;
+        const partial = state._partialBy?.[sid];
+        if (partial?.text || GcSettleOrder.isEndedStatus(partial?.status)) continue;
+        html = _pendingCardHtml(meeting, members, members[sid], state, partial, state.currentTurn, partial?.status || 'thinking');
+      } else {
+        const stored = state.messages?.find(m => m.id === id && m.sid === sid);
+        if (!stored) continue;
+        const message = _groupChatDisplayMessage(stored, state, meeting.id);
+        if (message.content) continue;
+        html = _renderGroupChatMessage(message, meeting, members);
+      }
+      if (!html) continue;
+      scroll ||= _captureGroupChatScroll(panel, meeting);
+      _patchGcArticle(panel, card, html);
+    }
+    if (scroll) _restoreGroupChatScroll(panel, scroll);
   }
 
   function refreshNativeCancellation(sessionId) {
@@ -7594,7 +7672,7 @@ if (typeof document !== 'undefined') (function () {
         }
         // 模式切换时同步刷新面板与终端容器可见性（E2E 修复）
         if (_isPanelCapableMeeting(updated)) {
-          refreshGroupChatPanel(updated);
+          if (!_gcOpenReady.get(meetingId)?.pending) refreshGroupChatPanel(updated);
         } else {
           _removeGcPanel();
         }
@@ -7771,7 +7849,6 @@ if (typeof document !== 'undefined') (function () {
         onError: message => _showGcEscapeNotice(message, 'error'),
       });
     });
-    if (meeting.groupChat && !SquadUI.view(meeting)) SquadUI.load(meeting.id).catch(error => console.warn('[squad] load failed:', error.message));
     const groupToolsBtn = document.getElementById('mr-btn-group-tools');
     if (groupToolsBtn) groupToolsBtn.addEventListener('click', () => {
       if (memberSplit?.mode() === 'two') setGroupLayout('overview', live());
@@ -8069,73 +8146,51 @@ if (typeof document !== 'undefined') (function () {
   // （renderer.js: showTerminal）。保留 renderTerminals 兼容旧调用点，body 为 no-op。
   function renderTerminals(_meeting) { /* removed: shell moved to sub-session view */ }
 
-  function startCliReadyPoll() {
-    if (_cliReadyPollTimer) return;
-    const pollOnceImpl = async () => {
-      if (!activeMeetingId) return;
-      // 2026-05-05 maintainer：activeMeetingId 快照 + race guard。
-      //   原版在 await invoke 后用全局 activeMeetingId 拿 cached、用 T0 闭包的 meeting 写 panel —
-      //   用户在 await 期间切到 B 时，cached=cachedB + meeting=meetingA 混渲（标题来自 A 但 stepper/
-      //   turns 来自 B）。同样可能让 panel 在用户感知"未操作"瞬间显示错群聊内容。
-      const startActiveMeetingId = activeMeetingId;
-      const meeting = meetingData[startActiveMeetingId];
-      if (!meeting || !Array.isArray(meeting.subSessions)) return;
-      let changed = false;
-      let needRefresh = false;
-      for (const sid of meeting.subSessions) {
-        if (_cliReadyCache[sid]) continue; // 已 ready 不重查（CLI exit 时由 'session-closed' 清缓存触发重查）
-        try {
-          const ready = await ipcRenderer.invoke('cli-ready-status', sid);
-          if (ready) {
-            _cliReadyCache[sid] = true;
-            changed = true;
-            needRefresh = true;
-          }
-        } catch {}
-      }
-      // race guard：await 期间 activeMeetingId 已变（用户切走/会议关闭）→ 不写 panel
-      if (activeMeetingId !== startActiveMeetingId) return;
-      if (needRefresh && _isPanelCapableMeeting(meeting)) {
-        // 触发 panel 重渲染让 isInitializing 立即生效（卡片切到"待命"）
-        const cached = _gcPanelState[startActiveMeetingId];
-        if (cached) {
-          const panel = _ensureGcPanel();
-          // 群聊弹顶 bug 修复（2026-06-05 maintainer）：CLI ready poll 每秒触发,
-          //   首次 AI 思考期间从"创建中→待命"切换时会重渲,过去无 capture/restore → 弹顶。
-          const groupScroll = _captureGroupChatScroll(panel, meeting);
-          _renderGcPanelInto(panel, meeting, cached, { scroll: groupScroll });
-        }
-      }
-      // 软提醒 banner（IF-C3 实装后会调），保护性调用——不存在时静默
-      if (changed && typeof _refreshSoftAlert === 'function') {
-        try { _refreshSoftAlert(meeting); } catch {}
-      }
-    };
-    const pollOnce = () => {
-      if (_cliReadyPollInFlight) return _cliReadyPollInFlight;
-      const task = pollOnceImpl();
-      _cliReadyPollInFlight = task.finally(() => {
-        if (_cliReadyPollInFlight === task || _cliReadyPollInFlight === tracked) {
-          _cliReadyPollInFlight = null;
-        }
-      });
-      const tracked = _cliReadyPollInFlight;
-      return tracked;
-    };
-    // IF-C6（首屏闪烁修复 2026-05-01）：返回首次 pollOnce 的 promise，让 openMeeting 可以
-    //   await 它再继续后续渲染（一次 IPC < 100ms，远低于人眼可感知的 200ms 阈值）。
-    //   避免 panel 首次渲染时 _cliReadyCache 还空 → 全部判 isInitializing → 闪一下"创建中"。
-    // IF-C7（2026-05-03）：首次 pollOnce 后强制刷一次 banner。原 _refreshSoftAlert 仅在
-    //   pollOnce 检测 changed=true 时被调，全员未 ready 时 cache 始终空 → 不变更 → banner
-    //   一次都不显示，输入框上方静默——本 fix 让首屏立刻反映"XX 启动中"提示。
-    const firstPollPromise = pollOnce().then(() => {
-      try { _refreshSoftAlert(meeting); } catch {}
-    });
-    _cliReadyPollTimer = setInterval(pollOnce, 1000);
-    return firstPollPromise;
+  function invalidateCliReady(sid) {
+    delete _cliReadyCache[sid];
+    // A reply for the old CLI must not mark the replacement ready.
+    _cliReadyPollInFlight?.delete(sid);
   }
 
+  function startCliReadyPoll() {
+    stopCliReadyPoll();
+    const id = activeMeetingId;
+    const pollOnce = async () => {
+      const meeting = meetingData[id];
+      if (activeMeetingId !== id || !meeting?.subSessions || _cliReadyPollInFlight) return;
+      const ids = meeting.subSessions.filter(sid => sid && !_cliReadyCache[sid]);
+      if (!ids.length) return;
+      const pending = _cliReadyPollInFlight = new Set(ids);
+      try {
+        const ready = await ipcRenderer.invoke('cli-ready-status', ids);
+        if (pending !== _cliReadyPollInFlight || activeMeetingId !== id) return;
+        const current = meetingData[id];
+        let changed = false;
+        ids.forEach((sid, i) => {
+          if (ready[i] && pending.has(sid) && current?.subSessions?.includes(sid)) {
+            _cliReadyCache[sid] = true;
+            changed = true;
+          }
+        });
+        if (changed && !_gcOpenReady.get(id)?.pending) {
+          // Only the legacy slot cards read isInitializing. In chat view the
+          // ready flag is used solely by the welcome hint.
+          if (!current.groupChat) _renderActivePanelFromCache(current);
+          _refreshSoftAlert(current);
+        }
+      } catch (error) {
+        console.warn('[meeting-room] ready check failed:', error.message);
+      } finally {
+        if (_cliReadyPollInFlight === pending) _cliReadyPollInFlight = null;
+      }
+    };
+    _cliReadyPollTimer = setInterval(pollOnce, 1000);
+    return pollOnce();
+  }
+
+
   function stopCliReadyPoll() {
+    _cliReadyCache = Object.create(null);
     if (_cliReadyPollTimer) { clearInterval(_cliReadyPollTimer); _cliReadyPollTimer = null; }
     _cliReadyPollInFlight = null;
   }
@@ -8192,6 +8247,10 @@ if (typeof document !== 'undefined') (function () {
     }
 
     // notReady>0 → 黄色启动中; notReady===0 → 绿色全员 ready
+    // Member events arrive often; leave the banner untouched unless its content changes.
+    const softKey = notReady.length ? 'loading:' + notReady.join('/') : 'ready';
+    if (head.dataset.softAlert === softKey) return;
+    head.dataset.softAlert = softKey;
     if (notReady.length > 0) {
       head.classList.remove('ready');
       head.classList.add('loading');
@@ -8283,11 +8342,10 @@ if (typeof document !== 'undefined') (function () {
         const isDormant0 = !!(sess0 && sess0.status === 'dormant');
         const disabledAttr = isDormant0 ? 'disabled' : '';
         const label = slotDisplayLabel(idx);
-        const runningHint = (inProgress && !isDormant0) ? '（正在执行，也可接收补充；勾选决定下一条消息发给谁）' : '（勾选决定下一条消息发给谁）';
         return `
           <label class="mr-free-avatar-chk ${isGroupChat ? 'group' : ''} ${checked ? 'checked' : ''} ${disabledAttr}${isDormant0 ? ' dormant' : ''}"
                  role="checkbox" tabindex="${isDormant0?'-1':'0'}" aria-label="发送给 ${escapeHtml(label)}" aria-checked="${checked}" aria-disabled="${isDormant0}"
-                 data-slot-idx="${idx}" title="${escapeHtml(label)}${isDormant0 ? '（休眠中，先在侧栏唤醒）' : runningHint}">
+                 data-slot-idx="${idx}" title="${escapeHtml(avatarHint(label, isDormant0, inProgress))}">
             <input type="checkbox" class="mr-free-slot-cb" data-slot-idx="${idx}" ${checked ? 'checked' : ''} ${disabledAttr} />
             <img src="${slotAvatarSrc(idx)}" alt="${escapeHtml(label)}" />
             <span class="mr-free-avatar-chk-mark">OK</span>
@@ -8628,8 +8686,8 @@ if (typeof document !== 'undefined') (function () {
     }
     if (DevFile.enabled(meeting)) {
       inputBox.dataset.placeholder = DevFile.isSolo(meeting)
-        ? '输入任务；点“独立开工”填入提示词，检查后 Enter 发送。'
-        : '输入任务或补充；点“开题”填入提示词，检查后 Enter 发送。暂停后点上方「继续」接续。';
+        ? `输入任务；点“独立开工”填入提示词，检查后 ${require('./composer-enter-key').sendKeyName(localStorage)} 发送。`
+        : `输入任务或补充；点“开题”填入提示词，检查后 ${require('./composer-enter-key').sendKeyName(localStorage)} 发送。暂停后点上方「继续」接续。`;
     } else if (DevDiscuss.isDiscussing(meeting)) {
       inputBox.dataset.placeholder = '讨论阶段：先把需求聊清楚（不改代码）；想收口就点上方「收敛」，定了就点「开工」';
     }
@@ -9142,23 +9200,8 @@ if (typeof document !== 'undefined') (function () {
       _tabState[sessionId] = 'error';
       updateTabIndicator(sessionId);
     }
-    // IF-C6（多方审查 high 修复 2026-05-01）：CLI 进程退出后清 _cliReadyCache，
-    //   避免单调递增——一旦 ready=true 永不复查导致卡片错误显示"已就绪"。
-    //   清后下个 cliReady poll tick 会重新查 IPC 拿到 false（getSession 找不到 sid 即返回 false）。
-    if (_cliReadyCache[sessionId] !== undefined) {
-      delete _cliReadyCache[sessionId];
-      if (activeMeetingId && _isPanelCapableMeeting(meetingData[activeMeetingId])) {
-        const cached = _gcPanelState[activeMeetingId];
-        if (cached) {
-          const panel = _ensureGcPanel();
-          // 群聊弹顶 bug 修复（2026-06-05 maintainer）：session-closed 在 CLI 崩溃时触发全量重渲,
-          //   过去无 capture/restore → scrollTop=0,刚崩溃用户视觉"弹顶"信息找不回。
-          const meeting = meetingData[activeMeetingId];
-          const groupScroll = _captureGroupChatScroll(panel, meeting);
-          _renderGcPanelInto(panel, meeting, cached, { scroll: groupScroll });
-        }
-      }
-    }
+    const meeting = meetingData[activeMeetingId];
+    if (meeting && !meeting.groupChat && meeting.subSessions?.includes(sessionId)) _renderActivePanelFromCache(meeting);
   });
 
   window.addEventListener('hub-session-suspended', (event) => {
@@ -9168,16 +9211,10 @@ if (typeof document !== 'undefined') (function () {
       _tabState[sessionId] = 'idle';
       updateTabIndicator(sessionId);
     }
-    delete _cliReadyCache[sessionId];
-    if (activeMeetingId && _isPanelCapableMeeting(meetingData[activeMeetingId])) {
-      const cached = _gcPanelState[activeMeetingId];
-      if (cached) {
-        const panel = _ensureGcPanel();
-        const meeting = meetingData[activeMeetingId];
-        const groupScroll = _captureGroupChatScroll(panel, meeting);
-        _renderGcPanelInto(panel, meeting, cached, { scroll: groupScroll });
-      }
-    }
+    invalidateCliReady(sessionId);
+    const meeting = meetingData[activeMeetingId];
+    if (meeting?.groupChat) refreshSessionMetrics(sessionId);
+    else if (meeting?.subSessions?.includes(sessionId)) _renderActivePanelFromCache(meeting);
   });
 
   function updateTabIndicator(sessionId) {
@@ -9212,7 +9249,7 @@ if (typeof document !== 'undefined') (function () {
   // 命中在没加载的更早轮次里就先把那一轮补画出来再定位。返回 Promise<boolean>（调用方不依赖返回值）。
   async function focusSearchHit(hit = {}) {
     const meetingId = activeMeetingId;
-    const ready = meetingId && _gcOpenReady.get(meetingId);
+    const ready = meetingId && _gcOpenReady.get(meetingId)?.ready;
     if (ready) { try { await ready; } catch { /* 打开失败时照旧在现有面板里找 */ } }
     if (!meetingId || meetingId !== activeMeetingId) return false;
     const panel = document.getElementById('mr-group-chat-panel') || document.getElementById('mr-gc-panel');
@@ -9260,6 +9297,7 @@ if (typeof document !== 'undefined') (function () {
     _gcMetaDirty.delete(meetingId);
     delete _gcSearchKw[meetingId];
     _gcOpenReady.delete(meetingId);
+    _gcReading.delete(meetingId);
   }
 
   const meetingRoomApi = {

@@ -123,7 +123,7 @@ test('接线与样式：1 级只收「Enter 发送」；2、3 级压过公司版
   const css = fs.readFileSync(path.join(ROOT, 'renderer/styles/fixed-session-layout.css'), 'utf8');
   assert.match(css, /\.composer\[data-fit\] \.composer-hint \{ display: none; \}/);
   assert.match(css, /:root body :is\(#terminal-panel, \.split-secondary, \.gms-member-view, \.terminal-panel\) \.composer:is\(\[data-fit='2'\], \[data-fit='3'\]\) \.composer-tuning-controls :is\(\.composer-chip, \.fi-bridge-reference\) \{ padding: 0 5px; \}/);
-  assert.match(css, /\.composer\[data-fit='3'\] \.composer-tuning-controls \{ flex-wrap: wrap; overflow-x: visible;/);
+  assert.match(css, /\.composer\[data-fit='3'\] \.composer-tuning-controls \{ flex-wrap: wrap; overflow: visible;/);
   assert.match(css, /\.composer\[data-fit='3'\] \.floating-input-box \{ height: calc\(1lh \+ 18px\);/);
   assert.match(css, /\.floating-input-bar\.visible:has\(\.composer\[data-fit='3'\]\) \{ flex-basis: auto; height: auto; min-height: 164px; max-height: 240px; \}/);
   assert.match(renderer, /stopBtn\.dataset\.rawLabel !== '停止'/, '停止键文字值变了才写');

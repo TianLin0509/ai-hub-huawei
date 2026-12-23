@@ -136,7 +136,8 @@ async function shot(client, name) {
 
 async function openMeeting(client) {
   await waitFor('meeting in sidebar', () => client.eval(`!!document.querySelector('[data-meeting-id="${MEETING_ID}"]')`));
-  await clickSelector(client, `[data-meeting-id="${MEETING_ID}"]`);
+  // The row center can hit the expand button after switching sessions.
+  await clickSelector(client, `[data-meeting-id="${MEETING_ID}"] .sl-title`);
   await waitFor('group composer', () => client.eval(`activeMeetingId === ${JSON.stringify(MEETING_ID)} && !!document.getElementById('mr-input-box')`));
 }
 

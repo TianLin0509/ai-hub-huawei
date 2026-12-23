@@ -207,6 +207,10 @@ function buildIsolatedHubEnv(dataDir, extraEnv = {}, baseEnv = process.env, {
   for (const k of ['AI_HUB_OPENX_RECORD', 'AI_HUB_OPENX_HISTORY_BACKFILL', 'AI_HUB_OPENX_COMPONENT_BACKFILL']) {
     if (!Object.prototype.hasOwnProperty.call(extraEnv, k)) env[k] = '0';
   }
+  // 2026-12-23：全新数据目录打开启动窗口会自动领免费模型 key，用这台电脑的 w3 免密登录真领到过两把（隔离测试不放 key）。
+  // 默认把领取指到没人听的本机地址；main.js 的钩子只在「隔离临时目录 + 测试实例」里认它，后台、可见窗口没有 CLAUDE_HUB_E2E，所以一并声明。
+  if (!Object.prototype.hasOwnProperty.call(extraEnv, 'AI_HUB_TEST_FREE_CLAIM_GATEWAY')) env.AI_HUB_TEST_FREE_CLAIM_GATEWAY = 'http://127.0.0.1:9/';
+  if (!Object.prototype.hasOwnProperty.call(extraEnv, 'AI_HUB_W3_TEST_HOOKS')) env.AI_HUB_W3_TEST_HOOKS = '1';
   // 2026-11-16：后台/隐藏实例触发更新替换时，替换脚本另开的升级进度小窗（core/app-update/progress-ui.js，置顶）会弹到桌面。
   // 非可见模式默认关掉它；调用方在 extraEnv 里显式传了 AI_HUB_UPDATE_PROGRESS_UI 就照传的来。
   if (windowMode !== 'visible' && !Object.prototype.hasOwnProperty.call(extraEnv, 'AI_HUB_UPDATE_PROGRESS_UI')) env.AI_HUB_UPDATE_PROGRESS_UI = '0';
@@ -371,6 +375,19 @@ async function _terminateSpawnedChild(child, { termWaitMs = 2000, killWaitMs = 1
   };
 }
 
+// 钩子不生效的实例（数据目录不在系统临时目录等）：领取会走真的。先写成「已退出 w3」，产品见到就不起 Edge、直接回「没登录」。
+// 用例自己带了 w3 状态文件的不动。返回 'hook'（假领取生效）/ 'paused'（已写成退出）/ 'own'（用例自己的）。
+function guardFreeClaim(env) {
+  const dataDir = env.CLAUDE_HUB_DATA_DIR;
+  const hooks = require('../../core/w3-login/test-isolation').w3TestHooksEnabled({ dataDir, env, tempDir: env.TEMP || env.TMP || os.tmpdir(), home: env.USERPROFILE || env.HOME || os.homedir() });
+  if (hooks && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.AI_HUB_TEST_FREE_CLAIM_GATEWAY || '')) return 'hook';
+  const file = path.join(dataDir, 'w3-login', 'state.json');
+  if (fs.existsSync(file)) return 'own';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ paused: true }));
+  return 'paused';
+}
+
 async function launchIsolatedHub({
   dataDir,
   port,
@@ -394,6 +411,7 @@ async function launchIsolatedHub({
   });
   fs.mkdirSync(env.CLAUDE_HUB_DATA_DIR, { recursive: true });
   for (const dir of new Set([env.USERPROFILE, env.HOME])) fs.mkdirSync(dir, { recursive: true });
+  guardFreeClaim(env);
   if (env.CODEX_HOME && !allowExternalState) fs.mkdirSync(env.CODEX_HOME, { recursive: true });
   const accountScope = { testRoot: userHome.accountRoot(env.CLAUDE_HUB_DATA_DIR), hubRoot: HUB_ROOT, app: { entryPath: path.resolve(entryPath), executablePath: path.resolve(executablePath) },
     legacy: path.resolve(entryPath) !== HUB_ROOT || path.resolve(executablePath) !== path.resolve(ELECTRON_EXE) };
@@ -697,6 +715,7 @@ async function listCdpTargets(hub) {
 module.exports = {
   reapAfterExit,
   buildIsolatedHubEnv,
+  guardFreeClaim,
   _e2eRoots,
   scrubParentControlEnv,
   launchIsolatedHub,

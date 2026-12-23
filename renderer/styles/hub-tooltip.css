@@ -6,11 +6,13 @@
   border: 1px solid var(--border-subtle);
   box-shadow: var(--hw-e2);
   font-family: var(--font-sans, "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif); font-size: 12px; line-height: 1.5;
-  white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
   /* 超长内容在卡片里滚动，不再顶满整屏（2026-12-08）。 */
   max-height: min(60vh, 420px); overflow-y: auto; overscroll-behavior: contain;
   opacity: 0; transform: translateY(2px); transition: opacity .12s ease, transform .12s ease;
 }
+/* 纯文字提示不接鼠标：盖在旁边的按钮上时，点击照样落到按钮。只有卡片里带按钮、或内容超高要滚动的才接（hub-tooltip.js show）。 */
+.hub-tip.takes-mouse { pointer-events: auto; }
 .hub-tip.is-on { opacity: 1; transform: none; }
 .hub-tip[hidden] { display: none !important; }
 :root:is([data-theme='dark'], [data-theme='frost']) .hub-tip { box-shadow: 0 12px 32px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .04); }

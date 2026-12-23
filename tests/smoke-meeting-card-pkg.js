@@ -7,8 +7,12 @@
 //   ① 会议页点「开始」，真录屏（不录音，省掉本地转写组件）满 5 分钟，期间每分钟记一条重点；
 //   ② 会中提问 1 次，等答案；点「现在整理」，等第一版纪要；
 //   ③ 每 15 秒采样一次：Hub 整棵进程树的 CPU（核）与物理内存（MB），以及体检接口返回的等级和圆点；
+//   版别从包里读（会议默认走不走卡片），两版判据不同，不能互相顶替：
+//     内部版：整理请求进卡片会话，终端会话不增加；公开版：整理请求进终端会话（看终端原始输入）、出新一版纪要、会中提问答上。
+//   --cli new（默认，新版 CLI）| no-menu（旧版 CLI、模型菜单打不开，验回退后照常出纪要）| menu | legacy（旧替身，公开版必须判失败）。
+//   --edition public|internal：测安装包时必填，包不对就判失败。--no-record：只供本机源码自测，不录屏，测安装包时不收。
 //   ④ 开会前、录到一半、结束时，各数一次 Hub 进程树里的 CodeAgent 进程，按命令行是否带 serve/acp 分成「卡片后台」和「终端」两类；判据是终端不能变多。
-// 用法：node tests/smoke-meeting-card-pkg.js --exe "<AI Hub Community.exe>" [--out <证据目录>] [--minutes 5]
+// 用法：node tests/smoke-meeting-card-pkg.js --exe "<AI Hub Community.exe>" --edition public|internal [--out <证据目录>] [--minutes 5]
 //   本机自测脚本本身可用 --from-source（不给 --exe，用本仓源码 + 开发用 Electron）。
 // 输出：证据目录下 report.json、若干截图；最后一行是 ≤3 KB 的 JSON 摘要（只有数字、是否和状态，不带路径和正文）。
 const fs = require('fs'), path = require('path'), os = require('os'), net = require('net');
@@ -25,6 +29,12 @@ if (!exe && arg('--pkg-dir')) {
   const pick = fs.readdirSync(dir).filter(n => /\.exe$/i.test(n) && !/uninstall|elevate|crashpad/i.test(n)).find(n => /hub/i.test(n));
   exe = pick ? path.join(dir, pick) : null;
 }
+const CLI = arg('--cli', 'new'), RECORD = !argv.includes('--no-record');
+const EDITION = arg('--edition');
+if (EDITION !== null && !['public', 'internal'].includes(EDITION)) throw Error('--edition 只认 public / internal');
+// 版别是从包里读的：不写明要测哪一版，装错包时判据会跟着包变，照样能过。
+if (exe && !EDITION) throw Error('测安装包必须写明 --edition public 或 --edition internal');
+if (exe && !RECORD) throw Error('--no-record 只供源码自测，测安装包必须真录屏');
 const MINUTES = Number(arg('--minutes', '5')) || 5;
 // 数据目录放用户目录下（同正式版 ~/.ai-hub-community 布局）：放 %TEMP%（属 AppData）时助理镜像按设计拒建、会议伴侣改走终端，是测试布局造成的假回落（2026-12-13 诊断）。
 const realHome0 = (() => { try { return os.userInfo().homedir; } catch { return os.homedir(); } })();
@@ -33,12 +43,12 @@ const root = fs.mkdtempSync(path.join(realHome0, '.hub-e2e-tmp', 'meeting-card-p
 const out = arg('--out') || path.join(root, 'out'), dataDir = path.join(root, 'data');
 const j = JSON.stringify, sleep = ms => new Promise(r => setTimeout(r, ms));
 const freePort = () => new Promise((resolve, reject) => { const s = net.createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
-const report = { startedAt: new Date().toISOString(), exeGiven: !!exe, checks: [], samples: [], procs: {}, timeline: [] };
+const report = { startedAt: new Date().toISOString(), exeGiven: !!exe, selfTestOnly: !exe, checks: [], samples: [], procs: {}, timeline: [] };
 const t0 = Date.now();
 const save = () => { try { fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'report.json'), j(report, null, 1)); } catch {} };
 const log = (msg, extra) => { const line = { s: Math.round((Date.now() - t0) / 1000), msg, ...(extra !== undefined ? { extra } : {}) }; report.timeline.push(line); console.log(j(line).slice(0, 400)); save(); };
 const check = (name, ok, detail) => { report.checks.push({ name, ok: !!ok, ...(detail !== undefined ? { detail } : {}) }); log((ok ? '通过 ' : '失败 ') + name, detail); return !!ok; };
-let hub, c;
+let hub, c, cli;
 // WeLink 登录副本（welink-home\\.welink-cli\\credentials.json）：只看在不在，不打开。以前留下的旧副本不动、不算本次失败，只报数。
 function welinkCopies() { const out = []; const scan = (dir, depth) => { if (depth > 8) return; let es = []; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of es) { const p = path.join(dir, e.name); if (e.isDirectory()) { if (!['node_modules', '.git'].includes(e.name)) scan(p, depth + 1); }
@@ -118,6 +128,9 @@ if (process.argv[2] === 'serve') {
   const standinCmd = path.join(root, 'codeagent.cmd');
   fs.writeFileSync(standinCmd, `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${process.execPath}" "${standin}" %*\r\n`);
   report.promptLog = promptLog;
+  // 公开版会议走终端：替身要像真 CLI 一样收粘贴、回答、认 --print。内部版的卡片会话照旧由上面的假 serve 应答。
+  cli = require('./helpers/meeting-cli-standin').makeMeetingCli(root, { mode: CLI, serve: standin,
+    replies: { minutes: '- [F{n}] 第 {n} 份材料：小区吞吐提升 18%（核对码 {code}） [事件 1]\n本轮小结：更新吞吐结论。', answer: '小区吞吐提升了 18%（核对码 {code}） [事件 1]。' } });
   const appArgs = exe ? { executablePath: exe, entryPath: path.dirname(exe), cwd: path.dirname(exe) } : {};
   const extraEnv = {
     USERPROFILE: home, HOME: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
@@ -126,7 +139,7 @@ if (process.argv[2] === 'serve') {
     AI_HUB_CODEAGENT_COMMAND: standinCmd, AI_HUB_CODEAGENT_CONFIG_DIR: path.join(root, 'codeagent'), CODEAGENT3_CONFIG_DIR: '',
     CODEX_HOME: path.join(root, 'codex'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'), AI_HUB_WORKSPACE_ROOT: path.join(root, 'workspaces'),
     AI_HUB_QUIET_UPDATE: '0', AI_HUB_UPDATE_STARTUP_DELAY_MS: String(24 * 3600 * 1000),
-    DEEPSEEK_API_KEY: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '', AI_HUB_API_GATEWAY_KEY: '' };
+    DEEPSEEK_API_KEY: '', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', OPENAI_API_KEY: '', AI_HUB_API_GATEWAY_KEY: '', ...cli.env };
   for (const name of ['CODEX', 'CLAUDE', 'KIMI', 'GEMINI']) extraEnv[`HUB_SESSION_SEARCH_${name}_ROOTS`] = path.join(root, 'empty');
   hub = await launchIsolatedHub({ dataDir, port: await freePort(), windowMode: 'hidden', label: 'meeting card pkg 328', ...appArgs, extraEnv });
   try { await require('./helpers/isolation-guard').guardIsolatedHub(hub, root); } catch (e) { log('隔离核对', String(e.message || e).slice(0, 200)); }
@@ -135,6 +148,10 @@ if (process.argv[2] === 'serve') {
   await until('!!document.getElementById("btn-company-meeting")', '会议入口', 120000);
   report.hubVersion = await c.eval(`require('../package.json').version`).catch(() => null);
   log('hubVersion', report.hubVersion);
+  const cardEdition = await c.eval(`require('../core/feature-agent-choice').DEFAULT_CARD_FEATURES.has('meeting')`);
+  report.edition = cardEdition ? 'internal' : 'public'; report.cli = CLI;
+  log('版别与 CLI 替身', { edition: report.edition, cli: CLI });
+  if (EDITION) check('测的是指定的版别', EDITION === report.edition, { want: EDITION, got: report.edition });
   await click('#btn-company-meeting'); await sleep(4000);
   // 包里确有会议第 1 期（328 撤出后可能重打包）：体检圆点是第 1 期界面才有的元素
   report.hasP1 = await c.eval(`!!document.querySelector('[data-m="health-dot"]')`).catch(() => false);
@@ -144,7 +161,8 @@ if (process.argv[2] === 'serve') {
 
   // ① 真录屏：会议页选画面来源、关掉系统声音和麦克风，点「开始」
   let id = null, viaUi = false;
-  try {
+  if (!RECORD) id = (await ipc('meeting-start', { title: '上行测量评审', audio: [] })).meeting.id;
+  else try {
     await until(`(document.querySelector('[data-m="source"]')?.options.length||0)>0`, '画面来源列表', 60000);
     report.sources = await c.eval(`document.querySelector('[data-m="source"]').options.length`);
     await c.eval(`(()=>{for(const k of ['system','mic']){const e=document.querySelector('[data-m="'+k+'"]');if(e&&e.checked){e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}));}}return true;})()`);
@@ -168,7 +186,8 @@ if (process.argv[2] === 'serve') {
     id = (list.find(m => ['recording', 'paused'].includes(m.state)) || {}).id || null;
     if (!id) await sleep(1500);
   }
-  check('会议页点「开始」真录屏进入会中', viaUi && !!id, { sources: report.sources || 0 });
+  if (RECORD) check('会议页点「开始」真录屏进入会中', viaUi && !!id, { sources: report.sources || 0 });
+  else uncovered('真录屏', '本机自测，没有录屏');
   if (!id) throw Error('没有录制中的会议');
   report.liveAt = Date.now();
   await shot('live-start');
@@ -192,29 +211,52 @@ if (process.argv[2] === 'serve') {
     save();
   }
   await shot('live-end');
-  // ② 现在整理 → 请求要送到卡片会话里的 CodeAgent（假 CLI 记下收到的提示）；纪要内容与提问答对要真模型，记「未覆盖」
-  const before = (await status(id)).meeting?.revision || 0;
-  const promptsBefore = prompts().length;
-  await ipc('meeting-control', { id, op: 'understand' }).catch(e => log('整理出错', String(e)));
-  let m = {}, tU = Date.now();
+  // ② 现在整理 → 内部版要送到卡片会话，公开版要打进终端会话。纪要写得对不对要真模型，两版都记「未覆盖」。
+  if (!RECORD) await c.eval(`(()=>{const h=document.querySelector('[data-m="history"]');h.value=${j(id)};h.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  const ansOf = x => (x?.answers || []).find(y => y.q === q) || {};
+  if (!cardEdition) for (const stop = Date.now() + 2 * 60000; Date.now() < stop; await sleep(2000)) if (['done', 'error'].includes(ansOf((await status(id)).meeting).state)) break;
+  await until(`(()=>{const b=document.querySelector('[data-act="understand"]');return !!b&&!b.disabled&&b.getBoundingClientRect().width>0})()`, '「现在整理」可点');
+  // 按钮能点了再取起点：等的时候自动整理可能刚出一版，不能算成这次点出来的。
+  const before = (await status(id)).meeting?.revision || 0, promptsBefore = prompts().length, tU = Date.now();
+  await click('[data-act="understand"]');
+  let m = {};
   for (const stop = Date.now() + 3 * 60000; Date.now() < stop;) {
     m = (await status(id)).meeting || m;
-    if (prompts().length > promptsBefore) { await sleep(5000); m = (await status(id)).meeting || m; break; }
+    if (cardEdition ? prompts().length > promptsBefore : (m.revision || 0) > before) { await sleep(5000); m = (await status(id)).meeting || m; break; }
     if (m.error) break; await sleep(3000);
   }
-  const got = prompts();
-  const ans = (m.answers || []).find(x => x.q === q) || {};
-  report.minutes = { revision: m.revision || 0, sec: Math.round((Date.now() - tU) / 1000), hasSummary: !!m.summary, error: m.error || '', promptsToCodeAgent: got.length, jobSession: !!(m.job?.sessionId || m.sessionId) };
-  check('点「现在整理」后卡片会话里的 CodeAgent 收到新提示（只认整理之后新增的）', got.length > promptsBefore, { prompts: got.length, before: promptsBefore, askState: ans.state || '' });
-  uncovered('出了纪要（版本号增加、有纪要正文）', '纪要要真模型按协议回执；假 CLI 不写回执', report.minutes);
-  uncovered('会中提问有答案且答对（18%）', '要真模型作答', { state: ans.state || '' });
+  const got = prompts(), ans = ansOf(m), sid = m.job?.sessionId || m.sessionId;
+  report.minutes = { revision: m.revision || 0, sec: Math.round((Date.now() - tU) / 1000), hasSummary: !!m.summary, error: m.error || '', promptsToCodeAgent: got.length, jobSession: !!sid };
+  if (cardEdition) {
+    check('点「现在整理」后卡片会话里的 CodeAgent 收到新提示（只认整理之后新增的）', got.length > promptsBefore, { prompts: got.length, before: promptsBefore, askState: ans.state || '' });
+    uncovered('出了纪要（版本号增加、有纪要正文）', '纪要要真模型按协议回执；内部版这里的假 serve 不写回执', report.minutes);
+    uncovered('会中提问有答案且答对（18%）', '要真模型作答', { state: ans.state || '' });
+  } else {
+    // 粘贴按行分段到达，同一会话拼起来看；只认点了之后收到的。
+    const typed = cli.input().filter(x => x.session === sid && x.at >= tU).map(x => x.s).join('');
+    const row = (await sess()).rows.find(r => r.id === sid) || {};
+    // 核对码每次回答现生成，提示和材料里都没有：页面上出现它，才说明显示的是这一次的回答，不是旧纪要或回显。
+    const seen = cli.seen(), asked = seen.filter(x => x.via === 'terminal' && x.session === sid && x.at >= tU && /更新纪要/.test(x.text));
+    const printed = seen.filter(x => x.via === 'print' && x.text.includes(q));
+    report.minutes.typedChars = typed.length;
+    check('公开版：点「现在整理」后终端会话收到整理请求（看终端原始输入）', /更新纪要/.test(typed) && /会议回执:/.test(typed) && /codeagent/.test(row.kind || '') && row.mode !== 'serve', { chars: typed.length, kind: row.kind, mode: row.mode || 'pty' });
+    check('公开版：出了新一版纪要、正文是这次的回答', (m.revision || 0) > before && asked.some(x => (m.summary || '').includes(x.code)), { before, answered: asked.length, ...report.minutes });
+    check('公开版：会中提问答上（18%）', ans.state === 'done' && /18%/.test(ans.answer || '') && printed.some(x => ans.answer.includes(x.code)), { state: ans.state || '', printed: printed.length, error: String(ans.error || '').slice(0, 120) });
+    if (CLI === 'no-menu') {
+      let picks = ''; try { picks = fs.readFileSync(path.join(dataDir, 'logs', 'codeagent-model.log'), 'utf8'); } catch {}
+      check('旧版 CLI：菜单确实没打开、走了回退', !!sid && cli.input().some(x => x.session === sid && x.s.includes('/model')) && picks.split('\n').some(x => x.includes('session=' + sid.slice(0, 8)) && /event=pick .*ok=false.*fallback=send-with-cli-model/.test(x)));
+    }
+    uncovered('纪要写得对不对', '要真模型；这里的回答是预设的');
+  }
   await shot('after-minutes');
   report.procs.end = tree(); log('结束前进程树', report.procs.end);
   report.sess.end = await sess();
   const laneIds = [m.sessionId, m.questionSessionId, m.job?.sessionId].filter(Boolean);
   report.lanes = laneIds.map(id2 => { const r = report.sess.end.rows.find(x => x.id === id2) || report.sess.mid?.rows.find(x => x.id === id2); return r ? { kind: r.kind, mode: r.mode, lane: r.lane, fb: r.fb, status: r.status, lite: r.lite, fa: r.fa, keys: r.keys, purpose: r.purpose } : { missing: true }; });
   const terminals = ['before', 'mid', 'end'].map(k => report.sess[k]?.terminal ?? null);
-  check('没有多出终端会话（Hub 会话表里 CodeAgent 终端会话数不增加）', terminals.every(n => n !== null) && Math.max(...terminals.slice(1)) <= terminals[0], { terminals, card: ['before', 'mid', 'end'].map(k => report.sess[k]?.card ?? null), lanes: report.lanes, procTerm: [report.procs.before, report.procs.mid, report.procs.end].map(p => p?.terminal ?? null) });
+  const cards = ['before', 'mid', 'end'].map(k => report.sess[k]?.card ?? null);
+  if (!cardEdition) check('公开版：会议会话都走终端，没有卡片会话', cards.every(n => n === 0) && terminals.at(-1) > 0, { terminals, card: cards });
+  else check('没有多出终端会话（Hub 会话表里 CodeAgent 终端会话数不增加）', terminals.every(n => n !== null) && Math.max(...terminals.slice(1)) <= terminals[0], { terminals, card: ['before', 'mid', 'end'].map(k => report.sess[k]?.card ?? null), lanes: report.lanes, procTerm: [report.procs.before, report.procs.mid, report.procs.end].map(p => p?.terminal ?? null) });
   try {
     const logs = path.join(dataDir, 'logs'); const hits = [];
     const re = /serve|回落|fallback|改用终端|改走终端|终端方式|assistant-card|镜像|selfcheck|deny/i;
@@ -230,7 +272,7 @@ if (process.argv[2] === 'serve') {
   await sleep(5000);
   const fin = (await status(id)).meeting || {};
   report.final = { state: fin.state, videoBytes: fin.recording?.full?.bytes || fin.recording?.bytes || 0, healthSummary: !!fin.health };
-  check('结束会议后录像落盘', fin.state === 'ended' && report.final.videoBytes > 0, report.final);
+  if (RECORD) check('结束会议后录像落盘', fin.state === 'ended' && report.final.videoBytes > 0, report.final);
   await shot('ended');
 }
 
@@ -256,7 +298,7 @@ main().catch(e => { report.error = String(e && e.stack || e).slice(0, 800); log(
     const ws = report.samples.map(s => s.wsMb).filter(x => typeof x === 'number');
     report.passed = !report.error && report.checks.length >= 6 && report.checks.every(x => x.ok) && closed; // 「未覆盖」项不计入
     save();
-    const summary = { passed: report.passed, uncovered: report.uncovered.map(x => x.name.slice(0, 24)), welinkCopies: report.welinkCopies, hub: report.hubVersion, error: report.error ? report.error.slice(0, 200) : '', checks: report.checks.map(x => [x.name.slice(0, 24), x.ok]),
+    const summary = { passed: report.passed, selfTestOnly: report.selfTestOnly, edition: report.edition, cli: report.cli, uncovered: report.uncovered.map(x => x.name.slice(0, 24)), welinkCopies: report.welinkCopies, hub: report.hubVersion, error: report.error ? report.error.slice(0, 200) : '', checks: report.checks.map(x => [x.name.slice(0, 24), x.ok]),
       cpuCores: cores.length ? { avg: +(cores.reduce((a, b) => a + b, 0) / cores.length).toFixed(2), max: Math.max(...cores) } : null,
       memMb: ws.length ? { first: ws[0], max: Math.max(...ws), last: ws[ws.length - 1] } : null,
       levels: [...new Set(report.samples.map(s => s.level))], startFail: report.startFail || null, recordOnly: !!report.recordOnly, procs: { before: report.procs.before && { ca: report.procs.before.codeagent, term: report.procs.before.terminal }, mid: report.procs.mid && { ca: report.procs.mid.codeagent, term: report.procs.mid.terminal }, end: report.procs.end && { ca: report.procs.end.codeagent, term: report.procs.end.terminal } },

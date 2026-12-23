@@ -60,54 +60,6 @@ function setup() {
   return { doc, body, tip, hover, advance, timers };
 }
 
-test('1100 双屏：本侧提示条出现就收起调高提示，收条后保留原文，另一侧不受影响', () => {
-  const { doc, body, tip, hover, advance } = setup();
-  doc.documentElement.clientWidth = 1100;
-  const { mountComposerSize } = require('../renderer/composer-size');
-  function pane(shown) {
-    const grip = new El('div'), strip = new El('div');
-    strip.hidden = !shown;
-    grip.addEventListener = () => {};
-    Object.defineProperty(grip,'title',{get(){ return this.getAttribute('title') || ''; },set(v){ this.setAttribute('title', v); }});
-    const create = doc.createElement;
-    doc.createElement = () => grip;
-    let sync = () => {}, disconnected = false;
-    const size = mountComposerSize({
-      document:doc, storage:{getItem:()=>null}, input:{},
-      host:{closest:()=>body,prepend:el=>body.appendChild(el),_resendStrip:{element:strip}},
-      window:{ResizeObserver:class {observe(){} disconnect(){}},MutationObserver:class {
-        constructor(fn){sync=fn;}
-        observe(el,opts){assert.equal(el,strip);assert.deepEqual(opts.attributeFilter,['hidden']);}
-        disconnect(){disconnected=true;}
-      }}
-    });
-    doc.createElement = create;
-    return {grip,set(visible){strip.hidden=!visible;sync()},close(){size.dispose();assert.ok(disconnected)}};
-  }
-  const right=pane(false), left=pane(true), g=right.grip;
-  // 实测 1100×900 右调高条弹出时覆盖“重发”和“查看后台”的中心。
-  g.rect={left:718,top:567.2,right:1080,bottom:576.2,width:362,height:9};
-  g.dataset.tipSide=g.getAttribute('data-tip-side');
-  tip.element.rect={width:171.6,height:31.8};
-  const pos=placement(g.rect,tip.element.rect,{width:1100,height:900},g.dataset.tipSide);
-  for(const x of [1018,1006]) assert.ok(x>=pos.x&&x<pos.x+171.6&&550>=pos.y&&550<pos.y+31.8);
-  const original=g.title;
-  hover(g);assert.equal(tip.anchor,g);assert.equal(tip.element.hidden,false);
-  assert.equal(g.getAttribute('data-hub-tip'),original);
-  left.set(true);assert.equal(tip.anchor,g);
-  right.set(true);
-  assert.equal(tip.element.hidden,true,'左、右本侧提示条不得被已弹出的调高提示挡住');
-  for(const h of [left.grip,g]) {
-    hover(h);advance(500);assert.equal(tip.anchor,null);assert.equal(h.title,'');
-    assert.equal(h.hasAttribute('data-hub-tip'),false);
-  }
-  right.set(false);assert.equal(g.title,'','指针仍在时不能触发原生提示');
-  hover(g);assert.equal(tip.anchor,g);assert.equal(tip.element.textContent,original);
-  tip.hide();assert.equal(g.title,original);
-  right.set(true);right.set(false);hover(g);assert.equal(tip.element.textContent,original);
-  right.close();left.close();
-});
-
 test('锚点（权限确认条）在卡片显示期间被移除：0.5 秒内收起，计时器随之停掉', () => {
   const { body, tip, hover, advance, timers } = setup();
   const strip = body.appendChild(new El('span'));
@@ -150,6 +102,47 @@ test('超长文字：卡片样式限高可滚动；四边都放不下时留在�
   assert.equal(low.y, 64 + 10);
   // 放得下时行为不变（没有 maxHeight）
   assert.equal(placement(anchor, { width: 300, height: 100 }, view).maxHeight, undefined);
+});
+
+test('接不接鼠标：纯文字、不带按钮的卡片不接；带按钮的、超高要滚动的接，换回纯文字又不接', () => {
+  const css = require('fs').readFileSync(require('path').join(__dirname, '..', 'renderer', 'styles', 'hub-tooltip.css'), 'utf8');
+  assert.match(css, /\.hub-tip \{[^}]*pointer-events: none/);
+  assert.match(css, /\.hub-tip\.takes-mouse \{ pointer-events: auto; \}/);
+  const { body, tip, hover, advance } = setup();
+  const card = tip.element, takes = () => card.classList.contains('takes-mouse');
+  card.clientHeight = 100; card.scrollHeight = 100;
+  card.querySelector = () => { const find = n => n.tagName === 'BUTTON' ? n : n.children.map(find).find(Boolean); return card.children.map(find).find(Boolean) || null; };
+  const add = (text, kind) => { const el = body.appendChild(new El('span')); el.setAttribute('title', text); el.matches = s => s === kind; return el; };
+  tip.registerRich('.with-button', () => { const d = new El('div'); d.appendChild(new El('button')); return d; });
+  tip.registerRich('.no-button', () => new El('div'));
+  const show = el => { tip.hide(); hover(el); assert.equal(card.hidden, false); return takes(); };
+  const plain = add('拖动调整高度');
+  assert.equal(show(plain), false, '单行文字');
+  assert.equal(show(add('标题\n状态：运行中')), false, '多行文字');
+  assert.equal(show(add('x', '.no-button')), false, '自定义内容但没有按钮');
+  assert.equal(show(add('x', '.with-button')), true, '带按钮');
+  assert.equal(show(plain), false, '换回纯文字');
+  card.scrollHeight = 600;
+  assert.equal(show(plain), true, '超高要滚动');
+  // 箭头（按 data-side 画在卡片外侧）会撑大可滚动高度：量的时候不能带着上一次的箭头。
+  Object.defineProperty(card, 'scrollHeight', { configurable: true, get: () => (card.dataset.side ? 106 : 100) });
+  assert.ok(card.dataset.side);
+  assert.equal(show(plain), false, '短提示不因上次的箭头被当成超高');
+  Object.defineProperty(card, 'scrollHeight', { configurable: true, writable: true, value: 100 });
+  card.scrollHeight = 100;
+  assert.equal(show(plain), false);
+  advance(0);
+});
+
+test('要接鼠标的卡片：放得下的几边里选盖住按钮最少的一边；一样多时照原来的顺序', () => {
+  const view = { width: 1440, height: 900 }, anchor = { left: 600, right: 640, top: 440, bottom: 464, width: 40, height: 24 }, size = { width: 300, height: 200 };
+  const button = (left, top) => ({ left, right: left + 60, top, bottom: top + 28 });
+  assert.equal(placement(anchor, size, view).side, 'bottom');
+  assert.equal(placement(anchor, size, view, '', [button(600, 500)]).side, 'top');
+  assert.equal(placement(anchor, size, view, '', [button(600, 500), button(600, 300)]).side, 'left');
+  assert.equal(placement(anchor, size, view, '', [button(600, 500), button(600, 300), button(700, 445), button(400, 445)]).side, 'bottom');
+  assert.equal(placement(anchor, size, view, '', [button(600, 500), button(670, 520), button(600, 300), button(600, 350), button(700, 445), button(700, 500), button(400, 445)]).side, 'left', '都会盖住：选盖得最少的');
+  assert.deepEqual(placement(anchor, size, view, '', [button(20, 20)]), placement(anchor, size, view), '不相干的按钮不影响位置');
 });
 
 test('clipTip：最多 8 行、约 200 字，超出用「…」收尾；短文字原样', () => {

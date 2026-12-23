@@ -9,7 +9,7 @@ const { AgcInstaller } = require('../core/skill-plaza/agentcenter-cloud');
 
 test('官方命令行走 cli add，扩展走 extension add，都不再用按清单安装的 install', () => {
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'cli', id: 'wiki-cli', client: 'claudecode' }), ['cli', 'add', 'wiki-cli']);
-  assert.deepEqual(scenes.buildAgcArgs({ kind: 'extension', id: 'weq-aidk', client: 'codeAgent' }), ['extension', 'add', 'weq-aidk', '--client', 'codeAgent', '-g', '-f']);
+  assert.deepEqual(scenes.buildAgcArgs({ kind: 'extension', id: 'weq-aidk', client: 'cac' }), ['extension', 'add', 'weq-aidk', '--client', 'cac', '-g', '-f']);
   // 技能、连接器不变
   assert.deepEqual(scenes.buildAgcArgs({ kind: 'skill', id: 'mr-reviewer', client: 'claudecode' }), ['skill', 'add', 'mr-reviewer', '--client', 'claudecode', '-g', '-f']);
 });

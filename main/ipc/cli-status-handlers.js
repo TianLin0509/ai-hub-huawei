@@ -27,6 +27,7 @@ function registerCliStatusIpc(ipcMain, deps) {
   });
 
   ipcMain.handle('cli-ready-status', (_e, sessionId) => {
+    if (Array.isArray(sessionId)) return sessionId.map(id => isCliReady(id, deps));
     return isCliReady(sessionId, deps);
   });
 }

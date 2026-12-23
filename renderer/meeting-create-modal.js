@@ -280,6 +280,7 @@ function _normalizeSlotSpec(spec = {}) {
     followDefault,
     model: tuning.model,
     effort: tuning.effort,
+    ...(sameRuntime && spec.effortExplicit === true && tuning.effortExplicit === true ? { effortExplicit: true } : {}),
     // 群聊 Claude 成员没显式选 MCP 时主进程按 full 启动（「None」只在显式选择时生效）：界面如实显示 full。
     mcpProfile: kind === 'claude' && tuning.mcpProfile === 'none' && !(sameRuntime && spec.mcpProfileExplicit === true) ? 'full' : tuning.mcpProfile,
     ...(sameRuntime && spec.mcpProfileExplicit === true ? { mcpProfileExplicit: true } : {}),
@@ -1227,6 +1228,8 @@ async function _onCreate() {
         // 详细配置：没改过就不带，成员创建参数与改版前一致。
         ...(detail ? { detail } : {}),
         ...(spec.mcpProfileExplicit ? { mcpProfileExplicit: true } : {}),
+        // 手动选过思考强度的标记随档位交给主进程，之后打开「详细配置」才显示实际在跑的档位（#2990）。
+        ...require('./member-detail-modal').editEffortFlags(spec),
       };
     });
     if (!slots.length) throw new Error('请至少保留一个群聊成员');
@@ -1533,6 +1536,7 @@ async function _addMemberWithDetail(meetingId, kind) {
   if (spec.kind === 'deepseek-claude' || (spec.kind === 'deepseek-acp' && spec.deepseekRoute)) opts.deepseekRoute = spec.deepseekRoute;
   if (spec.detail) opts.detail = spec.detail;
   if (spec.mcpProfileExplicit) opts.mcpProfileExplicit = true;
+  Object.assign(opts, require('./member-detail-modal').editEffortFlags(spec));
   return ipcRenderer.invoke('add-meeting-sub', { meetingId, kind: spec.kind, opts });
 }
 // editMember：读该成员当前规格，保存后提示「重启该成员后生效」并给「立即重启」。
@@ -1571,7 +1575,9 @@ async function _editMemberDetail(meeting, index) {
     .filter(key => typeof lineSource[key] === 'string' && lineSource[key]).map(key => [key, lineSource[key]]));
   if (line?.companyUpstream === 'gateway' && !current.companyGatewayId) current.companyGatewayId = line.companyGatewayId || 'default';
   const merged = { ...raw, ...current, kind, ...(Object.keys(detail).length ? { detail } : { detail: undefined }) };
-  const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model }), ...(line && Object.keys(line).length ? { sessionLine: line } : {}) };
+  const hasLine = !!(line && Object.keys(line).length);
+  const spec = { ..._normalizeSlotSpec({ ...merged, followDefault: !merged.model, ...(hasLine ? { sessionLine: line } : {}),
+    ...require('./member-detail-modal').editEffortFlags(raw) }), ...(hasLine ? { sessionLine: line } : {}) };
   const sw = meeting.serialWorkflow || null;
   let automated = !!meeting.orchestration?.enabled || meeting.mode === 'dev' || meeting.scene === 'dev'
     || !!(sw && (sw.enabled === true || sw.loop?.enabled === true || sw.fileFlowVersion === 2 || sw.deliveryVersion === 1 || sw.conversationVersion === 1));

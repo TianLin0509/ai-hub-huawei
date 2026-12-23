@@ -63,6 +63,14 @@ test('窗口没显示、没有下一帧时，最后一次变化也补量到', ()
   t.title.width = 300; t.textChanged(t.title); assert.equal(t.path.textContent, short); t.tick(); // 只有定时器在走，不出帧
   assert.ok(t.path.textContent.length < short.length, '标题变长，路径接着让');
 });
+test('量宽时抛错一次：下一帧照常放行，之后的变化接着量', () => {
+  const t = rig({ room: 760, full: LONG, titleWidth: 220 }); t.flush(); const short = t.path.textContent, q = t.title;
+  Object.defineProperty(q, 'scrollWidth', { configurable: true, get() { throw new Error('量宽失败'); } });
+  assert.throws(() => t.textChanged(q), /量宽失败/); delete q.scrollWidth;
+  Object.defineProperty(q, 'scrollWidth', { configurable: true, get() { return this.width; } });
+  t.flush(); t.path.textContent = LONG; t.textChanged(q); assert.equal(t.path.textContent, short);
+  t.flush(); q.width = 300; t.textChanged(q); t.flush(); assert.ok(t.path.textContent.length < short.length, '没有卡住');
+});
 test('搜索收成图标还差一点：先收版本号，路径和标题都不动', () => {
   const t = rig({ room: LONG.length * 7 + 220 + 44, full: LONG, titleWidth: 230, version: 50 }); t.flush();
   assert.ok(t.cls.has('tb-no-version')); assert.equal(t.path.textContent, LONG); assert.ok(!t.cls.has('tb-title-cut'));
@@ -71,7 +79,7 @@ test('搜索收成图标还差一点：先收版本号，路径和标题都不�
 // 和定稿图、395 对照后的三处样式（2026-12-23）。
 test('样式：窄窗写全「w3 已登录」；提示条两侧不露终端深色底；分屏最窄时 Agent 标签不带图标', () => {
   const css = n => fs.readFileSync(path.join(__dirname, '../renderer/styles/' + n), 'utf8'), w3 = css('w3-login.css');
-  assert.doesNotMatch(w3, /^\s*\.w3-pill \.w3-pill-text/m); assert.match(w3, /:root:not\(\[data-hw-shell\]\) \.w3-pill \.w3-pill-text \{ display: none; \}/);
+  assert.doesNotMatch(w3, /^\s*\.w3-pill \.w3-pill-text/m); assert.match(w3, /:root:not\(\[data-hw-shell\]\) \.w3-pill :is\(\.w3-pill-car, \.w3-pill-text\) \{ display: none; \}/);
   assert.match(css('composer.css'), /composer-resend-strip:not\(\[hidden\]\)\) > \.terminal-container \{ opacity: 0; \}/);
   assert.match(css('quick-launch-toolbar.css'), /\.composer\[data-fit='3'\] \.composer-agent-tag \.ai-logo \{ display: none; \}/);
 });

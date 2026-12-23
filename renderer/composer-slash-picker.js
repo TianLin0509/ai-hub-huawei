@@ -160,7 +160,7 @@ function mountSlashPicker({ document, window, input, anchor, sessionId, getSessi
         + (item.source && item.source !== '内置' ? '<span class="hub-slash-tag">' + esc(item.source) + '</span>' : '') + '</span></div>';
     });
     if (!choices.length) html = '<div class="hub-slash-empty">' + (loading && !catalog ? '正在读取命令与技能…'
-      : error ? esc(error) : query ? `没有匹配「${esc(query)}」的命令或技能 · 按 Enter 原样发送` : '没有可列出的命令或技能') + '</div>';
+      : error ? esc(error) : query ? `没有匹配「${esc(query)}」的命令或技能 · 按 ${require('./composer-enter-key').sendKeyName(globalThis.localStorage)} 原样发送` : '没有可列出的命令或技能') + '</div>';
     list.innerHTML = html;
     // 命令列按本次列表里最长的命令统一定宽（110–220px，中日韩字符按两格算），每行说明从同一条竖线开始，参数提示放在说明前面。
     const cells = text => [...String(text || '')].reduce((n, ch) => n + (ch.codePointAt(0) >= 0x2e80 ? 2 : 1), 0);
@@ -205,6 +205,8 @@ function mountSlashPicker({ document, window, input, anchor, sessionId, getSessi
     if (!opened || composing || event.isComposing || event.keyCode === 229) return false;
     // 光标可能已被 Home、鼠标点击挪出命令词：先按当前光标重验，不在命令词里就关掉、按键照常处理。
     if (!slashQuery(readText(), caretOffset(), { composing })) { close(); return false; }
+    // Ctrl+Enter 一律是发送（两种回车键设置下都是）：收起选择框，按键交给输入框。
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { close(); return false; }
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     if (event.key === 'Escape') close();
     else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && plain && !event.shiftKey) {

@@ -1156,12 +1156,20 @@
               <input type="text" id="cfg-work-file-root" spellcheck="false" style="flex:1;min-width:0">
               <button type="button" class="config-test-btn" id="cfg-work-file-root-pick">选择…</button>
             </div>
+            <div id="cfg-tool-move" hidden>
+              <label><input type="checkbox" id="cfg-move-installed-tools"> 把已装的工具也搬过去</label>
+              <select id="cfg-move-drive" hidden aria-label="选择本机固定盘"></select>
+              <p class="config-reading-note" id="cfg-move-detail" role="status" style="white-space:pre-line" hidden></p>
+              <label id="cfg-move-defer-label" hidden><input type="checkbox" id="cfg-move-defer"> 正在用的工具下次启动时再搬</label>
+              <button type="button" class="config-test-btn" id="cfg-move-cancel" hidden>取消搬迁</button>
+              <button type="button" class="config-test-btn" id="cfg-move-resume" hidden>继续搬迁</button>
+            </div>
             <p class="config-reading-note">保存后重启 Hub 生效：新建的工作目录、会话搜索索引、聊天记录、新粘贴的图片和之后一键安装的命令行工具都放到这里；已有内容留在原处，可手动移动，已装的命令行工具照常可用。这个盘不在时自动回到原位置。各 AI 工具的账号目录不随之移动。单独指定的会话和会议室目录仍按原设置。</p>
             <div style="display:flex;gap:6px;align-items:center">
               <select id="cfg-work-file-original" aria-label="原目录" style="flex:1;min-width:0"></select>
               <button type="button" class="config-test-btn" id="cfg-work-file-open-original">打开原目录</button>
             </div>
-            <p class="config-reading-note">保存并重启后，新增文件使用新位置，已有文件留在原处。</p>
+            <p class="config-reading-note">勾选搬迁后，仅移动 Hub 安装的工具。账号、登录信息和已有聊天记录留在原处。</p>
             <p class="config-reading-note" id="cfg-work-file-root-status" role="status"></p>
           </div>
           <div class="config-field"><label for="cfg-operations-restore-root">Checkpoint 恢复目录 <span class="config-label-hint">（可选）</span></label><input type="text" id="cfg-operations-restore-root" placeholder="C:\Workspace\Worktrees" spellcheck="false"></div>

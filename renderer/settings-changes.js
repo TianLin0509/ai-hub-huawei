@@ -12,6 +12,8 @@ const fields = new Map([
   ['card-selection-ask', 'cardSelectionAsk', '卡片选中文字后浮出问一下'],
   ['workspace-root', 'defaultWorkspaceRoot', '新建会话默认工作目录'],
   ['work-file-root', 'workFileRoot', 'Hub 工作文件根目录'],
+  ['move-installed-tools', null, '把已装的工具也搬过去'],
+  ['move-defer', null, '正在用的工具下次启动时再搬'],
   ['team-auto-approve', 'teamAutoApproveLeads', '负责人组队自动批准'],
   ['notification-enabled', null, '当前会话通知'],
   ['notification-include-preview', 'notificationIncludePreview', '附带回答与成果快递'],
@@ -58,7 +60,8 @@ function createDraft(document) {
     baseline.clear();
     for (const id of fields.keys()) {
       const el = document.getElementById(id);
-      if (!el || el.disabled) continue;
+      // 计划进行中复选框暂时锁定；仍记住未勾选基线，取消/搬完后可在本页重新选择。
+      if (!el || (el.disabled && id !== 'cfg-move-installed-tools')) continue;
       baseline.set(id, valueOf(el));
       if (changed.has(id)) writeValue(el, changed.get(id));
     }

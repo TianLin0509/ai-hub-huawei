@@ -42,7 +42,7 @@ if (argv[0] === 'cleanup-child') {
 if (argv[0] !== 'serve') { console.error('only serve'); process.exit(2); }
 const opts = {};
 for (let i = 1; i < argv.length; i += 2) {
-  if (argv[i] === '--settings' && process.env.SERVE_FAKE_ROOM_LOG) continue;
+  if (argv[i] === '--settings' && (process.env.SERVE_FAKE_ROOM_LOG || process.env.SERVE_FAKE_REPLY_FILE)) continue;
   if (!['--host', '--port', '--token', '--config-dir'].includes(argv[i])) { console.error(`Unknown serve option: ${argv[i]}`); process.exit(2); }
   opts[argv[i].slice(2)] = argv[i + 1];
 }
@@ -215,7 +215,7 @@ function scriptedSessions(opts = {}) {
     }
     // 会议预热和整理都带本轮回执。整理提示本身含「不改文件」，须先于改文件用例匹配。
     const receipt = process.env.SERVE_FAKE_MEETING_FILE && text.match(/\[会议回执:[\da-f-]+\]/i)?.[0];
-    if (!receipt && text.includes('改文件')) {
+    if (!receipt && text.includes('改文件') && !(process.env.SERVE_FAKE_REPLY_FILE && text.includes('长回答验收'))) {
       // 思考分片与回答用量（形状照真机：assistant 的 message.updated 带 tokens{input,output,reasoning,cache{read,write}}），卡片统计行用。
       later(sid, 60, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '先读代码，' }));
       later(sid, 260, () => emit(sid, 'message.part.delta', { messageID: m, partID: m + '_r', field: 'thinking', delta: '再改 a 的值。' }));

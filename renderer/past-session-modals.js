@@ -170,7 +170,7 @@ function createPastSessionModals({
       const row = document.createElement('div');
       row.className = 'modal-row';
       const mtimeStr = it.mtime ? formatBeijingDateTime(it.mtime) : '';
-      const preview = it.firstUserMessage || providerText().noPrompt;
+      const preview = it.customTitle || it.firstUserMessage || providerText().noPrompt;
       const modelShort = (it.model || '').replace(/^claude-/, '').replace(/-\d+$/, '');
       row.innerHTML = `
         <div class="modal-row-main">
@@ -272,7 +272,7 @@ function createPastSessionModals({
     const q = resumeFilterEl.value.trim().toLowerCase();
     if (!q) { renderResumeList(resumeItems); return; }
     const filtered = resumeItems.filter(it => {
-      const hay = ((it.firstUserMessage || '') + ' ' + (it.cwd || '') + ' ' + (it.model || '') + ' ' + (it.sessionId || '')).toLowerCase();
+      const hay = ((it.customTitle || '') + ' ' + (it.firstUserMessage || '') + ' ' + (it.cwd || '') + ' ' + (it.model || '') + ' ' + (it.sessionId || '')).toLowerCase();
       return hay.includes(q);
     });
     renderResumeList(filtered);

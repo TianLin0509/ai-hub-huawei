@@ -1356,6 +1356,12 @@ function registerConfigIpc(ipcMain, deps) {
   });
 
   ipcMain.handle('save-hub-config', (_e, newConfig) => {
+    if (newConfig && Object.hasOwn(newConfig, 'moveInstalledTools')) {
+      return require('./tool-move-handlers').saveWithMove(deps.toolMove?.(), newConfig, persistConfig);
+    }
+    return persistConfig(newConfig);
+  });
+  function persistConfig(newConfig) {
     let existing;
     try {
       // ENOENT = 配置文件还不存在（首次运行），当成空配置继续保存。
@@ -1418,7 +1424,7 @@ function registerConfigIpc(ipcMain, deps) {
       });
     }
     return workFileRootNote ? { success: true, workFileRootNote } : { success: true };
-  });
+  }
 
   ipcMain.handle('check-config-missing', () => {
     return checkMissingConfig();

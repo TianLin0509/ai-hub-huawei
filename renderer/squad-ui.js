@@ -2,9 +2,11 @@
 // 群聊「小队模式」界面（2026-11-19）：顶栏按钮 + 设置弹层 + 输入框上方的进度条。
 // 状态以主进程 squad:view / squad:changed 为准；这里只缓存和渲染。
 const { ipcRenderer } = require('electron');
+const { isDeepStrictEqual } = require('node:util');
 
 const views = new Map();           // meetingId → view
 const listeners = new Set();
+const loads = new Map();
 const PLACEHOLDER = '小队模式：你只和负责人说话，负责人拆任务派给成员，成员做完自动交回；开头写 @成员 可单独找他';
 const STEP_LABEL = { waiting: '待开始', running: '进行中', done: '已交回', failed: '未完成', stopped: '已停止', partial: '已交回部分结果' };
 const MEMBER_MINUTES = [30, 60, 120];
@@ -15,15 +17,24 @@ function esc(value) {
 function onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function store(view) {
   if (!view || !view.meetingId) return;
+  // A push or a successful save takes precedence over any older read, even
+  // when the pushed value happens to equal the last displayed value.
+  loads.delete(view.meetingId);
+  const prev = views.get(view.meetingId);
+  if (prev && ['config', 'members', 'leaderLabel', 'run'].every(key => isDeepStrictEqual(prev[key], view[key]))) return;
   views.set(view.meetingId, view);
   for (const fn of listeners) { try { fn(view.meetingId, view); } catch (error) { console.warn('[squad] listener failed:', error.message); } }
 }
 ipcRenderer.on('squad:changed', (_e, view) => store(view));
 
-async function load(meetingId) {
-  const result = await ipcRenderer.invoke('squad:view', { meetingId });
-  if (result && result.ok) store(result);
-  return views.get(meetingId) || null;
+function load(meetingId) {
+  if (loads.has(meetingId)) return loads.get(meetingId);
+  const task = ipcRenderer.invoke('squad:view', { meetingId }).then(result => {
+    if (result?.ok && loads.get(meetingId) === task) store(result);
+    return views.get(meetingId) || null;
+  }).finally(() => { if (loads.get(meetingId) === task) loads.delete(meetingId); });
+  loads.set(meetingId, task);
+  return task;
 }
 function view(meeting) { return meeting ? views.get(meeting.id) || null : null; }
 // 开了工作流 / 负责人编排的群不显示小队（两种派工规则互斥，主进程同样拒绝）。

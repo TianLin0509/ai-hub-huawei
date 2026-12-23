@@ -266,7 +266,8 @@ function listClaudeDescriptors(roots, maps, diagnostics = [], codeagentRoots = [
           filePath, root, provider, nativeSessionId: sid, hubSession,
           fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0, size: stat.size,
         };
-        descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalizePath(filePath))}:${metadataSignature(hubSession)}` + PROJECTION_SUFFIX;
+        descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalizePath(filePath))}:${metadataSignature(hubSession)}`
+          + (provider === 'codeagent' ? ':title-v1' : '') + PROJECTION_SUFFIX; // title-v1：补收 /rename 的名字，只让 CodeAgent 的记录重建一次索引
         const list = groups.get(descriptor.key) || [];
         list.push(descriptor);
         groups.set(descriptor.key, list);
@@ -584,7 +585,7 @@ function addExplicitTranscriptDescriptors(descriptors, maps, diagnostics = []) {
       fileSignature: statSignature(stat), mtime: stat.mtimeMs || 0, size: stat.size,
       ...(type === 'codex' ? { codexMeta } : {}),
     };
-    descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalized)}:${metadataSignature(session)}${type === 'codex' ? `:semantic-v${CODEX_SEARCH_PROJECTION_VERSION}` : ''}` + PROJECTION_SUFFIX;
+    descriptor.signature = `${descriptor.fileSignature}:${shortHash(normalized)}:${metadataSignature(session)}${type === 'codex' ? `:semantic-v${CODEX_SEARCH_PROJECTION_VERSION}` : ''}${provider === 'codeagent' ? ':title-v1' : ''}` + PROJECTION_SUFFIX;
     if (type === 'claude') attachAncestorTranscripts(descriptor, diagnostics);
     descriptors.push(descriptor);
     knownPaths.add(normalized);
@@ -654,7 +655,7 @@ function sessionRecordFromDescriptor(descriptor, turns, extra = {}) {
     const cleaned = searchableUserText(turn.text);
     if (cleaned) { firstUserText = cleaned; break; }
   }
-  const title = (hub && hub.title) || deriveTitle(firstUserText, extra.slug || providerLabel(descriptor.provider));
+  const title = (hub && hub.title) || extra.customTitle || deriveTitle(firstUserText, extra.slug || providerLabel(descriptor.provider));
   const newestTurnAt = (turns || []).reduce((max, turn) => Math.max(max, Number(turn && (turn.tsEnd || turn.ts)) || 0), 0);
   return {
     key: descriptor.key,
@@ -886,8 +887,11 @@ function parseClaudeDescriptor(descriptor, options = {}) {
   const turns = prependAncestorTurns(ancestorTurns, parseClaudeTranscriptEntries(entries));
   // 没有 Hub 会话的记录也要知道原来的工作目录：从搜索结果恢复时 CLI 只在该目录的项目桶里找得到这段对话。
   const cwdEntry = entries.find(entry => entry && typeof entry.cwd === 'string' && entry.cwd);
-  const session = sessionRecordFromDescriptor(descriptor, turns, { cwd: cwdEntry ? cwdEntry.cwd : null });
-  const docs = docsFromTurns(turns, session.title, descriptor.provider);
+  const customTitle = String(entries.filter(entry => entry?.type === 'custom-title').at(-1)?.customTitle || '').trim();
+  const session = sessionRecordFromDescriptor(descriptor, turns, { cwd: cwdEntry ? cwdEntry.cwd : null, customTitle });
+  // Hub 里另有名字时两个名字都能搜到。
+  if (customTitle && customTitle !== session.title) session.searchTitle = `${session.title} · ${customTitle}`; // 入库时标题那条用它（session-search-sqlite-index.js）
+  const docs = docsFromTurns(turns, session.searchTitle || session.title, descriptor.provider);
   if (docs[0]) docs[0].timestamp = session.updatedAt;
   // 只按明确的无头入口标记过滤；无标记的 CodeAgent 记录照常保留，Hub 绑定会话不受影响。
   const scripted = !descriptor.hubSession && entries.find(entry => typeof entry?.entrypoint === 'string')?.entrypoint === 'sdk-cli';

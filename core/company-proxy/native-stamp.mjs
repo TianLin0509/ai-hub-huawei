@@ -27,7 +27,7 @@ import { mkdir, writeFile, rename, rm, lstat, open } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, sep } from 'node:path';
 import { homedir, userInfo } from 'node:os';
 import { randomBytes } from 'node:crypto';
-import { retainNativeRuntime } from './native-signer.mjs';
+import { retainNativeRuntime, describeNativeRuntimeMiss } from './native-signer.mjs';
 import { restoreInheritedProxyEnv } from './inherited-proxy-env.mjs';
 
 export const STAMP_LOG = 'codeagent_signer.log';
@@ -553,6 +553,10 @@ async function probeNativeStampOnce({ cliExe, configDir, expectedVersion, workRo
       report.nativeRuntimeRetained = true;
     }
     catch { ok = false; report.nativeRuntimeRetained = false; report.error = 'SIGNER_NATIVE_FILES_MISSING'; }
+  }
+  // 找不到签名运行库：记下实际看到的目录名和文件名（只有名字），失败提示据此说清是换了位置、换了文件名，还是只是时机不对（#3061）。
+  if (report.error === 'SIGNER_NATIVE_FILES_MISSING') {
+    try { report.nativeMiss = await describeNativeRuntimeMiss({ codeagentDir: installRootOf(cliExe), tempDir: temp }); } catch { /* 只影响提示 */ }
   }
   // A signer log can arrive after this poll already observed a missing protocol.
   // Refresh the owned retry protocol before falling back to killing its host tree.

@@ -1,5 +1,5 @@
 'use strict';
-const { checkTarget, skillEntry } = require('./target-check');
+const { checkTarget, checkMcp, snapshotMcp, skillEntry } = require('./target-check');
 // 超级技能广场 · 第三层「全公司官方市场按需下潜」（2026-12-09）：
 //   1. 目录：借 w3 登录中心的临时无头页面（main/w3-login-center.js withPage）打开官方市场，在同源页面里调只读查询接口
 //      （全站统计 / 技能查询 / MCP 查询），只取名字、发布方、真实下载量和一句说明；结果按场景缓存到数据目录，断网时回退缓存与精选。
@@ -634,12 +634,20 @@ class AgcInstaller {
       const label = c.target === 'claude' ? 'Claude Code' : 'CodeAgent';
       task?.begin(kind === 'cli' ? '正在下载并安装命令行工具' : '正在为 ' + label + ' 下载并写入配置', kind === 'cli' ? 300 : 60);
       const args = scenes.buildAgcArgs({ kind, id, client: c.client });
+      // 连接器：装前记下各位置 mcpServers 的键和指纹（只在内存），装后只认这次新增或变化的、或原本就有的同名条目（#3076/#3057）
+      const mcpBefore = kind === 'mcp' && this.homeDir ? snapshotMcp(this.fs, this.homeDir, present.find(t => t.id === c.target)) : null;
       const r = kind === 'cli' && cliRun ? cliRun : await this.runRetry(agc, args, { env: this.childEnv(), onAuthWait, isCancelled: () => !!task?.cancelled, timeoutMs: kind === 'cli' ? AGC_CLI_TIMEOUT_MS : AGC_TIMEOUT_MS, ...(AGC_STDIN[kind] ? { input: AGC_STDIN[kind] } : {}) });
       if (kind === 'cli') cliRun = r;
       if (r.code === 0) {
         task?.progress('正在核对 ' + label + ' 安装结果', 5);
         if (this.homeDir) {
-          const reason = checkTarget(this.fs, this.homeDir, present.find(t => t.id === c.target), kind, id);
+          let reason;
+          if (kind === 'mcp') {
+            const checked = checkMcp(this.fs, this.homeDir, present.find(t => t.id === c.target), id, mcpBefore);
+            reason = checked.reason;
+            // 只记结构（查了哪几处、文件在不在、条目数变化、新增条目的字段名、是否自定义目录），不记键值、地址、参数、路径
+            if (reason) this.log('连接器自检没通过 ' + JSON.stringify(checked.log));
+          } else reason = checkTarget(this.fs, this.homeDir, present.find(t => t.id === c.target), kind, id);
           if (reason) { skipped.push({ target: c.target, reason }); continue; }
         }
         if (c.target === 'claude') claudeOk = true;

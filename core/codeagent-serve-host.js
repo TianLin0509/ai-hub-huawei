@@ -394,4 +394,4 @@ function shutdownHosts() {
   return running.length + pending.length;
 }
 
-module.exports = { ServeHost, acquireHost, sharedHostKey, acquireMemberHost, acquireMirrorHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS };
+module.exports = { ServeHost, acquireHost, sharedHostKey, acquireMemberHost, acquireMirrorHost, runningHost, livePids, listHosts, hostKey, shutdownHosts, setLifecycleLog, IDLE_CLOSE_MS, leftHostTokens: () => [...leftTokens] };

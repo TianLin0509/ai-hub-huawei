@@ -14,6 +14,8 @@ function section21(file) {
 }
 
 for (const file of ['manual-member.md', 'manual-public.md']) {
+  // 公开版不带成员版说明书；公开版那份必须在。
+  if (file === 'manual-member.md' && !fs.existsSync(path.join(__dirname, '../core/help-ask', file))) continue;
   test(`#1280 ${file} 2.1 节写明左侧导航怎么自定义`, () => {
     const s = section21(file);
     assert.match(s, /长按/);

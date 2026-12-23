@@ -541,11 +541,13 @@ function state(dataDir, options) {
 function modeRow(dataDir, id) {
   try {
     const runtime = require('./feature-runtime');
-    const values = runtime.userModesOf(id);
+    // 建会话时不会切到卡片的功能（见 DEFAULT_CARD_FEATURES）不列「卡片」，说明里也不写：选了仍是终端。以前存过的照列，免得下拉空着。
+    const current = routes.featureMode(dataDir, id) || '', noCard = !DEFAULT_CARD_FEATURES.has(id);
+    const values = runtime.userModesOf(id).filter(v => v !== 'card' || !noCard || current === 'card');
     if (!values.length) return {};
     const catalog = require('./feature-runtime/catalog'), rows = catalog.featuresOfSetting(id);
-    const chain = rows.length === 1 ? rows[0].modes.map(m => runtime.MODE_LABELS[m === 'toolloop' ? 'interface' : m]).filter((v, i, a) => a.indexOf(v) === i).join(' → ') : '按功能';
-    return { mode: { current: routes.featureMode(dataDir, id) || '', auto: '自动', autoTitle: catalog.AUTO_NOTES?.[id] || (rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种'), fixed: values.length === 1,
+    const chain = rows.length === 1 ? rows[0].modes.filter(m => m !== 'card' || !noCard).map(m => runtime.MODE_LABELS[m === 'toolloop' ? 'interface' : m]).filter((v, i, a) => a.indexOf(v) === i).join(' → ') : '按功能';
+    return { mode: { current, auto: '自动', autoTitle: catalog.AUTO_NOTES?.[id] || (rows.length === 1 ? `自动：按 ${chain} 的顺序，失败自动改用下一种` : '自动：按各功能的默认顺序，失败自动改用下一种'), fixed: values.length === 1,
       options: values.map(value => ({ value, label: runtime.MODE_LABELS[value] })) } };
   } catch { return {}; }
 }

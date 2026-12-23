@@ -40,7 +40,8 @@ test('硬要求 1：原路线成功 → 备用路线一行不走，参数与改�
   assert.equal(calls.edge.length, 1);
   assert.equal(calls.hubRun.length, 0); assert.equal(calls.hubLogin.length, 0);
   // 改前传给原路线的 6 项，加 2026-12-09 的放行本机网络访问参数（门户登录页要向 18080 拿免密票据）；排队、超时、登录等待全用原默认值。
-  assert.deepEqual(Object.keys(calls.edge[0]).sort(), ['accept', 'extraArgs', 'readyUrl', 'script', 'signal', 'tag', 'url']);
+  assert.deepEqual(Object.keys(calls.edge[0]).sort(), ['accept', 'extraArgs', 'probeOnTarget', 'readyUrl', 'script', 'signal', 'tag', 'url']);
+  assert.equal(calls.edge[0].probeOnTarget, true); // #3059：到了门户首页就以账号接口为准
   assert.deepEqual(calls.edge[0].extraArgs, ['--disable-features=LocalNetworkAccessChecks']);
   assert.equal(calls.edge[0].tag, 'hub-w3'); assert.equal(calls.edge[0].url, 'https://w3.corp.example/');
   assert.ok(!('via' in e) && !('hubTried' in e));

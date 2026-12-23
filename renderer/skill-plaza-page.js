@@ -17,6 +17,8 @@ const SOURCES = { weclaw: '员工助手', local: '本机已装', agentcenter: 'C
 const SOURCE_TAG = { weclaw: '员工助手', local: '本机', agentcenter: 'CodeAgent 市场', 'codeagent-expert': 'CodeAgent 专家', remote: '内源精选', community: '社区精选', cloud: '官方市场', curated: '员工助手', inner: '内源仓库', 'weclaw-tools': '员工助手' };
 // 可以从本页移除的来源（装进本机台账的）：员工助手导入、社区精选、内源精选
 const REMOVABLE = new Set(['weclaw', 'community', 'remote']);
+// 官方市场技能：只有 Hub 记录装过的才给「移除」（列表里带 cloudRemovableId，#3053）。
+const canRemove = item => REMOVABLE.has(item.source) || (['local', 'cloud'].includes(item.source) && !!item.cloudRemovableId);
 const USE = { ok: ['g', '直接用'], fix: ['g', '自动转换'], delegate: ['b', '交员工助手执行'], installed: ['n', '已装'], unavailable: ['n', '需员工助手'] };
 // 别的整页面板：body 上的类名，以及只改自己显隐的面板节点。
 const OTHER_OPEN = /-page-open$|^(rules|hub-workspace|accounts|capabilities|web-session|web-roundtable)-open$/;
@@ -48,7 +50,7 @@ function sourceHint(key, sources = {}) {
 
 /** 卡片上那颗按钮：随档位与来源变（纯函数，单测用）。 */
 function cardAction(item) {
-  if (item.use === 'installed') return REMOVABLE.has(item.source) ? { op: 'remove', label: '移除' } : item.source === 'codeagent-expert' ? { op: 'detail', label: '详情' } : { op: 'manage', label: '管理' };
+  if (item.use === 'installed') return canRemove(item) ? { op: 'remove', label: '移除' } : item.source === 'codeagent-expert' ? { op: 'detail', label: '详情' } : { op: 'manage', label: '管理' };
   if (item.use === 'ok') return { op: 'import', label: item.source === 'cloud' ? '一键安装' : '导入', primary: true };
   // 需要转换格式的员工助手技能（12-21 起）：和普通技能一样直接导入，格式转换在导入时自动做完，不再预览、不要确认。
   if (item.use === 'fix') return { op: 'import', label: '导入', primary: true };
@@ -58,7 +60,7 @@ function cardAction(item) {
 const popText = n => { const v = Number(n) || 0; return v >= 10000 ? `${(v / 10000).toFixed(1).replace(/\.0$/, '')}w` : v >= 1000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(v); };
 function useLabel(item) {
   if (item.use === 'unavailable' && ['inner', 'cloud', 'weclaw-tools'].includes(item.source)) return '仅供查阅';
-  if (item.use === 'installed' && REMOVABLE.has(item.source)) return '已导入';
+  if (item.use === 'installed' && canRemove(item)) return '已导入';
   if (item.source === 'codeagent-expert') return item.use === 'installed' ? '各家已装' : 'CodeAgent 自带';
   return USE[item.use]?.[1] || '';
 }
@@ -73,9 +75,14 @@ function withCloudResults(list, cloudItems, all = []) {
   const have = new Set((list || []).map(it => it.id));
   const names = new Set((list || []).map(keyOf));
   // 刚装好的：全量清单里同名已装，就按已装显示（官方市场搜索结果不会自己刷新）
-  const installed = new Set((all || []).filter(it => it && it.use === 'installed').map(keyOf));
+  const installedList = (all || []).filter(it => it && it.use === 'installed');
+  const installed = new Map(installedList.map(it => [keyOf(it), it]));
+  // 本机卡的技能名和目录名可能不同：按官方移除标记（= 官方编号）也认成同一个（#3053 复核）
+  for (const it of installedList) if (it.cloudRemovableId) installed.set('id:' + it.cloudRemovableId, it);
+  // 同名已装那张卡带着官方技能的移除标记（#3053）：搜索结果卡也带上，才会出现「移除」
+  const mark = (it, local) => (local?.cloudRemovableId && !it.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId } : {});
   return [...(list || []), ...(cloudItems || []).filter(it => it && !have.has(it.id) && !names.has(keyOf(it)))
-    .map(it => (installed.has(keyOf(it)) && it.use !== 'installed' ? { ...it, use: 'installed' } : it))];
+    .map(it => { const local = installed.get(keyOf(it)) || installed.get('id:' + it.id); return local && it.use !== 'installed' ? { ...it, use: 'installed', ...mark(it, local) } : local ? { ...it, ...mark(it, local) } : it; })];
 }
 
 /** 按分类、来源勾选、搜索词筛（纯函数，单测用）。 */
@@ -184,11 +191,13 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     const origin = outcomes.get(id)?.item;
     if (origin?.source === 'cloud') {
       const local = data?.items?.find(it => it.mergedIds?.includes(id) || (it.source === 'local' && nameKey(it) === nameKey(origin)));
-      if (local) return { ...origin, use: local.use, installedIn: local.installedIn };
+      if (local) return { ...origin, use: local.use, installedIn: local.installedIn, ...(local.cloudRemovableId ? { cloudRemovableId: local.cloudRemovableId } : {}) };
     }
     const cs = cloudSearch?.items?.find(it => it.id === id);
     if (!cs) return null;
-    return cs.use !== 'installed' && data?.items?.some(it => it.use === 'installed' && nameKey(it) === nameKey(cs)) ? { ...cs, use: 'installed' } : cs;
+    const same = data?.items?.find(it => it.use === 'installed' && (nameKey(it) === nameKey(cs) || it.cloudRemovableId === cs.id));
+    if (!same) return cs;
+    return { ...cs, use: 'installed', ...(same.cloudRemovableId ? { cloudRemovableId: same.cloudRemovableId } : {}) };
   };
   // inner：内源仓库索引；weclawTools：员工助手本机插件与 MCP（12-21 m111 第三源，只展示名称）
   let inner = [], weclawTools = [], generation = 0, scanId = 0;
@@ -637,7 +646,11 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
       } else if (fromDrawer && detail?.id === id) setNote(line, true);
       else if (line.ok) { note = null; showMessage(line.text); }
       else setNote(line, false);
-      if (op === 'remove' && line.ok) outcomes.delete(id);
+      if (op === 'remove' && line.ok) {
+        // 合并卡（本机）和官方卡是同一个技能：把它们各自的安装结果一起清掉，免得移除后还显示「部分安装」、重试又跳过已删的目标（#3053 审查）。
+        const keys = new Set([id, item?.cloudRemovableId, ...(item?.mergedIds || [])].filter(Boolean));
+        for (const [k, r] of [...outcomes]) if (keys.has(k) || (r?.item?.source === 'cloud' && item && nameKey(r.item) === nameKey(item))) outcomes.delete(k);
+      }
       if (!r?.pending || settledEarly) {
         await refreshAfterInstall();
       }
@@ -987,9 +1000,9 @@ function createSkillPlazaPage({ document, window, ipcRenderer, companyMarket = f
     if (result?.line.retry && (result.line.login || (result.installed.length && result.skipped.length))) {
       const login = result.line.login;
       const retry = '<button type="button" class="spz-btn p" data-spz="' + (login ? 'market-login' : 'card-retry') + '" data-id="' + esc(result.line.retry.id) + '"' + (busy ? ' disabled' : '') + '>' + (login ? '去登录' : '仅重试未装工具') + '</button>';
-      return (item.use === 'installed' && REMOVABLE.has(item.source) ? btn('remove', '移除', 'd') : '') + retry;
+      return (item.use === 'installed' && canRemove(item) ? btn('remove', '移除', 'd') : '') + retry;
     }
-    if (item.use === 'installed') return REMOVABLE.has(item.source) ? btn('remove', '移除', 'd') : item.source === 'codeagent-expert' ? '<span class="spz-dd">CodeAgent 自带，打开 CodeAgent 就能用</span>' : btn('manage', '在「资源 → 工具」里管理');
+    if (item.use === 'installed') return canRemove(item) ? btn('remove', '移除', 'd') : item.source === 'codeagent-expert' ? '<span class="spz-dd">CodeAgent 自带，打开 CodeAgent 就能用</span>' : btn('manage', '在「资源 → 工具」里管理');
     if (result?.line.ok && result.installed.length && item.source === 'cloud') return btn('try-session', '在会话里试用', 'p');
     if (item.use === 'delegate') return btn('delegate', '委托给员工助手', 'p');
     if (item.source === 'inner') return btn('repository', '查看内源仓库', 'p');

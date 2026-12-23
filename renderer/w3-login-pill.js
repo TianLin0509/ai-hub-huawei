@@ -103,17 +103,20 @@
     const k = tone();
     if (k === 'ok') return t('w3 已登录');
     if (k === 'off') return t('w3 未登录');
-    if (k === 'expired') return t('w3 已失效');
+    if (k === 'expired') return t(canRelogin() ? 'w3 已失效 · 重新登录' : 'w3 已失效');
     return t('w3 待确认');
   }
 
+  // 定稿图：失效时胶囊写「w3 已失效 · 重新登录」，点一下就去登录。已暂停自动登录、浏览器里已登好待确认的不算，仍先看面板。
+  const canRelogin = () => tone() === 'expired' && status.state === 'need-login' && !status.paused && !status.parked && !status.pipeHandoff;
   function ensurePill() {
     if (pill) return pill;
     pill = document.createElement('button');
     pill.type = 'button'; pill.id = 'w3-login-pill'; pill.className = 'w3-pill';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.innerHTML = '<span class="w3-pill-dot" aria-hidden="true"></span><span class="w3-pill-text"></span><span class="w3-pill-car" aria-hidden="true">▾</span>';
-    pill.addEventListener('click', ev => { ev.stopPropagation(); panel ? closePanel() : openPanel(); });
+    pill.addEventListener('click', ev => { ev.stopPropagation(); if (panel) return closePanel(); const relogin = canRelogin();
+      openPanel({ skipW3Check: relogin }); if (relogin) void run('login', () => ipcRenderer.invoke('w3-login:login')); });
     const anchor = document.getElementById('toolbar-window-controls');
     if (anchor) anchor.before(pill); else document.getElementById('app-toolbar')?.appendChild(pill);
     return pill;
@@ -129,7 +132,13 @@
     const p = ensurePill();
     p.dataset.tone = tone();
     p.dataset.short = 'w3';
-    p.querySelector('.w3-pill-text').textContent = pillLabel();
+    // 失效时分成两段写：顶栏实在放不下就先收起前半句，「重新登录」一直留着（toolbar-overflow.js 的 tb-w3-short）。
+    const label = pillLabel(), cut = canRelogin() ? label.indexOf(' · ') : -1, text = p.querySelector('.w3-pill-text');
+    if (text.textContent !== label) {
+      text.textContent = cut < 0 ? label : label.slice(cut + 3);
+      if (cut >= 0) { const lead = document.createElement('span'); lead.className = 'w3-pill-lead'; lead.textContent = label.slice(0, cut + 3); text.prepend(lead); }
+    }
+    p.setAttribute('aria-label', label);
     p.title = status.lastConfirmedAt ? t('上次确认 {0}', hhmm(status.lastConfirmedAt)) : t('点开查看登录状态');
     p.setAttribute('aria-expanded', panel ? 'true' : 'false');
     syncTicker();

@@ -17,6 +17,11 @@ function cleanMember(spec) {
   const member = { kind: spec.kind, followDefault: spec.followDefault === true || (spec.followDefault !== false && !spec.model) };
   if (!member.followDefault) member.model = typeof spec.model === 'string' ? spec.model : '';
   for (const key of MEMBER_FIELDS) if (typeof spec[key] === 'string' && spec[key]) member[key] = spec[key];
+  // 这里不记 API 源：点名了命名源的成员，下次按全局来源开，手选的档位不带过去（#2990）。
+  if (spec.effortExplicit === true) {
+    if (!spec.companyGatewayId || spec.companyGatewayId === 'default') member.effortExplicit = true;
+    else delete member.effort; // 提示里也不显示用不上的档位
+  }
   if (typeof spec.fastMode === 'boolean') member.fastMode = spec.fastMode;
   return member;
 }

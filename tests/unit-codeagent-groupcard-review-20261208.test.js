@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 
-const { CodeAgentServeSession, SERVE_EXIT_INTERRUPTED } = require('../core/codeagent-serve-session');
+const { CodeAgentServeSession, SERVE_EXIT_INTERRUPTED, fillAnswerFromRecord } = require('../core/codeagent-serve-session');
 const { transcriptTurnOutcome, createTranscriptTurnReader } = require('../core/codeagent-serve-client');
 const { projectSlugOf } = require('../core/codeagent-transcript-dirs');
 
@@ -42,6 +42,7 @@ class MiniServe extends EventEmitter {
       req.on('end', () => {
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
         const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); };
+        if (url.pathname === '/api/v2/event' && this.refuseEvents > 0) { this.refuseEvents -= 1; req.socket.destroy(); return; }
         if (url.pathname === '/api/v2/event') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           res.write('data: {"type":"server.connected","properties":{}}\n\n');
@@ -183,6 +184,47 @@ test('P0-3 非群聊轮次 serve 退出后按记录补齐时提示「已按会�
   assert.match(notices[0], /已按会话记录补齐/);
 });
 
+test('Hub 被强杀、盘上只存了半截正文：重开后按会话记录补成全文，不把半截和全文各显示一遍', async t => {
+  const f = await fixture(t, 'cut-tail');
+  const session = f.make();
+  f.serve.onPrompt = () => { f.serve.busy(); f.serve.reply('第一段已经写到盘上，第二'); };
+  const ack = await session.send('半截正文问题');
+  await until(() => session.finalText().includes('第二'), '收到半截');
+  const now = Date.now(), full = '第一段已经写到盘上，第二段没来得及写。';
+  writeTranscript(f.configDir, f.cwd, [userRow('半截正文问题', { ts: now }), answerRow(full, 'end_turn', { ts: now + 10 }), endMark(now + 20)]);
+  session.kill();
+  const check = async () => {
+    const resumed = f.make({ host: makeHost(f.serve, f.configDir), resumeId: SID });
+    await resumed.start();
+    assert.equal((await resumed.readOutcome(ack.turnId)).status, 'completed');
+    assert.deepEqual(resumed.history.get(ack.turnId).items.filter(item => item.type === 'agentMessage').map(item => item.text), [full]);
+    resumed.kill();
+  };
+  await check();
+  await check(); // 再开一次：补齐的正文已存进历史库
+});
+
+test('按会话记录补正文：只补整轮最后那条半截，已存好的独立正文、群聊初稿、思考块前的正文都不动', () => {
+  const fill = (rows, blocks, identity = false) => {
+    const items = [{ id: 'u', type: 'userMessage' }, ...rows.map(([type, text], i) => ({ id: 'i' + i, type, text }))];
+    fillAnswerFromRecord(items, blocks, { identity, idPrefix: 'r', now: 1 });
+    return items.slice(1).map(item => [item.type, item.text]);
+  };
+  const say = text => ['agentMessage', text], think = text => ['reasoning', text], tool = ['acpTool', undefined];
+  for (const identity of [false, true]) {
+    assert.deepEqual(fill([say('全文的前半')], ['全文的前半和后半'], identity), [say('全文的前半和后半')]);
+    // 第一段已存好、第二段一个字没收到，且第二段恰好以第一段开头
+    assert.deepEqual(fill([say('总结')], ['总结', '总结与下一步'], identity), [say('总结'), say('总结与下一步')]);
+    assert.deepEqual(fill([say('总结'), say('总结与')], ['总结', '总结与下一步'], identity), [say('总结'), say('总结与下一步')]);
+    // 初稿被拦下后改写终稿：记录里只有终稿，初稿留着，半截终稿补全
+    assert.deepEqual(fill([say('结论'), say('结论补充')], ['结论补充细节'], identity), [say('结论'), say('结论补充细节')]);
+    // 半截后面还有思考块、或工具卡：不挪动，全文加在后面
+    assert.deepEqual(fill([say('全文'), think('想')], ['全文后半'], identity), [say('全文'), think('想'), say('全文后半')]);
+    assert.deepEqual(fill([say('全文'), tool], ['全文后半'], identity), [say('全文'), tool, say('全文后半')]);
+    assert.deepEqual(fill([say('已完整')], ['已完整'], identity), [say('已完整')]);
+    assert.deepEqual(fill([], ['全文'], identity), [say('全文')]);
+  }
+});
 
 // ---------------------------------------------------------------- P0-4
 const groupPrefix = '【群聊规则与背景】' + '这是一段超过两百字的公共群聊规则和上下文头部信息。'.repeat(12);
@@ -267,6 +309,30 @@ test('P0-2 卡片成员 deny 自检失败抛 SERVE_HANDOVER 时，群聊发送�
   assert.equal(result?.ok, true);
   assert.equal(delivered.length, 1, '改回终端后原文发出一次');
   assert.equal(manager.serveFallbackPending(id), false);
+});
+
+test('守卫成员发送前事件流断了：群聊这条等改回终端后由终端发，恰好一次，旧后台一条没收到', async t => {
+  const f = await fixture(t, 'handover-once');
+  const { SessionManager } = require('../core/session-manager'), groupChatWatcher = require('../core/group-chat-watcher');
+  const manager = new SessionManager(), driver = f.make({ permissionGate: async () => ({ decision: 'allow' }), guardAbortWaitMs: 2000 });
+  await driver.start();
+  const id = 'handover-once', info = { id, kind: 'codeagent', cwd: f.cwd, runtimeBackend: 'acp', codeagentRunMode: 'serve', codeagentMemberCard: true }, delivered = [];
+  manager.sessions.set(id, { info, pty: driver, pendingTimers: [] });
+  manager._wireGuardSwitchTransit(id, driver, info);
+  driver.on('serve-fallback', () => {
+    manager._beginServeFallback(id, info);
+    setTimeout(() => {
+      const native = { isCliProvider: false, async send(text) { delivered.push(text); return { ok: true, sendStatus: 'ok', mode: 'pty' }; } };
+      manager.sessions.set(id, { info: { ...info, codeagentRunMode: 'pty', codeagentMemberCard: false }, pty: native, pendingTimers: [] });
+      manager.endServeFallback(id, true);
+    }, 80);
+  });
+  const warn = console.warn; console.warn = () => {}; t.after(() => { console.warn = warn; });
+  groupChatWatcher.init({ sessionManager: manager });
+  f.serve.refuseEvents = 1;
+  const result = await groupChatWatcher.sendToPty(id, '群里派的活', 'codeagent', { clientSubmissionId: 'att-once', metadata: { attemptId: 'att-once' } });
+  await wait(300);
+  assert.equal(result?.ok, true, JSON.stringify(result)); assert.deepEqual(delivered, ['群里派的活']); assert.equal(f.serve.prompts || 0, 0);
 });
 
 test('P0-2 守卫改回终端被挡住（serve 没确认停下）时结束过渡态：等待的消息按未发出结算，不永远挂着', async t => {

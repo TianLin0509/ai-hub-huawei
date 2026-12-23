@@ -315,8 +315,14 @@ test('member detail options equal the launch center options for every group memb
       const pairs = field => field.options.map(o => [o.value, o.label]);
       // 模型与思考：与启动中心同一份 resolveSessionTuning。
       assert.deepEqual(byKey.model.options.map(o => o.value), tuning.modelOptions.length ? tuning.modelOptions.map(o => o.id) : [''], kind + ' model');
-      assert.equal(!!byKey.effort, !!tuning.effortVisible, kind + ' effort shown');
-      if (byKey.effort) assert.deepEqual(pairs(byKey.effort), tuning.effortOptions, kind + ' effort');
+      // 公司版（launchEffort:false）启动中心 effortVisible 仍为 false；群聊成员仅 codeagent/claude/codex 在可生效线路上开放（#2990）。
+      if (company && !tuning.effortVisible && ['codeagent', 'claude', 'codex'].includes(kind)) {
+        assert.ok(byKey.effort, kind + ' group effort field shown');
+        if (byKey.effort.type === 'select') assert.deepEqual(pairs(byKey.effort), tuning.effortOptions, kind + ' effort');
+      } else {
+        assert.equal(!!byKey.effort, !!tuning.effortVisible, kind + ' effort shown');
+        if (byKey.effort) assert.deepEqual(pairs(byKey.effort), tuning.effortOptions, kind + ' effort');
+      }
       assert.equal(!!byKey.mcpProfile, !!tuning.showMcp, kind + ' mcp shown');
       if (byKey.mcpProfile) assert.deepEqual(pairs(byKey.mcpProfile), tuning.mcpOptions, kind + ' mcp');
       assert.equal(!!byKey.fastMode, !!tuning.showFast, kind + ' fast shown');

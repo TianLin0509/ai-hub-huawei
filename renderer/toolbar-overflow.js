@@ -94,10 +94,10 @@ function initToolbarOverflow({ document, window }) {
     if (node && node.nodeType === 3 && !node.nextSibling) node.data = text; else el.textContent = text;
   }
   let fitted = null; // 上次量出来的路径写法
-  // 会话视图让位顺序：产品名后的空白、搜索框收短由样式先让（flex-shrink）；还放不下，搜索框变图标 → 收起版本号（定稿图窄窗只有产品名）→ 路径省中段 → 标题省略。
+  // 会话视图让位顺序：产品名后的空白、搜索框收短由样式先让（flex-shrink）；还放不下，搜索框变图标 → 收起版本号（定稿图窄窗只有产品名）→ 路径省中段 → w3 失效只留「重新登录」 → 标题省略。
   function fitCrumb() {
     const path = crumb.querySelector('.crumb-workspace'), title = crumb.querySelector('.terminal-title');
-    bar.classList.remove('tb-search-icon', 'tb-no-version', 'tb-title-cut');
+    bar.classList.remove('tb-search-icon', 'tb-no-version', 'tb-w3-short', 'tb-title-cut');
     if (!path || !title) return;
     const list = pathCandidates(path.dataset.fullPath || path.textContent), setPath = text => { setText(path, text); fitted = { full: list[0], text }; };
     setPath(list[0]);
@@ -106,6 +106,7 @@ function initToolbarOverflow({ document, window }) {
     bar.classList.add('tb-search-icon');
     if (cramped()) bar.classList.add('tb-no-version');
     for (let i = 1; cramped() && i < list.length; i += 1) setPath(list[i]);
+    if (cramped()) bar.classList.add('tb-w3-short'); // w3 失效时只留「重新登录」
     if (cramped()) bar.classList.add('tb-title-cut');
     const tip = title.textContent;
     if (title.title !== tip) title.title = tip;
@@ -113,7 +114,7 @@ function initToolbarOverflow({ document, window }) {
   function run() {
     const sessionView = !!crumb && crumb.dataset.mode !== 'view';
     const clean = document.documentElement.dataset.cardStyle === 'clean';
-    if (sessionView) fitCrumb(); else bar.classList.remove('tb-search-icon', 'tb-no-version', 'tb-title-cut');
+    if (sessionView) fitCrumb(); else bar.classList.remove('tb-search-icon', 'tb-no-version', 'tb-w3-short', 'tb-title-cut');
     collapsed = fit(bar, PRIORITY.map(s => bar.querySelector(s)).filter(Boolean), sessionView ? tight : () => false, squeezedWidth,
       el => clean && el.id === 'btn-card-width');
     paint();
@@ -130,15 +131,18 @@ function initToolbarOverflow({ document, window }) {
       if (path && fitted && path.dataset.fullPath === fitted.full) setText(path, fitted.text);
       return;
     }
-    measured = true; run();
-    let done = false;
-    const next = () => {
-      if (done) return;
-      done = true; window.clearTimeout(timer); measured = false;
-      if (again) { again = false; measureNow(); }
-    };
-    const timer = window.setTimeout(next, 50);
-    window.requestAnimationFrame(next);
+    measured = true;
+    // 量宽抛错也要放行下一次，否则顶栏从此不再重排
+    try { run(); } finally {
+      let done = false;
+      const next = () => {
+        if (done) return;
+        done = true; window.clearTimeout(timer); measured = false;
+        if (again) { again = false; measureNow(); }
+      };
+      const timer = window.setTimeout(next, 50);
+      window.requestAnimationFrame(next);
+    }
   };
   const ro = new window.ResizeObserver(schedule);
   const mo = new window.MutationObserver(measureNow);

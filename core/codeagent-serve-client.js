@@ -113,6 +113,8 @@ const partIndex = id => String(id || '').match(/_(\d+)$/)?.[1] ?? String(id || '
 const PENDING_TIMEOUT_MS = 30 * 60_000;
 const RECOVERY_RESULT_MS = 30_000;
 const UNDO_PAGE = 200;
+// 发消息前订事件流失败后再试几次、隔多久（2026-12-23）。
+const SUBSCRIBE_RETRIES = 2, SUBSCRIBE_RETRY_MS = 300;
 const SEED_MAX_PAGES = 10;
 const UNKNOWN_RESULT = '连接中断，服务端结果未知，请在后台终端查看。';
 // 事件流断过之后，终态（session.idle）可能正好落在断开的空档里，重订后再也等不到（2026-11-25 / 11-27 反馈：前台一直「等待终态」，
@@ -686,12 +688,19 @@ class CodeAgentServeClient extends EventEmitter {
     if (this.closed || this.sse) return Promise.resolve(true);
     return this._subscribe(this.round).then(() => true, () => false);
   }
+  // 断线恢复用：等待重连的空档里新消息可能已自己订好（或正在订）当前代次的事件流，直接用它；再订一次会把它掐掉。
+  resubscribe() {
+    const own = this.subscription;
+    if (this.sse && own?.req === this.sse && own.round === this.round && !this.closed) return own.ready;
+    return this._subscribe();
+  }
   _subscribe(round = this.round) {
     if (this.closed) return Promise.reject(new Error('CodeAgent serve 连接已关闭'));
     const previous = this.sse;
     this.sse = null;
     previous?.destroy();
-    return new Promise((resolve, reject) => {
+    let own = null;
+    const ready = new Promise((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port: this.host.port, path: '/api/v2/event' + this.query,
         headers: { Authorization: `Bearer ${this.host.token}`, Accept: 'text/event-stream' } }, res => {
         req.setTimeout(0);
@@ -723,21 +732,25 @@ class CodeAgentServeClient extends EventEmitter {
       req.on('error', error => { this.transportLost(req, error); reject(error); });
       req.setTimeout(20000, () => req.destroy(new Error('请求超时')));
       this.sse = req;
+      own = { req, round };
       req.end();
     });
+    this.subscription = own && { ...own, ready };
+    return ready;
   }
 
   // 事件流只是观察连接；断开不代表服务端停止，也不能拒绝正在等待终态的 prompt。
   transportLost(req, error) {
     if (this.closed || this.sse !== req) return;
     this.sse = null;
+    this.streamLosses = (this.streamLosses || 0) + 1; // 第几次断流：断线通知晚一拍才到，靠编号认出已经接好的那次
     this.statusFresh = false; // 断开期间的状态变化收不到，空闲不再可信（停止确认用）
     // 缺口后的 delta 没有位置，只能等已证实的 SSE 全文事件重新建立起点。
     this.snapshotRequired = true;
     this.deltaReady.clear();
-    if (this.pending?.releaseStart && !this.pending.submitted) {
+    if (this.pending?.ahead && !this.pending.submitted) {
       this.rejectBeforeSend('后台连接已断开，这条消息未发出。请重新连接后再发。');
-    } else if (this.pending) {
+    } else if (this.pending?.submitted) { // 还没发出的（正在订事件流）不记断流：由发送那边重订，订上后从没断过
       if (!this.pending.recoveryTimer) this.armRecovery(this.pending);
       // 断开前的出字不能证明新订阅在送内容：只认重订之后的。会话记录也只认断线之后新写的部分（aliveSize 起算）。
       this.pending.lastLiveAt = 0;
@@ -783,7 +796,8 @@ class CodeAgentServeClient extends EventEmitter {
   }
 
   markUnknown(message = UNKNOWN_RESULT, source) {
-    if (!this.pending || this.pending.unknown) return;
+    // 还没发出去的不算「结果不明」：重连次数用完也一样，由发送那边报「未发出」。
+    if (!this.pending || this.pending.unknown || !this.pending.submitted) return;
     this.pending.unknown = true;
     // 保留 promise、轮次及 Stop，迟到终态仍归原轮；绝不把本地期限当服务端终态。
     this.emit('turn-unknown', message, source);
@@ -926,7 +940,7 @@ class CodeAgentServeClient extends EventEmitter {
   }
 
   async request(method, params = {}) {
-    if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
+    if (this.closed) throw Object.assign(new Error('CodeAgent serve 连接已关闭'), { notSent: true });
     if (method === 'session/new') return this._create();
     if (method === 'session/load') return this._load(params.sessionId);
     if (method === 'session/prompt') return this._prompt(params);
@@ -1213,10 +1227,36 @@ class CodeAgentServeClient extends EventEmitter {
         if (requireTranscriptIdentity) this.emitTranscriptBinding(pending);
         if (this.closed || this.pending !== pending) return;
         pending.round = ++this.round;
-        await this._subscribe(pending.round);
+        // 事件流没订上时消息还没发出去：再订两次。断线恢复可能同时在重订，之后几次都和它共用同一条，不互相掐断。
+        // 有守卫的成员不重试（sendRetry=false）：守卫一见断流就要停下改回终端，等着重试的消息不能在那之后又发出去。
+        const retries = this.sendRetry === false ? 0 : SUBSCRIBE_RETRIES;
+        for (let left = retries; ; left -= 1) {
+          const losses = this.streamLosses || 0; let failure;
+          try {
+            await (left === retries ? this._subscribe(pending.round) : this.resubscribe());
+            if (this.sse || (this.streamLosses || 0) === losses) return;
+            failure = new Error('事件流刚接上又断了'); // 没有流就不发：发出去也收不到回答
+          }
+          catch (error) { failure = error; }
+          if (left && !this.closed && this.pending === pending) await new Promise(resolve => setTimeout(resolve, this.subscribeRetryMs ?? SUBSCRIBE_RETRY_MS));
+          if (this.closed) return;
+          if (this.pending !== pending) {
+            // 等着重试时用户点了停止：事件流还断着，而后台回的是 HTTP 错误、没走断流通知，这里补一次，不然不会自己重连。
+            if (!this.sse && (this.streamLosses || 0) === losses) { this.streamLosses = losses + 1; this.emit('transport-disconnect', failure); }
+            return;
+          }
+          if (!left && this.sendRetry === false) {
+            // 守卫成员：连接留着，停下确认、改回终端都要用它；关掉就永远确认不了停下，切换会卡住。
+            if (!this.sse && (this.streamLosses || 0) === losses) { this.streamLosses = losses + 1; this.emit('transport-disconnect', failure); }
+            return this.rejectBeforeSend(`CodeAgent 后台连接断了，这条消息未发出（${failure.message}）。`);
+          }
+          if (!left) throw failure;
+        }
       };
       subscribe().then(() => {
         if (this.closed || this.pending !== pending) return null;
+        // 发出前断过也不要紧：这一轮的事件流是新订的、从头就全，不用先等到全文才认增量。
+        this.snapshotRequired = false;
         pending.submitted = true;
         // 思考强度：模型清单标明不支持思考的不发（审查 P1-4）；发了被 serve 以 4xx 拒收就去掉它重发一次，并记住这个模型不支持。
         const thinking = this.thinkingConfig && this.thinkingSupported !== false ? this.thinkingConfig : null;
@@ -1271,7 +1311,8 @@ class CodeAgentServeClient extends EventEmitter {
         clearTimeout(pending.recoveryTimer);
         clearInterval(pending.transcriptTimer);
         const retry = retryAfterHint(res.retryAfter);
-        const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}${retry}` : `发送失败：${res.text}`);
+        const error = new Error(res.status ? `CodeAgent 拒绝了这条消息：${res.status} ${res.text.slice(0, 160)}${retry}` : res.connectError ? `连不上 CodeAgent 后台，这条消息未发出（${res.text}）`
+          : `消息送出后没等到 CodeAgent 确认（${res.text}）。它可能已经在执行，请先核对，不要直接重发。`);
         if (!res.status) {
           if (res.connectError) error.notSent = true;
           else error.uncertain = true;
@@ -1366,7 +1407,7 @@ class CodeAgentServeClient extends EventEmitter {
   }
   async notify(method, params = {}) {
     if (method !== 'session/cancel') return;
-    if (this.pending?.releaseStart && !this.pending.submitted) {
+    if (this.pending && !this.pending.submitted) {
       this.rejectBeforeSend('已停止，这条消息未发出。', true);
       return;
     }
@@ -1926,7 +1967,12 @@ class CodeAgentServeClient extends EventEmitter {
     this.retirement?.forget(this);
     try { this.sse?.destroy(); } catch { /* 已断开 */ }
     const failure = error instanceof Error ? error : new Error(String(error));
-    if (this.pending?.releaseStart && !this.pending.submitted) this.rejectBeforeSend('后台连接已关闭，这条消息未发出。');
+    this.closeError = failure; // 重连流程可能比「断开」通知先醒：原因留在连接上，不靠通知先到
+    // 还没走到发送那一步就断了：消息肯定没送出去，照实说「未发出」，不记成「结果不明」（等记录也等不到）。
+    const unsent = !!this.pending && !this.pending.submitted;
+    if (unsent) {
+      this.rejectBeforeSend(this.pending.ahead ? '后台连接已关闭，这条消息未发出。' : `CodeAgent 后台连接断了，这条消息未发出，请再发一次（${failure.message}）。`);
+    }
     const pending = this.pending;
     this.releaseTurn();
     if (this.backgroundTasks.size) { this.backgroundTasks.clear(); this.emit('background-tasks', []); }
@@ -1935,7 +1981,8 @@ class CodeAgentServeClient extends EventEmitter {
     clearTimeout(pending?.recoveryTimer);
     clearInterval(pending?.transcriptTimer);
     if (pending) { const uncertain = new Error(failure.message); uncertain.uncertain = true; pending.reject(uncertain); }
-    this.emit('disconnect', failure);
+    // 会话层收到断开会把还开着的一轮记成「结果不明」：未发出的先按「未发出」结算完，再通知断开。
+    if (unsent) setImmediate(() => this.emit('disconnect', failure)); else this.emit('disconnect', failure);
   }
   close() { clearTimeout(this.stranger?.timer); this.fail(new Error('CodeAgent serve 连接已关闭')); }
 

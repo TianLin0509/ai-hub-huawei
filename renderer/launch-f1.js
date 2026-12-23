@@ -120,7 +120,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const closeButton = $('new-session-close');
   if (head) head.insertBefore(tabs, closeButton || null);
   const metric = el('span', 'lc-f1-head-hint'); metric.id = 'lc-f1-head-hint';
-  metric.textContent = 'Ctrl+N 打开 · Alt+1～4 切换 · Enter 启动 · Esc 关闭';
+  const keyName = () => require('./composer-enter-key').sendKeyName(storage); // Ctrl+Enter 在窗口里哪儿都能启动
+  const paintMetric = () => { metric.textContent = `Ctrl+N 打开 · Alt+1～4 切换 · ${keyName()} 启动 · Esc 关闭`; };
+  paintMetric(); menu.addEventListener('focusin', paintMetric);
   if (head) head.insertBefore(metric, closeButton || null);
 
   // ===== 左栏：Agent 列表 =====
@@ -710,7 +712,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (submit && !wc().isSubmitting?.()) {
       // WC 空闲时写 data-idle=1；排队文字由这里写并打标记。都不比对可见文字（英文界面会被翻译）。
       if (state.queued) { if (submit.dataset.f1Queued !== '1') { submit.innerHTML = '就绪后自动启动 ✓'; submit.dataset.f1Queued = '1'; } }
-      else if ((submit.dataset.idle === '1' && !submit.querySelector('small')) || submit.dataset.f1Queued === '1') { submit.innerHTML = '启动 <small>Enter</small>'; submit.dataset.f1Queued = ''; }
+      else if ((submit.dataset.idle === '1' && submit.querySelector('small')?.textContent !== keyName()) || submit.dataset.f1Queued === '1') { submit.innerHTML = `启动 <small>${keyName()}</small>`; submit.dataset.f1Queued = ''; }
     }
   }
   // 每次打开启动中心重新记一次各 Agent 的运行方式（只用于「已改」摘要的比较）。
@@ -1101,7 +1103,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (!input.textContent.trim()) { input.textContent = text; input.dispatchEvent(new Event('input', { bubbles: true })); }
     };
     fill();
-    toast(`初始指令未发送（${result?.message || 'Agent 尚未就绪'}），已填入输入框，确认后按 Enter 发送`, 'warn');
+    toast(`初始指令未发送（${result?.message || 'Agent 尚未就绪'}），已填入输入框，确认后按 ${keyName()} 发送`, 'warn');
   }
 
   right.addEventListener('click', guard('click', event => {
@@ -1116,7 +1118,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     const mcp = t.closest('[data-f1-mcp]');
     if (mcp && !mcp.disabled) { const select = $('new-session-mcp'); if (select && select.value !== mcp.dataset.f1Mcp) { select.value = mcp.dataset.f1Mcp; select.dispatchEvent(new Event('change', { bubbles: true })); } paintMcp(); return; }
     const recent = t.closest('[data-f1-recent]');
-    if (recent) { const record = history.list(storage)[Number(recent.dataset.f1Recent)]; if (record) void applyRecord(record).then(r => { if (r.ok && !r.notes?.length) setNotice('已应用该配置，按 Enter 启动'); }); return; }
+    if (recent) { const record = history.list(storage)[Number(recent.dataset.f1Recent)]; if (record) void applyRecord(record).then(r => { if (r.ok && !r.notes?.length) setNotice(`已应用该配置，按 ${keyName()} 启动`); }); return; }
     const act = t.closest('[data-f1-act]');
     if (act) {
       const a = act.dataset.f1Act;
@@ -1183,6 +1185,9 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing) {
       const target = event.target;
       const inPrompt = target === prompt;
+      // 设置成「回车换行」的人，在初始指令里按回车也是换行，Ctrl+回车才启动
+      const keys = require('./composer-enter-key');
+      if (inPrompt && !keys.isSendKey(event, keys.readMode(storage))) return;
       const onKind = target.closest && target.closest('.new-session-option');
       if (inPrompt || onKind || target === menu || target === document.body || event.ctrlKey) {
         event.preventDefault();

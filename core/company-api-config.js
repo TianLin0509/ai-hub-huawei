@@ -95,6 +95,20 @@ function ownSource(raw, kind) {
   const o = p.backend === 'proxy' ? ownStash(raw, kind) || {} : p;
   return { backend: (o.baseURL || o.apiKey || o.model) ? 'api' : 'local', model: o.model || '', ...(o.modelList?.length > 1 ? { models: o.modelList } : {}) };
 }
+// 部门 API 网关 / 命名 API 源上的 Claude 模型是否确认直通 /v1/messages（能透传思考强度）：
+// 仅当 claudeRouteOf 返回已确认直通的 native / native-ok 且未关闭思考（noThinking）时才标 true；
+// 未探测的 auto 在首轮可能回落转 chat（core/company-proxy/server.mjs:781,806-812 -> gateway-provider.mjs:47 STRIP_FIELDS），按传不到处理。
+function claudeGatewayNative(store, scope, view) {
+  try {
+    const routeOf = store.claudeRouteOf(scope, view);
+    const noThinking = new Set(Array.isArray(view?.noThinking) ? view.noThinking : []);
+    return id => {
+      if (!id || noThinking.has(id)) return false;
+      const route = routeOf(id)?.route;
+      return route === 'native' || route === 'native-ok';
+    };
+  } catch { return () => false; }
+}
 // 已启用、配好 Key 的非默认 API 源（R2，core/api-sources.js）：每个源的勾选模型（含手填测通的），带体检结论。
 // 从 Claude 自有接口迁来的纯 Anthropic 源只给 Claude 出卡，避免在 Codex / DSH 上启动后首句 404。
 function apiSourceCards(kind = '') {
@@ -102,8 +116,10 @@ function apiSourceCards(kind = '') {
     const dir = dataDir(), store = gatewayStore();
     return require('./api-sources').enabledSources(dir).filter(s => s.id !== 'default' && (!s.anthropicOnly || !kind || kind === 'claude')).map(s => {
       const scope = store.scope(dir, s.id);
+      const isNative = kind === 'claude' ? claudeGatewayNative(store, scope, store.read(scope)) : null;
       const choices = [...store.modelChoices(scope), ...(s.customModels || []).map(id => ({ id, label: id, note: '手填 · 已测通' }))];
-      return { id: s.id, label: s.label, models: choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })) };
+      return { id: s.id, label: s.label, ...(s.model ? { model: s.model } : {}), models: choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
+        ...(isNative && isNative(c.id) ? { claudeNative: true } : {}) })) };
     }).filter(s => s.models.length);
   } catch { return []; }
 }
@@ -123,12 +139,17 @@ function settings(raw = {}) {
   return Object.fromEntries(KINDS.map(kind => {
     const p = connection(raw, kind);
     const gw = gatewayView();
+    const isNative = kind === 'claude' ? claudeGatewayNative(gatewayStore(), dataDir(), gw) : null;
     const own = p.backend === 'proxy' ? ownStash(raw, kind) : p;
     const common = { ...(own?.apiKeyNeedsInput ? { apiKeyNeedsInput: true,
-      ownConnection: { baseURL: own.baseURL, model: own.model, wireApi: own.wireApi, apiKeyNeedsInput: true, ...(own.modelList?.length > 1 ? { ownModels: own.modelList } : {}) } } : {}), companyModels: proxyModels().MODELS.map(m => ({ ...m })), own: ownSource(raw, kind),
+      ownConnection: { baseURL: own.baseURL, model: own.model, wireApi: own.wireApi, apiKeyNeedsInput: true, ...(own.modelList?.length > 1 ? { ownModels: own.modelList } : {}) } } : {}),
+      // Codex 切到公司模型 / 网关时，顶层 wireApi 固定返回 'responses'；保留自有接口原本的 wireApi 供群聊成员判断自有线路是否支持思考强度。
+      ...(kind === 'codex' && own && (own.baseURL || own.apiKey || own.model) ? { ownWireApi: own.wireApi || 'responses' } : {}),
+      companyModels: proxyModels().MODELS.map(m => ({ ...m })), own: ownSource(raw, kind),
       // 网关配好了才带：启动中心据此显示「API 网关」模型卡（2026-11-19）。R2：只带勾选展示的模型；默认源停用时不带。
-      ...(gw.keySet && gw.enabled !== false && (!gw.anthropicOnly || kind === 'claude') ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}) })),
-        ...(gw.label ? { gatewayLabel: gw.label } : {}) } : {}),
+      ...(gw.keySet && gw.enabled !== false && (!gw.anthropicOnly || kind === 'claude') ? { gatewayModels: gw.choices.map(c => ({ id: c.id, label: c.label, note: c.note, ...(c.ok === false ? { ok: false } : {}),
+        ...(isNative && isNative(c.id) ? { claudeNative: true } : {}) })),
+        ...(gw.model ? { gatewayModel: gw.model } : {}), ...(gw.label ? { gatewayLabel: gw.label } : {}) } : {}),
       // 其他已启用的命名 API 源（R2）：启动中心和默认源并排各出一组模型卡。
       ...(() => { const extra = apiSourceCards(kind); return extra.length ? { apiSources: extra } : {}; })(),
       ...(raw.providers?.[kind]?.api_profiles?.length ? { apiProfiles: require('./cli-api-profiles').publicProfiles(raw, kind),

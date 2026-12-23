@@ -211,6 +211,7 @@ function handle(event,panel) {
   const scroll=panel.querySelector('.mr-gc-messages');
   // User chose to read this card. Stop follow-latest before changing its height.
   scroll?._cardFollowController?.pause();
+  scroll?._cardFollowController?.setManual?.(true);
   const before=article.getBoundingClientRect().top, oldTop=scroll?.scrollTop;
   const p=preference(article.dataset.journalKey);
   if(button.dataset.journalAction==='minimize')p.minimized=!p.minimized;

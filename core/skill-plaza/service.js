@@ -14,6 +14,8 @@ const { OPS } = require('./ops');
 // 场景归类模块只在用户打开广场（list 等调用）时才加载
 let scenesMod = null;
 const scenes = new Proxy({}, { get: (_t, k) => (scenesMod ||= require('./scenes'))[k] });
+// 官方技能安装记录（#3053）：按需加载，和 scenes 一样不拖慢启动。
+const cloudLedger = new Proxy({}, { get: (_t, k) => require('./cloud-ledger')[k] });
 
 const LOCAL_AGENTS = new Set(['claude', 'codex', 'codeagent', 'deepseek', 'deepseek-acp', 'deepseek-claude', 'pi']);
 const TARGET_OF_AGENT = agent => (agent === 'claude' ? 'claude' : agent === 'codeagent' ? 'codeagent' : 'agents');
@@ -366,7 +368,18 @@ class SkillPlazaService {
     const installedNames = new Set(base.filter(i => i.use === 'installed').map(i => scenes.assetKind(i) + ':' + scenes.nameKey(i.name)));
     const extra = cloud.enabled ? scenes.curatedCloudItems({ installedNames }) : [];
     const placeholders = cloud.enabled ? scenes.curatedPlaceholders(base, { weclawPresent: c.weclaw.present }) : [];
-    const items = [...base, ...extra, ...placeholders].map(i => (i.scene ? i : { ...i, scene: scenes.classifyScene(i) }));
+    // #3053：Hub 记录装过的官方技能，卡片上给「移除」（本机同名卡片也认，移除时按官方技能的记录删）。
+    const cloudOwned = new Set(cloudLedger.ownedIds(this.dataDir, this.fs || undefined));
+    // 只给本机 / 官方卡打标；按技能名或目录名、忽略大小写对（SKILL.md 里的 name 可能和目录名不一样，#3053 审查）。
+    const ownedLower = new Map([...cloudOwned].map(k => [k.slice('cloud:skill:'.length).toLowerCase(), k]));
+    const ownedKey = i => {
+      if (!['local', 'cloud'].includes(i.source) || scenes.assetKind(i) !== 'skill') return null;
+      if (cloudOwned.has(i.id)) return i.id;
+      for (const n of [i.name, i.cloudId, i.path && path.basename(i.path)]) { const k = n && ownedLower.get(String(n).toLowerCase()); if (k) return k; }
+      return null;
+    };
+    const items = [...base, ...extra, ...placeholders].map(i => (i.scene ? i : { ...i, scene: scenes.classifyScene(i) }))
+      .map(i => { const k = ownedKey(i); return k ? { ...i, cloudRemovableId: k } : i; });
     return {
       items,
       // 每一路：present 在不在、count 几个；error 这一路读失败的原因（界面就地显示并给「重试」）；reason 不在或没技能的说明。
@@ -469,7 +482,15 @@ class SkillPlazaService {
       });
       return { removed: res.removed || [], ...(res.skipped?.length ? { kept: res.skipped, reasons: res.skipped.map(s => s.reason) } : {}) };
     }
-    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手或社区精选导入的技能；其他技能到「资源 → 工具」里管理');
+    if (id.startsWith('cloud:skill:')) {
+      // #3053：官方市场技能只删 Hub 记录过、内容对得上的那几处；用户自己放的同名技能和旧版本装的不动。
+      const res = await installer.serializeLedgerWrite(this.dataDir, () => cloudLedger.removeInstalled(this.dataDir, id, this.targets(), { io: this.fs || undefined }));
+      this.changed();
+      try { this.onChanged({ op: 'remove', id, ok: !res.kept.length }); } catch { /* 通知失败不影响结果 */ }
+      this.log(`移除官方技能 ${id}：删 ${res.removed.length} 处，保留 ${res.kept.length} 处`);
+      return { removed: res.removed, ...(res.kept.length ? { kept: res.kept, reasons: res.kept.map(k => k.reason) } : {}) };
+    }
+    if (!id.startsWith(source.ID_PREFIX)) throw new Error('只能移除从员工助手、社区精选或官方市场装的技能；其他技能到「资源 → 工具」里管理');
     return this.write('remove', this.ctx({ id }), `移除 ${id.slice(source.ID_PREFIX.length)}`);
   }
 
@@ -522,15 +543,37 @@ class SkillPlazaService {
       if (!s.ok) throw new Error(s.error);
     }
     task?.progress('等待前一项写入完成', 30);
-    const r = await installer.serializeLedgerWrite(this.dataDir, () => {
+    const r = await installer.serializeLedgerWrite(this.dataDir, async () => {
       task?.check();
-      return this.agc.install({ kind, id, targets: destinations() }, task);
+      const chosen = destinations();
+      // #3053：装之前就有同名目录的不认领（可能是用户自己的）；Hub 真正写进去的记进台账，之后才能从本页移除。
+      // 官方命令会用 -f 覆盖同名目录：装前先把用户自己的同名技能挪进备份，备份失败就不装（负责人 12-23 定）。
+      const backups = kind === 'skill' ? cloudLedger.backupUserCopies(this.dataDir, id, chosen.filter(t => t.present), { io: this.fs || undefined }) : [];
+      const before = kind === 'skill' ? cloudLedger.snapshotBefore(id, chosen, this.fs || undefined) : null;
+      let out;
+      try { out = await this.agc.install({ kind, id, targets: chosen }, task); }
+      catch (error) {
+        // 装失败：用户那份挪回原处；挪不回的把备份位置带进报错（负责人 12-23 抽查：以前这里的说明被丢掉）
+        const notes = cloudLedger.restoreUnused(backups, [], { io: this.fs || undefined }).filter(b => b.note).map(b => `${b.label || b.target}：${b.note}`);
+        if (notes.length) { try { error.message = `${error.message}；${notes.join('；')}`; } catch { throw new Error(`${error?.message || error}；${notes.join('；')}`); } }
+        throw error;
+      }
+      // 没装上的目标（要先登录、写入失败等）把用户那份放回原处（#3053 复核）
+      if (backups.length) out.backups = cloudLedger.restoreUnused(backups, out.installed, { io: this.fs || undefined })
+        .map(b => ({ target: b.target, label: b.label, to: b.to, ...(b.restored ? { restored: true } : {}), ...(b.note ? { note: b.note } : {}) }));
+      if (before && (out.installed || []).length) {
+        try { out.owned = cloudLedger.recordInstall(this.dataDir, id, out.installed, this.targets(), before, { io: this.fs || undefined }); }
+        catch (error) { this.log(`官方技能 ${id} 安装记录没写上：${error.message}`); out.owned = { recorded: [], notOwned: [], error: error.message }; }
+      }
+      return out;
     });
     this.changed();
     try { this.onChanged({ op: 'import', id: `cloud:${kind}:${id}`, ok: !!r.ok }); } catch { /* 通知失败不影响结果 */ }
     if (r.needAgc) return { needAgc: true, installed: [], skipped: [], message: r.error };
     if (!r.ok && !(r.skipped || []).length) throw new Error(r.error || '没装上');
-    return { installed: r.installed || [], skipped: r.skipped || [], ...(r.compat ? { compat: r.compat } : {}), message: r.ok ? '' : (r.skipped[0]?.reason || '') };
+    return { installed: r.installed || [], skipped: r.skipped || [], ...(r.compat ? { compat: r.compat } : {}), ...(r.owned ? { owned: r.owned } : {}), ...(r.backups ? { backups: r.backups } : {}),
+      // 台账没写上（单一故障就会碰到）：告诉用户这次装的以后不能在这里移除（负责人 12-23）
+      message: [r.ok ? '' : (r.skipped[0]?.reason || ''), ...(r.owned?.error ? [`这次安装没能记下来（${r.owned.error}），以后不能在这里一键移除，需要时请到「资源 → 工具」里手动删`] : []), ...(r.backups || []).map(b => b.restored ? `${b.label} 里原有的同名技能已放回原处` : b.note ? `${b.label}：${b.note}` : `${b.label} 里原有的同名技能已备份到 ${b.to}`)].filter(Boolean).join('；') };
   }
 }
 function safePresent(agc) { try { return agc.present() === true; } catch { return false; } }

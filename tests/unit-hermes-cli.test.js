@@ -14,6 +14,19 @@ const permissionModes = require('../core/permission-modes');
 function tmp() { return fs.mkdtempSync(path.join(os.tmpdir(), 'hub-hermes-')); }
 function fakePython(dir) { const bin = path.join(dir, 'python.exe'); fs.writeFileSync(bin, ''); fs.mkdirSync(path.join(dir, 'Lib', 'site-packages', 'acp_adapter'), { recursive: true }); return bin; }
 
+test('托管 Hermes 禁用安装目录字节码写入，自装版本保持原参数', t=>{
+  const root=tmp();
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.join(root,'hermes','1');
+  fs.mkdirSync(dir,{recursive:true});
+  const bin=fakePython(dir);
+  require('../core/cli-tools/registry').writeInstalled(root,{tools:{hermes:{dir:'hermes/1',version:'1',bin:'python.exe'}}});
+  const launch=extra=>profile.buildHermesOptions('hermes',{id:'test',cwd:root},{},root,
+    {AI_HUB_CLI_TOOLS_DIR:root,USERPROFILE:root,HOME:root,...extra}).launch;
+  assert.deepEqual(launch({}).args.slice(0,4),['-I','-X','utf8','-B']);
+  assert.ok(!launch({AI_HUB_HERMES_PYTHON:bin}).args.includes('-B'));
+});
+
 test('Hermes 登记为 Hub 的 AI 种类、卡片 ACP 后端和组件', () => {
   assert.ok(aiKinds.ALL_AI_KINDS.includes('hermes'));
   assert.equal(aiKinds.getAgentLabel('hermes-resume'), 'Hermes');

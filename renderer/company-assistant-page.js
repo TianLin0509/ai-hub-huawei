@@ -265,6 +265,11 @@ function createCompanyAssistantPage({ document, window, ipcRenderer, openSession
     });
     const form = page.querySelector('[data-slot="form"]'), input = form.querySelector('textarea');
     form.addEventListener('submit', e => { e.preventDefault(); void send(input.value); });
+    // 每次点进来都按当前设置写提示：设置可能在页面开着时改过
+    const paintKeys = () => { const keys = require('./composer-enter-key'), mode = keys.readMode(window.localStorage);
+      input.placeholder = keys.placeholderFor(mode, '问助理任何事，例如「把某个群今天的讨论整理成三点」');
+      form.querySelector('.ca-send').title = mode === 'newline' ? '发送（Ctrl+Enter）' : '发送（Enter）'; };
+    paintKeys(); input.addEventListener('focus', paintKeys);
     input.addEventListener('keydown', e => { if (require('./composer-enter-key').isSendKey(e, require('./composer-enter-key').readMode(window.localStorage)) && !e.isComposing) { e.preventDefault(); void send(input.value); } });
   }
   function place() {

@@ -81,6 +81,10 @@
   const EFFORT_PICKER = require('../core/distribution').featureEnabled('launchEffort');
   // 公司版 10-30 起整组不给选思考强度；CodeAgent 例外（2026-12-13 产品负责人：启动中心要能选思考深度，精简默认低档）。
   const effortPickerFor = kind => EFFORT_PICKER || kind === 'codeagent';
+  // 公司版群聊成员思考强度：传不到模型的线路不给下拉，在同一位置显示这一行说明（#2990）。
+  const EFFORT_UNSUPPORTED_TEXT = '这条线路不支持调思考强度';
+  // 公司模型反代上游只认 low / medium / high，更高档位会被收窄到 high（core/company-proxy/adapters.mjs:65,81-83,233-238）。
+  const COMPANY_PROXY_EFFORTS = new Set(['high', 'medium', 'low']);
   const LAUNCH_LAYOUT_C = require('../core/distribution').featureEnabled('accounts');
   const PROJECT_LIBRARY = require('../core/distribution').featureEnabled('projectLibrary');
   // CodeAgent 不在内：它的 CLI 挡不住用户级 MCP（2026-10-15 公司真机实测 --strict-mcp-config 无效），
@@ -493,10 +497,140 @@
     return hubDefaultModels;
   }
 
+  // 群聊成员当前选中的模型项解析（memberLaunchFields 与 resolveSessionTuning 共用同一口径，避免界面和启动参数漂移）。
+  function resolveGroupMemberModelOption(modelOptions, model, spec = {}) {
+    let rawModels = Array.isArray(modelOptions) ? modelOptions : [];
+    if (spec.sessionLine && typeof spec.sessionLine === 'object') rawModels = modelCards.optionsForSession(rawModels, spec.sessionLine);
+    // #117：同名不同供应商的非网关项只留第一条（与成员卡下拉同一口径）；网关项按「源 + 模型」区分，值编成网关卡编号。
+    rawModels = rawModels.filter((option, index, all) => option.route === 'gateway' || all.findIndex(other => other.route !== 'gateway' && other.id === option.id) === index);
+    const wantGateway = /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || '')) ? String(spec.companyGatewayId) : '';
+    const sameModel = rawModels.filter(option => option.id === model);
+    const currentModel = (wantGateway ? sameModel.find(option => option.route === 'gateway' && (option.gatewayId || 'default') === wantGateway)
+      : sameModel.find(option => option.route !== 'gateway')) || sameModel[0] || rawModels[0] || null;
+    return { rawModels, wantGateway, currentModel };
+  }
+
+  // 公司版群聊成员思考强度线路判定（#2990；拿不准的线路一律按「传不到」处理）：
+  // - CodeAgent 终端：能传（core/session-manager.js:1041 传 --effort；core/company-proxy/adapters.mjs:63 已实测）；
+  //   CodeAgent 卡片：codeagentCardEffort !== false 能传（core/session-manager.js:1392、core/codeagent-serve-session.js:256-257,1484、core/codeagent-lite-commands.js:38-41），关闭时传不到。
+  // - Claude 本机配置（local）：能传，Haiku 除外（core/session-manager.js:485,789,1593-1605、core/claude-native-launch.js:86-89；Haiku 见 core/session-status-summary.js:200-201）。
+  // - Claude 自有接口（own）与命名 API 账号（api）：能传，Haiku 除外（Claude CLI 直连 ANTHROPIC_BASE_URL /v1/messages 带 --effort，不经反代清洗；core/session-manager.js:485,789,1593-1605、core/claude-connection-settings.js:27-41、core/cli-api-profiles.js:179-183）。
+  // - Claude 公司模型反代（company）：仅 thinking=true 家族（GLM / DeepSeek）能传且收窄为 low/medium/high（core/company-proxy/server.mjs:765、adapters.mjs:65,81-83、l1-provider.mjs:45,53-59、model-catalog.cjs:28-34,44-47）；其余家族（Qwen / Kimi / MiniMax 等）在 l1-provider.mjs:45 删除 thinking 与 reasoning_effort，传不到。
+  // - Claude 部门 API 网关 / 命名 API 源（gateway）：仅确认直通 /v1/messages（core/api-gateway.js:555-575 返回 native / native-ok 且不在 noThinking，非 Haiku）能透传（core/company-proxy/server.mjs:772-784,804-805、gateway-provider.mjs:236-240）；转 chat（chat-manual / chat-auto / chat-nothink / off）、noThinking（server.mjs:801 覆写固定预算 1024）或未探测的 auto（server.mjs:781,806-812 首轮可能回落转 chat，在 gateway-provider.mjs:47,93-95,240 被 STRIP_FIELDS 删掉）均按传不到处理。
+  // - Codex 部门 API 网关 / 命名 API 源（gateway）：全部传不到（core/company-proxy/server.mjs:687,832 始终转 chat 不设 NATIVE_MESSAGES，gateway-provider.mjs:47,93-95,240 STRIP_FIELDS 删掉 thinking / reasoning_effort）。
+  // - Codex 公司模型反代（company）：仅 thinking=true 家族（GLM / DeepSeek）能传且收窄为 low/medium/high（core/company-model-proxy.js:253-256,291、core/session-manager.js:2314,2328,3830-3831,5148、adapters.mjs:65,232-238、l1-provider.mjs:45,48-59、model-catalog.cjs:28-34,44-47）；其余家族在 l1-provider.mjs:45 删除，传不到。
+  // - Codex 本机配置（local）：能传（core/session-manager.js:161,2314,2328,3841-3843,5148 直接传 model_reasoning_effort）。
+  function groupMemberEffortRoute(kind, { spec = {}, model = '', currentModel = null, codeagentCardRun = false } = {}) {
+    const no = { applicable: true, supported: false, options: [], note: EFFORT_UNSUPPORTED_TEXT };
+    if (!EFFORT_KINDS.has(kind)) return { applicable: false, supported: false, options: [], note: '' };
+    if (kind === 'codeagent') {
+      // 卡片方式在设置里关了思考强度：和以前一样不显示（是用户自己的设置，不是线路不支持，不写那行说明）
+      if (codeagentCardRun && !codeagentCardEffort) return { applicable: false, supported: false, options: [], note: '' };
+      return { applicable: true, supported: true, options: effortOptionsFor('codeagent', model), note: '' };
+    }
+    if (!companyApiKind(kind)) return { applicable: false, supported: false, options: [], note: '' };
+
+    const line = spec.sessionLine && typeof spec.sessionLine === 'object' ? spec.sessionLine : null;
+    const provider = companyProvider[kind] || {};
+    const detailProfileId = typeof spec.detail?.cliApiProfileId === 'string' && spec.detail.cliApiProfileId ? spec.detail.cliApiProfileId : '';
+    const explicitGatewayId = /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || '')) ? String(spec.companyGatewayId) : '';
+    const modelId = String(model || currentModel?.id || '').trim();
+
+    let route = '';
+    let gatewayId = 'default';
+    let profileId = '';
+    if (line?.companyRoute || line?.cliApiProfileId) {
+      // 编辑已有成员：按会话实际线路（core/session-manager.js:3312-3319）。
+      if (line.companyRoute === 'proxy') {
+        route = line.companyUpstream === 'gateway' ? 'gateway' : 'company';
+        if (route === 'gateway') gatewayId = line.companyGatewayId || explicitGatewayId || 'default';
+      } else if (line.cliApiProfileId) {
+        route = 'api';
+        profileId = line.cliApiProfileId;
+      } else if (line.companyRoute === 'api') route = 'own';
+      else if (line.companyRoute === 'local') route = 'local';
+    } else if (explicitGatewayId) {
+      // 建群 / 加成员：显式 API 源优先于命名 API 账号（core/session-manager.js:3049-3053）。
+      route = 'gateway';
+      gatewayId = explicitGatewayId;
+    } else if (detailProfileId) {
+      route = 'api';
+      profileId = detailProfileId;
+    } else if (provider.backend === 'proxy' && provider.upstream === 'gateway'
+      && Array.isArray(provider.gatewayModels) && provider.gatewayModels.some(m => m && m.id === modelId)) {
+      // 当前全局在默认网关且模型在网关清单里：memberSaveRequests（launch-model-cards.js:208）会留在默认网关。
+      route = 'gateway';
+      gatewayId = 'default';
+    } else if (currentModel?.route) {
+      route = currentModel.route;
+      if (route === 'gateway') gatewayId = currentModel.gatewayId || 'default';
+      if (route === 'api') profileId = currentModel.profileId || '';
+    } else {
+      const backend = companyApiBackend[kind] || provider.backend || '';
+      if (backend === 'proxy') route = provider.upstream === 'gateway' ? 'gateway' : 'company';
+      else if (backend === 'api') {
+        if (provider.selectedProfileId) { route = 'api'; profileId = provider.selectedProfileId; }
+        else route = 'own';
+      } else if (backend === 'local') route = 'local';
+    }
+
+    const companyThinking = () => {
+      if (currentModel?.route === 'company' && currentModel.id === modelId && typeof currentModel.thinking === 'boolean') return currentModel.thinking;
+      const listed = (provider.companyModels || provider.models || []).find(m => m && m.id === modelId);
+      if (listed && typeof listed.thinking === 'boolean') return listed.thinking;
+      return modelId ? require('../core/company-proxy/model-catalog.cjs').capabilities(modelId).thinking === true : false;
+    };
+
+    if (kind === 'claude') {
+      if (/haiku/i.test(modelId)) return no;
+      if (route === 'local' || route === 'own' || route === 'api') {
+        return { applicable: true, supported: true, options: effortOptionsFor('claude', modelId), note: '' };
+      }
+      if (route === 'company') {
+        if (!companyThinking()) return no;
+        return { applicable: true, supported: true, options: effortOptionsFor('claude', modelId).filter(([v]) => COMPANY_PROXY_EFFORTS.has(v)), note: '' };
+      }
+      if (route === 'gateway') {
+        const native = currentModel?.route === 'gateway' && currentModel.id === modelId && (currentModel.gatewayId || 'default') === gatewayId
+          ? currentModel.claudeNative === true
+          : (gatewayId === 'default'
+            ? (Array.isArray(provider.gatewayModels) ? provider.gatewayModels : [])
+            : (Array.isArray(provider.apiSources) ? provider.apiSources.find(s => s && s.id === gatewayId)?.models || [] : []))
+            .some(m => m && m.id === modelId && m.claudeNative === true);
+        return native ? { applicable: true, supported: true, options: effortOptionsFor('claude', modelId), note: '' } : no;
+      }
+      return no;
+    }
+
+    if (kind === 'codex') {
+      if (route === 'gateway') return no;
+      if (route === 'local') return { applicable: true, supported: true, options: effortOptionsFor('codex', modelId), note: '' };
+      if (route === 'company') {
+        if (!companyThinking()) return no;
+        return { applicable: true, supported: true, options: effortOptionsFor('codex', modelId).filter(([v]) => COMPANY_PROXY_EFFORTS.has(v)), note: '' };
+      }
+      if (route === 'own') {
+        const wireApi = currentModel?.route === 'own' && currentModel.wireApi
+          ? currentModel.wireApi
+          : (provider.ownWireApi || (provider.backend === 'api' ? provider.wireApi : '') || '');
+        return wireApi === 'responses' ? { applicable: true, supported: true, options: effortOptionsFor('codex', modelId), note: '' } : no;
+      }
+      if (route === 'api') {
+        const profile = profileId ? (Array.isArray(provider.apiProfiles) ? provider.apiProfiles : []).find(p => p && p.id === profileId) : null;
+        const wireApi = profile ? (profile.wireApi || 'responses') : (!profileId && currentModel?.route === 'api' && currentModel.wireApi ? currentModel.wireApi : '');
+        return wireApi === 'responses' ? { applicable: true, supported: true, options: effortOptionsFor('codex', modelId), note: '' } : no;
+      }
+      return no;
+    }
+
+    return no;
+  }
+
   // 新建 Session 与群聊成员共用这一份纯计算结果。群聊不能复制一套静态枚举：
   // Codex 的 effort / fast 支持会随模型目录变化，复制后迟早与单会话弹窗漂移。
   function resolveSessionTuning(kind, modelId, selection = {}) {
-    selection = { ...(hubLaunchDefaults[kind] || {}), ...selection };
+    const rawSelection = selection && typeof selection === 'object' ? selection : {};
+    selection = { ...(hubLaunchDefaults[kind] || {}), ...rawSelection };
     const modelOptions = launchModelOptions(kind);
     // 用户设过默认就用它，否则才回落出厂值；两者都不在当前可选清单里时取第一项。
     // 群聊成员走的也是这里，所以「设为默认」对群聊同样生效。
@@ -513,10 +647,20 @@
     const fallbackEffort = effortOptions.some(([value]) => value === kindDefaultEffort)
       ? kindDefaultEffort
       : (effortOptions[0] ? effortOptions[0][0] : kindDefaultEffort);
-    // 不给选思考强度的发行版（公司版）：固定用默认档，升级前存过的默认值也不再生效。
-    const effort = effortPickerFor(kind) && effortOptions.some(([value]) => value === selection.effort)
+    // 不给选思考强度的发行版（公司版）：启动中心与未手动选过的群成员固定用默认档，升级前存过的默认值也不再生效；
+    // 群聊成员三处手动选过思考强度（effortExplicit）且当前线路能传到模型时，才带上新值（#2990）。
+    let effort = effortPickerFor(kind) && effortOptions.some(([value]) => value === selection.effort)
       ? selection.effort
       : fallbackEffort;
+    let effortExplicit = false;
+    if (!EFFORT_PICKER && !effortPickerFor(kind) && rawSelection.effortExplicit === true) {
+      const { currentModel } = resolveGroupMemberModelOption(modelOptions, model, rawSelection);
+      const effortRoute = groupMemberEffortRoute(kind, { spec: rawSelection, model: currentModel ? currentModel.id : model, currentModel });
+      if (effortRoute.supported && effortRoute.options.some(([value]) => value === rawSelection.effort)) {
+        effort = rawSelection.effort;
+        effortExplicit = true;
+      }
+    }
     const mcpOptions = MCP_KINDS.has(kind) ? mcpOptionsFor(kind) : [];
     const mcpProfile = mcpOptions.some(([value]) => value === selection.mcpProfile)
       ? selection.mcpProfile
@@ -533,6 +677,7 @@
       showEffort: EFFORT_KINDS.has(kind),
       effortVisible: EFFORT_KINDS.has(kind) && EFFORT_PICKER,
       effort,
+      ...(effortExplicit ? { effortExplicit: true } : {}),
       effortOptions,
       showMcp: MCP_KINDS.has(kind),
       mcpProfile,
@@ -4140,16 +4285,9 @@
     const add = field => fields.push(field);
     // 模型与思考
     // 编辑已有成员（spec.sessionLine = 会话实际线路）：只列它当前线路、同一 API 源里的模型，换源要移除后重新添加。
-    let rawModels = tuning.modelOptions || [];
-    if (spec.sessionLine && typeof spec.sessionLine === 'object') rawModels = modelCards.optionsForSession(rawModels, spec.sessionLine);
-    // #117：同名不同供应商的非网关项只留第一条（与成员卡下拉同一口径）；网关项按「源 + 模型」区分，值编成网关卡编号。
-    rawModels = rawModels.filter((option, index, all) => option.route === 'gateway' || all.findIndex(other => other.route !== 'gateway' && other.id === option.id) === index);
+    const { rawModels, wantGateway, currentModel } = resolveGroupMemberModelOption(tuning.modelOptions, tuning.model, spec);
     const modelValue = option => (option.route === 'gateway' ? modelCards.gatewayCardId(option.gatewayId || 'default', option.id) : option.id);
     const modelOptions = rawModels.map(option => ({ value: modelValue(option), label: option.label || option.id }));
-    const wantGateway = /^[a-z0-9_]{1,24}$/.test(String(spec.companyGatewayId || '')) ? String(spec.companyGatewayId) : '';
-    const sameModel = rawModels.filter(option => option.id === tuning.model);
-    const currentModel = (wantGateway ? sameModel.find(option => option.route === 'gateway' && (option.gatewayId || 'default') === wantGateway)
-      : sameModel.find(option => option.route !== 'gateway')) || sameModel[0] || rawModels[0];
     add({ key: 'model', scope: 'spec', group: 'model', type: 'select', label: '模型',
       options: modelOptions.length ? modelOptions : [{ value: '', label: '沿用 CLI 当前模型' }], value: currentModel ? modelValue(currentModel) : '' });
     // 群聊 CodeAgent 成员的运行方式：显式选的为准，否则跟随成员开关（runtime.memberRunMode，默认卡片）；开关关成 pty 时一律终端。
@@ -4159,8 +4297,25 @@
       : memberRunMode === 'pty' ? 'pty' : detail.codeagentRunMode === 'pty' ? 'pty' : 'serve';
     // CodeAgent 卡片方式在设置里关了思考强度（codeagentCardEffort=false）时不给选，与启动中心一致。
     const codeagentCardRun = memberRun === 'serve';
-    if (tuning.effortVisible && !(codeagentCardRun && !codeagentCardEffort)) add({ key: 'effort', scope: 'spec', group: 'model', type: 'select', label: '思考强度',
-      title: EFFORT_LABEL_BY_KIND[kind] || '思考强度', options: memberSelectOptions(tuning.effortOptions), value: tuning.effort });
+    if (EFFORT_PICKER) {
+      if (tuning.effortVisible && !(codeagentCardRun && !codeagentCardEffort)) add({ key: 'effort', scope: 'spec', group: 'model', type: 'select', label: '思考强度',
+        title: EFFORT_LABEL_BY_KIND[kind] || '思考强度', options: memberSelectOptions(tuning.effortOptions), value: tuning.effort });
+    } else {
+      // 公司版（launchEffort:false）：仅群聊成员三处在思考强度能传到模型的线路上开放；传不到的线路在同一位置显示一行说明（#2990）。
+      const effortRoute = groupMemberEffortRoute(kind, { spec, model: currentModel ? currentModel.id : tuning.model, currentModel, codeagentCardRun });
+      if (effortRoute.applicable && effortRoute.supported) {
+        // 未手动选过思考强度的成员（effortExplicit !== true）始终按默认档显示，避免把升级前残留的旧字段显示成生效值。
+        const wanted = effortPickerFor(kind) || spec.effortExplicit === true ? spec.effort : tuning.effort;
+        const value = effortRoute.options.some(([v]) => v === wanted)
+          ? wanted
+          : (effortRoute.options.some(([v]) => v === tuning.effort) ? tuning.effort : (effortRoute.options[0]?.[0] || ''));
+        add({ key: 'effort', scope: 'spec', group: 'model', type: 'select', label: '思考强度',
+          title: EFFORT_LABEL_BY_KIND[kind] || '思考强度', options: memberSelectOptions(effortRoute.options), value });
+      } else if (effortRoute.applicable) {
+        add({ key: 'effort', scope: 'spec', group: 'model', type: 'note', label: '思考强度',
+          title: EFFORT_LABEL_BY_KIND[kind] || '思考强度', text: effortRoute.note });
+      }
+    }
     if (tuning.showMcp) add({ key: 'mcpProfile', scope: 'spec', group: 'model', type: 'select', label: 'MCP 工具',
       options: memberSelectOptions(tuning.mcpOptions), value: tuning.mcpProfile });
     if (tuning.showFast) add({ key: 'fastMode', scope: 'spec', group: 'model', type: 'check', label: '快速模式',

@@ -94,10 +94,17 @@ test('P0 real order: the member connects first, the safety-check notice arrives 
   session.nativeActionError = SELFCHECK_WAIT_NOTICE;
   now += 600_000;
   assert.notEqual(tracker.state('s1', session).phase, 'timeout', 'a stale start time is not reused');
-  // 群聊面板在成员状态更新时问这个 tracker，阶段变了就重绘当前群。
+  // 阶段变化只更新对应成员的启动卡片，不能重建消息区。
   const room = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'meeting-room.js'), 'utf8');
   const fn = room.slice(room.indexOf('  function refreshSessionMetrics('), room.indexOf('  function refreshSessionMetrics(') + 1500);
-  assert.match(fn, /if \(_gcColdStarts\.observe\(sessionId, sessions\.get\(sessionId\)\)\) \{\s*try \{ _renderActivePanelFromCache\(meeting\);/);
+  assert.match(fn, /_gcColdStarts\.observe\(sid, session\)/);
+  const update = room.slice(room.indexOf('  function refreshSessionMetrics('), room.indexOf('  function refreshNativeCancellation('));
+  assert.match(update, /patchStartupCards\(panel, meeting, state, members, startup\)/);
+  // The only body render is for a member that exited (its roster row and card must go);
+  // startup-phase changes never rebuild the message area.
+  assert.match(update, /if \(visible && exited && !split\) _renderActivePanelFromCache\(meeting\);/);
+  const rest = update.replace('if (visible && exited && !split) _renderActivePanelFromCache(meeting);', '');
+  assert.doesNotMatch(rest, /_renderActivePanelFromCache|_renderGcPanelInto|renderToolbar\(/);
 });
 
 test('P1-1 a plain reconnect or a hand-over to the terminal is not reported as a first-run safety check; queued / recovering keep their own wording', () => {

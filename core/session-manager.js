@@ -1300,6 +1300,7 @@ function createCodeAgentServeDriver({ id, opts, cwd, env, config, launch, ptyMod
     prefetchProvider: !remote && !permissionGate && !!require('./task-mode').modeFor({ ...opts, kind: 'codeagent' }),
     restoredRuntime: opts.nativeRuntime, storeDir: path.join(dataDir, 'acp-history'), logDir: path.join(dataDir, 'logs'), launch: { env: terminalEnv },
     liteParity: require('./codeagent-lite-parity').normalizeLiteParity(getConfig().liteParity),
+    terminalConfigDir: config.configDir,
     spawnTerminal: ({ args, cols, rows, cwd: terminalCwd }) => require('./pty-host').spawnPty(ptyModule, 'cmd.exe',
       `/d /s /c "call ${head} ${args.map(quote).join(' ')}"`, { name: 'xterm-256color', cols, rows, cwd: terminalCwd, env: terminalEnv, useConpty: true, conptyInheritCursor: false }),
   }); } catch (error) { host.release(); throw error; }
@@ -3075,7 +3076,8 @@ class SessionManager extends EventEmitter {
     for (const key of Object.keys(sessionEnv)) if (/^HUB_(?:BRIDGE|W3_READER|ONEBOX_MCP|LOCAL_DOCS)_/i.test(key) || require('./project-mcp-neutral').PER_SESSION_KEY.test(key)) delete sessionEnv[key];
     // Hub 一键安装的 Claude Code / Codex（core/cli-tools）：本机没有用户自己的安装时，把它们的目录放到这个会话 PATH 最前面，
     // 终端里直接输入 claude / codex 就能找到；用户自己装过的照旧优先。
-    try { require('./cli-tools/registry').applySessionPath(sessionEnv); }
+    let addedToolDirs = [];
+    try { addedToolDirs = require('./cli-tools/registry').applySessionPath(sessionEnv); }
     catch (error) { console.warn('[cli-tools] 会话 PATH 补充失败：', error.message); }
     applyInteractiveTerminalEnv(sessionEnv, { truecolor: isPtyAgent && (isClaude || isDeepSeekClaude || isCodexRuntime || isCodeAgent) });
     // 自动分配任务的 CodeAgent 会话：给 ask-gate hook 的标记（拒绝提问工具，core/auto-dispatch-rules.js）；其余会话去掉继承来的标记。
@@ -4350,6 +4352,8 @@ class SessionManager extends EventEmitter {
     const replacedForChannel = this.sessions.get(id)?.channelDetached ? this.sessions.get(id) : null;
     this.sessions.set(id, {
       info,
+      // 搬迁检查只记本次补入的工具路径和 Git Bash。留在进程内，不存入会话信息或聊天记录。
+      toolPaths: [...(addedToolDirs || []), sessionEnv.CLAUDE_CODE_GIT_BASH_PATH].filter(Boolean),
       ...(isCodeAgentServe ? { serveLaunchOpts } : {}),
       // 这次实际用的驱动：卡片 / serve（true）还是终端（false）。重建队列据此判断「已经是目标形态」，不看可能先被改过的会话标记。
       cardDriver: !!(isCodeAgentServe || usesCardDriver),
@@ -5221,6 +5225,11 @@ class SessionManager extends EventEmitter {
     const pty = this.sessions.get(sessionId)?.pty;
     return (pty && this._ptyJobKeys.get(pty)) || '';
   }
+  sessionToolPaths(sessionId) {
+    const entry = this.sessions.get(sessionId);
+    return entry && !entry.confirmedExit && entry.pty ? [...(entry.toolPaths || [])] : [];
+  }
+
   // 只读：给会议体检后台（core/company-assistant/meeting-health.js）查会话的运行方式、进程盒键与进程号，不改会话状态。
   inspectSessionProcess(sessionId) {
     const entry = this.sessions.get(sessionId);
@@ -5232,7 +5241,8 @@ class SessionManager extends EventEmitter {
       const pid = Number(host?.pid || pty.pid) || null;
       const jobKey = String(host?.jobKey || '');
       const shared = info.codeagentMemberCard !== true && host?.idleCloseMs !== 0;
-      return { sessionId, mode: 'serve', pid, jobKey, shared, serveKey: host?.key || (pid ? `pid:${pid}` : ''), terminalPid: Number(pty.terminal?.pid) || null };
+      return { sessionId, mode: 'serve', pid, jobKey, shared, serveKey: host?.key || (pid ? `pid:${pid}` : ''), terminalPid: Number(pty.terminal?.pid) || null,
+        ...(!pid && host === null && !pty.active && !pty.terminal ? {notStarted:true} : {}) };
     }
     const pid = Number(pty.pid || pty.proc?.pid || pty.client?.proc?.pid) || null;
     let shared = false, serveKey = '', jobKey = this.ptyJobKey(sessionId);
@@ -5246,7 +5256,8 @@ class SessionManager extends EventEmitter {
         }
       } catch {}
     }
-    return { sessionId, mode: shared ? 'serve' : 'pty', pid, jobKey, shared, ...(serveKey ? { serveKey } : {}) };
+    return { sessionId, mode: shared ? 'serve' : 'pty', pid, jobKey, shared, ...(serveKey ? { serveKey } : {}),
+      ...(!pid && info.runtimeBackend === 'codex-app-server' && pty.entry === null ? {notStarted:true} : {}) };
   }
   // 低开销模式 EcoQoS 即时唤醒（main/low-overhead-controller.js 装）：切到会话、向它输入时同步调用。
   setEcoWake(fn) { this._ecoWake = typeof fn === 'function' ? fn : null; }

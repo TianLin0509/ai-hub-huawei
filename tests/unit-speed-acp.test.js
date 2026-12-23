@@ -73,7 +73,8 @@ for (const kind of ['opencode', 'pi', 'qwen', 'kimi', 'hermes']) {
       store.sync = snapshot => { sizes.push(snapshot.turns.length); sync(snapshot); };
       receipt = await s.send('one', { clientSubmissionId:'first-id' });
       await s.idle(1000);
-      assert.deepEqual([...sizes], [0, 1, 1, 1, 1, 0]);
+      // 上下文用量随流式批次写入，不再单独同步一次；落没落盘看下面重开后的 contextUsage。
+      assert.deepEqual([...sizes], [0, 1, 1, 1, 0]);
       assert.equal(s.client.prompts, 1);
     } finally { s.kill(); }
     const again = new AcpSession(cfg);

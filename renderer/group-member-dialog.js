@@ -34,9 +34,33 @@ function segText(field, option, table) {
 }
 
 // 改一项时只带上可改的字段（与 member-detail-modal 的 :not(:disabled) 同一口径）：
-// 负责人编排锁住的权限档不随别的改动被写回、清掉。
+// 负责人编排锁住的权限档不随别的改动被写回、清掉；纯说明项（type === 'note'）没有控件值。
 function editableValues(fields) {
-  return detailModal.fieldValues((fields || []).filter(field => !field.disabled));
+  return detailModal.fieldValues((fields || []).filter(field => !field.disabled && field.type !== 'note'));
+}
+
+function segHtml(field, table) {
+  const options = (field.options || []).filter(option => !option.hidden);
+  return `<div class="lcc-seg lc-f1-seg" role="radiogroup" data-gmd-key="${esc(field.key)}" aria-label="${esc(field.label)}">${options.map(option => {
+    const on = String(option.value) === String(field.value);
+    const title = [option.label, table && table[option.value] ? table[option.value][1] : '', option.title || ''].filter(Boolean).join('：');
+    return `<button type="button" role="radio" aria-checked="${on}" data-gmd-value="${esc(option.value)}"${field.disabled || option.disabled ? ' disabled' : ''} title="${esc(title)}">${esc(segText(field, option, table))}</button>`;
+  }).join('')}</div>`;
+}
+function selectHtml(field, cls = '') {
+  return `<select class="gmd-select ${cls}" data-gmd-key="${esc(field.key)}" aria-label="${esc(field.label)}"${field.disabled ? ' disabled' : ''}>${(field.options || []).map(option =>
+    `<option value="${esc(option.value)}"${String(option.value) === String(field.value) ? ' selected' : ''}${option.disabled ? ' disabled' : ''}${option.title ? ` title="${esc(option.title)}"` : ''}>${esc(option.label)}</option>`).join('')}</select>`;
+}
+function checkHtml(field) {
+  return `<label class="gmd-check"${field.hint ? ` title="${esc(field.hint)}"` : ''}><input type="checkbox" data-gmd-key="${esc(field.key)}"${field.value ? ' checked' : ''}${field.disabled ? ' disabled' : ''}> ${esc(field.checkLabel || field.label)}</label>`;
+}
+// 普通字段：纯说明项画一行文字（不画下拉或灰按钮）；其余选项少且短时画成分段按钮（与新建会话一致），否则下拉。
+function controlHtml(field, table) {
+  if (field.type === 'note') return `<span class="gmd-muted" data-gmd-note="${esc(field.key)}">${esc(field.text || field.hint || '')}</span>`;
+  if (field.type === 'check') return checkHtml(field);
+  const options = field.options || [];
+  const short = options.length >= 1 && options.length <= 6 && options.every(option => segText(field, option, table).length <= 10);
+  return short ? segHtml(field, table) : selectHtml(field);
 }
 // 重画后焦点落在选中的那一项；逗号选择器按文档顺序会先命中外层容器，所以分两次查。
 function focusTarget(root, key) {
@@ -193,7 +217,7 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     }
     if (!key) return;
     const field = state.fields.find(item => item.key === key);
-    if (!field || field.disabled) return;
+    if (!field || field.disabled || field.type === 'note') return;
     const values = editableValues(state.fields);
     values[key] = value;
     const next = detailModal.applyFieldValues(spec(), state.fields, values);
@@ -202,28 +226,6 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     focusTarget(overlay, key)?.focus?.();
   }
 
-  function segHtml(field, table) {
-    const options = (field.options || []).filter(option => !option.hidden);
-    return `<div class="lcc-seg lc-f1-seg" role="radiogroup" data-gmd-key="${esc(field.key)}" aria-label="${esc(field.label)}">${options.map(option => {
-      const on = String(option.value) === String(field.value);
-      const title = [option.label, table && table[option.value] ? table[option.value][1] : '', option.title || ''].filter(Boolean).join('：');
-      return `<button type="button" role="radio" aria-checked="${on}" data-gmd-value="${esc(option.value)}"${field.disabled || option.disabled ? ' disabled' : ''} title="${esc(title)}">${esc(segText(field, option, table))}</button>`;
-    }).join('')}</div>`;
-  }
-  function selectHtml(field, cls = '') {
-    return `<select class="gmd-select ${cls}" data-gmd-key="${esc(field.key)}" aria-label="${esc(field.label)}"${field.disabled ? ' disabled' : ''}>${(field.options || []).map(option =>
-      `<option value="${esc(option.value)}"${String(option.value) === String(field.value) ? ' selected' : ''}${option.disabled ? ' disabled' : ''}${option.title ? ` title="${esc(option.title)}"` : ''}>${esc(option.label)}</option>`).join('')}</select>`;
-  }
-  function checkHtml(field) {
-    return `<label class="gmd-check"${field.hint ? ` title="${esc(field.hint)}"` : ''}><input type="checkbox" data-gmd-key="${esc(field.key)}"${field.value ? ' checked' : ''}${field.disabled ? ' disabled' : ''}> ${esc(field.checkLabel || field.label)}</label>`;
-  }
-  // 普通字段：选项少且短时画成分段按钮（与新建会话一致），否则下拉。
-  function controlHtml(field, table) {
-    if (field.type === 'check') return checkHtml(field);
-    const options = field.options || [];
-    const short = options.length >= 1 && options.length <= 6 && options.every(option => segText(field, option, table).length <= 10);
-    return short ? segHtml(field, table) : selectHtml(field);
-  }
   const row = (key, label, content) => `<div class="lc-f1-row" data-gmd-row="${key}"><span class="lc-f1-lbl">${esc(label)}</span><div class="lc-f1-cell">${content}</div></div>`;
 
   function loadingText() {
@@ -326,7 +328,7 @@ function createGroupMemberDialog({ document, controller, adapter }) {
     moreBtn.setAttribute('aria-expanded', String(!!state.more));
     const more = overlay.querySelector('.gmd-more');
     more.hidden = !state.more || !extra.length;
-    const moreHtml = extra.map(field => row(field.key, field.label, controlHtml(field, null) + (field.hint && field.type !== 'check' ? `<small class="gmd-note">${esc(field.hint)}</small>` : ''))).join('');
+    const moreHtml = extra.map(field => row(field.key, field.label, controlHtml(field, null) + (field.hint && field.type !== 'check' && field.type !== 'note' ? `<small class="gmd-note">${esc(field.hint)}</small>` : ''))).join('');
     if (more.dataset.html !== moreHtml) { more.innerHTML = moreHtml; more.dataset.html = moreHtml; }
   }
 
@@ -367,4 +369,4 @@ function createGroupMemberDialog({ document, controller, adapter }) {
   return { open, close, isOpen: () => !!state, index: () => (state ? state.index : -1), refresh: () => { if (state) { recompute(); paint(); } } };
 }
 
-module.exports = { createGroupMemberDialog, segText, editableValues, focusTarget, MAIN_KEYS };
+module.exports = { createGroupMemberDialog, segText, editableValues, focusTarget, controlHtml, MAIN_KEYS };

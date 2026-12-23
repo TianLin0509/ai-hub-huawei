@@ -2,7 +2,8 @@
 
 // 全局悬停卡（2026-11-01 用户选定 C：白卡片 + 指向箭头，替换系统黑底白字的原生 title 提示）。
 // 接管方式：鼠标移到带 title 的元素上时，先把 title 挪到 data-hub-tip（压住系统提示），离开时还回去，
-// 所以平时读 el.title 的代码不受影响。停留 350ms 出现；移进卡片不消失（卡片里可以放按钮）；离开 150ms 后淡出。
+// 所以平时读 el.title 的代码不受影响。停留 350ms 出现；离开 220ms 后收起。
+// 纯文字提示不接鼠标，点击落到它下面的按钮；卡片里带按钮、或内容超高要滚动的才接鼠标，移进去不消失（2026-12-23）。
 // 多行文字自动排版：第一行做标题，「标签：内容」行排成两列，其余行原样。需要自定义内容的元素
 // 用 registerRich(selector, el => Node|null) 提供卡片节点（比如账号卡片的「测到 Claude」按钮）。
 
@@ -41,7 +42,8 @@ function parseTip(text) {
 
 // 放在哪边：优先 下 → 上；贴近左右边缘的元素（侧栏、右侧看板）改成朝屏幕中间的一侧。
 // prefer='top'（元素带 data-tip-side="top"，如启动中心字段标签旁的 ⓘ）：先放上方，免得盖住标签下面的下拉框；放不下再翻到下方。
-function placement(rect, card, view, prefer = '') {
+// avoid：要接鼠标的卡片尽量不盖住的按钮区域；放得下的几边里选盖住最少的，一样多就按原来的顺序。
+function placement(rect, card, view, prefer = '', avoid = []) {
   const gap = 10;
   const fits = {
     bottom: rect.bottom + gap + card.height <= view.height,
@@ -57,16 +59,18 @@ function placement(rect, card, view, prefer = '') {
     : rect.right > view.width * 0.72 ? ['left', 'bottom', 'top', 'right']
     : rect.left < view.width * 0.22 && rect.width < view.width * 0.3 ? ['right', 'bottom', 'top', 'left']
       : ['bottom', 'top', 'right', 'left'];
-  const side = order.find(s => fits[s]) || order[0];
-  let x, y;
-  if (side === 'bottom' || side === 'top') {
-    // 小图标（prefer=top）：卡片从图标处向右展开、箭头靠左，不往左探进旁边的导航栏。
-    x = prefer === 'top' ? rect.left + rect.width / 2 - 24 : rect.left + rect.width / 2 - card.width / 2;
-    y = side === 'bottom' ? rect.bottom + gap : rect.top - gap - card.height;
-  } else {
-    x = side === 'right' ? rect.right + gap : rect.left - gap - card.width;
-    y = rect.top + Math.min(rect.height, 40) / 2 - 18;
-  }
+  const at = side => {
+    if (side === 'bottom' || side === 'top') return {
+      // 小图标（prefer=top）：卡片从图标处向右展开、箭头靠左，不往左探进旁边的导航栏。
+      x: prefer === 'top' ? rect.left + rect.width / 2 - 24 : rect.left + rect.width / 2 - card.width / 2,
+      y: side === 'bottom' ? rect.bottom + gap : rect.top - gap - card.height };
+    return { x: side === 'right' ? rect.right + gap : rect.left - gap - card.width, y: rect.top + Math.min(rect.height, 40) / 2 - 18 };
+  };
+  const clamp = p => ({ x: Math.max(8, Math.min(p.x, view.width - card.width - 8)), y: Math.max(8, Math.min(p.y, view.height - card.height - 8)) });
+  const covers = side => { const p = clamp(at(side)); return avoid.filter(r => r.left < p.x + card.width && r.right > p.x && r.top < p.y + card.height && r.bottom > p.y).length; };
+  const open = order.filter(s => fits[s]);
+  const side = (avoid.length ? open.map(s => [s, covers(s)]).sort((a, b) => a[1] - b[1])[0]?.[0] : open[0]) || order[0];
+  let { x, y } = at(side);
   // 四边都放不下（超高卡片）：留在锚点上下空间较大的那一侧，并把卡片高度限到那一侧的空间里滚动，
   // 不再夹到屏幕最顶端、离锚点老远（右上角「残影」的样子）。
   if (!Object.values(fits).some(Boolean)) {
@@ -80,8 +84,7 @@ function placement(rect, card, view, prefer = '') {
     const caret = Math.max(14, Math.min(rect.left + rect.width / 2 - x, card.width - 14));
     return { side: down ? 'bottom' : 'top', x: Math.round(x), y: Math.round(y), caret: Math.round(caret), maxHeight };
   }
-  x = Math.max(8, Math.min(x, view.width - card.width - 8));
-  y = Math.max(8, Math.min(y, view.height - card.height - 8));
+  ({ x, y } = clamp({ x, y }));
   // 箭头指向元素中心，夹在卡片边内。
   const caret = side === 'bottom' || side === 'top'
     ? Math.max(14, Math.min(rect.left + rect.width / 2 - x, card.width - 14))
@@ -154,6 +157,16 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     return true;
   }
 
+  const INTERACTIVE = 'button, a[href], input, select, textarea, [role="button"]';
+  // 真正看得见的按钮（被弹窗、整页盖住的不算；锚点自己和它的里外层不算）。
+  function buttonsNear(el) {
+    if (typeof doc.querySelectorAll !== 'function') return [];
+    return [...doc.querySelectorAll(INTERACTIVE)].filter(b => !card.contains(b) && !el.contains(b) && !b.contains(el))
+      .filter(b => {
+        const r = b.getBoundingClientRect(), hit = r.width > 0 && r.height > 0 && doc.elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2);
+        return !!hit && b.contains(hit);
+      }).map(b => b.getBoundingClientRect());
+  }
   function show(el) {
     if (!el.isConnected) return false;
     if (!fill(el)) return false;
@@ -169,9 +182,13 @@ function installHubTooltip(doc = globalThis.document, { win = globalThis.window,
     card.style.left = '0px';
     card.style.top = '0px';
     card.style.maxHeight = '';
+    card.classList.remove('takes-mouse');
+    delete card.dataset.side; // 上次的箭头会把可滚动高度撑大几像素，短提示会被误判成超高
+    const withButton = !!card.querySelector?.(INTERACTIVE), tall = () => card.scrollHeight > card.clientHeight + 1;
     const box = card.getBoundingClientRect();
-    const pos = placement(el.getBoundingClientRect(), { width: box.width, height: box.height }, view, el.dataset?.tipSide || '');
+    const pos = placement(el.getBoundingClientRect(), { width: box.width, height: box.height }, view, el.dataset?.tipSide || '', withButton || tall() ? buttonsNear(el) : []);
     if (pos.maxHeight) card.style.maxHeight = pos.maxHeight + 'px';
+    card.classList.toggle('takes-mouse', withButton || tall());
     card.dataset.side = pos.side;
     card.style.left = pos.x + 'px';
     card.style.top = pos.y + 'px';

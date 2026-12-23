@@ -21,27 +21,82 @@ const { reasonText } = require('../core/message-text');
 // 只跟踪本次提交，不保留原文，也不放进可重发列表。切换或拆分窗口后按会话重新画。
 function createSendWaits(refresh) {
   const sessions = new Map();
-  function finish(key, id) {
+  // 只存最近两次处理记录及最后一次被抑制的提交号，不存正文。
+  const missed = new Map();
+  function finish(key, id, status) {
     const pending = sessions.get(key);
     const state = pending?.get(id);
+    if (status === 'confirmed' || status === 'delivered') {
+      const recent = missed.get(key);
+      const ids = recent?.ids;
+      if (state || recent?.suppressed === id) missed.delete(key);
+      else if (ids?.includes(id)) {
+        const newer = ids.slice(ids.indexOf(id) + 1);
+        if (newer.length) missed.set(key, { ids: newer });
+        else missed.delete(key);
+      }
+    }
     if (!state) return;
     clearTimeout(state.timer);
     pending.delete(id);
     if (!pending.size) sessions.delete(key);
     if (state.visible) refresh(key);
   }
+  function processed(key, id) {
+    // 追发时前一轮也可能还在回答。可撤显示，但不能据此认定本条已处理。
+    if (sessions.get(key)?.get(id)?.overlap) missed.delete(key);
+    else missed.set(key, { ids: [...(missed.get(key)?.ids || []), id].slice(-2) });
+    finish(key, id);
+  }
   return {
-    start(key, id, startedAt = Date.now()) {
+    progress(key, at) {
+      const pending = sessions.get(key);
+      if (!pending || !Number.isFinite(at)) return;
+      // 一次会话级信号只能解释一条提交。旧轮次和历史重绘不算新回答。
+      const [id, state] = Array.from(pending).at(-1);
+      if (at < state.sentAt || state.handled) return;
+      state.handled = true;
+      if (state.awaitingConfirmation) return processed(key, id);
+      if (state.visible) { state.visible = false; refresh(key); }
+    },
+    start(key, id, startedAt = Date.now(), wasRunning = false) {
       const pending = sessions.get(key) || new Map();
       if (pending.has(id)) return pending.get(id).end;
       sessions.set(key, pending);
-      const state = { visible: false, end: () => { if (sessions.get(key)?.get(id) === state) finish(key, id); } };
+      const state = { visible: false, sentAt: Date.now(), overlap: wasRunning || pending.size > 0, awaitingConfirmation: false, end: result => {
+        // 已确认、手动关闭或休眠后，迟到的结果不能重新挂回提示。
+        if (sessions.get(key)?.get(id) !== state) return;
+        if (result?.ok && result.sendStatus === 'stuck' && !result.notSent
+            && !['confirmed', 'delivered'].includes(result.receipt?.status)) {
+          if (state.handled) return processed(key, id);
+          const recent = missed.get(key);
+          if (recent?.ids.length === 2) {
+            recent.suppressed = id;
+            return finish(key, id);
+          }
+          state.awaitingConfirmation = true;
+          if (state.visible) refresh(key);
+          return;
+        }
+        missed.delete(key);
+        finish(key, id);
+      } };
       pending.set(id, state);
       state.timer = setTimeout(() => {
+        // 最长展示两分钟。计时只撤显示，不判定发送结果。
+        state.timer = setTimeout(() => {
+          if (sessions.get(key)?.get(id) !== state) return;
+          missed.delete(key);
+          finish(key, id);
+        }, 120000);
+        if (state.handled) return;
         state.visible = true;
         refresh(key);
       }, 1000 - Math.min(1000, Math.max(0, Date.now() - startedAt)));
       return state.end;
+    },
+    awaitingConfirmation(key, id) {
+      return sessions.get(key)?.get(id)?.awaitingConfirmation;
     },
     count(key) {
       let count = 0;
@@ -55,6 +110,7 @@ function createSendWaits(refresh) {
     },
     finish,
     drop(key) {
+      missed.delete(key);
       const pending = sessions.get(key);
       if (!pending) return;
       for (const state of pending.values()) clearTimeout(state.timer);
@@ -96,11 +152,14 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   const render = () => {
     const entry = entries[0];
     if (!entry) {
-      if (!waits?.visible(key)) { strip.hidden = true; return; }
+      const id = waits?.visible(key);
+      if (!id) { strip.hidden = true; return; }
       strip.setAttribute('role', 'status');
       strip.dataset.kind = 'sending';
       const count = waits.count(key);
-      msg.title = msg.textContent = count > 1 ? `正在发送 ${count} 条消息，请勿重复提交。` : '正在发送，请勿重复提交。';
+      msg.title = msg.textContent = waits.awaitingConfirmation(key, id)
+        ? count > 1 ? `还有 ${count} 条消息未确认，可能仍在处理，可先查看后台` : '还没收到确认，可能仍在处理，可先查看后台'
+        : count > 1 ? `正在发送 ${count} 条消息，请勿重复提交。` : '正在发送，请勿重复提交。';
       retry.hidden = true;
       alt.hidden = !openBackstage;
       alt.textContent = alt.hidden ? '' : '查看后台';
@@ -159,7 +218,7 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
 
   const sameEntry = (a, b) => (a.submissionId && b.submissionId ? a.submissionId === b.submissionId : a.text === b.text);
   const api = {
-    waitFor: (id, startedAt) => waits?.start(key, id, startedAt),
+    waitFor: (id, startedAt, wasRunning) => waits?.start(key, id, startedAt, wasRunning),
     show({ text, reason, uncertain = false, submissionId = '', help = null } = {}) {
       const entry = { text: String(text || ''), reason, uncertain: !!uncertain, submissionId: String(submissionId || ''),
         ...(help && typeof help === 'object' ? { help: { text: String(help.text || ''), primary: String(help.primary || ''), alt: String(help.alt || '') } } : {}) };

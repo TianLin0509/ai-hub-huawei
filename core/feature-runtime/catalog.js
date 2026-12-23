@@ -43,7 +43,7 @@ const FEATURES = [
 ];
 // 设置页「方式」选「自动」时的说明：一行挂了几个功能、各走各的链，通用说法讲不清的，在这里写这一行的实际做法。
 const AUTO_NOTES = {
-  meeting: '自动：有 CodeAgent 时会议理解和「问一下」用卡片会话（和其他卡片会话共用一个后台进程），后台进程起不来时改用终端；没有 CodeAgent、只有部门 API key 时用接口。英译中字幕始终走接口',
+  meeting: '自动：有 CodeAgent 时会议理解用终端会话，「问一下」每题单独问一次；没有 CodeAgent、只有部门 API key 时用接口。英译中字幕始终走接口',
 };
 const DEFAULT_TIMEOUT = { caption: 6000, interactive: 90000, normal: 120000, batch: 120000 };
 

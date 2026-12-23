@@ -78,7 +78,11 @@
 :root[data-card-style="clean"] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { order: 2; margin-left: 14px; font-size: 12.5px; color: var(--cp-t2); }
 :root[data-card-style="clean"] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { min-width: max-content !important; }
 /* 只收宽度、不设 display:none：更新提示、新版说明要拿它定位 */
-:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version #hub-version { flex: none; width: 0; margin: 0 !important; overflow: hidden; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version #hub-version { flex: none; width: 0; margin: 0 0 0 -8px !important; overflow: hidden; }
+/* 同一档把控件之间的留白也收紧（约 48px），1000 宽时二十来个字的标题能写全 */
+:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version #hub-identity { padding-right: 0; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version :is(.unisearch-bar, #btn-toolbar-style, #w3-login-pill) { margin-right: 0; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version #toolbar-crumb .crumb-workspace { padding: 0; }
 #app-toolbar.tb-search-icon .unisearch-bar { position: relative; }
 :root[data-hw-shell] body #app-container #app-toolbar.tb-search-icon .unisearch-bar { flex: 0 0 44px; min-width: 44px; padding: 0 6px; }
 #app-toolbar.tb-search-icon .us-box { padding: 0; justify-content: center; }

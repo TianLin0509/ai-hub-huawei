@@ -53,6 +53,7 @@ function applyFieldValues(spec, fields, values) {
   const next = { ...(spec || {}) };
   const detail = { ...(spec && spec.detail && typeof spec.detail === 'object' ? spec.detail : {}) };
   for (const field of fields || []) {
+    if (field.type === 'note') continue;
     if (!Object.prototype.hasOwnProperty.call(values || {}, field.key)) continue;
     const raw = values[field.key];
     const value = field.type === 'check' ? raw === true : String(raw ?? '');
@@ -74,6 +75,12 @@ function applyFieldValues(spec, fields, values) {
       continue;
     }
     if (field.key === 'mcpProfile' && value !== String(next.mcpProfile ?? '')) next.mcpProfileExplicit = true;
+    // 只有用户手动改过思考强度才标显式；没动过时公司版仍按原默认发请求（#2990）。
+    if (field.key === 'effort') {
+      if (value !== String(field.value ?? '')) next.effortExplicit = true;
+      next.effort = value;
+      continue;
+    }
     next[field.key] = value;
   }
   if (Object.keys(detail).length) next.detail = detail;
@@ -88,25 +95,40 @@ function detailCount(spec) {
 
 // 打开时各控件的值；保存时与之比较，得出用户这次实际改了哪些模型那一组字段。
 function fieldValues(fields) {
-  return Object.fromEntries((fields || []).map(field => [field.key, field.type === 'check' ? !!field.value : String(field.value ?? '')]));
+  return Object.fromEntries((fields || []).filter(field => field.type !== 'note').map(field => [field.key, field.type === 'check' ? !!field.value : String(field.value ?? '')]));
 }
 function changedKeys(initial, spec, fields) {
-  return (fields || []).filter(field => field.scope === FIELD_SCOPES.spec && !field.disabled)
+  // 换到调不了思考强度的模型：原来手选的档位已在 dropUnsupportedEffort 里清空，也要一并保存，重启后不残留（#2990）。
+  const cleared = initial && 'effort' in initial && spec?.effort === '' && (fields || []).some(field => field.key === 'effort' && field.type === 'note');
+  return (cleared ? ['effort'] : []).concat((fields || []).filter(field => field.scope === FIELD_SCOPES.spec && !field.disabled && field.type !== 'note')
     .filter(field => {
-      if (!initial || !(field.key in initial)) return false;
+      if (!initial) return false;
+      // 编辑已有成员时原先落在不支持思考强度的模型（打开时是纯说明，不在 initial 里），换到支持模型并手动选了新档位时要一并保存（#2990）。
+      if (!(field.key in initial)) return field.key === 'effort' && spec?.effortExplicit === true;
       if (field.key === 'model') {
         const before = decodeModelValue(initial.model);
         return String(spec.model ?? '') !== before.model || (!!spec.companyGatewayId && spec.companyGatewayId !== before.gatewayId);
       }
       const now = field.type === 'check' ? spec[field.key] === true : String(spec[field.key] ?? '');
       return now !== initial[field.key];
-    }).map(field => field.key);
+    }).map(field => field.key));
+}
+// 编辑已有成员：打开时能调、这次换到调不了的模型，手选过的档位清空（写空串，主进程据此去掉旧档）。没手选过的不动。
+function dropUnsupportedEffort(spec, fields, initial) {
+  if (!initial || !('effort' in initial) || spec?.effortExplicit !== true) return spec;
+  if (!(fields || []).some(field => field.key === 'effort' && field.type === 'note')) return spec;
+  const { effortExplicit: _drop, ...rest } = spec;
+  return { ...rest, effort: '' };
 }
 
 function fieldHtml(field) {
   const id = `mdm-field-${field.key}`;
   const title = field.title ? ` title="${escapeHtml(field.title)}"` : '';
   const hint = field.hint ? `<small class="mdm-hint">${escapeHtml(field.hint)}</small>` : '';
+  if (field.type === 'note') {
+    return `<div class="mdm-field" data-field="${escapeHtml(field.key)}"><span class="mdm-label"${title}>${escapeHtml(field.label)}</span>`
+      + `<span class="mdm-control"><span class="mdm-note" data-note="${escapeHtml(field.key)}">${escapeHtml(field.text || field.hint || '')}</span></span></div>`;
+  }
   if (field.type === 'check') {
     return `<div class="mdm-field" data-field="${escapeHtml(field.key)}"><span class="mdm-label"${title}>${escapeHtml(field.label)}</span>`
       + `<span class="mdm-control"><label class="mdm-check"><input id="${id}" type="checkbox" data-key="${escapeHtml(field.key)}"${field.value ? ' checked' : ''}${field.disabled ? ' disabled' : ''}>`
@@ -181,6 +203,14 @@ function createMemberDetailModal({ document, ipcRenderer, controller, host }) {
         if (Object.keys(detail).length) state.spec.detail = detail; else delete state.spec.detail;
       }
     }
+    if (state.mode !== 'edit') {
+      const effortField = result.fields.find(field => field.key === 'effort');
+      if (effortField?.type === 'note' && (state.spec?.effortExplicit || state.spec?.effort)) {
+        state.spec = { ...state.spec };
+        delete state.spec.effortExplicit;
+        delete state.spec.effort;
+      }
+    } else state.spec = dropUnsupportedEffort(state.spec, result.fields, state.initial);
     state.fields = lockFields(result.fields, { mode: state.mode, lockPermission: state.lockPermission });
     state.groups = result.groups;
     if (!state.groups.some(group => group.id === state.tab)) state.tab = state.groups[0]?.id || 'model';
@@ -339,4 +369,8 @@ function liveCardRunMode(live) {
   return live.cardRunMode === 'card' && !live.cardTerminal && !live.cardFallback ? 'card' : 'pty';
 }
 
-module.exports = { liveCardRunMode, applyFieldValues, detailCount, changedKeys, fieldValues, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, decodeModelValue, sameDetail };
+// 编辑已有成员时的「手动选过思考强度」标记：只认成员规格里原先确实存着的显式标记（#2990 负责人抽查）。
+// 会话身上带的 effort 可能只是旧的默认档，不能因为它有值就当成用户选过——否则成员原在不支持的线路上、用户只换了模型，
+// 这个旧值会被当成手动选的写进启动参数。本次在弹窗里改过的，由 applyFieldValues 另行标上。
+function editEffortFlags(raw) { return raw && raw.effortExplicit === true ? { effortExplicit: true } : {}; }
+module.exports = { editEffortFlags, dropUnsupportedEffort, liveCardRunMode, applyFieldValues, detailCount, changedKeys, fieldValues, fieldHtml, lockFields, EDIT_LOCKED_KEYS, createMemberDetailModal, FIELD_SCOPES, decodeModelValue, sameDetail };

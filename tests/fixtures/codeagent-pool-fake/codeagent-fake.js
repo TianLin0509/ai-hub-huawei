@@ -222,6 +222,9 @@ function failAnswer(uuid) {
 }
 function finishAnswer(text, uuid) {
   if (process.env.CODEAGENT_POOL_FAKE_ERROR_FILE && failAnswer(uuid)) return;
+  // CODEAGENT_POOL_FAKE_REPLY_MODULE=<文件>：给每条消息自己的回答（函数，收提示原文，返回回答原文）。
+  const replyModule = process.env.CODEAGENT_POOL_FAKE_REPLY_MODULE;
+  const reply = replyModule ? require(replyModule)(text) : '夹具已收到：' + text;
   let model = 'fixture-no-model';
   try { model = fs.readFileSync(answerModelFile, 'utf8').trim() || model; } catch { /* 没写就用占位 */ }
   // CLI 1.2615.02.03 真机：--settings 只在启动时定模型，活着时 /model 的选择优先。
@@ -230,9 +233,9 @@ function finishAnswer(text, uuid) {
   // This simulates authoritative provider evidence, not terminal confirmation.
   try { model = fs.readFileSync(process.env.CODEAGENT_POOL_FAKE_RUNTIME_MODEL_FILE, 'utf8').trim() || model; } catch {}
   fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', sessionId, cwd, uuid: crypto.randomUUID(), parentUuid: uuid, timestamp: new Date().toISOString(),
-    message: { id: 'msg_' + crypto.randomUUID().replace(/-/g, ''), role: 'assistant', model, content: [{ type: 'text', text: '夹具已收到：' + text }], stop_reason: 'end_turn',
+    message: { id: 'msg_' + crypto.randomUUID().replace(/-/g, ''), role: 'assistant', model, content: [{ type: 'text', text: reply }], stop_reason: 'end_turn',
       usage: { input_tokens: 10, output_tokens: 5 } } }) + '\n');
-  fireHook('Stop', 'stop', { last_assistant_message: '夹具已收到：' + text });
+  fireHook('Stop', 'stop', { last_assistant_message: reply });
   // 照真机 CodeAgent：第一次在工作目录里作答后，自己写出 .cac/settings.local.json，只记所选模型与连接方式（绿区 run 20261207-051406）。
   if (process.env.CODEAGENT_POOL_FAKE_WRITE_PROJECT_SETTINGS === '1') {
     try { fs.mkdirSync(path.join(cwd, '.cac'), { recursive: true }); const f = path.join(cwd, '.cac', 'settings.local.json'); if (!fs.existsSync(f)) fs.writeFileSync(f, JSON.stringify({ model: 'deepseek-v4.1-flash-1017', provider: 'w3' })); } catch { /* 写不了就算了 */ }
