@@ -9,6 +9,12 @@ const BUSY = new Set(['checking', 'logging-in']);
 
 // 用户看到的一句人话原因（键 → 中文）。界面按键取文案，日志只记键。
 const REASONS = {
+  'waiting-read': '正在等后台取数，登录排队满 15 秒会先让你登录',
+  'waiting-other-read': '正在等后台查询完成，最长约 6 分钟，可取消登录',
+  'waiting-write': '正在等提交完成，通常几十秒，最长约 10 分钟，请勿重复提交',
+  'waiting-room': '正在等会议室等功能释放登录资料，约 1 分钟，预订不会中断',
+  'waiting-close': '登录已确认，正在收尾，最多等 30 秒',
+  'waiting-profile': '上一个 Edge 还在关闭，关完自动继续，最多等 30 秒',
   expired: 'w3 登录已失效',
   'not-logged-in': '还没有登录 w3',
   cancelled: '登录窗口被关闭，已取消',
@@ -18,7 +24,8 @@ const REASONS = {
   network: '公司网络不通（没连上 w3 门户）',
   'no-edge': '本机没有找到 Edge 浏览器：HUB-H 的 w3 登录要用 Microsoft Edge。安装或修复 Edge 后点「重试」；领免费模型也可以改用网页领取或部门 key',
   busy: '登录资料正被占用，稍后会再试',
-  'close-incomplete': '操作未完成：Edge 仍在占用登录资料，请稍后重试',
+  'close-incomplete': '登录资料还被上一个 Edge 占着。请稍后重试，仍被占用请点一键反馈',
+  'edge-unverified': '两个后台 Edge 尚未退出，无法核实进程身份。请稍后重试，仍失败请点一键反馈',
   'profile-reset': '登录资料损坏，已重置，需要重新登录一次',
   'edge-failed': 'Edge 没能启动，稍后会再试',
   'edge-busy': '后台浏览器正被别的功能（如帖子同步）占用，这次没查成；1 分钟后会自动再查，也可稍等片刻点「重试」',
@@ -33,9 +40,22 @@ const REASONS = {
   'newbie-timeout': '3 分钟还没登上 w3：可以换一种方式登录，或改用部门 key / 网页领取',
   'browser-still-waiting': '还在等你在浏览器里登录',
   'browser-busy': '已有一个浏览器登录在进行中，请先在浏览器里完成或取消',
-  'pipe-unsupported': '这台电脑的 Edge 用不了登录中心的安全通道，各功能已改用原来的登录方式',
+  'pipe-unsupported': 'Edge 安全通道仍未连上，请点手动登录重试，仍失败请点一键反馈',
 };
-function reasonText(key, { freeMB } = {}, translate = (s, value) => s.replace('{0}', value)) {
+function reasonText(key, { freeMB, pipeHandoff, edgeClosing, reason, pipeRetryAt, browserLoginAvailable, paused } = {}, translate = (s, value) => s.replace('{0}', value)) {
+  if (pipeHandoff && key === 'pipe-unsupported') {
+    if (edgeClosing) return translate('这台电脑上 HUB-H 用不了 w3 单点登录。') + translate(REASONS['close-incomplete']);
+    const failed = reason === 'edge-open-failed' ? translate('没能打开 Edge，请手动打开。') : '';
+    return failed + translate('这台电脑上 HUB-H 用不了 w3 单点登录。帖子、门户和考勤仍可借用 Edge 登录。请在 Edge 里登录一次 w3，再回到相应功能刷新');
+  }
+  if (key === 'pipe-unsupported') {
+    const hint = browserLoginAvailable
+      ? translate('Edge 安全通道已断开。点「手动登录」用默认浏览器登录，回到这里确认结果')
+      : translate(REASONS[key]);
+    if (paused || !(pipeRetryAt > Date.now())) return hint;
+    const time = new Date(pipeRetryAt).toTimeString().slice(0, 8);
+    return hint + translate('。HUB-H 会依次间隔 1、5、15 分钟自动再试，下次在 {0}。', time);
+  }
   if (key === 'low-memory' && Number.isFinite(freeMB)) {
     return translate('电脑可用内存只剩 {0} GB，暂时打不开登录用的浏览器。关掉占内存的程序后点重试。', (freeMB / 1024).toFixed(1));
   }

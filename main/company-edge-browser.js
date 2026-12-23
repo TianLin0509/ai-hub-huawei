@@ -115,20 +115,34 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
     };
     page.on(onEv);
     try {
-      const run = async script => (await send('Runtime.evaluate', { expression: script, returnByValue: true }))?.result?.result?.value ?? null;
+      const run = async script => {
+        if (page.closed) throw new Error('读取页面已关闭');
+        return (await send('Runtime.evaluate', { expression: script, returnByValue: true }))?.result?.result?.value ?? null;
+      };
       await send('Network.enable'); await send('Page.enable');
-      return await fn({ send, run, out });
+      return await fn({ send, run, out, beforeYield: page.beforeYield });
     } finally { page.off(onEv); }
   }
   // 开一个新标签页，接上调试协议；api 匹配的 JSON 响应收进 out。
   async function withOwnPage(api, fn, waitMs) {
+    for (;;) {
+      try { return await ownAttempt(api, fn, waitMs); }
+      catch (e) {
+        if (e.code !== 'EDGE_YIELDED') throw e;
+        if (require('./w3-login-route').pausedResult(require('./w3-login-route').getCenter())) throw new Error('已退出登录');
+        waitMs = undefined;
+      }
+    }
+  }
+  async function ownAttempt(api, fn, waitMs) {
     clearTimeout(idleTimer); idleTimer = null;
     inPage += 1;
-    let target = null, ws = null, port = 0;
+    let target = null, ws = null, port = 0, edge;
     try {
       if (inst && inst.closed) { await kill(inst); inst = null; }
       if (!inst) { starting = starting || start(waitMs); try { inst = await starting; } finally { starting = null; } }
-      port = inst.port;
+      edge = inst;
+      port = edge.port;
       target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT', signal: AbortSignal.timeout(10000) })).json();
       ws = new WebSocket(target.webSocketDebuggerUrl);
       await new Promise((resolve, reject) => {
@@ -154,9 +168,17 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
           } catch { /* 不是 JSON */ }
         }
       };
-      const run = async script => (await send('Runtime.evaluate', { expression: script, returnByValue: true }))?.result?.result?.value ?? null;
+      const run = async script => {
+        if (edge.closed) throw new Error('读取页面已关闭');
+        return (await send('Runtime.evaluate', { expression: script, returnByValue: true }))?.result?.result?.value ?? null;
+      };
       await send('Network.enable'); await send('Page.enable');
-      return await fn({ send, run, out });
+      const result = await fn({ send, run, out, beforeYield: edge.beforeYield });
+      if (edge.yielded && (result?.needsLogin || result?.ok === false)) throw new Error('稍后继续');
+      return result;
+    } catch (e) {
+      if (edge?.yielded) throw Object.assign(new Error('后台读取稍后继续'), { code: 'EDGE_YIELDED' });
+      throw e;
     } finally {
       try { ws?.close(); } catch { /* 已关 */ }
       if (target?.id && port) { try { await within(fetch(`http://127.0.0.1:${port}/json/close/${target.id}`), 3000, null); } catch { /* 进程已退 */ } }
@@ -219,6 +241,15 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
   // 单条调试命令 8 秒就超时，所以脚本放到页面里后台跑，结果写进 window 变量，这里每 2 秒看一次，最多 maxMs。
   // 返回 { ok, value, needsLogin, error, via:'edge' }。
   function query({ url, base = '', script, maxMs = 240000 }) {
+    let saved = null;
+    const combine = value => {
+      if (!saved) return value;
+      const merged = { ...saved, ...value };
+      for (const key of ['posts', 'docs']) {
+        if (saved[key]) merged[key] = { ...saved[key], ...value?.[key] };
+      }
+      return merged;
+    };
     return serial(() => withPage(/(?!)/, async page => {
       await page.send('Page.navigate', { url });
       await settle(page, { maxMs: 20000 });
@@ -227,15 +258,19 @@ function createEdgeBrowser({ logger = console, env = process.env, idleMs = 20000
       while (onLogin(p, base) && Date.now() - since < 40000) { await delay(2000); p = await page.run(DETAIL_SCRIPT); }
       if (onLogin(p, base)) return { ok: false, value: null, needsLogin: true, error: '需要登录', via: 'edge' };
       await page.run(`window.__hubQ=null;window.__hubPart=null;Promise.resolve(${script}).then(v=>{window.__hubQ={v}},e=>{window.__hubQ={e:String(e&&e.message||e)}});0`);
+      page.beforeYield?.(async () => {
+        const part = await page.run('window.__hubPart');
+        if (part && typeof part === 'object') saved = combine(part);
+      });
       const t0 = Date.now();
       while (Date.now() - t0 < maxMs) {
         await delay(2000);
         const r = await page.run('window.__hubQ');
-        if (r && 'v' in r) return { ok: true, value: r.v, needsLogin: false, error: '', via: 'edge' };
+        if (r && 'v' in r) return { ok: true, value: combine(r.v), needsLogin: false, error: '', via: 'edge' };
         if (r && r.e) return { ok: false, value: null, needsLogin: false, error: String(r.e).slice(0, 120), via: 'edge' };
       }
       // 超时：脚本边取边把已脱敏的结果放在 window.__hubPart，拿回已取到的部分，不整批丢掉（复审 P1-5）。
-      const part = await page.run('window.__hubPart');
+      const part = combine(await page.run('window.__hubPart'));
       if (part && typeof part === 'object') return { ok: true, partial: true, value: part, needsLogin: false, error: '页面里的查询超时，只取到一部分', via: 'edge' };
       return { ok: false, value: null, needsLogin: false, error: '页面里的查询超时', via: 'edge' };
     }));

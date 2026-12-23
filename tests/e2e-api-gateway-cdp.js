@@ -1,7 +1,7 @@
 'use strict';
 // API 网关（部门 API key 用户，2026-11-19）真实用户路径，隔离 Hub（隐藏窗口、独立数据目录与 CDP 端口）：
 //   全新用户 → 首页「用 API key 开始」→ 改地址指向模拟网关 → 粘 key →「保存并继续」→ 选默认模型
-//   → 启动中心默认选中网关模型卡 → 新建 Claude Code 会话 → 发消息 → 首包前标题栏显示「网关排队中」→ 回答出现
+//   → 启动中心默认选中网关模型卡 → 新建 Claude Code 会话 → 发消息 → 首包前输入框状态行显示「网关排队中」→ 回答出现
 //   → 侧栏显示网关用量 → 设置里该工具是「API 网关」模式；配置文件里没有明文 key。
 // 2026-11-20 API 网关体检：保存 key 后后台自动体检一次 → 设置里右栏有分组（free）和能力表：能用 / 首字 / 工具 / 思考 / 上下文 / 接口，
 //   503「分组下没有渠道」的模型显示「不对你的 free 分组开放」并给「换个模型」；1440×900 下弹窗一屏放下、不出纵向滚动。
@@ -206,9 +206,9 @@ async function main() {
     await until('getComputedStyle(document.getElementById("new-session-menu")).display === "none"', 'session created', 60000);
     await until(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible', 60000);
     await sleep(6000);
-    check('标题栏显示「API 网关」线路', await cdp.eval('document.getElementById("toolbar-model-route")?.textContent.includes("API 网关")'));
+    check('输入框旁显示「API 网关」线路', await cdp.eval(`[...document.querySelectorAll('.composer-route')].some(e=>e.checkVisibility()&&e.textContent.includes('API 网关'))`));
 
-    // 3. 发消息：首包前标题栏显示「网关排队中」，之后出现回答。
+    // 3. 发消息：首包前输入框状态行显示「网关排队中」，之后出现回答。
     const chatsBefore = report.gateway.chats;
     await click('#terminal-panel .floating-input-box');
     await cdp.send('Input.insertText', { text: REAL ? '请计算 37+48，只回复一行：GW_ANS_ 后面紧跟结果数字，不要调用任何工具。' : `请原样回复这个标记：${MARKER}` });
@@ -216,11 +216,11 @@ async function main() {
     let queued = false;
     const sentAt = Date.now();
     const qEnd = Date.now() + (REAL ? 60000 : FIRST_CHUNK_DELAY_MS + 45000); // 机器满载时 Claude Code 起得慢（就绪标记 20 秒等不到），多给点时间
-    while (Date.now() < qEnd && !queued) { queued = await cdp.eval('document.getElementById("toolbar-model-route")?.textContent.includes("网关排队中")').catch(() => false); if (!queued) await sleep(400); }
+    while (Date.now() < qEnd && !queued) { queued = await cdp.eval(`[...document.querySelectorAll('.composer-status-text')].some(e=>e.checkVisibility()&&e.textContent.includes('网关排队中'))`).catch(() => false); if (!queued) await sleep(400); }
     if (queued) await shot('05-queue');
     report.queueShown = queued;
     // 真实网关可能很快就回（不排队），这时看不到提示是正常的，只记录不判失败。
-    if (!REAL) check('首包前标题栏显示「网关排队中 N 秒」', queued);
+    if (!REAL) check('首包前输入框状态行显示「网关排队中 N 秒」', queued);
     let answered = false;
     const aEnd = Date.now() + (REAL ? 420000 : 120000);
     // 真实模型偶尔在前缀和数字间加空格（11-19 实测回「GW_ANS_ 85」），按正则认。
@@ -231,7 +231,7 @@ async function main() {
     check('界面上看到经网关回来的回答', answered);
     if (!REAL) check('请求确实发到了网关、模型是用户选的 deepseek-v4.1-flash', report.gateway.chats > chatsBefore && report.gateway.models.includes('deepseek-v4.1-flash') && report.gateway.models.every(m => MODELS.includes(m)));
     await sleep(6000);
-    check('回答后排队提示消失', !(await cdp.eval('document.getElementById("toolbar-model-route")?.textContent.includes("网关排队中")').catch(() => true)));
+    check('回答后排队提示消失', !(await cdp.eval(`[...document.querySelectorAll('.composer-status-text')].some(e=>e.checkVisibility()&&e.textContent.includes('网关排队中'))`).catch(() => true)));
 
     // 4. 侧栏用量与设置。
     await until('!document.getElementById("rail-gateway-usage")?.hidden && document.getElementById("rail-gateway-usage").innerText.includes("已用")', 'sidebar usage', 20000).catch(() => {});

@@ -179,8 +179,10 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
             if (loginBtn.isConnected) { loginBtn.disabled = false; loginBtn.textContent = '登录 CodeAgent'; }
           }
         });
+        // 本机还没装 CodeAgent：先给安装（#3056），登录按钮点了也只会失败。
+        if (item.codeagentMissing) actions.append(btn('btn', '一键安装 CodeAgent', () => { try { require('./codeagent-setup').createCodeAgentSetup({ document: doc, ipcRenderer }).showGuide(); } catch { doc.getElementById('options-env-check')?.click(); } }));
+        else actions.append(loginBtn);
         actions.append(
-          loginBtn,
           btn('btn', '配置部门 API 密钥', () => { doc.defaultView?.__companyApiOpen?.('claude', undefined, { mode: 'gateway' }); }),
         );
       }
@@ -284,6 +286,7 @@ function attachHelpAsk({ document: doc, ipcRenderer, openPath = p => doc.default
       item.error = (r && r.error) || '没有响应';
       item.timedOut = !!r?.timedOut;
       item.needLogin = !!r?.needLogin;
+      item.codeagentMissing = !!r?.codeagentMissing;
       if (r && r.needSetup) await refresh();
     }
     sending = false;

@@ -21,7 +21,7 @@ function loadController() {
       calls.push(channel);
       const catalogChannel = channel === 'company-api:get' || channel === 'claude:model-catalog';
       if (catalogChannel && gate) { const g = gate; gate = null; g.entered(); await g.promise; }
-      if (channel === 'company-api:get') return { ok: true, providers: { claude: { backend: 'proxy' } }, proxy: { state: 'running' } };
+      if (channel === 'company-api:get') return { ok: true, providers: { claude: { backend: 'proxy', companyModels: [{ id: 'GLM-5.2-WX', label: 'GLM-5.2-WX' }] } }, proxy: { state: 'running' } };
       if (channel === 'claude:model-catalog') return { ok: true, models: [] };
       if (channel === 'codeagent-pool:list') return { ok: true, usable: 0, accounts: [], personal: {} };
       return {};
@@ -124,4 +124,28 @@ test('恢复默认、撤销遇到作废的套回不在新窗口生效；重开�
   assert.match(undo, /if \(result\?\.stale\) return;/);
   const opened = src.slice(src.indexOf("addEventListener('launch-center:session-opened', event =>"));
   assert.match(opened.slice(0, 600), /if \(!event\?\.detail\?\.preserveDraft\) state\.undo = null;/);
+});
+
+// 2026-12-22 会话栏快捷图标：各 Agent 用各自上次的号；调用方等太久放弃后，迟到的清单不再改窗口。
+test('套回记录里的号，只管这一次窗口，不改几个 Agent 共用的上次选号', async t => {
+  const { wc, restore } = loadController(); t.after(restore);
+  localStorage.setItem('hub.companyProxy.account', 'abc123');
+  wc.openNewSessionModal({ kind: 'claude' }); await settle();
+  assert.equal(wc.launchSnapshot().companyAccount, 'abc123');
+  const got = await wc.applyLaunchRecord({ kind: 'claude', companyPick: { source: 'company', model: 'GLM-5.2-WX' }, companyAccount: 'personal' });
+  assert.notEqual(got.stale, true);
+  assert.equal(wc.launchSnapshot().companyAccount, 'personal');
+  assert.equal(localStorage.getItem('hub.companyProxy.account'), 'abc123');
+  wc.closeNewSessionModal(); wc.openNewSessionModal({ kind: 'claude' }); await settle();
+  assert.equal(wc.launchSnapshot().companyAccount, 'abc123', '重开窗口回到共用的上次选号');
+});
+
+test('放弃等待后清单才到：不再套权限和目录', async t => {
+  const { wc, hold, restore } = loadController(); t.after(restore);
+  wc.openNewSessionModal({ kind: 'claude' }); await settle();
+  const gate = hold(); let gone = false;
+  const pending = wc.applyLaunchRecord({ kind: 'claude', permission: 'acceptEdits', workspaceMode: 'scratch' }, { cancelled: () => gone });
+  await gate.entered; gone = true; gate.release();
+  assert.equal((await pending).stale, true); await settle();
+  assert.notEqual(wc.launchSnapshot().permission, 'acceptEdits');
 });

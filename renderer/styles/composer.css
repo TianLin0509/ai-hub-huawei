@@ -211,15 +211,6 @@
 .composer-chip.composer-chip-icon svg { width: 16px; height: 16px; flex: none; }
 .composer-chip-caret { opacity: .6; }
 
-/* 输入框下方的 Agent 标识（renderer.js composerAgentTag）：宽窗口顶栏已有，只在顶栏面包屑被挤没的窄窗口显示。 */
-.composer-agent-tag { display: none; }
-@media (max-width: 1240px) {
-  .composer-agent-tag:not([hidden]) {
-    display: inline-flex; align-items: center; flex: none; height: 20px; padding: 0 5px; border: 1px solid var(--border-subtle); border-radius: 4px;
-    font-size: 11px; white-space: nowrap; color: var(--fg-muted);
-  }
-}
-
 .composer-model {
   color: var(--fg-default);
   background: rgba(var(--rgb-neutral), .08);
@@ -457,8 +448,14 @@
    2026-12-07：和待发送细条（acp-queue-strip.css）同一套外观——一行、浅底细边、状态用小圆点表示，不用整圈红边和大阴影。 */
 .composer-resend-strip { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 4px); z-index: 99; display: flex; align-items: center; gap: 10px; box-sizing: border-box; min-height: 34px; padding: 4px 6px 4px 12px; border: 1px solid var(--border-subtle, #e5e9ee); border-radius: var(--radius-md, 8px); background: var(--surface-card, #fff); box-shadow: 0 1px 2px rgba(var(--rgb-shadow, 20, 20, 20), .06); color: var(--fg-default, #303b4b); font: 12px/1.5 var(--font-sans, 'Microsoft YaHei', sans-serif); }
 .composer-resend-strip[hidden] { display: none; }
+/* 卡片区给提示条整体让了位，提示条两侧各留的 12px 缝里会露出后面恒深的终端底：提示条在时终端层不画（只是透明，尺寸和焦点不变）。 */
+.terminal-panel.card-view-active:has(> .floating-input-bar > .composer-resend-strip:not([hidden])) > .terminal-container { opacity: 0; }
 .composer-resend-strip::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--status-danger, #cf0a2c); }
 .composer-resend-strip[data-kind="uncertain"]::before { background: var(--status-warning, #e8780c); }
+.composer-resend-strip[data-kind="sending"]::before { background: var(--brand-text, #3065bd); }
+.composer-resend-strip .composer-resend-btn[hidden] { display: none; }
+/* 主窗口、分屏都随各自的画面切换，等待期间不需要重建输入框。 */
+.terminal-panel:not(.card-view-active) .composer-resend-strip[data-kind="sending"] .composer-resend-alt { display: none; }
 .composer-resend-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-resend-btn { flex: none; padding: 2px 10px; border: 1px solid var(--border-mid, rgba(24,36,49,.16)); border-radius: 6px; background: transparent; color: var(--brand-text, #3065bd); font: inherit; cursor: pointer; }
 .composer-resend-btn:hover { background: var(--surface-hover, rgba(0,0,0,.06)); }

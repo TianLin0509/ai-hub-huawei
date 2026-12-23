@@ -96,6 +96,239 @@ function sendFixture({ code = source, kind = 'codeagent', text = '普通消息',
   return { sendInput, calls, session, inputBox, bar, storage, context };
 }
 
+function waitFixture(t, options = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
+  const stripModule = require('../renderer/composer-resend-strip');
+  const doc = { createElement: () => ({
+    children: [], listeners: {}, dataset: {}, hidden: false, attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    append(...nodes) { this.children.push(...nodes); },
+    addEventListener(k, fn) { this.listeners[k] = fn; },
+  }) };
+  const submitted = [];
+  const f = sendFixture({ ...options, result: () => new Promise(resolve => submitted.push(resolve)) });
+  f.context.Date = Date;
+  const key = f.session.id;
+  const bars = f.context.document.querySelectorAll();
+  const store = new Map();
+  const waits = stripModule.createSendWaits?.(id => {
+    for (const b of bars) if (b.dataset.sessionId === id) b._resendStrip.refresh();
+  });
+  function mount(bar, extra = {}) {
+    bar.append = () => {};
+    bar._resendStrip = stripModule.createResendStrip(doc, bar, {
+      key: bar.dataset.sessionId, store, waits, resend: () => assert.fail('cannot resend while waiting'), ...extra,
+    });
+    return bar._resendStrip.element;
+  }
+  const strip = mount(f.bar);
+  return { ...f, key, strip, mount, bars, waits, submitted, store };
+}
+
+test('普通终端延迟提交，1 秒才提示，等待期间不提供重发，终端提交只有一次', async t => {
+  const f = waitFixture(t);
+  f.sendInput();
+  await new Promise(setImmediate);
+  assert.equal(f.submitted.length, 1);
+  f.inputBox.text = '我正在写第二条';
+  t.mock.timers.tick(999);
+  assert.equal(f.strip.hidden, true);
+  t.mock.timers.tick(1);
+  assert.equal(f.strip.hidden, false, '满一秒仍没有发送提示');
+  assert.match(f.strip.children[0].textContent, /^正在发送/);
+  assert.equal(f.strip.children[1].hidden, true);
+  assert.equal(f.strip.attrs.role, 'status');
+  assert.equal(f.store.size, 0);
+  t.mock.timers.tick(9000);
+  assert.equal(f.strip.hidden, false);
+  t.mock.timers.tick(2876);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.strip.hidden, true);
+  assert.equal(f.inputBox.text, '我正在写第二条');
+  assert.equal(f.calls.ipc.length, 1);
+});
+
+test('秒回不闪，关闭等待提示只收起文字，不影响发送和失败条', async t => {
+  const f = waitFixture(t);
+  f.sendInput();
+  await new Promise(setImmediate);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(2000);
+  assert.equal(f.strip.hidden, true);
+  assert.equal(f.strip.dataset.kind, undefined);
+  f.inputBox.text = '再问一次';
+  f.sendInput();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1000);
+  assert.equal(f.strip.hidden, false);
+  f.strip.children[2].listeners.click();
+  assert.equal(f.strip.hidden, true);
+  f.bar._resendStrip.show({ text: '未发出的问题', reason: '启动失败' });
+  assert.equal(f.strip.children[1].hidden, false);
+  assert.equal(f.strip.attrs.role, 'alert');
+  f.submitted[1]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.strip.dataset.kind, 'not-sent');
+  assert.equal(f.calls.ipc.length, 2);
+});
+
+test('重建输入框不重算等待；迟到回执只收起对应消息，保留新草稿', async t => {
+  const f = waitFixture(t);
+  f.sendInput();
+  await new Promise(setImmediate);
+  const id = f.calls.ipc[0].payload.clientSubmissionId;
+  t.mock.timers.tick(700);
+  const other = { dataset: { sessionId: 'other' } };
+  f.bars.splice(0, 1, other);
+  const foreign = f.mount(other);
+  t.mock.timers.tick(400);
+  assert.equal(foreign.hidden, true);
+  const back = { dataset: { sessionId: f.key } };
+  f.bars.push(back);
+  const rebuilt = f.mount(back);
+  assert.equal(rebuilt.hidden, false);
+  f.inputBox.text = '新草稿';
+  Object.assign(f.context, { composerWaits: f.waits, composerResendPending: f.store,
+    applyPromptReceipt: require('../renderer/prompt-delivery-state').applyPromptReceipt, paintNativePromptReceipts() {} });
+  const receipt = vm.runInContext('(' + functionSource(source, 'updateFloatingPromptReceipt') + ')', f.context);
+  receipt({ sessionId: 'other', clientSubmissionId: id, status: 'confirmed' });
+  receipt({ sessionId: f.key, clientSubmissionId: 'older', status: 'confirmed' });
+  assert.equal(rebuilt.hidden, false);
+  receipt({ sessionId: f.key, clientSubmissionId: id, status: 'confirmed' });
+  assert.equal(rebuilt.hidden, true);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.inputBox.text, '新草稿');
+  assert.equal(f.calls.ipc.length, 1);
+});
+
+test('已有失败提示优先，多个提交按编号收起，关闭会话取消计时', async t => {
+  const f = waitFixture(t);
+  const api = f.bar._resendStrip;
+  api.show({ text: '前一条', reason: '连接中断', uncertain: true });
+  const end1 = api.waitFor('a'), end2 = api.waitFor('b');
+  t.mock.timers.tick(1000);
+  assert.equal(f.strip.dataset.kind, 'uncertain');
+  f.strip.children[2].listeners.click();
+  assert.equal(f.strip.dataset.kind, 'sending');
+  end1();
+  assert.equal(f.strip.hidden, false);
+  end2();
+  assert.equal(f.strip.hidden, true);
+  api.waitFor('c');
+  f.waits.drop(f.key);
+  t.mock.timers.tick(1500);
+  assert.equal(f.strip.hidden, true);
+});
+
+test('在卡片里查看后台只切换画面，已在后台则无重复按钮', t => {
+  const f = waitFixture(t);
+  let views = 0;
+  const strip = f.mount(f.bar, { openBackstage: () => views++ });
+  const end = f.bar._resendStrip.waitFor('one');
+  t.mock.timers.tick(1000);
+  const alt = strip.children[3];
+  assert.equal(alt.hidden, false);
+  assert.equal(alt.textContent, '查看后台');
+  alt.listeners.click();
+  assert.equal(views, 1);
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/composer.css'), 'utf8');
+  assert.ok(css.includes('.terminal-panel:not(.card-view-active) .composer-resend-strip[data-kind="sending"] .composer-resend-alt { display: none; }'));
+  assert.equal(f.calls.ipc.length, 0);
+  end();
+});
+
+test('慢唤醒不提前显示后台入口，唤醒完成后沿用回车时刻，不多等一秒', async t => {
+  let wake;
+  const f = waitFixture(t, { wake: () => new Promise(resolve => { wake = resolve; }) });
+  f.sendInput();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1500);
+  assert.equal(f.submitted.length, 0);
+  assert.equal(f.strip.hidden, true, '唤醒未结束就提示正在发送');
+  wake('ok');
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1);
+  assert.equal(f.submitted.length, 1);
+  assert.equal(f.strip.hidden, false);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.strip.hidden, true);
+});
+
+test('同一会话休眠重开，不残留旧等待，旧提交结束也不收起新的等待', async t => {
+  const f = waitFixture(t);
+  f.sendInput();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1500);
+  assert.equal(f.strip.hidden, false);
+  const at = source.indexOf("ipcRenderer.on('session-suspended',");
+  const handler = source.slice(at, source.indexOf('\n});', at) + 4);
+  const hooks = {};
+  vm.runInNewContext(handler, {
+    ipcRenderer: { on: (topic, fn) => { hooks[topic] = fn; } },
+    composerWaits: f.waits, sessions: f.context.sessions, handbackView: { cancel() {} },
+    codexAccountUi: { preserveCodexAccountRestart: () => true }, _deferredSendQueue: null,
+    clearRuntimeTruthExpiryTimer() {}, clearTerminalActivitySession() {},
+    scheduleFloatingBarState() {}, scheduleSessionListRender() {},
+  });
+  hooks['session-suspended'](null, { sessionId: f.key, session: f.session });
+  const rebuilt = f.mount(f.bar);
+  assert.equal(rebuilt.hidden, true, '重开后仍显示旧提交');
+  f.bar._resendStrip.waitFor('new');
+  t.mock.timers.tick(1000);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(rebuilt.hidden, false);
+  assert.equal(f.waits.visible(f.key), 'new');
+});
+
+test('同一提交重复登记只定时一次，多条等待显示条数并可逐条关闭', t => {
+  const f = waitFixture(t);
+  const api = f.bar._resendStrip;
+  api.waitFor('a');
+  t.mock.timers.tick(500);
+  api.waitFor('a');
+  api.waitFor('b');
+  t.mock.timers.tick(500);
+  assert.equal(f.strip.hidden, false);
+  t.mock.timers.tick(500);
+  assert.match(f.strip.children[0].textContent, /2 条/);
+  f.strip.children[2].listeners.click();
+  assert.equal(f.waits.visible(f.key), 'b');
+  assert.doesNotMatch(f.strip.children[0].textContent, /2 条/);
+  f.strip.children[2].listeners.click();
+  assert.equal(f.strip.hidden, true);
+});
+
+test('非终端驱动不显示终端发送提示', async t => {
+  const f = waitFixture(t);
+  f.session.acpProfileId = 'codeagent-serve';
+  f.sendInput();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(2000);
+  assert.equal(f.strip.hidden, true);
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+});
+
+test('提示组件故障不把已经提交的消息当失败，不补发原文', async t => {
+  const f = waitFixture(t);
+  f.bar._resendStrip.waitFor = () => { throw Error('test display error'); };
+  f.sendInput();
+  await new Promise(setImmediate);
+  assert.equal(f.submitted.length, 1);
+  assert.equal(f.calls.warnings.length, 1);
+  f.inputBox.text = '保留草稿';
+  f.submitted[0]({ ok: true });
+  await new Promise(setImmediate);
+  assert.equal(f.inputBox.text, '保留草稿');
+  assert.equal(f.calls.ipc.length, 1);
+  assert.equal(f.strip.hidden, true);
+});
+
 test('renderer ai-kinds exports used as bare identifiers have explicit valid imports', () => {
   checkAiKindsImports(source);
 });

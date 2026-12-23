@@ -81,7 +81,8 @@ test('看门狗超时回收：异步结束，同一条目重复触发只结束�
   const kills = [];
   const lc = createChildLifecycle({ dataDir: dir, watchMs: 0, now: () => clock, freeMem: () => 8e9, totalMem: () => 16e9,
     killTree: pid => { kills.push(pid); return new Promise(resolve => { release = resolve; }); } });
-  lc.register({ pid: process.pid, kind: 'edge', purpose: 'x', maxLifeMs: 10 });
+  // 本次直接启动的进程带子进程句柄，不必先查创建时间；没有句柄的接手进程要先核对身份，见 unit-child-lifecycle。
+  lc.register({ pid: process.pid, child: { pid: process.pid, exitCode: null, signalCode: null }, kind: 'edge', purpose: 'x', maxLifeMs: 10 });
   clock += 100;
   lc.watchTick(); lc.watchTick();
   assert.equal(kills.length, 1, '回收进行中不重复结束');

@@ -1149,6 +1149,7 @@ class CompanyAssistant {
     clearInterval(this.warmSweepTimer); this.warmSweepTimer = null;
     for (const id of Object.values(this.warm)) this.retire(id);
     this.warm = {};
+    for (const lane of Object.values(this.lanes)) if (lane.job?.quickTried) lane.job.toolLoopAbort?.abort(); // 在途的直答不再等
     this.tools?.close();
   }
   // 给助理会话挂会话工具（main.js 注册的 extraMcpProvider 调用）：只挂给 purpose=company-assistant 的会话。
@@ -3380,7 +3381,7 @@ class CompanyAssistant {
     FR = this.featureRuntime(); if (!FR) return 'legacy';
     try { rt = FR.resolveRuntime(feature, { dataDir: this.deps.dataDir }); } catch { return 'legacy'; }
     if (!rt || rt.mode !== 'toolloop' || !this.tools) return 'legacy';
-    if (TL.SESSION_FIRST.has(feature) && !rt.manual) return 'legacy';
+    if (TL.SESSION_FIRST.has(feature) && !rt.manual) return this.tryQuickAnswer(job, lane, laneName, feature, FR, rt);
     if (job.handoff) { this.patchChat(job.chatId, { runtimeNotice: '已按你的确认交给会话' }); return 'legacy'; }
     // 这一问的工具循环已经决定改走会话（转交写文件、失败降级）：会话没起来 / 没送进去由 resendOrFail 换新会话重发时，
     // 只换会话、不再从头跑工具循环——免得白耗一轮、多做一次动作，也免得残留的「要写文件」抢在 C32 门禁前放行（335 交叉复审 P1）。
@@ -3525,6 +3526,41 @@ class CompanyAssistant {
       job.toolLoopAbort = null;
       this.settleToolActions(job.chatId, false);
     }
+  }
+  // 会话优先的功能（手机助理）：不查资料的短问题先直接问一次模型，几秒答完；要查的、答不了的、出错的都照旧走会话（#2994）。
+  // 没有工具，做不了任何动作，所以失败后再走会话不会重复执行；一问只试一次，也不记「降级」。
+  async tryQuickAnswer(job, lane, laneName, feature, FR, rt) {
+    const question = job.question ?? job.prompt;
+    if (job.quickTried || job.handoff || job.carryTaint || job.toolLoopLegacy || job.attachments?.length || typeof FR.runInterface !== 'function' || this.now() < (this.quickPausedUntil || 0)) return 'legacy';
+    let intents = ['unknown'];
+    try { intents = AC.classify(question, { snapshot: this.snapshot(D.dayKey(this.now())) }).intents; } catch { /* 分不清就走会话 */ }
+    if (!TL.quickEligible(question, intents)) return 'legacy';
+    job.quickTried = true;
+    const abort = new AbortController(), started = this.now();
+    Object.assign(job, { runtime: 'toolloop', toolLoopAbort: abort });
+    let r = null;
+    try {
+      const history = this.recentHistory(job);
+      const user = [`当前时间（${D.ZONE_WORD}）：${D.displayTime(started)}`, this.selfStyle(), this.memory.context(question), history, '---', job.prompt].filter(Boolean).join('\n\n');
+      this.patchChat(job.chatId, { answeringAt: started }); this.changed();
+      r = await FR.runInterface({ feature, system: TL.QUICK_RULES, messages: [{ role: 'user', content: user }], timeoutMs: TL.QUICK_TIMEOUT_MS, maxTokens: TL.QUICK_MAX_TOKENS,
+        thinking: false, signal: abort.signal, ...(rt.model ? { model: rt.model } : {}), ...(rt.source ? { source: rt.source } : {}) });
+    } catch { r = null; }
+    job.toolLoopAbort = null;
+    // 等的时候被停止或 Hub 正在关：这一问已经结束，只接着派下一问。
+    if (job.stopped || this.closed || lane.job !== job) { setTimeout(() => { void this.pump(laneName); }, 0); return 'done'; }
+    const text = TL.quickAnswer(r);
+    if (text) {
+      job.toolLoopExternal = !!job.historyExternal;
+      job.toolLoopStats = { steps: 1, ms: this.now() - started, usage: sumUsage([{ usage: r.usage }]), actions: [], tools: [], model: r.model || null };
+      await this.deliverAnswer(job, laneName, text, { runtime: 'toolloop', toolLoop: job.toolLoopStats });
+      return 'done';
+    }
+    if (!r?.ok) this.quickPausedUntil = this.now() + TL.QUICK_PAUSE_MS; // 接口这会儿不通：10 分钟内不再试，免得每问都白等
+    if (r?.usage) job.quickUsage = { ...sumUsage([{ usage: r.usage }]), model: r.model || null }; // 白问的这一次也花了 token，计量里单列
+    Object.assign(job, { runtime: null, sentAt: null });
+    this.patchChat(job.chatId, { answeringAt: null });
+    return 'legacy';
   }
   // 这一问还没提交的做页版本（同一问里自动选骨架会一次要多版；含 AI 提取框架）。
   pptMakeMissing(job) {

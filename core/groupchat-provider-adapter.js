@@ -2,6 +2,7 @@
 
 const {
   ACP_FINAL_SOURCES,
+  assistantLimitRefusal,
   attemptEventMatches,
   classifyProviderFailure,
   isAuthoritativeFinalSignal,
@@ -42,13 +43,10 @@ class GroupChatProviderAdapter {
       return { accepted: false, reason: 'non_final_signal', identity };
     }
     const text = this.resultText(event).trim();
-    if (this.nativeSources.has(event.signalSource)) {
-      return {accepted:true,status:'completed',text,identity,emptyResult:!text};
-    }
-    // Only error/system envelopes are failure evidence. An assistant can
-    // legitimately explain HTTP 429, authentication, or service outages.
-    const failure = event.errorInfo || event.error || event.type === 'system'
-      ? classifyProviderFailure({ message:event.error || text, errorInfo:event.errorInfo, force:true }) : null;
+    const native = this.nativeSources.has(event.signalSource);
+    const failure = !native && (event.errorInfo || event.error || event.type === 'system')
+      ? classifyProviderFailure({ message:event.error || text, errorInfo:event.errorInfo, force:true })
+      : (native || !event.extractMode || event.extractMode === 'final_answer') && assistantLimitRefusal(text);
     if (failure) {
       return {
         accepted: true,
@@ -59,6 +57,7 @@ class GroupChatProviderAdapter {
         identity,
       };
     }
+    if (native) return {accepted:true,status:'completed',text,identity,emptyResult:!text};
     if (!text || (event.extractMode && event.extractMode !== 'final_answer')) {
       return {
         accepted: false,

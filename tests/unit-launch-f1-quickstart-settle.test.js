@@ -15,7 +15,7 @@ test('启动中心对外报告「运行方式 / 账号正在保存」', () => {
 
 test('快速启动套回配置后，等保存完再启动', () => {
   const src = read('renderer/launch-f1.js');
-  const at = src.indexOf('async function quickStart()');
+  const at = src.indexOf('async function quickStart(');
   assert.ok(at > 0);
   const body = src.slice(at, src.indexOf('\n  }\n', at));
   const wait = body.indexOf('wc().isSettling?.()');

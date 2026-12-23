@@ -185,7 +185,11 @@ function catalog(dataDir, { env = process.env, findCommand = require('./communit
         : require('./acp-model-catalog').acpModelOptions(kind, config.acp?.providers?.[kind]?.model);
       if (!options.length && kind !== 'codeagent') options = models.MODEL_OPTIONS_BY_KIND[kind] || [];
     } catch { available = false; }
-    const defaultModel = config.defaultModels?.[kind] || config.acp?.providers?.[kind]?.model || models.DEFAULT_MODEL_BY_KIND[kind] || '';
+    // CodeAgent 内置默认（GLM-5.2-WX-Auto）只在账号清单里真有时才用（12-23：权限调整后的账号没有它，传给 CLI 被服务器 400 拒绝）；
+    // 没有就留空，跟账号默认走。
+    const builtin = models.DEFAULT_MODEL_BY_KIND[kind] || '';
+    const builtinOk = kind !== 'codeagent' || options.some(o => String(o && typeof o === 'object' ? (o.id || o.value || '') : o).toLowerCase() === builtin.toLowerCase());
+    const defaultModel = config.defaultModels?.[kind] || config.acp?.providers?.[kind]?.model || (builtinOk ? builtin : '') || '';
     if (kind === 'codeagent') codeagentAvailable = available;
     return { kind, label: LABELS[kind], available, defaultModel, models: options };
   });

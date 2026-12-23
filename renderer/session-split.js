@@ -44,8 +44,16 @@ function createSessionSplit({ document: doc, window: win, primary, buttons, serv
     left.classList.toggle('focused', side === 'left'); right.classList.toggle('focused', side === 'right');
     s.onFocus(focusedId());
   }
+  const stripButton = e => e.target?.closest?.('.composer-resend-strip button');
   for (const [side, element] of [['left', left], ['right', right]]) {
-    element.addEventListener('pointerdown', () => { if (focused !== side) focus(side); }, true);
+    // 聚焦会移入共享工具栏，窄屏换行会把提示条上的按钮顶出鼠标下方。
+    // 只对条内按钮的主键按下推迟聚焦，仍由原生 click 触发，拖出取消不执行。
+    element.addEventListener('pointerdown', e => {
+      if (focused === side) return;
+      if (e.button === 0 && stripButton(e)) { e.preventDefault(); return; }
+      focus(side);
+    }, true);
+    element.addEventListener('click', e => { if (focused !== side && stripButton(e)) focus(side); }, true);
     element.addEventListener('focusin', () => { if (focused !== side) focus(side); });
   }
   // A fullscreen file preview temporarily hides the panes but still belongs

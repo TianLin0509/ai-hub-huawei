@@ -165,7 +165,7 @@ async function startLocalCallbackLogin(opts = {}) {
       if (session.done) return;
       session.done = true;
       release();
-      clearTimeout(timer);
+      timer?.cancel();
       if (signal) signal.removeEventListener?.('abort', onAbort);
       try { verifyAbort.abort(); } catch { /* 已中止 */ }
       close();
@@ -224,15 +224,14 @@ async function startLocalCallbackLogin(opts = {}) {
       send(res, 302, '', { Location: `${loginOrigin}/login1/?redirect=${encodeURIComponent(back)}` });
     });
 
-    server.on('error', () => settle(finish('error', 'cb-port')));
-    server.listen({ host: opts.listenHost || '127.0.0.1', port: 0, exclusive: true }, async () => {
-      port = server.address().port;
-      timer = setTimeout(() => settle(finish('need-login', 'timeout')), opts.timeoutMs || LOGIN_MAX_MS);
-      timer.unref?.();
-      if (signal) {
-        if (signal.aborted) { onAbort(); return; }
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
+    const portFailed = () => { if (!session.done) settle(finish('error', 'cb-port')); };
+    server.on('error', portFailed);
+    timer = require('./awake-time').after(() => settle(finish('need-login', 'timeout')), opts.timeoutMs || LOGIN_MAX_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) return onAbort();
+    const listening = async () => {
+      if (session.done) { close(); return; }
+      try { port = server.address().port; } catch { portFailed(); return; }
       const url = `http://localhost.${domain}:${port}${base}`;
       try {
         await opts.openExternal(url);
@@ -240,8 +239,10 @@ async function startLocalCallbackLogin(opts = {}) {
         log(`callback opened port=${port}`);
         try { opts.onOpened?.({ port }); } catch { /* 界面回调失败不影响登录 */ }
       } catch { settle(finish('error', 'cb-open-failed')); }
-    });
-  });
+    };
+    try { server.listen({ host: opts.listenHost || '127.0.0.1', port: 0, exclusive: true }, listening); }
+    catch { portFailed(); }
+  }).catch(() => finish('error', 'cb-port')).finally(release);
 }
 
 function isActive() { return !!active; }

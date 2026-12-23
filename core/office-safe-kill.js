@@ -230,4 +230,4 @@ async function killTreeSparingOffice(pid, { platform = process.platform, snapsho
 
 module.exports = { OFFICE_IMAGES, isOfficeImage, killTreeSparingOffice, killTreeSparingOfficeSync, killTreeSparingOfficeInBackground,
   followUpInBackground, planTreeKill, parseSnapshot, snapshot, snapshotSync, primeSnapshot, resetSnapshot, treeScript, treeKillStatements,
-  rootsAliveStatement, VERIFY_MAX_AGE_MS, FAIL_HOLD_MS };
+  rootsAliveStatement, VERIFY_MAX_AGE_MS, FAIL_HOLD_MS, SNAP_SYNC_TIMEOUT_MS };

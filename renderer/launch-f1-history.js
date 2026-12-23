@@ -1,6 +1,7 @@
 'use strict';
 // 启动中心 F1「最近配置」与「快速启动」的记录（2026-12-09）：每建成一个会话记一条，最多 50 条，同一组配置只留最新一条。
-// 记录只存可安全套回的选择（AI、模型、思考强度、MCP、权限、运行方式、工作目录、负责人），不存账号、key 或远程地址。
+// 记录只存可安全套回的选择（AI、模型、思考强度、MCP、权限、运行方式、工作目录、负责人）
+// 和公司模型用哪个号（只存本机号池里的代号，同一台电脑的 localStorage 本来就记着它），不存账号名、key 或远程地址。
 // 纯函数 + localStorage 读写，单测见 tests/unit-launch-f1-history.test.js。
 
 const { normalizeTaskMode, supportsTaskMode } = require('../core/task-mode');
@@ -8,7 +9,7 @@ const { taskModeLabel } = require('./launch-task-mode');
 const STORAGE_KEY = 'hub.launch.f1History.v1';
 const DEFAULTS_KEY = 'hub.launch.f1Defaults.v1';
 const LIMIT = 50;
-const FIELDS = ['kind', 'kindLabel', 'model', 'modelLabel', 'modelSource', 'modelTouched', 'companyPick', 'codeagentRoute', 'codeagentFollowCli',
+const FIELDS = ['kind', 'kindLabel', 'model', 'modelLabel', 'modelSource', 'modelTouched', 'companyPick', 'companyAccount', 'codeagentRoute', 'codeagentFollowCli', 'codeagentTools',
   'effort', 'mcpProfile', 'mcpLabel', 'fastMode', 'codexSpeedTier', 'deepseekRoute', 'permission', 'permissionLabel', 'runMode',
   'workspaceMode', 'workspace', 'workspacePath', 'leadSid'];
 

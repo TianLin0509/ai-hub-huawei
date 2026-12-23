@@ -320,10 +320,13 @@ test('入口回归：自动起标题（auto-title-manager，CodeAgent）不改�
   const { createAutoTitleManager } = require('../main/auto-title-manager');
   const { DEFAULT_MODEL } = require('../core/codeagent-config');
   const account = makeAccount(t);
+  // 12-23 起起标题按账号清单选模型：清单里有 DEFAULT_MODEL 才用它，这里给一份含它的清单。
+  const dataDir = path.join(account.root, 'data'); fs.mkdirSync(dataDir);
+  require('../core/codeagent-models').recordMenu(dataDir, [DEFAULT_MODEL, USER_SETTINGS.model], { complete: true });
   let seen = null;
   const lifecycle = { acquire: async () => () => {}, register: () => 'reg-1', unregister: () => true };
   const mgr = createAutoTitleManager({ allAiKinds: ['codeagent'], getHubConfig: () => ({}), kindLabels: {}, meetingManager: {}, sendToRenderer() {},
-    sessionManager: {}, workspaceService: {}, childLifecycle: lifecycle,
+    sessionManager: {}, workspaceService: {}, childLifecycle: lifecycle, dataDir,
     resolveCodeAgentConfig: () => ({ command: 'codeagent', configDir: account.dir, configDirEnv: 'CODEAGENT3_CONFIG_DIR' }),
     spawnImpl: (line, options) => {
       const child = new EventEmitter();

@@ -72,7 +72,7 @@ function createUnifiedSearch({
     if (!toolbar || document.getElementById('unisearch-bar')) return;
     bar = document.createElement('div');
     bar.className = 'unisearch-bar'; bar.id = 'unisearch-bar';
-    bar.innerHTML = `<label class="us-box">${SEARCH_ICON}<input type="text" id="unisearch-input" placeholder="搜文件、会话、备忘、功能…" spellcheck="false" autocomplete="off" aria-label="统一搜索" aria-haspopup="listbox" aria-expanded="false" aria-controls="unisearch-drop"><kbd class="us-kbd" title="任意界面按 Ctrl+K 打开">Ctrl K</kbd></label>`;
+    bar.innerHTML = `<label class="us-box">${SEARCH_ICON}<input type="text" id="unisearch-input" placeholder="搜文件、会话、功能…" spellcheck="false" autocomplete="off" aria-label="统一搜索" aria-haspopup="listbox" aria-expanded="false" aria-controls="unisearch-drop"><kbd class="us-kbd" title="任意界面按 Ctrl+K 打开">Ctrl K</kbd></label>`;
     const after = document.getElementById('hub-identity') || document.getElementById('toolbar-crumb');
     if (after && after.parentElement === toolbar) after.after(bar); else toolbar.append(bar);
     input = bar.querySelector('input');

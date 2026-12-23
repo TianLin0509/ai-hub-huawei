@@ -232,6 +232,9 @@ function createTurnCompletionWatcher(opts) {
             text: directAnswer && decision.status === 'errored' ? '' : decision.text,
             reason: attempt ? decision.reason : (evt.reason || evt.message || 'unknown'),
             failure: decision.failure,
+            ...(evt.emptyRejection === true && evt.signalSource === 'acp' && evt.finality === 'provider_final'
+              && evt.clientSubmissionId && evt.clientSubmissionId === attempt?.attemptId && evt.turnId
+              && !evt.text && !evt.answerText ? { emptyRejection: true } : {}),
             signalSource: evt.signalSource || 'provider_error',
             completedAt: evt.completedAt || Date.now(),
             providerTurnId: decision.identity && decision.identity.providerTurnId,

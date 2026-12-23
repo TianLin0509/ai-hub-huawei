@@ -225,6 +225,105 @@ function watchBypassWarning(pty, { createScreen = createTrustScreen, onAccepted 
   return stop;
 }
 
+// 卡片会话「后台」终端的目录信任框（2026-12-23 绿区真机 12 轮里 1 轮）：终端带着 --skip-safe-check 起，
+// 可 TUI 经转发口向 serve 取风险信息失败（HTTP 502 ECONNRESET）时照样弹出信任框；它只认方向键和回车，
+// 用户打的字一律不显示，看上去就是「打字没反应」。PTY 会话有启动兜底（session-manager.js），卡片终端以前没有。
+// 读屏用终端模拟器（公司 CodeAgent 的 opentui 逐格重画，原始字节重放还原不出版式，同 Bypass 监听）。
+// 识别从严（审查 P1-1）：「Yes, I trust this folder」「No, exit」各自独占一行、上下相邻，上方 30 行内有信任框标题，
+// 整屏只有一个行首光标且落在这两行之一，菜单下方没有正常输入框；任何一条不满足都不按（模型回答里引用信任框、
+// 残留旧框、别的菜单都不会被当成信任框）。
+const CARD_TRUST_YES_RE = /^\s*(?:[❯›▶>]\s*)?Yes,\s*I\s+trust\s+this\s+folder\s*$/i;
+const CARD_TRUST_NO_RE = /^\s*(?:[❯›▶>]\s*)?No,\s*exit\s*$/i;
+const CARD_TRUST_TITLE_RE = /quick\s+safety\s+check|accessing\s+workspace/i;
+// 信任框是不是此刻屏上「当前」的那个框（不看光标）：两个选项相邻、上方有标题、选项之外没有别的光标行、下方没有正常输入框。
+// 提示用户、按完复查、提示后看他处理了没有，都用它（第二轮审查：历史引用下方已有输入框或别的菜单时不能提示「选 Yes」）。
+function cardTrustMenuBlock(lines) {
+  const rows = (Array.isArray(lines) ? lines : []).map(l => String(l || ''));
+  const yes = [], no = [], cursors = [];
+  rows.forEach((l, i) => { if (CARD_TRUST_YES_RE.test(l)) yes.push(i); if (CARD_TRUST_NO_RE.test(l)) no.push(i); if (startsWithCursorMarker(l)) cursors.push(i); });
+  if (yes.length !== 1 || no.length !== 1) return null;
+  const y = yes[0], n = no[0];
+  if (Math.abs(y - n) !== 1) return null;
+  const top = Math.min(y, n), bottom = Math.max(y, n);
+  if (!rows.slice(Math.max(0, top - 30), top).some(l => CARD_TRUST_TITLE_RE.test(l))) return null;
+  if (cursors.some(i => i !== y && i !== n)) return null;
+  if (rows.slice(bottom + 1).some(l => BOXED_INPUT_ROW_RE.test(l))) return null;
+  return { y, n, cursors };
+}
+function detectCardTrustMenu(lines) {
+  const block = cardTrustMenuBlock(lines);
+  if (!block || block.cursors.length !== 1) return null;
+  const { y } = block, c = block.cursors[0];
+  return { cursorRow: c + 1, trustRow: y + 1, keys: c === y ? ['\r'] : [y < c ? '\x1b[A' : '\x1b[B', '\r'] };
+}
+function cardTrustMenuShown(lines) { return !!cardTrustMenuBlock(lines); }
+
+// 监听跟着终端进程走（审查 P1-3：离开后台再回来不能丢画面），由调用方在终端退出时 stop。
+// canPress()：每次真正写键前都问一遍（审查 P1-2：用户接管、换终端立刻生效，已排队的键不再发），返回 true 才按，否则返回原因。
+// 回调：onAttempted（键已写出）、onAccepted（复查框已消失）、onNeedsUser(reason)（不按 / 没点掉，各一次）、onResolved（提示后框已消失）。
+function watchCardTrustDialog(pty, { createScreen = createTrustScreen, canPress = () => false, onAttempted = () => {}, onAccepted = () => {},
+  onNeedsUser = () => {}, onResolved = () => {}, timeoutMs = 90000, settleMs = 1200, pollMs = 400, verifyMs = 2500,
+  setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  const screen = createScreen();
+  if (!screen || !pty || typeof pty.onData !== 'function') return () => {};
+  let done = false, timer = null, seenAt = 0, sub = null, checking = false, dirty = false;
+  let phase = 'watch'; // watch → pressing → verify → hinted
+  const stop = () => {
+    if (done) return;
+    done = true;
+    if (timer) clearTimer(timer);
+    clearTimer(deadline);
+    try { sub && sub.dispose(); } catch {}
+    screen.dispose();
+  };
+  const needsUser = reason => { phase = 'hinted'; seenAt = 0; onNeedsUser(reason); };
+  const pressKeys = keys => {
+    phase = 'pressing';
+    const next = index => {
+      timer = null;
+      if (done) return;
+      const ok = canPress();
+      if (ok !== true) { needsUser(typeof ok === 'string' ? ok : 'not-allowed'); return; }
+      try { pty.write(keys[index]); } catch { needsUser('write-failed'); return; }
+      if (index + 1 < keys.length) { timer = setTimer(() => next(index + 1), 80); return; }
+      phase = 'verify';
+      onAttempted();
+      timer = setTimer(check, verifyMs);
+    };
+    next(0);
+  };
+  const check = async () => {
+    timer = null;
+    if (done || phase === 'pressing') return;
+    if (checking) { dirty = true; return; }
+    checking = true;
+    let lines;
+    try { lines = await screen.lines(); } finally { checking = false; }
+    if (done || phase === 'pressing') return;
+    if (dirty) { dirty = false; if (!timer) timer = setTimer(check, pollMs); }
+    const shown = cardTrustMenuShown(lines);
+    if (phase === 'verify') { if (shown) needsUser('still-shown'); else { onAccepted(); stop(); } return; }
+    if (phase === 'hinted') { if (!shown) { onResolved(); stop(); } return; }
+    if (!shown) { seenAt = 0; return; }
+    if (!seenAt) seenAt = Date.now();
+    if (Date.now() - seenAt < settleMs) { if (!timer) timer = setTimer(check, pollMs); return; }
+    const dialog = detectCardTrustMenu(lines);
+    if (!dialog) { needsUser('unlocated'); return; }
+    const ok = canPress();
+    if (ok !== true) { needsUser(typeof ok === 'string' ? ok : 'not-allowed'); return; }
+    pressKeys(dialog.keys);
+  };
+  sub = pty.onData(data => {
+    if (done) return;
+    screen.write(data);
+    if (!timer && phase !== 'pressing') timer = setTimer(check, pollMs);
+  });
+  // 90 秒没出现信任框就收工；已经提示用户的，等他处理掉（撤提示）或终端关闭（调用方 stop 并撤提示），不因到点停（第二轮审查）。
+  const deadline = setTimer(() => { if (phase !== 'hinted') stop(); }, timeoutMs);
+  deadline?.unref?.();
+  return stop;
+}
+
 // 用真正的终端模拟器还原屏幕。公司 Code Agent 的界面框架（opentui）逐格上色、只重画变化的格子，
 // 上面的简易重放还原不出版式；屏幕开得比真实终端大，绝对定位照样落在正确的行列上，不用跟随 resize。
 function createTrustScreen({ cols = 300, rows = 100 } = {}) {
@@ -259,6 +358,8 @@ module.exports = {
   CONFIRM_HINT_RE,
   detectBypassWarningInLines,
   watchBypassWarning,
+  watchCardTrustDialog,
+  detectCardTrustMenu,
   createTrustScreen,
   detectTrustDialogInLines,
   MAX_MENU_DISTANCE,

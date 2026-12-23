@@ -61,7 +61,7 @@ const WORD_CLASS = {
   'err-auth': 'login', 'err-quota': 'quota',
   'err-context': 'fatal', 'err-no-model': 'fatal', 'err-proxy-key': 'fatal', 'err-signer': 'fatal', 'err-backend': 'fatal',
 };
-function classifyFailure(text, word) {
+function classifyFailure(text, word, { unclearAsQuota = true } = {}) {
   const t = String(text || '');
   if (LOGIN_RE.test(t) || WORD_CLASS[word] === 'login') return 'login';
   if (FATAL_RE.test(t) || WORD_CLASS[word] === 'fatal') return 'fatal';
@@ -70,7 +70,8 @@ function classifyFailure(text, word) {
   if (TOKEN_RATE_RE.test(t)) return 'rate';
   if (/已\s*达\s*到[^\n]{0,24}上\s*限/.test(t) || WORD_CLASS[word] === 'quota') return 'quota';
   if (RATE_RE.test(t)) return 'rate';
-  if (unclearRateFeature(t, word)) return 'quota';
+  // 普通续跑对疑似限速保守停手；群聊显示具体失败原因时不能据此宣称额度耗尽。
+  if (unclearAsQuota && unclearRateFeature(t, word)) return 'quota';
   return TRANSPORT_RE.test(t) ? 'transport' : 'unknown';
 }
 

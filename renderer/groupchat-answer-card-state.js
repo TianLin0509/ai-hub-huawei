@@ -8,7 +8,7 @@ const detailCodes = new Set(['quota_exceeded', 'rate_limited', 'provider_unavail
   'runtime_exited', 'response_timeout', 'trusted_repo_required', 'send_not_sent']);
 const failureLabels = {
   quota_exceeded: '额度已用尽；其他成员回答已保留，额度恢复或切换账号后可只重试本家',
-  rate_limited: '请求触发限流；请等待后只重试本家，Hub 不会自动重复发送',
+  rate_limited: '因限流中断，可手动重试',
   network_interrupted: '网络连接中断；已保留现有输出，网络恢复后可只重试本家',
   queued_not_sent: '前一条任务异常结束，本条还在排队，未发出去。可以重试',
   queued_removed: '消息已移出待发送队列，可以重新发送',
@@ -60,7 +60,13 @@ function failureReasonLabel(reason, dev = false) {
   return UNKNOWN_FAILURE;
 }
 
-function answerFailureText({ failure, statusReason, status }) {
+function rateText(at, now = Date.now()) {
+  const minutes = at > now ? Math.max(1, Math.round((at - now) / 60000)) : 0;
+  return minutes > 0 ? `因限流中断，约 ${minutes} 分钟后自动重试该成员` : '因限流中断，等待自动重试该成员';
+}
+
+function answerFailureText({ failure, statusReason, status, rateRetry, attemptId }) {
+  if (status === 'errored' && failure?.code === 'rate_limited' && rateRetry?.autoAt && rateRetry.attemptId === attemptId) return rateText(rateRetry.autoAt);
   if (!failure && status !== 'errored' && !(status === 'interrupted' && isRestartInterruption(statusReason))) return '';
   const label = failureReasonLabel(failure || statusReason) || UNKNOWN_FAILURE;
   const code = failure?.code || statusReason;
@@ -351,4 +357,4 @@ function plan({ message, opts = {}, state, failureText = '', modelRevoked = fals
 }
 
 module.exports = { failureReasonLabel, answerFailureText, isRestartInterruption, stopReasonText, statusBucket, memberRunning, activeDetachedAttempt, isMemberRetryQueued,
-  detachedCardAttempt, detachedCardMessage, waitingText, cliStartingText, plan, coldStart, coldStartTracker, COLD_START_LIMIT_MS };
+  detachedCardAttempt, detachedCardMessage, waitingText, cliStartingText, plan, coldStart, coldStartTracker, COLD_START_LIMIT_MS, rateText };

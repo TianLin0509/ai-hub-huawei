@@ -54,7 +54,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 /* ---------- 顶栏 46px ---------- */
 :root[data-card-style="clean"] body #app-container #app-toolbar { height: 46px !important; min-height: 46px !important; background: var(--cp-bg, #fff) !important; border-bottom: 1px solid var(--cp-line) !important; box-shadow: none !important; display: flex !important; align-items: center !important; padding: 0 !important; gap: 0 !important; }
 :root[data-card-style="clean"] body #app-container #app-toolbar > * { order: 5; }
-:root[data-card-style="clean"] body #app-container #app-toolbar #toolbar-crumb,
+:root[data-card-style="clean"] body #app-container #app-toolbar #toolbar-crumb[data-mode="view"],
 :root[data-card-style="clean"] body #app-container #app-toolbar #btn-toggle-navigation,
 :root[data-card-style="clean"] body #app-container #app-toolbar #btn-expand-sidebar,
 :root[data-card-style="clean"] body #app-container #app-toolbar .hub-brand-logo,
@@ -365,7 +365,7 @@ html[data-card-style="clean"]:is([data-theme="dark"], [data-theme="frost"]) .cp-
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-rail { order: 2; border: 1px solid var(--cp-line2) !important; border-top: 0 !important; border-radius: 0 0 12px 12px !important; background: var(--cp-bg, #fff) !important; padding: 2px 12px 8px !important; margin: 0 !important; box-shadow: var(--cp-e1) !important; display: flex !important; align-items: center !important; gap: 4px !important; flex-wrap: wrap !important; font-size: 12.5px !important; color: var(--cp-t3) !important; min-height: 38px !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer:focus-within :is(.fi-composer-row, .composer-rail) { border-color: var(--cp-focus) !important; }
 /* 工具行：常显附件（工具）、模型、更多、Ctrl K、语音、发送；其余收进「更多」 */
-:root[data-card-style="clean"] body #app-container .floating-input-bar:not(.cp-tools-open) .composer-tuning-controls > :not(.composer-tools-toggle):not(.composer-model):not(.composer-attach) { display: none !important; }
+:root[data-card-style="clean"] body #app-container .floating-input-bar:not(.cp-tools-open) .composer-tuning-controls > :not(.composer-tools-toggle):not(.composer-model):not(.composer-attach):not(.composer-agent-tag):not(.composer-route) { display: none !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar:not(.cp-tools-open) .composer-rail > :is(.prompt-polish-tools, .composer-collapse, .composer-context-budget) { display: none !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-tuning-controls { gap: 4px !important; flex-wrap: wrap !important; }
 :root[data-card-style="clean"] body #app-container .floating-input-bar .composer-rail { position: static !important; }

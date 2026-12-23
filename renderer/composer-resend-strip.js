@@ -18,7 +18,54 @@
 const { reasonText } = require('../core/message-text');
 
 // entry.help（可选，core/codeagent-send-stall.js）：{ text, primary, alt } —— 换一段说明、改主按钮文字，并亮出第二个按钮，点了交给 alt(text, entry)。
-function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = () => false, store = null, key = '' } = {}) {
+// 只跟踪本次提交，不保留原文，也不放进可重发列表。切换或拆分窗口后按会话重新画。
+function createSendWaits(refresh) {
+  const sessions = new Map();
+  function finish(key, id) {
+    const pending = sessions.get(key);
+    const state = pending?.get(id);
+    if (!state) return;
+    clearTimeout(state.timer);
+    pending.delete(id);
+    if (!pending.size) sessions.delete(key);
+    if (state.visible) refresh(key);
+  }
+  return {
+    start(key, id, startedAt = Date.now()) {
+      const pending = sessions.get(key) || new Map();
+      if (pending.has(id)) return pending.get(id).end;
+      sessions.set(key, pending);
+      const state = { visible: false, end: () => { if (sessions.get(key)?.get(id) === state) finish(key, id); } };
+      pending.set(id, state);
+      state.timer = setTimeout(() => {
+        state.visible = true;
+        refresh(key);
+      }, 1000 - Math.min(1000, Math.max(0, Date.now() - startedAt)));
+      return state.end;
+    },
+    count(key) {
+      let count = 0;
+      for (const state of sessions.get(key)?.values() || []) if (state.visible) count++;
+      return count;
+    },
+    visible(key) {
+      const pending = sessions.get(key);
+      if (pending) for (const [id, state] of pending) if (state.visible) return id;
+      return null;
+    },
+    finish,
+    drop(key) {
+      const pending = sessions.get(key);
+      if (!pending) return;
+      for (const state of pending.values()) clearTimeout(state.timer);
+      sessions.delete(key);
+      refresh(key);
+    },
+  };
+}
+
+function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = () => false, store = null, key = '', waits = null,
+  openBackstage = null } = {}) {
   const strip = doc.createElement('div');
   strip.className = 'composer-resend-strip';
   strip.hidden = true;
@@ -48,7 +95,20 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   };
   const render = () => {
     const entry = entries[0];
-    if (!entry) { strip.hidden = true; return; }
+    if (!entry) {
+      if (!waits?.visible(key)) { strip.hidden = true; return; }
+      strip.setAttribute('role', 'status');
+      strip.dataset.kind = 'sending';
+      const count = waits.count(key);
+      msg.title = msg.textContent = count > 1 ? `正在发送 ${count} 条消息，请勿重复提交。` : '正在发送，请勿重复提交。';
+      retry.hidden = true;
+      alt.hidden = !openBackstage;
+      alt.textContent = alt.hidden ? '' : '查看后台';
+      strip.hidden = false;
+      return;
+    }
+    strip.setAttribute('role', 'alert');
+    retry.hidden = false;
     const why = reasonText(entry.reason);
     const where = inputHas(entry.text) ? '原文已放回输入框' : '原文保存在这条提示里，点按钮直接发出（不动输入框里正在写的内容）';
     const more = entries.length > 1 ? `（还有 ${entries.length - 1} 条待处理）` : '';
@@ -65,7 +125,14 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
     strip.dataset.kind = entry.uncertain ? 'uncertain' : 'not-sent';
     strip.hidden = false;
   };
-  const removeFirst = () => { entries.shift(); save(); render(); };
+  const removeFirst = () => {
+    if (!entries.length) {
+      const id = waits?.visible(key);
+      if (id) waits.finish(key, id);
+      return;
+    }
+    entries.shift(); save(); render();
+  };
   close.addEventListener('click', removeFirst);
   // 焦点在条内时 ESC 等同 ×（只收起这一条，不重发）。
   strip.addEventListener('keydown', event => {
@@ -85,12 +152,14 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   // 第二个出路只是打开别的窗口，不代表这条已处理：条照旧挂着，原文还能在这里重发（复审 #183）。
   alt.addEventListener('click', () => {
     const entry = entries[0];
+    if (!entry && !alt.hidden && waits?.visible(key)) { openBackstage?.(); return; }
     if (!entry || typeof onAlt !== 'function') return;
     onAlt(entry.text, entry);
   });
 
   const sameEntry = (a, b) => (a.submissionId && b.submissionId ? a.submissionId === b.submissionId : a.text === b.text);
   const api = {
+    waitFor: (id, startedAt) => waits?.start(key, id, startedAt),
     show({ text, reason, uncertain = false, submissionId = '', help = null } = {}) {
       const entry = { text: String(text || ''), reason, uncertain: !!uncertain, submissionId: String(submissionId || ''),
         ...(help && typeof help === 'object' ? { help: { text: String(help.text || ''), primary: String(help.primary || ''), alt: String(help.alt || '') } } : {}) };
@@ -120,6 +189,7 @@ function createResendStrip(doc, host, { resend, alt: onAlt = null, inputHas = ()
   };
   const saved = store && key ? store.get(key) : null;
   for (const entry of Array.isArray(saved) ? saved : saved ? [saved] : []) api.show(entry);
+  if (!entries.length) render();
   return api;
 }
 
@@ -141,4 +211,4 @@ function rememberPending(store, key, entry) {
   store.set(key, list);
 }
 
-module.exports = { createResendStrip, forgetConfirmed, rememberPending, reasonText };
+module.exports = { createSendWaits, createResendStrip, forgetConfirmed, rememberPending, reasonText };

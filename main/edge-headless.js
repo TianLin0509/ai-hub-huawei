@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { getChildLifecycle, pidAlive, defaultKillTree } = require('../core/child-lifecycle');
+const { getChildLifecycle, pidAlive } = require('../core/child-lifecycle');
 
 const delay = ms => new Promise(r => { const t = setTimeout(r, ms); t.unref?.(); });
 const OWNER_FILE = 'hub-owner.json';
@@ -78,10 +78,11 @@ function markOwner(tmp, pid = process.pid) {
 // 只有拉起本身出错（找不到文件、拒绝访问）才立刻放弃；其余等到期限。launcher 记下启动进程何时、以什么退出码退出，写进失败原因。
 // 尽早失败：启动进程以非 0 码退出、过了 EXIT_GRACE_MS 还没有端口，并且问 anyRunning() 确认本次专用目录下已没有 Edge 进程，就不再占满 20 秒名额。
 const EXIT_GRACE_MS = 5000;
-async function readPort(tmp, proc, waitMs, launcher = {}, anyRunning = null) {
+async function readPort(tmp, proc, waitMs, launcher = {}, anyRunning = null, signal = null) {
   const until = Date.now() + waitMs;
   let probed = false;
   while (Date.now() < until) {
+    if (signal?.aborted) throw Object.assign(new Error('后台读取稍后继续'), { code: 'EDGE_YIELDED' });
     if (proc.spawnError) return 0;
     if (proc.exitCode !== null && !launcher.exitedAt) { launcher.exitedAt = Date.now(); launcher.code = proc.exitCode; }
     if (!probed && anyRunning && launcher.exitedAt && launcher.code !== 0 && Date.now() - launcher.exitedAt >= EXIT_GRACE_MS) {
@@ -116,12 +117,12 @@ function findByUserDataDir(dir, { image = 'msedge.exe', timeoutMs = 15000 } = {}
   const script = `$ErrorActionPreference = 'Stop'; $w = $env:HUB_EDGE_DIR_ARG; Get-CimInstance Win32_Process -Filter "Name='${image.replace(/'/g, '')}'" | Where-Object {
     $_.CommandLine -match '(?i)(?:^|\\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir="([^"]+)"|--user-data-dir=([^"\\s]+))(?=\\s|$)' -and
     ($Matches[1] -eq $w -or $Matches[2] -eq $w -or $Matches[3] -eq $w)
-  } | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.ParentProcessId }`;
+  } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds(), [int]($_.CommandLine -match '(?:^|\\s)--type=') }`;
   return new Promise(resolve => {
     execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', env: { ...process.env, HUB_EDGE_DIR_ARG: want } }, (error, stdout) => {
       if (error) return resolve(null);
       const out = [];
-      for (const line of String(stdout).split(/\r?\n/)) { const [pid, ppid] = line.trim().split(/\s+/).map(Number); if (pid > 0) out.push({ pid, ppid: ppid || 0 }); }
+      for (const line of String(stdout).split(/\r?\n/)) { const [pid, ppid, processStart, helper] = line.trim().split(/\s+/).map(Number); if (pid > 0) out.push({ pid, ppid: ppid || 0, processStart, helper: !!helper }); }
       resolve(out);
     });
   });
@@ -146,14 +147,28 @@ async function closeBrowserViaCdp(port) {
 //   gracefulMs：close() 先经调试协议让浏览器正常退出（会话 Cookie 只在正常退出时存盘），等这么久还没退再按 PID 树强杀。
 async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env = process.env, prepare = null, extraArgs = [], maxLifeMs = 10 * 60000,
   startWaitMs = 20000, waitMs, memWaitMs, signal = null, logger = console, userDataDir = '', headless = true, appUrl = '', windowSize = '', gracefulMs = 0, lifecycle = getChildLifecycle(), edgePath = '', spawnFn = spawn,
-  findBrowserPid = browserPidOf, closeViaCdp = closeBrowserViaCdp, isAlive = pidAlive, findByDir = findByUserDataDir, killTree = defaultKillTree } = {}) {
+  findBrowserPid = browserPidOf, closeViaCdp = closeBrowserViaCdp, isAlive = pidAlive, findByDir = findByUserDataDir, readOnly = ['帖子取数', '门户待办取数', '考勤取数', '园区门禁取数'].includes(purpose) } = {}) {
   const edge = edgePath || findEdge(env);
   if (!edge) throw new Error('本机没有找到 Edge');
   // memWaitMs：拿到名额后内存紧张时最多等多久（不传按 child-lifecycle 默认 2 分钟）；用户点着按钮在等的调用方会传得短一些。
-  const release = await lifecycle.acquire('edge', { purpose, waitMs, ...(memWaitMs != null ? { memWaitMs } : {}), signal });
+  let yielded = false, snapshot = null;
+  const onYield = !headless || !readOnly ? null : async () => {
+    if (snapshot) await Promise.race([Promise.resolve().then(snapshot).catch(() => {}), delay(500)]);
+    yielded = true;
+    if (browserPid) void close();
+    else preparing.abort();
+  };
+  const preparing = new AbortController();
+  const release = await lifecycle.acquire('edge', { purpose, owner, onYield, maxLifeMs: 60000 + startWaitMs + 30000, waitMs, ...(memWaitMs != null ? { memWaitMs } : {}), signal });
   // browserPid：真正在跑浏览器的进程（启动进程交给别的进程接着跑时与 proc.pid 不同），登记、结束、判活都认它。
   let tmp = '', proc = null, regId = '', closed = false, released = false, waitingExit = false, browserPid = 0, livePort = 0;
   const persistent = !!userDataDir;
+  let launchedAt = 0, auxiliary = '', requestedClose = false;
+  const requestClose = port => {
+    if (requestedClose) return;
+    requestedClose = true;
+    return closeViaCdp(port);
+  };
   const cleanupDir = () => { if (tmp && !persistent) { try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 }); } catch (e) { logger.warn?.(`[${tag}] Edge 临时目录未删净，下次启动时再清`, e.code || e.message); } } };
   const releaseOnce = () => { if (!released) { released = true; release(); } };
   const launcherAlive = () => !!(proc && proc.pid && !proc.spawnError && proc.exitCode === null && proc.signalCode == null);
@@ -165,18 +180,17 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
   };
   // 结束进程之后的收尾（两种关闭共用）：reclaimed＝登记的进程树已结束并删了目录。
   function afterReclaim(reclaimed) {
-    // 改认了浏览器进程、启动进程却还没走：它不在登记里，顺手按它自己的 PID 结束，不留残余。
-    if (browserPid && browserPid !== proc?.pid && launcherAlive()) { try { proc.kill(); } catch { /* 已退 */ } }
     if (!reclaimed && procAlive()) {
-      // 结束失败（拒绝访问、taskkill 超时）且进程还活着：名额不交还，否则下一个功能又能开一个新 Edge，越积越多（审查 P2-3）。
-      // 登记仍在，看门狗会接着收；进程真正退出时再删目录、交还名额。调用方再 close 一次也会重试结束。
+      // 结束失败保留登记。交接后无法核验身份时，登记层单独控制归还名额的期限和数量。
       if (!waitingExit) {
         waitingExit = true;
         const done = () => { void cleanupDirAsync(); releaseOnce(); };
-        if (browserPid && browserPid !== proc.pid) { const t = setInterval(() => { if (!isAlive(browserPid)) { clearInterval(t); done(); } }, 1000); t.unref?.(); }
-        else proc.once('exit', done);
+        if (browserPid && browserPid !== proc.pid) {
+          // 登记层会通知退出或 PID 复用，只在旧接口没有退出通知时自行轮询。
+          if (!release.track) { const t = setInterval(() => { if (!isAlive(browserPid)) { clearInterval(t); done(); } }, 1000); t.unref?.(); }
+        } else proc.once('exit', done);
       }
-      logger.warn?.(`[${tag}] 无头 Edge 结束失败，名额先不交还，等它退出（pid=${browserPid || proc.pid}）`);
+      logger.warn?.(`[${tag}] 无头 Edge 尚未退出，保留登记继续收尾（pid=${browserPid || proc.pid}）`);
       return false;
     }
     return true;
@@ -184,10 +198,12 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
   // 同步关闭只留给 Hub 退出这类必须当场收完的收尾。
   function closeSync() {
     if (released) return;
+    release.closing?.();
     closed = true;
     // 按 PID 结束整棵树 + 删目录 + 注销；进程已自己退出并注销过时只删目录。
     const reclaimed = !!regId && lifecycle.reclaim(regId, '用完已关');
     if (!afterReclaim(reclaimed)) return;
+    if (auxiliary) lifecycle.reclaim(auxiliary, '启动器收尾');
     if (!reclaimed) cleanupDir();
     releaseOnce();
   }
@@ -195,9 +211,10 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
   // 每关一次无头 Edge（帖子、门户待办、考勤、内网取数）整个 Hub 就停 1–6 秒。
   async function close() {
     if (released) return;
+    release.closing?.();
     closed = true;
     if (gracefulMs > 0 && livePort && procAlive()) {
-      await closeViaCdp(livePort);
+      await requestClose(livePort);
       const until = Date.now() + gracefulMs;
       while (!released && procAlive() && Date.now() < until) await delay(200);
     }
@@ -209,6 +226,7 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
     }
     if (released) return; // 等待期间 Hub 退出时已同步收完
     if (!afterReclaim(reclaimed)) return;
+    if (auxiliary) await lifecycle.reclaimAsync(auxiliary, '启动器收尾');
     if (!reclaimed) await cleanupDirAsync();
     releaseOnce();
     await delay(300);
@@ -217,20 +235,35 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
   try {
     if (persistent) { tmp = userDataDir; fs.mkdirSync(tmp, { recursive: true }); } else { tmp = fs.mkdtempSync(path.join(os.tmpdir(), tag + '-')); markOwner(tmp); }
     const regDir = persistent ? '' : tmp;
-    if (prepare) await prepare(tmp);
+    if (prepare) {
+      const stop = AbortSignal.any([signal, preparing.signal, release.signal].filter(Boolean));
+      const timeout = setTimeout(() => { release.prepareTimeout?.(); preparing.abort(); }, 60000);
+      let abort;
+      try {
+        const interrupted = new Promise((_, reject) => {
+          abort = () => reject(Object.assign(new Error('准备浏览器已中止'), {
+            code: signal?.aborted ? 'ABORT_ERR' : yielded ? 'EDGE_YIELDED' : 'EDGE_PREPARE_TIMEOUT' }));
+          stop.addEventListener('abort', abort, { once: true });
+        });
+        if (stop.aborted) abort();
+        await Promise.race([interrupted, stop.aborted ? null : prepare(tmp)]);
+      } finally { clearTimeout(timeout); stop.removeEventListener('abort', abort); }
+    }
+    if (release.signal?.aborted || yielded) throw Object.assign(new Error('准备浏览器已中止'), { code: yielded ? 'EDGE_YIELDED' : 'EDGE_PREPARE_TIMEOUT' });
     if (signal?.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' });
     if (persistent) fs.rmSync(path.join(tmp, 'DevToolsActivePort'), { force: true });
-    const startedAt = Date.now();
+    const startedAt = launchedAt = Date.now();
     const modeArgs = headless ? ['--headless=new'] : (windowSize ? [`--window-size=${windowSize}`] : []);
     proc = spawnFn(edge, [...modeArgs, '--remote-debugging-port=0', `--user-data-dir=${tmp}`, '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-background-mode', ...extraArgs, appUrl ? `--app=${appUrl}` : 'about:blank'], { windowsHide: headless, stdio: 'ignore' });
     proc.on('error', e => { proc.spawnError = e; });
-    const launcherRegId = proc.pid ? lifecycle.register({ pid: proc.pid, kind: 'edge', purpose, owner, userDataDir: regDir, maxLifeMs, startedAt }) : '';
+    const launcherRegId = proc.pid ? lifecycle.register({ pid: proc.pid, child: proc, kind: 'edge', purpose, owner, userDataDir: regDir, maxLifeMs, startedAt }) : '';
     regId = launcherRegId;
+    release.launching?.(regId);
     // Edge 自己退出就立刻注销：之后这个 PID 被别的进程复用，也不会再按它去结束（审查 #1）。只注销启动进程那条，改认的浏览器进程不受影响。
-    proc.once('exit', () => { if (launcherRegId && regId === launcherRegId) lifecycle.unregister(launcherRegId, '进程已退出'); });
+    proc.once('exit', () => { if (launcherRegId) lifecycle.unregister(launcherRegId, '进程已退出'); });
     const launcher = {};
-    const port = await readPort(tmp, proc, startWaitMs, launcher, async () => { const l = await findByDir(tmp); return l === null ? true : l.length > 0; });
+    const port = await readPort(tmp, proc, startWaitMs, launcher, async () => { const l = await findByDir(tmp); return l === null ? true : l.length > 0; }, preparing.signal);
     if (!launcher.exitedAt && proc.exitCode !== null) { launcher.exitedAt = Date.now(); launcher.code = proc.exitCode; }
     if (!port) {
       if (proc.spawnError) throw new Error(require('../core/browser-elevation').isElevationError(proc.spawnError)
@@ -243,23 +276,37 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
     if (real && real !== proc.pid) {
       if (!isAlive(real)) throw new Error('无头 Edge 没有启动（浏览器进程已退出）');
       browserPid = real;
-      if (launcherRegId && lifecycle.unregister) lifecycle.unregister(launcherRegId, '改认浏览器进程');
-      regId = lifecycle.register({ pid: real, kind: 'edge', purpose, owner, userDataDir: regDir, maxLifeMs, startedAt: Math.min(Date.now(), launcher.exitedAt || startedAt) });
+      if (launcherAlive() && release.hold) {
+        auxiliary = launcherRegId;
+        release.hold(auxiliary);
+      } else if (launcherRegId && lifecycle.unregister) lifecycle.unregister(launcherRegId, '改认浏览器进程');
+      regId = lifecycle.register({ pid: real, kind: 'edge', purpose, owner, userDataDir: regDir, maxLifeMs,
+        startedAt: Math.min(Date.now(), launcher.exitedAt || startedAt), requestClose: () => requestClose(port) });
       logger.info?.(`[${tag}] 无头 Edge 由启动进程 ${proc.pid} 交给 ${real} 运行，已改按 ${real} 管理`);
     } else if (!real && !launcherAlive()) {
       // 启动进程已退出、又认不出接手的进程号：让浏览器自己关掉，宁可这次失败也不留收不掉的 Edge。
       const shut = await closeViaCdp(port);
       throw new Error(`无头 Edge 没有启动（启动进程已退出，认不出接手的进程${shut ? '，已让它自行关闭' : ''}）`);
     } else browserPid = proc.pid;
+    // 交接完成后再把名额绑定到最终进程，启动器提前退出不交还。
+    if (release.track && !release.track(regId, () => {
+      if (!closed || waitingExit) {
+        closed = true;
+        if (auxiliary) void lifecycle.reclaimAsync(auxiliary, '启动器收尾');
+        void cleanupDirAsync();
+      }
+    })) throw new Error('浏览器进程已退出');
+    if (yielded) throw Object.assign(new Error('后台取数稍后继续'), { code: 'EDGE_YIELDED' });
     livePort = port;
-    return { proc, port, tmp, close, closeSync, get pid() { return browserPid; }, get closed() { return closed || !regId || !procAlive(); } };
+    return { proc, port, tmp, close, closeSync, get yielded() { return yielded; }, beforeYield: fn => { snapshot = fn; }, get pid() { return browserPid; }, get closed() { return closed || !regId || !procAlive(); } };
   } catch (error) {
     // 启动进程已退出、又没认准接手的浏览器进程时，按 PID 的回收落不到它身上：交还名额之前先把本次专用目录下可能还在跑的 Edge 收掉。
     if (proc && !launcherAlive() && !(browserPid && browserPid !== proc.pid)) await sweepLeftover();
+    if (regId && procAlive()) release.track?.(regId, () => { void cleanupDirAsync(); });
     await close();
     throw error;
   }
-  // 兜底收尾：先读一次端口、经调试协议让它自己关；等一会儿还有，就按命令行含本次专用目录的进程逐棵结束。
+  // 接手未完成时，先请浏览器自行关闭，再核对这次临时目录内的进程。
   async function sweepLeftover() {
     try {
       let port = 0;
@@ -267,12 +314,16 @@ async function launchHeadlessEdge({ purpose, owner = '', tag = 'hub-edge', env =
       if (port > 0 && await closeViaCdp(port)) { for (let i = 0; i < 5; i += 1) { const l = await findByDir(tmp); if (l && !l.length) return; await delay(300); } }
       const left = await findByDir(tmp);
       if (!left || !left.length) return;
+      // 仅接管这次启动之后、本次独立目录的进程。登记后在回收层再次核对创建时间。
       const pids = new Set(left.map(x => x.pid));
-      const roots = left.filter(x => !pids.has(x.ppid)).map(x => x.pid);
-      // killTree 是异步的（core/child-lifecycle.js defaultKillTree，不在主线程上同步等 taskkill）：等它们真结束了再往下
-      // 删目录、交还名额，免得残留 Edge 还活着就放出名额（审查 P1-1）。
-      await Promise.all((roots.length ? roots : [...pids]).map(pid => Promise.resolve(killTree(pid)).catch(() => false)));
-      logger.warn?.(`[${tag}] 无头 Edge 启动没成功，按本次专用目录收掉残留进程 ${[...pids].join(',')}`);
+      const ids = [];
+      for (const row of left.filter(x => !pids.has(x.ppid))) {
+        if (persistent || !row.processStart || row.processStart < launchedAt) continue;
+        const id = lifecycle.register({ ...row, startedAt: row.processStart, kind: 'edge', purpose, owner, maxLifeMs: 10000 });
+        release.hold?.(id);
+        ids.push(id);
+      }
+      for (const id of ids) await lifecycle.reclaimAsync(id, '启动交接失败');
     } catch (e) { logger.warn?.(`[${tag}] 无头 Edge 残留收尾出错`, e.message); }
   }
 }

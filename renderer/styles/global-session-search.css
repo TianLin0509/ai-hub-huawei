@@ -367,6 +367,7 @@
 .account-locked-bar .alb-text {flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;}
 .account-locked-bar .alb-text b {color:var(--fg-strong);font-weight:600;}
 .account-locked-bar .alb-reason {min-width:0;overflow-wrap:anywhere;}
+.account-locked-bar .alb-info {color:var(--fg-muted);font-size:12px;}
 .account-locked-bar .alb-text small {flex-basis:100%;color:var(--fg-muted);font-size:12px;}
 .account-locked-bar :is(.alb-retry,.alb-copy) {flex:none;height:30px;padding:0 14px;border-radius:8px;border:1px solid var(--border-mid);background:var(--surface-card);color:var(--fg-default);cursor:pointer;}
 .account-locked-bar :is(.alb-retry,.alb-copy):hover {border-color:var(--brand);color:var(--brand);}

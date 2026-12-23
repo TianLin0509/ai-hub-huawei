@@ -66,8 +66,21 @@ async function main() {
     };
     const openLaunch = async () => {
       const opener = await until(`['#btn-new-more','#home-create-session','#btn-new'].find(s=>{const e=document.querySelector(s);return e&&!e.disabled&&e.getBoundingClientRect().width>0})||''`, '新建会话入口', 30000);
+      // 偶发「点了没打开」（393 车测 5 轮里 1 次）没留下现场、定不了因：记下点击落在谁身上、早期点击怎么收尾，失败时一起写进报错。
+      await c.eval(`(()=>{const L=window.__smokeOpen=[];const t=e=>e&&e.nodeType===1?e.tagName.toLowerCase()+(e.id?'#'+e.id:''):'';
+        const E=()=>{const k=window.__hubEarlyClicks;return k?{ready:k.ready(),pending:k.pending(),outcome:k.outcome()}:null};
+        for(const n of ['mousedown','mouseup','click'])window.addEventListener(n,e=>{if(L.length<12)L.push([Math.round(performance.now()),n,t(e.target),!!(e.target.closest&&e.target.closest(${j(opener)})),E()])},true);return 1})()`);
       await click(opener);
-      await until(`!!document.querySelector('.new-session-option')&&document.querySelector('.new-session-option').getBoundingClientRect().width>0`, '启动中心打开', 15000);
+      try {
+        await until(`!!document.querySelector('.new-session-option')&&document.querySelector('.new-session-option').getBoundingClientRect().width>0`, '启动中心打开', 15000);
+      } catch (error) {
+        const scene = await c.eval(`(()=>{const m=document.getElementById('new-session-menu'),b=document.querySelector(${j(opener)}),k=window.__hubEarlyClicks,r=b&&b.getBoundingClientRect();
+          return {now:Math.round(performance.now()),events:window.__smokeOpen,menu:m&&m.style.display,early:k&&{ready:k.ready(),pending:k.pending(),outcome:k.outcome()},
+            button:r&&[r.x,r.y,r.width,r.height].map(Math.round),options:document.querySelectorAll('.new-session-option').length,dialogs:[...document.querySelectorAll('dialog[open]')].map(d=>d.id)}})()`).catch(e => ({ evalError: e.message }));
+        report.openScene = { opener, ...scene };
+        error.message += ' 现场：' + j(report.openScene);
+        throw error;
+      }
     };
     // 点「创建」后按钮必须在 FEEDBACK_MS 内出现进度（禁用，或换成「检查 CodeAgent…」「检查内存…」这类带「…」的文字）。
     // 在页面里计时：从按钮收到 click 事件起，到按钮第一次变化为止（MutationObserver 不依赖重绘，隐藏窗口也准）。

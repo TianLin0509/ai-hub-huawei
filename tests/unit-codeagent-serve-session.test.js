@@ -1294,7 +1294,7 @@ test('R-07：晚 attach、保温重接和关闭后重开均注册真实 bypass �
     'By proceeding, you accept all responsibility for actions taken while running in Bypass Permissions mode.',
     '❯ 1. No, exit', '  2. Yes, I accept', 'Enter to confirm · Esc to cancel'];
   let registrations = 0;
-  const { session, terminals } = await setup(t, { permissionMode: 'bypassPermissions', watchBypassWarning: pty => {
+  const { session, terminals } = await setup(t, { permissionMode: 'bypassPermissions', watchTrustDialog: () => () => {}, watchBypassWarning: pty => {
     registrations++;
     return watchBypassWarning(pty, { createScreen: () => ({ write() {}, lines: async () => warning, dispose() {} }), settleMs: 5, pollMs: 2 });
   } });
@@ -1324,6 +1324,53 @@ test('R-07：晚 attach、保温重接和关闭后重开均注册真实 bypass �
   assert.deepEqual(terminals[1].written, ['\x1b[B', '\r']);
   session.closeTerminal();
   assert.equal(session.stopBypassWatch, null);
+});
+
+test('后台终端的目录信任框（2026-12-23 绿区第 12 轮）：带 --skip-safe-check 才代点一次；没带、用户已按键、别的框都不点', async t => {
+  const { watchCardTrustDialog } = require('../core/claude-trust-dialog');
+  const trust = ['   Accessing workspace:', '     Quick safety check: Is this a project you created or one you trust? If not,',
+    '     Failed to load risks: HTTP 502: serve 连接失败：read ECONNRESET', '     > Yes, I trust this folder', '       No, exit',
+    '    Select option ↑ ↓ | Confirm Enter | No, exit Esc'];
+  const picker = ['Select model', '> GLM-5.2-WX-Auto', '  deepseek-v4.1-flash-1017', 'Select option ↑ ↓ | Confirm Enter | Cancel Esc'];
+  const run = async ({ screen = trust, skip = true, typeAfterMs = 0 } = {}) => {
+    const { session, terminals } = await setup(t, { watchTrustDialog: (pty, opts) => watchCardTrustDialog(pty, { ...opts,
+      createScreen: () => ({ write() {}, dispose() {}, lines: async () => (terminals[0]?.written.includes('\r') ? ['> '] : screen) }), settleMs: 60, pollMs: 2, verifyMs: 5 }) });
+    const errors = [];
+    session.on('action-error', m => errors.push(m));
+    if (!skip) { const orig = session.terminalArgs.bind(session); session.terminalArgs = url => orig(url).filter(a => a !== '--skip-safe-check'); }
+    await session.attachTerminal();
+    terminals[0].emit('data', 'frame');
+    if (typeAfterMs) { await wait(typeAfterMs); session.write('abc'); }
+    await wait(160);
+    const keys = terminals[0].written.filter(d => d !== 'abc');
+    session.closeTerminal();
+    return { keys, errors };
+  };
+  const ok = await run();
+  assert.deepEqual(ok.keys, ['\r'], '带 --skip-safe-check：代点一次回车');
+  assert.deepEqual(ok.errors, []);
+  const noSkip = await run({ skip: false });
+  assert.deepEqual(noSkip.keys, [], '没带 --skip-safe-check：一个键都不按');
+  assert.equal(noSkip.errors.length, 1);
+  assert.match(noSkip.errors[0], /Yes, I trust this folder/);
+  const typed = await run({ typeAfterMs: 20 });
+  assert.deepEqual(typed.keys, [], '用户已在框里按过键：不替他按');
+  assert.equal(typed.errors.length, 1);
+  const other = await run({ screen: picker });
+  assert.deepEqual(other.keys, [], '别的选择框不点');
+  assert.deepEqual(other.errors, []);
+  // 审查 P1-3：框出现后、代点前切回卡片（保温），监听不随离开后台停掉；再回来不重复按
+  const { session, terminals } = await setup(t, { watchTrustDialog: (pty, opts) => watchCardTrustDialog(pty, { ...opts,
+    createScreen: () => ({ write() {}, dispose() {}, lines: async () => (terminals[0]?.written.includes('\r') ? ['> '] : trust) }), settleMs: 60, pollMs: 2, verifyMs: 5 }) });
+  await session.attachTerminal();
+  terminals[0].emit('data', 'frame');
+  session.detachTerminal({ delayMs: 5000 });
+  await wait(160);
+  assert.deepEqual(terminals[0].written, ['\r'], '保温中照样点掉');
+  await session.attachTerminal();
+  terminals[0].emit('data', 'frame'); await wait(120);
+  assert.deepEqual(terminals[0].written, ['\r'], '同一终端不重复按');
+  session.closeTerminal();
 });
 
 test('未知轮次提供可点击的后台查看入口，默认用户不出现入口', async () => {
@@ -1399,6 +1446,27 @@ function transcriptFixture(t, serve, cwd) {
 const userRow = (text, extra = {}) => ({ type: 'user', uuid: 'u-' + text, message: { role: 'user', content: text }, ...extra });
 const answerRow = (text, stop = 'end_turn', extra = {}) => ({ type: 'assistant', uuid: 'a-' + text.slice(0, 8),
   message: { id: 'm-' + text.slice(0, 8), role: 'assistant', model: 'deepseek-v4.1-flash-1017', content: [{ type: 'text', text }], stop_reason: stop }, ...extra });
+// 「结果不明」的短期限从重订成功后才起算：断开到接上之间用长期限，免得机器忙时 60 毫秒先到、接不接得上变成赛跑。
+function deadlineAfterReconnect(client) {
+  const lost = client.transportLost.bind(client), subscribe = client._subscribe.bind(client);
+  client.transportLost = (...args) => {
+    const short = client.recoveryResultMs;
+    client.recoveryResultMs = 2000;
+    try { return lost(...args); } finally { client.recoveryResultMs = short; }
+  };
+  client._subscribe = async (...args) => {
+    const result = await subscribe(...args);
+    // 让「已自动接上」先挂出来，再开始短期限。
+    setImmediate(() => setImmediate(() => {
+      const pending = client.pending;
+      if (!pending?.recoveryTimer) return;
+      clearTimeout(pending.recoveryTimer);
+      client.armRecovery(pending);
+    }));
+    return result;
+  };
+}
+
 async function gapSetup(t, extra = {}) {
   const ctx = await setup(t, extra);
   const notices = [], cleared = [];
@@ -1407,6 +1475,7 @@ async function gapSetup(t, extra = {}) {
   ctx.session.client.transcriptPollMs = 20;
   ctx.session.client.liveQuietMs = 30;
   ctx.session.client.recoveryResultMs = 60;
+  deadlineAfterReconnect(ctx.session.client);
   return { ...ctx, notices, cleared, transcript: transcriptFixture(t, ctx.serve, ctx.session.options.cwd) };
 }
 
@@ -2845,6 +2914,7 @@ test('r1 审查：后台终端进程起不来：这次开的转发口当场关�
 test('12-07：断线重订后事件流又送来本轮事件：不判「结果不明」', async t => {
   const { serve, session } = await setup(t);
   session.client.recoveryResultMs = 80;
+  deadlineAfterReconnect(session.client);
   serve.onPrompt = () => { serve.busy(); serve.reply('第一段'); setTimeout(() => serve.crash(), 10); };
   await session.send('长任务B').catch(() => {});
   await until(() => session.runtime.liteLink?.state === 'reconnected', '自动接上');
@@ -2861,13 +2931,18 @@ test('12-07：断线重订后事件流又送来本轮事件：不判「结果不
 test('12-07：CodeAgent 收到后台任务通知自己续跑、卡片接管的那一轮：断线后按会话记录（系统插入的起点）收尾，不永远「进行中」', async t => {
   const { serve, session, transcript } = await gapSetup(t);
   const note = '<task-notification><task-id>b1</task-id><status>completed</status><summary>扫描完成</summary></task-notification>';
+  // 期限放长、按「顺延了几次」判断：以前用 60 毫秒的期限赛 20 毫秒的核对，机器忙时会先到点误判。
+  const client = session.client, extend = client.extendRecovery.bind(client);
+  client.recoveryResultMs = 5000;
+  let extended = 0;
+  client.extendRecovery = (...args) => { extended += 1; return extend(...args); };
   serve.busy();
   serve.send('message.updated', { info: { id: 'u-tn', role: 'user', payload: { message: { content: note } } } });
   await until(() => session.active, '接管成续跑这一轮');
   transcript.write([{ type: 'user', uuid: 'u-tn', message: { role: 'user', content: note } }, toolUseRow('t1', 'Read', { file_path: 'C:\\w\\a.txt' })]);
   serve.crash();
   await until(() => session.runtime.liteLink, '自动接上');
-  await wait(200);
+  await until(() => extended >= 3, '工具还在时限内：每次核对都把「结果不明」往后推');
   assert.notEqual(session.runtime.submission?.status, 'unknown', '续跑轮在会话记录里能认出来：不误报');
   assert.equal(lastTurn(session).status, 'inProgress');
   transcript.write([answerRow('扫描结果整理好了。'), endMark(), { type: 'user', uuid: 'u-tn2', message: { role: 'user', content: '<task-notification><task-id>b2</task-id></task-notification>' } }]);
@@ -3038,11 +3113,30 @@ test('r2 审查：按会话记录收尾成「答完」的一轮，不再倒序�
 
 test('r2 审查：已判「结果不明」时收起「已自动接上」，不和「结果待核对」并排', async t => {
   const { serve, session } = await setup(t);
-  session.client.recoveryResultMs = 80;
   serve.onPrompt = () => { serve.busy(); serve.reply('开个头'); setTimeout(() => serve.crash(), 10); };
   await session.send('会结果不明').catch(() => {});
   await until(() => session.runtime.liteLink?.state === 'reconnected', '自动接上');
-  await until(() => session.runtime.submission.status === 'unknown', '结果不明', 3000);
+  // 不和毫秒级窗口赛跑：确认已接上之后，直接触发到点要做的那一步（到点本身由上面「先判结果不明」和 R-05 覆盖）。
+  session.client.markUnknown();
+  await until(() => session.runtime.submission.status === 'unknown', '结果不明');
+  assert.equal(session.runtime.liteLink ?? null, null);
+});
+
+test('先判「结果不明」、之后事件流才接上：不把「已自动接上」又挂回来', async t => {
+  const { serve, session } = await setup(t);
+  session.client.recoveryResultMs = 40;
+  serve.onPrompt = () => { serve.busy(); serve.reply('开个头'); };
+  await session.send('慢重连').catch(() => {});
+  await until(() => agentText(session) === '开个头', '开工');
+  const client = session.client, subscribe = client._subscribe.bind(client);
+  let open;
+  const gate = new Promise(resolve => { open = resolve; });
+  client._subscribe = async (...args) => { await gate; return subscribe(...args); };
+  serve.crash();
+  await until(() => session.runtime.submission.status === 'unknown', '先判结果不明');
+  open();
+  await until(() => client.sse && serve.streams.size && !session.recovering, '之后才接上');
+  assert.equal(session.runtime.submission.status, 'unknown');
   assert.equal(session.runtime.liteLink ?? null, null);
 });
 

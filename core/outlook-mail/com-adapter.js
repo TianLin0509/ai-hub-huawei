@@ -59,11 +59,28 @@ function runPs(op, input = {}, { spawnImpl = spawn, timeoutMs, patchScript = nul
   });
 }
 
+// Outlook 抛出的 MAPI 错误码高四位会随机器、会话变（#3052 实际报 0xD6A4011D），只有低四位可靠：按低四位认。
+const MAPI_LOW = {
+  '011D': 'Outlook 里可能有邮箱或归档打不开（常见于 Exchange 没连上、网络断开，或某个归档文件损坏、被占用），请确认 Outlook 右下角显示「已连接」，或先在 Outlook 里关闭打不开的归档后重试',
+  '0115': '可能连不上邮箱服务器（网络断开或 Exchange 未连接），请确认 Outlook 右下角显示「已连接」后重试',
+  '0111': 'Outlook 还没登录邮箱，请先手动打开 Outlook 登录一次后重试',
+  '011C': 'Outlook 还没有配置邮箱账户，请先手动打开 Outlook 完成配置后重试',
+  '010F': '这封邮件找不到了（可能已移动，或所在归档未挂载）',
+};
+function mapiCode(text) {
+  for (const m of String(text).matchAll(/(?<![0-9A-F])(?:0x)?([0-9A-F]{4})([0-9A-F]{4})(?![0-9A-F])/gi)) {
+    const low = m[2].toUpperCase();
+    if (MAPI_LOW[low]) return { code: '0x' + (m[1] + m[2]).toUpperCase(), low };
+  }
+  return null;
+}
 function friendlyError(raw) {
   const text = String(raw || '');
   if (/80040154|Class not registered|没有注册类/i.test(text)) return '本机没有经典版 Outlook（新版 Outlook 不支持本机检索）';
   if (/80080005|RPC_E_CALL_REJECTED|8001010A|server busy|服务器正忙/i.test(text)) return 'Outlook 正忙（可能弹着对话框），请切到 Outlook 处理后重试';
-  if (/8004010F|could not be found|找不到/i.test(text)) return '这封邮件找不到了（可能已移动，或所在归档未挂载）';
+  const mapi = mapiCode(text);
+  if (mapi) return MAPI_LOW[mapi.low] + `（错误码 ${mapi.code}）`;
+  if (/could not be found|找不到/i.test(text)) return MAPI_LOW['010F'];
   return 'Outlook 操作没有完成' + (text ? '：' + text.slice(0, 120) : '');
 }
 

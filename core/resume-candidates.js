@@ -83,7 +83,8 @@ class ResumeCandidates {
     this.ownSends = new Map();   // sessionId -> { from, to }：自动续跑自己写进会话的时间窗（这段里的输入时刻不算用户操作）
     this.dir = path.join(dataDir, 'auto-resume');
     this.cards = new Map();      // key -> card
-    this.rate = new RatePlan({ now, random, cards: this.cards, onStop: onRateStop });
+    this.rate = new RatePlan({ now, random, cards: this.cards, onStop: onRateStop,
+      onReschedule: () => { this._saveInterrupted(); this._emit(); } });
     this.pendingStall = new Map(); // sessionId -> since（第一次判停的停顿时刻）
     this.dismissed = new Set();  // key
     this.interruptedFile = path.join(this.dir, 'interrupted.json');
@@ -712,7 +713,10 @@ class ResumeCandidates {
       if (card.holdUntil || (card.faultSig && this.paused[card.faultSig] > this.now()))
         return { ok: false, code: 'early', message: '倒计时还没到' };
       if (!card.autoAt) return { ok: false, code: card.autoOffCode || 'not-auto', message: card.autoOffReason || '这张卡不自动续跑' };
-      if (!immediate && card.autoAt > this.now() + (card.cause === 'rate' ? 0 : 1000)) return { ok: false, code: 'early', message: '倒计时还没到' };
+      if (!immediate && card.autoAt > this.now() + (card.cause === 'rate' ? 0 : 1000)) {
+        if (card.cause === 'rate') this._emit();
+        return { ok: false, code: 'early', message: '倒计时还没到' };
+      }
       if (!this.autoEnabled()) return stop('global-off', '设置里关了自动续跑');
       if (this.autoOff.has(card.sessionId)) return stop('session-off', '这个会话关了自动续跑');
       if (card.cause !== 'rate' && this._autoCount(card.sessionId) >= MAX_AUTO_IN_A_ROW) return stop('max', `已连续自动续了 ${MAX_AUTO_IN_A_ROW} 次还没接上，改为提醒`);

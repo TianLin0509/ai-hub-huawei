@@ -20,6 +20,38 @@ const TOOLSET_OF = Object.freeze({ desk: 'desk', phone: 'phone', pptFind: 'ppt',
 // 手机助理 2026-12-05 绿区同题对比，「这周四前要交什么」工具循环 5 次过 2 次、终端 4 次全过（会把下周一的截止说成周四），
 // 质量不如现有路径，按约定保留卡片 / 终端为首选，等改进后再翻。
 const SESSION_FIRST = new Set(['phone']);
+// 会话优先的功能，不查资料的短问题先直接问一次模型（#2994，2026-12-23）：「你是谁」原来也要新开会话，
+// 黄区实测会话一问 96 秒、输入 2.7 万 token。这里不给任何工具、只带很短的提示；模型认为要查就回约定标记，照旧走会话。
+// 只放行明确不用查的几类：寒暄、问助理自己、解释概念、翻译润色、算术；其余说法一律照旧走会话（词表挡不全要查、要做事的说法，快审 P1）。
+// 放行的里面再用词挡掉沾到具体人和事的，最后还有模型自己判断这一道。
+const QUICK_MAX_CHARS = 200, QUICK_TIMEOUT_MS = 15000, QUICK_PAUSE_MS = 10 * 60000, QUICK_MAX_TOKENS = 1500, NEED_LOOKUP = '[[需要查]]';
+const QUICK_DENY = /今天|今早|今晚|明天|明早|昨天|后天|前天|周[一二三四五六日天末]|本周|这周|上周|下周|星期|这个?月|上个?月|下个?月|\d+\s*[月号日点]|几点|最近|刚才|刚刚|现在|会议|开会|的会|个会|场会|会前|群|消息|聊天|微信|welink|邮件|邮箱|日程|日历|待办|截止|要交|提醒|记住|记得|记一|别忘|忘掉|文件|文档|文稿|材料|资料|目录|桌面|图片|截图|照片|附件|代码|ppt|胶片|会话|session|hub|任务|项目|进展|进度|状态|问题单|(?<![开研并触收])发(?!展|射|明|现|生|音|散)|行程|回复|通知|查|搜|找|看看|看一?下|打开|运行|执行|启动|停|删|改|取消|新建|新开|创建|设置|安排|总结|汇总|整理|继续|第.{1,2}[个条]|回我|回了|意见|怎么说|他|她|谁(?!$|[？?。!！])|https?:|[A-Za-z]:[\\/]/i;
+const QUICK_ALLOW = new RegExp([
+  '^(?:你好|您好|hi|hello|嗨|哈喽|在吗|在不在|早|早上好|上午好|中午好|下午好|晚上好|晚安|谢谢你?|多谢|感谢|辛苦了|再见|拜拜)[呀啊哈啦了吗~～!！。.？? ]*$',
+  '^(?:请问)?(?:你|您)(?:到底)?(?:是谁|是什么|叫什么(?:名字)?|能做(?:什么|啥)|能干(?:什么|啥|嘛)|会(?:什么|啥|做什么)|可以做什么|有(?:什么|哪些)(?:功能|本事|能力)|能帮我(?:做|干)(?:什么|啥|些什么))[呀啊呢吗。.？? ]*$',
+  '^介绍(?:一下)?(?:你|您)自己[吧。.！! ]*$',
+  '^(?:请问|请|帮我)?(?:解释|科普)(?:一下|下)?.+',
+  '^(?:请问)?(?:什么是|什么叫).+', '^.{1,40}(?:是什么意思|是什么|是啥意思|是啥|什么意思|指的是什么)[呀啊呢。.？? ]*$', '^.{1,60}(?:有什么区别|有什么不同|的区别是什么|的区别)[呀啊呢。.？? ]*$',
+  '翻译成|译成|翻译(?:一下|下)', '润色(?:一下|下)?',
+  '^[\\d\\s.+\\-*/×÷xX()（）%^]+(?:=|等于)?(?:几|多少)?[呀啊呢。.？?= ]*$',
+].map(x => `(?:${x})`).join('|'), 'i');
+function quickEligible(question, intents = []) {
+  const q = String(question || '').trim();
+  return !!q && q.length <= QUICK_MAX_CHARS && !intents.length && QUICK_ALLOW.test(q) && !/我/.test(q.replace(/帮我|给我|跟我|和我/g, '')) && !QUICK_DENY.test(q) && !needsWrite(q);
+}
+// 别写「没有工具」「不能查」这类话：模型介绍自己时会照着复述，再被下面 quickAnswer 拦下、白等几秒又转会话（绿区 20 次里 11 次）。
+const QUICK_RULES = [
+  '你是用户电脑上 AI Hub 的私人助理，用中文、像同事一样直接回答，先说结论。',
+  '你能帮用户查 WeLink 消息、会议、日程、邮件和待办，设提醒，管理这台电脑上的 AI 会话。问你是谁、能做什么，就照这句用两三句话介绍自己，这种不算要查。',
+  '其他问题只靠常识、语言能力或下面给出的内容就能答准时，直接回答；要查资料、要办事的留给后面的完整助理。',
+  `只要涉及用户本人、同事、公司、消息、会议、邮件、文件、会话的具体情况，或要实时信息，或要你去做一件事，或你拿不准，就只回复 ${NEED_LOOKUP} 这几个字，不解释，不猜，也不说「已经做了」。`,
+].join('\n');
+// 直答能不能用：空的、没有明确正常结束的（截断、断流、被过滤）、要查的、自称没法查或声称已经办了的，都不算答完，照旧走会话。
+function quickAnswer(r) {
+  const text = String(r?.text || '').trim();
+  if (!r?.ok || !text || !['stop', 'end_turn'].includes(r.finish) || /需要查\s*[\]】]/.test(text) || text === '需要查') return '';
+  return /(?:无法|不能|没法|没有办法|没有权限)(?:直接|实时)?(?:查|访问|获取|读取|看到|得知)|看不到你|没有(?:任何|可用的?)?工具|已经?(?:为你|帮你|给你|替你|成功)|(?:为你|帮你|给你|替你).{0,12}(?:好了|完了|成功|出去了)|(?:发送|设置|创建|安排|取消|提醒|操作)(?:成功|完成|好了)|已经?(?:设(?!计)|发(?!展|生|现|布|明)|安排|提醒|通知|创建|新建|停|删|取消|记下|转发|回复)/.test(text) ? '' : text;
+}
 // 每问的步数上限：助理 8 步（方案定 6 步；绿区实测 11 题有 1 题查到第 6 步还没答完，旧路径同题用了 4 次工具才答对），找页要扩搜加读页留 8 步，做页自动选骨架要写 2–4 版、每版取骨架加至多 3 次提交。
 // PPT 找页 4 步（黄区实机：7 步、上下文 100k 时一问 180 秒，慢在模型不在工具）：检索（自动带出前几页原文）→ 核验报告 → 作答，留 1 步余量。
 const MAX_STEPS = Object.freeze({ desk: 8, phone: 8, pptFind: 4, pptMake: 16 });
@@ -468,4 +500,4 @@ function systemFor(feature, { instructions = '', workDir = '' } = {}) {
   return instructions + '\n' + TOOLLOOP_NOTE + files + write;
 }
 
-module.exports = { MAX_TOKENS, THINKING, FILL_INTENT, loopLimits, hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, NEED_WRITE_TOOL, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };
+module.exports = { quickEligible, quickAnswer, QUICK_RULES, QUICK_TIMEOUT_MS, QUICK_PAUSE_MS, QUICK_MAX_TOKENS, NEED_LOOKUP, MAX_TOKENS, THINKING, FILL_INTENT, loopLimits, hasTimeWords, guardReminderTime, SESSION_FIRST, inlineIntents, gateText, FEATURE_TOOLS, TOOLSET_OF, MAX_STEPS, TIMEOUT_MS, READS_EXTERNAL, sideEffectOf, featureOf, needsWrite, NEED_WRITE_TOOL, buildTools, describeAction, systemFor, fileTools, FILE_TOOLS };

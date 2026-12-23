@@ -339,7 +339,9 @@ async function main() {
     result.checks.push('Searching inside a session that is still waking from a sidebar click lands on the matched line after it wakes');
 
     // 用真实鼠标从同一个顶栏入口进入会话筛选。
-    await mouse(await until('title-bar entry', () => center('#unisearch-input')), 1);
+    // 路径长时搜索框按让位顺序收成放大镜图标：用户点图标展开，这里照做。
+    await mouse(await until('title-bar entry', async () => await center('#unisearch-input') || center('#unisearch-bar .us-box')), 1);
+    await until('title-bar search expanded', () => center('#unisearch-input'));
     await mouse(await until('session filters', () => center('#unisearch-drop [data-us="dedicated"][data-src="sessions"]')), 1);
     await until('palette from title bar', () => client.eval(`document.getElementById('search-modal').style.display==='flex' && document.getElementById('search-modal').classList.contains('palette')`));
     await key('Escape', 'Escape', 27);

@@ -135,6 +135,10 @@ function createGroupChatDispatcher(deps) {
   //   里还没有 watcher 可以结算，如果不记代际，这一轮会在中断之后才开始等待，卡片
   //   永久停在"思考中"（正是 ae64983 修过的那类卡死）。
   const meetingInterruptSeq = new Map();
+  const rateRetry = require('./rate-retry').createRoomRateRetry({
+    getService: deps.getResumeService, meetingManager, sessionManager, orchestratorFor, loadSessionMeta, stopping: deps.stopping,
+    dispatch: dispatchGroupChatTurn, emit: emitGroupChat, busy: memberTurnActive, warn,
+  });
   // 每个 meeting 当前在飞的真实用户轮数量。中断时用它区分「真的没人在跑」和
   //   「有轮正卡在 sendToPty、watcher 还没建」——后者不能提前把 orchestrator 收回
   //   idle（那一轮马上会自己以 interrupted 收敛），否则 UI 会先闪一下待命再跳回。
@@ -148,6 +152,7 @@ function createGroupChatDispatcher(deps) {
     catch (error) { warn('[groupchat] early ACP turn binding failed:', error.message); }
   });
   transcriptTap.on?.('prompt-submitted', event => {
+    if (event.signalSource === 'acp') rateRetry.submitted(event.hubSessionId, event.clientSubmissionId);
     const sending = sendingAttempts.get(event.clientSubmissionId);
     if (!sending || sending.sid !== event.hubSessionId) return;
     try { sending.orch.markNativeAnswerRuleDelivered(event.clientSubmissionId); }
@@ -247,7 +252,10 @@ function createGroupChatDispatcher(deps) {
         if (!meeting.groupChat || !meeting.subSessions?.includes(event.hubSessionId)) continue;
         const orch = orchestratorFor(meeting.id);
         const attempt = orch.getAttempt(event.clientSubmissionId);
-        if (!(['submission_unknown', 'response_timeout'].includes(attempt?.failure?.code) || attempt?.failure?.restartInterrupted)
+        // 其他成员还在回答时本轮尚未建档，先收回本人的迟到正文，避免结算后再排重试。
+        const lateRate = attempt?.failure?.code === 'rate_limited' && (rateRetry.waiting(meeting.id, attempt)
+          || (attempt.turnNum === orch.state.currentTurn && !orch.state.turns.some(t => t.n === attempt.turnNum)));
+        if (!(['submission_unknown', 'response_timeout'].includes(attempt?.failure?.code) || attempt?.failure?.restartInterrupted || lateRate)
             || attempt.nativeOnly !== true || !attempt.turnNum) continue;
         const retry = pendingMemberRetries.get(memberRetryKey(meeting.id, attempt.sid, attempt.turnNum));
         const entry = retry?.originalAttemptId === attempt.attemptId ? retry.originalAnswer : orch.answerFileFor(attempt.turnNum, attempt.sid);
@@ -255,12 +263,13 @@ function createGroupChatDispatcher(deps) {
         if (directAnswer && typeof event.answerText !== 'string') continue;
         const adapter = createGroupChatProviderAdapter(attempt.kind, { nativeOnly: true, codeagentCard: true, directAnswer });
         const outcome = adapter.completion({ ...attempt, providerTurnId: attempt.providerTurnId || event.turnId }, event);
-        if (!outcome.accepted) continue;
+        if (!outcome.accepted || (lateRate && !outcome.text)) continue;
         patchRecoveredCardAnswer(meeting, orch, attempt, {
-          status: outcome.status, text: outcome.text, attemptId: attempt.attemptId, runId: attempt.runId,
+          status: outcome.status, text: outcome.text, failure: outcome.failure, attemptId: attempt.attemptId, runId: attempt.runId,
           memberId: attempt.memberId, speaker: attempt.label, signalSource: 'acp', finality: 'provider_final',
           providerTurnId: outcome.identity.providerTurnId, completedAt: event.completedAt,
         });
+        if (lateRate) rateRetry.cancel(meeting.id, attempt.sid, attempt.turnNum);
         break;
       }
     } catch (error) { warn('[groupchat] late ACP answer could not be saved:', error.message); }
@@ -2025,6 +2034,7 @@ function createGroupChatDispatcher(deps) {
     // 代际先自增：即使此刻还没有 watcher（send 与 wait 之间），正在跑的
     //   runGroupChatTurn 也能在开等之前看到「我已经被中断了」。
     const scope = opts.attemptIds;
+    if (!scope) rateRetry.cancel(meetingId);
     if (!scope) meetingInterruptSeq.set(key, (meetingInterruptSeq.get(key) || 0) + 1);
     // 停止本轮：终端里按 ESC 往往不发收尾钩子，等你确认的记账清掉，免得下一轮误进「等你处理」（m15 P1-2）。
     if (!scope) for (const sid of meeting.subSessions || []) clearPtyWait(sid);
@@ -2211,6 +2221,7 @@ function createGroupChatDispatcher(deps) {
     const meeting = meetingManager.getMeeting(meetingId);
     const hasCard = meeting?.groupChat && roomHasCard(meeting);
     const retryTurn = args.dispatchMode === 'retry' && Number(args.reuseTurnNum);
+    if (!args.silent && !retryTurn && !args.reuseTurnNum) rateRetry.cancel(meetingId);
     if (retryTurn && hasCard && args.targetMemberIds?.length === 1) {
       const index = (meeting.subSessions || []).findIndex((_sid, i) =>
         (meeting.slotSpecs?.[i]?.memberId || `m${i + 1}`) === args.targetMemberIds[0]);
@@ -2218,6 +2229,7 @@ function createGroupChatDispatcher(deps) {
       if (!sid) return { status: 'error', reason: '该成员已离开群聊' };
       const retryKey = memberRetryKey(meetingId, sid, retryTurn);
       if (pendingMemberRetries.has(retryKey)) return { status: 'already_queued', reason: 'retry_already_queued' };
+      if (!rateRetry.active(args._rateRetry)) rateRetry.cancel(meetingId, sid, retryTurn);
       const orch = orchestratorFor(meetingId);
       const original = orch.state.messages.find(m => m.role === 'assistant' && m.sid === sid
         && m.turnNum === retryTurn && !m.supplementReply && !m.sourceMessage && m.status !== 'progress_update');
@@ -2380,6 +2392,7 @@ function createGroupChatDispatcher(deps) {
     _detachedSid,
     _setRetryQueued,
     _memberRetry,
+    _rateRetry,
     shouldDispatch,
     onSubmission,
     // 成员在等用户确认模型（core/group-chat-watcher.js ensureModelBeforeSubmission）：小队据此在进度条上点名（#1363 C）。
@@ -2462,6 +2475,9 @@ function createGroupChatDispatcher(deps) {
       }
       const targetMembers = (routed.targets || []).filter(m => awakeSids.has(m.sid));
       const dormantTargets = (routed.targets || []).filter(m => !awakeSids.has(m.sid));
+      if (_rateRetry && (!shouldDispatch?.() || !isAcpCard(sessionManager.getSession(_detachedSid)))) {
+        return { status: 'error', cancelledBeforeDispatch: true };
+      }
       if (_detachedSid && !targetMembers.some(member => member.sid === _detachedSid)) {
         return { status: 'error', reason: '找不到原成员的会话，消息未发出' };
       }
@@ -3208,6 +3224,10 @@ function createGroupChatDispatcher(deps) {
       const wasInterrupted = interruptedSinceStart()
         || results.some(r => r && r.status === 'interrupted');
       const shownResults = results.map(r => r && turnRecord.byStatus?.[r.sid] === 'completed' ? answeredHandoffOutcome(orch, turnNum, r.sid, r) : r);
+      if (!wasInterrupted && !wasSuperseded && !workflowRun && !squadMember && !perMemberInput && !dispatchPresentation
+          && (isReusedTurn ? _rateRetry && rateRetry.active(_rateRetry) : !dispatchMode || dispatchMode === 'group')) {
+        rateRetry.settle(meetingId, turnNum, shownResults, userInput);
+      }
       emitGroupChat('groupchat-turn-complete', { meetingId, turnNum, runId, mode: 'group', results: shownResults, meta, superseded: wasSuperseded, interrupted: wasInterrupted, completedAt: Date.now() });
       notifyGroupChatComplete({
         meetingId,
@@ -3539,6 +3559,7 @@ function createGroupChatDispatcher(deps) {
         });
         summary.finalizedRuns += 1;
       }
+      if (!options.sid && deps.getResumeService) rateRetry.restore(meeting.id);
     }
     return summary;
   }
@@ -3622,6 +3643,11 @@ function createGroupChatDispatcher(deps) {
     getGroupChatWatcher: () => groupChatWatcher,
     markProcessExitForSession,
     recoverPendingAttempts,
+    tickRateRetries: rateRetry.tick,
+    cancelMemberRateRetry: sid => rateRetry.cancel(null, sid),
+    restoreRateRetries: () => {
+      for (const m of meetingManager.getAllMeetings()) if (m.groupChat) rateRetry.restore(m.id);
+    },
     recoverSession,
     settleClaudeUnknownAttempt,
   };

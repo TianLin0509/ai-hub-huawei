@@ -8,6 +8,7 @@
 //     最近配置 / 初始指令；
 // 关掉 F1：localStorage 'hub.launch.f1' = 'off'（回到原布局，不需重装）。
 const history = require('./launch-f1-history.js');
+const { normalizeKind } = require('./quick-launch-rank');
 const { mountTaskMode, taskModeLabel } = require('./launch-task-mode');
 
 const OFF_KEY = 'hub.launch.f1';
@@ -160,10 +161,6 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const connHost = el('div', 'lc-f1-conn'); connHost.id = 'lc-f1-conn'; connHost.hidden = true;
   right.append(main, connHost);
 
-  const quick = el('div', 'lc-f1-quick'); quick.id = 'lc-f1-quick'; quick.hidden = true;
-  quick.innerHTML = '<span class="lc-f1-quick-icon" aria-hidden="true">⚡</span><span class="lc-f1-quick-title">按上次配置启动</span>'
-    + '<span class="lc-f1-quick-desc" id="lc-f1-quick-desc" tabindex="0"></span><kbd>Ctrl+Shift+N</kbd>'
-    + '<button type="button" class="lc-f1-btn primary" id="lc-f1-quick-go">立即启动</button>';
   const title = el('div', 'lc-f1-title'); title.id = 'lc-f1-title';
   const status = el('div', 'lc-f1-status', { role: 'status', 'aria-live': 'polite' }); status.id = 'lc-f1-status';
   const notes = el('div', 'lc-f1-notes'); notes.id = 'lc-f1-notes';
@@ -248,7 +245,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
   const toToken = el('button', 'lc-f1-pop-link lc-f1-token-link', { type: 'button' }); toToken.id = 'lc-f1-token'; toToken.textContent = '管理 Token ›'; toToken.dataset.f1Act = 'token';
   toToken.title = '在 Token 页管理模型来源、部门 API 与 CodeAgent 账号';
   titleBar.append(title, toToken);
-  main.append(quick, titleBar, status, notes, accountNotes, rows);
+  main.append(titleBar, status, notes, accountNotes, rows);
   if (errorEl) main.append(errorEl);
 
   // 弹层：模型（卡片来源）、工作目录、MCP、更多设置。都是常驻节点，只切显隐，原控件的监听不受影响。
@@ -667,17 +664,6 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       + (all.length > 3 ? `<span class="lc-f1-rmore" title="共保存 ${all.length} 条最近配置（最多 ${history.LIMIT} 条）">共 ${all.length} 条</span>` : '');
     if (recentList.dataset.html !== html) { recentList.innerHTML = html; recentList.dataset.html = html; }
   }
-  function paintQuick() {
-    const last = history.last(storage);
-    quick.hidden = !last;
-    if (!last) return;
-    const desc = $('lc-f1-quick-desc');
-    const text = '上次：' + history.describe(last);
-    if (desc.textContent !== text) desc.textContent = text;
-    desc.title = '上次配置\n' + history.describe(last, { full: true });
-    const go = $('lc-f1-quick-go');
-    if (!state.quickBusy) { go.disabled = !!wc().isSubmitting?.(); go.textContent = '立即启动'; }
-  }
   function paintPrompt(snap) {
     const raw = snap.taskMode === 'native';
     nativeHelp.r.hidden = !raw;
@@ -776,7 +762,6 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     paintMcpChip(snap);
     paintRunPerm(snap);
     paintRecent(snap);
-    paintQuick();
     paintPrompt(snap);
     paintBottom(snap);
     paintAdvanced(snap);
@@ -816,8 +801,8 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (saved) return saved;
     try { return wc().factoryLaunchRecord ? wc().factoryLaunchRecord(kind) : null; } catch { return null; }
   }
-  async function applyRecord(record, { quiet = false, keepWorkspace = false } = {}) {
-    const result = await wc().applyLaunchRecord(record, { keepWorkspace });
+  async function applyRecord(record, { quiet = false, keepWorkspace = false, cancelled } = {}) {
+    const result = await wc().applyLaunchRecord(record, { keepWorkspace, cancelled });
     // 运行方式：只在当前 Agent 显示且记录里有值时改（改的是该 Agent 的全局运行方式，和手点一样）。
     if (result.ok && record.runMode && record.runMode !== 'remote') {
       const select = $('new-session-run-mode');
@@ -970,15 +955,49 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     pass();
   }
 
-  async function quickStart() {
-    const last = history.last(storage);
+  // 从会话栏图标点了没装的 Agent：打开启动中心、选中它并开始安装；15 分钟内装好、期间没有另开别的会话，就自动开始会话。
+  let installWait = null;
+  const PREP_LIMIT_MS = 30000;
+  function installKind(kind) {
+    clearInterval(installWait);
+    if (menu.style.display === 'none') launchCenter?.open?.('session'); else launchCenter?.selectIntent?.('session', { focus: false });
+    startInstall(kind);
+    // 用户把启动中心和安装窗都关了、或换选了别的 Agent，就是不想等了：不再替他开会话。
+    // Claude Code / Codex / DSH 没装时点卡片只弹安装窗、不切选中项，所以拿「开始安装时选着谁」比，不拿要装的比。
+    const picked = wc().launchSnapshot().kind;
+    const gaveUp = () => { const now = wc().launchSnapshot().kind; return (menu.style.display === 'none' && !blockingLayerOpen()) || (!sameKind(now, picked) && !sameKind(now, kind)); };
+    const created = state.createdCount, end = Date.now() + 15 * 60000;
+    installWait = setInterval(() => {
+      if (Date.now() > end || state.createdCount !== created || gaveUp()) { clearInterval(installWait); return; }
+      if (api.kindState(kind) === 'missing' || blockingLayerOpen() || busy() || lockHeld()) return;
+      clearInterval(installWait);
+      void quickStart(kind);
+    }, 1000);
+  }
+  // 这个 Agent 上次的配置；没用过就用默认配置。kind 为空 = 不分 Agent 的上一次（Ctrl+Shift+N）。
+  const sameKind = (a, b) => normalizeKind(a) === normalizeKind(b);
+  function recordFor(kind) {
+    if (!kind) return history.last(storage);
+    const launchKind = kind === 'deepseek' ? 'deepseek-acp' : kind; // 图标和按钮叫 deepseek，建会话、存默认配置都用 deepseek-acp
+    return history.list(storage).find(r => sameKind(r.kind, kind)) || { ...(defaultRecord(launchKind) || {}), kind: launchKind };
+  }
+  // waitMs：会话栏快捷图标用，等到会话真的建好（或确定停下来要用户处理）才返回。
+  async function quickStart(kind = '', { waitMs = 0 } = {}) {
+    const last = recordFor(kind);
+    const createdBefore = state.createdCount;
     if (!last) { toast('暂无上次配置，首次启动后可用', 'info'); return null; }
-    // 一串连按只算一次：上次快速启动 2 秒内的再次触发忽略（会话可能已建好、启动锁已放开）。
-    if (state.quickBusy || lockHeld() || busy() || Date.now() - (state.quickAt || 0) < 2000) return null;
+    // 一串连按只算一次：同一个 Agent 2 秒内的再次触发忽略（会话可能已建好、启动锁已放开）；换了 Agent 不算连按。
+    const repeat = sameKind(state.quickKind || '', last.kind);
+    if (repeat && Date.now() - (state.quickAt || 0) < 2000) return null;
+    if (state.quickBusy || lockHeld() || busy()) {
+      toast('上一个会话还在创建，等它建好再点', 'info');
+      return null;
+    }
     state.quickAt = Date.now();
+    state.quickKind = last.kind;
     state.quickBusy = true;
-    const go = $('lc-f1-quick-go');
-    if (go) { go.disabled = true; go.textContent = '正在启动…'; }
+    // 读模型清单、查工作目录可能一直没有回音（断网、网络盘掉线）：到时限就停下说明，不让图标一直转、窗口一直不露面。
+    let prepTimer = null, prepExpired = false, takeOver = null;
     try {
       if (menu.style.display === 'none') launchCenter?.open?.('session');
       else launchCenter?.selectIntent?.('session', { focus: false });
@@ -989,7 +1008,19 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       // 用户刚手动改了运行方式还没存完：先等它存完，否则下拉框禁用、套不回上次的运行方式。
       if (!await settle()) { setNotice('运行方式或账号还在保存，请稍候再按快速启动', 'warn'); return null; }
       if (stale()) return null;
-      const result = await applyRecord(last, { quiet: true });
+      const result = await Promise.race([applyRecord(last, { quiet: true, cancelled: () => prepExpired }),
+        new Promise(resolve => {
+          prepTimer = setTimeout(() => { prepExpired = true; resolve({ expired: true }); }, PREP_LIMIT_MS);
+          // 窗口看得见时用户自己动手选了，就不再套上次配置、也不替他点「创建」（光按 Ctrl、Shift 不算）。
+          takeOver = event => { if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key) || document.documentElement.dataset.quickLaunching) return; prepExpired = true; if (!stale()) setNotice('已停止自动启动，选好后点「创建」'); resolve({ taken: true }); };
+          menu.addEventListener('pointerdown', takeOver, true); menu.addEventListener('keydown', takeOver, true);
+        })]);
+      clearTimeout(prepTimer);
+      if (result.taken) return null;
+      if (result.expired) {
+        if (!stale()) setNotice('读取模型清单或工作目录超过 30 秒没有回应，本次未启动；请检查网络或换个工作目录，再点「创建」', 'error');
+        return null;
+      }
       if (result.stale || stale()) return null; // 窗口已关或重开：这次快速启动作废，不在新窗口里报错
       if (!result.ok) {
         if (result.needConn) showView('conn');
@@ -999,7 +1030,7 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       if (result.notes?.length) toast(result.notes.join('；'), 'warn');
       // 套回配置时运行方式、账号可能还在异步保存，期间「创建」按钮禁用、点了不生效：等存完再启动，最多 10 秒（审查 P1-2，12-16）。
       const settled = await settle();
-      if (stale() || wc().launchSnapshot().kind !== last.kind) return null;
+      if (prepExpired || stale() || !sameKind(wc().launchSnapshot().kind, last.kind)) return null;
       if (!settled) { setNotice('运行方式或账号还在保存，请稍候再点「创建」', 'warn'); return null; }
       // 保存失败会回滚成原来的运行方式：不能按回滚后的方式悄悄建会话，留住报错让用户决定（审查 P1，12-16）。
       const runSel = $('new-session-run-mode');
@@ -1009,8 +1040,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
       }
       const before = state.createdCount;
       await launch();
-      return before;
+      if (!waitMs) return before;
+      // 排队等模型、校验没过停在面板上：都不再等，让调用方把窗口露出来。
+      await new Promise(resolve => setTimeout(resolve, 50));
+      for (const end = Date.now() + waitMs; Date.now() < end && state.createdCount === createdBefore && !state.queued && (busy() || lockHeld());) await new Promise(resolve => setTimeout(resolve, 100));
+      return { created: state.createdCount > createdBefore };
     } finally {
+      clearTimeout(prepTimer);
+      if (takeOver) { menu.removeEventListener('pointerdown', takeOver, true); menu.removeEventListener('keydown', takeOver, true); }
       state.quickBusy = false;
       schedulePaint();
     }
@@ -1100,7 +1137,6 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     if (t.closest('#lc-f1-model')) { openPop('model', modelButton); return; }
     if (t.closest('#lc-f1-dir')) { openPop('dir', dirButton); return; }
     if (t.closest('#lc-f1-mcp')) { if (!mcpButton.disabled) openPop('mcp', mcpButton); return; }
-    if (t.closest('#lc-f1-quick-go')) { void quickStart(); return; }
     if (t.closest('#lc-f1-setdefault')) { saveDefault(); return; }
   }));
   // 选了模型卡 / 工作目录项后收起弹层。用捕获阶段判断：卡片点击后列表会重画，冒泡时目标已脱离弹层、判断会落空，弹层就一直挡在下面几行上。
@@ -1237,10 +1273,14 @@ function installLaunchF1({ document, window, ipcRenderer, toast = () => {}, laun
     active: () => true,
     hasConn: () => !!connView(),
     state: () => ({ view: state.view, pop: state.pop, queued: state.queued, last: history.last(storage), recentCount: history.list(storage).length,
-      defaults: readDefaults(), quickVisible: !quick.hidden, createdCount: state.createdCount, conn: state.connStatus }),
+      defaults: readDefaults(), createdCount: state.createdCount, conn: state.connStatus }),
     openConn: () => { if (menu.style.display === 'none') launchCenter?.open?.('session'); else launchCenter?.selectIntent?.('session', { focus: false }); showView('conn'); },
     closeConn: () => showView('start'),
     quickStart,
+    // 会话栏快捷图标用：装没装、上次配置的一行说明、去安装（装好后自动开始会话）。
+    kindState: kind => { const b = menu.querySelector(`.new-session-option[data-kind="${CSS.escape(kind)}"]`); return b ? kindInstallState(b) : 'missing'; },
+    lastFor: kind => { const r = history.list(storage).find(x => sameKind(x.kind, kind)); return r ? [r.modelLabel || '', history.folderName(r)].filter(Boolean).join(' · ') : ''; },
+    installKind,
     applyRecent: index => { const record = history.list(storage)[index]; return record ? applyRecord(record) : Promise.resolve({ ok: false }); },
     resetDefaults,
     undo: undoReset,

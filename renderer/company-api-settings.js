@@ -207,7 +207,9 @@
     else cliState = { ...cliState, busy: null, tools: { ...cliState?.tools, git: { phase: 'error', error: result?.error || '未知原因' } } };
     if (dialog === target) renderCliBlock(target, kind);
   }
+  let installing = ''; // 正在装、或装完正在检测的那一种：没结束前不下「没认出来」的结论，结果由 runInstall 写
   async function runInstall(target, kind) {
+    installing = kind;
     const id = cliView.TOOL_FOR_KIND[kind];
     cliState = { ...cliState, busy: id, tools: { ...cliState?.tools, [id]: { phase: 'checking' } } };
     renderCliBlock(target, kind);
@@ -217,22 +219,51 @@
     if (result?.state) cliState = result.state;
     else cliState = { ...cliState, busy: null, tools: { ...cliState?.tools, [id]: { phase: 'error', error: result?.error || '未知原因' } } };
     // 装好后马上重新检测：启动中心的卡片不用重启 Hub 就能用。
-    let ready = false;
-    if (result?.ok) {
-      try {
-        await refreshInstall({ fresh: true });
-        ready = kind === 'deepseek-acp' ? document.querySelector('.new-session-option[data-kind="deepseek"]')?.dataset.installed === '1'
-          : !!setup?.providers?.find(p => p.id === kind)?.installed;
-      } catch { ready = false; }
-    }
-    if (dialog !== target) return;
-    renderCliBlock(target, kind);
-    if (!result?.ok) return;
+    const ready = !!result?.ok && await detectInstalled(kind);
+    installing = '';
+    // 装的过程中关窗又打开过：结果写进现在开着的这个安装窗，不是最初那个。
+    const win = dialog?.querySelector(`[data-cli-install="${kind}"]`) ? dialog : null;
+    if (!win) return;
+    renderCliBlock(win, kind);
+    if (result?.ok) showInstalled(win, kind, ready);
+  }
+  // 重新检测：true 装好能用 / false 没认出来 / 'timeout' 一直没有回音（按钮要能再点，不能永远「正在检测…」）。
+  const DETECT_LIMIT_MS = 60000;
+  async function detectInstalled(kind) {
+    let timer;
+    const limit = new Promise(resolve => { timer = setTimeout(() => resolve('timeout'), DETECT_LIMIT_MS); });
+    const run = refreshInstall({ fresh: true }).then(() => (kind === 'deepseek-acp' ? document.querySelector('.new-session-option[data-kind="deepseek"]')?.dataset.installed === '1'
+      : !!setup?.providers?.find(p => p.id === kind)?.installed), () => false);
+    try { return await Promise.race([run, limit]); } finally { clearTimeout(timer); }
+  }
+  // DSH 装完没认出来就关了窗、或装的过程中关窗再打开：安装按钮已经没有了，把「重新检测」接回来。
+  function resumeInstalled(target, kind) {
+    if (kind !== 'deepseek-acp' || dialog !== target || installing || cliState?.tools?.dsh?.phase !== 'done') return;
+    if (!target.querySelector('footer [data-api-action="refresh"], footer [data-api-action="finish"]')) showInstalled(target, kind, false);
+  }
+  function showInstalled(target, kind, result) {
+    const ready = result === true;
     const status = target.querySelector('.company-api-message');
     target.querySelector('.company-api-install')?.setAttribute('hidden', '');
     if (status) status.textContent = ready ? `${LABELS[kind]} 已装好，回到启动中心直接新建会话即可；要用公司模型或自有接口时点「配置接口」。`
       : '已安装，但 Hub 还没检测到它，请点「重新检测」，或重启 Hub 后再试。';
     const footer = target.querySelector('footer');
+    // DSH 的安装窗没有「重新检测」按钮（Claude Code、Codex 的有）：没认出来时补上，并写明定位中心查到的原因（2026-12-23）。
+    if (footer && !ready && !footer.querySelector('[data-api-action="refresh"]')) {
+      const again = document.createElement('button');
+      again.type = 'button'; again.className = 'primary'; again.dataset.apiAction = 'refresh'; again.textContent = '重新检测';
+      again.onclick = async () => {
+        again.disabled = true; again.textContent = '正在检测…';
+        const ok = await detectInstalled(kind);
+        if (dialog !== target) return;
+        again.disabled = false; again.textContent = '重新检测';
+        showInstalled(target, kind, ok);
+      };
+      footer.append(again);
+    }
+    if (status && result === 'timeout') status.textContent = '检测超过 1 分钟还没有结果，请再点一次「重新检测」，或重启 Hub 后再试。';
+    const why = result === false && kind === 'deepseek-acp' ? located.dsh?.reason : '';
+    if (status && why) status.textContent = `已安装，但还不能用：${why}。处理后点「重新检测」，或重启 Hub 后再试。`;
     if (footer && ready) {
       footer.innerHTML = '<button type="button" data-api-action="configure">配置接口</button><button type="button" class="primary" data-api-action="finish">完成</button>';
       footer.querySelector('[data-api-action="configure"]').onclick = () => void open(kind);
@@ -250,7 +281,7 @@
       bindClose(target);
       target.querySelector('[data-api-action="configure"]').onclick = () => void open(kind);
       renderCliBlock(target, kind);
-      void loadCliState().then(() => { if (dialog === target) renderCliBlock(target, kind); });
+      void loadCliState().then(() => { if (dialog === target) { renderCliBlock(target, kind); resumeInstalled(target, kind); } });
       return;
     }
     target.innerHTML = heading(`安装 ${LABELS[kind]}`, '安装完成后可沿用本机配置，或填写自己的 API 接口。')
@@ -1046,7 +1077,7 @@
       if (!state) return;
       cliState = state;
       const slot = dialog?.querySelector('[data-cli-install]');
-      if (slot) renderCliBlock(dialog, slot.dataset.cliInstall);
+      if (slot) { renderCliBlock(dialog, slot.dataset.cliInstall); resumeInstalled(dialog, slot.dataset.cliInstall); }
     });
     window.__companyApiOpen = open;
     void refreshInstall().catch(() => {});

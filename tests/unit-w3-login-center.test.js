@@ -538,10 +538,13 @@ test('退出：暂停自动登录、通知会议室并等确认、删资料；�
   h.cleanup();
 });
 
-test('资料损坏：只认损坏的 JSON，连续启动错误不触发重建', async () => {
+test('资料损坏：只认损坏的 JSON，连续启动超时只重建通道，不重置资料', async () => {
   const slow = harness({ script: [PORTAL_PAGE], launchFail: 5, failCode: 'W3_EDGE_START_TIMEOUT' });
-  for (let i = 0; i < 4; i += 1) assert.strictEqual((await slow.center.check({ reason: 'user' })).reason, 'edge-failed');
-  slow.cleanup();
+  for (let i = 0; i < 3; i += 1) assert.strictEqual((await slow.center.check({ reason: 'user' })).reason, 'edge-failed');
+  assert.equal(slow.rec.launches.length, 4);
+  assert.equal((await slow.center.check()).state, 'ok');
+  assert.equal(slow.rec.launches.length, 6);
+  await slow.center.stop(); slow.cleanup();
   const h = harness({ script: [PORTAL_PAGE], launchFail: 3 });
   for (let i = 0; i < 3; i += 1) assert.strictEqual((await h.center.check({ reason: 'user' })).reason, 'edge-failed');
   fs.writeFileSync(path.join(h.center.paths.profile, 'Local State'), '{truncated');
@@ -984,20 +987,18 @@ test('one broken pipe uses the original path during cooldown and recovers on the
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
-test('two consecutive broken pipe launches disable the center for this run', async () => {
+test('two consecutive broken pipe launches rebuild once during the user check', async () => {
   let now = Date.now();
-  const h = harness({ launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => now } });
+  const h = harness({ script: [PORTAL_PAGE], launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => now } });
   try {
     assert.equal((await h.center.check()).reason, 'pipe-retry');
     now += 59999;
     assert.equal((await h.center.check()).enabled, true);
     assert.equal(h.rec.launches.length, 1, 'a second failure cannot occur within one minute');
     now += 1;
-    const failure = await h.center.check();
-    assert.deepEqual([failure.enabled, failure.reason], [false, 'pipe-unsupported']);
-    now += 60000;
-    await h.center.check();
-    assert.equal(h.rec.launches.length, 2);
+    const recovered = await h.center.check();
+    assert.deepEqual([recovered.enabled, recovered.state, recovered.reason], [true, 'ok', '']);
+    assert.equal(h.rec.launches.length, 3, 'two failures and one successful rebuild');
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
@@ -2708,11 +2709,12 @@ test('手动登录 r3 P0-1：暂存 A 后业务登录换成 B、写资料失败�
     assert.equal(h.center.status().parked, true);
     block = ''; who = B; failImport = true;
     h.center.login({ via: 'browser' }); await h.center._loginPromise();
-    assert.equal(h.center.status().parked, false, '新的一次登录开始即作废 A');
+    assert.equal(h.center.status().parked, true, '排队超时只暂存这一次回传的 B');
     failImport = false;
     await h.center.check({ reason: 'user' });
     await (h.center._loginPromise() || Promise.resolve());
     assert.ok(!h.rec.setCookies.some(c => c.cookies.some(x => x.value === 'A')), '从没把 A 写进资料');
+    assert.ok(h.rec.setCookies.some(c => c.cookies.some(x => x.value === 'B')), '只导入最后一次回传的 B');
   } finally { await h.center.stop(); h.cleanup(); }
 });
 
@@ -2735,7 +2737,7 @@ async function breakPipe(h, clock) {
 test('手动登录：Edge 管道不可用时照样开默认浏览器，凭据暂存；修好后「重新确认」重试管道并直接写进资料', async () => {
   const clock = { now: Date.now() };
   let release = null;
-  const h = browserHarness(() => new Promise(r => { release = () => r({ ok: true, outcome: 'ok', cookies: [SSO] }); }), { script: [W3_PAGE], launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now, detectDefaultBrowser: async () => 'chrome' } });
+  const h = browserHarness(() => new Promise(r => { release = () => r({ ok: true, outcome: 'ok', cookies: [SSO] }); }), { script: [W3_PAGE], launchFail: 4, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now, detectDefaultBrowser: async () => 'chrome' } });
   try {
     await breakPipe(h, clock);
     const st = await h.center.manualLogin();
@@ -2757,7 +2759,7 @@ test('手动登录：Edge 管道不可用时照样开默认浏览器，凭据暂
 });
 test('手动登录：管道仍不可用时「重新确认」照旧给原因，暂存凭据保留；后台确认不重试管道', async () => {
   const clock = { now: Date.now() };
-  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 3, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 5, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
   try {
     await breakPipe(h, clock);
     await h.center.manualLogin();
@@ -2773,7 +2775,7 @@ test('手动登录：管道仍不可用时「重新确认」照旧给原因，�
 });
 test('手动登录：管道不可用时「重新确认」后马上取消，登录中心仍停用、暂存保留、管道试运行权限收回', async () => {
   const clock = { now: Date.now() };
-  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 2, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
+  const h = browserHarness(async () => ({ ok: true, outcome: 'ok', cookies: [SSO] }), { script: [W3_PAGE], launchFail: 4, failCode: 'W3_PIPE_UNSUPPORTED', centerOpts: { now: () => clock.now } });
   try {
     await breakPipe(h, clock);
     await h.center.manualLogin();

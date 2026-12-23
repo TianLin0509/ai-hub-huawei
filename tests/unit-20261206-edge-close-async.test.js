@@ -94,10 +94,11 @@ test('看门狗遇到正在异步回收的条目跳过，不重复结束、不�
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-skip-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const ud = path.join(dir, 'hub-posts-x'); fs.mkdirSync(ud);
   let clock = 1000, release = null; const killed = [];
-  const lc = createChildLifecycle({ watchMs: 0, ...plenty, now: () => clock, logger: { info() {}, warn() {} },
+  const lc = createChildLifecycle({ watchMs: 0, ...plenty, now: () => clock, probeStarts: async () => new Map([[process.pid, 1000]]), logger: { info() {}, warn() {} },
     killTree: pid => { killed.push(pid); return new Promise(r => { release = () => r(true); }); } });
   const id = lc.register({ pid: process.pid, kind: 'edge', purpose: '帖子取数', userDataDir: ud, maxLifeMs: 5000 });
   const pending = lc.reclaimAsync(id, '用完已关');
+  await new Promise(resolve => setImmediate(resolve)); // 等创建时间核验后进入异步结束
   clock += 60000;
   lc.watchTick(); lc.watchTick();
   assert.deepEqual(killed, [process.pid], '看门狗没有再发起一次结束');

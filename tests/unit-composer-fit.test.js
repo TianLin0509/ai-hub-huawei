@@ -150,6 +150,27 @@ test('上下文余量：内容没变就不写 DOM（每秒时钟重画不触发�
   assert.ok(writes > first, '变了才写');
 });
 
+test('分屏右侧重发收起后，鼠标下的调高提示不能挡住左侧重发', () => {
+  const { mountComposerSize } = require('../renderer/composer-size');
+  const { placement } = require('../renderer/hub-tooltip');
+  const attrs = new Map();
+  const handle = { setAttribute: (key, value) => attrs.set(key, value), addEventListener() {} };
+  const size = mountComposerSize({
+    document: { createElement: () => handle },
+    window: { ResizeObserver: class { observe() {} disconnect() {} } },
+    storage: { getItem: () => null }, host: { closest: () => ({}), prepend() {} }, input: {}
+  });
+  // 1440×900 真实双屏回放中调高条、提示和另一侧重发按钮的实测矩形。
+  const grip = { left:918, top:645.2, width:502, height:9, right:1420, bottom:654.2 };
+  const tip = { width:165.8, height:37.6 };
+  const pos = placement(grip, tip, { width:1440, height:900 }, attrs.get('data-tip-side'));
+  assert.ok(pos.x >= 847.1 || pos.x+tip.width <= 801.3 || pos.y >= 666.1 || pos.y+tip.height <= 642.3,
+    '提示压住了另一侧的重发按钮');
+  assert.equal(pos.side, 'top');
+  assert.equal(handle.title, '拖动上边沿调整输入框高度');
+  size.dispose();
+});
+
 test('拖过输入框高度的用户：工具条排成多排（3 级）时整栏让出高度锁按内容长高，回到 2 级再按原样锁高', () => {
   const { mountComposerSize, HEIGHT_KEY } = require('../renderer/composer-size');
   const style = () => { const m = new Map(); return { m, setProperty: (k, v, p) => m.set(k, p ? `${v}!${p}` : v), removeProperty: k => m.delete(k), getPropertyValue: k => m.get(k) || '' }; };

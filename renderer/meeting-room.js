@@ -2092,7 +2092,7 @@ if (typeof document !== 'undefined') (function () {
     const turns = (state && Array.isArray(state.turns)) ? state.turns : [];
     const currentMode = (state && state.currentMode) || 'idle';
     const isHistory = typeof viewingTurnN === 'number' && viewingTurnN >= 1 && viewingTurnN < turns.length;
-    if (!turns.length || currentMode !== 'idle' || isHistory) return '';
+    if (!turns.length || currentMode !== 'idle' || isHistory || state.messages?.some(m => m.rateRetry?.autoAt)) return '';
     const last = turns[turns.length - 1] || {};
     const label = last.mode === 'debate' ? '辩论' : (last.mode === 'summary' ? '综合' : '提问');
     return `<section class="mr-next-actions" aria-label="下一步动作">
@@ -2636,6 +2636,8 @@ if (typeof document !== 'undefined') (function () {
         renderMarkdown: t => _renderMarkdown(t, session?.cwd || meeting.workspace || _activeMeetingCwd()), foldLong: false })}</div>`
       : p.body === 'running' ? `<span class="mr-gc-waiting">${escapeHtml(AnswerCardState.waitingText(p.status, message.statusReason))}</span>`
       : p.body === 'starting' ? `<span class="mr-gc-waiting">${escapeHtml(p.startupText)}</span>`
+      : p.body === 'failure' && message.rateRetry?.autoAt && message.rateRetry.attemptId === message.attemptId && message.failure?.code === 'rate_limited'
+        ? `<div class="mr-gc-md mr-gc-empty-placeholder" data-gc-rate-at="${Number(message.rateRetry.autoAt)}">${escapeHtml(failureText)}</div>`
       : `<div class="mr-gc-md mr-gc-empty-placeholder">${escapeHtml({
         stuck: 'Prompt 已进入 CLI 输入框，但尚未检测到 Agent 开工。Hub 已自动补按 Enter；仍未恢复时可点「再次发送」。',
         failure: p.failureText || failureText,
@@ -5077,14 +5079,21 @@ if (typeof document !== 'undefined') (function () {
     // 放到下一帧（绘制前）做，同一帧多次整面重画只同步一次，不和重画挤在同一个长任务里（#1227）。
     _schedulePreflightSync(meeting);
 
-    const hasThinking = panel.querySelector('.mr-gc-think-elapsed');
+    const hasThinking = panel.querySelector('.mr-gc-think-elapsed, [data-gc-rate-at]');
     if (hasThinking && !_thinkTimer) {
       const mid = meeting.id;
       _thinkTimer = setInterval(() => {
         const ts = _thinkStartTs[mid];
-        if (!ts) { clearInterval(_thinkTimer); _thinkTimer = null; return; }
+        const rateCards = document.querySelectorAll('[data-gc-rate-at]');
+        for (const el of rateCards) {
+          const value = AnswerCardState.rateText(Number(el.dataset.gcRateAt));
+          if (el.dataset.rateLabel !== value) { el.dataset.rateLabel = value; el.textContent = value; }
+        }
         const els = document.querySelectorAll('.mr-gc-think-elapsed');
-        if (els.length === 0) { clearInterval(_thinkTimer); _thinkTimer = null; return; }
+        if (!ts || els.length === 0) {
+          if (!rateCards.length) { clearInterval(_thinkTimer); _thinkTimer = null; }
+          return;
+        }
         const sec = Math.round((Date.now() - ts) / 1000);
         els.forEach(el => { el.textContent = `已 ${sec}s`; });
       }, 1000);
@@ -6884,6 +6893,8 @@ if (typeof document !== 'undefined') (function () {
       chips.push(_gcMeetingStopping(current)
         ? `<span class="mr-input-preflight-chip stop is-busy" data-gc-stop-turn="1" aria-busy="true" disabled title="已请成员停下，正在等确认"><span>本轮</span><strong>正在停止…</strong></span>`
         : `<span class="mr-input-preflight-chip stop clickable" data-gc-stop-turn="1" title="停止当前回答，并取消本房间尚未发出的排队消息"><span>本轮</span><strong>进行中 ⏹ 停止</strong></span>`);
+    } else if (_gcPanelState[current.id]?.messages?.some(message => message.rateRetry?.autoAt && message.rateRetry.attemptId === message.attemptId)) {
+      chips.push('<span class="mr-input-preflight-chip clickable" data-gc-stop-turn="1"><span>本轮</span><strong>停止自动重试</strong></span>');
     }
     // 2026-07-20 maintainer [修#8]：循环状态 chip——运行中显示轮次·阶段，点击停止
     const loopSt = _loopStateByMeeting[current.id]

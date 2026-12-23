@@ -255,7 +255,7 @@ async function runInterface(o = {}) {
         route = again; r = await send(route);
       }
       deps.log(`feature-runtime interface ${f.id} ${route.model} ok ${r.ms}ms`);
-      return { ok: true, text: r.content.trim(), model: r.model || route.model, source, usage: r.usage || undefined, ms: Date.now() - started };
+      return { ok: true, text: r.content.trim(), model: r.model || route.model, source, usage: r.usage || undefined, finish: r.finish || null, ms: Date.now() - started };
     } catch (e) {
       last = failure.classify(e, { source });
       deps.log(`feature-runtime interface ${f.id} ${want || 'default'} fail ${last.kind}${last.status ? ' ' + last.status : ''}`);

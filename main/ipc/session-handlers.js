@@ -2023,9 +2023,14 @@ function registerSessionIpc(ipcMain, deps) {
       return { ...result, ok: true, fallback: 'cli-default-model', ...(fallbackNoticed ? { fallbackNoticed: true } : {}) };
     }
     // 留作默认的这次选择同时记成这个号的「上次」（带时间），下次新建和 CodeAgent 配置文件比先后（core/codeagent-launch-model.js）。
-    if (result.ok && result.keptDefault && picked && !codeagentPicker.isFirstMenuModel(picked)) {
+    if (result.ok && result.keptDefault && picked && !pickFirst) {
       try { require('../../core/codeagent-launch-model').rememberModel(dataDir, session.codeagentPoolAccount || 'personal', picked); }
       catch (error) { console.warn('[codeagent] 记住这次选的模型失败：' + error.message); }
+    }
+    // 手动会话里用户选定、留作账号默认的模型（启动、原地重拉、界面切换、终端里自己选）：后台终端开着时把写回原值改成它，
+    // 关后台时不被当成终端写的改回旧值（core/codeagent-terminal-model-restore.js adopt，12-23 总负责人抽查）。自动会话的修正不算用户设默认。
+    if (result.ok && result.keptDefault && picked && !pickFirst && !isAutomaticCodeAgent(session)) {
+      try { require('../../core/codeagent-terminal-model-restore').adopt({ dataDir, configDir, model: picked }); } catch { /* 只影响关后台时的写回 */ }
     }
     if (result.ok) {
       // 真选上了模型：熔断期留下的暂缓线路、启动回退标记都作废（core/codeagent-assistant-route.js matchesSession）。
@@ -2103,7 +2108,7 @@ function registerSessionIpc(ipcMain, deps) {
     if (activeSettings && !settingsBypassed && !settingsChange) return { ok: false, error: 'settings-update-failed', message: '无法更新这个会话正在使用的模型设置，本轮未重发' };
     // Lite（serve）会话没有终端菜单：按 serve 模型清单直接切，不走 /model 读屏。
     const serveFix = !settingsChange && session.codeagentRunMode === 'serve' && sessionManager.getNativeSession?.(sessionId)
-      ? await switchCodeAgentServeModel(sessionId, session, target, '') : null;
+      ? await switchCodeAgentServeModel(sessionId, session, target, '', { auto: true }) : null;
     const result = settingsChange ? { ok: true, model: target, mode: 'settings-only', confirmed: false }
       : serveFix ? { ...serveFix, model: serveFix.model?.id || target }
       : await codeagentPicker.schedulePick(sessionId, () => runCodeAgentPick(sessionId, target, 'model-config-fix'));
@@ -2289,12 +2294,13 @@ function registerSessionIpc(ipcMain, deps) {
     } catch (error) { console.warn('[codeagent] 去掉会话设置文件里的旧模型失败：' + error.message); return false; }
   }
 
-  async function switchCodeAgentServeModel(sessionId, session, modelId, provider) {
+  // auto：模型被拒后的自动修复（不是用户选的）——不记成用户选择、不改账号「上次」、不记替代，只把实际模型和线路成对写回（#2998 审查 P1-1）。
+  async function switchCodeAgentServeModel(sessionId, session, modelId, provider, { auto = false } = {}) {
     const models = require('../../core/codeagent-models');
     const dataDir = require('../../core/data-dir').getHubDataDir();
     const native = sessionManager.getNativeSession(sessionId);
     let result;
-    try { result = await native.configure({ model: modelId, provider }); }
+    try { result = await native.configure({ model: modelId, provider, auto }); }
     catch (error) {
       models.appendModelLog(dataDir, { event: 'serve-switch', session: String(sessionId).slice(0, 8), model: modelId, ok: false, code: error.code || '', error: error.message });
       return { ok: false, error: error.code || 'serve-switch-failed', message: error.message };
@@ -2306,10 +2312,18 @@ function registerSessionIpc(ipcMain, deps) {
     if (result.matchKind === 'similar') {
       sendToRenderer('session-notice', { sessionId, level: 'warning', message: require('../../core/model-name-match').substitutionNote(modelId, result.displayName || chosen) });
     }
-    const updated = sessionManager.updateSessionMeta(sessionId, { currentModel: { id: chosen, displayName: result.displayName || models.modelLabel(chosen) },
-      fixedModel: chosen, codeagentUserModel: chosen, modelPinSource: 'user', modelChange: null, modelConfirmationRequired: false, modelUnavailableReason: '',
-      codeagentModelProvider: result.provider || '', codeagentModelProviderLabel: result.providerLabel || '', codeagentModelMenuLabel: '', codeagentPickMiss: null });
+    const updated = sessionManager.updateSessionMeta(sessionId, auto
+      ? { currentModel: { id: chosen, displayName: result.displayName || models.modelLabel(chosen) }, fixedModel: chosen,
+        codeagentModelProvider: result.provider || '', codeagentModelProviderLabel: result.providerLabel || '', codeagentModelMenuLabel: '' }
+      : { currentModel: { id: chosen, displayName: result.displayName || models.modelLabel(chosen) },
+        fixedModel: chosen, codeagentUserModel: chosen, modelPinSource: 'user', modelChange: null, modelConfirmationRequired: false, modelUnavailableReason: '',
+        codeagentModelProvider: result.provider || '', codeagentModelProviderLabel: result.providerLabel || '', codeagentModelMenuLabel: '', codeagentPickMiss: null });
     if (updated) sendToRenderer('session-updated', { session: updated });
+    if (auto) {
+      const saved = sessionManager.getSession(sessionId);
+      if (saved) require('../../core/session-store').saveSessionFile(sessionId, saved);
+      return { ok: true, model: { id: chosen, displayName: result.displayName || models.modelLabel(chosen) }, mode: 'session', confirmed: true };
+    }
     if (session.codeagentPickMiss) sendToRenderer('avatar:changed', {});
     // 自动会话（分身启动没选上后到后台下拉补选等）的选择只管这个会话，不记成号的「上次」，免得下次手动新建按它改账号默认（R53b 窄复审 P2-3）。
     try { if (!isAutomaticCodeAgent(session)) require('../../core/codeagent-launch-model').rememberModel(dataDir, (session.info && session.info.codeagentPoolAccount) || session.codeagentPoolAccount || 'personal', chosen); }

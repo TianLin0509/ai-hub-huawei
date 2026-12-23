@@ -128,7 +128,7 @@ test('群聊等不传 persistKey 的输入框照旧：状态只属于自己，�
 
 test('收起的会话输入栏只藏输入区：AI 的提问 / 权限确认块（fi-content-stack 里）照常露出', () => {
   const css = fs.readFileSync(path.join(__dirname, '../renderer/styles/session-immersive.css'), 'utf8');
-  assert.match(css, /\.composer-is-collapsed > :not\(\.composer-expand\):not\(\.fi-content-stack\)/);
+  assert.match(css, /\.composer-is-collapsed > :not\(\.composer-expand\):not\(\.composer-collapsed-info\):not\(\.fi-content-stack\)/);
   assert.match(css, /\.floating-input-bar\.composer-is-collapsed > \.fi-content-stack > \.composer \{ display: none !important; \}/);
   assert.match(css, /\.floating-input-bar\.visible\.composer-is-collapsed \{[^}]*height: auto !important;/);
 });

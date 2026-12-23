@@ -138,9 +138,23 @@ function createAutoTitleManager(deps) {
     const late = new Promise(resolve => { guard = setTimeout(() => resolve(''), timeoutMs + 15000); guard.unref?.(); });
     return Promise.race([run, late]).catch(() => '').finally(done);
   }
+  function titleModel(config) {
+    const preferred = require('../core/codeagent-config').DEFAULT_MODEL;
+    try {
+      const dataDir = deps.dataDir || require('../core/data-dir').getHubDataDir();
+      const { models = [], defaultModel = '' } = require('../core/codeagent-model-route').personalModels({ dataDir, personalDir: config.configDir });
+      const has = m => models.some(x => String(x).toLowerCase() === String(m || '').toLowerCase());
+      if (!models.length) return '';
+      return has(preferred) ? preferred : (defaultModel && has(defaultModel) ? defaultModel : '');
+    } catch { return ''; }
+  }
   function runTitleViaCodeAgent(text, scope, timeoutMs) {
-    const { commandHead, DEFAULT_MODEL } = require('../core/codeagent-config');
+    const { commandHead } = require('../core/codeagent-config');
     const config = titleConfig();
+    // 起名模型按账号清单选（12-23 绿区：账号权限调整后没有 GLM-5.2-WX-Auto，写死它被公司服务器 400 拒绝，标题全空）：
+    // 清单里有原来的起名模型就用它；没有就用账号默认模型（core/codeagent-model-route.js personalModels，规则见 codeagent-pool.js）；
+    // 清单未知时不指定模型，跟账号默认走。
+    const DEFAULT_MODEL = titleModel(config);
     // 起名只需要问题的大意：压成一行并去掉 cmd 会解释的字符，作为单个参数安全地穿过 .bat 包装。
     const brief = String(text || '').replace(/[\r\n\t]+/g, ' ').replace(/["%^&|<>`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
     if (!brief) return Promise.resolve('');
@@ -162,7 +176,7 @@ function createAutoTitleManager(deps) {
     // 只有最旧的兜底参数（legacy）和写不出文件时才带 --model，跑完比对后写回账号默认模型。
     const modelPin = require('../core/company-proxy/codeagent-model-pin.cjs');
     let modelFile = '';
-    try {
+    if (DEFAULT_MODEL) try {
       const pin = modelPin.pinModelArgs(['--model', DEFAULT_MODEL], { dir: cwd });
       if (pin.viaSettings) modelFile = pin.args[1];
     } catch { modelFile = ''; }
@@ -171,11 +185,11 @@ function createAutoTitleManager(deps) {
       const lean = mode === 'legacy'
         ? ''
         : printArgs.leanPrintArgs({ bare: mode === 'full', mcpConfigFile: mcpFile }).map(a => (a === '' ? '""' : /\s/.test(a) ? `"${a}"` : a)).join(' ');
-      const model = viaFile(mode) ? `--settings "${modelFile}"` : `--model ${DEFAULT_MODEL}`;
-      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}--effort low ${model} "${ask}"`;
+      const model = !DEFAULT_MODEL ? '' : viaFile(mode) ? `--settings "${modelFile}"` : `--model ${DEFAULT_MODEL}`;
+      return `${head} --print --output-format text --disable-update --skip-safe-check --no-session-persistence ${lean ? lean + ' ' : ''}--effort low ${model ? model + ' ' : ''}"${ask}"`;
     };
     const runMode = mode => {
-      const guard = viaFile(mode) ? null : modelPin.guardAccountModel({ model: DEFAULT_MODEL, configDir: config.configDir, env, configDirEnv: config.configDirEnv });
+      const guard = !DEFAULT_MODEL || viaFile(mode) ? null : modelPin.guardAccountModel({ model: DEFAULT_MODEL, configDir: config.configDir, env, configDirEnv: config.configDirEnv });
       return runTitleChild(lineFor(mode), { cwd, env, timeoutMs }).finally(() => { guard?.finish(); });
     };
     void commandHead;
@@ -197,7 +211,11 @@ function createAutoTitleManager(deps) {
       }
       return r;
     }).finally(() => { if (modelFile) try { require('fs').unlinkSync(modelFile); } catch { /* 已删 */ } }).then(({ code, out, err }) => {
-      if (code !== 0) console.warn('[auto-title] codeagent exited ' + code + ': ' + String(err || out).trim().slice(-300));
+      // 两边都记末尾：stderr 常有一句无关警告，真正的错误（如服务器拒绝模型）在 stdout（12-23）。
+      if (code !== 0) {
+        const tail = t => { try { return require('../core/hub-feedback').redact(String(t || '').trim().slice(-200)); } catch { return ''; } };
+        console.warn('[auto-title] codeagent exited ' + code + ' · stdout: ' + tail(out) + ' · stderr: ' + tail(err));
+      }
       return code === 0 ? cleanCodeAgentTitle(out) : '';
     });
   }

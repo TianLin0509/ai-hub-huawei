@@ -293,6 +293,12 @@ class CodeAgentServeSession extends AcpSession {
       // 模型不支持思考、serve 拒收思考参数时已去掉重发：告诉用户一声（本轮结束自动收起）。
       client.on('thinking-rejected', ({ model } = {}) => { if (this.client === client) this.notice(thinkingRejectedNotice(model)); });
       // 会议会话附图被拒、已去图重发：卡片上说一声，会议页按 imagesDroppedAt 在状态行写「这一轮截图没能附上」。
+      // 新建会话时按清单改正了线路（#2998）：成对写回档案，按自动处理、不记成用户选择，卡片不再显示旧线路名。
+      client.on('route-corrected', ({ model, provider } = {}) => {
+        if (this.client !== client || !model || !provider) return;
+        this.options.provider = provider;
+        this.emit('model-changed', { model, provider, providerLabel: '', displayName: model, auto: true });
+      });
       client.on('images-rejected', () => { if (this.client !== client) return; this.imagesDroppedAt = Date.now(); this.notice(IMAGES_DROPPED_NOTICE); });
       client.on('activity', ({ visible, step } = {}) => {
         if (this.client !== client) return;
@@ -1775,7 +1781,7 @@ class CodeAgentServeSession extends AcpSession {
   }
 
   // serve 的模型与思考强度都跟着每条消息走（thinking_config）；关掉 effort 开关时照旧明确报「暂不支持」，不假装切换成功。
-  async configure({ model, effort, provider = '', configId, value } = {}, starting = false) {
+  async configure({ model, effort, provider = '', configId, value, auto = false } = {}, starting = false) {
     // 恢复会话时 AcpSession 按保存的配置项回放 { configId:'effort', value }（acp-session.js 恢复 thought_level）：当作思考强度处理（审查 P1-2）。
     if (!effort && configId === 'effort' && typeof value === 'string' && value) effort = value;
     // #2993 R1 P1-2：登记进行中的模型切换，让用户切完立刻点「后台」时 attachTerminal 先等本次切换落定再决定复用还是重开。
@@ -1828,6 +1834,11 @@ class CodeAgentServeSession extends AcpSession {
       this.options.model = this.client.model;
       this.options.provider = this.client.provider;
       // 启动时由 _start 统一查一次。中途切换由 switchModel 同步采用本次模型清单。
+      // 中途换成功（卡片里打 /model、下拉切换都走这里）：模型和线路成对报给会话管理写回档案，
+      // 以前只有下拉切换写回，卡片 /model 换的模型在重建会话时丢回旧模型（#2997）。
+      // 会话管理自动替换（auto）自己存档，不当成用户选择报出。
+      if (resolved && !auto) this.emit('model-changed', { model: this.client.model, provider: resolved.provider || this.client.provider,
+        providerLabel: resolved.providerLabel || '', displayName: resolved.label || this.client.model });
     }
     // #2993：卡片切模型后，离开后台正在保温且空闲的旧终端立刻收掉（同 setPermissionMode 闲置保温口径），
     // 下次点「后台」按新模型重开；若终端正被看着或正忙，留给 detachTerminal / attachTerminal 比对启动配置后按需重启。
@@ -2002,7 +2013,8 @@ class CodeAgentServeSession extends AcpSession {
           if (this.active) {
             // 已自动接上：只在状态行写一句（12-07 起不再当报错弹出，原文留后台记录）；答完时随状态行一起收起。
             this.backstage?.note?.(this.label, RECONNECTED_NOTICE);
-            this.publishLite({ liteLink: { state: 'reconnected', since: Date.now() } });
+            // 接上得比「结果不明」期限还晚：已判结果不明就不再挂，免得和「结果待核对」并排（同 turn-alive）。
+            if (this.runtime.submission?.status !== 'unknown') this.publishLite({ liteLink: { state: 'reconnected', since: Date.now() } });
             // 终态可能落在断开的空档里：马上按 CodeAgent 会话记录核对一次，答完了就直接收尾；还在进行就撤掉「结果不明」计时。
             void client.reconcileNow?.();
           }
@@ -2283,22 +2295,42 @@ class CodeAgentServeSession extends AcpSession {
     // 远程会话：工作目录在服务器上，本机终端进程放在本机目录里起（工具调用都在远端 serve 执行）。
     const launchConfig = this.terminalLaunchSnapshot();
     const args = this.terminalArgs(serverUrl);
+    // 后台终端带 --model 会把卡片模型写进账号默认模型：启动前记原值，终端进程真正退出时按条件写回（core/codeagent-terminal-model-restore.js）。
+    const modelRestore = require('./codeagent-terminal-model-restore');
+    let modelTag = '';
+    try {
+      if (!this.host?.remote) modelTag = modelRestore.begin({ dataDir: this.host?.dataDir || require('./data-dir').getHubDataDir(),
+        configDir: this.host?.configDir, model: this.options.model, provider: this.options.provider });
+    } catch (error) { console.warn('[codeagent-remote] 记默认模型原值失败：' + error.message); }
+    const releaseModel = () => {
+      if (!modelTag) return;
+      const tag = modelTag; modelTag = '';
+      try { modelRestore.end({ dataDir: this.host?.dataDir || require('./data-dir').getHubDataDir(), tag }); }
+      catch (error) { console.warn('[codeagent-remote] 写回默认模型失败：' + error.message); }
+    };
     let term;
     try {
       term = this.options.spawnTerminal({ args, cols: this.cols, rows: this.rows, cwd: this.host?.remote ? (this.options.localCwd || require('node:os').homedir()) : canonicalDir(this.options.cwd) });
     } catch (error) {
       // 终端进程起不来就没有退出回调：这次开的转发口当场关掉，不留到会话关闭（2026-12-07 审查 P1）。
+      releaseModel();
       this.closeTuiGuard();
       throw error;
     }
+    term.onExit(releaseModel); // 起来就先挂上：后面任何一步抛错也不会漏掉写回（审查 P2）
     this.terminal = term;
     this.terminalLaunchConfig = launchConfig;
+    // 信任框代点只认本来就带 --skip-safe-check 起的终端；每个终端只代点一次（watchTerminal）。
+    this.terminalSkipSafeCheck = Array.isArray(args) && args.includes('--skip-safe-check');
+    this.terminalUserKeyAt = 0;
+    this.watchTerminalTrust(term);
     this.watchTerminal(term);
     this.emit('data', '\x1bc');
     term.onData(data => { if (this.terminal === term) this.emit('data', data); });
     term.onExit(() => {
       if (this.terminal !== term) return;
       this.stopTerminalWatch();
+      this.stopTerminalTrust();
       this.terminal = null;
       this.terminalLaunchConfig = null;
       this.closeTuiGuard();
@@ -2336,6 +2368,7 @@ class CodeAgentServeSession extends AcpSession {
   }
   closeTerminal() {
     this.stopTerminalWatch();
+    this.stopTerminalTrust();
     this.staleTerminalWarned = false;
     clearTimeout(this.terminalTimer);
     this.terminalTimer = null;
@@ -2358,6 +2391,39 @@ class CodeAgentServeSession extends AcpSession {
     } });
     this.stopBypassWatch = () => { attached = false; stop(); };
   }
+  // 目录信任框（2026-12-23 绿区：取风险信息连 serve 失败后弹框，打字全被吞）。不分权限档；监听随终端进程起止，离开后台不停（审查 P1-3）。
+  // 代点条件：终端带 --skip-safe-check 起、这个终端起来后用户没在里面按过键或点过鼠标（审查 P1-2：从终端创建起算，保温重接沿用）、
+  // 还是这个终端。不满足、认不准或按完框还在：卡片上说一句；用户自己处理掉后撤掉这句。每个终端只尝试一次。
+  watchTerminalTrust(term) {
+    this.stopTerminalTrust();
+    const watch = this.options.watchTrustDialog || require('./claude-trust-dialog').watchCardTrustDialog;
+    const live = () => this.terminal === term;
+    const notice = '后台终端停在 CodeAgent 的「是否信任此目录」确认页，打字不会显示：请在终端里用 ↑↓ 选中「Yes, I trust this folder」再按回车';
+    const clear = () => { if (this.terminalTrustNotice === notice) { this.terminalTrustNotice = ''; this.emit('action-error-cleared', notice); } };
+    const stop = watch({ onData: fn => term.onData(fn), write: data => { if (live()) term.write(data); } }, {
+      canPress: () => {
+        if (!live()) return 'detached';
+        if (!this.terminalSkipSafeCheck) return 'no-skip-safe-check';
+        if (this.terminalUserKeyAt) return 'user-typed';
+        return true;
+      },
+      onAttempted: () => this.serveTrace('terminal-trust-pressed'),
+      onAccepted: () => this.serveTrace('terminal-trust-accepted'),
+      onNeedsUser: reason => {
+        this.serveTrace('terminal-trust-needs-user', { reason });
+        if (!live() || reason === 'detached') return;
+        this.terminalTrustNotice = notice;
+        this.emit('action-error', notice);
+      },
+      onResolved: () => { this.serveTrace('terminal-trust-resolved'); clear(); },
+    });
+    this.stopTrustWatch = () => { stop(); clear(); };
+  }
+  stopTerminalTrust() {
+    const stop = this.stopTrustWatch;
+    this.stopTrustWatch = null;
+    stop?.();
+  }
   stopTerminalWatch() {
     this.stopBypassWatch?.();
     this.stopBypassWatch = null;
@@ -2375,6 +2441,8 @@ class CodeAgentServeSession extends AcpSession {
         if (!this.staleTerminalWarned) { this.staleTerminalWarned = true; this.emit('action-error', '后台终端还连着之前的对话号，这次输入没有发出；这一轮答完后再打开「后台」'); }
         return;
       }
+      // 用户在终端里按键或点鼠标（终端自动应答、鼠标移动不算）：信任框交给他自己选，不再代点（审查 P1-2）。
+      if (!this.terminalUserKeyAt && require('./pty-user-input').hasPtyTakeoverInput(data)) this.terminalUserKeyAt = Date.now();
       this.terminal.write(data); return;
     }
     if (data === '\x03') this.interrupt().catch(error => this.emit('action-error', error.message));

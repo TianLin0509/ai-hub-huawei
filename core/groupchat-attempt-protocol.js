@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { classifyFailure } = require('./auto-resume/decide');
 const CARD_FALLBACK_FAILED_MESSAGE = '这个成员改回终端没有成功，消息没有发出；可从侧栏休眠后恢复再重试';
 
 const ATTEMPT_PREPARED = 'prepared';
@@ -134,6 +135,16 @@ function classifyProviderFailure(input = {}) {
   // than an error event. Keep this detector deliberately narrow so a real
   // technical answer discussing rate limits is never reclassified as failure.
   if (input.fromAssistantText === true && rawLength > 600) return null;
+  // 有些适配器会同时填 message 和 text，先去掉重复值再核整句。
+  const line = [...new Set(rawValues)].join(' · ');
+  const assistant = input.fromAssistantText === true;
+  // 看完整句式，不让开头的 API Error 或额度关键词把正常说明、问句变成失败。
+  const body = line.replace(/^(?:CodeAgent 拒绝了这条消息[:：]\s*|API Error(?:[:：]\s*|\s+)|(?:错误|error)[:：]\s*)+/i, '');
+  const refusal = !assistant || /^(?:(?:HTTP\s+)?429(?:\s+Too many requests)?|too many requests|rate[ _-]?limit(?:[ _-](?:reached|exceeded))?)[.!。]?$/i.test(body)
+    || /^(?:请求过于频繁|触发限流|限流|请求过密|并发超限|tokens?\s*消耗\s*过快)(?:[，,。！!]\s*(?:请稍后重试|已达到\s*[\d.万亿千百]+\s*上限)?)?$/i.test(body)
+    || /^(?:429[ :：]+)?(?:今日|当日|每日|本周|本月)?(?:额度|配额|余额|token)(?:已)?(?:用尽|用完|耗尽|不足)[。！!]?$/i.test(body)
+    || /^(?:you['’]?ve hit your (?:session|usage) limit|(?:usage|session) limit (?:reached|exceeded)|quota (?:exceeded|exhausted)|insufficient (?:quota|credit))(?:\. upgrade to continue\.?|[.！!。]?|\s*·\s*resets\s+\d{1,2}(?::\d\d)?(?:am|pm)?(?: \([\w/+-]+\))?)$/i.test(body);
+  const cause = refusal ? classifyFailure(raw, undefined, { unclearAsQuota: false }) : null;
 
   const definitions = [
     {
@@ -241,7 +252,7 @@ function classifyProviderFailure(input = {}) {
       code: 'rate_limited', category: 'quota', retryable: true, autoRetry: false,
       action: 'wait_then_retry', summary: '请求触发限流',
       assistantText: true,
-      patterns: [/^(?:error[:：\s-]*)?(?:rate.?limit (?:reached|exceeded)|too many requests)\b/i, /^rate[_-]?limit[_-]?(?:reached|exceeded)$/i, /^(?:error[:：\s-]*)?429\b/i, /^(?:错误[:：\s-]*)?(?:请求过于频繁|触发限流)/],
+      patterns: [],
     },
     {
       code: 'auth_required', category: 'auth', retryable: true, autoRetry: false,
@@ -296,7 +307,10 @@ function classifyProviderFailure(input = {}) {
   }
   for (const definition of definitions) {
     if (input.fromAssistantText === true && definition.assistantText !== true) continue;
-    if (!(definition.code === 'submission_unknown' && (input.uncertain === true
+    if (!refusal && definition.category === 'quota') continue;
+    if (!(definition.code === 'quota_exceeded' && cause === 'quota')
+        && !(definition.code === 'rate_limited' && cause === 'rate')
+        && !(definition.code === 'submission_unknown' && (input.uncertain === true
         || /^CLAUDE_SUBMISSION_(UNKNOWN|TIMEOUT)$/.test(input.code || '')))
         && !definition.patterns.some(pattern => pattern.test(raw) || (unwrapped !== raw && pattern.test(unwrapped)))) continue;
     const { patterns: _patterns, assistantText: _assistantText, ...failure } = definition;
@@ -374,7 +388,16 @@ function attemptEventMatches(attempt, event = {}, options = {}) {
   };
 }
 
+// 有的 CLI 将拒绝写成普通最终回答。只改变群聊卡片的原因和手动重试入口，
+// 不把文字当成“未执行、未作答”的证据。
+function assistantLimitRefusal(text) {
+  if (!text || text.length > 600) return null;
+  const f = classifyProviderFailure({ text, fromAssistantText: true });
+  return f?.code === 'rate_limited' || f?.code === 'quota_exceeded' ? f : null;
+}
+
 module.exports = {
+  assistantLimitRefusal,
   ACP_FINAL_SOURCES,
   CARD_FALLBACK_FAILED_MESSAGE,
   ATTEMPT_HANDED_OFF,

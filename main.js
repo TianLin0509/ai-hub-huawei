@@ -2765,6 +2765,8 @@ registerMeetingIpc(ipcMain, {
 // =====================================================================
 let answerFileMonitor = null;
 groupChatDispatcher = createGroupChatDispatcher({
+  getResumeService: () => resumeCandidates?.service,
+  stopping: () => shutdownDrainState !== 'idle' || hubRestart.isRestarting(),
   prepareTurnTargets: (meeting, args) => tierMemberWakeInstance().prepareTurn(meeting, args),
   onAnswerFileRegistered: id => answerFileMonitor?.reconcile?.(id),
   // 终端会话「等你确认」的主进程记账（钩子 PermissionRequest / 提问类工具），群聊据此把这一轮落到「等你处理」。
@@ -3864,6 +3866,7 @@ async function applyOptionalFeature(id, on) {
       // 关掉：倒计时中的卡当场改回只提醒（到点时 prepare 也会再核一次开关）。
       optionalFeatures.set('autoResume', on);
       resumeCandidates.service.autoSwitchChanged();
+      groupChatDispatcher?.tickRateRetries();
     } else if (id === 'oneboxWrite' && oneboxMcp) {
       optionalFeatures.set('oneboxWrite', on);
     } else if (id === 'community' && communityServiceRef) {
@@ -4435,9 +4438,10 @@ try {
       edgeCapture: process.env.CLAUDE_HUB_ATTENDANCE_EDGE === '0' ? null : opts => {
         const { captureWithEdge } = require('./main/company-attendance-edge');
         const route = require('./main/w3-login-route');
+        const signOut = w3LoginCenter?.signOutSignal();
         return route.routeW3({ center: w3LoginCenter, feature: 'attendance', readOnly: true,
           shared: () => w3LoginCenter.withPage({ feature: 'attendance', signal: opts.signal }, page => captureWithEdge({ ...opts, ...route.pageAsEdge(page), signal: page.signal })),
-          legacy: edgeOpts => captureWithEdge({ ...opts, ...edgeOpts }) });
+          legacy: edgeOpts => captureWithEdge({ ...opts, ...edgeOpts, signal: signOut && opts.signal ? AbortSignal.any([signOut, opts.signal]) : (signOut || opts.signal) }) });
       },
       // OD 考勤页也走无头 Edge（通用取数，收下页面全部 JSON 再按内容认）：和帖子共用一个 Edge 实例；没开帖子时用到才起。
       // 自己建的实例记在 companyAttendanceEdge 上，退出时和帖子的一样收掉（审查 P1-3：以前是匿名实例，Hub 退出时 Edge 进程和临时目录没人收）。
@@ -4471,6 +4475,7 @@ try {
 // 只在公司版启用；测试钩子（屏蔽 xGate、无头登录窗）只在非生产数据目录的隔离实例里生效。
 try {
   if (require('./core/distribution').target === 'company') {
+    app.whenReady().then(() => require('./core/w3-login/awake-time').bind(powerMonitor)).catch(() => {});
     const { w3TestHooksEnabled } = require('./core/w3-login/test-isolation');
     const w3DataDir = getHubDataDir();
     const w3TestHooks = w3TestHooksEnabled({ dataDir: w3DataDir });
@@ -4480,6 +4485,12 @@ try {
       // 测试钩子（屏蔽 xGate、无头登录窗、模拟 18080 不通）只在隔离数据目录、且显式声明测试的实例里生效；生产实例一律拒绝（设计审 Codex ⑦）。
       testHooks: w3TestHooks,
       portalUrl: () => w3PortalUrl(),
+      openEdgePortal: () => {
+        const url = w3PortalUrl();
+        const domain = require('./core/w3-login/local-callback').portalDomain(url);
+        if (!domain || url !== `https://w3.${domain}/`) throw new Error('无可用的 w3 门户地址');
+        return shell.openExternal('microsoft-edge:' + url);
+      },
       // #2728：运行中才采到合作方邮箱时打开门户前补查回退；合作方站点解析不到时改用主域名重开一次（记成可撤销的自动回退）。
       beforeVisit: () => require('./core/company-domain').ensureW3Domain(w3DataDir),
       onUnresolved: host => require('./core/company-domain').fallbackOnUnresolved(w3DataDir, host),
@@ -4754,6 +4765,7 @@ try {
       if (own) teamService.notifyLead(own.team.leadSid, own.member.memberId + ' ' + reason + '。请核对该会话。');
     },
     onForget: id => global.__hubCli?.stopSession(id),
+    onTakeover: id => groupChatDispatcher?.cancelMemberRateRetry(id),
     lowOverhead: () => optionalFeatures.lowOverhead() === true,
     autoEnabled: () => optionalFeatures.get('autoResume') === true,
     // 等授权 / 等选择：和桌宠「等你」灯同一口径（审查 r1 P1-2）。
@@ -5085,6 +5097,7 @@ try {
     // 与侧栏点开休眠群聊同一做法（renderer.js selectMeeting）：状态改回空闲并通知界面。
     setMeetingIdle: id => { const updated = meetingManager.updateMeeting(id, { status: 'idle' }); if (updated) sendToRenderer('meeting-updated', { meeting: updated }); },
     dispatchMeetingTurn: (id, args) => groupTurnControls.dispatchGroupChatTurn(id, args),
+    isRateWaiting: id => resumeCandidates?.service.isRatePending(id) === true,
     startDelayMs: 20000,
   });
   app.once('will-quit', () => { try { global.__scheduledPrompts?.stop?.(); } catch {} });
@@ -7626,6 +7639,10 @@ app.whenReady().then(async () => {
   };
   // 公司 Code Agent（Claude 形态，core/codeagent-config.js）：配置目录已存在才部署，不凭空创建 ~/.cac。
   // 隔离 Hub 只在测试显式指定了它的配置目录时部署，绝不碰真实 home。
+  // 卡片后台终端改掉的账号默认模型：上次 Hub 中途退出没来得及写回的，按记录比对后补写回（core/codeagent-terminal-model-restore.js）。
+  // 放在默认模型看护启动之前：看护起来时读到的已是恢复后的值，不会把这次写回误记成外部改动（审查 P1）。
+  try { require('./core/codeagent-terminal-model-restore').recover({ dataDir: getHubDataDir() }); }
+  catch (error) { console.warn('[codeagent-terminal-model-restore] 启动补写回失败：' + error.message); }
   const codeagentHookTargets = [];
   try {
     await codeagentInheritedReady;
@@ -7747,6 +7764,7 @@ function closeHookServerForShutdown() {
 }
 
 async function runFinalShutdownCleanup() {
+  if (typeof childLifecycle !== 'undefined') childLifecycle.beginShutdown();
   if (finalShutdownCleanupDone) return { clean: true, errors: [] };
   finalShutdownCleanupDone = true;
   const errors = [];
@@ -7870,6 +7888,7 @@ async function runFinalShutdownCleanup() {
 }
 
 function restoreWindowAfterFailedShutdown(reason = '') {
+  if (typeof childLifecycle !== 'undefined') childLifecycle.cancelShutdown();
   // 会议页「停止并保存后退出」在等结果（Issue #148）：退出没成就告诉它，让弹窗落到「退出没能完成」。
   // 刚才是会议页发起的退出：再放行一次，弹窗里的「再试一次退出」才能用。
   try { meetingQuitGate.rearmIfUsed(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hub:quit-failed', { reason: String(reason || '') }); } catch { /* 只影响会议页弹窗 */ }
@@ -8022,6 +8041,8 @@ function beginGracefulHubShutdown(reason, { beforeQuit } = {}) {
       // 远程会话已经在收尾。并行等已启动的任务，避免退出后 SSH 来不及把清理请求发到服务器。
       const remoteDrain = Promise.resolve().then(() => require('./core/codeagent-remote-host').waitForRemoteStops(3000))
         .catch(() => false);
+      // 确定退出后就让接手的 Edge 并行关窗，不等进程快照或逐个服务收尾。
+      if (typeof childLifecycle !== 'undefined') childLifecycle.beginShutdown();
       // 退出前并行处理，合计约 3 秒以内：
       //   - 还没查明的进程盒子查一次，含 Office／WPS 的去掉 KILL_ON_JOB_CLOSE，Hub 退出时内核关句柄不再带走用户的 PowerPoint；
       //   - 整机进程表取一次（core/office-safe-kill.js），后面收尾里所有「结束进程树」共用这一张，不再每个目标各起一个 PowerShell。

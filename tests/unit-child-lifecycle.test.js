@@ -11,6 +11,27 @@ const { createChildLifecycle } = require('../core/child-lifecycle');
 const tmpDir = t => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'child-lc-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
 const plenty = { freeMem: () => 8 * 1024 ** 3, totalMem: () => 16 * 1024 ** 3 };
 
+test('fix3 真实 Node 子进程在系统查询失效时仍能回收，不依赖调用方注销', async t => {
+  const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'],
+    { windowsHide: true, stdio: 'ignore', env: {} });
+  const exited = require('node:events').once(child, 'exit');
+  t.after(async () => { if (child.exitCode == null && child.signalCode == null) child.kill(); await exited; });
+  let queries = 0;
+  const life = createChildLifecycle({ watchMs: 0, ...plenty, env: {}, logger: {},
+    probeStarts: async () => { queries++; return new Map(); },
+    killTree: async pid => {
+      assert.equal(pid, child.pid);
+      child.kill();
+      await exited;
+      return true;
+    } });
+  const release = await life.acquire('edge');
+  const id = life.register({ child, pid: child.pid, kind: 'edge', purpose: '帖子取数' });
+  release.track(id);
+  const ok = await life.reclaimAsync(id);
+  assert.deepEqual([ok, life.status().used.edge, queries], [true, 0, 0]);
+});
+
 test('edge 名额默认同时 1 个：第二个排队，前一个交还后才拿到', async () => {
   const lc = createChildLifecycle({ watchMs: 0, ...plenty, env: {} });
   const r1 = await lc.acquire('edge', { purpose: 'a' });
@@ -67,7 +88,7 @@ test('低内存不排队的 Edge 请求立即给出可用内存，已有名额�
 test('超过最长运行时间：按 PID 结束整棵树并删临时目录', async t => {
   const dir = tmpDir(t), ud = path.join(dir, 'hub-posts-x'); fs.mkdirSync(ud);
   let clock = 1000; const killed = [];
-  const lc = createChildLifecycle({ watchMs: 0, ...plenty, now: () => clock, killTree: pid => { killed.push(pid); return true; } });
+  const lc = createChildLifecycle({ watchMs: 0, ...plenty, now: () => clock, probeStarts: async () => new Map([[process.pid, 1000]]), killTree: pid => { killed.push(pid); return true; } });
   lc.register({ pid: process.pid, kind: 'edge', purpose: '帖子取数', userDataDir: ud, maxLifeMs: 5000 });
   lc.watchTick();
   assert.deepEqual(killed, []);
@@ -106,9 +127,9 @@ test('启动清理遗留：只结束「登记它的 Hub 已不在、PID 和启�
 
 test('登记写进数据目录、用完注销；Hub 退出时同步收掉自己登记的', t => {
   const dataDir = tmpDir(t); const killed = [];
-  const lc = createChildLifecycle({ dataDir, watchMs: 0, ...plenty, killTree: pid => { killed.push(pid); return true; } });
+  const lc = createChildLifecycle({ dataDir, watchMs: 0, ...plenty, probeSync: () => 1234, killTree: pid => { killed.push(pid); return true; } });
   const id1 = lc.register({ pid: process.pid, kind: 'edge', purpose: 'x' });
-  lc.register({ pid: process.pid, kind: 'edge', purpose: 'y' });
+  lc.register({ pid: process.pid, kind: 'edge', purpose: 'y', processStart: 1234 });
   const saved = () => { try { return JSON.parse(fs.readFileSync(lc.file, 'utf8')).entries; } catch { return []; } };
   assert.equal(saved().length, 2);
   lc.unregister(id1);
@@ -117,6 +138,223 @@ test('登记写进数据目录、用完注销；Hub 退出时同步收掉自己�
   assert.deepEqual(killed, [process.pid]);
   assert.equal(saved().length, 0);
   assert.equal(fs.existsSync(lc.file), false, '登记清空后不留空文件');
+});
+
+test('最终清理：关窗和落盘各等超过 5 秒，killAll 与 shutdownSync 只累计同步查询耗时', t => {
+  let clock = 10000;
+  const probes = [], killed = [];
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ watchMs: 0, now: () => clock, logger: {},
+    probeSync(pid, timeout) {
+      probes.push([pid, timeout]);
+      clock += pid === 101 ? 1200 : timeout;
+      return pid === 101 ? 10000 : 0;
+    },
+    killTreeSync(pid) { killed.push(pid); return true; } });
+  const ids = [101, 102, 103].map(pid => life.register({ pid, kind: 'edge', processStart: 10000 }));
+  const killAll = () => life.reclaim(ids[0]);
+  life.beginShutdown();
+  clock += 8000; // 等登录窗口关闭
+  killAll();
+  clock += 6000; // 等后台任务结束、数据落盘
+  life.shutdownSync();
+  assert.deepEqual(probes, [[101, 5000], [102, 3800]]);
+  assert.deepEqual(killed, [101]);
+  assert.deepEqual(life.status().active.map(e => e.pid), [102, 103]);
+});
+
+test('退出总时限：进程核验、Office 快照和 taskkill 共同计时，耗尽后只关自启 Edge 句柄', { skip: process.platform !== 'win32' }, t => {
+  const office = require('../core/office-safe-kill');
+  office.resetSnapshot();
+  t.after(() => office.resetSnapshot());
+  let clock = 10000;
+  const calls = [], handles = [];
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ watchMs: 0, now: () => clock, logger: {},
+    probeSync() { clock += 2400; return 10000; },
+    runSync(exe, args, opts) {
+      calls.push([path.basename(exe).toLowerCase(), opts.timeout]);
+      clock += opts.timeout;
+      return { status: null };
+    } });
+  life.register({ pid: 101, kind: 'edge', processStart: 10000 });
+  life.register({ pid: 102, kind: 'edge', child: { pid: 102, kill() { handles.push(102); return true; } } });
+  life.shutdownSync();
+  assert.deepEqual(calls, [['powershell.exe', 2000], ['taskkill.exe', 600]]);
+  assert.deepEqual(handles, [102]);
+  assert.deepEqual(life.status().active.map(e => e.pid), [101]);
+});
+
+test('退出先并行通知两个接手者关窗，异步关闭不再等待运行期的进程查询', async t => {
+  const requests = [], probes = [], alive = new Set([101, 102]);
+  t.mock.method(process, 'kill', pid => { if (alive.has(pid)) return true; throw Error('gone'); });
+  const life = createChildLifecycle({ watchMs: 0, logger: {},
+    probeStarts: async pids => { probes.push(...pids); return new Map(); },
+    probeSync: pid => { probes.push(pid); return 0; } });
+  const ids = [...alive].map(pid => life.register({ pid, kind: 'edge', requestClose: () => requests.push(pid) }));
+  life.beginShutdown();
+  await life.reclaimAsync(ids[0], '用完已关');
+  assert.deepEqual(probes, []);
+  assert.deepEqual(requests, [101, 102]);
+  alive.clear();
+  life.shutdownSync();
+  assert.deepEqual(requests, [101, 102]);
+  assert.deepEqual(probes, []);
+  assert.equal(life.status().active.length, 0);
+});
+
+test('退出时限不足不污染后续 Office 保护，也不按未经保护的 PID 结束进程树', { skip: process.platform !== 'win32' }, t => {
+  const office = require('../core/office-safe-kill');
+  t.after(() => office.resetSnapshot());
+  t.mock.method(process, 'kill', () => true);
+  for (const elapsed of [4600, 5000]) {
+    office.resetSnapshot();
+    let clock = 10000;
+    const calls = [], handles = [];
+    const life = createChildLifecycle({ watchMs: 0, now: () => clock, logger: {},
+      probeSync() { clock += elapsed; return 0; },
+      runSync(exe) { calls.push(exe); return { status: null }; } });
+    life.register({ pid: 101, kind: 'edge', processStart: 10000 });
+    life.register({ pid: 102, kind: 'edge', child: { pid: 102, kill() { handles.push(102); return true; } } });
+    life.shutdownSync();
+    const next = office.snapshotSync({ run: () => ({ status: 0, stdout: '203|202|10000|POWERPNT.EXE' }) });
+    assert.equal(next?.[0]?.pid, 203, '后续正常快照不应被失败缓存拦截');
+    assert.deepEqual(calls, []);
+    assert.deepEqual(handles, [102]);
+  }
+});
+
+test('最终清理：已认出进程号复用，剩余时间充足也不跨阶段重查', t => {
+  const probes = [], killed = [];
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ watchMs: 0, logger: {},
+    probeSync(pid) { probes.push(pid); return 10001; },
+    killTreeSync(pid) { killed.push(pid); return true; } });
+  const id = life.register({ pid: 101, kind: 'edge', processStart: 10000 });
+  life.beginShutdown();
+  life.reclaim(id);
+  life.shutdownSync();
+  assert.deepEqual(probes, [101]);
+  assert.deepEqual(killed, []);
+});
+
+test('最终清理：两个接手者先经 killAll 和 closeSync，再到 shutdownSync 共用 5 秒', t => {
+  const dataDir = tmpDir(t), probes = [], killed = [];
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ dataDir, watchMs: 0, logger: {},
+    probeSync(pid, timeout) {
+      probes.push([pid, timeout]);
+      Atomics.wait(sleeper, 0, 0, timeout);
+      return 0;
+    },
+    killTreeSync(pid) { killed.push(pid); return true; } });
+  const handles = [101, 102].map(pid => {
+    const id = life.register({ pid, kind: 'edge' });
+    return { closeSync: () => life.reclaim(id, '用完已关') };
+  });
+  const killAll = () => { for (const h of handles) h.closeSync(); };
+  life.beginShutdown?.(); // 旧版没有入口，仍走完原顺序以测出重复等待。
+  const start = performance.now();
+  killAll();
+  life.shutdownSync();
+  const elapsed = performance.now() - start;
+  t.diagnostic(`closeSync → shutdownSync ${elapsed.toFixed(1)} ms, probes=${JSON.stringify(probes)}`);
+  assert.ok(elapsed <= 5500, `退出耗时 ${elapsed.toFixed(1)} ms，超过 5500 ms`);
+  assert.deepEqual(probes.map(([pid]) => pid), [101]);
+  assert.ok(probes[0][1] > 4500 && probes[0][1] <= 5000);
+  assert.deepEqual(killed, []);
+  assert.deepEqual(JSON.parse(fs.readFileSync(life.file, 'utf8')).entries.map(e => e.pid), [101, 102]);
+});
+
+test('最终清理：main.js 在首次 killAll 或 closeSync 前开启退出时限', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  const cleanup = main.match(/async function runFinalShutdownCleanup\(\) \{[\s\S]*?\n\}/)[0];
+  const begin = cleanup.indexOf('childLifecycle.beginShutdown()');
+  const close = cleanup.search(/\.(?:killAll|closeSync)\(/);
+  assert.ok(begin >= 0 && begin < close, `beginShutdown 位置 ${begin}，首次同步关闭位置 ${close}`);
+});
+
+test('最终清理：取消重启后正常关闭重新获得独立的查询时间', t => {
+  let clock = 10000;
+  const probes = [];
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ watchMs: 0, now: () => clock, logger: {},
+    probeSync(pid, timeout) { probes.push([pid, timeout]); clock += timeout; return 0; } });
+  const id = life.register({ pid: 101, kind: 'edge' });
+  life.beginShutdown();
+  life.reclaim(id);
+  life.cancelShutdown();
+  life.reclaim(id);
+  assert.deepEqual(probes, [[101, 5000], [101, 5000]]);
+});
+
+test('退出总时限：三个接手者查询挂满，后续 closeSync 不再等，仍直接结束有句柄的进程', t => {
+  const dataDir = tmpDir(t), probes = [], killed = [];
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ dataDir, watchMs: 0, logger: {},
+    probeSync(pid, timeout = 5000) {
+      probes.push([pid, timeout]);
+      Atomics.wait(sleeper, 0, 0, timeout);
+      return 0;
+    },
+    killTreeSync(pid) { killed.push(pid); return true; } });
+  const ids = [101, 102, 103].map(pid => life.register({ pid, kind: 'edge' }));
+  life.register({ pid: 104, child: { pid: 104 }, kind: 'edge' });
+  const start = performance.now();
+  life.shutdownSync();
+  const elapsed = performance.now() - start;
+  t.diagnostic(`shutdownSync ${elapsed.toFixed(1)} ms, probes=${JSON.stringify(probes)}`);
+  assert.ok(elapsed <= 5500, `退出耗时 ${elapsed.toFixed(1)} ms，超过 5500 ms`);
+  assert.equal(life.reclaim(ids[0], '用完已关'), false);
+  assert.deepEqual(probes.map(([pid]) => pid), [101]);
+  assert.ok(probes[0][1] > 4500 && probes[0][1] <= 5000);
+  assert.deepEqual(killed, [104]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(life.file, 'utf8')).entries.map(e => e.pid), [101, 102, 103]);
+  const row = JSON.parse(fs.readFileSync(path.join(dataDir, 'logs', 'child-lifecycle.log'), 'utf8'));
+  assert.deepEqual([row.event, row.count], ['shutdown-unverified', 3]);
+});
+
+test('退出总时限：前一个进程和首次核对耗时都要从复核超时中扣除', t => {
+  let clock = 10000;
+  const probes = [], killed = [];
+  t.mock.method(process, 'kill', () => true);
+  const life = createChildLifecycle({ watchMs: 0, now: () => clock, logger: {},
+    probeSync(pid, timeout = 5000) {
+      probes.push([pid, timeout]);
+      clock += probes.length === 1 ? 1200 : probes.length === 2 ? 2300 : timeout;
+      return probes.length <= 2 ? 10000 : 0;
+    },
+    killTreeSync(pid) { killed.push(pid); return true; } });
+  life.register({ pid: 101, kind: 'edge', processStart: 10000 });
+  life.register({ pid: 102, kind: 'edge' });
+  life.register({ pid: 103, kind: 'edge' });
+  life.shutdownSync();
+  assert.deepEqual(probes, [[101, 5000], [102, 3800], [102, 1500]]);
+  assert.deepEqual(killed, [101]);
+});
+
+test('退出总时限：下次启动只收原进程，登记后瞬间复用的 PID 也不收', async t => {
+  const dataDir = tmpDir(t), killed = [];
+  let clock = 10000;
+  t.mock.method(process, 'kill', pid => { if (pid === 900) throw new Error('gone'); });
+  const opts = { dataDir, watchMs: 0, now: () => clock, logger: {},
+    killTree(pid) { killed.push(pid); return true; } };
+  const old = createChildLifecycle({ ...opts, hubPid: 900,
+    probeSync(pid, timeout = 5000) { clock += timeout; return 0; } });
+  old.register({ kind: 'edge', pid: 101, startedAt: 9900 });
+  old.register({ kind: 'edge', pid: 102, startedAt: 9900 });
+  old.register({ kind: 'edge', pid: 103, startedAt: 9900, processStart: 9950 });
+  old.register({ kind: 'edge', pid: 104, startedAt: 9900, processStart: 9950 });
+  old.shutdownSync();
+  assert.deepEqual(killed, []);
+  const next = createChildLifecycle({ ...opts, hubPid: 901,
+    probeStarts: async () => new Map([[101, 9950], [102, 10001], [103, 9950], [104, 9951]]) });
+  const result = await next.reclaimOrphans();
+  assert.deepEqual(killed, [101, 103]);
+  assert.deepEqual([result.checked, result.killed], [4, 2]);
+  assert.equal(fs.existsSync(old.file), false);
 });
 
 test('审查 P2-2：A/B 两个 Hub 共用数据目录交替登记，互不覆盖；B 崩掉后 A 重启能按登记收回 B 的 Edge', async t => {
@@ -196,8 +434,8 @@ test('审查 #3：启动清理之前先有新登记，也不会冲掉上次遗�
 
 test('审查 #2：结束失败时保留登记；查不到启动时间时遗留条目留到下次', async t => {
   const dataDir = tmpDir(t);
-  const lc = createChildLifecycle({ dataDir, watchMs: 0, ...plenty, killTree: () => false });
-  const id = lc.register({ pid: process.pid, kind: 'edge', purpose: 'x' });
+  const lc = createChildLifecycle({ dataDir, watchMs: 0, ...plenty, probeSync: () => 1234, killTree: () => false });
+  const id = lc.register({ pid: process.pid, kind: 'edge', purpose: 'x', processStart: 1234 });
   assert.equal(lc.reclaim(id, '用完已关'), false);
   assert.equal(lc.status().active.length, 1);
   assert.match(lc.status().recent[0].reason, /结束失败/);

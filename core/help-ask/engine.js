@@ -29,6 +29,9 @@ const sectionPick = require('./section-pick');
 const INTERFACE_MS = 40000;
 // 运行时只认调用方注入（主进程传 loadRuntime 函数）；不传 = 旧路径，不自行加载新模块。
 const ifaceLabel = source => (source === 'gateway' ? '部门 API key 接口' : '公司模型接口');
+// 命令行装了但没登录（#3056：Claude Code 直接回 "Not logged in · Please run /login"）：认出来换下一个，都不行就用白话说明。
+const NOT_LOGGED_IN = /not logged in|please run \/login|run `?\/login`?|invalid api key|authentication[_ ]?(?:error|failed|required)|\b401\b|unauthori[sz]ed|未登录|请先登录|登录(?:已)?(?:过期|失效)/i;
+function notLoggedIn(error) { return NOT_LOGGED_IN.test(String(error && error.message || error || '')); }
 function pickRuntime(runtime) { if (typeof runtime === 'function') { try { return runtime() || null; } catch { return null; } } return runtime || null; }
 
 // 接口模式的提问：系统提示 = 答疑规则；用户消息 = 选出的章节 + 相关界面入口 + 之前的问答 + 问题。
@@ -339,7 +342,7 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
             if (requestSignal.aborted || error.stopped || error.aborted || error.timedOut) throw error;
             if (modelChoice.modelUnavailable(error)) return await retryModel(selected.model ? selected : { ...selected, model: defaultModel(selected.kind) }, error, ctx);
             warning = `所选 ${LABEL[selected.kind] || selected.kind} 失败，已改用默认`;
-            tried.push({ engine: selected.kind, label: LABEL[selected.kind], error: String(error.message || error), selected: true });
+            tried.push({ engine: selected.kind, label: LABEL[selected.kind], error: String(error.message || error), selected: true, ...(notLoggedIn(error) ? { auth: true } : {}) });
           }
         }
         for (const e of engines) {
@@ -356,11 +359,19 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
           } catch (error) {
             if (error && error.stopped) break;
             if (!requestSignal.aborted && !error?.timedOut && modelChoice.modelUnavailable(error)) return await retryModel({ kind: e.id, model: harness?.model || error.model || defaultModel(e.id), ...(harness ? { source: harness.source } : {}) }, error, ctx);
-            tried.push({ engine: e.id, label: e.label, error: String(error && error.message || error) });
+            tried.push({ engine: e.id, label: e.label, error: String(error && error.message || error), ...(notLoggedIn(error) ? { auth: true } : {}) });
             if (error && error.timedOut) throw error; // 超时不再换下一个引擎
           }
         }
         if (requestSignal.aborted) throw requestSignal.reason;
+        // 试过的都是「没登录」：不把英文原文甩给用户，说清是哪个工具没登录、怎么办，并给登录 / 安装按钮。
+        if (tried.length && tried.every(t => t.auth)) {
+          const names = [...new Set(tried.map(t => t.label || LABEL[t.engine] || t.engine))].join('、');
+          const caMissing = !detect().some(x => x.id === 'codeagent' && x.available);
+          return { ok: false, needLogin: true, ...(caMissing ? { codeagentMissing: true } : {}),
+            error: `${names} 装了但还没登录，问问 Hub 暂时用不了它。` + (caMissing ? '公司电脑建议装好并登录 CodeAgent（点下方「一键安装 CodeAgent」）' : '点下方「登录 CodeAgent」') + '，或配置部门 API 密钥后点「重试」',
+            warning, tried, ms: now() - t0 };
+        }
         return { ok: false, error: tried.map(t => t.error).join('；') || '没有可用的回答', warning, tried, ms: now() - t0 };
       }, { signal, timeoutMs: totalMs, idleMs });
     } catch (error) {
@@ -372,5 +383,5 @@ function createHelpAskEngine({ dataDir, edition = 'public', company = false, env
   return { state, ask, legacyAsk, detect, _cwd: cwd };
 }
 
-module.exports = { ENGINES, LABEL, RULES, TOTAL_MS, INTERFACE_MS, manualFile, buildPrompt, buildInterfaceMessages, cleanAnswer, childEnv, preferredOrder, readOnlyCapable,
+module.exports = { notLoggedIn, ENGINES, LABEL, RULES, TOTAL_MS, INTERFACE_MS, manualFile, buildPrompt, buildInterfaceMessages, cleanAnswer, childEnv, preferredOrder, readOnlyCapable,
   codeAgentArgs, claudeArgs, codexArgs, createHelpAskEngine };

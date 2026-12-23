@@ -208,10 +208,11 @@ async function openSession(id) {
   await settle();
 }
 
-const quick = () => c.eval(`(()=>{const b=document.getElementById('btn-card-width'); if(!b) return null; const r=b.getBoundingClientRect(); return {shown:!b.hidden && r.width>0 && getComputedStyle(b).display!=='none', x:r.left+r.width/2, y:r.top+r.height/2, title:b.title, mode:document.documentElement.dataset.cardWidth||'standard'};})()`);
 const isClean = () => c.eval(`document.documentElement.dataset.cardStyle === 'clean'`);
+const styleUi = { evaluate: e => c.eval(e), clickSel, press: (key, vk) => c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: vk }) };
+const panelPick = async v => { await require('./helpers/toolbar-style').pickToolbarStyle(styleUi, v); await settle(); }; // 宽度按钮 12-22 起收进「样式」面板
 async function pickStyle(s) {
-  await clickSel(`#cp-view-toggle [data-card-style-pick="${s}"]`);
+  await require('./helpers/toolbar-style').pickToolbarStyle(styleUi, s);
   await waitFor(`切到${s}`, async () => (await isClean()) === (s === 'clean'), 5000);
   await sleep(400); await settle();
 }
@@ -240,9 +241,7 @@ async function main() {
     check(m0.card > 700 && m0.card <= 720 && m0.hOverflow <= 0, `清爽默认：阅读栏 ${m0.card}px（默认 720 栏减滚动条，不变），卡片区 ${m0.overlay}px`);
     const e0 = await edges(); result.metrics['edges-default'] = e0;
     check(e0.users >= 2 && e0.btnIn && e0.btnHit && e0.toc && !e0.tocOverlap, `清爽默认：左页边「发送内容」点得到，右页边目录显示且不压正文（${JSON.stringify(e0)}）`);
-    const q0 = await quick();
-    check(q0 && q0.shown, `清爽视图顶栏出现卡片宽度按钮（${q0 && q0.title}）`);
-    await click(q0.x, q0.y); await settle();
+    await panelPick('wide');
     const m1 = await metrics(); result.metrics['clean-wide'] = m1;
     await shot('wide-1440x900');
     check(m1.mode === 'wide' && m1.card > m0.card + 100 && m1.card <= 1200 && m1.hOverflow <= 0, `清爽「宽」：阅读栏 ${m0.card}→${m1.card}px`);
@@ -254,8 +253,7 @@ async function main() {
       await new Promise(r=>setTimeout(r,900)); const t=d.classList.contains('cp-tight'); d.remove(); return t;})()`);
     check(extra, '另一个卡片层（如分屏右侧）放宽后也改用卡片内悬停信息');
     check(e1.btnIn && e1.btnSelf && !e1.tocOverlap, `清爽「宽」：「发送内容」在卡片区内且点得到，目录不压正文（${JSON.stringify(e1)}）`);
-    const q1 = await quick();
-    await click(q1.x, q1.y); await settle();
+    await panelPick('fill');
     const m2 = await metrics(); result.metrics['clean-fill'] = m2;
     await shot('fill-1440x900');
     check(m2.mode === 'fill' && m2.card >= m1.card && m2.card >= m2.overlay - 100 && m2.hOverflow <= 0, `清爽「铺满」：阅读栏 ${m2.card}px，卡片区 ${m2.overlay}px`);
@@ -263,13 +261,13 @@ async function main() {
     const k2 = await clickCompose(); result.metrics['compose-fill'] = k2;
     check(k2.opened && !k2.lost.length, `清爽「铺满」：鼠标移到「发送内容」不消失（掉悬停的步：${k2.lost.join(',') || '无'}），点开发送内容面板`);
     check(e2.btnIn && e2.btnSelf && !e2.tocOverlap, `清爽「铺满」：「发送内容」在卡片区内且点得到，目录不压正文（${JSON.stringify(e2)}）`);
-    await click(q1.x, q1.y); await settle();
+    await panelPick('standard');
     const m3 = await metrics();
     check(m3.mode === 'standard' && m3.card === m0.card && m3.cardLeft === m0.cardLeft, '再点回到标准：阅读栏宽度、位置与默认一致');
     check(await c.eval(`document.querySelector('#card-width-switch [data-card-width="standard"]').getAttribute('aria-pressed')==='true'`), '主题菜单里的分段按钮同步为「标准」');
 
     // 记住选择：选宽，刷新后清爽视图仍是宽
-    await click(q1.x, q1.y); await settle();
+    await panelPick('wide');
     await c.send('Page.reload'); await sleep(600); await c.close();
     c = await connectFirstPage(hub, t => t.type === 'page' && /index\.html/i.test(t.url || ''));
     await viewport(1440, 900);
@@ -286,7 +284,7 @@ async function main() {
     await pickStyle('classic');
     const cw = await metrics();
     check(cw.mode === 'wide' && cw.card > classic0.card, `经典视图也是宽（${classic0.card}→${cw.card}px）`);
-    const qc = await quick(); await click(qc.x, qc.y); await settle(); await click(qc.x, qc.y); await settle();
+    await panelPick('standard');
     const cs = await metrics();
     check(cs.mode === 'standard' && cs.card === classic0.card && cs.cardLeft === classic0.cardLeft, `经典切回标准：卡片 ${cs.card}px，与改前默认一致`);
     await pickStyle('clean');

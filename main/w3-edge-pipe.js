@@ -46,12 +46,12 @@ function pipeConnection(proc, { sendMs = 15000, onEvent = null } = {}) {
       try { proc.stdio[3].write(JSON.stringify(sessionId ? { id: n, method, params, sessionId } : { id: n, method, params }) + '\0'); } catch { clearTimeout(t); pending.delete(n); resolve({ closed: true }); }
     });
   }
-  return { send, on: fn => listeners.add(fn), off: fn => listeners.delete(fn), get closed() { return closed; }, close() { /* 管道随进程结束 */ } };
+  return { send, on: fn => listeners.add(fn), off: fn => listeners.delete(fn), get closed() { return closed; }, close: finish };
 }
 
 async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, windowSize = '520,760', purpose = 'w3 登录', owner = '', env = process.env, logger = console,
-  startWaitMs = 45000, maxLifeMs = 15 * 60000, gracefulMs = 8000, extraArgs = [], signal = null, slotWaitMs, slotPriority = false,
-  lifecycle = null, spawnFn = spawn, edgePath = '', holds = null, findByDir = null, killTree = null, isAlive = null } = {}) {
+  startWaitMs = 45000, maxLifeMs = 15 * 60000, gracefulMs = 8000, extraArgs = [], signal = null, slotWaitMs, slotPriority = false, lockHeld = null, onWait = null, yieldAfterMs,
+  lifecycle = null, spawnFn = spawn, edgePath = '', holds = null, findByDir = null, isAlive = null } = {}) {
   const eh = require('./edge-headless');
   const cl = require('../core/child-lifecycle');
   const life = lifecycle || cl.getChildLifecycle();
@@ -59,17 +59,29 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
   if (!edge) throw new Error('本机没有找到 Edge');
   const browserHolds = holds || (dir => require('../core/w3-login/profile-lock').defaultBrowserHolds(dir));
   const findLeft = findByDir || (process.platform === 'win32' ? eh.findByUserDataDir : async () => []);
-  const release = await life.acquire('edge', { purpose, signal, waitMs: slotWaitMs, memWaitMs: 0, priority: !!slotPriority });
+  const release = await life.acquire('edge', { purpose, owner, onWait, yieldAfterMs, maxLifeMs: startWaitMs + 30000, signal, waitMs: slotWaitMs, memWaitMs: 0, priority: !!slotPriority });
   let proc = null, regId = '', pid = 0, released = false, conn = null;
-  let resolveClosed, retryTimer, closeJob;
+  let resolveClosed, retryTimer, closeJob, auxiliary = '', launchedAt, exitedAt, retryMs = 5000;
+  let checkedChildren = false, requestedClose = false;
+  const requestClose = () => {
+    if (!conn || conn.closed) return;
+    requestedClose = true;
+    return conn.send('Browser.close', {}, Math.min(3000, gracefulMs));
+  };
+  const requestBeforeForce = () => requestedClose ? undefined : requestClose();
   const whenClosed = new Promise(resolve => { resolveClosed = resolve; });
+  let startupTimer, profileFree, scanExpired = false, cancelStartup;
+  const cancelled = new Promise(resolve => {
+    cancelStartup = () => { conn?.close(); resolve(); };
+  });
   const releaseOnce = () => {
     if (released) return;
     released = true;
     clearTimeout(retryTimer);
-    try { release(); } finally { resolveClosed(); }
+    clearTimeout(startupTimer);
+    try { release(); } finally { resolveClosed(); profileFree?.(); }
   };
-  const launcherAlive = () => !!(proc?.pid && proc.exitCode === null && proc.signalCode == null && !proc.spawnError);
+  const launcherAlive = () => !!(proc?.pid && (!isAlive || isAlive(proc.pid)) && proc.exitCode === null && proc.signalCode == null && !proc.spawnError);
   const alive = () => pid && pid !== proc?.pid ? (isAlive || cl.pidAlive)(pid) : launcherAlive();
   const checkAbort = () => { if (signal?.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORT_ERR' }); };
   try {
@@ -81,17 +93,28 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
     const args = ['--remote-debugging-pipe', `--user-data-dir=${userDataDir}`, '--no-first-run', '--no-default-browser-check',
       '--disable-extensions', '--disable-background-mode', ...extraArgs, ...mode];
     try {
+      if (lockHeld && !lockHeld()) throw Object.assign(new Error('登录资料已由其他窗口接管'), { code: 'W3_PROFILE_BUSY' });
+      launchedAt = Date.now();
       proc = spawnFn(edge, args, { windowsHide: !visible, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
     } catch (se) { // 同步报错（如 EFTYPE）与异步报错同一套日志码
+      if (se.code === 'W3_PROFILE_BUSY') throw se;
       const code = require('../core/browser-elevation').isElevationError(se) ? 'W3_EDGE_COMPAT' : `W3_EDGE_SPAWN_${String(se.code || se.errno || 'ERR').replace(/[^\w-]/g, '')}`;
       throw Object.assign(new Error(`Edge 启动失败（${se.code || se.message}）`), { code });
     }
     proc.on('error', e => { proc.spawnError = e; });
-    if (proc.pid) regId = life.register({ pid: proc.pid, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs });
+    if (proc.pid) regId = life.register({ pid: proc.pid, child: proc, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs, startedAt: launchedAt });
     // 启动进程自己退出就立刻注销它那一条：之后这个进程号被复用也不会按它去结束（与 edge-headless 同做法，复审 agy V2-P0-1）。
     const launcherReg = regId;
-    proc.once('exit', () => { if (launcherReg && regId === launcherReg && (!pid || pid === proc.pid)) { try { life.unregister(launcherReg, '进程已退出'); } catch { /* 已注销 */ } regId = ''; } });
+    release.launching?.(regId);
+    proc.once('exit', () => {
+      exitedAt = Date.now();
+      if (launcherReg) life.unregister(launcherReg, '进程已退出');
+      if (regId === launcherReg) regId = '';
+    });
     conn = pipeConnection(proc);
+    // 取消时立即唤醒正在等首次应答的调用，避免登录队列的取消期限先释放资料锁。
+    signal?.addEventListener('abort', cancelStartup, { once: true });
+    if (signal?.aborted) cancelStartup();
     // 等浏览器经管道应答。应答前断开由调用方记录为一次管道启动失败。
     const until = Date.now() + startWaitMs;
     let ver = null;
@@ -99,7 +122,7 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
       checkAbort();
       ver = await conn.send('Browser.getVersion', {}, 3000);
       if (ver?.result) break;
-      if (proc.spawnError) break;
+      if (proc.spawnError || conn.closed) break;
       await delay(200);
     }
     checkAbort();
@@ -113,56 +136,97 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
       throw Object.assign(new Error(conn.closed ? 'Edge 管道调试通道在启动时断开' : 'Edge 没有启动'), { code: conn.closed ? 'W3_PIPE_UNSUPPORTED' : 'W3_EDGE_START_TIMEOUT' });
     }
     const info = await conn.send('SystemInfo.getProcessInfo', {}, 5000);
+    checkAbort();
     const b = (info?.result?.processInfo || []).find(p => p.type === 'browser');
     pid = Number.isInteger(b?.id) && b.id > 0 ? b.id : proc.pid;
     if (pid !== proc.pid) {
-      if (regId) life.unregister(regId, '改认浏览器进程');
-      regId = life.register({ pid, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs });
+      if (regId && launcherAlive() && release.hold) {
+        auxiliary = regId;
+        release.hold(auxiliary);
+      } else if (regId) life.unregister(regId, '改认浏览器进程');
+      regId = life.register({ pid, kind: 'edge', purpose, owner, userDataDir: '', maxLifeMs, startedAt: launchedAt, requestClose: requestBeforeForce });
     }
+    if (release.track && !release.track(regId, () => {
+      regId = '';
+      if (!browserHolds(userDataDir) && !(pid !== proc.pid && launcherAlive())) releaseOnce();
+      else { void close(); return false; }
+    })) throw Object.assign(new Error('浏览器进程已退出'), { code: 'W3_PIPE_UNSUPPORTED' });
   } catch (e) {
     if (proc?.pid) {
-      await forceClose();
+      release.pending?.();
+      if (!pid) {
+        // 主动收尾只关自己的句柄。若启动器已自行退出，须先辨认是否有接手者。
+        if (regId && launcherAlive()) {
+          release.hold?.(regId);
+          proc.once('exit', () => release.unverifiedScan?.(scanExpired));
+        }
+        startupTimer = setTimeout(() => {
+          scanExpired = true;
+          release.unverifiedScan?.(true);
+          // 等待有明确终态。仅在后续扫描确认空闲时通知资料锁持有者。
+          resolveClosed({ closed: false, onProfileFree(fn) { if (released) fn(); else profileFree = fn; } });
+        }, cl.UNVERIFIED_EDGE_WAIT_MS);
+        startupTimer.unref?.();
+        // 残留扫描期间也可能点取消。马上把关闭通知交给登录中心，后台扫描照常继续。
+        await Promise.race([forceClose(e), whenClosed, cancelled]);
+      } else await forceClose(e);
       if (!released) e.edgeClosed = whenClosed;
     } else releaseOnce();
     throw e;
+  } finally {
+    signal?.removeEventListener('abort', cancelStartup);
   }
 
-  // 强杀：按登记的进程树结束；结束失败不交还 edge 名额（复审 agy V2-P0-1：还活着的 Edge 不能让出名额给下一个）。
-  // 之后按命令行含本资料目录再扫一遍（启动进程早退、浏览器交给别的进程时，按进程号的回收落不到它身上）。
-  async function forceClose() {
+  // 名额由登记层负责。启动失败的等待超时后仍要退避复查，直到资料确实不被占用。
+  async function forceClose(startError) {
     if (regId) {
       const id = regId;
       try { if (await (life.reclaimAsync ? life.reclaimAsync(id, '用完已关') : life.reclaim(id, '用完已关'))) regId = ''; } catch { /* 保留登记供重试 */ }
-    } else if (launcherAlive()) { try { proc.kill(); } catch { /* 可能已退 */ } }
-    const empty = await sweepLeftover();
-    if (empty && !alive() && !launcherAlive() && !browserHolds(userDataDir)) {
+    }
+    if (auxiliary && !regId) await life.reclaimAsync(auxiliary, '启动器收尾');
+    if (released) return true;
+    const empty = await sweepLeftover(startError);
+    if (empty && !release.hasHolds?.() && !alive() && !launcherAlive() && !browserHolds(userDataDir)) {
       if (regId) life.unregister(regId, '已结束');
       regId = '';
       releaseOnce();
       return true;
     }
+    if (released) return true;
     if (!retryTimer) {
-      retryTimer = setTimeout(() => { retryTimer = null; void close(); }, 5000);
+      retryTimer = setTimeout(() => { retryTimer = null; void close(); }, retryMs);
+      retryMs = Math.min(300000, retryMs * 3);
       retryTimer.unref?.();
     }
     return false;
   }
-  async function sweepLeftover() {
+  async function sweepLeftover(startError) {
     try {
-      const left = await findLeft(userDataDir);
-      if (!left) return false;
-      if (!left.length) return true;
-      const pids = new Set(left.map(x => x.pid));
-      const roots = left.filter(x => !pids.has(x.ppid)).map(x => x.pid);
-      await Promise.all(roots.map(p => (killTree || cl.defaultKillTree)(p)));
+      const rows = await findLeft(userDataDir);
+      if (rows == null) { checkedChildren = true; return false; }
+      if (!rows.length || pid || checkedChildren || scanExpired || !exitedAt) return rows.length === 0;
+      checkedChildren = true;
+      // 持久目录不能单独证明归属。只认启动器存活期间创建的直接子进程，回收时再按登记时间核验。
+      const own = rows.filter(p => p.ppid === proc.pid && p.pid !== proc.pid &&
+        Number.isSafeInteger(p.processStart) && p.processStart >= launchedAt && p.processStart <= exitedAt);
+      if (!own.length) return false;
+      if (startError?.code === 'W3_PIPE_UNSUPPORTED' && own.some(p => !p.helper)) startError.pipeHandoff = true;
+      // 先登记全部接手者，不能在第一次查询超时时漏算后面的进程。
+      const ids = own.map(({ pid, processStart }) => {
+        const id = life.register({ pid, processStart, startedAt: processStart, kind: 'edge', purpose, owner, maxLifeMs, requestClose: requestBeforeForce });
+        release.hold?.(id);
+        return id;
+      });
+      for (const id of ids) await life.reclaimAsync(id, '启动交接失败');
       return (await findLeft(userDataDir))?.length === 0;
-    } catch { return false; }
+    } catch { logger.warn?.('[w3-login] 未能核实 Edge 是否退出，稍后复查资料占用'); return false; }
   }
   // 正常关：Browser.close → 等资料里 Edge 的 lockfile 释放、浏览器进程退出 → 超时再强杀。返回是否正常退出。
   async function closeBrowser() {
     if (released) return true;
+    if (!pid) return forceClose();
     const until = Date.now() + gracefulMs;
-    if (conn && !conn.closed) await conn.send('Browser.close', {}, Math.min(3000, gracefulMs));
+    await requestClose();
     while (Date.now() < until && (alive() || launcherAlive() || browserHolds(userDataDir))) {
       await delay(250);
     }
@@ -177,10 +241,11 @@ async function launchPipeEdge({ userDataDir, visible = false, appWindow = true, 
     return false;
   }
   function close() {
+    release.closing?.();
     if (!closeJob) closeJob = closeBrowser().finally(() => { closeJob = null; });
     return closeJob;
   }
-  return { conn, close, whenClosed, get cleanupPending() { return !released; }, get pid() { return pid; }, get closed() { return released || conn.closed || !alive(); }, mode: 'pipe' };
+  return { conn, close, whenClosed, extend: release.extend, get cleanupPending() { return !released; }, get pid() { return pid; }, get closed() { return released || conn.closed || !alive(); }, mode: 'pipe' };
 }
 
 module.exports = { launchPipeEdge, pipeConnection };

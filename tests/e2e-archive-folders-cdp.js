@@ -97,14 +97,14 @@ async function main() {
     await cdp.eval(`window.hubWorkspaces?.close?.('review')`).catch(() => {});
     await sleep(500);
   }
-  // 浮层上单击选中结果，焦点仍在搜索框，按 Enter 打开。
+  // 归档默认是整页（12-21 起）：单击进阅读页，再点里面的「继续会话」恢复。
   async function restoreFromArchive(title) {
     await openArchive();
     const index = await cdp.eval(`[...document.querySelectorAll('#search-results .session-search-result')].find(r => r.querySelector('.session-search-palette-title, .session-search-result-title')?.textContent === ${JSON.stringify(title)})?.dataset.resultIndex`);
     assert.ok(index !== undefined, '归档页里能找到 ' + title);
     await click(`#search-results [data-result-index="${index}"]`);
-    await until(`document.querySelector('#search-results [data-result-index="${index}"]')?.classList.contains('active')`, 'archive result selected');
-    for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await until(`(document.querySelector('[data-search-action="open"]')?.getBoundingClientRect().width || 0) > 0`, 'reader open button');
+    await click('[data-search-action="open"]');
   }
   try {
     await launch('archive-folders-1');

@@ -248,6 +248,7 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
   let w3Method = '';
   try { w3Method = require('./w3-login/method-stats').feedbackSummary({ dataDir, now, fsModule }); } catch { w3Method = ''; }
   // w3 登录兜底链最近一次每一步怎么了（只拼白名单枚举，core/w3-login/chain-diag.js）。
+  const w3Recovery = require('./w3-login/recovery').feedbackSummary({ dataDir, fsModule });
   let w3Chain = '';
   try { w3Chain = require('./w3-login/chain-diag').feedbackSummary({ dataDir, now, fsModule }); } catch { w3Chain = ''; }
   // 最近 24 小时对话结果（只有固定词和次数，core/turn-outcome.js）。
@@ -262,6 +263,7 @@ function slimFeedback({ info = {}, description = '', contact = '', logsDir, data
     upd ? `- 上次一键更新：${upd}` : '',
     webLogin ? `- 网页登录体检：${webLogin.slice(0, 400)}` : '',
     w3Method ? `- w3 登录方式：${w3Method}` : '',
+    w3Recovery ? `- w3 自动恢复：${w3Recovery}` : '',
     w3Chain ? `- w3 登录过程：${w3Chain.slice(0, 300)}` : '',
   ].filter(Boolean);
   if (info.mcpDiagnostics) items.push({ name: '本会话 MCP 诊断', detail: String(info.mcpDiagnostics) });

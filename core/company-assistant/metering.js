@@ -174,7 +174,7 @@ class TaskMetering {
           startedAt: job.meterStart || endedAt, endedAt, result, model: a.model || b?.model || null,
           contextBefore: b?.context || null, contextAfter: a.context, tokens: tokens.value,
           creditBefore: b?.credit || null, creditAfter: a.credit, creditDelta: credit.value,
-          compacted, reasons: { tokens: tokens.reason, credit: credit.reason,
+          compacted, ...(job.quickUsage ? { quickTokens: job.quickUsage } : {}), reasons: { tokens: tokens.reason, credit: credit.reason,
             contextBefore: b?.context ? null : 'stats-unavailable', contextAfter: a.context ? null : 'stats-unavailable',
             model: a.model || b?.model ? null : 'model-unavailable', compacted: compacted == null ? 'compression-unavailable' : null } };
         await fs.promises.mkdir(this.dir, { recursive: true });

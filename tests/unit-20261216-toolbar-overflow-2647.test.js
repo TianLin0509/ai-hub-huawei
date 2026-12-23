@@ -24,8 +24,8 @@ function fakeBar(avail, widths) {
 }
 
 test('priority: lowest first, the core controls are never collapsed', () => {
-  assert.deepStrictEqual(PRIORITY, ['.session-turn-speed', '#btn-card-width', '#cp-view-toggle', '#session-layout-buttons', '#btn-session-immersive']);
-  for (const core of ['#unisearch-bar', '#w3-login-pill', '#toolbar-more-wrap', '#toolbar-crumb']) assert.ok(!PRIORITY.includes(core));
+  assert.deepStrictEqual(PRIORITY, ['.session-turn-speed']); // 其余四组 2026-12-22 起在「样式」面板里
+  for (const core of ['#unisearch-bar', '#w3-login-pill', '#toolbar-more-wrap', '#toolbar-crumb', '#btn-toolbar-style', '#btn-exit-split']) assert.ok(!PRIORITY.includes(core));
 });
 
 test('wide enough: nothing collapsed and no ⋯ (same as before)', () => {
@@ -64,7 +64,8 @@ test('menu label: same wording as the button (aria-label, text, then title; hint
 test('wiring: observers only (no polling), CSS shows ⋯ only while overflowing, legacy session-view rule kept', () => {
   const src = read('renderer/toolbar-overflow.js');
   assert.match(src, /new window\.ResizeObserver/);
-  assert.doesNotMatch(src, /setInterval|setTimeout/);
+  // 唯一的定时器是量过之后的一次性放行（窗口没显示、没有下一帧时补量最后一次），不自己续期，不是轮询。
+  assert.doesNotMatch(src, /setInterval/); assert.equal(src.match(/setTimeout/g).length, 1);
   assert.match(src, /row\.addEventListener\('click', \(\) => src\.click\(\)\)/, 'menu row triggers the original control');
   assert.match(read('renderer/renderer.js'), /require\('\.\/toolbar-overflow'\)\.initToolbarOverflow\(\{ document, window \}\)/);
   const css = read('renderer/styles/session-titlebar.css');

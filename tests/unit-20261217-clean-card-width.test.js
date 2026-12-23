@@ -11,7 +11,7 @@ const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'styles', 'cl
 test('清爽视图不再把卡片宽度按钮藏掉', () => {
   const hideRule = css.split('\n').filter(l => /display:\s*none\s*!important/.test(l) && l.includes('#btn-card-width') && !l.includes('[hidden]'));
   assert.deepEqual(hideRule, [], '清爽视图里不应有无条件藏 #btn-card-width 的规则');
-  const groupHide = css.match(/#app-toolbar #toolbar-crumb,[\s\S]*?\{ display: none !important; \}/);
+  const groupHide = css.match(/#app-toolbar #toolbar-crumb\[data-mode="view"\],[\s\S]*?\{ display: none !important; \}/);
   assert.ok(groupHide && !groupHide[0].includes('#btn-card-width'));
 });
 

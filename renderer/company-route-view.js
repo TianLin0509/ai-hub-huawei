@@ -50,22 +50,22 @@ function routeInfo(session) {
     return { route: 'proxy', model, alias: '', source: label, gateway: true, gatewayId: session.companyGatewayId || 'default', waiting: !!wait, waited,
       chip: [shortModel(model), queue ? '排队' : ''].filter(Boolean).join(' · '),
       text: [model, label, queue].filter(Boolean).join(' · '),
-      title: `${label} ${model}（用你保存的 API key，不走 CodeAgent 账号）${queue ? '。' + queue + '：这个网关首字通常要 10–30 秒，之后会逐字出来；150 秒还没开始会自动重试一次。' : ''}` };
+      who: label, queue, title: `${label} ${model}（用你保存的 API key，不走 CodeAgent 账号）${queue ? '。' + queue + '：这个网关首字通常要 10–30 秒，之后会逐字出来；150 秒还没开始会自动重试一次。' : ''}` };
   }
   if (session.companyRoute === 'proxy') {
     const pinned = !shared && session.companyProxyAccount ? (session.companyProxyLabel || (session.companyProxyAccount === 'personal' ? '个人' : '')) : '';
     const alias = pinned || sessionAccounts[tagOf(session.id)] || '';
     if (shared) return { route: 'proxy', model, alias, source: '共享号池', chip: [shortModel(model), '共享'].filter(Boolean).join(' · '),
-      text: [model, '共享号池', alias].filter(Boolean).join(' · '), title: '经团队共享主机，账号由主机自动分配；额度与连接状态见右侧栏。' };
+      text: [model, '共享号池', alias].filter(Boolean).join(' · '), who: ['共享号池', alias].filter(Boolean).join(' · '), title: '经团队共享主机，账号由主机自动分配；额度与连接状态见右侧栏。' };
     return { route: 'proxy', model, alias, source: '公司模型', ...(session.companyProxyAccount && !shared ? { pinned: true } : {}),
       chip: [shortModel(model), alias].filter(Boolean).join(' · '),
-      text: [model, '公司模型', alias ? aliasWords(alias) : ''].filter(Boolean).join(' · '),
+      text: [model, '公司模型', alias ? aliasWords(alias) : ''].filter(Boolean).join(' · '), who: alias ? aliasWords(alias) : '公司模型',
       title: `公司模型 ${model}${alias ? ` · ${alias === '个人' ? '你的个人 CodeAgent 账号' : '号池 ' + alias}` : ' · 第一次回答后显示用的是哪个号'}${pinned ? '（启动时选定，整段会话固定用它）' : ''}` };
   }
   const source = session.companyRoute === 'api' ? (session.cliApiProfileLabel || '自有接口') : 'CLI 默认';
   return { route: session.companyRoute, model, alias: '', source,
     chip: session.companyRoute === 'api' ? source : '',
-    text: [model, source].filter(Boolean).join(' · '),
+    text: [model, source].filter(Boolean).join(' · '), who: source,
     title: session.companyRoute === 'api' ? `${source}${model ? ' ' + model : ''}（不走公司模型）` : 'CLI 默认：用这台电脑上 CLI 自己的配置（不走公司模型）' };
 }
 

@@ -75,10 +75,10 @@
 .w3-foot { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: var(--hw-text-3, rgba(24,36,49,.64)); font-size: 11px; }
 .w3-lock { font-size: 11px; }
 
-/* Narrow windows: keep the pill to dot + "w3" so it never collides with the centered title. */
+/* 窄窗口：公司版顶栏照定稿图写全「w3 已登录」，只省小箭头，位置由搜索框先让（toolbar-overflow.js）；旧顶栏标题居中，仍只留圆点和 w3。 */
 @media (max-width: 1360px) {
-  .w3-pill .w3-pill-text, .w3-pill .w3-pill-car { display: none; }
-  .w3-pill::after { content: attr(data-short); }
+  .w3-pill .w3-pill-car, :root:not([data-hw-shell]) .w3-pill .w3-pill-text { display: none; }
+  :root:not([data-hw-shell]) .w3-pill::after { content: attr(data-short); }
 }
 /* Terminal card under the pill: success auto-hides, failure stays until closed. */
 .w3-card {

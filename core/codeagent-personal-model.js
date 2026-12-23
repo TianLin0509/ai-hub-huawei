@@ -159,6 +159,8 @@ function setPersonalModel({ dataDir, personalDir, model = '', restore = false, f
     else throw fail('unverified', `个人账号的权限清单不权威（没经过探测，也不是 CodeAgent 自己的账号清单），也没有个人账号实际用 ${target} 作答过的记录，没改；请在公司 Hub 点「获取模型权限」，或者用 --force-unverified 强制写入`);
   }
   if (target === before) {
+    // 后台终端开着时用户主动设了默认：把后台写回的原值改成这次选的，关后台时不被改回（core/codeagent-terminal-model-restore.js adopt）
+    if (dataDir) { try { require('./codeagent-terminal-model-restore').adopt({ dataDir, configDir: personalDir, model: target, fsModule }); } catch { /* 只影响关后台时的写回 */ } }
     const cleanup = !restore ? cleanStaleCompanionSettings({ dataDir, personalDir, allowed, authoritative: list.authoritative, now, fsModule })
       : { cleanedLocal: 0, cleanedWorkspaces: 0, cleanedTotal: 0, cleanupErrors: [] };
     return { ok: true, changed: false, before: before ?? '', after: target ?? '', backup: null, verified: true, verifiedBy, allowed, restoredFrom, ...cleanup };
@@ -193,6 +195,8 @@ function setPersonalModel({ dataDir, personalDir, model = '', restore = false, f
     return { ok: false, changed: false, before: before ?? '', after: before ?? '', backup, verified: false, verifiedBy, rolledBack, code: 'verify-failed',
       error: `写入后回读核对不一致${rolledBack ? '，已从备份还原' : '，从备份还原也失败了，请在公司电脑上检查'}`, detail: why, allowed, restoredFrom };
   }
+  // 后台终端开着时用户主动设了默认：把后台写回的原值改成这次选的，关后台时不被改回（core/codeagent-terminal-model-restore.js adopt）
+  if (dataDir) { try { require('./codeagent-terminal-model-restore').adopt({ dataDir, configDir: personalDir, model: target, fsModule }); } catch { /* 只影响关后台时的写回 */ } }
   // 留痕：codeagent-model.log 记一行写前、写后、来源，直查个人号行据此报「最近一次被改写的来源」
   if (dataDir) { try { require('./codeagent-default-model-guard').recordChange(dataDir, { account: '个人', before: before ?? '', after: target ?? '', source, at: Number(now) || Date.now() }); } catch { /* 只影响留痕 */ } }
   // 4. 备份只留最近 10 份（修改的和撤销的分开算，撤销用的那份不会被撤销备份挤掉）

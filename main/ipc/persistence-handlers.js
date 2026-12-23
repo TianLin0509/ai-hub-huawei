@@ -436,7 +436,12 @@ function handlePersistSessions(list, meetingList, deps, { deferStateSave = false
     // 接入方式只在主进程确定（缺 Key 不换线），渲染层漏带时以主进程为准。
     if (authoritative?.deepseekRoute && !session.deepseekRoute) session.deepseekRoute = authoritative.deepseekRoute;
     if (typeof authoritative?.codeagentModelPick === 'boolean') session.codeagentModelPick = authoritative.codeagentModelPick;
-    Object.assign(session, require('../../core/codeagent-model-choice').routeFields(authoritative));
+    const route = require('../../core/codeagent-model-choice').routeFields(authoritative);
+    // CodeAgent 线路以主进程为准：主进程已清空（模型被换掉、线路随旧模型作废，#2998）时，
+    // 界面存档或上次落盘带来的旧线路一并去掉，不让「新模型 + 旧线路」在存档合并里复活（审查 P1）。
+    if (authoritative && require('../../core/ai-kinds').isCodeAgentKind(authoritative.kind) && !Object.keys(route).length) {
+      delete session.codeagentModelProvider; delete session.codeagentModelProviderLabel; delete session.codeagentModelMenuLabel;
+    } else Object.assign(session, route);
     if (authoritative?.codeagentForkSourceSessionId) session.codeagentForkSourceSessionId = authoritative.codeagentForkSourceSessionId;
     if (authoritative?.codeagentPrefixFork) session.codeagentPrefixFork = authoritative.codeagentPrefixFork;
     if (authoritative?.codeagentRouteModel) session.codeagentRouteModel = authoritative.codeagentRouteModel;

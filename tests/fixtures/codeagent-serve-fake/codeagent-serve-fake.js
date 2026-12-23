@@ -42,6 +42,7 @@ if (argv[0] === 'cleanup-child') {
 if (argv[0] !== 'serve') { console.error('only serve'); process.exit(2); }
 const opts = {};
 for (let i = 1; i < argv.length; i += 2) {
+  if (argv[i] === '--settings' && process.env.SERVE_FAKE_ROOM_LOG) continue;
   if (!['--host', '--port', '--token', '--config-dir'].includes(argv[i])) { console.error(`Unknown serve option: ${argv[i]}`); process.exit(2); }
   opts[argv[i].slice(2)] = argv[i + 1];
 }
@@ -99,6 +100,8 @@ server.listen(Number(opts.port), opts.host || '127.0.0.1');
 // <配置目录>/projects/<目录>/<会话号>.jsonl，Hub 重启后能读回（tests/e2e-20261222-brief-fold-codeagent-cdp.js 用）。
 // 斜杠命令验收（tests/e2e-codeagent-lite-slash-cdp.js）另用：命令清单、上下文用量、压缩、消息列表、撤销（形状照公司真机 1.2615.02.05）；
 // SERVE_FAKE_PROMPT_LOG=<文件> 记下每条送进发消息接口的正文（核对斜杠命令没被当普通话发给模型）。
+// SERVE_FAKE_REQUEST_LOG=<文件>：逐行记下建会话（带 model）、读会话（接回）、发消息（带 model）三类请求，核对模型与线路成对（tests/e2e-20261223-codeagent-card-model-pair-cdp.js）。
+// SERVE_FAKE_STRICT_MODEL=1：发消息带的 model 在 SERVE_FAKE_PROVIDERS 清单里对不上（线路不存在或线路里没有这个模型）时回 400「Model not found」，照真机报模型不存在（#2998）。
 function scriptedSessions(opts = {}) {
   const qa = process.env.UPGRADE_REPLAY_DIR && require('../upgrade-replay')(process.env.UPGRADE_REPLAY_DIR);
   const resumed = new Map();
@@ -106,11 +109,27 @@ function scriptedSessions(opts = {}) {
   const sessions = new Map();
   // SERVE_FAKE_STORE=<文件>：会话登记落盘，新起的假 serve 读回（模拟真 serve 按磁盘记录恢复会话，远程重连用）。
   const store = process.env.SERVE_FAKE_STORE;
+  const roomLog = process.env.SERVE_FAKE_ROOM_LOG;
+  if (roomLog) for (const name of fs.readdirSync(path.dirname(roomLog))) {
+    if (!/^ses_main_[a-f0-9]+\.json$/.test(name)) continue;
+    const info = JSON.parse(fs.readFileSync(path.join(path.dirname(roomLog), name),'utf8'));
+    sessions.set(info.id, info);
+  }
   if (store && fs.existsSync(store)) { try { for (const [id, info] of Object.entries(JSON.parse(fs.readFileSync(store, 'utf8')))) sessions.set(id, info); } catch { /* 坏文件当空 */ } }
   const users = new Map();
   const used = new Map();
   const timers = new Map();
   let seq = 0;
+  const logRequest = entry => { if (process.env.SERVE_FAKE_REQUEST_LOG) fs.appendFileSync(process.env.SERVE_FAKE_REQUEST_LOG, JSON.stringify({ at: Date.now(), pid: process.pid, ...entry }) + '\n'); };
+  // 发消息带的 { providerID, modelID } 在清单里有没有：清单读不到时不拦。
+  const modelMissing = model => {
+    if (process.env.SERVE_FAKE_STRICT_MODEL !== '1' || !model || !process.env.SERVE_FAKE_PROVIDERS) return false;
+    let list; try { list = JSON.parse(fs.readFileSync(process.env.SERVE_FAKE_PROVIDERS, 'utf8')).providers; } catch { return false; }
+    if (!Array.isArray(list)) return false;
+    const want = String(model.modelID || model.id || '').toLowerCase();
+    const provider = list.find(p => String(p.id || '').toLowerCase() === String(model.providerID || '').toLowerCase());
+    return !provider || !Object.entries(provider.models || {}).some(([key, m]) => key.toLowerCase() === want || String(m?.id || '').toLowerCase() === want);
+  };
   const emit = (sessionID, type, properties = {}) => {
     const frame = `data: ${JSON.stringify({ type, properties: { sessionID, ...properties } })}\n\n`;
     for (const s of streams) s.write(frame);
@@ -163,6 +182,37 @@ function scriptedSessions(opts = {}) {
       }
     }
     busy(sid);
+    if (process.env.SERVE_FAKE_ROOM_LOG) {
+      const file = process.env.SERVE_FAKE_ROOM_LOG;
+      const key = text.match(/ROOMRATE-(pair|manual|stop|late|restart|quota|uncertain)/)?.[1] || 'unknown';
+      const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+      const prior = lines.find(row => row.sid === sid);
+      let token = prior?.token || false;
+      if (!prior && key === 'pair') {
+        try { fs.writeFileSync(file+'.first','1',{flag:'wx'}); }
+        catch (err) { if (err.code !== 'EEXIST') throw err; token = true; }
+      }
+      fs.appendFileSync(file, JSON.stringify({ sid, key, token, at: Date.now(), generic: text.includes('Hub 续跑') }) + '\n');
+      return later(sid, 500, () => {
+        if (prior) {
+          // 重启后的卡片会按 prompt_async 的 message_id 核实回答归属，和真实 CLI 一样写原生记录。
+          const cwd = sessions.get(sid)?.directory || process.cwd(), asked = users.get(sid).at(-1);
+          const dir = path.join(opts['config-dir'], 'projects', require('../../../core/codeagent-transcript-dirs').projectSlugOf(cwd));
+          fs.mkdirSync(dir, { recursive: true });
+          const row = (type, uuid, at, message) => JSON.stringify({type, uuid, timestamp:new Date(at).toISOString(), sessionId:sid, cwd, message}) + '\n';
+          fs.appendFileSync(path.join(dir, sid + '.jsonl'), row('user', asked.id, asked.at, {role:'user', content:text})
+            + row('assistant', randomUUID(), Date.now(), {id:m, role:'assistant', model:'GLM-5.2-WX-Auto', stop_reason:'end_turn', content:[{type:'text',text:'补发成功'}]}));
+          reply(sid, m, '补发成功');
+        }
+        else {
+          const message = key === 'quota' ? 'API Error: 429 当日额度已用完' : key === 'late' ? '429 Too Many Requests (late)'
+            : token ? 'API Error token 消耗过快' : '429 Too Many Requests';
+          const hint = process.env.SERVE_FAKE_ROOM_SHORT && ['pair','restart','uncertain'].includes(key) ? ' retry-after: 35' : '';
+          emit(sid, 'session.error', { error: { name: 'SessionRequestError', message:message+hint } });
+        }
+        idle(sid);
+      });
+    }
     // 会议预热和整理都带本轮回执。整理提示本身含「不改文件」，须先于改文件用例匹配。
     const receipt = process.env.SERVE_FAKE_MEETING_FILE && text.match(/\[会议回执:[\da-f-]+\]/i)?.[0];
     if (!receipt && text.includes('改文件')) {
@@ -263,6 +313,8 @@ function scriptedSessions(opts = {}) {
           const info = { id, title: body.title || '', model: body.model || { providerID: 'w3', id: 'GLM-5.2-WX-Auto' }, ...(url.searchParams.get('directory') ? { directory: url.searchParams.get('directory') } : {}) };
           sessions.set(id, info);
           if (qa) qa.remember(info);
+          logRequest({ op: 'create', sessionID: id, model: body.model || null });
+          if (roomLog) fs.writeFileSync(path.join(path.dirname(roomLog), id+'.json'), JSON.stringify(info));
           if (store) fs.writeFileSync(store, JSON.stringify(Object.fromEntries(sessions)));
           send(res, 200, info);
         });
@@ -296,6 +348,7 @@ function scriptedSessions(opts = {}) {
       }
       if (qa && !m[2] && req.method === 'GET') {
         const info = qa.lookup(sid);
+        logRequest({ op: 'get', sessionID: sid, found: !!info });
         if (!info) { send(res, 404, { error: 'not found' }); return true; }
         const id = qa.resume(sid, 'serve');
         if (id !== sid) { resumed.set(sid, id); qa.remember({ ...info, id }); }
@@ -303,13 +356,17 @@ function scriptedSessions(opts = {}) {
         send(res, 200, { ...info, id });
         return true;
       }
-      if (!m[2] && req.method === 'GET') { send(res, sessions.has(sid) ? 200 : 404, sessions.get(sid) || { error: 'not found' }); return true; }
+      if (!m[2] && req.method === 'GET') { logRequest({ op: 'get', sessionID: sid, found: sessions.has(sid) }); send(res, sessions.has(sid) ? 200 : 404, sessions.get(sid) || { error: 'not found' }); return true; }
       if (m[2] === '/prompt_async') {
         readBody(req).then(body => {
-          send(res, 202, {});
+          const missing = modelMissing(body.model);
+          logRequest({ op: 'prompt', sessionID: sid, model: body.model || null, rejected: missing });
+          if (missing) return send(res, 400, { error: { name: 'ProviderModelNotFoundError', message: `Model not found: ${body.model.providerID}/${body.model.modelID || body.model.id}` } });
+          const userId = 'msg_u' + (++seq);
+          send(res, 202, process.env.SERVE_FAKE_ROOM_LOG ? {message_id:userId} : {});
           const text = (body.parts || []).filter(x => x.type === 'text').map(x => x.text).join('\n');
           if (process.env.SERVE_FAKE_PROMPT_LOG) fs.appendFileSync(process.env.SERVE_FAKE_PROMPT_LOG, JSON.stringify({ text, thinking: body.thinking_config || null }) + '\n');
-          (users.get(sid) || users.set(sid, []).get(sid)).push({ id: 'msg_u' + (++seq), text, at: Date.now() });
+          (users.get(sid) || users.set(sid, []).get(sid)).push({ id: userId, text, at: Date.now() });
           used.set(sid, (used.get(sid) || 12000) + 3000);
           setImmediate(() => play(sid, text));
         });

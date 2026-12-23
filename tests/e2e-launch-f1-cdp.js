@@ -102,7 +102,7 @@ async function main() {
     await openCenter();
     // 1. 布局：F1 已挂上，新用户无快速条，初始指令为空（不替用户预填、不自动发送，审查 P1-1），1440×900 不滚动。
     check('F1 布局已启用', await ev(`document.getElementById('new-session-menu').classList.contains('lc-f1') && !!document.getElementById('lc-f1-left') && !!document.getElementById('lc-f1-right')`));
-    check('新用户不显示快速条', await ev(`document.getElementById('lc-f1-quick').hidden`));
+    check('启动窗口里没有快速条（2026-12-22 搬到会话栏图标）', await ev(`!document.getElementById('lc-f1-quick')`));
     check('新用户初始指令为空', (await ev(`document.getElementById('lc-f1-prompt').value`)) === '');
     check('「管理 Token ›」常驻在标题栏', await ev(`(()=>{const t=document.getElementById('lc-f1-token');return !!t&&!t.closest('.lc-f1-pop')&&t.getBoundingClientRect().width>0})()`));
     check('1440×900 一屏不滚动（浅色）', await ev(noScroll));
@@ -215,9 +215,7 @@ async function main() {
 
     // 6. 重开：快速条显示上次配置，悬停看完整配置；最近配置一条。
     await openCenter();
-    check('快速条出现', await ev(`!document.getElementById('lc-f1-quick').hidden`));
-    check('快速条写明上次配置', /Claude Code/.test(await ev(`document.getElementById('lc-f1-quick-desc').textContent`)));
-    check('悬停完整配置含工作目录', /工作目录/.test(await ev(`document.getElementById('lc-f1-quick-desc').title`)));
+    check('会话栏图标知道上次配置', !!(await ev(`window.LaunchF1.lastFor('claude')`)));
     check('最近配置一条', (await ev(`document.querySelectorAll('[data-f1-recent]').length`)) === 1);
     check('老用户初始指令留空', (await ev(`document.getElementById('lc-f1-prompt').value`)) === '');
     await ev(`(()=>{const p=document.getElementById('lc-f1-prompt');p.value='LEAKED_OLD_PROMPT';return 1})()`);
@@ -259,7 +257,7 @@ async function main() {
     await click('#lc-f1-reset');
     await until(`window.WorkspaceController.launchSnapshot().mcpProfile==='lean' && window.WorkspaceController.launchSnapshot().permission==='acceptEdits'`, 'reset to saved default');
     check('设为默认重启后保留', true);
-    check('重启后快速条仍在', await ev(`!document.getElementById('lc-f1-quick').hidden`));
+    check('重启后仍记得上次配置', !!(await ev(`window.LaunchF1.lastFor('claude')`)));
 
     // 9. 关掉启动中心后 Ctrl+Shift+N：按上次配置直接建；连按两次只建一个。
     await ev(`window.LaunchCenter.close();1`);

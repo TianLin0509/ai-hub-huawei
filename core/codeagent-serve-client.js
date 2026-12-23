@@ -647,7 +647,9 @@ class CodeAgentServeClient extends EventEmitter {
         catch (error) { console.warn('[codeagent-serve] 恢复前准备会话记录失败：' + (error?.code || error?.message)); }
       }
       this.resumeRead = this.call('GET', `/api/v2/session/${encodeURIComponent(this.resumeId)}${this.query}`).catch(() => null);
-    } else if (this.prefetchProvider && this.model && !this.provider && !this.providerRead) {
+    } else if (this.model && !this.providerRead && (this.prefetchProvider && !this.provider
+      // 线路已定、普通 id：新建会话要核线路（_checkRoute），清单在连接阶段就先读，和事件流握手重叠，不拖首条消息。
+      || this.provider && /^[A-Za-z0-9][A-Za-z0-9._-]{0,163}$/.test(this.model))) {
       this.providerRead = this.call('GET', '/api/v2/config/providers').catch(() => null);
     }
     await this._subscribe();
@@ -945,10 +947,13 @@ class CodeAgentServeClient extends EventEmitter {
     return { sessionId: res.json.id, configOptions: this.extraConfigOptions || [], models: null, modes: null };
   }
   // 模型 id 在多个供应商下可能重名：优先用调用方给的供应商，否则取 serve 模型清单里第一个可用的。
-  async _resolveProvider() {
+  // checkRoute：新建会话时线路已定也核一次清单（#2998）；接回已有会话不核——会话里已存着模型，
+  // 且接回按设计不额外查清单（tests/unit-rsi-ca.test.js「关闭思考开关时恢复不额外查询」），旧线路由档案侧清空兜住。
+  async _resolveProvider({ checkRoute = true } = {}) {
     // 已定线路、名字又是普通 id 写法：照旧直接用。已定线路但名字像显示名（带括号、空格等）：在这条线路里按清单认成 id，
     // 认不出就保持原样（与以前一致，由 serve 自己判）。
-    if (!this.model || this.provider && /^[A-Za-z0-9][A-Za-z0-9._-]{0,163}$/.test(this.model)) return;
+    if (!this.model) return;
+    if (this.provider && /^[A-Za-z0-9][A-Za-z0-9._-]{0,163}$/.test(this.model)) return checkRoute ? this._checkRoute() : undefined;
     const route = this.provider;
     const read = this.providerRead;
     this.providerRead = null;
@@ -966,6 +971,35 @@ class CodeAgentServeClient extends EventEmitter {
     if (!hit) hit = find(await this.call('GET', '/api/v2/config/providers'));
     if (!hit && this.prefetchProvider && !route) throw new Error('CodeAgent 暂时无法确认选定模型，请刷新模型列表后重试。');
     if (hit) { this.model = hit.id; this.provider = String(hit.provider).split('/')[0]; }
+  }
+  // 线路已定、模型是普通 id：按清单核一次两者配不配套（#2998：档案里留着 rams 线路配 glm-5.3，serve 报模型不存在）。
+  // 这条线路里有这个模型：照旧；这条线路没有、别的线路有：改用那条线路；清单读不到或哪条线路都没有：照旧交给 serve 判，不拦。
+  async _checkRoute(budgetMs = 2000) {
+    const read = this.providerRead;
+    this.providerRead = null;
+    const list = async res => {
+      if (!res || res.status < 200 || res.status >= 300 || !res.json) return null;
+      try { return require('./codeagent-serve').parseProviders(res.json); } catch { return null; }
+    };
+    // 核对最多等 2 秒（总负责人 12-23）：清单慢或卡住就照原线路走，不让新建会话多等（以前这条路不查）。
+    const deadline = Date.now() + budgetMs;
+    const within = p => Promise.race([Promise.resolve(p).catch(() => null),
+      new Promise(resolve => { const t = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())); t.unref?.(); })]);
+    let parsed = read && await list(await within(read));
+    if (!parsed && Date.now() < deadline) parsed = await list(await within(this.call('GET', '/api/v2/config/providers', undefined, budgetMs)));
+    const models = parsed?.models;
+    if (!models || !models.length) return;
+    const key = value => String(value || '').toLowerCase();
+    const route = key(this.provider);
+    // 原线路这次只是不可用（清单里列在 skipped）：照旧用它，交给 serve 照实报，不悄悄换到别家线路（与 switchModel 同一口径，审查 P1）。
+    if ((parsed.skipped || []).some(s => key(s.id).split('/')[0] === route)) return;
+    const same = models.filter(m => key(m.id) === key(this.model));
+    if (!same.length || same.some(m => key(m.provider).split('/')[0] === route)) return;
+    const from = this.provider;
+    this.model = same[0].id;
+    this.provider = String(same[0].provider).split('/')[0];
+    this.emit('diagnostic', `线路 ${from} 里没有模型 ${this.model}，已改用有它的线路 ${this.provider}`);
+    this.emit('route-corrected', { from, model: this.model, provider: this.provider });
   }
   // Lite 会话中途换模型：直接按 serve 自己的模型清单（/api/v2/config/providers）认名字，不读终端菜单。
   // 名字写法不同（显示名、大小写、线路前缀、同版本相近名）走统一对照 core/model-name-match.js；
@@ -1033,7 +1067,7 @@ class CodeAgentServeClient extends EventEmitter {
     if (!this.model && res.json?.model?.id) { this.model = res.json.model.id; this.provider = res.json.model.providerID || this.provider; }
     // 接回已有会话时也按清单把显示名认成 id、补上线路（与新建会话 _create 一致；普通 id 且已有线路时直接返回，不多查）（审查 P1）。
     // 认不出不在这里报错：启动时 configure 会按「显示名认不出线路」明说。
-    else if (this.model) { try { await this._resolveProvider(); } catch { /* 交给 configure */ } }
+    else if (this.model) { try { await this._resolveProvider({ checkRoute: false }); } catch { /* 交给 configure */ } }
     if (this.closed) throw new Error('CodeAgent serve 连接已关闭');
     // 后台报的编号和请求的不同：能证明是同一段对话的接续就改绑新号（之后的事件、预读、记录都按新号），证明不了照旧用请求的号并记下，
     // 由卡片原处提示「卡片没跟上后台」（judgeLoadedIdentity）。
@@ -1226,6 +1260,7 @@ class CodeAgentServeClient extends EventEmitter {
             const id = res.json?.message_id || res.json?.messageID;
             if (id) pending.userMessageId = id;
             if (id) this.mergeTranscriptIds(pending, [id, ...(pending.observedUserIds?.get(id) || [])]);
+            pending.promptAccepted = true;
             this.emit('prompt-accepted');
           }
           return;
@@ -1485,6 +1520,7 @@ class CodeAgentServeClient extends EventEmitter {
             let described = null;
             try { described = require('./codeagent-screen-error').describeNoAccessError(raw, { name: p.error?.name || 'SessionRequestError' }); } catch { described = null; }
             this.pending.error = described || raw;
+            this.pending.explicitFailure = true;
           }
         }
         break;
@@ -1564,6 +1600,14 @@ class CodeAgentServeClient extends EventEmitter {
     this.unclaimedUser = '';
     if (this.adopting) this.adopting.idle = true;
     if (unowned) this.emit('unowned-idle');
+    // 只给已确认提交、事件流完整、服务端明确报错后回到空闲的空回合出具证据。
+    // 超时、断线后补账、工具、权限、任何字块均不能靠“最终文本空”推断未执行。
+    // 卡片没跟上后台（identityMismatch：后台可能已换了会话号在跑）时看不全事件，同样不出证据，免得重发成两遍。
+    // 本轮已见到陌生编号在出字、10 秒核对还没出结果（等待中或正在问服务端）时也一样：那可能就是本轮的回答。
+    const p = this.pending;
+    const unproven = !!p && (this.stranger?.pending === p || this.healProbe === p);
+    if (p?.explicitFailure && p.promptAccepted && !this.identityMismatch && !unproven && !p.staleTail && !p.cutAt && !p.lastLiveAt
+        && !p.receiptUnconfirmed && !p.adopted && !p.followingTranscript && !p.tokens.size) p.emptyRejection = true;
     this.finishTurn();
     this.emit('serve-idle');
   }
@@ -1867,7 +1911,11 @@ class CodeAgentServeClient extends EventEmitter {
     if (this.identityMismatch) { this.identityMismatch = null; this.emit('identity-behind', null); }
     const usage = turnTokenUsage(pending.tokens);
     if (pending.cancelled) pending.resolve({ stopReason: 'cancelled', ...(usage ? { usage } : {}) });
-    else if (pending.error) pending.reject(new Error(pending.error));
+    else if (pending.error) {
+      const error = new Error(pending.error);
+      if (pending.emptyRejection) error.emptyRejection = true;
+      pending.reject(error);
+    }
     else pending.resolve({ stopReason: pending.stopReason || 'end_turn', ...(usage ? { usage } : {}),
       ...(typeof pending.answerText === 'string' ? { answerText: pending.answerText } : {}) });
   }
@@ -1927,8 +1975,10 @@ class CodeAgentServeClient extends EventEmitter {
     // 主对话这段时间有正文、那一轮已收尾：卡片跟得上，陌生编号是别的会话，不动。只来过一条也不算「持续」。
     if ((this.mainTextSeq || 0) !== s.mainSeq || s.count < 2 || this.pending !== s.pending || this.children.has(sid) || this.parented?.has(sid)) return;
     (this.healTried ||= new Set()).add(sid);
+    this.healProbe = s.pending;
     try { await this.probeRebind(sid, 'watch'); }
     catch { this.emit('trace', 'identity-rebind-refused', { from: String(this.sessionId).slice(0, 12), to: String(sid).slice(0, 12), reason: 'probe-failed', via: 'watch' }); }
+    finally { if (this.healProbe === s.pending) this.healProbe = null; }
   }
   // 这个编号已被别处占着：同一台 serve 上别的卡片（retirement.inUse）、或 Hub 里另一个开着的会话（identityTaken，由会话层给）。
   candidateTaken(sid) {

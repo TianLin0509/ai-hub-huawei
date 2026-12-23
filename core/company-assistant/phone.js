@@ -24,8 +24,12 @@ const PREFIX = '【助理】';
 const DEFAULT_PHONE = Object.freeze({ enabled: false, groupId: '', groupName: '', pushWatched: true, pushStuck: true, since: 0, extraIds: Object.freeze([]) });
 const POLL_MS = 6000, WATCH_TICK_MS = 10000;
 const { LOST_TEXT } = require('./welink-cooldown');
-const { signedQueryOk } = require('./welink-gate');
-const LOST_KEEP_MS = 12 * 3600000; // 登录失效期间收发的消息，恢复后最多补这么久以内的
+const { signedQueryOk, rateLimited } = require('./welink-gate');
+const LOST_KEEP_MS = 12 * 3600000; // 登录失效、限流、断网期间收发的消息，恢复后最多补这么久以内的
+const RESEND_MAX = 5; // 同一条最多补发几次
+// 明确没发出去的：限流，或连服务器都没连上。超时等说不准的不重发（可能已经到了），只提醒一句。
+const NOT_CONNECTED = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|no such host|connection refused|network is unreachable/i;
+const surelyNotSent = error => error?.code === 'WELINK_RATE_LIMITED' || error?.limited || NOT_CONNECTED.test(`${error?.code || ''} ${error?.message || ''}`);
 const FRESH_MS = 120000, RATE_PER_MIN = 20, CHUNK = 1500, ACK_MS = 20000, AT_DESK_S = 300, WATCH_TTL_MS = 24 * 3600000;
 const PHONE_NOTE = '（这句是我在手机 WeLink 上发的，你的回答会由 Hub 发回我手机：先说结论，尽量 300 字以内，不用表格。）';
 // 手机页「回答风格：完整」（2026-11-27，默认仍是简洁）：不限字数，只要求手机上好读。
@@ -312,8 +316,8 @@ class PhoneChannel {
   async me() {
     // R32 换过工号：命令行还登着旧账号时不认旧账号（缓存的也不认），等本人在助理页重新登录。
     const auth = this.a.auth?.status?.();
-    if (auth?.state === 'signed-out') throw new Error('已退出 WeLink 登录，手机对话暂停；重新登录后自动恢复');
-    if (auth?.state === 'account-mismatch') throw new Error('WeLink 命令行还登着旧账号，手机对话暂停；在助理页点「重新登录」后自动恢复');
+    if (auth?.state === 'signed-out') throw Object.assign(new Error('已退出 WeLink 登录，手机对话暂停；重新登录后自动恢复'), { noCatchUp: true });
+    if (auth?.state === 'account-mismatch') throw Object.assign(new Error('WeLink 命令行还登着旧账号，手机对话暂停；在助理页点「重新登录」后自动恢复'), { noCatchUp: true });
     // 刚重新登录：登录守护里已是新账号，快照和 1 小时缓存可能还是旧的，以守护为准（审查 #6）。
     if (auth?.state === 'online' && auth.login?.ok && auth.login.uid) {
       if (this.state().me !== auth.login.uid) this.save({ me: auth.login.uid, meAt: this.now() });
@@ -326,7 +330,7 @@ class PhoneChannel {
     const r = await this.a.welink(['auth', 'status'], { priority: 'phone' });
     const login = welink.loginState(r.stdout + '\n' + r.stderr);
     // Issue #21：令牌到期但会自动续（refreshable）时账号照样认得出，不算没登录。
-    if ((!login.ok && !login.refreshable) || !login.uid) throw new Error('WeLink 没登录或登录过期，手机对话暂停；在助理页扫码登录后自动恢复');
+    if ((!login.ok && !login.refreshable) || !login.uid) throw Object.assign(new Error('WeLink 没登录或登录过期，手机对话暂停；在助理页扫码登录后自动恢复'), { loginGap: true });
     this.save({ me: login.uid, meAt: this.now() });
     return login.uid;
   }
@@ -359,7 +363,7 @@ class PhoneChannel {
       const seen = new Set(st.seen), sent = st.sent.filter(x => now - x.at < 30 * 60000);
       let inbound = st.inbound.filter(t => now - t < 60000), top = cursor, throttled = false;
       const added = {};
-      let skipped = 0, held = false;
+      let skipped = 0, stale = 0, held = false; const loginGap = st.lostFrom && st.lostLogin !== false;
       for (const m of list) {
         // 补答积压时一分钟的名额用完：停在这里，游标不越过没处理的，下次接着补。
         if (st.lostFrom && inbound.length >= RATE_PER_MIN) { held = true; break; }
@@ -379,11 +383,11 @@ class PhoneChannel {
         // Hub 自己回传的图片和文件（发件人也是本人账号）：按消息编号认；上传途中编号还没回来，先不提示。放在最前：掉线恢复后补看时也不能当成他发的。
         const nonText = !!m.type && !/TEXT/i.test(m.type);
         if (nonText && (this.mediaSending || this.now() < this.mediaQuietUntil || (this.state().sentMedia || []).includes(m.id))) continue;
-        // 登录失效期间发来的：恢复后补答（最多 12 小时内）；斜杠命令可能是在确认当时的动作，过后不替他执行。
+        // 登录失效、限流、断网期间发来的：恢复后补答（最多 12 小时内）；斜杠命令可能是在确认当时的动作，过后不替他执行（限流、断网时 2 分钟内的照常）。
         const missed = m.at && now - m.at > FRESH_MS;
-        if (missed && !(st.lostFrom && m.at >= st.lostFrom - FRESH_MS && now - m.at < LOST_KEEP_MS)) { this.note('in', text, 'stale'); continue; }
+        if (missed && !(st.lostFrom && m.at >= st.lostFrom - FRESH_MS && now - m.at < LOST_KEEP_MS)) { this.note('in', text, 'stale'); stale += 1; continue; }
         // 图片、文件的原文以「/:um_begin{」开头，不是斜杠命令。
-        if (st.lostFrom && !nonText && text.startsWith('/') && (!m.at || m.at >= st.lostFrom)) { this.note('in', text, 'stale'); skipped += 1; continue; }
+        if (st.lostFrom && !nonText && text.startsWith('/') && (loginGap ? !m.at || m.at >= st.lostFrom : missed)) { this.note('in', text, 'stale'); skipped += 1; continue; }
         if (nonText) { this.note('in', '（' + m.type + '）', 'unsupported'); void this.send(NON_TEXT_HINT, 'info', groupOut); continue; }
         if (inbound.length >= RATE_PER_MIN) { if (!throttled) { throttled = true; void this.send(`一分钟内超过 ${RATE_PER_MIN} 条，先歇一下，这条没处理。`, 'info', groupOut); } this.note('in', text, 'throttled'); continue; }
         inbound.push(now);
@@ -393,14 +397,16 @@ class PhoneChannel {
         added[item.id] = { at: now, acked: false, ...this.origin(p, me), ...(fallback ? { group: p.groupId } : {}) };
         this.update(cur => ({ pending: { ...cur.pending, ...added } }));
       }
-      if (skipped) void this.send(`WeLink 登录失效期间你发的 ${skipped} 条命令没有执行，还需要的话请重发。`, 'info', groupOut);
+      if (skipped) void this.send(`${loginGap ? 'WeLink 登录失效' : 'WeLink 限流或没连上'}期间你发的 ${skipped} 条命令没有执行，还需要的话请重发。`, 'info', groupOut);
+      if (stale && !st.dropUntimed) void this.send(`有 ${stale} 条消息我收到时已经过了 2 分钟，没有处理，还需要的话请重发。`, 'info', groupOut);
       // 一页装满说明后面还有没取完的，下一次接着补，补完才算接上。
       this.save({ cursor: top === null ? '' : String(top), cursorGroup: p.groupId, seen: [...seen].slice(-300), inbound, lastPollAt: now, lastOkAt: now, lastError: '', ...(st.dropUntimed && (fresh || list.length < 30) ? { dropUntimed: false } : {}), ...(st.lostFrom && !held && (fresh || list.length < 30) ? { lostFrom: 0 } : {}) });
       this.backoffUntil = 0;
       this.flushLost();
     } catch (error) {
-      const lost = error.loginLost || !!this.a.welinkGate?.loginLost?.(), cur = this.state();
-      this.save({ lastPollAt: now, lastError: lost ? LOST_TEXT : error.message, ...(lost && !cur.lostFrom ? { lostFrom: cur.lastOkAt || now } : {}) });
+      const lost = error.loginLost || !!this.a.welinkGate?.loginLost?.(), cur = this.state(), byLogin = lost || !!error.loginGap;
+      // 本人退出、账号对不上（noCatchUp）：期间的消息不补。
+      this.save({ lastPollAt: now, lastError: lost ? LOST_TEXT : error.message, ...(error.noCatchUp ? {} : !cur.lostFrom ? { lostFrom: cur.lastOkAt || now, lostLogin: byLogin } : byLogin && cur.lostLogin === false ? { lostLogin: true } : {}) });
       this.backoffUntil = this.now() + 60000; // 出错（多半是登录过期）时一分钟后再试
       this.a.changed();
     } finally { this.polling = false; }
@@ -436,7 +442,7 @@ class PhoneChannel {
     const bind = this.bindKey();
     for (const x of waiting) {
       if (this.now() - x.at >= LOST_KEEP_MS || x.bind !== bind || x.group !== this.settings().groupId) continue;
-      if (x.me) void this.send(x.text, x.kind, x.group, x.me); else this.note('out', '（分不清是哪个账号的，没有补发）', 'stale');
+      if (x.me) void this.send(x.text, x.kind, x.group, x.me, x.tries || 0); else this.note('out', '（分不清是哪个账号的，没有补发）', 'stale');
     }
   }
 
@@ -789,7 +795,7 @@ class PhoneChannel {
 
   // ---- 发 ----
   // owner：这条是替谁发的（提问人）；不传按入队时的登录账号。排队、掉线补发期间换了人，执行前会核对出来、不发。
-  send(text, kind = 'answer', targetGroup = '', owner = '') {
+  send(text, kind = 'answer', targetGroup = '', owner = '', tries = 0) {
     const p = this.settings(), expectUid = owner || this.state().owner || this.a.senderUid?.() || '';
     if (!targetGroup && this.viaBot(p)) { if (this.peekChannel(p) === 'group-fallback') targetGroup = p.groupId; else return this.sendBot(text, kind); }
     if (targetGroup) p.groupId = targetGroup;
@@ -801,18 +807,20 @@ class PhoneChannel {
         const body = PREFIX + (parts.length > 1 ? `（${i + 1}/${parts.length}）` : '') + parts[i];
         try {
           const r = await this.a.welink(['im', 'send-to-group', '--group-id', p.groupId, '--text', body], { sendGroup: p.groupId, ...(expectUid ? { expectUid } : {}), timeoutMs: 30000, priority: 'phone' });
-          if (r.code !== 0) throw Object.assign(new Error(short(r.stderr || r.stdout || '发送命令失败', 160)), { loginLost: /sign\/nonce\/timestamp/i.test(String(r.stderr || '') + String(r.stdout || '')) }); // 缺签名：服务端没收，可以补发
+          if (r.code !== 0) throw Object.assign(new Error(short(r.stderr || r.stdout || '发送命令失败', 160)), { limited: rateLimited(r), loginLost: /sign\/nonce\/timestamp/i.test(String(r.stderr || '') + String(r.stdout || '')) }); // 缺签名：服务端没收，可以补发
           const receipt = welink.parseJson(r.stdout), code = receipt?.code ?? receipt?.resultCode ?? receipt?.error?.error_code;
           if (receipt?.ok === false || receipt?.success === false || code !== undefined && !['0', '200'].includes(String(code)))
-            throw new Error(short(receipt?.error?.error_msg || receipt?.message || receipt?.resultContext || `发送业务码 ${code}`, 160));
+            throw Object.assign(new Error(short(receipt?.error?.error_msg || receipt?.message || receipt?.resultContext || `发送业务码 ${code}`, 160)), { limited: rateLimited(r) });
           this.update(cur => ({ sent: [...cur.sent.filter(x => this.now() - x.at < 30 * 60000), { hash: digest(body), at: this.now() }].slice(-100) }));
           this.note('out', body, kind);
         } catch (error) {
-          // 登录失效、还没发出去：这一段和后面的先留着，恢复后补发。
-          if (error.loginLost && kind !== 'welcome' && kind !== 'ack') {
-            const at = this.now(), rest = parts.slice(i).map(part => ({ at, bind: this.bindKey(), me: expectUid || this.state().me || '', group: p.groupId, kind, text: part }));
-            this.update(cur => ({ lostOut: [...(cur.lostOut || []), ...rest].slice(-20), lastError: LOST_TEXT }));
-            this.note('out', body, 'queued');
+          // 登录失效、限流、没连上，确定没发出去：这一段和后面的先留着，恢复后补发。说不准的那一段不重发，恢复后提醒一句；它后面的段照补。
+          const sure = error.loginLost || surelyNotSent(error);
+          if (error.code !== OWNER_CHANGED && !['welcome', 'ack', 'unsure'].includes(kind) && tries < RESEND_MAX) {
+            const keep = (text, k) => ({ at: this.now(), bind: this.bindKey(), me: expectUid || this.state().me || '', group: p.groupId, kind: k, text, tries: tries + 1 });
+            const rest = [...(sure ? [] : [keep(`刚才有一条消息没确认发到你手机，开头是「${short(parts[i], 30)}」。没看到的话，请到电脑上看。`, 'unsure')]), ...parts.slice(sure ? i : i + 1).map(part => keep(part, kind))];
+            this.update(cur => ({ lostOut: [...(cur.lostOut || []), ...rest].slice(-20), lastError: error.loginLost ? LOST_TEXT : '发到手机没成功，恢复后补发：' + error.message }));
+            this.note('out', body, sure ? 'queued' : 'failed');
             return false;
           }
           this.save({ lastError: '发到手机没成功：' + error.message });

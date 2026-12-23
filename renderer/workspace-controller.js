@@ -183,7 +183,10 @@
   // 公司模型（经本机反代）的 Claude Code / Codex / DSH 也选账号（2026-11-07 用户：和 CodeAgent 一致）：自动挑号 / 个人账号 / 号 N，
   // 和 CodeAgent 的选择分开记（renderer/company-proxy-account-view.js）。团队共享主机上号由主机分配，不显示。
   const companyProxyAccountView = require('./company-proxy-account-view');
-  let companyProxyChoice = (() => { try { return companyProxyAccountView.normalizeChoice(localStorage.getItem(companyProxyAccountView.STORAGE_KEY)); } catch { return 'auto'; } })();
+  const CATALOG_LIMIT_MS = 60000;
+  const withinLimit = (work, ms, message) => { let timer; return Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]).finally(() => clearTimeout(timer)); };
+  const rememberedCompanyChoice = () => { try { return companyProxyAccountView.normalizeChoice(localStorage.getItem(companyProxyAccountView.STORAGE_KEY)); } catch { return 'auto'; } };
+  let companyProxyChoice = rememberedCompanyChoice();
   const companyAccountShown = (kind = selectedKind, pick = companyPick[kind]) => companyApiKind(kind) && !companyProxyStatus?.shared
     && (pick ? pick.source === 'company' : companyApiBackend[kind] === 'proxy');
   const companyAccountState = (kind = selectedKind, pick = companyPick[kind], choice = pick?.personalOnly ? 'personal' : companyProxyChoice) =>
@@ -2559,6 +2562,7 @@
       modelCards: model.cards,
       modelTouched: modelTouchedByUser,
       companyPick: companyPick[selectedKind] ? { ...companyPick[selectedKind] } : null,
+      companyAccount: companyAccountShown() ? companyProxyChoice : '',
       codeagentRoute: selectedKind === 'codeagent' ? { ...selectedCodeagentRoute } : null,
       codeagentFollowCli,
       effort: selectedEffort,
@@ -2607,13 +2611,14 @@
     };
   }
   // 按一条记录套回：先切到记录的 AI、等真实模型清单到了再核对；用不了的就地换成可用的并返回说明（notes）。
-  async function applyLaunchRecord(record = {}, { keepWorkspace = false } = {}) {
+  // cancelled：调用方等太久、已经放弃这次套回；之后清单才到也不再改窗口里的内容。
+  async function applyLaunchRecord(record = {}, { keepWorkspace = false, cancelled = () => false } = {}) {
     const notes = [];
     if (!record || !record.kind || submitting) return { ok: false, notes };
     // 套回配置要等模型清单、查目录（异步）：等待期间用户关掉启动中心、又从别处（如负责人「创建子会话」）重开，
     // 这次套回作废，不能回来覆盖新窗口里的负责人、目录和权限（345，m1 转 Codex 建议：写配置前先核对窗口代次）。
     const revision = modalRevision;
-    const stale = () => revision !== modalRevision || !menuEl || menuEl.style.display === 'none';
+    const stale = () => cancelled() || revision !== modalRevision || !menuEl || menuEl.style.display === 'none';
     const { kindAllowed } = require('../core/distribution');
     if (!kindAllowed(record.kind) || !KIND_LABELS[panelKind(record.kind)] && !menuEl?.querySelector(`.new-session-option[data-kind="${CSS.escape(panelKind(record.kind))}"]`)) {
       return { ok: false, notes: [`「${record.kindLabel || record.kind}」在当前版本不可用`] };
@@ -2623,7 +2628,8 @@
     const kind = selectedKind;
     taskModes?.restore(kind, record);
     // 按历史记录重开：外接工具照当时选的（没记录的按任务档默认）。
-    codeagentToolsChoice = ['none', 'all'].includes(record.codeagentTools) ? record.codeagentTools : null;
+    // 和任务档默认一样的不算手动选过：之后在窗口里换任务档，外接工具仍跟着新档走。
+    codeagentToolsChoice = ['none', 'all'].includes(record.codeagentTools) && record.codeagentTools !== (currentTaskMode() === 'lean' ? 'none' : 'all') ? record.codeagentTools : null;
     if (kind === 'claude' && companyApiKind(kind) && record.runMode !== 'pty' && !record.leadSid) prepareLaunchAuth();
     const saved = { model: record.model || '', modelTouchedByUser: !!record.modelTouched, effort: record.effort, mcpProfile: record.mcpProfile,
       fastMode: record.fastMode, codexSpeedTier: record.codexSpeedTier, deepseekRoute: record.deepseekRoute, ...(record.codeagentRoute || {}) };
@@ -2641,6 +2647,8 @@
     }
     if (companyApiKind(kind) && companyProvider[kind]) {
       if (record.companyPick) companyPick[kind] = { ...record.companyPick };
+      // 用哪个号跟着这个 Agent 自己的上次走；几个 Agent 共用的「上次选号」不改，重开窗口照旧。
+      if (record.companyAccount && companyAccountShown(kind)) companyProxyChoice = companyProxyAccountView.normalizeChoice(record.companyAccount);
       selectedModel = companyPickModel(kind);
       const cards = modelCards.cardsFor(kind, companyProvider[kind], companyProxyStatus, companyPick[kind],
         { codeagentInstalled: require('./codeagent-preference').detectedInstalled() });
@@ -2917,6 +2925,7 @@
     tuningTouchedByUser = false;
     effortTouchedByUser = false;
     codeagentToolsChoice = null;
+    companyProxyChoice = rememberedCompanyChoice();
     codeagentCardSelectedThisTime = false;
     // 远程（SSH）只管这一次：重开面板回到「本机」，不沿用上次选的服务器（服务器列表重新读，最近用过的直接可选）。
     remotePanel.reset();
@@ -3299,6 +3308,7 @@
       codeagentPoolPick,
       companyPick: companyPick[kind] ? { ...companyPick[kind] } : null,
       // 个人账号的登录被公司拒了（反代记的）：这次按自动挑号建，不改记住的选择（12-17）。
+      companyAccountWanted: companyProxyChoice,
       companyProxyChoice: companyPick[kind]?.personalOnly ? 'personal' : companyProxyAccountView.effectiveChoice(companyProxyChoice, companyProxyStatus),
     };
   }
@@ -3424,7 +3434,8 @@
     const shown = plan.shown;
     const record = { ...shown, model: plan.model, modelTouched: plan.modelTouched, companyPick: plan.companyPick ? { ...plan.companyPick } : null,
       codeagentRoute: plan.kind === 'codeagent' ? { ...plan.codeagentRoute } : null, effort: plan.effort,
-      mcpProfile: MCP_KINDS.has(plan.kind) ? plan.mcpProfile : '', fastMode: plan.fastMode, codexSpeedTier: plan.codexSpeedTier, deepseekRoute: plan.deepseekRoute };
+      mcpProfile: MCP_KINDS.has(plan.kind) ? plan.mcpProfile : '', fastMode: plan.fastMode, codexSpeedTier: plan.codexSpeedTier, deepseekRoute: plan.deepseekRoute,
+      companyAccount: companyAccountShown(plan.kind, plan.companyPick) ? plan.companyAccountWanted : '' };
     if (companyApiKind(plan.kind) && companyProvider[plan.kind]) {
       const view = selectedModelView(plan.kind, plan.companyPick);
       Object.assign(record, { modelLabel: view.label, modelSource: view.source, modelState: view.state, modelTip: view.tip, modelCards: view.cards });
@@ -3577,7 +3588,8 @@
       // Antigravity 的清单只增加可选模型，默认模型始终有效；`agy models` 要起完整服务、
       // 刷新登录（5–15 秒），创建会话不等它。
       // 原生档不读模型清单、不核对模型与账号：它沿用 CLI 自己的账号、模型和权限。
-      if (!native && plan.kind !== 'gemini') await loadModelCatalog(plan.kind);
+      // 清单一直没有回音时停下说明，不让「创建」一直占着（2026-12-22）。
+      if (!native && plan.kind !== 'gemini') await withinLimit(loadModelCatalog(plan.kind), CATALOG_LIMIT_MS, '读取模型清单超过 60 秒没有回应，请检查网络后重试');
       // 清单刚到：按真清单核对这次的模型那一组（只改 plan）。窗口还是这一次、工具也没换时，界面跟着显示核对后的这组（与以前一致）。
       if (plan.companyPick?.once && !sourceAvailable(plan.kind, plan.companyPick)) throw new Error('来源已变更，请重新选择模型。');
       if (!native) settleCreatePlan(plan);

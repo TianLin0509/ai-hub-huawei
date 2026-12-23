@@ -48,6 +48,8 @@ async function main() {
     await c.eval(`(()=>{const s=document.querySelector('.session-pane-right select');s.value=${j(id)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await until(`!!document.querySelector('.split-secondary .composer-permission:not([hidden])')`, 'right composer chip', 30000);
   };
+  // 单屏 / 双屏 12-22 起在顶栏「样式」面板里
+  const layout = v => require('./helpers/toolbar-style').pickToolbarStyle({ evaluate: e => c.eval(e), clickSel: click, press: (key, vk) => c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: vk }) }, v);
   try {
     hub = await launchIsolatedHub({ dataDir: data, port: await freePort(), windowMode: 'hidden', label: 'perm-split', extraEnv: env });
     c = await connectFirstPage(hub);
@@ -63,7 +65,7 @@ async function main() {
     const [A, B] = ids;
     await click(`[data-session-id=${j(A)}]`, 'session A');
     await until(`!!document.querySelector('.terminal-panel .composer-permission:not([hidden])')`, 'A chip', 30000);
-    await click('[data-session-layout="two"]', 'split button');
+    await layout('two');
     await pickRight(B);
     await sleep(1500);
     report.observed.beforeSwitch = { left: await chip('left'), right: await chip('right'), A: await backend(A), B: await backend(B) };
@@ -94,17 +96,17 @@ async function main() {
     check('左屏 A 不受影响', after.left?.mode === 'default' && after.A?.permissionMode === 'default', j({ left: after.left, A: after.A }));
 
     // 切会话：右屏换到 A 以外的空、再换回 B；关掉分屏再打开。
-    await click('[data-session-layout="single"]', 'single');
+    await layout('single');
     await sleep(800);
     await click(`[data-session-id=${j(A)}]`, 'session A again');
-    await click('[data-session-layout="two"]', 'split again');
+    await layout('two');
     await pickRight(B);
     await sleep(1500);
     report.observed.reopen = { left: await chip('left'), right: await chip('right'), B: await backend(B) };
     await shot('4-reopen');
     check('关闭再打开分屏，右屏显示 B 的真实档', report.observed.reopen.right?.mode === (report.observed.reopen.B?.permissionMode || 'x'), j(report.observed.reopen));
     // 左右对调：B 到左屏，看主栏显示是否一致。
-    await click('[data-session-layout="single"]', 'single 2');
+    await layout('single');
     await click(`[data-session-id=${j(B)}]`, 'session B primary');
     await until(`!!document.querySelector('.terminal-panel .composer-permission:not([hidden])')`, 'B chip primary', 30000);
     await sleep(800);

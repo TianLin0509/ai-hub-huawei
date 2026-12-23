@@ -113,12 +113,14 @@ async function captureHicampus({ url, ranges = [], timeoutMs = 90000, loginGrace
     cdp = await connect(page.webSocketDebuggerUrl, { onEvent: (m) => fn?.(m) });
     Object.assign(result, await captureHicampusOnCdp({ send: cdp.send, listen: (f) => { fn = f; }, closed: () => cdp.closed || edge.closed, url, ranges, deadline, pollMs, loginGraceMs, signal }));
   } catch (e) {
+    if (e.code === 'EDGE_YIELDED') result.yielded = true;
     result.error = e.message;
     result.unavailable = true;
   } finally {
     cdp?.close();
     if (edge) await edge.close();
   }
+  if ((edge?.yielded || result.yielded) && !result.ok && !signal?.aborted) return captureHicampus({ ...arguments[0], edgeWaitMs: undefined });
   return result;
 }
 

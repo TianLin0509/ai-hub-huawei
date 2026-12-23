@@ -123,7 +123,7 @@ const SEED = String.raw`(async()=>{
     result.checks.push(`授权在对话流：「${auth.title}」路径「${auth.path}」按钮 ${auth.buttons.join(' / ')}；输入框上方原一行已收起；状态行「${auth.status}」；点「允许一次」走 codex:native-action 回复 optionId=once`);
     // 返工 r2：顶栏上下文占用条（取输入框上下文环的已用百分比；拿不到数据的会话不显示）
     await c.eval(`window.__cpState('done')`); await _waitMs(1500);
-    const ctx = await c.eval(`(()=>{const c=document.getElementById('cp-ctx');const r=c.getBoundingClientRect(),t=document.getElementById('cp-view-toggle').getBoundingClientRect();return {shown:!c.hidden&&c.getClientRects().length>0,text:c.innerText.replace(/\s+/g,' ').trim(),leftOfToggle:r.right<=t.left}})()`);
+    const ctx = await c.eval(`(()=>{const c=document.getElementById('cp-ctx');const r=c.getBoundingClientRect(),t=document.getElementById('btn-toolbar-style').getBoundingClientRect();return {shown:!c.hidden&&c.getClientRects().length>0,text:c.innerText.replace(/\s+/g,' ').trim(),leftOfToggle:r.right<=t.left}})()`);
     await c.eval(`window.__cpState('error')`); await _waitMs(1200);
     const ctxNoData = await c.eval(`document.getElementById('cp-ctx').hidden`);
     result.contextMeter = { ...ctx, hiddenWithoutData: ctxNoData }; record();

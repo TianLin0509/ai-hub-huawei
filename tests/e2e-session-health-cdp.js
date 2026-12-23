@@ -227,8 +227,11 @@ async function main() {
 
     // 一键反馈：拦下外发，记下预览请求带的开发者指标
     await cdp.eval(`(()=>{const ipc=require('electron').ipcRenderer;const invoke=ipc.invoke.bind(ipc);window.__fbPayloads=[];ipc.invoke=(channel,...args)=>{if(/^hub-feedback:(send|welink-send|issue-submit|welink-copy-open|issue-copy-open)$/.test(channel)){window.__fbPayloads.push({channel,blocked:true});return Promise.reject(Error('Test forbids outbound feedback'));}if(channel==='hub-feedback:preview')window.__fbPayloads.push({channel,payload:args[0]});return invoke(channel,...args);};return true;})()`);
-    await cdp.eval('window.__hubFeedback?.open?.()');
-    report.checks.feedbackItem = await until(`/本会话开发者指标/.test(document.querySelector('.hub-feedback-dialog')?.innerText||'')`, 'feedback dev metrics item', 15000).then(() => true, () => false);
+    // 有新版本时会先问「先升级再反馈」，open() 要等用户选完才返回：不等它，见到提示就点「仍要反馈」。
+    await cdp.eval('void window.__hubFeedback?.open?.();1');
+    await until(`!!document.querySelector('.hub-feedback-dialog[open]')||!!document.querySelector('.hf-vgate[open] [data-hf-vg="feedback"]')`, 'feedback or version gate', 15000);
+    if (await cdp.eval(`!!document.querySelector('.hf-vgate[open] [data-hf-vg="feedback"]')`)) await click('.hf-vgate[open] [data-hf-vg="feedback"]');
+    report.checks.feedbackItem = await until(`/本会话开发者指标/.test(document.querySelector('.hub-feedback-dialog [data-hf="items"]')?.textContent||'')`, 'feedback dev metrics item', 15000).then(() => true, () => false);
     await shot('一键反馈-附带清单-1440x900');
     // 指标不挡清单显示：第一次预览不带，读到后补一次带指标的预览。
     await until(`window.__fbPayloads.some(p=>p.channel==='hub-feedback:preview'&&p.payload&&p.payload.devMetrics)`, 'preview with dev metrics', 8000).catch(() => null);

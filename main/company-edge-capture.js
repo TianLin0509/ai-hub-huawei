@@ -104,7 +104,7 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       result.loginCopy = { profile: 'w3-login', copied: 0, cookies: false, blank: false, shared: true };
       edge = { get closed() { return !!sharedPage.closed; }, closeSync() {}, async close() {}, shared: true };
     } else {
-      edge = await launchHeadlessEdge({ startWaitMs: START_WAIT_MS, waitMs: edgeWaitMs, memWaitMs: edgeMemWaitMs, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, extraArgs,
+      edge = await launchHeadlessEdge({ readOnly: !twoPhase && String(tag).startsWith('hub-w3'), startWaitMs: START_WAIT_MS, waitMs: edgeWaitMs, memWaitMs: edgeMemWaitMs, purpose: String(tag).startsWith('hub-w3') ? '门户待办取数' : '内网页面取数', tag, env, logger, signal, maxLifeMs: timeoutMs + 60000, extraArgs,
         prepare: tmp => { result.loginCopy = copyLoginState ? copyLogin(tmp, env) : { profile: '', copied: 0, cookies: false, blank: true }; } });
       running.add(edge);
     }
@@ -275,11 +275,16 @@ async function runInEdge({ url, readyUrl, script, writeScript = '', minWriteWind
       result.error = (!keepEvalErr && loginSince) ? `需要登录（停在 ${st.host || '登录页'}）` : (lastError || `页面没有打开（停在 ${st.host || '空白页'}）`);
     }
   } catch (e) {
+    if (e.code === 'EDGE_YIELDED') result.yielded = true;
     result.error = /^spawn /.test(String(e.message)) ? `无头 Edge 启动失败（${e.code || e.message}）` : e.message;
   } finally {
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     try { ws?.close(); } catch { /* 已关 */ }
     if (edge) { running.delete(edge); await edge.close(); }
+  }
+  if ((edge?.yielded || result.yielded) && !signal?.aborted && !result.ok && !twoPhase && !sharedPage) {
+    // 首次兜底才限等四秒。让出后按普通队列等登录归还名额。
+    return runInEdge({ ...arguments[0], edgeWaitMs: undefined });
   }
   result.tookMs = Date.now() - started;
   return result;

@@ -210,7 +210,18 @@ function answer(text) {
   if (delay > 0) { setTimeout(() => finishAnswer(text, uuid), delay); return; }
   finishAnswer(text, uuid);
 }
+// CODEAGENT_POOL_FAKE_ERROR_FILE=<文件>：文件里有字时，这一轮以这句接口报错收场（写报错记录、报 StopFailure），模拟限流；删掉文件就恢复正常回答。
+function failAnswer(uuid) {
+  let error = '';
+  try { error = fs.readFileSync(process.env.CODEAGENT_POOL_FAKE_ERROR_FILE, 'utf8').trim(); } catch { /* 没有就正常回答 */ }
+  if (!error) return false;
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', sessionId, cwd, uuid: crypto.randomUUID(), parentUuid: uuid, timestamp: new Date().toISOString(), isApiErrorMessage: true,
+    message: { id: 'msg_' + crypto.randomUUID().replace(/-/g, ''), role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: error }], stop_reason: 'stop_sequence', usage: { input_tokens: 0, output_tokens: 0 } } }) + '\n');
+  fireHook('StopFailure', 'stop-failure', { error: 'rate_limit', last_assistant_message: error });
+  return true;
+}
 function finishAnswer(text, uuid) {
+  if (process.env.CODEAGENT_POOL_FAKE_ERROR_FILE && failAnswer(uuid)) return;
   let model = 'fixture-no-model';
   try { model = fs.readFileSync(answerModelFile, 'utf8').trim() || model; } catch { /* 没写就用占位 */ }
   // CLI 1.2615.02.03 真机：--settings 只在启动时定模型，活着时 /model 的选择优先。

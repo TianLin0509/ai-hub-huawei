@@ -53,6 +53,30 @@ function setup({ withObserver = true } = {}) {
   return { split, workspace, setDisplay };
 }
 
+for (const action of ['查看后台', '重发', '确认没收到，重发', '关闭']) {
+  test(`分屏点击另一侧「${action}」：松手前不搬工具栏，点击后聚焦该侧`, () => {
+    const { workspace } = setup();
+    for (const side of ['right', 'left']) {
+      const pane = workspace.querySelector('.session-pane-' + side);
+      const button = { closest: sel => {
+        if (sel === '.composer-resend-strip button') return button;
+        if (action === '查看后台' && sel === '.composer-resend-strip[data-kind="sending"] .composer-resend-alt') return button;
+        return null;
+      } };
+      let prevented = false;
+      const press = { target: button, button: 0, preventDefault() { prevented = true; } };
+      pane.listeners.pointerdown[0](press);
+      assert.equal(pane.classList.contains('focused'), false, '按下时切焦点会把按钮移出原点击位置');
+      assert.ok(prevented, '不让默认鼠标聚焦提前触发 focusin');
+      pane.listeners.click[0]({ target: button });
+      assert.equal(pane.classList.contains('focused'), true);
+    }
+    const right = workspace.querySelector('.session-pane-right');
+    right.listeners.pointerdown[0]({ button: 0, target: { closest: () => null } });
+    assert.ok(right.classList.contains('focused'), '原有普通点击仍然立即切换');
+  });
+}
+
 test('全屏预览期间同步过的会话区，关掉预览后自动恢复可见', () => {
   const { split, workspace, setDisplay } = setup();
   assert.equal(workspace.hidden, false);

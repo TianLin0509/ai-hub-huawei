@@ -185,7 +185,7 @@ async function main() {
     await until(`(()=>{const b=document.querySelector('#terminal-panel .floating-input-box');return b&&b.offsetParent!==null})()`, 'composer visible', 60000);
     await sleep(9000);
     await shot('05-dsh-ready');
-    report.routeText = await cdp.eval('document.getElementById("toolbar-model-route")?.textContent || ""').catch(() => '');
+    report.routeText = await cdp.eval(`[...document.querySelectorAll('.floating-input-bar')].filter(b=>b.checkVisibility()).map(b=>[b.querySelector('.composer-model .composer-chip-label')?.textContent,b.querySelector('.composer-route')?.textContent].join(' ')).join(' ')`).catch(() => '');
     const chatsBefore = report.gateway.chats;
     await click('#terminal-panel .floating-input-box');
     await cdp.send('Input.insertText', { text: REAL ? '请计算 37+48，只回复一行：GW_ANS_ 后面紧跟结果数字，不要调用任何工具。' : `请原样回复这个标记：${MARKER}` });

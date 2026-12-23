@@ -53,7 +53,7 @@
    "renderer/status-footer-layout.js",
    "renderer/sticky-notice.js",
    "renderer/session-info-notes.js",
-   "renderer/toolbar-more.js",
+   "renderer/toolbar-more.js", "renderer/toolbar-style-panel.js", "renderer/sidebar-quick-launch.js",
    "renderer/session-export.js",
    "renderer/session-export-status.js",
    "renderer/ui-labels.js",

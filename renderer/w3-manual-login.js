@@ -30,6 +30,7 @@ const isTerminal = s => isStatus(s) && TERMINAL.has(s.state);
 function stageOf(s) {
   if (!isStatus(s) || s.state !== 'logging-in') return '';
   if (s.reason === 'browser-waiting' || s.reason === 'browser-still-waiting') return TEXT.browser;
+  if (/^waiting-/.test(s.reason)) return require('../core/w3-login/state').reasonText(s.reason, s);
   if (s.reason === 'opening-edge' || !s.reason) return TEXT.edge;
   return '';
 }
@@ -40,6 +41,7 @@ function resultText(s, synthetic = '') {
   if (synthetic === 'timeout') return TEXT.timeout;
   if (!isStatus(s)) return TEXT.failed;
   if (s.state === 'ok') return TEXT.ok;
+  if (s.pipeHandoff) return require('../core/w3-login/state').reasonText('pipe-unsupported', s);
   if (s.parked && (s.pipeUnsupported || s.reason === 'pipe-unsupported')) return TEXT.pipeParked;
   if (s.reason === 'pipe-unsupported' || (s.pipeUnsupported && !OWN_RESULT.has(s.reason))) return TEXT.pipe;
   if (s.enabled === false && !s.paused && !s.pipeUnsupported) return TEXT.disabled; // 管道不可用时的本次结果照实说（复审 r6 P2-1）

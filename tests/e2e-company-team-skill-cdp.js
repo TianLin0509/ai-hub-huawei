@@ -73,7 +73,7 @@ async function run() {
       for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
     };
     for (const [label, account] of [['personal', null], ['pool', imported.added], ['existing', existingId], ['edited', editedId]]) {
-      const session = await invoke('create-session', { kind: 'codeagent', opts: { cwd: work, title: '组队技能验收-' + label,
+      const session = await invoke('create-session', { kind: 'codeagent', opts: { cwd: work, title: '组队技能验收-' + label, codeagentRunMode: 'pty', // 替身没有 serve：不指定就会先起轻量模式、约 1.5 秒后改回终端，整块画面重挂，刚打开的技能面板跟着没了
         codeagentAccount: account ? 'pool' : 'personal', ...(account ? { codeagentPoolPick: account } : {}), model, codeagentModelPick: true } });
       assert(session?.id, JSON.stringify(session));
       check(label + ' session uses the expected skill content', fs.readFileSync(file(account ? pool.accountDir(data, account) : personal)).equals(account === editedId ? editedBefore : personalCustom));

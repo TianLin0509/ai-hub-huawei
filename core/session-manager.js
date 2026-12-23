@@ -968,6 +968,8 @@ function buildCodeAgentPtyLaunch(id, kind, opts, cwd, env, config, auth = null, 
     if (file) opts = { ...opts, ...require('./codeagent-resume-model').resumeModelFields({ ...opts, id }, file, pinOptions) };
   }
   let pin = require('./session-model-pin').resolveCodeAgentPin(opts, pinOptions);
+  // 模型被换掉（自动替代、按终端选择改回等）：原线路是给旧模型的，下面按无线路处理，不拿旧线路配新模型（#2998）。
+  if (pin.providerStale) opts = { ...opts, codeagentModelProvider: undefined, codeagentModelProviderLabel: undefined, codeagentModelMenuLabel: undefined };
   const inheritModel = !pin.fixedModel;
   let requestedModel = pin.fixedModel || null;
   // 模型用 --settings 文件指定（见 codeagentLaunchModel）；写法拿不准就不传，照旧由 /model 菜单选。
@@ -4535,6 +4537,20 @@ class SessionManager extends EventEmitter {
         if (!info.codexSid && !info.transcriptPath) info.codexSessionsRoot=path.join(account.home,'sessions');
         publish();
       });
+      // CodeAgent 卡片中途换模型（/model 或下拉）：模型和线路成对写回档案，重建会话时按新模型和它的线路起（#2997/#2998）。
+      if (isCodeAgentServe) ptyProcess.on('model-changed', change => {
+        if (this.sessions.get(id)?.pty !== ptyProcess || !change?.model) return;
+        // 自动改正线路（auto）：只换线路，模型和「用户选择」标记都不动。
+        const fields = change.auto ? { codeagentModelProvider: change.provider || '', codeagentModelProviderLabel: change.providerLabel || '', codeagentModelMenuLabel: '' } : { currentModel: { id: change.model, displayName: change.displayName || change.model },
+          fixedModel: change.model, codeagentUserModel: change.model, modelPinSource: 'user',
+          codeagentModelProvider: change.provider || '', codeagentModelProviderLabel: change.providerLabel || '', codeagentModelMenuLabel: '',
+          // 用户亲自换了能用的模型：原模型的暂停与待选状态一并解除，与下拉切换一致（审查 P1-2）。
+          modelChange: null, modelConfirmationRequired: false, modelUnavailableReason: '', codeagentModelPick: false, codeagentPickMiss: null };
+        try {
+          const saved = this.updateSessionMeta(id, fields);
+          if (saved) require('./session-store').saveSessionFile(id, this.getSession(id) || saved);
+        } catch (error) { console.warn('[codeagent] 卡片换模型后写回会话档案失败：' + error.message); }
+      });
       ptyProcess.on('bound', bound => {
         if (isAcp) {
           info.acpSid = bound.threadId;
@@ -5842,9 +5858,11 @@ ${treeKill}
       if (!pin.fixedModel || !requiresSelection && !pin.modelChanged && pin.fixedModel === info.fixedModel) return;
       if (!requiresSelection && pin.modelChanged && pin.fixedModel === info.fixedModel
           && (!pin.settingsSupported || pin.modelChange.reason === info.modelChange?.reason)) return;
+      let served = null;
       if (info.codeagentRunMode === 'serve' && this.getNativeSession(sessionId)) {
         // Lite（serve）会话：按 serve 的模型清单切（core/codeagent-serve-session.js configure），不发 /model 读屏。
-        try { await this.getNativeSession(sessionId).configure({ model: pin.fixedModel, provider: info.codeagentModelProvider || '' }); }
+        // 模型被自动换掉时线路随旧模型作废，按新模型的清单重认；换上后把认出的线路成对存下（#2998）。
+        try { served = await this.getNativeSession(sessionId).configure({ model: pin.fixedModel, provider: pin.providerStale ? '' : info.codeagentModelProvider || '', auto: true }); }
         catch (error) { throw pins.unavailableError(info.fixedModel, error.message || '未能确认替代模型'); }
       } else if (entry.codeagentSettingsActive && pin.settingsSupported) {
         writeCodeAgentLaunchSettings(getHubDataDir(), sessionId, pin.fixedModel);
@@ -5854,8 +5872,15 @@ ${treeKill}
         const picked = await require('./codeagent-model-picker').waitForPick(sessionId);
         if (!picked?.ok || picked.fallback && this.getSession(sessionId)?.fixedModel !== pin.fixedModel) throw pins.unavailableError(info.fixedModel, '未能确认替代模型');
       }
+      // serve 按清单可能认成另一个实际 id（显示名、相近名）：存实际跑的那个，和它的线路成对（审查 P1-3）。
+      const actual = served?.modelId || pin.fixedModel;
+      if (actual !== pin.fixedModel) {
+        pin.fixedModel = actual;
+        if (pin.modelChange) pin.modelChange = { ...pin.modelChange, to: actual };
+      }
       const fields = { ...pins.modelPinFields(pin), codeagentModelPick: false,
-        currentModel: { id: pin.fixedModel, displayName: require('./codeagent-models').modelLabel(pin.fixedModel) } };
+        ...(served?.provider ? { codeagentModelProvider: served.provider, codeagentModelProviderLabel: served.providerLabel || '', codeagentModelMenuLabel: '' } : {}),
+        currentModel: { id: actual, displayName: require('./codeagent-models').modelLabel(actual) } };
       require('./session-store').saveSessionFile(sessionId, { ...info, ...fields });
       this.updateSessionMeta(sessionId, fields);
       if (pin.modelChanged) {

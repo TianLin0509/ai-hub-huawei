@@ -1,16 +1,18 @@
 'use strict';
 // 定时发送（Issue #18 #27 最小版，2026-12-01）：到点给指定会话或群聊发一条预设指令。
-// 频率只有四种：一次（某日某时）、每天某时、每周几某时、每隔 N 小时；不做 cron 表达式。时间一律按本机系统时区。
+// 频率五种：一次（某日某时）、每天某时、每周几某时、每隔 N 小时、每隔 N 分钟；不做 cron 表达式。时间一律按本机系统时区。
 // 会话正忙就挂起等空闲、没打开就按 hub 命令同样的方式恢复；群聊走用户发言同一个入口（groupTurnControls.dispatchGroupChatTurn）。
 // Hub 关着（或电脑睡眠）错过的不补发堆积的多次：只记「错过 N 次」，按下一次时间继续。
+// 每隔 N 分钟（#2850，2026-12-22）另有两条：这条任务上一次的回答还没结束，这次就跳过（会话在忙别的照旧排队）；电脑睡眠醒来只补一次。
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { writeFileAtomic } = require('./atomic-write');
 
+const MIN = 60000;
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
-const KINDS = Object.freeze({ once: '一次', daily: '每天', weekly: '每周', interval: '每隔 N 小时' });
+const KINDS = Object.freeze({ once: '一次', daily: '每天', weekly: '每周', interval: '每隔 N 小时', minutes: '每隔 N 分钟' });
 const WEEK_LABELS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 const MISS_GRACE_MS = 10 * 60000; // 到点后超过 10 分钟才被看到（Hub 关着、睡眠）：算错过，不补发
 const PENDING_TTL_MS = DAY; // 一直忙或一直送不进：最多等 24 小时
@@ -20,6 +22,10 @@ const TEXT_MAX = 8000;
 const MAX_TASKS = 200;
 const TICK_MS = 10000;
 const MAX_TIMES = 12; // 每天/每周一天里最多几个时刻
+const MIN_MINUTES = 5, MAX_MINUTES = 1440;
+const OWN_TURN_GRACE_MS = 15000; // 刚交出指令，会话可能还没转成「运行中」：这段时间内看到空闲不算跑完
+// 按固定步长推的两种：每隔 N 小时、每隔 N 分钟。
+const stepOf = spec => spec.kind === 'minutes' ? spec.everyMinutes * MIN : spec.everyHours * HOUR;
 
 const pad = n => String(n).padStart(2, '0');
 function parseHM(value) {
@@ -57,8 +63,8 @@ function nextRun(spec, after) {
       }
       return null;
     }
-    case 'interval': {
-      const step = spec.everyHours * HOUR;
+    case 'interval': case 'minutes': {
+      const step = stepOf(spec);
       if (after < spec.startAt) return spec.startAt;
       return spec.startAt + (Math.floor((after - spec.startAt) / step) + 1) * step;
     }
@@ -70,8 +76,8 @@ function nextRun(spec, after) {
 function countRuns(spec, from, to) {
   if (!(from <= to)) return 0;
   if (spec.kind === 'once') return spec.at >= from && spec.at <= to ? 1 : 0;
-  if (spec.kind === 'interval') {
-    const step = spec.everyHours * HOUR, first = Math.max(from, spec.startAt);
+  if (spec.kind === 'interval' || spec.kind === 'minutes') {
+    const step = stepOf(spec), first = Math.max(from, spec.startAt);
     const k0 = Math.ceil((first - spec.startAt) / step), k1 = Math.floor((to - spec.startAt) / step);
     return Math.max(0, k1 - k0 + 1);
   }
@@ -83,7 +89,7 @@ function countRuns(spec, from, to) {
 // 界面提交的频率 → 内部规格。now 用来给「一次」判过期、给「每隔 N 小时」定起点。
 function normalizeSpec(input = {}, now = Date.now()) {
   const kind = String(input.kind || '');
-  if (!(kind in KINDS)) throw Error('频率只能选：一次、每天、每周、每隔 N 小时');
+  if (!(kind in KINDS)) throw Error('频率只能选：一次、每天、每周、每隔 N 小时、每隔 N 分钟');
   if (kind === 'once') {
     const at = Number.isFinite(input.at) ? input.at : parseLocalDateTime(input.date, input.time);
     if (at <= now) throw Error('这个时间已经过去了，请选一个以后的时间');
@@ -105,6 +111,11 @@ function normalizeSpec(input = {}, now = Date.now()) {
     if (!weekdays.length) throw Error('每周至少勾一天');
     return { kind, ...tf, weekdays };
   }
+  if (kind === 'minutes') {
+    const everyMinutes = Number(input.everyMinutes);
+    if (!Number.isInteger(everyMinutes) || everyMinutes < MIN_MINUTES || everyMinutes > MAX_MINUTES) throw Error(`间隔请填 ${MIN_MINUTES} 到 ${MAX_MINUTES} 之间的整数分钟`);
+    return { kind, everyMinutes, startAt: Number.isFinite(input.startAt) && input.startAt > now ? input.startAt : now + everyMinutes * MIN };
+  }
   const everyHours = Number(input.everyHours);
   if (!Number.isInteger(everyHours) || everyHours < 1 || everyHours > 168) throw Error('间隔请填 1 到 168 之间的整数小时');
   const startAt = Number.isFinite(input.startAt) && input.startAt > now ? input.startAt : now + everyHours * HOUR;
@@ -125,6 +136,7 @@ function describeSpec(spec, now = Date.now()) {
     case 'daily': return `每天 ${specTimes(spec).join('、')}`;
     case 'weekly': return `每周${spec.weekdays.length === 7 ? '每天' : spec.weekdays.map(d => WEEK_LABELS[d].slice(1)).join('、')} ${specTimes(spec).join('、')}`;
     case 'interval': return `每隔 ${spec.everyHours} 小时`;
+    case 'minutes': return `每隔 ${spec.everyMinutes} 分钟`;
     default: return '';
   }
 }
@@ -140,8 +152,8 @@ function notDelivered(receipt) { return !receipt || receipt.notSent || (receipt.
 function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tickMs = TICK_MS, logger = console,
   setTimer = (fn, ms) => { const t = setInterval(fn, ms); t.unref?.(); return t; }, clearTimer = t => clearInterval(t) } = {}) {
   const file = path.join(dataDir, 'scheduled-prompts.json');
-  let tasks = null, timer = null, ticking = false;
-  const inflight = new Set(), snap = new Map();
+  let tasks = null, timer = null, ticking = false, awake = false; // awake：本次启动后已巡检过，之后再出现大段空档就是电脑睡眠，不是 Hub 没开
+  const inflight = new Set(), snap = new Map(), ownTurn = new Map(); // ownTurn：发进会话的那次还在回答（任务编号 → { from 交出前, at 交出后 }）
 
   function readTasks(f) {
     const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -251,11 +263,38 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
   }
   function remove(id) { find(id); tasks = load().filter(t => t.id !== id); save(); return { ok: true }; }
 
+  // 会话这边：交出指令后还没有一轮结束过、也没空闲过，就算这条任务上一次还没跑完；答完后本人接着追问的不算。群聊的 t.sending 本来就覆盖到成员答完。
+  function refreshOwnTurns() {
+    for (const [id, sent] of ownTurn) {
+      const t = load().find(x => x.id === id), info = t && deps.sessionInfo?.(t.target.id);
+      if (!info || !info.open || info.finishedAt > sent.from || (!info.busy && now() - sent.at > OWN_TURN_GRACE_MS)) ownTurn.delete(id);
+    }
+  }
+  // 每隔 N 分钟：上一次还没跑完就跳过；睡眠醒来不论错过几次只补一次。Hub 没开着错过的仍按下面的通用规则。返回 false 表示交给通用规则。
+  function advanceMinutes(t, due, at) {
+    const late = at - due > MISS_GRACE_MS;
+    if (late && !awake) return false;
+    const n = countRuns(t.spec, due, at), next = nextRun(t.spec, at);
+    t.nextRunAt = next;
+    if (!t.pending && (t.sending || ownTurn.has(t.id))) {
+      t.skippedTotal = (t.skippedTotal || 0) + n;
+      if (!t.sending) result(t, 'skipped', '上一次还没跑完，这次跳过；按下次时间继续');
+      return true;
+    }
+    if (late && n > 1) t.missedTotal = (t.missedTotal || 0) + n - 1;
+    if (t.pending) {
+      if (late) t.pending.dueAt = next - stepOf(t.spec); // 睡眠的时间不算进「最多等 24 小时」
+      t.mergedTotal = (t.mergedTotal || 0) + 1; result(t, 'waiting', '上一次还在等会话空闲，这次和它合并成一次发送');
+    } else { t.pending = { dueAt: next - stepOf(t.spec), tries: 0 }; if (late) result(t, 'waiting', n > 1 ? `电脑睡眠错过 ${n} 次，只补这一次` : '电脑睡眠时到点，醒来补上'); }
+    return true;
+  }
+
   // 到点处理：不超过宽限的进入待发；超过宽限的（Hub 关着、睡眠）只记错过次数，按下一次继续。
   function advance(t) {
     let due = t.nextRunAt;
     const at = now();
     if (!t.enabled || !Number.isFinite(due) || due > at) return;
+    if (t.spec.kind === 'minutes' && advanceMinutes(t, due, at)) return;
     if (at - due > MISS_GRACE_MS) {
       // 只有过点超过宽限的才算错过；一天多个时刻时，最近那个还在宽限内的照常发（12-17：09:00 错过不该连带 12:00 也不发）。
       const cutoff = at - MISS_GRACE_MS;
@@ -305,6 +344,12 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
     const info = isMeeting ? deps.meetingInfo?.(id) : deps.sessionInfo?.(id);
     if (!info) { take(t); return finish(t, 'failed', isMeeting ? '群聊已经不在了' : '会话已经不在了（可能被删除），跳过'); }
     if (info.busy && (isMeeting || info.open)) return result(t, 'waiting', isMeeting ? '群聊正在回答（或小队、工作流在跑），空闲后再发' : '会话正忙，这一轮结束后再发');
+    // 会话被限流、在等自动继续：现在发会再撞一次限流，还会顶掉那条自动继续。分钟任务跳过并计数，其余频率等它接上再发。
+    if (info.rateWaiting) {
+      if (t.spec.kind !== 'minutes') return result(t, 'waiting', '会话被限流，等它自动继续之后再发');
+      t.pending = null; t.skippedTotal = (t.skippedTotal || 0) + 1;
+      return result(t, 'skipped', '会话被限流，正在等自动继续，这次跳过；按下次时间继续');
+    }
     // 第一步：休眠的先唤醒。这时指令还没交出去，失败、崩溃都只是没发，下次照常重试。
     let note = '';
     try {
@@ -327,11 +372,14 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
       return res?.status === 'completed' ? finish(t, 'sent', note ? `已发到群聊（${note}）` : '已发到群聊')
         : finish(t, 'failed', res?.reason || `群聊发送没成功（${res?.status || '原因不明'}）`);
     }
+    const from = now(), track = () => ownTurn.set(t.id, { from, at: now() }); // 哪种频率都记：回答途中改成每隔 N 分钟也认得出
     try {
+      track();
       const receipt = await deps.sendPrompt(id, t.text);
       if (notDelivered(receipt)) throw Error(receipt?.message || receipt?.error || '没有发进这个会话');
+      track();
       finish(t, 'sent', note || '已发送');
-    } catch (error) { retry(t, p, error); }
+    } catch (error) { ownTurn.delete(t.id); retry(t, p, error); }
   }
 
   async function tick() {
@@ -339,11 +387,13 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
     ticking = true;
     try {
       let changed = false;
+      refreshOwnTurns();
       for (const t of load()) {
         const before = JSON.stringify([t.nextRunAt, t.pending, t.lastResult]);
         advance(t);
         if (JSON.stringify([t.nextRunAt, t.pending, t.lastResult]) !== before) changed = true;
       }
+      awake = true;
       if (changed) save();
       for (const t of load()) if (inflight.has(t.id) && t.sending && now() - t.sending.at > SENDING_TTL_MS) {
         inflight.delete(t.id); snap.delete(t.id);
@@ -370,4 +420,4 @@ function createScheduledPromptsService({ dataDir, deps = {}, now = Date.now, tic
 const keepsRun = (spec, dueAt) => spec.kind !== 'once' && countRuns(spec, dueAt, dueAt) > 0;
 const short = (s, n = 20) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n) + '…' : s; };
 
-module.exports = { createScheduledPromptsService, nextRun, countRuns, normalizeSpec, describeSpec, fmtTime, parseLocalDateTime, specTimes, KINDS, MISS_GRACE_MS, MAX_TIMES };
+module.exports = { createScheduledPromptsService, nextRun, countRuns, normalizeSpec, describeSpec, fmtTime, parseLocalDateTime, specTimes, KINDS, MISS_GRACE_MS, MAX_TIMES, MIN_MINUTES, MAX_MINUTES };

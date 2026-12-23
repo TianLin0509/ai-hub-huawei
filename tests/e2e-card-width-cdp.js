@@ -235,19 +235,15 @@ async function main() {
       if (BASELINE) continue;
 
       check(await hasControl(), '左下「主题」弹层里有卡片宽度切换');
-      // Issue #142：卡片两侧有空位时，工具栏出现就近的卡片宽度按钮；点一下轮换 标准 → 宽 → 铺满 → 标准
-      const quick = () => c.eval(`(()=>{const b=document.getElementById('btn-card-width'); if(!b) return null; const r=b.getBoundingClientRect(); return {shown:!b.hidden && r.width>0, x:r.left+r.width/2, y:r.top+r.height/2, title:b.title, mode:document.documentElement.dataset.cardWidth||'standard'};})()`);
-      const q0 = await quick();
-      check(q0 && q0.shown && /卡片宽度：标准（点一下切到「宽」/.test(q0.title), `${vp} 卡片两侧有空位：工具栏出现卡片宽度按钮（${q0 && q0.title}）`);
-      if (q0 && q0.shown) {
-        await click(q0.x, q0.y); await settle();
-        const q1 = await quick();
-        check(q1.mode === 'wide' && /卡片宽度：宽/.test(q1.title), `${vp} 点一下切到「宽」，菜单里同步为宽：${await c.eval(`document.querySelector('#card-width-switch [data-card-width="wide"]').getAttribute('aria-pressed')`)}`);
-        if (w === 1440) await shot('quick-button-wide-1440x900');
-        await click(q1.x, q1.y); await settle();
-        await click(q1.x, q1.y); await settle();
-        check((await quick()).mode === 'standard', `${vp} 再点两下回到标准`);
-      }
+      // Issue #142 的就近按钮 12-22 起收进顶栏「样式」面板：三档直接选，菜单里同步
+      const styleUi = { evaluate: e => c.eval(e), clickSel, press: (key, vk) => c.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: vk }) };
+      const pickPanel = async v => { await require('./helpers/toolbar-style').pickToolbarStyle(styleUi, v); await settle(); };
+      const mode = () => c.eval(`document.documentElement.dataset.cardWidth||'standard'`);
+      await pickPanel('wide');
+      check(await mode() === 'wide' && await c.eval(`document.querySelector('#card-width-switch [data-card-width="wide"]').getAttribute('aria-pressed')==='true'`), `${vp} 样式面板里选「宽」，主题菜单同步`);
+      if (w === 1440) await shot('quick-button-wide-1440x900');
+      await pickPanel('standard');
+      check(await mode() === 'standard', `${vp} 选回「标准」`);
       if (w === 1440) {
         await openThemeMenu();
         const file = path.join(OUT, `20261204-m2-menu-${vp}-${TAG}.png`);

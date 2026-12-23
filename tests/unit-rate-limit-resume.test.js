@@ -129,6 +129,29 @@ test('彻底停住之前收到的限流事件不能打断原生重试，成功�
   assert.equal(h.card('a'), undefined);
 });
 
+for (const again of [false, true]) test('群聊试探' + (again?'再限流':'成功') + '后单会话新时刻落盘、推送并能到点续跑', t => {
+  const h = rig(t);
+  const card = h.fail('a');
+  const notified = [];
+  h.s.onChange = list => notified.push(list.find(c => c.sessionId === 'a')?.autoAt);
+  const room = h.s.rate.fork(new Map());
+  const probe = {sessionId:'room',since:h.time,cause:'rate'};
+  room.schedule(probe,h.sessions.get('a'));
+  h.time = card.autoAt;
+  room.begin(probe,'probe');
+  if (again) {
+    probe.since=h.time;
+    room.schedule(probe,h.sessions.get('a'));
+  } else room.complete('room',h.time);
+  const next=h.time+(again?125000:5000);
+  assert.equal(h.card('a').autoAt,next);
+  assert.deepEqual(notified,[next]);
+  assert.equal(JSON.parse(fs.readFileSync(h.s.interruptedFile,'utf8')).cards[0].autoAt,next);
+  assert.equal(h.fire('a').code,'early');
+  h.time=next;
+  assert.equal(h.fire('a').ok,true);
+});
+
 function rig(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

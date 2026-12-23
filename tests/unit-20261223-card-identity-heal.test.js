@@ -474,3 +474,46 @@ test('R23：改绑后保温终端还连着旧号——键盘输入不发进旧�
   assert.deepEqual(sent, ['x'], '旧号终端不收输入');
   assert.equal(errors.length, 1);
 });
+
+// 群聊限流重发只认「确认未执行」的证据；后台可能已换号在答时不能给，否则重发会让任务跑两遍。
+test('限流空回合：陌生编号在出字、核对没出结果时不给「确认未执行」，平时和下一轮照给', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const c = client({ ses_orig: { id: 'ses_orig' } });
+  await c._load('ses_orig');
+  counter(c);
+  const begin = () => {
+    const turn = { error: null };
+    c.pending = { submitted: true, promptAccepted: true, tokens: new Map(), knownMessages: new Set(), newMessages: new Set(),
+      resolve() {}, reject(e) { turn.error = e; } };
+    return turn;
+  };
+  const limited = turn => {
+    c.handleEvent({ type: 'session.error', properties: { sessionID: 'ses_orig', error: { name: 'APIError', message: '429 Too Many Requests' } } });
+    c.handleEvent({ type: 'session.idle', properties: { sessionID: 'ses_orig' } });
+    assert.match(turn.error.message, /429/);
+    return !!turn.error.emptyRejection;
+  };
+  assert.equal(limited(begin()), true, '普通限流：可以自动重发');
+
+  const waiting = begin();
+  c.handleEvent(delta('ses_x', 'a'));
+  assert.equal(limited(waiting), false, '10 秒核对期内');
+  assert.equal(limited(begin()), true, '上一轮的陌生编号不影响下一轮');
+
+  t.mock.timers.tick(10_000);
+  await new Promise(setImmediate);
+  let answer;
+  const call = c.call;
+  c.call = () => new Promise(resolve => { answer = resolve; });
+  const probing = begin();
+  c.handleEvent(delta('ses_y', 'a'));
+  c.handleEvent(delta('ses_y', 'b'));
+  t.mock.timers.tick(10_000);
+  assert.ok(answer, '正在问服务端');
+  assert.equal(limited(probing), false, '核对请求还没回来');
+  assert.equal(limited(begin()), true, '核对中的旧轮不影响下一轮');
+  answer({ status: 200, json: { id: 'ses_orig' } });
+  c.call = call;
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  c.close();
+});

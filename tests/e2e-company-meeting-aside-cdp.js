@@ -21,6 +21,8 @@ function installAsideFixture() {
   const clipboard = require('electron').clipboard;
   f.originalWriteText = clipboard.writeText;
   clipboard.writeText = text => { if(f.failClipboard)throw Error('模拟复制失败');f.clipboard.push(String(text)); };
+  // 产品复制回答时同时放纯文本和 HTML，走的是 clipboard.write：也要拦住，否则写进测试机的真实剪贴板。
+  clipboard.write = data => { if(f.failClipboard)throw Error('模拟复制失败');f.clipboard.push(String(data?.text ?? '')); };
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => { f.clipboard.push(String(text)); } } });
   f.advanceMinutes = () => { const m = f.current; m.revision++; m.summary += '\n\n第 ' + m.revision + ' 版补充：保持对照种子。 [事件 5]'; m.job = { kind: 'understand', state: 'running', sentAt: Date.now() }; return m.revision; };
   f.setQuestion = (index, state, answer = '', error = '') => {

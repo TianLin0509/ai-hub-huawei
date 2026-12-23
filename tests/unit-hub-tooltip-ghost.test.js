@@ -60,6 +60,54 @@ function setup() {
   return { doc, body, tip, hover, advance, timers };
 }
 
+test('1100 双屏：本侧提示条出现就收起调高提示，收条后保留原文，另一侧不受影响', () => {
+  const { doc, body, tip, hover, advance } = setup();
+  doc.documentElement.clientWidth = 1100;
+  const { mountComposerSize } = require('../renderer/composer-size');
+  function pane(shown) {
+    const grip = new El('div'), strip = new El('div');
+    strip.hidden = !shown;
+    grip.addEventListener = () => {};
+    Object.defineProperty(grip,'title',{get(){ return this.getAttribute('title') || ''; },set(v){ this.setAttribute('title', v); }});
+    const create = doc.createElement;
+    doc.createElement = () => grip;
+    let sync = () => {}, disconnected = false;
+    const size = mountComposerSize({
+      document:doc, storage:{getItem:()=>null}, input:{},
+      host:{closest:()=>body,prepend:el=>body.appendChild(el),_resendStrip:{element:strip}},
+      window:{ResizeObserver:class {observe(){} disconnect(){}},MutationObserver:class {
+        constructor(fn){sync=fn;}
+        observe(el,opts){assert.equal(el,strip);assert.deepEqual(opts.attributeFilter,['hidden']);}
+        disconnect(){disconnected=true;}
+      }}
+    });
+    doc.createElement = create;
+    return {grip,set(visible){strip.hidden=!visible;sync()},close(){size.dispose();assert.ok(disconnected)}};
+  }
+  const right=pane(false), left=pane(true), g=right.grip;
+  // 实测 1100×900 右调高条弹出时覆盖“重发”和“查看后台”的中心。
+  g.rect={left:718,top:567.2,right:1080,bottom:576.2,width:362,height:9};
+  g.dataset.tipSide=g.getAttribute('data-tip-side');
+  tip.element.rect={width:171.6,height:31.8};
+  const pos=placement(g.rect,tip.element.rect,{width:1100,height:900},g.dataset.tipSide);
+  for(const x of [1018,1006]) assert.ok(x>=pos.x&&x<pos.x+171.6&&550>=pos.y&&550<pos.y+31.8);
+  const original=g.title;
+  hover(g);assert.equal(tip.anchor,g);assert.equal(tip.element.hidden,false);
+  assert.equal(g.getAttribute('data-hub-tip'),original);
+  left.set(true);assert.equal(tip.anchor,g);
+  right.set(true);
+  assert.equal(tip.element.hidden,true,'左、右本侧提示条不得被已弹出的调高提示挡住');
+  for(const h of [left.grip,g]) {
+    hover(h);advance(500);assert.equal(tip.anchor,null);assert.equal(h.title,'');
+    assert.equal(h.hasAttribute('data-hub-tip'),false);
+  }
+  right.set(false);assert.equal(g.title,'','指针仍在时不能触发原生提示');
+  hover(g);assert.equal(tip.anchor,g);assert.equal(tip.element.textContent,original);
+  tip.hide();assert.equal(g.title,original);
+  right.set(true);right.set(false);hover(g);assert.equal(tip.element.textContent,original);
+  right.close();left.close();
+});
+
 test('锚点（权限确认条）在卡片显示期间被移除：0.5 秒内收起，计时器随之停掉', () => {
   const { body, tip, hover, advance, timers } = setup();
   const strip = body.appendChild(new El('span'));

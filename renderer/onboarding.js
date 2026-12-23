@@ -134,6 +134,7 @@ const ADVANCE_AFTER_MS = 20000;
 function chainLine(s, nowMs = Date.now()) {
   const c = s && s.chain;
   if (!c || !c.active || !Array.isArray(c.steps) || !c.steps.length) return s && s.state === 'ok' ? '已登录 w3，正在领取免费模型…' : '正在准备 w3 登录…';
+  if (['waiting-close', 'waiting-profile'].includes(s.reason)) return require('../core/w3-login/state').reasonText(s.reason, s);
   // 浏览器已经登好、正在写进 HUB-H 登录资料：说清楚在确认，不再叫用户去浏览器（复审 P1-2）。
   const text = c.step === 'browser' && s.reason === 'browser-importing' ? '浏览器已登录，正在确认…'
     : c.step === 'browser' && s.reason === 'browser-still-waiting' ? '还在等你在浏览器里登录，登好会自动回来' : CHAIN_STEP_TEXT[c.step] || '正在登录 w3';
@@ -146,7 +147,7 @@ function chainFixes(s, nowMs = Date.now()) {
   const fixes = [];
   // 浏览器步到了软上限、用户可能还在输密码：给「继续等」（再延 2 分钟、不再自动切小窗）。
   if (c && c.active && c.step === 'browser' && c.deadlineAt && c.extendsLeft > 0 && s.reason === 'browser-still-waiting') fixes.push({ label: '继续等', act: 'w3-extend', busyLabel: '正在延长…' });
-  if (c && c.active && c.step === 'browser' && c.nextStep && Array.isArray(c.steps) && c.index < c.steps.length - 1 && s.reason !== 'browser-importing' && nowMs - (c.stepStartedAt || nowMs) >= ADVANCE_AFTER_MS) fixes.push({ label: '改用 HUB-H 登录小窗', act: 'w3-advance', busyLabel: '正在切换…' });
+  if (c && c.active && c.step === 'browser' && c.nextStep && Array.isArray(c.steps) && c.index < c.steps.length - 1 && !['browser-importing', 'waiting-close', 'waiting-profile'].includes(s.reason) && nowMs - (c.stepStartedAt || nowMs) >= ADVANCE_AFTER_MS) fixes.push({ label: '改用 HUB-H 登录小窗', act: 'w3-advance', busyLabel: '正在切换…' });
   if (c && c.active) fixes.push({ label: '取消', act: 'w3-cancel', alt: true, busyLabel: '正在取消…' });
   return fixes;
 }

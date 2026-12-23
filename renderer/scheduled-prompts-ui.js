@@ -7,7 +7,7 @@ const sp = require('../core/scheduled-prompts');
 
 const PAGE = 7;
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
-const STATUS = { sent: '已发送', waiting: '等空闲', sending: '发送中', retrying: '重试中', failed: '失败', missed: '错过', interrupted: '结果不明' };
+const STATUS = { sent: '已发送', waiting: '等空闲', sending: '发送中', retrying: '重试中', failed: '失败', missed: '错过', skipped: '跳过', interrupted: '结果不明' };
 const pad = n => String(n).padStart(2, '0');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -20,9 +20,9 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
   function blankForm() {
     const now = new Date(Date.now() + 5 * 60000);
     return { kind: 'once', date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`, times: [`${pad(now.getHours())}:${pad(now.getMinutes())}`],
-      weekdays: [1, 2, 3, 4, 5], everyHours: 2, text: '' };
+      weekdays: [1, 2, 3, 4, 5], everyHours: 2, everyMinutes: 30, text: '' };
   }
-  // 编辑：把已有任务摊回表单；没动过的频率保存时不重发（「每隔 N 小时」重发会把起点挪到现在）。
+  // 编辑：把已有任务摊回表单；没动过的频率保存时不重发（「每隔 N 小时 / 分钟」重发会把起点挪到现在）。
   function formFromTask(t) {
     const f = blankForm(), s = t.spec || {};
     f.kind = s.kind || 'once'; f.text = t.text || '';
@@ -30,6 +30,7 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
     if (s.kind === 'daily' || s.kind === 'weekly') f.times = [...sp.specTimes(s)];
     if (s.kind === 'weekly') f.weekdays = [...s.weekdays];
     if (s.kind === 'interval') f.everyHours = s.everyHours;
+    if (s.kind === 'minutes') f.everyMinutes = s.everyMinutes;
     return f;
   }
 
@@ -92,6 +93,7 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
     const f = state.form;
     if (f.kind === 'once') return { kind: f.kind, date: f.date, time: f.times[0] };
     if (f.kind === 'interval') return { kind: f.kind, everyHours: Number(f.everyHours) };
+    if (f.kind === 'minutes') return { kind: f.kind, everyMinutes: Number(f.everyMinutes) };
     const s = { kind: f.kind, time: f.times[0], times: [...f.times] };
     if (f.kind === 'weekly') s.weekdays = [...f.weekdays].sort();
     return s;
@@ -111,15 +113,15 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
       <label class="sched-row"><span>发给</span><select name="target" ${editing ? 'disabled title="改发送对象请删掉重建"' : ''}>${state.targets.length || gone ? (sel ? '' : '<option value="">选择一个会话或群聊</option>') + opts : '<option value="">还没有可以接收指令的 AI 会话，先新建一个</option>'}</select></label>
       <label class="sched-row sched-text"><span>指令内容</span><textarea name="text" rows="4" maxlength="8000" placeholder="到点原样发给会话，例如：汇总今天的进展写进日报；也可以是 /compact 这类命令">${esc(f.text)}</textarea></label>
       <div class="sched-row"><span>频率</span><div class="sched-kinds" role="radiogroup">
-        ${Object.entries({ once: '一次', daily: '每天', weekly: '每周', interval: '每隔 N 小时' }).map(([k, v]) => `<button type="button" role="radio" data-kind="${k}" aria-checked="${f.kind === k}" class="${f.kind === k ? 'active' : ''}">${v}</button>`).join('')}
+        ${Object.entries({ once: '一次', daily: '每天', weekly: '每周', interval: '每隔 N 小时', minutes: '每隔 N 分钟' }).map(([k, v]) => `<button type="button" role="radio" data-kind="${k}" aria-checked="${f.kind === k}" class="${f.kind === k ? 'active' : ''}">${v}</button>`).join('')}
       </div></div>
       <div class="sched-row"><span>时间</span><div class="sched-when">
         ${f.kind === 'once' ? `<input type="date" name="date" value="${esc(f.date)}"> ` : ''}
         ${f.kind === 'weekly' ? `<span class="sched-week">${WEEK.map((d, i) => `<label><input type="checkbox" name="wd" value="${i}" ${f.weekdays.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</span>` : ''}
-        ${f.kind === 'interval' ? `每隔 <input type="number" name="everyHours" min="1" max="168" step="1" value="${esc(f.everyHours)}"> 小时，${state.edit ? '改了间隔才从保存时重新算起' : '从保存时算起'}` : timeInputs(f)}
+        ${f.kind === 'interval' ? `每隔 <input type="number" name="everyHours" min="1" max="168" step="1" value="${esc(f.everyHours)}"> 小时，${state.edit ? '改了间隔才从保存时重新算起' : '从保存时算起'}` : f.kind === 'minutes' ? `每隔 <input type="number" name="everyMinutes" min="${sp.MIN_MINUTES}" max="${sp.MAX_MINUTES}" step="1" value="${esc(f.everyMinutes)}"> 分钟，${state.edit ? '改了间隔才从保存时重新算起' : '从保存时算起'}` : timeInputs(f)}
       </div></div>
       <p class="sched-preview"></p>
-      <p class="sched-note">会话正在回答时，等这一轮结束再发；会话休眠时自动恢复再发。Hub 没开着时错过的不补发，重新打开后提示错过几次，按下一次时间继续。</p>
+      <p class="sched-note">会话正在回答时，等这一轮结束再发；会话休眠时自动恢复再发。Hub 没开着时错过的不补发，重新打开后提示错过几次，按下一次时间继续。${f.kind === 'minutes' ? '上一次还没跑完，这次就跳过；电脑睡眠醒来只补一次。间隔越短，消耗的额度越多。' : ''}</p>
       <p class="sched-error" role="alert"></p>
       <div class="sched-actions"><button type="button" data-act="cancel">取消</button><button type="submit" class="primary">保存</button></div>
     </form>`;
@@ -130,6 +132,7 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
       if (fd.has('date')) f.date = fd.get('date');
       if (fd.has('time')) { const ts = fd.getAll('time').map(String); f.times = f.kind === 'once' ? [ts[0], ...f.times.slice(1)] : ts; }
       if (fd.has('everyHours')) f.everyHours = fd.get('everyHours');
+      if (fd.has('everyMinutes')) f.everyMinutes = fd.get('everyMinutes');
       if (f.kind === 'weekly') f.weekdays = fd.getAll('wd').map(Number);
       if (!editing) { const [type, ...rest] = String(fd.get('target') || '').split(':'); state.target = type ? { type, id: rest.join(':') } : null; }
       const p = preview(); pv.textContent = p.text; pv.classList.toggle('bad', !p.ok);
@@ -179,7 +182,7 @@ function createScheduledPromptsUi({ document, ipcRenderer, toast = () => {} }) {
       ${slice.map(t => `<tr data-id="${esc(t.id)}" class="${t.enabled ? '' : 'off'}">
         <td class="sched-target" title="${esc(t.target.title)}">${t.target.type === 'meeting' ? '群聊 · ' : ''}${esc(t.target.title)}</td>
         <td class="sched-cmd" title="${esc(t.text)}">${esc(t.text)}</td>
-        <td><div class="sched-freq" title="${esc(t.frequency)}">${esc(t.frequency)}</div></td><td>${esc(t.nextRunText)}${t.missedTotal ? `<div class="sched-muted">累计错过 ${t.missedTotal} 次</div>` : ''}${t.mergedTotal ? `<div class="sched-muted">忙时合并 ${t.mergedTotal} 次</div>` : ''}</td>
+        <td><div class="sched-freq" title="${esc(t.frequency)}">${esc(t.frequency)}</div></td><td>${esc(t.nextRunText)}${t.missedTotal ? `<div class="sched-muted">累计错过 ${t.missedTotal} 次</div>` : ''}${t.mergedTotal ? `<div class="sched-muted">忙时合并 ${t.mergedTotal} 次</div>` : ''}${t.skippedTotal ? `<div class="sched-muted">跳过 ${t.skippedTotal} 次</div>` : ''}</td>
         <td class="sched-result">${resultText(t.lastResult)}</td>
         <td class="sched-ops"><button type="button" data-op="edit">编辑</button>${t.done ? '' : `<button type="button" data-op="toggle">${t.enabled ? '暂停' : '启用'}</button>`}<button type="button" data-op="remove" class="danger">删除</button></td></tr>`).join('')}
       </tbody></table>

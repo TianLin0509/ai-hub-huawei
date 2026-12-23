@@ -13,21 +13,25 @@ const pending = () => Object.assign(new Error('无法核对会话占用进程身
 test('P1-1 无头 Edge 兜底清理：等异步 killTree 真正结束后才交还名额', { skip: process.platform !== 'win32' && '只有 Windows 走无头 Edge' }, async t => {
   const { launchHeadlessEdge } = require('../main/edge-headless');
   const { createChildLifecycle } = require('../core/child-lifecycle');
-  const lc = createChildLifecycle({ watchMs: 0, env: {}, freeMem: () => 8e9, totalMem: () => 16e9, logger: { warn() {}, info() {} } });
+  const order = [];
+  // 残留浏览器先登记、核对创建时间再结束，所以这里要一个真在跑的进程；结束动作由登记层注入。
+  const left = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => { try { left.kill(); } catch { /* 已退 */ } });
+  let born = 0;
+  const killTree = pid => new Promise(resolve => {
+    order.push('kill-start:' + (pid === left.pid) + ':used=' + lc.status().used.edge);
+    setTimeout(() => { order.push('kill-done:used=' + lc.status().used.edge); left.once('exit', () => resolve(true)); left.kill(); }, 150);
+  });
+  const lc = createChildLifecycle({ watchMs: 0, env: {}, killTree, probeStarts: async pids => new Map(pids.map(p => [p, born])), freeMem: () => 8e9, totalMem: () => 16e9, logger: { warn() {}, info() {} } });
   const keep = setInterval(() => {}, 1000); t.after(() => clearInterval(keep));
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-  // 启动进程立刻以非 0 退出；专用目录下「还有一个接手的浏览器」（假 PID），兜底清理要结束它。
+  // 启动进程立刻以非 0 退出；专用目录下「还有一个接手的浏览器」，兜底清理要结束它。
   const spawnFn = (exe, args, opts) => spawn(process.execPath, ['-e', 'process.exit(21)'], { ...opts, env, windowsHide: true });
   let checks = 0;
-  const findByDir = async () => (++checks <= 3 ? [{ pid: 999991, ppid: 1 }] : []);
-  const order = [];
-  const killTree = pid => new Promise(resolve => {
-    order.push('kill-start:' + pid + ':used=' + lc.status().used.edge);
-    setTimeout(() => { order.push('kill-done:used=' + lc.status().used.edge); resolve(true); }, 150);
-  });
+  const findByDir = async () => (++checks <= 3 ? [{ pid: left.pid, ppid: 1, processStart: born ||= Date.now() }] : []);
   await assert.rejects(launchHeadlessEdge({ purpose: 't', tag: 'hub-r1test', edgePath: 'fake-msedge.exe', lifecycle: lc, logger: { warn() {}, info() {} },
-    spawnFn, findByDir, killTree, closeViaCdp: async () => false, findBrowserPid: async () => 0, startWaitMs: 1500 }), /没有启动/);
-  assert.deepEqual(order, ['kill-start:999991:used=1', 'kill-done:used=1'], '结束期间名额一直占着，结束完才交还');
+    spawnFn, findByDir, closeViaCdp: async () => false, findBrowserPid: async () => 0, startWaitMs: 1500 }), /没有启动/);
+  assert.deepEqual(order, ['kill-start:true:used=1', 'kill-done:used=1'], '结束期间名额一直占着，结束完才交还');
   assert.equal(lc.status().used.edge, 0, '最后交还名额');
 });
 

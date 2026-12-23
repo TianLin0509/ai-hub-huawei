@@ -233,6 +233,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
       }
     }
   } catch (e) {
+    if (e.code === 'EDGE_YIELDED') result.yielded = true;
     result.error = e.message;
     if (!navigated) result.unavailable = true;
   } finally {
@@ -240,6 +241,7 @@ async function captureWithEdge({ url, timeoutMs = 90000, loginGraceMs = LOGIN_GR
     cdp?.close();
     if (edge) await edge.close();
   }
+  if ((edge?.yielded || result.yielded) && !result.ok && !signal?.aborted) return captureWithEdge({ ...arguments[0], edgeWaitMs: undefined });
   return result;
 }
 

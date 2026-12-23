@@ -243,8 +243,10 @@ function watchPersonal({
   if (state && typeof state.model === 'string' && known.exists && !known.unreadable && state.model !== known.model) {
     let mtime = null; try { mtime = fsModule.statSync(file).mtimeMs; } catch { mtime = null; }
     const at = now();
-    recordChange(dataDir, { before: state.model, after: known.model, source: 'external-while-hub-not-watching', mtime, at });
-    if (autoRollback) {
+    // 刚由 Hub 自己写回的（如启动时补写回卡片后台终端改掉的默认模型，core/codeagent-terminal-model-restore.js）：记成 Hub 来源、不回滚。
+    const hub = hubWriteFor(dir, known.model, at);
+    recordChange(dataDir, { before: state.model, after: known.model, source: hub ? hub.source : 'external-while-hub-not-watching', mtime, at });
+    if (autoRollback && !hub) {
       const rb = tryRollbackInvalidModel({
         dataDir, dir, file, invalidModel: known.model, restoreModel: state.model, at, fsModule,
         rollbackTimes, maxInWindow: rollbackMaxInWindow, windowMs: rollbackWindowMs, minGapMs: rollbackMinGapMs,

@@ -1,0 +1,104 @@
+
+/* ———— 会话栏：新建会话 + 三个图标 ———— */
+:root body #session-sidebar #new-session-wrapper { display: flex; align-items: center; gap: 6px; }
+:root body #session-sidebar #new-session-wrapper .launch-split { flex: 1 1 auto; width: auto; min-width: 0; }
+/* 小箭头和按钮打开的是同一个窗口，合成一个按钮；节点留着，别处的接线不变 */
+:root body #app-container #session-sidebar #new-session-wrapper .launch-split #btn-new-more { display: none !important; }
+:root[data-card-style="clean"] body #app-container #session-sidebar #btn-new { border-right: 1px solid var(--cp-line2) !important; border-radius: 9px !important; }
+/* 清爽外观的侧栏窄：图标和间距收一点，「新建会话」四个字要放得下 */
+:root[data-card-style="clean"] body #app-container #session-sidebar #new-session-wrapper { gap: 4px !important; }
+:root[data-card-style="clean"] body #app-container #session-sidebar #btn-new { padding: 0 4px !important; gap: 3px !important; font-size: 12.5px !important; }
+:root[data-card-style="clean"] body #app-container #session-sidebar #btn-new .btn-label { font-size: 12.5px !important; letter-spacing: 0 !important; }
+:root[data-card-style="clean"] #sidebar-quick-launch { gap: 2px; }
+:root[data-card-style="clean"] .quick-launch-btn { width: 25px; height: 28px; border-radius: 7px; }
+:root[data-card-style="clean"] .quick-launch-btn .ai-logo { width: 15px; height: 15px; }
+#sidebar-quick-launch { display: inline-flex; flex: none; gap: 5px; }
+#sidebar-quick-launch[hidden] { display: none; }
+.quick-launch-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; box-sizing: border-box; border: 1px solid var(--hw-line, var(--border-subtle, #e2e5ea)); border-radius: 8px; background: var(--hw-surface, var(--surface-raised, #fff)); cursor: pointer; transition: background-color .13s, border-color .13s; }
+.quick-launch-btn[hidden] { display: none; }
+.quick-launch-btn:hover:not(:disabled) { border-color: var(--hw-brand, #0a59f7); background: var(--hw-brand-soft, #f2f4f7); }
+.quick-launch-btn:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 1px; }
+.quick-launch-btn .ai-logo { width: 18px; height: 18px; margin: 0; display: block; }
+.quick-launch-btn.is-missing .ai-logo { opacity: .4; filter: grayscale(1); }
+.quick-launch-btn.is-loading { cursor: progress; border-color: var(--hw-brand, #0a59f7); }
+.quick-launch-btn.is-loading .ai-logo { opacity: .2; }
+.quick-launch-btn.is-loading::after { content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--hw-brand, #0a59f7); border-right-color: transparent; animation: quick-launch-spin .72s linear infinite; }
+@keyframes quick-launch-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .quick-launch-btn.is-loading::after { animation: none; } }
+/* 按上次配置启动时启动窗口在后台走，不露面；要用户处理时这个标记会撤掉 */
+:root[data-quick-launching] #new-session-menu { opacity: 0 !important; pointer-events: none !important; box-shadow: none !important; }
+
+.quick-launch-menu, #toolbar-style-panel { position: fixed; z-index: 960; padding: 6px; border-radius: 12px; background: var(--hw-surface, var(--surface-raised, #fff)); color: var(--hw-text-1, var(--fg-strong)); border: 1px solid var(--hw-line, var(--border-subtle)); box-shadow: var(--shadow-lg); font: 13px/1.5 var(--hw-font, var(--font-sans)); -webkit-app-region: no-drag; }
+.quick-launch-menu { min-width: 190px; max-height: calc(100vh - 16px); overflow: auto; }
+.quick-launch-menu button { width: 100%; display: flex; align-items: center; gap: 9px; padding: 5px 9px; border: 0; border-radius: 7px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.quick-launch-menu button:is(:hover, :focus-visible) { background: var(--hw-surface-3, var(--surface-hover)); outline: 0; }
+.quick-launch-menu .ai-logo { width: 16px; height: 16px; margin: 0; flex: none; }
+.quick-launch-menu em { margin-left: auto; font-style: normal; color: var(--hw-brand, #0a59f7); }
+.ql-label { padding: 4px 9px; font-size: 12px; color: var(--hw-text-3, var(--fg-muted)); }
+.ql-head { display: flex; align-items: center; gap: 9px; padding: 5px 9px; font-weight: 600; }
+.ql-line { height: 1px; margin: 5px 6px; background: var(--hw-line, var(--border-subtle)); }
+
+/* ———— 顶栏 ———— */
+/* 原来的四组按钮收进「样式」面板代点；节点和接线不动 */
+:root body #app-container #app-toolbar.has-style-panel :is(#cp-view-toggle, #btn-card-width, #session-layout-buttons, #btn-session-immersive) { display: none !important; }
+.toolbar-style-btn { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; margin-right: 6px; border: 0; border-radius: 8px; background: none; color: var(--hw-text-2, var(--fg-default)); font: 12.5px/1 var(--hw-font, var(--font-sans)); white-space: nowrap; cursor: pointer; -webkit-app-region: no-drag; }
+.toolbar-style-btn[hidden] { display: none; }
+.toolbar-style-btn:hover { background: var(--hw-surface-3, var(--surface-hover)); }
+.toolbar-style-btn.on { background: var(--hw-surface, #fff); color: var(--hw-brand, #0a59f7); }
+.toolbar-style-btn:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 1px; }
+.toolbar-style-btn svg:nth-of-type(2) { width: 12px; height: 12px; }
+#btn-exit-split { background: var(--hw-brand-soft, #e7effe); color: var(--hw-brand, #0a59f7); font-weight: 600; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-exit-split { order: 6; }
+:root[data-card-style="clean"] body #app-container #app-toolbar #btn-toolbar-style { order: 7; }
+#toolbar-style-panel { min-width: 300px; padding: 10px 14px; }
+.ts-row { display: flex; align-items: center; gap: 10px; min-height: 38px; }
+.ts-row label { width: 60px; flex: none; color: var(--hw-text-2, var(--fg-muted)); }
+.ts-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--hw-surface-3, var(--surface-hover)); }
+.ts-seg button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 11px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.ts-seg button[aria-checked="true"] { background: var(--hw-surface, #fff); color: var(--hw-brand, #0a59f7); font-weight: 600; box-shadow: var(--shadow-sm); }
+#toolbar-style-panel kbd { margin-left: auto; padding: 1px 6px; border-radius: 5px; background: var(--hw-surface-3, var(--surface-hover)); color: var(--hw-text-3, var(--fg-muted)); font: 500 11px/1.5 var(--hw-font-num, "Segoe UI"); white-space: nowrap; }
+.ts-full { width: 100%; display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 9px 2px 5px; border: 0; border-top: 1px solid var(--hw-line, var(--border-subtle)); background: none; color: inherit; font: inherit; cursor: pointer; }
+#toolbar-style-panel button:focus-visible { outline: 2px solid var(--hw-brand, #0a59f7); outline-offset: 1px; }
+
+/* 空间让位顺序：产品名后面的空白 → 搜索框收短 → 搜索框变图标 → 收起版本号 → 路径省中段 → 最后才省标题（renderer/toolbar-overflow.js） */
+:root[data-hw-shell] body #app-container #app-toolbar .unisearch-bar { flex: 0 1000 290px; min-width: 190px; margin: 0 4px 0 auto; padding: 0 6px 0 12px; }
+:root[data-hw-shell] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { flex: 0 1000 auto; }
+/* 标题默认一点都不让：参与收缩时哪怕只被压掉零点几像素，浏览器也会画出「…」。真放不下时 toolbar-overflow.js 才加 tb-title-cut */
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { flex: 0 0 auto; margin-right: 0; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-title-cut #toolbar-crumb:not([data-mode="view"]) { flex: 0 1 auto; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .crumb-workspace { flex: none; max-width: none; }
+:root[data-hw-shell] body #app-container #app-toolbar #toolbar-crumb .terminal-title { flex: 0 0 auto; max-width: none; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-title-cut #toolbar-crumb .terminal-title { flex: 0 1 auto; }
+:root[data-hw-shell] body #app-container #app-toolbar .w3-pill { margin-left: 0; }
+/* 旧规则在窄窗、左栏带文字时把路径先截到 96px；现在由 toolbar-overflow.js 量着省，不预先截 */
+:root[data-hw-shell]:is([data-hw-rail], :not([data-hw-rail])) body #app-container #app-toolbar #toolbar-crumb .crumb-workspace { flex: none; max-width: none; }
+/* 整页功能（PPT、会议、文件库、账号…）盖在会话上时，会话的「样式」「退出双屏」一起藏（与 hw-shell.css 同口径） */
+:root body:is([class*="-page-open"], .rules-open, .capabilities-open, .hub-workspace-open, .accounts-open) #app-container #app-toolbar :is(#btn-toolbar-style, #btn-exit-split) { display: none !important; }
+/* 清爽外观也显示路径和标题：排在产品名后面，产品名不被挤短 */
+:root[data-card-style="clean"] body #app-container #app-toolbar #toolbar-crumb:not([data-mode="view"]) { order: 2; margin-left: 14px; font-size: 12.5px; color: var(--cp-t2); }
+:root[data-card-style="clean"] body #app-container #app-toolbar:has(#toolbar-crumb:not([data-mode="view"])) #hub-identity { min-width: max-content !important; }
+/* 只收宽度、不设 display:none：更新提示、新版说明要拿它定位 */
+:root[data-hw-shell] body #app-container #app-toolbar.tb-no-version #hub-version { flex: none; width: 0; margin: 0 !important; overflow: hidden; }
+#app-toolbar.tb-search-icon .unisearch-bar { position: relative; }
+:root[data-hw-shell] body #app-container #app-toolbar.tb-search-icon .unisearch-bar { flex: 0 0 44px; min-width: 44px; padding: 0 6px; }
+#app-toolbar.tb-search-icon .us-box { padding: 0; justify-content: center; }
+#app-toolbar.tb-search-icon .us-box :is(input, .us-kbd) { width: 0; flex: 0 0 0; padding: 0; opacity: 0; border: 0; overflow: hidden; }
+#app-toolbar.tb-search-icon .us-box { gap: 0; }
+#app-toolbar.tb-search-icon .unisearch-bar:is(.is-open, :focus-within) .us-box { position: absolute; z-index: 5; top: 50%; right: 6px; width: 290px; transform: translateY(-50%); padding: 0 6px 0 12px; gap: 8px; }
+#app-toolbar.tb-search-icon .unisearch-bar:is(.is-open, :focus-within) .us-box input { flex: 1; width: auto; opacity: 1; }
+
+/* 同步查看的会话没有输入栏：Agent、模型写在标题后面 */
+#toolbar-crumb .crumb-session-info { flex: none; font-size: 12px; white-space: nowrap; color: var(--hw-text-3, var(--fg-muted)); }
+
+/* 收起输入框后，在「展开输入框」左边留一行；终端视图收起是悬浮小按钮，不占位置，只在悬停提示里写 */
+.composer-collapsed-info { display: none; }
+.card-view-active > .floating-input-bar.composer-is-collapsed > .composer-collapsed-info { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; white-space: nowrap; color: var(--hw-text-3, var(--fg-muted)); }
+
+/* ———— 输入框旁：Agent、号 ———— */
+.composer-agent-tag:not([hidden]) { display: inline-flex; align-items: center; flex: none; height: 22px; padding: 0 6px; border: 0; font-size: 12px; white-space: nowrap; color: var(--hw-text-2, var(--fg-muted)); }
+.composer-agent-tag .ai-logo { width: 14px; height: 14px; margin: 0 4px 0 0; flex: none; }
+/* 分屏最窄时标签只留名字：带图标会把模型挤到下一排，输入栏顶到限高，底边被裁 */
+.composer[data-fit='3'] .composer-agent-tag { padding: 0 5px; font-size: 11px; }
+.composer[data-fit='3'] .composer-agent-tag .ai-logo { display: none; }
+.composer-route { flex: none; font-size: 12px; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; color: var(--hw-text-3, var(--fg-muted)); }
+.composer-route[hidden] { display: none; }

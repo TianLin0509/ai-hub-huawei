@@ -32,12 +32,12 @@ test('卡片模式群聊的未知提交保留为待核对', () => {
 const user = (id, text, at) => ({type:'user', uuid:id, timestamp:new Date(at).toISOString(), message:{content:text}});
 const answer = (id, parent, text, at, stop = 'end_turn') => ({type:'assistant',uuid:id,parentUuid:parent,
   timestamp:new Date(at).toISOString(),message:{id,content:text ? [{type:'text',text}] : [],stop_reason:stop}});
-function fixture(t, rows) {
+function fixture(t, rows, kind='codeagent') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'m4-turn-alignment-'));
   const file = path.join(dir,'session.jsonl');
   const write = records => fs.writeFileSync(file,records.map(JSON.stringify).join('\n')+'\n');
   write(rows);
-  const tap = new TranscriptTap(); tap.registerSession('s','codeagent',{transcriptPath:file});
+  const tap = new TranscriptTap(); tap.registerSession('s',kind,{transcriptPath:file});
   t.after(()=>{tap.dispose();fs.rmSync(dir,{recursive:true,force:true});});
   return {tap,file,write};
 }
@@ -119,6 +119,44 @@ test('Claude-family completion needs the bound turn id and 429 in prose is an an
   assert.equal(r.status,'completed');
 });
 
+for (const kind of ['claude','codeagent']) test(kind+' 普通 end_turn 里的短拒绝只可手动重试', async t=>{
+  const now=Date.now(), text='API Error token消耗过快，已达到4亿上限';
+  const {tap,file}=fixture(t,[user('u','问题',now),answer('a','u',text,now+1)],kind);
+  const completed=[],errors=[];
+  tap.on('turn-complete',e=>completed.push(e));
+  tap.on('turn-error',e=>errors.push(e));
+  await tap.notifyClaudeStop('s',file);
+  assert.equal(errors.length,0);
+  assert.equal(completed.length,1);
+  const r=createGroupChatProviderAdapter(kind).completion({sid:'s',kind,providerTurnId:'u'},completed[0]);
+  assert.equal(r.status,'errored');
+  assert.equal(r.failure.code,'rate_limited');
+  assert.equal(r.failure.autoRetry,false);
+});
+test('Codex task_complete、原生卡片的短拒绝与普通解释分开',()=>{
+  const text='Usage limit reached';
+  const parsed=require('../core/transcript-payload-utils').codexAgentMessageEventFromRecord({
+    type:'event_msg',payload:{type:'task_complete',turn_id:'u',last_agent_message:text}});
+  assert.ok(parsed.completed);
+  assert.equal(parsed.text,text);
+  for(const [kind,source] of [['codex','task_complete'],['codex','codex-app-server'],['codeagent','acp']]){
+    const a=createGroupChatProviderAdapter(kind,{nativeOnly:source!=='task_complete',codeagentCard:source==='acp'});
+    const attempt={kind,sid:'s',providerTurnId:'u',attemptId:'id'};
+    const e={hubSessionId:'s',signalSource:source,turnId:'u',clientSubmissionId:'id',text:parsed.text};
+    const result=a.completion(attempt,e);
+    assert.equal(result.status,'errored',source);
+    assert.equal(result.failure.code,'quota_exceeded');
+    assert.equal(result.failure.autoRetry,false);
+    assert.equal(a.completion(attempt,{...e,text:'429 是 HTTP 状态码。'}).status,'completed');
+  }
+});
+test('Claude 原生成功结果中的短拒绝也不触发自动重发',async()=>{
+  const driver=Object.assign(new EventEmitter(),{runtime:{},records:new Map([['id',{status:'completed',finalText:'429 Too Many Requests'}]])});
+  const result=await require('../core/claude-native-watcher').createClaudeNativeWatcher(driver,{sid:'s',submissionId:'id'}).wait();
+  assert.equal(result.status,'errored');
+  assert.equal(result.failure.code,'rate_limited');
+  assert.equal(result.failure.autoRetry,false);
+});
 test('structured API error remains a failure while 429 in ordinary prose remains an answer',async t=>{
   const now=Date.now(),row={...answer('a','u','429 Too many requests',now+1,null),isApiErrorMessage:true};
   const {tap,file}=fixture(t,[user('u','问题',now),row]),failures=[],completions=[];

@@ -1300,6 +1300,126 @@ test('开发群、编排群、旧工作流有卡片时仍立即抢占或交接',
     assert.equal((await second).results[0].text, '第二条回答');
   });
 });
+function rateFixture(t) {
+  let now = Date.now() + 10;
+  const service = { autoSettings: () => ({ enabled: true, sessionOn: true }),
+    rate: new (require('../core/auto-resume/rate-plan').RatePlan)({ now: () => now, random: () => 0, cards: new Map() }) };
+  const f = fixture(t, {}, { getResumeService: () => service });
+  const tick = ms => { now += ms; f.dispatcher.tickRateRetries(); };
+  const answer = () => f.orch().state.messages.find(m => m.role === 'assistant');
+  const reject = async (n, message = 'API Error token 消耗过快', evidence = true) => {
+    await until(() => f.requests.length === n);
+    f.native.acknowledge();
+    await delay(5);
+    f.requests[n-1].reject(Object.assign(new Error(message), { emptyRejection: evidence }));
+  };
+  return { ...f, tick, answer, reject, service };
+}
+
+test('群聊自动重试又收到限流，沿用第一次时间和下一档间隔', async t => {
+  const f = rateFixture(t);
+  const task = f.dispatcher.dispatchGroupChatTurn('room', { userInput:'原问题' });
+  await f.reject(1,'429 Too Many Requests');
+  await task;
+  const first = f.answer().rateRetry;
+  f.tick(61000);
+  await f.reject(2,'429 Too Many Requests');
+  await until(() => f.answer().rateRetry?.attemptId !== first.attemptId && f.answer().rateRetry);
+  const next = f.answer().rateRetry;
+  assert.equal(next.rateStart,first.rateStart);
+  assert.equal(next.rateAttempt,2);
+  assert.equal(next.autoAt-next.since,120000);
+  f.dispatcher.interruptMeetingTurn('room');
+  f.tick(180000);
+  assert.equal(f.requests.length,2);
+});
+
+test('群聊限流只重发原成员，保留原问题与轮次，不发通用续跑语', async t => {
+  const f = rateFixture(t);
+  const task = f.dispatcher.dispatchGroupChatTurn('room', { userInput: '群问题' });
+  await f.reject(1);
+  const result = (await task).results[0];
+  assert.ok(result.emptyRejection);
+  const c = f.answer().rateRetry;
+  assert.ok(c);
+  assert.equal(c.autoAt - c.since, 300000);
+  f.tick(290000);
+  assert.equal(f.requests.length, 1);
+  f.tick(11000);
+  await until(() => f.requests.length === 2);
+  assert.match(f.requests[1].text, /群问题/);
+  assert.doesNotMatch(f.requests[1].text, /Hub 续跑/);
+  f.output('补发成功');
+  f.requests[1].resolve({ stopReason: 'end_turn' });
+  await until(() => f.answer().status === 'completed');
+  assert.notEqual(f.answer().attemptId, c.attemptId);
+  assert.equal(f.answer().turnNum, 1);
+  assert.equal(f.orch().state.messages.filter(m => m.role === 'user').length, 1);
+  assert.equal(f.answer().rateRetry, undefined);
+  f.tick(360000);
+  assert.equal(f.requests.length, 2);
+});
+
+for (const mode of ['额度混报','仅文字','工具','答过','关开关','停止','新轮','手动','迟到','迟到拒绝','重启未明','到期','关群','成员输入框','后台终端']) {
+  test('群聊限流不多发：' + mode, async t => {
+    const f = rateFixture(t);
+    const task = f.dispatcher.dispatchGroupChatTurn('room',{userInput:'原问题'});
+    await until(() => f.requests.length === 1);
+    if (mode === '工具') f.update({sessionUpdate:'tool_call', toolCallId:'test', title:'查询'});
+    if (mode === '答过') f.output('部分结果');
+    await f.reject(1,mode === '额度混报' ? '429 当日额度已用完' : '429 Too Many Requests', mode !== '仅文字');
+    const result = (await task).results[0];
+    const c = f.answer().rateRetry;
+    if (['额度混报','仅文字','工具','答过'].includes(mode)) assert.equal(c,undefined);
+    else {
+      assert.equal(c.autoAt-c.since,60000);
+      if (mode === '关开关') f.service.autoSettings = () => ({enabled:false});
+      if (mode === '停止') f.dispatcher.interruptMeetingTurn('room');
+      if (mode === '成员输入框' || mode === '后台终端') {
+        if (mode === '成员输入框') {
+          const { createResumeCandidatesService } = require('../main/resume-candidates-service');
+          const service = createResumeCandidatesService({ ipcMain:{handle(){}}, dataDir:f.dataDir, sessionManager:f.manager,
+            onTakeover:f.dispatcher.cancelMemberRateRetry });
+          service.noteUserInput(f.sid);
+          assert.equal(f.answer().rateRetry,undefined);
+        }
+        const direct = f.native._send('请继续', { externalPrompt:mode === '后台终端' });
+        await until(() => f.requests.length === 2);
+        f.output('已处理');
+        f.requests[1].resolve({stopReason:'end_turn'});
+        await direct;
+        await until(() => !f.native.active);
+      }
+      if (mode === '新轮' || mode === '手动') {
+        const next = f.dispatcher.dispatchGroupChatTurn('room',mode === '新轮' ? {userInput:'新问题'} :
+          {userInput:'原问题',reuseTurnNum:1,appendUserMessage:false,dispatchMode:'retry',targetMemberIds:['m1']});
+        await until(() => f.requests.length === 2);
+        f.output('完成');
+        f.requests[1].resolve({stopReason:'end_turn'});
+        await next;
+      }
+      if (mode === '迟到' || mode === '迟到拒绝') {
+        const text = mode === '迟到' ? '原答案' : 'Usage limit reached';
+        f.tap.emit('turn-complete',{hubSessionId:f.sid,turnId:result.providerTurnId,signalSource:'acp',
+          clientSubmissionId:c.attemptId,answerText:text,text,finality:'provider_final'});
+        await until(() => !f.answer().rateRetry); // 迟到消息在微任务中回填
+        if (mode === '迟到') assert.equal(f.answer().content,text);
+        else assert.equal(f.answer().failure.code,'quota_exceeded');
+      }
+      if (mode === '重启未明') {
+        f.reload();
+        f.orch().state.attempts[c.attemptId].failure.code = 'submission_unknown';
+      }
+      if (mode === '关群') f.meeting.subSessions = [];
+    }
+    f.tick(mode === '到期' ? 7201000 : 61000);
+    await delay(20);
+    if (f.requests.length > 2 && f.native.active) f.requests.at(-1).resolve({stopReason:'end_turn'});
+    assert.equal(f.answer().rateRetry,undefined);
+    assert.equal(f.requests.length,['新轮','手动','成员输入框','后台终端'].includes(mode)?2:1);
+  });
+}
+
 test('原生报错只保留失败原因，工具前旁白不写回答文件或传给队友', async t => {
   const f = fixture(t);
   const task = f.dispatcher.dispatchGroupChatTurn(f.meeting.id, { userInput: '会报错的问题' });

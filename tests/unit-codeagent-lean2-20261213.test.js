@@ -151,7 +151,7 @@ test('不加载外接工具：落盘、休眠恢复、重启、原地改建都�
   const renderer = read('renderer/renderer.js');
   assert.match(renderer, /\.\.\.\(\['none', 'all'\]\.includes\(s\.codeagentTools\) \? \{ codeagentTools: s\.codeagentTools \} : \{\}\),/);
   assert.match(renderer, /\.\.\.\(\['none', 'all'\]\.includes\(meta\.codeagentTools\) \? \{ codeagentTools: meta\.codeagentTools \} : \{\}\),/);
-  assert.match(read('renderer/workspace-controller.js'), /codeagentToolsChoice = \['none', 'all'\]\.includes\(record\.codeagentTools\) \? record\.codeagentTools : null;/, '按历史记录重开照当时的选择');
+  assert.match(read('renderer/workspace-controller.js'), /codeagentToolsChoice = \['none', 'all'\]\.includes\(record\.codeagentTools\)[^\n]* \? record\.codeagentTools : null;/, '按历史记录重开照当时的选择');
 });
 
 test('主进程统一定外接工具（Codex 复核 P1）：明确选的照选；新建的精简默认不加载；标准、没有任务档、恢复与改建不补', () => {

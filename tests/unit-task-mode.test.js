@@ -158,13 +158,14 @@ test('failed or incomplete speculative provider data never silently selects a di
   }
 });
 
-test('pinned provider, unspecified model and unselected old sessions keep old startup',async()=>{
-  for (const opts of [{model:'a',provider:'p',prefetchProvider:true},{model:'',prefetchProvider:true},{model:'a'}]){
+test('pinned provider reads the list once to check the route; unspecified model and unselected old sessions keep old startup',async()=>{
+  // 线路已定也要核（#2998：旧线路配新模型会答不出），清单在连接阶段先读一次。
+  for (const [opts,want] of [[{model:'a',provider:'p',prefetchProvider:true},1],[{model:'',prefetchProvider:true},0],[{model:'a'},0]]){
     const host = Object.assign(new EventEmitter(),{ensure:async()=>{}});
     const c = new CodeAgentServeClient({host,cwd:process.cwd(),...opts});
     let reads=0;
     c.call=async()=>{reads++;return null};
     c._subscribe=async()=>{};
-    await c.start();assert.equal(reads,0);c.close();
+    await c.start();assert.equal(reads,want);c.close();
   }
 });

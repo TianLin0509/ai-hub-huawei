@@ -34,6 +34,8 @@ function modelPinFields(session = {}) {
   if (typeof session.modelConfirmationRequired === 'boolean') fields.modelConfirmationRequired = session.modelConfirmationRequired;
   if (typeof session.modelUnavailableReason === 'string') fields.modelUnavailableReason = session.modelUnavailableReason.slice(0, 300);
   if (typeof session.modelPinSource === 'string') fields.modelPinSource = session.modelPinSource.slice(0, 80);
+  // 模型被换掉时，原线路是给旧模型的：一并清空，由 serve 按新模型的清单重新认线路（#2998）。
+  if (session.providerStale === true) Object.assign(fields, { codeagentModelProvider: '', codeagentModelProviderLabel: '', codeagentModelMenuLabel: '' });
   if (Number.isFinite(session.modelSwitchConfirmedAt) && session.modelSwitchConfirmedAt > 0) {
     fields.modelSwitchConfirmedAt = session.modelSwitchConfirmedAt;
   }
@@ -106,6 +108,10 @@ function resolveCodeAgentPin(opts, { dataDir, configDir, command, pool = null, f
     || (opts.resumeCCSessionId || opts.forkCCSessionId ? opts.model : '');
   let fixedModel = opts.fixedModel || opts.codeagentUserModel || requested || defaultModel || '';
   if (!models.isSafeModelId(fixedModel)) fixedModel = '';
+  // 会话记着的模型（线路 codeagentModelProvider 是跟它配对的）：下面任何一步换成了别的模型，线路一起作废（#2998）。
+  const pairedModel = fixedModel;
+  const sameModel = (x, y) => String(match(x) || x || '').toLowerCase() === String(match(y) || y || '').toLowerCase();
+  const providerFields = next => (pairedModel && next && !sameModel(pairedModel, next) ? { providerStale: true } : {});
   // 恢复会话用最后一次确认的模型（2026-11-19 审查）：用户在终端里 /model 换了代、回答里只有对不回清单的后端名时，固定模型还是旧的；
   // 照它启动会把用户的新选择撤掉。这时 CodeAgent 自己记着的默认模型（/model 回车写的就是它）和回答同一家、版本也对得上，就按它启动。
   // 只在固定模型仍是换代前那个时生效：之后用户在 Hub 里重新选过模型，记录自然失效。
@@ -153,7 +159,7 @@ function resolveCodeAgentPin(opts, { dataDir, configDir, command, pool = null, f
     if (autoPick) {
       // 同家族没有可替代的、只能换到别的家族：没人守着也照常跑（不卡死后台会话），但在原因里写明「已跨家族换成 X」，功能页照实提示。
       const crossFamily = !sameFamilyPick && (!family || models.modelFamily(autoPick) !== family);
-      return { ...modelPinFields(opts), fixedModel: autoPick, modelPinSource: 'auto-switch',
+      return { ...modelPinFields(opts), fixedModel: autoPick, modelPinSource: 'auto-switch', ...providerFields(autoPick),
         modelChange: { from: fixedModel, to: autoPick, reason: crossFamily ? `${reason}；同家族没有可替代的模型，已跨家族换成 ${autoPick}` : reason,
           at: Date.now(), auto: true, ...(crossFamily ? { crossFamily: true } : {}) }, modelChanged: true, settingsSupported };
     }
@@ -163,7 +169,7 @@ function resolveCodeAgentPin(opts, { dataDir, configDir, command, pool = null, f
     modelChange = { from: fixedModel, to: next, reason, at: Date.now() };
     fixedModel = next;
   } else if (match(fixedModel)) fixedModel = match(fixedModel);
-  return { ...modelPinFields(opts), fixedModel, modelPinSource: modelChange ? 'auto-switch' : pinSource || opts.modelPinSource || 'created',
+  return { ...modelPinFields(opts), fixedModel, modelPinSource: modelChange ? 'auto-switch' : pinSource || opts.modelPinSource || 'created', ...providerFields(fixedModel),
     modelChange: modelChange || opts.modelChange || null, modelChanged: !!modelChange, settingsSupported };
 }
 

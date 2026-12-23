@@ -701,6 +701,9 @@ class AcpSession extends EventEmitter {
         clearTimeout(active.timer);
         this.persist();
       } else {
+        active.emptyRejection = error.emptyRejection === true && active.accepted && !active.cancelling
+          && !active.externalPrompt && this.runtime.submission?.status === 'accepted'
+          && this.items.size === 1 && this.items.has(active.turnId + ':user');
         active.reject(error);
         this.apply({ type: 'submission', submission: { ...this.runtime.submission, status: 'rejected', error: error.message } });
         this.finish(active, 'failed', error.message);
@@ -740,6 +743,7 @@ class AcpSession extends EventEmitter {
     this.apply({ type: 'completed', threadId: this.threadId, turn: { id: active.turnId, status, ...(providerFinal ? { providerFinal: true } : {}), ...(error ? { error: { message: error } } : {}) } });
     this.lifecycle(status === 'completed' ? 'turn-complete' : status === 'interrupted' ? 'turn-aborted' : 'turn-error',
       { text: this.finalText(), answerText, clientSubmissionId: active.id,
+        ...(active.emptyRejection ? { emptyRejection: true } : {}),
         externalPrompt: active.externalPrompt, completedAt, finality: 'provider_final', message: error, durationMs: completedAt - active.at });
     this.active = null;
     // The completed turn was committed above, before notifying listeners.

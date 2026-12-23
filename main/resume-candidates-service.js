@@ -39,7 +39,7 @@ function terminalErrorReply(ev) {
 // compacting：软压缩进行中（压完由软压缩自己发「继续」，审查 r1 P2-2）。draftOf：主进程草稿库里的草稿（审查 r1 P0-4）。
 function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendToRenderer = () => {}, lowOverhead = () => false,
   autoEnabled = () => false, teamRole = () => null, extraNeedsInput = () => false, compacting = () => false, draftOf = () => '',
-  quotaWaiting = () => false, onForget = () => {}, onRateStop, hasQueuedPrompt = () => false,
+  quotaWaiting = () => false, onForget = () => {}, onRateStop, onTakeover, hasQueuedPrompt = () => false,
   logger = console, setTimer = setTimeout, setRepeat = setInterval, now = Date.now }) {
   const failures = new Map();   // sessionId -> { at, message, word }
   const userInputs = new Map(); // sessionId -> 用户从输入框亲手发出的时刻（卡片 / 原生会话没有终端输入时刻）
@@ -87,6 +87,7 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
     failures.delete(sessionId);
     stops.delete(sessionId); // 用户又发了新消息：之前按的停止不再算数（审查 r2 P1-1）
     service?.cancelSessionAuto(sessionId, 'user-active', '倒计时期间你在这个会话里发了消息');
+    onTakeover?.(sessionId);
   };
   const noteTurnAborted = sessionId => {
     if (!sessionId) return;
@@ -181,6 +182,7 @@ function createResumeCandidatesService({ ipcMain, dataDir, sessionManager, sendT
   const forgetSession = (sessionId, opts) => safe(() => {
     failures.delete(sessionId); userInputs.delete(sessionId); stops.delete(sessionId);
     try { onForget(sessionId); } catch {}
+    try { onTakeover?.(sessionId); } catch {}
     return service.forgetSession(sessionId, opts);
   });
   return {

@@ -11,17 +11,18 @@ const unattended = s => s.autonomous === true || isBackgroundPurpose(s.purpose) 
 const manageable = s => directory.manageableBase(s) && !unattended(s) && !s.readOnly && isAiKind(directory.baseKind(s.kind));
 
 function createScheduledPromptsMain({ ipcMain, dataDir, sessionManager, listKnownSessions, loadSessionMeta, resumeSession, submitPrompt,
-  getMeeting, listMeetings, isMeetingBusy, dispatchMeetingTurn, setMeetingIdle = () => {}, sendToRenderer, startDelayMs = 0, logger = console }) {
+  getMeeting, listMeetings, isMeetingBusy, dispatchMeetingTurn, setMeetingIdle = () => {}, sendToRenderer, isRateWaiting = () => false, startDelayMs = 0, logger = console }) {
+  const rateWaiting = id => { try { return isRateWaiting(id) === true; } catch { return false; } }; // 限流后在等自动继续（main/resume-candidates-service.js）
   function sessionInfo(id) {
     const live = sessionManager.getSession(id);
     if (live) {
       if (!manageable(live)) return null;
       const row = directory.rowOf(live, true, { isAgentTurnActive: sid => sessionManager.isAgentTurnActive(sid) });
-      return { open: true, busy: row.state === 'running' || row.state === 'stuck', title: row.title };
+      return { open: true, busy: row.state === 'running' || row.state === 'stuck', title: row.title, finishedAt: Number(sessionManager.sessions?.get?.(id)?.agentTurnFinishedAt) || 0, rateWaiting: rateWaiting(id) };
     }
     const meta = (listKnownSessions() || []).find(s => directory.idOf(s) === id) || loadSessionMeta(id);
     if (!meta || !manageable(meta)) return null;
-    return { open: false, busy: false, title: String(meta.title || meta.name || '未命名会话').slice(0, 100) };
+    return { open: false, busy: false, rateWaiting: rateWaiting(id), title: String(meta.title || meta.name || '未命名会话').slice(0, 100) };
   }
   function meetingInfo(id) {
     const m = getMeeting(id);

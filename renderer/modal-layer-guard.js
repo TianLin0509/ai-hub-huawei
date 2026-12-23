@@ -46,6 +46,8 @@ function isInsideExceptedRoot(element, exceptIds) {
 function visibleBlockingModals(documentRef, options = {}) {
   if (!documentRef) return [];
   const exceptIds = new Set((options.exceptIds || []).map(String));
+  // 会话栏图标快捷启动时，启动窗口在后台透明地走一遍，用户看不见，不算挡着（否则这几秒 Ctrl+N 等快捷键全没反应）。
+  if (documentRef.documentElement?.dataset?.quickLaunching) exceptIds.add('new-session-menu');
   const found = new Set();
   if (typeof documentRef.querySelectorAll === 'function') {
     for (const element of documentRef.querySelectorAll(MODAL_SELECTOR)) found.add(element);

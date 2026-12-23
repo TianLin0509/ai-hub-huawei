@@ -28,11 +28,16 @@ function createClaudeNativeWatcher(driver, { sid, label, submissionId, attemptId
     // Group members share one failure vocabulary, so a Claude seat says
     // "额度中断" / "限流中断" / "网络中断" like a Codex seat instead of showing a
     // raw reason string. The engine's own transport message is the best input.
+    const protocol = require('./groupchat-attempt-protocol');
     const failure = status === 'errored'
-      ? require('./groupchat-attempt-protocol').classifyProviderFailure({
+      ? protocol.classifyProviderFailure({
         // 每棒时限到点是 Hub 自己的结论：不拿引擎残留的错误字样（如旧的网络报错）去改判（#1155 复审 P1-1）。
         reason, message: reason === 'response_timeout' ? null : driver.runtime?.reason, force: true })
-      : null;
+      : status === 'completed' ? protocol.assistantLimitRefusal(record?.finalText) : null;
+    if (status === 'completed' && failure) {
+      status = 'errored';
+      reason = failure.code;
+    }
     // Token cost per member turn, from the usage the engine reports on its
     // result frame. Absent usage stays absent rather than being shown as zero.
     const usage = record && record.usage;

@@ -207,7 +207,11 @@ function registerHubRestartIpc(ipcMain, deps) {
   ipcMain.handle('hub-restart:status',() => service.snapshot());
   ipcMain.handle('hub-restart:restore',async () => {
     if (!bootToken) return null;
-    try {return await service.restore(bootToken);} catch(error){return {phase:'failed',error:error.message};}
+    try {
+      const result = await service.restore(bootToken);
+      if (result?.phase === 'done') dispatcher.restoreRateRetries?.();
+      return result;
+    } catch(error){return {phase:'failed',error:error.message};}
   });
   ipcMain.handle('hub-restart:retry',async (_e,id) => {
     const plan=service.plan, row=plan?.sessions.find(s=>s.id===id);

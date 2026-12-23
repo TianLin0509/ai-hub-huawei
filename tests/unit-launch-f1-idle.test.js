@@ -19,7 +19,7 @@ function enclosingFunction(src, index) {
 test('launch-f1.js：setInterval 只在启动锁与一键安装期间出现，并都有 clearInterval', () => {
   const src = read('launch-f1.js');
   const hits = [...src.matchAll(/setInterval\(/g)].map(m => enclosingFunction(src, m.index));
-  assert.deepEqual(hits.sort(), ['lockLaunch', 'startInstall']);
+  assert.deepEqual(hits.sort(), ['installKind', 'lockLaunch', 'startInstall']); // installKind：等安装完成，最多 15 分钟
   assert.ok((src.match(/clearInterval\(/g) || []).length >= 2);
 });
 

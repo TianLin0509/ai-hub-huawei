@@ -20,6 +20,7 @@ const {
   isTerminalAttemptStatus,
   promptFingerprint,
   attemptEventMatches,
+  assistantLimitRefusal,
 } = require('./groupchat-attempt-protocol.js');
 const devWorkbenchFeed = require('./dev-workbench-feed');
 const transcript = require('./group-chat-transcript');
@@ -590,6 +591,12 @@ class GroupChatOrchestrator {
     if (this.queuedMemberRetries?.size) state.queuedMemberRetries = Object.fromEntries(
       [...this.queuedMemberRetries].map(([sid, turns]) => [sid, [...turns]]));
     return state;
+  }
+
+  setRateRetry(message, plan) {
+    if (plan) message.rateRetry = { ...plan };
+    else delete message.rateRetry;
+    this._saveState('member_rate_retry', { attemptId: message.attemptId });
   }
 
   setMemberRetryQueued(sid, turnNum, queued) {
@@ -2022,6 +2029,11 @@ class GroupChatOrchestrator {
     // 连用户消息都不存在才是真正的错误 turn，继续拒绝，避免跨轮误写。
     if (!turn && !userMsg) return null;
 
+    // 重启查档和超时补录可能只拿到原生完成记录，没经过在线回答适配器。
+    if (status === 'completed' && finality === 'provider_final' && !failure) {
+      failure = assistantLimitRefusal(text);
+      if (failure) { status = 'errored'; statusReason = failure.code; }
+    }
     const pending = !turn;
     const by = pending ? {} : (turn.by = turn.by || {});
     const byStatus = pending ? {} : (turn.byStatus = turn.byStatus || {});

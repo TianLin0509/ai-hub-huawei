@@ -2573,6 +2573,8 @@ require('./toolbar-more').initToolbarMore({
 });
 // 会话顶栏窄窗时把次要控件收进「⋯ 更多操作」（#2647）。
 require('./toolbar-overflow').initToolbarOverflow({ document, window });
+try { require('./toolbar-style-panel').installToolbarStylePanel({ document, window }); }
+catch (error) { console.warn('[toolbar] 样式面板未启用：', error && error.message); }
 const backstageButton = document.getElementById('btn-backstage');
 // CodeAgent 卡片视图顶部提示条（renderer/codeagent-card-hint.js，2026-12-02）：首句前提示「异常先点后台」，有回答自动消失。
 const codeagentCardHint = require('../core/distribution').kindAllowed('codeagent') ? require('./codeagent-card-hint').createCodeAgentCardHint({
@@ -3228,18 +3230,10 @@ function paintAppToolbarForSession(sessionId, session, cached) {
   paintTerminalRuntimeStatus(statusDot, session);
 
   crumb.append(workspaceBtn, crumbSep, titleSpan, statusDot);
-  // Agent 标识（2026-11-19 J 席）：这个会话背后是 Claude Code / Codex / CodeAgent / DSH 哪个程序，紧跟状态点。
-  // 2026-08 迁移前的 DeepSeek 会话 kind 仍是 deepseek、实际跑 Claude Code：按运行时判定（复审补点）
-  const agentLabel = require('../core/ai-kinds').getAgentLabel(require('../core/session-capabilities').runtimeKindForSession(session) || session.kind);
-  if (agentLabel) {
-    const agentChip = document.createElement('span');
-    agentChip.className = 'crumb-agent';
-    agentChip.dataset.agent = String(session.kind || '').replace(/-resume$/, '');
-    agentChip.textContent = agentLabel;
-    agentChip.title = `这个会话由 ${agentLabel} 运行`;
-    crumb.append(agentChip);
-  }
-  paintCrumbModelRoute(session);
+  // 同步查看的会话没有输入栏，别处看不到 Agent 和模型，只有它仍写在标题后面。
+  if (session.readOnly) { const info = document.createElement('span'); info.className = 'crumb-session-info'; info.dataset.sessionId = sessionId; crumb.append(info); }
+  // Agent、模型和用的哪个号 2026-12-22 起不在顶栏写，跟着会话写在输入框旁（composerAgentTag、composerRouteTag）。
+  paintComposerRoutes();
   paintCrumbBridge(sessionId);
   paintCrumbTeammateVisitor(session);
 
@@ -3333,28 +3327,34 @@ function dockSessionControls(sessionId) {
 
 // 公司版：标题栏写这个会话的模型、线路和号（renderer/company-route-view.js），例如「GLM-5.2-WX · 公司模型 · 号 2」。
 const companyRouteView = require('./company-route-view');
-function paintCrumbModelRoute(session) {
-  if (!toolbarCrumbEl) return;
-  let chip = toolbarCrumbEl.querySelector('#toolbar-model-route');
-  const info = companyRouteView.routeInfo(session);
-  if (!info || !info.text) { chip?.remove(); return; }
-  if (!chip) {
-    chip = document.createElement('span');
-    chip.id = 'toolbar-model-route';
-    chip.className = 'crumb-model-route';
-    toolbarCrumbEl.appendChild(chip);
+// 没有输入栏的会话（同步查看、账号锁定）用的一行：Agent · 模型 · 哪个号。
+function sessionInfoText(session) {
+  if (!session) return '';
+  const agent = require('../core/ai-kinds').getAgentLabel(require('../core/session-capabilities').runtimeKindForSession(session) || session.kind);
+  return [agent, session.currentModel?.displayName || session.currentModel?.id || '', companyRouteView.routeInfo(session)?.who || '', companyRouteView.routeInfo(session)?.queue || ''].filter(Boolean).join(' · ');
+}
+function paintComposerRoutes() {
+  for (const el of document.querySelectorAll('.crumb-session-info, .alb-info, .composer-collapsed-info')) {
+    const text = sessionInfoText(sessions.get(el.dataset.sessionId));
+    if (el.textContent !== text) el.textContent = text;
+    // 终端视图收起时只剩一个悬浮小按钮，不铺文字，悬停可看。
+    const expand = el.classList.contains('composer-collapsed-info') && el.nextElementSibling;
+    if (expand) { const tip = expand.textContent + '\n' + text; if (expand.title !== tip) expand.title = tip; }
   }
-  chip.dataset.route = info.route;
-  chip.dataset.gatewayWaiting = info.waiting ? '1' : '';
-  chip.textContent = info.text;
-  chip.title = info.title;
+  // 双屏时两个输入框都在页面上，各写各的。
+  for (const tag of document.querySelectorAll('.composer-route')) {
+    const info = companyRouteView.routeInfo(sessions.get(tag.dataset.sessionId)), text = info?.who || '';
+    if (tag.hidden !== !text) tag.hidden = !text;
+    if (tag.dataset.rawLabel !== text) { tag.dataset.rawLabel = text; tag.textContent = text; }
+    if (info && tag.title !== info.title) tag.title = info.title;
+  }
 }
 // API 网关排队提示的秒数本地每秒往上数（只在有会话排队时跑；窗口隐藏时定时器撤掉，包5#1）。
 require('./visible-interval.js').visibleInterval(() => {
   try {
     if (!companyRouteView.anyGatewayWaiting()) return;
-    const active = sessions.get(getFocusedSessionId());
-    if (active) paintCrumbModelRoute(active);
+    paintComposerRoutes();
+    scheduleFloatingBarState();
   } catch { /* 只影响显示 */ }
 }, 1000, { label: 'gateway-wait' });
 try {
@@ -3362,7 +3362,7 @@ try {
     ipcRenderer.on('company-proxy:status', (_event, status) => { companyRouteView.updateStatus(status); });
     ipcRenderer.invoke('company-proxy:status').then(r => companyRouteView.updateStatus(r && r.proxy)).catch(() => {});
     // 反代给会话分了号（第一次回答后才知道）时，侧栏额度跟着改显示那个号（2026-11-12）。
-    companyRouteView.onChange(() => { renderSessionList(); scheduleAppToolbarRefresh(); window.codeagentQuotaPanel?.render?.(); window.codeagentQuotaBar?.render?.(); });
+    companyRouteView.onChange(() => { renderSessionList(); paintComposerRoutes(); scheduleAppToolbarRefresh(); window.codeagentQuotaPanel?.render?.(); window.codeagentQuotaBar?.render?.(); });
   }
 } catch { /* 只影响显示 */ }
 
@@ -6150,9 +6150,19 @@ const floatingPromptDeliveries = new Map();
 
 // 发送失败待重发的那条，按会话记住（renderer/composer-resend-strip.js）；输入框重建后照样挂出提示条。
 const composerResendPending = new Map();
+const composerWaits = require('./composer-resend-strip').createSendWaits(sessionId => {
+  for (const bar of document.querySelectorAll('.floating-input-bar')) {
+    if (bar.dataset.sessionId !== sessionId) continue;
+    try { bar._resendStrip?.refresh(); }
+    catch (error) { console.warn('[composer] 刷新发送提示失败', error.message); }
+  }
+});
 
 function updateFloatingPromptReceipt(receipt) {
   if (!receipt?.sessionId) return;
+  if (['confirmed', 'delivered', 'content-mismatch', 'stopped', 'failed'].includes(receipt.status)) {
+    composerWaits.finish(receipt.sessionId, receipt.clientSubmissionId);
+  }
   if (receipt.status === 'confirmed' && receipt.clientSubmissionId) {
     require('./composer-resend-strip').forgetConfirmed(composerResendPending, receipt.sessionId, receipt.clientSubmissionId);
     for (const bar of document.querySelectorAll('.floating-input-bar')) {
@@ -7038,7 +7048,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   // 经 resendBoxRef 读，没建好就答「不在」，草稿放回后再刷新一次（以前直接读 inputBox 会抛错，整个输入栏建不出来）。
   let resendBoxRef = null;
   bar._resendStrip = require('./composer-resend-strip').createResendStrip(document, bar, {
-    store: composerResendPending, key: sessionId,
+    store: composerResendPending, key: sessionId, waits: composerWaits,
+    openBackstage: () => {
+      if (pane.openTerminal) pane.openTerminal();
+      else if (activeSessionId === sessionId) applyViewMode('pty');
+    },
     inputHas: text => !!resendBoxRef && !!String(text || '').trim() && readContenteditablePlainText(resendBoxRef).trim() === String(text).trim(),
     // 输入框空着或里面就是这段原文：放回再按正常发送走；输入框里是用户新写的草稿：不动它，直接发这条原文。
     resend: text => {
@@ -7402,10 +7416,17 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const s = sessions.get(sessionId);
     const label = s ? require('../core/ai-kinds').getAgentLabel(require('../core/session-capabilities').runtimeKindForSession(s) || s.kind) : '';
     composerAgentTag.textContent = label;
+    if (label) { const logo = document.createElement('span'); logo.className = `ai-logo logo-${String(s.kind).replace(/-resume$/, '').replace(/^deepseek-acp$/, 'deepseek')}`; logo.setAttribute('aria-hidden', 'true'); composerAgentTag.prepend(logo); }
     if (composerAgentTag.hidden !== !label) composerAgentTag.hidden = !label;
     if (label) composerAgentTag.title = `这个会话由 ${label} 运行`;
   }
 
+  // 走哪条线、用的哪个号（原在顶栏）：跟在模型后面，由 paintComposerRoutes 填。
+  const composerRouteTag = document.createElement('span');
+  composerRouteTag.className = 'composer-route';
+  composerRouteTag.dataset.sessionId = sessionId;
+  composerRouteTag.hidden = true;
+  queueMicrotask(paintComposerRoutes);
   // 思考档 chip：只对**实测**支持的 CLI 渲染，判据在 composerThinkingChip。
   // Codex 的档位和模型在同一个原生面板里选，所以点它复用同一个选择器；
   // 原生 Claude 走 claude-native:set-effort；PTY Claude 没有会话内改档的通路，
@@ -7604,7 +7625,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
   secondaryActions.append(bridgeToolbar);
   const tuningControls = document.createElement('div');
   tuningControls.className = 'composer-tuning-controls';
-  tuningControls.append(secondaryActions, composerAgentTag, modelChip, actualModelLabel, thinkingChip, taskChip, nativeChip, speedChip);
+  tuningControls.append(secondaryActions, composerAgentTag, modelChip, composerRouteTag, actualModelLabel, thinkingChip, taskChip, nativeChip, speedChip);
   const codeagentSkills = require('./composer-codeagent-skills').mountCodeAgentSkillPicker({
     document, window, input: inputBox, host: tuningControls, before: speedChip, sessionId,
     getSession: () => sessions.get(sessionId), ipcRenderer,
@@ -7758,6 +7779,11 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       composerSize.apply(); refitActiveTerminalFromPreview(); sessionSplit?.secondary()?.resize();
     } });
   bar._composerCollapse = composerCollapse;
+  // 收起后输入框旁那几样（哪个 Agent、模型、号）也看不到了，在「展开输入框」左边留一行；文字由 paintComposerRoutes 填。
+  const collapsedInfo = document.createElement('span');
+  collapsedInfo.className = 'composer-collapsed-info';
+  collapsedInfo.dataset.sessionId = sessionId;
+  bar.querySelector('.composer-expand')?.before(collapsedInfo);
 
   // composer 上所有随会话状态变化的东西都在这里画完一遍：状态行、快捷答复、
   // 底栏三个 chip、预算环、发送/停止。updateFloatingBarState 与每秒一次的
@@ -7786,7 +7812,8 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const compactSince = compactingSessions.get(session.id);
     const compactLine = !wakeLine && compactSince && now - compactSince < 600000
       ? `正在压缩上下文 · 已用 ${Math.max(0, Math.round((now - compactSince) / 1000))} 秒` : '';
-    const statusLine = wakeLine ? wakeLine.text : compactLine
+    const gatewayQueue = !wakeLine && !compactLine ? companyRouteView.routeInfo(session)?.queue || '' : '';
+    const statusLine = wakeLine ? wakeLine.text : compactLine || gatewayQueue
       || require('./channel-status').composeStatusText(channel, status.text, { inBackstage });
     const wakeState = wakeLine ? (wakeLine.failed ? 'failed' : 'busy') : compactLine ? 'busy' : '';
     if ((composer.dataset.wake || '') !== wakeState) { if (wakeState) composer.dataset.wake = wakeState; else delete composer.dataset.wake; }
@@ -8172,7 +8199,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     // 立即清 UI；原生会话继续在 Hub 输入框接收下一条消息。
     // 清空必须走 replaceContenteditableText（execCommand）：直接赋 textContent 会
     // 清掉原生撤销栈，误发之后 Ctrl+Z 拿不回原文。
-    let session, kind, wasRunning, optimisticCard = null;
+    let session, kind, wasRunning, ptyCommand, optimisticCard = null;
     const previousRuntimeTruth = sessions.get(sessionId)?.runtimeTruth;
     let optimisticRuntimeTruth = null;
     const clientSubmissionId = require('node:crypto').randomUUID();
@@ -8200,7 +8227,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
       // 也就没有完成信号来收尾。乐观地标「运行中」会一直挂着（2026-09-25 真机：Codex /compact
       // 卡运行 3 分钟）。真开了一轮时 hook / rollout 会自己把状态推到运行。
       // CodeAgent 未知 slash 可能是技能，按普通发送跟踪，用 STARTING 的 15s TTL 兜底。
-      const ptyCommand = !nativeCommand && require('../core/codeagent-command-policy').isPtyLocalCommand(session, text);
+      ptyCommand = !nativeCommand && require('../core/codeagent-command-policy').isPtyLocalCommand(session, text);
       if (!nativeCommand && !ptyCommand) {
         clearSessionWaitingState(sessionId);
         if (!wasRunning) armPtyBurstFallback(sessionId);
@@ -8287,13 +8314,27 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
     const viewOrigin = sessions.get(sessionId)?.channelPrimary === 'structured'
       ? ((pane.isCard ? pane.isCard() : currentView === 'card') ? 'card' : 'terminal') : null;
     const inputBoxAtSend = inputBox, barAtSend = bar, sessionAtSend = session;
+    const sendStartedAt = Date.now();
+    let endSendWait;
     // 唤醒即可打字：会话还在唤醒（或唤醒失败）时，气泡先挂「排队中 · 唤醒后自动发送」，唤醒完成再走原来的提交闭环。
-    Promise.resolve().then(() => awaitDormantWakeForSend(sessionId, optimisticCard)).then(wake => wake !== 'ok'
-      ? { ok: false, notSent: true, wakeAborted: wake,
-        message: wake === 'gone' ? '会话已关闭，这条没有发出' : `会话没有唤醒成功（${wake === 'timeout' ? '等了太久' : '启动失败'}），这条没有发出，原文已放回输入框` }
-      : ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true, fromComposer: true,
+    Promise.resolve().then(() => awaitDormantWakeForSend(sessionId, optimisticCard)).then(wake => {
+      if (wake !== 'ok') return { ok: false, notSent: true, wakeAborted: wake,
+        message: wake === 'gone' ? '会话已关闭，这条没有发出' : `会话没有唤醒成功（${wake === 'timeout' ? '等了太久' : '启动失败'}），这条没有发出，原文已放回输入框` };
+      const submission = ipcRenderer.invoke('session:send-prompt', { sessionId, text, clientSubmissionId, memoryIndex: true, fromComposer: true,
         ...(submittedSkill ? { codeagentSkill: submittedSkill } : {}), ...(viewOrigin ? { viewOrigin } : {}),
-        ...(slashBypass ? { literal: true } : {}) })).then((result) => {
+        ...(slashBypass ? { literal: true } : {}) });
+      // 唤醒期间沿用“唤醒后自动发送”。只观察已发起的终端提交，不等待提示、不改变发送结果。
+      try {
+        const live = sessions.get(sessionId);
+        if (!nativeCommand && !ptyCommand && !fromQueue && live?.agentRuntime === 'pty'
+            && isCodeAgentKind(live.kind) && live.codeagentRunMode !== 'serve'
+            && live.acpProfileId !== 'codeagent-serve' && live.purpose !== 'hub-assistant') {
+          endSendWait = barAtSend._resendStrip?.waitFor?.(clientSubmissionId, sendStartedAt);
+        }
+      } catch (error) { console.warn('[composer] 无法显示发送提示', error.message); }
+      return submission;
+    }).then((result) => {
+      endSendWait?.();
       // 用户点停止撤回的排队原话（引擎侧 CLAUDE_SUBMISSION_CANCELLED + notSent）：原文由停止那一次统一放回输入框
       // （nativeRuntime.returnedToInput），这里不再按「没发出」另放一份、也不亮重发条，免得输入框里出现两份。
       const returnedByStop = !!result?.notSent && [result?.error, result?.code].includes('CLAUDE_SUBMISSION_CANCELLED');
@@ -8505,6 +8546,7 @@ function mountFloatingInput(sessionId, termContainer, terminal, pane = {}) {
         return;
       }
     }).catch((err) => {
+      endSendWait?.();
       // 已被 5 分钟兜底清掉的那次（原文早已放回）：迟到的抛错不再走下面的报错 / 重发分支（审查 r4 P1-1）。
       if (fromQueue && !deferredSendQueue().settle(sessionId, queueAttempt)) return;
       const { inputBox, session } = liveComposerFor(sessionId, inputBoxAtSend, barAtSend, sessionAtSend);
@@ -9436,6 +9478,12 @@ catch (error) { console.warn('[launch-center] 侧栏目录下拉未启用：', e
 // 启动中心「新建会话」F1 终版布局（renderer/launch-f1.js，2026-12-09）：左右分栏、快速启动、最近配置、连接管理。
 try { require('./launch-f1.js').installLaunchF1({ document, window, ipcRenderer, launchCenter, toast: (message, level) => showToast(message, level) }); }
 catch (error) { console.warn('[launch-center] F1 布局未启用：', error && error.message); (window.__f1Errors = window.__f1Errors || []).push('install: ' + (error && error.message)); }
+
+// 会话栏「新建会话」右边的三个快捷启动图标（renderer/sidebar-quick-launch.js，2026-12-22）。
+try {
+  require('./sidebar-quick-launch.js').installSidebarQuickLaunch({ document, window, toast: (message, level) => showToast(message, level),
+    allowed: kind => { const b = document.querySelector(`#new-session-menu .new-session-option[data-kind="${CSS.escape(kind)}"]`); return require('./quick-launch-rank').editionAllows(kind) && !!b && !b.hidden && b.style.display !== 'none'; } });
+} catch (error) { console.warn('[launch-center] 快捷启动未启用：', error && error.message); }
 
 // --- Unified launch center ---
 btnNew.addEventListener('click', () => launchCenter.open('session'));
@@ -11323,8 +11371,9 @@ function crumbWorkspaceLabel(session) {
 
 function paintCrumbWorkspace(btn, session) {
   if (!btn || !session) return;
-  const label = crumbWorkspaceLabel(session);
-  if (btn.textContent !== label) btn.textContent = label;
+  // 写完整路径；放不下时由 toolbar-overflow.js 省中段。没有工作目录的照旧写名字。
+  const label = session.cwd || crumbWorkspaceLabel(session);
+  if (btn.dataset.fullPath !== label) { btn.dataset.fullPath = label; btn.textContent = label; }
   btn.dataset.root = session.cwd || '';
   btn.disabled = !session.cwd;
   const idleTitle = require('./crumb-workspace-menu').workspaceTooltip(session.cwd);
@@ -13613,6 +13662,7 @@ ipcRenderer.on('session-meta-updated', (_e, ev) => {
 // Spec 3 · W13：清理 _cardReloadState 的 session 条目，防 Map 长期累积。
 // session-closed 触发，确保即使 inProgress 异常残留也不影响新生命周期同 sessionId 的 session。
 ipcRenderer.on('session-suspended', (_e, { sessionId, session }) => {
+  composerWaits.drop(sessionId);
   // 休眠、原地重启、换权限重启：旧进程的「收起后回卡片」登记作废，新一代起来的推送不被它切视图（C29 审查 P1-4）。
   handbackView.cancel(sessionId);
   if (codexAccountUi.preserveCodexAccountRestart(sessions.get(sessionId), session)) {
@@ -13776,6 +13826,7 @@ function releaseClosedSessionView(sessionId) {
   sessionSplit?.closed(sessionId);
   cardHistoryViews.drop(sessionId);
   floatingPromptDeliveries.delete(sessionId);
+  composerWaits.drop(sessionId);
   if (_channelWarmupGate) _channelWarmupGate.drop(sessionId);
   // 关闭 / 删除的会话撤掉「收起后回卡片」登记：同编号从回收站恢复时不被旧登记切视图（C29 审查 P1-4）。
   handbackView.cancel(sessionId);
@@ -14415,9 +14466,11 @@ function mountAccountLockedBar(sessionId, termContainer) {
   bar.className = 'account-locked-bar';
   bar.dataset.sessionId = sessionId;
   bar.innerHTML = '<div class="alb-inner"><span class="alb-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>'
-    + '<div class="alb-text"><b>只读查看</b><span class="alb-reason"></span><small>记录完整可看、可复制；账号恢复后点「重试」接着聊，原记录不动。</small></div>'
+    + '<div class="alb-text"><b>只读查看</b><span class="alb-reason"></span><span class="alb-info"></span><small>记录完整可看、可复制；账号恢复后点「重试」接着聊，原记录不动。</small></div>'
     + '<button type="button" class="alb-copy" hidden>复制没发出的话</button><button type="button" class="alb-retry">重试</button></div>';
   bar.querySelector('.alb-reason').textContent = accountLockedSessions.get(sessionId) || '这段对话所属的账号现在用不了';
+  bar.querySelector('.alb-info').dataset.sessionId = sessionId;
+  queueMicrotask(paintComposerRoutes);
   // 有没发出的草稿：提示一句并能复制（草稿本身也留着，重试后回到输入框）。
   const draft = floatingInputDrafts.get(sessionId) || '';
   if (draft) {
@@ -15115,7 +15168,10 @@ function dormantSessionFromMeta(meta) {
   const startupView = currentAppToolbarView();
   const launcherOpenBeforeHome = !!menuEl && menuEl.style.display !== 'none';
   const startupOnHome = sessionOpenIntent === 0 && !activeMeetingId && (!startupView || startupView === '主页');
+  const launcherFocus = launcherOpenBeforeHome && menuEl.contains(document.activeElement) ? document.activeElement : null;
   if (startupOnHome) escapeToHome();
+  // 界面刚出来就按 Ctrl+N 或点会话栏的新建：启动窗口是用户自己打开的，回主页时别把它一起收掉（收掉就像点了没反应）。
+  if (startupOnHome && launcherOpenBeforeHome) { menuEl.style.display = 'flex'; launcherFocus?.focus({ preventScroll: true }); }
   // 界面进程崩溃或卡死被救援后由主进程自动重新载入（core/renderer-crash-recovery.js）：取一次恢复载荷，
   // 回到出事时打开的群 / 会话；同一个群 10 分钟内第 2 次出事不打开，回主页并说明是哪个群（负责人 #1362）。
   // 放在启动默认视图（applyViewMode('pty')、回主页）之后：恢复走 selectMeeting / selectSession，沿用会话原来的视图（m16 审查 P1-1/P1-2）。

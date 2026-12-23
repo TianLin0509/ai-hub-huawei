@@ -119,7 +119,7 @@ test('Lite: 主进程换模型先分流到 serve，不再打开 /model 菜单读
   const serveAt = body.indexOf("session.codeagentRunMode === 'serve' && !!sessionManager.getNativeSession");
   const menuAt = body.indexOf('codeagentPicker.schedulePick(');
   assert.ok(serveAt > 0 && menuAt > serveAt, 'serve 分流在菜单选择之前');
-  assert.match(source, /async function switchCodeAgentServeModel\([\s\S]*?native\.configure\(\{ model: modelId, provider \}\)/);
+  assert.match(source, /async function switchCodeAgentServeModel\([\s\S]*?native\.configure\(\{ model: modelId, provider(?:, auto)? \}\)/);
 });
 
 test('Lite: qwen 等 serve 清单里的模型不被「别的 CLI 模型」归一拦下；启动不留待选标记；首条消息与通道修复都走 serve', () => {

@@ -61,7 +61,8 @@ async function startTuiGuard({ target, onEvent = () => {}, lockPermissionMode = 
         if (changed) report({ type: 'permission-locked', path: pathOnly });
         const headers = { ...req.headers, host: hostHeader, 'content-length': String(buf.length) };
         delete headers['transfer-encoding'];
-        const forward = http.request({ host, port, method: req.method, path: req.url, headers }, reply => {
+        // 写类请求不能重发，也不复用长连接（复用到 serve 刚关掉的旧连接就是 502，12-23 负责人抽查）：每次新开一条，本机回环开销可忽略。
+        const forward = http.request({ host, port, method: req.method, path: req.url, headers, agent: false }, reply => {
           res.writeHead(reply.statusCode || 502, reply.headers);
           reply.pipe(res);
         });
@@ -71,21 +72,34 @@ async function startTuiGuard({ target, onEvent = () => {}, lockPermissionMode = 
       return;
     }
     let replied = false;
-    const forward = http.request({ host, port, method: req.method, path: req.url, headers: { ...req.headers, host: hostHeader } }, reply => {
-      res.writeHead(reply.statusCode || 502, reply.headers);
-      // 事件流：收到一块转一块，不攒。
-      res.flushHeaders?.();
-      reply.on('end', () => { replied = true; });
-      reply.on('error', () => res.destroy());
-      reply.pipe(res);
-    });
-    forward.on('error', error => {
-      if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('serve 连接失败：' + error.message); }
-      else res.destroy();
-    });
+    // 无正文的 GET / HEAD 可以安全重发（2026-12-23 绿区 12 轮 1 轮「HTTP 502: serve 连接失败：read ECONNRESET」）：
+    // 默认全局 agent 是长连接，会复用到 serve 刚关掉的空闲旧连接；这种错只在复用连接上、还没回 TUI 任何内容时换新连接重试一次。
+    const method = String(req.method || '').toUpperCase();
+    const retryable = (method === 'GET' || method === 'HEAD') && !req.headers['transfer-encoding'] && !(Number(req.headers['content-length']) > 0);
+    let forward;
+    const send = attempt => {
+      // 重试不再进连接池（池里可能还有别的旧连接），直接新开一条。写类请求（不能重试的）一开始就新开一条，不复用旧连接（12-23 负责人抽查）。
+      forward = http.request({ host, port, method: req.method, path: req.url, headers: { ...req.headers, host: hostHeader }, ...(attempt || !retryable ? { agent: false } : {}) }, reply => {
+        res.writeHead(reply.statusCode || 502, reply.headers);
+        // 事件流：收到一块转一块，不攒。
+        res.flushHeaders?.();
+        reply.on('end', () => { replied = true; });
+        reply.on('error', () => res.destroy());
+        reply.pipe(res);
+      });
+      const sent = forward;
+      sent.on('error', error => {
+        if (retryable && attempt === 0 && sent.reusedSocket && !res.headersSent && !res.destroyed
+          && (error.code === 'ECONNRESET' || error.message === 'socket hang up')) { send(1); return; }
+        if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('serve 连接失败：' + error.message); }
+        else res.destroy();
+      });
+      if (retryable) sent.end(); else req.pipe(sent);
+    };
+    if (retryable) req.resume();
+    send(0);
     // TUI 中途断开（关终端、取消请求、事件流订阅结束）：同时断开到 serve 的那一路，订阅随之释放；已完整转完的请求不动。
     res.on('close', () => { if (!replied && !forward.destroyed) forward.destroy(); });
-    req.pipe(forward);
   });
   // 事件流是长连接：不设请求总时限（Node 默认 5 分钟会把 TUI 的事件流掐断）。
   server.requestTimeout = 0;
